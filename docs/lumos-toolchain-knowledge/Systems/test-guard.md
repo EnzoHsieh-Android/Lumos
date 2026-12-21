@@ -58,7 +58,7 @@ summary: |-
   PITFALL:C# 的不會執行與跳過判讀把格式化當作弊(MSTest 抽象或 partial 基底類別沒有 [TestClass] 被列不會執行、既有跳過呼叫只改空白或理由字串被列新加跳過)[出處:2026-12-21 代碼審 code-CSharp測試比對第二版 r1 邊界席] [根因:類別判讀沒看 abstract 與 partial;跳過身分取原文含字串與空白] [修法:abstract、partial 不報(MSTEST0030);身分的呼叫名取抹掉字串的判讀文字,引數與 if 條件取保留字串的版本、去掉字串外空白,整個引數就是理由字串時換成空字串——所以改條件裡的字串算新增跳過] [觸發:改 C# 類別判讀或跳過身分的取法] [不適用:Kotlin/Java 那一半的判讀] [test:t_tq_guard_cs2_r1_false_alarm]
   PITFALL:C# 測試檔改名成不會編譯的副檔名(.cs.disabled、.cs.bak)或超過大小上限時,作弊比對與誠實層都當成比過 [出處:2026-12-21 代碼審 code-CSharp測試比對第二版 r1 正確性與整合席] [根因:用內容有沒有測試屬性判,沒看那一版的路徑會不會被編譯、內容是不是太大的佔位字] [修法:路徑不是 .cs 結尾那一版當空內容;任一版太大或讀不出不算比過] [test:t_tq_guard_cs2_r1_missed] [test:t_tq_guard_cs2_r1_compared_toolarge]
   WHY:新寫的測試只檢查有值(tq/presence-only,Kotlin/Java 與 C#)走提醒通道、不另開告警等級:比對一跑完就把它從候選拆出去,下游讀候選的地方都只看到會擋的 [出處:[[Projects/決定分類與等價證據與有值斷言_計劃]] AI 補的決定第 18、19 點] [因:派工詞要只報不擋;照抄已抑制告警的提醒通道,不用逐處改放行、擋下、空樹與關閘的計數] [不選:逐條規則分級(C# 第一版這樣做,設計審四輪沒收斂)] [test:t_tq_guard_presence_only_hint]
-  WHY:tq/presence-only 只看新寫的測試、不放進單一版本規則 [出處:[[Projects/決定分類與等價證據與有值斷言_計劃]] AI 補的決定第 17 點] [因:既有測試把相等比對換成有值由斷言變弱報,單一版本規則對本體改過的也會跑] [test:t_tq_guard_presence_detect]
+  WHY:tq/presence-only 只看新寫的測試,不在單一版本規則那支函式裡判 [出處:[[Projects/決定分類與等價證據與有值斷言_計劃]] AI 補的決定第 17 點] [因:既有測試把相等比對換成有值由斷言變弱報,單一版本規則對本體改過的也會跑] [test:t_tq_guard_presence_detect]
   WHY:型錄 TEST-44「測試只檢查有值」接到 tq/presence-only,Kotlin/Java 與 C# 都只提醒、不擋 [出處:[[Projects/決定分類與等價證據與有值斷言_計劃]] AI 補的決定第 15、19 點] [因:主人 2026-12-21 派工詞要只報不擋;編排者同日代裁兩種語言擋放要一致、待主人複核,見 [[Projects/CSharp測試比對第二版_計劃]] 代裁 9 與 12] [test:t_tq_guard_presence_only_hint]
   PITFALL:有值提醒找 check、expect 時每個命中都把「從那裡到本體結尾」整段重剝、重建括號表,交錯 999 句 check 的判讀是只切句的 160 倍 [出處:代碼審 code-決定分類與等價證據與有值斷言 r3 架構對齊席] [根因:跟上面「單行上限之內仍有三種乘積形狀」同族——每個命中各自往後掃同一段很遠的文字] [修法:括號表整段算一次、每個呼叫只拆自己那一段] [test:t_tq_guard_presence_detect]
 verified_by:

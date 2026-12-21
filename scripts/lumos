@@ -56120,6 +56120,16 @@ def _lint_new_out(range_):
             "guard_hints": []}
 
 
+_LINT_NEW_HINT_AT_MAX = 20     # guard-hint 帳最多記幾筆「檔:行」(撤除條件要抽樣,得對得回是哪一支)
+
+
+def _lint_new_hint_note(hints):
+    """guard-hint 那筆帳的內容:幾支、各在哪(檔:行),超過 _LINT_NEW_HINT_AT_MAX 支只列前面的。"""
+    more = len(hints) - _LINT_NEW_HINT_AT_MAX
+    return (f"{len(hints)} 支:" + "、".join(f"{_kill_esc(str(h['file']))}:{h['line']}" for h in hints[:_LINT_NEW_HINT_AT_MAX])
+            + (f"…(另 {more} 支)" if more > 0 else ""))
+
+
 def _lint_new_verdict(repo_root, diff_range, deadline=None, worktree=False, since=None):
     """worktree=True:終點是工作樹(lint-new --worktree),走 _lint_new_wt_verdict,不走下面「終點解不出來 → 環境不可用」那條既有路徑
     (回合結束檢查計劃範圍 1 第 1 條);diff_range 不用。其餘照舊:
@@ -56169,7 +56179,7 @@ def _lint_new_verdict(repo_root, diff_range, deadline=None, worktree=False, sinc
     out["guard"] = _lint_new_guard(repo_root, start, tip, deadline)
     out["guard_hints"] = [{"file": c.get("file"), "line": c.get("line"), "rule": c.get("rule")} for c in out["guard"]["hints"]]
     if out["guard_hints"]:
-        out["events"].append(("guard-hint", "%d 支" % len(out["guard_hints"])))     # 回頭條件數這個(計劃 RETIRE-IF 第 3 件)
+        out["events"].append(("guard-hint", _lint_new_hint_note(out["guard_hints"])))     # 回頭條件數這個、從這裡抽樣(計劃 RETIRE-IF 第 3 件)
     # 比對花的時間不算進檢查命令的預算:調小預算的專案,檢查命令不會因為比對先跑而被判「時間預算沒跑到」
     tools_deadline = deadline + (_time.monotonic() - t_guard) if deadline else None
     waivers, werr = _lint_waivers_load(repo_root)
@@ -72816,6 +72826,7 @@ _TG_LIMITS = ('Kotlin/Java:只認 Kotlin 與 Java 的 @Test 這類註記標的�
               'Kotlin/Java:規格閘紅燈版只保護某次跑紅時已經寫好的斷言(骨架之後才補、補完後沒再跑紅的不保護),判綠過的、逾時紅的不存(治理帳被 git 忽略的專案,壓過或 rebase 過的分支上舊的判綠紀錄不算;部分複製的專案治理帳進版控時不做判綠觀測),實作後第一次跑規格閘就手動把實作搬走造紅、之前沒判綠過的,紅燈版是實作後的內容',
               'Kotlin/Java:紅燈版比對時 expected 寫在註記資料列(@CsvSource)或同檔常數裡改值、expected 與被測呼叫同時改判不到,推送版出現同名多載時當找不到',
               'Kotlin/Java:tq/presence-only 只看新寫的測試(改動前沒有這支),只認 assertNotNull、assertThat(x) 後面整串鏈都是 isNotNull、isNotEmpty、isNotBlank、isPresent、Hamcrest 的 notNullValue 那四種寫法、assertTrue 或 assertFalse 的條件只問有沒有值、Kotest 的 shouldNotBeNull、shouldNotBeEmpty、shouldNotBe null;自寫的斷言輔助、assertAll 裡包的、satisfies 這類不判',
+              'C#:tq/presence-only 只看新寫的測試(改動前沒有這支),只認 NotNull、IsNotNull、NotEmpty、IsNotEmpty、Assert.That 的 Is.Not.Null 與 Is.Not.Empty、NotBeNull、NotBeEmpty、ShouldNotBeNull、ShouldNotBeEmpty;Assert.True(x != null)、NotBeNullOrEmpty、NotBeNullOrWhiteSpace、HaveValue、AreAllNotNull 這些不列(漏報),Assert.Collection 裡只檢查有值時會列(它其實驗了筆數)',
               'C#:自訂測試屬性(名字不以 Fact、Theory 結尾)、TUnit 的 [Arguments] 與 [Skip]、資料來源是成員或參數上的參數化刪值、C# 正式碼偵測測試環境、C# 規格閘紅燈版都不比',
               'C#:預期值的位置照各框架慣例(相等類第一個、Assert.That 第二個),寫反位置時那一句的期望值改動漏報;比較運算的 < 緊貼前面的識別字(a<b ? 1 : 2)會被當成泛型開頭,那一句的期望值改動也漏報;放在變數裡的訊息引數被改會誤報期望值被改;[assembly: DiscoverInternals] 寫在別支檔時 internal 的 MSTest 方法會被誤列不會執行',
               'C#:Assert.True(x == 5) 這種條件內的數字改動不報期望值被改;StringAssert 與其他非相等類只算條數',
@@ -107573,6 +107584,8 @@ def _choice_waive_target(repo_root, loc, note, diff=None):
         return _situation_rule_say(f"{_kill_esc(got[0])}:{got[1]} {what}——不用放行(lumos choice-points 看哪些行要處置)")
     row = (x["mutant"] or {}).get("row") or ""
     info = _situation_rule_point_seg(rr, at_sha, x, None, diff) if x["status"] == "mutant" and (x.get("mutant") or {}).get("identity") else {"why": None, "seg": None}
+    if info.get("why"):   # 降級照做要講,不然設定檔或帳壞了沒人知道
+        print(f"  提醒:這一行的判讀狀態讀不到({info['why']}),工具標記記成讀不到,放行照做", file=sys.stderr)
     st = (info.get("seg") or (None,))[0]
     return (f"{_CHOICE_WAIVE_PREFIX}{x['file']}:{x['fp']}", _CHOICE_KILL_GATE, x["file"], said[0], x["fp"], row, (x["decl"] or "")[:120],
             _choice_layer_tool_mark(info), _choice_layer_tried(st["doc"]) if st else None)   # 待複核的照樣給:跟〈要人處理的〉印同一份證據(代碼審 r1 正確性席 F5)
@@ -108239,7 +108252,8 @@ def _situation_rule_point_seg(rr, head, x, branch, diff):
         seg = _choice_seg_fill(sc, {key: x["mutant"]["identity"]["new_sha"]}).get(key)
     except (_ChoiceNoTool, _ChoiceUnverifiable, _KtSitUnverifiable, ValueError, TypeError, RecursionError, OSError,
             subprocess.TimeoutExpired) as e:   # TypeError、RecursionError:設定檔形狀壞掉(同 _platform_declares);這裡丟例外會連放行都做不了
-        out["why"] = f"守的測試算不出來:{_kill_esc(str(e))[:160] or e.__class__.__name__}"
+        shape = "設定檔 .lumos/config.json 的形狀讀不懂(例:平台的 profile 要是一個字串);" if isinstance(e, (TypeError, RecursionError)) else ""
+        out["why"] = f"守的測試算不出來:{shape}{_kill_esc(str(e))[:160] or e.__class__.__name__}"
         return out
     if time.monotonic() > deadline:
         out["why"] = "守的測試算不出來:逾時"

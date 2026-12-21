@@ -140921,7 +140921,12 @@ def t_tq_guard_presence_only_hint():
     check("S11 只有一條有值提醒:新增告警閘不擋、新增告警裡沒有它", not lv["blocked"] and not [c for c in lv["new"] if c["rule"] == "tq/presence-only"],
           (lv["blocked"], lv["new"]))
     check("S11 判定多一筆 guard_hints", [c.get("rule") for c in lv.get("guard_hints") or []] == ["tq/presence-only"], lv.get("guard_hints"))
-    check("S11 留一筆 guard-hint 帳", any(e[0] == "guard-hint" for e in lv["events"]), lv["events"])
+    hint = lv["guard_hints"][0]
+    check("S11 留一筆 guard-hint 帳,帶是哪一支(檔:行;撤除條件要抽樣,只記支數抽不出來)",
+          [e[1] for e in lv["events"] if e[0] == "guard-hint"] == [f"1 支:{_TQG_T}:{hint['line']}"], lv["events"])
+    many = [{"file": f"a/T{i}.cs", "line": i} for i in range(1, 23)]
+    check("S11 超過 20 支只列前 20 支、支數照實", m._lint_new_hint_note(many) == "22 支:" + "、".join(f"a/T{i}.cs:{i}" for i in range(1, 21)) + "…(另 2 支)",
+          m._lint_new_hint_note(many))
     out, err = io.StringIO(), io.StringIO()
     with redirect_stdout(out), redirect_stderr(err):
         m._cl_say_lint_ok_suppressed(lv)
@@ -141536,16 +141541,6 @@ def t_tq_guard_cs2_presence_only():
     守的錯:有值斷言名單漏、鏈上強斷言沒看、C# 的這條混進擋推送的候選。"""
     m = _tqg_module()
     root, _f, commit = _tqg_repo({"README.md": "x\n"})
-    if not hasattr(m, "_tg_split_hints"):
-        # 提醒通道還沒進主線(2026-12-21 編排者代裁):C# 這條暫時關掉,不報也不擋;至少不能落成會擋推送的候選。
-        # 通道進來後走下面那段,沒把語言表那格換回 _tg_cs_presence_only 就紅。
-        b = commit({_TQG_CS: _tqg_cs(_TQG_CS_BASE)})
-        h = commit({_TQG_CS: _tqg_cs(_TQG_CS_BASE, "    [Fact] public void N() { var r = sut.Run(); Assert.NotNull(r); }")})
-        got = [c["rule"] for c in _tqg_cands(root, b, h)]
-        check("S24 沒有提醒通道時 C# 只有有值斷言不落成擋推送的候選", "tq/presence-only" not in got, got)
-        check("S24 沒有提醒通道時語言表那格是關著的、判讀函式留著(打開只要換回那格)",
-              m._TG_LANG_OPS["csharp"]["presence_only"] is not m._tg_cs_presence_only and callable(m._tg_cs_presence_only), "")
-        return
     for body, want in (("var r = sut.Run(); Assert.NotNull(r);", True), ("var r = sut.Run(); r.Should().NotBeNull();", True),
                        ("var r = sut.Run(); Assert.That(r, Is.Not.Null);", True), ("Assert.NotNull(r); Assert.Equal(1, r.Id);", False),
                        ("r.Should().NotBeNull().And.Be(5);", False), ("Assert.NotNull(r); mock.Verify(m => m.Save());", False)):
@@ -141988,8 +141983,8 @@ def t_tq_guard_cs2_r1_waive_cycle():
 
 
 def t_tq_guard_cs2_r1_presence_fn():
-    """[代碼審 r1 S24] 暫時關著的 _tg_cs_presence_only 判讀本身照樣有測:只有有值斷言 → True;有相等比對、鏈上有 Be、有 Verify → False。
-    提醒通道進主線、語言表那格換回時不用重驗判讀。守的錯:判讀函式壞了沒人知道(那格關著時整條路沒跑)。"""
+    """[代碼審 r1 S24] _tg_cs_presence_only 判讀本身單獨測:只有有值斷言 → True;有相等比對、鏈上有 Be、有 Verify → False。
+    守的錯:判讀函式壞了,整條提醒通道的測試只看到結果、看不出壞在哪。"""
     m = _tqg_module()
     for body, want in (("var r = sut.Run(); Assert.NotNull(r);", True), ("var r = sut.Run(); r.Should().NotBeNull();", True),
                        ("var r = sut.Run(); Assert.That(r, Is.Not.Null);", True), ("Assert.NotNull(r); Assert.Equal(1, r.Id);", False),
@@ -187730,6 +187725,9 @@ def t_cs_choice_fix_config_bad_shapes():
                     continue
                 check(f"修 m1 純 Kotlin 專案、設定檔 {tag}:{name} 不丟例外,照常處理 {_CHOICE_MAIN} 第 5 行",
                       boom == "" and _cs_fix_handles(got, _CHOICE_MAIN), boom or f"{str(_cs_entry_norm(got))[:200]} {err[-200:]}")
+                if name == "放行" and "profile" in tag:   # 降級照做要講:不講的話設定檔壞了沒人知道(代碼審 r5 正確性 F2、世界 F4)
+                    check(f"修 m1 同上,{tag}:放行時講判讀狀態讀不到、原因指到設定檔,工具標記是讀不到",
+                          "判讀狀態讀不到" in err and ".lumos/config.json" in err and isinstance(got, tuple) and got[7] == "讀不到", f"{got!r} {err[-300:]}")
         (Path(root) / ".lumos" / "config.json").write_text(shapes[4][1], encoding="utf-8")
         try:
             (bad, out, _e, _f) = _cs_push(root, fake)
