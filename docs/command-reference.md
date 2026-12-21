@@ -96,7 +96,7 @@ Notes out of step with current state (drift):
 
 ```bash
 lumos drift scan [--json]        # health-check the whole graph for sentences out of step with current state; produces a to-fix list (no blocking, no ledger)
-lumos drift fix <node> <line> --kind <kind> [--dry-run]   # fix one item from the scan list with the tool (c1–c6, count); commit it together with the fix ledger
+lumos drift fix <node> <line> --kind <kind> [--dry-run]   # fix one item from the scan list with the tool (c1–c6, count, changed; changed replaces a revisit condition's code-body fingerprint with the current value); commit it together with the fix ledger
 lumos drift fix <issue> <line> --kind c2 --close --status <closed value> --reason "…"   # close an issue; blocked first if the summary still has an undecided decision or unhandled revisit conditions
 lumos drift ack <node> <line> --kind <kind> --reason "…"  # record that a line stays as is (counts once committed); --kind reread for rule lines flagged by the reread
 ```
@@ -188,6 +188,7 @@ These live in the project's `.lumos/config.json`. This table collects the switch
 | `stack_questions.gate` | answering stack performance questions before a push | all / high-only / off | all |
 | `note_shape.negation` | commit-time reminder to turn new negated status sentences into revisit conditions (also governed by `note_shape.gate`; off there turns it off too) | warn / off | warn |
 | `note_shape.tag_hints` | commit-time reminder about summary-line prefixes (also governed by `note_shape.gate`) | warn / off | warn |
+| `note_shape.lesson_hints` | commit-time reminder that new PITFALL / RULE lines state when the lesson applies and when it does not; lessons about editing tests or skipping must name "the test caught a real bug" (also governed by `note_shape.gate`) | warn / off | warn |
 | `note_shape.close_summary` | reminder when a note's status changes to a closed value but its summary is unchanged (also governed by `note_shape.gate`) | warn / off | warn |
 | `note_shape.wording` | commit-time reminder about new sentences: a line binding several tests, count sentences, etc. (also governed by `note_shape.gate`) | warn / off | warn |
 | `note_audit.gate` | note content audit (`note-audit check`; blocks only when the pre-push hook calls that command, which this toolkit's own hook does not) | block / warn / off | block |
