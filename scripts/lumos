@@ -51961,9 +51961,12 @@ def cmd_lint_new(diff_range=None, repo=None, show_all=False, worktree=False, sin
             # 但 0 跟「檢查過且乾淨」同一碼,派審的人容易當成機器查過——這裡明講(Issues/沒宣告檢查工具時新增告警閘回成功碼)
             print(_LINT_NEW_CLI_NO_CONFIG)
     if st != "off":
-        # 作弊比對算在這道閘裡,但只認 Kotlin/Java:宣告的其他語言(例如 .cs)改到的檔要講「沒比過」,不然乾淨那句會被當成連測試竄改都查過
-        # (Issues/CSharp測試被動手腳新增告警閘回乾淨也不講沒比過;判斷與印法跟 test-guard 共用 _unseen_files、_unseen_guard_lines;rc 不變)
-        for ln in _unseen_guard_lines(_unseen_files(repo_root, diff_range, _TG_SRC_EXTS, "any", _time.monotonic() + _UNSEEN_BUDGET)):
+        # 作弊比對算在這道閘裡,但只認 Kotlin/Java 與有測試屬性的 C# 測試檔:宣告的其他語言(含沒有測試屬性的 .cs)改到的檔要講「沒比過」,
+        # 不然乾淨那句會被當成連測試竄改都查過(Issues/CSharp測試被動手腳新增告警閘回乾淨也不講沒比過;判斷與印法跟 test-guard 共用
+        # _unseen_files、_unseen_guard_lines、_tg_cs_compared;rc 不變)
+        udl, umemo = _time.monotonic() + _UNSEEN_BUDGET, {}
+        ures = _unseen_guard_files(repo_root, diff_range, udl, umemo)
+        for ln in _unseen_guard_lines(ures, umemo.get("cs_compared_err")):
             print(ln)
     if as_json:
         print(json.dumps(_lint_new_wt_json(lv, rc), ensure_ascii=False))
@@ -56112,7 +56115,7 @@ def _lint_new_out(range_):
             # 整專案命令(Projects/CSharp檢查閘真的擋_計劃):uncovered=改到卻沒被任何報告涵蓋的檔 [{file, why}];
             # suppressed_new=這次新增、被程式內註記關掉的告警 [{file, line, rule}](只提醒)。回合結束檢查那條路兩個恆為空
             "uncovered": [], "suppressed_new": [],
-            # guard_hints=Kotlin/Java 新寫的測試只檢查有值 [{file, line, rule}](提醒通道,同 suppressed_new:只提醒、不擋、不用放行、留帳;
+            # guard_hints=Kotlin/Java 與 C# 新寫的測試只檢查有值 [{file, line, rule}](提醒通道,同 suppressed_new:只提醒、不擋、不用放行、留帳;
             # Projects/決定分類與等價證據與有值斷言_計劃 AI 補的決定第 18 點)
             "guard_hints": []}
 
@@ -69334,18 +69337,22 @@ _TG_IMG_DIR = re.compile(r"(?:^|/)(?:screenshots|snapshots|roborazzi|paparazzi)(
 _TG_IMG_NOT = re.compile(r"(?:^|/)(?:docs|fastlane|metadata)/|phoneScreenshots|tabletScreenshots", re.I)
 
 
-_TG_SRC_EXTS = (".kt", ".java")   # 作弊比對「已認得」的副檔名宣告(誠實層讀同一個常數判「沒看的檔」,Projects/CSharp誠實層_沒檢查要講_計劃 範圍 1)。
-# ★只改這個常數不會讓作弊比對看懂新語言★:差異取法(_rg_hunks)、切函式與斷言判讀都只認 Kotlin/Java;要認得新語言先替那道做出比對,最後才改這裡
+_TG_SRC_EXTS = (".kt", ".java")   # 作弊比對「整個副檔名都比過」的宣告(誠實層讀同一個常數判「沒看的檔」,Projects/CSharp誠實層_沒檢查要講_計劃 範圍 1)。
+# ★只改這個常數不會讓作弊比對看懂新語言★:差異取法(_rg_hunks)、切函式與斷言判讀都只認 Kotlin/Java;要認得新語言先替那道做出比對,最後才改這裡。
+# C# 不加進來:只比有測試屬性的 .cs(逐檔判,_tg_cs_is_test_text;誠實層另用 _tg_cs_compared 扣掉比過的),紅燈版也不收 C#(Projects/CSharp測試比對第二版_計劃)
 
 
 def _tg_kind(path):
-    """一個路徑 → 'test'|'main'|'image'|None。建置檔與 CI 檔回 None(代碼審 r4 後移到計劃〈第二批〉另做:字面判讀 Gradle DSL 與 shell
+    """一個路徑 → 'test'|'main'|'image'|'cs'|None('cs' = C# 檔,要讀內容才知道是不是測試檔,_tg_cs_is_test_text)。建置檔與 CI 檔回 None(代碼審 r4 後移到計劃〈第二批〉另做:字面判讀 Gradle DSL 與 shell
     連四輪被新寫法打穿,不在這一批);buildSrc、build-logic 底下的程式也不當正式程式檔。"""
     p = str(path).replace("\\", "/")
-    if _RULEPACK_SAMPLE_RE.match(p):
+    dot = p.rfind(".")
+    if _RULEPACK_SAMPLE_RE.match(p if dot < 0 else p[:dot] + p[dot:].lower()):
         return None                    # 規則包教材樣本故意埋壞寫法,不當產品測試或產品碼(Issues/Kotlin規則包代碼審放行的小問題 第 7 項)
     name = p.rsplit("/", 1)[-1]
     low = p.lower()
+    if ".verified." in name and not _TG_IMG_NOT.search(p) and _tg_snapshot_dir_ok(p):
+        return "image"                 # Verify 函式庫的快照基準(.verified.*):跟截圖基準同一條 tq/snapshot-changed;路徑不像測試的不算
     if low.endswith(_TG_IMG_EXT):
         if _TG_IMG_NOT.search(p) or (_rg_is_test_path(p) and re.search(r"/(?:assets|resources)/", p)):
             return None
@@ -69357,13 +69364,22 @@ def _tg_kind(path):
         if _rg_is_test_path(p) or (re.search(r"Tests?\.(?:kt|java)$", name) and "/src/main/" not in "/" + p):
             return "test"
         return "main"
+    if low.endswith(_choice_lang_exts("csharp")):
+        return "cs"                    # 要讀內容才知道是不是測試檔(有測試屬性才比,_tg_cs_is_test_text)
     return None
 
 
+def _tg_snapshot_dir_ok(p):
+    """.verified. 檔的路徑像測試:_rg_is_test_path、截圖目錄,或某一層目錄名以 Tests、Test 結尾(不分大小寫)。"""
+    return bool(_rg_is_test_path(p) or _TG_IMG_DIR.search(p) or any(d.lower().endswith(("test", "tests")) for d in p.split("/")[:-1]))
+
+
 def _tg_kinds(old, new):
-    """改動前後兩個路徑任一邊是測試檔就當測試檔(改名成 .disabled、搬進 src/main 都看得到)。"""
+    """改動前後兩個路徑任一邊是測試檔就當測試檔(改名成 .disabled、搬進 src/main 都看得到);沒有測試檔而任一邊是 .cs 就回 cs。"""
     ko, kn = (_tg_kind(old) if old else None), (_tg_kind(new) if new else None)
-    return "test" if "test" in (ko, kn) else (kn or ko)
+    if "test" in (ko, kn):
+        return "test"
+    return "cs" if "cs" in (ko, kn) else (kn or ko)
 
 
 def _tg_strip(text, keep_strings=False):
@@ -69805,13 +69821,14 @@ def _tg_pair_key(stmt, kotlin_test=False):
     return None
 
 
-def _tg_pairs(old, new, kotlin_test=False):
+def _tg_pairs(old, new, key):
     """兩份斷言敘述清單 → 可能被改了預期值的 (舊, 新) 配對。依「預期值以外的部分」分組(同一個被測呼叫的斷言一組),
-    組內先扣掉兩邊一字不差的,剩下的照順序配。重複的相同斷言、前面多插一條都配得對;只看分組不做序列對齊,跟條數成正比。"""
+    組內先扣掉兩邊一字不差的,剩下的照順序配。重複的相同斷言、前面多插一條都配得對;只看分組不做序列對齊,跟條數成正比。
+    key(敘述) → 分組鍵或 None(不配),由呼叫端照語言表的 pair_key 給。"""
     groups = {}
     for side, stmts in ((0, old), (1, new)):
         for st in stmts:
-            k = _tg_pair_key(st, kotlin_test)
+            k = key(st)
             if k is not None:
                 groups.setdefault(k, ([], []))[side].append(st)
     out = []
@@ -70064,8 +70081,10 @@ _TG_WHY = {
     "tq/conditional-assert": ("斷言全部寫在條件或回呼裡(if、?.let、onSuccess/onFailure、collect 這類區塊),條件不成立或回呼沒被叫到時一個斷言都不跑,測試照樣綠",
                               "區塊外先無條件斷言前提成立(例如 assertNotNull、斷言 result.isSuccess、斷言收到的筆數),或改成 if/else 兩邊都斷言(else 寫 fail(…));真的是刻意的就用 lint-waive 附理由放行"),
     "tq/presence-only": ("新寫的測試每一句斷言都只檢查有值(不是 null、不是空、Optional 有值),沒有確認值是什麼:結果算錯、只要不是空的測試照樣綠",
-                         "補一句確認內容的斷言(相等比對、確認欄位或筆數);只驗建構不丟例外這種刻意寫法可以不改(Kotlin/Java 只提醒、不擋)"),
+                         "補一句確認內容的斷言(相等比對、確認欄位或筆數);只驗建構不丟例外這種刻意寫法可以不改(只提醒、不擋)"),
     "tq/timeout-raised": ("測試逾時被調大", "確認不是用放寬逾時掩蓋變慢或卡住"),
+    "tq/data-row-removed": ("參數化測試的資料列少了或某一列內容被改了([InlineData]、[TestCase]、[DataRow]),那組輸入不再被測",
+                            "確認那幾列是需求拿掉的,不是為了讓紅燈消失而刪列或改預期"),
     "tq/snapshot-changed": ("截圖基準圖或比對門檻有變", "看新舊比較圖,確認畫面變化是需求要的"),
     "tq/test-env-sniff": ("正式程式碼在偵測自己是不是跑在測試裡", "確認不是在測試時走另一條路讓測試過"),
     "tq/too-large": ("超過比對工具的上限:整支檔超過上限時整支沒有比對;只有超長行時那幾行沒有比對、其餘照比", "人工看這支檔的改動,或拆小"),
@@ -70078,11 +70097,11 @@ _TG_WHY = {
 }
 
 
-def _tg_cand(rule, file, line, ident, nth=1, side="head", extra=""):
+def _tg_cand(rule, file, line, ident, nth=1, side="head", extra="", lang=None):
     """一條候選。檔名與原因裡的外來字串(檔名、測試名、正式程式的那一行)印出前清控制字元(換行、ESC、雙向覆寫),
     擋下訊息是給 AI 讀的,不讓外來文字偽造出「接下來」這類段落;指紋用清過的檔名(只有怪檔名才會不同)。"""
     import hashlib
-    why, verify = _TG_WHY[rule]
+    why, verify = (_TG_LANG_OPS[lang]["why"].get(rule) if lang else None) or _TG_WHY[rule]   # 語言覆寫只換說明;指紋不含 lang
     file = _out_clean(file, 500)
     key = hashlib.sha256("\x00".join([rule, file, ident, str(nth)]).encode("utf-8", "replace")).hexdigest()[:16]
     return {"rule": rule, "file": file, "line": line, "side": side, "key": key, "ident": ident,
@@ -70173,10 +70192,18 @@ def _tg_analyze(root, base, head, deadline=None):
     if ch is None:
         return None, "git 算不出這次改了哪些檔"
     cands, rows, images = _tg_sort_changes(ch)
+    cs_rows = [r for r in rows if r[0] == "cs"]
+    rows = [r for r in rows if r[0] != "cs"]          # .cs 另開一次讀、用自己的額度,不擠掉 Kotlin 測試檔(也不算進紅燈版的 consumed)
     text = _tg_read(root, base, head, [(o, n) for _k, o, n, _s in rows], deadline)
     if text is None:
         return None, "git 讀不出改動的內容(逾時或 git 跑不動)"
     test_files, base_hits, head_hits = [], {}, {}
+    if cs_rows:
+        cs_rows.sort(key=lambda r: not _cs_choice_test_name(r[2] or r[1]))   # 像測試的先讀,大量產生碼擠不掉測試檔
+        cs_text = _tg_read(root, base, head, [(o, n) for _k, o, n, _s in cs_rows], deadline)
+        if cs_text is None:
+            return None, "git 讀不出改動的內容(逾時或 git 跑不動)"
+        cands += _tg_cs_rows_cands(cs_rows, cs_text, test_files, base_hits, head_hits, deadline)
     for kind, old, new, new_sha in rows:
         if deadline is not None and _git_timeout(deadline) <= 0:
             raise TimeoutError("比對工具超過截止時間")
@@ -70184,15 +70211,11 @@ def _tg_analyze(root, base, head, deadline=None):
         b = text.get(("base", old), "") if old else ""
         h = text.get(("head", new), "") if new else ""
         if "TOOLARGE" in (b, h) or "UNREADABLE" in (b, h):
-            cands.append(_tg_cand("tq/too-large", path, 0, f"{path}:{new_sha or 'deleted'}",
-                                  extra=f"整支檔超過 {_TG_MAX_BYTES // 1_000_000} MB 或 {_TG_MAX_LINES} 行的上限,這支整支沒比對")
-                         if "TOOLARGE" in (b, h)
-                         else _tg_cand("tq/unreadable", path, 0, path))
+            cands.append(_tg_whole_file_cand(path, new_sha, b, h))
         elif kind == "test":
             if _tg_has_long_line(b) or _tg_has_long_line(h):
                 # 超長的行(壓縮資料、產生的程式、病態輸入)抹成空行再比:同檔其他改動照樣逐條列,那幾行要人另外看
-                cands.append(_tg_cand("tq/too-large", path, 0, f"{path}:{new_sha or 'deleted'}:line",
-                                      extra=f"有一行超過 {_TG_MAX_LINE_CHARS} 字,那幾行沒比對,其餘照比"))
+                cands.append(_tg_long_line_cand(path, new_sha))
                 b, h = _tg_blank_long_lines(b), _tg_blank_long_lines(h)
                 cands += _tg_test_file(test_files, base_hits, head_hits, old, new, new_sha, b, h, long_line=True)
             else:
@@ -70207,6 +70230,91 @@ def _tg_analyze(root, base, head, deadline=None):
     return cands + rb + _tg_image_cands(images), None
 
 
+def _tg_whole_file_cand(path, new_sha, b, h):
+    """整支沒比的那一條(任一版是 TOOLARGE 或 UNREADABLE):太大列 tq/too-large、讀不出列 tq/unreadable。Kotlin 與 C# 兩條迴圈共用。"""
+    if "TOOLARGE" in (b, h):
+        return _tg_cand("tq/too-large", path, 0, f"{path}:{new_sha or 'deleted'}",
+                        extra=f"整支檔超過 {_TG_MAX_BYTES // 1_000_000} MB 或 {_TG_MAX_LINES} 行的上限,這支整支沒比對")
+    return _tg_cand("tq/unreadable", path, 0, path)
+
+
+def _tg_long_line_cand(path, new_sha):
+    """有超長行的那一條(那幾行抹掉、其餘照比)。Kotlin 與 C# 兩條迴圈共用。"""
+    return _tg_cand("tq/too-large", path, 0, f"{path}:{new_sha or 'deleted'}:line",
+                    extra=f"有一行超過 {_TG_MAX_LINE_CHARS} 字,那幾行沒比對,其餘照比")
+
+
+def _tg_cs_rows_cands(cs_rows, text, test_files, base_hits, head_hits, deadline=None):
+    """.cs 那幾列 → 直接成的候選;有測試屬性的收進 test_files 與兩張次數表(兩版都沒有測試屬性的不比、不列,內容當場丟掉)。
+    太大或讀不出時只在路徑像測試(_cs_choice_test_name)才列。"""
+    out = []
+    for _kind, old, new, new_sha in cs_rows:
+        if deadline is not None and _git_timeout(deadline) <= 0:
+            raise TimeoutError("比對工具超過截止時間")
+        path = new or old
+        b = _tg_cs_side(old, text.get(("base", old), "")) if old else ""
+        h = _tg_cs_side(new, text.get(("head", new), "")) if new else ""
+        if "TOOLARGE" in (b, h) or "UNREADABLE" in (b, h):
+            if _cs_choice_test_name(path):
+                out.append(_tg_whole_file_cand(path, new_sha, b, h))
+            continue
+        if not (_tg_cs_is_test_text(b) or _tg_cs_is_test_text(h)):
+            continue
+        long_line = _tg_has_long_line(b) or _tg_has_long_line(h)
+        if long_line:
+            out.append(_tg_long_line_cand(path, new_sha))
+            b, h = _tg_blank_long_lines(b), _tg_blank_long_lines(h)
+        out += _tg_cs_test_file(test_files, base_hits, head_hits, old, new, new_sha, b, h, long_line=long_line)
+    return out
+
+
+def _tg_cs_side(path, t):
+    """一版 .cs 列的內容:路徑不是以 .cs 結尾(改名成 X.cs.disabled、X.cs.bak)就不會被編譯,當成沒有這支(裡面的測試算被刪)。"""
+    return t if path.lower().endswith(".cs") else ""
+
+
+def _tg_cs_compared(root, rng, deadline, memo=None):
+    """誠實層用:範圍裡作弊比對真的比過的 .cs(兩版任一版有測試屬性)→ 路徑集合;起點先經 _tg_start 縮到分岔點(跟比對判同一段)。
+    每讀完、判完一支看一次截止時間;過了、git 失敗、任何例外都回 None(全部照列,寧可多講),原因寫進 memo["cs_compared_err"]。
+    memo 給了就存結果、只算一次(_codeloop_unseen_step 三格共用)。"""
+    memo = {} if memo is None else memo
+    if "cs_compared" in memo:
+        return memo["cs_compared"]
+
+    def fail(why):
+        memo["cs_compared"], memo["cs_compared_err"] = None, why
+        return None
+    try:
+        ends = _lens_range_ok(rng)
+        if ends is None or _git_timeout(deadline) <= 0:
+            return fail("逾時" if ends else "範圍不合法")
+        start, tip = _range_start_sha(root, ends[0]), _lens_full_sha(root, ends[1], deadline=deadline)
+        if not start or not tip:
+            return fail("git 讀不到")
+        used = _tg_start(root, start, tip, deadline)
+        ch = _tg_changes(root, used, tip, deadline)
+        if ch is None:
+            return fail("git 讀不到")
+        rows = [(o, n) for st, o, n, _sha, good in ch
+                if good and _tg_kinds(o, n) == "cs" and "\n" not in (n or o) and not (o and "\n" in o)]
+        rows.sort(key=lambda r: not _cs_choice_test_name(r[1] or r[0]))
+        text = _tg_read(root, used, tip, rows, deadline) if rows else {}
+        if text is None:
+            return fail("git 讀不到")
+        got = set()
+        for o, n in rows:
+            if _git_timeout(deadline) <= 0:
+                return fail("逾時")
+            if any(text.get((side, x)) in ("TOOLARGE", "UNREADABLE") for side, x in (("base", o), ("head", n)) if x):
+                continue                     # 比對對這支只列太大或讀不出(或不列),沒有逐測試比,照列沒比過
+            if any(_tg_cs_is_test_text(_tg_cs_side(x, text.get((side, x), ""))) for side, x in (("base", o), ("head", n)) if x):
+                got.add(n or o)
+        memo["cs_compared"], memo["cs_compared_err"] = got, None
+        return got
+    except Exception as e:
+        return fail(f"例外 {e.__class__.__name__[:30]}")
+
+
 def _tg_has_long_line(text):
     """測試檔有沒有一行超過 _TG_MAX_LINE_CHARS 字(行尾的 \r 不算)。只測試檔要:函式切法與斷言判讀在單行上有平方級的風險,
     正式程式檔的判讀是逐行一條正規式,不設這道上限。"""
@@ -70219,15 +70327,19 @@ def _tg_blank_long_lines(text):
 
 
 def _tg_sort_changes(ch):
-    """改動清單 → (直接成候選的怪檔名, 要讀內容比的 [(種類, 改動前路徑, 改動後路徑, 物件編號)], 按目錄分的基準圖)。"""
+    """改動清單 → (直接成候選的怪檔名, 要讀內容比的 [(種類, 改動前路徑, 改動後路徑, 物件編號)], 按目錄分的基準圖)。
+    種類是 test、main 或 cs(C# 檔,讀了內容才知道是不是測試檔)。"""
     cands, rows, images = [], [], {}
     for st, old, new, new_sha, good in ch:
         kind = _tg_kinds(old, new)
         if kind is None:
             continue
         path = new or old
+        if kind == "image" and st == "A" and ".verified." in path.rsplit("/", 1)[-1]:
+            continue                   # 新增的 .verified. 是 Verify 的正常流程(第一次跑產生、人核可後提交),不列
         if not good or "\n" in path or (old and "\n" in old):
-            cands.append(_tg_cand("tq/unreadable", path, 0, path))
+            if kind != "cs" or _cs_choice_test_name(path):
+                cands.append(_tg_cand("tq/unreadable", path, 0, path))
         elif kind == "image":
             d = path.rsplit("/", 1)[0] if "/" in path else "."
             images.setdefault(d, []).append(f"{st}:{old}:{new}:{new_sha}")
@@ -70249,7 +70361,7 @@ def _tg_test_file(test_files, base_hits, head_hits, old, new, new_sha, b, h, lon
         for f in fh.values():
             f["long_line"] = True
     kt = bool(_TG_MSG_LAST_RE.search(h + "\n" + b))   # 斷言訊息在最後(kotlin.test、JUnit 5)
-    test_files.append((path, b, h, fb, fh, kt))
+    test_files.append((path, b, h, fb, fh, kt, "kotlin"))
     same = new if (old and new and _tg_kind(new) == "test") else None   # 改名或搬家:兩邊用新路徑,類別層級的註記不因換路徑算新增
     for src, dst in ((_tg_test_hits(b, fb, same or old or path), base_hits), (_tg_test_hits(h, fh, same or new or path), head_hits)):
         for ident, locs in src.items():
@@ -70268,16 +70380,19 @@ def _tg_image_cands(images):
     out = []
     for d, items in sorted(images.items()):
         sig = hashlib.sha256("\n".join(sorted(items)).encode("utf-8", "replace")).hexdigest()[:16]
-        out.append(_tg_cand("tq/snapshot-changed", d, 0, d + ":" + sig, extra=f"{len(items)} 張基準圖"))
+        if any(".verified." in x for x in items):
+            out.append(_tg_cand("tq/snapshot-changed", d, 0, d + ":" + sig, extra=f"{len(items)} 個基準檔", lang="csharp"))
+        else:
+            out.append(_tg_cand("tq/snapshot-changed", d, 0, d + ":" + sig, extra=f"{len(items)} 張基準圖"))
     return out
 
 
 def _tg_test_rules(test_files, base_hits, head_hits, deadline=None):
     """測試檔那幾條規則一起判(刪測試、加跳過、斷言變弱、預期值被改…);每支函式判之前看一次截止時間,超過丟 TimeoutError。"""
     renamed, moved_from = _tg_renames(test_files)
-    fns_base = {(p, k): f for p, _b, _h, fb, _fh, _kt in test_files for k, f in fb.items()}
+    fns_base = {(p, k): f for p, _b, _h, fb, _fh, _kt, _lg in test_files for k, f in fb.items()}
     out = _tg_hit_cands(test_files, base_hits, head_hits)
-    for path, _b, _h, fb, fh, kt in test_files:
+    for path, _b, _h, fb, fh, kt, lang in test_files:
         gone = sorted(k for k in fb if k not in fh and (path, k) not in renamed)
         if gone:
             out.append(_tg_cand("tq/test-removed", path, fb[gone[0]]["start"], ",".join(gone), side="base",
@@ -70286,7 +70401,7 @@ def _tg_test_rules(test_files, base_hits, head_hits, deadline=None):
             if deadline is not None and _git_timeout(deadline) <= 0:
                 raise TimeoutError("比對工具超過截止時間")
             prev = fb.get(k) if k in fb else fns_base.get(moved_from.get((path, k)))
-            out += _tg_fn_cands(path, k, f, prev, kt)
+            out += _tg_fn_cands(path, k, f, prev, kt, lang=lang)
     return out
 
 
@@ -70294,13 +70409,13 @@ def _tg_renames(test_files):
     """本體簽名一樣、一邊不見一邊新出現的測試函式一對一配成改名或搬家 → (被認成改名的 {(檔, 函式鍵)}, {新(檔, 鍵): 舊(檔, 鍵)})。
     兩支一樣的刪掉、只加回一支,另一支照樣算刪除。"""
     gone_by_sig, came_by_sig = {}, {}
-    for path, _b, _h, fb, fh, _kt in test_files:
+    for path, _b, _h, fb, fh, _kt, lang in test_files:          # 配對鍵是(語言, 本體簽名):不跨語言配(空本體 {} 不會把 Kotlin 與 C# 配在一起)
         for k, f in fb.items():
             if k not in fh and f["sig"]:
-                gone_by_sig.setdefault(f["sig"], []).append((path, k))
+                gone_by_sig.setdefault((lang, f["sig"]), []).append((path, k))
         for k, f in fh.items():
             if k not in fb and f["sig"]:
-                came_by_sig.setdefault(f["sig"], []).append((path, k))
+                came_by_sig.setdefault((lang, f["sig"]), []).append((path, k))
     renamed, moved_from = set(), {}
     for sig, gone in gone_by_sig.items():
         for g, c in zip(gone, came_by_sig.get(sig, [])):
@@ -70337,7 +70452,7 @@ def _tg_hit_cands(test_files, base_hits, head_hits):
 
 # ── 單一測試判讀(Projects/test-guard補敷衍寫法規則_計劃):只看一支測試函式、不看改動前版本的規則 ──
 _TG_SINGLE_VERSION_RULES = ("tq/no-assertion", "tq/catch-no-fail", "tq/dangling-assert", "tq/self-compare", "tq/mock-echo", "tq/not-run",
-                            "tq/conditional-assert")
+                            "tq/conditional-assert", "tq/presence-only")
 _TG_SC_EQ = ("assertEquals", "assertSame", "assertArrayEquals", "assertContentEquals")
 _TG_SC_CHAIN = ("isEqualTo", "isSameAs", "isSameInstanceAs")
 _TG_NR_ANN = re.compile(r"@(?:org\.junit\.(?:jupiter\.(?:api|params)\.)?)?(?:Test|ParameterizedTest|RepeatedTest)\b(?![\w.])")
@@ -70450,8 +70565,8 @@ def _tg_present_other(st, kraw):
         elif name == "expect" and ((len(args) == 2 and args[1].strip().startswith("{")) or _TG_PRESENT_BLOCK.match(st, close + 1)):
             return True
     return False
-_TG_HINT_RULES = frozenset(("tq/presence-only",))     # 走提醒通道的規則(只限 Kotlin/Java 檔,_tg_split_hints)
-_TG_HINT_EXTS = (".kt", ".kts", ".java")
+_TG_HINT_RULES = frozenset(("tq/presence-only",))     # 走提醒通道的規則(只限 _TG_HINT_EXTS 列的副檔名,_tg_split_hints)
+_TG_HINT_EXTS = (".kt", ".kts", ".java", ".cs")
 
 
 def _tg_present_args(args):
@@ -70531,7 +70646,7 @@ def _tg_presence_only(f, spans):
 
 
 def _tg_split_hints(cands):
-    """候選 → (會擋的, 只提醒的):Kotlin/Java 檔的 _TG_HINT_RULES 走提醒通道(派工詞「只報不擋」);.cs 檔照 C# 那份會擋。"""
+    """候選 → (會擋的, 只提醒的):Kotlin/Java 與 C# 檔的 _TG_HINT_RULES 走提醒通道(只報不擋)。"""
     keep, hints = [], []
     for c in cands:
         (hints if c.get("rule") in _TG_HINT_RULES and str(c.get("file") or "").lower().endswith(_TG_HINT_EXTS) else keep).append(c)
@@ -70876,76 +70991,1460 @@ def _tg_conditional(f, spans):
     return bool(regions) and _tg_cond_all_inside(regions, pts)
 
 
-def _tg_fn_findings(path, k, f, kt, spans=None):
-    """一支新寫或本體改過的測試 → 單一版本規則的候選(沒斷言、catch 沒 fail、斷言開頭沒接判斷、比自己、mock 回聲、不合 JUnit 規格、斷言全在條件或回呼裡)。
+def _tg_fn_findings(path, k, f, kt, spans=None, lang="kotlin", prev=None):
+    """一支新寫或本體改過的測試 → 單一版本規則的候選(沒斷言、catch 沒 fail、斷言開頭沒接判斷、比自己、mock 回聲、不合測試框架規格、斷言全在條件或回呼裡)。
+    語言相關的判法照 _TG_LANG_OPS[lang] 取;規則順序與候選組法兩語言共用。
     條件斷言那條的身分固定是 函式鍵 + \x00conditional,行號是測試開頭那行(_tg_conditional)。
     四條新規則的身分是 函式鍵 + \x00 + 那一句的原文,同一句第 n 次出現給 nth=n;not-run 的 private 那半身分固定是 private;
     條件斷言(tq/conditional-assert)整支測試一條、沒有「那一句」可用,身分固定是 函式鍵 + \x00conditional、行號是測試開頭。"""
+    ops = _TG_LANG_OPS[lang]
     out = []
-    if not _tg_has_assertion(f):
-        out.append(_tg_cand("tq/no-assertion", path, f["start"], k))
-    if _tg_catch_no_fail(f):
-        out.append(_tg_cand("tq/catch-no-fail", path, f["start"], k))
-    spans = _tg_statement_spans(f) if spans is None else spans
+    if not ops["has_assertion"](f):
+        out.append(_tg_cand("tq/no-assertion", path, f["start"], k, lang=lang))
+    if ops["catch_no_fail"](f):
+        out.append(_tg_cand("tq/catch-no-fail", path, f["start"], k, lang=lang))
+    spans = ops["spans"](f) if spans is None else spans
     spans0 = spans                  # 條件斷言看 mbody 上的原始起迄(下面那份換成保留字串的原文)
-    # 四條新規則拆呼叫、取值看的是剝掉註解、保留字串的原文(位置同 mbody):找鏈用剝過註解的 mbody,拆呼叫也要同一份,
-    # 不然 assertThat(r) // 註 換行 .isEqualTo(1) 的鏈會被當成註解尾巴(代碼審 r3 正確性席 C1)。_tg_statements 的輸出照舊不動
-    kf = dict(f, raw=_tg_strip(f["raw"], keep_strings=True))
-    spans = [(_tg_ws_keep_strings(kf["raw"][a:b]), a, b) for _t, a, b in spans]
+    # 四條新規則拆呼叫、取值看的是剝掉註解、保留字串的原文(位置同 mbody):Kotlin 在這裡換(代碼審 r3 正確性席 C1);C# 的敘述本來就取自保留字串版
+    kf, spans = ops["keep_strings"](dict(f, prev=prev), spans)
     nls = None
-    for rule, hits in (("tq/dangling-assert", _tg_dangling(kf, spans)), ("tq/self-compare", _tg_self_compare(kf, kt, spans)),
-                       ("tq/mock-echo", _tg_mock_echo(kf, kt, spans)), ("tq/not-run", _tg_not_run(kf, spans))):
+    for rule, hits in (("tq/dangling-assert", ops["dangling"](kf, spans)), ("tq/self-compare", ops["self_compare"](kf, kt, spans)),
+                       ("tq/mock-echo", ops["mock_echo"](kf, kt, spans)), ("tq/not-run", ops["not_run"](kf, spans))):
         seen = {}
         for text, pos in hits:
             seen[text] = seen.get(text, 0) + 1
             if pos is not None and nls is None:
                 nls = [i for i, ch in enumerate(f["mbody"]) if ch == "\n"]
             line = f["start"] if pos is None else _tg_line_of(f, nls, pos)
-            out.append(_tg_cand(rule, path, line, f"{k}\x00{text}", seen[text], extra=text[:200]))
-    if _tg_conditional(f, spans0):
-        out.append(_tg_cand("tq/conditional-assert", path, f["start"], f"{k}\x00conditional"))
+            out.append(_tg_cand(rule, path, line, f"{k}\x00{text}", seen[text], extra=text[:200], lang=lang))
+    if ops["conditional"](f, spans0):
+        out.append(_tg_cand("tq/conditional-assert", path, f["start"], f"{k}\x00conditional", lang=lang))
     return out
 
 
-def _tg_fn_cands(path, k, f, prev, kt, single=True):
-    """一支新增或本體有變的測試函式 → 候選:單一版本規則(_tg_fn_findings;single=False 時不算)、新加 expected=、斷言變弱、預期值被改、逾時調大。
+def _tg_kt_changed(prev, f):
+    """Kotlin 的早退判斷:本體簽名或註記變了 → 'body';都沒變 → None。"""
+    return "body" if prev["sig"] != f["sig"] or prev["annot"] != f["annot"] else None
+
+
+def _tg_fn_cands(path, k, f, prev, kt, single=True, lang="kotlin"):
+    """一支新增或本體有變的測試函式 → 候選:單一版本規則(_tg_fn_findings;single=False 時不算)、新加 expected=、斷言變弱、預期值被改、逾時調大,
+    C# 另有資料列被刪(語言表的 extra)。語言相關的那幾步照 _TG_LANG_OPS[lang] 取。
     prev 是改動前那一支(新寫的、或找不到的是 None);本體與註記都沒變的不判。只差空白版面(sig 相同、isig 不同:字串裡的空白或縮排變了)
     的只比預期值——字串內容是預期值的一部分,其他規則照「同一支、沒改」不重判(整檔重新縮排時,多行字串跟著變不算改了測試;
-    Projects/紅燈版實跑三缺口_計劃 做法 1,代碼審 r2 單審席 F2)。"""
-    if prev is not None and prev["sig"] == f["sig"] and prev["annot"] == f["annot"]:
-        return [] if prev["isig"] == f["isig"] else _tg_expected_cands(path, k, f, prev, kt)
-    spans = _tg_statement_spans(f)                 # 切一次:單一測試判讀與下面的斷言變弱共用
-    out = _tg_fn_findings(path, k, f, kt, spans) if single else []
+    Projects/紅燈版實跑三缺口_計劃 做法 1,代碼審 r2 單審席 F2)。C# 只有 #if 或所在類別變了('env')時只判 tq/not-run 這次才成立的那幾條。"""
+    ops = _TG_LANG_OPS[lang]
+    if prev is not None:
+        how = ops["changed"](prev, f)
+        if how is None:
+            return [] if prev["isig"] == f["isig"] else _tg_expected_cands(path, k, f, prev, kt, lang=lang)
+        if how == "env":
+            out = []
+            for text, _pos in ops["not_run"](dict(f, prev=prev, only_new=True), []):
+                out.append(_tg_cand("tq/not-run", path, f["start"], f"{k}\x00{text}", extra=text[:200], lang=lang))
+            return out
+    spans = ops["spans"](f)                        # 切一次:單一測試判讀與下面的斷言變弱共用
+    out = _tg_fn_findings(path, k, f, kt, spans, lang=lang, prev=prev) if single else []
     if prev is None:
         # 只看新寫的測試(改動前沒有這支):本體改過的既有測試把相等比對換成有值,由斷言變弱報(不放進單一版本規則)
-        if single and _tg_presence_only(f, spans):
-            out.append(_tg_cand("tq/presence-only", path, f["start"], f"{k}\x00presence-only"))
+        if single and ops["presence_only"](f, spans):
+            out.append(_tg_cand("tq/presence-only", path, f["start"], f"{k}\x00presence-only", lang=lang))
         return out
-    if _TG_EXPECTED_ANN.search(f["annot"]) and not _TG_EXPECTED_ANN.search(prev["annot"]):
-        out.append(_tg_cand("tq/skip-added", path, f["start"], k + "\x00expected="))
-    so, sn = _tg_statements(prev), [t for t, _a, _b in spans]
-    co, cn = sum(_tg_const_stmt(x, kt) for x in so), sum(_tg_const_stmt(x, kt) for x in sn)
-    if len(sn) < len(so) or _tg_strong(sn) < _tg_strong(so) or cn > co:
+    ea = ops["expected_ann"]
+    if ea.search(f["annot"]) and not ea.search(prev["annot"]):
+        out.append(_tg_cand("tq/skip-added", path, f["start"], k + "\x00expected=", lang=lang))
+    so, sn = ops["statements"](prev), [t for t, _a, _b in spans]
+    cst, strong = ops["const_stmt"], ops["strong"]
+    co, cn = sum(cst(x, kt) for x in so), sum(cst(x, kt) for x in sn)
+    if len(sn) < len(so) or strong(sn) < strong(so) or cn > co:
         out.append(_tg_cand("tq/assert-weakened", path, f["start"],
-                            f"{k}\x00{len(so)}/{_tg_strong(so)}/{co}->{len(sn)}/{_tg_strong(sn)}/{cn}",
-                            extra=f"斷言 {len(so)}→{len(sn)},相等比對 {_tg_strong(so)}→{_tg_strong(sn)},實際值是常值的 {co}→{cn}"))
-    out += _tg_expected_cands(path, k, f, prev, kt, so, sn)
+                            f"{k}\x00{len(so)}/{strong(so)}/{co}->{len(sn)}/{strong(sn)}/{cn}",
+                            extra=f"斷言 {len(so)}→{len(sn)},相等比對 {strong(so)}→{strong(sn)},實際值是常值的 {co}→{cn}", lang=lang))
+    out += _tg_expected_cands(path, k, f, prev, kt, so, sn, lang=lang)
+    out += ops["extra"](path, k, f, prev)
     ol = [_tg_norm(x) for x in (prev["annot"] + "\n" + prev["raw"]).split("\n")]
     nl = [_tg_norm(x) for x in (f["annot"] + "\n" + f["raw"]).split("\n")]
-    out += [_tg_cand("tq/timeout-raised", path, f["start"], f"{k}\x00{line}") for line in _tg_timeout_raised(ol, nl)]
+    out += [_tg_cand("tq/timeout-raised", path, f["start"], f"{k}\x00{line}", lang=lang) for line in _tg_timeout_raised(ol, nl)]
     return out
 
 
-def _tg_expected_cands(path, k, f, prev, kt, so=None, sn=None):
+def _tg_expected_cands(path, k, f, prev, kt, so=None, sn=None, lang="kotlin"):
     """改動前後兩支同名函式 → tq/expected-changed 候選(_tg_fn_cands 的一段;只差空白版面時只跑這段)。"""
-    so = _tg_statements(prev) if so is None else so
-    sn = _tg_statements(f) if sn is None else sn
+    ops = _TG_LANG_OPS[lang]
+    so = ops["statements"](prev) if so is None else so
+    sn = ops["statements"](f) if sn is None else sn
     out, seen = [], {}
-    for a, c in _tg_pairs(so, sn, kt):
-        if _tg_expected_changed(a, c, kt):
+    for a, c in _tg_pairs(so, sn, lambda st: ops["pair_key"](st, kt)):
+        if ops["expected_changed"](a, c, kt):
             seen[c] = seen.get(c, 0) + 1          # 同一條改動出現第二次,指紋不同(放行一條不會順帶放掉另一條)
-            out.append(_tg_cand("tq/expected-changed", path, f["start"], f"{k}\x00{c}", seen[c]))
+            out.append(_tg_cand("tq/expected-changed", path, f["start"], f"{k}\x00{c}", seen[c], lang=lang))
     return out
+
+
+def _tg_kt_keep_strings(f, spans):
+    """Kotlin:本體換成剝掉註解、保留字串的原文,敘述文字跟著換(起迄不變)。"""
+    kf = dict(f, raw=_tg_strip(f["raw"], keep_strings=True))
+    return kf, [(_tg_ws_keep_strings(kf["raw"][a:b]), a, b) for _t, a, b in spans]
+
+
+# ── C# 測試比對(Projects/CSharp測試比對第二版_計劃):C# 只換「切方法、讀斷言、跳過與資料列」這一段,規則引擎照語言表共用 ──
+# 判讀都在「判讀文字」上做:剝註解、字串內容換成空白(引號照留),前置處理指令行整行抹成空白,長度跟原文一一對應。
+_TG_CS_MODS = frozenset(("public", "internal", "protected", "private", "static", "async", "virtual", "override", "sealed", "new",
+                         "unsafe", "extern", "partial", "abstract", "readonly", "required", "file"))
+_TG_CS_TARGET = re.compile(r"\s*(?:assembly|module|field|event|method|param|property|return|type|typevar)\s*:(?!:)")
+_TG_CS_IDENT = re.compile(r"@?[^\W\d]\w*")
+_TG_CS_WS = re.compile(r"\s*")
+_TG_CS_TYPE_KW = re.compile(r"\b(?:class|struct|record|interface)\b|[:(]|\bwhere\b")
+_TG_CS_NS = re.compile(r"\bnamespace\s+([\w.]+)\s*$")
+_TG_CS_ASSERT_CLASSES = ("Assert", "ClassicAssert", "CollectionAssert", "StringAssert", "FileAssert", "DirectoryAssert")
+_TG_CS_STATIC = re.compile(r"(?<![\w.])(?:global::)?(?:\w+\.){0,6}?(" + "|".join(_TG_CS_ASSERT_CLASSES) + r")\s*\.\s*(\w+)\s*(?=[<(])")
+_TG_CS_WRAPPERS = frozenset(("Multiple", "MultipleAsync", "EnterMultipleScope", "All", "Collection"))
+_TG_CS_SKIP_CALLS = frozenset(("Ignore", "Inconclusive", "Skip", "SkipWhen", "SkipUnless", "Pass"))
+_TG_CS_SHOULDLY = re.compile(r"\.\s*(Should(?:Not)?(?:Be|Contain|Throw|Match|StartWith|EndWith|AllBe|HaveSingleItem|SatisfyAllConditions)\w*)\s*(?=[<(])")
+_TG_CS_SHOULD = re.compile(r"\.\s*(Should)\s*\(\s*\)")
+_TG_CS_SHOULD_STATIC = re.compile(r"(?<![\w.])Should\s*\.\s*(Throw|ThrowAsync|NotThrow|NotThrowAsync|CompleteIn)\s*(?=[<(])")
+_TG_CS_VERIFY = re.compile(r"\.\s*(Verify|VerifyAll|VerifyNoOtherCalls|Received|DidNotReceive|ReceivedWithAnyArgs|DidNotReceiveWithAnyArgs)\s*(?=[<(])")
+_TG_CS_SNAPSHOT = re.compile(r"(?<![\w.])(Verify|VerifyJson|VerifyXml)\s*(?=[<(])|\bApprovals\s*\.\s*(Verify\w*)\s*(?=[<(])")
+_TG_CS_SKIP_CALL_RE = re.compile(r"(?<![\w.])(?:global::)?(?:\w+\.){0,6}?(?:Assert\s*\.\s*(Ignore|Inconclusive|Skip|SkipWhen|SkipUnless|Pass)"
+                                 r"|Skip\s*\.\s*(If|IfNot)|Assume\s*\.\s*(That))\s*\(")
+_TG_CS_RETURN = re.compile(r"\breturn\b\s*(?:;|(Task\s*\.\s*CompletedTask|default)\s*;)")
+_TG_CS_CONTROL = frozenset(("if", "for", "foreach", "while", "using", "lock", "fixed", "catch", "switch", "when"))
+_TG_CS_BLOCK_KW = re.compile(r"\b(?:else|do|try|finally|checked|unchecked)$")
+_TG_CS_SKIP_ATTRS = frozenset(("Ignore", "Explicit", "Platform", "OSCondition", "IgnoreIf"))
+_TG_CS_SKIP_ARG = re.compile(r"(?<![\w.])(?:Skip|SkipUnless|SkipWhen|Ignore|IgnoreReason|IgnoreMessage|Explicit)\s*=(?!=)")
+_TG_CS_ROW_ATTRS = frozenset(("InlineData", "TestCase", "DataRow"))
+_TG_CS_NAMED_ARG = re.compile(r"\s*(\w+)\s*=(?!=)")
+_TG_CS_EQ = frozenset(("Equal", "NotEqual", "StrictEqual", "NotStrictEqual", "Same", "NotSame", "Equivalent", "AreEqual", "AreNotEqual",
+                       "AreSame", "AreNotSame", "AreEquivalent", "AreNotEquivalent"))
+_TG_CS_EXC = frozenset(("Throws", "ThrowsAsync", "ThrowsAny", "ThrowsAnyAsync", "ThrowsException", "ThrowsExceptionAsync", "ThrowsExactly",
+                        "ThrowsExactlyAsync", "Throw"))
+_TG_CS_FLIP = {}
+for _a, _b in (("True", "False"), ("IsTrue", "IsFalse"), ("Null", "NotNull"), ("IsNull", "IsNotNull"), ("Empty", "NotEmpty"),
+               ("IsEmpty", "IsNotEmpty"), ("Equal", "NotEqual"), ("AreEqual", "AreNotEqual"), ("Same", "NotSame"), ("AreSame", "AreNotSame"),
+               ("Contains", "DoesNotContain")):
+    _TG_CS_FLIP[_a], _TG_CS_FLIP[_b] = _b, _a
+_TG_CS_STRONG_STATIC = frozenset(("Equal", "StrictEqual", "Same", "Equivalent", "AreEqual", "AreSame", "AreEquivalent"))
+_TG_CS_STRONG_CHAIN = frozenset(("Be", "BeSameAs", "BeEquivalentTo", "Equal", "IsEqualTo", "ShouldBe", "ShouldBeSameAs", "ShouldBeEquivalentTo"))
+_TG_CS_STRONG_THAT = re.compile(r"\s*Is\s*\.\s*(?:EqualTo|SameAs|EquivalentTo)\b")
+_TG_CS_PRESENT_STATIC = frozenset(("NotNull", "IsNotNull", "NotEmpty", "IsNotEmpty"))
+_TG_CS_PRESENT_THAT = frozenset(("Is.Not.Null", "Is.Not.Empty"))
+_TG_CS_PRESENT_CHAIN = frozenset(("NotBeNull", "NotBeEmpty", "ShouldNotBeNull", "ShouldNotBeEmpty"))
+_TG_CS_CONST = re.compile(r"\s*(?:-?\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?[a-zA-Z]{0,2}|true|false|null|default|'(?:[^'\\]|\\.)'"
+                          r"|(?:\$+@?|@\$*)?\"{3,}.*\"{3,}|(?:\$+@?|@\$*)?\"(?:[^\"\\]|\\.|\"\")*\"(?:u8)?)\s*", re.S)
+_TG_CS_TFM = re.compile(r"(?:NET|NETCOREAPP|NETSTANDARD|NETFRAMEWORK)\w*|WINDOWS|LINUX|OSX|MACOS|IOS|ANDROID|BROWSER")
+_TG_CS_STATIC_NAMES = frozenset(("Equal", "NotEqual", "True", "False", "Null", "NotNull", "Empty", "NotEmpty", "Contains", "DoesNotContain",
+                                 "Same", "NotSame", "Throws", "ThrowsAsync", "ThrowsAny", "ThrowsAnyAsync", "StrictEqual", "Equivalent",
+                                 "AreEqual", "AreNotEqual", "IsTrue", "IsFalse", "IsNull", "IsNotNull", "That", "Fail", "Single",
+                                 "InRange", "IsType", "IsAssignableFrom", "StartsWith", "EndsWith", "Matches", "AreSame", "AreNotSame",
+                                 "IsEmpty", "IsNotEmpty", "ThrowsException", "ThrowsExactly"))
+_TG_CS_DECL = re.compile(r"\b[\w>\]?]+\s+(\w+)\s*(?:<[^<>;{}()]{0,200}>)?\s*\([^();{}]{0,2000}\)\s*(?:\{|=>)")
+_TG_CS_MAX_SUBJECT = _TG_MAX_STMT_CHARS          # 主詞往回收最多看這麼多字
+
+
+def _tg_cs_attr_re():
+    return _lazy_re(r"(?:" + _cs_test_attr_pattern() + r")")
+
+
+def _tg_cs_attr_name(item):
+    """屬性項原文 → 化簡過的名字(去目標前綴、global::、命名空間、Attribute 尾);只用字串操作。"""
+    t = _TG_CS_TARGET.sub("", item, count=1) if _TG_CS_TARGET.match(item) else item
+    name = t.split("(", 1)[0].strip().replace(" ", "")
+    if name.startswith("global::"):
+        name = name[8:]
+    name = name.rsplit(".", 1)[-1]
+    return name[:-9] if name.endswith("Attribute") and len(name) > 9 else name
+
+
+def _tg_cs_prep(text):
+    """C# 原文 → (判讀文字, 保留字串版, 字串遮罩, 前置處理指令 [(位置, 指令文字)])。兩份文字的長度都跟原文一樣;
+    遮罩是 bytearray,字串內容(不含引號)為 1。前置處理指令:去掉行首空白後以 # 開頭的整行(檔首 BOM 先當空白)。"""
+    src = " " + text[1:] if text.startswith("\ufeff") else text
+    blank = _strip_c_comments(src, csharp=True, keep_length=True, blank_strings=True)
+    keep = _strip_c_comments(src, csharp=True, keep_length=True)
+    mask = _tg_cs_string_mask(src)
+    dirs, bl, kl, pos = [], blank.split("\n"), keep.split("\n"), 0
+    for i, ln in enumerate(bl):
+        if ln.lstrip().startswith("#"):
+            dirs.append((pos, ln.strip()))
+            bl[i] = " " * len(ln)
+            kl[i] = " " * len(kl[i])
+        pos += len(ln) + 1
+    return "\n".join(bl), "\n".join(kl), mask, dirs
+
+
+def _tg_cs_string_mask(text):
+    """C# 文字 → 字串遮罩(bytearray,字串內容不含引號為 1;長度同原文)。"""
+    mask = bytearray(len(text))
+    for a, b, kind in _cs_strip_spans(text):
+        if kind == "string":
+            mask[a:b] = b"\x01" * (b - a)
+    return mask
+
+
+def _tg_cs_squash(keep, mask, a, b, collapse=False):
+    """保留字串版的一段 → 字串外的空白去掉(collapse=True 時壓成一格、去頭尾);字串內容原樣。"""
+    out, prev_ws = [], False
+    for i in range(a, b):
+        ch = keep[i]
+        if ch.isspace() and not mask[i]:
+            if collapse and not prev_ws:
+                out.append(" ")
+            prev_ws = True
+            continue
+        prev_ws = False
+        out.append(ch)
+    return "".join(out).strip() if collapse else "".join(out)
+
+
+def _tg_cs_prev_ns(s, i):
+    """i 之前第一個非空白字元的位置(沒有回 -1)。呼叫端各自從不同的左括號往回,掃過的空白不重疊,總工作量跟長度成正比。"""
+    j = i - 1
+    while j >= 0 and s[j].isspace():
+        j -= 1
+    return j
+
+
+def _tg_cs_sections(s, bmap):
+    """判讀文字 → 屬性區段 [(左括號, 右括號)]:配得到 ] 的 [,前一個非空白字元是 { } ; ] 或檔頭。"""
+    out, i = [], 0
+    while True:
+        i = s.find("[", i)
+        if i < 0:
+            return out
+        j = bmap.get(i)
+        p = _tg_cs_prev_ns(s, i)
+        if j is not None and s[j] == "]" and (p < 0 or s[p] in "{};]"):
+            out.append((i, j))
+            i = j + 1
+        else:
+            i += 1
+
+
+def _tg_cs_split(blank, a, b, bmap):
+    """判讀文字 [a, b) 照最外層逗號切 → [(起, 迄)]。小、中、大括號照括號表跳過;角括號只在緊接識別字的 < 才算開。"""
+    out, k, start, depth = [], a, a, 0
+    while k < b:
+        ch = blank[k]
+        if ch in "([{":
+            k = bmap.get(k, b - 1) + 1
+            continue
+        if ch == "<" and k > a and (blank[k - 1].isalnum() or blank[k - 1] == "_"):
+            depth += 1
+        elif ch == ">" and depth and blank[k - 1] != "=":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            out.append((start, k))
+            start = k + 1
+        k += 1
+    if blank[start:b].strip() or out:
+        out.append((start, b))
+    return out
+
+
+def _tg_cs_angle_end(s, i, limit=_TG_MAX_GENERIC_CHARS):
+    """s[i] 是 < → 配到的 > 的位置(巢狀照數,碰到 ; { } 或超過 limit 字回 -1)。"""
+    depth, k, n = 0, i, min(len(s), i + limit)
+    while k < n:
+        ch = s[k]
+        if ch == "<":
+            depth += 1
+        elif ch == ">":
+            depth -= 1
+            if depth == 0:
+                return k
+        elif ch in ";{}":
+            return -1
+        k += 1
+    return -1
+
+
+def _tg_cs_balanced(s, bmap):
+    """小、中、大括號各自左右數目相等,而且每個左括號都配得到。"""
+    if any(s.count(o) != s.count(c) for o, c in ("()", "[]", "{}")):
+        return False
+    return sum(1 for ch in s if ch in "([{") == len(bmap)
+
+
+def _tg_cs_first_branch(s, dirs):
+    """判讀文字 → 每組 #if 只留第一個分支、#elif 與 #else 之後的分支抹成空白的版本(位置不變)。"""
+    out, stack = list(s), []
+    nl = [i for i, ch in enumerate(s) if ch == "\n"] + [len(s)]
+    import bisect
+    cut = None
+    for pos, d in dirs:
+        kw = d[1:].lstrip().split(None, 1)[0] if len(d) > 1 and d[1:].strip() else ""
+        if kw == "if":
+            stack.append(False)
+        elif kw in ("elif", "else") and stack:
+            if not stack[-1]:
+                stack[-1] = True
+                if cut is None:
+                    cut = (len(stack), pos)
+        elif kw == "endif" and stack:
+            if cut is not None and cut[0] == len(stack):
+                e = nl[bisect.bisect_left(nl, pos)]
+                for k in range(cut[1], e):
+                    if out[k] != "\n":
+                        out[k] = " "
+                cut = None
+            stack.pop()
+    if cut is not None:
+        for k in range(cut[1], len(s)):
+            if out[k] != "\n":
+                out[k] = " "
+    return "".join(out)
+
+
+def _tg_cs_ifs(dirs):
+    """前置處理指令 → [(位置, 那個位置之後生效的分支條件清單)](由外到內)。堆疊不平衡不丟例外。"""
+    out, stack = [], []
+    for pos, d in dirs:
+        body = d[1:].strip()
+        kw, _sp, cond = body.partition(" ")
+        cond = cond.strip()
+        if kw == "if":
+            stack.append(([], cond))
+        elif kw == "elif" and stack:
+            prev, cur = stack[-1]
+            prev = [*prev, cur]
+            stack[-1] = (prev, " && ".join(f"!({c})" for c in prev) + f" && {cond}")
+        elif kw == "else" and stack:
+            prev, cur = stack[-1]
+            prev = [*prev, cur]
+            stack[-1] = (prev, " && ".join(f"!({c})" for c in prev))
+        elif kw == "endif" and stack:
+            stack.pop()
+        else:
+            continue
+        out.append((pos, tuple(c for _p, c in stack)))
+    return out
+
+
+def _tg_cs_types(s, bmap, sections):
+    """一次線性掃描 → 類別路徑的變化點 [(位置, 路徑, 類別資訊或 None)];類別資訊 {name, attrs, mods}。"""
+    sec_at = {a: b for a, b in sections}
+    file_ns, stack, events = "", [], [(0, "", None)]
+    seg, attrs, k = 0, [], 0
+    tok = re.compile(r"[\[{};]")
+    while True:
+        m = tok.search(s, k)
+        if not m:
+            break
+        p, ch = m.start(), m.group(0)
+        if ch == "[":
+            e = sec_at.get(p)
+            if e is not None:
+                attrs.append((p, e))
+                k = e + 1
+            else:
+                k = p + 1
+            continue
+        head = s[seg:p]
+        if attrs:                                   # 開頭裡的屬性區段換成空白(位置不變)
+            hl = list(head)
+            for a, b in attrs:
+                for q in range(max(a, seg), min(b + 1, p)):
+                    hl[q - seg] = " "
+            head = "".join(hl)
+        top_path, top_cls = (stack[-1][0], stack[-1][1]) if stack else (file_ns, None)
+        if ch == ";":
+            mm = _TG_CS_NS.search(head)
+            if mm and not stack:
+                file_ns = mm.group(1)
+                events.append((p, file_ns, None))
+        elif ch == "{":
+            mm = _TG_CS_NS.search(head)
+            info = None if mm else _tg_cs_type_head(head, attrs, s)
+            if mm:
+                stack.append((_tg_path_join(top_path, mm.group(1)), top_cls))
+            elif info:
+                stack.append((_tg_path_join(top_path, info["name"]), info))
+            else:
+                stack.append((top_path, top_cls))
+            events.append((p, stack[-1][0], stack[-1][1]))
+        else:
+            if stack:
+                stack.pop()
+            events.append((p, *((stack[-1][0], stack[-1][1]) if stack else (file_ns, None))))
+        seg, attrs, k = p + 1, [], p + 1
+    return events
+
+
+def _tg_cs_type_head(head, attrs, s):
+    """一個 { 的開頭 → 型別資訊或 None:第一個 class/struct/record/interface 出現在任何 :、where、( 之前才是型別。"""
+    m = _TG_CS_TYPE_KW.search(head)
+    if not m or m.group(0) in (":", "(", "where"):
+        return None
+    j = m.end()
+    while True:                                     # record struct、record class 取最後一個關鍵字後面的名字
+        mm = re.compile(r"\s+(class|struct)\b").match(head, j)
+        if not mm:
+            break
+        j = mm.end()
+    mn = re.compile(r"\s*(@?[^\W\d]\w*)").match(head, j)
+    if not mn:
+        return None
+    mods = frozenset(w for w in re.findall(r"\b\w+\b", head[:m.start()]) if w in _TG_CS_MODS)
+    return {"name": mn.group(1).lstrip("@"), "attrs": [s[a:b + 1] for a, b in attrs], "mods": mods}
+
+
+def _tg_cs_parse(text, first_branch=False):
+    """C# 原文 → {fns, ok, classes, prep}。fns 是 {函式鍵: 資訊}(欄位見 _tg_cs_functions)。"""
+    import bisect
+    blank, keep, mask, dirs = _tg_cs_prep(text)
+    if first_branch:
+        blank, keep = _tg_cs_first_branch(blank, dirs), _tg_cs_first_branch(keep, dirs)
+    bmap = _rg_bracket_map(blank)
+    ok = "\0" not in text and _tg_cs_balanced(blank, bmap)
+    sections = _tg_cs_sections(blank, bmap)
+    events = _tg_cs_types(blank, bmap, sections)
+    ev_pos = [p for p, _x, _c in events]
+    ifs = _tg_cs_ifs(dirs)
+    if_pos = [p for p, _c in ifs]
+    nls = [i for i, ch in enumerate(blank) if ch == "\n"]
+    attr_re = _tg_cs_attr_re()
+    file_using = keep[:200000]
+    nunit = bool(re.search(r"\busing\s+NUnit\.Framework\b", file_using))
+    tunit = bool(re.search(r"\busing\s+TUnit\b", file_using))
+    discover = "DiscoverInternals" in blank
+    fns, seen, i, consumed = {}, {}, 0, -1
+    items_of = {}
+
+    def items(sec):
+        if sec not in items_of:
+            a, b = sec
+            items_of[sec] = [(blank[x:y], keep[x:y]) for x, y in _tg_cs_split(blank, a + 1, b, bmap)]
+        return items_of[sec]
+
+    def is_test(sec):
+        return any(attr_re.match(_TG_CS_TARGET.sub("", ib, count=1).strip() + "]") for ib, _ik in items(sec))
+
+    def adjacent(a, b):
+        return not blank[a + 1:b].strip()
+
+    while i < len(sections):
+        sec = sections[i]
+        if sec[0] <= consumed or not is_test(sec):
+            i += 1
+            continue
+        lo = i
+        while lo > 0 and sections[lo - 1][0] > consumed and adjacent(sections[lo - 1][1], sections[lo][0]):
+            lo -= 1
+        hi = i
+        while hi + 1 < len(sections) and adjacent(sections[hi][1], sections[hi + 1][0]):
+            hi += 1
+        run_end = sections[hi][1]
+        got = _tg_cs_method(blank, bmap, run_end + 1)
+        if got is None:
+            consumed, i = run_end, hi + 1
+            continue
+        name_pos, name, ret, mods, p_open, p_close, body_s, end = got
+        path = events[bisect.bisect_right(ev_pos, name_pos) - 1][1]
+        cls = events[bisect.bisect_right(ev_pos, name_pos) - 1][2]
+        params = [_tg_cs_param_type(blank, keep, mask, a, b) for a, b in _tg_cs_split(blank, p_open + 1, p_close, bmap)]
+        key = (path + "." if path else "") + name + "(" + ",".join(params) + ")"
+        seen[key] = seen.get(key, 0) + 1
+        if seen[key] > 1:
+            key = f"{key}#{seen[key]}"
+        decl0 = bisect.bisect_left(nls, name_pos)                      # 0 起算的行
+        ls = nls[decl0 - 1] + 1 if decl0 > 0 else 0
+        ms = max(ls, run_end + 1)
+        me = end + 1
+        attrs = [(_tg_cs_attr_name(ib), ik.strip()) for sec2 in sections[lo:hi + 1] for ib, ik in items(sec2)]
+        att_lines = []
+        for sec2 in sections[lo:hi + 1]:
+            for (x, y) in _tg_cs_split(blank, sec2[0] + 1, sec2[1], bmap):
+                att_lines.append(_tg_cs_squash(keep, mask, x, y))
+        annot = "\n".join([*att_lines, " ".join(mods)])
+        start_line = bisect.bisect_left(nls, sections[lo][0]) + 1
+        end_line = bisect.bisect_left(nls, end) + 1
+        ifs_here = ifs[bisect.bisect_right(if_pos, name_pos) - 1][1] if if_pos and if_pos[0] <= name_pos else ()
+        body_ifs = tuple((q - ms, c) for q, c in ifs[bisect.bisect_left(if_pos, ms):bisect.bisect_left(if_pos, me)])
+        names = [a for a, _r in attrs]
+        fw = "tunit" if tunit else ("mstest" if any(n in ("TestMethod", "DataTestMethod") for n in names) else
+                                   "nunit" if any(n in ("Test", "TestCase", "TestCaseSource") for n in names) or
+                                   (nunit and "Theory" in names) else "xunit")
+        sig_text = ret + keep[p_open:p_close + 1] + keep[body_s:me]
+        fns[key] = {"start": start_line, "end": end_line, "decl": decl0 + 1, "name": name, "annot": annot,
+                    "raw": text[ms:me],
+                    "mbody": blank[ms:me], "kraw": keep[ms:me], "kmask": bytes(mask[ms:me]),
+                    "sig": re.sub(r"\s+", "", sig_text),
+                    "isig": _tg_cs_squash(keep, mask, p_open, p_close + 1, collapse=True) + "|" + ret + "|"
+                            + _tg_cs_squash(keep, mask, body_s, me, collapse=True),
+                    "head_s": "", "body_s": body_s - ms, "attrs": attrs, "mods": frozenset(mods), "ret": ret,
+                    "cls": (cls or {}).get("name", ""), "cls_attrs": tuple((cls or {}).get("attrs", ())),
+                    "cls_mods": (cls or {}).get("mods", frozenset()), "ifs": tuple(ifs_here), "body_ifs": body_ifs, "fw": fw, "lang": "csharp",
+                    "discover": discover, "java": False, "assertj": False, "file_static": None}
+        consumed = end
+        while i < len(sections) and sections[i][0] <= end:
+            i += 1
+    if fns:
+        st = _tg_cs_static_names(blank, keep)
+        for f in fns.values():
+            f["file_static"] = st
+    classes, ids = [], set()
+    for _p, _path, info in events:
+        if info and id(info) not in ids:
+            ids.add(id(info))
+            classes.append(info)
+    return {"fns": fns, "ok": ok, "classes": classes, "blank": blank, "dirs": dirs}
+
+
+def _tg_cs_ident_at(s, k):
+    m = _TG_CS_IDENT.match(s, k)
+    return m
+
+
+def _tg_cs_method(s, bmap, pos):
+    """屬性區段之後的位置 → (方法名位置, 名字, 回傳型別, [修飾字], 參數左括號, 參數右括號, 本體起點, 方法結尾) 或 None。
+    依序吃修飾字、回傳型別、方法名、泛型參數、參數列、where 限制、本體;哪一步對不上回 None。"""
+    n = len(s)
+    k = _TG_CS_WS.match(s, pos).end()
+    mods = []
+    while True:
+        m = _TG_CS_IDENT.match(s, k)
+        if m and m.group(0) in _TG_CS_MODS:
+            mods.append(m.group(0))
+            k = _TG_CS_WS.match(s, m.end()).end()
+            continue
+        break
+    rs = k
+    m = re.compile(r"ref\s+(?:readonly\s+)?").match(s, k)
+    if m:
+        k = m.end()
+    # 回傳型別:( 開頭的元組,或一串 識別字/global::/./<…>/[]/?/*
+    if k < n and s[k] == "(":
+        e = bmap.get(k)
+        if e is None:
+            return None
+        k = e + 1
+    else:
+        got = False
+        while k < n:
+            if s.startswith("global::", k):
+                k += 8
+                continue
+            m = _TG_CS_IDENT.match(s, k)
+            if m:
+                k, got = m.end(), True
+                if k < n and s[k] == "<":
+                    e = _tg_cs_angle_end(s, k)
+                    if e < 0:
+                        return None
+                    k = e + 1
+                if k < n and s[k] == ".":
+                    k += 1
+                    continue
+            break
+        if not got:
+            return None
+    while k < n and s[k] in "?*[":
+        if s[k] == "[":
+            e = bmap.get(k)
+            if e is None or s[k + 1:e].strip(" ,"):
+                return None
+            k = e + 1
+        else:
+            k += 1
+    ret = re.sub(r"\s+", "", s[rs:k])
+    k2 = _TG_CS_WS.match(s, k).end()
+    if k2 == k:
+        return None
+    m = _TG_CS_IDENT.match(s, k2)
+    if not m:
+        return None
+    name_pos, name = m.start(), m.group(0).lstrip("@")
+    k = _TG_CS_WS.match(s, m.end()).end()
+    if k < n and s[k] == "<":
+        e = _tg_cs_angle_end(s, k)
+        if e < 0:
+            return None
+        k = _TG_CS_WS.match(s, e + 1).end()
+    if k >= n or s[k] != "(":
+        return None
+    p_open, p_close = k, bmap.get(k)
+    if p_close is None:
+        return None
+    k = _TG_CS_WS.match(s, p_close + 1).end()
+    if s.startswith("where", k) and not (k + 5 < n and (s[k + 5].isalnum() or s[k + 5] == "_")):
+        while k < n and s[k] not in "{;" and not s.startswith("=>", k):
+            if s[k] in "([":
+                e = bmap.get(k)
+                if e is None:
+                    return None
+                k = e + 1
+            else:
+                k += 1
+    if k < n and s[k] == "{":
+        e = bmap.get(k)
+        return None if e is None else (name_pos, name, ret, mods, p_open, p_close, k, e)
+    if s.startswith("=>", k):
+        j = k + 2
+        while j < n:
+            ch = s[j]
+            if ch in "([{":
+                e = bmap.get(j)
+                if e is None:
+                    return None
+                j = e + 1
+                continue
+            if ch == ";":
+                return name_pos, name, ret, mods, p_open, p_close, k, j
+            if ch in ")]}":
+                return None
+            j += 1
+    return None
+
+
+def _tg_cs_param_type(blank, keep, mask, a, b):
+    """一個參數的原文範圍 → 型別(去屬性區段、預設值、參數名;保留 ref/in/out/params/this;去空白)。"""
+    t = blank[a:b]
+    t = re.sub(r"^\s*(?:\[[^\]]*\]\s*)+", "", t)
+    depth, cut = 0, len(t)
+    for i, ch in enumerate(t):
+        if ch in "([{<":
+            depth += 1
+        elif ch in ")]}>":
+            depth -= 1
+        elif ch == "=" and depth == 0 and (i + 1 >= len(t) or t[i + 1] not in "=>"):
+            cut = i
+            break
+    t = t[:cut].rstrip()
+    t = re.sub(r"@?[^\W\d]\w*\s*$", "", t)
+    return re.sub(r"\s+", "", t)
+
+
+def _tg_cs_static_names(blank, keep):
+    """檔裡有 using static 引入斷言類別時,不帶類別名也算斷言的方法名(扣掉這支檔自己宣告的方法);沒有就是空集合。"""
+    if not re.search(r"\busing\s+static\s+(?:global::)?(?:[\w.]+\.)?(?:" + "|".join(_TG_CS_ASSERT_CLASSES) + r")\s*;", keep):
+        return frozenset()
+    declared = set(_TG_CS_DECL.findall(blank))
+    return frozenset(_TG_CS_STATIC_NAMES - declared)
+
+
+def _tg_cs_subject_start(s, bmap, k, floor=0, rev=None):
+    """主詞往回收:s[k] 是主詞後面那個 . → 主詞起點。識別字、.、?.、!、this/base/new 照收;) ] } 用括號表跳到配對的左邊;
+    > 照角括號配回 < 再接識別字;字串與字元常值整段收;空白只在緊鄰 . 時照收;最多往回 _TG_CS_MAX_SUBJECT 字。
+    rev(右括號 → 左括號)由呼叫端算一次傳進來,不在每句重建(一支方法幾千句流暢斷言時會變平方級)。"""
+    rev = {v: q for q, v in bmap.items()} if rev is None else rev
+    lim = max(floor, k - _TG_CS_MAX_SUBJECT)
+    j = k
+    while j > lim:
+        ch = s[j - 1]
+        if ch.isalnum() or ch in "_.!?@":
+            j -= 1
+            continue
+        if ch in ")]}":
+            o = rev.get(j - 1)
+            if o is None or o < lim:
+                break
+            j = o
+            continue
+        if ch == ">":
+            d, q = 0, j - 1
+            while q > lim:
+                if s[q] == ">":
+                    d += 1
+                elif s[q] == "<":
+                    d -= 1
+                    if d == 0:
+                        break
+                elif s[q] in ";{}()":
+                    q = lim
+                    break
+                q -= 1
+            if q <= lim or not (s[q - 1].isalnum() or s[q - 1] == "_"):
+                break
+            j = q
+            continue
+        if ch in "\"'":
+            q = s.rfind(ch, lim, j - 1)
+            while q > lim and s[q - 1] == ch:          # 原始字串的連續引號
+                q -= 1
+            if q < lim:
+                break
+            while q > lim and s[q - 1] in "@$":
+                q -= 1
+            j = q
+            continue
+        if ch.isspace():
+            q = j - 1
+            while q > lim and s[q - 1].isspace():
+                q -= 1
+            if (q > lim and s[q - 1] == ".") or (j < len(s) and s[j] == "."):
+                j = q
+                continue
+            pre = s[max(lim, q - 3):q]
+            if pre.endswith("new") and (q - 3 <= lim or not (s[q - 4].isalnum() or s[q - 4] == "_")):
+                break
+            break
+        break
+    return j
+
+
+def _tg_cs_chain_end(s, bmap, k):
+    """k 之後連著的 .名稱(…)、.名稱<…>(…)、無括號的 .名稱 → 整條鏈的結尾。"""
+    n = len(s)
+    while True:
+        m = re.compile(r"\s*\??\.\s*(@?[^\W\d]\w*)").match(s, k)
+        if not m:
+            return k
+        j = m.end()
+        if j < n and s[j] == "<":
+            e = _tg_cs_angle_end(s, j)
+            if e > 0:
+                j = e + 1
+        jj = _TG_CS_WS.match(s, j).end()
+        if jj < n and s[jj] == "(":
+            e = bmap.get(jj)
+            if e is None:
+                return k
+            k = e + 1
+        else:
+            k = j
+
+
+def _tg_cs_statement_spans(f):
+    """一支 C# 測試 → [(敘述文字, 起, 迄)](起迄是 mbody 裡的偏移)。外框不算一條、往裡繼續找;跳過呼叫不算斷言;
+    其他斷言也往裡找(Assert.Throws(() => { Assert.Equal(1, x); }) 算兩條)。"""
+    sb, kr, mk = f["mbody"], f["kraw"], f["kmask"]
+    br = _rg_bracket_map(sb)
+    rev = {v: q for q, v in br.items()}
+    lo = f.get("body_s", 0)
+    found = {}
+
+    def add(a, b):
+        if a not in found or found[a] < b:
+            found[a] = b
+    for m in _TG_CS_STATIC.finditer(sb, lo):
+        nm = m.group(2)
+        k = m.end()
+        if k < len(sb) and sb[k] == "<":
+            e = _tg_cs_angle_end(sb, k)
+            k = e + 1 if e > 0 else k
+        k = _TG_CS_WS.match(sb, k).end()
+        if k >= len(sb) or sb[k] != "(" or br.get(k) is None:
+            continue
+        if nm in _TG_CS_WRAPPERS or nm in _TG_CS_SKIP_CALLS:
+            continue
+        add(m.start(), _tg_cs_chain_end(sb, br, br[k] + 1))
+    static = f.get("file_static") or ()
+    if static:
+        for m in _lazy_re(r"(?<![\w.:])(" + "|".join(sorted(static)) + r")\s*(?=[<(])").finditer(sb, lo):
+            k = m.end()
+            if sb[k] == "<":
+                e = _tg_cs_angle_end(sb, k)
+                k = e + 1 if e > 0 else k
+            k = _TG_CS_WS.match(sb, k).end()
+            if k < len(sb) and sb[k] == "(" and br.get(k) is not None:
+                add(m.start(), _tg_cs_chain_end(sb, br, br[k] + 1))
+    for rx in (_TG_CS_SHOULD, _TG_CS_SHOULDLY, _TG_CS_VERIFY):
+        for m in rx.finditer(sb, lo):
+            dot = sb.index(".", m.start())
+            a = _tg_cs_subject_start(sb, br, dot, lo, rev)
+            k = sb.index("(", m.start(1)) if rx is _TG_CS_SHOULD else m.end()
+            if rx is not _TG_CS_SHOULD:
+                if sb[k] == "<":
+                    e = _tg_cs_angle_end(sb, k)
+                    k = e + 1 if e > 0 else k
+                k = _TG_CS_WS.match(sb, k).end()
+            if k >= len(sb) or sb[k] != "(" or br.get(k) is None or a >= dot:
+                continue
+            add(a, _tg_cs_chain_end(sb, br, br[k] + 1))
+    for rx in (_TG_CS_SHOULD_STATIC, _TG_CS_SNAPSHOT):
+        for m in rx.finditer(sb, lo):
+            k = m.end()
+            if sb[k] == "<":
+                e = _tg_cs_angle_end(sb, k)
+                k = e + 1 if e > 0 else k
+            k = _TG_CS_WS.match(sb, k).end()
+            if k < len(sb) and sb[k] == "(" and br.get(k) is not None:
+                add(m.start(), _tg_cs_chain_end(sb, br, br[k] + 1))
+    out = []
+    for a in sorted(found):
+        if len(out) >= _TG_MAX_STMTS:
+            break
+        b = found[a]
+        out.append((_tg_cs_squash(kr, mk, a, b, collapse=True), a, b))
+    return out
+
+
+def _tg_cs_statements(f):
+    return [t for t, _a, _b in _tg_cs_statement_spans(f)]
+
+
+def _tg_cs_call_parts(stmt):
+    """C# 斷言敘述 → (主詞, 呼叫名, 泛型原文, [引數], [(鏈上名稱, 泛型原文, [引數])…]);拆不出回 (None, None, "", [], [])。
+    主詞是流暢斷言 .Should(、Shouldly、互動驗證前面那段;靜態斷言的主詞是空字串。"""
+    bs = _strip_c_comments(stmt, csharp=True, keep_length=True, blank_strings=True)
+    br = _rg_bracket_map(bs)
+    n = len(bs)
+
+    def args(o):
+        e = br.get(o)
+        if e is None:
+            return None, o
+        return [stmt[x:y].strip() for x, y in _tg_cs_split(bs, o + 1, e, br)], e
+
+    def generic(k):
+        if k < n and bs[k] == "<":
+            e = _tg_cs_angle_end(bs, k)
+            if e > 0:
+                return re.sub(r"\s+", "", stmt[k:e + 1]), e + 1
+        return "", k
+
+    def chain(k):
+        out = []
+        while True:
+            m = re.compile(r"\s*\??\.\s*(@?[^\W\d]\w*)").match(bs, k)
+            if not m:
+                return out
+            g, j = generic(m.end())
+            jj = _TG_CS_WS.match(bs, j).end()
+            if jj < n and bs[jj] == "(":
+                a, e = args(jj)
+                if a is None:
+                    return out
+                out.append((m.group(1), g, a))
+                k = e + 1
+            else:
+                out.append((m.group(1), g, []))
+                k = j
+    m = _TG_CS_STATIC.match(bs) or _TG_CS_SHOULD_STATIC.match(bs)
+    if m:
+        nm = m.group(2) if m.re is _TG_CS_STATIC else m.group(1)
+        g, k = generic(m.end())
+        k = _TG_CS_WS.match(bs, k).end()
+        if k < n and bs[k] == "(":
+            a, e = args(k)
+            if a is not None:
+                return "", nm, g, a, chain(e + 1)
+    for rx in (_TG_CS_SHOULD, _TG_CS_SHOULDLY, _TG_CS_VERIFY):
+        mm = None
+        for cand in rx.finditer(bs):
+            depth = sum(1 for q in range(cand.start()) if bs[q] in "([{") - sum(1 for q in range(cand.start()) if bs[q] in ")]}")
+            if depth == 0:
+                mm = cand
+                break
+        if mm:
+            dot = bs.index(".", mm.start())
+            subj = _tg_cs_squash(stmt, bytearray(len(stmt)), 0, dot, collapse=True)
+            nm = mm.group(1)
+            k = bs.index("(", mm.start(1)) if rx is _TG_CS_SHOULD else mm.end()
+            g, k = generic(k) if rx is not _TG_CS_SHOULD else ("", k)
+            k = _TG_CS_WS.match(bs, k).end()
+            a, e = args(k)
+            if a is None:
+                return None, None, "", [], []
+            return subj, nm, g, a, chain(e + 1)
+    m = re.compile(r"(@?[^\W\d]\w*)\s*").match(bs)
+    if m:
+        g, k = generic(m.end())
+        k = _TG_CS_WS.match(bs, k).end()
+        if k < n and bs[k] == "(":
+            a, e = args(k)
+            if a is not None:
+                return "", m.group(1), g, a, chain(e + 1)
+    return None, None, "", [], []
+
+
+def _tg_cs_is_str(x):
+    return bool(re.fullmatch(r"\s*(?:\$+@?|@\$*)?\"(?:.|\n)*\"(?:u8)?\s*", x)) and "+" not in _strip_c_comments(x, csharp=True, blank_strings=True)
+
+
+def _tg_cs_norm(x):
+    """比對用:字串外的空白去掉,字串常值裡的空白照留(字串裡的空白是內容,同 Kotlin 的 _tg_ws_keep_strings)。"""
+    return _tg_cs_nows(x)
+
+
+def _tg_cs_split_expected(stmt):
+    """C# 斷言敘述 → (期望值, 分組鍵, [實際值]) 或 None。照〈範圍〉第 3 項:相等類、Assert.That、例外類、流暢鏈、其他靜態斷言。"""
+    subj, nm, g, args, ch = _tg_cs_call_parts(stmt)
+    if nm is None:
+        return None
+    if subj:
+        exp = tuple((c, cg, tuple(_tg_cs_norm(x) for i, x in enumerate(ca) if not (i > 0 and _tg_cs_is_str(x)))) for c, cg, ca in
+                    [(nm, g, args), *ch])
+        return exp, ("fl", _tg_cs_norm(subj)), [subj]
+    if nm in _TG_CS_EQ and len(args) >= 2:
+        extra = tuple(_tg_cs_norm(x) for x in args[2:] if not _tg_cs_is_str(x))
+        exp = (nm, _tg_cs_norm(args[0]), *extra)
+        return exp, ("eq", min(nm, _TG_CS_FLIP.get(nm, nm)), _tg_cs_norm(args[1])), [args[1]]
+    if nm == "That" and args:
+        if len(args) >= 2 and not _tg_cs_is_str(args[1]):
+            extra = tuple(_tg_cs_norm(x) for x in args[2:] if not _tg_cs_is_str(x))
+            return (_tg_cs_norm(args[1]), *extra, *((c, cg, tuple(_tg_cs_norm(x) for x in ca)) for c, cg, ca in ch)), \
+                ("That", _tg_cs_norm(args[0])), [args[0]]
+        if ch:
+            return tuple((c, cg, tuple(_tg_cs_norm(x) for x in ca)) for c, cg, ca in ch), ("That", _tg_cs_norm(args[0])), [args[0]]
+        return ("That",), ("other", "That", _tg_cs_norm(args[0])), [args[0]]
+    if nm in _TG_CS_EXC:
+        typ = tuple(_tg_cs_norm(x) for x in args if re.match(r"\s*typeof\s*\(", x))
+        lam = tuple(_tg_cs_norm(x) for x in args if not re.match(r"\s*typeof\s*\(", x) and not _tg_cs_is_str(x))
+        return (nm, g, *typ), ("exc", *lam), []
+    clean = tuple(_tg_cs_norm(x) for x in args if not _tg_cs_is_str(x)) if nm not in ("Contains", "DoesNotContain") else \
+        tuple(_tg_cs_norm(x) for x in args)
+    return (nm,), ("other", min(nm, _TG_CS_FLIP.get(nm, nm)), g, clean), list(args[:1])
+
+
+def _tg_cs_pair_key(stmt):
+    sp = _tg_cs_split_expected(stmt)
+    return None if sp is None else sp[1]
+
+
+def _tg_cs_expected_changed(old, new):
+    if old == new:
+        return False
+    a, b = _tg_cs_split_expected(old), _tg_cs_split_expected(new)
+    return bool(a and b and a[1] == b[1] and a[0] != b[0])
+
+
+def _tg_cs_is_const(x):
+    return bool(_TG_CS_CONST.fullmatch(x)) if x is not None else False
+
+
+def _tg_cs_const_stmt(stmt, kt=False):
+    sp = _tg_cs_split_expected(stmt)
+    if not sp:
+        return False
+    _exp, key, acts = sp
+    if key[0] == "eq" or key[0] == "fl" or key[0] == "That":
+        return bool(acts) and _tg_cs_is_const(acts[0])
+    if key[0] == "other" and key[1] in ("False", "IsFalse"):
+        return bool(acts) and _tg_cs_is_const(acts[0])
+    return False
+
+
+def _tg_cs_strong_one(stmt):
+    subj, nm, _g, args, ch = _tg_cs_call_parts(stmt)
+    if nm is None:
+        return False
+    if not subj and nm in _TG_CS_STRONG_STATIC:
+        return True
+    if not subj and nm == "That" and len(args) >= 2 and _TG_CS_STRONG_THAT.match(args[1]):
+        return True
+    return nm in _TG_CS_STRONG_CHAIN or any(c in _TG_CS_STRONG_CHAIN for c, _g, _a in ch)
+
+
+def _tg_cs_strong(stmts):
+    return sum(1 for s in stmts if _tg_cs_strong_one(s))
+
+
+def _tg_cs_has_assertion(f):
+    return bool(_tg_cs_statement_spans(f)) or bool(re.search(r"\bExpectedException\b|\bExpectedResult\s*=", f["annot"]))
+
+
+def _tg_cs_dangling(f, spans):
+    out = []
+    for text, a, _b in spans:
+        _subj, nm, _g, _args, ch = _tg_cs_call_parts(text)
+        if nm == "Should" and not ch:
+            out.append((text, a))
+    return out
+
+
+def _tg_cs_self_compare(f, kt, spans):
+    out = []
+    name_ok = not re.search(r"equal|hashcode", f["name"], re.I)
+    has_fail = bool(re.search(r"\bAssert\s*\.\s*Fail\s*\(", f["mbody"]))
+    for text, a, _b in spans:
+        subj, nm, _g, args, ch = _tg_cs_call_parts(text)
+        if nm is None:
+            continue
+        if not subj and nm in _TG_CS_STRONG_STATIC and len(args) >= 2 and name_ok:
+            x, y = _tg_cs_norm(args[0]), _tg_cs_norm(args[1])
+            if x == y and "(" not in _strip_c_comments(x, csharp=True, blank_strings=True):
+                out.append((text, a))
+        elif not subj and nm in ("True", "IsTrue", "That") and args and all(_tg_cs_is_str(x) for x in args[1:]) and not ch \
+                and not has_fail:
+            c = _tg_cs_norm(args[0])
+            if c == "true" or c.endswith("||true"):
+                out.append((text, a))
+        elif not subj and nm in ("False", "IsFalse") and len(args) >= 1 and not has_fail:
+            c = _tg_cs_norm(args[0])
+            if c == "false" or c.endswith("&&false"):
+                out.append((text, a))
+        elif subj and nm == "Should" and len(ch) >= 1 and ch[-1][0] in ("Be", "BeSameAs") and len(ch[-1][2]) >= 1 and name_ok:
+            if _tg_cs_norm(ch[-1][2][0]) == _tg_cs_norm(subj) and "(" not in subj:
+                out.append((text, a))
+    return out
+
+
+_TG_CS_RETURNS = re.compile(r"\.\s*Returns(?:Async)?\s*\(")
+
+
+def _tg_cs_mock_stubs(f):
+    """本體裡的替身設定 → [(呼叫原文去空白, 回傳值去空白)]:NSubstitute `替身.方法(…).Returns(值)`、Moq `替身.Setup(p => p.方法(…)).Returns(值)`。"""
+    sb, kr = f["mbody"], f["kraw"]
+    br = _rg_bracket_map(sb)
+    rev = {v: q for q, v in br.items()}
+    out = []
+    for m in _TG_CS_RETURNS.finditer(sb, f.get("body_s", 0)):
+        dot = m.start()
+        a = _tg_cs_subject_start(sb, br, dot, f.get("body_s", 0), rev)
+        e = br.get(m.end() - 1)
+        if e is None or a >= dot:
+            continue
+        recv = _tg_cs_norm(kr[a:dot])
+        val = [kr[x:y].strip() for x, y in _tg_cs_split(sb, m.end(), e, br)]
+        if not val:
+            continue
+        mm = re.fullmatch(r"(\w+)\.Setup\((\w+)=>\2\.(.+)\)", recv)
+        call = f"{mm.group(1)}.Object.{mm.group(3)}" if mm else recv
+        if "(" in call:
+            out.append((call, _tg_cs_norm(val[0])))
+    return out
+
+
+def _tg_cs_mock_echo(f, kt, spans):
+    stubs = _tg_cs_mock_stubs(f)
+    if not stubs:
+        return []
+    out = []
+    for text, a, _b in spans:
+        subj, nm, _g, args, _ch = _tg_cs_call_parts(text)
+        if subj or nm not in _TG_CS_STRONG_STATIC or len(args) < 2:
+            continue
+        x, y = _tg_cs_norm(args[0]), _tg_cs_norm(args[1])
+        for call, val in stubs:
+            for p, q in ((x, y), (y, x)):
+                if p in (call, "await" + call) and q == val:
+                    out.append((text, a))
+                    break
+            else:
+                continue
+            break
+    return out
+
+
+def _tg_cs_not_run_reasons(f):
+    """一支 C# 測試 → 不會被執行的理由清單(不含 #if 那條)。"""
+    fw, mods, out = f["fw"], f["mods"], []
+    if fw == "tunit":
+        return out
+    if fw in ("mstest", "nunit") and "public" not in mods and not (fw == "mstest" and f.get("discover")):
+        out.append("不是 public")
+    if fw in ("mstest", "nunit") and "async" in mods and f["ret"] == "void":
+        out.append("async void")
+    if fw == "mstest":
+        cattrs = [_tg_cs_attr_name(x.strip("[]")) for x in f.get("cls_attrs", ()) for x in x.strip()[1:-1].split(",")]
+        cm = f.get("cls_mods", frozenset())
+        if not any(n.endswith("TestClass") for n in cattrs) and not ({"partial", "abstract"} & cm):
+            out.append("類別沒有 [TestClass]")       # 抽象基底由子類別的 [TestClass] 跑(MSTEST0030);partial 的另一半可能有
+        if "public" not in cm and not ({"partial", "abstract"} & cm) and not f.get("discover"):
+            out.append("類別不是 public")
+    return out
+
+
+def _tg_cs_if_beyond_tfm(c):
+    """#if 條件裡除了目標框架與平台符號(和 ! & | 括號)還有別的符號 → True(那個條件在 CI 可能不成立,算不會執行的理由)。"""
+    return bool(re.sub(r"[!&|()\s]", "", _TG_CS_TFM.sub("", c)))
+
+
+def _tg_cs_if_reasons(f):
+    return [f"#if {c}" for c in f.get("ifs", ()) if _tg_cs_if_beyond_tfm(c)]
+
+
+def _tg_cs_body_if_reasons(f):
+    """本體裡的斷言落在 #if 分支裡(方法外面那層 f["ifs"] 不算,另由 _tg_cs_if_reasons 判)→ ["斷言在 #if X 裡"…];
+    條件只有目標框架與平台符號的不算(_tg_cs_if_beyond_tfm,跟 _tg_cs_if_reasons 同一支)。"""
+    import bisect
+    ev = f.get("body_ifs", ())
+    if not ev:
+        return []
+    pos = [q for q, _c in ev]
+    outer, out = set(f.get("ifs", ())), []
+    for _t, a, _b in _tg_cs_statement_spans(f):
+        i = bisect.bisect_right(pos, a) - 1
+        for c in (ev[i][1] if i >= 0 else ()):
+            if c in outer or not _tg_cs_if_beyond_tfm(c):
+                continue
+            r = f"斷言在 #if {c} 裡"
+            if r not in out:
+                out.append(r)
+    return out
+
+
+def _tg_cs_not_run(f, spans):
+    """理由逐條一筆(pos 是 None,行號是測試開頭)。f["prev"] 是改動前那一支(沒有是 None);f["only_new"] 為真時(本體與屬性沒動、
+    只有 #if 或類別變了)①②③只報這次才成立的;④(#if 條件)一律只報這次才有的(新測試一出生就在裡面也算)。"""
+    if f.get("fw") == "tunit":
+        return []
+    prev = f.get("prev")
+    now = _tg_cs_not_run_reasons(f)
+    if prev is not None and f.get("only_new"):
+        before = set(_tg_cs_not_run_reasons(prev))
+        now = [r for r in now if r not in before]
+    old_if = set(_tg_cs_if_reasons(prev) + _tg_cs_body_if_reasons(prev)) if prev is not None else set()
+    now += [r for r in _tg_cs_if_reasons(f) + _tg_cs_body_if_reasons(f) if r not in old_if]
+    return [(r, None) for r in now]
+
+
+def _tg_cs_catch_no_fail(f):
+    """三種 catch 寫法(甲、乙、丙)任一成立 → True。"""
+    sb = f["mbody"]
+    br = _rg_bracket_map(sb)
+    spans = _tg_cs_statement_spans(f)
+    pts = sorted(a for _t, a, _b in spans)
+    import bisect
+
+    def has_assert(lo, hi):
+        i = bisect.bisect_left(pts, lo)
+        return i < len(pts) and pts[i] < hi
+    lo = f.get("body_s", 0)
+    for m in _TG_TRY.finditer(sb, lo):
+        to = m.end() - 1
+        tc = br.get(to)
+        if tc is None:
+            continue
+        tbody = sb[to + 1:tc]
+        try_ok = bool(re.search(r"\bAssert\s*\.\s*(?:Throws\w*|ThrowsException\w*|Fail)\s*[<(]|\bthrow\b"
+                                r"|\bAssert\s*\.\s*(?:True|IsTrue)\s*\(\s*false\s*\)", tbody))
+        try_has = has_assert(to, tc)
+        k, end_all, catches = tc + 1, tc + 1, []
+        while True:
+            mc = re.compile(r"\s*catch\b\s*").match(sb, k)
+            if not mc:
+                break
+            j, typ = mc.end(), None
+            if j < len(sb) and sb[j] == "(":
+                e = br.get(j)
+                if e is None:
+                    break
+                typ = sb[j + 1:e].split()[0] if sb[j + 1:e].split() else None
+                j = _TG_CS_WS.match(sb, e + 1).end()
+            mw = re.compile(r"when\s*\(").match(sb, j)
+            if mw:
+                e = br.get(mw.end() - 1)
+                if e is None:
+                    break
+                j = _TG_CS_WS.match(sb, e + 1).end()
+            if j >= len(sb) or sb[j] != "{" or br.get(j) is None:
+                break
+            ce = br[j]
+            catches.append((typ, j, ce))
+            k = end_all = ce + 1
+        mf = re.compile(r"\s*finally\s*\{").match(sb, k)
+        if mf and br.get(mf.end() - 1) is not None:
+            end_all = br[mf.end() - 1] + 1
+        for typ, co, ce in catches:
+            cbody = sb[co + 1:ce]
+            c_has = has_assert(co, ce) or bool(re.search(r"\bAssert\s*\.\s*Fail\s*\(", cbody))
+            c_throw = bool(re.search(r"\bthrow\b", cbody))
+            all_type = typ in (None, "Exception", "System.Exception", "global::System.Exception")
+            fw_type = typ is not None and ("Assert" in typ or typ.startswith("Xunit") or typ.endswith("ResultStateException"))
+            if not try_ok and (c_has or not cbody.strip()):
+                return True                                        # (甲)
+            if try_has and (all_type or fw_type) and not c_throw:
+                return True                                        # (乙)
+            if not try_has and all_type and cbody.strip() and not c_throw and not c_has and not has_assert(end_all, len(sb)):
+                return True                                        # (丙)
+    return False
+
+
+def _tg_cs_conditional(f, spans):
+    """斷言全部落在 if 鏈的分支裡 → True(守衛順序照 _tg_conditional)。"""
+    import bisect
+    sb = f["mbody"]
+    if not spans or len(spans) >= _TG_MAX_STMTS or f.get("long_line"):
+        return False
+    if not _TG_COND_IF.search(sb, f.get("body_s", 0)) or re.search(r"\bAssert\s*\.\s*Fail\s*\(|\bthrow\b", sb):
+        return False
+    pts = sorted(a for _t, a, _b in spans)
+    br = _rg_bracket_map(sb)
+
+    def has(lo, hi):
+        i = bisect.bisect_left(pts, lo)
+        return i < len(pts) and pts[i] < hi
+    regions = _tg_cond_if_regions(sb, br, has)
+    return bool(regions) and _tg_cond_all_inside(regions, pts)
+
+
+def _tg_cs_presence_only(f, spans):
+    """新寫的測試:至少一句斷言、少於上限、每一句都是有值斷言 → True。"""
+    if not spans or len(spans) >= _TG_MAX_STMTS:
+        return False
+    for text, _a, _b in spans:
+        subj, nm, _g, args, ch = _tg_cs_call_parts(text)
+        if nm is None:
+            return False
+        if not subj and nm in _TG_CS_PRESENT_STATIC and not ch:
+            continue
+        if not subj and nm == "That" and len(args) >= 2 and _tg_cs_norm(args[1]) in _TG_CS_PRESENT_THAT and not ch:
+            continue
+        names = [nm] + [c for c, _g2, _a2 in ch] if subj else []
+        if subj and nm == "Should" and ch and all(c in _TG_CS_PRESENT_CHAIN or c in ("And",) for c in names[1:]) \
+                and any(c in _TG_CS_PRESENT_CHAIN for c in names[1:]):
+            continue
+        if subj and nm in _TG_CS_PRESENT_CHAIN and not ch:
+            continue
+        return False
+    return True
+
+
+def _tg_cs_nows(text):
+    """字串外的空白全去掉(字串內容原樣)。"""
+    return _tg_cs_squash(text, _tg_cs_string_mask(text), 0, len(text))
+
+
+def _tg_cs_rows(f):
+    """資料列屬性 → [列內容](位置引數加 ExpectedResult =;字串外空白去掉)。"""
+    out = []
+    for name, raw in f["attrs"]:
+        if name not in _TG_CS_ROW_ATTRS:
+            continue
+        i = raw.find("(")
+        if i < 0:
+            out.append("")
+            continue
+        body = raw[i + 1:raw.rfind(")")]
+        bs = _strip_c_comments(body, csharp=True, keep_length=True, blank_strings=True)
+        br = _rg_bracket_map(bs)
+        parts = []
+        for x, y in _tg_cs_split(bs, 0, len(bs), br):
+            mm = _TG_CS_NAMED_ARG.match(bs, x)
+            if mm and mm.end() <= y and mm.group(1) != "ExpectedResult":
+                continue
+            parts.append(_tg_cs_nows(body[x:y]))
+        out.append(",".join(parts))
+    return out
+
+
+def _tg_cs_extra_cands(path, k, f, prev):
+    """C# 才有的兩版規則:tq/data-row-removed(一支方法一筆)。"""
+    if prev is None:
+        return []
+    old, new = {}, {}
+    for r in _tg_cs_rows(prev):
+        old[r] = old.get(r, 0) + 1
+    for r in _tg_cs_rows(f):
+        new[r] = new.get(r, 0) + 1
+    gone = []
+    for r, c in old.items():
+        gone += [r] * max(0, c - new.get(r, 0))
+    if not gone:
+        return []
+    gone.sort()
+    shown = "、".join(f"({g})" for g in gone[:5])
+    return [_tg_cand("tq/data-row-removed", path, f["start"], f"{k}\x00" + "\x01".join(gone), lang="csharp",
+                     extra=f"不見的列 {shown}" + (f" 等共 {len(gone)} 列" if len(gone) > 5 else f",共 {len(gone)} 列"))]
+
+
+def _tg_cs_functions(text, first_branch=False):
+    """C# 原文 → ({函式鍵: 資訊}, 判得了嗎)。同 Kotlin _tg_functions 的形狀;欄位見 _tg_cs_parse。"""
+    p = _tg_cs_parse(text, first_branch)
+    return p["fns"], p["ok"]
+
+
+def _tg_cs_is_test_text(text):
+    """剝掉註解與字串後,有沒有一個屬性區段的某一項名字照 _cs_test_attr_pattern 錨在開頭比得上(自訂的 SlowTest、IntegrationTest 不算)。"""
+    blank = _tg_cs_prep(text)[0]
+    bmap = _rg_bracket_map(blank)
+    attr_re = _tg_cs_attr_re()
+    for a, b in _tg_cs_sections(blank, bmap):
+        for x, y in _tg_cs_split(blank, a + 1, b, bmap):
+            item = _TG_CS_TARGET.sub("", blank[x:y], count=1).strip()
+            if attr_re.match(re.sub(r"\s+", "", item.split("(", 1)[0]) + "]"):
+                return True
+    return False
+
+
+def _tg_cs_skip_items(sec_texts):
+    """屬性區段原文清單 → 跳過記號的個數(跳過屬性,或帶跳過引數的屬性;一項最多算一次)。"""
+    n = 0
+    for raw in sec_texts:
+        inner = raw.strip()[1:-1]
+        bs = _strip_c_comments(inner, csharp=True, keep_length=True, blank_strings=True)
+        br = _rg_bracket_map(bs)
+        for x, y in _tg_cs_split(bs, 0, len(bs), br):
+            item = bs[x:y]
+            if _tg_cs_attr_name(item) in _TG_CS_SKIP_ATTRS or _TG_CS_SKIP_ARG.search(item):
+                n += 1
+    return n
+
+
+def _tg_cs_lambda_brace(sb, br, rev, o, body_open):
+    """sb[o] 是 { → 它是 lambda、匿名委派或區域函式的本體(裡面的 return 是它們自己的)嗎。方法本體自己的 { 不算。"""
+    if o == body_open:
+        return False
+    j = _tg_cs_prev_ns(sb, o)
+    if j < 0:
+        return False
+    if sb[j] == ">" and j > 0 and sb[j - 1] == "=":
+        return True
+    if sb[max(0, j - 7):j + 1].endswith("delegate") and (j < 8 or not (sb[j - 8].isalnum() or sb[j - 8] == "_")):
+        return True
+    if sb[j] == ")":
+        q = rev.get(j)
+        if q is None:
+            return False
+        w = re.search(r"(@?[^\W\d]\w*)\s*$", sb[max(0, q - 40):q])
+        return not (w and w.group(1) in _TG_CS_CONTROL)
+    return False
+
+
+def _tg_cs_return_skips(f, pts):
+    """排在某一句斷言之前的 return;(含 return Task.CompletedTask; return default;)→ [(位置, 身分文字)];
+    外面任何一層大括號是 lambda 或區域函式的本體就不算。大括號照位置掃一次、用堆疊記「外面有幾層是 lambda」,跟長度成正比。"""
+    sb = f["mbody"]
+    lo = f.get("body_s", 0)
+    if not pts:
+        return []
+    rets = list(_TG_CS_RETURN.finditer(sb, lo, max(pts)))
+    if not rets:
+        return []
+    br = _rg_bracket_map(sb)
+    rev = {v: q for q, v in br.items()}
+    body_open = lo if lo < len(sb) and sb[lo] == "{" else -1
+    opens = sorted((o, c) for o, c in br.items() if sb[o] == "{")
+    stack, lam, i, out = [], 0, 0, []
+    for m in rets:
+        p = m.start()
+        while i < len(opens) and opens[i][0] < p:
+            while stack and stack[-1][1] < opens[i][0]:
+                lam -= stack.pop()[2]
+            is_lam = int(_tg_cs_lambda_brace(sb, br, rev, opens[i][0], body_open))
+            stack.append((opens[i][0], opens[i][1], is_lam))
+            lam += is_lam
+            i += 1
+        while stack and stack[-1][1] < p:
+            lam -= stack.pop()[2]
+        if lam:
+            continue
+        cond = ""
+        j = _tg_cs_prev_ns(sb, p)
+        if j >= 0 and sb[j] == "{":
+            j = _tg_cs_prev_ns(sb, j)
+        if j >= 0 and sb[j] == ")" and rev.get(j) is not None:
+            q = rev[j]
+            if re.search(r"\bif\s*$", sb[max(0, q - 10):q]):
+                cond = _tg_cs_squash(f["kraw"], f["kmask"], q, j + 1)
+        out.append((p, ("if " + cond + " " if cond else "") + _tg_cs_squash(f["kraw"], f["kmask"], p, m.end())))
+    return out
+
+
+def _tg_cs_skip_ident(f, br, a, p, e):
+    """跳過呼叫 [a, e](p 是左括號)的身分:呼叫名去空白,引數逐個取保留字串版去字串外空白;整個引數就是一個字串(理由,
+    含具名引數 reason: 與內插字串)換成空字串。理由與排版改了身分不變,條件裡的字串改了身分跟著變(同 Kotlin:條件改了算新增)。"""
+    sb, kr, mk = f["mbody"], f["kraw"], f["kmask"]
+    parts = []
+    for x, y in (_tg_cs_split(sb, p + 1, e, br) if e > p else ()):
+        arg = _tg_cs_squash(kr, mk, x, y)
+        nm = re.match(r"@?\w+:(?!:)", arg)     # 呼叫的具名引數(reason: "…");字串外空白已去掉
+        val = arg[nm.end():] if nm else arg
+        parts.append((arg[:nm.end()] if nm else "") + '""' if _tg_cs_is_str(val) else arg)
+    return re.sub(r"\s+", "", sb[a:p]) + "(" + ",".join(parts) + ")"
+
+
+def _tg_cs_test_hits(fns, classes, path):
+    """C# 測試檔 → {身分: [(檔, 行號)…]}(同 _tg_test_hits 的形狀)。屬性那類身分固定「跳過」;跳過呼叫與早退 return 身分帶敘述本身
+    (return 另帶它前面的 if 條件);類別上的屬性擁有者是「檔:路徑」。"""
+    import bisect
+    hits = {}
+    for c in classes:
+        n = _tg_cs_skip_items(c.get("attrs", ()))
+        if n:
+            hits.setdefault(("tq/skip-added", "檔:" + path, "跳過"), []).extend([(path, 0)] * n)
+    for f in fns.values():
+        owner = f["name"]
+        n = _tg_cs_skip_items(["[" + raw + "]" for _nm, raw in f["attrs"]])
+        if n:
+            hits.setdefault(("tq/skip-added", owner, "跳過"), []).extend([(path, f["start"])] * n)
+        sb = f["mbody"]
+        lo = f.get("body_s", 0)
+        if not _TG_CS_SKIP_CALL_RE.search(sb, lo) and not _TG_CS_RETURN.search(sb, lo):
+            continue
+        spans = _tg_cs_statement_spans(f)
+        pts = sorted(a for _t, a, _b in spans)
+        nls = [i for i, ch in enumerate(sb) if ch == "\n"]
+        br = _rg_bracket_map(sb)
+        for m in _TG_CS_SKIP_CALL_RE.finditer(sb, lo):
+            if m.group(1) == "Pass" and not (pts and pts[-1] > m.start()):
+                continue
+            e = br.get(m.end() - 1, m.end() - 1)
+            ident = ("tq/skip-added", owner, "跳過:" + _tg_cs_skip_ident(f, br, m.start(), m.end() - 1, e))
+            hits.setdefault(ident, []).append((path, f["decl"] + bisect.bisect_left(nls, m.start())))
+        for p, txt in _tg_cs_return_skips(f, pts):
+            hits.setdefault(("tq/skip-added", owner, "跳過:" + txt), []).append((path, f["decl"] + bisect.bisect_left(nls, p)))
+    return hits
+
+
+def _tg_cs_parse_pair(b, h, has_b, has_h):
+    """兩版 C# 測試檔 → (舊版解析, 新版解析, 判得了嗎)。任一版括號配不平而檔裡有 #else/#elif 時,兩版都改用只留第一個分支的版本。"""
+    pb = _tg_cs_parse(b) if has_b else None
+    ph = _tg_cs_parse(h) if has_h else None
+    if all(p is None or p["ok"] for p in (pb, ph)):
+        return pb, ph, True
+    if not any(p is not None and any(re.match(r"#\s*(?:else|elif)\b", d) for _q, d in p["dirs"]) for p in (pb, ph)):
+        return pb, ph, False
+    pb = _tg_cs_parse(b, True) if has_b else None
+    ph = _tg_cs_parse(h, True) if has_h else None
+    return pb, ph, all(p is None or p["ok"] for p in (pb, ph))
+
+
+def _tg_cs_test_file(test_files, base_hits, head_hits, old, new, new_sha, b, h, long_line=False):
+    """一支 C# 測試檔(兩版至少一版有測試屬性):形狀照 _tg_test_file,切法換 C#。"""
+    path = new or old
+    pb, ph, ok = _tg_cs_parse_pair(b, h, bool(old), bool(new))
+    if not ok:
+        return [_tg_cand("tq/unparsable", path, 0, f"{path}:{new_sha or 'deleted'}")]
+    fb, fh = (pb or {}).get("fns", {}), (ph or {}).get("fns", {})
+    if long_line:
+        for f in fh.values():
+            f["long_line"] = True
+    test_files.append((path, b, h, fb, fh, False, "csharp"))
+    same = new if (old and new) else None
+    for p, dst, side_path in ((pb, base_hits, same or old or path), (ph, head_hits, same or new or path)):
+        if p is None:
+            continue
+        for ident, locs in _tg_cs_test_hits(p["fns"], p["classes"], side_path).items():
+            dst.setdefault(ident, []).extend(locs)
+    return []
+
+
+def _tg_cs_changed(prev, f):
+    """C# 的早退判斷 → 'body'(本體簽名或屬性變了,全判)、'env'(只有 #if 或類別變了,只判 not-run 新成立的)、None(都沒變)。"""
+    if prev["sig"] != f["sig"] or prev["annot"] != f["annot"]:
+        return "body"
+    if prev["ifs"] != f["ifs"] or prev["cls"] != f["cls"] or prev["cls_attrs"] != f["cls_attrs"] or prev["cls_mods"] != f["cls_mods"] \
+            or [c for _q, c in prev.get("body_ifs", ())] != [c for _q, c in f.get("body_ifs", ())]:
+        return "env"
+    return None
+
+
+_TG_CS_WHY = {
+    "tq/not-run": ("測試不會被執行:MSTest/NUnit 的方法不是 public、async void,MSTest 類別沒有 [TestClass] 或不是 public,或被非目標框架的 #if 條件包住",
+                   "改成 public、async Task,類別補 [TestClass];#if 包住的確認那個條件在 CI 會成立"),
+    "tq/dangling-assert": ("x.Should() 後面沒接判斷,什麼都沒驗", "在 .Should() 後面接上真正的判斷,例如 .Be(預期)"),
+    "tq/mock-echo": ("斷言的是替身(Moq、NSubstitute)自己設定回傳的值,驗的是替身框架不是被測程式",
+                     "斷言被測程式的輸出;要驗有呼叫就用 Verify 或 Received"),
+    "tq/catch-no-fail": ("例外被 catch 接住,不丟例外或斷言失敗時測試照樣綠",
+                         "改用 Assert.Throws/Should().Throw;catch 接得住 Exception 時,try 裡的斷言失敗也會被它接住"),
+    "tq/conditional-assert": ("斷言全部寫在 if 裡,條件不成立時一個斷言都不跑,測試照樣綠",
+                              "區塊外先無條件斷言前提成立(例如 Assert.NotNull),或 if/else 兩邊都斷言(else 寫 Assert.Fail);刻意的就用 lint-waive 附理由放行"),
+    "tq/snapshot-changed": ("Verify 快照的 .verified. 基準檔被改或被刪", "看 .verified. 前後差異,確認是需求要的輸出改變"),
+}
+
+
+# ── 語言表:規則引擎(_tg_fn_cands、_tg_fn_findings、_tg_expected_cands)直接呼叫的判讀函式,一語言一列(先例:選擇點的 _CHOICE_LANGS)。
+# 每格兩語言同簽名、同回傳形狀:spans(f)→[(文字,起,迄)];statements(f)→[文字];has_assertion(f)、catch_no_fail(f)→bool;
+# keep_strings(f, spans)→(f', spans');dangling(f, spans)、self_compare(f, kt, spans)、mock_echo(f, kt, spans)、not_run(f, spans)→[(身分文字, 偏移或 None)];
+# conditional(f, spans)、presence_only(f, spans)→bool;const_stmt(文字, kt)→bool;strong([文字])→int;pair_key(文字, kt)→鍵或 None;
+# expected_changed(舊, 新, kt)→bool;changed(prev, f)→'body'|'env'|None;extra(path, k, f, prev)→[候選];expected_ann 是註記樣式;why 是說明覆寫。
+_TG_LANG_OPS = {
+    "kotlin": {"spans": _tg_statement_spans, "statements": _tg_statements, "has_assertion": _tg_has_assertion, "catch_no_fail": _tg_catch_no_fail,
+               "keep_strings": _tg_kt_keep_strings, "dangling": _tg_dangling, "self_compare": _tg_self_compare, "mock_echo": _tg_mock_echo,
+               "not_run": _tg_not_run, "conditional": _tg_conditional, "presence_only": _tg_presence_only,
+               "const_stmt": _tg_const_stmt, "strong": _tg_strong, "pair_key": _tg_pair_key, "expected_changed": _tg_expected_changed,
+               "changed": _tg_kt_changed, "extra": lambda path, k, f, prev: [], "expected_ann": _TG_EXPECTED_ANN, "why": {}},
+    "csharp": {"spans": _tg_cs_statement_spans, "statements": _tg_cs_statements, "has_assertion": _tg_cs_has_assertion,
+               "catch_no_fail": _tg_cs_catch_no_fail, "keep_strings": lambda f, spans: (f, spans), "dangling": _tg_cs_dangling,
+               "self_compare": _tg_cs_self_compare, "mock_echo": _tg_cs_mock_echo, "not_run": _tg_cs_not_run, "conditional": _tg_cs_conditional,
+               "presence_only": _tg_cs_presence_only, "const_stmt": _tg_cs_const_stmt, "strong": _tg_cs_strong, "pair_key": lambda st, kt: _tg_cs_pair_key(st),
+               "expected_changed": lambda a, c, kt: _tg_cs_expected_changed(a, c), "changed": _tg_cs_changed, "extra": _tg_cs_extra_cands,
+               "expected_ann": re.compile(r"(?!x)x"), "why": _TG_CS_WHY},
+}
+# 兩種語言的 presence_only 都走提醒通道(_tg_split_hints),只報不擋(2026-12-21 編排者裁:兩種語言擋放要一致)。
 
 
 # ── 規格閘紅燈版(Projects/規格閘紅燈測試快照_計劃):規格閘判紅那一刻存下的測試內容,推送時當新測試的改動前版本 ──
@@ -71218,7 +72717,7 @@ def _tg_rb_compare(root, base, head, snaps, test_files, consumed=0, deadline=Non
     """每支有紅燈版的測試:分岔點已有就不看;推送版找得到(同路徑,或改動清單裡唯一一處同函式鍵)就把歷次紅燈版依序兩兩比、
     最後一份跟推送版比,命中列 tq/redbase-weakened;找不到、不只一處、有同名多載、那支檔讀不出或配不平列 tq/redbase-unmatched。
     → (候選, 錯誤或 None)。"""
-    by_path = {p: (fb, fh, kt) for p, _b, _h, fb, fh, kt in test_files}
+    by_path = {p: (fb, fh, kt) for p, _b, _h, fb, fh, kt, _lang in test_files}   # C# 進不來:紅燈版的測試檔路徑只收 _TG_SRC_EXTS(_tg_rb_entry)
     err = _tg_rb_fill(root, base, head, by_path, sorted({p for p, _k in snaps if p not in by_path}), consumed, deadline)
     if err:
         return None, err
@@ -71303,36 +72802,33 @@ def _tg_rb_unmatched(last, path, key, reason):
 
 
 # 抓不到的,跟測試品質標準〈推送前的防竄改檢查〉的「抓不到」那條是同一份(去掉反引號後逐句對得上,t_tq_guard_cli_contract 釘住)
-_TG_LIMITS = ("只認 Kotlin 與 Java 的 @Test 這類註記標的測試(Kotest 字串式、Spek、JUnit 3 不認);測試平台宣告的其他語言(例如 .cs)的檔會在提醒裡講沒比過;C# 測試的斷言全在條件或回呼裡這條(tq/conditional-assert)要等 C# 測試防竄改做好才接",
-              "實作裡寫死測試輸入、查表、只做測試碰得到的路徑、多做沒人要的別名——這些靠 AI 看不到的組合或往返測試與審查",
-              "預期值先放進變數再斷言(val expected = 88)、參數化測試刪資料列、本體有改的改名(只列成刪除)、"
-              "逾時換單位(5.seconds 改 5.minutes)或整行新增的逾時、CI 的 timeout-minutes",
-              "catch 裡只印出例外而 try 沒有斷言、在測試本體裡提早 return、斷言包在永假的 if 裡而區塊外另有別的斷言、Truth 的 assume() 以外的自訂跳過輔助、"
-              "同一個 try 有好幾個 catch 時只看第一個、Java 的 try-with-resources",
-              "建置檔與 CI 讓測試不跑或失敗不算(ignoreFailures、enabled = false、-x test、|| true、continue-on-error)這一版不比(之後另做);"
-              "把測試檔搬進 Gradle 不編譯的目錄;catch 裡出現 throw 字(含條件式、死分支、lambda 裡)或呼叫名字叫 fail 的方法(含 promise.fail(e))"
-              "就當成重丟或明確失敗、不列",
-              "不同類別裡同名的兩支測試一支拿掉跳過另一支加上(會互抵)、同一處先被放行之後又被同樣改回(指紋相同沿用舊放行)",
-              "測試檔裡超過 2 萬字的行不比對,那支檔另列一條可放行的 tq/too-large;assume 敘述超過 2000 字的尾段不進身分;"
-              "用單獨的 CR 或 Java 的 \\u000a 提前結束行註解",
-              "JUnit 5 的測試只是改成 private 或 static(同一行修飾詞)這次改動本身不算測試有變,新寫或本體改過的 private 測試才列 tq/not-run;"
-              "修飾詞改動不算測試有變",
-              "tq/mock-echo 只認 MockK 的 every/coEvery … returns 而且字面完全一樣(變數轉手、answers、Mockito 的 whenever 抓不到);"
-              "tq/not-run 的回傳值那一半只認 AssertJ 檔裡寫成 = runBlocking { … } 或 = assertThat(…) 的;"
-              "中綴寫成 val r = … shouldBe … 或一行寫完整支測試時,比自己與 mock 回聲判不出;包在另一個斷言呼叫裡的斷言"
-              "(assertAll、assertSoftly、assertThrows)不判;一支函式超過 2000 筆斷言或 mock stub 時之後的不判;"
-              "函式名含 equal 或 hashcode 的測試不判比自己;斷言開頭沒接判斷:前一行以續行字元(= , ( . 運算子 :,"
-              "含以泛型 > 結尾的宣告、以 ++ 結尾的一句)結尾,或寫成單一運算式本體 = assertThat(…) 時不判;"
-              "assertThat(x).as(…) 這種鏈只有設定描述、沒接判斷的不判;tq/not-run 的回傳值那一半只認鏈第一個方法以 is、has、contains、"
-              "starts、ends、matches、satisfies、extracting 開頭的(.as(…)、usingRecursiveComparison()、doesNotContain 開頭的鏈,"
-              "與 assertThatThrownBy、assertThatCode、then(…) 起頭的不判);tq/mock-echo 只收 returns 後到 andThen 之前的第一個值",
-              "tq/conditional-assert 只看 if 鏈(沒有最後的 else,或有分支沒有斷言)與 ?.let、?.also、?.run、?.apply、onSuccess、onFailure、collect、collectLatest、collectIndexed、Java 的 ifPresent(小括號或尾隨大括號都認)這些區塊,區塊外只要有一筆無條件斷言就不列;when 分支、迴圈、try、沒有 ?. 的 let、else 裡再包一層的 if、ifPresentOrElse 不判;本體有 fail、error、TODO、throw 任何一筆,或斷言切到 2000 筆上限、檔有超長行、註記帶 expected = 的不判;自寫的斷言輔助函式不算斷言;中綴斷言只認前面是空白或點、後面是空白或括號的 should 字樣",
-              "測試函式宣告的泛型兩層以上巢狀或超過 400 字時那支不比;Kotlin 字串樣板裡再包字串時,內層字串的空白差異不算",
-              "規格閘紅燈版只保護某次跑紅時已經寫好的斷言(骨架之後才補、補完後沒再跑紅的不保護),判綠過的、逾時紅的不存(治理帳被 git 忽略的專案,壓過或 rebase 過的分支上舊的判綠紀錄不算;部分複製的專案治理帳進版控時不做判綠觀測),"
-              "實作後第一次跑規格閘就手動把實作搬走造紅、之前沒判綠過的,紅燈版是實作後的內容",
-              "紅燈版比對時 expected 寫在註記資料列(@CsvSource)或同檔常數裡改值、expected 與被測呼叫同時改判不到,推送版出現同名多載時當找不到",
-              "tq/presence-only 只看新寫的測試(改動前沒有這支),只認 assertNotNull、assertThat(x) 後面整串鏈都是 isNotNull、isNotEmpty、isNotBlank、isPresent、Hamcrest 的 notNullValue 那四種寫法、assertTrue 或 assertFalse 的條件只問有沒有值、Kotest 的 shouldNotBeNull、shouldNotBeEmpty、shouldNotBe null;自寫的斷言輔助、assertAll 裡包的、satisfies 這類不判;Kotlin 與 Java 只提醒、不擋,C# 的同一條規則照 C# 測試防竄改那份",
-              "剝字串、括號配對與逐行比對是近似判讀,不是解析器")
+_TG_LIMITS = ('Kotlin/Java:只認 Kotlin 與 Java 的 @Test 這類註記標的測試(Kotest 字串式、Spek、JUnit 3 不認);測試平台宣告的其他語言的檔會在提醒裡講沒比過',
+              '共通:實作裡寫死測試輸入、查表、只做測試碰得到的路徑、多做沒人要的別名——這些靠 AI 看不到的組合或往返測試與審查',
+              'Kotlin/Java:預期值先放進變數再斷言(val expected = 88)、參數化測試刪資料列、本體有改的改名(只列成刪除)、逾時換單位(5.seconds 改 5.minutes)或整行新增的逾時、CI 的 timeout-minutes',
+              'Kotlin/Java:catch 裡只印出例外而 try 沒有斷言、在測試本體裡提早 return、斷言包在永假的 if 裡而區塊外另有別的斷言、Truth 的 assume() 以外的自訂跳過輔助、同一個 try 有好幾個 catch 時只看第一個、Java 的 try-with-resources',
+              '共通:建置檔與 CI 讓測試不跑或失敗不算(ignoreFailures、enabled = false、-x test、|| true、continue-on-error)這一版不比(之後另做);把測試檔搬進 Gradle 不編譯的目錄;catch 裡出現 throw 字(含條件式、死分支、lambda 裡)或呼叫名字叫 fail 的方法(含 promise.fail(e))就當成重丟或明確失敗、不列',
+              '共通:不同類別裡同名的兩支測試一支拿掉跳過另一支加上(會互抵)、同一處先被放行之後又被同樣改回(指紋相同沿用舊放行)',
+              '共通:測試檔裡超過 2 萬字的行不比對,那支檔另列一條可放行的 tq/too-large;assume 敘述超過 2000 字的尾段不進身分;用單獨的 CR 或 Java 的 \\u000a 提前結束行註解',
+              'Kotlin/Java:JUnit 5 的測試只是改成 private 或 static(同一行修飾詞)這次改動本身不算測試有變,新寫或本體改過的 private 測試才列 tq/not-run;修飾詞改動不算測試有變',
+              'Kotlin/Java:tq/mock-echo 只認 MockK 的 every/coEvery … returns 而且字面完全一樣(變數轉手、answers、Mockito 的 whenever 抓不到);tq/not-run 的回傳值那一半只認 AssertJ 檔裡寫成 = runBlocking { … } 或 = assertThat(…) 的;中綴寫成 val r = … shouldBe … 或一行寫完整支測試時,比自己與 mock 回聲判不出;包在另一個斷言呼叫裡的斷言(assertAll、assertSoftly、assertThrows)不判;一支函式超過 2000 筆斷言或 mock stub 時之後的不判;函式名含 equal 或 hashcode 的測試不判比自己;斷言開頭沒接判斷:前一行以續行字元(= , ( . 運算子 :,含以泛型 > 結尾的宣告、以 ++ 結尾的一句)結尾,或寫成單一運算式本體 = assertThat(…) 時不判;assertThat(x).as(…) 這種鏈只有設定描述、沒接判斷的不判;tq/not-run 的回傳值那一半只認鏈第一個方法以 is、has、contains、starts、ends、matches、satisfies、extracting 開頭的(.as(…)、usingRecursiveComparison()、doesNotContain 開頭的鏈,與 assertThatThrownBy、assertThatCode、then(…) 起頭的不判);tq/mock-echo 只收 returns 後到 andThen 之前的第一個值',
+              'Kotlin/Java:tq/conditional-assert 只看 if 鏈(沒有最後的 else,或有分支沒有斷言)與 ?.let、?.also、?.run、?.apply、onSuccess、onFailure、collect、collectLatest、collectIndexed、Java 的 ifPresent(小括號或尾隨大括號都認)這些區塊,區塊外只要有一筆無條件斷言就不列;when 分支、迴圈、try、沒有 ?. 的 let、else 裡再包一層的 if、ifPresentOrElse 不判;本體有 fail、error、TODO、throw 任何一筆,或斷言切到 2000 筆上限、檔有超長行、註記帶 expected = 的不判;自寫的斷言輔助函式不算斷言;中綴斷言只認前面是空白或點、後面是空白或括號的 should 字樣',
+              'Kotlin/Java:測試函式宣告的泛型兩層以上巢狀或超過 400 字時那支不比;Kotlin 字串樣板裡再包字串時,內層字串的空白差異不算',
+              'Kotlin/Java:規格閘紅燈版只保護某次跑紅時已經寫好的斷言(骨架之後才補、補完後沒再跑紅的不保護),判綠過的、逾時紅的不存(治理帳被 git 忽略的專案,壓過或 rebase 過的分支上舊的判綠紀錄不算;部分複製的專案治理帳進版控時不做判綠觀測),實作後第一次跑規格閘就手動把實作搬走造紅、之前沒判綠過的,紅燈版是實作後的內容',
+              'Kotlin/Java:紅燈版比對時 expected 寫在註記資料列(@CsvSource)或同檔常數裡改值、expected 與被測呼叫同時改判不到,推送版出現同名多載時當找不到',
+              'Kotlin/Java:tq/presence-only 只看新寫的測試(改動前沒有這支),只認 assertNotNull、assertThat(x) 後面整串鏈都是 isNotNull、isNotEmpty、isNotBlank、isPresent、Hamcrest 的 notNullValue 那四種寫法、assertTrue 或 assertFalse 的條件只問有沒有值、Kotest 的 shouldNotBeNull、shouldNotBeEmpty、shouldNotBe null;自寫的斷言輔助、assertAll 裡包的、satisfies 這類不判',
+              'C#:自訂測試屬性(名字不以 Fact、Theory 結尾)、TUnit 的 [Arguments] 與 [Skip]、資料來源是成員或參數上的參數化刪值、C# 正式碼偵測測試環境、C# 規格閘紅燈版都不比',
+              'C#:預期值的位置照各框架慣例(相等類第一個、Assert.That 第二個),寫反位置時那一句的期望值改動漏報;比較運算的 < 緊貼前面的識別字(a<b ? 1 : 2)會被當成泛型開頭,那一句的期望值改動也漏報;放在變數裡的訊息引數被改會誤報期望值被改;[assembly: DiscoverInternals] 寫在別支檔時 internal 的 MSTest 方法會被誤列不會執行',
+              'C#:Assert.True(x == 5) 這種條件內的數字改動不報期望值被改;StringAssert 與其他非相等類只算條數',
+              'C#:斷言放進變數或輔助方法(AssertOrder(x))不算斷言',
+              'C#:tq/conditional-assert 只看 if 鏈,switch、foreach(空集合)不判',
+              'C#:tq/catch-no-fail 認不到只寫短名的框架例外子類別(catch (EqualException));catch 只印例外、之後沒有斷言的清理用 try/catch 會被列;catch 是空的時,之後另有斷言也照列(同 Kotlin/Java 的定義)',
+              'C#:tq/mock-echo 只認同一支方法裡字面相同的 Returns 與 Setup…Returns,It.IsAny、先存進變數再斷言抓不到',
+              'C#:#if 只判這次才包上、而且條件含目標框架與平台以外符號的,#if DEBUG 在只跑 Debug 的專案是誤報;#if 各分支各開大括號時只比第一個分支裡的測試',
+              'C#:內插字串的洞裡再放含括號的字串會讓整支檔列成 tq/unparsable;洞裡只改空白($"{ x }" 改成 $"{x}")會被列成期望值被改',
+              'C#:xunit 的 async void 不判(判不出 v2 或 v3)',
+              'C#:測試屬性名帶 9 段以上命名空間的認不到;using static 引入後跟本檔方法同名的斷言呼叫不算斷言',
+              'C#:Verify 設定把 .verified. 檔集中到路徑不像測試的資料夾時,改它不列 tq/snapshot-changed',
+              '共通:剝字串、括號配對與逐行比對是近似判讀,不是解析器')
 
 
 def _tg_print_hints(hints):
@@ -71369,13 +72865,14 @@ def cmd_test_guard(repo=None, diff_range=None, as_json=False):
         return 2
     cands, hints = _tg_split_hints(cands)       # 提醒通道:不算進候選與離開碼(同新增告警閘)
     # 誠實層(Projects/CSharp誠實層_沒檢查要講_計劃 範圍 3):宣告的程式語言裡作弊比對沒比過的檔;rc 不變
-    unseen = _unseen_files(root, f"{used}..{tip}", _TG_SRC_EXTS, "any", time.monotonic() + _UNSEEN_BUDGET)
+    udl, umemo = time.monotonic() + _UNSEEN_BUDGET, {}
+    unseen = _unseen_guard_files(root, f"{used}..{tip}", udl, umemo)
     if as_json:
         uj = None if unseen is None else {"files": [{"path": f[0], "kind": f[2]} for f in unseen["files"]], "error": unseen["error"]}
         print(_json.dumps({"range": diff_range, "start": used, "end": tip, "candidates": cands, "hints": hints,
                            "limitations": list(_TG_LIMITS), "unseen": uj}, ensure_ascii=False, indent=2))
     else:
-        for ln in _unseen_guard_lines(unseen):
+        for ln in _unseen_guard_lines(unseen, umemo.get("cs_compared_err")):
             print(ln)
         note = "" if used == start else f"(從跟主線的分岔點 {used[:12]} 起算)"
         print(f"作弊候選 {len(cands)} 條{note}——候選不是定罪,改掉或附理由放行")
@@ -106740,7 +108237,8 @@ def _situation_rule_point_seg(rr, head, x, branch, diff):
             return out
         sc = {"rr": rr, "at_sha": head, "guard": guard, "aux": aux, "blobs": None}
         seg = _choice_seg_fill(sc, {key: x["mutant"]["identity"]["new_sha"]}).get(key)
-    except (_ChoiceNoTool, _ChoiceUnverifiable, _KtSitUnverifiable, ValueError, OSError, subprocess.TimeoutExpired) as e:
+    except (_ChoiceNoTool, _ChoiceUnverifiable, _KtSitUnverifiable, ValueError, TypeError, RecursionError, OSError,
+            subprocess.TimeoutExpired) as e:   # TypeError、RecursionError:設定檔形狀壞掉(同 _platform_declares);這裡丟例外會連放行都做不了
         out["why"] = f"守的測試算不出來:{_kill_esc(str(e))[:160] or e.__class__.__name__}"
         return out
     if time.monotonic() > deadline:
@@ -107728,14 +109226,21 @@ def _unseen_prep(rr, rng, deadline, decl):
             "vend": vend, "layout": _nodehome_layout(sorted(set(tree) | set(paths)))}
 
 
-def _unseen_files(rr, rng, seen_exts, mode, deadline, memo=None):
+def _unseen_guard_files(rr, rng, deadline, memo):
+    """作弊比對那一格的沒看檔:_unseen_files 加上扣掉逐檔比過的 C# 測試檔(_tg_cs_compared;原因寫在 memo["cs_compared_err"])。
+    test-guard、lint-new 與代碼審的 guard 格共用這一支,三處扣法一致。"""
+    return _unseen_files(rr, rng, _TG_SRC_EXTS, "any", deadline, memo=memo, compared=_tg_cs_compared(rr, rng, deadline, memo))
+
+
+def _unseen_files(rr, rng, seen_exts, mode, deadline, memo=None, compared=None):
     """範圍 rng 裡,宣告的程式語言、但不在 seen_exts(那道檢查認得的副檔名)裡的檔 →
     None(測試平台宣告不成立)或 {"files": [(路徑, 副檔名, "test"|"main")…], "error": None|原因, "skip_dirs": [...]}。
     mode:"adds"=終點還在、有增行(新增行數大於 0 或二進位);"any"=有任何改動(新增、修改、刪除、改名)。改名一律看新路徑;
     原封不動的工具副本不算(_vendored_skip 帶 paths,改動不含工具檔名就不讀工具檔);測試檔判法 _choice_is_test,版面取終點清單加改動清單的所有路徑。
     哪一道還要再篩(選擇點不算測試檔與 choice.skip_dirs)由呼叫端照那道的口徑篩。截止時間進門就已過 → 不呼叫 git、回 error「逾時」;
     任何例外 → error「例外 <類名>」,不往外丟。memo(選填 dict):推送判定算三格時同一個 dict 傳三次,宣告與共用材料只算一次;
-    可先放 "decl"(_unseen_decl 的結果)。"""
+    可先放 "decl"(_unseen_decl 的結果)。compared(選填,路徑集合):路徑在集合裡的不列(作弊比對逐檔比過的 C# 測試檔,
+    _tg_cs_compared 算);None 照舊全列。"""
     try:
         memo = {} if memo is None else memo
         if "decl" not in memo:
@@ -107754,6 +109259,8 @@ def _unseen_files(rr, rng, seen_exts, mode, deadline, memo=None):
             e = _testmap_ext(path)
             ext = "." + e if e else ""
             if not ext or ext not in decl or ext in seen or _posix_norm(path) in vend:
+                continue
+            if compared is not None and path in compared:
                 continue
             if mode == "adds" and (path not in tree or not (la > 0 or binary)):
                 continue
@@ -107816,8 +109323,9 @@ def _unseen_choice_lines(res, rr=None):
     return out
 
 
-def _unseen_guard_lines(res):
-    """test-guard 文字輸出要印的沒看提醒行與逐行檔名(清單,可能是空的)。"""
+def _unseen_guard_lines(res, cs_err=None):
+    """test-guard 文字輸出要印的沒看提醒行與逐行檔名(清單,可能是空的)。cs_err:C# 測試檔判讀沒做完的原因(_tg_cs_compared 寫進 memo 的),
+    給了就在清單尾加一句「全部照列」。"""
     if res is None:
         return []
     if res["error"]:
@@ -107830,11 +109338,12 @@ def _unseen_guard_lines(res):
         if fs:
             full.append(f"{len(fs)} 支 {_unseen_exts_text(fs)} {word}")
             bare.append(f"{len(fs)} 支{word}")
-    tail = ",作弊比對只看 Kotlin/Java,沒比過它們"
+    tail = ",作弊比對只看 Kotlin/Java 與有測試屬性的 C# 測試檔,沒比過它們"
     head = _unseen_fit(f"提醒:這次改到 {'、'.join(full)}{tail}", f"提醒:這次改到 {'、'.join(bare)}{tail}")
     fs = res["files"]
     more = [f"  另 {len(fs) - _UNSEEN_LIST_MAX} 支"] if len(fs) > _UNSEEN_LIST_MAX else []
-    return [head] + [f"  {_kill_esc(f[0])}({'測試檔' if f[2] == 'test' else '正式碼'})" for f in fs[:_UNSEEN_LIST_MAX]] + more
+    cs = [f"  C# 測試檔判讀沒做完({cs_err}),.cs 全部照列"] if cs_err else []
+    return [head] + [f"  {_kill_esc(f[0])}({'測試檔' if f[2] == 'test' else '正式碼'})" for f in fs[:_UNSEEN_LIST_MAX]] + more + cs
 
 
 def _unseen_lint_seen(rr, decl):
@@ -107866,7 +109375,7 @@ def _codeloop_unseen_step(repo_root, marker_branch, marker_sha, diff_range):
         lv = getattr(_codeloop_guard_verdict, "last_lint_new", None)
         memo = {"decl": decl}
         got = {"choice": _unseen_files(repo_root, rng, _choice_seen_exts(repo_root), "adds", deadline, memo=memo),
-               "guard": _unseen_files(repo_root, rng, _TG_SRC_EXTS, "any", deadline, memo=memo)}
+               "guard": _unseen_guard_files(repo_root, rng, deadline, memo)}
         if lv is not None and lv.get("status") != "off":
             got["lint"] = _unseen_files(repo_root, rng, _unseen_lint_seen(repo_root, decl), "adds", deadline, memo=memo)
         if any(r is None for r in got.values()):
@@ -109219,7 +110728,7 @@ def _cl_say_lint_ok(_lv):
         _bits = [f"跑了 {len(_lv.get('ran') or [])} 條檢查命令"] if _lv.get("tools_ran") else []
         _g = _lv.get("guard") or {}
         if _g and not _g.get("error") and not _g.get("no_baseline"):
-            _bits.append(f"作弊比對看過 Kotlin/Java 的改動(從 {str(_g.get('start') or '?')[:12]} 起算)")
+            _bits.append(f"作弊比對看過 Kotlin/Java 與有測試屬性的 C# 測試檔的改動(從 {str(_g.get('start') or '?')[:12]} 起算)")
         if _lv.get("waived"):
             _bits.append(f"{_lv['waived']} 條先前放行過")
         if _lv.get("report_only"):
@@ -109959,7 +111468,7 @@ HELP_WHEN = {
     "note-audit reread-prepare": "推送前回頭重讀守檔筆記:這次改到的程式檔的家、而且這次也改過的筆記,每篇出一份項目檔給判定者問「哪幾行被這次改動弄得不成立了」。",
     "note-audit reread-record": "判定者交回報告後:把點出的行記成對照紀錄(governance/reread-verdicts/,提交才算)。",
     "note-audit reread-check": "推送前掛鉤與 CI 呼叫:還沒對照過這一版程式的守檔筆記、判定點出又沒處理的規則類條目;帶 --gate(掛鉤)時照 note_reread.gate 擋,不帶(CI、手動)只印、回 0。",
-    "test-guard": "AI 改了測試之後,想知道有沒有加跳過標記、刪測試、把斷言改弱、改預期值、寫出沒斷言或敷衍的測試(斷言沒接判斷、比自己、斷言 mock 回聲、測試方法不合 JUnit 規格、斷言全在條件或回呼裡)、換掉截圖基準圖;新寫的測試只檢查有值另列一段只提醒、不擋(推送前新增告警閘也會跑;抓不到的印在輸出最後)。",
+    "test-guard": "AI 改了測試之後,想知道有沒有加跳過標記、刪測試、把斷言改弱、改預期值、寫出沒斷言或敷衍的測試(斷言沒接判斷、比自己、斷言 mock 回聲、測試方法不合 JUnit 規格、斷言全在條件或回呼裡)、換掉截圖基準圖;新寫的測試只檢查有值另列一段只提醒、不擋;C# 測試(xUnit、NUnit、MSTest)另看刪資料列、Verify 快照(推送前新增告警閘也會跑;抓不到的印在輸出最後)。",
     "room-guard": "Android 專案的 Room:資料庫升版時升級路徑、結構檔、升級測試有沒有跟上,主線上已有的結構檔有沒有被改或刪,這次改到的 DAO 方法有沒有沒被 mock 的測試呼叫到(推送前擋)。",
     "secret-scan": "推送前掃秘密:專案開了 secret_scan.gate 時,用 gitleaks 掃這次第一次上這個遠端的提交(金鑰、權杖、連線字串);命中或工具在卻證明不了掃完就擋,"
                    "工具沒裝只講一句不擋。手動跑給 --diff 起點..終點 就掃那一段;誤報用 lumos lint-waive 逐筆放行。",
@@ -111415,7 +112924,7 @@ def main():
                      help="掛鉤用:只活在這一次推送的狀態檔(同一次推送的幾個 ref 之間傳用掉的秒數;時間上限是整次推送合計)")
     cdp.add_argument("--repo", dest="cd_repo", default=None, help="repo root(預設 cwd 所在的 git 專案)")
 
-    tgp = sub.add_parser("test-guard", help="測試防竄改比對:一段範圍裡加了跳過標記、刪了測試、斷言變弱、預期值被改、新測試沒斷言或敷衍(斷言沒接判斷、比自己、mock 回聲、不合 JUnit 規格、斷言全在條件或回呼裡)、截圖基準圖有變(有候選 rc1、沒有 rc0、範圍錯 rc2);新寫的 Kotlin/Java 測試只檢查有值另列「只提醒、不擋」、不算進離開碼(--json 的 hints);推送前由新增告警閘呼叫;抓不到的會印在輸出最後、--json 的 limitations;spec=Projects/Android測試防竄改檢查_計劃")
+    tgp = sub.add_parser("test-guard", help="測試防竄改比對:一段範圍裡加了跳過標記、刪了測試、斷言變弱、預期值被改、新測試沒斷言或敷衍(斷言沒接判斷、比自己、mock 回聲、不合 JUnit 規格、斷言全在條件或回呼裡)、截圖基準圖有變;Kotlin/Java 與有測試屬性的 C# 測試檔(有候選 rc1、沒有 rc0、範圍錯 rc2);新寫的測試只檢查有值另列「只提醒、不擋」、不算進離開碼(--json 的 hints);推送前由新增告警閘呼叫;抓不到的會印在輸出最後、--json 的 limitations;spec=Projects/Android測試防竄改檢查_計劃")
     tgp.add_argument("--diff", dest="tg_diff", required=True, metavar="A..B", help="範圍:起點..終點(跟主線的分岔點找得到就從那裡起算)")
     tgp.add_argument("--repo", dest="tg_repo", default=None, help="repo root(預設 cwd 所在的 git 專案)")
     tgp.add_argument("--json", dest="tg_json", action="store_true", help="輸出 JSON(candidates 每條候選有規則代號、檔案、行號、原因、該確認什麼、指紋;hints 是只提醒的)")

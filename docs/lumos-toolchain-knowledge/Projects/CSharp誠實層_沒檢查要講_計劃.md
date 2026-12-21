@@ -124,8 +124,8 @@ REVISIT:2027-01-15 查 LandmarkMember 與 Android 實驗專案的 `.lumos/config
 ## 驗收條款
 
 - [S1] [scope:1,2] 當測試平台宣告 csharp-xunit、範圍改到 `.cs` 正式碼,`choice-points` 應 印沒看提醒行(含 `.cs` 與支數),rc 照舊;範圍同時改 `.kt`(加一行含選擇點樣式的 `if (a >= b)`)與 `.cs` 而 ast-grep 不在時 應 先印這行再回 rc 3;git 讀不到時 應 印算不出來那行、不出 traceback;只改 `.kt` 的 kotlin-junit 專案 應 不印 [test:t_honest_choice_points_names_unseen_cs]
-- [S2] [scope:1,3] 當測試平台宣告 csharp-xunit、範圍對 `.cs` 測試檔只刪一行斷言,`test-guard` 文字輸出 應 印沒看提醒行、`--json` 的 `unseen.files` 應 列出那支檔且標 test,rc 照舊;檔名含中文與空白時文字輸出 應 照原樣列出、含控制字元時 應 經跳脫;測試把 `_TG_SRC_EXTS` 換成含 `.cs` 時 應 不再唸那支檔;沒看的檔超過上限時文字輸出 應 只逐行列到上限再一行「另 N 支」、`--json` 應 照列全部 [test:t_honest_test_guard_names_unseen_cs,t_honest_test_guard_unseen_list_capped]
-- [S3] [scope:4] 當 C# 專案推送判定放行(含 `.lumos/lint.json` 不存在、pitfalls 失敗走放行早退),放行小結 應 有一行沒看提醒行;純改名的 `.cs` 只算進作弊比對那一格;被刪的二進位 `.cs` 應 不算進選擇點與新增告警閘;共用判斷丟例外時 應 印算不出來那行、rc 仍是 0、治理帳不多一筆;截止時間已過時 應 印算不出來(逾時)且不呼叫 git;推主線本身、merge-base 就是 HEAD 時 應 不印沒看提醒行也不印算不出來;新增告警閘狀態 off 時 應 不算那一格;只跑兩道時 應 不算 [test:t_honest_code_loop_ok_names_unseen,t_honest_unseen_step_edges]
+- [S2] [scope:1,3] 當測試平台宣告 csharp-xunit、範圍對 `.cs` 測試檔只刪一行斷言,`test-guard` 文字輸出 應 印沒看提醒行、`--json` 的 `unseen.files` 應 列出那支檔且標 test,rc 照舊;檔名含中文與空白時文字輸出 應 照原樣列出、含控制字元時 應 經跳脫;測試把 `_TG_SRC_EXTS` 換成含 `.cs` 時 應 不再唸那支檔;沒看的檔超過上限時文字輸出 應 只逐行列到上限再一行「另 N 支」、`--json` 應 照列全部 [test:t_honest_test_guard_names_unseen_cs,t_honest_test_guard_unseen_list_capped](2026-12-21 起 C# 改由逐檔判法、常數不動:有測試屬性的 .cs 不再列,見 [[Projects/CSharp測試比對第二版_計劃]])
+- [S3] [scope:4] 當 C# 專案推送判定放行(含 `.lumos/lint.json` 不存在、pitfalls 失敗走放行早退),放行小結 應 有一行沒看提醒行;純改名的 `.cs` 只算進作弊比對那一格;被刪的二進位 `.cs` 應 不算進選擇點與新增告警閘;共用判斷丟例外時 應 印算不出來那行、rc 仍是 0、治理帳不多一筆;截止時間已過時 應 印算不出來(逾時)且不呼叫 git;推主線本身、merge-base 就是 HEAD 時 應 不印沒看提醒行也不印算不出來;新增告警閘狀態 off 時 應 不算那一格;只跑兩道時 應 不算 [test:t_honest_code_loop_ok_names_unseen,t_honest_unseen_step_edges](2026-12-21 起 C# 改由逐檔判法、常數不動:有測試屬性的 .cs 不再列,見 [[Projects/CSharp測試比對第二版_計劃]])
 - [S4] [scope:4,5] 當推送判定放行,沒看提醒行、算不出來那行(原因取最長的)、新增告警閘 not-checked 與 env-unavailable(含自動放行那段)那兩種行,每一行 應 穿得過推送前掛鉤 `_cl_ok_forward_re` 的樣式(從掛鉤檔讀);新加的兩種行 應 不超過一百字 [test:t_honest_prepush_filter_passes_unchecked]
 - [S5] [scope:1] 當設定檔不存在、最外層不是物件、`platforms` 非空而 profile 名打錯、`test_profile` 是打錯的名字、`exts` 含非字串、或 JSON 壞掉,應 不印沒看提醒行且指令不出錯;`platforms` 是空物件而 `test_profile` 是 csharp-xunit 時 應 照常唸;某平台 `root` 指向不存在的目錄時 應 不多印 ⚠ 行;宣告 kotlin-junit 加 maestro 的專案改 `.yaml` 應 不唸;原封不動的工具副本(測試裡造一個假清單項)應 不算沒看 [test:t_honest_unseen_needs_declaration]
 - [S6] [scope:6] 當這次提交合併,代碼審與推送手冊、代碼審迴圈手冊與 `_TG_LIMITS` 應 提到沒看提醒 [manual:推送前跑三個 grep:代碼審與推送手冊含 unseen、代碼審迴圈手冊含 沒看提醒、scripts/lumos 的 _TG_LIMITS 那段含 沒比過;改動前三者都是 0 筆]
@@ -180,7 +180,7 @@ REVISIT:2027-01-15 查 LandmarkMember 與 Android 實驗專案的 `.lumos/config
 
 - 推送判定放行時,宣告的程式語言裡有檔沒被只認特定語言的檢查看過,放行小結一定有一行穿得過推送前掛鉤轉印樣式的「提醒:」行(含所有放行早退路徑;沒有本分支自己的改動時沒有檔要講,不印);改壞的後果就是回到靜默放行。
 - 新判斷不改任何指令與推送判定的 rc,也不寫治理帳。
-- 誠實層認得的副檔名跟各道自己的判斷讀同一個常數(`_KT_SIT_EXTS`、`_TG_SRC_EXTS`),不另抄;常數只在那道真的做出新語言的比對之後才改。
+- 誠實層認得的副檔名跟各道自己的判斷讀同一個常數(`_KT_SIT_EXTS`、`_TG_SRC_EXTS`),不另抄;常數只在那道真的做出新語言的比對之後才改。C# 例外:作弊比對改由逐檔判法(有測試屬性的 .cs 才比,[[Projects/CSharp測試比對第二版_計劃]]),`_TG_SRC_EXTS` 不動,誠實層另用 `_tg_cs_compared` 扣掉比過的。
 
 ## 審計修正紀錄
 
