@@ -5492,9 +5492,9 @@ def rule_lifecycle_warnings(rest, today=None):
 # 提交時的擋是第 1 步、要掛鉤帶 --slots 才跑。
 _SLOT_KEYS = ("出處", "因", "不選", "代價", "test", "applies", "依據", "since", "retire", "confirmed", "until",
               "status", "根因", "repro", "防回歸", "觸發", "修法", "影響", "同族", "來源", "recheck", "查", "被取代",
-              "test-gone")      # [test-gone:名稱@提交] 測試已刪(Projects/筆記測試綁定要存在_計劃〈做法〉9;不算防回歸)
+              "test-gone", "不適用")      # [test-gone:名稱@提交] 測試已刪(Projects/筆記測試綁定要存在_計劃〈做法〉9;不算防回歸)
 _SLOT_CANON = {k.lower(): k for k in _SLOT_KEYS}
-_SLOT_REPEATABLE = frozenset(("test", "applies", "不選", "同族", "test-gone"))
+_SLOT_REPEATABLE = frozenset(("test", "applies", "不選", "同族", "test-gone", "不適用"))
 # 只有新文法才有的鍵:一行出現任一個就照新表判,其他照舊判準(舊 FLOW/DEP 照舊不唸,Projects/筆記格子… r3 回滾席)
 _SLOT_NEW_ONLY = frozenset(("出處", "因", "依據", "根因", "防回歸", "被取代", "recheck"))
 _SLOT_REQUIRED = {"WHY": ("出處", "因"), "RULE": ("依據", "since", "retire"), "PITFALL": ("出處", "根因"),
@@ -5645,7 +5645,7 @@ def _slot_retire_err(v):
     if v.startswith("when-"):
         k, _sep, val = v[5:].partition(":")
         val = val.strip()
-        err = _probe_check_value(k, val)[1] or (_PROBE_GONE_BACKTICK_MSG if k == "gone" and "`" in val else None)
+        err = _probe_check_value(k, val, _PROBE_KEYS)[1] or (_PROBE_GONE_BACKTICK_MSG if k == "gone" and "`" in val else None)
         if err:
             return err
         if k in ("symbol", "test") and "::" not in val:
@@ -64303,7 +64303,7 @@ def _ns_negation_format(items, mode):
         "改法:把那一句搬成獨立一行回頭條件,原行刪掉那一句;RULE/PITFALL/WHY 這類摘要行留著前綴,只搬出那一句。例:",
         "  REVISIT:[when-file:web/src/pages/x.tsx][by:2026-12-31] 前端頁面還沒做,做了就改成現況說明",
         "  條件怎麼選:跟那件東西直接綁的優先——它會在的檔 [when-file:路徑]、守它的測試 [when-test:測試名]、"
-        "Python 的函式或類別 [when-symbol:路徑::名稱](只認 Python 定義;其他語言只看名字有沒有出現,改用 when-file);"
+        "Python 的函式或類別 [when-symbol:路徑::名稱](只認 Python 定義;非 Python 的函式要盯本體改動用 when-changed,只盯檔在不在用 when-file);"
         "講的是一個流程或一份計劃,用 [when-status:Projects/名稱=done|superseded](節點不加 [[ ]]);"
         "等某支檔或某段程式不再出現,用 [when-gone:路徑] 或 [when-gone:路徑::字串];"
         "量測、外部、人工進度這種觀測類只能寫日期 REVISIT:YYYY-MM-DD …",
@@ -64496,6 +64496,164 @@ def _ns_tag_hints_doctor_lines(cfg_text):
         return []
     if r["mode"] == "off":
         return ["這個專案把筆記前綴提醒關掉了(note_shape.tag_hints=off)"]
+    return r["warns"][:1] if r["bad_value"] else []
+
+
+# ★教訓適用範圍提醒★(Projects/教訓適用範圍與符號改動回頭_計劃〈做法〉1 到 2):新寫的摘要 PITFALL 要寫什麼情況適用
+# ([觸發:] 或 [applies:])與什麼情況不適用([不適用:]);教的是改測試、改預期值、略過的 PITFALL/RULE,[不適用:] 要點名
+# 「測試抓到真 bug」(Memory Trap:一次性修過時測試被記成通則,遇到真 bug 也照改)。照前綴提醒的路自成一套:
+# 自己的開關 note_shape.lesson_hints(warn/off)、只在提交前算、不進違規清單、不改回傳碼、出錯只印一句。
+# _LESSON_LEXICON、_lesson_action_hit、_lesson_has_real_bug 在記憶清掃那支掛鉤有一份逐字相同的副本
+# (那支檔不 import 主程式);t_lesson_lexicon_copies_agree 用語法樹逐字比對,改一邊要兩邊一起改。
+_LESSON_LEXICON = {
+    "verbs": ("修改", "更新", "放寬", "刪掉", "拿掉", "跳過", "略過", "關掉", "改", "刪"),
+    "mids": ("這支", "那支", "失敗的", "紅的"),
+    "nouns": ("預期值", "期望值", "預期", "測試", "斷言", "快照", "基準"),
+    "noun_first": ("預期值", "測試", "斷言", "快照", "基準"),
+    "verb_after": ("放寬", "更新", "改", "刪"),
+    "literals": ("xfail", "@ignore", "@disabled"),
+    "words": ("skip",),
+    "forbid": ("不准", "不要", "禁止", "不可", "不能", "切勿", "請勿", "別再", "別去", "別直接"),
+    "clause_ends": ",，。;；!！?？",
+    "real_bug": (r"真\s*(?:的\s*)?bug", r"真\s*(?:的\s*)?錯", r"真\s*缺陷"),
+}
+
+
+def _lesson_action_hit(text):
+    """一段字裡有沒有「對測試動手」的字眼(不分大小寫)→ 第一個算數的命中字或 None。同一小句(從上一個句讀或開頭起)
+    裡命中位置前面有禁止詞的不算(那是禁止的規矩,不是要人去做的教訓);單字「別」「勿」不收,會誤中「特別、類別」。"""
+    import re
+    lx = _LESSON_LEXICON
+    def alt(xs):
+        return "|".join(re.escape(x) for x in xs)
+    pat = re.compile("(?:" + alt(lx["verbs"]) + ")(?:" + alt(lx["mids"]) + ")?(?:" + alt(lx["nouns"]) + ")"
+                     + "|(?:" + alt(lx["noun_first"]) + ")(?:" + alt(lx["verb_after"]) + ")"
+                     + "|" + alt(lx["literals"])
+                     + "|(?<![A-Za-z0-9_])(?:" + alt(lx["words"]) + ")(?![A-Za-z0-9_])", re.I)
+    ends = lx["clause_ends"]
+    for m in pat.finditer(text or ""):
+        head = text[:m.start()]
+        cut = max(head.rfind(c) for c in ends)
+        if not any(w in head[cut + 1:] for w in lx["forbid"]):
+            return m.group(0)
+    return None
+
+
+def _lesson_has_real_bug(text):
+    """有沒有寫「真 bug」這類字樣(真 bug、真的 bug、真錯、真的錯、真缺陷;中間空白可有可無,bug 不分大小寫)。"""
+    import re
+    return re.search("|".join(_LESSON_LEXICON["real_bug"]), text or "", re.I) is not None
+
+
+def _note_shape_lesson_hints_parse(text):
+    """note_shape.lesson_hints → {mode, warns, bad_value}(同前綴提醒,共用 _note_shape_mode_parse)。"""
+    return _note_shape_mode_parse(text, "lesson_hints", "教訓適用範圍提醒")
+
+
+def _ns_lesson_hints_prepare(cfg_text):
+    """提交前讀 note_shape.lesson_hints → (容器或 None, 設定提醒, 失敗的例外類別名或 None);off 就不給容器。"""
+    try:
+        r = _note_shape_lesson_hints_parse(cfg_text)
+    except Exception as e:
+        return None, [], e.__class__.__name__
+    return ({"items": [], "error": None, "seen": 0} if r["mode"] != "off" else None), r["warns"], None
+
+
+def _ns_lesson_line_hint(line):
+    """一行摘要(已去頭尾空白)→ (規則清單, 給作者的建議一句) 或 None。只看 PITFALL 與 RULE,冒號後空的骨架行不唸。
+    PITFALL:沒有 [觸發:] 也沒有 [applies:] → 缺適用;沒有 [不適用:] → 缺不適用。PITFALL/RULE:核心一句或 [修法:]
+    有對測試動手的字眼、[不適用:] 的值都沒寫真 bug → 要點名測試抓到真 bug。"""
+    kind = next((k for k in ("PITFALL", "RULE") if line.startswith(k + ":")), None)
+    rest = line[len(kind) + 1:] if kind else ""
+    if not rest.strip():
+        return None
+    sp = slot_parse(rest)
+    keys = {k for k, _v, _e in sp["fields"]}
+    def vals(key):
+        return [v for k, v, _e in sp["fields"] if k == key]
+    rules, want = [], []
+    if kind == "PITFALL":
+        if not keys & {"觸發", "applies"}:
+            rules.append("applies")
+            want.append("「什麼情況適用」([觸發:] 或 [applies:])")
+        if "不適用" not in keys:
+            rules.append("not-applies")
+            want.append("「什麼情況不適用」([不適用:])")
+    acted = any(_lesson_action_hit(t) for t in [sp["core"], *vals("修法")])
+    if acted and not any(_lesson_has_real_bug(v) for v in vals("不適用")):
+        rules.append("real-bug")
+    if not rules:
+        return None
+    msg = ("補" + "、".join(want)) if want else ""
+    if "real-bug" in rules:
+        msg += (";" if msg else "") + "這條教的是改測試或略過,[不適用:] 要點名「測試抓到真 bug」"
+    return rules, msg
+
+
+def _ns_lesson_hints_collect(box, p, text, rows):
+    """_note_shape_eval 逐篇呼叫:新寫的摘要行逐行判;丟例外就清空、記類別名、這次不再算。"""
+    if box is None or box.get("error") is not None:
+        return
+    try:
+        for i, ln, reg in rows:
+            if reg != "summary":
+                continue
+            box["seen"] = box.get("seen", 0) + 1
+            line = ln.strip()
+            h = _ns_lesson_line_hint(line)
+            if h is not None:
+                box["items"].append((p, i, h[0], _ns_negation_snippet(line, 0), h[1]))
+    except Exception as e:
+        box["items"] = []
+        box["error"] = e.__class__.__name__
+
+
+def _ns_lesson_hints_collected(box, warns, fail):
+    """eval 之後 → (要印的提醒, 失敗的例外類別名或 None)。設定的提醒只在這次有新寫的摘要行時印(同前綴提醒)。"""
+    if box is None:
+        return [], fail
+    fail = fail or box.get("error")
+    if box.get("seen"):
+        for w in warns:
+            print(f"提醒:{w}", file=sys.stderr)
+    return ([] if fail else sorted(box["items"], key=lambda x: (x[0], x[1]))), fail
+
+
+_NS_LESSON_AT_MAX = 20     # hinted 帳最多記幾筆「筆記路徑:行號」(RETIRE-IF 抽樣要對得回是哪一行)
+
+
+def _ns_lesson_hints_emit(root, items, fail):
+    """印教訓適用範圍提醒並記一筆 hinted 帳(check=lesson-hints、規則、幾行、幾篇、路徑:行號);出錯只印一句。★不回傳、不改判定★。"""
+    if fail:
+        print(f"提醒:教訓適用範圍提醒這次沒跑完({fail}),不影響這道檢查的判定", file=sys.stderr)
+        return
+    if not items:
+        return
+    try:
+        out = [f"提醒:這次提交新寫的教訓有 {len(items)} 行要補適用範圍(note_shape.lesson_hints=warn,不擋):"]
+        for p, n, _rules, frag, msg in items:
+            out.append(f"  {p}:{n}  {frag}")
+            out.append(f"      → {msg}")
+        out.append("教訓只在某些情況成立,寫清楚邊界,下一個讀的人才不會套到不該套的地方。"
+                   "關掉這個提醒:.lumos/config.json 的 note_shape.lesson_hints 設成 off")
+        print("\n".join(out), file=sys.stderr)
+        rules = sorted({r for x in items for r in x[2]})
+        _gate_event_or_warn(root, "note-shape", "hinted", f"這次提交:教訓適用範圍提醒 {len(items)} 行",
+                            extra={"check": "lesson-hints", "rules": rules, "lines": len(items),
+                                   "notes": len({x[0] for x in items}),
+                                   "at": [f"{x[0]}:{x[1]}" for x in items[:_NS_LESSON_AT_MAX]]})
+    except Exception as e:
+        print(f"提醒:教訓適用範圍提醒這次沒跑完({e.__class__.__name__}),不影響這道檢查的判定", file=sys.stderr)
+
+
+def _ns_lesson_hints_doctor_lines(cfg_text):
+    """doctor 的一行:note_shape.lesson_hints 是 off 或寫了看不懂的值才講(照前綴提醒的先例)。"""
+    try:
+        r = _note_shape_lesson_hints_parse(cfg_text)
+    except Exception:
+        return []
+    if r["mode"] == "off":
+        return ["這個專案把教訓適用範圍提醒關掉了(note_shape.lesson_hints=off)"]
     return r["warns"][:1] if r["bad_value"] else []
 
 
@@ -65231,7 +65389,7 @@ def _ns_slot_extra(sviol, mixed=False):
 
 
 def _note_shape_eval(repo_root, staged, base_where, tip_where, vault_rel, exclude_remote=True, mark=None, max_count=None,
-                     hints=None, tags=None, slots=None, relaxed=None, wording=None):
+                     hints=None, tags=None, slots=None, relaxed=None, wording=None, lessons=None):
     """算這次的違規 → (violations[(筆記路徑, 行號, 規則, 片段, 改法)], errors[訊息])。
     舊行原封不動、只在句尾補括號的行(_NotelinesPairs)只報比舊行多出來的違規,扣減在那一篇收進總表之前做,
     被扣過的行照樣被「新程式檔喚醒」那一路看到(Projects/舊行尾追加不算新寫_計劃〈做法〉2)。
@@ -65241,6 +65399,7 @@ def _note_shape_eval(repo_root, staged, base_where, tip_where, vault_rel, exclud
     提醒丟例外就清空 items、error 記例外類別名、這次提交不再算(提醒失敗不能讓閘失敗)。
     tags:筆記前綴提醒的容器(同 hints 的規矩,各自隔離;_ns_tag_hints_collect)。
     wording:新寫句子寫法提醒的容器(同上,各自隔離;_ns_wording_collect,要讀被檢查版本的 Python 檔所以多傳 files、reader)。
+    lessons:教訓適用範圍提醒的容器(同上,各自隔離;_ns_lesson_hints_collect)。
     slots:取貨容器——跑完放回這次改到的筆記(notes)與舊行(old_by);★格子跑不跑看它有沒有 mark2★(_ns_slots_prepare 決定),
     不帶 mark2 的空容器只取貨、不開格子,測試綁定那組就是這樣拿碰到的筆記(Projects/筆記測試綁定要存在_計劃〈做法〉1)。原說明:
     筆記格子的容器(只有格子要跑時傳):帶 mark2(推送時格子的上線點記號)就逐提交另收掛鉤帶它的提交寫的行
@@ -65290,6 +65449,7 @@ def _note_shape_eval(repo_root, staged, base_where, tip_where, vault_rel, exclud
         viol.extend(pv)
         _ns_negation_collect(hints, p, text, rows, pairs)
         _ns_tag_hints_collect(tags, p, text, rows)
+        _ns_lesson_hints_collect(lessons, p, text, rows)
         _ns_wording_collect(wording, p, text, rows, pairs, files, reader)
     # 2) 新程式檔喚醒舊引用(筆記這次沒改也查;上線點版本裡就有的那行是舊帳,不算)
     became = _ns_became_code(repo_root, base_where if not staged else _lens_full_sha(repo_root, "HEAD"),
@@ -65364,6 +65524,7 @@ def _note_shape_doctor_lines(repo_root, vault, ci=False):
     # 否定現況句提醒的子開關:放在 ci 返回之前,推送前與 CI 路徑每次都唸(照 drift_check.old_sentence 那行)
     out += _ns_negation_doctor_lines(txt)
     out += _ns_tag_hints_doctor_lines(txt)
+    out += _ns_lesson_hints_doctor_lines(txt)
     out += _ns_wording_doctor_lines(txt)
     out += _ns_close_summary_doctor_lines(txt)
     out += _ns_slots_doctor_lines(root, mode, txt, ci)
@@ -72525,12 +72686,13 @@ def cmd_note_shape(repo=None, staged=False, diff_range=None, slots_flag=False):
     # 讀設定、判定、組字樣、印出、記帳全包在 try 裡——提醒失敗只印一句,rc 照既有判定(掛鉤對 rc1 會擋提交)
     hints, neg_mode, neg_warns, neg_fail = _ns_negation_prepare(cfg_text) if staged else (None, "warn", [], None)
     tags, tag_warns, tag_fail = _ns_tag_hints_prepare(cfg_text) if staged else (None, [], None)
+    lbox, ls_warns, ls_fail = _ns_lesson_hints_prepare(cfg_text) if staged else (None, [], None)
     wbox, wd_warns, wd_fail = _ns_wording_prepare(cfg_text) if staged else (None, [], None)
     smode, slots = _ns_slots_prepare(root, staged, slots_flag, mode, cfg_text, tip_where)
     box = slots if slots is not None else {}   # 測試綁定要碰到的筆記:一律帶容器;不帶 mark2 時格子不跑(格子另由 slots 判)
     relaxed = None if staged else {}
     res = _note_shape_eval(root, staged, base_where, tip_where, vault_rel, hints=hints, tags=tags, slots=box,
-                           relaxed=relaxed, wording=wbox)
+                           relaxed=relaxed, wording=wbox, lessons=lbox)
     if res is None:
         print("筆記形狀擋:git 算不出這次的改動,跳過(fail-open)", file=sys.stderr)
         return 0
@@ -72546,6 +72708,8 @@ def cmd_note_shape(repo=None, staged=False, diff_range=None, slots_flag=False):
         _note_shape_negation_emit(root, neg_items, neg_mode, neg_fail)
     tag_items, tag_fail = _ns_tag_hints_collected(tags, tag_warns, tag_fail)
     _ns_tag_hints_emit(root, tag_items, tag_fail)
+    ls_items, ls_fail = _ns_lesson_hints_collected(lbox, ls_warns, ls_fail)
+    _ns_lesson_hints_emit(root, ls_items, ls_fail)
     wd_items, wd_capped, wd_fail = _ns_wording_collected(wbox, wd_warns, wd_fail)
     _ns_wording_emit(root, wd_items, wd_capped, wd_fail)
     _ns_close_summary_emit(root, *_ns_close_summary_collect(root, staged, base_where, vault_rel, cfg_text))
@@ -75858,13 +76022,13 @@ _DRIFT_SETTLED_MARK_RE = re.compile(r"[(（]已裁定[:：]")
 # 同一句裡同時有「未提交」與「工作樹」照樣成立(考卷 E3 就是這樣寫,設計審 r3 接手席)
 _DRIFT_UNCOMMITTED_WORDS = ("未提交", "還沒提交", "uncommitted")
 # reread(Projects/舊句兩道轉擋_計劃〈照留表態〉):回頭重讀第二層點出的規則類條目照留;只在推送時判(reread-check),scan 不列
-_DRIFT_KINDS = ("probe", "c1", "c2", "c3", "c4", "c5", "c6", "c7", "m1", "retire", "count", "reread")
+_DRIFT_KINDS = ("probe", "c1", "c2", "c3", "c4", "c5", "c6", "c7", "m1", "retire", "count", "reread", "changed")
 _DRIFT_KIND_NAMES = {"c1": "轉正了還寫預告", "c2": "計劃收尾了、連著的 Issue 還開著",
                      "c3": "計劃收尾了、驗證紀錄還待定", "c4": "前提寫「還沒提交」",
                      "c5": "轉正做了一半", "c6": "連到已收尾的筆記、同一句還寫待定",
                      "c7": "自己已收尾、摘要還寫待定", "probe": "回頭條件成立了", "m1": "程式改了、筆記還在講舊東西",
                      "retire": "RULE 的撤除條件成立了", "count": "數量標記對不上",
-                     "reread": "回頭重讀點出的規則類條目"}
+                     "reread": "回頭重讀點出的規則類條目", "changed": "綁住的程式本體改了(只提醒)"}
 # drift scan 認得的種類:m1(舊句檢查)要一段推送範圍才判得了「消失」,只有一棵樹的 scan、doctor、考試都不跑(照 _DRIFT_FIX_KINDS 的先例)
 # m1 要推送範圍才判得了,scan 不列;retire(RULE 撤除條件)筆記格子第 3 步起列,是推送那次漏掉的兜底
 # reread 同 m1:只在推送時由 reread-check 判(要判定紀錄與推送範圍),scan、doctor 都不列
@@ -75873,16 +76037,16 @@ _DRIFT_ACKS = "governance/drift-acks.jsonl"
 # 修復帳(drift fix 每改一筆記一行稽核紀錄;存量漂移改法 第 7 節)。★稽核紀錄,不是還原工具★:要退回用 git;
 # 帳也是乾淨檢查認得「工具自己的改動」的依據。進簿記檔名單 _BOOKKEEPING_FILES(那邊寫的是同一個字串)
 _DRIFT_FIXES = "governance/drift-fixes.jsonl"
-_DRIFT_FIX_KINDS = ("c1", "c2", "c3", "c4", "c5", "c6", "count")
+_DRIFT_FIX_KINDS = ("c1", "c2", "c3", "c4", "c5", "c6", "count", "changed")
 # 要讀程式檔才判得出「現在還是不是這一種發現」的種類:不走 _drift_current_finding(它只看筆記狀態),由各自的計算函式判
 # (代碼審 code-數量標記檢查 r1 架構對齊席 Z3:原本是載入函式裡的種類字串特例)
 # c6 也自己判:加決策、翻決策之後被連的那篇狀態沒變,不是 c6 發現,但那一句一樣要補已裁定括號
-_DRIFT_FIX_SELF_JUDGED = ("count", "c6")
+_DRIFT_FIX_SELF_JUDGED = ("count", "c6", "changed")
 _DRIFT_BOUND_KINDS = ("c2", "c3", "c6")    # 表態要綁當時連著的已收尾筆記(related)與序號(seq)的種類
 # 照留要有期限或去處(Projects/照留表態要有期限或去處_計劃):回頭條件與 RULE 撤除條件成立後的照留,要嘛綁一篇還開著的
 # Issue 或計劃(tracked_in,那篇收尾就失效),要嘛記 30 天的期限(until)。期限與開不開只在 drift scan 與 doctor 算;
 # 推送檢查不看日期、也不看那篇開不開(同一個推送範圍任何時候重跑結果一樣),只對「這次新寫就已成立」的要求綁了去處
-_DRIFT_EXPIRING_KINDS = ("probe", "retire")
+_DRIFT_EXPIRING_KINDS = ("probe", "retire", "changed")
 _DRIFT_ACK_DAYS = 30
 # 舊表態(兩個欄位都沒有)的期限:合併進主線那天 + 30 天(Enzo 2026-10-06 裁「舊表態從上線日起算 30 天」)
 _DRIFT_ACK_LEGACY_UNTIL = "2026-11-05"
@@ -76457,6 +76621,9 @@ _REVISIT_MARK_RE = re.compile(r"^(?:[-*+][ \t]+|\d+[.)][ \t]+|>[ \t]*)")
 _PROBE_TOKEN_RE = re.compile(r"[ \t]*\[(when-[A-Za-z0-9_-]*|by|closed):([^\]\n]*)\]")
 _PROBE_ANY_RE = re.compile(r"\[when-[A-Za-z0-9_-]*:[^\]\n]*\]")
 _PROBE_KEYS = ("file", "symbol", "test", "status", "gone")
+# 回頭條件多認 when-changed(綁住的程式本體改了;只提醒不擋,Projects/教訓適用範圍與符號改動回頭_計劃〈做法〉5)。
+# 撤除條件照舊只認 _PROBE_KEYS:撤除條件要的是「該撤了」,不是「該回頭看」;兩條路明寫傳 _PROBE_KEYS
+_REVISIT_PROBE_KEYS = (*_PROBE_KEYS, "changed")
 _PROBE_LEAD_RE = re.compile(r"^(?:[ \t]*\[(?:when-[A-Za-z0-9_-]*|by|closed):[^\]\n]*\])+")
 _REVISIT_CLOSED_RE = re.compile(r"\[closed:([^\]\n]*)\]")
 _REVISIT_ANY_RE = re.compile(r"REVISIT:[ \t]*(?:\d{4}-\d{2}-\d{2}|\[when-)")
@@ -76634,12 +76801,15 @@ def _closing_pending_decisions(env, rel, new_status):
             print(f"  · {_esc_clean(rel, 200)}:{no}  {_esc_clean(ln.strip(), 100)}")
 
 
-def _probe_value_err(k, v):
-    """一個條件標記的值合不合文法 → 錯誤說明或 None。"""
-    if k not in _PROBE_KEYS:
-        return f"不認得的條件鍵 when-{k}(只有 {'、'.join(_PROBE_KEYS)})"
+def _probe_value_err(k, v, keys=None):
+    """一個條件標記的值合不合文法 → 錯誤說明或 None。keys:這次認哪幾個鍵(預設回頭條件那張 _REVISIT_PROBE_KEYS)。"""
+    keys = _REVISIT_PROBE_KEYS if keys is None else keys
+    if k not in keys:
+        return f"不認得的條件鍵 when-{k}(只有 {'、'.join(keys)})"
     if not v:
         return f"when-{k} 的值是空的"
+    if k == "changed":
+        return _probe_changed_err(v)
 
     if k == "file":
         return f"when-file 的路徑 {v} 不合法(不准 / 開頭、不准 .. 段、不能含方括號)" if _probe_bad_path(v) else None
@@ -76667,7 +76837,26 @@ def _probe_norm_value(k, v):
     if k in ("symbol", "test") and "::" in v:
         path, name = v.rsplit("::", 1)
         return nfc(_posix_norm(path)) + "::" + name.strip()
+    if k == "changed":
+        path, name = _drift_cond_split(v, k)
+        fp = _drift_changed_fp(v)
+        return nfc(_posix_norm(path)) + "::" + name + ("@" + fp.lower() if fp else "")
     return v
+
+
+def _probe_changed_err(v):
+    """when-changed 的值:<路徑>::<名稱>[@<8 個十六進位字>]。路徑必帶(規矩同 file),名稱是 ASCII 識別字。"""
+    if "::" not in v:
+        return "when-changed 要帶路徑:寫成 <路徑>::<名稱>@<指紋>(指紋可以先不寫,lumos drift fix … --kind changed 補)"
+    path, name = _drift_cond_split(v, "changed")
+    if _probe_bad_path(path):
+        return f"when-changed 的路徑 {path} 不合法(不能空、不准 / 開頭、不准 .. 段、不能含方括號)"
+    if not _CHANGED_NAME_RE.fullmatch(name):
+        return f"when-changed 的名稱 {name or '(空的)'} 要是一個英文識別字(字母或底線開頭)"
+    fp = _drift_changed_fp(v)
+    if fp is not None and not _CHANGED_FP_RE.fullmatch(fp):
+        return f"when-changed 的指紋 {fp or '(空的)'} 要是 8 個十六進位字"
+    return None
 
 
 def _probe_gone_err(v):
@@ -76698,19 +76887,22 @@ def _probe_gone_backtick_err(s):
     return None
 
 
-def _probe_check_value(k, val):
+def _probe_check_value(k, val, keys=None):
     """一個條件標記的值 → (存下來的值, 錯誤說明或 None)。回頭條件解析與 RULE 撤除條件共用(設計審 r3:撤除條件那條路原本
     不轉反斜線,`..\\x` 會被放過)。順序照既有:反斜線先轉斜線再驗(只轉路徑那段——gone 的字串原樣)、正規化、正規化之後再驗一次。"""
     if k in ("file", "symbol", "test"):
         first = val.replace("\\", "/")
+    elif k == "changed" and "::" in val:
+        path, tail = val.rsplit("::", 1)
+        first = path.replace("\\", "/") + "::" + tail
     elif k == "gone":
         path, text = _drift_cond_split(val, "gone")
         first = path.replace("\\", "/") + ("::" + text if "::" in val else "")
     else:
         first = val
-    err = _probe_value_err(k, first)
+    err = _probe_value_err(k, first, keys)
     nv = val if err else _probe_norm_value(k, val)
-    err = err or _probe_value_err(k, nv)
+    err = err or _probe_value_err(k, nv, keys)
     return (val if err else nv), err
 
 
@@ -76732,9 +76924,11 @@ def _probe_named_err(k, v):
     return None
 
 
-def _probe_parse(rest):
+def _probe_parse(rest, keys=None):
     """REVISIT: 後面的字 → {conds: [(鍵, 值)], by: 日期字串或 None, errs: [原因]}。
-    從開頭連續吃條件標記與一個 [by:];中間可有空白。"""
+    從開頭連續吃條件標記與一個 [by:];中間可有空白。keys:認哪幾個條件鍵(預設回頭條件那張;撤除條件傳 _PROBE_KEYS)。
+    when-changed 要自己一行:跟別的條件寫在同一行算寫錯(bad)——既有判定是全部成立才成立,混寫會讓漏報靜默,
+    也會讓本來會擋的條件因為混了一個只提醒的鍵就不擋。"""
     import datetime
     conds, by, errs, pos, bad = [], None, [], 0, False
     while True:
@@ -76759,13 +76953,16 @@ def _probe_parse(rest):
         # 反斜線先轉斜線再驗(代碼審 r3 正確性席:`a\..\x.py` 原本收成 x.py 過關,字面相同的 `a/../x.py` 卻被擋)、
         # 正規化之後再驗一次(代碼審 r2 正確性席、邊界席:`..\x.py` 原文用 / 切不出 .. 段)——收在 _probe_check_value,
         # RULE 撤除條件同一支
-        nv, err = _probe_check_value(k, val)
+        nv, err = _probe_check_value(k, val, keys)
         if err:
             errs.append(err)
             bad = True
         conds.append((k, nv))
     if not conds:
         errs.append("沒有條件標記")
+    elif len(conds) > 1 and any(k == "changed" for k, _v in conds):
+        errs.append("when-changed 要自己一行(不能跟別的條件寫在同一行;要兩件事就寫兩行回頭條件)")
+        bad = True
     # bad:有條件寫錯——check 與 scan 看這個旗標決定評不評估,不拿存下來的值重驗(代碼審 r3 正確性席:寫錯的條件存的是
     # 原文,原文重驗可能過關,寫錯的行照樣被評估);只缺期限不算 bad,照評估
     return {"conds": conds, "by": by, "errs": errs, "bad": bad}
@@ -76808,7 +77005,7 @@ def _retire_lines(text):
             # 原文給接回續行的整條;drift ack --kind retire 也記整條(_drift_ack_text),兩邊才對得上,
             # 而且改了續行裡的條件舊表態就失效(代碼審 code-筆記格子第2步 r1 正確性席:原本 ack 只記實體行、永遠對不上;
             # r2 正確性席:只比第一個實體行,續行條件不同的兩條會互相放行、改條件後舊表態照樣有效)
-            out.append((no, line, _probe_parse("[" + vals[0] + "]")))
+            out.append((no, line, _probe_parse("[" + vals[0] + "]", keys=_PROBE_KEYS)))
     return out, []
 
 
@@ -76983,7 +77180,15 @@ def _drift_cond_split(v, k):
         path, _sep, text = v.partition("::")
         return path.strip(), text.strip()
     path, name = (v.rsplit("::", 1) if "::" in v else ("", v))
+    if k == "changed":      # changed 先從最後一個 :: 切,再從名稱段切掉 @指紋(路徑裡可以有 @,例如 @scope/ 目錄)
+        name = name.split("@", 1)[0]
     return path.strip(), name.strip()
+
+
+def _drift_changed_fp(v):
+    """when-changed 的值 → 寫下的指紋(去頭尾空白,大小寫照原樣)或 None(沒寫)。切法同 _drift_cond_split。"""
+    tail = v.rsplit("::", 1)[1] if "::" in v else v
+    return tail.split("@", 1)[1].strip() if "@" in tail else None
 
 
 def _drift_status_target(env, v):
@@ -77048,6 +77253,10 @@ class _DriftProbeTree:
         # when-gone:全部條目(一般檔以外的連結檔、子模組也在;資料夾從前綴推)、原始位元組、判不了的原因
         # (Projects/回頭條件消失式與生來成立_計劃〈做法〉3:既有 _text 是用替代字元解碼過的,誤讀的內容也會「找不到字串」)
         self.entries, self._dirs, self._raw, self.gone_why = set(entries if entries is not None else files), None, {}, {}
+        # when-changed:上限不同的讀法各用一份快取(when-gone 照舊 2 MB 與 _raw);每支檔要算哪幾個名稱、算過的結果、
+        # 判不了的原因(changed_why,同 gone_why 的慣例)、成立時的說明(changed_note)
+        self._raws = {_DRIFT_GONE_MAX_BYTES: self._raw}
+        self._chg_want, self._chg_res, self.changed_why, self.changed_note = {}, {}, {}, {}
 
     def _over(self):
         return self.deadline is not None and self._t.monotonic() >= self.deadline
@@ -77078,10 +77287,21 @@ class _DriftProbeTree:
         return True
 
     def prefetch(self, conds):
-        """帶路徑的 symbol/test 條件指到的檔,一個行程讀完;帶字串的 when-gone 讀原始位元組;讀不了不管,輪到那條時再判。"""
+        """帶路徑的 symbol/test 條件指到的檔,一個行程讀完;帶字串的 when-gone 讀原始位元組;讀不了不管,輪到那條時再判。
+        when-changed 記下每支檔被綁了哪些名稱(一支檔一版只算一次、當場把所有被綁名稱算好),原始位元組照語言的上限一批讀。"""
         self.prefetch_paths({_drift_cond_split(v, k)[0] for k, v in conds if k in ("symbol", "test")} - {""})
         raw = {_drift_cond_split(v, k)[0] for k, v in conds if k == "gone" and _drift_cond_split(v, k)[1]}
         self._read_raw(sorted(p for p in raw if p in self.files))
+        by_cap = {}
+        for k, v in conds:
+            if k == "changed":
+                path, name = _drift_cond_split(v, k)
+                self._chg_want.setdefault(path, set()).add(name)
+                lang = _changed_lang(path)
+                if lang is not None and path in self.files:
+                    by_cap.setdefault(_changed_cap(lang), set()).add(path)
+        for cap, paths in sorted(by_cap.items()):
+            self._read_raw(sorted(paths), cap)
 
     def present(self, path):
         """when-gone 的「在」:一般檔、連結檔、子模組,或它是資料夾(有以 path/ 開頭的條目)。"""
@@ -77093,9 +77313,12 @@ class _DriftProbeTree:
             self._dirs = {q.rsplit("/", i)[0] for q in self.entries for i in range(1, q.count("/") + 1)}
         return path.rstrip("/") in self._dirs
 
-    def _read_raw(self, paths):
-        """原始位元組(不解碼)讀進 _raw;讀不了(git 失敗、預算用完)回 False,單支讀不出記成 None。"""
-        todo = [p for p in paths if p not in self._raw]
+    def _read_raw(self, paths, cap=None):
+        """原始位元組(不解碼)讀進那個上限的快取(沒給是 when-gone 的 2 MB 與 _raw);讀不了(git 失敗、預算用完)回 False,
+        單支讀不出記成 None、超過上限記成 _DRIFT_RAW_TOO_BIG。"""
+        cap = _DRIFT_GONE_MAX_BYTES if cap is None else cap
+        raw_cache = self._raws.setdefault(cap, {})
+        todo = [p for p in paths if p not in raw_cache]
         if not todo:
             return True
         if self._over():
@@ -77107,25 +77330,98 @@ class _DriftProbeTree:
                 try:
                     f = Path(self.root) / p
                     # 先看大小:超過上限不讀進記憶體(只記「太大」)
-                    self._raw[p] = _DRIFT_RAW_TOO_BIG if f.stat().st_size > _DRIFT_GONE_MAX_BYTES else f.read_bytes()
+                    raw_cache[p] = _DRIFT_RAW_TOO_BIG if f.stat().st_size > cap else f.read_bytes()
                 except OSError:
-                    self._raw[p] = None
+                    raw_cache[p] = None
             return True
         left = 60 if self.deadline is None else max(1, self.deadline - self._t.monotonic())
         # 帶上限的批次讀(先問大小、超過的不讀進記憶體;代碼審 r1 架構對齊席、正確性席:原本整份讀進來才判太大,
         # 200 MB 的檔駐留約 1.1 GB);用列檔時記下的內容編號讀(同 _drift_cat 的理由)。超過上限與讀不出都回 None
         specs = _drift_specs(self.root, self.where, todo)
-        blobs = _nodehome_cat_blobs_capped(self.root, specs, _DRIFT_GONE_MAX_BYTES, timeout=left)
+        blobs = _nodehome_cat_blobs_capped(self.root, specs, cap, timeout=left)
         if blobs is None:
             return False
         # 帶上限的批次讀把「太大」與「讀不出」都回 None;只對這幾支再問一次大小,分開講(代碼審 r2 架構對齊席)
         miss = [i for i, b in enumerate(blobs) if b is None]
         sizes = _nodehome_cat_sizes(self.root, [specs[i] for i in miss], timeout=left) if miss else []
         for i, n in zip(miss, sizes or [None] * len(miss)):
-            if n is not None and n > _DRIFT_GONE_MAX_BYTES:
+            if n is not None and n > cap:
                 blobs[i] = _DRIFT_RAW_TOO_BIG
-        self._raw.update(zip(todo, blobs))
+        raw_cache.update(zip(todo, blobs))
         return True
+
+    def _changed_eval(self, path):
+        """一支被 when-changed 綁住的檔 → {名稱: ("fp", 指紋) | ("missing", 說明)} 或 ("unknown", 原因);一版只算一次,
+        所有被綁的名稱當場一起算(Python 一版只解析一次、語法樹不留)。"""
+        if path in self._chg_res:
+            return self._chg_res[path]
+        lang = _changed_lang(path)
+        names = sorted(self._chg_want.get(path, ()))
+        res = None
+        if lang is None:
+            res = ("unknown", "這種副檔名判不了(只認 .py、.kt、.kts、.java、.cs 與 Python 的 #! 腳本)")
+        elif not self._read_raw([path], _changed_cap(lang)):
+            res = ("unknown", "超過預算或 git 讀不出")
+        else:
+            text, why = _drift_gone_text(self._raws[_changed_cap(lang)].get(path), _changed_cap(lang))
+            if why:
+                res = ("unknown", why)
+            else:
+                text = text.replace("\r\n", "\n").replace("\r", "\n")
+                if lang == "py?":
+                    lang = "py" if _shebang_line_is_python(text.split("\n", 1)[0]) else None
+                if lang is None:
+                    res = ("unknown", "沒副檔名、首行也不是 Python 的 #!,判不了")
+        if res is None:
+            rng, why = (_changed_py_ranges(text, names) if lang == "py" else _changed_brace_ranges(text, lang, names))
+            if rng is None:
+                res = ("unknown", why)
+            else:
+                lines = text.split("\n")
+                res = {n: (("fp", _changed_fingerprint([_changed_segment(lines, a, b, lang) for a, b in rng[n]]))
+                           if rng[n] else ("missing", f"{path} 裡找不到 {n} 的定義")) for n in names}
+        self._chg_res[path] = res
+        return res
+
+    def _changed_get(self, path, name):
+        """→ ("fp", 指紋) | ("missing", 說明) | ("unknown", 原因)。檔不在樹上算 missing。"""
+        if path not in self.files:
+            return "missing", f"{path} 不在了"
+        self._chg_want.setdefault(path, set())
+        if name not in self._chg_want[path]:
+            self._chg_want[path].add(name)
+            self._chg_res.pop(path, None)       # 沒預讀到的名稱:重算這支檔(一般走 prefetch,不會到這裡)
+        res = self._changed_eval(path)
+        return res if isinstance(res, tuple) else res[name]
+
+    def changed(self, v):
+        """when-changed 一個條件 → True(本體改了、檔或名稱不在、還沒寫指紋)/ False / None(判不了;原因記在 changed_why[v])。
+        成立時的說明記在 changed_note[v]。"""
+        path, name = _drift_cond_split(v, "changed")
+        kind, got = self._changed_get(path, name)
+        if kind == "unknown":
+            self.changed_why[v] = got
+            return None
+        if kind == "missing":
+            self.changed_note[v] = got
+            return True
+        want = _drift_changed_fp(v)
+        if want is None:
+            self.changed_note[v] = f"還沒寫指紋(現在是 {got})"
+            return True
+        if got != want.lower():
+            self.changed_note[v] = f"本體改了(指紋 {want.lower()} → {got})"
+            return True
+        return False
+
+    def changed_now(self, v):
+        """when-changed 綁的那個本體現在的指紋;檔或名稱不在、判不了回 None(原因在 changed_why 或 changed_note)。"""
+        path, name = _drift_cond_split(v, "changed")
+        kind, got = self._changed_get(path, name)
+        if kind == "fp":
+            return got
+        (self.changed_why if kind == "unknown" else self.changed_note)[v] = got
+        return None
 
     def gone(self, v):
         """when-gone 一個條件 → True / False / None(判不了;原因記在 gone_why[v])。"""
@@ -77165,8 +77461,8 @@ class _DriftProbeTree:
         """這一個 symbol/test 條件判定時依賴、而且讀不出來的檔:帶路徑的看那一支,不帶路徑的看同一類(程式或測試)語料。
         跟 one() 用同一支拆條件、同一個分類(代碼審 r5 架構對齊席、外家席:原本點名用整棵樹累積的讀不出清單,
         前一行讀過的測試檔會混進這一行的說明)。when-gone 判不了的點名那支檔、括號裡講原因。"""
-        if k == "gone":
-            why = self.gone_why.get(v)
+        if k in ("gone", "changed"):
+            why = (self.gone_why if k == "gone" else self.changed_why).get(v)
             return [f"{_drift_cond_split(v, k)[0]}({why})"] if why else []
         path, _name = _drift_cond_split(v, k)
         if path:
@@ -77205,6 +77501,8 @@ class _DriftProbeTree:
             return v in self.files
         if k == "gone":
             return self.gone(v)
+        if k == "changed":
+            return self.changed(v)
         test = k == "test"
         path, name = _drift_cond_split(v, k)
         if path:
@@ -77236,13 +77534,13 @@ _DRIFT_LFS_HEAD = b"version https://git-lfs.github.com/spec/"
 _DRIFT_RAW_TOO_BIG = object()
 
 
-def _drift_gone_text(b):
+def _drift_gone_text(b, cap=_DRIFT_GONE_MAX_BYTES):
     """帶字串的 when-gone 讀到的位元組 → (文字, None) 或 (None, 判不了的原因)。讀不準的一律判不了:誤讀成亂碼也會「找不到
     字串」、讓條件提早成立(設計審 r1、r2 正確性席、邊界席:Big5 這類沒有 NUL 的舊編碼實跑誤判)。"""
     if b is None:
         return None, "讀不出"
-    if b is _DRIFT_RAW_TOO_BIG or len(b) > _DRIFT_GONE_MAX_BYTES:
-        return None, f"超過 {_DRIFT_GONE_MAX_BYTES // 1048576} MB"
+    if b is _DRIFT_RAW_TOO_BIG or len(b) > cap:
+        return None, f"超過 {cap // 1048576} MB"
     if b"\0" in b:
         return None, "含 NUL(二進位檔或 UTF-16)"
     if b.startswith(_DRIFT_LFS_HEAD):
@@ -77251,6 +77549,268 @@ def _drift_gone_text(b):
         return b.decode("utf-8-sig"), None
     except UnicodeDecodeError:
         return None, "不是 UTF-8"
+
+
+# ── when-changed:綁住的程式本體指紋(Projects/教訓適用範圍與符號改動回頭_計劃〈做法〉4;家 [[Systems/存量漂移守衛]])──
+# 作者寫 REVISIT:[when-changed:路徑::名稱@指紋][by:…],那個名稱的本體一改、指紋就跟寫下的不同,條件成立(只提醒,推送不擋)。
+# Python 用語法樹;Kotlin/Java/C# 借選擇點的層級判法 _kt_sit_levels(自備標頭表 _CHANGED_HDR_*)、宣告樣式 _KT_SIT_DECL_RE、
+# 剝註解入口 _strip_c_comments,只認頂層與類別層的行首宣告,本體收到下一個同層或更外層的宣告之前。
+# ★正規化、分隔、借來的判法任何一個改了,同一段程式算出的指紋就會變★:t_when_changed_fp_golden 釘四種語言的指紋值,
+# 翻紅就把 _CHANGED_FP_VERSION 加一(已寫下的指紋全部會被當成「改了」列一次,作者重新定錨)。
+_CHANGED_FP_VERSION = 1
+_CHANGED_PY_MAX_BYTES = 8 * 1048576        # Python 檔上限:語法樹尖峰記憶體約原始碼 100~280 倍(主程式 7 MB 進得來)
+_CHANGED_BRACE_MAX_BYTES = 32 * 1048576    # Kotlin/Java/C# 檔上限(只做文字掃描)
+_CHANGED_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_CHANGED_FP_RE = re.compile(r"[0-9A-Fa-f]{8}")
+_CHANGED_EXTS = ((".py", "py"), (".kts", "kt"), (".kt", "kt"), (".java", "java"), (".cs", "cs"))
+_CHANGED_HEAD_MAX = 4000                   # 宣告頭最多看幾個字(到第一個深度 0 的 { = ; 為止)
+# Kotlin 宣告行除了 _KT_SIT_DECL_RE 認的,再收修飾詞後接 init、constructor、typealias(次建構子、初始化區塊、型別別名)
+_CHANGED_KT_EXTRA_RE = (r"^(?:(?:public|private|protected|internal|actual|expect|inline|annotation)\s+)*"
+                        r"(?:init|constructor|typealias)\b")
+_CHANGED_ANNO_RE = re.compile(r"@(?:[A-Za-z_]\w*\s*:\s*)?([A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*)")
+_CHANGED_TYPE_KWS = {"kt": ("class", "interface", "object", "typealias"),
+                     "java": ("class", "interface", "enum"),
+                     "cs": ("class", "struct", "record", "interface", "enum", "namespace")}
+# 宣告頭裡不算名稱的字:修飾詞與型別關鍵字(取「型別關鍵字後面第一個不是這些字的識別字」、方法名前面是這些字就跳過)
+_CHANGED_SKIP_WORDS = frozenset((
+    "public", "private", "protected", "internal", "static", "final", "abstract", "sealed", "partial", "readonly", "unsafe",
+    "new", "file", "async", "virtual", "override", "extern", "volatile", "transient", "synchronized", "native", "strictfp",
+    "default", "const", "ref", "out", "in", "params", "this", "operator", "implicit", "explicit", "required", "fixed",
+    "open", "data", "enum", "inner", "value", "annotation", "companion", "inline", "suspend", "tailrec", "infix",
+    "external", "lateinit", "actual", "expect", "fun", "class", "interface", "object", "typealias", "struct", "record",
+    "namespace", "void"))
+
+
+def _changed_lang(path):
+    """被綁的檔 → 'py' | 'kt' | 'java' | 'cs' | 'py?'(沒副檔名,要看首行 #!)| None(這種檔判不了)。"""
+    for ext, lang in _CHANGED_EXTS:
+        if path.endswith(ext):
+            return lang
+    return "py?" if _nodehome_code_kind(path) == "shebang?" else None
+
+
+def _changed_cap(lang):
+    return _CHANGED_BRACE_MAX_BYTES if lang in ("kt", "java", "cs") else _CHANGED_PY_MAX_BYTES
+
+
+def _changed_hdr(lang):
+    """層級判法要的標頭關鍵字表 → (正規式, 算類別層的關鍵字)。三種語言各一組,跟選擇點的 _CS_HDR_* 並排定義。"""
+    return {"kt": _CHANGED_HDR_KT, "java": _CHANGED_HDR_JAVA, "cs": _CHANGED_HDR_CS}[lang]
+
+
+def _changed_fingerprint(segments):
+    """各段正規化後的本體 → 8 個小寫十六進位字。段與段之間用 \\n\\x1e\\n;前面帶版本字串。"""
+    import hashlib
+    raw = f"lumos-when-changed-v{_CHANGED_FP_VERSION}\n" + "\n\x1e\n".join(segments)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:8]
+
+
+def _changed_segment(lines, a, b, lang):
+    """原文第 a 到 b 行(1 起)→ 正規化後的一段。Kotlin/Java/C#:每行去頭尾空白、空行不收。Python:每行減掉定義那一行的縮排
+    (不到那麼深的照原樣)、去行尾空白、空行照留(多行字串裡的空行是內容)。"""
+    seg = lines[a - 1:b]
+    if lang != "py":
+        return "\n".join(x.strip() for x in seg if x.strip())
+    head = seg[0] if seg else ""
+    ind = head[:len(head) - len(head.lstrip(" \t"))]
+    return "\n".join((x[len(ind):] if x.startswith(ind) else x).rstrip() for x in seg)
+
+
+def _changed_py_ranges(text, names):
+    """Python 原文 → ({名稱: [(起, 迄)]}, None) 或 (None, 判不了的原因)。任意深度的 def/async def/class,加模組最上層目標是
+    單一名稱的指派;起點是第一個裝飾器那行(同 _lens_py_defs 的取法)。解析接的例外跟 _drift_py_names 同一組。"""
+    import ast, warnings
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            tree = ast.parse(text)
+    except (SyntaxError, ValueError, MemoryError, RecursionError) as e:
+        return None, f"Python 解析不了({e.__class__.__name__})"
+    out = {n: [] for n in names}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name in out:
+            out[node.name].append((min([d.lineno for d in node.decorator_list] + [node.lineno]), node.end_lineno))
+    for node in tree.body:
+        tgt = None
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            tgt = node.targets[0].id
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            tgt = node.target.id
+        if tgt in out:
+            out[tgt].append((node.lineno, node.end_lineno))
+    return {n: sorted(r) for n, r in out.items()}, None
+
+
+def _changed_close(s, j, o, c):
+    """s[j] 是開括號 o → 配到的收括號之後的位置;到檔尾都沒收回 None。"""
+    d = 0
+    for k in range(j, len(s)):
+        if s[k] == o:
+            d += 1
+        elif s[k] == c:
+            d -= 1
+            if d == 0:
+                return k + 1
+    return None
+
+
+def _changed_skip_annos(s, pos, lang):
+    """敘述開頭 pos → 拿掉開頭一段標註(Java/Kotlin 的 @名稱 或 @名稱(…)、C# 的 […],可以好幾個、可以跨行)之後、
+    第一個不是空白的位置;標註的括號沒收尾回 None。@interface 不是標註(是 Java 的標註型別宣告)。"""
+    n = len(s)
+    while True:
+        j = pos
+        while j < n and s[j].isspace():
+            j += 1
+        if lang == "cs" and j < n and s[j] == "[":
+            pos = _changed_close(s, j, "[", "]")
+            if pos is None:
+                return None
+            continue
+        m = _CHANGED_ANNO_RE.match(s, j) if lang != "cs" and j < n and s[j] == "@" else None
+        if m is None or m.group(1) == "interface":
+            return j
+        k = m.end()
+        while k < n and s[k] in " \t":
+            k += 1
+        if k < n and s[k] == "(":
+            k = _changed_close(s, k, "(", ")")
+            if k is None:
+                return None
+        pos = k
+
+
+def _changed_head(s, pos):
+    """宣告頭:pos 起到第一個深度 0 的 { = ; 之前;深度算 ()、[]、<>(-> 的 > 不算)。回 (攤平的頭, 原樣的頭):
+    攤平的把括號裡的字換成空白、括號本身留著,取名稱時只看深度 0 的字。"""
+    flat, raw, d = [], [], 0
+    for k in range(pos, min(len(s), pos + _CHANGED_HEAD_MAX)):
+        ch = s[k]
+        if ch in "([<":
+            flat.append(ch if d == 0 else " ")
+            d += 1
+        elif ch in ")]>" and not (ch == ">" and k > 0 and s[k - 1] in "-="):
+            d = max(0, d - 1)
+            flat.append(ch if d == 0 else " ")
+        elif d == 0 and ch in "{=;":
+            break
+        else:
+            flat.append(ch if d == 0 else " ")
+        raw.append(ch)
+    return "".join(flat), "".join(raw)
+
+
+def _changed_decl_name(flat, lang):
+    """攤平的宣告頭 → 宣告的名稱或 None(欄位、屬性、初始化區塊、取不到名稱的)。
+    型別:型別關鍵字後面第一個不是修飾詞或型別關鍵字的識別字。Kotlin 的 fun:跳過泛型、取 `(` 之前那串 A.B.name 的最後一段。
+    C#/Java 的方法與建構子:第一個「緊前面是識別字(中間可隔泛型)」的深度 0 的 `(` 前面那個識別字;前面是修飾詞的跳過。
+    型別關鍵字與方法括號哪個先出現就照哪個(C# 主建構子 class A(int x) 取 A、泛型約束 where T : class 不蓋掉方法名)。"""
+    if lang == "cs":
+        flat = re.split(r"(?<![\w.])where\b", flat, maxsplit=1)[0]
+    kws = _CHANGED_TYPE_KWS[lang]
+    toks = [(m.start(), m.group(0)) for m in re.finditer(r"[A-Za-z_]\w*", flat)]
+    if lang == "kt":
+        fun = next((a for a, t in toks if t == "fun"), None)
+        ty = next((i for i, (a, t) in enumerate(toks) if t in kws), None)
+        if fun is not None and (ty is None or fun < toks[ty][0]):
+            tail = flat[fun + 3:].split("(", 1)[0]
+            tail = re.sub(r"<\s*>", "", tail).strip()
+            last = tail.rsplit(".", 1)[-1].strip()
+            return last if _CHANGED_NAME_RE.fullmatch(last) else None
+        if ty is None:
+            return None
+        return next((t for _a, t in toks[ty + 1:] if t not in _CHANGED_SKIP_WORDS), None)
+    ty = next((i for i, (a, t) in enumerate(toks) if t in kws), None)
+    if lang == "java":
+        m = re.search(r"(?<![\w.])record\s+([A-Za-z_]\w*)\s*[(<]", flat)
+        if m and (ty is None or m.start() < toks[ty][0]):
+            return m.group(1)
+    for m in re.finditer(r"\(", flat):
+        if ty is not None and toks[ty][0] < m.start():
+            break
+        k = m.start() - 1
+        while k >= 0 and flat[k].isspace():
+            k -= 1
+        if k >= 0 and flat[k] == ">":
+            lt = flat.rfind("<", 0, k)
+            k = lt - 1 if lt >= 0 else -1
+            while k >= 0 and flat[k].isspace():
+                k -= 1
+        mm = re.search(r"[A-Za-z_]\w*\Z", flat[:k + 1]) if k >= 0 else None
+        if mm and mm.group(0) not in _CHANGED_SKIP_WORDS:
+            return mm.group(0)
+    if ty is None:
+        return None
+    return next((t for _a, t in toks[ty + 1:] if t not in _CHANGED_SKIP_WORDS), None)
+
+
+def _changed_brace_ranges(text, lang, names):
+    """Kotlin/Java/C# 原文 → ({名稱: [(起, 迄)]}, None) 或 (None, 判不了的原因)。步驟見〈做法〉4 的 1 到 5。"""
+    import bisect
+    s = _strip_c_comments(text, blank_strings=True, keep_length=True, kotlin=lang == "kt", csharp=lang == "cs")
+    sl = s.split("\n")
+    if lang == "cs":      # 預處理指示自己佔一整行(#region、#if、#pragma),整行換成空白
+        sl = [" " * len(x) if x.lstrip().startswith("#") else x for x in sl]
+        s = "\n".join(sl)
+    for a, b in ("()", "{}", "[]"):
+        if s.count(a) != s.count(b):
+            return None, f"剝掉註解與字串後 {a}{b} 個數不相等(#if 分支各開一個大括號之類),判不了"
+    levels = _kt_sit_levels(s, *_changed_hdr(lang))
+    off, pd_at, bd_at, last_at, encl, close_line = [], [], [], [], [], {}
+    pos = pd = 0
+    last, stack, nid = "", [], 0
+    for i, ln in enumerate(sl):
+        off.append(pos)
+        pd_at.append(pd)
+        bd_at.append(len(stack))
+        last_at.append(last)
+        encl.append(stack[-1] if stack else None)
+        for ch in ln:
+            if ch in "([":
+                pd += 1
+            elif ch in ")]":
+                pd = max(0, pd - 1)
+            elif ch == "{":
+                stack.append(nid)
+                nid += 1
+            elif ch == "}" and stack:
+                close_line[stack.pop()] = i
+            if not ch.isspace():
+                last = ch
+        pos += len(ln) + 1
+    units, i = [], 0
+    while i < len(sl):
+        body = sl[i].lstrip()
+        if (not body or not levels[i] or pd_at[i] != 0 or body[0] in "})]"
+                or (lang != "kt" and last_at[i] not in ("", ";", "{", "}"))):
+            i += 1
+            continue
+        h = _changed_skip_annos(s, off[i] + len(sl[i]) - len(body), lang)
+        if h is None or h >= len(s) or s[h] in "})]":
+            i += 1
+            continue
+        hl = bisect.bisect_right(off, h) - 1
+        rest = s[h:off[hl] + len(sl[hl])]
+        if lang == "kt" and not (re.match(_KT_SIT_DECL_RE, rest) or re.match(_CHANGED_KT_EXTRA_RE, rest)):
+            i += 1
+            continue
+        units.append((i + 1, _changed_decl_name(_changed_head(s, h)[0], lang), bd_at[i], encl[i]))
+        i = hl + 1
+    out = {n: [] for n in names}
+    for idx, (start, name, d, enc) in enumerate(units):
+        if name not in out:
+            continue
+        end = len(sl)
+        if enc is not None and enc in close_line:
+            cl = close_line[enc]
+            end = cl + 1 if sl[cl].lstrip()[:1] != "}" else cl      # 收尾的 } 在行首:本體到上一行
+        nxt = next((st for st, _n, d2, _e in units[idx + 1:] if d2 <= d), None)
+        if nxt is not None:
+            end = min(end, nxt - 1)
+        while end > start and not sl[end - 1].strip():
+            end -= 1
+        out[name].append((start, max(start, end)))
+    return out, None
 
 
 def _drift_probe_tree(root, where, deadline=None):
@@ -77328,7 +77888,7 @@ def _drift_probe_cond_candidate(k, v, ch, vault_pre, tenv, tip_text):
         path = _drift_cond_split(v, k)[0]
         return path in ch["touched"] or any(t.startswith(path + "/") for t in ch["touched"])
     path, name = _drift_cond_split(v, k)
-    if path:
+    if path or k == "changed":
         return path in ch["touched"]
     if ch["code_shape"]:
         return True
@@ -77352,7 +77912,10 @@ def _drift_probe_check(root, base, tip, vault_rel, tenv, deadline=None, override
     lines = [(p, no, tx, pr) for p in sorted(tenv.notes) for no, tx, pr in extract(env_text(tenv, p) or "")[0]]
     # 條件本身寫錯的行不評估(第一層擋新寫的、scan 列成寫錯);只缺期限的照評估
     lines = [x for x in lines if x[3]["conds"] and not x[3]["bad"]]
-    if not lines:
+    # 含 when-changed 的行另成一組(Projects/教訓適用範圍與符號改動回頭_計劃〈做法〉5):它的任何結果都只列出、不擋;
+    # 其他行照既有流程一字不改
+    lines, chg = _drift_split_changed(lines, kind)
+    if not lines and not chg:
         return [], [], []
     over = (f"超過 {_DRIFT_RETIRE_BUDGET_SEC} 秒預算(RULE 撤除條件)" if kind == "retire"
             else f"超過 {_DRIFT_BUDGET_SEC} 秒預算(條件式回頭條件)")
@@ -77361,7 +77924,9 @@ def _drift_probe_check(root, base, tip, vault_rel, tenv, deadline=None, override
         return deadline is not None and _t.monotonic() >= deadline
     ch, benv, err = _drift_probe_prepare(root, base, tip, vault_rel, deadline, override_base)
     if err:
-        return [], [], [over if _out() else err]
+        # 其他行照既有回判不了;全部是 when-changed 行時只列出(這條出口只在有條件行時才走得到,照擋等於新鍵引進新的擋)
+        why = over if _out() else err
+        return [], _drift_changed_unknown_all(chg, why), ([why] if lines else [])
     trees = {}
 
     def _tree(where):
@@ -77369,8 +77934,10 @@ def _drift_probe_check(root, base, tip, vault_rel, tenv, deadline=None, override
             trees[where] = _drift_probe_tree(root, where, deadline)
         return trees[where]
     ch = _drift_with_layout(ch, base, tip, _tree)
-    todo, unknown = _drift_probe_candidates(lines, ch, pre, tenv, benv, _tree(tip) if ch["code_touched"] else None, _out,
-                                            extract)
+    listed = _drift_changed_check(chg, ch, pre, tenv, benv, base, tip, _tree, _out) if chg else []
+    # 全部是 when-changed 行時不算候選(不建樹、不判),下面的迴圈自然什麼都不做
+    todo, unknown = (_drift_probe_candidates(lines, ch, pre, tenv, benv, _tree(tip) if ch["code_touched"] else None, _out,
+                                             extract) if lines else ([], []))
     if todo and not _out():
         _drift_probe_prefetch([c for x in todo for c in x[3]["conds"]], [_tree(w) for w in ((tip, base) if base else (tip,))])
     must = []
@@ -77383,7 +77950,70 @@ def _drift_probe_check(root, base, tip, vault_rel, tenv, deadline=None, override
         elif verdict:
             must.append({"kind": kind, "path": p, "line": no, "text": tx, "related": [], "born_now": old is False,
                          "why": verdict + _drift_gone_typo_hint(pr, old, _tree(tip))})
-    return must, [], unknown
+    return must, listed, unknown
+
+
+def _drift_split_changed(lines, kind):
+    """候選行 → (其他行, 含 when-changed 的行)。只有回頭條件(kind=probe)會分;撤除條件不收 when-changed,照原樣回。"""
+    if kind != "probe":
+        return lines, []
+    chg = [x for x in lines if _drift_has_changed(x[3])]
+    return ([x for x in lines if not _drift_has_changed(x[3])] if chg else lines), chg
+
+
+def _drift_has_changed(pr):
+    """這一行的條件裡有沒有 when-changed(有就整行走只列出那一組;文法規定它自己一行)。"""
+    return any(k == "changed" for k, _v in pr["conds"])
+
+
+def _drift_changed_unknown_all(chg, why):
+    """準備失敗時,含 when-changed 的每一行都列成一筆只列出的「判不了」。"""
+    return [_drift_changed_finding(p, no, tx, f"判不了({why})") for p, no, tx, _pr in chg]
+
+
+def _drift_changed_finding(p, no, tx, why):
+    """when-changed 那一行的發現(種類 changed,只列出):說明前面加「只提醒:」,不寫「該處理了」。"""
+    return {"kind": "changed", "path": p, "line": no, "text": tx, "related": [],
+            "why": "只提醒:" + why + "——回頭看這段說明還成不成立"}
+
+
+def _drift_changed_check(chg, ch, pre, tenv, benv, base, tip, tree_of, out):
+    """含 when-changed 的行 → [只列出的發現]。候選篩選與判定照既有(那支檔這次有改到、或這次新寫或改了條件的才看;
+    起點就已經成立的不列),判不了、超過預算也列成一筆 changed——任何結果都不進要處理與判不了。"""
+    found, cache, rows = [], {}, []
+    for p, no, tx, pr in chg:
+        if out():
+            found.append(_drift_changed_finding(p, no, tx, "判不了(超過預算)"))
+            continue
+        old = _drift_probe_old(p, pr, ch["renames"], benv, pre, cache)
+        if not old or _drift_probe_is_candidate(pr["conds"], ch, pre, tenv, lambda _t: None):
+            rows.append((p, no, tx, pr, old))
+    if rows and not out():
+        _drift_probe_prefetch([c for x in rows for c in x[3]["conds"]], [tree_of(w) for w in ((tip, base) if base else (tip,))])
+    for p, no, tx, pr, old in rows:
+        v = pr["conds"][0][1]
+        verdict = None if out() else _drift_probe_judge(
+            lambda c: _drift_probe_line(tree_of(tip), tenv, c), lambda c: _drift_probe_line(tree_of(base), benv, c), pr, old)
+        tt = tree_of(tip)
+        if verdict is None:
+            why = "超過預算" if out() else next((t.changed_why[v] for t in (tt, tree_of(base) if base else None)
+                                              if t is not None and v in t.changed_why), "git 讀不出")
+            found.append(_drift_changed_finding(p, no, tx, f"判不了({why})"))
+        elif verdict:
+            found.append(_drift_changed_finding(p, no, tx, ((tt.changed_note.get(v) if tt else None) or "綁的程式本體改了")
+                                                + ";" + verdict))
+    return found
+
+
+def _probe_lines_changed(text):
+    """drift scan 用:只留含 when-changed 的條件行(寫在不評估的地方那份清單由另一支回,不重複列)。"""
+    return [r for r in _probe_lines(text)[0] if _drift_has_changed(r[2])], []
+
+
+def _probe_lines_other(text):
+    """drift scan 用:不含 when-changed 的條件行與寫在不評估的地方那份清單(照舊 kind="probe")。"""
+    rows, dead = _probe_lines(text)
+    return [r for r in rows if not _drift_has_changed(r[2])], dead
 
 
 def _drift_gone_typo_hint(pr, old, tree):
@@ -77450,7 +78080,7 @@ def _drift_row_unread(conds, envs, trees):
                 rel, n, _want = _drift_status_target(env, v)
                 if n is not None and _note_unreadable(n):
                     out.add(rel)
-        elif k in ("symbol", "test", "gone"):
+        elif k in ("symbol", "test", "gone", "changed"):
             for t in trees:
                 if t is not None:
                     out.update(t.unread_for(k, v))
@@ -77587,6 +78217,10 @@ def _drift_probe_scan(nenv, tree, deadline=None, extract=None, kind="probe"):
             if ok is None:
                 probs.append((p, no, tx, tag + ("判不了(超過預算)" if _over() else
                               "判不了(讀不出或讀不準的程式檔或筆記" + _drift_bad_note(_drift_row_unread(pr["conds"], (nenv,), (tree,))) + ")")))
+            elif ok and kind == "changed":
+                v = pr["conds"][0][1]
+                found.append(_drift_changed_finding(p, no, tx, ((tree.changed_note.get(v) if tree else None)
+                                                                or "綁的程式本體改了") + (f"(期限 {pr['by']})" if pr["by"] else "")))
             elif ok:
                 found.append({"kind": kind, "path": p, "line": no, "text": tx, "related": [],
                               "why": "撤除條件已經成立,這條限制該撤了" if kind == "retire" else
@@ -78343,7 +78977,7 @@ def _drift_ack_line_err(rel, text, lines, line, kind):
         return (f"{rel} 第 {line} 行不是摘要裡一條的第一行——--kind retire 要給擋下訊息列的那個行號"
                 "(RULE 那一條的第一行,欄位寫在續行也一樣)")
     probe = _strip_inline_markup(lines[line - 1])[0]
-    if kind == "probe" and _revisit_split(probe)[0] == "cond" and _revisit_closed(probe)["closed"]:
+    if kind in ("probe", "changed") and _revisit_split(probe)[0] == "cond" and _revisit_closed(probe)["closed"]:
         # 已結案的行不會被列成發現,這只擋手打錯行號;兩處各自靜音同一條會讓人搞不清是誰關的(回頭條件寫法補齊〈做法〉2.6)
         return f"{rel} 第 {line} 行已經寫了結案標記,不用表態(要留著提醒就拿掉 [closed:…])"
     return None
@@ -78608,8 +79242,8 @@ def _drift_fix_hint(kind, path, line, names=None):
         return [base + " --status <" + "/".join(sorted(_DRIFT_C3_STATUSES)) + '> [--reason "…"]']
     if kind in _DRIFT_FIX_HINT_TAIL:      # 只在 drift fix 指令後面接一段的種類(c4、c6)
         return [base + _DRIFT_FIX_HINT_TAIL[kind]]
-    if kind == "c7":
-        return [f'lumos summary-line {node} "<這一行要換掉的片段>" "<結案後的說法>"(或在這一行補「(已裁定:日期 結論)」)']
+    if kind in _DRIFT_FIX_HINT_FNS:       # 整句另外組的種類(c7、changed)
+        return [_DRIFT_FIX_HINT_FNS[kind](node, line, base)]
     if kind == "probe":
         return [f"條件成立了:把待辦做掉後刪掉 {node} 第 {line} 行或改寫成歷史說法;照留就 "
                 f'lumos drift ack {node} {line} --kind probe --tracked-in <排進的那篇 Issue 或計劃> --reason "<為什麼照留>"'
@@ -78620,6 +79254,16 @@ def _drift_fix_hint(kind, path, line, names=None):
                 f'lumos drift ack {node} {line} --kind retire --tracked-in <排進的那篇 Issue 或計劃> --reason "<為什麼照留>"'
                 "(不綁去處就 30 天後重列;這次新寫就已成立的,推送只認綁了去處的照留)"]
     return [base]
+
+
+_DRIFT_FIX_HINT_FNS = {
+    "c7": lambda node, line, base:
+        f'lumos summary-line {node} "<這一行要換掉的片段>" "<結案後的說法>"(或在這一行補「(已裁定:日期 結論)」)',
+    "changed": lambda node, line, base:
+        f"只提醒:回頭看那段說明;還成立就重新定錨 {base}(換成現在的指紋),不用再盯就在那一行加 "
+        "[closed:YYYY-MM-DD 理由];要留著提醒就 "
+        f'lumos drift ack {node} {line} --kind changed --tracked-in <排進的那篇 Issue 或計劃> --reason "<為什麼照留>"',
+}
 
 
 def _drift_reread_hint(node, path, line):
@@ -78664,7 +79308,7 @@ _DRIFT_C3_STATUSES = frozenset(_STATUS_ENUM["verification"] - {"pending"})
 _DRIFT_FIX_OPTS = ("date", "close", "keep", "status", "reason", "by", "settled", "decision", "keep_revisits")
 _DRIFT_FIX_ALLOWED = {"c1": {"date"}, "c2": {"close", "keep", "status", "reason", "decision", "keep_revisits"},
                       "c3": {"status", "by", "reason"}, "c4": set(), "c5": set(), "c6": {"settled", "by", "date"},
-                      "count": set()}
+                      "count": set(), "changed": set()}
 # 自由文字參數的旗標名(錯誤訊息用;keep_revisits 在命令列是 --keep-revisits)
 _DRIFT_FIX_TEXT_OPTS = {"reason": "--reason", "settled": "--settled", "decision": "--decision",
                         "keep_revisits": "--keep-revisits"}
@@ -78723,7 +79367,8 @@ def _drift_fix_c6_args(o):
 
 
 _DRIFT_FIX_KIND_ARGS = {"c1": lambda o: None, "c2": _drift_fix_c2_args, "c3": _drift_fix_c3_args,
-                        "c4": lambda o: None, "c5": lambda o: None, "c6": _drift_fix_c6_args, "count": lambda o: None}
+                        "c4": lambda o: None, "c5": lambda o: None, "c6": _drift_fix_c6_args, "count": lambda o: None,
+                        "changed": lambda o: None}
 
 
 # 沒有 drift fix 改法的種類 → 該怎麼改的說明
@@ -78776,7 +79421,8 @@ def _drift_fix_target(env, node):
 
 def _drift_fix_last_sha(root, repo_rel):
     """修復帳裡這一篇最後一筆(seq 最大)的 after_sha256;沒有回 None。"""
-    rows = [d for d in _drift_jsonl_rows(Path(root) / _DRIFT_FIXES) if nfc(str(d.get("path", ""))) == nfc(repo_rel)]
+    rows = [d for d in _drift_jsonl_rows(Path(root) / _DRIFT_FIXES) if nfc(str(d.get("path", ""))) == nfc(repo_rel)
+            and not d.get("unchecked")]       # 沒做乾淨檢查寫的帳(changed)不算數:不然先跑它就能把別人沒提交的改動記成工具自己的
     if not rows:
         return None
     return _drift_bound_latest(rows)[-1].get("after_sha256")
@@ -78813,7 +79459,9 @@ def _drift_fix_load(env, rel, line, kind, o):
         return None, f"{rel} 打不開:{ex}"
     cx = {"root": root, "rel": rel, "repo_rel": f"{vault_rel}/{rel}", "path": path, "lines": lines, "fe": fe,
           "raw": "\n".join(lines).encode("utf-8"), "kind": kind, "line": line, "o": o}
-    if not o.get("dry_run") and kind != "c4":    # 只看、不寫的兩條路不做乾淨檢查(c4 只列證據)
+    # 只看、不寫的兩條路不做乾淨檢查(c4 只列證據);changed 只換那一行 @ 後面 8 個字,主要用途就是剛寫下、還沒提交的那行,
+    # 也不做——它寫的帳標 unchecked,乾淨檢查不認(_drift_fix_last_sha)
+    if not o.get("dry_run") and kind not in ("c4", "changed"):
         err = _drift_fix_clean_err(root, cx["repo_rel"], cx["raw"])
         if err:
             return None, err
@@ -79197,6 +79845,48 @@ def _drift_fix_count(cx):
             "msg": f"數量 {pr['n']} 改成 {actual}(標籤與句子)"}, None
 
 
+_CHANGED_TOKEN_RE = re.compile(r"\[when-changed:([^\]\n]*)\]")
+
+
+def _drift_fix_changed(cx):
+    """changed:那一行恰好一個 when-changed 回頭條件 → 指紋換成工作目錄現在的值(沒寫就補上),同一行其他字不動。
+    現值算不出就印原因、不寫;寫之前把改好的那一行重抽一次,指紋真的是現值才寫。"""
+    line, lines = cx["line"], cx["lines"]
+    rows = [pr for no, _t, pr in _probe_lines("\n".join(lines))[0] if no == line]
+    toks = list(_CHANGED_TOKEN_RE.finditer(lines[line - 1])) if 1 <= line <= len(lines) else []
+    if len(rows) != 1 or rows[0]["bad"] or not _drift_has_changed(rows[0]) or len(toks) != 1:
+        return None, f"{cx['rel']} 第 {line} 行不是恰好一個寫對的 when-changed 回頭條件,手動改"
+    v = rows[0]["conds"][0][1]
+    tree = _drift_probe_tree(cx["root"], "disk")
+    if tree is None:
+        return None, "列不出工作目錄的檔,算不出現在的指紋;沒寫"
+    tree.prefetch([("changed", v)])
+    now = tree.changed_now(v)
+    if now is None:
+        return None, f"算不出現在的指紋({tree.changed_why.get(v) or tree.changed_note.get(v) or '原因不明'}),沒寫"
+    old = _drift_changed_fp(v)
+    if old is not None and old.lower() == now:
+        return None, f"{cx['rel']} 第 {line} 行的指紋已經是現值({now}),不用改"
+    m = toks[0]
+    val = m.group(1)
+    cut = val.rfind("::") + 2
+    tail = val[cut:]
+    tail = (tail[:tail.index("@") + 1] + now) if "@" in tail else (tail.rstrip() + "@" + now + tail[len(tail.rstrip()):])
+    src = lines[line - 1]
+    new_line = src[:m.start(1)] + val[:cut] + tail + src[m.end(1):]
+    again = [pr for no, _t, pr in _probe_lines(new_line)[0]]
+    if len(again) != 1 or again[0]["bad"] or _drift_changed_fp(again[0]["conds"][0][1]) != now:
+        return None, f"改完的那一行重讀指紋不是 {now},沒寫;手動改這一行"
+    new = [*lines[:line - 1], new_line, *lines[line:]]
+
+    def _handled(_fs, txt):
+        got = [pr for no, _t, pr in _probe_lines(txt)[0] if no == line]
+        return len(got) == 1 and _drift_changed_fp(got[0]["conds"][0][1]) == now
+    return {"new": new, "key": "body", "check": lambda _f: True, "handled": _handled,
+            "extra": {"unchecked": True, "before": old, "after": now}, "texts": [],
+            "msg": f"指紋 {old or '(沒寫)'} 改成現值 {now}(沒做乾淨檢查,帳上標 unchecked)"}, None
+
+
 def _drift_c6_target(env2, cands, by):
     """這一行待定子句連到的候選 → (要補的目標去 .md, 錯誤):給了 --by 要在候選裡;沒給只准剛好一篇。"""
     say = "、".join(c[:-3] for c in cands)
@@ -79248,7 +79938,7 @@ def _drift_fix_c6(cx):
 
 
 _DRIFT_FIX_COMPUTE = {"c1": _drift_fix_c1, "c2": _drift_fix_c2, "c3": _drift_fix_c3, "c4": _drift_fix_c4,
-                      "c5": _drift_fix_c5, "c6": _drift_fix_c6, "count": _drift_fix_count}
+                      "c5": _drift_fix_c5, "c6": _drift_fix_c6, "count": _drift_fix_count, "changed": _drift_fix_changed}
 
 
 def _drift_fix_shape_err(root, texts):
@@ -80643,7 +81333,10 @@ def cmd_drift_scan(env, at=None, as_json=False, budget=None):
             print(f"擋下:git 讀不出 {at} 的圖譜", file=sys.stderr)
             return 2
     ptree = _drift_probe_tree(root, sha or "disk", deadline)
-    pfound, probs = _drift_probe_scan(tenv, ptree, deadline)
+    pfound, probs = _drift_probe_scan(tenv, ptree, deadline, extract=_probe_lines_other)
+    # when-changed 的行另一次、kind="changed"(只提醒;寫在不評估的地方那份清單只在上一次回)
+    cgfound, cgprobs = _drift_probe_scan(tenv, ptree, deadline, extract=_probe_lines_changed, kind="changed")
+    pfound, probs = pfound + cgfound, probs + cgprobs
     # RULE 撤除條件的兜底(筆記格子第 3 步):推送那次判不了或被跳過,轉變就再也不會被擋;這裡看現在成立的。
     # 同一棵樹、同一個總預算,排在回頭條件之後;已作廢的不抽,已表態的照 scan 慣例列在已表態、不算進要處理的
     rfound, rprobs = _drift_probe_scan(tenv, ptree, deadline, extract=_retire_lines, kind="retire")
@@ -101050,6 +101743,15 @@ _CS_DECL_RE = (r"^\s*(?:\[[^\]]*\]\s*)*(?:(?:public|private|protected|internal|s
 # C# 層級判斷的標頭關鍵字(`where T : class` 的 class 是泛型約束,前面是冒號加空白,不算)
 _CS_HDR_KW_RE = r"(?<![\w.:@])(?<!: )(namespace|class|struct|record|interface|enum)\b"
 _CS_HDR_CLASS_KWS = ("namespace", "class", "struct", "record", "interface", "enum")
+# when-changed 的三組標頭關鍵字表(Projects/教訓適用範圍與符號改動回頭_計劃〈做法〉4 第 2 步):不借選擇點的表——
+# Kotlin 的 object 只在後面接名稱、或前面是 companion 才算類別層(val r = object : Runnable { … } 這種物件運算式不算);
+# Java 的 record 只在「record 名稱(」「record 名稱<」才算(方法名或變數名叫 record 不算),@interface 也算。
+_CHANGED_HDR_KT = (r"(?<![\w.:@])(fun|val|var|class|interface|init|constructor|typealias|get|set|companion"
+                   r"|object(?=\s+[A-Za-z_]))\b", ("class", "interface", "companion", "object"))
+_CHANGED_HDR_JAVA = (r"(?<![\w.:])@?(class|interface|enum|record(?=\s+[A-Za-z_]\w*\s*[(<]))\b",
+                     ("class", "interface", "enum", "record"))
+_CHANGED_HDR_CS = (r"(?<![\w.:@])(?<!: )(namespace|class|struct|record|interface|enum)\b",
+                   ("namespace", "class", "struct", "record", "interface", "enum"))
 _CS_GENERATED = {"dirs": ("Migrations", "obj", "bin"),
                  "tails": (".Designer.cs", ".designer.cs", ".g.cs", ".g.i.cs", ".generated.cs", "ModelSnapshot.cs"),
                  "head_marks": ("<auto-generated", "<autogenerated")}
@@ -111870,8 +112572,8 @@ def main():
     drf = drsub.add_parser("fix", help="用工具改掉一筆發現(c1 到 c6、count;要改之前那篇要在版控裡而且乾淨;每改一筆記修復帳)")
     drf.add_argument("dr_node", metavar="節點")
     drf.add_argument("dr_line", metavar="行號", type=int)
-    drf.add_argument("--kind", dest="dr_kind", required=True, help="c1/c2/c3/c4/c5/c6/count(照 drift scan 那一筆列的種類)")
-    drf.add_argument("--dry-run", dest="dr_dry", action="store_true", help="只印改前改後,不寫筆記、不寫帳")
+    drf.add_argument("--kind", dest="dr_kind", required=True, help="c1/c2/c3/c4/c5/c6/count/changed(照 drift scan 那一筆列的種類;changed 把 when-changed 的指紋換成現值,不做乾淨檢查)")
+    drf.add_argument("--dry-run", dest="dr_dry", action="store_true", help="只印改前改後,不寫筆記、不寫帳(changed 只印現在的指紋)")
     drf.add_argument("--date", dest="dr_date", default=None, metavar="YYYY-MM-DD", help="c1:轉正日期(推不出來時要給)")
     drf.add_argument("--close", dest="dr_close", action="store_true", help="c2:Issue 解決了,結案")
     drf.add_argument("--keep", dest="dr_keep", action="store_true", help="c2:還沒解決,照留(等同帶清單的表態)")
