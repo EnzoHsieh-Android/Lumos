@@ -37,13 +37,13 @@ lumos 真的跑合約綁的那支 C# 測試之前,會先查那個測試名字在
 
 PRIOR-ART: 同 repo 沿用五樣——選擇點那批的 `TEST_METHOD_RE`(方法名那段已認非 ASCII,在它之上改)、選擇點那批已照 C# 語法寫好的剝法 `_cs_strip_spans`(經 `_strip_c_comments(csharp=True)` 接上)、`discover_test_methods` 先剝註解再比對的讀法、`KOTLIN_TEST_RE`/`JAVA_TEST_RE` 中段加長度上限的有界寫法、`_INV_TAG_KEYS` 一個具名常數給兩個讀者共用的寫法;屬性清單照 NUnit 與 MSTest 官方文件(〈依據來源〉)。不照抄 Java 那列的 `c-style+strings`:那是一般 C 式剝法,不認 C# 的 `@$"…"`(與 `$@"…"`)和三個以上引號的原始字串,字串裡的假測試照收、字串外的真測試反被吃掉(r1 設計審邊界席,編排者重現)。世界解是各框架用 Roslyn 認測試方法,要裝 .NET SDK,零依賴家規不用(同 [[Projects/CSharp測試比對_計劃]]〈不做〉不用 Roslyn)。
 
-RETIRE-IF: `scripts/lumos` 的 `TEST_PROFILES["csharp-xunit"]` 不再以 `TEST_METHOD_RE` 當 `method_re`(存在性檢查改用別的認法,例如改讀語法樹)時,這份的正則擴充與綁它的測試(S1、S3、S4、S6 各支)一起撤;`_CS_TEST_ATTR_NAMES`、`_cs_test_attr_pattern()` 與 S5 那支測試在比對那半還從它們組正則時留著(〈回退〉第 1 步與第 2 步兩處的同一條但書:常數與建構函式在第 1 步、S5 測試在第 2 步)。判法是機械的:讀那一列的 `method_re` 指向誰。[[Projects/CSharp測試比對_計劃]]、[[Projects/CSharp綁定測試讀結果檔_計劃]] 任一份退回時這份不撤(〈回退〉)。
+RETIRE-IF: `scripts/lumos` 的 `TEST_PROFILES["csharp-xunit"]` 不再以 `TEST_METHOD_RE` 當 `method_re`(存在性檢查改用別的認法,例如改讀語法樹)時,這份的正則擴充與綁它的測試(S1、S3、S4、S6 各支)一起撤;`_CS_TEST_ATTR_NAMES`、`_cs_test_attr_pattern()` 與 S5 那支測試在比對那半還從它們組正則時留著(〈回退〉第 1 步與第 2 步兩處的同一條但書:常數與建構函式在第 1 步、S5 測試在第 2 步)。判法是機械的:讀那一列的 `method_re` 指向誰。[[Projects/CSharp測試比對_計劃]]、[[Projects/CSharp綁定測試讀結果檔_計劃]] 任一份退回時這份不撤(〈回退〉)。第一版比對計劃已作廢,比對那半現在的讀者是 [[Projects/CSharp測試比對第二版_計劃]](判有無測試屬性的 `_tg_cs_is_test_text` 與 `_tg_cs_attr_re` 都從 `_cs_test_attr_pattern()` 組);第二版退回時這份同樣不撤,但比對那半的讀者就只剩存在性檢查。
 
 REVISIT:[when-symbol:scripts/lumos::_CS_TEST_ATTR_NAMES][by:2027-01-31] 實作後代碼審重新量 r3 折入的效能條款(CPU 時間判法、記憶體 64MB、上限常數範圍),量不過就回頭改設計 [closed:2026-12-07 實作已量:測試 t_bound_tests_cs_test_method_re_bounded 量 CPU 時間放大 4 倍少於 8 倍、tracemalloc 峰值不超過 64MB、8 個上限常數落在範圍內,代碼審三輪全綠]
 
 REVISIT:[when-symbol:scripts/lumos::_CS_TEST_ATTR_NAMES][by:2027-03-31] 實作代碼審效能組再出 major,就另開計劃把屬性鏈判讀換成線性掃描器(profile 的 `method_re` 介面、專案自設 `test.method_regex` 與所有 `findall` 讀者的改動列入那份計劃);沒出就在這行加 `[closed:]` [closed:2026-12-07 實作代碼審三輪(code-CSharp測試屬性共用清單)沒有效能類 major,不另開線性掃描器計劃]
 
-REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-01-31] 比對那份([[Projects/CSharp測試比對_計劃]])落地時,把 S5 比對那半的斷言寫成「常數裡每個名字加 `Attribute` 尾都被比中」(它的預篩改成只比以 `Attribute` 結尾的基底名,見那份 r1 設計審),並同步這份 S5 條款與預期值表的字面
+REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-01-31] 比對那份([[Projects/CSharp測試比對_計劃]])落地時,把 S5 比對那半的斷言寫成「常數裡每個名字加 `Attribute` 尾都被比中」(它的預篩改成只比以 `Attribute` 結尾的基底名,見那份 r1 設計審),並同步這份 S5 條款與預期值表的字面 [closed:2026-12-21 第二版不做 ast-grep 預篩]
 
 ## 現況(讀選擇點那批 cdd0f361d 的 `scripts/lumos` 得到的;主線的 `TEST_METHOD_RE` 方法名那段還只認 ASCII 開頭,主線也還沒有 C# 剝法)
 
@@ -233,7 +233,7 @@ REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-01-3
 ## 回退
 
 - **保留:** `TEST_METHOD_RE` 的擴充是先落地的共用提交,保留(代裁,見 [[Projects/CSharp測試守衛_計劃]] 的〈要人裁〉第十八項):退掉會讓期間綁的 NUnit、MSTest 測試全部被擋(判偽證據);S1、S3–S6 與 `Systems/test-profile-multiplatform` 對應文字留著。[[Projects/CSharp測試比對_計劃]]、[[Projects/CSharp綁定測試讀結果檔_計劃]] 任一份整段退都不帶這份。
-- **反方向(這份要退或改 `superseded` 之前):** 先確認 [[Projects/CSharp測試比對_計劃]] 與 [[Projects/CSharp綁定測試讀結果檔_計劃]] 已退或尚未落地;已落地的,先把它們引用這份範圍 1(`_CS_TEST_ATTR_NAMES`)與 S1 的地方改指別處(或一起退),不得留下指向作廢清單的引用。
+- **反方向(這份要退或改 `superseded` 之前):** 先確認 [[Projects/CSharp測試比對_計劃]](已作廢,現行是 [[Projects/CSharp測試比對第二版_計劃]],照它算)與 [[Projects/CSharp綁定測試讀結果檔_計劃]] 已退或尚未落地;已落地的,先把它們引用這份範圍 1(`_CS_TEST_ATTR_NAMES`)與 S1 的地方改指別處(或一起退),不得留下指向作廢清單的引用。
 - **比對那份單獨退時(RB1,r3 設計審):** S5 那支測試 `t_bound_tests_cs_attr_names_single_source` 裡比對那半的斷言(比對那半的正則與 `git grep -E` 基底名樣式),由比對那份的回退一起拿掉,S5 回到只斷言存在性檢查這一邊;兄弟 [[Projects/CSharp測試比對_計劃]]〈回退〉第 5 項補了同一句。
 - **這份自己的退法(要人裁定撤掉時才用;何時該撤的回頭條件見〈實務隱患〉最後那行 `REVISIT:2027-06-30`,r3 設計審 RB5),逐項:**
   1. `TEST_METHOD_RE` 分兩種情境改回:

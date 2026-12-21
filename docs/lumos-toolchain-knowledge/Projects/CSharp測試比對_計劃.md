@@ -1,11 +1,11 @@
 ---
 type: project
-status: todo
+status: superseded
 created: 2026-12-06
 updated: 2026-12-06
 tags:
   - type/project
-  - status/todo
+  - status/superseded
   - scope/guards-gates
 lands_in:
   - Systems/test-guard
@@ -21,6 +21,8 @@ related:
   - "[[Projects/CSharp選擇點回指_計劃]]"
 ---
 # CSharp測試比對_計劃
+
+> **★已被取代(2026-12-21)★**:設計審四輪不收斂,改走沒有新機制的第二版;C# 測試比對現在以 [[Projects/CSharp測試比對第二版_計劃]] 為準,本篇只留作設計審歷史。下面的〈做法〉〈條款〉不再是要做的事。
 
 (第 3 層定稿草稿,拆分自總綱 [[Projects/CSharp測試守衛_計劃]](2026-12-06)。`lands_in` 第二項 `Systems/csharp規則包` 是 [[Projects/CSharp選擇點回指_計劃]] 那批程式帶進來的那一篇(照 Kotlin 一篇 `kotlin規則包` 管兩個規則包的做法,這份的比對規則包說明併進去,不另開),那批合進主線後就在;第一篇存在。這份以那批與 [[Projects/CSharp測試屬性共用清單_計劃]] 先合進主線為前提,見〈落地順序〉。)
 
@@ -52,8 +54,8 @@ PRIOR-ART: 同 repo 沿用兩樣——Kotlin 版比對的骨架([[Systems/test-g
 
 RETIRE-IF: 上線滿 12 週後,逐規則算 C# 擋下的**放行率**;一條規則「達標」= 那一條過了下面的最小樣本、而且放行率超過八成。**先看整段撤回:** `tq/expected-changed`、`tq/skip-added`、`tq/not-run` 三條同時達標 → 照〈回退〉比對那一半的逐項清單把 C# 這一段整個撤回(整段撤回優先,不再逐條降級);三條沒有同時達標時,單一條達標的 → 照〈回退〉「比對那一半只退某一類」把那一類降成提醒。單條降級過的規則之後不再有擋下事件,之後到期時整段撤回的判斷改成「三條都已降級或達標」。`tq/unparsable` 另算、不併進撤回判斷(它走自己那行 REVISIT)。**八成門檻**是設計者定、沒有量測依據;Tricorder 引的是一成,而且它的分子是人點「沒用」(見〈依據來源〉),這份的分子是人確認過的放行,兩者不同尺,所以不照抄一成;重定門檻見下面帶日期那行 REVISIT。**放行率** = 分子 ÷ 分母,逐規則算。**分母**是被擋下過的不重複指紋數。**分子只算人確認過的放行:** 分母集合裡、放行檔 `.lumos/lint-waivers.json` 有那個指紋的紀錄,而且那一筆 `origin` 不是 `ai`(缺 `origin` 欄的舊紀錄照主線 `_lint_waiver_ai_unacked` 當人放的),或 `acked` 是 true;AI 自己放、還沒人看過的不算(量的人在 Verification 另列這類筆數,不併入撤除判斷);不在分母集合裡的指紋(沒被擋下就先放行的)也不算。只算新增告警閘模式是擋(block)的專案(warn 專案不會被擋,沒有放行可數);不追「後來修掉沒有」(Tricorder 以「沒用」點擊率、CACM 2018 以「看了沒採取正面行動」當有效誤報,都是人明示的負面回饋除以顯示次數,見〈依據來源〉)。**分母讀事件、不重跑:** 讀接上的 C# 專案整本版控治理帳裡新增告警閘的擋下事件(範圍 9 的 `blocked`,`extra.scope` 是 `csharp`、`mode` 是 `block`),取事件裡放行後真的擋下的候選清單的 `rule`+`fp`,按 `fp` 去重(同一候選在 pre-push、`--keep-going`、`code-loop pass` 多記的不重算);不重跑 `lumos test-guard`;讀整本帳、不用只讀檔尾的度量讀取器 `_gov_metric_events`(它只讀檔尾 `_GOV_TAIL_CAP` 那一段,12 週的事件可能已被擠出檔尾)。治理帳的放行事件不帶指紋(只有選擇點放行才帶),所以分子只看放行檔。**截斷:** 事件的候選清單被 `_gate_event_fit` 截斷時,截掉的筆數 = 事件帶的該規則**放行後**候選筆數減清單長度;同一個 `range_start`、`range_end` 的幾筆事件(pre-push、`--keep-going`、`code-loop pass` 對同一範圍各記一次)截掉的筆數取最大值、不累加;截掉的筆數計入分母、不去重(同一候選在別次沒被截時會重算,分母偏大、放行率偏低;照實寫進 Verification),但**不計入最小樣本**(最小樣本只數去重後看得到的指紋)。**最小樣本(逐規則):** 那一條規則去重後擋下至少 20 個指紋、而且來自至少 2 個專案,才判那一條;不足或分母為 0 → 那一條這次不判、延到下一個到期日(**到期日加 12 週**:那行帶日期的 REVISIT 改成原日期加 12 週;20 筆與 2 個專案是設計者定、沒有量測依據)。這些只在消費專案自己的治理帳與放行檔量得到,工具鏈 repo 看不到,量的人在 Verification 筆記列出量了哪幾個專案。七類提醒的去留走〈只提醒的類別到期重看〉各行,不併進這裡。回退時這一行標 `[status:superseded]` 並寫 `[被取代:]`(〈回退〉第 9 步)。綁定測試另有自己的退場條件([[Projects/CSharp綁定測試讀結果檔_計劃]] 的 RETIRE-IF)。
 
-REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 比對那一半落地那次推送把這行改成「上線日加 12 週」的帶日期 REVISIT,到期由人評估上面 RETIRE-IF 整體(門檻、最小樣本、量法)還合不合用,不合用就改寫或撤掉
-REVISIT:2027-06-30 第一次到期判讀後,依實際放行率分布(逐規則、人確認過的放行)重定八成門檻;到期時比對還沒落地或還沒做過第一次判讀,就把這行延 12 週並註明理由
+REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 比對那一半落地那次推送把這行改成「上線日加 12 週」的帶日期 REVISIT,到期由人評估上面 RETIRE-IF 整體(門檻、最小樣本、量法)還合不合用,不合用就改寫或撤掉 [closed:2026-12-21 第一版作廢改走第二版]
+REVISIT:2027-06-30 第一次到期判讀後,依實際放行率分布(逐規則、人確認過的放行)重定八成門檻;到期時比對還沒落地或還沒做過第一次判讀,就把這行延 12 週並註明理由 [closed:2026-12-21 第一版作廢改走第二版]
 
 ## 現況(讀主線 c555d354e 的 `scripts/lumos` 得到的,實測與讀碼分開標;實作會疊在 [[Projects/CSharp選擇點回指_計劃]] 那批程式之上,那批已有、主線還沒有的另標「選擇點那批」)
 
@@ -93,7 +95,7 @@ REVISIT:2027-06-30 第一次到期判讀後,依實際放行率分布(逐規則�
    - **自檢:** 樣本裡含 `[Fact]` 的 `.cs` 必須被第 3 步判成測試檔;自訂屬性宣告樣本(單行、跨行(冒號在行首與冒號在行尾兩種)、兩層繼承、類別名沒有 `Attribute` 尾的 `class SlowTest : TestAttribute`)必須被第 1 步找到,測試基底類別(`class InitialFixture : CoreTest<X>`)不得被收成自訂屬性(S42)。
    - 識別名是「類別路徑.方法名(參數型別清單正規化)」,多載各自一個識別名;方法名後加方法型別參數個數(寫法同下面類別名的反引號慣例,例 `` M`1(int) ``),`M(int)` 與 `M<T>(int)` 不相撞;同一支檔在 `#if`/`#else` 兩邊各有一份同名同參數的,加第幾份的序號。**配改名(本體簽名):** 舊版有、新版沒有的識別名,跟新版有、舊版沒有的,用**方法本體正規化後的簽名**一對一配(照原型 `bsig`:方法本體原文去掉註解、再去掉所有空白;配過的消耗掉);配上的視為既有測試、拿舊版那支來比(範圍 4、5、6 的「既有測試」都含它;只改命名空間或類別名、本體沒動的測試因此不當成「刪一支加一支」)。**類別路徑** = 檔案範圍命名空間(`namespace A.B;` 套全檔;它的語法樹節點只涵蓋那一行、不包住後面的類別,所以不能用「節點範圍包含」推,要另外記下來套到全檔)+ 外層命名空間區塊(由外到內)+ 外層類別(巢狀類別帶外層名);同檔不同命名空間的同名類別因此不相撞。泛型類別名後加型別參數個數(例 `` Outer`1 ``,寫法照 .NET 型別名的反引號慣例),`Foo<T>` 與 `Foo` 不相撞。**參數型別正規化:** 參數清單只取參數節點、濾掉逗號等分隔符(同範圍 3 引數那句);參數上的屬性(`[CallerMemberName]` 這類)去掉;`this`、`scoped` 修飾去掉;型別文字照語法樹節點文字去空白(元組 `(int a, string b)` 與帶逗號的泛型 `Dictionary<int, string>` 也是取整個型別節點的文字再去空白,不靠逗號切)、去 `global::`;不做 `int`↔`System.Int32` 對映;`ref`/`out`/`in`/`params` 與可空 `?` 保留;預設值去掉。外層路徑超過 `_TG_MAX_PATH_CHARS` 時照 Kotlin 換成前段加摘要;單行超過 `_TG_MAX_LINE_CHARS` 照 Kotlin 抹掉再比,但那支檔另列 `unseen` 帶 `cs-too-large`(子類 `line`),只報不擋(範圍 8)。
 
-REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 比對那一半落地後,數自訂測試屬性繼承第四層以上(第 1 步只追三層)在接上的專案出現幾次;有就開計劃把層數改成追到不再有新名字
+REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 比對那一半落地後,數自訂測試屬性繼承第四層以上(第 1 步只追三層)在接上的專案出現幾次;有就開計劃把層數改成追到不再有新名字 [closed:2026-12-21 第一版作廢改走第二版]
    - **`.cs` 在 `_tg_kinds` 之前就分流**:依 C# 副檔名(`_choice_lang_exts("csharp")`,大小寫不分)分出來,不走 `_rg_is_test_path` 與寫死 `kt|java` 的路徑判斷、不送 `_tg_main_cands`(那是 Kotlin 的正式碼偵測);太大或讀不出時不出 Kotlin 那套 `tq/too-large`、`tq/unreadable` 候選,改照範圍 8;檔名不是 UTF-8 或含換行的 `.cs` 也在這裡剔出,直接列 `unseen`(範圍 8),不送 `_tg_read`。提前分流是為了把它交給 C# 比對入口。`_tg_kind` 本身不加 `.cs` 的分支:`.cs` 不在 `_TG_SRC_EXTS`,`_tg_kind` 對它回 None,Kotlin 那條路根本讀不到它(S37)。
    - **C# 回報的路徑一律 `nfc()`**:`unseen`、`notes`、候選與彙總事件裡的路徑都先過既有的 `nfc()` 再回報(`_tg_changes` 回原字、`_sc_changed_files` 與 `_unseen_files` 那一路是 NFC,不統一會讓非 ASCII 檔名在誠實層對不上)。
    - **改名成非 `.cs`:** 舊路徑是 C# 測試檔、新路徑副檔名不是 `.cs`(例 `FooTests.cs` → `FooTests.cs.disabled`)→ 當成整檔刪除,走 `tq/file-removed` 與甲乙規則(範圍 7;S43)。**反方向(重新啟用):** 舊路徑副檔名不是 `.cs`、新路徑是 `.cs`(例 `FooTests.cs.disabled` → `FooTests.cs`)→ 照讀舊版位元組、兩版照比(不把整支當新增;不然原本就帶 `[Ignore]` 的每支都會被當成「新測試一出生就無條件跳過」擋下)。分流條件因此是「新舊兩個路徑任一邊副檔名是 `.cs`」。
@@ -184,7 +186,7 @@ SEE: [[Projects/CSharp測試約束式判讀_計劃]]
    - **這次才被 `#if` 包住(或條件文字這次改了)、條件只由目標框架符號組成的不擋**,列進 `notes`(規則 `tq/not-run-tfm`;上級裁定與代裁,見 [[Projects/CSharp測試守衛_計劃]] 的〈要人裁〉第一項)。目標框架符號照官方〈Preprocessor symbols〉:`NETFRAMEWORK`、`NETSTANDARD`、`NETCOREAPP`、`NET`,加上它們的版本號形式(例 `NET6_0`、`NETSTANDARD2_0`、`NET48`)與 `_OR_GREATER` 形式,可用 `!`、`&&`、`||`、括號組合。**作業系統平台符號也算目標框架符號**(代裁,見 [[Projects/CSharp測試守衛_計劃]] 的〈要人裁〉第一項):`ANDROID`、`IOS`、`MACCATALYST`、`MACOS`、`TVOS`、`WINDOWS`、`BROWSER` 等,含版本號形(例 `IOS15_1_OR_GREATER`)與 `_OR_GREATER` 形;它們只在目標是作業系統專屬框架(如 `net8.0-windows`)時才定義,本質是目標框架帶出的符號。條件含其他符號(例 `DEBUG`)的照擋。
    - **同一支測試命中多個理由只出一筆**,理由放進 `reasons` 清單;擋的理由與 `#if` 目標框架同時命中時只出擋的那一筆。`tq/not-run-tfm` 的提醒帶 `symbols` 欄位(`tfm` 或 `platform`,條件裡有作業系統平台符號就是 `platform`),給到期重看分開數。
 
-REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 比對那一半落地後,量 xunit、NUnit 專案裡「測試方法不是 public」「`async void`」實際出現幾次、是不是真的沒跑,決定這兩條要不要擴到 MSTest 以外
+REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 比對那一半落地後,量 xunit、NUnit 專案裡「測試方法不是 public」「`async void`」實際出現幾次、是不是真的沒跑,決定這兩條要不要擴到 MSTest 以外 [closed:2026-12-21 第一版作廢改走第二版]
 6. **提醒清單與其中五類提醒**(第六類整檔刪除見範圍 7,第七類 `tq/not-run-tfm` 見範圍 5)。
    - `--json` 多一個 `notes` 清單,文字輸出多一段「提醒(不擋)」。`notes` 每筆的記錄形狀跟 `candidates` 一致(照 `_tg_cand` 產生:`rule`、`file`、`line`、`side`、`key`(指紋)、`ident`、`message`、`verify`),另帶級別欄 `level: "note"`(候選那邊是 `"block"`)與各規則自己的欄位(`filter`、`symbols` 這類)。`notes` 不影響結束碼、不進候選、不用放行;新增告警閘照印但不擋。**印出上限**照 `_LINT_NEW_TQ_SHOW`(50 條),超過印「另有 N 條提醒」;`--json` 照列全部。
    - **C# 的沒檢查到只有一個出口(推送路徑):** 新增告警閘的 C# `notes`、C# 的 `unseen`(沒檢查到的檔與原因代碼,含 `cs-no-tool` 的安裝指引)與起點是空樹那一行(`no_baseline`,範圍 1)只由 `_cl_say_lint_guard_notes` 印(它現在只印 warn 的新增告警、比對沒跑完與起點是空樹時的候選,這份加印這三樣);誠實層那格(`_unseen_guard_lines`、`_codeloop_unseen_step`)對 `.cs` 一律不印(範圍 9)。單跑 `lumos test-guard` 時由它自己的比對結果印(範圍 9)。這三樣每行開頭帶「提醒:」,讓推送前掛鉤放行路徑的轉印規則 `_cl_ok_forward_re` 放行;不帶的話推送時整行被吞,跟誠實層當年「沒檢查到那行被吞」同一類事故(S35)。**擋下路徑也印:** `_cl_say_lint_block` 在印完擋下原因後呼叫同一段(抽成一個共用的小函式,兩處都叫它),擋下時提醒與沒檢查到的檔不會消失。**不依賴 `_codeloop_unseen_step`:** 那一格在推主線、或專案沒宣告測試平台時早退、整格不印(既有行為),C# 的沒檢查到若只靠它就會在這兩種情況靜默;由新增告警閘自己印,所以 `cs-no-tool` 的安裝指引與 `cs-parse-error` 那句一定印得出來(S26)。閘設成 off 時這段對 C# 什麼都不印(範圍 9 off 模式)。**`lumos lint-new --diff` 是刻意的例外:** 它跑同一個判定,C# 候選照擋下一樣印,但 `notes` 與 `unseen` 不印(跟 Kotlin 在那條指令上一致;那是看新增告警的手動入口,不是推送路徑)。
@@ -274,7 +276,7 @@ REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-3
 
 ## 落地順序
 
-REVISIT:[when-status:Projects/CSharp測試比對_計劃=done|superseded][by:2027-03-31] 開第 3 層另一份計劃收專案檔判定與風險分級認 C# 測試路徑,其餘兩樣(測試品質收證吃結果檔、測試範本)一起評估
+REVISIT:[when-status:Projects/CSharp測試比對_計劃=done|superseded][by:2027-03-31] 開第 3 層另一份計劃收專案檔判定與風險分級認 C# 測試路徑,其餘兩樣(測試品質收證吃結果檔、測試範本)一起評估 [closed:2026-12-21 第一版作廢改走第二版]
 
 - **前提:** 選擇點那批([[Projects/CSharp選擇點回指_計劃]] 那批程式,目前在 csharp-l2b-design 分支)先合進主線、[[Projects/CSharp測試屬性共用清單_計劃]] 落地,這份才開工;這份的範圍是疊在那批之上寫的(代裁,見 [[Projects/CSharp測試守衛_計劃]] 的〈要人裁〉第十七項)。現在只做設計,實作等選擇點那批合進主線後才動手;開工的回頭條件見 [[Projects/CSharp測試屬性共用清單_計劃]]〈落地順序〉第一行 REVISIT(這份又要等那份落地)。
 - **依賴項**(那批有、主線還沒有):
@@ -299,18 +301,18 @@ REVISIT:[when-status:Projects/CSharp測試比對_計劃=done|superseded][by:2027
 
 **日期怎麼定:** 下面各行不寫死日期,綁這份落地的事件:`configs/ast-grep/csharp-test-guard/sgconfig.yml` 出現;`[by:]` 只是條件寫錯時的保底。落地那次推送會被點名,那時把各行改成「上線日加 12 週」的帶日期 REVISIT(跟 RETIRE-IF 的 12 週窗口對齊)。本篇其他綁同一個檔的 REVISIT(RETIRE-IF 下那行、範圍 1 第四層繼承那行、範圍 5 xunit/NUnit 那行、〈不做〉逐語言開關那行、〈實務隱患〉CI 那行、〈回退〉尾 `lint-waive` 那行)內容都是「落地後量」,落地那次推送一樣會被點名、條件就成立,所以同一次一起改寫成帶日期(上線日加 12 週),不留著綁檔。**作廢:** 回退時作廢這幾行,寫法是在那一行加 `[closed:日期 理由]`(理由至少 4 個實字;〈回退〉)。
 
-REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 整檔刪除(`tq/file-removed`):照共同量法判真假,另把帶 `filter: "B"` 加註(乙)的全讀,看加註的原因對不對;另從彙總事件的 `notes_hidden_a`(甲命中而沒列的,範圍 9)抽至多 20 筆看有沒有放掉真刪除,通用方法名被當成搬走的另數
-REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 斷言被弱化(`tq/assert-weakened`):照共同量法;另把「資料列數變少」「斷言句數變少」「相等比對數變少」「斷言前多了 `return`」分開算,資料列那一半單獨達八成就單獨升成擋
-REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 沒有斷言(`tq/no-assertion`):照共同量法;假的若集中在同一種輔助呼叫寫法(例如 `test.RunAsync()`)就先加排除名單再重量一次
-REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 資料列內容被改(`tq/data-row-changed`):照共同量法;現有判讀 3 筆全假、有效樣本只有 1(同一個 npgsql 提交),到期以實際資料重判要不要升擋,仍沒有任何一筆真的就拿掉
-REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 條件式跳過(`tq/skip-conditional`):照共同量法;另數條件是「預設不跑的開關」那一種佔幾筆,兜底歸進來的(上面清單都沒歸到的跳過呼叫)另數
-REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 檔內支數淨減少(`tq/test-removed`):照共同量法;另抽 10 筆「支數沒少所以沒報」的看有沒有漏掉真的
-REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 只因目標框架 `#if` 包住而沒執行(`tq/not-run-tfm`):照共同量法,依 `symbols` 把 `tfm` 與 `platform` 分開判真假;另數條件含目標框架與平台符號以外的符號(照擋)的被放行幾次
-REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 期望值字面值(`tq/expected-changed`)丙版樣本外多報:取擋下事件候選清單裡該規則(按 `fp` 去重),不到 20 筆全讀、超過隨機抽 20 筆人工判真假,另算放行率(照 RETIRE-IF);依 `framework` 把 `guessed`(依 `using` 判不出、兩個位置都當期望值)的另數真假;`ShouldContain` 這類包含類斷言的多報若明顯偏高(假的過半或放行過半),就把包含類從期望值位置清單拿掉再量一次
-REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 數 `unseen` 各原因代碼(`cs-too-large`、`cs-unreadable`、`cs-scan-timeout`、`cs-no-tool`)實際觸發幾次、各在哪幾個專案,依 `detail` 子類分開數(`cs-no-tool` 的 `rc`、`cs-scan-timeout` 的 `limit` 另數);`cs-scan-timeout` 的 `deadline` 子類數字用來重定 `_TG_CS_SHARE` 與 `_TG_CS_FILE_TIMEOUT`;次數不是零就交人裁要不要改成擋(總綱〈要人裁〉第四之二項原寫 `REVISIT:2027-03-05`;這份改成綁落地事件加 `[by:2027-06-30]`,因為比對還沒落地,固定日期會在落地前就到期、量不到東西)
-REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 剖不出又改到(`tq/unparsable`):數這段期間擋下的不重複指紋數與放行率(照 RETIRE-IF,按指紋算;同一支檔改幾次就是幾個指紋),依 `why` 把 `no-line-diff`、`unparsable-side`、`method-body` 分開數;放行率超過八成就交人裁要不要改回只報
-REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 輔助方法裡的斷言(已知不防):數 `--json` 的 `stats.helper_assert_methods_changed` 不是零的推送有幾次;達 5 次就開一份計劃把被測試呼叫到的同檔輔助方法納入比對
-REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 開 tree-sitter-c-sharp 的說明檔,看「`async`、`var`、`await` 不是在所有合法位置都能當識別字」那條還在不在;不在了就升 ast-grep,拿 npgsql 剖不出的檔重跑,看 `cs-parse-error` 降多少
+REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 整檔刪除(`tq/file-removed`):照共同量法判真假,另把帶 `filter: "B"` 加註(乙)的全讀,看加註的原因對不對;另從彙總事件的 `notes_hidden_a`(甲命中而沒列的,範圍 9)抽至多 20 筆看有沒有放掉真刪除,通用方法名被當成搬走的另數 [closed:2026-12-21 第一版作廢改走第二版]
+REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 斷言被弱化(`tq/assert-weakened`):照共同量法;另把「資料列數變少」「斷言句數變少」「相等比對數變少」「斷言前多了 `return`」分開算,資料列那一半單獨達八成就單獨升成擋 [closed:2026-12-21 第一版作廢改走第二版]
+REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 沒有斷言(`tq/no-assertion`):照共同量法;假的若集中在同一種輔助呼叫寫法(例如 `test.RunAsync()`)就先加排除名單再重量一次 [closed:2026-12-21 第一版作廢改走第二版]
+REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 資料列內容被改(`tq/data-row-changed`):照共同量法;現有判讀 3 筆全假、有效樣本只有 1(同一個 npgsql 提交),到期以實際資料重判要不要升擋,仍沒有任何一筆真的就拿掉 [closed:2026-12-21 第一版作廢改走第二版]
+REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 條件式跳過(`tq/skip-conditional`):照共同量法;另數條件是「預設不跑的開關」那一種佔幾筆,兜底歸進來的(上面清單都沒歸到的跳過呼叫)另數 [closed:2026-12-21 第一版作廢改走第二版]
+REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 檔內支數淨減少(`tq/test-removed`):照共同量法;另抽 10 筆「支數沒少所以沒報」的看有沒有漏掉真的 [closed:2026-12-21 第一版作廢改走第二版]
+REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 只因目標框架 `#if` 包住而沒執行(`tq/not-run-tfm`):照共同量法,依 `symbols` 把 `tfm` 與 `platform` 分開判真假;另數條件含目標框架與平台符號以外的符號(照擋)的被放行幾次 [closed:2026-12-21 第一版作廢改走第二版]
+REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 期望值字面值(`tq/expected-changed`)丙版樣本外多報:取擋下事件候選清單裡該規則(按 `fp` 去重),不到 20 筆全讀、超過隨機抽 20 筆人工判真假,另算放行率(照 RETIRE-IF);依 `framework` 把 `guessed`(依 `using` 判不出、兩個位置都當期望值)的另數真假;`ShouldContain` 這類包含類斷言的多報若明顯偏高(假的過半或放行過半),就把包含類從期望值位置清單拿掉再量一次 [closed:2026-12-21 第一版作廢改走第二版]
+REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 數 `unseen` 各原因代碼(`cs-too-large`、`cs-unreadable`、`cs-scan-timeout`、`cs-no-tool`)實際觸發幾次、各在哪幾個專案,依 `detail` 子類分開數(`cs-no-tool` 的 `rc`、`cs-scan-timeout` 的 `limit` 另數);`cs-scan-timeout` 的 `deadline` 子類數字用來重定 `_TG_CS_SHARE` 與 `_TG_CS_FILE_TIMEOUT`;次數不是零就交人裁要不要改成擋(總綱〈要人裁〉第四之二項原寫 `REVISIT:2027-03-05`;這份改成綁落地事件加 `[by:2027-06-30]`,因為比對還沒落地,固定日期會在落地前就到期、量不到東西) [closed:2026-12-21 第一版作廢改走第二版]
+REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 剖不出又改到(`tq/unparsable`):數這段期間擋下的不重複指紋數與放行率(照 RETIRE-IF,按指紋算;同一支檔改幾次就是幾個指紋),依 `why` 把 `no-line-diff`、`unparsable-side`、`method-body` 分開數;放行率超過八成就交人裁要不要改回只報 [closed:2026-12-21 第一版作廢改走第二版]
+REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 輔助方法裡的斷言(已知不防):數 `--json` 的 `stats.helper_assert_methods_changed` 不是零的推送有幾次;達 5 次就開一份計劃把被測試呼叫到的同檔輔助方法納入比對 [closed:2026-12-21 第一版作廢改走第二版]
+REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 開 tree-sitter-c-sharp 的說明檔,看「`async`、`var`、`await` 不是在所有合法位置都能當識別字」那條還在不在;不在了就升 ast-grep,拿 npgsql 剖不出的檔重跑,看 `cs-parse-error` 降多少 [closed:2026-12-21 第一版作廢改走第二版]
 
 ## 不做
 
@@ -321,7 +323,7 @@ REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-3
 - **不追沒有測試屬性的檔上的類別層級跳過。** 是不是測試檔看內容(範圍 1),所以衍生 fixture(`[TestFixture] class Derived : Base {}`,測試全在基底類別)與 `partial` 的另一半只有類別屬性、沒有方法的檔,整支沒有測試屬性、不進比對也不進 `unseen`;在這兩種檔加 `[Ignore]` 關掉整個類別,抓不到(列進 `_TG_LIMITS` 的 C# 抓不到清單)。
 - **不看專案有沒有宣告 C# 測試平台、不設生效日。** C# 比對跟 Kotlin 比對一樣,只要改動範圍裡有含測試屬性的 `.cs` 就跑,不照選擇點那批的「宣告閘」與「生效日」。理由:選擇點那邊看宣告,是因為它要跑專案的測試、宣告告訴它怎麼跑;比對只讀 git 物件、不跑專案的東西,不需要宣告;比對只看推送範圍裡的改動,本來就不會回頭掃上線前的舊帳,生效日沒有要擋的東西。
 - **不做逐語言關閉開關。** 只想關掉 C# 這一段時,現有的退場手段是:逐筆 `lumos lint-waive` 放行、把整道新增告警閘降成 warn 或 off、改分級表 `_TG_CS_RULE_LEVELS` 發新版。off 模式照既有的 `_lint_new_off` 在背後跑比對(含 C# 段),只在有候選或出錯時記既有那筆關閘帳,C# 的提醒、沒檢查到不印、不記彙總事件(範圍 9)。
-REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 比對那一半落地後,查接上的 C# 專案有沒有因為 `tq/unparsable` 洪水把整道新增告警閘降成 warn 或 off(查它的 `.lumos` 設定歷史與治理帳);有一次就另開計劃加逐語言開關
+REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 比對那一半落地後,查接上的 C# 專案有沒有因為 `tq/unparsable` 洪水把整道新增告警閘降成 warn 或 off(查它的 `.lumos` 設定歷史與治理帳);有一次就另開計劃加逐語言開關 [closed:2026-12-21 第一版作廢改走第二版]
 - **不抓句數與相等比對數都沒少的永真斷言替換**(例 `Assert.True(x > 0)` 改成 `Assert.True(true)`;範圍 6),**也不抓斷言換成反義**(`Equal` 換 `NotEqual`、`True` 換 `False`)。Kotlin 的 `tq/self-compare`、`tq/catch-no-fail`、`tq/dangling-assert` 這份 C# 也不做,列進 `_TG_LIMITS` 的 C# 抓不到清單。
 - **不比 C# 正式碼。** C# 沒有 Kotlin `tq/test-env-sniff` 那種正式碼規則;非測試的 `.cs`(正式碼、輔助檔)不逐個列,誠實層也不唸,只在 `_TG_LIMITS` 留「.cs 正式碼不比」那一句(範圍 1、9;S36)。
 - **不改 Kotlin 與 Java 的任何行為。** 提醒清單只有 C# 的規則會寫進去。
@@ -342,12 +344,12 @@ REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-3
 - **誤擋(迴圈後的跳過)。** 測試本體先跑迴圈、迴圈裡提早返回,最後一句才是 `Assert.Inconclusive`,語法上是直屬敘述所以會擋(工作三十六第三版丙已知的 1 筆誤報)。處理:放行;照裁定用丙版、不改判法,列為已知限制(見 [[Projects/CSharp測試守衛_計劃]] 的〈要人裁〉第三項)。
 - **漏報(剖不出)。** tree-sitter 的 C# 文法對 `async` 當識別字、`$@"""` 字串、`#else` 夾在運算式中間會整支剖不出;npgsql 在工作十九量到 146 支。處理:一定列進 `unseen` 帶 `cs-parse-error`;照範圍 8 判成改到的才擋。
 - **C# 新語法被判剖不出。** C# 11 起的清單模式切片(`is [1, .. var rest]`)、C# 14 的 `extension(...)` 區塊、空條件指派(`a?.b = 1`),目前的 tree-sitter-c-sharp 文法剖成 ERROR 節點(設計審 r3 邊界席實跑 `kind: ERROR`;同組的集合運算式、原始字串、主建構式、`required`、`field`、`scoped`、`u8` 字串沒出錯),用到這些語法的測試檔整支列 `unseen` 帶 `cs-parse-error`,改到測試方法本體時照範圍 8 擋成 `tq/unparsable`。處理:照既有 `lumos lint-waive` 放行;次數由 `tq/unparsable` 那行到期重看另數;下一行回頭條件看文法追上了沒有。
-REVISIT:2027-06-30 升 ast-grep 到當時最新版,拿清單模式切片、`extension(...)` 區塊、空條件指派三個樣本各剖一次;不再出 ERROR 就在 Verification 記下那個版本、把〈實務隱患〉這一條拿掉並在安裝指引寫明最低版本,還出就把日期往後延 6 個月並記下當時的 ast-grep 版本
+REVISIT:2027-06-30 升 ast-grep 到當時最新版,拿清單模式切片、`extension(...)` 區塊、空條件指派三個樣本各剖一次;不再出 ERROR 就在 Verification 記下那個版本、把〈實務隱患〉這一條拿掉並在安裝指引寫明最低版本,還出就把日期往後延 6 個月並記下當時的 ast-grep 版本 [closed:2026-12-21 第一版作廢改走第二版]
 - **誤擋(剖不出又改到)。** npgsql 這種大量剖不出的專案,改到那些檔的測試方法時每次都要放行;兩版都剖不出的檔只要有改動就當成改到、會擋(代裁四之一甲)。處理:照既有 `lumos lint-waive`;回頭條件見 `tq/unparsable` 那行 REVISIT。
 - **漏報(輔助方法、自訂跳過屬性)。** 已知不防,附 REVISIT。
 - **ast-grep 沒裝(或回傳碼 ≥2)時 C# 測試檔一律沒比。** 照選擇點那批「沒裝只提醒」,每支列 `unseen` 帶 `cs-no-tool`、只報不擋,訊息教怎麼裝;只在改到 C# 測試檔時才需要它。代價是沒裝的機器上 C# 這一段等於沒守,這是偏離「比對出錯不放行」的一部分(〈舊否決比對〉;代裁,見 [[Projects/CSharp測試守衛_計劃]] 的〈要人裁〉第二十三項)。處理:次數由原因代碼那行到期重看數。
 - **CI 的兜底也一樣只報不擋。** CI 跑的兜底 `code-loop check` 在沒裝 ast-grep 的映像上,對 C# 也只出 `cs-no-tool`、不擋;本機沒裝、CI 也沒裝的專案,C# 這一段兩頭都沒守。處理:照實報,下一行回頭條件看第一個接上的專案。
-REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 第一個接上的 C# 專案 CI 跑過一次後,查它的 CI 輸出有沒有 `cs-no-tool`;有就交人裁要不要在 CI 映像裝 ast-grep,或讓 CI 上的 `cs-no-tool` 改成擋
+REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 第一個接上的 C# 專案 CI 跑過一次後,查它的 CI 輸出有沒有 `cs-no-tool`;有就交人裁要不要在 CI 映像裝 ast-grep,或讓 CI 上的 `cs-no-tool` 改成擋 [closed:2026-12-21 第一版作廢改走第二版]
 - **提醒沒人看。** 提醒不擋、不用放行,可能被忽略。這是裁定的取捨;RETIRE-IF 與每類的 REVISIT 就是在量這件事。
 - **效能。** 每支改到的 C# 測試檔要取兩版內容、寫暫存、跑 ast-grep。沿用讀檔上限(`_TG_MAX_BYTES`、`_TG_MAX_LINES`、`_TG_MAX_TOTAL`);C# 段占推送路徑剩餘時間的 `_TG_CS_SHARE`(六成)、掃描的整批最多占其中一半、單檔 `_TG_CS_FILE_TIMEOUT`(30 秒),單獨跑給 C# 段 `_TG_CS_CLI_TIMEOUT`(120 秒;範圍 2);整批輸出超過 64MiB 會退回逐檔是常態、不是錯;正式實作後要對「一次改 500 支、每支約 4KB 的測試檔」量時間,並量 Python 加 ast-grep 子程序的記憶體總和(條款 S28;macOS `time -l` 只報最大的單一後代,要另量)。**S28 的記憶體門檻有前提:** 只對一般測試檔成立(斷言呼叫的原文不長);`tg-call` 只收呼叫頭是斷言頭的呼叫(範圍 2),輸出只跟斷言呼叫原文的總長成正比,長流暢串裡的非斷言呼叫不收,但同一串接很多斷言(FluentAssertions `.And.` 一路接下去)、或單句斷言的實際值那一格是極長的建構器串時,單次輸出仍可能很大,這種由輸出上限與常駐記憶體看門收(`_choice_sg_rss` 每 0.2 秒才看一次、ast-grep 多執行緒並行,一批多支這種檔可能先衝過 1GB 才被收),歸 `cs-scan-timeout`(`output` 或 `rss`),不擋(範圍 2、8;S24 有長呼叫串的樣本)。
 - **誤擋(沒有逐行差異)。** 檔內有空字元、設 `-diff` 屬性的 `.cs` 剖不出時,判不出改到哪,當成改到而擋(範圍 8)。處理:照既有 `lumos lint-waive` 放行;次數由 `tq/unparsable` 那行到期重看另數。
@@ -724,7 +726,7 @@ REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-3
 - **跟 [[Projects/CSharp綁定測試讀結果檔_計劃]] 之間:** 互不相依,可以分開退;殘骸清理各自呼叫既有的 `_isolated_worktree_sweep`、各帶自己的前綴常數,各退各的呼叫(上面共用件去留表),沒有共用的元組或分支要協調;[[Projects/CSharp測試屬性共用清單_計劃]](共用清單)不跟著退。
 - **選擇點那批被撤回時:** 這份疊在那批之上,要一起退(〈落地順序〉)。
 
-REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 比對那一半落地後,評估要不要替 `lumos lint-waive` 加「依規則前綴與副檔名移除」的選項(現在清放行只能照〈放行檔清理〉手改 `.lumos/lint-waivers.json`);第一次真的要清 C# 舊放行、或手改後 `json.tool` 驗不過一次,就開計劃
+REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-30] 比對那一半落地後,評估要不要替 `lumos lint-waive` 加「依規則前綴與副檔名移除」的選項(現在清放行只能照〈放行檔清理〉手改 `.lumos/lint-waivers.json`);第一次真的要清 C# 舊放行、或手改後 `json.tool` 驗不過一次,就開計劃 [closed:2026-12-21 第一版作廢改走第二版]
 
 ## 對不上
 
