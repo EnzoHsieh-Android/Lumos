@@ -21141,7 +21141,8 @@ def cmd_spec_origin(env, node, as_json=False, base=None, answer=None, quote=None
 
 
 # ── 沒講定的決定(Projects/沒講定的決定改成直接列_計劃;家 Systems/細節出處檢查)──────────────────────────────
-# 順序、條件、失敗怎麼辦這種沒有值可查的決定:工具出材料,交給沒參與的 AI 直接列,照它寫的順序先問前五題。工具不呼叫模型、只提示不擋。
+# 順序、條件、失敗怎麼辦這種沒有值可查的決定:工具出材料,交給沒參與的 AI 直接列(先掃六類);先問五題讓有題的類別各佔一題、其餘照它寫的順序
+# (Projects/決定分類與等價證據與有值斷言_計劃 d1)。工具不呼叫模型、只提示不擋。
 _SD_WORK = "spec-decisions"                  # 材料放 <工作目錄>/spec-decisions/:不進版控、留 14 天(_choice_layer_work 那一套)
 _SD_DIR = "governance/spec-decisions"        # 收進來的清單 <計劃名>.before.json、.after.json;進版控
 _SD_KIND_ZH = {"before": "動工前", "after": "寫完程式後"}
@@ -21319,10 +21320,13 @@ def _sd_cover(f, code):
 
 # ── 出材料 ──
 
-# 這兩句跟實驗用的一字不差(Verification/沒講定的決定改成直接列_2026-12-17);改了字,那裡的數字就不算數
+# 12-21 起的提示(Projects/決定分類與等價證據與有值斷言_計劃 範圍 1):先逐類掃六類、每筆給類別、掃過沒有的放 none、只輸出物件。
+# 12-17 的實驗量的是舊提示(只輸出陣列、沒有類別;Verification/沒講定的決定改成直接列_2026-12-17),那裡的數字不再直接適用
+_SD_CATS = ("異常輸入", "權限", "舊資料相容", "失敗路徑", "惡意輸入", "邊界值含不含")
+_SD_OTHER = "其他"
 _SD_ASK = {
-    "before": """這裡有一份需求原文和一份照它寫出來的驗收條款(程式還沒寫)。請列出哪些行為是寫條款的人自己決定的,也就是需求原文沒有講、但條款選了一種做法(或沒有寫)的地方。每一項寫:在什麼具體情況下、照現在的條款結果是什麼、另一種合理的結果是什麼,附條款編號與逐字引用一句條款。只輸出 JSON 陣列,每筆 {"situation":"","now":"","alt":"","clause":"","quote":""}。""",
-    "after": """這裡有一份需求原文和一份照它寫出來的程式改動。請列出哪些行為是寫程式的人自己決定的,也就是需求原文沒有講、但程式選了一種做法的地方。每一項寫:在什麼具體情況下、現在程式的結果是什麼、另一種合理的結果是什麼,附檔名與逐字引用一句程式。只輸出 JSON 陣列,每筆 {"situation":"","now":"","alt":"","file":"","quote":""}。""",
+    "before": """這裡有一份需求原文和一份照它寫出來的驗收條款(程式還沒寫)。請列出哪些行為是寫條款的人自己決定的,也就是需求原文沒有講、但條款選了一種做法(或沒有寫)的地方。先逐類看過這六類:異常輸入(空值、格式錯、超出範圍)、權限(誰能做、誰不能做)、舊資料相容(改版前就存在的資料怎麼辦)、失敗路徑(外部呼叫失敗、逾時、做到一半)、惡意輸入(故意亂填、重送、竄改)、邊界值含不含(金額或數量剛好在門檻上算不算);六類以外的歸「其他」。每一項寫:在什麼具體情況下、照現在的條款結果是什麼、另一種合理的結果是什麼,附條款編號與逐字引用一句條款,以及它屬於哪一類。看過、確定沒有的類別放進 none;沒看的類別不要放。只輸出一個 JSON 物件 {"items":[每筆 {"situation":"","now":"","alt":"","clause":"","quote":"","category":""}],"none":[]},category 填六類之一或「其他」。""",
+    "after": """這裡有一份需求原文和一份照它寫出來的程式改動。請列出哪些行為是寫程式的人自己決定的,也就是需求原文沒有講、但程式選了一種做法的地方。先逐類看過這六類:異常輸入(空值、格式錯、超出範圍)、權限(誰能做、誰不能做)、舊資料相容(改版前就存在的資料怎麼辦)、失敗路徑(外部呼叫失敗、逾時、做到一半)、惡意輸入(故意亂填、重送、竄改)、邊界值含不含(金額或數量剛好在門檻上算不算);六類以外的歸「其他」。每一項寫:在什麼具體情況下、現在程式的結果是什麼、另一種合理的結果是什麼,附檔名與逐字引用一句程式,以及它屬於哪一類。看過、確定沒有的類別放進 none;沒看的類別不要放。只輸出一個 JSON 物件 {"items":[每筆 {"situation":"","now":"","alt":"","file":"","quote":"","category":""}],"none":[]},category 填六類之一或「其他」。""",
 }
 
 
@@ -21434,7 +21438,7 @@ def _sd_material(env, rel, rep, kind, explicit):
     _choice_layer_prune(rr, _SD_WORK)
     lid, rows = _uuid.uuid4().hex[:12], []
     for n, b in enumerate(bodies, 1):
-        t = _sd_head(rep, kind) + (f"(這是第 {n} 份,共 {len(bodies)} 份;只看這一份附的檔)\n\n" if len(bodies) > 1 else "") + b + "\n" + _sd_tail(asked, any(q.get("pick") for q in _sd_answers(rep["quotes"]).values()), left)
+        t = _sd_head(rep, kind) + (f"(這是第 {n} 份,共 {len(bodies)} 份;只看這一份附的檔;回的物件最外層多給 \"part\": {n})\n\n" if len(bodies) > 1 else "") + b + "\n" + _sd_tail(asked, any(q.get("pick") for q in _sd_answers(rep["quotes"]).values()), left)
         _write_lf(wd / f"{lid}-{n}.md", t)
         rows.append({"n": n, "sha": _choice_sha(t, 32)})
     _write_lf(wd / f"{lid}.json", json.dumps({"v": 1, "id": lid, "plan": rel, "kind": kind, "made": time.time_ns(), "base": rep["base"], "explicit": explicit, "sha": ch["sha"] if ch else _sd_plan_sha(rep),
@@ -21480,47 +21484,96 @@ def _sd_shape(it, kind):
         return "每一欄都要是字串"
     if max(len(t or "") for t in texts) > _SD_FIELD_MAX:
         return f"有一欄超過 {_SD_FIELD_MAX} 字"
+    if _sd_cat_norm(it.get("category")) is None:
+        return f"category 要是 {'、'.join(_SD_CATS)} 或{_SD_OTHER}"
     return f"有一欄{_CHOICE_LAYER_BAD_CHAR}" if any(_SECINV_SURROGATE_RE.search(t or "") for t in texts) else None
 
 
-def _sd_row(it, n, lst):
-    """一筆答案 → 存進清單的樣子。n 是它在那一份裡排第幾;引的那一句在不在材料裡記在 found,不在也照收(印的時候標出來)。"""
+def _sd_row(it, n, lst, legacy=False):
+    """一筆答案 → 存進清單的樣子。n 是它在那一份裡排第幾;引的那一句在不在材料裡記在 found,不在也照收(印的時候標出來)。
+    category:新格式沒寫當其他;舊格式陣列那筆沒寫存 None(印的時候不標類別)。"""
     situation, now, alt, at, quote, same = (nfc(it.get(k) or "").strip() for k in ("situation", "now", "alt", "file" if lst["kind"] == "after" else "clause", "quote", "same_as"))
     found = bool(_so_flat(quote)) and _so_flat(quote) in lst["files"].get(at if lst["kind"] == "after" else "", "")
-    return {"id": "d-" + _choice_sha(json.dumps([_so_flat(situation), _so_flat(now), at, _so_flat(quote)], ensure_ascii=True), 8), "n": n, "situation": situation, "now": now, "alt": alt, "at": at, "quote": quote, "found": found, "same_as": same if same in lst["known"] else None}
+    return {"id": "d-" + _choice_sha(json.dumps([_so_flat(situation), _so_flat(now), at, _so_flat(quote)], ensure_ascii=True), 8), "n": n, "situation": situation, "now": now, "alt": alt, "at": at, "quote": quote, "found": found, "same_as": same if same in lst["known"] else None,
+            "category": None if legacy and it.get("category") is None else _sd_cat_norm(it.get("category"))}
+
+
+def _sd_cat_norm(v):
+    """category 的值 → 類名;沒寫或 null 是「其他」;字串去頭尾空白(含全形)、NFC 後要是六類或其他;其他任何值回 None(整份不收)。"""
+    if v is None:
+        return _SD_OTHER
+    t = nfc(v).strip() if isinstance(v, str) else None
+    return t if t in (*_SD_CATS, _SD_OTHER) else None
+
+
+def _sd_none_norm(v):
+    """none 的值 → 六類名單(去重、照六類順序)或 None(不是字串清單、有不在六類的;「其他」不准放)。"""
+    if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+        return None
+    got = {nfc(x).strip() for x in v}
+    return [c for c in _SD_CATS if c in got] if got <= set(_SD_CATS) else None
+
+
+def _sd_unpack(d):
+    """結果檔的內容 → (答案清單, 這次的 none(舊格式陣列是 None), 第幾份(沒寫是 None), None) 或 (None, None, None, 整份不收的原因)。
+    新格式只准 items(必有,清單)、none(可省)與 part(可省;材料分份時必有,在 _sd_handed_in 查)三個鍵
+    (Projects/決定分類與等價證據與有值斷言_計劃 AI 補的決定第 7 點;part 是代碼審 r1 正確性席 F1)。"""
+    if isinstance(d, list):
+        return d, None, None, None
+    extra = sorted(set(d) - {"items", "none", "part"})
+    if extra:
+        return None, None, None, "最外層只認 items、none 與 part,多了 " + "、".join(_so_show(k, 40) for k in extra[:5])
+    if not isinstance(d.get("items"), list):
+        return None, None, None, "不是一個 JSON 陣列,也沒有 items 清單"
+    none = _sd_none_norm(d.get("none", []))
+    if none is None:
+        return None, None, None, f"none 要是類名清單,只能放 {'、'.join(_SD_CATS)}"
+    part = d.get("part")
+    if part is not None and (type(part) is not int or part < 1):
+        return None, None, None, "part 要是正整數(材料標的「這是第幾份」)"
+    return d["items"], none, part, None
 
 
 def _sd_handed_in(rr, rel, path, lid):
-    """交回來的答案 → (出材料時記下的那份, 答案清單, None) 或 (None, None, 整份不收的原因)。"""
+    """交回來的答案 → (出材料時記下的那份, 答案清單, 這次的掃描紀錄, None) 或 (None, None, None, 整份不收的原因)。
+    掃描紀錄:舊格式陣列是 None;新格式是 {"part": 第幾份, "none": [類名…]}——材料只有一份時 part 記 1;分好幾份時答案一定要寫 part,
+    同一份重交才認得出是同一份、取代舊的那次(像分段上傳的段號;代碼審 r1 正確性席 F1)。"""
     lst, _wd = _sd_list(rr, lid)
-    items = _choice_layer_load_result(path) if lst is not None else None
+    d = _choice_layer_load_result(path, obj_ok=True) if lst is not None else None
+    items, none, part, bad = _sd_unpack(d) if d is not None else (None, None, None, None)
+    nparts = len(lst["parts"]) if lst is not None else 0
     if lst is None:
         why = _SD_LIST_GONE
     elif lst["plan"] != rel:
         why = f"清單 {lid} 是 {_so_show(lst['plan'])} 的,不是 {_so_show(rel)} 的"
-    elif items is None:
-        why = f"{_so_show(path)} 讀不到,或不是一個 JSON 陣列"
+    elif d is None:
+        why = f"{_so_show(path)} 讀不到,或不是一個 JSON 陣列或 {{\"items\":…,\"none\":…}} 物件"
+    elif bad:
+        why = f"整份沒收(原本的清單沒有動):{bad}"
     elif len(items) > _SD_ROWS_MAX:
         why = f"一次交了 {len(items)} 筆,最多 {_SD_ROWS_MAX} 筆;整份沒收(把同一個決定寫成一筆,或分幾次交)"
+    elif none is not None and ((part is None and nparts > 1) or (part is not None and part > nparts)):
+        why = f"整份沒收(原本的清單沒有動):材料共 {nparts} 份,答案最外層要寫 \"part\": 第幾份(1 到 {nparts},材料開頭標的那個數)"
     else:
-        return lst, items, None
-    return None, None, why
+        return lst, items, (None if none is None else {"part": part or 1, "none": none}), None
+    return None, None, None, why
 
 
 def _sd_record(env, rel, path, lid):
     """lumos spec-origin <計劃> --record <結果.json> --list <編號>:收進清單檔 → 0 收了、2 沒收(有一筆形狀不對就整份不收,順序才不會亂)。"""
     say, rr = _situation_rule_say, _vault_repo_root(env)
     _choice_layer_prune(rr, _SD_WORK)
-    lst, items, why = _sd_handed_in(rr, rel, path, lid)
+    lst, items, scan, why = _sd_handed_in(rr, rel, path, lid)
     if why:
         return say(why)
+    none = scan["none"] if scan else None
     bad = [(i, w) for i, w in ((i, _sd_shape(it, lst["kind"])) for i, it in enumerate(items, 1)) if w]
     if bad:
         return say("整份沒收(原本的清單沒有動),改好再交同一個指令:" + ";".join(f"第 {i} 筆 {w}" for i, w in bad[:10]) + (f";…另有 {len(bad) - 10} 筆" if len(bad) > 10 else ""))
     rows = {}
     for n, it in enumerate(items, 1):
-        r = _sd_row(it, n, lst)
-        rows.setdefault(r["id"], r)      # 內容完全相同的算一筆,留第一次出現的位置
+        r = _sd_row(it, n, lst, legacy=none is None)
+        rows.setdefault(r["id"], r)      # 內容完全相同的算一筆,留第一次出現的位置(類別跟著留下的那一筆)
     kind, name = lst["kind"], f"{Path(rel).stem}.{lst['kind']}.json"
     with _vault_write_lock(env.vault):
         old, why = _sd_load(rr, rel, kind)
@@ -21528,14 +21581,20 @@ def _sd_record(env, rel, path, lid):
             print(f"⚠ {_so_show(why, 300)};這次整份換掉", file=sys.stderr)
         if old and old["made"] > lst["made"]:
             return say(f"清單 {lid} 的材料比現有那份({old['list']})還早出,答案不收;要重列就重出一次材料")
-        keep = old["rows"] if old and old["list"] == lid and len(lst["parts"]) > 1 else []      # 材料分好幾份才會分幾次交;只有一份的,再交就是換掉
-        doc = {"v": 2, "plan": rel, "kind": kind, "list": lid, "made": lst["made"], "base": lst["base"], "explicit": bool(lst.get("explicit")), "sha": lst["sha"], "rows": list({r["id"]: r for r in [*keep, *rows.values()]}.values())}
+        same = old and old["list"] == lid and len(lst["parts"]) > 1      # 材料分好幾份才會分幾次交;只有一份的,再交就是換掉
+        keep = old["rows"] if same else []
+        # 每次交件的掃描紀錄(舊格式那次記 None);同一份重交取代那一份的舊紀錄;「這類沒有」照這串判(_sd_scan)
+        scans = [*(x for x in (old.get("scans") or [] if same else []) if not (x and scan and x["part"] == scan["part"])), scan]
+        doc = {"v": 2, "plan": rel, "kind": kind, "list": lid, "made": lst["made"], "base": lst["base"], "explicit": bool(lst.get("explicit")), "sha": lst["sha"],
+               "parts": len(lst["parts"]), "scans": scans, "rows": list({r["id"]: r for r in [*keep, *rows.values()]}.values())}
         _n, why = _note_audit_write_verdict(rr, doc, dirname=_SD_DIR, max_bytes=_SD_DOC_MAX, name=name)
     if why:
         return say(f"清單寫不進去:{_so_show(why, 300)}")
     print(f"✓ 收下 {len(rows)} 筆" + (f"(另有 {len(items) - len(rows)} 筆跟前面的情況、做法、位置、引句都一樣,算同一筆)" if len(items) > len(rows) else "") + f";存在 {_SD_DIR}/{name}(跟功能一起提交)")
     if len(lst["parts"]) > 1:
         print(f"    材料共 {len(lst['parts'])} 份,每一份的答案都要交;到這次為止清單共 {len(doc['rows'])} 筆")
+    for c in [c for c in (none or []) if any(r["category"] == c for r in rows.values())]:
+        print(f"    {c}:none 說這類沒有、卻有題標這一類,照「有」算")
     if not items:
         print("    交來的是空清單:一個沒講定的決定都沒有很少見,請人看一眼材料再決定要不要重派")
     print(f"    看先問哪幾題:lumos spec-origin {_sh_quote(Path(rel).stem)}")
@@ -21544,7 +21603,8 @@ def _sd_record(env, rel, path, lid):
 
 def _sd_row_ok(r):
     return (isinstance(r, dict) and all(isinstance(r.get(k), str) for k in ("id", "situation", "now", "alt", "at", "quote")) and re.fullmatch(r"d-[0-9a-f]{8}", r["id"]) is not None
-            and type(r.get("n")) is int and isinstance(r.get("found"), bool) and isinstance(r.get("same_as"), (str, type(None))))
+            and type(r.get("n")) is int and isinstance(r.get("found"), bool) and isinstance(r.get("same_as"), (str, type(None)))
+            and (r.get("category") is None or r.get("category") in (*_SD_CATS, _SD_OTHER)))      # 12-17 格式的列沒有 category,照讀
 
 
 def _sd_load(rr, rel, kind):
@@ -21562,6 +21622,10 @@ def _sd_load(rr, rel, kind):
     except (ValueError, RecursionError):
         return None, bad
     ok = isinstance(d, dict) and d.get("kind") == kind and isinstance(d.get("list"), str) and type(d.get("made")) is int and isinstance(d.get("sha"), str) and isinstance(d.get("base"), (str, type(None))) and isinstance(d.get("rows"), list) and all(_sd_row_ok(r) for r in d["rows"])
+    sc = d.get("scans") if isinstance(d, dict) else None       # 12-17 格式沒有 scans、parts,照讀
+    ok = ok and (sc is None or (isinstance(sc, list) and all(x is None or (isinstance(x, dict) and set(x) == {"part", "none"} and type(x["part"]) is int and x["part"] >= 1
+                                                                         and isinstance(x["none"], list) and all(c in _SD_CATS for c in x["none"])) for x in sc))) \
+        and (d.get("parts") is None or (type(d.get("parts")) is int and d["parts"] >= 1))
     return (d, None) if ok else (None, bad)
 
 
@@ -21598,27 +21662,73 @@ def _sd_by_item(doc):
     return by
 
 
+def _sd_cat(g):
+    """一題的類別:組裡最前面那一列的(列已照 AI 順序排);舊格式沒有類別當其他。測試寫死的值沒有類別,回 None。"""
+    return (g["rows"][0].get("category") or _SD_OTHER) if g.get("rows") else None
+
+
+def _sd_pick(groups):
+    """還沒有人回答的決定(照 AI 原順序)→ (先問的, 其餘),兩邊都照 AI 原順序。六類(其他不算)各取它最前面那一題先佔名額、最多五類,
+    剩下的名額照 AI 原順序補(Projects/決定分類與等價證據與有值斷言_計劃 AI 補的決定第 3 點)。"""
+    take, seen = [], set()
+    for i, g in enumerate(groups):
+        c = _sd_cat(g)
+        if c in _SD_CATS and c not in seen and len(take) < _CHOICE_ASK_TOP:
+            seen.add(c)
+            take.append(i)
+    take = set(take)
+    for i in range(len(groups)):
+        if len(take) >= _CHOICE_ASK_TOP:
+            break
+        take.add(i)
+    return [g for i, g in enumerate(groups) if i in take], [g for i, g in enumerate(groups) if i not in take]
+
+
+def _sd_scan(doc, groups):
+    """六類各自的狀態 → [{category, state, n}…]:有題(組的第一列標這一類)、這類沒有(交件數不少於材料份數、每一次都講沒有)、
+    沒掃齊(每一次都講沒有、但交件數還不夠)、沒掃(其餘;舊格式那次算沒講)。AI 補的決定第 8 點。"""
+    scans, parts = doc.get("scans") or [], doc.get("parts") or 1
+    got = len(scans)        # 同一份重交在 _sd_record 已取代,一份只剩一筆(舊格式那次沒有份號,但它讓整份印沒掃,不會走到沒掃齊)
+    out = []
+    for c in _SD_CATS:
+        n = sum(1 for g in groups if _sd_cat(g) == c)
+        if n:
+            st = f"有 {n} 題"
+        elif not scans or any(x is None or c not in x["none"] for x in scans):
+            st = "沒掃"
+        elif got < parts:
+            st = f"沒掃齊(收到 {got} 份答案,材料共 {parts} 份)"
+        else:
+            st = "這類沒有"
+        out.append({"category": c, "state": st, "n": n})
+    return out
+
+
 def _sd_unanswered(docs, said, after=None):
-    """動工前先問過、到現在沒有人回答、寫完後那份(after)也沒再列出的 → [{id, rows, val}…]。「先問過」是動工前那份的前五個決定(那時已經答過的不算)。"""
-    asked = [(i, rs) for i, rs in _sd_by_item(docs["before"]).items() if not any(r["same_as"] for r in rs)][:_CHOICE_ASK_TOP] if docs.get("before") else []
+    """動工前先問過、到現在沒有人回答、寫完後那份(after)也沒再列出的 → [{id, rows, val}…]。
+    「先問過」是對動工前那份全部決定(不扣已回答的;再列出的舊題除外)套先問五題的挑法:出材料那一刻還沒有人回答,那五題就是當時真的問過的
+    (AI 補的決定第 5 點)。"""
+    cand = [{"id": i, "rows": rs, "val": None} for i, rs in _sd_by_item(docs["before"]).items() if not any(r["same_as"] for r in rs)] if docs.get("before") else []
     seen = _sd_by_item(after) if after else {}
-    return [{"id": i, "rows": rs, "val": None} for i, rs in asked if i not in said and i not in seen]
+    return [g for g in _sd_pick(cand)[0] if g["id"] not in said and g["id"] not in seen]
 
 
 def _sd_view(rr, rel, rep, vault_rel, deadline, tip=None):
     """收過清單的計劃 → ({kind, list, stale, files, n, dropped, against, ask, rest, unconfirmed}, [讀不懂的原因]);沒收過回 (None, …)。寫完後那份存在就用它,
     動工前問過、沒人回答、寫完後沒再列出的放 unconfirmed,不進先問的五題。
-    先問的題照那位 AI 寫的順序(分好幾份交的,各份的第一筆在前),不另外排;測試寫死的值接在後面。一題是 {id, rows, val}:決定有 rows,寫死的值有 val。"""
+    先問的題照 _sd_pick(有題的類別各先佔一題,其餘照那位 AI 寫的順序;分好幾份交的,各份的第一筆在前);測試寫死的值接在後面。
+    一題是 {id, rows, val}:決定有 rows,寫死的值有 val。scan 是六類各自的狀態(_sd_scan)。"""
     docs, probs = _sd_docs(rr, rel)
     if not docs:
         return None, probs
     cur, said = docs.get("after") or docs["before"], {i: q["answer"]["as_is"] for i, q in _sd_answers(rep["quotes"]).items()}
     by = _sd_by_item(cur)
     groups = [{"id": i, "rows": rs, "val": None} for i, rs in by.items()]
-    open_ = [*(g for g in groups if g["id"] not in said), *({"id": x["id"], "rows": [], "val": x} for x in [*rep["ask"], *rep["rest"]] if x["id"] not in by)]      # 決定指到的那個值已經跟著決定列了,不再列一次
+    ask_d, rest_d = _sd_pick([g for g in groups if g["id"] not in said])
+    open_ = [*ask_d, *rest_d, *({"id": x["id"], "rows": [], "val": x} for x in [*rep["ask"], *rep["rest"]] if x["id"] not in by)]      # 決定指到的那個值已經跟著決定列了,不再列一次
     files, stale = _sd_stale(rr, rep, cur, vault_rel, deadline, tip)
     return {"kind": cur["kind"], "list": cur["list"], "stale": stale, "files": files, "n": len(cur["rows"]), "dropped": [g for g in groups if said.get(g["id"])], "against": [g for g in groups if said.get(g["id"]) is False],
-            "ask": open_[:_CHOICE_ASK_TOP], "rest": open_[_CHOICE_ASK_TOP:], "unconfirmed": _sd_unanswered(docs, said, cur)}, probs
+            "ask": open_[:_CHOICE_ASK_TOP], "rest": open_[_CHOICE_ASK_TOP:], "unconfirmed": _sd_unanswered(docs, said, cur), "scan": _sd_scan(cur, groups)}, probs
 
 
 def _sd_stale(rr, rep, doc, vault_rel, deadline, tip=None):
@@ -21658,7 +21768,8 @@ def _sd_line(s):
 
 
 def _sd_now(r):
-    return f"{_so_show(_sd_line(r['situation']), 400)} → 現在:{_so_show(_sd_line(r['now']), 400)}"
+    tag = f"\u3014{r['category']}\u3015" if r.get("category") else ""      # 龜甲括號包類別;舊格式那筆沒有類別,不標(寫成跳脫碼:避開易混字告警)
+    return f"{tag}{_so_show(_sd_line(r['situation']), 400)} → 現在:{_so_show(_sd_line(r['now']), 400)}"
 
 
 def _sd_question(g):
@@ -21679,12 +21790,19 @@ def _sd_print_one(g, head, rep):
         print(f"     {ln}")
 
 
-def _sd_print(rep, stem, show_all=False):
-    """人讀版:收過清單的計劃,先問的五題照那位 AI 寫的順序,測試寫死的值接在後面。"""
-    v, me = rep["decisions"], f"lumos spec-origin {_sh_quote(stem)}"
-    print(f"沒講定的決定({_SD_KIND_ZH[v['kind']]}列的,清單 {v['list']}):{v['n']} 個,都是 AI 補的")
+def _sd_print_head(v):
+    """人讀版標題下那兩行:六類狀態(照 _sd_scan 一定有六類;空的只出現在直接餵報告的測試)、照舊版的說法。"""
+    if v["scan"]:
+        print("  六類:" + "、".join(f"{x['category']} {x['state']}" for x in v["scan"]))
     if v["stale"]:
         print(f"  ⚠ {v['stale']}")
+
+
+def _sd_print(rep, stem, show_all=False):
+    """人讀版:收過清單的計劃,標題下一行六類狀態;先問的五題照 _sd_pick(有題的類別先佔一題,其餘照那位 AI 寫的順序),測試寫死的值接在後面。"""
+    v, me = rep["decisions"], f"lumos spec-origin {_sh_quote(stem)}"
+    print(f"沒講定的決定({_SD_KIND_ZH[v['kind']]}列的,清單 {v['list']}):{v['n']} 個,都是 AI 補的")
+    _sd_print_head(v)
     if v["dropped"]:
         print(f"  去掉 {len(v['dropped'])} 題,人已經回答過照這樣(指錯就會少問,請掃一眼):")
         _so_print_capped(v["dropped"], lambda g: "  " + _sd_question(g))
@@ -21709,9 +21827,10 @@ def _sd_print(rep, stem, show_all=False):
 
 
 def _sd_jsonable(v):
-    def group(g):
-        return {"id": g["id"], "decisions": [{k: r[k] for k in ("id", "situation", "now", "alt", "at", "quote", "found")} for r in g["rows"]], "values": [x["value"] for x in g["val"]["values"]] if g["val"] else []}
-    return {**{k: v[k] for k in ("kind", "list", "stale")}, **{k: [group(g) for g in v[k]] for k in ("dropped", "against", "ask", "rest", "unconfirmed")}}
+    def group(g):      # category:舊格式那筆沒分類,照實給 null
+        return {"id": g["id"], "decisions": [{**{k: r[k] for k in ("id", "situation", "now", "alt", "at", "quote", "found")}, "category": r.get("category")} for r in g["rows"]],
+                "values": [x["value"] for x in g["val"]["values"]] if g["val"] else []}
+    return {**{k: v[k] for k in ("kind", "list", "stale", "scan")}, **{k: [group(g) for g in v[k]] for k in ("dropped", "against", "ask", "rest", "unconfirmed")}}
 
 
 # ── 提醒列 ──
@@ -51826,6 +51945,13 @@ def _lint_new_cli_extra(lv, stream):
             print(f"  - {_lint_show(c.get('file'))}:{c.get('line')} [{_lint_show(c.get('rule'))}]", file=stream)
         if len(sn) > _LINT_PROJECT_SHOW:
             print(f"  …另 {len(sn) - _LINT_PROJECT_SHOW} 條(全部看:加 --json)", file=stream)
+    gh = lv.get("guard_hints") or []
+    if gh:
+        print(f"提醒:這次新寫的測試有 {len(gh)} 支只檢查有值(不擋)", file=stream)
+        for c in gh[:_LINT_PROJECT_SHOW]:
+            print(f"  - {_lint_show(c.get('file'))}:{c.get('line')} [{_lint_show(c.get('rule'))}]", file=stream)
+        if len(gh) > _LINT_PROJECT_SHOW:
+            print(f"  …另 {len(gh) - _LINT_PROJECT_SHOW} 支(全部看:加 --json)", file=stream)
 
 
 def _lint_new_cli_missing(cmd):
@@ -52606,7 +52732,7 @@ def _lint_new_wt_verdict(repo_root, since=None, deadline=None):
 
 def _lint_new_wt_json(lv, rc):
     """--json 的最後一行(工作樹模式的鉤子只讀這一行;--diff 也用同一支):
-    {status, rc_class, batch, total, new, undone, skipped, reason, unchecked_kind, uncovered, suppressed_new}。
+    {status, rc_class, batch, total, new, undone, skipped, reason, unchecked_kind, uncovered, suppressed_new, guard_hints}。
     new 是全部新增告警。unchecked_kind 只在 rc3 時有值(代碼審 r2 通才席 F1;鉤子照它記事件,不再從 undone 推測):
     deliberate=刻意不查(合併中、宣告檔不乾淨、超過上限、不在白名單)、timeout=時間預算或參數長度不夠沒跑到、
     failed=沒能檢查(git 跑不起來或出錯、讀不出、工具跑不出結果);判定裡沒寫明的 rc3 一律 failed,寧可記失敗、不記成綠。"""
@@ -52621,7 +52747,8 @@ def _lint_new_wt_json(lv, rc):
                      "fp": c.get("key"), "waive_cmd": _lint_waive_cmd(c)} for c in new],
             "undone": lv.get("undone") or [], "skipped": lv.get("skipped") or [], "reason": lv.get("reason") or "", "unchecked_kind": kind,
             # 整專案命令的兩欄(只有 --diff 那條路會有內容;回合結束檢查共用這支,它那條路恆為空清單)
-            "uncovered": lv.get("uncovered") or [], "suppressed_new": lv.get("suppressed_new") or []}
+            "uncovered": lv.get("uncovered") or [], "suppressed_new": lv.get("suppressed_new") or [],
+            "guard_hints": lv.get("guard_hints") or []}
 
 
 def _lint_new_record_stop_block(repo_root, batch, count, prompt):
@@ -54144,7 +54271,7 @@ def _lint_waive_show(repo_root, as_json):
         _ai = "(AI 放的,還沒人看過)" if _lint_waiver_ai_unacked(it) else ""
         _ai += "(條款找不到人確認過的紀錄)" if _lint_waiver_clause_open(it) else ""   # 標過看過也照標:看過放行不等於確認過條款
         c = _out_clean           # 理由、規則、檔名是放行指令帶進來的外來文字:清掉換行與控制字元,不能偽造一行放行或藏掉「AI 放的」
-        print(f"  {c(k, 80)}  {c(it.get('file', ''), 200)} [{c(it.get('rule', ''), 80)}] — {c(it.get('reason', ''), 300)}{_ai}")
+        print(f"  {c(k, 80)}  {c(it.get('file', ''), 200)} [{c(it.get('rule', ''), 80)}] — {c(it.get('reason', ''), 300)}{_ai}{_lint_waive_marks(k, it)}")
     parts = _lint_waivers_split(cur)
     n_sec = sum(1 for it in parts[3].values() if _lint_waiver_ai_unacked(it))
     n_con = sum(1 for it in parts[4].values() if _lint_waiver_ai_unacked(it))
@@ -54156,6 +54283,16 @@ def _lint_waive_show(repo_root, as_json):
     if n_con:
         print(f"另有 {n_con} 條介面契約的放行是 AI 放的、還沒人看過;逐筆看過再標:lumos lint-waive <指紋> --ack")
     return 0
+
+
+def _lint_waive_marks(k, it):
+    """--list 選擇點放行那一筆後面的兩個標記:工具標記(放行當下的判讀狀態)與人的標記(理由開頭的 等價/不是需求/不適用);其他放行回空字串。"""
+    if not str(k).startswith(_CHOICE_WAIVE_PREFIX):
+        return ""
+    tm = it.get("tool_mark")
+    said = _choice_waive_note(it.get("reason"))
+    return (f"(工具標記:{_out_clean(tm, 20) if isinstance(tm, str) else '沒記(舊放行或整條放行)'};"
+            f"人:{said[0] if said else '讀不出'})")
 
 
 def _lint_waive_origin(key, rule="", file_rel="", note=""):
@@ -54337,7 +54474,9 @@ def cmd_lint_waive(key=None, note=None, repo=None, as_json=False, show=False, ru
     if origin is None:
         return 1
     who = os.environ.get("USER") or os.environ.get("USERNAME") or "unknown"
-    ok, err = _lint_waivers_add(repo_root, key, (rule or "").strip(), (file_rel or "").strip(), note.strip(), who, origin=origin)
+    # 選擇點逐行放行多記一欄當下的工具標記(計劃 AI 補的決定第 13 點)
+    ok, err = _lint_waivers_add(repo_root, key, (rule or "").strip(), (file_rel or "").strip(), note.strip(), who, origin=origin,
+                                extra={"tool_mark": choice[7]} if choice else None)
     if not ok:
         print(f"✗ lint-waive: {err}", file=sys.stderr)
         return 1
@@ -54348,13 +54487,18 @@ def cmd_lint_waive(key=None, note=None, repo=None, as_json=False, show=False, ru
     _gate_event_or_warn(repo_root, _LINT_NEW_GATE_NAME, "waived", note.strip()[:120], hard=False,
                         extra={"origin": origin, **({"scope": _KT_SIT_QID} if _sit else {}), **({"scope": _SS_GATE_NAME} if _sec else {}),
                                **({"scope": _CD_GATE_NAME} if _con else {}),
-                               **({"scope": _CHOICE_KILL_GATE, "label": choice[3], "file": choice[2], "fp": choice[4], "row": choice[5], "decl": choice[6]}
-                                  if choice else {}),
+                               **({"scope": _CHOICE_KILL_GATE, "label": choice[3], "file": choice[2], "fp": choice[4], "row": choice[5], "decl": choice[6],
+                                   "tool_mark": choice[7]} if choice else {}),
                                **({"diff_range": diff} if choice and diff is not None else {})})
     what = ("(情境段:只關掉這段的證據提醒,缺段缺列照擋)" if _sit
             else "(改動選擇點:推送前那一道視這一行已處置;判「不是需求」不自動推廣到同樣式)" if choice
             else "(秘密掃描:推送前不再擋這一筆)" if _sec else "(介面契約:推送前不再擋這一筆)" if _con else "")
     print(f"✓ lint-waive: 指紋 {key} 已放行{what},理由記下來了——{note.strip()}")
+    if choice and choice[3] == "等價" and choice[7] != "等價":   # 只提示不擋
+        print(f"  提醒:工具的標記是{choice[7]},不是附了試過的輸入的等價;人確認過就照樣放行(放行檔另記了工具標記,之後查得到這筆是人裁的)")
+    if choice and choice[3] == "等價" and choice[8]:
+        print("  這一行判讀列的試過的輸入(放行前對一下):")
+        print("\n".join(f"    {_kill_esc(t)}" for t in choice[8]))
     if origin == "ai" and _sec:
         print("  這筆是 AI 放的(沒有互動終端):lumos secret-scan 每次執行與 lumos doctor 會一直列出來,直到人逐筆用 "
               "lumos lint-waive <指紋> --ack 看過(--ack --all 不含秘密掃描的放行)。")
@@ -55676,9 +55820,9 @@ def _lint_waivers_parse(raw):
     return (out, None)
 
 
-def _lint_waivers_add(repo_root, key, rule, file_rel, reason, who, origin="human"):
-    """加一筆放行 → (True, None) 或 (False, 原因);同一個指紋已放行過算失敗。寫法見 _lint_waivers_add_many。"""
-    added, err = _lint_waivers_add_many(repo_root, [{"key": key, "rule": rule, "file": file_rel, "reason": reason}], who, origin)
+def _lint_waivers_add(repo_root, key, rule, file_rel, reason, who, origin="human", extra=None):
+    """加一筆放行 → (True, None) 或 (False, 原因);同一個指紋已放行過算失敗。extra:這一筆另記的欄位(選擇點的 tool_mark)。寫法見 _lint_waivers_add_many。"""
+    added, err = _lint_waivers_add_many(repo_root, [{**(extra or {}), "key": key, "rule": rule, "file": file_rel, "reason": reason}], who, origin)
     if err:
         return (False, err)
     return (True, None) if added else (False, "這個指紋已經放行過了(" + key + ")")
@@ -55847,7 +55991,10 @@ def _lint_new_out(range_):
             "waiver_err": None, "range": range_, "sep_emptied": [],
             # 整專案命令(Projects/CSharp檢查閘真的擋_計劃):uncovered=改到卻沒被任何報告涵蓋的檔 [{file, why}];
             # suppressed_new=這次新增、被程式內註記關掉的告警 [{file, line, rule}](只提醒)。回合結束檢查那條路兩個恆為空
-            "uncovered": [], "suppressed_new": []}
+            "uncovered": [], "suppressed_new": [],
+            # guard_hints=Kotlin/Java 新寫的測試只檢查有值 [{file, line, rule}](提醒通道,同 suppressed_new:只提醒、不擋、不用放行、留帳;
+            # Projects/決定分類與等價證據與有值斷言_計劃 AI 補的決定第 18 點)
+            "guard_hints": []}
 
 
 def _lint_new_verdict(repo_root, diff_range, deadline=None, worktree=False, since=None):
@@ -55897,6 +56044,9 @@ def _lint_new_verdict(repo_root, diff_range, deadline=None, worktree=False, sinc
 
     t_guard = _time.monotonic()
     out["guard"] = _lint_new_guard(repo_root, start, tip, deadline)
+    out["guard_hints"] = [{"file": c.get("file"), "line": c.get("line"), "rule": c.get("rule")} for c in out["guard"]["hints"]]
+    if out["guard_hints"]:
+        out["events"].append(("guard-hint", "%d 支" % len(out["guard_hints"])))     # 回頭條件數這個(計劃 RETIRE-IF 第 3 件)
     # 比對花的時間不算進檢查命令的預算:調小預算的專案,檢查命令不會因為比對先跑而被判「時間預算沒跑到」
     tools_deadline = deadline + (_time.monotonic() - t_guard) if deadline else None
     waivers, werr = _lint_waivers_load(repo_root)
@@ -55971,7 +56121,7 @@ def _lint_new_guard(repo_root, start, tip, deadline=None):
     """新增告警閘裡的作弊比對(跟 lumos test-guard 同一套判法)→ {cands, start, no_baseline, error}。
     ★自己包住例外與截止時間★:比對工具的程式錯、git 算不出改動、超過截止時間都回 error(閘記成沒跑完並擋),
     不漏到外層 _codeloop_lint_new_step 的 fail-open。單一怪檔不走這裡:配不平、含 NUL、太大、讀不出來都是可放行的候選。"""
-    g = {"cands": [], "start": None, "no_baseline": False, "error": None}
+    g = {"cands": [], "hints": [], "start": None, "no_baseline": False, "error": None}
     try:
         used = _tg_start(repo_root, start, tip, deadline)
         g["start"] = used
@@ -55980,7 +56130,8 @@ def _lint_new_guard(repo_root, start, tip, deadline=None):
         if cands is None:
             g["error"] = err
         else:
-            g["cands"] = cands
+            # 提醒一跑完就拆出去:之後讀 cands 的地方(放行檔讀不了、空樹起點、閘關掉的計數、扣放行、擋下)都只看到會擋的
+            g["cands"], g["hints"] = _tg_split_hints(cands)
     except TimeoutError:
         g["error"] = "超過截止時間"
     except Exception as e:      # 比對工具的任何程式錯都要記成沒跑完,不能讓它變成放行
@@ -69207,9 +69358,14 @@ _TG_MSG_LAST_RE = re.compile(r"^[ \t]*import\s+(?:static\s+)?(?:kotlin\.test\.(?
 def _tg_call_parts(stmt):
     """敘述 → (呼叫名, [參數…], [(鏈上名稱, [參數…])…])。參數切法不把 < > 當括號(比較運算與 lambda 箭頭)。
     切參數照剝過字串的文字找逗號(字串裡的逗號、括號不算);剝字串掃描讀錯時(_tg_strip_unreliable)照舊用原文切。"""
+    return _tg_call_scan(stmt)[:3]
+
+
+def _tg_call_scan(stmt):
+    """同 _tg_call_parts,多回最後一段鏈之後的位置(呼叫後面還接了什麼:`.let { … }`、`!!`、`.v` 這類不是 `.名字(…)` 的鏈)。"""
     m = re.match(r"\.?([\w.]+?)\s*(?:<[^>()]*>)?\s*\(", stmt)
     if not m:
-        return None, [], []
+        return None, [], [], 0
     name = m.group(1).rsplit(".", 1)[-1]
     st = _tg_strip(stmt)
     br = _rg_bracket_map(st)
@@ -69227,7 +69383,7 @@ def _tg_call_parts(stmt):
         en = br[mm.end() - 1]
         chain.append((mm.group(1), split(mm.end(), en)))
         k = en + 1
-    return name, args, chain
+    return name, args, chain, k
 
 
 def _tg_strip_unreliable(stmt):
@@ -69626,6 +69782,8 @@ _TG_WHY = {
                          "改用 assertThrows/assertFailsWith(Kotest 用 shouldThrow);catch 接得住 AssertionError 時,裡面不管寫什麼檢查,try 裡的斷言失敗與 fail() 都會先被它接住"),
     "tq/conditional-assert": ("斷言全部寫在條件或回呼裡(if、?.let、onSuccess/onFailure、collect 這類區塊),條件不成立或回呼沒被叫到時一個斷言都不跑,測試照樣綠",
                               "區塊外先無條件斷言前提成立(例如 assertNotNull、斷言 result.isSuccess、斷言收到的筆數),或改成 if/else 兩邊都斷言(else 寫 fail(…));真的是刻意的就用 lint-waive 附理由放行"),
+    "tq/presence-only": ("新寫的測試每一句斷言都只檢查有值(不是 null、不是空、Optional 有值),沒有確認值是什麼:結果算錯、只要不是空的測試照樣綠",
+                         "補一句確認內容的斷言(相等比對、確認欄位或筆數);只驗建構不丟例外這種刻意寫法可以不改(Kotlin/Java 只提醒、不擋)"),
     "tq/timeout-raised": ("測試逾時被調大", "確認不是用放寬逾時掩蓋變慢或卡住"),
     "tq/snapshot-changed": ("截圖基準圖或比對門檻有變", "看新舊比較圖,確認畫面變化是需求要的"),
     "tq/test-env-sniff": ("正式程式碼在偵測自己是不是跑在測試裡", "確認不是在測試時走另一條路讓測試過"),
@@ -69981,6 +70139,122 @@ def _tg_infix_sides(f, a, b):
 
 def _tg_no_call(x):
     return "(" not in _lazy_re(_TG_LIT_PAT).sub('""', x)
+
+
+# ── tq/presence-only(Projects/決定分類與等價證據與有值斷言_計劃 AI 補的決定第 16 到 19 點):新寫的測試每一句斷言都只檢查有值 ──
+_TG_PRESENT_CHAIN = frozenset(("isNotNull", "isNotEmpty", "isNotBlank", "isPresent"))
+_TG_PRESENT_MATCHERS = frozenset(("notNullValue()", "not(nullValue())", "is(notNullValue())", "is(not(nullValue()))"))
+_TG_PRESENT_INFIX = frozenset(("shouldNotBeNull", "shouldNotBeEmpty"))
+# 切句不認、卻在比對值的呼叫(代碼審 r1 正確性席 F3):Kotlin 標準庫的 check(條件)——條件只問有沒有值的不算;kotlin.test 的 expect(預期) { … }
+# ——後面沒接 { 的是 EasyMock 那種錄製(expect(mock.x()).andReturn(…)),不算。require 照 Kotlin 文件是引數的前置條件,不算比對結果
+# (代碼審 r2 正確性席 F1)。checkNotNull、requireNotNull 前面有字所以不中;expect<Int>( 的泛型寫法也認(代碼審 r3 正確性席 F1)
+_TG_PRESENT_OTHER = re.compile(r"(?<![\w.:])(?:check|expect)\s*(?:<[^>()]*>)?\s*\(")
+_TG_PRESENT_BLOCK = re.compile(r"\s*\{")
+
+
+def _tg_present_other(st, kraw):
+    """測試本體有切句不認、卻在比對值的 check(…)、expect(…) { … }、expect(x, { … }) → True。st 是剝掉註解與字串的本體、
+    kraw 是只剝註解的同一份(位置一一對應):在 st 找呼叫與配括號,拆引數交給 kraw 那一段(字串訊息才認得出來)。
+    括號表整段只算一次、每個呼叫只拆它自己那一段,本體夾很多句 check 也不會變平方級(代碼審 r3 架構對齊席 F1)。"""
+    br = _rg_bracket_map(st)
+    for m in _TG_PRESENT_OTHER.finditer(st):
+        close = br.get(m.end() - 1)
+        if close is None:               # 括號沒配上(編譯不過的本體):不當成驗值
+            continue
+        name, args, _chain, _end = _tg_call_scan(kraw[m.start():close + 1])
+        if name == "check":
+            a = _tg_present_args(args)
+            if not (len(a) == 1 and _tg_present_cond(a[0], True)):
+                return True
+        elif name == "expect" and ((len(args) == 2 and args[1].strip().startswith("{")) or _TG_PRESENT_BLOCK.match(st, close + 1)):
+            return True
+    return False
+_TG_HINT_RULES = frozenset(("tq/presence-only",))     # 走提醒通道的規則(只限 Kotlin/Java 檔,_tg_split_hints)
+_TG_HINT_EXTS = (".kt", ".kts", ".java")
+
+
+def _tg_present_args(args):
+    """斷言的引數拿掉訊息:兩個引數而第一個是字串常值(JUnit 4)取第二個;最後一個是字串常值、lambda `{ … }`(JUnit 5 的
+    Supplier<String>、Kotlin check 的 lazyMessage)或具名 message = / lazyMessage = 的拿掉最後一個(代碼審 r3 正確性席 F2)。"""
+    args = [x.strip() for x in args]
+    lit = _lazy_re(_TG_LIT_PAT)
+    if len(args) == 2 and lit.fullmatch(args[0]):
+        return [args[1]]
+    if len(args) >= 2 and (lit.fullmatch(args[-1]) or args[-1].startswith("{") or re.match(r"(?:lazyM|m)essage\s*=", args[-1])):
+        return args[:-1]
+    return args
+
+
+def _tg_present_cond(c, want_true):
+    """assertTrue / assertFalse 的條件只在問有沒有值:want_true 時是 `x != null`、`null != x`、`x.isNotEmpty()`、`x.isNotBlank()`、
+    `x.isPresent(…)`、`!x.isEmpty()`;否則是 `x == null`、`null == x`、`x.isEmpty()`。字串常值先清空,含 && || 或第二個比較就不算。"""
+    t = re.sub(r"\s+", "", _lazy_re(_TG_LIT_PAT).sub('""', c))
+    if not t or "&&" in t or "||" in t:
+        return False
+    eq = len(re.findall(r"[!=]=", t))
+    if want_true:
+        if eq:
+            return eq == 1 and t != "null!=null" and (t.endswith("!=null") or t.startswith("null!="))
+        if t.startswith("!"):
+            return t.endswith(".isEmpty()")
+        return re.search(r"\.(?:isNotEmpty\(\)|isNotBlank\(\)|isPresent(?:\(\))?)$", t) is not None
+    if eq:
+        return eq == 1 and t != "null==null" and (t.endswith("==null") or t.startswith("null=="))
+    return not t.startswith("!") and t.endswith(".isEmpty()")
+
+
+def _tg_present_stmt(text):
+    """非中綴的一句斷言只檢查有值 → True(照呼叫結構判,不照字串名單)。呼叫(連同 `.名字(…)` 鏈)後面還接了別的
+    (`assertNotNull(r).let { check(it.v == 1) }`、`!!.size`)就不算:後面那段可能在比對值。"""
+    name, args, chain, end = _tg_call_scan(text)
+    if text[end:].strip().rstrip(";").strip():
+        return False
+    if name == "assertNotNull":
+        return not chain and len(_tg_present_args(args)) == 1
+    if name == "assertThat":
+        if len(args) == 1:
+            return bool(chain) and all(n in _TG_PRESENT_CHAIN and not any(x.strip() for x in ca) for n, ca in chain)
+        if len(args) == 2 and not chain:
+            return re.sub(r"\s+|\b(?:Core)?Matchers\.|`", "", args[1]) in _TG_PRESENT_MATCHERS
+        return False
+    if name in ("assertTrue", "assertFalse") and not chain:
+        a = _tg_present_args(args)
+        return len(a) == 1 and _tg_present_cond(a[0], name == "assertTrue")
+    return False
+
+
+def _tg_present_infix(line):
+    """中綴那一行(整行)只檢查有值 → True:每個 should 字樣都是 shouldNotBeNull、shouldNotBeEmpty、shouldNotBe 緊接 null,
+    或 shouldNot 緊接 beNull()、beEmpty()。光寫 should 的(`x should beGreaterThan(3)`,Kotest 的比對器寫法)算在比對值(代碼審 r1 正確性席 F3)。
+    同一行巢狀的 assert 呼叫(`r.shouldNotBeNull().also { assertEquals(3, it.size) }`)由切句另切成一句、自己判,這裡不看。"""
+    words = list(re.finditer(r"\bshould(?:[A-Z]\w*)?\b", line))
+    return bool(words) and all(w.group(0) in _TG_PRESENT_INFIX
+                               or (w.group(0) == "shouldNotBe" and re.match(r"\s*\(?\s*null\b", line[w.end():]))
+                               or (w.group(0) == "shouldNot" and re.match(r"\s*be(?:Null|Empty)\s*\(\s*\)", line[w.end():]))
+                               for w in words)
+
+
+def _tg_presence_only(f, spans):
+    """一支測試至少一句斷言、少於 2000 句(剛好切到上限當成可能被截,不判)、每一句都只檢查有值 → True。
+    逐句看剝掉註解、保留字串的原文(同 _tg_fn_findings 的那一份,註解裡的字不算)。"""
+    if not spans or len(spans) >= _TG_MAX_STMTS:
+        return False
+    kraw = _tg_strip(f["raw"], keep_strings=True)
+    if _tg_present_other(_tg_strip(f["raw"]), kraw):
+        return False
+    for _t, a, b in spans:
+        text = _tg_ws_keep_strings(kraw[a:b])
+        if not (_tg_present_infix(text) if _tg_is_infix(f, a) else _tg_present_stmt(text)):
+            return False
+    return True
+
+
+def _tg_split_hints(cands):
+    """候選 → (會擋的, 只提醒的):Kotlin/Java 檔的 _TG_HINT_RULES 走提醒通道(派工詞「只報不擋」);.cs 檔照 C# 那份會擋。"""
+    keep, hints = [], []
+    for c in cands:
+        (hints if c.get("rule") in _TG_HINT_RULES and str(c.get("file") or "").lower().endswith(_TG_HINT_EXTS) else keep).append(c)
+    return keep, hints
 
 
 def _tg_is_infix(f, a):
@@ -70362,6 +70636,9 @@ def _tg_fn_cands(path, k, f, prev, kt, single=True):
     spans = _tg_statement_spans(f)                 # 切一次:單一測試判讀與下面的斷言變弱共用
     out = _tg_fn_findings(path, k, f, kt, spans) if single else []
     if prev is None:
+        # 只看新寫的測試(改動前沒有這支):本體改過的既有測試把相等比對換成有值,由斷言變弱報(不放進單一版本規則)
+        if single and _tg_presence_only(f, spans):
+            out.append(_tg_cand("tq/presence-only", path, f["start"], f"{k}\x00presence-only"))
         return out
     if _TG_EXPECTED_ANN.search(f["annot"]) and not _TG_EXPECTED_ANN.search(prev["annot"]):
         out.append(_tg_cand("tq/skip-added", path, f["start"], k + "\x00expected="))
@@ -70773,7 +71050,17 @@ _TG_LIMITS = ("只認 Kotlin 與 Java 的 @Test 這類註記標的測試(Kotest 
               "規格閘紅燈版只保護某次跑紅時已經寫好的斷言(骨架之後才補、補完後沒再跑紅的不保護),判綠過的、逾時紅的不存(治理帳被 git 忽略的專案,壓過或 rebase 過的分支上舊的判綠紀錄不算;部分複製的專案治理帳進版控時不做判綠觀測),"
               "實作後第一次跑規格閘就手動把實作搬走造紅、之前沒判綠過的,紅燈版是實作後的內容",
               "紅燈版比對時 expected 寫在註記資料列(@CsvSource)或同檔常數裡改值、expected 與被測呼叫同時改判不到,推送版出現同名多載時當找不到",
+              "tq/presence-only 只看新寫的測試(改動前沒有這支),只認 assertNotNull、assertThat(x) 後面整串鏈都是 isNotNull、isNotEmpty、isNotBlank、isPresent、Hamcrest 的 notNullValue 那四種寫法、assertTrue 或 assertFalse 的條件只問有沒有值、Kotest 的 shouldNotBeNull、shouldNotBeEmpty、shouldNotBe null;自寫的斷言輔助、assertAll 裡包的、satisfies 這類不判;Kotlin 與 Java 只提醒、不擋,C# 的同一條規則照 C# 測試防竄改那份",
               "剝字串、括號配對與逐行比對是近似判讀,不是解析器")
+
+
+def _tg_print_hints(hints):
+    """test-guard 人讀版「只提醒、不擋」那一段(沒有就不印)。"""
+    if hints:
+        print(f"只提醒、不擋 {len(hints)} 條(不算進候選,不用放行):")
+        for c in hints:
+            print(f"  {c['file']}:{c['line']} [{c['rule']}] {c['message']}")
+            print(f"    該確認:{c['verify']}")
 
 
 def cmd_test_guard(repo=None, diff_range=None, as_json=False):
@@ -70799,12 +71086,13 @@ def cmd_test_guard(repo=None, diff_range=None, as_json=False):
     if cands is None:
         print(f"test-guard:{err}", file=sys.stderr)
         return 2
+    cands, hints = _tg_split_hints(cands)       # 提醒通道:不算進候選與離開碼(同新增告警閘)
     # 誠實層(Projects/CSharp誠實層_沒檢查要講_計劃 範圍 3):宣告的程式語言裡作弊比對沒比過的檔;rc 不變
     unseen = _unseen_files(root, f"{used}..{tip}", _TG_SRC_EXTS, "any", time.monotonic() + _UNSEEN_BUDGET)
     if as_json:
         uj = None if unseen is None else {"files": [{"path": f[0], "kind": f[2]} for f in unseen["files"]], "error": unseen["error"]}
-        print(_json.dumps({"range": diff_range, "start": used, "end": tip, "candidates": cands, "limitations": list(_TG_LIMITS), "unseen": uj},
-                          ensure_ascii=False, indent=2))
+        print(_json.dumps({"range": diff_range, "start": used, "end": tip, "candidates": cands, "hints": hints,
+                           "limitations": list(_TG_LIMITS), "unseen": uj}, ensure_ascii=False, indent=2))
     else:
         for ln in _unseen_guard_lines(unseen):
             print(ln)
@@ -70814,6 +71102,7 @@ def cmd_test_guard(repo=None, diff_range=None, as_json=False):
             print(f"  {c['file']}:{c['line']} [{c['rule']}] {c['message']}")
             print(f"    該確認:{c['verify']}")
             print("    " + _lint_waive_cmd(c))
+        _tg_print_hints(hints)
         print("抓不到的(這支工具的天花板,靠測試設計與審查):")
         for x in _TG_LIMITS:
             print("  - " + x)
@@ -99082,7 +99371,10 @@ def cmd_choice_points(env, diff=None, branch=None, repo=None):
                                    view_out=view)
     print(f"改動選擇點(範圍 {rng[:12]}..{at_sha[:12]};論文 4.1 每行最多一個壞法)")
     for x in res["lines"]:
-        print("\n".join(_choice_points_lines(x, status, reach, scope, hints=res.get("hints"), infect=infect)))
+        got = _choice_points_lines(x, status, reach, scope, hints=res.get("hints"), infect=infect)
+        # 附證據的第 4 層:那一行底下先逐項印試過的輸入,再接原本的提示行(計劃 範圍 2 顯示)
+        tried = _choice_layer_tried_lines(((view.get("segs") or {}).get((x["file"], x["fp"])) or (None,))[0], "      ")
+        print("\n".join([*got[:1], *tried, *got[1:]]))
     for rel in res["big"]:
         print(f"  {_kill_esc(rel)}  超過讀檔上限 {_KT_SIT_READ_MAX // 1048576}MB,沒掃")
     print("".join(f"  {_kill_esc(rel)}  沒檢查到:語法樹掃描算不出來({_kill_esc(why)[:160]})\n" for rel, why in res["unverified"]), end="")
@@ -101384,7 +101676,46 @@ _CHOICE_LAYER_REASON_MIN = 10                    # 第 4 層理由、撤回理�
 _CHOICE_LAYER_DOC_MAX = 64 * 1024                # 判讀檔單份上限(寫端與讀端同一個數)
 _CHOICE_LAYER_SHOW = 200                         # 引句、問題、理由印出前截到幾個字
 _CHOICE_LAYER_NAMES = {1: "規格沒寫", 2: "正文寫了、條款沒收", 3: "條款寫了、測試沒驗到", 4: "建議等價(要人放行)"}
-_CHOICE_LAYER_KEYS = ("file", "fp", "layer", "before", "after", "basis", "question", "reason")
+_CHOICE_LAYER_KEYS = ("file", "fp", "layer", "before", "after", "basis", "question", "reason", "tried")
+# 第 4 層「等價」要列試過的輸入(Projects/決定分類與等價證據與有值斷言_計劃 AI 補的決定第 9、10 點):每項一組「輸入 → 改壞前 → 改壞後」;
+# 工具驗不了 AI 真的試過(盲判代理不跑程式),只驗拿得出一組一組的輸入。沒附照收、顯示成未決;第 1 到 3 層帶這個鍵就退那一筆。
+_CHOICE_LAYER_TRIED_MAX = 8                            # 最多幾項
+_CHOICE_LAYER_TRIED_LEN = 300                          # 每項原文最多幾個字
+_CHOICE_LAYER_UNDECIDED = "未決(說等價但沒列試過哪些輸入,不建議放行)"
+_CHOICE_LAYER_REDO = "重判:lumos choice-layer --template --redo <檔:行>"
+
+
+def _choice_layer_tried_errs(v):
+    """第 4 層的 tried → 錯誤句清單(空的是合格)。形狀照計劃 AI 補的決定第 9 點:1 到 8 項字串;每項有箭頭、箭頭切開的每段去空白後不空、
+    至少 2 個實字、不超過 300 字、不含換行與控制字元;剛好三段、改壞前與改壞後(去掉空白後)相同;去掉空白後兩項相同算重複。"""
+    how = "每項寫一組「輸入 → 改壞前 → 改壞後」"
+    if not isinstance(v, list) or not 1 <= len(v) <= _CHOICE_LAYER_TRIED_MAX:
+        return [f"tried 要是 1 到 {_CHOICE_LAYER_TRIED_MAX} 項的字串清單,{how}"]
+    seen = set()
+    for i, t in enumerate(v, 1):
+        if not isinstance(t, str):
+            return [f"tried 第 {i} 項要是字串"]
+        if len(t) > _CHOICE_LAYER_TRIED_LEN:
+            return [f"tried 第 {i} 項超過 {_CHOICE_LAYER_TRIED_LEN} 字"]
+        if _path_special_chars(t):     # 控制、格式(雙向覆寫、零寬)、行分隔、替身字元:跟路徑與顯示消毒同一組類別(代碼審 r1 架構對齊席 F1)
+            return [f"tried 第 {i} 項含換行、控制字元或看不見的格式字元"]
+        # 分隔符只選一種:有 → 就只用 → 切,沒有才用 ->;Kotlin 的輸入常帶 lambda 或 when 的 ->(代碼審 r2 正確性席 F2、r3 架構對齊席 F2)
+        segs = [re.sub(r"\s", "", x) for x in t.split("→" if "→" in t else "->")]
+        if len(segs) != 3 or not all(segs) or _real_chars(t) < 2:
+            return [f"tried 第 {i} 項要剛好三段、用兩個箭頭(→ 或 ->)隔開、每段都有字,{how};輸入本身帶 -> 的,三段之間改用 →"]
+        if segs[1] != segs[2]:       # 等價=改壞前後看不出差別;兩段寫的結果不同,這一組就是反證(代碼審 r1 正確性席 F4)
+            return [f"tried 第 {i} 項改壞前與改壞後寫的結果不一樣,那就不是等價;分不出來的輸入兩邊寫同一個結果"]
+        k = re.sub(r"\s", "", t)
+        if k in seen:
+            return [f"tried 第 {i} 項跟前面重複"]
+        seen.add(k)
+    return []
+
+
+def _choice_layer_tried(d):
+    """判讀檔附的試過的輸入(第 4 層、形狀合格)→ 清單或 None(沒附、舊判讀檔、不是第 4 層:顯示成未決)。"""
+    t = (d or {}).get("tried")
+    return t if (d or {}).get("layer") == 4 and not _choice_layer_tried_errs(t) else None
 _CHOICE_LAYER_Q_WORDS = ("當", "要", "還是", "現在")
 # 計劃正文不含的二級節(〈用詞〉計劃正文;第三段代碼審 r3 換形狀,不再補字表——r1 太死、r2 太寬、r3 太窄,三輪都被真實標題打穿):
 # ①標題文字裡含「審計修正紀錄」就整節排除(前後綴不管;〈…〉裡的是交叉引用,先拿掉再找——repo 裡真的有「設計(…各條出處見〈審計修正紀錄〉)」);
@@ -101613,11 +101944,24 @@ def _choice_layer_text(st):
     if n in (2, 3) and b is None:
         tail = "(出處讀不到)"
     else:
-        tail = {1: show(d.get("question")), 4: show(d.get("reason")),
+        tail = {1: show(d.get("question")), 4: show(d.get("reason")) + _choice_layer_tried_tail(d),
                 2: f"{show(_choice_plan_short((b or {}).get('plan')))}{show((b or {}).get('where'))}「{show((b or {}).get('quote'))}」" + _choice_layer_src_tail(d),
                 3: f"{show(_choice_plan_short((b or {}).get('plan')))}#{show((b or {}).get('where'))}"
                    + ("(人工驗條款:補自動測試或放行)" if d.get("cite_manual") is True else "")}[n]
-    return (_CHOICE_LAYER_PENDING if st["pending"] else "") + f"第 {n} 層 {_CHOICE_LAYER_NAMES[n]}:{tail}"
+    name = _CHOICE_LAYER_UNDECIDED if n == 4 and _choice_layer_tried(d) is None else _CHOICE_LAYER_NAMES[n]
+    return (_CHOICE_LAYER_PENDING if st["pending"] else "") + f"第 {n} 層 {name}:{tail}"
+
+
+def _choice_layer_tried_tail(d):
+    """第 4 層理由後面那一段:附了試過的輸入印幾組;沒附(未決)印重判的指令(計劃 AI 補的決定第 11 點)。"""
+    t = _choice_layer_tried(d)
+    return f";試過 {len(t)} 組輸入" if t else f";{_CHOICE_LAYER_REDO}"
+
+
+def _choice_layer_tried_lines(st, pad):
+    """附證據的第 4 層那一行底下逐項印試過的輸入(整句印,收件時已限 300 字;截掉會切掉改壞後那段,代碼審 r1 正確性席 F2;照顯示消毒);其他回空清單。"""
+    t = _choice_layer_tried((st or {}).get("doc")) if st else None
+    return [f"{pad}試過:{_kill_esc(x)}" for x in t or ()]
 
 
 def _choice_layer_src_tail(d):
@@ -101968,16 +102312,16 @@ def _choice_layer_item_md(k, x, seg, code, ctx, live, facts=()):
 
 _CHOICE_LAYER_ANSWER = """## 作答格式
 
-回一個 JSON 陣列存成檔案,每個存活一筆,欄位恰好這幾個(沒有別的欄位):
+回一個 JSON 陣列存成檔案,每個存活一筆,欄位恰好這幾個(第 4 層另加 tried,沒有別的欄位):
 `{"file": "<鍵的 file>", "fp": "<鍵的 fp>", "layer": 1|2|3|4, "before": "<改壞前的行為>", "after": "<改壞後的行為>", "basis": [{"plan": "<計劃路徑,含 .md>", "where": "<條款號 S3 或段名〈範圍〉/〈1. 覆蓋〉>", "quote": "<從那條條款或那一段逐字引的句子>"}], "question": "<業務問題>", "reason": "<理由>"}`
 
 層的判法(拿條款原文與計劃正文對照「改壞前後兩種行為」;**拿不準一律填 1**):
 1. 規格沒寫:條款與正文都排除不了改壞後的行為,兩種都說得通。question 必填,寫成「當…時,要 A 還是 B,現在程式是哪個」(要含「當」「要」「還是」「現在」)。question 要點名是哪個畫面、哪個值,不要寫成換個地方也通的句子。同一個決定(一個答案會同時定下這幾個)的,question 逐字寫同一句;不是同一個決定就寫成不同的句子,就算在同一條條款底下。
 2. 正文寫了、條款沒收:計劃正文有一句排除了改壞後的行為,但任何條款與預期值表都沒收它。basis 至少一項 where 是段名,quote 從那一段逐字引,而且這句不在任何條款或預期值表裡。第 2 層的 basis 也可以引這個存活的旁證:plan 填旁證編號(這個存活「- 旁證:」那一行列的,整串照抄:家節點寫路徑、提交寫 commit: 加 40 碼,例 commit:0123…,不要拿掉 commit: 前綴)、where 填段名(〈合約行〉〈決策紀錄〉〈摘要〉〈提交說明〉)、quote 逐字出自那一段裡的單一條目(一個圍欄裡的原文)。
 3. 條款寫了、測試沒驗到:某條條款的字面就排除了改壞後的行為,只是綁的測試沒驗到(或那條只標人工驗、沒有自動測試)。basis 至少一項 where 是那條條款號(要是標了「有綁測試」或「人工驗」的條款),quote 從那條條款逐字引。
-4. 等價:改壞前後行為在規格範圍內相同。reason 至少 10 個字,寫為什麼相同(只是建議,要人確認)。第 4 層會被反證:之後會有人試著寫測試殺掉它,殺得掉就重判層。
+4. 等價:改壞前後行為在規格範圍內相同。reason 至少 10 個字,寫為什麼相同(只是建議,要人確認)。另外附 `"tried": ["<輸入> → <改壞前> → <改壞後>", …]`,列出你試過、改壞前後都分不出來的輸入(1 到 8 項,每項一組,例 `"空清單 → 回 0 → 回 0"`;輸入本身帶 -> 的,三段之間改用 →);拿不出試過哪些輸入就照樣填 4、不寫 tried,會被當成「未決」。第 1 到 3 層不要寫 tried。第 4 層會被反證:之後會有人試著寫測試殺掉它,殺得掉就重判層。
 
-限制:before、after、question、reason 各最多 300 字;basis 最多 5 項;每項 quote 10 到 200 字,要逐字出自它標的那條條款或那一段;plan 要是上面列的計劃,或(只限第 2 層)這個存活的旁證編號。
+限制:before、after、question、reason 與 tried 的每一項各最多 300 字;basis 最多 5 項;每項 quote 10 到 200 字,要逐字出自它標的那條條款或那一段;plan 要是上面列的計劃,或(只限第 2 層)這個存活的旁證編號。
 """
 
 
@@ -102572,6 +102916,10 @@ def _choice_layer_cite(layer, ok, plans, ctx):
 def _choice_layer_rule_errs(layer, it, ok, plans, ctx):
     """各層的出處要求(〈範圍〉9):第 3 層至少一項是有綁測試或人工驗的條款(不是 [keeps];Projects/選擇點判讀誤報修補_計劃〈範圍〉1);第 2 層至少一項是段名、引句不在任何條款原文與預期值表裡;
     第 1 層問題含「當」「要」「還是」「現在」;第 4 層理由至少 10 實字。旁證項(是條款記 None)只准出現在第 2 層(Projects/選擇點判讀誤報修補_計劃〈範圍〉4)。"""
+    if "tried" in it and layer != 4:
+        return ["tried 只給第 4 層(列試過哪些輸入都分不出改壞前後)"]
+    if "tried" in it and _choice_layer_tried_errs(it["tried"]):
+        return _choice_layer_tried_errs(it["tried"])
     if layer != 2 and any(is_cl is None for _j, _b, is_cl, _s in ok):
         return [f"第 {layer} 層的 basis 不能引旁證(旁證只撐第 2 層;第 3 層要引計劃的條款)"]
     if layer == 3 and _choice_layer_cite(3, ok, plans, ctx) is None:
@@ -102639,14 +102987,14 @@ def _choice_layer_sift(res, lst, ctx, cites):
     return good, bad
 
 
-def _choice_layer_load_result(path):
-    """結果檔 → 清單或 None(讀不到、不是 JSON 陣列、巢狀太深)。"""
+def _choice_layer_load_result(path, obj_ok=False):
+    """結果檔 → 清單或 None(讀不到、不是 JSON 陣列、巢狀太深)。obj_ok:最外層是物件也收(spec-origin 的新格式答案;選擇點判讀照舊只收陣列)。"""
     import json as _j
     try:
         d = _json_shallow(_j.loads(Path(path).read_text(encoding="utf-8-sig")))   # 帶 BOM 的結果檔照讀(同情境題盲判;r1 架構對齊 #2)
     except (OSError, ValueError, RecursionError):
         return None
-    return d if isinstance(d, list) else None
+    return d if isinstance(d, list) or (obj_ok and isinstance(d, dict)) else None
 
 
 def _choice_layer_record(env, result, lid):
@@ -102738,6 +103086,8 @@ def _choice_layer_doc(it, lst, ctx, cites):
            "basis": it.get("basis") or [], "question": it.get("question", ""), "reason": it.get("reason", ""), "plans": meta.get("plans") or [],
            "list": lst["id"], "at_sha": lst["at_sha"], "cite": (cites or {}).get(key)}
     doc["cite_manual"] = _choice_layer_cite_manual(doc, ctx)
+    if "tried" in it:      # 只有第 4 層會走到這裡(_choice_layer_rule_errs 先退了);沒附的不寫這一欄,舊判讀檔的雜湊不變
+        doc["tried"] = list(it["tried"])
     # 引到的旁證是內文提到這支檔的筆記(不是登記的家):記在判讀檔上,推送閘與 choice-points 才知道要先問人(Projects/選擇點減輕人工負擔_計劃 範圍 7)
     if meta.get("mention") is True and any(b["plan"] not in doc["plans"] and not b["plan"].startswith(_CHOICE_LAYER_COMMIT_PFX) for b in doc["basis"]):
         doc["basis_mention"] = True
@@ -103837,6 +104187,8 @@ def _choice_kill_survivor_rows(sc, res, guard, xs):
     for x in xs:
         k = (x["file"], x["fp"])
         print(f"    {_kill_esc(x['file'])}:{x['line']}  {x['mutant']['row']}  {_choice_seg_text(*segs[k])}")
+        for ln in _choice_layer_tried_lines(segs[k][0], "      "):   # 附證據的第 4 層:逐項印試過的輸入(6 格縮排,同範圍提示)
+            print(ln)
         for ln in [*_choice_hint_lines(x["mutant"], res.get("hints"), obs[k][0]), obs[k][1]]:   # 怎麼殺掉它 → 觀測 → 範圍項(〈範圍〉1 行的順序)
             print(ln)
         if hints.get(k):
@@ -104088,7 +104440,8 @@ _CHOICE_PUSH_FIX = {
     "存活·第3層": "判讀:條款寫了、測試沒驗到 → 在條款 <計劃#SN> 補一支驗到這個邊界的測試,綁到那一條的 [test:],補完重跑 lumos choice-kill;"
                  "條款只標人工驗的:補一支自動測試綁上去,寫不出來就人確認後整條放行(底下每個存活各記一筆)lumos lint-waive choice-clause:Projects/<計劃名>#S<n> "
                  "--note \"不適用:<為什麼寫不出自動測試>\",要逐行就 lumos lint-waive choice:<檔>:<行> --note \"不適用:人工驗條款 <計劃#SN>,<為什麼寫不出自動測試>\"",
-    "存活·第4層": "判讀建議等價:人確認後 lumos lint-waive choice:<檔>:<行> --note \"等價:<理由>\"",
+    "存活·第4層": "判讀建議等價:列了試過的輸入的,人照那幾組確認後 lumos lint-waive choice:<檔>:<行> --note \"等價:<理由>\";"
+                 "標未決的(說等價但沒列試過哪些輸入)不建議放行,先 lumos choice-layer --template --redo <檔:行> 重判",
     "存活·未判讀": "跑 lumos choice-layer --template,派全新代理判讀後 lumos choice-layer <結果> --list <編號> 記下、提交治理帳與 governance/choice-layers/(新增)",
     "跑不出結果": "看 lumos choice-points 印的原因修好後重跑 lumos choice-kill;壞法本身不適用就 lumos lint-waive choice:<檔>:<行> --note \"不適用:<理由>\"",
     "不唯一": "前後各 2 行都相同、帶不出唯一的一段:lumos lint-waive choice:<檔>:<行> --note \"不適用:<理由>\"",
@@ -104622,7 +104975,25 @@ def _choice_waive_target(repo_root, loc, note, diff=None):
                 {"arid": "乾節點", "exhausted": "沒有可用壞法(候選都編不過,不擋)"}.get(x["status"], "沒有壞法"))   # 第二段 r1 A
         return _situation_rule_say(f"{_kill_esc(got[0])}:{got[1]} {what}——不用放行(lumos choice-points 看哪些行要處置)")
     row = (x["mutant"] or {}).get("row") or ""
-    return f"{_CHOICE_WAIVE_PREFIX}{x['file']}:{x['fp']}", _CHOICE_KILL_GATE, x["file"], said[0], x["fp"], row, (x["decl"] or "")[:120]
+    info = _situation_rule_point_seg(rr, at_sha, x, None, diff) if x["status"] == "mutant" and (x.get("mutant") or {}).get("identity") else {"why": None, "seg": None}
+    st = (info.get("seg") or (None,))[0]
+    return (f"{_CHOICE_WAIVE_PREFIX}{x['file']}:{x['fp']}", _CHOICE_KILL_GATE, x["file"], said[0], x["fp"], row, (x["decl"] or "")[:120],
+            _choice_layer_tool_mark(info), _choice_layer_tried(st["doc"]) if st else None)   # 待複核的照樣給:跟〈要人處理的〉印同一份證據(代碼審 r1 正確性席 F5)
+
+
+def _choice_layer_tool_mark(info):
+    """放行那一刻這一行的判讀狀態(計劃 AI 補的決定第 13 點;放行檔與治理帳的 tool_mark)。info 是 _situation_rule_point_seg 的回傳(同一份帳、同一套判讀狀態)
+    → 等價、未決、待複核、第 1/2/3 層、還沒判讀、讀不到(帳或守的測試算不出來)。判讀檔讀不到時判讀狀態本來就是 None,記成還沒判讀。"""
+    if info.get("why"):
+        return "讀不到"
+    st = (info.get("seg") or (None,))[0]
+    if st is None:
+        return "還沒判讀"
+    if st["pending"]:
+        return "待複核"
+    if st["layer"] == 4:
+        return "等價" if _choice_layer_tried(st["doc"]) else "未決"
+    return f"第 {st['layer']} 層"
 
 
 # ── 選擇點減輕人工負擔(Projects/選擇點減輕人工負擔_計劃):要人處理的整理、待看、整條放行 ──
@@ -104703,9 +105074,9 @@ def _choice_clause_of(d):
 
 
 def _choice_human_split(rows):
-    """存活 [(行, 判讀狀態或 None)…] → {"asks" 題目清單, "clauses" {(計劃, 條款): [(行, 狀態)…]}, "unread", "body", "equiv", "unjudged" 各 [(行, 狀態)…]};
+    """存活 [(行, 判讀狀態或 None)…] → {"asks" 題目清單, "clauses" {(計劃, 條款): [(行, 狀態)…]}, "unread", "body", "equiv", "undecided"(第 4 層沒附試過的輸入), "unjudged" 各 [(行, 狀態)…]};
     每個存活恰好落在一類(對帳見 _choice_human_lines)。"""
-    out = {"asks": [], "clauses": {}, "unread": [], "body": [], "equiv": [], "unjudged": []}
+    out = {"asks": [], "clauses": {}, "unread": [], "body": [], "equiv": [], "undecided": [], "unjudged": []}
     for x, st in rows:
         n = st["layer"] if st else None
         if n == 1 or (n == 2 and _choice_layer_weak(st["doc"])):
@@ -104714,7 +105085,7 @@ def _choice_human_split(rows):
             key = _choice_clause_of(st["doc"])
             (out["clauses"].setdefault(key, []) if key else out["unread"]).append((x, st))
         else:
-            out[{None: "unjudged", 2: "body", 4: "equiv"}[n]].append((x, st))
+            out[{None: "unjudged", 2: "body", 4: "equiv" if n == 4 and _choice_layer_tried(st["doc"]) else "undecided"}[n]].append((x, st))
     out["asks"] = _choice_ask_groups(out["asks"])
     out["clauses"] = {k: out["clauses"][k] for k in sorted(out["clauses"], key=lambda k: (k[0], int(k[1][1:])))}
     return out
@@ -104858,7 +105229,7 @@ def _choice_human_clauses(clauses, ctx, okc):
     return out
 
 
-_CHOICE_HUMAN_REST = (("body", "正文寫了、條款沒收"), ("equiv", "建議等價(要人放行)"), ("unread", "條款寫了、測試沒驗到,但引的條款讀不到"), ("unjudged", "還沒判讀"))
+_CHOICE_HUMAN_REST = (("body", "正文寫了、條款沒收"), ("equiv", "建議等價(要人放行)"), ("undecided", _CHOICE_LAYER_UNDECIDED), ("unread", "條款寫了、測試沒驗到,但引的條款讀不到"), ("unjudged", "還沒判讀"))
 
 
 def _choice_human_lines(rows, ctx, okc, merge=None):
@@ -104873,7 +105244,11 @@ def _choice_human_lines(rows, ctx, okc, merge=None):
     out = [f"要人處理的({len(rows)} 個存活):", *first, *_choice_human_asks(sp["asks"]), *_choice_human_clauses(sp["clauses"], ctx, okc)]
     if not rows:
         return out
-    out += [f"  {name} {len(sp[k])} 個:{_choice_locs([x for x, _st in sp[k]])}" for k, name in _CHOICE_HUMAN_REST if sp[k]]
+    for k, name in _CHOICE_HUMAN_REST:
+        if sp[k]:
+            out.append(f"  {name} {len(sp[k])} 個:{_choice_locs([x for x, _st in sp[k]])}")
+            # 附證據的等價逐項印試過的輸入,人照這幾組確認再放行(計劃 AI 補的決定第 12 點)
+            out += [f"      {_choice_locs([x])} {ln}" for x, st in sp[k] for ln in _choice_layer_tried_lines(st, "")] if k == "equiv" else []
     cover = [("要問人", [x for a in sp["asks"] for x, _st in a["rows"]], len(sp["asks"])),
              ("照條款", [x for r in sp["clauses"].values() for x, _st in r], len(sp["clauses"]))]
     cover += [(name, [x for x, _st in sp[k]], len(sp[k])) for k, name in _CHOICE_HUMAN_REST]
@@ -105329,6 +105704,9 @@ def _situation_rule_point_gap(info, gap):
                if (st.get("doc") or {}).get("cite_manual") is True else "")
         return _situation_rule_say("判讀是第 3 層(條款寫了、測試沒驗到):需求已經有,在那條條款補一支驗到這個邊界的測試、綁到它的 [test:]、"
                                    f"重跑 lumos choice-kill;{man}{tail}")
+    if layer == 4 and _choice_layer_tried(st.get("doc")) is None:
+        return _situation_rule_say("判讀是未決(說等價但沒列試過哪些輸入,不建議放行):先 lumos choice-layer --template --redo <檔:行> 重判,"
+                                   f"要它列出試過哪些輸入都分不出改壞前後;{tail}")
     if layer == 4:
         return _situation_rule_say("判讀建議等價:不是需求就不寫條款;放行之前照手冊先反證(殺得掉就 lumos choice-layer --template --redo 重判,"
                                    f"殺不掉才 lint-waive);{tail}")
@@ -107586,6 +107964,15 @@ def _cl_say_lint_block_project(_lv):
         print(f"  …另有 {len(_unc) - 5} 支檔沒被檢查(全部看:lumos lint-new --diff {_lv.get('range') or '<範圍>'} --json)", file=sys.stderr)
     if _lv.get("suppressed_new"):
         print(f"  提醒:這次新增 {len(_lv['suppressed_new'])} 條被程式內註記關掉的告警(不擋;確認不是為了過閘才關的)", file=sys.stderr)
+    _cl_say_lint_guard_hints(_lv, sys.stderr)
+
+
+def _cl_say_lint_guard_hints(_lv, stream):
+    """提醒通道裡「新寫的測試只檢查有值」那一行(「提醒:」開頭,推送前掛鉤放行路徑照樣轉印;擋下與放行兩條路共用)。"""
+    gh = _lv.get("guard_hints") or []
+    if gh:
+        print(f"  提醒:這次新寫的測試有 {len(gh)} 支只檢查有值(不擋;看是哪幾支:lumos test-guard --diff {_lv.get('range') or '<範圍>'})",
+              file=stream)
 
 
 def _cl_say_lint_block(reason, verdict, branch, head_sha):
@@ -107685,6 +108072,7 @@ def _cl_say_lint_ok_suppressed(_lv):
     """放行小結裡「這次新增幾條已抑制告警」那一行(「提醒:」開頭,過得了推送前掛鉤的轉印樣式)。"""
     if _lv.get("suppressed_new"):
         print(f"  提醒:這次新增 {len(_lv['suppressed_new'])} 條被程式內註記關掉的告警(不擋;看是哪幾條:lumos lint-new --diff <範圍>)")
+    _cl_say_lint_guard_hints(_lv, sys.stdout)
 
 
 def _cl_say_lint_quiet(_lv):
@@ -108342,7 +108730,7 @@ HELP_WHEN = {
     "kill": "在隔離副本套壞法,綁的測試必須翻紅;沒翻紅=那條測試是裝飾。--id <短身分> 只跑那一條。",
     "spec-gate": "設計寫完先過這道:條款句式合不合一條文法、每條綁了 [test:]/[manual:] 沒、回退節夠不夠;綁的測試真跑一次:風險低時紅綠是放行條件(不符就擋)、風險高只印不擋,相依功能的合約測試紅一律擋;風險高、有新行為條款的計劃要寫「## 預期值表」(格式不合就擋)。",
     "spec-trace": "計劃的驗收條款每條綁了測試沒(綁了/靠人/未標/懸空);舊制「驗證紀錄認領」欄照印當對照。",
-    "spec-origin": "條款寫完、凍結送審之前:看哪些細節是人說的、哪些是 AI 補的,測試寫死而沒人說過的值挑最多五題問人;人答了用 --answer 記回計劃;人只回選項代號(bbaaa、1A 2B)用 --asked 連題目與選項一起登記。其餘的題只講幾題,--all 才逐題印。沒有具體值的決定(順序、失敗怎麼辦)另用 --decisions before|after 出材料給沒參與的 AI 列、--record 收答案,動工前與寫完程式後各一次,先問它寫的前五個,寫死的值接在後面。只提示不擋。",
+    "spec-origin": "條款寫完、凍結送審之前:看哪些細節是人說的、哪些是 AI 補的,測試寫死而沒人說過的值挑最多五題問人;人答了用 --answer 記回計劃;人只回選項代號(bbaaa、1A 2B)用 --asked 連題目與選項一起登記。其餘的題只講幾題,--all 才逐題印。沒有具體值的決定(順序、失敗怎麼辦)另用 --decisions before|after 出材料給沒參與的 AI 列、--record 收答案,動工前與寫完程式後各一次;它先逐類掃六類(異常輸入、權限、舊資料相容、失敗路徑、惡意輸入、邊界值含不含),先問的五題讓有題的類別各先佔一題、其餘照它寫的順序,寫死的值接在後面,標題下印六類各自有幾題、這類沒有或沒掃。只提示不擋。",
     "signoff": "業務方點頭了,留簽核痕跡(規則還符不符合業務,測試買不到,要人確認);--expected 簽計劃的預期值表(風險高計劃推送前要簽,風險低等不需要必簽的也可以自願簽;綁整張表的指紋)。",
     "choice-layer": "選擇點存活判讀(Projects/選擇點存活回指條款_計劃):--template 對帳上存活、還沒有有效判讀的行出判讀材料(條款(標有綁測試或人工驗)、預期值表、分段正文、壞法前後、覆蓋分類,另附旁證:改到那支檔的家節點開頭欄位與範圍裡的提交說明,各標可信度;沒有登記家節點時改附內文寫到它檔名的系統筆記;不含已記的層與處置),派全新代理只看材料判四層(規格沒寫/正文寫了條款沒收/條款寫了測試沒驗到/建議等價);<結果.json> --list <編號> 逐筆驗(引句要逐字出自它標的條款或段;旁證要落在單一條目、只撐第 2 層;Projects/選擇點判讀誤報修補_計劃),合格的存判讀檔到 governance/choice-layers/ 並記治理帳、只退不合的那幾筆(rc 1 有退件、2 一筆都沒收;Projects/選擇點減輕人工負擔_計劃);--withdraw <檔>:<行> --reason 撤回。依據變了的判讀標待複核照樣顯示。不改擋不擋。",
     "choice-kill": "選擇點有沒有需求守著:還沒處置的改到的行,把挑到的壞法批次跑碰到的進行中計劃綁的測試(殺掉、編不過、逾時就停),判殺掉、存活或跑不出結果並逐筆記治理帳;存活要人處置(需求缺口 → situation-rule --point … [--parent S<n>] 寫成那條條款底下的子條款、測試太弱 → 補測試、不是需求 → lint-waive choice:)。平台設定 coverage: true 時先逐測試掛 JaCoCo 量基準,每個壞法只跑經過那一行的條款測試、沒有測試經過的行直接記存活並記覆蓋分類(--no-cov 關;--reach-only 只補存活行的覆蓋分類;--cov-audit N 每次抽 N 行沒有條款經過的行照跑全部守的測試,預設 2)。Android 平台(設定 compile_check,預設開)跑測試前先合批編譯這批壞法,編不過的換同一行下一個候選、候選用完的行印沒有可用壞法(不跑、不擋;--no-compile-check 關);C# 平台不支援合批編譯,編不過的壞法記成壞法編不過、要人處置。收尾印〈待看〉:沒被測試驗到的行全部列出;條款全是人工驗(沒有測試可守)時不跑壞法、照樣逐行列出,有沒放行的行 rc 1。判完全部壞法之後預設對存活的運算子類壞法做感染觀測(另開一棵隔離樹看守的測試有沒有求值到那個運算式、原版與壞版有沒有算出不同的值,每個存活記一筆 infect 事件;--no-infect 關)。",
@@ -108453,7 +108841,7 @@ HELP_WHEN = {
     "note-audit reread-prepare": "推送前回頭重讀守檔筆記:這次改到的程式檔的家、而且這次也改過的筆記,每篇出一份項目檔給判定者問「哪幾行被這次改動弄得不成立了」。",
     "note-audit reread-record": "判定者交回報告後:把點出的行記成對照紀錄(governance/reread-verdicts/,提交才算)。",
     "note-audit reread-check": "推送前掛鉤與 CI 呼叫:還沒對照過這一版程式的守檔筆記、判定點出又沒處理的規則類條目;帶 --gate(掛鉤)時照 note_reread.gate 擋,不帶(CI、手動)只印、回 0。",
-    "test-guard": "AI 改了測試之後,想知道有沒有加跳過標記、刪測試、把斷言改弱、改預期值、寫出沒斷言或敷衍的測試(斷言沒接判斷、比自己、斷言 mock 回聲、測試方法不合 JUnit 規格、斷言全在條件或回呼裡)、換掉截圖基準圖(推送前新增告警閘也會跑;抓不到的印在輸出最後)。",
+    "test-guard": "AI 改了測試之後,想知道有沒有加跳過標記、刪測試、把斷言改弱、改預期值、寫出沒斷言或敷衍的測試(斷言沒接判斷、比自己、斷言 mock 回聲、測試方法不合 JUnit 規格、斷言全在條件或回呼裡)、換掉截圖基準圖;新寫的測試只檢查有值另列一段只提醒、不擋(推送前新增告警閘也會跑;抓不到的印在輸出最後)。",
     "room-guard": "Android 專案的 Room:資料庫升版時升級路徑、結構檔、升級測試有沒有跟上,主線上已有的結構檔有沒有被改或刪,這次改到的 DAO 方法有沒有沒被 mock 的測試呼叫到(推送前擋)。",
     "secret-scan": "推送前掃秘密:專案開了 secret_scan.gate 時,用 gitleaks 掃這次第一次上這個遠端的提交(金鑰、權杖、連線字串);命中或工具在卻證明不了掃完就擋,"
                    "工具沒裝只講一句不擋。手動跑給 --diff 起點..終點 就掃那一段;誤報用 lumos lint-waive 逐筆放行。",
@@ -109909,10 +110297,10 @@ def main():
                      help="掛鉤用:只活在這一次推送的狀態檔(同一次推送的幾個 ref 之間傳用掉的秒數;時間上限是整次推送合計)")
     cdp.add_argument("--repo", dest="cd_repo", default=None, help="repo root(預設 cwd 所在的 git 專案)")
 
-    tgp = sub.add_parser("test-guard", help="測試防竄改比對:一段範圍裡加了跳過標記、刪了測試、斷言變弱、預期值被改、新測試沒斷言或敷衍(斷言沒接判斷、比自己、mock 回聲、不合 JUnit 規格、斷言全在條件或回呼裡)、截圖基準圖有變(有候選 rc1、沒有 rc0、範圍錯 rc2);推送前由新增告警閘呼叫;抓不到的會印在輸出最後、--json 的 limitations;spec=Projects/Android測試防竄改檢查_計劃")
+    tgp = sub.add_parser("test-guard", help="測試防竄改比對:一段範圍裡加了跳過標記、刪了測試、斷言變弱、預期值被改、新測試沒斷言或敷衍(斷言沒接判斷、比自己、mock 回聲、不合 JUnit 規格、斷言全在條件或回呼裡)、截圖基準圖有變(有候選 rc1、沒有 rc0、範圍錯 rc2);新寫的 Kotlin/Java 測試只檢查有值另列「只提醒、不擋」、不算進離開碼(--json 的 hints);推送前由新增告警閘呼叫;抓不到的會印在輸出最後、--json 的 limitations;spec=Projects/Android測試防竄改檢查_計劃")
     tgp.add_argument("--diff", dest="tg_diff", required=True, metavar="A..B", help="範圍:起點..終點(跟主線的分岔點找得到就從那裡起算)")
     tgp.add_argument("--repo", dest="tg_repo", default=None, help="repo root(預設 cwd 所在的 git 專案)")
-    tgp.add_argument("--json", dest="tg_json", action="store_true", help="輸出 JSON(每條候選有規則代號、檔案、行號、原因、該確認什麼、指紋)")
+    tgp.add_argument("--json", dest="tg_json", action="store_true", help="輸出 JSON(candidates 每條候選有規則代號、檔案、行號、原因、該確認什麼、指紋;hints 是只提醒的)")
 
     dr_p = sub.add_parser("drift", help="存量漂移守衛:已經寫進去的句子因為別處狀態變了而過期;spec=Projects/存量漂移防線_計劃")
     drsub = dr_p.add_subparsers(dest="drcmd", required=True)

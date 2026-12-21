@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-11-02
-updated: 2026-12-20
+updated: 2026-12-22
 responsibility: 負責 lumos test-guard 測試防竄改比對:改動清單與三類檔(測試檔、正式程式檔、截圖基準圖)的分類、讀兩端內容、測試函式切法與斷言判讀、各條 tq/ 規則與指紋、比對起點(跟主線的分岔點)、新測試拿規格閘紅燈版當改動前版本的那一段(tq/redbase-*,讀兩版治理帳的行差),以及它接進新增告警閘的那一層(作弊候選併進新增告警、比對出錯擋下、放寬照起點判、關閘留帳、lint-waive 的 AI 放行標記);不負責建置檔與 CI 的比對(移到計劃第二批)、紅燈版的寫入與格式(規格閘)、新增告警閘既有的檢查工具那一半與 SARIF 解析(pitfalls-lint-adapter)、Room 守衛的方法切法本身(room-guard)、測試品質標準的內容(test-quality-cli)
 aliases: []
 about_code:
@@ -52,8 +52,13 @@ summary: |-
   WHY:專案宣告(source_sets)成測試的檔,測試防竄改照舊不當測試;沒看提醒替檔案標測試或正式碼的分類也不讀宣告 [出處:[[Projects/原始碼集專案宣告_計劃]]〈不做〉] [因:測試防竄改的寬判法不併進共用分類,拿掉或改動任何一處都會讓原本認得的變不認得] [代價:測試專用模組放在 src/main 的測試碼被改弱,這一道不會列]
   WHY:單一測試判讀補 tq/conditional-assert:斷言全部落在 if 區塊或回呼(?.let、onSuccess/onFailure、collect 這類)裡、區塊外沒有一句無條件斷言才列;if 鏈最後有 else 且每個分支都有斷言、onSuccess 與 onFailure 緊接成對且兩邊都有斷言、有明確失敗(fail 這類)、@Test(expected=…)、那支檔有超長行時都不判 [出處:[[Projects/測試訊號三條補強_計劃]] 範圍 1;參考模型對拍實驗報告建議 R5] [因:條件不成立或回呼沒被叫到時一個斷言都不跑,測試照樣綠] [不選:只要有一句斷言在條件裡就列(正常的分支斷言大量誤報)] [代價:else 內巢狀 if 跟 else if 判法不一致,方向是少報(寫在標準的抓不到清單)] [test:t_tq_guard_conditional_assert]
   REVISIT:[when-status:Projects/CSharp測試比對_計劃=done][by:2027-06-30] C# 測試防竄改做好時,把 tq/conditional-assert 接到 C# 測試(這次只判 Kotlin/Java,C# 測試整支還不進比對)
+  WHY:新寫的 Kotlin/Java 測試只檢查有值(tq/presence-only)走提醒通道、不另開告警等級:比對一跑完就把它從候選拆出去,下游讀候選的地方都只看到會擋的 [出處:[[Projects/決定分類與等價證據與有值斷言_計劃]] AI 補的決定第 18、19 點] [因:派工詞要只報不擋;照抄已抑制告警的提醒通道,不用逐處改放行、擋下、空樹與關閘的計數] [不選:逐條規則分級(C# 第一版這樣做,設計審四輪沒收斂)] [test:t_tq_guard_presence_only_hint]
+  WHY:tq/presence-only 只看新寫的測試、不放進單一版本規則 [出處:[[Projects/決定分類與等價證據與有值斷言_計劃]] AI 補的決定第 17 點] [因:既有測試把相等比對換成有值由斷言變弱報,單一版本規則對本體改過的也會跑] [test:t_tq_guard_presence_detect]
+  WHY:型錄 TEST-44「測試只檢查有值」接到 tq/presence-only,Kotlin/Java 只提醒、.cs 照 C# 那份會擋 [出處:[[Projects/決定分類與等價證據與有值斷言_計劃]] AI 補的決定第 15、19 點] [因:主人 2026-12-21 派工詞要 Kotlin/Java 只報不擋;C# 那份計劃明寫做成會擋] [代價:同一個 id 兩種語言擋放不同,已請主人複核要不要統一] [test:t_tq_guard_presence_only_hint]
+  PITFALL:有值提醒找 check、expect 時每個命中都把「從那裡到本體結尾」整段重剝、重建括號表,交錯 999 句 check 的判讀是只切句的 160 倍 [出處:代碼審 code-決定分類與等價證據與有值斷言 r3 架構對齊席] [根因:跟上面「單行上限之內仍有三種乘積形狀」同族——每個命中各自往後掃同一段很遠的文字] [修法:括號表整段算一次、每個呼叫只拆自己那一段] [test:t_tq_guard_presence_detect]
 verified_by:
   - "[[Verification/2026-11-02_Android測試防竄改檢查實跑]]"
+  - "[[Verification/決定分類與等價證據與有值斷言_2026-12-21]]"
 ---
 # test-guard
 
