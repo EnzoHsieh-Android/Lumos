@@ -1274,7 +1274,9 @@ class _Recorder:
                 if not objs:
                     return None
                 found += objs
-            return found
+            # 重複的物件(種類、名字、namespace 都一樣)只留第一個:同一支檔被很多段指到時,每段都要把這份清單走一遍,
+            # 一支 4MB 的檔重複同一份設定 3.8 萬次、被 600 段指到,不去重就是兩千多萬次比對;去重不改結果(每段對同一物件做第二次不會多記什麼)
+            return list(dict.fromkeys(found))
         except OSError:
             return None
 
@@ -1373,7 +1375,11 @@ class _Recorder:
                     return None
                 found += objs
             nss, have, by = {}, set(names), {}
-            for kind, name, ns in found:
+            for i, (kind, name, ns) in enumerate(found):
+                # 同一支幾萬個不同物件的檔被幾百段指到時,去重幫不上、每段都要走一遍:每走一批看一次剩餘時間,用完這段記未定(跟讀檔迴圈同一條線)
+                if not i % 4096 and self._left() <= 0.2:
+                    mark("timeout", "時間用完,設定檔裡的物件沒看完,這一段記成未定")
+                    return None
                 dep = kind == "Deployment" and name
                 if dep and name not in have:
                     have.add(name)

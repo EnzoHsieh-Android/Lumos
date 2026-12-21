@@ -22542,9 +22542,13 @@ def _gov_choice_counts(rows):
          # 感染觀測(Projects/選擇點存活分得開的輸入_計劃 範圍 2、RETIRE-IF):四種結果與三類原因各幾筆、每行最新一筆觀測結果、觀測之後被殺掉的行
          "infect": Counter(), "infect_why": Counter(), "infect_last": {}, "infect_killed": set(),
          # 選擇點變異平行(Projects/選擇點變異平行_計劃 範圍 8):帳上有沒有 batch 列、合格平行批與合格單份的每壞法淨秒數(依列序)
-         "has_batch": False, "net_batch": [], "net_single": []}
+         "has_batch": False, "net_batch": [], "net_single": [],
+         # AI 決定翻出與攔下(Projects/統計AI決定翻出與攔下_計劃 範圍 2):放行與殺掉各存一格(讀入序號, …),兩格都在時序號大的是最新處置;
+         # 之後又存活只清殺掉那格,放行照留——壞法最終狀態照最近一次結果(代碼審 r3 正確性 1、2;殺掉蓋掉放行會連放行一起丟,r4 正確性 1)
+         "disp_waive": {}, "disp_kill": {}, "disp_seq": 0}
     rows = _gov_choice_merge_batches(rows)
     for r in rows:
+        c["disp_seq"] += 1
         if r.get("gate") == "lint-new" and r.get("ck_waive"):
             w = r["ck_waive"]
             c["waive"][str(w.get("label") or "?")] += 1
@@ -22557,6 +22561,7 @@ def _gov_choice_counts(rows):
             wk, ts = (w.get("file"), w.get("fp")), str(r.get("ts") or "")
             if wk not in c["row_waive"] or not _loop_ts_newer(c["row_waive"][wk][0], ts):
                 c["row_waive"][wk] = (ts, w.get("row"), str(w.get("label") or "?"))
+                c["disp_waive"][wk] = (c["disp_seq"], str(w.get("label") or "?"), w.get("origin") or "human")   # 跟 row_waive 同一筆;舊帳沒有 origin 讀成 human(同 sit_waive)
         elif r.get("gate") == _CHOICE_KILL_GATE:
             _gov_choice_count_one(c, r, r.get("ck") or {}, r.get("kind"))
     return c
@@ -22745,6 +22750,7 @@ def _gov_choice_count_verdict(c, r, ck):
         c["cov_rerun"].add(key)
     if v == "survived":
         c["ever"].add(key)
+        c["disp_kill"].pop(key, None)     # 殺掉之後又存活:那筆殺掉不再是處置(放行在另一格,照留)
     elif v == "killed":
         _gov_choice_count_killed(c, r, ck, key)
     elif v == "no_result":
@@ -22764,6 +22770,7 @@ def _gov_choice_count_killed(c, r, ck, key):
         c["infect_killed"].add(key)
     if key in c["ever"]:
         c["after"]["寫回規格" if r.get("via") == _SITUATION_RULE_SOURCE else "補測試後殺掉"] += 1
+    c["disp_kill"][key] = (c["disp_seq"], r.get("via"))
     if ck.get("killing_test"):
         c["test_files"].setdefault(ck["killing_test"], set()).add(ck.get("file"))
 
@@ -22812,6 +22819,118 @@ def _render_gov_choice(rows):
             print(f"      {_kill_esc(row)[:20]}:壞法 {d['mut']}、殺掉 {d['killed']}、存活 {d['survived']}、跑不出結果 {d['no_result']};放行 {_kill_esc(w)}")
         if norow:
             print(f"      沒有列號的放行 {norow}")
+
+
+_GAD_HEAD = "  AI 自己做的決定被翻出、被攔下(Projects/統計AI決定翻出與攔下_計劃;主人 2026-12-15 定的主尺"
+
+
+def _gov_ai_lists(env):
+    """AI 決定清單那一半(Projects/統計AI決定翻出與攔下_計劃 範圍 1)→ dict 或 None(專案根目錄沒有清單資料夾)。
+    一份計劃的題 = 動工前與寫完後兩份清單裡「題號或它指認的舊題號」的聯集;回答照計劃〈需求原話〉,同一題以後面那筆為準(_sd_answers)。
+    清單讀不懂(含計劃欄位不是字串)的只算份數;找得到清單、找不到或讀不了計劃的,題數照列、分類算不出來。
+    資料夾路徑不安全(例如符號連結)回 {"unsafe": True}:沒讀,不是沒有。"""
+    rr = _vault_repo_root(env)
+    d = Path(rr) / _SD_DIR
+    if _repo_path_unsafe(rr, _SD_DIR, dirs=True):
+        return {"unsafe": True}
+    if not d.is_dir():
+        return None
+    stems = {}
+    for p in sorted(d.iterdir()):
+        m = re.fullmatch(r"(.+)\.(" + "|".join(_SD_KIND_ZH) + r")\.json", p.name)      # 檔名格式同 _sd_load
+        if m and p.is_file():
+            stems.setdefault(m.group(1), []).append(m.group(2))
+    out = {"plans": 0, "items": 0, "wrong": 0, "ok": 0, "open": 0, "bad": 0, "lost": 0, "lost_items": 0}
+    for st in sorted(stems):
+        got = [_sd_load(rr, f"{st}.md", k) for k in stems[st]]
+        docs = [doc for doc, _w in got if doc and isinstance(doc.get("plan"), str)]      # 讀檔檢查不驗計劃欄位;不是字串的跟讀不懂同一類
+        out["bad"] += len(got) - len(docs) - sum(1 for doc, why in got if not doc and not why)
+        if not docs:
+            continue
+        ids = {i for doc in docs for i in _sd_by_item(doc)}
+        rel = docs[0]["plan"]
+        try:
+            text = (env.vault / rel).read_text(encoding="utf-8-sig") if rel in env.notes else None
+        except (OSError, UnicodeDecodeError):
+            text = None
+        if text is None:
+            out["lost"] += 1
+            out["lost_items"] += len(ids)
+            continue
+        said = {i: q["answer"]["as_is"] for i, q in _sd_answers(_so_quotes(text)[1]).items()}
+        out["plans"] += 1
+        out["items"] += len(ids)
+        out["wrong"] += sum(1 for i in ids if said.get(i) is False)
+        out["ok"] += sum(1 for i in ids if said.get(i) is True)
+        out["open"] += sum(1 for i in ids if i not in said)
+    return out
+
+
+def _gov_ai_layer1(rows):
+    """選擇點存活那一半(範圍 2)→ dict:每行最新一筆判讀是第 1 層(規格沒寫)的行,依那一行最新一筆處置(_gov_choice_counts 的放行格與殺掉格,序號大的算)分一類:
+    人裁寫回殺掉、人放行不是需求、人放行其他標籤、AI 放行、其他方式殺掉、沒有處置紀錄;另數最新判定是存活、沒有判讀或最新判讀是撤回的行。"""
+    from collections import Counter
+    c = _gov_choice_counts(rows)
+    keys = [k for k, n in c["layer_last"].items() if n == 1]
+    kinds = Counter()
+    for k in keys:
+        w, kl = c["disp_waive"].get(k), c["disp_kill"].get(k)
+        if w is None and kl is None:
+            kinds["none"] += 1
+        elif w is None or (kl is not None and kl[0] > w[0]):
+            kinds["ruled" if kl[1] == _SITUATION_RULE_SOURCE else "aikill"] += 1
+        else:
+            kinds["aiwaive" if w[2] == "ai" else "notreq" if w[1] == "不是需求" else "notdec"] += 1
+    unjudged = sum(1 for k, v in c["last_v"].items() if v == "survived" and not c["layer_last"].get(k))
+    return {"n": len(keys), "kinds": kinds, "unjudged": unjudged}
+
+
+def _render_gov_ai_decisions(env, rows, node):
+    """gov --stats 的 AI 決定翻出與攔下段(Projects/統計AI決定翻出與攔下_計劃)。只印不擋;帳上沒有的數一律印算不出來加原因,不印 0。
+    rows 是 cmd_gov 的去重列(照 --since 窗口);清單那一半讀檔、不分窗口。帶節點縮限時只印一行。"""
+    print()
+    if node:
+        print(_GAD_HEAD + "):已縮限到單篇,這段不算(要看全庫拿掉節點)")
+        return
+    print(_GAD_HEAD + ";只印絕對數,漏掉的總數拿不到所以不印比率):")
+    # 唯讀報表的附帶段:一半算到一半出意外只講那一半,另一半照算、不讓整個 gov 失敗(同 _sd_points 的附帶資訊寫法;代碼審 r1 正確性 1、r2 正確性 2)
+    try:
+        _render_gov_ai_lists_line(env)
+    except Exception as e:
+        print(f"    AI 決定清單:算不出來({_so_show(f'{e.__class__.__name__}: {e}', 160)});唯讀統計,不影響推送與任何判定")
+    try:
+        _render_gov_ai_choice_lines(rows)
+    except Exception as e:
+        print(f"    選擇點存活:算不出來({_so_show(f'{e.__class__.__name__}: {e}', 160)});唯讀統計,不影響推送與任何判定")
+    print("    沒被翻出的 AI 決定:算不出來(要拿完整需求逐條對照才知道漏了幾個,只有封存答案的實驗做得到;所以這段不印攔下率)")
+
+
+def _render_gov_ai_lists_line(env):
+    """清單那一行(範圍 1)。"""
+    lists = _gov_ai_lists(env)
+    if lists and lists.get("unsafe"):
+        print(f"    AI 決定清單:算不出來(專案根目錄的 {_SD_DIR} 路徑不安全,例如是符號連結,沒有讀)")
+    elif lists is None or not (lists["plans"] or lists["bad"] or lists["lost"]):
+        print(f"    AI 決定清單:還沒有計劃收過清單(專案根目錄的 {_SD_DIR} 沒有清單檔)")
+    else:
+        tail = (f";讀不懂的清單 {lists['bad']} 份(題數算不出來)" if lists["bad"] else "") + (
+            f";找不到計劃的清單 {lists['lost']} 份({lists['lost_items']} 題,錯了要改、默許、還沒回答都算不出來)" if lists["lost"] else "")
+        print(f"    AI 決定清單(不分 --since):{lists['plans']} 份計劃收過清單、翻出 {lists['items']} 題;錯了、要改(人答另有說法){lists['wrong']}、"
+              f"默許(人明確答照這樣;只代表人點頭,看不出 AI 判得對不對){lists['ok']}、還沒回答 {lists['open']}(問了沒答與排在五題之外、還沒問到的分不開:先問的五題每次照還沒答的重挑,問過哪幾題帳上沒記){tail}")
+
+
+def _render_gov_ai_choice_lines(rows):
+    """選擇點那一到三行(範圍 2)。"""
+    ly = _gov_ai_layer1(rows)
+    more = f";另有存活 {ly['unjudged']} 行還沒判讀,翻出了沒有算不出來" if ly["unjudged"] else ""
+    if not ly["n"]:
+        print(f"    選擇點存活(照 --since 窗口):窗口內帳上沒有判成第 1 層的存活{more}")
+    else:
+        k = ly["kinds"]
+        print(f"    選擇點存活(照 --since 窗口;每行最新一筆判讀是第 1 層「規格沒寫」):翻出 {ly['n']} 行;默許:人裁寫回規格 {k['ruled']}、人放行「不是需求」{k['notreq']};"
+              f"人判不算決定(等價、不適用){k['notdec']};不算人裁:AI 放行 {k['aiwaive']}、AI 補測試殺掉 {k['aikill']};沒有處置紀錄 {k['none']}{more}")
+        print("      錯了、要改:算不出來(人說要改時改的是程式,那一行的存活就不再出現,帳上沒有紀錄;跟清單併成同一題的,算在清單那一行)")
+        print(f"      還沒裁:算不出來(沒有處置紀錄的 {k['none']} 行裡,還沒問的和人說要改、程式已改掉的分不開)")
 
 
 def _render_gov_choice_ruled(rows):
@@ -23639,7 +23758,7 @@ def cmd_gov(env, node=None, since_days=90, full=False, stats=False, nags=0):
                             # 第五段計劃:缺 merge_isolated 讀成空字典
                             "merge_isolated": d.get("merge_isolated") or {}} if d.get("kind") == "run" else {}))}
             if d.get("gate") == "choice-kill" else {}),
-         **({"ck_waive": {k: d.get(k) for k in ("label", "row", "decl", "file", "fp", "clause")}}
+         **({"ck_waive": {k: d.get(k) for k in ("label", "row", "decl", "file", "fp", "clause", "origin")}}
             if (d.get("kind"), d.get("scope")) == ("waived", "choice-kill") else {}),
          "loop": d.get("loop") if d.get("gate") == "fix-check" else None,
          "round": d.get("round") if d.get("gate") == "fix-check" else None,
@@ -23835,6 +23954,7 @@ def cmd_gov(env, node=None, since_days=90, full=False, stats=False, nags=0):
                           canary_log=docs / ".canary-log.jsonl")
         # 每席 token 段不放進 _render_gov_stats:它窗口內無資料會提前結束(計劃範圍 2);節點縮限在函式裡判(cmd_gov 複雜度不再加)
         _render_gov_seat_tokens(canary_all, _vault_repo_root(env), node=node)
+        _render_gov_ai_decisions(env, ded, node)
     return 0
 
 
@@ -99387,7 +99507,8 @@ def cmd_choice_points(env, diff=None, branch=None, repo=None):
         print(_choice_gen_text(len(res["generated"])))
     decs, dec_notes = _sd_points(env, rr, rng, at_sha, view)
     view["merge"] = (lambda asks: _sd_merge_asks(asks, decs)) if decs else None      # 合成一份在這裡接上,整理文字的那幾支不認得決定
-    for ln in [*dec_notes, *_choice_points_human(view), *_choice_watch_lines(_choice_watch(view))]:
+    view.update(hints=res.get("hints"), infect=infect)   # 〈AI 草擬〉的建議輸入借存活提示(Projects/選擇點存活草擬補條款與補測試_計劃)
+    for ln in [*dec_notes, *_choice_points_human(view), *_choice_points_draft(view), *_choice_watch_lines(_choice_watch(view))]:
         print(ln)
     rc = _choice_points_unverified(res["unverified"])
     for lang, why in t_bad:   # 另一個語言算得出來的部分已照列;表壞的那個語言照原本表壞的離開碼結束
@@ -99399,9 +99520,279 @@ def _choice_points_human(view):
     """choice-points 的〈要人處理的〉:帳上是存活的每一行(連同判讀狀態)交 _choice_human_lines 整理。帳讀不了 → 一行照實講。"""
     if view.get("err"):
         return [f"要人處理的:這次判不了({_kill_esc(str(view['err']))[:160]})"]
-    disp, segs, ctx = view.get("disp") or {}, view.get("segs") or {}, view.get("ctx")
-    rows = [(x, (segs.get((x["file"], x["fp"])) or (None,))[0]) for x in view["lines"] if disp.get((x["file"], x["fp"])) == "survived"]
-    return _choice_human_lines(rows, ctx, _choice_clause_ok_here(view["rr"], ctx) if ctx is not None else None, view.get("merge"))
+    ctx = view.get("ctx")
+    return _choice_human_lines(_choice_survived_rows(view), ctx, _choice_clause_ok_here(view["rr"], ctx) if ctx is not None else None, view.get("merge"))
+
+
+def _choice_survived_rows(view):
+    """帳上是存活的每一行連同判讀狀態 → [(行, 判讀狀態或 None)…];〈要人處理的〉與〈AI 草擬〉共用同一份。"""
+    disp, segs = view.get("disp") or {}, view.get("segs") or {}
+    return [(x, (segs.get((x["file"], x["fp"])) or (None,))[0]) for x in view["lines"] if disp.get((x["file"], x["fp"])) == "survived"]
+
+
+# ── 選擇點存活草擬補條款與補測試(Projects/選擇點存活草擬補條款與補測試_計劃):choice-points 在〈要人處理的〉之後印〈AI 草擬〉──
+# 只印、不寫檔、不記帳。第 2 層印子條款草稿(條款文字只引判讀從正文引的那一句,不合句式只套固定外殼,不替需求加料)與邊界測試骨架;
+# 第 3 層照條款分組,每條條款每種語言一支測試骨架。父條款候選、條款文字檢查、建議輸入都借寫回指令與存活提示既有的那幾支,不另寫一套。
+_CHOICE_DRAFT_HEAD = ("AI 草擬(只印、不寫入;人確認依據之後才寫——子條款建議用印出的寫回指令寫,會記人裁帳;"
+                      "前 6 格是顯示用的縮排,貼的時候拿掉):")
+_CHOICE_DRAFT_ORIGIN_ZH = {"human": "人說的", "before": "原本就這樣", "ai": "AI 定的"}   # 依據分類(〈出處舉證〉三類;AI 補的照需求原話叫 AI 定的)
+_CHOICE_DRAFT_AI_WARN = "⚠ 依據是 AI 寫的、還沒有人確認;貼之前先問人這真的是需求"
+_CHOICE_DRAFT_SKIP = (("unjudged", "還沒判讀"), ("pending", "待複核"), ("l1", "第 1 層(照舊問人)"), ("weak", "第 2 層弱依據(照舊問人)"),
+                      ("l4", "第 4 層(等人放行)"), ("unread", "引句或條款讀不到"))
+_CHOICE_DRAFT_TODO = "AI 草擬:人確認依據後補上呼叫與斷言"
+_CHOICE_DRAFT_PAD = "      "             # 可貼那一行與骨架前面的顯示縮排(段頭講明貼的時候拿掉)
+# 驗法(〈範圍〉7):新測試在原程式綠、套上那個壞法紅、還原後綠;套壞法與還原交給既有的 choice-kill --only(殺掉才記帳)
+_CHOICE_DRAFT_VERIFY = "    驗法:測試貼好、綁到條款之後,先在原程式跑一次要綠;再跑下面這行(工具套上壞法跑守的測試、跑完自動還原),要紅才記成殺掉:"
+
+
+def _choice_draft_verify(xs):
+    """驗法那兩行(說明加只重跑這幾行壞法的指令,_choice_rerun_only)。"""
+    return [_CHOICE_DRAFT_VERIFY, _CHOICE_DRAFT_PAD + _kill_esc(_choice_rerun_only(xs))]
+
+
+def _choice_draft_split(rows):
+    """存活 [(行, 判讀狀態或 None)…] → (第 2 層要草擬的 [(行, 狀態)…], 第 3 層 {(計劃, 條款): [(行, 狀態)…]}(照計劃、條款號排), 不草擬的 {類: [行…]})。
+    分層照〈要人處理的〉那一支(_choice_human_split),草稿只多兩類不草擬:待複核(依據變了,先重判)、第 2 層判讀引的那一項讀不到。每個存活恰好落在一處。"""
+    skip = {k: [] for k, _n in _CHOICE_DRAFT_SKIP}
+    skip["pending"] = [x for x, st in rows if st is not None and st["pending"]]
+    h = _choice_human_split([(x, st) for x, st in rows if st is None or not st["pending"]])
+    for a in h["asks"]:
+        skip["weak" if a["weak"] else "l1"] += [x for x, _st in a["rows"]]
+    for k, cat in (("l4", "equiv"), ("unjudged", "unjudged"), ("unread", "unread")):
+        skip[k] += [x for x, _st in h[cat]]
+    body = [(x, st) for x, st in h["body"] if _choice_layer_cite_item(st["doc"], 2) is not None]
+    skip["unread"] += [x for x, st in h["body"] if _choice_layer_cite_item(st["doc"], 2) is None]
+    return body, h["clauses"], skip
+
+
+def _choice_draft_clause_text(quote, where, src):
+    """引句 → (條款文字, None) 或 (None, 原因)。合寫回指令的條款檢查就照原句;不合就套固定外殼「系統 應 符合<出處><段>這一句:「引句」」
+    (src 是引句不在目標計劃時的出處節點名,否則空字串),外殼以外不多任何字;外殼也不合格回原因。"""
+    q = str(quote or "")
+    if _kill_esc(q) != q:   # 印出來會變成跳脫碼(\u0009 這種),照貼就多了原句沒有的字(代碼審 r2)
+        return None, "引句含控制字元或看不見的字元,印出來會變成跳脫碼、照貼就不是原句"
+    if _situation_rule_clause_problem(q) is None:
+        return q, None
+    shell = f"系統 應 符合{src}{where}這一句:「{q}」"
+    why = _situation_rule_clause_problem(shell)
+    return (shell, None) if why is None else (None, why)
+
+
+def _choice_draft_origin(d, b, text):
+    """第 2 層的依據分類:引句不在判讀的計劃裡(家節點旁證)→ before;段名是〈需求原話〉而且引句落在那份計劃(text)某一筆算數的原話裡 → human;
+    其餘(計劃其他段、段名寫〈需求原話〉但對不到人說的那一筆)→ ai。算不算數照〈出處舉證〉讀原話那一支(
+    _so_quotes:AI 署名、註解掉、日期不對、沒有引用行的都不算),比對前兩邊都去掉空白(_so_flat)。"""
+    if b.get("plan") not in (d.get("plans") or []):
+        return "before"
+    q = _so_flat(str(b.get("quote") or ""))
+    if str(b.get("where") or "").strip().strip("〈〉") != "需求原話" or not q or not text:
+        return "ai"
+    _has, quotes, _bad = _so_quotes(text)
+    return "human" if any(q in _so_flat(r["text"]) for r in quotes) else "ai"
+
+
+def _choice_draft_taken(names, text):
+    """把計劃裡已綁的測試名([test:] 回指)記進這一次用過的名字,建議名才不會跟計劃已有的撞(代碼審 r2)。"""
+    names.update(t for r in _clause_rows_noindex(text or "") for t in r.get("refs") or [])
+
+
+def _choice_draft_test_name(lang, file, tag, names):
+    """建議的測試名:Kotlin `<檔名小寫開頭><tag>Boundary`、C# `<檔名>_<tag>_Boundary`(tag 是 Line<行> 或條款號)。只是建議,人可以改。
+    檔名數字開頭時前面補 Case(識別字不能數字開頭);names 是這一次已經建議過的名字,撞名就在尾巴加 2、3…(C# 加 _2),用過的記進 names。"""
+    stem = re.sub(r"\W", "", Path(str(file)).stem) or "Case"
+    stem = f"Case{stem}" if stem[0].isdigit() else stem
+    cs = lang == "csharp"
+    base = f"{stem[0].upper()}{stem[1:]}_{tag}_Boundary" if cs else f"{stem[0].lower()}{stem[1:]}{tag}Boundary"
+    name, n = base, 2
+    while name in names:
+        name, n = f"{base}{'_' if cs else ''}{n}", n + 1
+    names.add(name)
+    return name
+
+
+def _choice_draft_skel(lang, name, notes):
+    """測試骨架 → 行清單(不含顯示縮排):Kotlin JUnit 本體 TODO、C# xUnit 本體丟 NotImplementedException,兩種都先紅;notes 寫成 // 單行註解(已跳脫)。"""
+    com = [f"    // {n}" for n in notes]
+    if lang == "csharp":
+        return ["[Fact]", f"public void {name}()", "{", *com, f'    throw new NotImplementedException("{_CHOICE_DRAFT_TODO}");', "}"]
+    return ["@Test", f"fun {name}() {{", *com, f'    TODO("{_CHOICE_DRAFT_TODO}")', "}"]
+
+
+def _choice_draft_input(x, st, hints, infect):
+    """建議輸入那一句:借存活提示(_choice_hint_lines,類別提示、建議邊界值、隨感染觀測換句);沒有就叫人造一筆讓改壞前後分得開的輸入。"""
+    obs = (infect or {}).get((x["file"], x["fp"]))
+    got = _choice_hint_lines(x.get("mutant"), hints, obs[0] if obs else None)
+    if got:
+        return got[0].strip().removeprefix("怎麼殺掉它:")
+    d = st["doc"]
+    return f"造一筆讓改壞前「{_choice_layer_show(d.get('before'))}」、改壞後「{_choice_layer_show(d.get('after'))}」分得開的輸入"
+
+
+def _choice_draft_expect(x, st):
+    d, ident = st["doc"], ((x.get("mutant") or {}).get("identity") or {})
+    return (f"預期:{_choice_layer_show(d.get('before'))};改成 `{_choice_layer_show(str(ident.get('new') or '').strip())}` 後會變成"
+            f"{_choice_layer_show(d.get('after'))},這支要紅")
+
+
+def _choice_draft_nocand(st, extra):
+    """沒有父條款候選時的原因句(白話,不印狀態代碼)。"""
+    if st in ("ok", "stale"):
+        return "經過這一行的條款都不在這份計劃"
+    if isinstance(extra, str) and extra.strip():
+        return extra
+    return {"none": "沒有候選來源", "no-clause": "範圍項底下沒有條款", "truncated": "帳上經過的條款清單被截斷"}.get(st, "候選算不出來")
+
+
+def _choice_draft_scope_hits(x, seg, ctx, guard, prel):
+    """沒有唯一父條款時用的範圍項(範圍提示路一、路二,只取目標計劃)→ [範圍項編號…]。"""
+    live = [p for p in (guard or {}).get("live") or [prel]]
+    hits = _choice_scope_route1(seg or (None, None, False), ctx, live)
+    if not hits and guard and guard.get("tenv") is not None:
+        hits = _choice_scope_route2(x, ctx, guard, live)
+    return sorted({n for p, n in hits if p == prel})
+
+
+def _choice_draft_body(x, st, seg, ctx, guard, hints, infect, run):
+    """一個第 2 層存活的子條款草稿與邊界測試骨架 → 行清單(縮排四格起)。run:這一次的共用狀態(每份計劃到目前為止的試插全文、用過的測試名、可貼幾份)。"""
+    show, d = _choice_layer_show, st["doc"]
+    b = _choice_layer_cite_item(d, 2)
+    plans = d.get("plans") or []
+    prel = b.get("plan") if b.get("plan") in plans else (plans[0] if len(plans) == 1 else None)
+    origin = _choice_draft_origin(d, b, ctx.text_of(b.get("plan")) if ctx is not None and b.get("plan") in plans else None)
+    src = "" if b.get("plan") == prel else _choice_plan_short(b.get("plan"))
+    out = [f"    依據:{show(_choice_plan_short(b.get('plan')))}{show(b.get('where'))}「{show(b.get('quote'))}」(依據分類:{_CHOICE_DRAFT_ORIGIN_ZH[origin]})"]
+    if origin == "ai":
+        out.append(f"    {_CHOICE_DRAFT_AI_WARN}")
+    lang = _choice_lang_of(x["file"])
+    text = run["text"].get(prel) or (ctx.text_of(prel) if prel and ctx is not None else None)
+    _choice_draft_taken(run["names"], text)
+    name = _choice_draft_test_name(lang, x["file"], f"Line{x['line']}", run["names"])
+    clause, why = _choice_draft_clause_text(b.get("quote"), str(b.get("where") or ""), src)
+    if clause is None:
+        out.append(f"    引句放不進條款:{show(why)};請人照引句自己寫條款")
+    elif text is None:
+        out.append(f"    要寫進哪份計劃:{show('、'.join(_choice_plan_short(p) for p in plans)) or '判讀沒列計劃'}(讀不到或不只一份,請人選)")
+    else:
+        run["text"][prel] = text
+        out += _choice_draft_paste(x, seg, ctx, guard, prel, run, clause, name)
+    notes = [f"AI 草擬:依據 {show(_choice_plan_short(b.get('plan')))}{show(b.get('where'))}「{show(b.get('quote'))}」"
+             f"(依據分類:{_CHOICE_DRAFT_ORIGIN_ZH[origin]})", f"輸入:{_choice_draft_input(x, st, hints, infect)}", _choice_draft_expect(x, st)]
+    return (out + [f"    邊界測試骨架({_CHOICE_LANGS[lang]['label'] if lang else '語言不明,照 Kotlin 寫'}):"]
+            + [_CHOICE_DRAFT_PAD + ln for ln in _choice_draft_skel(lang, name, notes)] + _choice_draft_verify([x]))
+
+
+def _choice_draft_paste(x, seg, ctx, guard, prel, run, clause, name):
+    """父條款、可貼那一行與寫回指令。那一行不自己拼:拿寫回指令的試插(_situation_rule_insert)在這份計劃「到目前為止的試插全文」
+    (run["text"][prel])上插一次,條款號、縮排、父條款的範圍回指、會不會擋都照它;插好的全文記回去,同一次下一份接著插,號碼依序往下排。
+    父條款候選與自動帶照寫回指令那兩支(_situation_rule_point_cands、_situation_rule_auto_ok),候選清單照它的限量顯示(_situation_rule_cand_list)。
+    寫成頂層時寫回指令帶 --parent none(跟印的那一行同一個位置),範圍提示恰好一項才在可貼那一行補 [scope:N],並講明寫回指令頂層不寫它。"""
+    show, text = _choice_layer_show, run["text"][prel]
+    info = {"ent": {"reach": (seg or (None, None, False))[1]}, "seg": seg}
+    st, pairs, extra, _scope = _situation_rule_point_cands((guard or {}).get("tenv"), info, x, prel, text)
+    parent = pairs[0][0] if _situation_rule_auto_ok(st, pairs) else None
+    if parent is not None:
+        out = [f"    父條款:{parent}(候選只有這一條)"]
+    elif pairs:
+        note, rows = _situation_rule_cand_list(pairs, _situation_rule_parent_show(text), text, clause)
+        out = [f"    父條款候選({show(note)};要掛在其中一條底下,寫回時把 --parent none 換成那一條):",
+               *(f"    {_kill_esc(r)}" for r in rows.splitlines())]
+    else:
+        out = [f"    沒有父條款候選({show(_choice_draft_nocand(st, extra))});下面寫成頂層,要掛在某條底下就把 --parent none 換成那一條"]
+    new, cid, why = _situation_rule_insert(text, clause, name, parent=parent)
+    if new is None:
+        return [*out, f"    寫回指令會擋:{show(why)};這一份沒有可貼的那一行"]
+    run["text"][prel], run["pasted"] = new, run["pasted"] + 1
+    line = _note_lines(new)[{r["id"]: r for r in _clause_rows_noindex(new)}[cid]["line"] - 1]
+    hits = [] if parent is not None else _choice_draft_scope_hits(x, seg, ctx, guard, prel)
+    if len(hits) == 1:
+        line += f" [scope:{hits[0]}]"
+        out.append(f"    (寫回指令寫成頂層時不帶 [scope:{hits[0]}],寫完照下面那一行補上)")
+    cmd = (f"lumos situation-rule --point {_sh_quote(str(x['file']) + ':' + str(x['line']))} --plan {_sh_quote(_choice_plan_short(prel))} "
+           f"--clause {_sh_quote(clause)} --test {_sh_quote(name)} --parent {parent or 'none'}")
+    return [*out, f"    子條款(貼進 {show(_choice_plan_short(prel))} 的〈驗收條款〉" + (f",{parent} 底下" if parent else ",頂層") + f";條款號 {cid} 是預覽):",
+            _CHOICE_DRAFT_PAD + _kill_esc(line), f"    寫回:{_kill_esc(cmd)}"]
+
+
+def _choice_draft_clause(key, rows, ctx, okc, hints, infect, names):
+    """一條條款底下第 3 層存活的測試骨架(每種語言一支)→ 行清單(縮排四格起)。names:這一次用過的測試名(撞名加尾碼)。"""
+    show = _choice_layer_show
+    plan, cid = key
+    b = _choice_layer_cite_item(rows[0][1]["doc"], 3) or {}
+    ok = okc is not None and okc.ok(plan, cid)
+    origin = "human" if ok else "ai"
+    kind = _choice_clause_kind(key, ctx) if ctx is not None else "other"
+    out = [f"    依據:條款 {cid}「{show(b.get('quote'))}」(依據分類:{_CHOICE_DRAFT_ORIGIN_ZH[origin]}"
+           + (",條款有人確認的紀錄)" if ok else ",條款沒有人確認的紀錄)")]   # 不用〈要人處理的〉那句 ⚠ 的原字:別處靠數那句判斷
+    if not ok:
+        out.append(f"    {_CHOICE_DRAFT_AI_WARN}")
+    _choice_draft_taken(names, ctx.text_of(plan) if ctx is not None else None)
+    langs = {}
+    for x, st in rows:
+        langs.setdefault(_choice_lang_of(x["file"]), []).append((x, st))
+    for lang, xs in langs.items():
+        name = _choice_draft_test_name(lang, xs[0][0]["file"], cid, names)
+        notes = [f"AI 草擬:守條款 {show(_choice_plan_short(plan))}#{cid}「{show(b.get('quote'))}」"]
+        for x, st in xs:
+            notes.append(f"存活 {show(x['file'])}:{x['line']}:輸入 {_choice_draft_input(x, st, hints, infect)};{_choice_draft_expect(x, st)}")
+        out.append(f"    寫好後綁到這條條款:在 {cid} 那一行加上 [test:{name}]" + ("(這條現在只標人工驗,綁上自動測試就不用整條放行)" if kind == "manual" else ""))
+        out.append(f"    測試骨架({_CHOICE_LANGS[lang]['label'] if lang else '語言不明,照 Kotlin 寫'}):")
+        out += [_CHOICE_DRAFT_PAD + ln for ln in _choice_draft_skel(lang, name, notes)]
+    return out + _choice_draft_verify([x for x, _st in rows])
+
+
+def _choice_draft_lines(rows, ctx, segs, hints=None, infect=None, guard=None, okc=None):
+    """〈AI 草擬〉→ 行清單;沒有存活回空清單。rows 同 _choice_human_lines;segs {(檔, 行指紋): _choice_seg_fill 那一格};每種最多 _CHOICE_ASK_TOP 份,
+    其餘列位置;最後一行數可貼的子條款幾份(寫回指令試插會擋的、引句放不進條款的、不知道寫哪份計劃的不算)、測試骨架幾條、哪幾類沒產。
+    單一份算不出來(例外)只講一句,不讓整段失敗。"""
+    if not rows:
+        return []
+    body, clauses, skip = _choice_draft_split(rows)
+    for key in [k for k in clauses if ctx is None or _choice_clause_kind(k, ctx) == "gone"]:   # 引的條款在計劃裡已不在:沒有東西可掛
+        skip["unread"] += [x for x, _st in clauses.pop(key)]
+    run = {"text": {}, "names": set(), "pasted": 0}
+    out = [_CHOICE_DRAFT_HEAD, *_choice_draft_body_all(body, segs, ctx, guard, hints, infect, run),
+           *_choice_draft_clause_all(clauses, ctx, okc, hints, infect, run["names"])]
+    miss = "、".join(f"{n} {len(skip[k])}" for k, n in _CHOICE_DRAFT_SKIP if skip[k])
+    out.append(f"  草稿:可貼的子條款 {run['pasted']} 份、測試骨架照條款 {min(len(clauses), _CHOICE_ASK_TOP)} 條;沒產草稿:{miss or '沒有'}")
+    return out
+
+
+def _choice_draft_body_all(body, segs, ctx, guard, hints, infect, run):
+    """第 2 層那幾份(前 _CHOICE_ASK_TOP 份全印、其餘列位置;單一份出例外只講一句)。"""
+    out = []
+    for i, (x, st) in enumerate(body[:_CHOICE_ASK_TOP], 1):
+        out.append(f"  第 2 層 子條款草稿 {i}/{len(body)}:{_choice_locs([x])}")
+        try:
+            out += _choice_draft_body(x, st, segs.get((x["file"], x["fp"])), ctx, guard, hints, infect, run)
+        except Exception as e:
+            out.append(f"    這一份草稿算不出來({e.__class__.__name__})")
+    if body[_CHOICE_ASK_TOP:]:
+        out.append(f"  第 2 層其餘 {len(body) - _CHOICE_ASK_TOP} 個(草稿沒印,處理完前面的再跑):{_choice_locs([x for x, _st in body[_CHOICE_ASK_TOP:]])}")
+    return out
+
+
+def _choice_draft_clause_all(clauses, ctx, okc, hints, infect, names):
+    """第 3 層那幾份(照條款;前 _CHOICE_ASK_TOP 條全印、其餘列條款;單一份出例外只講一句)。"""
+    out, keys = [], list(clauses)
+    for i, key in enumerate(keys[:_CHOICE_ASK_TOP], 1):
+        rs = clauses[key]
+        out.append(f"  第 3 層 測試骨架 {i}/{len(keys)}:條款 {_kill_esc(_choice_clause_name(key))} 底下 {len(rs)} 個存活")
+        try:
+            out += _choice_draft_clause(key, rs, ctx, okc, hints, infect, names)
+        except Exception as e:
+            out.append(f"    這一份草稿算不出來({e.__class__.__name__})")
+    if keys[_CHOICE_ASK_TOP:]:
+        out.append(f"  第 3 層其餘 {len(keys) - _CHOICE_ASK_TOP} 條條款(草稿沒印):{'、'.join(_kill_esc(_choice_clause_name(k)) for k in keys[_CHOICE_ASK_TOP:])}")
+    return out
+
+
+def _choice_points_draft(view):
+    """choice-points 的〈AI 草擬〉:同〈要人處理的〉那一批存活(帳讀不了就不印,〈要人處理的〉已經講過)。"""
+    if view.get("err"):
+        return []
+    ctx = view.get("ctx")
+    okc = _choice_clause_ok_here(view["rr"], ctx) if ctx is not None else None
+    return _choice_draft_lines(_choice_survived_rows(view), ctx, view.get("segs") or {}, hints=view.get("hints"), infect=view.get("infect"), guard=view.get("guard"), okc=okc)
 
 
 def _choice_points_unverified(bad):
@@ -101675,6 +102066,13 @@ _CHOICE_LAYER_QUOTE_RAW = 600                    # 引句原始字元上限(夾�
 _CHOICE_LAYER_REASON_MIN = 10                    # 第 4 層理由、撤回理由至少幾個實字
 _CHOICE_LAYER_DOC_MAX = 64 * 1024                # 判讀檔單份上限(寫端與讀端同一個數)
 _CHOICE_LAYER_SHOW = 200                         # 引句、問題、理由印出前截到幾個字
+
+
+def _choice_layer_show(s):
+    """判讀寫的字(引句、問題、改壞前後)印出前清過再截到 _CHOICE_LAYER_SHOW 字;〈要人處理的〉、判讀材料與〈AI 草擬〉共用這一支。"""
+    return _kill_esc(str(s or ""))[:_CHOICE_LAYER_SHOW]
+
+
 _CHOICE_LAYER_NAMES = {1: "規格沒寫", 2: "正文寫了、條款沒收", 3: "條款寫了、測試沒驗到", 4: "建議等價(要人放行)"}
 _CHOICE_LAYER_KEYS = ("file", "fp", "layer", "before", "after", "basis", "question", "reason", "tried")
 # 第 4 層「等價」要列試過的輸入(Projects/決定分類與等價證據與有值斷言_計劃 AI 補的決定第 9、10 點):每項一組「輸入 → 改壞前 → 改壞後」;
@@ -101938,8 +102336,7 @@ def _choice_layer_cite_item(d, n):
 def _choice_layer_text(st):
     """判讀狀態 → choice-points 與存活清單那一段的字樣(〈範圍〉10);引句、問題、理由過 _kill_esc、截到 _CHOICE_LAYER_SHOW 字。"""
     d, n = st["doc"], st["layer"]
-    def show(s):
-        return _kill_esc(str(s or ""))[:_CHOICE_LAYER_SHOW]
+    show = _choice_layer_show
     b = _choice_layer_cite_item(d, n)
     if n in (2, 3) and b is None:
         tail = "(出處讀不到)"
@@ -105028,8 +105425,7 @@ def _choice_layer_weak(d):
 
 def _choice_ask_question(d):
     """一題的問句(印出前清過):第 1 層是判讀寫的業務問題;第 2 層弱依據把引到的每一句都列出來問是不是真的需求。"""
-    def show(s):
-        return _kill_esc(str(s or ""))[:_CHOICE_LAYER_SHOW]
+    show = _choice_layer_show
     weak = _choice_layer_weak(d)
     if not weak:
         return show(d.get("question")) or "(判讀沒寫問句)"
@@ -105185,8 +105581,7 @@ def _choice_human_row(x, st, pad):
     """〈要人處理的〉裡一個存活:位置(待複核的標在後面)與改壞前後的行為。"""
     d = st["doc"] if st else {}
 
-    def show(s):
-        return _kill_esc(str(s or ""))[:_CHOICE_LAYER_SHOW]
+    show = _choice_layer_show
     return (f"{pad}- {_kill_esc(x['file'])}:{x['line']}" + ("(計劃改過、待複核)" if st and st["pending"] else "")
             + f"  改壞前:{show(d.get('before'))};改壞後:{show(d.get('after'))}")
 
@@ -105508,7 +105903,7 @@ def _lint_waive_clause_write(rr, key, rows, pend, okd, reason, diff):
     print(f"整條放行 {_kill_esc(name)}:底下 {len(rows)} 個存活,每一個都會各自放行(各記一筆):")
     for x, st in rows:
         print(_choice_human_row(x, st, "  "))
-        print(f"    判讀引的條款句:「{_kill_esc(str(_choice_layer_cite_item(st['doc'], 3).get('quote') or ''))[:_CHOICE_LAYER_SHOW]}」")
+        print(f"    判讀引的條款句:「{_choice_layer_show(_choice_layer_cite_item(st['doc'], 3).get('quote'))}」")
     origin = _waive_origin_tty(f"整條放行 {_out_clean(name, 120)},底下 {len(rows)} 個存活;理由 {_out_clean(reason, 200)}——是你本人確認的嗎?[y/N] ")
     if origin is None:
         return 1
@@ -105820,15 +106215,19 @@ def _situation_rule_cands_scope(env, file, text):
     return "ok", sorted(cands, key=lambda c: int(c[0][1:]) if c[0][1:].isdigit() else 0), ""
 
 
-def _situation_rule_point_parent(env, info, x, prel, text, parent, clause=None):
-    """選擇點路徑決定父條款(Projects/選擇點存活寫回成子條款_計劃〈範圍〉5;Projects/選擇點寫回實跑問題修補_計劃〈範圍〉1、3)→ {"parent"(條款編號或 None=頂層),
-    "parent_via", "parent_cands"(寫回當時的候選狀態)[, "parent_listed"], "lines"(確認畫面多印的行)} 或 rc 2(已印)。候選來源照那一行的語言:
-    做逐測試覆蓋的(Kotlin)用覆蓋回指,不做的(C#)用計劃範圍。先算候選、再看 --parent(帶 --parent none 的也記得到當時的狀態)。
-    人指定的不在候選裡不擋、只多印一行;沒指定:有效而唯一的候選自動帶,多條、看不全、過期(stale)就擋下請人指定,沒有候選來源也擋下(列頂層條款給人挑)。
-    父條款合不合格由試插判。clause:這次的條款文字(排序用)。"""
+def _situation_rule_parent_show(text):
+    """父條款候選旁邊印的那條條款文字(反引號裡的代碼照印:剝掉人看不出是哪一條,2026-12-12 實驗專案實跑)→ 函式 show(條款編號) → 字串。
+    寫回指令與 choice-points 的〈AI 草擬〉共用(Projects/選擇點存活草擬補條款與補測試_計劃)。"""
     def show(cid):
         line = _situation_rule_clause_line(text, cid)
-        return _scope_show(_clause_body_of(line, keep_code=True).strip(), _SR_PARENT_SHOW) if line else ""   # 反引號裡的代碼照印:剝掉人看不出是哪一條(2026-12-12 實驗專案實跑)
+        return _scope_show(_clause_body_of(line, keep_code=True).strip(), _SR_PARENT_SHOW) if line else ""
+    return show
+
+
+def _situation_rule_point_cands(env, info, x, prel, text):
+    """選擇點那一行的父條款候選 → (狀態, [(條款編號, 範圍項號或 None)…], 附帶, 候選來源是不是計劃範圍)。候選來源照那一行的語言:
+    做逐測試覆蓋的(Kotlin)用覆蓋回指(info 照 _situation_rule_point_seg),不做的(C#)用計劃範圍(env 是守的測試那一套環境)。
+    算不出來回 bad(候選只是幫人少找一步:照實講、請人指定,不讓呼叫端崩)。寫回指令與〈AI 草擬〉共用這一支。"""
     lang = _choice_lang_of(x["file"])
     scope = not (lang and _CHOICE_LANGS[lang].get("coverage"))
     try:
@@ -105837,8 +106236,24 @@ def _situation_rule_point_parent(env, info, x, prel, text, parent, clause=None):
         else:
             st, cands, extra = _situation_rule_cands_reach(info, prel, text)
             pairs = [(c, None) for c in cands]
-    except Exception as e:   # 候選只是幫人少找一步:算不出來照實講、請人指定,不讓寫回整個崩
+    except Exception as e:
         st, pairs, extra = "bad", [], f"候選算不出來:{e.__class__.__name__} {_kill_esc(str(e))[:120]}"
+    return st, pairs, extra, scope
+
+
+def _situation_rule_auto_ok(st, pairs):
+    """沒帶 --parent 時能不能自動帶父條款:候選有效(不是沒有來源、截斷、算不出來、過期)而且恰好一條。寫回指令與〈AI 草擬〉共用。"""
+    return st not in ("none", "no-clause", "truncated", "bad", "stale") and len(pairs) == 1
+
+
+def _situation_rule_point_parent(env, info, x, prel, text, parent, clause=None):
+    """選擇點路徑決定父條款(Projects/選擇點存活寫回成子條款_計劃〈範圍〉5;Projects/選擇點寫回實跑問題修補_計劃〈範圍〉1、3)→ {"parent"(條款編號或 None=頂層),
+    "parent_via", "parent_cands"(寫回當時的候選狀態)[, "parent_listed"], "lines"(確認畫面多印的行)} 或 rc 2(已印)。候選來源照那一行的語言:
+    做逐測試覆蓋的(Kotlin)用覆蓋回指,不做的(C#)用計劃範圍。先算候選、再看 --parent(帶 --parent none 的也記得到當時的狀態)。
+    人指定的不在候選裡不擋、只多印一行;沒指定:有效而唯一的候選自動帶,多條、看不全、過期(stale)就擋下請人指定,沒有候選來源也擋下(列頂層條款給人挑)。
+    父條款合不合格由試插判。clause:這次的條款文字(排序用)。"""
+    show = _situation_rule_parent_show(text)
+    st, pairs, extra, scope = _situation_rule_point_cands(env, info, x, prel, text)
     cands = [c for c, _n in pairs]
     if parent == "none":
         return {"parent": None, "parent_via": "none-flag", "parent_cands": st, "lines": []}
@@ -105875,6 +106290,13 @@ def _situation_rule_parent_auto(st, pairs, extra, scope, show, text="", clause=N
     """沒帶 --parent 時照候選決定(從 _situation_rule_point_parent 拆出;st、pairs、extra 照兩支候選函式;scope:候選來源是計劃範圍(C#)還是覆蓋回指;
     text、clause:計劃全文與這次的條款文字,排序與列頂層條款用)。只有「有效而且唯一」自動帶;其餘都擋下(rc 2)。"""
     say, label = _situation_rule_say, _SR_CAND_LABELS[bool(scope)]
+    if _situation_rule_auto_ok(st, pairs):
+        cid, n = pairs[0]
+        if scope:
+            return {"parent": cid, "parent_via": "scope", "parent_cands": st,
+                    "lines": [f"父條款 {cid}(計劃範圍:這支檔屬於範圍第 {n} 項,那一項底下的條款都歸在這一條){show(cid)}"]}
+        return {"parent": cid, "parent_via": "reach", "parent_cands": st,
+                "lines": [f"父條款 {cid}(覆蓋回指:這份計劃裡經過這一行的條款都歸在這一條){show(cid)}"]}
     out = "帶 --parent S<n> 指定,或帶 --parent none 寫成最後一條;計劃沒動"
     if st in ("none", "no-clause"):
         return say(_situation_rule_no_source(st, extra, scope, show, text, clause, measured))
@@ -105886,17 +106308,10 @@ def _situation_rule_parent_auto(st, pairs, extra, scope, show, text="", clause=N
     if not pairs:
         return say(f"{old}帳上經過這一行的條款都不在這份計劃(或已不在):{'、'.join(_kill_esc(c) for c in extra[:8])};"
                    f"--plan 換成那份計劃,或{out}")
-    if len(pairs) > 1 or st == "stale":
-        note, rows = _situation_rule_cand_list(pairs, show, text, clause)
-        if st == "stale":
-            return say(f"{old}候選照那一次、不自動帶({note}):\n{rows}\n{out}")
-        return say(f"{label}有 {len(pairs)} 條,解不出唯一的父條款({note}):\n{rows}\n{out}")
-    cid, n = pairs[0]
-    if scope:
-        return {"parent": cid, "parent_via": "scope", "parent_cands": st,
-                "lines": [f"父條款 {cid}(計劃範圍:這支檔屬於範圍第 {n} 項,那一項底下的條款都歸在這一條){show(cid)}"]}
-    return {"parent": cid, "parent_via": "reach", "parent_cands": st,
-            "lines": [f"父條款 {cid}(覆蓋回指:這份計劃裡經過這一行的條款都歸在這一條){show(cid)}"]}
+    note, rows = _situation_rule_cand_list(pairs, show, text, clause)   # 走到這裡只剩多條或過期(有效而唯一的在開頭自動帶了)
+    if st == "stale":
+        return say(f"{old}候選照那一次、不自動帶({note}):\n{rows}\n{out}")
+    return say(f"{label}有 {len(pairs)} 條,解不出唯一的父條款({note}):\n{rows}\n{out}")
 
 
 def _situation_rule_point_pick(env, rr, head, x, prel, text, opts, existing):
@@ -108734,7 +109149,7 @@ HELP_WHEN = {
     "signoff": "業務方點頭了,留簽核痕跡(規則還符不符合業務,測試買不到,要人確認);--expected 簽計劃的預期值表(風險高計劃推送前要簽,風險低等不需要必簽的也可以自願簽;綁整張表的指紋)。",
     "choice-layer": "選擇點存活判讀(Projects/選擇點存活回指條款_計劃):--template 對帳上存活、還沒有有效判讀的行出判讀材料(條款(標有綁測試或人工驗)、預期值表、分段正文、壞法前後、覆蓋分類,另附旁證:改到那支檔的家節點開頭欄位與範圍裡的提交說明,各標可信度;沒有登記家節點時改附內文寫到它檔名的系統筆記;不含已記的層與處置),派全新代理只看材料判四層(規格沒寫/正文寫了條款沒收/條款寫了測試沒驗到/建議等價);<結果.json> --list <編號> 逐筆驗(引句要逐字出自它標的條款或段;旁證要落在單一條目、只撐第 2 層;Projects/選擇點判讀誤報修補_計劃),合格的存判讀檔到 governance/choice-layers/ 並記治理帳、只退不合的那幾筆(rc 1 有退件、2 一筆都沒收;Projects/選擇點減輕人工負擔_計劃);--withdraw <檔>:<行> --reason 撤回。依據變了的判讀標待複核照樣顯示。不改擋不擋。",
     "choice-kill": "選擇點有沒有需求守著:還沒處置的改到的行,把挑到的壞法批次跑碰到的進行中計劃綁的測試(殺掉、編不過、逾時就停),判殺掉、存活或跑不出結果並逐筆記治理帳;存活要人處置(需求缺口 → situation-rule --point … [--parent S<n>] 寫成那條條款底下的子條款、測試太弱 → 補測試、不是需求 → lint-waive choice:)。平台設定 coverage: true 時先逐測試掛 JaCoCo 量基準,每個壞法只跑經過那一行的條款測試、沒有測試經過的行直接記存活並記覆蓋分類(--no-cov 關;--reach-only 只補存活行的覆蓋分類;--cov-audit N 每次抽 N 行沒有條款經過的行照跑全部守的測試,預設 2)。Android 平台(設定 compile_check,預設開)跑測試前先合批編譯這批壞法,編不過的換同一行下一個候選、候選用完的行印沒有可用壞法(不跑、不擋;--no-compile-check 關);C# 平台不支援合批編譯,編不過的壞法記成壞法編不過、要人處置。收尾印〈待看〉:沒被測試驗到的行全部列出;條款全是人工驗(沒有測試可守)時不跑壞法、照樣逐行列出,有沒放行的行 rc 1。判完全部壞法之後預設對存活的運算子類壞法做感染觀測(另開一棵隔離樹看守的測試有沒有求值到那個運算式、原版與壞版有沒有算出不同的值,每個存活記一筆 infect 事件;--no-infect 關)。",
-    "choice-points": "看這次改動的選擇點:改到的每一行用語法樹(ast-grep)找出換一種寫法照樣編得過、行為卻不同的地方,每行最多挑一個壞法(照 Google 差異式變異測試論文 4.1),列出挑到什麼與帳上狀態;有存活、或收過「沒講定的決定」清單時另印〈要人處理的〉(那份清單照它的順序排最前、再來是 AI 自己選的存活、同一個決定併成一題、一次先問 5 題、其餘標還沒有人確認、測試沒驗到的照條款一條處置一次),再印沒被測試驗到的〈待看〉;唯讀。",
+    "choice-points": "看這次改動的選擇點:改到的每一行用語法樹(ast-grep)找出換一種寫法照樣編得過、行為卻不同的地方,每行最多挑一個壞法(照 Google 差異式變異測試論文 4.1),列出挑到什麼與帳上狀態;有存活、或收過「沒講定的決定」清單時另印〈要人處理的〉(那份清單照它的順序排最前、再來是 AI 自己選的存活、同一個決定併成一題、一次先問 5 題、其餘標還沒有人確認、測試沒驗到的照條款一條處置一次),之後另印〈AI 草擬〉(第 2 層子條款草稿與邊界測試骨架、第 3 層每條條款的測試骨架;只印不寫、標依據分類;Projects/選擇點存活草擬補條款與補測試_計劃),再印沒被測試驗到的〈待看〉;唯讀。",
     "situation-rule": "情境題答適用卻引不到規格、人在對話裡裁定之後:當場證明「把這段換成同一列另一種寫法,綁的測試會紅」,再把條款寫回計劃〈驗收條款〉、記治理帳;沒有終端要帶 --consent 使用者原話。選擇點存活(--point)只有需求缺口才寫回,寫成經過那一行的條款底下的子條款(--parent S<n> 指定、none 寫成最後一條;不帶時有唯一候選就自動帶,解不出唯一或沒有候選來源就擋下並列出候選)。",
     "sync-verified-by": "驗證紀錄建了但功能筆記沒反向登記,幫你補 verified_by(紀錄寫了 system_refs 就只看它列的)。預設 dry-run,--apply 才寫。",
     "search": "進場第一步:這件事圖譜有沒有記、在哪篇。0 命中先換同義詞;--code 連程式碼一起搜。",
