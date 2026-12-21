@@ -227088,5 +227088,319 @@ def t_spec_decisions_rest():
         shutil.rmtree(d, ignore_errors=True)
 
 
+# ── 選擇點存活草擬補條款與補測試(Projects/選擇點存活草擬補條款與補測試_計劃 範圍 1 到 6)──
+# 判準來源:計劃〈預期值表〉S1 到 S8 各列(輸入照抄、預期照抄)。單元測試直接餵存活與判讀狀態,不開 git;S8 另跑一次真的 choice-points。
+_CDR_PLAN = "Projects/選擇_計劃.md"
+_CDR_TEXT = ("---\ntype: project\nstatus: doing\n---\n# 選擇_計劃\n\n## 驗收條款\n\n"
+             "- [S1] 當使用者開啟頁面,系統 應 顯示輸入框 [test:alphaCase] [scope:1]\n"
+             "- [S2] 當沒有結果,系統 應 顯示空狀態 [test:bravoCase] [scope:2]\n"
+             "- [S3] 當人工檢查畫面,系統 應 顯示標題 [manual:看畫面確認標題] [scope:2]\n"
+             "\n## 需求原話\n\n- [Q1] 使用者 2026-12-01\n  > 系統 應 只認同一個實例\n"
+             "\n## 範圍\n\n1. 比較用全等。\n2. 空清單時顯示提示文字。\n")
+_CDR_KT = "app/src/main/java/x/Vm.kt"
+_CDR_CS = "src/App/Vm.cs"
+
+
+class _CdrCtx:
+    """草稿只讀計劃全文、範圍項與條款的範圍回指:給一份計劃文字就夠,不建測試索引。"""
+    def __init__(self, m, text=_CDR_TEXT):
+        self.m, self.text = m, text
+
+    def text_of(self, plan):
+        return self.text if plan == _CDR_PLAN else None
+
+    def scope_items(self, plan):
+        return self.m._scope_items(self.text)["items"] if plan == _CDR_PLAN else []
+
+    def view(self, plan):
+        if plan != _CDR_PLAN:
+            return None
+        rows = [r for r in self.m._clause_rows_noindex(self.text) if r.get("state") not in ("duplicate", "shadowed")]
+        return {"clauses": {r["id"]: "" for r in rows}, "scope": {r["id"]: [int(n) for n in r.get("scope") or []] for r in rows},
+                "bound": {r["id"] for r in rows if r.get("refs")}, "manual": {r["id"] for r in rows if r.get("state") == "manual"}}
+
+
+def _cdr_x(file=_CDR_KT, line=5, fp="f1", old="k < 10", new="k <= 10"):
+    """一個存活行:比較運算 `k < 10` 壞成 `k <= 10`(建議輸入算得出 k = 10)。"""
+    return {"file": file, "line": line, "fp": fp, "status": "mutant",
+            "mutant": {"category": "ROR", "row": "C-1", "operands": ["k", "10"], "node_old": old, "template": "$A <= $B",
+                       "identity": {"old": old, "new": new, "new_sha": "n" + fp}}}
+
+
+def _cdr_st(layer=2, quote="系統 應 把同一個實例才算相同", where="〈範圍〉", plan=_CDR_PLAN, plans=(_CDR_PLAN,), pending=False, **kw):
+    d = {"layer": layer, "plans": list(plans), "basis": [{"plan": plan, "where": where, "quote": quote}], "cite": 0,
+         "before": "同一個實例才算相同", "after": "內容一樣就算相同", "question": "", "reason": "", **kw}
+    return {"layer": layer, "pending": pending, "doc": d}
+
+
+def _cdr_reach(*cids):
+    return {"reach": "clause", "reach_clauses": [f"Projects/選擇_計劃#{c}" for c in cids], "reach_n": len(cids)}
+
+
+def _cdr_run(m, rows, segs=None, ok=lambda p, c: False, text=_CDR_TEXT, guard=None):
+    class _Ok:
+        def ok(self, p, c):
+            return ok(p, c)
+    return m._choice_draft_lines(rows, _CdrCtx(m, text), segs or {}, hints={"ROR": "測門檻兩側的值"}, infect={}, guard=guard, okc=_Ok())
+
+
+def t_choice_draft_body_kotlin():
+    """[S1、S4] 第 2 層、引句合句式、Kotlin 覆蓋回指只經過 S1:草稿那一行縮在 S1 底下、號碼是最大號加一、帶測試名與 S1 的範圍回指;寫回指令帶 --parent S1;
+    骨架是 JUnit、本體 TODO、註解有引句、建議輸入與改壞前後。判準:計劃預期值表 S1、S4 第一列。
+    翻紅釘:不縮排或縮錯欄 → 那一行比對紅;scope 不照抄父條款 → 紅;沒有 --parent → 紅;骨架不先紅(拿掉 TODO)→ 紅。"""
+    m = _load_lumos_inproc()
+    x = _cdr_x()
+    out = _cdr_run(m, [(x, _cdr_st())], {(x["file"], x["fp"]): (None, _cdr_reach("S1"), True)})
+    text = "\n".join(out)
+    check("S1 有〈AI 草擬〉段頭", bool(out) and out[0].startswith("AI 草擬"), text)
+    check("S1 可貼那一行縮在 S1 底下、號碼 S4、帶測試名與 [scope:1]",
+          any(ln.endswith("  - [S4] 系統 應 把同一個實例才算相同 [test:vmLine5Boundary] [scope:1]") and ln[:-len("  - [S4] 系統 應 把同一個實例才算相同 [test:vmLine5Boundary] [scope:1]")].strip() == "" for ln in out), text)
+    check("S1 寫回指令帶 --point、--plan、--test 與 --parent S1",
+          any("lumos situation-rule --point app/src/main/java/x/Vm.kt:5" in ln and "--plan 'Projects/選擇_計劃'" in ln and "--test vmLine5Boundary" in ln and "--parent S1" in ln for ln in out), text)
+    check("S1 標 AI 草擬與依據分類(引句出自〈範圍〉→ AI 定的)", "依據分類:AI 定的" in text and "還沒有人確認" in text, text)
+    check("S4 Kotlin 骨架:@Test、fun 名、TODO、建議輸入、改壞前後", all(s in text for s in ("@Test", "fun vmLine5Boundary() {", 'TODO("', "建議輸入:k = 10", "同一個實例才算相同", "k <= 10", "內容一樣就算相同")), text)
+    check("S4 Kotlin 骨架不出現 C# 寫法", "[Fact]" not in text and "NotImplementedException" not in text, text)
+    clause = "系統 應 把同一個實例才算相同"
+    t1, c1, _w = m._situation_rule_insert(_CDR_TEXT, clause, "vmLine5Boundary", parent="S1")
+    w1 = next(ln for ln in t1.splitlines() if "[S4]" in ln)
+    check("S1 可貼那一行就是寫回指令試插出來的那一行(獨立判準:寫回指令自己的插入結果)", c1 == "S4" and m._CHOICE_DRAFT_PAD + w1 in out, f"{w1!r}\n{text}")
+    check("S6 收尾數到可貼的子條款 1 份", out[-1].startswith("  草稿:可貼的子條款 1 份"), out[-1])
+    y = _cdr_x(line=9, fp="f9")
+    two = _cdr_run(m, [(x, _cdr_st()), (y, _cdr_st())], {(x["file"], x["fp"]): (None, _cdr_reach("S1"), True), (y["file"], y["fp"]): (None, _cdr_reach("S1"), True)})
+    t2, c2, _w = m._situation_rule_insert(t1, clause, "vmLine9Boundary", parent="S1")
+    w2 = next(ln for ln in t2.splitlines() if "[S5]" in ln)
+    check("S1 同一次兩份寫同一份計劃:第二份接著第一份試插,號碼 S5、那一行同寫回指令", c2 == "S5" and m._CHOICE_DRAFT_PAD + w1 in two and m._CHOICE_DRAFT_PAD + w2 in two,
+          "\n".join(two))
+    tab = _CDR_TEXT.replace("- [S1] 當使用者", "\t- [S1] 當使用者")
+    bad = "\n".join(_cdr_run(m, [(x, _cdr_st())], {(x["file"], x["fp"]): (None, _cdr_reach("S1"), True)}, text=tab))
+    check("S1 父條款那一行縮排是 Tab:照實講寫回會擋的原因、不印可貼那一行", "寫回指令會擋" in bad and "縮排不是半形空白" in bad and "- [S4]" not in bad, bad)
+    check("S6 寫回會擋的那一份不算進可貼的子條款", "可貼的子條款 0 份" in bad, bad)
+    print("  ✓ t_choice_draft_body_kotlin")
+
+
+def t_choice_draft_clause_shell():
+    """[S2] 引句合句式照原句;不合句式套「系統 應 符合〈段〉這一句:「引句」」外殼、外殼以外不多字;外殼也不合格(反引號外有 |、換行)→ 不給、講原因。
+    判準:計劃預期值表 S2 兩列。翻紅釘:改寫引句(加觸發子句或改字)→ 第一、二條紅;不合格照給 → 第三條紅。"""
+    m = _load_lumos_inproc()
+    f = m._choice_draft_clause_text
+    check("S2 合句式的引句照原句", f("系統 應 把同一個實例才算相同", "〈範圍〉", "") == ("系統 應 把同一個實例才算相同", None))
+    q = "兩個物件內容一樣但不是同一個實例時,要判成不同"
+    check("S2 不合句式 → 套外殼", f(q, "〈範圍〉", "") == (f"系統 應 符合〈範圍〉這一句:「{q}」", None), str(f(q, "〈範圍〉", "")))
+    check("S2 旁證 → 外殼帶出處的節點名", f(q, "〈合約行〉", "Systems/選擇")[0] == f"系統 應 符合Systems/選擇〈合約行〉這一句:「{q}」")
+    for bad in ("選 a | b 之一", "第一句\n第二句", "要 [test:x] 綁"):
+        got = f(bad, "〈範圍〉", "")
+        check(f"S2 外殼也不合格 → 不給、講原因:{bad!r}", got[0] is None and bool(got[1]), str(got))
+    m2 = _load_lumos_inproc()
+    x = _cdr_x()
+    out = "\n".join(_cdr_run(m2, [(x, _cdr_st(quote="選 a | b 之一"))]))
+    check("S2 不合格時輸出講「引句放不進條款」、沒有可貼那一行", "引句放不進條款" in out and "- [S4]" not in out, out)
+    check("S2 不合格的那份不算進可貼的子條款", "可貼的子條款 0 份" in out, out)
+    for ch in ("\t", "\x1b", "\u202e", "\u2028"):
+        tq = f"系統 應 顯示{ch}輸入框的內容"
+        tout = "\n".join(_cdr_run(m2, [(x, _cdr_st(quote=tq))]))
+        check(f"S2 引句含控制或隱形字元 {ch!r} → 不給可貼那一行(印出來會多出跳脫碼,不是原句)、講原因", "引句放不進條款" in tout and "- [S4]" not in tout
+              and "可貼的子條款 0 份" in tout, tout)
+    import shlex
+    q2 = "兩個物件內容一樣但不是同一個實例時,要判成不同 $HOME ; rm x"
+    lines = _cdr_run(m2, [(x, _cdr_st(quote=q2))])
+    cmd = next((ln.split("寫回:", 1)[1] for ln in lines if "寫回:" in ln), "")
+    argv = shlex.split(cmd) if cmd else []
+    want = f"系統 應 符合〈範圍〉這一句:「{q2}」"
+    check("S2 寫回指令照 shell 拆回來,--clause 後面一字不差(獨立判準:shlex.split 是引號的反函數)",
+          "--clause" in argv and argv[argv.index("--clause") + 1] == want, cmd)
+    print("  ✓ t_choice_draft_clause_shell")
+
+
+def t_choice_draft_parent_cands():
+    """[S3] 父條款候選兩條(S1、S2)或零條 → 寫成頂層那一行、列候選;候選兩條而範圍提示恰好一項才帶 [scope:N]。
+    判準:計劃預期值表 S3 兩列。翻紅釘:多條時挑第一條當父條款 → 頂層那條紅;範圍多項也帶 → scope 那條紅。"""
+    m = _load_lumos_inproc()
+    x = _cdr_x()
+    k = (x["file"], x["fp"])
+    two = "\n".join(_cdr_run(m, [(x, _cdr_st())], {k: (None, _cdr_reach("S1", "S2"), True)}))
+    check("S3 兩條候選 → 頂層那一行(行首就是 - [S4]),寫回指令帶 --parent none、不帶 S<n> 佔位(貼進 shell 會被當重導向)",
+          any(ln.strip().startswith("- [S4]") and ln.lstrip(" ") == ln.strip() for ln in two.splitlines())
+          and "--parent none" in two and "S<n>" not in two.split("寫回:", 1)[-1].splitlines()[0] and "--parent S1" not in two, two)
+    check("S3 兩條候選列出來", "父條款候選" in two and "S1" in two and "S2" in two, two)
+    check("S3 範圍提示兩項(S1 在第 1 項、S2 在第 2 項)→ 不帶 [scope:]", "[test:vmLine5Boundary] [scope:" not in two, two)
+    both2 = "\n".join(_cdr_run(m, [(x, _cdr_st())], {k: (None, _cdr_reach("S2", "S3"), True)}))
+    check("S3 兩條候選、範圍提示恰好第 2 項 → 頂層、帶 [scope:2]", "- [S4] 系統 應 把同一個實例才算相同 [test:vmLine5Boundary] [scope:2]" in both2 and "--parent S1" not in both2, both2)
+    check("S3 頂層帶 [scope:] 時講明寫回指令不會寫它", "寫回指令寫成頂層時不帶 [scope:2]" in both2, both2)
+    other = "\n".join(_cdr_run(m, [(x, _cdr_st())], {k: (None, {"reach": "clause", "reach_clauses": ["Projects/別_計劃#S1"], "reach_n": 1}, True)}))
+    check("S3 經過的條款都在別份計劃 → 講清楚原因、不印狀態代碼殘句", "都不在這份計劃" in other and "(ok)" not in other, other)
+    none = "\n".join(_cdr_run(m, [(x, _cdr_st())], {}))
+    check("S3 沒有覆蓋回指 → 零條候選:頂層、講沒有候選、叫人用 --parent 指定或 none", "沒有父條款候選" in none and "--parent none" in none
+          and "[test:vmLine5Boundary]" in none, none)
+    print("  ✓ t_choice_draft_parent_cands")
+
+
+def t_choice_draft_csharp():
+    """[S4、S5] C#:第 2 層骨架是 xUnit [Fact]、本體丟 NotImplementedException、名字 Vm_Line5_Boundary;父條款候選走計劃範圍那一支(唯一時帶 --parent);
+    第 3 層骨架名 Vm_S1_Boundary。判準:計劃預期值表 S4 第二列、S5。翻紅釘:C# 也走覆蓋回指 → 範圍候選那條紅;骨架用 Kotlin 寫法 → 紅。"""
+    m = _load_lumos_inproc()
+    x = _cdr_x(file=_CDR_CS)
+    seen = []
+
+    def fake_scope(env, file, text):
+        seen.append(file)
+        return "ok", [("S1", 1)], ""
+    with _sd_swap(m, _situation_rule_cands_scope=fake_scope):
+        out = "\n".join(_cdr_run(m, [(x, _cdr_st())], {(x["file"], x["fp"]): (None, _cdr_reach("S2"), True)}, guard={"tenv": object(), "live": [_CDR_PLAN]}))
+    check("S4 C# 父條款候選走計劃範圍(不看覆蓋回指的 S2)", seen == [_CDR_CS] and "--parent S1" in out and "  - [S4] 系統 應 把同一個實例才算相同 [test:Vm_Line5_Boundary] [scope:1]" in out, out)
+    check("S4 C# 骨架:[Fact]、public void、丟 NotImplementedException、建議輸入", all(s in out for s in ("[Fact]", "public void Vm_Line5_Boundary()", "throw new NotImplementedException(", "建議輸入:k = 10")), out)
+    check("S4 C# 骨架不出現 Kotlin 寫法", "@Test" not in out and 'TODO("' not in out, out)
+    print("  ✓ t_choice_draft_csharp")
+
+
+def t_choice_draft_skeletons():
+    """[S4] 第 2 層骨架照那一行的語言:Kotlin 是 JUnit @Test fun、本體 TODO;C# 是 xUnit [Fact]、本體丟 NotImplementedException;註解都有引句、建議輸入、改壞前後。
+    判準:計劃預期值表 S4 兩列。翻紅釘:兩個語言共用一種寫法 → 對方那條紅;骨架不先紅 → TODO/throw 那條紅;不給建議輸入 → 紅。"""
+    m = _load_lumos_inproc()
+    kt, cs = _cdr_x(), _cdr_x(file=_CDR_CS, fp="f2")
+    a = "\n".join(_cdr_run(m, [(kt, _cdr_st())]))
+    b = "\n".join(_cdr_run(m, [(cs, _cdr_st())]))
+    for name, s, want, deny in (("Kotlin", a, ("@Test", "fun vmLine5Boundary() {", 'TODO("'), ("[Fact]", "NotImplementedException")),
+                                ("C#", b, ("[Fact]", "public void Vm_Line5_Boundary()", "throw new NotImplementedException("), ("@Test", 'TODO("'))):
+        check(f"S4 {name} 骨架寫法對、本體先紅", all(w in s for w in want) and not any(d in s for d in deny), s)
+        check(f"S4 {name} 註解有引句、建議輸入、改壞前後", all(w in s for w in ("系統 應 把同一個實例才算相同", "建議輸入:k = 10", "同一個實例才算相同", "k <= 10", "內容一樣就算相同")), s)
+    evil = _cdr_st(before="原本\n}\n// 跳出\x1b[31m紅\u2028字", after="改後\r\x85尾")
+    st3 = _cdr_st(layer=3, quote="當使用者開啟頁面,系統 應 顯示輸入框", where="S1", before="原本\n}\x1b[0m", after="改後\x07")
+    for label, rows in (("第 2 層", [(kt, evil)]), ("第 3 層", [(kt, st3)])):
+        lines = _cdr_run(m, rows)
+        check(f"S4 {label} 外來的改壞前後含換行與控制字元:每一行都不帶換行、ESC、BEL 與行分隔字元(骨架的 // 註解不會被打斷)",
+              all(not any(c in ln for c in "\n\r\x1b\x07\u2028\x85") for ln in lines) and any("原本" in ln for ln in lines), repr(lines))
+    for f, lang in (("app/2fa.kt", "Kotlin"), ("src/404.cs", "C#")):
+        s = "\n".join(_cdr_run(m, [(_cdr_x(file=f, fp="z"), _cdr_st())]))
+        nm = re.search(r"(?:fun|public void) (\S+)\(\)", s)
+        check(f"S4 {lang} 檔名數字開頭 → 建議的測試名仍是合法識別字", bool(nm) and re.fullmatch(r"[A-Za-z_]\w*", nm.group(1)) is not None, s)
+    dup = "\n".join(_cdr_run(m, [(_cdr_x(file="a/Vm.kt", fp="d1"), _cdr_st()), (_cdr_x(file="b/Vm.kt", fp="d2"), _cdr_st())]))
+    names = re.findall(r"fun (\S+)\(\)", dup)
+    check("S4 兩支不同目錄的同名檔同一行 → 建議的測試名不撞", len(names) == 2 and len(set(names)) == 2, dup)
+    st1 = _cdr_st(layer=3, quote="當使用者開啟頁面,系統 應 顯示輸入框", where="S1")
+    two = {(_CDR_PLAN, "S1"): [(_cdr_x(fp="p1"), st1)], ("Projects/別_計劃.md", "S1"): [(_cdr_x(fp="p2"), st1)]}
+    got = "\n".join(m._choice_draft_clause_all(two, _CdrCtx(m), None, {}, {}, set()))
+    n3 = re.findall(r"fun (\S+)\(\)", got)
+    check("S4 第 3 層兩份計劃都引 S1、同一支檔 → 建議的測試名不撞", len(n3) == 2 and len(set(n3)) == 2, got)
+    bound = _CDR_TEXT.replace("[test:alphaCase]", "[test:vmLine5Boundary]").replace("[test:bravoCase]", "[test:vmS1Boundary]")
+    taken = "\n".join(_cdr_run(m, [(kt, _cdr_st())], text=bound))
+    check("S4 計劃裡已綁的測試名不再建議(第 2 層)", "fun vmLine5Boundary2() {" in taken and "fun vmLine5Boundary() {" not in taken, taken)
+    st1b = _cdr_st(layer=3, quote="當使用者開啟頁面,系統 應 顯示輸入框", where="S1")
+    taken3 = "\n".join(_cdr_run(m, [(kt, st1b)], text=bound))
+    check("S4 計劃裡已綁的測試名不再建議(第 3 層)", "fun vmS1Boundary2() {" in taken3 and "fun vmS1Boundary() {" not in taken3, taken3)
+    print("  ✓ t_choice_draft_skeletons")
+
+
+def t_choice_draft_layer3():
+    """[S5] 兩個 Kotlin 存活都引 S1(有綁測試)→ 一支骨架 vmS1Boundary,註解兩個位置;S3(人工驗)另一支,多講只標人工驗。
+    判準:計劃預期值表 S5。翻紅釘:一個存活一支骨架 → 支數那條紅;不寫綁哪一條 → 紅。"""
+    m = _load_lumos_inproc()
+    st1 = _cdr_st(layer=3, quote="當使用者開啟頁面,系統 應 顯示輸入框", where="S1")
+    st3 = _cdr_st(layer=3, quote="當人工檢查畫面,系統 應 顯示標題", where="S3")
+    rows = [(_cdr_x(line=5, fp="a"), st1), (_cdr_x(line=6, fp="b"), st1), (_cdr_x(line=7, fp="c"), st3)]
+    out = "\n".join(_cdr_run(m, rows))
+    check("S5 S1 一支骨架、兩個位置都在註解裡", out.count("fun vmS1Boundary() {") == 1 and f"{_CDR_KT}:5" in out and f"{_CDR_KT}:6" in out, out)
+    check("S5 寫明綁到 S1 的測試標記", "S1 那一行加上 [test:vmS1Boundary]" in out, out)
+    check("S5 S3 另一支、講這條現在只標人工驗", out.count("fun vmS3Boundary() {") == 1 and "只標人工驗" in out, out)
+    check("S5 第 3 層不出子條款那一行", "- [S4]" not in out, out)
+    y = _cdr_x(file=_CDR_CS, fp="f2")
+    out3 = "\n".join(_cdr_run(m, [(y, st1)]))
+    check("S5 C# 第 3 層骨架名 Vm_S1_Boundary、寫明綁到 S1", "public void Vm_S1_Boundary()" in out3 and "[test:Vm_S1_Boundary]" in out3 and "[Fact]" in out3, out3)
+    mixed = "\n".join(_cdr_run(m, [(_cdr_x(fp="k"), st1), (y, st1)]))
+    check("S5 同一條條款兩種語言各一支", mixed.count("fun vmS1Boundary() {") == 1 and mixed.count("public void Vm_S1_Boundary()") == 1, mixed)
+    print("  ✓ t_choice_draft_layer3")
+
+
+def t_choice_draft_verify_hint():
+    """[S9] 每份草稿附驗法:原程式綠、套上壞法紅、還原後綠;指令是既有的只重跑那幾行壞法(choice-kill --only),第 3 層一次帶那條條款底下全部存活。
+    判準:計劃預期值表 S9。翻紅釘:拿掉驗法行 → 兩條都紅;第 3 層只帶第一個存活 → 第二條紅。"""
+    m = _load_lumos_inproc()
+    x = _cdr_x()
+    out = _cdr_run(m, [(x, _cdr_st())])
+    text = "\n".join(out)
+    check("S9 第 2 層附驗法:原程式要綠、套上壞法要紅、指令只重跑這一行", "原程式" in text and "要綠" in text and "要紅" in text
+          and any(ln.strip().endswith("lumos choice-kill --only app/src/main/java/x/Vm.kt:5") for ln in out), text)
+    st1 = _cdr_st(layer=3, quote="當使用者開啟頁面,系統 應 顯示輸入框", where="S1")
+    st3 = _cdr_st(layer=3, quote="當人工檢查畫面,系統 應 顯示標題", where="S3")
+    o3 = "\n".join(_cdr_run(m, [(_cdr_x(line=5, fp="a"), st1), (_cdr_x(line=6, fp="b"), st1), (_cdr_x(line=7, fp="c"), st3)]))
+    check("S9 第 3 層每條條款附驗法,一次重跑底下全部存活", f"lumos choice-kill --only {_CDR_KT}:5 --only {_CDR_KT}:6" in o3
+          and f"lumos choice-kill --only {_CDR_KT}:7" in o3 and o3.count("驗法:") == 2, o3)
+    print("  ✓ t_choice_draft_verify_hint")
+
+
+def t_choice_draft_skips():
+    """[S6] 第 1 層、第 4 層、沒判讀、待複核的第 2 層、弱依據的第 2 層、引的條款讀不到的第 3 層:都不產草稿,最後一行數到各 1。
+    判準:計劃預期值表 S6。翻紅釘:待複核也產 → 骨架那條紅;弱依據也產 → 紅;漏數一類 → 最後一行那條紅。"""
+    m = _load_lumos_inproc()
+    weak = _cdr_st(plan="commit:" + "0" * 40)
+    rows = [(_cdr_x(fp="1"), _cdr_st(layer=1, basis=[], question="要不要?")), (_cdr_x(fp="2"), _cdr_st(layer=4, reason="等價")), (_cdr_x(fp="3"), None),
+            (_cdr_x(fp="4"), _cdr_st(pending=True)), (_cdr_x(fp="5"), weak), (_cdr_x(fp="6"), _cdr_st(layer=3, where="S9"))]
+    out = _cdr_run(m, rows)
+    text = "\n".join(out)
+    check("S6 一份草稿都沒產", "@Test" not in text and "- [S" not in text and "[Fact]" not in text, text)
+    last = out[-1] if out else ""
+    check("S6 最後一行數到六類各 1", all(f"{n} 1" in last for n in ("還沒判讀", "待複核", "第 1 層(照舊問人)", "第 2 層弱依據(照舊問人)", "第 4 層(等人放行)", "引句或條款讀不到")), last)
+    check("S6 沒有存活 → 整段不印", _cdr_run(m, []) == [])
+    print("  ✓ t_choice_draft_skips")
+
+
+def t_choice_draft_origin_label():
+    """[S7] 依據分類:引句出自〈需求原話〉→ 人說的;出自家節點旁證 → 原本就這樣;出自計劃其他段 → AI 定的;第 3 層條款有人確認過 → 人說的,沒有 → AI 定的。
+    判準:計劃預期值表 S7。翻紅釘:一律標 AI 定的 → 前兩條紅;第 3 層不看確認紀錄 → 後兩條紅。"""
+    m = _load_lumos_inproc()
+    x = _cdr_x()
+
+    def lab(st, ok=lambda p, c: False):
+        return "\n".join(_cdr_run(m, [(x, st)], ok=ok))
+    a = lab(_cdr_st(quote="系統 應 只認同一個實例", where="〈需求原話〉"))
+    check("S7 〈需求原話〉→ 人說的、不印還沒有人確認", "依據分類:人說的" in a and "還沒有人確認" not in a, a)
+    ai_q = _CDR_TEXT.replace("\n## 範圍", "- [Q2] AI 2026-12-01\n  > 系統 應 只認相同的引用\n\n## 範圍")
+
+    def lab_t(st, text):
+        return "\n".join(_cdr_run(m, [(x, st)], text=text))
+    a2 = lab_t(_cdr_st(quote="系統 應 只認相同的引用", where="〈需求原話〉"), ai_q)
+    check("S7 〈需求原話〉裡 AI 署名的那一筆 → AI 定的、印還沒有人確認(獨立判準:出處舉證不算 AI 署名的原話)",
+          "依據分類:AI 定的" in a2 and "還沒有人確認" in a2, a2)
+    a3 = lab_t(_cdr_st(quote="系統 應 支援匯出成試算表", where="〈需求原話〉"), _CDR_TEXT)
+    check("S7 段名寫〈需求原話〉但引句不在任何一筆人說的原話裡 → AI 定的", "依據分類:AI 定的" in a3, a3)
+    b = lab(_cdr_st(plan="Systems/選擇.md", where="〈合約行〉", quote="系統 應 只認同一個實例"))
+    check("S7 家節點旁證 → 原本就這樣", "依據分類:原本就這樣" in b, b)
+    c = lab(_cdr_st())
+    check("S7 計劃其他段 → AI 定的", "依據分類:AI 定的" in c, c)
+    st3 = _cdr_st(layer=3, quote="當使用者開啟頁面,系統 應 顯示輸入框", where="S1")
+    check("S7 第 3 層有人確認過 → 人說的", "依據分類:人說的" in lab(st3, ok=lambda p, cid: cid == "S1"))
+    check("S7 第 3 層沒有確認紀錄 → AI 定的", "依據分類:AI 定的" in lab(st3))
+    print("  ✓ t_choice_draft_origin_label")
+
+
+def t_choice_draft_readonly_cap():
+    """[S8] 真跑 choice-points:七個第 2 層存活 → 印前 5 份子條款草稿、其餘 2 個列位置;跑完計劃、測試檔、治理帳、工作目錄都沒變;
+    〈要人處理的〉那一段跟沒有草稿時一樣(_choice_human_lines 原樣)。判準:計劃預期值表 S8。
+    翻紅釘:不設上限 → 份數那條紅;草稿寫進計劃 → 檔沒變那條紅。"""
+    import shutil
+    roots = []
+    try:
+        root, fake, _lid, _t, _r = _cpl_repo([_CKL_ANS[2]] * 7)
+        roots += [root, fake]
+        before = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--untracked-files=all"], capture_output=True, text=True).stdout
+        snap = {p: p.read_bytes() for p in Path(root).rglob("*") if p.is_file() and ".git" not in p.parts}
+        cp, _at = _cpl_points(root, fake)
+        out = cp.stdout
+        sec = _cpl_sec(out, "AI 草擬")
+        check("S8 choice-points rc 0、有〈AI 草擬〉", cp.returncode == 0 and bool(sec), f"{cp.stderr[-600:]}\n{out[-1500:]}")
+        body = "\n".join(sec)
+        check("S8 子條款草稿只印 5 份", body.count("子條款草稿 ") == 5, body)
+        check("S8 其餘 2 個列位置", "其餘 2 個" in body and _ck_loc(6) in body.split("其餘 2 個", 1)[-1] and _ck_loc(7) in body.split("其餘 2 個", 1)[-1], body)
+        check("S8 外殼引〈範圍〉那一句、標 AI 草擬", "系統 應 符合〈範圍〉這一句:「兩個物件內容一樣但不是同一個實例時,要判成不同」" in body and "AI 草擬" in body, body)
+        after = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--untracked-files=all"], capture_output=True, text=True).stdout
+        snap2 = {p: p.read_bytes() for p in Path(root).rglob("*") if p.is_file() and ".git" not in p.parts}
+        check("S8 跑完工作目錄、計劃、治理帳逐位元組不變", before == after and snap == snap2, f"{before}\n---\n{after}")
+        hum = _cpl_sec(out, "要人處理的")
+        check("S8 〈要人處理的〉裡沒有草稿字樣", bool(hum) and not any("AI 草擬" in ln or "@Test" in ln for ln in hum), "\n".join(hum))
+    finally:
+        for r in roots:
+            shutil.rmtree(r, ignore_errors=True)
+    print("  ✓ t_choice_draft_readonly_cap")
+
+
 if __name__ == "__main__":
     sys.exit(main())
