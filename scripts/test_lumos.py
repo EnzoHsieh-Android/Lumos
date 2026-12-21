@@ -141496,12 +141496,17 @@ def t_tq_guard_cs2_large_input():
     m = _tqg_module()
 
     def timed(txt):
-        t0 = _time.monotonic()
-        fns, ok = m._tg_cs_functions(txt)
-        for f in fns.values():
-            m._TG_LANG_OPS["csharp"]["spans"](f)
-        m._tg_cs_test_hits(fns, [], "x.cs")
-        return fns, ok, _time.monotonic() - t0
+        # CPU 時間、跑三次取最小(同 S4 判法):用牆鐘單次量時,機器忙就假紅(線性的那組量到 7 倍)
+        best = None
+        for _ in range(3):
+            t0 = _time.process_time()
+            fns, ok = m._tg_cs_functions(txt)
+            for f in fns.values():
+                m._TG_LANG_OPS["csharp"]["spans"](f)
+            m._tg_cs_test_hits(fns, [], "x.cs")
+            dt = _time.process_time() - t0
+            best = dt if best is None else min(best, dt)
+        return fns, ok, best
 
     def grow(label, make, want_n):
         s, l = make(20000), make(80000)

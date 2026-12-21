@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-11-02
-updated: 2026-12-21
+updated: 2026-12-22
 responsibility: 負責 lumos test-guard 測試防竄改比對:改動清單與檔案分類(測試檔、正式程式檔、截圖與 Verify 快照基準檔,以及要讀內容才判得出的 C# 檔)、讀兩端內容、測試函式切法與斷言判讀(Kotlin/Java 與 C# 各一套,經語言表共用規則引擎)、各條 tq/ 規則與指紋、比對起點(跟主線的分岔點)、新測試拿規格閘紅燈版當改動前版本的那一段(tq/redbase-*,讀兩版治理帳的行差),以及它接進新增告警閘的那一層(作弊候選併進新增告警、比對出錯擋下、放寬照起點判、關閘留帳、lint-waive 的 AI 放行標記);不負責建置檔與 CI 的比對(移到計劃第二批)、紅燈版的寫入與格式(規格閘)、新增告警閘既有的檢查工具那一半與 SARIF 解析(pitfalls-lint-adapter)、Room 守衛的方法切法本身(room-guard)、測試品質標準的內容(test-quality-cli)
 aliases: []
 about_code:
@@ -55,7 +55,7 @@ summary: |-
   WHY:C# 測試沿用文字判讀、比對自己讀 C#(自寫線性掃描器 _tg_cs_functions,語言表 _TG_LANG_OPS 一語言一列,規則引擎不複製) [出處:[[Projects/CSharp測試比對第二版_計劃]]] [因:第一版 ast-grep 加分級四輪 158 條不收斂;細節出處檢查的 C# 讀法丟引數] [不選:ast-grep 語法樹、借 _so_cs_functions] [test:t_tq_guard_cs2_split]
   WHY:.cs 不加進 _TG_SRC_EXTS、紅燈版不收 C#:只比有測試屬性的檔(_tg_cs_is_test_text 逐檔判),.cs 另開一次讀取額度 [出處:[[Projects/CSharp測試比對第二版_計劃]]] [因:常數是整副檔名比過的宣告,另一個讀者是紅燈版] [test:t_tq_guard_cs2_detect]
   PITFALL:re.finditer(樣式字串, 文字, 起點) 把起點當旗標(4 是 LOCALE)丟例外 [出處:2026-12-21 C# 比對實作] [根因:模組層 re 函式第三個位置參數是 flags,只有編譯過的樣式才收起點] [修法:要帶起點一律先 re.compile] [test:t_tq_guard_cs2_mock_echo]
-  PITFALL:C# 的不會執行與跳過判讀把格式化當作弊(MSTest 抽象或 partial 基底類別沒有 [TestClass] 被列不會執行、既有跳過呼叫只改空白或理由字串被列新加跳過)[出處:2026-12-21 代碼審 code-CSharp測試比對第二版 r1 邊界席] [根因:類別判讀沒看 abstract 與 partial;跳過身分取原文含字串與空白] [修法:abstract、partial 不報(MSTEST0030);身分取判讀文字去空白] [test:t_tq_guard_cs2_r1_false_alarm]
+  PITFALL:C# 的不會執行與跳過判讀把格式化當作弊(MSTest 抽象或 partial 基底類別沒有 [TestClass] 被列不會執行、既有跳過呼叫只改空白或理由字串被列新加跳過)[出處:2026-12-21 代碼審 code-CSharp測試比對第二版 r1 邊界席] [根因:類別判讀沒看 abstract 與 partial;跳過身分取原文含字串與空白] [修法:abstract、partial 不報(MSTEST0030);身分的呼叫名取抹掉字串的判讀文字,引數與 if 條件取保留字串的版本、去掉字串外空白,整個引數就是理由字串時換成空字串——所以改條件裡的字串算新增跳過] [觸發:改 C# 類別判讀或跳過身分的取法] [不適用:Kotlin/Java 那一半的判讀] [test:t_tq_guard_cs2_r1_false_alarm]
   PITFALL:C# 測試檔改名成不會編譯的副檔名(.cs.disabled、.cs.bak)或超過大小上限時,作弊比對與誠實層都當成比過 [出處:2026-12-21 代碼審 code-CSharp測試比對第二版 r1 正確性與整合席] [根因:用內容有沒有測試屬性判,沒看那一版的路徑會不會被編譯、內容是不是太大的佔位字] [修法:路徑不是 .cs 結尾那一版當空內容;任一版太大或讀不出不算比過] [test:t_tq_guard_cs2_r1_missed] [test:t_tq_guard_cs2_r1_compared_toolarge]
 verified_by:
   - "[[Verification/2026-11-02_Android測試防竄改檢查實跑]]"
