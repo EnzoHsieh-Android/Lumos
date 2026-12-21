@@ -212037,10 +212037,21 @@ def t_deploy_hook_big_inputs_stay_in_budget():
         doc = _dh_manifest("dev") + "---\n"
         lab.write("big.yaml", doc * (4 * 1024 * 1024 // len(doc)))
         cmd = "; ".join(["kubectl apply -f big.yaml"] * 600)
-        t0 = time.time()
-        rc, out, recs = lab.fire(cmd, sid="big")
-        took = time.time() - t0
-        check("600 段都指到同一支 4MB 的檔:幾秒內跑完、目標記到 dev", rc == 0 and took < 8 and recs and recs[0]["namespace"] == "dev", f"took={took:.1f} n={len(recs)} {out[:200]}")
+
+        def cpu_of(c, sid, budget=None):     # 鉤子(含它收掉的子程序)用掉的 CPU 秒數:不含等 CPU 的排隊時間,CI 同機兩份分片搶資源也不會灌水
+            u0 = resource.getrusage(resource.RUSAGE_CHILDREN)
+            t0 = time.time()
+            got = lab.fire(c, budget=budget, sid=sid)
+            u1 = resource.getrusage(resource.RUSAGE_CHILDREN)
+            return got, (u1.ru_utime - u0.ru_utime) + (u1.ru_stime - u0.ru_stime), time.time() - t0
+
+        _, cpu1, _ = cpu_of("kubectl apply -f big.yaml", "big1")
+        (rc, out, recs), cpu600, took = cpu_of(cmd, "big")
+        # 主判準是倍數:600 段的 CPU 時間不到 1 段的 2 倍(讀檔與解析只做一次、每段只碰去重後的物件)。
+        # 每段把整份 3.8 萬個物件走一遍時量到約 3 倍(2026-12-22 本機),每段重讀一次檔更多;牆鐘 8 秒只當保底
+        check("600 段都指到同一支 4MB 的檔:CPU 時間不到 1 段的 2 倍、牆鐘也在 8 秒內,目標記到 dev",
+              rc == 0 and cpu600 < 2 * cpu1 and took < 8 and recs and recs[0]["namespace"] == "dev",
+              f"cpu600={cpu600:.2f} cpu1={cpu1:.2f} took={took:.1f} n={len(recs)} {out[:200]}")
         one = doc * (1024 * 1024 // len(doc))
         for i in range(150):
             lab.write(f"many/f{i:03d}.yaml", one)
@@ -212056,7 +212067,13 @@ def t_deploy_hook_big_inputs_stay_in_budget():
         took = time.time() - t0
         check("一支檔裡四萬個不同名字、不同 namespace 的 Deployment:幾秒內跑完(去重不能逐筆比整張表),namespace 太多不逐個記、整筆記未定",
               rc == 0 and len(recs) == 1 and recs[0]["scope"] == "unknown" and took < 8, f"took={took:.1f} n={len(recs)} {[r['scope'] for r in recs[:3]]}")
-        same = "".join(f"apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: d{i}\n  namespace: n{i % 50}\n---\n" for i in range(40000))
+        # 同一支四萬個不同物件的檔被 600 段指到:去重幫不上,每段都要走一遍;彙整時看剩餘時間,用完就這段記未定、不跑到被外層砍掉。
+        # 量 CPU 時間:不看剩餘時間時本機約 12.7 秒(2026-12-22),時限 3 秒(內層約 2.1 秒)看剩餘時間時不到 3 秒
+        (rc, out, recs), cpu_w, _ = cpu_of("; ".join(["kubectl apply -f wide.yaml"] * 600), "wide600", budget=3)
+        check("四萬個不同物件的檔被 600 段指到、時限 3 秒:彙整時看剩餘時間,CPU 不到 5 秒就收尾,600 段各記一筆未定",
+              rc == 0 and cpu_w < 5 and len(recs) == 600 and all(r["scope"] == "unknown" for r in recs),
+              f"cpu={cpu_w:.2f} n={len(recs)} {out[:200]}")
+        same ="".join(f"apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: d{i}\n  namespace: n{i % 50}\n---\n" for i in range(40000))
         lab.write("same.yaml", same)
         t0 = time.time()
         rc, out, recs = lab.fire("kubectl apply -f same.yaml", sid="same")
