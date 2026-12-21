@@ -118420,7 +118420,6 @@ def t_manuals_world_direction_sync():
         (sk / "lumos-project-notes" / "commands" / "05-設計審查迴圈.md", "記了人裁,要寫跑滿回顧", "world_check"),
         (sk / "lumos-project-notes" / "commands" / "05-設計審查迴圈.md", "跑滿上限還沒過", "先查方向"),
         (sk / "lumos-project-notes" / "commands" / "06-代碼審與推送.md", "lumos loop retro-stats --json", "world_verdicts"),
-        (rr / "README.md", "lumos loop cap-decision", "先查方向"),
         (rr / "README.en.md", "lumos loop cap-decision", "check the direction"),
         (rr / "docs" / "指令參考.md", "lumos loop cap-decision", "先查方向"),
         (rr / "docs" / "command-reference.md", "lumos loop cap-decision", "check the direction"),
@@ -189755,9 +189754,11 @@ def t_cs_choice_b3_docs_synced():
     翻紅釘:README 留著「共 69 列」→ README 那條紅;英文版留著「69 in total」→ 英文版那條紅;守檔節點沒列樣本檔 → 守檔那條紅。"""
     root = Path(_REPO_ROOT_FOR_CS)
     readme = (root / "README.md").read_text(encoding="utf-8")
+    # 2026-12-21 中文 README 改寫成精簡版(Enzo 裁:細節搬出 README),不再逐批列 C# 寫法表的列數;
+    # 這裡只守「沒有留著舊數字」,中文 README 哪天又寫了「C# 第一版」那一段,那一段就要寫齊三批列數
     para = next((ln for ln in readme.split("\n") if "C# 第一版" in ln), "")
-    check("S5 README 的 C# 那一段寫了第一批 47 列、第二批 22 列、第三批 45 列、共 114 列,沒有留著「共 69 列」",
-          all(w in para for w in ("第一批 47 列", "第二批 22 列", "第三批 45 列", "共 114 列")) and "共 69 列" not in readme, para[:160])
+    check("S5 README 沒有留著「共 69 列」;有寫 C# 第一版那一段時,寫齊第一批 47 列、第二批 22 列、第三批 45 列、共 114 列",
+          "共 69 列" not in readme and (not para or all(w in para for w in ("第一批 47 列", "第二批 22 列", "第三批 45 列", "共 114 列"))), para[:160])
     readme_en = (root / "README.en.md").read_text(encoding="utf-8")
     para_en = next((ln for ln in readme_en.split("\n") if "C# first version" in ln), "")
     check("S5 英文版 README 的 C# 那一段寫了三批的列數(47、22、45,共 114),沒有留著「69 in total」",
@@ -204232,7 +204233,8 @@ def t_csharp_idioms_scan_reference_points_to_push_gate():
         check(f"S47 參考檔〈秘密掃描〉有「{needle}」", needle in sec, "")
     check("S47 參考檔〈秘密掃描〉講得出誤報怎麼放行(lumos lint-waive)", "lumos lint-waive" in sec, "")
     root = Path(GRAPHCTL).resolve().parent.parent
-    for name in ("README.md", "README.en.md"):
+    # 2026-12-21 中文 README 改寫成精簡版,不再講 gitleaks;秘密掃描的說明由上面的參考檔與下面的檢查型錄守。英文版還沒改寫,照舊守
+    for name in ("README.en.md",):
         txt = (root / name).read_text(encoding="utf-8")
         para = [ln for ln in txt.splitlines() if "gitleaks" in ln]
         check(f"S47 {name} 講 gitleaks 的兩段都提到 secret-scan", len(para) >= 2 and sum(1 for ln in para if "lumos secret-scan" in ln) >= 2,
@@ -216809,7 +216811,8 @@ def t_test_tools_registered():
     base = root / "skills" / "lumos-project-notes" / "commands"
     check("06 有 lumos test-tools(總目錄有字數上限,不另外寫;指令索引完整性看的是整個目錄)",
           "lumos test-tools" in (base / "06-代碼審與推送.md").read_text(encoding="utf-8"), "")
-    for f in ("README.md", "README.en.md"):
+    # 2026-12-21 中文 README 改寫成精簡版,不再逐條列指令;中文的登記由 06 與架構文件守。英文版還沒改寫,照舊守
+    for f in ("README.en.md",):
         check(f"{f} 寫到 lumos test-tools", "lumos test-tools --file" in (root / f).read_text(encoding="utf-8"), f)
     print("  ✓ t_test_tools_registered")
 
