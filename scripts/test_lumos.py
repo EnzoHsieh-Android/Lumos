@@ -75336,9 +75336,7 @@ def t_daily_wrapper_health_and_lock():
         try:
             lock.mkdir()
             (lock / "pid").write_text(str(hp_proc.pid), encoding="utf-8")
-            (lock / "start").write_text(
-                _sp.run(["ps", "-p", str(hp_proc.pid), "-o", "lstart="],
-                        capture_output=True, text=True).stdout.strip(), encoding="utf-8")
+            (lock / "start").write_text(_lock_identity(hp_proc.pid), encoding="utf-8")
             r3 = _sp.run(["bash", str(g / "daily-governance.sh")], capture_output=True, text=True, timeout=120)
             check("★另一份正在跑(pid 活著、而且真的是這支)→ 讓行不搶★",
                   "正在跑" in r3.stdout and "wrapper 開始" not in r3.stdout, r3.stdout[-300:])
@@ -75408,6 +75406,34 @@ def _wrapper_sandbox(hold=None):
                        "    open(%r,'a').write('leave %%r\\n' %% time.time())\nsys.exit(0)\n" % ev, encoding="utf-8")
         _os.chmod(lum, 0o755)
     return root, g
+
+
+def _lock_identity(pid):
+    """照兩支治理腳本的 lock_proc_start 算出「這個行程的身分」,給測試替持鎖者寫鎖用。
+    有 /proc 的系統(Linux)是「linux:<開機識別碼>:<開機後第幾個時脈啟動>」,其他系統是 ps 的 lstart。
+    ★這裡跟腳本是兩份寫法★:腳本改了格式這裡沒跟上,讓行的那幾條會掉到鎖齡兜底、印的字不一樣而翻紅。"""
+    import subprocess as _sp
+    if Path("/proc/self/stat").exists():
+        s = Path("/proc/%d/stat" % pid).read_text(encoding="utf-8")
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="utf-8").strip()
+        return "linux:%s:%s" % (boot, s.rsplit(") ", 1)[1].split()[19])
+    return _sp.run(["ps", "-p", str(pid), "-o", "lstart="], capture_output=True, text=True).stdout.strip()
+
+
+def _fake_skewed_ps(d):
+    """在 d/bin 放一支假的 ps:問 lstart 時回一個跟真值不同的時刻,其他照轉真的 ps。
+    模擬「機器在兩次查詢之間校了時,同一個活著的行程問到的啟動時刻差了一秒」。回 bin 目錄。
+    (test_autonomous_loop.py 有同名同內容的一份;兩支測試檔互不 import。)"""
+    import os as _os
+    import shutil as _sh
+    real = _sh.which("ps") or "/bin/ps"
+    b = Path(d) / "bin"
+    b.mkdir(exist_ok=True)
+    f = b / "ps"
+    f.write_text('#!/bin/bash\ncase "$*" in *lstart=*) echo "Thu Jan  1 00:00:01 1970"; exit 0 ;; esac\n'
+                 'exec %s "$@"\n' % real, encoding="utf-8")
+    _os.chmod(f, 0o755)
+    return b
 
 
 def _lock_race_hogs():
@@ -75524,6 +75550,53 @@ def t_daily_wrapper_takeover_is_atomic():
         _lock_race_hogs_stop(hogs)
         _sh.rmtree(root, ignore_errors=True)
     print("  ✓ t_daily_wrapper_takeover_is_atomic")
+
+
+def t_daily_wrapper_lock_identity_ignores_clock_step():
+    """★機器校時不准讓活著的持鎖者被認成死人★(2026-12-22 主線 CI 第 9 片實測兩份同時持鎖)。
+
+    持鎖者身分原本是 ps 的 lstart。Linux 的 lstart 是拿核心的開機時刻換算的,而開機時刻會跟著
+    牆上時鐘校正移動:容器裡把時鐘撥快 1.2 秒,同一個活著的行程從 :52 變成 :53。
+    差一秒在取鎖段等於「確定不是同一個行程」,後到的那份當場把活人的鎖搬走、自己也跑起來。
+    這裡讓持鎖者真的拿著鎖,再叫第二份用一支「lstart 回不同值」的假 ps 來搶:
+    第二份必須認得出持鎖者還活著、讓行。macOS 的 lstart 是核心存的啟動時刻本身、校時不會動它,
+    那邊不會遇到這種飄移,而假 ps 模擬不出真實情況,所以只在有 /proc 的系統上跑。
+    """
+    import os as _os
+    import subprocess as _sp
+    import time as _tm
+    if not Path("/proc/self/stat").exists():
+        raise _SrcOnly("這台沒有 /proc:macOS 的 lstart 不受校時影響,假 ps 模擬不出真實情況(Linux 的 CI 會跑)")
+    root, g = _wrapper_sandbox(hold=4)
+    try:
+        evlog = g / "hold-events.log"
+        holder = _sp.Popen(["bash", str(g / "daily-governance.sh")], stdout=_sp.PIPE, stderr=_sp.DEVNULL, text=True)
+        try:
+            deadline = _tm.time() + 30
+            while _tm.time() < deadline and not (evlog.exists() and "enter" in evlog.read_text(encoding="utf-8")):
+                _tm.sleep(0.05)
+            check("★前置★ 持鎖者真的拿到鎖、跑進第一步了", evlog.exists() and "enter" in evlog.read_text(encoding="utf-8"), "")
+            env = dict(_os.environ, PATH="%s:%s" % (_fake_skewed_ps(root), _os.environ.get("PATH", "")))
+            late = _sp.run(["bash", str(g / "daily-governance.sh")], capture_output=True, text=True, timeout=120, env=env)
+            check("★持鎖者活著、只是 ps 問到的啟動時刻跟鎖裡記的差了一點 → 後到的要讓行,不准接管★",
+                  "wrapper 開始" not in late.stdout and "接管" not in late.stdout, late.stdout[-400:])
+            check("認得出是同一個行程(走「正在跑」那條,不是掉到鎖齡兜底才碰巧讓行)",
+                  "正在跑" in late.stdout, late.stdout[-400:])
+            # ★升級前寫的鎖(ps 格式)遇上活著的持鎖者:認不出來 → 鎖齡兜底讓行,不准當成死了接管★
+            lock = g / ".daily-governance.lock"
+            (lock / "start").write_text(
+                _sp.run(["ps", "-p", (lock / "pid").read_text(encoding="utf-8").strip(), "-o", "lstart="],
+                        capture_output=True, text=True).stdout.strip(), encoding="utf-8")
+            old_fmt = _sp.run(["bash", str(g / "daily-governance.sh")], capture_output=True, text=True, timeout=120)
+            check("★鎖裡是升級前的 ps 格式、持鎖者還活著 → 走「身分驗不出」讓行,不准接管★",
+                  "身分驗不出" in old_fmt.stdout and "接管" not in old_fmt.stdout and "wrapper 開始" not in old_fmt.stdout,
+                  old_fmt.stdout[-400:])
+        finally:
+            holder.communicate(timeout=120)
+    finally:
+        import shutil as _sh
+        _sh.rmtree(root, ignore_errors=True)
+    print("  ✓ t_daily_wrapper_lock_identity_ignores_clock_step")
 
 
 def t_daily_wrapper_health_write_failure_is_a_failure():
@@ -77264,6 +77337,9 @@ def t_daily_wrapper_lock_matches_source():
         "破接管權也用 mv 不用 rm": "$steal.dead.",
         "接管把舊鎖原子搬走": "$LOCKDIR.dead.",
         "收尾先搬走再確認是不是自己的": "$LOCKDIR.rel.",
+        # 2026-12-22:Linux 上的 lstart 會跟著校時飄,身分改讀核心原始值;兩邊格式不同不准當成「確定不是」
+        "Linux 身分讀核心原始值不讀換算過的時刻": "/proc/sys/kernel/random/boot_id",
+        "身分格式不同走兜底不當成死了": "[ \"$wk\" = \"$gk\" ] || return 2",
     }
     for name, needle in traits.items():
         check("來源那把鎖有「%s」" % name, needle in srcf, needle)
