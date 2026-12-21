@@ -966,6 +966,40 @@ def _probe_hold_overlaps(outs):
     return len(iv), sum(1 for i in range(len(iv) - 1) if iv[i + 1][0] < max(e for _s, e in iv[:i + 1])), iv
 
 
+def _lock_identity(pid):
+    """照 autonomous-loop.sh 的 lock_proc_start 算出「這個行程的身分」,給測試替持鎖者寫鎖用。
+    有 /proc 的系統(Linux)是「linux:<開機識別碼>:<開機後第幾個時脈啟動>」,其他系統是 ps 的 lstart。
+    ★這裡跟腳本是兩份寫法★:腳本改了格式這裡沒跟上,讓行那條會掉到鎖齡兜底、印的字不一樣而翻紅。"""
+    import subprocess as _sp
+    if Path("/proc/self/stat").exists():
+        s = Path("/proc/%d/stat" % pid).read_text(encoding="utf-8")
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="utf-8").strip()
+        return "linux:%s:%s" % (boot, s.rsplit(") ", 1)[1].split()[19])
+    return _sp.run(["ps", "-p", str(pid), "-o", "lstart="], capture_output=True, text=True).stdout.strip()
+
+
+def _other_identity(pid):
+    """一個「格式跟腳本現在寫的一樣、值卻不是這個行程」的身分,給「鎖記的是別人」那幾條測試用。
+    ★不能在 Linux 上寫 ps 格式的假時刻★:格式不同算「認不出來」走鎖齡兜底(升級相容),驗不到「確定不是」這條。
+    ★也不能拿別的活行程的身分★:macOS 的啟動時刻只到秒,同一秒起的兩個行程身分會撞在一起。"""
+    ident = _lock_identity(pid)
+    return ident.rsplit(":", 1)[0] + ":0" if ident.startswith("linux:") else "Mon Jan  1 00:00:00 2001"
+
+
+def _fake_skewed_ps(d):
+    """在 d/bin 放一支假的 ps:問 lstart 時回一個跟真值不同的時刻,其他照轉真的 ps。
+    模擬「機器在兩次查詢之間校了時,同一個活著的行程問到的啟動時刻差了一秒」。回 bin 目錄。
+    (test_lumos.py 有同名同內容的一份;兩支測試檔互不 import。)"""
+    import shutil as _sh
+    b = Path(d) / "bin"
+    b.mkdir(exist_ok=True)
+    f = b / "ps"
+    f.write_text('#!/bin/bash\ncase "$*" in *lstart=*) echo "Thu Jan  1 00:00:01 1970"; exit 0 ;; esac\n'
+                 'exec %s "$@"\n' % (_sh.which("ps") or "/bin/ps"), encoding="utf-8")
+    os.chmod(f, 0o755)
+    return b
+
+
 def _write_probe(d, hold="2", extra="", stamp=False):
     # ★檔名要含 autonomous-loop★:身分驗證比對的就是腳本自己的檔名
     pr = Path(d) / "autonomous-loop-probe.sh"
@@ -1129,10 +1163,7 @@ class TestLoopShellTrapR1Folds(unittest.TestCase):
             (lock / "pid").write_text(str(proc.pid))
             # ★身分要真的對得上★:不寫 start 的話它會走「驗不出→鎖齡兜底」那條,
             # 一樣讓行、一樣綠,但驗到的就不是「認得出活著的持鎖者」這件事了(假綠)。
-            import subprocess as _s2
-            (lock / "start").write_text(
-                _s2.run(["ps", "-p", str(proc.pid), "-o", "lstart="],
-                        capture_output=True, text=True).stdout.strip())
+            (lock / "start").write_text(_lock_identity(proc.pid))
             r = self._run(root, home, bindir)
             self.assertEqual(r.returncode, 0)
             self.assertIn("正在跑", r.stdout)
@@ -1154,7 +1185,7 @@ class TestLoopShellTrapR1Folds(unittest.TestCase):
         try:
             lock = gov / ".autonomous-loop.lock"; lock.mkdir()
             (lock / "pid").write_text(str(unrel.pid))
-            (lock / "start").write_text("Mon Jan  1 00:00:00 2001")   # 鎖記的不是這個行程
+            (lock / "start").write_text(_other_identity(unrel.pid))   # 鎖記的不是這個行程
             os.utime(lock, (0, time.time() - 30))                     # 鎖很年輕:兜底救不了,只能靠身分
             r = self._run(root, home, bindir)
             self.assertIn("接管", r.stdout)
@@ -1273,6 +1304,47 @@ class TestLoopShellTrapR1Folds(unittest.TestCase):
             # 守衛在 test_takeover_rechecks_pid_before_stealing。
         finally:
             import shutil as _sh
+            _sh.rmtree(d, ignore_errors=True)
+
+    def test_lock_identity_ignores_clock_step(self):
+        """★機器校時不准讓活著的持鎖者被認成死人★(2026-12-22 每日治理那支在主線 CI 實測兩份同時持鎖,這支同源)。
+
+        Linux 的 ps lstart 是拿核心的開機時刻換算的,開機時刻會跟著牆上時鐘校正移動,
+        同一個活著的行程問兩次可能差一秒——差一秒在取鎖段等於「確定不是同一個行程」,鎖當場被搬走。
+        這裡讓持鎖者真的拿著鎖,再叫第二份用一支「lstart 回不同值」的假 ps 來搶,第二份必須讓行。
+        macOS 的 lstart 不受校時影響、假 ps 模擬不出真實情況,只在有 /proc 的系統上跑。
+        """
+        import subprocess as _sp
+        import shutil as _sh
+        if not Path("/proc/self/stat").exists():
+            self.skipTest("這台沒有 /proc(macOS 的 lstart 不受校時影響)")
+        d = Path(tempfile.mkdtemp())
+        try:
+            probe = _write_probe(d, hold="4")
+            lock = d / ".autonomous-loop.lock"
+            holder = _sp.Popen(["bash", str(probe), str(d)], stdout=_sp.PIPE, stderr=_sp.PIPE, text=True)
+            try:
+                deadline = time.time() + 30
+                while time.time() < deadline and not (lock / "pid").exists():
+                    time.sleep(0.05)
+                self.assertTrue((lock / "pid").exists(), "★前置★ 持鎖者真的拿到鎖了")
+                env = dict(os.environ, PATH="%s:%s" % (_fake_skewed_ps(d), os.environ.get("PATH", "")))
+                late = _sp.run(["bash", str(probe), str(d)], capture_output=True, text=True, timeout=120, env=env)
+                self.assertNotIn("GOT", late.stdout,
+                                 f"★持鎖者活著、只是 ps 問到的啟動時刻差了一點 → 後到的不准拿到鎖★\n{late.stdout}\n{late.stderr}")
+                self.assertIn("正在跑", late.stdout + late.stderr,
+                              "要認得出是同一個行程(不是掉到鎖齡兜底才碰巧讓行)")
+                # ★升級前寫的鎖(ps 格式)遇上活著的持鎖者:認不出來 → 鎖齡兜底讓行,不准當成死了接管★
+                (lock / "start").write_text(
+                    _sp.run(["ps", "-p", (lock / "pid").read_text().strip(), "-o", "lstart="],
+                            capture_output=True, text=True).stdout.strip())
+                old_fmt = _sp.run(["bash", str(probe), str(d)], capture_output=True, text=True, timeout=120)
+                self.assertNotIn("GOT", old_fmt.stdout, f"{old_fmt.stdout}\n{old_fmt.stderr}")
+                self.assertIn("身分驗不出", old_fmt.stdout + old_fmt.stderr,
+                              "舊格式要走「認不出來」那條,不是「確定不是」")
+            finally:
+                holder.kill(); holder.communicate(timeout=10)
+        finally:
             _sh.rmtree(d, ignore_errors=True)
 
     def test_write_pid_failure_is_not_a_lock(self):
@@ -1536,7 +1608,7 @@ class TestLoopShellTrapR1Folds(unittest.TestCase):
             imp = self._named_sleeper(d, probe.name)
             lock = d / ".autonomous-loop.lock"; lock.mkdir()
             (lock / "pid").write_text(str(imp.pid))
-            (lock / "start").write_text("Mon Jan  1 00:00:00 2001")   # 記的不是這個行程
+            (lock / "start").write_text(_other_identity(imp.pid))   # 記的不是這個行程(格式對、值不對)
             os.utime(lock, (0, time.time() - 30))                     # 鎖很年輕,兜底救不了它
             r = _sp.run(["bash", str(probe), str(d)], capture_output=True, text=True, timeout=60)
             self.assertIn("接管", r.stdout,

@@ -42,7 +42,24 @@ LOCKDIR="$SCRIPT_DIR/.autonomous-loop.lock"
 lock_secs_since() {   # $1=路徑;印出它幾秒前被動過;問不出來印空字串
   python3 -c 'import os,sys,time;print(int(time.time()-os.path.getmtime(sys.argv[1])))' "$1" 2>/dev/null || echo ''
 }
-lock_proc_start() {   # $1=pid;印出那個行程的啟動時刻;pid 不存在或問不出來印空字串
+lock_proc_start() {   # $1=pid;印出那個行程的身分(啟動時刻);pid 不存在或問不出來印空字串
+  # ★Linux 讀核心原始值,不讀 ps 換算過的牆上時刻★(2026-12-22 主線 CI 實測雙開):
+  # ps 的 lstart 是「開機時刻 + 開機後經過多久」換算出來的,而核心回報的開機時刻是
+  # 「現在的牆上時鐘 - 開機後經過多久」——機器一校時(雲端虛擬機會定期校),同一個活著的
+  # 行程問兩次就可能差一秒。差一秒在這裡等於「確定不是同一個行程」,活著的持鎖者被判成死的、
+  # 鎖當場被搶走。/proc/<pid>/stat 第 22 欄是「開機後第幾個時脈啟動」,校時不會動它;
+  # 配上開機識別碼(重開機後同一個 pid、同一個時脈數不會被當成同一個行程)。
+  # macOS 沒有 /proc;那邊 lstart 來自核心存的啟動時刻本身,校時不會改它,照舊用 ps。
+  if [ -r /proc/self/stat ]; then
+    local s b f
+    s="$(cat "/proc/$1/stat" 2>/dev/null || echo '')"
+    b="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo '')"
+    [ -z "$s" ] || [ -z "$b" ] && { echo ''; return 0; }
+    # 第 2 欄是括號包住的程式名,裡面可能有空白與括號:從最後一個 ") " 之後才是固定欄位(第 3 欄起)
+    read -r -a f <<< "${s##*) }"
+    [ -n "${f[19]:-}" ] && echo "linux:$b:${f[19]}" || echo ''
+    return 0
+  fi
   ps -p "$1" -o lstart= 2>/dev/null | sed 's/^ *//;s/ *$//' || echo ''
 }
 lock_holder_alive() {   # $1=pid;0=就是當初建這把鎖的那個行程 1=確定不是 2=問不出來
@@ -57,11 +74,16 @@ lock_holder_alive() {   # $1=pid;0=就是當初建這把鎖的那個行程 1=確
   # 但「同一個 pid 而且啟動時刻一模一樣」只可能是同一個行程。
   # 舊格式的鎖(只有 pid 沒有啟動時刻)問不出來 → 回 2 → 呼叫端走鎖齡兜底。
   kill -0 "$1" 2>/dev/null || return 1
-  local want got
+  local want got wk gk
   want="$(cat "$LOCKDIR/start" 2>/dev/null || echo '')"
   [ -z "$want" ] && return 2
   got="$(lock_proc_start "$1")"
   [ -z "$got" ] && return 2
+  # ★兩邊格式不同就是認不出來,不是「確定不是」★:升級前寫進鎖的是 ps 的格式,
+  # 升級後在 Linux 問到的是核心原始值——直接比會把活著的舊版持鎖者判成死的。走鎖齡兜底。
+  case "$want" in linux:*) wk=linux ;; *) wk=ps ;; esac
+  case "$got" in linux:*) gk=linux ;; *) gk=ps ;; esac
+  [ "$wk" = "$gk" ] || return 2
   [ "$want" = "$got" ] && return 0
   return 1
 }
