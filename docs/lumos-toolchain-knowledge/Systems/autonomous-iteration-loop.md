@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-06-26
-updated: 2026-10-12
+updated: 2026-12-22
 self_audit: sonnet/2026-08-30
 about_code_stamp: claude/2026-08-30/6964ab246141
 responsibility: 負責每天 09:30 自動迴圈的編排:選題、派工、收斂、每週凍結判定回放與預算控制(含 `governance/autonomous_loop/replay_weekly.py` 的抽樣與升級全量門檻);不負責審查迴圈本身的判準、也不負責 gap 的內容品質
@@ -28,7 +28,7 @@ summary: |-
   KEY:全自動判收斂仍是沒閉合的迴歸——judge/cross-family 只把自評推遠一層未消滅,末端人 review PR 是最後也唯一真兜底(誠實天花板)
   KEY:dry-run≠模擬——orchestrator 必須真執行所有工具(canary record/cross_audit),收尾前自查 scratch spec+canary-log 必須存在,否則本輪無效重做(06-23 真機抓到「全程腦內模擬」幻覺後硬化)
   KEY:claude -p 走 $0 OAuth token(CLAUDE_CODE_OAUTH_TOKEN,非 API key);避開 OAuth 被禁 model
-  KEY:tier 收檔守衛(2026-07-24 L4 審計補漏——本節點原漏這道會否決自報收斂的機械閘):orchestrator 自報 converged=True+cross_verdict=endorsed 後,wrapper(autonomous-loop.sh L130-190)仍①驗 spec_path 存在②用自算 difficulty.assess_spec() 的 tier 重跑 loop status --disposal 機械重驗(★2026-08-27 遷,原 --gate★)③tier=high 要求 cross_verdict 必須乾淨 endorsed——任一不過→requeue 不放行+LINE;機制本體見 [[Systems/risk-tiered-review]]
+  KEY:tier 收檔守衛(2026-07-24 L4 審計補漏——本節點原漏這道會否決自報收斂的機械閘):orchestrator 自報 converged=True+cross_verdict=endorsed 後,wrapper(autonomous-loop.sh 裡印「tier 守衛擋下」的那一段)仍①驗 spec_path 存在②用自算 difficulty.assess_spec() 的 tier 重跑 loop status --disposal 機械重驗(★2026-08-27 遷,原 --gate★)③tier=high 要求 cross_verdict 必須乾淨 endorsed——任一不過→requeue 不放行+LINE;機制本體見 [[Systems/risk-tiered-review]]
   KEY:週期任務第四支 run_replay(2026-08-26 改制回測 S4):每週補漏凍結+新凍必跑+存量輪替抽 5(游標檔)+預算 300s+便宜(單包×存量≤60s,首測 0.24s/包)自動升全跑;紅(邏輯漂移/帳被動/凍結檔被動)與 golden 過期分開喊,build_report('regime-replay') 帶重查指令(★訊息在 python 端組單行——與 run_exam 家族 bash 組裝不同,刻意新慣例:通知文字進得了單元測試網;後續新週期任務照此;cb3 arch-f1★);模組炸掉不蓋週戳(明日重試);fail-open
   KEY:★抽掉人之前必辦清單(觸發條件=迴圈能不經人放行寫圖譜/開 PR 那天,今天人在放行點故全部不建)★——①提案者≠寫入者結構分離(Mnemosyne arXiv 2607.00269,2026-07-24 裁定:語意合約唯一真獨立寫入閘=真跑測試或人,LLM judge=換皮提案者)②PoE 型防竄改帳+逐筆授權+可重播(arXiv 2607.05397,2026-07-25 裁定:價值不靠敵人成立——無人 loop 自己的遙測可不可信;現成便宜前例 2.7ms;07-26 再添 PROJECTMEM arXiv 2606.12329:本機零依賴 append-only 指紋鏈+寫入前驗內容實證可行,「要裝東西太重」藉口拿掉)③日報吸收管線升格為不可信輸入面(調研員每天真讀外部網頁,今天靠人眼把關,無人化後=夾帶指令/假結論的真通道)。框架修正(使用者 2026-07-25):「內部系統無敵意下毒」對——敵意攻擊框架(IssueTrojanBench 66.5%)不適用單人私有 repo;但無人化後「幻覺 agent 寫錯圖譜+改自己成績單」效果同下毒,主角不需是敵人。同日拒:審計加對抗步(design-loop d4 前置加重一律拒,可審≠審得出=07-23 已記天花板換新引用)/spec 夾帶掃描(spec 作者=自己人,威脅不成立)
   KEY:紀律抗壓縮(Governance Decay arXiv 2606.22528,2026-07-26 對帳)=長跑對話的摘要壓縮會悄悄刪安全規矩(違規率 0→65-95%)——lumos 架構已結構性counter:規矩不住對話記憶(CLAUDE.md 每輪重注入/圖譜在硬碟/impact hook 每次動手前重推合約/orchestrator 每日 fresh spawn),「每輪從硬碟重讀紀律」該篇藥方=本設計既有形狀。殘餘面(誠實):對話中途的口頭約定(未落圖譜者)確實隨壓縮衰減——正是「退場必寫」存在的理由,重要裁定必須離開對話住進硬碟
@@ -106,12 +106,20 @@ decisions:
     context: code-batch19 通才席 blocker:名字比對被實跑打穿——持鎖者透過符號連結啟動時 ps 指令列裡沒有腳本名字,活著的持鎖者被判成死的,它量到兩個行程同時拿到鎖並同時執行,正是這把鎖唯一要防的資料互蓋。改用腳本自己的檔名當錨(外家席 f4)只縮小不關閉。備選:鎖裡放隨機 nonce(通才席建議)——nonce 認得出這把鎖是誰寫的,但答不出那個行程還活不活著;或不驗身分只靠 60 分鐘鎖齡——回到永久停擺與雙開之間二選一。
     why_chosen: pid 會被作業系統回收、名字會因啟動方式而變,但「同一個 pid 而且啟動時刻一模一樣」只可能是同一個行程。ps -o lstart= 實測穩定(同一行程重複問值相同)、跨使用者可讀、pid 不存在時回空字串,零依賴。
     decided: 2026-09-07
-    valid: true
+    valid: false
+    superseded_by: Systems/autonomous-iteration-loop.md#d13
+    ended: 2026-12-22
   - content: 自主迴圈的每日派工正式退場:不再自動選題派工,週期評測等排程照舊
     id: d12
     context: 派工自 9 月初預設暫停、37 天無人重開、10-05 回頭點過期
     why_chosen: 使用者 2026-10-13 照建議裁定退場
     decided: 2026-10-13
+    valid: true
+  - content: 整跑鎖的持鎖者身分在有 /proc 的系統(Linux)改讀 /proc/<pid>/stat 第 22 欄(開機後第幾個時脈啟動)加開機識別碼,寫成 linux:<開機識別碼>:<時脈數>;沒有 /proc 的系統(macOS)照舊用 ps 的 lstart。鎖裡記的格式跟現在問到的不同時算「認不出來」走鎖齡兜底,不算「確定不是」。兩支腳本同步改。
+    id: d13
+    context: "2026-12-22 主線檢查第 9 片實測兩份同時持鎖:Linux 的 lstart 是核心開機時刻加經過時間換算的,開機時刻跟著牆上時鐘校正移動,同一個活著的行程問兩次會差一秒,被判成確定不是、鎖被搶走。容器裡時鐘持續校正、起跑錯開時修前 60 輪 54 輪雙開,修後 0 輪。見 [[Issues/整跑鎖持鎖者身分跟著校時飄]]。備選:比對時容許差一秒——會把 pid 回收後一秒內啟動的無關行程當成持鎖者,而且校時跳幅可能大於一秒;只靠鎖齡兜底——回到永久停擺與雙開二選一。"
+    why_chosen: 時脈數由核心在行程建立時記下、不經牆上時鐘換算,校時不會動它;開機識別碼補上重開機後同一個 pid 同一個時脈數的情況。macOS 的 lstart 本來就是核心存的啟動時刻,沒有這個問題。格式不同走兜底是為了升級那一刻不把活著的舊版持鎖者判成死的。
+    decided: 2026-12-22
     valid: true
 about_code:
   - governance/autonomous-loop.sh
@@ -151,7 +159,7 @@ aliases:
 ## 收斂與放行門檻
 - **CONVERGED**(★2026-08-27 遷處置閘,見 d7★)= `lumos loop status <topic> --disposal --spec <spec> --repo <REPO>` exit 0 = **這一輪每個發現都折入或附理由放行**(G3 雜湊鏈 ∧ 處置全清 ∧ 留痕 sha 可重算 ∧ 引句全錨定;單輪,不再 K-streak)。**收斂看處置、不看 severity 高低**:辯方降級記在放行清單(accepted-set+辯方反證+refute-verdict evidence),severity 忠實記報告宣告最高——這樣才不撞 [S1] 寫側硬擋(帳不得低於報告),而舊制記「辯方後 max」會被 [S1] 逼記高、讓辯方降級的輪永遠收斂不了。舊制(`--need 2 --gate`=連 2 輪 caught+severity∈{clean,minor})2026-08-27 退役。失控保護:max cap = 6 輪、N=1、撞 cap → 停 + LINE 告警(★2026-08-21 程式碼實證:**單次**撞 cap 即發 LINE 並 exit 0,無「連續」計次邏輯★)。
 - 收斂後走 **§2.5 跨家族複核**:`endorsed`/`degraded` → 放行;`disputed`(major+ 異議)→ 退回 opus 續審,`cross_reject_count` 達 2 → 停、不放行、`cross_verdict=disputed`(必伴 `converged:false`)。
-- 放行閘:dry-run 寫 `governance/pending/<date>-<topic>.md`(+ confidence);真模式(`--pr`)commit 到 `auto/spec-<topic>-<date>` branch、`gh pr create`(★(2026-08-21 程式碼實證)--pr 分支**不發 LINE**,LINE 只在 dry-run 分支;autonomous-loop.sh:268-275★)。**⚠ --pr 模式 2026-07-29 起在入口直接拒跑**(autonomous-loop.sh 頭部硬擋,nested-agent-permission-scope 裁定;解禁條件=read-only child isolation+過 code-loop)——不是「可切換但未驗」而是「擋死」;branch+PR+LINE 路徑亦尚未真機驗證——Verification 節點的 pass 範圍僅涵蓋 dry-run;切換至 --pr 前須重驗放行閘全路徑(見 [[Verification/2026-06-20_autonomous-iteration-loop]] `revalidate_when`)。
+- 放行閘:dry-run 寫 `governance/pending/<date>-<topic>.md`(+ confidence);真模式(`--pr`)commit 到 `auto/spec-<topic>-<date>` branch、`gh pr create`(★(2026-08-21 程式碼實證)--pr 分支**不發 LINE**,LINE 只在 dry-run 分支;見 autonomous-loop.sh 放行那一段★)。**⚠ --pr 模式 2026-07-29 起在入口直接拒跑**(autonomous-loop.sh 頭部硬擋,nested-agent-permission-scope 裁定;解禁條件=read-only child isolation+過 code-loop)——不是「可切換但未驗」而是「擋死」;branch+PR+LINE 路徑亦尚未真機驗證——Verification 節點的 pass 範圍僅涵蓋 dry-run;切換至 --pr 前須重驗放行閘全路徑(見 [[Verification/2026-06-20_autonomous-iteration-loop]] `revalidate_when`)。
 
 ## design-loop 對 skill 預設的覆寫(autonomous 版)
 - **opus auditor 起手**(覆寫 skill「sonnet 起手、連 2 missed 才升 opus」)。
@@ -212,7 +220,10 @@ aliases:
 - **接管整段走一把「接管權」小鎖**,進去後再確認殘鎖還是原來那一把(比對 pid)。
   小鎖自己殘留用時間兜底(接管只花毫秒,超過 60 秒一定是殘的)。
 - **判「持鎖的還活著嗎」用硬身分:pid 加上「那個行程的啟動時刻」**(2026-09-07 code-batch19 換過)。
-  取鎖時把自己的啟動時刻(`ps -o lstart=`)一起寫進鎖裡,之後拿 pid 去問系統要同一個值來比。
+  取鎖時把自己的啟動時刻一起寫進鎖裡,之後拿 pid 去問系統要同一個值來比。
+  ★Linux 不能用 `ps -o lstart=`★(2026-12-22 換過,決策 d13):那個值會跟著校時差一秒,
+  活著的持鎖者被認成死人、鎖被搶走;改讀核心記的「開機後第幾個時脈啟動」加開機識別碼。
+  macOS 照舊用 lstart。兩邊格式不同(升級前寫的鎖)算認不出來、走鎖齡兜底。見 [[Issues/整跑鎖持鎖者身分跟著校時飄]]。
   ★問不出來(舊格式的鎖、`ps` 讀不到)不是無條件讓行,是掉進鎖齡兜底那條★
   ——無條件讓行那條路上沒有兜底,一旦誤判就回到「永久停擺而且完全沒有訊息」。
 - **pid 非數字一律當成「讀不到」**,走鎖齡兜底那條(60 分鐘)。
