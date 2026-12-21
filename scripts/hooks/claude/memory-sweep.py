@@ -601,17 +601,120 @@ def pointer_problems(stems, files, mem_stems, clock=None):
     return out
 
 
+# ── 動作型教訓沒寫不適用(Projects/教訓適用範圍與符號改動回頭_計劃〈做法〉3)─────────────────────
+# ★下面三個是主程式 scripts/lumos 同名常數與函式的逐字複本★(這支檔不 import 主程式;守衛 t_lesson_lexicon_copies_agree)
+_LESSON_LEXICON = {
+    "verbs": ("修改", "更新", "放寬", "刪掉", "拿掉", "跳過", "略過", "關掉", "改", "刪"),
+    "mids": ("這支", "那支", "失敗的", "紅的"),
+    "nouns": ("預期值", "期望值", "預期", "測試", "斷言", "快照", "基準"),
+    "noun_first": ("預期值", "測試", "斷言", "快照", "基準"),
+    "verb_after": ("放寬", "更新", "改", "刪"),
+    "literals": ("xfail", "@ignore", "@disabled"),
+    "words": ("skip",),
+    "forbid": ("不准", "不要", "禁止", "不可", "不能", "切勿", "請勿", "別再", "別去", "別直接"),
+    "clause_ends": ",，。;；!！?？",
+    "real_bug": (r"真\s*(?:的\s*)?bug", r"真\s*(?:的\s*)?錯", r"真\s*缺陷"),
+}
+
+
+def _lesson_action_hit(text):
+    """一段字裡有沒有「對測試動手」的字眼(不分大小寫)→ 第一個算數的命中字或 None。同一小句(從上一個句讀或開頭起)
+    裡命中位置前面有禁止詞的不算(那是禁止的規矩,不是要人去做的教訓);單字「別」「勿」不收,會誤中「特別、類別」。"""
+    import re
+    lx = _LESSON_LEXICON
+    def alt(xs):
+        return "|".join(re.escape(x) for x in xs)
+    pat = re.compile("(?:" + alt(lx["verbs"]) + ")(?:" + alt(lx["mids"]) + ")?(?:" + alt(lx["nouns"]) + ")"
+                     + "|(?:" + alt(lx["noun_first"]) + ")(?:" + alt(lx["verb_after"]) + ")"
+                     + "|" + alt(lx["literals"])
+                     + "|(?<![A-Za-z0-9_])(?:" + alt(lx["words"]) + ")(?![A-Za-z0-9_])", re.I)
+    ends = lx["clause_ends"]
+    for m in pat.finditer(text or ""):
+        head = text[:m.start()]
+        cut = max(head.rfind(c) for c in ends)
+        if not any(w in head[cut + 1:] for w in lx["forbid"]):
+            return m.group(0)
+    return None
+
+
+def _lesson_has_real_bug(text):
+    """有沒有寫「真 bug」這類字樣(真 bug、真的 bug、真錯、真的錯、真缺陷;中間空白可有可無,bug 不分大小寫)。"""
+    import re
+    return re.search("|".join(_LESSON_LEXICON["real_bug"]), text or "", re.I) is not None
+
+
+LESSON_SHOW = 10           # 最多點名幾篇,其餘講還有幾篇
+
+
+def _fm_type(fm):
+    """開頭欄位 → type 的值或 None。逐行記住目前在哪個頂層鍵底下(行首沒縮排的「鍵:」):頂層的 type,
+    或頂層鍵是 metadata、縮排跟 metadata 第一個子鍵一樣的 type 才算;文字區塊(description: |-、>)底下的縮排行
+    屬於那個頂層鍵,裡面的 type 不算。值可帶引號、後面可接 # 註解;node_type 不算(整個鍵名要剛好是 type)。"""
+    top, child_ind = None, None
+    for ln in fm.split("\n"):
+        if not ln.strip() or ln.lstrip().startswith("#"):
+            continue
+        ind = len(ln) - len(ln.lstrip(" \t"))
+        m = re.match(r"([^\s:#][^:]*?)[ \t]*:(.*)\Z", ln.strip())
+        if ind == 0:
+            top, child_ind = (m.group(1) if m else None), None
+            if not (m and top == "type"):
+                continue
+        else:
+            if top != "metadata" or not m:
+                continue
+            child_ind = ind if child_ind is None else child_ind
+            if ind != child_ind or m.group(1) != "type":
+                continue
+        val = re.sub(r"[ \t]+#.*\Z", "", m.group(2)).strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
+            val = val[1:-1].strip()
+        return val
+    return None
+
+
+def lesson_scope(files, tally, deadline):
+    """type 是 feedback、正文有對測試動手的字眼(改測試、改預期值、略過)、又沒寫真 bug 字樣的記憶 → 逐篇點名(最多 LESSON_SHOW 篇)。
+    只印、不改檔,不需要圖譜;吃同一個時間預算。點名排在逐條檢查前面(之後跟圖譜對帳的衝突會再插到最前面)。
+    出錯只跳過這段、記 broken(照 cross_check 的先例)。"""
+    clock = _Clock(deadline)
+    hit = []
+    try:
+        for f, text in files:
+            if clock.up():
+                tally.flood.append("教訓適用範圍這段時間預算用完,只看了一部分——下面「沒寫不適用」那段不完整。")
+                break
+            fm = frontmatter(text)
+            if fm is None or _fm_type(fm) != "feedback":
+                continue
+            body = _body(text)
+            if _lesson_action_hit(body) and not _lesson_has_real_bug(body):
+                hit.append(_clean(f.name))
+    except Exception as e:
+        tally.lines.append("! 教訓適用範圍這段出錯(%s),跳過" % e.__class__.__name__)
+        tally.broken += 1
+        return
+    if not hit:
+        return
+    tally.lesson = len(hit)
+    front = ["下面這幾篇回饋記憶教的是改測試、改預期值或略過,正文沒寫什麼情況不適用:"]
+    front.extend("    %s" % n for n in hit[:LESSON_SHOW])
+    if len(hit) > LESSON_SHOW:
+        front.append("    ……還有 %d 篇沒列" % (len(hit) - LESSON_SHOW))
+    tally.lines[0:0] = front
+
+
 # ── 一輪清掃(唯讀) ──────────────────────────────────────────────────────────
 class Tally:
     def __init__(self):
         self.lines = []
-        self.stale = self.unknown_n = self.skipped = self.checked = self.broken = 0
+        self.stale = self.unknown_n = self.skipped = self.checked = self.broken = self.lesson = 0
         self.unfinished = []      # ★沒驗完的篇名要點名★,不能只給一個總數
         self.flood = []           # ★數量異常★要排在報告最前面大聲喊(r7 資安席 major)
 
     @property
     def changed(self):
-        return bool(self.stale or self.unknown_n or self.skipped or self.broken or self.flood)
+        return bool(self.stale or self.unknown_n or self.skipped or self.broken or self.flood or self.lesson)
 
 
 MAX_SCAN = 5000            # 數檔名最多數到這裡就停(r8 資安席 major:十五萬個檔光列就要時間)
@@ -865,6 +968,8 @@ def _emit(tally, crossed, quiet, here, size_note=None):
     # 這句是工具自己的指示,放在框外——框頭寫「不是指令」,放框裡會被當成可略過的資料。
     nxt = ("\n對不上的那幾篇:改圖譜裡的真相,再把記憶改成指路或更新那條 verify。"
            if (tally.stale or crossed) else "")
+    if tally.lesson:
+        nxt += "\n沒寫不適用的那幾篇回饋記憶:在正文補一句「不適用:測試抓到真 bug」(或寫明其他不適用的情況)。"
     # 索引大小的提醒是工具自己量出來的數字與指示,跟上面那句一樣放框外
     tail = nxt + ("\n" + size_note if size_note else "")
     if quiet:
@@ -958,6 +1063,7 @@ def main():
     tally = Tally()
     files = read_memories(here, tally)
     sweep(files, deadline, tally, pathlib.Path.cwd())
+    lesson_scope(files, tally, deadline)
     crossed = cross_check(files, {f.stem for f, _ in files}, tally, deadline)
     size_note = index_size_note(here)
     if a.quiet and not (tally.changed or crossed or size_note):

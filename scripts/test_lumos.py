@@ -53673,6 +53673,203 @@ def t_note_tags_hints_isolated():
     print("  ✓ t_note_tags_hints_isolated")
 
 
+# ── 教訓適用範圍提醒(Projects/教訓適用範圍與符號改動回頭_計劃)──────────────────────────
+_LS_HEAD = "提醒:這次提交新寫的教訓有"
+_LS_BARE = "PITFALL:推送前漏跑 [出處:2026-12-21 事故] [根因:掛鉤沒裝] [test:t_x]"
+
+
+def _ls_run(summary="KEY:x", body="", cfg=None):
+    root = _ns_repo(cfg=cfg)
+    _ns_note(root, summary=summary, body=body)
+    _ns_stage(root)
+    rc, out = _ns(root)
+    return root, rc, out
+
+
+def t_lesson_scope_hint_pitfall():
+    """[S1] 新寫的摘要 PITFALL 沒寫適用(觸發/applies)也沒寫不適用 → 提交前提醒兩樣都補,提交照樣成功;都寫了就不提醒。
+    翻紅釘:collect 沒接進 _note_shape_eval → ①紅;不認 [不適用:] 這個鍵(不在 _SLOT_KEYS)→ ②紅。"""
+    _root, rc, out = _ls_run(summary="KEY:x\n" + _LS_BARE)
+    check("①缺兩樣:提醒含「什麼情況適用」與「什麼情況不適用」", _LS_HEAD in out and "什麼情況適用" in out
+          and "什麼情況不適用" in out, out[-800:])
+    check("①只提醒:rc0", rc == 0, out[-400:])
+    _root, rc, out = _ls_run(summary="KEY:x\n" + _LS_BARE + " [觸發:改名時] [不適用:只改文件]")
+    check("②都寫了:沒有教訓提醒", _LS_HEAD not in out and rc == 0, out[-600:])
+    _root, rc, out = _ls_run(summary="KEY:x\nPITFALL:")
+    check("③冒號後空的骨架行不唸", _LS_HEAD not in out, out[-600:])
+    _root, rc, out = _ls_run(summary="KEY:x\nPITFALL:舊寫法沒有新文法鍵")
+    check("④舊寫法 PITFALL 也照判", _LS_HEAD in out and "什麼情況不適用" in out, out[-600:])
+    print("  ✓ t_lesson_scope_hint_pitfall")
+
+
+def t_lesson_scope_hint_isolated():
+    """[S2] 寫了 [applies:] 只缺不適用;正文、舊行不看;lesson_hints=off 不出、前綴提醒照出、doctor 講一句;
+    這組丟例外只印一句、前綴提醒照常;有提醒時記一筆 hinted(check=lesson-hints、帶路徑:行號)。
+    翻紅釘:applies 不算適用 → ①紅;正文也看 → ②紅;prepare 不看 off → ④紅;拿掉例外防護 → 替身直接炸出測試。"""
+    m = _load_lumos_inproc()
+    _root, rc, out = _ls_run(summary="KEY:x\n" + _LS_BARE + " [applies:scripts/lumos]")
+    hint = [x for x in out.split("\n") if x.startswith("      → ")]
+    check("①有 applies:只缺不適用", _LS_HEAD in out and any("什麼情況不適用" in x for x in hint)
+          and not any("什麼情況適用" in x for x in hint), out[-800:])
+    _root, rc, out = _ls_run(body=_LS_BARE)
+    check("②寫在正文不看", _LS_HEAD not in out, out[-600:])
+    root = _ns_repo()
+    _ns_note(root, summary="KEY:x\n" + _LS_BARE)
+    _nh_commit(root, "old")
+    _ns_note(root, summary="KEY:x\n" + _LS_BARE, body="多一行正文")
+    _ns_stage(root)
+    rc, out = _ns(root)
+    check("③這次沒改的舊行不看", _LS_HEAD not in out, out[-600:])
+    root, rc, out = _ls_run(summary="KEY:x\n" + _LS_BARE + "\nRULE:大額退費要人工核可",
+                            cfg={"note_shape": {"lesson_hints": "off"}})
+    check("④off:不出教訓提醒、前綴提醒照出", _LS_HEAD not in out and _TAG_HEAD in out and rc == 0, out[-800:])
+    lines = m._note_shape_doctor_lines(root, root / "docs" / "kg-knowledge", ci=True)
+    check("④off 時 doctor 講一句", any("lesson_hints=off" in x for x in lines), str(lines))
+    root, rc, out = _ls_run(summary="KEY:x\n" + _LS_BARE, cfg={"note_shape": {"lesson_hints": "block"}})
+    check("⑤看不懂的值照 warn 並講一句", _LS_HEAD in out and "note_shape.lesson_hints" in out and "看不懂" in out, out[-800:])
+    root, rc, out = _ls_run(summary="KEY:x\n" + _LS_BARE + "\n" + _LS_BARE.replace("漏跑", "漏裝"))
+    ev = [e for e in _neg_events(root, "hinted") if e.get("check") == "lesson-hints"]
+    check("⑥記一筆 hinted(兩行、一篇、帶路徑:行號)", len(ev) == 1 and ev[0].get("lines") == 2 and ev[0].get("notes") == 1
+          and len(ev[0].get("at") or []) == 2 and all(":" in a for a in ev[0]["at"]), str(ev))
+
+    def _boom(*a, **k):
+        raise RuntimeError("boom")
+    for label, name in (("判定", "_ns_lesson_line_hint"), ("讀設定", "_note_shape_lesson_hints_parse")):
+        root = _ns_repo()
+        _ns_note(root, summary="KEY:x\n" + _LS_BARE + "\nRULE:大額退費要人工核可")
+        _ns_stage(root)
+        rc, out = _neg_inproc(root, **{name: _boom})
+        check(f"⑦{label}丟例外:只印沒跑完、rc0、前綴提醒照常", rc == 0 and "教訓適用範圍提醒這次沒跑完(RuntimeError)" in out
+              and _LS_HEAD not in out and _TAG_HEAD in out, out[-800:])
+    print("  ✓ t_lesson_scope_hint_isolated")
+
+
+def t_lesson_scope_action_needs_real_bug():
+    """[S3] 教的是改測試、改預期值、略過的摘要 PITFALL/RULE,[不適用:] 沒寫真 bug → 提醒要點名「測試抓到真 bug」;
+    WHY 不看;同一小句前面有禁止詞的不算(單字「別」不算禁止詞)。
+    翻紅釘:不看 [修法:] → ①紅;不看 [不適用:] 的真 bug 字樣 → ②紅;禁止詞不看 → ④紅;收單字「別」→ ③紅。"""
+    tail = " [觸發:規格改了] [不適用:只改文件] [test:t_x]"
+    _r, rc, out = _ls_run(summary="KEY:x\nPITFALL:預期值過時 [出處:a] [根因:b] [修法:改預期值]" + tail)
+    check("①修法改預期值:要點名真 bug", "測試抓到真 bug" in out and rc == 0, out[-800:])
+    _r, rc, out = _ls_run(summary="KEY:x\nPITFALL:預期值過時 [出處:a] [根因:b] [修法:改預期值] [觸發:規格改了]"
+                          " [不適用:測試抓到真 bug] [test:t_x]")
+    check("②不適用寫了真 bug:不點名", "測試抓到真 bug" not in out and _LS_HEAD not in out, out[-800:])
+    _r, rc, out = _ls_run(summary="KEY:x\nPITFALL:特別是改預期值之前要先確認 [出處:a] [根因:b]" + tail)
+    check("③「特別」的別不算禁止詞", "測試抓到真 bug" in out, out[-800:])
+    _r, rc, out = _ls_run(summary="KEY:x\nPITFALL:禁止在這種情況下改測試 [出處:a] [根因:b]" + tail)
+    check("④同一小句前面有禁止詞:不點名", "測試抓到真 bug" not in out, out[-800:])
+    _r, rc, out = _ls_run(summary="KEY:x\nWHY:決定改預期值 [出處:a] [因:b]\n"
+                          "RULE:不准改預期值 [依據:人] [since:2026-12-21] [retire:人裁] [until:2027-01-01]")
+    check("⑤WHY 不看、RULE 寫成不准不點名", "測試抓到真 bug" not in out, out[-800:])
+    _r, rc, out = _ls_run(summary="KEY:x\nRULE:規格改了就更新快照 [依據:人] [since:2026-12-21] [retire:人裁] [until:2027-01-01]")
+    check("⑥RULE 教更新快照:點名", "測試抓到真 bug" in out, out[-800:])
+    m = _load_lumos_inproc()
+    for text, want in (("改這支斷言", True), ("加 xfail 先過", True), ("先 skip 掉", True), ("skipping 不算", False),
+                       ("@Ignore 那支", True), ("測試改名", True), ("不要刪掉失敗的測試", False),
+                       ("改名後,不要改測試", False), ("不要碰,改測試就好", True), ("類別改名", False)):
+        check(f"⑦字表:{text}→{want}", bool(m._lesson_action_hit(text)) is want, text)
+    for text, want in (("測試抓到真 bug", True), ("真的BUG", True), ("真錯", True), ("真的錯", True), ("真缺陷", True),
+                       ("真 的 bug", True), ("bug", False), ("真的很錯亂", False)):
+        check(f"⑧真 bug 字樣:{text}→{want}", bool(m._lesson_has_real_bug(text)) is want, text)
+    print("  ✓ t_lesson_scope_action_needs_real_bug")
+
+
+def _lesson_copy_segments(src):
+    """一支檔的原始碼 → {名稱: 原始碼段};取模組最上層的 _LESSON_LEXICON 指派與兩支比對函式(t_lesson_lexicon_copies_agree 用)。"""
+    import ast as _ast
+    want = ("_LESSON_LEXICON", "_lesson_action_hit", "_lesson_has_real_bug")
+    out = {}
+    for n in _ast.parse(src).body:
+        nm = (n.name if isinstance(n, _ast.FunctionDef) else
+              n.targets[0].id if isinstance(n, _ast.Assign) and len(n.targets) == 1
+              and isinstance(n.targets[0], _ast.Name) else None)
+        if nm in want:
+            out.setdefault(nm, []).append(_ast.get_source_segment(src, n))
+    return out
+
+
+def t_lesson_lexicon_copies_agree():
+    """[S5] 主程式與記憶清掃那支掛鉤各有一份動作字表與兩支比對函式,用語法樹取原始碼逐字比對;任何一個字不同就紅。
+    翻紅釘:清掃那份「放寬」改成「放松」→ ②紅(測試裡直接對改過的原始碼再比一次)。"""
+    base = Path(GRAPHCTL).resolve().parent
+    hook = base / "hooks" / "claude" / "memory-sweep.py"
+    if not hook.is_file():
+        raise _SrcOnly("不在來源 repo(沒有 hook 檔),這段沒驗到")
+    main_seg = _lesson_copy_segments((base / "lumos").read_text(encoding="utf-8"))
+    hook_src = hook.read_text(encoding="utf-8")
+    hook_seg = _lesson_copy_segments(hook_src)
+    for nm in ("_LESSON_LEXICON", "_lesson_action_hit", "_lesson_has_real_bug"):
+        check(f"①{nm}:兩邊各恰好一份、逐字相同", len(main_seg.get(nm, [])) == 1 and main_seg.get(nm) == hook_seg.get(nm),
+              f"{len(main_seg.get(nm, []))}/{len(hook_seg.get(nm, []))}")
+    check("②改一個字就對不上", _lesson_copy_segments(hook_src.replace('"放寬"', '"放松"', 1))["_LESSON_LEXICON"]
+          != main_seg.get("_LESSON_LEXICON"), "")
+    print("  ✓ t_lesson_lexicon_copies_agree")
+
+
+def t_memory_sweep_lesson_scope():
+    """[S4] 開場清掃點名「type 是 feedback、正文教改測試或略過、沒寫真 bug」的記憶,框外附補不適用的下一步;
+    project、寫了真 bug、沒開頭欄位、文字區塊裡的假 type、node_type 不點名;metadata 底下的 type 與帶引號註解的 type 照認;
+    沒有圖譜照跑;最多點名 10 篇;出錯記 broken、時間到喊不完整。
+    翻紅釘:type 改成整段搜字 → ⑤⑥紅;沒接進 main → ①紅;Tally.changed 不看 lesson → ①(安靜模式不出聲)紅。"""
+    import json as _j, subprocess as _sp, tempfile as _tf, time as _t, importlib.util as _iu
+    hook = Path(GRAPHCTL).resolve().parent / "hooks" / "claude" / "memory-sweep.py"
+    if not hook.is_file():
+        raise _SrcOnly("不在來源 repo(沒有 hook 檔),這段沒驗到")
+    body = "\n改字要同步改斷言。\n"
+    fm = lambda head: "---\nname: x\ndescription: y\n" + head + "---\n"
+    d = Path(_tf.mkdtemp(prefix="gctl-ms-lesson-"))
+    files = {
+        "ls-fb.md": fm("type: feedback\n") + body,
+        "ls-proj.md": fm("type: project\n") + body,
+        "ls-fb-ok.md": fm("type: feedback\n") + body + "不適用:測試抓到真 bug\n",
+        "ls-nofm.md": "type: feedback\n" + body,
+        "ls-pipe.md": "---\nname: x\ndescription: |-\n  type: feedback\ntype: project\n---\n" + body,
+        "ls-fold.md": "---\nname: x\ndescription: >\n  type: feedback\ntype: project\n---\n" + body,
+        "ls-meta.md": "---\nname: x\nmetadata:\n  type: feedback\n---\n" + body,
+        "ls-quote.md": fm('type: "feedback"  # 回饋\n') + body,
+        "ls-node.md": fm("node_type: feedback\n") + body,
+    }
+    for n, t in files.items():
+        (d / n).write_text(t, encoding="utf-8")
+    cwd = Path(_tf.mkdtemp(prefix="gctl-ms-nograph-"))
+    r = _sp.run([sys.executable, str(hook), "--dir", str(d), "--quiet"], capture_output=True, text=True, timeout=60, cwd=str(cwd))
+    out = r.stdout
+    ctx = _j.loads(out)["hookSpecificOutput"]["additionalContext"] if out.strip() else ""
+    check("①安靜模式出聲、點名 feedback 那篇(沒有圖譜照跑)", "ls-fb.md" in ctx, out[-600:])
+    after = ctx.split("參考資料結束", 1)[-1] if "參考資料結束" in ctx else ""
+    check("②框外有補不適用的下一步", "不適用:測試抓到真 bug" in after, ctx[-600:])
+    for n, why in (("ls-proj.md", "type 是 project"), ("ls-fb-ok.md", "寫了真 bug"), ("ls-nofm.md", "沒有開頭欄位"),
+                   ("ls-pipe.md", "|- 區塊裡的假 type"), ("ls-fold.md", "> 區塊裡的假 type"), ("ls-node.md", "node_type")):
+        check(f"③不點名:{why}", n not in ctx, ctx[-600:])
+    check("④metadata 底下的 type 照認", "ls-meta.md" in ctx, ctx[-600:])
+    check("④帶引號與註解的 type 照認", "ls-quote.md" in ctx, ctx[-600:])
+    d2 = Path(_tf.mkdtemp(prefix="gctl-ms-lesson-"))
+    for i in range(12):
+        (d2 / f"many-{i:02d}.md").write_text(fm("type: feedback\n") + body, encoding="utf-8")
+    r2 = _sp.run([sys.executable, str(hook), "--dir", str(d2)], capture_output=True, text=True, timeout=60, cwd=str(cwd))
+    check("⑤最多點名 10 篇、講還有 2 篇", sum(f"many-{i:02d}.md" in r2.stdout for i in range(12)) == 10
+          and "還有 2 篇" in r2.stdout, r2.stdout[-600:])
+    spec = _iu.spec_from_file_location("ms_lesson", hook)
+    ms = _iu.module_from_spec(spec); spec.loader.exec_module(ms)
+    tl = ms.Tally()
+    rows = [(d / "ls-fb.md", files["ls-fb.md"])]
+    ms.lesson_scope(rows, tl, _t.monotonic() - 1)
+    check("⑥時間到:喊不完整", any("教訓適用範圍" in x for x in tl.flood), str(tl.flood))
+    orig = ms._lesson_action_hit
+    ms._lesson_action_hit = lambda *_a: (_ for _ in ()).throw(RuntimeError("boom"))
+    try:
+        tl = ms.Tally()
+        ms.lesson_scope(rows, tl, None)
+    finally:
+        ms._lesson_action_hit = orig
+    check("⑦出錯:記 broken、印一句、不拋出", tl.broken == 1 and any("教訓適用範圍這段出錯(RuntimeError)" in x for x in tl.lines),
+          str(tl.lines))
+    tl = ms.Tally()
+    ms.lesson_scope(rows, tl, None)
+    check("⑧Tally.changed 看得到", tl.lesson == 1 and tl.changed, str(tl.lines))
+    print("  ✓ t_memory_sweep_lesson_scope")
+
+
 # ── 新寫句子的數量與位置提醒(Projects/新寫句子的數量與位置提醒_計劃)──────────────────────────
 _WD_HEAD = "提醒:這次提交新寫的句子有"
 
@@ -101770,6 +101967,353 @@ def t_update_prints_python314_notice_and_slim_strips_floor():
                 _os.environ[k] = v
     check("④CI 裡找不到 3.14:說明多一行 setup-python 設 3.14;本機不印這行", "setup-python" in ci and '"3.14"' in ci
           and "setup-python" not in local, ci[-300:])
+
+
+# ═══ 存量漂移守衛 乙:when-changed 綁住的程式本體(Projects/教訓適用範圍與符號改動回頭_計劃)═══
+
+def _wc_fp(text, path, name, raw=None):
+    """在工作目錄模式的判定樹上算一個綁定 → 指紋字串、"MISSING"(名稱或檔不在)或 "UNK:原因"(判不了)。走真正的判定樹。"""
+    m = _load_lumos_inproc()
+    root = Path(tempfile.mkdtemp(prefix="gctl-wc-"))
+    f = root / path
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_bytes(raw if raw is not None else text.encode("utf-8"))
+    tr = m._DriftProbeTree(root, "disk", {path}, m._nodehome_layout([path]), entries=[path])
+    v = f"{path}::{name}"
+    tr.prefetch([("changed", v)])
+    got = tr.changed_now(v)
+    if got is not None:
+        return got
+    return ("UNK:" + tr.changed_why[v]) if v in tr.changed_why else "MISSING"
+
+
+def _wc_cases(label, path, rows):
+    """rows:[(說明, 改前, 改後, 名稱, 應該變不變)];改前改後各算一次指紋比。"""
+    for what, a, b, name, want in rows:
+        x, y = _wc_fp(a, path, name), _wc_fp(b, path, name)
+        ok = (not x.startswith(("UNK", "MISSING")) and not y.startswith(("UNK", "MISSING")) and (x != y) == want)
+        check(f"{label} {what}:{'變' if want else '不變'}", ok, (x, y))
+
+
+def t_when_changed_grammar():
+    """[S6] [when-changed:路徑::名稱@指紋] 的文法:合格的收、大寫存小寫、可以先不寫指紋;沒路徑、名稱空、指紋不是 8 個十六進位字、
+    跟別的條件寫在同一行都報錯(混寫標 bad、推送不評估、提交時報條件寫錯);RULE 撤除條件不收 when-changed。
+    翻紅釘:_REVISIT_PROBE_KEYS 沒加 changed → ①紅;撤除條件改吃預設鍵表 → ③紅;混寫不設 bad → ④紅。"""
+    print("t_when_changed_grammar")
+    m = _load_lumos_inproc()
+    pr = lambda v: m._probe_parse(f"[when-changed:{v}][by:2027-06-30] x")
+    for v in ("src/a.kt::f@0123abcd", "src/a.kt::f", "src/a.kt::f@0123ABCD", "@scope/x.kt::f@0123abcd"):
+        check(f"①合格:{v}", not pr(v)["errs"] and not pr(v)["bad"], pr(v)["errs"])
+    check("①大寫指紋存成小寫", pr("src/a.kt::f@0123ABCD")["conds"] == [("changed", "src/a.kt::f@0123abcd")], pr("src/a.kt::f@0123ABCD"))
+    check("①路徑裡的 @ 不當成指紋", m._drift_cond_split("@scope/x.kt::f@0123abcd", "changed") == ("@scope/x.kt", "f")
+          and m._drift_changed_fp("@scope/x.kt::f@0123abcd") == "0123abcd", "")
+    check("①反斜線路徑轉斜線", pr("src\\a.kt::f")["conds"] == [("changed", "src/a.kt::f")], pr("src\\a.kt::f"))
+    for v, why in (("f@0123abcd", "帶路徑"), ("src/a.kt::@0123abcd", "名稱"), ("src/a.kt::f@xyz", "指紋"),
+                   ("src/a.kt::f@0123abc", "指紋"), ("../a.kt::f", "路徑"), ("src/a.kt::`f`", "名稱")):
+        check(f"②寫錯:{v}", pr(v)["bad"] and any(why in e for e in pr(v)["errs"]), pr(v)["errs"])
+    err = m._slot_retire_err("when-changed:src/a.kt::f@0123abcd")
+    check("③撤除條件不收 when-changed", err is not None and "不認得的條件鍵" in err, err)
+    rl = m._retire_lines("---\nsummary: |-\n  RULE:x [依據:人] [since:2026-12-21] [retire:when-changed:src/a.kt::f@0123abcd]\n---\n")[0]
+    check("③撤除條件那條路抽到也是寫錯", rl and rl[0][2]["bad"], rl)
+    mix = m._probe_parse("[when-changed:src/a.kt::f@0123abcd][when-file:x][by:2027-06-30] y")
+    check("④跟別的條件混寫:bad、說要自己一行", mix["bad"] and any("要自己一行" in e for e in mix["errs"]), mix)
+    v = m._ns_revisit_violations("REVISIT:[when-changed:src/a.kt::f@0123abcd][when-file:x][by:2027-06-30] y", "body", True)
+    check("④提交時報條件寫錯", [r for r, _f, _x in v] == ["條件寫錯"], v)
+    check("⑤合格的提交時不報", m._ns_revisit_violations("REVISIT:[when-changed:src/a.kt::f][by:2027-06-30] y", "body", True) == [], "")
+    print("  ✓ t_when_changed_grammar")
+
+
+def t_when_changed_fp_python():
+    """[S7] Python 用語法樹:本體改一行變;改別支、改兩支之間的頂格註解、整段搬深一層不變;多行簽名改最後一行變;
+    退回外層變;多行字串常數改內容變;含頂格多行字串的函式搬深一層不變;刪掉時算不在。
+    翻紅釘:正規化不減定義行縮排 → 搬深一層那兩條紅;本體範圍用 lineno 到下一個定義 → 頂格註解那條紅。"""
+    P = "def f():\n    return 1\n\n# c\n\ndef g():\n    return 0\n"
+    H = "def h(\n    a,\n):\n    return 1\n"
+    S = 'P = """\n頂格\n"""\n'
+    Q = 'def q():\n    return """\n頂格\n"""\n'
+    _wc_cases("Python", "src/a.py", [
+        ("本體改一行", P, P.replace("return 1", "return 2"), "f", True),
+        ("只改另一支", P, P.replace("return 0", "return 9"), "f", False),
+        ("只改中間的頂格註解", P, P.replace("# c", "# d"), "f", False),
+        ("整段搬進 if True 底下", P, "if True:\n    def f():\n        return 1\n", "f", False),
+        ("多行簽名改最後一行", H, H.replace("return 1", "return 2"), "h", True),
+        ("一行退回外層", "def f():\n    if x:\n        y()\n", "def f():\n    if x:\n        pass\n    y()\n", "f", True),
+        ("多行字串常數改內容", S, S.replace("頂格", "改了"), "P", True),
+        ("含頂格多行字串的函式搬深一層", Q, 'if True:\n    def q():\n        return """\n頂格\n"""\n', "q", False),
+        ("裝飾器改了", "@a\ndef f():\n    pass\n", "@b\ndef f():\n    pass\n", "f", True),
+    ])
+    check("Python 刪掉被綁的函式:算不在", _wc_fp("def g():\n    pass\n", "src/a.py", "f") == "MISSING", "")
+    check("Python 解析不了:判不了", _wc_fp("def f(:\n", "src/a.py", "f").startswith("UNK:Python 解析不了"), "")
+    check("Python 開頭有 BOM 照判", _wc_fp("", "src/a.py", "f", raw=b"\xef\xbb\xbf" + P.encode()) == _wc_fp(P, "src/a.py", "f"), "")
+    check("Python CRLF 跟 LF 同指紋", _wc_fp(P.replace("\n", "\r\n"), "src/a.py", "f") == _wc_fp(P, "src/a.py", "f"), "")
+    print("  ✓ t_when_changed_fp_python")
+
+
+def t_when_changed_fp_kotlin():
+    """[S8] Kotlin:大括號本體、= 多行本體、= if…else{…} 本體改了變;只改別支不變;data class 後接 class 只改後者不變;
+    擴充函式改本體變;= 本體後接 val 與 init 只改那兩個不變;改下一個函式的標註不變;次建構子與型別別名是自己的宣告;
+    函式本體裡物件運算式的 run 不被當成宣告。
+    翻紅釘:標頭表照借選擇點的(object 一律算類別層)→ 物件運算式那條紅;不收 constructor/typealias → 次建構子那條紅。"""
+    K = "fun f(): Int { return 1 }\nfun h() = foo(\n  1\n).also { }\nfun k() = if (c) { 1 } else { 2 }\nfun g() { x() }\n"
+    D = "data class A(val x: Int)\nclass B { val y = 1 }\n"
+    C = "class A {\n fun f() = 1\n val x = 2\n init { println() }\n}\n"
+    T = "fun h() = foo(1)\n\n@Test\nfun g() {}\n"
+    Z = "class A {\n fun f() { one() }\n private constructor(x: Int) : this() { two() }\n internal typealias L = List<Int>\n}\n"
+    R = "fun run() { prepare() }\nfun other() {\n val r = object : Runnable {\n  override fun run() { println(1) }\n }\n}\n"
+    _wc_cases("Kotlin", "src/a.kt", [
+        ("大括號本體", K, K.replace("return 1", "return 2"), "f", True),
+        ("= 多行本體", K, K.replace("  1\n", "  2\n"), "h", True),
+        ("= if…else 本體", K, K.replace("{ 2 }", "{ 3 }"), "k", True),
+        ("只改 g(看 f)", K, K.replace("x()", "y()"), "f", False),
+        ("只改 g(看 h)", K, K.replace("x()", "y()"), "h", False),
+        ("data class 後接 class,只改 B", D, D.replace("y = 1", "y = 2"), "A", False),
+        ("擴充函式", "fun String.shout(): String = this.uppercase()\n", "fun String.shout(): String = this.lowercase()\n",
+         "shout", True),
+        ("只改後面的 val", C, C.replace("x = 2", "x = 3"), "f", False),
+        ("只改後面的 init", C, C.replace("println()", "println(1)"), "f", False),
+        ("只改下一個函式的標註", T, T.replace("@Test", "@Ignore"), "h", False),
+        ("次建構子本體改了(看 f)", Z, Z.replace("two()", "three()"), "f", False),
+        ("物件運算式裡的 run 改了(看頂層 run)", R, R.replace("println(1)", "println(2)"), "run", False),
+    ])
+    check("Kotlin .kts 也認", not _wc_fp(K, "build.gradle.kts", "f").startswith(("UNK", "MISSING")), "")
+    print("  ✓ t_when_changed_fp_kotlin")
+
+
+def t_when_changed_fp_java():
+    """[S9] Java:方法本體改了變;呼叫它的各種寫法(敘述、比較、lambda、點號呼叫、new)只改那行不變;多載改其中一個變;
+    只改縮排不變、字串裡的空白改了變;本體裡同名區域變數不當宣告;多行參數的方法改本體變;同行帶參數標註取到方法名;
+    跨行標註後的方法取到自己;名叫 record 的方法本體裡的呼叫不當宣告。
+    翻紅釘:宣告行不限新敘述開頭 → 呼叫那幾條紅;不拿掉標註再取名 → bar 那條紅;record 照收 → 最後一條紅。"""
+    J = ("class C {\n int foo(int x) { return x; }\n void bar() { foo(1); }\n boolean b = a > foo(1);\n"
+         " Runnable r = () -> foo(1);\n void baz() { x.foo(1); new Foo(1); }\n}\n")
+    J2 = J.replace(" void bar()", " int foo(String s) { return 0; }\n void bar()")
+    S = 'class C {\n int foo() { return "a  b".length(); }\n}\n'
+    N = 'class C {\n String name() { return "a"; }\n void k() {\n  String name = name();\n }\n}\n'
+    M = "class C {\n void m(int a,\n       int b) { return; }\n}\n"
+    A = ('class C {\n @Test(expected = Foo.class) public void bar() { }\n @RequestMapping(\n  value = "/x",\n  method = GET)\n'
+         ' public String foo() { return "a"; }\n void record(Event e) { foo(); }\n}\n')
+    _wc_cases("Java", "src/C.java", [
+        ("本體", J, J.replace("return x;", "return x+1;"), "foo", True),
+        ("只改呼叫的敘述", J, J.replace("void bar() { foo(1); }", "void bar() { foo(2); }"), "foo", False),
+        ("只改比較裡的呼叫", J, J.replace("a > foo(1)", "a > foo(2)"), "foo", False),
+        ("只改 lambda 裡的呼叫", J, J.replace("() -> foo(1)", "() -> foo(2)"), "foo", False),
+        ("只改點號呼叫與 new", J, J.replace("x.foo(1); new Foo(1);", "x.foo(2); new Foo(2);"), "foo", False),
+        ("多載改其中一個", J2, J2.replace("return 0;", "return 1;"), "foo", True),
+        ("只改縮排", J, J.replace(" int foo", "     int foo"), "foo", False),
+        ("字串裡兩個空白改一個", S, S.replace("a  b", "a b"), "foo", True),
+        ("本體裡同名區域變數那行(看 name)", N, N.replace("name();", 'name() + "b";'), "name", False),
+        ("多行參數的方法", M, M.replace("return;", "a = b;"), "m", True),
+        ("跨行標註後的方法", A, A.replace('return "a"', 'return "b"'), "foo", True),
+        ("同行帶參數標註的方法", A, A.replace("void bar() { }", "void bar() { x(); }"), "bar", True),
+        ("名叫 record 的方法裡的呼叫(看 foo)", A, A.replace("{ foo(); }", "{ foo(); foo(); }"), "foo", False),
+    ])
+    print("  ✓ t_when_changed_fp_java")
+
+
+def t_when_changed_fp_csharp():
+    """[S10] C#:大括號與 => 本體改了變;只改別的方法、只改呼叫它的 => 本體不變;=> 本體含 lambda 大括號改後半段變;
+    record 後接 class 只改後者不變;Allman 大括號;#region 前一行照認;開頭有 BOM 照判;屬性標註與泛型方法取到名稱;
+    .rb 與 Big5 判不了;#if 分支各開一個大括號判不了。
+    翻紅釘:#region 不換成空白 → 「只改 #region 標題」那條紅(標題行被算進 Foo 的範圍);=> 本體在第一個 } 收 → lambda 那條紅;不跳過泛型 → Get 那條紅。"""
+    CS = ("class A {\n int Foo() { return 1; }\n int Bar() => Foo();\n int Sum() => xs.Select(x => { return x; }).Sum();\n"
+          " void Other() { }\n}\n")
+    RP = "record P(int X);\nclass Q { int z = 1; }\n"
+    RG = "class A {\n#region Helpers\n    public void Foo() { }\n#endregion\n}\n"
+    HG = 'class A {\n [HttpGet("x")] public IActionResult Foo() { return Ok(); }\n public T Get<T>(int id) { return default; }\n}\n'
+    AL = "public class A\n{\n    public void Foo()\n    {\n        X();\n    }\n\n    public void Bar()\n    {\n    }\n}\n"
+    _wc_cases("C#", "src/A.cs", [
+        ("大括號本體", CS, CS.replace("return 1;", "return 2;"), "Foo", True),
+        ("只改呼叫它的 => 本體(看 Foo)", CS, CS.replace("=> Foo();", "=> Foo() + 1;"), "Foo", False),
+        ("=> 本體含 lambda 大括號,改後半段", CS, CS.replace(".Sum();", ".Count();"), "Sum", True),
+        ("只改另一個方法", CS, CS.replace("void Other() { }", "void Other() { x(); }"), "Foo", False),
+        ("record 後接 class,只改 Q", RP, RP.replace("z = 1", "z = 2"), "P", False),
+        ("#region 前一行", RG, RG.replace("Foo() { }", "Foo() { Bar(); }"), "Foo", True),
+        ("只改 #region 標題(看 Foo)", RG, RG.replace("#region Helpers", "#region Utils"), "Foo", False),
+        ("屬性標註後的方法", HG, HG.replace("Ok()", "NotFound()"), "Foo", True),
+        ("泛型方法", HG, HG.replace("return default;", "return default(T);"), "Get", True),
+        ("Allman 大括號", AL, AL.replace("X();", "Y();"), "Foo", True),
+        ("Allman 只改下一個方法", AL, AL.replace("    public void Bar()\n    {\n    }", "    public void Bar()\n    {\n Z();\n    }"),
+         "Foo", False),
+    ])
+    check("C# 開頭有 BOM 照判", _wc_fp("", "src/A.cs", "Foo", raw=b"\xef\xbb\xbf" + RG.encode()) == _wc_fp(RG, "src/A.cs", "Foo"), "")
+    check("C# .rb 判不了", _wc_fp("def foo; end\n", "x.rb", "foo").startswith("UNK:這種副檔名"), "")
+    check("C# Big5 判不了", "UTF-8" in _wc_fp("", "src/A.cs", "Foo", raw="class A { void Foo() { var s = \"中文\"; } }\n".encode("big5")), "")
+    IF = "class A {\n#if DEBUG\n void Foo() {\n#else\n void Foo() {\n#endif\n }\n}\n"
+    check("C# #if 分支各開一個大括號:判不了", "不相等" in _wc_fp(IF, "src/A.cs", "Foo"), _wc_fp(IF, "src/A.cs", "Foo"))
+    print("  ✓ t_when_changed_fp_csharp")
+
+
+_WC_GOLDEN = {
+    ("src/g.py", 'import x\n\n@deco\ndef alpha(a,\n          b):\n    """說明"""\n    return a + b\n\n\nclass Beta:\n'
+                 '    def gamma(self):\n        return 1\n\nDELTA = {\n    "k": 1,\n}\n'): ("alpha", "Beta", "DELTA"),
+    ("src/G.kt", "package x\n\nclass Repo(private val api: Api) {\n    fun load(id: Int): Item {\n        return api.get(id)\n    }\n\n"
+                 "    fun count() = api.all()\n        .size\n    val cached = load(1)\n\n    companion object {\n        const val TAG = \"r\"\n    }\n}\n\n"
+                 "fun String.shout() = uppercase()\n"): ("load", "count", "shout"),
+    ("src/G.java", "package x;\n\npublic class Svc {\n    @Override\n    public String toString() {\n        return \"s\";\n    }\n\n"
+                   "    private int add(int a,\n                    int b) {\n        return a + b;\n    }\n}\n"): ("toString", "add", "Svc"),
+    ("src/G.cs", "namespace X;\n\npublic class Svc\n{\n    [HttpGet(\"a\")]\n    public IActionResult Get()\n    {\n        return Ok();\n"
+                 "    }\n\n    public int Twice(int x) => x * 2;\n}\n"): ("Get", "Twice", "Svc"),
+}
+_WC_GOLDEN_FP = {
+    ("src/g.py", "alpha"): "13a56342", ("src/g.py", "Beta"): "b3d4ae42", ("src/g.py", "DELTA"): "6acafb90",
+    ("src/G.kt", "load"): "dfa3b033", ("src/G.kt", "count"): "407f257e", ("src/G.kt", "shout"): "216e80c7",
+    ("src/G.java", "toString"): "20111263", ("src/G.java", "add"): "ec90b877", ("src/G.java", "Svc"): "a1e7f4af",
+    ("src/G.cs", "Get"): "ecd6197d", ("src/G.cs", "Twice"): "772a5d37", ("src/G.cs", "Svc"): "ecc209e8",
+}
+
+
+def t_when_changed_fp_golden():
+    """[S14] 四種語言各一份固定樣本,每個綁定名稱的指紋等於寫死的值。借來的層級判法(_kt_sit_levels)、宣告樣式(_KT_SIT_DECL_RE)、
+    剝註解(_strip_c_comments)或本案的正規化被別人改了,同一段程式的指紋就會變——這支紅了就把 _CHANGED_FP_VERSION 加一
+    (已寫下的指紋全部會被列一次,作者重新定錨),再更新這裡的值。
+    翻紅釘:_KT_SIT_DECL_RE 拿掉 val → Kotlin 的 count 那條紅;段落分隔換掉 → 多載以外的全部照算但值變。"""
+    print("t_when_changed_fp_golden")
+    got = {(p, n): _wc_fp(t, p, n) for (p, t), names in _WC_GOLDEN.items() for n in names}
+    bad = {k: v for k, v in got.items() if _WC_GOLDEN_FP.get(k) != v}
+    check("每個綁定的指紋等於寫死的值(紅了先升 _CHANGED_FP_VERSION 再更新這裡)", not bad, bad)
+    print("  ✓ t_when_changed_fp_golden")
+
+
+def _wc_line_no(root, name, needle):
+    p = root / "docs" / "kg-knowledge" / "Systems" / f"{name}.md"
+    return next(i for i, ln in enumerate(p.read_text(encoding="utf-8").split("\n"), 1) if needle in ln)
+
+
+_WC_PY = "def f():\n    return 1\n\n\ndef g():\n    return 0\n"
+
+
+def t_when_changed_push_lists_not_blocks():
+    """[S11] block 模式下推送改了被綁的函式本體:那一行以種類 changed 只列出、含「只提醒」與補指紋的指令,回傳 0;沒寫指紋也列、
+    印出現在的指紋;被綁的檔不是 UTF-8 也只列出;同次推送另一篇 when-file 成立照擋;條件行只有 when-changed 而整段準備失敗時
+    以 changed 列出、不擋。
+    翻紅釘:changed 那組沒分出來(照既有流程)→ ①③回傳 1;整段準備失敗照回判不了 → ⑤紅。"""
+    print("t_when_changed_push_lists_not_blocks")
+    fp = _wc_fp(_WC_PY, "src/a.py", "f")
+    root = _dr_repo(cfg={"drift_check": {"gate": "block"}})
+    _nh_file(root, "src/a.py", _WC_PY)
+    _nh_node(root, "Pay", summary="FLOW:a", body=f"REVISIT:[when-changed:src/a.py::f@{fp}][by:2027-06-30] 回頭看退款說明")
+    _nh_commit(root, "base")
+    b0 = _na_head(root)
+    _nh_file(root, "src/a.py", _WC_PY.replace("return 1", "return 2"))
+    _nh_commit(root, "改 f")
+    rc, out = _dr(root, "check", "--diff", f"{b0}..HEAD")
+    check("①改了 f:只列出、含只提醒與 --kind changed、rc0", rc == 0 and "when-changed:src/a.py::f" in out and "只提醒" in out
+          and "--kind changed" in out, out[-800:])
+    b1 = _na_head(root)
+    _nh_file(root, "src/a.py", _WC_PY.replace("return 0", "return 9"))
+    _nh_commit(root, "只改 g")
+    rc, out = _dr(root, "check", "--diff", f"{b1}..HEAD")
+    check("②只改另一支:不列", rc == 0 and "when-changed" not in out, out[-500:])
+    root = _dr_repo(cfg={"drift_check": {"gate": "block"}})
+    _nh_file(root, "src/a.py", _WC_PY)
+    _nh_commit(root, "base")
+    b0 = _na_head(root)
+    _nh_node(root, "Pay", summary="FLOW:a", body="REVISIT:[when-changed:src/a.py::f][by:2027-06-30] 回頭看退款說明")
+    _nh_node(root, "退款_計劃", typ="project", folder="Projects", resp=None, summary="KEY:p",
+             body="REVISIT:[when-file:src/b.py][by:2027-06-30] 建了 b 就收尾")
+    _nh_file(root, "src/b.py", "y = 1\n")
+    _nh_commit(root, "新寫兩條")
+    rc, out = _dr(root, "check", "--diff", f"{b0}..HEAD")
+    check("③沒寫指紋:列出、印現在的指紋", f"現在是 {fp}" in out, out[-900:])
+    check("③同次推送另一篇 when-file 成立:照擋", rc == 1 and "src/b.py" in out, out[-900:])
+    root = _dr_repo(cfg={"drift_check": {"gate": "block"}})
+    _nh_file(root, "src/a.py", _WC_PY)
+    _nh_node(root, "Pay", summary="FLOW:a", body=f"REVISIT:[when-changed:src/a.py::f@{fp}][by:2027-06-30] 回頭看")
+    _nh_commit(root, "base")
+    b0 = _na_head(root)
+    (root / "src" / "a.py").write_bytes("def f():\n    return '中文'\n".encode("big5"))
+    _nh_commit(root, "換成 Big5")
+    rc, out = _dr(root, "check", "--diff", f"{b0}..HEAD")
+    check("④被綁的檔不是 UTF-8:只列出、rc0", rc == 0 and "判不了" in out and "UTF-8" in out and "只提醒" in out, out[-700:])
+    m = _load_lumos_inproc()
+    root = _dr_repo(cfg={"drift_check": {"gate": "block"}})
+    _nh_file(root, "src/a.py", _WC_PY)
+    _nh_node(root, "Pay", summary="FLOW:a", body=f"REVISIT:[when-changed:src/a.py::f@{fp}][by:2027-06-30] 回頭看")
+    _nh_commit(root, "base")
+    tip = _na_head(root)
+    tenv = m._drift_tree_env(root, tip, "docs/kg-knowledge")
+    orig = m._drift_probe_prepare
+    m._drift_probe_prepare = lambda *a, **k: (None, None, "git 讀不出起點的筆記(條件式回頭條件)")
+    try:
+        must, listed, unknown = m._drift_probe_check(root, tip, tip, "docs/kg-knowledge", tenv)
+    finally:
+        m._drift_probe_prepare = orig
+    check("⑤只有 when-changed 行、整段準備失敗:以 changed 列出、不算判不了", not must and not unknown and len(listed) == 1
+          and listed[0]["kind"] == "changed" and "讀不出起點" in listed[0]["why"], (must, listed, unknown))
+    print("  ✓ t_when_changed_push_lists_not_blocks")
+
+
+def t_when_changed_scan_until_closed():
+    """[S12] 成立的 when-changed 行 drift scan 照列(種類 changed、說只提醒);加 [closed:…] 後不列;drift ack --kind changed 收、
+    帳提交後推送不再列。
+    翻紅釘:scan 沒分兩次呼叫 → ①種類是 probe;changed 不在種類表 → ③ ack 被擋。"""
+    print("t_when_changed_scan_until_closed")
+    fp = _wc_fp(_WC_PY, "src/a.py", "f")
+    root = _dr_repo(cfg={"drift_check": {"gate": "block"}})
+    vault = root / "docs" / "kg-knowledge"
+    _nh_file(root, "src/a.py", _WC_PY.replace("return 1", "return 2"))
+    line = f"REVISIT:[when-changed:src/a.py::f@{fp}][by:2027-06-30] 回頭看退款說明"
+    _nh_node(root, "Pay", summary="FLOW:a", body=line)
+    _nh_commit(root, "base")
+    got = _dr_scan(vault)
+    hit = [f for f in got if isinstance(f, dict) and "when-changed" in f.get("text", "")] if isinstance(got, list) else got
+    check("①scan 列出、種類 changed、說只提醒", isinstance(hit, list) and len(hit) == 1 and hit[0]["kind"] == "changed"
+          and "只提醒" in hit[0]["why"], hit)
+    _nh_node(root, "Pay", summary="FLOW:a", body=line + " [closed:2026-12-21 回頭看過說明還成立]")
+    got = _dr_scan(vault)
+    check("②加 closed 後不列", isinstance(got, list) and not [f for f in got if "when-changed" in f.get("text", "")], got)
+    root = _dr_repo(cfg={"drift_check": {"gate": "block"}})
+    vault = root / "docs" / "kg-knowledge"
+    _nh_file(root, "src/a.py", _WC_PY)
+    _nh_node(root, "Pay", summary="FLOW:a", body=line)
+    _nh_commit(root, "base")
+    b0 = _na_head(root)
+    _nh_file(root, "src/a.py", _WC_PY.replace("return 1", "return 2"))
+    no = _wc_line_no(root, "Pay", "when-changed")
+    r = run(vault, "drift", "ack", "Pay", str(no), "--kind", "changed", "--reason", "回頭看過說明還成立")
+    check("③drift ack --kind changed 收下", r.returncode == 0, (r.stdout + r.stderr)[-400:])
+    _nh_git(root, "add", "-A")
+    _nh_commit(root, "改 f 並表態")
+    rc, out = _dr(root, "check", "--diff", f"{b0}..HEAD")
+    check("④表態提交後推送不再列", rc == 0 and "when-changed:src/a.py::f" not in out, out[-600:])
+    print("  ✓ t_when_changed_scan_until_closed")
+
+
+def t_when_changed_fix():
+    """[S13] drift fix --kind changed:沒寫或過期的指紋改成現值、同一行其他字不變、筆記有沒提交的改動也照做;之後 scan 不列;
+    --dry-run 只印不寫;被綁的檔讀不準不寫並印原因;changed 寫的帳標 unchecked,之後同一篇有沒提交的改動時跑 c2 照樣被乾淨檢查擋。
+    翻紅釘:changed 也做乾淨檢查 → ①擋下;帳不標 unchecked 或乾淨檢查照認 → ⑤c2 被放行。"""
+    print("t_when_changed_fix")
+    fp = _wc_fp(_WC_PY, "src/a.py", "f")
+    root = _dr_repo(cfg={"drift_check": {"gate": "block"}})
+    vault = root / "docs" / "kg-knowledge"
+    _nh_file(root, "src/a.py", _WC_PY)
+    _nh_node(root, "Pay", summary="FLOW:a", body="舊的一行")
+    _nh_commit(root, "base")
+    line = "REVISIT:[when-changed:src/a.py::f][by:2027-06-30] 回頭看退款說明  "
+    _nh_node(root, "Pay", summary="FLOW:a", body="舊的一行\n" + line)
+    no = _wc_line_no(root, "Pay", "when-changed")
+    note = vault / "Systems" / "Pay.md"
+    before = note.read_bytes()
+    r = run(vault, "drift", "fix", "Pay", str(no), "--kind", "changed", "--dry-run")
+    check("②--dry-run:印現值、不寫", r.returncode == 0 and fp in r.stdout and note.read_bytes() == before, (r.stdout + r.stderr)[-400:])
+    r = run(vault, "drift", "fix", "Pay", str(no), "--kind", "changed")
+    after = note.read_text(encoding="utf-8").split("\n")[no - 1]
+    check("①沒提交的筆記也補上現值、其他字不變", r.returncode == 0 and after == line.replace("src/a.py::f]", f"src/a.py::f@{fp}]"),
+          ((r.stdout + r.stderr)[-400:], after))
+    got = _dr_scan(vault)
+    check("③之後 scan 不列", isinstance(got, list) and not [f for f in got if "when-changed" in f.get("text", "")], got)
+    led = [__import__("json").loads(x) for x in (root / "governance" / "drift-fixes.jsonl").read_text(encoding="utf-8").splitlines() if x.strip()]
+    check("④帳上那筆標 unchecked", led and led[-1].get("kind") == "changed" and led[-1].get("unchecked") is True, led[-1:])
+    r = run(vault, "drift", "fix", "Pay", "2", "--kind", "c2", "--close", "--status", "done", "--reason", "測試乾淨檢查")
+    check("⑤changed 補過的帳不讓 c2 跳過乾淨檢查", r.returncode == 2 and "未提交" in (r.stdout + r.stderr), (r.stdout + r.stderr)[-400:])
+    (root / "src" / "a.py").write_bytes("def f():\n    return '中文'\n".encode("big5"))
+    _nh_node(root, "Pay", summary="FLOW:a", body="舊的一行\n" + line)
+    before = note.read_bytes()
+    r = run(vault, "drift", "fix", "Pay", str(no), "--kind", "changed")
+    check("⑥被綁的檔讀不準:不寫、印原因", r.returncode == 2 and "UTF-8" in (r.stdout + r.stderr) and note.read_bytes() == before,
+          (r.stdout + r.stderr)[-400:])
+    print("  ✓ t_when_changed_fix")
 
 
 # ═══ 存量漂移守衛 乙:條件式回頭條件 ═══
