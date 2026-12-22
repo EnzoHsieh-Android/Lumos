@@ -42,7 +42,7 @@ PRIOR-ART:世界上 C# 的測試品質工具都只看單一版本——xNose(ICS
 RETIRE-IF:C# 段上線 12 週後,至少兩個接上的 C# 專案裡,某一條規則在 C# 檔上的 `lint-waive` 放行累計至少 20 筆、抽 10 筆有一半以上是誤報 → 那一條的 C# 判法重寫或從 C# 拿掉(Kotlin 不動);整個 C# 段 12 週零命中而且兩個專案都有改過 C# 測試 → 評估整段拿掉。
 REVISIT:2027-03-31 數接上的 C# 專案裡各條 C# 候選的放行筆數與誤報比例,照上面 RETIRE-IF 判;沒有兩個專案接上就把這行延 12 週並寫明理由
 REVISIT:2027-03-31 `tq/data-row-removed` 把「資料列內容被改」也算進來:第一版量過的 3 筆全是誤報(有效樣本只有一個提交,[[Projects/CSharp測試比對_計劃]]),到期看這條在接上的 C# 專案的放行比例,過半是放行就把「內容被改」拆成只報不擋;輔助方法裡的斷言改動(第一版 `helper_assert_methods_changed` 那項量測)同一次看要不要另開計劃
-REVISIT:[when-symbol:scripts/lumos::_tg_split_hints][by:2027-01-31] 提醒通道進主線後 rebase 上去:語言表 csharp 那格 `presence_only` 換回 `_tg_cs_presence_only`、`_TG_HINT_EXTS` 加 `.cs`,讓 C# 的 `tq/presence-only` 走提醒通道;同時拿掉抓不到清單裡「C#:新寫的測試只有有值斷言…這次不報」那句(測試品質標準同步改)。這份推送時通道還沒進主線,這條先關著(代裁 12)
+REVISIT:[when-symbol:scripts/lumos::_tg_split_hints][by:2027-01-31] 提醒通道進主線後 rebase 上去:語言表 csharp 那格 `presence_only` 換回 `_tg_cs_presence_only`、`_TG_HINT_EXTS` 加 `.cs`,讓 C# 的 `tq/presence-only` 走提醒通道;同時拿掉抓不到清單裡「C#:新寫的測試只有有值斷言…這次不報」那句(測試品質標準同步改)。這份推送時通道還沒進主線,這條先關著(代裁 12) [closed:2026-12-22 [[Projects/決定分類與等價證據與有值斷言_計劃]] 合主線時已打開]
 REVISIT:2027-03-31 修掉〈天花板〉代碼審 r3 那三個缺口並同步進 `_TG_LIMITS` 與測試品質標準:跳過理由改照呼叫的引數位置認(第二個引數或具名 `reason:`、`message:`,依 Xunit.SkippableFact 與 NUnit 的方法簽名),目標框架符號改照微軟〈Target frameworks〉的 Preprocessor symbols 格式整字比對;不修就寫明理由並加 `[closed:日期 理由]`
 REVISIT:2027-06-30 評估細節出處檢查的 `_so_cs_functions`、`_so_cs_statements` 改用比對的 `_tg_cs_functions`、`_tg_cs_call_parts`(同 Kotlin 細節出處檢查借用 `_tg_functions` 的方向;現況 C# 切方法有存在性檢查的 `TEST_METHOD_RE`、細節出處檢查、比對三套),另開計劃;不改就寫明理由並加 `[closed:日期 理由]`
 
@@ -100,7 +100,7 @@ REVISIT:2027-06-30 評估細節出處檢查的 `_so_cs_functions`、`_so_cs_stat
    - `tq/timeout-raised`:沿用 `_tg_timeout_raised`(屬性 `[Timeout(…)]`、`Timeout = …` 字樣在 `annot` 裡)。
 5. **單一版本規則**(新寫或本體、屬性改過的測試;`_tg_fn_findings` 照 `_TG_LANG_OPS["csharp"]` 取下列各條的 C# 判法):
    - `tq/no-assertion`:本體沒有任何斷言,而且屬性裡沒有 `ExpectedException`、`ExpectedResult =`。
-   - `tq/presence-only`(只報不擋,跟 Kotlin/Java 同一個規則名、同一條提醒通道):**新寫的**測試(改動前沒有這支)有斷言、但每一句都是有值斷言,而且沒有互動驗證與快照。既有測試把相等比對換成有值斷言,由 `tq/assert-weakened` 報,不重複報這條。這條候選不進候選清單與離開碼、不經新增告警閘擋推送,走 Kotlin/Java 那份同名規則建的提醒通道(`_TG_HINT_RULES` 與 `_tg_split_hints`;那支只收 `_TG_HINT_EXTS` 列的副檔名,C# 在那串加 `.cs`,不另建第二條通道)。提醒通道由另一份計劃(Projects/決定分類與等價證據與有值斷言_計劃)建,不自建通道。**這份推送時通道還沒進主線,這條先關掉(不報也不擋,代裁 12)**:語言表那格先填永遠回否的函式,判讀函式 `_tg_cs_presence_only` 留著,通道進來換回那格即可。
+   - `tq/presence-only`(只報不擋,跟 Kotlin/Java 同一個規則名、同一條提醒通道):**新寫的**測試(改動前沒有這支)有斷言、但每一句都是有值斷言,而且沒有互動驗證與快照。既有測試把相等比對換成有值斷言,由 `tq/assert-weakened` 報,不重複報這條。這條候選不進候選清單與離開碼、不經新增告警閘擋推送,走 Kotlin/Java 那份同名規則建的提醒通道(`_TG_HINT_RULES` 與 `_tg_split_hints`;那支只收 `_TG_HINT_EXTS` 列的副檔名,C# 在那串加 `.cs`,不另建第二條通道)。提醒通道由另一份計劃(Projects/決定分類與等價證據與有值斷言_計劃)建,不自建通道。**這份推送時通道還沒進主線,這條先關掉(不報也不擋,代裁 12)**:語言表那格先填永遠回否的函式,判讀函式 `_tg_cs_presence_only` 留著,通道進來換回那格即可。(2026-12-22 已打開:[[Projects/決定分類與等價證據與有值斷言_計劃]] 合主線時接上。)
    - `tq/dangling-assert`:FluentAssertions 的 `….Should()` 獨立成句、後面沒接任何判斷(`x.Should();`)。
    - `tq/self-compare`:相等比對的期望值與實際值原文相同、不含呼叫括號(方法名含 `equal` 或 `hashcode` 的測試不判,同 Kotlin);`Assert.True(true)`、`Assert.IsTrue(true)`、`Assert.False(false)`、`Assert.IsFalse(false)`、`Assert.That(true)`、條件以 `|| true` 結尾(假那邊 `&& false`);流暢斷言 `x.Should().Be(x)`。本體有 `Assert.Fail(` 時條件那半不判。
    - `tq/mock-echo`:NSubstitute `呼叫.Returns(值)`(呼叫是 `替身.方法(…)`)與 Moq `替身.Setup(參 => 參.方法(…)).Returns(值)`/`ReturnsAsync(值)`(呼叫改寫成 `替身.Object.方法(…)`),之後有相等比對一邊是那個呼叫(可帶 `await`)、另一邊等於那個值。
