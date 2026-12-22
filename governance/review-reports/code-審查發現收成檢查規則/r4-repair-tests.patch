@@ -1,0 +1,422 @@
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 03515d568..d6862d550 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -227863,37 +227863,37 @@ def _fr_git_repo(prefix):
+     git("init", "-q")
+     git("config", "user.email", "t@example.com")
+     git("config", "user.name", "t")
+     return root, git
+ 
+ 
+ def t_finding_rules_cli_wiring():
+     """[S17] 經命令列跑:decide 的 --accept/--reject 不對調、candidates 的 --min-loops 與 --all 有接上、
+     check 的 --sarif 真的寫檔且網址有編碼、沒給檢查對象 rc 2、--sarif 指到沒檔名的路徑只提醒不崩。
+     判準:計劃預期值表 S3、S4、S10;代碼審 r1 邊界席(接受與拒絕對調、--min-loops 寫死、SARIF 不寫,測試照綠)。
+-    翻紅釘:_fr_dispatch 對調 accept/reject → 決策帳那條紅;min_loops 寫死 3 → --min-loops 1 那條紅;
++    翻紅釘:_fr_dispatch 對調 accept/reject → 決策帳那條紅;min_loops 寫死 3 → --min-loops 2 那條紅;
+     _fr_write_sarif 不寫 → SARIF 那條紅;沒目標照舊 rc 0 → 沒目標那條紅。"""
+     import shutil
+     import json as _j
+     root = _fr_repo()
+     try:
+-        _fr_spread(root, "路徑前綴比對沒加分隔符", 1, 0, tag="one")
++        _fr_spread(root, "路徑前綴比對沒加分隔符", 2, 0, tag="one")
+         r = _fr_cli(root, "candidates", "--json")
+-        check("S17 命令列 candidates 預設門檻 3:1 個迴圈不列", r.returncode == 0 and not _j.loads(r.stdout)["candidates"], r.stdout[:300] + r.stderr[:300])
+-        r = _fr_cli(root, "candidates", "--min-loops", "1", "--json")
++        check("S17 命令列 candidates 預設門檻 3:2 個迴圈不列", r.returncode == 0 and not _j.loads(r.stdout)["candidates"], r.stdout[:300] + r.stderr[:300])
++        r = _fr_cli(root, "candidates", "--min-loops", "2", "--json")
+         got = [c["class"] for c in _j.loads(r.stdout)["candidates"]] if r.returncode == 0 else []
+-        check("S17 命令列 --min-loops 1 有接上", "path-boundary" in got, r.stdout[:300] + r.stderr[:300])
++        check("S17 命令列 --min-loops 2 有接上", "path-boundary" in got, r.stdout[:300] + r.stderr[:300])
+         r = _fr_cli(root, "decide", "path-boundary", "--reject", "--note", "誤報太多先不做", "--by", "測試")
+         log = root / "docs" / ".finding-rules-log.jsonl"
+         rows = [_j.loads(x) for x in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+         check("S17 命令列 --reject 記成 reject", r.returncode == 0 and rows and rows[-1]["decision"] == "reject", r.stderr + str(rows))
+-        r = _fr_cli(root, "candidates", "--min-loops", "1", "--all")
++        r = _fr_cli(root, "candidates", "--min-loops", "2", "--all")
+         check("S17 命令列 --all 有接上(列已拒)", r.returncode == 0 and "已拒" in r.stdout, r.stdout[:400])
+         r = _fr_cli(root, "decide", "path-boundary", "--accept", "--rule", "fr/path-prefix-startswith", "--note", "接進代碼審前置", "--by", "測試")
+         rows = [_j.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
+         check("S17 命令列 --accept 記成 accept、規則照填", r.returncode == 0 and rows[-1]["decision"] == "accept"
+               and rows[-1]["rule"] == "fr/path-prefix-startswith", r.stderr + str(rows[-1]))
+         (root / "b c.py").write_text("def f(src, root):\n    return src.startswith(root)\n", encoding="utf-8")
+         out = root / "o.sarif"
+         r = _fr_cli(root, "check", "b c.py", "--sarif", str(out))
+         doc = _j.loads(out.read_text(encoding="utf-8")) if out.exists() else {}
+         uris = [x["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] for x in doc.get("runs", [{}])[0].get("results", [])]
+@@ -228111,64 +228111,87 @@ def t_finding_rules_ledger_and_fix_stats():
+         d = _j.loads(out)
+         w = d["ledger"]["wallclock_min"]
+         check("每迴圈耗時是各輪最慢那席加總、偶數個取中間兩個平均", rc == 0 and w["code_loops"] == 4 and w["code_median"] == 7.0
+               and w["design_median"] == 8, f"{rc} {w} {err[:200]}")
+         check("修補根因分類只算讀得懂的修正紀錄", d["fix_categories"] == {"boundary": 1}, str(d["fix_categories"]))
+     finally:
+         shutil.rmtree(root, ignore_errors=True)
+ 
+ 
+ def t_finding_rules_tag_at_line_start():
+-    """[S2] 明確標記要在行首(可帶清單記號);整行包在反引號裡、或用數字清單照算;句子中間引述的寫法不算。
+-    判準:代碼審 r2 正確性、邊界、整合、通才席(r1 的修補把行首反引號包住的標記整條丟掉)。
+-    翻紅釘:不准行首反引號 → 第一條紅;不准數字清單 → 第二條紅;改回句中也算 → 第三條紅;類別或出處不去反引號 → 最後一條紅。"""
++    """[S2] 明確標記要在段落開頭:照 CommonMark 先剝掉容器記號(引用 >、清單記號、勾選框 [ ]、表格的 |)與粗體 **、反引號,
++    剩下的開頭是「機檢:」才算;句子中間引述的寫法不算(句中那條的出處停在行尾,改成句中也算時會真的被算進去)。
++    判準:代碼審 r2 正確性、邊界、整合、通才席(行首反引號整條丟掉);r3 整合席(句中那條測試擋不住改壞)、正確性與通才席
++    (粗體、引用、勾選框、表格、• 開頭的寫法默默不算)。
++    翻紅釘:不准行首反引號 → 第一條紅;不准數字清單 → 第二條紅;改回句中也算(search)→ 第三條紅;類別或出處不去反引號 → 第四條紅;
++    不剝容器記號或粗體 → 後五條各自紅。"""
+     import shutil
+     import json as _j
+     m = _fr_mod()
+     root = _fr_repo()
+     try:
+-        _fr_report(root, "code-tl", "r1-邊界-sonnet.md", _fr_seat([("F1", "說不清一", "major"), ("F2", "說不清二", "major"),
+-                                                                    ("F3", "說不清三", "major"), ("F4", "說不清四", "major")]))
++        _fr_report(root, "code-tl", "r1-邊界-sonnet.md", _fr_seat([(f"F{i}", f"說不清{i}", "major") for i in range(1, 10)]))
+         _fr_report(root, "code-tl", "r1-intake.md",
+                    "# 收貨\n\n`機檢:path-boundary 邊界-sonnet#F1`\n\n1. 機檢:shell-quote 邊界-sonnet#F2\n\n"
+-                   "照這個寫法 機檢:perf 邊界-sonnet#F3 寫進去就好\n\n- 機檢:`exit-code` `邊界-sonnet#F4`\n")
++                   "照這個寫法寫 機檢:perf 邊界-sonnet#F3\n\n- 機檢:`exit-code` `邊界-sonnet#F4`\n\n"
++                   "**機檢:time-tz 邊界-sonnet#F5**\n\n> 機檢:crlf-bom 邊界-sonnet#F6\n\n- [ ] 機檢:control-char 邊界-sonnet#F7\n\n"
++                   "| 機檢:atomic-write 邊界-sonnet#F8 |\n\n• 機檢:git-range 邊界-sonnet#F9\n")
+         rc, out, err = _fr_call(m.cmd_finding_rules_stats, repo=str(root), as_json=True)
+         cl = _j.loads(out)["classes"] if rc == 0 else {}
+         check("S2 行首整行包反引號的標記照算", cl.get("path-boundary", {}).get("findings") == 1, f"{rc} {cl} {err[:200]}")
+         check("S2 數字清單開頭的標記照算", cl.get("shell-quote", {}).get("findings") == 1, str(cl))
+         check("S2 句子中間的標記寫法不算", "perf" not in cl, str(cl))
+         check("S2 類別與出處各自包反引號照算", cl.get("exit-code", {}).get("findings") == 1, str(cl))
++        for cls, how in (("time-tz", "整行粗體"), ("crlf-bom", "引用 >"), ("control-char", "勾選框"), ("atomic-write", "表格列"),
++                         ("git-range", "• 開頭")):
++            check(f"S2 {how}的標記照算", cl.get(cls, {}).get("findings") == 1, str(cl))
+     finally:
+         shutil.rmtree(root, ignore_errors=True)
+ 
+ 
+ def t_finding_rules_diff_from_empty_tree():
+-    """[S11] --diff 起點是空樹(4b825dc…,看整個分支的寫法)照跑、照報。
+-    範圍任一端以 - 開頭一律擋、不交給 git(免得被當成 --output 這類選項寫檔)。
+-    判準:代碼審 r2 正確性、邊界、通才、資源席(r1 改成只認提交,空樹被擋成認不得)。
+-    翻紅釘:兩端改回 ^{commit} → 第一條紅;拿掉逐端的 - 開頭檢查 → 後三條紅。"""
++    """[S11] --diff 跟選擇點那幾支指令同一套範圍寫法:恰好 A..B(或只給起點=到 HEAD)、起點收提交或空樹(完整 40 碼或至少 7 碼縮寫、
++    大小寫都行)、終點要是提交;三個點、以 - 開頭、終點是樹一律擋 rc 2、不寫檔。
++    判準:代碼審 r2 正確性、邊界、通才、資源席(空樹被擋成認不得);r3 架構對齊席(另寫一套、不收空樹縮寫)、
++    正確性、邊界、通才、資安席(三個點右端的 - 照樣進 git merge-base)。
++    翻紅釘:起點不走 _range_start_sha → 縮寫兩條紅;不先驗 A..B 形狀 → 三個點那兩條紅;終點收樹 → 終點那條紅。"""
+     import shutil
++    import os
+     import json as _j
+     m = _fr_mod()
+     root, git = _fr_git_repo("gctl-fr-empty-")
+     try:
+         (root / "a.py").write_text("def f(src, root):\n    return src.startswith(root)\n", encoding="utf-8")
+         git("add", "-A")
+         git("commit", "-qm", "one")
+         rc, out, err = _fr_call(m.cmd_finding_rules_check, diff="4b825dc642cb6eb9a060e54bf8d69288fbee4904..HEAD",
+                                 repo=str(root), as_json=True)
+         hits = [(h["file"], h["line"]) for h in (_j.loads(out)["hits"] if rc == 0 else [])]
+         check("S11 起點是空樹照跑照報", rc == 0 and hits == [("a.py", 2)], f"{rc} {hits} {err[:200]}")
+-        for bad in ("--output=x.txt..HEAD", "--output=x.txt", "HEAD..--output=x.txt", "--output=x.txt...HEAD"):
+-            rc2, _o2, err2 = _fr_call(m.cmd_finding_rules_check, diff=bad, repo=str(root))
+-            check(f"S11 範圍一端以 - 開頭擋下、不交給 git({bad})",
+-                  rc2 == 2 and "以 - 開頭" in err2 and not (root / "x.txt").exists(), f"{rc2} {err2[:200]}")
++        for short in ("4b825dc", "4B825DC642CB"):
++            rc1, out1, err1 = _fr_call(m.cmd_finding_rules_check, diff=f"{short}..HEAD", repo=str(root), as_json=True)
++            h1 = [(h["file"], h["line"]) for h in (_j.loads(out1)["hits"] if rc1 == 0 else [])]
++            check(f"S11 起點是空樹縮寫照跑照報({short})", rc1 == 0 and h1 == [("a.py", 2)], f"{rc1} {h1} {err1[:200]}")
++        tree = git("rev-parse", "HEAD^{tree}").strip()
++        traced = root.parent / (root.name + "-trace.txt")
++        for bad, why in (("--output=x.txt..HEAD", "A..B"), ("--output=x.txt", "A..B"), ("HEAD..--output=x.txt", "認不得範圍"),
++                         ("--output=x.txt...HEAD", "A..B"), ("HEAD...--all", "A..B"), ("HEAD...-x", "A..B"),
++                         (f"HEAD..{tree}", "終點")):
++            os.environ["GIT_TRACE"] = str(traced)
++            try:
++                rc2, _o2, err2 = _fr_call(m.cmd_finding_rules_check, diff=bad, repo=str(root))
++            finally:
++                os.environ.pop("GIT_TRACE", None)
++            tr = traced.read_text(encoding="utf-8", errors="replace") if traced.exists() else ""
++            traced.unlink(missing_ok=True)
++            check(f"S11 範圍 {bad} 擋下 rc 2、講原因、沒叫 merge-base、不寫檔",
++                  rc2 == 2 and why in err2 and "merge-base" not in tr and not (root / "x.txt").exists(), f"{rc2} {err2[:200]}")
+     finally:
+         shutil.rmtree(root, ignore_errors=True)
+ 
+ 
+ def t_finding_rules_text_layout_and_sanitize():
+     """[S16] 文字輸出一次印一行、整行消毒:類別表的「既有覆蓋」自成一行(不印成 \\u000a);
+     卷證標題、收貨紀錄的標記、擋下訊息裡的路徑帶 ESC 都不原樣印出(stdout 與 stderr 都算)。
+     判準:代碼審 r2 正確性、邊界、通才席(類別表換行被跳脫)、整合席(標題與標記的消毒沒測試)、資源與架構對齊席(stderr 沒消毒)。
+     翻紅釘:類別表兩行塞同一次呼叫 → 第一條紅;候選或統計不過消毒 → 標題、標記那兩條紅;擋下訊息不過消毒 → stderr 那條紅。"""
+     import shutil
+@@ -228213,53 +228236,244 @@ def t_finding_rules_dup_assign_linear():
+           str(h3))
+     body = ["import os", "", "def g(a, root):"] + [f"    base = root + 'x{i}'\n    a.startswith(base)" for i in range(n)]
+     t0 = time.monotonic()
+     hits, skipped = m._fr_check_source("\n".join(body) + "\n", "dup2.py", [])
+     dt = time.monotonic() - t0
+     check("S18 同名重複指派 30000 組的路徑前綴 15 秒內跑完、每組各報一次",
+           dt < 15 and not skipped and sum(1 for h in hits if h["rule"] == "fr/path-prefix-startswith") == n, f"{dt:.1f}s {len(hits)}")
+ 
+ 
+ def t_finding_rules_token_cap():
+-    """[S18] 記憶體照語法單元數卡:超過上限時給路徑的列進沒檢查並講語法單元數;--diff 給了改到的行就只解析碰到改動的頂層陳述
+-    (外加頂層 import 與常數指派,行號不變),裝飾器與 try/except 的後續子句跟著它那段;挑出來的仍超過上限就列進沒檢查。
+-    判準:代碼審 r2 邊界、資源、通才席(10MB 上限內密集短行吃到 9.2GB;上限讓測試總檔永遠不檢查)。
+-    翻紅釘:不數語法單元 → 第一條紅;超過就整支略過、不挑改到的 → 第二條紅;except 子句沒併回 try → 第三條紅(語法錯);
+-    裝飾器沒併進定義 → 裝飾器那條紅;頂層常數指派沒留 → 常數那條紅;挑完不再比上限 → 最後一條紅。上限在測試裡暫時調小。"""
++    """[S18] 記憶體照語法單元數卡:超過上限的檔不解析、列進沒檢查並講上限(給路徑與 --diff 同一個判法,不另解析改到的區塊);
++    數語法單元是串流的,數到上限加一就停,不先把整支斷完詞。
++    判準:代碼審 r2 邊界、資源、通才席(位元組上限卡不住密集短行);r3 邊界、資源席(只解析改到的區塊那步是平方時間,30 萬行卡 300 秒),
++    邊界席(數語法單元本身吃 1.4GB)、正確性、邊界、通才席(只解析改到的區塊時丟掉條件式 import、常數表害整支不檢查)——
++    整類拿掉改照業界略過大檔(semgrep 的單檔上限、SonarQube 的 sonar.filesize.limit)。
++    翻紅釘:不數語法單元 → 前兩條紅;--diff 時還去挑改到的區塊 → 第二條紅;數完整支才判 → 最後一條紅。上限在測試裡暫時調小。"""
++    import shutil
++    import tokenize
++    import json as _j
+     m = _fr_mod()
+-    old = m._FR_MAX_TOKENS
+-    src = ("import os\nROOT = '/x'\n\n"
+-           "def a(p, root):\n    return p.startswith(root)\n\n"
+-           "@staticmethod\ndef b(p, root):\n    return p.startswith(root)\n\n"
+-           "try:\n    import json\nexcept ImportError:\n    def c(p, root):\n        return p.startswith(root)\n\n"
+-           "def big(p, root):\n" + "".join(f"    x{i} = p + root\n" for i in range(40)) + "    return p.startswith(root)\n")
++    old, orig = m._FR_MAX_TOKENS, tokenize.generate_tokens
++    src = "import os\n\ndef a(p, root):\n    return p.startswith(root)\n" + "".join(f"x{i} = {i}\n" for i in range(200))
++    seen = [0]
++
++    def counting(readline):
++        for tok in orig(readline):
++            seen[0] += 1
++            yield tok
+     try:
+         m._FR_MAX_TOKENS = 60
+         hits, skipped = m._fr_check_source(src, "t.py", [])
+-        check("S18 超過語法單元上限:給路徑時列進沒檢查並講個數", not hits and skipped and "語法單元" in skipped[0]["why"], str(skipped))
+-        hits, skipped = m._fr_check_source(src, "t.py", [], changed={9})
+-        check("S18 超過上限:--diff 只解析改到的那個定義(裝飾器併入)", not skipped and [h["line"] for h in hits] == [9],
+-              f"{skipped} {[h['line'] for h in hits]}")
+-        hits, skipped = m._fr_check_source(src, "t.py", [], changed={15})
+-        check("S18 超過上限:改到 except 子句時整個 try 一起解析", not skipped and [h["line"] for h in hits] == [15],
+-              f"{skipped} {[h['line'] for h in hits]}")
+-        hits, skipped = m._fr_check_source(src, "t.py", [], changed={7})
+-        check("S18 超過上限:只改到裝飾器那行,整個定義一起解析", not skipped and [h["line"] for h in hits] == [9],
+-              f"{skipped} {[h['line'] for h in hits]}")
+-        src2 = src + "\ndef d(p):\n    return p.startswith(ROOT)\n"
+-        hits, skipped = m._fr_check_source(src2, "t.py", [], changed={src2.count("\n")})
+-        check("S18 超過上限:頂層常數指派跟著留下(綁常數的前綴照樣不報)", not skipped and not hits, f"{skipped} {hits}")
+-        n_big = src.count("\n")
+-        hits, skipped = m._fr_check_source(src, "t.py", [], changed={n_big})
+-        check("S18 改到的頂層區塊本身超過上限 → 列進沒檢查", not hits and skipped and "改到的頂層區塊" in skipped[0]["why"], str(skipped))
++        check("S18 超過語法單元上限:給路徑時列進沒檢查並講上限", not hits and skipped and "語法單元" in skipped[0]["why"]
++              and "60" in skipped[0]["why"], str(skipped))
++        root, git = _fr_git_repo("gctl-fr-cap-")
++        try:
++            (root / "t.py").write_text(src.replace("p.startswith(root)", "p"), encoding="utf-8")
++            git("add", "-A")
++            git("commit", "-qm", "one")
++            (root / "t.py").write_text(src, encoding="utf-8")
++            git("add", "-A")
++            git("commit", "-qm", "two")
++            rc, out, err = _fr_call(m.cmd_finding_rules_check, diff="HEAD~1..HEAD", repo=str(root), as_json=True)
++            d = _j.loads(out) if rc == 0 else {}
++            check("S18 超過上限:--diff 一樣列進沒檢查(不只解析改到的區塊)", not d.get("hits")
++                  and any(x["file"] == "t.py" and "語法單元" in x["why"] for x in d.get("skipped", [])), f"{rc} {d} {err[:200]}")
++        finally:
++            shutil.rmtree(root, ignore_errors=True)
++        tokenize.generate_tokens = counting
++        m._fr_check_source(src, "t.py", [])
++        check("S18 數語法單元到上限加一就停(不斷完整支)", 0 < seen[0] <= 62, str(seen[0]))
+     finally:
+         m._FR_MAX_TOKENS = old
++        tokenize.generate_tokens = orig
++
++
++def t_finding_rules_json_branch_both_loads():
++    """[S8] 兩條分支都讀 JSON(if/else、try/except、先讀再條件覆寫)後面才取值:每一次讀取都報,--diff 只改到前一次也報;
++    同一行重複 `d = json.loads(d)` 也是線性。
++    判準:代碼審 r3 正確性、邊界、整合、通才席(r2 的修補讓前一次讀取停在下一次 JSON 讀取,後面的取值不算它的,--diff 整個漏報;
++    資料流的到達定義在分支匯合處取聯集,兩條分支的讀取都流得到後面);r3 資源席(停點只比行號,同一行重複寫是平方)。
++    翻紅釘:那段沒有取值時不往後找 → 前三條紅;停點或起點改回只比行號 → 同一行 20000 組那條逾時(各段在同一行裡重疊)。"""
++    import shutil
++    import time as _t
++    m = _fr_mod()
++    cases = (("if/else", "import json\ndef f(c, a, b):\n    if c:\n        d = json.loads(a)\n    else:\n        d = json.loads(b)\n    return d['k']\n", [4, 6]),
++             ("try/except", "import json\ndef f(a, b):\n    try:\n        d = json.loads(a)\n    except ValueError:\n        d = json.loads(b)\n    return d['k']\n", [4, 6]),
++             ("先讀再條件覆寫", "import json\ndef f(a, b):\n    d = json.loads(a)\n    if not d:\n        d = json.loads(b)\n    return d['k']\n", [3, 5]))
++    for label, src, want in cases:
++        hits, _sk = m._fr_check_source(src, "t.py", [])
++        got = [h["line"] for h in hits if h["rule"] == "fr/json-shape-unchecked"]
++        check(f"S8 {label}:兩次讀取都報", got == want, str(got))
++    root, git = _fr_git_repo("gctl-fr-jbr-")
++    try:
++        (root / "x.py").write_text(cases[0][1].replace("d = json.loads(a)", "d = {}"), encoding="utf-8")
++        git("add", "-A")
++        git("commit", "-qm", "one")
++        (root / "x.py").write_text(cases[0][1], encoding="utf-8")
++        git("add", "-A")
++        git("commit", "-qm", "two")
++        rc, out, err = _fr_call(m.cmd_finding_rules_check, diff="HEAD~1..HEAD", repo=str(root))
++        check("S8 --diff 只改到 if 分支那次讀取也報", rc == 0 and "x.py:4" in out, out + err)
++    finally:
++        shutil.rmtree(root, ignore_errors=True)
++    line = "import json\ndef f(d):\n    " + "d = json.loads(d); " * 8000 + "return d['k']\n"
++    t0 = _t.monotonic()
++    hits, _sk = m._fr_check_source(line, "t.py", [])
++    dt = _t.monotonic() - t0
++    check("S8 同一行重複 8000 次 json 指派 15 秒內跑完", dt < 15 and hits, f"{dt:.1f}s {len(hits)}")
++    line2 = "import json\ndef f(d):\n    " + "d = json.loads(d); d['k']; " * 20000 + "\n"
++    t0 = _t.monotonic()
++    hits2, _sk = m._fr_check_source(line2, "t.py", [])
++    dt2 = _t.monotonic() - t0
++    check("S8 同一行 20000 組「讀 json、取值」15 秒內跑完、每組各報一次", dt2 < 15 and len(hits2) == 20000, f"{dt2:.1f}s {len(hits2)}")
++    sizes, orig_hit = [], m._fr_hit
++
++    def spy(hits, rule, node, msg, extra=()):
++        sizes.append(len(extra))
++        return orig_hit(hits, rule, node, msg, extra)
++    m._fr_hit = spy
++    try:
++        m._fr_check_source("import json\ndef f(d):\n    " + "d = json.loads(d); d['k']; " * 50 + "\n", "t.py", [])
++    finally:
++        m._fr_hit = orig_hit
++    check("S8 同一行 50 組:每次讀取只帶自己那段的一個取值(停點與起點照位置比,不照行號)", sizes == [1] * 50, str(sizes[:10]))
++
++
++def t_finding_rules_diff_only_python():
++    """[S11] --diff 只取 Python 候選檔的差異(.py 與沒副檔名的;改名的舊路徑一起帶),不把整個範圍的卷證與帳本讀進記憶體;
++    範圍右端的內容照宣告大小分批讀;git 加了引號的二進位檔(含引號的檔名)也算進「認不出是哪支檔」。
++    判準:代碼審 r3 資源席(空樹起點時整段差異約 2GB、峰值 10GB;讀檔一次全部讀進來)、邊界與架構對齊席(引號檔名的二進位默默不見)。
++    翻紅釘:差異不帶路徑 → 第一條紅;改名的舊路徑沒帶 → 第二條紅;不分批 → 第三條紅;二進位不看引號形式 → 最後一條紅。"""
++    import shutil
++    m = _fr_mod()
++    root, git = _fr_git_repo("gctl-fr-only-")
++    calls, batches = [], []
++    od, ob = m._ns_diff, m._nodehome_cat_blobs_capped
++    try:
++        (root / "old.py").write_text("x = 1\n" * 20, encoding="utf-8")
++        git("add", "-A")
++        git("commit", "-qm", "base")
++        git("mv", "old.py", "moved.py")
++        (root / "moved.py").write_text("x = 1\n" * 20 + "def f(src, root):\n    return src.startswith(root)\n", encoding="utf-8")
++        (root / "big.md").write_text("文件\n" * 50, encoding="utf-8")
++        (root / "tool").write_text("#!/usr/bin/env python3\ndef g(src, root):\n    return src.startswith(root)\n", encoding="utf-8")
++        (root / "a.py").write_text("def h(src, root):\n    return src.startswith(root)\n", encoding="utf-8")
++        (root / 'q"x.py').write_bytes(b"x = 1\x00\n")
++        git("add", "-A")
++        git("commit", "-qm", "two")
++
++        def spy_diff(rr, *args, **kw):
++            calls.append(args)
++            return od(rr, *args, **kw)
++
++        def spy_blobs(rr, specs, *a, **kw):
++            batches.append(list(specs))
++            return ob(rr, specs, *a, **kw)
++        m._ns_diff, m._nodehome_cat_blobs_capped = spy_diff, spy_blobs
++        old_cap = m._FR_MAX_SRC_BYTES
++        m._FR_MAX_SRC_BYTES = 200
++        try:
++            rc, out, err = _fr_call(m.cmd_finding_rules_check, diff="HEAD~1..HEAD", repo=str(root))
++        finally:
++            m._FR_MAX_SRC_BYTES = old_cap
++        flat = [x for c in calls for x in c]
++        check("S11 --diff 只帶 Python 候選檔的路徑(不讀 big.md)", calls and not any("big.md" in str(x) for x in flat)
++              and any("a.py" in str(x) for x in flat) and any(str(x).endswith("tool") for x in flat), str(calls)[:400])
++        check("S11 改名的舊路徑一起帶(改名照改名算、只報改到的行)", any("old.py" in str(x) for x in flat) and "moved.py:22" in out
++              and "moved.py:1 " not in out, out[:400] + str(calls)[:300])
++        check("S11 範圍右端的內容照宣告大小分批讀", len(batches) >= 2 and all(len(b) >= 1 for b in batches), str(batches))
++        check("S11 檔名帶引號的二進位 .py 算進認不出的那幾支", "認不出" in out, out[-400:])
++    finally:
++        m._ns_diff, m._nodehome_cat_blobs_capped = od, ob
++        shutil.rmtree(root, ignore_errors=True)
++
++
++def t_finding_rules_head_re_linear():
++    """[S1] 席報告標題比對式遇到 `## ` 後面一長串空白不會平方。判準:代碼審 r3 資源席(16000 個空白 3.5 秒、2MB 一行要幾小時)。
++    翻紅釘:改回 `\\s*(?:\\*\\*)?\\s*` → 這條逾時。"""
++    import time as _t
++    m = _fr_mod()
++    t0 = _t.monotonic()
++    r = m._FR_HEAD_RE.match("## " + " " * 200000 + "x")
++    dt = _t.monotonic() - t0
++    check("S1 標題後 20 萬個空白 2 秒內比完", dt < 2 and r is None, f"{dt:.2f}s")
++
++
++def t_finding_rules_log_dir_symlink():
++    """[S5] 決策帳(與共用同一道檢查的逃逸帳)所在的資料夾是捷徑、指到 repo 外時擋下 rc 2,外面不多出檔。
++    判準:代碼審 r3 資安席(只擋帳檔本身是捷徑,docs 目錄是捷徑時照樣寫到 repo 外)。翻紅釘:只看帳檔本身 → 兩條紅。"""
++    import shutil
++    m = _fr_mod()
++    root = _fr_repo()
++    outside = Path(tempfile.mkdtemp(prefix="gctl-fr-out-"))
++    try:
++        shutil.rmtree(root / "docs", ignore_errors=True)
++        (root / "docs").symlink_to(outside, target_is_directory=True)
++        rc, _o, err = _fr_call(m.cmd_finding_rules_decide, "dup-impl", reject=True, note="測試理由內容", by="me", repo=str(root))
++        check("S5 決策帳的資料夾是捷徑 → 擋下、不寫到外面", rc == 2 and not list(outside.iterdir()), f"{rc} {err[:200]} {list(outside.iterdir())}")
++        rc2 = m._escape_log_guard(root / "docs" / ".escape-log.jsonl")
++        check("S5 逃逸帳共用同一道:資料夾是捷徑也擋", rc2 == 2 and not list(outside.iterdir()), str(rc2))
++    finally:
++        shutil.rmtree(root, ignore_errors=True)
++        shutil.rmtree(outside, ignore_errors=True)
++
++
++def t_finding_rules_not_wired_to_gate():
++    """[S9] 三條 fr/ 規則只報不擋:不出現在新增告警閘的設定(.lumos/lint.json)與規則目錄(.lumos/rules/),
++    check 的結束碼不看命中數(命中也是 0)。判準:代碼審 r3 整合席(這條 RULE 綁的測試只驗得到結束碼那一半)。
++    翻紅釘:把 fr/ 寫進 lint.json 或 rules/ → 前兩條紅;有命中回 1 → 最後一條紅。"""
++    import shutil
++    m = _fr_mod()
++    repo = Path(GRAPHCTL).parent.parent
++    lint = repo / ".lumos" / "lint.json"
++    check("S9 新增告警閘設定沒有 fr/ 規則", not lint.exists() or "fr/" not in lint.read_text(encoding="utf-8"), str(lint))
++    rules = repo / ".lumos" / "rules"
++    bad = [p.name for p in rules.rglob("*") if p.is_file() and "fr/" in p.read_text(encoding="utf-8", errors="replace")] if rules.is_dir() else []
++    check("S9 規則目錄沒有 fr/ 規則", not bad, str(bad))
++    root = _fr_repo()
++    try:
++        (root / "a.py").write_text("def f(src, root):\n    return src.startswith(root)\n", encoding="utf-8")
++        rc, out, _e = _fr_call(m.cmd_finding_rules_check, paths=[str(root / "a.py")], repo=str(root))
++        check("S9 有命中結束碼照樣 0", rc == 0 and "a.py:2" in out, f"{rc} {out[:200]}")
++    finally:
++        shutil.rmtree(root, ignore_errors=True)
++
++
++def t_finding_rules_nothing_checked():
++    """[S12] 一支 Python 檔都沒檢查到時,不印「三條規則都沒有命中」,改講沒有可檢查的檔(--diff 只改到 .kt、給的路徑全是語法錯)。
++    判準:代碼審 r3 整合席(Kotlin 專案的前置紀錄會把「沒查」讀成「查過、乾淨」)。
++    翻紅釘:不數檢查了幾支 → 前兩條紅;--diff 或給路徑那條路沒記檢查過 → 後兩條各自紅。"""
++    import shutil
++    m = _fr_mod()
++    root, git = _fr_git_repo("gctl-fr-none-")
++    try:
++        (root / "A.kt").write_text("fun a() = 1\n", encoding="utf-8")
++        git("add", "-A")
++        git("commit", "-qm", "one")
++        (root / "A.kt").write_text("fun a() = 2\n", encoding="utf-8")
++        git("add", "-A")
++        git("commit", "-qm", "two")
++        rc, out, _e = _fr_call(m.cmd_finding_rules_check, diff="HEAD~1..HEAD", repo=str(root))
++        check("S12 --diff 只改到 .kt:不說沒有命中、講沒有可檢查的 Python 檔", rc == 0 and "沒有命中" not in out and "沒有可檢查" in out, out)
++        (root / "ok.py").write_text("x = 1\n", encoding="utf-8")
++        git("add", "-A")
++        git("commit", "-qm", "three")
++        rc3, out3, _e3 = _fr_call(m.cmd_finding_rules_check, diff="HEAD~1..HEAD", repo=str(root))
++        check("S12 --diff 檢查了乾淨的 .py:說沒有命中、講檢查了 1 支", rc3 == 0 and "沒有命中" in out3 and "檢查了 1 支" in out3, out3)
++        rc4, out4, _e4 = _fr_call(m.cmd_finding_rules_check, paths=[str(root / "ok.py")], repo=str(root))
++        check("S12 給路徑檢查了乾淨的 .py:說沒有命中、講檢查了 1 支", rc4 == 0 and "沒有命中" in out4 and "檢查了 1 支" in out4, out4)
++        (root / "bad.py").write_text("def (:\n", encoding="utf-8")
++        rc2, out2, _e2 = _fr_call(m.cmd_finding_rules_check, paths=[str(root / "bad.py")], repo=str(root))
++        check("S12 給的路徑全是語法錯:不說沒有命中", rc2 == 0 and "沒有命中" not in out2 and "語法錯誤" in out2, out2)
++    finally:
++        shutil.rmtree(root, ignore_errors=True)
+ 
+ 
+ def t_finding_rules_binary_bom_missed():
+     """[S11] 被 git 當二進位的 .py 列進沒檢查(不默默說沒命中);開頭有 BOM 的檔照解析照報(路徑與 --diff 兩種);
+     stats 的「沒抽到」只算發現段外的宣告(段內第二行是佐證,不算漏抽)。
+     判準:代碼審 r2 邊界席(二進位、BOM)、正確性席(段內第二行被算成沒抽到)。翻紅釘:不看 Binary files 行 → 二進位那條紅;
+     解碼不去 BOM → 兩條 BOM 紅;段內只算第一行 → 沒抽到那條變 2。"""
+     import shutil
+     import json as _j
+     m = _fr_mod()

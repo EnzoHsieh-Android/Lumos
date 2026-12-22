@@ -1,0 +1,999 @@
+diff --git a/scripts/lumos b/scripts/lumos
+index 3dc0635a1..469823b6f 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -24371,34 +24371,34 @@ def _escape_loop_kind(loop_id, review_ids):
+     if lid.startswith("code-"):
+         return "code"
+     return "design" if lid in review_ids else "plan"
+ 
+ 
+ def _escape_reason_ok(v):
+     """理由門檻:去空白後至少 _MANUAL_MIN_CHARS 個字且至少一個實字(跟 [manual:] 那條同一個判法)。"""
+     return isinstance(v, str) and len(v.strip()) >= _MANUAL_MIN_CHARS and bool(re.search(r"[^\W_]", v))
+ 
+ 
+-def _escape_log_guard(log):
+-    """寫逃逸帳前的共同檢查:帳檔是符號連結就擋、不存在就安全建檔(手動記帳與撤回共用)。回 0 或 2。"""
++def _escape_log_guard(log, label="逃逸帳"):
++    """寫逃逸帳前的共同檢查:帳檔是符號連結就擋、不存在就安全建檔(手動記帳與撤回共用;finding-rules 的決策帳也用,label 換名)。回 0 或 2。"""
+     if log.is_symlink():
+         # r2 終態席實測:既存 symlink 會繞過建檔保護、共用寫入原語 open('a') 跟隨連結寫進外部檔——
+         # 每次寫前先擋本體(殘餘=判斷與開檔間競態,best-effort 同 _ledger_append 家族誠實降級)
+-        print(f"擋下:逃逸帳檔是一個符號連結,不往裡寫(帳本必須是普通檔案):\n    {log}", file=sys.stderr)
++        print(f"擋下:{label}檔是一個符號連結,不往裡寫(帳本必須是普通檔案):\n    {_kill_esc(str(log), hidden=True, wide=True)}", file=sys.stderr)
+         return 2
+     if not log.exists():
+         try:
+             os.close(os.open(str(log), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644))
+         except FileExistsError:
+             pass
+         except OSError as e:
+-            print(f"擋下:建不了逃逸帳檔({e}):\n    {log}", file=sys.stderr)
++            print(f"擋下:建不了{label}檔({e}):\n    {_kill_esc(str(log), hidden=True, wide=True)}", file=sys.stderr)
+             return 2
+     return 0
+ 
+ 
+ def _escape_is_withdraw(r):
+     """撤回紀錄本身不是逃逸事件:任何統計都不當成一筆逃逸。"""
+     return isinstance(r, dict) and r.get("kind") == "withdraw"
+ 
+ 
+ def _escape_withdrawn_targets(rows):
+@@ -54729,21 +54729,22 @@ def cmd_rule_gap(repo=None, as_json=False):
+         print("另有 " + str(unlabeled) + " 筆沒標「本來哪條規則該抓」——沒標的算不進這個統計,記的時候順手帶 --rule。")
+     return 0
+ 
+ 
+ # ── 審查發現收成檢查規則(Projects/審查發現收成檢查規則_計劃;家:Systems/審查發現收成規則)──────────────
+ # 主人 2026-12-22:「能機械處理的Bug就不要留到AI審查階段」。這一段從審查卷證把「反覆出現、可機械檢查」的發現收成規則候選,
+ # 人接受或拒絕記進決策帳;另帶三條只報不擋的 Python 規則(fr/),在代碼審前置步驟跑。不接新增告警閘、不註冊進 .lumos/rules/。
+ _FR_TAX_VERSION = "fr-tax-2"
+ _FR_LOG_REL = "docs/.finding-rules-log.jsonl"
+ _FR_MAX_REPORT_BYTES = 2 * 1024 * 1024
+-_FR_MAX_SRC_BYTES = 10 * 1024 * 1024   # 解析加索引約吃原始碼的 170 倍記憶體(16MB 實測 2.7GB),超過列進「沒檢查」
++_FR_MAX_SRC_BYTES = 32 * 1024 * 1024   # 讀檔與斷詞的上限(斷詞 16MB 約 1.4 秒、14MB 記憶體);解析的記憶體另由語法單元數卡
++_FR_MAX_TOKENS = 1_500_000            # 解析加索引約吃每個語法單元 1KB(scripts/lumos 106 萬個約 1.27GB;密集短行 1000 萬個約 9.2GB)
+ _FR_LAYERS = ("架構/型別", "lint", "測試", "筆記")
+ # (id, 中文名, 標題關鍵字正規式, 可機械, 建議層, 各語言既有覆蓋, 對應 _FIX_CHECK_CATEGORIES)
+ _FR_CLASSES = (
+     ("spec-undefined", "規格沒定義", r"沒定義|沒交代|未定義|沒寫明|口徑|沒說|沒講|沒規格|沒有規格", False, "筆記", "", ""),
+     ("silent-failure", "靜默失敗", r"靜默|悄悄|默默|吞掉|假通過|假綠|永遠過|當成沒|靜靜", False, "測試", "", ""),
+     ("stale-text", "說明過期", r"docstring|註解|說明沒跟|沒同步|舊文字|還在講舊|說明過期|過時|文件沒更新|沒跟著", False, "筆記", "", ""),
+     ("ledger-binding", "留痕綁定", r"指紋|雜湊|sha|留痕|綁版本|hash", False, "架構/型別", "", ""),
+     ("test-gap", "測試缺口", r"沒有測試|沒有?測到|缺案例|沒測|測不到|照綠|沒釘|只測了|沒有案例|測試(沒|不)(抓|擋)|改壞", True, "測試",
+      "lumos:測試防竄改 tq/ 規則與殺傷力配方", "test-gap"),
+     ("dup-impl", "另寫一套", r"另寫了?一(套|份|支|種)|又寫了?一(套|份)|第二(份|種)(實作|做法|判法|寫法)|重寫一份|自寫一套|沒走既有|沒用既有|沒共用|重複實作|複製一份|兩套|兩份判法|各寫各的|照抄一份|又多一個具名|另起一套",
+@@ -54770,22 +54771,24 @@ _FR_CLASSES = (
+     ("crlf-bom", "行尾與 BOM", r"CRLF|BOM|單獨 ?CR|\\r\\n|行尾", True, "測試", "", "boundary"),
+     ("decode-error", "解碼錯誤", r"UnicodeDecodeError|編碼|UTF-?8|errors=|decode|二進位檔|非 ?UTF", True, "lint", "", "boundary"),
+     ("type-shape", "型別形狀", r"非字串|不是字串|不是物件|不是 ?dict|不是清單|型別不對|是數字|是清單|是 ?null|為 ?null|None 時", True, "架構/型別",
+      "Python:fr/json-shape-unchecked", "boundary"),
+     ("substring-match", "子字串誤中", r"字尾|endswith|子字串|部分比對|誤命中|包含就算|子串", True, "lint", "", ""),
+     ("json-text-parity", "JSON 與文字輸出一致", r"--json|JSON 輸出|文字與 ?JSON|兩種輸出|JSON 版", True, "測試", "", "output-path"),
+     ("time-tz", "時區", r"時區|timezone|datetime|時間戳|UTC|午夜|跨日", True, "lint", "", ""),
+     ("lint-basic", "基本 lint", r"F401|ruff|行長|未使用的?匯入|沒用到的", True, "lint", "", ""),
+ )
+ def _fr_bound(pat):
+-    """類別樣式的每個頂層選項:英文字母開頭的前面不准接英文字母、英文字母結尾的後面只准接複數 s/es 再不接字母。
+-    中文旁邊照樣命中(\\b 把中文當非字元,中英相鄰時會亂判;做法同 Discourse 監看字詞對 CJK 的邊界修正)。"""
++    """類別樣式的每個頂層選項:英文字母開頭的前面不准接英文字母;結尾是 4 個字母以內的短詞(sha、race、bom)時,
++    後面只准接複數 s/es 再不接字母——短詞才會被長詞的開頭誤中(shape、bomb),長詞(regex、surrogate)後面接字母
++    是同一個詞的變形(regexp、surrogateescape),照算。中文旁邊照樣命中(Python 的 \\b 把中文也當成字元,中英相鄰時沒有詞界;
++    做法同 Discourse 監看字詞對 CJK 的邊界修正)。"""
+     alts, depth, cur, esc = [], 0, "", False
+     for ch in pat:
+         if esc:
+             cur, esc = cur + ch, False
+             continue
+         if ch == "\\":
+             cur, esc = cur + ch, True
+             continue
+         if ch == "(":
+             depth += 1
+@@ -54793,66 +54796,88 @@ def _fr_bound(pat):
+             depth -= 1
+         if ch == "|" and depth == 0:
+             alts.append(cur)
+             cur = ""
+             continue
+         cur += ch
+     alts.append(cur)
+     out = []
+     for a in alts:
+         pre = "(?<![A-Za-z])" if a[:1].isascii() and a[:1].isalpha() else ""
+-        post = "(?:e?s)?(?![A-Za-z])" if a[-1:].isascii() and a[-1:].isalpha() else ""
++        tail = re.search(r"[A-Za-z]+$", a)
++        post = "(?:e?s)?(?![A-Za-z])" if tail and len(tail.group(0)) <= 4 else ""
+         out.append(f"{pre}(?:{a}){post}")
+     return "|".join(out)
+ 
+ 
+ _FR_CLASS_RE = tuple((c[0], re.compile(_fr_bound(c[2]), re.I)) for c in _FR_CLASSES)
+ _FR_CLASS_IDS = frozenset(c[0] for c in _FR_CLASSES)
+ _FR_RULES = {
+     "fr/raw-api-has-helper": "專案已有共用函式,這裡卻直接呼叫原始 API(另寫一套)",
+     "fr/json-shape-unchecked": "JSON 讀進來沒驗形狀就取值、走訪或直接回傳",
+     "fr/path-prefix-startswith": "路徑用 startswith 比前綴、比較對象沒補分隔符",
+ }
+ _FR_REPORT_RE = re.compile(r"r(\d+)-(.+)-([A-Za-z0-9.]+)\.md")
+ _FR_INTAKE_RE = re.compile(r"r(\d+)-intake\.md")
+ _FR_HEAD_RE = re.compile(r"#{2,4}\s*(?:\*\*)?\s*\[?([A-Za-z]{1,3}\d{1,3})\]?(?![A-Za-z0-9])[\s:：.、)\-—]*(.*)$")
+ _FR_ANY_HEAD_RE = re.compile(r"#{1,6}\s")
+-_FR_TAG_RE = re.compile(r"機檢[:：]\s*(\S+)\s+(.+)")
++_FR_TAG_RE = re.compile(r"\s*(?:[-*+]\s+|\d+[.)]\s+)?`?機檢[:：]\s*(\S+)\s+(.+)")   # 要在行首(可帶清單記號);句中引述的寫法不算
+ _FR_TAG_REF_RE = re.compile(r"(.+?)#([A-Za-z]{1,3}\d{1,3})$")
+ 
+ 
++def _fr_safe(s):
++    """整串過 _kill_esc:★一次呼叫只印一行★,換行一律當外來字跳脫(外來的標題、理由、路徑帶換行就偽造不了另一行);
++    要印兩行就呼叫兩次(代碼審 r2:類別表把兩行塞進同一次呼叫,換行被印成 \\u000a)。"""
++    return _kill_esc(str(s), hidden=True, wide=True)
++
++
+ def _fr_out(s=""):
+-    """finding-rules 的文字輸出一律在印出那一刻整行消毒:卷證標題、設定的理由、決策帳欄位都是外來文字,
+-    帶換行或控制碼時會偽造成另一段或改終端(代碼審 r1 資安席;同專案手冊的寫法 _kill_esc(hidden=True, wide=True))。"""
+-    print(_kill_esc(s, hidden=True, wide=True))
++    """finding-rules 的文字輸出一律在印出那一刻消毒(代碼審 r1 資安席;同專案手冊的寫法 _kill_esc(hidden=True, wide=True))。"""
++    print(_fr_safe(s))
++
++
++def _fr_err(s):
++    """同 _fr_out,寫到 stderr(擋下訊息裡也有外來的路徑與範圍;代碼審 r2 資安、架構對齊席)。"""
++    print(_fr_safe(s), file=sys.stderr)
+ 
+ 
+ def _fr_classify(title):
+     """標題 → 命中的類別 id 清單(表順序);沒有命中回空清單。"""
+     return [cid for cid, rx in _FR_CLASS_RE if rx.search(title or "")]
+ 
+ 
+ def _fr_read_head(path, limit):
+     """讀檔前 limit 位元組、errors=replace 解碼(半截多位元組字元換成替代字元);讀不了回 None。"""
+     try:
+         with open(path, "rb") as f:
+             data = f.read(limit)
+     except OSError:
+         return None
+     return data.decode("utf-8", errors="replace")
+ 
+ 
++def _fr_next_same_or_higher(heads, end):
++    """每個標題 → 下一個同級或更高級標題的行號(沒有就 end);單調堆疊,線性(大報告幾萬個標題也不平方)。"""
++    lv = [len(ln) - len(ln.lstrip("#")) for _no, ln in heads]
++    nxt, st = [end] * len(heads), []
++    for i, (no, _ln) in enumerate(heads):
++        while st and lv[st[-1]] >= lv[i]:
++            nxt[st.pop()] = no
++        st.append(i)
++    return nxt
++
++
+ def _fr_findings(repo_root, stats=None):
+     """讀卷證裡的席報告,回發現清單(每條 dict:loop, code, round, seat, id, title, sev, path, classes)。
+     只收檔名合 r<數字>-<席>-<模型>.md、而且第一個非空行是 severity 宣告的檔(正規化過的席報告);
+     段落從 ## 到 #### 加編號的標題起、到下一個標題止,段內要有獨立 severity 宣告行才算發現;圍欄內不算。
+-    stats(選填 dict):累加 missed=合格席報告裡、檔級那行以外沒有掛到任何發現的宣告行數(標題格式不是編號的舊報告)。"""
++    stats(選填 dict):累加 missed=合格席報告裡、檔級那行以外沒掛在抽到的編號標題底下(到下一個同級或更高級標題為止)的宣告行數(標題格式不是編號的舊報告)。"""
+     import bisect
+     base = Path(repo_root) / "governance" / "review-reports"
+     out = []
+     try:
+         loops = sorted(p for p in base.iterdir() if p.is_dir())
+     except OSError:
+         return out
+     for ld in loops:
+         try:
+             files = sorted(p for p in ld.iterdir() if p.is_file())
+@@ -54869,35 +54894,39 @@ def _fr_findings(repo_root, stats=None):
+             lines = text.splitlines()
+             first = next((ln for ln in lines if ln.strip()), "")
+             if not _SEV_DECL_LINE_RE.fullmatch(first.rstrip()):
+                 continue
+             sev = _report_severity_lines(text)
+             sev_no = [n for n, _lv in sev]
+             vis = _visible_lines(lines, keep_fenced=False)
+             heads = [(no, ln) for no, ln in vis if _FR_ANY_HEAD_RE.match(ln)]
+             rel = fp.relative_to(repo_root).as_posix()
+             seat = fp.name[len("r" + m.group(1)) + 1:-3]
+-            got = 0
++            covered = hi = 0
++            nxt = _fr_next_same_or_higher(heads, len(lines) + 1)
+             for k, (no, ln) in enumerate(heads):
+                 hm = _FR_HEAD_RE.match(ln)
+                 if not hm:
+                     continue
+                 end = heads[k + 1][0] if k + 1 < len(heads) else len(lines) + 1
+                 j = bisect.bisect_right(sev_no, no)
+                 if j >= len(sev_no) or sev_no[j] >= end:
+                     continue
+                 title = hm.group(2).strip(" *")
+                 out.append({"loop": ld.name, "code": ld.name.startswith("code-"), "round": "r" + m.group(1), "seat": seat,
+                             "id": hm.group(1), "title": title, "sev": sev[j][1], "path": rel, "classes": _fr_classify(title)})
+-                got += 1
++                # 掛在這個編號標題底下的宣告(到下一個同級或更高級標題為止,含底下的佐證小節)都不算漏抽;區間照順序併,線性
++                top = bisect.bisect_left(sev_no, nxt[k])
++                covered += max(0, top - max(j, hi))
++                hi = max(hi, top)
+             if stats is not None:
+-                stats["missed"] = stats.get("missed", 0) + max(0, len(sev) - 1 - got)
++                stats["missed"] = stats.get("missed", 0) + max(0, len(sev) - 1 - covered)
+     return out
+ 
+ 
+ def _fr_tags(repo_root, findings):
+     """讀各迴圈 rN-intake.md 的明確標記 `機檢:<類別> <席名>#<編號>[,…]`。
+     回 (tags, bad):tags 是 {(loop, round, seat, id): set(類別)};bad 是對不到的標記清單(類別不在表裡、席名或編號不存在)。"""
+     index = {(f["loop"], f["round"], f["seat"], f["id"]) for f in findings}
+     base = Path(repo_root) / "governance" / "review-reports"
+     tags, bad = {}, []
+     try:
+@@ -54908,26 +54937,26 @@ def _fr_tags(repo_root, findings):
+         try:
+             files = sorted(p for p in ld.iterdir() if p.is_file() and _FR_INTAKE_RE.fullmatch(p.name))
+         except OSError:
+             continue
+         for fp in files:
+             rnd = "r" + _FR_INTAKE_RE.fullmatch(fp.name).group(1)
+             text = _fr_read_head(fp, _FR_MAX_REPORT_BYTES)
+             if text is None:
+                 continue
+             for no, ln in _visible_lines(text.splitlines(), keep_fenced=False):
+-                tm = _FR_TAG_RE.search(re.sub(r"`[^`]*`", "", ln))   # 反引號裡是引述寫法的範例,不算標記
++                tm = _FR_TAG_RE.match(ln)   # 標記要自成一行;反引號只是格式,拿掉後照算
+                 if not tm:
+                     continue
+-                cls = tm.group(1)
++                cls = tm.group(1).strip("`")
+                 where = f"{fp.relative_to(repo_root).as_posix()}:{no}"
+-                refs = [r.strip().strip("`") for r in re.split(r"[,，、]", tm.group(2)) if r.strip()]
++                refs = [r.strip() for r in re.split(r"[,，、]", tm.group(2).replace("`", "")) if r.strip()]
+                 for ref in refs:
+                     rm = _FR_TAG_REF_RE.match(ref)
+                     if cls not in _FR_CLASS_IDS:
+                         bad.append({"where": where, "tag": f"{cls} {ref}", "why": "類別不在類別表裡"})
+                     elif not rm:
+                         bad.append({"where": where, "tag": f"{cls} {ref}", "why": "寫法要是 <席名>#<報告編號>"})
+                     elif (ld.name, rnd, rm.group(1), rm.group(2)) not in index:
+                         bad.append({"where": where, "tag": f"{cls} {ref}", "why": f"{rnd} 找不到這一席的這條發現"})
+                     else:
+                         tags.setdefault((ld.name, rnd, rm.group(1), rm.group(2)), set()).add(cls)
+@@ -55042,21 +55071,23 @@ def _fr_fix_categories(repo_root):
+             c = g.get("category") if isinstance(g, dict) else None
+             if isinstance(c, str):
+                 cnt[c] = cnt.get(c, 0) + 1
+     return cnt
+ 
+ 
+ def _fr_print_classes():
+     _fr_out(f"類別表({_FR_TAX_VERSION},{len(_FR_CLASSES)} 類;可機械=能寫成 lint、測試或守衛):")
+     for cid, name, _pat, mech, layer, langs, fixc in _FR_CLASSES:
+         _fr_out(f"  {cid:<20} {name:<12} {'可機械' if mech else '要判斷'}  建議層:{layer}"
+-              + (f"  對照修補根因:{fixc}" if fixc else "") + (f"\n      既有覆蓋:{langs}" if langs else ""))
++                + (f"  對照修補根因:{fixc}" if fixc else ""))
++        if langs:
++            _fr_out(f"      既有覆蓋:{langs}")
+ 
+ 
+ def cmd_finding_rules_stats(repo=None, classes_only=False, as_json=False):
+     """唯讀統計:卷證裡的發現分幾類、哪些類跨迴圈反覆出現、處置與耗時(帳上那一半)。rc 0;找不到 repo rc 2。"""
+     if classes_only:
+         if as_json:
+             print(_json_text_escaped([{"id": c[0], "name": c[1], "mech": c[3], "layer": c[4], "langs": c[5], "fix_category": c[6]}
+                                for c in _FR_CLASSES], indent=None))
+         else:
+             _fr_print_classes()
+@@ -55119,30 +55150,31 @@ def cmd_finding_rules_stats(repo=None, classes_only=False, as_json=False):
+ 
+ def _fr_build_cands(code, latest, min_loops):
+     """照類別分成三堆:候選(還沒決定)、已接受、已拒;回 (cands, accepted, rejected),前後兩堆照迴圈數排。"""
+     rows = _fr_class_rows(code)
+     cands, accepted, rejected = [], [], []
+     for cid, name, _pat, mech, layer, langs, _fx in _FR_CLASSES:
+         dec = latest.get(cid)
+         if dec and dec.get("decision") == "accept":
+             accepted.append({"class": cid, "name": name, "rule": dec.get("rule"), "note": dec.get("note"), "by": dec.get("by")})
+             continue
+-        r = rows.get(cid)
+-        if not mech or not r or r["loops"] < min_loops:
++        r = rows.get(cid) or {"loops": 0, "findings": 0, "major": 0}
++        rejected_now = bool(dec and dec.get("decision") == "reject")
++        if not rejected_now and (not mech or r["loops"] < min_loops):   # 被拒的一律列進已拒(--all 看得到理由),不看門檻
+             continue
+         mine = [f for f in code if cid in f["classes"]]
+         mine.sort(key=lambda f: (0 if cid in f.get("tagged", ()) else 1, f["loop"], f["round"], f["seat"], f["id"]))
+         src = [{"loop": f["loop"], "round": f["round"], "seat": f["seat"], "id": f["id"], "title": f["title"][:60], "path": f["path"]}
+                for f in mine[:5]]
+         item = {"class": cid, "name": name, "loops": r["loops"], "findings": r["findings"], "major": r["major"],
+                 "layer": layer, "langs": langs, "sources": src}
+-        if dec and dec.get("decision") == "reject":
++        if rejected_now:
+             item["rejected"] = dec.get("note")
+             rejected.append(item)
+         else:
+             cands.append(item)
+     cands.sort(key=lambda c: (-c["loops"], -c["findings"]))
+     rejected.sort(key=lambda c: (-c["loops"], -c["findings"]))
+     return cands, accepted, rejected
+ 
+ 
+ def _fr_print_cands(cands, accepted, rejected, min_loops, show_all):
+@@ -55165,21 +55197,21 @@ def _fr_print_cands(cands, accepted, rejected, min_loops, show_all):
+         for a in accepted:
+             _fr_out(f"  {a['class']}({a['name']})→ 規則 {a['rule']}  確認:{a['by']}")
+ 
+ 
+ def cmd_finding_rules_candidates(repo=None, min_loops=3, show_all=False, as_json=False):
+     """列規則候選:可機械、出現在至少 min_loops 個不同代碼審迴圈、最新決策不是拒絕也不是接受的類別。唯讀 rc 0。"""
+     repo_root = _anchor_repo_root(repo)
+     if repo_root is None:
+         return 2
+     if not isinstance(min_loops, int) or min_loops < 1:
+-        print("擋下:--min-loops 要是 1 以上的整數", file=sys.stderr)
++        _fr_err("擋下:--min-loops 要是 1 以上的整數")
+         return 2
+     fs, _bad = _fr_collect(repo_root)
+     code = [f for f in fs if f["code"]]
+     latest, _stray = _fr_decisions(repo_root)
+     cands, accepted, rejected = _fr_build_cands(code, latest, min_loops)
+     if as_json:
+         out = {"min_loops": min_loops, "candidates": cands, "accepted": accepted}
+         if show_all:
+             out["rejected"] = rejected
+         print(_json_text_escaped(out, indent=None))
+@@ -55189,66 +55221,74 @@ def cmd_finding_rules_candidates(repo=None, min_loops=3, show_all=False, as_json
+ 
+ 
+ def _fr_print_cand(c, prefix=""):
+     _fr_out(f"  {prefix}{c['class']}({c['name']}):代碼審迴圈 {c['loops']}、條數 {c['findings']}、重大 {c['major']},建議放 {c['layer']}")
+     if c["langs"]:
+         _fr_out(f"      既有覆蓋:{c['langs']}")
+     for s in c["sources"]:
+         _fr_out(f"      出處:{s['loop']} {s['round']} {s['seat']} {s['id']}「{s['title']}」")
+ 
+ 
++def _fr_decide_error(repo_root, cls, accept, reject, rule, note, by):
++    """decide 的參數不合格時回原因(不含「擋下:」),合格回 None。"""
++    if cls not in _FR_CLASS_IDS:
++        return f"類別 {cls!r} 不在類別表裡;看表用 lumos finding-rules stats --classes"
++    if bool(accept) == bool(reject):
++        return "--accept 與 --reject 要選一個"
++    if _real_chars(note) < 4:
++        return "--note 理由要至少 4 個實字(字母、數字或漢字);被拒的理由下次會照印,寫給沒脈絡的人看"
++    if not by or not str(by).strip():
++        return "--by 要寫是誰確認的;AI 代為確認照實寫「AI 代簽(主人無人值守,待複核)」"
++    if not accept:
++        return None
++    known = set(_FR_RULES) | set(_TG_WHY) | set(_rules_declared_ids(repo_root))
++    idx, _err = _rules_load(repo_root)
++    known |= set(idx.get("rules") or {}) if isinstance(idx, dict) else set()
++    if not rule or rule not in known:
++        return (f"--accept 要帶 --rule <已實作的規則 id>;{rule!r} 不是 lumos 認得的規則"
++                "(fr/ 三條、tq/ 規則,或 .lumos/rules/ 宣告過的)")
++    return None
++
++
+ def cmd_finding_rules_decide(cls, accept=False, reject=False, rule=None, note=None, by=None, repo=None):
+     """接受或拒絕一個類別候選,追加一筆到決策帳(讀回自驗)。不合格 rc 2、不寫帳。"""
+     import datetime
+     import secrets
+     repo_root = _anchor_repo_root(repo)
+     if repo_root is None:
+         return 2
+-    if cls not in _FR_CLASS_IDS:
+-        print(f"擋下:類別 {cls!r} 不在類別表裡;看表用 lumos finding-rules stats --classes", file=sys.stderr)
+-        return 2
+-    if bool(accept) == bool(reject):
+-        print("擋下:--accept 與 --reject 要選一個", file=sys.stderr)
+-        return 2
+-    if _real_chars(note) < 4:
+-        print("擋下:--note 理由要至少 4 個實字(字母、數字或漢字);被拒的理由下次會照印,寫給沒脈絡的人看", file=sys.stderr)
++    err = _fr_decide_error(repo_root, cls, accept, reject, rule, note, by)
++    if err:
++        _fr_err("擋下:" + err)
+         return 2
+-    if not by or not str(by).strip():
+-        print("擋下:--by 要寫是誰確認的;AI 代為確認照實寫「AI 代簽(主人無人值守,待複核)」", file=sys.stderr)
+-        return 2
+-    if accept:
+-        known = set(_FR_RULES) | set(_TG_WHY) | set(_rules_declared_ids(repo_root))
+-        idx, _err = _rules_load(repo_root)
+-        known |= set(idx.get("rules") or {}) if isinstance(idx, dict) else set()
+-        if not rule or rule not in known:
+-            print(f"擋下:--accept 要帶 --rule <已實作的規則 id>;{rule!r} 不是 lumos 認得的規則"
+-                  "(fr/ 三條、tq/ 規則,或 .lumos/rules/ 宣告過的)", file=sys.stderr)
+-            return 2
+     token = "FR-" + secrets.token_hex(4)
+     rec = {"ts": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), "token": token, "class": cls,
+            "decision": "accept" if accept else "reject", "rule": rule if accept else None, "note": " ".join(str(note).split()),
+            "by": str(by).strip(), "tax_version": _FR_TAX_VERSION}
+     path = Path(repo_root) / _FR_LOG_REL
+     try:
+         path.parent.mkdir(parents=True, exist_ok=True)
+     except OSError as e:
+-        print(f"擋下:建不了決策帳的目錄({e})", file=sys.stderr)
++        _fr_err(f"擋下:建不了決策帳的目錄({e})")
+         return 2
++    rc = _escape_log_guard(path, label="決策帳")     # 帳檔是捷徑就擋,免得追加到 repo 外(代碼審 r2 資安席)
++    if rc:
++        return rc
+     rc = _jsonl_append_verified(path, rec, "token", token)
+     if rc:
+         return rc
+     _fr_out(f"✓ 記下了:{cls} {'接受,接到 ' + rule if accept else '拒絕'}(憑證 {token})")
+     _fr_out(f"    寫入 {path}")
+     return 0
+ 
+ 
+-# ── 三條 Python 規則(AST 判讀,不跑程式;只用 ast.walk,不寫遞迴走訪)──
++# ── 三條 Python 規則(AST 判讀,不跑程式;自己用佇列走廣度優先,跟 ast.walk 同形、不寫遞迴走訪)──
+ _FR_JSON_ACCESS_ATTRS = frozenset({"get", "items", "keys", "values"})
+ _FR_EXEMPT_EXC = frozenset({"Exception", "BaseException", "TypeError", "AttributeError", "KeyError"})
+ _FR_PATH_WORDS = frozenset({"root", "dir", "path", "repo", "vault", "home", "base", "wt", "folder", "src", "top"})
+ _FR_SEP_NAMES = frozenset({"os.sep", "os.path.sep"})
+ 
+ 
+ class _FrScope:
+     """一支檔的作用域索引:每個節點的父節點與所屬作用域(函式或模組)、各作用域的 import 綁定與區域名字。"""
+ 
+     def __init__(self, tree):
+@@ -55292,21 +55332,22 @@ class _FrScope:
+         """某作用域直屬的節點(不含巢狀函式裡的);第一次用到才建索引。"""
+         if self._by_scope is None:
+             self._by_scope = {}
+             for n, s in self.scope.items():
+                 self._by_scope.setdefault(s, []).append(n)
+         return self._by_scope.get(sc, ())
+ 
+     def index(self, sc):
+         """作用域直屬節點的一次性索引(效能:每個 json.loads、每個 startswith 不再各自重掃整個作用域):
+         assign={名字: [(行, 列, 種類, 值)] 照位置排},種類 set=一般指派或有值的標註指派、aug=+= 指派;
+-        isinst=出現在 isinstance(名字, …) 第一個參數的名字;loads={名字: [讀取的 Name 節點]}。"""
++        isinst=出現在 isinstance(名字, …) 第一個參數的名字;loads={名字: [讀取的 Name 節點] 照位置排};
++        apos/lpos=同兩份清單的 (行, 列),給二分搜尋用。"""
+         import ast
+         cache = self.__dict__.setdefault("_idx", {})
+         if sc in cache:
+             return cache[sc]
+         assign, isinst, loads = {}, set(), {}
+         for n in self.nodes_in(sc):
+             if isinstance(n, ast.Assign):
+                 for tg in n.targets:
+                     if isinstance(tg, ast.Name):
+                         assign.setdefault(tg.id, []).append((n.lineno, n.col_offset, "set", n.value))
+@@ -55314,21 +55355,25 @@ class _FrScope:
+                 assign.setdefault(n.target.id, []).append((n.lineno, n.col_offset, "set", n.value))
+             elif isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name) and isinstance(n.op, ast.Add):
+                 assign.setdefault(n.target.id, []).append((n.lineno, n.col_offset, "aug", n.value))
+             elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "isinstance" and n.args \
+                     and isinstance(n.args[0], ast.Name):
+                 isinst.add(n.args[0].id)
+             elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load):
+                 loads.setdefault(n.id, []).append(n)
+         for v in assign.values():
+             v.sort(key=lambda x: (x[0], x[1]))
+-        cache[sc] = {"assign": assign, "isinst": isinst, "loads": loads}
++        for v in loads.values():
++            v.sort(key=lambda n: (n.lineno, n.col_offset))
++        cache[sc] = {"assign": assign, "isinst": isinst, "loads": loads,
++                     "apos": {k: [(x[0], x[1]) for x in v] for k, v in assign.items()},     # 給二分搜尋用(同名重複不再逐筆掃)
++                     "lpos": {k: [(n.lineno, n.col_offset) for n in v] for k, v in loads.items()}}
+         return cache[sc]
+ 
+     def chain(self, sc):
+         """從 sc 往外的作用域鏈(含模組)。"""
+         while True:
+             yield sc
+             nxt = self.scope.get(sc)
+             if nxt is None or nxt is sc:
+                 return
+             sc = nxt
+@@ -55429,44 +55474,46 @@ def _fr_sep_terminated(sx, e, depth=0):
+         _kind, v = _fr_assigned_value(sx, e)
+         if v is not None and _fr_sep_terminated(sx, v, 1):     # += 的情形:加上去那段以分隔符結尾,整個名字就以分隔符結尾
+             return True
+     return False
+ 
+ 
+ def _fr_assigned_value(sx, name):
+     """名字最近的一次指派(只追一層)→ (種類, 值);種類 set 或 aug(+=,值是加上去那段)。
+     同一作用域取使用點之前最後一次(簡化的到達定義:不分分支,只報不擋);外層作用域取最後一次。
+     被參數、import 或沒有值的區域名字遮住、或找不到,回 (None, None)。"""
++    import bisect
+     own = sx.scope.get(name)
+     for sc in sx.chain(own):
+-        lst = sx.index(sc)["assign"].get(name.id, [])
+-        if sc is own:
+-            lst = [x for x in lst if (x[0], x[1]) < (name.lineno, name.col_offset)]
+-        if lst:
+-            return lst[-1][2], lst[-1][3]
++        idx = sx.index(sc)
++        lst = idx["assign"].get(name.id, [])
++        k = bisect.bisect_left(idx["apos"].get(name.id, []), (name.lineno, name.col_offset)) if sc is own else len(lst)
++        if k:
++            return lst[k - 1][2], lst[k - 1][3]
+         if name.id in sx.locals.get(sc, ()) or name.id in sx.imports.get(sc, {}):
+             return None, None
+     return None, None
+ 
+ 
+ def _fr_literal_name(sx, e):
+     """名字綁的是字串常數或常數組(固定前綴,例 _TG_RB_DIR = "governance/x/")時回 True——跟直接寫常數一樣不報。"""
+     import ast
+     if not isinstance(e, ast.Name):
+         return False
+     kind, v = _fr_assigned_value(sx, e)
+     if kind != "set":
+         return False
+     return (isinstance(v, ast.Constant) and isinstance(v.value, str)) \
+         or (isinstance(v, ast.Tuple) and all(isinstance(x, ast.Constant) for x in v.elts))
+ 
+ 
++_FR_JSON_FUNCS = frozenset({"json.loads", "json.load"})
+ _FR_JSON_MSG = "JSON 讀進來沒驗形狀就{}:內容是清單、字串或 null 時會丟例外;先 isinstance 檢查型別"
+ 
+ 
+ def _fr_hit(hits, rule, node, msg, extra=()):
+     hits.append({"rule": rule, "file": None, "line": node.lineno, "lines": _fr_span(node) | set(extra), "message": msg})
+ 
+ 
+ def _fr_rule_raw_api(sx, node, full, raw_map, hits):
+     """fr/raw-api-has-helper:呼叫解析成設定裡的原始 API,而且不在那個共用函式的本體裡。"""
+     h = raw_map.get(full)
+@@ -55474,97 +55521,221 @@ def _fr_rule_raw_api(sx, node, full, raw_map, hits):
+         _fr_hit(hits, "fr/raw-api-has-helper", node, f"已有 `{h['helper']}`,改用它,不要直接呼叫 `{full}`"
+                 + (f"({h['why']})" if h.get("why") else ""))
+ 
+ 
+ def _fr_rule_path_prefix(sx, node, hits):
+     """fr/path-prefix-startswith:A.startswith(B) 一個引數、B 不是常數、A 或 B 像路徑、B 沒補分隔符。"""
+     import ast
+     if not (isinstance(node.func, ast.Attribute) and node.func.attr == "startswith" and len(node.args) == 1):
+         return
+     a, b = node.func.value, node.args[0]
+-    if isinstance(b, (ast.Constant, ast.Tuple)) or _fr_literal_name(sx, b):
++    if isinstance(b, (ast.Constant, ast.Tuple)) or not (_fr_pathlike(sx, a) or _fr_pathlike(sx, b)) or _fr_literal_name(sx, b):
+         return
+-    if (_fr_pathlike(sx, a) or _fr_pathlike(sx, b)) and not _fr_sep_terminated(sx, b):
++    if not _fr_sep_terminated(sx, b):
+         _fr_hit(hits, "fr/path-prefix-startswith", node, "路徑用 startswith 比前綴、比較對象沒補分隔符:/a/b 會被當成在 /a/bc 裡;"
+                 "改用 Path.is_relative_to 或 os.path.commonpath,或補分隔符並另判相等")
+ 
+ 
+ def _fr_json_access(sx, n):
+     """名字或呼叫結果 n 被取值、.get/.items/.keys/.values 或走訪時,回做這件事的那個節點;否則 None。"""
+     import ast
+     q = sx.parent.get(n)
+     if isinstance(q, ast.Subscript) and q.value is n:
+         return q
+     if isinstance(q, ast.Attribute) and q.value is n and q.attr in _FR_JSON_ACCESS_ATTRS:
+         return q
+     if isinstance(q, (ast.For, ast.AsyncFor, ast.comprehension)) and q.iter is n:
+         return q
+     return None
+ 
+ 
+ def _fr_rule_json_assigned(sx, call, p, hits):
+-    """結果指派給單一名字:同作用域之後被取值或走訪、整個作用域沒有 isinstance(那個名字, …) 就報。"""
++    """結果指派給單一名字:同作用域、到同名下一次 json 讀取的指派為止被取值或走訪、整個作用域沒有 isinstance(那個名字, …) 就報。
++    中間改設成別的值(例 except 裡 `cfg = {}`)不算停點:兩條分支都可能流到後面的取值,不分支的簡化寫法只能寧可多報。
++    每個讀取只歸一次 json 指派,同名重複寫幾千次也是線性(代碼審 r2 資源、邊界席:原本每次指派都掃全部同名讀取)。"""
+     import ast
+     tgts = p.targets if isinstance(p, ast.Assign) else [p.target]
+     if len(tgts) != 1 or not isinstance(tgts[0], ast.Name):
+         return
+     name = tgts[0].id
+     idx = sx.index(sx.scope.get(p))
+     if name in idx["isinst"]:
+         return
++    import bisect
++    apos = idx["apos"].get(name, [])
++    k = bisect.bisect_right(apos, (p.lineno, p.col_offset))
++    lst = idx["assign"].get(name, [])
++    while k < len(lst) and not _fr_is_json_call(sx, lst[k][3]):   # 各次 json 指派往後找的區段互不重疊,總共線性
++        k += 1
++    stop = apos[k][0] if k < len(apos) else None              # 同名的下一次 json 指派那一行為止(那行右邊讀的還是這個值)
++    loads = idx["loads"].get(name, [])
+     uses = []
+-    for n in idx["loads"].get(name, ()):
+-        if n.lineno >= p.lineno:
+-            q = _fr_json_access(sx, n)
+-            if q is not None and not sx.try_exempt(q):
+-                uses.append(n.lineno)
++    for i in range(bisect.bisect_left(idx["lpos"].get(name, []), (p.lineno, 0)), len(loads)):   # 不切片:切片會複製,又變平方
++        n = loads[i]
++        if stop is not None and n.lineno > stop:
++            break
++        q = _fr_json_access(sx, n)
++        if q is not None and not sx.try_exempt(q):
++            uses.append(n.lineno)
+     if uses:
+         _fr_hit(hits, "fr/json-shape-unchecked", call, _FR_JSON_MSG.format("取值或走訪"), extra=uses)
+ 
+ 
++def _fr_is_json_call(sx, node):
++    """node 是 json.load/json.loads 的呼叫(照作用域解析別名)。"""
++    import ast
++    return isinstance(node, ast.Call) and isinstance(node.func, (ast.Name, ast.Attribute)) and sx.resolve(node.func) in _FR_JSON_FUNCS
++
++
+ def _fr_rule_json(sx, call, hits):
+     """fr/json-shape-unchecked:json.load(s) 的結果直接回傳、直接取值或走訪,或指派後同作用域沒驗形狀就取值。"""
+     import ast
+     p = sx.parent.get(call)
+     if isinstance(p, ast.Return):
+         _fr_hit(hits, "fr/json-shape-unchecked", call, _FR_JSON_MSG.format("直接回傳(呼叫端會拿去取值)"))
+         return
+     q = _fr_json_access(sx, call)
+     if q is not None:
+         if not sx.try_exempt(q):
+             _fr_hit(hits, "fr/json-shape-unchecked", call, _FR_JSON_MSG.format("走訪" if not isinstance(q, (ast.Subscript, ast.Attribute)) else "取值"))
+         return
+     if isinstance(p, (ast.Assign, ast.AnnAssign)) and p.value is call:
+         _fr_rule_json_assigned(sx, call, p, hits)
+ 
+ 
+-def _fr_check_source(src, relpath, helpers):
+-    """跑三條規則。回 (hits, skipped):hits 每筆 {rule, file, line, lines, message};解析不了回 ([], [{file, why}])。"""
+-    import ast
++def _fr_top_spans(src):
++    """斷詞(tokenize,串流、記憶體小)找頂層陳述的範圍。回 (語法單元總數, [(起行, 迄行, 語法單元數, 種類)]) 或 None(斷不了詞)。
++    種類:import(import/from)、assign(頂層 名字 = 或 名字: 型別 = 的常數)、other。開頭的裝飾器併進它裝飾的那個定義。"""
++    got = _fr_top_starts(src)
++    if got is None:
++        return None
++    ntok, starts = got
++    return ntok, _fr_group_spans(starts, src.count("\n") + 1)
++
++
++def _fr_top_starts(src):
++    """斷詞一遍:回 (語法單元總數, [[起行, 第一個詞, 語法單元數, 第二個詞]]),每個頂層陳述一筆;斷不了詞回 None。"""
++    import io
++    import tokenize
++    skip = (tokenize.NL, tokenize.COMMENT, tokenize.ENCODING, tokenize.ENDMARKER)
++    starts, depth, at_start, pend, ntok = [], 0, True, False, 0
++    try:
++        for tok in tokenize.generate_tokens(io.StringIO(src).readline):
++            ntok += 1
++            tt = tok.type
++            if tt == tokenize.INDENT:
++                depth += 1
++            elif tt == tokenize.DEDENT:
++                depth -= 1
++            elif tt == tokenize.NEWLINE:
++                at_start, pend = True, False
++            elif tt not in skip:
++                at_start, pend = _fr_tok_seen(starts, tok, ntok, depth, at_start, pend)
++    except (tokenize.TokenError, SyntaxError, ValueError):
++        return None
++    for k, s in enumerate(starts):
++        s[2] = (starts[k + 1][2] if k + 1 < len(starts) else ntok + 1) - s[2]
++    return ntok, starts
++
++
++def _fr_tok_seen(starts, tok, ntok, depth, at_start, pend):
++    """一個有內容的語法單元:是頂層陳述的第一個詞就記一筆起點,是第二個詞就補進那一筆。回新的 (at_start, pend)。"""
++    if at_start:
++        if depth == 0:
++            starts.append([tok.start[0], tok.string, ntok, None])   # 第三格先記起點序號,斷完詞再換成個數
++            return False, True
++        return False, pend
++    if pend:
++        starts[-1][3] = tok.string
++    return False, False
++
++
++def _fr_group_spans(starts, nlines):
++    """頂層陳述的起點 → 範圍:else/elif/except/finally 併回前一段、裝飾器併進後面的定義,並標種類。"""
++    spans, carry = [], None
++    for k, (ln, first, nt, second) in enumerate(starts):
++        end = starts[k + 1][0] - 1 if k + 1 < len(starts) else nlines
++        if first in ("else", "elif", "except", "finally") and spans:     # 複合陳述的後續子句併回前一段
++            pl, _pe, pn, _pk = spans[-1]
++            spans[-1] = (pl, end, pn + nt, "other")
++            continue
++        if carry is not None:
++            ln, nt = carry[0], nt + carry[1]
++        if first == "@" and k + 1 < len(starts):
++            carry = (ln, nt)
++            continue
++        carry = None
++        if first in ("import", "from"):
++            kind = "import"
++        elif second in ("=", ":") and first.isidentifier():   # `try:` 也長這樣,但一定接 except/finally、上面已併成 other
++            kind = "assign"
++        else:
++            kind = "other"
++        spans.append((ln, end, nt, kind))
++    return spans
++
++
++def _fr_chunk(src, spans, changed):
++    """只留碰到改動行的頂層陳述,加上頂層 import 與常數指派(名字解析要用);其餘行換成空行,行號不變。
++    回 (新原始碼, 留下的語法單元數)。"""
++    keep, ntok = set(), 0
++    for ln, end, nt, kind in spans:
++        if kind != "other" or any(ln <= x <= end for x in changed):
++            keep.update(range(ln, end + 1))
++            ntok += nt
++    # 只照 \n 切:splitlines 另把換頁、\u2028 這類也當換行,行號會跟斷詞器對不上(斷詞器只認 \n)
++    rows = src.split("\n")
++    out = [s if i in keep else "" for i, s in enumerate(rows, 1)]
++    return "\n".join(out), ntok
++
++
++def _fr_cap_source(src, changed):
++    """上限:回 (要解析的原始碼, None) 或 (None, 不檢查的原因)。超過語法單元上限而有改到的行時,換成只含改到的頂層陳述的原始碼。"""
+     if len(src) > _FR_MAX_SRC_BYTES:
+-        return [], [{"file": relpath, "why": f"超過 {_FR_MAX_SRC_BYTES // (1024 * 1024)}MB"}]
++        return None, f"超過 {_FR_MAX_SRC_BYTES // (1024 * 1024)}MB"
++    if len(src) <= _FR_MAX_TOKENS:     # 語法單元至少一個字元一個,字元數在上限內就不用先斷詞
++        return src, None
++    sp = _fr_top_spans(src)
++    if sp is None or sp[0] <= _FR_MAX_TOKENS:      # 斷不了詞的交給 ast.parse 報語法錯
++        return src, None
++    if not changed:
++        return None, f"語法單元 {sp[0]} 個,超過上限 {_FR_MAX_TOKENS}(解析會吃約 {sp[0] // 1000}MB 記憶體)"
++    src, kept = _fr_chunk(src, sp[1], changed)
++    if kept > _FR_MAX_TOKENS:
++        return None, f"改到的頂層區塊合計語法單元 {kept} 個,超過上限 {_FR_MAX_TOKENS}"
++    return src, None
++
++
++def _fr_check_source(src, relpath, helpers, changed=None):
++    """跑三條規則。回 (hits, skipped):hits 每筆 {rule, file, line, lines, message};解析不了回 ([], [{file, why}])。
++    記憶體上限照語法單元數卡(解析加索引約每個 1KB,檔案位元組數卡不住密集的短行;代碼審 r2 資源席)。
++    超過上限時:給了改到的行(changed,--diff 模式)就只解析碰到改動的頂層陳述;沒給就列進「沒檢查」。"""
++    import ast
++    src, why = _fr_cap_source(src, changed)
++    if why:
++        return [], [{"file": relpath, "why": why}]
+     try:
+         sx = _FrScope(ast.parse(src))
+     except SyntaxError as e:
+         return [], [{"file": relpath, "why": f"語法錯誤(第 {e.lineno} 行)"}]
+     except (ValueError, RecursionError, MemoryError) as e:
+         return [], [{"file": relpath, "why": f"解析不了({type(e).__name__})"}]
+     raw_map = {}
+     for h in helpers:
+         raw_map.setdefault(h["raw"], h)
+     hits = []
+     for node in list(sx.parent):
+         if not (isinstance(node, ast.Call) and isinstance(node.func, (ast.Name, ast.Attribute))):
+             continue
+         full = sx.resolve(node.func)
+         _fr_rule_raw_api(sx, node, full, raw_map, hits)
+-        if full in ("json.loads", "json.load"):
++        if full in _FR_JSON_FUNCS:
+             _fr_rule_json(sx, node, hits)
+         _fr_rule_path_prefix(sx, node, hits)
+     for h in hits:
+         h["file"] = relpath
+     hits.sort(key=lambda h: (h["line"], h["rule"]))
+     return hits, []
+ 
+ 
+ def _fr_load_helpers(repo_root):
+     """讀 .lumos/config.json 的 finding_rules.helpers。回 (helpers, warnings);設定不存在或沒這一節回 ([], [])。"""
+@@ -55596,112 +55767,131 @@ def _fr_load_helpers(repo_root):
+             warns.append(f"finding_rules.helpers 第 {i + 1} 項的 raw 要寫成 模組.函式、而且不等於 helper,略過")
+             continue
+         if raw in seen:
+             continue
+         seen.add(raw)
+         why = h.get("why")
+         out.append({"raw": raw, "helper": helper, "why": why if isinstance(why, str) else ""})
+     return out, warns
+ 
+ 
+-def _fr_is_python(name, head):
+-    """副檔名 .py,或沒有副檔名而首行是 python 的 #!(首行判法共用 _shebang_line_is_python)。"""
+-    base = name.rsplit("/", 1)[-1]
+-    if base.endswith(".py"):
+-        return True
+-    if "." in base.lstrip("."):
+-        return False
+-    first = (head or b"").split(b"\n", 1)[0].decode("utf-8", errors="replace")
+-    return _shebang_line_is_python(first)
++def _fr_py_candidate(rel):
++    """要不要讀內容來判:.py,或沒副檔名(要看首行的 #!);其他副檔名不讀(判法同 _nodehome_code_kind)。"""
++    return rel.endswith(".py") or _nodehome_code_kind(rel) == "shebang?"
+ 
+ 
+-def _fr_has_other_ext(name):
+-    """有副檔名而且不是 .py:不用讀內容就知道不是 Python 檔。"""
+-    base = name.rsplit("/", 1)[-1]
+-    return not base.endswith(".py") and "." in base.lstrip(".")
++def _fr_decode(data):
++    """原始碼 bytes → 文字:去掉開頭的 BOM(帶 BOM 的合法 Python 檔不該被報語法錯;代碼審 r2 邊界席),壞位元組換成替代字元。"""
++    return data.decode("utf-8-sig", errors="replace")
++
++
++_FR_BINARY_RE = re.compile(r"^Binary files (?:a/.*|/dev/null) and b/(.*) differ$")
+ 
+ 
+ def _fr_check_diff(repo_root, diff, helpers, hits, skipped):
+     """--diff:範圍裡改到的行、讀範圍右端那一版;回 None 或擋下訊息。
+     取差異走筆記閘共用的 _ns_diff(關外部差異程式與文字轉換、釘 a/ b/ 前綴與區塊切法),解析走 _notelines_parse_hunks
+-    (照 @@ 計數、去檔頭尾端 TAB、被 git 加引號的檔名給 None);讀不到的檔一律列進「沒檢查」。"""
+-    if diff.startswith("-"):
+-        return f"--diff {diff!r} 以 - 開頭,會被 git 當成選項;寫成 <起點>..<終點>"
+-    rng = diff if ".." in diff else diff + "..HEAD"
+-    left, right = _diff_range_ends(repo_root, rng)
+-    for end in (left, right):
+-        if _lens_full_sha(repo_root, end, timeout=120) is None:
+-            return f"git 認不得範圍 {diff!r} 的 {end!r}"
++    (照 @@ 計數、去檔頭尾端 TAB、被 git 加引號的檔名給 None);兩端可以是提交或樹(空樹當起點也行)。
++    內容用共用的批次讀取 _nodehome_cat_sizes/_nodehome_cat_blobs_capped(兩個 git 行程讀完,代碼審 r2 架構對齊席);
++    讀不到、太大、被 git 當二進位的檔一律列進「沒檢查」。"""
++    err, rng, right = _fr_range_ends(repo_root, diff)
++    if err:
++        return err
+     raw = _ns_diff(repo_root, rng, "--", timeout=120)
+     if raw is None:
+         return f"跑不了 git diff {diff!r}"
+-    quoted = 0
++    todo = _fr_diff_targets(raw, skipped)
++    if todo:
++        _fr_check_diff_files(repo_root, right, todo, helpers, hits, skipped)
++    return None
++
++
++def _fr_range_ends(repo_root, diff):
++    """驗範圍:回 (擋下原因或 None, 範圍, 右端)。兩端可以是提交或樹(空樹當起點也行);
++    任一段以 - 開頭的在拆範圍之前就擋(拆 A...B 會先叫 git merge-base,不能讓選項先進去)。"""
++    rng = diff if ".." in diff else diff + "..HEAD"
++    if any(part.strip().startswith("-") for part in rng.split("..")):
++        return f"git 認不得範圍 {diff!r}:有一端以 - 開頭,會被 git 當成選項", None, None
++    left, right = _diff_range_ends(repo_root, rng)
++    for end in (left, right):
++        r = _lens_git(repo_root, "rev-parse", "--verify", "--quiet", end + "^{tree}", timeout=120)
++        if r is None or r.returncode != 0:
++            return f"git 認不得範圍 {diff!r} 的 {end!r}", None, None
++    return None, rng, right
++
++
++def _fr_diff_targets(raw, skipped):
++    """差異 → [(路徑, 改到的行)];被 git 加引號認不出的檔、二進位的 Python 檔列進 skipped。"""
++    quoted, todo = 0, []
+     for f in _notelines_parse_hunks(raw):
+         lines = {n + i for _o, _d, n, adds in f["segs"] for i in range(len(adds))}
+         if not lines:
+             continue
+-        rel = f["b"]
+-        if rel is None:
++        if f["b"] is None:
+             quoted += 1
+-            continue
+-        _fr_check_diff_file(repo_root, right, rel, lines, helpers, hits, skipped)
++        elif _fr_py_candidate(f["b"]):
++            todo.append((f["b"], lines))
++    for ln in raw.decode("utf-8", errors="surrogateescape").split("\n"):
++        bm = _FR_BINARY_RE.match(ln)
++        if bm and _fr_py_candidate(bm.group(1)):
++            skipped.append({"file": bm.group(1), "why": "git 當成二進位檔,沒有逐行差異"})
+     if quoted:
+         skipped.append({"file": f"({quoted} 支)", "why": "檔名被 git 加了引號(含引號、反斜線或控制字元),認不出是哪支檔"})
+-    return None
++    return todo
+ 
+ 
+-def _fr_check_diff_file(repo_root, right, rel, lines, helpers, hits, skipped):
+-    """範圍右端那一版的一支檔:有別的副檔名不讀;先問大小再讀;讀不到列進「沒檢查」。"""
+-    if _fr_has_other_ext(rel):
+-        return
+-    spec = f"{right}:{rel}"
+-    sz = _lens_git(repo_root, "cat-file", "-s", spec, timeout=120)
+-    if sz is None or sz.returncode != 0 or not sz.stdout.strip().isdigit():
+-        skipped.append({"file": rel, "why": "讀不到範圍右端那一版"})
+-        return
+-    if int(sz.stdout.strip()) > _FR_MAX_SRC_BYTES:
+-        skipped.append({"file": rel, "why": f"超過 {_FR_MAX_SRC_BYTES // (1024 * 1024)}MB"})
+-        return
+-    s = _lens_git(repo_root, "show", spec, binary=True, timeout=120)
+-    if s is None or s.returncode != 0:
+-        skipped.append({"file": rel, "why": "讀不到範圍右端那一版"})
+-        return
+-    if not _fr_is_python(rel, s.stdout[:256]):
+-        return
+-    h, sk = _fr_check_source(s.stdout.decode("utf-8", errors="replace"), rel, helpers)
+-    skipped += sk
+-    hits += [x for x in h if x["lines"] & lines]
++def _fr_check_diff_files(repo_root, right, todo, helpers, hits, skipped):
++    """範圍右端那一版的一批檔:先整批問大小、再整批讀不超過上限的;每支照改到的行報。"""
++    specs = [f"{right}:{rel}" for rel, _ in todo]
++    sizes = _nodehome_cat_sizes(repo_root, specs, timeout=120)
++    blobs = _nodehome_cat_blobs_capped(repo_root, specs, _FR_MAX_SRC_BYTES, timeout=120, sizes=sizes) if sizes else None
++    for k, (rel, lines) in enumerate(todo):
++        size = sizes[k] if sizes else None
++        if size is not None and size > _FR_MAX_SRC_BYTES:
++            skipped.append({"file": rel, "why": f"超過 {_FR_MAX_SRC_BYTES // (1024 * 1024)}MB"})
++            continue
++        data = blobs[k] if blobs else None
++        if data is None:
++            skipped.append({"file": rel, "why": "讀不到範圍右端那一版"})
++            continue
++        src = _fr_decode(data)
++        if not _drift_probe_is_py(rel, src):
++            continue
++        h, sk = _fr_check_source(src, rel, helpers, changed=lines)
++        skipped += sk
++        hits += [x for x in h if x["lines"] & lines]
+ 
+ 
+ def _fr_check_paths(repo_root, paths, helpers, hits, skipped):
+     """給路徑:每支報全部命中;回這次有沒有讀到任何一支。"""
+     read_any = False
+     for p in paths:
+         fp = Path(p)
+         try:
+             if fp.stat().st_size > _FR_MAX_SRC_BYTES:
+                 skipped.append({"file": str(p), "why": f"超過 {_FR_MAX_SRC_BYTES // (1024 * 1024)}MB"})
+                 read_any = True
+                 continue
+             data = fp.read_bytes()
+         except OSError as e:
+             skipped.append({"file": str(p), "why": f"讀不到({type(e).__name__})"})
+             continue
+         read_any = True
+-        if not _fr_is_python(fp.name, data[:256]):
++        src = _fr_decode(data)
++        if not _drift_probe_is_py(fp.name, src):
+             skipped.append({"file": str(p), "why": "不是 Python 檔(.py 或 python shebang)"})
+             continue
+         try:
+             rel = fp.resolve().relative_to(Path(repo_root).resolve()).as_posix()
+         except ValueError:
+             rel = str(p)
+-        h, sk = _fr_check_source(data.decode("utf-8", errors="replace"), rel, helpers)
++        h, sk = _fr_check_source(src, rel, helpers)
+         hits += h
+         skipped += sk
+     return read_any
+ 
+ 
+ def _fr_write_sarif(path, hits):
+     import json as _json, urllib.parse
+     doc = {"version": "2.1.0", "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+            "runs": [{"tool": {"driver": {"name": "lumos finding-rules", "rules": [
+                {"id": k, "shortDescription": {"text": v}} for k, v in _FR_RULES.items()]}},
+@@ -55735,34 +55925,34 @@ def _fr_check_target_error(diff, paths):
+     if not diff and not paths:
+         return "沒給要檢查什麼;給路徑(lumos finding-rules check <檔>…)或範圍(--diff <起點>..<終點>)"
+     return None
+ 
+ 
+ def cmd_finding_rules_check(diff=None, paths=(), sarif=None, repo=None, as_json=False):
+     """跑三條只報不擋的 Python 規則。找到幾條都 rc 0;rc 2:沒給要檢查什麼(路徑與 --diff 都沒有、或 --diff 是空字串)、
+     路徑與 --diff 同時給、範圍壞、git 認不得範圍、給了路徑卻一支都讀不到——沒檢查任何檔就不印「沒有命中」。"""
+     bad = _fr_check_target_error(diff, paths)
+     if bad:
+-        print("擋下:" + bad, file=sys.stderr)
++        _fr_err("擋下:" + bad)
+         return 2
+     repo_root = _anchor_repo_root(repo)
+     if repo_root is None:
+         return 2
+     helpers, warns = _fr_load_helpers(repo_root)
+     hits, skipped = [], []
+     if diff:
+         err = _fr_check_diff(repo_root, diff, helpers, hits, skipped)
+         if err:
+-            print("擋下:" + err, file=sys.stderr)
++            _fr_err("擋下:" + err)
+             return 2
+     elif not _fr_check_paths(repo_root, paths, helpers, hits, skipped):
+-        print("擋下:給的路徑一支都讀不到:" + "、".join(str(p) for p in paths), file=sys.stderr)
++        _fr_err("擋下:給的路徑一支都讀不到:" + "、".join(str(p) for p in paths))
+         return 2
+     out_hits = [{"rule": h["rule"], "file": h["file"], "line": h["line"], "message": h["message"]} for h in hits]
+     if sarif:
+         try:
+             _fr_write_sarif(sarif, out_hits)
+         except (OSError, ValueError) as e:     # ValueError:--sarif . 或 / 這種沒有檔名的路徑
+             warns.append(f"SARIF 寫不進 {sarif}({type(e).__name__}: {e})")
+     if as_json:
+         print(_json_text_escaped({"hits": out_hits, "skipped": skipped, "warnings": warns}, indent=None))
+         return 0

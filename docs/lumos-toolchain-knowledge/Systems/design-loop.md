@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-06-26
-updated: 2026-12-05
+updated: 2026-12-22
 self_audit: sonnet/2026-08-30
 about_code_stamp: claude/2026-09-03/4cd5c56bb0bd
 tags:
@@ -92,6 +92,7 @@ summary: |-
   PITFALL:seat-check 讀材料時自己寫「絕對路徑照用、相對接目錄」的判斷,違反只准在 _under_root 寫這種判斷的共用函式守衛,主線 CI 才翻紅 [出處:2026-12-01 主線 CI(PR #245 合併後第 1、2 份)] [根因:補小工具前沒先搜既有的 _under_root] [修法:兩個候選都走 _under_root 再去重] [test:t_nogo_shared_helpers_used]
   SEE:[[Systems/規格閘]] [[Projects/條款回指範圍_計劃]]
   WHY:[2026-12-05 [[Projects/規格閘四個卡點修補_計劃]] 範圍 4]設計審手冊先判門段「規格閘要在實作前跑」補「派實作代理時,範本 §5 已含這個停點」,「新檔換成空殼」後面補空殼的回傳值要避開每一條的預期值 [出處:議題 [[Issues/規格閘先紅證據的補跑說明太繞]]] [因:實驗裡實作代理漏了這個停點;空殼回 0 剛好等於預期而綠] [test:t_sgfix_impl_template_has_spec_gate_stop];同一次把 templates.md(家是 [[Systems/每輪修補差異派工]])§5 實作派工範本第 1 點的 TDD 改成「先寫測試 → 跑 lumos spec-gate <計劃>,風險低要看到新行為各自紅並留下留痕(擋下就照它印的改,不要先寫實作)→ 實作 → 綠」,「測試品質先讀」那句保留(實驗裡實作代理照 TDD 做卻沒停下跑規格閘,事後補跑約 3.4 分鐘、7.8 萬 token;子代理只讀派工詞)
+  SEE:[[Projects/審查發現收成檢查規則_計劃]] [[Systems/審查發現收成規則]]
 decisions:
   - content: 收斂判準 K=2(連 2 輪 caught 且 severity∈{clean,minor}),寫進 spec 本體與 loop_status --need 預設;漏抓(missed)仍是一筆 record、仍算進 cap,判決不採信但不消失
     id: d1

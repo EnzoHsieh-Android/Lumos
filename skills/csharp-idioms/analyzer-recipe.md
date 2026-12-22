@@ -156,3 +156,9 @@ dotnet_diagnostic.MA0032.severity = suggestion
 | MA0032(呼叫時沒給取消權杖,不管手上有沒有) | 不報 | suggestion | 啟動程式、種子資料、前端互通這些本來就沒有權杖的地方都會中(真實專案正式碼 28 條、測試碼 68 條);而且實跑時新寫的「端點沒收權杖」它沒報(原因沒查出來) |
 
 可以另外加開、但預設不放的:SonarAnalyzer.CSharp 的 S6562(`DateTime` 沒指定 `Kind`)與 S1244(浮點互比相等)補得到上表兩個洞,在 SDK 9 也正常運作;但整包預設在真實專案多出 196 條既有告警、沒有「整包先關」的開關,要用得逐條關,而且它的 S6354、S6566 會把 `DateTime.UtcNow` 也報出來。
+
+## 審查常挑的三類（對照 lumos 審查帳）
+lumos 審查帳裡反覆出現、可以機械抓的三類（2026-12-22 統計，[[Projects/審查發現收成檢查規則_計劃]]）。C# 這邊只指到既有做法，不另寫一份：
+- **另寫一套**（專案已有共用函式，卻直接呼叫原始 API）：本檔開頭既有的 BannedApiAnalyzers 配方（`RS0030`），在 `BannedSymbols.txt` 列原始 API 並寫該用哪個共用函式。
+- **路徑包含**：先 `Path.GetFullPath` 正規化，比較對象補上 `Path.DirectorySeparatorChar` 再 `StartsWith(…, StringComparison.Ordinal)`（另判兩者相等），不然 `/a/repo-other` 會被當成在 `/a/repo` 裡。業界對應：CodeQL `cs/zipslip`（https://codeql.github.com/codeql-query-help/csharp/cs-zipslip/ ，未在本機實跑核對）。
+- **JSON 沒驗形狀**：用 System.Text.Json 反序列化成型別（record／class，必要欄位標 `required`），欄位型別不對或少了 `required` 欄位在邊界就丟 `JsonException`；但整份內容是 `null` 時 `Deserialize<T>` 回 `null`、不丟例外，接著要判 null（開了 nullable 時編譯器以 CS8602 提醒；代碼審在 .NET 9 實跑過）；不要拿 `JsonDocument` 一路 `GetProperty` 取值（架構層：讓沒驗形狀的寫法寫不出來）。
