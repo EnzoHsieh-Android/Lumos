@@ -65,4 +65,5 @@ summary: |-
 - **SwiftLint SARIF 兩個已知小坑**（uri 絕對路徑、startColumn 型別）：接進 lint.json 前先拿一份對照 diff 行號。2026-12-18 用 0.65.1 實測，位置不是絕對路徑，而是絕對路徑少了開頭斜線的寫法，閘已經認得，見 [[Projects/閘認回少了開頭斜線的檔案位置_計劃]]。
 - **design-loop 跳過**：散文 skill 走「首個接入專案實跑回填」，跟 kotlin-idioms 當年一樣；程式部分小且有測試。
 
-REVISIT:2026-11-08 兩個月內若仍沒有任何 iOS 或 Node 後端專案接入，這批 profile 與 skill 降成 `[planned]` 標示「未實證」，避免下一個人把它當已驗證的東西用。
+REVISIT:2026-11-08 兩個月內若仍沒有任何 iOS 或 Node 後端專案接入，這批 profile 與 skill 降成 `[planned]` 標示「未實證」，避免下一個人把它當已驗證的東西用。 [closed:2026-12-18 iOS 那半在兩個開源 App 複本上重驗,結果在 [[Verification/2026-12-18_iOS補棧在真實App重驗]];Node 那半仍沒有專案接入,另立下一行]
+REVISIT:2027-03-31 Node 後端那半(測試格式與慣例技能)仍沒有真專案跑過的話,降成「未實證」標示
