@@ -170,6 +170,74 @@ var body: some View { List(vm.sortedItems) { Text(Self.f.string(from: $0.date)) 
 | R12 隱式解包 | `implicitly_unwrapped_optional` | opt-in | 加進 opt_in_rules（IBOutlet 例外用 `excluded`） |
 | R7 unowned | `unowned_variable_capture` | opt-in | 加進 opt_in_rules |
 | R4 隔離逃生口 | 編譯器 `-strict-concurrency=complete`／Swift 6 語言模式 | 依專案 | 新專案直接開；舊專案先 `minimal`→`targeted`→`complete` 分階段 |
-| 全部 | SARIF 進審查 | — | `swiftlint --reporter sarif --output <檔>` 登進 `.lumos/lint.json`（見圖譜 linter精選目錄 Swift 段）；設定檔裡有相對專案根的路徑時改用整專案宣告 `.lumos/lint-project.json`（原因見圖譜 `Projects/閘認回少了開頭斜線的檔案位置_計劃`） |
+| 全部 | 告警進推送前的新增告警閘 | — | 在 `.lumos/lint-project.json` 宣告 SwiftLint；怎麼接看下面〈檢查閘接法〉 |
 
 **依據總表**：[The Swift Programming Language — Concurrency](https://docs.swift.org/swift-book/documentation/the-swift-programming-language/concurrency/)、[SE-0306 Actors](https://github.com/apple/swift-evolution/blob/main/proposals/0306-actors.md)、[Migrating to Swift 6](https://www.swift.org/migration/documentation/migrationguide/)、[SwiftLint rule directory](https://realm.github.io/SwiftLint/rule-directory.html)、[Apple — Managing model data](https://developer.apple.com/documentation/swiftui/managing-model-data-in-your-app)。
+
+---
+
+## 檢查閘接法
+
+把 SwiftLint 接上之後，推送前的新增告警閘會把「改動前」與「現在」兩版整棵取出來各跑一次，多出來的告警就擋。沒接的時候閘看不到任何 Swift 告警。
+
+**先更新專案內附的工具**：專案裡有自己的 `scripts/lumos` 時，推送前跑的是那一份。舊版對不上 SwiftLint 在 macOS 寫的檔案位置，會把告警整批丟掉、每次都說乾淨，而且沒有任何提醒。先在專案根跑：
+
+```
+lumos update
+```
+
+**怎麼接（三步）**
+
+1. 裝 SwiftLint：macOS 用 `brew install swiftlint`。Linux 的 CI 機器通常沒有它，那裡手動跑會回報「沒檢查到」，推送前則是放行並記一筆（見下面〈已知的洞〉）。
+2. 拿範本：在專案根跑下面這個指令，講檢查工具宣告的那一段會印一份可以照貼的宣告，存成 `.lumos/lint-project.json`（不是 `.lumos/lint.json`；已經有這支檔就把 `swift` 那一鍵併進去）。命令只存在工具裡那一份，這裡不另貼，免得兩邊不一致。兩支宣告檔任一支已經有 `swift` 鍵、或其中一支不是合法 JSON 時，健檢不印這份範本。
+
+   ```
+   lumos doctor
+   ```
+
+3. 驗：先把 `.swiftlint.yml` 提交好（宣告檔讀的是工作目錄那一份，還沒提交也算數）。挑一支已經提交過、不在測試資料夾的 `.swift` 檔，加一個在專案根直接跑 `swiftlint` 會報的寫法（沒有停用它的話，`try!` 就是），**不要提交**，在專案根跑下面這條，應該看到「擋下」與那支檔名。專案裡有自己的 `scripts/lumos` 時，把開頭的 `lumos` 換成 `python3.14 scripts/lumos`，驗到的才是推送前會跑的那一份。
+
+   ```
+   lumos lint-new --diff "HEAD..$(git stash create)"
+   ```
+
+   - **判準是跟直接跑一致**：剛加的寫法，直接跑 `swiftlint` 會報的閘就要擋，不報的閘就不該擋。設定檔用 `parent_config` 或 `child_config` 引用別份設定時，要另外加一個只有那一份設定管得到的寫法來比。對不上就是閘讀不到那一份，見下面〈SwiftLint 設定檔要注意〉：
+
+     | 引用的那一份做了什麼 | 加什麼寫法 | 直接跑 | 閘 |
+     |---|---|---|---|
+     | 打開某條規則 | 那條規則會抓的 | 會報 | 要擋 |
+     | 停用某條規則 | 那條規則原本會抓的 | 不報 | 不該擋 |
+
+   - 看完把加的那幾行刪掉就好。`git stash create` 只把目前的改動做成一個不掛在任何分支上的提交、印出編號，不動工作目錄、不動提交歷史，也不會觸發提交掛鉤。
+   - 跑出來說「這次沒有檢查」就是沒驗到，看冒號後面的理由。常見的是：改的是還沒加進 git 的新檔（它不收新檔）、宣告檔的位置或檔名不對、宣告檔裡沒有 `swift` 這一鍵。
+   - `lumos lint-check` 只驗宣告的格式，整專案宣告不會被它真的跑一次。
+
+**範本為什麼長這樣**
+
+- 寫在整專案宣告、不給檔案清單：`.lumos/lint.json` 的命令拿到的是暫存資料夾裡的檔名，設定檔的排除與只納入用相對專案根的路徑寫，會對不上。整棵取出來跑，排除與只納入的寫法就跟平常在專案根直接跑一致。前提是設定檔用到的東西都提交在這個 repo 裡（見下面〈SwiftLint 設定檔要注意〉）。
+- 帶「降成警告」的參數：SwiftLint 的錯誤級不是編譯錯誤，但閘會把沒改到的檔上新出現的錯誤級當成連帶的編譯錯誤擋下。不降級的話，調嚴一條規則，整個專案的舊違規會一起擋。降級之後一樣擋：改到的檔新增的告警不分等級都擋。
+- 關掉快取：每次取出的樹路徑都不同，快取用不到，只會越積越多。
+
+**SwiftLint 設定檔要注意**
+
+- 檔名要叫 `.swiftlint.yml`、放專案根，而且要提交進 git：閘用的是各版自己提交的那一份，沒提交的設定檔不生效。寫成 `.yaml` 的 SwiftLint 不讀，會用預設規則跑。
+- `parent_config`、`child_config` 指到的本機檔，要是這個 repo 自己提交的一般檔案。閘跑的是取出來的那棵樹，樹裡找不到那一份時，SwiftLint 只印一行就略過它、照樣算成功，閘就用少了那些規則的設定跑：該抓的放過、該關的反而擋，而且閘不會提醒。實測會這樣的有：用相對路徑指到 repo 外面、被 git 忽略、用相對路徑指到 repo 外的捷徑檔、放在 git 子模組裡。寫 repo 外的絕對路徑時，在你這台驗得過，換一台沒有那份檔的機器就一樣讀不到。
+- `parent_config`、`child_config` 寫網址的，驗接法那次過了也不保證以後都讀得到。SwiftLint 會把抓過的設定快取在專案裡並寫進 `.gitignore`，所以平常直接跑斷線也照樣報；閘取出來的樹沒有那份快取，每次都要重新抓，抓不到就改用少了那一份的設定跑、照樣算成功，閘會說乾淨而且不提醒（0.65.1 實測）。要讓閘可靠，就把那份設定下載下來提交進 repo，改成引用本機檔。
+- 專案裡可能有某一版一支要檢查的 `.swift` 都沒有（例如剛要加進 iOS 那一半）時，先在設定檔寫 `allow_zero_lintable_files: true` 並推上去。沒寫的話 SwiftLint 會報錯、不產出報告，那次推送記成「沒檢查到」。
+
+**跟 Xcode 建置階段裡跑的 SwiftLint 是兩回事**：那邊每次建置整棵掃、把告警顯示在編輯器裡給開發者看；這邊只擋改到的檔新增的告警。兩邊可以同時存在，共用同一份設定檔。
+
+**已知的洞（照實講）**
+
+- 用 `// swiftlint:disable` 就地關掉的告警不會出現在報告裡，閘看不到。
+- 沒裝 SwiftLint、或找不到 Xcode 工具鏈（SwiftLint 會直接崩潰、不產出報告）時，手動跑檢查會回報「沒檢查到」；推送前那一道遇到「沒檢查到」是放行並留一筆紀錄、印一行提醒，不擋。
+- 同一個提交調嚴規則又改到某支檔時，那支檔的舊違規會算成新增；沒改到的檔不會。
+- 代碼審的風險掃描與回合結束的即時檢查不跑這條，只有推送前（與手動的 `lumos lint-new`）會跑。
+- 閘認得的測試位置預設不擋，對 Swift 來說主要是 `Tests/`、`test/` 這種資料夾（Swift 套件的標準版面）。Xcode 專案慣用的 `MyAppTests/FooTests.swift` 不在內，當正式碼照擋。要連 `Tests/` 一起擋，把這一段併進 `.lumos/config.json`：
+
+  ```json
+  {"lint_new": {"include_test_paths": ["swift"]}}
+  ```
+
+- 需要編譯資訊的那一類 SwiftLint 規則（analyzer rules）不在範本裡；Swift 語法錯誤 SwiftLint 不報，那是編譯器的事。
+- 新增一條警告級的告警也會擋，閘不分等級。

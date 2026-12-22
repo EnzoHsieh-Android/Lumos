@@ -127716,18 +127716,23 @@ def t_init_eslint_hint_skipped_when_declared():
 _KT_HINT = "Kotlin 規則包與 detekt 沒接"
 
 
-def _kt_skeleton(extra=None, kt=True):
-    """臨時 Kotlin/Android 骨架(git init、build.gradle.kts、一支 .kt);kt=False 換成只有一支 .py 的對照組。extra:{相對路徑: 內容}。"""
+def _init_skeleton(prefix, files, extra=None):
+    """臨時專案骨架(git init、鋪檔):init 提醒那幾支測試共用。files、extra:{相對路徑: 內容},extra 蓋過 files。"""
     import subprocess as _sp
-    d = Path(tempfile.mkdtemp(prefix="gctl-ktinit-"))
+    d = Path(tempfile.mkdtemp(prefix=prefix))
     _sp.run(["git", "init", "-q", str(d)], check=True)
-    files = {"build.gradle.kts": 'plugins { id("com.android.application") }\n',
-             "app/src/main/java/com/demo/MainActivity.kt": "package com.demo\n\nclass MainActivity\n"} if kt else {"main.py": "print(1)\n"}
     for rel, txt in {**files, **(extra or {})}.items():
         p = d / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(txt, encoding="utf-8")
     return d
+
+
+def _kt_skeleton(extra=None, kt=True):
+    """臨時 Kotlin/Android 骨架(build.gradle.kts、一支 .kt);kt=False 換成只有一支 .py 的對照組。"""
+    files = {"build.gradle.kts": 'plugins { id("com.android.application") }\n',
+             "app/src/main/java/com/demo/MainActivity.kt": "package com.demo\n\nclass MainActivity\n"} if kt else {"main.py": "print(1)\n"}
+    return _init_skeleton("gctl-ktinit-", files, extra)
 
 
 def t_init_kotlin_lint_hint():
@@ -127805,14 +127810,16 @@ def _printed_lint_templates(text):
 
 
 def t_doctor_lint_templates_pass_lint_check():
-    """健檢 F 段印給人照抄的每一份 lint.json 範本(Kotlin 規則包與 detekt、eslint 新式與舊式設定),照印出來的字解析成 JSON 後
+    """[S10] 健檢 F 段印給人照抄的每一份 lint.json 範本(Kotlin 規則包與 detekt、eslint 新式與舊式設定),照印出來的字解析成 JSON 後
     要過 lint-check 同一支格式校驗(_lintcheck_validate 零問題),而且每條命令都帶檔案佔位符(推送前新增告警閘才會真的跑);
+    Swift 那份是整專案宣告,過的是整專案那支校驗、帶的是報告資料夾佔位符;
     Kotlin 加 eslint 的 repo 兩份都要印(init 收尾對兩者都說健檢會印範本)。
     翻紅:範本拿掉 {LINT_SARIF_OUT} 或 {LINT_FILES}/{LINT_FILES_CSV} → 對應那份紅;Kotlin 那則放回 eslint 之後的 elif → 共存那條紅。"""
     m = _load_lumos_module()
     cases = {"Kotlin": {"app/src/main/java/com/demo/Main.kt": "fun main() {}\n"},
              "eslint 新式": {"eslint.config.js": "export default []\n"},
-             "eslint 舊式": {".eslintrc.json": "{}\n"}}
+             "eslint 舊式": {".eslintrc.json": "{}\n"},
+             "Swift": {"Sources/App/App.swift": "struct App {}\n"}}
     for name, files in cases.items():
         _root, vault = _lint_hint_repo(files)
         _r, f = _doctor_f_section(vault)
@@ -127822,13 +127829,235 @@ def t_doctor_lint_templates_pass_lint_check():
             tpls, f = [], f"{f[:1200]}\n解析失敗:{e}"
         check(f"{name}:印出恰一份範本", len(tpls) == 1, f[:1200])
         for t in tpls:
-            check(f"{name}:範本過 lint-check 格式校驗", m._lintcheck_validate(t) == [], str(m._lintcheck_validate(t)))
+            validate, tokens = ((m._lintproject_validate, ("{LINT_SARIF_DIR}",)) if name == "Swift"
+                                else (m._lintcheck_validate, ("{LINT_FILES}", "{LINT_FILES_CSV}")))
+            check(f"{name}:範本過 lint-check 格式校驗", validate(t) == [], str(validate(t)))
             cmds = [c for v in t.values() for c in v]
-            check(f"{name}:每條命令都帶檔案佔位符", bool(cmds) and all("{LINT_FILES}" in c or "{LINT_FILES_CSV}" in c for c in cmds), str(cmds))
+            check(f"{name}:每條命令都帶那種宣告要的佔位符", bool(cmds) and all(any(k in c for k in tokens) for c in cmds), str(cmds))
     _root, vault = _lint_hint_repo({**cases["Kotlin"], **cases["eslint 新式"]})
     _r, f = _doctor_f_section(vault)
     tpls = _printed_lint_templates(f)
     check("Kotlin 加 eslint:兩份範本都印(kt 與 eslint)", _KT_HINT in f and any("kt" in t for t in tpls) and any("tsx" in t for t in tpls), f[:1500])
+
+
+# ── Swift 專案沒接 SwiftLint 的提醒與範本(Projects/iOS新增告警接SwiftLint_計劃)──
+_SWIFT_HINT = "SwiftLint 沒接"
+_SWIFT_SRC = {"Sources/App/App.swift": "struct App {\n    func value() -> Int {\n        return 1\n    }\n}\n"}
+
+
+def _swift_skeleton(extra=None, swift=True):
+    """臨時 Swift 骨架(一支 .swift);swift=False 換成只有一支 .py 的對照組。"""
+    return _init_skeleton("gctl-swiftinit-", _SWIFT_SRC if swift else {"main.py": "print(1)\n"}, extra)
+
+
+def t_swift_lint_unwired_hint():
+    """[S1][S3][S8] 健檢 F 段:Swift 專案兩支宣告檔都沒有 swift 鍵時講 SwiftLint 沒接、印含 swift 鍵的可貼範本、只提醒不擋。
+    對照:只宣告別的棧照印;任一支宣告檔已有 swift 鍵、沒有 .swift 檔、工具鏈本體、任一支宣告檔壞掉都不印。
+    翻紅:不看 swift 鍵 → ⑥⑦紅;不看有沒有 .swift → ④紅;不排工具鏈本體或壞宣告 → ⑧⑨紅;接在 eslint 或 Kotlin 之後的 elif → ⑩⑪紅。"""
+    py_decl = '{"py": ["ruff {LINT_FILES} > {LINT_SARIF_OUT}"]}'
+    sw_decl = '{"swift": ["swiftlint lint --reporter sarif --output {LINT_SARIF_OUT} {LINT_FILES}"]}'
+    sw_proj = '{"swift": ["swiftlint lint --reporter sarif --output {LINT_SARIF_DIR}/swiftlint.sarif"]}'
+    _root, vault = _lint_hint_repo(_SWIFT_SRC)
+    r, f = _doctor_f_section(vault)
+    check("①健檢:Swift 無宣告講 SwiftLint 沒接,不另印通用的沒有接 linter", _SWIFT_HINT in f and "沒有接 linter" not in f, f[:800])
+    check("②健檢:印可貼範本(swift 鍵、swiftlint、sarif)", '"swift"' in f and "swiftlint lint" in f and "--reporter sarif" in f, f[:1500])
+    check("③健檢:只提醒、不計入問題數(健檢帶 --ci 跑,計入問題數結束碼就不是 0)", r.returncode == 0, f"rc={r.returncode}")
+    _r0, f0 = _doctor_f_section(_lint_hint_repo({"main.py": "print(1)\n"})[1])
+    check("④健檢對照:沒有 .swift 檔不印", _SWIFT_HINT not in f0, f0[:800])
+    _r2, f2 = _doctor_f_section(_lint_hint_repo({**_SWIFT_SRC, ".lumos/lint.json": py_decl})[1])
+    check("⑤健檢:只宣告 py 照講 SwiftLint 沒接", _SWIFT_HINT in f2, f2[:800])
+    _r3, f3 = _doctor_f_section(_lint_hint_repo({**_SWIFT_SRC, ".lumos/lint.json": sw_decl})[1])
+    check("⑥健檢對照:lint.json 已有 swift 鍵不印", _SWIFT_HINT not in f3, f3[:800])
+    _r4, f4 = _doctor_f_section(_lint_hint_repo({**_SWIFT_SRC, ".lumos/lint-project.json": sw_proj})[1])
+    check("⑦健檢對照:lint-project.json 已有 swift 鍵不印", _SWIFT_HINT not in f4, f4[:800])
+    _r5, f5 = _doctor_f_section(_lint_hint_repo({**_SWIFT_SRC, "skills/lumos-project-notes/SKILL.md": "x\n", ".lumos/lint.json": py_decl})[1])
+    check("⑧健檢對照:工具鏈本體不印", _SWIFT_HINT not in f5, f5[:800])
+    for bad in (".lumos/lint.json", ".lumos/lint-project.json"):
+        _r6, f6 = _doctor_f_section(_lint_hint_repo({**_SWIFT_SRC, bad: "{not json"})[1])
+        check(f"⑨健檢對照:{bad} 壞掉不印 Swift 那則(壞 JSON 那則講)", _SWIFT_HINT not in f6 and "不是合法 JSON" in f6, f6[:800])
+    _r7, f7 = _doctor_f_section(_lint_hint_repo({**_SWIFT_SRC, "eslint.config.js": "export default []\n"})[1])
+    check("⑩[S8]健檢:根目錄另有 eslint 設定檔,Swift 那則照印、Swift 範本也印",
+          _SWIFT_HINT in f7 and any("swift" in t for t in _printed_lint_templates(f7)), f7[:1500])
+    _r8, f8 = _doctor_f_section(_lint_hint_repo({**_SWIFT_SRC, "app/src/main/java/com/demo/Main.kt": "fun main() {}\n"})[1])
+    tp8 = _printed_lint_templates(f8)
+    check("⑪[S8]健檢:同時有 .kt 且兩種都沒接,兩則都講、兩份範本都印",
+          _SWIFT_HINT in f8 and _KT_HINT in f8 and any("swift" in t for t in tp8) and any("kt" in t for t in tp8), f8[:1500])
+
+
+def t_init_swift_lint_hint():
+    """[S2][S3] 真跑 lumos init:Swift 骨架收尾印 SwiftLint 沒接、下一行獨立印 lumos doctor、不寫任何宣告檔;
+    lint.json 或 lint-project.json 已有 swift 宣告不印;只宣告別的棧照印;任一支宣告檔壞掉不印。
+    翻紅:init 不叫 Swift 判斷 → ①②⑦紅;判斷不看 swift 鍵 → ⑤⑥紅;不看有沒有 .swift → ④紅。"""
+    import subprocess as _sp
+    py_decl = '{"py": ["ruff {LINT_FILES} > {LINT_SARIF_OUT}"]}'
+    sw_decl = '{"swift": ["swiftlint lint --reporter sarif --output {LINT_SARIF_OUT} {LINT_FILES}"]}'
+    sw_proj = '{"swift": ["swiftlint lint --reporter sarif --output {LINT_SARIF_DIR}/swiftlint.sarif"]}'
+
+    def init(d):
+        r = _sp.run([sys.executable, GRAPHCTL, "init", "--name", "demo", "--no-hooks"], cwd=str(d), capture_output=True, text=True)
+        return r.stdout + r.stderr
+
+    d = _swift_skeleton()
+    out = init(d)
+    lines = out.splitlines()
+    i = next((n for n, ln in enumerate(lines) if _SWIFT_HINT in ln), -1)
+    check("①init:Swift 骨架印 SwiftLint 沒接", i >= 0 and lines[i].strip().startswith("⚠"), out[-1500:])
+    check("②init:下一行獨立印 lumos doctor", 0 <= i < len(lines) - 1 and lines[i + 1].strip() == "lumos doctor", str(lines[i:i + 2]))
+    check("③init:不寫兩支宣告檔", not (d / ".lumos" / "lint.json").exists() and not (d / ".lumos" / "lint-project.json").exists(), "")
+    check("④init 對照:非 Swift 專案不印", _SWIFT_HINT not in init(_swift_skeleton(swift=False)), "")
+    check("⑤init 對照:lint.json 已有 swift 鍵不印", _SWIFT_HINT not in init(_swift_skeleton({".lumos/lint.json": sw_decl})), "")
+    check("⑥init 對照:lint-project.json 已有 swift 鍵不印", _SWIFT_HINT not in init(_swift_skeleton({".lumos/lint-project.json": sw_proj})), "")
+    check("⑦init:lint.json 只宣告 py 照印", _SWIFT_HINT in init(_swift_skeleton({".lumos/lint.json": py_decl})), "")
+    check("⑧init 對照:lint.json 壞掉不印", _SWIFT_HINT not in init(_swift_skeleton({".lumos/lint.json": "{not json"})), "")
+    check("⑨init 對照:lint-project.json 壞掉不印", _SWIFT_HINT not in init(_swift_skeleton({".lumos/lint-project.json": "{not json"})), "")
+
+
+def t_swift_lint_template_valid():
+    """[S4] 健檢印的 Swift 範本照印出來的字解析成 JSON:恰一份、只有 swift 鍵、過整專案宣告那支格式校驗、就是程式裡那個具名常數;
+    建議文字講存進整專案宣告檔;指路講的節名在技能文件裡真的有,技能文件不另存一份命令;驗接法那一步不叫人提交再退回去
+    (宣告檔會跟著不見),兩處都先講更新內附的工具、都講要驗到引用的那份設定。
+    翻紅:範本拿掉 {LINT_SARIF_DIR} 或改回檔案清單 → ②紅;健檢印的不是常數那條命令 → ③紅;建議文字寫成 lint.json → ④紅;
+    技能文件改了節名或又貼一份命令 → ⑤⑥紅;依技術棧指路那句的節名寫錯 → ⑤紅;驗法改回提交再退回、把「不要提交」改掉、更新工具那句拿掉或挪到後面、第 3 步拿掉引用設定那點 → ⑦紅;
+    第 3 步那張比對表的方向寫反、少一列,或建議文字退回只叫人加一個 try!、沒講設定檔要先提交 → ⑦紅;表上的方向跟真的 SwiftLint 合不合由
+    t_lint_new_swiftlint_real_outside_config 守。設定的鍵寫錯、測試位置的說法寫反、或閘改認 Xcode 的測試資料夾而文件沒跟上 → ⑧紅。"""
+    m = _load_lumos_module()
+    _root, vault = _lint_hint_repo(_SWIFT_SRC)
+    _r, f = _doctor_f_section(vault)
+    try:
+        tpls = _printed_lint_templates(f)
+    except ValueError as e:
+        tpls, f = [], f"{f[:1200]}\n解析失敗:{e}"
+    check("①印出恰一份範本,只有 swift 鍵", len(tpls) == 1 and list(tpls[0]) == ["swift"], f[:1200])
+    check("②範本過整專案宣告的格式校驗", bool(tpls) and all(m._lintproject_validate(t) == [] for t in tpls), str([m._lintproject_validate(t) for t in tpls]))
+    cmds = [c for t in tpls for v in t.values() for c in v]
+    check("③印的就是程式裡那個具名常數", cmds == [getattr(m, "_SWIFT_LINT_TEMPLATE_CMD", None)], str(cmds))
+    check("④建議文字講存成整專案宣告檔", "把下面這份存成 .lumos/lint-project.json" in f, f[:1500])
+    _need_src("skills/swift-idioms/SKILL.md")
+    skill = (Path(GRAPHCTL).resolve().parent.parent / "skills" / "swift-idioms" / "SKILL.md").read_text(encoding="utf-8")
+    home = str(getattr(m, "_SWIFT_LINT_TEMPLATE_HOME", ""))
+    check("⑤指路常數講的節名在技能文件裡真的有", "〈檢查閘接法〉" in home and "\n## 檢查閘接法" in skill and home in f, home)
+    check("⑤依技術棧指路那句講的是同一個節名", "〈檢查閘接法〉" in m._LINT_STACK_ADVICE["swift"], m._LINT_STACK_ADVICE["swift"])
+    check("⑥技能文件不另存一份命令,只指到健檢印的範本",
+          "swiftlint lint " not in skill and "swiftlint --reporter sarif" not in skill and "lumos doctor" in skill.split("\n## 檢查閘接法", 1)[-1][:3000], "")
+    sect = skill.split("\n## 檢查閘接法", 1)[-1]
+    step3 = sect.split("\n3. 驗：", 1)[-1].split("**範本為什麼長這樣**", 1)[0]      # 只看第 3 步:後面幾節也提到引用的設定,整段比會放過
+    advice = m._swift_lint_advice()
+    for where, order, how in (("建議文字", advice, advice), ("技能文件", sect, step3)):
+        check(f"⑦{where}:驗接法不用提交、也不叫人退回提交",
+              'lumos lint-new --diff "HEAD..$(git stash create)"' in how and "不要提交" in how and "HEAD~1" not in how and "reset --hard" not in how, how[:1500])
+        check(f"⑦{where}:先講更新內附的工具、再講存範本與驗", -1 < order.find("lumos update") < order.find("lint-project.json") < order.find("git stash create"), order[:1500])
+        check(f"⑦{where}:驗的步驟講到設定檔引用的那一份也要驗(閘讀不到它時不會提醒)", "引用別份設定" in how, how[:1500])
+    rows = [[c.strip() for c in ln.strip().strip("|").split("|")] for ln in step3.splitlines() if ln.strip().startswith("|")][2:]
+    check("⑦技能文件第 3 步的比對表:打開與停用兩個方向都在、直接跑與閘的結果沒寫反",
+          [(r[0][:2], *r[2:]) for r in rows] == [("打開", "會報", "要擋"), ("停用", "不報", "不該擋")], str(rows))
+    check("⑦建議文字:加的是直接跑會報的寫法,try! 只是例子(專案可能停用那條規則)", "直接跑 swiftlint 會報" in advice, advice)
+    check("⑦建議文字:驗之前先講設定檔要提交", -1 < advice.find(".swiftlint.yml 的先提交") < advice.find("git stash create"), advice)
+    check("⑦技能文件第 3 步:內附工具的專案用推送前那一份驗", "python3.14 scripts/lumos" in step3, step3[:1500])
+    import json as _json
+    cfgs = [_json.loads(b.split("```", 1)[0]) for b in sect.split("```json\n")[1:] if "include_test_paths" in b.split("```", 1)[0]]
+    check("⑧技能文件教的「測試位置也擋」設定真的有效", len(cfgs) == 1
+          and m._lint_new_config(".", _json.dumps(cfgs[0]).encode(), from_snapshot=True)["include_test_paths"] == frozenset({"swift"}), str(cfgs))
+    pat = m._PITFALL_DIFF_TEST_PAT
+    where = [ln for ln in sect.splitlines() if "MyAppTests/FooTests.swift" in ln]
+    check("⑧技能文件講的測試位置跟閘認的一致:Tests/ 算、MyAppTests/ 不算、照擋",
+          len(where) == 1 and "照擋" in where[0] and "不在內" in where[0] and not pat.search("MyAppTests/FooTests.swift") and bool(pat.search("Tests/AppTests/T.swift")), "")
+
+
+_SWIFT_CLEAN = "import Foundation\n\nstruct {name} {{\n    func value() -> Int {{\n        return {n}\n    }}\n}}\n"
+_SWIFT_TRY = ("import Foundation\n\nstruct {name} {{\n    func value() -> Int {{\n"
+              "        let data = try! JSONSerialization.data(withJSONObject: [{n}])\n        return data.count\n    }}\n}}\n")
+
+
+def _swiftlint_real(prefix, base, head, direct=None):
+    """真的 SwiftLint 照範本那條命令宣告、兩個提交,跑新增告警閘 → 判定;本機沒裝 SwiftLint 回 None(只驗到靜態那半:執行器沒有
+    「跳過」這個狀態,見計劃的回頭條件)。base、head:{相對路徑: 內容}。專案根故意不換成真實路徑(macOS 暫存區經過捷徑)。
+    direct 給清單時,另外在專案根直接跑一次,把報的規則名放進去。"""
+    import shutil as _sh
+    m = _lng_module()
+    cmd = getattr(m, "_SWIFT_LINT_TEMPLATE_CMD", None)
+    check("靜態那半:範本命令是具名常數、開頭是 swiftlint", isinstance(cmd, str) and cmd.startswith("swiftlint lint "), str(cmd))
+    if not isinstance(cmd, str):
+        return None
+    if not _sh.which("swiftlint"):
+        print("    (本機沒有 swiftlint,略過真跑)")
+        return None
+    root, git = _lng_repo(prefix)
+    _csg_declare(root, [cmd], ext="swift")
+    shas = []
+    for files in (base, head):
+        for rel, txt in files.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(txt, encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-m", f"第 {len(shas) + 1} 版")
+        shas.append(git("rev-parse", "HEAD").stdout.strip())
+    if direct is not None:
+        import json as _json
+        r = subprocess.run(["swiftlint", "lint", "--quiet", "--no-cache", "--reporter", "json"], cwd=str(root), capture_output=True, text=True, timeout=120)
+        direct.extend(x["rule_id"] for x in _json.loads(r.stdout or "[]"))
+    v = m._lint_new_verdict(root, f"{shas[0]}..{shas[1]}")
+    check("真 SwiftLint 有跑(沒有拒跑、沒有自動放行)", v["ran"] == [cmd] and not v["autopass"], f"{v['status']} {v.get('autopass_reason')} {v.get('undone')}")
+    return v
+
+
+def t_lint_new_swiftlint_real_blocks_new():
+    """[S6] 第二個提交在一支檔新加一個強制 try(SwiftLint 預設規則 force_try 會報):新增告警閘擋下那一條、指到那支檔;
+    同一個提交也改到、但沒有新告警的另一支檔,與沒改到、原本就有同一種違規的第三支檔,都不算進去。
+    翻紅:範本的規則命令或報告位置寫錯 → 沒跑到那條紅;位置對不回專案的檔 → 檔名那條紅。"""
+    v = _swiftlint_real("gctl-lnswiftreal-",
+                        {"Sources/App/Alpha.swift": _SWIFT_CLEAN.format(name="Alpha", n=1),
+                         "Sources/App/Beta.swift": _SWIFT_CLEAN.format(name="Beta", n=2),
+                         "Sources/App/Old.swift": _SWIFT_TRY.format(name="Old", n=3)},
+                        {"Sources/App/Alpha.swift": _SWIFT_CLEAN.format(name="Alpha", n=4),
+                         "Sources/App/Beta.swift": _SWIFT_TRY.format(name="Beta", n=5)})
+    if v is not None:
+        check("S6 恰擋下 Beta.swift 新增的強制 try", v["blocked"] is True and [(c["file"], c["rule"]) for c in v["new"]] == [("Sources/App/Beta.swift", "force_try")], str(v["new"]))
+
+
+def t_lint_new_swiftlint_real_excluded():
+    """[S7] 設定檔排除的寫法不用為這道閘改:不帶萬用字元的 Pods、帶一個星號的 */Generated(只排除一層底下的)、只納入 Sources 與 Generated 與 App,
+    在閘裡都跟直接在專案根跑一致。同一個提交在五個位置各新加一個強制 try,只擋直接跑也會報的那兩支。
+    翻紅:範本改回逐檔宣告點名快照路徑 → Pods 被擋、頂層 Generated 被安靜漏掉(計劃〈實測〉)。"""
+    names = {"Sources/Alpha.swift": "Alpha", "Pods/Vendor/Beta.swift": "Beta", "App/Generated/Gamma.swift": "Gamma",
+             "Generated/Delta.swift": "Delta", "Other/Epsilon.swift": "Epsilon"}
+    cfg = 'included:\n  - Sources\n  - Pods\n  - App\n  - Generated\nexcluded:\n  - Pods\n  - "*/Generated"\n'
+    v = _swiftlint_real("gctl-lnswiftexcl-",
+                        {".swiftlint.yml": cfg, **{r: _SWIFT_CLEAN.format(name=n, n=1) for r, n in names.items()}},
+                        {r: _SWIFT_TRY.format(name=n, n=1) for r, n in names.items()})
+    if v is not None:
+        check("S7 只擋沒被排除、也在納入清單裡的兩支", v["blocked"] is True and sorted(c["file"] for c in v["new"]) == ["Generated/Delta.swift", "Sources/Alpha.swift"], str(v["new"]))
+
+
+def t_lint_new_swiftlint_real_rule_tightened():
+    """[S11] 同一個提交把停用的規則打開、又改了一支沒有違規的檔:沒改到的檔原本就有的違規不擋。
+    翻紅:範本拿掉 --lenient → SwiftLint 的 error 級被閘當成連帶的編譯錯誤,Old.swift 被擋。"""
+    v = _swiftlint_real("gctl-lnswifttight-",
+                        {".swiftlint.yml": "disabled_rules:\n  - force_try\n", "Sources/Old.swift": _SWIFT_TRY.format(name="Old", n=1),
+                         "Sources/Alpha.swift": _SWIFT_CLEAN.format(name="Alpha", n=1)},
+                        {".swiftlint.yml": "disabled_rules: []\n", "Sources/Alpha.swift": _SWIFT_CLEAN.format(name="Alpha", n=2)})
+    if v is not None:
+        check("S11 沒改到的檔的舊違規不擋", v["blocked"] is False and v["new"] == [] and v["status"] == "clean", f"{v['status']} {v['new']}")
+
+
+def t_lint_new_swiftlint_real_outside_config():
+    """技能文件〈檢查閘接法〉第 3 步那張比對表靠的事實:引用的設定用相對路徑放在 repo 外時,閘讀不到它、也不提醒,
+    而且兩個方向都跟直接跑不一致,所以照表比就看得出來;同一份設定提交進 repo 就一致。
+    紅了代表 SwiftLint 或閘的行為變了(例如找不到引用的設定改成報錯):去改那一節與計劃〈不做〉,不是改這支測試的預期。"""
+    outside = Path(tempfile.mkdtemp(prefix="gctl-lnswiftshared-"))
+    clean = _SWIFT_CLEAN.format(name="Alpha", n=1)
+    cases = (("停用", "disabled_rules:\n  - force_try\n", _SWIFT_TRY.format(name="Alpha", n=1), "force_try", False),
+             ("打開", "opt_in_rules:\n  - force_unwrapping\n", clean.replace("return 1", 'return Int("1")!'), "force_unwrapping", True))
+    for kind, shared, bad, rule, reported in cases:
+        (outside / "shared.yml").write_text(shared, encoding="utf-8")
+        for place, ref, extra in (("repo 外", f"../{outside.name}/shared.yml", {}), ("repo 裡", "shared.yml", {"shared.yml": shared})):
+            direct = []
+            v = _swiftlint_real("gctl-lnswiftout-", {".swiftlint.yml": f"parent_config: {ref}\n", **extra, "Sources/Alpha.swift": clean},
+                                {"Sources/Alpha.swift": bad}, direct)
+            if v is None:
+                continue
+            gate = rule in [c["rule"] for c in v["new"]]
+            check(f"{kind}規則、設定放{place}:直接跑{'會報' if reported else '不報'}", (rule in direct) is reported, str(direct))
+            check(f"{kind}規則、設定放{place}:閘跟直接跑{'一致' if extra else '不一致'}", (gate == reported) is bool(extra), f"{v['status']} {v['new']}")
 
 
 # ── 前端分層目標架構範本(2026-10-15,Projects/前端框架從vue分出_計劃 F7;形狀照 DDD 範本那三支)──

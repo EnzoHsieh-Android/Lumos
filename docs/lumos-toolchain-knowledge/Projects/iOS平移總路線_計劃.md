@@ -38,7 +38,7 @@ related:
 
 2026-09-08 做過一次 iOS 補棧([[Projects/iOS與Node後端補棧_計劃]]),只補了三塊:測試怎麼認、效能提問六題、寫法慣例技能;當時沒有 Xcode、沒有真專案,只用自造樣本驗。這次機器已是 macOS 27.3、Xcode 27.3、Swift 6.4.4、iOS 27.3 模擬器,可以真跑。
 
-PRIOR-ART: 每層優先借 iOS 既有工具,不自建:ast-grep 內建的 Swift 文法(選擇點與回合結束檢查;跟 Kotlin、C# 同一個引擎)、SwiftLint 的 SARIF 輸出與基準檔(新增告警閘)、Xcode 自帶的結果檔讀取工具與套件管理工具的 JSON 輸出(列模組、列測試、讀測試結果)、Semgrep 與 osv-scanner 與 gitleaks(資安)、Maestro 與 XCUITest(模擬器上的端到端驗收)、XCTest 的啟動與卡頓量測加 xctrace(效能)。不採:Muter(Swift 的變異測試工具,只能指定到檔、不能只變異改到的行,也沒有常數加減一這種壞法)、mull(Swift 支援已關閉)、Periphery(開源版已封存轉商用)、CodeQL(還不支援 Swift 6.4)。出處見〈依據來源〉。
+PRIOR-ART: 每層優先借 iOS 既有工具,不自建:ast-grep 內建的 Swift 文法(選擇點與回合結束檢查;跟 Kotlin、C# 同一個引擎)、SwiftLint 的 SARIF 輸出(新增告警閘;它自己的基準檔不用,閘已經用兩版差集做同一件事)、Xcode 自帶的結果檔讀取工具與套件管理工具的 JSON 輸出(列模組、列測試、讀測試結果)、Semgrep 與 osv-scanner 與 gitleaks(資安)、Maestro 與 XCUITest(模擬器上的端到端驗收)、XCTest 的啟動與卡頓量測加 xctrace(效能)。不採:Muter(Swift 的變異測試工具,只能指定到檔、不能只變異改到的行,也沒有常數加減一這種壞法)、mull(Swift 支援已關閉)、Periphery(開源版已封存轉商用)、CodeQL(還不支援 Swift 6.4)。出處見〈依據來源〉。
 
 RETIRE-IF: 使用者的工作確定不碰 iOS,或某一層在真的 iOS 專案上連續兩個月零觸發,那一層就停止擴充、只維持不壞。
 
@@ -73,13 +73,17 @@ RETIRE-IF: 使用者的工作確定不碰 iOS,或某一層在真的 iOS 專案�
 | 層 | 內容 | 為什麼排這裡 |
 |---|---|---|
 | 0 跑過才算跑過(2026-12-18 實作完成,[[Projects/iOS跑過才算跑過_計劃]]) | 「有沒有真的跑」同時認 XCTest 與 Swift Testing 兩種輸出;找測試不進編譯產物的資料夾;初始化對純套件多給一句不開模擬器的替代指令(預設指令不換:用到 iOS 專屬介面的套件不開模擬器會編譯失敗,實測);兩個場地重驗 2026-09 那次補棧的結果在 [[Verification/2026-12-18_iOS補棧在真實App重驗]] | 最小,而且是後面每一層判紅綠的地基;判錯會讓選擇點與合約測試全部失準 |
-| 1 檢查閘真的擋 | SwiftLint 的 SARIF 接進新增告警閘(初始化產設定、基準比對);編譯器告警從結果檔取;原始碼裡就地關掉告警的寫法(SwiftLint 的停用註解、Swift 6.4 的就地關告警標記)要提醒;ast-grep 的 Swift 規則包接回合結束寫法檢查 | 每天推送都會碰到 |
+| 1 檢查閘真的擋 | SwiftLint 的 SARIF 接進新增告警閘(沒接時健檢與初始化提醒並給可貼範本,不替使用者寫宣告檔;既有告警靠閘的兩版差集濾掉);編譯器告警從結果檔取;原始碼裡就地關掉告警的寫法(SwiftLint 的停用註解、Swift 6.4 的就地關告警標記)要提醒;ast-grep 的 Swift 規則包接回合結束寫法檢查 | 每天推送都會碰到 |
 | 2 選擇點 | 語言表加 Swift 一列、Swift 的壞法規則包、判哪支測試紅了改讀測試結果檔;解析出錯的節點跳過不挑壞法 | 引擎與 C# 那次同一條路([[Projects/CSharp選擇點回指_計劃]]),實測已證明零件齊 |
 | 3 測試防竄改 | 測試比對認 Swift:兩種測試框架各自的「看起來在、其實沒在擋」寫法(跳過、停用、預期失敗、已知問題、測試計劃裡的略過清單、方法名不是 test 開頭) | C# 第一版([[Projects/CSharp測試比對_計劃]])另開新機制,審了四輪收不了而作廢;第二版([[Projects/CSharp測試比對第二版_計劃]])沿用現成的比對流程、只換讀原文的前端才上線。這一層照第二版的形狀做:流程、放行與新增告警閘都不動,只多一個切 Swift 原文的前端 |
 | 4 型錄與盲判 | Swift 寫法慣例技能補〈情境決策表〉與檢查型錄,接情境題表態與盲判 | 要有真專案的業務寫法當語料,排在引擎之後 |
 | 5 資安與架構 | Swift 的資安靜態規則、相依套件弱點掃描、秘密掃描、隱私清單缺漏檢查;架構範本加 Swift 一棧 | 沿用 C# 第 4 層已抽好的資安證據介面 |
 | 6 端到端驗收與效能 | 模擬器上的端到端驗收(功能對照表、查證紀錄沿用 Android 的形狀);效能逐層:啟動與卡頓量測→xctrace 錄製匯出 | 最重、最依賴真 App,排最後 |
 | 7 多模組 | 先支援 Swift 套件拆模組(單一套件多模組、多個本地套件兩種),再支援單一 Xcode 專案檔(含 Xcode 16 起的同步資料夾);列模組、檔案歸模組與正式碼或測試碼、依模組換測試指令 | 使用者指示等 Android 多模組收尾再借鑑;設定形狀(依模組的指令表、原始碼集宣告)要等那邊定案 |
+
+第 1 層切成四塊、各開一份計劃(2026-12-18 編排者排的順序):①SwiftLint 接新增告警閘的提醒與範本([[Projects/iOS新增告警接SwiftLint_計劃]]);②Swift 的 ast-grep 規則包接回合結束檢查;③編譯器告警轉成報告;④就地關告警的提醒。
+
+REVISIT:2027-01-18 第 1 層後三塊(規則包接回合結束檢查、編譯器告警轉報告、就地關告警的提醒)各開一份計劃;四塊的切法與順序給使用者確認後,在這裡記下確認的日期
 
 第 0 到 6 層在單模組假設下做,凡是「這支檔屬於哪個模組、該跑哪個指令」的地方留成一個查表點,第 7 層再接上;不在第 0 到 6 層自己發明模組認法。
 
@@ -98,7 +102,7 @@ RETIRE-IF: 使用者的工作確定不碰 iOS,或某一層在真的 iOS 專案�
 | 分層順序 | 本篇〈實測盤點〉在兩個開源 App 複本實跑的結果 | 實測 2026-12-18:isowords、IceCubesApp 淺層複本,結果記在本篇〈實測盤點〉 |
 | 選擇點借 ast-grep 的 Swift 文法 | Swift 是 ast-grep 內建支援語言;底層解析器仍有未修的解析錯誤,所以解析出錯的節點要跳過 | https://ast-grep.github.io/reference/cli/scan.html ; https://github.com/alex-pinkus/tree-sitter-swift/issues |
 | 不採 Muter 做差異式變異 | 只能用檔案清單限定範圍,沒有只變異改到那幾行的模式 | https://github.com/muter-mutation-testing/muter |
-| 新增告警借 SwiftLint | 有 SARIF 與 JSON 輸出、有基準檔可濾掉既有告警 | https://github.com/realm/SwiftLint |
+| 新增告警借 SwiftLint | 有 SARIF 與 JSON 輸出(它另有基準檔可濾掉既有告警,實作時沒採用,理由見第 1 層第一塊的計劃) | https://github.com/realm/SwiftLint |
 | 就地關告警要提醒 | Swift 6.4 可在原始碼裡把某類告警標成忽略 | https://github.com/swiftlang/swift-evolution/blob/main/proposals/0522-source-warning-control.md |
 | 兩種測試框架並存 | 同一個測試模組可同時有 XCTest 與 Swift Testing;已知問題標記在預期的失敗沒發生時可設成不提醒 | https://developer.apple.com/videos/play/wwdc2026/267 ; https://github.com/swiftlang/swift-testing/blob/main/Sources/Testing/Testing.docc/known-issues.md |
 | 多模組先做 Swift 套件 | Apple 官方文件主推用本地套件整理程式碼;套件管理工具有 JSON 輸出可列模組 | https://developer.apple.com/documentation/xcode/organizing-your-code-with-local-packages |
