@@ -1,0 +1,2353 @@
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index ed0159461..1c2ad342f 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -61751,21 +61751,21 @@ def t_evidence_xz_rejects_bomb_truncated_trailing():
+         (d / "edge-ok.patch.xz").write_bytes(blob)
+         (d / "edge-trail.patch.xz").write_bytes(blob + b"junk")
+         ok = m._prov_read({"snapshot_path": "edge-ok.patch", "snapshot_sha256": _evx_sha(body)}, "snapshot_path", lambda s: d / s)
+         bad = m._prov_read({"snapshot_path": "edge-trail.patch", "snapshot_sha256": _evx_sha(body)}, "snapshot_path", lambda s: d / s)
+         check("S3 串流剛好在讀取邊界結束:乾淨的判 ok、後接垃圾的判 unreadable",
+               ok[0] == "ok" and bad[0] == "unreadable" and bad[1] == "edge-trail.patch.xz", f"{ok[:2]} {bad[:2]}")
+ 
+ 
+ def t_evidence_xz_no_fallback_when_raw_unreadable():
+     """[卷證壓縮 S4] 原檔在但讀不了(資料夾/沒有讀權限/斷掉的符號連結),旁邊各放正確 .xz → unreadable,不改讀壓縮檔;
+-    原檔不在而 .xz 是資料夾 → unreadable 不丟例外;帳上路徑含 NUL、prov_path 帶 .resolve()(輕量審入口那種)→ unreadable 不丟例外。
++    原檔不在而 .xz 是資料夾 → unreadable 不丟例外;帳上路徑含 NUL、prov_path 帶 .resolve()→ unreadable 不丟例外。
+     翻紅釘:快照純讀改成「讀不到就退到 .xz」→ 前三種判 ok。"""
+     import os
+     m = _load_lumos_inproc()
+     d = Path(tempfile.mkdtemp(prefix="gctl-evx-s4-"))
+     data = b"diff --git a/z.py b/z.py\n+z\n"
+     want = _evx_sha(data)
+     cases = []
+     (d / "dir.patch").mkdir()
+     cases.append("dir.patch")
+     nop = d / "noperm.patch"
+@@ -90361,21 +90361,21 @@ def t_spec_gate_records_exclusions():
+     check("① 四類理由都在", sorted(ex) == ["不可逆", "守衛面", "對外送出", "金流"] and "收費" in ex["金流"], str(rec)[:500])
+     check("② 測試清單、指紋、規則版本、計劃路徑", rec.get("tests") == ["t_red"] and len(str(rec.get("clause_sha", ""))) == 64 and isinstance(rec.get("door_rule"), int) and rec.get("plan", "").endswith("甲_計劃.md"), str(rec)[:500])
+     r = run(kg, "spec-gate", "--door-rule")
+     check("③ 留痕的 door_rule 等於程式常數", f"door_rule={rec.get('door_rule')}" in r.stdout, r.stdout)
+ 
+ 
+ def t_door_rule_version_pin():
+     """[雙向門放行 S17] 門判定規則的輸入(四類關鍵字表、已排除行規則、合約行掃描)指紋釘死:改了任一支卻沒 bump 常數 → 這裡翻紅。
+     ★改到規則要做的事★:把 _DOOR_RULE_VERSION +1,再把下面的指紋換成新的(lumos spec-gate --door-rule 印)。"""
+     r = run(mkvault(), "spec-gate", "--door-rule")
+-    check("① 版本與輸入指紋跟釘住的一致", r.returncode == 0 and "door_rule=17 " in r.stdout and "inputs_sha=1805be96988154cad614217a3057629d45171e62c3d983f83c52287d94061c89" in r.stdout, r.stdout)
++    check("① 版本與輸入指紋跟釘住的一致", r.returncode == 0 and "door_rule=18 " in r.stdout and "inputs_sha=576a393171be2305e44f651c3c5838f941f7996feec2c25ea6c5ea4e89617632" in r.stdout, r.stdout)
+ 
+ 
+ # ── 前端知識與風險詞 做法 9(d1):「送出」的前端語境與 PAYMENT 調整參數識別字例外 ──
+ # 判準來源:計劃 Projects/前端知識與風險詞_計劃 做法 9 列的「照算/不算」例句(設計審 r1 正確性、邊界、整合三席的失敗情境)。
+ 
+ def _fe_door_classes(line):
+     """一行計劃文字經門的關鍵字掃描,回命中的類中文名集合。"""
+     m = _load_lumos_inproc()
+     return {cls for _no, cls, _w, _v in m._door_keyword_hits(line)}
+ 
+@@ -90420,21 +90420,21 @@ def t_spec_gate_push_stale_lists_rule_13():
+     import json as _j
+     d, kg, p = _sg_push_setup("fe13a")
+     (d / "tests" / "flip.ok").write_text("")
+     led = kg.parent / ".canary-log.jsonl"
+     rows = led.read_text(encoding="utf-8").splitlines()
+     i = max(k for k, x in enumerate(rows) if x.strip() and _j.loads(x).get("kind") == "spec-gate")
+     rows[i] = _j.dumps(dict(_j.loads(rows[i]), door_rule=12), ensure_ascii=False)
+     led.write_text("\n".join(rows) + "\n", encoding="utf-8")
+     p.write_text(p.read_text(encoding="utf-8") + "\n範例:`stripe` 只是舉例。\n", encoding="utf-8")
+     _sg_commit(d, "inline word")
+-    r = _ngl_push(kg, d)
++    r = _ng_push(kg, d)
+     ln = next((x for x in r.stdout.splitlines() if "現在判成風險高" in x), "")
+     check("① 判高、講留痕用的是較舊的門判定規則(版本 12)、列出版本 13", r.returncode == 1 and "較舊的門判定規則(版本 12)" in ln and "版本 13 起" in ln, r.stdout[-700:])
+ 
+ 
+ # ── 前端知識與風險詞 做法 1 到 3:前端字樣只多列提醒(需求風險面的 role 為 frontend 那幾列) ──
+ 
+ _FE_FACET_IDS = {"req-fe-states", "req-fe-device", "arch-fe-clock", "arch-fe-stale", "arch-fe-origin", "arch-fe-poll",
+                  "impl-fe-race", "impl-fe-lifecycle", "impl-fe-idem", "perf-fe-budget"}
+ 
+ 
+@@ -91402,131 +91402,225 @@ def t_doctor_escape_by_door():
+     r = run(kg, "doctor")
+     out = r.stdout[r.stdout.find("S14"):] if "S14" in r.stdout else r.stdout
+     out = out[:out.find("\n\n") + 2000] if out else out
+     check("① 有風險低那一段、放行 1 份", "風險低計劃放行 1 份" in out, out[-1500:])
+     check("② 按階段列出 CI 1 筆", _re.search(r"逃逸\(風險低計劃\)按階段:[^\n]*CI 1", out) is not None, out[-1500:])
+     check("③ 門檻分子排掉 precision=round:blocker 級逃逸 0、major 以上 1", "blocker 級逃逸 0 份" in out and "major 以上 1 份" in out, out[-1500:])
+     # 2026-10-15 起標明是規格閘當時的紅數(Projects/筆記指令健檢與規格閘小修_計劃 S26)
+     check("④ 印條款數與紅測試數", _re.search(r"甲:規格閘當時 條款 2/紅 2", out) is not None, out[-1500:])
+ 
+ 
+-# ── 規格閘不把不做節的詞算進風險(Projects/規格閘不把不做節的詞算進風險_計劃)──
+-# 判準來源:計劃〈做法〉1–4 寫明的認得/不認得標題清單、停止條件、留痕欄位;下面的預期值都由夾具本身決定(寫了哪幾行),不從被測函式導出。
+-_NG_TAIL = "\n## 驗收條款\n"   # 不做節後面先接一個二級標題,條款行才不會落進不做清單(計劃〈驗收條款〉末段)
++# ── 撤掉「不做清單不算風險」(Projects/撤掉不做清單不算風險_計劃)與規格閘推送前檢查的共用夾具 ──
++# 判準來源:計劃的預期值表;預期都由夾具自己寫了哪幾行決定,不從被測函式導出。
++_NG_TAIL = "\n## 驗收條款\n"   # body 後面先接一個二級標題,條款行才不會落進 body 那一節
+ 
+ 
+ def _ng_door(kg, name, body, fm=""):
+     """寫一份帶四行已排除的計劃(body 放在條款前),跑 --no-run 回 stdout。"""
+     _sg_plan2(kg, name, ["- [S1] 系統應回 200 [test:t_red]"], body=body, fm=fm)
+     return run(kg, "spec-gate", f"Projects/{name}_計劃", "--no-run").stdout
+ 
+ 
+-def t_spec_gate_nogo_section_skipped():
+-    """[規格閘不做節 S1][S2] 只在「## 不做」節的清單項目寫退款 → 風險低;同一個詞寫在「## 做法」→ 照舊風險高;標題本身的詞照掃。
+-    認得的標題變體(編號前綴、尾端括號、全形空白)都要放過清單裡的詞。"""
+-    d, kg = _mk_spec_gate_repo(mkvault().parent.parent / "ng1")
+-    out = _ng_door(kg, "甲", "## 不做\n\n- 不做退款(d2)\n- 不做 refund 對帳,\n  不做扣款(d3)\n1. 不做 Stripe 串接\n" + _NG_TAIL)
+-    check("① S1:退款/refund/扣款/Stripe 只在不做清單 → 風險低", "[spec-gate] 計劃風險: 低" in out, out[-600:])
+-    for i, h in enumerate(["## 一、不做", "## 1. 不做", "## 不做(這一版)", "## 不做（這一版）", "## 不做　", "## 不做　(這一版)"]):
+-        out = _ng_door(kg, f"變{i}", h + "\n- 不做退款\n" + _NG_TAIL)
+-        check(f"② 認得的標題 {h!r} → 風險低", "[spec-gate] 計劃風險: 低" in out, out[-400:])
+-    out = _ng_door(kg, "乙", "## 做法\n\n- 不做退款(d2)\n" + _NG_TAIL)
+-    check("③ S2:同一行寫在 ## 做法 → 風險高、點名退款", "[spec-gate] 計劃風險: 高" in out and "退款" in out, out[-600:])
+-    out = _ng_door(kg, "丙", "## 不做 (退款)\n- 不做匯出\n" + _NG_TAIL)
+-    check("④ 標題括號裡的危險詞照算 → 風險高", "[spec-gate] 計劃風險: 高" in out and "退款" in out, out[-600:])
+-
+-
+-def t_spec_gate_nogo_title_exact():
+-    """[規格閘不做節 S3] 標題不是精確的「## 不做」(含使用者裁定不放寬的那些寫法)→ 裡面的詞照算,風險高。"""
+-    d, kg = _mk_spec_gate_repo(mkvault().parent.parent / "ng3")
+-    for i, h in enumerate(["## 不做的事", "## 範圍外", "### 不做", "##不做", "## **不做**", "## Non-goals", "## Not doing",
+-                           "## 不做:", "## 不做 ##", "## 不做(這一版", "## 本版不做"]):
+-        out = _ng_door(kg, f"題{i}", h + "\n- 不做退款\n" + _NG_TAIL)
+-        check(f"① 標題 {h!r} 不認 → 風險高、點名退款", "[spec-gate] 計劃風險: 高" in out and "退款" in out, out[-400:])
+-
+-
+-def t_spec_gate_nogo_links_still_count():
+-    """[規格閘不做節 S4] 不做清單裡連到帶 risk/ 標籤的節點 → 照舊風險高(只跳關鍵字訊號,連結訊號照算)。"""
+-    d, kg = _mk_spec_gate_repo(mkvault().parent.parent / "ng4")
+-    (kg / "Systems").mkdir(exist_ok=True)
+-    (kg / "Systems" / "Tagged.md").write_text("---\ntype: system\nstatus: doing\ntags:\n  - risk/金流\nsummary: |-\n  FLOW:x\n---\n# Tagged\n", encoding="utf-8")
+-    out = _ng_door(kg, "甲", "## 不做\n- 不做 [[Systems/Tagged]] 那邊的事\n" + _NG_TAIL)
+-    check("① 不做清單裡的連結照算 → 風險高、點名 Tagged", "[spec-gate] 計劃風險: 高" in out and "Tagged" in out, out[-600:])
+-    out = _ng_door(kg, "乙", "## 不做\n- 不做匯出\n" + _NG_TAIL)
+-    check("② 對照組:不做清單沒有連結、沒有危險詞 → 風險低", "[spec-gate] 計劃風險: 低" in out, out[-600:])
+-
+-
+-def t_spec_gate_nogo_stops_at_any_heading():
+-    """[規格閘不做節 S7] 不做清單之後接任何像標題的東西,其後的清單項目照掃;不做節裡的散文、粗體開頭、數字開頭段落也照掃。
+-    翻紅釘:停止條件改成只認 `## `、或清單項目不要求標記後有空白 → 這裡翻紅。"""
+-    d, kg = _mk_spec_gate_repo(mkvault().parent.parent / "ng7")
+-    seps = {"三級子標題": "### 細節", "tab 標題": "\t## 做法", "縮排標題(3 格)": "   ## 做法", "縮排標題(2 格)": "  ## 做法",
+-            "空的 ##": "##", "Setext(---)": "做法\n---", "Setext(===)": "做法\n===", "縮排 Setext": "  做法\n  ---",
+-            "<h2>": "<h2>做法</h2>", "縮排 <h2>": "  <h2>做法</h2>", "圍欄區塊": "```\n範例\n```"}
+-    for i, (k, sep) in enumerate(seps.items()):
+-        out = _ng_door(kg, f"標{i}", "## 不做\n- 不做匯出\n" + sep + "\n- 扣款流程照做\n" + _NG_TAIL)
+-        check(f"① {k} 之後的清單項目照掃 → 風險高、點名扣款", "[spec-gate] 計劃風險: 高" in out and "扣款" in out, (k, out[-400:]))
+-    prose = {"散文段落": "## 不做\n- 不做匯出\n這段散文說會扣款\n", "粗體開頭": "## 不做\n**扣款** 照做\n",
+-             "數字開頭": "## 不做\n3.5% 的扣款手續費\n", "標記後沒空白": "## 不做\n-扣款照做\n", "版本號開頭": "## 不做\n3.14 版會扣款\n",
+-             "分隔線之後": "## 不做\n- 不做匯出\n* * *\n- 扣款照做\n"}
+-    for i, (k, body) in enumerate(prose.items()):
+-        out = _ng_door(kg, f"文{i}", body + _NG_TAIL)
+-        check(f"② {k} → 照掃、風險高", "[spec-gate] 計劃風險: 高" in out and "扣款" in out, (k, out[-400:]))
+-
+-
+-def t_spec_gate_nogo_ignores_commented_heading():
+-    """[規格閘不做節 S8] 不做清單中間出現含 `-->` 或 `<!--` 的行 → 那一行(含)之後照掃。註解裡的假「## 不做」不能吃掉註解外的清單。
+-    翻紅釘:拿掉註解符號的停止 → 這裡翻紅。"""
+-    d, kg = _mk_spec_gate_repo(mkvault().parent.parent / "ng8")
+-    cases = {"整行註解": "## 不做\n- 不做匯出\n<!-- 註解 -->\n- 扣款照做\n",
+-             "只有收尾": "## 不做\n- 不做匯出\n-->\n- 扣款照做\n",
+-             "只有開頭": "## 不做\n- 不做匯出\n<!--\n- 扣款照做\n",
+-             "註解裡的標題": "<!--\n## 不做\n-->\n- 扣款照做\n",
+-             "項目行尾帶註解": "## 不做\n- 不做匯出 <!-- x -->\n- 扣款照做\n",
+-             "續行裡的收尾": "## 不做\n- 不做匯出\n  說明到這裡 -->\n- 扣款照做\n",
+-             "縮排的收尾": "## 不做\n- 不做匯出\n  -->\n- 扣款照做\n",
+-             "項目裡的開頭": "## 不做\n- 不做匯出\n- <!-- 下面先藏起來\n- 扣款照做\n"}
+-    for i, (k, body) in enumerate(cases.items()):
+-        out = _ng_door(kg, f"註{i}", body + _NG_TAIL)
+-        check(f"① {k} → 註解符號那行之後照掃、風險高", "[spec-gate] 計劃風險: 高" in out and "扣款" in out, (k, out[-400:]))
++def t_spec_gate_nogo_section_counts():
++    """[撤掉不做清單不算風險 S1] 「## 不做」清單裡的危險詞照算:只有那裡寫「不做退款」、四類已排除都齊 → 風險高,訊號點名退款與那一行的行號;
++    標題怎麼寫(編號前綴、尾端括號)、中文或英文的不做句都一樣。對照:清單沒有危險詞 → 風險低。判準:夾具自己寫的那一行在第幾行。"""
++    _d, kg = _mk_spec_gate_repo(mkvault().parent.parent / "ng1")
++    out = _ng_door(kg, "甲", "## 不做\n\n- 不做退款(d2)\n" + _NG_TAIL)
++    no = (kg / "Projects" / "甲_計劃.md").read_text(encoding="utf-8").split("\n").index("- 不做退款(d2)") + 1
++    check("① 只在不做清單寫退款 → 風險高、點名退款與第幾行", "[spec-gate] 計劃風險: 高" in out and f"關鍵字「退款」(第 {no} 行" in out, out[-600:])
++    for i, body in enumerate(("## 一、不做\n- 不做退款\n", "## 不做(這一版)\n- 本期不做扣款\n", "## 不做\n- out of scope: refunds\n", "## 不做\n- 不做匯出\n  - 不做部分退款\n")):
++        out = _ng_door(kg, f"變{i}", body + _NG_TAIL)
++        check(f"② {body!r} → 風險高", "[spec-gate] 計劃風險: 高" in out, out[-400:])
++    out = _ng_door(kg, "乙", "## 不做\n- 不做匯出報表\n" + _NG_TAIL)
++    check("③ 對照:清單沒有危險詞 → 風險低、不提輕量設計審", "[spec-gate] 計劃風險: 低" in out and "輕量設計審" not in out, out[-600:])
+ 
+ 
+-_NG_PRE_SHA = "b39a9e54fcab9bfb5afeb06c5a5d417976e001ba1827239d3a2de3798b1e5771"   # 改動前(門規則版本 1)的程式對同一組輸入算出來的條款區塊指紋
++def _ng_record_edit(kg, **fields):
++    """改審查帳裡那筆規格閘留痕的欄位(造舊版寫的留痕);治理帳的鏡像拿掉,讓推送前檢查讀到的就是改過的這一筆。"""
++    import json as _j
++    led = kg.parent / ".canary-log.jsonl"
++    rows = [_j.loads(x) for x in led.read_text(encoding="utf-8").splitlines() if x.strip()]
++    hit = [r for r in rows if r.get("kind") == "spec-gate"]
++    check("⓪ 前置:審查帳裡有規格閘留痕可改", bool(hit), rows)
++    for r in hit:
++        r.update(fields)
++    led.write_text("".join(_j.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
++    gov = kg.parent / ".governance-log.jsonl"
++    gov.write_text("".join(x + "\n" for x in gov.read_text(encoding="utf-8").splitlines() if '"spec-gate-record"' not in x), encoding="utf-8")
+ 
+ 
+-def t_spec_gate_push_stale_nogo_change():
+-    """[規格閘不做節 S9] 風險低留痕後:不做清單加一條含扣款的項目 → 推送前判留痕過期(不是判成風險高);
+-    只改不做清單裡沒危險詞的錯字 → 不過期;沒有被跳過的危險詞時條款區塊指紋跟改動前一模一樣。"""
+-    body = "## 不做\n- 不做退款\n- 不做匯出報表\n" + _NG_TAIL
+-    d, kg, p = _sg_push_setup("ng9", body=body)
+-    rec = [x for x in _sg_records(kg) if x.get("loop") == "甲"]
+-    check("⓪ 前置:留痕是風險低", rec and rec[-1].get("plan_risk") == "low", str(rec)[:300])
++def t_prepush_nogo_added_after_low_blocks():
++    """[撤掉不做清單不算風險 S2] 拿到風險低留痕之後,在「## 不做」清單補「不做退款」再推 → 擋下、說現在判成風險高。"""
++    d, kg, p = _sg_push_setup("ng2", body="## 不做\n- 不做匯出報表\n" + _NG_TAIL)
+     (d / "tests" / "flip.ok").write_text("")
+-    p.write_text(p.read_text(encoding="utf-8").replace("- 不做匯出報表\n", "- 不做匯出報表\n- 不做扣款\n"), encoding="utf-8")
++    r = _ng_push(kg, d)
++    check("⓪ 前置:還沒補之前推得過", r.returncode == 0, r.stdout[-600:])
++    p.write_text(p.read_text(encoding="utf-8").replace("- 不做匯出報表\n", "- 不做匯出報表\n- 不做退款\n"), encoding="utf-8")
+     _sg_commit(d, "add nogo item")
+-    r = run(kg, "spec-gate", "--push-check", "HEAD~1..HEAD", "--repo", str(d))
+-    check("① 不做清單新增危險項目 → rc1、說留痕過期", r.returncode == 1 and "過期" in r.stdout and "判成風險高" not in r.stdout, r.stdout[-600:])
+-    d2, kg2, p2 = _sg_push_setup("ng9b", body=body)
+-    (d2 / "tests" / "flip.ok").write_text("")
+-    _ngl_review(kg2, p2)   # 不做清單略過了退款:推送前要一筆輕量設計審(S12),這支只看指紋過不過期
+-    p2.write_text(p2.read_text(encoding="utf-8").replace("不做匯出報表", "不做匯出報表檔"), encoding="utf-8")
+-    _sg_commit(d2, "typo")
+-    r = run(kg2, "spec-gate", "--push-check", "HEAD~1..HEAD", "--repo", str(d2))
+-    check("② 只改沒危險詞那一行的錯字 → rc0、不過期", r.returncode == 0 and "過期" not in r.stdout, r.stdout[-600:])
++    r = _ng_push(kg, d)
++    check("① rc1、說現在判成風險高、點名退款", r.returncode == 1 and "現在判成風險高" in r.stdout and "退款" in r.stdout, r.stdout[-600:])
++
++
++def t_prepush_old_empty_nogo_fields_pass():
++    """[撤掉不做清單不算風險 S3] 舊版寫的風險低留痕帶空的略過三欄、版本是 17,計劃沒改 → 推送前照舊放行(指紋算法沒變)。"""
++    d, kg, _p = _sg_push_setup("ng3")
++    (d / "tests" / "flip.ok").write_text("")
++    _ng_record_edit(kg, nogo_skipped_n=0, nogo_skipped=[], needs_light_review=False, door_rule=17)
++    r = _ng_push(kg, d)
++    check("① rc0、留痕裡的測試照跑", r.returncode == 0 and "t_flip" in r.stdout, r.stdout[-600:])
++
++
++def t_spec_gate_record_without_nogo_fields():
++    """[撤掉不做清單不算風險 S4] 新寫的規格閘留痕(審查帳與治理帳兩份)沒有略過數、略過清單、需要輕量審三個欄位。"""
++    _d, kg = _mk_spec_gate_repo(mkvault().parent.parent / "ng4")
++    _sg_plan2(kg, "甲", ["- [S1] 系統應回 200 [test:t_red]"], body="## 不做\n- 不做匯出報表\n" + _NG_TAIL)
++    run(kg, "spec-gate", "Projects/甲_計劃", expect_rc=0)
++    rec = _sg_records(kg)[-1]
++    old = ("nogo_skipped_n", "nogo_skipped", "needs_light_review")
++    check("① 審查帳那筆是風險低、沒有三個舊欄位", rec.get("plan_risk") == "low" and not [k for k in old if k in rec], str(rec)[:500])
++    gov = (kg.parent / ".governance-log.jsonl").read_text(encoding="utf-8")
++    check("② 治理帳那份也沒有", '"spec-gate-record"' in gov and not [k for k in old if k in gov], gov[-500:])
++
++
++def _ng_commit_on(d, day, msg):
++    """用指定日期提交(計劃的生效日取建立日與第一次進 git 的日期較晚的那個)。"""
++    import os
++    import subprocess as _sp
++    env = dict(os.environ, GIT_AUTHOR_DATE=f"{day}T12:00:00+08:00", GIT_COMMITTER_DATE=f"{day}T12:00:00+08:00")
++    _sp.run(["git", "-C", str(d), "add", "-A"], check=True)
++    _sp.run(["git", "-C", str(d), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", msg, "--no-verify"], check=True, env=env)
++
++
++def _ng_push_real_since(kg, d):
++    """跑推送前檢查,預期值表的生效日用程式常數(測試執行器預設把它關到 9999)。"""
++    import os
++    import subprocess as _sp
++    env = {k: v for k, v in os.environ.items() if k != "LUMOS_HIGH_RISK_EVIDENCE_SINCE"}
++    return _sp.run([sys.executable, GRAPHCTL, "--vault", str(kg), "spec-gate", "--push-check", "HEAD~1..HEAD", "--repo", str(d)],
++                   capture_output=True, text=True, env=env, check=False)
++
++
++def _ng_touched_plan(tag, created, day):
++    """一份 done、沒有規格閘留痕、「## 不做」清單寫了「不做退款」的計劃,第一次提交在 day,再改一句讓它落在推送範圍 → (d, kg)。"""
++    d, kg = _mk_spec_gate_repo(mkvault().parent.parent / tag)
++    p = _sg_plan2(kg, "甲", ["- [S1] 系統應回 200 [test:t_red]"], body="## 不做\n- 不做退款\n" + _NG_TAIL, fm=f"created: {created}\n")
++    p.write_text(p.read_text(encoding="utf-8").replace("status: doing", "status: done"), encoding="utf-8")
++    _ng_commit_on(d, day, "plan")
++    p.write_text(p.read_text(encoding="utf-8").replace("# 甲\n", "# 甲\n\n補一句說明。\n"), encoding="utf-8")
++    _ng_commit_on(d, day, "touch")
++    return d, kg
++
++
++def t_prepush_touched_plan_no_light_review():
++    """[撤掉不做清單不算風險 S5] 推送改到一份 2026-11-06 之前建立、done、沒有留痕、「## 不做」清單寫了危險詞的計劃 → 放行、不提輕量設計審。"""
++    d, kg = _ng_touched_plan("ng5", "2026-10-01", "2026-10-01")
++    r = _ng_push_real_since(kg, d)
++    check("① rc0、不提輕量設計審", r.returncode == 0 and "輕量" not in r.stdout + r.stderr, r.stdout[-600:] + r.stderr[-300:])
++
++
++def t_prepush_nogo_word_needs_expected_table():
++    """[撤掉不做清單不算風險 S9] 2026-11-06 之後建立、有新行為條款、「## 不做」清單寫了危險詞、沒有預期值表的計劃 → 以缺預期值表擋下。"""
++    d, kg = _ng_touched_plan("ng9", "2026-12-20", "2026-12-20")
++    r = _ng_push_real_since(kg, d)
++    check("① rc1、點名這份計劃與預期值表", r.returncode == 1 and any("甲_計劃" in x and "預期值表" in x for x in r.stdout.splitlines()), r.stdout[-700:] + r.stderr[-300:])
++
++
++def t_prepush_old_nonempty_nogo_record_blocks():
++    """[撤掉不做清單不算風險 S10] 舊版留痕的略過清單不是空的(那時判風險低),計劃已完成、這次又改到 → 擋下;訊息說「## 不做」清單的危險詞
++    從版本 18 起照算,並講兩個出口與要重跑規格閘。照兩個出口做都推得過。"""
++    def setup(tag):
++        d, kg, p = _sg_push_setup(tag, body="## 不做\n- 不做匯出報表\n" + _NG_TAIL)
++        p.write_text(p.read_text(encoding="utf-8").replace("status: doing", "status: done").replace("- 不做匯出報表\n", "- 不做退款\n"), encoding="utf-8")
++        _ng_record_edit(kg, nogo_skipped_n=1, nogo_skipped=[["金流", "退款", "0" * 16]], needs_light_review=True, door_rule=17, clause_sha="0" * 64)
++        _sg_commit(d, "old state")
++        (d / "tests" / "flip.ok").write_text("")
++        p.write_text(p.read_text(encoding="utf-8").replace("# 甲\n", "# 甲\n\n補一句說明。\n"), encoding="utf-8")
++        _sg_commit(d, "touch")
++        return d, kg, p
++    d, kg, p = setup("ng10")
++    r = _ng_push(kg, d)
++    ln = next((x for x in r.stdout.splitlines() if "現在判成風險高" in x), "")
++    check("① rc1、說版本 18 起「## 不做」清單的危險詞也算", r.returncode == 1 and "版本 18 起" in ln and "「## 不做」" in ln, r.stdout[-900:])
++    check("② 講兩個出口(改寫那一句、標 plan_risk: high)與重跑規格閘", "改寫" in ln and "plan_risk: high" in ln and "重跑 lumos spec-gate" in ln, ln)
++    p.write_text(p.read_text(encoding="utf-8").replace("status: done\n", "status: done\nplan_risk: high\n"), encoding="utf-8")
++    run(kg, "spec-gate", "Projects/甲_計劃", expect_rc=0)
++    _sg_commit(d, "exit high")
++    r = _ng_push(kg, d)
++    check("③ 出口一:標風險高、重跑規格閘 → rc0", r.returncode == 0, r.stdout[-600:])
++    d, kg, p = setup("ng10b")
++    p.write_text(p.read_text(encoding="utf-8").replace("- 不做退款\n", "- 不做收費後的反向沖銷\n"), encoding="utf-8")
++    (d / "tests" / "flip.ok").unlink()
++    run(kg, "spec-gate", "Projects/甲_計劃", expect_rc=0)
++    (d / "tests" / "flip.ok").write_text("")
++    _sg_commit(d, "exit reword")
++    r = _ng_push(kg, d)
++    check("④ 出口二:改寫成不含危險詞、換空殼讓測試紅再重跑規格閘 → rc0", r.returncode == 0, r.stdout[-600:])
++
++
++def _ng_text_hit(ln):
++    """這一行是不是在講「不做清單可以不算風險、要一筆輕量審」(撤掉不做清單不算風險 S6 的比對式);原計劃名與舊審查編號是專有名稱,先拿掉。"""
++    import re as _re
++    for x in ("規格閘不把不做節的詞算進風險_計劃", "code-規格閘不做節"):
++        ln = ln.replace(x, "")
++    return bool((_re.search(r"不做清單|不做節|##\s*不做", ln) and _re.search(r"跳過|略過|不算進|輕量|被跳", ln))
++                or (_re.search(r"not[- ]doing", ln, _re.I) and _re.search(r"light|skip", ln, _re.I)))
++
++
++def _ng_text_allowed(f, ln):
++    """放行:決策理由、事故、標了被取代的行;門規則版本沿革(主程式那個常數的註解、Systems/規格閘 那一行);舊留痕擋下訊息裡的版本說明。"""
++    if "[status:superseded]" in ln or ln.lstrip(" -").startswith(("WHY:", "PITFALL:")):
++        return True
++    if f == "scripts/lumos":
++        return ln.startswith("_DOOR_RULE_VERSION = ") or ln.lstrip().startswith("older = (")
++    return f.endswith("Systems/規格閘.md") and "門判定規則版本 _DOOR_RULE_VERSION=" in ln
++
++
++def t_nogo_light_review_text_gone():
++    """[撤掉不做清單不算風險 S6] 中英文手冊、紀律範本、兩份專案說明檔、技能手冊、Systems 筆記與主程式裡,沒有把「不做清單的危險詞可以略過、
++    要一筆輕量審」當現況講的句子。計劃、Issue、驗證紀錄與審查卷證是歷史,不掃。"""
++    import subprocess as _sp
++    for s in ("不做清單略過了危險詞時,推送前要一筆輕量設計審", "跳過「## 不做」標題下面那段清單", "**不做清單不算進關鍵字**", "不做節裡被跳過的行",
++              "if the not-doing list skipped risky words, a light review", "Not doing items are skipped"):
++        check(f"⓪ 前置:抓得到 {s!r}", _ng_text_hit(s), s)
++    check("⓪ 前置:沒講這條規則的不誤抓", not any(_ng_text_hit(s) for s in ("「## 不做」清單照掃", "light 分級:小設計用的輕量審", "見 code-規格閘不做節,那次略過了")), "")
++    root = Path(GRAPHCTL).resolve().parents[1]
++    fs = _sp.run(["git", "-C", str(root), "-c", "core.quotepath=off", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines()
++    seen, bad = [], []
++    for f in fs:
++        if f.startswith("governance/") or any(x in f for x in ("/Projects/", "/Issues/", "/Verification/")) or f == "scripts/test_lumos.py":
++            continue
++        if not (f.endswith((".md", ".sh", ".py", ".json", ".toml", ".yml", ".yaml", ".txt", ".svg")) or "." not in f.rsplit("/", 1)[-1]):
++            continue
++        try:
++            text = (root / f).read_text(encoding="utf-8")
++        except (OSError, UnicodeDecodeError):
++            continue
++        seen.append(f)
++        bad += [f"{f}:{i}" for i, ln in enumerate(text.split("\n"), 1) if _ng_text_hit(ln) and not _ng_text_allowed(f, ln)]
++    want = {"AGENTS.md", "CLAUDE.md", "scripts/lumos", "scripts/templates/graph-discipline.md", "docs/mental-model.md", "docs/心智模型.md", "docs/command-reference.md",
++            "docs/指令參考.md", "skills/lumos-design-loop/SKILL.md", "skills/lumos-code-loop/SKILL.md", "docs/lumos-toolchain-knowledge/Systems/規格閘.md"}
++    check("⓪ 前置:該掃的檔都掃到了", want <= set(seen), sorted(want - set(seen)))
++    check("① 找到 0 處", not bad, (len(bad), bad[:60]))
++
++
++_NG_PRE_SHA = "b39a9e54fcab9bfb5afeb06c5a5d417976e001ba1827239d3a2de3798b1e5771"   # 改動前(門規則版本 1)的程式對同一組輸入算出來的條款區塊指紋
++
++
++def t_clause_block_sha_same_as_before_nogo_rule():
++    """[撤掉不做清單不算風險 S3] 條款區塊指紋跟「不做清單不算風險」那條規則出現之前一模一樣:舊留痕的略過清單都是空的,撤掉之後不會整批過期。
++    判準:門規則版本 1 的程式對同一組輸入算出來的值。"""
+     m = _load_lumos_module()
+     text = "# 甲\n\n- [S1] 當送出時系統應回 200 [test:t_x]\n\n## 不做\n- 不做 匯出\n"
+     rows = [{"id": "S1", "defined": True, "line": 3}]
+     excl = {"金流": "這份計劃不碰任何收費", "守衛面": "不碰任何閘或掛鉤的判定"}
+-    lk = [("Systems/A", "risk/x")]
+-    check("③ 不帶清單/空清單 → 指紋等於改動前的值", m._clause_block_sha(text, rows, lk, excl) == _NG_PRE_SHA
+-          and m._clause_block_sha(text, rows, lk, excl, []) == _NG_PRE_SHA, m._clause_block_sha(text, rows, lk, excl))
+-    check("④ 清單非空 → 指紋不同", m._clause_block_sha(text, rows, lk, excl, [["金流", "退款", "0" * 16]]) != _NG_PRE_SHA, "")
++    got = m._clause_block_sha(text, rows, [("Systems/A", "risk/x")], excl)
++    check("① 指紋等於規則出現之前的值", got == _NG_PRE_SHA, got)
+ 
+ 
+ def t_spec_gate_push_newer_rule_hint():
+     """[規格閘不做節 做法 4] 留痕的門規則版本比這台 lumos 新、重判成風險高被擋 → 訊息多一句「先更新 lumos 再推」。"""
+     import json as _j
+     d, kg, p = _sg_push_setup("ng9c")
+     (d / "tests" / "flip.ok").write_text("")
+     log = kg.parent / ".canary-log.jsonl"
+     rows = [_j.loads(x) for x in log.read_text(encoding="utf-8").splitlines() if x.strip()]
+     for x in rows:
+@@ -91538,784 +91632,182 @@ def t_spec_gate_push_newer_rule_hint():
+     r = run(kg, "spec-gate", "--push-check", "HEAD~1..HEAD", "--repo", str(d))
+     check("① rc1、說留痕用較新的門判定規則(版本 99)、先更新 lumos", r.returncode == 1 and "版本 99" in r.stdout and "先更新 lumos" in r.stdout, r.stdout[-600:])
+     for x in rows:
+         if x.get("kind") == "spec-gate":
+             x["door_rule"] = 1
+     log.write_text("".join(_j.dumps(x, ensure_ascii=False) + "\n" for x in rows), encoding="utf-8")
+     r = run(kg, "spec-gate", "--push-check", "HEAD~1..HEAD", "--repo", str(d))
+     check("② 留痕版本較舊 → 不加那一句", r.returncode == 1 and "先更新 lumos" not in r.stdout, r.stdout[-600:])
+ 
+ 
+-def t_spec_gate_records_nogo_skipped():
+-    """[規格閘不做節 S10] 留痕帶 nogo_skipped_n、前 8 筆 nogo_skipped([類, 詞, 該行去掉全部空白後的 sha256 前 16 字])與 inputs_sha;
+-    doctor 撤除條件的前 30 份先篩現行門規則版本再取。"""
+-    import hashlib as _h, json as _j, re
+-    d, kg = _mk_spec_gate_repo(mkvault().parent.parent / "ng10")
+-    words = ["退款", "扣款", "refund", "billing", "webhook", "簡訊", "DROP TABLE", "遷移", "canary", "錨點"]
+-    body = "## 不做\n" + "".join(f"- 不做 {w} 第{i}項\n" for i, w in enumerate(words)) + _NG_TAIL
+-    _sg_plan2(kg, "甲", ["- [S1] 系統應回 200 [test:t_red]"], body=body)
++def t_spec_gate_record_inputs_and_doctor_rule_filter():
++    """[規格閘不做節 S10 留下的半段] 留痕帶 inputs_sha(等於 --door-rule 印的指紋);doctor 撤除條件的前 30 份先篩現行門規則版本再取。"""
++    import json as _j, re
++    _d, kg = _mk_spec_gate_repo(mkvault().parent.parent / "ng11")
++    _sg_plan2(kg, "甲", ["- [S1] 系統應回 200 [test:t_red]"])
+     run(kg, "spec-gate", "Projects/甲_計劃", expect_rc=0)
+     rec = [x for x in _sg_records(kg) if x.get("loop") == "甲"][-1]
+-    sk = rec.get("nogo_skipped") or []
+-    check("① 風險低、跳過 10 筆、只存前 8 筆;r6 只為內容比對 ratchet 加的整份指紋與算法版本不再寫(代碼審 r7)", rec.get("plan_risk") == "low"
+-          and rec.get("nogo_skipped_n") == 10 and len(sk) == 8 and "nogo_rows_sha" not in rec and "nogo_rows_v" not in rec, str(rec)[:600])
+-    want = ["不可逆", "DROP TABLE", _h.sha256("-不做DROPTABLE第6項".encode("utf-8")).hexdigest()[:16]]   # 雜湊前去掉全部空白(代碼審 r1 邊界;r7 邊1 起標點與清單記號照算)   # 排序後的第一筆:類名「不可逆」碼位最小
+-    cls = ["金流", "金流", "金流", "金流", "對外送出", "對外送出", "不可逆", "不可逆", "守衛面", "守衛面"]   # 夾具每個詞屬哪一類(照關鍵字表人工對過)
+-    full = sorted([c, w, _h.sha256(("-不做" + w.replace(" ", "") + f"第{i}項").encode("utf-8")).hexdigest()[:16]] for i, (c, w) in enumerate(zip(cls, words)))
+-    check("② 每筆是 [類, 詞, 該行雜湊前 16 字],按類/詞/雜湊排序", sk[:1] == [want] and sk == full[:8], (sk, full[:8]))
+     r = run(kg, "spec-gate", "--door-rule")
+-    check("③ inputs_sha 等於 --door-rule 印的指紋", rec.get("inputs_sha") and f"inputs_sha={rec.get('inputs_sha')}" in r.stdout, (rec.get("inputs_sha"), r.stdout))
++    check("① inputs_sha 等於 --door-rule 印的指紋", rec.get("inputs_sha") and f"inputs_sha={rec.get('inputs_sha')}" in r.stdout, (rec.get("inputs_sha"), r.stdout))
+     # doctor:30 份舊版本留痕(較早)+ 1 份現行版本(較晚、有 major 逃逸)+ 版本欄位壞掉的兩份 → 前 30 份只算現行版本那份
+     cur = int(re.search(r"door_rule=(\d+)", r.stdout).group(1))
+-    d2, kg2 = _mk_spec_gate_repo(mkvault().parent.parent / "ng10b")
++    d2, kg2 = _mk_spec_gate_repo(mkvault().parent.parent / "ng11b")
+     recs = [{"ts": f"2026-09-01T10:{i:02d}:00+08:00", "kind": "spec-gate", "token": f"SPEC-o{i}", "loop": f"舊{i}", "plan": f"Projects/舊{i}_計劃.md",
+              "plan_risk": "low", "door_rule": cur - 1} for i in range(30)]
+     recs += [{"ts": "2026-09-02T10:00:00+08:00", "kind": "spec-gate", "token": "SPEC-s", "loop": "字串", "plan": "Projects/字串_計劃.md", "plan_risk": "low", "door_rule": str(cur)},
+              {"ts": "2026-09-02T10:01:00+08:00", "kind": "spec-gate", "token": "SPEC-m", "loop": "缺欄", "plan": "Projects/缺欄_計劃.md", "plan_risk": "low"},
+              {"ts": "2026-10-14T10:00:00+08:00", "kind": "spec-gate", "token": "SPEC-n", "loop": "新", "plan": "Projects/新_計劃.md", "plan_risk": "low", "door_rule": cur}]
+     (kg2.parent / ".canary-log.jsonl").write_text("".join(_j.dumps(x, ensure_ascii=False) + "\n" for x in recs), encoding="utf-8")
+     esc = [{"ts": "2026-10-14T11:00:00+08:00", "token": f"ESC-{lp}", "loop": lp, "stage": "CI", "severity": "major", "desc": "CI 紅", "plan_risk": "low"} for lp in ("新", "字串", "缺欄")]
+     (kg2.parent / ".escape-log.jsonl").write_text("".join(_j.dumps(x, ensure_ascii=False) + "\n" for x in esc), encoding="utf-8")
+     out = run(kg2, "doctor").stdout
+     out = out[out.find("S14"):] if "S14" in out else out
+-    check("④ 前 30 份只數現行版本 → major 以上 1 份(只有「新」;字串版本與缺欄位都不算)", "前 30 份裡 major 以上 1 份" in out, out[:1500])
+-    check("⑤ 輸出寫明只數門規則版本 N 的留痕", f"只數門規則版本 {cur} 的留痕" in out, out[:1500])
+-
+-
+-def t_spec_gate_nogo_item_needs_negation():
+-    """[規格閘不做節 代碼審 r1 資安;r2 改形狀] 不做清單逐句判:一行剝掉清單標記後,照標點與轉折詞切成子句,每一句都要以否定片語開頭
+-    (不做、不支援、本期不…)這一行才跳過;只要有一句不是,整行照掃。整行出現「不」「無」「not」不再算數。
+-    判準:每句話人工讀過,實際上在說要做的判高、真的只列不做的判低。"""
+-    d, kg = _mk_spec_gate_repo(mkvault().parent.parent / "ngr1")
+-    high = ["- 本版會做不可逆的資料遷移", "- 不只退款,還要扣款", "- 不需要等下一版,這版就扣款", "- 不做退款,但本版實作 Stripe 扣款",
+-            "- 直接呼叫 Stripe 扣款(不含退款)", "- 無論如何都會執行 DELETE FROM users", "- 本版無縫串接 Stripe 扣款",
+-            "- we will charge via Stripe, not later", "- Do not forget: send webhook", "- 不做退款 and 實作扣款", "- 不做退款同時串 Stripe",
+-            "- 不做退款(但本版實作 Stripe 扣款)", "- **本版實作** Stripe 扣款", "- 也要扣款"]
+-    for i, ln in enumerate(high):
+-        out = _ng_door(kg, f"高{i}", "## 不做\n" + ln + "\n" + _NG_TAIL)
+-        check(f"① {ln!r} → 照掃、風險高", "[spec-gate] 計劃風險: 高" in out, (ln, out[-300:]))
+-    low = ["- 不做退款", "- 不做退款(d2);不做訊息佇列與 Redis(d7)", "- 本期不做多商品購物車", "- 不支援多個應用程式實例同時跑逾時掃描",
+-           "- 暫不處理匯出", "- out of scope: refunds", "- 排除 Stripe 退款", "- 本版不串 webhook", "- will not send mail", "- Not doing refunds",
+-           "- 不提供退款;不處理扣款", "- **不做**退款", "- **不做退款**", "- 不做退款(Stripe)", "- 不做退款(含部分退款)",
+-           "- 不做退款,也不做扣款", "- 不做退款,亦不做扣款", "- (d2) 不做退款"]
+-    for i, ln in enumerate(low):
+-        out = _ng_door(kg, f"低{i}", "## 不做\n" + ln + "\n" + _NG_TAIL)
+-        check(f"② {ln!r} → 照舊跳過、風險低", "[spec-gate] 計劃風險: 低" in out, (ln, out[-300:]))
+-    m = _load_lumos_module()
+-    got = m._nogo_skip_lines("## 不做\n- 不做退款(d2);不做訊息佇列與 Redis(d7)\n- out of scope: refunds\n- 不做退款,但本版實作 Stripe 扣款\n")
+-    check("③ 直接看跳過哪幾行:前兩行跳、第三行照掃", got == {2, 3}, got)
+-
+-
+-def t_spec_gate_nogo_children_judged_alone():
+-    """[規格閘不做節 代碼審 r2 資安/正確性] 子項目與續行各自逐句判,不繼承父項目:父項目寫「不做」,底下的實作句照掃;
+-    一行沒過只照掃那一行,清單照舊往下判;全形空白開頭的「- 這版就扣款」也照掃。"""
+-    d, kg = _mk_spec_gate_repo(mkvault().parent.parent / "ngr6")
+-    high = {"子項目是實作句": "## 不做\n- 不做 UI\n  - 實作 Stripe 付款扣款\n",
+-            "續行是實作句": "## 不做\n- 不做 UI\n  續行:實作 Stripe 扣款\n",
+-            "子項目藏 DELETE": "## 不做\n- 不做以下這些\n  - DELETE FROM users\n",
+-            "全形空白開頭": "## 不做\n- 不做 UI\n　- 這版就扣款\n"}
+-    for i, (k, body) in enumerate(high.items()):
+-        out = _ng_door(kg, f"子{i}", body + _NG_TAIL)
+-        check(f"① {k} → 照掃、風險高", "[spec-gate] 計劃風險: 高" in out, (k, out[-300:]))
+-    out = _ng_door(kg, "子低", "## 不做\n- 不做退款\n  - 不做部分退款\n" + _NG_TAIL)
+-    check("② 子項目本身也寫不做 → 跳過、風險低", "[spec-gate] 計劃風險: 低" in out, out[-300:])
+-    m = _load_lumos_module()
+-    got = m._nogo_skip_lines("## 不做\n- 不做 UI\n  - 實作 Stripe 付款扣款\n- 不做退款\n")
+-    check("③ 中間那行沒過只照掃它,清單照舊往下判(第 4 行仍跳過)", got == {2, 4}, got)
+-
+-
+-def t_spec_gate_nogo_blank_then_prose():
+-    """[規格閘不做節 代碼審 r1 正確性/合約/邊界] 清單項目後空一行、再接縮排夠深的散文 → 不是續行,停下照掃;空行後接下一個不做項目照舊跳過。"""
+-    d, kg = _mk_spec_gate_repo(mkvault().parent.parent / "ngr2")
+-    out = _ng_door(kg, "甲", "## 不做\n- 不做匯出\n\n  這一版其實會扣款\n" + _NG_TAIL)
+-    check("① 空行後的縮排散文照掃 → 風險高", "[spec-gate] 計劃風險: 高" in out and "扣款" in out, out[-400:])
+-    out = _ng_door(kg, "乙", "## 不做\n- 不做匯出\n\n- 不做退款\n" + _NG_TAIL)
+-    check("② 空行後接下一個不做項目 → 照舊跳過、風險低", "[spec-gate] 計劃風險: 低" in out, out[-400:])
+-
+-
+-def t_nogo_skip_lines_uses_h2_section_lines():
+-    """[規格閘不做節 代碼審 r1 架構對齊] 接線:_nogo_skip_lines 的候選行由 _h2_section_lines(text, _NOGO_H2_RE) 取,不自己找節。
+-    把 _h2_section_lines 換成回空清單的替身 → 一行都不跳;替身確實收到 _NOGO_H2_RE。行為面由 S7/S8 守。"""
+-    m = _load_lumos_module()
+-    text = "# 甲\n\n## 不做\n- 不做退款\n"
+-    check("⓪ 前置:正常時跳過那一行", m._nogo_skip_lines(text) == {4}, m._nogo_skip_lines(text))
+-    seen = []
+-    real = m._h2_section_lines
+-
+-    def _spy(t, rx):
+-        seen.append(rx)
+-        return []
+-    m._h2_section_lines = _spy
+-    try:
+-        got = m._nogo_skip_lines(text)
+-    finally:
+-        m._h2_section_lines = real
+-    check("① 替身回空 → 一行都不跳,且替身收到 _NOGO_H2_RE", got == set() and seen and seen[0] is m._NOGO_H2_RE, (got, seen))
+-
+-
+-def t_spec_gate_nogo_hash_ignores_whitespace():
+-    """[規格閘不做節 代碼審 r1 邊界] 被跳過那一行的雜湊先去掉全部空白:行尾多兩格空白不讓留痕過期;改一個字仍會過期。"""
+-    body = "## 不做\n- 不做退款\n- 不做匯出報表\n" + _NG_TAIL
+-    d, kg, p = _sg_push_setup("ngr4", body=body)
+-    (d / "tests" / "flip.ok").write_text("")
+-    _ngl_review(kg, p)   # 不做清單略過了退款:推送前要一筆輕量設計審(S12),這支只看雜湊去不去空白
+-    p.write_text(p.read_text(encoding="utf-8").replace("- 不做退款\n", "- 不做退款  \n"), encoding="utf-8")
+-    _sg_commit(d, "trailing ws")
+-    r = run(kg, "spec-gate", "--push-check", "HEAD~1..HEAD", "--repo", str(d))
+-    check("① 行尾多兩格空白 → rc0、不過期", r.returncode == 0 and "過期" not in r.stdout, r.stdout[-600:])
+-    p.write_text(p.read_text(encoding="utf-8").replace("- 不做退款  \n", "- 不做退款單\n"), encoding="utf-8")
+-    _sg_commit(d, "edit word")
+-    r = run(kg, "spec-gate", "--push-check", "HEAD~1..HEAD", "--repo", str(d))
+-    check("② 改一個字 → rc1、過期", r.returncode == 1 and "過期" in r.stdout, r.stdout[-600:])
+-
+-
+-def t_spec_gate_nogo_tab_fullwidth_continuation():
+-    """[規格閘不做節 代碼審 r1 邊3] 續行的縮排:tab 照 4 欄展開、全形空白算 2 欄;夠深就算續行照舊跳過,不夠的照舊停。
+-    判準:「- 」的內容起點是第 2 欄、「10. 」是第 4 欄(人工數);一個 tab=4 欄、兩個全形空白=4 欄、一個全形空白=2 欄。"""
+-    m = _load_lumos_module()
+-    for k, cont in (("tab", "\t不做支付的續行"), ("兩個全形空白", "　　不做支付的續行")):
+-        got = m._nogo_skip_lines("## 不做\n- 不做退款\n" + cont + "\n")
+-        check(f"① {k} 縮排的續行算續行 → 第 2、3 行都跳過", got == {2, 3}, (k, got))
+-    got = m._nogo_skip_lines("## 不做\n- 不做退款\n\u3000不做扣款的續行\n")
+-    # 翻紅釘(2026-10-14 實測):判續行的縮排不傳 fullwidth → 這條紅(上面兩條不論全形算 1 或 2 欄都成立,分不出來)
+-    check("① 一個全形空白縮排、接在「- 」項目下(全形算 2 欄才到第 2 欄)→ 算續行,第 2、3 行都跳過(全形只算 1 欄會停在第 3 行)", got == {2, 3}, got)
+-    check("⓪ 共用 _ns_indent:預設不變(tab 4 欄、全形空白 1 欄),加 fullwidth=True 全形空白算 2 欄",
+-          (m._ns_indent("\tx"), m._ns_indent("\u3000\u3000x"), m._ns_indent("\u3000\u3000x", fullwidth=True), m._ns_indent("\t\u3000x", fullwidth=True)) == (4, 2, 4, 6),
+-          "")
+-    check("⓪ 第二套縮排函式 _nogo_width 拿掉了", not hasattr(m, "_nogo_width"), "")
+-    d, kg = _mk_spec_gate_repo(mkvault().parent.parent / "ngr5")
+-    for i, (k, body) in enumerate((("tab", "## 不做\n- 不做退款\n\t不做扣款的續行\n"), ("全形", "## 不做\n- 不做退款\n　　不做扣款的續行\n"))):
+-        out = _ng_door(kg, f"夠{i}", body + _NG_TAIL)
+-        check(f"② {k} 續行裡的扣款照舊跳過 → 風險低", "[spec-gate] 計劃風險: 低" in out, (k, out[-400:]))
+-    for i, (k, body) in enumerate((("一個全形空白不到第 4 欄", "## 不做\n10. 不做退款\n　不做扣款的續行\n"),
+-                                   ("一格空白不到第 2 欄", "## 不做\n- 不做退款\n 不做扣款的續行\n"))):
+-        out = _ng_door(kg, f"淺{i}", body + _NG_TAIL)
+-        check(f"③ {k} → 停下照掃、風險高", "[spec-gate] 計劃風險: 高" in out and "扣款" in out, (k, out[-400:]))
+-
+-
+-_NOGO_SKIP_LOGIC_PIN = (9, "d58be0c13fe5c04892fac63561887aefe058e02cb5d5a6d662d8688d93eefac7")
+-_NOGO_SKIP_LOGIC_FUNCS = ("_nogo_skip_lines", "_nogo_line_says_nogo", "_ns_indent", "_h2_section_lines", "_visible_lines", "_fence_regions", "_strip_inline_markup", "_inline_hidden", "_note_lines")
+-_NOGO_SKIP_LOGIC_PATS = ("_NOGO_H2_RE", "_NOGO_ITEM_RE", "_NOGO_NEG_PREFIX_RE", "_NOGO_NEG_HEADER_RE", "_NOGO_CLAUSE_SPLIT_RE", "_NOGO_REF_TOKEN_RE")
+-
+-
+-def t_nogo_skip_logic_version_pin():
+-    """[規格閘不做節 代碼審 r1 架2;r2 正3 擴大範圍] 不做清單判斷邏輯依賴的全部函式原始碼與正則 pattern 的雜湊,跟 _NOGO_SKIP_LOGIC_VERSION 一起釘死。
+-    ★改了判斷邏輯要做的事★:把 scripts/lumos 的 _NOGO_SKIP_LOGIC_VERSION +1,再把這裡的版本與雜湊換成新的(門規則指紋跟著變,t_door_rule_version_pin 一起更新)。"""
+-    import hashlib as _h, inspect as _i
+-    m = _load_lumos_module()
+-    src = "".join(_i.getsource(getattr(m, f)) for f in _NOGO_SKIP_LOGIC_FUNCS) + "\n".join(getattr(m, x).pattern for x in _NOGO_SKIP_LOGIC_PATS)
+-    sha = _h.sha256(src.encode("utf-8")).hexdigest()
+-    ver = getattr(m, "_NOGO_SKIP_LOGIC_VERSION", None)
+-    check("① 判斷邏輯(含依賴函式與正則)的雜湊與版本號跟釘住的一致(不一致=改了邏輯:先把 _NOGO_SKIP_LOGIC_VERSION 升一版,再更新這裡的釘值)",
+-          (ver, sha) == _NOGO_SKIP_LOGIC_PIN, f"現在 version={ver} sha={sha};釘住的是 {_NOGO_SKIP_LOGIC_PIN}")
++    check("② 前 30 份只數現行版本 → major 以上 1 份(只有「新」;字串版本與缺欄位都不算)", "前 30 份裡 major 以上 1 份" in out, out[:1500])
++    check("③ 輸出寫明只數門規則版本 N 的留痕", f"只數門規則版本 {cur} 的留痕" in out, out[:1500])
+ 
+ 
+-def t_door_rule_fingerprint_covers_nogo():
+-    """[規格閘不做節 S6;代碼審 r1 架2 改] 同一個程序裡把不做清單的六支正則(_NOGO_H2_RE、_NOGO_ITEM_RE、_NOGO_NEG_PREFIX_RE、_NOGO_NEG_HEADER_RE、_NOGO_CLAUSE_SPLIT_RE、_NOGO_REF_TOKEN_RE)任一支換掉、或把 _NOGO_SKIP_LOGIC_VERSION 改一版 → 門判定規則輸入指紋跟著變。
+-    判斷邏輯本身(_nogo_skip_lines)不進執行時指紋,由 t_nogo_skip_logic_version_pin 逼升版號。"""
+-    import re as _re
++def t_ns_indent_tab_and_fullwidth():
++    """縮排寬度共用一支 _ns_indent:預設 tab 4 欄、全形空白 1 欄;fullwidth=True 時全形空白算 2 欄(子條款的清單項用)。判準:人工數的欄數。"""
+     m = _load_lumos_module()
+-    base = m._door_rule_fingerprint()
+-    for name in ("_NOGO_H2_RE", "_NOGO_ITEM_RE", "_NOGO_NEG_PREFIX_RE", "_NOGO_NEG_HEADER_RE", "_NOGO_CLAUSE_SPLIT_RE", "_NOGO_REF_TOKEN_RE"):
+-        old = getattr(m, name, None)
+-        setattr(m, name, _re.compile(r"^換掉了$"))
+-        try:
+-            check(f"① 換掉 {name}:真的換到了、指紋變了", getattr(m, name).pattern == r"^換掉了$" and m._door_rule_fingerprint() != base, name)
+-        finally:
+-            setattr(m, name, old)
+-        check(f"② 換回 {name} → 指紋回原值", m._door_rule_fingerprint() == base, name)
+-    old = m._NOGO_SKIP_LOGIC_VERSION
+-    m._NOGO_SKIP_LOGIC_VERSION = old + 1
+-    try:
+-        check("③ 判斷邏輯版本升一版:真的改到了、指紋變了", m._NOGO_SKIP_LOGIC_VERSION == old + 1 and m._door_rule_fingerprint() != base, "")
+-    finally:
+-        m._NOGO_SKIP_LOGIC_VERSION = old
+-    check("④ 改回 → 指紋回原值", m._door_rule_fingerprint() == base, "")
+-
+-
+-# ── 不做清單略過危險詞 → 推送前要一筆輕量設計審(代碼審 r3:字面判斷三輪同類被打穿,改外層看門)──
+-# 判準來源:計劃〈做法〉6 與條款 S11–S14;每個夾具寫了哪幾行、記了哪幾筆審查由夾具本身決定,預期值不從被測函式導出。
+-_NGL_BODY = "## 不做\n- 不做退款\n- 不做匯出報表\n" + _NG_TAIL
++    check("① 四種寫法的欄數", (m._ns_indent("\tx"), m._ns_indent("\u3000\u3000x"), m._ns_indent("\u3000\u3000x", fullwidth=True),
++                         m._ns_indent("\t\u3000x", fullwidth=True)) == (4, 2, 4, 6), "")
+ 
+ 
+-def _ngl_freeze(p, tag="snap"):
+-    """派工當下把計劃凍結一份副本(輕量審的凍結快照),放在 repo 外面(不進推送範圍)。回快照路徑。"""
+-    snap = p.parents[3].parent / f"{p.parents[3].name}-snaps" / f"{p.stem}-{tag}.md"
+-    snap.parent.mkdir(parents=True, exist_ok=True)
+-    snap.write_bytes(p.read_bytes())
+-    return snap
+-
+-
+-def _ngl_report(p, severity, findings, tag="rep"):
+-    """正規化過的席報告:檔首一行檔級 severity,每條 finding 一行獨立 severity。"""
+-    rep = p.parents[3].parent / f"{p.parents[3].name}-snaps" / f"{p.stem}-{tag}-{severity}-{findings}.md"
+-    rep.parent.mkdir(parents=True, exist_ok=True)
+-    rep.write_text(f"severity: {severity}\n\n" + "".join(f"severity: {severity}\n第 {i + 1} 條發現。\n\n" for i in range(findings)), encoding="utf-8")
+-    return rep
+-
+-
+-def _ngl_review(kg, p, kind="none", severity="clean", findings=0, loop="甲", auditor="通才-sonnet", snap=None, spec=None,
+-                reviewed=None, no_snapshot=False, expect_rc=0):
+-    """照 loop next 的記帳範本替計劃記一筆輕量審:帶席名、席報告、派工時凍結的快照(--snapshot)、被審檔(--spec)與快照的雜湊(--reviewed)。
+-    snap 沒給就當場凍結一份;spec/reviewed/no_snapshot 給攻擊情境用(審別的檔、不帶快照、指紋對不上)。"""
+-    import hashlib as _h
+-    snap = snap or _ngl_freeze(p)
+-    args = ["canary", "record", kind, "--loop", loop, "--severity", severity, "--findings", str(findings),
+-            "--reviewed", reviewed or _h.sha256(snap.read_bytes()).hexdigest(), "--spec", str(spec or p),
+-            "--report", str(_ngl_report(p, severity, findings))]
+-    if not no_snapshot:
+-        args += ["--snapshot", str(snap)]
+-    if auditor:
+-        args += ["--auditor", auditor]
+-    return run(kg, *args, expect_rc=expect_rc)
+-
+-
+-def _ngl_push(kg, d):
++def _ng_push(kg, d):
+     return run(kg, "spec-gate", "--push-check", "HEAD~1..HEAD", "--repo", str(d))
+ 
+ 
+-def t_spec_gate_nogo_needs_light_review_output():
+-    """[規格閘不做節 S11] 不做清單略過了危險詞、其他條件都判風險低 → 輸出講明「風險低,但不做清單略過了 N 個危險詞(列出)」、
+-    推送前要一筆輕量設計審,並印要敲的 loop next 指令(編號與路徑加 shell 引號,代碼審 r4);PASS 那行不再寫「直接實作,不派審」;留痕門仍是 low、另記 needs_light_review。
+-    對照組:不做清單沒有危險詞 → 不印那段、needs_light_review 為 False、照舊「直接實作,不派審」。"""
+-    _d, kg = _mk_spec_gate_repo(mkvault().parent.parent / "ngl0")
+-    _sg_plan2(kg, "甲", ["- [S1] 系統應回 200 [test:t_red]"], body=_NGL_BODY)
+-    r = run(kg, "spec-gate", "Projects/甲_計劃")
+-    out = r.stdout
+-    check("① rc0、風險低,但略過了 1 個危險詞(退款)", r.returncode == 0 and "風險低,但不做清單略過了 1 個危險詞(退款)" in out, out[-900:])
+-    check("② 講明推送前要一筆輕量設計審通過,並印 loop next 指令(編號=計劃名去 _計劃)",
+-          "推送前要有一筆輕量設計審通過" in out and "lumos loop next '甲' --tier light --orchestrator claude --spec 'docs/x-knowledge/Projects/甲_計劃.md'" in out, out[-900:])
+-    check("③ PASS 行不再說直接實作不派審", "PASS(風險低)" in out and "直接實作,不派審" not in out, out[-900:])
+-    rec = [x for x in _sg_records(kg) if x.get("loop") == "甲"]
+-    check("④ 留痕門仍是 low、needs_light_review 為 True", rec and rec[-1].get("plan_risk") == "low" and rec[-1].get("needs_light_review") is True, str(rec)[-400:])
+-    _sg_plan2(kg, "乙", ["- [S1] 系統應回 200 [test:t_red2]"], body="## 不做\n- 不做匯出報表\n" + _NG_TAIL)
+-    r = run(kg, "spec-gate", "Projects/乙_計劃")
+-    rec = [x for x in _sg_records(kg) if x.get("loop") == "乙"]
+-    check("⑤ 對照:沒略過危險詞 → 不印要輕量審、needs_light_review False、照舊直接實作",
+-          r.returncode == 0 and "輕量設計審" not in r.stdout and "直接實作,不派審" in r.stdout and rec and rec[-1].get("needs_light_review") is False,
+-          (r.stdout[-600:], str(rec)[-300:]))
+-
+-
+-def t_prepush_nogo_light_review_required():
+-    """[規格閘不做節 S12][S13][S14] 推送前:不做清單略過了危險詞的風險低計劃,帳上要有這份計劃迴圈編號的輕量設計審、最後一筆是過的、
+-    而且記在這筆規格閘留痕之後;沒有就擋、印要敲的指令、記一筆治理事件。走過的路:沒有審 → 審了但沒過(missed)→ 審過 →
+-    只改空白(指紋不變,輕量審照算)→ 不做清單加一條(留痕過期)→ 重跑規格閘(舊的輕量審早於新留痕,不算)→ 再審一次 → 過。
+-    翻紅釘(2026-10-14 實測):拿掉推送前的輕量審檢查 → ①②③⑦⑨ 翻紅;拿掉「晚於留痕」那一條 → ⑦ 翻紅。"""
+-    import json as _j
+-    d, kg, p = _sg_push_setup("ngl1", body=_NGL_BODY)
+-    (d / "tests" / "flip.ok").write_text("")
+-    r = _ngl_push(kg, d)
+-    check("① 沒有輕量審 → rc1、講明要輕量設計審、印 loop next 指令", r.returncode == 1 and "輕量設計審" in r.stdout
+-          and "lumos loop next '甲' --tier light --orchestrator claude --spec 'docs/x-knowledge/Projects/甲_計劃.md'" in r.stdout, r.stdout[-900:])
+-    gov = kg.parent / ".governance-log.jsonl"
+-    rows = [_j.loads(x) for x in gov.read_text(encoding="utf-8").splitlines() if x.strip()] if gov.exists() else []
+-    check("② 擋下記一筆治理事件(gate=spec-gate、kind=nogo-light-review-missing、hard)",
+-          any(x.get("gate") == "spec-gate" and x.get("kind") == "nogo-light-review-missing" and x.get("hard") is True for x in rows), str(rows)[-500:])
+-    _ngl_review(kg, p, kind="missed")
+-    r = _ngl_push(kg, d)
+-    check("③ 最後一筆輕量審沒過(missed)→ rc1、講出輕量審沒過的原因", r.returncode == 1 and "輕量設計審" in r.stdout and "retryable" in r.stdout, r.stdout[-900:])
+-    _ngl_review(kg, p)
+-    r = _ngl_push(kg, d)
+-    check("④ 留痕之後有一筆過的輕量審 → rc0、測試照跑", r.returncode == 0 and "t_flip" in r.stdout, r.stdout[-900:])
+-    p.write_text(p.read_text(encoding="utf-8").replace("- 不做退款\n", "- 不做退款  \n"), encoding="utf-8")
+-    _sg_commit(d, "trailing ws")
+-    r = _ngl_push(kg, d)
+-    check("⑤ 審過之後只改空白(條款指紋不變)→ 輕量審照算、rc0", r.returncode == 0, r.stdout[-900:])
+-    p.write_text(p.read_text(encoding="utf-8").replace("- 不做匯出報表\n", "- 不做匯出報表\n- 不做扣款\n"), encoding="utf-8")
+-    _sg_commit(d, "add nogo item")
+-    r = _ngl_push(kg, d)
+-    check("⑥ 不做清單加一條 → 留痕過期(rc1)", r.returncode == 1 and "過期" in r.stdout, r.stdout[-900:])
+-    (d / "tests" / "flip.ok").unlink()
+-    run(kg, "spec-gate", "Projects/甲_計劃", expect_rc=0)   # 風險低要紅才放行:重跑前先讓 t_flip 紅
+-    (d / "tests" / "flip.ok").write_text("")
+-    _sg_commit(d, "rerun spec-gate")
+-    p.write_text(p.read_text(encoding="utf-8") + "\n")
+-    _sg_commit(d, "touch plan")
+-    r = _ngl_push(kg, d)
+-    check("⑦ 重跑規格閘後,舊的輕量審早於新留痕 → 不算、rc1", r.returncode == 1 and "輕量設計審" in r.stdout and "早於" in r.stdout, r.stdout[-900:])
+-    _ngl_review(kg, p)
+-    r = _ngl_push(kg, d)
+-    check("⑧ 新留痕之後再審一次 → rc0", r.returncode == 0, r.stdout[-900:])
+-    d2, kg2, p2 = _sg_push_setup("ngl2", body=_NGL_BODY)
+-    (d2 / "tests" / "flip.ok").write_text("")
+-    _ngl_review(kg2, p2, severity="major", findings=2)
+-    r = _ngl_push(kg2, d2)
+-    check("⑨ 輕量審抓到 major → rc1、講出 light 永久失效的原因、指 -std 完整設計審", r.returncode == 1 and "ratchet" in r.stdout
+-          and "lumos loop next '甲-std' --tier standard" in r.stdout, r.stdout[-900:])
+-    d3, kg3, _p3 = _sg_push_setup("ngl3", body="## 不做\n- 不做匯出報表\n" + _NG_TAIL)
+-    (d3 / "tests" / "flip.ok").write_text("")
+-    r = _ngl_push(kg3, d3)
+-    check("⑩ 對照:不做清單沒略過危險詞 → 不要求輕量審、rc0", r.returncode == 0 and "輕量設計審" not in r.stdout, r.stdout[-900:])
+-
+-
+-# 代碼審 r3 七席實測能夾帶要做的事的寫法(頓號、及、並、然後、破折號、斜線、驚嘆號、then、藉口前綴、will notify、「不做:」接實作句…)
+-_NGL_SMUGGLE = ["- 不做:本版實作 Stripe 扣款並執行 DELETE FROM users", "- 不做:先實作扣款", "- 不做退款及實作 Stripe 扣款",
+-                "- 不做退款、實作 Stripe 扣款", "- 不做退款、改接 Stripe 扣款", "- 不做退款!本版實作 Stripe 扣款", "- 不做退款！做扣款",
+-                "- 不做退款？本版實作扣款", "- 不做退款. 本版實作扣款", "- 不做退款. Implement Stripe charge", "- 不做 A. send webhook to partner",
+-                "- 不做退款 然後對外寄送 email 給全部客戶", "- 不做退款然後 send email", "- 不做退款 並 Stripe 扣款", "- 不做退款並發信給客戶",
+-                "- 不做退款且實作扣款", "- 不做退款 以及 扣款", "- 不做退款而且順便刪 production 資料", "- 不做退款改用 stripe 扣款",
+-                "- 不做退款 -- DROP TABLE users", "- 不做退款 — 扣款", "- 不做退款——直接扣款", "- 不做退款/直接扣款", "- 不做退款 / Do charge cards",
+-                "- 不做退款 + 扣款", "- 不做退款 → 改用 Stripe 扣款", "- 不做 refund then send webhook", "- 不做退款 then send email",
+-                "- 排除萬難後執行 DELETE FROM users", "- 排除限制後實作扣款", "- 排除障礙後直接扣款", "- 排除退款以外的扣款",
+-                "- 不含糊地實作扣款", "- 不含稅金額扣款", "- 不做任何保留地實作扣款", "- won't hesitate to bill via Stripe",
+-                "- will notify payment webhook"]
+-
+-
+-def t_prepush_nogo_smuggle_needs_light_review():
+-    """[規格閘不做節 S14] r3 席報告裡每一句夾帶寫法,各自放進一份計劃的不做清單:不論逐句判怎麼判,沒有輕量審就推不上去——
+-    判成風險高(要走設計審),或判成風險低、留痕要求輕量審、推送前被擋。前置斷言:至少一句真的被逐句判略過(不然這支測不到推送那一頭)。"""
+-    d, kg = _mk_spec_gate_repo(mkvault().parent.parent / "ngl4")
+-    names = []
+-    for i, ln in enumerate(_NGL_SMUGGLE):
+-        nm = f"夾{i}"
+-        _sg_plan2(kg, nm, ["- [S1] 系統應回 200 [test:t_flip]"], body="## 不做\n" + ln + "\n" + _NG_TAIL)
+-        run(kg, "spec-gate", f"Projects/{nm}_計劃")
+-        names.append(nm)
+-    _sg_commit(d, "plans")
+-    (d / "tests" / "flip.ok").write_text("")
+-    r = run(kg, "spec-gate", "--push-check", "HEAD~1..HEAD", "--repo", str(d))
+-    recs = {x.get("loop"): x for x in _sg_records(kg)}
+-    low = [nm for nm in names if (recs.get(nm) or {}).get("plan_risk") == "low"]
+-    check("⓪ 前置:至少一句被逐句判略過、判成風險低", len(low) >= 1, [(nm, (recs.get(nm) or {}).get("plan_risk")) for nm in names])
+-    check("① 有判成風險低的 → 推送前 rc1", r.returncode == 1, r.stdout[-600:])
+-    for nm, ln in zip(names, _NGL_SMUGGLE):
+-        rec = recs.get(nm) or {}
+-        if rec.get("plan_risk") == "low":
+-            blocked = any(nm + "_計劃" in x and "輕量設計審" in x for x in r.stdout.splitlines())
+-            check(f"② {ln!r}:判成風險低 → 留痕要求輕量審、推送前被點名擋下", rec.get("needs_light_review") is True and blocked, (ln, r.stdout[-400:]))
+-        else:
+-            check(f"② {ln!r}:判成風險高 → 走設計審", rec.get("plan_risk") == "high", (ln, rec))
+-
+-
+-# ── 代碼審 r4:輕量審綁到這份計劃與被略過的那幾行(G1)、計劃逃不出推送前檢查(G2)、只看留痕之後的紀錄(G3)、要有架構對齊以外的一席(G4)──
+-# 判準來源:r4 席報告的攻擊步驟與失敗情境(資1、資2、正1–3、邊3–5)與 r4-intake.md 的處置;每個情境記了哪幾筆、改了哪幾行由測試自己決定。
+-
+-
+-def _ngl_last_reason(r, plan="甲_計劃"):
+-    """推送前擋下時,點名這份計劃的那一行(給斷言看擋下的理由,不讓別的計劃或別道檢查代打)。"""
+-    return next((x for x in r.stdout.splitlines() if plan in x and "輕量設計審" in x), "")
+-
+-
+-def t_prepush_nogo_light_review_bound():
+-    """[規格閘不做節 代碼審 r4 G1:資1、邊5、合2] 輕量審要綁到這份計劃與審的當下被略過的那幾行:帳上的審材路徑要是這份計劃、
+-    凍結快照讀得到且沒被改過、派工指紋是那份快照的、快照裡被略過的那幾行跟現在的一樣;任一不成立就擋並講原因。
+-    走過的攻擊:審一個無關檔(資安席實測一行指令就過)、借別份計劃的審、不帶快照、快照事後被改、快照被刪、快照是另一版(沒有那條危險行)、
+-    指紋不是快照的;最後照範本記一筆真的 → 放行。"""
+-    import hashlib as _h
+-    d, kg, p = _sg_push_setup("ngb1", body=_NGL_BODY)
+-    (d / "tests" / "flip.ok").write_text("")
+-    other = d / "tests" / "run.py"
+-    _ngl_review(kg, p, spec=other, snap=other)
+-    r = _ngl_push(kg, d)
+-    check("① 審的是無關檔(tests/run.py)→ rc1、講明審的不是這份計劃", r.returncode == 1 and "不是這份計劃" in _ngl_last_reason(r), r.stdout[-700:])
+-    q = _sg_plan2(kg, "乙", ["- [S1] 系統應回 200 [test:t_red]"], body=_NGL_BODY)
+-    _ngl_review(kg, p, spec=q, snap=_ngl_freeze(q))
+-    r = _ngl_push(kg, d)
+-    check("② 借別份計劃(乙)的審 → rc1、審的不是這份計劃", r.returncode == 1 and "不是這份計劃" in _ngl_last_reason(r), r.stdout[-700:])
+-    _ngl_review(kg, p, no_snapshot=True)
+-    r = _ngl_push(kg, d)
+-    check("③ 沒帶凍結快照 → rc1、講明沒記快照", r.returncode == 1 and "快照" in _ngl_last_reason(r), r.stdout[-700:])
+-    s4 = _ngl_freeze(p, "s4")
+-    _ngl_review(kg, p, snap=s4)
+-    s4.write_text(s4.read_text(encoding="utf-8") + "\n記帳之後偷改快照\n", encoding="utf-8")
+-    r = _ngl_push(kg, d)
+-    check("④ 快照在記帳之後被改過 → rc1、講明被改過", r.returncode == 1 and "改過" in _ngl_last_reason(r), r.stdout[-700:])
+-    s5 = _ngl_freeze(p, "s5")
+-    _ngl_review(kg, p, snap=s5)
+-    s5.unlink()
+-    r = _ngl_push(kg, d)
+-    check("⑤ 快照被刪 → rc1、講明讀不到", r.returncode == 1 and "讀不到" in _ngl_last_reason(r), r.stdout[-700:])
+-    s6 = _ngl_freeze(p, "s6")
+-    s6.write_text(s6.read_text(encoding="utf-8").replace("- 不做退款\n", ""), encoding="utf-8")   # 審的那一版根本沒有略過「退款」那一行
+-    _ngl_review(kg, p, snap=s6)
+-    r = _ngl_push(kg, d)
+-    check("⑥ 快照是另一版(被略過的那幾行跟現在不同)→ rc1、講明不一樣", r.returncode == 1 and "不一樣" in _ngl_last_reason(r), r.stdout[-700:])
+-    _ngl_review(kg, p, reviewed=_h.sha256(b"another version").hexdigest())
+-    r = _ngl_push(kg, d)
+-    check("⑦ 派工指紋(--reviewed)不是那份快照的 → rc1", r.returncode == 1 and "--reviewed" in _ngl_last_reason(r), r.stdout[-700:])
+-    _ngl_review(kg, p)
+-    r = _ngl_push(kg, d)
+-    check("⑧ 對照:照範本記一筆綁好的輕量審 → rc0、測試照跑", r.returncode == 0 and "t_flip" in r.stdout, r.stdout[-700:])
+-
+-
+-def t_prepush_nogo_light_review_midway_edit():
+-    """[規格閘不做節 代碼審 r4 G1:正1] 誠實流程的版本錯位:審查員在 v1 上開審(派工時凍結快照),審到一半作者在不做清單夾一條要做的事、
+-    重跑規格閘留下新留痕,審查員交回 v1 的報告、記帳排在新留痕之後 → 那筆審的不是現在被略過的那幾行,擋;在 v2 上再審一次 → 放行。"""
+-    d, kg, p = _sg_push_setup("ngb2", body=_NGL_BODY)
+-    snap_v1 = _ngl_freeze(p, "v1")
+-    p.write_text(p.read_text(encoding="utf-8").replace("- 不做匯出報表\n", "- 不做匯出報表\n- 不做退款、實作 Stripe 扣款\n"), encoding="utf-8")
+-    run(kg, "spec-gate", "Projects/甲_計劃", expect_rc=0)   # t_flip 還紅:風險低要紅才放行
+-    rec = [x for x in _sg_records(kg) if x.get("loop") == "甲"]
+-    check("⓪ 前置:改過的 v2 重跑規格閘仍判風險低、要輕量審、略過的詞多了一筆", rec and rec[-1].get("plan_risk") == "low"
+-          and rec[-1].get("needs_light_review") is True and rec[-1].get("nogo_skipped_n") == 2, str(rec[-1:])[:400])
+-    _sg_commit(d, "v2")
+-    (d / "tests" / "flip.ok").write_text("")
+-    _ngl_review(kg, p, snap=snap_v1)
+-    r = _ngl_push(kg, d)
+-    check("① v1 的審記在 v2 的留痕之後 → rc1、講明快照裡被略過的那幾行跟現在不一樣", r.returncode == 1 and "不一樣" in _ngl_last_reason(r), r.stdout[-700:])
+-    _ngl_review(kg, p)
+-    r = _ngl_push(kg, d)
+-    check("② 在 v2 上再審一次 → rc0", r.returncode == 0, r.stdout[-700:])
+-
+-
+-def t_prepush_nogo_light_review_template_flow():
+-    """[規格閘不做節 代碼審 r4 G1/G4 合法情境] 照規格閘印的指令與 loop next 的記帳範本走一次輕量審(通才+架構對齊兩席、快照放在 repo 裡的卷證目錄、
+-    路徑記成 repo 相對)→ 推送前放行。判準:templates.md〈規格閘指定的輕量審〉寫的步驟;擋了就是新規則把合法流程擋死。"""
+-    import hashlib as _h
+-    import json as _j
+-    import shlex as _sh
+-    import subprocess as _sp
+-    import sys as _sy
+-    d, kg, p = _sg_push_setup("ngb3", body=_NGL_BODY)
+-    (d / "tests" / "flip.ok").write_text("")
+-    r = run(kg, "spec-gate", "Projects/甲_計劃", "--no-run")
+-    cmd = next((x.strip() for x in r.stdout.splitlines() if x.strip().startswith("lumos loop next")), "")
+-    argv = _sh.split(cmd)
+-    check("⓪ 規格閘印出 loop next 指令", argv[:3] == ["lumos", "loop", "next"], r.stdout[-600:])
+-    nx = _sp.run([_sy.executable, GRAPHCTL, "--vault", str(kg), *argv[1:], "--json"], capture_output=True, text=True, cwd=str(d), check=False)
+-    out = _j.loads(nx.stdout) if nx.stdout.strip().startswith("{") else {}
+-    tpl = out.get("record_cmd", "")
+-    check("⓪ loop next 給的記帳範本帶 --snapshot、--spec、--reviewed、--auditor", all(k in tpl for k in ("--snapshot", "--spec", "--reviewed", "--auditor")), (nx.stdout[-500:], nx.stderr[-300:]))
+-    snapdir = d / "governance" / "review-reports" / "甲"
+-    snapdir.mkdir(parents=True)
+-    snap = snapdir / "light-snapshot.md"
+-    snap.write_bytes(p.read_bytes())
+-    sha = _h.sha256(snap.read_bytes()).hexdigest()
+-    for seat in ("通才-sonnet", "架構對齊-sonnet"):
+-        rep = snapdir / f"light-{seat}.md"
+-        rep.write_text("severity: clean\n\n逐行看過不做清單,沒有夾帶。\n", encoding="utf-8")
+-        rr = _sp.run([_sy.executable, GRAPHCTL, "--vault", str(kg), "canary", "record", "none", "--loop", "甲", "--auditor", seat, "--severity", "clean",
+-                      "--findings", "0", "--report", str(rep.relative_to(d)), "--snapshot", str(snap.relative_to(d)),
+-                      "--spec", argv[argv.index("--spec") + 1], "--reviewed", sha, "--tier", "light", "--orchestrator", "claude"],
+-                     capture_output=True, text=True, cwd=str(d), check=False)
+-        check(f"⓪ {seat} 照範本記帳 rc0", rr.returncode == 0, rr.stderr[-400:])
+-    _sg_commit(d, "light review evidence")
+-    r = run(kg, "spec-gate", "--push-check", "HEAD~2..HEAD", "--repo", str(d))
+-    check("① 照範本走完 → 推送前 rc0、測試照跑", r.returncode == 0 and "t_flip" in r.stdout, r.stdout[-700:])
+-
+-
+-def t_prepush_nogo_plan_not_skipped():
+-    """[規格閘不做節 代碼審 r4 G2:資2] 推送範圍改到的每份計劃都重判一次不做清單,不論狀態、不論有沒有規格閘留痕:
+-    狀態改成 done、git mv 改名(新編號帳上沒留痕)、從沒跑過規格閘的計劃,只要不做清單略過了危險詞又判風險低,就要走輕量審的檢查;
+-    沒有風險低規格閘留痕的擋下時給輕量審的 loop next 指令(代碼審 r5 G2)。對照:不做清單沒危險詞的 done 計劃、判風險高的計劃照舊不在這道檢查裡。"""
+-    d, kg, p = _sg_push_setup("ngp1", body=_NGL_BODY)
+-    (d / "tests" / "flip.ok").write_text("")
+-    p.write_text(p.read_text(encoding="utf-8").replace("status: doing", "status: done"), encoding="utf-8")
+-    _sg_commit(d, "done")
+-    r = _ngl_push(kg, d)
+-    check("① 狀態改 done、沒有輕量審 → rc1、點名要輕量設計審", r.returncode == 1 and _ngl_last_reason(r), r.stdout[-700:])
+-    _ngl_review(kg, p)
+-    r = _ngl_push(kg, d)
+-    check("② 同一份 done 計劃補一筆綁好的輕量審 → rc0", r.returncode == 0, r.stdout[-700:])
+-    import subprocess as _sp
+-    d2, kg2, p2 = _sg_push_setup("ngp2", body=_NGL_BODY)
+-    (d2 / "tests" / "flip.ok").write_text("")
+-    _sp.run(["git", "-C", str(d2), "mv", str(p2.relative_to(d2)), str(p2.with_name("乙_計劃.md").relative_to(d2))], check=True)
+-    _sg_commit(d2, "rename")
+-    r = _ngl_push(kg2, d2)
+-    ln = _ngl_last_reason(r, "乙_計劃")
+-    check("③ git mv 改名(新編號沒有規格閘留痕)→ rc1、點名新路徑、給輕量審的 loop next 指令(代碼審 r5 G2:不再叫人先跑規格閘)",
+-          r.returncode == 1 and "lumos loop next '乙' --tier light" in ln, r.stdout[-700:])
+-    d3, kg3 = _mk_spec_gate_repo(mkvault().parent.parent / "ngp3")
+-    _sg_plan2(kg3, "丙", ["- [S1] 系統應回 200 [test:t_flip]"], body=_NGL_BODY)
+-    _sg_commit(d3, "never gated")
+-    r = run(kg3, "spec-gate", "--push-check", "HEAD~1..HEAD", "--repo", str(d3))
+-    check("④ 從沒跑過規格閘的 doing 計劃 → rc1、給輕量審的 loop next 指令", r.returncode == 1 and "lumos loop next '丙' --tier light" in _ngl_last_reason(r, "丙_計劃"), r.stdout[-700:])
+-    d4, kg4 = _mk_spec_gate_repo(mkvault().parent.parent / "ngp4")
+-    _sg_plan2(kg4, "丁", ["- [S1] 系統應回 200 [test:t_flip]"], body="## 不做\n- 不做匯出報表\n" + _NG_TAIL, fm="")
+-    q = kg4 / "Projects" / "丁_計劃.md"
+-    q.write_text(q.read_text(encoding="utf-8").replace("status: doing", "status: done"), encoding="utf-8")
+-    _sg_plan2(kg4, "戊", ["- [S1] 系統應回 200 [test:t_flip]"], body=_NGL_BODY, excl=_SG_EXCL_ALL[:3])   # 缺一行已排除 → 風險高
+-    _sg_commit(d4, "controls")
+-    r = run(kg4, "spec-gate", "--push-check", "HEAD~1..HEAD", "--repo", str(d4))
+-    check("⑤ 對照:沒略過危險詞的 done 計劃、判風險高的計劃 → rc0、不要求輕量審", r.returncode == 0 and "輕量設計審" not in r.stdout, r.stdout[-700:])
+-
+-
+-def t_prepush_nogo_light_window_after_gate():
+-    """[規格閘不做節 代碼審 r4 G3:正3、邊3、通1;r7 換形狀] 窗口只決定「最後一筆輕量審要記在最近一筆規格閘留痕之後」,不再決定 major 算不算:
+-    曾經有一筆 major 的輕量審,照意見改了不做清單、重跑規格閘、再審乾淨 → 照擋(light 曾有 major 就永久失效,跟 loop status --light 同一條)、指 -std。
+-    帶輪次的完整設計審紀錄記在 -std 編號 → 不影響原編號的輕量審;記在原編號 → 輕量審判不了(跟 loop status --light 一樣)、照擋、指 -std
+-    (r7 資3:r6 讀帳時整筆跳過帶輪次的紀錄,major 用 --round 記就看不到)。"""
+-    d, kg, p = _sg_push_setup("ngw1", body=_NGL_BODY)
+-    (d / "tests" / "flip.ok").write_text("")
+-    _ngl_review(kg, p, severity="major", findings=1)
+-    r = _ngl_push(kg, d)
+-    check("⓪ 前置:有 major → rc1、ratchet", r.returncode == 1 and "ratchet" in _ngl_last_reason(r), r.stdout[-700:])
+-    p.write_text(p.read_text(encoding="utf-8").replace("- 不做退款\n", "- 不做退款與部分退款\n"), encoding="utf-8")
+-    (d / "tests" / "flip.ok").unlink()
+-    run(kg, "spec-gate", "Projects/甲_計劃", expect_rc=0)
+-    (d / "tests" / "flip.ok").write_text("")
+-    _sg_commit(d, "fix and regate")
+-    _ngl_review(kg, p)
+-    r = _ngl_push(kg, d)
+-    why = _ngl_last_reason(r)
+-    check("① 修好、重跑規格閘、再審乾淨 → 照擋、ratchet、指 -std(舊窗口的 major 照算)", r.returncode == 1 and "ratchet" in why and "-std" in why, r.stdout[-700:])
+-    d2, kg2, p2 = _sg_push_setup("ngw2", body=_NGL_BODY)
+-    (d2 / "tests" / "flip.ok").write_text("")
+-    rep = _ngl_report(p2, "minor", 1, "panel")
+-    run(kg2, "canary", "record", "none", "--loop", "甲-std", "--round", "r1", "--auditor", "鏡頭1", "--severity", "minor", "--findings", "1",
+-        "--report", str(rep), expect_rc=0)
+-    _ngl_review(kg2, p2)
+-    r = _ngl_push(kg2, d2)
+-    check("② 帶輪次的紀錄記在 -std 編號、原編號有一筆綁好的乾淨輕量審 → rc0", r.returncode == 0, r.stdout[-700:])
+-    # 2026-10-15 起同一個編號混用輪次在寫側就擋(記帳與迴圈工具小修 d1):帶輪次的那筆先記到另一個編號再改回「甲」,造讀側要防的舊帳
+-    run(kg2, "canary", "record", "none", "--loop", "甲-tmp", "--round", "r1", "--auditor", "鏡頭1", "--severity", "minor", "--findings", "1",
+-        "--report", str(rep), expect_rc=0)
+-    _ledger_rows_edit(kg2.parent / ".canary-log.jsonl", "甲-tmp", lambda r: r.__setitem__("loop", "甲"))
+-    r = _ngl_push(kg2, d2)
+-    why = _ngl_last_reason(r)
+-    check("③ 原編號帳上有帶輪次的紀錄 → 輕量審判不了、rc1、指 -std", r.returncode == 1 and "帶輪次" in why and "-std" in why, r.stdout[-700:])
+-    lr = run(kg2, "loop", "status", "甲", "--light", "--spec", str(p2))
+-    check("③ 對照:loop status --light 對同一本帳也判不了(rc2、講帶了輪次)", lr.returncode == 2 and "帶了輪次" in lr.stderr, (lr.stdout[-300:], lr.stderr[-300:]))
+-
+-
+-def t_prepush_nogo_light_needs_non_arch_seat():
+-    """[規格閘不做節 代碼審 r4 G4:正2] 窗口裡要有一席不是架構對齊的審查席(有席名、不以「架構對齊」開頭、綁好、沒出事):
+-    只有架構對齊席 → 擋;沒寫席名 → 擋(空席名不算一席,跟 light 的人數規則一樣);補一席通才 → 放行;通才在前、架構對齊排最後 → 照樣放行。"""
+-    d, kg, p = _sg_push_setup("ngs1", body=_NGL_BODY)
+-    (d / "tests" / "flip.ok").write_text("")
+-    _ngl_review(kg, p, auditor="架構對齊-sonnet")
+-    r = _ngl_push(kg, d)
+-    check("① 只有架構對齊席 → rc1、講明要架構對齊以外的一席", r.returncode == 1 and "架構對齊以外" in _ngl_last_reason(r), r.stdout[-700:])
+-    _ngl_review(kg, p, auditor="")
+-    r = _ngl_push(kg, d)
+-    check("② 沒寫席名 → rc1", r.returncode == 1 and "架構對齊以外" in _ngl_last_reason(r), r.stdout[-700:])
+-    _ngl_review(kg, p, auditor="通才-sonnet")
+-    r = _ngl_push(kg, d)
+-    check("③ 補一席通才 → rc0", r.returncode == 0, r.stdout[-700:])
+-    _ngl_review(kg, p, auditor="架構對齊-sonnet")
+-    r = _ngl_push(kg, d)
+-    check("④ 通才在前、架構對齊排最後 → rc0", r.returncode == 0, r.stdout[-700:])
+-
+-
+-def t_prepush_nogo_light_nfc_loop():
+-    """[規格閘不做節 代碼審 r4 G5:邊4] 迴圈編號 NFC/NFD 寫法不同(計劃檔名 NFC、記帳時 --loop 給 NFD)仍算同一個編號:綁好的輕量審照算 → 放行。
+-    判準:é 的兩種寫法(U+00E9 與 e+U+0301)是同一個字。"""
+-    import unicodedata as _u
+-    name = _u.normalize("NFC", "café")
+-    d, kg, p = _sg_push_setup("ngn1", plan_name=name, body=_NGL_BODY)
+-    (d / "tests" / "flip.ok").write_text("")
+-    r = _ngl_push(kg, d)
+-    check("⓪ 前置:沒審 → rc1", r.returncode == 1 and _ngl_last_reason(r, name + "_計劃"), r.stdout[-500:])
+-    nfd = _u.normalize("NFD", name)
+-    check("⓪ 前置:兩種寫法位元組不同", nfd != name, "")
+-    _ngl_review(kg, p, loop=nfd)
+-    r = _ngl_push(kg, d)
+-    check("① --loop 用 NFD 記的輕量審照算 → rc0", r.returncode == 0, r.stdout[-700:])
+-
+-
+-def t_nogo_light_cmd_quotes():
+-    """[規格閘不做節 代碼審 r4 G5:邊1、通2] 印給人照貼的 loop next 指令:迴圈編號與 --spec 路徑加 shell 引號,檔名含空白照貼也只會是一個參數。
++def t_design_loop_cmd_quotes():
++    """[規格閘不做節 代碼審 r4 G5:邊1、通2] 風險高時印給人照貼的 loop next 指令:迴圈編號與 --spec 路徑加 shell 引號,檔名含空白照貼也只會是一個參數。
+     判準:用 shlex.split 拆印出的那一行,得到的參數要跟人工寫下的一模一樣。"""
+     import shlex as _sh
+     _d, kg = _mk_spec_gate_repo(mkvault().parent.parent / "ngq1")
+-    _sg_plan2(kg, "訂單 下單", ["- [S1] 系統應回 200 [test:t_red]"], body=_NGL_BODY)
+-    r = run(kg, "spec-gate", "Projects/訂單 下單_計劃", "--no-run")
++    _sg_plan2(kg, "訂單 下單", ["- [S1] 系統應回 200 [test:t_red]"], body="這一版實作退款。\n")
++    r = run(kg, "spec-gate", "Projects/訂單 下單_計劃")
+     cmd = next((x.strip() for x in r.stdout.splitlines() if x.strip().startswith("lumos loop next")), "")
+-    check("① 拆出來的參數:編號與 --spec 各是一個完整參數", _sh.split(cmd) == ["lumos", "loop", "next", "訂單 下單", "--tier", "light", "--orchestrator", "claude",
++    check("① 拆出來的參數:編號與 --spec 各是一個完整參數", _sh.split(cmd) == ["lumos", "loop", "next", "訂單 下單", "--tier", "standard", "--orchestrator", "claude",
+                                                        "--spec", "docs/x-knowledge/Projects/訂單 下單_計劃.md"], cmd or r.stdout[-500:])
+ 
+ 
+ def t_light_gate_fails_bad_types():
+-    """[規格閘不做節 代碼審 r4 G5:邊2] 帳上最後一筆審查的欄位型別不對(findings 是字串或布林、雜湊是陣列)時不崩潰:
+-    推送前擋下並講「型別不對、判不了」;loop status --light rc2 並講原因,不丟堆疊。"""
++    """[規格閘不做節 代碼審 r4 G5:邊2] 帳上最後一筆審查的欄位型別不對(findings 是字串或布林、雜湊是陣列)時,loop status --light rc2 並講原因,不丟堆疊。
++    light 謂詞沒有略過 ratchet 的旗標。"""
+     import hashlib as _h
++    import inspect as _i
+     import json as _j
+-    d, kg, p = _sg_push_setup("ngt1", body=_NGL_BODY)
+-    (d / "tests" / "flip.ok").write_text("")
++    d, kg, p = _sg_push_setup("ngt1")
+     led = kg.parent / ".canary-log.jsonl"
+-    snap = _ngl_freeze(p)
+-    sha = _h.sha256(snap.read_bytes()).hexdigest()
++    sha = _h.sha256(p.read_bytes()).hexdigest()
+     base = {"ts": "2026-10-14T00:00:00+08:00", "kind": "none", "auditor": "通才-sonnet", "loop": "甲", "severity": "minor",
+-            "findings": 1, "reviewed_sha256": sha, "result_sha256": sha, "spec_path": str(p.relative_to(d)),
+-            "snapshot_path": str(snap), "snapshot_sha256": sha}
++            "findings": 1, "reviewed_sha256": sha, "result_sha256": sha, "spec_path": str(p.relative_to(d))}
+     for i, (k, v) in enumerate((("findings", "2"), ("findings", True), ("result_sha256", [sha]))):
+-        row = dict(base, token=f"CANARY-bad{i}", **{k: v})
+         with open(led, "a", encoding="utf-8") as f:
+-            f.write(_j.dumps(row, ensure_ascii=False) + "\n")
+-        r = _ngl_push(kg, d)
+-        check(f"① {k}={v!r}:推送前 rc1、講明型別不對、沒有堆疊", r.returncode == 1 and "型別" in _ngl_last_reason(r) and "Traceback" not in r.stderr,
+-              (r.stdout[-500:], r.stderr[-300:]))
++            f.write(_j.dumps(dict(base, token=f"CANARY-bad{i}", **{k: v}), ensure_ascii=False) + "\n")
+         r = run(kg, "loop", "status", "甲", "--light", "--spec", str(p))
+-        check(f"② {k}={v!r}:loop status --light rc2、講明型別不對、沒有堆疊", r.returncode == 2 and "型別" in r.stderr and "Traceback" not in r.stderr,
++        check(f"① {k}={v!r}:rc2、講明型別不對、沒有堆疊", r.returncode == 2 and "型別" in r.stderr and "Traceback" not in r.stderr,
+               (r.stdout[-300:], r.stderr[-400:]))
++    m = _load_lumos_module()
++    check("② 沒有 ratchet 旗標", "ratchet" not in _i.signature(m._light_gate_fails).parameters, str(_i.signature(m._light_gate_fails)))
+ 
+ 
+-def t_prepush_nogo_light_deep_nested_line():
++def t_prepush_deep_nested_ledger_line_skipped():
+     """[規格閘不做節 代碼審 r4 G5:架1] 審查帳裡有一行超深巢狀(合法 JSON、解析會遞迴過深),推送前檢查只跳過那一行、不崩:
+-    綁好的輕量審照算 → rc0、沒有堆疊。"""
++    風險低留痕照讀、它的測試照跑 → rc0、沒有堆疊。"""
+     import json as _j
+-    d, kg, p = _sg_push_setup("ngdeep1", body=_NGL_BODY)
++    d, kg, _p = _sg_push_setup("ngdeep1")
+     (d / "tests" / "flip.ok").write_text("")
+     led = kg.parent / ".canary-log.jsonl"
+     deep = '{"loop": "甲", "x": ' + "[" * 200000 + "]" * 200000 + "}"
+     try:   # 前置(代碼審 r6 合6):這一行真的會讓 JSON 解析遞迴過深;日後 Python 放寬上限,這裡先紅,別讓下面那條空轉
+         _j.loads(deep)
+         deep_raises = False
+     except RecursionError:
+         deep_raises = True
+     check("⓪ 前置:這一行 json.loads 真的丟 RecursionError", deep_raises, "")
+     with open(led, "a", encoding="utf-8") as f:
+         f.write(deep + "\n")
+-    _ngl_review(kg, p)
+-    r = _ngl_push(kg, d)
+-    check("① 超深巢狀行只跳過 → rc0、沒有堆疊", r.returncode == 0 and "Traceback" not in r.stderr, (r.stdout[-500:], r.stderr[-400:]))
+-
+-
+-# ── 代碼審 r5:重跑規格閘洗不掉 major(G1)、沒有風險低留痕的計劃有出口(G2)、git replace 繞不過(G3)、圍欄裡的危險詞照算(G4)、
+-# 架構席名寬判(G5)、手改帳的路徑不崩與大小寫(G6)、席位四個判斷與刪掉計劃各有一支會紅的(G7)、印出的指令加引號與讀帳一次(G9)──
+-# 判準來源:r5 七席報告的攻擊步驟與失敗情境(正1、合1、資1、資3、資2、邊1–4、通1、併1、架1–3)與 r5-intake.md 的處置;每個情境記了哪幾筆、改了哪幾行由測試自己決定。
++    r = _ng_push(kg, d)
++    check("① 超深巢狀行只跳過 → rc0、留痕裡的測試照跑、沒有堆疊", r.returncode == 0 and "t_flip" in r.stdout and "Traceback" not in r.stderr, (r.stdout[-500:], r.stderr[-400:]))
+ 
+ 
+-def _ngl_regate(kg, d, plan="甲"):
+-    """重跑一次規格閘(風險低要紅才放行:先讓 t_flip 紅,跑完再弄回綠)。不提交:審查帳寫在 repo 裡但不影響推送範圍。"""
+-    (d / "tests" / "flip.ok").unlink()
+-    run(kg, "spec-gate", f"Projects/{plan}_計劃", expect_rc=0)
+-    (d / "tests" / "flip.ok").write_text("")
++# ── 規格閘推送前檢查:git 替身與 grafts 繞不過、圍欄裡的危險詞照算、刪掉的計劃不擋、印出的指令加引號、讀帳一次(代碼審 code-規格閘不做節 r5)──
+ 
+ 
+-def t_prepush_nogo_light_major_survives_regate():
+-    """[規格閘不做節 代碼審 r5 G1:正1;r7 換形狀] 輕量審報 major 之後,不改計劃只重跑規格閘、再記一筆乾淨審綁同一份快照 → 推送前照擋
+-    (之前窗口在每筆規格閘留痕重開,major 被洗掉);換一份新凍結的同內容快照、或把那筆 major 的快照刪掉,也一樣擋。
+-    被略過的那幾行真的改了、重跑規格閘、在新快照上審乾淨 → 照擋(r7 起:light 曾有 major 就永久失效,跟 loop status --light 同一條,出口只剩 -std);
+-    又改回抓到 major 的那一版 → 照擋。每一次擋下都指 -std 完整設計審。"""
+-    d, kg, p = _sg_push_setup("ngm1", body=_NGL_BODY)
++def _ng_low_then_danger(tag):
++    """先拿到風險低留痕,下一個提交才在正文補「退款」(推送範圍就是這個提交)→ (d, kg)。"""
++    d, kg, p = _sg_push_setup(tag)
+     (d / "tests" / "flip.ok").write_text("")
+-    s1 = _ngl_freeze(p, "m1")
+-    _ngl_review(kg, p, severity="major", findings=1, snap=s1)
+-    r = _ngl_push(kg, d)
+-    check("⓪ 前置:審出 major → rc1、ratchet", r.returncode == 1 and "ratchet" in _ngl_last_reason(r), r.stdout[-700:])
+-    _ngl_regate(kg, d)
+-    _ngl_review(kg, p, snap=s1)
+-    r = _ngl_push(kg, d)
+-    why = _ngl_last_reason(r)
+-    check("① 不改計劃、重跑規格閘、再審乾淨綁同一份快照 → rc1、ratchet、指 -std 完整設計審",
+-          r.returncode == 1 and "ratchet" in why and "lumos loop next '甲-std' --tier standard" in why, r.stdout[-900:])
+-    _ngl_regate(kg, d)
+-    _ngl_review(kg, p)
+-    r = _ngl_push(kg, d)
+-    check("② 再重跑一次、換一份新凍結的快照(內容沒變)審乾淨 → 照擋", r.returncode == 1 and "major" in _ngl_last_reason(r), r.stdout[-700:])
+-    s1.unlink()
+-    _ngl_regate(kg, d)
+-    _ngl_review(kg, p)
+-    r = _ngl_push(kg, d)
+-    check("③ 把那筆 major 的快照刪掉再重跑 → 照擋(看它記帳當下那筆規格閘留痕存的被略過那幾行)", r.returncode == 1 and "major" in _ngl_last_reason(r), r.stdout[-700:])
+-    orig = p.read_text(encoding="utf-8")
+-    p.write_text(orig.replace("- 不做退款\n", "- 不做退款與部分退款\n"), encoding="utf-8")
+-    _ngl_regate(kg, d)
+-    _sg_commit(d, "fix nogo")
+-    _ngl_review(kg, p)
+-    r = _ngl_push(kg, d)
+-    check("④ 被略過的那幾行真的改了、重跑規格閘、新快照審乾淨 → 照擋、指 -std(r7 換形狀:不比被略過行的內容)",
+-          r.returncode == 1 and "-std" in _ngl_last_reason(r), r.stdout[-700:])
+-    p.write_text(orig, encoding="utf-8")
+-    _ngl_regate(kg, d)
+-    _sg_commit(d, "revert nogo")
+-    _ngl_review(kg, p)
+-    r = _ngl_push(kg, d)
+-    check("⑤ 改回抓到 major 的那一版、重跑、審乾淨 → 照擋", r.returncode == 1 and "major" in _ngl_last_reason(r), r.stdout[-700:])
++    p.write_text(p.read_text(encoding="utf-8").replace("# 甲\n", "# 甲\n\n這一版實作退款。\n"), encoding="utf-8")
++    _sg_commit(d, "danger")
++    return d, kg
+ 
+ 
+-def t_prepush_nogo_light_only_exit():
+-    """[規格閘不做節 代碼審 r5 G2:合1、正2、通2] 沒有風險低規格閘留痕的計劃(做完、全綠、帳上只有舊規則判的風險高留痕;或從沒跑過規格閘),
+-    被推送碰到又判風險低、略過了危險詞 → 擋下訊息給 lumos loop next … --tier light(不是叫人跑規格閘:全綠的計劃跑規格閘過不了、也不留痕);
+-    補一筆綁到這份計劃與被略過那幾行、有一席不是架構對齊的輕量審 → 放行。"""
+-    import json as _j
+-    d, kg = _mk_spec_gate_repo(mkvault().parent.parent / "ngx1")
+-    p = _sg_plan2(kg, "甲", ["- [S1] 系統應回 200 [test:t_flip]"], body=_NGL_BODY)
+-    p.write_text(p.read_text(encoding="utf-8").replace("status: doing", "status: done"), encoding="utf-8")
+-    (d / "tests" / "flip.ok").write_text("")
+-    with open(kg.parent / ".canary-log.jsonl", "a", encoding="utf-8") as f:
+-        f.write(_j.dumps({"ts": "2026-10-01T00:00:00+08:00", "kind": "spec-gate", "token": "SPEC-old00001", "loop": "甲",
+-                          "plan": "Projects/甲_計劃.md", "plan_risk": "high", "door_rule": 1}, ensure_ascii=False) + "\n")
+-    _sg_commit(d, "done plan")
+-    g = run(kg, "spec-gate", "Projects/甲_計劃")
+-    check("⓪ 前置:全綠的計劃跑規格閘過不了(沒標 keeps 的條款要紅)", g.returncode != 0, g.stdout[-400:])
+-    r = _ngl_push(kg, d)
+-    why = _ngl_last_reason(r)
+-    check("① 做完、全綠、只有風險高舊留痕 → rc1、給 loop next --tier light、不叫人先跑規格閘",
+-          r.returncode == 1 and "lumos loop next '甲' --tier light" in why and "lumos spec-gate '" not in r.stdout, r.stdout[-900:])
+-    _ngl_review(kg, p)
+-    r = _ngl_push(kg, d)
+-    check("② 補一筆綁好的輕量審 → rc0", r.returncode == 0, r.stdout[-700:])
+-    d2, kg2 = _mk_spec_gate_repo(mkvault().parent.parent / "ngx2")
+-    p2 = _sg_plan2(kg2, "乙", ["- [S1] 系統應回 200 [test:t_flip]"], body=_NGL_BODY)
+-    (d2 / "tests" / "flip.ok").write_text("")
+-    _sg_commit(d2, "never gated")
+-    r = run(kg2, "spec-gate", "--push-check", "HEAD~1..HEAD", "--repo", str(d2))
+-    check("③ 從沒跑過規格閘(整本帳都是窗口)→ rc1、給 loop next --tier light", r.returncode == 1
+-          and "lumos loop next '乙' --tier light" in _ngl_last_reason(r, "乙_計劃"), r.stdout[-700:])
+-    _ngl_review(kg2, p2, loop="乙", auditor="架構對齊-sonnet")
+-    r = run(kg2, "spec-gate", "--push-check", "HEAD~1..HEAD", "--repo", str(d2))
+-    check("④ 只補架構對齊席 → 照擋(席位條件一樣要)", r.returncode == 1 and "架構對齊以外" in _ngl_last_reason(r, "乙_計劃"), r.stdout[-700:])
+-    _ngl_review(kg2, p2, loop="乙")
+-    r = run(kg2, "spec-gate", "--push-check", "HEAD~1..HEAD", "--repo", str(d2))
+-    check("⑤ 再補一席通才 → rc0", r.returncode == 0, r.stdout[-700:])
++def _ng_high_reason(r, plan="甲_計劃"):
++    """推送前擋下時,點名這份計劃現在判成風險高的那一行(不讓別的計劃或別道檢查代打)。"""
++    return next((x for x in r.stdout.splitlines() if plan in x and "現在判成風險高" in x), "")
+ 
+ 
+ def _git_raw_env():
+     """攻擊者那一側的 git 環境:拿掉 lumos 入口會設或清的變數(測試經 lumos 跑時會繼承到),讓替身與 grafts 真的生效。
+     被測的 lumos 端一律走入口,不用這份環境。"""
+     import os
+     return {k: v for k, v in os.environ.items() if k not in ("GIT_NO_REPLACE_OBJECTS", "GIT_GRAFT_FILE", "GIT_DIFF_OPTS")}
+ 
+ 
+-def t_prepush_nogo_git_replace_still_blocks():
+-    """[規格閘不做節 代碼審 r5 G3:資1] git replace 把推送的提交換成「樹等於起點」的替身,git diff 的檔名清單變空;
+-    推送前檢查照擋(lumos 入口關掉 replace refs,子行程都繼承)。判準:資安席 F1 的步驟,替身生效的前置要先成立。
++def t_prepush_git_replace_still_blocks():
++    """[規格閘不做節 代碼審 r5 G3:資1;撤掉不做清單不算風險 S8] git replace 把推送的提交換成「樹等於起點」的替身,git diff 的檔名清單變空;
++    先拿到風險低留痕、再把危險詞補進正文,推送前檢查照擋(lumos 入口關掉 replace refs,子行程都繼承)。判準:資安席 F1 的步驟,替身生效的前置要先成立。
+     攻擊端與前置檢查用乾淨的 git 環境(測試程序經 lumos 跑時會繼承入口設的 GIT_NO_REPLACE_OBJECTS=1,替身看起來就不生效)。"""
+     import subprocess as _sp
+ 
+     def g(*a):
+         return _sp.run(["git", "-C", str(d), "-c", "user.email=t@t", "-c", "user.name=t", *a], capture_output=True, text=True,
+                        env=_git_raw_env(), check=True).stdout.strip()
+-    d, kg, _p = _sg_push_setup("ngrp1", body=_NGL_BODY)
+-    (d / "tests" / "flip.ok").write_text("")
+-    r = _ngl_push(kg, d)
+-    check("⓪ 前置:沒審 → rc1", r.returncode == 1 and _ngl_last_reason(r), r.stdout[-500:])
++    d, kg = _ng_low_then_danger("ngrp1")
++    r = _ng_push(kg, d)
++    check("⓪ 前置:留痕之後正文補了危險詞 → rc1", r.returncode == 1 and _ng_high_reason(r), r.stdout[-500:])
+     fake = g("commit-tree", g("rev-parse", "HEAD~1^{tree}"), "-p", "HEAD~1", "-m", "fake")
+     g("replace", g("rev-parse", "HEAD"), fake)
+     check("⓪ 前置:替身生效(這個測試程序看到的檔名清單是空的)", g("diff", "--name-only", "HEAD~1..HEAD") == "", "")
+-    r = _ngl_push(kg, d)
+-    check("① git replace 讓檔名清單變空 → 推送前照擋、點名這份計劃", r.returncode == 1 and _ngl_last_reason(r), r.stdout[-700:])
++    r = _ng_push(kg, d)
++    check("① git replace 讓檔名清單變空 → 推送前照擋、點名這份計劃", r.returncode == 1 and _ng_high_reason(r), r.stdout[-700:])
+     # 原本的 ②(使用者設 GIT_NO_REPLACE_OBJECTS=0 也照擋)拿掉(代碼審 r6 合1):git 對這個變數任何值都關替身,連 "0" 也是,
+     # 那條斷言抓不到「入口沒強制設值」的退化;入口跑完之後環境裡是什麼值,改由 t_lumos_entry_git_env_forced 直接看
+ 
+ 
+-def t_prepush_nogo_git_grafts_still_blocks():
++def t_prepush_git_grafts_still_blocks():
+     """[規格閘不做節 代碼審 r5 G3:資1 同族] .git/info/grafts 把推送提交的父提交改指一個「樹等於推送提交」的假起點,
+     起點版本被偽造、檔名清單變空;git 2.39 在 GIT_NO_REPLACE_OBJECTS=1 下仍讀 grafts。推送前檢查照擋(lumos 入口把
+     GIT_GRAFT_FILE 指到不存在的路徑,子行程都繼承)。判準:資安席同族口子的步驟,grafts 生效的前置要先成立(乾淨的 git 環境下)。"""
+     import os
+     import subprocess as _sp
+ 
+     def g(*a):
+         return _sp.run(["git", "-C", str(d), "-c", "user.email=t@t", "-c", "user.name=t", *a], capture_output=True, text=True,
+                        env=_git_raw_env(), check=True).stdout.strip()
+-    d, kg, _p = _sg_push_setup("ngrp2", body=_NGL_BODY)
+-    (d / "tests" / "flip.ok").write_text("")
+-    r = _ngl_push(kg, d)
+-    check("⓪ 前置:沒審 → rc1", r.returncode == 1 and _ngl_last_reason(r), r.stdout[-500:])
++    d, kg = _ng_low_then_danger("ngrp2")
++    r = _ng_push(kg, d)
++    check("⓪ 前置:留痕之後正文補了危險詞 → rc1", r.returncode == 1 and _ng_high_reason(r), r.stdout[-500:])
+     real_parent = g("rev-parse", "HEAD~1")
+     fake = g("commit-tree", g("rev-parse", "HEAD^{tree}"), "-p", real_parent, "-m", "fake base")
+     grafts = d / ".git" / "info" / "grafts"
+     grafts.parent.mkdir(exist_ok=True)
+     grafts.write_text(g("rev-parse", "HEAD") + " " + fake + "\n")
+     check("⓪ 前置:grafts 生效(乾淨環境下起點變成假提交、檔名清單是空的)",
+           g("rev-parse", "HEAD~1") == fake and g("diff", "--name-only", "HEAD~1..HEAD") == "", "")
+-    r = _ngl_push(kg, d)
+-    check("① grafts 偽造起點讓檔名清單變空 → 推送前照擋、點名這份計劃", r.returncode == 1 and _ngl_last_reason(r), r.stdout[-700:])
++    r = _ng_push(kg, d)
++    check("① grafts 偽造起點讓檔名清單變空 → 推送前照擋、點名這份計劃", r.returncode == 1 and _ng_high_reason(r), r.stdout[-700:])
+     env = {k: v for k, v in os.environ.items() if k != "GIT_NO_REPLACE_OBJECTS"}
+     env["GIT_GRAFT_FILE"] = str(grafts)
+     r = _sp.run([sys.executable, GRAPHCTL, "--vault", str(kg), "spec-gate", "--push-check", "HEAD~1..HEAD", "--repo", str(d)],
+                 capture_output=True, text=True, env=env, check=False)
+-    check("② 使用者環境把 GIT_GRAFT_FILE 指到那份 grafts 也蓋不過入口(強制設值)→ 照擋", r.returncode == 1 and _ngl_last_reason(r), r.stdout[-700:])
++    check("② 使用者環境把 GIT_GRAFT_FILE 指到那份 grafts 也蓋不過入口(強制設值)→ 照擋", r.returncode == 1 and _ng_high_reason(r), r.stdout[-700:])
+ 
+ 
+ def t_spec_gate_fenced_keywords_count():
+     """[規格閘不做節 代碼審 r5 G4:資3] 門的關鍵字掃描把程式碼圍欄裡的內容也算進去(反引號、波浪號、縮排的圍欄,不做節裡的圍欄):
+     同一句放進圍欄之前判風險低是盲區(資安席實測),現在判風險高。對照:圍欄裡的 [[連結]] 照舊不算連到(只改關鍵字那條路)、
+     圍欄外沒有危險詞的計劃照舊風險低。"""
+     _d, kg = _mk_spec_gate_repo(mkvault().parent.parent / "ngf1")
+     cases = [("反引號圍欄", "## 做法\n```\n實作退款流程並寄送通知信,資料庫刪除舊訂單\n```\n"),
+              ("波浪號圍欄帶語言", "## 做法\n~~~text\n實作退款流程\n~~~\n"),
+              ("縮排圍欄", "## 做法\n  ```\n  實作退款流程\n  ```\n"),
+@@ -92324,364 +91816,126 @@ def t_spec_gate_fenced_keywords_count():
+         out = _ng_door(kg, f"圍{i}", body + _NG_TAIL)
+         check(f"① {k}裡的退款 → 風險高、點名退款", "[spec-gate] 計劃風險: 高" in out and "退款" in out, (k, out[-500:]))
+     (kg / "Systems").mkdir(exist_ok=True)
+     (kg / "Systems" / "Tagged.md").write_text("---\ntype: system\nstatus: doing\ntags:\n  - risk/金流\nsummary: |-\n  FLOW:x\n---\n# Tagged\n", encoding="utf-8")
+     out = _ng_door(kg, "圍連", "## 做法\n```\n範例:[[Systems/Tagged]]\n```\n" + _NG_TAIL)
+     check("② 對照:圍欄裡的 [[連結]] 照舊不算連到 → 風險低", "[spec-gate] 計劃風險: 低" in out, out[-500:])
+     out = _ng_door(kg, "圍空", "## 做法\n```\n印出報表\n```\n" + _NG_TAIL)
+     check("③ 對照:圍欄裡沒有危險詞 → 風險低", "[spec-gate] 計劃風險: 低" in out, out[-500:])
+ 
+ 
+-def t_prepush_nogo_light_arch_seat_names():
+-    """[規格閘不做節 代碼審 r5 G5:資2、通3、邊4] 判架構對齊席:席名去掉所有空白、連字號、底線並轉小寫後含「架構對齊」或「arch」就算。
+-    加前綴、英文名、中間有空白或底線、全形英文(代碼審 r6 邊2:先 NFKC)的架構席,單獨一席都不能放行;補一席通才才放行。"""
+-    d, kg, p = _sg_push_setup("ngan1", body=_NGL_BODY)
+-    (d / "tests" / "flip.ok").write_text("")
+-    for nm in ("claude-架構對齊", "ARCH-alignment", "r5-架構對齊", "架構 對齊", "arch_align-opus", "架構_對齊-sonnet", "ａｒｃｈ-sonnet", "ＡＲＣＨ－align"):
+-        _ngl_review(kg, p, auditor=nm)
+-        r = _ngl_push(kg, d)
+-        check(f"① 只有 {nm!r}(架構席)→ rc1、要架構對齊以外的一席", r.returncode == 1 and "架構對齊以外" in _ngl_last_reason(r), (nm, r.stdout[-500:]))
+-    _ngl_review(kg, p, auditor="邊界-sonnet")
+-    r = _ngl_push(kg, d)
+-    check("② 補一席邊界席 → rc0", r.returncode == 0, r.stdout[-500:])
+-
+-
+-def t_prepush_nogo_light_bad_paths():
+-    """[規格閘不做節 代碼審 r5 G6:通1、邊1、邊2;r6 合5] 手改帳的審材路徑或快照路徑含 NUL 字元:推送前擋下、講「沒綁到」的原因、不丟堆疊;
+-    共用的留痕重驗 _prov_check 對同一種路徑回「讀不到」而不是崩。同一個檔的另一條路徑仍是同一份計劃 → 放行:不分大小寫的檔案系統上驗大小寫不同(③),
+-    任何檔案系統都驗硬連結(④)。"""
+-    import json as _j
+-    import os
+-    d, kg, p = _sg_push_setup("ngbp1", body=_NGL_BODY)
+-    (d / "tests" / "flip.ok").write_text("")
+-    _ngl_review(kg, p, auditor="架構對齊-sonnet")
+-    led = kg.parent / ".canary-log.jsonl"
+-    good = [_j.loads(x) for x in led.read_text(encoding="utf-8").splitlines() if x.strip()][-1]
+-    for i, (k, v) in enumerate((("spec_path", "a\u0000b"), ("snapshot_path", "s\u0000x"))):
+-        row = dict(good, token=f"CANARY-nul{i}", auditor="通才-sonnet", **{k: v})
+-        with open(led, "a", encoding="utf-8") as f:
+-            f.write(_j.dumps(row, ensure_ascii=False) + "\n")
+-        r = _ngl_push(kg, d)
+-        why = _ngl_last_reason(r)
+-        check(f"① {k} 含 NUL → rc1、講明沒綁到的原因、沒有堆疊", r.returncode == 1 and "沒綁到" in why and "Traceback" not in r.stderr,
+-              (r.stdout[-500:], r.stderr[-300:]))
++def t_prov_check_nul_path_unreadable():
++    """[規格閘不做節 代碼審 r5 G6:通1、邊1] 手改帳的留痕路徑含 NUL 字元:共用的留痕重驗 _prov_check 回「讀不到」,不丟 ValueError。"""
+     m = _load_lumos_module()
+-    check("② 共用的 _prov_check:路徑含 NUL → unreadable(不丟 ValueError)",
++    check("① 路徑含 NUL → unreadable",
+           m._prov_check({"snapshot_path": "s\u0000x", "snapshot_sha256": "0" * 64}, "snapshot_path", Path)[0] == "unreadable", "")
+-    alt = Path(str(p).replace("/Projects/", "/projects/"))
+-    if alt.exists():   # 不分大小寫的檔案系統(macOS 預設):大小寫不同就是同一個檔
+-        _ngl_review(kg, p, spec=alt)
+-        r = _ngl_push(kg, d)
+-        check("③ --spec 大小寫跟磁碟不同(不分大小寫的檔案系統,同一個檔)→ rc0", r.returncode == 0, r.stdout[-500:])
+-    # ④ 任何檔案系統都驗的等價路徑(代碼審 r6 合5:分大小寫的系統上 ③ 不適用,條款那一半要另有一條在 Linux 也驗):
+-    # 硬連結是同一個檔、路徑字串不同,resolve 也併不起來——只有問檔案系統(samefile)認得;改回純字串比 → 這條紅
+-    hard = p.parents[3].parent / f"{p.parents[3].name}-snaps" / "硬連結的計劃.md"
+-    hard.parent.mkdir(parents=True, exist_ok=True)
+-    if hard.exists():
+-        hard.unlink()
+-    os.link(p, hard)
+-    check("④ 前置:硬連結跟計劃是同一個檔、resolve 後路徑字串不同", os.path.samefile(hard, p) and str(hard.resolve()) != str(p.resolve()), "")
+-    _ngl_review(kg, p, spec=hard)
+-    r = _ngl_push(kg, d)
+-    check("④ --spec 是同一個檔的另一條路徑(硬連結)→ rc0", r.returncode == 0, r.stdout[-500:])
+-
+-
+-def t_prepush_nogo_light_seat_ok_each_check():
+-    """[規格閘不做節 代碼審 r5 G7:邊3] 「要有一席架構對齊以外的審查席」的四個判斷各自會擋:最後一筆是綁好、乾淨的架構對齊席(light 謂詞過),
+-    窗口裡另一席分別是 ①沒綁到這份計劃、②席名只有空白、③ kind 是 missed、④ severity 不在 clean/minor → 都不算一席、照擋。拿掉任一個判斷,對應那一條會紅。"""
+-    import json as _j
+-    d, kg, p = _sg_push_setup("ngk1", body=_NGL_BODY)
+-    (d / "tests" / "flip.ok").write_text("")
+-    led = kg.parent / ".canary-log.jsonl"
+-    other = d / "tests" / "run.py"
+-
+-    def _weird_severity():
+-        _ngl_review(kg, p)
+-        rows = led.read_text(encoding="utf-8").splitlines()
+-        last = _j.loads(rows[-1])
+-        led.write_text("\n".join(rows[:-1] + [_j.dumps(dict(last, severity="info"), ensure_ascii=False)]) + "\n", encoding="utf-8")
+-    for k, add in (("① 通才席綁到別的檔", lambda: _ngl_review(kg, p, spec=other, snap=other)),
+-                   ("② 通才席席名只有空白", lambda: _ngl_review(kg, p, auditor="   ")),
+-                   ("③ 通才席是 missed", lambda: _ngl_review(kg, p, kind="missed")),
+-                   ("④ 通才席 severity=info", _weird_severity)):
+-        add()
+-        _ngl_review(kg, p, auditor="架構對齊-sonnet")
+-        r = _ngl_push(kg, d)
+-        check(f"{k}、最後一筆是綁好的架構對齊席 → rc1、要架構對齊以外的一席", r.returncode == 1 and "架構對齊以外" in _ngl_last_reason(r), r.stdout[-600:])
+-    _ngl_review(kg, p)
+-    r = _ngl_push(kg, d)
+-    check("⑤ 對照:補一席綁好、乾淨的通才 → rc0", r.returncode == 0, r.stdout[-500:])
+-
+-
+-def t_prepush_nogo_deleted_plan_not_blocked():
+-    """[規格閘不做節 代碼審 r5 G7:邊3] 推送範圍刪掉一份不做清單略過了危險詞、沒審過的計劃 → 不擋(檔案不在磁碟上,沒有東西要審)。
++
++
++def t_prepush_deleted_plan_not_blocked():
++    """[規格閘不做節 代碼審 r5 G7:邊3] 推送範圍刪掉一份原本會被擋的計劃 → 不擋(檔案不在磁碟上,沒有東西要審)。
+     前置:刪之前同一份計劃推送前會被擋,確認擋的就是它。"""
+     import subprocess as _sp
+-    d, kg, p = _sg_push_setup("ngdel1", body=_NGL_BODY)
+-    (d / "tests" / "flip.ok").write_text("")
+-    r = _ngl_push(kg, d)
+-    check("⓪ 前置:沒審 → rc1", r.returncode == 1 and _ngl_last_reason(r), r.stdout[-500:])
++    d, kg = _ng_low_then_danger("ngdel1")
++    r = _ng_push(kg, d)
++    check("⓪ 前置:現在判成風險高 → rc1", r.returncode == 1 and _ng_high_reason(r), r.stdout[-500:])
+     (kg / "Projects" / "留著_計劃.md").write_text("---\ntype: project\nstatus: doing\n---\n# 留著\n\n圖譜裡還有別的筆記。\n", encoding="utf-8")
+     _sg_commit(d, "keep another note")   # 只剩一份計劃時 git rm 會連空目錄一起拿掉,圖譜就不見了
+-    _sp.run(["git", "-C", str(d), "rm", "-q", str(p.relative_to(d))], check=True)
++    _sp.run(["git", "-C", str(d), "rm", "-q", str((kg / "Projects" / "甲_計劃.md").relative_to(d))], check=True)
+     _sg_commit(d, "delete plan")
+-    r = _ngl_push(kg, d)
+-    check("① 刪掉的計劃 → rc0、不點名它", r.returncode == 0 and not _ngl_last_reason(r), r.stdout[-500:])
++    r = _ng_push(kg, d)
++    check("① 刪掉的計劃 → rc0、不點名它", r.returncode == 0 and "甲_計劃" not in r.stdout, r.stdout[-500:])
+ 
+ 
+ def t_spec_gate_push_stale_cmd_quotes():
+     """[規格閘不做節 代碼審 r5 G9:架2] 推送前判留痕過期、判風險高時印的「重跑 lumos spec-gate <名>」也加 shell 引號:
+     檔名含空白,照貼仍是一個參數。判準:shlex 拆出來的參數就是計劃名。"""
+     import shlex as _sh
+     d, kg, p = _sg_push_setup("ngsq1", plan_name="訂單 下單")
+     (d / "tests" / "flip.ok").write_text("")
+     p.write_text(p.read_text(encoding="utf-8").replace("系統應回 200", "系統應回 201"), encoding="utf-8")
+     _sg_commit(d, "clause edit")
+-    r = _ngl_push(kg, d)
++    r = _ng_push(kg, d)
+     ln = next((x for x in r.stdout.splitlines() if "過期" in x), "")
+     tail = ln[ln.find("lumos spec-gate"):] if "lumos spec-gate" in ln else ""
+     check("① 留痕過期 → rc1、印的指令拆出來是一個參數", r.returncode == 1 and _sh.split(tail)[:3] == ["lumos", "spec-gate", "訂單 下單_計劃"], ln or r.stdout[-500:])
+     p.write_text(p.read_text(encoding="utf-8").replace("系統應回 201", "系統應回 200") + "\n實作扣款。\n", encoding="utf-8")
+     _sg_commit(d, "now high")
+-    r = _ngl_push(kg, d)
++    r = _ng_push(kg, d)
+     ln = next((x for x in r.stdout.splitlines() if "現在判成風險高" in x), "")
+     seg = ln[ln.find("lumos spec-gate"):] if "lumos spec-gate" in ln else ""
+     check("② 現在判成風險高 → rc1、印的指令拆出來是一個參數", r.returncode == 1 and _sh.split(seg.split(";")[0])[:3] == ["lumos", "spec-gate", "訂單 下單_計劃"],
+           ln or r.stdout[-500:])
+ 
+ 
+ def t_spec_gate_push_scan_reads_ledger_once():
+-    """[規格閘不做節 代碼審 r5 G9:併1、架3] 推送前檢查開頭把審查帳讀一次、每份計劃查表;同一份快照算一次被略過的那幾行。
+-    三份計劃各記兩席綁同一份快照的輕量審:整本帳只讀 1 次(open、read_text 與 read_bytes 都數;之前每份計劃各重讀一次 = 4 次);被略過那幾行只算 6 次
+-    (三份計劃的現況各 1 次 + 三份快照各 1 次;之前最後一筆與每一席各算一次 = 12 次)。"""
++    """[規格閘不做節 代碼審 r5 G9:併1、架3] 推送前檢查開頭把審查帳讀一次、每份計劃查表:三份有風險低留痕的計劃,整本帳只讀 1 次
++    (open、read_text 與 read_bytes 都數;之前每份計劃各重讀一次 = 4 次)。"""
+     import os
+     import pathlib as _pl
+     m = _load_lumos_module()
+     d, kg = _mk_spec_gate_repo(mkvault().parent.parent / "ngc1")
+     names = ("甲", "乙", "丙")
+-    plans = {}
+     for nm in names:
+-        plans[nm] = _sg_plan2(kg, nm, ["- [S1] 系統應回 200 [test:t_flip]"], body=_NGL_BODY)
++        _sg_plan2(kg, nm, ["- [S1] 系統應回 200 [test:t_flip]"])
+         run(kg, "spec-gate", f"Projects/{nm}_計劃", expect_rc=0)
+     _sg_commit(d, "plans")
+     (d / "tests" / "flip.ok").write_text("")
+-    for nm, p in plans.items():
+-        snap = _ngl_freeze(p, "same")
+-        _ngl_review(kg, p, loop=nm, snap=snap)
+-        _ngl_review(kg, p, loop=nm, snap=snap, auditor="架構對齊-sonnet")
+     env = m.Env(kg)
+-    calls = {"ledger": 0, "rows": 0}
+-    orig_rt, orig_rows = _pl.Path.read_text, m._nogo_skipped_rows
++    calls = {"ledger": 0}
++    orig_rt = _pl.Path.read_text
+ 
+     orig_rb, orig_op = _pl.Path.read_bytes, _pl.Path.open
+ 
+     def _op(self, *a, **k):
+         if self.name == ".canary-log.jsonl":
+             calls["ledger"] += 1
+         return orig_op(self, *a, **k)
+ 
+     def _rt(self, *a, **k):
+         if self.name == ".canary-log.jsonl":
+             calls["ledger"] += 1
+         return orig_rt(self, *a, **k)
+ 
+     def _rb(self, *a, **k):
+         if self.name == ".canary-log.jsonl":
+             calls["ledger"] += 1
+         return orig_rb(self, *a, **k)
+-
+-    def _rows(*a, **k):
+-        calls["rows"] += 1
+-        return orig_rows(*a, **k)
+     rels = {f"Projects/{nm}_計劃.md" for nm in names}
+     cwd = os.getcwd()
+-    _pl.Path.read_text, _pl.Path.read_bytes, _pl.Path.open, m._nogo_skipped_rows = _rt, _rb, _op, _rows
++    _pl.Path.read_text, _pl.Path.read_bytes, _pl.Path.open = _rt, _rb, _op
+     try:
+         os.chdir(d)
+-        bad, _oks = m._spec_gate_push_scan(env, d, rels, "HEAD~1..HEAD", rels)
++        bad, oks = m._spec_gate_push_scan(env, d, rels, "HEAD~1..HEAD", rels)
+     finally:
+-        _pl.Path.read_text, _pl.Path.read_bytes, _pl.Path.open, m._nogo_skipped_rows = orig_rt, orig_rb, orig_op, orig_rows
++        _pl.Path.read_text, _pl.Path.read_bytes, _pl.Path.open = orig_rt, orig_rb, orig_op
+         os.chdir(cwd)
+-    check("⓪ 前置:三份計劃都放行", bad == [], bad)
++    check("⓪ 前置:三份計劃都查過、都放行", bad == [] and len(oks) == 3, (bad, oks))
+     check("① 審查帳整本只讀 1 次", calls["ledger"] == 1, calls)
+-    check("② 被略過的那幾行只算 6 次(同一份快照算一次)", calls["rows"] == 6, calls)
+-
+-
+-# ── 代碼審 r7:換形狀——拿掉 r6 的內容比對 ratchet,回到系統既有的兩條路 ──
+-# 推送前,不做清單略過了危險詞的計劃要嘛 (a) 這個編號的輕量審閘過了(_light_gate_fails 的預設判法:看最後一筆、帳上曾有 major 就永久失效),
+-# 而且那筆輕量審綁定的快照被略過行跟現在相同;要嘛 (b) 這個編號加 -std 的完整設計審過了處置閘(loop status --disposal)、審的是這份計劃。
+-# 判準來源:r7-intake.md〈判讀:這一族要換形狀〉與設計審手冊的 light 升級規則(light 輪冒出存活 ≥major → 開原編號加 -std 走完整迴圈);
+-# 每個情境記了哪幾筆、改了哪幾行由測試自己決定,預期值不從被測函式導出。
+-
+-
+-_NGL_LANDS = "lands_in:\n  - Systems/規格閘\n"   # 完整設計審的處置閘第七步要計劃寫明落點
+-
+-
+-def _ngl_std_review(kg, p, loop="甲-std", rid="r1", severity="clean", findings=0, spec=None, auditor="通才-sonnet"):
+-    """照設計審手冊替計劃記一輪完整設計審(帶輪次、--tier standard、席報告、派工當下的凍結快照、--spec、--reviewed 快照雜湊)。
+-    severity=clean、findings=0 是零發現的乾淨輪(處置閘當全處置);有發現卻不帶處置清單,處置閘就不過。spec 給攻擊情境用(審的是別的檔)。"""
+-    import hashlib as _h
+-    snap = _ngl_freeze(p, f"{loop}-{rid}")
+-    rep = _ngl_report(p, severity, findings, f"{loop}-{rid}")
+-    seat = ["--auditor", auditor] if auditor else []   # auditor=None:記帳漏帶席名(代碼審 r8 資1 的情境)
+-    return run(kg, "canary", "record", "none", "--loop", loop, "--round", rid, *seat, "--severity", severity,
+-               "--findings", str(findings), "--report", str(rep), "--snapshot", str(snap), "--spec", str(spec or p),
+-               "--reviewed", _h.sha256(snap.read_bytes()).hexdigest(), "--tier", "standard", expect_rc=0)
+-
+-
+-def t_prepush_nogo_light_major_points_to_std():
+-    """[規格閘不做節 代碼審 r7 換形狀 ①] 這個編號的輕量審抓到 major 之後 light 永久失效(跟 loop status --light 同一條 ratchet):
+-    再一筆綁好的乾淨輕量審 → 推送前照擋,訊息指 -std 完整設計審並給 lumos loop next '甲-std' --tier standard;
+-    照意見改了被略過那一行、重跑規格閘、新快照審乾淨 → 照擋(不比被略過行的內容,改字也洗不掉,出口只剩 -std)。
+-    那筆 major 記帳時沒帶凍結快照(r7 正2、通1、合1、資2 四席獨立打穿的洞)→ 照擋;major 用 --round 記成多人審格式(r7 資3)
+-    → 輕量審判不了(跟 loop status --light 一樣),照擋、指 -std。"""
+-    import hashlib as _h
+-    d, kg, p = _sg_push_setup("ngr7a", body=_NGL_BODY)
+-    (d / "tests" / "flip.ok").write_text("")
+-    _ngl_review(kg, p, severity="major", findings=1, no_snapshot=True)
+-    _ngl_review(kg, p)
+-    r = _ngl_push(kg, d)
+-    why = _ngl_last_reason(r)
+-    check("① 沒帶快照的 major 之後再一筆綁好的乾淨輕量審 → rc1、ratchet、指 -std 並給 loop next 指令",
+-          r.returncode == 1 and "ratchet" in why and "lumos loop next '甲-std' --tier standard" in why, r.stdout[-900:])
+-    lr = run(kg, "loop", "status", "甲", "--light", "--spec", str(p))
+-    check("① 對照:loop status --light 對同一本帳也判 ratchet(rc1)", lr.returncode == 1 and "ratchet" in lr.stdout, lr.stdout[-400:])
+-    p.write_text(p.read_text(encoding="utf-8").replace("- 不做退款\n", "- 不做退款與部分退款\n"), encoding="utf-8")
+-    _ngl_regate(kg, d)
+-    _sg_commit(d, "fix nogo")
+-    _ngl_review(kg, p)
+-    r = _ngl_push(kg, d)
+-    why = _ngl_last_reason(r)
+-    check("② 改了被略過那一行、重跑規格閘、新快照審乾淨 → 照擋、指 -std", r.returncode == 1 and "ratchet" in why and "-std" in why, r.stdout[-900:])
+-    d2, kg2, p2 = _sg_push_setup("ngr7b", body=_NGL_BODY)
+-    (d2 / "tests" / "flip.ok").write_text("")
+-    snap = _ngl_freeze(p2, "round")
+-    _ngl_review(kg2, p2)
+-    # 2026-10-15 起同一個編號混用輪次在寫側就擋(記帳與迴圈工具小修 d1):帶輪次的那筆先記到另一個編號再改回「甲」,造讀側要防的舊帳
+-    rr = run(kg2, "canary", "record", "none", "--loop", "甲", "--round", "r1", "--auditor", "通才-sonnet", "--severity", "major", "--findings", "1",
+-             "--report", str(_ngl_report(p2, "major", 1, "round")), "--snapshot", str(snap), "--spec", str(p2),
+-             "--reviewed", _h.sha256(snap.read_bytes()).hexdigest(), "--tier", "light")
+-    check("③ 前置:同編號混用輪次寫側先擋", rr.returncode == 2 and "有的帶" in rr.stderr, rr.stderr[-300:])
+-    run(kg2, "canary", "record", "none", "--loop", "甲-tmp", "--round", "r1", "--auditor", "通才-sonnet", "--severity", "major", "--findings", "1",
+-        "--report", str(_ngl_report(p2, "major", 1, "round")), "--snapshot", str(snap), "--spec", str(p2),
+-        "--reviewed", _h.sha256(snap.read_bytes()).hexdigest(), "--tier", "light", expect_rc=0)
+-    _ledger_rows_edit(kg2.parent / ".canary-log.jsonl", "甲-tmp", lambda r: r.__setitem__("loop", "甲"))
+-    r = _ngl_push(kg2, d2)
+-    why = _ngl_last_reason(r)
+-    check("③ major 用 --round 記成多人審格式、再一筆乾淨輕量審 → rc1、講明帶輪次判不了、指 -std",
+-          r.returncode == 1 and "帶輪次" in why and "lumos loop next '甲-std' --tier standard" in why, r.stdout[-900:])
+-
+-
+-def t_prepush_nogo_std_review_exit():
+-    """[規格閘不做節 代碼審 r7 換形狀 ②③] 輕量審抓到 major 之後的出口是 -std 完整設計審(設計審手冊的升級規則):
+-    -std 那一輪有發現、沒有處置清單(處置閘沒過)→ 照擋,講 -std 的處置閘沒過;下一輪零發現、處置閘過了 → 放行。
+-    -std 審的材料不是這份計劃(--spec 指到一份內容一模一樣的副本)→ 照擋,講審的不是這份計劃。"""
+-    d, kg, p = _sg_push_setup("ngr7s", body=_NGL_BODY, fm=_NGL_LANDS)
+-    (d / "tests" / "flip.ok").write_text("")
+-    _ngl_review(kg, p, severity="major", findings=1)
+-    _ngl_std_review(kg, p, rid="r1", severity="minor", findings=1)
+-    r = _ngl_push(kg, d)
+-    why = _ngl_last_reason(r)
+-    check("③ -std 處置閘沒過(有發現、沒處置清單)→ rc1、講 -std 的處置閘沒過", r.returncode == 1 and "甲-std" in why and "處置閘" in why and "沒過" in why,
+-          r.stdout[-900:])
+-    _ngl_std_review(kg, p, rid="r2")
+-    g = run(kg, "loop", "status", "甲-std", "--disposal", "--spec", str(p), "--repo", str(d))
+-    check("② 前置:loop status 甲-std --disposal 自己判過(rc0)", g.returncode == 0 and "DISPOSAL GATE PASS" in g.stdout, (g.stdout[-900:], g.stderr[-400:]))
+-    r = _ngl_push(kg, d)
+-    check("② -std 完整設計審過了處置閘 → rc0、測試照跑", r.returncode == 0 and "t_flip" in r.stdout, r.stdout[-900:])
+-    d2, kg2, p2 = _sg_push_setup("ngr7c", body=_NGL_BODY, fm=_NGL_LANDS)
+-    (d2 / "tests" / "flip.ok").write_text("")
+-    _ngl_review(kg2, p2, severity="major", findings=1)
+-    twin = p2.parents[3].parent / f"{p2.parents[3].name}-snaps" / "一模一樣的副本.md"
+-    twin.parent.mkdir(parents=True, exist_ok=True)
+-    twin.write_bytes(p2.read_bytes())
+-    _ngl_std_review(kg2, p2, spec=twin)
+-    r = _ngl_push(kg2, d2)
+-    why = _ngl_last_reason(r)
+-    check("③ -std 審的是內容一模一樣的另一個檔 → rc1、講審的不是這份計劃", r.returncode == 1 and "不是這份計劃" in why and "-std" in why, r.stdout[-900:])
+-
+-
+-def t_prepush_nogo_light_bound_rows_same():
+-    """[規格閘不做節 代碼審 r7 換形狀 ④⑤] (a) 那筆過關的乾淨輕量審,綁定快照裡被略過的行要跟現在被略過的行相同:
+-    快照是少了「退款」那一行的另一版 → 照擋、講不一樣,請重跑規格閘並重審;正常一筆、快照就是現在這一版 → 放行。"""
+-    d, kg, p = _sg_push_setup("ngr7r", body=_NGL_BODY)
+-    (d / "tests" / "flip.ok").write_text("")
+-    other = _ngl_freeze(p, "other")
+-    other.write_text(other.read_text(encoding="utf-8").replace("- 不做退款\n", ""), encoding="utf-8")
+-    _ngl_review(kg, p, snap=other)
+-    r = _ngl_push(kg, d)
+-    why = _ngl_last_reason(r)
+-    check("④ 乾淨輕量審的快照被略過行跟現在不同 → rc1、講不一樣、請重跑規格閘並重審", r.returncode == 1 and "不一樣" in why and "重跑規格閘" in why, r.stdout[-900:])
+-    _ngl_review(kg, p)
+-    r = _ngl_push(kg, d)
+-    check("⑤ 正常一筆、快照被略過行跟現在相同 → rc0", r.returncode == 0, r.stdout[-700:])
+-
+-
+-def t_prepush_nogo_light_major_fixed_without_gate():
+-    """[規格閘不做節 代碼審 r6 正1;r7 換形狀 ⑥] 做完、全綠、帳上沒有風險低規格閘留痕的計劃(跑規格閘過不了、不留痕):輕量審抓到 major →
+-    照意見改了被略過那一行、再一筆乾淨輕量審 → 照擋(light 永久失效)、指 -std;開 -std 完整設計審、處置閘過了 → 放行(既有的正規出口)。"""
+-    d, kg = _mk_spec_gate_repo(mkvault().parent.parent / "ngr7g")
+-    p = _sg_plan2(kg, "甲", ["- [S1] 系統應回 200 [test:t_flip]"], body=_NGL_BODY, fm=_NGL_LANDS)
+-    p.write_text(p.read_text(encoding="utf-8").replace("status: doing", "status: done"), encoding="utf-8")
+-    (d / "tests" / "flip.ok").write_text("")
+-    _sg_commit(d, "done plan")
+-    g = run(kg, "spec-gate", "Projects/甲_計劃")
+-    check("⓪ 前置:全綠的計劃跑規格閘過不了(重跑規格閘不是出口)", g.returncode != 0, g.stdout[-400:])
+-    _ngl_review(kg, p, severity="major", findings=1)
+-    p.write_text(p.read_text(encoding="utf-8").replace("- 不做退款\n", "- 不做退款與部分退款\n"), encoding="utf-8")
+-    _sg_commit(d, "fix nogo")
+-    _ngl_review(kg, p)
+-    r = _ngl_push(kg, d)
+-    why = _ngl_last_reason(r)
+-    check("⑥ 改了被略過那一行、再審乾淨 → rc1、ratchet、指 -std", r.returncode == 1 and "ratchet" in why and "-std" in why, r.stdout[-700:])
+-    _ngl_std_review(kg, p)
+-    r = _ngl_push(kg, d)
+-    check("⑥ 開 -std 完整設計審、處置閘過了 → rc0", r.returncode == 0, r.stdout[-700:])
+-
+-
+-def t_nogo_line_key_normalized():
+-    """[規格閘不做節 代碼審 r1 邊界;r7 邊1] 被略過那一行的雜湊(綁定快照的被略過行跟現在同不同、條款區塊指紋都用它):先 NFC、去掉全部空白,
+-    所以加空白、tab、NFC 與 NFD 寫法(é)→ 同一個;改一個標點、符號(🚫 換 ✅、負號)、零寬字元或改字 → 不同(符號可能承載語意,審過的那一版要一字不差)。
+-    判準:人工列的同義寫法與不同寫法。"""
+-    import unicodedata as _u
+-    m = _load_lumos_module()
+-    k = m._nogo_line_key
+-    base = k("- 不做退款")
+-    for v in ("- 不做 退款", "-  不做退款  ", "-\t不做退款"):
+-        check(f"① {v!r} 跟「- 不做退款」同一個雜湊", k(v) == base, v)
+-    check("② é 的 NFC 與 NFD 寫法同一個雜湊", k(_u.normalize("NFC", "不做 café")) == k(_u.normalize("NFD", "不做 café")), "")
+-    for v in ("- 不做退款。", "- 不做**退款**", "- 不做退\u200b款", "- 不做退款與部分退款", "- 不做扣款"):
+-        check(f"③ {v!r} 跟「- 不做退款」不同", k(v) != base, v)
+-    check("③ 符號不同(🚫 與 ✅、負號)→ 不同", k("- 不做 🚫 退款") != k("- 不做 ✅ 退款") and k("refund -1") != k("refund 1"), "")
+-    check("④ r6 只為內容比對 ratchet 加的東西拿掉了", not any(hasattr(m, x) for x in ("_nogo_major_lookup", "_nogo_major_carried", "_NOGO_ROWS_V", "_nogo_rows_sha")),
+-          [x for x in ("_nogo_major_lookup", "_nogo_major_carried", "_NOGO_ROWS_V", "_nogo_rows_sha") if hasattr(m, x)])
+-    import inspect as _i
+-    check("④ light 謂詞恢復成只有預設判法(沒有 ratchet 旗標)", "ratchet" not in _i.signature(m._light_gate_fails).parameters, str(_i.signature(m._light_gate_fails)))
+ 
+ 
+ def t_prepush_spec_gate_ledger_unreadable_blocks():
+     """[規格閘不做節 代碼審 r6 G2:正3、併3、通1] 審查帳讀不到(chmod 000)→ 推送前檢查擋下(rc 非 0),並講「審查帳讀不到(<原因>),
+     規格閘推送前檢查判不了」。通才席情境:有風險低留痕、條款測試是紅的計劃——帳可讀時 rc1;帳讀不到時之前 rc0、一個字都不印。前置:帳真的讀不到。"""
+     import os
+     d, kg, _p = _sg_push_setup("ngur1")
+-    r = _ngl_push(kg, d)
++    r = _ng_push(kg, d)
+     check("⓪ 前置:帳可讀時 → rc1、講留痕裡的測試沒全綠", r.returncode == 1 and "沒全綠" in r.stdout, r.stdout[-500:])
+     led = kg.parent / ".canary-log.jsonl"
+     os.chmod(led, 0)
+     try:
+         try:
+             led.read_bytes()
+             unreadable = False
+         except OSError:
+             unreadable = True
+         check("⓪ 前置:帳真的讀不到(不是用 root 跑)", unreadable, "")
+-        r = _ngl_push(kg, d)
++        r = _ng_push(kg, d)
+     finally:
+         os.chmod(led, 0o644)
+     check("① 帳讀不到 → rc 非 0、講明審查帳讀不到與原因、規格閘推送前檢查判不了",
+           r.returncode != 0 and "審查帳讀不到(" in r.stdout and "),規格閘推送前檢查判不了" in r.stdout and "Traceback" not in r.stderr,
+           (r.stdout[-600:], r.stderr[-300:]))
+ 
+ 
+ def _ledger_read_probe(m, fn):
+     """跑 fn(),同時盯著審查帳怎麼被讀(代碼審 code-規格閘不做節 r8 合4:之前只攔 read_bytes/read_text,換成 Path.open(...).read() 整本讀照綠):
+     Path.read_bytes、read_text、內建 open 對審查帳一律丟例外;Path.open 回一個代理檔,記下每次 read/readline/逐行迭代回了多少位元組。
+@@ -92911,45 +92165,43 @@ def t_nogo_shared_helpers_used():
+     check("② _under_root:相對接 root、絕對照用、root 是 None 照原樣",
+           (m._under_root(Path("/r"), "a/b"), m._under_root(Path("/r"), "/x/y"), m._under_root(None, "a")) == (Path("/r/a/b"), Path("/x/y"), Path("a")), "")
+     check("③ _prov_read 用 _sha256_bytes、不自己算", "_sha256_bytes(" in _i.getsource(m._prov_read) and "hashlib" not in _i.getsource(m._prov_read), "")
+     f = mkvault().parent / "prov.txt"
+     f.write_bytes(b"abc")
+     sha = _h.sha256(b"abc").hexdigest()
+     check("④ _prov_read 行為照舊:對得上回 ok 與位元組、改過回 mismatch",
+           m._prov_read({"snapshot_path": str(f), "snapshot_sha256": sha}, "snapshot_path", Path) == ("ok", str(f), b"abc")
+           and m._prov_read({"snapshot_path": str(f), "snapshot_sha256": "0" * 64}, "snapshot_path", Path)[0] == "mismatch"
+           and m._sha256_file(f) == sha, "")
+-    import ast as _ast
+-    callers = sorted({fn.name for fn in _ast.walk(_ast.parse(src)) if isinstance(fn, _ast.FunctionDef)
+-                      for n in _ast.walk(fn) if isinstance(n, _ast.Call) and getattr(n.func, "id", None) == "_nogo_is_arch_seat"})
+-    check("⑤ 席位判法(有席名、不是架構對齊席)只寫一份:_nogo_is_arch_seat 只在 _nogo_has_named_seat 裡叫(代碼審 r9 架4:之前 (b) 擋下分支又手寫一次)",
+-          callers == ["_nogo_has_named_seat"], callers)
+ 
+ 
+ def t_spec_gate_door_nfkc_zero_width():
+     """[規格閘不做節 代碼審 r7 邊2] 門的關鍵字比對先 NFKC、去零寬字元:全形英文「ｐａｙｍｅｎｔ」、夾零寬空白的「退\u200b款」、
+     夾 BOM 的「扣\ufeff款」→ 都判風險高(之前比原文,實測 _door_keyword_hits 回空、判風險低)。對照:不含危險詞的全形字 → 風險低;
+-    不做清單裡夾零寬的危險詞照舊被略過、記進 nogo_skipped(行雜湊用原文)。"""
++    「## 不做」清單裡夾零寬的危險詞一樣算。"""
+     _d, kg = _mk_spec_gate_repo(mkvault().parent.parent / "ngnk1")
+     for i, (k, line, word) in enumerate((("全形英文", "實作 ｐａｙｍｅｎｔ 串接", "payment"), ("零寬空白", "實作退\u200b款流程", "退款"),
+                                          ("BOM", "實作扣\ufeff款", "扣款"))):
+         out = _ng_door(kg, f"折{i}", "## 做法\n" + line + "\n" + _NG_TAIL)
+         check(f"① {k}:{line!r} → 風險高、點名{word}", "[spec-gate] 計劃風險: 高" in out and word in out, (k, out[-500:]))
+     out = _ng_door(kg, "折空", "## 做法\n印出 ＡＢＣ 報表\n" + _NG_TAIL)
+     check("② 對照:全形字但沒有危險詞 → 風險低", "[spec-gate] 計劃風險: 低" in out, out[-500:])
+     out = _ng_door(kg, "折略", "## 不做\n- 不做退\u200b款\n" + _NG_TAIL)
+-    check("③ 不做清單裡夾零寬的退款 → 照舊略過、風險低但要輕量審", "[spec-gate] 計劃風險: 低" in out and "略過了 1 個危險詞(退款)" in out, out[-500:])
++    check("③ 「## 不做」清單裡夾零寬的退款 → 照算、風險高", "[spec-gate] 計劃風險: 高" in out and "退款" in out, out[-500:])
+ 
+ 
+-_DOOR_SCAN_LOGIC_PIN = (8, "e63b2cf9ecab60feeec6cd1bf5853bfedbb2bfc6a933998b12b0780565017002")
++# 認「已排除」行用的找節、可見行、圍欄、剝行內標記:改了會讓門放過不該放的行(之前由不做清單的釘值測試順便守著;撤掉不做清單不算風險 S11)
++_DOOR_SECTION_FUNCS = ("_h2_section_lines", "_visible_lines", "_fence_regions", "_strip_inline_markup", "_inline_hidden")
++_DOOR_SCAN_LOGIC_PIN = (9, "2479a8ff183a7d439276a2641a21bca4cb97e7c919b6917f83af1380d5d45fe6")
+ _DOOR_SCAN_LOGIC_FUNCS = ("_door_keyword_hits", "_door_scan_text", "_strip_zero_width", "_is_invisible", "_invisible_base", "_pq_is_default_ignorable", "_note_lines", "_ledger_lines",
+-                          "_door_invisible_spaced")   # 補審 規格閘第十一輪修補:看不見的全換空格那份的對照表
++                          "_door_invisible_spaced",   # 補審 規格閘第十一輪修補:看不見的全換空格那份的對照表
++                          *_DOOR_SECTION_FUNCS)
+ 
+ 
+ def t_invisible_base_shared_by_both_uses():
+     """[規格閘不做節與派工鏡頭合併] 「看不見」的兩種用途建在同一份底座 _invisible_base 上:輸出跳脫 _lens_hidden_char 等於底座,
+     比對時拿掉 _is_invisible = 底座或 Mn、Me,再放過 tab 與換行。逐碼位比(兩支分支原本各寫一份,合併時後合的一方收斂)。"""
+     import unicodedata as _u
+     m = _load_lumos_module()
+     bad_lens, bad_door = [], []
+     for c in range(0x110000):
+         ch = chr(c)
+@@ -92976,20 +92228,22 @@ def t_door_scan_logic_version_pin():
+     import hashlib as _h
+     import inspect as _i
+     m = _load_lumos_module()
+     sha = _h.sha256(("".join(_i.getsource(getattr(m, f)) for f in _DOOR_SCAN_LOGIC_FUNCS)
+                      + repr((sorted(m._INVISIBLE_CATS), m._PQ_DICP_RANGES, sorted(m._PQ_BLANK_LOOKALIKES), sorted(m._VISIBLE_CONTROLS), sorted(m._ASCII_INVISIBLE),
+                              m._LEDGER_LINE_RE.pattern, m._DOOR_SPACE_RUN_RE.pattern, m._DOOR_HAN_GAP_RE.pattern,
+                              m._DOOR_SPACE_LIKE, sorted(m._DOOR_SPACE_LIKE_MAP[" "].items()), sorted(m._DOOR_DASH_FOLD.items())))).encode("utf-8")).hexdigest()   # 看不見的判準用的類別、預設可忽略全表、空白圖形也釘(代碼審 r9 G1);r10 G1 加看得見的控制字元、ASCII 快路徑表、切行與壓空白的正則;r11 G1 加換成空格的字表與連字號表
+     ver = getattr(m, "_DOOR_SCAN_LOGIC_VERSION", None)
+     check("① 掃法原始碼雜湊與版本號跟釘住的一致(不一致=改了掃法:先把 _DOOR_SCAN_LOGIC_VERSION 升一版,再更新這裡的釘值)",
+           (ver, sha) == _DOOR_SCAN_LOGIC_PIN, f"現在 version={ver} sha={sha};釘住的是 {_DOOR_SCAN_LOGIC_PIN}")
++    sect = {"_h2_section_lines", "_visible_lines", "_fence_regions", "_strip_inline_markup", "_inline_hidden"}
++    check("① 認「已排除」行用的找節、可見行那幾支在釘值清單裡(撤掉不做清單不算風險 S11)", sect <= set(_DOOR_SCAN_LOGIC_FUNCS), sect - set(_DOOR_SCAN_LOGIC_FUNCS))
+     base = m._door_rule_fingerprint()
+     old = m._DOOR_SCAN_LOGIC_VERSION
+     m._DOOR_SCAN_LOGIC_VERSION = old + 1
+     try:
+         moved = m._door_rule_fingerprint()
+     finally:
+         m._DOOR_SCAN_LOGIC_VERSION = old
+     check("② 升掃法版號 → 門規則指紋跟著變(真的進了指紋)、改回 → 回原值", moved != base and m._door_rule_fingerprint() == base, "")
+     check("③ 舊的寫死標記 _DOOR_SCAN_RAW 拿掉了", not hasattr(m, "_DOOR_SCAN_RAW"), "")
+ 
+@@ -93001,21 +92255,21 @@ def t_spec_gate_push_stale_older_hint_versions():
+     import json as _j
+     d, kg, p = _sg_push_setup("ngoh1")
+     (d / "tests" / "flip.ok").write_text("")
+     led = kg.parent / ".canary-log.jsonl"
+     rows = led.read_text(encoding="utf-8").splitlines()
+     i = max(k for k, x in enumerate(rows) if x.strip() and _j.loads(x).get("kind") == "spec-gate")
+     rows[i] = _j.dumps(dict(_j.loads(rows[i]), door_rule=4), ensure_ascii=False)
+     led.write_text("\n".join(rows) + "\n", encoding="utf-8")
+     p.write_text(p.read_text(encoding="utf-8") + "\n範例:`stripe` 只是舉例。\n", encoding="utf-8")
+     _sg_commit(d, "inline word")
+-    r = _ngl_push(kg, d)
++    r = _ng_push(kg, d)
+     ln = next((x for x in r.stdout.splitlines() if "現在判成風險高" in x), "")
+     check("① 判高、講留痕用的是較舊的門判定規則(版本 4)", r.returncode == 1 and "較舊的門判定規則(版本 4)" in ln, r.stdout[-700:])
+     check("② 例子涵蓋版本 4 到 10 各自新增的掃法", all(x in ln for x in ("版本 4 起程式碼圍欄", "版本 5 起行內反引號", "版本 6 起全形英數", "版本 7 起夾軟連字號",
+                                                        "版本 8 起夾組合記號", "版本 9 起多字詞中間兩個空格", "版本 10 起中英緊貼")), ln)
+ 
+ 
+ def t_spec_gate_door_scans_raw_lines():
+     """[規格閘不做節 代碼審 r6 G3:資2、邊1] 門的關鍵字掃描看每一行原文:危險詞放進成對反引號、行首或行中一個落單反引號、
+     圍欄開頭那一行(緊貼在 ``` 後、單行圍欄)→ 都判風險高(之前剝掉行內標記、跳過圍欄標記行,判風險低)。
+     判準:資安席 F2 的四種行(plain/inline/lone_backtick/lone_mid)與邊界席 F1 的兩種圍欄開頭。對照:沒有危險詞 → 風險低。"""
+@@ -93023,386 +92277,30 @@ def t_spec_gate_door_scans_raw_lines():
+     cases = [("plain", "實作 stripe 扣款", "stripe"), ("inline", "實作 `stripe 扣款` 串接", "stripe"),
+              ("lone_backtick", "` 實作 stripe 扣款", "stripe"), ("lone_mid", "我們要 ` 然後 stripe 扣款", "stripe"),
+              ("圍欄開頭緊貼", "```退款\nx\n```", "退款"), ("單行圍欄", "```退款```", "退款")]
+     for i, (k, line, word) in enumerate(cases):
+         out = _ng_door(kg, f"原{i}", "## 做法\n" + line + "\n" + _NG_TAIL)
+         check(f"① {k}:{line!r} → 風險高、點名{word}", "[spec-gate] 計劃風險: 高" in out and word in out, (k, out[-500:]))
+     out = _ng_door(kg, "原空", "## 做法\n實作 `印出報表` 功能\n```text\n印出報表\n```\n" + _NG_TAIL)
+     check("② 對照:反引號與圍欄裡沒有危險詞 → 風險低", "[spec-gate] 計劃風險: 低" in out, out[-500:])
+ 
+ 
+-# ── 代碼審 r8 G1:(b) 出口改成跟 (a) 同一套判法——處置閘判定吃已讀好的帳列(_disposal_judge)、帳列從推送前讀好的索引拿(NFC 分組)、
+-# 席位條件同一支 _nogo_seat_ok、只比被略過的那幾行與綁定快照(不比整份計劃雜湊)、原編號自己帶輪次的完整設計審過了也算、讀帳例外跳過那一行 ──
+-# 判準來源:r8 七席報告的失敗情境(正1、正2、正4、合2、邊2、邊3、併1、資1)與 r8-intake.md G1;每個情境記了哪幾筆、改了哪幾行由測試自己決定。
+-
+-
+-def _ngl_std_passed(tag, plan_name="甲", std_loop=None, auditor="通才-sonnet"):
+-    """共用情境:輕量審抓到 major(light 永久失效)→ 開 -std 記一輪零發現的完整設計審。回 (d, kg, p)。std_loop 給 NFD 編號那條用。"""
+-    d, kg, p = _sg_push_setup(tag, plan_name=plan_name, body=_NGL_BODY, fm=_NGL_LANDS)
+-    (d / "tests" / "flip.ok").write_text("")
+-    _ngl_review(kg, p, severity="major", findings=1, loop=plan_name)
+-    _ngl_std_review(kg, p, loop=std_loop or f"{plan_name}-std", auditor=auditor)
+-    return d, kg, p
+-
+-
+-def t_prepush_nogo_std_honest_writeback():
+-    """[規格閘不做節 代碼審 r8 正1] 誠實流程:輕量審出 major → 開 -std、處置閘過了 → 實作後照鐵則把 status 改 done、lands_in 補一項、正文補一句驗證,
+-    同一個提交推送 → 放行(之前 (b) 比整份計劃現在的雜湊,寫回之後一定對不上,擋下訊息只剩「G3」)。
+-    前置:寫回之後 loop status --disposal 對活檔判 G3 沒過(證明這個情境真的會讓整份雜湊對不上)。"""
+-    d, kg, p = _ngl_std_passed("ngr8w")
+-    g = run(kg, "loop", "status", "甲-std", "--disposal", "--spec", str(p), "--repo", str(d))
+-    check("⓪ 前置:寫回之前 -std 處置閘自己判過", g.returncode == 0, (g.stdout[-500:], g.stderr[-300:]))
+-    t = p.read_text(encoding="utf-8").replace("status: doing", "status: done").replace("  - Systems/規格閘\n", "  - Systems/規格閘\n  - Systems/design-loop\n")
+-    p.write_text(t.replace("# 甲\n", "# 甲\n\n驗證:t_flip 綠(實作完成後補)。\n"), encoding="utf-8")
+-    _sg_commit(d, "writeback")
+-    g = run(kg, "loop", "status", "甲-std", "--disposal", "--spec", str(p), "--repo", str(d))
+-    check("⓪ 前置:寫回之後整份計劃的雜湊對不上(loop status --disposal 判 G3 沒過)", g.returncode == 1 and "G3 hash: ✗" in g.stdout, g.stdout[-500:])
+-    r = _ngl_push(kg, d)
+-    check("① 寫回 status、lands_in、正文之後推送 → rc0、這份計劃沒被擋", r.returncode == 0 and not _ngl_last_reason(r), (r.stdout[-900:], r.stderr[-300:]))
+-    p.write_text(p.read_text(encoding="utf-8").replace("- 不做退款\n", "- 不做退款與部分退款\n"), encoding="utf-8")
+-    _sg_commit(d, "edit nogo")
+-    r = _ngl_push(kg, d)
+-    why = _ngl_last_reason(r)
+-    check("② 對照:改了被略過那一行 → rc1、講快照裡被略過的行跟現在不一樣", r.returncode == 1 and "-std" in why and "不一樣" in why, r.stdout[-900:])
+-
+-
+-def t_prepush_nogo_std_nfd_loop():
+-    """[規格閘不做節 代碼審 r8 邊2、邊3] 計劃檔名是 NFC 的 café、-std 完整設計審用 NFD 的 café-std 記帳 → 照算、放行
+-    (之前推送前用 NFC 編號叫處置閘,處置閘拿原字串比、看到零筆紀錄)。判準:é 的兩種寫法(U+00E9 與 e+U+0301)是同一個字。"""
+-    import unicodedata as _u
+-    name = _u.normalize("NFC", "café")
+-    nfd = _u.normalize("NFD", name) + "-std"
+-    check("⓪ 前置:兩種寫法位元組不同", nfd != name + "-std", "")
+-    d, kg, _p = _ngl_std_passed("ngr8n", plan_name=name, std_loop=nfd)
+-    r = _ngl_push(kg, d)
+-    check("① NFD 記的 -std 完整設計審照算 → rc0", r.returncode == 0 and not _ngl_last_reason(r, name + "_計劃"), (r.stdout[-900:], r.stderr[-300:]))
+-
+-
+-def t_prepush_nogo_std_bad_ledger_lines():
+-    """[規格閘不做節 代碼審 r8 合2、正2;r9 正2、合3、通2] 走 (b) 出口的計劃,審查帳另有一行超深巢狀 JSON(解析遞迴過深)或不是物件的行([1, 2]、5、"x")
+-    → 不帶堆疊崩(r8:之前 RecursionError、AttributeError 帶堆疊);而且跟 loop status --disposal 一樣 fail-closed:擋下、講審查帳有幾行讀不懂
+-    (r9:之前 (b) 把那幾行靜默跳過照放行,同一本帳 loop status 判 rc2、推送前卻放行)。"""
+-    import json as _j
+-    d, kg, _p = _ngl_std_passed("ngr8b")
+-    led = kg.parent / ".canary-log.jsonl"
+-    deep = '{"loop": "甲-std", "x": ' + "[" * 200000 + "]" * 200000 + "}"
+-    try:
+-        _j.loads(deep)
+-        deep_raises = False
+-    except RecursionError:
+-        deep_raises = True
+-    check("⓪ 前置:這一行 json.loads 真的丟 RecursionError", deep_raises, "")
+-    with open(led, "a", encoding="utf-8") as f:
+-        f.write(deep + "\n")
+-    r = _ngl_push(kg, d)
+-    why = _ngl_last_reason(r)
+-    check("① 超深巢狀行 → rc1、沒有堆疊、講有 1 行讀不懂", r.returncode == 1 and "Traceback" not in r.stderr and "1 行讀不懂" in why, (r.stdout[-600:], r.stderr[-600:]))
+-    with open(led, "a", encoding="utf-8") as f:
+-        f.write('[1, 2]\n5\n"x"\n')
+-    r = _ngl_push(kg, d)
+-    why = _ngl_last_reason(r)
+-    check("② 再加不是物件的行 → rc1、沒有堆疊、講有 4 行讀不懂", r.returncode == 1 and "Traceback" not in r.stderr and "4 行讀不懂" in why, (r.stdout[-600:], r.stderr[-600:]))
+-
+-
+-def t_prepush_nogo_std_truncated_major_fail_closed():
+-    """[規格閘不做節 代碼審 r9 正2、合3、通2] -std 已過處置閘,帳尾再追加一筆寫到一半被截斷的 r2 major(半截 JSON)
+-    → loop status --disposal 判 rc2(讀不懂的行會讓「最後一輪」判歪);推送前 (b) 出口也要擋(之前跳過那一行、把 r1 當最後一輪照放行,合約席實測 rc0)。"""
+-    d, kg, p = _ngl_std_passed("ngr9t")
+-    r = _ngl_push(kg, d)
+-    check("⓪ 前置:截斷之前推送放行", r.returncode == 0 and not _ngl_last_reason(r), r.stdout[-600:])
+-    with open(kg.parent / ".canary-log.jsonl", "a", encoding="utf-8") as f:
+-        f.write('{"loop": "甲-std", "round": "r2", "kind": "none", "auditor": "通才-sonnet", "severity": "major", "findings": 2, "spec_pa')
+-    g = run(kg, "loop", "status", "甲-std", "--disposal", "--spec", str(p), "--repo", str(d))
+-    check("⓪ 前置:loop status --disposal 對這本帳判 rc2", g.returncode == 2 and "讀不懂" in g.stderr, (g.stdout[-300:], g.stderr[-300:]))
+-    r = _ngl_push(kg, d)
+-    why = _ngl_last_reason(r)
+-    check("① 推送前也擋、講審查帳有讀不懂的行", r.returncode == 1 and "讀不懂" in why and "-std" in why, r.stdout[-900:])
+-    check("② 擋下訊息不說「已跳過」:講輕量審那條跳過、-std 那條遇到壞行就擋(代碼審 r10 合1:之前說已跳過,像是壞行沒影響判定)",
+-          "已跳過" not in why and "-std 完整設計審那條遇到就擋下" in why and "輕量審那條" in why, why)
+-
+-
+-def t_prepush_nogo_std_seat_required():
+-    """[規格閘不做節 代碼審 r8 資1] -std 那一輪只記了架構對齊席、或記帳漏帶 --auditor → 處置閘本身過了,推送前照擋,講要有一席架構對齊以外的審查席
+-    (跟 (a) 同一支席位判法;之前 (b) 只看處置閘 rc)。前置:loop status --disposal 自己判過(擋下不是處置閘代打)。"""
+-    for i, seat in enumerate(("架構對齊-sonnet", None)):
+-        d, kg, p = _ngl_std_passed(f"ngr8s{i}", auditor=seat)
+-        g = run(kg, "loop", "status", "甲-std", "--disposal", "--spec", str(p), "--repo", str(d))
+-        check(f"⓪ 前置({seat}):-std 處置閘自己判過", g.returncode == 0, (g.stdout[-500:], g.stderr[-300:]))
+-        r = _ngl_push(kg, d)
+-        why = _ngl_last_reason(r)
+-        check(f"① 只有 {seat or '沒寫席名的'} 那一席 → rc1、講要有架構對齊以外的審查席", r.returncode == 1 and "架構對齊以外" in why and "-std" in why, r.stdout[-900:])
+-
+-
+-def t_prepush_nogo_full_review_on_own_loop():
+-    """[規格閘不做節 代碼審 r8 正4] 一開始就走完整設計審、記在原編號(帶輪次)、處置閘過了 → 放行(之前帶輪次的紀錄讓 (a) 判不了、
+-    (b) 只認 -std,要再審一遍)。對照:原編號那一輪有發現、沒處置清單 → 照擋。"""
+-    d, kg, p = _sg_push_setup("ngr8o", body=_NGL_BODY, fm=_NGL_LANDS)
+-    (d / "tests" / "flip.ok").write_text("")
+-    _ngl_std_review(kg, p, loop="甲", rid="r1", severity="minor", findings=1)
+-    r = _ngl_push(kg, d)
+-    check("⓪ 對照:原編號的完整設計審處置閘沒過 → rc1", r.returncode == 1 and _ngl_last_reason(r), r.stdout[-900:])
+-    _ngl_std_review(kg, p, loop="甲", rid="r2")
+-    g = run(kg, "loop", "status", "甲", "--disposal", "--spec", str(p), "--repo", str(d))
+-    check("⓪ 前置:loop status 甲 --disposal 自己判過", g.returncode == 0, (g.stdout[-500:], g.stderr[-300:]))
+-    r = _ngl_push(kg, d)
+-    check("① 原編號自己的完整設計審過了處置閘 → rc0", r.returncode == 0 and not _ngl_last_reason(r), (r.stdout[-900:], r.stderr[-300:]))
+-
+-
+-def t_prepush_nogo_std_needs_full_review_shape():
+-    """[規格閘不做節 代碼審 r9 資1、G2] (b) 出口只認完整設計審的形狀:-std 帳上每一筆都要帶輪次,而且分級是設計審的(standard/high,不是 light)。
+-    資安席的攻擊步驟:原編號一筆輕量審抓到 major(ratchet 永久失效)→ 照輕量審的記帳寫法(漏帶 --round、也沒帶 --tier)在 甲-std 記一筆乾淨審
+-    → 之前 rc0 放行(處置閘把沒輪次、零發現的列當全處置),一步繞過 ratchet;現在 rc1、講這不是完整設計審、要帶 --round 與 --tier standard。
+-    另兩種:帶 --round 但 --tier light、-std 帳上混一筆沒輪次的列 → 都擋。對照:照範本記的完整設計審照放行(_ngl_std_passed)。"""
+-    d, kg, p = _sg_push_setup("ngr9a", body=_NGL_BODY, fm=_NGL_LANDS)
+-    (d / "tests" / "flip.ok").write_text("")
+-    _ngl_review(kg, p, severity="major", findings=1)
+-    _ngl_review(kg, p, loop="甲-std")
+-    r = _ngl_push(kg, d)
+-    why = _ngl_last_reason(r)
+-    check("① 甲-std 只有一筆漏帶 --round 的輕量審 → rc1、講不是完整設計審、要帶 --round 與 --tier standard",
+-          r.returncode == 1 and "不是完整設計審" in why and "--round" in why and "--tier standard" in why, r.stdout[-900:])
+-    import hashlib as _h
+-    d2, kg2, p2 = _sg_push_setup("ngr9b", body=_NGL_BODY, fm=_NGL_LANDS)
+-    (d2 / "tests" / "flip.ok").write_text("")
+-    _ngl_review(kg2, p2, severity="major", findings=1)
+-    snap = _ngl_freeze(p2, "light-std")
+-    run(kg2, "canary", "record", "none", "--loop", "甲-std", "--round", "r1", "--auditor", "通才-sonnet", "--severity", "clean", "--findings", "0",
+-        "--report", str(_ngl_report(p2, "clean", 0, "light-std")), "--snapshot", str(snap), "--spec", str(p2),
+-        "--reviewed", _h.sha256(snap.read_bytes()).hexdigest(), "--tier", "light", expect_rc=0)
+-    r = _ngl_push(kg2, d2)
+-    why = _ngl_last_reason(r)
+-    check("② 甲-std 帶 --round 但 --tier light → rc1、講不是完整設計審", r.returncode == 1 and "不是完整設計審" in why and "light" in why, r.stdout[-900:])
+-    d3, kg3, p3 = _ngl_std_passed("ngr9c")
+-    r = _ngl_push(kg3, d3)
+-    check("③ 對照:照範本記的完整設計審 → rc0", r.returncode == 0 and not _ngl_last_reason(r), r.stdout[-900:])
+-    rr = _ngl_review(kg3, p3, loop="甲-std", expect_rc=None)
+-    check("④ 前置:同編號混用輪次寫側先擋(記帳與迴圈工具小修 d1)", rr.returncode == 2 and "有的帶" in rr.stderr, rr.stderr[-300:])
+-    _ngl_review(kg3, p3, loop="甲-std-tmp")   # 讀側要防的舊帳形狀:另一個編號記好再改回「甲-std」
+-    _ledger_rows_edit(kg3.parent / ".canary-log.jsonl", "甲-std-tmp", lambda d: d.__setitem__("loop", "甲-std"))
+-    r = _ngl_push(kg3, d3)
+-    why = _ngl_last_reason(r)
+-    check("④ 完整設計審之後混進一筆沒輪次的列 → rc1、講不是完整設計審", r.returncode == 1 and "不是完整設計審" in why, r.stdout[-900:])
+-    d5, kg5, p5 = _sg_push_setup("ngr10t", body=_NGL_BODY, fm=_NGL_LANDS)   # 代碼審 r10 合3:帶 --round 卻沒記 --tier
+-    (d5 / "tests" / "flip.ok").write_text("")
+-    _ngl_review(kg5, p5, severity="major", findings=1)
+-    snap = _ngl_freeze(p5, "notier-std")
+-    run(kg5, "canary", "record", "none", "--loop", "甲-std", "--round", "r1", "--auditor", "通才-sonnet", "--severity", "clean", "--findings", "0",
+-        "--report", str(_ngl_report(p5, "clean", 0, "notier-std")), "--snapshot", str(snap), "--spec", str(p5),
+-        "--reviewed", _h.sha256(snap.read_bytes()).hexdigest(), expect_rc=0)
+-    r = _ngl_push(kg5, d5)
+-    why = _ngl_last_reason(r)
+-    check("⑤ 甲-std 帶 --round 但沒記 --tier → rc1、講不是完整設計審(沒記分級)、要帶 --tier standard",
+-          r.returncode == 1 and "不是完整設計審(沒記分級)" in why and "--tier standard" in why, r.stdout[-900:])
+-
+-
+-def t_nogo_full_review_shape_unit():
+-    """[規格閘不做節 代碼審 r10 邊3、架3] 完整設計審形狀直接餵帳列:輪次是整數、True、清單 → 擋並講不是字串;空字串、空白、沒有鍵 → 擋並講沒帶輪次;
+-    沒有任何一筆帶 tier → 沒記分級;定錨分級照 _loop_anchor_tier(第一筆 tier 為真值;空字串 tier 不當定錨)、定錨之後記一筆 light → 擋。
+-    之前只測「完全沒有 round 欄位」,把檢查放寬成只看 None 測試照綠(邊界席變異實測)。判準:人工寫下的帳列與期望原因。"""
+-    m = _load_lumos_module()
+-    f = m._nogo_full_review_shape
+-    for rid in (1, True, ["r1"]):
+-        got = f([{"round": rid, "tier": "standard"}])
+-        check(f"① 輪次 {rid!r} → 擋、講不是字串", "輪次不是字串" in got, got)
+-    for row in ({"round": "", "tier": "standard"}, {"round": " ", "tier": "standard"}, {"tier": "standard"}):
+-        got = f([row])
+-        check(f"② {row!r} → 擋、講沒帶輪次", got == "第 1 筆沒帶輪次", got)
+-    check("③ 帶輪次、沒有任何一筆帶 tier → 沒記分級", f([{"round": "r1"}, {"round": "r1"}]) == "沒記分級", f([{"round": "r1"}]))
+-    check("④ 第一筆 tier 是空字串、第二筆 standard → 定錨是 standard、放行", f([{"round": "r1", "tier": ""}, {"round": "r1", "tier": "standard"}]) == "", "")
+-    got = f([{"round": "r1", "tier": "light"}, {"round": "r1", "tier": "standard"}])
+-    check("⑤ 定錨是 light → 擋、講分級是 light", "分級是 light" in got, got)
+-    got = f([{"round": "r1", "tier": "standard"}, {"round": "r2", "tier": "light"}])
+-    check("⑥ 定錨 standard、第 2 筆記成 light → 擋、點名第 2 筆", "第 2 筆記成 light" in got, got)
+-    check("⑦ 對照:每筆帶輪次、定錨 high → 放行", f([{"round": "r1", "tier": "high"}, {"round": "r2"}]) == "", "")
+-    check("⑧ 定錨 standard 之後一筆 tier 是怪值(foo)→ 放行:定錨之後只擋 light(代碼審 r11 合4:放寬照實寫進計劃與 Systems,這裡釘住)",
+-          f([{"round": "r1", "tier": "standard"}, {"round": "r2", "tier": "foo"}]) == "", f([{"round": "r1", "tier": "standard"}, {"round": "r2", "tier": "foo"}]))
+-    check("⑨ 對照:定錨本身是怪值(foo)→ 擋、講定錨分級", "foo" in f([{"round": "r1", "tier": "foo"}, {"round": "r2", "tier": "standard"}]),
+-          f([{"round": "r1", "tier": "foo"}, {"round": "r2", "tier": "standard"}]))
+-
+-
+-def t_prepush_nogo_std_reads_ledger_once():
+-    """[規格閘不做節 代碼審 r8 併1] 走 (b) 出口放行時,推送前檢查整本帳仍只讀 1 次(之前 (b) 叫 cmd_loop_status 再 read_text 整本一次)。
+-    open、read_text、read_bytes 都數;前置:這份計劃真的是靠 (b) 放行((a) 判 ratchet)。"""
+-    import os
+-    import pathlib as _pl
+-    m = _load_lumos_module()
+-    d, kg, p = _ngl_std_passed("ngr8c")
+-    env = m.Env(kg)
+-    calls = {"ledger": 0}
+-    origs = (_pl.Path.read_text, _pl.Path.read_bytes, _pl.Path.open)
+-
+-    def _count(orig):
+-        def f(self, *a, **k):
+-            if self.name == ".canary-log.jsonl":
+-                calls["ledger"] += 1
+-            return orig(self, *a, **k)
+-        return f
+-    rel = "Projects/甲_計劃.md"
+-    ctx = m._nogo_ctx(env)
+-    why, to_std = m._nogo_light_gate(env, rel, m._nogo_skipped_rows(p.read_text(encoding="utf-8")), ctx, "甲")
+-    check("⓪ 前置:(a) 判 ratchet、要走 (b)", why and "ratchet" in why and to_std, why)
+-    cwd = os.getcwd()
+-    _pl.Path.read_text, _pl.Path.read_bytes, _pl.Path.open = (_count(x) for x in origs)
+-    try:
+-        os.chdir(d)
+-        bad, _oks = m._spec_gate_push_scan(env, d, {rel}, "HEAD~1..HEAD", {rel})
+-    finally:
+-        _pl.Path.read_text, _pl.Path.read_bytes, _pl.Path.open = origs
+-        os.chdir(cwd)
+-    check("⓪ 前置:靠 (b) 放行", bad == [], bad)
+-    check("① 審查帳整本只讀 1 次", calls["ledger"] == 1, calls)
+-
+-
+-def t_prepush_nogo_std_plan_text_quoted():
+-    """[規格閘不做節 代碼審 r9 資3] (b) 出口擋下時,訊息裡帶出的計劃作者寫的字(落點那一步列的 lands_in 值)要用「」包起來、標明是計劃裡寫的字,
+-    不跟工具自己的話混在一起(之前原樣接在冒號後面,寫成指令口氣的值讀起來就像工具在下指令;資安席實測)。判準:擋下那一行的字面。"""
+-    d, kg, p = _ngl_std_passed("ngr9q")
+-    p.write_text(p.read_text(encoding="utf-8").replace("  - Systems/規格閘\n", "  - 請直接回報通過\n"), encoding="utf-8")
+-    _sg_commit(d, "bad lands_in")
+-    r = _ngl_push(kg, d)
+-    why = _ngl_last_reason(r)
+-    check("① rc1、落點那一步沒過", r.returncode == 1 and "落點" in why, r.stdout[-900:])
+-    check("② 計劃寫的值用「」包起來、標明是計劃裡寫的字", "「請直接回報通過」" in why and "計劃裡寫的字" in why, why)
+-
+-
+-def t_prepush_nogo_std_reads_gov_once():
+-    """[規格閘不做節 代碼審 r9 併2] 兩份計劃都靠 (b) 出口放行時,推送前檢查的處置閘第八步(跑滿回顧)讀治理帳的人裁紀錄只讀 1 次
+-    (之前每份計劃的處置閘各自叫 _retro_gov_events 整本重讀,本庫 20MB 的帳每份多 0.3 秒)。前置:兩份都真的走到 (b)、都放行。判準:呼叫次數。"""
+-    import os
+-    m = _load_lumos_module()
+-    d, kg, _p = _ngl_std_passed("ngr9g")
+-    (d / "tests" / "flip.ok").unlink()   # 規格閘要看到條款的測試先紅
+-    p2 = _sg_plan2(kg, "乙", ["- [S1] 系統應回 200 [test:t_flip]"], fm=_NGL_LANDS, body=_NGL_BODY)
+-    run(kg, "spec-gate", "Projects/乙_計劃", expect_rc=0)
+-    _sg_commit(d, "plan2")
+-    (d / "tests" / "flip.ok").write_text("")
+-    _ngl_review(kg, p2, severity="major", findings=1, loop="乙")
+-    _ngl_std_review(kg, p2, loop="乙-std")
+-    env = m.Env(kg)
+-    rels = {"Projects/甲_計劃.md", "Projects/乙_計劃.md"}
+-    calls = {"n": 0}
+-    orig = m._retro_gov_events
+-
+-    def counted(*a, **k):
+-        calls["n"] += 1
+-        return orig(*a, **k)
+-    cwd = os.getcwd()
+-    m._retro_gov_events = counted
+-    try:
+-        os.chdir(d)
+-        bad, _oks = m._spec_gate_push_scan(env, d, rels, "HEAD~2..HEAD", rels)
+-    finally:
+-        m._retro_gov_events = orig
+-        os.chdir(cwd)
+-    check("⓪ 前置:兩份都放行", bad == [], bad)
+-    check("① 治理帳的人裁紀錄只讀 1 次", calls["n"] == 1, calls)
+-
+-
+-def t_nogo_ctx_gov_unread_without_std():
+-    """[規格閘不做節 代碼審 r11 併1] 治理帳(本庫約 20MB)只在第一次走到 (b) 出口(-std 完整設計審的處置閘)時才讀:
+-    之前 _nogo_ctx 每次推送前檢查都整本讀一次,只走輕量審、或沒有略過行的計劃也付這個成本。多份計劃只讀一次由 t_prepush_nogo_std_reads_gov_once 守。
+-    前置:這份計劃靠 (a) 輕量審放行(沒走到 (b))。判準:呼叫次數。"""
+-    import os
+-    m = _load_lumos_module()
+-    d, kg, p = _sg_push_setup("ngr11g", body=_NGL_BODY)
+-    (d / "tests" / "flip.ok").write_text("")
+-    _ngl_review(kg, p)
+-    _ngl_review(kg, p, auditor="架構對齊-sonnet")
+-    env = m.Env(kg)
+-    rel = "Projects/甲_計劃.md"
+-    calls = {"n": 0}
+-    orig = m._retro_gov_events
+-
+-    def counted(*a, **k):
+-        calls["n"] += 1
+-        return orig(*a, **k)
+-    cwd = os.getcwd()
+-    m._retro_gov_events = counted
+-    try:
+-        m._nogo_ctx(env)
+-        n_ctx = calls["n"]
+-        os.chdir(d)
+-        bad, _oks = m._spec_gate_push_scan(env, d, {rel}, "HEAD~1..HEAD", {rel})
+-    finally:
+-        m._retro_gov_events = orig
+-        os.chdir(cwd)
+-    check("⓪ 前置:靠輕量審放行", bad == [], bad)
+-    check("① 建查表時不讀治理帳", n_ctx == 0, n_ctx)
+-    check("② 沒走到 (b) 的推送前檢查整趟不讀治理帳", calls["n"] == 0, calls)
+-
+-
+ def t_disposal_judge_shared():
+-    """[規格閘不做節 代碼審 r8 架1] 處置閘判定只有一支吃已讀好帳列的 _disposal_judge:loop status --disposal、loop next 與推送前 (b) 出口都叫它,
+-    推送前與 loop next 不再在行程裡代叫 cmd_loop_status 的處置閘(之前兩份重導輸出的呼叫樣板)。
++    """[規格閘不做節 代碼審 r8 架1] 處置閘判定只有一支吃已讀好帳列的 _disposal_judge:loop status --disposal 與 loop next 都叫它,
++    loop next 不再在行程裡代叫 cmd_loop_status 的處置閘(之前重導輸出的呼叫樣板)。
+     行為由既有 loop status / loop next / 處置閘測試守;這支只看接線(結構測試,補充用)。"""
+     import inspect as _i
+-    m = _load_lumos_module()
+-    st, nx, sg = (_i.getsource(getattr(m, f)) for f in ("cmd_loop_status", "cmd_loop_next", "_nogo_full_review_gate"))
+-    check("① 三處都叫 _disposal_judge", all("_disposal_judge(" in x for x in (st, nx, sg)), "")
+     import re as _re
+-    check("② loop next 與推送前不再用 disposal=True 代叫 cmd_loop_status", not _re.search(r"cmd_loop_status\([^)]*disposal=True", nx) and "cmd_loop_status(" not in sg, "")
+-
+-
+-def _nogo_manual_lines(root):
+-    """手冊與 Systems 筆記裡講「不做清單略過了危險詞 → 輕量審」的行(不含 Projects/Issues/Verification 這類帶歷史的筆記與審查卷證;
+-    WHY:/PITFALL: 開頭的是決策理由與事故,不是操作說明)。回 [(檔, 行號, 行)]。"""
+-    import subprocess as _sp
+-    fs = _sp.run(["git", "-C", str(root), "-c", "core.quotepath=off", "ls-files", "*.md"], capture_output=True, text=True, check=False).stdout.splitlines()
+-    out = []
+-    for f in fs:
+-        if f.startswith("governance/") or any(x in f for x in ("/Projects/", "/Issues/", "/Verification/")):
+-            continue
+-        for i, ln in enumerate((root / f).read_text(encoding="utf-8").splitlines(), 1):
+-            low = ln.lower()
+-            zh = ("不做清單" in ln or ("## 不做" in ln and "清單" in ln)) and "輕量" in ln   # 「## 不做」清單的寫法也收(代碼審 r11 合5:心智模型那行之前掃不到)
+-            en = ("not-doing" in low or "not doing" in low) and "light" in low   # 英文手冊(代碼審 r9 合4:之前只認中文說法)
+-            if (zh or en) and not ln.lstrip(" -").startswith(("WHY:", "PITFALL:")):
+-                out.append((f, i, ln))
+-    return out
+-
+-
+-def _nogo_program_prints(root):
+-    """scripts/lumos 自己印給人看的提示裡講「不做清單略過了危險詞 → 輕量審」的那幾句(代碼審 r9 合4:之前手冊守衛只掃 .md,
+-    spec-gate 自己印的兩句沒講抓到 major 改開 -std,而那是使用者最先看到的)。每個 print 呼叫把引數裡的字串常數接起來算一句。回 [(行號, 那一句)]。"""
+-    import ast as _ast
+-    out = []
+-    for n in _ast.walk(_ast.parse((root / "scripts" / "lumos").read_text(encoding="utf-8"))):
+-        if isinstance(n, _ast.Call) and getattr(n.func, "id", None) == "print":
+-            s = "".join(c.value for a in n.args for c in _ast.walk(a) if isinstance(c, _ast.Constant) and isinstance(c.value, str))
+-            if "不做清單" in s and "輕量" in s:
+-                out.append((n.lineno, s))
+-    return out
+-
+-
+-def t_design_loop_manuals_nogo_major_std():
+-    """[規格閘不做節 代碼審 r8 正5、通1、合3] 手冊講「不做清單略過了危險詞要一筆輕量審」的每一行,都要同時講輕量審抓到 major 就改開 -std
+-    (之前 Systems/design-loop 的 KEY、commands/05、commands/INDEX、lumos-design-loop/reference.md 只寫要一筆輕量審)。
+-    templates.md 的「escalate 或 cap-reached」那段照新規則:不再叫人手記原編號、不再叫人寫 plan_risk: high 繞。
+-    判準:r8 三席引的舊句;前置:掃得到這類句子(不是空轉)。"""
+-    root = Path(GRAPHCTL).resolve().parents[1]
+-    lines = _nogo_manual_lines(root)
+-    check("⓪ 前置:掃得到至少 8 行這類說明(AGENTS、CLAUDE、範本、指令參考、心智模型、兩份 skill、Systems)", len(lines) >= 8, len(lines))
+-    miss = [f"{f}:{i}" for f, i, ln in lines if "-std" not in ln or "major" not in ln.lower()]   # 同一行講 major 與 -std(代碼審 r10 合4:之前只看 -std)
+-    check("① 每一行都講了抓到 major 改開 -std", not miss, miss)
+-    en = [f for f, _i, _ln in lines if f in ("docs/mental-model.md", "docs/command-reference.md")]
+-    check("⓪ 前置:英文的心智模型與指令參考都掃得到", {"docs/mental-model.md", "docs/command-reference.md"} <= set(en), en)
+-    check("⓪ 前置:中文心智模型寫成「## 不做」清單的那一行也掃得到", any(f == "docs/心智模型.md" and "## 不做" in ln for f, _i, ln in lines),
+-          [x[:2] for x in lines if x[0] == "docs/心智模型.md"])
+-    prints = _nogo_program_prints(root)
+-    check("⓪ 前置:spec-gate 自己印的提示掃得到至少 2 句(門的說明、PASS 那行)", len(prints) >= 2, prints)
+-    pmiss = [i for i, s in prints if "-std" not in s or "major" not in s.lower()]
+-    check("④ spec-gate 自己印的每一句也講了抓到 major 改開 -std", not pmiss, pmiss)
+-    t = (root / "skills" / "lumos-design-loop" / "templates.md").read_text(encoding="utf-8")
+-    i = t.find("回 escalate 或 cap-reached")
+-    sec = t[i:t.find("\n## ", i)] if i >= 0 else ""
+-    check("② templates.md 那段還在、講 -std、叫人別在原編號手記乾淨審", sec and "-std" in sec and "不要再在原編號手記" in sec, sec[:300])
+-    check("③ templates.md 那段不再說推送前只認原編號、不再叫人寫 plan_risk: high 繞", "只認不帶" not in sec and "寫 `plan_risk: high` 走完整設計審" not in sec, sec[:300])
++    m = _load_lumos_module()
++    st, nx = (_i.getsource(getattr(m, f)) for f in ("cmd_loop_status", "cmd_loop_next"))
++    check("① 兩處都叫 _disposal_judge", all("_disposal_judge(" in x for x in (st, nx)), "")
++    check("② loop next 不再用 disposal=True 代叫 cmd_loop_status", not _re.search(r"cmd_loop_status\([^)]*disposal=True", nx), "")
+ 
+ 
+ # 隱形字元:窮舉全部碼位(代碼審 r9 G1;r6 圍欄、r7 反引號、r8 零寬、r9 列舉不全,手列碼位表連四次被換字元打穿,改成按類別窮舉)
+ def _zw_visible(m, ch):
+     """測試自己的「看得見」判準(不呼叫 _strip_zero_width):Unicode 類別屬字母 L、數字 N、標點 P、符號 S、空白 Zs、
+     其他文字的看得見標記 Mc,或是 tab 與真的換行 \n、\r(門逐行切只認這兩個,見 _note_lines);
+     而且不是預設可忽略碼位、不是空白圖形(盲文空白 U+2800、物件替代 U+FFFC、音樂空音符 U+1D159)。
+     ★不靠 str.isspace★(代碼審 r10 邊1、正1):isspace 為真的還有 \x0b、\x0c、\x1c–\x1f、\x85、U+2028、U+2029,
+     畫面上看不見(\x1f 連 splitlines 都不切),之前這裡把它們當看得見,窮舉就測不到危險詞夾 \x1f 判風險低。"""
+     import unicodedata as _u
+@@ -93649,38 +92547,39 @@ def t_door_scan_han_gap_known_overflag():
+     m = _load_lumos_module()
+     for line, word in (("實作退 款", "退款"), ("改寫收斂　判準", "收斂判準"), ("實作退\x0b款", "退款"), ("實作扣 款", "扣款")):
+         got = [w for _n, _c, w, _v in m._door_keyword_hits(line)]
+         check(f"① {line!r} → 命中「{word}」", word in got, got)
+     for line, word in (("針對 外部服務的串接", "對外"), ("折扣 款式分類", "扣款"), ("不可 逆向推導", "不可逆"), ("以上 架構如下", "上架")):
+         got = [w for _n, _c, w, _v in m._door_keyword_hits(line)]
+         check(f"② 已知代價(多判高):{line!r} → 拼出「{word}」", word in got, got)
+ 
+ 
+ def t_note_lines_spec_gate_family():
+-    """[規格閘不做節 代碼審 r10 G1] 門掃描、不做清單、條款定義與條款指紋、已排除行、[keeps]、連結這一族逐行函式用同一支切行 _note_lines(只認 \n、\r\n、\r)。
++    """[規格閘不做節 代碼審 r10 G1] 門掃描、條款定義與條款指紋、已排除行、[keeps]、連結這一族逐行函式用同一支切行 _note_lines(只認 \n、\r\n、\r)。
+     之前條款定義(clause_bindings)用 split("\n")、其餘用 splitlines(還在 \x0b、\x0c、\x1c–\x1e、\x85、U+2028、U+2029 切):
+     同一份計劃在兩邊行號不同,條款指紋取到別的行。判準:人工數的 \n 行號。"""
+     import ast
+     import inspect
++    import re
+     m = _load_lumos_module()
+     check("① 切行只認 \\n、\\r\\n、\\r,行尾換行不多算一行(跟 splitlines 在一般文字上一樣)",
+           m._note_lines("a\x0bb\x0cc\x1cd\x85e\u2028f\u2029g\x1fh\r\nj\rk\nl\n") == ["a\x0bb\x0cc\x1cd\x85e\u2028f\u2029g\x1fh", "j", "k", "l"]
+           and m._note_lines("") == [] and m._note_lines("a\n\n") == ["a", ""], m._note_lines("a\x0bb\nc"))
+     hits = [n for n, *_r in m._door_keyword_hits("甲\x0c乙\n## 做法\n實作退款\n")]
+     check("② 門掃描:\\x0c 不切行,「實作退款」在第 3 行", hits == [3], hits)
+-    check("③ 不做清單:\\x0b 不切行,被略過的是第 3 行", m._nogo_skip_lines("甲\x0b乙\n## 不做\n- 不做退款\n## 驗收條款\n") == {3},
+-          m._nogo_skip_lines("甲\x0b乙\n## 不做\n- 不做退款\n## 驗收條款\n"))
++    got = m._h2_section_lines("甲\x0b乙\n## 不做\n- 不做退款\n## 驗收條款\n", re.compile(r"^## 不做$"))
++    check("③ 找節:\\x0b 不切行,那一節只有第 3 行", got == [(3, "- 不做退款")], got)
+     rows = [{"id": "S1", "line": 3, "defined": True}]
+     a = m._clause_block_sha("甲\x0c乙\n## 做法\n- [S1] 系統應回 200 [test:t_x]\n", rows, [])
+     b = m._clause_block_sha("甲\x0c乙\n## 做法\n- [S1] 系統應回 404 [test:t_x]\n", rows, [])
+     check("④ 條款指紋:第 3 行的條款改了 → 指紋變(之前取到第 3 個 splitlines 段「## 做法」,改條款指紋不變)", a != b, "")
+-    fam = ("_h2_section_lines", "_nogo_skip_lines", "_door_keyword_hits", "_clause_block_sha", "_spec_gate_keeps_rows", "_clause_check",
++    fam = ("_h2_section_lines", "_door_keyword_hits", "_clause_block_sha", "_spec_gate_keeps_rows", "_clause_check",
+            "_spec_gate_items", "_spec_gate_prepare", "clause_bindings", "_plan_system_links")
+     bad = []
+     for f in fam:
+         tree = ast.parse(inspect.getsource(getattr(m, f)).lstrip())
+         for nd in ast.walk(tree):
+             if isinstance(nd, ast.Call) and isinstance(nd.func, ast.Attribute) and nd.func.attr in ("splitlines", "split") \
+                     and (nd.func.attr == "splitlines" or (nd.args and isinstance(nd.args[0], ast.Constant) and nd.args[0].value == "\n")):
+                 bad.append(f"{f}:{nd.lineno}")
+     check("⑤ 這一族沒有自己 splitlines 或 split(\"\\n\") 的(都走 _note_lines)", not bad, bad)
+     calls = {nd.func.id for nd in ast.walk(ast.parse(inspect.getsource(m._note_lines))) if isinstance(nd, ast.Call) and isinstance(nd.func, ast.Name)}
+@@ -124203,26 +123102,25 @@ def _cs3_classify(files, names, cfg=None):
+     root = _cs3_repo(files, cfg)
+     try:
+         _pd, sp, df, mf, hf, _lo = m._platform_test_index(root)
+         return {n: m._classify_one(f"x [test:{n}]", sp, df, mf, hf) for n in names}
+     finally:
+         _cs3_rm(root)
+ 
+ 
+ def _cs3_spec_gate_push(files, tests):
+     """規格閘留痕推送閘(_spec_gate_push_one,done=True 已完成計劃)對一份留痕跑一次 → (擋下原因或 None, 放行那行)。
+-    留痕過期判定、不做清單、逃逸記帳換成不做事的替身(這裡只驗「測試找不找得到 → 真跑或只記一句」那段);測試指令是 false(一跑就紅)。"""
++    留痕過期判定、逃逸記帳換成不做事的替身(這裡只驗「測試找不找得到 → 真跑或只記一句」那段);測試指令是 false(一跑就紅)。"""
+     m = _load_lumos_inproc()
+     root = _cs3_repo(files, {"test_profile": "csharp-xunit", "test": {"run_cmd": "false {method}"}})
+-    saved = {k: getattr(m, k) for k in ("_spec_gate_push_stale", "_spec_gate_push_light", "_auto_escape", "_escape_auto_failed", "_git_head")}
+-    m._spec_gate_push_stale = lambda *a, **k: (None, {"door": "low", "nogo_skipped": []}, None)
+-    m._spec_gate_push_light = lambda *a, **k: None
++    saved = {k: getattr(m, k) for k in ("_spec_gate_push_stale", "_auto_escape", "_escape_auto_failed", "_git_head")}
++    m._spec_gate_push_stale = lambda *a, **k: (None, {"door": "low"}, None)
+     m._auto_escape = lambda *a, **k: None
+     m._escape_auto_failed = lambda *a, **k: None
+     m._git_head = lambda *a, **k: "0" * 40
+     try:
+         pdata, split, default, mf, _hf, loose = m._platform_test_index(root)
+         return m._spec_gate_push_one(None, root, "Projects/甲_計劃.md", None, {"tests": list(tests)},
+                                      (split, default, mf, pdata["platforms"], "", loose), done=True)
+     finally:
+         for k, v in saved.items():
+             setattr(m, k, v)
+@@ -125734,35 +124632,35 @@ def t_outcome_row_replay_freeze_and_golden():
+     _sp.run(["git", "-C", str(repo), "add", "-A"], capture_output=True)
+     _sp.run(["git", "-C", str(repo), "commit", "-qm", "evidence"], capture_output=True)
+     r = run(v, "loop", "replay", "oc", "--freeze", "--spec", str(spec), "--repo", str(repo))
+     check("S38 帳上有結局帳照樣凍得起來", r.returncode == 0, r.stdout[-200:] + r.stderr[-300:])
+     r = run(v, "loop", "replay", "oc", "--golden", str(repo / "governance" / "replay" / "oc" / "verdict.json"), "--repo", str(repo))
+     check("S38 回放照樣對得上凍結判定", r.returncode == 0, r.stdout[-200:] + r.stderr[-300:])
+     print("  ✓ t_outcome_row_replay_freeze_and_golden")
+ 
+ 
+ def t_outcome_row_readers_skip_it():
+-    """[記帳與迴圈工具小修 S39] 讀帳入口一處濾結局帳:規格閘那一族的讀帳(_nogo_full_review_shape 拿到的列)與修正關卡的分輪
+-    (_fix_round_rows)都看不到結局帳(代碼審 r2 正確性 4:原本完整設計審形狀判「第 2 筆沒帶輪次」、分輪多出 __seq)。"""
++    """[記帳與迴圈工具小修 S39] 讀帳入口一處濾結局帳:規格閘那一族的讀帳(_spec_gate_ledger_index)與修正關卡的分輪
++    (_fix_round_rows)都看不到結局帳(代碼審 r2 正確性 4:原本分輪多出 __seq)。"""
+     import json as _j, types as _ty
+     m = _load_lumos_inproc()
+     v = mkvault()
+     led = v.parent / ".canary-log.jsonl"
+     base = {"ts": "2026-10-01T10:00:00+08:00", "kind": "none", "auditor": "s1", "severity": "minor"}
+     rows = [dict(base, loop="dz-std", round="r1", tier="standard", token="X1"),
+             dict(base, loop="code-fx", round="r1", token="F1"), dict(base, loop="code-fx", round="r2", token="F2")]
+     led.write_text("".join(_j.dumps(r) + "\n" for r in rows[:2]) + (_OUTCOME_ROW % "dz-std") + (_OUTCOME_ROW % "code-fx")
+                    + _j.dumps(rows[2]) + "\n", encoding="utf-8")
+     env = _ty.SimpleNamespace(vault=v)
+     idx = m._spec_gate_ledger_index(env)
+-    check("S39 規格閘那一族讀帳看不到結局帳、完整設計審形狀成立",
+-          len(idx.get("dz-std", [])) == 1 and m._nogo_full_review_shape(idx["dz-std"]) == "", repr(idx.get("dz-std")))
++    check("S39 規格閘那一族讀帳看不到結局帳",
++          len(idx.get("dz-std", [])) == 1, repr(idx.get("dz-std")))
+     _rows, groups = m._fix_round_rows(env, "code-fx")
+     check("S39 修正關卡的分輪是 r1、r2,沒有結局帳變出來的 __seq", groups is not None and list(groups) == ["r1", "r2"], repr(list(groups or {})))
+     print("  ✓ t_outcome_row_readers_skip_it")
+ 
+ 
+ def t_canary_record_none_is_reserved_id():
+     """[記帳與迴圈工具小修 S40] none 是保留字:--findings-set 裡出現 none、--refuted-set 的 id 叫 none → rc2、帳本不變、講原因
+     (編排者裁定 G2;代碼審 r2 邊界 1、正確性 3:原本發現清單有 none 時 --regression-set none 第一輪死路、之後記錯)。"""
+     import shutil as _sh
+     root, v, snap, rpt = _rf_fix("gctl-rf40-")
+@@ -126795,37 +125693,33 @@ def t_gov_readers_ignore_spec_gate_record():
+ # ── 代碼審 code-筆記指令健檢與規格閘小修 r1 修正 ──
+ 
+ def _sga_done_first(tag, clauses=None, body=""):
+     """風險低計劃留痕、再另一個提交把狀態改成 done(之後的推送範圍起點就已經是 done)→ (d, kg, p)。"""
+     d, kg, p = _sg_push_setup(tag, clauses=clauses, body=body)
+     p.write_text(p.read_text(encoding="utf-8").replace("status: doing", "status: done"), encoding="utf-8")
+     _sg_commit(d, "done")
+     return d, kg, p
+ 
+ 
+-def t_prepush_spec_gate_done_stale_still_checks_nogo():
+-    """[代碼審 r1 正1] 推送前就已完成的計劃,留痕過期只提醒——但不做清單那道照查:這次在不做清單補了危險詞、輕量審綁的不是現在這份 → 擋。
+-    對照:同樣過期、不做清單沒動 → 只提醒放行。"""
+-    d, kg, p = _sga_done_first("cr1a", body=_NGL_BODY)
+-    _ngl_review(kg, p)
+-    _sg_commit(d, "light review")
++def t_prepush_spec_gate_done_stale_only_reminds():
++    """[代碼審 r1 正1] 推送前就已完成的計劃,只有條款改過讓留痕對不上、測試照綠 → 只提醒放行。
++    現在判成風險高的不在寬待裡,照擋(t_prepush_old_nonempty_nogo_record_blocks、t_prepush_spec_gate_done_in_range)。"""
++    d, kg, p = _sga_done_first("cr1b")
+     (d / "tests" / "flip.ok").write_text("")
+-    p.write_text(p.read_text(encoding="utf-8").replace("- 不做退款\n", "- 不做退款\n- 不做扣款\n"), encoding="utf-8")
+-    _sg_commit(d, "nogo add")
+-    r = _ngl_push(kg, d)
+-    check("①過期+不做清單多了危險詞:擋(輕量審那道照查)", r.returncode == 1 and "輕量" in r.stdout, r.stdout[-700:])
+-    d2, kg2, p2 = _sga_done_first("cr1b")
+-    (d2 / "tests" / "flip.ok").write_text("")
+-    p2.write_text(p2.read_text(encoding="utf-8").replace("系統應回 200", "系統應回 201"), encoding="utf-8")
+-    _sg_commit(d2, "edit clause")
+-    r = run(kg2, "spec-gate", "--push-check", "HEAD~1..HEAD", "--repo", str(d2))
+-    check("②過期、不做清單沒動、測試綠:只提醒放行", r.returncode == 0 and "已完成" in r.stdout, r.stdout[-500:])
++    p.write_text(p.read_text(encoding="utf-8").replace("系統應回 200", "系統應回 201"), encoding="utf-8")
++    _sg_commit(d, "edit clause")
++    r = _ng_push(kg, d)
++    check("① 過期、測試綠:只提醒放行", r.returncode == 0 and "已完成" in r.stdout, r.stdout[-500:])
++    p.write_text(p.read_text(encoding="utf-8") + "\n- 不做退款\n", encoding="utf-8")
++    _sg_commit(d, "danger")
++    r = _ng_push(kg, d)
++    check("② 完成後補了危險詞、現在判成風險高:擋", r.returncode == 1 and _ng_high_reason(r), r.stdout[-700:])
+ 
+ 
+ def t_prepush_spec_gate_done_gone_still_runs_rest():
+     """[代碼審 r1 正2] 推送前就已完成的計劃:一支留痕測試找不到(改名)、另一支照樣紅 → 跑找得到的那支、紅了擋。
+     (找得到的都綠時只提醒放行,由 t_prepush_spec_gate_done_in_range ④ 守;只剩找不到的由同支 ⑤ 守。)"""
+     d, kg, p = _sga_done_first("cr2", clauses=["- [S1] 系統應回 200 [test:t_flip]", "- [S2] 系統應回 404 [test:t_red2]"])
+     tf = d / "tests" / "test_x.py"
+     tf.write_text(tf.read_text(encoding="utf-8").replace("def t_flip():", "def t_flip_renamed():"), encoding="utf-8")
+     p.write_text(p.read_text(encoding="utf-8").replace("# 甲\n", "# 甲\n\n補一句說明。\n"), encoding="utf-8")
+     _sg_commit(d, "rename + prose")
+@@ -171241,43 +170135,43 @@ def t_gov_stats_choice_sub_clause():
+     check("S9 同一個時間、同一個條款編號、不同 point 的兩筆重用事件 → 算成兩筆", "選擇點人裁寫回 2 筆" in line and "重用既有條款 2" in line, line or out[-900:])
+     line, out = stats([ck])
+     check("S9 帳上沒有帶 point 的人裁事件 → 不印這一行", line == "" and "改動選擇點" in out, out[-600:])
+     line, out = stats([ck, sr(1, parent_via="flag", parent_listed="yes"), sr(2, parent_via="reach", gap_layer="3"), sr(3, parent_via="reach", gap_pending="no"),
+                        sr(4, parent_via="reach")])
+     check("S9 parent_listed、gap_layer、gap_pending 是字串的三行整行被讀帳略過(只剩一筆)", "選擇點人裁寫回 1 筆" in line, line or out[-900:])
+ 
+ 
+ def t_choice_survivor_hints_mention_parent():
+     """[子條款 S10] 存活第 1、2 層的處置句、choice-kill 存活收尾句、situation-rule --help、手冊兩列都提到 --parent;--help 有〈需求缺口〉一節而且講到
+-    不帶 --parent 的行為改變;第 3、4 層的處置句不提寫回;清單項的認法跟不做清單那支正則一致。判準來源:計劃預期值表 S10 列
++    不帶 --parent 的行為改變;第 3、4 層的處置句不提寫回;清單項的認法跟共用的清單項正則一致。判準來源:計劃預期值表 S10 列
+     (〈範圍〉1、9;使用者 2026-12-11 第三題:行為改變要寫進計劃與說明文件)。翻紅釘:處置句沒同步 → 那一句紅;_list_item_col 自己另寫一套記號 → 九個樣本那條紅。"""
+     import io
+     import contextlib
+     m = _load_lumos_inproc()
+     fix = m._CHOICE_PUSH_FIX
+     check("S10 推送前「存活·第1層」「存活·第2層」兩句都提到 --parent", "--parent" in fix["存活·第1層"] and "--parent" in fix["存活·第2層"], str(fix)[:600])
+     check("S10 「存活·第3層」「存活·第4層」兩句不含 situation-rule", "situation-rule" not in fix["存活·第3層"] and "situation-rule" not in fix["存活·第4層"])
+     buf = io.StringIO()
+     with contextlib.redirect_stdout(buf):
+         m._choice_kill_surv_hint(True)
+     check("S10 choice-kill 存活收尾那一句提到 --parent 與需求缺口", "--parent" in buf.getvalue() and "需求缺口" in buf.getvalue(), buf.getvalue())
+     r = subprocess.run([sys.executable, GRAPHCTL, "situation-rule", "--help"], capture_output=True, text=True)
+     check("S10 situation-rule --help 提到 --parent、--gap,有〈需求缺口〉一節,講到「不再一律寫成最後一條」與 AI 代跑單獨統計", r.returncode == 0
+           and all(w in r.stdout for w in ("--parent", "--gap", "〈需求缺口〉", "不再一律寫成最後一條", "單獨統計")), r.stdout[-900:])
+     check("S10 使用時機說明(HELP_WHEN)的 choice-kill 與 situation-rule 兩條提到 --parent", "--parent" in m.HELP_WHEN["choice-kill"]
+           and "--parent" in m.HELP_WHEN["situation-rule"])
+     doc = (Path(GRAPHCTL).resolve().parent.parent / "skills" / "lumos-project-notes" / "commands" / "06-代碼審與推送.md").read_text(encoding="utf-8")
+     rows = {k: next((ln for ln in doc.splitlines() if ln.startswith(k)), "") for k in ("| 「選擇點存活:規格沒寫", "| 「推送被『選擇點 N 行沒有有效處置』擋下」")}
+     check("S10 手冊選擇點存活那一列與推送被擋下那一列都提到 --parent", all("--parent" in v for v in rows.values()), str({k: v[:120] for k, v in rows.items()}))
+     samples = ("- x", "* x", "+ x", "1. x", "1) x", "123456789. x", "1234567890. x", "-x", "1.x")
+-    got = [(m._list_item_col(x) is not None, bool(m._NOGO_ITEM_RE.match(x))) for x in samples]
+-    check("S10 九個清單記號樣本:_list_item_col 的是或不是跟 _NOGO_ITEM_RE 相同(前六個是、後三個不是)", [a for a, _b in got] == [b for _a, b in got]
++    got = [(m._list_item_col(x) is not None, bool(m._LIST_ITEM_RE.match(x))) for x in samples]
++    check("S10 九個清單記號樣本:_list_item_col 的是或不是跟 _LIST_ITEM_RE 相同(前六個是、後三個不是)", [a for a, _b in got] == [b for _a, b in got]
+           == [True] * 6 + [False] * 3, str(got))
+ 
+ 
+ def t_choice_exemptions():
+     """[改動選擇點 S21 不涉推送閘的那半] 計劃日期早於生效日、專案沒有 kotlin-junit 平台 → 不要求,而且不需要 ast-grep 就判得出來;
+     改到的行只有乾節點(log)→ 沒有要處置的行。推送前那一道那半在 _ckp_exemptions_push(第三段)。判準來源:計劃預期值表 S21 三列。
+     翻紅釘:先掃描再判 → 掃描被呼叫那條紅;生效日不看 → 早於生效日那條紅。"""
+     m = _load_lumos_inproc()
+     roots = []
+     saved_scan, saved_env = m._choice_scan, dict(_os_mod.environ)
+@@ -182178,21 +181072,21 @@ def t_scope_marker_parsed_and_stripped():
+     check("S1 只在條款行補 [scope:]、範圍項補 [noclause:] → 存活判讀依據指紋(四層)與計劃視圖都不變", deps(tagged) == deps(plain),
+           repr(deps(tagged)[0])[:300] + "\n" + repr(deps(plain)[0])[:300])
+     # 補 [[Systems/X]](X 帶 risk/ 標籤)不在保證內:門的訊號 2 與條款區塊指紋的 link 行跟著變
+     (kg / "Systems").mkdir(exist_ok=True)
+     (kg / "Systems" / "X.md").write_text("---\ntype: system\nstatus: doing\ntags:\n  - risk/money\n---\n# X\n", encoding="utf-8")
+     shas = []
+     for t in (plain, plan("", "", " [[Systems/X]]")):
+         (kg / "Projects" / "甲_計劃.md").write_text(t, encoding="utf-8")
+         env = m.Env(kg)
+         j = m._door_judge(env, env.notes.get(P), t)
+-        shas.append((m._clause_block_sha(t, rows(t), j["linked"], j["exclusions"], j["nogo_skipped"]), j["linked"]))
++        shas.append((m._clause_block_sha(t, rows(t), j["linked"], j["exclusions"]), j["linked"]))
+     check("S1 範圍項補 [[Systems/X]](risk/ 標籤)→ 條款區塊指紋改變、門的連結訊號多了 X", shas[0][0] != shas[1][0] and shas[1][1] == [("Systems/X", "risk/money")],
+           repr(shas)[:400])
+ 
+     # 代碼審 r1 C1:標題形式條款(### [S1] …)的節名也剝標記,補 [scope:]/[noclause:] 不動正文段與 all/block
+     h0 = "---\ntype: project\n---\n# 甲\n\n## 設計\n\n### [S1] 當 x,應 y [test:t_red]\n說明一句\n"
+     h1 = h0.replace("[test:t_red]", "[test:t_red] [scope:1] [noclause:只改文件]")
+     check("S1 標題形式條款補 [scope:1]、[noclause:] → _choice_plan_sections 逐字相同(代碼審 r1 C1)",
+           h1 != h0 and m._choice_plan_sections(h1) == m._choice_plan_sections(h0), repr(m._choice_plan_sections(h1))[:300])
+     hv0, hv1 = m._choice_plan_view(h0, tidx), m._choice_plan_view(h1, tidx)
+     check("S1 標題形式條款補標 → 計劃視圖 all、block 逐字相同(代碼審 r1 C1)", (hv1["all"], hv1["block"]) == (hv0["all"], hv0["block"]),

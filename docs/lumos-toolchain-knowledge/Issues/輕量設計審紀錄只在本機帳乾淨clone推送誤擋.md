@@ -1,22 +1,24 @@
 ---
 type: issue
-status: open
+status: resolved
 created: 2026-10-15
 updated: 2026-10-15
 aliases: []
 about_code: []
 tags:
   - type/issue
-  - status/open
+  - status/resolved
   - scope/guards-gates
 summary: |-
   FLAG:TECHNICAL
-  PITFALL:規格閘指定的輕量設計審通過了,換一份乾淨 clone 推送時推送閘仍判沒審而擋下 [出處:2026-10-15 web 示範規格閘留痕乾淨 clone 實測時讀程式推得] [根因:輕量審的紀錄只寫進 init 設成 gitignore 的本機審查帳,推送閘查表時讀的也只有那本] [repro:init 建的專案裡讓規格閘略過危險詞、做完輕量審、提交後 git clone 一份,在 clone 裡跑 lumos spec-gate --push-check]
+  PITFALL:[status:superseded] [被取代:[[Projects/撤掉不做清單不算風險_計劃]]] 規格閘指定的輕量設計審通過了,換一份乾淨 clone 推送時推送閘仍判沒審而擋下 [出處:2026-10-15 web 示範規格閘留痕乾淨 clone 實測時讀程式推得] [根因:輕量審的紀錄只寫進 init 設成 gitignore 的本機審查帳,推送閘查表時讀的也只有那本] [repro:init 建的專案裡讓規格閘略過危險詞、做完輕量審、提交後 git clone 一份,在 clone 裡跑 lumos spec-gate --push-check]
 related:
   - "[[Projects/筆記指令健檢與規格閘小修_計劃]]"
   - "[[Systems/規格閘]]"
 ---
 # 輕量設計審紀錄只在本機帳乾淨clone推送誤擋
+
+★2026-12-22 結案★:推送前查輕量設計審的那整道檢查已隨 [[Projects/撤掉不做清單不算風險_計劃]] 撤掉,這個症狀不會再出現。
 
 白話:規格閘說「不做清單略過了危險詞,推送前要一筆輕量設計審」;審完的紀錄只存在做審查那台機器的本機帳裡。換一台機器、或重新 clone 一份再推,推送閘看不到那筆紀錄,當成沒審而擋下。方向是往嚴的錯(多擋,不會漏放),所以排在後面處理。
 
