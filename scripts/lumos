@@ -11461,11 +11461,16 @@ def _secev_mainline(repo_root, sha, pushed_branch=None, range_start=None, deadli
                   "security_evidence.mainline,只收 refs/remotes/ 開頭)"), "mainline_unknown"
 
 
+def _secev_root_commits(repo_root, tip, deadline=None, first_parent=False):
+    """這個 tip 能走到的所有根提交(排序);併過別的歷史時不只一個。first_parent:只沿主幹走,併進來的歷史不算,最多一個。問不到回空清單。"""
+    r = _secev_git(repo_root, "rev-list", *(("--first-parent",) if first_parent else ()), "--max-parents=0", tip, deadline=deadline)
+    return sorted(x for x in (r.stdout.split() if r is not None and r.returncode == 0 else []) if _LENS_SHA_RE.match(x))
+
+
 def _secev_project_id(repo_root, tip, deadline=None):
     """專案識別:這個 tip 能走到的根提交,不只一個時取排序後第一個。fork 或從範本複製出的專案共用根提交,
     識別相同(工具天花板,寫在 limitations)。"""
-    r = _secev_git(repo_root, "rev-list", "--max-parents=0", tip, deadline=deadline)
-    roots = sorted(x for x in (r.stdout.split() if r is not None and r.returncode == 0 else []) if _LENS_SHA_RE.match(x))
+    roots = _secev_root_commits(repo_root, tip, deadline)
     return roots[0] if roots else None
 
 
@@ -46302,11 +46307,10 @@ def _anchor_repo_root(repo):
             print(f"擋下:--repo 指的不是目錄: {repo}", file=sys.stderr)
             return None
         return p
-    for cand in (Path.cwd(), *Path.cwd().parents):
-        if (cand / ".git").exists():
-            return cand
-    print("擋下:從目前目錄往上找不到 git repo,用 --repo 指定專案根目錄", file=sys.stderr)
-    return None
+    cur = _cochange_repo_root(None)
+    if cur is None:
+        print("擋下:從目前目錄往上找不到 git repo,用 --repo 指定專案根目錄", file=sys.stderr)
+    return cur
 
 
 def _quote_norm(s):
@@ -54757,14 +54761,48 @@ _FR_RULES = {
     "fr/json-shape-unchecked": "JSON 讀進來沒驗形狀就取值、走訪或直接回傳",
     "fr/path-prefix-startswith": "路徑用 startswith 比前綴、比較對象沒補分隔符",
 }
-_FR_REPORT_RE = re.compile(r"r(\d+)-(.+)-([A-Za-z0-9.]+)\.md")
 _FR_INTAKE_RE = re.compile(r"r(\d+)-intake\.md")
-_FR_HEAD_RE = re.compile(r"#{2,4}\s*(?:\*\*\s*)?\[?([A-Za-z]{1,3}\d{1,3})\]?(?![A-Za-z0-9])[\s:：.、)\-—]*(.*)$")
+_FR_ROUND_FILE_RE = re.compile(r"r(\d+)-(.+)\.md")
+# 編號標題:F1、[F1]、T1-1,或 Finding 3、發現 3(記成 F3;Finding 2.1 這種小數點編號不認)
+_FR_FID = r"[A-Za-z]{1,3}\d{1,3}(?:-\d{1,3})?"
+_FR_HEAD_RE = re.compile(r"#{2,4}\s*(?:\*\*\s*)?\[?(?:(?:[Ff]inding|FINDING|發現)\s*(?:#\s*)?(\d{1,3})(?!\.\d)|(" + _FR_FID
+                         + r"))\]?(?![A-Za-z0-9])[\s:：.、)\-—｜|]*(.*)$")
 _FR_ANY_HEAD_RE = re.compile(r"#{1,6}\s")
 # 要在段落開頭:照 CommonMark 先跳過容器記號(引用 >、清單記號、勾選框、表格的 |)再看;粗體 ** 與反引號是行內格式,呼叫端先拿掉。
 # 句中引述的寫法不算(代碼審 r2 正確性、整合席;r3 正確性、通才席:粗體、引用、勾選框、表格、• 開頭的寫法原本默默不算)
 _FR_TAG_RE = re.compile(r"(?:[\s>|•]|[-*+](?=\s)|\d+[.)](?=\s)|\[[ xX]\])*機檢[:：]\s*(\S+)\s+(.+)")
-_FR_TAG_REF_RE = re.compile(r"(.+?)#([A-Za-z]{1,3}\d{1,3})$")
+_FR_TAG_REF_RE = re.compile(r"(.+?)#(" + _FR_FID + r")$")
+# 舊格式報告標題裡的等級字只認三個位置:緊接編號後面、整行最末的括號、整行最末的破折號;等級字後面(略過空白)要是結尾或分隔符,
+# 所以 clean up、major-gate、major/minor 都不算(檢查規則收錄條件與通道 設計審 r1 邊界席)
+_FR_LV = r"(blocker|major|minor|clean)"
+_FR_LV_IN = _FR_LV + r"(?=\s*(?:[\])）】]|→|[,，;；:：]))[^\])）】]*[\])）】]"
+_FR_LV_BARE = r"(?:severity\s*[:：]\s*)?" + _FR_LV + r"(?=\s*(?:\*|★|$|[:：,，;；｜|→（(]|[—\u2013]))"
+_FR_LV_AFTER_RE = re.compile(r"[\s*★]*(?:[\[(（【]\s*" + _FR_LV_IN + r"|(?:[—\u2013-]{1,2}|[｜|:：])\s*[*★]*\s*" + _FR_LV_BARE + r"|(?<=[*★])" + _FR_LV
+                             + r"\s*[*★]+)[\s*★｜|:：,，;；—\u2013]*", re.I)
+_FR_LV_END_RE = re.compile(r"\s*(?:[\[(（【]\s*" + _FR_LV_IN + r"|[—\u2013-]{1,2}\s*[*★]*\s*(?:severity\s*[:：]\s*)?" + _FR_LV + r")[\s*★]*$", re.I)
+_FR_UNREAD_WHY = {
+    "name": "檔名不是 r<數字>-….md",
+    "raw": "首行不是等級宣告也不是標題(多半是工具的原始輸出)",
+    "nolevel": "整份沒有等級宣告",
+    "residue": "有轉不了的等級寫法",
+    "missing": "有發現段沒寫等級",
+    "conflict": "同一條的等級寫得不一致或認不準",
+    "noid": "編號寫法認不得",
+    "io": "檔案讀不到",
+}
+# 平台類別:只有代號與中文名,沒有標題關鍵字、不參與標題分類,所以不影響既有統計
+_FR_PLATFORM_CLASSES = (("coroutine", "協程紀律"), ("lifecycle", "生命週期"), ("di-lifetime", "相依注入生命週期"),
+                        ("cancellation", "取消沒傳到底"), ("db-access", "資料庫存取"), ("ui-thread", "主執行緒"))
+_FR_PLATFORM_IDS = frozenset(c[0] for c in _FR_PLATFORM_CLASSES)
+_FR_LANGS = ("kotlin", "java", "csharp", "python", "swift", "dart", "typescript", "javascript", "vue", "sql", "powershell", "shell", "xml", "yaml")
+_FR_LANG_ALIAS = {"c#": "csharp", "cs": "csharp", "kt": "kotlin", "ts": "typescript", "js": "javascript"}
+_FR_SRC_KINDS = ("糾正", "上線", "CI")
+_FR_IMPACTS = ("金額", "資料遺失", "資安個資", "當機")
+_FR_SKIPS = ("業務規則", "喜好", "看上下文", "已有檢查", "不是問題")
+_FR_REVIEW_SRC = "審查"
+_FR_GUIDE = "lumos-code-loop 技能的 reference〈什麼情況該記〉"
+_FR_HINT_MAX = 5
+_FR_MAX_HEAD_CHARS = 2000      # 舊格式的編號標題超過這個長度就不是標題,整份當認不準
 
 
 def _fr_safe(s):
@@ -54809,80 +54847,227 @@ def _fr_next_same_or_higher(heads, end):
     return nxt
 
 
-def _fr_findings(repo_root, stats=None):
-    """讀卷證裡的席報告,回發現清單(每條 dict:loop, code, round, seat, id, title, sev, path, classes)。
-    只收檔名合 r<數字>-<席>-<模型>.md、而且第一個非空行是 severity 宣告的檔(正規化過的席報告);
-    段落從 ## 到 #### 加編號的標題起、到下一個標題止,段內要有獨立 severity 宣告行才算發現;圍欄內不算。
-    stats(選填 dict):累加 missed=合格席報告裡、檔級那行以外沒掛在抽到的編號標題底下(到下一個同級或更高級標題為止)的宣告行數(標題格式不是編號的舊報告)。"""
-    import bisect
+def _fr_loop_dirs(repo_root, only=None):
+    """卷證底下的迴圈資料夾,照名字排;only 給了就只回那一個。讀不到回空清單。"""
     base = Path(repo_root) / "governance" / "review-reports"
-    out = []
     try:
-        loops = sorted(p for p in base.iterdir() if p.is_dir())
+        return sorted(p for p in base.iterdir() if p.is_dir() and (only is None or nfc(p.name) == nfc(only)))
     except OSError:
-        return out
-    for ld in loops:
+        return []
+
+
+def _fr_head_parts(line):
+    """編號標題 → (編號, 標題);不是編號標題回 None。Finding 3、發現 3 的編號記成 F3。"""
+    m = _FR_HEAD_RE.match(line)
+    return (("F" + m.group(1)) if m.group(1) else m.group(2), m.group(3)) if m else None
+
+
+def _fr_split_heading_level(line):
+    """舊格式的編號標題 → (拿掉等級字的標題, 等級或 None, 認不準嗎)。只認編號後面與行尾兩處;兩處不一致、
+    或拿掉之後既有的正規化還會再改寫它一次,都算認不準。"""
+    hm = _FR_HEAD_RE.match(line)
+    at = hm.end(1) if hm.group(1) else hm.end(2)
+    at += line[at:at + 1] == "]"
+    # 先把連續空白併成一個、再限長度:等級樣式裡相鄰的可空空白會各自重掃整段;標題夾雙空白或 tab 時類別關鍵字也才比得到
+    levels, head, rest = set(), line[:at], re.sub(r"\s+", " ", line[at:])
+    if len(rest) > _FR_MAX_HEAD_CHARS:
+        return line, None, True
+    am = _FR_LV_AFTER_RE.match(rest)
+    if am:
+        levels.add(next(g for g in am.groups() if g).lower())
+        rest = " " + rest[am.end():]
+    em = _FR_LV_END_RE.search(rest)
+    if em:
+        levels.add(next(g for g in em.groups() if g).lower())
+        rest = rest[:em.start()]
+    new = (head + rest).rstrip()
+    return new, (min(levels) if levels else None), len(levels) > 1 or bool(_SEV_HEADING_DECL_RE.match(new))
+
+
+def _fr_legacy_split(text):
+    """把每個編號標題裡的等級字拆成下一行的宣告;有一個認不準就回 None。圍欄裡的不動。"""
+    lines = text.splitlines()
+    vis = {no for no, _ln in _visible_lines(lines, keep_fenced=False)}
+    out = []
+    for no, ln in enumerate(lines, 1):
+        new, lv, odd = _fr_split_heading_level(ln) if no in vis and _fr_head_parts(ln) else (ln, None, False)
+        if odd:
+            return None
+        out += [new, "severity: " + lv] if lv else [new]
+    return "\n".join(out) + "\n"
+
+
+def _fr_legacy_sections_ok(text, sev):
+    """每個編號標題底下(到下一個任何標題為止,跟抽取看的範圍同一個)恰有一種等級嗎;回沒讀的原因代碼或 None。"""
+    import bisect
+    lines = text.splitlines()
+    sev_no = [no for no, _lv in sev]
+    heads = [(no, ln) for no, ln in _visible_lines(lines, keep_fenced=False) if _FR_ANY_HEAD_RE.match(ln)]
+    for k, (no, ln) in enumerate(heads):
+        if not _fr_head_parts(ln):
+            continue
+        end = heads[k + 1][0] if k + 1 < len(heads) else len(lines) + 1
+        mine = {lv for _no, lv in sev[bisect.bisect_right(sev_no, no):bisect.bisect_left(sev_no, end)]}
+        if len(mine) > 1:
+            return "conflict"
+        if not mine and not any(w in ln for w in _FINDING_VERIFIED_WORDS):
+            return "missing"
+    return None
+
+
+def _fr_legacy_text(text):
+    """首行是標題的舊格式報告 → (轉成標準格式的文字, 沒讀的原因代碼或 None)。只在記憶體轉;不可靠就整份不讀、不抽一半
+    ([[Projects/檢查規則收錄條件與通道_計劃]] 範圍 1)。"""
+    # 先縮短每一行的長空白:既有的正規化有好幾個樣式遇到長空白會平方級變慢(標題、列表都有)。留 8 個,深縮排仍是深縮排
+    split = _fr_legacy_split("\n".join(re.sub(r"\s{20,}", " " * 8, ln) for ln in text.splitlines()))
+    if split is None:
+        return "", "conflict"
+    new, _n, issues = normalize_report_text(split)
+    sev = _report_severity_lines(new)
+    if not sev:
+        return "", "nolevel"
+    if issues:
+        return "", "missing" if all("漏寫等級" in why for _no, why, _ln in issues) else "residue"
+    return new, _fr_legacy_sections_ok(new, sev)
+
+
+def _fr_read_report(fp):
+    """一份席報告 → (標準格式的文字, 是不是舊格式轉的, 沒讀的原因代碼或 None)。"""
+    if not _FR_ROUND_FILE_RE.fullmatch(fp.name):
+        return "", False, "name"
+    text = _fr_read_head(fp, _FR_MAX_REPORT_BYTES)
+    if text is None:
+        return "", False, "io"
+    text = text.lstrip("\ufeff")
+    first = next((ln for ln in text.splitlines() if ln.strip()), "")
+    if _SEV_DECL_LINE_RE.fullmatch(first.rstrip()):
+        return text, False, None
+    if not _FR_ANY_HEAD_RE.match(first):
+        return "", False, "raw"
+    new, why = _fr_legacy_text(text)
+    return new, True, why
+
+
+def _fr_report_findings(text, legacy):
+    """標準格式的報告文字 → (發現清單, 沒掛上編號標題的等級宣告行數, 有沒有 clean 以外的等級)。
+    段落從 ## 到 #### 加編號的標題起、到下一個標題止,段內要有獨立 severity 宣告行才算發現;圍欄內不算。
+    ord=這條在報告裡的序號(扣掉檔首檔級那行、clean 也佔),跟審查帳逐條來源用同一套數法;舊格式轉的沒有序號。"""
+    import bisect
+    lines = text.splitlines()
+    sev = _report_severity_lines(text)
+    sev_no = [n for n, _lv in sev]
+    heads = [(no, ln) for no, ln in _visible_lines(lines, keep_fenced=False) if _FR_ANY_HEAD_RE.match(ln)]
+    out, covered, hi = [], 0, 0
+    # 檔首檔級那行不算漏抽;舊格式轉檔時另補了一行,作者自己寫在文件標題底下(下一個任何標題之前)的那行也是檔級。
+    # 掛在沒編號小節底下的不是檔級,是真的沒抽到
+    first = next((no for k, (no, ln) in enumerate(heads) if k or _fr_head_parts(ln)), len(lines) + 1)
+    top_lines = 1 + (legacy and len(sev_no) > 1 and sev_no[1] < first)
+    nxt = _fr_next_same_or_higher(heads, len(lines) + 1)
+    for k, (no, ln) in enumerate(heads):
+        hp = _fr_head_parts(ln)
+        if not hp:
+            continue
+        end = heads[k + 1][0] if k + 1 < len(heads) else len(lines) + 1
+        j = bisect.bisect_right(sev_no, no)
+        if j >= len(sev_no) or sev_no[j] >= end:
+            continue
+        title = hp[1].strip(" *")
+        if legacy and not title:       # 標題只有編號:拿該段第一行文字當標題顯示
+            title = next((x.strip(" *-") for x in lines[no:end - 1] if x.strip(" *-") and not _SEV_DECL_LINE_RE.fullmatch(x)), "")
+        out.append({"id": hp[0], "title": title, "sev": sev[j][1], "ord": None if legacy else j, "classes": _fr_classify(title)})
+        # 掛在這個編號標題底下的宣告(到下一個同級或更高級標題為止,含底下的佐證小節)都不算漏抽;區間照順序併,線性
+        top = bisect.bisect_left(sev_no, nxt[k])
+        covered += max(0, top - max(j, hi))
+        hi = max(hi, top)
+    return out, max(0, len(sev) - top_lines - covered), any(lv != "clean" for _n, lv in sev)
+
+
+def _fr_findings(repo_root, stats=None, only=None):
+    """讀卷證裡的席報告,回發現清單(每條 dict:loop, code, round, seat, id, title, sev, ord, path, classes)。
+    收檔名合 r<數字>-….md 的席報告(收貨紀錄與凍結快照除外):首行是 severity 宣告的照讀;首行是標題的舊格式在記憶體轉成標準格式,轉不可靠就整份不讀。
+    only=只讀這個迴圈。stats(選填 dict)累加:reports=看到幾份、legacy=幾份是舊格式轉讀的、
+    unread={原因代碼: {n, example, files}}、missed=讀得進的報告裡沒掛在編號標題底下的宣告行數、truncated=超過上限只讀前段的份數。"""
+    st = {} if stats is None else stats
+    for k in ("reports", "legacy", "missed", "truncated"):
+        st.setdefault(k, 0)
+    unread = st.setdefault("unread", {})
+    out = []
+    for ld in _fr_loop_dirs(repo_root, only):
         try:
-            files = sorted(p for p in ld.iterdir() if p.is_file())
+            files = sorted(p for p in ld.iterdir() if p.is_file() and p.name.endswith(".md")
+                           and "intake" not in p.name and "snapshot" not in p.name)
         except OSError:
             continue
         for fp in files:
-            m = _FR_REPORT_RE.fullmatch(fp.name)
-            if not m or _FR_INTAKE_RE.fullmatch(fp.name):
-                continue
-            text = _fr_read_head(fp, _FR_MAX_REPORT_BYTES)
-            if text is None:
-                continue
-            if stats is not None:      # 只讀前 2MB:數幾份被截斷,stats 講出來(代碼審 r4 世界席:截斷沒有任何提示)
-                try:
-                    if fp.stat().st_size > _FR_MAX_REPORT_BYTES:
-                        stats["truncated"] = stats.get("truncated", 0) + 1
-                except OSError:
-                    pass
-            text = text.lstrip("\ufeff")
-            lines = text.splitlines()
-            first = next((ln for ln in lines if ln.strip()), "")
-            if not _SEV_DECL_LINE_RE.fullmatch(first.rstrip()):
-                continue
-            sev = _report_severity_lines(text)
-            sev_no = [n for n, _lv in sev]
-            vis = _visible_lines(lines, keep_fenced=False)
-            heads = [(no, ln) for no, ln in vis if _FR_ANY_HEAD_RE.match(ln)]
+            st["reports"] += 1
             rel = fp.relative_to(repo_root).as_posix()
-            seat = fp.name[len("r" + m.group(1)) + 1:-3]
-            covered = hi = 0
-            nxt = _fr_next_same_or_higher(heads, len(lines) + 1)
-            for k, (no, ln) in enumerate(heads):
-                hm = _FR_HEAD_RE.match(ln)
-                if not hm:
-                    continue
-                end = heads[k + 1][0] if k + 1 < len(heads) else len(lines) + 1
-                j = bisect.bisect_right(sev_no, no)
-                if j >= len(sev_no) or sev_no[j] >= end:
-                    continue
-                title = hm.group(2).strip(" *")
-                out.append({"loop": ld.name, "code": ld.name.startswith("code-"), "round": "r" + m.group(1), "seat": seat,
-                            "id": hm.group(1), "title": title, "sev": sev[j][1], "path": rel, "classes": _fr_classify(title)})
-                # 掛在這個編號標題底下的宣告(到下一個同級或更高級標題為止,含底下的佐證小節)都不算漏抽;區間照順序併,線性
-                top = bisect.bisect_left(sev_no, nxt[k])
-                covered += max(0, top - max(j, hi))
-                hi = max(hi, top)
-            if stats is not None:
-                stats["missed"] = stats.get("missed", 0) + max(0, len(sev) - 1 - covered)
+            text, legacy, why = _fr_read_report(fp)
+            got = []
+            if not why:
+                got, missed, real = _fr_report_findings(text, legacy)
+                if legacy and not got and real:
+                    why = "noid"
+            if why:
+                u = unread.setdefault(why, {"n": 0, "example": rel, "files": []})
+                u["n"] += 1
+                u["files"].append(rel)
+                continue
+            st["legacy"] += legacy
+            st["missed"] += missed
+            try:                       # 只讀前 2MB:數幾份被截斷,stats 講出來(代碼審 r4 世界席:截斷沒有任何提示)
+                st["truncated"] += fp.stat().st_size > _FR_MAX_REPORT_BYTES
+            except OSError:
+                pass
+            m = _FR_ROUND_FILE_RE.fullmatch(fp.name)
+            for f in got:
+                out.append({"loop": ld.name, "code": ld.name.startswith("code-"), "round": "r" + m.group(1), "seat": m.group(2), "path": rel, **f})
     return out
 
 
-def _fr_tags(repo_root, findings):
+def _fr_unread_n(stats):
+    return sum(u["n"] for u in stats.get("unread", {}).values())
+
+
+def _fr_norm_class(raw):
+    """類別名稱正規化:回 (名稱, 不合格的原因或 None)。登記與收貨標記共用;表內 id 正規化後不變。"""
+    name = re.sub(r"\s+", "-", nfc(str(raw or "")).strip().lower())
+    if not 2 <= len(name) <= 40:
+        return name, "類別名稱要 2 到 40 個字"
+    if not _real_chars(name):
+        return name, "類別名稱要有字母、數字或漢字"
+    if "/" in name or "#" in name or not name.isprintable():
+        return name, "類別名稱不能有 /、# 或控制字元"
+    return name, None
+
+
+def _fr_known_class(name):
+    return name in _FR_CLASS_IDS or name in _FR_PLATFORM_IDS
+
+
+def _fr_tag_add(ld_name, rnd, where, raw, ref, index, res):
+    """一個 `<類別> <席名>#<編號>` 歸進 res 的 tags、bad 或 prov(見 _fr_tags)。"""
+    cls, err = _fr_norm_class(raw)
+    rm = _FR_TAG_REF_RE.match(ref)
+    key = (ld_name, rnd, rm.group(1), rm.group(2)) if rm else None
+    if not err and not rm:
+        err = "寫法要是 <席名>#<報告編號>"
+    elif not err and key not in index:
+        err = f"{rnd} 找不到這一席的這條發現"
+    if err:
+        res["bad"].append({"where": where, "tag": f"{raw} {ref}", "why": err})
+    elif _fr_known_class(cls):
+        res["tags"].setdefault(key, set()).add(cls)
+    else:
+        res["prov"].append({"where": where, "name": cls, "ref": ref, "key": key})
+
+
+def _fr_tags(repo_root, findings, only=None):
     """讀各迴圈 rN-intake.md 的明確標記 `機檢:<類別> <席名>#<編號>[,…]`。
-    回 (tags, bad):tags 是 {(loop, round, seat, id): set(類別)};bad 是對不到的標記清單(類別不在表裡、席名或編號不存在)。"""
+    回 (tags, bad, prov):tags 是 {(loop, round, seat, id): set(類別)}(類別表與平台類別);bad 是對不到的標記清單(名稱不合格、席名或編號不存在);
+    prov 是用了暫定名稱(兩張表都沒有)而且找得到那條發現的標記,不算錯。"""
     index = {(f["loop"], f["round"], f["seat"], f["id"]) for f in findings}
-    base = Path(repo_root) / "governance" / "review-reports"
-    tags, bad = {}, []
-    try:
-        loops = sorted(p for p in base.iterdir() if p.is_dir())
-    except OSError:
-        return tags, bad
-    for ld in loops:
+    res = {"tags": {}, "bad": [], "prov": []}
+    for ld in _fr_loop_dirs(repo_root, only):
         try:
             files = sorted(p for p in ld.iterdir() if p.is_file() and _FR_INTAKE_RE.fullmatch(p.name))
         except OSError:
@@ -54896,33 +55081,18 @@ def _fr_tags(repo_root, findings):
                 tm = _FR_TAG_RE.match(ln.replace("**", "").replace("`", ""))   # 粗體與反引號只是格式,拿掉後照算
                 if not tm:
                     continue
-                cls = tm.group(1).strip("`")
+                raw = tm.group(1).strip("`")
                 where = f"{fp.relative_to(repo_root).as_posix()}:{no}"
-                refs = [r.strip() for r in re.split(r"[,，、]", tm.group(2).rstrip(" \t|")) if r.strip()]
-                for ref in refs:
-                    rm = _FR_TAG_REF_RE.match(ref)
-                    if cls not in _FR_CLASS_IDS:
-                        bad.append({"where": where, "tag": f"{cls} {ref}", "why": "類別不在類別表裡"})
-                    elif not rm:
-                        bad.append({"where": where, "tag": f"{cls} {ref}", "why": "寫法要是 <席名>#<報告編號>"})
-                    elif (ld.name, rnd, rm.group(1), rm.group(2)) not in index:
-                        bad.append({"where": where, "tag": f"{cls} {ref}", "why": f"{rnd} 找不到這一席的這條發現"})
-                    else:
-                        tags.setdefault((ld.name, rnd, rm.group(1), rm.group(2)), set()).add(cls)
-    return tags, bad
+                for ref in re.split(r"[,，、]", tm.group(2).rstrip(" \t|")):
+                    if ref.strip():
+                        _fr_tag_add(ld.name, rnd, where, raw, ref.strip(), index, res)
+    return res["tags"], res["bad"], res["prov"]
 
 
 def _fr_decisions(repo_root):
     """讀決策帳,回 ({類別: 最後一筆有效紀錄}, [指向不存在類別的紀錄])。壞行、不是物件、decision 不是 accept/reject 的行跳過。"""
-    path = Path(repo_root) / _FR_LOG_REL
     latest, stray = {}, []
-    if not path.exists():
-        return latest, stray
-    try:
-        rows = list(_canary_ledger_rows(path, errors="replace"))
-    except OSError:
-        return latest, stray
-    for d in rows:
+    for d in _fr_log_rows(repo_root)[0]:
         cls, dec = d.get("class"), d.get("decision")
         if not isinstance(cls, str) or dec not in ("accept", "reject"):
             continue
@@ -54934,15 +55104,15 @@ def _fr_decisions(repo_root):
 
 
 def _fr_collect(repo_root, stats=None):
-    """讀卷證+明確標記,回 (findings, bad_tags);每條發現的 classes 是關鍵字與標記的聯集。stats 見 _fr_findings。"""
+    """讀卷證+明確標記,回 (findings, bad_tags, 暫定名稱的標記);每條發現的 classes 是關鍵字與標記的聯集。stats 見 _fr_findings。"""
     fs = _fr_findings(repo_root, stats)
-    tags, bad = _fr_tags(repo_root, fs)
+    tags, bad, prov = _fr_tags(repo_root, fs)
     for f in fs:
         extra = tags.get((f["loop"], f["round"], f["seat"], f["id"]))
         if extra:
             f["tagged"] = sorted(extra)
             f["classes"] = list(dict.fromkeys([*sorted(extra), *f["classes"]]))
-    return fs, bad
+    return fs, bad, prov
 
 
 def _fr_class_rows(findings):
@@ -55030,14 +55200,28 @@ def _fr_print_classes():
                 + (f"  對照修補根因:{fixc}" if fixc else ""))
         if langs:
             _fr_out(f"      既有覆蓋:{langs}")
+    _fr_out("平台類別(只有名稱,不看標題關鍵字;登記或標記時用):" + "、".join(f"{cid} {name}" for cid, name in _FR_PLATFORM_CLASSES))
+    _fr_out("兩張表都沒有的,登記時直接寫一個新名稱就好。")
+
+
+def _fr_print_unread(cov):
+    """沒讀的報告:幾份、各原因幾份、每個原因舉一個檔名。"""
+    if cov["legacy"]:
+        _fr_out(f"  其中 {cov['legacy']} 份是舊格式轉讀的(標題裡的等級字拆出來讀,原檔沒動)")
+    n = _fr_unread_n(cov)
+    if n:
+        _fr_out(f"  沒讀 {n} 份(共 {cov['reports']} 份 .md),裡面的發現沒算進來:")
+        for why, u in sorted(cov["unread"].items(), key=lambda kv: -kv[1]["n"]):
+            _fr_out(f"    {_FR_UNREAD_WHY[why]}:{u['n']} 份,例 {u['example']}")
 
 
 def cmd_finding_rules_stats(repo=None, classes_only=False, as_json=False):
     """唯讀統計:卷證裡的發現分幾類、哪些類跨迴圈反覆出現、處置與耗時(帳上那一半)。rc 0;找不到 repo rc 2。"""
     if classes_only:
         if as_json:
-            print(_json_text_escaped([{"id": c[0], "name": c[1], "mech": c[3], "layer": c[4], "langs": c[5], "fix_category": c[6]}
-                               for c in _FR_CLASSES], indent=None))
+            print(_json_text_escaped([*({"id": c[0], "name": c[1], "mech": c[3], "layer": c[4], "langs": c[5], "fix_category": c[6]}
+                                        for c in _FR_CLASSES),
+                                      *({"id": cid, "name": name, "platform": True} for cid, name in _FR_PLATFORM_CLASSES)], indent=None))
         else:
             _fr_print_classes()
         return 0
@@ -55045,7 +55229,7 @@ def cmd_finding_rules_stats(repo=None, classes_only=False, as_json=False):
     if repo_root is None:
         return 2
     cov = {}
-    fs, bad = _fr_collect(repo_root, cov)
+    fs, bad, prov = _fr_collect(repo_root, cov)
     rows = _fr_class_rows(fs)
     mech_ids = {c[0] for c in _FR_CLASSES if c[3]}
     sev = {}
@@ -55057,27 +55241,45 @@ def cmd_finding_rules_stats(repo=None, classes_only=False, as_json=False):
     _latest, stray = _fr_decisions(repo_root)
     led = _fr_ledger_stats(repo_root)
     fixc = _fr_fix_categories(repo_root)
-    names = {c[0]: c for c in _FR_CLASSES}
-    classes = {cid: {"name": names[cid][1], "mech": names[cid][3], "layer": names[cid][4], **r} for cid, r in rows.items()}
+    names = {**{c[0]: (c[1], c[3], c[4]) for c in _FR_CLASSES}, **{cid: (name, False, "") for cid, name in _FR_PLATFORM_CLASSES}}
+    classes = {cid: {"name": names[cid][0], "mech": names[cid][1], "layer": names[cid][2], **r} for cid, r in rows.items()}
+    log_rows, log_bad = _fr_log_rows(repo_root)
+    eff = _fr_effective(log_rows)
+    registered, skipped = {}, {}
+    for r in eff["regs"]:
+        registered[r["lang"]] = registered.get(r["lang"], 0) + 1
+    for r in eff["skips"].values():
+        skipped[r["reason"]] = skipped.get(r["reason"], 0) + 1
+    unread = {why: {"why": _FR_UNREAD_WHY[why], "n": u["n"], "example": u["example"]} for why, u in cov["unread"].items()}
     loops = {f["loop"] for f in fs}
     res = {"tax_version": _FR_TAX_VERSION, "findings": len(fs), "loops": len(loops),
            "code_loops": len({f["loop"] for f in fs if f["code"]}), "design_loops": len({f["loop"] for f in fs if not f["code"]}),
            "severity": sev, "mechanical": mech_n, "judgement": judge_n, "unclassified": unclassified,
            "missed_decls": cov.get("missed", 0), "truncated_reports": cov.get("truncated", 0), "classes": classes, "fix_categories": fixc, "ledger": led, "bad_tags": bad,
+           "reports": cov["reports"], "legacy_reports": cov["legacy"], "unread_reports": unread,
+           "provisional_tags": [{k: p[k] for k in ("where", "name", "ref")} for p in prov],
+           "registered": registered, "skipped": skipped, "incomplete_notes": len(eff["incomplete"]), "unread_lines": log_bad,
            "bad_decisions": [{"class": d.get("class"), "token": d.get("token")} for d in stray]}
     if as_json:
         print(_json_text_escaped(res, indent=None))
         return 0
-    _fr_out(f"卷證:{len(loops)} 個迴圈抽得出發現(代碼審 {res['code_loops']}、設計審 {res['design_loops']}),共 {len(fs)} 條。")
+    if cov["reports"] and _fr_unread_n(cov) == cov["reports"]:
+        _fr_out(f"卷證:有 {cov['reports']} 份席報告,一份都讀不出——下面的數字都是 0,不代表沒有問題。")
+    else:
+        _fr_out(f"卷證:{len(loops)} 個迴圈抽得出發現(代碼審 {res['code_loops']}、設計審 {res['design_loops']}),共 {len(fs)} 條。")
+    _fr_print_unread(cov)
     _fr_out("  嚴重度:" + "、".join(f"{k} {v}" for k, v in sorted(sev.items(), key=lambda kv: -kv[1])))
     if res["truncated_reports"]:
         _fr_out(f"  截斷:{res['truncated_reports']} 份席報告超過 {_FR_MAX_REPORT_BYTES // (1024 * 1024)}MB,只讀了前面那段,後面的發現沒算進來")
-    _fr_out(f"  沒抽到:合格席報告裡另有 {res['missed_decls']} 行等級宣告沒掛在編號標題底下(舊格式、`## Finding 1`、`### 1.` 這類),不算進上面的數字")
+    _fr_out(f"  沒抽到:合格席報告裡另有 {res['missed_decls']} 行等級宣告沒掛在編號標題底下(`### 1.` 這類),不算進上面的數字")
     _fr_out(f"  分類(看標題關鍵字與明確標記):可機械 {mech_n}、要判斷 {judge_n}、未分類 {unclassified}")
     _fr_out("跨迴圈反覆出現的類別(依迴圈數,前 20):")
     for cid, r in sorted(classes.items(), key=lambda kv: (-kv[1]["loops"], -kv[1]["findings"]))[:20]:
         _fr_out(f"  {cid:<20} 迴圈 {r['loops']:>4}(代碼審 {r['code_loops']})  條數 {r['findings']:>5}  重大 {r['major']:>4}  "
               + ("可機械" if r["mech"] else "要判斷"))
+    plat = [f"{cid}({name})" for cid, name in _FR_PLATFORM_CLASSES if cid in classes]
+    if plat:
+        _fr_out(f"  其中平台類別 {'、'.join(plat)} 是標記來的;要進候選,再用 lumos finding-rules note 補語言與例子" + _fr_repo_flag(repo_root))
     if fixc:
         _fr_out("修補紀錄的根因分類(只有代碼審有):" + "、".join(f"{k} {v}" for k, v in sorted(fixc.items(), key=lambda kv: -kv[1])))
     if led.get("ledger"):
@@ -55094,6 +55296,14 @@ def cmd_finding_rules_stats(repo=None, classes_only=False, as_json=False):
         _fr_out(f"對不到的明確標記({len(bad)} 筆,不算進任何類):")
         for b in bad:
             _fr_out(f"  {b['where']}  {b['tag']}——{b['why']}")
+    if prov:
+        _fr_out(f"暫定名稱的標記({len(prov)} 筆,類別表沒有這個名字,不算錯):")
+        for q in prov:
+            _fr_out(f"  {q['where']}  {q['name']} {q['ref']}")
+    if registered or skipped or eff["incomplete"] or log_bad:
+        _fr_out("登記:" + ("、".join(f"{k} {v}" for k, v in sorted(registered.items())) or "0 筆")
+                + ";不收:" + ("、".join(f"{k} {v}" for k, v in sorted(skipped.items())) or "0 筆")
+                + (f";缺欄位不算的 {len(eff['incomplete'])} 筆" if eff["incomplete"] else "") + (f";讀不懂的 {log_bad} 行" if log_bad else ""))
     if stray:
         _fr_out(f"決策帳裡指向不存在類別的紀錄 {len(stray)} 筆(類別表改過版本?):" + "、".join(str(d.get("class")) for d in stray))
     return 0
@@ -55128,15 +55338,16 @@ def _fr_build_cands(code, latest, min_loops):
     return cands, accepted, rejected
 
 
-def _fr_print_cands(cands, accepted, rejected, min_loops, show_all):
+def _fr_print_cands(repo_root, cands, accepted, rejected, min_loops, show_all):
     if cands:
         _fr_out(f"規則候選(可機械、至少 {min_loops} 個代碼審迴圈出現、還沒人接受或拒絕;{len(cands)} 類):")
         for c in cands:
             _fr_print_cand(c)
         _fr_out("在意的原因:同一類問題每輪都靠 AI 審查席重新挑,做成規則就能在審查前機械抓到。")
         _fr_out("接下來(人或 Jacob 確認;AI 代簽照實寫):")
-        _fr_out("    lumos finding-rules decide <類別> --accept --rule <規則 id> --note <理由> --by <誰>")
-        _fr_out("    lumos finding-rules decide <類別> --reject --note <理由> --by <誰>")
+        flag = _fr_repo_flag(repo_root)
+        _fr_out("    lumos finding-rules decide <類別> --accept --rule <規則 id> --note <理由> --by <誰>" + flag)
+        _fr_out("    lumos finding-rules decide <類別> --reject --note <理由> --by <誰>" + flag)
     else:
         _fr_out(f"沒有新的規則候選(至少 {min_loops} 個代碼審迴圈出現的可機械類別都已決定過,或還不夠多)。")
     if show_all and rejected:
@@ -55149,26 +55360,50 @@ def _fr_print_cands(cands, accepted, rejected, min_loops, show_all):
             _fr_out(f"  {a['class']}({a['name']})→ 規則 {a['rule']}  確認:{a['by']}")
 
 
-def cmd_finding_rules_candidates(repo=None, min_loops=3, show_all=False, as_json=False):
-    """列規則候選:可機械、出現在至少 min_loops 個不同代碼審迴圈、最新決策不是拒絕也不是接受的類別。唯讀 rc 0。"""
+def cmd_finding_rules_candidates(repo=None, min_loops=3, show_all=False, as_json=False, lang=None, also=()):
+    """列規則候選,兩種:①類別表候選=可機械、出現在至少 min_loops 個不同代碼審迴圈、還沒人決定的類別(只看這個專案);
+    ②登記候選=finding-rules note 記下的、符合第 2 關任一條件的(可用 also 合計別的專案)。lang 給了只列②裡那個語言的。唯讀 rc 0。"""
     repo_root = _anchor_repo_root(repo)
     if repo_root is None:
         return 2
     if not isinstance(min_loops, int) or min_loops < 1:
         _fr_err("擋下:--min-loops 要是 1 以上的整數")
         return 2
-    fs, _bad = _fr_collect(repo_root)
-    code = [f for f in fs if f["code"]]
-    latest, _stray = _fr_decisions(repo_root)
-    cands, accepted, rejected = _fr_build_cands(code, latest, min_loops)
-    if as_json:
-        out = {"min_loops": min_loops, "candidates": cands, "accepted": accepted}
-        if show_all:
-            out["rejected"] = rejected
-        print(_json_text_escaped(out, indent=None))
-        return 0
-    _fr_print_cands(cands, accepted, rejected, min_loops, show_all)
+    if lang is not None:
+        lang, err = _fr_norm_lang(lang)
+        if err:
+            _fr_err("擋下:" + err)
+            return 2
+    pool, err = _fr_pool(repo_root, also)
+    if err:
+        _fr_err("擋下:" + err)
+        return 2
+    _fr_show_candidates(repo_root, min_loops, show_all, as_json, lang, pool)
     return 0
+
+
+def _fr_show_candidates(repo_root, min_loops, show_all, as_json, lang, pool):
+    """參數都合格之後:算兩種候選並印出(文字或 JSON)。"""
+    reg = _fr_registered(pool, lang)
+    cov, cands, accepted, rejected = {}, [], [], []
+    if lang is None:
+        fs, _bad, _prov = _fr_collect(repo_root, cov)
+        latest, _stray = _fr_decisions(repo_root)
+        cands, accepted, rejected = _fr_build_cands([f for f in fs if f["code"]], latest, min_loops)
+    if as_json:
+        out = {"min_loops": min_loops, "lang": lang, "candidates": cands, "accepted": accepted,
+               "unread_reports": _fr_unread_n(cov) if lang is None else None,     # 帶 --lang 沒去讀報告,寫 null 不寫 0
+               "registered": reg["cands"], "registered_waiting": len(reg["waiting"]), "registered_accepted": reg["accepted"],
+               "unread_lines": pool["bad"], "also": pool["also"]}
+        if show_all:
+            out.update(rejected=rejected, registered_rejected=reg["rejected"], waiting=reg["waiting"], incomplete=reg["incomplete"])
+        print(_json_text_escaped(out, indent=None))
+        return
+    if lang is None:
+        _fr_print_cands(repo_root, cands, accepted, rejected, min_loops, show_all)
+        if _fr_unread_n(cov):
+            _fr_out(f"另有 {_fr_unread_n(cov)} 份席報告沒讀,裡面的發現沒算進來;看是哪幾種、為什麼:lumos finding-rules stats" + _fr_repo_flag(repo_root))
+    _fr_print_registered(repo_root, reg, pool, show_all)
 
 
 def _fr_print_cand(c, prefix=""):
@@ -55179,42 +55414,334 @@ def _fr_print_cand(c, prefix=""):
         _fr_out(f"      出處:{s['loop']} {s['round']} {s['seat']} {s['id']}「{s['title']}」")
 
 
-def _fr_decide_error(repo_root, cls, accept, reject, rule, note, by):
-    """decide 的參數不合格時回原因(不含「擋下:」),合格回 None。"""
-    if cls not in _FR_CLASS_IDS:
-        return f"類別 {cls!r} 不在類別表裡;看表用 lumos finding-rules stats --classes"
-    if bool(accept) == bool(reject):
-        return "--accept 與 --reject 要選一個"
-    if _real_chars(note) < 4:
-        return "--note 理由要至少 4 個實字(字母、數字或漢字);被拒的理由下次會照印,寫給沒脈絡的人看"
-    if not by or not str(by).strip():
-        return "--by 要寫是誰確認的;AI 代為確認照實寫「AI 代簽(主人無人值守,待複核)」"
-    if not accept:
-        return None
-    known = set(_FR_RULES) | set(_TG_WHY) | set(_rules_declared_ids(repo_root))
-    idx, _err = _rules_load(repo_root)
-    known |= set(idx.get("rules") or {}) if isinstance(idx, dict) else set()
-    if not rule or rule not in known:
-        return (f"--accept 要帶 --rule <已實作的規則 id>;{rule!r} 不是 lumos 認得的規則"
-                "(fr/ 三條、tq/ 規則,或 .lumos/rules/ 宣告過的)")
-    return None
+def _fr_norm_lang(raw):
+    """語言 → (清單裡的寫法, 錯誤或 None);常見別名(C#、kt…)換成清單裡的。"""
+    s = nfc(str(raw or "")).strip().lower()
+    s = _FR_LANG_ALIAS.get(s, s)
+    if s in _FR_LANGS:
+        return s, None
+    return None, f"--lang 要是這些之一:{'、'.join(_FR_LANGS)}(你給的是 {raw!r})"
 
 
-def cmd_finding_rules_decide(cls, accept=False, reject=False, rule=None, note=None, by=None, repo=None):
-    """接受或拒絕一個類別候選,追加一筆到決策帳(讀回自驗)。不合格 rc 2、不寫帳。"""
-    import datetime
-    import secrets
-    repo_root = _anchor_repo_root(repo)
-    if repo_root is None:
-        return 2
-    err = _fr_decide_error(repo_root, cls, accept, reject, rule, note, by)
-    if err:
-        _fr_err("擋下:" + err)
-        return 2
-    token = "FR-" + secrets.token_hex(4)
-    rec = {"ts": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), "token": token, "class": cls,
-           "decision": "accept" if accept else "reject", "rule": rule if accept else None, "note": " ".join(str(note).split()),
-           "by": str(by).strip(), "tax_version": _FR_TAX_VERSION}
+def _fr_log_rows(repo_root):
+    """決策帳原樣讀:回 (解析得出來的物件列, 幾行讀不懂)。沒有帳回 ([], 0)。"""
+    path = Path(repo_root) / _FR_LOG_REL
+    bad = []
+    if not path.exists():
+        return [], 0
+    try:
+        return list(_canary_ledger_rows(path, errors="replace", bad=bad)), len(bad)
+    except OSError:
+        return [], 1
+
+
+_FR_NOTE_NEED = (("class", "類別"), ("lang", "語言"), ("bad", "壞例"), ("good", "好例"), ("ref", "出處"), ("src", "來源"), ("by", "誰記的"))
+
+
+def _fr_note_missing(r):
+    """登記列缺哪幾項第 1 關的東西(型別不對也算缺)。讀帳時再驗一次:帳可能是手寫的或別版寫的。"""
+    miss = [zh for k, zh in _FR_NOTE_NEED if not isinstance(r.get(k), str) or not r[k].strip()]
+    if "語言" not in miss and r["lang"] not in _FR_LANGS:
+        miss.append("語言")
+    return miss
+
+
+def _fr_effective(rows):
+    """★一個專案★的帳列(照時間排)→ 有效的登記與不收:regs(登記列)、skips({出處: 不收列})、incomplete([(列, 缺什麼)])、decisions(語言決策列)。
+    審查出處一條發現只有最後一筆有效;自由文字出處以(出處, 語言, 類別)取最後一筆;不收撤掉同一出處先前的所有登記。"""
+    regs, skips, incomplete, decisions = {}, {}, [], []
+    for r in rows:
+        kind, ref = r.get("kind"), r.get("ref")
+        if kind == "note":
+            miss = _fr_note_missing(r)
+            if miss:
+                incomplete.append((r, miss))
+                continue
+            skips.pop(ref, None)
+            regs.pop((ref,), None)
+            regs[(ref,) if r["src"] == _FR_REVIEW_SRC else (ref, r["lang"], r["class"])] = r
+        elif kind == "skip" and isinstance(ref, str) and isinstance(r.get("reason"), str):
+            for k in [k for k in regs if k[0] == ref]:
+                del regs[k]
+            skips[ref] = r
+        elif kind == "lang-decision" and isinstance(r.get("class"), str) and isinstance(r.get("lang"), str) and r.get("verdict") in ("accept", "reject"):
+            decisions.append(r)
+    return {"regs": list(regs.values()), "skips": skips, "incomplete": incomplete, "decisions": decisions}
+
+
+def _fr_row_time(r):
+    """帳列時間(跨帳排序用);看不懂或沒帶時區的排最前面。"""
+    return _loop_ts_key(str(r.get("ts") or "")) or 0.0
+
+
+def _fr_project_id(root):
+    """專案身分:只沿主幹(每個合併的第一個父提交)走到的根提交;同一個 repo 的工作樹與各份 clone 都相同。
+    併進來的歷史不看:取所有根的第一個,兩個專案併過同一段歷史會被併成一本帳(代碼審 r2);比整組根,同一個專案的兩份只有一份
+    併過別的歷史就被當成兩個(代碼審 r3)。淺層 clone(根提交是截斷點)或問不到時退回 git 共用資料夾,再不行用路徑。"""
+    ids = [] if _git_is_shallow(root) else _secev_root_commits(root, "HEAD", first_parent=True)
+    if ids:
+        return ("root", ids[0])
+    r = _lens_git(root, "rev-parse", "--git-common-dir")
+    common = _git_line(r.stdout) if r is not None and r.returncode == 0 else ""
+    return ("dir", str((Path(root) / common).resolve()))
+
+
+def _fr_pool(repo_root, also=()):
+    """讀這個專案(加 also 指的幾個專案)的帳,回 (pool, 錯誤或 None)。★只讀★:不寫任何一個專案、不存合計結果。
+    順序不能換:先依憑證去重 → 專案身分相同的依時間合成一本 → 各專案各自算有效的登記與不收。"""
+    pool = {"projects": [], "decisions": [], "bad": 0, "also": []}
+    roots = [Path(repo_root)]
+    for a in also:
+        if not (Path(a) / ".git").exists():
+            return pool, f"--also 要指到 git 專案的根目錄,這個不是:{a}"
+        roots.append(Path(a))
+    seen, by_id = set(), {}
+    for i, root in enumerate(roots):
+        rows, bad = _fr_log_rows(root)
+        pool["bad"] += bad
+        if i:
+            pool["also"].append({"path": str(root), "rows": len(rows)})
+        fresh = []
+        for r in rows:
+            tok = r.get("token")
+            if isinstance(tok, str) and tok:
+                if tok in seen:
+                    continue
+                seen.add(tok)
+            fresh.append(r)
+        by_id.setdefault(_fr_project_id(root) if also else ("one",), []).append(fresh)
+    for pid, books in by_id.items():
+        rows = books[0] if len(books) == 1 else sorted((r for b in books for r in b), key=_fr_row_time)
+        eff = _fr_effective(rows)
+        pool["projects"].append((pid, eff))
+        pool["decisions"] += eff["decisions"]
+    if also:
+        pool["decisions"].sort(key=_fr_row_time)
+    return pool, None
+
+
+def _fr_first_diff(bad, good):
+    """壞例與好例第一個彼此不同的行(各一行);較短的那段沒有對應行時給空字串。"""
+    a, b = bad.strip("\r\n").splitlines(), good.strip("\r\n").splitlines()
+    i = next((k for k in range(max(len(a), len(b))) if a[k:k + 1] != b[k:k + 1]), 0)
+    return "".join(a[i:i + 1]).rstrip(), "".join(b[i:i + 1]).rstrip()     # 行首縮排留著:有些壞例只差縮排
+
+
+def _fr_reasons(regs, sources):
+    """登記組符合第 2 關的哪幾項;一項都沒有回空清單。"""
+    out = [f"{sources} 個不同來源"] if sources >= 2 else []
+    imp = list(dict.fromkeys(r["impact"] for r in regs if r.get("impact") in _FR_IMPACTS))
+    tools = list(dict.fromkeys(r["tool"] for r in regs if isinstance(r.get("tool"), str) and r["tool"].strip()))
+    if imp:
+        out.append("後果嚴重(" + "、".join(imp) + ")")
+    if tools:
+        out.append("現成工具有對應規則(" + "、".join(tools) + ")")
+    if any(r.get("named") is True for r in regs):
+        out.append("主人點名")
+    return out
+
+
+def _fr_registered(pool, lang=None):
+    """登記組分四堆:cands(符合第 2 關、還沒決定)、waiting(還沒到)、accepted、rejected;另回 incomplete。"""
+    groups, incomplete = {}, []
+    for pid, eff in pool["projects"]:
+        for r in eff["regs"]:
+            src = r["ref"].split("/", 1)[0] if r["src"] == _FR_REVIEW_SRC else r["src"] + " " + r["ref"]
+            groups.setdefault((r["lang"], r["class"]), []).append(((pid, r["src"] == _FR_REVIEW_SRC, src), r))
+        incomplete += [{"class": str(r.get("class")), "lang": str(r.get("lang")), "ref": str(r.get("ref")), "missing": miss} for r, miss in eff["incomplete"]]
+    latest = {(d["lang"], d["class"]): d for d in pool["decisions"]}
+    names = {**{c[0]: c[1] for c in _FR_CLASSES}, **dict(_FR_PLATFORM_CLASSES)}
+    out = {"cands": [], "waiting": [], "accepted": [], "rejected": [], "incomplete": incomplete}
+    for key in sorted(set(groups) | set(latest)):
+        if lang is not None and key[0] != lang:
+            continue
+        got = groups.get(key, [])
+        regs = [r for _k, r in got]
+        n = len({k for k, _r in got})
+        item = {"lang": key[0], "class": key[1], "name": names.get(key[1], "暫定名稱"), "sources": n, "notes": len(regs),
+                "reasons": _fr_reasons(regs, n), "refs": [r["ref"] for r in regs]}
+        if regs:
+            item["bad"], item["good"] = _fr_first_diff(regs[-1]["bad"], regs[-1]["good"])
+        d = latest.get(key)
+        if d:
+            item.update(note=d.get("note"), by=d.get("by"), rule=d.get("rule"))
+        out["accepted" if d and d["verdict"] == "accept" else "rejected" if d else "cands" if item["reasons"] else "waiting"].append(item)
+    out["cands"].sort(key=lambda c: -c["sources"])
+    return out
+
+
+def _fr_print_reg(c, head=""):
+    _fr_out(f"  {head}{c['lang']} {c['class']}({c['name']}):登記 {c['notes']} 筆、來源 {c['sources']} 個"
+            + (f",符合:{'、'.join(c['reasons'])}" if c["reasons"] else ""))
+    if c.get("bad") is not None:
+        _fr_out(f"      壞例:{c['bad'].expandtabs(4)[:100]}")      # tab 換成空白,不然會印成跳脫字
+        _fr_out(f"      好例:{c['good'].expandtabs(4)[:100]}")
+    for ref in c["refs"][:5]:
+        _fr_out(f"      出處:{ref[:120]}")
+
+
+def _fr_print_registered_rest(reg):
+    """--all 多印的:還沒到條件的、已拒的、缺第 1 關欄位不算的。"""
+    for c in reg["waiting"]:
+        _fr_print_reg(c)
+    for c in reg["rejected"]:
+        _fr_print_reg(c, head=f"已拒:{c['note']}  ")
+    for c in reg["incomplete"]:
+        _fr_out(f"  不算:{c['lang']} {c['class']} 缺{'、'.join(c['missing'])}  出處:{c['ref'][:80]}")
+
+
+def _fr_also_flags(pool):
+    """合計用的 --also 旗標,原樣接回印給人照抄的指令(少了它,靠合計才成立的候選會被擋)。"""
+    return "".join(" --also " + _sh_quote(a["path"]) for a in pool["also"])
+
+
+def _fr_repo_flag(repo_root):
+    """印給人照抄的指令要接的 --repo:省略時就會找到同一個專案的不接;不接會寫進(或讀到)目前目錄那個專案的帳。"""
+    cur = _cochange_repo_root(None)
+    same = cur is not None and cur.resolve() == Path(repo_root).resolve()
+    return "" if same else " --repo " + _sh_quote(str(repo_root))
+
+
+def _fr_print_registered(repo_root, reg, pool, show_all):
+    """登記候選的文字輸出;一筆登記都沒有時只印合計讀了幾筆。"""
+    for a in pool["also"]:
+        _fr_out(f"合計:{a['path']} 讀到 {a['rows']} 筆")
+    if pool["bad"]:
+        _fr_out(f"登記帳有 {pool['bad']} 行讀不懂,略過了。")
+    if reg["cands"]:
+        _fr_out(f"登記候選(用 finding-rules note 記下、符合條件、還沒人決定;{len(reg['cands'])} 組):")
+        for c in reg["cands"]:
+            _fr_print_reg(c)
+        _fr_out("接下來(做法照順序選:架構/型別 > 現成 lint 規則 > 自寫規則或測試 > 筆記;先在一個專案唯讀試跑):")
+        also = _fr_also_flags(pool) + _fr_repo_flag(repo_root)
+        _fr_out("    lumos finding-rules decide <類別> --lang <語言> --accept --layer <層> --rule <規則> --test <測試> --trial-on <專案> "
+                "--trial-hits <命中> --trial-fp <誤報> --note <理由> --by <誰>" + also)
+        _fr_out("    lumos finding-rules decide <類別> --lang <語言> --reject --note <理由> --by <誰>" + also)
+    if reg["waiting"]:
+        _fr_out(f"還沒到條件的登記 {len(reg['waiting'])} 組" + (":" if show_all else "(--all 逐組列)"))
+    if show_all:
+        _fr_print_registered_rest(reg)
+    if reg["accepted"]:
+        _fr_out(f"登記的已接受({len(reg['accepted'])} 組):")
+        for a in reg["accepted"]:
+            _fr_out(f"  {a['lang']} {a['class']} → 規則 {a['rule']}  確認:{a['by']}")
+
+
+def _fr_ledger_rounds(repo_root, loop):
+    """審查帳裡這個迴圈每一輪:{輪: {paths: 帳上記過的報告路徑, carriers: 處置載體列}}。"""
+    out = {}
+    path = Path(repo_root) / "docs" / ".canary-log.jsonl"
+    if not path.exists():
+        return out
+    try:
+        for d in _canary_ledger_rows(path, errors="replace"):
+            if d.get("loop") != loop or not isinstance(d.get("round"), str):
+                continue
+            r = out.setdefault(d["round"], {"paths": set(), "carriers": []})
+            if isinstance(d.get("report_path"), str):
+                r["paths"].add(nfc(d["report_path"]))
+            if isinstance(d.get("findings_set"), list):
+                r["carriers"].append(d)
+    except OSError:
+        pass
+    return out
+
+
+def _fr_ref_state(rnd, f):
+    """這條發現在帳上的處置:回 (狀態, 修的是不是程式碼)。狀態:folded、accepted、refuted、unsure。
+    ★分不出就說分不出,不猜★:帳上的編號是編排者合併後的組編號,接回單條只認逐條來源;沒被指到的、多筆載體、帳上沒記的報告都算分不出
+    (設計審 r1 正確性席掃帳:2226 條裡 537 條沒被來源指到、12 輪有 2 筆以上載體)。"""
+    cs = (rnd or {}).get("carriers") or []
+    if not cs or nfc(f["path"]) not in rnd["paths"]:
+        return "unsure", True
+    if all(not c["findings_set"] for c in cs) and any(c.get("refuted_set") for c in cs):
+        return "refuted", True
+    src = cs[0].get("finding_sources")
+    if len(cs) == 1 and f["ord"] and _finding_sources_typed(src):
+        me = nfc(f"{f['path']}#{f['ord']}")
+        ids = {i for i, refs in src.items() if any(nfc(x) == me for x in refs)}
+        kinds = cs[0].get("finding_kinds")
+        code = not ids or not isinstance(kinds, dict) or any(kinds.get(i, "code") == "code" for i in ids)
+        for state, key in (("folded", "folded_set"), ("accepted", "accepted_set")):
+            if ids and isinstance(cs[0].get(key), list) and all(i in cs[0][key] for i in ids):
+                return state, code
+        if ids:
+            return "unsure", code
+    # refuted_set 是 None(欄位出現以前的舊帳)=不知道有沒有駁回,一樣算分不出
+    if all(c.get("accepted_set") == [] and c.get("refuted_set") == [] for c in cs):
+        ids = [(c.get("finding_kinds"), i) for c in cs for i in c["findings_set"] if isinstance(i, str)]
+        code = not ids or any(not isinstance(k, dict) or k.get(i, "code") == "code" for k, i in ids)
+        return "folded", code
+    return "unsure", True
+
+
+def _fr_ref_key(f):
+    return f"{f['loop']}/{f['round']}/{f['seat']}#{f['id']}"
+
+
+def _fr_ref_is_review(repo_root, s):
+    """出處是不是審查出處:第一段是既有的迴圈資料夾名、或以 code- 開頭(整句沒有 / 也算)。寫法錯的也算,才不會默默變成自由文字。"""
+    head, sep, _rest = s.partition("/")
+    if head.startswith("code-"):
+        return True
+    return bool(sep) and head not in ("", ".", "..") and bool(_fr_loop_dirs(repo_root, head))
+
+
+def _fr_resolve_review(repo_root, s, cache, dup_ok=False):
+    """審查出處 → (那條發現, 錯誤或 None)。只收代碼審迴圈、要在讀得進的報告裡恰好找到一條;
+    dup_ok(記不收用):同一份報告裡編號重複時一起記,不然收尾清單上那幾條永遠清不掉。"""
+    m = re.fullmatch(r"([^/]+)/[Rr](\d+)/([^/]+)#(" + _FR_FID + r")", s)
+    how = "寫法是 <迴圈>/r<輪>/<席>#<報告編號>,例 code-abc/r1/邊界-sonnet#F2(席是報告檔名去掉 r<輪>- 與 .md)"
+    if not m:
+        return None, f"出處 {s!r} 看起來是審查發現、寫法卻不對;{how};不是審查發現的話,開頭別用 code-"
+    loop, rnd, seat, fid = m.group(1), "r" + m.group(2), m.group(3), m.group(4).upper()
+    if not loop.startswith("code-"):
+        return None, f"{loop} 是設計審迴圈;設計審挑的是計劃文字,不登記成檢查"
+    if not _fr_loop_dirs(repo_root, loop):
+        return None, f"找不到迴圈 {loop} 的卷證資料夾(governance/review-reports/)"
+    if loop not in cache:
+        st = {}
+        cache[loop] = (_fr_findings(repo_root, st, only=loop), st, _fr_ledger_rounds(repo_root, loop))
+    fs, st, _rounds = cache[loop]
+    hit = [f for f in fs if f["round"] == rnd and nfc(f["seat"]) == nfc(seat) and f["id"].upper() == fid]
+    if len(hit) == 1 or (hit and dup_ok):
+        return {**hit[0], "same_id": len(hit)}, None
+    if hit:
+        return None, (f"{s} 對到 {len(hit)} 條:同一份報告裡編號重複,分不出是哪一條;請改用一句話描述出處並帶 --from,"
+                      "都處理完再用 note --skip 記這個出處,收尾清單才不會一直列")
+    for why, u in st["unread"].items():
+        if any(nfc(x).endswith(f"/{rnd}-{nfc(seat)}.md") for x in u["files"]):
+            return None, f"{s} 那份報告沒讀進來({_FR_UNREAD_WHY[why]}),編號查不到;請改用一句話描述出處並帶 --from"
+    return None, f"找不到 {s};{how}"
+
+
+def _fr_resolve_refs(repo_root, refs, src, need_from):
+    """--ref 清單 → (審查出處嗎, [(記進帳的出處, 發現或 None, 帳上的處置)], 錯誤或 None)。一次只能是同一種出處。"""
+    clean = [" ".join(nfc(str(r)).split()) for r in refs]
+    if not clean or not all(clean):
+        return False, [], "--ref 要寫出處:審查發現寫 <迴圈>/r<輪>/<席>#<編號>,其他寫一句找得回來的話(日期加事情、提交編號)"
+    half = [s.replace("\uff03", "#").replace("\uff0f", "/") for s in clean]     # 全形井號與斜線只在審查出處換成半形,自由文字照原樣存
+    review = [_fr_ref_is_review(repo_root, s) for s in half]
+    if len(set(review)) > 1:
+        return False, [], "審查發現與其他出處不能混在同一次;請分兩次記"
+    clean = list(dict.fromkeys(half if review[0] else clean))
+    if not review[0]:
+        if need_from and src not in _FR_SRC_KINDS:
+            return False, [], f"不是審查發現的出處要帶 --from {'|'.join(_FR_SRC_KINDS)}(從哪裡知道的)"
+        return False, [(s, None, None) for s in clean], None
+    out, cache = [], {}
+    for s in clean:
+        f, err = _fr_resolve_review(repo_root, s, cache, dup_ok=not need_from)
+        if err:
+            return True, [], err
+        out.append((_fr_ref_key(f), f, _fr_ref_state(cache[f["loop"]][2].get(f["round"]), f)[0]))
+    if src:      # 排在寫法之後:出處寫錯時先講寫法,不然會叫人拿掉 --from、再撞第二次
+        return True, [], "審查發現的出處不用帶 --from(來源就是審查)"
+    return True, out, None
+
+
+def _fr_log_append(repo_root, recs):
+    """把幾筆紀錄追加進決策帳(共用的寫入檢查與讀回自驗);回 rc。"""
     path = Path(repo_root) / _FR_LOG_REL
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -55225,13 +55752,317 @@ def cmd_finding_rules_decide(cls, accept=False, reject=False, rule=None, note=No
         _fr_err(f"擋下:決策帳所在的資料夾實際指到 repo 外,不往裡寫:{_fr_safe(str(path.parent))}")
         return 2
     rc = _escape_log_guard(path, label="決策帳")     # 帳檔是捷徑就擋,免得追加到 repo 外(代碼審 r2 資安席)
+    for rec in recs:
+        rc = rc or _jsonl_append_verified(path, rec, "token", rec["token"])
+    return rc
+
+
+def _fr_new_rec(**kw):
+    import datetime
+    import secrets
+    return {"ts": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), "token": "FR-" + secrets.token_hex(4), **kw,
+            "tax_version": _FR_TAX_VERSION}
+
+
+def _fr_note_error(cls, lang, bad, good, by, impact, tool):
+    """登記的參數不合格時回原因(出處另外查);合格回 None。"""
+    _name, err = _fr_norm_class(cls)
+    if err:
+        return err + ";表內的用 lumos finding-rules stats --classes 查,沒有合適的就自己取一個短名稱"
+    if not str(lang or "").strip():
+        return "少了 --lang(哪個語言)"
+    err = _fr_norm_lang(lang)[1]
+    if err:
+        return err
+    for flag, v in (("--bad(會中的壞例)", bad), ("--good(不該中的好例)", good), ("--by(誰記的)", by)):
+        if not str(v or "").strip():
+            return f"少了 {flag};寫不出來多半代表要靠上下文判斷,改用 note --skip 記不收"
+    if bad.replace("\r\n", "\n").strip() == good.replace("\r\n", "\n").strip():
+        return "壞例與好例相同,看不出規則要抓什麼"
+    if impact is not None and impact not in _FR_IMPACTS:
+        return f"--impact 要是這些之一:{'、'.join(_FR_IMPACTS)}"
+    if tool is not None and not str(tool).strip():
+        return "--tool 要寫現成規則的名稱"
+    return None
+
+
+def _fr_note_skip(repo_root, reason, refs, src, note, by):
+    if reason not in _FR_SKIPS:
+        _fr_err(f"擋下:--skip 要是這些之一:{'、'.join(_FR_SKIPS)}")
+        return 2
+    if _real_chars(note) < 4 or not str(by or "").strip():
+        _fr_err("擋下:不收要帶 --note(至少 4 個實字,下次的人看得懂為什麼)與 --by(誰決定的)")
+        return 2
+    review, got, err = _fr_resolve_refs(repo_root, refs, src, need_from=False)
+    if err:
+        _fr_err("擋下:" + err)
+        return 2
+    recs = [_fr_new_rec(kind="skip", reason=reason, ref=ref, src=_FR_REVIEW_SRC if review else src, note=" ".join(note.split()), by=by.strip())
+            for ref, _f, _st in got]
+    rc = _fr_log_append(repo_root, recs)
     if rc:
         return rc
-    rc = _jsonl_append_verified(path, rec, "token", token)
+    for r, (_ref, f, _st) in zip(recs, got):
+        same = f"這份報告裡同編號的 {f['same_id']} 條一起," if f and f["same_id"] > 1 else ""
+        _fr_out(f"✓ 記下不收({reason}):{r['ref']}({same}憑證 {r['token']})")
+    _fr_out(f"    寫入 {Path(repo_root) / _FR_LOG_REL}")
+    return 0
+
+
+def _fr_unconfirmed(got, confirmed):
+    """登記的審查發現裡有沒有不能收的:整輪駁回的一律不收;放行與分不出的要人確認過。回原因或 None。"""
+    for ref, _f, state in got:
+        if state == "refuted":
+            return f"{ref} 那一輪的發現全被駁回,不是真問題,不登記"
+        if state in ("accepted", "unsure") and not confirmed:
+            return (f"{ref} 帳上{'是放行' if state == 'accepted' else '看不出已折入'};確定是真問題就加 --confirmed"
+                    "(表示 --by 寫的那個人確認過)")
+    return None
+
+
+def _fr_print_new_name(name, used):
+    """兩張表都沒有、這個專案也沒用過的名稱:講是新的,順便印很像的名字(不擋)。"""
+    if _fr_known_class(name) or name in used:
+        return
+    near = sorted((c for c in _FR_CLASS_IDS | _FR_PLATFORM_IDS | used if _el_near_name(c, name)), key=lambda c: (-_el_near_ratio(c, name), c))[:3]
+    _fr_out("    這是新名稱,類別表沒有。" + (f"很像的有:{'、'.join(near)};是同一件事就用那個名字再記一次,次數才合得起來" if near else ""))
+
+
+def cmd_finding_rules_note(cls=None, lang=None, refs=(), bad=None, good=None, by=None, src=None, confirmed=False, impact=None, tool=None,
+                           named=False, note=None, skip=None, repo=None):
+    """登記一個值得做成檢查的問題(第 1 關),或用 skip 記不收的理由;一個出處寫一筆。不合格 rc 2、不寫帳。"""
+    repo_root = _anchor_repo_root(repo)
+    if repo_root is None:
+        return 2
+    if skip is not None:
+        if cls is not None:
+            _fr_err("擋下:記不收(--skip)不用寫類別")
+            return 2
+        return _fr_note_skip(repo_root, skip, refs, src, note, by)
+    err = _fr_note_error(cls, lang, bad, good, by, impact, tool)
+    if err:
+        _fr_err("擋下:" + err)
+        _fr_err("    什麼情況該記:" + _FR_GUIDE)
+        return 2
+    review, got, err = _fr_resolve_refs(repo_root, refs, src, need_from=True)
+    err = err or _fr_unconfirmed(got, confirmed)
+    if err:
+        _fr_err("擋下:" + err)
+        return 2
+    name, lang = _fr_norm_class(cls)[0], _fr_norm_lang(lang)[0]
+    old, _bad_n = _fr_log_rows(repo_root)
+    recs = [_fr_new_rec(kind="note", **{"class": name}, lang=lang, ref=ref, src=_FR_REVIEW_SRC if review else src, bad=bad, good=good, by=by.strip(),
+                        confirmed=bool(confirmed), impact=impact, tool=tool.strip() if tool else None, named=bool(named),
+                        note=" ".join(str(note).split()) if note else None) for ref, _f, _st in got]
+    rc = _fr_log_append(repo_root, recs)
     if rc:
         return rc
-    _fr_out(f"✓ 記下了:{cls} {'接受,接到 ' + rule if accept else '拒絕'}(憑證 {token})")
-    _fr_out(f"    寫入 {path}")
+    for r in recs:
+        _fr_out(f"✓ 登記了:{lang} {name}  出處 {r['ref']}(憑證 {r['token']})")
+    _fr_out(f"    寫入 {Path(repo_root) / _FR_LOG_REL}")
+    _fr_print_new_name(name, {r["class"] for r in old if r.get("kind") == "note" and isinstance(r.get("class"), str)})
+    if src in ("上線", "CI"):
+        _fr_out("    這個改動走過審查卻沒抓到的話,另記一筆漏網:lumos loop escape(那本帳量審查漏了多少)")
+    return 0
+
+
+def _fr_pending_scan(repo_root, loop):
+    """一個代碼審迴圈收尾要看的東西:untagged(折入、還沒標)、tag_only(只有類別標記)、unsure(帳上分不出)、unread、reports。"""
+    st = {}
+    fs = _fr_findings(repo_root, st, only=loop)
+    tags, _bad, prov = _fr_tags(repo_root, fs, only=loop)
+    marked = set(tags) | {p["key"] for p in prov}
+    eff = _fr_effective(_fr_log_rows(repo_root)[0])
+    done = {r["ref"] for r in eff["regs"]} | set(eff["skips"])
+    rounds = _fr_ledger_rounds(repo_root, loop)
+    out = {"loop": loop, "untagged": [], "tag_only": [], "unsure": [], "unread": _fr_unread_n(st), "reports": st["reports"]}
+    for f in fs:
+        ref = _fr_ref_key(f)
+        if f["sev"] == "clean" or ref in done:
+            continue
+        state, code = _fr_ref_state(rounds.get(f["round"]), f)
+        if not code or state in ("accepted", "refuted"):
+            continue
+        key = "unsure" if state == "unsure" else "tag_only" if (f["loop"], f["round"], f["seat"], f["id"]) in marked else "untagged"
+        out[key].append({"ref": ref, "title": f["title"], "sev": f["sev"]})
+    return out
+
+
+_FR_HOW_NOTE = "lumos finding-rules note <類別> --lang <語言> --ref <出處> --bad <壞例> --good <好例> --by <誰>"
+_FR_HOW_SKIP = f"lumos finding-rules note --skip {'|'.join(_FR_SKIPS)} --ref <出處> --note <理由> --by <誰>"
+
+
+def _fr_pass_hint(repo_root, loop):
+    """code-loop pass 留痕成功後的短版提醒;★只提醒★:任何例外都只印一行,不影響留痕與退出碼。"""
+    try:
+        d = _fr_pending_scan(repo_root, loop)
+        n = len(d["untagged"])
+        extra = [f"{len(d[k])} 條{zh}" for k, zh in (("tag_only", "只有類別標記"), ("unsure", "帳上分不出有沒有折入")) if d[k]]
+        extra += [f"{d['unread']} 份報告沒讀"] if d["unread"] else []
+        if not n and not extra:
+            return
+        flag = _fr_repo_flag(repo_root)
+        _fr_out(f"  值得做成檢查嗎?這個迴圈折入的發現有 {n} 條還沒標" + (f"(另有 {'、'.join(extra)})" if extra else "") + "。只提醒、不擋。")
+        for x in d["untagged"][:_FR_HINT_MAX]:
+            _fr_out(f"    {x['ref']} {x['title'][:40]}")
+        _fr_out(f"  全部列出:lumos finding-rules pending --loop {_sh_quote(loop)}" + flag)
+        _fr_out("  值得的:" + _FR_HOW_NOTE + flag)
+        _fr_out("  不值得的:" + _FR_HOW_SKIP + flag)
+        _fr_out("  這本帳(docs/.finding-rules-log.jsonl)跟留痕帳本一起提交,不會讓留痕失效。")
+    except Exception as e:   # 提醒壞掉不能連累留痕
+        _fr_out(f"  (收成檢查規則的提醒沒跑成:{type(e).__name__};不影響留痕)")
+
+
+def cmd_finding_rules_pending(loop, repo=None, as_json=False):
+    """列一個代碼審迴圈裡已折入、還沒登記也沒記不收的發現。唯讀 rc 0;迴圈不存在或是設計審 rc 2。"""
+    repo_root = _anchor_repo_root(repo)
+    if repo_root is None:
+        return 2
+    loop = str(loop or "")
+    if not loop.startswith("code-"):
+        _fr_err(f"擋下:{loop!r} 不是代碼審迴圈(編號要 code- 開頭);設計審挑的是計劃文字,不登記成檢查")
+        return 2
+    if not _fr_loop_dirs(repo_root, loop):
+        _fr_err(f"擋下:找不到 {loop} 的卷證資料夾(governance/review-reports/ 底下)")
+        return 2
+    d = _fr_pending_scan(repo_root, loop)
+    if as_json:
+        print(_json_text_escaped(d, indent=None))
+    else:
+        _fr_print_pending(repo_root, d)
+    return 0
+
+
+def _fr_print_pending(repo_root, d):
+    flag = _fr_repo_flag(repo_root)
+    if not d["reports"]:
+        _fr_out(f"{d['loop']} 的卷證資料夾裡沒有席報告,沒東西可列。")
+        return
+    if d["unread"] == d["reports"]:
+        _fr_out(f"有 {d['reports']} 份席報告,一份都讀不出,沒法判斷有沒有還沒標的;原因看 lumos finding-rules stats" + flag)
+        return
+    if d["unread"]:
+        _fr_out(f"有 {d['unread']} 份報告沒讀(共 {d['reports']} 份),裡面的發現沒列在下面;原因看 lumos finding-rules stats" + flag)
+    for key, head in (("untagged", "已折入、還沒標"), ("tag_only", "已標類別、還沒補語言與例子"), ("unsure", "帳上分不出有沒有折入(登記時要加 --confirmed)")):
+        if d[key]:
+            _fr_out(f"{head}({len(d[key])} 條):")
+            for x in d[key]:
+                _fr_out(f"  {x['ref']}  {x['sev']}  {x['title'][:80]}")
+    if not any(d[k] for k in ("untagged", "tag_only", "unsure")):
+        _fr_out("讀得到的折入發現都標過了。")
+        return
+    _fr_out("什麼情況該記:" + _FR_GUIDE)
+    _fr_out("  值得的:" + _FR_HOW_NOTE + flag)
+    _fr_out("  不值得的:" + _FR_HOW_SKIP + flag)
+
+
+def _fr_known_rules(repo_root):
+    """lumos 認得的規則 id:fr/、tq/ 與 .lumos/rules/ 宣告過的。"""
+    known = set(_FR_RULES) | set(_TG_WHY) | set(_rules_declared_ids(repo_root))
+    idx, _err = _rules_load(repo_root)
+    return known | (set(idx.get("rules") or {}) if isinstance(idx, dict) else set())
+
+
+def _fr_decide_error(repo_root, cls, accept, reject, rule, note, by, lang=None):
+    """decide 的參數不合格時回原因(不含「擋下:」),合格回 None。lang 給了是語言決策,類別可以是暫定名稱。"""
+    if lang is None and cls not in _FR_CLASS_IDS:
+        return f"類別 {cls!r} 不在類別表裡;看表用 lumos finding-rules stats --classes;登記的類別要另外帶 --lang"
+    if bool(accept) == bool(reject):
+        return "--accept 與 --reject 要選一個"
+    if _real_chars(note) < 4:
+        return "--note 理由要至少 4 個實字(字母、數字或漢字);被拒的理由下次會照印,寫給沒脈絡的人看"
+    if not by or not str(by).strip():
+        return "--by 要寫是誰確認的;AI 代為確認照實寫「AI 代簽(主人無人值守,待複核)」"
+    if not accept or lang is not None:
+        return None
+    if not rule or rule not in _fr_known_rules(repo_root):
+        return (f"--accept 要帶 --rule <已實作的規則 id>;{rule!r} 不是 lumos 認得的規則"
+                "(fr/ 三條、tq/ 規則,或 .lumos/rules/ 宣告過的)")
+    return None
+
+
+def _fr_evidence_error(repo_root, ev):
+    """語言決策接受時的第 3 關證據:不齊或不合理時回原因,合格回 None。ev=旗標名 → 值。"""
+    miss = [k for k, v in ev.items() if v is None or not str(v).strip()]
+    if miss:
+        return f"--accept 還少 {'、'.join(miss)}(做法層、規則、壞例會中好例不中的測試、在哪試跑、命中幾個、人判過的誤報幾個)"
+    if ev["--layer"] not in _FR_LAYERS:
+        return f"--layer 要是這些之一:{'、'.join(_FR_LAYERS)}"
+    if ev["--trial-hits"] < 0 or not 0 <= ev["--trial-fp"] <= ev["--trial-hits"]:
+        return "--trial-hits 與 --trial-fp 要是 0 以上的整數,而且誤報不能多於命中"
+    if ev["--rule"] not in _fr_known_rules(repo_root) and not re.fullmatch(r"[^\W\d_][\w.+-]*:\S+", ev["--rule"]):
+        return f"--rule {ev['--rule']!r} 不是 lumos 認得的規則;別的工具的規則寫 <工具>:<規則>,例 detekt:GlobalCoroutineUsage、型別:Money"
+    return None
+
+
+def _fr_two_months_later():
+    import calendar
+    import datetime
+    d = datetime.datetime.now().astimezone().date()
+    y, mo = d.year + (d.month + 1) // 12, (d.month + 1) % 12 + 1
+    return d.replace(year=y, month=mo, day=min(d.day, calendar.monthrange(y, mo)[1])).isoformat()
+
+
+def _fr_decide_lang(repo_root, cls, accept, note, by, lang, ev, also):
+    """記一筆語言決策(寫進 repo_root 的帳,also 只讀)。欄位用 verdict 不用 decision:舊版 lumos 看 decision 欄,會把它誤當類別表決策。"""
+    name, err = _fr_norm_class(cls)
+    if not err:
+        lang, err = _fr_norm_lang(lang)
+    pool = None
+    if not err:
+        pool, err = _fr_pool(repo_root, also)
+    if not err and accept:
+        err = _fr_evidence_error(repo_root, ev)
+        reg = _fr_registered(pool, lang)
+        mine = [c for k in ("cands", "waiting", "accepted", "rejected") for c in reg[k] if c["class"] == name]
+        if not err and not any(c["reasons"] for c in mine):     # 看條件、不看先前決策:拒絕過的才改得成接受
+            err = (f"{lang} 的 {name} 還不符合候選條件(2 個以上來源、後果嚴重、現成工具有規則、主人點名,任一項);"
+                   "看目前狀態:lumos finding-rules candidates --all" + _fr_also_flags(pool) + _fr_repo_flag(repo_root)
+                   + ("" if also else ";要合計別的專案才夠的,兩個指令都加 --also <那個專案根>"))
+    if err:
+        _fr_err("擋下:" + err)
+        return 2
+    rec = _fr_new_rec(kind="lang-decision", **{"class": name}, lang=lang, verdict="accept" if accept else "reject", note=" ".join(note.split()),
+                      by=by.strip(), **({k[2:].replace("-", "_"): v for k, v in ev.items()} if accept else {}))
+    rc = _fr_log_append(repo_root, [rec])
+    if rc:
+        return rc
+    _fr_out(f"✓ 記下了:{lang} {name} {'接受,接到 ' + ev['--rule'] if accept else '拒絕'}(憑證 {rec['token']})")
+    _fr_out(f"    寫入 {Path(repo_root) / _FR_LOG_REL}(在哪個專案跑就記在哪個專案)")
+    if accept:
+        if ev["--rule"] not in _fr_known_rules(repo_root):
+            _fr_out("    這條規則存在與否沒有查:lumos 不認得別的工具的規則。")
+        if ev["--trial-fp"] * 10 > ev["--trial-hits"]:
+            _fr_out(f"    提醒:誤報 {ev['--trial-fp']}/{ev['--trial-hits']} 超過一成,先收窄再打開比較好。")
+        _fr_out(f"    先只提醒、不擋;{_fr_two_months_later()} 之後看命中與誤報再談要不要擋。")
+    return 0
+
+
+def cmd_finding_rules_decide(cls, accept=False, reject=False, rule=None, note=None, by=None, repo=None, lang=None, layer=None, test=None,
+                             trial_on=None, trial_hits=None, trial_fp=None, also=()):
+    """接受或拒絕一個候選,追加一筆到決策帳(讀回自驗)。帶 lang 決定的是登記候選(接受要附第 3 關證據),不帶決定類別表候選。不合格 rc 2、不寫帳。"""
+    repo_root = _anchor_repo_root(repo)
+    if repo_root is None:
+        return 2
+    ev = {"--layer": layer, "--rule": rule, "--test": test, "--trial-on": trial_on, "--trial-hits": trial_hits, "--trial-fp": trial_fp}
+    err = _fr_decide_error(repo_root, cls, accept, reject, rule, note, by, lang)
+    if not err and lang is None and (also or any(v is not None for k, v in ev.items() if k != "--rule")):
+        err = "--layer、--test、--trial-*、--also 是登記候選用的,要一起帶 --lang"
+    if err:
+        _fr_err("擋下:" + err)
+        return 2
+    if lang is not None:
+        return _fr_decide_lang(repo_root, cls, accept, note, by, lang, ev, also)
+    rec = _fr_new_rec(**{"class": cls}, decision="accept" if accept else "reject", rule=rule if accept else None, note=" ".join(str(note).split()),
+                      by=str(by).strip())
+    rc = _fr_log_append(repo_root, [rec])
+    if rc:
+        return rc
+    _fr_out(f"✓ 記下了:{cls} {'接受,接到 ' + rule if accept else '拒絕'}(憑證 {rec['token']})")
+    _fr_out(f"    寫入 {Path(repo_root) / _FR_LOG_REL}")
+    same = sorted({r["lang"] for r in _fr_effective(_fr_log_rows(repo_root)[0])["regs"] if r["class"] == cls})
+    if same:
+        _fr_out(f"    這筆決定的是類別表那一組;同名的登記候選({'、'.join(same)})沒動到,要決定它們請另外帶 --lang。")
     return 0
 
 
@@ -55972,10 +56803,18 @@ def _fr_dispatch(args):
     if args.frcmd == "stats":
         return cmd_finding_rules_stats(repo=args.fr_repo, classes_only=args.fr_classes, as_json=args.fr_json)
     if args.frcmd == "candidates":
-        return cmd_finding_rules_candidates(repo=args.fr_repo, min_loops=args.fr_min_loops, show_all=args.fr_all, as_json=args.fr_json)
+        return cmd_finding_rules_candidates(repo=args.fr_repo, min_loops=args.fr_min_loops, show_all=args.fr_all, as_json=args.fr_json,
+                                            lang=args.fr_lang, also=args.fr_also or ())
+    if args.frcmd == "note":
+        return cmd_finding_rules_note(args.fr_class, lang=args.fr_lang, refs=args.fr_refs or (), bad=args.fr_bad, good=args.fr_good, by=args.fr_by,
+                                      src=args.fr_src, confirmed=args.fr_confirmed, impact=args.fr_impact, tool=args.fr_tool, named=args.fr_named,
+                                      note=args.fr_note, skip=args.fr_skip, repo=args.fr_repo)
+    if args.frcmd == "pending":
+        return cmd_finding_rules_pending(args.fr_loop, repo=args.fr_repo, as_json=args.fr_json)
     if args.frcmd == "decide":
         return cmd_finding_rules_decide(args.fr_class, accept=args.fr_accept, reject=args.fr_reject, rule=args.fr_rule,
-                                        note=args.fr_note, by=args.fr_by, repo=args.fr_repo)
+                                        note=args.fr_note, by=args.fr_by, repo=args.fr_repo, lang=args.fr_lang, layer=args.fr_layer, test=args.fr_test,
+                                        trial_on=args.fr_trial_on, trial_hits=args.fr_trial_hits, trial_fp=args.fr_trial_fp, also=args.fr_also or ())
     return cmd_finding_rules_check(diff=args.fr_diff, paths=args.fr_paths or (), sarif=args.fr_sarif, repo=args.fr_repo,
                                    as_json=args.fr_json)
 
@@ -111643,6 +112482,8 @@ def cmd_code_loop(subcmd, note=None, repo=None, as_json=False, diff_range=None, 
         print(f"{label} code-loop {status}:{what}(分支 {branch},版本 {head_sha[:8]})" + (f"——{note}" if note else ""))
         print("  這筆紀錄只認目前這個版本:之後再改任何程式碼(工具自己的紀錄檔除外)它就失效,要重跑一次 pass 或 skip。")
         _codeloop_print_dirty_bookkeeping(repo_root, status)
+        if status == "passed" and loop:
+            _fr_pass_hint(repo_root, loop)
         return 0
 
     if subcmd == "check":
@@ -112726,10 +113567,12 @@ HELP_WHEN = {
                 "--diff 會跑 .lumos/lint.json 的檔案命令與 .lumos/lint-project.json 的整專案命令;--json 多 uncovered(沒被報告涵蓋的檔)與 suppressed_new(這次新增、被程式內註記關掉的告警)兩欄。",
     "rule-check": "自寫規則每條都有會翻紅的樣本嗎。沒樣本的規則可能是死的。",
     "rule-gap": "逃逸帳標了該抓卻還沒寫的規則,列成待辦。",
-    "finding-rules": "把審查反覆挑出的問題收成檢查規則:stats 看分類與反覆次數、candidates 列候選、decide 記接受或拒絕、check 跑三條只報不擋的規則。",
-    "finding-rules stats": "想知道審查都在挑什麼、哪幾類每個迴圈都出現時。寫明確標記前用 --classes 查類別 id。",
-    "finding-rules candidates": "要挑下一條該做成規則的問題時:列可機械檢查、反覆出現在代碼審、還沒人決定的類別與出處。",
-    "finding-rules decide": "人(或 AI 代簽)看完候選,接受(接到哪條規則)或拒絕(寫理由,下次不再提)。",
+    "finding-rules": "把反覆出現的問題收成檢查規則:note 記下一個、pending 看代碼審還有哪些沒標、stats 看分類與沒讀的報告、candidates 列候選、decide 記接受或拒絕、check 跑三條只報不擋的規則。",
+    "finding-rules note": "看到一個只看程式碼就能判斷對錯的問題時(審查折入的、有人當場糾正的、上線或 CI 才抓到的):附語言、壞例、好例記下來;不值得做成檢查的用 --skip 記理由。",
+    "finding-rules pending": "代碼審收尾時:列這個迴圈已折入、還沒決定要不要做成檢查的發現。",
+    "finding-rules stats": "想知道審查都在挑什麼、哪幾類每個迴圈都出現、有幾份報告沒讀時。寫明確標記前用 --classes 查類別 id。",
+    "finding-rules candidates": "要挑下一條該做成規則的問題時:列反覆出現的類別與登記候選;--lang 只看一個語言,--also 合計別的專案。",
+    "finding-rules decide": "人(或 AI 代簽)看完候選,接受(接到哪條規則)或拒絕(寫理由,下次不再提);登記候選要帶 --lang。",
     "finding-rules check": "派代碼審之前:對 merge-base..HEAD 跑三條規則,命中貼進前置紀錄給審查席看(只報不擋)。",
     "sqlfluff-sarif": "把 sqlfluff 的 JSON 輸出轉成 SARIF,接進 lint 適配器。",
     "stylelint-sarif": "把 stylelint 的 JSON 輸出轉成 SARIF,接進 lint 適配器。",
@@ -113989,7 +114832,7 @@ def main():
     p.add_argument("--repo", dest="rg_repo", help="repo root(預設 cwd 向上找 .git)")
     p.add_argument("--json", dest="rg_json", action="store_true", help="JSON 輸出")
 
-    fr = sub.add_parser("finding-rules", help="審查發現收成檢查規則:統計卷證、列規則候選、記接受或拒絕、跑三條只報不擋的 Python 規則")
+    fr = sub.add_parser("finding-rules", help="審查發現收成檢查規則:登記問題、統計卷證、列規則候選、記接受或拒絕、跑三條只報不擋的 Python 規則")
     frs = fr.add_subparsers(dest="frcmd", required=True)
     p = frs.add_parser("stats", help="卷證裡的發現分幾類、哪些類跨迴圈反覆出現、處置與耗時(唯讀)")
     p.add_argument("--classes", dest="fr_classes", action="store_true", help="只印類別表(不讀卷證;寫明確標記時查類別 id 用)")
@@ -113997,15 +114840,46 @@ def main():
     p.add_argument("--json", dest="fr_json", action="store_true", help="JSON 輸出")
     p = frs.add_parser("candidates", help="列規則候選:可機械、反覆出現在代碼審迴圈、還沒人決定的類別(唯讀)")
     p.add_argument("--min-loops", dest="fr_min_loops", type=int, default=3, help="至少出現在幾個不同代碼審迴圈(預設 3)")
-    p.add_argument("--all", dest="fr_all", action="store_true", help="連已拒的也列,標拒絕理由")
+    p.add_argument("--all", dest="fr_all", action="store_true", help="連已拒的、還沒到條件的登記也列")
+    p.add_argument("--lang", dest="fr_lang", help="只列這個語言的登記候選(kotlin、csharp…),不列類別表候選")
+    p.add_argument("--also", dest="fr_also", action="append", metavar="專案根", help="合計別的專案的登記(可重複;只讀,不寫那些專案、不存結果)")
     p.add_argument("--repo", dest="fr_repo", help="repo root(預設 cwd 向上找 .git)")
     p.add_argument("--json", dest="fr_json", action="store_true", help="JSON 輸出")
-    p = frs.add_parser("decide", help="接受或拒絕一個類別候選,記進 docs/.finding-rules-log.jsonl")
-    p.add_argument("fr_class", help="類別 id(lumos finding-rules stats --classes 查)")
+    p = frs.add_parser("note", help="登記一個值得做成檢查的問題(附語言、壞例、好例),或用 --skip 記為什麼不收",
+                       description="什麼時候用:" + HELP_WHEN["finding-rules note"])
+    p.add_argument("fr_class", nargs="?", help="類別:表內 id、平台類別,或自己取的短名稱(stats --classes 看表);--skip 時不寫")
+    p.add_argument("--lang", dest="fr_lang", help="語言:" + "、".join(_FR_LANGS))
+    p.add_argument("--ref", dest="fr_refs", action="append", metavar="出處",
+                   help="審查發現寫 <迴圈>/r<輪>/<席>#<編號>;其他寫一句找得回來的話(可重複,一個寫一筆)")
+    p.add_argument("--bad", dest="fr_bad", help="會中的壞例:改寫過的最小片段,不要貼真的金鑰或個資;以 - 開頭時寫成 --bad=…")
+    p.add_argument("--good", dest="fr_good", help="不該中的好例;以 - 開頭時寫成 --good=…")
+    p.add_argument("--by", dest="fr_by", help="誰記的;AI 記的照實寫")
+    p.add_argument("--from", dest="fr_src", choices=_FR_SRC_KINDS, help="不是審查發現時必填:人當場糾正、上線後才發現、CI 或測試才抓到")
+    p.add_argument("--confirmed", dest="fr_confirmed", action="store_true", help="帳上看不出已折入,但 --by 那個人確認過是真問題")
+    p.add_argument("--impact", dest="fr_impact", choices=_FR_IMPACTS, help="後果嚴重的寫哪一種;一筆就會成為候選")
+    p.add_argument("--tool", dest="fr_tool", metavar="規則", help="現成工具已有的對應規則;一筆就會成為候選")
+    p.add_argument("--named", dest="fr_named", action="store_true", help="主人點名要收;一筆就會成為候選")
+    p.add_argument("--skip", dest="fr_skip", choices=_FR_SKIPS, help="記為什麼不收(要帶 --ref、--note、--by)")
+    p.add_argument("--note", dest="fr_note", help="補充;--skip 時是理由(至少 4 個實字)")
+    p.add_argument("--repo", dest="fr_repo", help="repo root(預設 cwd 向上找 .git)")
+    p = frs.add_parser("pending", help="列一個代碼審迴圈裡已折入、還沒登記也沒記不收的發現(唯讀)",
+                       description="什麼時候用:" + HELP_WHEN["finding-rules pending"])
+    p.add_argument("--loop", dest="fr_loop", required=True, help="代碼審迴圈編號(code- 開頭)")
+    p.add_argument("--repo", dest="fr_repo", help="repo root(預設 cwd 向上找 .git)")
+    p.add_argument("--json", dest="fr_json", action="store_true", help="JSON 輸出")
+    p = frs.add_parser("decide", help="接受或拒絕一個候選,記進目前專案的 docs/.finding-rules-log.jsonl(請在工作專案裡跑)")
+    p.add_argument("fr_class", help="類別 id(lumos finding-rules stats --classes 查);帶 --lang 時可以是登記過的名稱")
     g_ = p.add_mutually_exclusive_group()
     g_.add_argument("--accept", dest="fr_accept", action="store_true", help="接受:要帶 --rule 指到已實作的規則")
     g_.add_argument("--reject", dest="fr_reject", action="store_true", help="拒絕:下次 candidates 不再列")
-    p.add_argument("--rule", dest="fr_rule", help="接受時接到哪條規則(fr/、tq/ 或 .lumos/rules/ 宣告過的 id)")
+    p.add_argument("--lang", dest="fr_lang", help="決定的是這個語言的登記候選;不帶就是類別表候選")
+    p.add_argument("--rule", dest="fr_rule", help="接受時接到哪條規則(fr/、tq/ 或 .lumos/rules/ 宣告過的 id;帶 --lang 時也收 <工具>:<規則>)")
+    p.add_argument("--layer", dest="fr_layer", choices=_FR_LAYERS, help="做法層(帶 --lang 接受時必填)")
+    p.add_argument("--test", dest="fr_test", help="壞例會中、好例不中的測試在哪(帶 --lang 接受時必填)")
+    p.add_argument("--trial-on", dest="fr_trial_on", help="在哪個專案唯讀試跑過(公開 repo 別寫真實專案名)")
+    p.add_argument("--trial-hits", dest="fr_trial_hits", type=int, help="試跑命中幾個")
+    p.add_argument("--trial-fp", dest="fr_trial_fp", type=int, help="命中裡人工判過是誤報的幾個")
+    p.add_argument("--also", dest="fr_also", action="append", metavar="專案根", help="合計別的專案的登記來判是不是候選(可重複;只讀)")
     p.add_argument("--note", dest="fr_note", help="理由(至少 4 個實字)")
     p.add_argument("--by", dest="fr_by", help="誰確認的;AI 代為確認照實寫「AI 代簽(主人無人值守,待複核)」")
     p.add_argument("--repo", dest="fr_repo", help="repo root(預設 cwd 向上找 .git)")
