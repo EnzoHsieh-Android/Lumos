@@ -92,12 +92,15 @@ summary: |-
   WHY:真跑綁定測試的函式用呼叫端掛在旁路物件上的共用查法快取,不為它多開參數 [出處:governance/review-reports/code-多模組依模組選測試指令/r1-intake.md 的 g2] [因:這支函式已被太複雜的規則檢查點名並列在既有告警的基準裡,新增告警閘靠函式定義那一行的字面認告警,那一行一動就被當成新告警擋下] [不選:多收一個選填的 cache 參數] [test:t_bound_prechecks_module_cmd]
   WHY:CI 全套多切幾台,目標是抽到最慢的機器也在 35 分鐘內,不追求最快 [出處:[[Issues/CI全套分片貼著45分鐘上限被取消]]] [因:CI 機器快慢差約 1.45 倍,抽到慢機器的那台要 42 到 45 分以上;先試切少一點,實測最慢 35.8 分沒到目標,再往上切之後照最慢的估約 31 分] [不選:一台跑三份以上(2026-11-15 一台四份就逾時);再往上切(免費方案全帳號同時最多 20 台,兩趟重疊時排隊變多);放寬上限(只是把撞牆往後延)] [test:t_ci_yml_matrix_and_gates_shape]
   WHY:被時間上限砍掉的那一台也要留得下線索,讓人知道最後卡在哪一支 [出處:[[Issues/CI全套分片貼著45分鐘上限被取消]]] [因:2026-12-12 到 16 日好幾次被砍之後,都查不出當時卡在哪一支] [test:t_ci_yml_speed_shape]
+  PITFALL:只用 Swift Testing 的測試真的跑了卻被判成沒證據(XCTest 那行固定印 Executed 0 tests) [出處:2026-12-18 IceCubesApp 複本實跑,16 支都跑了] [根因:Swift 的證據樣式只認 XCTest 的總結行] [修法:一條樣式吃兩種總結行(_RAN_EVIDENCE_SWIFT_RE);Swift Testing 那行錨行首、行首只收色碼與符號與空白、最多 12 個] [test:t_swift_ran_evidence_two_frameworks] [[Projects/iOS跑過才算跑過_計劃]]
+  RULE:被停用或條件不成立而跳過的 Swift 測試也算進總結行的支數,綁到它會被判成有跑過;這是輸出樣式判法的天花板,要逐支判得改讀結果檔 [依據:審計] [since:2026-12-18] [confirmed:2026-12-18] [retire:when-status:Projects/iOS平移總路線_計劃=done] [[Projects/iOS跑過才算跑過_計劃]]
   WHY:靠專案宣告的敏感路徑升 high 的推送,合約測試照高風險那條路硬擋,不替它另開一條只提醒的路 [出處:[[Projects/人工指定高風險路徑_計劃]]〈不做〉與〈實務隱患〉] [因:這道閘只認分級結果、不看是哪個來源升的;計劃明寫不改 high 之後的編制與下游閘] [代價:清單寫太寬時,原本只提醒的紅測試全部變成擋推送]
 verified_by:
   - "[[Verification/2026-09-09_接入靜默失效七項落地]]"
   - "[[Verification/2026-09-11_多平台缺指令逐平台處理]]"
   - "[[Verification/2026-10-15_order-web實地跑vitest合約測試]]"
   - "[[Verification/多模組依模組選測試指令實驗專案實跑]]"
+  - "[[Verification/2026-12-18_iOS補棧在真實App重驗]]"
 about_code:
   - .github/workflows/ci.yml
   - scripts/hooks/pre-push

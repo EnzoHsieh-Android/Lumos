@@ -200680,6 +200680,108 @@ def t_init_csharp_ambiguous_solution():
     print("  ✓ t_init_csharp_ambiguous_solution")
 
 
+_SWIFT_XCT_ZERO = ("Test Suite 'All tests' started at 2026-12-18 18:47:01.942.\n"
+                   "\t Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds\n")
+
+
+def t_swift_ran_evidence_two_frameworks():
+    """[S1][S2][S3][S4][S8] Swift「跑過的證據」同時認 XCTest 與 Swift Testing 的總結行(Projects/iOS跑過才算跑過_計劃)。
+    樣本是 2026-12-18 在 Xcode 27.3、Swift 6.4.4 實跑抄下來的輸出行。
+    應抓到的錯:樣式沒有 Swift Testing 分支 → ①②③紅;分支不要求支數至少 1 → ④紅;分支不錨行首 → ⑦⑧紅;
+    把 XCTest 分支拿掉 → ⑨⑭紅;列舉勾與叉而不是收非文字符號 → ⑫紅;行首不收色碼 → ⑬紅;行首前綴不限個數 → ⑰紅;
+    ⑤⑥是「對不到、帶 -quiet 照舊沒證據」的不變項。"""
+    m = _load_lumos_inproc()
+    chk = lambda out: m._ran_evidence_check("swift-xctest", out)
+    ok, _ = chk(_SWIFT_XCT_ZERO + "◇ Test run started.\n✔ Test zeroIsFree() passed after 0.001 seconds.\n"
+                "✔ Test run with 1 test in 0 suites passed after 0.021 seconds.\n** TEST SUCCEEDED **\n")
+    check("①xcodebuild 只跑到 Swift Testing 1 支(XCTest 行是 0 支)→ 有證據", ok is True, str(ok))
+    ok, _ = chk("◇ Test run started.\n✔ Test run with 16 tests in 0 suites passed after 0.288 seconds.\n")
+    check("②swift test 跑到 16 支 → 有證據", ok is True, str(ok))
+    ok, _ = chk(_SWIFT_XCT_ZERO + "✘ Test run with 1 test in 0 suites failed after 0.001 seconds with 1 issue.\n")
+    check("③Swift Testing 跑到 1 支但失敗 → 仍是有跑過的證據(紅綠由結束碼判)", ok is True, str(ok))
+    ok, hint = chk(_SWIFT_XCT_ZERO + "✔ Test run with 0 tests in 0 suites passed after 0.001 seconds.\n")
+    check("④總結行寫 0 支 → 沒證據", ok is False and hint, f"{ok} {hint}")
+    ok, hint = chk(_SWIFT_XCT_ZERO + "** TEST SUCCEEDED **\n")
+    check("⑤xcodebuild 篩選對不到(兩家都沒跑、結束碼 0)→ 沒證據", ok is False and hint, f"{ok} {hint}")
+    ok, _ = chk("warning: No matching test cases were run\n")
+    check("⑥swift test 篩選對不到只印警告;帶 -quiet 沒有任何一行 → 沒證據", ok is False and chk("")[0] is False, str(ok))
+    ok, _ = chk(_SWIFT_XCT_ZERO + "✔ Test logsSummary() passed after 0.001 seconds. note: Test run with 5 tests in 1 suite passed\n")
+    check("⑦字樣在行中間(前面有文字)→ 不算", ok is False, str(ok))
+    ok, _ = chk(_SWIFT_XCT_ZERO + "2026-12-18 18:47:01 App[1:2] Test run with 5 tests in 1 suite passed after 0.1 seconds.\n")
+    check("⑧記錄行開頭是時間與程序名 → 不算", ok is False, str(ok))
+    ok, _ = chk("\t Executed 1 test, with 0 failures (0 unexpected) in 0.006 (0.007) seconds\n")
+    check("⑨XCTest 跑到 1 支 → 照舊有證據", ok is True, str(ok))
+    ok, _ = chk("\x1b[32m✔\x1b[0m Test run with 2 tests in 1 suite passed after 0.001 seconds.\n")
+    check("⑩符號帶色碼 → 去色後照認", ok is True, str(ok))
+    hint = chk("")[1]
+    check("⑪修法提示同時講到 -quiet 與兩種測試框架", "-quiet" in hint and "Swift Testing" in hint, hint)
+    check("⑪b修法提示也講沒帶 -quiet 的那種原因(篩選條件對不到)", "沒帶 -quiet" in hint and "對不到" in hint, hint)
+    ok, _ = chk(_SWIFT_XCT_ZERO + "━ Test run with 5 tests in 1 suite passed after 0.001 seconds with 1 known issue.\n")
+    check("⑫帶已知問題的總結行(行首是橫線,不是勾或叉)→ 有證據", ok is True, str(ok))
+    # [S8] 同一條樣式的第二個讀者:輸出太長要截斷時逐行比、不去色碼(_kill_cap 拿 _ran_evidence_re 當保留行的樣式)
+    line_hit = lambda ln: bool(re.search(m._ran_evidence_re("swift-xctest"), ln))
+    check("⑬逐行、不去色:帶色碼的總結行認得", line_hit("\x1b[32m✔\x1b[0m Test run with 2 tests in 1 suite passed after 0.001 seconds."), "")
+    check("⑭逐行、不去色:沒色碼的總結行與 XCTest 行都認得",
+          line_hit("✔ Test run with 1 test in 0 suites passed after 0.021 seconds.")
+          and line_hit("\t Executed 1 test, with 0 failures (0 unexpected) in 0.006 (0.007) seconds"), "")
+    check("⑮逐行、不去色:行中間的字樣與 0 支的總結行不認", not line_hit("note: Test run with 5 tests in 1 suite passed")
+          and not line_hit("✔ Test run with 0 tests in 0 suites passed after 0.001 seconds."), "")
+    t0 = time.monotonic()
+    chk("✔ " + "\x1b[0m" * 200000 + "x\n" + "\t" * 1000000 + "y\n" + "✔✔✔✔" * 250000)
+    check("⑯很長的色碼串、空白串、符號串不會讓比對變慢(1 秒內)", time.monotonic() - t0 < 1.0, f"{time.monotonic() - t0:.2f}s")
+    ok12, _ = chk("✔" * 11 + " Test run with 1 test in 0 suites passed after 0.001 seconds.\n")
+    ok13, _ = chk("✔" * 12 + " Test run with 1 test in 0 suites passed after 0.001 seconds.\n")
+    check("⑰行首前綴合計最多 12 個:12 個認、13 個不認", ok12 is True and ok13 is False, f"{ok12} {ok13}")
+    print("  ✓ t_swift_ran_evidence_two_frameworks")
+
+
+def t_swift_discovery_skips_build_dirs():
+    """[S5] 找測試不進 Swift 套件的編譯資料夾與 Xcode 的衍生資料夾(Projects/iOS跑過才算跑過_計劃)。
+    樣本照 2026-12-18 實測:套件跑過 swift test 後 .build 底下有 test_entry_point.swift,裡面是 testCase、testSuite 這類函式。
+    應抓到的錯:略過清單沒有 .build → ①紅;沒有 DerivedData → ②紅;略過清單誤傷真的測試目錄 → ③紅。"""
+    entry = "final class R {\n  func testCaseWillStart() {}\n  func testSuiteDidFinish() {}\n}\n"
+    got = _fs_discover("swift-xctest", {
+        "Tests/CoreTests/PriceTests.swift": "import XCTest\nfinal class P: XCTestCase {\n  func testReal() {}\n}\n",
+        ".build/out/Intermediates.noindex/P.build/Debug/CoreTests-p.build/DerivedSources/test_entry_point.swift": entry,
+        "DerivedData/P/Build/Intermediates.noindex/CoreTests.build/test_entry_point.swift": entry.replace("testCaseWillStart", "testDerivedOnly"),
+    })
+    check("①.build 底下的不算", "testCaseWillStart" not in got, str(got))
+    check("②DerivedData 底下的不算", "testDerivedOnly" not in got and "testSuiteDidFinish" not in got, str(got))
+    check("③真的測試照舊找得到", "testReal" in got, str(got))
+    print("  ✓ t_swift_discovery_skips_build_dirs")
+
+
+def t_swift_init_run_cmd_package_vs_xcode():
+    """[S6][S7] 初始化:Swift 專案的測試指令一律照舊給 xcodebuild;根目錄是純套件時「請先確認」多一句替代指令提示(Projects/iOS跑過才算跑過_計劃)。
+    不換預設指令的原因(2026-12-18 實測):宣告只支援 iOS、import UIKit 的套件用 swift test 直接編譯失敗。
+    應抓到的錯:純套件把預設指令換成 swift test → ①紅;不寫提示 → ②紅;提示沒講適用條件 → ③紅;篩選字面被改 → ④紅;
+    不看 Xcode 專案檔或工作區 → ⑤⑥紅;往子資料夾找 Package.swift → ⑦紅;影響別的語言 → ⑧紅;多平台骨架漏掉 → ⑨紅。"""
+    m = _load_lumos_inproc()
+    sw = {f"Sources/Core/V{n}.swift": "x\n" for n in range(4)}
+    cmd = lambda d: (d.get("test") or {}).get("run_cmd")
+    note = lambda d: d.get("_請先確認", "")
+    xc, pkg = m._SKELETON_RUN_CMD["swift-xctest"], m._SWIFT_PKG_SKELETON_RUN_CMD
+    d, _ = _rrf_init({**sw, "Package.swift": "// swift-tools-version: 6.0\n"})
+    check("①根目錄只有 Package.swift → 測試指令照舊是 xcodebuild", d.get("test_profile") == "swift-xctest" and cmd(d) == xc, str(d)[:400])
+    check("②純套件 → 請先確認 多一句,內含替代指令的字面", pkg in note(d), note(d))
+    check("③提示講明只適用於不用 iOS 專屬介面的套件", "iOS 專屬" in note(d), note(d))
+    # 篩選字面是 2026-12-18 在 Swift 6.4.4 實測定下來的:只收行尾或「()」加行尾的寫法對 Swift Testing 全部對不到,這一條對兩種框架各對到剛好一支
+    check("④替代指令的字面照實測那一條", pkg == "swift test --filter '[./]{method}(\\(\\)|$)'", pkg)
+    d, _ = _rrf_init({**sw, "Package.swift": "x\n", "App.xcodeproj/project.pbxproj": "x\n"})
+    check("⑤根目錄另有 Xcode 專案檔 → 照舊、不寫提示", cmd(d) == xc and pkg not in note(d), str(d)[:400])
+    d, _ = _rrf_init({**sw, "Package.swift": "x\n", "App.xcworkspace/contents.xcworkspacedata": "x\n"})
+    check("⑥根目錄另有工作區 → 照舊、不寫提示", cmd(d) == xc and pkg not in note(d), str(d)[:400])
+    d, _ = _rrf_init({**sw, "Packages/Core/Package.swift": "x\n"})
+    check("⑦Package.swift 只在子資料夾 → 照舊、不寫提示", cmd(d) == xc and pkg not in note(d), str(d)[:400])
+    d, _ = _rrf_init({f"app/K{n}.kt": "x\n" for n in range(4)} | {"Package.swift": "x\n"})
+    check("⑧不是 Swift 專案(Kotlin)根目錄剛好有 Package.swift → 不寫提示",
+          d.get("test_profile") == "kotlin-junit" and pkg not in note(d) and "Swift 套件" not in note(d), str(d)[:400])
+    d, _ = _rrf_init({**sw, **{f"api/C{n}.cs": "x\n" for n in range(4)}, "Package.swift": "x\n"})
+    check("⑨多平台骨架:swift 平台的指令照舊、請先確認 一樣多那一句",
+          ((d.get("platforms") or {}).get("swift") or {}).get("run_cmd") == xc and pkg in note(d), str(d)[:700])
+    print("  ✓ t_swift_init_run_cmd_package_vs_xcode")
+
+
 def t_csharp_lab_fixes_batch1():
     """[C# 實驗小修第一批 C/A/E/F] 2026-12-10 C# 全流程實驗(ASP.NET Core + MongoDB)踩到的四件:
     C 架構範本的框架前綴漏了 MongoDB.Bson(領域實體掛 [BsonId] 抓不到);

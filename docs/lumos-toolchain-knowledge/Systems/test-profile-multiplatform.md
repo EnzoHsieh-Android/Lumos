@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-02
-updated: 2026-12-16
+updated: 2026-12-18
 self_audit: sonnet/2026-08-21
 about_code_stamp: batch-2026-08-23/2026-08-23/082e219ba898
 responsibility: 負責測試 profile 與平台設定的載入(.lumos/config.json 的 platforms 與單平台寫法的 test)、綁定寫法的平台前綴解析、平台測試索引,以及平台底下的模組指令表(module_cmds)與依模組選測試指令的共用查法;不負責認一支檔屬於哪個 Gradle 模組(Systems/gradle模組認法)、不負責拿查到的指令去跑或判定(合約測試閘在 Systems/bound-tests-gate、殺傷力驗證在 Systems/guard-kill)
@@ -18,6 +18,7 @@ verified_by:
   - "[[Verification/多模組依模組選測試指令實驗專案實跑]]"
   - "[[Verification/選擇點與人裁依模組換指令實驗專案實跑]]"
   - "[[Verification/2026-12-17_路徑開頭與測試骨架跟著模組走_實跑]]"
+  - "[[Verification/2026-12-18_iOS補棧在真實App重驗]]"
 plan_refs:
   - "[[Projects/多平台合約測試綁定_計劃]]"
 tags:
@@ -32,7 +33,7 @@ summary: |-
   KEY:file_must_match 是 discover 選填 knob(讀檔後去註解前過濾,.get() 相容無此鍵的舊 profile)
   KEY:guard bind/scaffold --platform 旗標——平台另帶(2026-10-15 起 bind 收句子名、名稱有冒號時必帶 --platform;scaffold 拿名字產程式碼,維持識別字,見 [[Projects/測試名收自由字串_計劃]]),bind 寫 `[test:]` 的「平台:名稱」 去重/verify 比完整 ref;scaffold 範本/scaffold_ext/測試目錄偵測跟平台 root 走
   KEY:天花板——Check T 只驗測試識別子存在,不驗跑綠(CI 的事);E2E 要裝置/瀏覽器(無裝置才 skip);跨 repo 只讀不寫
-  KEY:swift-xctest / node-jest(=node-vitest 別名) profile(2026-09-08,[[Projects/iOS與Node後端補棧_計劃]];★尚無真專案跑過,只有合成樣本測試★)=第 7、8 個 profile:SWIFT_TEST_RE 兩代並收(XCTest `func test*` 靠 lookahead 限前綴、Swift Testing `@Test` 巨集任意名,修飾詞可夾中間)+suffix 目錄模式(頂層 *Tests,pure/state 排除 *UITests,behavioral 只認 *UITests);JEST_TEST_RE 認 test/it/describe('名') 含 .only/.skip/.concurrent(2026-10-15 起標題整串比對)+檔名錨 *.test.*/*.spec.*(`__tests__/` 下無後綴檔不在錨內=天花板)+scaffold_name {m}.test [test:t_swift_profile_discovery] [test:t_node_jest_profile_discovery]
+  KEY:swift-xctest / node-jest(=node-vitest 別名) profile(2026-09-08,[[Projects/iOS與Node後端補棧_計劃]];Swift 那半 2026-12-18 在兩個開源 App 複本上重驗過,見 [[Verification/2026-12-18_iOS補棧在真實App重驗]];Node 那半仍只有合成樣本測試)=第 7、8 個 profile:SWIFT_TEST_RE 兩代並收(XCTest `func test*` 靠 lookahead 限前綴、Swift Testing `@Test` 巨集任意名,修飾詞可夾中間)+suffix 目錄模式(頂層 *Tests,pure/state 排除 *UITests,behavioral 只認 *UITests);JEST_TEST_RE 認 test/it/describe('名') 含 .only/.skip/.concurrent/.todo/.fails(2026-10-15 起標題整串比對)+檔名錨 *.test.*/*.spec.*(`__tests__/` 下無後綴檔不在錨內=天花板)+scaffold_name {m}.test [test:t_swift_profile_discovery] [test:t_node_jest_profile_discovery]
   KEY:dart profile(2026-07-26,taroko_app Flutter 接入)=第 6 個 profile:DART_TEST_RE 認 test('名')/testWidgets('名')(2026-10-15 起標題整串比對,$ 插值不收,見 [[Projects/測試名收自由字串_計劃]])+檔名錨 *_test.dart+comment_strip=c-style(Dart 有雙式註解;2026-10-15 起 c-style 剝註解認得字串)+scaffold_name={m}_test;dirs pure=test/、behavioral 含 integration_test/ [test:t_dart_profile_discovery]
   KEY:python profile(2026-07-25,[[Projects/CheckT-Python-profile_計劃]])=第 5 個 profile:行首錨 PYTHON_TEST_RE+檔名錨 file_name_match(basename fnmatch,新欄位,與 maestro file_must_match 內容錨是兩機制)+comment_strip="none"+scaffold_name 模板;discover_test_methods 的註解剝離改語言感知(c-style 預設向後相容)——根因:原對所有語言剝 /*..*/,Python 檔中文註解/字串的巧合配對會吃掉大段內容(本 repo 實測 260→94)。新欄位放 TEST_PROFILES dict 靜態值(multiplatform 路徑繞過 load_test_profile,dict 直達兩路徑都吃到)
   KEY:★[2026-09-12 代碼審 r1 三席同報]JAVA_TEST_RE 原本的無界中段是個洞,不是取捨★——①資安席造出可用的假證據:掛註解的誘餌方法不是 void、後面一支完全沒掛註解的空方法被 discover_test_methods 收成真測試,合約閘照樣放行(打穿 bound-tests-gate 的核心保證) ②正確性席:@DisplayName 這類帶字串的註解裡若出現 void 某某( ,真測試整支消失 ③外家席與邊界席各自量到 1MB 的檔要 43 秒,而這支掃描每次健檢與推送前都跑。修法三件一起:中段改成括號感知且不准跨 ; 與方法體大括號、上限 600 字元;java-junit profile 的 comment_strip 改 "c-style+strings"(掃描前連字串字面一起剝,新模式,其他 profile 不受影響);方法名首字允許非 ASCII。★KOTLIN_TEST_RE 同病(席位量到兩萬個註解 11 秒)也加了上限★ [test:t_java_profile_discovery,t_test_regex_scan_bounded]
@@ -60,6 +61,7 @@ summary: |-
   WHY:表的鍵在磁碟上找不到逐字相同的名字時,用 Unicode 官方的不分大小寫比對(先分解、轉比對用小寫、再分解)找只差寫法的那一個 [出處:governance/review-reports/code-多模組依模組選測試指令/r1-intake.md 的 w2;Unicode 核心規格第 3 章 D145] [因:轉比對用小寫之後字串可能離開正規化的形式,只做合成再轉小寫時同一個名字的兩種寫法對不起來,訊息變成找不到同名的資料夾] [不選:先合成再轉小寫(原本的寫法)] [test:t_module_cmds_config]
   WHY:表的鍵查得到建置檔就照過;查不到時才分辨原因:對資料夾裡一個建置檔名問狀態(不列目錄),進不去講「讀不到資料夾」,不存在、路徑中間是檔、名字太長、檔名是繞圈的連結照舊講沒有建置檔 [出處:governance/review-reports/code-多模組依模組選測試指令/r1-intake.md 的 b1、r2-intake.md 的 h1 與 v2;Python 官方文件 os.path.exists 條目;POSIX opendir 條目] [不選:查建置檔之前先列目錄(列目錄要讀取權限、拿裡面的檔只要進入權限;只有進入權限的資料夾裡建置檔拿得到,卻會被講成讀不到)] [因:查檔案在不在的函式遇到權限不足也回不在,使用者會照「沒有建置檔」去找一個其實存在的檔] [test:t_module_cmds_config]
   WHY:共用查法的快取由一道閘的最外層建一份、往下傳給這道閘裡每個要查的地方,一次合約測試閘、規格閘各只建一次測試名對測試檔的索引;修正關卡判紀錄裡的測試那一項一次,受波及合約那一項用合約測試閘自己的一份,合計兩次 [出處:governance/review-reports/code-多模組依模組選測試指令/r1-intake.md 的 g2] [因:原本每一層各建一份,一次合約測試閘把平台根走兩遍、規格閘約三遍] [不選:做成整個程序共用的快取(要多一個檔案有沒有變的失效判斷)] [test:t_bound_prechecks_module_cmd]
+  PITFALL:Swift 套件跑過測試後,編譯資料夾裡的測試進入點檔被當成真的測試(5 支找到 13 支),合約綁到那些名字會被當成存在 [出處:2026-12-18 自造套件實跑] [根因:找測試與掃程式碼共用的略過目錄清單沒有 .build 與 DerivedData] [修法:兩個名字加進共用清單;這張清單有九個讀者(找測試、符號檢查、健檢數檔、測試目錄偵測、派工鏡頭備援、計劃路徑判斷、選擇點覆蓋),改它是九處一起改] [影響:升級後原本綁到那些假名字的合約會變懸空被擋,改綁真的測試] [test:t_swift_discovery_skips_build_dirs] [[Projects/iOS跑過才算跑過_計劃]]
 aliases:
   - 多平台合約測試綁定
 about_code:

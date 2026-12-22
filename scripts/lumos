@@ -6743,8 +6743,12 @@ TEST_METHOD_RE = re.compile(_cs_test_method_pattern(), re.S)
 # SYMBOL_PROFILES 的 code_exts——少了 .swift 時 Swift 專案每個符號都被判「查無」(t_checky_swift_and_typescript_profiles 抓到)。
 CODE_EXTS_T = {".cs", ".py", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".vue",
                ".sql", ".kt", ".java", ".go", ".rs", ".swift", ".dart"}
+# .build(Swift 套件的編譯資料夾)與 DerivedData(Xcode 的衍生資料夾)2026-12-18 加(Projects/iOS跑過才算跑過_計劃):套件跑過 swift test 後
+# .build 底下有一支測試進入點檔,裡面是 testCase、testSuite 這類 test 開頭的函式,會被當成真的測試(實測:5 支測試找到 13 支);
+# 兩個資料夾裡另有相依套件的整份原始碼。這張清單有九個讀者(找測試、符號檢查、健檢數檔、測試目錄偵測…),改它等於九處一起改。
 CODE_SKIP_DIRS = {".git", "node_modules", "bin", "obj", "dist", "build",
-                  "__pycache__", "publish", "vendor", ".vs", ".idea"}
+                  "__pycache__", "publish", "vendor", ".vs", ".idea",
+                  ".build", "DerivedData"}
 
 # Kotlin/JUnit 測試方法:@Test/@ParameterizedTest 等註解 → (中間不跨 `{`,即不越過方法體)
 # → fun 方法名(允許反引號帶空白的 Kotlin 測試名;首字可以是中文,同下面 Java 那條)。去註解後比對(同 C#)。
@@ -45150,8 +45154,8 @@ _SKELETON_RUN_CMD = {
     # 骨架裡先給一個「形狀對」的指令當起點——★重點是形狀,不是它在你機器上跑得動★。
     # xcodebuild 那條刻意寫滿三段(target/類別/方法):少寫一段會讓過濾條件對不到任何測試,
     # 而那正是 2026-09-09 在第一個 iOS 專案上抓到的假綠來源。
-    # ★也刻意不帶 -quiet★(2026-09-09 r1 折入,實測):-quiet 會把「Executed N tests」那行藏起來,
-    # 而那行是這道閘唯一能證明「真的跑了東西」的證據——帶了 -quiet,跑 1 支跟跑 0 支的輸出一模一樣。
+    # ★也刻意不帶 -quiet★(2026-09-09 r1 折入,實測):-quiet 會把 XCTest 的「Executed N tests」與 Swift Testing 的「Test run with N tests」
+    # 兩行都藏起來,而這道閘只靠這兩行證明「真的跑了東西」(_RAN_EVIDENCE_SWIFT_RE)——帶了 -quiet,跑 1 支跟跑 0 支的輸出一模一樣。
     "swift-xctest": "xcodebuild test -scheme <你的 scheme> -destination 'platform=iOS Simulator,name=<模擬器名>' -only-testing:<測試 target>/<測試類別>/{method}",
     "kotlin-junit": "./gradlew test --tests '*{method}'",
     # Java 專案分 Gradle 與 Maven 兩種建置,骨架先給 Gradle 形(跟 kotlin-junit 同一條,
@@ -45361,6 +45365,43 @@ _ANDROID_SKELETON_PLACEHOLDER = "YOUR_MODULE"   # 骨架指令、事前檢查、
 _ANDROID_SKELETON_RUN_CMD = "./gradlew :" + _ANDROID_SKELETON_PLACEHOLDER + ":testDebugUnitTest --tests '*{method}'"
 _ANDROID_SKELETON_NOTE = ("偵測到 Android 專案:run_cmd 的 " + _ANDROID_SKELETON_PLACEHOLDER + " 換成測試所在模組(例 app、feature:search);"
                           "有 product flavor 時任務名是 test<Flavor>DebugUnitTest,用 ./gradlew tasks --all 看實際名稱。")
+
+
+# Swift 專案根目錄是純套件(有 Package.swift、沒有 Xcode 專案檔或工作區)時,說明裡多給的替代指令(Projects/iOS跑過才算跑過_計劃)。
+# ★只當提示、不換預設★:swift test 在這台 Mac 上建置,套件用到 UIKit 這類 iOS 專屬介面就編不過(2026-12-18 實測:unable to resolve module dependency)。
+# 篩選字面是實測定的:Swift Testing 的測試名是「模組.函式()」或「模組.Suite/函式()」、XCTest 是「模組.類別/方法」;
+# 結尾寫成只收行尾、或「()」加行尾,對 Swift Testing 全部對不到;這一條對兩種各對到剛好一支、不連到名字更長的測試。篩選要放在單引號裡。
+_SWIFT_PKG_SKELETON_RUN_CMD = "swift test --filter '[./]{method}(\\(\\)|$)'"
+_SWIFT_PKG_SKELETON_NOTE = ("根目錄是 Swift 套件(有 Package.swift、沒有 Xcode 專案檔或工作區):套件不用 iOS 專屬的介面(UIKit 這類)時,"
+                            "run_cmd 可以改用不開模擬器、比較快的 " + _SWIFT_PKG_SKELETON_RUN_CMD
+                            + " ;用到 iOS 專屬介面的套件這樣跑會編譯失敗,照舊用 xcodebuild 那一條。")
+
+
+def _init_swift_pkg(root):
+    """根目錄(只看這一層)是不是純套件:有 Package.swift,而且沒有任何名字以 .xcodeproj 或 .xcworkspace 結尾的項目。列不出根目錄當成不是。"""
+    try:
+        names = [e.name for e in os.scandir(root)]
+    except OSError:
+        return False
+    return "Package.swift" in names and not any(n.endswith((".xcodeproj", ".xcworkspace")) for n in names)
+
+
+def _init_swift_probe(root):
+    """骨架用的「根目錄是不是純 Swift 套件」判斷 → 不帶參數的函式,第一次叫才掃根目錄、之後沿用結果(同 _init_cs_probe)。"""
+    seen = []
+
+    def probe():
+        if not seen:
+            seen.append(_init_swift_pkg(root))
+        return seen[0]
+    return probe
+
+
+def _init_swift_note(body, swift_pkg):
+    """骨架裡有平台用了 Swift 的測試格式、而且根目錄是純套件 → 說明多一句替代指令;否則空字串。"""
+    plats = body.get("platforms") if isinstance(body.get("platforms"), dict) else {}
+    profs = {body.get("test_profile")} | {p.get("profile") for p in plats.values() if isinstance(p, dict)}
+    return _SWIFT_PKG_SKELETON_NOTE if "swift-xctest" in profs and swift_pkg() else ""
 
 
 # C# 專案根目錄的方案檔、專案檔讓 `dotnet test` 不帶路徑時挑不出來(MSB1011)→ 工具不猜是哪一支:骨架留佔位(不用角括號:在 shell 是轉向)、
@@ -45617,6 +45658,7 @@ def _init_config_skeleton(root):
     scan = _InitGradleScan(root)
     gradle_root, android = scan.gradle_root, scan.android
     cs_ambig = _init_cs_probe(root)
+    swift_pkg = _init_swift_probe(root)
     blank = {"_說明": "偵測不到已知的技術棧。填 test_profile(可選:%s)與 symbol_profile(可選:%s),並把 run_cmd 改成你專案跑單一測試的指令(必須帶 {method} 佔位符,而且對不存在的測試名要回非零或在輸出裡數得出跑了幾支)" % ("/".join(sorted(TEST_PROFILES)), "/".join(sorted(SYMBOL_PROFILES))),
              "test_profile": "", "symbol_profile": "", "test": {"run_cmd": ""}}
     if not ranked:
@@ -45667,6 +45709,7 @@ def _init_config_skeleton(root):
     note += mod_note + roots_note
     cs_note = _init_cs_note(body, cs_ambig)   # 有平台留了 C# 方案檔佔位:說明多一句、列候選(沒有就是空字串)
     note += cs_note
+    note += _init_swift_note(body, swift_pkg)   # Swift 純套件:說明多一句不開模擬器的替代指令(預設指令不換)
     body = {"_請先確認": note, **body}
     _write_lf(cfg_path, _j.dumps(body, ensure_ascii=False, indent=2) + "\n")
     _init_skeleton_done(cfg_path, mod_n, mod_note, roots_note, scan)
@@ -95102,6 +95145,15 @@ _RAN_EVIDENCE_PREFIX = (r"(?:[^\S\n]|\x1b\[[0-9;?]*[A-Za-z]|\[[^\]\n]{1,40}\]|\d
                         r"|(?:[^\s:\]\x1b]{1,60}[^\S\n]+)?[^\s:\]\x1b]{1,60}:){0,12}")
 _RAN_EVIDENCE_JS_RE = (r"(?:^|(?<=\n))" + _RAN_EVIDENCE_PREFIX
                        + r"Tests:?(?![A-Za-z])[^\n]{0,200}?(?<![0-9])[1-9]\d*[^\S\n]+passed")
+# Swift 一條樣式吃 XCTest 與 Swift Testing 兩種總結行(Projects/iOS跑過才算跑過_計劃;2026-12-18 Xcode 27.3、Swift 6.4.4 實測):
+# ①XCTest 印「Executed N tests」;只跑到 Swift Testing 的測試時這行固定是 0 支,Swift Testing 另印一行「✔ Test run with N tests in M suites passed」
+#   (失敗時行首是 ✘,帶已知問題時是 ━——所以行首收「非文字的符號」,不列舉)。
+# ②Swift Testing 那行錨在行首:行首到「Test run with」之間只准色碼、非文字符號、同一行的空白,最多 12 個。前面有字的不算
+#   (測試自己印的訊息、帶時間或程序名的記錄行)。★不借 _RAN_EVIDENCE_PREFIX★:那段收「字加冒號」的前綴,「note: Test run with…」會被當成證據。
+# ③兩個讀者共用這條字串(同 jest 那條):_ran_evidence_check 去色後對整段找、_kill_cap 逐行找而且不去色——所以色碼算進行首前綴。
+# ④前綴三種成員互斥(色碼以 ESC 開頭、符號排除 ESC 與空白、空白)而且限個數,很長的色碼串或符號串不會回溯。
+_RAN_EVIDENCE_SWIFT_RE = (r"Executed\s+[1-9]\d*\s+tests?\b"
+                          r"|(?:^|(?<=\n))(?:\x1b\[[0-9;?]*[A-Za-z]|[^\w\s\x1b]|[^\S\n]){0,12}Test run with [1-9]\d* tests?\b")
 # 測試沒跑起來是環境的事、不是測試失敗(Projects/紅燈版實跑三缺口_計劃 做法 3;Bazel 也把基礎設施失敗跟 FAILED 分開):
 # 跟 _RAN_EVIDENCE 同一區、同樣以測試格式為鍵、同樣是「照輸出判狀態」,但另成一張——_RAN_EVIDENCE 的讀者都取 spec["re"](證明跑過),
 # 塞一個沒有 re 的格式進去會讓它們崩(代碼審 code-紅燈版實跑三缺口 r1 架構對齊席)。讀者只有 _spec_gate_judge_items。
@@ -95224,9 +95276,13 @@ def _env_missing_why(profile, out):
 
 _RAN_EVIDENCE = {
     "swift-xctest": {
-        "re": r"Executed\s+[1-9]\d*\s+tests?\b",
-        "measured": "Xcode 26.6 實測:跑 1 支印「Executed 1 test, with 0 failures」,跑 0 支印「Executed 0 tests」",
-        "fix_hint": "xcodebuild 的 -quiet 會把那行藏起來——把 -quiet 拿掉(帶著 -quiet 時,跑 1 支跟跑 0 支的輸出一模一樣)",
+        "re": _RAN_EVIDENCE_SWIFT_RE,
+        "measured": ("Xcode 26.6 實測:XCTest 跑 1 支印「Executed 1 test, with 0 failures」,跑 0 支印「Executed 0 tests」;"
+                     "Xcode 27.3、Swift 6.4.4 實測(2026-12-18):只跑到 Swift Testing 的測試時 XCTest 那行是 0 支,另印「✔ Test run with 1 test in 0 suites passed」;"
+                     "xcodebuild 的 -only-testing 對不到時兩行都沒有支數、結束碼 0;swift test 的篩選對不到只印「No matching test cases were run」、結束碼 0"),
+        "fix_hint": ("輸出裡沒有 XCTest 的「Executed N tests」也沒有 Swift Testing 的「Test run with N tests」(N 至少 1):"
+                     "xcodebuild 的 -quiet 會把這兩行都藏起來——把 -quiet 拿掉(帶著 -quiet 時,跑 1 支跟跑 0 支的輸出一模一樣);"
+                     "沒帶 -quiet 就是篩選條件對不到任何測試"),
     },
     "csharp-xunit": {
         # ★這一列不再算證據★(Projects/CSharp綁定測試讀結果檔_計劃):C# 改讀結果檔、走判定表(_bound_cs_judge),_ran_evidence_check 不會被叫到。
