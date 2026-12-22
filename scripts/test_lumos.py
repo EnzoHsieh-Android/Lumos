@@ -230918,7 +230918,7 @@ def t_finding_rules_classes():
 
 
 def t_finding_rules_read_findings():
-    """[S1] 只收首行是 severity 宣告的席報告;段內要有宣告才算發現;圍欄裡的不算。
+    """[S1] 首行不是 severity 宣告也不是標題的整份不收(標題開頭的舊格式另見 t_finding_rules_legacy_reports);段內要有宣告才算發現;圍欄裡的不算。
     判準:計劃預期值表 S1。翻紅釘:不檢查首行 → 同名舊檔被收;不去圍欄 → 圍欄裡的 F9 標題把 F2 那段切斷、F2 的宣告被算給 F9;
     不要求段內宣告 → MD5 被收。"""
     import shutil
@@ -230929,7 +230929,7 @@ def t_finding_rules_read_findings():
                 "### F2 這條路徑沒有測試\n\n引句:「x」\n```\n## F9 圍欄裡的示範\n```\nseverity: minor\n\n## MD5 雜湊\n\n一般小標\n\n"
                 "```\n## F8 圍欄裡的另一段\nseverity: blocker\n```\n")
         _fr_report(root, "code-abc", "r1-邊界-sonnet.md", body)
-        _fr_report(root, "code-abc", "r2-邊界-sonnet.md", "# 舊格式\n\n## F1 路徑前綴\n\nseverity: major\n")
+        _fr_report(root, "code-abc", "r2-邊界-sonnet.md", "原始輸出,首行不是標題\n\n## F1 路徑前綴\n\nseverity: major\n")
         _fr_report(root, "code-abc", "r1-intake.md", "severity: major\n\n## F1 x\n\nseverity: major\n")
         fs = m._fr_findings(root)
         got = sorted((f["round"], f["id"], f["sev"]) for f in fs)
@@ -230943,7 +230943,7 @@ def t_finding_rules_read_findings():
 
 def t_finding_rules_intake_tags():
     """[S2] 明確標記 `機檢:<類別> <席名>#<編號>` 對回那一條;對不到的逐筆列出、不算進任何類。
-    判準:計劃預期值表 S2。翻紅釘:不驗席名 → 正確性那筆被算進去;不驗類別 → not-a-class 被算進去。"""
+    判準:計劃預期值表 S2。翻紅釘:不驗席名 → 正確性那筆被算進去;表外類別當成對不到 → not-a-class 那條紅。"""
     import shutil
     import json as _j
     m = _fr_mod()
@@ -230960,7 +230960,8 @@ def t_finding_rules_intake_tags():
         bad = d["bad_tags"]
         txt = _j.dumps(bad, ensure_ascii=False)
         check("S2 不存在的編號列在對不到的標記", "正確性-sonnet#F7" in txt, txt)
-        check("S2 不在表裡的類別列在對不到的標記", "not-a-class" in txt, txt)
+        check("S2 不在表裡的類別列在暫定名稱、不算對不到", "not-a-class" not in txt
+              and [x["name"] for x in d["provisional_tags"]] == ["not-a-class"], txt)
         check("S2 對不到的不算進任何類", sum(v.get("findings", 0) for k, v in d["classes"].items()) == 1, str(d["classes"]))
     finally:
         shutil.rmtree(root, ignore_errors=True)
@@ -231258,6 +231259,851 @@ def t_finding_rules_large_and_bad_input():
                 check(f"S12 {label} 不丟例外", False, repr(ex))
     finally:
         shutil.rmtree(root, ignore_errors=True)
+
+
+# ── 檢查規則收錄條件與通道(Projects/檢查規則收錄條件與通道_計劃)──────────────
+_FR_BY = "AI 代簽(主人無人值守,待複核)"
+
+
+def _fr_ledger(root, loop, rnd, report, **sets):
+    """在審查帳寫一筆處置載體;report 是卷證檔名,sets 照 canary record 的欄名(folded、accepted、refuted、kinds、sources)。"""
+    folded, accepted = sets.get("folded", []), sets.get("accepted", [])
+    row = {"ts": "2026-12-22T10:00:00+08:00", "kind": "none", "token": "CANARY-" + os.urandom(4).hex(), "loop": loop, "round": rnd,
+           "auditor": report[3:-3], "severity": "major", "findings": 1, "report_path": f"governance/review-reports/{loop}/{report}"}
+    if sets:
+        row.update(findings_set=[*folded, *accepted], folded_set=list(folded), accepted_set=list(accepted), refuted_set=list(sets.get("refuted", [])))
+    if sets.get("old"):            # 駁回欄出現以前的舊帳
+        del row["refuted_set"]
+    if "kinds" in sets:
+        row["finding_kinds"] = sets["kinds"]
+    if "sources" in sets:
+        row["finding_sources"] = {k: [f"governance/review-reports/{loop}/{v}"] for k, v in sets["sources"].items()}
+    p = root / "docs" / ".canary-log.jsonl"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with p.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def _fr_note(m, root, cls="coroutine", ref="2026-12-20 改登入時", **kw):
+    """登記一筆;沒寫的欄位給合格的預設值。refs 可給清單。"""
+    base = dict(lang="kotlin", refs=[ref] if isinstance(ref, str) else ref, bad="GlobalScope.launch { load() }",
+                good="viewModelScope.launch { load() }", by=_FR_BY, src="糾正", repo=str(root))
+    base.update(kw)
+    return _fr_call(m.cmd_finding_rules_note, cls, **base)
+
+
+def _fr_cand(m, root, **kw):
+    rc, out, err = _fr_call(m.cmd_finding_rules_candidates, repo=str(root), as_json=True, **kw)
+    return json.loads(out) if rc == 0 else {"rc": rc, "err": err}
+
+
+def _fr_reg(d):
+    """候選輸出裡的登記候選 → {(語言, 類別)}。"""
+    return {(c["lang"], c["class"]) for c in d.get("registered", [])}
+
+
+def _fr_log(root):
+    p = root / "docs" / ".finding-rules-log.jsonl"
+    return [json.loads(ln) for ln in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
+
+
+def t_finding_rules_legacy_reports():
+    """[S1] 舊格式報告(首行是 # 標題)讀得出編號與等級;標準報告裡 `## 發現 3` 也認。判準:計劃預期值表 S1。
+    翻紅釘:不拆標題裡的等級字 → 四條那條紅;不補標題 → 丁那條紅;編號不認「發現」→ F3 那條紅。"""
+    import shutil
+    m = _fr_mod()
+    root = _fr_repo()
+    try:
+        _fr_report(root, "code-old", "r1-s2-report.md",
+                   "# 審查報告\n\n### F1 [major] 甲\n內文\n\n## F2（minor→已折入）乙\n內文\n\n### D3 — major：丙\n內文\n\n"
+                   "### F4｜\n- severity: minor\n丁\n\n### T1-1 戊（major）\n內文\n\n### F6 己 — minor\n內文\n")
+        _fr_report(root, "code-old", "r2-邊界-sonnet.md", "severity: major\n\n## 發現 3 庚\n\nseverity: major\n\n## F8 標準甲\n\nseverity: minor\n")
+        st = {}
+        fs = m._fr_findings(root, st)
+        got = [(f["id"], f["sev"], f["title"]) for f in fs if f["round"] == "r1"]
+        want = [("F1", "major", "甲"), ("F2", "minor", "乙"), ("D3", "major", "丙"), ("F4", "minor", "丁"), ("T1-1", "major", "戊"), ("F6", "minor", "己")]
+        check("S1 舊格式六條都抽出、等級與標題照寫", got == want, str(got))
+        r2 = [(f["id"], f["sev"]) for f in fs if f["round"] == "r2"]
+        check("S1 標準報告的「發現 3」記成 F3", r2 == [("F3", "major"), ("F8", "minor")], str(r2))
+        rc, out, _ = _fr_call(m.cmd_finding_rules_stats, repo=str(root))
+        check("S1 stats 講有幾份是舊格式轉讀的", rc == 0 and "1 份是舊格式轉讀" in out, out[:500])
+        _fr_report(root, "code-top", "r1-s2-report.md", "# 報告\n\nseverity: major\n\n## F1 甲\n\nseverity: major\n\n## 1. 沒編號\n\nseverity: minor\n")
+        st = {}
+        n = len(m._fr_findings(root, st, only="code-top"))
+        check("S1 舊報告自帶的檔級等級不算沒抽到、真的沒抽到的照算", (n, st["missed"]) == (1, 1), f"{n} {st}")
+        _fr_report(root, "code-notop", "r1-s2-report.md", "# 報告\n\n## F1 甲\n\nseverity: major\n\n## 1. 沒編號\n\nseverity: minor\n")
+        st = {}
+        m._fr_findings(root, st, only="code-notop")
+        check("S1 舊報告沒自帶檔級等級時,沒掛上的照樣算 1 行", st["missed"] == 1, str(st))
+        for lp, body, want in [("code-early", "# 報告\n\n## 1. 沒編號的一條\n\nseverity: major\n\n## F2 乙\n\nseverity: minor\n", 1),
+                               ("code-early2", "# 報告\n\nseverity: major\n\n## 1. 沒編號\n\nseverity: major\n\n## F2 乙\n\nseverity: minor\n", 1),
+                               ("code-first", "## F1 甲\n\nseverity: major\n\n## 1. 沒編號\n\nseverity: minor\n", 1)]:
+            _fr_report(root, lp, "r1-s2-report.md", body)
+            st = {}
+            m._fr_findings(root, st, only=lp)
+            check(f"S1 沒編號小節底下的等級一律算沒抽到({lp})", st["missed"] == want, str(st))
+        _fr_report(root, "code-std", "r1-甲-sonnet.md", "severity: minor\n\n## F9\n\nseverity: minor\n\n標準報告的內文\n")
+        got = [f["title"] for f in m._fr_findings(root, {}, only="code-std")]
+        check("S1 標準報告的空標題不補字(既有統計不變)", got == [""], str(got))
+        _fr_report(root, "code-ok", "r1-s2-report.md", "# 報告\n\n### F1 [major] 甲\n內文\n\n### F2 乙(已驗過)\n內文\n")
+        got = [f["id"] for f in m._fr_findings(root, {}, only="code-ok")]
+        check("S1 標題講已驗過的段沒寫等級,不擋整份", got == ["F1"], str(got))
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def t_finding_rules_unread_explained():
+    """[S2] 讀不可靠的整份不抽,印幾份、為什麼、舉一個檔名;全部讀不出時不印 0 就結束。判準:計劃預期值表 S2。
+    翻紅釘:少一個發現段的等級也照抽 → 「D2 沒等級」那條紅;等級字不看後面 → 「major-gate」那條紅;不數沒讀 → 份數那條紅。"""
+    import shutil
+    m = _fr_mod()
+    bad = {
+        "首行不是標題": "Reading additional input from stdin...\n\n### F1 [major] 甲\n",
+        "整份沒有等級字": "# 報告\n\n### F1 甲\n內文\n",
+        "D2 沒等級": "# 報告\n\n### D1 [major] 甲\n內文\n\n### D2 乙\n內文\n",
+        "等級寫在子標題底下": "# 報告\n\n### F1 甲\n內文\n\n#### 佐證\nseverity: major\n",
+        "major-gate 不是等級": "# 報告\n\n### F1 major-gate 沒擋\n內文\n",
+        "clean up 不是等級": "# 報告\n\n### F1 - clean up 之後殘留\n內文\n",
+        "major/minor 分不出": "# 報告\n\n### F1 [major/minor] 甲\n內文\n",
+        "標題與底下不一致": "# 報告\n\n### F1 [major] 甲\nseverity: minor\n內文\n",
+        "標題兩處不一致": "# 報告\n\n### F1 [major] 甲（minor）\n內文\n",
+        "標題長到不像標題": "# 報告\n\n### F1 [major] " + "甲" * 3000 + "\n內文\n",
+        "小數點編號": "# 報告\n\n### Finding 2.1 甲\nseverity: major\n內文\n",
+    }
+    for label, body in bad.items():
+        root = _fr_repo()
+        try:
+            _fr_report(root, "code-x", "r1-s2-report.md", body)
+            st = {}
+            fs = m._fr_findings(root, st)
+            n = sum(v["n"] for v in st.get("unread", {}).values())
+            check(f"S2 {label} → 整份不抽、算沒讀 1 份", fs == [] and n == 1, f"{[(f['id'], f['sev']) for f in fs]} {st}")
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+    import time
+    t0 = time.perf_counter()
+    for body in (" " * 1900 + "x", " — " + " " * 1900 + "x", "(major," * 270, "—*" * 900, " " * 200000 + "x"):
+        for _ in range(20):
+            m._fr_legacy_text("# 報告\n\n### F1 甲" + body + "\nseverity: major\n")
+    cost = time.perf_counter() - t0
+    check("S2 標題裡的長空白與重複記號不會平方級變慢(100 份 3 秒內)", cost < 3, f"{cost:.1f}s")
+    gap = " " * 40000
+    for label, line in (("Finding 後面", "### Finding" + gap + "x"), ("發現後面", "### 發現" + gap + "x"), ("編號前面", "###" + gap + "F2 x"),
+                        ("沒編號的標題", "## 甲" + gap + "x"), ("列表", "- " + gap + "severity x")):
+        for std in (False, True):
+            t0 = time.perf_counter()
+            text = ("severity: major" if std else "# 報告") + "\n\n### F1 甲\nseverity: major\n\n" + line + "\n內文\n"
+            m._fr_report_findings(text, False) if std else m._fr_legacy_text(text)
+            cost = time.perf_counter() - t0
+            check(f"S2 {label}四萬個空白 2 秒內({'標準' if std else '舊'}格式)", cost < 2, f"{cost:.1f}s")
+    t0 = time.perf_counter()
+    m._fr_legacy_text("# 報告\n\n" + ("## F1 " + (" " * 19 + "—") * 99 + "x\n") * 200)
+    cost = time.perf_counter() - t0
+    check("S2 標題裡一段段 19 個空白加破折號也不會重複重掃(200 行 2 秒內)", cost < 2, f"{cost:.2f}s")
+    for gap in ("  ", "\t"):
+        text, _why = m._fr_legacy_text(f"# 報告\n\n## F1 [major] 這裡 exit{gap}code 有錯\n\n內文\n")
+        got = [f["classes"] for f in m._fr_report_findings(text, True)[0]]
+        check(f"S2 舊格式標題夾 {gap!r} 照樣認得出類別", got == [["exit-code"]], str(got))
+    kept, why = m._fr_legacy_text("# 報告\n\n### F1 甲\nseverity: major\n\n" + " " * 30 + "```\n\n### F2 乙\nseverity: minor\n")
+    check("S2 縮短長空白不會把深縮排的 ``` 變成圍欄", why is None and [f["id"] for f in m._fr_report_findings(kept, True)[0]] == ["F1", "F2"], f"{why} {kept}")
+    root = _fr_repo()
+    try:
+        _fr_report(root, "code-x", "r1-s2-report.md", bad["D2 沒等級"])
+        _fr_report(root, "code-x", "probe-x.md", "severity: major\n\n## F1 甲\n\nseverity: major\n")
+        _fr_report(root, "code-x", "r1-intake.md", "# 收貨\n")
+        _fr_report(root, "code-x", "r1-snapshot.md", "# 快照\n")
+        rc, out, _ = _fr_call(m.cmd_finding_rules_stats, repo=str(root))
+        check("S2 全部讀不出時明講", rc == 0 and "一份都讀不出" in out.splitlines()[0], out[:300])
+        check("S2 印沒讀份數、原因與檔名", "沒讀 2 份" in out and "probe-x.md" in out and "r1-s2-report.md" in out, out[:900])
+        _, o2, _ = _fr_call(m.cmd_finding_rules_candidates, repo=str(root))
+        check("S2 candidates 也提沒讀的報告", "2 份" in o2 and "finding-rules stats" in o2, o2[:500])
+        _, o3, _ = _fr_call(m.cmd_finding_rules_stats, repo=str(root), as_json=True)
+        u = json.loads(o3)["unread_reports"]
+        check("S2 --json 有逐原因份數", sum(v["n"] for v in u.values()) == 2 and len(u) == 2, str(u))
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+    root = _fr_repo()
+    try:
+        rc, out, _ = _fr_call(m.cmd_finding_rules_stats, repo=str(root))
+        check("S2 沒有卷證時不說讀不出", rc == 0 and "一份都讀不出" not in out, out[:300])
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def t_finding_rules_note_gate1():
+    """[S3] 第 1 關:語言、壞例、好例、出處、誰記的、來源少一項就 rc 2 不寫帳。判準:計劃預期值表 S3。
+    翻紅釘:拿掉任一項的檢查 → 那一項的案例紅。"""
+    import shutil
+    m = _fr_mod()
+    root = _fr_repo()
+    try:
+        rc, out, err = _fr_note(m, root, lang="kt", bad="A", good="B", by="甲")
+        rows = _fr_log(root)
+        check("S3 合格的寫一筆、語言記成 kotlin", rc == 0 and len(rows) == 1 and rows[0]["lang"] == "kotlin" and rows[0]["class"] == "coroutine"
+              and rows[0]["kind"] == "note" and "decision" not in rows[0], f"{rc} {err} {rows}")
+        for label, kw, word in [("沒語言", dict(lang=None), "--lang"), ("語言是 cobol", dict(lang="cobol"), "kotlin"),
+                                ("沒壞例", dict(bad=None), "--bad"), ("壞例空白", dict(bad=" \n"), "--bad"), ("沒好例", dict(good=None), "--good"),
+                                ("沒出處", dict(refs=[]), "--ref"), ("出處空白", dict(refs=["  "]), "--ref"), ("沒寫誰", dict(by=" "), "--by"),
+                                ("沒來源", dict(src=None), "--from"), ("壞例好例相同", dict(bad="A\r\n", good="A"), "相同")]:
+            rc, _, err = _fr_note(m, root, **kw)
+            check(f"S3 {label} → rc 2、點名", rc == 2 and word in err, f"{rc} {err}")
+        check("S3 擋下時不寫帳", len(_fr_log(root)) == 1, str(len(_fr_log(root))))
+        rc, _, err = _fr_note(m, root, lang="python", bad="if a:\n    b()\nc()", good="if a:\n    b()\n    c()", ref="縮排那次")
+        check("S3 兩段只差縮排照收", rc == 0, f"{rc} {err}")
+        rc, out, _ = _fr_note(m, root, src="上線", ref="上線後才發現那次")
+        check("S3 上線抓到的提醒另記逃逸帳", rc == 0 and "lumos loop escape" in out, out)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def t_finding_rules_note_provisional():
+    """[S4] 表裡沒有的名稱照記、標成新名稱,很像的印出來不擋;不合格的名稱 rc 2。判準:計劃預期值表 S4。
+    翻紅釘:只收表內類別 → 第一條紅;不印相近名稱 → corutine 那條紅。"""
+    import shutil
+    m = _fr_mod()
+    root = _fr_repo()
+    try:
+        rc, out, err = _fr_note(m, root, "Flow Collect 漏接")
+        check("S4 新名稱照記並講明", rc == 0 and _fr_log(root)[0]["class"] == "flow-collect-漏接" and "新名稱" in out, f"{rc} {out} {err}")
+        rc, out, _ = _fr_note(m, root, "corutine", ref="另一次")
+        check("S4 像 coroutine 的印出相近名稱、照樣記下", rc == 0 and "coroutine" in out and _fr_log(root)[1]["class"] == "corutine", out)
+        rc, out, _ = _fr_note(m, root, "coroutine", ref="第三次")
+        check("S4 平台類別不算新名稱", rc == 0 and "新名稱" not in out, out)
+        for bad in ("a/b", "a#b", "--", "！！", "x", "長" * 41, None):
+            rc, _, err = _fr_note(m, root, bad, ref="第四次")
+            check(f"S4 名稱 {str(bad)[:6]!r} → rc 2", rc == 2 and err.strip(), f"{rc} {err}")
+        check("S4 擋下時不寫帳", len(_fr_log(root)) == 3, "")
+        _, out, _ = _fr_call(m.cmd_finding_rules_stats, repo=str(root), classes_only=True)
+        check("S4 類別表一起印平台類別", "coroutine" in out and "db-access" in out, out[-600:])
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def t_finding_rules_note_review_ref():
+    """[S5] 審查出處:已折入的收;放行、分不出的要 --confirmed;整輪駁回一律不收;找不到、寫錯、設計審 rc 2。判準:計劃預期值表 S5。
+    翻紅釘:沒被來源指到的當折入 → 「來源沒指到」那條紅;多筆載體取最後一筆 → 「兩筆載體」那條紅;不看 report_path → 「更正前原檔」那條紅。"""
+    import shutil
+    m = _fr_mod()
+    root = _fr_repo()
+    try:
+        L = "code-x"
+        rep = "r{}-甲-sonnet.md"
+        for i in range(1, 8):
+            _fr_report(root, L, rep.format(i), _fr_seat([("F1", "甲", "major"), ("F2", "乙", "minor")]))
+        _fr_ledger(root, L, "r1", rep.format(1), folded=["a1", "a2"])
+        _fr_ledger(root, L, "r2", rep.format(2), folded=["a1"], accepted=["a2"], sources={"a1": rep.format(2) + "#1", "a2": rep.format(2) + "#2"})
+        _fr_ledger(root, L, "r3", rep.format(3), folded=["a1"], refuted=["a2"])
+        _fr_ledger(root, L, "r4", rep.format(4), folded=["a1"], accepted=["a2"], sources={"a2": rep.format(4) + "#2"})
+        _fr_ledger(root, L, "r5", rep.format(5), accepted=["a1"])
+        _fr_ledger(root, L, "r5", rep.format(5), folded=["a1"])
+        _fr_ledger(root, L, "r6", rep.format(6), refuted=["a1", "a2"])
+        _fr_report(root, L, rep.format(8), _fr_seat([("F1", "甲", "major")]))
+        _fr_report(root, L, rep.format(9), _fr_seat([("F1", "甲", "major")]))
+        _fr_ledger(root, L, "r9", rep.format(9), folded=["a1"], old=True)
+        _fr_ledger(root, L, "r8", rep.format(8), folded=["a1"], accepted=["a9"], sources={"a1": rep.format(8) + "#1"})
+        _fr_ledger(root, L, "r8", rep.format(8), accepted=["a1"])
+        # r7 沒記帳
+        _fr_report(root, L, "r1-甲-sonnet-格式更正.md", _fr_seat([("F1", "甲", "major")]))
+        _fr_report(root, L, "r1-丙-sonnet.md", _fr_seat([("F1", "一", "major"), ("F1", "二", "minor")]))
+        _fr_report(root, "design-y", "r1-甲-sonnet.md", _fr_seat([("F1", "甲", "major")]))
+        S = "甲-sonnet"
+
+        def go(ref, **kw):
+            return _fr_note(m, root, ref=ref, src=None, **kw)
+        rc, _, err = go(f"{L}/r1/{S}#f1")
+        check("S5 整輪折入的收、編號不分大小寫", rc == 0 and _fr_log(root)[-1]["ref"] == f"{L}/r1/{S}#F1" and _fr_log(root)[-1]["src"] == "審查", f"{rc} {err}")
+        rc, _, err = go(f"{L}/r2/{S}＃F1")
+        check("S5 來源指到折入的收、全形井號照認", rc == 0, f"{rc} {err}")
+        rc, _, err = go(f"{L}／r2／{S}#F1")
+        check("S5 全形斜線照認、記成半形", rc == 0 and _fr_log(root)[-1]["ref"] == f"{L}/r2/{S}#F1", f"{rc} {err}")
+        n = len(_fr_log(root))
+        need = {"放行的": f"{L}/r2/{S}#F2", "有駁回分不出的": f"{L}/r3/{S}#F1", "來源沒指到的": f"{L}/r4/{S}#F1",
+                "兩筆載體其中一筆放行的": f"{L}/r5/{S}#F1", "兩筆載體、只有第一筆帶來源的": f"{L}/r8/{S}#F1", "舊帳沒有駁回欄的": f"{L}/r9/{S}#F1", "還沒記帳的": f"{L}/r7/{S}#F1", "帳上沒記的那份報告": f"{L}/r1/{S}-格式更正#F1"}
+        for label, ref in need.items():
+            rc, _, err = go(ref)
+            check(f"S5 {label} 沒帶 --confirmed → rc 2", rc == 2 and "--confirmed" in err, f"{rc} {err}")
+        check("S5 擋下時不寫帳", len(_fr_log(root)) == n, "")
+        for label, ref in need.items():
+            rc, _, err = go(ref, confirmed=True)
+            check(f"S5 {label} 帶了 --confirmed → 收", rc == 0, f"{rc} {err}")
+        n = len(_fr_log(root))
+        for label, ref, kw in [("整輪駁回的帶了也不收", f"{L}/r6/{S}#F1", dict(confirmed=True)), ("找不到的編號", f"{L}/r1/{S}#F9", dict(confirmed=True)),
+                               ("同編號兩條", f"{L}/r1/丙-sonnet#F1", dict(confirmed=True)), ("漏寫 #", f"{L}/r1/{S}F1", dict(confirmed=True)), ("漏寫 /", f"{L}#F1", dict(confirmed=True)),
+                               ("迴圈不存在", f"code-zz/r1/{S}#F1", dict(confirmed=True)), ("設計審", f"design-y/r1/{S}#F1", dict(confirmed=True))]:
+            rc, _, err = go(ref, **kw)
+            check(f"S5 {label} → rc 2", rc == 2 and err.strip(), f"{rc} {err}")
+        rc, _, err = _fr_note(m, root, ref=f"{L}/r1/{S}#F1", src="糾正")
+        for kw in (dict(src="糾正"), dict(src=None)):
+            rc, _, err = _fr_note(m, root, ref=f"{L}#F1", **kw)
+            check(f"S5 漏寫 / 又帶 --from {kw['src']} 也不變成自由文字,先講寫法", rc == 2 and "寫法" in err, f"{rc} {err}")
+        rc, _, err = _fr_note(m, root, ref="code-review 會上主人糾正", src="糾正")
+        check("S5 code- 開頭的一句話先講開頭別用 code-,不叫人拿掉 --from", rc == 2 and "開頭別用 code-" in err and "不用帶 --from" not in err, f"{rc} {err}")
+        rc, _, err = _fr_note(m, root, ref=f"{L}/r1/{S}#F1", src="糾正")
+        check("S5 審查出處帶 --from → rc 2", rc == 2 and "--from" in err, f"{rc} {err}")
+        rc, _, err = _fr_note(m, root, ref=[f"{L}/r1/{S}#F1", "口頭那次"], src=None)
+        check("S5 兩種出處混用 → rc 2 請分兩次", rc == 2 and "分" in err, f"{rc} {err}")
+        check("S5 這些都不寫帳", len(_fr_log(root)) == n, "")
+        rc, _, err = _fr_note(m, root, ref=[f"{L}/r1/{S}#F1", f"{L}/r1/{S}#F2"], src=None)
+        toks = [r["token"] for r in _fr_log(root)[-2:]]
+        check("S5 兩個 --ref 各寫一筆、憑證不同", rc == 0 and len(_fr_log(root)) == n + 2 and len(set(toks)) == 2, f"{rc} {err}")
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def t_finding_rules_note_skip():
+    """[S6] 不收:撤掉同一出處先前的登記,之後再登記只算新的。判準:計劃預期值表 S6。
+    翻紅釘:不收不撤登記 → 第一條候選紅;只撤同類別 → 「兩類都撤」紅;審查出處以(出處,類別)為鍵 → 「只剩乙類」紅。"""
+    import shutil
+    m = _fr_mod()
+    root = _fr_repo()
+    try:
+        rep = "r1-甲-sonnet.md"
+        _fr_report(root, "code-x", rep, _fr_seat([("F1", "甲", "major"), ("F2", "乙", "minor")]))
+        _fr_ledger(root, "code-x", "r1", rep, folded=["a1", "a2"])
+        ref = "code-x/r1/甲-sonnet#F1"
+        _fr_note(m, root, ref=ref, src=None, named=True)
+        check("S6 前置:登記後是候選", _fr_reg(_fr_cand(m, root)) == {("kotlin", "coroutine")}, "")
+
+        def skip(r, reason="業務規則", note="退款期限是業務規則", by="甲"):
+            return _fr_call(m.cmd_finding_rules_note, None, skip=reason, refs=[r], note=note, by=by, repo=str(root))
+        rc, _, err = skip(ref)
+        check("S6 不收之後不再是候選", rc == 0 and _fr_reg(_fr_cand(m, root)) == set(), f"{rc} {err}")
+        _, out, _ = _fr_call(m.cmd_finding_rules_pending, "code-x", repo=str(root), as_json=True)
+        d = json.loads(out)
+        check("S6 不收的不再列在沒標", [x["ref"] for x in d["untagged"]] == ["code-x/r1/甲-sonnet#F2"], out)
+        for label, a in [("理由太短", dict(note="短")), ("沒寫誰", dict(by=" ")), ("原因不在清單", dict(reason="懶"))]:
+            rc, _, err = skip(ref, **a)
+            check(f"S6 不收{label} → rc 2", rc == 2 and err.strip(), f"{rc} {err}")
+        rc, _, err = skip("code-x/r1/甲-sonnet#F9")
+        check("S6 不收也要找得到那條發現", rc == 2, f"{rc} {err}")
+        rc, _, err = skip("code-x#F1")
+        check("S6 不收的出處漏寫 / → rc 2", rc == 2 and "寫法" in err, f"{rc} {err}")
+        _fr_report(root, "code-dup", rep, _fr_seat([("F1", "一", "major"), ("F1", "二", "minor")]))
+        _fr_ledger(root, "code-dup", "r1", rep, folded=["a1", "a2"])
+        dup = "code-dup/r1/甲-sonnet#F1"
+        rc, _, err = _fr_note(m, root, ref=dup, src=None)
+        check("S6 同編號兩條登記不了、講怎麼收尾", rc == 2 and "--skip" in err, f"{rc} {err}")
+        rc, out, err = skip(dup, reason="已有檢查", note="兩條都另外記好了")
+        _, p, _ = _fr_call(m.cmd_finding_rules_pending, "code-dup", repo=str(root), as_json=True)
+        check("S6 同編號兩條可以一起記不收、收尾清單清掉", rc == 0 and "2 條" in out and json.loads(p)["untagged"] == [], f"{rc} {out} {err} {p}")
+        r2 = "code-x/r1/甲-sonnet#F2"
+        _fr_note(m, root, "coroutine", ref=r2, src=None, named=True)
+        _fr_note(m, root, "cancellation", ref=r2, src=None, named=True)
+        check("S6 同一條發現改類別只剩後一類", _fr_reg(_fr_cand(m, root)) == {("kotlin", "cancellation")}, str(_fr_reg(_fr_cand(m, root))))
+        _fr_note(m, root, "lifecycle", ref="口頭那次", named=True)
+        _fr_note(m, root, "di-lifetime", ref="口頭那次", named=True)
+        check("S6 前置:自由文字同出處兩類都算", len(_fr_reg(_fr_cand(m, root))) == 3, "")
+        skip("口頭那次")
+        words = "12/20 金額／折扣＃3 那次"
+        _fr_note(m, root, "ui-thread", ref=words, named=True)
+        check("S6 自由文字出處的全形斜線與井號照原樣存", _fr_log(root)[-1]["ref"] == words, str(_fr_log(root)[-1]))
+        skip(words)
+        check("S6 自由文字出處不收時兩類都撤", _fr_reg(_fr_cand(m, root)) == {("kotlin", "cancellation")}, str(_fr_reg(_fr_cand(m, root))))
+        _fr_note(m, root, "lifecycle", ref="口頭那次", named=True)
+        check("S6 之後再登記只算新那筆", _fr_reg(_fr_cand(m, root)) == {("kotlin", "cancellation"), ("kotlin", "lifecycle")}, "")
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def t_finding_rules_pending():
+    """[S7] 收尾清單:沒標、只有標記、分不出三段分開;放行、修文件的、clean 的不列;沒讀的報告印份數。判準:計劃預期值表 S7。
+    翻紅釘:把只有標記的當已標 → 標記那條紅;不看 finding_kinds → 修文件那條紅;不列分不出 → 分不出那條紅。"""
+    import shutil
+    m = _fr_mod()
+    root = _fr_repo()
+    try:
+        L, rep = "code-x", "r{}-甲-sonnet.md"
+        four = [("F1", "甲", "major"), ("F2", "乙", "minor"), ("F3", "丙", "minor"), ("F4", "丁", "minor")]
+        _fr_report(root, L, rep.format(1), _fr_seat([*four, ("F5", "查過沒事", "clean")]))
+        _fr_ledger(root, L, "r1", rep.format(1), folded=["a1", "a2", "a3", "a4"])
+        _fr_report(root, L, "r1-intake.md", "# 收貨\n\n- 機檢:coroutine 甲-sonnet#F3\n")
+        S = "甲-sonnet"
+        _fr_note(m, root, ref=f"{L}/r1/{S}#F1", src=None)
+        _fr_call(m.cmd_finding_rules_note, None, skip="喜好", refs=[f"{L}/r1/{S}#F2"], note="純粹命名喜好", by="甲", repo=str(root))
+        _fr_report(root, L, rep.format(2), _fr_seat([("F1", "折入的", "major"), ("F2", "放行的", "minor"), ("F3", "修文件的", "major")]))
+        _fr_ledger(root, L, "r2", rep.format(2), folded=["a1", "a3"], accepted=["a2"], kinds={"a1": "code", "a2": "code", "a3": "spec"},
+                   sources={"a1": rep.format(2) + "#1", "a2": rep.format(2) + "#2", "a3": rep.format(2) + "#3"})
+        _fr_report(root, L, rep.format(3), _fr_seat([("F1", "不知道哪條被駁回", "major")]))
+        _fr_ledger(root, L, "r3", rep.format(3), folded=["a1"], refuted=["a2"])
+        _fr_report(root, L, rep.format(4), _fr_seat([("F1", "整輪修計劃", "major")]))
+        _fr_ledger(root, L, "r4", rep.format(4), folded=["a1"], kinds={"a1": "spec"})
+        _fr_report(root, L, "r5-s2.md", "一團原始輸出\n")
+        rc, out, err = _fr_call(m.cmd_finding_rules_pending, L, repo=str(root), as_json=True)
+        d = json.loads(out)
+        ids = {k: sorted(x["ref"].split("/", 1)[1] for x in d[k]) for k in ("untagged", "tag_only", "unsure")}
+        check("S7 沒標的只列 r1 F4 與 r2 F1", rc == 0 and ids["untagged"] == [f"r1/{S}#F4", f"r2/{S}#F1"], str(ids))
+        check("S7 只有標記的另列", ids["tag_only"] == [f"r1/{S}#F3"], str(ids))
+        check("S7 有駁回又沒逐條來源的列在分不出", ids["unsure"] == [f"r3/{S}#F1"], str(ids))
+        check("S7 沒讀的報告算 1 份", d["unread"] == 1, str(d["unread"]))
+        _, txt, _ = _fr_call(m.cmd_finding_rules_pending, L, repo=str(root))
+        check("S7 文字版四段都有", all(w in txt for w in ("還沒標", "還沒補語言與例子", "分不出", "1 份")), txt)
+        rc, _, err = _fr_call(m.cmd_finding_rules_pending, "code-沒有", repo=str(root))
+        check("S7 迴圈不存在 → rc 2", rc == 2 and err.strip(), f"{rc} {err}")
+        _fr_report(root, "design-y", rep.format(1), _fr_seat([("F1", "甲", "major")]))
+        rc, _, err = _fr_call(m.cmd_finding_rules_pending, "design-y", repo=str(root))
+        check("S7 設計審迴圈 → rc 2", rc == 2 and "設計審" in err, f"{rc} {err}")
+        _fr_report(root, "code-混", rep.format(1), _fr_seat([("F1", "程式與文件混在一輪", "major")]))
+        _fr_ledger(root, "code-混", "r1", rep.format(1), folded=["a1", "a2"], kinds={"a1": "spec", "a2": "code"})
+        _, out, _ = _fr_call(m.cmd_finding_rules_pending, "code-混", repo=str(root), as_json=True)
+        check("S7 一輪混有程式與文件、沒逐條來源 → 照列", [x["ref"] for x in json.loads(out)["untagged"]] == [f"code-混/r1/{S}#F1"], out)
+        _fr_report(root, "code-讀不出", "r1-s2.md", "一團原始輸出\n")
+        rc, out, _ = _fr_call(m.cmd_finding_rules_pending, "code-讀不出", repo=str(root))
+        check("S7 全部讀不出時不說都標過了", rc == 0 and "都標過了" not in out and "一份都讀不出" in out, out)
+        (root / "governance/review-reports/code-空").mkdir()
+        rc, out, _ = _fr_call(m.cmd_finding_rules_pending, "code-空", repo=str(root))
+        check("S7 沒有報告就明講", rc == 0 and "沒有席報告" in out, out)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def t_finding_rules_pass_hint():
+    """[S8] 留痕成功後的短版:總數、最多 5 條、兩種指令;例外不影響留痕與 rc。判準:計劃預期值表 S8。
+    翻紅釘:cmd_code_loop 拿掉那次呼叫 → 總數那條紅;拿掉 try → 例外那條紅。"""
+    import shlex
+    import shutil
+    m = _fr_mod()
+    root, git = _fr_git_repo("gctl-frh 含空白-")
+    saved = {k: getattr(m, k, None) for k in ("_codeloop_pass_gate", "_fr_pending_scan")}
+    try:
+        (root / "a.txt").write_text("a", encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-qm", "x")
+        rep = "r1-甲-sonnet.md"
+        _fr_report(root, "code-x", rep, _fr_seat([(f"F{i}", f"問題{i}", "minor") for i in range(1, 8)]))
+        _fr_ledger(root, "code-x", "r1", rep, folded=[f"a{i}" for i in range(1, 8)])
+        m._codeloop_pass_gate = lambda *a, **k: (True, "code-x", None)
+        rc, out, err = _fr_call(m.cmd_code_loop, "pass", note="審完", repo=str(root), loop="code-x")
+        check("S8 印總數 7", rc == 0 and "7 條" in out, f"{rc} {out} {err}")
+        check("S8 恰 5 條出處", out.count("code-x/r1/甲-sonnet#F") == 5, out)
+        far = [ln for ln in out.splitlines() if "lumos finding-rules " in ln]
+        check("S8 目前目錄不在那個專案時,三條指令都接回 --repo", len(far) == 3 and all("--repo " + shlex.quote(str(root)) in ln for ln in far), str(far))
+        check("S8 兩種指令與帳本提醒都有", "finding-rules note <類別>" in out and "note --skip" in out and "一起提交" in out, out)
+        rc, out, _ = _fr_call(m.cmd_code_loop, "pass", note="審完", repo=str(root))
+        check("S8 沒帶 --loop 不印", rc == 0 and "finding-rules" not in out, out)
+        rc, out, err = _fr_call(m.cmd_code_loop, "skip", note="這次不審的理由", repo=str(root), loop="code-x")
+        check("S8 記跳過不印收尾提醒", rc == 0 and "finding-rules" not in out, f"{rc} {out} {err}")
+
+        def boom(*a, **k):
+            raise RuntimeError("壞掉")
+        m._fr_pending_scan = boom
+        rc, out, _ = _fr_call(m.cmd_code_loop, "pass", note="審完", repo=str(root), loop="code-x")
+        check("S8 提醒丟例外時留痕照寫、rc 0、講沒跑成", rc == 0 and "審查通過,已留痕" in out and "沒跑成" in out, f"{rc} {out}")
+    finally:
+        for k, v in saved.items():
+            if v is not None:
+                setattr(m, k, v)
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def t_finding_rules_registered_candidates():
+    """[S9] 第 2 關:來源 2 個以上、後果嚴重、現成規則、點名,任一項就列;讀帳時再驗第 1 關。判準:計劃預期值表 S9。
+    翻紅釘:來源鍵用整個出處 → 「同一迴圈兩輪」紅;不再驗第 1 關 → 「缺好例」紅;型別不驗 → 「bad 是數字」紅。"""
+    import shutil
+    m = _fr_mod()
+    root = _fr_repo()
+    try:
+        S = "甲-sonnet"
+        for loop, r in (("code-a", 1), ("code-a", 2), ("code-b", 1)):
+            _fr_report(root, loop, f"r{r}-{S}.md", _fr_seat([("F1", "甲", "major")]))
+            _fr_ledger(root, loop, f"r{r}", f"r{r}-{S}.md", folded=["a1"])
+        _fr_note(m, root, ref=f"code-a/r1/{S}#F1", src=None)
+        _fr_note(m, root, ref=f"code-a/r1/{S}#F1", src=None)
+        _fr_note(m, root, ref=f"code-a/r2/{S}#F1", src=None)
+        d = _fr_cand(m, root)
+        check("S9 同一迴圈的兩輪、同出處兩次不列、但算 1 組未到", _fr_reg(d) == set() and d["registered_waiting"] == 1, str(d))
+        _fr_note(m, root, ref=f"code-b/r1/{S}#F1", src=None, bad="共同行\n壞的一行", good="共同行\n好的一行")
+        d = _fr_cand(m, root)
+        check("S9 兩個代碼審迴圈 → 列、來源數 2", _fr_reg(d) == {("kotlin", "coroutine")} and d["registered"][0]["sources"] == 2, str(d["registered"]))
+        _, out, _ = _fr_call(m.cmd_finding_rules_candidates, repo=str(root))
+        check("S9 印第一個不同的那行", "壞的一行" in out and "好的一行" in out and "共同行" not in out, out)
+        _fr_note(m, root, "indent", ref="縮排", lang="python", named=True, bad="def f():\n    a()\n    b()", good="def f():\n    a()\nb()")
+        c = next((x for x in _fr_cand(m, root, lang="python")["registered"] if x["class"] == "indent"), {})
+        check("S9 只差縮排的兩行印得出差別", (c.get("bad"), c.get("good")) == ("    b()", "b()"), str(c))
+        _fr_note(m, root, "tabbed", ref="tab 縮排", lang="java", named=True, bad="f {\n\tbad()", good="f {\n\tgood()")
+        _, out, _ = _fr_call(m.cmd_finding_rules_candidates, repo=str(root), lang="java")
+        check("S9 tab 縮排印成空白、不印跳脫字", "壞例:    bad()" in out and "u0009" not in out, out)
+        for i, (cls, kw, word) in enumerate([("db-access", dict(impact="金額"), "金額"), ("lifecycle", dict(tool="detekt:X"), "detekt:X"),
+                                             ("ui-thread", dict(named=True), "點名")]):
+            _fr_note(m, root, cls, ref=f"第 {i} 次", lang="csharp", **kw)
+            c = [x for x in _fr_cand(m, root)["registered"] if x["class"] == cls]
+            check(f"S9 單筆 {cls} 列、講原因", c and word in " ".join(c[0]["reasons"]), str(c))
+        rc, _, err = _fr_note(m, root, "db-access", ref="x", impact="很慘")
+        check("S9 後果不在清單 → rc 2", rc == 2, err)
+        with (root / "docs/.finding-rules-log.jsonl").open("a", encoding="utf-8") as f:
+            base = {"kind": "note", "token": "FR-1", "lang": "kotlin", "src": "糾正", "ref": "手寫", "bad": "a", "by": "x", "named": True}
+            f.write(json.dumps({**base, "class": "no-good"}) + "\n")
+            f.write(json.dumps({**base, "class": "num-bad", "bad": 3, "good": "b", "token": "FR-2"}) + "\n")
+            f.write(json.dumps({**base, "class": ["x"], "good": "b", "token": 5, "ref": {}}) + "\n{壞行\n")
+        d = _fr_cand(m, root, show_all=True)
+        check("S9 缺好例、欄位型別錯的不列也不崩", not ({"no-good", "num-bad"} & {c for _l, c in _fr_reg(d)}), str(d)[:600])
+        check("S9 --all 講缺什麼、壞行印幾行", any(x["class"] == "no-good" and "好例" in x["missing"] for x in d["incomplete"]) and d["unread_lines"] >= 1, str(d)[:900])
+        got = _fr_reg(_fr_cand(m, root, lang="C#"))
+        check("S9 --lang 只列那個語言", got == {("csharp", "db-access"), ("csharp", "lifecycle"), ("csharp", "ui-thread")}, str(got))
+        _fr_spread(root, "路徑前綴比對沒加分隔符", 3, 0)
+        _fr_report(root, "code-x0", "r9-s2.md", "一團原始輸出\n")
+        d, e = _fr_cand(m, root), _fr_cand(m, root, lang="kotlin")
+        check("S9 帶 --lang 不列類別表候選", d["candidates"] and e["candidates"] == [], str(e)[:300])
+        check("S9 帶 --lang 沒去讀報告,份數寫 null 不寫 0", d["unread_reports"] == 1 and e["unread_reports"] is None, f"{d['unread_reports']} {e['unread_reports']}")
+        rc, _, err = _fr_call(m.cmd_finding_rules_candidates, repo=str(root), lang="cobol")
+        check("S9 --lang 不在清單 → rc 2", rc == 2, err)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def t_finding_rules_also_projects():
+    """[S10] 跨專案合計:不同專案同名迴圈算兩個來源;同一專案的另一份 clone 算一個;不收只管自己的專案;唯讀。判準:計劃預期值表 S10。
+    翻紅釘:來源鍵不含專案 → 第一條紅;專案身分用資料夾 → clone 那條紅;不收跨專案生效 → 乙專案那條紅。"""
+    import shutil
+    m = _fr_mod()
+    roots = []
+    S = "甲-sonnet"
+
+    def project(prefix):
+        root, git = _fr_git_repo(prefix)
+        roots.append(root)
+        for r in (1, 2):
+            _fr_report(root, "code-a", f"r{r}-{S}.md", _fr_seat([("F1", "甲", "major")]))
+            _fr_ledger(root, "code-a", f"r{r}", f"r{r}-{S}.md", folded=["a1"])
+        (root / "id.txt").write_text(prefix, encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-qm", prefix)
+        return root, git
+
+    def snap():
+        return {p: p.read_bytes() for r in roots for p in r.rglob("*") if p.is_file()}
+    try:
+        a, _ = project("gctl-fra-")
+        b, _ = project("gctl-frb-")
+        _fr_note(m, a, ref=f"code-a/r1/{S}#F1", src=None)
+        c = Path(tempfile.mkdtemp(prefix="gctl-frc-"))
+        roots.append(c)
+        subprocess.run(["git", "clone", "-q", str(a), str(c / "w")], check=True, capture_output=True)
+        c = c / "w"
+        shutil.copytree(a / "docs", c / "docs", dirs_exist_ok=True)
+        _fr_note(m, c, ref=f"code-a/r2/{S}#F1", src=None)
+        d = _fr_cand(m, a, also=[str(b)])
+        check("S10 沒有帳的專案講讀到 0 筆", d["also"][0]["rows"] == 0 and _fr_reg(d) == set(), str(d.get("also")))
+        _fr_note(m, b, ref=f"code-a/r1/{S}#F1", src=None)
+        before = snap()
+        check("S10 單看一個專案不列", _fr_reg(_fr_cand(m, a)) == set(), "")
+        d = _fr_cand(m, a, also=[str(b)])
+        check("S10 兩個專案合計 → 列、來源 2", _fr_reg(d) == {("kotlin", "coroutine")} and d["registered"][0]["sources"] == 2, str(d)[:500])
+        d = _fr_cand(m, a, also=[str(c)])
+        check("S10 同一專案的另一份 clone 仍算 1 個來源", _fr_reg(d) == set() and d["registered_waiting"] == 1, str(d)[:500])
+        check("S10 跑完每個專案的檔案都沒變", snap() == before, "")
+        e, _ = project("gctl-fre-")     # 歷史不同、帳是整份複製過來的(例:淺層 clone、重新 init 的複本)
+        shutil.copy(a / "docs/.finding-rules-log.jsonl", e / "docs/.finding-rules-log.jsonl")
+        d = _fr_cand(m, a, also=[str(e)])
+        check("S10 整份複製過去的帳靠憑證只算一次", _fr_reg(d) == set() and d["registered_waiting"] == 1, str(d)[:500])
+        subprocess.run(["git", "-C", str(a), "commit", "-q", "--allow-empty", "-m", "2"], check=True, capture_output=True)
+        s = Path(tempfile.mkdtemp(prefix="gctl-frs-"))
+        roots.append(s)
+        subprocess.run(["git", "clone", "-q", "--depth", "1", a.as_uri(), str(s / "w")], check=True, capture_output=True)
+        check("S10 完整 clone 的專案身分相同、淺層的退回看資料夾", m._fr_project_id(c) == m._fr_project_id(a) and m._fr_project_id(s / "w")[0] == "dir",
+              f"{m._fr_project_id(c)} {m._fr_project_id(s / 'w')}")
+        # 兩個不同專案各自併過同一段歷史(例:subtree 併進同一個共用庫):根提交有一個相同,仍是兩個專案
+        shared, _ = _fr_git_repo("gctl-frm-")
+        roots.append(shared)
+        date = {**os.environ, **{f"GIT_{w}_{k}": v for w in ("AUTHOR", "COMMITTER") for k, v in (("NAME", "t"), ("EMAIL", "t@example.com"),
+                                                                                             ("DATE", "2026-01-01T00:00:00+08:00"))}}
+
+        def sg(*args):
+            return subprocess.run(["git", "-C", str(shared), *args], capture_output=True, text=True, check=True, env=date, stdin=subprocess.DEVNULL).stdout.strip()
+        tree = sg("write-tree")
+        low, r1, r2 = sorted(sg("commit-tree", tree, "-m", f"root {i}") for i in range(3))
+        twins = []
+        for name, own in (("甲", r1), ("乙", r2)):
+            sg("branch", "b-" + own[:7], sg("commit-tree", tree, "-p", own, "-p", low, "-m", "併入共用歷史"))
+            w = Path(tempfile.mkdtemp(prefix="gctl-frm2-"))
+            roots.append(w)
+            subprocess.run(["git", "clone", "-q", "-b", "b-" + own[:7], str(shared), str(w / "w")], check=True, capture_output=True)
+            _fr_note(m, w / "w", "db-access", ref="同一句話")
+            twins.append(w / "w")
+        d = _fr_cand(m, twins[0], also=[str(twins[1])])
+        check("S10 併過同一段歷史的兩個專案仍算 2 個來源", _fr_reg(d) == {("kotlin", "db-access")}, str(d)[:500])
+        _fr_call(m.cmd_finding_rules_note, None, skip="喜好", refs=["同一句話"], note="乙專案覺得不用", by="乙", repo=str(twins[1]))
+        d = _fr_cand(m, twins[0], also=[str(twins[1])])
+        check("S10 乙專案的不收不撤甲專案的登記", d["registered_waiting"] == 1, str(d)[:500])
+        check("S10 資安證據的專案識別照舊取排序後第一個根提交", m._secev_project_id(twins[0], "HEAD") == low, "")
+        # 反方向:同一個專案的兩份 clone,其中一份的分支併過別的歷史(例:subtree add),仍是同一個專案;兩個方向的根提交排序都要對
+        for own, lib in ((low, r1), (r2, r1)):
+            sg("branch", "one-" + own[:7], own)
+            sg("branch", "two-" + own[:7], sg("commit-tree", tree, "-p", own, "-p", lib, "-m", "併入別的歷史"))
+            pair = []
+            for br in ("one-", "two-"):
+                w = Path(tempfile.mkdtemp(prefix="gctl-frm3-"))
+                roots.append(w)
+                subprocess.run(["git", "clone", "-q", "-b", br + own[:7], str(shared), str(w / "w")], check=True, capture_output=True)
+                _fr_note(m, w / "w", "db-access", ref="同一件事")
+                pair.append(w / "w")
+            d = _fr_cand(m, pair[0], also=[str(pair[1])])
+            check("S10 同一專案的兩份,一份併過別的歷史,仍算 1 個來源", _fr_reg(d) == set() and d["registered_waiting"] == 1, str(d)[:500])
+            _fr_call(m.cmd_finding_rules_note, None, skip="喜好", refs=["同一件事"], note="後來覺得不用", by="甲", repo=str(pair[1]))
+            d = _fr_cand(m, pair[0], also=[str(pair[1])])
+            check("S10 同一專案的不收,兩份的登記都撤", d["registered_waiting"] == 0, str(d)[:500])
+        rows = [{"kind": "note", "class": "ui-thread", "lang": "kotlin", "src": "糾正", "ref": "合帳", "bad": "a", "good": "b", "by": "x", "named": True,
+                 "token": "FR-t1", "ts": "2026-12-01T00:00:00+08:00"},
+                {"kind": "skip", "reason": "喜好", "ref": "合帳", "note": "後來決定不收", "by": "x", "token": "FR-t2", "ts": "2026-12-02T00:00:00+08:00"}]
+        for root, row in ((a, rows[0]), (c, rows[1])):
+            with (root / "docs/.finding-rules-log.jsonl").open("a", encoding="utf-8") as f:
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        for x, y in ((a, c), (c, a)):
+            check("S10 同一專案兩份帳照時間合,後來的不收算數", ("kotlin", "ui-thread") not in _fr_reg(_fr_cand(m, x, also=[str(y)])), "")
+        plain = Path(tempfile.mkdtemp(prefix="gctl-frp-"))
+        roots.append(plain)
+        for p in (plain, plain / "沒有這個"):
+            rc, _, err = _fr_call(m.cmd_finding_rules_candidates, repo=str(a), also=[str(p)])
+            check("S10 --also 不是 git 專案 → rc 2", rc == 2 and "--also" in err, f"{rc} {err}")
+        _fr_note(m, a, "lifecycle", ref="同一句話")
+        _fr_note(m, b, "lifecycle", ref="同一句話", named=True)
+        _fr_call(m.cmd_finding_rules_note, None, skip="喜好", refs=["同一句話"], note="甲專案覺得不用", by="甲", repo=str(a))
+        d = _fr_cand(m, a, also=[str(b)])
+        check("S10 甲專案的不收不影響乙專案", ("kotlin", "lifecycle") in _fr_reg(d), str(_fr_reg(d)))
+        _fr_call(m.cmd_finding_rules_decide, "coroutine", reject=True, lang="kotlin", note="先不做這一類", by="甲", repo=str(b))
+        check("S10 別的專案的決策也算", ("kotlin", "coroutine") not in _fr_reg(_fr_cand(m, a, also=[str(b)])), "")
+        dec = {"kind": "lang-decision", "class": "ui-thread", "lang": "java", "note": "理由寫得夠長", "by": "x"}
+        for root, row in ((a, {**dec, "verdict": "reject", "token": "FR-d1", "ts": "2026-12-10T00:00:00+08:00"}),
+                          (b, {**dec, "verdict": "accept", "rule": "detekt:X", "token": "FR-d2", "ts": "2026-12-05T00:00:00+08:00"})):
+            with (root / "docs/.finding-rules-log.jsonl").open("a", encoding="utf-8") as f:
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        for x, y in ((a, b), (b, a)):
+            d = _fr_cand(m, x, also=[str(y)], show_all=True)
+            check("S10 決策取時間最新的一筆,跟哪個專案先讀無關", any(c["lang"] == "java" for c in d["registered_rejected"])
+                  and not any(c["lang"] == "java" for c in d["registered_accepted"]), str(d["registered_accepted"]))
+    finally:
+        for r in roots:
+            shutil.rmtree(r, ignore_errors=True)
+
+
+def t_finding_rules_decide_lang():
+    """[S11] 語言決策:拒絕後不再列、可改接受;接受要第 3 關證據齊全;不影響同名的類別表候選。判準:計劃預期值表 S11。
+    翻紅釘:接受看「現在是不是候選」 → 改接受那條紅;少驗一項證據 → 那一項紅;決策寫進 decision 欄 → 類別表那條紅。"""
+    import shutil
+    m = _fr_mod()
+    root = _fr_repo()
+    try:
+        def decide(cls="coroutine", **kw):
+            base = dict(lang="kotlin", note="理由寫得夠長", by=_FR_BY, repo=str(root))
+            base.update(kw)
+            return _fr_call(m.cmd_finding_rules_decide, cls, **base)
+        full = dict(accept=True, layer="lint", rule="detekt:GlobalCoroutineUsage", test="CoroutineRuleTest", trial_on="一個 Android 實驗專案",
+                    trial_hits=10, trial_fp=0)
+        rc, _, err = decide(**full)
+        check("S11 還沒登記就接受 → rc 2", rc == 2 and "候選" in err, f"{rc} {err}")
+        _fr_note(m, root, ref="第一次", named=True)
+        rc, _, err = decide(reject=True, note="現在沒有現成規則")
+        _fr_note(m, root, ref="第二次")
+        check("S11 拒絕後新來源也不再列", rc == 0 and _fr_reg(_fr_cand(m, root)) == set(), f"{rc} {err}")
+        d = _fr_cand(m, root, show_all=True)
+        check("S11 --all 列理由與目前來源數", any("現在沒有現成規則" in str(x) and x["sources"] == 2 for x in d["registered_rejected"]), str(d)[:600])
+        n = len(_fr_log(root))
+        for k, word in [("layer", "--layer"), ("rule", "--rule"), ("test", "--test"), ("trial_on", "--trial-on"), ("trial_hits", "--trial-hits"),
+                        ("trial_fp", "--trial-fp")]:
+            rc, _, err = decide(**{**full, k: None})
+            check(f"S11 接受少了 {word} → rc 2 點名", rc == 2 and word in err, f"{rc} {err}")
+        for label, kw in [("誤報多於命中", dict(trial_fp=11)), ("命中是負數", dict(trial_hits=-1, trial_fp=-1)), ("規則隨便寫", dict(rule="隨便寫")),
+                          ("做法層不在清單", dict(layer="技能文字"))]:
+            rc, _, err = decide(**{**full, **kw})
+            check(f"S11 {label} → rc 2", rc == 2 and err.strip(), f"{rc} {err}")
+        rc, _, err = decide(lang=None, **full)
+        check("S11 沒帶 --lang 卻給第 3 關旗標 → rc 2", rc == 2 and "--lang" in err, f"{rc} {err}")
+        check("S11 擋下時不寫帳", len(_fr_log(root)) == n, "")
+        rc, out, err = decide(**{**full, "trial_fp": 2})
+        check("S11 拒過的補齊證據可以改接受", rc == 0 and "一成" in out and "沒有查" in out and "只提醒" in out, f"{rc} {out} {err}")
+        d = _fr_cand(m, root)
+        rc, out, _ = decide(**{**full, "trial_fp": 1})
+        check("S11 誤報剛好一成不提醒收窄", rc == 0 and "一成" not in out, out)
+        d = _fr_cand(m, root)
+        check("S11 列進已接受", any(a["class"] == "coroutine" and a["rule"] == "detekt:GlobalCoroutineUsage" for a in d["registered_accepted"]), str(d)[:600])
+        _fr_spread(root, "路徑前綴比對沒加分隔符", 3, 0)
+        decide("path-boundary", reject=True)
+        _fr_note(m, root, "path-boundary", ref="另一件事", named=True, lang="java")
+        rc, out, _ = decide("path-boundary", reject=True, lang=None)
+        check("S11 沒帶 --lang 決定的是類別表那一組,同名的登記組要點出來", rc == 0 and "java" in out and "--lang" in out, f"{rc} {out}")
+        (root / "docs/.finding-rules-log.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in _fr_log(root) if "decision" not in r), encoding="utf-8")
+        check("S11 語言決策不影響同名的類別表候選", any(c["class"] == "path-boundary" for c in _fr_cand(m, root)["candidates"]), "")
+        check("S11 帳上語言決策不寫 decision 欄", all("decision" not in r for r in _fr_log(root)), "")
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def t_finding_rules_provisional_tag():
+    """[S12] 收貨標記用表外名稱 → 列在暫定名稱、不算對不到;平台類別標記不讓 stats 崩。判準:計劃預期值表 S12。
+    翻紅釘:表外一律算錯 → 第一條紅;stats 的名稱表沒有平台類別 → coroutine 那條紅。"""
+    import shutil
+    m = _fr_mod()
+    root = _fr_repo()
+    try:
+        _fr_report(root, "code-x", "r1-邊界-sonnet.md", _fr_seat([("F2", "說不清", "major")]))
+        _fr_report(root, "code-x", "r1-intake.md", "# 收貨\n\n機檢:Flow-漏接 邊界-sonnet#F2\n機檢:coroutine 邊界-sonnet#F2\n機檢:a/b 邊界-sonnet#F2\n"
+                   "機檢:flow-漏接 邊界-sonnet#F9\n")
+        _fr_note(m, root, ref="一次")
+        _fr_call(m.cmd_finding_rules_note, None, skip="喜好", refs=["二次"], note="純粹命名喜好", by="甲", repo=str(root))
+        rc, out, err = _fr_call(m.cmd_finding_rules_stats, repo=str(root), as_json=True)
+        d = json.loads(out)
+        check("S12 表外名稱列在暫定、名稱正規化", rc == 0 and [(x["name"], x["ref"]) for x in d["provisional_tags"]] == [("flow-漏接", "邊界-sonnet#F2")], f"{rc} {err} {out[:500]}")
+        why = [b["tag"] for b in d["bad_tags"]]
+        check("S12 名稱不合格與找不到的編號照舊算錯", why == ["a/b 邊界-sonnet#F2", "flow-漏接 邊界-sonnet#F9"], str(d["bad_tags"]))
+        check("S12 平台類別不看標題關鍵字", m._fr_classify("協程紀律 coroutine 生命週期 lifecycle cancellation db-access") == [], "")
+        _fr_spread(root, "路徑前綴比對沒加分隔符", 2, 0, tag="two")
+        check("S12 類別表候選的預設門檻仍是 3 個代碼審", _fr_cand(m, root)["candidates"] == [], "")
+        _fr_spread(root, "路徑前綴比對沒加分隔符", 1, 0, tag="three")
+        check("S12 滿 3 個才列", [c["class"] for c in _fr_cand(m, root)["candidates"]] == ["path-boundary"], "")
+        check("S12 平台類別算進該類", d["classes"]["coroutine"]["findings"] == 1, str(d["classes"]))
+        check("S12 每個語言登記幾筆、不收幾筆", d["registered"] == {"kotlin": 1} and d["skipped"] == {"喜好": 1}, out[-600:])
+        rc, txt, _ = _fr_call(m.cmd_finding_rules_stats, repo=str(root))
+        check("S12 文字版也印", rc == 0 and "暫定名稱" in txt and "kotlin 1" in txt and "協程" in txt, txt)
+        rc, txt, _ = _fr_call(m.cmd_finding_rules_candidates, repo=str(root))
+        check("S12 candidates 不因平台類別崩", rc == 0, txt)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def t_finding_rules_three_gates_cli():
+    """[S13] Kotlin 與 C# 夾具經命令列走完三關;三種反例都不成為候選。判準:計劃預期值表 S13。
+    翻紅釘:_fr_dispatch 漏傳任一旗標(--lang、--named、--impact、--confirmed、--also)→ 對應那條紅。"""
+    import shlex
+    import shutil
+    roots = []
+    S = "甲-sonnet"
+
+    def run(root, *a, want=0):
+        r = _fr_cli(root, *a)
+        check(f"S13 {a[0]} {a[1] if len(a) > 1 else ''} → rc {want}", r.returncode == want, r.stdout + r.stderr)
+        return r
+
+    def cands(root, *a):
+        return _fr_reg(json.loads(run(root, "candidates", "--json", *a).stdout))
+    try:
+        for lang, cls, bad, good in (("kotlin", "coroutine", "GlobalScope.launch { load() }", "viewModelScope.launch { load() }"),
+                                     ("csharp", "cancellation", "await db.SaveChangesAsync();", "await db.SaveChangesAsync(ct);")):
+            root, _git = _fr_git_repo("gctl-fr3 含空白-")
+            roots.append(root)
+            for lp in ("code-a", "code-b"):
+                _fr_report(root, lp, f"r1-{S}.md", _fr_seat([("F1", "甲", "major"), ("F2", "乙", "minor")]))
+                _fr_ledger(root, lp, "r1", f"r1-{S}.md", folded=["a1", "a2"])
+            _fr_report(root, "code-c", f"r1-{S}.md", _fr_seat([("F1", "沒記帳的", "major")]))
+            ex = ("--lang", lang, "--bad", bad, "--good", good, "--by", "甲")
+            r = run(root, "pending", "--loop", "code-a")
+            check(f"S13 {lang} 收尾清單列兩條", "2 條" in r.stdout, r.stdout)
+            run(root, "note", cls, "--ref", f"code-a/r1/{S}#F1", *ex)
+            check(f"S13 {lang} 只有一個來源還不是候選", cands(root) == set(), "")
+            run(root, "note", cls, "--ref", f"code-b/r1/{S}#F1", *ex)
+            check(f"S13 {lang} 兩個代碼審 → 候選", cands(root, "--lang", lang) == {(lang, cls)}, "")
+            # 反例:整輪駁回的帶了確認也不收;業務規則就算點了名,記不收之後也不列
+            _fr_report(root, "code-d", f"r1-{S}.md", _fr_seat([("F1", "被駁回的", "major")]))
+            _fr_ledger(root, "code-d", "r1", f"r1-{S}.md", refuted=["a1"])
+            run(root, "note", "db-access", "--ref", f"code-d/r1/{S}#F1", "--impact", "金額", "--confirmed", *ex, want=2)
+            run(root, "note", "db-access", "--ref", f"code-a/r1/{S}#F2", "--named", *ex)
+            check(f"S13 {lang} --named 經命令列接得上", cands(root) == {(lang, cls), (lang, "db-access")}, "")
+            run(root, "note", "--skip", "業務規則", "--ref", f"code-a/r1/{S}#F2", "--note", "退款期限是業務規則", "--by", "甲")
+            run(root, "note", "db-access", "--ref", f"code-c/r1/{S}#F1", "--impact", "金額", *ex, want=2)
+            run(root, "note", "db-access", "--ref", "口頭那次", "--from", "糾正", "--named", "--lang", lang, "--bad", bad, "--by", "甲", want=2)
+            check(f"S13 {lang} 三種反例都沒變成候選", cands(root) == {(lang, cls)}, "")
+            run(root, "note", "db-access", "--ref", f"code-c/r1/{S}#F1", "--impact", "金額", "--confirmed", *ex)
+            check(f"S13 {lang} 人確認過、後果嚴重的單筆 → 候選", cands(root) == {(lang, cls), (lang, "db-access")}, "")
+            run(root, "decide", cls, "--lang", lang, "--accept", "--layer", "lint", "--rule", "detekt:X" if lang == "kotlin" else "roslyn:CA2016",
+                "--test", "RuleTest", "--trial-on", "夾具專案", "--trial-hits", "3", "--trial-fp", "0", "--note", "壞例會中好例不中", "--by", _FR_BY)
+            run(root, "decide", "db-access", "--lang", lang, "--reject", "--note", "形狀定不了對錯", "--by", _FR_BY)
+            run(root, "note", "db-access", "--ref", "又一次", "--from", "CI", "--named", *ex)
+            check(f"S13 {lang} 決定之後都不再列", cands(root) == set(), "")
+            r = run(root, "candidates", "--all")
+            check(f"S13 {lang} --all 看得到接受與拒絕理由", "形狀定不了對錯" in r.stdout and "已接受" in r.stdout, r.stdout)
+        # 兩個專案各記一筆才夠:照印出來的指令接受要走得通
+        a, b = roots
+        ex = ("--lang", "java", "--bad", "a", "--good", "b", "--by", "甲")
+        for r in roots:
+            run(r, "note", "lifecycle", "--ref", "同事糾正", "--from", "糾正", *ex)
+        check("S13 前置:單看一個專案不夠", cands(a, "--lang", "java") == set(), "")
+        out = run(a, "candidates", "--lang", "java", "--also", str(b)).stdout
+        check("S13 --also 經命令列接得上", "java lifecycle" in out, out)
+        cmds = [ln for ln in out.splitlines() if "finding-rules decide" in ln]
+        check("S13 印出的兩種決定指令都帶 --also", len(cmds) == 2 and all("--also " + shlex.quote(str(b)) in ln for ln in cmds), str(cmds))
+        acc = ("decide", "lifecycle", "--lang", "java", "--accept", "--layer", "lint", "--rule", "errorprone:X", "--test", "T", "--trial-on", "夾具",
+               "--trial-hits", "1", "--trial-fp", "0", "--note", "壞例會中好例不中", "--by", _FR_BY)
+        r = run(a, *acc, want=2)
+        check("S13 沒帶 --also 時講要一起帶", "--also" in r.stderr, r.stderr)
+        r = run(a, "decide", "沒登記過", *acc[2:], "--also", str(b), want=2)
+        check("S13 帶了 --also 還是不夠時,指路的指令接回同一個 --also", "candidates --all --also " + shlex.quote(str(b)) in r.stderr, r.stderr)
+        # 在別的專案裡用 --repo 看:印出來的每一條指令都要接回 --repo,照抄才不會寫到目前這個專案的帳
+        _fr_report(b, "code-raw", "r1-s2.md", "一團原始輸出\n")
+        _fr_report(b, "code-raw", f"r1-{S}.md", _fr_seat([("F1", "甲", "major")]))
+        _fr_ledger(b, "code-raw", "r1", f"r1-{S}.md", folded=["a1"])
+        _fr_spread(b, "路徑前綴比對沒加分隔符", 3, 0)
+        run(b, "note", "ui-thread", "--ref", "看 --repo 那次", "--from", "CI", "--named", *ex)
+        flag = " --repo " + shlex.quote(str(b))
+
+        def printed(text):
+            return [ln for ln in text.splitlines() if "lumos finding-rules " in ln]
+        for label, args, want in (("candidates", ("candidates",), 5), ("pending", ("pending", "--loop", "code-raw"), 3)):
+            far = printed(run(a, *args, "--repo", str(b)).stdout)
+            check(f"S13 {label} --repo 印的 {want} 條指令都接回 --repo", len(far) == want and all(flag in ln for ln in far), "\n".join(far))
+            near = printed(run(b, *args).stdout)
+            check(f"S13 {label} 就在那個專案裡時不多印 --repo", len(near) == want and not any("--repo" in ln for ln in near), "\n".join(near))
+        _fr_report(b, "code-讀不出", "r1-s2.md", "一團原始輸出\n")
+        far = printed(run(a, "pending", "--loop", "code-讀不出", "--repo", str(b)).stdout)
+        check("S13 一份都讀不出時指路的指令也接回 --repo", len(far) == 1 and flag in far[0], str(far))
+        _fr_report(b, "code-plat", f"r1-{S}.md", _fr_seat([("F1", "甲", "major")]))
+        _fr_report(b, "code-plat", "r1-intake.md", f"# 收貨\n\n機檢:coroutine {S}#F1\n")
+        far = printed(run(a, "stats", "--repo", str(b)).stdout)
+        check("S13 stats 叫人去登記的那句也接回 --repo", len(far) == 1 and flag in far[0], str(far))
+        check("S13 用相對路徑指到目前這個專案時不多印 --repo", not any("--repo" in ln for ln in printed(run(b, "candidates", "--repo", ".").stdout)), "")
+        r = run(a, "decide", "沒登記過", *acc[2:], "--repo", str(b), want=2)
+        check("S13 decide 擋下時指路的指令也接回 --repo", flag in r.stderr, r.stderr)
+        before = (b / "docs/.finding-rules-log.jsonl").read_bytes()
+        run(a, *acc, "--also", str(b))
+        check("S13 別的專案的帳沒動", (b / "docs/.finding-rules-log.jsonl").read_bytes() == before, "")
+        run(a, "note", "ui-thread", "--ref", "工具有規則", "--from", "CI", "--tool", "errorprone:Y", *ex)
+        check("S13 --tool 經命令列接得上", cands(a, "--lang", "java") == {("java", "ui-thread")}, "")
+        r = run(roots[0], "candidates", "--also", str(roots[0] / "docs"), want=2)
+        check("S13 --also 不是專案根要講", "--also" in r.stderr, r.stderr)
+    finally:
+        for r in roots:
+            shutil.rmtree(r, ignore_errors=True)
+
+
+def t_finding_rules_note_docs():
+    """[S14] 三關條件與不收清單全文只在 reference 一處;講標記的技能都指到 note;兩份慣例技能小段不超過 4 行、指到那一節。
+    判準:計劃預期值表 S14。翻紅釘:刪掉任一條件、任一處的 note、或把小段寫成 5 行 → 點名那一處。"""
+    _need_src("skills/lumos-design-loop")
+    root = Path(__file__).resolve().parent.parent
+
+    def text(rel):
+        return (root / rel).read_text(encoding="utf-8")
+
+    def section(t, title):
+        lines = t.splitlines()
+        at = [i for i, ln in enumerate(lines) if ln.startswith("#") and ln.lstrip("# ").startswith(title)]
+        if not at:
+            return None
+        lv = len(lines[at[0]]) - len(lines[at[0]].lstrip("#"))
+        body = []
+        for ln in lines[at[0] + 1:]:
+            if ln.startswith("#") and len(ln) - len(ln.lstrip("#")) <= lv:
+                break
+            body.append(ln)
+        return "\n".join(body)
+    ref = section(text("skills/lumos-code-loop/reference.md"), "什麼情況該記") or ""
+    m = _fr_mod()
+    for w in ("確認是真問題", "整輪被駁回的不收", "只看程式碼就能判斷對錯", "寫得出一段會中的壞例、一段不該中的好例", "標明語言", "2 個以上不同來源", "後果嚴重", "現成工具已有對應規則",
+              "主人點名要收", "做法照順序選", "壞例會中、好例不中", "唯讀試跑", "人工判過的誤報數", "人或編排者決定並記帳", "先只提醒不擋", *m._FR_SKIPS, *m._FR_LAYERS, *m._FR_IMPACTS, *m._FR_SRC_KINDS):
+        check(f"S14 reference〈什麼情況該記〉有「{w}」", w in ref, ref[:200])
+    for rel in ("skills/lumos-design-loop/SKILL.md", "skills/lumos-code-loop/SKILL.md", "skills/lumos-design-loop/templates.md",
+                "skills/lumos-design-loop/reference.md", "skills/lumos-code-loop/reference.md"):
+        ln = [x for x in text(rel).splitlines() if "機檢:<類別" in x]
+        check(f"S14 {rel} 講標記那句指到 note", ln and all("finding-rules note" in x for x in ln), str(ln)[:200])
+    row = [x for x in text("skills/lumos-project-notes/commands/06-代碼審與推送.md").splitlines() if "finding-rules candidates" in x]
+    for w in ("finding-rules note", "--skip", "finding-rules pending", "--lang", "--also"):
+        check(f"S14 指令速查那一列有 {w}", row and w in row[0], str(row)[:200])
+    check("S14 指令速查分寫兩種決定,登記的那種帶 --lang 與第 3 關旗標", row and all(w in row[0] for w in (
+        "decide <類別> --lang <語言> --accept", "--layer", "--rule", "--test", "--trial-on", "--trial-hits", "--trial-fp")), str(row)[:200])
+    check("S14 指令索引有 pending", "finding-rules" in text("skills/lumos-project-notes/commands/INDEX.md") and "pending" in text("skills/lumos-project-notes/commands/INDEX.md"))
+    for rel in ("skills/kotlin-idioms/SKILL.md", "skills/csharp-idioms/SKILL.md"):
+        s = section(text(rel), "什麼情況該記")
+        body = [x for x in (s or "").splitlines() if x.strip()]
+        check(f"S14 {rel} 有〈什麼情況該記〉、不超過 4 行、指到 reference", 0 < len(body) <= 4 and "lumos-code-loop" in s and "finding-rules note" in s and "--from" in s, str(s))
+    for k in ("finding-rules note", "finding-rules pending"):
+        check(f"S14 {k} 有使用時機", k in m.HELP_WHEN)
 
 
 def t_finding_rules_docs_wired():

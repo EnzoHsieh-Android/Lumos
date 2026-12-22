@@ -245,6 +245,10 @@ lumos 審查帳裡反覆出現、可以機械抓的三類（2026-12-22 統計，
 - **路徑包含**：`java.nio.file.Path.startsWith(Path)` 是逐段比（`/a/repo-other` 不算在 `/a/repo` 裡），不要先轉成字串再 `String.startsWith`；解壓縮寫檔先 `normalize()` 再逐段比。型錄 `checks-catalog.md` 的 DATA-88（Zip Slip）有對應 ast-grep 規則 `kt-zip-slip`（目前放在 rules-unwired、預設沒接）。業界對應：CodeQL `java/partial-path-traversal`（https://codeql.github.com/codeql-query-help/java/java-partial-path-traversal/ ，未在本機實跑核對）。
 - **JSON 沒驗形狀**：用 kotlinx.serialization 反序列化成 `@Serializable` 資料類別，形狀不對在邊界就丟 `SerializationException`；不要拿 `JSONObject` 一路 `getString` 取值（架構層：讓沒驗形狀的寫法寫不出來）。
 
+### 什麼情況該記
+只看程式碼就能判斷對錯、寫得出壞例與好例的問題，出現一次就記（審查、有人當場糾正、上線或 CI 才抓到都算）：`lumos finding-rules note coroutine --lang kotlin --ref <出處> --bad <壞例> --good <好例> --by <誰>`（不是審查發現的加 `--from 糾正|上線|CI`）。
+例：`GlobalScope.launch { load() }` 對 `viewModelScope.launch { load() }`。業務規則、喜好、已有 lint 會抓的用 `--skip` 記理由。條件全文：`lumos-code-loop` 的 `reference.md`〈什麼情況該記〉。
+
 ## 審查鏡頭（code-loop 用）
 
 給審查員的一句 framing：「對照 kotlin-idioms 的 R1–R22 逐條掃這份 diff；**finding 必須引用條號**（如『違反 R1：`loadA()`/`loadB()` 無資料依賴卻串聯』），引用不出條號的風格意見不要標。」——執法不立法，品味之爭擋在門外。
