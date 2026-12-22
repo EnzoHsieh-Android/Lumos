@@ -19455,7 +19455,7 @@ def _so_who_is_ai(who):
 
 
 # 空白段與名字都有上限:不設的話,一行夾一大段空白就會越比越慢
-_SO_QHEAD_PAT = r"^- \[(Q[1-9]\d{0,5})\]\s{1,8}(\S(?:.{0,58}\S)?)\s{1,8}(\d{4}-\d{2}-\d{2})(?:\s{1,8}答\s{1,8}([vd]-[0-9a-f]{8})\s{1,8}(照這樣|另有說法)\s{0,8}((?:「[^「」]*」)*+)|\s{1,8}同意\s{1,8}(P[1-9]\d{0,5}(?:[、,\uff0c\s]{1,4}P[1-9]\d{0,5}){0,20}))?$"
+_SO_QHEAD_PAT = r"^- \[(Q[1-9]\d{0,5})\]\s{1,8}(\S(?:.{0,58}\S)?)\s{1,8}(\d{4}-\d{2}-\d{2})(?:\s{1,8}答\s{1,8}([vdg]-[0-9a-f]{8})\s{1,8}(照這樣|另有說法)\s{0,8}((?:「[^「」]*」)*+)|\s{1,8}同意\s{1,8}(P[1-9]\d{0,5}(?:[、,\uff0c\s]{1,4}P[1-9]\d{0,5}){0,20}))?$"
 _SO_PHEAD_PAT = r"^- \[(P[1-9]\d{0,5})\]\s{1,8}(\S(?:.{0,58}\S)?)\s{1,8}(\d{4}-\d{2}-\d{2})$"      # 〈AI 提案〉的一份
 
 
@@ -20708,6 +20708,7 @@ def _so_report(env, rel, text, base_arg=None, tip=None):
             "values_error": f"檔案太大或太多,{_SO_BUDGET + _SO_GRACE:.0f} 秒內算不完,測試寫死的值這次沒查" if got is None else None if scan and scan["touched"] else "跟改動前那一版比,程式與測試都還沒有改動,沒有測試寫死的值可查" if scan else ("起點算不出來(找不到主線),測試寫死的值這次沒查" if not base else "git 讀不到這條分支改到的檔,測試寫死的值這次沒查"),
             "provisional": _so_provisional(claims, by_test, tests, j["bad"])}
     out["decisions"], out["decision_problems"] = _sd_view(rr, rel, out, vault_rel, deadline, tip)
+    out["restate"] = _sd_restate(text, rep["quotes"])
     return out
 
 
@@ -20781,6 +20782,7 @@ def _so_print(rep, stem, show_all=False):
     _so_print_claims(rep)
     if rep["values_error"]:
         print(f"提醒:{rep['values_error']};可以用 --base <提交> 指定改動前是哪一版")
+    _sd_print_restate(rep, stem)
     _so_print_items(rep, stem, show_all)
     if rep["from_agreed"]:
         print(f"只在人同意過的 AI 提案找到({len(rep['from_agreed'])} 個):不再問,但那是 AI 提的、人點頭的,不是人自己說的:" + "、".join(_so_show(v, 40) for v in rep["from_agreed"][:60]) + ("…(全部看 --json)" if len(rep["from_agreed"]) > 60 else ""))
@@ -20863,7 +20865,7 @@ def _so_jsonable(rep):
             "claims": {k: claim(c) for k, c in rep["claims"].items()}, "rows": [{"clause": r["clause"], **claim(r)} for r in rep["rows"]], "claim_problems": rep["problems"],
             **{k: [item(x) for x in rep[k]] for k in ("ask", "rest", "degraded")},
             **{k: rep[k] for k in ("from_agreed", "from_input", "from_old", "from_step", "trivial", "provisional", "unchecked", "values_error")},
-            **({"decisions": _sd_jsonable(rep["decisions"])} if rep["decisions"] else {}), **({"decision_problems": rep["decision_problems"]} if rep["decision_problems"] else {})}
+            **({"decisions": _sd_jsonable(rep["decisions"])} if rep["decisions"] else {}), **({"restate": {k: v for k, v in rep["restate"].items() if k != "has"}} if rep.get("restate") else {}), **({"decision_problems": rep["decision_problems"]} if rep["decision_problems"] else {})}
 
 
 def _so_put_quote(text, entry):
@@ -20918,6 +20920,11 @@ def _so_answer_after(now, after, entry, n):
 
 def _so_answer_target(rep, qid):
     """題號 → (記在哪個題號, 那一題問的值 [[值…]…](剛好一筆才算找到), 附在原話後面的行)。"""
+    r = rep.get("restate")
+    if r and r["id"] and qid == r["id"]:      # 重述:沒有值,記下當時問的是哪一版重述
+        return qid, [[]], [_sd_asked_line(_sd_restate_text(r))]
+    if _sd_is_restate(qid):      # 舊版重述的題號:重述改過就是新的一題,不走「改口照上次問的再記」
+        return qid, [], []
     g, said = _sd_find_group(rep["decisions"], qid), _sd_answers(rep["quotes"])
     if g is not None:      # 沒講定的決定:記在那一題的題號(指到先前問過的,就是先前那個),同一題的前後回答才對得起來
         last = said.get(g["id"])      # 指到先前問過的寫死值:把那次問的值一起記,改口才會連值一起改
@@ -21330,6 +21337,13 @@ _SD_ASK = {
 }
 
 
+# 上面那段提示後面接的這一段:items 裡每筆多給依據與改了哪個選擇(Projects/動工前重述目標與決定依據_計劃);沒有量過
+_SD_BASIS = {
+    "before": """另外每筆多給兩欄:"basis" 寫這個做法照的是什麼——需求原話的編號(像 [Q1])、AI 提案的編號(像 [P1]),或既有的程式慣例、專案規則(寫出在哪);找不到依據就留空字串,那就是寫條款的人自己定的。"changed" 寫這個依據改變了哪個選擇,也就是沒有它的話會怎麼寫;basis 留空時 changed 也留空。""",
+    "after": """另外每筆多給兩欄:"basis" 寫這個做法照的是什麼——需求原話的編號(像 [Q1])、AI 提案的編號(像 [P1]),或既有的程式慣例、專案規則(寫出在哪);找不到依據就留空字串,那就是寫程式的人自己定的。"changed" 寫這個依據改變了哪個選擇,也就是沒有它的話會怎麼寫;basis 留空時 changed 也留空。""",
+}
+
+
 def _sd_answers(quotes):
     """回答過的題 {題號: 那一筆原話};同一題以後面那筆為準。"""
     return {q["answer"]["item"]: q for q in quotes if q["answer"]}
@@ -21339,6 +21353,8 @@ def _sd_asked(quotes):
     """已經問過人的題 {題號: 那一行怎麼寫}。"""
     out = {}
     for i, q in _sd_answers(quotes).items():
+        if _sd_is_restate(i):      # 重述的回答不給列決定的那位 AI 看(Projects/動工前重述目標與決定依據_計劃)
+            continue
         a = q["answer"]
         what = q.get("asked") or ("值是" + "、".join(f"「{v[:60]}」" for v in a["values"][:12]) if a["values"] else "當時問的是什麼沒有留下來")
         said = "照這樣" if a["as_is"] else "不要這樣"
@@ -21354,7 +21370,7 @@ def _sd_head(rep, kind):
     said = [f"[{q['id']}] {q['who']} {q['day']}\n" + "\n".join(["> " + ln for ln in q["text"].split("\n")] + ([f"(回的是選項代號。當時問:{q['asked']})", *(ln.strip() for ln in _sa_lines(q["pick"]))] if q.get("pick") else [])) for q in rep["quotes"]]
     props = {p["id"]: p for q in rep["quotes"] for p in q["agree"] if not p["id"].endswith(_SA_PICK)}      # 選中的選項已經附在那一筆底下
     said += [f"[{p['id']}] AI 的提案,人同意過\n" + "\n".join("> " + ln for ln in p["text"].split("\n")) for p in props.values()]
-    return "\n".join([_SD_ASK[kind], "", "# 材料", "", "## 人說過的話(只有這一節算「人說過」)", "", "\n\n".join(said), "", ""])
+    return "\n".join([_SD_ASK[kind], _SD_BASIS[kind], "", "# 材料", "", "## 人說過的話(只有這一節算「人說過」)", "", "\n\n".join(said), "", ""])
 
 
 def _sd_tail(asked, picked=False, left=()):
@@ -21479,7 +21495,7 @@ def _sd_shape(it, kind):
     for k in ("situation", "now", "alt"):
         if not isinstance(it.get(k), str) or not _real_chars(it[k]):
             return f"{k} 要寫"
-    texts = [it.get(k) for k in ("situation", "now", "alt", "file" if kind == "after" else "clause", "quote", "same_as")]
+    texts = [it.get(k) for k in ("situation", "now", "alt", "file" if kind == "after" else "clause", "quote", "same_as", "basis", "changed")]
     if not all(isinstance(t, (str, type(None))) for t in texts):
         return "每一欄都要是字串"
     if max(len(t or "") for t in texts) > _SD_FIELD_MAX:
@@ -21492,9 +21508,9 @@ def _sd_shape(it, kind):
 def _sd_row(it, n, lst, legacy=False):
     """一筆答案 → 存進清單的樣子。n 是它在那一份裡排第幾;引的那一句在不在材料裡記在 found,不在也照收(印的時候標出來)。
     category:新格式沒寫當其他;舊格式陣列那筆沒寫存 None(印的時候不標類別)。"""
-    situation, now, alt, at, quote, same = (nfc(it.get(k) or "").strip() for k in ("situation", "now", "alt", "file" if lst["kind"] == "after" else "clause", "quote", "same_as"))
+    situation, now, alt, at, quote, same, basis, changed = (nfc(it.get(k) or "").strip() for k in ("situation", "now", "alt", "file" if lst["kind"] == "after" else "clause", "quote", "same_as", "basis", "changed"))
     found = bool(_so_flat(quote)) and _so_flat(quote) in lst["files"].get(at if lst["kind"] == "after" else "", "")
-    return {"id": "d-" + _choice_sha(json.dumps([_so_flat(situation), _so_flat(now), at, _so_flat(quote)], ensure_ascii=True), 8), "n": n, "situation": situation, "now": now, "alt": alt, "at": at, "quote": quote, "found": found, "same_as": same if same in lst["known"] else None,
+    return {"id": "d-" + _choice_sha(json.dumps([_so_flat(situation), _so_flat(now), at, _so_flat(quote)], ensure_ascii=True), 8), "n": n, "situation": situation, "now": now, "alt": alt, "at": at, "quote": quote, "found": found, "same_as": same if same in lst["known"] else None, "basis": basis, "changed": changed,
             "category": None if legacy and it.get("category") is None else _sd_cat_norm(it.get("category"))}
 
 
@@ -21603,7 +21619,7 @@ def _sd_record(env, rel, path, lid):
 
 def _sd_row_ok(r):
     return (isinstance(r, dict) and all(isinstance(r.get(k), str) for k in ("id", "situation", "now", "alt", "at", "quote")) and re.fullmatch(r"d-[0-9a-f]{8}", r["id"]) is not None
-            and type(r.get("n")) is int and isinstance(r.get("found"), bool) and isinstance(r.get("same_as"), (str, type(None)))
+            and type(r.get("n")) is int and isinstance(r.get("found"), bool) and isinstance(r.get("same_as"), (str, type(None))) and all(isinstance(r.get(k, ""), str) for k in ("basis", "changed"))
             and (r.get("category") is None or r.get("category") in (*_SD_CATS, _SD_OTHER)))      # 12-17 格式的列沒有 category,照讀
 
 
@@ -21727,8 +21743,10 @@ def _sd_view(rr, rel, rep, vault_rel, deadline, tip=None):
     ask_d, rest_d = _sd_pick([g for g in groups if g["id"] not in said])
     open_ = [*ask_d, *rest_d, *({"id": x["id"], "rows": [], "val": x} for x in [*rep["ask"], *rep["rest"]] if x["id"] not in by)]      # 決定指到的那個值已經跟著決定列了,不再列一次
     files, stale = _sd_stale(rr, rep, cur, vault_rel, deadline, tip)
-    return {"kind": cur["kind"], "list": cur["list"], "stale": stale, "files": files, "n": len(cur["rows"]), "dropped": [g for g in groups if said.get(g["id"])], "against": [g for g in groups if said.get(g["id"]) is False],
-            "ask": open_[:_CHOICE_ASK_TOP], "rest": open_[_CHOICE_ASK_TOP:], "unconfirmed": _sd_unanswered(docs, said, cur), "scan": _sd_scan(cur, groups)}, probs
+    left = _sd_unanswered(docs, said, cur)
+    return {"kind": cur["kind"], "list": cur["list"], "stale": stale, "files": files, "n": len(cur["rows"]), "based": sum(bool(r.get("basis")) for r in cur["rows"]), "unasked": sum(r.get("basis") is None for r in cur["rows"]),
+            "with_basis": any(r.get("basis") or r.get("changed") for r in [*cur["rows"], *(r for g in left for r in g["rows"])]), "dropped": [g for g in groups if said.get(g["id"])], "against": [g for g in groups if said.get(g["id"]) is False],
+            "ask": open_[:_CHOICE_ASK_TOP], "rest": open_[_CHOICE_ASK_TOP:], "unconfirmed": left, "scan": _sd_scan(cur, groups)}, probs
 
 
 def _sd_stale(rr, rep, doc, vault_rel, deadline, tip=None):
@@ -21777,16 +21795,44 @@ def _sd_question(g):
     return f"{g['id']} {_sd_now(g['rows'][0])}" if g["rows"] else _so_item_line(g["val"])
 
 
-def _sd_more(g, rep):
-    """一題的細節:另一種結果、位置;指到同一題的其他幾筆也印。"""
+def _sd_more(g, rep, basis=False):
+    """一題的細節:另一種結果、(basis 才印)依據與改了哪個選擇、位置;指到同一題的其他幾筆也印。"""
     if not g["rows"]:
         return [_so_item_ask(rep, g["val"])]
-    return [x for i, r in enumerate(g["rows"]) for x in (*([f"同一題:{_sd_now(r)}"] if i else []), f"也說得通:{_so_show(_sd_line(r['alt']), 400)}", f"位置:{_sd_where_text(r)}")]
+    return [x for i, r in enumerate(g["rows"]) for x in (*([f"同一題:{_sd_now(r)}"] if i else []), f"也說得通:{_so_show(_sd_line(r['alt']), 400)}", *(_sd_basis_lines(r, rep) if basis else ()), f"位置:{_sd_where_text(r)}")]
+
+
+def _sd_basis_label(basis, rep):
+    """依據裡寫的編號照既有分類標 → 一句;沒有編號 → AI 說原本就這樣;空的 → AI 定的。"""
+    if not basis:
+        return "AI 定的"
+    lead = re.match(r"(?:[QPS][1-9]\d{0,5}(?![A-Za-z0-9_]|[.\-](?![QPS][1-9]\d*(?![A-Za-z0-9_.\-]))[A-Za-z0-9])[\s、,\uff0c;\uff1b/\-與和及]*)*", basis)[0]      # 實跑時那位 AI 常不加方括號(整欄只寫 Q3):只認寫在最開頭的,夾在句子裡的多半是檔名
+    ids = list(dict.fromkeys(re.findall(r"[QPS][1-9]\d*", lead) + re.findall(r"\[([QPS][1-9]\d{0,5})\]", basis)))
+    if not ids:
+        return "AI 說原本就這樣,沒核對"
+    said, agreed = {q["id"] for q in rep["quotes"]}, {p["id"] for q in rep["quotes"] for p in q["agree"]}
+
+    def one(i):
+        if i[0] == "Q":
+            return _SO_STATE_ZH["human"] if i in said else "引的編號不在計劃裡"
+        if i[0] == "P":
+            return _SO_STATE_ZH["agreed"] if i in agreed else "不是人同意過的提案"
+        return _SO_STATE_ZH[rep["claims"][i]["state"]] if i in rep["claims"] else "引的編號不在計劃裡"
+    return "、".join(f"[{i}] {one(i)}" for i in ids[:10])
+
+
+def _sd_basis_lines(r, rep):
+    basis, changed = r.get("basis") or "", r.get("changed") or ""
+    if r.get("basis") is None and not changed:      # 舊格式的清單:當時沒問依據,不能說成 AI 定的
+        return []
+    if not basis:
+        return [f"依據:沒有({_sd_basis_label('', rep)})"]
+    return [f"依據:{_so_show(_sd_line(basis), _SD_FIELD_MAX)}({_sd_basis_label(basis, rep)})", f"改了這個選擇:{_so_show(_sd_line(changed), _SD_FIELD_MAX) if changed else '(沒寫)'}"]
 
 
 def _sd_print_one(g, head, rep):
     print(f"  {head}{_sd_question(g)}")
-    for ln in _sd_more(g, rep):
+    for ln in _sd_more(g, rep, rep["decisions"].get("with_basis")):
         print(f"     {ln}")
 
 
@@ -21801,7 +21847,7 @@ def _sd_print_head(v):
 def _sd_print(rep, stem, show_all=False):
     """人讀版:收過清單的計劃,標題下一行六類狀態;先問的五題照 _sd_pick(有題的類別先佔一題,其餘照那位 AI 寫的順序),測試寫死的值接在後面。"""
     v, me = rep["decisions"], f"lumos spec-origin {_sh_quote(stem)}"
-    print(f"沒講定的決定({_SD_KIND_ZH[v['kind']]}列的,清單 {v['list']}):{v['n']} 個,都是 AI 補的")
+    print(f"沒講定的決定({_SD_KIND_ZH[v['kind']]}列的,清單 {v['list']}):{v['n']} 個," + (f"寫得出依據的 {v['based']} 個、寫不出的(AI 定的){v['n'] - v['based'] - v['unasked']} 個" + (f"、當時沒問的 {v['unasked']} 個" if v["unasked"] else "") if v.get("with_basis") else "都是 AI 補的"))
     _sd_print_head(v)
     if v["dropped"]:
         print(f"  去掉 {len(v['dropped'])} 題,人已經回答過照這樣(指錯就會少問,請掃一眼):")
@@ -21811,7 +21857,7 @@ def _sd_print(rep, stem, show_all=False):
         for g in v["against"]:
             _sd_print_one(g, "- ", rep)
     if v["ask"]:
-        print(f"{'動工前' if v['kind'] == 'before' else ''}先問人這 {len(v['ask'])} 題(改成白話再問,值要照抄;都是 AI 補的,{_CHOICE_OPEN}):")
+        print(f"{'動工前' if v['kind'] == 'before' else ''}先問人這 {len(v['ask'])} 題(改成白話再問,值要照抄;" + ("依據印在每題底下" if v.get("with_basis") else "都是 AI 補的") + f",{_CHOICE_OPEN}):")
         for i, g in enumerate(v["ask"], 1):
             _sd_print_one(g, f"{i}. ", rep)
     if v["unconfirmed"]:
@@ -21828,12 +21874,106 @@ def _sd_print(rep, stem, show_all=False):
 
 def _sd_jsonable(v):
     def group(g):      # category:舊格式那筆沒分類,照實給 null
-        return {"id": g["id"], "decisions": [{**{k: r[k] for k in ("id", "situation", "now", "alt", "at", "quote", "found")}, "category": r.get("category")} for r in g["rows"]],
+        return {"id": g["id"], "decisions": [{**{k: r[k] for k in ("id", "situation", "now", "alt", "at", "quote", "found")}, "basis": r.get("basis"), "changed": r.get("changed"), "category": r.get("category")} for r in g["rows"]],
                 "values": [x["value"] for x in g["val"]["values"]] if g["val"] else []}
     return {**{k: v[k] for k in ("kind", "list", "stale", "scan")}, **{k: [group(g) for g in v[k]] for k in ("dropped", "against", "ask", "rest", "unconfirmed")}}
 
 
 # ── 提醒列 ──
+
+# ── 用自己的話重述(Projects/動工前重述目標與決定依據_計劃)──
+# 寫計劃的 AI 在計劃裡寫目標與要解決的問題,印在需求原話旁邊、先問的題前面,請人對照;不占五題、只提示不擋。沉默不算確認。
+_SD_RS_H2_RE = re.compile(r"^##\s+用自己的話重述\s*$")
+_SD_RS_KEYS = ("目標", "要解決的問題")
+_SD_RS_LINE_RE = re.compile(r"^\s*[-*]\s*(目標|要解決的問題)\s*[:\uff1a](.*)$")
+_SD_RS_SHOW = 40                             # 重述與每一筆原話最多印幾行;超過講還有幾行
+
+
+def _sd_is_restate(qid):
+    """這個題號是不是重述的(不是決定、也不是寫死的值)。"""
+    return qid.startswith("g-")
+
+
+def _sd_restate(text, quotes):
+    """計劃的〈用自己的話重述〉→ {id, text, missing, twice, has, state, by} 或 None(沒有需求原話就不提)。
+    text 是整節原樣(去掉空行),不猜哪幾行屬於哪一項,少印的字才不會沒人看到;兩項各寫一次才有題號,從整節算,改一個字就是新的一題;
+    同一項寫兩次列在 twice。state:open 還沒有人確認、confirmed 人確認過、against 人說理解不對。"""
+    if not quotes:
+        return None
+    shown, spans = _plan_sources_uncomment(text), []      # 註解掉的不算寫了(同〈需求原話〉)
+    sec = _h2_section_lines(shown, _SD_RS_H2_RE, spans=spans)
+    lines = _note_lines(shown)
+    body = [nfc(ln.rstrip()) for a, z in spans for ln in lines[a:z] if ln.strip()]      # 印的:含程式碼區塊與小標題
+    seen, got, twice = [ln for _no, ln in sec or () if ln.strip()], {}, []      # 判有沒有寫的:只看得見的行
+    for ln, after in zip(seen, [*seen[1:], ""]):
+        m = _SD_RS_LINE_RE.match(ln)
+        if not m:
+            continue
+        k = m.group(1)
+        twice += [k] if k in got and k not in twice else []
+        got[k] = bool(_real_chars(m.group(2)) or (after[:1] in (" ", "\t") and not _SD_RS_LINE_RE.match(after) and _real_chars(after)))      # 那一行空著、下一行縮排,就是寫在底下
+    missing = [k for k in _SD_RS_KEYS if not got.get(k)]
+    out = {"id": None, "text": "\n".join(body), "missing": missing, "twice": twice, "has": sec is not None, "state": None, "by": None}
+    if missing or twice:
+        return out
+    gid = "g-" + _choice_sha(_so_flat(out["text"]).replace("\uff1a", ":"), 8)
+    last = _sd_answers(quotes).get(gid)
+    out.update(id=gid, state="open" if last is None else "confirmed" if last["answer"]["as_is"] else "against", by=last["id"] if last else None)
+    return out
+
+
+def _sd_restate_text(r):
+    """記回答時附的「問的是」:壓成一行、方括號這類字換成全形(同 _sd_row_text)。"""
+    s = _sd_line(f"重述 {r['text']}").translate(_SD_FULL)
+    return _so_show(s, 400) + (f"…(共 {len(s)} 字,只抄到這裡)" if len(s) > 400 else "")
+
+
+def _sd_print_block(text, head=""):
+    """一段原文每一行各自印(空行不印),第一行前面接 head;太長的行折成幾行(_so_show 截掉不會講),超過 _SD_RS_SHOW 行講還有幾行。"""
+    lines = [ln[k:k + 400] for ln in text.split("\n") if ln.strip() for k in range(0, len(ln), 400)]
+    for i, ln in enumerate(lines[:_SD_RS_SHOW]):
+        print(f"    {head if not i else ' ' * len(head)}{_so_show(ln, 400)}")
+    if len(lines) > _SD_RS_SHOW:
+        print(f"    …另有 {len(lines) - _SD_RS_SHOW} 行沒印,看計劃")
+
+
+def _sd_restate_missing(r):
+    if not r["has"]:
+        return "計劃還沒有 ## 用自己的話重述"
+    return "## 用自己的話重述 " + ",".join(f"{what}{'、'.join(f'「{k}」' for k in ks)}那一行{tail}" for what, ks, tail in (("少了", r["missing"], ""), ("", r["twice"], "寫了兩次,留一個")) if ks)
+
+
+def _sd_print_restate(rep, stem):
+    """人讀版:題目之前那一段。沒寫或少一行只印一行提醒。"""
+    r = rep.get("restate")
+    if not r:
+        return
+    if r["id"] is None:
+        print(f"提醒:{_sd_restate_missing(r)}(兩項:- 目標:…、- 要解決的問題:…);動工前用自己的話寫,讓人對照需求原話(只提示不擋)")
+        return
+    print("動工前先對一下目標(不占五題;請人對照需求原話,說 AI 理解得對不對):")
+    odd = {b["id"] for b in rep["bad_quotes"] if b.get("what")}      # 工具判過同意不成立或看起來只是選項代號的
+    own = [q for q in rep["quotes"] if not q["answer"] and not q["agree"] and not _sa_is_code(q) and not (q["id"] in odd and _sa_only_codes(q["text"]))]      # 帶但書的同意(「照建議做,但是…」)要印
+    left = len(rep["quotes"]) - len(own)
+    print("  需求原話:" + (f"(另有 {left} 筆是回答題目、同意提案或選項代號,沒印)" if left else ""))
+    for q in own:
+        _sd_print_block(q["text"], f"[{q['id']}] ")
+    print("  AI 的理解:")
+    _sd_print_block(r["text"])
+    if r["state"] == "confirmed":
+        print(f"  {r['id']} 人確認過(原話見 {r['by']})")
+    elif r["state"] == "against":
+        print(f"  {r['id']} 人說理解不對(原話見 {r['by']}):先改重述與計劃,再請人對一次")
+    else:
+        print(f"  {r['id']} {_CHOICE_OPEN}")
+        print(f"     記回答:lumos spec-origin {_sh_quote(stem)} --answer {r['id']} --quote=\"<那個人的原話>\"(理解得對就加 --as-is;沒人回答不算確認,不要代填)")
+
+
+def _sd_restate_hint(rep):
+    """規格閘那一行接的一句:有原話卻沒寫重述或少一行。"""
+    r = rep.get("restate")
+    return f";{_sd_restate_missing(r)},動工前用自己的話寫目標與要解決的問題" if r and r["id"] is None else ""
+
 
 def _sd_gate_hint(rep, stem):
     """規格閘摘要後面補的那一句:有原話、有條款,兩份清單都還沒有。"""
@@ -21959,7 +22099,7 @@ def _so_gate_line(env, rel, text, rr):
         rep = _so_report(env, rel, text)
         n, lost = len(rep["ask"]) + len(rep["rest"]) + len(rep["degraded"]), len(rep["unchecked"])
         print(f"{head}條款 {_so_claim_counts(rep)};" + (f"{rep['values_error']};預期值表裡{_CHOICE_OPEN}的值 {n} 題" if rep["values_error"] else f"{_CHOICE_OPEN}的值 {n} 題") + (f",另有 {lost} 項沒查" if lost else "")
-              + f"(動工前先問:lumos spec-origin {stem};只提示不擋)" + _sd_gate_hint(rep, stem))
+              + f"(動工前先問:lumos spec-origin {stem};只提示不擋)" + _sd_gate_hint(rep, stem) + _sd_restate_hint(rep))
     except Exception as e:   # 附帶資訊:算不出來不能讓規格閘崩,也不能改它的結論
         print(f"{head}算不出來({_so_show(f'{e.__class__.__name__}: {e}', 160)});不影響規格閘的結論")
 
@@ -112161,7 +112301,7 @@ def main():
     p.add_argument("node", help="計劃節點")
     p.add_argument("--base", dest="sor_base", metavar="提交", help="改動前是哪一版(預設:這條分支從主線分出來的地方)")
     p.add_argument("--json", dest="sor_json", action="store_true")
-    p.add_argument("--answer", dest="sor_answer", metavar="題號", help="把人對這一題的回答寫回計劃的 ## 需求原話(要一起帶 --quote)")
+    p.add_argument("--answer", dest="sor_answer", metavar="題號", help="把人對這一題的回答寫回計劃的 ## 需求原話(要一起帶 --quote);題號是 v-、d- 或重述的 g- 開頭那串")
     p.add_argument("--asked", dest="sor_asked", metavar="題目.json", help="那個人回的是選項代號(--quote=\"bbaaa\" 或 \"1A 2B\"):連同當時的題目與全部選項一起登記,一題記一筆;對不起來就不收。每題 {question, options: {\"A\": …, \"B\": …}, now: 現在的做法是哪個(都不是寫 \"\"), id: 清單上的題號(可不寫)},照問的順序")
     p.add_argument("--all", dest="sor_all", action="store_true", help="其餘的題也逐題印(預設只講幾題)")
     p.add_argument("--quote", dest="sor_quote", metavar="原話", help="那個人的原話,逐字;寫成 --quote=\"…\",開頭是 - 也記得進去")

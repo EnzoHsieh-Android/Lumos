@@ -227069,7 +227069,7 @@ def t_spec_decisions_before_material():
     try:
         t, lid, r = _sd_mat(v, "before")
         check("直接列 S1 開頭那一句是 12-21 的六類提示、一字不差(動工前;決定分類與等價證據與有值斷言 範圍 1)", hashlib.sha256((t.split("\n", 1)[0] + "\n").encode()).hexdigest() == "768fde98922717c30933816fa638c32ca715b85f47812c2941a6277b37048aa8", t[:400])
-        check("直接列 S1 其餘只有原話、條款、預期值表", t.split("\n", 1)[1] == "\n# 材料\n\n## 人說過的話(只有這一節算「人說過」)\n\n[Q1] 使用者 2026-12-01\n> 配料帶標記\n\n## 條款\n\n- [S1] 當印配料,系統 應 帶標記\n- [S2] 當沒有配料,系統 應 印空白\n\n## 預期值表\n\n- S1:輸入「一份加蛋」→ 預期「印出 ※ Egg」\n", t)
+        check("直接列 S1 其餘只有要求依據的那一段、原話、條款、預期值表", t.split("\n", 1)[1].split("\n", 1)[1] == "\n# 材料\n\n## 人說過的話(只有這一節算「人說過」)\n\n[Q1] 使用者 2026-12-01\n> 配料帶標記\n\n## 條款\n\n- [S1] 當印配料,系統 應 帶標記\n- [S2] 當沒有配料,系統 應 印空白\n\n## 預期值表\n\n- S1:輸入「一份加蛋」→ 預期「印出 ※ Egg」\n", t)
         check("列決定 S1 編號與收件指令印在標準錯誤", len(lid) == 12 and f"--list {lid}" in r.stderr and "--record" in r.stderr and "材料 1 份" in r.stderr, r.stderr)
         check("列決定 S1 材料寫在工作目錄自己的資料夾、不進版控、不動計劃", (d / ".lumos/note-audit/spec-decisions" / f"{lid}.json").is_file() and "spec-decisions" not in _so_git(d, "status", "--porcelain", "-uall"), _so_git(d, "status", "--porcelain", "-uall"))
         g = run(v, "spec-origin", "P_計劃", "--part", "1", "--list", lid, expect_rc=0)
@@ -227248,6 +227248,344 @@ def t_spec_decisions_record_checks():
             check("列決定 S16 清單檔壞掉或是舊格式 → 講讀不懂,報告照印", "讀不懂" in run(v, "spec-origin", "P_計劃", expect_rc=0).stdout)
         r = _sd_rec(d, v, lid2, [_sd_row("重交", file=_SD_KT)])
         check("列決定 S16 壞掉之後重交 → 換成好的、講一句", sits() == ["重交"] and "這次整份換掉" in r.stderr, r.stderr)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+_SD_RS = "## 用自己的話重述\n\n- 目標:配料要一眼看得出來\n- 要解決的問題:現在配料跟主餐混在一起,看不出加了什麼\n\n"
+
+
+def _sd_rs_plan(rs=_SD_RS, quotes=_SO_Q, clauses=_SD_CL, **kw):
+    """計劃加一節重述(放在驗收條款前面);rs 是空字串就不加。"""
+    t = _so_plan_text(quotes=quotes, clauses=clauses, **kw)
+    return t.replace("## 驗收條款", rs + "## 驗收條款", 1) if rs else t
+
+
+def _sd_rs_id(out):
+    import re as _re
+    m = _re.search(r"\b(g-[0-9a-f]{8})\b", out)
+    return m.group(1) if m else ""
+
+
+def t_spec_restate_print():
+    """[動工前重述 S1] 有原話與完整的重述:題目之前印重述兩行、需求原話、g- 題號、還沒有人確認;先問的題跟沒寫重述時一樣;--json 有 restate。
+    判準來源:計劃預期值表 S1。應抓到的錯:重述印在題目後面(順序那條紅);算進五題(題目那條紅);沒印原話對照(原話那條紅)。"""
+    import shutil
+    table = "".join(f"| S{1 + i % 2} | 甲{i} | 印「※{i}」 | 甲乙丙丁 |\n" for i in range(7))
+    quotes = _SO_Q + "- [Q2] 使用者 2026-12-02 同意 P1\n  > 照建議做\n- [Q3] 使用者 2026-12-03 同意 P1\n  > bbaaa\n"
+    prop = "## AI 提案\n\n- [P1] Claude 2026-12-01\n  > 標記用星號\n\n## 驗收條款"
+    d, v = _so_repo(_sd_rs_plan(rs="", table=table, quotes=quotes).replace("## 驗收條款", prop, 1))
+    try:
+        bare = _so_json(v)
+        (v / "Projects/P_計劃.md").write_text(_sd_rs_plan(table=table, quotes=quotes).replace("## 驗收條款", prop, 1), encoding="utf-8")
+        out = run(v, "spec-origin", "P_計劃", expect_rc=0).stdout
+        gid = _sd_rs_id(out)
+        head, ask = out.find("動工前先對一下目標(不占五題"), out.find("動工前先問人這")
+        check("動工前重述 S1 ★前置★ 這份計劃有先問的題", bare["ask"] and ask > 0, out)
+        check("動工前重述 S1 印重述那一段,而且在先問的題之前", 0 < head < ask, out)
+        part = out[head:ask]
+        check("動工前重述 S1 兩行與原話都印出來", "目標:配料要一眼看得出來" in part and "要解決的問題:現在配料跟主餐混在一起,看不出加了什麼" in part and "[Q1] 配料帶標記" in part, part)
+        check("動工前重述 S1 同意提案的那句、同意不成立而看起來只是代號的那句,都不當成講需求的原話印", "[Q2]" not in part and "照建議做" not in part and "[Q3]" not in part and "bbaaa" not in part, part)
+        check("動工前重述 S1 有 g- 題號、標還沒有人確認、附記回答的指令", gid and f"{gid} 還沒有人確認" in part and f"--answer {gid}" in part, part)
+        j = _so_json(v)
+        check("動工前重述 S1 先問的題與其餘的題跟沒寫重述時一樣(不占名額)", [x["id"] for x in j["ask"]] == [x["id"] for x in bare["ask"]] and [x["id"] for x in j["rest"]] == [x["id"] for x in bare["rest"]], str(j["ask"])[:400])
+        check("動工前重述 S1 --json 有 restate", j.get("restate", {}).get("id") == gid and "- 目標:配料要一眼看得出來" in j["restate"]["text"].split("\n") and j["restate"]["state"] == "open" and j["restate"]["missing"] == [], str(j.get("restate")))
+        (v / "Projects/P_計劃.md").write_text(_sd_rs_plan(rs=_SD_RS.replace(":", "\uff1a"), table=table), encoding="utf-8")
+        check("動工前重述 S1 全形冒號也認,題號一樣", _sd_rs_id(run(v, "spec-origin", "P_計劃", expect_rc=0).stdout) == gid)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def t_spec_restate_missing():
+    """[動工前重述 S2] 有原話卻沒有重述、或少一行:spec-origin 與規格閘各印一行提醒,回傳碼照舊;沒有原話的不提。
+    判準來源:計劃預期值表 S2 兩列。應抓到的錯:少一行也當寫了(少一行那條紅);沒原話也提醒(最後一條紅);擋下(回傳碼那條紅)。"""
+    import shutil
+    d, v = _so_repo(_sd_rs_plan(rs=""))
+    try:
+        out = run(v, "spec-origin", "P_計劃", expect_rc=0).stdout
+        check("動工前重述 S2 沒有重述 → spec-origin 提醒一行、只提示不擋", out.count("## 用自己的話重述") == 1 and "只提示不擋" in next(ln for ln in out.splitlines() if "## 用自己的話重述" in ln) and "g-" not in out, out)
+        g = run(v, "spec-gate", "P_計劃", "--no-run")
+        line = [ln for ln in g.stdout.splitlines() if ln.startswith("[spec-gate] 細節出處")]
+        check("動工前重述 S2 規格閘那一行接一句提醒", len(line) == 1 and "用自己的話重述" in line[0], g.stdout)
+        (v / "Projects/P_計劃.md").write_text(_sd_rs_plan(rs="## 用自己的話重述\n\n- 目標:配料要一眼看得出來\n\n"), encoding="utf-8")
+        out = run(v, "spec-origin", "P_計劃", expect_rc=0).stdout
+        check("動工前重述 S2 少了要解決的問題 → 提醒講少哪一行、不給題號", "少了「要解決的問題」" in out and "g-" not in out, out)
+        check("動工前重述 S2 --json 記少了哪一行", _so_json(v)["restate"]["missing"] == ["要解決的問題"])
+        (v / "Projects/P_計劃.md").write_text(_sd_rs_plan(rs="<!--\n" + _SD_RS.rstrip("\n") + "\n-->\n\n"), encoding="utf-8")
+        out = run(v, "spec-origin", "P_計劃", expect_rc=0).stdout
+        check("動工前重述 S2 整節寫在 HTML 註解裡 → 當成沒寫,照樣提醒、不給題號", "計劃還沒有 ## 用自己的話重述" in out and "g-" not in out, out)
+        (v / "Projects/P_計劃.md").write_text(_sd_rs_plan(rs="", quotes=""), encoding="utf-8")
+        out = run(v, "spec-origin", "P_計劃", expect_rc=0).stdout
+        check("動工前重述 S2 沒有需求原話 → 不提重述", "用自己的話重述" not in out, out)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def t_spec_restate_shapes():
+    """[動工前重述 S1、S2] 重述與需求原話整段原樣印:怎麼折行、底下接什麼都不丟字、不併到別項;重述改任何一個字就換題號。
+    判準來源:計劃〈AI 自己補的決定〉1;代碼審第 2、3 輪正確性席與架構席的案例。應抓到的錯:只印第一行(但書與多行原話那幾條紅);猜哪些行算同一項(接在後面那幾條紅);寫兩次取第一次;別處有註解就讀不到。"""
+    import contextlib
+    import io
+    import shutil
+    m = _load_lumos_inproc()
+
+    def show(text):      # 直接叫印重述那一支(指令怎麼接到它,由 t_spec_restate_print 與 t_spec_restate_missing 守)
+        _has, quotes, bad = m._so_quotes(text)
+        b = io.StringIO()
+        with contextlib.redirect_stdout(b):
+            m._sd_print_restate({"quotes": quotes, "bad_quotes": bad, "restate": m._sd_restate(text, quotes)}, "P_計劃")
+        return b.getvalue()
+
+    def out(rs, **kw):
+        o = show(_sd_rs_plan(rs=rs, **kw))
+        return o[o.find("需求原話:", o.find("動工前先對一下目標")):] if "動工前先對一下目標" in o else o
+    d, v = _so_repo(_sd_rs_plan(rs=_SD_RS + _SD_RS))
+    try:
+        base = out(_SD_RS)
+        tails = ("  {}", "{}", "  - {}", "\n  {}", "- 備註:{}", "1. {}", "> {}", "| {} | 乙 |", "---\n{}", "### 補充\n{}", "\n另起一段 {}", "```\n{}\n```")
+        for tail in tails:
+            a, b = (out(_SD_RS.rstrip("\n") + "\n" + tail.format(x) + "\n\n") for x in ("只給金卡", "所有人都給"))
+            rows = [ln.strip() for ln in a.splitlines()]
+            check(f"動工前重述 S1 接「{tail!r}」:每一行各自照印、改了就換題號", all(x in rows for x in tail.format("只給金卡").split("\n") if x.strip() for x in [x.strip()]) and "- 要解決的問題:現在配料跟主餐混在一起,看不出加了什麼" in rows and len({_sd_rs_id(x) for x in (base, a, b)}) == 3, a)
+        o = show(_sd_rs_plan(rs="") + "\n" + _SD_RS.rstrip("\n"))
+        check("動工前重述 S1 重述在檔案最後、結尾沒換行 → 最後一行照讀", _sd_rs_id(o) == _sd_rs_id(base) != "", o)
+        o = out(_SD_RS + _SD_RS.replace("一眼看得出來", "可以加價"))
+        check("動工前重述 S2 寫了兩次 → 提醒哪一行重複、不給題號,規格閘也提醒", "寫了兩次" in o and "「目標」" in o and "g-" not in o and "寫了兩次" in run(v, "spec-gate", "P_計劃", "--no-run").stdout, o)
+        o = out("## 用自己的話重述\n\n- 目標:\n  - 配料看得出來\n- 要解決的問題:\n\n")
+        check("動工前重述 S2 內容寫在底下子項算有寫;整項空的算少了", "少了「要解決的問題」" in o and "「目標」" not in o and "g-" not in o, o)
+        for tail in ("- 備註:別的事\n", "\n### 補充\n", "\n### 補充\n別的事\n", "\n另起的段落\n"):
+            o = out("## 用自己的話重述\n\n- 目標:甲乙\n- 要解決的問題:\n" + tail + "\n")
+            check(f"動工前重述 S2 空的那一項後面接「{tail!r}」 → 還是算少了", "少了「要解決的問題」" in o and "g-" not in o, o)
+        o = out("## 用自己的話重述\n\n- 目標:\n  - 要解決的問題:乙\n\n")
+        check("動工前重述 S2 空的那一項底下縮排接的是另一項 → 空的那一項算少了", "少了「目標」那一行" in o and "g-" not in o, o)
+        o = out("## 用自己的話重述\n\n```\n- 目標:甲\n- 要解決的問題:乙\n```\n\n")
+        check("動工前重述 S2 兩項只寫在程式碼區塊裡 → 當成沒寫", "少了「目標」、「要解決的問題」" in o and "g-" not in o, o)
+        o = out(_SD_RS.rstrip("\n") + "\n\n```\n- 目標:範例\n```\n\n")
+        check("動工前重述 S1 底下附的程式碼區塊照印、不算寫了兩次", "寫了兩次" not in o and "- 目標:範例" in o and _sd_rs_id(o), o)
+        o = out("<!-- 草稿 -->\n\n" + _SD_RS)
+        check("動工前重述 S1 註解在別處時重述照讀", _sd_rs_id(o) == _sd_rs_id(base), o)
+        o = out(_SD_RS.rstrip("\n") + "\n" + "".join(f"  - 細項{i}\n" for i in range(60)) + "\n")
+        check("動工前重述 S1 太長的只印前 40 行、講還有幾行", "- 細項37" in o and "- 細項38" not in o and "另有 22 行沒印" in o, o)
+        q = "- [Q1] 使用者 2026-12-01\n  > 票券功能:\n  >\n  > 一張只能用一次,不是折扣碼\n- [Q2] 使用者 2026-12-02 同意 P1\n  > 照建議做\n  > 但是金卡以外的人一律不能用\n- [Q3] 使用者 2026-12-02 同意 P1\n  > 照建議做\n"
+        o = out("## AI 提案\n\n- [P1] Claude 2026-12-01\n  > 標記用星號\n\n" + _SD_RS, quotes=q)
+        rows = [ln.strip() for ln in o.splitlines()]
+        check("動工前重述 S1 多行的原話每一行都印", "[Q1] 票券功能:" in rows and "一張只能用一次,不是折扣碼" in rows, o)
+        check("動工前重述 S1 但書換行寫也印;單純同意的不印但講有幾筆", "但是金卡以外的人一律不能用" in rows and "[Q3]" not in o and "另有 1 筆" in o, o)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def t_spec_restate_nothing_lost():
+    """[動工前重述 S1] 對照區的不變條件:原文每個字不是照順序印出來,就是明講還有幾行沒印,不會無聲截掉。
+    判準來源:代碼審第 4 輪正確性席第 1 條(單行 436 字、但書在最後被無聲截掉);不看程式怎麼切行。固定種子的隨機輸入,四種情況各要撞到 50 次以上。
+    應抓到的錯:長行截斷(長行那格紅);上限差一或沒講(沒印那格紅)。"""
+    import contextlib
+    import io
+    import random
+    m, rnd = _load_lumos_inproc(), random.Random(20261222)
+    hit, bad = {"短": 0, "長行": 0, "多行": 0, "沒印": 0}, []
+    for _i in range(400):
+        sizes = rnd.choice(((0, 1, 30, 400), (0, 399, 401, 1300)))
+        text = "\n".join("".join(chr(rnd.randrange(0x4E00, 0x9FA5)) for _k in range(rnd.choice(sizes))) for _j in range(rnd.choice((1, 1, 3, 12, 41, 60))))
+        b = io.StringIO()
+        with contextlib.redirect_stdout(b):
+            m._sd_print_block(text, "[Q1] ")
+        *rows, last = b.getvalue().splitlines() or [""]
+        cut = "沒印" in last
+        got = "".join((rows if cut else [*rows, last])).replace("[Q1] ", "").replace(" ", "")
+        want = text.replace("\n", "")
+        lines = [x for x in text.split("\n") if x]
+        hit["沒印" if cut else "長行" if any(len(x) > 400 for x in lines) else "多行" if len(lines) > 1 else "短"] += 1
+        over = sum(-(-len(x) // 400) for x in lines) - 40
+        if (cut and not (want.startswith(got) and len(rows) == 40 and f"另有 {over} 行沒印" in last)) or (not cut and got != want):
+            bad.append((cut, len(got), len(want), len(lines)))
+    check("動工前重述 S1 隨機 400 份:印的字照順序一個不少,少印的一定有講", not bad, str(bad[:5]))
+    check("動工前重述 S1 ★前置★ 四種情況各撞到 50 次以上", min(hit.values()) >= 50, str(hit))
+    said = m._sd_restate_text({"text": "字" * 900})
+    check("動工前重述 S3 記回答附的那一行太長 → 講沒抄完", len(said) < 480 and "共 " in said and "字" * 300 in said, said[-60:])
+    lab = lambda b: m._sd_basis_label(b, {"quotes": [{"id": "Q3", "agree": []}, {"id": "Q4", "agree": []}], "claims": {}})
+    both = "[Q3] 人說的、[Q4] 人說的"
+    check("動工前重述 S7 開頭的編號:全形逗號、分號、斜線、連字號、句點後接句子都認", [lab(x) for x in ("Q3\uff0cQ4", "Q3\uff1bQ4", "Q3/Q4", "Q3-Q4", "Q3. 使用者講過", "Q3:使用者講過")] == [both] * 4 + ["[Q3] 人說的"] * 2, str([lab(x) for x in ("Q3\uff0cQ4", "Q3\uff1bQ4", "Q3/Q4", "Q3-Q4", "Q3. 使用者講過", "Q3:使用者講過")]))
+
+
+def t_spec_restate_answer():
+    """[動工前重述 S3] 照這樣 → 人確認過;改重述 → 新題號、回到還沒有人確認;不是現在的題號擋下。
+    判準來源:計劃預期值表 S3。應抓到的錯:題號不含內容(改字那條紅);舊題號照記(擋下那條紅)。"""
+    import shutil
+    d, v = _so_repo(_sd_rs_plan(), base={_SD_KT: _SD_KT_OLD}, new={_SD_KT: _SD_KT_NEW})
+    try:
+        gid = _sd_rs_id(run(v, "spec-origin", "P_計劃", expect_rc=0).stdout)
+        r = run(v, "spec-origin", "P_計劃", "--answer", gid, "--quote=對,就是這個意思", "--as-is", expect_rc=0)
+        plan = (v / "Projects/P_計劃.md").read_text(encoding="utf-8")
+        check("動工前重述 S3 記進需求原話,附問的是什麼", f"答 {gid} 照這樣" in plan and "(問的是:" in plan.split(f"答 {gid}", 1)[1][:400], plan)
+        out = run(v, "spec-origin", "P_計劃", expect_rc=0).stdout
+        check("動工前重述 S3 照這樣 → 標人確認過、不再附記回答的指令", f"{gid} 人確認過(原話見 Q2)" in out and f"--answer {gid}" not in out, out)
+        (v / "Projects/P_計劃.md").write_text(plan.replace("一眼看得出來", "一眼就看得出來"), encoding="utf-8")
+        out = run(v, "spec-origin", "P_計劃", expect_rc=0).stdout
+        gid2 = _sd_rs_id(out)
+        check("動工前重述 S3 改了重述 → 新題號、回到還沒有人確認", gid2 and gid2 != gid and f"{gid2} 還沒有人確認" in out, out)
+        r = run(v, "spec-origin", "P_計劃", "--answer", gid, "--quote=對,就是這個意思", "--as-is")
+        check("動工前重述 S3 舊題號 → 擋下、計劃不動", r.returncode == 2 and (v / "Projects/P_計劃.md").read_text(encoding="utf-8").count(f"答 {gid}") == 1, r.stderr)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def t_spec_restate_against():
+    """[動工前重述 S4] 另有說法 → 標人說理解不對;重述的回答不進給列決定那位 AI 的〈已經問過的題〉。
+    判準來源:計劃預期值表 S4。應抓到的錯:另有說法也標確認過;重述的回答混進材料(材料那條紅)。"""
+    import shutil
+    d, v = _so_repo(_sd_rs_plan(), base={_SD_KT: _SD_KT_OLD}, new={_SD_KT: _SD_KT_NEW})
+    try:
+        gid = _sd_rs_id(run(v, "spec-origin", "P_計劃", expect_rc=0).stdout)
+        check("動工前重述 S4 ★前置★ 有重述的題號", gid)
+        run(v, "spec-origin", "P_計劃", "--answer", gid, "--quote=不對,配料是要另外收費", expect_rc=0)
+        out = run(v, "spec-origin", "P_計劃", expect_rc=0).stdout
+        check("動工前重述 S4 另有說法 → 標人說理解不對", f"{gid} 人說理解不對(原話見 Q2)" in out and _so_json(v)["restate"]["state"] == "against", out)
+        t = _sd_mat(v, "after")[0]
+        check("動工前重述 S4 給列決定的材料不放重述的題", gid not in t and "已經問過的題" not in t, t[-800:])
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def t_spec_decisions_basis_material():
+    """[動工前重述 S6] 兩個時間點的材料:第一行仍是列決定的提示(2026-12-21 起是六類那一版)、一字不動,下一段要求每筆多給 basis 與 changed;重述不放進材料。
+    判準來源:計劃預期值表 S6;提示的雜湊同 t_spec_decisions_before_material。應抓到的錯:把兩欄塞進前面那一段提示(雜湊紅);只改了一個時間點(after 那條紅)。"""
+    import hashlib
+    import shutil
+    d, v = _so_repo(_sd_rs_plan(), base={_SD_KT: _SD_KT_OLD}, new={_SD_KT: _SD_KT_NEW})
+    try:
+        for kind, sha in (("before", "768fde98922717c30933816fa638c32ca715b85f47812c2941a6277b37048aa8"), ("after", "0628de353faaa40816da44baf52ab26b79a7a982de220633fa7e3ddba2024a23")):
+            t = _sd_mat(v, kind)[0]
+            first, second = t.split("\n")[0], t.split("\n\n# 材料")[0].split("\n", 1)[-1]
+            check(f"動工前重述 S6 列決定的提示一字不動,依據那段接在後面({kind})", hashlib.sha256((first + "\n").encode()).hexdigest() == sha, first)
+            check(f"動工前重述 S6 下一段要 basis 與 changed、講留空就是自己定的({kind})", '"basis"' in second and '"changed"' in second and "留空" in second and "basis" not in first, second)
+            check(f"動工前重述 S6 條款是 AI 寫的,不叫它拿條款當依據({kind})", "[S1]" not in second and "條款編號" not in second, second)
+            check(f"動工前重述 S6 重述不放進材料({kind})", "配料要一眼看得出來" not in t)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def t_spec_decisions_basis_record():
+    """[動工前重述 S5] 交回的每筆帶 basis 與 changed 照收、存進清單;沒寫照收;太長或不是字串整份不收、講第幾筆;題號不因依據改寫而變。
+    判準來源:計劃預期值表 S5 兩列。應抓到的錯:兩欄沒存(存檔那條紅);沒查長度(601 字那條紅);依據進了題號(題號那條紅)。"""
+    import shutil
+    d, v = _so_repo(_sd_rs_plan())
+    try:
+        _t, lid, _r = _sd_mat(v, "before")
+        rows = [{**_sd_row("配料是空的"), "basis": "[Q1] 說的", "changed": "不這樣會每次重查"}, _sd_row("沒寫依據")]
+        r = _sd_rec(d, v, lid, rows)
+        got = _sd_doc(d, "before")["rows"]
+        check("動工前重述 S5 帶兩欄的照收、存進清單;沒寫的存空字串", "收下 2 筆" in r.stdout and [(x["basis"], x["changed"]) for x in got] == [("[Q1] 說的", "不這樣會每次重查"), ("", "")], str(got))
+        first = got[0]["id"]
+        _sd_rec(d, v, lid, [{**rows[0], "basis": "需求 Q1 有講", "changed": "另一種寫法"}, rows[1]])
+        check("動工前重述 S5 依據改寫不換題號", _sd_doc(d, "before")["rows"][0]["id"] == first)
+        keep = _sd_doc(d, "before")
+        r = _sd_rec(d, v, lid, [rows[1], {**rows[0], "basis": "字" * 601}], rc=2)
+        check("動工前重述 S5 basis 601 字 → 整份不收、講第 2 筆、檔不動", "第 2 筆" in r.stderr and "600" in r.stderr and _sd_doc(d, "before") == keep, r.stderr)
+        r = _sd_rec(d, v, lid, [{**rows[0], "changed": 3}], rc=2)
+        check("動工前重述 S5 changed 不是字串 → 整份不收", "第 1 筆" in r.stderr and _sd_doc(d, "before") == keep, r.stderr)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def t_spec_decisions_basis_print():
+    """[動工前重述 S7、S8] 有依據的清單:每題印依據與分類、改了哪個選擇,標頭講有依據幾個、寫不出幾個;整份沒有依據時跟以前一字不差(拿掉兩欄後的輸出當對照)。
+    判準來源:計劃預期值表 S7 兩列。應抓到的錯:分類對錯編號(Q9 那條紅);只看第一個編號以外的(P、S 那條紅);舊清單多印字(S8 紅)。"""
+    import json as _j
+    import re as _re
+    import shutil
+    quotes = _SO_Q + "- [Q2] 使用者 2026-12-02 同意 P1\n  > 照建議做\n"
+    plan = _sd_rs_plan(quotes=quotes).replace("## 用自己的話重述", "## AI 提案\n\n- [P1] Claude 2026-12-01\n  > 一次最多印 5 個配料\n\n## 用自己的話重述", 1)
+    d, v = _so_repo(plan)
+    try:
+        _t, lid, _r = _sd_mat(v, "before")
+        rows = [{**_sd_row("甲"), "basis": "[Q1] 說配料帶標記", "changed": "不這樣會不帶標記"}, {**_sd_row("乙"), "basis": "[Q9] 說的", "changed": "會印兩次"},
+                {**_sd_row("丙"), "basis": "", "changed": ""}, {**_sd_row("丁"), "basis": "既有的 PriceRule.cs 都先四捨五入", "changed": "不這樣會無條件捨去"},
+                {**_sd_row("戊"), "basis": "[P1] 與 [S2]", "changed": "會全部印"}]
+        _sd_rec(d, v, lid, rows)
+        out = run(v, "spec-origin", "P_計劃", expect_rc=0).stdout
+        block = {k: _re.split(r"\n  (?=\S)", out[out.find(f"{k} →"):])[0] for k in "甲乙丙丁戊"}
+        check("動工前重述 S7 標頭講有依據幾個、寫不出幾個", "寫得出依據的 4 個、寫不出的(AI 定的)1 個" in out, out)
+        check("動工前重述 S7 引 Q1 → 人說的,附改了哪個選擇", "依據:[Q1] 說配料帶標記([Q1] 人說的)" in block["甲"] and "改了這個選擇:不這樣會不帶標記" in block["甲"], block["甲"])
+        check("動工前重述 S7 引不存在的 Q9 → 標引的編號不在計劃裡", "[Q9] 引的編號不在計劃裡" in block["乙"], block["乙"])
+        check("動工前重述 S7 空的 → AI 定的、不印改了哪個選擇", "依據:沒有(AI 定的)" in block["丙"] and "改了這個選擇" not in block["丙"], block["丙"])
+        check("動工前重述 S7 只寫文字 → AI 說原本就這樣,沒核對", "(AI 說原本就這樣,沒核對)" in block["丁"], block["丁"])
+        check("動工前重述 S7 引 P1 與 S2 → 各自照既有分類", "[P1] AI 提案、人同意" in block["戊"] and "[S2] AI 補的" in block["戊"], block["戊"])
+        j = _so_json(v)["decisions"]
+        check("動工前重述 S7 --json 每筆有 basis 與 changed", [x["decisions"][0]["basis"] for x in j["ask"]][:2] == ["[Q1] 說配料帶標記", "[Q9] 說的"] and j["ask"][0]["decisions"][0]["changed"] == "不這樣會不帶標記", str(j["ask"])[:600])
+        p = d / "governance/spec-decisions/P_計劃.before.json"
+        doc = _j.loads(p.read_text(encoding="utf-8"))
+        for r in doc["rows"]:
+            r["basis"] = r["changed"] = ""
+        p.write_text(_j.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        empty = run(v, "spec-origin", "P_計劃", expect_rc=0).stdout
+        for r in doc["rows"]:
+            del r["basis"], r["changed"]
+        p.write_text(_j.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        old = run(v, "spec-origin", "P_計劃", expect_rc=0).stdout
+        check("動工前重述 S8 整份沒有依據、跟沒有這兩欄的舊清單印得一字不差", empty == old and "依據" not in old and "都是 AI 補的" in old, old)
+        _t, lid, _r = _sd_mat(v, "before")
+        _sd_rec(d, v, lid, [{**_sd_row("己"), "basis": "Q1 與 S1、DS9 [P1](開頭的編號)", "changed": "會不帶"}])
+        out = run(v, "spec-origin", "P_計劃", expect_rc=0).stdout
+        check("動工前重述 S7 編號沒加方括號也照分類,夾在別的字裡的不算(實跑那位 AI 寫 Q3、S21)", "依據:Q1 與 S1、DS9 [P1](開頭的編號)([Q1] 人說的、[S1] AI 補的、[P1] AI 提案、人同意)" in out, out)
+        _t, lid, _r = _sd_mat(v, "before")
+        _sd_rec(d, v, lid, [{**_sd_row(f"檔{i}"), "basis": x, "changed": "不同"} for i, x in enumerate(("Q1Report.kt 也這樣", "既有的 S1Handler.cs", "Q1-report.ts 也這樣", "照 S1 儲存服務"))])
+        out = run(v, "spec-origin", "P_計劃", expect_rc=0).stdout
+        check("動工前重述 S7 檔名開頭像編號的(Kotlin、C#)不當成編號", out.count("(AI 說原本就這樣,沒核對)") == 4 and "[Q1] 人說的" not in out and "[S1]" not in out.split("沒講定的決定(", 1)[1], out)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def t_spec_decisions_basis_mixed():
+    """[動工前重述 S8] 動工前那份是舊格式(沒有依據欄)、寫完後那份有依據:沒人回答的舊題不印依據,也不說成 AI 定的;新題空的才印 AI 定的。
+    判準來源:計劃〈AI 自己補的決定〉7;代碼審第 1 輪正確性席。應抓到的錯:沒這兩欄跟填空字串不分(舊題那條紅)。"""
+    import json as _j
+    import shutil
+    d, v = _so_repo(_sd_rs_plan(), base={_SD_KT: _SD_KT_OLD}, new={_SD_KT: _SD_KT_NEW})
+    try:
+        _sd_rec(d, v, _sd_mat(v, "before")[1], [_sd_row("舊題")])
+        p = d / "governance/spec-decisions/P_計劃.before.json"
+        doc = _j.loads(p.read_text(encoding="utf-8"))
+        del doc["rows"][0]["basis"], doc["rows"][0]["changed"]
+        p.write_text(_j.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        _sd_rec(d, v, _sd_mat(v, "after")[1], [{**_sd_row("新題", file=_SD_KT), "basis": "[Q1]", "changed": "不帶"}, {**_sd_row("空題", file=_SD_KT), "basis": "", "changed": ""}])
+        out = run(v, "spec-origin", "P_計劃", expect_rc=0).stdout
+        old = out[out.find("舊題 →"):].split("\n     記回答", 1)[0]
+        check("動工前重述 S8 舊格式的題不印依據", out.count("舊題 →") == 1 and "依據" not in old, out)
+        check("動工前重述 S8 新格式留空的照印 AI 定的", out.count("依據:沒有(AI 定的)") == 1, out)
+        j = _so_json(v)["decisions"]
+        check("動工前重述 S8 --json 分得出沒問過(null)與留空(空字串)", j["unconfirmed"][0]["decisions"][0]["basis"] is None and [x["decisions"][0]["basis"] for x in j["ask"]] == ["[Q1]", ""], str(j)[:800])
+        q = d / "governance/spec-decisions/P_計劃.after.json"
+        new = _j.loads(q.read_text(encoding="utf-8"))
+        del new["rows"][1]["basis"], new["rows"][1]["changed"]
+        q.write_text(_j.dumps(new, ensure_ascii=False), encoding="utf-8")
+        out = run(v, "spec-origin", "P_計劃", expect_rc=0).stdout
+        check("動工前重述 S8 同一份裡當時沒問依據的另外數,不算寫不出", "寫得出依據的 1 個、寫不出的(AI 定的)0 個、當時沒問的 1 個" in out, out)
+        doc["rows"][0].update(basis="[Q1] 配料帶標記", changed="不帶標記")
+        p.write_text(_j.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        _sd_rec(d, v, _sd_mat(v, "after")[1], [{**_sd_row("空題", file=_SD_KT), "basis": "", "changed": ""}])
+        out = run(v, "spec-origin", "P_計劃", expect_rc=0).stdout
+        check("動工前重述 S7 標頭跟題目底下說的一致,不說都是 AI 補的", "寫得出依據的 0 個、寫不出的(AI 定的)1 個" in out and "都是 AI 補的" not in out, out)
+        check("動工前重述 S7 舊題自己有依據、這份清單都沒有 → 舊題的依據照印", out.count("依據:沒有(AI 定的)") == 1 and out.count("依據:") == 2 and "依據:[Q1] 配料帶標記([Q1] 人說的)" in out[out.find("舊題 →"):], out)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def t_spec_decisions_basis_langs():
+    """[動工前重述 S9] 寫完後改的是 Kotlin 與 C# 的檔:各一筆帶依據都收下,位置是那兩支檔,依據照印。
+    判準來源:計劃預期值表 S9;派工說明 4(Kotlin 與 C# 都要適用)。應抓到的錯:只認某一種副檔名(其中一筆沒收或位置錯)。"""
+    import shutil
+    cs = "api/Limit.cs"
+    d, v = _so_repo(_sd_rs_plan(), base={_SD_KT: _SD_KT_OLD, cs: "public class Limit\n{\n    public int Max() => 50;\n}\n"}, new={_SD_KT: _SD_KT_NEW, cs: "public class Limit\n{\n    public int Max() => 70;\n}\n"})
+    try:
+        _t, lid, _r = _sd_mat(v, "after")
+        rows = [{**_sd_row("名字是空的", file=_SD_KT, quote="if (name.isEmpty()) return \"\""), "basis": "既有的 Menu.kt 都先 trim", "changed": "不這樣會印空白"},
+                {**_sd_row("上限", file=cs, quote="public int Max() => 70;"), "basis": "[Q1] 配料帶標記", "changed": "不這樣會維持 50"}]
+        r = _sd_rec(d, v, lid, rows)
+        got = _sd_doc(d, "after")["rows"]
+        check("動工前重述 S9 Kotlin 與 C# 各一筆都收、位置對、引句對得上", "收下 2 筆" in r.stdout and [(x["at"], x["found"]) for x in got] == [(_SD_KT, True), (cs, True)], str(got))
+        out = run(v, "spec-origin", "P_計劃", expect_rc=0).stdout
+        check("動工前重述 S9 兩支檔的依據都印", "依據:既有的 Menu.kt 都先 trim(AI 說原本就這樣,沒核對)" in out and "依據:[Q1] 配料帶標記([Q1] 人說的)" in out, out)
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -228028,7 +228366,7 @@ def t_spec_decisions_units_rows():
     lb = {"kind": "before", "files": {"": "-[S1]帶標記"}, "known": []}
     row = lambda lst=la, n=3, **kw: m._sd_row({"situation": " 情況 ", "now": " 做法 ", "alt": " 別的 ", **kw}, n, lst)
     g = row(file=" a.kt ", quote=" val a = 2 ", same_as=" d-1 ")
-    check("直接列 S3 收下的那一筆:前後空白去掉、排第幾照記", {k: x for k, x in g.items() if k != "id"} == {"n": 3, "situation": "情況", "now": "做法", "alt": "別的", "at": "a.kt", "quote": "val a = 2", "found": True, "same_as": "d-1", "category": "其他"}, str(g))
+    check("直接列 S3 收下的那一筆:前後空白去掉、排第幾照記", {k: x for k, x in g.items() if k != "id"} == {"n": 3, "situation": "情況", "now": "做法", "alt": "別的", "at": "a.kt", "quote": "val a = 2", "found": True, "same_as": "d-1", "basis": "", "changed": "", "category": "其他"}, str(g))
     check("直接列 S3 引句在不在材料裡:只看它說的那支檔;沒引、檔不在都算不在", [row(file=f, quote=q)["found"] for f, q in (("a.kt", "keep()"), ("b.kt", "keep()"), ("c.kt", "keep()"), ("a.kt", ""), ("a.kt", " "))] == [True, False, False, False, False])
     check("直接列 S3 動工前的引句看整份條款,條款欄怎麼寫都行", [row(lb, clause=c, quote=q)["found"] for c, q in (("S1", "帶 標記"), ("S1, S2", "帶標記"), ("", "帶標號"))] == [True, True, False] and row(lb, clause="S1, S2")["at"] == "S1, S2")
     check("直接列 S3 沒給位置、引句、題號 → 空字串與 None;題號沒問過就當沒填", [(x["at"], x["quote"], x["same_as"]) for x in (row(file=None, quote=None), row(same_as="d-2"))] == [("", "", None)] * 2)
@@ -228175,7 +228513,7 @@ def t_spec_decisions_units_view():
     check("選項代號 S5 沒答的那一段:題號、細節、還沒有人確認", got[-6:] == ["動工前問過、寫完後沒再列出的 1 題,還沒有人確認(跟這次要問的一起問):", "  - d-00000004 早 → 現在:早的做法", *body, *tell("d-00000001")], "\n".join(got))
     check("列決定 S10 動工前那份標動工前", "動工前先問人這 1 題(" in "\n".join(pr(kind="before", ask=ask[:1])) and "動工前列的" in pr(kind="before")[0])
     js = m._sd_jsonable({**v, "files": 1, "ask": ask})
-    check("列決定 S10 機器讀的那份:決定與寫死的值各在自己那一欄", js == {"kind": "after", "list": "LA", "stale": "", "scan": [], "dropped": [], "against": [], "rest": [], "unconfirmed": [], "ask": [{"id": "d-00000001", "decisions": [{"id": "d-00000001", "situation": "甲", "now": "甲的做法", "alt": "別的做法", "at": "S1", "quote": "", "found": True, "category": None}], "values": []}, {"id": "v-1", "decisions": [], "values": ["※"]}]}, str(js))
+    check("列決定 S10 機器讀的那份:決定與寫死的值各在自己那一欄", js == {"kind": "after", "list": "LA", "stale": "", "scan": [], "dropped": [], "against": [], "rest": [], "unconfirmed": [], "ask": [{"id": "d-00000001", "decisions": [{"id": "d-00000001", "situation": "甲", "now": "甲的做法", "alt": "別的做法", "at": "S1", "quote": "", "found": True, "basis": None, "changed": None, "category": None}], "values": []}, {"id": "v-1", "decisions": [], "values": ["※"]}]}, str(js))
     hint = lambda **kw: m._sd_gate_hint(_sd_rep(**{"quotes": [free], "claims": claims, **kw}), "P")
     check("列決定 S13 規格閘那一句:有原話、有條款、沒列過才印", "--decisions before" in hint() and [hint(quotes=[]), hint(claims={}), hint(decisions=v)] == [""] * 3)
 
@@ -228186,7 +228524,7 @@ def t_spec_decisions_units_view():
     check("直接列 S2 問過的題:當時問的、值最多列 12 個、沒留下來就照講", asked == {"d-1": "- d-1 當時那題;人回答:照這樣(原話見 Q1)", "v-7": f"- v-7 值是{twelve};人回答:不要這樣(原話見 Q2)", "d-2": "- d-2 當時問的是什麼沒有留下來;人回答:照這樣(原話見 Q3)"}, str(asked))
     check("直接列 S2 一個值太長只列前 60 字", "「" + "字" * 60 + "」" in m._sd_asked([{**said[1], "answer": {"item": "v-7", "as_is": False, "values": ["字" * 70]}}])["v-7"])
     t = m._sd_head(_sd_rep(quotes=said[:2]), "after")
-    check("列決定 S1 人說過的話與人同意過的提案(同一份只列一次)", t == m._SD_ASK["after"] + "\n\n# 材料\n\n## 人說過的話(只有這一節算「人說過」)\n\n[Q1] 甲 2026-12-01\n> 話\n> 二\n\n[Q2] 乙 2026-12-02\n> 不要\n\n[P1] AI 的提案,人同意過\n> 提案\n> 第二行\n\n", t)
+    check("列決定 S1 人說過的話與人同意過的提案(同一份只列一次)", t == m._SD_ASK["after"] + "\n" + m._SD_BASIS["after"] + "\n\n# 材料\n\n## 人說過的話(只有這一節算「人說過」)\n\n[Q1] 甲 2026-12-01\n> 話\n> 二\n\n[Q2] 乙 2026-12-02\n> 不要\n\n[P1] AI 的提案,人同意過\n> 提案\n> 第二行\n\n", t)
     check("直接列 S1、S2 沒有問過的題就什麼都不多", m._sd_tail({}) == "" and m._sd_tail({"a": "- 一", "b": "- 二"}).endswith("\n\n- 一\n- 二\n") and m._sd_tail({"a": "- 一"}).startswith("\n## 已經問過的題\n\n"), m._sd_tail({"a": "- 一"}))
     check("列決定 S1 動工前的本文:條款與預期值表;沒有表就寫沒有", m._sd_before_bodies(_sd_rep(claims=claims, rows=[{"clause": "S1", "input": "入", "body": "出"}])) == ["## 條款\n\n- [S1] 印配料\n- [S2] 印空白\n\n## 預期值表\n\n- S1:輸入「入」→ 預期「出」"] and m._sd_before_bodies(_sd_rep(claims=claims))[0].endswith("## 預期值表\n\n(沒有)"))
 
