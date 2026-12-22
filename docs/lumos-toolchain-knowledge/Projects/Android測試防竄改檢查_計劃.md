@@ -221,10 +221,10 @@ RETIRE-IF: 人工抽查放行檔(`lumos lint-waive --list`,每筆記著規則代
 REVISIT:2026-12-15 第二批計劃開了沒有;沒開就把上面六項逐項開成計劃或 Issue
 REVISIT:2026-12-15 比對工具只認 Kotlin 與 Java;Python(pytest 的 skip、unittest 的 skip)與 Swift、C# 的同類規則還沒有,第二批評估要不要加 [closed:2026-12-21 C# 那半由 CSharp測試比對第二版做掉;Python 與 Swift 另開]
 REVISIT:2027-03-31 Python(pytest、unittest 的 skip)與 Swift 的同類規則要不要加;評估後開計劃,或在這篇寫不做的理由
-REVISIT:2026-12-15 Semgrep 的 Truth 與 Hamcrest 自比規則只在考場實跑過;CI 或預設環境裝了 Semgrep 時補一支真跑的測試
+REVISIT:2027-06-30 Semgrep 的 Truth 與 Hamcrest 自比規則只在考場實跑過;CI 或預設環境裝了 Semgrep 時補一支真跑的測試 (2026-12-22 查:CI 還沒裝 Semgrep,條件沒到)
 REVISIT:2026-12-15 catch 吞斷言改照 Error Prone 只看結構後,考場歷史沒有 catch 的改動、誤報量沒量到;找一個寫很多預期例外測試的 Kotlin 專案跑真實歷史,數這條規則的誤報
 REVISIT:2026-12-15 考場量測裡「只靠自訂斷言輔助」與「新模組範本設定」兩類誤報的比例;多就在第二批加宣告口
-REVISIT:2026-12-15 起點是空樹又找不到主線時比對只印不擋(新 repo 第一次推送、CI 淺層 clone);數一次這種推送實際發生幾次(`no-baseline` 帳),多就改成照比對照擋
+REVISIT:2026-12-15 起點是空樹又找不到主線時比對只印不擋(新 repo 第一次推送、CI 淺層 clone);數一次這種推送實際發生幾次(`no-baseline` 帳),多就改成照比對照擋 [closed:2026-12-22 帳上這種推送 0 次,維持只印不擋]
 
 ## 驗收條款
 

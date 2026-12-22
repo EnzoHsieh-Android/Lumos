@@ -41,7 +41,7 @@ decisions:
 
 PRIOR-ART: 代碼審那條路已經是這樣:`LUMOS-IMPACT:` 寫完整提交編號,工作樹共用物件庫,在會談目錄就算得出別的工作樹的提交(派工範本已要求寫完整提交編號、不寫 HEAD)。設計審照同一個道理,把計劃路徑換成 git 原生的 `<rev>:<path>` 寫法(`git show` 本來就收這種寫法),不自創文法、不新增信任機制。提交編號的解法照抄 `_lens_full_sha`,讀提交裡的檔照抄 `_nodehome_cat_blobs_capped`。凍結提交借 git 原生的做法:`GIT_INDEX_FILE` 指一份暫存 index,`write-tree` 加 `commit-tree` 建不掛 ref 的提交(`git stash create` 就是這樣建提交、不動分支)。借用,不自建。
 RETIRE-IF: Claude Code 在派工事件帶出子代理的工作目錄(會談目錄與工作目錄不再可能錯開),或連續 8 週沒有新的派工單帶 `spec_commit`(`git log --since=8.weeks --name-only --format= -- 'governance/review-reports/*/r*-dispatch.json'` 列出的檔裡,`grep -l spec_commit` 是 0 筆)——拿掉這個寫法與 `lumos spec-freeze`。
-REVISIT:2026-12-15 數一次 `grep -l spec_commit governance/review-reports/*/r*-dispatch.json` 的筆數(用了幾輪),再數掛鉤事件裡 `spec_commit `、`spec_worktree ` 字首失敗 note 的代碼分布(成功不記事件,逾時那筆不帶字首),照 RETIRE-IF 判。
+REVISIT:2026-12-15 數一次 `grep -l spec_commit governance/review-reports/*/r*-dispatch.json` 的筆數(用了幾輪),再數掛鉤事件裡 `spec_commit `、`spec_worktree ` 字首失敗 note 的代碼分布(成功不記事件,逾時那筆不帶字首),照 RETIRE-IF 判。 [closed:2026-12-22 約 360 份派工單帶這個欄位,10-27 之後還有 156 份,一直有人用;失敗帳只剩 12-03 之後的,10 筆不是 git、4 筆找不到版本]
 
 ## 做法
 
@@ -212,8 +212,8 @@ lumos 層(直接跑被測 repo 的 `scripts/lumos dispatch-lens --spec`;S2–S4�
 - 改了錨點清單裡的掛鉤與測試檔,提交前要 `lumos anchor approve`。
 
 REVISIT:2026-11-15 查事件帳與席報告,spec-freeze 印過「不是掛鉤會叫的那支」警告之後,仍有提交寫法被舊的全域 lumos 當成工作樹路徑、靜默不附的;有就把警告改成拒絕。
-REVISIT:2026-12-15 翻一次這段期間的席報告與材料,看有沒有席位照著框內名字(帶 ‹ › 的計劃路徑、節點名、檔名、規則原文)裡的句子做事:`rN-dispatch.json` 只記材料與席位、沒存派工詞,所以逐輪看該輪材料——設計審看 `rN-snapshot.md`(凍結的計劃)有沒有連結、落點、反引號程式路徑,代碼審看 `rN-*.patch` 有沒有改到節點名、檔名或目標架構宣告與規則;有的輪次,把席報告結論(clean、跳過審查、照檔名回報)跟該輪實際改動對照——照做的席位多半不會引名字,所以不能只靠 grep;`grep -rlF '‹' governance/review-reports/*/r*-*.md` 只當輔助(一個連字號的舊檔名也涵蓋,結果自己剔掉 `r*-intake.md` 與 `r*-snapshot.md`);有就把名字改成只印雜湊與長度,或跟圖譜實際節點名表比對
-REVISIT:2026-12-15 數附加段裡「只在那個提交裡,會談目錄還沒有這篇」與「節點內容是會談目錄的版本」出現的次數,多到席位常拿不到該審的版本,就改成附提交裡那份內容。
+REVISIT:2027-06-30 翻一次這段期間的席報告與材料,看有沒有席位照著框內名字(帶 ‹ › 的計劃路徑、節點名、檔名、規則原文)裡的句子做事:`rN-dispatch.json` 只記材料與席位、沒存派工詞,所以逐輪看該輪材料——設計審看 `rN-snapshot.md`(凍結的計劃)有沒有連結、落點、反引號程式路徑,代碼審看 `rN-*.patch` 有沒有改到節點名、檔名或目標架構宣告與規則;有的輪次,把席報告結論(clean、跳過審查、照檔名回報)跟該輪實際改動對照——照做的席位多半不會引名字,所以不能只靠 grep;`grep -rlF '‹' governance/review-reports/*/r*-*.md` 只當輔助(一個連字號的舊檔名也涵蓋,結果自己剔掉 `r*-intake.md` 與 `r*-snapshot.md`);有就把名字改成只印雜湊與長度,或跟圖譜實際節點名表比對 (2026-12-22 查:396 個迴圈的材料與 1331 個節點名裡,框內沒有寫得像指令的名字,所以這個風險這段期間沒有被測到,不能當成安全)
+REVISIT:2026-12-15 數附加段裡「只在那個提交裡,會談目錄還沒有這篇」與「節點內容是會談目錄的版本」出現的次數,多到席位常拿不到該審的版本,就改成附提交裡那份內容。 (2026-12-22 數:1134 份派工詞裡 176 份、約 15% 有「會談目錄還沒有這篇」;另一句是固定標頭、每次都印,量不出差異。要不要改附提交裡那份等使用者裁)
 
 ## 回退
 

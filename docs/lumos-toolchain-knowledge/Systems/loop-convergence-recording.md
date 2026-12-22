@@ -229,7 +229,7 @@ WHY:分級 standard/high 的迴圈每筆記帳都帶 `--round`;寫進去會讓�
 - 讀帳入口:結局帳(`_is_outcome_row`)跟規格閘留痕一樣在讀帳入口濾掉——`_canary_ledger_scan`、`_loop_status_read`、`loop replay` 的讀帳、`_spec_gate_ledger_index`;呼叫端不再各自濾。`canary record` 整本帳只讀一次(用到才讀、參數驗過才讀,跑滿回顧、`--orchestrator`、`--regression-set`、輪次規則、載體最後記、定錨留痕共用),寫入時帳尾沒換行先補換行(`_ledger_tail_needs_newline`),讀回自驗只讀新寫的那一段。帶處置帳的迴圈也寫得進結局帳(定錨留痕那道排除結局帳)。擋下訊息裡照抄的編號先 shell quote、不截斷(`_rf_qloop`)。
 - 記帳成功後,帶了 `--report`/`--snapshot`/`--intake` 的,stderr 提醒一行「指紋已經寫進帳,更正另開一份檔」;超過範圍軟上限的提醒多一句拆包審時填該席那一包。
 - 「載體最後記」([[Projects/代碼審minor解綁_計劃]]):同一輪已經有帶 `--finding-source` 的載體之後,再記同輪任何一席都擋——新報告會讓逐條放行的核對失效;要補只能記下一輪。被擋的是資安席時多印一句「記到下一輪(例如 r2),已到上限先 cap-decision」,判斷不動。
-- REVISIT:2026-12-15 數這段期間新增的 scope_oversize 帳列裡同輪派工單是拆包(各席材料不同)的有幾筆;還有就另開計劃擴 _roster_dispatch_entries 回每席材料,在記帳當下核對
+- REVISIT:2026-12-15 數這段期間新增的 scope_oversize 帳列裡同輪派工單是拆包(各席材料不同)的有幾筆;還有就另開計劃擴 _roster_dispatch_entries 回每席材料,在記帳當下核對 [closed:2026-12-22 跟記帳小修那份計劃同一件事,數完另開問題單]
 
 ## 發現出自哪一席(2026-11-21,[[Projects/代碼審發現記出處席位_計劃]])
 
