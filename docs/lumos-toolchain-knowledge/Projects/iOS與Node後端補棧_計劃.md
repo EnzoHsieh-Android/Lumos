@@ -62,7 +62,7 @@ summary: |-
 
 - **零真專案**：所有 profile 只在合成樣本上跑過。XCTest 的目錄慣例（`AppTests`／`AppUITests`）、SwiftPM 的 `Tests/`、Jest 的 `__tests__/` 都是照文件寫的，真專案的 monorepo／多 target 佈局可能不同。
 - **Swift Testing 與 xcodebuild 的 `-only-testing`**：識別子格式對 Swift Testing 的 suite 命名有相容問題（網搜有人踩到），跑單支測試的指令得在真機驗。
-- **SwiftLint SARIF 兩個已知小坑**（uri 絕對路徑、startColumn 型別）：接進 lint.json 前先拿一份對照 diff 行號。
+- **SwiftLint SARIF 兩個已知小坑**（uri 絕對路徑、startColumn 型別）：接進 lint.json 前先拿一份對照 diff 行號。2026-12-18 用 0.65.1 實測，位置不是絕對路徑，而是絕對路徑少了開頭斜線的寫法，閘已經認得，見 [[Projects/閘認回少了開頭斜線的檔案位置_計劃]]。
 - **design-loop 跳過**：散文 skill 走「首個接入專案實跑回填」，跟 kotlin-idioms 當年一樣；程式部分小且有測試。
 
 REVISIT:2026-11-08 兩個月內若仍沒有任何 iOS 或 Node 後端專案接入，這批 profile 與 skill 降成 `[planned]` 標示「未實證」，避免下一個人把它當已驗證的東西用。

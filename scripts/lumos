@@ -55232,7 +55232,9 @@ def _lint_rel_to_root(loc, root, uri=True):
     """報告或涵蓋清單裡的一個檔案位置 → 相對 root 的路徑(正斜線)。uri=True 時先剝 file:// 並解百分號跳脫(SARIF 的位置是 URI;
     涵蓋清單是一般路徑,不解)。絕對路徑對 root 算相對;字面算不進 root 時兩邊換成真實路徑再算一次
     (2026-09-14 代碼審 r1:macOS 暫存目錄是符號連結 /var → /private/var,工具回報真實路徑、root 是字面路徑時只比字面會算出一串 ../)。
-    相對路徑原樣。"""
+    相對路徑原樣——除了一種:開頭正好是「root 的絕對路徑拿掉開頭斜線」再接斜線的,那是工具把絕對路徑少寫了開頭斜線
+    (SwiftLint 0.65.1 在真實路徑落在 /private 底下的樹、或收到經過符號連結的檔名時這樣寫),還原成相對 root 的路徑;
+    root 裡真的有一支檔的相對路徑就是那一整串時照原樣(真的相對路徑優先)。[[Projects/閘認回少了開頭斜線的檔案位置_計劃]]"""
     import urllib.parse
     if uri:
         if loc.startswith("file://"):
@@ -55246,6 +55248,11 @@ def _lint_rel_to_root(loc, root, uri=True):
                 rel = _real
     else:
         rel = loc
+        for _pre in _lint_slashless_prefixes(str(root)):
+            if loc.startswith(_pre) and len(loc) > len(_pre):
+                if not os.path.lexists(os.path.join(str(root), loc)):
+                    rel = loc[len(_pre):]
+                break
     return rel.replace("\\", "/")
 
 
@@ -55269,6 +55276,33 @@ def _lint_tree_prefixes(root):
     if root not in _LINT_TREE_PREFIX_CACHE:
         _LINT_TREE_PREFIX_CACHE[root] = tuple(sorted({x for x in (root.rstrip("/"), os.path.realpath(root).rstrip("/")) if x}, key=len, reverse=True))
     return _LINT_TREE_PREFIX_CACHE[root]
+
+
+_LINT_SLASHLESS_PREFIX_CACHE = {}   # 樹的路徑 → 「絕對路徑拿掉開頭斜線再接斜線」的各種寫法(同一個程序內有效)
+
+
+def _lint_slashless_prefixes(root):
+    """一棵樹的絕對路徑「拿掉開頭斜線、後面接一個斜線」的各種寫法(長的在前),給 _lint_rel_to_root 認少了開頭斜線的位置。
+    字面與真實路徑兩種直接拿 _lint_tree_prefixes 的結果(來源只有一處);樹給的是相對路徑時只用它的真實路徑
+    (拿相對的字面寫法去對會吃到真的相對位置)。各自再加 macOS 路徑標準化的寫法:開頭是 /private/ 這一層、
+    而且拿掉之後的路徑還存在才有。樹是根目錄時沒有任何寫法(字首那一份本來就不收空的)。
+    每棵樹只算一次:一般的相對位置不為每條結果碰檔案系統(開頭對上的位置由呼叫端逐條查一次樹裡有沒有那支檔)。
+    樹給的是相對路徑時不快取、也不拿字首那一份的快取:它的真實路徑跟著當時的工作目錄變,記住了換目錄之後就是錯的。"""
+    if not os.path.isabs(root):
+        return _lint_slashless_forms((os.path.realpath(root).rstrip("/"),))
+    if root not in _LINT_SLASHLESS_PREFIX_CACHE:
+        _LINT_SLASHLESS_PREFIX_CACHE[root] = _lint_slashless_forms(_lint_tree_prefixes(root))
+    return _LINT_SLASHLESS_PREFIX_CACHE[root]
+
+
+def _lint_slashless_forms(paths):
+    """幾個樹的絕對路徑 → 各自與拿掉開頭 /private 的寫法,拿掉開頭斜線、接一個斜線,長的在前。呼叫端只給絕對路徑。"""
+    forms = set()
+    for p in paths:
+        forms.add(p)
+        if p.startswith("/private/") and os.path.exists(p[len("/private"):]):
+            forms.add(p[len("/private"):])
+    return tuple(sorted({x.lstrip("/") + "/" for x in forms}, key=len, reverse=True))
 
 
 def _lint_sarif_locless(r, root, driver_name, sarif_v1, split_suppressed):
