@@ -170,6 +170,6 @@ var body: some View { List(vm.sortedItems) { Text(Self.f.string(from: $0.date)) 
 | R12 隱式解包 | `implicitly_unwrapped_optional` | opt-in | 加進 opt_in_rules（IBOutlet 例外用 `excluded`） |
 | R7 unowned | `unowned_variable_capture` | opt-in | 加進 opt_in_rules |
 | R4 隔離逃生口 | 編譯器 `-strict-concurrency=complete`／Swift 6 語言模式 | 依專案 | 新專案直接開；舊專案先 `minimal`→`targeted`→`complete` 分階段 |
-| 全部 | SARIF 進審查 | — | `swiftlint --reporter sarif --output <檔>` 登進 `.lumos/lint.json`（見圖譜 linter精選目錄 Swift 段） |
+| 全部 | SARIF 進審查 | — | `swiftlint --reporter sarif --output <檔>` 登進 `.lumos/lint.json`（見圖譜 linter精選目錄 Swift 段）；設定檔裡有相對專案根的路徑時改用整專案宣告 `.lumos/lint-project.json`（原因見圖譜 `Projects/閘認回少了開頭斜線的檔案位置_計劃`） |
 
 **依據總表**：[The Swift Programming Language — Concurrency](https://docs.swift.org/swift-book/documentation/the-swift-programming-language/concurrency/)、[SE-0306 Actors](https://github.com/apple/swift-evolution/blob/main/proposals/0306-actors.md)、[Migrating to Swift 6](https://www.swift.org/migration/documentation/migrationguide/)、[SwiftLint rule directory](https://realm.github.io/SwiftLint/rule-directory.html)、[Apple — Managing model data](https://developer.apple.com/documentation/swiftui/managing-model-data-in-your-app)。
