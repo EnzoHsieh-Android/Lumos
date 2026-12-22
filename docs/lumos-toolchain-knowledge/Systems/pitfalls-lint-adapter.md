@@ -59,6 +59,7 @@ verified_by:
   - "[[Verification/2026-07-05_csharp-landmark-verify]]"
   - "[[Verification/2026-09-13_社群規則庫可行性實測]]"
   - "[[Verification/2026-12-05_CSharp檢查閘實機驗收]]"
+  - "[[Verification/2026-12-22_Swift專案接SwiftLint新增告警閘]]"
 about_code:
   - scripts/lumos
 ---

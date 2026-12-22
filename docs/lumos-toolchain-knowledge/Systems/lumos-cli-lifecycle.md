@@ -200,7 +200,7 @@ PITFALL: test-quality sidecar 內容變更卻漏更 bundle 指紋時，consumer 
 
 ## init 看到 eslint 設定會提醒(2026-10-15,[[Projects/前端框架從vue分出_計劃]] W7)
 
-init 收尾 `.lumos/lint.json` 不存在、repo 根有 eslint 設定時,印一行 `⚠ 看到 eslint 設定 <檔名>…`,下一行獨立印 `lumos doctor`(範本在健檢 [F] 段);不寫 lint.json。細節在 [[Systems/lint-declaration-health]]。 Swift 專案兩支宣告檔都沒有 swift 鍵時,收尾同樣印一行 SwiftLint 沒接、下一行獨立印 `lumos doctor`,不寫宣告檔([[Projects/iOS新增告警接SwiftLint_計劃]])。
+init 收尾 `.lumos/lint.json` 不存在、repo 根有 eslint 設定時,印一行 `⚠ 看到 eslint 設定 <檔名>…`,下一行獨立印 `lumos doctor`(範本在健檢 [F] 段);不寫 lint.json。細節在 [[Systems/lint-declaration-health]]。 Swift 專案沒接 SwiftLint 時(整專案宣告沒有 swift 鍵,逐檔宣告的 swift 底下也沒有規則包以外的命令;逐檔宣告的 swift 是空清單時當成專案自己停用、不印),收尾同樣印一行 SwiftLint 沒接、下一行獨立印 `lumos doctor`,不寫宣告檔([[Projects/iOS新增告警接SwiftLint_計劃]])。Swift 規則包沒接只由健檢講、初始化不另加一行([[Projects/iOS規則包接回合結束檢查_計劃]])。
 
 ## init 對 Android 多模組與放在子資料夾的 Gradle 專案(2026-12-19,[[Projects/初始化列出模組與多模組設定寫法_計劃]])
 

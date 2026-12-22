@@ -141,7 +141,7 @@ var body: some View { List(vm.sortedItems) { Text(Self.f.string(from: $0.date)) 
 
 ### R13. 錯誤要有型別邊界，`catch { }` 不准吞
 - 對外 API 的錯誤在邊界轉成領域錯誤（enum），內部不要一路 `Error` 到 UI；空的 `catch {}` 與只 `print` 的 catch 等於吞。
-- 機檢：`自訂`（空 catch／catch 只 print）；Swift 6 typed throws（`throws(MyError)`）可讓編譯器幫忙。
+- 機檢：空的 catch 由規則包擋（見〈回合結束檢查〉）；只 `print` 的 catch 沒有規則抓，靠審查；Swift 6 typed throws（`throws(MyError)`）可讓編譯器幫忙。
 
 ### R14. 不可逆的外部動作（付款、送出、刪除雲端資料）要防重送
 - 按鈕點兩下、`.task(id:)` 重跑、重試機制，三者都會讓同一個動作跑兩次。冪等 key／in-flight 旗標／按下即 disable，擇一並寫進節點的 `[guard:]`。
@@ -170,15 +170,46 @@ var body: some View { List(vm.sortedItems) { Text(Self.f.string(from: $0.date)) 
 | R12 隱式解包 | `implicitly_unwrapped_optional` | opt-in | 加進 opt_in_rules（IBOutlet 例外用 `excluded`） |
 | R7 unowned | `unowned_variable_capture` | opt-in | 加進 opt_in_rules |
 | R4 隔離逃生口 | 編譯器 `-strict-concurrency=complete`／Swift 6 語言模式 | 依專案 | 新專案直接開；舊專案先 `minimal`→`targeted`→`complete` 分階段 |
+| R13 空 catch、`@ObservedObject` 自己建物件 | ast-grep 規則包（不是 SwiftLint） | — | 在 `.lumos/lint.json` 宣告；怎麼接看下面〈回合結束檢查〉 |
 | 全部 | 告警進推送前的新增告警閘 | — | 在 `.lumos/lint-project.json` 宣告 SwiftLint；怎麼接看下面〈檢查閘接法〉 |
 
 **依據總表**：[The Swift Programming Language — Concurrency](https://docs.swift.org/swift-book/documentation/the-swift-programming-language/concurrency/)、[SE-0306 Actors](https://github.com/apple/swift-evolution/blob/main/proposals/0306-actors.md)、[Migrating to Swift 6](https://www.swift.org/migration/documentation/migrationguide/)、[SwiftLint rule directory](https://realm.github.io/SwiftLint/rule-directory.html)、[Apple — Managing model data](https://developer.apple.com/documentation/swiftui/managing-model-data-in-your-app)。
 
 ---
 
+## 回合結束檢查
+
+AI 每回合收工時，工具只對這一回合改過、還沒提交的檔跑一包 ast-grep 規則（在自造的小專案約 2 秒），新增的壞寫法當場擋下；推送前也會跑同一包。宣告寫在 `.lumos/lint.json`。SwiftLint 那一道寫在另一支 `.lumos/lint-project.json`、只在推送前跑，見下面〈檢查閘接法〉；兩支並存、互不取代。
+
+**怎麼接**：在專案根跑 `lumos doctor`，講檢查工具宣告的那一段會印「Swift 規則包沒接」、一份可貼範本與三步接法。命令只存在工具裡那一份，這裡不另貼。
+
+**會擋的兩條**
+
+- `sw-empty-catch`（型錄代號 SGS-1）：接住一切、區塊全空的 catch，而且 do 裡真的有錯誤會傳到它。`catch {}`、`catch _ {}`、`catch let error {}` 都算。
+  - 改法：記錄下來，或往外丟。
+  - 確定剩下的只有「被取消」、安靜離開就對的，在區塊裡寫一行註解說明，就不擋。不要改成只接 `CancellationError` 的 catch：在不會往外丟錯誤的函式裡編不過，編譯器推不出其他錯誤已經處理完。
+  - do 裡只有 `Task.sleep` 這類只會丟取消的呼叫時，本來就不擋。
+- `sw-observedobject-owned`（型錄代號 SGS-2）：`@ObservedObject` 屬性直接建一個新物件。上層每次重畫都會換成新的一個、狀態歸零。改用 `@StateObject`，或改成由上層傳進來。
+
+**先停放、不擋的兩條**（樣本還不夠）：`sw-sleep-swallows-cancel`（型錄代號 SGS-3）、`sw-timer-strong-self`（型錄代號 SGS-4）。每一條抓什麼、已知漏掉與冤枉什麼，列在同資料夾 `checks-catalog.md` 的〈告警型錄〉。
+
+**接的時候要知道的事**
+
+- **先更新工具鏈再加宣告**：工具鏈還沒有這一包時，那條命令跑不起來，閘記成沒檢查到、自動放行。
+- **宣告檔要先提交**：還沒提交或有改動的那一回合，收工前那道不跑。
+- **`.build/`、`DerivedData/` 要寫進 `.gitignore`**：沒忽略的話，裡面第三方套件的壞寫法會被當成這一回合新增的而擋下。規則本身不看資料夾名，只略過測試檔與產生碼的檔名。
+- **`Pods/` 有提交進版控的專案**：更新套件那一回合，第三方程式裡的空 catch 會被擋。照擋下訊息印的 `lumos lint-waive …` 逐條放行，不要去改第三方的程式。
+- **這一回合改超過 50 支檔就整回合不檢查**，留給推送前。
+- **檔名以 `Test.swift`、`Tests.swift` 結尾的一律略過**：`SpeedTest.swift` 這種剛好同名的正式碼也會跟著略過。
+- **放在名字恰好是 `Tests` 或 `Test` 的資料夾底下也略過**（Swift 套件的標準位置，不分大小寫）：這是閘的規矩，不是規則的。`MyAppTests/Helpers.swift` 這種資料夾名只是以 Tests 結尾的，不算，會被檢查。
+- **行號可能指到舊的那一處**：同一支檔裡有兩處寫得一模一樣的空 catch 時，條數是對的，行號不一定是這次新加的那一處。
+- **確定是誤報**：照擋下訊息印的放行指令補理由，會留紀錄。
+
+---
+
 ## 檢查閘接法
 
-把 SwiftLint 接上之後，推送前的新增告警閘會把「改動前」與「現在」兩版整棵取出來各跑一次，多出來的告警就擋。沒接的時候閘看不到任何 Swift 告警。
+把 SwiftLint 接上之後，推送前的新增告警閘會把「改動前」與「現在」兩版整棵取出來各跑一次，多出來的告警就擋。沒接的時候閘看不到 SwiftLint 的告警（規則包那幾條另外接，見上面〈回合結束檢查〉）。
 
 **先更新專案內附的工具**：專案裡有自己的 `scripts/lumos` 時，推送前跑的是那一份。舊版對不上 SwiftLint 在 macOS 寫的檔案位置，會把告警整批丟掉、每次都說乾淨，而且沒有任何提醒。先在專案根跑：
 
@@ -189,7 +220,7 @@ lumos update
 **怎麼接（三步）**
 
 1. 裝 SwiftLint：macOS 用 `brew install swiftlint`。Linux 的 CI 機器通常沒有它，那裡手動跑會回報「沒檢查到」，推送前則是放行並記一筆（見下面〈已知的洞〉）。
-2. 拿範本：在專案根跑下面這個指令，講檢查工具宣告的那一段會印一份可以照貼的宣告，存成 `.lumos/lint-project.json`（不是 `.lumos/lint.json`；已經有這支檔就把 `swift` 那一鍵併進去）。命令只存在工具裡那一份，這裡不另貼，免得兩邊不一致。兩支宣告檔任一支已經有 `swift` 鍵、或其中一支不是合法 JSON 時，健檢不印這份範本。
+2. 拿範本：在專案根跑下面這個指令，講檢查工具宣告的那一段，在「SwiftLint 沒接」底下會印一份可以照貼的宣告，存成 `.lumos/lint-project.json`（不是 `.lumos/lint.json`；已經有這支檔就把 `swift` 那一鍵併進去）。命令只存在工具裡那一份，這裡不另貼，免得兩邊不一致。同一段在「Swift 規則包沒接」底下可能還有另一份，那份存進 `.lumos/lint.json`，兩份不要存反。`.lumos/lint-project.json` 已經有 `swift` 鍵、`.lumos/lint.json` 的 `swift` 底下已經有規則包以外的命令、或其中一支不是合法 JSON 時，健檢不印 SwiftLint 這份範本。
 
    ```
    lumos doctor

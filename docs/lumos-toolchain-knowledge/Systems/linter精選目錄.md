@@ -324,6 +324,7 @@ Android Lint 官方只支援在 Gradle 專案用 `./gradlew lint` 跑整個模�
 | linter | 用途 | 備註 |
 |---|---|---|
 | **SwiftLint** | 風格＋最佳實踐（200+ 規則，含 force_unwrap/force_try/implicitly_unwrapped 等安全類與 cyclomatic_complexity） | `github:realm/SwiftLint`；★內建 SARIF 輸出★，宣告進整專案那支 `.lumos/lint-project.json`(範本由健檢印，接法在 swift-idioms 技能〈檢查閘接法〉)；不要寫進 `.lumos/lint.json`：設定檔裡相對專案根的排除與只納入在那裡會對不上([[Projects/iOS新增告警接SwiftLint_計劃]]〈實測〉)；報告的檔案位置在暫存區會少掉開頭斜線，閘已認得([[Projects/閘認回少了開頭斜線的檔案位置_計劃]]) |
+| **ast-grep**（Swift 規則包） | 空的 catch、`@ObservedObject` 自己建物件；另有兩條停放 | 工具鏈自帶 `configs/ast-grep/swift/`，宣告進 `.lumos/lint.json`，回合結束與推送前都跑；範本由健檢印，接法在 swift-idioms 技能〈回合結束檢查〉，規則的家在 [[Systems/swift規則包]] |
 | **SwiftFormat**（或 Apple **swift-format**） | 格式；二選一 | `github:nicklockwood/SwiftFormat`；swift-format 自 Swift 6 隨 toolchain 附帶，零安裝但規則少 |
 | **Periphery** | 死碼（未用的型別/函式/參數；SwiftPM 與 Xcode 專案都吃） | `github:peripheryapp/periphery`；社群公認 Swift 死碼首選；輸出格式為 xcode/json/csv，無 SARIF→要進 lint.json 得自寫小橋（同 sqlfluff-sarif 模式），未做 |
 | Xcode 內建 **Static Analyzer**／**Strict Concurrency**（`-strict-concurrency=complete`） | 併發軸主力：資料競爭、Sendable 違規在編譯期抓 | 隨 toolchain；不是獨立 linter，但 Swift 6 語言模式把大半「idioms 不可機檢」條目變成編譯錯誤——新專案優先開 |

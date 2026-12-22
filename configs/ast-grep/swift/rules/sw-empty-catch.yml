@@ -1,0 +1,39 @@
+# 接閘級。抓「接住一切、區塊全空、而且真的有錯誤會傳到它」的 catch。
+# 接住一切 = catch 後面沒東西,或只綁一個名字或底線(沒寫型別、沒寫條件)。區塊裡有一行註解就不報(照 Checkstyle 與 Dart 的判準)。
+# 會傳到它 = do 裡有一般的 try 或 for try await,而且不在閉包、巢狀函式、巢狀型別、內層 do 裡;只丟取消的睡眠與 checkCancellation 不算。
+# 睡眠看的是被呼叫的那個名字(語法樹上的被呼叫者),不是文字裡有沒有 sleep:引數、字串裡的 sleep 不算。
+# 已知漏:內層 do 沒接完的錯誤漏到外層空 catch;名字叫 sleep 的自訂函式丟的別種錯誤;註解寫在 catch 與大括號之間的(當成有說明)。
+id: sw-empty-catch
+language: swift
+severity: warning
+message: "[SGS-1]空的 catch 把錯誤吞掉、沒有人會知道;改成記錄或往外丟,確定只剩取消就改成在區塊裡寫一行註解說明"
+# 測試檔與產生碼的檔名不送掃(每條 Swift 規則都帶同一份,t_swift_rulepack_ignores_filename_only 守)。只用檔名、不用資料夾名:
+# ast-grep 拿整條絕對路徑比,專案放在叫 Tests 的資料夾底下時整條規則會靜默失效。
+ignores: ["**/*Tests.swift", "**/*Test.swift", "**/*.test.swift", "**/*TestCase.swift", "**/*.generated.swift", "**/*.pb.swift", "**/*.grpc.swift"]
+utils:
+  sleep-call:
+    kind: call_expression
+    any:
+      - has: { kind: simple_identifier, regex: '^sleep$' }
+      - has: { kind: navigation_expression, regex: '\.\s*sleep$' }
+  escaping-try:
+    any:
+      - kind: try_expression
+        has: { kind: try_operator, regex: '^try$' }
+        not:
+          any:
+            - regex: '^try\s+((_Concurrency|Swift)\s*\.\s*)?Task\s*\.\s*checkCancellation\s*\('
+            - has: { kind: await_expression, has: { matches: sleep-call } }
+            - inside: { kind: navigation_expression, regex: '\.\s*sleep$' }   # Clock().sleep(…):文法把 try 綁在前半段上
+      - kind: for_statement
+        has: { kind: try_operator, regex: '^try$' }
+rule:
+  kind: catch_block
+  regex: '^catch\s*(\(?\s*(_|(let|var)\s+\w+)\s*\)?)?\s*\{\s*\}$'
+  inside:
+    kind: do_statement
+    has:
+      kind: statements
+      has:
+        stopBy: { any: [ { kind: lambda_literal }, { kind: function_declaration }, { kind: class_declaration }, { kind: do_statement } ] }
+        matches: escaping-try

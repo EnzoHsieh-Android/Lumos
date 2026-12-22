@@ -1,11 +1,11 @@
 ---
 type: project
-status: doing
+status: done
 created: 2026-12-18
 updated: 2026-12-22
 tags:
   - type/project
-  - status/doing
+  - status/done
   - scope/guards-gates
 lands_in:
   - Systems/lint-declaration-health
@@ -162,6 +162,10 @@ RETIRE-IF: 初始化改成會替各技術棧直接產出宣告檔(現在的家�
 REVISIT:2027-03-18 查治理帳裡新增告警閘自動放行、原因文字含 swiftlint 的紀錄;有實際發生就開計劃把沒裝 SwiftLint 這一種改成擋並附安裝指引。
 REVISIT:2027-03-18 問用到 SwiftLint 宣告的專案有沒有把共用設定放在 repo 外或用網址引用;有就開計劃,讓健檢看到指到 repo 外、沒提交或寫網址的上層設定時提醒。
 REVISIT:2027-03-18 查測試執行器有沒有加「跳過」狀態;有就把 S6、S7、S11 在沒裝 SwiftLint 時改記跳過,並評估 CI 加一台 macOS 跑這三支。
+
+## 落地
+
+2026-12-22 以 PR 382 合進主線;驗證見 [[Verification/2026-12-22_Swift專案接SwiftLint新增告警閘]]。
 
 ## 回退
 
