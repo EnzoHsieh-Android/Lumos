@@ -239,6 +239,12 @@ detekt 1.23 系列不要加 `CoroutineLaunchedInTestWithoutRunTest`：那個版�
 - **版本限制**：Kotlin 標準庫 2.2 以上時，`SuspendFunSwallowedCancellation` 與標準庫函式的 `ForbiddenMethodCall` 補了型別資訊也不響（detekt 1.23.8 內建編譯器太舊）。
 
 
+## 審查常挑的三類（對照 lumos 審查帳）
+lumos 審查帳裡反覆出現、可以機械抓的三類（2026-12-22 統計，[[Projects/審查發現收成檢查規則_計劃]]）。Kotlin 這邊只指到既有做法，不另寫一份：
+- **另寫一套**（專案已有共用函式，卻直接呼叫原始 API）：用上面〈機檢接線〉的 `detekt:ForbiddenMethodCall` 把原始 API 列進禁用清單，訊息寫該用哪個共用函式。
+- **路徑包含**：`java.nio.file.Path.startsWith(Path)` 是逐段比（`/a/repo-other` 不算在 `/a/repo` 裡），不要先轉成字串再 `String.startsWith`；解壓縮寫檔先 `normalize()` 再逐段比。型錄 `checks-catalog.md` 的 DATA-88（Zip Slip）有對應 ast-grep 規則 `kt-zip-slip`（目前放在 rules-unwired、預設沒接）。業界對應：CodeQL `java/partial-path-traversal`（https://codeql.github.com/codeql-query-help/java/java-partial-path-traversal/ ，未在本機實跑核對）。
+- **JSON 沒驗形狀**：用 kotlinx.serialization 反序列化成 `@Serializable` 資料類別，形狀不對在邊界就丟 `SerializationException`；不要拿 `JSONObject` 一路 `getString` 取值（架構層：讓沒驗形狀的寫法寫不出來）。
+
 ## 審查鏡頭（code-loop 用）
 
 給審查員的一句 framing：「對照 kotlin-idioms 的 R1–R22 逐條掃這份 diff；**finding 必須引用條號**（如『違反 R1：`loadA()`/`loadB()` 無資料依賴卻串聯』），引用不出條號的風格意見不要標。」——執法不立法，品味之爭擋在門外。

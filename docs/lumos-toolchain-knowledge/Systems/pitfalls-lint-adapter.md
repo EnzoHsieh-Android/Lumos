@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-07-04
-updated: 2026-12-21
+updated: 2026-12-22
 self_audit: sonnet/2026-07-24
 responsibility: 負責新增告警閘的檢查工具那一半:讀 .lumos/lint.json、lint-project.json 與 lint-deps.json 的宣告、檔案命令在改動前後兩份快照各跑一次、整專案命令在兩版各整棵取出的工作樹各跑一次、SARIF 解析合併、指紋與差集、放行檔與 lint-waive、自寫規則的出口閘(rule-check、rule-gap)與四支 SARIF 轉接(含 dotnet-sarif);不負責作弊比對的規則與它接進閘的那一層(test-guard)、閘在代碼審檢查裡的順序與擋下訊息的組法(pitfalls-code-loop)
 tags:
@@ -17,7 +17,7 @@ related:
   - "[[Projects/社群規則第二批_計劃]]"
 summary: |-
   FLOW:偵測 diff 涉及棧(去點副檔名對 .lumos/lint.json key)→ 跑該棧宣告的 lint 指令(各輸出 SARIF、per-command temp)→ 解析合併 SARIF → 對齊則過濾到 diff 觸及行/非對齊降級全收 → 併進 pitfalls --diff manifest 餵 reviewer/code-loop
-  KEY:核心定位——lumos 只解 SARIF 一種格式(stdlib json)、不內建任何棧規則、不裝/管 linter;規則庫讓給社群 linter(composition over invention);例外(2026-11-02):新增告警閘另有一個內建來源——測試防竄改比對的 tq/ 規則,規則與判法在 [[Systems/test-guard]];兩種指紋算法並存(社群工具的告警用規則、檔名、片段,作弊候選用規則、檔名、函式身分加那條規則的細節、第幾個,不帶行號,細節在 [[Systems/test-guard]]),而且 lint_new.gate 設 off 時比對照樣在背後跑、有候選或比對出錯時留帳(既有的檢查工具那一半 off 照舊不跑)(2026-11-03 規格閘紅燈版的候選身分另帶紅燈版 token 與子規則名,見 [[Systems/test-guard]])
+  KEY:核心定位——lumos 只解 SARIF 一種格式(stdlib json)、不內建任何棧規則、不裝/管 linter;規則庫讓給社群 linter(composition over invention);例外(2026-11-02):新增告警閘另有一個內建來源——測試防竄改比對的 tq/ 規則,規則與判法在 [[Systems/test-guard]];第二個例外(2026-12-22):三條 fr/ 規則,只報不擋、不進新增告警閘、不註冊進 .lumos/rules/,規則與判法在 [[Systems/審查發現收成規則]];兩種指紋算法並存(社群工具的告警用規則、檔名、片段,作弊候選用規則、檔名、函式身分加那條規則的細節、第幾個,不帶行號,細節在 [[Systems/test-guard]]),而且 lint_new.gate 設 off 時比對照樣在背後跑、有候選或比對出錯時留帳(既有的檢查工具那一半 off 照舊不跑)(2026-11-03 規格閘紅燈版的候選身分另帶紅燈版 token 與子規則名,見 [[Systems/test-guard]])
   KEY:向後相容(回歸釘)——無 .lumos/lint.json → regex-only 輸出 byte-for-byte 不變、不加 lint_ran/lint_skipped 鍵;config=None 走既有 return 早退,manifest shape 不動
   KEY:uri 正規化(KDS tracer 坐實 detekt 吐絕對 file:///)——剝 file:// + urllib.parse.unquote + 有 uriBaseId 拼 run.originalUriBaseIds[base] + 僅 isabs 才 os.path.relpath(repo_root)(相對 uri 直用,避免 ../.. 誤 drop;例外是開頭正好等於樹的絕對路徑少了開頭斜線的位置,還原成相對路徑,見本篇 SwiftLint 那行 PITFALL) + 反斜線轉正斜線
   KEY:runner 承重——per-command tempfile.mkstemp + shlex.quote 注入 {LINT_SARIF_OUT} + Popen(shell=True,cwd=repo_root,start_new_session=True) communicate(timeout=LINT_CMD_TIMEOUT=180) 逾時 os.killpg 整組 + finally os.unlink;rc≠0 且無可解析 SARIF 才算失敗記 lint_skipped(detekt 333 issues exit 非零仍產 SARIF)
@@ -31,6 +31,7 @@ summary: |-
   TEST:12+ 案 test_lumos.py(t_lint_aligned/t_lint_config/t_lint_sarif/t_lint_sarif_malformed_run/t_lint_sarif_relative_uri/t_pitfalls_lint_integration);全套件 412 passed
   VERIFY:[[Verification/2026-07-04_pitfalls-lint-adapter]]
   DECISION:[2026-07-04]吃社群 linter(SARIF 整合)不自建規則庫(valid);[2026-07-04]無宣告 regex-only byte-for-byte 不變(valid)
+  WHY:fr/ 三條內建檢查不推翻「吃社群 linter、不自建規則庫」那條決策 [出處:[[Projects/審查發現收成檢查規則_計劃]] 設計審 r1 整合席] [因:它們是從 lumos 自己的審查帳長出來、只看三種寫法的檢查,不是某個棧的規則庫,也不接 SARIF 出口進閘] [不選:作廢那條決策]
   WHY:宣告多一種逗號佔位符 {LINT_FILES_CSV}(檔名逗號串成一個值、整串 shlex.quote,給了命令執行目錄就換成相對路徑),跟舊 {LINT_FILES} 由同一支替換函式一次掃完;辨認兩種佔位符全走 _lint_gate_covers;執行入口接住開程序時的參數太長、回沒跑 [出處:2026-11-06 [[Projects/Android的detekt推送前真的擋_計劃]] 範圍 1、3] [因:detekt 的 --input 只收逗號分隔,空白串兩支以上檔就拒跑,閘當環境問題放行,detekt 推送前從沒擋過;參數太長原本是例外,漏到閘外層變整道例外放行] [不選:替換函式依工具名自動改串法(一條命令可能串兩個工具,猜錯壞另一個)] [test:t_lint_files_csv_substitution] [test:t_lint_files_csv_recognized_everywhere] [test:t_lint_files_substitution_has_one_implementation]
   WHY:要整個專案一起編的檢查工具(dotnet 這類)另寫在 .lumos/lint-project.json,閘把改動前與現在兩版各整棵取出來各跑一次、只比改到的檔 [出處:Projects/CSharp檢查閘真的擋_計劃] [因:檔案命令的快照只有改動檔,編譯起不來;改快照形狀會動到所有既有棧] [不選:把整棵樹放進快照(成本落在每個棧)、只跑現在這一版(分不出新舊告警)] [代價:每次推送多兩次完整建置;規則設定兩邊各用自己那版,這次調嚴規則時改到的檔裡的既有違規會算成新增] [test:t_cs_gate_project_mode_blocks_new]
   WHY:整專案命令要另寫一份涵蓋清單(報告資料夾裡的 .covered,一行一支編到的檔),改到的檔不在清單裡就算沒被檢查、不算乾淨 [出處:Projects/CSharp檢查閘真的擋_計劃] [因:報告只列有告警的檔,光看報告分不出「編了沒事」跟「根本沒編到」;第 0 層實測宣告只建一個專案時改別的專案照樣回乾淨] [test:t_cs_gate_project_coverage]
@@ -63,7 +64,7 @@ about_code:
 ---
 # pitfalls-lint-adapter
 
-`pitfalls --diff` 從 regex 提示器升級為 **lint 整合器**——偵測 diff 涉及的棧,跑專案 `.lumos/lint.json` 宣告的一組 lint 指令(各輸出 SARIF),lumos 解析合併、過濾到 diff 觸及行,併進既有 pitfalls manifest 餵 reviewer / `lumos-code-loop`。**lumos 只解 SARIF 一種格式、不內建棧規則、不管理 linter**;無宣告則 regex-only 分毫不變。
+`pitfalls --diff` 從 regex 提示器升級為 **lint 整合器**——偵測 diff 涉及的棧,跑專案 `.lumos/lint.json` 宣告的一組 lint 指令(各輸出 SARIF),lumos 解析合併、過濾到 diff 觸及行,併進既有 pitfalls manifest 餵 reviewer / `lumos-code-loop`。**lumos 只解 SARIF 一種格式、不內建棧規則、不管理 linter**(兩個例外 `tq/` 與 `fr/` 寫在摘要的核心定位那行);無宣告則 regex-only 分毫不變。
 
 
 ## 一條都沒跑就不准說「乾淨」（2026-09-13）

@@ -1,0 +1,452 @@
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 183c96ae0..f5ce217c4 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -227395,12 +227395,447 @@ def t_choice_draft_readonly_cap():
+         snap2 = {p: p.read_bytes() for p in Path(root).rglob("*") if p.is_file() and ".git" not in p.parts}
+         check("S8 跑完工作目錄、計劃、治理帳逐位元組不變", before == after and snap == snap2, f"{before}\n---\n{after}")
+         hum = _cpl_sec(out, "要人處理的")
+         check("S8 〈要人處理的〉裡沒有草稿字樣", bool(hum) and not any("AI 草擬" in ln or "@Test" in ln for ln in hum), "\n".join(hum))
+     finally:
+         for r in roots:
+             shutil.rmtree(r, ignore_errors=True)
+     print("  ✓ t_choice_draft_readonly_cap")
+ 
+ 
++# ── 審查發現收成檢查規則(Projects/審查發現收成檢查規則_計劃)──────────────────
++def _fr_mod():
++    return _load_lumos_inproc()
++
++
++def _fr_call(fn, *a, **kw):
++    """呼叫 cmd_finding_rules_* 並收 stdout/stderr;回 (rc, out, err)。"""
++    import io
++    import contextlib
++    o, e = io.StringIO(), io.StringIO()
++    with contextlib.redirect_stdout(o), contextlib.redirect_stderr(e):
++        rc = fn(*a, **kw)
++    return rc, o.getvalue(), e.getvalue()
++
++
++def _fr_repo():
++    root = Path(tempfile.mkdtemp(prefix="gctl-fr-"))
++    (root / ".git").mkdir()
++    return root
++
++
++def _fr_report(root, loop, name, body):
++    d = root / "governance" / "review-reports" / loop
++    d.mkdir(parents=True, exist_ok=True)
++    p = d / name
++    p.write_text(body, encoding="utf-8")
++    return p
++
++
++def _fr_seat(items, head="major"):
++    """items: [(編號, 標題, 等級)] → 正規化席報告文字。"""
++    parts = [f"severity: {head}", ""]
++    for fid, title, sev in items:
++        parts += [f"## {fid} {title}", "", f"severity: {sev}", "", "引句:「某段原文在這裡」", ""]
++    return "\n".join(parts) + "\n"
++
++
++def t_finding_rules_classes():
++    """[S15] 類別表每類各一個會中、一個不會中的標題;表恰 29 類、id 不重複、對照欄屬於修補根因分類。
++    判準:計劃預期值表 S15。翻紅釘:path-boundary 的樣式拿掉「前綴比」→ 第一條紅;多加一類 → 數量那條紅。"""
++    m = _fr_mod()
++    hit = {
++        "spec-undefined": "邊界情況沒定義", "silent-failure": "讀不到時靜默略過",
++        "stale-text": "docstring 沒同步", "ledger-binding": "指紋沒綁版本",
++        "test-gap": "這條路徑沒有測試", "dup-impl": "另寫了一套判法、沒走既有函式",
++        "compat-legacy": "舊格式的帳讀不回來", "regex-anchor": "正規式少了詞界",
++        "crash-uncaught": "遇到空檔丟 KeyError", "lock-race": "兩個程序同時寫會競態",
++        "shell-quote": "路徑含空白時指令會壞", "count-mismatch": "分母少算一筆",
++        "perf": "每次都重讀整份帳,很慢", "name-collision": "兩支同名檔撞名",
++        "unicode-norm": "NFD 檔名比不中", "git-range": "淺層 clone 找不到 merge-base",
++        "msg-misleading": "提示印錯指令", "exit-code": "失敗時結束碼仍是 0",
++        "path-boundary": "路徑前綴比對沒加分隔符", "control-char": "標題裡的控制字元原樣印出",
++        "subprocess-timeout": "外呼沒有逾時會卡住", "atomic-write": "寫到一半被殺會留半檔",
++        "crlf-bom": "CRLF 行尾讀錯", "decode-error": "非 UTF-8 檔丟 UnicodeDecodeError",
++        "type-shape": "設定值不是字串時", "substring-match": "子字串誤命中",
++        "json-text-parity": "--json 跟文字輸出不一致", "time-tz": "時區用錯跨日",
++        "lint-basic": "ruff 報未使用的匯入",
++    }
++    ids = [c[0] for c in m._FR_CLASSES]
++    check("S15 類別表恰 29 類", len(ids) == 29, str(len(ids)))
++    check("S15 類別 id 不重複", len(set(ids)) == len(ids), str(ids))
++    check("S15 每類都有一個測試標題", set(ids) == set(hit), str(set(ids) ^ set(hit)))
++    for cid, title in hit.items():
++        got = m._fr_classify(title)
++        check(f"S15 {cid} 命中「{title}」", cid in got, str(got))
++        check(f"S15 {cid} 不命中「錯字」", cid not in m._fr_classify("錯字"), "")
++    bad = [c[0] for c in m._FR_CLASSES if c[6] and c[6] not in m._FIX_CHECK_CATEGORIES]
++    check("S15 對照欄是空或屬於修補根因分類", not bad, str(bad))
++    check("S15 版本字串", m._FR_TAX_VERSION == "fr-tax-1", m._FR_TAX_VERSION)
++
++
++def t_finding_rules_read_findings():
++    """[S1] 只收首行是 severity 宣告的席報告;段內要有宣告才算發現;圍欄裡的不算。
++    判準:計劃預期值表 S1。翻紅釘:不檢查首行 → 同名舊檔被收;不去圍欄 → 圍欄裡的 F9 標題把 F2 那段切斷、F2 的宣告被算給 F9;
++    不要求段內宣告 → MD5 被收。"""
++    import shutil
++    m = _fr_mod()
++    root = _fr_repo()
++    try:
++        body = ("severity: major\n\n## F1 路徑前綴比對沒加分隔符\n\nseverity: major\n\n"
++                "### F2 這條路徑沒有測試\n\n引句:「x」\n```\n## F9 圍欄裡的示範\n```\nseverity: minor\n\n## MD5 雜湊\n\n一般小標\n\n"
++                "```\n## F8 圍欄裡的另一段\nseverity: blocker\n```\n")
++        _fr_report(root, "code-abc", "r1-邊界-sonnet.md", body)
++        _fr_report(root, "code-abc", "r2-邊界-sonnet.md", "# 舊格式\n\n## F1 路徑前綴\n\nseverity: major\n")
++        _fr_report(root, "code-abc", "r1-intake.md", "severity: major\n\n## F1 x\n\nseverity: major\n")
++        fs = m._fr_findings(root)
++        got = sorted((f["round"], f["id"], f["sev"]) for f in fs)
++        check("S1 恰好抽出 F1 與 F2、嚴重度照段內宣告", got == [("r1", "F1", "major"), ("r1", "F2", "minor")], str(got))
++        f1 = [f for f in fs if f["id"] == "F1"][0]
++        check("S1 記迴圈、代碼審、席、標題", f1["loop"] == "code-abc" and f1["code"] is True and f1["seat"] == "邊界-sonnet"
++              and f1["title"].startswith("路徑前綴"), str(f1))
++    finally:
++        shutil.rmtree(root, ignore_errors=True)
++
++
++def t_finding_rules_intake_tags():
++    """[S2] 明確標記 `機檢:<類別> <席名>#<編號>` 對回那一條;對不到的逐筆列出、不算進任何類。
++    判準:計劃預期值表 S2。翻紅釘:不驗席名 → 正確性那筆被算進去;不驗類別 → not-a-class 被算進去。"""
++    import shutil
++    import json as _j
++    m = _fr_mod()
++    root = _fr_repo()
++    try:
++        _fr_report(root, "code-tag", "r1-邊界-sonnet.md", _fr_seat([("F2", "某個說不清的問題", "major")]))
++        _fr_report(root, "code-tag", "r1-正確性-sonnet.md", _fr_seat([("F1", "另一個說不清的問題", "minor")]))
++        _fr_report(root, "code-tag", "r1-intake.md",
++                   "# 收貨\n\n- 機檢:path-boundary 邊界-sonnet#F2\n- 機檢:path-boundary 正確性-sonnet#F7\n- 機檢:not-a-class 邊界-sonnet#F2\n")
++        rc, out, err = _fr_call(m.cmd_finding_rules_stats, repo=str(root), as_json=True)
++        d = _j.loads(out)
++        pb = d["classes"].get("path-boundary", {})
++        check("S2 標記對到的那條算進 path-boundary", rc == 0 and pb.get("findings") == 1, f"{rc} {pb} {err}")
++        bad = d["bad_tags"]
++        txt = _j.dumps(bad, ensure_ascii=False)
++        check("S2 不存在的編號列在對不到的標記", "正確性-sonnet#F7" in txt, txt)
++        check("S2 不在表裡的類別列在對不到的標記", "not-a-class" in txt, txt)
++        check("S2 對不到的不算進任何類", sum(v.get("findings", 0) for k, v in d["classes"].items()) == 1, str(d["classes"]))
++    finally:
++        shutil.rmtree(root, ignore_errors=True)
++
++
++def _fr_spread(root, cls_title, code_loops, design_loops, tag="x"):
++    """同一個標題撒進 code_loops 個代碼審迴圈與 design_loops 個設計審迴圈;tag 區分不同組,免得檔名撞在一起互相蓋掉。"""
++    for i in range(code_loops):
++        _fr_report(root, f"code-{tag}{i}", "r1-邊界-sonnet.md", _fr_seat([("F1", cls_title, "major")]))
++    for i in range(design_loops):
++        _fr_report(root, f"design-{tag}{i}", "r1-邊界-sonnet.md", _fr_seat([("F1", cls_title, "major")]))
++
++
++def t_finding_rules_candidates():
++    """[S3] 只算代碼審迴圈;可機械類別出現在至少 N 個不同代碼審迴圈才列;不可機械的不列。
++    判準:計劃預期值表 S3。翻紅釘:把設計審也算進去 → 「2 代碼審+5 設計審不列」紅;不看可機械欄 → spec-undefined 被列。"""
++    import shutil
++    import json as _j
++    m = _fr_mod()
++    root = _fr_repo()
++    try:
++        _fr_spread(root, "路徑前綴比對沒加分隔符", 3, 0, tag="pb")
++        _fr_spread(root, "這條測試缺案例", 2, 5, tag="tg")
++        _fr_spread(root, "邊界情況沒定義", 4, 0, tag="su")
++        rc, out, err = _fr_call(m.cmd_finding_rules_candidates, repo=str(root), as_json=True)
++        d = _j.loads(out)
++        cands = {c["class"]: c for c in d["candidates"]}
++        pb = cands.get("path-boundary", {})
++        check("S3 3 個代碼審迴圈的可機械類別列出", rc == 0 and pb.get("loops") == 3, f"{rc} {out[:400]} {err}")
++        check("S3 附出處與建議層", pb.get("layer") and pb.get("sources") and "code-pb" in pb["sources"][0]["loop"], str(pb))
++        check("S3 2 個代碼審迴圈(另 5 個設計審)不列", "test-gap" not in cands, str(list(cands)))
++        check("S3 不可機械的類別不列", "spec-undefined" not in cands, str(list(cands)))
++        rc2, out2, _ = _fr_call(m.cmd_finding_rules_candidates, repo=str(root), min_loops=2, as_json=True)
++        c2 = {c["class"] for c in _j.loads(out2)["candidates"]}
++        check("S3 --min-loops 2 時 2 個代碼審迴圈的也列", "test-gap" in c2, str(c2))
++    finally:
++        shutil.rmtree(root, ignore_errors=True)
++
++
++def t_finding_rules_decide():
++    """[S4][S5] 拒過的不再列、--all 才列並標理由;接受後改列在已接受段;壞行照讀其餘;不合格的 rc 2 不寫帳。
++    判準:計劃預期值表 S4、S5。翻紅釘:candidates 不讀決策帳 → 拒過那條紅;decide 不驗規則 id → fr/not-exist 那條紅。"""
++    import shutil
++    import json as _j
++    m = _fr_mod()
++    root = _fr_repo()
++    try:
++        _fr_spread(root, "路徑前綴比對沒加分隔符", 3, 0)
++        log = root / "docs" / ".finding-rules-log.jsonl"
++        rc, out, err = _fr_call(m.cmd_finding_rules_decide, "path-boundary", reject=True, note="誤報太多先不做",
++                                by="AI 代簽(主人無人值守,待複核)", repo=str(root))
++        check("S4 decide --reject 寫帳", rc == 0 and log.exists(), f"{rc} {err}")
++        with log.open("a", encoding="utf-8") as f:
++            f.write("{壞行\n" + _j.dumps({"class": "path-boundary", "decision": "maybe"}) + "\n")
++        _, out1, _ = _fr_call(m.cmd_finding_rules_candidates, repo=str(root), as_json=True)
++        d1 = _j.loads(out1)
++        check("S4 拒過的不再列(壞行照讀其餘)", not any(c["class"] == "path-boundary" for c in d1["candidates"]), out1[:400])
++        _, out2, _ = _fr_call(m.cmd_finding_rules_candidates, repo=str(root), show_all=True)
++        check("S4 --all 才列並標已拒與理由", "已拒" in out2 and "誤報太多先不做" in out2, out2[:600])
++        rc3, _, err3 = _fr_call(m.cmd_finding_rules_decide, "path-boundary", accept=True, rule="fr/path-prefix-startswith",
++                                note="接進代碼審前置", by="AI 代簽(主人無人值守,待複核)", repo=str(root))
++        _, out3, _ = _fr_call(m.cmd_finding_rules_candidates, repo=str(root), as_json=True)
++        d3 = _j.loads(out3)
++        check("S4 接受後改列在已接受段", rc3 == 0 and any(a["class"] == "path-boundary" and a["rule"] == "fr/path-prefix-startswith"
++                                                    for a in d3["accepted"]), f"{rc3} {err3} {out3[:400]}")
++        before = log.read_bytes()
++        for label, args, kw in [
++            ("類別不在表裡", ("not-a-class",), dict(reject=True, note="理由寫得夠長", by="x")),
++            ("理由少於 4 個實字", ("path-boundary",), dict(reject=True, note="短 !!", by="x")),
++            ("沒給 --by", ("path-boundary",), dict(reject=True, note="理由寫得夠長", by=None)),
++            ("規則 id 不存在", ("path-boundary",), dict(accept=True, rule="fr/not-exist", note="理由寫得夠長", by="x")),
++        ]:
++            rcb, _, errb = _fr_call(m.cmd_finding_rules_decide, *args, repo=str(root), **kw)
++            check(f"S5 {label} → rc 2", rcb == 2 and errb.strip(), f"{rcb} {errb}")
++        check("S5 擋下時不寫帳", log.read_bytes() == before, "")
++    finally:
++        shutil.rmtree(root, ignore_errors=True)
++
++
++def _fr_hits(m, src, helpers=None):
++    hits, skipped = m._fr_check_source(src, "x.py", helpers or [])
++    return hits, skipped
++
++
++def _fr_rules_of(hits):
++    return [h["rule"] for h in hits]
++
++
++_FR_HELPERS = [{"raw": "shlex.quote", "helper": "_sh_quote", "why": "印給人貼的指令"}]
++
++
++def t_finding_rules_raw_api():
++    """[S6][S7] 原始 API 已有共用函式時報;共用函式本體、參數同名、沒設定時不報;設定壞掉不丟例外。
++    判準:計劃預期值表 S6、S7。翻紅釘:不看作用域 → 參數叫 quote 的那條紅;不豁免共用函式本體 → _sh_quote 那條紅。"""
++    import shutil
++    m = _fr_mod()
++    R = "fr/raw-api-has-helper"
++    a = "import shlex as _shlex\n\ndef f(x):\n    return _shlex.quote(x)\n"
++    check("S6 別名 _shlex.quote 在一般函式 → 報", R in _fr_rules_of(_fr_hits(m, a, _FR_HELPERS)[0]))
++    b = "def g(x):\n    from shlex import quote\n    return quote(x)\n"
++    check("S6 函式內 from shlex import quote → 報", R in _fr_rules_of(_fr_hits(m, b, _FR_HELPERS)[0]))
++    c = "import shlex\n\ndef _sh_quote(x):\n    return shlex.quote(x)\n"
++    check("S6 寫在 _sh_quote 本體裡 → 不報", R not in _fr_rules_of(_fr_hits(m, c, _FR_HELPERS)[0]))
++    d = "def h(x, quote):\n    return quote(x)\n"
++    check("S6 沒有 import、參數叫 quote → 不報", R not in _fr_rules_of(_fr_hits(m, d, _FR_HELPERS)[0]))
++    check("S6 沒有設定 → 不報", R not in _fr_rules_of(_fr_hits(m, a, [])[0]))
++    e = "from shlex import quote\n\ndef k(x):\n    quote = str\n    return quote(x)\n"
++    check("S6 函式裡指派過同名 → 不報", R not in _fr_rules_of(_fr_hits(m, e, _FR_HELPERS)[0]))
++    root = _fr_repo()
++    try:
++        src = root / "a.py"
++        src.write_text(a + "\ndef p(src, root):\n    return src.startswith(root)\n", encoding="utf-8")
++        cfg = root / ".lumos" / "config.json"
++        cfg.parent.mkdir(parents=True, exist_ok=True)
++        import json as _j
++        for label, val in [("設定檔不是物件", "[1, 2]"),
++                           ("helpers 是字串", _j.dumps({"finding_rules": {"helpers": "shlex.quote"}})),
++                           ("某項是字串", _j.dumps({"finding_rules": {"helpers": ["shlex.quote"]}})),
++                           ("raw 是數字", _j.dumps({"finding_rules": {"helpers": [{"raw": 3, "helper": "_sh_quote"}]}})),
++                           ("raw 沒有點", _j.dumps({"finding_rules": {"helpers": [{"raw": "quote", "helper": "_sh_quote"}]}})),
++                           ("設定檔不是 JSON", "{壞")]:
++            cfg.write_text(val, encoding="utf-8")
++            try:
++                rc, out, err = _fr_call(m.cmd_finding_rules_check, paths=[str(src)], repo=str(root), as_json=True)
++                d = _j.loads(out)
++                rules = [h["rule"] for h in d["hits"]]
++                check(f"S7 {label}:不丟例外、印一句提醒、另兩條照跑", rc == 0 and len(d["warnings"]) == 1 and "fr/path-prefix-startswith" in rules
++                      and R not in rules, f"{rc} {out[:300]} {err[:300]}")
++            except Exception as ex:   # noqa: BLE001 —— 要的就是「不丟例外」
++                check(f"S7 {label}:不丟例外", False, repr(ex))
++    finally:
++        shutil.rmtree(root, ignore_errors=True)
++
++
++def t_finding_rules_json_shape():
++    """[S8] JSON 讀進來沒驗形狀就取值、走訪或直接回傳時報;有 isinstance、取值在有接例外的 try 裡、只拿去比較時不報。
++    判準:計劃預期值表 S8。翻紅釘:return 也豁免 → try 裡 return 那條紅;isinstance 不分作用域 → 巢狀函式那條紅;直接取值不看 try → 包在 try 裡那條紅。"""
++    m = _fr_mod()
++    R = "fr/json-shape-unchecked"
++    pos = {
++        "指派後 .get": "import json\n\ndef f(s):\n    x = json.loads(s)\n    return x.get('k')\n",
++        "for 走訪": "import json\n\ndef f(s):\n    for p in json.loads(s):\n        print(p)\n",
++        "別名直接 return": "import json as _j\n\ndef f(r):\n    return _j.loads(r.stdout or '[]')\n",
++        "try 裡直接 return": "import json as _j\n\ndef f(r):\n    try:\n        return _j.loads(r.stdout or '[]')\n    except Exception:\n        return []\n",
++        "直接取值": "import json\n\ndef f(s):\n    return json.loads(s)['k']\n",
++        "模組層": "import json\nC = json.load(open('c.json'))\nV = C['k']\n",
++        "外層 isinstance 不算數": "import json\n\ndef f(s):\n    x = json.loads(s)\n    isinstance(x, dict)\n    def g():\n        y = json.loads(s)\n        return y['k']\n    return g\n",
++    }
++    for label, src in pos.items():
++        check(f"S8 {label} → 報", R in _fr_rules_of(_fr_hits(m, src)[0]), src)
++    neg = {
++        "同函式有 isinstance": "import json\n\ndef f(s):\n    x = json.loads(s)\n    if not isinstance(x, dict):\n        return None\n    return x.get('k')\n",
++        "取值在接 Exception 的 try 裡": "import json\n\ndef f(s):\n    x = json.loads(s)\n    try:\n        return x['k']\n    except Exception:\n        return None\n",
++        "直接取值包在接 Exception 的 try 裡": "import json\n\ndef f(s):\n    try:\n        return json.loads(s)['k']\n    except Exception:\n        return None\n",
++        "只拿去比較": "import json\n\ndef f(s):\n    return json.loads(s) == {'a': 1}\n",
++        "不是 json 模組": "def f(cfg):\n    x = cfg.loads('s')\n    return x['k']\n",
++    }
++    for label, src in neg.items():
++        check(f"S8 {label} → 不報", R not in _fr_rules_of(_fr_hits(m, src)[0]), src)
++
++
++def t_finding_rules_path_prefix():
++    """[S9] 路徑字串用 startswith 比前綴、沒補分隔符時報;補了分隔符、常數前綴、一般名字不報。
++    判準:計劃預期值表 S9。翻紅釘:不認 os.sep → root + os.sep 那條紅;不追一層指派 → pre 那條紅;名字不切最後一段 → repo_root 那條紅。"""
++    m = _fr_mod()
++    R = "fr/path-prefix-startswith"
++
++    def wrap(expr, pre=""):
++        return f"import os\nfrom pathlib import Path\n\ndef f(p, root, src, a, repo_root, d, base, k, name, prefix, s):\n{pre}    return {expr}\n"
++    pos = ["str(p.resolve()).startswith(str(root.resolve()))", "src.startswith(root)",
++           "os.path.realpath(a).startswith(repo_root)", "k.startswith(repo_root)"]
++    for e in pos:
++        check(f"S9 `{e}` → 報", R in _fr_rules_of(_fr_hits(m, wrap(e))[0]), e)
++    neg = [("d.startswith(root + os.sep)", ""), ("p.startswith(base + os.path.sep)", ""), ('p.startswith(f"{root}/")', ""),
++           ("str(p.resolve()).startswith(pre)", "    pre = str(root) + os.sep\n"), ('k.startswith("LUMOS_")', ""),
++           ("name.startswith(prefix)", ""), ('s.startswith(("a", "b"))', ""), ('src.startswith(os.path.join(root, ""))', "")]
++    for e, pre in neg:
++        check(f"S9 `{e}` → 不報", R not in _fr_rules_of(_fr_hits(m, wrap(e, pre))[0]), e)
++    const = 'RB_DIR = "governance/rb"\nKEEP = ("a/", "b/")\n\ndef f(path):\n    return path.startswith(RB_DIR) or path.startswith(KEEP)\n'
++    check("S9 名字綁模組層字串常數或常數組(固定前綴)→ 不報", R not in _fr_rules_of(_fr_hits(m, const)[0]), const)
++    shadow = 'RB_DIR = "governance/rb"\n\ndef f(path, RB_DIR):\n    return path.startswith(RB_DIR)\n'
++    check("S9 參數遮住同名模組常數 → 照報", R in _fr_rules_of(_fr_hits(m, shadow)[0]), shadow)
++
++
++def t_finding_rules_real_counterexamples():
++    """[S10] 帳上三則真實發現的寫法要被對應規則抓到,換成修好的寫法要不報。
++    出處:code-update預覽 r1 架構對齊 F2(shlex 原始呼叫)、code-lumos事件帳 r1 邊界輸入 F1(JSON 沒驗形狀直接回)、
++    Claude-mod第二批 r2 正確性 F2(設計審發現的重現步驟:路徑前綴切壞兄弟 worktree)。
++    翻紅釘:三條規則各拿掉一條 → 對應那條紅。"""
++    import shutil
++    import json as _j
++    m = _fr_mod()
++    bad = {
++        "fr/raw-api-has-helper": "import shlex as _shlex\nfrom pathlib import Path\n\ndef preview(src):\n    q = _shlex.quote(str(Path(src).resolve()))\n    return q\n",
++        "fr/json-shape-unchecked": "import json as _j\n\ndef events(r):\n    return _j.loads(r.stdout or \"[]\")\n",
++        "fr/path-prefix-startswith": "def inside(src, root):\n    return src.startswith(root)\n",
++    }
++    good = {
++        "fr/raw-api-has-helper": "from pathlib import Path\n\ndef preview(src):\n    q = _sh_quote(str(Path(src).resolve()))\n    return q\n",
++        "fr/json-shape-unchecked": "import json as _j\n\ndef events(r):\n    d = _j.loads(r.stdout or \"[]\")\n    return d if isinstance(d, list) else []\n",
++        "fr/path-prefix-startswith": "import os\n\ndef inside(src, root):\n    return src == root or src.startswith(root + os.sep)\n",
++    }
++    root = _fr_repo()
++    try:
++        cfg = root / ".lumos" / "config.json"
++        cfg.parent.mkdir(parents=True, exist_ok=True)
++        cfg.write_text(_j.dumps({"finding_rules": {"helpers": _FR_HELPERS}}), encoding="utf-8")
++        for rule in bad:
++            for kind, src, want in (("壞寫法", bad[rule], True), ("修好的寫法", good[rule], False)):
++                f = root / "sample.py"
++                f.write_text(src, encoding="utf-8")
++                rc, out, err = _fr_call(m.cmd_finding_rules_check, paths=[str(f)], repo=str(root), as_json=True)
++                rules = [h["rule"] for h in _j.loads(out)["hits"]] if rc == 0 else []
++                check(f"S10 {rule} {kind} → {'報' if want else '不報'}", rc == 0 and ((rule in rules) == want), f"{rc} {out[:300]} {err[:200]}")
++    finally:
++        shutil.rmtree(root, ignore_errors=True)
++
++
++def t_finding_rules_check_diff():
++    """[S11] --diff 只報範圍右端那一版改到的行;沒副檔名的 python 檔、中文檔名照認;語法錯的列沒檢查、rc 0;壞範圍 rc 2。
++    判準:計劃預期值表 S11。翻紅釘:讀工作樹 → 工作樹那條紅;不認 shebang → 沒副檔名那條紅;不過濾改到的行 → 範圍前就有的那行被報。"""
++    import shutil
++    import json as _j
++    m = _fr_mod()
++    root = Path(tempfile.mkdtemp(prefix="gctl-fr-diff-"))
++    try:
++        def git(*a):
++            return subprocess.run(["git", "-C", str(root), *a], capture_output=True, text=True, check=True).stdout
++        git("init", "-q")
++        git("config", "user.email", "t@example.com")
++        git("config", "user.name", "t")
++        (root / "scripts").mkdir()
++        tool = root / "scripts" / "工具"
++        keep = "\n\ndef c(z, root):\n    return z.startswith(root)\n"   # 範圍前就有、沒改到的同類寫法:不該報
++        tool.write_text("#!/usr/bin/env python3\n\ndef a(x, root):\n    return x == root\n" + keep, encoding="utf-8")
++        git("add", "-A")
++        git("commit", "-qm", "base")
++        base = git("rev-parse", "HEAD").strip()
++        tool.write_text("#!/usr/bin/env python3\n\ndef a(x, root):\n    return x.startswith(root)\n\ndef b(y, root):\n    return y == root\n" + keep, encoding="utf-8")
++        (root / "壞.py").write_text("def (:\n", encoding="utf-8")
++        git("add", "-A")
++        git("commit", "-qm", "change")
++        tool.write_text(tool.read_text(encoding="utf-8").replace("return y == root", "return y.startswith(root)"), encoding="utf-8")
++        rc, out, err = _fr_call(m.cmd_finding_rules_check, diff=f"{base}..HEAD", repo=str(root), as_json=True)
++        d = _j.loads(out) if rc == 0 else {}
++        hits = [(h["file"], h["line"]) for h in d.get("hits", [])]
++        check("S11 只報右端那一版改到的那一行(沒副檔名、中文檔名)", rc == 0 and hits == [("scripts/工具", 4)], f"{rc} {hits} {err[:300]}")
++        check("S11 語法錯的檔列在沒檢查、rc 0", rc == 0 and any(s["file"] == "壞.py" for s in d.get("skipped", [])), str(d.get("skipped")))
++        for bad_range in ("-x", "nope..HEAD"):
++            rcb, _, errb = _fr_call(m.cmd_finding_rules_check, diff=bad_range, repo=str(root))
++            check(f"S11 --diff {bad_range} → rc 2", rcb == 2 and errb.strip(), f"{rcb} {errb}")
++    finally:
++        shutil.rmtree(root, ignore_errors=True)
++
++
++def t_finding_rules_large_and_bad_input():
++    """[S12] 大卷證 30 秒內跑完;超過 2MB 只讀前 2MB;非 UTF-8 照讀;極長運算式與深巢狀不丟例外。
++    判準:計劃預期值表 S12。翻紅釘:整份讀進來 → 截掉那條被收;不接 SyntaxError → 深巢狀那條紅(3.14 的剖析器對 400 層括號丟 SyntaxError)。"""
++    import shutil
++    import time
++    import json as _j
++    m = _fr_mod()
++    root = _fr_repo()
++    try:
++        items = [(f"F{i}", "路徑前綴比對沒加分隔符" if i % 2 else "這條路徑沒有測試", "minor") for i in range(1, 21)]
++        text = _fr_seat(items)
++        for i in range(400):
++            for seat in ("正確性-sonnet", "邊界-sonnet", "整合-sonnet"):
++                _fr_report(root, f"code-big{i}", f"r1-{seat}.md", text)
++        big = _fr_seat([("F1", "路徑前綴比對沒加分隔符", "major")]) + ("填充一行文字\n" * 300000) + "## F2 被截掉的\n\nseverity: major\n"
++        _fr_report(root, "code-huge", "r1-邊界-sonnet.md", big)
++        (root / "governance" / "review-reports" / "code-latin" / "r1-邊界-sonnet.md").parent.mkdir(parents=True, exist_ok=True)
++        (root / "governance" / "review-reports" / "code-latin" / "r1-邊界-sonnet.md").write_bytes(
++            b"severity: major\n\n## F1 \xff\xfe path startswith \xe9\n\nseverity: major\n")
++        t0 = time.monotonic()
++        rc1, out1, err1 = _fr_call(m.cmd_finding_rules_stats, repo=str(root), as_json=True)
++        rc2, out2, err2 = _fr_call(m.cmd_finding_rules_candidates, repo=str(root), as_json=True)
++        dt = time.monotonic() - t0
++        check("S12 stats 與 candidates 在 30 秒內跑完", rc1 == 0 and rc2 == 0 and dt < 30, f"{rc1} {rc2} {dt:.1f}s {err1[:200]} {err2[:200]}")
++        fs = m._fr_findings(root)
++        huge = [f["id"] for f in fs if f["loop"] == "code-huge"]
++        check("S12 超過 2MB 只讀前 2MB(截掉那條不算)", huge == ["F1"], str(huge))
++        check("S12 非 UTF-8 報告照讀", any(f["loop"] == "code-latin" for f in fs), "")
++        long_expr = "def f(a):\n    return " + "+".join(["a"] * 600) + "\n"
++        deep = "x = " + "(" * 400 + "1" + ")" * 400 + "\n"
++        for label, src in (("600 項的 a+a+…", long_expr), ("400 層巢狀括號", deep)):
++            try:
++                hits, skipped = m._fr_check_source(src, "x.py", [])
++                check(f"S12 {label} 不丟例外", True)
++            except Exception as ex:   # noqa: BLE001 —— 要的就是「不丟例外」
++                check(f"S12 {label} 不丟例外", False, repr(ex))
++    finally:
++        shutil.rmtree(root, ignore_errors=True)
++
++
++def t_finding_rules_docs_wired():
++    """[S13] 長期方向寫進流程說明:兩份迴圈技能、判讀規則、兩份 reference 提明確標記並指到計劃;code-loop 前置步驟跑 check;
++    指令速查列四個子指令;idioms 有對照;決策帳在簿記清單。判準:計劃預期值表 S13。翻紅釘:刪掉任一處那句 → 點名那一處。"""
++    _need_src("skills/lumos-design-loop")
++    root = Path(__file__).resolve().parent.parent
++    m = _fr_mod()
++
++    def has(rel, *needles):
++        p = root / rel
++        t = p.read_text(encoding="utf-8") if p.exists() else ""
++        miss = [n for n in needles if n not in t]
++        check(f"S13 {rel} 有 {'、'.join(needles)}", not miss, f"缺: {miss}")
++    plan = "審查發現收成檢查規則_計劃"
++    for rel in ("skills/lumos-design-loop/SKILL.md", "skills/lumos-code-loop/SKILL.md", "skills/lumos-design-loop/templates.md",
++                "skills/lumos-design-loop/reference.md", "skills/lumos-code-loop/reference.md"):
++        has(rel, "機檢:", plan)
++    has("skills/lumos-code-loop/SKILL.md", "finding-rules check --diff")
++    has("skills/lumos-project-notes/commands/06-代碼審與推送.md", "finding-rules stats", "finding-rules candidates",
++        "finding-rules decide", "finding-rules check")
++    has("skills/python-idioms/SKILL.md", "R19", "finding-rules check")
++    has("skills/kotlin-idioms/SKILL.md", "審查常挑的三類")
++    has("skills/csharp-idioms/SKILL.md", "審查常挑的三類")
++    check("S13 決策帳在簿記清單", "docs/.finding-rules-log.jsonl" in m._BOOKKEEPING_FILES, "")
++    check("S13 決策帳在共變守衛排除清單", "docs/.finding-rules-log.jsonl" in m._COCHANGE_DEFAULT_EXCLUDE, "")
++
+ if __name__ == "__main__":
+     sys.exit(main())
