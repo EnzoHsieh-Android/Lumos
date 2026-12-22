@@ -13,7 +13,7 @@ tags:
 summary: |-
   FLAG:TECHNICAL
   PITFALL:改動檔路徑文字含佔位符字樣時,新增告警閘把那條命令判成環境不可用自動放行 [出處:2026-11-06 code-detekt逗號佔位符 r1 正確性甲席] [根因:_lint_run_and_parse 對換好檔名的成品命令再判一次有沒有佔位符] [repro:檔名 x{LINT_FILES}.kt 加 b.kt 交給帶逗號佔位符的命令,_lint_run_and_parse 回 ok=False]
-  REVISIT:2026-12-15 判要不要修這篇列的三件:佔位符字樣路徑誤放行、開程序失敗改回傳值、分隔字元路徑指紋與放行提示跟大檔共用一支
+  REVISIT:2027-01-31 判要不要修這篇列的三件:佔位符字樣路徑誤放行、開程序失敗改回傳值、分隔字元路徑指紋與放行提示跟大檔共用一支 (2026-12-22 使用者裁定審查留下的小缺口一月做一批,這條排進那批)
 related:
   - "[[Systems/pitfalls-code-loop]]"
   - "[[Projects/Android的detekt推送前真的擋_計劃]]"

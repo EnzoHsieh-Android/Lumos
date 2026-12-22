@@ -61,7 +61,7 @@ summary: |-
   WHY:[2026-10-15 [[Projects/筆記指令健檢與規格閘小修_計劃]]]kind=spec-gate 留痕另外寫一份進版控治理帳(kind=spec-gate-record),審查帳那份照舊;推送閘兩本合讀取最晚一筆 [出處:消費專案的審查帳被 gitignore,乾淨 clone 推送時規格閘留痕不見] [因:推送閘讀的留痕要進 CI 讀得到的帳] [test:t_spec_gate_record_in_governance_log]
   WHY:[2026-11-02 [[Projects/留痕驗過審查_計劃]]]`_canary_ledger_rows` 加 raw_out 交回解碼原文,閉包指紋對原文算;篩法抽成 `_loop_review_row` 給凍結與 pass 共用,light 棘輪抽成 `_light_ratcheted` 給 loop next 與 pass 共用 [出處:本案設計審 r2 架構席] [因:不另起一套讀帳] [不選:pass 自己整本 read_text 切行]
   WHY:跑滿提示在還沒人裁、提示不是可以停時,記人裁那句前面先接 _CAP_WORLD_HINT(先上網查這條路的方向、至少兩個來源,結論附給人裁);要求情況的人裁之後,_cap_retro_fix_cmd 句尾接 _CAP_WORLD_FILL(擋下訊息、處置閘第八步、已有人裁提示、記完人裁的下一步、doctor、retro-stats 都經過它;記完人裁讀回帳上那筆判,不另讀時鐘,讀不動時照剛記的種類偏嚴判(不當成沒有人裁)——代碼審 r1 抓到另讀時鐘時今天的測試走不到要求那一支),accept-risk 與生效前的不印 [出處:[[Projects/跑滿後查世界方向_計劃]] 做法 1] [因:原本跑滿那一刻只叫人先記人裁,查方向排在人裁之後就沒有意義] [test:t_cap_hint_world_check_first] [test:t_cap_decision_world_fill_reads_ledger]
-  REVISIT:2026-12-15 cmd_loop_cap_decision 記完人裁後讀帳失敗那一支,改成印 gov-bad 的原因與修帳出口(現在只照剛記的種類偏嚴判、不印原因;代碼審 code-跑滿後查世界方向 r3 架構 a1 放行)
+  REVISIT:2027-01-31 cmd_loop_cap_decision 記完人裁後讀帳失敗那一支,改成印 gov-bad 的原因與修帳出口(現在只照剛記的種類偏嚴判、不印原因;代碼審 code-跑滿後查世界方向 r3 架構 a1 放行) (2026-12-22 使用者裁定審查留下的小缺口一月做一批,這條排進那批)
   WHY:長大的舊輪快照用 `lumos loop evidence-xz` 壓成同資料夾的 <快照>.xz、解回指紋等於帳上才刪原檔;帳格式不動(路徑照舊記原檔、指紋照舊是原內容的),讀側只有快照鍵在原檔不存在時才解壓後援,報告與收貨紀錄不後援、壓縮指令也只收「不被任何迴圈最新一輪與現行判定輪引用」的舊輪快照 [出處:[[Projects/卷證壓縮存放與凍結排除卷證_計劃]]] [因:推送單檔有上限,層層包進的快照會超過;刪掉又會讓凍結過的判定回放判佚失] [不選:Git LFS(檔不在版本庫物件裡,凍結判定記 HEAD blob 的前提不成立)、拆檔、改帳格式] [test:t_evidence_xz_cmd_rejects_out_of_scope]
   WHY:壓縮指令遇到只用 spec_path 引用快照的帳列(拆包審:各席 snapshot_path 記自己那一包),那列的材料指紋 result_sha256 等於快照指紋才收,沒記、不是字串或不相等照舊拒絕 [出處:[[Projects/卷證壓縮存放與凍結排除卷證_計劃]] 條款 S20;2026-12-11 實壓秘密掃描分支] [因:原本一律拒絕,拆包審的迴圈每輪只有資安席把整份記成快照,整份快照全壓不了,正好是這個功能要解的那種大檔] [不選:只用 spec_path 的列一律不管(那一席審的若是另一個版本,壓了之後沒有對得上的指紋可驗)] [test:t_evidence_xz_cmd_split_pack_spec_rows_accepted]
   WHY:共用解壓核心 _evidence_xz_stream 有兩道上限(_evidence_xz_decompress 與 _evidence_xz_sha256 兩個出口都只叫它):輸出超過 512 MiB 立刻丟掉已累積的、解碼器記憶體 64 MiB 由 lzma 自己拒絕;串流後面不准有任何多餘資料(補零、第二個串流、垃圾,含剛好落在讀取邊界之後的),檔尾截斷與非 xz 容器一律讀不到;原檔「存在」(斷鏈、資料夾、沒讀權限都算)就只讀原檔 [出處:[[Projects/卷證壓縮存放與凍結排除卷證_計劃]]] [因:卷證是誰都能提交的檔,壓縮炸彈或後接資料不能讓閘吃光記憶體或讀到別的內容] [不選:只靠指紋擋(指紋驗之前已經解完)] [test:t_evidence_xz_rejects_bomb_truncated_trailing]
@@ -229,7 +229,7 @@ WHY:分級 standard/high 的迴圈每筆記帳都帶 `--round`;寫進去會讓�
 - 讀帳入口:結局帳(`_is_outcome_row`)跟規格閘留痕一樣在讀帳入口濾掉——`_canary_ledger_scan`、`_loop_status_read`、`loop replay` 的讀帳、`_spec_gate_ledger_index`;呼叫端不再各自濾。`canary record` 整本帳只讀一次(用到才讀、參數驗過才讀,跑滿回顧、`--orchestrator`、`--regression-set`、輪次規則、載體最後記、定錨留痕共用),寫入時帳尾沒換行先補換行(`_ledger_tail_needs_newline`),讀回自驗只讀新寫的那一段。帶處置帳的迴圈也寫得進結局帳(定錨留痕那道排除結局帳)。擋下訊息裡照抄的編號先 shell quote、不截斷(`_rf_qloop`)。
 - 記帳成功後,帶了 `--report`/`--snapshot`/`--intake` 的,stderr 提醒一行「指紋已經寫進帳,更正另開一份檔」;超過範圍軟上限的提醒多一句拆包審時填該席那一包。
 - 「載體最後記」([[Projects/代碼審minor解綁_計劃]]):同一輪已經有帶 `--finding-source` 的載體之後,再記同輪任何一席都擋——新報告會讓逐條放行的核對失效;要補只能記下一輪。被擋的是資安席時多印一句「記到下一輪(例如 r2),已到上限先 cap-decision」,判斷不動。
-- REVISIT:2026-12-15 數這段期間新增的 scope_oversize 帳列裡同輪派工單是拆包(各席材料不同)的有幾筆;還有就另開計劃擴 _roster_dispatch_entries 回每席材料,在記帳當下核對
+- REVISIT:2026-12-15 數這段期間新增的 scope_oversize 帳列裡同輪派工單是拆包(各席材料不同)的有幾筆;還有就另開計劃擴 _roster_dispatch_entries 回每席材料,在記帳當下核對 [closed:2026-12-22 跟記帳小修那份計劃同一件事,數完另開問題單]
 
 ## 發現出自哪一席(2026-11-21,[[Projects/代碼審發現記出處席位_計劃]])
 

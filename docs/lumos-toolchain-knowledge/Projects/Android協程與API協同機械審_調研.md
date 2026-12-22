@@ -77,7 +77,7 @@ FACT:detekt 1.23.8 搭 Kotlin 2.3.21 標準庫時 SuspendFunSwallowedCancellatio
 2. Kotlin 棧補提問:從 Java 棧搬外呼逾時與重試題;加一題「舊回應、重複送出、callback 轉 suspend」。
 3. 測試範本(E)與自寫規則(D);第三方規則包(C)先拿一個消費專案試。
 
-REVISIT:2026-12-15 第 2、3 步還沒立案就回來決定做不做,不做寫理由。
+REVISIT:2026-12-15 第 2、3 步還沒立案就回來決定做不做,不做寫理由。 [closed:2026-12-22 逾時、舊回應、重複送出、回呼轉換都已寫進 kotlin 規則型錄;只剩用虛擬時間驗並行的測試範本沒做,目前沒有專案要用,不另立案]
 
 ## 來源
 
@@ -90,4 +90,5 @@ REVISIT:2026-12-15 第 2、3 步還沒立案就回來決定做不做,不做寫�
 - kotlinx-coroutines-test:https://github.com/Kotlin/kotlinx.coroutines/blob/master/kotlinx-coroutines-test/README.md
 - androidx lint 清單:https://googlesamples.github.io/android-custom-lint-rules/checks/index.md.html
 
-REVISIT:2026-12-15 實測本工具讀不讀得懂 Android Lint 的 SARIF(B 段要接 androidx 隨附 lint 的前提),讀得懂就把 B 段併進寫法檢查標準的 A 級
+REVISIT:2026-12-15 實測本工具讀不讀得懂 Android Lint 的 SARIF(B 段要接 androidx 隨附 lint 的前提),讀得懂就把 B 段併進寫法檢查標準的 A 級 [closed:2026-12-22 讀得懂,真專案 236 條全讀進來、專案內 224 條逐條相同;併進標準要動程式與手冊,另列回頭條件]
+REVISIT:2027-01-31 把 B 段(androidx 隨附的檢查)接進新增告警閘實跑一次,過了才併進寫法檢查標準;實測在 [[Verification/選擇點在收款金額段的真專案試跑]]

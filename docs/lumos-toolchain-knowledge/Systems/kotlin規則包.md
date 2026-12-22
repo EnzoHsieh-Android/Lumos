@@ -129,6 +129,7 @@ verified_by:
   - "[[Verification/2026-11-22_選擇點第三批上線前實測]]"
   - "[[Verification/2026-12-01_選擇點第五批上線前實測]]"
   - "[[Verification/2026-12-20_測試訊號三條補強Kotlin實跑]]"
+  - "[[Verification/選擇點在收款金額段的真專案試跑]]"
 ---
 # kotlin規則包
 

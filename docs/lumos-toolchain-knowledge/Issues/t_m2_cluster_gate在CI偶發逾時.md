@@ -1,6 +1,6 @@
 ---
 type: issue
-status: open
+status: resolved
 created: 2026-11-28
 updated: 2026-11-28
 aliases: []
@@ -8,7 +8,7 @@ about_code:
   - scripts/test_lumos.py
 tags:
   - type/issue
-  - status/open
+  - status/resolved
   - scope/evals
 summary: |-
   FLAG:TECHNICAL
@@ -33,4 +33,4 @@ summary: |-
 
 本機單獨跑降到 60 秒以下,或連續 20 次主線 CI 不再出現這支逾時。
 
-REVISIT:2026-12-15 量一次這支測試各段斷言的耗時,找出最慢的幾段;能在不減斷言的前提下降到 60 秒以下就修,做不到就把撤除條件改成「這支單獨放一份分片」並寫理由。
+REVISIT:2026-12-15 量一次這支測試各段斷言的耗時,找出最慢的幾段;能在不減斷言的前提下降到 60 秒以下就修,做不到就把撤除條件改成「這支單獨放一份分片」並寫理由。 [closed:2026-12-22 最近 40 次主線 CI 都沒再逾時;上限已在 2026-11-29 放寬到 360 秒,本機量到 127 秒、最慢一段 8.3 秒,時間平均散在 40 多段,沒有單一段可省]
