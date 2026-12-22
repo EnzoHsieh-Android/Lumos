@@ -12157,7 +12157,7 @@ def t_probe_weekly_sample_deterministic():
 
 
 def t_skill_reference_pointers_resolve():
-    """工具鏈補強十件 #9:五份 SKILL.md 頭版裡「`reference.md`〈X〉」「`templates.md`〈X〉」的 X,
+    """工具鏈補強十件 #9:五份 SKILL.md 頭版裡「`reference.md`〈X〉」「`templates.md`〈X〉」「`history.md`〈X〉」的 X,
     對應檔案裡必須真的有一個標題含 X——2026-08-22 人工比對時七個指標三個指到不存在的標題。"""
     import re as _re
     root = Path(__file__).resolve().parent.parent / "skills"
@@ -12165,12 +12165,12 @@ def t_skill_reference_pointers_resolve():
     for sk in sorted(root.glob("lumos-*/SKILL.md")):
         text = sk.read_text(encoding="utf-8")
         refs = {}
-        for fname in ("reference.md", "templates.md"):
+        for fname in ("reference.md", "templates.md", "history.md"):
             fp = sk.parent / fname
             refs[fname] = [l.lstrip("#").strip() for l in fp.read_text(encoding="utf-8").splitlines()
                            if l.startswith("#")] if fp.exists() else None
         # 抓「`reference.md`〈A〉〈B〉」這種串:檔名後面緊接的一串〈…〉
-        for m in _re.finditer(r"`(reference\.md|templates\.md)`[^〈|\n]*((?:〈[^〉]+〉)+)", text):
+        for m in _re.finditer(r"`(reference\.md|templates\.md|history\.md)`[^〈|`\n]*((?:〈[^〉]+〉)+)", text):
             fname, chain = m.group(1), m.group(2)
             heads = refs.get(fname)
             if heads is None:
@@ -62404,7 +62404,7 @@ def t_canary_record_warns_large_evidence():
 
 
 def t_code_loop_freeze_cmd_excludes_evidence_dir():
-    """[卷證壓縮 S13] 技能文件兩處代碼審凍結指令、寫到 /tmp 的審查用工作副本指令與修補差異指令都帶排除 governance/review-reports/ 的路徑規格;
+    """[卷證壓縮 S13] 技能文件的代碼審凍結指令(只在入口頁寫一處)與修補差異指令都帶排除 governance/review-reports/ 的路徑規格;
     凍結前檢查那條帶 --raw、<merge-base>..HEAD 與 -- ':(top)governance/review-reports/'、技能文件不用 --summary;資安席一步抓不到檔名的擋下訊息帶同一組排除;
     照凍結指令在含卷證提交的測試 repo(從子資料夾執行)產出的快照不含卷證資料夾的檔。
     翻紅釘:SKILL.md 凍結指令拿掉排除 → ①與⑥翻紅。"""
@@ -62420,11 +62420,10 @@ def t_code_loop_freeze_cmd_excludes_evidence_dir():
     def cmd_lines(text, needle):
         return [ln for ln in text.splitlines() if needle in ln and "git" in ln and "diff" in ln]
     sk_freeze = [ln for ln in cmd_lines(sk, "rN-snapshot.patch") if "凍結材料" in ln]
-    ref_freeze = [ln for ln in cmd_lines(ref, "rN-snapshot.patch") if "凍結材料" in ln]
-    ref_tmp = [ln for ln in ref.splitlines() if ln.startswith("git diff") and "/tmp/code-<topic>-diff.patch" in ln]
     tpl_rep = [ln for ln in tpl.splitlines() if "rN-repair.patch" in ln and "產生兩版差異" in ln]
-    for label, lines in (("SKILL.md 凍結材料", sk_freeze), ("reference.md 凍結材料", ref_freeze),
-                         ("reference.md 寫到 /tmp 的工作副本", ref_tmp), ("templates.md 修補差異", tpl_rep)):
+    check("S13 reference.md 不另寫一份凍結指令、不叫人產 /tmp 工作副本(單一寫法在入口頁)",
+          not cmd_lines(ref, "rN-snapshot.patch") and "/tmp/code-<topic>-diff.patch" not in ref, "")
+    for label, lines in (("SKILL.md 凍結材料", sk_freeze), ("templates.md 修補差異", tpl_rep)):
         check(f"S13 {label}:找得到恰一行、帶排除卷證資料夾的路徑規格", len(lines) == 1 and EXC in lines[0], str(lines)[:400])
     pre = [ln for ln in sk.splitlines() if "--raw" in ln and "governance/review-reports/" in ln]
     check("S13 SKILL.md 凍結前檢查:帶 --raw、<merge-base>..HEAD 與 -- ':(top)governance/review-reports/'",
@@ -62439,7 +62438,7 @@ def t_code_loop_freeze_cmd_excludes_evidence_dir():
     # 代碼審 r1 架構對齊 C5:印給人看的凍結指令只有一個來源(常數),兩支訊息都用它;技能文件引用不了常數,改斷言文件裡的字串等於常數
     fz = getattr(m, "_EVIDENCE_FREEZE_DIFF_CMD", "")
     check("S13 凍結指令常數帶同一組排除", fz.endswith(EXC) and fz.startswith("git ") and getattr(m, "_EVIDENCE_EXCLUDE_PATHSPEC", None) == EXC, fz)
-    check("S13 技能文件兩處凍結材料那行含常數組出來的那條指令", fz and all(fz in (ls[0] if ls else "") for ls in (sk_freeze, ref_freeze)),
+    check("S13 技能文件凍結材料那行含常數組出來的那條指令", fz and fz in (sk_freeze[0] if sk_freeze else ""),
           str(sk_freeze)[:200])
     # 代碼審 r2 合約 C3:計劃與 Systems/pitfalls-code-loop 裡寫出來的凍結指令(反引號裡、帶 <merge-base>..HEAD 與排除卷證的路徑規格)要跟常數逐字相同,
     # 不准寫成少了 -c core.quotePath=false 或 -U10 的簡化形
@@ -79506,17 +79505,18 @@ def t_data_state_lens_missing_item_named():
 
 def t_data_state_lens_doc_sync():
     """[資料狀態鏡頭 S3]鏡像三處:代碼審 reference 現行 refute framing 有五個新子題標頭;代碼審 skill 步驟 2 指到資料狀態;
-    範本 §7 平行 panel 節有「五個新子題只留給正確性席」的分流句;reference 歷史區那份 framing 不得被補上新子題(舊帳回放用原文)。"""
+    範本 §7 平行 panel 節有「五個新子題只留給正確性席」的分流句;歷史檔 history.md 那份 framing 不得被補上新子題(舊帳回放用原文)。"""
     repo = Path(__file__).resolve().parent.parent
     ref = repo / "skills" / "lumos-code-loop" / "reference.md"
     skill = repo / "skills" / "lumos-code-loop" / "SKILL.md"
     tpl = repo / "skills" / "lumos-design-loop" / "templates.md"
-    if not all(p.exists() for p in (ref, skill, tpl)):
+    if not all(p.exists() for p in (ref, skill, tpl, ref.with_name("history.md"))):
         raise _SrcOnly("消費端沒有 skills/(非來源 repo),這段沒驗到")
-    rt = ref.read_text(encoding="utf-8")
-    cut = rt.find("## 歷史與停用")
-    check("①reference 有歷史區標題", cut > 0, "找不到「## 歷史與停用」")
-    current, history = rt[:cut], rt[cut:]
+    current = ref.read_text(encoding="utf-8")
+    ht = (repo / "skills" / "lumos-code-loop" / "history.md").read_text(encoding="utf-8")
+    cut = ht.find("## 歷史與停用")
+    check("①歷史區在 history.md、不在 reference", cut > 0 and "## 歷史與停用" not in current, "history.md 找不到「## 歷史與停用」,或 reference.md 又長回來")
+    history = ht[max(cut, 0):]
     framing = next((ln for ln in current.splitlines() if ln.startswith("**refute framing**")), "")
     check("②reference 現行 refute framing 五個新子題標頭齊全", framing and all(h in framing for h in _DATA_STATE_NEW_HEADS),
           f"缺:{[h for h in _DATA_STATE_NEW_HEADS if h not in framing]}")
@@ -81237,10 +81237,11 @@ def t_bound_tests_no_config_message_not_doubled():
 
 def t_skill_entry_pages_no_dated_history():
     """[skills提示工程優化 S2] 兩支迴圈 skill 的入口頁不放日期敘事(官方 skill 指南:不放會過時的資訊);
-    原文搬進各自參考檔〈入口頁舊版全文(去時效前)〉。守衛:入口頁本體的日期 ≤3 個(留給生效日這類規則本身要的日期),
-    且參考檔真的有那一段、入口頁真的指到它。翻紅釘:把任一支入口頁換回改寫前的版本 → 日期超標翻紅。"""
+    原文搬進各自歷史檔 history.md〈入口頁舊版全文(去時效前)〉。守衛:入口頁本體的日期 ≤3 個(留給生效日這類規則本身要的日期),
+    且歷史檔真的有那一段、入口頁真的指到它、參考檔沒有再留一份。翻紅釘:把任一支入口頁換回改寫前的版本 → 日期超標翻紅。"""
     import re as _re
-    _need_src("skills/lumos-code-loop/SKILL.md", "skills/lumos-design-loop/SKILL.md")
+    _need_src("skills/lumos-code-loop/SKILL.md", "skills/lumos-design-loop/SKILL.md",
+              "skills/lumos-code-loop/history.md", "skills/lumos-design-loop/history.md")
     root = Path(__file__).resolve().parent.parent
     for sk in ("lumos-code-loop", "lumos-design-loop"):
         s = (root / "skills" / sk / "SKILL.md").read_text(encoding="utf-8")
@@ -81249,7 +81250,38 @@ def t_skill_entry_pages_no_dated_history():
         check(f"{sk} 入口頁日期 ≤3(防日期與事故敘事又長回來)", len(dates) <= 3, f"{len(dates)} 個:{dates[:8]}")
         check(f"{sk} 入口頁指到舊版全文那一段", "〈入口頁舊版全文(去時效前)〉" in body, "")
         ref = (root / "skills" / sk / "reference.md").read_text(encoding="utf-8")
-        check(f"{sk} 參考檔有〈入口頁舊版全文(去時效前)〉那一段", "\n# 入口頁舊版全文(去時效前)\n" in ref, "")
+        his = (root / "skills" / sk / "history.md").read_text(encoding="utf-8")
+        check(f"{sk} 歷史檔有〈入口頁舊版全文(去時效前)〉那一段、參考檔沒有", "\n# 入口頁舊版全文(去時效前)\n" in his
+              and "\n# 入口頁舊版全文(去時效前)\n" not in ref, "")
+
+
+def t_loop_skill_reference_no_stopped_flow():
+    """[技能檔矛盾清理 S1] 停用流程只放 history.md:參考檔與派工範本不得逐字留著歷史檔的長行(去空白與標點記號後 ≥60 字),
+    現行檔也不得教停用的指令(`canary record caught|missed`、植 bug canary、`--need 2`、`--gate --panel`);
+    同一行有劃線、⛔、作廢、停用的不算(同 t_templates_no_stopped_canary_phrases);「舊」「回放」只放行 `--gate --panel`,
+    因為它還要給舊迴圈回放用,其他三種若也認,「照舊」這種常用字就會讓停用指令混過去。
+    只比長行逐字相同,抓不到換句話說的重述。翻紅釘:把 history.md 的〈步驟 5 — 記錄〉整段貼回 reference.md → 兩道都翻紅。"""
+    import re as _re
+    files = [(sk, f) for sk, fs in (("lumos-code-loop", ("SKILL.md", "reference.md")),
+                                    ("lumos-design-loop", ("SKILL.md", "reference.md", "templates.md"))) for f in fs]
+    _need_src(*[f"skills/{sk}/{f}" for sk, f in files], "skills/lumos-code-loop/history.md", "skills/lumos-design-loop/history.md")
+    root = Path(__file__).resolve().parent.parent / "skills"
+    stopped = _re.compile(r"canary record (?:caught|missed)|植 bug canary|--need 2\b")
+    marks = ("~~", "⛔", "作廢", "停用")   # 跟 t_templates_no_stopped_canary_phrases 同一組
+
+    def norm(ln):
+        return _re.sub(r"[\s>*`★#|-]", "", ln)
+    for sk, f in files:
+        lines = (root / sk / f).read_text(encoding="utf-8").splitlines()
+        if f != "SKILL.md":
+            old = {norm(ln) for ln in (root / sk / "history.md").read_text(encoding="utf-8").splitlines()}
+            old = {x for x in old if len(x) >= 60}
+            check(f"★前置★ {sk} 歷史檔真的有長行可比", len(old) >= 10, str(len(old)))
+            dup = [ln[:80] for ln in lines if norm(ln) in old]
+            check(f"{sk}/{f} 沒有逐字留著歷史檔的長行", not dup, str(dup)[:400])
+        bad = [ln[:120] for ln in lines if (stopped.search(ln) and not any(k in ln for k in marks))
+               or ("--gate --panel" in ln and not any(k in ln for k in marks + ("舊", "回放")))]
+        check(f"{sk}/{f} 沒有教停用的指令", not bad, str(bad)[:400])
 
 
 def t_templates_no_stopped_canary_phrases():
@@ -118654,10 +118686,8 @@ def t_manuals_world_direction_sync():
     points = [
         (sk / "lumos-design-loop" / "SKILL.md", "到頂沒過 → 停", "先查方向"),
         (sk / "lumos-design-loop" / "reference.md", "到頂仍未收斂", "先查方向"),
-        (sk / "lumos-design-loop" / "reference.md", "到頂沒過 → 停", "先查方向"),
         (sk / "lumos-code-loop" / "SKILL.md", "到頂沒過 → 停", "先查方向"),
         (sk / "lumos-code-loop" / "reference.md", "到頂還沒收斂", "先查方向"),
-        (sk / "lumos-code-loop" / "reference.md", "到頂沒過 → 停", "先查方向"),
         (sk / "lumos-project-notes" / "commands" / "05-設計審查迴圈.md", "跑滿上限沒過,人裁決定", "先查方向"),
         (sk / "lumos-project-notes" / "commands" / "05-設計審查迴圈.md", "記了人裁,要寫跑滿回顧", "world_check"),
         (sk / "lumos-project-notes" / "commands" / "05-設計審查迴圈.md", "跑滿上限還沒過", "先查方向"),
@@ -121980,7 +122010,7 @@ def t_templates_toolchain_resource_lens():
     import re as _re
     t = _tpl_text()
     s77 = t.split("## 7.7", 1)[-1].split("\n## ", 1)[0]
-    row = next((ln for ln in s77.split("\n") if _re.match(r"^\|\s*資源併發\(W>3\)\s*\|", ln)), "")
+    row = next((ln for ln in s77.split("\n") if _re.match(r"^\|\s*資源併發\(high 的五席才有\)\s*\|", ln)), "")
     check("★前置★ 找得到資源併發那列", bool(row), "")
     for kw in ("工具鏈本 repo 的代碼審", "取代本列預設姿態", "設計審照舊", "把機器資源用光的人", "孤兒", "逾時", "Ctrl-C",
                "記憶體", "不考慮兩個程序同時寫"):
@@ -121988,7 +122018,7 @@ def t_templates_toolchain_resource_lens():
     check("②原預設姿態那句照留(設計審與消費專案用)", "預設同時、重試、中途失敗都會發生" in row, "")
     s7 = t.split("## 7. 平行 panel 派工", 1)[-1].split("\n## ", 1)[0]
     lens = next((ln for ln in s7.split("\n") if "**鏡頭各異**" in ln), "")
-    check("③§7 鏡頭各異那行補只限代碼審的一句", "(W>3)資源併發(工具鏈本 repo 的代碼審改資源,見 §7.7;設計審照舊)" in lens, lens[:300])
+    check("③§7 鏡頭各異那行補只限代碼審的一句", "(high 的五席才有)資源併發(工具鏈本 repo 的代碼審改資源,見 §7.7;設計審照舊)" in lens, lens[:300])
 
 
 def t_templates_toolchain_idempotency_scope():
@@ -122016,8 +122046,8 @@ def t_templates_toolchain_idempotency_scope():
 
 def t_toolchain_lens_scope_doc_sync():
     """[鏡頭範圍 S6]代碼審說明同步:SKILL.md 步驟 2 鏡頭列、reference.md 現行段落的 refute framing 與每一行「鏡頭各異」、
-    06 子檔第一列,各自(切到那一段,不整檔搜字)帶工具鏈範圍那一句;reference.md 歷史與停用段落不補。"""
-    _need_src("skills/lumos-code-loop/SKILL.md", "skills/lumos-code-loop/reference.md",
+    06 子檔第一列,各自(切到那一段,不整檔搜字)帶工具鏈範圍那一句;歷史檔 history.md 的歷史與停用段落不補。"""
+    _need_src("skills/lumos-code-loop/SKILL.md", "skills/lumos-code-loop/reference.md", "skills/lumos-code-loop/history.md",
               "skills/lumos-project-notes/commands/06-代碼審與推送.md")
     repo = Path(GRAPHCTL).resolve().parent.parent
     sk = (repo / "skills" / "lumos-code-loop" / "SKILL.md").read_text(encoding="utf-8")
@@ -122025,15 +122055,16 @@ def t_toolchain_lens_scope_doc_sync():
     lens_row = next((ln for ln in step2.split("\n") if "正確性 / 併發與資源 / 邊界與輸入 / 合約與圖譜一致" in ln), "")
     check("①SKILL.md 步驟 2 鏡頭列帶工具鏈範圍", _TOOLCHAIN_DOC_LINE in lens_row, lens_row[:200])
     rt = (repo / "skills" / "lumos-code-loop" / "reference.md").read_text(encoding="utf-8")
-    cut = rt.find("## 歷史與停用")
-    check("★前置★ reference.md 有歷史與停用標題", cut > 0, "")
-    cur, hist = rt[:cut], rt[cut:]
+    ht = (repo / "skills" / "lumos-code-loop" / "history.md").read_text(encoding="utf-8")
+    cut = ht.find("## 歷史與停用")
+    check("★前置★ history.md 有歷史與停用標題", cut > 0, "")
+    cur, hist = rt, ht[max(cut, 0):]
     framing = next((ln for ln in cur.split("\n") if ln.startswith("**refute framing**")), "")
     check("②reference.md 現行 refute framing 帶工具鏈範圍", _TOOLCHAIN_DOC_LINE in framing, framing[-300:])
     lens_lines = [ln for ln in cur.split("\n") if "鏡頭各異" in ln]
     check("③reference.md 現行段落每一行「鏡頭各異」都帶工具鏈範圍",
           bool(lens_lines) and all(_TOOLCHAIN_DOC_LINE in ln for ln in lens_lines), str(len(lens_lines)))
-    check("④reference.md 歷史與停用段落沒被補", "工具鏈本 repo:資安席只看三類" not in hist, "")
+    check("④history.md 歷史與停用段落沒被補", "工具鏈本 repo:資安席只看三類" not in hist, "")
     t06 = (repo / "skills" / "lumos-project-notes" / "commands" / "06-代碼審與推送.md").read_text(encoding="utf-8")
     row = next((ln for ln in t06.split("\n") if ln.startswith("| 「這批改動風險多高?要不要過審?」")), "")
     check("⑤06 子檔第一列帶工具鏈範圍", _TOOLCHAIN_DOC_LINE_06 in row, row[:200])

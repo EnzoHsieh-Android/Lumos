@@ -6,11 +6,11 @@ description: 專案知識圖譜(docs/{project}-knowledge/)的進場與讀寫—�
 
 圖譜記「為什麼、邊界、不能改的、驗過沒」;code 只記「現在長怎樣」。圖譜跟行為事實(測試、實際執行、生產觀測)對不上時,不自動信圖譜——查清哪邊錯,立一篇事故筆記。主工具 `lumos`(python3 零依賴,自動找 `docs/*-knowledge/`)。**別用 Grep/Read/Edit/Write 直接碰圖譜的 .md 開頭欄位**——會繞過自驗和防護;正文段落用 Edit 可以。
 
-**實作要寫測試、修 bug、重構或接入測試品質工具時**：先讀 `commands/test-quality-standard.md`，依各棧 runner 提供獨立判準來源與相關故障證據；疑似綁死實作的行為測試再做保持行為的重構檢查。
+**實作要寫測試、修 bug、重構或接入測試品質工具時**：先讀 `commands/03-寫回圖譜.md`〈實作測試品質〉(共用規範的單一來源),再讀 `commands/test-quality-standard.md`(答案表先行、預期值不准照程式輸出改、各棧怎麼接工具與收證),兩份都要讀；依各棧 runner 提供獨立判準來源與相關故障證據；疑似綁死實作的行為測試再做保持行為的重構檢查。
 
 **新模組要照 DDD 這類目標架構寫、不想被架構對齊席判成跟舊鄰居不一樣時**:抄 `commands/target-arch-ddd-template.md` 的範本開目標架構節點(Android 照 MVVM 加 DDD 寫:照 `commands/target-arch-android-template.md` 問人六個開關、跑 `lumos arch-template android` 產出節點與 Konsist 架構測試;C# 後端照分層加 DDD 寫:照 `commands/target-arch-csharp-template.md` 問人三題、跑 `lumos arch-template csharp` 產出節點與 ArchUnitNET 架構測試專案;前端專案的 API 層、domain、元件分層抄 `commands/target-arch-frontend-template.md`),宣告方式見 `commands/06-代碼審與推送.md` 的 `arch_targets` 那一列。
 
-**指令怎麼找**:`commands/INDEX.md`(本目錄,4k)——先看「grep 衝動對照表」,再按你正在做的事開十個子檔之一。下面只列每個階段最常用的。
+**指令怎麼找**:`commands/INDEX.md`——先看「grep 衝動對照表」,再按你正在做的事開十個子檔之一。下面只列每個階段最常用的。
 
 ## 1. 進場(每個子任務都重來,不是 session 開頭一次)
 
@@ -74,7 +74,7 @@ KEY:★IRREVERSIBLE★ <做了回不去> [rollback:decisions]     KEY:★CHECKPO
 **摘要區塊**(Systems/Issues 必有):
 
 **分類規則不在這裡**:摘要行怎麼分類(`WHY:` / `RULE:` / `PITFALL:` / `FACT:`)、每類同一行還要有什麼,**唯一來源是紀律範本 `scripts/templates/graph-discipline.md` 的〈寫筆記時〉那一節**,它會被注入每個專案的 CLAUDE.md,動筆時本來就在你眼前,直接看那份。
-這裡刻意不放複本——複本前面被插一段唱反調的「快速版」、複本被藏進註解、複本標點跟本尊分岔,2026-09-21 一天之內被三種手法各繞過一次;守衛改成「不准有第二份定義」,比「複本要一字不差」穩。
+這裡刻意不放複本,也不要補一份:有第二份就會分岔,讀的人不知道信哪份。守衛查的是「不准有第二份定義」。
 
 
 `TEST:` `VERIFY:` `DECISION:` `AUTH:` 照舊;Issues 另有 `FLAG:`(只收 TECHNICAL/DECISION/ORIGIN)。

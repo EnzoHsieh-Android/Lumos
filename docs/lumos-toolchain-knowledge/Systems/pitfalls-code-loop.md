@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-04
-updated: 2026-12-22
+updated: 2026-12-23
 self_audit: gpt-5.6-sol/2026-10-03
 about_code_stamp: batch-2026-08-23/2026-08-23/a57f70871fa9
 tags:
@@ -143,6 +143,8 @@ summary: |-
   WHY:code-loop 的 --repo 指到 git 工作樹的子資料夾時,所有子指令在共用入口就擋下(回 2)並印最上層,不自動改用最上層 [出處:[[Projects/多平台寫法讀設定與站錯資料夾小修_計劃]]] [因:子資料夾當根會讓範圍與各道判定算錯,pass、skip 還會把留痕寫進子資料夾] [不選:自動換成最上層(默默換資料夾比擋下講明難查,也跟實機驗收的擋法不一致)] [test:t_code_loop_repo_not_toplevel]
   SEE:[[Projects/審查發現收成檢查規則_計劃]] [[Systems/審查發現收成規則]]
   SEE:[[Systems/審查發現收成規則]]
+  WHY:兩支迴圈技能的停用流程與入口頁舊文只放各自的 history.md,參考檔與派工範本不留第二份(現行規則旁的短例子不算) [出處:[[Projects/技能檔矛盾清理與拆檔_計劃]]] [因:舊制夾在現行步驟裡,有幾處跟程式行為相反,照做會做錯] [不選:直接刪掉(舊迴圈的帳還要能回放判讀)] [test:t_loop_skill_reference_no_stopped_flow]
+  WHY:代碼審的凍結指令只在入口頁寫一處,參考檔用指路 [出處:[[Projects/技能檔矛盾清理與拆檔_計劃]]] [因:參考檔原本另寫一份、還叫人產工作副本,兩份走散後引句錨不到、指紋對不上] [不選:兩邊都寫再靠守衛比對] [test:t_code_loop_freeze_cmd_excludes_evidence_dir]
 decisions:
   - content: 共用層(手動 pipeline + 自主 loop 都吃);checklist=通用3問+類專屬追問;載體=lumos 新指令;--check 機械擋;code-loop 風險分級觸發;醒著訊號=reviewer bug-canary+mutation 冒煙
     id: d1
