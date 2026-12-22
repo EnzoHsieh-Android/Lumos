@@ -203,6 +203,24 @@ tick = Tick.model_validate(msg)        # 驗證失敗在邊界就擋下
 - `pickle.load` 不信任的來源＝任意程式碼執行；子程序用參數列表，不用 `shell=True` 拼字串。
 - 機檢：`ruff:S301`（pickle）、`ruff:S602`（shell=True）。
 
+### R19. 用專案已有的共用函式；路徑包含要逐段比；JSON 讀進來先驗形狀
+lumos 自己的審查帳裡反覆出現、可以機械抓的三類（2026-12-22 統計，[[Projects/審查發現收成檢查規則_計劃]]）。
+```python
+# ✗ 專案已有 _sh_quote，這裡又直接呼叫原始 API（另寫一套，兩處行為日後會分岔）
+cmd = shlex.quote(path)
+# ✗ /a/repo-other 也會被當成在 /a/repo 裡面
+if str(p.resolve()).startswith(str(root.resolve())): ...
+# ✗ 內容是清單、字串或 null 時丟 AttributeError／TypeError
+return json.loads(r.stdout or "[]")
+
+# ✓
+cmd = _sh_quote(path)
+if p.resolve().is_relative_to(root.resolve()): ...
+data = json.loads(r.stdout or "[]")
+return data if isinstance(data, list) else []
+```
+- 機檢：`lumos finding-rules check [--diff <merge-base>..HEAD] [檔…]` 的三條規則 `fr/raw-api-has-helper`、`fr/path-prefix-startswith`、`fr/json-shape-unchecked`（只報不擋，代碼審派審前跑）。共用函式要在 `.lumos/config.json` 宣告：`{"finding_rules": {"helpers": [{"raw": "shlex.quote", "helper": "_sh_quote", "why": "印給人貼的指令"}]}}`；沒宣告時第一條不跑。業界對應：Ruff `TID251` banned-api（宣告禁用 API，可接進 lint 閘）、CodeQL `py/path-injection`。
+
 ---
 
 ## 接線表（裝了不等於開了）
@@ -212,6 +230,7 @@ tick = Tick.model_validate(msg)        # 驗證失敗在邊界就擋下
 | R3–R6、R9–R13、R16、R18 | Ruff | `select` 要明確開下面這些族 | 見下方設定 |
 | R15 型別 | mypy | `--strict` | CI 當閘；★沒有 SARIF 輸出★（只有 `--output json`），不登進 `.lumos/lint.json` |
 | R16、R18 資安 | Bandit | 裝 `bandit[sarif]` | `bandit -r src -f sarif -o {LINT_SARIF_OUT}` 可登進 `.lumos/lint.json` |
+| R19 審查常挑的三類 | lumos finding-rules | `.lumos/config.json` 宣告 `finding_rules.helpers`（第一條才跑） | 代碼審派審前 `lumos finding-rules check --diff <merge-base>..HEAD`；只報不擋，不登進 `.lumos/lint.json` |
 | 依賴漏洞 | pip-audit | — | CI 報表；無 SARIF（只有 json／cyclonedx） |
 | 全部 Ruff 告警 | SARIF 進審查 | Ruff 內建 | `.lumos/lint.json`：`{"py": ["ruff check --output-format sarif -o {LINT_SARIF_OUT} src"]}`，接好跑 `lumos lint-check --smoke` |
 

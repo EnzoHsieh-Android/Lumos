@@ -103,6 +103,7 @@ Agent tool、`model: sonnet`(升級條件單源見 design-loop 護欄:引句大�
 - 辯方工具加 `git log`/`git show`——commit 考古常是決定性反證(發版狀態、先例、時序)。完整派工模板見 `../lumos-design-loop/templates.md` §3-4。
 - **辯方順產 fix**:辯方降級時若附「最小修法建議」,直接轉入 fix 佇列(nice-to-have 轉修,不折 finding、不佔 severity)。
 - **該輪 severity** ＝ 辯方裁決後存活 max。
+- **可機械檢查的發現要標出來**(主人 2026-12-22:「能機械處理的Bug就不要留到AI審查階段」;決策在 [[Projects/審查發現收成檢查規則_計劃]]):折入或放行時,發現若屬可機械檢查的類別(能寫成 lint、測試或守衛規則;類別 id 用 `lumos finding-rules stats --classes` 查),在 rN-intake.md 寫一行 `機檢:<類別 id> <席名>#<報告編號>[,…]`(例 `機檢:path-boundary 邊界-sonnet#F2`,席名照記帳的 `--auditor`)——它會進 `lumos finding-rules candidates` 的規則候選,反覆出現的由人接受成規則。根除順序 架構/型別 > lint/測試 > 技能規則 > 審查;新規則先只報不擋。
 
 ### 修與翻紅釘
 
