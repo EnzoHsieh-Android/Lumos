@@ -72,4 +72,4 @@ pending_questions:
 PRIOR-ART:見〈世界做法〉;借用候選:`_isolated_worktree`、修正關卡的樹準備、`_platform_test_index`、`_spec_gate_judge_items`、`_redbase_row_reason` 的逾時規則、`lumos ci-wait`。
 RETIRE-IF:第一階段只記不擋跑滿 60 天後,反證裡真問題不到一成(誤報九成以上)而且逃逸帳沒有「測試沒在驗」類的洞,整個機制拿掉;或判不了(對照組不綠、環境起不來)佔一半以上,先處理環境再談擋不擋。
 
-REVISIT:2026-12-15 開這份計劃的設計審第一輪(跟 [[Projects/高風險測試證據加嚴_計劃]] 第二批同一天);先在考場試跑 Kotlin 的測試清單差集,答 Q1
+REVISIT:2027-02-28 開這份計劃的設計審第一輪(跟 [[Projects/高風險測試證據加嚴_計劃]] 第二批同一天);先在考場試跑 Kotlin 的測試清單差集,答 Q1 (2026-12-22 使用者裁定第二批等真專案試完選擇點再開,延到二月底)
