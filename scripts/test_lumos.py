@@ -167978,6 +167978,23 @@ def t_spec_gate_sources_section():
 
 
 @_psrc_since("2000-01-01")
+def t_spec_gate_sources_self_reference_hint():
+    """出處只寫「本篇某一節」→ 照擋,那一行講明這樣寫不算、要把那一節的內容寫進這一格,並附實測的寫法;每一格查不到出處的都講(不比對字面);
+    同一格另有合格出處照放行、不印。應抓到:只對某幾種寫法才講,常見的「見上一節」漏掉(代碼審 r2 正確性席實測)。"""
+    d, kg = _psrc_repo("psrcself")
+    p = kg / "Projects" / "甲_計劃.md"
+    teach = "只寫「本篇某一節」「見上」也不算"
+    for cell in ("本篇〈實測盤點〉", "本篇的〈實測盤點〉", "見上一節", "見上面〈驗證〉", "見下表", "同上", "紀錄在本篇第 3 節", "一般知識", "常見上限值"):
+        p.write_text(_psrc_text(table=[*_PSRC_HEAD, f"| 預設門檻三次 | 量過 | {cell} |"]), encoding="utf-8")
+        rc, out = _psrc_gate(kg)
+        line = next((ln for ln in out.splitlines() if "預設門檻三次" in ln and "出處欄" in ln), "")
+        check(f"出處寫「{cell}」→ 擋,同一行教人把內容寫進格子", rc == 1 and teach in line and "實測 YYYY-MM-DD:" in line and "寫進這一格" in line, out[-800:])
+    p.write_text(_psrc_text(table=[*_PSRC_HEAD, "| 預設門檻三次 | 量過 | 實測 2026-11-06:跑三次都過(本篇〈驗證〉) |"]), encoding="utf-8")
+    rc, out = _psrc_gate(kg)
+    check("同一格寫了實測又提到本篇 → 放行", rc == 0 and teach not in out, out[-800:])
+
+
+@_psrc_since("2000-01-01")
 def t_spec_gate_sources_blocked_logged():
     """[S2] 規格閘因〈依據來源〉擋下 → 治理帳多一筆 spec-gate/sources-missing(節點是那份計劃、帶被擋的格子原文前 200 字);
     放行與舊計劃提醒不寫。翻紅釘:拿掉 _gate_event → 第一條紅;放行也寫 → 第二條紅。"""
