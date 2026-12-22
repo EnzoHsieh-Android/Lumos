@@ -85657,19 +85657,24 @@ def _lng_repo(prefix="gctl-lng-"):
     return root, git
 
 
-def _lng_fake_linter(helper_dir, name, markers):
+def _lng_fake_linter(helper_dir, name, markers, uri_mode="asis"):
     """假檢查工具:掃傳進來的每支檔,每遇到一個標記字串就報一條告警(報在那一行)。
     ★要看內容才報★——固定回同一條的話,新舊版都會有、正好抵銷,測不到「新增」這件事。
-    markers = [(標記字串, ruleId, message), …]。回一條含兩個佔位的命令。"""
+    markers = [(標記字串, ruleId, message), …]。回一條含兩個佔位的命令。
+    uri_mode:位置怎麼寫。"asis"(預設)照收到的路徑原樣;"slashless" 照 SwiftLint 0.65.1 實測的寫法——
+    收到的路徑以工作目錄的真實路徑開頭就寫成相對它的路徑,否則只拿掉開頭的斜線。"""
     import json as _j
     import sys as _s
     script = Path(helper_dir) / name
     script.write_text(
         "import sys, json, os\n"
         f"MARKERS = {_j.dumps(markers)}\n"
+        f"UMODE = {_j.dumps(uri_mode)}\n"
         "out = sys.argv[1]\n"
+        "cwd = os.getcwd() + '/'\n"
         "res = []\n"
         "for t in sys.argv[2:]:\n"
+        "    uri = t if UMODE == 'asis' else (t[len(cwd):] if t.startswith(cwd) else t.lstrip('/'))\n"
         "    try:\n"
         "        lines = open(t, encoding='utf-8', errors='replace').read().splitlines()\n"
         "    except OSError:\n"
@@ -85678,7 +85683,7 @@ def _lng_fake_linter(helper_dir, name, markers):
         "        for mk, rule, msg in MARKERS:\n"
         "            if mk in ln:\n"
         "                res.append({'ruleId': rule, 'message': {'text': msg}, 'locations': [\n"
-        "                    {'physicalLocation': {'artifactLocation': {'uri': t},\n"
+        "                    {'physicalLocation': {'artifactLocation': {'uri': uri},\n"
         "                     'region': {'startLine': i, 'endLine': i}}}]})\n"
         "json.dump({'version': '2.1.0', 'runs': [{'tool': {'driver': {'name': 'Fake'}}, 'results': res}]}, open(out, 'w'))\n",
         encoding="utf-8")
@@ -146040,6 +146045,276 @@ def t_lint_files_csv_recognized_everywhere():
           "P1" not in m._lint_detekt_codes("detekt --input {LINT_FILES_CSV} -cp a --jdk-home j --report sarif:{LINT_SARIF_OUT}"),
           str(m._lint_detekt_codes("detekt --input {LINT_FILES_CSV} -cp a --jdk-home j --report sarif:{LINT_SARIF_OUT}")))
     print("  ✓ t_lint_files_csv_recognized_everywhere")
+
+
+# ── 少了開頭斜線的檔案位置(2026-12-18 [[Projects/閘認回少了開頭斜線的檔案位置_計劃]])──────────────────────
+# 白話:SwiftLint 0.65.1 在整專案模式下工作目錄的真實路徑落在 /private 底下、或逐檔模式下收到的檔名經過捷徑時,把位置寫成「絕對路徑拿掉開頭斜線」的一串(macOS 上還可能先拿掉 /private)。
+# 閘把它當成相對路徑,兩版的暫存資料夾名字不同,所以舊告警全被當成新增。
+def _lsl_dirs():
+    """造一個真實路徑的資料夾與一條指向它的捷徑 → (真實路徑, 捷徑路徑),兩個都是字串、結尾沒有斜線。"""
+    import os as _os
+    base = _os.path.realpath(tempfile.mkdtemp(prefix="gctl-lsl-"))
+    real = _os.path.join(base, "real", "proj")
+    _os.makedirs(real)
+    link = _os.path.join(base, "link")
+    _os.symlink(real, link)
+    return real, link
+
+
+def _lsl_std(path):
+    """照 macOS 的路徑標準化:開頭的 /private 拿掉後仍然存在就拿掉(Apple 文件 standardizingPath 的規則)。"""
+    import os as _os
+    return path[len("/private"):] if path.startswith("/private/") and _os.path.exists(path[len("/private"):]) else path
+
+
+def t_lint_rel_to_root_slashless_abs():
+    """[S1] 報告裡的位置是「這棵樹的絕對路徑拿掉開頭斜線」時,還原成相對這棵樹的路徑。樹的絕對路徑有三種寫法都要認:
+    呼叫端給的字面寫法、真實路徑、真實路徑照 macOS 標準化(拿掉開頭的 /private)之後的寫法。位置是 URI 時先解百分號跳脫。
+    預期值來自計劃〈預期值表〉S1(2026-12-18 真的 SwiftLint 在三種情況寫出的位置)。"""
+    import urllib.parse as _up
+    m = _lng_module()
+    f = m._lint_rel_to_root
+    real, link = _lsl_dirs()
+    std = _lsl_std(real)
+    got = f(real.lstrip("/") + "/a/b.py", real)
+    check("S1 真實路徑拿掉開頭斜線 → 相對路徑", got == "a/b.py", got)
+    got = f(link.lstrip("/") + "/a/b.py", link)
+    check("S1 樹是經過捷徑的字面寫法、位置也是那個寫法拿掉斜線 → 相對路徑", got == "a/b.py", got)
+    got = f(real.lstrip("/") + "/a/b.py", link)
+    check("S1 樹給的是捷徑寫法、位置是真實路徑拿掉斜線 → 相對路徑", got == "a/b.py", got)
+    if std != real:
+        got = f(std.lstrip("/") + "/a/b.py", real)
+        check("S1 位置是標準化(拿掉 /private)後再拿掉斜線 → 相對路徑", got == "a/b.py", got)
+        got = f(std.lstrip("/") + "/a/b.py", std)
+        check("S1 樹給的就是標準化的寫法 → 相對路徑", got == "a/b.py", got)
+    else:
+        check("S1 這台機器的暫存位置不在 /private 底下,標準化那兩格不適用(在 macOS 上會跑)", sys.platform != "darwin", real)
+    got = f(_up.quote(real.lstrip("/") + "/Sources/My App/S 中.swift"), real)
+    check("S1 位置是 URI(空白與中文用百分號跳脫)→ 解開後的相對路徑", got == "Sources/My App/S 中.swift", got)
+    got = f(real.lstrip("/") + "/a/b.py", real + "/")
+    check("S1 樹的路徑結尾多一個斜線也一樣", got == "a/b.py", got)
+    got = f(real.lstrip("/") + "/a/b.py", real, uri=False)
+    check("S1 涵蓋清單那種一般路徑(不解跳脫)也一樣還原", got == "a/b.py", got)
+    # 固定樣本(預期不靠測試輔助算):macOS 的 /tmp 是指向 /private/tmp 的捷徑,樹在 /private/tmp 底下時工具寫 tmp 開頭
+    import os as _os
+    import shutil as _sh
+    if _os.path.realpath("/tmp") == "/private/tmp":
+        d = tempfile.mkdtemp(prefix="gctl-lslfix-", dir="/private/tmp")
+        try:
+            name = _os.path.basename(d)
+            got = f("tmp/" + name + "/a/b.py", "/private/tmp/" + name)
+            check("S1 固定樣本:樹是 /private/tmp/<名>、位置是 tmp/<名>/a/b.py → a/b.py", got == "a/b.py", got)
+            got = f("private/tmp/" + name + "/a/b.py", "/tmp/" + name)
+            check("S1 固定樣本:樹是 /tmp/<名>、位置是 private/tmp/<名>/a/b.py → a/b.py", got == "a/b.py", got)
+        finally:
+            _sh.rmtree(d, ignore_errors=True)
+    # 樹給相對路徑:真實路徑跟著工作目錄走,換了工作目錄不能拿到上一次記住的結果
+    base2 = _os.path.dirname(_os.path.dirname(real))
+    for sub_ in ("cwd-a", "cwd-b"):
+        _os.makedirs(_os.path.join(base2, sub_, "proj"))
+    keep = _os.getcwd()
+    try:
+        outs = []
+        for sub_ in ("cwd-a", "cwd-b"):
+            _os.chdir(_os.path.join(base2, sub_))
+            outs.append(f(_os.path.join(base2, sub_, "proj").lstrip("/") + "/x.py", "proj"))
+    finally:
+        _os.chdir(keep)
+    check("S1 樹給相對路徑、中途換工作目錄:兩次都照當時的工作目錄還原", outs == ["x.py", "x.py"], str(outs))
+    try:
+        got = f(real.lstrip("/") + "/a/b.py", Path(real))
+    except Exception as e:
+        got = f"丟例外 {type(e).__name__}: {e}"
+    check("S1 樹給的是路徑物件也一樣(既有的絕對路徑那條路兩種都收)", got == "a/b.py", got)
+
+
+def t_lint_rel_to_root_keeps_real_relative():
+    """[S2] 真的相對路徑照原樣:一般相對路徑;開頭只是「長得像」樹的路徑、但沒有落在資料夾邊界上的;開頭是別棵樹的路徑的;
+    以及樹裡真的有一支檔的相對路徑剛好長成那一串的(那是真的相對路徑,不能被改掉;真實路徑與標準化兩種寫法各驗一格)。
+    樹給的是相對路徑時不拿它的字面寫法去對;樹是根目錄時不對上任何位置。絕對路徑的既有行為不變。"""
+    import os as _os
+    m = _lng_module()
+    f = m._lint_rel_to_root
+    real, link = _lsl_dirs()
+    check("S2 一般相對路徑照原樣", f("src/a.py", real) == "src/a.py", f("src/a.py", real))
+    check("S2 巢在子資料夾的相對路徑照原樣", f("Sources/My%20App/S.swift", real) == "Sources/My App/S.swift", "")
+    near = real.lstrip("/") + "x/a.py"
+    check("S2 開頭長得像樹的路徑、但不在資料夾邊界(proj 對 projx):照原樣", f(near, real) == near, f(near, real))
+    other = _os.path.dirname(real).lstrip("/") + "/other/a.py"
+    check("S2 開頭是別棵樹的路徑:照原樣", f(other, real) == other, f(other, real))
+    only = real.lstrip("/")
+    check("S2 位置剛好等於樹的路徑本身(後面沒有檔名):照原樣", f(only, real) == only, f(only, real))
+    check("S2 位置是樹的路徑本身結尾多一個斜線、後面沒有檔名:照原樣", f(only + "/", real) == only + "/", f(only + "/", real))
+    inner = real.lstrip("/") + "/a/b.py"
+    _os.makedirs(_os.path.dirname(_os.path.join(real, inner)))
+    open(_os.path.join(real, inner), "w").close()
+    check("S2 樹裡真的有一支檔的相對路徑就是那一串:照原樣(真的相對路徑優先)", f(inner, real) == inner, f(inner, real))
+    std = _lsl_std(real)
+    if std != real:
+        inner2 = std.lstrip("/") + "/a/c.py"
+        _os.makedirs(_os.path.dirname(_os.path.join(real, inner2)))
+        open(_os.path.join(real, inner2), "w").close()
+        check("S2 樹裡真的有一支檔的相對路徑是「標準化寫法拿掉斜線」那一串:照原樣", f(inner2, real) == inner2, f(inner2, real))
+    reltree = _os.path.relpath(real)
+    if reltree.startswith(".."):
+        loc = reltree + "/a/b.py"
+        check("S2 樹給的是相對路徑、位置是開頭跟它一樣的真的相對路徑:照原樣(字面寫法只在樹是絕對路徑時才算)",
+              f(loc, reltree) == loc, f(loc, reltree))
+    else:
+        check("S2 工作目錄剛好在樹的上層,相對的樹那一格不適用(測試的工作目錄在 repo 裡、樹在暫存位置,正常不會走到)", False, reltree)
+    check("S2 樹是根目錄:一般相對路徑照原樣", f("a/b.py", "/") == "a/b.py", f("a/b.py", "/"))
+    dang = real.lstrip("/") + "/a/dangling.py"
+    _os.symlink("沒有這個目標", _os.path.join(real, dang))
+    check("S2 樹裡那一串是一條斷掉的捷徑:也算樹裡有東西,照原樣", f(dang, real) == dang, f(dang, real))
+    # 拿掉 /private 的寫法只在拿掉之後的路徑還存在時才認(Apple 的規則):換一棵新樹,把「存在」換成對那條路徑答不在
+    real3, _l3 = _lsl_dirs()
+    std3 = _lsl_std(real3)
+    if std3 != real3:
+        orig_exists = m.os.path.exists
+        m.os.path.exists = lambda q, *a, **k: False if str(q) == std3 else orig_exists(q, *a, **k)
+        try:
+            loc3 = std3.lstrip("/") + "/a/b.py"
+            got3 = f(loc3, real3)
+        finally:
+            m.os.path.exists = orig_exists
+        check("S2 拿掉 /private 之後的路徑不存在:那種寫法不認,照原樣", got3 == loc3, got3)
+        check("S2 前置:換掉的存在檢查已還原", m.os.path.exists is orig_exists, "")
+    check("S2 絕對路徑照舊對樹算相對", f(real + "/a/b.py", real) == "a/b.py", f(real + "/a/b.py", real))
+    check("S2 絕對路徑、樹是捷徑寫法:照舊靠真實路徑算回來", f(real + "/a/b.py", link) == "a/b.py", f(real + "/a/b.py", link))
+
+
+def t_lint_rel_to_root_no_fs_per_result():
+    """[S5] 一般的相對路徑不為每一條結果碰檔案系統:認「少了斜線的絕對路徑」要用到的樹的各種寫法,每棵樹只算一次
+    (整專案報告可以有十幾萬條結果,逐條取真實路徑要十秒級)。量法:把 os.path 會碰檔案系統的幾支換成計數版,
+    對同一棵樹還原一千條一般相對路徑,計數不隨條數增加。"""
+    import os as _os
+    m = _lng_module()
+    real, _link = _lsl_dirs()
+    calls = {"n": 0}
+    names = ("realpath", "exists", "lexists", "isfile", "isdir", "islink", "getsize", "samefile", "ismount")
+    os_names = ("stat", "lstat", "access", "scandir", "listdir", "readlink")
+    orig = {n: getattr(m.os.path, n) for n in names}
+    os_orig = {n: getattr(m.os, n) for n in os_names}
+
+    def wrap(fn):
+        def inner(*a, **k):
+            calls["n"] += 1
+            return fn(*a, **k)
+        return inner
+    try:
+        for n in names:
+            setattr(m.os.path, n, wrap(orig[n]))
+        for n in os_names:
+            setattr(m.os, n, wrap(os_orig[n]))
+        m._lint_rel_to_root("warm/up.py", real)
+        calls["n"] = 0
+        got = [m._lint_rel_to_root(f"src/d{i % 7}/f{i}.py", real) for i in range(1000)]
+        n_plain = calls["n"]
+    finally:
+        for n in names:
+            setattr(m.os.path, n, orig[n])
+        for n in os_names:
+            setattr(m.os, n, os_orig[n])
+    check("S5 前置:換成計數版的函式都已還原",
+          all(getattr(m.os.path, n) is orig[n] for n in names) and all(getattr(m.os, n) is os_orig[n] for n in os_names), "")
+    check("S5 前置:一千條都照原樣回來", got[0] == "src/d0/f0.py" and got[999] == "src/d5/f999.py" and len(set(got)) == 1000, str(got[:2]))
+    check("S5 一千條一般相對路徑:碰檔案系統的次數是 0(樹的寫法已在第一條算好)", n_plain == 0, str(n_plain))
+
+
+def t_lint_new_slashless_locations_same_verdict():
+    """[S3] 逐檔的新增告警判定:工具把位置寫成少了開頭斜線的絕對路徑時,判定與檔名跟工具寫對時一樣。
+    三個入口都驗(都走同一支判定):直接呼叫判定(專案根是沒解過捷徑的暫存路徑)、`lint-new --repo <捷徑>`、`code-loop check --repo <捷徑>`。
+    預期值來自計劃〈預期值表〉S3(2026-12-18 真的 SwiftLint 在 /tmp 與 /private/tmp 的對照、審查席對代碼審入口的實跑)。"""
+    import json as _j
+    import subprocess as _sp
+    m = _lng_module()
+    helper = Path(tempfile.mkdtemp(prefix="gctl-lslv-h-")).resolve()
+    cmd = _lng_fake_linter(helper, "sl.py", [["BAD", "R1", "no"]], uri_mode="slashless")
+    # ① 沒有新增告警的提交(既有的一條兩版都在)
+    root, sha, _git = _lnc_repo(helper, [cmd], {"app.py": "BAD = 1\na = 2\n"}, base={"app.py": "BAD = 1\na = 1\n"})
+    rng = f"{sha}..HEAD"
+    real = root.resolve()
+    import os as _os
+    link = helper / "link"
+    _os.symlink(str(real), str(link))
+    v_real = m._lint_new_verdict(real, rng)
+    check("S3 前置:專案根給真實路徑是乾淨", v_real.get("status") == "clean", str(v_real)[:300])
+    if str(root) != str(real):
+        v = m._lint_new_verdict(root, rng)
+        check("S3 直接呼叫判定、專案根是沒解過捷徑的暫存路徑:一樣乾淨", v.get("status") == "clean", str(v)[:400])
+    v = m._lint_new_verdict(link, rng)
+    check("S3 直接呼叫判定、專案根是捷徑:一樣乾淨", v.get("status") == "clean", str(v)[:400])
+    r = _lnc_run(helper, "--diff", rng, "--repo", str(link))
+    o = r.stdout + r.stderr
+    check("S3 lint-new --repo <捷徑>:乾淨、輸出沒有快照資料夾的名字", r.returncode == 0 and "lintbase-" not in o, f"rc={r.returncode} {o[-500:]}")
+    cl = _sp.run([sys.executable, GRAPHCTL, "code-loop", "check", "--diff", rng, "--json", "--repo", str(link)],
+                 capture_output=True, text=True, timeout=180)
+    cv = _j.loads(cl.stdout.strip().splitlines()[-1]) if cl.stdout.strip() else {}
+    # 這個入口的 JSON 只在新增告警那一道擋下時才帶 lint_new 明細;乾淨時沒有這個鍵,所以驗「判定有跑出來、而且沒有這一道的擋下」
+    kinds = [x.get("reason_kind") for x in cv.get("blocks") or []]
+    check("S3 code-loop check --repo <捷徑>:新增告警那一道沒有擋",
+          "tier" in cv and "lint_new" not in cv and "lint_new" not in kinds and cv.get("reason_kind") != "lint_new",
+          f"{str(cv)[:400]} {cl.stderr[-300:]}")
+    # ② 真的有新增:只擋那一條、檔名是專案相對路徑
+    root2, sha2, _g2 = _lnc_repo(helper, [cmd], {"app.py": "BAD = 1\nBAD2 = 2\n"}, base={"app.py": "BAD = 1\n"})
+    link2 = helper / "link2"
+    _os.symlink(str(root2.resolve()), str(link2))
+    v2 = m._lint_new_verdict(link2, f"{sha2}..HEAD")
+    got = [(c["file"], c["line"]) for c in v2.get("new") or []]
+    check("S3 真的新增一條:專案根是捷徑時恰擋那一條、檔名是專案相對路徑",
+          v2.get("blocked") is True and got == [("app.py", 2)], f"{got} {str(v2)[:300]}")
+
+
+def t_lint_project_slashless_locations_not_new():
+    """[S4] 整專案檢查(在整棵取出的暫存樹裡跑):工具把位置寫成「暫存樹的絕對路徑照 macOS 標準化後再拿掉開頭斜線」時,
+    既有的告警兩版對得上、不算新增;新增的那一條檔名是專案相對路徑。兩版的暫存樹名字不同,認不回來的話每一條舊告警都會被當成新增。
+    預期值來自計劃〈預期值表〉S4(2026-12-18 真的 SwiftLint 在一個 431 支 Swift 檔的開源 App 上:認不回來時 77 條舊告警全算新增)。"""
+    m = _lng_module()
+    root, git = _lng_repo("gctl-lslp-")
+    helper = Path(tempfile.mkdtemp(prefix="gctl-lslp-h-"))
+    # 假工具自己寫一支:既有的整專案假工具(_CSG_FAKE)照控制檔吐固定結果、不看檔案內容,這裡要看內容才分得出
+    # 「兩版都有」與「這次新增」,而且位置要照工具的工作目錄算
+    fake = helper / "whole.py"
+    fake.write_text(
+        "import sys, json, os\n"
+        "outdir = sys.argv[1]\n"
+        "cwd = os.getcwd()\n"
+        "std = cwd[len('/private'):] if cwd.startswith('/private/') and os.path.exists(cwd[len('/private'):]) else cwd\n"
+        "res = []\n"
+        "for dp, dns, fns in os.walk(cwd):\n"
+        "    dns[:] = sorted(d for d in dns if not d.startswith('.'))\n"
+        "    for fn in sorted(fns):\n"
+        "        if not fn.endswith('.py'):\n"
+        "            continue\n"
+        "        rel = os.path.relpath(os.path.join(dp, fn), cwd)\n"
+        "        for i, ln in enumerate(open(os.path.join(dp, fn), encoding='utf-8').read().splitlines(), 1):\n"
+        "            if 'BAD' in ln:\n"
+        "                res.append({'ruleId': 'R1', 'level': 'warning', 'message': {'text': 'no'}, 'locations': [{'physicalLocation': {\n"
+        "                    'artifactLocation': {'uri': (std + '/' + rel).lstrip('/')}, 'region': {'startLine': i, 'endLine': i}}}]})\n"
+        "json.dump({'version': '2.1.0', 'runs': [{'tool': {'driver': {'name': 'Fake'}}, 'results': res}]},\n"
+        "          open(os.path.join(outdir, 'w.sarif'), 'w'))\n",
+        encoding="utf-8")
+    _csg_declare(root, [f"{sys.executable} {fake} {{LINT_SARIF_DIR}}"], ext="py")
+    (root / "src").mkdir()
+    (root / "src" / "old.py").write_text("BAD = 1\nBAD = 2\n", encoding="utf-8")
+    (root / "src" / "我 的.py").write_text("x = 1\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-m", "base")
+    base = git("rev-parse", "HEAD").stdout.strip()
+    (root / "src" / "我 的.py").write_text("x = 1\nBAD = 3\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-m", "加一條")
+    v = m._lint_new_verdict(root, f"{base}..HEAD")
+    got = sorted((c["file"], c["line"]) for c in v.get("new") or [])
+    check("S4 整專案檢查:既有的兩條不算新增,新增的那一條檔名是專案相對路徑(含空白與中文)",
+          v.get("blocked") is True and got == [("src/我 的.py", 2)], f"{got} {str(v)[:400]}")
+    # 沒有新增的提交:乾淨
+    (root / "README.txt").write_text("hi\n", encoding="utf-8")
+    (root / "src" / "new.py").write_text("y = 1\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-m", "沒有新告警")
+    v2 = m._lint_new_verdict(root, "HEAD~1..HEAD")
+    check("S4 整專案檢查:沒有新增告警的提交是乾淨(舊的三條兩版對得上)", v2.get("status") == "clean", str(v2)[:400])
 
 
 def t_lint_new_csv_separator_path():

@@ -19,7 +19,7 @@ summary: |-
   FLOW:偵測 diff 涉及棧(去點副檔名對 .lumos/lint.json key)→ 跑該棧宣告的 lint 指令(各輸出 SARIF、per-command temp)→ 解析合併 SARIF → 對齊則過濾到 diff 觸及行/非對齊降級全收 → 併進 pitfalls --diff manifest 餵 reviewer/code-loop
   KEY:核心定位——lumos 只解 SARIF 一種格式(stdlib json)、不內建任何棧規則、不裝/管 linter;規則庫讓給社群 linter(composition over invention);例外(2026-11-02):新增告警閘另有一個內建來源——測試防竄改比對的 tq/ 規則,規則與判法在 [[Systems/test-guard]];兩種指紋算法並存(社群工具的告警用規則、檔名、片段,作弊候選用規則、檔名、函式身分加那條規則的細節、第幾個,不帶行號,細節在 [[Systems/test-guard]]),而且 lint_new.gate 設 off 時比對照樣在背後跑、有候選或比對出錯時留帳(既有的檢查工具那一半 off 照舊不跑)(2026-11-03 規格閘紅燈版的候選身分另帶紅燈版 token 與子規則名,見 [[Systems/test-guard]])
   KEY:向後相容(回歸釘)——無 .lumos/lint.json → regex-only 輸出 byte-for-byte 不變、不加 lint_ran/lint_skipped 鍵;config=None 走既有 return 早退,manifest shape 不動
-  KEY:uri 正規化(KDS tracer 坐實 detekt 吐絕對 file:///)——剝 file:// + urllib.parse.unquote + 有 uriBaseId 拼 run.originalUriBaseIds[base] + 僅 isabs 才 os.path.relpath(repo_root)(相對 uri 直用,避免 ../.. 誤 drop) + 反斜線轉正斜線
+  KEY:uri 正規化(KDS tracer 坐實 detekt 吐絕對 file:///)——剝 file:// + urllib.parse.unquote + 有 uriBaseId 拼 run.originalUriBaseIds[base] + 僅 isabs 才 os.path.relpath(repo_root)(相對 uri 直用,避免 ../.. 誤 drop;例外是開頭正好等於樹的絕對路徑少了開頭斜線的位置,還原成相對路徑,見本篇 SwiftLint 那行 PITFALL) + 反斜線轉正斜線
   KEY:runner 承重——per-command tempfile.mkstemp + shlex.quote 注入 {LINT_SARIF_OUT} + Popen(shell=True,cwd=repo_root,start_new_session=True) communicate(timeout=LINT_CMD_TIMEOUT=180) 逾時 os.killpg 整組 + finally os.unlink;rc≠0 且無可解析 SARIF 才算失敗記 lint_skipped(detekt 333 issues exit 非零仍產 SARIF)
   KEY:SQL/T-SQL 橋接——sqlfluff(無原生 SARIF)經 `lumos sqlfluff-sarif`(讀 --format json → SARIF v2.1)進 lint-adapter;專案 .lumos/lint.json 的 sql 棧宣告(Landmark 65 .sql 真機驗)。Dapper 的 C# 內嵌 SQL 非檔案、linter 看不到(天花板)
   KEY:SARIF v1.0 也支援(2026-07-05,dotnet/Roslyn ErrorLog 預設吐 v1:tool.name/resultFile.uri/message 字串;version 欄位判別 v1/v2.1)+ linter console 輸出 DEVNULL 隔離(dotnet 警告走 stdout,不可污染 --json;Landmark 真機暴露)
@@ -52,6 +52,7 @@ summary: |-
   WHY:放行檔的分類再多一類——指紋 contract: 開頭的是介面契約差異閘的放行,_lint_waivers_split 回第五份、加在最後(前四份順序不動,叫 [3] 取秘密掃描那份的地方照舊對);健檢條數、AI 放的還沒人看過、--list 都跟新增告警分開數;lint-waive --ack --all 跳過它(跟 secret: 一樣要逐筆標),放行前問的那一句與成功那行講介面契約,放行事件多一類 scope contract-diff [出處:[[Projects/CSharp介面契約差異閘_計劃]] 範圍 5 與要人裁第 9 項] [因:混在新增告警那一類會被整批標成看過、被問成「這條新增告警」;放行次數要能數,撤除條件才判得了] [不選:另開放行檔;--ack --all 一起標] [test:t_contract_diff_waiver_bucket] [test:t_lint_waive_ack_all_skips_secret]
   PITFALL:只改 C# 測試檔(標略過、斷言改成自己比自己)的範圍 lint-new 回乾淨,不講作弊比對沒比過 C#;現在 --diff 模式狀態不是 off 就照 test-guard 同一支判斷印「作弊比對只看 Kotlin/Java 與有測試屬性的 C# 測試檔,沒比過它們」並列檔名(有測試屬性的 .cs 由 _tg_cs_compared 扣掉),結束碼不變 [出處:[[Issues/CSharp測試被動手腳新增告警閘回乾淨也不講沒比過]]] [根因:cmd_lint_new 沒叫 _unseen_files 與 _unseen_guard_lines] [test:t_lint_new_says_cs_tests_not_compared]
   PITFALL:改動前後兩版帶同一條建置錯誤(例如還原不了套件)時互相抵掉,lint-new 只說「沒有報告涵蓋它」、歸成刻意不查;現在沒被涵蓋那一邊有 error 級建置錯誤時,原因接上前三條錯誤與命令輸出最後一行(消毒過),unchecked_kind 改 failed [出處:[[Issues/新增告警閘兩版都建置失敗時只說沒檢查到]]] [根因:比差集前沒讀建置錯誤,_lint_project_uncovered 只有兩句寫死的話] [test:t_lint_new_both_sides_build_failed_says_so]
+  PITFALL:SwiftLint 把檔案位置寫成絕對路徑少了開頭斜線,兩版告警對不起來:error 級的舊告警全算新增而誤擋,warning 級的整批被丟掉、真的新增也判成乾淨 [出處:Projects/閘認回少了開頭斜線的檔案位置_計劃 2026-12-18 用 SwiftLint 0.65.1 實測] [根因:工具在真實路徑落在 /private 底下的樹(macOS 暫存位置都是)、或收到經過符號連結的檔名時這樣寫;報告格式上它是合法的相對位置,閘就當成相對路徑] [修法:檔名還原那一支認樹的絕對路徑拿掉開頭斜線的字面、真實、拿掉 /private 三種寫法;樹裡真的有那支檔就不還原] [test:t_lint_new_slashless_locations_same_verdict]
 verified_by:
   - "[[Verification/2026-07-04_pitfalls-lint-adapter]]"
   - "[[Verification/2026-07-05_csharp-landmark-verify]]"
@@ -147,7 +148,7 @@ about_code:
   - **補救量過沒用**:讓快照帶上 `pubspec.yaml` 與 `.dart_tool` 連結,外部套件(例如 collection)解析得到了,但專案自己其他檔的引用(`package:自己/…` 或相對路徑)照樣找不到,假錯誤照樣出來——而 Flutter 專案幾乎每支檔都會引用自己專案的其他檔。真要收編譯錯誤得靠「比對時放整份原始碼」,那是改所有語言共用的閘、專案越大越慢。
   - 回頭條件:第一個真 Flutter 專案接進來時,量一次 CI 有沒有跑建置/`flutter analyze`、這道閘漏掉的編譯錯誤有沒有在 CI 被接住;沒有 CI 建置的專案要另外評估放整份原始碼。
 REVISIT:2026-12-14 還沒有真 Flutter 專案接進來的話,重看 Dart 這道閘該不該補整份原始碼(看有沒有人因為編譯錯漏進主線而回報)
-- **路徑交給適配器的共用正規化**(代碼審 r1 架構對齊席:原本橋接層自己另寫一套):轉換器原樣放 dart 回報的絕對路徑;共用正規化這次補上「字面算不進專案時,兩邊換成真實路徑再算一次」——macOS 暫存目錄是符號連結(`/var` → `/private/var`),只比字面會算出一串 `../`。這條補在共用層,所有回報絕對路徑的工具都受益。
+- **路徑交給適配器的共用正規化**(代碼審 r1 架構對齊席:原本橋接層自己另寫一套):轉換器原樣放 dart 回報的絕對路徑;共用正規化這次補上「字面算不進專案時,兩邊換成真實路徑再算一次」——macOS 暫存目錄是符號連結(`/var` → `/private/var`),只比字面會算出一串 `../`。這條補在共用層,所有回報絕對路徑的工具都受益。同一支函式另認一種看起來像相對路徑的寫法:位置的開頭正好是「樹的絕對路徑拿掉開頭斜線」(字面、真實路徑、兩者拿掉開頭 /private 的寫法都算)時還原成相對樹的路徑;樹裡真的有一支檔的相對路徑就是那一整串時照原樣。SwiftLint 會這樣寫,為什麼與量到什麼見 [[Projects/閘認回少了開頭斜線的檔案位置_計劃]]。
 - **冒煙檢查跟閘對齊**(代碼審 r1 整合席實測):`lumos lint-check --smoke` 原本把 `{LINT_FILES}` 字面原樣送出,讀不懂就失敗的工具會被判「跑不動」——照文件接好的 Dart 宣告驗收時現場翻紅。改成換成專案裡真的有的那個棧的檔(取前三支,還沒 git add 的也算)。
 - **實跑**:Dart 3.13.3,臨時專案裡舊函式已有一個沒用到的變數、新函式再加一個——閘只擋新的那條;把 dart 拿出 PATH,閘判「環境不可用」而不是乾淨。
 - **測試**:轉換與讀不懂的各種形狀 [test:t_dart_sarif_bridge];閘那一層用假的 dart(照真 dart 的輸出形狀)走完整條,CI 沒有 dart 也跑得到 [test:t_dart_gate_with_fake_analyzer];冒煙換檔(含還沒 git add 的檔,r2 修正差異席) [test:t_lintcheck_smoke_fills_lint_files]。
