@@ -680,11 +680,8 @@ grep -rnE 'test:[^]]*\.[^]]*\]' docs/<專案的知識圖譜>/
 
 ## 審查常挑的三類（對照 lumos 審查帳）
 另寫一套、路徑包含、JSON 沒驗形狀三類的 C# 寫法與機檢對照在 `analyzer-recipe.md`〈審查常挑的三類〉([[Projects/審查發現收成檢查規則_計劃]])。
-
 ### 什麼情況該記
-只看程式碼就能判斷對錯、寫得出壞例與好例的問題，出現一次就記（審查、有人當場糾正、上線或 CI 才抓到都算）：`lumos finding-rules note cancellation --lang csharp --ref <出處> --bad <壞例> --good <好例> --by <誰>`（不是審查發現的加 `--from 糾正|上線|CI`）。
-例：`await db.SaveChangesAsync();` 對 `await db.SaveChangesAsync(ct);`。業務規則、喜好、已有 lint 會抓的用 `--skip` 記理由。條件全文：`lumos-code-loop` 的 `reference.md`〈什麼情況該記〉。
-
+只看程式碼就能判斷對錯、寫得出壞例與好例的問題，出現一次就記（審查、有人當場糾正、上線或 CI 才抓到都算）：`lumos finding-rules note cancellation --lang csharp --ref <出處> --bad <壞例> --good <好例> --by <誰>`（不是審查發現的加 `--from 糾正|上線|CI`）。例：`await db.SaveChangesAsync();` 對 `await db.SaveChangesAsync(ct);`。業務規則、喜好、已有 lint 會抓的用 `--skip` 記理由。條件全文：`lumos-code-loop` 的 `reference.md`〈什麼情況該記〉。
 ## 審查鏡頭（code-loop 用）
 
 「對照 csharp-idioms R1–R12 逐條掃 diff；finding 必須引用條號（如『違反 R1：`GetActivitiesAsync` 三個各自建連線的查詢串聯等待』），並確認 R1 的共享資源前提；引用不出條號的風格意見不要標。」
