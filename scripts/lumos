@@ -4606,6 +4606,10 @@ def run_doctor(env: Env, strict: bool, color: bool, suggest=False, ci=False, ver
         _kt_unwired = _kt_lint_unwired(_vault_repo_root(env), _lf)
         if _kt_unwired:
             warn([], f"{_KT_LINT_UNWIRED}:{_KT_LINT_WHY}:", _kt_lint_advice())
+        # Swift 專案沒有 swift 宣告(Projects/iOS新增告警接SwiftLint_計劃):跟 Kotlin 那則各自獨立判,不接在 eslint 那段之後當否則
+        _sw_unwired = _swift_lint_unwired(_vault_repo_root(env), _lf)
+        if _sw_unwired:
+            warn([], f"{_SWIFT_LINT_UNWIRED}:{_SWIFT_LINT_WHY}:", _swift_lint_advice())
         if _lint_hits:
             # 專案根目錄已經有 linter 設定、只是 lumos 沒接上(2026-10-15 [[Projects/前端框架從vue分出_計劃]] W7):
             # 不再說「沒有接 linter」,改說看到了哪個、印可貼的宣告範本。仍是提醒、不計 issues。
@@ -4614,8 +4618,8 @@ def run_doctor(env: Env, strict: bool, color: bool, suggest=False, ci=False, ver
                      f"專案裡有 {_tool} 設定({'、'.join(_names)}),但 lumos 還沒接上它(.lumos/lint.json 不存在)——代碼審看不到它的告警:",
                      "接法三步:①裝 @microsoft/eslint-formatter-sarif(eslint 輸出 SARIF 用)②把下面這份存成 .lumos/lint.json "
                      "③跑 lumos lint-check --smoke 驗它真的跑得動。範本:\n" + _tpl)
-        elif not _lfv["declared"] and _kt_unwired:
-            pass   # 上面 Kotlin 那則已講具體的哪兩樣沒接與範本,不再疊通用的「沒有接 linter」
+        elif not _lfv["declared"] and (_kt_unwired or _sw_unwired):
+            pass   # 上面 Kotlin 或 Swift 那則已講具體的哪樣沒接與範本,不再疊通用的「沒有接 linter」
         elif not _lfv["declared"]:
             # ★2026-08-29 誠實化★:原本這裡印綠勾「未宣告跳過」——等於恭喜你沒接 linter。
             # 沒接的後果是實的:代碼審完全看不到任何 linter 告警,那些本來最便宜就能抓到的
@@ -44297,7 +44301,7 @@ _LINT_STACK_ADVICE = {
     "python": "Python 用 ruff 輸出 SARIF;照 python-idioms 技能的接線表",
     "node": "Node/TS 用 eslint 加 @microsoft/eslint-formatter-sarif;照 node-idioms 技能",
     "playwright": "Node/TS 用 eslint 加 @microsoft/eslint-formatter-sarif;照 node-idioms 技能",
-    "swift": "Swift 用 SwiftLint --reporter sarif;照 swift-idioms 技能",
+    "swift": "Swift 用 SwiftLint;接法照 swift-idioms 技能的〈檢查閘接法〉",
     "dart": "Dart 用 dart analyze 加 lumos dart-sarif;照 dart-idioms 技能",
     "java": "Java 用 PMD 或 Checkstyle;照 java-idioms 技能",
     "kotlin": "Kotlin 用 detekt 加 ast-grep 規則包;照 kotlin-idioms 技能",
@@ -44886,6 +44890,7 @@ def _init_additive_setup(root: Path):
     _init_config_skeleton(root)
     _init_lint_hint(root)
     _init_kt_lint_hint(root)
+    _init_swift_lint_hint(root)
 
 
 # 專案根目錄看得到的 linter 設定檔 → 可貼的 .lumos/lint.json 範本(2026-10-15 [[Projects/前端框架從vue分出_計劃]] W7)。
@@ -44953,15 +44958,63 @@ def _kt_lint_unwired(root, lf=None):
     不分 Android 與非 Android:detekt 與規則包的通用規則對純 Kotlin 專案一樣適用,提醒寧可多講。
     不算:工具鏈本體(kt 檔是規則包的壞例樣本)、任一支宣告檔不是合法 JSON(健檢 F 段另一則會講,這裡不疊一句)。
     lf:呼叫端已經讀過的 _lint_load_and_validate(root) 結果(健檢 F 段),不給就自己讀。"""
+    return _lint_stack_unwired(root, "kt", ".kt", lf)
+
+
+def _lint_stack_unwired(root, key, ext, lf=None):
+    """「這個 repo 有某種副檔名的原始碼、兩支宣告檔卻都沒有那個鍵」的共用判斷(Kotlin 與 Swift 兩則沒接提醒共用;
+    Projects/iOS新增告警接SwiftLint_計劃 範圍 1)。key:宣告檔的副檔名鍵;ext:_stack_ext_counts 數的副檔名(帶點)。
+    不算:工具鏈本體、任一支宣告檔不是合法 JSON(健檢 F 段另一則會講,這裡不疊一句)。
+    lf:呼叫端已經讀過的 _lint_load_and_validate(root) 結果(健檢 F 段),不給就自己讀。"""
     if not root or _is_toolchain_repo(root):
         return False
     lf = lf if lf is not None else _lint_load_and_validate(root)
     pj = lf.get("project") or {}
     if lf["parse_error"] or pj.get("parse_error"):
         return False
-    if any(isinstance(c, dict) and "kt" in c for c in (lf.get("config"), pj.get("config"))):
+    if any(isinstance(c, dict) and key in c for c in (lf.get("config"), pj.get("config"))):
         return False
-    return bool(_stack_ext_counts(root).get(".kt"))
+    return bool(_stack_ext_counts(root).get(ext))
+
+
+# Swift 專案沒接 SwiftLint 宣告的提醒(Projects/iOS新增告警接SwiftLint_計劃):init 收尾與健檢 F 段共用這幾句;命令整個工具鏈只存這一份
+_SWIFT_LINT_UNWIRED = "SwiftLint 沒接"
+_SWIFT_LINT_WHY = "看到 Swift 程式碼,但 .lumos/lint-project.json 沒有 swift 宣告,推送前的新增告警閘看不到 Swift 告警"
+_SWIFT_LINT_TEMPLATE_HOME = "swift-idioms 技能的〈檢查閘接法〉"
+# 走整專案宣告、在取出的整棵樹裡跑:設定檔的排除與只納入怎麼寫都跟直接跑一致(逐檔宣告點名快照路徑,相對樣式會對不上)。
+# --lenient:SwiftLint 的 error 級不是編譯錯誤;不降級的話規則一調嚴,沒改到的檔的舊違規會被閘當成連帶的編譯錯誤擋下。
+# --no-cache:每次取出的樹路徑都不同,快取用不到、只會越積越多
+_SWIFT_LINT_TEMPLATE_CMD = "swiftlint lint --quiet --lenient --no-cache --reporter sarif --output {LINT_SARIF_DIR}/swiftlint.sarif"
+
+
+def _swift_lint_unwired(root, lf=None):
+    """這個 repo 有 .swift 檔、兩支宣告檔都沒有 swift 鍵 → True。根目錄的 Package.swift 也算一支;
+    Flutter 與 React Native 專案 ios 資料夾裡的 .swift 也會算到(提醒寧可多講,不計問題數)。"""
+    return _lint_stack_unwired(root, "swift", ".swift", lf)
+
+
+def _swift_lint_template():
+    """健檢 F 段印的可貼 .lumos/lint-project.json:swift 鍵底下一條 SwiftLint 命令。"""
+    import json as _j
+    return _j.dumps({"swift": [_SWIFT_LINT_TEMPLATE_CMD]}, ensure_ascii=False, indent=2)
+
+
+def _swift_lint_advice():
+    """健檢 F 段 Swift 沒接那則的建議:三步加範本。"""
+    return (f"接法三步:①裝 SwiftLint(brew install swiftlint);專案內附了 scripts/lumos 的先跑 lumos update,舊版看不到 SwiftLint 的告警、會一直說乾淨"
+            f"②把下面這份存成 {_LINT_PROJECT_REL}(不是 .lumos/lint.json;已經有的話把 swift 這一鍵併進去);專案有 .swiftlint.yml 的先提交它,沒提交的設定閘不會用"
+            "③在一支已提交、不在測試資料夾的 .swift 檔加一個直接跑 swiftlint 會報的寫法(例:try!),不要提交,跑 lumos lint-new --diff \"HEAD..$(git stash create)\" 看有沒有擋,看完把加的刪掉。"
+            f"設定檔引用別份設定的要多驗一次,怎麼驗與已知的洞看 {_SWIFT_LINT_TEMPLATE_HOME}。範本:\n"
+            + _swift_lint_template())
+
+
+def _init_swift_lint_hint(root):
+    """init 收尾:Swift 專案沒有 swift 宣告(_swift_lint_unwired)時印一行提醒,指令另起一行。同樣不寫宣告檔(理由同 _init_lint_hint)。"""
+    if not _swift_lint_unwired(root):
+        return
+    print(f"  ⚠ {_SWIFT_LINT_UNWIRED}:{_SWIFT_LINT_WHY};init 不替你寫宣告(工具沒裝時宣告會讓健檢一直唸)。"
+          f"接法在 {_SWIFT_LINT_TEMPLATE_HOME},健檢 [F] 段會印一份可貼的範本:")
+    print("    lumos doctor")
 
 
 def _kt_lint_template():
