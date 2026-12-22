@@ -106,7 +106,7 @@ WHY:毫秒類第一版只提醒 [出處:2026-10-25 Enzo 選「毫秒類先只提
    - 時間預算:整道 60 秒,每次 git 拿剩下的時間(照安全證據閘 `_SECEV_BUDGET_SEC` 與 `_secev_git_left` 的做法);推送前算指紋的 `git ls-tree` 帶 pathspec,只列 `app_dirs` 與驗收素材,不列整個 repo。用完預算→擋,訊息說是逾時與怎麼關掉一次。
    - 每次跑這道(過或擋都算),只要被推送提交的紀錄裡有還沒人看過的 AI 放行,就多印一行「提醒:有 N 筆 AI 放行還沒人看過」與看的指令;按功能放行時另印「提醒:按功能放行…」那一行。兩行都以「提醒」開頭:pre-push 在放行路徑只轉印含「提醒」等字的行,不這樣寫真的 git push 時就看不到。兩行由 `_cl_say_e2e_notes` 印,接在放行與擋下共用的尾段 `_cl_say_tail`(放行時 `_cl_say_ok_extras` 另印一行判定結果);`_codeloop_guard_verdict` 每次呼叫重置新加的 `last_e2e`。
    - 治理帳(閘名 `android-e2e`,不進本機帳清單 `_GOV_LOCAL_PAIRS`,跟安全證據一樣進版控帳):擋下記 `blocked`(帶 hard)、按功能放行記 `passed-by-feature`、環境變數關掉記 `skipped-env`、偵測到 CI 而沒判記 `ci`、放行記 `waived`。
-   - 位置與接線:跟安全證據判定一樣排在所有放行早退之前;擋下種類 `android_e2e`,接進 `_cl_say_block`、`_codeloop_kg_finish` 的明細、pre-push 的擋下原因對照表 `pp_cl_reason` 與逃生路那段文字;對照表句子的正本在 [[Projects/推送前一次列出全部擋下原因_計劃]]〈做法〉5,測試檔的 `_PPC_KIND_SENTENCES` 一起加,兩支守衛測試(對照表對 lumos、句子對計劃)抽種類名的樣式改成收數字(`android_e2e` 有個 2)、「五句」改「六句」,計劃正本那行的標記字一起改(改測試檔要 Enzo 簽章);擋下訊息不得含 pre-push 用來記逃逸帳的那兩串字。ci.yml 的擋下說明不加這一種(CI 不跑這道)。
+   - 位置與接線:跟安全證據判定一樣排在所有放行早退之前;擋下種類 `android_e2e`,接進 `_cl_say_block`、`_codeloop_kg_finish` 的明細、pre-push 的擋下原因對照表 `pp_cl_reason` 與逃生路那段文字;對照表句子的正本在 [[Projects/推送前一次列出全部擋下原因_計劃]]〈做法〉5,測試檔的 `_PPC_KIND_SENTENCES` 一起加,兩支守衛測試(對照表對 lumos、句子對計劃)抽種類名的樣式改成收數字(`android_e2e` 有個 2)、「五句」改「六句」,計劃正本那行的標記字一起改(改測試檔要 Enzo 簽章);擋下訊息不得含 pre-push 用來記逃逸帳的那兩串字。ci.yml 的擋下說明不加這一種(CI 不跑這道)。(2026-12-20 起:擋下句子只在 lumos 的 `_CL_KIND_SAY`,新加一種擋下就補那份表;守衛是 `t_cl_kind_say_covers_reason_kinds`,掛鉤的 `pp_cl_reason`、計劃裡的句子正本與上面講的測試都已拆,見 [[Projects/拆掉推送掛鉤配舊版lumos的相容_計劃]]。)
    - tag 推送只跑安全證據,這道不跑(見 REVISIT)。
 5. 放行 `lumos android-e2e waive <指紋> --commit <提交> --note "<理由>"`(擋下訊息印的就是這一行;指紋只收完整 64 碼,縮寫回 2、不新建紀錄;不帶指紋時算 HEAD 的、並把算到的完整指紋印出來):
    - 理由去掉空白後至少 10 個字。
@@ -135,7 +135,7 @@ WHY:毫秒類第一版只提醒 [出處:2026-10-25 Enzo 選「毫秒類先只提
 - 新子命令 `lumos android-e2e`(judge、waive)與它的家 `Systems/android-e2e-acceptance`(新開;code-loop check 那一道的細節也寫在這裡,跟安全證據閘、表態閘各有自己的家一樣)。
 - `code-loop check` 多一道判定:[[Systems/pitfalls-code-loop]] 只加一行連結,不寫細節。
 - `lumos macrobench`:讀設定那支函式加 `e2e` 段的格式檢查、接受只有 `e2e` 段的設定檔;加 `--results-dir`(設定沒有 `results_dirs` 也能跑):寫進 [[Systems/macrobenchmark-adapter]],那篇另補一句「`e2e` 段由 Systems/android-e2e-acceptance 負責」。
-- pre-push 的擋下原因對照表與逃生路文字:寫進它們的家 [[Systems/bound-tests-gate]];對照表句子同步改 [[Projects/推送前一次列出全部擋下原因_計劃]]〈做法〉5 的正本(含標記字「五句」改「六句」)與測試檔的 `_PPC_KIND_SENTENCES`,兩支守衛測試抽種類名的樣式改成收數字。ci.yml 不改。
+- pre-push 的擋下原因對照表與逃生路文字:寫進它們的家 [[Systems/bound-tests-gate]];對照表句子同步改 [[Projects/推送前一次列出全部擋下原因_計劃]]〈做法〉5 的正本(含標記字「五句」改「六句」)與測試檔的 `_PPC_KIND_SENTENCES`,兩支守衛測試抽種類名的樣式改成收數字。ci.yml 不改。(2026-12-20 起已拆,見 [[Projects/拆掉推送掛鉤配舊版lumos的相容_計劃]])
 - 治理帳已知閘名 `_KNOWN_GATES` 加 `android-e2e`;`lumos doctor` 與開場提示列出沒人看過的 AI 放行(開場那行由開場掛鉤印,不進 `lumos enforcement`)。
 - 共用函式:歸屬判斷與指紋範圍判斷從 `_e2e_changed_features`、`_e2e_fingerprint` 抽出來,三處共用;`_e2e_fingerprint` 加 pathspec 與「這一端缺 `app_dirs` 項目當空的」選項。
 - `_confirm_tty`:加 `stdin_timeout` 選項,waive 與 `--ack` 用它讓標準輸入是終端那條路也逾時;`LUMOS_TTY_TIMEOUT` 寫成負數、NaN 時用預設。

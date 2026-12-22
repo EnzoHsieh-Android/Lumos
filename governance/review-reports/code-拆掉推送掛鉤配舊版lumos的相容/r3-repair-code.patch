@@ -1,0 +1,100 @@
+diff --git a/scripts/lumos b/scripts/lumos
+index 2a2424084..48a762242 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -46187,21 +46187,23 @@ def cmd_init(name=None, force=False, with_hooks=True, no_pull=False, allow_stale
+     print("    lumos doctor                  # 健檢")
+     if with_hooks:
+         print("  (已裝 pre-commit/pre-push 閘:改 code 沒更新圖譜會被擋)")
+     return 0
+ 
+ 
+ def _vault_in(d: Path, all_candidates=False):
+     """d 之下是否有 vault: docs/*-knowledge 或 docs/knowledge(專案佈局),
+     或 d 本身就是 vault root(standalone,如核心 repo:有 MOC/ + Verification|Systems)。
+     預設回第一個符合的(照上面的順序);all_candidates=True 回全部符合的清單(同一順序,可能為空)——
+-    security list 要「同層不只一個就報錯、不猜」,候選規則只在這裡一份(代碼審 r1 架構對齊席)。"""
++    security list 要「同層不只一個就報錯、不猜」(代碼審 r1 架構對齊席)。
++    同一組候選規則另有兩處照抄:find_vaults(往下找多個 vault)與推送前掛鉤的 have_vault(bash,不為了共用多開一次 python);
++    改這裡要一起改,掛鉤那份由 t_prepush_standalone_vault_runs_gates 逐個候選實跑守著。"""
+     cands = []
+     docs = d / "docs"
+     if docs.is_dir():
+         cands += [sub for sub in sorted(docs.iterdir()) if sub.is_dir() and sub.name.endswith("-knowledge")]
+         if (docs / "knowledge").is_dir():
+             cands.append(docs / "knowledge")
+     # standalone vault root(核心 repo 等):MOC/ + (Verification/ 或 Systems/)
+     if (d / "MOC").is_dir() and ((d / "Verification").is_dir() or (d / "Systems").is_dir()):
+         cands.append(d)
+     if all_candidates:
+@@ -87084,20 +87086,36 @@ def _push_summary_other_lines(others):
+         if st == "passed":
+             say.append(f"  ✓ {name}:沒擋")
+         elif st == "skipped":
+             why = _esc_clean(";".join(ws), 200)
+             say.append(f"  \u2013 {name}:這次沒檢查{f'({why})' if why else ''}")
+         else:
+             say.append(f"  ? {name}:沒留下結果")
+     return say
+ 
+ 
++def _push_summary_blocked_lines(blocked, n, gates, lost, refs):
++    """有擋下時開頭那一段 → 文字行清單:標題、裁判簽名提示、逐筆擋下(代碼審四欄行的一句照 _CL_KIND_SAY 換成句子;
++    推了不只一個 ref 才標 ref)、有筆數沒寫進暫存檔時那一句。從 cmd_push_summary 拆出來只為壓複雜度,行為不變。"""
++    say = ["", f"══ 這次推送共有 {n} 筆擋下({len(gates)} 道閘)══"]
++    if "anchor" in gates:
++        say.append(_PUSH_SUMMARY_ANCHOR_NOTE)
++    for i, (_st, g, r, w, four) in enumerate(blocked, 1):
++        if four and g == "code-loop":
++            w = _CL_KIND_SAY.get(w, _CL_KIND_SAY_DEFAULT)
++        ref = f" [{_esc_clean(r, 200)}]" if refs > 1 and r else ""
++        say.append(f"  {i}. {_esc_clean(g, 40)}{ref}:{_esc_clean(w, 200)}")
++    if lost > 0:
++        say.append(f"  共 {n} 筆擋下,其中有 {lost} 筆的原因沒寫進暫存檔,細節看上面各段。")
++    return say
++
++
+ def cmd_push_summary(repo, blocks_file, count, refs):
+     """lumos push-summary --blocks-file <檔> --count <N> --refs <推送行數>:推送前掛鉤在全套測試之前統一判的那一刻叫它
+     (Projects/推送前一次列出全部擋下原因_計劃〈做法〉3;Projects/拆掉推送掛鉤配舊版lumos的相容_計劃〈範圍〉2)。
+     ★它不決定擋不擋★:掛鉤只看自己記在記憶體裡的筆數;這裡只負責讓人一眼看到每一道閘的結果、讓撤除條件數得到。
+     只收掛鉤寫的那一種檔(四欄,或舊掛鉤的三欄,見 _push_summary_rows),不是一個任意寫帳的入口。
+     - 有擋下(N > 0):印「這次推送共有 N 筆擋下(M 道閘)」、逐筆一行,再接「其他閘」一段(表上每一道沒擋下的閘一行:沒擋、
+       這次沒檢查帶原因、沒留下結果),記一筆 prepush-summary 治理帳。N 以 --count 與檔裡 blocked 行數取大;N、M、遺失筆數、
+       帳的閘名清單都只數 blocked。檔裡一行四欄都沒有(全是舊掛鉤寫的)時不印「其他閘」——舊掛鉤不記沒擋的閘。
+     - 沒擋下(N = 0):只印一行「全套測試之前 K 道閘沒有擋下(…)」,不記帳;檔讀不到、是空的、或一行四欄都沒有時改印一句
+       「全套測試之前沒有閘留下結果」(不能把沒結果講成沒擋下)。
+@@ -87123,32 +87141,21 @@ def cmd_push_summary(repo, blocks_file, count, refs):
+     n = max(count, len(blocked))
+     if n == 0:
+         if not any4:
+             # 擋下檔讀不到、是空的、或一行四欄都沒有:沒有任何一道閘留下結果,不能講成「12 道閘沒有擋下」(那會把沒結果講成沒擋)
+             print("全套測試之前沒有閘留下結果(擋下暫存檔讀不到,或裡面沒有一行認得的結果)", file=sys.stderr)
+             return 0
+         print(_push_summary_quiet_line(status), file=sys.stderr)
+         return 0
+     gates = list(dict.fromkeys(g for _st, g, _r, _w, _f in blocked))
+     lost = n - len(blocked)
+-    say = []
+-    say.append("")
+-    say.append(f"══ 這次推送共有 {n} 筆擋下({len(gates)} 道閘)══")
+-    if "anchor" in gates:
+-        say.append(_PUSH_SUMMARY_ANCHOR_NOTE)
+-    for i, (_st, g, r, w, four) in enumerate(blocked, 1):
+-        if four and g == "code-loop":
+-            w = _CL_KIND_SAY.get(w, _CL_KIND_SAY_DEFAULT)
+-        ref = f" [{_esc_clean(r, 200)}]" if refs > 1 and r else ""
+-        say.append(f"  {i}. {_esc_clean(g, 40)}{ref}:{_esc_clean(w, 200)}")
+-    if lost > 0:
+-        say.append(f"  共 {n} 筆擋下,其中有 {lost} 筆的原因沒寫進暫存檔,細節看上面各段。")
++    say = _push_summary_blocked_lines(blocked, n, gates, lost, refs)
+     others = [(g, st, ws) for g, (st, ws) in status if g not in gates]
+     say.extend(_push_summary_other_lines(others))
+     say.append("每一道怎麼處理看上面那一段;全套測試這次沒跑(便宜的閘先擋下了),修好之後重推會再從頭跑一次。")
+     print("\n".join(say), file=sys.stderr)
+     skipped_gates = [g for g, st, _ws in others if st == "skipped"]
+     extra = {"blocks": n, "gates_n": len(gates), "gates": gates, "refs": refs, "skipped": skipped_gates}
+     if lost > 0:
+         extra["lost"] = lost
+     _gate_event_or_warn(root, "prepush-summary", "blocked", f"推送前擋下 {n} 筆({len(gates)} 道閘)", hard=True, extra=extra)
+     return 0

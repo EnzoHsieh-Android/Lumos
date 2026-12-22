@@ -1,0 +1,940 @@
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index e453b138c1faa7905783c735a2f0162b984d395e..a62721d0d3cd99f645e81bd8488c0e32f6187cf2 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -98064,97 +98064,100 @@ def t_prepush_each_gate_blocks_alone():
+     """[S6] 全套之前的 9 道閘逐道各讓它單獨擋一次:掛鉤每次都回 1、全套沒被跑到、彙總列出那一道(1 筆、1 道閘),
+     而且排在它後面的閘照樣被叫(收集,不是遇錯就停)。
+     ①前置:沒有任何一道擋時,9 道都真的被叫到、跑到全套、rc0——不然「擋下時全套沒跑」可能只是假全套根本不會被叫。
+     翻紅釘:任一道的 pp_record_block 拿掉(擋下變成什麼都不記)→ 那一道 rc0、全套照跑而紅;
+     任一道改回 exit 1 → 那一道「後面的閘照樣被叫」紅;判斷點拿掉 → 全部「全套沒跑」紅。"""
+     print("t_prepush_each_gate_blocks_alone")
+     _need_src("scripts/hooks/pre-push")
+     root, base, head = _ppc_repo()
+     try:
+         stdin = f"refs/heads/main {head} refs/heads/main {base}\n"
+-        rc, lines, out = _ppc_run(root, stdin, FAKE_NEW="1")
++        rc, lines, out = _ppc_run(root, stdin)
+         called = {g: any(ln.startswith(p) for ln in lines) for g, p in (
+             ("anchor", "anchor verify"), ("doctor", "doctor --ci"), ("home", "home check"), ("note-shape", "note-shape"),
+             ("spec-gate", "spec-gate --push-check"), ("code-loop", "code-loop check --diff"), ("drift", "drift check"),
+             ("reread", "note-audit reread-check"))}
+         check("①前置:沒有一道擋 → 9 道(簽名檔那道是 git)都被叫到、跑到全套、rc0、不印彙總",
+               rc == 0 and all(called.values()) and "SUITE" in lines and _ppc_header(out) is None,
+               f"rc={rc} {called} {out[-400:]}")
+         bl = root / "governance" / "anchor-baseline.json"
+         for gate, env in _PPC_GATES:
+             if env is None:
+                 bl.write_text("{}\n\n", encoding="utf-8")
+-                rc, lines, out = _ppc_run(root, stdin, FAKE_NEW="1")
++                rc, lines, out = _ppc_run(root, stdin)
+                 _nh_git(root, "checkout", "--", "governance/anchor-baseline.json")
+             else:
+-                rc, lines, out = _ppc_run(root, stdin, FAKE_NEW="1", **env)
++                rc, lines, out = _ppc_run(root, stdin, **env)
+             rows = _ppc_rows(out)
+             check(f"②{gate} 單獨擋:回 1、全套沒跑、彙總 1 筆 1 道閘、列出 {gate}",
+                   rc == 1 and "SUITE" not in lines and _ppc_header(out) == (1, 1) and rows == [(gate, "")],
+                   f"rc={rc} rows={rows} head={_ppc_header(out)} {out[-500:]}")
+             check(f"③{gate} 擋下之後,排在最後的回頭重讀照樣被叫(收集)", any(ln.startswith("note-audit reread-check") for ln in lines),
+                   str(lines[-4:]))
+     finally:
+         _ppc_cleanup(root)
+ 
+ 
+ def t_prepush_multi_ref_blocks():
+     """[S14] 一次推兩個分支 ref、兩個都被每支檔有家擋:彙總兩筆(ref 欄有值)、閘數 1;推刪除照舊跳過、推 tag 照舊不跑代碼審判定,
+     不多記也不漏記。
+     翻紅釘:彙總不分 ref(同一道只記一筆)→ ①紅;ref 欄在多 ref 時不印 → ①紅;刪除不跳過 → ③多一筆紅;tag 跑了代碼審 → ④紅。"""
+     print("t_prepush_multi_ref_blocks")
+     _need_src("scripts/hooks/pre-push")
+     root, base, head = _ppc_repo()
+     try:
+         two = f"refs/heads/main {head} refs/heads/main {base}\nrefs/heads/main {head} refs/heads/feat {base}\n"
+-        rc, lines, out = _ppc_run(root, two, FAKE_NEW="1", FAKE_RCS="home:1")
++        rc, lines, out = _ppc_run(root, two, FAKE_RCS="home:1")
+         rows = _ppc_rows(out)
+         check("①兩個 ref 都被同一道擋 → 彙總 2 筆 1 道閘,ref 欄分別是兩個 ref",
+               rc == 1 and _ppc_header(out) == (2, 1) and rows == [("home", "refs/heads/main"), ("home", "refs/heads/feat")]
+               and "SUITE" not in lines, f"rc={rc} {rows} {out[-500:]}")
+         z = "0" * 40
+         dt = f"(delete) {z} refs/heads/old {base}\nrefs/tags/v1 {head} refs/tags/v1 {base}\n"
+-        rc, lines, out = _ppc_run(root, dt, FAKE_NEW="1", FAKE_RCS="home:1,code-loop:1")
++        rc, lines, out = _ppc_run(root, dt, FAKE_RCS="home:1,code-loop:1")
+         rows = _ppc_rows(out)
+         homes = [ln for ln in lines if ln.startswith("home check")]
+         check("②刪除+tag:每支檔有家只對 tag 那一行跑一次(刪除跳過)", len(homes) == 1, str(lines))
+         # 推 tag 一律跑安全證據那一支(code-loop:1 讓它也擋,記成 code-loop 一筆;舊 lumos 的探針已拆,
+         # Projects/拆掉推送掛鉤配舊版lumos的相容_計劃),這裡只看每支檔有家那一道刪除不記
+-        check("③彙總裡每支檔有家只有 tag 那一筆(刪除不記;非刪除的推送行只有一行,ref 欄不印)",
+-              rc == 1 and [r for r in (rows or []) if r[0] == "home"] == [("home", "")] and all(r[1] == "" for r in (rows or []))
+-              and _ppc_header(out) == (len(rows or []), len({r[0] for r in (rows or [])})), f"rc={rc} {rows} {out[-400:]}")
+-        check("④推 tag 照舊不跑代碼審判定(code-loop:1 也不會被記)",
+-              not any(ln.startswith("code-loop check --diff") for ln in lines) and ("code-loop", "refs/tags/v1") not in (rows or []),
+-              str(lines))
++        # 預期值寫死(不拿 rows 算出來的東西比 rows):推送行只有 tag 那一行(刪除不算),所以 ref 欄不印;
++        # 擋下兩筆、兩道閘:每支檔有家一筆、代碼審判定(安全證據那一道,tag 專用)一筆,順序照閘名表(每支檔有家在前)
++        check("③彙總恰好兩筆:每支檔有家(只有 tag 那一筆,刪除不記)與代碼審判定(安全證據),表頭 2 筆 2 道閘",
++              rc == 1 and rows == [("home", ""), ("code-loop", "")] and _ppc_header(out) == (2, 2), f"rc={rc} {rows} {out[-400:]}")
++        # ④ 的邏輯:推 tag 只跑安全證據那一道(--security-only),不跑分支用的 code-loop check --diff;
++        # 上面 ③ 的 code-loop 那一筆因此一定來自 --security-only 那一次,不是分支路徑
++        cl_calls = [ln for ln in lines if ln.startswith("code-loop check")]
++        check("④推 tag 照舊不跑代碼審判定(分支用的 --diff 那一次沒被叫),只叫一次 --security-only",
++              len(cl_calls) == 1 and "--security-only" in cl_calls[0] and "--diff" not in cl_calls[0], str(cl_calls))
+     finally:
+         _ppc_cleanup(root)
+ 
+ 
+ def t_prepush_block_survives_lost_record():
+     """[S15] code-loop check 回 1 但輸出沒有 LUMOS-BLOCKS: 行、那一行是空的、或 reason_kind 不在對照表 → 掛鉤照樣回 1、記一筆 code-loop;
+     擋下之後暫存檔寫不進去(暫存目錄在那一道跑的時候被刪掉)→ 掛鉤照樣回 1,彙總講明有幾筆原因沒寫進暫存檔。
+     翻紅釘:掛鉤只照 LUMOS-BLOCKS 解析出的筆數記(解析不到就不記)→ ①②紅;判斷點改看暫存檔有沒有內容 → ④紅;
+     寫暫存檔的 2>/dev/null 放回 >> 後面(開檔失敗的訊息擋不住)→ ④雜訊那條紅(代碼審 r1 邊界席 2)。"""
+     print("t_prepush_block_survives_lost_record")
+     _need_src("scripts/hooks/pre-push")
+     root, base, head = _ppc_repo()
+     try:
+         stdin = f"refs/heads/main {head} refs/heads/main {base}\n"
+         for label, line in (("沒有那一行", "NONE"), ("那一行是空的", "LUMOS-BLOCKS: "), ("reason_kind 不在對照表", "LUMOS-BLOCKS: weird_kind")):
+-            rc, lines, out = _ppc_run(root, stdin, FAKE_NEW="1", FAKE_RCS="code-loop:1", FAKE_CL_LINE=line)
++            rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="code-loop:1", FAKE_CL_LINE=line)
+             rows = _ppc_rows(out)
+             check(f"①code-loop 回 1、{label} → 掛鉤回 1、記一筆 code-loop、全套沒跑",
+                   rc == 1 and rows == [("code-loop", "")] and "SUITE" not in lines, f"rc={rc} {rows} {out[-400:]}")
+-        rc, lines, out = _ppc_run(root, stdin, FAKE_NEW="1", FAKE_RCS="code-loop:1", FAKE_CL_LINE="LUMOS-BLOCKS: weird_kind")
++        rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="code-loop:1", FAKE_CL_LINE="LUMOS-BLOCKS: weird_kind")
+         check("②對照表查不到的用通用句", "代碼審判定擋下(細節在上面)" in out, out[-400:])
+         check("③機讀那一行不印給人看", "LUMOS-BLOCKS:" not in out, out[-400:])
+-        rc, lines, out = _ppc_run(root, stdin, FAKE_NEW="1", FAKE_RCS="home:1", FAKE_RM_TMP_CMD="home")
++        rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="home:1", FAKE_RM_TMP_CMD="home")
+         check("④擋下那一道跑的時候暫存目錄被刪(暫存檔寫不進去)→ 照樣回 1、全套沒跑",
+               rc == 1 and "SUITE" not in lines, f"rc={rc} {lines[-3:]} {out[-500:]}")
+         check("④彙總講明有幾筆原因沒寫進暫存檔", "其中有 1 筆的原因沒寫進暫存檔" in out, out[-500:])
+         check("④暫存目錄被刪之後,掛鉤寫暫存檔失敗不印雜訊(沒有「No such file or directory」)",
+               "No such file or directory" not in out, out[-800:])
+     finally:
+         _ppc_cleanup(root)
+ 
+ 
+ def t_prepush_touched_file_write_fails_quietly():
+@@ -98165,21 +98168,21 @@ def t_prepush_touched_file_write_fails_quietly():
+     翻紅釘:把 pp_touched_file 的追加寫入改回 `>> "$_f" 2>/dev/null` → ②④紅;同檔別處寫成那種形狀 → ④紅。
+     掃描器翻紅釘(代碼審 r4,2026-10-14 實測):不切 ;、不切 ()、單引號不當引號、不掃 $(…) 裡面、雙引號裡的 $(…) 不另外處理、
+     不認 &> → 各自對應的 ④前置紅;&& 與單一 & 都不切 → ④前置紅(只拿掉 && 那個選項不會紅:單一 & 與 | 本來就會切開 && 與 ||);
+     掛鉤加 here-doc、帶 \\' 的 $'…'、$(…) 裡沒包組的寫檔 → ④紅。"""
+     print("t_prepush_touched_file_write_fails_quietly")
+     _need_src("scripts/hooks/pre-push")
+     root, base, head = _ppc_repo()
+     try:
+         z = "0" * 40
+         stdin = f"refs/heads/main {head} refs/heads/feat {z}\n"
+-        rc, lines, out = _ppc_run(root, stdin, FAKE_NEW="1", FAKE_RCS="home:1", FAKE_RM_TMP_CMD="push-range")
++        rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="home:1", FAKE_RM_TMP_CMD="push-range")
+         pr = [i for i, ln in enumerate(lines) if ln.startswith("push-range ")]
+         dr = [i for i, ln in enumerate(lines) if ln.startswith("doctor ")]
+         check("①前置:清單那支的 push-range 在圖譜健檢之前跑(暫存目錄就是在那一刻被刪的)、圖譜健檢沒拿到清單",
+               bool(pr) and bool(dr) and pr[0] < dr[0] and "--touched-from" not in lines[dr[0]], str(lines))
+         check("②追加寫入失敗不印開檔雜訊", "No such file or directory" not in out, out[-800:])
+         check("③後面的擋下照算(暫存目錄沒了,彙總只能講筆數)、掛鉤回 1、全套沒跑",
+               rc == 1 and "SUITE" not in lines and "這次推送共有 1 筆擋下" in out, f"rc={rc} {out[-400:]}")
+     finally:
+         _ppc_cleanup(root)
+     # 同族一次掃完:掛鉤裡「寫進檔案、丟掉 stderr」的重導向一律包成一組(不是只修被點名的那一處)
+@@ -98400,29 +98403,35 @@ def t_prepush_hook_api_mismatch_blocks():
+         return set(lines) <= {"python-path", "hook-api"} and not any(ln.split(" ")[0] in gates for ln in lines)
+     try:
+         stdin = f"refs/heads/main {head} refs/heads/main {base}\n"
+         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="old")
+         check("①舊 lumos(標準輸出空、回 2)→ 掛鉤回 1、講版本對不上、離開碼 2、沒有輸出、合上最新主線、lumos update",
+               rc == 1 and all(w in out for w in ("版本對不上", "離開碼 2", "沒有輸出", "合上最新主線", "lumos update")), f"rc={rc} {out[-500:]}")
+         check("①沒有任何閘被叫、沒叫 push-summary、全套沒跑", no_gate(lines) and "SUITE" not in lines and "hook-api" in lines, str(lines))
+         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 0")
+         check("②印 LUMOS-HOOK-API: 0 → 一樣擋下、標準錯誤含「輸出:LUMOS-HOOK-API: 0」、沒有閘被叫",
+               rc == 1 and "版本對不上" in out and "輸出:LUMOS-HOOK-API: 0" in out and no_gate(lines), f"rc={rc} {lines} {out[-400:]}")
++        rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 00")
++        check("②b印 LUMOS-HOOK-API: 00(前面補零的 0,字串比較會當成比 1 大而放行)→ 一樣擋下、講版本對不上、沒有閘被叫",
++              rc == 1 and "版本對不上" in out and "輸出:LUMOS-HOOK-API: 00" in out and no_gate(lines), f"rc={rc} {lines} {out[-400:]}")
+         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="hello")
+         check("③印 hello、回 0(格式不對)→ 一樣擋下、沒有閘被叫", rc == 1 and "版本對不上" in out and "輸出:hello" in out and no_gate(lines),
+               f"rc={rc} {lines} {out[-400:]}")
+         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 2")
+         check("④印 LUMOS-HOOK-API: 2(比最低版本大)→ 照常往下跑各道閘、全套照跑",
+               rc == 0 and any(ln.startswith("anchor verify") for ln in lines) and "SUITE" in lines and "版本對不上" not in out, f"rc={rc} {out[-300:]}")
+         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="int")
+         check("⑤hook-api 被訊號殺掉(130)→ 掛鉤以 130 停下、印「被中斷」、沒有閘被叫",
+               rc == 130 and "被中斷" in out and no_gate(lines), f"rc={rc} {lines} {out[-300:]}")
++        rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 08")
++        check("⑥b印 LUMOS-HOOK-API: 08(前面補零、八進位會算錯的數)→ 照十進位 8 比、夠新 → 照常往下跑", rc == 0 and "SUITE" in lines and "版本對不上" not in out,
++              f"rc={rc} {out[-300:]}")
+         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 1\r")
+         check("⑥印 LUMOS-HOOK-API: 1\\r(Windows 換行)→ 照常往下跑", rc == 0 and "SUITE" in lines and "版本對不上" not in out, f"rc={rc} {out[-300:]}")
+         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="broken")
+         check("⑦hook-api 回 1、標準輸出空(lumos 跑壞)→ 掛鉤回 1、講 lumos 跑不起來與離開碼 1、不講版本對不上、沒有閘被叫",
+               rc == 1 and "lumos 跑不起來" in out and "離開碼 1" in out and "版本對不上" not in out and no_gate(lines), f"rc={rc} {lines} {out[-300:]}")
+         rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="secret-scan:3")
+         check("⑩握手過、secret-scan 回 3 → 不擋、秘密掃描標這次沒檢查",
+               rc == 0 and "SUITE" in lines and any(x.startswith("全套測試之前") and "秘密掃描" in x for x in out.splitlines()), f"rc={rc} {out[-300:]}")
+     finally:
+         _ppc_cleanup(root)
+@@ -98577,36 +98586,36 @@ def t_prepush_block_kinds_each_recorded():
+     """代碼審判定一次擋兩個以上原因時,掛鉤照 LUMOS-BLOCKS: 行每個種類各記一筆、閘數只算一道,原因用對照表那一句;
+     那一行有兩行時只取最後一行;逗號後的空白、空元素略過。(代碼審 r1 邊界席 3、合約席 2)
+     判準:計劃〈做法〉5「每個 reason_kind 各記一筆、M 只算一道、有多行時取最後一行」;預期句子是 _PPC_KIND_SENTENCES 逐字寫的。
+     翻紅釘:記帳迴圈只記第一個種類 → ①②紅;對照表兩句對調 → ②紅;取第一行而不是最後一行 → ④紅;空元素也記 → ③紅。"""
+     print("t_prepush_block_kinds_each_recorded")
+     _need_src("scripts/hooks/pre-push")
+     root, base, head = _ppc_repo()
+     try:
+         stdin = f"refs/heads/main {head} refs/heads/main {base}\n"
+         S = _PPC_KIND_SENTENCES
+-        rc, lines, out = _ppc_run(root, stdin, FAKE_NEW="1", FAKE_RCS="code-loop:1", FAKE_CL_LINE="LUMOS-BLOCKS: bound_tests, review")
++        rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="code-loop:1", FAKE_CL_LINE="LUMOS-BLOCKS: bound_tests, review")
+         rows = _ppc_rows_full(out)
+         check("①兩個種類(逗號後帶空白)→ 彙總 2 筆 1 道閘,各一句對照表原因,全套沒跑",
+               rc == 1 and _ppc_header(out) == (2, 1) and "SUITE" not in lines
+               and rows == [("code-loop", "", S["bound_tests"]), ("code-loop", "", S["review"])], f"rc={rc} {rows} {out[-500:]}")
+-        rc, lines, out = _ppc_run(root, stdin, FAKE_NEW="1", FAKE_RCS="code-loop:1",
++        rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="code-loop:1",
+                                   FAKE_CL_LINE="LUMOS-BLOCKS: bound_tests,dispositions,lint_new,review")
+         rows = _ppc_rows_full(out)
+         check("②四種都在 → 4 筆 1 道閘,照順序各是對照表那一句",
+               rc == 1 and _ppc_header(out) == (4, 1)
+               and rows == [("code-loop", "", S[k]) for k in ("bound_tests", "dispositions", "lint_new", "review")], f"{rows} {out[-600:]}")
+-        rc, lines, out = _ppc_run(root, stdin, FAKE_NEW="1", FAKE_RCS="code-loop:1", FAKE_CL_LINE="LUMOS-BLOCKS: lint_new,,dispositions")
++        rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="code-loop:1", FAKE_CL_LINE="LUMOS-BLOCKS: lint_new,,dispositions")
+         rows = _ppc_rows_full(out)
+         check("③空元素略過 → 2 筆", rc == 1 and _ppc_header(out) == (2, 1)
+               and rows == [("code-loop", "", S["lint_new"]), ("code-loop", "", S["dispositions"])], f"{rows} {out[-500:]}")
+-        rc, lines, out = _ppc_run(root, stdin, FAKE_NEW="1", FAKE_RCS="code-loop:1",
++        rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="code-loop:1",
+                                   FAKE_CL_LINE="LUMOS-BLOCKS: review\nLUMOS-BLOCKS: lint_new,dispositions")
+         rows = _ppc_rows_full(out)
+         check("④兩行 LUMOS-BLOCKS: → 只取最後一行(2 筆:新增告警、表態),兩行都不印給人看",
+               rc == 1 and _ppc_header(out) == (2, 1) and "LUMOS-BLOCKS:" not in out
+               and rows == [("code-loop", "", S["lint_new"]), ("code-loop", "", S["dispositions"])], f"{rows} {out[-500:]}")
+     finally:
+         _ppc_cleanup(root)
+ 
+ 
+ def t_push_summary_anchor_note_and_separators():
+@@ -98715,27 +98724,27 @@ def t_prepush_escape_records_once():
+     print("t_prepush_escape_records_once")
+     _need_src("scripts/hooks/pre-push")
+     root, base, head = _ppc_repo()
+     try:
+         stdin = f"refs/heads/main {head} refs/heads/main {base}\n"
+         bt = "擋下:受波及合約的測試沒過:t_fake_contract(1 支紅)(tier=high)"
+         rv = "擋下:tier=high 且無留痕(尚未跑 code-loop pass/skip)"
+ 
+         def esc(lines):
+             return [ln.split("--stage ")[1].split()[0] for ln in lines if ln.startswith("loop escape --auto")]
+-        rc, lines, out = _ppc_run(root, stdin, FAKE_NEW="1", FAKE_RCS="code-loop:1", FAKE_CL_TEXT=bt + "\n" + rv,
++        rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="code-loop:1", FAKE_CL_TEXT=bt + "\n" + rv,
+                                   FAKE_CL_LINE="LUMOS-BLOCKS: bound_tests,review")
+         check("①兩句都在 → 逃逸只記一筆、是合約測試紅那筆", rc == 1 and esc(lines) == ["push-gate"], f"rc={rc} {esc(lines)}")
+-        rc, lines, out = _ppc_run(root, stdin, FAKE_NEW="1", FAKE_RCS="code-loop:1", FAKE_CL_TEXT=bt,
++        rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="code-loop:1", FAKE_CL_TEXT=bt,
+                                   FAKE_CL_LINE="LUMOS-BLOCKS: bound_tests")
+         check("②只有合約測試紅 → 記 push-gate 一筆", rc == 1 and esc(lines) == ["push-gate"], str(esc(lines)))
+-        rc, lines, out = _ppc_run(root, stdin, FAKE_NEW="1", FAKE_RCS="code-loop:1", FAKE_CL_TEXT=rv,
++        rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="code-loop:1", FAKE_CL_TEXT=rv,
+                                   FAKE_CL_LINE="LUMOS-BLOCKS: review")
+         check("③只有缺留痕 → 記 push-gate-unreviewed 一筆", rc == 1 and esc(lines) == ["push-gate-unreviewed"], str(esc(lines)))
+     finally:
+         _ppc_cleanup(root)
+ 
+ 
+ def t_prepush_test_logs_inside_tmp():
+     """全套測試與自主迴圈那支的 log 放在掛鉤的暫存資料夾裡(離開時整個清):全綠時 TMPDIR 底下不留任何 lumos-prepush 開頭的東西;
+     紅的時候,訊息指給人看的那份先搬到暫存資料夾外、再印它的路徑——路徑指得到檔、檔裡有紅的那支。(代碼審 r1 併發席 2)
+     翻紅釘:log 照舊在暫存資料夾外 mktemp → ①紅(全綠也留兩個檔);紅時印的是暫存資料夾裡那份 → ②③紅(印出的路徑已被刪)。"""
+@@ -98743,28 +98752,28 @@ def t_prepush_test_logs_inside_tmp():
+     import re
+     _need_src("scripts/hooks/pre-push")
+     root, base, head = _ppc_repo()
+     tmp = root.with_name(root.name + "-tmp")
+     try:
+         (root / "scripts" / "test_autonomous_loop.py").write_text(_PPC_AUTOLOOP, encoding="utf-8")
+         stdin = f"refs/heads/main {head} refs/heads/main {base}\n"
+ 
+         def left():
+             return sorted(p.name for p in tmp.glob("lumos-prepush*"))
+-        rc, lines, out = _ppc_run(root, stdin, FAKE_NEW="1")
++        rc, lines, out = _ppc_run(root, stdin)
+         check("①全綠 → rc0、TMPDIR 底下不留 lumos-prepush 開頭的檔或資料夾", rc == 0 and "SUITE" in lines and left() == [],
+               f"rc={rc} {left()} {out[-300:]}")
+         for label, env, red in (("全套測試", {"FAKE_SUITE_RED": "1"}, "t_fake_red_case"),
+                                 ("自主迴圈那支", {"FAKE_AUTOLOOP_RED": "1"}, "t_fake_autoloop_case")):
+             for p in tmp.glob("lumos-prepush*"):
+                 p.unlink()
+-            rc, lines, out = _ppc_run(root, stdin, FAKE_NEW="1", **env)
++            rc, lines, out = _ppc_run(root, stdin, **env)
+             mm = re.search(r"在這裡:\n\s+(\S+)", out)
+             kept = Path(mm.group(1)) if mm else None
+             check(f"②{label}紅 → 回 1、印出的 log 路徑在掛鉤結束後還在、裡面有紅的那支",
+                   rc == 1 and kept is not None and kept.is_file() and red in kept.read_text(encoding="utf-8", errors="replace"),
+                   f"rc={rc} kept={kept} {out[-500:]}")
+             check(f"③{label}紅 → TMPDIR 底下只留那一份 log(暫存資料夾整個清掉)",
+                   kept is not None and left() == [kept.name] and kept.parent == tmp, f"{left()} {kept}")
+     finally:
+         _ppc_cleanup(root)
+ 
+@@ -98803,57 +98812,56 @@ def t_prepush_next_step_is_the_call_the_gate_ran():
+     """真跑掛鉤、每道閘各擋一次:掛鉤輸出的最後一行,要跟那道閘剛才實際收到的呼叫一字不差(只差 --repo 與暫存檔旗標)。
+     判準是假 lumos 記下的真實呼叫,不是掛鉤自己的字串,所以各閘範圍不同的形狀都驗得到:①一般推送、一次推兩個 ref 指第一個;
+     ②新分支首推(三套範圍互不相同);③帶 shell 特殊字元與中文的分支名、遠端名,整行貼進 shell 參數不走樣;④推標籤的安全證據;
+     ⑤代碼審沒給 LUMOS-BLOCKS 行;⑥push-summary 回 2(只印一行推送彙總沒印出來)也有下一步;⑦每條印出來的 lumos 指令交給真的 lumos 解析一次。
+     翻紅釘:任一道改用共用範圍或別道的範圍 → ②紅;拿掉分支名、ref 名或遠端名的引號 → ③紅;推標籤那道漏 --security-only → ④紅;
+     push-summary 失敗那條路不印 → ⑥紅;某閘的旗標打錯 → ⑦紅。真的 git push 在掛鉤之後還會印自己的 failed to push,那行這裡驗不到也改不了。"""
+     print("t_prepush_next_step_is_the_call_the_gate_ran")
+     _need_src("scripts/hooks/pre-push")
+     import shlex
+     import subprocess as sp
+-    root, base, head = _ss_ppc_repo()      # 假 lumos 帶 secret-scan 的註冊字樣(掛鉤讀檔找到才會叫那一道)
+-    _cd_ppc_add_reg(root)                  # contract-diff 的註冊字樣另接(不併進 _SS_PPC_REG)
++    root, base, head = _ss_ppc_repo()
+     gates = (*_PPC_GATES, ("room-guard", {"FAKE_RCS": "room-guard:1"}), ("secret-scan", {"FAKE_RCS": "secret-scan:1"}),
+              ("contract-diff", {"FAKE_RCS": "contract-diff:1"}))
+     printed = {}
+     pbin = root.with_name(root.name + "-tmp") / "bin"
+     pbin.mkdir(parents=True)
+     got = pbin / "argv.txt"
+     (pbin / "lumos").write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > {shlex.quote(str(got))}\n', encoding="utf-8")
+     (pbin / "lumos").chmod(0o755)
+ 
+     def pasted(last):
+         """把最後一行冒號後整段貼進真的 shell 跑,回 lumos 收到的參數(Python 斷詞不會在分號斷開,要真的跑才驗得到引號)。"""
+         got.unlink(missing_ok=True)
+         sp.run(["/bin/bash", "-c", last.split(":", 1)[-1]], env={"PATH": f"{pbin}:/usr/bin:/bin"}, capture_output=True, text=True)
+         return got.read_text(encoding="utf-8").splitlines() if got.exists() else None
+ 
+     def expect(label, stdin, **env):
+-        rc, lines, out = _ppc_run(root, stdin, FAKE_NEW="1", **env)
++        rc, lines, out = _ppc_run(root, stdin, **env)
+         last = _ppc_last_line(out)
+         ok = rc == 1 and last.startswith("下一步:lumos ") and "--no-verify" not in last
+         argv, call = _ppc_next_matches_call(last, lines) if ok else ([], None)
+         check(f"{label}:最後一行就是閘收到的那筆呼叫", call is not None, f"{last}\n{lines}\n{out[-400:]}")
+         return last, argv
+     try:
+         stdin = f"refs/heads/main {head} refs/heads/main {base}\n"
+         bl = root / "governance" / "anchor-baseline.json"
+         for gate, env in gates:
+             if env is None:
+                 bl.write_text("{}\n\n", encoding="utf-8")
+-                rc, _lines, out = _ppc_run(root, stdin, FAKE_NEW="1")
++                rc, _lines, out = _ppc_run(root, stdin)
+                 _nh_git(root, "checkout", "--", "governance/anchor-baseline.json")
+                 last = _ppc_last_line(out)
+                 check("①anchor-baseline:最後一行是把簽名檔提交", rc == 1 and last.startswith("下一步:git add governance/anchor-baseline.json && git commit"), last)
+             else:
+                 _last, printed[gate] = expect(f"①{gate}", stdin, **env)
+-        rc, _lines, out = _ppc_run(root, stdin, FAKE_NEW="1", FAKE_RCS="home:1,drift:1")
++        rc, _lines, out = _ppc_run(root, stdin, FAKE_RCS="home:1,drift:1")
+         check("①兩道都擋 → 指第一筆", rc == 1 and "home check" in _ppc_last_line(out), _ppc_last_line(out))
+         last, argv = expect("①一次推兩個 ref", f"refs/heads/a {head} refs/heads/a {base}\nrefs/heads/b {head} refs/heads/b {base}\n", FAKE_RCS="code-loop:1")
+         check("①兩個 ref 都擋 → 指第一個", argv[argv.index("--branch") + 1] == "a", last)
+         _nh_git(root, "update-ref", "refs/remotes/Lumos/main", base)   # 遠端已知 base:home 的起點才不會退回空樹
+         zero = "0" * 40
+         first = f"refs/heads/feat {head} refs/heads/feat {zero}\n"
+         hrange, brange = f"{base}..{head}", f"{head}..{head}"   # push-range 的答案故意跟 home 那條不同,三套範圍才分得開
+         for gate in ("home", "note-shape", "spec-gate", "code-loop", "drift", "room-guard"):
+             last, argv = expect(f"②新分支首推 {gate}", first, FAKE_RCS=f"{gate}:1", FAKE_PUSH_RANGE=brange)
+             if gate in ("drift", "room-guard"):
+@@ -98888,31 +98896,31 @@ def t_prepush_blocked_last_line_is_next_step():
+     翻紅釘:全套紅的段落拿掉下一步 → 紅;自主迴圈那段拿掉 → 紅;漏實際的 -k → ②紅;直譯器不加引號 → ③紅。"""
+     print("t_prepush_blocked_last_line_is_next_step")
+     _need_src("scripts/hooks/pre-push")
+     import shlex
+     root, base, head = _ppc_repo()
+     try:
+         (root / "scripts" / "test_autonomous_loop.py").write_text(_PPC_AUTOLOOP, encoding="utf-8")
+         stdin = f"refs/heads/main {head} refs/heads/main {base}\n"
+         for label, env, want in (("全套測試", {"FAKE_SUITE_RED": "1"}, "scripts/test_lumos.py -k t_fake_red_case"),
+                                  ("自主迴圈那支", {"FAKE_AUTOLOOP_RED": "1"}, "scripts/test_autonomous_loop.py")):
+-            rc, _lines, out = _ppc_run(root, stdin, FAKE_NEW="1", **env)
++            rc, _lines, out = _ppc_run(root, stdin, **env)
+             last = _ppc_last_line(out)
+             check(f"{label}紅 → 最後一行是重跑指令", rc == 1 and last.startswith("下一步:") and want in last and "--no-verify" not in last, last)
+-        rc, _lines, out = _ppc_run(root, stdin, FAKE_NEW="1", FAKE_AUTOLOOP_RED="1", FAKE_PITFALLS_JSON='{"tier": "standard", "suite": "docs"}')
++        rc, _lines, out = _ppc_run(root, stdin, FAKE_AUTOLOOP_RED="1", FAKE_PITFALLS_JSON='{"tier": "standard", "suite": "docs"}')
+         last = _ppc_last_line(out)
+         check("②純文件推送:重跑指令帶實際跑的 -k", rc == 1 and last.endswith("scripts/test_autonomous_loop.py -k real_claude_md"), last)
+         spaced = root.with_name(root.name + "-tmp") / "有 空白" / "python"
+         spaced.parent.mkdir(parents=True)
+         spaced.symlink_to(sys.executable)
+         for label, env in (("全套測試", {"FAKE_SUITE_RED": "1"}), ("自主迴圈那支", {"FAKE_AUTOLOOP_RED": "1"})):
+-            rc, _lines, out = _ppc_run(root, stdin, FAKE_NEW="1", FAKE_PY_PATH=str(spaced), **env)
++            rc, _lines, out = _ppc_run(root, stdin, FAKE_PY_PATH=str(spaced), **env)
+             last = _ppc_last_line(out)
+             check(f"③{label}:直譯器路徑有空白,照抄不會斷", shlex.split(last.split(":", 1)[-1])[0] == str(spaced), last)
+     finally:
+         _ppc_cleanup(root)
+ 
+ 
+ def t_superseded_contract_not_sent():
+     """標了 [status:superseded] 的合約行不再送出:派工鏡頭兩條路、規格閘的相依回歸、改檔推播的合約徽章都不算它;
+     還生效的行照舊,句子裡只是提到作廢字樣的也照舊。翻紅釘:_contract_key_matches 不濾 → ①②紅;_impact_contract 不濾 → ③紅。"""
+     print("t_superseded_contract_not_sent")
+@@ -98955,30 +98963,30 @@ def t_prepush_summary_records_event():
+     用真的 lumos 寫帳(假 lumos 把 push-summary 轉給真的)。
+     翻紅釘:push-summary 不寫帳 → ①紅;_KNOWN_GATES 沒登記 prepush-summary → ①紅(寫入器拒寫);掛鉤看 push-summary 的回傳碼決定擋不擋 → ③紅。"""
+     print("t_prepush_summary_records_event")
+     import json as _j
+     _need_src("scripts/hooks/pre-push")
+     root, base, head = _ppc_repo()
+     try:
+         stdin = f"refs/heads/main {head} refs/heads/main {base}\nrefs/heads/main {head} refs/heads/feat {base}\n"
+         led = root / "docs" / ".governance-log.jsonl"
+         before = led.read_text(encoding="utf-8").splitlines() if led.exists() else []
+-        rc, lines, out = _ppc_run(root, stdin, FAKE_NEW="1", FAKE_RCS="home:1,drift:1")
++        rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="home:1,drift:1")
+         after = led.read_text(encoding="utf-8").splitlines() if led.exists() else []
+         evs = [_j.loads(x) for x in after[len(before):] if x.strip()]
+         ps = [e for e in evs if e.get("gate") == "prepush-summary"]
+         e = ps[0] if len(ps) == 1 else {}
+         check("①多一筆 prepush-summary:blocked、hard、帶推送識別碼", len(ps) == 1 and e.get("kind") == "blocked" and e.get("hard") is True
+               and str(e.get("attempt_id", "")).count("-") >= 1, f"{ps} {out[-400:]}")
+         check("②extra:4 筆、2 道閘、閘名清單、2 行推送", e.get("blocks") == 4 and e.get("gates_n") == 2
+               and sorted(e.get("gates") or []) == ["drift", "home"] and e.get("refs") == 2, str(e))
+-        rc, lines, out = _ppc_run(root, stdin, FAKE_NEW="1", FAKE_RCS="home:1,push-summary:2")
++        rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="home:1,push-summary:2")
+         check("③push-summary 失敗 → 掛鉤仍回 1、印「推送彙總沒印出來」、沒有簡版彙總、全套沒跑",
+               rc == 1 and "推送彙總沒印出來" in out and "簡版彙總" not in out and "SUITE" not in lines,
+               f"rc={rc} {out[-400:]}")
+     finally:
+         _ppc_cleanup(root)
+ 
+ 
+ def _ppc_others(out):
+     """彙總「其他閘:」那一段 → {中文名或短名: 那一行冒號後的字};沒有那一段回 None。"""
+     i = out.rfind("其他閘:")
+@@ -99106,20 +99114,119 @@ def t_prepush_summary_lists_every_gate():
+         check("⑨三欄的代碼審那一筆句子原樣印,不換成通用句",
+               rc == 0 and rows == [("code-loop", "", "受波及合約的測試沒過(或證不出跑過)")] and "代碼審判定擋下(細節在上面)" not in err, err[-500:])
+         eleven = "".join(f"passed\t{g}\t-\t離開碼 0\n" for g in N if g != "home")
+         rc, err = _ps_direct(d, "blocked\thome\t-\t沒家\n" + eleven, 1)
+         check("⑩1 行 blocked、11 行 passed → 共有 1 筆擋下(1 道閘)、沒有「沒寫進暫存檔」",
+               rc == 0 and _ppc_header(err) == (1, 1) and "沒寫進暫存檔" not in err, err[-500:])
+     finally:
+         shutil.rmtree(d, ignore_errors=True)
+ 
+ 
++def t_prepush_standalone_vault_runs_gates():
++    """[S1] 根目錄就是知識庫(有 MOC/ 加 Systems/、沒有 docs/*-knowledge)的專案推一個分支:圖譜健檢與規格閘都有叫、彙總標沒擋,
++    其他閘那段沒有「沒有知識庫」。判法跟 lumos 的 _vault_in 同一套(根目錄 MOC/ 加 Verification/ 或 Systems/);完全沒有知識庫、或根目錄只有
++    MOC/ 的專案照舊兩道都記這次沒檢查(沒有知識庫)。預期值照計劃〈預期值表〉S1。
++    翻紅釘:掛鉤的 have_vault 只認 docs/*-knowledge 與 docs/knowledge → ①紅(兩道整個被跳過);判法放寬成只要有 MOC/ 就算 → ③紅;
++    判法不認 Verification/ → ②紅;完全沒有知識庫也叫兩道 → ④紅。"""
++    print("t_prepush_standalone_vault_runs_gates")
++    _need_src("scripts/hooks/pre-push")
++    N = _PPC_GATE_NAMES
++    root, base, head = _ppc_repo()
++    try:
++        stdin = f"refs/heads/main {head} refs/heads/main {base}\n"
++        vault = root / _DR_VAULT
++        vault.rename(root / "docs" / "kg-moved")        # docs 底下不再有 *-knowledge
++        (root / "MOC").mkdir()
++        (root / "Systems").mkdir()
++        rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="home:1")
++        oth = _ppc_others(out) or {}
++        check("①根目錄 MOC/ 加 Systems/ → 圖譜健檢與規格閘都有叫",
++              any(ln.startswith("doctor --ci") for ln in lines) and any(ln.startswith("spec-gate --push-check") for ln in lines), str(lines))
++        check("①兩道在其他閘那段標沒擋、整份輸出沒有「沒有知識庫」",
++              oth.get(N["doctor"]) == "沒擋" and oth.get(N["spec-gate"]) == "沒擋" and "沒有知識庫" not in out, f"{oth} {out[-500:]}")
++        (root / "Systems").rmdir()
++        (root / "Verification").mkdir()
++        rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="home:1")
++        check("②根目錄 MOC/ 加 Verification/ 也算知識庫 → 兩道都有叫、沒有「沒有知識庫」",
++              any(ln.startswith("doctor --ci") for ln in lines) and any(ln.startswith("spec-gate --push-check") for ln in lines)
++              and "沒有知識庫" not in out, f"{lines} {out[-400:]}")
++        (root / "Verification").rmdir()
++        rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="home:1")
++        oth = _ppc_others(out) or {}
++        check("③根目錄只有 MOC/(沒有 Systems/ 也沒有 Verification/)不算知識庫 → 兩道都沒叫、都標這次沒檢查(沒有知識庫)",
++              not any(ln.startswith("doctor --ci") or ln.startswith("spec-gate --push-check") for ln in lines)
++              and oth.get(N["doctor"]) == "這次沒檢查(沒有知識庫)" and oth.get(N["spec-gate"]) == "這次沒檢查(沒有知識庫)", f"{oth} {lines}")
++        (root / "MOC").rmdir()
++        rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="home:1")
++        oth = _ppc_others(out) or {}
++        check("④完全沒有知識庫 → 兩道都沒叫、都標這次沒檢查(沒有知識庫)",
++              not any(ln.startswith("doctor --ci") or ln.startswith("spec-gate --push-check") for ln in lines)
++              and oth.get(N["doctor"]) == "這次沒檢查(沒有知識庫)" and oth.get(N["spec-gate"]) == "這次沒檢查(沒有知識庫)", f"{oth} {lines}")
++    finally:
++        _ppc_cleanup(root)
++
++
++def t_prepush_each_gate_skipped_line():
++    """[S1] 逐 ref 的九道閘(每支檔有家、筆記形狀、規格閘、代碼審判定、存量漂移、Room 守衛、秘密掃描、介面契約差異、回頭重讀)逐道各讓假 lumos
++    回 2(工具錯誤):標準錯誤有那一道「<中文名>這次沒檢查(離開碼 2」的提示句,彙總的其他閘把那一道標成這次沒檢查(離開碼 2…)、沒標成沒擋;
++    其餘八道照常標沒擋。中文名從 lumos 的 _PUSH_GATES 取。
++    翻紅釘(每道各一):刪掉那一道的 echo → 該列提示句紅;那一道的 pp_record_gate skipped 改成 passed → 該列彙總紅。"""
++    print("t_prepush_each_gate_skipped_line")
++    _need_src("scripts/hooks/pre-push")
++    names = dict(_load_lumos_module()._PUSH_GATES)
++    cmd_of = {"reread": "note-audit"}
++    root, base, head = _ppc_repo()
++    try:
++        stdin = f"refs/heads/main {head} refs/heads/main {base}\n"
++        for gate in _PPC_REF_GATES:
++            name = names[gate]
++            rc, lines, out = _ppc_run(root, stdin, FAKE_RCS=f"anchor:1,{cmd_of.get(gate, gate)}:2")
++            oth = _ppc_others(out) or {}
++            check(f"①{gate}:標準錯誤有「{name}這次沒檢查(離開碼 2」", f"{name}這次沒檢查(離開碼 2" in out, out[-600:])
++            check(f"①{gate}:彙總把它標成這次沒檢查(離開碼 2)、不是沒擋", oth.get(name, "").startswith("這次沒檢查(離開碼 2"), str(oth))
++            others = [v for k, v in oth.items() if k != name and k != names["anchor"]]
++            check(f"①{gate}:其他閘那段只有它一道標這次沒檢查", all(v == "沒擋" for v in others) and len(others) == 10, str(oth))
++    finally:
++        _ppc_cleanup(root)
++
++
++def t_push_summary_no_rows_says_no_result():
++    """[S2] 擋下檔讀不到、是空的、或裡面一行四欄都沒有,而且 --count 是 0 → 不准印「12 道閘沒有擋下」那種把沒結果講成沒擋的話;
++    改印一句講清楚沒有閘留下結果。回 0、不記治理帳。四欄行都在(沒擋下)時照舊印那一行。
++    翻紅釘:status 空時照印 quiet 那一行 → ①②③紅;新那一句改成還印「沒有擋下」→ 不准印那句的斷言紅;沒擋下時也記帳 → 記帳那條紅。"""
++    print("t_push_summary_no_rows_says_no_result")
++    import shutil
++    import subprocess as sp
++    d = _clkg_repo()
++    try:
++        led = d / "docs" / ".governance-log.jsonl"
++
++        def ledger():
++            return led.read_text(encoding="utf-8") if led.exists() else ""
++        for label, content in (("空檔", ""), ("只有雜訊行", "garbage without tabs\n"), ("只有空行", "\n\n")):
++            before = ledger()
++            rc, err = _ps_direct(d, content, 0)
++            check(f"①{label}、--count 0 → 回 0、講沒有閘留下結果、不印「道閘沒有擋下」、不記帳",
++                  rc == 0 and "沒有閘留下結果" in err and "道閘沒有擋下" not in err and ledger() == before, f"rc={rc} {err[-300:]}")
++        before = ledger()
++        r = sp.run([sys.executable, GRAPHCTL, "push-summary", "--blocks-file", str(d / "nonexistent-blocks"), "--count", "0", "--refs", "1",
++                    "--repo", str(d)], capture_output=True, text=True)
++        check("②擋下檔不存在、--count 0 → 回 0、講沒有閘留下結果、不印「道閘沒有擋下」、不記帳",
++              r.returncode == 0 and "沒有閘留下結果" in r.stderr and "道閘沒有擋下" not in r.stderr and ledger() == before, f"{r.returncode} {r.stderr[-300:]}")
++        full = "".join(f"passed\t{g}\t-\t離開碼 0\n" for g in _PPC_GATE_NAMES)
++        rc, err = _ps_direct(d, full, 0)
++        check("③四欄行都在、都沒擋 → 照舊印「全套測試之前 12 道閘沒有擋下(沒擋 12)」、沒有「沒有閘留下結果」",
++              rc == 0 and "全套測試之前 12 道閘沒有擋下(沒擋 12)" in err and "沒有閘留下結果" not in err, err[-300:])
++    finally:
++        shutil.rmtree(d, ignore_errors=True)
++
++
+ def t_prepush_summary_no_block_one_line():
+     """[S2] 全套測試之前的閘都沒擋下時,印一行講幾道沒擋、哪幾道這次沒檢查,不記治理帳,照常往下跑;只推刪除時不叫彙總。預期值表 S2 三列。
+     翻紅釘:沒擋時不叫 push-summary → ①紅;沒擋時也記帳 → ①紅;沒擋時 exit 1 → ①紅;這次沒檢查的名字不列 → ②紅;只推刪除也叫 → ③紅。"""
+     print("t_prepush_summary_no_block_one_line")
+     _need_src("scripts/hooks/pre-push")
+     root, base, head = _ppc_repo()
+     try:
+         stdin = f"refs/heads/main {head} refs/heads/main {base}\n"
+         led = root / "docs" / ".governance-log.jsonl"
+         before = led.read_text(encoding="utf-8") if led.exists() else ""
+@@ -99221,31 +99328,31 @@ def t_prepush_interrupt_stops_every_gate():
+     old_hook = root.with_name(root.name + "-oldhook")
+     try:
+         z = "0" * 40
+         normal = f"refs/heads/main {head} refs/heads/main {base}\n"
+         newbr = f"refs/heads/main {head} refs/heads/feat {z}\n"
+         old_hook.write_text(re.sub(r"^[ \t]*pp_stop_if_signaled \".*\n", "", txt, flags=re.M), encoding="utf-8")
+         # 推 tag 才會叫安全證據那一支(掛鉤一律叫,不再讀 lumos 原文找旗標),那一筆改推 tag;清單的中文名跟一般代碼審判定一樣,用說明欄分
+         tag = f"refs/tags/v1 {head} refs/tags/v1 {z}\n"
+         for cmd, name, _what in entries:
+             stdin = newbr if cmd == "push-range" else (tag if "security-only" in _what else normal)
+-            rc, lines, out = _ppc_run(root, stdin, FAKE_NEW="1", FAKE_SIG_CMD=cmd)
++            rc, lines, out = _ppc_run(root, stdin, FAKE_SIG_CMD=cmd)
+             last = lines[-1] if lines else ""
+             # 握手 hook-api 不帶參數,記下來的那一行就是 "hook-api" 本身
+             hit = last == cmd or last.startswith(cmd + " ")
+             check(f"②{_what}被殺掉 → 以那個回傳碼結束、講明、被殺掉的是最後一次呼叫、全套沒跑",
+                   rc >= 128 and f"{name}被中斷(rc={rc})" in out and hit and "SUITE" not in lines,
+                   f"rc={rc} last={last!r} {out[-300:]}")
+-            rc, lines, out = _ppc_run(root, stdin, hook=old_hook, FAKE_NEW="1", FAKE_SIG_CMD=cmd)
++            rc, lines, out = _ppc_run(root, stdin, hook=old_hook, FAKE_SIG_CMD=cmd)
+             check(f"③對照:拿掉停下的掛鉤,{_what}被殺掉時不會以 128 以上結束", rc < 128, f"rc={rc}")
+         for sig, want in (("SIGTERM", 143), ("SIGINT", 130)):
+-            rc, lines, out = _ppc_run(root, normal, FAKE_NEW="1", FAKE_HOOK_SIG_CMD="home", FAKE_HOOK_SIG=sig)
++            rc, lines, out = _ppc_run(root, normal, FAKE_HOOK_SIG_CMD="home", FAKE_HOOK_SIG=sig)
+             check(f"④掛鉤自己收到 {sig}(每支檔有家跑到一半)→ 那支結束後掛鉤以 {want} 結束、不再開始筆記形狀擋、全套沒跑",
+                   rc == want and lines and lines[-1].startswith("home check") and "SUITE" not in lines,
+                   f"rc={rc} {lines[-3:]} {out[-300:]}")
+         tmp = root.with_name(root.name + "-tmp")
+         outf = tmp / "bg.out"
+         linger = 30.0   # 假全套送出訊號後睡這麼久:沒被收掉就是孤兒,遠長於下面等它消失的時限
+         _pids_seen = []
+ 
+         def _alive(pid):
+             import os as _os
+@@ -99260,21 +99367,21 @@ def t_prepush_interrupt_stops_every_gate():
+         def _suite_run(sig, new_session, late=False):
+             """起掛鉤、讓假全套在跑的時候送訊號 → (rc, 起掛鉤到掛鉤結束的秒數, 輸出, 假全套那片的 pid 或 None, 那片在時限內消失沒,
+             那片自己起的孫行程在時限內消失沒)。
+             ★孤兒判準不靠計時窗口★(代碼審 r2 邊界席):直接看那一片的 pid——掛鉤結束後 10 秒內還在就是孤兒。
+             原本靠「假全套睡 4 秒後記 SUITE-END、測試在起掛鉤後第 5 秒讀」,負載下餘裕只剩約 0.3 秒,拿掉收片陷阱也照綠。"""
+             (root / "argv.log").unlink(missing_ok=True)
+             kw = dict(start_new_session=True, preexec_fn=_ppc_sigint_default) if new_session else {}
+             with open(outf, "w") as fh:
+                 t0 = _time.monotonic()
+                 p = sp.Popen(["/bin/bash", str(hook)], cwd=str(root), stdin=sp.PIPE, stdout=fh, stderr=fh, text=True,
+-                             env=_ppc_env(root, {"FAKE_NEW": "1", "FAKE_SUITE_SIG": sig, "FAKE_SUITE_LINGER": str(linger),
++                             env=_ppc_env(root, {"FAKE_SUITE_SIG": sig, "FAKE_SUITE_LINGER": str(linger),
+                                                  **({"FAKE_SUITE_LATE_KID": "1"} if late else {})}), **kw)
+                 p.communicate(normal, timeout=120)
+                 took = _time.monotonic() - t0
+             log_txt = (root / "argv.log").read_text(encoding="utf-8") if (root / "argv.log").exists() else ""
+             mm = re.search(r"^SUITE-PID (\d+)$", log_txt, flags=re.M)
+             pid = int(mm.group(1)) if mm else None
+             mk = re.search(r"^SUITE-KID (\d+)$", log_txt, flags=re.M)
+             kid = int(mk.group(1)) if mk else None
+             ml = re.search(r"^SUITE-LATE (\d+)$", log_txt, flags=re.M)
+             if late:   # 收到 TERM 才生的那個孫行程:要它也消失(沒生出來就當成沒消失,不讓情境不成立時照綠)
+@@ -99322,21 +99429,21 @@ def t_prepush_interrupt_stops_every_gate():
+                   f"rc={rc} took={took:.1f}s pid={pid} gone={gone} kid_gone={kid_gone} {bg[-300:]}")
+         finally:
+             import os as _os, signal as _signal
+             for _pid in _pids_seen:   # 沒被收掉的孤兒(紅的時候)由這裡砍掉,不留給機器
+                 if _alive(_pid):
+                     try:
+                         _os.kill(_pid, _signal.SIGKILL)
+                     except OSError:
+                         pass
+         for gate, cmd in (("anchor", "anchor"), ("doctor", "doctor")):
+-            rc, lines, out = _ppc_run(root, normal, FAKE_NEW="1", FAKE_RCS=f"{cmd}:2")
++            rc, lines, out = _ppc_run(root, normal, FAKE_RCS=f"{cmd}:2")
+             check(f"⑧{gate} 回 2 → 照舊記成擋下(非零就擋)", rc == 1 and _ppc_rows(out) == [(gate, "")], f"rc={rc} {out[-300:]}")
+     finally:
+         _ppc_cleanup(root)
+         old_hook.unlink(missing_ok=True)
+ 
+ 
+ _PPL_FAKE = r'''import os, sys, pathlib
+ out = pathlib.Path(os.environ["PPL_OUT"])
+ out.write_text("START %s %d %d\n" % (__name__, os.getpid(), os.getpgid(0) if hasattr(os, "getpgid") else -1), encoding="utf-8")
+ with out.open("a", encoding="utf-8") as fh:
+@@ -133782,21 +133889,21 @@ def t_secev_s31_inputs_weakened():
+ 
+ 
+ def t_secev_s32_s60_hook_tag_path():
+     """S32/S60:推 tag 時 pre-push 對 tag 指的提交跑 code-loop check --security-only 並照擋;--security-only 回任何非 0(含 2)都擋,
+     不 fail-open;回 0 放行。(CI 那半在 t_secev_s32_ci_tag_job)"""
+     _need_src("scripts/hooks/pre-push")
+     root, base, head = _ppc_repo()
+     try:
+         stdin = f"refs/tags/release-1 {head} refs/tags/release-1 {'0' * 40}\n"
+         for rc_fake, want_block in (("1", True), ("2", True), (None, False)):
+-            env = {"FAKE_NEW": "1"}
++            env = {}
+             if rc_fake:
+                 env["FAKE_RCS"] = f"code-loop:{rc_fake}"
+             rc, lines, out = _ppc_run(root, stdin, **env)
+             called = [ln for ln in lines if "code-loop" in ln and "--security-only" in ln]
+             check(f"S32 推 tag → 叫 code-loop check --security-only --at-sha <tag 的提交>(假 lumos 回 {rc_fake or 0})",
+                   called and f"--at-sha {head}" in called[0], "\n".join(lines)[-600:])
+             if want_block:
+                 check(f"S60 --security-only 回 {rc_fake} → 擋下、記一筆安全證據原因",
+                       rc == 1 and _PPC_KIND_SENTENCES["security_evidence"] in out, f"rc={rc} {out[-600:]}")
+             else:
+@@ -136397,29 +136504,29 @@ def t_secev_r1_chain_length_and_tick():
+ 
+ 
+ def t_secev_r1_hook_tags_same_commit_once():
+     """多個 tag 指同一個提交:推送前掛鉤只判一次安全證據、共用結果;指不同提交的各判一次。前置:單一 tag 判一次。
+     (掛鉤一律叫 --security-only,舊版 lumos 略過那條提醒已拆,Projects/拆掉推送掛鉤配舊版lumos的相容_計劃〈範圍〉4。)"""
+     _need_src("scripts/hooks/pre-push")
+     root, base, head = _ppc_repo()
+     try:
+         z = "0" * 40
+         one = f"refs/tags/a {head} refs/tags/a {z}\n"
+-        rc, lines, out = _ppc_run(root, one, FAKE_NEW="1")
++        rc, lines, out = _ppc_run(root, one)
+         n1 = len([ln for ln in lines if "--security-only" in ln])
+         check("多 tag 前置:一個 tag → 判一次", n1 == 1, "\n".join(lines)[-400:])
+         two = f"refs/tags/a {head} refs/tags/a {z}\nrefs/tags/b {head} refs/tags/b {z}\n"
+-        rc, lines, out = _ppc_run(root, two, FAKE_NEW="1")
++        rc, lines, out = _ppc_run(root, two)
+         n2 = len([ln for ln in lines if "--security-only" in ln])
+         check("多 tag 兩個 tag 指同一個提交 → 只判一次、沿用結果", n2 == 1 and "沿用結果" in out, str(n2) + out[-400:])
+         three = two + f"refs/tags/c {base} refs/tags/c {z}\n"
+-        rc, lines, out = _ppc_run(root, three, FAKE_NEW="1")
++        rc, lines, out = _ppc_run(root, three)
+         n3 = len([ln for ln in lines if "--security-only" in ln])
+         check("多 tag 再加一個指不同提交的 tag → 那一個另判(共兩次)", n3 == 2, str(n3))
+     finally:
+         _ppc_cleanup(root)
+ 
+ 
+ 
+ _SG_GOLDEN_REL = "governance/golden/安全證據閘改動前輸出/golden.json"
+ _SG_GOLDEN_SOURCE = "d42840cf643eb5c027e7eeb86660a2fdc2396966"      # 安全證據閘之前的主線版(產出 golden 用的那一版)
+ _SG_JUNIT_SAMPLES = {"syntax": b"<testsuite><testcase name='a'></testsuite>",
+@@ -138901,29 +139008,29 @@ def t_prepush_room_guard_wired():
+     print("t_prepush_room_guard_wired")
+     import re
+     _need_src("scripts/hooks/pre-push")
+     hook = Path(GRAPHCTL).resolve().parent / "hooks" / "pre-push"
+     txt = hook.read_text(encoding="utf-8")
+     check("①中斷就停清單有 room-guard", re.search(r"^# 中斷就停:room-guard\|Room 守衛\|", txt, flags=re.M) is not None, "")
+     i_dr, i_rg, i_rr = txt.find('"$GRAPHCTL" drift check'), txt.find('"$GRAPHCTL" room-guard'), txt.find("note-audit reread-check")
+     check("①排在存量漂移之後、回頭重讀之前", 0 < i_dr < i_rg < i_rr, f"{i_dr} {i_rg} {i_rr}")
+     root, base, head = _ppc_repo()
+     normal = f"refs/heads/main {head} refs/heads/main {base}\n"
+-    rc, lines, out = _ppc_run(root, normal, FAKE_NEW="1", FAKE_RCS="room-guard:1")
++    rc, lines, out = _ppc_run(root, normal, FAKE_RCS="room-guard:1")
+     call = next((ln for ln in lines if ln.startswith("room-guard ")), "")
+     check("②有叫 room-guard,帶遠端舊值..頂端、--push-remote、--pushed-ref",
+           f"--diff {base}..{head}" in call and "--push-remote" in call and "--pushed-ref refs/heads/main" in call, call)
+     check("②回 1 → 擋下、全套沒跑", rc == 1 and "SUITE" not in lines, f"rc={rc} {out[-300:]}")
+     check("②印逃生段", "LUMOS_SKIP_ROOM_GUARD=1" in out and "room_guard.dao" in out, out[-500:])
+     rows = _ppc_rows(out) or []
+     check("②彙總裡有一筆 room-guard", any(g == "room-guard" for g, _r in rows), str(rows))
+-    rc, lines, out = _ppc_run(root, normal, FAKE_NEW="1", FAKE_RCS="room-guard:2")
++    rc, lines, out = _ppc_run(root, normal, FAKE_RCS="room-guard:2")
+     check("③回 2 → 印這次沒檢查、照推(全套有跑)", "Room 守衛這次沒檢查(離開碼 2)" in out and "SUITE" in lines, f"rc={rc} {out[-300:]}")
+ 
+ 
+ # ── 代碼審 code-room資料庫測試守衛 r1 折入(2026-10-28)──
+ def t_room_dao_mock_forms_all_count():
+     """[r1 正確性 F1] mock 這個 DAO 的常見寫法都要認得:型別標在變數上、mockito-kotlin 的 mock<…>()、@MockK/@RelaxedMockK
+     欄位、Java 的 @Mock 欄位與 Mockito.mock(…class)。判準來源:席位實測後四種只有 mockk<OrderDao>() 擋得下。"""
+     print("t_room_dao_mock_forms_all_count")
+     dao2 = ['    @Query("SELECT * FROM orders")\n    suspend fun getAll(): List<Order>\n',
+             '    @Query("SELECT * FROM orders WHERE paid = 0")\n    suspend fun getUnpaid(): List<Order>\n']
+@@ -201153,39 +201260,23 @@ def t_secret_scan_push_excludes_remote_commits():
+     check("S19 新分支第一次推去另一個空的遠端 mirror → 整段都掃(3 筆)、擋、只排除 mirror 的追蹤分支",
+           rc == 1 and _ss_n(out) == total == 3 and lo.endswith(" --not --remotes=mirror") and "--remotes=origin" not in lo,
+           f"rc={rc} {lo} {out[:300]}")
+     if _ss_real():
+         rc, out = _ss_run(root, *_ss_push(root, remote="mirror"), real=True)
+         check("S19 真 gitleaks:主線歷史裡那一把報出來、擋", rc == 1 and any("main.env" in ln for ln in _ss_hit_lines(out)), f"rc={rc} {out[-400:]}")
+     else:
+         print(f"  ⚠ {_SS_NO_REAL}")
+ 
+ 
+-_SS_PPC_REG = '# 新版的樣子:原始碼裡有 add_parser("secret-scan" 這個字樣(掛鉤讀檔找它判這台機器的 lumos 有沒有這支指令)\n'
+-# 介面契約差異閘的註冊字樣另開一個常數、不併進上面那個:_ss_ppc_repo 的呼叫端(含扮舊版的 reg=False)不該連帶多叫一道閘;
+-# 要它的測試自己接到假 lumos 尾端(Projects/CSharp介面契約差異閘_計劃〈連帶要改的既有守衛與文件〉第 1 項)
+-_CD_PPC_REG = '# 新版的樣子:原始碼裡有 add_parser("contract-diff" 這個字樣(掛鉤讀檔找它判這台機器的 lumos 有沒有這支指令)\n'
+-
+-
+-def _cd_ppc_add_reg(root):
+-    """假 lumos 的原始檔尾端接上 contract-diff 的註冊字樣(掛鉤找到才會叫那一道)。"""
+-    f = root / "scripts" / "lumos"
+-    f.write_text(f.read_text(encoding="utf-8") + _CD_PPC_REG, encoding="utf-8")
+-
+-
+-def _ss_ppc_repo(reg=True, cfg=None):
+-    """推送前掛鉤的測試專案(_ppc_repo)→ (root, 遠端舊值, 本地頂端)。reg:假 lumos 的原始檔帶 secret-scan 的註冊字樣(掛鉤才會叫它);
+-    cfg:另加一筆提交寫進 .lumos/config.json 的內容(被推那一版的設定)。"""
++def _ss_ppc_repo(cfg=None):
++    """推送前掛鉤的測試專案(_ppc_repo)→ (root, 遠端舊值, 本地頂端)。cfg:另加一筆提交寫進 .lumos/config.json 的內容(被推那一版的設定)。"""
+     root, base, head = _ppc_repo()
+-    if reg:
+-        f = root / "scripts" / "lumos"
+-        f.write_text(f.read_text(encoding="utf-8") + _SS_PPC_REG, encoding="utf-8")
+     if cfg is not None:
+         _nh_file(root, ".lumos/config.json", cfg)
+         _nh_git(root, "add", ".lumos/config.json")
+         _nh_git(root, "commit", "-qm", "cfg", "--no-verify")
+         head = _na_head(root)
+     return root, base, head
+ 
+ 
+ def _ss_ppc_calls(lines):
+     return [ln for ln in lines if ln.startswith("secret-scan")]
+@@ -201218,80 +201309,80 @@ def t_secret_scan_push_range_shapes():
+     lo = _ss_arg((_ss_calls(helper) or [{"argv": []}])[0], "--log-opts") or ""
+     check("★前置★ S26 附註 tag 是一個 tag 物件、不是提交", tag_obj != tip and _nh_git(root, "cat-file", "-t", "v1").stdout.strip() == "tag", tag_obj)
+     check("S26 推一個指到新提交的附註 tag → 要掃那一筆(交給工具的是提交編號)", rc == 0 and _ss_n(out) == 1 and tip in lo, f"rc={rc} {lo} {out[-300:]}")
+     total = int(_nh_git(root, "rev-list", "--count", "HEAD").stdout.strip())
+     _ss_plan(helper, scanned=total)
+     rc, out = _ss_run(root, *_ss_push(root, remote="https://example.invalid/x/y.git"), helper=helper)
+     lo = _ss_arg((_ss_calls(helper) or [{"argv": []}])[0], "--log-opts") or ""
+     check("S26 遠端參數是一個網址 → 要掃的筆數等於整段走得到的提交數、訊息含「整段歷史」",
+           rc == 0 and _ss_n(out) == total and "整段歷史" in out and "--remotes" not in lo, f"rc={rc} n={_ss_n(out)}/{total} {out[-400:]}")
+     proot, base, head = _ss_ppc_repo()
+-    rc, lines, out = _ppc_run(proot, f"(delete) {'0' * 40} refs/heads/gone {base}\n", FAKE_NEW="1")
++    rc, lines, out = _ppc_run(proot, f"(delete) {'0' * 40} refs/heads/gone {base}\n")
+     check("S26 刪除遠端分支 → 假 lumos 沒有收到 secret-scan", _ss_ppc_calls(lines) == [], str(lines))
+-    rc, lines, out = _ppc_run(proot, f"refs/heads/main {head} refs/heads/main {base}\n", FAKE_NEW="1")
++    rc, lines, out = _ppc_run(proot, f"refs/heads/main {head} refs/heads/main {base}\n")
+     check("S26 ★對照★ 一般推送有收到 secret-scan", len(_ss_ppc_calls(lines)) == 1, str(lines))
+     _ppc_cleanup(proot)
+ 
+ 
+ def t_prepush_secret_scan_rc_mapping():
+     """[S41] 掛鉤叫秘密掃描:回 1 → 推送被擋、彙總有一筆 secret-scan、出路段有環境變數與 secret_scan.gate 而沒有 --no-verify;回 3 → 照常進行並印
+     一行沒檢查;被訊號結束(143、129)→ 掛鉤以那個離開碼停下、後面的閘不跑;推 tag 與推分支都一樣。預期值表 S41 四列。
+     應抓到的錯:tag 那條路沒接(推 tag 不掃)、3 也擋(沒裝工具的機器推不出去)、被中斷當成沒檢查而放行。"""
+     import re
+     _need_src("scripts/hooks/pre-push")
+     txt = (Path(GRAPHCTL).resolve().parent / "hooks" / "pre-push").read_text(encoding="utf-8")
+     check("S41 中斷就停清單有 secret-scan 那一列", re.search(r"^# 中斷就停:secret-scan\|", txt, flags=re.M) is not None, "")
+     i_rg, i_ss, i_rr = txt.find('"$GRAPHCTL" room-guard'), txt.find('"$GRAPHCTL" secret-scan'), txt.find("note-audit reread-check")
+     check("S41 排在 Room 守衛之後、回頭重讀之前", 0 < i_rg < i_ss < i_rr, f"{i_rg} {i_ss} {i_rr}")
+     root, base, head = _ss_ppc_repo()
+     refs = (("分支", f"refs/heads/main {head} refs/heads/main {base}\n", "refs/heads/main", f"{base}..{head}"),
+             ("tag", f"refs/tags/v1 {head} refs/tags/v1 {'0' * 40}\n", "refs/tags/v1", f"{'0' * 40}..{head}"))
+     for label, stdin, ref, rng in refs:
+-        rc, lines, out = _ppc_run(root, stdin, hook_argv=("origin", "https://example.invalid/r.git"), FAKE_NEW="1", FAKE_RCS="secret-scan:1")
++        rc, lines, out = _ppc_run(root, stdin, hook_argv=("origin", "https://example.invalid/r.git"), FAKE_RCS="secret-scan:1")
+         calls = _ss_ppc_calls(lines)
+         check(f"S41 推{label}:叫了一次 secret-scan,帶遠端舊值..頂端(原樣)、--push-remote、--pushed-ref、--push-state",
+               len(calls) == 1 and f"--diff {rng}" in calls[0] and "--push-remote origin" in calls[0] and f"--pushed-ref {ref}" in calls[0]
+               and "--push-state " in calls[0], str(calls))
+         check(f"S41 推{label}:回 1 → 掛鉤回非零、全套沒跑", rc != 0 and "SUITE" not in lines, f"rc={rc} {out[-300:]}")
+         rows = _ppc_rows(out) or []
+         check(f"S41 推{label}:彙總有一筆閘名 secret-scan 的擋下", any(g == "secret-scan" for g, _r in rows), str(rows))
+         esc = [ln for ln in out.splitlines() if "LUMOS_SKIP_SECRET_SCAN=1 git push" in ln]
+         check(f"S41 推{label}:出路段有 LUMOS_SKIP_SECRET_SCAN=1 git push 與 secret_scan.gate、沒有 --no-verify",
+               bool(esc) and any("secret_scan.gate" in ln for ln in esc) and not any("--no-verify" in ln for ln in esc), out[-600:])
+         if label == "分支":
+             check("S41 推分支:擋下只是記下,後面的閘照樣跑(回頭重讀有被呼叫)", any(ln.startswith("note-audit") for ln in lines), str(lines[-5:]))
+-        rc, lines, out = _ppc_run(root, stdin, hook_argv=("origin", "https://example.invalid/r.git"), FAKE_NEW="1", FAKE_RCS="secret-scan:3")
++        rc, lines, out = _ppc_run(root, stdin, hook_argv=("origin", "https://example.invalid/r.git"), FAKE_RCS="secret-scan:3")
+         check(f"S41 推{label}:回 3 → 沒有因這道被擋(彙總沒有 secret-scan)", not any(g == "secret-scan" for g, _r in (_ppc_rows(out) or [])),
+               f"rc={rc} {out[-300:]}")
+         check(f"S41 推{label}:回 3 → 印一行含「秘密掃描」與「沒檢查」", any("秘密掃描" in ln and "沒檢查" in ln for ln in out.splitlines()), out[-400:])
+     stdin = refs[0][1]
+     for sig_rc in (143, 129):
+-        rc, lines, out = _ppc_run(root, stdin, hook_argv=("origin", "https://example.invalid/r.git"), FAKE_NEW="1",
++        rc, lines, out = _ppc_run(root, stdin, hook_argv=("origin", "https://example.invalid/r.git"),
+                                   FAKE_RCS=f"secret-scan:{sig_rc}")
+         check(f"S41 被訊號結束({sig_rc})→ 掛鉤以同一個離開碼結束、印「被中斷」", rc == sig_rc and "被中斷" in out, f"rc={rc} {out[-300:]}")
+         check(f"S41 被訊號結束({sig_rc})→ 後面的閘沒有被呼叫", not any(ln.startswith("note-audit") for ln in lines) and "SUITE" not in lines,
+               str(lines[-5:]))
+-    rc, lines, out = _ppc_run(root, stdin, hook_argv=("origin", "https://example.invalid/r.git"), FAKE_NEW="1")
++    rc, lines, out = _ppc_run(root, stdin, hook_argv=("origin", "https://example.invalid/r.git"))
+     check("S41 ★對照★ 回 0 → 不擋、不印秘密掃描的出路段", "LUMOS_SKIP_SECRET_SCAN" not in out and len(_ss_ppc_calls(lines)) == 1
+           and not any(g == "secret-scan" for g, _r in (_ppc_rows(out) or [])), out[-300:])
+     _ppc_cleanup(root)
+ 
+ 
+ def t_prepush_secret_scan_shares_state():
+     """[S84] 掛鉤一次推兩個 ref → 兩次呼叫秘密掃描帶同一支狀態檔,那支檔在掛鉤自己的暫存資料夾裡、推送結束後已經不在。預期值表 S84。
+     應抓到的錯:每個 ref 各給一支(時間上限變成每個 ref 各算)、狀態檔放在專案裡或固定路徑(留到下一次推送、被別的推送讀到)。"""
+     import os as _os
+     import re
+     _need_src("scripts/hooks/pre-push")
+     root, base, head = _ss_ppc_repo()
+     stdin = f"refs/heads/main {head} refs/heads/main {base}\nrefs/heads/other {head} refs/heads/other {'0' * 40}\n"
+-    rc, lines, out = _ppc_run(root, stdin, FAKE_NEW="1")
++    rc, lines, out = _ppc_run(root, stdin)
+     calls = _ss_ppc_calls(lines)
+     vals = [(re.search(r"--push-state (\S+)", c) or [None, None])[1] for c in calls]
+     check("S84 兩個 ref 各叫一次 secret-scan、都有 --push-state、值相同", len(calls) == 2 and bool(vals[0]) and vals[0] == vals[1], str(calls))
+     tmp = _os.path.realpath(str(root.with_name(root.name + "-tmp")))
+     st = vals[0] if vals and vals[0] else "/nonexistent/x"
+     check("S84 那支檔在掛鉤自己這次推送的暫存資料夾底下", _os.path.realpath(_os.path.dirname(st)).startswith(tmp + _os.sep)
+           and "lumos-prepush-" in st, st)
+     check("S84 掛鉤結束後那支檔(與它的資料夾)不存在", not _os.path.exists(st) and not _os.path.exists(_os.path.dirname(st)), st)
+     _ppc_cleanup(root)
+ 
+@@ -209137,26 +209228,23 @@ def t_contract_diff_ci_and_hook_wiring():
+               and _re.search(r'OASDIFF_SHA256: "[0-9a-f]{64}"', blk) is not None and 'OASDIFF_VERSION: "1.43.0"' in blk, blk[:300])
+     check("S52 _CI_TEST_TOOL_STEPS 有五支、含裝 oasdiff", len(_CI_TEST_TOOL_STEPS) == 5 and name in _CI_TEST_TOOL_STEPS, str(_CI_TEST_TOOL_STEPS))
+     n = sum("gh release download" in b for j, s in jobs.items() if not j.endswith("#order") for b in s.values())
+     check("S52 真 ci.yml 用 gh release download 的步驟是 8 個", n == 8, str(n))
+ 
+ 
+ def _cd_ppc_calls(lines):
+     return [ln for ln in lines if ln.startswith("contract-diff")]
+ 
+ 
+-def _cd_ppc_repo(reg=True, cfg=None):
+-    """推送前掛鉤的測試專案:秘密掃描照帶註冊字樣(它排在這道前面,照真的樣子跑),contract-diff 的註冊字樣看 reg。"""
+-    root, base, head = _ss_ppc_repo(cfg=cfg)
+-    if reg:
+-        _cd_ppc_add_reg(root)
+-    return root, base, head
++def _cd_ppc_repo(cfg=None):
++    """推送前掛鉤的測試專案(同 _ss_ppc_repo;cfg 是被推那一版的 .lumos/config.json)。"""
++    return _ss_ppc_repo(cfg=cfg)
+ 
+ 
+ def t_prepush_contract_diff_mapping():
+     """[S26] 掛鉤叫介面契約差異閘:回 1 → 擋、彙總有一筆 contract-diff、逃生段有 LUMOS_SKIP_CONTRACT_DIFF=1 git push 與 contract_diff.gate、
+     沒有 --no-verify、後面的閘照樣跑;回 3 或 2 → 印一行「介面契約差異這次沒檢查」、放行、彙總沒有它的擋下;回 130 → 掛鉤以 130 停下、後面的閘不跑;
+     掛鉤一律叫它(舊 lumos 的探針與提醒已拆,Projects/拆掉推送掛鉤配舊版lumos的相容_計劃);叫它時帶 --push-state,值在這次推送的暫存資料夾裡、
+     跟秘密掃描那支不是同一支檔。推分支與推 tag 都走。預期值表 S26 三列。
+     應抓到的錯:tag 那條路沒接、2 或 3 也擋(沒裝工具的機器推不出去)、被中斷當成沒檢查放行、跟秘密掃描共用一支狀態檔
+     (秘密掃描的 tips 欄會把這道閘的頂端當成掃過)。"""
+     import os as _os
+@@ -209165,50 +209253,50 @@ def t_prepush_contract_diff_mapping():
+     txt = (Path(GRAPHCTL).resolve().parent / "hooks" / "pre-push").read_text(encoding="utf-8")
+     i_ss, i_cd, i_rr = txt.find('"$GRAPHCTL" secret-scan'), txt.find('"$GRAPHCTL" contract-diff'), txt.find("note-audit reread-check --gate")
+     check("S26 排在秘密掃描之後、回頭重讀之前", 0 < i_ss < i_cd < i_rr, f"{i_ss} {i_cd} {i_rr}")
+     root, base, head = _cd_ppc_repo()
+     hook_argv = ("origin", "https://example.invalid/r.git")
+     try:
+         tmp = _os.path.realpath(str(root.with_name(root.name + "-tmp")))
+         refs = (("分支", f"refs/heads/main {head} refs/heads/main {base}\n", "refs/heads/main", f"{base}..{head}"),
+                 ("tag", f"refs/tags/v1 {head} refs/tags/v1 {'0' * 40}\n", "refs/tags/v1", f"{'0' * 40}..{head}"))
+         for label, stdin, ref, rng in refs:
+-            rc, lines, out = _ppc_run(root, stdin, hook_argv=hook_argv, FAKE_NEW="1", FAKE_RCS="contract-diff:1")
++            rc, lines, out = _ppc_run(root, stdin, hook_argv=hook_argv, FAKE_RCS="contract-diff:1")
+             calls = _cd_ppc_calls(lines)
+             check(f"S26 推{label}:叫了一次 contract-diff,帶遠端舊值..頂端(原樣)、--push-remote、--pushed-ref、--push-state",
+                   len(calls) == 1 and f"--diff {rng}" in calls[0] and "--push-remote origin" in calls[0] and f"--pushed-ref {ref}" in calls[0]
+                   and "--push-state " in calls[0], str(calls))
+             st = (re.search(r"--push-state (\S+)", calls[0]) or [None, ""])[1] if calls else ""
+             ss = [(re.search(r"--push-state (\S+)", c) or [None, ""])[1] for c in _ss_ppc_calls(lines)]
+             check(f"S26 推{label}:--push-state 在這次推送的暫存資料夾裡、檔名不是 secret-scan-state.json、跟秘密掃描那一支不同",
+                   bool(st) and _os.path.realpath(_os.path.dirname(st)).startswith(tmp + _os.sep) and "lumos-prepush-" in st
+                   and _os.path.basename(st) != "secret-scan-state.json" and len(ss) == 1 and ss[0] != st, f"{st} {ss}")
+             check(f"S26 推{label}:回 1 → 掛鉤回 1、全套沒跑", rc == 1 and "SUITE" not in lines, f"rc={rc} {out[-300:]}")
+             rows = _ppc_rows(out) or []
+             check(f"S26 推{label}:彙總恰好一筆擋下、閘名 contract-diff", [g for g, _r in rows] == ["contract-diff"], str(rows))
+             esc = [ln for ln in out.splitlines() if "LUMOS_SKIP_CONTRACT_DIFF=1 git push" in ln]
+             check(f"S26 推{label}:逃生段有 LUMOS_SKIP_CONTRACT_DIFF=1 git push、contract_diff.gate 與逐筆放行、沒有 --no-verify",
+                   len(esc) == 1 and "contract_diff.gate" in esc[0] and "放行" in esc[0] and "--no-verify" not in esc[0], out[-600:])
+             check(f"S26 推{label}:擋下只是記下,後面的閘照樣跑(回頭重讀有被呼叫)", any(ln.startswith("note-audit") for ln in lines), str(lines[-5:]))
+             for code in (3, 2):
+-                rc, lines, out = _ppc_run(root, stdin, hook_argv=hook_argv, FAKE_NEW="1", FAKE_RCS=f"contract-diff:{code}")
++                rc, lines, out = _ppc_run(root, stdin, hook_argv=hook_argv, FAKE_RCS=f"contract-diff:{code}")
+                 note = [ln for ln in out.splitlines() if "介面契約差異這次沒檢查" in ln]
+                 check(f"S26 推{label}:回 {code} → 放行(rc0、全套照跑)、彙總沒有 contract-diff、恰好一行含「介面契約差異這次沒檢查」與離開碼",
+                       rc == 0 and "SUITE" in lines and not any(g == "contract-diff" for g, _r in (_ppc_rows(out) or []))
+                       and len(note) == 1 and str(code) in note[0] and "LUMOS_SKIP_CONTRACT_DIFF" not in out, f"rc={rc} {out[-400:]}")
+         stdin = refs[0][1]
+-        rc, lines, out = _ppc_run(root, stdin, hook_argv=hook_argv, FAKE_NEW="1", FAKE_RCS="contract-diff:130")
++        rc, lines, out = _ppc_run(root, stdin, hook_argv=hook_argv, FAKE_RCS="contract-diff:130")
+         check("S26 回 130 → 掛鉤以 130 結束、印「介面契約差異被中斷」", rc == 130 and "介面契約差異被中斷(rc=130)" in out, f"rc={rc} {out[-300:]}")
+         check("S26 回 130 → 後面的閘沒有被呼叫、全套沒跑、contract-diff 是最後一次呼叫",
+               not any(ln.startswith("note-audit") for ln in lines) and "SUITE" not in lines and bool(lines) and lines[-1].startswith("contract-diff"),
+               str(lines[-5:]))
+-        rc, lines, out = _ppc_run(root, stdin, hook_argv=hook_argv, FAKE_NEW="1")
++        rc, lines, out = _ppc_run(root, stdin, hook_argv=hook_argv)
+         body = "\n".join(ln for ln in out.splitlines() if not ln.startswith("全套測試之前"))   # 不擋時那一行彙總不算這道閘印的
+         check("S26 ★對照★ 回 0 → rc0、不擋、不印介面契約差異閘的任何一行", rc == 0 and len(_cd_ppc_calls(lines)) == 1
+               and "介面契約" not in body and "LUMOS_SKIP_CONTRACT_DIFF" not in out, f"rc={rc} {out[-300:]}")
+     finally:
+         _ppc_cleanup(root)
+ 
+ 
+ def t_contract_diff_docs_mention():
+     """[S29] C# 技能型錄新的一節〈介面契約差異閘〉是採用說明:有 lumos contract-diff、contract_diff.gate、Microsoft.Extensions.ApiDescription.Server、
+     OpenApiDocumentsDirectory、dotnet@9、x-extensible-enum、Swagger 2.0;技能主檔〈參考檔〉那一句指到這一節;06 指令頁有 contract-diff。預期值表 S29。
+@@ -209257,22 +209345,22 @@ def t_prepush_contract_diff_off_unchanged():
+         s = "\n".join(ln for ln in s.split("\n") if not ln.startswith("全套測試之前"))
+         s = re.sub(r"lumos-prepush-[A-Za-z0-9_.]+", "lumos-prepush-X", s)
+         s = re.sub(r"\d+(?:\.\d+)?\s*(秒|s\b|ms\b)", r"N\1", s)
+         return s
+     for cfg in (None, '{"secret_scan": {"gate": "off"}}\n'):
+         root, base, head = _cd_ppc_repo(cfg=cfg)
+         old_hook = root.with_name(root.name + "-oldhook")
+         try:
+             old_hook.write_text(old, encoding="utf-8")
+             stdin = f"refs/heads/main {head} refs/heads/main {base}\n"
+-            rc_new, lines_new, out_new = _ppc_run(root, stdin, FAKE_NEW="1", FAKE_REAL_CMDS="contract-diff")
+-            rc_old, lines_old, out_old = _ppc_run(root, stdin, hook=old_hook, FAKE_NEW="1", FAKE_REAL_CMDS="contract-diff")
++            rc_new, lines_new, out_new = _ppc_run(root, stdin, FAKE_REAL_CMDS="contract-diff")
++            rc_old, lines_old, out_old = _ppc_run(root, stdin, hook=old_hook, FAKE_REAL_CMDS="contract-diff")
+             check(f"★前置★ S27 設定 {cfg!r}:新掛鉤真的叫了 contract-diff、舊掛鉤沒叫",
+                   len(_cd_ppc_calls(lines_new)) == 1 and _cd_ppc_calls(lines_old) == [], f"{lines_new} {lines_old}")
+             check(f"S27 設定 {cfg!r}:離開碼相同(都是 0)、輸出相同", rc_new == rc_old == 0 and norm(out_new) == norm(out_old),
+                   f"rc {rc_new}/{rc_old}\n--新--\n{out_new[-600:]}\n--舊--\n{out_old[-600:]}")
+         finally:
+             _ppc_cleanup(root)
+             old_hook.unlink(missing_ok=True)
+ 
+ 
+ # ───────────────────────── 部署後驗收:驗收指令(Projects/部署後驗收_計劃 範圍 1、3)─────────────────────────

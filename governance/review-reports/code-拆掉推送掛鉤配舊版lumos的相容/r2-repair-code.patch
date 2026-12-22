@@ -1,0 +1,160 @@
+diff --git a/scripts/hooks/pre-push b/scripts/hooks/pre-push
+index 370813f0628b9bb4a67d1af21f7c089c8fb2ce71..1765b80a03319a75e4f6d2aa80a7014774f5466b 100755
+--- a/scripts/hooks/pre-push
++++ b/scripts/hooks/pre-push
+@@ -474,24 +474,30 @@ fi
+ # 便宜的先跑、貴的最後。實測:除了全套測試以外,所有閘加起來約 13 秒
+ # (anchor 0.22s / 簽名檔 0.04s / doctor 1.1s / pitfalls 0.23s / code-loop 0.61s
+ #  / test-layers 0.21s / 自主迴圈那支 10.3s),而全套是 8 分鐘。
+ # ★原本全套排在第四位★,所以被那 13 秒裡任何一道擋下時,8 分鐘已經白燒完了。
+ # (2026-09-30 加了存量漂移檢查,排在 code-loop 之後:小專案每個 ref 約 1 秒;最壞每個 ref 判定本體 60 秒的預算,
+ #  預算之前算範圍的 git 呼叫另計(每次最多 20 秒逾時),一次推多個 ref 會相加——所以上面那個 13 秒不再是上限。)
+ 
+ # 圖譜健康(只在 vault 存在時跑)
+ # ★2026-09-06 重排:原本這段在最後面,而且「沒有 vault 就 exit 0」會直接結束整支 hook。
+ #   現在它排在全套測試之前,那個 exit 0 會把後面的測試閘一起跳掉——所以改成只跳過這一段。
++# ★判法要跟 scripts/lumos 的 _vault_in 同一套★(docs/*-knowledge、docs/knowledge,或根目錄本身就是知識庫:有 MOC/ 加 Verification/ 或 Systems/)。
++# 兩份各寫一次、不為了共用多開一次 python(每次推送約 1.2 秒);分岔了由 t_prepush_standalone_vault_runs_gates 實跑掛鉤抓(根目錄型知識庫的專案
++# 推一個分支,圖譜健檢與規格閘都要被叫)。見 [[Projects/拆掉推送掛鉤配舊版lumos的相容_計劃]]〈範圍〉1。
+ have_vault=0
+ for d in docs/*-knowledge docs/knowledge; do
+   [[ -d "$d" ]] && have_vault=1 && break
+ done
++if [[ $have_vault -eq 0 && -d MOC && ( -d Verification || -d Systems ) ]]; then
++  have_vault=1
++fi
+ tf_rc=0
+ _TOUCHED_F="$(pp_touched_file)" || tf_rc=$?
+ pp_stop_if_signaled "$tf_rc" "推送範圍起點(push-range)"
+ # 每段只列前幾條(--capped,結束碼照 --ci):全列會讓推送輸出八成是健檢,被擋的原因埋在後面(Issues/推送輸出被健檢全列洗版);CI 不帶、照舊全列。
+ _DOCTOR_ARGS=(doctor --ci --capped)
+ [[ -n "$_TOUCHED_F" ]] && _DOCTOR_ARGS+=(--touched-from "$_TOUCHED_F")
+ dc_rc=0
+ if [[ $have_vault -eq 1 ]]; then
+   "$PY" "$GRAPHCTL" "${_DOCTOR_ARGS[@]}" || dc_rc=$?
+   pp_stop_if_signaled "$dc_rc" "圖譜健檢"
+@@ -1058,20 +1064,25 @@ if [[ -d "$REPO_ROOT/skills/lumos-project-notes" && -f "$REPO_ROOT/scripts/test_
+   # 不是正整數就串行(r2 邊界席 blocker:給 abc 會讓 seq 一片都不起,零測試回綠)
+   [[ "$_shards" =~ ^[0-9]+$ && "$_shards" -ge 1 ]] || _shards=1
+   # ★先探這支 runner 支不支援分片★:新 hook 配到舊的(或別人自己寫的)runner 時,
+   # 硬塞它不認得的旗標會讓它整個報錯 → 人被莫名其妙擋下。探不到就乖乖退回串行,
+   # 行為跟以前一模一樣。(2026-09-06 實際踩到:假 runner 不認得新旗標,當場被判紅。)
+   #
+   # ★探測不能用「跑 --help 看輸出」★(r1 外家席抓到):舊版 runner 正是「不認得的參數
+   # 就靜默丟掉」,所以餵它 --help 等於什麼都沒帶——**它會直接跑滿八分鐘的全套**,
+   # 探測完再串行跑一次,一次推送變十六分鐘。改成直接讀檔找旗標字樣:不執行、瞬間完成,
+   # 而且對「會把 --help 當成沒帶參數」的舊 runner 一樣有效。
++  #
++  # ★這三段探針(--shard、--suite、--graph)是刻意留著的,使用者 2026-12-20 裁定(見 [[Projects/拆掉推送掛鉤配舊版lumos的相容_計劃]])★
++  # 為什麼不併進開頭跟 lumos 的握手(lumos hook-api):握手管的是「這台機器的 lumos 跟掛鉤對不對得上」,對不上就整次擋下;
++  # 這裡探的是「被推的那一版 scripts/test_lumos.py」,它是工作樹裡的檔,可能比掛鉤舊(推舊分支)也可能比掛鉤新(掛鉤沒更新),
++  # 跟 lumos 的版本無關。探不到旗標就退回較保守的跑法(串行、或全套),只會多花時間、不會因此放行沒跑到的測試。
+   if ! grep -q -- '"--shard"' "$REPO_ROOT/scripts/test_lumos.py" 2>/dev/null; then
+     _shards=1
+   fi
+   # 純文件 / light 只跑子集(2026-09-18):runner 認得 --suite 才走;每個 ref 都不是全套才算。
+   # 探法同上:讀檔找旗標字樣,不執行。
+   _suite_mode="full"
+   if [[ "$_SUITE_SEEN" -eq 1 && "$_SUITE_FULL" -eq 0 ]] && grep -q -- '"--suite"' "$REPO_ROOT/scripts/test_lumos.py" 2>/dev/null; then
+     _suite_mode="docs"; [[ "$_SUITE_LIGHT" -eq 1 ]] && _suite_mode="light"
+   fi
+   _suite_args=(); _suite_word="全部測試"
+diff --git a/scripts/lumos b/scripts/lumos
+index 40dc276b31357b2ff1978883050828775d492049..2a2424084699a8a1afa14f4dddfcd2f3aa802c34 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -86983,20 +86983,22 @@ def _push_range_start(repo_root, old, tip, remote, pushed_ref, extra_mainlines=N
+         return _push_no_mainline(repo_root, why, old_sha, zero, tip)
+     return _push_pick_base(repo_root, bases, old_sha, names, "新分支首推" if zero else "遠端舊值在本機找不到")
+ 
+ 
+ _PUSH_SUMMARY_ANCHOR_NOTE = "裁判檔沒簽名:代碼審與雙向門放行這次跑的測試用的是沒簽名的測試檔,它們的綠燈不算數;簽名後重推會重跑"
+ 
+ # ★掛鉤介面版本★(Projects/拆掉推送掛鉤配舊版lumos的相容_計劃〈範圍〉5):推送前掛鉤一開始叫 lumos hook-api 握手,
+ # 這個數比掛鉤寫死的 _PP_HOOK_API_MIN 小(或舊 lumos 根本沒有這支子指令)就整次推送擋下。掛鉤要求 lumos 多認得一個旗標、
+ # 多一支子指令、或擋下檔格式變了,同一個提交把這裡與掛鉤的 _PP_HOOK_API_MIN 一起加一(t_prepush_hook_api_mismatch_blocks 驗兩個相等,
+ # t_prepush_hook_api_flags_pinned 在掛鉤帶的旗標變了、版本沒變時紅)。
++# ★跟 LUMOS_VERSION 管的不是同一件事★:LUMOS_VERSION 是 release 手動 bump 的發布標籤(給人看、不比大小);這個數是「掛鉤與 lumos 之間的
++# 介面版本」,只在介面變了時加一,由上面兩支測試把關,不隨發布走。
+ _HOOK_API_VERSION = 1
+ 
+ 
+ def cmd_hook_api():
+     """lumos hook-api:印一行 `LUMOS-HOOK-API: <整數>`、回 0。不讀設定、不碰 git——舊 lumos 沒有這支會回 2,掛鉤就靠這個分辨。"""
+     print(f"LUMOS-HOOK-API: {_HOOK_API_VERSION}")
+     return 0
+ 
+ 
+ # 推送前全套測試之前的 12 道閘:短名(掛鉤記擋下檔用的名字)→ 彙總顯示的中文名;順序就是彙總列的順序。
+@@ -87090,21 +87092,22 @@ def _push_summary_other_lines(others):
+ 
+ 
+ def cmd_push_summary(repo, blocks_file, count, refs):
+     """lumos push-summary --blocks-file <檔> --count <N> --refs <推送行數>:推送前掛鉤在全套測試之前統一判的那一刻叫它
+     (Projects/推送前一次列出全部擋下原因_計劃〈做法〉3;Projects/拆掉推送掛鉤配舊版lumos的相容_計劃〈範圍〉2)。
+     ★它不決定擋不擋★:掛鉤只看自己記在記憶體裡的筆數;這裡只負責讓人一眼看到每一道閘的結果、讓撤除條件數得到。
+     只收掛鉤寫的那一種檔(四欄,或舊掛鉤的三欄,見 _push_summary_rows),不是一個任意寫帳的入口。
+     - 有擋下(N > 0):印「這次推送共有 N 筆擋下(M 道閘)」、逐筆一行,再接「其他閘」一段(表上每一道沒擋下的閘一行:沒擋、
+       這次沒檢查帶原因、沒留下結果),記一筆 prepush-summary 治理帳。N 以 --count 與檔裡 blocked 行數取大;N、M、遺失筆數、
+       帳的閘名清單都只數 blocked。檔裡一行四欄都沒有(全是舊掛鉤寫的)時不印「其他閘」——舊掛鉤不記沒擋的閘。
+-    - 沒擋下(N = 0):只印一行「全套測試之前 K 道閘沒有擋下(…)」,不記帳。
++    - 沒擋下(N = 0):只印一行「全套測試之前 K 道閘沒有擋下(…)」,不記帳;檔讀不到、是空的、或一行四欄都沒有時改印一句
++      「全套測試之前沒有閘留下結果」(不能把沒結果講成沒擋下)。
+     代碼審那一道的四欄擋下行,一句是擋下種類,照 _CL_KIND_SAY 換成句子(空字串、? 或表上沒有的換通用句);三欄行的句子原樣印。
+     回 0;參數不合法、或沒帶 --repo 又不在 git 專案裡回 2(找 repo 根跟 push-range 同一支 _note_audit_root)。"""
+     if count < 0 or refs < 0:
+         print("擋下:--count 與 --refs 要是 0 以上的整數", file=sys.stderr)
+         return 2
+     root = _note_audit_root(repo)   # 跟 push-range 同一支找 repo 根(代碼審 r1 架構對齊席)
+     if root is None:
+         print("擋下:這裡不是 git 專案", file=sys.stderr)
+         return 2
+     try:
+@@ -87112,20 +87115,24 @@ def cmd_push_summary(repo, blocks_file, count, refs):
+     except OSError:
+         raw = ""
+     rows = _push_summary_rows(raw)
+     any4 = any(four for *_x, four in rows)
+     blocked = [r for r in rows if r[0] == "blocked"]
+     # 表上沒有的閘名照收,排在表上的閘之後(新加一道閘忘了登記也看得到);表上的照檔裡的順序
+     blocked.sort(key=lambda r: 0 if r[1] in _PUSH_GATES else 1)
+     status = _push_summary_gate_status(rows) if any4 else []
+     n = max(count, len(blocked))
+     if n == 0:
++        if not any4:
++            # 擋下檔讀不到、是空的、或一行四欄都沒有:沒有任何一道閘留下結果,不能講成「12 道閘沒有擋下」(那會把沒結果講成沒擋)
++            print("全套測試之前沒有閘留下結果(擋下暫存檔讀不到,或裡面沒有一行認得的結果)", file=sys.stderr)
++            return 0
+         print(_push_summary_quiet_line(status), file=sys.stderr)
+         return 0
+     gates = list(dict.fromkeys(g for _st, g, _r, _w, _f in blocked))
+     lost = n - len(blocked)
+     say = []
+     say.append("")
+     say.append(f"══ 這次推送共有 {n} 筆擋下({len(gates)} 道閘)══")
+     if "anchor" in gates:
+         say.append(_PUSH_SUMMARY_ANCHOR_NOTE)
+     for i, (_st, g, r, w, four) in enumerate(blocked, 1):
+@@ -108324,21 +108331,21 @@ HELP_WHEN = {
+     "init": "新專案要用圖譜:建資料夾、.gitignore、pre-commit / pre-push。",
+     "deinit": "專案不用了,拆掉專案層(hooks / 工具組 / CLAUDE.md 注入),圖譜保留。",
+     "teardown": "連機器全域一起拆(CLI / skills / hooks),圖譜保留。",
+     "fold-check": "一份文件前後寫的數字 / 設定對不對得上(折入審查結果後用)。",
+     "report-normalize": "席報告收進來、記帳之前:看嚴重度寫法有沒有照規定(檔首檔級行、每條一行獨立 severity),--write 只搬格式不改內容。",
+     "prose-lint": "spec 動筆後的白話健檢:掃中文模糊措辭,只提醒不擋(設計審排乾步驟用)。",
+     "refcheck": "文件裡引的 檔案:行號 還存不存在。",
+     "impact": "動手前:改這個檔 / 這段 diff 會波及哪些筆記、驗證、決策。--sync-check 查波及的筆記有沒有同步。",
+     "pitfalls": "這份 spec 或這段改動有什麼實務隱患、風險分級多高(tier: high 要過代碼審);--stage <階段> 只列計劃那一階段的需求風險面(計劃提到前端字樣時多列前端面)。",
+     "ci-wait": "push 後等 CI 結論,綠 rc0 紅 rc1;結果進治理帳。別用 gh run list。",
+-    "push-summary": "推送前掛鉤在全套測試之前叫:有擋下時印這次推送全部擋下原因的彙總(幾筆、幾道閘、逐筆一行、其他閘的結果)並記一筆治理帳;沒擋下時只印一行幾道閘沒有擋下、不記帳;手動不用叫。",
++    "push-summary": "推送前掛鉤在全套測試之前叫(有擋下,或沒擋下而且有非刪除的推送行時):有擋下時印這次推送全部擋下原因的彙總(幾筆、幾道閘、逐筆一行、其他閘的結果)並記一筆治理帳;沒擋下時只印一行幾道閘沒有擋下、不記帳;擋下檔讀不到或沒有任何四欄行時印一句沒有閘留下結果;手動不用叫。",
+     "test-durations": "CI 各份測試又不平均時、或每月一次:把測試執行器記下的實測秒數合進耗時表(分片照耗時分的依據)。",
+     "push-range": "推送前掛鉤在新分支首推時用:印跟主線的分岔點..頂端(頂端已在主線印頂端..頂端,判不了印空樹..頂端),會擋的閘照這個範圍查。",
+     "summary-add": "摘要加一行(要有 WHY:/RULE: 這類前綴;預設接在最後,--after 片段插在那一條之後);寫前跑提交時那套筆記形狀與格子檢查,過不了就不寫。",
+     "summary-line": "改摘要裡的一行:給舊片段與新片段,換掉唯一對上的那一處(對到好幾處會列出來,用 --nth 指定);新片段給空字串就是刪掉那段。",
+     "updated-sync": "doctor 說有筆記的 updated 落後 git 最後改動時:lumos updated-sync --stale 一次改成今天(或給節點名只改那幾篇);先看加 --dry-run。",
+     "ci-status": "只看上次 CI 結果,不打網路。",
+     "events": "這幾場 Claude 會談做了什麼(回合、工具呼叫、子代理),讀 lumos-ledger 外掛寫的事件帳;唯讀。",
+     "testmap": "檔案↔測試的依賴地圖:build 挖一次,affected 依 diff 推薦該跑哪些測試。",
+     "build": "挖掘檔案↔測試的關係,存成地圖。",
+     "affected": "改了這些檔,具體該跑哪幾個測試(建議,不擋)。",
