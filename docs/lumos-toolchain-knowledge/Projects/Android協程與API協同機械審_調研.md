@@ -90,4 +90,5 @@ REVISIT:2026-12-15 第 2、3 步還沒立案就回來決定做不做,不做寫�
 - kotlinx-coroutines-test:https://github.com/Kotlin/kotlinx.coroutines/blob/master/kotlinx-coroutines-test/README.md
 - androidx lint 清單:https://googlesamples.github.io/android-custom-lint-rules/checks/index.md.html
 
-REVISIT:2026-12-15 實測本工具讀不讀得懂 Android Lint 的 SARIF(B 段要接 androidx 隨附 lint 的前提),讀得懂就把 B 段併進寫法檢查標準的 A 級
+REVISIT:2026-12-15 實測本工具讀不讀得懂 Android Lint 的 SARIF(B 段要接 androidx 隨附 lint 的前提),讀得懂就把 B 段併進寫法檢查標準的 A 級 [closed:2026-12-22 讀得懂,真專案 236 條全讀進來、專案內 224 條逐條相同;併進標準要動程式與手冊,另列回頭條件]
+REVISIT:2027-01-31 把 B 段(androidx 隨附的檢查)接進新增告警閘實跑一次,過了才併進寫法檢查標準;實測在「選擇點在收款金額段的真專案試跑」那篇驗證紀錄
