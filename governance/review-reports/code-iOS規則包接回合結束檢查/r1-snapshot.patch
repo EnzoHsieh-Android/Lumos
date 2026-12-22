@@ -1,0 +1,1776 @@
+diff --git a/.lumos/config.json b/.lumos/config.json
+index 1d69aaea8..6baaab282 100644
+--- a/.lumos/config.json
++++ b/.lumos/config.json
+@@ -31,21 +31,22 @@
+     "parallel": 4
+   },
+   "lint_new": {
+     "max_file_lines": 120000,
+     "max_file_bytes": 10000000
+   },
+   "node_home": {
+     "ignore": [
+       "configs/ast-grep/*/samples/*.kt",
+       "configs/ast-grep/*/samples/*.kts",
+-      "configs/ast-grep/*/samples/*.cs"
++      "configs/ast-grep/*/samples/*.cs",
++      "configs/ast-grep/*/samples/*.swift"
+     ]
+   },
+   "finding_rules": {
+     "helpers": [
+       {
+         "raw": "shlex.quote",
+         "helper": "_sh_quote",
+         "why": "印給人貼的指令一律走 _sh_quote(空字串、含單引號的路徑都照規則轉)"
+       }
+     ]
+diff --git a/configs/ast-grep/swift/rules-review/.gitkeep b/configs/ast-grep/swift/rules-review/.gitkeep
+new file mode 100644
+index 000000000..e69de29bb
+diff --git a/configs/ast-grep/swift/rules-unwired/sw-sleep-swallows-cancel.yml b/configs/ast-grep/swift/rules-unwired/sw-sleep-swallows-cancel.yml
+new file mode 100644
+index 000000000..df4e18779
+--- /dev/null
++++ b/configs/ast-grep/swift/rules-unwired/sw-sleep-swallows-cancel.yml
+@@ -0,0 +1,18 @@
++# 停放級(樣本不到 10 處)。無限迴圈裡用 try? 吞掉睡眠的取消:取消之後睡眠立刻返回,迴圈變成不停空轉。
++id: sw-sleep-swallows-cancel
++language: swift
++severity: warning
++message: "[SGS-3]while true 裡用 try? 吞掉睡眠的取消,取消之後會不停空轉;改用 while !Task.isCancelled,或改成讓 try 往外丟"
++# 測試檔與產生碼的檔名不送掃(每條 Swift 規則都帶同一份,t_swift_rulepack_ignores_filename_only 守)。只用檔名、不用資料夾名:
++# ast-grep 拿整條絕對路徑比,專案放在叫 Tests 的資料夾底下時整條規則會靜默失效。
++ignores: ["**/*Tests.swift", "**/*Test.swift", "**/*.test.swift", "**/*TestCase.swift", "**/*.generated.swift", "**/*.pb.swift", "**/*.grpc.swift"]
++rule:
++  kind: try_expression
++  all:
++    - has: { kind: try_operator, regex: '\?$' }
++    - has: { field: expr, kind: await_expression, has: { field: expr, kind: call_expression, has: { nthChild: 1, regex: '^Task\s*\.\s*sleep$' } } }
++    - inside:
++        stopBy: { any: [ { kind: lambda_literal }, { kind: function_declaration } ] }
++        kind: while_statement
++        regex: '^while\s+true\s*\{'
++        not: { has: { stopBy: end, kind: simple_identifier, regex: '^(isCancelled|checkCancellation)$' } }
+diff --git a/configs/ast-grep/swift/rules-unwired/sw-timer-strong-self.yml b/configs/ast-grep/swift/rules-unwired/sw-timer-strong-self.yml
+new file mode 100644
+index 000000000..4eb63f835
+--- /dev/null
++++ b/configs/ast-grep/swift/rules-unwired/sw-timer-strong-self.yml
+@@ -0,0 +1,23 @@
++# 停放級(樣本不到 10 處)。重複計時器被系統抓著,閉包又強抓 self:計時器沒停之前物件不會釋放。外層閉包有抓取清單的不報。
++id: sw-timer-strong-self
++language: swift
++severity: warning
++message: "[SGS-4]重複計時器的閉包強抓 self,計時器沒停之前物件不會釋放;改用 [weak self]"
++# 測試檔與產生碼的檔名不送掃(每條 Swift 規則都帶同一份,t_swift_rulepack_ignores_filename_only 守)。只用檔名、不用資料夾名:
++# ast-grep 拿整條絕對路徑比,專案放在叫 Tests 的資料夾底下時整條規則會靜默失效。
++ignores: ["**/*Tests.swift", "**/*Test.swift", "**/*.test.swift", "**/*TestCase.swift", "**/*.generated.swift", "**/*.pb.swift", "**/*.grpc.swift"]
++rule:
++  kind: call_expression
++  all:
++    - has: { nthChild: 1, regex: '^(Foundation\.)?Timer(\s*\.\s*scheduledTimer)?$' }
++    - has:
++        kind: call_suffix
++        all:
++          - has: { kind: value_arguments, regex: 'repeats:\s*true' }
++          - has:
++              stopBy: { kind: lambda_literal }
++              kind: lambda_literal
++              all:
++                - has: { stopBy: end, kind: self_expression }
++                - not: { has: { stopBy: { kind: statements }, kind: capture_list } }
++    - not: { inside: { stopBy: end, kind: lambda_literal, has: { stopBy: { kind: statements }, kind: capture_list } } }
+diff --git a/configs/ast-grep/swift/rules/sw-empty-catch.yml b/configs/ast-grep/swift/rules/sw-empty-catch.yml
+new file mode 100644
+index 000000000..a0b9901e1
+--- /dev/null
++++ b/configs/ast-grep/swift/rules/sw-empty-catch.yml
+@@ -0,0 +1,32 @@
++# 接閘級。抓「接住一切、區塊全空、而且真的有錯誤會傳到它」的 catch。
++# 接住一切 = catch 後面沒東西,或只綁一個名字或底線(沒寫型別、沒寫條件)。區塊裡有一行註解就不報(照 Checkstyle 與 Dart 的判準)。
++# 會傳到它 = do 裡有一般的 try 或 for try await,而且不在閉包、巢狀函式、巢狀型別、內層 do 裡;只丟取消的睡眠與 checkCancellation 不算。
++# 已知漏:內層 do 沒接完的錯誤漏到外層空 catch;名字叫 sleep 的自訂函式丟的別種錯誤。
++id: sw-empty-catch
++language: swift
++severity: warning
++message: "[SGS-1]空的 catch 把錯誤吞掉、沒有人會知道;改成記錄或往外丟,確定只剩取消就改成在區塊裡寫一行註解說明"
++# 測試檔與產生碼的檔名不送掃(每條 Swift 規則都帶同一份,t_swift_rulepack_ignores_filename_only 守)。只用檔名、不用資料夾名:
++# ast-grep 拿整條絕對路徑比,專案放在叫 Tests 的資料夾底下時整條規則會靜默失效。
++ignores: ["**/*Tests.swift", "**/*Test.swift", "**/*.test.swift", "**/*TestCase.swift", "**/*.generated.swift", "**/*.pb.swift", "**/*.grpc.swift"]
++utils:
++  escaping-try:
++    any:
++      - kind: try_expression
++        has: { kind: try_operator, regex: '^try$' }
++        not:
++          any:
++            - regex: '^try\s+(await\s+[^{}]*\bsleep\s*\(|((_Concurrency|Swift)\s*\.\s*)?Task\s*\.\s*checkCancellation\s*\()'
++            - inside: { kind: navigation_expression, regex: '\.\s*sleep$' }   # Clock().sleep(…):文法把 try 綁在前半段上
++      - kind: for_statement
++        has: { kind: try_operator, regex: '^try$' }
++rule:
++  kind: catch_block
++  regex: '^catch\s*(\(?\s*(_|(let|var)\s+\w+)\s*\)?)?\s*\{\s*\}$'
++  inside:
++    kind: do_statement
++    has:
++      kind: statements
++      has:
++        stopBy: { any: [ { kind: lambda_literal }, { kind: function_declaration }, { kind: class_declaration }, { kind: do_statement } ] }
++        matches: escaping-try
+diff --git a/configs/ast-grep/swift/rules/sw-observedobject-owned.yml b/configs/ast-grep/swift/rules/sw-observedobject-owned.yml
+new file mode 100644
+index 000000000..1b389e9e2
+--- /dev/null
++++ b/configs/ast-grep/swift/rules/sw-observedobject-owned.yml
+@@ -0,0 +1,14 @@
++# 接閘級。@ObservedObject 是給父層傳進來的物件用的;在這裡直接建一個,上層每次重畫都會換成新的。
++# 只認裸的大寫開頭名字當呼叫(VM()、VM(x: 1));帶泛型參數、巢狀型別、.init() 是已知漏,見型錄。
++id: sw-observedobject-owned
++language: swift
++severity: warning
++message: "[SGS-2]@ObservedObject 直接建新物件,上層一重畫就換成全新的一個、狀態歸零;改用 @StateObject,或改成由上層傳進來"
++# 測試檔與產生碼的檔名不送掃(每條 Swift 規則都帶同一份,t_swift_rulepack_ignores_filename_only 守)。只用檔名、不用資料夾名:
++# ast-grep 拿整條絕對路徑比,專案放在叫 Tests 的資料夾底下時整條規則會靜默失效。
++ignores: ["**/*Tests.swift", "**/*Test.swift", "**/*.test.swift", "**/*TestCase.swift", "**/*.generated.swift", "**/*.pb.swift", "**/*.grpc.swift"]
++rule:
++  kind: property_declaration
++  all:
++    - has: { kind: modifiers, has: { kind: attribute, regex: '^@(SwiftUI\.)?ObservedObject$' } }
++    - has: { field: value, kind: call_expression, has: { nthChild: 1, kind: simple_identifier, regex: '^[A-Z]' } }
+diff --git a/configs/ast-grep/swift/samples/bad/sw-empty-catch/EmptyCatch.swift b/configs/ast-grep/swift/samples/bad/sw-empty-catch/EmptyCatch.swift
+new file mode 100644
+index 000000000..7f658effc
+--- /dev/null
++++ b/configs/ast-grep/swift/samples/bad/sw-empty-catch/EmptyCatch.swift
+@@ -0,0 +1,24 @@
++import Foundation
++
++func save(_ data: Data, to url: URL) {
++    do {
++        try data.write(to: url)
++    } catch {}
++}
++
++func load(_ url: URL) -> Data? {
++    do {
++        return try Data(contentsOf: url)
++    } catch let error {
++    }
++    return nil
++}
++
++func listen(_ url: URL) async {
++    do {
++        for try await line in url.lines {
++            print(line)
++        }
++    } catch _ {
++    }
++}
+diff --git a/configs/ast-grep/swift/samples/bad/sw-observedobject-owned/Owned.swift b/configs/ast-grep/swift/samples/bad/sw-observedobject-owned/Owned.swift
+new file mode 100644
+index 000000000..1a5834c57
+--- /dev/null
++++ b/configs/ast-grep/swift/samples/bad/sw-observedobject-owned/Owned.swift
+@@ -0,0 +1,13 @@
++import SwiftUI
++
++final class CounterModel: ObservableObject {
++    @Published var count = 0
++}
++
++struct CounterView: View {
++    @ObservedObject private var model = CounterModel()
++
++    var body: some View {
++        Text("\(model.count)")
++    }
++}
+diff --git a/configs/ast-grep/swift/samples/bad/sw-sleep-swallows-cancel/Poll.swift b/configs/ast-grep/swift/samples/bad/sw-sleep-swallows-cancel/Poll.swift
+new file mode 100644
+index 000000000..6468b74c1
+--- /dev/null
++++ b/configs/ast-grep/swift/samples/bad/sw-sleep-swallows-cancel/Poll.swift
+@@ -0,0 +1,6 @@
++func poll(_ refresh: () async -> Void) async {
++    while true {
++        await refresh()
++        try? await Task.sleep(for: .seconds(5))
++    }
++}
+diff --git a/configs/ast-grep/swift/samples/bad/sw-timer-strong-self/Ticker.swift b/configs/ast-grep/swift/samples/bad/sw-timer-strong-self/Ticker.swift
+new file mode 100644
+index 000000000..00ebeeeb2
+--- /dev/null
++++ b/configs/ast-grep/swift/samples/bad/sw-timer-strong-self/Ticker.swift
+@@ -0,0 +1,13 @@
++import Foundation
++
++final class Ticker {
++    private var timer: Timer?
++
++    func start() {
++        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
++            self.tick()
++        }
++    }
++
++    private func tick() {}
++}
+diff --git a/configs/ast-grep/swift/samples/good/sw-empty-catch/EmptyCatch.swift b/configs/ast-grep/swift/samples/good/sw-empty-catch/EmptyCatch.swift
+new file mode 100644
+index 000000000..c08a9a3eb
+--- /dev/null
++++ b/configs/ast-grep/swift/samples/good/sw-empty-catch/EmptyCatch.swift
+@@ -0,0 +1,25 @@
++import Foundation
++
++func save(_ data: Data, to url: URL) throws {
++    do {
++        try data.write(to: url)
++    } catch {
++        print("寫入失敗", error)
++        throw error
++    }
++}
++
++func cleanUp(_ url: URL) {
++    do {
++        try FileManager.default.removeItem(at: url)
++    } catch {
++        // 暫存檔清不掉沒關係,系統會自己清
++    }
++}
++
++func waitThenRefresh(_ refresh: () async -> Void) async {
++    do {
++        try await Task.sleep(for: .seconds(3))
++        await refresh()
++    } catch {}
++}
+diff --git a/configs/ast-grep/swift/samples/good/sw-observedobject-owned/Owned.swift b/configs/ast-grep/swift/samples/good/sw-observedobject-owned/Owned.swift
+new file mode 100644
+index 000000000..92ff777b4
+--- /dev/null
++++ b/configs/ast-grep/swift/samples/good/sw-observedobject-owned/Owned.swift
+@@ -0,0 +1,23 @@
++import SwiftUI
++
++final class CounterModel: ObservableObject {
++    static let shared = CounterModel()
++    @Published var count = 0
++}
++
++struct OwnerView: View {
++    @StateObject private var model = CounterModel()
++
++    var body: some View {
++        ChildView(model: model)
++    }
++}
++
++struct ChildView: View {
++    @ObservedObject var model: CounterModel
++    @ObservedObject var global = CounterModel.shared
++
++    var body: some View {
++        Text("\(model.count)")
++    }
++}
+diff --git a/configs/ast-grep/swift/samples/good/sw-sleep-swallows-cancel/Poll.swift b/configs/ast-grep/swift/samples/good/sw-sleep-swallows-cancel/Poll.swift
+new file mode 100644
+index 000000000..18ba30e0e
+--- /dev/null
++++ b/configs/ast-grep/swift/samples/good/sw-sleep-swallows-cancel/Poll.swift
+@@ -0,0 +1,13 @@
++func poll(_ refresh: () async -> Void) async throws {
++    while true {
++        await refresh()
++        try await Task.sleep(for: .seconds(5))
++    }
++}
++
++func pollUntilCancelled(_ refresh: () async -> Void) async {
++    while !Task.isCancelled {
++        await refresh()
++        try? await Task.sleep(for: .seconds(5))
++    }
++}
+diff --git a/configs/ast-grep/swift/samples/good/sw-timer-strong-self/Ticker.swift b/configs/ast-grep/swift/samples/good/sw-timer-strong-self/Ticker.swift
+new file mode 100644
+index 000000000..59b67fdbd
+--- /dev/null
++++ b/configs/ast-grep/swift/samples/good/sw-timer-strong-self/Ticker.swift
+@@ -0,0 +1,19 @@
++import Foundation
++
++final class Ticker {
++    private var timer: Timer?
++
++    func start() {
++        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
++            self?.tick()
++        }
++    }
++
++    func once() {
++        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: false) { _ in
++            self.tick()
++        }
++    }
++
++    private func tick() {}
++}
+diff --git a/configs/ast-grep/swift/sgconfig-review.yml b/configs/ast-grep/swift/sgconfig-review.yml
+new file mode 100644
+index 000000000..0f382d444
+--- /dev/null
++++ b/configs/ast-grep/swift/sgconfig-review.yml
+@@ -0,0 +1,4 @@
++# 覆核級:形狀分不出對錯、要人或審查席看過才知道的規則。回合結束檢查與新增告警閘不接這一級。
++# 目前沒有規則;rules-review/.gitkeep 只為了讓目錄存在——ast-grep 遇到 ruleDirs 指的目錄不存在會報錯結束。
++ruleDirs:
++  - rules-review
+diff --git a/configs/ast-grep/swift/sgconfig-unwired.yml b/configs/ast-grep/swift/sgconfig-unwired.yml
+new file mode 100644
+index 000000000..daa1af777
+--- /dev/null
++++ b/configs/ast-grep/swift/sgconfig-unwired.yml
+@@ -0,0 +1,3 @@
++# 停放級:還沒量夠的規則,不接閘;只給自檢與重量誤報時用。消費專案不要宣告這一份。
++ruleDirs:
++  - rules-unwired
+diff --git a/configs/ast-grep/swift/sgconfig.yml b/configs/ast-grep/swift/sgconfig.yml
+new file mode 100644
+index 000000000..6b40db605
+--- /dev/null
++++ b/configs/ast-grep/swift/sgconfig.yml
+@@ -0,0 +1,4 @@
++# 接閘級:消費專案的 .lumos/lint.json 只宣告這一份(回合結束檢查與推送前的新增告警閘會擋)。只放樣本外量過的規則。
++# 自檢走共用的 configs/ast-grep/kotlin-android/check.py --alert-pack(這個目錄不放自檢程式);家:Systems/swift規則包
++ruleDirs:
++  - rules
+diff --git a/docs/lumos-toolchain-knowledge/Issues/新增告警閘對同文字告警指到較後面那一處.md b/docs/lumos-toolchain-knowledge/Issues/新增告警閘對同文字告警指到較後面那一處.md
+new file mode 100644
+index 000000000..c6c51caa1
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Issues/新增告警閘對同文字告警指到較後面那一處.md
+@@ -0,0 +1,41 @@
++---
++type: issue
++status: open
++created: 2026-12-22
++updated: 2026-12-22
++aliases:
++  - 擋下訊息的行號指到舊的那一處
++about_code:
++  - scripts/lumos
++tags:
++  - type/issue
++  - status/open
++  - scope/guards-gates
++summary: |-
++  FLAG:TECHNICAL
++  PITFALL:同一支檔有兩處以上「規則與那一行文字都一樣」的告警時,新增告警閘的條數對、行號可能指到舊的那一處 [出處:2026-12-22 iOS 規則包設計審第一輪的邊界席] [根因:比對只看規則與那一行的文字各有幾次,不知道多出來的是哪一次,固定取檔裡靠後的那幾處] [觸發:新的壞寫法加在同文字的舊壞寫法上方] [不適用:兩處的文字不同時行號是準的] [repro:見正文〈症狀〉]
++related:
++  - "[[Projects/iOS規則包接回合結束檢查_計劃]]"
++  - "[[Projects/新增告警閘_計劃]]"
++---
++# 新增告警閘對同文字告警指到較後面那一處
++
++## 症狀
++
++已提交的 A.swift 有一處空的 catch。這一回合在它上方的另一個函式再加一處文字完全相同的空 catch,跑工作樹模式的新增告警檢查:擋下、條數是 1(對),行號卻是舊的那一處。新的加在下方時行號才是對的。2026-12-22 在臨時專案兩種順序都實跑過。
++
++後果是照行號去看的人或 AI 會改到舊的那一處;改掉任何一處,條數都會回到 0、閘就放行,所以不會漏擋。
++
++## 根因
++
++閘比的是「同一條規則、同一行文字」在改動前後各出現幾次,多出來的才算新增。行號不進比對(行號會因為上面加了幾行而位移)。多出一次時,程式不知道是哪一次,固定取檔裡靠後的。
++
++業界的指紋做法有同樣的限制:GitHub 用告警那一行的內容算指紋,同內容的兩行也分不出來(https://docs.github.com/en/code-security/reference/code-scanning/sarif-files/sarif-support )。
++
++## 現在怎麼繞
++
++看擋下訊息時,同一支檔裡找同文字的其他幾處,對照這次的差異看哪一處是新加的。
++
++## 什麼條件算修好
++
++新的加在上方與下方兩種順序,行號都落在這次新增的行上;做法是同文字的幾處裡優先挑落在這次新增行的那幾處,條數判法不變。各補一個案例。
+diff --git a/docs/lumos-toolchain-knowledge/Projects/iOS平移總路線_計劃.md b/docs/lumos-toolchain-knowledge/Projects/iOS平移總路線_計劃.md
+index 5f8a3ec5c..884f6f46a 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/iOS平移總路線_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/iOS平移總路線_計劃.md
+@@ -1,15 +1,15 @@
+ ---
+ type: project
+ status: doing
+ created: 2026-12-18
+-updated: 2026-12-18
++updated: 2026-12-22
+ tags:
+   - type/project
+   - status/doing
+   - scope/guards-gates
+ lands_in:
+   - Systems/test-profile-multiplatform
+   - Systems/test-guard
+   - Systems/回合結束寫法檢查
+   - Systems/棧別提問表態閘
+ related:
+@@ -22,20 +22,21 @@ related:
+ ## 白話
+ 
+ 替 Android 加的機制(選擇點、測試防竄改、推送前真的擋的檢查、寫法型錄、資安、實機驗收、效能、多模組),平移成 iOS(Swift、Xcode、Swift 套件)版。這篇只排**總順序與每層的邊界**;每一層各自開計劃、各自過規格閘與設計審。做法比照 [[Projects/CSharp後端平移總路線_計劃]]。
+ 
+ ## 需求原話
+ 
+ - 2026-12-18:「我想調研IOS的平移」
+ - 2026-12-18:「新工作應該會碰到IOS開發，我想接續在Android那邊的多模組之後，IOS同樣要適配多模組，然後mac是不是要先更新？」
+ - 2026-12-18:「你可以跟Android多模組那邊協同，讓他完成通知你，你可以先沿著基本架構補足IOS的部分，等他多模組完成，你在借鑑」
+ - 2026-12-18(編排者提議拿開源的真實 iOS App 當實驗場地,使用者答):「可以」
++- 2026-12-22(編排者建議先把第 1 層剩下三塊做完、再做多模組,使用者答):「照建議，再做多模組」
+ 
+ ## 為什麼
+ 
+ 使用者 2026-12-18 原話:「我想調研IOS的平移」「新工作應該會碰到IOS開發，我想接續在Android那邊的多模組之後，IOS同樣要適配多模組」;之後再指示:「你可以跟Android多模組那邊協同，讓他完成通知你，你可以先沿著基本架構補足IOS的部分，等他多模組完成，你在借鑑」。
+ 
+ 所以順序是:**不碰多模組的基本機制先做,多模組那一層等 [[Projects/Android多模組支援總路線_計劃]] 收尾再開**。做 Android 多模組的會談(「Android 機票預訂功能」)已答應整條路線標 done 時通知。
+ 
+ 2026-09-08 做過一次 iOS 補棧([[Projects/iOS與Node後端補棧_計劃]]),只補了三塊:測試怎麼認、效能提問六題、寫法慣例技能;當時沒有 Xcode、沒有真專案,只用自造樣本驗。這次機器已是 macOS 27.3、Xcode 27.3、Swift 6.4.4、iOS 27.3 模擬器,可以真跑。
+ 
+ PRIOR-ART: 每層優先借 iOS 既有工具,不自建:ast-grep 內建的 Swift 文法(選擇點與回合結束檢查;跟 Kotlin、C# 同一個引擎)、SwiftLint 的 SARIF 輸出(新增告警閘;它自己的基準檔不用,閘已經用兩版差集做同一件事)、Xcode 自帶的結果檔讀取工具與套件管理工具的 JSON 輸出(列模組、列測試、讀測試結果)、Semgrep 與 osv-scanner 與 gitleaks(資安)、Maestro 與 XCUITest(模擬器上的端到端驗收)、XCTest 的啟動與卡頓量測加 xctrace(效能)。不採:Muter(Swift 的變異測試工具,只能指定到檔、不能只變異改到的行,也沒有常數加減一這種壞法)、mull(Swift 支援已關閉)、Periphery(開源版已封存轉商用)、CodeQL(還不支援 Swift 6.4)。出處見〈依據來源〉。
+@@ -74,23 +75,25 @@ RETIRE-IF: 使用者的工作確定不碰 iOS,或某一層在真的 iOS 專案
+ |---|---|---|
+ | 0 跑過才算跑過(2026-12-18 實作完成,[[Projects/iOS跑過才算跑過_計劃]]) | 「有沒有真的跑」同時認 XCTest 與 Swift Testing 兩種輸出;找測試不進編譯產物的資料夾;初始化對純套件多給一句不開模擬器的替代指令(預設指令不換:用到 iOS 專屬介面的套件不開模擬器會編譯失敗,實測);兩個場地重驗 2026-09 那次補棧的結果在 [[Verification/2026-12-18_iOS補棧在真實App重驗]] | 最小,而且是後面每一層判紅綠的地基;判錯會讓選擇點與合約測試全部失準 |
+ | 1 檢查閘真的擋 | SwiftLint 的 SARIF 接進新增告警閘(沒接時健檢與初始化提醒並給可貼範本,不替使用者寫宣告檔;既有告警靠閘的兩版差集濾掉);編譯器告警從結果檔取;原始碼裡就地關掉告警的寫法(SwiftLint 的停用註解、Swift 6.4 的就地關告警標記)要提醒;ast-grep 的 Swift 規則包接回合結束寫法檢查 | 每天推送都會碰到 |
+ | 2 選擇點 | 語言表加 Swift 一列、Swift 的壞法規則包、判哪支測試紅了改讀測試結果檔;解析出錯的節點跳過不挑壞法 | 引擎與 C# 那次同一條路([[Projects/CSharp選擇點回指_計劃]]),實測已證明零件齊 |
+ | 3 測試防竄改 | 測試比對認 Swift:兩種測試框架各自的「看起來在、其實沒在擋」寫法(跳過、停用、預期失敗、已知問題、測試計劃裡的略過清單、方法名不是 test 開頭) | C# 第一版([[Projects/CSharp測試比對_計劃]])另開新機制,審了四輪收不了而作廢;第二版([[Projects/CSharp測試比對第二版_計劃]])沿用現成的比對流程、只換讀原文的前端才上線。這一層照第二版的形狀做:流程、放行與新增告警閘都不動,只多一個切 Swift 原文的前端 |
+ | 4 型錄與盲判 | Swift 寫法慣例技能補〈情境決策表〉與檢查型錄,接情境題表態與盲判 | 要有真專案的業務寫法當語料,排在引擎之後 |
+ | 5 資安與架構 | Swift 的資安靜態規則、相依套件弱點掃描、秘密掃描、隱私清單缺漏檢查;架構範本加 Swift 一棧 | 沿用 C# 第 4 層已抽好的資安證據介面 |
+ | 6 端到端驗收與效能 | 模擬器上的端到端驗收(功能對照表、查證紀錄沿用 Android 的形狀);效能逐層:啟動與卡頓量測→xctrace 錄製匯出 | 最重、最依賴真 App,排最後 |
+ | 7 多模組 | 先支援 Swift 套件拆模組(單一套件多模組、多個本地套件兩種),再支援單一 Xcode 專案檔(含 Xcode 16 起的同步資料夾);列模組、檔案歸模組與正式碼或測試碼、依模組換測試指令 | 使用者指示等 Android 多模組收尾再借鑑;設定形狀(依模組的指令表、原始碼集宣告)要等那邊定案 |
+ 
+-第 1 層切成四塊、各開一份計劃(2026-12-18 編排者排的順序):①SwiftLint 接新增告警閘的提醒與範本([[Projects/iOS新增告警接SwiftLint_計劃]]);②Swift 的 ast-grep 規則包接回合結束檢查;③編譯器告警轉成報告;④就地關告警的提醒。
++第 1 層切成四塊、各開一份計劃(2026-12-18 編排者排的順序):①SwiftLint 接新增告警閘的提醒與範本([[Projects/iOS新增告警接SwiftLint_計劃]]);②Swift 的 ast-grep 規則包接回合結束檢查([[Projects/iOS規則包接回合結束檢查_計劃]]);③編譯器告警轉成報告;④就地關告警的提醒。
+ 
+-REVISIT:2027-01-18 第 1 層後三塊(規則包接回合結束檢查、編譯器告警轉報告、就地關告警的提醒)各開一份計劃;四塊的切法與順序給使用者確認後,在這裡記下確認的日期
++四塊的切法與順序使用者 2026-12-22 確認(原話「照建議，再做多模組」):後三塊依序做完,再開第 7 層多模組,第 2 到 6 層排在多模組之後。
++
++REVISIT:2027-01-18 第 1 層後兩塊(編譯器告警轉報告、就地關告警的提醒)各開一份計劃
+ 
+ 第 0 到 6 層在單模組假設下做,凡是「這支檔屬於哪個模組、該跑哪個指令」的地方留成一個查表點,第 7 層再接上;不在第 0 到 6 層自己發明模組認法。
+ 
+ ## 不做
+ 
+ - 不支援 CocoaPods(套件來源 2026-12 起唯讀,不會再有新版)與 Bazel(查不到普及資料,指令沒驗證)。
+ - 不支援 iOS 實機上的端到端驗收(Maestro 不支援 iOS 實機);只做模擬器。
+ - 上線後的裝置回傳資料(MetricKit)不當推送前的閘。
+ - 這篇不寫任何一層的條款;條款寫在各層自己的計劃。
+ - Tuist、XcodeGen 的設定檔不另外解析;它們產出的 Xcode 專案檔與本地套件由第 7 層的兩種認法涵蓋。
+diff --git a/docs/lumos-toolchain-knowledge/Projects/iOS新增告警接SwiftLint_計劃.md b/docs/lumos-toolchain-knowledge/Projects/iOS新增告警接SwiftLint_計劃.md
+index 7022a842a..ea0089373 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/iOS新增告警接SwiftLint_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/iOS新增告警接SwiftLint_計劃.md
+@@ -1,18 +1,18 @@
+ ---
+ type: project
+-status: doing
++status: done
+ created: 2026-12-18
+ updated: 2026-12-22
+ tags:
+   - type/project
+-  - status/doing
++  - status/done
+   - scope/guards-gates
+ lands_in:
+   - Systems/lint-declaration-health
+   - Systems/linter精選目錄
+   - Systems/lumos-cli-lifecycle
+ related:
+   - "[[Projects/iOS平移總路線_計劃]]"
+   - "[[Projects/新增告警閘_計劃]]"
+   - "[[Projects/CSharp檢查閘真的擋_計劃]]"
+   - "[[Projects/閘認回少了開頭斜線的檔案位置_計劃]]"
+@@ -156,20 +156,24 @@ RETIRE-IF: 初始化改成會替各技術棧直接產出宣告檔(現在的家
+ - 兩版各整棵取出一次:很大的 repo 磁碟峰值多一棵工作樹;431 支檔的真實 App 約 10 秒。
+ - 設定檔用各版自己提交的那一份:沒提交進 git 的設定檔不生效;同一個提交調嚴規則又改到某支檔時,那支檔的舊違規算成新增(跟 C# 同一條路的既有代價)。
+ - 宣告裡 swift 鍵是空清單時不算沒接,健檢另一則會講「命令清單為空」。
+ - 閘不分告警等級:新增一條 warning 也擋。
+ - 條款 S6、S7、S11 的測試在沒裝 SwiftLint 的機器(包含 CI 的 Linux)上只驗範本常數的形狀,印一行略過後返回;測試執行器沒有「跳過」這個狀態,那台機器上會被算成通過。也就是 CI 不守「真的擋得下」,只有裝了 SwiftLint 的開發機推送前會跑到。
+ 
+ REVISIT:2027-03-18 查治理帳裡新增告警閘自動放行、原因文字含 swiftlint 的紀錄;有實際發生就開計劃把沒裝 SwiftLint 這一種改成擋並附安裝指引。
+ REVISIT:2027-03-18 問用到 SwiftLint 宣告的專案有沒有把共用設定放在 repo 外或用網址引用;有就開計劃,讓健檢看到指到 repo 外、沒提交或寫網址的上層設定時提醒。
+ REVISIT:2027-03-18 查測試執行器有沒有加「跳過」狀態;有就把 S6、S7、S11 在沒裝 SwiftLint 時改記跳過,並評估 CI 加一台 macOS 跑這三支。
+ 
++## 落地
++
++2026-12-22 以 PR 382 合進主線;驗證見 [[Verification/2026-12-22_Swift專案接SwiftLint新增告警閘]]。
++
+ ## 回退
+ 
+ 出事故時用 git revert 還原這一個功能提交,回到健檢與初始化不提 Swift 檢查工具、技能文件只有一句命令片段的原狀;這一塊不寫任何使用者檔案,使用者已經照範本自己存下的宣告檔不受影響、照常生效。推送過之後若要還原 [[Projects/閘認回少了開頭斜線的檔案位置_計劃]] 那一份,要先拿掉專案裡的 SwiftLint 宣告,不然閘會把告警整批丟掉、看起來像乾淨。Kotlin 的提醒回到原本那支獨立的判斷函式,行為相同。同一個提交裡對精選目錄、總路線、補棧計劃的改寫會一起回到原狀;兩篇問題單記的是閘本身的缺陷、跟這一塊做不做無關,還原之後要把那兩篇重新提交回來。
+ 
+ ## 審計修正紀錄
+ 
+ r1(2026-12-18,四席:正確性、邊界、整合、架構對齊,都是 sonnet):23 條(其中 4 條是兩席報同一件事)/blocking 6/兩條指向同一件事——範本只在「真實路徑、沒有設定檔的小專案」驗過;專案有排除設定時會誤擋,測試在 macOS 預設暫存區直接呼叫函式會紅。另有四條是文件散落處沒列全、總路線說法跟本計劃相反。全部折入,沒有放行。
+ 席報告與收貨紀錄在 `governance/review-reports/iOS新增告警接SwiftLint/`(r1-*.md、r1-intake.md)。
+ 
+ - 相對第一版計劃(共用判斷函式、範本常數、提醒句),這一輪折入多出來的機制只有範本裡一個參數(--force-exclude)與一個指路常數;不加的最小解(只在文件寫「排除不生效」)不夠,因為 Pods 這類資料夾被改到就會被擋,使用者唯一的出口是逐條放行。
+diff --git a/docs/lumos-toolchain-knowledge/Projects/iOS規則包接回合結束檢查_計劃.md b/docs/lumos-toolchain-knowledge/Projects/iOS規則包接回合結束檢查_計劃.md
+new file mode 100644
+index 000000000..991addda3
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Projects/iOS規則包接回合結束檢查_計劃.md
+@@ -0,0 +1,194 @@
++---
++type: project
++status: doing
++created: 2026-12-22
++updated: 2026-12-22
++tags:
++  - type/project
++  - status/doing
++  - scope/guards-gates
++lands_in:
++  - Systems/swift規則包
++  - Systems/lint-declaration-health
++  - Systems/lumos-cli-lifecycle
++  - Systems/kotlin規則包
++related:
++  - "[[Projects/iOS平移總路線_計劃]]"
++  - "[[Projects/iOS新增告警接SwiftLint_計劃]]"
++  - "[[Projects/CSharp規則包地基與回合結束檢查_計劃]]"
++  - "[[Systems/回合結束寫法檢查]]"
++  - "[[Systems/kotlin規則包]]"
++  - "[[Issues/新增告警閘對同文字告警指到較後面那一處]]"
++---
++# iOS規則包接回合結束檢查_計劃
++
++## 白話
++
++[[Projects/iOS平移總路線_計劃]] 第 1 層的第二塊。AI 每回合要收工時,有一道檢查會看「這一回合改過、還沒提交」的檔,有新增的壞寫法就當場擋下叫它先修。Kotlin 與 C# 都接了,Swift 還沒有自己的規則可以跑。這一塊補一包 Swift 規則:兩條會擋、兩條先停放;加上健檢提醒「規則包沒接」與可貼範本。檢查怎麼判、怎麼擋的程式不改。
++
++文中的幾個詞:「逐檔宣告」是 `.lumos/lint.json`,命令只收到改動的那幾支檔,回合結束與推送前都會跑;「整專案宣告」是 `.lumos/lint-project.json`,推送前把兩版整棵取出來跑,SwiftLint 接在這裡。「工作樹模式」是新增告警閘看還沒提交的改動的那種跑法,回合結束檢查用的就是它。規則分三級:「接閘」會擋、「覆核」要人看過才算數、「停放」不接任何閘,只留規則與樣本等資料夠了再升。
++
++第 1 層另外兩塊(編譯器告警轉成報告、就地關告警的提醒)各開計劃,不在這篇。
++
++## 需求原話
++
++- 2026-12-18:「你可以跟Android多模組那邊協同，讓他完成通知你，你可以先沿著基本架構補足IOS的部分，等他多模組完成，你在借鑑」
++- 2026-12-18(編排者提議拿開源的真實 iOS App 當實驗場地,使用者答):「可以」
++- 2026-12-22(編排者列出「第 1 層剩下的三塊:對話結束前自動檢查 Swift 寫法、把編譯器警告轉成檢查報告、有人就地關掉警告時提醒」並建議先做這三塊,使用者答):「照建議，再做多模組」
++
++## 為什麼
++
++- 推送前那道(SwiftLint)要等到推送才看得到;回合結束那道只看這回合改的檔,2026-12-22 在自造小專案實測約 2 秒,AI 還在同一個脈絡裡就能修。
++- SwiftLint 0.65.1 內建規則沒有管空的 catch,也沒有管「畫面自己建立的物件用了 `@ObservedObject`」(2026-12-22 用 swiftlint rules 列全部規則查過)。這兩種寫法編得過、單元測試多半也抓不到。
++- 規則寫錯比沒有規則糟:每回合都會冤枉人。所以只收量過的,沒量夠的停放。
++
++PRIOR-ART: 世界上的最小解是沿用專案已有的 ast-grep 規則包與共用自檢(Kotlin、C# 已在用),只多一包規則檔。空 catch 的判準照 Checkstyle 的 EmptyCatchBlock 與 Dart 的 empty_catches:什麼都沒寫才報,寫了註解說明的不報。不採 SwiftLint 的 custom_rules:那是正則、要改使用者的設定檔,而且 SwiftLint 只跑在推送前。不自建 swift-syntax 工具:要編譯、要跟著 Swift 版本更新。
++
++RETIRE-IF: SwiftLint 內建了同樣的規則,那一條就刪掉改由 SwiftLint 管;或接閘級某一條量到誤報超過一成,降回停放(沿用 C# 那一包的降級規則);或整包連續兩個月在有接的專案零觸發。
++
++## 實測(2026-12-22)
++
++場地都是開源 App 的淺層複本,放在會談暫存區。工具 ast-grep 0.51.2。分四批:
++
++- 第一批(調規則):isowords、IceCubesApp、NetNewsWire、pocket-casts-ios,共約 3,450 支 .swift。
++- 第二批(第一次對照,看完又收窄過,所以不算樣本外):wikipedia-ios、firefox-ios、Bitwarden、element-x-ios、Kickstarter、Signal-iOS、WordPress-iOS、Home Assistant,共約 21,300 支。
++- 第三批(規則凍住之後才抓、只量一次、量完沒再改):DuckDuckGo、Nextcloud、Swiftfin、Mastodon、WooCommerce,共約 17,500 支。
++- 第四批(設計審第一輪改寫空 catch 判法之後才抓、只量一次、量完沒再改):KeePassium、Kiwix、ownCloud、Simplenote、Telegram,共約 10,200 支。
++
++設計審第一輪把空 catch 的判法改寫過(認得有綁定的寫法與會丟錯的迴圈、只算傳得到這個 catch 的 try)。前三批 17 個 App 新舊判法各掃一次,報的位置完全相同;所以前三批的數字對新判法也成立,新判法多認的寫法在這些 App 裡沒有出現,只有自造片段驗過。
++
++| 候選 | 第一批 | 第二批 | 第三批(樣本外) | 第四批(樣本外) | 判定 |
++|---|---|---|---|---|---|
++| 空 catch(判法見條款 S2) | 76 | 23 | 25 處,24 處是真的吞掉、1 處冤枉 | 24 處,全是真的吞掉 | 接閘 |
++| `@ObservedObject` 直接給一個新建的物件(規則看命中前寫好、從頭沒改過) | 25,全對 | 4,全對 | 4,全對 | 2,全對 | 接閘 |
++| `while true` 裡用 `try?` 吞掉 Task.sleep 的取消 | 3 | 3 | 1,沒逐處判 | 0 | 停放,樣本不夠 |
++| 重複計時器的閉包強抓 self | 1 | 5 | 1,沒逐處判 | 2,沒逐處判 | 停放,樣本不夠 |
++| 逃生口(`nonisolated(unsafe)`、`@unchecked Sendable`)旁邊沒寫理由 | 98 | 64(前五個) | 沒量 | 沒量 | 不做:子類別照編譯器要求必須把 @unchecked Sendable 重寫一次、一段註解管好幾行、自動產生的程式,三種都會冤枉人 |
++| onAppear 裡開 Task | 13 | 7(前五個) | 沒量 | 沒量 | 不做:分頁載入這類用 .task 反而會在捲走時被取消,行為不同 |
++| ForEach 用索引當編號 | 6 | 沒量 | 沒量 | 沒量 | 不做:抽看的都是不會變動的清單 |
++| DispatchQueue.main.sync | 21 | 沒量 | 沒量 | 沒量 | 不做:抽看的都在背景執行緒、是對的 |
++
++逃生口那一列兩批都只算正式碼;其他列照規則排除測試檔名後的數字。第三批那 1 處冤枉的形狀是「前面一個 catch 已經處理了取消以外的全部錯誤,最後的空 catch 只剩取消」。
++
++調規則時收窄過的判法:
++
++- 空 catch 原本連「只有註解」也算,第二批的正式碼裡有 7 處只有註解,5 處寫了刻意忽略的理由、2 處是待辦;改成有註解就不報。
++- 空 catch 原本不看 do 裡面在做什麼,第二批有一處整段只等一次睡眠、被取消就安靜離開,是合理寫法;改成 do 裡面除了睡眠沒有別的 try 就不報。
++- 測試檔名原本漏了 `*.test.swift` 這種寫法,補上。
++- 計時器那條原本不看外層閉包,外層已經弱抓的也報;改成外層有抓取清單就不報。
++
++端到端:在自造小專案同時宣告這包(`.lumos/lint.json`)與 SwiftLint(`.lumos/lint-project.json`),改一支檔加一個空 catch 與一個 `try!`:回合結束那條路擋下空 catch 一條;推送前那條路兩條都擋、不重複。
++
++## 範圍
++
++1. 新增規則包目錄 `configs/ast-grep/swift/`(新增),骨架照 C# 那一包:`sgconfig.yml` 只載 `rules/`(接閘)、`sgconfig-review.yml` 載 `rules-review/`(目前空的,放一支 .gitkeep)、`sgconfig-unwired.yml` 載 `rules-unwired/`(停放);樣本每條規則一個子目錄,好例壞例分開。規則 id 以 sw- 開頭,型錄代號 SGS-。自檢用共用那支的參數模式,不另寫程式;參數一律帶齊 `--alert-pack`、`--rules`、`--id-prefix sw-`、`--code-prefix SGS-`、`--catalog`(指到下面那份型錄)、`--catalog-section 告警型錄`、`--skill`(指到 swift-idioms 的 SKILL.md),少帶後三個就不會比代號有沒有跟文件對上。
++   - 接閘:sw-empty-catch(SGS-1)、sw-observedobject-owned(SGS-2)。
++   - 空 catch 的判法:catch 後面什麼都沒寫,或只有不帶型別也不帶條件的綁定(`catch _`、`catch let e`,有沒有小括號都算);區塊裡只有空白;而且 do 裡至少有一個「錯誤會傳到這個 catch」的 try。傳得到的定義:一般的 `try`(`try?`、`try!` 不算)或 `for try await` 迴圈,而且不在閉包、巢狀函式、巢狀型別、內層 do 裡面;只丟取消的呼叫(名字叫 sleep 的 await 呼叫、`Task.checkCancellation()`)不算。
++   - 停放:sw-sleep-swallows-cancel(SGS-3)、sw-timer-strong-self(SGS-4)。
++   - 每條都不看測試檔與產生碼,只用檔名判(`*Tests.swift`、`*Test.swift`、`*.test.swift`、`*TestCase.swift`、`*.generated.swift`、`*.pb.swift`、`*.grpc.swift`),不用資料夾名:ast-grep 拿整條絕對路徑比,專案放在叫 Tests 的資料夾底下時整條規則會靜默失效(C# 那一包踩過)。共用自檢檢查略過清單的那個開關只認 C# 的檔名,這一包不帶它,略過清單由條款 S5 的測試守:逐條規則比對清單恰好是這七項,再拿七種檔名實掃。
++   - 工具鏈本體有兩處「規則包的教材樣本不當產品碼」的排除,副檔名只列到 Kotlin 與 C#,要各補 .swift:主程式裡樣本路徑的那條比對式(在同一條裡比照 Kotlin 多寫一個副檔名,旁邊的註解同步;不加進選擇點的語言表,那會讓 Swift 被當成有選擇點支援)、`.lumos/config.json` 的認家略過清單。不補的話,Swift 壞例樣本會被風險掃描當成新寫的壞碼。
++2. 健檢講檢查工具宣告的那一段,Swift 專案的 `.lumos/lint.json` 沒接這一包時,印「Swift 規則包沒接」與一份可貼範本:swift 鍵底下一條 ast-grep 命令,設定檔指到這支工具所在的工具鏈(算路徑的那一段從 Kotlin 範本抽成共用函式)。只提醒、不計問題數、不替使用者寫。「沒接這一包」的判法:沒有 swift 鍵,或 swift 鍵是非空清單而裡面沒有任何一條命令含 `configs/ast-grep/swift/` 這一段。空清單(專案自己停用)與值不是清單(格式檢查另外會講)不印。只看逐檔宣告,整專案宣告有沒有不影響。建議文字要講:已有 swift 鍵的把這條命令加進清單。沒有 .swift 檔、工具鏈本體、任一支宣告檔不是合法 JSON 時不印,跟 Swift 既有那則一樣。初始化收尾不加新的一行:兩樣都沒接的新專案,既有那行已經叫人跑健檢;只接了 SwiftLint 的專案初始化不會提,靠健檢講。
++   - 兩樣都沒接時健檢會印兩份範本。既有兩支測試(t_doctor_lint_templates_pass_lint_check 的 Swift 那一列、t_swift_lint_template_valid 的第①到③項)寫死「恰一份」,要跟著改成「兩份,各存進哪一支、各過哪一種格式驗證」;其他技術棧的「恰一份」不變。
++3. SwiftLint 沒接的判斷要分得出兩支宣告檔:`.lumos/lint.json` 的 swift 鍵底下只有這一包的命令時,不能當成 SwiftLint 接了。判法:swift 鍵是非空清單,每一條都含 `configs/ast-grep/swift/`、而且都沒有 swiftlint 這個字。現在的判法是任一支有 swift 鍵就算接了,接上規則包之後 SwiftLint 的提醒會跟著消失。其餘照舊:整專案宣告有 swift 鍵、逐檔宣告有別的命令、swift 鍵是空清單或不是清單,都不印。提醒理由原本寫「看不到 Swift 告警」,接了規則包之後不是事實,改成「看不到 SwiftLint 的告警」。
++4. 文件:
++   - swift-idioms 技能加〈回合結束檢查〉一節:怎麼接(指到健檢印的範本,不另貼命令)、兩條會擋的怎麼改、兩條停放的、已知抓不到的;R13 與接線表指過去;〈檢查閘接法〉裡「沒接的時候閘看不到任何 Swift 告警」「會印一份」「任一支有 swift 鍵就不印範本」三句改掉,並寫明兩份範本各存進哪一支檔。
++   - 同一節寫先決條件與放行法:`.build/`、`DerivedData/` 要被 .gitignore 排除;`Pods/` 有提交進版控的專案,更新套件那一回合第三方的空 catch 會被當成新增,照擋下訊息裡的指令放行;一回合改超過 50 支檔整回合不檢查。
++   - 新增 `skills/swift-idioms/checks-catalog.md`(新增),只有〈告警型錄〉一節四列。
++   - 新開家筆記 Systems/swift規則包,管規則包、技能文件與型錄;Systems/kotlin規則包 講樣本排除的那句同步。
++   - 總路線第 1 層那一塊標上這篇;linter 精選目錄 Swift 段指路。
++
++## 驗收條款
++
++- [S1] 當對 Swift 規則包帶齊〈範圍〉1 列的參數跑共用自檢,系統應以 0 結束並印出 4 條規則(接閘 2、覆核 0、停放 2) [scope:1] [test:t_swift_rulepack_samples]
++- [S2] 當 Swift 程式有一個沒寫型別也沒寫條件、區塊裡連註解都沒有的 catch(只綁一個名字或底線的也算),而且它的 do 裡面有錯誤會傳到這個 catch 的 try 或 for try await,系統應在接閘設定下報 sw-empty-catch;寫了型別或條件、區塊裡有程式或註解、或傳得到的只有取消時不報 [scope:1] [test:t_swift_rulepack_empty_catch_shape]
++- [S3] 當 `@ObservedObject` 屬性的初值是直接呼叫一個裸的大寫開頭名字,系統應在接閘設定下報 sw-observedobject-owned;沒有初值、初值是共用實例、或改用 `@StateObject` 的不報 [scope:1] [test:t_swift_rulepack_observedobject_shape]
++- [S4] 當拿接閘設定掃停放級規則的壞例,系統應一筆都不報,而停放設定掃同一批應報出各自那一條 [scope:1] [test:t_swift_rulepack_unwired_levels]
++- [S5] 當專案放在名叫 Tests 的資料夾底下,系統應照樣報一般檔名的壞寫法,而且不報〈範圍〉1 那七種檔名的檔,四條規則各自的略過清單都恰好是那七項;規則包自己的 Swift 樣本不算產品碼 [scope:1] [test:t_swift_rulepack_ignores_filename_only]
++- [S6] 當宣告檔照健檢印的範本寫並已提交、而且這一回合在已提交的 .swift 檔新加一個空 catch,系統應在工作樹模式擋下恰好一條 sw-empty-catch [scope:1] [scope:2] [test:t_lint_new_worktree_swift_pack]
++- [S7] 當專案有 .swift 檔、兩支宣告檔都是合法 JSON 或不存在、而且 `.lumos/lint.json` 沒有 swift 鍵或 swift 清單裡沒有這一包的命令,系統應在健檢印 Swift 規則包沒接與可貼範本,不計入問題數;`.lumos/lint.json` 已有這一包的命令、swift 鍵是空清單或不是清單、沒有 .swift 檔、是工具鏈本體、或任一支宣告檔壞掉時不印 [scope:2] [test:t_swift_pack_unwired_hint]
++- [S8] 當 `.lumos/lint.json` 的 swift 鍵底下只有這一包的命令、而且整專案宣告沒有 swift 鍵,系統應照樣印 SwiftLint 沒接的提醒,理由寫看不到 SwiftLint 的告警 [scope:3] [test:t_swift_lint_unwired_hint]
++- [S9] 當 Kotlin 專案沒接規則包,系統應照舊印同一份 Kotlin 可貼範本 [scope:2] [keeps] [test:t_doctor_lint_kotlin_hint]
++- [S10] 當讀 swift-idioms 的技能文件,系統應找得到〈回合結束檢查〉一節,節裡寫了四條規則的 id 與型錄代號、兩支宣告檔的檔名,而且整份文件沒有另貼 ast-grep 或 swiftlint 的宣告命令 [scope:4] [test:t_swift_rulepack_docs]
++
++## 預期值表
++
++| 條款 | 輸入 | 預期 | 來源 |
++|---|---|---|---|
++| S1 | 對 `configs/ast-grep/swift` 跑共用自檢 | 結束碼 0;印「4 條規則」、接閘 2、覆核 0、停放 2 | 本篇〈範圍〉1 的分級 |
++| S2 | `do { try f() } catch {}`,以及大括號中間只有空白或換行的;同樣形狀但寫成 `catch _ {}`、`catch (_) {}`、`catch let error {}`、`catch let e {}` | 報 sw-empty-catch | swift-idioms 技能 R13(空的 catch 與只 print 的 catch 等於吞;這條規則只抓空的那一半) |
++| S2 | `catch { print(error) }`、`catch is CancellationError {}`、`catch let e as MyError {}` | 不報 | 編排者推定:第一個不是空的(只 print 照 R13 也算吞,但這條規則不抓,見〈不做〉);後兩個只針對一種已知錯誤,R3 本來就要求把取消分開接 |
++| S2 | `do { for try await x in stream { use(x) } } catch {}` | 報 sw-empty-catch | Swift 官方書:沒有樣式的 catch 接住任何錯誤;串流中途斷掉的錯誤會被吞 |
++| S2 | `do { try? f() } catch {}`、`do { try! f() } catch {}`、`do { do { try f() } catch { log(error) } } catch {}`、`do { let t = Task { try await g() }; await use(t) } catch {}` | 不報 | 編排者推定並用編譯器確認:編譯器對這幾種都警告「catch 到不了」 |
++| S2 | `Task<Never, Never>.sleep`、`ContinuousClock().sleep`、`Task.checkCancellation()` 是 do 裡唯一的 try | 不報 | 同下一列:只剩取消 |
++| S2 | `do { try await Task.sleep(for: .seconds(3)); await refresh() } catch {}` | 不報 | 編排者推定:唯一會丟的錯就是取消,安靜離開是對的;第二批實際看到這種寫法 |
++| S2 | `catch { /* 清不掉沒關係 */ }` | 不報 | 編排者推定:照 Checkstyle 與 Dart 的判準;第二批有 7 處這樣寫,5 處有理由。C# 那一包相反(只有註解也報),見〈實務隱患〉 |
++| S3 | `@ObservedObject var vm = VM()`、`@ObservedObject private var vm: VM = VM(x: 1)` | 報 sw-observedobject-owned | Apple 文件:ObservedObject 是給父層傳進來的;自己建立的用 StateObject |
++| S3 | `@ObservedObject var vm: VM`、`@ObservedObject var vm = VM.shared`、`@StateObject var vm = VM()` | 不報 | 同上;共用實例不會每次重建 |
++| S4 | 接閘設定掃停放兩條的壞例 | 0 筆 | 比照 C# 那一包:停放級不接閘 |
++| S5 | `…/Tests/App/Sources/A.swift` 與同資料夾七種略過檔名各一支(`ATests.swift`、`ATest.swift`、`A.test.swift`、`ATestCase.swift`、`A.generated.swift`、`A.pb.swift`、`A.grpc.swift`),每支都放四條規則的壞例 | 四條規則都只報 A.swift | C# 那一包踩過的坑:資料夾名會讓整條規則靜默失效 |
++| S6 | 已提交的 A.swift 有一個舊的空 catch,這回合在另一個函式又加一個 | 狀態 blocked、新增恰 1 條 sw-empty-catch,行號是檔裡兩處空 catch 之一 | 閘的定義「只擋這次新增的」;同文字的兩處分不出哪一處是新的,見 [[Issues/新增告警閘對同文字告警指到較後面那一處]] |
++| S7 | 有一支 .swift、沒有任何宣告檔;跑健檢 | 印規則包沒接,範本是 swift 鍵一條命令、指到 swift/sgconfig.yml、輸出格式 sarif;結束碼 0 | 比照 Kotlin 既有行為 |
++| S7 | 只有整專案宣告有 swift 鍵(接了 SwiftLint) | 印規則包沒接 | 編排者推定:兩支宣告檔管的事不同 |
++| S7 | lint.json 的 swift 只有一條 swiftlint 命令 | 印規則包沒接 | 編排者推定:有鍵不等於接了這一包 |
++| S7 | lint.json 的 swift 是空清單,或是數字、字串 | 不印規則包沒接、健檢不當掉 | 編排者推定:空清單是專案自己停用;格式不對由格式檢查講 |
++| S8 | lint.json 的 swift 只有這包的 ast-grep 命令 | 印 SwiftLint 沒接,理由寫看不到 SwiftLint 的告警 | 上一塊計劃〈不做〉寫明這一塊要改成分得出來 |
++| S8 | lint.json 的 swift 是一條 swiftlint 命令,或這一包加一條 swiftlint,或一條別的工具的命令 | 不印 SwiftLint 沒接 | 既有行為(既有測試第⑥項) |
++| S10 | swift-idioms 的 SKILL.md | 有〈回合結束檢查〉節,節裡有四條規則的 id 與代號 SGS-1 到 SGS-4、`.lumos/lint.json` 與 `.lumos/lint-project.json`;整份沒有 `ast-grep scan` 或 `swiftlint lint` | 上一塊的裁定:命令只存在工具裡一份,文件指到健檢印的範本 |
++
++## 不做
++
++- 不改回合結束檢查、新增告警閘與自動執行白名單判定的程式:它們不分語言(工具鏈自己的樣本排除清單例外,見〈範圍〉1)。
++- 不收〈實測〉表裡判「不做」的四種。
++- 不收「在 body 裡建格式器」:一處都沒命中(只量過前兩批的前九個 App)沒有資料可判;技能 R9 照舊靠審查。
++- 不抓「catch 裡只 print」:要判什麼算有處理,誤報沒量過。
++- 不抓 catch 裡只有註解的:寫了理由的照業界判準放過;註解寫的是不是好理由靠審查。
++- 不抓 `@ObservedObject` 的其他建立寫法:帶泛型參數的 `VM<Int>()`、巢狀型別 `Outer.VM()`、`VM.init()`、`.init()`、有參數又帶尾隨閉包、在 init 裡用 ObservedObject(wrappedValue:) 建的。只漏不冤枉,要抓得另外量誤報。
++- 不改新增告警閘挑行號的做法:業界的指紋做法(GitHub 用告警那一行的內容算指紋)一樣分不出同文字的兩處,見問題單。
++- 不用規則略過 `Pods/`、`.build/` 這類資料夾:照資料夾名略過,專案剛好放在同名資料夾底下時整條規則會靜默失效。靠 .gitignore 與放行指令。
++- 不把 Kotlin、C#、Swift 的提醒收成一張表:三種的條件與建議文字都不同;要加第四種時再收。
++- 不處理多模組:規則逐檔看,跟檔案屬於哪個模組無關。
++- 不在 CI 加機器:共用自檢要的 ast-grep CI 已經有裝。
++
++## 依據來源
++
++| 機制 | 依據 | 出處 |
++|---|---|---|
++| 規則包骨架、三級分法與共用自檢 | 沿用既有做法 | [[Projects/CSharp規則包地基與回合結束檢查_計劃]] ; [[Systems/kotlin規則包]] |
++| 空 catch 的判準:有註解就不報 | Checkstyle 與 Dart 官方規則都把有說明註解的當成刻意 | https://checkstyle.org/checks/blocks/emptycatchblock.html ; https://dart.dev/tools/linter-rules/empty_catches ; 實測 2026-12-22:見〈實測〉 |
++| 空 catch 認得有綁定的寫法 | Swift 官方書:沒有樣式的 catch 接住任何錯誤;只綁名字沒寫型別也一樣接住全部 | https://raw.githubusercontent.com/swiftlang/swift-book/main/TSPL.docc/LanguageGuide/ErrorHandling.md ; 實測 2026-12-22:自造片段用 swiftc 型別檢查、ast-grep 0.51.2 實掃 |
++| 建置與套件資料夾靠 .gitignore 與放行 | SwiftLint 使用者普遍在設定裡排除這幾個資料夾,但這一包的規則略過用資料夾名會失效 | https://github.com/realm/SwiftLint/blob/main/.gitignore ; 實測 2026-12-22:審查席在臨時專案放未忽略的 Pods 與 .build,兩支都被擋 |
++| ObservedObject 自己建物件要報 | Apple 文件說它給父層傳進來的物件用;每次重建畫面會換一個新物件 | https://developer.apple.com/documentation/swiftui/observedobject ; https://www.donnywals.com/stateobject-vs-observedobject-understanding-the-difference/ |
++| 睡眠吞掉取消(停放) | Task.sleep 在取消時丟 CancellationError,try? 會丟掉這個訊號;無限迴圈於是空轉是編排者的推論 | https://developer.apple.com/documentation/swift/task/sleep(for:tolerance:clock:) |
++| 升降級門檻(判到 10 處以上、誤報一成以下) | 沿用 C# 那一包的規則 | [[Systems/csharp規則包]] |
++| 健檢印可貼範本 | 沿用 Kotlin 既有做法 | [[Systems/lint-declaration-health]] |
++| 兩支宣告檔並存 | 逐檔宣告管單檔就量得出的寫法,整專案宣告管整棵樹才跑得對的工具 | 實測 2026-12-22:〈實測〉的端到端那一段 |
++
++## 實務隱患
++
++- 已排除:金流:只加規則檔、提醒文字與文件
++- 已排除:對外送出:不寄送、不呼叫外部服務
++- 已排除:不可逆:不寫任何使用者檔案;還原提交就回到原行為
++- 守衛面:不改任何一道閘的程式;多了兩條會擋人的規則,只對照範本接上的專案生效,擋錯時有放行指令。
++- sw-empty-catch 會冤枉「前面的 catch 已經處理完取消以外全部錯誤、最後留一個空 catch 接取消」的寫法;改法是在那個 catch 裡寫一行註解說明只剩取消;不要教人改成 `catch is CancellationError {}`,在不會往外丟的函式裡編不過(編譯器推不出其他錯誤已處理完)。訊息與技能文件照這樣寫。
++- 內層 do 沒有接完全部錯誤、漏到外層空 catch 的,抓不到(整個內層 do 都不看)。
++- 名字叫 sleep 的自訂函式會被當成只丟取消,它丟的別種錯誤被吞時抓不到。
++- `SpeedTest.swift`、`ABTest.swift` 這種剛好以 Test 結尾的正式碼會整支略過。
++- 提交進版控的 `Pods/`、沒被忽略的 `.build/`:這一回合新增或更新的第三方程式會被當成新增而擋下;超過 50 支時整回合不檢查。寫進技能文件的先決條件。
++- 同一支檔有好幾處同文字的空 catch 時,擋下訊息可能指到舊的那一處,條數是對的。
++- 空 catch 有註解就放過,AI 可以補一行空話過關;C# 那一包的裁定相反(補一行註解不算改)。兩邊不同是看了 Swift 樣本才定的;補空話要靠審查看。
++- sw-observedobject-owned 不看外層是不是畫面,也不看型別是不是真的會重建;大寫開頭的函式會被當成型別。九個 App 沒遇到。
++- ast-grep 的 Swift 文法有未修的解析錯誤:解析壞掉的那一段抓不到、不會誤報。
++- `MyAppTests/Helpers.swift` 這種不以 Tests 結尾的測試輔助檔會被檢查:閘認得的測試位置不含這種資料夾,偏嚴、不漏。
++- 工具鏈還沒更新到有這一包時就先貼範本,那條命令會跑不起來,閘記成沒檢查到、自動放行。
++
++REVISIT:2027-03-22 重量兩條停放規則:在當時接了規則包的專案與開源 App 各掃一次,判到 10 處以上且誤報一成以下就升接閘,仍不到 10 處就刪掉那一條。
++
++## 回退
++
++出事故時用 git revert 還原這一個功能提交,規則包、提醒與文件一起回到原狀。已經照範本貼了宣告的專案,那條命令會因為設定檔不在而跑不起來,閘記成沒檢查到、自動放行;要安靜就把宣告裡的 swift 鍵刪掉。只有單條規則誤擋時不用整包還原:把那支規則檔從接閘資料夾搬到停放資料夾、型錄同一列改級別。
++
++## 審計修正紀錄
++
++前掃(2026-12-22,派工前):11 條,全部折入;語意類 4 條(既有測試會紅、初始化不會提、樣本排除漏了 .swift、自檢不守略過清單)逐條對照在 `governance/review-reports/iOS規則包接回合結束檢查/r1-intake.md`。其中「空 catch 看過第二批才收窄、不算樣本外」是另外抓了第三批重量才補上的。
++
++r1(2026-12-22,4 席):22 條/blocking 10/全部折入——空 catch 判法改寫(例:`catch let error {}` → 報;`do { try? f() } catch {}` → 不報)、略過清單逐條規則守、第三方程式的先決條件、改法不再教編不過的寫法、兩則提醒的「有沒有接」改看命令內容。席報告與重現在 `governance/review-reports/iOS規則包接回合結束檢查/`。
+diff --git a/docs/lumos-toolchain-knowledge/Projects/閘認回少了開頭斜線的檔案位置_計劃.md b/docs/lumos-toolchain-knowledge/Projects/閘認回少了開頭斜線的檔案位置_計劃.md
+index 9dab5425f..f0caece91 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/閘認回少了開頭斜線的檔案位置_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/閘認回少了開頭斜線的檔案位置_計劃.md
+@@ -1,18 +1,18 @@
+ ---
+ type: project
+-status: doing
++status: done
+ created: 2026-12-18
+-updated: 2026-12-18
++updated: 2026-12-22
+ tags:
+   - type/project
+-  - status/doing
++  - status/done
+   - scope/guards-gates
+ lands_in:
+   - Systems/pitfalls-lint-adapter
+   - Systems/linter精選目錄
+ related:
+   - "[[Projects/新增告警閘_計劃]]"
+   - "[[Projects/CSharp檢查閘真的擋_計劃]]"
+   - "[[Projects/新增告警閘在快照根執行檢查_計劃]]"
+ ---
+ # 閘認回少了開頭斜線的檔案位置_計劃
+@@ -120,20 +120,24 @@ RETIRE-IF: 照〈實測〉表第 4 列的做法(小專案放在 /private/tmp 底
+ - 已排除:金流:只改報告裡檔名怎麼還原
+ - 已排除:對外送出:不寄送、不呼叫外部服務
+ - 已排除:不可逆:不寫使用者檔案;還原提交就回到原行為
+ - 守衛面:這是推送前的閘在用的函式。改錯的兩個方向:①該還原的沒還原=現況(誤擋或漏擋),不會比現在差;②不該還原的被還原=把一支檔的告警記到另一個檔名上。②要同時成立三件事才會發生:報告寫的是真的相對路徑、那個相對路徑的開頭正好是這棵樹自己的絕對路徑(少一個斜線)、而且樹裡沒有那支檔;第三件事不成立時條款 S2 守住,前兩件事同時成立等於專案裡有一層層資料夾拼出自己的絕對路徑,而那支檔又不存在——報告指到不存在的檔,本來就對不上任何東西。
+ - 放行指紋:放行紀錄的指紋用規則、檔名、命中那一行的程式片段算(取不到片段時改用告警訊息)。還原之後檔名變成專案相對路徑(本來就該是),片段也因為檔名對得上而取得到;以前用帶暫存資料夾名字的檔名記的放行會對不上——那種放行每次暫存資料夾名字都不同,本來就不可能命中第二次,沒有東西失效。
+ - 涵蓋清單(整專案檢查用來知道哪些檔被編到)也經過同一支函式:清單是工具寫的絕對路徑,走既有的絕對路徑那條路;萬一有工具把清單也寫成少了斜線的樣子,一樣被還原,方向一致。
+ - C# 編譯器報告的解析(把 dotnet 建置產生的報告讀成已知告警的那一支)也走同一支函式,樹是當時的工作目錄。它的報告位置是絕對路徑,走既有那條路;萬一出現少了斜線的寫法,一樣被還原,方向一致。建置紀錄逐行解析那一支只在位置是絕對路徑時才呼叫這支函式,碰不到這次新增的分支。這兩處沒有另寫測試,由 S1、S2 在函式本身守住。
+ - 其他走同一條解析的地方:檢查工具宣告的冒煙、自寫規則的檢查、推送前算風險分級的掃描,都經過逐檔檢查的同一支解析。少了斜線的位置以前在這幾處對不上改動檔而被丟掉,之後會被認回來。風險分級不受影響:推送閘接得住的宣告本來就不算進分級。回合結束的檢查(工作樹模式)也走同一支解析,沒有另寫測試,由 S1、S2 在函式本身守住。
+ - Windows:路徑沒有開頭斜線這回事,三種寫法算出來不會對上任何位置,等於沒有這段還原。沒有在 Windows 上實跑;工具鏈目前不支援在 Windows 上跑閘。
+ 
++## 落地
++
++2026-12-22 以 PR 377 合進主線;驗證見 [[Verification/2026-12-22_Swift專案接SwiftLint新增告警閘]]。
++
+ ## 回退
+ 
+ 出事故時用 git revert 還原這一個功能提交,行為回到現在:SwiftLint 這種位置認不回來。已經用整專案宣告接 SwiftLint 的專案會回到誤擋或漏擋(見〈實測〉),工具鏈不知道哪些專案這樣接了(宣告檔在各專案自己的 repo),所以還原的那個提交要同時把 [[Systems/pitfalls-lint-adapter]] 那行事故紀錄改寫成「已還原:SwiftLint 用整專案宣告會誤擋或漏擋,先拿掉宣告」,讓讀筆記的人看得到。教人用整專案宣告接 SwiftLint 的文件只有這次補的兩句([[Systems/linter精選目錄]] 的 SwiftLint 那一列與 swift-idioms 技能文件的那一列),還原時把這兩句一起拿掉;範本與完整接法是 iOS 第 1 層第一塊的事(計劃在它自己的分支上)。沒有資料要搬,沒有帳要補。
+ 
+ REVISIT:[when-file:docs/lumos-toolchain-knowledge/Projects/iOS新增告警接SwiftLint_計劃.md][by:2027-01-31] 那份計劃進主線的那次推送,確認它的〈回退〉寫了「還原檔名還原那份之前先拿掉 SwiftLint 宣告」,而且 linter精選目錄與 swift-idioms 的 SwiftLint 接法已改成整專案宣告;到期還沒進主線就由人決定這兩處文件要不要先改。 [closed:2026-12-22 三件都確認:那份〈回退〉寫了先拿掉宣告,兩處文件都已改成整專案宣告]
+ 
+ ## 審計修正紀錄
+ 
+ - 代碼審 r1(2026-12-18,兩席):7 條/blocking 0/全部折入:樹給相對路徑時不快取(真實路徑跟著工作目錄變)、拿掉一段走不到的判斷、測試補固定樣本與還原檢查、文件三處措辭。
+   席報告與收貨紀錄:governance/review-reports/code-閘認回少了開頭斜線的檔案位置/
+diff --git a/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md b/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
+index 043de1dfd..2ed101668 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
++++ b/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
+@@ -141,21 +141,21 @@ verified_by:
+ - `configs/ast-grep/kotlin-android/sgconfig-review.yml`:語意覆核級規則(`rules-review/`,ast-grep 的 info 等級):形狀抓得到可疑寫法、但要知道型別或語意才分得出對錯的規則(例:Firebase 的 `setValue` 跟 LiveData 同名)。不擋、也不降成提示級;範本不接:2026-11-08 使用者裁先量誤報、一成以下才接,六個開源 App 量下來沒有一條達標(見 [[Projects/規則包覆核兩級接新增告警閘_計劃]] 〈待人裁〉)。好例樣本裡檔名開頭 `review-fp-` 的,是這級規則已知會誤報的寫法,改規則形狀時拿來對照,自我檢查不算好例誤報。
+ - `configs/ast-grep/kotlin-android/sgconfig-hints.yml`:提示級規則(`rules-hints/`),兩種:誤報可能較高的,或出處只有建議語氣、沒寫後果的(2026-11-09 [[Projects/Android形狀列補規則_計劃]]);範本預設不接。
+ - `configs/ast-grep/kotlin-android/sgconfig-unwired.yml`:不接閘的規則(`rules-unwired/`,任何等級):還沒在真專案量過誤報、或量到誤報超過一成、或樣本量不夠的規則;過去也停放引用型錄出處不全列的規則(2026-11-08 先從 `rules-hints/` 拆來 8 條;同日 API-14、TEST-31 人裁標出處不全,再從 `rules/` 搬 2 條、`rules-hints/` 搬 1 條,範本預設會擋的那份因此少 2 條,見 [[Projects/Android寫法型錄逐列查證_計劃]];同日改成查不到出處就移出規則包,現在這個目錄沒有掛出處不全列的規則),與還沒在真專案量過、或量到誤報超過一成、或樣本量不夠的新規則(2026-11-08 資安第一批三條、第二批十五條、第三批一條(kt-jackson-default-typing);2026-11-08 再查出處,查不到或跟官方相反的五條(kt-async-await-immediately、kt-error-by-message-string、kt-compose-preview-no-theme、kt-compose-test-node-by-literal-text、kt-compose-test-node-by-index)移出規則包,不接閘的 `rules-unwired/compose.yml` 因此刪掉,見 [[Projects/Android不接閘資安規則重量_計劃]];2026-11-09 補有出處、單檔認得出的四條,量完 kt-map-await-deferred 搬 `rules/api.yml`(error)、kt-hilt-binding-missing-qualifier 搬 `rules/architecture.yml`(warning,也會擋),kt-compose-dispose-not-needed 與 kt-hilt-entrypoint-accessor-mismatch 留這裡,`rules-unwired/compose.yml` 重開,共 27 條在這個目錄,見 [[Projects/Android形狀列補規則_計劃]];放哪一級與升級條件見摘要裡三批合寫的那行 WHY);範本不宣告,型錄自檢 `catalog_problems` 擋出處不全的規則放到別的目錄。
+ - `configs/ast-grep/kotlin-android/utils/debug-only.yml`:跨檔共用判斷(`utils/`,不是規則、不出告警):四份 sgconfig 都用 `utilDirs` 掛它,規則以 `matches:` 引用;規則包自檢與 `load_rules` 不讀這個目錄
+ - `configs/ast-grep/kotlin-android/utils/has-registration-call.yml`:「區塊裡有註冊監聽的呼叫」共用判斷,掛法同上;會擋的 UI-32(有註冊卻留空 onDispose)與只登記的 UI-33(沒註冊卻寫空 onDispose)都引用它,改字表兩條一起變
+ - `rules/`、`rules-review/`、`rules-hints/`、`rules-unwired/` 底下的 yml 依型錄主題分檔;每條規則 `samples/bad/<id>/`、`samples/good/<id>/` 各有樣本(只掃測試碼的規則放 `src/test/` 底下)。樣本故意埋壞寫法,風險分級、棧別題、新增告警閘(含測試防竄改比對)、Room 守衛與每支檔有家都不把它們當產品碼(`_RULEPACK_SAMPLE_RE`、`.lumos/config.json` 的 `node_home.ignore`)。
+ - `configs/ast-grep/kotlin-android/check.py`:自我檢查(零依賴),`python3 check.py --sg <ast-grep>` 驗:每條規則壞例至少命中兩處、好例零命中且至少兩段、載入條數等於 id 數、只掃測試碼的規則對「祖先目錄叫 test 的正式碼」不命中、訊息格式;`--catalog-only` 驗型錄,另跑情境題證據樣式的正反例自測(situation_sample_problems);`--sg` 完整模式另用新增告警閘的 SARIF 解析掃兩條指定規則的壞例(SARIF 探針 `sarif_gate_rule_ids`)。`--catalog-only` 與完整模式都另跑〈API 決策點〉`api_decision_problems` 與〈叫不出的壞寫法〉`bad_snippet_reach_problems`、通電批次寫推送前 test-guard 的列驗規則 id 在 `_TG_WHY` 的 `tq_wiring_problems`(lumos 只載一次、傳給這三支與 `situation_sample_problems`);完整模式對 `rules/` 壞例的那一次掃描改走 `scan_ranges`(多回結束行),順手建反查要的起訖行索引,既有 `scan` 的三元組介面不變。母體抽法拆成 `_api_klib_decls`、`_api_companions`、`_api_visible`、`_api_jvm_only` 幾支小函式。
+ - `skills/kotlin-idioms/checks-catalog.md`:型錄。欄位與規則見它開頭的〈輸入與口徑〉;〈情境決策表〉是語意類情境的「看到這個 → 預設這樣寫 → 什麼時候例外」,列編號 D-n 只准往後加;〈待查證〉〈統計〉〈接電證據〉三節是手寫的,由 `check.py` 的 pending_problems、stats_problems、wiring_problems 核對(見摘要 WHY)。
+ - `skills/kotlin-idioms/test-templates.md`:行為測試範本。型錄級含 C 的列裡有 56 列(T0–T5 純 JVM,T6–T13 要 Android 模組、Robolectric 或模擬器;2026-11-09 停用的 API-31、FLOW-3、DATA-63 改寫「未接(停用)」,不算在內)通電批次寫「行為測試或正向約束=範本 T<n>」,範本檔每組一節 `## T<n> `,節裡有依據、依賴、測試、假依賴、好寫法、壞寫法與紅綠矩陣;`check.py` 的 `template_problems`(由 `catalog_problems` 呼叫)只驗「型錄寫的組在範本檔有那一節」。範本的紅綠只在實驗專案跑過(本 repo CI 不跑 Gradle),改範本程式就照範本的骨架節重跑那一組(T0–T5 照〈實驗專案骨架〉,T6–T13 照〈Android 實驗專案骨架〉)、把結果補進驗證紀錄 [[Verification/2026-11-06_Android行為測試範本紅綠矩陣實跑]](T6–T13 補進 [[Verification/2026-11-06_Android儀器測試範本與架構測試實跑]])。
+ 
+-自我檢查程式是零依賴的獨立檔,YAML 規則檔與型錄表格用自己的行級讀法(情境題證據樣式自測、SARIF 探針、API 決策點、反查與 test-guard 接電檢查用 load_lumos 把旁邊的 scripts/lumos 當模組載入,借它的比對函式、新增告警閘的 SARIF 解析與 test-guard 的規則表;載不到就把原因當問題報出):規則檔統一寫成單行 `message:`、`id:` 不加引號,寫成別種形式會被報錯(不會漏報)。樣本目錄排除只認 `configs/ast-grep/<包>/samples/` 底下的 `.kt/.kts` 加選擇點語言表各語言的副檔名(現況含 C# 的 `.cs`;風險分級、測試防竄改比對、Room 守衛共用的 `_RULEPACK_SAMPLE_RE` 由語言表衍生,每支檔有家的 `node_home.ignore` 另逐一列副檔名,兩處要同一個範圍);消費專案若剛好有同形路徑的正式碼也會被排除,這是接受的取捨。
++自我檢查程式是零依賴的獨立檔,YAML 規則檔與型錄表格用自己的行級讀法(情境題證據樣式自測、SARIF 探針、API 決策點、反查與 test-guard 接電檢查用 load_lumos 把旁邊的 scripts/lumos 當模組載入,借它的比對函式、新增告警閘的 SARIF 解析與 test-guard 的規則表;載不到就把原因當問題報出):規則檔統一寫成單行 `message:`、`id:` 不加引號,寫成別種形式會被報錯(不會漏報)。樣本目錄排除只認 `configs/ast-grep/<包>/samples/` 底下的 `.kt/.kts`、`.swift`(這三個直接寫;Swift 只有告警規則包、沒有選擇點,不進語言表)加選擇點語言表各語言的副檔名(現況含 C# 的 `.cs`;風險分級、測試防竄改比對、Room 守衛共用的 `_RULEPACK_SAMPLE_RE` 是同一條,每支檔有家的 `node_home.ignore` 另逐一列副檔名,兩處要同一個範圍);消費專案若剛好有同形路徑的正式碼也會被排除,這是接受的取捨。
+ 
+ ## 怎麼改
+ 
+ 1. 改規則或加規則:同時補樣本,跑 `python3 configs/ast-grep/kotlin-android/check.py --sg <ast-grep>` 到 0 個問題。新規則一律先放語意覆核級(`rules-review/`)或不接閘的 `rules-unwired/`,對真專案量過誤報低於一成才升到會擋的 `rules/`;審查中被點出形狀分不出對錯的,不再放寬形狀,直接留在覆核級(代碼審跑滿回顧,卷證 `governance/review-reports/code-kotlin規則包/cap-retro.json`:三輪的最大宗都是放寬形狀又帶出新誤報)。
+ 2. 改型錄:跑 `--catalog-only`(連證據樣式自測一起跑,會載入旁邊的 scripts/lumos;改了某列的證據樣式就同時改 `samples/situation/<列編號>.kt.txt` 的正反例,到 0 個問題);新寫的標準寫法一定附真的打開讀過的官方網址,查不到就在名稱標「(出處不全)」。
+ 3. 決策表觸發字不准收常用字(停用字表在 check.py 的 `STOP_TRIGGERS`);第二批改檔前推列與第三批情境題靠它不吵。情境沒有不常見的字面特徵時觸發字寫「(無)」(全形半形括號都認),`dt_triggers` 解析成空清單、不出情境段;「(無)」跟別的觸發字並列、或格子空白,自我檢查都會報。第二、三批讀觸發字要走 `dt_triggers`,不要自己拆格子,不然「(無)」會被當成一個字去比對。
+ 4. 有消費專案或範例專案時,拿會擋的規則對整份原始碼跑一次,逐條判真假;誤報超過一成照上面那條規則處理,結果寫回型錄的「實測狀態」欄。
+ 
+ ## 2026-11-05 真專案實測
+ 
+diff --git a/docs/lumos-toolchain-knowledge/Systems/lint-declaration-health.md b/docs/lumos-toolchain-knowledge/Systems/lint-declaration-health.md
+index 0d02061d7..a1083d0a3 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/lint-declaration-health.md
++++ b/docs/lumos-toolchain-knowledge/Systems/lint-declaration-health.md
+@@ -31,30 +31,32 @@ summary: |-
+   WHY:detekt 宣告提醒跟著逗號佔位符改:帶 {LINT_FILES_CSV} 的不印 P1、P2,P2 只看舊 {LINT_FILES} 並指向 {LINT_FILES_CSV},T1 指向 CI 型別檢查範本,新增 T4(宣告有 detekt 而 .github/workflows/ 沒有 detekt<變體> 任務字樣就印型別規則哪裡都沒擋);冒煙取樣跳過分隔字元路徑;{LINT_FILES_CSV} 單獨被引號包住記成格式問題 [出處:2026-11-06 [[Projects/Android的detekt推送前真的擋_計劃]] 範圍 4、5] [因:推送前只擋不用型別的規則,型別規則改由消費專案 CI 擋,沒接的要講出來不讓人以為有在擋;引號疊兩層讓含空白的路徑多出字面引號] [不選:T4 改退出碼(先提醒,REVISIT 2027-02-01 看有沒有人接);叫 T3(代號已被等號寫法用掉)] [test:t_lint_detekt_advice_csv_and_ci] [test:t_lintcheck_smoke_csv]
+   WHY:Android 現成檢查的三則提醒(A1 CI 設定檔裡找不到 Android Lint 的跡象、A2 用 Compose 卻一套 Compose 規則都沒接、A3 宣告的外掛檔不在)另起一則(lint-check 的 --json 仍與 detekt 提醒共用同一個 advisories 字串清單,A 系列條目以 [CI] A1:、[kt 第 N 條] A3: 開頭可分)、不放進 detekt 那支函式與標題 [出處:2026-11-06 Projects/Android現成檢查接上CI與推送前_計劃 設計審 r1] [因:T4 要求宣告裡有 detekt 命令,這三則只要 kt 棧加 Android 專案;混在 detekt 標題底下會誤導] [不選:沿用 T4 只看 .github/workflows/(GitLab、Bitrise 等專案會永遠誤印)] [test:t_lint_android_ci_advice]
+   WHY:A1 用證據模型——CI 設定檔都找不到 Android Lint 跡象(lint 任務名、跟 gradlew 或 gradle 寫在同一邏輯行的 check/build、Azure tasks/gradle action arguments/Bitrise gradle_task 三個欄位值裡的 check/build;CircleCI 的 command 是通用欄位、不收)才提醒,不判斷「有沒有接」;建置檔的 lint 區塊與 lint-baseline.xml 不算跡象 [出處:2026-11-06 code-android現成檢查 r2、r3、r4、r5] [因:設計審 r1、代碼審 r1、r2 三次被字面判斷打穿;OpenSSF Scorecard 官方檢查文件同樣只找已知名字、承認會漏] [不選:逐條解析 Gradle 命令(各寫特例、連輪被打穿);整檔有 gradle 字樣就認 check/build(needs: build、stage: build 讓沒接的專案靜默,r3 三席);建置檔設定當證據(範本第 1、2 步的痕跡,正是沒做第 3 步該提醒的狀態)] [代價:寫了字樣卻沒真的跑也算有跡象,少印提醒] [test:t_lint_android_ci_advice]
+   WHY:lint-check 與健檢把兩支宣告檔一起驗:lint-project.json 的命令必須含 {LINT_SARIF_DIR}、lint.json 的命令不准含它;冒煙不跑整專案命令 [出處:Projects/CSharp檢查閘真的擋_計劃] [因:兩種佔位符寫錯檔會讓命令在錯的模式下跑,結果不是沒報告就是報告沒人讀;冒煙跑完整建置太貴] [test:t_cs_gate_project_decl_validate]
+   WHY:宣告形狀提醒兩則(只提醒不擋):lint.json 裡寫了 dotnet build 而整專案宣告沒有那個副檔名;專案內附的工具太舊不認得整專案宣告檔 [出處:Projects/CSharp檢查閘真的擋_計劃] [因:第一種是舊教法留下的寫法,閘跑起來一定回沒檢查;第二種是推送掛鉤讀專案自己那份工具,宣告寫了也不會生效] [test:t_cs_gate_advisory_and_messages]
+   WHY:Kotlin 專案沒有 kt 宣告時,init 收尾印「Kotlin 規則包與 detekt 沒接」加樣板位置與 lumos doctor,健檢 F 段開頭判一次、成立就印同一句加可貼範本(ast-grep 規則包與 detekt 推送前那條,設定檔指這支 lumos 的工具鏈;沒宣告、有宣告、根目錄另有 eslint 設定都印,沒宣告時取代通用的沒有接 linter);兩邊共用 _KT_LINT_UNWIRED 一組常數與 _kt_lint_unwired 一支判斷(委派給跟 Swift 共用的 _lint_stack_unwired),看兩支宣告檔有沒有 kt 鍵,工具鏈本體與壞宣告不印 [出處:[[Issues/新Android專案init不講Kotlin規則沒接]] 2026-12-03 新 Android 小專案全流程實驗] [因:原本只有 eslint 有提醒,Kotlin 專案 init 後一條 Kotlin 規則都沒跑、健檢只說通用的沒接 linter] [不選:init 自動寫 lint.json(工具沒裝時宣告會讓健檢一直唸,[[Projects/消費專案接入靜默失效_計劃]] 的既定裁決);把 Kotlin 塞進 _LINTER_CONFIG_MARKERS(那張表看根目錄的 linter 設定檔,新 Android 專案根本沒有 detekt 設定檔可看)] [test:t_init_kotlin_lint_hint] [test:t_doctor_lint_kotlin_hint] [test:t_doctor_lint_templates_pass_lint_check]
+   WHY:doctor [F]「沒接 linter」第①步照設定檔宣告的技術棧講該接什麼並指到該棧的慣例技能(多平台每個棧各一句);沒有設定檔、讀不了或認不得才給通用清單 [出處:2026-12-10 C# 實驗小修第一批 H] [因:C# 專案被建議 eslint、detekt、ruff,看不出該接 lint.json 與 lint-project.json] [不選:沒設定檔時照相容預設當 C#(那是相容用的預設,不是專案說的)] [test:t_csharp_lab_fixes_batch2]
+   PITFALL:沒宣告檢查工具時 lint-check 一般模式零輸出、結束碼 0,跟「檢查過、健康」分不出來;現在印一行「沒宣告檢查工具……這次沒有檢查任何告警」,結束碼照舊 0、--json 不變 [出處:[[Issues/CSharp實跑查到的三個小毛病]]] [根因:沒宣告那條路只有 --json 會印] [test:t_lintcheck_undeclared_says_so]
+   WHY:「沒宣告檢查工具、這次沒檢查」那句只放在具名常數 _LINT_UNDECLARED_SAY,lint-check 與推送放行小結共用 [出處:代碼審 code-CSharp問題單輸出批 r1] [因:兩處各內嵌一句、說法已經分歧] [不選:共用 _LINT_NEW_CLI_NO_CONFIG(那句講退出碼的意思,說法不同)] [test:t_lintcheck_undeclared_say_shared]
+   WHY:Swift 專案沒有 swift 宣告時比照 Kotlin 在健檢與 init 收尾講 SwiftLint 沒接、健檢印可貼範本;兩則各自獨立判(同時沒接兩則都印,根目錄另有 eslint 設定也照印),「有這種原始碼而兩支宣告檔都沒有那個鍵」的判斷抽成兩邊共用一支;範本命令整個工具鏈只存程式裡一份,技能文件只指路 [出處:[[Projects/iOS新增告警接SwiftLint_計劃]] 設計審 r1] [因:新增告警閘不改程式就接得上 SwiftLint,缺的是沒人告訴使用者要接;命令另存一份會跟程式分歧] [不選:init 替使用者寫宣告檔(工具沒裝時健檢會一直唸);用 SwiftLint 自己的基準檔(跟閘的兩版差集是兩個「什麼算既有」的來源)] [test:t_swift_lint_unwired_hint]
++  WHY:Swift 有兩則各自判的沒接提醒:SwiftLint 看整專案宣告,規則包看逐檔宣告;逐檔宣告的 swift 鍵是看命令內容(有沒有指到規則包那個目錄、有沒有提到 swiftlint)分是誰,不是有鍵就算接了;空清單與不是清單的值兩則都不印 [出處:[[Projects/iOS規則包接回合結束檢查_計劃]] 設計審 r1] [因:原本任一支有 swift 鍵就算接了,接上規則包之後 SwiftLint 的提醒會跟著消失,反過來也一樣] [不選:兩則併成一則(存進哪一支檔、裝什麼工具都不同);用命令第一個字判(絕對路徑與別名會認錯)] [test:t_swift_pack_unwired_hint] [test:t_swift_lint_unwired_hint]
+   WHY:Swift 的範本寫在整專案宣告、不寫在逐檔宣告 [出處:2026-12-18 使用者裁「改用既有整專案檢查」,[[Projects/iOS新增告警接SwiftLint_計劃]] 設計審第 1、2 輪] [因:逐檔宣告點名的是快照路徑,設定檔裡相對專案根的排除與只納入對不上——有的該排除卻被擋、有的該檢查卻安靜漏掉;整棵取出來跑時六種寫法都跟直接跑一致] [不選:教使用者把排除項目改寫成萬用字元(連兩輪審查各被一種寫法打穿);替閘加「快照的根」佔位符(要動共用的閘,既有的整專案宣告已經做到)] [代價:兩版各整棵取出一次;代碼審的風險掃描讀不到這條] [test:t_lint_new_swiftlint_real_excluded]
+   WHY:Swift 的範本帶降級參數,讓 SwiftLint 的 error 級都變成 warning [出處:2026-12-22 編排者實測,[[Projects/iOS新增告警接SwiftLint_計劃]]〈實測〉] [因:整專案宣告把落在沒改到的檔上的 error 當成連帶的編譯錯誤擋下,SwiftLint 的 error 只是嚴重度;規則一調嚴,整個專案的舊違規會一起擋] [不選:替閘加「這個工具的 error 不算編譯錯誤」的設定(工具自己的參數就做得到)] [test:t_lint_new_swiftlint_real_rule_tightened]
+   WHY:Android 現成檢查提醒掃建置檔時層數從最近的建置根(直接放著設定檔的資料夾)起算、認每個建置根底下的版本目錄,另加離專案根六層的總上限;選指令擋 test 任務那一處維持從給的資料夾起算三層;lumos init 挑骨架那一處 2026-12-19 起改成從平台根起算三層(Gradle 專案在子資料夾時平台根會指過去,見 [[Projects/初始化列出模組與多模組設定寫法_計劃]]) [出處:[[Projects/子資料夾裡的Gradle根_計劃]] 設計審 r1] [因:Gradle 專案放子資料夾(android/、apps/mobile/android/)時原本讀不到版本目錄、放深一點整個專案不被認成 Android、提醒漏印;選指令問的是平台根自己的建置,跟著別的建置根會把隔壁的 Android 專案算進來、誤擋純 JVM 專案的 test] [不選:讓掃描讀宣告的平台根——宣告可能沒寫或是 .] [代價:設定檔在專案根往下第四層以後的 Gradle 專案照舊掃不到] [test:t_android_build_texts_build_root]
+ aliases:
+   - lint 宣告健康檢查
+ about_code:
+   - scripts/lumos
+ verified_by:
+   - "[[Verification/2026-08-26_lint接線收口落地]]"
+   - "[[Verification/2026-12-18_子資料夾Gradle根_實機實跑]]"
++  - "[[Verification/2026-12-22_Swift專案接SwiftLint新增告警閘]]"
+ ---
+ # lint-declaration-health——lint 宣告健康檢查(收「宣告了跑不動的東西」破口)
+ 
+ > **緣起**:2026-07-17 收窄 lint-watch 後盤點消費專案,使用者指出「宣告了跑不動的東西,也要是被檢測出來的一環」——這正是 lint-watch 空轉([[Issues/lint-watch空轉假綠]])的同病根:**宣告與現實脫鉤,沒有機制逼對帳**。
+ 
+ PRIOR-ART: ① 最小解層級——復用既有 `_lint_run_and_parse`(smoke)+ 新增純函數校驗,無新機制。② 世界解過——CI 界 config-lint/schema-validation(actionlint 驗 workflow、renovate-config-validator);本質是「宣告檔的宣告器」。③ 裁定=borrow-design。
+ 
+ ## 兩層設計(各抓一類壞)
+ | 層 | 抓什麼 | 成本 |
+ |---|---|---|
+diff --git a/docs/lumos-toolchain-knowledge/Systems/linter精選目錄.md b/docs/lumos-toolchain-knowledge/Systems/linter精選目錄.md
+index b85ba0641..c49d6fde4 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/linter精選目錄.md
++++ b/docs/lumos-toolchain-knowledge/Systems/linter精選目錄.md
+@@ -317,20 +317,21 @@ Android Lint 官方只支援在 Gradle 專案用 `./gradlew lint` 跑整個模
+ - **custom_lint**:自建規則框架(riverpod_lint 等生態基座)。**DCM**:複雜度/程式碼度量(商用)。
+ - **架構軸(import 邊界,Dart 3.10+ 才可用)**:`import_rules`(2026/02,YAML 宣告 import 約束進 dart analyze)｜`import_lint`(2026/04)｜`barrel_file_lints`(feature 分層/barrel 規則)。
+ - ⚠ **SDK 門檻實錘(taroko_app)**:Dart 2.19(pre-Dart 3)上述架構套件與新版 VGA 全裝不了——舊 SDK 專案的架構軸=升級 Flutter 後解鎖;過渡期用 analysis_options 手開嚴格規則(零依賴不受版本卡)。
+ - **Check T**:dart profile 已內建(test('名')/testWidgets('名') 標題整串比對(2026-10-15 起收句子名,見 [[Projects/測試名收自由字串_計劃]])+*_test.dart 檔名錨)——Dart 測試可正式綁 [test:] 走合約鏈。
+ - SARIF 橋:`dart analyze` 無原生 SARIF → 2026-09-14 起用 `lumos dart-sarif` 轉(`dart analyze --format=json {LINT_FILES} 2>/dev/null | python3 scripts/lumos dart-sarif --out {LINT_SARIF_OUT}`),Dart 3.13.3 實跑過閘。
+ 
+ ## Swift/iOS（registry: `github:<owner>/<repo>`；2026-09-08 補；SwiftLint 2026-12-22 在開源 App 複本上經過閘實跑過，其餘未實裝跑過；尚無 Swift 消費端）
+ | linter | 用途 | 備註 |
+ |---|---|---|
+ | **SwiftLint** | 風格＋最佳實踐（200+ 規則，含 force_unwrap/force_try/implicitly_unwrapped 等安全類與 cyclomatic_complexity） | `github:realm/SwiftLint`；★內建 SARIF 輸出★，宣告進整專案那支 `.lumos/lint-project.json`(範本由健檢印，接法在 swift-idioms 技能〈檢查閘接法〉)；不要寫進 `.lumos/lint.json`：設定檔裡相對專案根的排除與只納入在那裡會對不上([[Projects/iOS新增告警接SwiftLint_計劃]]〈實測〉)；報告的檔案位置在暫存區會少掉開頭斜線，閘已認得([[Projects/閘認回少了開頭斜線的檔案位置_計劃]]) |
++| **ast-grep**（Swift 規則包） | 空的 catch、`@ObservedObject` 自己建物件；另有兩條停放 | 工具鏈自帶 `configs/ast-grep/swift/`，宣告進 `.lumos/lint.json`，回合結束與推送前都跑；範本由健檢印，接法在 swift-idioms 技能〈回合結束檢查〉，規則的家在 [[Systems/swift規則包]] |
+ | **SwiftFormat**（或 Apple **swift-format**） | 格式；二選一 | `github:nicklockwood/SwiftFormat`；swift-format 自 Swift 6 隨 toolchain 附帶，零安裝但規則少 |
+ | **Periphery** | 死碼（未用的型別/函式/參數；SwiftPM 與 Xcode 專案都吃） | `github:peripheryapp/periphery`；社群公認 Swift 死碼首選；輸出格式為 xcode/json/csv，無 SARIF→要進 lint.json 得自寫小橋（同 sqlfluff-sarif 模式），未做 |
+ | Xcode 內建 **Static Analyzer**／**Strict Concurrency**（`-strict-concurrency=complete`） | 併發軸主力：資料競爭、Sendable 違規在編譯期抓 | 隨 toolchain；不是獨立 linter，但 Swift 6 語言模式把大半「idioms 不可機檢」條目變成編譯錯誤——新專案優先開 |
+ | Harmonize | 架構 lint（見下方架構 lint 品類） | 已列 |
+ 
+ **SwiftPM 沒有中央 registry**：依賴就是 git repo，所以 lint-watch 對 Swift linter 一律用 `github:<owner>/<repo>` 盯 release（既有 kind，不用加）。CocoaPods 專案的 Podspec 版本目前**沒有** registry 種類支援，要盯得自己看。
+ 
+ ## Node.js / TypeScript 後端（registry: `npm:<pkg>`；2026-09-08 補，★2026-09-13 eslint 真的裝起來、在推送前的新增告警閘裡端到端跑通；消費專案仍零接入★）
+ | linter | 用途 | 備註 |
+ |---|---|---|
+diff --git a/docs/lumos-toolchain-knowledge/Systems/lumos-cli-lifecycle.md b/docs/lumos-toolchain-knowledge/Systems/lumos-cli-lifecycle.md
+index 6bb33069e..c626374c9 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/lumos-cli-lifecycle.md
++++ b/docs/lumos-toolchain-knowledge/Systems/lumos-cli-lifecycle.md
+@@ -193,21 +193,21 @@ WHY: 新test-quality sidecar沿精確vendor白名單部署及清理 [出處:[[Pr
+ PITFALL: 部署缺少遞移sidecar曾漏過core模組的備援攔截 [出處:code-test-quality-native-push/r1-邊界-codex.md b1] [防回歸:test_partial_sidecar_returns_structured_invalid、test_missing_all_sidecars_explains_update、test_missing_quality_sidecar_does_not_break_legacy_help]。精確名單沿安裝白名單取得，維持單一來源；舊命令仍可用，新的不完整命令要求update。
+ 
+ PITFALL: test-quality sidecar 內容變更卻漏更 bundle 指紋時，consumer 會把整套工具判為配套版本不一致 [出處:[[Verification/測試品質第四輪修補驗證]]] [防回歸:test_test_quality_cli.py 全套]。拒收是預期的安全行為；修改白名單內 sidecar 時，來源檔與 `scripts/lumos` 的內嵌指紋必須在同一提交更新。
+ 
+ ## init 對 Vite 專案給 vitest 的指令(2026-10-15,[[Projects/前端框架從vue分出_計劃]] F1)
+ 
+ 設定骨架猜到 `node-jest`、而 repo 根 package.json 的依賴有 `vitest`(或依賴看不出測試工具、根目錄有確切副檔名的 `vite.config.*`/`vitest.config.*`)時,改寫 `node-vitest` 與 `npx vitest run -t {method}`(單語言與多平台兩種骨架都換,`_推測` 欄多一句理由);只看根目錄。依賴有 jest 沒有 vitest 的照舊給 jest(代碼審 r1 折入,測試 t_init_skeleton_vite_with_jest_stays_jest);沒有這些跡象的也照舊給 jest。測試 t_init_skeleton_vitest_from_vite_config、t_init_skeleton_vitest_from_package_dep、t_init_skeleton_jest_default_kept。
+ 
+ ## init 看到 eslint 設定會提醒(2026-10-15,[[Projects/前端框架從vue分出_計劃]] W7)
+ 
+-init 收尾 `.lumos/lint.json` 不存在、repo 根有 eslint 設定時,印一行 `⚠ 看到 eslint 設定 <檔名>…`,下一行獨立印 `lumos doctor`(範本在健檢 [F] 段);不寫 lint.json。細節在 [[Systems/lint-declaration-health]]。 Swift 專案兩支宣告檔都沒有 swift 鍵時,收尾同樣印一行 SwiftLint 沒接、下一行獨立印 `lumos doctor`,不寫宣告檔([[Projects/iOS新增告警接SwiftLint_計劃]])。
++init 收尾 `.lumos/lint.json` 不存在、repo 根有 eslint 設定時,印一行 `⚠ 看到 eslint 設定 <檔名>…`,下一行獨立印 `lumos doctor`(範本在健檢 [F] 段);不寫 lint.json。細節在 [[Systems/lint-declaration-health]]。 Swift 專案沒接 SwiftLint 時(整專案宣告沒有 swift 鍵,逐檔宣告的 swift 底下也沒有規則包以外的命令),收尾同樣印一行 SwiftLint 沒接、下一行獨立印 `lumos doctor`,不寫宣告檔([[Projects/iOS新增告警接SwiftLint_計劃]])。Swift 規則包沒接只由健檢講、初始化不另加一行([[Projects/iOS規則包接回合結束檢查_計劃]])。
+ 
+ ## init 對 Android 多模組與放在子資料夾的 Gradle 專案(2026-12-19,[[Projects/初始化列出模組與多模組設定寫法_計劃]])
+ 
+ - **平台根**:repo 根自己是 Gradle 專案時跟以前一樣。不是的話,往下正好一個頂層建置根(路徑過得了設定檔的相對路徑規則)就把 Kotlin、Java 測試平台的 `root` 指過去。單平台寫法沒有地方寫 `root`,所以這種專案的骨架改用多平台寫法、只有一個平台段。找到兩個以上不替人挑:說明欄列出候選、終端多印一行。挑錯的後果是測試指令在錯的資料夾跑,而且不一定有聲音,所以寧可留給人。
+ - **模組骨架**:判成 Android、而且過濾後的模組資料夾有兩個以上時,骨架多一個不生效的鍵把資料夾列出來,指令留佔位字。不替人填 Gradle 路徑與任務名:「工具推模組與任務名」被否決過(每個模組、每種風味的任務各一條,會猜錯),實驗專案就有資料夾與 Gradle 路徑不同的模組。
+ - **只列過得了模組指令表載入檢查的資料夾**:表裡一個鍵不合,整張表都不生效;把不合的資料夾也列出來,等於遞給人一張照搬就壞的表。沒列的個數會在說明欄講。
+ - **純 JVM 的多模組專案不列**:頂層的 `./gradlew test --tests` 本來就會跑所有模組,不需要表。
+ - repo 根就是 Gradle 專案、只有一個模組的骨架跟改之前逐字相同(`t_init_android_run_cmd`、`t_init_writes_config_skeleton` 守)。
+ - 已知限制:骨架改用多平台寫法之後,工具裡還有兩處直接讀最上層測試設定、不走平台資料的程式,會把這種專案當成 C#,見 [[Issues/多平台寫法下兩處仍讀最上層測試設定]]。
+ - 模組資料夾怎麼列、跟既有認法差在哪,見 [[Systems/gradle模組認法]]。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/pitfalls-lint-adapter.md b/docs/lumos-toolchain-knowledge/Systems/pitfalls-lint-adapter.md
+index f147524a3..42fc40380 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/pitfalls-lint-adapter.md
++++ b/docs/lumos-toolchain-knowledge/Systems/pitfalls-lint-adapter.md
+@@ -52,20 +52,21 @@ summary: |-
+   WHY:放行檔的分類多一類——指紋 secret: 開頭的是秘密掃描的放行,_lint_waivers_split 多回第四份,健檢條數、AI 放的還沒人看過、推送前小結都跟新增告警分開數;lint-waive --ack --all 跳過這一類、結束時印還有幾筆要逐筆標 [出處:[[Projects/秘密掃描與套件弱點接進推送前_計劃]] 範圍 3、設計審 r3 整合席與架構席] [因:秘密放行防的事不可逆,不可以跟著一句話整批標成看過;混在新增告警那一類的話,小結提示的 --ack --all 又跳過它,照提示做了那一行也不會消失] [不選:另開一支函式再切一次(同一個前綴分類會有兩層)] [test:t_secret_scan_waiver_bucket] [test:t_lint_waive_ack_all_skips_secret]
+   WHY:放行檔的分類再多一類——指紋 contract: 開頭的是介面契約差異閘的放行,_lint_waivers_split 回第五份、加在最後(前四份順序不動,叫 [3] 取秘密掃描那份的地方照舊對);健檢條數、AI 放的還沒人看過、--list 都跟新增告警分開數;lint-waive --ack --all 跳過它(跟 secret: 一樣要逐筆標),放行前問的那一句與成功那行講介面契約,放行事件多一類 scope contract-diff [出處:[[Projects/CSharp介面契約差異閘_計劃]] 範圍 5 與要人裁第 9 項] [因:混在新增告警那一類會被整批標成看過、被問成「這條新增告警」;放行次數要能數,撤除條件才判得了] [不選:另開放行檔;--ack --all 一起標] [test:t_contract_diff_waiver_bucket] [test:t_lint_waive_ack_all_skips_secret]
+   PITFALL:只改 C# 測試檔(標略過、斷言改成自己比自己)的範圍 lint-new 回乾淨,不講作弊比對沒比過 C#;現在 --diff 模式狀態不是 off 就照 test-guard 同一支判斷印「作弊比對只看 Kotlin/Java 與有測試屬性的 C# 測試檔,沒比過它們」並列檔名(有測試屬性的 .cs 由 _tg_cs_compared 扣掉),結束碼不變 [出處:[[Issues/CSharp測試被動手腳新增告警閘回乾淨也不講沒比過]]] [根因:cmd_lint_new 沒叫 _unseen_files 與 _unseen_guard_lines] [test:t_lint_new_says_cs_tests_not_compared]
+   PITFALL:改動前後兩版帶同一條建置錯誤(例如還原不了套件)時互相抵掉,lint-new 只說「沒有報告涵蓋它」、歸成刻意不查;現在沒被涵蓋那一邊有 error 級建置錯誤時,原因接上前三條錯誤與命令輸出最後一行(消毒過),unchecked_kind 改 failed [出處:[[Issues/新增告警閘兩版都建置失敗時只說沒檢查到]]] [根因:比差集前沒讀建置錯誤,_lint_project_uncovered 只有兩句寫死的話] [test:t_lint_new_both_sides_build_failed_says_so]
+   PITFALL:SwiftLint 把檔案位置寫成絕對路徑少了開頭斜線,兩版告警對不起來:error 級的舊告警全算新增而誤擋,warning 級的整批被丟掉、真的新增也判成乾淨 [出處:Projects/閘認回少了開頭斜線的檔案位置_計劃 2026-12-18 用 SwiftLint 0.65.1 實測] [根因:工具在真實路徑落在 /private 底下的樹(macOS 暫存位置都是)、或收到經過符號連結的檔名時這樣寫;報告格式上它是合法的相對位置,閘就當成相對路徑] [修法:檔名還原那一支認樹的絕對路徑拿掉開頭斜線的字面、真實、拿掉 /private 三種寫法;樹裡真的有那支檔就不還原] [test:t_lint_new_slashless_locations_same_verdict]
+ verified_by:
+   - "[[Verification/2026-07-04_pitfalls-lint-adapter]]"
+   - "[[Verification/2026-07-05_csharp-landmark-verify]]"
+   - "[[Verification/2026-09-13_社群規則庫可行性實測]]"
+   - "[[Verification/2026-12-05_CSharp檢查閘實機驗收]]"
++  - "[[Verification/2026-12-22_Swift專案接SwiftLint新增告警閘]]"
+ about_code:
+   - scripts/lumos
+ ---
+ # pitfalls-lint-adapter
+ 
+ `pitfalls --diff` 從 regex 提示器升級為 **lint 整合器**——偵測 diff 涉及的棧,跑專案 `.lumos/lint.json` 宣告的一組 lint 指令(各輸出 SARIF),lumos 解析合併、過濾到 diff 觸及行,併進既有 pitfalls manifest 餵 reviewer / `lumos-code-loop`。**lumos 只解 SARIF 一種格式、不內建棧規則、不管理 linter**(兩個例外 `tq/` 與 `fr/` 寫在摘要的核心定位那行);無宣告則 regex-only 分毫不變。
+ 
+ 
+ ## 一條都沒跑就不准說「乾淨」（2026-09-13）
+ 
+diff --git a/docs/lumos-toolchain-knowledge/Systems/swift規則包.md b/docs/lumos-toolchain-knowledge/Systems/swift規則包.md
+new file mode 100644
+index 000000000..bde60a46f
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Systems/swift規則包.md
+@@ -0,0 +1,46 @@
++---
++type: system
++status: doing
++created: 2026-12-22
++updated: 2026-12-22
++responsibility: 負責 Swift 告警規則包(接閘、覆核、停放三級的規則、設定與樣本)、swift-idioms 技能文件與它的告警型錄;不負責健檢與初始化的提醒(lint-declaration-health)、閘怎麼判怎麼擋(pitfalls-code-loop、回合結束寫法檢查)、共用自檢程式(kotlin規則包)
++aliases: []
++about_code:
++  - configs/ast-grep/swift/rules-unwired/sw-sleep-swallows-cancel.yml
++  - configs/ast-grep/swift/rules-unwired/sw-timer-strong-self.yml
++  - configs/ast-grep/swift/rules/sw-empty-catch.yml
++  - configs/ast-grep/swift/rules/sw-observedobject-owned.yml
++  - configs/ast-grep/swift/sgconfig-review.yml
++  - configs/ast-grep/swift/sgconfig-unwired.yml
++  - configs/ast-grep/swift/sgconfig.yml
++  - skills/swift-idioms/SKILL.md
++  - skills/swift-idioms/checks-catalog.md
++tags:
++  - type/system
++  - status/doing
++  - scope/stack-knowledge
++summary: |-
++  WHY:Swift 規則包另開一包、骨架照 C# 那一包(三級分目錄、共用自檢帶參數),不寫成 SwiftLint 的自訂規則 [出處:[[Projects/iOS規則包接回合結束檢查_計劃]]] [因:SwiftLint 只跑在推送前、自訂規則是正則還要改使用者的設定檔;ast-grep 這條路回合結束就看得到] [不選:SwiftLint 自訂規則;自建 swift-syntax 工具(要編譯、要跟 Swift 版本)] [test:t_swift_rulepack_samples]
++  WHY:空 catch 的區塊裡有一行註解就不報,跟 C# 那一包相反 [出處:[[Projects/iOS規則包接回合結束檢查_計劃]]〈實測〉] [因:Checkstyle 與 Dart 官方規則都把有說明的當刻意;開源 App 裡只有註解的 7 處有 5 處寫了理由] [不選:照 C# 那樣補註解不算改] [代價:補一行空話就過關,靠審查看] [test:t_swift_rulepack_empty_catch_shape]
++  WHY:空 catch 只在「真的有錯誤傳得到它」時報:try?、try!、閉包、巢狀函式與型別、內層 do 裡的都不算,只丟取消的睡眠也不算;反過來 catch 只綁一個名字或底線、for try await 迴圈都要算 [出處:[[Projects/iOS規則包接回合結束檢查_計劃]] 設計審 r1] [因:原型只認裸 catch 加任一個 try,換個寫法就繞過、錯誤到不了的卻被擋] [不選:只認最常見的寫法] [代價:內層 do 沒接完的錯誤漏到外層空 catch 抓不到] [test:t_swift_rulepack_empty_catch_shape]
++  WHY:擋下訊息教人在區塊裡寫一行註解,不教人改成只接 CancellationError [出處:[[Projects/iOS規則包接回合結束檢查_計劃]] 設計審 r1,2026-12-22 用 swiftc 實跑] [因:編譯器推不出其他錯誤已處理完,在不往外丟的函式裡編不過]
++  WHY:略過清單只用檔名、四條規則各帶同一份七項,由測試逐條比對;共用自檢那個檢查略過清單的開關寫死 C# 的檔名,Swift 不帶 [出處:[[Projects/iOS規則包接回合結束檢查_計劃]] 設計審 r1] [因:ast-grep 比整條絕對路徑,寫資料夾名時專案放在同名資料夾底下整條規則會靜默失效] [代價:SpeedTest.swift 這種同名正式碼也略過;Pods 提交進版控時第三方的空 catch 會被擋,要逐條放行] [test:t_swift_rulepack_ignores_filename_only]
++  REVISIT:2027-03-22 重量兩條停放規則(sw-sleep-swallows-cancel、sw-timer-strong-self):判到 10 處以上且誤報一成以下就升接閘,仍不到 10 處就刪掉那一條
++  REVISIT:2027-03-22 用 CI 釘的 ast-grep 版本與當時的新版各跑一次自檢,Swift 文法改名時空 catch 規則會整條抓不到
++  SEE:[[Systems/kotlin規則包]] [[Systems/csharp規則包]] [[Systems/回合結束寫法檢查]] [[Systems/lint-declaration-health]]
++---
++# swift規則包
++
++> 白話:一包 Swift 的「壞寫法」樣式。AI 收工前與推送前各跑一次,這次新寫的壞寫法當場擋下。
++
++- 專案在 `.lumos/lint.json` 的 swift 鍵宣告接閘級設定,範本由健檢印(判斷與範本在 [[Systems/lint-declaration-health]]);命令不寫進技能文件,免得兩份分歧。
++- 接閘兩條、覆核零條、停放兩條;每條抓什麼、已知漏與誤報、出處寫在 `skills/swift-idioms/checks-catalog.md` 的〈告警型錄〉。
++- 自檢用 [[Systems/kotlin規則包]] 的共用程式帶參數跑,這一包不放自己的自檢;要帶齊型錄、節名、技能文件三個參數,少帶就不會比代號。
++- 加規則的順序:先寫樣本 → 規則寫定後在沒看過的 App 上量 → 判到 10 處以上、誤報一成以下才放進接閘級。量法與三輪改判法的紀錄在 [[Projects/iOS規則包接回合結束檢查_計劃]]〈實測〉。
++
++## 每支檔負責什麼
++
++- `configs/ast-grep/swift/sgconfig.yml`:接閘級設定,專案宣告的就是這一份;`configs/ast-grep/swift/sgconfig-review.yml`:覆核級,目前沒有規則;`configs/ast-grep/swift/sgconfig-unwired.yml`:停放級,只給自檢與重量誤報用。
++- `configs/ast-grep/swift/rules/sw-empty-catch.yml`:空 catch 的判法;`configs/ast-grep/swift/rules/sw-observedobject-owned.yml`:ObservedObject 自己建物件的判法。
++- `configs/ast-grep/swift/rules-unwired/sw-sleep-swallows-cancel.yml`、`configs/ast-grep/swift/rules-unwired/sw-timer-strong-self.yml`:兩條停放規則。
++- `skills/swift-idioms/SKILL.md`:Swift 慣例與兩道檢查的接法;`skills/swift-idioms/checks-catalog.md`:告警代號對照。
+diff --git a/docs/lumos-toolchain-knowledge/Verification/2026-12-22_Swift專案接SwiftLint新增告警閘.md b/docs/lumos-toolchain-knowledge/Verification/2026-12-22_Swift專案接SwiftLint新增告警閘.md
+new file mode 100644
+index 000000000..b51d1e7bc
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Verification/2026-12-22_Swift專案接SwiftLint新增告警閘.md
+@@ -0,0 +1,39 @@
++---
++type: verification
++status: pass
++date: 2026-12-22
++valid_under: SwiftLint 0.65.1、Xcode 27.3、macOS 27.3;真跑 SwiftLint 的那幾支只在裝了它的 Mac 上跑過
++revalidate_when: SwiftLint 升大版、它的位置寫法或排除規則改變、新增告警閘的整專案檢查改形狀、或第一個工作上的 iOS 專案接入時
++tags:
++  - type/verification
++  - status/pass
++  - scope/guards-gates
++plan_refs:
++  - "[[Projects/iOS新增告警接SwiftLint_計劃]]"
++  - "[[Projects/閘認回少了開頭斜線的檔案位置_計劃]]"
++---
++# 2026-12-22_Swift專案接SwiftLint新增告警閘
++
++## 白話
++
++確認兩件事已經進主線而且照計劃運作:新增告警閘認得 SwiftLint 少了開頭斜線的檔案位置;Swift 專案沒宣告檢查工具時,健檢與初始化會提醒並給一段可以直接貼的整專案宣告。
++
++## 跑了什麼、結果
++
++| 項目 | 結果 |
++|---|---|
++| 真的 SwiftLint 照範本宣告跑新增告警閘(測試 `t_lint_new_swiftlint_real` 開頭那一組) | 本機 25 條斷言全過:新違規會擋、設定檔排除的不擋、調嚴規則時沒改到的檔不擋、共用設定放 repo 外時閘跟直接跑不一致 |
++| 拿掉 SwiftLint 再跑 `t_lint_new_swiftlint_real_outside_config` | 每一格印「略過真跑」並跑完,只驗到靜態那半 |
++| 全套測試(合併前) | PR 377 與 PR 382 的線上檢查都是 green |
++| 全套測試(合併後的主線) | caf69ed0a 與 f16ff759d 的線上檢查都是 green |
++
++真實 App 上的實跑結果寫在兩份計劃的〈實測〉,這裡不重抄。
++
++## 過程中抓到的
++
++- 推送前預跑擋下一個四輪代碼審都沒抓到的毛病:一支測試在沒裝 SwiftLint 時會一項檢查都沒做就結束。改成跳過那一格後通過;這一字的修改由使用者簽章,沒有再派一輪審查。
++
++## 沒驗到的
++
++- CI 設定裡沒有安裝 SwiftLint 的步驟,真跑那半靠本機。
++- 沒有在工作上的 iOS 專案接過。
+diff --git a/scripts/lumos b/scripts/lumos
+index 8f1129314..a73a1620c 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -4603,20 +4603,24 @@ def run_doctor(env: Env, strict: bool, color: bool, suggest=False, ci=False, ver
+         _lint_hits = _linter_config_hits(_vault_repo_root(env)) if not _lfv["declared"] else []
+         # Kotlin 專案沒有 kt 宣告(Issues/新Android專案init不講Kotlin規則沒接):不論有沒有宣告、有沒有 eslint 設定都只判這一次、印這一則,
+         # init 收尾說「F 段會印範本」就一定接得住;壞宣告時 _kt_lint_unwired 回 False,由下面壞 JSON 那則講。仍是空清單提醒、不計 issues
+         _kt_unwired = _kt_lint_unwired(_vault_repo_root(env), _lf)
+         if _kt_unwired:
+             warn([], f"{_KT_LINT_UNWIRED}:{_KT_LINT_WHY}:", _kt_lint_advice())
+         # Swift 專案沒有 swift 宣告(Projects/iOS新增告警接SwiftLint_計劃):跟 Kotlin 那則各自獨立判,不接在 eslint 那段之後當否則
+         _sw_unwired = _swift_lint_unwired(_vault_repo_root(env), _lf)
+         if _sw_unwired:
+             warn([], f"{_SWIFT_LINT_UNWIRED}:{_SWIFT_LINT_WHY}:", _swift_lint_advice())
++        # Swift 規則包沒接(Projects/iOS規則包接回合結束檢查_計劃):跟 SwiftLint 那則管的宣告檔不同,各自判、可以同時印
++        _sw_pack_unwired = _swift_pack_unwired(_vault_repo_root(env), _lf)
++        if _sw_pack_unwired:
++            warn([], f"{_SWIFT_PACK_UNWIRED}:{_SWIFT_PACK_WHY}:", _swift_pack_advice())
+         if _lint_hits:
+             # 專案根目錄已經有 linter 設定、只是 lumos 沒接上(2026-10-15 [[Projects/前端框架從vue分出_計劃]] W7):
+             # 不再說「沒有接 linter」,改說看到了哪個、印可貼的宣告範本。仍是提醒、不計 issues。
+             for _tool, _names, _tpl in _lint_hits:
+                 warn([],   # 空清單:算一段提醒、不計 issues(同「沒接 linter」那句),健檢 --ci 的退出碼不因此變紅
+                      f"專案裡有 {_tool} 設定({'、'.join(_names)}),但 lumos 還沒接上它(.lumos/lint.json 不存在)——代碼審看不到它的告警:",
+                      "接法三步:①裝 @microsoft/eslint-formatter-sarif(eslint 輸出 SARIF 用)②把下面這份存成 .lumos/lint.json "
+                      "③跑 lumos lint-check --smoke 驗它真的跑得動。範本:\n" + _tpl)
+         elif not _lfv["declared"] and (_kt_unwired or _sw_unwired):
+             pass   # 上面 Kotlin 或 Swift 那則已講具體的哪樣沒接與範本,不再疊通用的「沒有接 linter」
+@@ -44294,21 +44298,22 @@ def _diff_range_ends(root, diff_range):
+ 
+ 
+ # doctor [F]「沒接 linter」第①步照專案宣告的技術棧講該接什麼(2026-12-10 C# 實驗:C# 專案被建議 eslint/detekt/ruff)。
+ # 鍵是 test_profile 名的開頭(node-jest、node-vitest 都對到 node);一句只指路到該棧的慣例技能,不重抄接法
+ _LINT_STACK_ADVICE = {
+     "csharp": "C# 接兩支:.lumos/lint.json 跑 ast-grep 規則包(回合結束檢查)、.lumos/lint-project.json 跑 lumos dotnet-sarif(推送前);"
+               "照 csharp-idioms 技能〈回合結束檢查〉〈檢查閘接法〉",
+     "python": "Python 用 ruff 輸出 SARIF;照 python-idioms 技能的接線表",
+     "node": "Node/TS 用 eslint 加 @microsoft/eslint-formatter-sarif;照 node-idioms 技能",
+     "playwright": "Node/TS 用 eslint 加 @microsoft/eslint-formatter-sarif;照 node-idioms 技能",
+-    "swift": "Swift 用 SwiftLint;接法照 swift-idioms 技能的〈檢查閘接法〉",
++    "swift": "Swift 接兩支:.lumos/lint.json 跑 ast-grep 規則包(回合結束檢查與推送前)、.lumos/lint-project.json 跑 SwiftLint(推送前);"
++             "照 swift-idioms 技能〈回合結束檢查〉〈檢查閘接法〉",
+     "dart": "Dart 用 dart analyze 加 lumos dart-sarif;照 dart-idioms 技能",
+     "java": "Java 用 PMD 或 Checkstyle;照 java-idioms 技能",
+     "kotlin": "Kotlin 用 detekt 加 ast-grep 規則包;照 kotlin-idioms 技能",
+ }
+ _LINT_STACK_ADVICE_GENERIC = "如 eslint / detekt / ruff / stylelint,看技術棧"
+ 
+ 
+ def _lint_stack_advice(repo_root):
+     """專案 .lumos/config.json 宣告了技術棧 → 那幾個棧該接的 linter 與指路(多平台用「;」接);
+     沒有設定檔、讀不了、沒宣告或平台名打錯 → 舊的通用說法。讀設定走 _platform_decl_cfg(誠實層與選擇點判「有沒有宣告」的同一支;
+@@ -44954,50 +44959,100 @@ _KT_LINT_TEMPLATE_HOME = "工具鏈圖譜 Systems/linter精選目錄 的〈Kotli
+ 
+ 
+ def _kt_lint_unwired(root, lf=None):
+     """這個 repo 有 .kt 檔(_stack_ext_counts 數的)、兩支宣告檔都沒有 kt 鍵 → True。.kts 不算:規則包與 detekt 範本都宣告在 kt 鍵、管的是 .kt。
+     不分 Android 與非 Android:detekt 與規則包的通用規則對純 Kotlin 專案一樣適用,提醒寧可多講。
+     不算:工具鏈本體(kt 檔是規則包的壞例樣本)、任一支宣告檔不是合法 JSON(健檢 F 段另一則會講,這裡不疊一句)。
+     lf:呼叫端已經讀過的 _lint_load_and_validate(root) 結果(健檢 F 段),不給就自己讀。"""
+     return _lint_stack_unwired(root, "kt", ".kt", lf)
+ 
+ 
+-def _lint_stack_unwired(root, key, ext, lf=None):
++def _lint_stack_unwired(root, key, ext, lf=None, wired=None):
+     """「這個 repo 有某種副檔名的原始碼、兩支宣告檔卻都沒有那個鍵」的共用判斷(Kotlin 與 Swift 兩則沒接提醒共用;
+     Projects/iOS新增告警接SwiftLint_計劃 範圍 1)。key:宣告檔的副檔名鍵;ext:_stack_ext_counts 數的副檔名(帶點)。
+     不算:工具鏈本體、任一支宣告檔不是合法 JSON(健檢 F 段另一則會講,這裡不疊一句)。
+-    lf:呼叫端已經讀過的 _lint_load_and_validate(root) 結果(健檢 F 段),不給就自己讀。"""
++    lf:呼叫端已經讀過的 _lint_load_and_validate(root) 結果(健檢 F 段),不給就自己讀。
++    wired:(逐檔宣告, 整專案宣告) → 算不算接了;不給就是「任一支有那個鍵就算」。Swift 兩則各給自己的(兩支宣告檔管的工具不同)。"""
+     if not root or _is_toolchain_repo(root):
+         return False
+     lf = lf if lf is not None else _lint_load_and_validate(root)
+     pj = lf.get("project") or {}
+     if lf["parse_error"] or pj.get("parse_error"):
+         return False
+-    if any(isinstance(c, dict) and key in c for c in (lf.get("config"), pj.get("config"))):
++    decls = [c if isinstance(c, dict) else {} for c in (lf.get("config"), pj.get("config"))]
++    if wired(*decls) if wired else any(key in c for c in decls):
+         return False
+     return bool(_stack_ext_counts(root).get(ext))
+ 
+ 
+ # Swift 專案沒接 SwiftLint 宣告的提醒(Projects/iOS新增告警接SwiftLint_計劃):init 收尾與健檢 F 段共用這幾句;命令整個工具鏈只存這一份
+ _SWIFT_LINT_UNWIRED = "SwiftLint 沒接"
+-_SWIFT_LINT_WHY = "看到 Swift 程式碼,但 .lumos/lint-project.json 沒有 swift 宣告,推送前的新增告警閘看不到 Swift 告警"
++_SWIFT_LINT_WHY = "看到 Swift 程式碼,但 .lumos/lint-project.json 沒有 swift 宣告,推送前的新增告警閘看不到 SwiftLint 的告警"
+ _SWIFT_LINT_TEMPLATE_HOME = "swift-idioms 技能的〈檢查閘接法〉"
+ # 走整專案宣告、在取出的整棵樹裡跑:設定檔的排除與只納入怎麼寫都跟直接跑一致(逐檔宣告點名快照路徑,相對樣式會對不上)。
+ # --lenient:SwiftLint 的 error 級不是編譯錯誤;不降級的話規則一調嚴,沒改到的檔的舊違規會被閘當成連帶的編譯錯誤擋下。
+ # --no-cache:每次取出的樹路徑都不同,快取用不到、只會越積越多
+ _SWIFT_LINT_TEMPLATE_CMD = "swiftlint lint --quiet --lenient --no-cache --reporter sarif --output {LINT_SARIF_DIR}/swiftlint.sarif"
+ 
+ 
++# Swift 規則包(ast-grep)沒接的提醒(Projects/iOS規則包接回合結束檢查_計劃 範圍 2):只健檢 F 段用。命令裡有這一段路徑才算接了這一包
++_SWIFT_PACK_MARK = "configs/ast-grep/swift/"
++_SWIFT_PACK_UNWIRED = "Swift 規則包沒接"
++_SWIFT_PACK_WHY = "看到 Swift 程式碼,但 .lumos/lint.json 的 swift 宣告裡沒有這一包的命令,AI 收工前那道檢查沒有 Swift 規則可以跑"
++_SWIFT_PACK_TEMPLATE_HOME = "swift-idioms 技能的〈回合結束檢查〉"
++
++
++def _swift_file_cmds(lint):
++    """逐檔宣告的 swift 命令:沒有 swift 鍵回 [];鍵在而值是空清單(專案自己停用)或不是清單(格式檢查另外會講)回 None——
++    這兩種兩則提醒都不印。清單裡不是字串的項目轉成字串看,不當掉。"""
++    if "swift" not in lint:
++        return []
++    v = lint["swift"]
++    return [str(c) for c in v] if isinstance(v, list) and v else None
++
++
++def _swift_lint_wired(lint, project):
++    """SwiftLint 算不算接了:整專案宣告有 swift 鍵,或逐檔宣告的 swift 底下有規則包以外的命令(提到 swiftlint 的一律算)。"""
++    cmds = _swift_file_cmds(lint)
++    return "swift" in project or cmds is None or any(_SWIFT_PACK_MARK not in c or "swiftlint" in c for c in cmds)
++
++
++def _swift_pack_wired(lint, _project):
++    """規則包算不算接了:只看逐檔宣告(整專案宣告不跑這一包)。"""
++    cmds = _swift_file_cmds(lint)
++    return cmds is None or any(_SWIFT_PACK_MARK in c for c in cmds)
++
++
+ def _swift_lint_unwired(root, lf=None):
+-    """這個 repo 有 .swift 檔、兩支宣告檔都沒有 swift 鍵 → True。根目錄的 Package.swift 也算一支;
++    """這個 repo 有 .swift 檔、SwiftLint 沒接(_swift_lint_wired)→ True。根目錄的 Package.swift 也算一支;
+     Flutter 與 React Native 專案 ios 資料夾裡的 .swift 也會算到(提醒寧可多講,不計問題數)。"""
+-    return _lint_stack_unwired(root, "swift", ".swift", lf)
++    return _lint_stack_unwired(root, "swift", ".swift", lf, _swift_lint_wired)
++
++
++def _swift_pack_unwired(root, lf=None):
++    """這個 repo 有 .swift 檔、逐檔宣告沒接 Swift 規則包(_swift_pack_wired)→ True。"""
++    return _lint_stack_unwired(root, "swift", ".swift", lf, _swift_pack_wired)
++
++
++def _swift_pack_template():
++    """健檢 F 段印的可貼 .lumos/lint.json:swift 鍵底下一條規則包命令。"""
++    import json as _j
++    return _j.dumps({"swift": [_lint_pack_cmd("swift")]}, ensure_ascii=False, indent=2)
++
++
++def _swift_pack_advice():
++    """健檢 F 段 Swift 規則包沒接那則的建議:三步加範本。"""
++    return ("接法三步:①裝 ast-grep(brew install ast-grep)②把下面這份存成 .lumos/lint.json(不是 .lumos/lint-project.json;已經有這支檔就把 swift 這一鍵併進去,"
++            "已經有 swift 鍵的把這條命令加進它的清單),然後提交——宣告檔沒提交時收工前那道不會跑"
++            "③在一支已提交、檔名不像測試檔的 .swift 檔加一個空的 catch(do 裡要有 try),不要提交,跑 lumos lint-new --worktree 看有沒有擋,看完把加的刪掉。"
++            f"會擋哪幾條、怎麼改看 {_SWIFT_PACK_TEMPLATE_HOME}。範本:\n"
++            + _swift_pack_template())
+ 
+ 
+ def _swift_lint_template():
+     """健檢 F 段印的可貼 .lumos/lint-project.json:swift 鍵底下一條 SwiftLint 命令。"""
+     import json as _j
+     return _j.dumps({"swift": [_SWIFT_LINT_TEMPLATE_CMD]}, ensure_ascii=False, indent=2)
+ 
+ 
+ def _swift_lint_advice():
+     """健檢 F 段 Swift 沒接那則的建議:三步加範本。"""
+@@ -45010,31 +45065,41 @@ def _swift_lint_advice():
+ 
+ def _init_swift_lint_hint(root):
+     """init 收尾:Swift 專案沒有 swift 宣告(_swift_lint_unwired)時印一行提醒,指令另起一行。同樣不寫宣告檔(理由同 _init_lint_hint)。"""
+     if not _swift_lint_unwired(root):
+         return
+     print(f"  ⚠ {_SWIFT_LINT_UNWIRED}:{_SWIFT_LINT_WHY};init 不替你寫宣告(工具沒裝時宣告會讓健檢一直唸)。"
+           f"接法在 {_SWIFT_LINT_TEMPLATE_HOME},健檢 [F] 段會印一份可貼的範本:")
+     print("    lumos doctor")
+ 
+ 
+-def _kt_lint_template():
+-    """健檢 F 段印的可貼 .lumos/lint.json:Kotlin 規則包(ast-grep)加 detekt 推送前那條,設定檔指這支 lumos 用的工具鏈
+-    (在家目錄底下寫成 $HOME/ 開頭,同 Systems/linter精選目錄 的樣板;工作樹模式的 ast-grep 白名單也收這種寫法)。"""
+-    import json as _j
++def _lint_toolchain_base():
++    """範本裡設定檔路徑的前半段:這支 lumos 用的工具鏈(在家目錄底下寫成 $HOME/ 開頭,同 Systems/linter精選目錄 的樣板;
++    工作樹模式的 ast-grep 白名單也收這種寫法)。Kotlin 與 Swift 兩份範本共用。"""
+     import shlex
+     base = _kt_toolchain_root().resolve()
+     try:
+-        base_s = "$HOME/" + shlex.quote(base.relative_to(Path.home().resolve()).as_posix())
++        return "$HOME/" + shlex.quote(base.relative_to(Path.home().resolve()).as_posix())
+     except ValueError:
+-        base_s = shlex.quote(base.as_posix())
+-    cmds = [f"ast-grep scan --config {base_s}/configs/ast-grep/kotlin-android/sgconfig.yml --format sarif {{LINT_FILES}} > {{LINT_SARIF_OUT}}",
++        return shlex.quote(base.as_posix())
++
++
++def _lint_pack_cmd(pack):
++    """逐檔宣告裡跑一包 ast-grep 規則(接閘級設定)的那條命令;pack:configs/ast-grep/ 底下的目錄名。"""
++    return f"ast-grep scan --config {_lint_toolchain_base()}/configs/ast-grep/{pack}/sgconfig.yml --format sarif {{LINT_FILES}} > {{LINT_SARIF_OUT}}"
++
++
++def _kt_lint_template():
++    """健檢 F 段印的可貼 .lumos/lint.json:Kotlin 規則包(ast-grep)加 detekt 推送前那條,設定檔指這支 lumos 用的工具鏈。"""
++    import json as _j
++    base_s = _lint_toolchain_base()
++    cmds = [_lint_pack_cmd("kotlin-android"),
+             f"detekt --input {{LINT_FILES_CSV}} --build-upon-default-config --config {base_s}/configs/detekt/android.yml --report sarif:{{LINT_SARIF_OUT}}"]
+     return _j.dumps({"kt": cmds}, ensure_ascii=False, indent=2)
+ 
+ 
+ def _kt_lint_advice():
+     """健檢 F 段 Kotlin 沒接那則的建議:三步加範本。"""
+     return ("接法三步:①裝 ast-grep 與 detekt(brew install ast-grep detekt)②把下面這份存成 .lumos/lint.json(已經有的話把 kt 這一鍵併進去)"
+             f"③跑 lumos lint-check --smoke 驗它真的跑得動。要型別資訊的 detekt 規則另接專案 CI,細節看{_KT_LINT_TEMPLATE_HOME}。範本:\n"
+             + _kt_lint_template())
+ 
+@@ -104081,23 +104146,23 @@ def _gov_choice_row_key(x):
+     for i, row in enumerate(_CHOICE_LANGS.values()):
+         pre = row["row_prefix"]
+         n = x[len(pre):]
+         if x[:len(pre)] == pre and n.isascii() and n.isdecimal() and len(n) <= 9:
+             return (i, int(n), x)
+     return (len(_CHOICE_LANGS), 10 ** 9, x)
+ 
+ 
+ # 規則包的壞例好例樣本(configs/ast-grep/<包>/samples/)★故意埋著壞寫法★,跟審計證物同理不當產品碼掃——
+ # 不排除的話,改一條規則的樣本就會讓風險分級與棧別題把自己的教材當成新寫的 bug(2026-11-05,[[Systems/kotlin規則包]])。
+-# 副檔名:.kt、.kts 照舊,另加語言表各列衍生出的副檔名;同目錄放別種副檔名的檔照掃(代碼審 r1 資安席)。只有這一份定義(用到它的都是函式內,執行期才讀)
++# 副檔名:.kt、.kts、.swift 直接寫(Swift 只有告警規則包、沒有選擇點,不進語言表),另加語言表各列衍生出的副檔名;同目錄放別種副檔名的檔照掃(代碼審 r1 資安席)。只有這一份定義(用到它的都是函式內,執行期才讀)
+ _RULEPACK_SAMPLE_RE = re.compile(r"configs/ast-grep/[^/]+/samples/.*(?:"
+-                                 + "|".join(sorted({r"\.kts?"} | {re.escape(e) for lang in _CHOICE_LANGS for e in _choice_lang_exts(lang)})) + r")$")
++                                 + "|".join(sorted({r"\.kts?", r"\.swift"} | {re.escape(e) for lang in _CHOICE_LANGS for e in _choice_lang_exts(lang)})) + r")$")
+ 
+ 
+ def _choice_since():
+     """生效日:常數 _CHOICE_SINCE;環境變數 LUMOS_CHOICE_SINCE 供測試覆寫(測試總檔預設 9999-12-31);不是 YYYY-MM-DD 就用常數。"""
+     v = os.environ.get("LUMOS_CHOICE_SINCE", "").strip()
+     return v if _DAY_RE.fullmatch(v) else _CHOICE_SINCE
+ 
+ 
+ def _choice_loc_parse(loc):
+     """定位 <檔>:<行> → (檔, 行) 或 None(〈用詞〉定位:從右邊切最後一個 :,行號要是正整數;檔名可以含冒號)。"""
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 06d2b6ad7..a406e9e70 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -127805,38 +127805,38 @@ def _printed_lint_templates(text):
+     while i >= 0:
+         j = text.index("{", i)
+         out.append(dec.raw_decode(text, j)[0])
+         i = text.find("範本:", j)
+     return out
+ 
+ 
+ def t_doctor_lint_templates_pass_lint_check():
+     """[S10] 健檢 F 段印給人照抄的每一份 lint.json 範本(Kotlin 規則包與 detekt、eslint 新式與舊式設定),照印出來的字解析成 JSON 後
+     要過 lint-check 同一支格式校驗(_lintcheck_validate 零問題),而且每條命令都帶檔案佔位符(推送前新增告警閘才會真的跑);
+-    Swift 那份是整專案宣告,過的是整專案那支校驗、帶的是報告資料夾佔位符;
++    Swift 印兩份:第一份(SwiftLint)是整專案宣告,過整專案那支校驗、帶報告資料夾佔位符;第二份(規則包)是逐檔宣告,跟其他棧一樣驗;
+     Kotlin 加 eslint 的 repo 兩份都要印(init 收尾對兩者都說健檢會印範本)。
+     翻紅:範本拿掉 {LINT_SARIF_OUT} 或 {LINT_FILES}/{LINT_FILES_CSV} → 對應那份紅;Kotlin 那則放回 eslint 之後的 elif → 共存那條紅。"""
+     m = _load_lumos_module()
+     cases = {"Kotlin": {"app/src/main/java/com/demo/Main.kt": "fun main() {}\n"},
+              "eslint 新式": {"eslint.config.js": "export default []\n"},
+              "eslint 舊式": {".eslintrc.json": "{}\n"},
+              "Swift": {"Sources/App/App.swift": "struct App {}\n"}}
+     for name, files in cases.items():
+         _root, vault = _lint_hint_repo(files)
+         _r, f = _doctor_f_section(vault)
+         try:
+             tpls = _printed_lint_templates(f)
+         except ValueError as e:
+             tpls, f = [], f"{f[:1200]}\n解析失敗:{e}"
+-        check(f"{name}:印出恰一份範本", len(tpls) == 1, f[:1200])
+-        for t in tpls:
+-            validate, tokens = ((m._lintproject_validate, ("{LINT_SARIF_DIR}",)) if name == "Swift"
++        check(f"{name}:印出恰{'兩' if name == 'Swift' else '一'}份範本", len(tpls) == (2 if name == "Swift" else 1), f[:1200])
++        for n, t in enumerate(tpls):
++            validate, tokens = ((m._lintproject_validate, ("{LINT_SARIF_DIR}",)) if name == "Swift" and n == 0
+                                 else (m._lintcheck_validate, ("{LINT_FILES}", "{LINT_FILES_CSV}")))
+             check(f"{name}:範本過 lint-check 格式校驗", validate(t) == [], str(validate(t)))
+             cmds = [c for v in t.values() for c in v]
+             check(f"{name}:每條命令都帶那種宣告要的佔位符", bool(cmds) and all(any(k in c for k in tokens) for c in cmds), str(cmds))
+     _root, vault = _lint_hint_repo({**cases["Kotlin"], **cases["eslint 新式"]})
+     _r, f = _doctor_f_section(vault)
+     tpls = _printed_lint_templates(f)
+     check("Kotlin 加 eslint:兩份範本都印(kt 與 eslint)", _KT_HINT in f and any("kt" in t for t in tpls) and any("tsx" in t for t in tpls), f[:1500])
+ 
+ 
+@@ -127846,21 +127846,22 @@ _SWIFT_SRC = {"Sources/App/App.swift": "struct App {\n    func value() -> Int {\
+ 
+ 
+ def _swift_skeleton(extra=None, swift=True):
+     """臨時 Swift 骨架(一支 .swift);swift=False 換成只有一支 .py 的對照組。"""
+     return _init_skeleton("gctl-swiftinit-", _SWIFT_SRC if swift else {"main.py": "print(1)\n"}, extra)
+ 
+ 
+ def t_swift_lint_unwired_hint():
+     """[S1][S3][S8] 健檢 F 段:Swift 專案兩支宣告檔都沒有 swift 鍵時講 SwiftLint 沒接、印含 swift 鍵的可貼範本、只提醒不擋。
+     對照:只宣告別的棧照印;任一支宣告檔已有 swift 鍵、沒有 .swift 檔、工具鏈本體、任一支宣告檔壞掉都不印。
+-    翻紅:不看 swift 鍵 → ⑥⑦紅;不看有沒有 .swift → ④紅;不排工具鏈本體或壞宣告 → ⑧⑨紅;接在 eslint 或 Kotlin 之後的 elif → ⑩⑪紅。"""
++    翻紅:不看 swift 鍵 → ⑥⑦紅;不看有沒有 .swift → ④紅;不排工具鏈本體或壞宣告 → ⑧⑨紅;接在 eslint 或 Kotlin 之後的 elif → ⑩⑪紅;
++    有 swift 鍵就當接了、或不看命令有沒有 swiftlint → ⑫紅([[Projects/iOS規則包接回合結束檢查_計劃]] S8)。"""
+     py_decl = '{"py": ["ruff {LINT_FILES} > {LINT_SARIF_OUT}"]}'
+     sw_decl = '{"swift": ["swiftlint lint --reporter sarif --output {LINT_SARIF_OUT} {LINT_FILES}"]}'
+     sw_proj = '{"swift": ["swiftlint lint --reporter sarif --output {LINT_SARIF_DIR}/swiftlint.sarif"]}'
+     _root, vault = _lint_hint_repo(_SWIFT_SRC)
+     r, f = _doctor_f_section(vault)
+     check("①健檢:Swift 無宣告講 SwiftLint 沒接,不另印通用的沒有接 linter", _SWIFT_HINT in f and "沒有接 linter" not in f, f[:800])
+     check("②健檢:印可貼範本(swift 鍵、swiftlint、sarif)", '"swift"' in f and "swiftlint lint" in f and "--reporter sarif" in f, f[:1500])
+     check("③健檢:只提醒、不計入問題數(健檢帶 --ci 跑,計入問題數結束碼就不是 0)", r.returncode == 0, f"rc={r.returncode}")
+     _r0, f0 = _doctor_f_section(_lint_hint_repo({"main.py": "print(1)\n"})[1])
+     check("④健檢對照:沒有 .swift 檔不印", _SWIFT_HINT not in f0, f0[:800])
+@@ -127875,20 +127876,62 @@ def t_swift_lint_unwired_hint():
+     for bad in (".lumos/lint.json", ".lumos/lint-project.json"):
+         _r6, f6 = _doctor_f_section(_lint_hint_repo({**_SWIFT_SRC, bad: "{not json"})[1])
+         check(f"⑨健檢對照:{bad} 壞掉不印 Swift 那則(壞 JSON 那則講)", _SWIFT_HINT not in f6 and "不是合法 JSON" in f6, f6[:800])
+     _r7, f7 = _doctor_f_section(_lint_hint_repo({**_SWIFT_SRC, "eslint.config.js": "export default []\n"})[1])
+     check("⑩[S8]健檢:根目錄另有 eslint 設定檔,Swift 那則照印、Swift 範本也印",
+           _SWIFT_HINT in f7 and any("swift" in t for t in _printed_lint_templates(f7)), f7[:1500])
+     _r8, f8 = _doctor_f_section(_lint_hint_repo({**_SWIFT_SRC, "app/src/main/java/com/demo/Main.kt": "fun main() {}\n"})[1])
+     tp8 = _printed_lint_templates(f8)
+     check("⑪[S8]健檢:同時有 .kt 且兩種都沒接,兩則都講、兩份範本都印",
+           _SWIFT_HINT in f8 and _KT_HINT in f8 and any("swift" in t for t in tp8) and any("kt" in t for t in tp8), f8[:1500])
++    pack = "ast-grep scan --config /x/configs/ast-grep/swift/sgconfig.yml --format sarif {LINT_FILES} > {LINT_SARIF_OUT}"
++    lint_cmd = "swiftlint lint --reporter sarif --output {LINT_SARIF_OUT} {LINT_FILES}"
++    for what, cmds, want in (("只有規則包那一條", [pack], True), ("規則包加一條 swiftlint", [pack, lint_cmd], False), ("同一條命令裡兩個都跑", [pack + " && " + lint_cmd], False),
++                             ("規則包加一條別的工具", [pack, "periphery {LINT_FILES} > {LINT_SARIF_OUT}"], False), ("空清單", [], False), ("值是數字", 1, False)):
++        r9, f9 = _doctor_f_section(_lint_hint_repo({**_SWIFT_SRC, ".lumos/lint.json": json.dumps({"swift": cmds})})[1])
++        check(f"⑫健檢:lint.json 的 swift 是{what} → {'照講' if want else '不講'} SwiftLint 沒接、健檢沒當掉",
++              (_SWIFT_HINT in f9) is want and "Traceback" not in r9.stdout + r9.stderr, f9[:800])
++        if want:
++            check("⑫理由講的是 SwiftLint 的告警看不到,不說 Swift 告警全看不到", "看不到 SwiftLint 的告警" in f9 and "看不到 Swift 告警" not in f9, f9[:800])
++
++
++def t_swift_pack_unwired_hint():
++    """[[Projects/iOS規則包接回合結束檢查_計劃]] S7:健檢 F 段在 lint.json 沒接 Swift 規則包時講出來、印可貼範本,只提醒不擋。
++    沒接 = 沒有 swift 鍵,或 swift 清單非空而沒有任何一條命令指到這一包;整專案宣告有沒有不影響。
++    翻紅:只看有沒有鍵 → 只有 swiftlint 那條紅;連整專案宣告一起看 → ②紅;空清單或非清單沒防 → 那兩條紅;不排工具鏈本體、壞宣告、沒有 .swift → ⑤⑥⑦紅。"""
++    hint = "Swift 規則包沒接"
++    m = _load_lumos_module()
++    r, f = _doctor_f_section(_lint_hint_repo(_SWIFT_SRC)[1])
++    tpls = [t for t in _printed_lint_templates(f) if "ast-grep" in str(t)]
++    check("①兩支宣告檔都沒有:講規則包沒接、只提醒(rc0)", hint in f and r.returncode == 0, f"rc={r.returncode} {f[:800]}")
++    check("①範本:swift 鍵恰一條 ast-grep 命令,指到 swift/sgconfig.yml、輸出 sarif", len(tpls) == 1 and list(tpls[0]) == ["swift"] and len(tpls[0]["swift"]) == 1
++          and "/configs/ast-grep/swift/sgconfig.yml " in tpls[0]["swift"][0] and "--format sarif" in tpls[0]["swift"][0], str(tpls))
++    check("①範本過逐檔宣告的格式校驗、也過自動執行白名單", bool(tpls) and m._lintcheck_validate(tpls[0]) == []
++          and m._lint_wt_allow(tpls[0]["swift"][0], Path(GRAPHCTL).resolve().parents[1])[0] is not None, str(tpls))
++    check("①建議文字講存進逐檔宣告、已有 swift 鍵的加進清單", "把下面這份存成 .lumos/lint.json" in f and "加進它的清單" in f, f[:2500])
++    pack = "ast-grep scan --config /x/configs/ast-grep/swift/sgconfig.yml --format sarif {LINT_FILES} > {LINT_SARIF_OUT}"
++    lint_cmd = "swiftlint lint --reporter sarif --output {LINT_SARIF_OUT} {LINT_FILES}"
++    cases = (("②只有整專案宣告接了 SwiftLint", {".lumos/lint-project.json": json.dumps({"swift": ["swiftlint lint --output {LINT_SARIF_DIR}/s.sarif"]})}, True),
++             ("③lint.json 的 swift 只有 swiftlint", {".lumos/lint.json": json.dumps({"swift": [lint_cmd]})}, True),
++             ("③lint.json 只宣告 py", {".lumos/lint.json": json.dumps({"py": ["ruff {LINT_FILES} > {LINT_SARIF_OUT}"]})}, True),
++             ("④lint.json 已有這一包", {".lumos/lint.json": json.dumps({"swift": [lint_cmd, pack]})}, False),
++             ("④swift 是空清單", {".lumos/lint.json": '{"swift": []}'}, False),
++             ("④swift 是數字", {".lumos/lint.json": '{"swift": 1}'}, False),
++             ("④swift 是字串", {".lumos/lint.json": '{"swift": "x"}'}, False),
++             ("⑤工具鏈本體", {"skills/lumos-project-notes/SKILL.md": "x\n"}, False),
++             ("⑥lint.json 壞掉", {".lumos/lint.json": "{not json"}, False),
++             ("⑥lint-project.json 壞掉", {".lumos/lint-project.json": "{not json"}, False))
++    for what, extra, want in cases:
++        rr, ff = _doctor_f_section(_lint_hint_repo({**_SWIFT_SRC, **extra})[1])
++        check(f"{what} → {'講' if want else '不講'}規則包沒接、健檢沒當掉", (hint in ff) is want and "Traceback" not in rr.stdout + rr.stderr, ff[:800])
++    _r, f0 = _doctor_f_section(_lint_hint_repo({"main.py": "print(1)\n"})[1])
++    check("⑦沒有 .swift 檔不講", hint not in f0, f0[:800])
+ 
+ 
+ def t_init_swift_lint_hint():
+     """[S2][S3] 真跑 lumos init:Swift 骨架收尾印 SwiftLint 沒接、下一行獨立印 lumos doctor、不寫任何宣告檔;
+     lint.json 或 lint-project.json 已有 swift 宣告不印;只宣告別的棧照印;任一支宣告檔壞掉不印。
+     翻紅:init 不叫 Swift 判斷 → ①②⑦紅;判斷不看 swift 鍵 → ⑤⑥紅;不看有沒有 .swift → ④紅。"""
+     import subprocess as _sp
+     py_decl = '{"py": ["ruff {LINT_FILES} > {LINT_SARIF_OUT}"]}'
+     sw_decl = '{"swift": ["swiftlint lint --reporter sarif --output {LINT_SARIF_OUT} {LINT_FILES}"]}'
+     sw_proj = '{"swift": ["swiftlint lint --reporter sarif --output {LINT_SARIF_DIR}/swiftlint.sarif"]}'
+@@ -127906,35 +127949,37 @@ def t_init_swift_lint_hint():
+     check("③init:不寫兩支宣告檔", not (d / ".lumos" / "lint.json").exists() and not (d / ".lumos" / "lint-project.json").exists(), "")
+     check("④init 對照:非 Swift 專案不印", _SWIFT_HINT not in init(_swift_skeleton(swift=False)), "")
+     check("⑤init 對照:lint.json 已有 swift 鍵不印", _SWIFT_HINT not in init(_swift_skeleton({".lumos/lint.json": sw_decl})), "")
+     check("⑥init 對照:lint-project.json 已有 swift 鍵不印", _SWIFT_HINT not in init(_swift_skeleton({".lumos/lint-project.json": sw_proj})), "")
+     check("⑦init:lint.json 只宣告 py 照印", _SWIFT_HINT in init(_swift_skeleton({".lumos/lint.json": py_decl})), "")
+     check("⑧init 對照:lint.json 壞掉不印", _SWIFT_HINT not in init(_swift_skeleton({".lumos/lint.json": "{not json"})), "")
+     check("⑨init 對照:lint-project.json 壞掉不印", _SWIFT_HINT not in init(_swift_skeleton({".lumos/lint-project.json": "{not json"})), "")
+ 
+ 
+ def t_swift_lint_template_valid():
+-    """[S4] 健檢印的 Swift 範本照印出來的字解析成 JSON:恰一份、只有 swift 鍵、過整專案宣告那支格式校驗、就是程式裡那個具名常數;
++    """[S4] 健檢印的 SwiftLint 範本照印出來的字解析成 JSON:兩樣都沒接時印兩份、SwiftLint 在前,只有 swift 鍵、過整專案宣告那支格式校驗、
++    就是程式裡那個具名常數(另一份是規則包,由 t_swift_pack_unwired_hint 守);
+     建議文字講存進整專案宣告檔;指路講的節名在技能文件裡真的有,技能文件不另存一份命令;驗接法那一步不叫人提交再退回去
+     (宣告檔會跟著不見),兩處都先講更新內附的工具、都講要驗到引用的那份設定。
+     翻紅:範本拿掉 {LINT_SARIF_DIR} 或改回檔案清單 → ②紅;健檢印的不是常數那條命令 → ③紅;建議文字寫成 lint.json → ④紅;
+     技能文件改了節名或又貼一份命令 → ⑤⑥紅;依技術棧指路那句的節名寫錯 → ⑤紅;驗法改回提交再退回、把「不要提交」改掉、更新工具那句拿掉或挪到後面、第 3 步拿掉引用設定那點 → ⑦紅;
+     第 3 步那張比對表的方向寫反、少一列,或建議文字退回只叫人加一個 try!、沒講設定檔要先提交 → ⑦紅;表上的方向跟真的 SwiftLint 合不合由
+     t_lint_new_swiftlint_real_outside_config 守。設定的鍵寫錯、測試位置的說法寫反、或閘改認 Xcode 的測試資料夾而文件沒跟上 → ⑧紅。"""
+     m = _load_lumos_module()
+     _root, vault = _lint_hint_repo(_SWIFT_SRC)
+     _r, f = _doctor_f_section(vault)
+     try:
+         tpls = _printed_lint_templates(f)
+     except ValueError as e:
+         tpls, f = [], f"{f[:1200]}\n解析失敗:{e}"
+-    check("①印出恰一份範本,只有 swift 鍵", len(tpls) == 1 and list(tpls[0]) == ["swift"], f[:1200])
++    check("①印出兩份範本,都只有 swift 鍵", len(tpls) == 2 and all(list(t) == ["swift"] for t in tpls), f[:1200])
++    tpls = tpls[:1]
+     check("②範本過整專案宣告的格式校驗", bool(tpls) and all(m._lintproject_validate(t) == [] for t in tpls), str([m._lintproject_validate(t) for t in tpls]))
+     cmds = [c for t in tpls for v in t.values() for c in v]
+     check("③印的就是程式裡那個具名常數", cmds == [getattr(m, "_SWIFT_LINT_TEMPLATE_CMD", None)], str(cmds))
+     check("④建議文字講存成整專案宣告檔", "把下面這份存成 .lumos/lint-project.json" in f, f[:1500])
+     _need_src("skills/swift-idioms/SKILL.md")
+     skill = (Path(GRAPHCTL).resolve().parent.parent / "skills" / "swift-idioms" / "SKILL.md").read_text(encoding="utf-8")
+     home = str(getattr(m, "_SWIFT_LINT_TEMPLATE_HOME", ""))
+     check("⑤指路常數講的節名在技能文件裡真的有", "〈檢查閘接法〉" in home and "\n## 檢查閘接法" in skill and home in f, home)
+     check("⑤依技術棧指路那句講的是同一個節名", "〈檢查閘接法〉" in m._LINT_STACK_ADVICE["swift"], m._LINT_STACK_ADVICE["swift"])
+     check("⑥技能文件不另存一份命令,只指到健檢印的範本",
+@@ -161085,20 +161130,232 @@ def t_lint_new_worktree_csharp():
+         check("S6 訊息帶型錄代號、附放行指令", str(c0.get("message", "")).startswith("[SGC-1]") and str(c0.get("waive_cmd", "")).startswith("lumos lint-waive "), str(c0))
+         _lwt_put(root, "src/App/Svc.cs", _CSWT_OLD + _CSWT_NEW.replace("catch { }", "catch (System.Exception e) { System.Console.WriteLine(e); throw; }"), since + 6)
+         r2 = _lwt_run(root, helper, "--worktree", "--since", str(since), "--json", path=_cswt_real_path(sg))
+         j2 = _lwt_json(r2)
+         check("★對照★ 改成有處理的 catch → 不擋(clean、rc0)", j2.get("status") == "clean" and r2.returncode == 0, f"rc={r2.returncode} {j2}")
+     finally:
+         _sh.rmtree(helper, ignore_errors=True)
+         _sh.rmtree(root, ignore_errors=True)
+ 
+ 
++# ── Swift 告警規則包([[Projects/iOS規則包接回合結束檢查_計劃]],2026-12-22)──────────
++# 預期值來自計劃的條款 S1 到 S6、S10 與預期值表,不照規則檔抄。
++_SWPACK_REL = Path("configs") / "ast-grep" / "swift"
++_SWCAT_REL = Path("skills") / "swift-idioms" / "checks-catalog.md"
++_SWSKILL_REL = Path("skills") / "swift-idioms" / "SKILL.md"
++_SWPACK_LEVELS = {"sw-empty-catch": "rules", "sw-observedobject-owned": "rules", "sw-sleep-swallows-cancel": "rules-unwired", "sw-timer-strong-self": "rules-unwired"}
++_SWPACK_CODES = {"sw-empty-catch": "SGS-1", "sw-observedobject-owned": "SGS-2", "sw-sleep-swallows-cancel": "SGS-3", "sw-timer-strong-self": "SGS-4"}
++_SWPACK_IGNORES = ("**/*Tests.swift", "**/*Test.swift", "**/*.test.swift", "**/*TestCase.swift", "**/*.generated.swift", "**/*.pb.swift", "**/*.grpc.swift")
++
++
++def _swpack_need_sg():
++    sg = _ktpack_sg()
++    if not sg:
++        raise _SrcOnly("本機沒有 ast-grep,這支整支沒驗到(CI 有裝會照跑)")
++    return sg
++
++
++def _swpack_hits(m, sg, lines, rule, cfg="sgconfig.yml"):
++    """把每段 Swift 各放一行、掃一次 → 有報 rule 的段落序號(從 0 起);段落裡不准換行。掃描失敗回 None。"""
++    import shutil as _sh
++    d = Path(tempfile.mkdtemp(prefix="gctl-swshape-"))
++    try:
++        f = d / "Shape.swift"
++        f.write_text("\n".join(lines) + "\n", encoding="utf-8")
++        got = m.alert_scan(sg, _cspack_repo() / _SWPACK_REL, cfg, f)
++        return None if got is None else sorted({ln - 1 for rid, _p, ln in got if rid == rule})
++    finally:
++        _sh.rmtree(d, ignore_errors=True)
++
++
++def t_swift_rulepack_samples():
++    """[S1] Swift 規則包帶齊參數(型錄、節名、技能文件都帶)跑共用自檢:rc0、4 條規則(接閘 2、覆核 0、停放 2)、分級照計劃。
++    翻紅:規則搬級或少一條 → 分級那條紅;型錄或技能文件的代號改掉 → 自檢 rc1(複本上各改壞一次)。"""
++    import shutil as _sh
++    sg = _swpack_need_sg()
++    m = _ktpack()
++    repo = _cspack_repo()
++    got = {r["id"]: r["dir"] for r in m.alert_load_rules(repo / _SWPACK_REL)}
++    check("S1 規則分級照計劃", got == _SWPACK_LEVELS, str(got))
++    check("S1 每條規則的訊息代號照計劃", {r["id"]: m.alert_rule_code(r, "SGS-") for r in m.alert_load_rules(repo / _SWPACK_REL)} == _SWPACK_CODES, "")
++
++    def cli(root):
++        r = subprocess.run([sys.executable, str(repo / _KTPACK_REL / "check.py"), "--alert-pack", "--rules", str(root / _SWPACK_REL), "--id-prefix", "sw-",
++                            "--code-prefix", "SGS-", "--catalog", str(root / _SWCAT_REL), "--catalog-section", "告警型錄", "--skill", str(root / _SWSKILL_REL),
++                            "--sg", sg], capture_output=True, text=True, timeout=300, check=False)
++        return r.returncode, r.stdout + r.stderr
++    rc, o = cli(repo)
++    check("S1 共用自檢 rc0、4 條規則(接閘 2、覆核 0、停放 2)", rc == 0 and "4 條規則" in o and "接閘 2" in o and "覆核 0" in o and "停放 2" in o, f"rc={rc} {o[-600:]}")
++    root = Path(tempfile.mkdtemp(prefix="gctl-swpack-"))
++    try:
++        _sh.copytree(repo / _SWPACK_REL, root / _SWPACK_REL)
++        (root / _SWCAT_REL).parent.mkdir(parents=True)
++        for rel in (_SWCAT_REL, _SWSKILL_REL):
++            text = (repo / rel).read_text(encoding="utf-8")
++            for other in (_SWCAT_REL, _SWSKILL_REL):
++                _sh.copy2(repo / other, root / other)
++            (root / rel).write_text(text.replace("SGS-1", "SGS-9"), encoding="utf-8")
++            rc, o = cli(root)
++            check(f"★改壞★ {rel.name} 把 SGS-1 寫成 SGS-9 → 自檢 rc1、點名那條規則", rc == 1 and "sw-empty-catch" in o, f"rc={rc} {o[:500]}")
++    finally:
++        _sh.rmtree(root, ignore_errors=True)
++
++
++def t_swift_rulepack_empty_catch_shape():
++    """[S2] 空的 catch:接住一切、區塊全空、而且有錯誤傳得到它才報。
++    翻紅:只認裸 catch → 有綁定那四種紅;不認迴圈 → for try await 紅;不分 try?、閉包、內層 do → 到不了那幾種紅;只認 Task.sleep 字面 → 其他睡眠寫法紅。"""
++    sg = _swpack_need_sg()
++    m = _ktpack()
++    hit = ["do { try f() } catch {}", "do { try f() } catch _ {}", "do { try f() } catch (_) {}", "do { try f() } catch let error {}", "do { try f() } catch let e {   }", "do { try f() } catch var e {}",
++           "do { for try await x in stream { use(x) } } catch {}", "do { if a { try f() } } catch {}", "do { try await Task.sleep(for: .seconds(1)); try f() } catch {}",
++           "do { try f() } catch is MyError { log() } catch {}", "do { _ = try items.map { try g($0) } } catch {}"]
++    miss = ["do { try f() } catch { print(error) }", "do { try f() } catch is CancellationError {}", "do { try f() } catch let e as MyError {}",
++            "do { try f() } catch let e where e.isFatal {}", "do { try f() } catch { /* 清不掉沒關係 */ }",
++            "do { try await Task.sleep(for: .seconds(3)); await refresh() } catch {}", "do { try await Task<Never, Never>.sleep(for: .seconds(1)) } catch {}",
++            "do { try await ContinuousClock().sleep(for: .seconds(1)) } catch {}", "do { try await clock.sleep(for: .seconds(1)) } catch {}",
++            "do { try Task.checkCancellation(); work() } catch {}", "do { try? f() } catch {}", "do { try! f() } catch {}",
++            "do { try await Task.sleep(for: .seconds(1)); _ = try? await load() } catch {}",
++            "do { do { try f() } catch { log(error) } } catch {}", "do { let t = Task { try await g() }; await use(t) } catch {}",
++            "do { func q() throws { try f() } } catch {}", "do { struct S { var x: Int { get throws { try f() } } }; use(S()) } catch {}"]
++    got = _swpack_hits(m, sg, hit, "sw-empty-catch")
++    check("S2 該報的都報", got == list(range(len(hit))), "沒報:" + str([hit[i] for i in range(len(hit)) if i not in (got or [])]))
++    got = _swpack_hits(m, sg, miss, "sw-empty-catch")
++    check("S2 不該報的都不報", got == [], "誤報:" + str([miss[i] for i in got or []]))
++    import shutil as _sh
++    d = Path(tempfile.mkdtemp(prefix="gctl-swmulti-"))
++    try:
++        (d / "A.swift").write_text("do {\n    try f()\n} catch {\n\n}\ndo {\n    try f()\n} catch {\n    // 只剩取消\n}\n", encoding="utf-8")
++        whole = m.alert_scan(sg, _cspack_repo() / _SWPACK_REL, "sgconfig.yml", d / "A.swift")
++        check("S2 分行寫:中間只有換行的報、有一行註解的不報", [(h[0], h[2]) for h in whole or []] == [("sw-empty-catch", 3)], str(whole))
++    finally:
++        _sh.rmtree(d, ignore_errors=True)
++
++
++def t_swift_rulepack_observedobject_shape():
++    """[S3] @ObservedObject 的初值直接呼叫一個裸的大寫開頭名字才報;沒有初值、共用實例、@StateObject、其他建立寫法(已知漏,釘現況)不報。
++    翻紅:不看屬性名 → @StateObject 那條紅;不看初值是不是呼叫 → 共用實例那條紅。"""
++    sg = _swpack_need_sg()
++    m = _ktpack()
++    hit = ["struct A: View { @ObservedObject var vm = VM() }", "struct B: View { @ObservedObject private var vm: VM = VM(x: 1) }", "struct C: View { @SwiftUI.ObservedObject var vm = VM() }"]
++    miss = ["struct A: View { @ObservedObject var vm: VM }", "struct B: View { @ObservedObject var vm = VM.shared }", "struct C: View { @StateObject var vm = VM() }",
++            "struct D: View { @ObservedObject var vm = makeVM() }", "struct E: View { var vm = VM() }",
++            "struct F: View { @ObservedObject var vm = Outer.VM() }", "struct G: View { @ObservedObject var vm: VM = .init() }"]
++    got = _swpack_hits(m, sg, hit, "sw-observedobject-owned")
++    check("S3 直接建新物件的三種都報", got == [0, 1, 2], str(got))
++    got = _swpack_hits(m, sg, miss, "sw-observedobject-owned")
++    check("S3 不該報的與已知漏的七種都不報", got == [], "報了:" + str([miss[i] for i in got or []]))
++
++
++def t_swift_rulepack_unwired_levels():
++    """[S4] 停放級不接閘:接閘設定掃停放兩條的壞例 0 筆,停放設定掃同一批各報自己那一條;覆核設定掃全部壞例 0 筆、不報錯。
++    翻紅:sgconfig.yml 多載 rules-unwired → 前兩條紅;拿掉 .gitkeep → 覆核那條紅。"""
++    sg = _swpack_need_sg()
++    m = _ktpack()
++    pack = _cspack_repo() / _SWPACK_REL
++    for rid, lvl in _SWPACK_LEVELS.items():
++        if lvl != "rules-unwired":
++            continue
++        bad = pack / "samples" / "bad" / rid
++        g = m.alert_scan(sg, pack, "sgconfig.yml", bad)
++        check(f"S4 接閘設定掃 {rid} 的壞例 0 筆", g == [], str(g)[:300])
++        u = m.alert_scan(sg, pack, "sgconfig-unwired.yml", bad)
++        check(f"S4 停放設定掃同一批報 {rid}", bool(u) and {h[0] for h in u} == {rid}, str(u)[:300])
++    check("S4 覆核設定(沒有規則)掃全部壞例 0 筆、不是跑失敗", m.alert_scan(sg, pack, "sgconfig-review.yml", pack / "samples" / "bad") == [], "")
++
++
++def t_swift_rulepack_ignores_filename_only():
++    """[S5] 四條規則的略過清單都恰好是計劃那七項、只認檔名;專案放在叫 Tests 的資料夾底下照樣報一般檔名;規則包自己的 Swift 樣本不當產品碼。
++    翻紅:任一條規則漏抄一項或加資料夾名 → 清單那條與實掃那條紅;樣本排除拿掉 .swift → 樣本那幾條紅。"""
++    import shutil as _sh
++    pack = _cspack_repo() / _SWPACK_REL
++    for rid, lvl in _SWPACK_LEVELS.items():
++        ln = [x for x in (pack / lvl / f"{rid}.yml").read_text(encoding="utf-8").splitlines() if x.startswith("ignores:")]
++        got = json.loads(ln[0].split(":", 1)[1]) if len(ln) == 1 else None
++        check(f"S5 {rid} 的略過清單恰好是那七項", got is not None and sorted(got) == sorted(_SWPACK_IGNORES), str(got))
++    m = _lng_module()
++    smp = "configs/ast-grep/swift/samples/bad/sw-empty-catch/EmptyCatch.swift"
++    ig = (json.loads((_cspack_repo() / ".lumos" / "config.json").read_text(encoding="utf-8")).get("node_home") or {}).get("ignore") or []
++    check("S5 規則包的 Swift 樣本不當產品碼掃、不用有家", m._stack_changed_ok(smp) is False and m._cochange_excluded(smp, ig), str(ig))
++    check("★對照★ 一般 .swift 與別處的 samples 照掃,規則檔要有家", m._stack_changed_ok("Sources/App.swift") is True and m._stack_changed_ok("src/samples/bad/X.swift") is True
++          and not m._cochange_excluded("configs/ast-grep/swift/rules/sw-empty-catch.yml", ig), "")
++    check("S5 選擇點的語言表沒有因此多認 Swift", all(".swift" not in m._choice_lang_exts(lang) for lang in m._CHOICE_LANGS), str(list(m._CHOICE_LANGS)))
++    sg = _swpack_need_sg()
++    kp = _ktpack()
++    d = Path(tempfile.mkdtemp(prefix="gctl-swign-")).resolve()
++    try:
++        src = d / "Tests" / "App" / "Sources"
++        src.mkdir(parents=True)
++        for rid, lvl in _SWPACK_LEVELS.items():
++            body = sorted((pack / "samples" / "bad" / rid).glob("*.swift"))[0].read_text(encoding="utf-8")
++            names = ["A.swift"] + [g.replace("**/*", "A") for g in _SWPACK_IGNORES]
++            for n in names:
++                (src / n).write_text(body, encoding="utf-8")
++            hits = kp.alert_scan(sg, pack, dict(kp.ALERT_LEVELS)[lvl], src)
++            check(f"S5 {rid}:八支檔都放壞例,只報 A.swift", {(h[0], Path(h[1]).name) for h in hits or [] if h[0] == rid} == {(rid, "A.swift")}, str(hits)[:400])
++    finally:
++        _sh.rmtree(d, ignore_errors=True)
++
++
++def t_lint_new_worktree_swift_pack():
++    """[S6] 照健檢印的範本宣告並提交後,這一回合再加一個空 catch → 回合結束那條路擋下恰一條;改成有註解就乾淨。
++    行號只要求是檔裡兩處之一:同文字的兩處,閘分不出哪一處是新的([[Issues/新增告警閘對同文字告警指到較後面那一處]])。
++    翻紅:規則搬到停放 → 不擋;範本指錯設定檔 → 沒檢查到。"""
++    import shutil as _sh
++    import time as _t
++    sg = _swpack_need_sg()
++    lm = _load_lumos_module()
++    cmds = json.loads(lm._swift_pack_template())["swift"]
++    old = "func a() {\n}\nfunc b() {\n    do { try f() } catch {}\n}\n"
++    new = old.replace("func a() {\n", "func a() {\n    do { try f() } catch {}\n")
++    helper = Path(tempfile.mkdtemp(prefix="gctl-swwth-"))
++    root, _git = _lng_repo("gctl-swwt-")
++    try:
++        _git("checkout", "-q", "-b", "main")
++        (root / "docs").mkdir()
++        _lng_declare(root, cmds, ext="swift")
++        (root / "Sources").mkdir()
++        (root / "Sources" / "A.swift").write_text(old, encoding="utf-8")
++        _git("add", "-A")
++        _git("commit", "-qm", "base", "--no-verify")
++        since = _t.time()
++        _lwt_put(root, "Sources/A.swift", new, since + 5)
++        r = _lwt_run(root, helper, "--worktree", "--since", str(since), "--json", path=_cswt_real_path(sg))
++        j = _lwt_json(r)
++        got = [(c.get("file"), c.get("rule")) for c in j.get("new") or []]
++        check("S6 新增一處空 catch → blocked、恰一條", j.get("status") == "blocked" and r.returncode == 1 and got == [("Sources/A.swift", "sw-empty-catch")],
++              f"rc={r.returncode} {(r.stdout + r.stderr)[-800:]}")
++        c0 = (j.get("new") or [{}])[0]
++        check("S6 行號是兩處空 catch 之一、訊息帶型錄代號", c0.get("line") in (2, 5) and str(c0.get("message", "")).startswith("[SGS-1]"), str(c0))
++        _lwt_put(root, "Sources/A.swift", new.replace("catch {}", "catch { /* 只剩取消 */ }", 1), since + 6)
++        r = _lwt_run(root, helper, "--worktree", "--since", str(since), "--json", path=_cswt_real_path(sg))
++        check("★對照★ 新的那一處寫了註解 → 乾淨、rc0", _lwt_json(r).get("status") == "clean" and r.returncode == 0, f"rc={r.returncode} {r.stdout[-500:]}")
++    finally:
++        _sh.rmtree(helper, ignore_errors=True)
++        _sh.rmtree(root, ignore_errors=True)
++
++
++def t_swift_rulepack_docs():
++    """[S10] swift-idioms 有〈回合結束檢查〉節:四條規則的 id 與代號、兩支宣告檔的檔名都在,整份不另貼宣告命令;接線的提醒指到的節名真的有。
++    翻紅:節名改掉、漏一條規則、貼一份 ast-grep 命令 → 對應那條紅。"""
++    _need_src(str(_SWSKILL_REL))
++    skill = (_cspack_repo() / _SWSKILL_REL).read_text(encoding="utf-8")
++    parts = skill.split("\n## 回合結束檢查\n", 1)
++    sect = parts[1].split("\n## ", 1)[0] if len(parts) == 2 else ""
++    check("S10 有〈回合結束檢查〉一節", bool(sect), "")
++    miss = [rid for rid, code in _SWPACK_CODES.items() if f"`{rid}`" not in sect or code not in sect]
++    check("S10 節裡四條規則的 id 與代號都在", bool(sect) and miss == [], str(miss))
++    check("S10 節裡講到兩支宣告檔", ".lumos/lint.json" in sect and ".lumos/lint-project.json" in sect, "")
++    check("S10 整份沒有另貼宣告命令", "ast-grep scan" not in skill and "swiftlint lint " not in skill, "")
++    home = str(getattr(_load_lumos_module(), "_SWIFT_PACK_TEMPLATE_HOME", ""))
++    check("S10 健檢指路講的是這一節", "〈回合結束檢查〉" in home, home)
++
++
+ def t_lint_new_allowlist_csharp():
+     """[S7] cs 命令的 --config 指到工具鏈 configs/ast-grep/ 以外 → 白名單不通過、命令沒被執行、結果 not-checked;
+     指到工具鏈 C# 包的接閘設定則通過。預期值:預期值表 S7(`--config /tmp/x/sgconfig.yml` → not-checked、命令沒跑)。
+     翻紅釘:_lint_wt_cfg_inside 不比路徑 → 外面那兩條紅。"""
+     print("t_lint_new_allowlist_csharp")
+     import json as _j
+     import shutil as _sh
+     import time as _t
+     m = _lng_module()
+     repo_root = _cspack_repo()
+diff --git a/skills/swift-idioms/SKILL.md b/skills/swift-idioms/SKILL.md
+index 47daf376d..a14e08556 100644
+--- a/skills/swift-idioms/SKILL.md
++++ b/skills/swift-idioms/SKILL.md
+@@ -134,21 +134,21 @@ var body: some View { List(vm.sortedItems) { Text(Self.f.string(from: $0.date))
+ ---
+ 
+ ## 四、錯誤、可選、邊界
+ 
+ ### R12. 非測試碼禁止 `!` 強制解包、`try!`、`as!`
+ - 這三個是「我保證不會 nil／不會 throw」的宣示，只寫在真的能保證的地方；其他用 `guard let`／`if let`／`try?`＋明確錯誤路徑。
+ - 機檢：`SwiftLint:force_unwrapping`（**opt-in**）、`SwiftLint:force_try`、`SwiftLint:force_cast`（後兩者預設開）、`SwiftLint:implicitly_unwrapped_optional`（opt-in）。
+ 
+ ### R13. 錯誤要有型別邊界，`catch { }` 不准吞
+ - 對外 API 的錯誤在邊界轉成領域錯誤（enum），內部不要一路 `Error` 到 UI；空的 `catch {}` 與只 `print` 的 catch 等於吞。
+-- 機檢：`自訂`（空 catch／catch 只 print）；Swift 6 typed throws（`throws(MyError)`）可讓編譯器幫忙。
++- 機檢：空的 catch 由規則包擋（見〈回合結束檢查〉）；只 `print` 的 catch 沒有規則抓，靠審查；Swift 6 typed throws（`throws(MyError)`）可讓編譯器幫忙。
+ 
+ ### R14. 不可逆的外部動作（付款、送出、刪除雲端資料）要防重送
+ - 按鈕點兩下、`.task(id:)` 重跑、重試機制，三者都會讓同一個動作跑兩次。冪等 key／in-flight 旗標／按下即 disable，擇一並寫進節點的 `[guard:]`。
+ - 機檢：`不可機檢`；這一條對應圖譜 ★IRREVERSIBLE★ 合約的 rollback／guard 要求。
+ 
+ ---
+ 
+ ### R15. 型別抹除與 layout 反覆：少用 `AnyView`、`GeometryReader`、大樹隱式動畫 ⚠ 不可機檢
+ - 條件分支回傳不同型別、或包成 `AnyView`，讓 SwiftUI 的 diff 失效整段重建；`GeometryReader`／深層堆疊／preference 鏈會讓 layout 多跑幾遍；`.animation(...)` 掛在大樹上等於每個子節點都動畫。貴的子樹用 `equatable()` 或把輸入包成值型別擋重算。
+ - 機檢：`Instruments`（SwiftUI instrument 看更新次數）；`自訂`（掃 `AnyView(`）。
+@@ -163,40 +163,70 @@ var body: some View { List(vm.sortedItems) { Text(Self.f.string(from: $0.date))
+ 
+ ## 接線表（裝了不等於開了）
+ 
+ | 規則 | SwiftLint 規則 | 預設 | 動作 |
+ |---|---|---|---|
+ | R12 強制解包 | `force_unwrapping` | **opt-in** | `.swiftlint.yml` 的 `opt_in_rules` 加進去，等級升 error |
+ | R12 `try!`／`as!` | `force_try`／`force_cast` | 開（warning） | 升 error |
+ | R12 隱式解包 | `implicitly_unwrapped_optional` | opt-in | 加進 opt_in_rules（IBOutlet 例外用 `excluded`） |
+ | R7 unowned | `unowned_variable_capture` | opt-in | 加進 opt_in_rules |
+ | R4 隔離逃生口 | 編譯器 `-strict-concurrency=complete`／Swift 6 語言模式 | 依專案 | 新專案直接開；舊專案先 `minimal`→`targeted`→`complete` 分階段 |
++| R13 空 catch、`@ObservedObject` 自己建物件 | ast-grep 規則包（不是 SwiftLint） | — | 在 `.lumos/lint.json` 宣告；怎麼接看下面〈回合結束檢查〉 |
+ | 全部 | 告警進推送前的新增告警閘 | — | 在 `.lumos/lint-project.json` 宣告 SwiftLint；怎麼接看下面〈檢查閘接法〉 |
+ 
+ **依據總表**：[The Swift Programming Language — Concurrency](https://docs.swift.org/swift-book/documentation/the-swift-programming-language/concurrency/)、[SE-0306 Actors](https://github.com/apple/swift-evolution/blob/main/proposals/0306-actors.md)、[Migrating to Swift 6](https://www.swift.org/migration/documentation/migrationguide/)、[SwiftLint rule directory](https://realm.github.io/SwiftLint/rule-directory.html)、[Apple — Managing model data](https://developer.apple.com/documentation/swiftui/managing-model-data-in-your-app)。
+ 
+ ---
+ 
++## 回合結束檢查
++
++AI 每回合收工時，工具只對這一回合改過、還沒提交的檔跑一包 ast-grep 規則（在自造的小專案約 2 秒），新增的壞寫法當場擋下；推送前也會跑同一包。宣告寫在 `.lumos/lint.json`。SwiftLint 那一道寫在另一支 `.lumos/lint-project.json`、只在推送前跑，見下面〈檢查閘接法〉；兩支並存、互不取代。
++
++**怎麼接**：在專案根跑 `lumos doctor`，講檢查工具宣告的那一段會印「Swift 規則包沒接」、一份可貼範本與三步接法。命令只存在工具裡那一份，這裡不另貼。
++
++**會擋的兩條**
++
++- `sw-empty-catch`（型錄代號 SGS-1）：接住一切、區塊全空的 catch，而且 do 裡真的有錯誤會傳到它。`catch {}`、`catch _ {}`、`catch let error {}` 都算。
++  - 改法：記錄下來，或往外丟。
++  - 確定剩下的只有「被取消」、安靜離開就對的，在區塊裡寫一行註解說明，就不擋。不要改成只接 `CancellationError` 的 catch：在不會往外丟錯誤的函式裡編不過，編譯器推不出其他錯誤已經處理完。
++  - do 裡只有 `Task.sleep` 這類只會丟取消的呼叫時，本來就不擋。
++- `sw-observedobject-owned`（型錄代號 SGS-2）：`@ObservedObject` 屬性直接建一個新物件。上層每次重畫都會換成新的一個、狀態歸零。改用 `@StateObject`，或改成由上層傳進來。
++
++**先停放、不擋的兩條**（樣本還不夠）：`sw-sleep-swallows-cancel`（型錄代號 SGS-3）、`sw-timer-strong-self`（型錄代號 SGS-4）。每一條抓什麼、已知漏掉與冤枉什麼，列在同資料夾 `checks-catalog.md` 的〈告警型錄〉。
++
++**接的時候要知道的事**
++
++- **先更新工具鏈再加宣告**：工具鏈還沒有這一包時，那條命令跑不起來，閘記成沒檢查到、自動放行。
++- **宣告檔要先提交**：還沒提交或有改動的那一回合，收工前那道不跑。
++- **`.build/`、`DerivedData/` 要寫進 `.gitignore`**：沒忽略的話，裡面第三方套件的壞寫法會被當成這一回合新增的而擋下。規則不看資料夾名，只略過測試檔與產生碼的檔名。
++- **`Pods/` 有提交進版控的專案**：更新套件那一回合，第三方程式裡的空 catch 會被擋。照擋下訊息印的 `lumos lint-waive …` 逐條放行，不要去改第三方的程式。
++- **這一回合改超過 50 支檔就整回合不檢查**，留給推送前。
++- **檔名以 `Test.swift`、`Tests.swift` 結尾的一律略過**：`SpeedTest.swift` 這種剛好同名的正式碼也會跟著略過。反過來，`MyAppTests/Helpers.swift` 這種測試輔助檔會被檢查。
++- **行號可能指到舊的那一處**：同一支檔裡有兩處寫得一模一樣的空 catch 時，條數是對的，行號不一定是這次新加的那一處。
++- **確定是誤報**：照擋下訊息印的放行指令補理由，會留紀錄。
++
++---
++
+ ## 檢查閘接法
+ 
+-把 SwiftLint 接上之後，推送前的新增告警閘會把「改動前」與「現在」兩版整棵取出來各跑一次，多出來的告警就擋。沒接的時候閘看不到任何 Swift 告警。
++把 SwiftLint 接上之後，推送前的新增告警閘會把「改動前」與「現在」兩版整棵取出來各跑一次，多出來的告警就擋。沒接的時候閘看不到 SwiftLint 的告警（規則包那幾條另外接，見上面〈回合結束檢查〉）。
+ 
+ **先更新專案內附的工具**：專案裡有自己的 `scripts/lumos` 時，推送前跑的是那一份。舊版對不上 SwiftLint 在 macOS 寫的檔案位置，會把告警整批丟掉、每次都說乾淨，而且沒有任何提醒。先在專案根跑：
+ 
+ ```
+ lumos update
+ ```
+ 
+ **怎麼接（三步）**
+ 
+ 1. 裝 SwiftLint：macOS 用 `brew install swiftlint`。Linux 的 CI 機器通常沒有它，那裡手動跑會回報「沒檢查到」，推送前則是放行並記一筆（見下面〈已知的洞〉）。
+-2. 拿範本：在專案根跑下面這個指令，講檢查工具宣告的那一段會印一份可以照貼的宣告，存成 `.lumos/lint-project.json`（不是 `.lumos/lint.json`；已經有這支檔就把 `swift` 那一鍵併進去）。命令只存在工具裡那一份，這裡不另貼，免得兩邊不一致。兩支宣告檔任一支已經有 `swift` 鍵、或其中一支不是合法 JSON 時，健檢不印這份範本。
++2. 拿範本：在專案根跑下面這個指令，講檢查工具宣告的那一段，在「SwiftLint 沒接」底下會印一份可以照貼的宣告，存成 `.lumos/lint-project.json`（不是 `.lumos/lint.json`；已經有這支檔就把 `swift` 那一鍵併進去）。命令只存在工具裡那一份，這裡不另貼，免得兩邊不一致。同一段在「Swift 規則包沒接」底下可能還有另一份，那份存進 `.lumos/lint.json`，兩份不要存反。`.lumos/lint-project.json` 已經有 `swift` 鍵、`.lumos/lint.json` 的 `swift` 底下已經有規則包以外的命令、或其中一支不是合法 JSON 時，健檢不印 SwiftLint 這份範本。
+ 
+    ```
+    lumos doctor
+    ```
+ 
+ 3. 驗：先把 `.swiftlint.yml` 提交好（宣告檔讀的是工作目錄那一份，還沒提交也算數）。挑一支已經提交過、不在測試資料夾的 `.swift` 檔，加一個在專案根直接跑 `swiftlint` 會報的寫法（沒有停用它的話，`try!` 就是），**不要提交**，在專案根跑下面這條，應該看到「擋下」與那支檔名。專案裡有自己的 `scripts/lumos` 時，把開頭的 `lumos` 換成 `python3.14 scripts/lumos`，驗到的才是推送前會跑的那一份。
+ 
+    ```
+    lumos lint-new --diff "HEAD..$(git stash create)"
+    ```
+diff --git a/skills/swift-idioms/checks-catalog.md b/skills/swift-idioms/checks-catalog.md
+new file mode 100644
+index 000000000..3a7b20ee1
+--- /dev/null
++++ b/skills/swift-idioms/checks-catalog.md
+@@ -0,0 +1,14 @@
++# Swift 檢查型錄
++
++這支檔目前只有一張表:Swift 告警規則包(`configs/ast-grep/swift/`)各條代號對照的〈告警型錄〉([[Projects/iOS規則包接回合結束檢查_計劃]])。
++
++## 告警型錄
++
++每條規則的訊息開頭是這裡的代號(`[SGS-n]`),規則 id 是 `sw-` 開頭的檔名。代號只准往後加、不重用。級別:接閘 = `rules/`(專案的 `.lumos/lint.json` 宣告的就是這一級,新增就擋);覆核 = `rules-review/`(要人看過才算數,目前沒有);停放 = `rules-unwired/`(還沒量夠,不接任何閘)。升級門檻是樣本外判到 10 處以上、誤報一成以下;接閘級量到誤報超過一成就降回停放。每條規則都略過測試檔與產生碼的檔名(`*Tests.swift`、`*Test.swift`、`*.test.swift`、`*TestCase.swift`、`*.generated.swift`、`*.pb.swift`、`*.grpc.swift`),不看資料夾名。
++
++| 代號 | 規則 id | 級別 | 抓什麼 | 已知漏與誤報 | 出處 |
++|---|---|---|---|---|---|
++| SGS-1 | `sw-empty-catch` | 接閘 | 接住一切(沒寫型別也沒寫條件,只綁名字或底線的也算)、區塊全空的 catch,而且 do 裡有會傳到它的 `try` 或 `for try await` | 漏:內層 do 沒接完的錯誤漏到外層空 catch;名字叫 sleep 的自訂函式丟的別種錯誤;區塊只有一行空話註解。誤報:前面的 catch 已處理取消以外的全部錯誤、最後留空 catch 接取消(寫一行註解就放過) | Checkstyle https://checkstyle.org/checks/blocks/emptycatchblock.html ;Dart https://dart.dev/tools/linter-rules/empty_catches ;樣本外 49 處,1 處誤報 |
++| SGS-2 | `sw-observedobject-owned` | 接閘 | `@ObservedObject` 屬性的初值直接呼叫一個裸的大寫開頭名字 | 漏:`VM<Int>()`、`Outer.VM()`、`VM.init()`、`.init()`、有參數又帶尾隨閉包、在 init 裡用 `ObservedObject(wrappedValue:)` 建的。誤報:大寫開頭的函式回傳共用物件(沒遇過) | https://developer.apple.com/documentation/swiftui/observedobject ;規則寫定後量到 10 處,全對 |
++| SGS-3 | `sw-sleep-swallows-cancel` | 停放 | `while true` 裡用 `try?` 接 `Task.sleep`,迴圈裡沒看取消 | 漏:其他時鐘的 sleep、`repeat` 迴圈。樣本不到 10 處 | https://developer.apple.com/documentation/swift/task/sleep(for:tolerance:clock:) |
++| SGS-4 | `sw-timer-strong-self` | 停放 | `repeats: true` 的 `Timer` 閉包用到 `self` 又沒有抓取清單 | 漏:閉包裡省略 `self.` 的呼叫。誤報:外層物件本來就跟 App 同壽命。樣本不到 10 處 | https://developer.apple.com/documentation/foundation/timer |

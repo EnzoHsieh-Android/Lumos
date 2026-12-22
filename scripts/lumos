@@ -4610,6 +4610,10 @@ def run_doctor(env: Env, strict: bool, color: bool, suggest=False, ci=False, ver
         _sw_unwired = _swift_lint_unwired(_vault_repo_root(env), _lf)
         if _sw_unwired:
             warn([], f"{_SWIFT_LINT_UNWIRED}:{_SWIFT_LINT_WHY}:", _swift_lint_advice())
+        # Swift 規則包沒接(Projects/iOS規則包接回合結束檢查_計劃):跟 SwiftLint 那則管的宣告檔不同,各自判、可以同時印
+        _sw_pack_unwired = _swift_pack_unwired(_vault_repo_root(env), _lf)
+        if _sw_pack_unwired:
+            warn([], f"{_SWIFT_PACK_UNWIRED}:{_SWIFT_PACK_WHY}:", _swift_pack_advice())
         if _lint_hits:
             # 專案根目錄已經有 linter 設定、只是 lumos 沒接上(2026-10-15 [[Projects/前端框架從vue分出_計劃]] W7):
             # 不再說「沒有接 linter」,改說看到了哪個、印可貼的宣告範本。仍是提醒、不計 issues。
@@ -43862,7 +43866,8 @@ _LINT_STACK_ADVICE = {
     "python": "Python 用 ruff 輸出 SARIF;照 python-idioms 技能的接線表",
     "node": "Node/TS 用 eslint 加 @microsoft/eslint-formatter-sarif;照 node-idioms 技能",
     "playwright": "Node/TS 用 eslint 加 @microsoft/eslint-formatter-sarif;照 node-idioms 技能",
-    "swift": "Swift 用 SwiftLint;接法照 swift-idioms 技能的〈檢查閘接法〉",
+    "swift": "Swift 接兩支:.lumos/lint.json 跑 ast-grep 規則包(回合結束檢查與推送前)、.lumos/lint-project.json 跑 SwiftLint(推送前);"
+             "照 swift-idioms 技能〈回合結束檢查〉〈檢查閘接法〉",
     "dart": "Dart 用 dart analyze 加 lumos dart-sarif;照 dart-idioms 技能",
     "java": "Java 用 PMD 或 Checkstyle;照 java-idioms 技能",
     "kotlin": "Kotlin 用 detekt 加 ast-grep 規則包;照 kotlin-idioms 技能",
@@ -44522,25 +44527,27 @@ def _kt_lint_unwired(root, lf=None):
     return _lint_stack_unwired(root, "kt", ".kt", lf)
 
 
-def _lint_stack_unwired(root, key, ext, lf=None):
+def _lint_stack_unwired(root, key, ext, lf=None, wired=None):
     """「這個 repo 有某種副檔名的原始碼、兩支宣告檔卻都沒有那個鍵」的共用判斷(Kotlin 與 Swift 兩則沒接提醒共用;
     Projects/iOS新增告警接SwiftLint_計劃 範圍 1)。key:宣告檔的副檔名鍵;ext:_stack_ext_counts 數的副檔名(帶點)。
     不算:工具鏈本體、任一支宣告檔不是合法 JSON(健檢 F 段另一則會講,這裡不疊一句)。
-    lf:呼叫端已經讀過的 _lint_load_and_validate(root) 結果(健檢 F 段),不給就自己讀。"""
+    lf:呼叫端已經讀過的 _lint_load_and_validate(root) 結果(健檢 F 段),不給就自己讀。
+    wired:(逐檔宣告, 整專案宣告) → 算不算接了;不給就是「任一支有那個鍵就算」。Swift 兩則各給自己的(兩支宣告檔管的工具不同)。"""
     if not root or _is_toolchain_repo(root):
         return False
     lf = lf if lf is not None else _lint_load_and_validate(root)
     pj = lf.get("project") or {}
     if lf["parse_error"] or pj.get("parse_error"):
         return False
-    if any(isinstance(c, dict) and key in c for c in (lf.get("config"), pj.get("config"))):
+    decls = [c if isinstance(c, dict) else {} for c in (lf.get("config"), pj.get("config"))]
+    if wired(*decls) if wired else any(key in c for c in decls):
         return False
     return bool(_stack_ext_counts(root).get(ext))
 
 
 # Swift 專案沒接 SwiftLint 宣告的提醒(Projects/iOS新增告警接SwiftLint_計劃):init 收尾與健檢 F 段共用這幾句;命令整個工具鏈只存這一份
 _SWIFT_LINT_UNWIRED = "SwiftLint 沒接"
-_SWIFT_LINT_WHY = "看到 Swift 程式碼,但 .lumos/lint-project.json 沒有 swift 宣告,推送前的新增告警閘看不到 Swift 告警"
+_SWIFT_LINT_WHY = "看到 Swift 程式碼,但 .lumos/lint-project.json 沒有 swift 宣告,推送前的新增告警閘看不到 SwiftLint 的告警"
 _SWIFT_LINT_TEMPLATE_HOME = "swift-idioms 技能的〈檢查閘接法〉"
 # 走整專案宣告、在取出的整棵樹裡跑:設定檔的排除與只納入怎麼寫都跟直接跑一致(逐檔宣告點名快照路徑,相對樣式會對不上)。
 # --lenient:SwiftLint 的 error 級不是編譯錯誤;不降級的話規則一調嚴,沒改到的檔的舊違規會被閘當成連帶的編譯錯誤擋下。
@@ -44548,10 +44555,58 @@ _SWIFT_LINT_TEMPLATE_HOME = "swift-idioms 技能的〈檢查閘接法〉"
 _SWIFT_LINT_TEMPLATE_CMD = "swiftlint lint --quiet --lenient --no-cache --reporter sarif --output {LINT_SARIF_DIR}/swiftlint.sarif"
 
 
+# Swift 規則包(ast-grep)沒接的提醒(Projects/iOS規則包接回合結束檢查_計劃 範圍 2):只健檢 F 段用。命令裡有這一段路徑才算接了這一包
+_SWIFT_PACK_MARK = "configs/ast-grep/swift/"
+_SWIFT_PACK_UNWIRED = "Swift 規則包沒接"
+_SWIFT_PACK_WHY = "看到 Swift 程式碼,但 .lumos/lint.json 的 swift 宣告裡沒有這一包的命令,AI 收工前那道檢查沒有 Swift 規則可以跑"
+_SWIFT_PACK_TEMPLATE_HOME = "swift-idioms 技能的〈回合結束檢查〉"
+
+
+def _swift_file_cmds(lint):
+    """逐檔宣告的 swift 命令:沒有 swift 鍵回 [];鍵在而值是空清單(專案自己停用)或不是清單(格式檢查另外會講)回 None——
+    這兩種兩則提醒都不印。清單裡不是字串的項目轉成字串看,不當掉。"""
+    if "swift" not in lint:
+        return []
+    v = lint["swift"]
+    return [str(c) for c in v] if isinstance(v, list) and v else None
+
+
+def _swift_lint_wired(lint, project):
+    """SwiftLint 算不算接了:整專案宣告有 swift 鍵,或逐檔宣告的 swift 底下有規則包以外的命令(提到 swiftlint 的一律算)。"""
+    cmds = _swift_file_cmds(lint)
+    return "swift" in project or cmds is None or any(_SWIFT_PACK_MARK not in c or "swiftlint" in c for c in cmds)
+
+
+def _swift_pack_wired(lint, _project):
+    """規則包算不算接了:只看逐檔宣告(整專案宣告不跑這一包)。"""
+    cmds = _swift_file_cmds(lint)
+    return cmds is None or any(_SWIFT_PACK_MARK in c for c in cmds)
+
+
 def _swift_lint_unwired(root, lf=None):
-    """這個 repo 有 .swift 檔、兩支宣告檔都沒有 swift 鍵 → True。根目錄的 Package.swift 也算一支;
+    """這個 repo 有 .swift 檔、SwiftLint 沒接(_swift_lint_wired)→ True。根目錄的 Package.swift 也算一支;
     Flutter 與 React Native 專案 ios 資料夾裡的 .swift 也會算到(提醒寧可多講,不計問題數)。"""
-    return _lint_stack_unwired(root, "swift", ".swift", lf)
+    return _lint_stack_unwired(root, "swift", ".swift", lf, _swift_lint_wired)
+
+
+def _swift_pack_unwired(root, lf=None):
+    """這個 repo 有 .swift 檔、逐檔宣告沒接 Swift 規則包(_swift_pack_wired)→ True。"""
+    return _lint_stack_unwired(root, "swift", ".swift", lf, _swift_pack_wired)
+
+
+def _swift_pack_template():
+    """健檢 F 段印的可貼 .lumos/lint.json:swift 鍵底下一條規則包命令。"""
+    import json as _j
+    return _j.dumps({"swift": [_lint_pack_cmd("swift")]}, ensure_ascii=False, indent=2)
+
+
+def _swift_pack_advice():
+    """健檢 F 段 Swift 規則包沒接那則的建議:三步加範本。"""
+    return ("接法三步:①裝 ast-grep(brew install ast-grep)②把下面這份存成 .lumos/lint.json(不是 .lumos/lint-project.json;已經有這支檔就把 swift 這一鍵併進去,"
+            "已經有 swift 鍵的把這條命令加進它的清單),然後提交——宣告檔沒提交時收工前那道不會跑"
+            "③在一支已提交、不在 Tests 資料夾、檔名也不像測試檔的 .swift 檔加一個空的 catch(do 裡要有 try),不要提交,跑 lumos lint-new --worktree 看有沒有擋,看完把加的刪掉。"
+            f"會擋哪幾條、怎麼改看 {_SWIFT_PACK_TEMPLATE_HOME}。範本:\n"
+            + _swift_pack_template())
 
 
 def _swift_lint_template():
@@ -44578,17 +44633,27 @@ def _init_swift_lint_hint(root):
     print("    lumos doctor")
 
 
-def _kt_lint_template():
-    """健檢 F 段印的可貼 .lumos/lint.json:Kotlin 規則包(ast-grep)加 detekt 推送前那條,設定檔指這支 lumos 用的工具鏈
-    (在家目錄底下寫成 $HOME/ 開頭,同 Systems/linter精選目錄 的樣板;工作樹模式的 ast-grep 白名單也收這種寫法)。"""
-    import json as _j
+def _lint_toolchain_base():
+    """範本裡設定檔路徑的前半段:這支 lumos 用的工具鏈(在家目錄底下寫成 $HOME/ 開頭,同 Systems/linter精選目錄 的樣板;
+    工作樹模式的 ast-grep 白名單也收這種寫法)。Kotlin 與 Swift 兩份範本共用。"""
     import shlex
     base = _kt_toolchain_root().resolve()
     try:
-        base_s = "$HOME/" + shlex.quote(base.relative_to(Path.home().resolve()).as_posix())
+        return "$HOME/" + shlex.quote(base.relative_to(Path.home().resolve()).as_posix())
     except ValueError:
-        base_s = shlex.quote(base.as_posix())
-    cmds = [f"ast-grep scan --config {base_s}/configs/ast-grep/kotlin-android/sgconfig.yml --format sarif {{LINT_FILES}} > {{LINT_SARIF_OUT}}",
+        return shlex.quote(base.as_posix())
+
+
+def _lint_pack_cmd(pack):
+    """逐檔宣告裡跑一包 ast-grep 規則(接閘級設定)的那條命令;pack:configs/ast-grep/ 底下的目錄名。"""
+    return f"ast-grep scan --config {_lint_toolchain_base()}/configs/ast-grep/{pack}/sgconfig.yml --format sarif {{LINT_FILES}} > {{LINT_SARIF_OUT}}"
+
+
+def _kt_lint_template():
+    """健檢 F 段印的可貼 .lumos/lint.json:Kotlin 規則包(ast-grep)加 detekt 推送前那條,設定檔指這支 lumos 用的工具鏈。"""
+    import json as _j
+    base_s = _lint_toolchain_base()
+    cmds = [_lint_pack_cmd("kotlin-android"),
             f"detekt --input {{LINT_FILES_CSV}} --build-upon-default-config --config {base_s}/configs/detekt/android.yml --report sarif:{{LINT_SARIF_OUT}}"]
     return _j.dumps({"kt": cmds}, ensure_ascii=False, indent=2)
 
@@ -104485,9 +104550,9 @@ def _gov_choice_row_key(x):
 
 # 規則包的壞例好例樣本(configs/ast-grep/<包>/samples/)★故意埋著壞寫法★,跟審計證物同理不當產品碼掃——
 # 不排除的話,改一條規則的樣本就會讓風險分級與棧別題把自己的教材當成新寫的 bug(2026-11-05,[[Systems/kotlin規則包]])。
-# 副檔名:.kt、.kts 照舊,另加語言表各列衍生出的副檔名;同目錄放別種副檔名的檔照掃(代碼審 r1 資安席)。只有這一份定義(用到它的都是函式內,執行期才讀)
+# 副檔名:.kt、.kts、.swift 直接寫(Swift 只有告警規則包、沒有選擇點,不進語言表),另加語言表各列衍生出的副檔名;同目錄放別種副檔名的檔照掃(代碼審 r1 資安席)。只有這一份定義(用到它的都是函式內,執行期才讀)
 _RULEPACK_SAMPLE_RE = re.compile(r"configs/ast-grep/[^/]+/samples/.*(?:"
-                                 + "|".join(sorted({r"\.kts?"} | {re.escape(e) for lang in _CHOICE_LANGS for e in _choice_lang_exts(lang)})) + r")$")
+                                 + "|".join(sorted({r"\.kts?", r"\.swift"} | {re.escape(e) for lang in _CHOICE_LANGS for e in _choice_lang_exts(lang)})) + r")$")
 
 
 def _choice_since():
