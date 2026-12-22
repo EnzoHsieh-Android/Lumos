@@ -148,7 +148,7 @@ verified_by:
 - `skills/kotlin-idioms/checks-catalog.md`:型錄。欄位與規則見它開頭的〈輸入與口徑〉;〈情境決策表〉是語意類情境的「看到這個 → 預設這樣寫 → 什麼時候例外」,列編號 D-n 只准往後加;〈待查證〉〈統計〉〈接電證據〉三節是手寫的,由 `check.py` 的 pending_problems、stats_problems、wiring_problems 核對(見摘要 WHY)。
 - `skills/kotlin-idioms/test-templates.md`:行為測試範本。型錄級含 C 的列裡有 56 列(T0–T5 純 JVM,T6–T13 要 Android 模組、Robolectric 或模擬器;2026-11-09 停用的 API-31、FLOW-3、DATA-63 改寫「未接(停用)」,不算在內)通電批次寫「行為測試或正向約束=範本 T<n>」,範本檔每組一節 `## T<n> `,節裡有依據、依賴、測試、假依賴、好寫法、壞寫法與紅綠矩陣;`check.py` 的 `template_problems`(由 `catalog_problems` 呼叫)只驗「型錄寫的組在範本檔有那一節」。範本的紅綠只在實驗專案跑過(本 repo CI 不跑 Gradle),改範本程式就照範本的骨架節重跑那一組(T0–T5 照〈實驗專案骨架〉,T6–T13 照〈Android 實驗專案骨架〉)、把結果補進驗證紀錄 [[Verification/2026-11-06_Android行為測試範本紅綠矩陣實跑]](T6–T13 補進 [[Verification/2026-11-06_Android儀器測試範本與架構測試實跑]])。
 
-自我檢查程式是零依賴的獨立檔,YAML 規則檔與型錄表格用自己的行級讀法(情境題證據樣式自測、SARIF 探針、API 決策點、反查與 test-guard 接電檢查用 load_lumos 把旁邊的 scripts/lumos 當模組載入,借它的比對函式、新增告警閘的 SARIF 解析與 test-guard 的規則表;載不到就把原因當問題報出):規則檔統一寫成單行 `message:`、`id:` 不加引號,寫成別種形式會被報錯(不會漏報)。樣本目錄排除只認 `configs/ast-grep/<包>/samples/` 底下的 `.kt/.kts` 加選擇點語言表各語言的副檔名(現況含 C# 的 `.cs`;風險分級、測試防竄改比對、Room 守衛共用的 `_RULEPACK_SAMPLE_RE` 由語言表衍生,每支檔有家的 `node_home.ignore` 另逐一列副檔名,兩處要同一個範圍);消費專案若剛好有同形路徑的正式碼也會被排除,這是接受的取捨。
+自我檢查程式是零依賴的獨立檔,YAML 規則檔與型錄表格用自己的行級讀法(情境題證據樣式自測、SARIF 探針、API 決策點、反查與 test-guard 接電檢查用 load_lumos 把旁邊的 scripts/lumos 當模組載入,借它的比對函式、新增告警閘的 SARIF 解析與 test-guard 的規則表;載不到就把原因當問題報出):規則檔統一寫成單行 `message:`、`id:` 不加引號,寫成別種形式會被報錯(不會漏報)。樣本目錄排除只認 `configs/ast-grep/<包>/samples/` 底下的 `.kt/.kts`、`.swift`(這三個直接寫;Swift 只有告警規則包、沒有選擇點,不進語言表)加選擇點語言表各語言的副檔名(現況含 C# 的 `.cs`;風險分級、測試防竄改比對、Room 守衛共用的 `_RULEPACK_SAMPLE_RE` 是同一條,每支檔有家的 `node_home.ignore` 另逐一列副檔名,兩處要同一個範圍);消費專案若剛好有同形路徑的正式碼也會被排除,這是接受的取捨。
 
 ## 怎麼改
 
