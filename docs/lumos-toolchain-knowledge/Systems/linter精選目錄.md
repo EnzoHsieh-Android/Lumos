@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-17
-updated: 2026-11-09
+updated: 2026-12-18
 self_audit: sonnet/2026-07-27
 about_code_stamp: batch-2026-08-23/2026-08-23/0c510637cbb0
 tags:
@@ -20,7 +20,7 @@ summary: |-
   KEY:Kotlin/Android(github/google-maven)——detekt(github:detekt/detekt,複雜度/實踐;★coroutines 規則集=併發軸主力:GlobalScope 濫用/結構化併發破壞/Dispatchers 誤用/blocking 混入 suspend,2026-07-26 補點名★)｜ktlint(github:pinterest/ktlint,格式)｜ktfmt(github:facebook/ktfmt,格式,與ktlint二選一)｜Android Lint(隨AGP,google-maven盯AGP,平台特定);[2026-07-27]標準接法立=brew 安裝+本repo configs/detekt/android.yml 共用差分(開預設關的五條:GlobalCoroutineUsage/SuspendFunSwallowedCancellation/SuspendFunWithCoroutineScopeReceiver/CouldBeSequence/ForbiddenMethodCall 禁 collectAsState——「有裝≠有開」,而且[2026-11-04]「有開≠有跑」:除 GlobalCoroutineUsage 外都要型別資訊才跑;[2026-11-06]推送前用 {LINT_FILES_CSV} 只擋不用型別的規則,要型別的靠專案 CI 的 Gradle 型別解析任務加基準線擋,兩段接法見本文,判定表見 Android的detekt規則說實話_計劃),lint.json 樣板見本文,KDS 首消費端
   KEY:Vue/TS/JS(npm)——eslint(基石)｜eslint-plugin-vue(<template>AST,需vue-eslint-parser)｜@vue/eslint-config-typescript(Vue+TS flat config)｜typescript-eslint(TS規則)｜oxlint(Rust 50-100x快,大repo前置加速)｜@biomejs/biome(25-35x+含formatter,ESLint替代)
   KEY:SQL(pypi)——sqlfluff(支援 T-SQL 等多方言,免連DB靜態解析+auto-fix;LandmarkMember/KDS 的 .sql 適用)
-  KEY:[2026-09-08 iOS/Node 補棧,★消費專案仍零實跑;SwiftLint 本身 2026-09-13 實跑過(孤立目錄能跑、吐 SARIF),★找不到 Xcode 工具鏈時整支崩潰退出碼 133、零輸出,閘判環境不可用自動放行★;eslint 這台機器根本沒裝,Node/Vue 那條路只有合成測試撐著★,[[Projects/iOS與Node後端補棧_計劃]]]Swift/iOS(github)——SwiftLint(github:realm/SwiftLint,風格+實踐;★內建 `--reporter sarif` 可直接進 lint.json★)｜SwiftFormat(github:nicklockwood/SwiftFormat,格式)或 swift-format(Apple 官方,Swift 6 起隨 toolchain)二選一｜Periphery(github:peripheryapp/periphery,死碼)｜Harmonize(架構 lint,已列);SwiftPM 依賴無中央 registry→lint-watch 用 github 座標盯 release
+  KEY:[2026-09-08 iOS/Node 補棧,★消費專案仍零實跑;SwiftLint 本身 2026-09-13 實跑過(孤立目錄能跑、吐 SARIF),★找不到 Xcode 工具鏈時整支崩潰退出碼 133、零輸出,閘判環境不可用自動放行★;eslint 這台機器根本沒裝,Node/Vue 那條路只有合成測試撐著★,[[Projects/iOS與Node後端補棧_計劃]]]Swift/iOS(github)——SwiftLint(github:realm/SwiftLint,風格+實踐;★內建 SARIF 輸出,用整專案宣告接進新增告警閘;接法與已知的洞在 swift-idioms 技能〈檢查閘接法〉,可貼範本由健檢印★)｜SwiftFormat(github:nicklockwood/SwiftFormat,格式)或 swift-format(Apple 官方,Swift 6 起隨 toolchain)二選一｜Periphery(github:peripheryapp/periphery,死碼)｜Harmonize(架構 lint,已列);SwiftPM 依賴無中央 registry→lint-watch 用 github 座標盯 release
   KEY:[2026-09-08]Node.js/TS 後端(npm)——eslint+typescript-eslint(基石;SARIF 走 @microsoft/eslint-formatter-sarif,`-f @microsoft/sarif`)｜eslint-plugin-n(Node 專用:未處理 rejection/廢棄 API/同步 fs)｜eslint-plugin-security(注入/regex 回溯/child_process)｜@biomejs/biome(★2.4 起原生 `--reporter=sarif`★,2026 首個 minor)｜knip(專案級死 export/死依賴,ESLint 看不到跨檔)｜dependency-cruiser(分層,已列);跟 Vue 段共用 eslint 家族但插件不同,別把 eslint-plugin-vue 裝進純後端
   KEY:[2026-09-11 Python 補棧,★2026-09-13 工具鏈自己接上 ruff 實跑,當天真的擋下一次推送(20 條新增告警,含 5 條自己剛寫太複雜的函式)★,[[Projects/Python補棧_計劃]]]Python(pypi)——ruff(pypi:ruff,lint+format 基石;★內建 --output-format sarif 直接進 lint.json★;ASYNC/RUF006/S113/RUF032/DTZ 族要在 select 明開,預設只開 E/F)｜mypy(strict,無 SARIF 只 --output json,當 CI 閘)｜bandit(資安,bandit[sarif] 才有 -f sarif,與 ruff S 族重疊)｜pip-audit(依賴漏洞,無 SARIF)｜ty(Astral 新型別檢查器,0.0.x beta 無 SARIF,雷達);格式支援 2026-09-11 本機實跑 --help 核對
   KEY:[2026-07-26 補]架構 lint 品類(抽象軸,AI 世代新主流)——架構規則寫成單元測試,AI 違反→測試翻紅→agent 拿確定性回饋自修:Konsist(Kotlin,github:LemonAppDev/konsist)｜ArchUnitNET(C#,nuget:ArchUnitNET)｜Harmonize(Swift,2026 明打 AI 護欄定位)。★lumos 天作之合:架構規則=可執行測試=可被 `[test:]` 綁→分層邊界這類散文合約可升正式 invariant 走完整合約鏈★
@@ -64,7 +64,7 @@ PRIOR-ART: 借社群 curated list(awesome-analyzers / awesome-android-lint)+ 202
 | 要專案先裝依賴才啟動 | eslint（Vue／Node） | **跑得動**，但要把設定檔與依賴目錄一起帶進快照——2026-09-13 拿真的 eslint 端到端驗過，不再只有合成測試 |
 | 要先建置才能檢查 | .NET 的 analyzer、Gradle | **完全沒驗過，交付時不要宣稱它可以** |
 
-**SwiftLint 有一個要寫下來的坑**：環境裡找不到 Xcode 工具鏈時，它不是報錯而是整支崩潰——退出碼 133、標準輸出一個字都沒有。這時閘解析不到結果，判定「環境不可用」自動放行。放行會被記次數，但當下不會擋人。接 Swift 專案的命令要自己帶上工具鏈路徑。
+**SwiftLint 有一個要寫下來的坑**：環境裡找不到 Xcode 工具鏈時，它不是報錯而是整支崩潰——退出碼 133、標準輸出一個字都沒有。這時閘解析不到結果，判定「環境不可用」自動放行。放行會被記次數，但當下不會擋人。健檢印的範本不帶工具鏈路徑;遇到這種崩潰,手動跑檢查會回報沒檢查到,推送前那一道是放行並記一筆。2026-12-18 用一支結束碼相同、不產報告的假執行檔重驗過([[Projects/iOS新增告警接SwiftLint_計劃]]〈實測〉)。
 
 ### 端到端實跑紀錄（2026-09-13）
 
@@ -320,10 +320,10 @@ Android Lint 官方只支援在 Gradle 專案用 `./gradlew lint` 跑整個模�
 - **Check T**:dart profile 已內建(test('名')/testWidgets('名') 標題整串比對(2026-10-15 起收句子名,見 [[Projects/測試名收自由字串_計劃]])+*_test.dart 檔名錨)——Dart 測試可正式綁 [test:] 走合約鏈。
 - SARIF 橋:`dart analyze` 無原生 SARIF → 2026-09-14 起用 `lumos dart-sarif` 轉(`dart analyze --format=json {LINT_FILES} 2>/dev/null | python3 scripts/lumos dart-sarif --out {LINT_SARIF_OUT}`),Dart 3.13.3 實跑過閘。
 
-## Swift/iOS（registry: `github:<owner>/<repo>`；2026-09-08 補，★尚無 Swift 消費端，未實裝跑過★）
+## Swift/iOS（registry: `github:<owner>/<repo>`；2026-09-08 補；SwiftLint 2026-12-22 在開源 App 複本上經過閘實跑過，其餘未實裝跑過；尚無 Swift 消費端）
 | linter | 用途 | 備註 |
 |---|---|---|
-| **SwiftLint** | 風格＋最佳實踐（200+ 規則，含 force_unwrap/force_try/implicitly_unwrapped 等安全類與 cyclomatic_complexity） | `github:realm/SwiftLint`；★內建 `swiftlint --reporter sarif --output <檔>`★，可直接進 `.lumos/lint.json`；已知 SARIF 小坑：uri 曾被回報輸出絕對路徑（2026-12-18 實測 0.65.1 是絕對路徑少了開頭斜線）、startColumn 型別（issue #5698/#5699），接進去先拿一份 SARIF 對照 diff 行號對不對；設定檔裡有相對專案根的路徑（排除、只納入、上層設定）時改用整專案宣告 `.lumos/lint-project.json`，位置寫法的毛病（絕對路徑少了開頭斜線）閘已認得，見 [[Projects/閘認回少了開頭斜線的檔案位置_計劃]] |
+| **SwiftLint** | 風格＋最佳實踐（200+ 規則，含 force_unwrap/force_try/implicitly_unwrapped 等安全類與 cyclomatic_complexity） | `github:realm/SwiftLint`；★內建 SARIF 輸出★，宣告進整專案那支 `.lumos/lint-project.json`(範本由健檢印，接法在 swift-idioms 技能〈檢查閘接法〉)；不要寫進 `.lumos/lint.json`：設定檔裡相對專案根的排除與只納入在那裡會對不上([[Projects/iOS新增告警接SwiftLint_計劃]]〈實測〉)；報告的檔案位置在暫存區會少掉開頭斜線，閘已認得([[Projects/閘認回少了開頭斜線的檔案位置_計劃]]) |
 | **SwiftFormat**（或 Apple **swift-format**） | 格式；二選一 | `github:nicklockwood/SwiftFormat`；swift-format 自 Swift 6 隨 toolchain 附帶，零安裝但規則少 |
 | **Periphery** | 死碼（未用的型別/函式/參數；SwiftPM 與 Xcode 專案都吃） | `github:peripheryapp/periphery`；社群公認 Swift 死碼首選；輸出格式為 xcode/json/csv，無 SARIF→要進 lint.json 得自寫小橋（同 sqlfluff-sarif 模式），未做 |
 | Xcode 內建 **Static Analyzer**／**Strict Concurrency**（`-strict-concurrency=complete`） | 併發軸主力：資料競爭、Sendable 違規在編譯期抓 | 隨 toolchain；不是獨立 linter，但 Swift 6 語言模式把大半「idioms 不可機檢」條目變成編譯錯誤——新專案優先開 |
