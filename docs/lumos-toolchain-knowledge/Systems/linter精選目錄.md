@@ -323,7 +323,7 @@ Android Lint 官方只支援在 Gradle 專案用 `./gradlew lint` 跑整個模�
 ## Swift/iOS（registry: `github:<owner>/<repo>`；2026-09-08 補，★尚無 Swift 消費端，未實裝跑過★）
 | linter | 用途 | 備註 |
 |---|---|---|
-| **SwiftLint** | 風格＋最佳實踐（200+ 規則，含 force_unwrap/force_try/implicitly_unwrapped 等安全類與 cyclomatic_complexity） | `github:realm/SwiftLint`；★內建 `swiftlint --reporter sarif --output <檔>`★，可直接進 `.lumos/lint.json`；已知 SARIF 小坑：uri 曾輸出絕對路徑、startColumn 型別（issue #5698/#5699），接進去先拿一份 SARIF 對照 diff 行號對不對 |
+| **SwiftLint** | 風格＋最佳實踐（200+ 規則，含 force_unwrap/force_try/implicitly_unwrapped 等安全類與 cyclomatic_complexity） | `github:realm/SwiftLint`；★內建 `swiftlint --reporter sarif --output <檔>`★，可直接進 `.lumos/lint.json`；已知 SARIF 小坑：uri 曾被回報輸出絕對路徑（2026-12-18 實測 0.65.1 是絕對路徑少了開頭斜線）、startColumn 型別（issue #5698/#5699），接進去先拿一份 SARIF 對照 diff 行號對不對；設定檔裡有相對專案根的路徑（排除、只納入、上層設定）時改用整專案宣告 `.lumos/lint-project.json`，位置寫法的毛病（絕對路徑少了開頭斜線）閘已認得，見 [[Projects/閘認回少了開頭斜線的檔案位置_計劃]] |
 | **SwiftFormat**（或 Apple **swift-format**） | 格式；二選一 | `github:nicklockwood/SwiftFormat`；swift-format 自 Swift 6 隨 toolchain 附帶，零安裝但規則少 |
 | **Periphery** | 死碼（未用的型別/函式/參數；SwiftPM 與 Xcode 專案都吃） | `github:peripheryapp/periphery`；社群公認 Swift 死碼首選；輸出格式為 xcode/json/csv，無 SARIF→要進 lint.json 得自寫小橋（同 sqlfluff-sarif 模式），未做 |
 | Xcode 內建 **Static Analyzer**／**Strict Concurrency**（`-strict-concurrency=complete`） | 併發軸主力：資料競爭、Sendable 違規在編譯期抓 | 隨 toolchain；不是獨立 linter，但 Swift 6 語言模式把大半「idioms 不可機檢」條目變成編譯錯誤——新專案優先開 |
