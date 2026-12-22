@@ -106,7 +106,8 @@ lumos 提供圖譜感知能力（backlinks、links、orphans、contracts、合�
 
 - T1 寫入一律**寫 tmp → 自驗(值正確+無新指紋) → atomic rename**，失敗原檔不動；BOM/CRLF 檔拒寫
 - **decisions 翻盤/新增** → `lumos decision-supersede` / `decision-add`（surgical 巢狀;**非 ruamel**——ruamel round-trip 會 reflow、破壞最小 diff）
-- **白名單外的 frontmatter 寫入**（`summary` block 改某行、`alternatives_considered` 子清單編輯）→ lumos 目前無對應,走下節 obsidian `processFrontMatter` eval 或手動 Edit
+- **`summary` 改某行／加一行** → `lumos summary-line <節點> "<舊片段>" "<新片段>"`／`lumos summary-add <節點> "<一行>"`;拆成多行的條目(續行)指令不支援,才用 Edit 手改,注意 YAML 縮排與結尾 `---`
+- **白名單外的 frontmatter 寫入**（`alternatives_considered` 子清單編輯）→ lumos 目前無對應,走下節 obsidian `processFrontMatter` eval 或手動 Edit
 
 **安裝 / 生命週期**（操作工具鏈本身,不碰圖譜資料;唯一源 = 公開 repo `EnzoHsieh-Android/Lumos`，預設 clone 到 `~/harness/lumos-toolchain`）：
 
@@ -143,9 +144,9 @@ lumos 提供圖譜感知能力（backlinks、links、orphans、contracts、合�
 
 ### 開工前：掌握現況
 ```bash
-# 掃進行中 / 被阻擋的工作(搜 tag)
+# 掃進行中的工作(搜 tag);卡住的事沒有專用狀態,看未結案的 Issue
 python3 scripts/lumos query --tag status/doing
-python3 scripts/lumos search "status/blocked"
+python3 scripts/lumos query --tag type/issue --active
 
 # 看最近的交接 / 異動
 python3 scripts/lumos recent --days 7
@@ -261,13 +262,12 @@ vault 名 = 資料夾 basename,lumos 自動解析。**全程無需 Obsidian**(�
 | 狀態 | `status/doing` | 正在進行 |
 | 狀態 | `status/todo` | 待辦 |
 | 狀態 | `status/done` | 已完成 |
-| 狀態 | `status/blocked` | 被阻擋 |
 | 類型 | `type/project` | 專案 |
 | 類型 | `type/system` | 系統元件 |
 | 類型 | `type/issue` | 問題追蹤 |
 | 類型 | `type/verification` | 驗證紀錄 |
 | 驗證 | `status/pass` | 測試通過 |
-| 驗證 | `status/fail` | 測試失敗 |
+| 驗證 | `status/pending` | 還沒驗完,或驗了有失敗項目(沒有 `fail` 這個值,失敗另開 Issue) |
 | 驗證 | `status/stale` | 曾經 pass 但 `valid_under` 條件已變/`valid_until` 已過，需重跑 |
 | 優先 | `priority/P0` | 緊急 |
 | 優先 | `priority/P1` | 重要 |
@@ -288,9 +288,9 @@ tags:
   - status/doing
   - type/project
 summary: |
-  FLOW:主要流程A→B→C | AUTH:認證方式
-  KEY:關鍵概念1,關鍵概念2
-  DEP:[[依賴模組A]][[依賴模組B]]
+  WHY:選了什麼(否決過什麼) [出處:日期與場合] [因:為什麼這樣選]
+  RULE:程式看不到的限制 [依據:人] [since:2026-03-26] [retire:when-gone:路徑]
+  SEE:[[依賴模組A]]、[[依賴模組B]]
   TEST:通過數/總數(日期) | VERIFY:[[驗證紀錄]]
   DECISION:[日期]決策內容(valid)
 verified_by:
@@ -369,20 +369,20 @@ find docs/{vault-name} -name '*\]\]*'
 
 | 家族 | 值域 | 語意/消費者 |
 |---|---|---|
-| `type/` `status/` | enum(status 依 type:system=doing/done/planned/deferred/rejected/superseded/stale;project=todo/doing/done/superseded;issue=open/doing/resolved/done/wontfix;verification=**pass**;moc=doing/done) | 生命週期;lint 硬擋野值 |
+| `type/` `status/` | enum(status 依 type:system=doing/done/planned/deferred/rejected/superseded/stale;project=todo/doing/done/superseded;issue=open/doing/resolved/done/wontfix;verification=pass/stale/superseded/pending/abandoned;moc=doing/done) | 生命週期;lint 硬擋野值 |
 | `priority/` | **P0-P3** | 處理優先級(P0 最急),主用 Issues |
 | `scope/` | kebab 值;**值域由專案自己宣告**在 `.lumos/config.json` 的 `scope` 區塊(`{"values":[…],"required":true}`)——宣告了 lint 才唸(沒掛/掛超過兩個/值不在表內都只 warning 不擋),沒宣告=自由值零噪音 | 消費專案=業務域切片(pointsmall/concurrency…);lumos 工具鏈自己=九個研究方向(node-content/retrieval/loop-engineering/agent-dag/evals/guards-gates/stack-knowledge/platform/ux-docs-hygiene,定義與邊界見該圖譜 `Projects/工具分類_計劃`)。★一篇一個主類,真橫跨才第二個★;★feature/ 與 area/ 已凍結,新寫入一律 scope/(讀側仍認舊帳)★ |
 | `risk/` | **金流/對外送出/不可逆/守衛面** | Systems 專用;消費者=impact(★2026-08-24 起 RISK·值不再保送必看——降入「守衛面參考」lane 小節;固定席只認 INVARIANT/IRREVERSIBLE+事故★)+design-loop light 硬否決 |
 | `flag/` | 小寫語意標;已知有效:do-not-modify/security-relevant/depends-on-claude-code-internals/depends-on-obsidian-internals | 節點級警示,AI 讀 |
 
 - **這些是寫給 AI 看的**(2026-08-05 Enzo 定調):context 頭部自動攤出 type/status 以外全部家族——寫了就會被進場讀到,不用重複進 summary。
-- summary 的 `FLAG:` 行=語意類別,只收 TECHNICAL/DECISION/ORIGIN 三值(敘述內容放 KEY: 行);與 `flag/` tag 家族是兩回事。
+- summary 的 `FLAG:` 行=語意類別,只收 TECHNICAL/DECISION/ORIGIN 三值(敘述內容照紀律範本的前綴分類寫);與 `flag/` tag 家族是兩回事。
 
 
-設定 tags 的舊 obsidian 範例：
+加 tag 用指令(一次一個):
 
 ```bash
-obsidian vault="{vault}" property:set path="Projects/xxx.md" name="tags" value="status/doing, type/project" type="list"
+lumos append <節點> tags <值>
 ```
 
 
@@ -434,7 +434,7 @@ obsidian vault="{vault}" property:set path="Projects/xxx.md" name="tags" value="
 
 不同筆記類型的重點：
 - **Systems**: WHY + RULE + PITFALL 為主；只放連結的寫 SEE；程式碼查得到的現況一律不寫，程式碼答不了的照範本帶 `[來源:…]` `[confirmed:]`
-- **Issues**: FLAG + DECISION + KEY（標記、決策、關鍵發現）
+- **Issues**: FLAG + PITFALL + DECISION（標記、踩過的坑、決策）
 - **Verification**: TEST + VERIFY（測試結果、驗證紀錄）
 
 ### ★已結案的 Issue:body 開頭必須有結案橫幅★(2026-08-13 立,血換的)
@@ -978,18 +978,17 @@ python3 scripts/lumos context Systems/OrderService --brief
 ### 更新圖譜時的 summary / decisions / verification 維護規則
 
 1. **新增功能/模組** → 建立筆記時同時寫 summary
-2. **修改功能** → 更新 summary 中受影響的行（FLOW/KEY/TEST 等）
+2. **修改功能** → 更新 summary 中受影響的行（WHY/RULE/PITFALL/TEST 等;用 `summary-line`、`summary-add`）
 3. **新增重大決策** → 主動填齊 ADR 四欄位（`context` / `alternatives_considered` / `why_chosen` / `trade_offs`），缺資訊就問使用者不要編造
 4. **決策被推翻** → 舊決策保留 ADR 欄位（學習資產）+ 加 `valid: false` + `superseded_by` + `ended`；新決策重新填完整 ADR
 5. **測試完成** → 更新 `TEST:` 和 `VERIFY:` 行，同時建立 Verification 紀錄並填 `valid_under` / `revalidate_when`
 6. **新增 Verification** → **必須同步**把該 Verification 的 wikilink 加進相關 Systems 的 `verified_by`（雙向同步）
 7. **環境/依賴變更** → 主動掃 Verification 看誰的 `valid_under` 命中變更條件 → 標記 `status: stale` 並提示使用者重跑
-8. **Systems 筆記改 DEP/KEY 行** → 優先讀 `verified_by` 取出相關 Verification 清單 → 逐一比對 `valid_under` → 命中的標 `stale`（不再先跑 backlinks）
+8. **Systems 筆記改規則、現況或依賴（RULE/FACT/SEE/合約行，以及舊筆記的 KEY/DEP/FLOW 行）** → 優先讀 `verified_by` 取出相關 Verification 清單 → 逐一比對 `valid_under` → 命中的標 `stale`（不再先跑 backlinks）
 9. **廢棄 Verification** → 從相關 Systems 的 `verified_by` 移除對應 wikilink
 10. **Verification 對應某計劃節點（含後續迭代/翻盤）** → 填 `plan_refs` 反指計劃（見 plan_refs 欄位章節）
 11. **翻盤計劃決策** → 改計劃本體（bump `updated` + 決策註記），不是只改 Systems
 
-設定 tags 範例：
 ### 測試前：查既有驗證紀錄（必做）
 
 要測試某個功能前，**優先順序**：
@@ -1013,7 +1012,7 @@ python3 scripts/lumos context Systems/OrderService --brief
 
 每完成一個功能並測試通過後，在 `Verification/` 建立驗證紀錄。**`valid_under` 與 `revalidate_when` 是必填欄位**（讓未來的人/AI 知道這份驗證在什麼條件下還算數）：
 
-建檔用 `lumos new verification <日期>_<功能名稱> --plan <計劃> --systems <節點>`（自動雙向連好）；建好後用 Edit 填 `valid_under` / `revalidate_when` 與正文（變更範圍、測試項目表、測試方式）。
+建檔用 `lumos new verification <日期>_<功能名稱> --plan <計劃> --systems <節點>`（自動雙向連好）；建好後用 `lumos set <節點> valid_under <值>…`、`lumos set <節點> revalidate_when <值>…` 填那兩欄，用 Edit 填正文（變更範圍、測試項目表、測試方式）。
 
 **命名規則**：`{日期}_{功能簡稱}`，如 `2026-04-01_點數圈存顯示`
 
@@ -1022,7 +1021,7 @@ python3 scripts/lumos context Systems/OrderService --brief
 | 欄位 | 必填 | 說明 |
 |------|------|------|
 | `type` | ✅ | 固定 `verification` |
-| `status` | ✅ | `pass` / `fail` / `stale`（見下方規則） |
+| `status` | ✅ | `pass` / `pending` / `stale` / `superseded` / `abandoned`（見下方規則） |
 | `feature` | ✅ | 功能簡述 |
 | `commit` | ✅ | 驗證當時的 commit hash |
 | `date` | ✅ | 驗證日期 |
@@ -1032,7 +1031,8 @@ python3 scripts/lumos context Systems/OrderService --brief
 
 **status 規則**：
 - `pass`：全部測試通過 + `valid_under` 條件仍成立
-- `fail`：有失敗項目（需記錄失敗原因和後續處理）
+- `pending`：還沒驗完,或有失敗項目——不標 `pass`,失敗原因和後續處理開一篇 Issue 記（狀態值沒有 `fail`,寫了 lint 會擋）
+- `superseded`／`abandoned`：被新的驗證取代／決定不驗了
 - `stale`：曾經 pass，但 `valid_under` 條件已變或 `valid_until` 已過 → **下次有人依賴此功能前必須重跑驗證**，等同警告：「別把這份結論當現行依據」
 
 **紀錄內容**：
@@ -1102,7 +1102,7 @@ python3 scripts/lumos doctor
 
 **時機**：每次對圖譜的**實質內容更新**完成後（新增/修改 Systems、Issues、Verification、decisions、summary）。純格式修正（typo、缺欄位補登、連結修復）可豁免，但修完建議至少跑一次健康巡檢。
 
-**做法**：用 Agent tool 派出 subagent，`model: sonnet`(Codex 下用 spawn_agent 點名席位;★席位 TOML 的 model 欄位 2026-09-08 實測有效,舊的「不能逐席指定模型」已作廢★——散文審 `lumos_reviewer`(medium)、程式碼審 `lumos_reviewer_code`(xhigh)、高風險 `lumos_reviewer_max`(xhigh;2026-09-11 起三席模型都是 gpt-5.6-sol))，prompt 模板：
+**做法**：用 Agent tool 派出 subagent，`model: sonnet`(Codex 下用 spawn_agent 點名席位,模型寫在席位設定檔——散文審 `lumos_reviewer`(medium)、程式碼審 `lumos_reviewer_code`(xhigh)、高風險 `lumos_reviewer_max`(xhigh);三席模型都是 gpt-5.6-sol)，prompt 模板：
 
 ```
 你是知識圖譜審計員。只允許讀 docs/{vault-name}/ 下的筆記（唯讀；用 lumos search / context / show / backlinks / decisions 查），
@@ -1111,7 +1111,7 @@ python3 scripts/lumos doctor
 請基於圖譜還原以下脈絡，據實回答，圖譜裡找不到的就明說「圖譜未記載」不要腦補：
 1. {本次更新涉及的模組} 當初為什麼這樣做、程式碼看不出的限制與踩過的坑、現行有效的決策
 2. 最近一次對 {模組} 的變更做了什麼、為什麼做、驗證狀態如何
-3. 有哪些進行中(doing)/被阻擋(blocked)的工作與未決問題
+3. 有哪些進行中(doing)的工作、未結案的 Issue 與未決問題
 4. 哪些決策已被推翻、被什麼取代
 
 輸出：條列還原結果 + 末尾列出你覺得圖譜記載模糊或互相矛盾的地方。
@@ -1185,10 +1185,10 @@ python3 scripts/lumos doctor
 
 - **0|進場與最小骨架**:圖譜空 → `lumos init` 裝殼——init **已自動建好** `MOC/index.md` 空殼,**填它、不要另建**(`lumos new` 沒有 moc 型)。正文用 Edit 填:repo 是做什麼的、幾個大件、各自入口在哪(檔案/目錄指針);只寫指針不寫敘事。**先策展再自產**:README/既有 ADR/測試名先撿,撿得到算有據、撿不到才寫推測。**整頁當假設經營**(reflexion models 式):步驟 2 追流或步驟 6 審計完成後,實際依賴與骨架頁不符就**當場 Edit 骨架頁**(對上的改標有據、猜錯的改寫或補新增、不存在的刪)——靠紀律,無機械掛鉤。**骨架停手線:一篇、指針 ≤30 行、不展開**;超大 monorepo 只列第一層大件。
 - **1|錨點階梯定位**(冷啟動場景本步含 2–3 直接讀 code,不算違反「lumos 優先」——那條管圖譜有料時):①**獨特字串**(畫面文字/元素 class、CLI --help 或輸出、log 訊息/錯誤碼、字串資源檔)②抓不到(minify/生成碼)→**識別子**(函式/類名/路由/協定欄位/暫存器位址;i18n 兩跳:畫面文字→語系檔抓 key→再搜誰用 key)③都沒有→**結構文件**(建置腳本、DAG 定義、接腳表、部署設定)④一到三級全滅→**動態差分**(software reconnaissance,1995):「會踩到該功能」與「不會踩到」兩情境各跑一次,收執行軌跡或覆蓋率相減——工具用**目標專案自己棧內的**(pytest-cov/JaCoCo/Istanbul 類),與 lumos 零依賴家規無關。**錨點信度**:兩種獨立技術交叉命中才算高(綜述定性結論:混合勝單一)。**兩條紅線**:④前置=能建置、能跑、能收軌跡,不成立(vendor 壓縮碼常態)→退回③老實標推測/佚失,不硬跑;**金流/對外送出/不可逆的功能,禁止在生產環境跑「會踩到」情境**(那等於真的觸發一次)——只准在「斷真實外部端點(webhook/郵件/簡訊)、用測試憑證/假身分、資料可重置」三項齊備的隔離環境,湊不齊就不用這招。
-- **2|追流+圈承重牆**:這個單元的輸入從哪來、輸出到哪去、**誰還共用它**。共用面**至少兩個來源**:①拿單元名全域搜用法 ②該棧的間接接線處(DI/IoC 設定、路由表、DAG 依賴清單、建置依賴圖、事件訂閱表);加分來源:git co-change(長期共改=行為上共用)、步驟 1 若跑了動態差分則兩情境軌跡**交集是候選線索**(不是定義——啟動器/登入/遙測雜訊會進交集,先濾掉與功能無關的共通路徑再過兩來源複核)。**要下「沒有別人共用」的否定結論、且它會決定少建節點時:照 CLAUDE.md ★第四條派乾淨 agent 拿原始問題對一次,這個場合沒有降級選項**。順手圈出專案自己的錯誤語言(包裝過的 logger、錯誤碼表——部落知識,git 考古不出來)。產出:FLOW 一行+共用清單。
+- **2|追流+圈承重牆**:這個單元的輸入從哪來、輸出到哪去、**誰還共用它**。共用面**至少兩個來源**:①拿單元名全域搜用法 ②該棧的間接接線處(DI/IoC 設定、路由表、DAG 依賴清單、建置依賴圖、事件訂閱表);加分來源:git co-change(長期共改=行為上共用)、步驟 1 若跑了動態差分則兩情境軌跡**交集是候選線索**(不是定義——啟動器/登入/遙測雜訊會進交集,先濾掉與功能無關的共通路徑再過兩來源複核)。**要下「沒有別人共用」的否定結論、且它會決定少建節點時:照 CLAUDE.md ★第四條派乾淨 agent 拿原始問題對一次,這個場合沒有降級選項**。順手圈出專案自己的錯誤語言(包裝過的 logger、錯誤碼表——部落知識,git 考古不出來)。產出:共用清單(步驟 4 寫成 RULE);輸入輸出的流向只在追的當下用,程式碼看得出來的不寫進節點。
 - **3|考古還原 why**:git 為主——`git log -S'字串'` 找這行哪次進來/離開、`-G` 吃正則、`git log -L` 追函式全史、blame 撞搬家用 `git blame <sha>^ -- 檔` 重跳;**blame 到 squash commit 別停:撈 PR 編號去讀討論串**(理由主要藏在 issue/PR,squash 只抹平 git 內的顆粒)。git 沉默→**非 git 來源**(issue tracker、wiki、部署文件、硬體資料手冊),都沒有才標佚失。標身分:有據標 `[git:sha]`/`[src:路徑:行號]`;推論標 `推測:`;查不到標 `佚失:`——**語序:標籤後可有空白,但 `推測:`/`佚失:` 必須是第一個非空白內容**(`DECISION:推測:依據…`、`DECISION: 推測:依據…` 都合法;`DECISION: 原因不明,推測:…` 夾了文字不算)。**佚失是合格產出**(squash 起家大量佚失是預期);嚴禁從「現在長怎樣」反推發明「當初為什麼」;**`推測:` 行不准引具體識別子當佐證**(編造最常長在像真的細節上)。**考古紅線**:git log/PR/issue 常夾憑證、資安細節、人事內容——**不入圖譜**,只記「涉敏感背景,細節不錄」。
-- **4|落節點**:前置=進場三分岔(已存在且健全→不動;殘缺→照〈重生守衛〉第一條 diff 更新別整篇換;從零→往下)。起手 `lumos new system <模組> --code <它管的檔> … --responsibility "<負責什麼、不負責什麼>"`(每支檔有家,2026-09-11:一個模組一篇、它管的檔寫進 about_code、別人的檔用連結;提交前擋沒家的新檔與新寫進去的別人檔名,見 [[Projects/每支檔有家_計劃]])。★`--code` 是還原節點的必要條件★:家是推筆記的入口,還原出來的節點沒說自己管哪些檔,之後每一次寫回都不知道該落哪篇——這次新蓋 regen 章又一支檔都不管的節點,提交前會被擋;真的不管檔的主題篇(整理跨模組脈絡那種),這次一起寫一句負責範圍講明它為什麼不管檔就放行(沿用舊文字不算交代)。★跟著誰住★:組裝檔(依賴注入那種接線用的)跟著它接起來的東西住——按功能拆的注入模組住那個功能的節點;只有一支大組裝檔時才另開一篇「組裝」節點,負責範圍寫「哪個介面接哪個實作、各自活多久,不管實作本身」;★不要把一支組裝檔同時掛進每個功能節點——家太多等於沒家★。版面檔、導覽圖這類非程式檔可以列進用它的那篇(推送前的波及計算與派審查員的圖譜參考會推出那篇;改檔當下那一刻還不會,那要等「指名非程式檔也必須有家」那一案)——骨架摘要預留 WHY/RULE/PITFALL/SEE 四行(用不到就刪),**DECISION 行要手動加**;summary 區塊只能 Edit 手改,注意 YAML 縮排與結尾 `---`。行分工:只放連結的寫 SEE(舊骨架的 FLOW/DEP 指針行改寫成 SEE;程式碼推得出的流程描述不寫);KEY=關鍵事實,**步驟 2 的共用清單落這裡**(`KEY:共用面:被 X/Y 使用(承重牆)[src:…]`——別塞 DEP,DEP 是「這篇依賴誰」的反方向);**考古出的 why 放 DECISION 行**(J-b 硬擋保護;放 KEY 只有軟提醒)。時序:**正文與身分標記全部寫完 → `lumos set <節點> regen from-scratch/<日期>` 蓋章 → `lumos lint` → 同一次 commit**;出口審計抓到要修=正常的後續 commit。多節點同批落按**依賴拓撲序**(從 FLOW/DEP 推,先底層後上層)。**知識分工**:半衰期短、跟單檔綁死的細節就地寫 code 註解,長脈絡與跨檔 why 才進圖譜。落完 `lumos link-candidates <主要 code 檔>` 看有沒有既有節點該連。
-- **5|合約候選,不升格**:「改了就壞」清單開 `## 合約候選(收斂時複核,候選≠已標)` 章節,**放這次還原批次的計劃筆記**(Projects/——既有先例全在那,零篇在 Systems);Systems 節點只在對應 KEY 行旁註「合約候選」。**本步到此為止**。升格是另一次任務:取得意圖證據→改標 ★INVARIANT★→`guard scaffold`(多模組專案挑不出測試資料夾時會擋下,照訊息給 `--out`)→寫測試→`guard bind`→`guard audit`(實形照本檔〈lumos guard〉段,不重抄)。專案沒測試→先補特徵化測試(Feathers:釘現況行為、不判對錯;綁不上≠降格,標「待 seam」;golden master 適合 AI 代產;綁上後 mutation 驗收——變異不翻紅的測試不算數)。
+- **4|落節點**:前置=進場三分岔(已存在且健全→不動;殘缺→照〈重生守衛〉第一條 diff 更新別整篇換;從零→往下)。起手 `lumos new system <模組> --code <它管的檔> … --responsibility "<負責什麼、不負責什麼>"`(每支檔有家,2026-09-11:一個模組一篇、它管的檔寫進 about_code、別人的檔用連結;提交前擋沒家的新檔與新寫進去的別人檔名,見 [[Projects/每支檔有家_計劃]])。★`--code` 是還原節點的必要條件★:家是推筆記的入口,還原出來的節點沒說自己管哪些檔,之後每一次寫回都不知道該落哪篇——這次新蓋 regen 章又一支檔都不管的節點,提交前會被擋;真的不管檔的主題篇(整理跨模組脈絡那種),這次一起寫一句負責範圍講明它為什麼不管檔就放行(沿用舊文字不算交代)。★跟著誰住★:組裝檔(依賴注入那種接線用的)跟著它接起來的東西住——按功能拆的注入模組住那個功能的節點;只有一支大組裝檔時才另開一篇「組裝」節點,負責範圍寫「哪個介面接哪個實作、各自活多久,不管實作本身」;★不要把一支組裝檔同時掛進每個功能節點——家太多等於沒家★。版面檔、導覽圖這類非程式檔可以列進用它的那篇(推送前的波及計算與派審查員的圖譜參考會推出那篇;改檔當下那一刻還不會,那要等「指名非程式檔也必須有家」那一案)——骨架摘要預留 WHY/RULE/PITFALL/SEE 四行(用不到就刪),**DECISION 行骨架沒有,用 `summary-add` 加**;summary 用 `lumos summary-add`／`summary-line` 改;只有拆成多行的條目(續行)指令不支援,才用 Edit 手改,注意 YAML 縮排與結尾 `---`。行分工:只放連結的寫 SEE(舊骨架的 FLOW/DEP 指針行改寫成 SEE;程式碼推得出的流程描述不寫);**步驟 2 的共用清單寫成 RULE**(`RULE:這個面被 X/Y 共用,改介面要一起改 [依據:相容] [since:日期] [retire:when-gone:路徑] [src:…]`——`KEY:` 新寫只用於合約行;別塞 DEP,DEP 是「這篇依賴誰」的反方向);**考古出的 why 放 DECISION 行**(J-b 硬擋保護;放別的行只有軟提醒)。時序:**正文與身分標記全部寫完 → `lumos set <節點> regen from-scratch/<日期>` 蓋章 → `lumos lint` → 同一次 commit**;出口審計抓到要修=正常的後續 commit。多節點同批落按**依賴拓撲序**(從步驟 2 追到的流向推,先底層後上層)。**知識分工**:半衰期短、跟單檔綁死的細節就地寫 code 註解,長脈絡與跨檔 why 才進圖譜。落完 `lumos link-candidates <主要 code 檔>` 看有沒有既有節點該連。
+- **5|合約候選,不升格**:「改了就壞」清單開 `## 合約候選(收斂時複核,候選≠已標)` 章節,**放這次還原批次的計劃筆記**(Projects/——既有先例全在那,零篇在 Systems);Systems 節點只在對應的那一行旁註「合約候選」。**本步到此為止**。升格是另一次任務:取得意圖證據→改標 ★INVARIANT★→`guard scaffold`(多模組專案挑不出測試資料夾時會擋下,照訊息給 `--out`)→寫測試→`guard bind`→`guard audit`(實形照本檔〈lumos guard〉段,不重抄)。專案沒測試→先補特徵化測試(Feathers:釘現況行為、不判對錯;綁不上≠降格,標「待 seam」;golden master 適合 AI 代產;綁上後 mutation 驗收——變異不翻紅的測試不算數)。
 - **6|出口:交叉查核+雙軌留痕**:收工前跑一次 `lumos doctor`,這批還原動到的模組,它們的程式檔在「每支程式檔有沒有家」那段不該再被列出來;真的不該有家的(產生出來的碼、外來的檔),把樣式寫進`.lumos/config.json` 的 `node_home.ignore`——★那個設定只吃字串清單,沒有地方掛理由(硬塞非字串項會被整條略過只印警告)★,所以理由寫在那次提交訊息與這批還原的驗證紀錄裡。再來是**指針級機械核對**——蓋章時 lint 的 J-c 已驗 summary 裡的指針(注意:shallow clone 下 `[git:]` 找不到物件只警不擋,full clone 才算驗過,shallow 要在下述階段二補驗);報告級引用用 `lumos refcheck`(只認**反引號包住的** path[:行號] 且首段是現存頂層目錄;裸寫座標與裸函式/欄位名驗不了——誠實邊界;`lumos search --code` 搜的是筆記不是 codebase,別當 code 側掃描用)。再跑**變體 B 交叉審計**(機制原文見上面〈自足性審計〉變體 B 節):**逐節點**各派兩個乾淨 **Sonnet** agent——階段一只讀單篇筆記萃取 12~15 條可被程式碼驗證的具體主張(且逐條可證偽),階段二只讀 code 逐條判 ✅/❌/❓。本 SOP 的兩條延伸裁定:還原批次**必跑**;**❓ 不可原樣放行**(回頭改標推測/佚失或修掉)。處置:❌ 修筆記(**以 code 為準**;code 本身是 bug 就開 Issue 不改筆記遷就)。留痕**雙軌**:建 Verification 紀錄+`verified_by` 雙向同步,**且**逐節點蓋 `lumos self-audit <節點>`(先例:L4 清帳 30 節點雙軌全蓋)。之後要動 code,走現行紀律(`lumos impact`、design-loop、code-loop);還原節點日後被行為事實打臉→照家規立事故筆記+作廢/supersede,這就是還原內容的收回路徑。
 
 **深度停手線**(與步驟 0 的骨架停手線是兩條規則):夠=這次任務要動的面+它的共用面有節點;不追求覆蓋率、不為還原而還原。深挖由下一個任務驅動。
@@ -1335,7 +1335,7 @@ MOC 是索引筆記，彙整某個主題下的所有相關筆記。
 
 ### 指令怎麼找(別憑記憶,開索引)
 
-**`commands/INDEX.md`**(本 skill 目錄下)是 113 個指令的總目錄:先看「grep 衝動對照表」,再按你正在做的事開十個子檔之一(進場查脈絡 / 動手前算波及 / 寫回圖譜 / 自檢與健康 / 設計審查迴圈 / 代碼審與推送 / 安裝維運 / 自動跑的 / 節點還原 / 資安護欄)。每個子檔都短,只開需要的那一個。
+**`commands/INDEX.md`**(本 skill 目錄下)是 113 個指令的總目錄:先看「grep 衝動對照表」,再按你正在做的事開十個子檔之一(進場查脈絡 / 動手前算波及 / 寫回圖譜 / 自檢與健康 / 設計審查迴圈 / 代碼審與推送 / 安裝維運 / 自動跑的 / 節點還原 / 資安護欄)。只開需要的那一個;`06-代碼審與推送.md` 很長,先拿擋下訊息的關鍵字在裡面搜。
 
 最常用六條(其餘開索引):
 | 你在想… | 敲 |
