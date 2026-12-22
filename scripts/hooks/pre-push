@@ -68,7 +68,7 @@ pp_range_for() {
 # 推分支(refs/heads/*)而且遠端舊值全零(新分支首推)或本機找得到時,改問 lumos push-range(_push_range_start:跟主線的分岔點,
 # 存量漂移檢查用的同一支;一般增量推送它回遠端舊值,合過主線時回分岔點——Projects/代碼審收尾順序_計劃 範圍 1);
 # 遠端舊值本機找不到(force-push 後沒 fetch)照舊 pp_range_for 從空樹算(改問 push-range 會只查最後一個提交、變鬆,舊計劃設計審否決);推標籤照 pp_range_for。
-# push-range 不存在(舊版 lumos)、失敗、印出怪東西 → 照舊 pp_range_for 的範圍(首推空樹、增量遠端舊值..頂端),講一句;錯誤文字丟掉(舊版會印「沒有這個指令」)。
+# push-range 失敗(工具錯誤、逾時)或印出怪東西 → 照舊 pp_range_for 的範圍(首推空樹、增量遠端舊值..頂端),講一句;錯誤文字丟掉。
 pp_block_range_for() {
   _PP_BR="$(pp_range_for "$1" "$2")"
   [[ "$3" == refs/heads/* ]] || return 0
@@ -80,35 +80,36 @@ pp_block_range_for() {
   if [[ "$pr_rc" -eq 0 && "$_out" =~ ^[0-9a-f]{40}([0-9a-f]{24})?\.\.[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
     _PP_BR="$_out"
   elif [[ "${4:-}" != quiet ]]; then
-    echo "推送範圍的起點沒算出來,照舊用原本的範圍比(新分支首推從空樹、一般增量從遠端舊值;會擋的閘這次可能多看主線帶進來的改動;更新 lumos 之後再推就會用真起點)。" >&2
+    echo "推送範圍的起點沒算出來(lumos push-range 出錯或逾時),照舊用原本的範圍比(新分支首推從空樹、一般增量從遠端舊值;會擋的閘這次可能多看主線帶進來的改動)。" >&2
   fi
 }
 
 # 回傳碼 128 以上是被訊號殺掉(多半是 Ctrl-C)——那不是工具錯誤,不能當成放行或擋下往下跑:整支掛鉤以那個回傳碼停下
 # (推送閘接漂移檢查代碼審 r2 架構對齊席:原本只有漂移那道會停)。$1=回傳碼 $2=閘名。
 # ── 判斷點之前要接 pp_stop_if_signaled 的呼叫(列舉,不逐行;t_prepush_interrupt_stops_every_gate 照這份逐支驗)──
-# 格式:中斷就停:<假 lumos 認的子命令>|<被中斷時印的閘名>|<哪一支呼叫>。12 道閘裡的 11 支 lumos 呼叫(簽名檔沒提交那道是 git)、
-# 推送範圍起點兩處。(代碼審判定的版本探測是讀檔找字樣,不執行 lumos,不在清單上。)
-# 中斷就停:anchor|裁判簽名檢查(anchor verify)|裁判簽名 anchor verify
+# 格式:中斷就停:<假 lumos 認的子命令>|<被中斷時印的閘名>|<哪一支呼叫>。握手一支、12 道閘裡的 11 支 lumos 呼叫(簽名檔沒提交那道是 git)、
+# 推送範圍起點兩處、判斷點的彙總一支。閘的中文名跟 scripts/lumos 的 _PUSH_GATES 一字不差(t_push_gates_table_matches_hook 守)。
+# 中斷就停:hook-api|掛鉤介面版本(hook-api)|推送一開始的握手 hook-api
+# 中斷就停:anchor|裁判簽名|裁判簽名 anchor verify
 # 中斷就停:push-range|推送範圍起點(push-range)|這次推送改到哪些檔(pp_touched_file 裡的 push-range)
-# 中斷就停:doctor|圖譜健檢(doctor)|圖譜健檢 doctor --ci
+# 中斷就停:doctor|圖譜健檢|圖譜健檢 doctor --ci
 # 中斷就停:push-range|推送範圍起點(push-range)|逐 ref 會擋的範圍(pp_block_range_for 裡的 push-range)
-# 中斷就停:home|每支檔有家檢查|每支檔有家 home check
-# 中斷就停:note-shape|筆記形狀擋|筆記形狀擋 note-shape
-# 中斷就停:spec-gate|雙向門放行檢查(spec-gate)|雙向門放行 spec-gate --push-check
-# 中斷就停:code-loop|code-loop check|代碼審判定 code-loop check
-# 中斷就停:code-loop|安全證據判定(--security-only)|推 tag 時的安全證據判定 code-loop check --security-only
-# 中斷就停:drift|存量漂移檢查|存量漂移 drift check
+# 中斷就停:home|每支檔有家|每支檔有家 home check
+# 中斷就停:note-shape|筆記形狀|筆記形狀擋 note-shape
+# 中斷就停:spec-gate|規格閘|雙向門放行 spec-gate --push-check
+# 中斷就停:code-loop|代碼審判定|代碼審判定 code-loop check
+# 中斷就停:code-loop|代碼審判定|推 tag 時的安全證據判定 code-loop check --security-only
+# 中斷就停:drift|存量漂移|存量漂移 drift check
 # 中斷就停:room-guard|Room 守衛|Room 守衛 room-guard
 # 中斷就停:secret-scan|秘密掃描|推送前掃秘密 secret-scan
-# 中斷就停:contract-diff|介面契約差異閘|推送前比介面契約 contract-diff
-# 中斷就停:note-audit|回頭重讀檢查|回頭重讀(帶 --gate 的那一支)
+# 中斷就停:contract-diff|介面契約差異|推送前比介面契約 contract-diff
+# 中斷就停:note-audit|回頭重讀|回頭重讀(帶 --gate 的那一支)
+# 中斷就停:push-summary|推送彙總(push-summary)|判斷點的彙總 push-summary(不擋時印完會往下跑全套,所以被中斷要停)
 # 刻意不接的(被中斷時它們本來就走放行,不會把擋下變成放行;中斷照樣由下一支清單上的呼叫或下面 INT/TERM 的陷阱接住):
 # 中斷不停:loop escape --auto(逃逸自動記帳)|盡力而為、後面接 || true,記帳失敗不能變成擋推送的理由
 # 中斷不停:test-layers(該補哪層測試)|只提醒、恆不影響回傳碼
 # 中斷不停:bound-tests --advisory(低風險合約測試提醒)|只提醒不擋,紅了也照推
 # 中斷不停:pitfalls(分級與命中清單)|管線與 || true 裡的呼叫,算不出來時下一道代碼審判定會自己重算
-# 中斷不停:push-summary(彙總)|它之後一律 exit 1,被中斷也不會變成放行
 pp_stop_if_signaled() {
   if [[ "$1" -ge 128 ]]; then
     echo "$2被中斷(rc=$1),推送停下,後面的檢查不跑。" >&2
@@ -119,19 +120,38 @@ pp_stop_if_signaled() {
 # ★擋下改成記下★(Projects/推送前一次列出全部擋下原因_計劃〈做法〉1):全套測試之前的 12 道閘擋下時不再 exit 1,改叫這一支、
 # 照原樣印完該道的說明後繼續下一道;全部跑完在判斷點統一 exit 1(承襲 pre-commit 的 Gate L 寫法)。
 # ★擋不擋只看記憶體裡的兩個純量★:先設旗標與筆數,才追加暫存檔;追加失敗(磁碟滿、暫存目錄被刪)不影響擋下,
-# 暫存檔只拿來印彙總。純量不用陣列:bash 3.2 搭 set -u 展開空陣列會出錯。$1=閘名 $2=ref 或空 $3=一句原因(寫死的,不放工具輸出)
+# 暫存檔只拿來印彙總。純量不用陣列:bash 3.2 搭 set -u 展開空陣列會出錯。$1=閘名 $2=ref 或空 $3=一句原因
 # $4=重查指令:那道閘剛才實際跑的那一條(各閘的範圍不同,不能共用一個範圍;--repo 與只活在這次推送的暫存檔旗標不寫)。
+# ★擋下檔(blocks)一行四欄★(Projects/拆掉推送掛鉤配舊版lumos的相容_計劃〈範圍〉1):狀態<tab>閘名<tab>ref<tab>一句。
+# 狀態只有 blocked(擋)、passed(沒擋)、skipped(這次沒檢查);lumos push-summary 讀它印彙總,閘名與中文名的對照只在 lumos 的 _PUSH_GATES。
+# 第四欄「一句」:寫死的一句人話(不放工具輸出);唯一例外是閘名 code-loop 的 blocked 行寫擋下種類(LUMOS-BLOCKS: 列的 bound_tests 這類,
+# 解析不出寫空字串),由 lumos 用 _CL_KIND_SAY 翻成句子——句子只在 lumos 一處,掛鉤不存句子表。
 _PP_BLOCKED=0
 _PP_NBLK=0
 _PP_FIRST_NEXT=""   # 第一筆擋下那道閘的重查指令,全部閘判完印成掛鉤輸出的最後一行(之後 git 還會印自己的 failed to push 那行,那行改不了)
+# 逐 ref 跑的九道閘(12 道扣掉迴圈外的裁判簽名、簽名檔沒提交、圖譜健檢);某個 ref 整段沒跑時一次各記一筆 skipped
+_PP_REF_GATES="home note-shape spec-gate code-loop drift room-guard secret-scan contract-diff reread"
 pp_record_block() {
   _PP_BLOCKED=1
   _PP_NBLK=$((_PP_NBLK + 1))
   [[ "$_PP_NBLK" -gt 1 ]] || _PP_FIRST_NEXT="${4:-}"
   local _g="${1//[$'\t\n']/ }" _r="${2//[$'\t\n']/ }" _w="${3//[$'\t\n']/ }"
-  [[ -n "$_r" ]] || _r="-"   # 空欄寫 -:用 tab 當分隔讀回時,連續兩個 tab 會被合成一個(/bin/bash 3.2.57 實測)
+  [[ -n "$_r" ]] || _r="-"   # 空 ref 寫 -(跟彙總讀回的寫法一致)
   # 重導向包成一組:2>/dev/null 寫在 >> 後面時,開檔失敗的訊息在 stderr 被導走之前就印出來了(代碼審 r1 邊界席,/bin/bash 3.2 實測)
-  { printf '%s\t%s\t%s\n' "$_g" "$_r" "$_w" >> "$_PP_TMP/blocks"; } 2>/dev/null || true
+  { printf 'blocked\t%s\t%s\t%s\n' "$_g" "$_r" "$_w" >> "$_PP_TMP/blocks"; } 2>/dev/null || true
+}
+# 沒擋、這次沒檢查也記一筆(給彙總列「其他閘」):$1=閘名 $2=ref 或空 $3=狀態(只收 passed、skipped,其他值不寫) $4=一句。
+# ★只寫檔、不動 _PP_BLOCKED 與 _PP_NBLK★:擋不擋照舊只看那兩個純量。寫檔失敗照 pp_record_block 靜默。
+pp_record_gate() {
+  case "${3:-}" in passed|skipped) ;; *) return 0 ;; esac
+  local _g="${1//[$'\t\n']/ }" _r="${2//[$'\t\n']/ }" _w="${4//[$'\t\n']/ }"
+  [[ -n "$_r" ]] || _r="-"
+  { printf '%s\t%s\t%s\t%s\n' "$3" "$_g" "$_r" "$_w" >> "$_PP_TMP/blocks"; } 2>/dev/null || true
+}
+# 某個 ref 的九道閘一次各記一筆 skipped:$1=ref $2=一句(為什麼沒跑)
+pp_record_ref_gates_skipped() {
+  local _g
+  for _g in $_PP_REF_GATES; do pp_record_gate "$_g" "$1" skipped "$2"; done
 }
 
 # 給人照抄的指令裡的一個參數:只含安全字元照原樣,其他整段包單引號。不用 printf %q:/bin/bash 3.2 在非 UTF-8 語系會把中文逐位元組跳脫成亂碼。
@@ -142,44 +162,6 @@ pp_q() {
       printf "'%s'" "$_s"
       ;;
     *) printf '%s' "$1" ;;
-  esac
-}
-
-# push-summary 回非零或不存在(舊版 lumos)時的簡版彙總:觀測失效不得改變擋下,這裡印完照樣 exit 1。
-pp_plain_summary() {
-  local _g _r _w _n=0 _gates=" " _m=0 _lines=""
-  if [[ -r "$_PP_TMP/blocks" ]]; then
-    while IFS=$'\t' read -r _g _r _w; do
-      [[ -n "$_g" ]] || continue
-      _n=$((_n + 1))
-      case "$_gates" in *" $_g "*) ;; *) _gates="$_gates$_g "; _m=$((_m + 1)) ;; esac
-      [[ "$_r" == "-" || "$_PP_NREFS" -le 1 ]] && _r="" || _r=" [$_r]"
-      _lines="$_lines  $_n. $_g$_r:$_w
-"
-    done < "$_PP_TMP/blocks"
-  fi
-  {
-    echo ""
-    echo "══ 這次推送共有 $_PP_NBLK 筆擋下($_m 道閘)══ 簡版彙總(這個 repo 的 lumos 沒能印彙總,多半是舊版)"
-    case "$_gates" in *" anchor "*) echo "裁判檔沒簽名:代碼審與雙向門放行這次跑的測試用的是沒簽名的測試檔,它們的綠燈不算數;簽名後重推會重跑" ;; esac
-    printf '%s' "$_lines"
-    [[ "$_n" -lt "$_PP_NBLK" ]] && echo "  共 $_PP_NBLK 筆擋下,其中有 $((_PP_NBLK - _n)) 筆的原因沒寫進暫存檔,細節看上面各段。"
-    echo "每一道怎麼處理看上面那一段;全套測試這次沒跑(便宜的閘先擋下了),修好之後重推會再從頭跑一次。"
-  } >&2
-}
-
-# 代碼審判定 rc1 時,LUMOS-BLOCKS: 行裡每個種類各記一筆的原因(對照表寫死;查不到用通用句)。
-# ★種類要跟 scripts/lumos 判定會產生的 reason_kind 一樣多、一樣名★(t_prepush_cl_reason_table_matches_lumos 雙向守):
-# 句子只有這一份——掛鉤要能配舊版 lumos 跑,所以不向 lumos 要。
-pp_cl_reason() {
-  case "$1" in
-    bound_tests) echo "受波及合約的測試沒過(或證不出跑過)" ;;
-    dispositions) echo "棧別檢核題表態不完整" ;;
-    lint_new) echo "這次改動帶進了新的告警" ;;
-    review) echo "高風險改動沒有有效的代碼審留痕" ;;
-    security_evidence) echo "資安護欄的證據不合格(或判不清)" ;;
-    android_e2e) echo "Android 端到端驗收沒過、沒紀錄(或判不清)" ;;
-    *) echo "代碼審判定擋下(細節在上面)" ;;
   esac
 }
 
@@ -394,6 +376,38 @@ else
   exit 1
 fi
 
+# ★推送一開始握手一次★(Projects/拆掉推送掛鉤配舊版lumos的相容_計劃〈範圍〉5):掛鉤來自主目錄(core.hooksPath 共用),scripts/lumos 是
+# 這個工作樹自己的,兩者會錯開。問 lumos「你支援的掛鉤介面是第幾版」,不夠新就整次擋下、不跑任何閘、不叫彙總、不記帳——
+# 不逐道判參數錯(舊 lumos 對不認得的旗標回 2,各閘會把 2 當成「這次沒檢查、放行」)。判法只看回傳碼與標準輸出第一行,不比錯誤字樣。
+# ★版本號要跟著改★:掛鉤要求 lumos 多認得一個旗標、多一支子指令、或擋下檔格式變了,同一個提交把這個數與 lumos 的 _HOOK_API_VERSION
+# 一起加一(t_prepush_hook_api_mismatch_blocks 驗兩個數相等;t_prepush_hook_api_flags_pinned 在掛鉤帶的旗標變了、版本沒變時紅)。
+_PP_HOOK_API_MIN=1
+ha_rc=0
+_ha_out="$("$PY" "$GRAPHCTL" hook-api 2>/dev/null)" || ha_rc=$?
+pp_stop_if_signaled "$ha_rc" "掛鉤介面版本(hook-api)"
+# Windows 的 Python 印 \r\n:先去 \r(跟上面讀 python-path 同一個寫法),只看第一行
+_ha_first="$(printf '%s\n' "$_ha_out" | tr -d '\r' | head -n 1)"
+_ha_ok=0
+if [[ "$ha_rc" -eq 0 && "$_ha_first" =~ ^LUMOS-HOOK-API:\ ([0-9]{1,9})$ ]]; then
+  [[ $((10#${BASH_REMATCH[1]})) -ge "$_PP_HOOK_API_MIN" ]] && _ha_ok=1
+fi
+if [[ "$_ha_ok" -ne 1 ]]; then
+  if [[ "$ha_rc" -eq 0 || "$ha_rc" -eq 2 ]]; then
+    # 回 2 是舊 lumos 不認得這支子指令;回 0 但格式不對或版本太小也是對不上
+    _ha_show="${_ha_first//[[:cntrl:]]/}"
+    _ha_show="${_ha_show:0:120}"
+    [[ -n "$_ha_show" ]] || _ha_show="沒有輸出"
+    {
+      echo "擋下:這個工作樹的 lumos 跟推送掛鉤版本對不上(掛鉤要掛鉤介面第 $_PP_HOOK_API_MIN 版以上;lumos hook-api 離開碼 $ha_rc,輸出:$_ha_show)。"
+      echo "工具鏈本 repo 的工作樹:scripts/lumos 是分支上的那一份,先把這個分支合上最新主線再推;消費專案:跑 lumos update 讓 scripts/lumos 跟掛鉤一起更新。確定要先推,用 git push --no-verify(要先問人,本機不留痕、CI 會標紅)。"
+    } >&2
+  else
+    # 其他非零:lumos 自己跑壞(例如分支上的 scripts/lumos 有語法錯),不說成版本對不上
+    echo "擋下:lumos 跑不起來(lumos hook-api 離開碼 $ha_rc);先單獨跑 python3 scripts/lumos hook-api 看錯誤。" >&2
+  fi
+  exit 1
+fi
+
 # ★同一次推送的事件要串得起來★(#19 S6):這支是逐 ref 迴圈,而錨點與健檢跑在迴圈外面
 # ——「當下的 commit」對整支層級的閘沒有唯一答案(同次推多個 ref、推的不是目前 checkout 的 ref、
 # detached HEAD 或推 tag,盲取 HEAD 都會歸錯)。所以整支層級的事件改用這個一次性識別碼,
@@ -414,7 +428,7 @@ done
 # 維持「非零就擋」(回 2 的工具錯誤也擋),只有 128 以上照中斷停下。
 av_rc=0
 "$PY" "$GRAPHCTL" anchor verify || av_rc=$?
-pp_stop_if_signaled "$av_rc" "裁判簽名檢查(anchor verify)"
+pp_stop_if_signaled "$av_rc" "裁判簽名"
 if [[ "$av_rc" -ne 0 ]]; then
   {
     echo ""
@@ -430,6 +444,8 @@ if [[ "$av_rc" -ne 0 ]]; then
     echo ""
   } >&2
   pp_record_block anchor "" "裁判檔(測試程式、掛鉤)跟登記過的版本不一樣,沒簽名" "lumos anchor verify"
+else
+  pp_record_gate anchor "" passed "離開碼 0"
 fi
 
 # ★簽名檔要跟著推★(2026-09-06 實際被 CI 咬到):上面那道拿的是「工作目錄現在的樣子」,
@@ -448,6 +464,10 @@ if [[ -f "$REPO_ROOT/$_BASELINE" ]] && ! git -C "$REPO_ROOT" diff --quiet -- "$_
     echo ""
   } >&2
   pp_record_block anchor-baseline "" "簽名檔改過了但沒提交" "git add $_BASELINE && git commit -m \"gov: 錨點簽名\""
+elif [[ -f "$REPO_ROOT/$_BASELINE" ]]; then
+  pp_record_gate anchor-baseline "" passed "簽名檔跟提交的一樣"
+else
+  pp_record_gate anchor-baseline "" skipped "沒有簽名檔"
 fi
 
 # ══ 閘的順序(2026-09-06 全 repo 審視 #12 重排)══
@@ -461,22 +481,29 @@ fi
 # 圖譜健康(只在 vault 存在時跑)
 # ★2026-09-06 重排:原本這段在最後面,而且「沒有 vault 就 exit 0」會直接結束整支 hook。
 #   現在它排在全套測試之前,那個 exit 0 會把後面的測試閘一起跳掉——所以改成只跳過這一段。
+# ★判法要跟 scripts/lumos 的 _vault_in 同一套★(docs/*-knowledge、docs/knowledge,或根目錄本身就是知識庫:有 MOC/ 加 Verification/ 或 Systems/)。
+# 兩份各寫一次、不為了共用多開一次 python(每次推送約 1.2 秒);分岔了由 t_prepush_standalone_vault_runs_gates 實跑掛鉤抓(根目錄型知識庫的專案
+# 推一個分支,圖譜健檢與規格閘都要被叫)。見 [[Projects/拆掉推送掛鉤配舊版lumos的相容_計劃]]〈範圍〉1。
 have_vault=0
 for d in docs/*-knowledge docs/knowledge; do
   [[ -d "$d" ]] && have_vault=1 && break
 done
+if [[ $have_vault -eq 0 && -d MOC && ( -d Verification || -d Systems ) ]]; then
+  have_vault=1
+fi
 tf_rc=0
 _TOUCHED_F="$(pp_touched_file)" || tf_rc=$?
 pp_stop_if_signaled "$tf_rc" "推送範圍起點(push-range)"
-_DOCTOR_ARGS=(doctor --ci)
-# 每段只列前幾條(結束碼照 --ci):全列會讓推送輸出八成是健檢,被擋的原因埋在後面(Issues/推送輸出被健檢全列洗版);CI 不帶、照舊全列。
-# 舊版工具不認得這個旗標會回參數錯、被當成健檢擋下,所以先讀檔找旗標字樣(探法同 --security-only)
-grep -q -- '"--capped"' "$GRAPHCTL" 2>/dev/null && _DOCTOR_ARGS+=(--capped)
+# 每段只列前幾條(--capped,結束碼照 --ci):全列會讓推送輸出八成是健檢,被擋的原因埋在後面(Issues/推送輸出被健檢全列洗版);CI 不帶、照舊全列。
+_DOCTOR_ARGS=(doctor --ci --capped)
 [[ -n "$_TOUCHED_F" ]] && _DOCTOR_ARGS+=(--touched-from "$_TOUCHED_F")
 dc_rc=0
 if [[ $have_vault -eq 1 ]]; then
   "$PY" "$GRAPHCTL" "${_DOCTOR_ARGS[@]}" || dc_rc=$?
-  pp_stop_if_signaled "$dc_rc" "圖譜健檢(doctor)"
+  pp_stop_if_signaled "$dc_rc" "圖譜健檢"
+  [[ "$dc_rc" -ne 0 ]] || pp_record_gate doctor "" passed "離開碼 0"
+else
+  pp_record_gate doctor "" skipped "沒有知識庫"
 fi
 if [[ "$dc_rc" -ne 0 ]]; then
   {
@@ -490,7 +517,7 @@ if [[ "$dc_rc" -ne 0 ]]; then
     echo "  3. 真的要先推 → git push --no-verify(推 main 或開了 PR 才有 CI 跑全套,紅了會看到)"
     echo ""
   } >&2
-  pp_record_block doctor "" "知識庫健康檢查發現問題" "lumos doctor --ci"
+  pp_record_block doctor "" "知識庫健康檢查發現問題" "lumos doctor --ci --capped"
 fi
 
 
@@ -514,24 +541,6 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
   read -r _ _lsha _ _ <<< "$_ppl"
   [[ "$_lsha" == "$_ZERO" ]] || _PP_NREFS=$((_PP_NREFS + 1))
 done
-# 新舊版本混用(計劃〈做法〉6):掛鉤與 scripts/lumos 分開複製,版本會錯開。lumos 原始碼裡沒有 "--keep-going" 字樣就不帶
-# (舊版回 2 會被當成放行)、也不讀 LUMOS-BLOCKS: 行,代碼審那一道 rc1 時照舊記一筆。探法跟下面探 --shard、--suite、--graph
-# 同一種:讀檔找旗標字樣,不執行對方(代碼審 r1 架構對齊席)。
-_CL_KG=0
-grep -q -- '"--keep-going"' "$GRAPHCTL" 2>/dev/null && _CL_KG=1
-# pitfalls 認不認得 --pushed-ref(同一種探法;找 pitfalls 專屬的 dest 字樣,別的命令也有 --pushed-ref):舊版不帶,
-# 免得 argparse 拒絕、整份 pf_json 變空,連高風險提醒等一起不見
-_PF_PR=0
-grep -q -- 'dest="pf_pushed_ref"' "$GRAPHCTL" 2>/dev/null && _PF_PR=1
-# spec-gate --push-check 認不認得 --push-remote/--pushed-ref(同一種探法;找 spec-gate 專屬的 dest 字樣):認得才帶,選擇點那一道用
-# _push_range_start 算改到的行的起點;舊版不帶(argparse 會拒絕不認得的參數,整道規格閘就沒跑),只用推送範圍本身
-# (Projects/改動選擇點都要有需求守住_計劃 範圍 4 接線)
-_SG_PR=0
-grep -q -- 'dest="sg_push_remote"' "$GRAPHCTL" 2>/dev/null && grep -q -- 'dest="sg_pushed_ref"' "$GRAPHCTL" 2>/dev/null && _SG_PR=1
-# code-loop check 認得 --push-old 才傳(舊版 lumos 不認得會整道失敗):合併提交認合進來那一側拿推送前的遠端舊值比第一個母,
-# 不拿 _brange 的起點(合過主線的一般增量推送起點是主線分岔點;Projects/代碼審收尾順序_計劃 範圍 1、代碼審 r2 正確性 F1)
-_CL_PO=0
-grep -q -- 'dest="cl_push_old"' "$GRAPHCTL" 2>/dev/null && _CL_PO=1
 for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
   read -r _lref _lsha _rref _rsha <<< "$_ppl"
   # 刪除遠端 ref(local_sha 全零)→ 無代碼推送,跳過
@@ -539,7 +548,11 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
   # 推導檢查範圍(同一套推導另一個使用者是上面的圖譜健康那一段,所以抽成函式——
   # 兩處各寫一份的話,哪天保守兜底改了只改一邊,擋的範圍就會兩邊不一致)
   _range="$(pp_range_for "$_rsha" "$_lsha")"
-  [[ -z "$_EMPTY_TREE" ]] && continue   # 連空樹都算不出=git 環境壞,advisory 放行
+  # 連空樹都算不出=git 環境壞,advisory 放行;這個 ref 的九道各記一筆這次沒檢查(彙總才不會標成沒留下結果)
+  if [[ -z "$_EMPTY_TREE" ]]; then
+    pp_record_ref_gates_skipped "$_rref" "算不出空樹"
+    continue
+  fi
   # 會擋或決定擋不擋的那幾步(波及計算、分級、雙向門放行、code-loop check、逃逸記帳)用 _brange:推分支時是 push-range 算的起點
   # (新分支首推與合過主線是分岔點、一般增量是遠端舊值),遠端舊值找不到與推標籤跟 _range 一樣;只提醒的(標籤路徑的風險提醒、受波及合約測試提醒、測試分層建議)照舊 _range,寧可多掃
   pp_block_range_for "$_rsha" "$_lsha" "$_rref"
@@ -568,7 +581,7 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
   if [[ -n "$_hrange" ]]; then
     nh_rc=0
     "$PY" "$GRAPHCTL" home check --diff "$_hrange" --repo "$REPO_ROOT" || nh_rc=$?
-    pp_stop_if_signaled "$nh_rc" "每支檔有家檢查"
+    pp_stop_if_signaled "$nh_rc" "每支檔有家"
     if [[ "$nh_rc" -eq 1 ]]; then
       {
         echo ""
@@ -576,11 +589,16 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
         echo ""
       } >&2
       pp_record_block home "$_rref" "有程式檔沒有家,或說明寫進了別人的家" "lumos home check --diff $_hrange"
+    elif [[ "$nh_rc" -eq 0 ]]; then
+      pp_record_gate home "$_rref" passed "離開碼 0"
+    else
+      echo "每支檔有家這次沒檢查(離開碼 $nh_rc),放行。" >&2
+      pp_record_gate home "$_rref" skipped "離開碼 $nh_rc"
     fi
     # 筆記形狀擋(Projects/筆記形狀擋_計劃):同一段範圍再查一次,接住 --no-verify 跳過提交前那道的;範圍算法同上(不用空樹兜底)
     ns_rc=0
     "$PY" "$GRAPHCTL" note-shape --diff "$_hrange" --repo "$REPO_ROOT" || ns_rc=$?
-    pp_stop_if_signaled "$ns_rc" "筆記形狀擋"
+    pp_stop_if_signaled "$ns_rc" "筆記形狀"
     if [[ "$ns_rc" -eq 1 ]]; then
       {
         echo ""
@@ -588,13 +606,19 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
         echo ""
       } >&2
       pp_record_block note-shape "$_rref" "筆記形狀不合(行號引用、沒帶來源的現況描述、指不到的測試名)" "lumos note-shape --diff $_hrange"
+    elif [[ "$ns_rc" -eq 0 ]]; then
+      pp_record_gate note-shape "$_rref" passed "離開碼 0"
+    else
+      echo "筆記形狀這次沒檢查(離開碼 $ns_rc),放行。" >&2
+      pp_record_gate note-shape "$_rref" skipped "離開碼 $ns_rc"
     fi
+  else
+    pp_record_gate home "$_rref" skipped "範圍是空的"
+    pp_record_gate note-shape "$_rref" skipped "範圍是空的"
   fi
 
   impact_once "$_brange"
-  _pf_extra=()
-  [[ "$_PF_PR" -eq 1 ]] && _pf_extra=(--pushed-ref "$_rref")
-  pf_json="$("$PY" "$GRAPHCTL" pitfalls --diff "$_brange" --no-lint --json --repo "$REPO_ROOT" ${_pf_extra+"${_pf_extra[@]}"} 2>/dev/null || true)"
+  pf_json="$("$PY" "$GRAPHCTL" pitfalls --diff "$_brange" --no-lint --json --repo "$REPO_ROOT" --pushed-ref "$_rref" 2>/dev/null || true)"
   _tier_high=0
   printf '%s' "$pf_json" | grep -q '"tier": *"high"' && _tier_high=1
   _SUITE_SEEN=1
@@ -619,11 +643,13 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
   _sg_out="$_PP_TMP/sg-$RANDOM.log"
   # tee:一邊即時印到 stderr(r1 併發席:先存檔跑完才印,人會以為卡住去 Ctrl-C)、一邊留一份給下面認 light 用;rc 取管線第一段
   # tee 寫不進留底檔(暫存目錄被刪)時只丟它自己的錯誤訊息,輸出照樣印(跟 pp_record_block 同一族:暫存檔寫不進去不印雜訊)
-  _sg_extra=()
-  [[ "$_SG_PR" -eq 1 ]] && _sg_extra=(--push-remote "$_PP_REMOTE" --pushed-ref "$_rref")
-  "$PY" "$GRAPHCTL" spec-gate --push-check "$_brange" --repo "$REPO_ROOT" ${_sg_extra+"${_sg_extra[@]}"} 2>&1 | tee "$_sg_out" >&2 2>/dev/null
-  sg_rc="${PIPESTATUS[0]}"
-  pp_stop_if_signaled "$sg_rc" "雙向門放行檢查(spec-gate)"
+  # --push-remote/--pushed-ref:選擇點那一道用 _push_range_start 算改到的行的起點(Projects/改動選擇點都要有需求守住_計劃 範圍 4 接線)。
+  # 沒有知識庫就不叫(跟圖譜健檢同一個判法;叫了它會回 2,被印成工具錯誤),記一筆這次沒檢查。
+  if [[ $have_vault -eq 1 ]]; then
+    "$PY" "$GRAPHCTL" spec-gate --push-check "$_brange" --repo "$REPO_ROOT" --push-remote "$_PP_REMOTE" --pushed-ref "$_rref" 2>&1 | tee "$_sg_out" >&2 2>/dev/null
+    sg_rc="${PIPESTATUS[0]}"
+    pp_stop_if_signaled "$sg_rc" "規格閘"
+  fi
   # push-check 判成 light(它才有圖譜、才知道計劃風險低與小改動閘過):改到程式檔也不跑全套,
   # 只跑文件子集 + 原始碼提到「改到的函式/子命令/檔名」的測試;全套由 PR 的 CI 跑(推 main 時由主線的 CI 跑)。
   # ★還要 pitfalls 說 light_ok★(r1 資安席):小改動閘的擴散只查程式檔,測試檔/skills/workflow 這種既不是文件也不是程式的
@@ -631,7 +657,7 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
   # _down 記的是「從全套改成 light 的原因」:spec_light=push-check 判 light(原本就算 light,不印降級那行);
   # feature_branch=推功能分支(這條才設 _SUITE_BRANCH_DOWN、印降級那行)。
   # 推功能分支本機不跑全套(Projects/推送只跑受影響測試_計劃 做法 2):lumos 明確說「不是推主線」而且「範圍算得出來」才降;
-  # pf_json 空、舊版沒欄位、推主線或標籤、算不出範圍一律照全套。刻意不受 light_ok 約束(改到測試檔、守衛檔也降):
+  # pf_json 空、沒有這兩個欄位、推主線或標籤、算不出範圍一律照全套。刻意不受 light_ok 約束(改到測試檔、守衛檔也降):
   # 全套由 PR 的 CI 跑(PR 事件一律全套),合併前等 PR 頭提交綠。原本就判 light 的不算降級(不印降級那行,計劃 S6)。
   _down=""
   if [[ "$_suite_this" == "full" ]]; then
@@ -650,11 +676,18 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
     printf '%s' "$pf_json" | grep -q '"autoloop_full": *true' && _AUTOLOOP_FULL=1
   fi
   case "$_suite_this" in full) _SUITE_FULL=1 ;; light) _SUITE_LIGHT=1 ;; esac
-  if [[ "$sg_rc" -eq 1 ]]; then
+  if [[ $have_vault -ne 1 ]]; then
+    pp_record_gate spec-gate "$_rref" skipped "沒有知識庫"
+  elif [[ "$sg_rc" -eq 1 ]]; then
     echo "" >&2
     # 通用文案(計劃依據來源必填_計劃 範圍 2):擋下的原因不只條款測試(還有預期值表簽核、新計劃的〈依據來源〉),各條原因由 push-check 自己印
     echo "推送前規格閘擋下,原因見上面列的每一條。" >&2
-    pp_record_block spec-gate "$_rref" "推送前規格閘擋下(原因見 push-check 列的每一條)" "lumos spec-gate --push-check $_brange"
+    pp_record_block spec-gate "$_rref" "推送前規格閘擋下(原因見 push-check 列的每一條)" "lumos spec-gate --push-check $_brange --push-remote $(pp_q "$_PP_REMOTE") --pushed-ref $(pp_q "$_rref")"
+  elif [[ "$sg_rc" -eq 0 ]]; then
+    pp_record_gate spec-gate "$_rref" passed "離開碼 0"
+  else
+    echo "規格閘這次沒檢查(離開碼 $sg_rc),放行。" >&2
+    pp_record_gate spec-gate "$_rref" skipped "離開碼 $sg_rc"
   fi
   if [[ "$_rref" == refs/heads/* ]]; then
     _rbranch="${_rref#refs/heads/}"
@@ -664,14 +697,15 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
     # 低風險推送的受波及合約測試維持「只提醒不擋」(2026-09-07 全 repo 審視 #17 人裁);高風險不帶旗標,照擋
     # pitfalls 沒吐 JSON(暫時失敗)就不帶 advisory:讓 check 自己算 tier 決定擋不擋(r1 外家 finder f4/否決 f3)
     _ba=(); [[ -n "$pf_json" && "$_tier_high" -eq 0 ]] && _ba=(--bound-tests-advisory)
-    _kg=(); [[ "$_CL_KG" -eq 1 ]] && _kg=(--keep-going)
-    # 遠端舊值全零(新分支首推)或本機找不到時不傳,check 照舊拿 --diff 的起點
-    _po=(); [[ "$_CL_PO" -eq 1 && ! "$_rsha" =~ ^0+$ ]] && git cat-file -e "$_rsha" 2>/dev/null && _po=(--push-old "$_rsha")
-    _cl_next="lumos code-loop check --diff $_brange --at-sha $_lsha --branch $(pp_q "$_rbranch")${_po+ ${_po[*]}}${_ba+ ${_ba[*]}}${_kg+ ${_kg[*]}}"
+    # --push-old:合併提交認合進來那一側拿推送前的遠端舊值比第一個母,不拿 _brange 的起點(合過主線的一般增量推送起點是主線分岔點;
+    # Projects/代碼審收尾順序_計劃 範圍 1、代碼審 r2 正確性 F1)。遠端舊值全零(新分支首推)或本機找不到時不傳,check 照舊拿 --diff 的起點
+    _po=(); [[ ! "$_rsha" =~ ^0+$ ]] && git cat-file -e "$_rsha" 2>/dev/null && _po=(--push-old "$_rsha")
+    # --keep-going:一次列出全部擋下,最後一行 LUMOS-BLOCKS: 列擋下種類給掛鉤讀(Projects/推送前一次列出全部擋下原因_計劃〈做法〉5)
+    _cl_next="lumos code-loop check --diff $_brange --at-sha $_lsha --branch $(pp_q "$_rbranch")${_po+ ${_po[*]}}${_ba+ ${_ba[*]}} --keep-going"
     _cl_out="$("$PY" "$GRAPHCTL" code-loop check --diff "$_brange" --at-sha "$_lsha" --branch "$_rbranch" \
-      --repo "$REPO_ROOT" ${_po+"${_po[@]}"} ${_fj+"${_fj[@]}"} ${_ba+"${_ba[@]}"} ${_kg+"${_kg[@]}"} 2>&1)" || cl_rc=$?
-    pp_stop_if_signaled "$cl_rc" "code-loop check"
-    # 給掛鉤讀的那一行(--keep-going 才有):有多行取最後一行,從要印給人看的輸出裡濾掉
+      --repo "$REPO_ROOT" ${_po+"${_po[@]}"} ${_fj+"${_fj[@]}"} ${_ba+"${_ba[@]}"} --keep-going 2>&1)" || cl_rc=$?
+    pp_stop_if_signaled "$cl_rc" "代碼審判定"
+    # 給掛鉤讀的那一行:有多行取最後一行,從要印給人看的輸出裡濾掉
     _cl_bl="$(printf '%s\n' "$_cl_out" | grep '^LUMOS-BLOCKS:' | tail -n 1)"
     _cl_out="$(printf '%s\n' "$_cl_out" | grep -v '^LUMOS-BLOCKS:' || true)"
     if [[ "$cl_rc" -eq 1 ]]; then
@@ -696,57 +730,60 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
         echo "逃生路依上面 check 講的原因走:缺表態 → 先表態(上面的 dispositions 指令);高風險缺審查留痕 → 審過 lumos code-loop pass --loop <編號> --note、或刻意不審 lumos code-loop skip --note \"為什麼\";合約測試紅 → 修測試;新增告警 → 照上面的 lint-waive 指令或修掉;安全證據不合格 → 重收證據,真要先放行由使用者在核可鏈簽例外或 gate_setting(不准跳過檢查);Android 端到端驗收 → 照上面的指令跑驗收並提交紀錄,確定誤擋用上面印的那行 lumos android-e2e waive 放行(會記成人或 AI 放的;拿掉驗收設定、紀錄讀不懂這幾種不印,照上面說的處理),這一次整道先關掉 LUMOS_SKIP_ANDROID_E2E=1 git push(會留帳)。緊急硬推 git push --no-verify(本機不留痕,CI 會把這次推送標紅)"
         echo ""
       } >&2
-      # 記幾筆:rc1 時不論那一行在不在、解析出幾筆,至少一筆;每個種類各一筆(閘名都是 code-loop,閘數只算一道)
+      # 記幾筆:rc1 時不論那一行在不在、解析出幾筆,至少一筆;每個種類各一筆(閘名都是 code-loop,閘數只算一道)。
+      # 一句那欄寫擋下種類本身,句子由 lumos push-summary 查 _CL_KIND_SAY;解析不出種類寫空字串(彙總印通用句)
       _cl_n=0
-      if [[ "$_CL_KG" -eq 1 && -n "$_cl_bl" ]]; then
+      if [[ -n "$_cl_bl" ]]; then
         _cl_ks=()
         IFS=',' read -r -a _cl_ks <<< "${_cl_bl#LUMOS-BLOCKS:}"
         for _k in ${_cl_ks+"${_cl_ks[@]}"}; do
           _k="${_k// /}"
           [[ -n "$_k" ]] || continue
-          pp_record_block code-loop "$_rref" "$(pp_cl_reason "$_k")" "$_cl_next"
+          pp_record_block code-loop "$_rref" "$_k" "$_cl_next"
           _cl_n=$((_cl_n + 1))
         done
       fi
-      [[ "$_cl_n" -gt 0 ]] || pp_record_block code-loop "$_rref" "$(pp_cl_reason "")" "$_cl_next"
-    else
-      # rc=0(已收斂/已表態/skip):check 的提醒行(低風險合約測試紅、設定檔警告、表態閘小結)原樣給人看;rc≠0/1(異常,128 以上除外):fail-open 放行
+      [[ "$_cl_n" -gt 0 ]] || pp_record_block code-loop "$_rref" "" "$_cl_next"
+    elif [[ "$cl_rc" -eq 0 ]]; then
+      # rc=0(已收斂/已表態/skip):check 的提醒行(低風險合約測試紅、設定檔警告、表態閘小結)原樣給人看
       [ -n "$_cl_out" ] && { printf '%s\n' "$_cl_out" | grep -E "$_cl_ok_forward_re" >&2 || true; }
+      pp_record_gate code-loop "$_rref" passed "離開碼 0"
+    else
+      # rc≠0/1(工具錯誤或逾時,128 以上除外):fail-open 放行,講一句
+      echo "代碼審判定這次沒檢查(離開碼 $cl_rc),放行。" >&2
+      pp_record_gate code-loop "$_rref" skipped "離開碼 $cl_rc"
     fi
   else
     # 非分支 remote_ref(tag/其他 namespace):無 branch marker 通道,其他幾道一律 advisory(r2 外家 F7);
     # ★安全證據那一道照擋★(Projects/安全主張驗收閘_計劃〈四〉:推得出去的東西都判過,不只分支):只跑那一道,任何非 0 都當擋下
-    # (128 以上是被中斷,停下);舊版 lumos 沒有 --security-only 就不叫(探法同上面的 --keep-going:讀檔找旗標字樣),但講一句。
+    # (128 以上是被中斷,停下)。
     # ★回傳碼語意跟上面分支那條路相反,是刻意的★:分支路徑的 code-loop check 是「rc1 擋、其餘非 0 異常 fail-open 放行」(舊慣例,
     # 那裡有代碼審留痕與 CI 兜底);這裡只有安全證據一道,--security-only 自己保證判不清回 1,任何非 0 都不能當放行。
     # 同一次推送好幾個 tag 指同一個提交時只判一次、共用結果(判定只看提交、主線 tip 與日期,同一個提交答案相同);
     # 指不同提交的 tag 各判一次,省不了(每個提交的證據不同)。
-    if grep -q -- '"--security-only"' "$GRAPHCTL" 2>/dev/null; then
-      sec_rc=0
-      _sec_prev=""
-      case " $_sec_done " in *" $_lsha="*) _sec_prev="${_sec_done##* $_lsha=}"; _sec_prev="${_sec_prev%% *}" ;; esac
-      if [[ -n "$_sec_prev" ]]; then
-        sec_rc="$_sec_prev"
-        _sec_out="(同一個提交 ${_lsha:0:12} 這次推送已判過,沿用結果)"
-      else
-        _sec_out="$("$PY" "$GRAPHCTL" code-loop check --security-only --at-sha "$_lsha" --repo "$REPO_ROOT" 2>&1)" || sec_rc=$?
-        _sec_done="$_sec_done $_lsha=$sec_rc"
-      fi
-      pp_stop_if_signaled "$sec_rc" "安全證據判定(--security-only)"
-      if [[ "$sec_rc" -ne 0 ]]; then
-        {
-          echo ""
-          printf '%s\n' "$_sec_out"
-          echo ""
-          echo "逃生路:推的是 $_rref,安全證據那一道照樣判。重收證據;真要先放行由使用者在核可鏈簽例外或 gate_setting 降成只提醒(不准跳過檢查)。"
-          echo ""
-        } >&2
-        pp_record_block code-loop "$_rref" "$(pp_cl_reason security_evidence)" "lumos code-loop check --security-only --at-sha $_lsha"
-      else
-        [ -n "$_sec_out" ] && { printf '%s\n' "$_sec_out" | grep -E '提醒|安全證據|沿用結果' >&2 || true; }
-      fi
+    sec_rc=0
+    _sec_prev=""
+    case " $_sec_done " in *" $_lsha="*) _sec_prev="${_sec_done##* $_lsha=}"; _sec_prev="${_sec_prev%% *}" ;; esac
+    if [[ -n "$_sec_prev" ]]; then
+      sec_rc="$_sec_prev"
+      _sec_out="(同一個提交 ${_lsha:0:12} 這次推送已判過,沿用結果)"
     else
-      echo "提醒:這台機器的 lumos 太舊(沒有 code-loop check --security-only),推 $_rref 時安全證據那一道沒判;跑 lumos update 之後再推,CI 的 security_tag 工作會事後補判。" >&2
+      _sec_out="$("$PY" "$GRAPHCTL" code-loop check --security-only --at-sha "$_lsha" --repo "$REPO_ROOT" 2>&1)" || sec_rc=$?
+      _sec_done="$_sec_done $_lsha=$sec_rc"
+    fi
+    pp_stop_if_signaled "$sec_rc" "代碼審判定"
+    if [[ "$sec_rc" -ne 0 ]]; then
+      {
+        echo ""
+        printf '%s\n' "$_sec_out"
+        echo ""
+        echo "逃生路:推的是 $_rref,安全證據那一道照樣判。重收證據;真要先放行由使用者在核可鏈簽例外或 gate_setting 降成只提醒(不准跳過檢查)。"
+        echo ""
+      } >&2
+      pp_record_block code-loop "$_rref" security_evidence "lumos code-loop check --security-only --at-sha $_lsha"
+    else
+      [ -n "$_sec_out" ] && { printf '%s\n' "$_sec_out" | grep -E '提醒|安全證據|沿用結果' >&2 || true; }
+      pp_record_gate code-loop "$_rref" passed "離開碼 0"
     fi
     [[ "$_tier_high" -eq 1 ]] && echo "提醒:這次推的是 tag 不是分支,高風險檢查只提醒不擋(advisory)。" >&2
     if printf '%s' "$pf_json" | grep -q '"stack_questions_applicable": *{"'; then
@@ -769,14 +806,14 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
   # 模式由 lumos 讀被推送頂端提交的 .lumos/config.json(drift_check.gate,沒寫=block,2026-09-30 起):block 有要處理 rc1 → 擋;warn 只印 rc0;
   # off 它自己跳過。LUMOS_SKIP_DRIFT_CHECK=1 單次略過、淺層 clone 跳過,都由 lumos 記帳。每一筆的 lumos drift fix 修法由它印。
   # 回傳碼:1 → 擋;128 以上(被訊號殺掉,多半是 Ctrl-C)→ 整支掛鉤停下、不放行、不往下跑全套;
-  # 其他非零(工具錯誤、git 太慢逾時、舊版工具沒有 drift 子命令)→ 講一句「這次沒檢查」再放行,
+  # 其他非零(工具錯誤、git 太慢逾時)→ 講一句「這次沒檢查」再放行,
   # 跟每支檔有家、筆記形狀擋的「只認 rc1 擋」同一種處理(代碼審 r1 併發回滾席)。
   # 下面三道原樣交的遠端名與遠端 ref,重查指令照實帶上;遠端名可能是網址、ref 名可能帶 shell 特殊字元,要引號
   _push_args="--push-remote $(pp_q "$_PP_REMOTE") --pushed-ref $(pp_q "$_rref")"
   dr_rc=0
   "$PY" "$GRAPHCTL" drift check --diff "$_rsha..$_lsha" --push-remote "$_PP_REMOTE" --pushed-ref "$_rref" \
     --repo "$REPO_ROOT" || dr_rc=$?
-  pp_stop_if_signaled "$dr_rc" "存量漂移檢查"
+  pp_stop_if_signaled "$dr_rc" "存量漂移"
   if [[ "$dr_rc" -eq 1 ]]; then
     {
       echo ""
@@ -785,12 +822,15 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
     } >&2
     pp_record_block drift "$_rref" "圖譜裡有句子跟這次推送改過的狀態對不上(存量漂移)" "lumos drift check --diff $_rsha..$_lsha $_push_args"
   elif [[ "$dr_rc" -ne 0 ]]; then
-    echo "漂移檢查沒能跑完(工具錯誤或 git 太慢),這次沒檢查;CI 會再檢查一次。(上面如果印了「擋下:」,指的是這道檢查自己沒跑成,推送沒有被擋。)" >&2
+    echo "存量漂移這次沒檢查(離開碼 $dr_rc,工具錯誤或 git 太慢,沒能跑完),放行;CI 會再檢查一次。(上面如果印了「擋下:」,指的是這道檢查自己沒跑成,推送沒有被擋。)" >&2
+    pp_record_gate drift "$_rref" skipped "離開碼 $dr_rc"
+  else
+    pp_record_gate drift "$_rref" passed "離開碼 0"
   fi
   # Room 守衛(Projects/Room資料庫測試守衛_計劃〈做法〉6):Android 專案改了 Room 資料庫或 DAO 時,升級路徑、結構檔、升級測試、
   # 改到的 DAO 方法有沒有真 Room 測試。範圍照存量漂移那段原樣交 遠端舊值..本地頂端 加遠端名與遠端 ref,起點由 lumos 的
   # _push_range_start 算;分支與 tag 都跑;沒碰到 Room 的推送它自己安靜放行。模式讀被推頂端的 .lumos/config.json(room_guard.gate/dao)。
-  # 回傳碼:1 → 擋;128 以上 → 整支掛鉤停下;其他非零(含舊版 lumos 沒有這個子命令回 2)→ 講一句「這次沒檢查」再放行。CI 不接,回頭條件在 Systems/room-guard 的 REVISIT。
+  # 回傳碼:1 → 擋;128 以上 → 整支掛鉤停下;其他非零(工具錯誤、逾時)→ 講一句「這次沒檢查」再放行。CI 不接,回頭條件在 Systems/room-guard 的 REVISIT。
   rg_rc=0
   "$PY" "$GRAPHCTL" room-guard --diff "$_rsha..$_lsha" --push-remote "$_PP_REMOTE" --pushed-ref "$_rref" \
     --repo "$REPO_ROOT" || rg_rc=$?
@@ -803,7 +843,10 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
     } >&2
     pp_record_block room-guard "$_rref" "Room 資料庫升級或 DAO 測試有缺口(Room 守衛)" "lumos room-guard --diff $_rsha..$_lsha $_push_args"
   elif [[ "$rg_rc" -ne 0 ]]; then
-    echo "Room 守衛這次沒檢查(rc=$rg_rc),放行。" >&2
+    echo "Room 守衛這次沒檢查(離開碼 $rg_rc),放行。" >&2
+    pp_record_gate room-guard "$_rref" skipped "離開碼 $rg_rc"
+  else
+    pp_record_gate room-guard "$_rref" passed "離開碼 0"
   fi
   # 推送前掃秘密(Projects/秘密掃描與套件弱點接進推送前_計劃〈範圍〉2;家 Systems/secret-scan):專案開了 secret_scan.gate 時,用 gitleaks 掃
   # 這次第一次上這個遠端的提交。寫法比照上面 Room 守衛那一段;這裡在分支與 tag 分岔之後,兩條路是同一個呼叫、同一套回傳碼對映。
@@ -811,48 +854,44 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
   # 一支檔,同一次推送的幾個 ref 之間靠它傳掃完的頂端與用掉的秒數(時間上限是整次推送合計)。沒開的專案它自己安靜放行。
   # 它的訊息直接印在標準錯誤,這裡不接起來過濾。不把跳過整支掛鉤當出路。
   # 回傳碼:1 → 擋(有命中,或工具在卻證明不了掃完);128 以上 → 整支掛鉤停下;其他非零(3 是工具沒裝或太舊、2 是用法錯)→ 講一句「這次沒檢查」再放行。CI 不接。
-  # 新掛鉤配舊 lumos:先讀 lumos 檔找這支指令的註冊字樣,沒有就不叫;這時被推那一版的設定檔有這道閘的鍵才提醒一句(只是提示,判定不靠它)。
-  if grep -q -- 'add_parser("secret-scan"' "$GRAPHCTL" 2>/dev/null; then
-    ss_rc=0
-    "$PY" "$GRAPHCTL" secret-scan --diff "$_rsha..$_lsha" --push-remote "$_PP_REMOTE" --pushed-ref "$_rref" \
-      --push-state "$_PP_TMP/secret-scan-state.json" --repo "$REPO_ROOT" || ss_rc=$?
-    pp_stop_if_signaled "$ss_rc" "秘密掃描"
-    if [[ "$ss_rc" -eq 1 ]]; then
-      {
-        echo ""
-        echo "逃生:照上面的訊息處理(是真的鑰匙就把那筆提交從要推的歷史裡改寫掉、鑰匙換掉;是誤報就照那一筆底下的指令逐筆放行),再推;這一次整道略過就 LUMOS_SKIP_SECRET_SCAN=1 git push(會留帳);之後想先只提醒 → .lumos/config.json 的 secret_scan.gate 設成 warn(要等這個改動上了遠端主線才算數,救不了這一次)。"
-        echo ""
-      } >&2
-      pp_record_block secret-scan "$_rref" "要推的提交裡有秘密,或秘密掃描證明不了掃完(秘密掃描)" "lumos secret-scan --diff $_rsha..$_lsha $_push_args"
-    elif [[ "$ss_rc" -ne 0 ]]; then
-      echo "秘密掃描這次沒檢查(離開碼 $ss_rc),放行。" >&2
-    fi
-  elif git cat-file blob "$_lsha:.lumos/config.json" 2>/dev/null | grep -q -- '"secret_scan"'; then
-    echo "提醒:這台機器的 lumos 沒有 secret-scan(太舊,或這一版工具鏈把它拿掉了),這次沒掃秘密。" >&2
+  ss_rc=0
+  "$PY" "$GRAPHCTL" secret-scan --diff "$_rsha..$_lsha" --push-remote "$_PP_REMOTE" --pushed-ref "$_rref" \
+    --push-state "$_PP_TMP/secret-scan-state.json" --repo "$REPO_ROOT" || ss_rc=$?
+  pp_stop_if_signaled "$ss_rc" "秘密掃描"
+  if [[ "$ss_rc" -eq 1 ]]; then
+    {
+      echo ""
+      echo "逃生:照上面的訊息處理(是真的鑰匙就把那筆提交從要推的歷史裡改寫掉、鑰匙換掉;是誤報就照那一筆底下的指令逐筆放行),再推;這一次整道略過就 LUMOS_SKIP_SECRET_SCAN=1 git push(會留帳);之後想先只提醒 → .lumos/config.json 的 secret_scan.gate 設成 warn(要等這個改動上了遠端主線才算數,救不了這一次)。"
+      echo ""
+    } >&2
+    pp_record_block secret-scan "$_rref" "要推的提交裡有秘密,或秘密掃描證明不了掃完(秘密掃描)" "lumos secret-scan --diff $_rsha..$_lsha $_push_args"
+  elif [[ "$ss_rc" -ne 0 ]]; then
+    echo "秘密掃描這次沒檢查(離開碼 $ss_rc),放行。" >&2
+    pp_record_gate secret-scan "$_rref" skipped "離開碼 $ss_rc"
+  else
+    pp_record_gate secret-scan "$_rref" passed "離開碼 0"
   fi
   # 推送前比介面契約(Projects/CSharp介面契約差異閘_計劃〈範圍〉6;家 Systems/contract-diff):專案開了 contract_diff.gate 時,用 oasdiff 比
   # specs 列的 OpenAPI 3 文件在基準那一版與被推那一版之間有沒有破壞相容的改動。寫法照抄上面秘密掃描那一段:分支與 tag 同一個呼叫、
   # 遠端舊值與被推的那一筆原樣交出去(全零、本機找不到都不先濾);--push-state 是這次推送暫存資料夾裡的另一支檔,★不跟秘密掃描共用★
   # (秘密掃描那支的 tips 欄是「掃過的頂端」,共用會讓這道閘的頂端被秘密掃描當成掃過)。沒開的專案它自己安靜放行。
   # 回傳碼:1 → 擋(有破壞,或工具在卻證明不了比完);128 以上 → 整支掛鉤停下;其他非零(3 是工具沒裝或太舊、2 是用法錯)→ 講一句「這次沒檢查」再放行、不記帳。CI 不接。
-  # 新掛鉤配舊 lumos:先讀 lumos 檔找這支指令的註冊字樣,沒有就不叫;這時被推那一版的設定檔有這道閘的鍵才提醒一句(只是提示,判定不靠它)。
-  if grep -q -- 'add_parser("contract-diff"' "$GRAPHCTL" 2>/dev/null; then
-    cd_rc=0
-    "$PY" "$GRAPHCTL" contract-diff --diff "$_rsha..$_lsha" --push-remote "$_PP_REMOTE" --pushed-ref "$_rref" \
-      --push-state "$_PP_TMP/contract-diff-state.json" --repo "$REPO_ROOT" || cd_rc=$?
-    pp_stop_if_signaled "$cd_rc" "介面契約差異閘"
-    if [[ "$cd_rc" -eq 1 ]]; then
-      {
-        echo ""
-        echo "逃生:照上面的訊息處理(破壞是不小心的就把文件改回來;是刻意的就照那一筆底下的指令逐筆放行、留理由;沒比到的照每一支的原因修),再推;這一次整道略過就 LUMOS_SKIP_CONTRACT_DIFF=1 git push(會留帳);之後想先只提醒 → .lumos/config.json 的 contract_diff.gate 設成 warn(要等這個改動上了遠端主線才算數,救不了這一次)。"
-        echo ""
-      } >&2
-      pp_record_block contract-diff "$_rref" "介面文件有破壞相容的改動,或介面契約差異閘證明不了比完" "lumos contract-diff --diff $_rsha..$_lsha $_push_args"
-    elif [[ "$cd_rc" -ne 0 ]]; then
-      echo "介面契約差異閘這次沒檢查(離開碼 $cd_rc),放行。" >&2
-    fi
-  elif git cat-file blob "$_lsha:.lumos/config.json" 2>/dev/null | grep -q -- '"contract_diff"'; then
-    echo "提醒:這台機器的 lumos 沒有 contract-diff(太舊,或這一版工具鏈把它拿掉了),這次沒比介面契約。" >&2
+  cd_rc=0
+  "$PY" "$GRAPHCTL" contract-diff --diff "$_rsha..$_lsha" --push-remote "$_PP_REMOTE" --pushed-ref "$_rref" \
+    --push-state "$_PP_TMP/contract-diff-state.json" --repo "$REPO_ROOT" || cd_rc=$?
+  pp_stop_if_signaled "$cd_rc" "介面契約差異"
+  if [[ "$cd_rc" -eq 1 ]]; then
+    {
+      echo ""
+      echo "逃生:照上面的訊息處理(破壞是不小心的就把文件改回來;是刻意的就照那一筆底下的指令逐筆放行、留理由;沒比到的照每一支的原因修),再推;這一次整道略過就 LUMOS_SKIP_CONTRACT_DIFF=1 git push(會留帳);之後想先只提醒 → .lumos/config.json 的 contract_diff.gate 設成 warn(要等這個改動上了遠端主線才算數,救不了這一次)。"
+      echo ""
+    } >&2
+    pp_record_block contract-diff "$_rref" "介面文件有破壞相容的改動,或介面契約差異閘證明不了比完" "lumos contract-diff --diff $_rsha..$_lsha $_push_args"
+  elif [[ "$cd_rc" -ne 0 ]]; then
+    echo "介面契約差異這次沒檢查(離開碼 $cd_rc),放行。" >&2
+    pp_record_gate contract-diff "$_rref" skipped "離開碼 $cd_rc"
+  else
+    pp_record_gate contract-diff "$_rref" passed "離開碼 0"
   fi
   # 回頭重讀守檔筆記(Projects/守檔筆記對照改動_計劃〈做法〉第 4 節;轉擋見 Projects/舊句兩道轉擋_計劃〈掛鉤與 CI〉):這次改到的程式檔的家、
   # 而且這次也被改過的筆記,沒對照過這一版程式的(第一層),或判定點出的規則類條目還在又沒表態的(第二層)。★這一段帶 --gate★:
@@ -863,13 +902,13 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
   # 這一段的指令與註解都不准出現筆記內容審的上線字串(那道閘名接一個空白再接它的檢查子指令)——它靠那串找自己的上線點,doctor 也靠它判接線了沒:
 # lumos note-audit reread-check
   # 範圍照存量漂移那段原樣交 遠端舊值..本地頂端、遠端名與遠端 ref 名(起點由 lumos 的 _push_range_start 算)。
-  # 標準錯誤照其他會擋的閘不丟:擋下原因在那裡(舊版工具不認得 --gate 時的用法說明也會印出,部分更新時的已知雜訊)。
+  # 標準錯誤照其他會擋的閘不丟:擋下原因在那裡。
   # 回傳碼:1 → 擋;128 以上(被訊號殺掉)→ 交給 pp_stop_if_signaled 停下整支掛鉤——★刻意推翻原本「只有 130 停」★:這道會擋人之後,
-  # 被外部砍掉也不該當作放行;其他非零(含舊版工具不認得 --gate 回 2、工具錯誤)→ 講一句「這次沒檢查」放行。
+  # 被外部砍掉也不該當作放行;其他非零(工具錯誤、逾時)→ 講一句「這次沒檢查」放行。
   rr_rc=0
   "$PY" "$GRAPHCTL" note-audit reread-check --gate --diff "$_rsha..$_lsha" --push-remote "$_PP_REMOTE" --pushed-ref "$_rref" \
     --repo "$REPO_ROOT" || rr_rc=$?
-  pp_stop_if_signaled "$rr_rc" "回頭重讀檢查"
+  pp_stop_if_signaled "$rr_rc" "回頭重讀"
   if [[ "$rr_rc" -eq 1 ]]; then
     {
       echo ""
@@ -878,7 +917,10 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
     } >&2
     pp_record_block reread "$_rref" "改到的程式檔的家筆記沒對照過這一版(回頭重讀)" "lumos note-audit reread-check --gate --diff $_rsha..$_lsha $_push_args"
   elif [[ "$rr_rc" -ne 0 ]]; then
-    echo "回頭重讀檢查沒能跑完(rc=$rr_rc,工具錯誤或舊版工具不認得 --gate),這次沒檢查。(上面如果印了「擋下:」,指的是這道檢查自己沒跑成,推送沒有被擋。)" >&2
+    echo "回頭重讀這次沒檢查(離開碼 $rr_rc,工具錯誤,沒能跑完),放行。(上面如果印了「擋下:」,指的是這道檢查自己沒跑成,推送沒有被擋。)" >&2
+    pp_record_gate reread "$_rref" skipped "離開碼 $rr_rc"
+  else
+    pp_record_gate reread "$_rref" passed "離開碼 0"
   fi
   # ★合約測試閘:低風險這一路也要跑★(2026-09-07 全 repo 審視 #17,人裁)
   # 舊行為:這件事藏在 code-loop check 裡,而那支只在 tier=high 且推的是分支時才跑
@@ -892,12 +934,25 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
   impact_done
 done
 
+# 整次推送沒有任何非刪除的推送行(只推刪除、或手動跑掛鉤沒有標準輸入):逐 ref 的九道各記一筆這次沒檢查,ref 寫 -
+# (不然彙總會把九道標成「沒留下結果」)。刪除遠端分支的推送行照舊跳過、不記(那不是一次檢查)。
+[[ "$_PP_NREFS" -gt 0 ]] || pp_record_ref_gates_skipped "" "沒有要檢查的推送行"
+
 # ══ 全套測試之前統一判(計劃〈做法〉3)══ 放在建兩個 log 檔之前(兩個 log 現在都在 $_PP_TMP 裡,擋下時 EXIT 陷阱一起清)。
-# 擋不擋只看 _PP_BLOCKED;push-summary 印彙總並記一筆 prepush-summary 帳,它回非零或不存在(舊版)就印簡版——不論哪一種,一律 exit 1。
-if [[ "$_PP_BLOCKED" -eq 1 ]]; then
+# 擋不擋只看 _PP_BLOCKED。彙總由 lumos push-summary 讀擋下檔組(Projects/拆掉推送掛鉤配舊版lumos的相容_計劃〈範圍〉2、6):
+# 有擋下一律叫(推送行全是刪除也叫),印逐筆擋下與其他閘、記一筆 prepush-summary 帳;沒擋下而且有非刪除的推送行才叫(--count 0),
+# 印一行「全套測試之前 K 道閘沒有擋下」、不記帳。它回什麼都不改變擋不擋;回非零只印一行講彙總沒印出來;被訊號殺掉照中斷停下。
+if [[ "$_PP_BLOCKED" -eq 1 || "$_PP_NREFS" -gt 0 ]]; then
   ps_rc=0
   "$PY" "$GRAPHCTL" push-summary --blocks-file "$_PP_TMP/blocks" --count "$_PP_NBLK" --refs "$_PP_NREFS" --repo "$REPO_ROOT" || ps_rc=$?
-  [[ "$ps_rc" -eq 0 ]] || pp_plain_summary
+  pp_stop_if_signaled "$ps_rc" "推送彙總(push-summary)"
+  if [[ "$ps_rc" -ne 0 && "$_PP_BLOCKED" -eq 1 ]]; then
+    echo "推送彙總沒印出來(lumos push-summary 回 $ps_rc);擋下原因看上面各段" >&2
+  elif [[ "$ps_rc" -ne 0 ]]; then
+    echo "推送彙總沒印出來(lumos push-summary 回 $ps_rc);沒有閘擋下,照常往下跑" >&2
+  fi
+fi
+if [[ "$_PP_BLOCKED" -eq 1 ]]; then
   [[ -z "$_PP_FIRST_NEXT" ]] || echo "下一步:$_PP_FIRST_NEXT" >&2
   exit 1
 fi
@@ -1016,6 +1071,11 @@ if [[ -d "$REPO_ROOT/skills/lumos-project-notes" && -f "$REPO_ROOT/scripts/test_
   # 就靜默丟掉」,所以餵它 --help 等於什麼都沒帶——**它會直接跑滿八分鐘的全套**,
   # 探測完再串行跑一次,一次推送變十六分鐘。改成直接讀檔找旗標字樣:不執行、瞬間完成,
   # 而且對「會把 --help 當成沒帶參數」的舊 runner 一樣有效。
+  #
+  # ★這三段探針(--shard、--suite、--graph)是刻意留著的,使用者 2026-12-20 裁定(見 [[Projects/拆掉推送掛鉤配舊版lumos的相容_計劃]])★
+  # 為什麼不併進開頭跟 lumos 的握手(lumos hook-api):握手管的是「這台機器的 lumos 跟掛鉤對不對得上」,對不上就整次擋下;
+  # 這裡探的是「被推的那一版 scripts/test_lumos.py」,它是工作樹裡的檔,可能比掛鉤舊(推舊分支)也可能比掛鉤新(掛鉤沒更新),
+  # 跟 lumos 的版本無關。探不到旗標就退回較保守的跑法(串行、或全套),只會多花時間、不會因此放行沒跑到的測試。
   if ! grep -q -- '"--shard"' "$REPO_ROOT/scripts/test_lumos.py" 2>/dev/null; then
     _shards=1
   fi

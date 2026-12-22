@@ -1,0 +1,87 @@
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 9a1a4a325..3ceaf7ec7 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -98515,51 +98515,58 @@ def t_prepush_hook_api_flags_pinned():
+     cl = [c for c in calls if c.startswith("code-loop check ") and "--security-only" not in c]
+     check("②前置:抽得到 15 支以上的呼叫;代碼審判定那支(跨續行)有 --keep-going、--push-old、--repo;doctor 有 --capped;握手 hook-api 在",
+           len(calls) >= 15 and len(cl) == 1 and all(f in cl[0] for f in ("--keep-going", "--push-old", "--repo"))
+           and any(c.startswith("doctor ") and "--capped" in c for c in calls) and "hook-api" in calls, "\n".join(calls))
+     bad = txt.replace('"$GRAPHCTL" drift check --diff', '"$GRAPHCTL" drift check --new-flag --diff', 1)
+     check("③前置:掛鉤叫 drift check 多帶 --new-flag、版本沒改 → 對不上(這支會紅)",
+           bad != txt and not _hook_api_pin_ok(ver, bad, _HOOK_API_PIN), "")
+     nv = (ver or 0) + 1
+     check("④前置:同上,介面版本加一、釘的指紋一起改 → 對得上(這支會綠);只改版本不改指紋 → 對不上",
+           _hook_api_pin_ok(nv, bad, (nv, _hook_lumos_fingerprint(bad))) and not _hook_api_pin_ok(nv, bad, (nv, fp)), "")
+-    # ⑤反方向:掛鉤每支呼叫帶的每個旗標,真 lumos 那支子指令的 --help 都還列著。上面①只守「掛鉤多帶或少帶」;lumos 這邊把掛鉤在用的旗標
++    # ⑤反方向:掛鉤每支呼叫帶的每個旗標,真 lumos 那支子指令都還認得。上面①只守「掛鉤多帶或少帶」;lumos 這邊把掛鉤在用的旗標
+     # 改名或拿掉、又沒加介面版本時,握手照過,那道閘會回 2 被記成這次沒檢查——原本會擋的變成放行(代碼審 r2 資安席)。
+     miss = _hook_flags_missing_in_lumos(calls)
+-    check("⑤掛鉤帶的每個旗標,真 lumos 對應子指令的 --help 都認得(lumos 拿掉掛鉤在用的旗標就紅)", not miss, "\n".join(miss))
+-
+-
+-def _hook_flags_missing_in_lumos(calls, lumos=None):
+-    """掛鉤的 lumos 呼叫清單(_hook_lumos_calls 的輸出)→ 真 lumos 不認得的項目清單「子指令: 旗標…」(--help 回非 0 也算)。
+-    每支子指令各跑一次 `lumos <子指令> --help`、只認用法那一段列的旗標,同時開幾支子程序跑(一支一支跑約 27 秒)。"""
+-    import re
+-    import subprocess as sp
+-    from concurrent.futures import ThreadPoolExecutor
+-    lumos = lumos or GRAPHCTL
++    check("⑤掛鉤帶的每個旗標,真 lumos 對應的子指令都認得(lumos 拿掉掛鉤在用的旗標就紅)", not miss, "\n".join(miss))
++    # ⑥⑦前置:餵假結構證明⑤的檢查器真的會報——--capped 被拿掉、只剩 --ci 的說明文字提到它,不能算認得
++    import argparse
++    lacks, has = argparse.ArgumentParser(), argparse.ArgumentParser()
++    lacks.add_argument("--ci", action="store_true", help="除非帶 --capped")
++    has.add_argument("--ci", action="store_true")
++    has.add_argument("--capped", action="store_true")
++    fake_calls = ["doctor --ci --capped", "drift check --diff"]
++    got = _hook_flags_missing_in_lumos(fake_calls, {("doctor",): lacks})
++    check("⑥前置:旗標只剩說明文字提到、子指令整支不見 → 兩項都報出來",
++          got == ["doctor: --capped", "drift check: 沒有這支子指令"], str(got))
++    got = _hook_flags_missing_in_lumos(fake_calls[:1], {("doctor",): has})
++    check("⑦前置:旗標都在 → 不報", got == [], str(got))
++
++
++def _hook_flags_missing_in_lumos(calls, tree=None):
++    """掛鉤的 lumos 呼叫清單(_hook_lumos_calls 的輸出)→ lumos 不認得的項目清單「子指令: 旗標…」(子指令本身不存在也算)。
++    旗標取自 _lumos_parser_tree 與 _parser_flags(這個檔案唯一的真值來源),說明文字裡順口提到的旗標不算認得。
++    tree:給前置斷言餵假結構用,不給就拿真 lumos 的。"""
++    tree = _lumos_parser_tree() if tree is None else tree
+     want = {}
+     for c in calls:
+         toks = c.split()
+         sub = tuple(x for x in toks if not x.startswith("--"))
+         want.setdefault(sub, set()).update(x for x in toks if x.startswith("--"))
+-
+-    def one(sub):
+-        r = sp.run([sys.executable, "-B", lumos, *sub, "--help"], capture_output=True, text=True, timeout=120)
+-        if r.returncode != 0:
+-            return f"{' '.join(sub) or '(頂層)'}: --help 回 {r.returncode}"
+-        # 只看用法那一段(到第一個空行):說明文字裡順口提到的旗標(例:--ci 的說明寫「除非帶 --capped」)不算認得
+-        usage = r.stdout.split("\n\n", 1)[0]
+-        have = set(re.findall(r"(?<![\w-])--[a-z][a-z0-9-]*", usage))
+-        gone = sorted(want[sub] - have)
+-        return f"{' '.join(sub) or '(頂層)'}: {' '.join(gone)}" if gone else None
+-
+-    with ThreadPoolExecutor(max_workers=8) as ex:
+-        return [x for x in ex.map(one, sorted(want)) if x]
++    out = []
++    for sub in sorted(want):
++        name = " ".join(sub) or "(頂層)"
++        if sub not in tree:
++            out.append(f"{name}: 沒有這支子指令")
++            continue
++        gone = sorted(want[sub] - _parser_flags(tree[sub]))
++        if gone:
++            out.append(f"{name}: {' '.join(gone)}")
++    return out
+ 
+ 
+ def _hook_fakes_missing(src):
+     """測試總檔原始碼 → 會回 python-path、卻沒接共用握手片段(_HOOK_API_FAKE)的假 lumos 所在行號清單,與找到的假 lumos 總數。
+     「會回 python-path 的假 lumos」:字串常數的內容裡有帶引號的 python-path(假 lumos 的程式在比對子指令);
+     「接了」:那個字串所在的那一句(最內層的簡單敘述)原始碼裡有 _HOOK_API_FAKE。"""
+     import ast
+     import re
+     tree = ast.parse(src)
+     lines = src.split("\n")  # 不用 splitlines:總檔裡有 U+2028 這類字元,splitlines 會多切、行號跟 ast 對不上

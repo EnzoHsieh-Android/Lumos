@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-12-09
-updated: 2026-12-13
+updated: 2026-12-20
 responsibility: 負責 lumos secret-scan 推送前掃秘密這一道:怎麼叫 gitleaks、要掃哪些提交、結果怎麼分成命中、沒掃、沒檢查、指紋與放行比對、它的設定與治理帳事件,以及推送前掛鉤裡呼叫它的那一段;不負責資安證據閘認不認 gitleaks 的報告(安全證據閘)、放行檔的讀寫與 lint-waive 指令本體(pitfalls-lint-adapter)、其他閘在掛鉤裡的順序(bound-tests-gate)、回合結束那一道與套件弱點提醒(各自的計劃)
 aliases: []
 about_code:
@@ -32,7 +32,7 @@ summary: |-
   WHY:共用的 _lint_wt_begin(訊號處理的既有決策在 [[Systems/hook逾時預算]])多一個選用參數(被訊號中止時印的句子):給了就連 SIGHUP 一起接同一個處理器、離開碼是 128 加訊號編號;不給照舊只接 SIGTERM、離開碼 3 [出處:[[Projects/秘密掃描與套件弱點接進推送前_計劃]] 範圍 1、設計審 r2 整合席;卷證 r2-evidence 第 7 段] [因:實測只接 SIGTERM 時終端機一關,lumos 死、工具還活著、暫存資料夾留下;推送前掛鉤只把 128 以上當成被中斷,離開碼 3 會被當成沒檢查而放行;SIGHUP 原本被設成忽略(nohup)時不接,那是使用者要它活過斷線] [不選:改用另一套兩段式的訊號處理(它的離開碼 2 會被掛鉤當成沒檢查)] [test:t_secret_scan_sigterm_cleans_up] [test:t_lint_new_worktree_sigterm]
   WHY:判定主幹那幾支函式(_ss_main、_ss_scan、_ss_count、_ss_fingerprints、_ss_multiline(代碼審 r1 加的補掃),以及順手加參數的 _lint_spawn、多一條秘密放行分支的 _lint_waive_ack)複雜度超過 C901 門檻,逐筆放行不拆 [出處:2026-12-09 推送前掃秘密實作的新增告警閘] [因:分支一一對應計劃〈判定順序〉的步驟,拆散後難對照計劃;每條分支各有測試、改壞 213 處抓到 211] [不選:拆成小函式] [代價:這 7 支函式各要一條 C901 放行,之後改了參數、指紋變了就要重新放行一次(_ss_main、_ss_scan、_ss_count、_ss_fingerprints、_ss_multiline、_lint_spawn、_lint_waive_ack 各一條);_ss_fingerprints 代碼審 r1 改了參數、指紋變了,重新放行一次,舊的那條代碼審 r2 k4 才移走]
   WHY:要掃哪些提交照舊自己算一個集合(_ss_scope),不併進既有的三套推送範圍起點;代碼審 r1 架構對齊席再點一次「第四套算法」,照設計審的裁定保留 [出處:代碼審 r1 a2;[[Issues/推送前其他閘的範圍在合過主線時會多算]]〈推送前掃秘密那一道為什麼另算一個集合〉] [因:起點到頂端表達不了「這個遠端還沒有的提交」,合併別人已推的分支、推去另一個遠端兩種形狀實測會錯] [不選:改用 _push_range_start 的起點] [代價:收斂那篇 Issue 時多一套要對照;回頭條件在那篇 Issue]
-  WHY:掛鉤叫秘密掃描之前先讀 lumos 原始碼找這支指令的註冊字樣,找不到而被推那一版的設定有 secret_scan 鍵就多印一句提醒;鄰居(Room 守衛、存量漂移)只靠離開碼對映 [出處:代碼審 r1 a4;計劃 [S42]] [因:舊 lumos 沒有這支指令時回用法錯、被對映成沒檢查放行,開了閘的專案會無聲不掃;只多印一句、判定不靠它] [不選:比照鄰居無條件叫、只靠離開碼(舊 lumos 每次推送多一行看不懂的用法錯,開了閘也不會有人發現)] [代價:測試的假 lumos 都要帶註冊字樣] [test:t_prepush_secret_scan_old_lumos]
+  WHY:[status:superseded] [被取代:[[Projects/拆掉推送掛鉤配舊版lumos的相容_計劃]]] 掛鉤叫秘密掃描之前先讀 lumos 原始碼找這支指令的註冊字樣,找不到而被推那一版的設定有 secret_scan 鍵就多印一句提醒;鄰居(Room 守衛、存量漂移)只靠離開碼對映 [出處:代碼審 r1 a4;計劃 [S42]] [因:舊 lumos 沒有這支指令時回用法錯、被對映成沒檢查放行,開了閘的專案會無聲不掃;只多印一句、判定不靠它] [不選:比照鄰居無條件叫、只靠離開碼(舊 lumos 每次推送多一行看不懂的用法錯,開了閘也不會有人發現)] [代價:測試的假 lumos 都要帶註冊字樣] [test-gone:t_prepush_secret_scan_old_lumos]
   WHY:改到的檔另用工具的資料夾模式補掃一次新內容,只認多行而且碰到這筆提交「碰到的位置」(新增的行,加上只刪不增區塊在新檔裡相鄰的兩行)的命中 [出處:代碼審 r1 s1;計劃 [S97]] [因:工具的提交模式只看差異裡新增的行,私鑰這種多行規則要 BEGIN 到 END 一整段;頭尾兩行沒動、只換中間時實測回乾淨,上下文調到 100 行也一樣] [不選:調大差異上下文(實測無效);每筆提交整棵樹都掃(既有沒動的秘密會重報,而且慢)] [代價:每次有改到的檔就多叫一次工具;讀不到內容(超過讀取上限)的那幾支不補,改成另印一行列出來] [test:t_secret_scan_multiline_body_swapped]
   WHY:排除遠端已有的提交用常數長度的 --not --remotes=<遠端名>;遠端名跟另一個遠端名互為「名稱加斜線」的前綴(推去較短或較長的都算)時改成不信追蹤分支、只排除遠端舊值走得到的 [出處:代碼審 r2 r1、s1、q2;代碼審 r1 q2] [因:git 把 --remotes=<名> 當成 refs/remotes/<名>/* 樣式、星號也吃斜線,team 與 team/old 同時存在時只在 team/old 的提交會被當成 team 已有的;代碼審 r1 改成逐條列追蹤分支編號,參數長度跟分支數成正比,macOS 約兩萬條起每次推送都被擋成沒掃;反方向(推去 team/old、提交只在 team 的 old/x 分支)逐條列也擋不住] [不選:逐條列追蹤分支編號(參數無上限);--exclude 剔掉較長的遠端(只接得住一個方向,而且實測 git 2.39 寫成 refs/remotes/ 開頭時無效)] [代價:有互為前綴的遠端時那兩個遠端每次都從遠端舊值算起,多掃] [test:t_secret_scan_remote_name_with_slash] [test:t_secret_scan_tracking_refs_constant_args]
   WHY:遠端名含 git 樣式的萬用字元(* ? [ \ 之一)時不信追蹤分支、只排除遠端舊值走得到的 [出處:代碼審 r3 q2] [因:git 把 --remotes=o* 當成樣式比,吃到 origin 的追蹤分支,把 origin 已有的提交當成 o* 已有、說沒有要掃的;git remote add 不收這種名字,只有手改設定檔做得出來] [不選:先跳脫再交給 git(樣式跳脫規則要另外驗,這種名字又罕見)] [代價:這種遠端每次都從遠端舊值算起,多掃] [test:t_secret_scan_remote_name_glob]

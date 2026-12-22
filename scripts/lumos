@@ -46616,7 +46616,9 @@ def _vault_in(d: Path, all_candidates=False):
     """d 之下是否有 vault: docs/*-knowledge 或 docs/knowledge(專案佈局),
     或 d 本身就是 vault root(standalone,如核心 repo:有 MOC/ + Verification|Systems)。
     預設回第一個符合的(照上面的順序);all_candidates=True 回全部符合的清單(同一順序,可能為空)——
-    security list 要「同層不只一個就報錯、不猜」,候選規則只在這裡一份(代碼審 r1 架構對齊席)。"""
+    security list 要「同層不只一個就報錯、不猜」(代碼審 r1 架構對齊席)。
+    同一組候選規則另有兩處照抄:find_vaults(往下找多個 vault)與推送前掛鉤的 have_vault(bash,不為了共用多開一次 python);
+    改這裡要一起改,掛鉤那份由 t_prepush_standalone_vault_runs_gates 逐個候選實跑守著。"""
     cands = []
     docs = d / "docs"
     if docs.is_dir():
@@ -89984,13 +89986,137 @@ def _push_range_start(repo_root, old, tip, remote, pushed_ref, extra_mainlines=N
 
 _PUSH_SUMMARY_ANCHOR_NOTE = "裁判檔沒簽名:代碼審與雙向門放行這次跑的測試用的是沒簽名的測試檔,它們的綠燈不算數;簽名後重推會重跑"
 
+# ★掛鉤介面版本★(Projects/拆掉推送掛鉤配舊版lumos的相容_計劃〈範圍〉5):推送前掛鉤一開始叫 lumos hook-api 握手,
+# 這個數比掛鉤寫死的 _PP_HOOK_API_MIN 小(或舊 lumos 根本沒有這支子指令)就整次推送擋下。掛鉤要求 lumos 多認得一個旗標、
+# 多一支子指令、或擋下檔格式變了,同一個提交把這裡與掛鉤的 _PP_HOOK_API_MIN 一起加一(t_prepush_hook_api_mismatch_blocks 驗兩個相等,
+# t_prepush_hook_api_flags_pinned 在掛鉤帶的旗標變了、版本沒變時紅)。
+# ★跟 LUMOS_VERSION 管的不是同一件事★:LUMOS_VERSION 是 release 手動 bump 的發布標籤(給人看、不比大小);這個數是「掛鉤與 lumos 之間的
+# 介面版本」,只在介面變了時加一,由上面兩支測試把關,不隨發布走。
+_HOOK_API_VERSION = 1
+
+
+def cmd_hook_api():
+    """lumos hook-api:印一行 `LUMOS-HOOK-API: <整數>`、回 0。不讀設定、不碰 git——舊 lumos 沒有這支會回 2,掛鉤就靠這個分辨。"""
+    print(f"LUMOS-HOOK-API: {_HOOK_API_VERSION}")
+    return 0
+
+
+# 推送前全套測試之前的 12 道閘:短名(掛鉤記擋下檔用的名字)→ 彙總顯示的中文名;順序就是彙總列的順序。
+# ★閘名與中文名只在這一張表★:掛鉤記擋下與記結果用到的閘名、「中斷就停」清單與「<中文名>這次沒檢查」那句的中文名,
+# 由 t_push_gates_table_matches_hook 雙向核對這張表。
+_PUSH_GATES = {
+    "anchor": "裁判簽名",
+    "anchor-baseline": "簽名檔沒提交",
+    "doctor": "圖譜健檢",
+    "home": "每支檔有家",
+    "note-shape": "筆記形狀",
+    "spec-gate": "規格閘",
+    "code-loop": "代碼審判定",
+    "drift": "存量漂移",
+    "room-guard": "Room 守衛",
+    "secret-scan": "秘密掃描",
+    "contract-diff": "介面契約差異",
+    "reread": "回頭重讀",
+}
+_PUSH_GATE_STATES = ("blocked", "passed", "skipped")   # 擋下檔第一欄只認這三個詞(治理帳既有的詞)
+
+
+def _push_summary_rows(raw):
+    """擋下檔內容 → [(狀態, 閘名, ref, 一句, 是不是四欄)]。四欄:狀態<tab>閘名<tab>ref<tab>一句(這一版掛鉤寫的);
+    三欄:閘名<tab>ref<tab>一句(主目錄落後時的舊掛鉤寫的,當成 blocked 照收,一句是翻好的句子)。其他形狀的行丟掉。
+    三欄而第一欄是狀態詞的也丟:那是四欄行寫到一半被截斷(例:磁碟滿),舊掛鉤不會拿狀態詞當閘名;照收會把沒擋下印成擋下(代碼審 r4)。
+    ★只照換行字元切★(代碼審 r1 邊界席):splitlines 也會在 U+2028、U+0085、跳頁這類字元斷行,ref 名(git 允許帶)含它們時
+    那一筆被切成兩段、整筆被丟。"""
+    rows = []
+    for ln in raw.split("\n"):
+        parts = ln.split("\t")
+        if len(parts) == 4 and parts[0].strip() in _PUSH_GATE_STATES:
+            st, g, r, w = (x.strip() for x in parts)
+            rows.append((st, g, "" if r == "-" else r, w, True))
+        elif len(parts) == 3:
+            g, r, w = (x.strip() for x in parts)
+            if g and g not in _PUSH_GATE_STATES:
+                rows.append(("blocked", g, "" if r == "-" else r, w, False))
+    return rows
+
+
+def _push_summary_gate_status(rows):
+    """每道閘在所有 ref 上取最重的結果(擋 > 這次沒檢查 > 沒擋)→ {閘名: (狀態, [這次沒檢查的一句…])};
+    順序:表上的閘照表,表上沒有的照第一次出現排在後面。三欄的行一律是擋下,那一道不會出現在「其他閘」,不用另外濾。"""
+    rank = {"passed": 0, "skipped": 1, "blocked": 2}
+    got = {}
+    for st, g, _r, w, _four in rows:
+        cur = got.setdefault(g, ["passed", []])
+        if rank[st] > rank[cur[0]]:
+            cur[0] = st
+        if st == "skipped" and w and w not in cur[1]:
+            cur[1].append(w)
+    names = list(_PUSH_GATES) + [g for g in got if g not in _PUSH_GATES]
+    return [(g, tuple(got[g]) if g in got else (None, [])) for g in names]
+
+
+def _push_gate_name(g):
+    return _PUSH_GATES.get(g) or _esc_clean(g, 40)
+
+
+def _push_summary_quiet_line(status):
+    """沒擋下時那一行:全套測試之前 K 道閘沒有擋下(沒擋 X[、這次沒檢查 Y:…][、沒留下結果 Z:…])。"""
+    passed = [g for g, (st, _w) in status if st == "passed"]
+    skipped = [g for g, (st, _w) in status if st == "skipped"]
+    missing = [g for g, (st, _w) in status if st is None]
+    inner = f"沒擋 {len(passed)}"
+    if skipped:
+        inner += f"、這次沒檢查 {len(skipped)}:" + "、".join(_push_gate_name(g) for g in skipped)
+    if missing:
+        inner += f"、沒留下結果 {len(missing)}:" + "、".join(_push_gate_name(g) for g in missing)
+    return f"全套測試之前 {len(status) or len(_PUSH_GATES)} 道閘沒有擋下({inner})"
+
+
+def _push_summary_other_lines(others):
+    """有擋下時「其他閘」那一段 → 文字行清單(沒有其他閘時是空清單)。
+    沒擋打勾、這次沒檢查用 U+2013 短橫(帶原因)、沒留下結果用問號。"""
+    if not others:
+        return []
+    say = ["其他閘:"]
+    for g, st, ws in others:
+        name = _esc_clean(_push_gate_name(g), 40)
+        if st == "passed":
+            say.append(f"  ✓ {name}:沒擋")
+        elif st == "skipped":
+            why = _esc_clean(";".join(ws), 200)
+            say.append(f"  \u2013 {name}:這次沒檢查{f'({why})' if why else ''}")
+        else:
+            say.append(f"  ? {name}:沒留下結果")
+    return say
+
+
+def _push_summary_blocked_lines(blocked, n, gates, lost, refs):
+    """有擋下時開頭那一段 → 文字行清單:標題、裁判簽名提示、逐筆擋下(代碼審四欄行的一句照 _CL_KIND_SAY 換成句子;
+    推了不只一個 ref 才標 ref)、有筆數沒寫進暫存檔時那一句。從 cmd_push_summary 拆出來只為壓複雜度,行為不變。"""
+    say = ["", f"══ 這次推送共有 {n} 筆擋下({len(gates)} 道閘)══"]
+    if "anchor" in gates:
+        say.append(_PUSH_SUMMARY_ANCHOR_NOTE)
+    for i, (_st, g, r, w, four) in enumerate(blocked, 1):
+        if four and g == "code-loop":
+            w = _CL_KIND_SAY.get(w, _CL_KIND_SAY_DEFAULT)
+        ref = f" [{_esc_clean(r, 200)}]" if refs > 1 and r else ""
+        say.append(f"  {i}. {_esc_clean(g, 40)}{ref}:{_esc_clean(w, 200)}")
+    if lost > 0:
+        say.append(f"  共 {n} 筆擋下,其中有 {lost} 筆的原因沒寫進暫存檔,細節看上面各段。")
+    return say
+
 
 def cmd_push_summary(repo, blocks_file, count, refs):
     """lumos push-summary --blocks-file <檔> --count <N> --refs <推送行數>:推送前掛鉤在全套測試之前統一判的那一刻叫它
-    (Projects/推送前一次列出全部擋下原因_計劃〈做法〉3)——印「這次推送共有 N 筆擋下(M 道閘)」的彙總、逐筆一行,
-    並落一筆 prepush-summary 治理帳。★它不決定擋不擋★:掛鉤不論這裡回什麼都 exit 1;這裡只負責讓人一眼看到總數、讓撤除條件數得到。
-    只收掛鉤寫的那一種檔(一行三欄 tab 分隔:閘名、ref(空寫 -)、原因),不是一個任意寫帳的入口。
-    N 以 --count 為準(掛鉤記在記憶體裡的筆數):暫存檔讀不到或少幾行時照樣算進去,並講明有幾筆沒寫進暫存檔。
+    (Projects/推送前一次列出全部擋下原因_計劃〈做法〉3;Projects/拆掉推送掛鉤配舊版lumos的相容_計劃〈範圍〉2)。
+    ★它不決定擋不擋★:掛鉤只看自己記在記憶體裡的筆數;這裡只負責讓人一眼看到每一道閘的結果、讓撤除條件數得到。
+    只收掛鉤寫的那一種檔(四欄,或舊掛鉤的三欄,見 _push_summary_rows),不是一個任意寫帳的入口。
+    - 有擋下(N > 0):印「這次推送共有 N 筆擋下(M 道閘)」、逐筆一行,再接「其他閘」一段(表上每一道沒擋下的閘一行:沒擋、
+      這次沒檢查帶原因、沒留下結果),記一筆 prepush-summary 治理帳。N 以 --count 與檔裡 blocked 行數取大;N、M、遺失筆數、
+      帳的閘名清單都只數 blocked。檔裡一行四欄都沒有(全是舊掛鉤寫的)時不印「其他閘」——舊掛鉤不記沒擋的閘。
+    - 沒擋下(N = 0):只印一行「全套測試之前 K 道閘沒有擋下(…)」,不記帳;檔讀不到、是空的、或一行四欄都沒有時改印一句
+      「全套測試之前沒有閘留下結果」(不能把沒結果講成沒擋下)。
+    代碼審那一道的四欄擋下行,一句是擋下種類,照 _CL_KIND_SAY 換成句子(空字串、? 或表上沒有的換通用句);三欄行的句子原樣印。
     回 0;參數不合法、或沒帶 --repo 又不在 git 專案裡回 2(找 repo 根跟 push-range 同一支 _note_audit_root)。"""
     if count < 0 or refs < 0:
         print("擋下:--count 與 --refs 要是 0 以上的整數", file=sys.stderr)
@@ -89999,35 +90125,33 @@ def cmd_push_summary(repo, blocks_file, count, refs):
     if root is None:
         print("擋下:這裡不是 git 專案", file=sys.stderr)
         return 2
-    rows = []
     try:
         raw = Path(blocks_file).read_bytes().decode("utf-8", errors="replace")
     except OSError:
         raw = ""
-    # ★只照換行字元切★(代碼審 r1 邊界席):splitlines 也會在 U+2028、U+0085、跳頁這類字元斷行,ref 名(git 允許帶)含它們時
-    # 那一筆被切成兩段、整筆被丟;掛鉤的簡版彙總照換行讀,兩邊要一致
-    for ln in raw.split("\n"):
-        parts = ln.split("\t")
-        if len(parts) != 3:
-            continue
-        g, r, w = (x.strip() for x in parts)
-        rows.append((g, "" if r == "-" else r, w))
-    n = max(count, len(rows))
-    gates = list(dict.fromkeys(g for g, _r, _w in rows))
-    lost = n - len(rows)
-    say = []
-    say.append("")
-    say.append(f"══ 這次推送共有 {n} 筆擋下({len(gates)} 道閘)══")
-    if "anchor" in gates:
-        say.append(_PUSH_SUMMARY_ANCHOR_NOTE)
-    for i, (g, r, w) in enumerate(rows, 1):
-        ref = f" [{_esc_clean(r, 200)}]" if refs > 1 and r else ""
-        say.append(f"  {i}. {_esc_clean(g, 40)}{ref}:{_esc_clean(w, 200)}")
-    if lost > 0:
-        say.append(f"  共 {n} 筆擋下,其中有 {lost} 筆的原因沒寫進暫存檔,細節看上面各段。")
+    rows = _push_summary_rows(raw)
+    any4 = any(four for *_x, four in rows)
+    blocked = [r for r in rows if r[0] == "blocked"]
+    # 表上沒有的閘名照收,排在表上的閘之後(新加一道閘忘了登記也看得到);表上的照檔裡的順序
+    blocked.sort(key=lambda r: 0 if r[1] in _PUSH_GATES else 1)
+    status = _push_summary_gate_status(rows) if any4 else []
+    n = max(count, len(blocked))
+    if n == 0:
+        if not any4:
+            # 擋下檔讀不到、是空的、或一行四欄都沒有:沒有任何一道閘留下結果,不能講成「12 道閘沒有擋下」(那會把沒結果講成沒擋)
+            print("全套測試之前沒有閘留下結果(擋下暫存檔讀不到,或裡面沒有一行認得的結果)", file=sys.stderr)
+            return 0
+        print(_push_summary_quiet_line(status), file=sys.stderr)
+        return 0
+    gates = list(dict.fromkeys(g for _st, g, _r, _w, _f in blocked))
+    lost = n - len(blocked)
+    say = _push_summary_blocked_lines(blocked, n, gates, lost, refs)
+    others = [(g, st, ws) for g, (st, ws) in status if g not in gates]
+    say.extend(_push_summary_other_lines(others))
     say.append("每一道怎麼處理看上面那一段;全套測試這次沒跑(便宜的閘先擋下了),修好之後重推會再從頭跑一次。")
     print("\n".join(say), file=sys.stderr)
-    extra = {"blocks": n, "gates_n": len(gates), "gates": gates, "refs": refs}
+    skipped_gates = [g for g, st, _ws in others if st == "skipped"]
+    extra = {"blocks": n, "gates_n": len(gates), "gates": gates, "refs": refs, "skipped": skipped_gates}
     if lost > 0:
         extra["lost"] = lost
     _gate_event_or_warn(root, "prepush-summary", "blocked", f"推送前擋下 {n} 筆({len(gates)} 道閘)", hard=True, extra=extra)
@@ -109383,9 +109507,18 @@ def _codeloop_no_remote(repo_root):
     return r is not None and r.returncode == 0 and not r.stdout.split()
 
 
-# 每種擋下的一句話原因只有推送前掛鉤 pp_cl_reason 那一份(掛鉤要能配舊版 lumos 跑,不向這裡要);這裡產生的 reason_kind
-# 一律寫字面字串,t_prepush_cl_reason_table_matches_lumos 拿它跟掛鉤的對照表比種類(代碼審 r2:原本這裡另存一份句子表給
-# JSON blocks 的 summary 欄位用,沒有任何程式讀,拿掉)。
+# 每種擋下的一句話原因:句子只在 _CL_KIND_SAY(Projects/拆掉推送掛鉤配舊版lumos的相容_計劃〈範圍〉3)。推送前掛鉤記代碼審那一道的擋下時,
+# 第四欄寫擋下種類本身(LUMOS-BLOCKS: 列的),lumos push-summary 查這張表換成句子;空字串、? 或表上沒有的換 _CL_KIND_SAY_DEFAULT。
+# 這裡產生的 reason_kind 一律寫字面字串,t_cl_kind_say_covers_reason_kinds 雙向核對:每個會產生的種類都在表上、表上每個種類都有程式產生。
+_CL_KIND_SAY = {
+    "bound_tests": "受波及合約的測試沒過(或證不出跑過)",
+    "dispositions": "棧別檢核題表態不完整",
+    "lint_new": "這次改動帶進了新的告警",
+    "review": "高風險改動沒有有效的代碼審留痕",
+    "security_evidence": "資安護欄的證據不合格(或判不清)",
+    "android_e2e": "Android 端到端驗收沒過、沒紀錄(或判不清)",
+}
+_CL_KIND_SAY_DEFAULT = "代碼審判定擋下(細節在上面)"
 
 
 # ── 誠實層:只認特定語言的檢查,碰到專案宣告的程式語言卻沒看的檔,要講「沒看」(Projects/CSharp誠實層_沒檢查要講_計劃)──
@@ -111650,7 +111783,7 @@ HELP_WHEN = {
     "impact": "動手前:改這個檔 / 這段 diff 會波及哪些筆記、驗證、決策。--sync-check 查波及的筆記有沒有同步。",
     "pitfalls": "這份 spec 或這段改動有什麼實務隱患、風險分級多高(tier: high 要過代碼審);--stage <階段> 只列計劃那一階段的需求風險面(計劃提到前端字樣時多列前端面)。",
     "ci-wait": "push 後等 CI 結論,綠 rc0 紅 rc1;結果進治理帳。別用 gh run list。",
-    "push-summary": "推送前掛鉤在全套測試之前有擋下時叫:印這次推送全部擋下原因的彙總(幾筆、幾道閘、逐筆一行),記一筆治理帳;手動不用叫。",
+    "push-summary": "推送前掛鉤在全套測試之前叫(有擋下,或沒擋下而且有非刪除的推送行時):有擋下時印這次推送全部擋下原因的彙總(幾筆、幾道閘、逐筆一行、其他閘的結果)並記一筆治理帳;沒擋下時只印一行幾道閘沒有擋下、不記帳;擋下檔讀不到或沒有任何四欄行時印一句沒有閘留下結果;手動不用叫。",
     "test-durations": "CI 各份測試又不平均時、或每月一次:把測試執行器記下的實測秒數合進耗時表(分片照耗時分的依據)。",
     "push-range": "推送前掛鉤在新分支首推時用:印跟主線的分岔點..頂端(頂端已在主線印頂端..頂端,判不了印空樹..頂端),會擋的閘照這個範圍查。",
     "summary-add": "摘要加一行(要有 WHY:/RULE: 這類前綴;預設接在最後,--after 片段插在那一條之後);寫前跑提交時那套筆記形狀與格子檢查,過不了就不寫。",
@@ -111678,6 +111811,7 @@ HELP_WHEN = {
                     "整個方案建置一次、每個專案各交一份報告與涵蓋清單。",
     "anchor": "測試 / hook 檔有沒有被動過:verify 比對,approve 核可並留痕。",
     "python-path": "git 掛鉤用來挑直譯器:印一支 Python 3.14 以上的絕對路徑;有設 LUMOS_PYTHON 就只認它,不合格回 2 並說明。",
+    "hook-api": "推送前掛鉤一開始自己叫:印一行 LUMOS-HOOK-API: <版本>,掛鉤拿它判這個工作樹的 lumos 跟掛鉤對不對得上(不夠新整次推送擋下);手動不用叫,推送被「版本對不上」擋下時可以單獨跑看它印什麼。",
     "enforcement": "各層防護現在到底有沒有生效(唯讀):hooks 註冊了嗎、pre-commit/pre-push 接了嗎、CI/anchor 在不在。",
     "test-tools": "選擇點寫回要附一支會紅的測試、但畫面、ViewModel、資料庫、對外呼叫那幾層寫不出來時:`lumos test-tools --file <卡住的那支檔>` 照技術棧與情境列可以用的測試工具(解什麼、成本、坑、什麼時候不該用、官方文件),並標專案已經有還是還沒有;`--stack <kotlin|csharp> [--situation <情境>]` 直接看某一類,不帶參數看整個專案。只讀:不安裝、不改專案。choice-kill 結尾有存活、situation-rule 綁的測試沒紅時也會自己印短版。",
     "arch-template": "Android 專案要採用目標架構(MVVM 加 DDD)時:先照技能文件 target-arch-android-template.md 問人六個開關,再敲 `lumos arch-template android --root <根套件> --scope <目錄> --modules … --legacy … --usecase … --ddd … --interfaces … --ui-state …` 看預覽,用 `--print node|targets|legacy|test` 取單段原文存檔。只讀,不寫任何檔。C# 後端(分層加 DDD)用 `lumos arch-template csharp --root <根命名空間> --scope <各層專案目錄> --modules … --legacy … --ddd … --events …`,架構測試那一段是 ArchUnitNET 測試專案的多支檔。",
@@ -112834,7 +112968,7 @@ def main():
     evp.add_argument("--json", dest="ev_json", action="store_true")
     evp.add_argument("--prune", dest="ev_prune", action="store_true", help="刪舊會談資料夾(會刪檔)")
     evp.add_argument("--days", dest="ev_days", default="30")
-    psm = sub.add_parser("push-summary", help="推送前掛鉤用:印這次推送全部擋下原因的彙總並記一筆治理帳")
+    psm = sub.add_parser("push-summary", help="推送前掛鉤用:有擋下時印全部擋下原因的彙總並記一筆治理帳,沒擋下時印一行")
     psm.add_argument("--blocks-file", dest="psm_file", required=True, metavar="檔")
     psm.add_argument("--count", dest="psm_count", type=int, required=True, metavar="筆數")
     psm.add_argument("--refs", dest="psm_refs", type=int, default=1, metavar="推送行數")
@@ -112953,6 +113087,7 @@ def main():
     aa.add_argument("--note", required=True, help="一句話理由(必填,進留痕)")
 
     sub.add_parser("python-path", help="印一支 Python 3.14 以上的絕對路徑(git 掛鉤用;LUMOS_PYTHON 有設就只認它)")
+    sub.add_parser("hook-api", help="印這份 lumos 支援的掛鉤介面版本(推送前掛鉤一開始握手用;不讀設定、不碰 git)")
 
     p = sub.add_parser("enforcement", help="各層防護現在有沒有生效(唯讀匯總:hooks/pre-commit/pre-push/CI/anchor/版本)")
     p.add_argument("--repo", dest="enf_repo", help="repo root(預設 cwd 逐層向上找 .git)")
@@ -113497,6 +113632,8 @@ def main():
         return cmd_anchor_approve(repo=args.anchor_repo, note=args.note, vault=args.vault)
     if args.cmd == "python-path":
         return cmd_python_path()
+    if args.cmd == "hook-api":
+        return cmd_hook_api()
     if args.cmd == "events":
         return cmd_events(repo=args.ev_repo, session=args.ev_session, as_json=args.ev_json,
                           prune=args.ev_prune, days=args.ev_days)

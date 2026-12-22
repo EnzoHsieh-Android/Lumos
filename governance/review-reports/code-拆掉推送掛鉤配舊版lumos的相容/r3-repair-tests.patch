@@ -1,0 +1,274 @@
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index a62721d0d..9a1a4a325 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -97701,20 +97701,22 @@ def t_drift_check_default_gate_blocks():
+ # FAKE_HOOK_API 沒設 → 印第 1 版、回 0;old → 照真的舊 lumos:標準輸出空、標準錯誤印「沒有這個指令」、回 2;
+ # broken → 回 1、什麼都不印(lumos 跑壞);int → 被 SIGINT 殺掉(回 130);其他值 → 原樣印那個值(可帶 \r)、回 0。
+ _HOOK_API_FAKE = (
+     "import os as _ha_os, sys as _ha_sys, signal as _ha_sig\n"
+     "if _ha_sys.argv[1:2] == ['hook-api']:\n"
+     "    _ha = _ha_os.environ.get('FAKE_HOOK_API', '')\n"
+     "    if _ha == 'old':\n"
+     "        print('擋下:沒有「hook-api」這個指令。', file=_ha_sys.stderr); _ha_sys.exit(2)\n"
+     "    if _ha == 'broken':\n"
+     "        _ha_sys.exit(1)\n"
++    "    if _ha == 'okrc1':\n"
++    "        print('LUMOS-HOOK-API: 1'); _ha_sys.exit(1)\n"
+     "    if _ha == 'int':\n"
+     "        _ha_sig.signal(_ha_sig.SIGINT, _ha_sig.SIG_DFL); _ha_os.kill(_ha_os.getpid(), _ha_sig.SIGINT)\n"
+     "    _ha_sys.stdout.write((_ha or 'LUMOS-HOOK-API: 1') + '\\n'); _ha_sys.exit(0)\n"
+ )
+ 
+ 
+ def _dr_hook_fakes(root):
+     """推送前掛鉤的測試現場:假 lumos(記下每次被叫的參數;drift 子命令轉給真的 lumos)、假全套測試(跑了記一筆 SUITE)。
+     放在工作目錄、不提交——drift check 讀的是被推送頂端提交的樹,跟它們無關;所以要在最後一個提交之後才放。
+     FAKE_DRIFT_RC=<n>:drift 不轉給真的,印舊版工具那句「擋下:沒有 drift 這個指令」回 n;FAKE_DRIFT_SIG=1:drift 被 SIGTERM 殺掉;
+@@ -98375,21 +98377,21 @@ def t_prepush_no_lumos_probes():
+         sec = [ln for ln in lines if ln.startswith("code-loop check") and "--security-only" in ln]
+         check("④推標籤 → code-loop check 那次帶 --security-only、沒有「lumos 太舊」", len(sec) == 1 and "太舊" not in out, f"{lines} {out[-300:]}")
+     finally:
+         _ppc_cleanup(root)
+ 
+ 
+ def t_prepush_hook_api_mismatch_blocks():
+     """[S5] 推送一開始問 lumos 的掛鉤介面版本:不認得這支子指令(回 2)、格式不對、版本比掛鉤要的小 → 不跑任何閘就擋下,講版本對不上與怎麼修;
+     lumos 跑壞(其他非零)→ 擋下但講「lumos 跑不起來」;被訊號殺掉 → 以那個碼停下;版本夠(含 Windows 的 \\r)→ 照常跑。預期值表 S5 各列。
+     另驗掛鉤寫死的最低版本等於 lumos hook-api 印的值(改了一邊沒改另一邊就紅)。
+-    翻紅釘:回 2 當放行 → ①紅;只認回傳碼不看格式 → ③紅;版本比較用字串或拿掉 → ②紅;不去 \\r → ⑥紅;跑壞也講版本對不上 → ⑦紅;
++    翻紅釘:回 2 當放行 → ①紅;只認回傳碼不看格式 → ③紅;版本比較用字串或拿掉 → ②紅;不去 \\r → ⑥紅;跑壞也講版本對不上 → ⑦紅;只看第一行格式不看離開碼 → ⑦b紅;
+     握手不接 pp_stop_if_signaled → ⑤紅;hook-api 印的值改了沒改掛鉤 → ⑧紅。"""
+     print("t_prepush_hook_api_mismatch_blocks")
+     import re
+     import subprocess as sp
+     _need_src("scripts/hooks/pre-push")
+     r = sp.run([sys.executable, GRAPHCTL, "hook-api"], capture_output=True, text=True)
+     check("⑨實跑 lumos hook-api → 標準輸出恰好一行 LUMOS-HOOK-API: 1、回 0", r.returncode == 0 and r.stdout == "LUMOS-HOOK-API: 1\n",
+           repr(r.stdout) + r.stderr[-200:])
+     txt = (Path(GRAPHCTL).resolve().parent / "hooks" / "pre-push").read_text(encoding="utf-8")
+     mm = re.search(r"^_PP_HOOK_API_MIN=(\d+)$", txt, flags=re.M)
+@@ -98423,20 +98425,23 @@ def t_prepush_hook_api_mismatch_blocks():
+         check("⑤hook-api 被訊號殺掉(130)→ 掛鉤以 130 停下、印「被中斷」、沒有閘被叫",
+               rc == 130 and "被中斷" in out and no_gate(lines), f"rc={rc} {lines} {out[-300:]}")
+         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 08")
+         check("⑥b印 LUMOS-HOOK-API: 08(前面補零、八進位會算錯的數)→ 照十進位 8 比、夠新 → 照常往下跑", rc == 0 and "SUITE" in lines and "版本對不上" not in out,
+               f"rc={rc} {out[-300:]}")
+         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 1\r")
+         check("⑥印 LUMOS-HOOK-API: 1\\r(Windows 換行)→ 照常往下跑", rc == 0 and "SUITE" in lines and "版本對不上" not in out, f"rc={rc} {out[-300:]}")
+         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="broken")
+         check("⑦hook-api 回 1、標準輸出空(lumos 跑壞)→ 掛鉤回 1、講 lumos 跑不起來與離開碼 1、不講版本對不上、沒有閘被叫",
+               rc == 1 and "lumos 跑不起來" in out and "離開碼 1" in out and "版本對不上" not in out and no_gate(lines), f"rc={rc} {lines} {out[-300:]}")
++        rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="okrc1")
++        check("⑦b hook-api 印出合格的 LUMOS-HOOK-API: 1、卻回 1 → 不算握手過:掛鉤回 1、講 lumos 跑不起來、沒有閘被叫(判握手要同時看離開碼)",
++              rc == 1 and "lumos 跑不起來" in out and no_gate(lines), f"rc={rc} {lines} {out[-300:]}")
+         rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="secret-scan:3")
+         check("⑩握手過、secret-scan 回 3 → 不擋、秘密掃描標這次沒檢查",
+               rc == 0 and "SUITE" in lines and any(x.startswith("全套測試之前") and "秘密掃描" in x for x in out.splitlines()), f"rc={rc} {out[-300:]}")
+     finally:
+         _ppc_cleanup(root)
+ 
+ 
+ def _hook_lumos_calls(txt):
+     """掛鉤原文 → 叫 lumos 的每一支呼叫 ["子指令 旗標…"](旗標排序、去重;整份再排序去重)。
+     只看不是註解的行、接起 \\ 續行;每一行裡 "$GRAPHCTL" 之後緊接的小寫字是子指令,那一行之後的 --旗標 都算它的;
+@@ -98486,21 +98491,22 @@ def _hook_api_pin_ok(ver, txt, pin):
+ 
+ # (掛鉤介面版本, 掛鉤叫 lumos 的子指令與旗標的指紋)。掛鉤多帶或少帶一個旗標、多叫一支子指令時指紋會變:
+ # 同一個提交把 lumos 的 _HOOK_API_VERSION 與掛鉤的 _PP_HOOK_API_MIN 加一,再把這裡兩個值一起改(Projects/拆掉推送掛鉤配舊版lumos的相容_計劃〈範圍〉5)
+ _HOOK_API_PIN = (1, "0de668a4ef2244cd")
+ 
+ 
+ def t_prepush_hook_api_flags_pinned():
+     """[S10] 掛鉤叫 lumos 時帶的子指令與旗標有增減、而掛鉤介面版本沒加一 → 紅(兩邊都忘了加正是會讓擋下變放行的唯一路徑)。
+     做法:從掛鉤原文抽出每支呼叫的子指令與旗標,排序後算指紋,跟 _HOOK_API_PIN 釘的(介面版本, 指紋)比;介面版本取自實跑 lumos hook-api。
+     預期值表 S10 兩列:掛鉤叫 drift check 多帶 --new-flag、版本沒改 → 紅(③前置);版本與釘的指紋一起改 → 綠(④)。
+-    翻紅釘:掛鉤任何一支 lumos 呼叫多一個或少一個旗標 → ①紅;抽取只看第一行不接續行 → ②前置紅。"""
++    翻紅釘:掛鉤任何一支 lumos 呼叫多一個或少一個旗標 → ①紅;抽取只看第一行不接續行 → ②前置紅;
++    lumos 把掛鉤在用的旗標改名或拿掉(例:doctor 不再認 --capped)→ ⑤紅。"""
+     print("t_prepush_hook_api_flags_pinned")
+     import re
+     import subprocess as sp
+     _need_src("scripts/hooks/pre-push")
+     txt = (Path(GRAPHCTL).resolve().parent / "hooks" / "pre-push").read_text(encoding="utf-8")
+     calls = _hook_lumos_calls(txt)
+     r = sp.run([sys.executable, GRAPHCTL, "hook-api"], capture_output=True, text=True)
+     mm = re.fullmatch(r"LUMOS-HOOK-API: (\d+)\n", r.stdout)
+     ver = int(mm.group(1)) if mm else None
+     fp = _hook_lumos_fingerprint(txt)
+@@ -98509,20 +98515,51 @@ def t_prepush_hook_api_flags_pinned():
+     cl = [c for c in calls if c.startswith("code-loop check ") and "--security-only" not in c]
+     check("②前置:抽得到 15 支以上的呼叫;代碼審判定那支(跨續行)有 --keep-going、--push-old、--repo;doctor 有 --capped;握手 hook-api 在",
+           len(calls) >= 15 and len(cl) == 1 and all(f in cl[0] for f in ("--keep-going", "--push-old", "--repo"))
+           and any(c.startswith("doctor ") and "--capped" in c for c in calls) and "hook-api" in calls, "\n".join(calls))
+     bad = txt.replace('"$GRAPHCTL" drift check --diff', '"$GRAPHCTL" drift check --new-flag --diff', 1)
+     check("③前置:掛鉤叫 drift check 多帶 --new-flag、版本沒改 → 對不上(這支會紅)",
+           bad != txt and not _hook_api_pin_ok(ver, bad, _HOOK_API_PIN), "")
+     nv = (ver or 0) + 1
+     check("④前置:同上,介面版本加一、釘的指紋一起改 → 對得上(這支會綠);只改版本不改指紋 → 對不上",
+           _hook_api_pin_ok(nv, bad, (nv, _hook_lumos_fingerprint(bad))) and not _hook_api_pin_ok(nv, bad, (nv, fp)), "")
++    # ⑤反方向:掛鉤每支呼叫帶的每個旗標,真 lumos 那支子指令的 --help 都還列著。上面①只守「掛鉤多帶或少帶」;lumos 這邊把掛鉤在用的旗標
++    # 改名或拿掉、又沒加介面版本時,握手照過,那道閘會回 2 被記成這次沒檢查——原本會擋的變成放行(代碼審 r2 資安席)。
++    miss = _hook_flags_missing_in_lumos(calls)
++    check("⑤掛鉤帶的每個旗標,真 lumos 對應子指令的 --help 都認得(lumos 拿掉掛鉤在用的旗標就紅)", not miss, "\n".join(miss))
++
++
++def _hook_flags_missing_in_lumos(calls, lumos=None):
++    """掛鉤的 lumos 呼叫清單(_hook_lumos_calls 的輸出)→ 真 lumos 不認得的項目清單「子指令: 旗標…」(--help 回非 0 也算)。
++    每支子指令各跑一次 `lumos <子指令> --help`、只認用法那一段列的旗標,同時開幾支子程序跑(一支一支跑約 27 秒)。"""
++    import re
++    import subprocess as sp
++    from concurrent.futures import ThreadPoolExecutor
++    lumos = lumos or GRAPHCTL
++    want = {}
++    for c in calls:
++        toks = c.split()
++        sub = tuple(x for x in toks if not x.startswith("--"))
++        want.setdefault(sub, set()).update(x for x in toks if x.startswith("--"))
++
++    def one(sub):
++        r = sp.run([sys.executable, "-B", lumos, *sub, "--help"], capture_output=True, text=True, timeout=120)
++        if r.returncode != 0:
++            return f"{' '.join(sub) or '(頂層)'}: --help 回 {r.returncode}"
++        # 只看用法那一段(到第一個空行):說明文字裡順口提到的旗標(例:--ci 的說明寫「除非帶 --capped」)不算認得
++        usage = r.stdout.split("\n\n", 1)[0]
++        have = set(re.findall(r"(?<![\w-])--[a-z][a-z0-9-]*", usage))
++        gone = sorted(want[sub] - have)
++        return f"{' '.join(sub) or '(頂層)'}: {' '.join(gone)}" if gone else None
++
++    with ThreadPoolExecutor(max_workers=8) as ex:
++        return [x for x in ex.map(one, sorted(want)) if x]
+ 
+ 
+ def _hook_fakes_missing(src):
+     """測試總檔原始碼 → 會回 python-path、卻沒接共用握手片段(_HOOK_API_FAKE)的假 lumos 所在行號清單,與找到的假 lumos 總數。
+     「會回 python-path 的假 lumos」:字串常數的內容裡有帶引號的 python-path(假 lumos 的程式在比對子指令);
+     「接了」:那個字串所在的那一句(最內層的簡單敘述)原始碼裡有 _HOOK_API_FAKE。"""
+     import ast
+     import re
+     tree = ast.parse(src)
+     lines = src.split("\n")  # 不用 splitlines:總檔裡有 U+2028 這類字元,splitlines 會多切、行號跟 ast 對不上
+@@ -99119,21 +99156,21 @@ def t_prepush_summary_lists_every_gate():
+               rc == 0 and _ppc_header(err) == (1, 1) and "沒寫進暫存檔" not in err, err[-500:])
+     finally:
+         shutil.rmtree(d, ignore_errors=True)
+ 
+ 
+ def t_prepush_standalone_vault_runs_gates():
+     """[S1] 根目錄就是知識庫(有 MOC/ 加 Systems/、沒有 docs/*-knowledge)的專案推一個分支:圖譜健檢與規格閘都有叫、彙總標沒擋,
+     其他閘那段沒有「沒有知識庫」。判法跟 lumos 的 _vault_in 同一套(根目錄 MOC/ 加 Verification/ 或 Systems/);完全沒有知識庫、或根目錄只有
+     MOC/ 的專案照舊兩道都記這次沒檢查(沒有知識庫)。預期值照計劃〈預期值表〉S1。
+     翻紅釘:掛鉤的 have_vault 只認 docs/*-knowledge 與 docs/knowledge → ①紅(兩道整個被跳過);判法放寬成只要有 MOC/ 就算 → ③紅;
+-    判法不認 Verification/ → ②紅;完全沒有知識庫也叫兩道 → ④紅。"""
++    判法不認 Verification/ → ②紅;完全沒有知識庫也叫兩道 → ④紅;判法不要求 MOC/ → ⑤⑥紅;不認 docs/knowledge → ⑦紅。"""
+     print("t_prepush_standalone_vault_runs_gates")
+     _need_src("scripts/hooks/pre-push")
+     N = _PPC_GATE_NAMES
+     root, base, head = _ppc_repo()
+     try:
+         stdin = f"refs/heads/main {head} refs/heads/main {base}\n"
+         vault = root / _DR_VAULT
+         vault.rename(root / "docs" / "kg-moved")        # docs 底下不再有 *-knowledge
+         (root / "MOC").mkdir()
+         (root / "Systems").mkdir()
+@@ -99154,20 +99191,36 @@ def t_prepush_standalone_vault_runs_gates():
+         oth = _ppc_others(out) or {}
+         check("③根目錄只有 MOC/(沒有 Systems/ 也沒有 Verification/)不算知識庫 → 兩道都沒叫、都標這次沒檢查(沒有知識庫)",
+               not any(ln.startswith("doctor --ci") or ln.startswith("spec-gate --push-check") for ln in lines)
+               and oth.get(N["doctor"]) == "這次沒檢查(沒有知識庫)" and oth.get(N["spec-gate"]) == "這次沒檢查(沒有知識庫)", f"{oth} {lines}")
+         (root / "MOC").rmdir()
+         rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="home:1")
+         oth = _ppc_others(out) or {}
+         check("④完全沒有知識庫 → 兩道都沒叫、都標這次沒檢查(沒有知識庫)",
+               not any(ln.startswith("doctor --ci") or ln.startswith("spec-gate --push-check") for ln in lines)
+               and oth.get(N["doctor"]) == "這次沒檢查(沒有知識庫)" and oth.get(N["spec-gate"]) == "這次沒檢查(沒有知識庫)", f"{oth} {lines}")
++        # ⑤⑥ 反方向:根目錄有 Systems/ 或 Verification/、沒有 MOC/ 不算知識庫(一般專案常有叫 Systems 的資料夾;算進去的話
++        # 真 lumos 找不到圖譜回 2,圖譜健檢那道會把每次推送都擋下)
++        for i, d in (("⑤", "Systems"), ("⑥", "Verification")):
++            (root / d).mkdir()
++            rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="home:1")
++            oth = _ppc_others(out) or {}
++            check(f"{i}根目錄只有 {d}/、沒有 MOC/ 不算知識庫 → 兩道都沒叫、都標這次沒檢查(沒有知識庫)",
++                  not any(ln.startswith("doctor --ci") or ln.startswith("spec-gate --push-check") for ln in lines)
++                  and oth.get(N["doctor"]) == "這次沒檢查(沒有知識庫)" and oth.get(N["spec-gate"]) == "這次沒檢查(沒有知識庫)", f"{oth} {lines}")
++            (root / d).rmdir()
++        # ⑦ 舊命名 docs/knowledge 也是知識庫(_vault_in 的第二個候選)
++        (root / "docs" / "kg-moved").rename(root / "docs" / "knowledge")
++        rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="home:1")
++        check("⑦docs/knowledge(舊命名)→ 兩道都有叫、沒有「沒有知識庫」",
++              any(ln.startswith("doctor --ci") for ln in lines) and any(ln.startswith("spec-gate --push-check") for ln in lines)
++              and "沒有知識庫" not in out, f"{lines} {out[-400:]}")
+     finally:
+         _ppc_cleanup(root)
+ 
+ 
+ def t_prepush_each_gate_skipped_line():
+     """[S1] 逐 ref 的九道閘(每支檔有家、筆記形狀、規格閘、代碼審判定、存量漂移、Room 守衛、秘密掃描、介面契約差異、回頭重讀)逐道各讓假 lumos
+     回 2(工具錯誤):標準錯誤有那一道「<中文名>這次沒檢查(離開碼 2」的提示句,彙總的其他閘把那一道標成這次沒檢查(離開碼 2…)、沒標成沒擋;
+     其餘八道照常標沒擋。中文名從 lumos 的 _PUSH_GATES 取。
+     翻紅釘(每道各一):刪掉那一道的 echo → 該列提示句紅;那一道的 pp_record_gate skipped 改成 passed → 該列彙總紅。"""
+     print("t_prepush_each_gate_skipped_line")
+@@ -209228,39 +209281,34 @@ def t_contract_diff_ci_and_hook_wiring():
+               and _re.search(r'OASDIFF_SHA256: "[0-9a-f]{64}"', blk) is not None and 'OASDIFF_VERSION: "1.43.0"' in blk, blk[:300])
+     check("S52 _CI_TEST_TOOL_STEPS 有五支、含裝 oasdiff", len(_CI_TEST_TOOL_STEPS) == 5 and name in _CI_TEST_TOOL_STEPS, str(_CI_TEST_TOOL_STEPS))
+     n = sum("gh release download" in b for j, s in jobs.items() if not j.endswith("#order") for b in s.values())
+     check("S52 真 ci.yml 用 gh release download 的步驟是 8 個", n == 8, str(n))
+ 
+ 
+ def _cd_ppc_calls(lines):
+     return [ln for ln in lines if ln.startswith("contract-diff")]
+ 
+ 
+-def _cd_ppc_repo(cfg=None):
+-    """推送前掛鉤的測試專案(同 _ss_ppc_repo;cfg 是被推那一版的 .lumos/config.json)。"""
+-    return _ss_ppc_repo(cfg=cfg)
+-
+-
+ def t_prepush_contract_diff_mapping():
+     """[S26] 掛鉤叫介面契約差異閘:回 1 → 擋、彙總有一筆 contract-diff、逃生段有 LUMOS_SKIP_CONTRACT_DIFF=1 git push 與 contract_diff.gate、
+     沒有 --no-verify、後面的閘照樣跑;回 3 或 2 → 印一行「介面契約差異這次沒檢查」、放行、彙總沒有它的擋下;回 130 → 掛鉤以 130 停下、後面的閘不跑;
+     掛鉤一律叫它(舊 lumos 的探針與提醒已拆,Projects/拆掉推送掛鉤配舊版lumos的相容_計劃);叫它時帶 --push-state,值在這次推送的暫存資料夾裡、
+     跟秘密掃描那支不是同一支檔。推分支與推 tag 都走。預期值表 S26 三列。
+     應抓到的錯:tag 那條路沒接、2 或 3 也擋(沒裝工具的機器推不出去)、被中斷當成沒檢查放行、跟秘密掃描共用一支狀態檔
+     (秘密掃描的 tips 欄會把這道閘的頂端當成掃過)。"""
+     import os as _os
+     import re
+     _need_src("scripts/hooks/pre-push")
+     txt = (Path(GRAPHCTL).resolve().parent / "hooks" / "pre-push").read_text(encoding="utf-8")
+     i_ss, i_cd, i_rr = txt.find('"$GRAPHCTL" secret-scan'), txt.find('"$GRAPHCTL" contract-diff'), txt.find("note-audit reread-check --gate")
+     check("S26 排在秘密掃描之後、回頭重讀之前", 0 < i_ss < i_cd < i_rr, f"{i_ss} {i_cd} {i_rr}")
+-    root, base, head = _cd_ppc_repo()
++    root, base, head = _ss_ppc_repo()
+     hook_argv = ("origin", "https://example.invalid/r.git")
+     try:
+         tmp = _os.path.realpath(str(root.with_name(root.name + "-tmp")))
+         refs = (("分支", f"refs/heads/main {head} refs/heads/main {base}\n", "refs/heads/main", f"{base}..{head}"),
+                 ("tag", f"refs/tags/v1 {head} refs/tags/v1 {'0' * 40}\n", "refs/tags/v1", f"{'0' * 40}..{head}"))
+         for label, stdin, ref, rng in refs:
+             rc, lines, out = _ppc_run(root, stdin, hook_argv=hook_argv, FAKE_RCS="contract-diff:1")
+             calls = _cd_ppc_calls(lines)
+             check(f"S26 推{label}:叫了一次 contract-diff,帶遠端舊值..頂端(原樣)、--push-remote、--pushed-ref、--push-state",
+                   len(calls) == 1 and f"--diff {rng}" in calls[0] and "--push-remote origin" in calls[0] and f"--pushed-ref {ref}" in calls[0]
+@@ -209340,21 +209388,21 @@ def t_prepush_contract_diff_off_unchanged():
+     if old is None:
+         return
+ 
+     def norm(s):
+         # 不擋時那一行彙總(全套測試之前 K 道閘沒有擋下…)兩版本來就不同:拿掉這一段的版本沒記這道閘的結果,會多「沒留下結果」
+         s = "\n".join(ln for ln in s.split("\n") if not ln.startswith("全套測試之前"))
+         s = re.sub(r"lumos-prepush-[A-Za-z0-9_.]+", "lumos-prepush-X", s)
+         s = re.sub(r"\d+(?:\.\d+)?\s*(秒|s\b|ms\b)", r"N\1", s)
+         return s
+     for cfg in (None, '{"secret_scan": {"gate": "off"}}\n'):
+-        root, base, head = _cd_ppc_repo(cfg=cfg)
++        root, base, head = _ss_ppc_repo(cfg=cfg)
+         old_hook = root.with_name(root.name + "-oldhook")
+         try:
+             old_hook.write_text(old, encoding="utf-8")
+             stdin = f"refs/heads/main {head} refs/heads/main {base}\n"
+             rc_new, lines_new, out_new = _ppc_run(root, stdin, FAKE_REAL_CMDS="contract-diff")
+             rc_old, lines_old, out_old = _ppc_run(root, stdin, hook=old_hook, FAKE_REAL_CMDS="contract-diff")
+             check(f"★前置★ S27 設定 {cfg!r}:新掛鉤真的叫了 contract-diff、舊掛鉤沒叫",
+                   len(_cd_ppc_calls(lines_new)) == 1 and _cd_ppc_calls(lines_old) == [], f"{lines_new} {lines_old}")
+             check(f"S27 設定 {cfg!r}:離開碼相同(都是 0)、輸出相同", rc_new == rc_old == 0 and norm(out_new) == norm(out_old),
+                   f"rc {rc_new}/{rc_old}\n--新--\n{out_new[-600:]}\n--舊--\n{out_old[-600:]}")
