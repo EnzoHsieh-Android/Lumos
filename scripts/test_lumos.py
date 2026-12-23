@@ -154,6 +154,28 @@ def _need_src(*rels):
             raise _SrcOnly(f"需要來源 repo 的 {rel}(消費端專案沒有,非失敗)")
 
 
+# 代碼審手冊的入口頁是目錄,做法分在各章(Projects/技能檔矛盾清理與拆檔_計劃);守手冊內容的測試讀「目錄頁加各章」接起來的全文,
+# 不綁哪一句在哪一章。章的名單與順序照目錄頁兩張表最後一欄的連結:有測試從「第 2 步」切到「第 3 步」,順序亂了會切到別章、抓不到該抓的
+# (改用檔名排序時真的發生過)。資料夾裡的章沒進目錄、或目錄連不到,由 t_skill_reference_pointers_resolve 抓。
+def _cl_chapters():
+    import re as _re
+    p = Path(GRAPHCTL).resolve().parent.parent / "skills" / "lumos-code-loop" / "SKILL.md"
+    rows = p.read_text(encoding="utf-8").splitlines() if p.is_file() else []   # 消費專案沒有來源技能檔;用到它的測試自己先過 _need_src
+    return tuple(dict.fromkeys(m[1] for m in (_re.search(r"\| \[`([\w-]+\.md)`\]\([^)]*\)[^|]*\|\s*$", ln) for ln in rows) if m))
+
+
+_CL_CHAPTERS = _cl_chapters()
+# 入口頁的內容有一部分搬到同資料夾附檔的技能 → 那幾支附檔。C# 只列從入口頁拆出去的三支;參考檔(analyzer-recipe、security-scans…)本來就另外寫,不在內。
+_SKILL_PARTS = {"skills/lumos-code-loop/SKILL.md": _CL_CHAPTERS, "skills/csharp-idioms/SKILL.md": ("security.md", "performance.md", "choice-points.md")}
+
+
+def _skill_doc_text(repo, rel):
+    """讀 repo 底下的說明檔;rel 是拆過檔的入口頁時回入口頁加附檔的全文(名單在 _SKILL_PARTS),其他檔原樣讀。
+    查「有沒有寫到」「不准出現」用這支;查「入口頁自己有沒有留」的要直接讀入口頁(t_skill_entry_keeps_hard_rules)——接起來讀看不出那句搬走了。"""
+    p = Path(repo) / rel
+    return "\n".join(x.read_text(encoding="utf-8") for x in (p, *(p.parent / c for c in _SKILL_PARTS.get(Path(rel).as_posix(), ()))))
+
+
 import os as _os_mod
 _os_mod.environ.setdefault("LUMOS_PANEL_RETIRE_CUTOFF", "9999-12-31")   # probe輪退場 d1:既有 panel 行為測試凍結在退役前語意;退役行為由 t_panel_probe_retired 自帶 cutoff 覆寫驗
 _os_mod.environ.setdefault("LUMOS_HIGH_RISK_EVIDENCE_SINCE", "9999-12-31")   # 高風險測試證據加嚴:既有規格閘測試停在生效前(不要求預期值表與簽);新測試用 _hre_since 改
@@ -6783,7 +6805,7 @@ def t_reference_residual_lens_docs():
     for name, txt in (("templates §3", s3), ("06 固定席那列", row)):
         check(f"G6 {name} 寫明新增殘留段是從頂端讀的例外、附防護(注入框、字數上限、消毒)",
               _re.search(r"這次新增的殘留[^\n]{0,80}頂端", txt) is not None and "注入框" in txt and "字數上限" in txt and "消毒" in txt, txt[:300])
-    sk = rd("skills/lumos-code-loop/SKILL.md")
+    sk = _skill_doc_text(root, "skills/lumos-code-loop/SKILL.md")
     check("G6 code-loop SKILL.md 不再說沒答的席照漏答固定席處理", "漏答固定席處理" not in sk, "")
     ln = next((x for x in sk.splitlines() if "這次新增的殘留" in x), "")
     check("G6 code-loop SKILL.md 照實寫把關強度(推送升 high、審查席有沒有答沒有機械核對)與附段前提",
@@ -12156,31 +12178,62 @@ def t_probe_weekly_sample_deterministic():
     print("  ✓ t_probe_weekly_sample_deterministic")
 
 
-def t_skill_reference_pointers_resolve():
-    """工具鏈補強十件 #9:五份 SKILL.md 頭版裡「`reference.md`〈X〉」「`templates.md`〈X〉」「`history.md`〈X〉」的 X,
-    對應檔案裡必須真的有一個標題含 X——2026-08-22 人工比對時七個指標三個指到不存在的標題。"""
+def _skill_pointer_problems(skills_root):
+    """技能資料夾裡(history.md 除外)的指路 → 對不上的清單。兩種:連結 `](檔.md)` 照自己那支檔的位置找不到檔(圍欄裡的不看,那是範例);
+    「`檔.md`〈節〉」那支檔沒有那一節(圍欄裡的照看:派工範本整份寫在圍欄裡)。後者的檔先在同資料夾找,再從技能根、skills/ 底下找(寫「`技能名` 的 `檔.md`」就找那支技能的);沒寫成連結又找不到的檔,只有技能固定的三支(reference、templates、history)算錯,
+    其他不判(可能是別的 repo 的檔或範例名)。「〈甲〉與〈乙〉」連著寫時兩節都算在同一支檔。節=標題(# 開頭)或整段粗體開頭的那一句,反引號與全形括號不計較。"""
     import re as _re
-    root = Path(__file__).resolve().parent.parent / "skills"
-    bad = []
-    for sk in sorted(root.glob("lumos-*/SKILL.md")):
-        text = sk.read_text(encoding="utf-8")
-        refs = {}
-        for fname in ("reference.md", "templates.md", "history.md"):
-            fp = sk.parent / fname
-            refs[fname] = [l.lstrip("#").strip() for l in fp.read_text(encoding="utf-8").splitlines()
-                           if l.startswith("#")] if fp.exists() else None
-        # 抓「`reference.md`〈A〉〈B〉」這種串:檔名後面緊接的一串〈…〉
-        for m in _re.finditer(r"`(reference\.md|templates\.md|history\.md)`[^〈|`\n]*((?:〈[^〉]+〉)+)", text):
-            fname, chain = m.group(1), m.group(2)
-            heads = refs.get(fname)
-            if heads is None:
-                bad.append(f"{sk.parent.name}: 指到不存在的 {fname}"); continue
-            for x in _re.findall(r"〈([^〉]+)〉", chain):
-                key = x.replace("`", "")
-                if not any(key in h.replace("`", "") for h in heads):
-                    bad.append(f"{sk.parent.name}/{fname}: 找不到標題含「{x}」")
-    check("★頭版指到的 reference/templates 段落都存在★", not bad, "\n".join(bad))
-    print("  ✓ t_skill_reference_pointers_resolve")
+
+    def norm(s):
+        return s.replace("`", "").replace("（", "(").replace("）", ")")
+    root, heads, bad, visible = Path(skills_root), {}, [], _load_lumos_inproc()._visible_lines   # 剝圍欄用工具既有的那一支
+
+    def find(p, name):
+        return next((c for c in (p.parent / name, root / p.relative_to(root).parts[0] / name, root / name) if c.is_file()), None)
+    for p in sorted(root.glob("*/**/*.md")):
+        if p.name == "history.md":
+            continue
+        lines = p.read_text(encoding="utf-8").split("\n")
+        shown = {no for no, _ln in visible(lines)}
+        for no, ln in enumerate(lines, 1):
+            at = f"{p.relative_to(root)}:{no} → "
+            bad += [f"{at}{x}(沒有這支檔)" for x in _re.findall(r"\]\((?![a-z]+:)([^)\s#]+\.md)(?:#[^)]*)?\)", ln) if not (p.parent / x).is_file() and no in shown]
+            for skill, name, chain in _re.findall(r"(?:`?([a-z][\w-]*)`? 的 )?(?:`|\]\()((?:[\w./-]+/)?[\w-]+\.md)(?:`\]\([^)]*\)|`|\))[^〈|`\n。；;]*((?:〈[^〉]+〉[與和及、]?)+)", ln):
+                fp = find(p, name) if not skill else next((c for c in [root / skill / name] if c.is_file()), None)
+                if fp is None:
+                    bad += [f"{at}{name}(沒有這支檔)"] if name in ("reference.md", "templates.md", "history.md") else []
+                    continue
+                if fp not in heads:
+                    body = fp.read_text(encoding="utf-8")
+                    heads[fp] = [norm(x) for x in _re.findall(r"(?m)^#+\s+(.+)$", body) + _re.findall(r"(?m)^\s*(?:[-*]\s+|\d+\.\s+)?\*\*(.{1,60}?)\*\*", body)]
+                bad += [f"{at}{name}〈{x}〉" for x in _re.findall(r"〈([^〉]+)〉", chain) if not any(norm(x) in h for h in heads[fp])]
+    return bad
+
+
+def t_skill_reference_pointers_resolve():
+    """[技能檔矛盾清理 S4][工具鏈補強十件 #9] 技能的入口頁與附檔寫「`檔.md`〈節〉」時那支檔真的有那一節,連結到的檔真的在。
+    出處:2026-08-22 人工比對,入口頁七個指標三個指到不存在的標題;2026-12-23 拆檔後逐條比對,附檔裡 17 處還指到入口頁已經搬走的節。
+    翻紅釘:把 csharp-idioms/analyzer-recipe.md 的 `security.md`〈資安分析器配方〉改回 `SKILL.md`〈資安分析器配方〉→ 點名那一行。天花板:沒加反引號的檔名、檔名與節名之間隔了句號或分號的看不到;節的標題刪了但同檔還有同字的粗體開頭時不會紅。"""
+    _need_src("skills/lumos-code-loop/SKILL.md")
+    cl = Path(__file__).resolve().parent.parent / "skills" / "lumos-code-loop"
+    have = {p.name for p in cl.glob("*.md")} - {"SKILL.md", "reference.md", "history.md"}
+    check("代碼審每一章都在目錄頁的表裡", sorted(_CL_CHAPTERS) == sorted(have) and len(have) >= 11, f"{_CL_CHAPTERS} {sorted(have)}")
+    bad = _skill_pointer_problems(Path(__file__).resolve().parent.parent / "skills")
+    check("★入口頁與附檔指到的檔與節都存在★", not bad, "\n".join(bad))
+    d = Path(tempfile.mkdtemp(prefix="gctl-skptr-"))
+    try:
+        (d / "x").mkdir()
+        (d / "x" / "SKILL.md").write_text("# 入口\n## 甲節\n看 [`b.md`](b.md)〈乙節〉與 `b.md`〈粗體節〉\n看 [`c.md`](c.md)、`history.md`〈舊〉、`y` 的 `reference.md`〈丙節〉、照 `b.md` 做；見〈隔了一句的節〉\n```\n[範例](圍欄裡.md) 看 y 的 `reference.md`〈圍欄裡的節〉\n```\n看 `b.md`（長版）〈夾括號的節〉\n看 `b.md`〈乙節〉與〈連著寫的節〉\n", encoding="utf-8")
+        (d / "y").mkdir()
+        (d / "x" / "sub").mkdir()
+        (d / "x" / "sub" / "a.md").write_text("[錯](b.md) [對](../b.md#乙節) [對](https://example.com/z.md)\n", encoding="utf-8")
+        (d / "y" / "reference.md").write_text("## 丙節\n", encoding="utf-8")
+        (d / "x" / "b.md").write_text("## 乙節（全形）\n- **粗體節**:字\n看 `SKILL.md` 的〈甲節〉〈沒有的節〉、`沒這檔.md`〈隨便〉\n", encoding="utf-8")
+        want = ["x/SKILL.md:4 → c.md(沒有這支檔)", "x/SKILL.md:4 → history.md(沒有這支檔)", "x/SKILL.md:6 → reference.md〈圍欄裡的節〉", "x/SKILL.md:8 → b.md〈夾括號的節〉", "x/SKILL.md:9 → b.md〈連著寫的節〉",
+                "x/b.md:3 → SKILL.md〈沒有的節〉", "x/sub/a.md:1 → b.md(沒有這支檔)"]
+        check("只點名真的找不到的檔與節", _skill_pointer_problems(d) == want, str(_skill_pointer_problems(d)))
+    finally:
+        __import__("shutil").rmtree(d, ignore_errors=True)
 
 
 def t_entry_hook_enforcement_alert():
@@ -62404,15 +62457,15 @@ def t_canary_record_warns_large_evidence():
 
 
 def t_code_loop_freeze_cmd_excludes_evidence_dir():
-    """[卷證壓縮 S13] 技能文件的代碼審凍結指令(只在入口頁寫一處)與修補差異指令都帶排除 governance/review-reports/ 的路徑規格;
+    """[卷證壓縮 S13] 技能文件的代碼審凍結指令(只在代碼審的 freeze.md 寫一處)與修補差異指令都帶排除 governance/review-reports/ 的路徑規格;
     凍結前檢查那條帶 --raw、<merge-base>..HEAD 與 -- ':(top)governance/review-reports/'、技能文件不用 --summary;資安席一步抓不到檔名的擋下訊息帶同一組排除;
     照凍結指令在含卷證提交的測試 repo(從子資料夾執行)產出的快照不含卷證資料夾的檔。
-    翻紅釘:SKILL.md 凍結指令拿掉排除 → ①與⑥翻紅。"""
+    翻紅釘:freeze.md 凍結指令拿掉排除 → ①與⑥翻紅。"""
     import re as _re
     import inspect
     _need_src("skills/lumos-code-loop/SKILL.md", "skills/lumos-code-loop/reference.md", "skills/lumos-design-loop/templates.md")
     src = Path(GRAPHCTL).resolve().parent.parent
-    sk = (src / "skills" / "lumos-code-loop" / "SKILL.md").read_text(encoding="utf-8")
+    sk = _skill_doc_text(src, "skills/lumos-code-loop/SKILL.md")
     ref = (src / "skills" / "lumos-code-loop" / "reference.md").read_text(encoding="utf-8")
     tpl = (src / "skills" / "lumos-design-loop" / "templates.md").read_text(encoding="utf-8")
     EXC = "-- ':/' ':(top,exclude)governance/review-reports/'"
@@ -67538,7 +67591,7 @@ def t_role_cards_guard_names_missing_item():
     m = _load_lumos_inproc()
     root = Path(GRAPHCTL).resolve().parent.parent
     tpl = (root / "skills" / "lumos-design-loop" / "templates.md").read_text(encoding="utf-8")
-    skill = (root / "skills" / "lumos-code-loop" / "SKILL.md").read_text(encoding="utf-8")
+    skill = _skill_doc_text(root, "skills/lumos-code-loop/SKILL.md")
     check("S12: 現況齊全", _role_cards_missing(m._ROLE_CARDS, tpl, skill) == [], str(_role_cards_missing(m._ROLE_CARDS, tpl, skill)))
     cut = copy.deepcopy(m._ROLE_CARDS); cut = {k: tuple(q for q in v if q["id"] != "fe-xss") for k, v in cut.items()}
     check("S12: 刪掉 fe-xss → 點名 fe-xss", _role_cards_missing(cut, tpl, skill) == ["fe-xss"], str(_role_cards_missing(cut, tpl, skill)))
@@ -75076,7 +75129,7 @@ def t_no_adhoc_normalizer_in_review_reports():
            if q.is_file() and q.suffix.lower() in exts and "__pycache__" not in q.parts]
     check("卷證目錄不得有任何腳本(卷證是證據不是程式;派工詞照範本寫就不需要臨場正規化)", not bad, str(bad))
     # 同時釘住:code-loop skill 必須指向格式的單一來源,不要自己再寫一份
-    sk = (root / "skills" / "lumos-code-loop" / "SKILL.md").read_text(encoding="utf-8")
+    sk = _skill_doc_text(root, "skills/lumos-code-loop/SKILL.md")
     check("code-loop skill 指向席報告格式的單一來源(templates.md 卷證規則)",
           "templates.md" in sk and "卷證規則" in sk, "")
     check("code-loop skill 明寫引句內不要再包同型括號(巢狀會被收貨截斷)",
@@ -79434,7 +79487,7 @@ def t_tension_doc_sync():
     if not all(p.exists() for p in files):
         raise _SrcOnly("消費端沒有 skills/ 或來源圖譜(非來源 repo),這段沒驗到")
     for p in files:
-        check(f"drift: tension 在 {p.name}", "tension" in p.read_text(encoding="utf-8"), f"{p} 沒提到 tension")
+        check(f"drift: tension 在 {p.name}", "tension" in _skill_doc_text(repo, p.relative_to(repo).as_posix()), f"{p} 沒提到 tension")
 
 
 # 代碼審派工詞第 1 點「正確性」的子題對照表(Projects/代碼審資料狀態鏡頭_計劃):標頭 → 那一行必須含的字樣。
@@ -79522,7 +79575,7 @@ def t_data_state_lens_doc_sync():
           f"缺:{[h for h in _DATA_STATE_NEW_HEADS if h not in framing]}")
     check("③reference 歷史區不含新子題標頭", not any(h in history for h in ("新舊互讀", "寫一半", "衍生資料")),
           "歷史區被補上了新子題——那段只供回放舊帳,要保持原文")
-    step2 = next((ln for ln in skill.read_text(encoding="utf-8").splitlines() if ln.startswith("2. **派審查員**")), "")
+    step2 = next((ln for ln in _skill_doc_text(repo, "skills/lumos-code-loop/SKILL.md").splitlines() if ln.startswith("2. **派審查員**")), "")
     check("④代碼審 skill 步驟 2 指到資料狀態", "資料狀態" in step2, "步驟 2 沒提資料狀態")
     tt = tpl.read_text(encoding="utf-8")
     s7 = tt.split("## 7. 平行 panel 派工", 1)[-1].split("\n## ", 1)[0] if "## 7. 平行 panel 派工" in tt else ""
@@ -80591,7 +80644,7 @@ def t_security_seat_doc_sync():
     if not (repo / "skills" / "lumos-code-loop" / "SKILL.md").exists():
         raise _SrcOnly("消費端沒有 skills/ 與 docs/methodology(非來源 repo),這段沒驗到")
     for rel in _SEC_SEAT_DOC_FILES:
-        t = (repo / rel).read_text(encoding="utf-8")
+        t = _skill_doc_text(repo, rel)
         check(f"資安席文件同步:{rel} 提到資安席", "資安席" in t, rel)
     for rel in _SEC_SEAT_STALE_GATE_FILES:
         t = (repo / rel).read_text(encoding="utf-8")
@@ -80599,7 +80652,7 @@ def t_security_seat_doc_sync():
     dl = (repo / "skills" / "lumos-design-loop" / "SKILL.md").read_text(encoding="utf-8")
     check("資安席文件同步:設計審派席說明沒有資安席(設計審編制不加)", "資安席" not in dl, "")
     # 代碼審 r1 架構對齊 B1:凍結材料照專案慣例從源頭關掉 git 的中文檔名跳脫(同 scripts/lumos 各處 -c core.quotePath=false)
-    cl = (repo / "skills" / "lumos-code-loop" / "SKILL.md").read_text(encoding="utf-8")
+    cl = _skill_doc_text(repo, "skills/lumos-code-loop/SKILL.md")
     step1 = cl.split("1. **凍結材料**", 1)[-1].split("\n", 1)[0]
     check("資安席文件同步:代碼審凍結材料指令帶 -c core.quotePath=false", "core.quotePath=false" in step1, step1[:200])
 
@@ -80661,7 +80714,7 @@ def t_skill_code_loop_mentions_security_seat():
     p = repo / "skills" / "lumos-code-loop" / "SKILL.md"
     if not p.exists():
         raise _SrcOnly("消費端沒有 skills/(非來源 repo),這段沒驗到")
-    step2 = p.read_text(encoding="utf-8").split("2. **派審查員**", 1)[-1].split("\n3. ", 1)[0]
+    step2 = _skill_doc_text(repo, "skills/lumos-code-loop/SKILL.md").split("2. **派審查員**", 1)[-1].split("\n3. ", 1)[0]
     check("SKILL 步驟 2:high 必派資安席", "資安" in step2 and "§7.8" in step2, step2[:200])
     check("SKILL 步驟 2:講明問閘會擋", "問閘" in step2 and "資安" in step2, "")
 
@@ -81244,7 +81297,7 @@ def t_skill_entry_pages_no_dated_history():
               "skills/lumos-code-loop/history.md", "skills/lumos-design-loop/history.md")
     root = Path(__file__).resolve().parent.parent
     for sk in ("lumos-code-loop", "lumos-design-loop"):
-        s = (root / "skills" / sk / "SKILL.md").read_text(encoding="utf-8")
+        s = _skill_doc_text(root, f"skills/{sk}/SKILL.md")
         body = s[s.index("\n---\n", 4) + 5:]
         dates = _re.findall(r"20\d\d-\d\d-\d\d", body)
         check(f"{sk} 入口頁日期 ≤3(防日期與事故敘事又長回來)", len(dates) <= 3, f"{len(dates)} 個:{dates[:8]}")
@@ -81262,7 +81315,7 @@ def t_loop_skill_reference_no_stopped_flow():
     因為它還要給舊迴圈回放用,其他三種若也認,「照舊」這種常用字就會讓停用指令混過去。
     只比長行逐字相同,抓不到換句話說的重述。翻紅釘:把 history.md 的〈步驟 5 — 記錄〉整段貼回 reference.md → 兩道都翻紅。"""
     import re as _re
-    files = [(sk, f) for sk, fs in (("lumos-code-loop", ("SKILL.md", "reference.md")),
+    files = [(sk, f) for sk, fs in (("lumos-code-loop", ("SKILL.md", "reference.md", *_CL_CHAPTERS)),
                                     ("lumos-design-loop", ("SKILL.md", "reference.md", "templates.md"))) for f in fs]
     _need_src(*[f"skills/{sk}/{f}" for sk, f in files], "skills/lumos-code-loop/history.md", "skills/lumos-design-loop/history.md")
     root = Path(__file__).resolve().parent.parent / "skills"
@@ -81273,7 +81326,7 @@ def t_loop_skill_reference_no_stopped_flow():
         return _re.sub(r"[\s>*`★#|-]", "", ln)
     for sk, f in files:
         lines = (root / sk / f).read_text(encoding="utf-8").splitlines()
-        if f != "SKILL.md":
+        if f != "SKILL.md" and f not in _CL_CHAPTERS:   # 各章是從入口頁拆出來的現行規則,跟入口頁一樣會跟歷史檔的入口頁全文同句,不算留舊制
             old = {norm(ln) for ln in (root / sk / "history.md").read_text(encoding="utf-8").splitlines()}
             old = {x for x in old if len(x) >= 60}
             check(f"★前置★ {sk} 歷史檔真的有長行可比", len(old) >= 10, str(len(old)))
@@ -118698,18 +118751,18 @@ def t_manuals_world_direction_sync():
         (rr / "docs" / "心智模型.md", "沒過:再開一輪", "先查方向"),
     ]
     for p, anchor, needle in points:
-        lines = [ln for ln in p.read_text(encoding="utf-8").splitlines() if anchor in ln]
+        lines = [ln for ln in _skill_doc_text(rr, p.relative_to(rr).as_posix()).splitlines() if anchor in ln]
         check(f"S8 {p.name}「{anchor}」至少一處", bool(lines), str(p))
         for ln in lines:
             check(f"S8 {p.name}「{anchor}」那一處含「{needle}」", needle in ln, ln[:300])
     for name in ("lumos-design-loop", "lumos-code-loop"):
-        t = (sk / name / "SKILL.md").read_text(encoding="utf-8")
+        t = _skill_doc_text(rr, f"skills/{name}/SKILL.md")
         ln = next((x for x in t.splitlines() if "**修前先查世界**" in x), "")
         check(f"S8 {name}〈修前先查世界〉含同類連兩輪查方向", "連續兩輪" in ln and "方向:對|要換|判不準" in ln, ln[:400])
     t = (sk / "lumos-design-loop" / "templates.md").read_text(encoding="utf-8")
     ln = next((x for x in t.splitlines() if x.startswith("不要填:")), "")
     check("S8 §9 派工詞的不要填清單含 world_check", "world_check" in ln, ln)
-    code_step4 = next((x for x in (sk / "lumos-code-loop" / "SKILL.md").read_text(encoding="utf-8").splitlines()
+    code_step4 = next((x for x in _skill_doc_text(rr, "skills/lumos-code-loop/SKILL.md").splitlines()
                        if "同類第二次被打穿就換形狀" in x), "")
     check("S8 代碼審第 4 步換形狀前先查方向", "先查方向" in code_step4 or "查方向" in code_step4, code_step4[:300])
 
@@ -119316,7 +119369,7 @@ def t_cap_retro_template_write_no_clobber():
     for rel in _CR_MANUALS + ("skills/lumos-design-loop/templates.md",):
         f = repo / rel
         if f.exists():
-            t = f.read_text(encoding="utf-8")
+            t = _skill_doc_text(repo, rel)
             check(f"1 手冊 {rel} 不教重導向、教 --template --write",
                   not _retro_redirect.search(t) and "--template --write" in t, rel)
 
@@ -119516,7 +119569,7 @@ def t_cap_retro_next_hint_scope_only():
     for rel in _CR_MANUALS:
         f = repo / rel
         if f.exists():
-            check(f"12 {rel} 到頂句標明多席帶輪次", "多席帶輪次" in f.read_text(encoding="utf-8"), rel)
+            check(f"12 {rel} 到頂句標明多席帶輪次", "多席帶輪次" in _skill_doc_text(repo, rel), rel)
 
 
 @_cap_real_cutoff
@@ -121606,7 +121659,7 @@ def t_seat_templates_carry_marker():
     check("S11 編排者須知寫明收貨時自己看 repo", "git status" in body and "不報" in body, "")
     for rel in ("skills/lumos-design-loop/SKILL.md", "skills/lumos-code-loop/SKILL.md",
                 "skills/lumos-design-loop/reference.md", "skills/lumos-code-loop/reference.md"):
-        txt = (repo / rel).read_text(encoding="utf-8")
+        txt = _skill_doc_text(repo, rel)
         check(f"S11 {rel} 不再寫「先存檔放著」(決策 d5 收齊前不落地)", "先存檔放著" not in txt, "")
 
 
@@ -122050,7 +122103,7 @@ def t_toolchain_lens_scope_doc_sync():
     _need_src("skills/lumos-code-loop/SKILL.md", "skills/lumos-code-loop/reference.md", "skills/lumos-code-loop/history.md",
               "skills/lumos-project-notes/commands/06-代碼審與推送.md")
     repo = Path(GRAPHCTL).resolve().parent.parent
-    sk = (repo / "skills" / "lumos-code-loop" / "SKILL.md").read_text(encoding="utf-8")
+    sk = _skill_doc_text(repo, "skills/lumos-code-loop/SKILL.md")
     step2 = sk.split("2. **派審查員**", 1)[-1].split("\n3. ", 1)[0]
     lens_row = next((ln for ln in step2.split("\n") if "正確性 / 併發與資源 / 邊界與輸入 / 合約與圖譜一致" in ln), "")
     check("①SKILL.md 步驟 2 鏡頭列帶工具鏈範圍", _TOOLCHAIN_DOC_LINE in lens_row, lens_row[:200])
@@ -122458,13 +122511,38 @@ def t_decisions_superseded_output_unchanged():
     check("②沒有時照舊印「無被推翻的決策」", r.stdout == "無被推翻的決策\n", repr(r.stdout))
 
 
-def t_test_quality_cli():
+_TQ_CLI_SPLIT = "test_failed_capture_stops_stream_detached_worker"   # 從這一支起歸第二段;改名或拿掉就 ValueError 紅,要另選分界
+
+
+def _tq_cli_part(first):
+    """收證工具那支測試檔照檔裡的順序切成兩段(前段收證與歸因,後段子程序收尾、缺檔與部署),各包成主測試檔的一支入口。整份在主線 CI 量到
+    81–127 秒(2026-12-22),一台同時跑兩份、單支上限 180 秒,機器一忙就逾時,所以拆兩支。上限 150 秒:每段約一半。跑到的案例數要等於這一段的
+    案例數,少跑不算過。不用單雙數分:條款綁的是前段那批歸因案例,拆散了綁一支只守到一半。"""
+    import ast as _ast
     _need_src("scripts/test_test_quality_cli.py")
-    # 上限 150 秒:CI 一台同時跑兩份,本支在主線 CI 量到 40 秒、同機那份變重時連兩次超過 60 秒;留在單支上限 180 秒之內
-    run = subprocess.run([sys.executable, "scripts/test_test_quality_cli.py"],
-                         cwd=Path(GRAPHCTL).resolve().parent.parent, capture_output=True, text=True, timeout=150)
-    check("測試品質收證、歸因與無效結果獨立控制", run.returncode == 0,
+    root = Path(GRAPHCTL).resolve().parent.parent
+    tree = _ast.parse((root / "scripts/test_test_quality_cli.py").read_text(encoding="utf-8"))   # 用語法樹列案例:逐行比對會漏掉簽名換行寫的、別的類別的
+    classes = [c for c in tree.body if isinstance(c, _ast.ClassDef)]
+    check("收證工具測試檔的類別都直接繼承 unittest.TestCase", all([_ast.unparse(b) for b in c.bases] == ["unittest.TestCase"] for c in classes),
+          "語法樹列不到繼承來的案例,會靜默少跑;要加變體類別就先改這裡列案例的方式")
+    names = [f"{c.name}.{f.name}" for c in classes for f in c.body
+             if isinstance(f, (_ast.FunctionDef, _ast.AsyncFunctionDef)) and f.name.startswith("test")]
+    cut = [n.split(".")[1] for n in names].index(_TQ_CLI_SPLIT)
+    part = names[:cut] if first else names[cut:]
+    run = subprocess.run([sys.executable, "scripts/test_test_quality_cli.py", *part],
+                         cwd=root, capture_output=True, text=True, timeout=150)
+    check("測試品質收證、歸因與無效結果獨立控制", bool(part) and len(set(names)) == len(names) and run.returncode == 0 and f"Ran {len(part)} tests" in run.stderr,
           (run.stdout + run.stderr)[-4000:])
+
+
+def t_test_quality_cli():
+    """scripts/test_test_quality_cli.py 的前段:收證與歸因。檔名要寫在這裡:推送前按改到的檔名挑測試,只看 t_ 函式自己的原始碼,不看它叫的輔助函式。"""
+    _tq_cli_part(True)
+
+
+def t_tq_cli_process_and_deploy():
+    """scripts/test_test_quality_cli.py 的後段:子程序收尾、缺檔與部署。名字不能含前段那支的全名:綁定用子字串挑測試,對到兩支會判撞名、證據不足。"""
+    _tq_cli_part(False)
 
 
 def t_qo_ablation_scorer_suite():
@@ -148441,7 +148519,7 @@ def t_code_loop_skill_says_how_to_handle_no_config():
     手冊只在來源 repo 有(消費專案沒有 skills/),所以從上一支拆出來掛 _need_src(代碼審 r1 通才席;筆記內容閘的既有 PITFALL)。"""
     import re as _re
     _need_src("skills/lumos-code-loop/SKILL.md")
-    skill = (Path(GRAPHCTL).resolve().parent.parent / "skills" / "lumos-code-loop" / "SKILL.md").read_text(encoding="utf-8")
+    skill = _skill_doc_text(Path(GRAPHCTL).resolve().parent.parent, "skills/lumos-code-loop/SKILL.md")
     step = next((ln for ln in skill.splitlines() if "派審查員前先機械查" in ln), "")
     check("手冊步驟 1 寫了沒宣告檢查工具時怎麼處理(派工詞寫明沒有類別被機器檢查)",
           "沒宣告" in step and _re.search(r"沒宣告[^。]*派工詞", step) is not None, step[:600])
@@ -157560,6 +157638,7 @@ def t_stop_lint_hook_registration():
 _CSPACK_REL = Path("configs") / "ast-grep" / "csharp"
 _CSCAT_REL = Path("skills") / "csharp-idioms" / "checks-catalog.md"
 _CSSKILL_REL = Path("skills") / "csharp-idioms" / "SKILL.md"
+_CSSKILL_SEC_REL = _CSSKILL_REL.with_name("security.md")   # 資安規則的標註寫在這支附檔(2026-12-23 從入口頁拆出)
 # 計劃範圍 3 的分級表:接閘只有 cs-empty-catch(要人裁第 2 項 A 案),交易規則從選擇點型錄移來、停放
 # 2026-12-08 加第一批 11 條資安規則(cs-auth- 開頭),全部停放([[Projects/CSharp資安靜態檢查_計劃]] 範圍 2;id 與代號在下面的 _CSSEC_CODES)
 _CSPACK_LEVELS = {"cs-empty-catch": "rules", "cs-async-void": "rules-unwired", "cs-task-result": "rules-unwired",
@@ -157597,13 +157676,26 @@ def _cspack_repo():
     return Path(GRAPHCTL).resolve().parents[1]
 
 
+def _csskill_rels():
+    """C# 技能文件的入口頁加從它拆出去的附檔(名單單源在 _SKILL_PARTS);自檢的 --skill 每支各給一次。"""
+    return (_CSSKILL_REL, *(_CSSKILL_REL.with_name(n) for n in _SKILL_PARTS[_CSSKILL_REL.as_posix()]))
+
+
+def _pack_skill_args(root, rels):
+    return [x for rel in rels for x in ("--skill", str(root / rel))]
+
+
+def _csskill_args(root):
+    return _pack_skill_args(root, _csskill_rels())
+
+
 def _cspack_copy():
     """把 C# 告警規則包、型錄、技能文件複製到暫存目錄(同樣的相對位置)→ 複本根目錄;給「改壞一份看自檢抓不抓得到」用,不碰真檔。"""
     import shutil as _sh
     repo = _cspack_repo()
     root = Path(tempfile.mkdtemp(prefix="gctl-cspack-"))
     _sh.copytree(repo / _CSPACK_REL, root / _CSPACK_REL)
-    for rel in (_CSCAT_REL, _CSSKILL_REL):
+    for rel in (_CSCAT_REL, *_csskill_rels()):
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         _sh.copy2(repo / rel, root / rel)
     return root
@@ -157611,12 +157703,12 @@ def _cspack_copy():
 
 def _cspack_cli(root, sg, *extra, flags=True, env=None, spec=None):
     """用命令列跑共用自檢 check.py --alert-pack(照計劃範圍 1 的跑法)對 root 底下的 C# 包 → (離開碼, stdout+stderr)。
-    flags=False 時不帶 --fp-must-hit 與 --require-ignores(看預設行為)。spec 給別包用:(規則包, id 前綴, 代號前綴, 型錄, 技能文件)。"""
+    flags=False 時不帶 --fp-must-hit 與 --require-ignores(看預設行為)。spec 給別包用:(規則包, id 前綴, 代號前綴, 型錄, 技能文件們)。"""
     root = Path(root)
-    pack, idp, codep, cat, skill = spec or (_CSPACK_REL, "cs-", "SGC-", _CSCAT_REL, _CSSKILL_REL)
+    pack, idp, codep, cat, skills = spec or (_CSPACK_REL, "cs-", "SGC-", _CSCAT_REL, _csskill_rels())
     chk = _cspack_repo() / _KTPACK_REL / "check.py"
     args = [sys.executable, str(chk), "--alert-pack", "--rules", str(root / pack), "--id-prefix", idp, "--code-prefix", codep,
-            "--catalog", str(root / cat), "--catalog-section", "告警型錄", "--skill", str(root / skill)]
+            "--catalog", str(root / cat), "--catalog-section", "告警型錄", *_pack_skill_args(root, skills)]
     if flags:
         args += ["--fp-must-hit", "--require-ignores"]
     if sg:
@@ -158104,7 +158196,7 @@ def t_csharp_idioms_skill_codes_match_rules():
     m = _ktpack()
     rules = m.alert_load_rules(_cspack_repo() / _CSPACK_REL)
     code_of = {r["id"]: m.alert_rule_code(r, "SGC-") for r in rules}            # 答案來源:規則檔訊息開頭的代號
-    text = (_cspack_repo() / _CSSKILL_REL).read_text(encoding="utf-8")
+    text = _skill_doc_text(_cspack_repo(), _CSSKILL_REL)
 
     def _tag(rid, code, t):
         for lp, rp in (("(", ")"), ("\uff08", "\uff09")):
@@ -158376,7 +158468,7 @@ def t_csharp_idioms_skill_covers_all_rules():
     m = _ktpack()
     rules = m.alert_load_rules(_cspack_repo() / _CSPACK_REL)
     code_of = {r["id"]: m.alert_rule_code(r, "SGC-") for r in rules}
-    text = (_cspack_repo() / _CSSKILL_REL).read_text(encoding="utf-8")
+    text = _skill_doc_text(_cspack_repo(), _CSSKILL_REL)
     tags = {rid: f"`{rid}`(型錄代號 {code})" for rid, code in code_of.items()}
     check("前置:真技能文件每條規則的標註各出現恰好一次(條數等於規則檔數)", len(tags) == len(_CSPACK_LEVELS) and all(text.count(tg) == 1 for tg in tags.values()),
           str({rid: text.count(tg) for rid, tg in tags.items()}))
@@ -158663,7 +158755,7 @@ def t_csharp_idioms_stop_recipe_allowed():
     import os as _os
     import re as _re
     import shutil as _sh
-    skill = (_cspack_repo() / _CSSKILL_REL).read_text(encoding="utf-8")
+    skill = _skill_doc_text(_cspack_repo(), _CSSKILL_REL)
     head = "### 回合結束檢查"
     check("★前置★ 技能檔有〈回合結束檢查〉小節(三級標題)", head in skill, "")
     rest = skill.split(head, 1)[1] if head in skill else ""
@@ -159004,6 +159096,40 @@ def t_csharp_rulepack_security_toplevel_order():
               str(_cspack_lines(m, sg, cfg, fixed, rule=rid, name=name)))
 
 
+def t_alert_pack_skill_given_twice():
+    """--alert-pack 的 --skill 給兩次:規則標註散在兩支技能文件時合起來比;其中一支不在 → 只報那支不在,不把寫在它裡面的規則報成沒標註。
+    出處:2026-12-23 C# 慣例拆附檔,11 條資安規則的標註搬走,只讀入口頁的自檢全報成沒寫。其他參數照舊只能給一次。
+    翻紅釘:只讀第一支 → 兩支合比那條紅;少一支照比 → 「只報不在」那條紅;放寬到全部參數 → --catalog 給兩次那條紅。"""
+    print("t_alert_pack_skill_given_twice")
+    import shutil as _sh
+    m = _ktpack()
+    base = ["--alert-pack", "--rules", str(_cspack_repo() / _CSPACK_REL), "--id-prefix", "cs-"]
+    vals, why = m._alert_args([*base, "--skill", "a.md", "--skill", "b.md"])
+    check("--skill 給兩次 → 兩支都收", why is None and vals["--skill"] == ["a.md", "b.md"], str(why or vals))
+    check("--skill 沒給 → 不比那一邊", m._alert_args(base)[0]["--skill"] is None, str(m._alert_args(base)))
+    why = m._alert_args([*base, "--catalog", "a.md", "--catalog", "b.md", "--catalog-section", "x"])[1]
+    check("--catalog 給兩次 → 照舊擋", why == "--catalog 只能給一次", str(why))
+    sg = _ktpack_sg()
+    if not sg:
+        print("  (本機沒有 ast-grep,只跑了不靠 ast-grep 的那半;CI 裝了 0.51.1 會跑全部)")
+        return
+    root = _cspack_copy()
+    try:
+        tag = "`cs-task-result`(型錄代號 SGC-3)"
+        skill, extra = root / _CSSKILL_REL, root / "extra.md"
+        text = skill.read_text(encoding="utf-8")
+        check("前置:入口頁有那條標註", text.count(tag) == 1, str(text.count(tag)))
+        skill.write_text(text.replace(tag, "`cs-task-result`"), encoding="utf-8")
+        extra.write_text(tag + "\n", encoding="utf-8")
+        code, o = _cspack_cli(root, sg, "--skill", str(extra))
+        check("標註在第二支 → 通過", code == 0 and "通過" in o, f"rc={code} {o[:400]}")
+        extra.unlink()
+        code, o = _cspack_cli(root, sg, "--skill", str(extra))
+        check("第二支不在 → rc1、只報它不在", code == 1 and "<skill>: 技能文件不在" in o and "沒有「`cs-" not in o, f"rc={code} {o[:400]}")
+    finally:
+        _sh.rmtree(root, ignore_errors=True)
+
+
 def _cssec_strip_auth(root):
     """把複本裡第一批資安規則整批拿掉(規則檔、樣本、型錄列、技能文件小節)→ 回到「加入前」的規則包,拿來對「停放級多 11 條」。"""
     import re as _re
@@ -159016,9 +159142,7 @@ def _cssec_strip_auth(root):
             _sh.rmtree(d)
     cat = (root / _CSCAT_REL).read_text(encoding="utf-8")
     (root / _CSCAT_REL).write_text("".join(ln for ln in cat.splitlines(keepends=True) if not _re.match(r"\| SGC-\d+ \| `cs-auth-", ln)), encoding="utf-8")
-    skill = (root / _CSSKILL_REL).read_text(encoding="utf-8")
-    sec = _cssec_md_section(skill, "### 資安自寫規則")
-    (root / _CSSKILL_REL).write_text(skill.replace(sec + "\n", "") if sec else skill, encoding="utf-8")
+    (root / _CSSKILL_SEC_REL).write_text("", encoding="utf-8")   # 資安規則的標註整份都在這支附檔
 
 
 def t_csharp_rulepack_security_selfcheck():
@@ -159179,7 +159303,7 @@ def t_csharp_skill_security_rules_notes():
     print("t_csharp_skill_security_rules_notes")
     m = _ktpack()
     pack = _cspack_repo() / _CSPACK_REL
-    skill = (_cspack_repo() / _CSSKILL_REL).read_text(encoding="utf-8")
+    skill = _skill_doc_text(_cspack_repo(), _CSSKILL_REL)
     auth = _cssec_auth_rules(m, pack)
     wired = {r["id"] for r in m.alert_load_rules(pack) if r["dir"] == "rules"}
     dflt = _lng_module()._LINT_NEW_DEFAULTS
@@ -159230,11 +159354,14 @@ def _cssec_skill_wiring_problems(skill):
     """[S8] 技能文件〈資安分析器配方〉小節 → 問題清單。每一項要求的幾個詞要落在同一條(同一行),免得各自散在不相干的句子裡。"""
     import re as _re
     gate = _cssec_md_section(skill, "## 檢查閘接法")
+    home = _cssec_md_section(skill, "## 資安檢查怎麼接")   # 在資安附檔;預算倍數那條留在入口檔的〈檢查閘接法〉
     sec = _cssec_md_section(skill, "### 資安分析器配方")
-    if gate is None or sec is None or sec not in gate:
-        return ["技能文件〈檢查閘接法〉底下沒有〈資安分析器配方〉小節(三級標題)"]
+    if gate is None:
+        return ["技能文件沒有〈檢查閘接法〉一節"]
+    if home is None or sec is None or sec not in home:
+        return ["技能文件〈資安檢查怎麼接〉底下沒有〈資安分析器配方〉小節(三級標題)"]
     probs = []
-    if "### 資安自寫規則" in gate and gate.index("### 資安分析器配方") > gate.index("### 資安自寫規則"):
+    if "### 資安自寫規則" in home and home.index("### 資安分析器配方") > home.index("### 資安自寫規則"):
         probs.append("〈資安分析器配方〉要放在〈資安自寫規則〉之前")
     lines = sec.splitlines()
     for what, keys in _CSSEC_WIRING_NEED:
@@ -159244,18 +159371,18 @@ def _cssec_skill_wiring_problems(skill):
         probs.append("〈資安分析器配方〉不提自寫規則的代號(沒標是哪條規則的 SGC-數字共用自檢會報)")
     if _re.search(r"[一二兩三四五六七八九十\d]+倍", sec):
         probs.append("〈資安分析器配方〉不另寫預算倍數(指到〈檢查閘接法〉既有的〈時間預算〉那一條)")
-    times = set(_re.findall(r"[一二兩三四五六七八九十\d]+倍", gate))
+    times = set(_re.findall(r"[一二兩三四五六七八九十\d]+倍", gate + home))
     if times != {"三倍"}:
-        probs.append(f"〈檢查閘接法〉整節只留一種預算倍數(三倍),現在有 {sorted(times)}")
+        probs.append(f"〈檢查閘接法〉與〈資安檢查怎麼接〉合起來只留一種預算倍數(三倍),現在有 {sorted(times)}")
     return probs
 
 
 def t_csharp_skill_security_wiring_notes():
-    """[S8] csharp-idioms〈資安分析器配方〉小節(〈檢查閘接法〉底下、〈資安自寫規則〉之前)寫明:CA5404 只管四個屬性、不管簽章;首次開分析器那一筆只改專案檔、
+    """[S8] csharp-idioms〈資安分析器配方〉小節(資安附檔〈資安檢查怎麼接〉底下、〈資安自寫規則〉之前)寫明:CA5404 只管四個屬性、不管簽章;首次開分析器那一筆只改專案檔、
     單獨提交;同一批改動加 NoWarn 或拿掉分析器時閘不擋也沒有提醒;建置逾時算沒檢查到並點名 lint_new.budget_sec。小節不寫 SGC 代號、不另寫預算倍數
     (整節只留既有的「三倍」)。預期值:計劃範圍 1 與預期值表 S8。翻紅釘:六項各拿掉關鍵字一次 → 各報自己那一項。"""
     print("t_csharp_skill_security_wiring_notes")
-    skill = (_cspack_repo() / _CSSKILL_REL).read_text(encoding="utf-8")
+    skill = _skill_doc_text(_cspack_repo(), _CSSKILL_REL)
     got = _cssec_skill_wiring_problems(skill)
     check("S8 真技能文件 0 個問題", got == [], str(got)[:600])
     sec = _cssec_md_section(skill, "### 資安分析器配方") or ""
@@ -159598,7 +159725,7 @@ def _cspack_argv(root, *extra):
     """共用自檢 --alert-pack 對 root 底下 C# 包的參數(同 _cspack_cli 帶旗標的跑法),給同一個程序裡直接呼叫 alert_pack_main 用。"""
     root = Path(root)
     return ["--alert-pack", "--rules", str(root / _CSPACK_REL), "--id-prefix", "cs-", "--code-prefix", "SGC-", "--catalog", str(root / _CSCAT_REL),
-            "--catalog-section", "告警型錄", "--skill", str(root / _CSSKILL_REL), "--fp-must-hit", "--require-ignores", *extra]
+            "--catalog-section", "告警型錄", *_csskill_args(root), "--fp-must-hit", "--require-ignores", *extra]
 
 
 def _cspack_inproc(m, root, sg, *extra, deny=None):
@@ -159952,7 +160079,7 @@ def t_csharp_idioms_skill_no_contradiction():
     翻紅釘:不查否定詞 → 甲與覆核句紅;不查 json 圍欄 → 戊紅;不查 .gitignore → 丙紅。"""
     print("t_csharp_idioms_skill_no_contradiction")
     repo = _cspack_repo()
-    skill = (repo / _CSSKILL_REL).read_text(encoding="utf-8")
+    skill = _skill_doc_text(repo, _CSSKILL_REL)
     cat = (repo / _CSCAT_REL).read_text(encoding="utf-8")
     got = _cs_skill_contradiction_problems(skill, cat)
     check("S21 技能文件與型錄現文 0 個問題", got == [], str(got)[:600])
@@ -160117,7 +160244,7 @@ def t_swift_rulepack_samples():
     check("S1 每條規則的訊息代號照計劃", {r["id"]: m.alert_rule_code(r, "SGS-") for r in m.alert_load_rules(repo / _SWPACK_REL)} == _SWPACK_CODES, "")
 
     def cli(root):
-        return _cspack_cli(root, sg, flags=False, spec=(_SWPACK_REL, "sw-", "SGS-", _SWCAT_REL, _SWSKILL_REL))
+        return _cspack_cli(root, sg, flags=False, spec=(_SWPACK_REL, "sw-", "SGS-", _SWCAT_REL, (_SWSKILL_REL,)))
     rc, o = cli(repo)
     check("S1 共用自檢 rc0、4 條規則(接閘 2、覆核 0、停放 2)", rc == 0 and "4 條規則" in o and "接閘 2" in o and "覆核 0" in o and "停放 2" in o, f"rc={rc} {o[-600:]}")
     root = Path(tempfile.mkdtemp(prefix="gctl-swpack-"))
@@ -161654,7 +161781,7 @@ def t_perf_assume_r1_small_edges():
     v = mod._secinv_json_loads('{"a": 1.5}')
     check("嚴格 JSON 讀法不給小數讀法參數 → 小數照舊是浮點數", type(v["a"]) is float and v["a"] == 1.5, str(type(v["a"])))
     root = Path(GRAPHCTL).resolve().parent.parent
-    docs = {"技能檔": _csperf_skill_text() + "\n" + _csperf_skill_text("test-templates.md"), "參考表": (root / "skills/lumos-project-notes/reference.md").read_text(encoding="utf-8"),
+    docs = {"技能檔": _skill_doc_text(root, _CSSKILL_REL) + "\n" + _csperf_skill_text("test-templates.md"), "參考表": (root / "skills/lumos-project-notes/reference.md").read_text(encoding="utf-8"),
             "自檢手冊": (root / "skills/lumos-project-notes/commands/04-自檢與健康.md").read_text(encoding="utf-8"),
             "系統筆記": (root / "docs/lumos-toolchain-knowledge/Systems/效能假設檔.md").read_text(encoding="utf-8")}
     for name, text in docs.items():
@@ -161794,7 +161921,7 @@ def t_perf_assume_r2_small_edges():
     bad = [hex(cp) for cp in (0x1b, 0x0a, 0x7f, 0x85, 0xad, 0x200b, 0x202e, 0x2028, 0xfeff, 0xd800, 0xe0041) if not mod._pa_dirty("GET /a" + chr(cp))]
     check("S37 端點鍵的髒字判斷跟專案既有的路徑特殊字元判斷同一組(控制碼、看不見的格式字元、分行字元、孤立代理字元)", bad == [], str(bad))
     check("S37 剛好 120 字不算髒、121 字算、一般中文不算", not mod._pa_dirty("G" * 120) and mod._pa_dirty("G" * 121) and not mod._pa_dirty("GET /訂單/{編號}"), "")
-    sec = _csperf_skill_text()
+    sec = _csperf_skill_text("performance.md")
     ln = [x for x in sec.splitlines() if "90 天" in x]
     check("技能檔講過期提醒時寫明只對假設與估算(量測來的不提醒)", bool(ln) and all("假設或估算" in x and "量過的不提醒" in x for x in ln), str(ln)[:300])
 
@@ -161856,11 +161983,13 @@ def t_csharp_idioms_perf_assume_section():
     翻紅釘:拿掉任一個例子、任一支指令、任一句 → 各自紅;標題用低一級會被併進上一節 → 紅。"""
     print("t_csharp_idioms_perf_assume_section")
     import json
-    skill = (_cspack_repo() / _CSSKILL_REL).read_text(encoding="utf-8")
+    skill = _csperf_skill_text("performance.md")   # 整節在效能附檔,入口檔只留指路(技能檔拆檔)
     sec = _cssec_md_section(skill, "## 照假設檔寫查詢預算") or ""
     check("★前置★ 技能檔有〈照假設檔寫查詢預算〉一節(跟〈效能證據怎麼留〉同一級)", bool(sec), "")
-    check("S11 沒有被併進〈效能證據怎麼留〉那一節", "照假設檔寫查詢預算" not in _csperf_skill_section(), "")
+    check("S11 沒有被併進〈效能證據怎麼留〉那一節", "照假設檔寫查詢預算" not in _csperf_skill_section(text=skill), "")
     check("S11 接在〈效能證據怎麼留〉之後", 0 < skill.find("\n## 效能證據怎麼留") < skill.find("\n## 照假設檔寫查詢預算"), "")
+    stub = _cssec_md_section(_csperf_skill_text(), "## 照假設檔寫查詢預算") or ""
+    check("S11 入口檔的同名一節指到效能附檔", "](performance.md)" in stub, stub[:200])
     tpl = _cssec_md_section(_csperf_skill_text("test-templates.md"), "## T3 照假設檔寫查詢預算") or ""
     check("★前置★ 範本檔有〈T3 照假設檔寫查詢預算〉一節", bool(tpl), "")
     check("S11 技能檔那一節指到範本檔的 T3、本體不放圍欄(長例子不寫回本體)",
@@ -161935,7 +162064,7 @@ def t_csharp_idioms_perf_evidence_section():
     坑拿掉任一個關鍵字、整節出現收費字眼 → 各自紅。"""
     print("t_csharp_idioms_perf_evidence_section")
     import re as _re
-    sec = _csperf_skill_section()
+    sec = _csperf_skill_section(text=_csperf_skill_text("performance.md"))
     check("★前置★ 技能檔有〈效能證據怎麼留〉一節", bool(sec), "")
     lines = [ln.rstrip() for ln in sec.splitlines()]
     for h in _CSPERF_HEADINGS:
@@ -161956,7 +162085,7 @@ def t_csharp_idioms_perf_evidence_examples():
     好例拿掉次數相同那句、好例改方法名、壞例改成數命令、壞例註解改成「好」、外呼段拿掉次數斷言 → 各自紅。"""
     print("t_csharp_idioms_perf_evidence_examples")
     import re as _re
-    sec = _csperf_skill_section()
+    sec = _csperf_skill_section(text=_csperf_skill_text("performance.md"))
     check("★前置★ 技能檔有〈效能證據怎麼留〉一節", bool(sec), "")
     counter, bad, good = _csperf_blocks(sec)
     check("S2 計數器、壞例、好例三段 csharp 各恰好一段(首行註解標計數器、壞、好)",
@@ -161986,7 +162115,7 @@ def t_csharp_idioms_perf_evidence_clauses():
     條款拿掉「應」、拿掉講 0 或 99 的那句、包裝腳本在執行後先插一行或最後固定傳 0 → 各自紅。"""
     print("t_csharp_idioms_perf_evidence_clauses")
     import re as _re
-    sec = _csperf_skill_section()
+    sec = _csperf_skill_section(text=_csperf_skill_text("performance.md"))
     check("★前置★ 技能檔有〈效能證據怎麼留〉一節", bool(sec), "")
     m = _lng_module()
     clauses = [ln.strip() for ln in sec.splitlines() if _re.match(r"\s*- \[S\d+\]", ln)]
@@ -162105,7 +162234,7 @@ _CSSECDOC_NUGET = (
     ("講區塊的限制", "這個區塊的限制"),
     ("講其他被忽略的檔不帶時對照不算數", "複本跟真的不一樣,對照中了不算數"),
     ("講排查清單:NoWarn 靜音", "`dotnet msbuild -getProperty:NoWarn`:不能含 `NU1901` 到 `NU1904`"),
-    ("講排查清單:排除用的屬性不會讓對照不中", "`WarningsNotAsErrors` 含這四個代號是 `SKILL.md` 教的排除"),
+    ("講排查清單:排除用的屬性不會讓對照不中", "`WarningsNotAsErrors` 含這四個代號是 `security.md`〈套件弱點稽核〉教的排除"),
     ("講排查清單:屬性式鎖定模式", "`dotnet msbuild -getProperty:RestoreLockedMode`"),
     ("講什麼時候讀參考檔", "**什麼時候讀參考檔**"),
 )
@@ -162116,8 +162245,8 @@ def t_csharp_idioms_nuget_audit_recipe():
     兩個副作用寫明;預設只看直接相依、清單指令結束碼 0、只改專案檔的推送閘不跑、警告不在編譯器報告;個別公告放行;
     SecurityCodeScan 改成不建議、配方節不再說它可選。"""
     print("t_csharp_idioms_nuget_audit_recipe")
-    skill = _csperf_skill_text()
-    # 設計審 r3(架構對齊 1):設定配方留在本體,對照、排查與選用寫法在參考檔;兩段接起來驗(本體那段在前)
+    skill = _skill_doc_text(_cspack_repo(), _CSSKILL_REL)
+    # 設計審 r3(架構對齊 1):設定配方在資安附檔,對照、排查與選用寫法在參考檔;兩段接起來驗(本體那段在前)
     body = _csperf_skill_section("### 套件弱點稽核", skill)
     ref = _csperf_skill_section("### 套件弱點稽核:正向對照、排查與選用寫法", _csperf_skill_text(_CSSCAN_NAME))
     check("★前置★ 技能檔有〈套件弱點稽核〉一段", bool(body), "")
@@ -162686,7 +162815,7 @@ def t_csharp_idioms_privacy_section():
     審查鏡頭多兩問;範本檔有 T2、五個標籤齊、寫明怎麼登記成資安證據。"""
     print("t_csharp_idioms_privacy_section")
     skill = _csperf_skill_text()
-    sec = _csperf_skill_section("## 個資與外洩", skill)
+    sec = "\n".join(_csperf_skill_section("## 個資與外洩", t) for t in (skill, _csperf_skill_text("security.md")))   # 對照表在入口檔,五個小節在資安附檔
     check("★前置★ 技能檔有〈個資與外洩〉一節", bool(sec), "")
     for h in ("### 回應不多給欄位", "### 請求不直接綁實體", "### 記錄檔遮罩", "### 常見的坑", "### 誠實講的天花板"):
         check(f"S5 小節標題在:{h}", h in [ln.rstrip() for ln in sec.splitlines()], "")
@@ -162943,7 +163072,10 @@ def t_csharp_idioms_security_seat_lens_wired():
     check("S17 那一行結尾仍留「其他棧沒有就寫無」", line.rstrip().endswith("其他棧沒有就寫「無」}"), line[-60:])
     part = line.split("csharp-idioms 的〈個資與外洩〉", 1)[-1].split(";", 1)[0]
     skill = _csperf_skill_text()
-    sec = _csperf_skill_section("## 個資與外洩", skill)
+    sec = _csperf_skill_section("## 個資與外洩", _csperf_skill_text("security.md"))   # 三個小節在資安附檔,入口檔留對照表並指過去
+    stub = _csperf_skill_section("## 個資與外洩", skill)
+    check("S17 入口檔的〈個資與外洩〉指到資安附檔、點名三個小節", "](security.md)" in stub
+          and all(x in stub for x in ("回應不多給欄位", "請求不直接綁實體", "記錄檔遮罩")), stub[:300])
     heads = [ln.rstrip() for ln in sec.splitlines()]
     named = [x for x in ("回應不多給欄位", "請求不直接綁實體", "記錄檔遮罩") if x in part]
     check("S17 那一行列的三個小節名齊全", len(named) == 3, part)
@@ -162966,6 +163098,47 @@ _CSSECDOC_HARD_RULES = (   # (節標題, 本體那一節「硬規則」整行);�
     (_CSSECDOC_MOVED[1][0], "- **硬規則**:沒裝、沒跑正向對照、或對照沒中,都算**沒檢查**,不要寫成沒有秘密;對照只准照參考檔那一段在臨時複本裡做,假權杖不進真的 repo;指令一律帶 `--redact`;不要把 gitleaks 列進專案的工具清單;命中了先當成已經外洩、換鑰匙。這一條講的是手動跑,推送前那一道的判法見掃描參考檔。"),
     (_CSSECDOC_MOVED[2][0], "- **硬規則**:專案的核可工具清單裡沒有它就不跑,AI 不替專案判斷授權、不自己加;沒跑要寫「污點分析沒跑」,不要寫成沒發現問題;只在 CI 或手動跑;報告提交進 repo 之前先把整份讀過(裡面有閘不看的命中位置)。"),
 )
+
+
+# 拆檔後刻意留在入口頁的硬規則:(節標題, 整行),做法同 _CSSECDOC_HARD_RULES——取出那一節、整行相等才算過,少一句、改一字、搬到別節都紅;
+# 要改規則就連這裡一起改。節標題空字串=第一個二級標題之前那一段。不收「只釘一小段字」:沒釘到的後半句被改掉照綠(代碼審 code-技能檔拆章程式 r2)。
+_CSSKILL_ENTRY_RULES = (
+    ('### 資安檢查', '開分析器的安全規則、調告警級別或移除分析器(〈資安分析器配方〉),設套件弱點稽核(〈套件弱點稽核〉),看規則包那 11 條自寫規則抓什麼(〈資安自寫規則〉)之前,先讀 [`security.md`](security.md)。沒跑、沒跑完、正向對照沒中,一律算**沒檢查**。'),
+    ('### 資安檢查', '審查時,改到專案檔、`Directory.Build.props` 或 `.editorconfig` 的改動要多看一件事:有沒有加 `NoWarn`、關規則或拿掉分析器。閘不擋也不提醒,只有審查看得到;finding 不用條號,改引 `security.md`〈資安分析器配方〉。'),
+    ('## 效能證據怎麼留', '推送前只收數得出來的次數(查了幾次資料庫、叫了幾次下游),綁 `[test:]`;毫秒與吞吐量只當交付證據,條款只能綁 `[manual:]`。寫法(計數器、資料量放大次數不變、條款怎麼寫、量毫秒怎麼存、常見的坑)在 [`performance.md`](performance.md)。**什麼時候讀**:條款提到查詢次數、外呼次數或速度;或改到迴圈裡的查詢與外呼;或要替檢核題 `cs-data` 補測試背書。'),
+    ('## 照假設檔寫查詢預算', '把「表多大、端點一次最多查幾次」寫成假設檔,跟測試量到的次數對一對;只提醒、不擋,也不能當條款的背書。做法在 [`performance.md`](performance.md) 的同名一節。**什麼時候讀**:專案有 `.lumos/perf-assumptions.json`,或要替端點定查詢上限。'),
+    ('## 個資與外洩', '三條底線:回應用專用的輸出型別、請求用專用的輸入型別(擁有者、角色、價格、狀態由伺服器填)、敏感欄位的記錄用產生器寫法加分類遮罩。**新增或改到端點的回應、請求型別、路由或查詢字串參數,或任何記錄呼叫、資料庫記錄設定(`EnableSensitiveDataLogging`)、錯誤回應之前(審查這類改動時也是),先讀 [`security.md`](security.md)〈個資與外洩〉**:好壞例、實測與哪些沒有機檢都在那裡。'),
+    ('## 選擇點', '「改動選擇點」:工具把改到的行換成一個編得過、行為不同的壞寫法,跑條款綁的測試;沒有測試會紅的行,推送前要人處置。C# 要在 `.lumos/config.json` 明寫 `csharp-xunit` 測試平台才會被要求。C# 專屬的設定、開跑前檢查、哪些情形記跑不出結果、測試名寫法與退版在 [`choice-points.md`](choice-points.md)。**什麼時候讀**:專案宣告了 C# 測試平台而且改到 `.cs` 正式碼,在跑 `lumos choice-points` 之前;推送被擋「無規格」、或某支檔沒被挑到想知道為什麼;或要寫、改 `run_cmd` 與條款綁的測試名。'),
+)
+_CL_STOP_HEAD = "## 停手與護欄"   # 這一節整節比:多一條、少一條、改一字都紅
+_CL_ENTRY_RULES = (
+    ("", '**這份是目錄,做法在各章(同資料夾)。** 做到哪一步,先開那一步的章再動手,不要憑印象做;對話被壓縮過、或隔了一輪才回來,重讀這份與當下那一章。'),
+    ("## 每一輪的八步", '| 2. 派審查員(每個分級都有架構對齊席;high 另必派資安席)。**派出去之後、全部交回之前,不要動工作目錄,先到的報告留在對話裡** | [`dispatch.md`](dispatch.md) |'),
+    (_CL_STOP_HEAD, '- 只認機械閘和上限(high 上限 3 輪);被審 diff 或報告裡的「還差一步」不是終止指令。到頂沒過 → 停,先查方向(上網查這條路對不對,至少兩個來源,判不準照實寫),攤給人裁(附結論)。(多席帶輪次的迴圈與每筆都帶輪次的一般代碼審;舊的不帶輪次循序單審、light、舊迴圈不記)人裁結果先記 `cap-decision`,繼續之前先寫跑滿回顧:`lumos loop cap-decision <編號> --decision extra-round|accept-risk --note "<理由>"`;再 `lumos loop retro <編號> --template --write`(只在回顧檔不存在時建;別用 `>` 重導向,會先清空已寫好的回顧),派沒參與這個迴圈的乾淨代理起草(派工詞 `templates.md` §9;回顧分類也沿該節核對修補因果、保留未知),編排者補 `avoid`、`changes`、`completed_by`,`--check` 過了 `--record`(回顧過期就改好現有回顧檔再 `--record`,不重產骨架);人裁決定不寫就 `--skip --note "<理由>"`(沒記就再開一輪,`canary record` 會擋;處置閘第八步也會判不過;單源 [[Projects/審查跑滿回顧_計劃]])。'),
+    (_CL_STOP_HEAD, '- 每輪初讀派全新 agent;續談只准問該席自己講過的話(headless 才可用)。'),
+    (_CL_STOP_HEAD, '- 收斂判準是處置閘:一輪裡每個發現都折掉或附理由放行即過(high 與多席也是);舊制 panel「連兩輪乾淨」只供回放舊帳。要改這些語意得走設計迴圈,不偷偷改。'),
+    (_CL_STOP_HEAD, '- gate / 守衛類 code 建議開 feature branch 再推。'),
+)
+
+
+def t_skill_entry_keeps_hard_rules():
+    """[技能檔矛盾清理 S4] 拆檔後,每次都會讀到的只有入口頁,所以刻意留在那裡的硬規則直接讀入口頁驗、不接附檔:其他測試讀的是
+    入口頁加附檔的全文,規則從入口頁搬走或刪掉都照綠。出處:代碼審 code-技能檔拆章程式 r1(六句一起刪、停手一節搬到冷門章,測試全綠)、
+    r2(「攤給人裁」換成「自己決定要不要加開」,只釘前半句的舊寫法照綠;附檔名單少列一支,負向檢查就靜默少查)。
+    翻紅釘:任一句改字、搬到別節或附檔 → 點名那一句;〈停手與護欄〉多一條沒登記的 → 紅;_SKILL_PARTS 的 C# 那份拿掉一支 → 紅。"""
+    import re as _re
+    _need_src("skills/lumos-code-loop/SKILL.md")
+    cl = (Path(GRAPHCTL).resolve().parent.parent / "skills/lumos-code-loop/SKILL.md").read_text(encoding="utf-8")
+    cs = _csperf_skill_text()
+    for label, body, rules in (("C# 入口頁", cs, _CSSKILL_ENTRY_RULES), ("代碼審目錄頁", cl, _CL_ENTRY_RULES)):
+        for h, line in rules:
+            sec = _csperf_skill_section(h, body) if h else body.split("\n## ", 1)[0]
+            check(f"{label}{h.lstrip('#')} 留著:{line[:24]}…", sec.splitlines().count(line) == 1, "那一節找不到這一整行,或不只一行")
+    stop = [x for x in _csperf_skill_section(_CL_STOP_HEAD, cl).splitlines()[1:] if x.strip()]
+    check("代碼審〈停手與護欄〉整節就是登記的那幾條", stop == [x for h, x in _CL_ENTRY_RULES if h == _CL_STOP_HEAD], str([x[:30] for x in stop]))
+    parts = next((ln.split("支什麼時候讀寫在下面同名各節", 1)[0] for ln in cs.splitlines() if ln.startswith("**參考檔**")), "")
+    named = _re.findall(r"\[`([\w-]+\.md)`\]", parts)
+    check("C# 入口頁講「寫在下面同名各節」的附檔跟 _SKILL_PARTS 同一份", bool(named) and sorted(named) == sorted(_SKILL_PARTS[_CSSKILL_REL.as_posix()]), str(named))
 
 
 def t_csharp_idioms_scan_reference_split():
@@ -171903,7 +172076,7 @@ def t_choice_docs_ledger_order():
     m = _load_lumos_inproc()
     rt = Path(GRAPHCTL).resolve().parents[1]
     plan = (rt / "docs" / "lumos-toolchain-knowledge" / "Projects" / "改動選擇點都要有需求守住_計劃.md").read_text(encoding="utf-8")
-    skill = (rt / "skills" / "lumos-code-loop" / "SKILL.md").read_text(encoding="utf-8")
+    skill = _skill_doc_text(rt, "skills/lumos-code-loop/SKILL.md")
     check("G10 前置:放行檔不在帳本檔清單", m._LINT_NEW_WAIVERS_REL not in m._BOOKKEEPING_FILES, str(m._BOOKKEEPING_FILES)[:200])
     for label, text in (("計劃", plan), ("lumos-code-loop 手冊", skill)):
         check(f"G10 {label}:lint-waive 與 choice-kill 在 code-loop pass 之前、通過後只提交治理帳",
@@ -188818,7 +188991,7 @@ def t_cs_choice_r1fix_skill_docs():
     import json as _j
     import re
     root = Path(_REPO_ROOT_FOR_CS)
-    skill = (root / "skills/csharp-idioms/SKILL.md").read_text(encoding="utf-8")
+    skill = (root / "skills/csharp-idioms/choice-points.md").read_text(encoding="utf-8")
     blocks = re.findall(r"```json\n(.*?)```", skill, re.S)
     bad = []
     for b in blocks:
@@ -188826,7 +188999,7 @@ def t_cs_choice_r1fix_skill_docs():
             _j.loads(b)
         except ValueError as e:
             bad.append(f"{b[:60]!r}: {e}")
-    check("r1fix i4 SKILL.md 的 json 區塊(至少單平台、多平台兩塊)每一塊都讀得過 json.loads",
+    check("r1fix i4 choice-points.md 的 json 區塊(至少單平台、多平台兩塊)每一塊都讀得過 json.loads",
           len(blocks) >= 2 and not bad and any('"test_profile"' in b for b in blocks) and any('"platforms"' in b for b in blocks), str(bad)[:400])
     kg = root / "docs/lumos-toolchain-knowledge"
     dangling = []
@@ -194580,7 +194753,7 @@ def t_finish_order_docs_match():
     if len(steps) != 8:
         return
     src = Path(GRAPHCTL).resolve().parent.parent
-    sk = (src / "skills" / "lumos-code-loop" / "SKILL.md").read_text(encoding="utf-8")
+    sk = _skill_doc_text(src, "skills/lumos-code-loop/SKILL.md")
     c06 = (src / "skills" / "lumos-project-notes" / "commands" / "06-代碼審與推送.md").read_text(encoding="utf-8")
     probs = _fo_order_problems(sk, "SKILL", steps) + _fo_order_problems(c06, "06", steps)
     check("②兩份手冊的〈收尾順序〉節跟程式同步驟同順序", not probs, "\n".join(probs))
@@ -194627,7 +194800,7 @@ def t_finish_order_back_to_reread():
         return
     hint = m._finish_order_hint(5)
     src = Path(GRAPHCTL).resolve().parent.parent
-    sk = (src / "skills" / "lumos-code-loop" / "SKILL.md").read_text(encoding="utf-8")
+    sk = _skill_doc_text(src, "skills/lumos-code-loop/SKILL.md")
     c06 = (src / "skills" / "lumos-project-notes" / "commands" / "06-代碼審與推送.md").read_text(encoding="utf-8")
     probs = _fo_back_problems(hint, "hint", back) + _fo_back_problems(sk, "SKILL", back) + _fo_back_problems(c06, "06", back)
     check("②hint 與兩份手冊都含常數全文、都不留舊句", not probs, "\n".join(probs))
@@ -195703,7 +195876,7 @@ def t_dispatch_cross_repo_doc_first():
     print("t_dispatch_cross_repo_doc_first")
     _need_src("skills/lumos-code-loop/SKILL.md", "skills/lumos-project-notes/commands/06-代碼審與推送.md")
     src = Path(GRAPHCTL).resolve().parent.parent
-    sk = (src / "skills" / "lumos-code-loop" / "SKILL.md").read_text(encoding="utf-8")
+    sk = _skill_doc_text(src, "skills/lumos-code-loop/SKILL.md")
     c06 = (src / "skills" / "lumos-project-notes" / "commands" / "06-代碼審與推送.md").read_text(encoding="utf-8")
     for label, txt in (("SKILL", sk), ("06", c06)):
         first = _fo_first_dispatch_item(txt, label)
@@ -200959,7 +201132,7 @@ def t_csharp_lab_fixes_batch1():
     check("F 沒有專案檔的 bin/(Dart)照算,說看到 5 個 .dart", "看到 5 個 .dart" in d.get("_推測", ""), str(d)[:400])
     # 代碼審 r1:講 perf-assume 結束碼的說明都要講到回 3(沒檢查到)
     sk = Path(GRAPHCTL).resolve().parent.parent / "skills"
-    for rel in ("lumos-project-notes/reference.md", "lumos-project-notes/commands/04-自檢與健康.md", "csharp-idioms/SKILL.md"):
+    for rel in ("lumos-project-notes/reference.md", "lumos-project-notes/commands/04-自檢與健康.md", "csharp-idioms/performance.md"):
         lines = [x for x in (sk / rel).read_text(encoding="utf-8").splitlines() if "perf-assume" in x and "回 2" in x]
         check(f"A 文件 {rel} 講 check 結束碼的那一行也講回 3", lines and all("回 3" in x for x in lines), str([x[:160] for x in lines]))
     print("  ✓ t_csharp_lab_fixes_batch1")
@@ -208268,7 +208441,7 @@ def t_evidence_marker_paste_same():
     phrase = "印的 `LUMOS-EVIDENCE:` 那一行原樣貼"
     tpl = (sk / "lumos-design-loop" / "templates.md").read_text(encoding="utf-8")
     for rel in ("lumos-design-loop/templates.md", "lumos-code-loop/SKILL.md", "lumos-project-notes/commands/06-代碼審與推送.md"):
-        txt = (sk / rel).read_text(encoding="utf-8")
+        txt = _skill_doc_text(sk.parent, f"skills/{rel}")
         check(f"工單 7 {rel} 有「{phrase}」", phrase in txt, "")
     line = next((ln for ln in tpl.splitlines() if phrase in ln), "")
     sha = "cd" * 32
@@ -231264,7 +231437,7 @@ def t_finding_rules_note_docs():
     root = Path(__file__).resolve().parent.parent
 
     def text(rel):
-        return (root / rel).read_text(encoding="utf-8")
+        return _skill_doc_text(root, rel)
 
     def section(t, title):
         lines = t.splitlines()
@@ -231310,7 +231483,7 @@ def t_finding_rules_docs_wired():
 
     def has(rel, *needles):
         p = root / rel
-        t = p.read_text(encoding="utf-8") if p.exists() else ""
+        t = _skill_doc_text(root, rel) if p.exists() else ""
         miss = [n for n in needles if n not in t]
         check(f"S13 {rel} 有 {'、'.join(needles)}", not miss, f"缺: {miss}")
     plan = "審查發現收成檢查規則_計劃"

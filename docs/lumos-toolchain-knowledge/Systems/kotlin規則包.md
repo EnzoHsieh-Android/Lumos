@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-11-05
-updated: 2026-12-20
+updated: 2026-12-23
 responsibility: 負責 Kotlin/Android 寫法的 ast-grep 規則包(規則、樣本、自我檢查)與型錄 checks-catalog.md 的格式;自我檢查程式 check.py 的選擇點讀表與樣本自檢現在 Kotlin 與 C# 兩個語言共用(C# 由語言參數傳入,C# 的規則與型錄歸 [[Systems/csharp規則包]]);不負責新增告警閘本身的判定(那在 pitfalls-code-loop)、不負責 detekt 共用設定
 aliases: []
 about_code:
@@ -118,6 +118,7 @@ summary: |-
   PITFALL:共用自檢 --alert-pack 下,--catalog、--skill 指的檔或規則包裡的規則檔讀不了(沒權限、不是 UTF-8、是資料夾或具名管道)時,輸出是一整段 traceback 或卡著不結束,看不出是哪支檔 [出處:[[Projects/CSharp資安靜態檢查_計劃]] 範圍 7(地基代碼審第二輪放行時留下)] [根因:讀檔只接了「檔不在」與型錄檔、技能文件的「不是 UTF-8」,其餘沒人接;規則檔逐檔讀的那一步 Kotlin 整套也在用,不能直接改行為] [修法:讀之前先看是不是一般檔,分成不在、是資料夾、不是一般檔、讀不到四種各回一行問題;規則檔那一步加預設關的 errors 參數,只有 --alert-pack 傳] [test:t_csharp_rulepack_alert_read_oserror]
   PITFALL:規則檔放成自檢讀不到、掃描工具卻照載的樣子(副檔名 .yaml、放在子資料夾、接在帶註解的分隔線後面、檔頭 BOM 而 id: 在第一行、寫成 id :)時,告警包自檢照樣通過,那條規則一道檢查都沒經過 [出處:[[Projects/CSharp資安靜態檢查_計劃]] 設計審第一、二輪] [根因:自檢的每一道守衛都從自己讀到的規則清單出發,沒跟掃描工具實際載入的對過] [修法:跟掃描工具實際載入的清單對(scan --inspect entity),多載、少載兩個方向都比;問不到算問題、不當通過] [test:t_csharp_rulepack_loaded_rules_match]
   WHY:告警包自檢向掃描工具問實際載入的規則清單來對,不在自檢裡補找檔規則 [出處:[[Projects/CSharp資安靜態檢查_計劃]] 設計審第一、二輪] [因:逐種補(看每支檔有沒有讀到 id)連兩輪被打穿,繞法全是自檢沒去看的檔;載入什麼只有掃描工具自己說了算] [不選:多認 .yaml 與往子資料夾找——擋不到帶註解的分隔線,下一種也擋不到] [代價:靠 --inspect entity 的文字輸出,官方沒有承諾格式不變;解析不到就整個報「問不到」、自檢紅在這一行] [test:t_csharp_rulepack_loaded_rules_match]
+  WHY:`--alert-pack` 的 `--skill` 可以給多次,幾支技能文件合起來比;其中一支讀不到就整個不比、只報讀不到 [出處:[[Projects/技能檔矛盾清理與拆檔_計劃]]〈第二段怎麼拆〉] [因:C# 的 11 條資安規則標註跟著搬到附檔 `security.md`,只讀入口頁會全報成沒寫] [不選:在入口頁再列一份標註(同一件事兩份會漂)、少一支照比(會把那支裡的規則全報成沒標註,蓋掉真正的原因)] [test:t_alert_pack_skill_given_twice]
 verified_by:
   - "[[Verification/2026-11-05_Kotlin規則包真專案實測]]"
   - "[[Verification/2026-11-06_Android行為測試範本紅綠矩陣實跑]]"

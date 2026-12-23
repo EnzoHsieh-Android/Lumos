@@ -1,6 +1,6 @@
 # C# 分析器配方(csharp-idioms 的參考檔)
 
-這支是 `SKILL.md`〈機檢接線〉的完整內容:照抄用的三支檔、接完怎麼自己驗、為什麼這樣配、抓得到與抓不到什麼、降掉了哪些規則。`SKILL.md` 只留硬規則與指路;要替專案接分析器、升分析器版本、或看不懂某條規則為什麼沒報時讀這裡。資安類的分析器(SDK 內建安全規則、Sonar)不在這支,在 `SKILL.md`〈資安分析器配方〉;四段資安掃描在 `security-scans.md`。
+這支是 `SKILL.md`〈機檢接線〉的完整內容:照抄用的三支檔、接完怎麼自己驗、為什麼這樣配、抓得到與抓不到什麼、降掉了哪些規則。`SKILL.md` 只留硬規則與指路;要替專案接分析器、升分析器版本、或看不懂某條規則為什麼沒報時讀這裡。資安類的分析器(SDK 內建安全規則、Sonar)不在這支,在 `security.md`〈資安分析器配方〉;四段資安掃描在 `security-scans.md`。
 
 目錄:
 
@@ -118,12 +118,12 @@ dotnet_diagnostic.MA0032.severity = suggestion
 | 只有 `MA0245` | 禁用清單沒接上:`Directory.Build.props` 少了 `AdditionalFiles` 那一行,或那一行不在這個專案吃得到的檔裡 | 補上那一行。檔名打錯或 `BannedSymbols.txt` 不存在是另一種樣子:建置直接失敗(`error CS2001`) |
 | 兩條都沒有 | 套件沒套到這個專案 | 看 `Directory.Build.props`(或 `Directory.Packages.props`)在不在這個專案的上層目錄、中間有沒有另一份更近的同名檔把它蓋掉(只讀最近的一份)、那一組的條件有沒有寫錯 |
 
-要讓這些規則在推送前真的擋,照 `SKILL.md`〈檢查閘接法〉那一節接;只調嚴重度不接閘,等於只有 IDE 與 CI 看得到。接分析器的那一筆提交只改專案檔與設定檔、不要夾程式碼(理由同 `SKILL.md`〈資安分析器配方〉「首次開分析器那一筆」那一條)。
+要讓這些規則在推送前真的擋,照 `SKILL.md`〈檢查閘接法〉那一節接;只調嚴重度不接閘,等於只有 IDE 與 CI 看得到。接分析器的那一筆提交只改專案檔與設定檔、不要夾程式碼(理由同 `security.md`〈資安分析器配方〉「首次開分析器那一筆」那一條)。
 
 ## 為什麼這樣配
 
 - **等級一律 warning,不設 error。** 推送前的新增告警閘把改動前、現在兩版各建置一次,只擋這次新增的 warning 以上告警(同一條規則、同一支檔、同一段程式算同一條,照出現次數比),既有違規不會擋。設成 error 的話,既有程式只要有一條違規那個專案就編不過,依賴它的專案連帶沒有報告(實跑:既有程式有一處 `async void`,整個方案編不過)。
-- **專案開了「警告當錯誤」(`TreatWarningsAsErrors`)時**,上面每一條都會變成建置錯誤(最小方案實測:25 個錯,其中 23 個是配方點名的規則)。把點名的規則代號列進 `<WarningsNotAsErrors>` 就維持警告(實測:那 23 個回到警告);字面寫法是 `$(WarningsNotAsErrors);代號;代號`,一定要帶上既有值——這個寫法與「專案檔單純賦值會把上層的排除整組蓋掉」的坑只在一處講完整:`SKILL.md`〈資安分析器配方〉「專案有 `TreatWarningsAsErrors` 時」那一條,照那一條寫。`CodeAnalysisTreatWarningsAsErrors=false` 只管 CA 開頭的,不夠(實測:VSTHRD、MA、AsyncFixer 的仍是錯)。
+- **專案開了「警告當錯誤」(`TreatWarningsAsErrors`)時**,上面每一條都會變成建置錯誤(最小方案實測:25 個錯,其中 23 個是配方點名的規則)。把點名的規則代號列進 `<WarningsNotAsErrors>` 就維持警告(實測:那 23 個回到警告);字面寫法是 `$(WarningsNotAsErrors);代號;代號`,一定要帶上既有值——這個寫法與「專案檔單純賦值會把上層的排除整組蓋掉」的坑只在一處講完整:`security.md`〈資安分析器配方〉「專案有 `TreatWarningsAsErrors` 時」那一條,照那一條寫。`CodeAnalysisTreatWarningsAsErrors=false` 只管 CA 開頭的,不夠(實測:VSTHRD、MA、AsyncFixer 的仍是錯)。
 - **版本。** 中央套件管理不收浮動版本(寫 `*` 還原就失敗,NU1011;兩套 SDK 都實測),所以一律釘版本。Meziantou.Analyzer 從 3.0.324 起只支援 SDK 10 帶的編譯器(Roslyn 5;官方 3.0.324 發行說明:Drop support for Roslyn 4.x, keep Roslyn 5.0+):在 SDK 9 以下裝 3.0.324 之後的版本,它整包不作用,建置照樣成功、沒有任何警告或錯誤訊息(實測:3.0.344 在 SDK 9 一條 MA 告警都沒有,在 SDK 10 正常)。3.0.323 兩邊都能用;專案確定只用 SDK 10 以上才換新版,換完重做〈接完自己驗一次〉。另外三個套件釘的是 2026-12-08 查到的最新穩定版(2026-12-09 重查沒變)。
 - **非 C# 專案。** 方案裡有 `docker-compose.dcproj` 這類專案時,沒有那個「只套 `.csproj`」的條件,還原會失敗(SDK 9 報 `Invalid restore input`,SDK 10 另外還報 NU1105;四種組合都實測)。
 - **Meziantou 用「整包先關、點名才開」。** 套件自己附了這個開關(`MeziantouAnalysisMode`)。它預設開一百多條、多數是風格;真實專案上它的預設告警有 302 條。另外兩包規則少,用逐條降級。

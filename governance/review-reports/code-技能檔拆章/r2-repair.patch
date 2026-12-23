@@ -1,0 +1,388 @@
+diff --git a/docs/lumos-toolchain-knowledge/Verification/2026-12-23_技能檔第二段拆檔逐條比對.md b/docs/lumos-toolchain-knowledge/Verification/2026-12-23_技能檔第二段拆檔逐條比對.md
+index 54276219b..05d5e0a50 100644
+--- a/docs/lumos-toolchain-knowledge/Verification/2026-12-23_技能檔第二段拆檔逐條比對.md
++++ b/docs/lumos-toolchain-knowledge/Verification/2026-12-23_技能檔第二段拆檔逐條比對.md
+@@ -19,16 +19,16 @@ plan_refs:
+ ## 結果
+ 
+ | 比對 | 核過 | 遺失 | 改義 | 指路壞 | 時機太晚 | 處置 |
+ |---|---|---|---|---|---|---|
+ | 程式逐行對原文(去空白與記號) | 代碼審入口 101 行、參考檔 222 行、C# 入口 441 行 | 33 行字面不同,交代理判讀 | — | — | — | — |
+ | 第一位代理 | 約 150 條(代理自己的概數) | 0 | 2 | 17 處,另 4 處存疑 | 14 | 全部修 |
+ | 第二位代理驗收 | 約 150 條(同上) | 0 | 2(都是修時機時新加的句子寫錯) | 0 | 3(其中 2 處存疑) | 全部修 |
+ 
+ ## 拆章才會出現的兩種問題
+ 
+-- **指路**:附檔原本指到入口頁某一節,那一節搬走後就指空。既有測試只看入口頁往外指的三支檔,看不到附檔。現在由 `t_skill_attachment_pointers_resolve` 守著。
++- **指路**:附檔原本指到入口頁某一節,那一節搬走後就指空。既有測試只看入口頁往外指的三支檔,看不到附檔。現在由 `t_skill_reference_pointers_resolve` 守著。
+ - **時機**:例如「全部交回之前不要動工作目錄」放在收貨那一章,而那一章原本寫「全部交回之後讀」。改法是在前一章或目錄頁補一句指路。這一種沒有機械檢查,新舊版對照實驗也沒測出來,只有逐條比對看得到。
+ 
+ ## 順手改正的一處說法
+ 
+ - 設計審入口頁教嚴重度填「存活最高」,附檔教填「該席報告宣告的最高等級」。程式會擋帳面低於報告宣告的記帳,所以附檔對,入口頁改成一致。
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 0e2d42ca1..1701dec19 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -147,24 +147,24 @@ def _need_src(*rels):
+     """來源 repo 專用產物的守門:任一不存在 → 拋 _SrcOnly,由 runner 記成 skip。
+ 
+     ★只認檔案系統實況★——不看測試名字、不維護清單(分支簿記天生會漏,本專案
+     2026-08-01 才因同型的簿記漏一條被代碼審抓到)。"""
+     repo = Path(GRAPHCTL).resolve().parent.parent
+     for rel in rels:
+         if not (repo / rel).exists():
+             raise _SrcOnly(f"需要來源 repo 的 {rel}(消費端專案沒有,非失敗)")
+ 
+ 
+-# 代碼審手冊的入口頁是目錄,做法分在各章(Projects/技能檔矛盾清理與拆檔_計劃);守手冊內容的測試讀「目錄頁加各章」依序接起來的全文,
+-# 不綁哪一句在哪一章。少一章就讀不到檔、直接紅。
+-_CL_CHAPTERS = ("tiers.md", "freeze.md", "dispatch.md", "intake.md", "fix.md", "record.md", "finish.md",
+-                "choice-points.md", "android-blind-judge.md", "merge-back.md", "old-snapshots.md")
++# 代碼審手冊的入口頁是目錄,做法分在各章(Projects/技能檔矛盾清理與拆檔_計劃);守手冊內容的測試讀「目錄頁加各章」接起來的全文,
++# 不綁哪一句在哪一章。各章=資料夾裡除了入口、參考、歷史三支以外的 .md,新增一章不用回來補名單;少一章由 t_skill_reference_pointers_resolve 抓(目錄頁連不到)。
++_CL_CHAPTERS = tuple(sorted(p.name for p in (Path(GRAPHCTL).resolve().parent.parent / "skills" / "lumos-code-loop").glob("*.md")
++                            if p.name not in ("SKILL.md", "reference.md", "history.md")))
+ 
+ 
+ def _skill_doc_text(repo, rel):
+     """讀 repo 底下的說明檔;rel 是代碼審入口頁時回目錄頁加各章的全文,其他檔原樣讀。"""
+     p = Path(repo) / rel
+     t = p.read_text(encoding="utf-8")
+     if rel != "skills/lumos-code-loop/SKILL.md":
+         return t
+     return "\n".join([t] + [(p.parent / c).read_text(encoding="utf-8") for c in _CL_CHAPTERS])
+ 
+@@ -12164,87 +12164,66 @@ def t_probe_weekly_sample_deterministic():
+         r = _sp.run([sys.executable, str(root / "scripts" / "scenario_probe.py"), "--scenarios", sc,
+                      "--sample", "8", "--seed", seed, "--dry-list"], capture_output=True, text=True)
+         return r.stdout.strip().split(",")
+     a, b, c = pick("2026-W34"), pick("2026-W34"), pick("2026-W35")
+     check("同種子抽同一組", a == b and len(a) == 8, f"{a} vs {b}")
+     check("換種子換一組", a != c, f"{a} vs {c}")
+     check("抽樣跨兩份情境檔", any(x.startswith("v") for x in a + c) and any(x.startswith("s") for x in a + c), f"{a} {c}")
+     print("  ✓ t_probe_weekly_sample_deterministic")
+ 
+ 
+-def t_skill_reference_pointers_resolve():
+-    """工具鏈補強十件 #9:五份 SKILL.md 頭版裡「`reference.md`〈X〉」「`templates.md`〈X〉」「`history.md`〈X〉」的 X,
+-    對應檔案裡必須真的有一個標題含 X——2026-08-22 人工比對時七個指標三個指到不存在的標題。"""
+-    import re as _re
+-    root = Path(__file__).resolve().parent.parent / "skills"
+-    bad = []
+-    for sk in sorted(root.glob("lumos-*/SKILL.md")):
+-        text = sk.read_text(encoding="utf-8")
+-        refs = {}
+-        for fname in ("reference.md", "templates.md", "history.md"):
+-            fp = sk.parent / fname
+-            refs[fname] = [l.lstrip("#").strip() for l in fp.read_text(encoding="utf-8").splitlines()
+-                           if l.startswith("#")] if fp.exists() else None
+-        # 抓「`reference.md`〈A〉〈B〉」這種串:檔名後面緊接的一串〈…〉
+-        for m in _re.finditer(r"`(reference\.md|templates\.md|history\.md)`[^〈|`\n]*((?:〈[^〉]+〉)+)", text):
+-            fname, chain = m.group(1), m.group(2)
+-            heads = refs.get(fname)
+-            if heads is None:
+-                bad.append(f"{sk.parent.name}: 指到不存在的 {fname}"); continue
+-            for x in _re.findall(r"〈([^〉]+)〉", chain):
+-                key = x.replace("`", "")
+-                if not any(key in h.replace("`", "") for h in heads):
+-                    bad.append(f"{sk.parent.name}/{fname}: 找不到標題含「{x}」")
+-    check("★頭版指到的 reference/templates 段落都存在★", not bad, "\n".join(bad))
+-    print("  ✓ t_skill_reference_pointers_resolve")
+-
+-
+ def _skill_pointer_problems(skills_root):
+-    """技能資料夾裡(history.md 除外)「`檔.md`〈節〉」這種指路 → 找不到節的清單。檔先在同資料夾找,再從技能根、skills/ 底下找;
+-    找不到檔的不判(可能指到別的 repo 或範例檔)。節名對標題(# 開頭)或整段粗體開頭的那一句,反引號與全形括號不計較。"""
++    """技能資料夾裡(history.md 除外)的指路 → 對不上的清單。兩種:連結 `](檔.md)` 的檔不存在;「`檔.md`〈節〉」那支檔沒有那一節。
++    檔先在同資料夾找,再從技能根、skills/ 底下找(寫「`技能名` 的 `檔.md`」就找那支技能的);沒寫成連結又找不到的檔,只有技能固定的三支(reference、templates、history)算錯,
++    其他不判(可能是別的 repo 的檔或範例名)。節=標題(# 開頭)或整段粗體開頭的那一句,反引號與全形括號不計較。"""
+     import re as _re
+ 
+     def norm(s):
+         return s.replace("`", "").replace("（", "(").replace("）", ")")
+-    heads, bad = {}, []
+-    for p in sorted(Path(skills_root).glob("*/**/*.md")):
++    root, heads, bad = Path(skills_root), {}, []
++
++    def find(p, name):
++        return next((c for c in (p.parent / name, root / p.relative_to(root).parts[0] / name, root / name) if c.is_file()), None)
++    for p in sorted(root.glob("*/**/*.md")):
+         if p.name == "history.md":
+             continue
+-        rel = p.relative_to(skills_root)
+-        text = p.read_text(encoding="utf-8")
+-        for m in _re.finditer(r"(?:`|\]\()((?:[\w./-]+/)?[\w-]+\.md)(?:`\]\([^)]*\)|`|\))((?:〈[^〉\n]+〉)+)", text):
+-            fp = next((c for c in (p.parent / m[1], Path(skills_root) / rel.parts[0] / m[1], Path(skills_root) / m[1]) if c.is_file()), None)
+-            if fp is None:
+-                continue
+-            if fp not in heads:
+-                body = fp.read_text(encoding="utf-8")
+-                heads[fp] = [norm(x) for x in _re.findall(r"(?m)^#+\s+(.+)$", body) + _re.findall(r"(?m)^\s*(?:[-*]\s+|\d+\.\s+)?\*\*(.{1,60}?)\*\*", body)]
+-            for x in _re.findall(r"〈([^〉]+)〉", m[2]):
+-                if not any(norm(x) in h for h in heads[fp]):
+-                    bad.append(f"{rel}:{text.count(chr(10), 0, m.start()) + 1} → {m[1]}〈{x}〉")
++        for no, ln in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
++            at = f"{p.relative_to(root)}:{no} → "
++            bad += [f"{at}{x}(沒有這支檔)" for x in _re.findall(r"\]\(((?:[\w-]+/)*[\w-]+\.md)\)", ln) if find(p, x) is None]
++            for skill, name, chain in _re.findall(r"(?:`([\w-]+)` 的 )?(?:`|\]\()((?:[\w./-]+/)?[\w-]+\.md)(?:`\]\([^)]*\)|`|\))[^〈|`\n。；;（(]*((?:〈[^〉]+〉)+)", ln):
++                fp = find(p, name) if not skill else next((c for c in [root / skill / name] if c.is_file()), None)
++                if fp is None:
++                    bad += [f"{at}{name}(沒有這支檔)"] if name in ("reference.md", "templates.md", "history.md") else []
++                    continue
++                if fp not in heads:
++                    body = fp.read_text(encoding="utf-8")
++                    heads[fp] = [norm(x) for x in _re.findall(r"(?m)^#+\s+(.+)$", body) + _re.findall(r"(?m)^\s*(?:[-*]\s+|\d+\.\s+)?\*\*(.{1,60}?)\*\*", body)]
++                bad += [f"{at}{name}〈{x}〉" for x in _re.findall(r"〈([^〉]+)〉", chain) if not any(norm(x) in h for h in heads[fp])]
+     return bad
+ 
+ 
+-def t_skill_attachment_pointers_resolve():
+-    """[技能檔矛盾清理 S4] 技能的附檔與入口頁寫「`檔.md`〈節〉」時,那支檔真的有那一節。出處:2026-12-23 拆檔後逐條比對,附檔裡 17 處還指到
+-    入口頁已經搬走的節(既有那支 t_skill_reference_pointers_resolve 只看入口頁指向三支檔)。翻紅釘:把 csharp-idioms/analyzer-recipe.md 的
+-    `security.md`〈資安分析器配方〉改回 `SKILL.md`〈資安分析器配方〉→ 點名那一行。天花板:沒加反引號的檔名、檔名與節名中間夾了字的,看不到。"""
++def t_skill_reference_pointers_resolve():
++    """[技能檔矛盾清理 S4][工具鏈補強十件 #9] 技能的入口頁與附檔寫「`檔.md`〈節〉」時那支檔真的有那一節,連結到的檔真的在。
++    出處:2026-08-22 人工比對,入口頁七個指標三個指到不存在的標題;2026-12-23 拆檔後逐條比對,附檔裡 17 處還指到入口頁已經搬走的節。
++    翻紅釘:把 csharp-idioms/analyzer-recipe.md 的 `security.md`〈資安分析器配方〉改回 `SKILL.md`〈資安分析器配方〉→ 點名那一行。天花板:沒加反引號的檔名看不到。"""
+     _need_src("skills/lumos-code-loop/SKILL.md")
+-    root = Path(__file__).resolve().parent.parent / "skills"
+-    bad = _skill_pointer_problems(root)
+-    check("附檔與入口頁指到的節都存在", not bad, "\n".join(bad))
++    bad = _skill_pointer_problems(Path(__file__).resolve().parent.parent / "skills")
++    check("★入口頁與附檔指到的檔與節都存在★", not bad, "\n".join(bad))
+     d = Path(tempfile.mkdtemp(prefix="gctl-skptr-"))
+     try:
+         (d / "x").mkdir()
+-        (d / "x" / "SKILL.md").write_text("# 入口\n## 甲節\n看 [`b.md`](b.md)〈乙節〉與 `b.md`〈粗體節〉\n", encoding="utf-8")
+-        (d / "x" / "b.md").write_text("## 乙節（全形）\n- **粗體節**:字\n看 `SKILL.md`〈甲節〉〈沒有的節〉、`沒這檔.md`〈隨便〉\n", encoding="utf-8")
+-        check("只點名真的找不到的那一節", _skill_pointer_problems(d) == ["x/b.md:3 → SKILL.md〈沒有的節〉"], str(_skill_pointer_problems(d)))
++        (d / "x" / "SKILL.md").write_text("# 入口\n## 甲節\n看 [`b.md`](b.md)〈乙節〉與 `b.md`〈粗體節〉\n看 [`c.md`](c.md)、`history.md`〈舊〉、`y` 的 `reference.md`〈丙節〉、照 `b.md` 做；見〈隔了一句的節〉\n", encoding="utf-8")
++        (d / "y").mkdir()
++        (d / "y" / "reference.md").write_text("## 丙節\n", encoding="utf-8")
++        (d / "x" / "b.md").write_text("## 乙節（全形）\n- **粗體節**:字\n看 `SKILL.md` 的〈甲節〉〈沒有的節〉、`沒這檔.md`〈隨便〉\n", encoding="utf-8")
++        want = ["x/SKILL.md:4 → c.md(沒有這支檔)", "x/SKILL.md:4 → history.md(沒有這支檔)", "x/b.md:3 → SKILL.md〈沒有的節〉"]
++        check("只點名真的找不到的檔與節", _skill_pointer_problems(d) == want, str(_skill_pointer_problems(d)))
+     finally:
+         __import__("shutil").rmtree(d, ignore_errors=True)
+ 
+ 
+ def t_entry_hook_enforcement_alert():
+     """入口 hook 的 _enforcement_alert:有 inactive/degraded 才回一行,全 active+unknown 靜默。
+     (讓 lumos enforcement 不靠人記得敲——每個 session 開頭自動查,只在有層掉了才吭聲)"""
+     import importlib.util
+     from importlib.machinery import SourceFileLoader
+     root = Path(__file__).resolve().parent.parent
+diff --git a/skills/csharp-idioms/checks-catalog.md b/skills/csharp-idioms/checks-catalog.md
+index 5652323ac..a7d96ae6f 100644
+--- a/skills/csharp-idioms/checks-catalog.md
++++ b/skills/csharp-idioms/checks-catalog.md
+@@ -1,17 +1,24 @@
+ # C#/.NET 改動選擇點型錄
+ 
+ 選擇點表:114 列;乾節點規則:3 列(2026-12-05 第一批 CS-1 到 CS-47;2026-12-07 第二批 CS-48 到 CS-75 共 22 列,6 個空號見〈選擇點表〉的撤號行;2026-12-08 第三批 CS-76 到 CS-120 共 45 列;用 `configs/ast-grep/kotlin-android/check.py` 的 choice_tables 重數,`--choice-pack` 自檢時核對)
+ 
+ 這支檔有五張表:改動選擇點要讀的〈選擇點表〉與〈乾節點規則〉([[Projects/CSharp選擇點回指_計劃]] 範圍 4),給審查參考的〈情境決策表〉([[Projects/CSharp型錄與業務選擇點_計劃]] 範圍 6;這一版不接閘:推送前的情境題閘只讀 Kotlin 型錄,這張表本身不出題、不擋;D-3、D-11、D-14 的情境另由 C# 流程證據四題(`cs-dedupe`、`cs-compensate`、`cs-comprerun`、`cs-timeoutdone`)在推送前問、證據只收測試([[Projects/CSharp流程證據門檻_計劃]]);D-2(outbox)與 D-10(伺服端冪等鍵)不在題內),加上 C# 告警規則包(`configs/ast-grep/csharp/`)各條代號對照的〈告警型錄〉([[Projects/CSharp規則包地基與回合結束檢查_計劃]] 範圍 5),以及回答「哪種資安錯法誰抓、哪些沒檢查」的〈資安涵蓋〉([[Projects/CSharp資安靜態檢查_計劃]] 範圍 4;最後一張表,只給人查,共用自檢不讀它);〈乾節點規則〉與〈告警型錄〉之間另有一節〈介面契約差異閘〉,是推送前比 OpenAPI 文件那一道的採用說明([[Projects/CSharp介面契約差異閘_計劃]] 範圍 8;不是表,自檢不讀);寫法慣例在同資料夾的 `SKILL.md`。前三張的格式、欄位、詞表跟 Kotlin 型錄(`skills/kotlin-idioms/checks-catalog.md`)的同名三節相同,讀表與自檢是同一套程式(`configs/ast-grep/kotlin-android/check.py` 的 choice_tables、choice_pack_problems),列號前綴不同:選擇點 `CS-`、乾節點 `CA-`(Kotlin 是 `C-`、`A-`,不重疊)。後端業務寫法第二批(`CS-48` 起)收了對帳捨入與文化格式、EF Core 查詢與關聯、交易邊界、外呼韌性、授權角色、併發版本這幾類([[Projects/CSharp型錄與業務選擇點_計劃]]);冪等、補償、訊息重送、快取一致挑不出單行選擇點,JWT 驗證旗標歸靜態告警,這一版不收成選擇點列(計劃〈不做〉)。
+ 
+-**目錄**:〈情境決策表〉、〈選擇點表〉、〈乾節點規則〉、〈介面契約差異閘〉、〈告警型錄〉、〈資安涵蓋〉
++目錄:
++
++- 〈情境決策表〉
++- 〈選擇點表〉
++- 〈乾節點規則〉
++- 〈介面契約差異閘〉
++- 〈告警型錄〉
++- 〈資安涵蓋〉
+ 
+ ## 情境決策表
+ 
+ 後端業務寫法裡挑不出單行選擇點的情境(批次存檔、outbox、補償、交易與隔離層級、追蹤查詢、冪等、訊息確認、快取、外呼韌性數值、金額分攤、日界線)歸納成「看到這個情境 → 預設這樣寫 → 什麼時候不適用、改怎麼寫」,寫程式或審查時先認情境再照那一列寫([[Projects/CSharp型錄與業務選擇點_計劃]] 範圍 6)。欄位與表頭照 Kotlin 型錄〈情境決策表〉,讀表是同一支(`configs/ast-grep/kotlin-android/check.py` 的 `dt_table`)。
+ 
+ 這一版不接閘、只給審查參考:`scripts/lumos` 的情境題閘只讀 Kotlin 型錄,這張表本身不出題、不擋推送。D-3、D-11、D-14 的情境另由 C# 流程證據四題(`cs-dedupe`、`cs-compensate`、`cs-comprerun`、`cs-timeoutdone`)在推送前問、證據只收測試([[Projects/CSharp流程證據門檻_計劃]]);D-2(outbox)與 D-10(伺服端冪等鍵)不在題內;這幾列的觸發字仍寫「(無)」,題目的觸發字在檢核題那邊。所以觸發字一律「(無)」、證據樣式一律「主:(無);例外:(無)」;「對應檢查」一律寫 —(互指只從〈選擇點表〉的「對應決策表」欄指到 `D-`);來源每列至少一個官方文件網址(2026-12-06 開頁核對)。`D-` 前綴是讀表程式寫死的,Kotlin 的情境決策表也叫 `D-N`,審查報告引用 `D-N` 時要看審的是哪種語言的改動。單列要退時照 Kotlin 寫法:情境欄標(停用)、列號不重用。
+ 
+ 情境決策表列數:16(停用列仍計;用 `check.py` 的 `dt_table` 重數)
+ 
+ | 列編號 | 情境 | 標準寫法 | 不適用時 | 觸發字 | 證據樣式 | 對應檢查 | 來源 |
+diff --git a/skills/csharp-idioms/test-templates.md b/skills/csharp-idioms/test-templates.md
+index bea3e15f3..8d4739ef2 100644
+--- a/skills/csharp-idioms/test-templates.md
++++ b/skills/csharp-idioms/test-templates.md
+@@ -1,19 +1,25 @@
+ # C# 行為測試範本
+ 
+ 型錄 [`checks-catalog.md`](checks-catalog.md)〈資安涵蓋〉節「誰抓」欄寫「範本 T<n>」的列,是「長相看不出錯、要把應用程式跑起來才知道」的檢查。這份檔放那些測試範本:一組一節,標題 `## T<n> <名稱>`,型錄用「範本 T<n>」指過來(放法比照 Kotlin 的 `skills/kotlin-idioms/test-templates.md`;[[Projects/CSharp資安靜態檢查_計劃]] 範圍 3)。目前 T1、T2 是這一類;之後再有 C# 的行為測試範本就接著往下編號。
+ 
+ T3 是另一類:它不是資安檢查、型錄不會指過來,是 [`performance.md`](performance.md)〈照假設檔寫查詢預算〉指過來的例子與指令細節(長例子放這裡)。T4 也不是資安範本:它是 C# 檢核題 `cs-ledger`、`cs-recon` 的題目原文指過來的帳本與對帳性質測試。T5 也不是:它是並行請求的回應歸類寫法,專案筆記參考文件〈併發測試怎麼寫才咬得住〉與技能檔指過來。
+ 
+ 範本要專案自己貼進測試專案、接進自己的測試流程才有用;工具不檢查它在不在、有沒有人跑。
+ 
+-**目錄**:〈T1 端點授權〉、〈T2 資源擁有者(甲讀不到乙的資料)〉、〈T3 照假設檔寫查詢預算〉、〈T4 帳本與對帳的性質測試〉、〈T5 並行請求的回應歸類〉
++目錄:
++
++- 〈T1 端點授權〉
++- 〈T2 資源擁有者(甲讀不到乙的資料)〉
++- 〈T3 照假設檔寫查詢預算〉
++- 〈T4 帳本與對帳的性質測試〉
++- 〈T5 並行請求的回應歸類〉
+ 
+ ## T1 端點授權
+ 
+ 把應用程式真的啟動起來、列出所有路由端點,逐一看授權中繼資料。抓的是「少了東西」的錯(忘了掛授權、匿名開多了),靜態規則對這種錯只能猜。只查「有沒有掛」,不查「掛得對不對」(政策內容、資源層級授權不在這裡);只看中繼資料,不發請求。
+ 
+ 四支檢查(SEC00–SEC03 是印在失敗訊息上的標籤,不是規則包的告警代號):
+ 
+ - **SEC00 空轉防呆**:一個路由端點都沒列到就紅。它寫在共用的取端點函式裡,所以沒端點時三支測試全紅。
+ - **SEC01 沒掛授權**:每個路由端點要有授權中繼資料(`IAuthorizeData`)或明講匿名(`IAllowAnonymous`)。設了後備政策時這支不查(裸端點本來就會被擋)。
+ - **SEC02 匿名白名單**:明講匿名的端點,它的識別字要在白名單裡。設了後備政策時這支照查——那時匿名端點是唯一的缺口。同一支裡先查一件事:含匿名端點的識別字被兩個以上的端點共用就紅。
+diff --git a/skills/kotlin-idioms/test-templates.md b/skills/kotlin-idioms/test-templates.md
+index 95e9fb46c..42d6cb0ea 100644
+--- a/skills/kotlin-idioms/test-templates.md
++++ b/skills/kotlin-idioms/test-templates.md
+@@ -1,15 +1,33 @@
+ # Kotlin 行為測試範本
+ 
+ 型錄 [`checks-catalog.md`](checks-catalog.md) 裡級含 C 的列,是「長相看不出錯、要跑起來才知道」的寫法。這份檔替其中在電腦 JVM 上就跑得動的列放測試範本:每組一節,附「好寫法綠、壞寫法紅」的對照,T0–T5 每一格都在純 JVM Gradle 專案實跑過(結果見驗證紀錄 `Verification/2026-11-06_Android行為測試範本紅綠矩陣實跑`(圖譜));T4 的 Ktor 小節與 T6–T13 每一格在照〈Android 實驗專案骨架〉組的 Android app 模組實跑過(Ktor 小節是本機單元測試,沒在純 JVM 專案跑過;T6–T13 是要 Android 模組的組:模擬器、Robolectric、架構測試,模擬器用 `kds_bench`(API 34))(結果見驗證紀錄 `Verification/2026-11-06_Android儀器測試範本與架構測試實跑`(圖譜))。T4〈測試:並行請求每筆回應都要歸類〉的三格與只斷言最終庫存的對照寫法,2026-12-20 在純 JVM Gradle 專案實跑過(結果見驗證紀錄 `Verification/2026-12-20_測試訊號三條補強Kotlin實跑`(圖譜))。單源=[[Projects/Android行為測試範本與架構測試_計劃]]、[[Projects/Android儀器測試範本與架構測試_計劃]]。
+ 
+-**目錄**:〈怎麼用〉、〈實驗專案骨架〉、〈Android 實驗專案骨架〉、〈T0 測試骨架守則〉、〈T1 虛擬時間〉、〈T2 Flow 發射〉、〈T3 程序被殺還原〉、〈T4 HTTP 邊界〉、〈T5 序列化契約〉、〈T6 Room 與資料層〉、〈T7 Paging〉、〈T8 WorkManager〉、〈T9 Compose UI〉、〈T10 LeakCanary〉、〈T11 生命週期與框架〉、〈T12 架構測試:協程歸屬〉、〈T13 架構測試:UiState 不可變〉
++目錄:
++
++- 〈怎麼用〉
++- 〈實驗專案骨架〉
++- 〈Android 實驗專案骨架〉
++- 〈T0 測試骨架守則〉
++- 〈T1 虛擬時間〉
++- 〈T2 Flow 發射〉
++- 〈T3 程序被殺還原〉
++- 〈T4 HTTP 邊界〉
++- 〈T5 序列化契約〉
++- 〈T6 Room 與資料層〉
++- 〈T7 Paging〉
++- 〈T8 WorkManager〉
++- 〈T9 Compose UI〉
++- 〈T10 LeakCanary〉
++- 〈T11 生命週期與框架〉
++- 〈T12 架構測試:協程歸屬〉
++- 〈T13 架構測試:UiState 不可變〉
+ 
+ ## 怎麼用
+ 
+ 1. 在型錄找到那一列,看「通電批次」欄寫的 `行為測試或正向約束=範本 T<n>`。
+ 2. 到這份檔的 `## T<n>` 那一節。〈依據〉是每列的官方出處;〈依賴〉是要加進 `dependencies { }` 的行(版本跟專案實際解析到的對齊:先跑 `./gradlew :<模組>:dependencies --configuration <變體>RuntimeClasspath` 看,見測試品質標準〈Android 本機單元測試的驗收標準〉「加測試函式庫前看實際版本」)。T6–T13 照〈Android 實驗專案骨架〉的專案形狀;Robolectric 組(T7–T9、T11)要連〈依賴〉裡的 `robolectric.properties` 一起抄。
+ 3. 照抄〈測試〉與〈假依賴〉,類別名、介面名換成專案自己的;〈假依賴〉放 `src/test`。同組有互斥版本的(標題寫「測試:<版本名>」),照那段程式的情境表態答案只留一個版本。
+ 4. 照抄的測試檔第一行留 `// 起手:kotlin-idioms test-templates T<n>`(之後要數有多少測試照範本起手)。
+ 5. 在自己的專案跑一次,綠了才算(T6、T10 與標「只在模擬器」的小節要開模擬器跑);再照「故障證明挑本次需求」那條,把被測程式改成這一節〈壞寫法〉的樣子,確認對應的測試翻成**斷言紅**(不是例外或逾時紅,收證工具只把斷言失敗算成抓到錯)。
+ 
+ 〈好寫法〉與〈壞寫法〉是實驗用的被測程式,不是要照抄進專案的東西;它們讓你看清楚這支測試抓的是哪一種錯。
+@@ -2766,21 +2784,21 @@ class FileDownloaderTest {
+ ### 測試:並行請求每筆回應都要歸類
+ 
+ 跟〈測試:OkHttp 4〉〈測試:OkHttp 5〉並存,不是互斥版本:有「很多請求同時打同一個資源」的情境(搶購、搶名額、同時刷新)就加這支。這組在型錄沒有對應的列(回應歸類是測試寫法的規範,寫在測試品質標準與 `reference.md`),所以下面三節被測程式的標題不帶列編號。只看最終狀態(例:庫存剩 0)抓不到「該拒絕的請求改成丟例外或回 500」——最終狀態一樣、使用者看到的卻是錯誤頁;要把每一筆回應都歸進一個預期的類別,歸不了類的數量斷言為 0。
+ 
+ 上面 `concurrent_401s_refresh_once` 已經是單一類別的歸類寫法:例外與逾時記成 -1,再斷言 5 筆全是 200,任何一筆不是 200 都會紅。回應不只一種是對的時候(例:有人買到、有人被拒),照下面的寫法分成成功、預期拒絕、歸不了類三個數:
+ 
+ - 每一筆都等(`get(10, TimeUnit.SECONDS)`),例外與逾時也歸進「歸不了類」,不要用 `runCatching { … }` 丟掉。
+ - 歸不了類的那一類存原因字串、斷言它是空清單:紅了直接印出是哪幾筆、什麼原因。
+ - 成功數、拒絕數、最終狀態各自斷言;拒絕數跟成功數加起來等於請求數,所以兩個數都對就隱含歸不了類是 0,但歸不了類那一句要留著,紅了才看得到原因。
+ - 不要只留最後那句庫存斷言:只斷言 `stock.remaining()` 的寫法在〈壞寫法:庫存售完丟例外〉照樣綠(17 筆拒絕都變成例外,庫存照樣是 0;實跑見檔頭的驗證紀錄),拿掉鎖時才紅。
+-- 被測程式讀與寫之間要有空隙(〈好寫法:庫存售完回 409〉裡的 `Thread.sleep(1)`,照 `reference.md`〈併發測試怎麼寫才咬得住〉的「留暫停點強制交錯」),拿掉鎖時才穩定撞得到。
++- 被測程式讀與寫之間要有空隙(〈好寫法:庫存售完回 409〉裡的 `Thread.sleep(1)`,照 `lumos-project-notes` 的 `reference.md`〈併發測試怎麼寫才咬得住〉的「留暫停點強制交錯」),拿掉鎖時才穩定撞得到。
+ 
+ ```kotlin
+ // 起手:kotlin-idioms test-templates T4
+ import java.util.concurrent.CountDownLatch
+ import java.util.concurrent.Executors
+ import java.util.concurrent.TimeUnit
+ import kotlin.test.assertEquals
+ import org.junit.Test
+ 
+ class ConcurrentBuyTest {
+diff --git a/skills/lumos-project-notes/commands/03-寫回圖譜.md b/skills/lumos-project-notes/commands/03-寫回圖譜.md
+index 2c5fb88b1..96a1648a1 100644
+--- a/skills/lumos-project-notes/commands/03-寫回圖譜.md
++++ b/skills/lumos-project-notes/commands/03-寫回圖譜.md
+@@ -23,21 +23,25 @@
+ | 「翻案後,鄰居筆記要不要跟著改?」 | `lumos rel-cascade list`;逐篇 `confirm`/`prune` `<鄰居> --cascade-id <id> --from <節點>#dN`;中斷後 `lumos rel-cascade resume <id>` | 帳本記你判過哪些 | doctor 的 E2 會一直提醒 |
+ | 「做完了,要留驗證紀錄並掛回功能」 | `lumos new verification <名> --plan … --systems …`;漏掛的事後 `lumos sync-verified-by --apply`;正文有只是指路、沒驗的功能連結時,開頭欄位寫 `system_refs` 列真的驗了的(`lumos append <紀錄> system_refs "[[Systems/X]]"`,寫了之後正文再補的要自己同步) | doctor 1/4~4/4 不再報孤兒 | 驗證沒人找得到 |
+ | 「某篇功能筆記內容我重新確認過還站得住」 | `lumos self-audit <節點> [--date …]` | 寫 self_audit 戳記 | doctor [S] 一直提醒 |
+ | 「業務方點頭了,要留痕」 | `lumos signoff <節點> --note "<確認了什麼>"` | 寫簽核帳 | — |
+ | 「風險高計劃的預期值表要簽」(風險低也可以自願簽) | `lumos signoff <計劃> --expected --note "<確認了什麼>"` | 先印整張表再問一句;答 y 記人簽、沒有終端或逾時記 AI 簽、答 n 不寫;寫治理帳 signoff 閘 expected-signed。不需要必簽的計劃(風險低等)有新行為條款與合格的表也收,事件帶 voluntary: true、推送閘不要求,門判風險低的計劃之後規格閘印一行指紋對不對得上 | 表格檢查不過、帶 --by/--ref 回 2;不需要必簽的計劃沒有新行為條款或沒有預期值表也回 2(訊息教一般簽核 `lumos signoff <計劃> --note …`);表格四欄 條款\|輸入\|預期\|來源,條款欄寫裸編號、不加方括號,例:`\| S2 \| 單筆消費 1000 元 \| 折扣 100 元 \| 需求文件〈滿額折扣〉第 2 點:滿 1000 打九折 \|`;改了任何一格整張重簽 |
+ | 「計劃裡哪些細節是人說的、哪些是 AI 補的」 | `lumos spec-origin <計劃節點>`;記回答 `--answer <題號> --quote="<人的原話>" [--as-is]`,人只回選項代號用 `--asked <題目.json> --quote="bbaaa"`;沒有具體值的決定:`--decisions before\|after` 出材料給沒參與的 AI、`--record <結果.json> --list <編號>` 收答案 | 先列要問人的題(最多五題),其餘只講幾題「還沒有人確認」(`--all` 逐題印),再列暫定的測試與沒查的檔;列了幾條都 rc0,參數不對或回答被擋 rc2。兩個節怎麼寫、它抓不到什麼,見 `commands/05-設計審查迴圈.md`〈動工前:哪些細節是人說的〉;沒有值可查的決定(順序、失敗怎麼辦)見同一節底下〈沒講定的決定〉 | AI 補的細節寫進條款與測試,全綠也只證明守住了 AI 的猜測 |
+ | 「計劃條款每條綁了測試沒」 | `lumos spec-trace <計劃節點>` | 每條 綁了/靠人/未標/懸空,後面接範圍回指(`→ 範圍項 2`),最後一段列每個範圍項的條款(條款寫 `[scope:N]`、不需要條款的範圍項寫 `[noclause:理由]`,見 SKILL.md 計劃那段);有未標 rc1(舊制「誰認領」欄照印當對照) | 計劃結案但條款沒綁測試也沒寫怎麼驗 |
+ | 「老驗證紀錄太多,要歸檔」 | `lumos archive [--days N] [--apply]` | 先 dry-run 再 --apply | — |
+ | 「改名/搬檔」 | `scripts/graph-rename.sh <舊> <新>` | 連結一起改寫 | 手搬斷連結 |
+ 
+-**目錄**:〈實作測試品質〉、〈事後掃描與執行收證（已安裝 CLI）〉、〈寫什麼進去(上面是敲什麼,這裡是寫什麼)〉
++目錄:
++
++- 〈實作測試品質〉
++- 〈事後掃描與執行收證（已安裝 CLI）〉
++- 〈寫什麼進去(上面是敲什麼,這裡是寫什麼)〉
+ 
+ ## 實作測試品質
+ 
+ **測試必須有獨立的判準，並能抓到它宣稱守護的行為被破壞。** 適用於新功能、修 bug 與重構時寫的測試，不限於代碼審的修訂輪。
+ 
+ 1. **先說要守什麼。** 寫測試前列出「輸入／預期結果／判準來源／應抓到的錯誤」；來源可以是需求、合約或事故。簡單案例寫在測試名稱或註解即可，不要求每支測試另建筆記。
+ 2. **預期結果要獨立。** 用規格、人工確認的例子或可信參考實作；不能呼叫被測函式或照抄同一算法來產生 expected。fixture 可用正式程式的 helper，但必須另有獨立確認的案例，避免 helper 與功能一起錯、測試一起綠。
+ 3. **斷言實際行為。** 觀察輸出、狀態、寫入結果或錯誤理由。原始碼字串、函式名稱、呼叫次數、內部常數相等可以補充，不能單獨當成功能正確的證明。推送前的 test-guard 會擋五種敷衍寫法：斷言開頭沒接判斷、斷言拿值跟自己比、斷言 mock 自己回的值、測試方法不合 JUnit 規格、斷言全部寫在條件或回呼裡（`tq/dangling-assert`、`tq/self-compare`、`tq/mock-echo`、`tq/not-run`、`tq/conditional-assert`），誤報用 `lumos lint-waive` 逐支附理由放行。另外提醒一種:新寫的 Kotlin/Java 測試只檢查有值(`assertNotNull`、`isNotNull()`、`shouldNotBeNull()`、`assertTrue(x != null)` 這類,`tq/presence-only`),只提醒、不擋、不用放行——有值不代表值對,改成比對預期值。
+ 4. **讓情境真的成立。** 宣稱測併發、巢狀或寫入失敗，就要建立該情境及前置斷言；宣稱某守衛拒絕，就確認拒絕理由，不能讓另一道更早的守衛代打。
+ 5. **修 bug 與關鍵守衛要證明抓得到錯。** 恢復原缺陷，或做一個對應故障變體，確認目標行為斷言翻紅、還原後翻綠；匯入失敗、語法錯、環境錯或逾時不算。只挑與本次改動相關的案例，不要求每輪全套 mutation testing。證據記錄版本、案例、故障與紅綠結果；不可執行時明記原因與未驗範圍，不得宣稱已證實。隔離與安全執行沿用 lumos-design-loop 的 `templates.md` §3.1：暫存原始碼不代表外部服務、資料庫也已隔離。
+diff --git a/skills/lumos-project-notes/commands/10-資安護欄.md b/skills/lumos-project-notes/commands/10-資安護欄.md
+index f8d8c8bfe..2ddf9bc5e 100644
+--- a/skills/lumos-project-notes/commands/10-資安護欄.md
++++ b/skills/lumos-project-notes/commands/10-資安護欄.md
+@@ -1,17 +1,26 @@
+ # 資安護欄：什麼時候登記、怎麼登記、怎麼讓推送閘判合格
+ 
+ 白話：資安護欄是「別人不該做到的事，系統擋得住」的一條主張，例如「別人不能付款我的訂單」。登記在功能筆記裡之後，`lumos security list` 列得出來，推送閘會要求它拿出真的跑過的工具結果。**沒登記的專案，推送閘這一道整個不判**——不登記，等於這條線沒開。
+ 
+ 範例取自 order-demo 實際判過合格的兩條護欄（付款、取消的所有權）；欄位完整規則的單一來源是程式（`lumos security evidence` 的擋下訊息會講缺哪一欄），本篇只寫最常用的部分。
+ 
+-**目錄**:〈一、什麼時候要登記〉、〈二、登記護欄（必做）〉、〈三、入口盤點與候選題（建議做）〉、〈四、收證據（要改成 active 之前）〉、〈五、審查紀錄：哪些 AI 審就行，哪些要使用者簽〉、〈六、改成 active，看判定〉、〈七、AI 不能代做的事〉、〈天花板〉
++目錄:
++
++- 〈一、什麼時候要登記〉
++- 〈二、登記護欄（必做）〉
++- 〈三、入口盤點與候選題（建議做）〉
++- 〈四、收證據（要改成 active 之前）〉
++- 〈五、審查紀錄：哪些 AI 審就行，哪些要使用者簽〉
++- 〈六、改成 active，看判定〉
++- 〈七、AI 不能代做的事〉
++- 〈天花板〉
+ 
+ ## 一、什麼時候要登記
+ 
+ 計劃或改動碰到下面任一種，就要先問「哪些事別人不該做到」，有答案就登記成護欄：
+ 
+ - 登入、身分、工作階段
+ - 權限：誰能看、誰能改別人的資料（例如別人的訂單、別人的檔案）
+ - 付款、金額、點數
+ - 個資或敏感資料的讀取、匯出
+ - 檔案上傳、下載
+diff --git a/skills/lumos-project-notes/commands/test-quality-standard.md b/skills/lumos-project-notes/commands/test-quality-standard.md
+index 9ef3355df..f2fda343d 100644
+--- a/skills/lumos-project-notes/commands/test-quality-standard.md
++++ b/skills/lumos-project-notes/commands/test-quality-standard.md
+@@ -1,15 +1,21 @@
+ # 各技術棧測試撰寫與工具檢驗接入標準 v1
+ 
+ 寫新功能、修 bug、重構、補測試或接入測試品質工具時，先讀這份。共用撰寫規範仍以 [03-寫回圖譜.md](03-寫回圖譜.md)〈實作測試品質〉為準；本文件規定如何提供與核對證據。適用 Python、Node.js／TypeScript、C#、Android Kotlin／Java、iOS Swift、PHP／Laravel。這是接入要求，不是已完成所有平台的支援宣告。
+ 
+-**目錄**:〈開發時：先固定需求答案，再寫測試〉、〈審查時：再看重構是否讓測試不必要地壞掉〉、〈推送前的防竄改檢查〉、〈工具接入：統一證據，按棧接 runner〉、〈本次結論與後續量測〉
++目錄:
++
++- 〈開發時：先固定需求答案，再寫測試〉
++- 〈審查時：再看重構是否讓測試不必要地壞掉〉
++- 〈推送前的防竄改檢查〉
++- 〈工具接入：統一證據，按棧接 runner〉
++- 〈本次結論與後續量測〉
+ 
+ ## 開發時：先固定需求答案，再寫測試
+ 
+ 對本次改動的每個重要行為交代輸入、預期結果、來源、應抓到的錯誤；簡單情境放測試名或註解即可。expected 用需求例子、人工確認結果或独立可信參考。固定字面值也要有來源：从程式目前輸出貼出的 88 並不因為是字面值就獨立。可信參考應記錄版本、适用範圍與獨立性理由；不同函式名或不同模型生成不等於獨立。
+ 
+ 辨識兩條分開的證據：
+ 
+ - **需求判準**：独立案例能否指出程式和測試共同誤解需求？由審查者核對來源與案例，JSON 填了 `oracle_source` 不能當證明。
+ - **抓錯能力**：原缺陷或相關故障是否使目標行為斷言紅，還原後綠？它只能證明對所選錯誤敏感，不能證明 expected 正確、所有錯誤均被覆蓋。
+ 

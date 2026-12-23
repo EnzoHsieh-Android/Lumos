@@ -15,7 +15,7 @@
 
 ## 何時用 / 何時跳
 
-- 分級和各級要派誰,以 SKILL.md〈什麼時候用〉為準。
+- 分級和各級要派誰,以 `tiers.md` 為準。
 - **loop id** = `code-<topic>`(例:`code-payment-retry`、`code-worker-refactor`)。
 - 進場可先 `lumos testmap affected --diff <merge-base>..HEAD` 拿建議測試清單(advisory,需先 `testmap build` 過)。
 - **gate/守衛類 code 建議 feature branch**:pre-push 對 branch 與 main-direct 同軌檢查(讀 stdin 推送範圍逐 ref 判,非 merge-base)——此為縱深建議非機械強制。
@@ -23,8 +23,8 @@
 ## 每一輪的現行步驟
 
 ### 步驟總覽
-一輪依序做這幾件,括號是本檔的節名(完整順序與步驟號碼以 SKILL.md〈一輪怎麼跑〉為準;本檔各節沒有號碼,指過來時寫節名):
-- 凍結材料:照 SKILL.md 產 `rN-snapshot.patch`(〈席位讀哪一份材料〉)。
+一輪依序做這幾件,括號是本檔的節名(完整順序與步驟號碼以 `SKILL.md`〈每一輪的八步〉為準;本檔各節沒有號碼,指過來時寫節名):
+- 凍結材料:照 `freeze.md` 產 `rN-snapshot.patch`(〈席位讀哪一份材料〉)。
 - 派乾淨審查員:抑噪紀律、圖譜鏡頭(〈派乾淨 reviewer〉)。`loop next` 仍會印 `canary_type`、「現在狀態 plant-canary」這類停用協議的字樣,一律略過、不要往審查材料植入錯誤。
 - 收貨三道,判讀,辯方殺假陽性(〈收貨三道〉〈判讀 + 辯方〉)。
 - 記帳:`canary record none`,載體席帶處置清單(〈記錄〉)。
@@ -36,7 +36,7 @@
 ### 席位讀哪一份材料
 
 席位直接讀凍結的 `rN-snapshot.patch`,不另產副本;引句核對(quote-check)、記帳的 `--snapshot` 與問閘的 `--spec` 也都用同一份。各讀各的檔,引句會錨不到、指紋也對不上。
-- **拆包審例外**(超過 1800 行拆給多席):席位讀自己那一包,`--snapshot` 與 `--scope-lines` 填該包;`--reviewed` 與 `--spec` 照舊用整份(見 SKILL.md〈一輪怎麼跑〉第 6 步)。
+- **拆包審例外**(超過 1800 行拆給多席):席位讀自己那一包,`--snapshot` 與 `--scope-lines` 填該包;`--reviewed` 與 `--spec` 照舊用整份(見 `record.md`(第 6 步))。
 
 - 不要改用 superpowers 外掛的 `review-package BASE HEAD` 產材料:它不排除卷證資料夾,會把前幾輪卷證包進去,跟凍結快照不是同一份材料。
 - 座標以這份 `-U10` 的檔為準(pitfalls 用 `-U3`,`@@` 位移不同)。
@@ -55,7 +55,7 @@ Agent tool、`model: sonnet`(升級條件單源見 design-loop 護欄:引句大�
 
 **席位立場+輸出格式(2026-08-29 A+C,`../lumos-design-loop/templates.md` §7.7)**:多席 panel 每席在鏡頭外加「立場+預設姿態」(措辭自己改寫別逐字貼);敘述只寫到讀的人能重現問題為止、不准模稜兩可;★預設姿態不放寬證據要求,抑噪紀律照舊★;單席通才不套立場。
 
-**圖譜鏡頭**:由派工掛鉤附上,做法見 SKILL.md〈一輪怎麼跑〉第 2 步(派工詞留一行 `LUMOS-IMPACT: …`)。派工詞尾端出現 `LUMOS-LENS:` 說明(範圍算不出來)時,才手跑 `lumos impact --diff <range>` 把固定席逐條貼進每一席的派工詞,寫「逐條判此 diff 破不破壞節點合約;固定席必答」。不要只給清單路徑讓席位自己讀([[Projects/impact鏡頭機械化_計劃]] 兩輪設計審否掉了)。完整格式見 `../lumos-design-loop/templates.md` §3 鏡頭 3;手貼時注意兩件事:①來源是 `governance/review-reports/**` 凍結快照 patch 的節點要剔掉(那是審計證物)②「還有 N 篇」的 N 會少報。
+**圖譜鏡頭**:由派工掛鉤附上,做法見 `dispatch.md`(第 2 步)(派工詞留一行 `LUMOS-IMPACT: …`)。派工詞尾端出現 `LUMOS-LENS:` 說明(範圍算不出來)時,才手跑 `lumos impact --diff <range>` 把固定席逐條貼進每一席的派工詞,寫「逐條判此 diff 破不破壞節點合約;固定席必答」。不要只給清單路徑讓席位自己讀([[Projects/impact鏡頭機械化_計劃]] 兩輪設計審否掉了)。完整格式見 `../lumos-design-loop/templates.md` §3 鏡頭 3;手貼時注意兩件事:①來源是 `governance/review-reports/**` 凍結快照 patch 的節點要剔掉(那是審計證物)②「還有 N 篇」的 N 會少報。
 
 **test-layers 鏡頭(有宣告才附)**:派前跑 `lumos test-layers --diff <range> --json`,`hits` 非空 → 附給 reviewer:「diff 碰到 <棧> 且專案宣告 <層> 測試(<cmd>)——判斷此改動需不需要補/跑該層;需要而缺 → 列 finding(severity 依風險自判)」。無宣告檔則略過此鏡頭。
 
@@ -122,7 +122,7 @@ fix commit(含必要的新測試)。測試收口分兩級:
 - **修正關卡**(只提醒不擋;[[Projects/代碼審修正關卡第0步_計劃]]):修完先提交、寫 `rN-fix.json`(每組根因、修了哪些檔的哪些地方、哪幾支測試守著;`lumos loop fix-check <編號> --round rN --record-template` 產骨架),派下一輪全新席之前或到上限要推之前,在背景跑 `lumos loop fix-check <編號> --round rN`。它只驗「修正後是綠的」與受波及合約測試,不驗「修之前會紅」——還原翻紅釘照舊要自己做。
 
 ### 記錄
-完整旗標以 `lumos loop next` 印出的記帳範本與 SKILL.md〈一輪怎麼跑〉第 6 步為準;同輪分兩種席:
+完整旗標以 `lumos loop next` 印出的記帳範本與 `record.md`(第 6 步)為準;同輪分兩種席:
 
 **一般席**(同輪其餘各席,只記嚴重度與條數):
 ```bash
@@ -265,8 +265,8 @@ lumos code-loop pass --loop code-<topic> --note "<收斂理由>"       # pre-pus
 ## 編制與收斂
 
 - **編制以 `lumos loop next` 印的應派名單為準**,這裡不抄人數。收斂時可跑 `lumos loop status <編號> --roster --repo <root>` 對帳「應派與實派」(只提醒,不影響過不過)。同一輪的席位鏡頭各異(工具鏈本 repo:資安席只看三類、併發與資源改資源鏡頭、§3 第 1 點併發兩問不問,見 templates.md §7.8〈工具鏈三類〉與 §7.7;跨 repo 派工時看被審 repo 的根自己判;消費專案照舊)。
-- **收斂以處置閘為準**(`loop status --disposal`):一輪裡每個發現都有去向就過,不用為了湊「連兩輪乾淨」再跑一輪;但這輪折入改了程式時,收斂前仍要派全新席掃這次修補的差異(見 SKILL.md〈一輪怎麼跑〉第 5 步);原報 major 照規則一律折。`--gate --panel` 只供 2026-08-25 前定錨的舊迴圈回放,做法在 `history.md`〈歷史與停用〉與它前面的 panel 段;回放用的程式與測試(含 `t_panel_k2_and_probe`)保留不刪。
-- **外家席是條件席**:預設不派、缺席不擋收斂。什麼時候加派、沒派時結論怎麼寫,見 SKILL.md〈一輪怎麼跑〉第 4 步。
+- **收斂以處置閘為準**(`loop status --disposal`):一輪裡每個發現都有去向就過,不用為了湊「連兩輪乾淨」再跑一輪;但這輪折入改了程式時,收斂前仍要派全新席掃這次修補的差異(見 `fix.md`(第 5 步));原報 major 照規則一律折。`--gate --panel` 只供 2026-08-25 前定錨的舊迴圈回放,做法在 `history.md`〈歷史與停用〉與它前面的 panel 段;回放用的程式與測試(含 `t_panel_k2_and_probe`)保留不刪。
+- **外家席是條件席**:預設不派、缺席不擋收斂。什麼時候加派、沒派時結論怎麼寫,見 `intake.md`(第 4 步)。
 - **spec-conformance 席**(high 而且有收斂的 spec 才派,不佔人數):輸入是收斂 spec 加 diff,逐條款對照「做了/縮水/多做/未實作」,縮水與未實作視同發現進辯方。計劃列了「合約候選清單」時,逐條看落地有沒有標 ★INVARIANT★ 並綁 `[test:]`,該綁沒綁算縮水。沒有 spec 的分支跳過並記一句。派工見 templates.md §7.5。
 
 ### 異質 finder → capture_counts 的機械算法(別手數重疊)
