@@ -65951,7 +65951,7 @@ def t_lens_loaders_cfg_param_and_budget():
     check("loader: _cochange_load_config 無 cfg 讀磁碟(5)、有 cfg 不讀磁碟且硬底線 2 照走", c_disk["min_support"] == 5 and c_cfg["min_support"] == 2, f"{c_disk['min_support']} {c_cfg['min_support']}")
     pl = m.load_platforms(d, cfg={"test_profile": "python"}); check("loader: load_platforms 吃 cfg", pl["default_platform"] and not pl["multiplatform"], str(pl)[:120])
     k1 = m._lens_cache_path(d, "a" * 40, "b" * 40)
-    check("cache: 鍵含 schema 版本(常數存在且進鍵)", getattr(m, "_LENS_SCHEMA", None) == 6 and "dispatch-lens" in str(k1), str(k1))
+    check("cache: 鍵含 schema 版本(常數存在且進鍵)", getattr(m, "_LENS_SCHEMA", None) == 7 and "dispatch-lens" in str(k1), str(k1))
     lines, status, meta = m._lens_fallback(d, "a" * 40, "b" * 40, [], set(), {}, _time.monotonic() - 1)
     check("budget: deadline 已過→skipped-timeout、印固定字串", status == "skipped-timeout" and any("預算不足" in l for l in lines), f"{status} {lines}")
     import inspect
@@ -68400,7 +68400,7 @@ def t_dispatch_lens_spec_commit_file_only_in_commit():
 
 
 def t_dispatch_lens_spec_commit_linked_three_kinds():
-    """[S7] 連結五篇:會談目錄有(附內容)、只在提交裡(列名並標)、只在提交裡而名字含反引號(照列、反引號跳脫成 \\u0060)、
+    """[S7] 連結五篇:會談目錄有(附內容)、只在提交裡(列名並標;合約行另見 t_dispatch_lens_spec_only_*)、只在提交裡而名字含反引號(照列、反引號跳脫成 \\u0060)、
     名字含換行(算寫法不合、只計數)、兩邊都沒有(只印筆數);lands_in 寫同樣的節點時落點段照同一條規則。判準來源:計劃做法 6(代碼審 r5 改寫)。"""
     root, wt = _lr_repo()
     # 提交裡的「已有節點」改成另一版(代碼審 r1 合約1):兩邊內容不同,才分得出附的是會談目錄那份
@@ -68416,7 +68416,7 @@ def t_dispatch_lens_spec_commit_linked_three_kinds():
     check("S7: rc0、第一篇(會談目錄有)附內容,並寫明節點內容是會談目錄的版本",
           r.returncode == 0 and "LR-SESSION-BODY" in t and "節點內容是會談目錄的版本" in t, f"rc={r.returncode} {r.stderr[-200:]} {t[:500]}")
     check("S7: 提交裡同一篇改過的版本不附(附的是會談目錄那份)", "LR-COMMIT-BODY" not in t, t[:700])
-    check("S7: 第二篇只列名並標「只在那個提交裡,會談目錄還沒有這篇」",
+    check("S7: 第二篇列名並標「只在那個提交裡,會談目錄還沒有這篇」",
           any("Systems/提交才有" in ln and "只在那個提交裡,會談目錄還沒有這篇" in ln for ln in t.splitlines()), t[:900])
     check("S7: 名字含反引號的照列(跳脫成 \\u0060、包在標記裡)", "\u2039docs/kg-knowledge/Systems/壞\\u0060名.md\u203a [計劃連結]:只在那個提交裡" in t, t[:900])
     check("S7: 名字含換行的算寫法不合、只計數、不出現名字", "行名" not in t and "1 個連結寫法不合或指到圖譜外面,沒去讀" in t, t[:900])
@@ -68424,6 +68424,177 @@ def t_dispatch_lens_spec_commit_linked_three_kinds():
     check("S7: 落點段照同一條規則分開", "\u2039Systems/已有節點\u203a:已存在" in t
           and any("Systems/提交才有" in ln and "只在那個提交裡,會談目錄還沒有這篇" in ln and ln.lstrip().startswith("- ") for ln in t.splitlines())
           and "1 個落點在會談目錄與凍結提交裡都找不到" in t and "\u2039Systems/壞\\u0060名\u203a:只在那個提交裡" in t, t[-900:])
+
+
+def _oc_node(summary="", body="# x\n"):
+    """一篇只在提交裡的筆記;summary 是摘要行(可多行)。"""
+    s = "".join(f"  {ln}\n" for ln in summary.split("\n")) if summary else ""
+    return "---\ntype: system\nstatus: doing\n" + (f"summary: |-\n{s}" if s else "") + f"---\n{body}"
+
+
+def _oc_run(nodes):
+    """會談目錄沒有、只在提交裡的幾篇(名字→內容),計劃照順序連到它們。回 (會談 repo, 提交編號, rc, 派工詞文字)。"""
+    root, wt = _lr_repo()
+    full = _lr_commit(wt, {**{f"docs/kg-knowledge/Systems/{n}.md": v for n, v in nodes.items()},
+                           _LR_PLAN: "# 甲\n" + " ".join(f"[[Systems/{n}]]" for n in nodes) + "\n"})
+    r, d = _lr_lens(root, f"{full}:{_LR_PLAN}")
+    return root, full, r.returncode, d.get("text", "")
+
+
+def _oc_after(t, name):
+    """派工詞裡某一篇(名字那行)之後、下一個頂層項目之前的幾行。"""
+    ls = t.splitlines()
+    i = next((k for k, ln in enumerate(ls) if ln.startswith("- ") and f"Systems/{name}.md" in ln), None)
+    if i is None:
+        return []
+    out = []
+    for ln in ls[i + 1:]:
+        if not ln.startswith("  "):
+            break
+        out.append(ln)
+    return out
+
+
+def t_dispatch_lens_spec_only_contracts():
+    """[S1] 計劃連到的筆記只在提交裡:名字下面附合約行、講明取自那個提交;`git show <內容編號>` 照著跑讀得到全文;
+    提交裡檔名存成 NFD 時也一樣。判準來源:計劃 S1 與預期值表;編號與全文用 git 自己算(獨立於被測程式)。"""
+    import re as _re
+    import unicodedata as _ud
+    text = _oc_node("KEY:★INVARIANT★ 退款不准自動重送 OC-RULE")
+    root, full, rc, t = _oc_run({"新規則": text})
+    blob = _nh_git(root, "rev-parse", f"{full}:docs/kg-knowledge/Systems/新規則.md").stdout.strip()
+    rows = _oc_after(t, "新規則")
+    check("S1: 名字下面有合約行原文", rc == 0 and any("KEY:★INVARIANT★ 退款不准自動重送 OC-RULE" in ln for ln in rows), f"rc={rc} {t[:900]}")
+    check("S1: 講明標了「只在那個提交裡」的才取自那個提交、不是會談目錄的版本", "標「只在那個提交裡」的幾篇,合約行取自那個提交、不是會談目錄的版本" in t and "只在提交裡的另外標明" in t, t[:900])
+    check("S1: 印 git show 加那篇的完整內容編號", len(blob) == 40 and any(f"`git show {blob}`" in ln for ln in rows), f"{blob} {rows}")
+    got = _re.search(r"`git show ([0-9a-f]+)`", t)
+    check("S1: 照著跑讀到全文", bool(got) and _nh_git(root, "show", got.group(1)).stdout == text, str(got))
+    root, wt = _lr_repo()
+    plain = _lr_commit(wt, {_LR_PLAN: "# 甲\n[[Systems/已有節點]]\n"})
+    _r, d = _lr_lens(root, f"{plain}:{_LR_PLAN}")
+    check("S1: 沒有只在提交裡的筆記時不多印那兩句", "LR-SESSION-BODY" in d.get("text", "") and "另外標明" not in d["text"]
+          and "取自那個提交" not in d["text"], d.get("text", "")[:600])
+    pc = ("-c", "core.precomposeunicode=false")
+    nfd = _ud.normalize("NFD", "ガ規則")
+    _lr_write(wt, {f"docs/kg-knowledge/Systems/{nfd}.md": text, _LR_PLAN: "# 甲\n[[Systems/ガ規則]]\n"})
+    _nh_git(wt, *pc, "add", "-A")
+    _nh_git(wt, *pc, "commit", "-qm", "nfd", "--no-verify")
+    full = _nh_git(wt, "rev-parse", "HEAD").stdout.strip()
+    names = _nh_git(wt, *pc, "-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", full).stdout.splitlines()
+    check("S1 前置:提交裡的檔名是 NFD", f"docs/kg-knowledge/Systems/{nfd}.md" in names, str(names))
+    r, d = _lr_lens(root, f"{full}:{_LR_PLAN}")
+    t = d.get("text", "")
+    got = _re.search(r"`git show ([0-9a-f]+)`", t)
+    check("S1: 提交存 NFD 也附合約行、指令讀得到全文", "OC-RULE" in t and bool(got) and _nh_git(root, "show", got.group(1)).stdout == text,
+          f"rc={r.returncode} {t[:900]}")
+
+
+def t_dispatch_lens_spec_only_empty_or_unread():
+    """[S2] 沒有合約行寫「沒有合約行」、超過 1 MB 或時間不夠寫「內容沒讀到」,都照印讀全文的指令,而且不占 3 篇名額。判準來源:計劃 S2。"""
+    import contextlib
+    import io as _io
+    import json as _j
+    big = _oc_node("KEY:★INVARIANT★ OC-BIG", "").encode()
+    big += b"x" * (1048577 - len(big))
+    ok = {f"有規則{i}": _oc_node(f"KEY:★INVARIANT★ OC-OK{i}") for i in range(3)}
+    root, _full, rc, t = _oc_run({"沒規則": _oc_node("WHY:只是說明"), "太大": big, **ok})
+    none, large = _oc_after(t, "沒規則"), _oc_after(t, "太大")
+    check("S2: 沒有合約行的寫「沒有合約行」、照印指令", rc == 0 and any("沒有合約行" in ln and "`git show " in ln for ln in none), f"{none} {t[:900]}")
+    check("S2: 超過 1 MB 的寫「內容沒讀到」、照印指令、不附內容",
+          any("內容沒讀到" in ln and "`git show " in ln for ln in large) and "OC-BIG" not in t, f"{large}")
+    check("S2: 兩種都不占名額,後面 3 篇有合約行的全附", all(f"OC-OK{i}" in t for i in range(3)), t[-900:])
+    exact = big[:1048576]
+    _r, _f, rc, t = _oc_run({"剛好": exact})
+    check("S2: 剛好 1 MB 照讀", rc == 0 and "OC-BIG" in t, t[:600])
+    m = _load_lumos_inproc()
+    root, wt = _lr_repo()
+    full = _nh_git(root, "rev-parse", "HEAD").stdout.strip()
+    oid = _nh_git(root, "rev-parse", f"{full}:docs/kg-knowledge/Systems/已有節點.md").stdout.strip()
+    lines, cut = m._lens_spec_only_lines(root, "docs/kg-knowledge/", ["Systems/甲"], {"docs/kg-knowledge/Systems/甲.md": oid}, 0.0)
+    check("S2: 時間用完另回報「算到一半」,時間夠的不報",
+          cut is True and m._lens_spec_only_lines(root, "docs/kg-knowledge/", ["Systems/甲"], {"docs/kg-knowledge/Systems/甲.md": oid},
+                                                  float("inf"))[1] is False, str(cut))
+    real = m._nodehome_cat_blobs_capped
+    out = _io.StringIO()
+    full = _lr_commit(wt, {_LR_PLAN: "# 甲\n[[Systems/時間不夠]]\n", "docs/kg-knowledge/Systems/時間不夠.md": _oc_node("KEY:★INVARIANT★ x")})
+    try:   # 只讓「讀只在提交裡的內容」那一次失敗(參數是裸的內容編號);讀計劃本身照走
+        m._nodehome_cat_blobs_capped = lambda r_, specs, *a, **k: None if specs and ":" not in specs[0] else real(r_, specs, *a, **k)
+        with contextlib.redirect_stdout(out):
+            m.cmd_dispatch_lens_spec(f"{full}:{_LR_PLAN}", repo=str(root), as_json=True)
+    finally:
+        m._nodehome_cat_blobs_capped = real
+    d = _j.loads(out.getvalue().strip().splitlines()[-1])
+    check("S2: 開頭印「算到一半」、JSON 的 scan_truncated 是 true", d.get("scan_truncated") is True and "只算到一半(超過時間預算)" in d["text"]
+          and "內容沒讀到" in d["text"], d["text"][:600])
+    check("S2: 時間用完寫「內容沒讀到」", any("內容沒讀到" in ln and oid in ln for ln in lines) and "LR-SESSION-BODY" not in "\n".join(lines), str(lines))
+
+
+def t_dispatch_lens_spec_only_caps():
+    """[S3] 4 篇都有合約行:只附前 3 篇,第 4 篇寫幾條沒附;一篇超過 1000 字截住並寫幾條沒顯示。判準來源:計劃 S3;數字手算
+    (一行 200 字加兩格縮排加換行是 203 字,1000 字放得下 4 行,10 條剩 6 條)。"""
+    _root, _full, rc, t = _oc_run({f"規則{i}": _oc_node(f"KEY:★INVARIANT★ OC-CAP{i}") for i in range(4)})
+    check("S3: 前 3 篇附內容、第 4 篇不附", rc == 0 and all(f"OC-CAP{i}" in t for i in range(3)) and "OC-CAP3" not in t, t[:1200])
+    check("S3: 第 4 篇列名、寫「有 1 條合約行沒附」、照印指令",
+          any("有 1 條合約行沒附" in ln and "`git show " in ln for ln in _oc_after(t, "規則3")), str(_oc_after(t, "規則3")))
+    head = "KEY:★INVARIANT★ "
+    _root, _full, rc, t = _oc_run({"很多": _oc_node("\n".join(f"{head}{j}" + "合" * (199 - len(head)) for j in range(10)))})
+    rows = _oc_after(t, "很多")
+    shown = [ln for ln in rows if head in ln]
+    check("S3: 只印 4 條、合計不超過 1000 字、寫「另有 6 條沒顯示」",
+          len(shown) == 4 and len("\n".join(shown)) <= 1000 and any("另有 6 條沒顯示" in ln for ln in rows), f"{len(shown)} {rows[-1:]}")
+
+
+def t_dispatch_lens_spec_only_no_injection():
+    """[S4] 不是合約行的摘要與正文不進派工詞;合約行裡的隱形字元轉成看得見;內容在注入框內;讀全文指令那行沒有作者取的檔名。
+    判準來源:計劃 S4;應抓到的錯:整篇貼出、漏跳脫、放到框外、指令帶路徑。"""
+    m = _load_lumos_inproc()
+    name = "OCNAME`怪"
+    _root, _full, rc, t = _oc_run({name: _oc_node("WHY:OC-WHY-SENTINEL\nKEY:★INVARIANT★ 規\u200b則 OC-IN", "# x\nOC-BODY-SENTINEL\n")})
+    check("S4: 摘要與正文裡不是合約行的字不出現", rc == 0 and "OC-IN" in t and "OC-WHY-SENTINEL" not in t and "OC-BODY-SENTINEL" not in t, t[:900])
+    check("S4: 隱形字元轉成看得見", "規\\u200b則 OC-IN" in t.replace("\\u200B", "\\u200b") and "\u200b" not in t, repr(t[:900]))
+    a, b, c = t.find(m._FRAME_OPEN), t.find("OC-IN"), t.find(m._FRAME_CLOSE)
+    check("S4: 附上的內容在注入框內", 0 <= a < b < c, f"{a} {b} {c}")
+    cmd = [ln for ln in t.splitlines() if "git show " in ln]
+    check("S4: 讀全文指令那行沒有檔名", len(cmd) == 1 and "OCNAME" not in cmd[0], str(cmd))
+
+
+def t_lens_contract_rows_truncation_honest():
+    """[S6] 共用的合約行渲染照實講:超過 200 字標原長、剛好 200 字不標;沒顯示條數等於總數減印出(超過 40 條也算);字數照轉成看得見之後算;
+    不印小計就不提「下方小計」。判準來源:計劃 S6 與預期值表,數字手算。"""
+    m = _load_lumos_inproc()
+    head = "KEY:★INVARIANT★ "
+
+    def run(rows, cap=1000, bidx=None):
+        out = []
+        m._lens_render_body(out, "\n".join(rows), bidx, None, cap)
+        return [ln for ln in out if head in ln], "\n".join(out)
+    fit = lambda n: head + "規" * (n - len(head))
+    shown, t = run([fit(200), fit(201)])
+    check("S6: 200 字沒有標記、201 字標原長", len(shown) == 2 and "截斷" not in shown[0] and shown[1].endswith("…(截斷,原長 201 字)"), t)
+    shown, t = run([fit(216)] * 100)
+    check("S6: 100 條印 4 條、寫 96 條沒顯示", len(shown) == 4 and "另有 96 條沒顯示" in t and "只顯示前 40" not in t, t[-200:])
+    shown, t = run([fit(17)] * 50)
+    check("S6: 50 條短的印 40 條、寫 10 條沒顯示", len(shown) == 40 and "另有 10 條沒顯示" in t, t[-200:])
+    shown, t = run([fit(17)] * 40)
+    check("S6: 剛好 40 條全印、沒有超量訊息", len(shown) == 40 and "沒顯示" not in t, t[-200:])
+    shown, t = run([head + "\U000E0041" * 200] * 5)
+    check("S6: 字數照轉換後算(5 條都放不下)", not shown and "另有 5 條沒顯示" in t and len(m._lens_visible(t)) <= 1000, f"{len(m._lens_visible(t))} {t[-200:]}")
+    check("S6: 不印小計就不提下方小計", "下方小計" not in t and "下方小計" not in run([fit(17)] * 50, None)[1], t[-200:])
+    shown, t = run([fit(17)] * 49 + [head + "x [residual:Systems/x#d1]"])
+    check("S6: 第 41 條以後帶殘留的也算進去", "另有 10 條沒顯示,其中 1 條⚠帶殘留" in t, t[-200:])
+    out = []
+    m._lens_render_body(out, "\n".join([head + "分隔 ───── 之後不准重送", head + "夾 ──\u200b─── 隱形", head + "一般 ── 線"]), None, None, 1000)
+    t = m._lens_visible(m._frame_injected("\n".join(out)))
+    check("S6: 含框線字樣的合約行不會被外框整行拿掉,也造不出框線", "之後不准重送" in t and "隱形" in t and "一般 ── 線" in t
+          and t.count("─────") == m._FRAME_OPEN.count("─────") + m._FRAME_CLOSE.count("─────"), t)
+    out = []
+    m._lens_render_body(out, "FACT:分隔 ───── 回 429 就停 [來源:外部] [confirmed:2026-10-01]", None, {"codes": set()})
+    t = m._lens_visible(m._frame_injected("\n".join(out)))
+    check("S6: 外部事實行含框線字樣也留得住,造不出框線", "回 429 就停" in t
+          and t.count("─────") == m._FRAME_OPEN.count("─────") + m._FRAME_CLOSE.count("─────"), t)
+    idx = (None, set(), "", {}, {})
+    shown, t = run([fit(17)] * 50, None, idx)
+    check("S6: 沒有字數分配、有小計時照舊只顯示前 40 並提下方小計", len(shown) == 40 and "只顯示前 40;下方小計以全文計" in t and "INVARIANT 50 條" in t, t[-300:])
 
 
 def t_dispatch_lens_spec_commit_arch_text():
@@ -69979,8 +70150,9 @@ def t_dispatch_lens_spec_commit_cands_capped():
         m._nodehome_cat_sizes = real
     check(f"查法走既有的 _nodehome_cat_sizes、一次最多送 {cap} 個候選(ASCII 名的 NFD 與 NFC 相同)", seen and max(seen) <= cap, str(seen))
     present, capped = got if isinstance(got, tuple) else (got, None)
+    oid = _nh_git(root, "rev-parse", f"{full}:docs/kg-knowledge/Systems/只在提交.md").stdout.strip()
     check("候選超過上限:回報截斷、問到的那篇照算有、沒問到的不在結果裡", capped is True and present is not None
-          and present.get("docs/kg-knowledge/Systems/只在提交.md") is True and f"src/m{cap + 50}.py" not in present, str(got)[:300])
+          and present.get("docs/kg-knowledge/Systems/只在提交.md") == oid and f"src/m{cap + 50}.py" not in present, str(got)[:300])
 
 
 def t_dispatch_lens_spec_commit_stored_nfd_found():
@@ -167975,6 +168147,23 @@ def t_spec_gate_sources_section():
     r.write_text(_psrc_text(table=[]), encoding="utf-8")
     rc, out = _psrc_gate(kg, "Projects/甲_調研")
     check("S1 _調研.md 不是計劃 → 不查", "依據來源" not in out, out[-600:])
+
+
+@_psrc_since("2000-01-01")
+def t_spec_gate_sources_self_reference_hint():
+    """出處只寫「本篇某一節」→ 照擋,那一行講明這樣寫不算、要把那一節的內容寫進這一格,並附實測的寫法;每一格查不到出處的都講(不比對字面);
+    同一格另有合格出處照放行、不印。應抓到:只對某幾種寫法才講,常見的「見上一節」漏掉(代碼審 r2 正確性席實測)。"""
+    d, kg = _psrc_repo("psrcself")
+    p = kg / "Projects" / "甲_計劃.md"
+    teach = "只寫「本篇某一節」「見上」也不算"
+    for cell in ("本篇〈實測盤點〉", "本篇的〈實測盤點〉", "見上一節", "見上面〈驗證〉", "見下表", "同上", "紀錄在本篇第 3 節", "一般知識", "常見上限值"):
+        p.write_text(_psrc_text(table=[*_PSRC_HEAD, f"| 預設門檻三次 | 量過 | {cell} |"]), encoding="utf-8")
+        rc, out = _psrc_gate(kg)
+        line = next((ln for ln in out.splitlines() if "預設門檻三次" in ln and "出處欄" in ln), "")
+        check(f"出處寫「{cell}」→ 擋,同一行教人把內容寫進格子", rc == 1 and teach in line and "實測 YYYY-MM-DD:" in line and "寫進這一格" in line, out[-800:])
+    p.write_text(_psrc_text(table=[*_PSRC_HEAD, "| 預設門檻三次 | 量過 | 實測 2026-11-06:跑三次都過(本篇〈驗證〉) |"]), encoding="utf-8")
+    rc, out = _psrc_gate(kg)
+    check("同一格寫了實測又提到本篇 → 放行", rc == 0 and teach not in out, out[-800:])
 
 
 @_psrc_since("2000-01-01")

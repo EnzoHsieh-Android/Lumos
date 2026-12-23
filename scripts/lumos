@@ -16411,7 +16411,8 @@ def _plan_sources_problems(env, rr, text, head=None):
         if _real_chars(r[2]) >= 1 and not _plan_source_cell_ok(env, rr, r[2], head, why):
             hint = "".join(f";`{_esc_clean(w[:80], 80)}` {reason}" for w, reason in why[:3])
             probs.append(f"第 {no} 行:{name}:出處欄沒有讀者查得到的出處(網址、repo 內存在的檔、存在的節點連結、"
-                         f"「使用者 YYYY-MM-DD:「原話」」、「實測 YYYY-MM-DD:做了什麼」至少一種){hint}")
+                         f"「使用者 YYYY-MM-DD:「原話」」、「實測 YYYY-MM-DD:做了什麼」至少一種);"
+                         f"只寫「本篇某一節」「見上」也不算,把那一節的實測、原話或網址寫進這一格{hint}")
             cells.append(r[2])
     return len(data), probs, cells
 
@@ -92987,7 +92988,7 @@ def _lens_ext_fact_rows(body, codes):
         rows = [r for r, h in zip(rows, has) if h] + [r for r, h in zip(rows, has) if not h]
     out = ["  " + _LENS_EXT_HEADER]
     for r in rows[:_LENS_EXT_MAX_ROWS]:
-        out.append("    " + (r[:_LENS_EXT_MAX_CHARS] + "…(截)" if len(r) > _LENS_EXT_MAX_CHARS else r))
+        out.append(_lens_row_frame_safe("    " + (r[:_LENS_EXT_MAX_CHARS] + "…(截)" if len(r) > _LENS_EXT_MAX_CHARS else r)))
     if len(rows) > _LENS_EXT_MAX_ROWS:
         out.append(f"    另有 {len(rows) - _LENS_EXT_MAX_ROWS} 行外部事實未顯示")
     return out
@@ -93346,7 +93347,7 @@ def _lens_contract_rows(text):
 
 
 # v1.2 備援段:所有邏輯只用 base 樹;預算=hook 內層 45 秒總帳扣 impact 已耗
-_LENS_SCHEMA = 6   # 6:2026-10-14 代碼審 r8 整段上限改小、必答指示移到最後(舊快取的 text 照舊上限截、必答題在中間,不能沿用);3:2026-10-03 外部事實行與外部碼表補選(輸出多了段落與 extcode_status);4:2026-10-14 新增殘留段(代碼審 code-審查收斂規則 r4 G2);5:同日 r5 新增殘留段多列改到存著殘留決策的筆記、讀不出照附段
+_LENS_SCHEMA = 7   # 7:2026-12-23 合約行截斷標原長(舊快取的 text 沒有標記,不能沿用);6:2026-10-14 代碼審 r8 整段上限改小、必答指示移到最後(舊快取的 text 照舊上限截、必答題在中間,不能沿用);3:2026-10-03 外部事實行與外部碼表補選(輸出多了段落與 extcode_status);4:2026-10-14 新增殘留段(代碼審 code-審查收斂規則 r4 G2);5:同日 r5 新增殘留段多列改到存著殘留決策的筆記、讀不出照附段
 _LENS_INNER_BUDGET = 45.0
 _LENS_FALLBACK_RESERVE = 5.0
 _LENS_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,120}$")
@@ -94070,7 +94071,9 @@ def _lens_render_listed(lines, listed, read_body, cap, max_lines, bidx, ext=None
 def _lens_render_body(lines, body, bidx, ext, max_chars=None):
     """一篇節點的內文段:合約行(帶綁定測試徽章,超過 40 行截並說明)、INVARIANT 小計、外部事實行(只有 diff 模式傳 ext)。
     從 _lens_render_listed 抽出(2026-10-03 新增告警閘擋下那支的複雜度),行為不變。
-    max_chars:這篇合約行最多佔幾字(spec 模式的分配);超過的不印,另印一行講明沒顯示幾條、其中幾條帶殘留(徽章不跟著丟)。"""
+    max_chars:這篇合約行最多佔幾字(spec 模式的分配);超過的不印,另印一行講明沒顯示幾條、其中幾條帶殘留(徽章不跟著丟)。
+    照實講(Projects/設計審附上未合併筆記的規則行_計劃 範圍 2):一條超過 200 字標原長;有分配時第 41 條起也算進沒顯示;
+    隱形字元先轉成看得見才算字數(轉換後會變長好幾倍);不印小計時不提「下方小計」。"""
     rows = _lens_contract_rows(body)
     tally = {"real": 0, "dangling": 0, "fake": 0, "naked": 0}
     room = [0, 0, 0, float("inf") if max_chars is None else max_chars]   # [已用字數, 沒顯示條數, 其中帶殘留條數, 分配]
@@ -94086,17 +94089,28 @@ def _lens_render_body(lines, body, bidx, ext, max_chars=None):
         res = _lens_residual_badge(full) if kind == "INVARIANT" else ""
         badge += res   # 不依賴綁定測試徽章:平台設定讀不到(bidx None)照樣標
         if k < 40:
-            _lens_body_row(lines, "  " + full[:200] + badge, room, bool(res))
-    if room[1]:
-        lines.append(f"  (合約行超過這篇的字數分配 {room[3]} 字,另有 {room[1]} 條沒顯示"
-                     + (f",其中 {room[2]} 條⚠帶殘留" if room[2] else "") + ";下方小計以全文計)")
-    if len(rows) > 40:
-        lines.append("  (合約行超過 40 行,只顯示前 40;下方小計以全文計)")
+            shown = full[:200] + (_LENS_NAME_CUT.format(n=len(full)) if len(full) > 200 else "")
+            _lens_body_row(lines, _lens_row_frame_safe(_lens_visible("  " + shown + badge)), room, bool(res))
+        elif max_chars is not None:
+            room[1] += 1
+            room[2] += 1 if res else 0
     n_inv = sum(1 for kind, _ in rows if kind == "INVARIANT")
-    if bidx is not None and n_inv:
+    has_tally = bidx is not None and n_inv > 0
+    tail = ";下方小計以全文計)" if has_tally else ")"
+    if room[1]:
+        lines.append(f"  (這篇最多印 {room[3]} 字、40 條,另有 {room[1]} 條沒顯示" + (f",其中 {room[2]} 條⚠帶殘留" if room[2] else "") + tail)
+    if len(rows) > 40 and max_chars is None:
+        lines.append("  (合約行超過 40 行,只顯示前 40" + tail)
+    if has_tally:
         lines.append(f"  INVARIANT {n_inv} 條:有 {tally['real']}、懸空 {tally['dangling']}、偽證據 {tally['fake']}、裸 {tally['naked']}")
     lines.extend(_lens_ext_rows_for(body, ext))
 
+
+
+def _lens_row_frame_safe(ln):
+    """合約行與外部事實行裡有跟框線同形的字時把 ─ 轉成看得見的寫法:外框 _frame_injected 會把那種行整行拿掉,規則就無聲不見了。
+    判定跟外框同一份(_frame_rule_view),跳脫走 _kill_esc;沒有框線字樣的行原樣回。"""
+    return _kill_esc(ln, extra_chars="─") if "─────" in _frame_rule_view(ln) else ln
 
 
 def _lens_body_row(lines, ln, room, residual):
@@ -95316,7 +95330,7 @@ def _spec_commit_cands_norm(paths):
 
 def _spec_commit_present(root, commit, paths, deadline):
     """提交寫法:候選路徑裡哪些在提交裡是一般檔(100644/100755 的 blob)。回 (結果, 有沒有超過候選上限)。
-    結果是 dict:問到的候選(NFC)→ 提交裡是不是一般檔;沒問到的(超過上限)不在裡面,呼叫端當「沒算到」、不當成找不到。
+    結果是 dict:問到的候選(NFC)→ 是一般檔時給它的內容編號(blob,拿來讀內容就不用再猜路徑存成 NFC 還是 NFD),不是給 False;沒問到的(超過上限)不在裡面,呼叫端當「沒算到」、不當成找不到。
     結果是 None:時間不到 1 秒、git 失敗或逾時(呼叫端當「算到一半」)。
     只查候選、不列整棵樹(代碼審 code-派工鏡頭可指定目標repo r2 併發2:原本 `ls-tree -r` 列整個目錄,成本隨 repo 檔數長):
     ①候選一律交給既有的批次查大小 _nodehome_cat_sizes(`<提交>:<路徑>` 一行一個;r3 架構1:原本另寫一套 cat-file 呼叫與解析),
@@ -95351,7 +95365,7 @@ def _spec_commit_present(root, commit, paths, deadline):
             parts = meta.split()
             k = _ud.normalize("NFC", path)
             if tab and k in q and len(parts) == 3 and parts[1] == "blob" and parts[0] in ("100644", "100755"):
-                q[k] = True
+                q[k] = q[k] or parts[2]
     return q, capped
 
 
@@ -95492,11 +95506,48 @@ def _nodehome_landing_existing(root, it, t):
             + ("有寫負責範圍" if _nodehome_resp_ok(n["resp"]) else "沒寫負責範圍"))
 
 
-def _lens_spec_notes(rd, vault_rel, scan_truncated, n_out, only_files, only_nodes, n_gone, over, over_more, unknown):
+_LENS_SPEC_ONLY_NODES = 3      # 只在提交裡的節點最多幾篇附合約行(同外部碼表、目標架構兩段的篇數)
+_LENS_SPEC_ONLY_CHARS = 1000   # 每篇合約行最多幾字
+
+
+def _lens_spec_only_lines(root, vault_rel, only_nodes, cidx, deadline):
+    """「只在那個提交裡」的連結節點(最多列 _LENS_SPEC_MAX_NAMED 篇):名字一行,接一行讀全文的指令與合約行的狀況,有合約行的前
+    _LENS_SPEC_ONLY_NODES 篇附合約行(Projects/設計審附上未合併筆記的規則行_計劃)。
+    讀內容與指令都用 cidx 給的內容編號:印出來的路徑是跳脫、截斷過的顯示名,照抄不一定讀得到,也不讓作者取的檔名進指令。
+    回 (要印的行, 有沒有算到一半)——整批沒讀成(時間用完或 git 失敗)算,跟連結、落點那幾步同一種回報。
+    只附合約行,摘要其他行與正文不附(自由文字不進派工詞);綁定測試不標(測試索引是會談目錄建的,會把也還沒合併的測試標成懸空)。"""
+    import unicodedata as _ud
+    names = only_nodes[:_LENS_SPEC_MAX_NAMED]
+    if not names:
+        return [], False
+    oids = [cidx[_ud.normalize("NFC", f"{vault_rel}{n}.md")] for n in names]
+    blobs = _nodehome_cat_blobs_capped(root, oids, _LENS_SPEC_MAX_BYTES, deadline=deadline)
+    out, attached = [], 0
+    for n, oid, blob in zip(names, oids, blobs or [None] * len(oids)):
+        body = None if blob is None else blob.decode("utf-8", "replace")
+        n_rows = 0 if body is None else len(_lens_contract_rows(body))
+        attach = n_rows > 0 and attached < _LENS_SPEC_ONLY_NODES
+        if body is None:
+            state = "內容沒讀到"
+        elif not n_rows:
+            state = "沒有合約行"
+        else:
+            state = "合約行:" if attach else f"有 {n_rows} 條合約行沒附"
+        out += [f"- {_lens_author_name_show(f'{vault_rel}{n}.md', _LENS_SPEC_PATH_MAX)} [計劃連結]:只在那個提交裡,會談目錄還沒有這篇",
+                f"  讀全文:`git show {oid}`;{state}"]
+        if attach:
+            attached += 1
+            _lens_render_body(out, body, None, None, _LENS_SPEC_ONLY_CHARS)
+    if attached:
+        out.insert(0, "標「只在那個提交裡」的幾篇,合約行取自那個提交、不是會談目錄的版本;綁定測試有沒有寫沒查")
+    return out, blobs is None
+
+
+def _lens_spec_notes(rd, vault_rel, scan_truncated, n_out, only_files, only_nodes, only_lines, n_gone, over, over_more, unknown):
     """設計審附加段開頭的說明行:回 (接在標頭後的來源行, 其他說明行)。兩種寫法都印「算到一半」與「連結指到圖譜外」;
     提交寫法另印來源行(路徑過出口 _lens_author_name_show——代碼審 code-派工鏡頭可指定目標repo r1 資安3:計劃檔名是作者寫的自由文字;
     r2 邊界4:不套節點名的 80 字上限)、只在提交裡的檔與節點(名字一律過出口;節點最多列 _LENS_SPEC_MAX_NAMED 篇,其餘只計數——r5 併1)、
-    兩邊都找不到的筆數。兩種寫法另印「存在但超過 5 支上限的檔」與「開頭認不得的路徑」各一行(有才印;排在節點內容之前,整行有自己的字數上限)。"""
+    兩邊都找不到的筆數。only_lines:只在提交裡的節點要印的行(_lens_spec_only_lines 先讀好)。兩種寫法另印「存在但超過 5 支上限的檔」與「開頭認不得的路徑」各一行(有才印;排在節點內容之前,整行有自己的字數上限)。"""
     full, pre, extra = rd["commit"], [], []
     if scan_truncated:
         extra.append("程式檔、連結節點與落點只算到一半(超過時間預算),沒列到的不代表不存在")
@@ -95509,11 +95560,10 @@ def _lens_spec_notes(rd, vault_rel, scan_truncated, n_out, only_files, only_node
     if not full:
         return pre, extra
     pre += [f"計劃來源:提交 {full[:12]} 的 {_lens_author_name_show(rd['rel'], _LENS_SPEC_PATH_MAX)}(blob {rd['blob'][:12]})",
-            "節點內容是會談目錄的版本(提交裡改過的版本不附)"]
+            "節點內容是會談目錄的版本(提交裡改過的版本不附)" + (";只在提交裡的另外標明" if only_nodes else "")]
     if only_files:
         extra.append(f"只在提交 {full[:12]} 裡、會談目錄沒有,沒算牽連:{_lens_spec_names_line(only_files)}")
-    extra += [f"- {_lens_author_name_show(f'{vault_rel}{n}.md', _LENS_SPEC_PATH_MAX)} [計劃連結]:只在那個提交裡,會談目錄還沒有這篇"
-              for n in only_nodes[:_LENS_SPEC_MAX_NAMED]]
+    extra += only_lines
     if len(only_nodes) > _LENS_SPEC_MAX_NAMED:
         extra.append(f"另有 {len(only_nodes) - _LENS_SPEC_MAX_NAMED} 篇連結的節點只在那個提交裡,沒列名(只列前 {_LENS_SPEC_MAX_NAMED} 篇)")
     if n_gone:
@@ -95580,7 +95630,7 @@ def _lens_spec_code_files(root, text, commit, cidx=None, deadline=float("inf"), 
 
 
 def _lens_spec_linked(root, vault_rel, text, commit, cidx=None, deadline=float("inf")):
-    """計劃直接連結的 Systems/Issues 節點分三種(做法 6):會談目錄有(照附內容)、只在那個提交裡有(只列名)、兩邊都沒有(只計數)。
+    """計劃直接連結的 Systems/Issues 節點分三種(做法 6):會談目錄有(照附內容)、只在那個提交裡有(列名並附合約行,_lens_spec_only_lines)、兩邊都沒有(只計數)。
     工作樹寫法只認會談目錄有的。讀不讀只看路徑安全(_vault_node_path,跟落點共用),名字怎麼印由出口管(代碼審 r5 合約1:
     原本名字不合白名單就整篇不讀)。同一篇的每種寫法(NFC、NFD)都試,第一個找得到的那種算數(r5 正確性1)。
     提交裡有沒有在 cidx 裡查(比之前先 NFC;None=沒查到或沒問到,只在提交裡的不列也不數)。
@@ -95635,6 +95685,7 @@ def cmd_dispatch_lens_spec(spec_path, repo=None, as_json=False, cap=8, max_lines
     unknown_files = _spec_path_unknown(text, dirs)
     # ② 計劃直接連結的節點
     linked, only_nodes, n_gone_nodes, n_out_nodes, tr_link = _lens_spec_linked(root, vault_rel, text, full, cidx, deadline)
+    only_lines, tr_only = _lens_spec_only_lines(root, vault_rel, only_nodes, cidx, deadline)
     # ③ 落點每一篇現在多大 [S22]
     landing, tr_land = _nodehome_landing_sizes(root, vault_rel, text, commit=full, cidx=cidx, deadline=deadline)
     # ④ impact 取固定席(用剩的預算)
@@ -95686,7 +95737,7 @@ def cmd_dispatch_lens_spec(spec_path, repo=None, as_json=False, cap=8, max_lines
         n_pin_out += 1
     listed = [{"node": n, **{"kind": "計劃連結", "contract": None, "files": []}, **pinned.get(n, {}), "kind": "計劃連結" + (f"+{pinned[n]['kind']}" if n in pinned and pinned[n].get("kind") else "")} for n in linked]   # 相容:不用 dict |(那是 3.9+,寫這行時專案宣告 ≥3.8;2026-09-06 宣告訂正為 ≥3.9,此寫法保留可用)
     listed += [{"node": n, **v} for n, v in sorted(pinned.items(), key=lambda kv: _rank(kv[1])) if n not in linked]
-    budget_truncated = bool(tr_code or tr_link or tr_land or (full and cidx is None))   # 「超過時間預算」那行只看這個;候選上限另有一行
+    budget_truncated = bool(tr_code or tr_link or tr_only or tr_land or (full and cidx is None))   # 「超過時間預算」那行只看這個;候選上限另有一行
     scan_truncated = budget_truncated or bool(cands_capped)
     bound_status, _bidx = "ok", None
     try:
@@ -95694,7 +95745,7 @@ def cmd_dispatch_lens_spec(spec_path, repo=None, as_json=False, cap=8, max_lines
     except Exception:
         bound_status = "skipped-no-config"
     # 提交寫法:開頭印來源(席位對得上 spec-freeze 那行),只在提交裡的檔與節點另列,名字只列過嚴格字元集的
-    pre_src, extra = _lens_spec_notes(rd, vault_rel, budget_truncated, n_out_nodes, only_files, only_nodes, n_gone_nodes,
+    pre_src, extra = _lens_spec_notes(rd, vault_rel, budget_truncated, n_out_nodes, only_files, only_nodes, only_lines, n_gone_nodes,
                                       over=over_files, over_more=over_more, unknown=unknown_files)
     extra = _lens_spec_more_notes(root, vault_rel, n_pin_out, cands_capped) + extra
     pre = [_LENS_SPEC_HEADER_COMMIT if full else _LENS_SPEC_HEADER, *pre_src]
