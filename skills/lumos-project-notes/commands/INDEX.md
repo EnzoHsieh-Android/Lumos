@@ -14,18 +14,19 @@
 | 中文查詢 | 概念之間加空白:`作廢 收回 點數`,不要 `作廢訂單點數怎麼收回` | 黏成一串當片語比對,幾乎必定 0 筆 |
 | 「這篇筆記完整內容」 | `lumos show <節點>` | search 只給索引行,下結論前要讀全文 |
 | 「最近誰改了什麼 / 現在在做什麼」 | `lumos recent --days 7`、`lumos query --tag status/doing` | git log 看不到圖譜層進度 |
-| 「我刪掉/改名了一個函式,筆記會不會還在講它?」 | `lumos search <舊名> --code` 逐句判 | delguard 只在提交時提醒、逾時放行;推送的舊句檢查也會列,見 `commands/04-自檢與健康.md` |
+| 「我刪掉/改名了一個函式,筆記會不會還在講它?」 | `lumos search <舊名> --code` 逐句判 | delguard 只在提交時提醒;推送也查,見 `commands/04-自檢與健康.md` |
 | 「當初為什麼做這個決定?後來翻案了嗎?」 | `lumos decisions <節點> [--superseded]` | 決策是結構化欄位,grep 散文抓不全 |
 | 「設計寫完要進審之前,這份退得回嗎、條款句式對嗎、跑起來紅綠?」 | `lumos spec-gate <計劃節點>` | 先判門:風險高→句式/綁定/回退節/預期值表擋、紅綠只印再進審;風險低→不派審,沒標 keeps 的條款各自紅才放行留痕;相依回歸紅擋 |
 | 「這個計劃的條款每條綁了測試沒、哪條還沒標?」 | `lumos spec-trace <計劃節點>` | 看條款那一行的 [test:]/[manual:] |
 | 「哪些細節、決定是 AI 補的?」 | `lumos spec-origin <計劃>`,決定加 `--decisions` | 掃六類挑五題內;只提示 |
-| 「上一個 session 做到一半斷了 / 接手別人做一半的計劃」 | `lumos handoff <計劃節點>` | git status 看不到上一輪在動什麼、人最後說了什麼;缺就印「意圖不可得」 |
-| 「比較審查流程有沒有改善?」 | 開 `commands/06-代碼審與推送.md`〈離線比較審查收斂〉 | 先看修復、保留與新缺陷,再看輪數 |
+| 「上一個 session 斷了 / 接手做一半的計劃」 | `lumos handoff <計劃節點>` | git status 看不到上一輪在動什麼、人說了什麼 |
+| 「比較審查流程有沒有改善?」 | 06 子檔〈離線比較審查收斂〉 | 先看修復與新缺陷,再看輪數 |
 | 「Claude 會談做了什麼?」 | `lumos events` | 讀外掛事件帳;Codex 沒有 |
 | 「我 push 了,CI 跑得怎樣?」 | `lumos ci-wait`(等結果)/ `lumos ci-status`(看上次) | 結果會進治理帳,`gh run list` 不會 |
+| 「帳本怎麼搜、撞了怎麼解?」 | `lumos ledger cat <帳名>`;06 子檔〈分段帳〉 | 舊帳只有前半 |
 | 「做完了,要留驗證紀錄 / 改狀態 / 記決策」 | `lumos new verification <名> --plan <計劃> --systems <節點>` / `lumos set` / `lumos decision-add` | 手改開頭欄位會漏同步、長假筆記,lint 擋 |
 | 「這批改動要不要過審才能推?」 | `lumos pitfalls --diff <merge-base>..HEAD` 看 `tier:` | pre-push 算同一件事,high 沒留痕就擋 |
-| 「接手一個沒圖譜的舊專案,想搞懂某塊再動手」 | 開 `commands/09-節點還原.md` 走七步 | 圖譜是空的,search 必 0 筆 |
+| 「接手一個沒圖譜的舊專案」 | 開 `commands/09-節點還原.md` | 圖譜是空的,search 必 0 筆 |
 
 ## 二、十類子檔
 

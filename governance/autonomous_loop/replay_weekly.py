@@ -14,6 +14,8 @@ import subprocess
 import time
 from pathlib import Path
 
+from autonomous_loop.run_ledger import merged
+
 BUDGET_SECONDS = 300
 SAMPLE_PER_WEEK = 5
 # 「跑得完就全量跑」的門檻(秒)。2026-08-26 訂 60 秒,當時 17 包、0.24 秒一包;2026-09-21 存量 134 包、
@@ -35,8 +37,7 @@ def _converged_loops_with_specpath(repo):
     """治理帳 converged 的 loop → 帳本裡該 loop 的 spec_path(最後一筆有者勝;無=None)。"""
     conv = []
     seen = set()
-    gov = Path(repo) / "docs" / ".governance-log.jsonl"
-    for line in _read_lines(gov):
+    for line in merged(repo, "governance"):
         try:
             d = json.loads(line)
         except ValueError:
@@ -50,7 +51,7 @@ def _converged_loops_with_specpath(repo):
             seen.add(_nodes[0])
             conv.append(_nodes[0])
     spec_of = {}
-    for line in _read_lines(Path(repo) / "docs" / ".canary-log.jsonl"):
+    for line in merged(repo, "canary"):
         try:
             d = json.loads(line)
         except ValueError:
@@ -58,13 +59,6 @@ def _converged_loops_with_specpath(repo):
         if isinstance(d, dict) and d.get("loop") in seen and d.get("spec_path"):
             spec_of[d["loop"]] = d["spec_path"]
     return [(lid, spec_of.get(lid)) for lid in conv]
-
-
-def _read_lines(p):
-    try:
-        return Path(p).read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return []
 
 
 def run_weekly(repo, lumos="scripts/lumos"):
@@ -86,7 +80,12 @@ def run_weekly(repo, lumos="scripts/lumos"):
 
     # ── ① 補漏凍結 ──
     have = {p.parent.name for p in rdir.glob("*/verdict.json")}
-    for lid, spec_path in _converged_loops_with_specpath(repo):
+    try:
+        converged = _converged_loops_with_specpath(repo)
+    except RuntimeError as e:      # 帳讀不到:不當成「沒有收斂過的迴圈」,記下來、已凍結的照樣重放
+        out["errors"].append(str(e))
+        converged = []
+    for lid, spec_path in converged:
         if lid in have:
             continue
         if not spec_path:

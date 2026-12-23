@@ -47,9 +47,13 @@ def dirty_major(recs):
 
 def analyze(path, repo):
     loops = OrderedDict()
-    for l in pathlib.Path(path).read_text(encoding="utf-8").splitlines():
-        try: d = json.loads(l)
-        except ValueError: continue
+    for ln in path.read_text(encoding="utf-8").splitlines():
+        try:
+            d = json.loads(ln)
+        except ValueError:
+            continue
+        if not isinstance(d, dict):
+            continue
         if d.get("kind") not in ("caught", "missed") or not d.get("loop"): continue
         loops.setdefault(d["loop"], []).append(d)
     out = {}
@@ -86,12 +90,13 @@ def main():
     a = ap.parse_args()
     pairs = [x.split("=", 1) for x in a.ledgers] if a.ledgers else []
     if not pairs:
-        pairs = [("toolchain", str(_HERE.parent.parent.parent / "docs" / ".canary-log.jsonl"))]
-        lm = pathlib.Path.home() / "backend" / "LandmarkMember" / "docs" / ".canary-log.jsonl"
+        pairs = [("toolchain", _lm._ledger(_HERE.parent.parent.parent / "docs", "canary"))]
+        lm = _lm._ledger(pathlib.Path.home() / "backend" / "LandmarkMember" / "docs", "canary")
         if lm.exists():
-            pairs.append(("landmark", str(lm)))
+            pairs.append(("landmark", lm))
     for tag, path in pairs:
-        if pathlib.Path(path).exists():
+        path = pathlib.Path(path) if isinstance(path, str) else path   # 自己帶的路徑照單檔讀;預設走帳的共用讀法(舊帳加分段)
+        if path.exists():
             analyze(path, tag)
         else:
             print(f"== {tag} == (帳不存在:{path},跳過)")

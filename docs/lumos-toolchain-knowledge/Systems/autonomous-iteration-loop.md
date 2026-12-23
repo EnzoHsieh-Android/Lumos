@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-06-26
-updated: 2026-12-22
+updated: 2026-12-23
 self_audit: sonnet/2026-08-30
 about_code_stamp: claude/2026-08-30/6964ab246141
 responsibility: 負責每天 09:30 自動迴圈的編排:選題、派工、收斂、每週凍結判定回放與預算控制(含 `governance/autonomous_loop/replay_weekly.py` 的抽樣與升級全量門檻);不負責審查迴圈本身的判準、也不負責 gap 的內容品質
@@ -40,6 +40,9 @@ summary: |-
   DEP:governance/daily-governance.sh(真入口:launchd com.enzo.lumos.daily-governance 09:30 單次喚醒,腳本內串接呼叫——原「兩支獨立 cron 09:30/10:10」因 Mac 閉蓋睡眠中途醒不來已棄,見該檔頭註)｜governance/autonomous-loop.sh(被 daily-governance.sh:26 以 --dry-run 6 呼叫)｜autonomous_loop/{gap_select,backlog,cross_audit,confidence_report,line_notify,orchestrator_result,run_ledger,replay_weekly}.py(replay_weekly=每週凍結判定回放:新凍必跑+輪替抽 5,實測夠便宜才升級全量) + orchestrator-prompt.md｜scripts/lumos canary record / loop status｜gh CLI｜LINE curl broadcast
   TEST:scripts/test_autonomous_loop.py 全綠(2026-08-30 機械數=106;08-21 時為 53;★原記 27(2026-08-21 程式碼實證)★);dry-run 端到端真機跑通 06-20→06-26(入口現=daily-governance 09:30;測試數 2026-08-30 為 106 條)
   VERIFY:[[Verification/2026-06-20_autonomous-iteration-loop]]
+  PITFALL:自主迴圈的週彙總與重跑判定若直接開舊帳檔,啟用分段帳之後新紀錄全部漏算 [出處:[[Projects/帳本拆成分段檔_計劃]] 盤點] [根因:新紀錄寫在分段,不在舊帳] [觸發:替這一帶加讀帳的程式] [不適用:讀本迴圈自己的執行紀錄檔] [修法:一律走週彙總那支的合併讀取函式,它呼叫 lumos ledger cat] [repro:在啟用分段帳的專案跑週彙總,對照 lumos ledger cat canary 的 auto- 開頭筆數]
+  WHY:週彙總的函式收合併後的行清單,也還收一個檔案路徑 [出處:[[Projects/帳本拆成分段檔_計劃]] 範圍 5] [因:既有測試與手動分析拿單一檔餵它,不必為了它們先建一個啟用分段的專案] [不選:只收專案根目錄(每支測試都要起子程序,慢一秒以上)]
+  WHY:合併讀帳讀不到(帳壞、逾時)時丟錯,不回空清單;週回放把它記進錯誤清單、已凍結的照樣重放 [出處:2026-12-23 代碼審第一輪資源席] [因:空清單會被算成「這週零筆、沒有連續失敗」,該喊人的不喊] [不選:只在標準錯誤講一聲再回空的(沒人看那個檔)]
 decisions:
   - content: 定調為「自動備料 + 自審 + 停在放行閘等人」,而非「無人迭代」;放行(merge PR)永遠人手動,自動只到「備好待放行 spec」,絕不自動實作 / 自動 merge
     id: d1
@@ -129,6 +132,7 @@ about_code:
   - governance/autonomous_loop/replay_weekly.py
   - scripts/test_autonomous_loop.py
   - governance/autonomous_loop/line_notify.py
+  - governance/autonomous_loop/run_ledger.py
 aliases:
   - daily-governance.sh
   - 自動迭代排程

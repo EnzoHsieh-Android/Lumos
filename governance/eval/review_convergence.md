@@ -3,7 +3,8 @@
 把跑滿回顧當案例線索，把固定案例的成對試行當成效證據。工具只讀本機檔案、印 JSON，不執行模型、測試或檔案中的命令。
 
 ```sh
-python3 governance/eval/review_convergence.py cohort docs/.canary-log.jsonl
+lumos ledger cat canary > /tmp/canary.jsonl
+python3 governance/eval/review_convergence.py cohort /tmp/canary.jsonl
 python3 governance/eval/review_convergence.py template code-你的題目
 python3 governance/eval/review_convergence.py compare manifest.json trials.jsonl --receipts receipts
 ```
