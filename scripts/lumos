@@ -24168,10 +24168,10 @@ def _review_yield_round(rows):
 _CAP_HINT_BREAKER = 20   # 累計折入超過這個數就提示拆小(照抄拒絕熔斷器的起點,回看後再調)
 
 
-def _cap_hint(rows, gate=None):
+def _cap_hint(rows, gate=None, fr=None):
     """跑滿上限提示(Projects/審查跑滿上限提示_計劃):多席迴圈輪數到分級上限、或累計折入超過熔斷線時,
     回每輪折入數、最高嚴重度與一條提示;不該印回 None。只讀、不寫帳、不改任何判定。
-    gate:None=不知道過了沒(loop next 印);{"passed": bool, "fails": [...]}=處置閘剛判的結果。"""
+    gate:None=還沒問閘;{"passed": bool, "fails": [...]}=處置閘剛判的結果。fr:_fix_recheck_decide 的結論,該換提示時換。"""
     rows = [r for r in rows if isinstance(r, dict) and r.get("kind") != "spec-gate"]
     scope = _cap_hint_scope(rows)
     if scope is None:
@@ -24187,7 +24187,8 @@ def _cap_hint(rows, gate=None):
     breaker = ({"total": total, "unrecorded_rounds": unrecorded} if total > _CAP_HINT_BREAKER else None)
     if not at_cap and not breaker:
         return None
-    return {"cap": cap, "tier": tier, "at_cap": at_cap, "rounds": out_rounds, "hint": _cap_hint_advice(out_rounds),
+    return {"cap": cap, "tier": tier, "at_cap": at_cap, "rounds": out_rounds,
+            "hint": _fix_recheck_hint(fr, gate) or _cap_hint_advice(out_rounds),
             "breaker": breaker, "gate_status": gate}
 
 
@@ -24230,11 +24231,15 @@ def _cap_hint_advice(out_rounds):
     return "human-decides"
 
 
-def _cap_hint_print(rows, gate=None, loop_id=None, env=None, repo=None):
+def _cap_hint_print(rows, gate=None, loop_id=None, env=None, repo=None, fr=None):
     """處置閘印跑滿上限提示:任何例外都吞掉、什麼都不印,不得影響判定與退出碼(代碼審 r1:帳上某輪欄位壞掉會讓處置閘噴例外)。"""
     try:
-        for _ln in _cap_hint_lines(_cap_hint(rows, gate=gate), loop_id=loop_id, env=env, repo=repo):
+        for _ln in _cap_hint_lines(_cap_hint(rows, gate=gate, fr=fr), loop_id=loop_id, env=env, repo=repo):
             print(_ln)
+        if fr:
+            _root = _retro_root(env, repo)
+            for _ln in _fix_recheck_lines(fr, gate, loop_id, *_codeloop_freeze_args(_root, loop_id, rows)[1:]):
+                print(_ln)
     except Exception:
         pass
 
@@ -24262,7 +24267,7 @@ def _cap_hint_lines(h, loop_id=None, env=None, repo=None, phase=None):
     if g is None:
         gate_txt = "過了沒要帶 --spec 問處置閘(lumos loop status <編號> --disposal --spec <材料> --repo <根>)"
     elif g.get("passed"):
-        gate_txt = "已過閘,可以收"
+        gate_txt = "已過閘,但最後那次修補還沒有人看過(見下面 [fix-recheck])" if h["hint"] in ("recheck", "needs-decision") else "已過閘,可以收"
     else:
         gate_txt = "還沒過(原因:" + "/".join(g.get("fails") or ["?"]) + "),先處理原因再收"
     lines.append(P + "閘:" + gate_txt)
@@ -24271,10 +24276,13 @@ def _cap_hint_lines(h, loop_id=None, env=None, repo=None, phase=None):
         "reshape": "換做法:最後一輪折入沒比前一輪少——拆小改動、回頭改設計、或整類拿掉,再開一輪多半換不到東西",
         "can-stop": "可以停:折入在降、最後一輪只剩 minor 以下;" + gate_txt,
         "human-decides": "有進展(折入在降),但還有 major 以上而且已到上限:要不要破例再一輪,由人裁",
-    }[h["hint"]]
-    lines.append(P + "提示:" + msg)   # 一律印:熔斷觸發但判不了時也要講判不了(設計 S8「並列」)
-    if h["at_cap"] and env is not None and loop_id:
-        ask = h["hint"] != "can-stop" or phase == "cap-reached"
+        "recheck-done": "可以停:最後一輪沒有要再複看的修補,或人裁已接受風險;" + gate_txt,
+        "recheck-gate": "先把閘的原因處理完再問一次(--spec 給最後一輪審的那份,不是下一輪新凍的);還不用找人裁決,上限後第一輪複看不用人裁",
+    }.get(h["hint"])
+    if msg:   # 熔斷觸發但判不了時也要講判不了(設計 S8「並列」);只有要複看與交給人不印,改由 [fix-recheck] 段講
+        lines.append(P + "提示:" + msg)
+    if msg and h["at_cap"] and env is not None and loop_id:
+        ask = h["hint"] != "recheck-gate" and (h["hint"] not in ("can-stop", "recheck-done") or phase == "cap-reached")
         for _ln in _cap_retro_next_lines(env, loop_id, repo, ask=ask):
             lines.append(P + "人裁:" + _ln)
     if h.get("breaker"):
@@ -24282,6 +24290,104 @@ def _cap_hint_lines(h, loop_id=None, env=None, repo=None, phase=None):
         lines.append(P + f"熔斷:各輪累計折入已經 {b['total']} 條(超過 {_CAP_HINT_BREAKER}),建議拆小改動"
                      + (f";另有 {b['unrecorded_rounds']} 輪沒記處置,沒算進來" if b["unrecorded_rounds"] else ""))
     return lines
+
+
+# ── 末輪修補複看(Projects/末輪修補複看_計劃):代碼審最後一輪才修的重大問題,要再派一輪只看那次修補 ──
+_FIX_RECHECK_SINCE = "2026-12-25T00:00:00+08:00"   # 合進主線的隔天 00:00;寫法同 _FINDING_SEAT_SINCE
+
+
+def _fix_recheck_since_key():
+    """生效日的可比鍵,寫法同 _finding_seat_since_key:環境變數是純日期或帶時區的時間就用它,讀不懂退回常數。"""
+    v = os.environ.get("LUMOS_FIX_RECHECK_SINCE", "").strip()
+    if _DAY_RE.fullmatch(v):
+        v += "T00:00:00+08:00"
+    k = _loop_ts_key(v)
+    return k if k is not None else _loop_ts_key(_FIX_RECHECK_SINCE)
+
+
+def _fix_recheck_decide(root, loop_id, rows):
+    """★最後一輪的修補要不要再看一次,只由這一支決定★:記通過、loop next、記新的一輪、處置閘提示都照它的結論做,不各自再判
+    (設計審 r1 的重大問題多半是各處各判、答案對不上)。只讀、不寫帳、不丟例外。
+    回 {verdict, why, round, rounds, cap, recorded, gov_bad}(recorded:最後一輪記了處置;gov_bad:要複看但治理帳讀不到)。verdict:not-applicable 不適用/not-needed 不用/accepted 人裁已接受/recheck 要複看/
+    needs-decision 交給人/undecidable 判不了;why 是判不了的原因碼(time/order/gov/fields)。條件由上往下第一個成立的算,順序見計劃〈做法〉。"""
+    out = {"verdict": "not-applicable", "why": None, "round": None, "rounds": 0, "cap": None, "recorded": True, "gov_bad": False}
+    try:
+        return dict(out, **_fix_recheck_judge(root, loop_id, rows))
+    except Exception:     # 帳上欄位壞掉:判不了就講判不了,不當成沒事
+        return dict(out, verdict="undecidable", why="fields")
+
+
+def _fix_recheck_judge(root, loop_id, rows):
+    """_fix_recheck_decide 的本體,欄位壞掉會丟例外。rows 是讀帳入口給的審查列(規格閘留痕與結局帳已濾掉)。"""
+    if _roster_kind(str(loop_id)) != "code" or _loop_round_format(rows) != "all" or _loop_anchor_tier(rows) == "light":
+        return {}
+    keys = [_loop_ts_key(r["ts"]) if isinstance(r.get("ts"), str) else None for r in rows]
+    if None in keys:      # 排在 _cap_hint_scope 前面:那支遇到第一筆時間壞掉就當成舊迴圈
+        return {"verdict": "undecidable", "why": "time"}
+    scope = _cap_hint_scope(rows)
+    if min(keys) < _fix_recheck_since_key() or scope is None:
+        return {}
+    groups, err = _disposal_round_groups(rows)      # 合併留下的重複列也算順序亂:副本排在哪不一定,自己去重會認錯最後一輪,跟處置閘的說法也不一致
+    if err:
+        return {"verdict": "undecidable", "why": "order"}
+    rid = next(reversed(groups))
+    if any(r.get("severity") not in _SEV_ORDER for r in groups[rid]):      # 看不出多嚴重,不能當成乾淨
+        return {"verdict": "undecidable", "why": "fields"}
+    last = _cap_hint_round(rid, groups[rid])
+    base = {"round": rid, "rounds": len(groups), "cap": scope[1], "recorded": last["recorded"]}
+    fixed = not last["recorded"] or last["folded"] > 0      # 還沒記處置也算:看不出修了沒,不能當成沒修
+    if not fixed or _SEV_ORDER[last["max_severity"]] < _SEV_ORDER["major"]:
+        return dict(base, verdict="not-needed")
+    decision, gerr = _cap_latest_decision_for(root, loop_id, rid)
+    if decision:
+        return dict(base, verdict="accepted" if decision == "accept-risk" else "recheck")
+    if len(groups) <= scope[1]:
+        return dict(base, verdict="recheck", gov_bad=bool(gerr))
+    if gerr:
+        return dict(base, verdict="undecidable", why="gov")
+    return dict(base, verdict="needs-decision")
+
+
+def _fix_recheck_hint(fr, gate):
+    """決定函式的結論要不要換掉跑滿提示那一條 → 提示代號或 None(照現況)。閘沒過時,最後一輪要複看或還沒記完
+    就只叫人先處理閘的原因(這時還不用人裁);其他照現況。"""
+    v = (fr or {}).get("verdict")
+    if gate is None:      # loop next 沒帶 --spec、還沒問閘
+        return "recheck-ask" if v == "recheck" else None
+    if not gate.get("passed"):
+        return "recheck-gate" if v == "recheck" or not (fr or {}).get("recorded", True) else None
+    if v in ("recheck", "needs-decision"):
+        return v
+    return "recheck-done" if v in ("not-needed", "accepted") and fr["rounds"] > fr["cap"] else None
+
+
+def _fix_recheck_decision_cmd(loop_id):
+    return f'lumos loop cap-decision {_rf_qloop(loop_id)} --decision extra-round|accept-risk --note "<理由>"'
+
+
+def _fix_recheck_lines(fr, gate, loop_id, spec_arg="<最後一輪的材料>", repo_arg="<repo 根>", dispatching=False):
+    """處置閘與 loop next 共用的 [fix-recheck] 段;不該印回空清單。dispatching:loop next 已經在派這一輪,講怎麼派、不再叫人跑 loop next。"""
+    hint = _fix_recheck_hint(fr, gate)
+    rid = _esc_clean((fr or {}).get("round") or "", 40)
+    head = f"[fix-recheck] 最後一輪({rid})有重大問題,那次修補還沒有人看過"
+    nxt = f"lumos loop next {_rf_qloop(loop_id)} --spec {spec_arg} --repo {repo_arg}"
+    if hint == "recheck-ask":
+        return [head + ":先帶 --spec 問閘,過了就再派一輪複看(只看那次修補)", f"  {nxt}"]
+    if hint == "recheck" and dispatching:
+        return [head + ":這一輪是複看輪,只看那次修補有沒有修好、有沒有弄壞別的",
+                "  只派上面列的席;材料照舊凍整條分支的差異,派工詞另加範本修補鏡頭那節的複看輪專用段;記帳與問閘跟普通一輪相同"]
+    if hint == "recheck":
+        return [head + ":再派一輪複看(只看那次修補),過了才能記通過", f"  {nxt}"]
+    if hint == "needs-decision":
+        return [head + f",而且已經超過上限 {fr['cap']} 輪:交給人決定要再開一輪還是接受風險",
+                f"  {_CAP_WORLD_HINT}", f"  記人裁:{_fix_recheck_decision_cmd(loop_id)}"]
+    return []
+
+
+def _fix_recheck_seats(seats):
+    """複看輪派誰:名冊裡第一個算進人數的席,加上處置閘會擋的席(high 的資安)。架構對齊不派,手冊寫明這個例外。"""
+    lead = next((s for s in seats if s.get("occupies_w") and s.get("requirement") != "conditional"), None)
+    return [s for s in seats if s is lead or s.get("requirement") == "required-gated"]
 
 
 def _review_yield_line(y, escapes=None):
@@ -25974,7 +26080,7 @@ def cmd_canary(env, kind, auditor=None, token=None, note=None, loop=None, severi
                 if _auditor_matches_slot(auditor, "資安"):   # 記帳與迴圈工具小修_計劃 第 8 節:只多一句提示,判斷不動
                     _m = re.fullmatch(r"([A-Za-z]*)(\d+)", str(round_id))
                     _nx = f"(例如 {_m.group(1)}{int(_m.group(2)) + 1})" if _m else ""
-                    print(f"  要補的是資安席:記到下一輪{_nx},那一輪只派資安、對最新的凍結 patch;已到上限先記 lumos loop cap-decision", file=sys.stderr)
+                    print(f"  要補的是資安席:記到下一輪{_nx},那一輪只派資安、對最新的凍結 patch;已到上限先記 lumos loop cap-decision(最後一輪修了重大問題、要派複看輪時,上限後第一輪不用)", file=sys.stderr)
                 return 2
             if rec.get("finding_sources"):
                 _st, _msgs = _minor_release_check(loop, [*_same, rec], _report_reader(lambda v: _under_root(_vault_repo_root(env), v)))
@@ -28055,14 +28161,14 @@ def _loop_status_read(env, loop_id, disposal=False, repo=None):
     return None, rounds, bad
 
 
-def _disposal_judge(env, loop_id, rounds, spec, bad_linenos=(), repo=None, roster=False, readonly=False):
+def _disposal_judge(env, loop_id, rounds, spec, bad_linenos=(), repo=None, roster=False, readonly=False, result_out=None):
     """處置閘★即時判定★的唯一入口,吃已經讀好的這個編號的帳列(代碼審 code-規格閘不做節 r8 架1、併1:loop status --disposal 與 loop next 的代問
     都叫這一支,不再各自在行程裡重導輸出代叫 cmd_loop_status、各自重讀整本帳)。
     ★凍結與回放另走★(代碼審 r9 架2):問閘結束後的凍結與回放直接叫 _loop_status_disposal(帶 spec_sha_override、result_out、retro_skip),
     也不經這裡「輪次不是字串」的跑滿回顧檢查——它們重現的是問閘當下的判定,不是即時判定。
     bad_linenos=讀帳時讀不懂的行號(有就 fail-closed rc2,見 _loop_status_disposal;兩個呼叫端都傳);留痕解析根:預設=寫側同源的 _vault_repo_root,顯式 repo 覆蓋
     (r3 s2 席:git-less 部署副本裡 .git 不在,向上找會落錯根)。
-    回 rc:0=收斂 / 1=未過 / 2=帳面損壞或參數錯。"""
+    回 rc:0=收斂 / 1=未過 / 2=帳面損壞或參數錯。result_out(選填 dict):帶回判定輪與沒過的步驟,loop next 的提示要用。"""
     _dsp_root = Path(repo).resolve() if repo else _vault_repo_root(env)
     # 審查跑滿回顧 S17:某列輪次不是字串時分輪會丟堆疊;有人裁紀錄的迴圈改成第八步 ✗,沒有的照原樣往下走
     _bad_rid = next((r.get("round") for r in rounds if "round" in r and not isinstance(r.get("round"), str)), _RETRO_NO_BAD)
@@ -28070,7 +28176,7 @@ def _disposal_judge(env, loop_id, rounds, spec, bad_linenos=(), repo=None, roste
             env, loop_id, _dsp_root, f"審查帳有一列輪次不是字串({_esc_clean(repr(_bad_rid), 40)})"):
         return 1
     return _loop_status_disposal(rounds, loop_id, spec, len(bad_linenos), _dsp_root, bad_linenos=list(bad_linenos), env=env,
-                                 roster=roster, repo=repo, readonly=readonly)
+                                 roster=roster, repo=repo, readonly=readonly, result_out=result_out)
 
 
 def cmd_loop_status(env, loop_id, need=None, gate=False, spec=None, repo=None, panel=False, light=False, min_seats=None, settle=None, disposal=False, roster=False, readonly=False):
@@ -29835,6 +29941,13 @@ def _retro_is_decision(e):
             and isinstance(e.get("rounds"), list))
 
 
+def _cap_latest_decision_for(root, loop_id, rid):
+    """★最新一筆人裁才算,而且要涵蓋輪次 rid★ → (決定或 None, 讀帳錯誤或 None)。code-loop pass 的接受風險與末輪修補複看共用。"""
+    events, err = _retro_gov_events(root, loop_id)
+    latest = next((e for e in reversed(events) if _retro_is_decision(e)), None)
+    return (latest["decision"] if latest and rid in latest["rounds"] else None), err
+
+
 def _retro_norm_path(p, root):
     """證據與帳上 report_path 比對前的正規化:repo 內的絕對路徑轉成 repo 相對,再 normpath(去 ./、重複斜線、..)。
     ★為什麼不共用處置閘的 _prov_path★:那支是「把帳上路徑解析成要打開的檔」(相對路徑接到 repo 根,絕對路徑原樣),
@@ -30343,6 +30456,13 @@ def _cap_retro_record_block(env, loop_id, round_id, rows=None, rows_err=None):
     rows, err = (rows, rows_err) if rows is not None else _loop_records_checked(env, loop_id)
     if err is None and round_id in _retro_ledger_rounds(rows):
         return None          # 同一輪第二席以後:只讀審查帳就知道,不碰治理帳
+    if err is None:          # 末輪修補複看_計劃:複看完還有重大問題、超過上限,要先有人裁
+        fr = _fix_recheck_decide(root, loop_id, rows)
+        if fr["verdict"] == "needs-decision":
+            return ("cap-needs-decision", [
+                f"擋下:{_esc_clean(loop_id, 60)} 已經超過上限 {fr['cap']} 輪,最後一輪({_esc_clean(fr['round'], 40)})還是有重大問題——再開一輪之前要先有人決定。",
+                "  為什麼:上限後的第一輪複看不用問人,複看完還有重大問題就不能一直自己開下去。",
+                f"  怎麼做:先記人裁:{_fix_recheck_decision_cmd(loop_id)}"])
     st = _cap_retro_status(env, loop_id, root, rows=rows, rows_err=err)
     if not st["applies"]:
         return None
@@ -30442,12 +30562,12 @@ def _disposal_fail_banner(loop_id, rid, fails):
     print(f"⛔ DISPOSAL GATE FAIL ({where}: {'/'.join(fails)})")
 
 
-def _cap_retro_next_lines(env, loop_id, repo=None, ask=True):
+def _cap_retro_next_lines(env, loop_id, repo=None, ask=True, again=False):
     """★到上限時「人裁」該印什麼的唯一決定處★(計劃〈三〉3、S19;[cap-hint] 的「人裁:」那段與 loop next --json 的 cap_retro 都用它):
     治理帳壞 → 只講判不了與出口,★不叫人記人裁★(cap-decision 遇到壞帳回 2,代碼審 r4 通才、正確性席);
     還沒有人裁 → ask 為真才印記人裁指令;已有人裁 → 不再叫人記,印回顧狀態(不合格印出口、合格印回顧已記;r4 合約席)。
+    again(末輪修補複看_計劃):呼叫端已經判定手上的人裁沒涵蓋最後一輪,有舊人裁也要再記一次。
     cap-decision 不收的迴圈(循序單審、light、舊迴圈、審查帳壞)不印——照做會回 2(代碼審 r1 合約席)。"""
-    q = _rf_qloop(loop_id)
     lines = []
     try:
         rows, err = _loop_records_checked(env, loop_id)
@@ -30458,10 +30578,10 @@ def _cap_retro_next_lines(env, loop_id, repo=None, ask=True):
         if st["state"] == "gov-bad":
             lines.append(f"判不了有沒有人裁紀錄:{st['problems'][0]} → {_cap_retro_fix_cmd(root, loop_id, 'gov-bad')}")
             return lines
-        if st["decision"] is None:
+        if st["decision"] is None or again:
             if ask:   # 只在提示不是可以停的時候:先查方向那句接在記人裁前面(跑滿後查世界方向_計劃 做法 1)
-                lines.append(_esc_clean(f"{_CAP_WORLD_HINT};要破例再開一輪或接受剩下的風險,先記人裁:lumos loop cap-decision {q} "
-                                        "--decision extra-round|accept-risk --note \"<理由>\"", 400))
+                lines.append(_esc_clean(f"{_CAP_WORLD_HINT};要破例再開一輪或接受剩下的風險,先記人裁:"
+                                        + _fix_recheck_decision_cmd(loop_id), 400))
             return lines
         dec = st["decision"].get("decision")
         if not st["applies"]:
@@ -30790,7 +30910,7 @@ def _loop_next_hints(loop_id, eff_tier, n_next):
     if kind != "design" and eff_tier == "high":
         out.append("資安包要含這輪凍結 patch 改到的全部檔(含筆記與文件),不要拆掉;最後一次修補之後要對最新的凍結 patch 再派一次資安")
         out.append("記帳順序:資安與其他席先記,載體最後記;載體帶了 --finding-source(major 輪逐條放行 minor)的話,記完以後同輪任何一席都不能再補,"
-                   "補資安只能記到下一輪,已到上限要先 lumos loop cap-decision")
+                   "補資安只能記到下一輪,已到上限要先 lumos loop cap-decision(最後一輪修了重大問題、要派複看輪時,上限後第一輪不用)")
     if kind == "design":
         out.append("順序:先排乾(refcheck、prose-lint、pitfalls --check)再 spec-freeze 凍這輪快照、才派工;凍了以後才修真檔,席位會審到舊版")
         if n_next == 1:
@@ -30896,7 +31016,19 @@ def cmd_loop_next(env, loop_id, tier=None, as_json=False, need=2, spec=None, rep
     rounds_count = len({r["round"] for r in rounds}) if panel_fmt else len(rounds)
     n_next = rounds_count + 1
 
+    gate_asked = None      # 處置閘剛問到的結果;還沒問是 None
+    try:
+        _fr_root = _retro_root(env, repo)
+    except Exception:      # 取不到 repo 根:決定函式讀不到治理帳就回判不了,loop next 其他輸出照舊
+        _fr_root = None
+    recheck = _fix_recheck_decide(_fr_root, loop_id, rounds)
+
     def emit(phase, extra=None):
+        nonlocal width, gate_width, _roster0
+        dispatching = phase == "plant-canary" and _fix_recheck_hint(recheck, gate_asked) == "recheck"
+        if dispatching and _roster0 and _roster0.get("seats"):   # 複看輪:名冊只留要派的席,人數照留下的席算;複製一份別動共用表
+            _roster0 = dict(_roster0, seats=_fix_recheck_seats(_roster0["seats"]))
+            width = gate_width = sum(1 for _s in _roster0["seats"] if _s.get("occupies_w")) or width
         out = {"phase": phase, "tier": eff_tier, "orchestrator": eff_orch, "round": n_next, "width": width,
                "min_seats": gate_width, "cap": cap, "advisory": "分級由編排者第一筆記錄時宣告、之後定死;工具只照分級查表,不自己判斷"}
         _roster, _rnote = _roster0, _rnote0
@@ -31084,11 +31216,18 @@ def cmd_loop_next(env, loop_id, tier=None, as_json=False, need=2, spec=None, rep
             out.update(extra)
         # 跑滿上限提示(審查跑滿上限提示_計劃 S1/S10):只附加,不改 phase 與退出碼
         try:
-            _ch = _cap_hint(rounds)
+            _ch = _cap_hint(rounds, gate=gate_asked, fr=recheck)
         except Exception:
             _ch = None
         if _ch:
             out["cap_hint"] = {"rounds": _ch["rounds"], "hint": _ch["hint"], "breaker": _ch["breaker"]}
+        try:
+            _fr_lines = _fix_recheck_lines(recheck, gate_asked, loop_id,
+                                           *_codeloop_freeze_args(_fr_root, loop_id, rounds)[1:], dispatching=dispatching)
+        except Exception:
+            _fr_lines = []
+        if _fr_lines:      # 末輪修補複看_計劃:round 是那次修補所在的輪次
+            out["fix_recheck"] = {"verdict": recheck["verdict"], "round": recheck["round"], "lines": _fr_lines}
         # 修正關卡提醒(Projects/代碼審修正關卡第0步_計劃 S8):只附加,不改 phase 與退出碼;設計審迴圈不看
         _fc = None
         if str(loop_id).startswith("code-"):
@@ -31114,7 +31253,7 @@ def cmd_loop_next(env, loop_id, tier=None, as_json=False, need=2, spec=None, rep
             print(_json.dumps(out, ensure_ascii=False))
         else:
             print(f"[next] {loop_id}:現在狀態 {phase},分級 {eff_tier},接下來第 {n_next} 輪,"
-                  f"這輪要 {width} 人審,最多跑 {cap} 輪")
+                  f"這輪要 {width} 人審,最多跑 {cap} 輪" + ("(複看輪可以超過這個數一輪)" if dispatching and n_next == cap + 1 else ""))
             if out.get("chapter"):
                 print(f"  手冊: 這一步先讀 {out['chapter']['skill']} 技能的 {'、'.join(out['chapter']['files'])};{out['chapter']['then']}")
             if out.get("roster"):
@@ -31188,7 +31327,7 @@ def cmd_loop_next(env, loop_id, tier=None, as_json=False, need=2, spec=None, rep
                 print(_ln)
             # 跑滿上限提示放最後(審查跑滿上限提示_計劃 S1):文字輸出是逐欄挑著印的,這段要自己印
             # 「人裁:」那段在這裡印(只印一次;cap-reached 的 cap_retro 只進 --json,文字不另印——代碼審 r4)
-            for _ln in _cap_hint_lines(_ch, loop_id=loop_id, env=env, repo=repo, phase=phase):
+            for _ln in [*_cap_hint_lines(_ch, loop_id=loop_id, env=env, repo=repo, phase=phase), *_fr_lines]:
                 print(_ln)
         return 0 if phase == "converged" else 1
 
@@ -31234,8 +31373,10 @@ def cmd_loop_next(env, loop_id, tier=None, as_json=False, need=2, spec=None, rep
         if disposal:   # 處置閘是獨立的一套,不收 need/min-seats(那是 panel 閘的參數)
             # readonly:loop next 是唯讀指針,代問不准順手寫席位異常紀錄,重跑才不會灌水(代碼審 r1 正確性席)
             rc, _drows, _dbad = _loop_status_read(env, loop_id, disposal=True, repo=repo)
+            _dres = {}
             if rc is None:
-                rc = _disposal_judge(env, loop_id, _drows, spec, bad_linenos=_dbad, repo=repo, readonly=True)
+                rc = _disposal_judge(env, loop_id, _drows, spec, bad_linenos=_dbad, repo=repo, readonly=True, result_out=_dres)
+            gate_asked = {"passed": rc == 0, "fails": _dres.get("fails") or []}
         else:
             rc = cmd_loop_status(env, loop_id, need=(1 if light else need), gate=True,
                                  spec=spec, repo=repo, panel=(panel_fmt and not light),
@@ -31244,6 +31385,12 @@ def cmd_loop_next(env, loop_id, tier=None, as_json=False, need=2, spec=None, rep
         sys.stderr.write(buf.getvalue())
         return 2
     if rc == 0:
+        if disposal and recheck["verdict"] == "recheck":     # 還沒收斂:不寫收斂記號,否則下游統計算成已放行
+            return emit("plant-canary")
+        if disposal and recheck["verdict"] == "needs-decision":
+            _loop_gov_mark(env, loop_id, "cap-reached", f"cap={cap} tier={eff_tier}")
+            return emit("cap-reached", {"note": "複看完還有重大問題,而且已經超過上限——停下來,交給人決定",
+                                        "cap_retro": _cap_retro_next_lines(env, loop_id, repo, again=True)})
         if disposal:
             _loop_gov_mark(env, loop_id, "converged", "loop next 判處置閘通過")
             return emit("converged", {"gate_basis": "處置閘通過(每個發現都折入或附理由放行、留痕可重算、引句錨定)"})
@@ -31252,8 +31399,10 @@ def cmd_loop_next(env, loop_id, tier=None, as_json=False, need=2, spec=None, rep
     # ③ cap(資訊充分且未 PASS)
     if rounds_count >= cap:
         _loop_gov_mark(env, loop_id, "cap-reached", f"cap={cap} tier={eff_tier}")
-        return emit("cap-reached", {"note": f"跑滿 {cap} 輪還沒收斂——停下來,剩下的交給人裁決,別無限燒下去",
-                                    "cap_retro": _cap_retro_next_lines(env, loop_id, repo)})   # 審查跑滿回顧〈三〉3:只附加,階段與退出碼不變
+        wait = _fix_recheck_hint(recheck, gate_asked) == "recheck-gate"
+        return emit("cap-reached", {"note": (f"到了上限 {cap} 輪、處置閘還沒過——先處理閘的原因,還不用找人裁決" if wait else
+                                             f"跑滿 {cap} 輪還沒收斂——停下來,剩下的交給人裁決,別無限燒下去"),
+                                    "cap_retro": _cap_retro_next_lines(env, loop_id, repo, ask=not wait)})   # 審查跑滿回顧〈三〉3:只附加,階段與退出碼不變
     # ④ plant-canary
     return emit("plant-canary")
 
@@ -47893,8 +48042,10 @@ def _loop_status_disposal(rounds, loop_id, spec, n_badlines=0, root=None, bad_li
     else:
         print(f"✅ DISPOSAL GATE PASS ({loop_id} 輪 {rid}: G3 ∧ 處置全清 ∧ 留痕可重算 ∧ 引句全錨定{_extra})")
     if not readonly:
-        _loop_gov_mark(env, loop_id, "converged", "disposal gate PASS")
-        _cap_hint_print(rounds, gate={"passed": True, "fails": []}, loop_id=loop_id, env=env, repo=root)   # 審查跑滿上限提示_計劃 S2
+        _fr = _fix_recheck_decide(root, loop_id, rounds)
+        if _fr["verdict"] not in ("recheck", "needs-decision"):   # 還要複看就不算收斂,只是判定照舊通過(末輪修補複看_計劃)
+            _loop_gov_mark(env, loop_id, "converged", "disposal gate PASS")
+        _cap_hint_print(rounds, gate={"passed": True, "fails": []}, loop_id=loop_id, env=env, repo=root, fr=_fr)   # 審查跑滿上限提示_計劃 S2
     return 0
 
 
@@ -97219,13 +97370,42 @@ def _codeloop_pass_read_verdict(repo_root, loop, rows):
 
 
 def _codeloop_pass_accept_risk(repo_root, loop, rid):
-    """判定失敗時讀人裁紀錄 → (是否接受風險, 讀帳錯誤或 None)。最新一筆人裁才算,而且要涵蓋判定輪 rid。"""
-    events, err = _retro_gov_events(repo_root, loop)
-    if err:
-        return False, err
-    decisions = [e for e in events if _retro_is_decision(e)]
-    latest = decisions[-1] if decisions else None
-    return bool(latest and latest.get("decision") == "accept-risk" and rid in latest["rounds"]), None
+    """判定失敗時讀人裁紀錄 → (是否接受風險, 讀帳錯誤或 None)。"""
+    decision, err = _cap_latest_decision_for(repo_root, loop, rid)
+    return decision == "accept-risk", err
+
+
+_FIX_RECHECK_WHY = {   # 判不了的原因碼 → (哪裡讀不動, 怎麼修)
+    "time": ("這個迴圈有一筆審查紀錄的時間讀不動", "修好 docs/.canary-log.jsonl 裡那一筆的 ts(有版控就對照上一版),再重新凍結"),
+    "order": ("這個迴圈在審查帳裡的輪次順序亂了", "照時間把 docs/.canary-log.jsonl 裡這個迴圈的列排回來,重複的列只留一份(多半是合併打亂的);照時間排還是亂,就是後來又往舊輪補記,換新編號重審"),
+    "gov": ("治理帳讀不到,看不出有沒有人裁紀錄", "修好 docs/.governance-log.jsonl(有版控就對照上一版)"),
+    "fields": ("這個迴圈的審查紀錄有欄位壞掉", "修好 docs/.canary-log.jsonl 裡這個迴圈的列(有版控就對照上一版),再重新凍結"),
+}
+
+
+def _codeloop_pass_fix_recheck(repo_root, loop, rows, q, spec, repo):
+    """判定過了之後再問最後那次修補有沒有人看過(Projects/末輪修補複看_計劃)→ (擋下或 None, 放行時多印的一句或 None)。只印當下走得通的出口。
+    人裁接受風險而放行的,處置閘那次沒寫收斂記號,在這裡補寫:逃逸統計只認那個記號,不補的話沒人看過修補的迴圈反而不在統計裡。"""
+    fr = _fix_recheck_decide(repo_root, loop, rows)
+    skip = f"不審走 {_CODELOOP_SKIP_CMD}"
+    if fr["verdict"] == "undecidable":
+        where, fix = _FIX_RECHECK_WHY[fr["why"]]
+        return _codeloop_refusal("fix-recheck-undecidable", f"{where},判不了最後那次修補要不要再看一次",
+                                 "判不了就放行,等於沒有這道檢查", fix, skip), None
+    if fr["verdict"] == "accepted":
+        _gate_event_or_warn(repo_root, "design-loop", "converged", "人裁接受最後那次修補的風險,記通過", nodes=[loop])
+        return None, f"最後一輪({_esc_clean(fr['round'], 40)})的修補沒有人看過,照人裁接受風險放行"
+    if fr["verdict"] in ("not-needed", "not-applicable"):
+        return None, None
+    why = f"迴圈 {q} 最後一輪({_esc_clean(fr['round'], 40)})有重大問題,最後那次修補沒有人看過"
+    care = "修補本身常帶進新問題,沒人看過就記通過,等於那一段沒審"
+    if fr["verdict"] == "needs-decision":
+        return _codeloop_refusal("fix-recheck-needs-decision", f"{why},而且已經超過上限 {fr['cap']} 輪", care,
+                                 f"交給人決定,先記人裁:{_fix_recheck_decision_cmd(loop)}", skip), None
+    steps = [f"再開一輪,只看那次修補:lumos loop next {q} --spec {spec} --repo {repo}"]
+    if fr["rounds"] >= fr["cap"] and not fr["gov_bad"]:      # 人裁到上限才記得了,治理帳壞了也記不了
+        steps.append(f'人決定不看、接受風險:lumos loop cap-decision {q} --decision accept-risk --note "<理由>"')
+    return _codeloop_refusal("fix-recheck", why, care, *steps, skip), None
 
 
 def _codeloop_pass_check_verdict(repo_root, loop, rows, raws, verdict):
@@ -97239,7 +97419,7 @@ def _codeloop_pass_check_verdict(repo_root, loop, rows, raws, verdict):
                              f"不審走 {_CODELOOP_SKIP_CMD}"), None
     res = verdict["verdict"]
     if res["rc"] == 0:
-        return None, None
+        return _codeloop_pass_fix_recheck(repo_root, loop, rows, q, spec, repo)
     accepted, err = _codeloop_pass_accept_risk(repo_root, loop, verdict["round"])
     if accepted:
         return None, f"判定沒過,但最新人裁接受風險(輪 {_esc_clean(verdict['round'], 40)}),照人裁放行"

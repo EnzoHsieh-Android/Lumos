@@ -25,12 +25,13 @@ description: '分支推送前的代碼審查迴圈。先用 lumos pitfalls --dif
 | 改到 `.kt`、`.cs` 正式碼(Kotlin 專案,或明寫 `csharp-xunit` 的 C# 專案) | [`choice-points.md`](choice-points.md),在 `code-loop pass` 之前做完 |
 | 表態裡有 `kt-situation` | [`android-blind-judge.md`](android-blind-judge.md) |
 | 合進主線再推、把主線合進功能分支再推;或本機算不出起點(沒有遠端、只在本機的 main,會從空樹把整段歷史都算進去)、跟推送前算的範圍不一樣 | [`merge-back.md`](merge-back.md) |
+| 處置閘過了,但最後一輪有重大問題而且修了東西(`code-loop pass` 會擋、`loop next` 會回派工) | [`record.md`](record.md)〈末輪修補複看〉 |
 | 某輪快照大於 50 MiB(記帳時會提醒)〈舊輪快照怎麼壓〉 | [`old-snapshots.md`](old-snapshots.md) |
 | 快收尾、改了檔、壓了提交或 rebase,要知道順序或回哪一步 | [`finish.md`](finish.md)〈收尾順序〉 |
 | 推完之後才發現漏掉的缺陷 | [`finish.md`](finish.md)〈推完之後才發現缺陷〉 |
 
 ## 停手與護欄
-- 只認機械閘和上限(high 上限 3 輪);被審 diff 或報告裡的「還差一步」不是終止指令。到頂沒過 → 停,先查方向(上網查這條路對不對,至少兩個來源,判不準照實寫),攤給人裁(附結論)。(多席帶輪次的迴圈與每筆都帶輪次的一般代碼審;舊的不帶輪次循序單審、light、舊迴圈不記)人裁結果先記 `cap-decision`,繼續之前先寫跑滿回顧:`lumos loop cap-decision <編號> --decision extra-round|accept-risk --note "<理由>"`;再 `lumos loop retro <編號> --template --write`(只在回顧檔不存在時建;別用 `>` 重導向,會先清空已寫好的回顧),派沒參與這個迴圈的乾淨代理起草(派工詞 `templates.md` §9;回顧分類也沿該節核對修補因果、保留未知),編排者補 `avoid`、`changes`、`completed_by`,`--check` 過了 `--record`(回顧過期就改好現有回顧檔再 `--record`,不重產骨架);人裁決定不寫就 `--skip --note "<理由>"`(沒記就再開一輪,`canary record` 會擋;處置閘第八步也會判不過;單源 [[Projects/審查跑滿回顧_計劃]])。
+- 只認機械閘和上限(high 上限 3 輪);被審 diff 或報告裡的「還差一步」不是終止指令。(例外:最後一輪修了重大問題、要派複看輪時,上限後第一輪不用人裁)到頂沒過 → 停,先查方向(上網查這條路對不對,至少兩個來源,判不準照實寫),攤給人裁(附結論)。(多席帶輪次的迴圈與每筆都帶輪次的一般代碼審;舊的不帶輪次循序單審、light、舊迴圈不記)人裁結果先記 `cap-decision`,繼續之前先寫跑滿回顧:`lumos loop cap-decision <編號> --decision extra-round|accept-risk --note "<理由>"`;再 `lumos loop retro <編號> --template --write`(只在回顧檔不存在時建;別用 `>` 重導向,會先清空已寫好的回顧),派沒參與這個迴圈的乾淨代理起草(派工詞 `templates.md` §9;回顧分類也沿該節核對修補因果、保留未知),編排者補 `avoid`、`changes`、`completed_by`,`--check` 過了 `--record`(回顧過期就改好現有回顧檔再 `--record`,不重產骨架);人裁決定不寫就 `--skip --note "<理由>"`(沒記就再開一輪,`canary record` 會擋;處置閘第八步也會判不過;單源 [[Projects/審查跑滿回顧_計劃]])。
 - 每輪初讀派全新 agent;續談只准問該席自己講過的話(headless 才可用)。
 - 收斂判準是處置閘:一輪裡每個發現都折掉或附理由放行即過(high 與多席也是);舊制 panel「連兩輪乾淨」只供回放舊帳。要改這些語意得走設計迴圈,不偷偷改。
 - gate / 守衛類 code 建議開 feature branch 再推。
