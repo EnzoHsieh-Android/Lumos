@@ -315,7 +315,7 @@ def preflight(cfg, serial, run_dir):
     global EVIDENCE
     EVIDENCE = maestro_has_evidence_flags()
     if not EVIDENCE:   # 不擋:帶了不認得的旗標每支 flow 都會紅,等於誤擋;只是紅燈時少一份現場
-        say("提醒:這版 Maestro 的 maestro test 沒有 --test-output-dir 與 --debug-output(2.x 才有),這次 flow 紅了不留 Maestro 現場;升級 Maestro 才會留")
+        say("提醒:這版 Maestro 的 maestro test 沒有 --test-output-dir 與 --debug-output(2.x 才有),這次 flow 紅了不留 Maestro 現場;升級 Maestro 才會留(先列出來、人同意才裝)")
     if stab_to_run(cfg):   # 收集腳本自己也查,但要等建置、安裝、UI、截圖都跑完才輪到它,缺工具就白跑一趟
         st = cfg.get("stability") or {}
         # 下一行跟收集腳本判「要不要錄快照」那一行逐字相同(測試抽出兩邊那一行比相等)
@@ -345,7 +345,7 @@ def preflight(cfg, serial, run_dir):
     for v in screens_to_run(cfg):
         for f in (".maestro/visual-check.sh", f".maestro/{v}.yaml", f".maestro/baseline/{v}.png"):
             if not os.path.exists(os.path.join(root, f)):
-                die(f"截圖要用的 {f} 不在;照 toolkit 的 README 裝好、錄好基準圖再跑")
+                die(f"截圖要用的 {f} 不在;照 toolkit 的 README 裝好、錄好基準圖再跑(要安裝先列出來、人同意才裝)")
     holder = lock_holder(serial)
     if holder:
         die(f"裝置 {serial} 有另一次驗收在跑(程序 {holder});等它跑完再開")
