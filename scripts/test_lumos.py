@@ -56,32 +56,36 @@ def _helper_sources_in(src):
 
 
 _KEYS_BUDGET = 1200          # 關鍵字子集的時間上限(耗時表累計秒數):雲端真紅過的六支守衛(七次推送)都挑得到的最小值,切 4 片約 5 分鐘
-_KEYS_SOURCE_BUDGET = 900    # 其中「讀主程式原文」那一類最多用這麼多,留 5 分鐘給提到改到名字的測試
+_KEYS_SOURCE_BUDGET = 900    # 其中「讀原文的守衛」那一類最多用這麼多,留 5 分鐘給提到改到名字的測試
 _KEYS_QUICK = 0.2            # 幾乎不花時間的測試在第三類裡先收:不然 0.01 秒的守衛會被擠到預算外(重放時真的漏過一支雲端紅過的)
 _KEYS_NO_TABLE_SECS = 12.0   # 整份耗時表不在時每支估幾秒(2026-12-23 全表平均 11.9)
 # 直接把主程式整份讀進來掃的守衛:不會提到改到的函式名,靠名字挑不到(雲端紅過六支裡有這種),改到主程式時另外成一類
 _KEYS_SOURCE_PATH = r"(?:GRAPHCTL|(?:\"scripts\"|\.parent) / \"lumos\")\)*(?:\.resolve\(\))?\)*"   # 主程式的路徑在測試裡的寫法(Path(GRAPHCTL)、root / "scripts" / "lumos"…)
+_KEYS_SELF_PATH = r"(?:__file__|/ \"test_lumos\.py\")\)*(?:\.resolve\(\))?\)*"   # 測試總檔自己的路徑;掃總檔原文的守衛同樣不提改到的名字
 _KEYS_SOURCE_READ = r"\.read_(?:text|bytes)\("
 
 
 def _reads_main_source(src):
-    """這支測試是不是把主程式整份讀進來掃:直接讀,或先存成變數再讀(看讀之前最近一次指定)。只是執行它、讀別的檔的不算;
-    假環境裡的 scripts/lumos 光看原始碼分不出來,照算(多挑,不會少挑)。"""
+    """這支測試是不是把主程式整份讀進來掃。假環境裡的 scripts/lumos 光看原始碼分不出來,照算(多挑,不會少挑)。
+    直接讀的認寬一點(任何 / "lumos"):守衛的根變數各自取名;存成變數的要認得出是 scripts 底下那支,不然瘦身版的重測試也會進來。"""
+    return _reads_whole_file(src, rf"(?:{_KEYS_SOURCE_PATH}|/ \"lumos\"\)*(?:\.resolve\(\))?\)*)", _KEYS_SOURCE_PATH)
+
+
+def _reads_whole_file(src, at, saved):
+    """原始碼裡有沒有整份讀某一支檔:直接讀(路徑寫法 at),或先存成變數再讀(寫法 saved,看讀之前最近一次指定)。只是執行它、讀別的檔的不算。"""
     import re as _re
-    # 直接讀的認寬一點(任何 / "lumos"):守衛的根變數各自取名;存成變數的要認得出是 scripts 底下那支,不然瘦身版的重測試也會進來
-    at = rf"(?:{_KEYS_SOURCE_PATH}|/ \"lumos\"\)*)"
     if _re.search(rf"{at}{_KEYS_SOURCE_READ}|(?<![A-Za-z_])open\({at}(?!\w)", src):
         return True
     for m in _re.finditer(rf"\b(\w+)(?:{_KEYS_SOURCE_READ})|(?<![A-Za-z_])open\((\w+)\b", src):
         put = _re.findall(rf"\b{m.group(1) or m.group(2)} = ([^\n]*)", src[:m.start()])
-        if put and _re.search(_KEYS_SOURCE_PATH + r"[ \t]*(?:#.*)?$", put[-1]):
+        if put and _re.search(saved + r"[ \t]*(?:#.*)?$", put[-1]):
             return True
     return False
 
 
 def _keys_suite_select(tests, keys, cap=0.3, table=None):
     """挑出跟這次改動有關的測試(keys:改到的頂層函式名/子命令名/檔名/資料夾名),排順序、設時間上限。回 (選中的測試, 說明 dict)。
-    分三類依序收(Projects/推送排隊與挑測試修復_計劃 範圍 5):①名字就在 keys 裡的 ②改到主程式時,直接讀主程式原文的守衛(有自己的配額)
+    分三類依序收(Projects/推送排隊與挑測試修復_計劃 範圍 5):①名字就在 keys 裡的 ②改到主程式或測試總檔時,直接讀那支檔原文的守衛(有自己的配額)
     ③原始碼整字提到任何一個關鍵字的:0.2 秒以內的先收,其餘提到的名字越少測試用的越先。同級快的先、再照名字;放不下的跳過、續試下一支;排最前面那支一定收。
     一個關鍵字選中超過 cap 的測試就當它太泛、整個丟掉(併發席 r1:改到 check 這種名字會選中全部,單行程跑比全套分片還慢)。
     每一片都各自算一次,所以同樣的輸入一定要挑出同一批(不看時鐘、不看上次結果)。"""
@@ -107,7 +111,8 @@ def _keys_suite_select(tests, keys, cap=0.3, table=None):
             rare[n] = min(rare.get(n, len(hit)), len(hit))
     own = [n for n, _s in srcs if n in set(keys)]
     # 看丟掉太泛的字之前的 keys:主程式的檔名 lumos 本身就快被三成門檻丟掉了
-    src_guards = [n for n, src in srcs if n not in own and _reads_main_source(src)] if Path(GRAPHCTL).name in keys else []
+    main, me = Path(GRAPHCTL).name in keys, Path(__file__).stem in keys
+    src_guards = [n for n, src in srcs if n not in own and (main and _reads_main_source(src) or me and _reads_whole_file(src, _KEYS_SELF_PATH, _KEYS_SELF_PATH))]
     rest = [n for n in rare if n not in own and n not in src_guards]
     by = lambda n: (secs[n] > _KEYS_QUICK, rare.get(n, 0), secs[n], n)   # noqa: E731
     fast = lambda n: (secs[n], n)   # noqa: E731
@@ -140,7 +145,7 @@ def _keys_suite_select(tests, keys, cap=0.3, table=None):
 def _keys_suite_line(info):
     """關鍵字子集挑了什麼、略過什麼,一行講完;推送掛鉤從第一片的輸出抓這一行印給人看(開頭的字不要改)。"""
     n = info["own"] + info["source"] + info["mention"]
-    out = (f"關鍵字子集:選中 {n} 支(改到的測試 {info['own']}、讀主程式原文的守衛 {info['source']}、提到改到名字的 {info['mention']};"
+    out = (f"關鍵字子集:選中 {n} 支(改到的測試 {info['own']}、讀主程式或測試總檔原文的守衛 {info['source']}、提到改到名字的 {info['mention']};"
            f"單一程序估 {info['secs'] / 60:.1f} 分)")
     sk = info["skipped"]
     if sk:
@@ -150134,11 +150139,10 @@ with open(_home + "/lumos-calls.log", "a") as _fh:
     _fh.write(" ".join([(sys.argv[1:2] or ["-"])[0], os.environ.get("LUMOS_PUSH_QUEUE_HELD", "none"), _state]) + "\\n")
 if sys.argv[1:2] in (["pitfalls"], ["push-range"]):
     os.execv(sys.executable, [sys.executable, %r, *sys.argv[1:]])
-if sys.argv[1:2] == ["hook-api"]:
-    print("LUMOS-HOOK-API: %d")
-elif sys.argv[1:2] == ["python-path"]:
+''' % (GRAPHCTL,) + _HOOK_API_FAKE + '''
+if sys.argv[1:2] == ["python-path"]:
     print(sys.executable)
-''' % (GRAPHCTL, _HOOK_API_PIN[0])
+'''
 
 
 def _pqh_harness(name, queue="link", lumos_src=_PQH_LUMOS):
@@ -150375,8 +150379,16 @@ def t_keys_select_source_guards():
                      ("變數後來改指別的檔", 'p = root / "scripts" / "lu' 'mos"\n    p = d / "a.md"\n    p.read_text()')):
         check(f"★對照★ {why}:不算", not _reads_main_source(f"def t_x():\n    {src}\n"), src)
     check("S14 直接讀、根變數自己取名:算", _reads_main_source('def t_x():\n    s = (base / "lu' 'mos").read_text()\n'), "")
+    check("S14 直接讀、根變數自己取名、中間接 resolve:也算", _reads_main_source('def t_x():\n    s = (base / "lu' 'mos").resolve().read_text()\n'), "")
     check("S14 變數先指別的檔、讀之前才改指主程式:算", _reads_main_source('def t_x():\n    p = d / "a.md"\n    p = root / "scripts" / "lu' 'mos"\n    p.read_text()\n'), "")
+    gd = _pq_fake_tests("def t_self():\n    return Path(__fi" "le__).read_text(encoding='utf-8')\n\n\ndef t_near():\n    return (Path(__fi" "le__).parent / 'a.md').read_text()\n\n\n"
+                        + "".join(f"def t_x{i}():\n    pass\n\n\n" for i in range(6)))
+    for ks, want in ((["test_lumos"], {"t_self"}), (["lumos"], set())):
+        got, info = _keys_suite_select(gd, ks, table=dict.fromkeys([t.__name__ for t in gd], 1.0))
+        check(f"S14 改到 {ks[0]}:讀測試總檔原文的守衛{'挑中' if want else '不挑'}(只讀隔壁檔的不算)", {t.__name__ for t in got} == want and info["source"] == len(want), (ks, info, got))
     tests = [v for k, v in sorted(globals().items()) if k.startswith("t_")]
+    got, _i = _keys_suite_select(tests, ["test_lumos"], table=_load_durations_table()[0])
+    check("S14 真的測試檔:改到測試總檔時,「假主程式要接共用握手」那支守衛被挑中(2026-12-24 本機漏掉、雲端才紅)", "t_hook_fakes_answer_hook_api" in {t.__name__ for t in got}, len(got))
     got, _i = _keys_suite_select(tests, ["lumos"], table=_load_durations_table()[0])
     names = {t.__name__ for t in got}
     check("S14 真的測試檔:雲端紅過的「git 呼叫要容錯」守衛被挑中(它讀主程式原文、不提函式名)", "t_every_text_mode_git_call_tolerates_undecodable_output" in names, len(names))
