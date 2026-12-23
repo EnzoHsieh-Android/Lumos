@@ -41976,6 +41976,102 @@ def t_guard_kill_json_purity():
              "keep-worktree")
 
 
+def t_kill_run_tree_freezes_between_rounds():
+    """收子孫時邊列邊長出來的也要收到:每列到新的就先停住、再列一次,到沒有新的為止。
+    程序表用假的三份(第二次列才看得到孫程序、第三次沒有新的),時間差才每次都重現。翻紅:只列一輪、不停住 → 各自紅。"""
+    import signal
+    m = _load_lumos_module()
+    tables, sent = ["  71 70\n  99 1\n", "  71 70\n  72 71\n  99 1\n", "  71 70\n  72 71\n  99 1\n"], []
+    got, real_run, real_kill = [], subprocess.run, os.kill
+    subprocess.run = lambda *a, **k: subprocess.CompletedProcess(a, 0, tables.pop(0), "")
+    os.kill = lambda pid, sig: sent.append((pid, sig))
+    try:
+        m._kill_freeze_tree(70, got)
+    finally:
+        subprocess.run, os.kill = real_run, real_kill
+    check("第二次列才出現的孫程序也在清單裡、不相干的不在", got == [71, 72], got)
+    check("自己與每一支子孫都先停住,各停一次", sent == [(p, signal.SIGSTOP) for p in (70, 71, 72)], sent)
+
+
+def t_kill_run_tree_interrupted_still_kills():
+    """收子孫收到一半又來一次 Ctrl-C(第二次列程序表時):已經停住的那幾支照樣殺掉再往上丟,不留停在暫停狀態、沒人收的程序。
+    翻紅:停住與動手殺之間沒有保底、只殺自己不殺已經列到的子孫 → 各自紅。"""
+    import signal
+    m = _load_lumos_module()
+    sent, calls = [], []
+
+    def ps(*a, **k):
+        calls.append(a)
+        if len(calls) > 1:
+            raise KeyboardInterrupt
+        return subprocess.CompletedProcess(a, 0, "  71 70\n", "")
+    proc = type("P", (), {"pid": 70, "_lumos_tree": True, "kill": lambda self: sent.append(("kill", 70))})()
+    real = subprocess.run, os.kill, os.killpg
+    subprocess.run, os.kill = ps, lambda pid, sig: sent.append((pid, sig))
+    os.killpg = lambda pid, sig: sent.append(("group", pid, sig))
+    try:
+        m._kill_proc_group(proc)
+        got = "沒有往上丟"
+    except KeyboardInterrupt:
+        got = "往上丟"
+    finally:
+        subprocess.run, os.kill, os.killpg = real
+    check("★前置★ 真的停住了子程序、第二次列時被打斷", (71, signal.SIGSTOP) in sent and len(calls) == 2, (sent, calls))
+    check("被打斷也殺:自己那一組與已經停住的子程序都收到強制結束,打斷照樣往上丟",
+          got == "往上丟" and ("group", 70, signal.SIGKILL) in sent and (71, signal.SIGKILL) in sent, (got, sent))
+
+
+def t_kill_run_tree_kills_other_groups():
+    """整專案檢查命令逾時或中斷:另開程序群組的子孫(Xcode 的編譯程序各自一組)也一起收掉;別的呼叫端照舊只收自己那一組。
+    翻紅:只殺程序群組、先殺再列子孫、tree 沒從整專案檢查那邊傳進來 → 各自紅。"""
+    import shlex
+    import time
+    m = _load_lumos_module()
+    work = Path(tempfile.mkdtemp(prefix="gctl-kt-"))
+    (work / "leaf.py").write_text("import os,sys,time\nopen(sys.argv[1],'w').write(str(os.getpid()))\ntime.sleep(60)\n", encoding="utf-8")
+    (work / "mid.py").write_text("import subprocess,sys,time\nfor i in (1, 2):\n    subprocess.Popen([sys.executable, sys.argv[1], sys.argv[2] + str(i)], start_new_session=True)\ntime.sleep(60)\n", encoding="utf-8")
+    (work / "top.py").write_text("import subprocess,sys\nsubprocess.Popen([sys.executable, *sys.argv[1:]], start_new_session=True).wait()\n", encoding="utf-8")
+
+    def pids(tag):
+        return [int(p.read_text()) for p in sorted(work.glob(tag + "[12]")) if p.read_text()]
+
+    def alive(ps):
+        end = time.time() + 5
+        left = ps
+        while left and time.time() < end:
+            left = [p for p in left if subprocess.run(["ps", "-o", "stat=", "-p", str(p)], capture_output=True, text=True).stdout.strip()[:1] not in ("", "Z")]
+            time.sleep(0.1)
+        return left
+
+    def cmd(tag):
+        return " ".join(shlex.quote(str(x)) for x in (sys.executable, work / "top.py", work / "mid.py", work / "leaf.py", work / tag))
+    left = []
+    try:
+        to = m._kill_run(cmd("a"), str(work), 4, tree=True)[3]
+        ps = pids("a")
+        check("★前置★ 兩支另開群組的孫程序真的跑起來、命令真的逾時", to is True and len(ps) == 2, (to, ps))
+        left = alive(ps)
+        check("逾時:孫程序都收掉", left == [], left)
+        out = {"undone": [], "ran": []}
+        job = {"cmd": cmd("b"), "ext": "swift", "scan": set(), "dead": False, "sides": {}}
+        m._lint_project_run_one(job, str(work), str(work), "head", {}, out, time.monotonic() + 4)
+        ps = pids("b")
+        check("★前置★ 整專案檢查命令逾時、孫程序跑起來過", len(ps) == 2 and any("逾時" in str(u) for u in out["undone"]), (ps, out))
+        left += alive(ps)
+        check("整專案檢查命令逾時:孫程序都收掉", left == [], left)
+        m._kill_run(cmd("c"), str(work), 4)
+        ps = pids("c")
+        stay = [p for p in ps if subprocess.run(["ps", "-o", "stat=", "-p", str(p)], capture_output=True, text=True).stdout.strip()]
+        check("別的呼叫端不變:只收自己那一組", len(ps) == 2 and stay == ps, (ps, stay))
+        left += ps
+    finally:
+        for p in left:
+            try:
+                os.kill(p, 9)
+            except OSError:
+                pass
+
+
 def t_kill_run_disables_gradle_watch():
     """[S1][S2] _kill_run 預設在 JAVA_OPTS 與 GRADLE_OPTS 後面接關監看;nowatch=False 時兩個變數照環境原值(殺傷力驗證Gradle沿用舊編譯_計劃)。"""
     m = _load_lumos_module()
@@ -127422,6 +127518,441 @@ def t_lint_new_swiftlint_real_outside_config():
             check(f"{kind}規則、設定放{place}:閘跟直接跑{'一致' if extra else '不一致'}", (gate == reported) is bool(extra), f"{v['status']} {v['new']}")
 
 
+# ── 編譯器告警轉接指令 lumos xcodebuild-sarif(Projects/iOS編譯器告警進新增告警閘_計劃)──
+_XCB_FAKE = r'''#!@PY@
+import json, os, re, sys, unicodedata, urllib.parse
+from pathlib import Path
+cfg = json.loads(os.environ.get("FAKE_XCB") or "{}")
+a = sys.argv[1:]
+if os.path.basename(sys.argv[0]) == "xcrun":
+    if a[0] == "swift-demangle":
+        for n in a[1:]:
+            print(n + " ---> " + (cfg.get("demangle") or {}).get(n, n))
+    else:
+        sys.stdout.write(Path(a[a.index("--path") + 1]).read_text(encoding="utf-8"))
+    sys.exit(0)
+def opt(n):
+    return a[a.index(n) + 1]
+dd, bundle = opt("-derivedDataPath"), opt("-resultBundlePath")
+with open(os.environ["FAKE_XCB_LOG"], "a", encoding="utf-8") as fh:
+    fh.write(json.dumps({"argv": a, "dd": dd, "dd_fresh": not os.path.exists(dd), "git": sorted(k for k in os.environ if k.startswith("GIT_"))}) + "\n")
+print("XCB-STDOUT-LINE")
+if cfg.get("block"):     # 建置跑完、轉接指令要寫報告之前,把其中一個檔名占成資料夾:寫到那一個會失敗
+    (Path(dd).parents[1] / cfg["block"] / "x").mkdir(parents=True)
+lists, warns, errs, rc = cfg.get("lists", {}), list(cfg.get("warnings", [])), list(cfg.get("errors", [])), cfg.get("rc", 0)
+def quote(p):
+    return re.sub(r"([^\w@%+=:,./#\-\u0080-\U0010ffff])", r"\\\1", p)
+if cfg.get("scan"):      # 照工作目錄裡的標記造結果:// XW:類別 訊息、// XE:類別 訊息;清單列 App/ 底下全部的檔
+    fs = sorted(Path.cwd().glob("App/**/*.swift"))
+    lists = {"arm64/App": [str(f) for f in fs]}
+    for f in fs:
+        for i, ln in enumerate(f.read_text(encoding="utf-8").splitlines()):
+            for k, rule, msg in re.findall(r"// (XW|XE):(\w+) (\w+)", ln):
+                (warns if k == "XW" else errs).append({"issueType": rule, "message": msg, "sourceURL": "file://" + urllib.parse.quote(unicodedata.normalize("NFD", str(f))) + f"#StartingLineNumber={i}"})
+    if errs:
+        rc, warns = 65, []
+for name, paths in lists.items():
+    p = Path(dd) / "Build" / "Intermediates.noindex" / (name + ".SwiftFileList")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("".join((x if cfg.get("raw_lists") else quote(x.replace("@DD@", dd))) + "\n" for x in paths), encoding="utf-8")
+if not cfg.get("no_bundle"):
+    body = cfg.get("raw") or json.dumps({"status": "failed" if rc else "succeeded", "warnings": warns, "errors": errs})
+    Path(bundle).write_text(body.replace("@DD@", dd), encoding="utf-8")
+sys.exit(rc)
+'''
+
+
+def _xcb_env(work):
+    """假的 xcodebuild 與 xcrun(輸出形狀抄 2026-12-23 用 Xcode 27.3 實測到的)→ (執行檔資料夾, 執行紀錄檔)。"""
+    bindir = Path(work) / "bin"
+    bindir.mkdir()
+    for name in ("xcodebuild", "xcrun"):
+        (bindir / name).write_text(_XCB_FAKE.replace("@PY@", sys.executable), encoding="utf-8")
+        (bindir / name).chmod(0o755)
+    return bindir, Path(work) / "xcb.log"
+
+
+def _xcb_issue(path, line, msg, rule="NoUsage"):
+    """結果檔裡的一條:位置是網址、行號從 0 起算、檔名用拆開的寫法(2026-12-23 用 Xcode 27.3 實測:清單是合併寫法,位置網址是 NFD)。path 給 None = 沒有位置。"""
+    import urllib.parse
+    it = {"issueType": rule, "message": msg, "targetName": "App"}
+    if path is not None:
+        it["sourceURL"] = "file://" + urllib.parse.quote(unicodedata.normalize("NFD", str(path)), safe="/@") + f"#EndingColumnNumber=3&EndingLineNumber={line - 1}&StartingColumnNumber=3&StartingLineNumber={line - 1}&Timestamp=1.5"
+    return it
+
+
+def _xcb_run(cfg, *extra, out=None, args=("--scheme", "App"), path=None, work=None, more=None):
+    """真的跑一次轉接指令 → {rc, err, out(標準輸出), res:[(等級, 規則, 檔, 行, 訊息)], driver, covered, runs, dir, sarif}。"""
+    import urllib.parse
+    work = Path(work or tempfile.mkdtemp(prefix="gctl-xcb-")).resolve()
+    bindir, log = (work / "bin", work / "xcb.log") if (work / "bin").exists() else _xcb_env(work)
+    out = Path(out or work / "out")
+    env = dict(os.environ, PATH=path if path is not None else f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}",
+               FAKE_XCB=json.dumps(cfg), FAKE_XCB_LOG=str(log), **(more or {}))
+    r = subprocess.run([sys.executable, GRAPHCTL, "xcodebuild-sarif", *args, "--out-dir", str(out), *extra],
+                       capture_output=True, text=True, env=env, cwd=str(work), stdin=subprocess.DEVNULL)
+    sarif, cov = out / "xcodebuild.sarif", out / "xcodebuild.covered"
+    got = {"rc": r.returncode, "err": r.stderr, "out": r.stdout, "res": None, "driver": None, "covered": None, "dir": out,
+           "runs": [json.loads(ln) for ln in log.read_text(encoding="utf-8").splitlines()] if log.exists() else [],
+           "sarif": sarif.read_text(encoding="utf-8") if sarif.exists() else None}
+    if got["sarif"] is not None:
+        run0 = json.loads(got["sarif"])["runs"][0]
+        got["driver"] = run0["tool"]["driver"]["name"]
+        got["res"] = []
+        for x in run0["results"]:
+            ph = x["locations"][0]["physicalLocation"] if x.get("locations") else None
+            got["res"].append((x["level"], x["ruleId"], urllib.parse.unquote(ph["artifactLocation"]["uri"][7:]) if ph else None,
+                               ph["region"]["startLine"] if ph else None, x["message"]["text"]))
+    if cov.is_file():
+        got["covered"] = cov.read_text(encoding="utf-8").splitlines()
+    return got
+
+
+def _xcb_blocked(r):
+    return r["rc"] == 2 and any(ln.startswith("擋下:") for ln in r["err"].splitlines())
+
+
+def t_xcodebuild_sarif_results():
+    """[編譯器告警 S1][S2] 告警轉成報告:工具名、類別當規則、warning 級、行號加 1、網址解得回路徑;同一條只留一次、不同訊息各留。
+    翻紅:行號不加 1、工具名沒寫、網址沒解碼、不去重、去重不看訊息、/tmp 與 /private/tmp 不當同一處、沒位置的告警照收 → 各自紅。"""
+    d = Path(tempfile.mkdtemp(prefix="gctl-xcbsrc-")).resolve()
+    f = d / "中 文#a%41.swift"
+    f.write_text("\n" * 9, encoding="utf-8")
+    link = d.parent / (d.name + "-link")
+    link.symlink_to(d)
+    try:
+        r = _xcb_run({"warnings": [_xcb_issue(f, 7, "舊介面", "DeprecatedDeclaration"), _xcb_issue(f, 7, "舊介面", "DeprecatedDeclaration"),
+                                   _xcb_issue(link / f.name, 7, "舊介面", "DeprecatedDeclaration"), _xcb_issue(f, 7, "另一句", "DeprecatedDeclaration"),
+                                   _xcb_issue(None, 0, "沒位置的告警")]})
+    finally:
+        link.unlink()
+    check("S1 回 0、報告帶工具名", r["rc"] == 0 and r["driver"] == "xcodebuild", (r["rc"], r["driver"], r["err"][-400:]))
+    check("S1、S2 同一條(含經過捷徑的寫法)只留一次、訊息不同各留一條;類別當規則、第 7 行、路徑解得回來;沒位置的告警不收",
+          sorted(r["res"] or []) == sorted([("warning", "DeprecatedDeclaration", str(f), 7, "舊介面"), ("warning", "DeprecatedDeclaration", str(f), 7, "另一句")]), r["res"])
+    check("S1 建置輸出轉到標準錯誤、標準輸出是空的", "XCB-STDOUT-LINE" in r["err"] and r["out"].strip() == "", r["out"])
+
+
+def t_xcodebuild_sarif_covered():
+    """[編譯器告警 S3] 涵蓋清單:每種處理器各一份的去重、解掉跳脫;建置失敗或一份都沒有時是空檔(不是沒有檔)。
+    翻紅:不解跳脫、不去重、失敗時照列、沒有清單時不寫檔 → 各自紅。"""
+    a, b = "/a/My App/W it's.swift", '/a/q"x $y&z;[1].swift'
+    r = _xcb_run({"lists": {"arm64/App": [a, b], "x86_64/App": [a, b]}})
+    check("S3 兩種處理器各一份:2 行、空白與引號還原", r["rc"] == 0 and r["covered"] == sorted([a, b]), (r["covered"], r["err"][-300:]))
+    r = _xcb_run({"raw_lists": True, "lists": {"arm64/App": ["/a/My\\ App/W\\ it\\'s.swift"]}})
+    check("S3 實測抄來的那一行還原得回來", r["covered"] == [a], r["covered"])
+    r = _xcb_run({"raw_lists": True, "lists": {"arm64/App": ["/a/it's.swift", "/a/B.swift"]}})
+    check("S3 引號不成對的一行照原樣用、其他行不受影響、沒當掉", r["rc"] == 0 and r["covered"] == ["/a/B.swift", "/a/it's.swift"], (r["covered"], r["err"][-300:]))
+    r = _xcb_run({"lists": {"arm64/App": ["/a/B.swift", "@DD@/Build/Gen.swift"]}})
+    check("S3 建置資料夾裡產生的檔不列進清單", r["covered"] == ["/a/B.swift"], r["covered"])
+    r = _xcb_run({"rc": 65, "lists": {"arm64/B": ["/a/B.swift"]}, "errors": [_xcb_issue("/a/A.swift", 1, "型別錯")]})
+    check("S3 建置失敗:清單列著也寫空檔", r["rc"] == 0 and r["covered"] == [], (r["rc"], r["covered"]))
+    r = _xcb_run({})
+    check("S3 建置成功但一份清單都沒有:寫空檔", r["rc"] == 0 and r["covered"] == [] and r["res"] == [], (r["covered"], r["res"]))
+
+
+def t_xcodebuild_sarif_name_forms():
+    """[編譯器告警 S3] 檔名含拆得開的字(é、日文濁音、韓文):位置網址是拆開的寫法、清單與 git 是合併的寫法,報告裡要寫清單那一種。
+    翻紅:照網址的寫法寫進報告、不在清單裡的不合併、巨集那條路照字面比檔名 → 各自紅。"""
+    names = [unicodedata.normalize("NFC", f"/a/{n}.swift") for n in ("Café", "ビュー", "한글")]
+    check("★前置★ 這三個檔名兩種寫法真的不同", all(unicodedata.normalize("NFD", n) != n for n in names), names)
+    r = _xcb_run({"lists": {"arm64/App": names}, "warnings": [_xcb_issue(n, 2, "w") for n in names]})
+    check("S3 告警的檔跟清單一字不差", sorted(x[2] for x in r["res"]) == sorted(names) == r["covered"], (r["res"], r["covered"]))
+    split = [unicodedata.normalize("NFD", n) for n in names]
+    r = _xcb_run({"lists": {"arm64/App": split}, "warnings": [_xcb_issue(n, 2, "w") for n in names]})
+    check("S3 清單本來就是拆開的寫法:照清單", sorted(x[2] for x in r["res"]) == sorted(split) == r["covered"], (r["res"], r["covered"]))
+    r = _xcb_run({"lists": {"arm64/App": ["/a/B.swift"]}, "warnings": [_xcb_issue(names[0], 2, "w")]})
+    check("S3 不在清單裡的檔:寫成合併的寫法", [x[2] for x in r["res"]] == names[:1], r["res"])
+    key = "3App0012MacroPreviewfMf_"
+    at = _xcb_issue(f"/x/swift-generated-sources/@__swiftmacro_{key}.swift", 9, "q")
+    for told in (names[0], split[0]):
+        r = _xcb_run({"lists": {"arm64/App": split}, "warnings": [at],
+                      "demangle": {"$s" + key: "expansion #1 of Preview(in _A) in module App file " + os.path.basename(told) + " line 5 column 1"}})
+        check("S3 巨集寫在這種檔裡:還原工具講哪一種寫法都認得回來", [(x[2], x[3]) for x in r["res"]] == [(split[0], 5)], (ascii(told), r["res"], r["err"][-300:]))
+
+
+def t_xcodebuild_sarif_git_env():
+    """[編譯器告警 S12] 推送掛鉤在附加工作樹裡會帶著 GIT_DIR:傳下去的話 Xcode 解套件時的 git 會跑到使用者的 repo,每次都建置失敗、等於沒檢查。
+    翻紅:照原樣把環境傳給 xcodebuild、把所有 GIT_ 開頭的都拿掉、連用環境變數帶的 git 設定也拿掉(連線設定要留) → 各自紅。"""
+    keep = {"GIT_SSH_COMMAND": "ssh -o BatchMode=yes", "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "url.https://mirror.invalid/.insteadOf",
+            "GIT_CONFIG_VALUE_0": "https://example.invalid/", "GIT_CONFIG_PARAMETERS": "'http.proxy=http://p.invalid'"}
+    more = {"GIT_DIR": "/no/such/.git", "GIT_WORK_TREE": "/no/such", "GIT_INDEX_FILE": "/no/such/index", **keep}
+    r = _xcb_run({"lists": {"arm64/App": ["/a/A.swift"]}}, more=more)
+    got = r["runs"][-1]["git"] if r["runs"] else None
+    check("S12 指到某個 repo 的變數不傳下去", r["rc"] == 0 and got is not None and not set(got) & {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}, (r["rc"], got, r["err"][-300:]))
+    check("S12 連線用的設定照傳(含用環境變數帶的 git 設定:鏡像位址、代理、認證)", got is not None and set(keep) <= set(got), got)
+
+
+def t_xcodebuild_sarif_write_order():
+    """[編譯器告警 S5] 寫到一半失敗:不能只剩報告沒有涵蓋清單(閘會當成這條命令沒交清單、不核對涵蓋、說成乾淨)。翻紅:先寫報告再寫清單 → 紅。"""
+    ok = {"lists": {"arm64/App": ["/a/A.swift"]}}
+    r = _xcb_run(dict(ok, block="xcodebuild.covered"))
+    check("S5 涵蓋清單寫不進去:回 2、資料夾裡沒有報告", _xcb_blocked(r) and len(r["runs"]) == 1 and r["sarif"] is None, (r["rc"], r["err"][-300:], r["sarif"]))
+
+
+def t_xcodebuild_sarif_build_failure():
+    """[編譯器告警 S4] 建置失敗:錯誤是 error 級、有位置;沒有任何錯誤、沒有結果檔、結果檔讀不懂時補一條沒有位置的錯誤。
+    翻紅:錯誤寫成 warning、不補那一條、沒有結果檔時不寫報告或回 0 → 各自紅。"""
+    r = _xcb_run({"rc": 65, "errors": [_xcb_issue("/a/A.swift", 3, "型別錯", "Swift Compiler Error"), _xcb_issue(None, 0, "找不到方案", "Error")]})
+    check("S4 錯誤是 error 級、位置在那支檔;沒位置的照收;不另補", r["rc"] == 0 and sorted(r["res"], key=str) == sorted(
+        [("error", "Swift Compiler Error", "/a/A.swift", 3, "型別錯"), ("error", "Error", None, None, "找不到方案")], key=str), r["res"])
+    r = _xcb_run({"rc": 65, "warnings": [_xcb_issue("/a/A.swift", 3, "w")]})
+    synth = [x for x in r["res"] or [] if x[0] == "error"]
+    check("S4 離開碼 65、錯誤 0 條:補恰 1 條沒有位置的 error、回 0", r["rc"] == 0 and len(synth) == 1 and synth[0][2] is None, r["res"])
+    for what, cfg in (("沒有結果檔", {"rc": 70, "no_bundle": True}), ("結果檔讀不懂", {"rc": 70, "raw": "not json"}), ("結果檔不是物件", {"rc": 70, "raw": "[]"})):
+        r = _xcb_run(cfg)
+        check(f"S4 建置失敗而{what}:寫 1 條沒有位置的 error 與空的涵蓋清單、回 2 並以「擋下:」開頭",
+              _xcb_blocked(r) and [(x[0], x[2]) for x in r["res"] or []] == [("error", None)] and r["covered"] == [], (r["rc"], r["res"], r["covered"]))
+
+
+def t_xcodebuild_sarif_refuses():
+    """[編譯器告警 S5] 不該跑或讀不到:回 2、「擋下:」開頭、不留下報告(上次的也刪掉)。
+    翻紅:兩個專案參數都給照跑、重複的建置資料夾參數沒擋、讀不懂當乾淨、上次的報告沒清 → 各自紅。"""
+    empty = Path(tempfile.mkdtemp(prefix="gctl-xcbnone-"))
+    only = {}
+    for name in ("xcodebuild", "xcrun"):
+        only[name] = _xcb_env(Path(tempfile.mkdtemp(prefix="gctl-xcbonly-")))[0]
+        (only[name] / ({"xcodebuild", "xcrun"} - {name}).pop()).unlink()
+    ok = {"lists": {"arm64/App": ["/a/A.swift"]}}
+    both = ("--scheme", "App", "--project", "A.xcodeproj", "--workspace", "A.xcworkspace")
+    for what, cfg, kw, extra, ran in (("找不到 xcodebuild 與 xcrun", ok, {"path": str(empty)}, (), 0), ("找不到 xcodebuild", ok, {"path": str(only["xcrun"])}, (), 0),
+                                      ("找不到 xcrun", ok, {"path": str(only["xcodebuild"])}, (), 0), ("專案檔與工作區都給", ok, {"args": both}, (), 0),
+                                      ("額外參數有建置資料夾", ok, {}, ("--", "-derivedDataPath", "x"), 0), ("額外參數有結果檔", ok, {}, ("--", "-resultBundlePath", "x"), 0),
+                                      ("建置成功但結果檔讀不懂", dict(ok, raw="oops"), {}, (), 1), ("建置成功但沒有結果檔", dict(ok, no_bundle=True), {}, (), 1),
+                                      ("建置成功但結果檔不是那個形狀", dict(ok, raw="{}"), {}, (), 1)):
+        work = Path(tempfile.mkdtemp(prefix="gctl-xcb-"))
+        first = _xcb_run(ok, work=work)
+        r = _xcb_run(cfg, *extra, work=work, **kw)
+        check(f"★前置★ {what}:上一次有留下報告", first["rc"] == 0 and first["sarif"] is not None, first["err"][-300:])
+        check(f"S5 {what}:回 2、「擋下:」、報告與涵蓋清單都不在、假 xcodebuild {'有' if ran else '沒有'}開跑",
+              _xcb_blocked(r) and r["sarif"] is None and r["covered"] is None and len(r["runs"]) == 1 + ran, (r["rc"], r["err"][-300:], len(r["runs"])))
+        if what.startswith("找不到"):
+            check(f"S5 {what}:講要裝 Xcode", "要裝 Xcode" in r["err"], r["err"][-300:])
+    blocker = Path(tempfile.mkdtemp(prefix="gctl-xcb-")) / "file"
+    blocker.write_text("x", encoding="utf-8")
+    r = _xcb_run(ok, out=blocker)
+    check("S5 報告資料夾建不起來:回 2、「擋下:」", _xcb_blocked(r) and "報告資料夾準備不了" in r["err"] and "Traceback" not in r["err"], r["err"][-300:])
+    work = Path(tempfile.mkdtemp(prefix="gctl-xcb-"))
+    broken = _xcb_env(work)[0] / "xcodebuild"
+    broken.write_text("#!/no/such/interpreter\n", encoding="utf-8")
+    r = _xcb_run(ok, work=work, path=str(broken.parent))   # 只給這個資料夾:後面還有別的路徑時,系統會跳過它去跑真的那支
+    check("S5 xcodebuild 在卻啟動不了:回 2、「擋下:」、沒有報告、不留建置資料夾",
+          _xcb_blocked(r) and "跑不起來" in r["err"] and "Traceback" not in r["err"] and list(r["dir"].iterdir()) == [], (r["rc"], r["err"][-300:]))
+
+
+def t_xcodebuild_sarif_fresh_build_dir():
+    """[編譯器告警 S6] 連跑兩次:建置資料夾每次都新、放在報告資料夾底下、跑完不留;失敗也不留。翻紅:固定資料夾名、跑完不刪 → 各自紅。"""
+    work = Path(tempfile.mkdtemp(prefix="gctl-xcb-")).resolve()
+    ok = {"lists": {"arm64/App": ["/a/A.swift"]}}
+    _xcb_run(ok, work=work)
+    r = _xcb_run(ok, work=work)
+    dds = [x["dd"] for x in r["runs"]]
+    check("S6 兩次都是新的、不同的資料夾,都在報告資料夾底下", len(set(dds)) == 2 and all(x["dd_fresh"] for x in r["runs"])
+          and all(Path(d).resolve().is_relative_to(r["dir"].resolve()) for d in dds), dds)
+    left = sorted(p.name for p in r["dir"].iterdir())
+    check("S6 跑完只剩報告與涵蓋清單", left == ["xcodebuild.covered", "xcodebuild.sarif"], left)
+    r = _xcb_run({"rc": 70, "no_bundle": True, "lists": {"arm64/App": ["/a/A.swift"]}}, work=work)
+    left = sorted(p.name for p in r["dir"].iterdir())
+    check("S6 建置失敗也不留建置資料夾", left == ["xcodebuild.covered", "xcodebuild.sarif"], left)
+
+
+def t_xcodebuild_sarif_build_dir_paths():
+    """[編譯器告警 S10] 位置或訊息落在建置資料夾裡:告警不收、錯誤改成沒有位置(訊息前面有檔名)、路徑換固定字樣 → 兩次報告一字不差。
+    翻紅:訊息沒換字樣、位置照寫、拿掉 /private 的寫法沒換 → 各自紅。"""
+    base = Path("/private/tmp") if Path("/private/tmp").is_dir() else Path(tempfile.gettempdir())
+    work = Path(tempfile.mkdtemp(prefix="gctl-xcb-", dir=str(base)))
+    try:
+        inside = "@DD@/SourcePackages/checkouts/Kit/K.swift"
+        cfg = {"rc": 65, "warnings": [_xcb_issue(inside, 2, "套件的告警")],
+               "errors": [_xcb_issue(inside, 5, "壞在 @DD@/SourcePackages/x"), _xcb_issue("/a/A.swift", 1, "看 @DD@/Build/y")]}
+        r1, r2 = _xcb_run(cfg, work=work), _xcb_run(cfg, work=work)
+        check("S10 兩次的報告一字不差", r1["sarif"] is not None and r1["sarif"] == r2["sarif"], (r1["sarif"], r2["sarif"]))
+        res = sorted(r1["res"] or [], key=str)
+        check("S10 套件的告警不收;套件的錯誤沒有位置、訊息前面有檔名;路徑換成固定字樣", len(res) == 2 and all(x[0] == "error" and "<建置資料夾>" in x[4] for x in res)
+              and any(x[2] is None and x[4].startswith("K.swift") for x in res) and any(x[2] == "/a/A.swift" for x in res), res)
+        for form in ("NFC", "NFD"):
+            r = _xcb_run(cfg, work=work, out=work / unicodedata.normalize(form, "Café"))
+            check(f"S10 報告資料夾的名字含拆得開的字({form}):結果一樣", sorted(r["res"] or [], key=str) == res, r["res"])
+            r = _xcb_run(dict(cfg, lists={"arm64/Kit": [inside]}), work=work, out=work / unicodedata.normalize(form, "Café"))
+            check(f"S10 建置資料夾裡的檔也列在原始檔清單裡({form}):告警照樣不收", sorted(r["res"] or [], key=str) == res, r["res"])
+        m = _load_lumos_module()
+        check("S10 建置資料夾是 /private/tmp/…、訊息裡印 /tmp/…:一樣換掉", m._xcb_mask("看 /tmp/x1/Build/y 與 /private/tmp/x1/z", m._xcb_prefixes("/private/tmp/x1"))
+              == "看 <建置資料夾>/Build/y 與 <建置資料夾>/z", "")
+        check("S10 名字只是開頭一樣的別的資料夾不換", m._xcb_mask("/private/tmp/x10/y", m._xcb_prefixes("/private/tmp/x1")) == "/private/tmp/x10/y", "")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def t_xcodebuild_sarif_args():
+    """[編譯器告警 S12] 傳給 xcodebuild 的參數。翻紅:預設目的地、關簽署、專案檔、工作區漏給,或額外參數不在最後 → 各自紅。"""
+    argv = _xcb_run({}, "--", "-quiet")["runs"][-1]["argv"]
+
+    def pair(k, a):
+        return a[a.index(k) + 1] if k in a else None
+    check("S12 只給方案:build、方案、通用模擬器、關簽署,額外參數在最後,沒有專案參數", "build" in argv and pair("-scheme", argv) == "App"
+          and pair("-destination", argv) == "generic/platform=iOS Simulator" and "CODE_SIGNING_ALLOWED=NO" in argv and argv[-1] == "-quiet"
+          and "-project" not in argv and "-workspace" not in argv, argv)
+    argv = _xcb_run({}, args=("--scheme", "App", "--project", "A B.xcodeproj", "--destination", "platform=macOS"))["runs"][-1]["argv"]
+    check("S12 專案檔與目的地照給", pair("-project", argv) == "A B.xcodeproj" and pair("-destination", argv) == "platform=macOS", argv)
+    argv = _xcb_run({}, args=("--scheme", "App", "--workspace", "A.xcworkspace"))["runs"][-1]["argv"]
+    check("S12 工作區照給", pair("-workspace", argv) == "A.xcworkspace", argv)
+
+
+def t_xcodebuild_sarif_macro():
+    """[編譯器告警 S13] 告警落在巨集展開檔:改寫成寫那個巨集的檔與行;對不回去時不收、標準錯誤講幾條;錯誤對不回去時照收、沒有位置。
+    翻紅:還原前綴沒去、只拿模組名比清單名、同名檔不分模組、對不回去就安靜 → 各自紅。"""
+    gen = "/var/folders/x/T/swift-generated-sources/"
+    key = "6my_lib0012Bswift_PreviewfMf_"
+
+    def dem(mod, f, n):
+        return f"freestanding macro expansion #1 of Preview(in _AB73) in module {mod} file {f} line {n} column 1"
+    at = _xcb_issue(gen + f"@__swiftmacro_{key}.swift", 19, "q 沒用到")
+    one = {"lists": {"arm64/my-lib": ["/s/my-lib/B.swift", "/s/my-lib/C.swift"], "x86_64/my-lib": ["/s/my-lib/B.swift", "/s/my-lib/C.swift"]},
+           "warnings": [at], "demangle": {"$s" + key: dem("my_lib", "B.swift", 5)}}
+    r = _xcb_run(one)
+    check("S13 目標叫 my-lib、模組 my_lib:改寫成 B.swift 第 5 行", r["res"] == [("warning", "NoUsage", "/s/my-lib/B.swift", 5, "q 沒用到")], (r["res"], r["err"][-300:]))
+    check("S13 對得回去的不印「對不回原始檔」", "對不回原始檔" not in r["err"], r["err"][-300:])
+    two = dict(one, lists={"arm64/my-lib": ["/s/my-lib/B.swift"], "arm64/Other": ["/s/other/B.swift"]})
+    r = _xcb_run(two)
+    check("S13 兩個模組各有一支 B.swift:選還原出來的那個模組", [x[2] for x in r["res"]] == ["/s/my-lib/B.swift"], r["res"])
+    for what, cfg in (("還原工具沒講檔名", dict(one, demangle={})), ("清單裡沒有那支檔", dict(one, lists={"arm64/my-lib": ["/s/my-lib/C.swift"]})),
+                      ("好幾支同名、清單名都不是那個模組", dict(one, lists={"arm64/P": ["/p/B.swift"], "arm64/Q": ["/q/B.swift"]})),
+                      ("好幾支同名、清單名換成模組寫法都一樣", dict(one, lists={"arm64/my-lib": ["/p/B.swift"], "arm64/my_lib": ["/q/B.swift"]}))):
+        r = _xcb_run(cfg)
+        say = [ln for ln in r["err"].splitlines() if "1 條" in ln and "巨集" in ln]
+        check(f"S13 {what}:不收、標準錯誤講 1 條對不回去", r["rc"] == 0 and r["res"] == [] and len(say) == 1, (r["res"], r["err"][-300:]))
+    here, other = gen + f"@__swiftmacro_{key}.swift", gen + "@__swiftmacro_3App0012MacroPreviewfMf_.swift"
+    r = _xcb_run(dict(one, warnings=[at, dict(at), _xcb_issue(here, 20, "q 沒用到"), _xcb_issue(here, 19, "z 沒用到"), _xcb_issue(here, 19, "q 沒用到", "DeprecatedDeclaration"),
+                                     _xcb_issue(other, 19, "q 沒用到")], demangle={}))
+    check("S13 同一條因為兩種處理器出現兩次:只算一條;只有行、訊息、類別或檔不同的各算一條(共 5 條)", "有 5 條巨集" in r["err"], r["err"][-300:])
+    r = _xcb_run(dict(one, rc=65, warnings=[], errors=[at], demangle={}))
+    check("S13 對不回去的是錯誤:有寫進報告,不印「沒有寫進報告」那句", "對不回原始檔" not in r["err"], r["err"][-300:])
+    check("S13 錯誤對不回去:照收、沒有位置", [(x[0], x[2]) for x in r["res"]] == [("error", None)] and "q 沒用到" in r["res"][0][4], r["res"])
+
+
+def t_xcodebuild_sarif_docs():
+    """[編譯器告警 S8] 技能文件、指令說明表、棧別建議句都講到這支指令;沒檢查到、看不到、並列時會擋的情形列齊。翻紅:拿掉任何一種情形 → 紅。"""
+    m = _load_lumos_module()
+    check("S8 指令說明表與 swift 的棧別建議句都有這支指令", "xcodebuild-sarif" in m.HELP_WHEN and "xcodebuild-sarif" in m._LINT_STACK_ADVICE["swift"], "")
+    _need_src(str(_SWSKILL_REL))
+    skill = (_cspack_repo() / _SWSKILL_REL).read_text(encoding="utf-8")
+    sect = skill.split("\n### 編譯器告警", 1)[-1] if "\n### 編譯器告警" in skill else ""
+    sect = sect.split("\n## ", 1)[0]
+    miss = [w for w in ("xcodebuild-sarif", "lint_new.budget_sec", "三倍", "十分鐘", "建置失敗", "逾時", "沒被編到", "Package.swift", "沒進版控", "會被擋",
+                        "把告警關掉", "沒改到的檔", "Objective-C", "巨集", "信任") if w not in sect]
+    check("S8 技能文件那一小節:時限與各種情形都在", bool(sect) and miss == [], miss)
+    check("S8 小節放在〈檢查閘接法〉裡", "\n### 編譯器告警" in skill.split("\n## 檢查閘接法", 1)[-1], "")
+    blocks = [json.loads(b.split("```", 1)[0]) for b in sect.split("```json\n")[1:]]
+    decl = [b for b in blocks if "swift" in b]
+    check("S8 文件裡的宣告過整專案宣告的格式校驗、只列這一條命令", len(decl) == 1 and m._lintproject_validate(decl[0]) == []
+          and len(decl[0]["swift"]) == 1 and "xcodebuild-sarif" in decl[0]["swift"][0], blocks)
+    cfg = [b for b in blocks if "lint_new" in b]
+    check("S8 文件裡的時限設定真的有效", len(cfg) == 1 and m._lint_new_config(".", json.dumps(cfg[0]).encode(), from_snapshot=True)["budget_sec"] == cfg[0]["lint_new"]["budget_sec"], cfg)
+
+
+def t_lint_new_xcodebuild_bridge():
+    """[編譯器告警 S7] 用假的 xcodebuild 走完整道閘:舊告警不算、新告警擋恰 1 條;改到的檔沒被編到、兩版同一條建置錯誤時講沒檢查到、不說乾淨。
+    翻紅:報告沒寫工具名、涵蓋清單在失敗時照列 → 紅。"""
+    m = _lng_module()
+    work = Path(tempfile.mkdtemp(prefix="gctl-xcb-"))
+    bindir, log = _xcb_env(work)
+    saved = {k: os.environ.get(k) for k in ("PATH", "FAKE_XCB", "FAKE_XCB_LOG")}
+    os.environ.update(PATH=f"{bindir}{os.pathsep}{saved['PATH'] or ''}", FAKE_XCB='{"scan": true}', FAKE_XCB_LOG=str(log))
+    cmd = "{LUMOS} xcodebuild-sarif --scheme App --out-dir {LINT_SARIF_DIR}"
+
+    def go(base_f, head_f):
+        root, base, commit = _tqg_repo(base_f)
+        head = commit(head_f)
+        _csg_declare(root, [cmd], ext="swift")
+        return _csg_verdict(m, root, f"{base}..{head}")[0]
+    try:
+        old = {"App/My Old.swift": "let a = 1 // XW:NoUsage a\n", "App/B.swift": "let b = 1\n", "Kit/K.swift": "let k = 1\n", "App/Café.swift": "let b = 1\n"}
+        v = go(old, {"App/Café.swift": "let b = 1\nlet c = 2 // XW:NoUsage c\n"})
+        check("S7 檔名含 é:新告警照擋", v["status"] == "blocked" and [(c["file"], c["line"]) for c in v["new"]] == [("App/Café.swift", 2)], (v["status"], v["new"], v["uncovered"]))
+        v = go(old, {"App/B.swift": "let b = 1\nlet c = 2 // XW:NoUsage c\n", "App/My Old.swift": "\nlet a = 1 // XW:NoUsage a\n"})
+        check("S7 擋下恰那一條(舊告警換行不算、路徑帶空白照算有檢查)", v["status"] == "blocked" and [(c["file"], c["line"], c["rule"]) for c in v["new"]] == [("App/B.swift", 2, "NoUsage")]
+              and v["uncovered"] == [], (v["status"], v["new"], v["uncovered"], v["undone"]))
+        v = go(old, {"Kit/K.swift": "let k = 2 // XW:NoUsage k\n"})
+        check("S7 改到的檔不在方案裡:沒檢查到、不說乾淨", v["status"] == "not-checked" and [u["file"] for u in v["uncovered"]] == ["Kit/K.swift"], (v["status"], v["uncovered"]))
+        broken = dict(old, **{"App/E.swift": "let e = x // XE:Err e\n"})
+        v = go(broken, {"App/B.swift": "let b = 1\nlet c = 2 // XW:NoUsage c\n"})
+        check("S7 兩版同一條建置錯誤:改到的檔列成沒檢查到、不說乾淨", v["status"] == "not-checked" and [u["file"] for u in v["uncovered"]] == ["App/B.swift"], (v["status"], v["uncovered"], v["new"]))
+        v = go(old, {"App/B.swift": "let b = x // XE:Err b\n"})
+        check("S7 這次才編不過:擋", v["status"] == "blocked" and [c["rule"] for c in v["new"]] == ["Err"], (v["status"], v["new"]))
+    finally:
+        for k, val in saved.items():
+            os.environ.pop(k, None) if val is None else os.environ.__setitem__(k, val)
+
+
+def t_lint_new_xcodebuild_real():
+    """[編譯器告警 S7] 真的 Xcode:路徑帶空白的小套件,已有一條舊告警,這次在另一支檔加一個沒用到的變數、另在預覽區塊加一個 → 擋恰這兩條、落在原始檔。"""
+    ok = shutil.which("xcodebuild") and shutil.which("xcrun") and subprocess.run(["xcodebuild", "-version"], capture_output=True).returncode == 0
+    if not ok:
+        raise _SrcOnly("這台機器沒有 Xcode")
+    m = _lng_module()
+    pkg = ('// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(name: "Pk", platforms: [.iOS(.v17)], '
+           'products: [.library(name: "my-lib", targets: ["my-lib"])], targets: [.target(name: "my-lib", path: "My Src")])\n')
+    ui = "import SwiftUI\nstruct V: View { var body: some View { Text(\"x\") } }\n"
+    root, base, commit = _tqg_repo({"Package.swift": pkg, "My Src/A.swift": "func a() { let old = 1 }\n", "My Src/B.swift": ui})
+    head = commit({"My Src/A.swift": "// 改一行\nfunc a() { let old = 1 }\n", "My Src/B.swift": ui + "func b() { let fresh = 1 }\n#Preview { let q = 3; return V() }\n"})
+    names = json.loads(subprocess.run(["xcodebuild", "-list", "-json"], cwd=str(root), capture_output=True, text=True).stdout)
+    scheme = (names.get("workspace") or names.get("project"))["schemes"][0]
+    _csg_declare(root, ["{LUMOS} xcodebuild-sarif --scheme " + scheme + " --out-dir {LINT_SARIF_DIR}"], ext="swift")
+    v = _csg_verdict(m, root, f"{base}..{head}")[0]
+    check("S7 真 Xcode:擋下恰這次新增的兩條、位置在原始檔、舊的不算", v["status"] == "blocked" and v["uncovered"] == []
+          and sorted((c["file"], c["line"], c["rule"]) for c in v["new"]) == [("My Src/B.swift", 3, "NoUsage"), ("My Src/B.swift", 4, "NoUsage")],
+          (v["status"], v["new"], v["uncovered"], v["undone"]))
+
+
+def t_lint_project_uncovered_other_command():
+    """[編譯器告警 S9] 同一個副檔名並列一條有交涵蓋清單、一條沒交:改到的檔不在清單裡時,沒交清單那條報的新告警照擋,那支檔照樣點名沒檢查到;
+    有交清單那條在清單外的告警照舊不算。翻紅:沒交清單的也套清單 → ①紅;全部不套 → ②紅;只看其中一版有沒有交 → ③紅。"""
+    m = _lng_module()
+    root, base, commit = _tqg_repo({"A/A.cs": "class A {\n}\n", "B/B.cs": "class B {\n}\n"})
+    head = commit({"B/B.cs": "class B {\n    int b; // WARN:CS0168 n\n}\n"})
+    listed, _l1 = _csg_cmd(base, projects=["A"])
+    script = Path(tempfile.mkdtemp(prefix="gctl-xcb-")) / "nolist.py"
+    script.write_text("import json, sys\nfrom pathlib import Path\nres = []\n"
+                      "for f in sorted(Path('.').glob('*/*.cs')):\n"
+                      "    for i, ln in enumerate(f.read_text(encoding='utf-8').splitlines(), 1):\n"
+                      "        if 'WARN:' in ln:\n"
+                      "            res.append({'ruleId': 'nolist', 'level': 'warning', 'message': {'text': 'm'}, 'locations': [{'physicalLocation': {'artifactLocation': {'uri': str(f)}, 'region': {'startLine': i}}}]})\n"
+                      "p = Path(sys.argv[1])\n(p / 'n.sarif').write_text(json.dumps({'version': '2.1.0', 'runs': [{'tool': {'driver': {'name': 'N'}}, 'results': res}]}))\n"
+                      "if len(sys.argv) > 2 and sys.argv[2] in ('listed', 'head' if res else 'base'):\n    (p / 'n.covered').write_text(str(Path('A/A.cs').resolve()) + '\\n')\n", encoding="utf-8")
+    nolist = f"{sys.executable} {script} {{LINT_SARIF_DIR}}"
+    for order in ([listed, nolist], [nolist, listed]):
+        _csg_declare(root, order)
+        v = _csg_verdict(m, root, f"{base}..{head}")[0]
+        check("①沒交清單那條的新告警照擋、那支檔也點名沒檢查到", v["status"] == "blocked" and [(c["file"], c["rule"]) for c in v["new"]] == [("B/B.cs", "nolist")]
+              and [u["file"] for u in v["uncovered"]] == ["B/B.cs"], (v["status"], v["new"], v["uncovered"], v["undone"]))
+    _csg_declare(root, [listed, nolist + " listed"])
+    v = _csg_verdict(m, root, f"{base}..{head}")[0]
+    check("②兩條都有交清單:清單外的告警照舊不算、只講沒檢查到", v["status"] == "not-checked" and v["new"] == [] and [u["file"] for u in v["uncovered"]] == ["B/B.cs"],
+          (v["status"], v["new"], v["uncovered"]))
+    for side in ("base", "head"):
+        _csg_declare(root, [listed, nolist + " " + side])
+        v = _csg_verdict(m, root, f"{base}..{head}")[0]
+        check(f"③只有一版交過清單({side}):也算有交,清單外的告警不算、點名沒檢查到", v["status"] == "not-checked" and v["new"] == []
+              and [u["file"] for u in v["uncovered"]] == ["B/B.cs"], (v["status"], v["new"], v["uncovered"]))
+
+
+def t_swift_lint_unwired_xcodebuild_only():
+    """[編譯器告警 S14] 整專案宣告的 swift 只有編譯器轉接指令:照樣講 SwiftLint 沒接、印範本,init 也講;清單裡有別的命令、空清單、不是清單照舊算接了。
+    翻紅:有 swift 鍵就當接了 → ①紅;連別的工具也當沒接 → ②紅。"""
+    x = "{LUMOS} xcodebuild-sarif --scheme App --out-dir {LINT_SARIF_DIR}"
+    sl = "swiftlint lint --reporter sarif --output {LINT_SARIF_DIR}/s.sarif"
+    for what, val, want in (("只有轉接指令", [x], True), ("兩條都是轉接指令", [x, x + " -- -quiet"], True), ("另有 swiftlint", [sl, x], False),
+                            ("同一條裡兩個都跑", [x + "; " + sl], False), ("另有別的工具", [x, "periphery scan > {LINT_SARIF_DIR}/p.sarif"], False),
+                            ("空清單", [], False), ("不是清單", 1, False)):
+        r, f = _doctor_f_section(_lint_hint_repo({**_SWIFT_SRC, ".lumos/lint-project.json": json.dumps({"swift": val})})[1])
+        check(f"{'①' if want else '②'}{what} → {'照講' if want else '不講'}、健檢沒當掉", (_SWIFT_HINT in f) is want and "Traceback" not in r.stdout + r.stderr, f[:600])
+        if want:
+            check("①範本照印,建議講已經有 swift 鍵時加在清單最前面", any("swiftlint" in str(t) for t in _printed_lint_templates(f)) and "加在清單最前面" in f, f[:1800])
+            check("①理由講的是沒有 SwiftLint 的命令,不說沒有 swift 宣告", "沒有 SwiftLint 的命令" in f and "沒有 swift 宣告" not in f, f[:600])
+    d = _swift_skeleton({".lumos/lint-project.json": json.dumps({"swift": [x]})})
+    r = subprocess.run([sys.executable, GRAPHCTL, "init", "--name", "demo", "--no-hooks"], cwd=str(d), capture_output=True, text=True)
+    check("①init 收尾也講", _SWIFT_HINT in r.stdout + r.stderr, (r.stdout + r.stderr)[-800:])
+
+
 # ── 前端分層目標架構範本(2026-10-15,Projects/前端框架從vue分出_計劃 F7;形狀照 DDD 範本那三支)──
 _FE_TEMPLATE = "skills/lumos-project-notes/commands/target-arch-frontend-template.md"
 
@@ -198663,7 +199194,7 @@ def t_cs_gate_dotnet_build_errors():
     sp_tree = work / "tree sp%41"
     (sp_tree / "B").mkdir(parents=True)
     it = m._dotnet_build_log_items(f"{sp_tree}/B/B.csproj(7): error X1: boom\n", str(sp_tree))
-    got = m._lint_sarif_claims(m._dotnet_build_sarif_doc(it), str(sp_tree), locless=True)
+    got = m._lint_sarif_claims(m._lint_build_sarif_doc(it), str(sp_tree), locless=True)
     check("S16 來源檔路徑含空白與百分號:合成報告寫成跳脫過的位置,讀回來還是同一支檔、行號照舊(座標只有行沒有欄也認)",
           [(c["rule"], c["file"], c["line"]) for c in got] == [("X1", "B/B.csproj", 7)], got)
 
