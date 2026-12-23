@@ -1,0 +1,135 @@
+diff --git a/configs/ast-grep/swift/rules/sw-suppress-no-reason.yml b/configs/ast-grep/swift/rules/sw-suppress-no-reason.yml
+index f8c6cc9a7873ee14798455f1e8f563549c005083..16406efb9a30514bd49ee6cdc2ad1908cdfe8816 100644
+--- a/configs/ast-grep/swift/rules/sw-suppress-no-reason.yml
++++ b/configs/ast-grep/swift/rules/sw-suppress-no-reason.yml
+@@ -1,21 +1,26 @@
+ # 接閘級。抓「就地把告警關掉、卻沒寫為什麼」。關掉之後 SwiftLint 與編譯器的報告都不會列出那條告警,不在這裡抓就沒有人看得到。
+ # 哪些寫法算「真的關掉」照工具自己的解析:SwiftLint 只讀兩條斜線開頭的行註解(區塊註解與三條斜線的文件註解它不認),
+-# 冒號後面可以有空白、變體後面一定要空格接規則名;diagnose 標記的各段之間可以夾空白與註解。
++# 冒號後面可以有空白、變體後面一定要空格接規則名。diagnose 標記看語法樹的零件(標記名、ignored、理由字串),不比文字:
++# 各段之間可以夾註解,註解裡寫什麼都不影響。標記裡唯一會有的字串就是理由,所以有字的字串就是有理由。
+ # 理由的位置也用工具自己的寫法:SwiftLint 是規則名後面「空格減號空格」接說明,diagnose 標記是 reason 參數。
+ # 只看有沒有寫(至少一個文字或數字),不判寫得好不好。寫在上一行的註解不算:開源 App 裡那一行多半在講函式,不是在講為什麼關。
+ # 已知漏:設定檔或編譯參數裡整個專案關掉的。
+ id: sw-suppress-no-reason
+ language: swift
+ severity: warning
+ message: "[SGS-5]就地關掉告警卻沒寫理由;改成把告警修掉,真的要關就補一句:SwiftLint 寫成 `swiftlint:disable:next 規則名 - 理由`,diagnose 標記加 `reason: \"理由\"`"
+ ignores: ["**/*Tests.swift", "**/*Test.swift", "**/*.test.swift", "**/*TestCase.swift", "**/*.generated.swift", "**/*.pb.swift", "**/*.grpc.swift"]
+ rule:
+   any:
+     - all:
+         - kind: comment
+         - regex: '^//([^/].*)?swiftlint:\s*disable(:(next|this|previous))? +\S'
+         - not: { regex: 'swiftlint:\s*disable(:(next|this|previous))? +[^\s-].* - .*[\p{L}\p{N}]' }
+     - all:
+         - kind: attribute
+-        - regex: '^@diagnose\([^,"]*,(\s|/\*[\s\S]*?\*/|//[^\n]*\n)*as(\s|/\*[\s\S]*?\*/|//[^\n]*\n)*:(\s|/\*[\s\S]*?\*/|//[^\n]*\n)*ignored\b'
+-        - not: { regex: '\breason(\s|/\*[\s\S]*?\*/|//[^\n]*\n)*:(\s|/\*[\s\S]*?\*/|//[^\n]*\n)*("""[\s\S]*|"([^"\\]|\\.)*)[\p{L}\p{N}]' }
++        - has: { kind: user_type, regex: '^diagnose$' }
++        - has: { kind: simple_identifier, regex: '^ignored$' }
++        - not:
++            has:
++              any: [ { kind: line_string_literal }, { kind: multi_line_string_literal } ]
++              has: { any: [ { kind: line_str_text }, { kind: multi_line_str_text } ], regex: '[\p{L}\p{N}]' }
+diff --git a/docs/lumos-toolchain-knowledge/Projects/iOS就地關告警要提醒_計劃.md b/docs/lumos-toolchain-knowledge/Projects/iOS就地關告警要提醒_計劃.md
+index 819192b7bb934b0d2877663e4e7f8ccc7b47e00b..22676330171503cfd062f576256602d6d63714b7 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/iOS就地關告警要提醒_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/iOS就地關告警要提醒_計劃.md
+@@ -34,21 +34,21 @@ related:
+ 
+ PRIOR-ART: 最小解在規則這一層:沿用已接好的 Swift 規則包多加一條規則,閘的程式不動。寫理由的位置用工具自己的:SwiftLint 文件教人用「空格減號空格」替關閉指令加說明,Swift 的 diagnose 標記有 reason 參數。「關告警要附理由」這種規則 ESLint 社群外掛的 require-description 已有。不另建各工具忽略寫法的對照表,沿用 [[Projects/行內忽略註解要留紀錄_計劃]] 的方向。
+ 
+ RETIRE-IF: SwiftLint 內建了「關閉指令要附理由」的規則,註解那一半刪掉改由 SwiftLint 管;或上線後三個月內,抽查放行與補上的理由有一半以上是沒有內容的空話,就收回這條規則。
+ 
+ ## 實測(2026-12-23,SwiftLint 0.65.1、Swift 6.4.4、ast-grep 0.51.2)
+ 
+ - SwiftLint 的 SARIF 報告對用 `swiftlint:disable` 關掉的告警一條都不列,也沒有標「已抑制」。
+ - `// swiftlint:disable:next force_try - 理由` 照樣關得掉那條告警;`reason:` 參數寫在 diagnose 標記裡,編譯器收、照樣不印那條告警。標 `as: warning` 的照印。
+ - 哪些寫法真的關得掉,拿 28 種註解逐一跑 SwiftLint:只有 `//` 開頭的行註解有效(寫在行尾、前面先寫別的字都可以);`/* */`、`/** */`、`///` 都不認。`swiftlint:` 後面有空白照樣有效;變體後面接 tab、大小寫不同、沒寫規則名都無效。跟它的原始碼(只收行註解、從 `swiftlint:` 起取到第一個空格)一致。
+-- 拿 16 種 diagnose 標記逐一跑編譯器:各段之間夾註解照樣關得掉;理由寫成多行字串、以跳脫引號開頭都收;原始字串(井字號加引號)編不過;標記與左括號之間有空格就不算這個標記。
++- 拿 35 種 diagnose 標記逐一跑編譯器:各段之間夾註解照樣關得掉;理由寫成多行字串、以跳脫引號開頭都收;原始字串(井字號加引號)編不過;標記名前後有空白時照樣關得掉(Swift 6 模式才是編譯錯誤)。語法樹把註解、群組名、ignored、理由字串各拆成一個節點,所以規則看節點、不比整段文字:註解裡的逗號、引號或 reason 字樣都不影響。
+ - ast-grep 用註解節點抓得到單行與行尾註解,字串裡的同樣文字不抓;diagnose 標記是屬性節點,抓得到。
+ - 拿原型掃前兩塊用過的開源 App 複本:報 1,712 處,其中 731 處關當行、446 處關下一行、25 處關上一行、510 處關一段。寫了正式理由的 1 處。正式規則略過測試檔名之後是 978 處。上一行是註解的 136 處,抽看 14 處,2 處看得出是在講關告警的理由,其他是函式說明;所以上一行的註解不算理由。
+ - 關得最多的規則:file_name 300、line_length 224、file_length 182、type_body_length 169。都是排版與大小類;只擋新加的,舊的不動。
+ 
+ ## 範圍
+ 
+ 1. 規則包加一條接閘級規則 `configs/ast-grep/swift/rules/sw-suppress-no-reason.yml`(新增),型錄代號 SGS-5,帶好例與壞例樣本。報兩種寫法:
+    - `//` 開頭的註解(自成一行或在行尾)裡有 SwiftLint 會照做的 `swiftlint:disable`,冒號後面有空白也算,含 `:next`、`:this`、`:previous` 三種變體,而規則名後面沒有「空格減號空格」加上至少一個文字。規則名寫 all 的也一樣要理由。區塊註解與三條斜線的文件註解 SwiftLint 不認,不報。
+    - 標記 diagnose 而且 `as:` 是 ignored,沒有 `reason:` 或 reason 是空字串。`as: warning` 與 `as: error` 不報。
+    - 略過清單跟同一包其他規則相同(七種檔名)。
+@@ -91,20 +91,21 @@ RETIRE-IF: SwiftLint 內建了「關閉指令要附理由」的規則,註解那
+ | S4 | 帶齊參數跑共用自檢 | 離開碼 0;接閘 3、覆核 0、停放 2 | 上一塊的規則數 4 加這一條 |
+ | S5 | 讀入口頁與新頁 | 入口頁有連到新頁;兩節標題只在新頁 | 範圍 3 |
+ | S6 | 讀總路線與第三塊計劃 | 第 1 層標上這篇;第三塊狀態是完成 | 範圍 4 |
+ 
+ ## 依據來源
+ 
+ | 機制 | 依據 | 出處 |
+ |---|---|---|
+ | SwiftLint 關閉指令的理由寫法 | 官方規則頁:要說明一條關閉指令就用「空格減號空格」 | https://realm.github.io/SwiftLint/superfluous_disable_command.html |
+ | 哪些註解寫法算關掉 | SwiftLint 0.65.1 原始碼:只收行註解,從 `swiftlint:` 起解析 | https://github.com/realm/SwiftLint/blob/0.65.1/Source/SwiftLintCore/Visitors/CommandVisitor.swift ;https://github.com/realm/SwiftLint/blob/0.65.1/Source/SwiftLintCore/Models/Command.swift |
++| 標記那一半看語法樹節點、不用整段文字比對 | ast-grep 官方:用 has 限定子節點;Semgrep:文字比對分不出註解與程式 | https://ast-grep.github.io/guide/rule-config/relational-rule.html ;https://semgrep.dev/blog/2020/semgrep-stop-grepping-code |
+ | Swift 就地控制告警 | 已通過的 Swift 提案 SE-0522 | https://github.com/swiftlang/swift-evolution/blob/main/proposals/0522-source-warning-control.md |
+ | 規則放在規則包、不自建對照表 | 既有決策 | [[Projects/行內忽略註解要留紀錄_計劃]] |
+ | 有寫說明就放行、不判寫得好不好 | 同一包的空 catch 規則已這樣做 | [[Systems/swift規則包]] |
+ 
+ ## 實務隱患
+ 
+ - 冤枉人:團隊慣例常關排版類規則而不寫理由。只擋新加的、補一句話就過;樣本外沒有「冤枉」可判,因為沒寫理由本身就是要報的東西。
+ - 搬動舊的關告警到別的檔會算新增:照新增告警閘既有的比對規則,補一句理由即可。
+ - SwiftLint 改版後認的寫法變了:規則會跟著失準;對照的兩份原始碼連結釘在 0.65.1,升版時重跑〈實測〉那組寫法。
+ - 已排除:金流:只有規則檔、文件與測試,不碰錢。
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 9d5370fc7bf17ff4bceb37d2a376f0b6909ceeac..3ff1add8e034462ce96795dba36af5c1771725f7 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -161251,38 +161251,43 @@ def t_swift_rulepack_suppress_comment():
+     got = _swpack_hits(m, sg, hit, "sw-suppress-no-reason")
+     check("S1 沒寫理由的都報", got == list(range(len(hit))), "沒報:" + str([hit[i] for i in range(len(hit)) if i not in (got or [])]))
+     got = _swpack_hits(m, sg, miss, "sw-suppress-no-reason")
+     check("S1 有理由、重新打開、字串裡的都不報", got == [], "誤報:" + str([miss[i] for i in got or []]))
+     got = _swpack_hits(m, sg, dead, "sw-suppress-no-reason")
+     check("S1 SwiftLint 不認的寫法不報", got == [], "誤報:" + str([dead[i] for i in got or []]))
+ 
+ 
+ def t_swift_rulepack_suppress_diagnose():
+     """[就地關告警 S2] 用 diagnose 標記把編譯器告警設成 ignored、沒有理由才報;哪些寫法算關掉拿真的編譯器對過(計劃〈實測〉)。
+-    翻紅:不看 as 的值 → warning、error 那幾條紅;不看 reason → 有理由的紅;空字串也算理由 → 那一條紅;夾註解就認不得 → 那幾條紅;不認多行字串或跳脫引號 → 那兩條紅。"""
++    翻紅:不看 as 的值 → warning、error 那幾條紅;不看 reason → 有理由的紅;空字串也算理由 → 那一條紅;改回比整段文字 → 註解帶逗號、帶 reason 那幾條紅;不認多行字串或跳脫引號 → 那兩條紅。"""
+     sg = _swpack_need_sg()
+     m = _ktpack()
+     hit = ["@diagnose(DeprecatedDeclaration, as: ignored) func q() { old() }", '@diagnose(DeprecatedDeclaration, as: ignored, reason: "") func q() { old() }',
+            '@diagnose(DeprecatedDeclaration, as: ignored, reason: "  ") func q() { old() }', "@diagnose( DeprecatedDeclaration , as : ignored ) struct S {}",
+            "@diagnose(DeprecatedDeclaration, as: /* c */ ignored) func q() { old() }", "@diagnose(DeprecatedDeclaration, /* a */ as /* b */: ignored) func q() { old() }",
+-           '@diagnose(DeprecatedDeclaration, as: ignored, reason: "" /* why */) func q() { old() }']
++           '@diagnose(DeprecatedDeclaration, as: ignored, reason: "" /* why */) func q() { old() }',
++           # 註解裡的逗號、引號、reason 都不算數;標記名前後的空白編譯器也收
++           '@diagnose( /* a, "b" */ DeprecatedDeclaration, as: ignored) func q() { old() }', '@diagnose(DeprecatedDeclaration, as: ignored /* TODO reason: "later" */) func q() { old() }',
++           "@ diagnose(DeprecatedDeclaration, as: ignored) func q() { old() }", "@diagnose (DeprecatedDeclaration, as: ignored) func q() { old() }", '@diagnose(DeprecatedDeclaration, as: ignored, reason: "\\n") func q() { old() }']
+     miss = ['@diagnose(DeprecatedDeclaration, as: ignored, reason: "舊系統要用") func p() { old() }', "@diagnose(DeprecatedDeclaration, as: warning) func w() { old() }",
+-            "@diagnose(DeprecatedDeclaration, as: error) func e() { old() }", "@available(*, deprecated) func old() {}", "@Tag(x, as: ignored) func t() {}", 'let s = "@diagnose(X, as: ignored)"',
++            "@diagnose(DeprecatedDeclaration, as: error) func e() { old() }", "@available(*, deprecated) func old() {}", "@Tag(x, as: ignored) func t() {}", "@diagnoseAll(X, as: ignored) func t() {}", 'let s = "@diagnose(X, as: ignored)"',
+             '@diagnose(DeprecatedDeclaration, as: ignored, reason: "\\"舊\\" 系統") func p() { old() }', '@diagnose(DeprecatedDeclaration, as: ignored, reason /* c */ : /* d */ "舊系統") func p() { old() }',
+-            '@diagnose(DeprecatedDeclaration, as: warning, reason: "原本 X, as: ignored") func w() { old() }']
++            '@diagnose(DeprecatedDeclaration, as: warning, reason: "原本 X, as: ignored") func w() { old() }',
++            "@diagnose(DeprecatedDeclaration, as: warning /* as: ignored */) func w() { old() }"]
+     got = _swpack_hits(m, sg, hit, "sw-suppress-no-reason")
+     check("S2 設成忽略又沒理由的都報", got == list(range(len(hit))), "沒報:" + str([hit[i] for i in range(len(hit)) if i not in (got or [])]))
+     got = _swpack_hits(m, sg, miss, "sw-suppress-no-reason")
+     check("S2 有理由、設成警告或錯誤、別的標記、字串裡的都不報", got == [], "誤報:" + str([miss[i] for i in got or []]))
+     # 跨行的寫法一段一段掃
+     for name, src, want in [("多行字串有字 → 不報", '@diagnose(DeprecatedDeclaration, as: ignored, reason: """\n  舊系統要用\n  """)\nfunc p() { old() }', False),
+                             ("多行字串是空的 → 報", '@diagnose(DeprecatedDeclaration, as: ignored, reason: """\n  """)\nfunc q() { old() }', True),
++                            ("群組名前的行註解有逗號 → 報", "@diagnose(\n  // legacy API, remove later\n  DeprecatedDeclaration, as: ignored)\nfunc q() { old() }", True),
+                             ("分行寫、夾行註解 → 報", "@diagnose(\n  DeprecatedDeclaration,\n  as: // c\n    ignored\n)\nfunc q() { old() }", True)]:
+         got = _swpack_hits(m, sg, [src], "sw-suppress-no-reason")
+         check("S2 " + name, got is not None and bool(got) == want, str(got))
+ 
+ 
+ def t_lint_new_worktree_swift_suppress():
+     """[就地關告警 S3] 照健檢印的範本宣告並提交後,這一回合新加一個沒寫理由的關告警 → 恰擋一條;補上理由就乾淨;檔裡原本那個舊的不算。
+     翻紅:規則搬到停放 → 不擋;閘把舊的也算進去 → 條數紅。"""
+     import shutil as _sh
+     import time as _t
