@@ -127563,11 +127563,11 @@ def t_swift_lint_template_valid():
     cmds = [c for t in tpls for v in t.values() for c in v]
     check("③印的就是程式裡那個具名常數", cmds == [getattr(m, "_SWIFT_LINT_TEMPLATE_CMD", None)], str(cmds))
     check("④建議文字講存成整專案宣告檔", "把下面這份存成 .lumos/lint-project.json" in f, f[:1500])
-    _need_src("skills/swift-idioms/SKILL.md")
-    skill = (Path(GRAPHCTL).resolve().parent.parent / "skills" / "swift-idioms" / "SKILL.md").read_text(encoding="utf-8")
+    _need_src("skills/swift-idioms/gates.md")
+    skill = (Path(GRAPHCTL).resolve().parent.parent / "skills" / "swift-idioms" / "gates.md").read_text(encoding="utf-8")
     home = str(getattr(m, "_SWIFT_LINT_TEMPLATE_HOME", ""))
-    check("⑤指路常數講的節名在技能文件裡真的有", "〈檢查閘接法〉" in home and "\n## 檢查閘接法" in skill and home in f, home)
-    check("⑤依技術棧指路那句講的是同一個節名", "〈檢查閘接法〉" in m._LINT_STACK_ADVICE["swift"], m._LINT_STACK_ADVICE["swift"])
+    check("⑤指路常數講的節名在技能文件裡真的有", "gates.md〈檢查閘接法〉" in home and "\n## 檢查閘接法" in skill and home in f, home)
+    check("⑤依技術棧指路那句講的是同一個節名", "gates.md〈回合結束檢查〉〈檢查閘接法〉" in m._LINT_STACK_ADVICE["swift"], m._LINT_STACK_ADVICE["swift"])
     check("⑥技能文件不另存一份命令,只指到健檢印的範本",
           "swiftlint lint " not in skill and "swiftlint --reporter sarif" not in skill and "lumos doctor" in skill.split("\n## 檢查閘接法", 1)[-1][:3000], "")
     sect = skill.split("\n## 檢查閘接法", 1)[-1]
@@ -128006,8 +128006,8 @@ def t_xcodebuild_sarif_docs():
     """[編譯器告警 S8] 技能文件、指令說明表、棧別建議句都講到這支指令;沒檢查到、看不到、並列時會擋的情形列齊。翻紅:拿掉任何一種情形 → 紅。"""
     m = _load_lumos_module()
     check("S8 指令說明表與 swift 的棧別建議句都有這支指令", "xcodebuild-sarif" in m.HELP_WHEN and "xcodebuild-sarif" in m._LINT_STACK_ADVICE["swift"], "")
-    _need_src(str(_SWSKILL_REL))
-    skill = (_cspack_repo() / _SWSKILL_REL).read_text(encoding="utf-8")
+    _need_src(str(_SWGATES_REL))
+    skill = (_cspack_repo() / _SWGATES_REL).read_text(encoding="utf-8")
     sect = skill.split("\n### 編譯器告警", 1)[-1] if "\n### 編譯器告警" in skill else ""
     sect = sect.split("\n## ", 1)[0]
     miss = [w for w in ("xcodebuild-sarif", "lint_new.budget_sec", "三倍", "十分鐘", "建置失敗", "逾時", "沒被編到", "Package.swift", "沒進版控", "會被擋",
@@ -161221,8 +161221,9 @@ def t_lint_new_worktree_csharp():
 _SWPACK_REL = Path("configs") / "ast-grep" / "swift"
 _SWCAT_REL = Path("skills") / "swift-idioms" / "checks-catalog.md"
 _SWSKILL_REL = Path("skills") / "swift-idioms" / "SKILL.md"
-_SWPACK_LEVELS = {"sw-empty-catch": "rules", "sw-observedobject-owned": "rules", "sw-sleep-swallows-cancel": "rules-unwired", "sw-timer-strong-self": "rules-unwired"}
-_SWPACK_CODES = {"sw-empty-catch": "SGS-1", "sw-observedobject-owned": "SGS-2", "sw-sleep-swallows-cancel": "SGS-3", "sw-timer-strong-self": "SGS-4"}
+_SWGATES_REL = Path("skills") / "swift-idioms" / "gates.md"   # 兩道檢查的接法;入口頁只留指路
+_SWPACK_LEVELS = {"sw-empty-catch": "rules", "sw-observedobject-owned": "rules", "sw-suppress-no-reason": "rules", "sw-sleep-swallows-cancel": "rules-unwired", "sw-timer-strong-self": "rules-unwired"}
+_SWPACK_CODES = {"sw-empty-catch": "SGS-1", "sw-observedobject-owned": "SGS-2", "sw-sleep-swallows-cancel": "SGS-3", "sw-timer-strong-self": "SGS-4", "sw-suppress-no-reason": "SGS-5"}
 _SWPACK_IGNORES = ("**/*Tests.swift", "**/*Test.swift", "**/*.test.swift", "**/*TestCase.swift", "**/*.generated.swift", "**/*.pb.swift", "**/*.grpc.swift")
 
 
@@ -161240,7 +161241,7 @@ def _swpack_hits(m, sg, lines, rule, cfg="sgconfig.yml"):
 
 
 def t_swift_rulepack_samples():
-    """[S1] Swift 規則包帶齊參數(型錄、節名、技能文件都帶)跑共用自檢:rc0、4 條規則(接閘 2、覆核 0、停放 2)、分級照計劃。
+    """[S1] Swift 規則包帶齊參數(型錄、節名、技能文件都帶)跑共用自檢:rc0、5 條規則(接閘 3、覆核 0、停放 2)、分級照計劃。
     翻紅:規則搬級或少一條 → 分級那條紅;型錄或技能文件的代號改掉 → 自檢 rc1(複本上各改壞一次)。"""
     import shutil as _sh
     sg = _swpack_need_sg()
@@ -161251,16 +161252,16 @@ def t_swift_rulepack_samples():
     check("S1 每條規則的訊息代號照計劃", {r["id"]: m.alert_rule_code(r, "SGS-") for r in m.alert_load_rules(repo / _SWPACK_REL)} == _SWPACK_CODES, "")
 
     def cli(root):
-        return _cspack_cli(root, sg, flags=False, spec=(_SWPACK_REL, "sw-", "SGS-", _SWCAT_REL, (_SWSKILL_REL,)))
+        return _cspack_cli(root, sg, flags=False, spec=(_SWPACK_REL, "sw-", "SGS-", _SWCAT_REL, (_SWSKILL_REL, _SWGATES_REL)))
     rc, o = cli(repo)
-    check("S1 共用自檢 rc0、4 條規則(接閘 2、覆核 0、停放 2)", rc == 0 and "4 條規則" in o and "接閘 2" in o and "覆核 0" in o and "停放 2" in o, f"rc={rc} {o[-600:]}")
+    check("S1 共用自檢 rc0、5 條規則(接閘 3、覆核 0、停放 2)", rc == 0 and "5 條規則" in o and "接閘 3" in o and "覆核 0" in o and "停放 2" in o, f"rc={rc} {o[-600:]}")
     root = Path(tempfile.mkdtemp(prefix="gctl-swpack-"))
     try:
         _sh.copytree(repo / _SWPACK_REL, root / _SWPACK_REL)
         (root / _SWCAT_REL).parent.mkdir(parents=True)
-        for rel in (_SWCAT_REL, _SWSKILL_REL):
+        for rel in (_SWCAT_REL, _SWGATES_REL):
             text = (repo / rel).read_text(encoding="utf-8")
-            for other in (_SWCAT_REL, _SWSKILL_REL):
+            for other in (_SWCAT_REL, _SWSKILL_REL, _SWGATES_REL):
                 _sh.copy2(repo / other, root / other)
             (root / rel).write_text(text.replace("SGS-1", "SGS-9"), encoding="utf-8")
             rc, o = cli(root)
@@ -161337,12 +161338,12 @@ def t_swift_rulepack_unwired_levels():
 
 
 def t_swift_rulepack_ignores_filename_only():
-    """[S5] 四條規則的略過清單都恰好是計劃那七項、只認檔名;專案放在叫 Tests 的資料夾底下照樣報一般檔名;規則包自己的 Swift 樣本不當產品碼。
+    """[S5] 每條規則的略過清單都恰好是計劃那七項、只認檔名;專案放在叫 Tests 的資料夾底下照樣報一般檔名;規則包自己的 Swift 樣本不當產品碼。
     翻紅:任一條規則漏抄一項或加資料夾名 → 清單那條與實掃那條紅;樣本排除拿掉 .swift → 樣本那幾條紅。"""
     import shutil as _sh
     pack = _cspack_repo() / _SWPACK_REL
     igs = {r["id"]: sorted(r.get("ignores") or []) for r in _ktpack().alert_load_rules(pack)}
-    check("S5 四條規則的略過清單都恰好是那七項", igs == {rid: sorted(_SWPACK_IGNORES) for rid in _SWPACK_LEVELS}, str(igs))
+    check("S5 每條規則的略過清單都恰好是那七項", igs == {rid: sorted(_SWPACK_IGNORES) for rid in _SWPACK_LEVELS}, str(igs))
     m = _lng_module()
     smp = "configs/ast-grep/swift/samples/bad/sw-empty-catch/EmptyCatch.swift"
     ig = (json.loads((_cspack_repo() / ".lumos" / "config.json").read_text(encoding="utf-8")).get("node_home") or {}).get("ignore") or []
@@ -161405,20 +161406,113 @@ def t_lint_new_worktree_swift_pack():
         _sh.rmtree(root, ignore_errors=True)
 
 
+def t_swift_rulepack_suppress_comment():
+    """[就地關告警 S1] 關掉 SwiftLint 告警的註解沒寫理由就報;理由用 SwiftLint 自己的寫法(空格減號空格接文字)。預期值來自計劃的預期值表,哪些寫法算關掉拿真的 SwiftLint 對過(計劃〈實測〉)。
+    翻紅:只認 disable:next → 其他變體紅;冒號後不准空白 → 那兩條紅;不看理由 → 有理由那幾種紅;減號後面沒字也算理由 → 那一條紅;區塊註解或三條斜線也報 → 那幾條紅;改用純文字比對 → 字串那條紅。"""
+    sg = _swpack_need_sg()
+    m = _ktpack()
+    hit = ["// swiftlint:disable:next force_try", "let a = 1 // swiftlint:disable:this force_try", "// swiftlint:disable:previous force_try line_length", "// swiftlint:disable force_try",
+           "// swiftlint:disable all", "// swiftlint:disable:this force_try -", "// swiftlint:disable:this force_try - ...",
+           "// swiftlint:disable:next force_try 內建資源一定讀得到", "// swiftlint:disable:next force_try -理由沒空格", "// swiftlint:disable:next force_try- 理由黏著規則名", "// swiftlint:disable - 沒寫規則名",
+           "// swiftlint: disable:next force_try", "// swiftlint:\tdisable:next force_try", "//swiftlint:disable:next force_try", "// 舊碼 swiftlint:disable:next force_try", "// swiftlint:disable:next force_try\t-\t用 tab 隔開"]
+    miss = ["// swiftlint:disable:next force_try - 內建資源一定讀得到", "let a = 1 // swiftlint:disable:this force_try line_length - generated name", "// swiftlint:disable all - 自動產生的檔",
+            "// swiftlint: disable:next force_try - 內建資源", "// swiftlint:enable force_try", "let s = \"// swiftlint:disable all\"", "// 這裡講的是 swiftlint 的停用清單", "// swiftlint:disable:next force_try  -  3rd party 的型別",
+            "// swiftlint:disable:previous force_try - 內建資源", "// swiftlint:disable:next my-team-rule - 舊介面還在用"]
+    # 這些 SwiftLint 不認、告警還在,報了就是冤枉
+    dead = ["/* swiftlint:disable:next force_try */", "/** swiftlint:disable:next force_try */", "/// swiftlint:disable:next force_try", "//// swiftlint:disable:next force_try",
+            "// swiftlint:disable:next\tforce_try", "// swiftlint:disable:next", "// swiftlint:disable:foo force_try", "// swiftlint:disabled force_try", "// SwiftLint:disable:next force_try"]
+    got = _swpack_hits(m, sg, hit, "sw-suppress-no-reason")
+    check("S1 沒寫理由的都報", got == list(range(len(hit))), "沒報:" + str([hit[i] for i in range(len(hit)) if i not in (got or [])]))
+    got = _swpack_hits(m, sg, miss, "sw-suppress-no-reason")
+    check("S1 有理由、重新打開、字串裡的都不報", got == [], "誤報:" + str([miss[i] for i in got or []]))
+    got = _swpack_hits(m, sg, dead, "sw-suppress-no-reason")
+    check("S1 SwiftLint 不認的寫法不報", got == [], "誤報:" + str([dead[i] for i in got or []]))
+
+
+def t_swift_rulepack_suppress_diagnose():
+    """[就地關告警 S2] 用 diagnose 標記把編譯器告警設成 ignored、沒有理由才報;哪些寫法算關掉拿真的編譯器對過(計劃〈實測〉)。
+    翻紅:不看 as 的值 → warning、error 那幾條紅;不看 reason → 有理由的紅;空字串也算理由 → 那一條紅;改回比整段文字 → 註解帶逗號、帶 reason 那幾條紅;不認多行字串或跳脫引號 → 那兩條紅。"""
+    sg = _swpack_need_sg()
+    m = _ktpack()
+    hit = ["@diagnose(DeprecatedDeclaration, as: ignored) func q() { old() }", '@diagnose(DeprecatedDeclaration, as: ignored, reason: "") func q() { old() }',
+           '@diagnose(DeprecatedDeclaration, as: ignored, reason: "  ") func q() { old() }', "@diagnose( DeprecatedDeclaration , as : ignored ) struct S {}",
+           "@diagnose(DeprecatedDeclaration, as: /* c */ ignored) func q() { old() }", "@diagnose(DeprecatedDeclaration, /* a */ as /* b */: ignored) func q() { old() }",
+           '@diagnose(DeprecatedDeclaration, as: ignored, reason: "" /* why */) func q() { old() }',
+           # 註解裡的逗號、引號、reason 都不算數;標記名前後的空白編譯器也收
+           '@diagnose( /* a, "b" */ DeprecatedDeclaration, as: ignored) func q() { old() }', '@diagnose(DeprecatedDeclaration, as: ignored /* TODO reason: "later" */) func q() { old() }',
+           "@ diagnose(DeprecatedDeclaration, as: ignored) func q() { old() }", "@diagnose (DeprecatedDeclaration, as: ignored) func q() { old() }", '@diagnose(DeprecatedDeclaration, as: ignored, reason: "\\n") func q() { old() }']
+    miss = ['@diagnose(DeprecatedDeclaration, as: ignored, reason: "舊系統要用") func p() { old() }', "@diagnose(DeprecatedDeclaration, as: warning) func w() { old() }",
+            "@diagnose(DeprecatedDeclaration, as: error) func e() { old() }", "@available(*, deprecated) func old() {}", "@Tag(x, as: ignored) func t() {}", "@diagnoseAll(X, as: ignored) func t() {}", 'let s = "@diagnose(X, as: ignored)"',
+            '@diagnose(DeprecatedDeclaration, as: ignored, reason: "\\"舊\\" 系統") func p() { old() }', '@diagnose(DeprecatedDeclaration, as: ignored, reason /* c */ : /* d */ "舊系統") func p() { old() }',
+            '@diagnose(DeprecatedDeclaration, as: warning, reason: "原本 X, as: ignored") func w() { old() }',
+            "@diagnose(DeprecatedDeclaration, as: warning /* as: ignored */) func w() { old() }"]
+    got = _swpack_hits(m, sg, hit, "sw-suppress-no-reason")
+    check("S2 設成忽略又沒理由的都報", got == list(range(len(hit))), "沒報:" + str([hit[i] for i in range(len(hit)) if i not in (got or [])]))
+    got = _swpack_hits(m, sg, miss, "sw-suppress-no-reason")
+    check("S2 有理由、設成警告或錯誤、別的標記、字串裡的都不報", got == [], "誤報:" + str([miss[i] for i in got or []]))
+    # 跨行的寫法一段一段掃
+    for name, src, want in [("多行字串有字 → 不報", '@diagnose(DeprecatedDeclaration, as: ignored, reason: """\n  舊系統要用\n  """)\nfunc p() { old() }', False),
+                            ("多行字串是空的 → 報", '@diagnose(DeprecatedDeclaration, as: ignored, reason: """\n  """)\nfunc q() { old() }', True),
+                            ("群組名前的行註解有逗號 → 報", "@diagnose(\n  // legacy API, remove later\n  DeprecatedDeclaration, as: ignored)\nfunc q() { old() }", True),
+                            ("分行寫、夾行註解 → 報", "@diagnose(\n  DeprecatedDeclaration,\n  as: // c\n    ignored\n)\nfunc q() { old() }", True)]:
+        got = _swpack_hits(m, sg, [src], "sw-suppress-no-reason")
+        check("S2 " + name, got is not None and bool(got) == want, str(got))
+
+
+def t_lint_new_worktree_swift_suppress():
+    """[就地關告警 S3] 照健檢印的範本宣告並提交後,這一回合新加一個沒寫理由的關告警 → 恰擋一條;補上理由就乾淨;檔裡原本那個舊的不算。
+    翻紅:規則搬到停放 → 不擋;閘把舊的也算進去 → 條數紅。"""
+    import shutil as _sh
+    import time as _t
+    sg = _swpack_need_sg()
+    cmds = json.loads(_load_lumos_module()._swift_pack_template())["swift"]
+    old = "func b() {\n    use(x as! Y) // swiftlint:disable:this force_cast\n}\n"
+    new = old + "// swiftlint:disable:next force_try\nlet z = try! load()\n"
+    helper = Path(tempfile.mkdtemp(prefix="gctl-swsuph-"))
+    root, _git = _lng_repo("gctl-swsup-")
+    try:
+        _git("checkout", "-q", "-b", "main")
+        (root / "docs").mkdir()
+        _lng_declare(root, cmds, ext="swift")
+        (root / "Sources").mkdir()
+        (root / "Sources" / "A.swift").write_text(old, encoding="utf-8")
+        _git("add", "-A")
+        _git("commit", "-qm", "base", "--no-verify")
+        since = _t.time()
+        _lwt_put(root, "Sources/A.swift", new, since + 5)
+        r = _lwt_run(root, helper, "--worktree", "--since", str(since), "--json", path=_cswt_real_path(sg))
+        j = _lwt_json(r)
+        got = [(c.get("file"), c.get("line"), c.get("rule")) for c in j.get("new") or []]
+        check("S3 新加一個沒理由的 → 擋、恰那一條", j.get("status") == "blocked" and r.returncode == 1 and got == [("Sources/A.swift", 4, "sw-suppress-no-reason")],
+              f"rc={r.returncode} {(r.stdout + r.stderr)[-800:]}")
+        msg = str((j.get("new") or [{}])[0].get("message", ""))
+        check("S3 訊息帶代號、教人用「空格減號空格」與 reason 補理由", msg.startswith("[SGS-5]") and " - " in msg and "reason:" in msg, msg)
+        _lwt_put(root, "Sources/A.swift", new.replace("next force_try", "next force_try - 內建資源一定讀得到"), since + 6)
+        r = _lwt_run(root, helper, "--worktree", "--since", str(since), "--json", path=_cswt_real_path(sg))
+        check("★對照★ 補上理由 → 乾淨、rc0", _lwt_json(r).get("status") == "clean" and r.returncode == 0, f"rc={r.returncode} {r.stdout[-500:]}")
+    finally:
+        _sh.rmtree(helper, ignore_errors=True)
+        _sh.rmtree(root, ignore_errors=True)
+
+
 def t_swift_rulepack_docs():
-    """[S10] swift-idioms 有〈回合結束檢查〉節:四條規則的 id 與代號、兩支宣告檔的檔名都在,整份不另貼宣告命令;接線的提醒指到的節名真的有。
+    """[S10] swift-idioms 的檢查接法那一頁有〈回合結束檢查〉節:每條規則的 id 與代號、兩支宣告檔的檔名都在,整份不另貼宣告命令;接線的提醒指到的節名真的有。
     翻紅:節名改掉、漏一條規則、貼一份 ast-grep 命令 → 對應那條紅。"""
-    _need_src(str(_SWSKILL_REL))
-    skill = (_cspack_repo() / _SWSKILL_REL).read_text(encoding="utf-8")
+    _need_src(str(_SWSKILL_REL), str(_SWGATES_REL))
+    entry = (_cspack_repo() / _SWSKILL_REL).read_text(encoding="utf-8")
+    skill = (_cspack_repo() / _SWGATES_REL).read_text(encoding="utf-8")
+    heads = ("\n## 回合結束檢查\n", "\n## 檢查閘接法\n")
+    check("[就地關告警 S5] 兩節各只在檢查接法那一頁出現一次,入口頁不重複、有連過去、兩節的名字都講到",
+          all(skill.count(h) == 1 and h not in entry for h in heads) and "](gates.md)" in entry and "〈回合結束檢查〉" in entry and "〈檢查閘接法〉" in entry, "")
     parts = skill.split("\n## 回合結束檢查\n", 1)
     sect = parts[1].split("\n## ", 1)[0] if len(parts) == 2 else ""
     check("S10 有〈回合結束檢查〉一節", bool(sect), "")
     miss = [rid for rid, code in _SWPACK_CODES.items() if f"`{rid}`" not in sect or code not in sect]
-    check("S10 節裡四條規則的 id 與代號都在", bool(sect) and miss == [], str(miss))
+    check("S10 節裡每條規則的 id 與代號都在", bool(sect) and miss == [], str(miss))
     check("S10 節裡講到兩支宣告檔", ".lumos/lint.json" in sect and ".lumos/lint-project.json" in sect, "")
-    check("S10 整份沒有另貼宣告命令", "ast-grep scan" not in skill and "swiftlint lint " not in skill, "")
+    check("S10 整份沒有另貼宣告命令", all(c not in t for c in ("ast-grep scan", "swiftlint lint ", "swiftlint --reporter sarif") for t in (entry, skill)), "")
     home = str(getattr(_load_lumos_module(), "_SWIFT_PACK_TEMPLATE_HOME", ""))
-    check("S10 健檢指路講的是這一節", "〈回合結束檢查〉" in home, home)
+    check("S10 健檢指路講的是這一頁的這一節", "gates.md〈回合結束檢查〉" in home, home)
 
 
 def t_lint_new_allowlist_csharp():
