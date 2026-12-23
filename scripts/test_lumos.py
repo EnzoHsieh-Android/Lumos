@@ -123175,6 +123175,16 @@ def t_test_quality_handbook_controls():
           output[-5000:])
 
 
+def t_skills_no_regression_selftest():
+    _need_src("governance/eval/skills-no-regression/selftest.py")
+    root = Path(GRAPHCTL).resolve().parent.parent
+    run = subprocess.run([sys.executable, "-B", "governance/eval/skills-no-regression/selftest.py"],
+                         cwd=root, capture_output=True, text=True, timeout=300)
+    output = run.stdout + run.stderr
+    check("技能檔改版評測的判定、判分、補跑與中斷收尾各有獨立反例",
+          run.returncode == 0 and run.stdout.count("\nok t_") > 30 and "FAIL" not in output, output[-5000:])
+
+
 # ── 測試名收自由字串(Projects/測試名收自由字串_計劃,2026-10-15)──
 # 判準來源:計劃條款裡寫死的輸入與預期(人工確認的例子),以及 2026-10-15 在 Vitest 5.0.4、Playwright 1.64.1、
 # Jest 30.5.2 實跑的篩選行為;expected 一律寫死字面,不呼叫被測函式產生。

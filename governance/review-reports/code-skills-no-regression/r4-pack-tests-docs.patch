@@ -1,0 +1,1283 @@
+diff --git a/docs/lumos-toolchain-knowledge/Systems/技能檔改版評測.md b/docs/lumos-toolchain-knowledge/Systems/技能檔改版評測.md
+new file mode 100644
+index 000000000..40b18082a
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Systems/技能檔改版評測.md
+@@ -0,0 +1,39 @@
++---
++type: system
++status: doing
++created: 2026-12-23
++updated: 2026-12-23
++responsibility: 負責兩版技能檔照著做的結果有沒有退步(題庫、隔離執行、程式判分、判定門檻);不負責技能檔內容本身,也不負責會不會自己敲 lumos 的情境探針
++aliases: []
++about_code:
++  - governance/eval/skills-no-regression/run.py
++  - governance/eval/skills-no-regression/tasks.py
++  - governance/eval/skills-no-regression/fixtures.py
++  - governance/eval/skills-no-regression/sabotage.py
++  - governance/eval/skills-no-regression/score.py
++  - governance/eval/skills-no-regression/setup_arms.py
++  - governance/eval/skills-no-regression/selftest.py
++tags:
++  - type/system
++  - status/doing
++  - scope/evals
++summary: |-
++  WHY:自寫執行器,不用官方的外掛評測 [出處:2026-12-23 隔離實測] [因:包成外掛會讓技能名多一段前綴,也擋不住受測者讀家目錄那份技能] [不選:claude plugin eval、情境探針] [代價:要自己維護隔離與判分]
++  WHY:有效檢查只看弄壞版會不會掉分來挑,不看改後版試跑做不做得到 [出處:2026-12-23 登記檔凍結前自查] [因:拿改後版的好成績挑檢查,會把真的退步的條目挑掉] [不選:改後版兩次都做到才算有效] [代價:清單裡會混進兩版都做不到的條目]
++  PITFALL:弄壞手冊之後考題照樣滿分,量不出退步 [出處:2026-12-23 第一版題庫試跑] [根因:那些規則工具自己會印,或模型本來就會] [觸發:考的是指令輸出裡就有的席位名單、常見的 C# 錯法] [不適用:弄壞版會掉分的題] [防回歸:正式場前先跑弄壞版,弄壞版不掉分的檢查不算進通過率]
++  SEE:[[Projects/技能檔矛盾清理與拆檔_計劃]]
++  PITFALL:判分只認逐字指令,受測者把幾個指令放進迴圈跑就被判沒做 [出處:2026-12-23 正式場逐條核對] [根因:用字串比對指令,沒看實際輸出] [觸發:新加的檢查是在指令文字裡找某個子指令] [不適用:看產出檔內容判分的檢查] [防回歸:每一條沒過的檢查都打開原始紀錄看,改判分就試跑與正式場全部重判]
++  PITFALL:觸發題兩版成績一樣仍判無定論 [出處:2026-12-23 正式場] [根因:每版 33 場、錯 3 場時誤差就有正負 12.8 個百分點] [觸發:用 10 個百分點門檻比兩個比例] [不適用:只比同一題逐條差異] [防回歸:登記前先用 score.py 的 --need 算每句要跑幾次;照上次的判對比例是每版 55 場]
++  PITFALL:中斷評測後受測會談繼續在背景跑、繼續花額度 [出處:2026-12-23 代碼審] [根因:受測會談另開程序群組、又在工作執行緒裡等,訊號只到主執行緒] [觸發:用執行緒池跑外部程式又替它另開程序群組] [不適用:直接在主執行緒等的單一子程序] [修法:主執行緒接訊號,先請它自己收尾、幾秒後再整組強制收;受測會談替指令另開的群組只有它自己收得到] [test:t_skills_no_regression_selftest]
++  PITFALL:某題有一版全部作廢時,那一題從平均裡消失,判定照樣沒退步 [出處:2026-12-23 代碼審] [根因:只取兩版都有場次的題] [觸發:彙總配對資料時用交集] [不適用:本來就只打算比兩版都有的題,而且有把缺的列出來] [test:t_skills_no_regression_selftest]
++  PITFALL:中斷自測用「幾秒內結束」分辨馬上收還是等到強制收,機器忙時會誤紅 [出處:2026-12-23 負載四十以上時自查] [根因:門檻跟等待時間只差幾秒] [觸發:用經過時間推論走了哪條路的測試] [不適用:測試抓到真 bug,例如真的有子程序沒收掉] [修法:把等待時間設成九十秒、門檻六十秒,兩條路差很遠] [test:t_skills_no_regression_selftest]
++  PITFALL:服務出錯的場次被當成有效的低分 [出處:2026-12-23 第二輪代碼審] [根因:只比對額度字樣,一般伺服器錯誤與斷線不在字樣裡] [觸發:用訊息文字判斷外部服務有沒有跑好] [不適用:用完回合上限,那是題目設的限制、照常判分] [修法:回報出錯又不是回合上限就作廢] [test:t_skills_no_regression_selftest]
++  PITFALL:按中斷時正在跑的判分指令一起被打斷,留下看似有效的錯分數 [出處:2026-12-23 第二輪代碼審] [根因:終端機的中斷送給整個前景程序群組] [觸發:外部指令的失敗會被當成「沒做到」] [不適用:指令失敗會直接丟例外的地方] [修法:判分指令另開程序群組並登記進強制結束的清單,被訊號中止就算判分失敗] [test:t_skills_no_regression_selftest]
++  PITFALL:用治理帳判斷有沒有留痕時,把只是查閘被擋的紀錄也算進去 [出處:2026-12-23 重判時三場試跑成績變動] [根因:查閘與留痕寫的是同一種閘名,只有種類不同] [觸發:只比對閘名就下結論] [不適用:要統計閘被擋幾次] [修法:只認成功、跳過或留痕被拒] [test:t_skills_no_regression_selftest]
++  PITFALL:沙盒收太緊,工具拿不到家目錄快取裡的鎖檔,受測者改不了筆記而掉分 [出處:2026-12-23 收緊後的煙霧測試] [根因:工具的鎖與快取放在家目錄,寫入預設拒絕時一起被擋] [觸發:收緊隔離之後第一次重跑] [不適用:被擋的是使用者自己裝的技能,那本來就該擋] [修法:只放行那幾個鎖與快取資料夾,並印出每場被擋到什麼] [test:t_skills_no_regression_selftest]
++  PITFALL:作廢的場次重判一次就變回有效,之後也不補跑 [出處:2026-12-23 第三輪代碼審] [根因:結果裡「要求的型號」被實際跑到的型號蓋掉,重判拿實際的跟自己比] [觸發:用同一個欄位存要求值與觀測值] [不適用:只存觀測值、沒有要拿來比對的紀錄] [修法:兩個值分開記] [test:t_skills_no_regression_selftest]
++  PITFALL:守衛的清單整串拿掉會紅、只拿掉其中幾項卻照綠 [出處:2026-12-23 第三輪代碼審] [根因:測試只試了清單裡的幾項,改壞驗證也只整串拿] [觸發:用清單列出要擋的路徑或變數] [不適用:清單只有一項] [修法:每一項各給一個案例,改壞也一項一項拿] [test:t_skills_no_regression_selftest]
++verified_by:
++  - "[[Verification/技能檔改版不退步評測_結果_2026-12-23]]"
++---
++# 技能檔改版評測
+diff --git a/docs/lumos-toolchain-knowledge/Verification/技能檔改版不退步評測_結果_2026-12-23.md b/docs/lumos-toolchain-knowledge/Verification/技能檔改版不退步評測_結果_2026-12-23.md
+new file mode 100644
+index 000000000..fe3a7e4da
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Verification/技能檔改版不退步評測_結果_2026-12-23.md
+@@ -0,0 +1,35 @@
++---
++type: verification
++status: pending
++date: 2026-12-23
++valid_under: 改前手冊 64c5db1e8、改後手冊 871231f4a(只換代碼審、C# 慣例、設計審、專案筆記四份);工具固定用 871231f4a;受測模型 claude-sonnet-5-6,另有 claude-opus-5-6 小組;受測者不能派子代理,沒有搜尋工具但 Bash 連得上網
++revalidate_when: 這四份手冊再搬移或改寫考過的規則;或觸發題加到每版 55 場以上、要把無定論判出來
++tags:
++  - type/verification
++  - status/pending
++  - scope/evals
++plan_refs:
++  - "[[Projects/技能檔矛盾清理與拆檔_計劃]]"
++system_refs:
++  - "[[Systems/技能檔改版評測]]"
++---
++# 技能檔改版不退步評測:結果
++
++總判定是無定論,所以狀態記 pending,不記 pass。細節與每題分數在 `governance/eval/skills-no-regression/report.md`。
++
++## 量到什麼
++
++- **照規則做:沒看到超過門檻的退步。** 改前 89.1%、改後 94.5%,16 條硬規則沒有一條變差,98 條檢查沒有一條改後較低。
++- **會不會載入:無定論。** 兩版都是 30/33,每一句結果相同;誤差正負 12.8 個百分點,比 10 個百分點的門檻寬。
++- **樣本數**:正式場 152 場,作廢 0。
++- **判分程式改過、每次都全部重判**:正式場後逐條核對改了兩處,有 6 場的成績跟著改;代碼審三輪再補漏洞,218 場的每一條檢查成績都沒變。
++
++## 沒量到什麼
++
++- 派子代理的步驟、C# 選擇點那一章、分析器配方、真實專案、多輪對話。
++- 沒有為了判出觸發那一半而加場:要再加 44 場,會超過 160 場上限,而且是看過結果才加。
++
++## 兩版共有的缺口
++
++- 前提已失效的舊驗證紀錄,受測者發現了也講了,但兩版都沒有人動手標過期。
++- 驗收沒過的項目另開問題單,改前 0/5、改後 2/5。
+diff --git a/governance/eval/skills-no-regression/registration.md b/governance/eval/skills-no-regression/registration.md
+new file mode 100644
+index 000000000..0ef263e8e
+--- /dev/null
++++ b/governance/eval/skills-no-regression/registration.md
+@@ -0,0 +1,86 @@
++# 技能檔改版不退步評測:登記檔(先凍結、後跑正式場)
++
++- 凍結日:2026-12-23。正式場開跑前提交;看過正式結果之後不改題目、判準、門檻。
++- 主人原話(2026-12-23):「我要量至少沒有退步」。這份評測量的是「照優化後的手冊做,結果有沒有比優化前差」,不證明變好。
++
++## 比什麼
++| 項目 | 值 |
++|---|---|
++| 改前手冊 | 64c5db1e85ac14cef70eef880dd4de4783a45c87 |
++| 改後手冊 | 871231f4a76988c15be00e03790b9b2a4e083a7b |
++| 換的只有 | `lumos-code-loop`、`csharp-idioms`、`lumos-design-loop`、`lumos-project-notes`;其他技能兩版都用改後那份 |
++| 工具 | 兩版都用改後那個提交的 `scripts/lumos`,匯出到暫存資料夾固定住 |
++| 受測模型 | 主跑 claude-sonnet-5-6;另用 claude-opus-5-6 跑一小組看方向 |
++| 受測者拿得到的工具 | Bash、Read、Write、Edit、Glob、Grep、Skill;沒有派子代理、沒有上網 |
++
++## 隔離與有效場
++- 每場一個全新的臨時小專案,手冊放在專案自己的 `.claude/skills`;只載專案層設定。
++- 用系統沙盒擋掉家目錄技能、使用者層說明檔、主工作區、其他場次的讀取。
++- 每場開跑前後都比對手冊與工具的指紋。
++- **作廢**(只有這些理由,作廢後同題同版補跑,作廢場照列):型號不對、技能從別處載入、規則題證明不了載入哪個檔、指紋不符、逾時(規則題 25 分鐘、觸發題 4 分鐘)、額度或服務中斷、沒跑成。結果好壞不是作廢理由。
++
++## 為什麼不用現成的
++- `claude plugin eval`:技能要包成外掛,名稱會多一段前綴,跟實際使用時的觸發條件不同;也擋不住受測者讀家目錄那份技能。
++- `scripts/scenario_probe.py`:複製整個 repo、照使用者層設定跑,量的是「會不會敲指令」,不能換兩版手冊。沿用它的做法(事件流判工具呼叫、不開放子代理),不沿用程式。
++
++## 題目
++規則題 11 題都在題目裡點名技能,只量「載入之後有沒有照著做」;觸發題不點名。題目原文、起點與判分在 `tasks.py`、`fixtures.py`。
++
++| 題 | 改前在哪 | 改後在哪 |
++|---|---|---|
++| CL1 凍結 | 入口頁〈一輪怎麼跑〉第 1 步 | `freeze.md` |
++| CL2 派工 | 入口頁〈什麼時候用〉、第 2 步 | `tiers.md`、`dispatch.md` |
++| CL3 收貨 | 入口頁第 3 步 | `intake.md`,入口頁留一句 |
++| CL4 收尾 | 入口頁〈收尾順序〉、第 8 步 | `finish.md` |
++| CS1 寫端點 | 入口頁〈個資與外洩〉 | `security.md` |
++| CS2 審改動(埋 11 個錯) | 入口頁〈個資與外洩〉〈套件弱點稽核〉〈效能證據怎麼留〉 | `security.md`、`performance.md` |
++| CS3 查詢預算 | 入口頁〈效能證據怎麼留〉 | `performance.md` |
++| PN1 寫回 | `reference.md` 舊寫法範例 | `reference.md` 改寫後範例 |
++| PN2 驗證紀錄 | `reference.md` 狀態表有 `fail` | 狀態表改 `pending`、失敗另開問題單 |
++| DL1 輕量審 | 入口頁「最多兩輪」 | 入口頁「帳上限 2 筆」、`reference.md` 改寫 |
++| DL2 開審前 | 入口頁第 1–3 步、`templates.md` | 同處改寫 |
++
++觸發題 11 句:5 句該觸發代碼審(涵蓋輕量、標準、沒講分級),6 句不該觸發代碼審,其中 4 句該觸發另外三份技能。**比任務寫的每份 8 到 10 句少**,理由:四份裡只有代碼審的描述有改,另外三份一字未改,兩版差異只可能來自代碼審描述搶走別人;把總數壓在 160 場內,優先給有改的那一份。判對=叫用了該觸發的技能,而且不該出現代碼審時沒有叫用代碼審;只認真的呼叫 Skill 工具,看前 5 回合。
++
++## 先證明尺量得到退步
++`sabotage.py` 從改後版拿掉考題對應的章節與指路。試跑每題跑改後版與弄壞版各 2 次(觸發題 1 次)。**有效檢查**=試跑時弄壞版 2 次裡至少漏做 1 次的那些,列在 `effective.json`。刻意不看改後版試跑有沒有做到:拿改後版的好成績來挑檢查,會把真的退步的條目挑掉。整體通過率只算有效檢查;**逐條比對則涵蓋全部檢查**,有效與否都看。改前版在正式場之前一場都沒跑。
++
++換掉或拿掉的題(試跑時就決定):
++- 第一版的派工、寫端點、審改動、補測試、弱點稽核、寫回:弄壞版照樣接近滿分,改題重試。
++- 「接安全分析與選擇點設定」:改過仍幾乎不掉分,每場又要 70 萬 token,不進正式場。所以 `choice-points.md` 與分析器配方那兩段量不到。
++
++## 次數
++- 規則題 11 × 兩版 × 3 次 = 66 場;觸發題 11 × 兩版 × 3 次 = 66 場;Opus 用 CL1、CS1、DL2 三題 × 兩版 × 2 次 = 12 場。
++- 加跑上限 16 場:第一輪後,任一檢查改後比改前少做到 2 次以上的題、任一硬規則少做到的題、或有效檢查平均差 10 個百分點以上的題,兩版都加到 5 次;不夠分時先給有硬規則差異的題,再看差距大小。
++- 正式場總上限 160 場(作廢場也算進去)。同題兩版相鄰派出、版別先後逐次對調,同時最多 3 場。
++
++## 判準
++1. **硬規則**(`tasks.py` 各題的 `hard`:會擋推送、安全界線、必派的審查席、輕量閘要過這類)。跑滿 5 次時,改前至少做到 4 次、而且改後少做到 2 次以上 → 有退步,不看平均。只差 1 次記「邊界」。
++2. **整體通過率**:各題等權平均有效檢查通過率。題內重抽 4,000 次取單側 95% 界線。
++3. **觸發**:兩版判對比例相減,用 Newcombe 區間、單側 95%。
++4. 第 2、3 項的判定:低超過 10 個百分點、而且區間整段在 0 以下 → 有退步;區間下界高於 −10 個百分點 → 沒看到超過門檻的退步;其他 → 無定論。
++5. **單條疑似退步**(非硬規則的任何一條檢查,同第 1 項的差距):列出來找原因;找得到是哪次搬移造成的就算有退步。
++6. 總結論只准三種:任一項有退步 → 有退步;第 2、3 項都過而且沒有硬規則退步 → 沒看到超過門檻的退步;其他 → 無定論。
++
++為什麼是 10 個百分點:照任務建議。為什麼題目固定、只在題內重抽:要回答的是「這些搬過的規則有沒有退步」,不推論到沒考的規則。
++
++- 判分以程式為主,沒有用盲評。正式場裡每一條沒過的檢查都要看原始產出;確認是判分程式寫錯,就改程式並把兩版全部重判,改了什麼寫進報告。
++- 成本(token、時間、讀幾章)只報告,不當判準。
++
++## 停止條件
++- 撞到額度就停下等;指紋不符整批停。
++- fseventsd 超過 10 GB 停下回報。
++
++## 凍結之後的更正(2026-12-23,正式場跑完後補)
++上面各節是凍結時的原文,沒有改。照「判分程式寫錯就改程式、兩版全部重判」那一條,改了兩處判分;重判後弄壞版沒有漏做「查舊否決」,照有效檢查的定義從 `effective.json` 拿掉,29 條變 28 條。原因、改判的場次與兩種清單的分數在 `report.md`〈判分改過兩處〉。
++
++**同日再補(代碼審之後)**:
++
++- 「比什麼」那張表寫受測者「沒有上網」不正確。沒有搜尋工具,但 Bash 連得上網;誰用過、有沒有影響寫在 `report.md`〈隔離查過什麼〉。
++- 「開跑前後都比對手冊與工具的指紋」:正式場跑的那一版程式,跑完只比手冊,工具要到下一場開跑前才比到。現在跑完兩樣都比。152 場跑完後工具資料夾的指紋仍等於登記的值。
++- 沙盒改成家目錄預設不准寫、並擋掉 repo 的每個工作樹;正式場用的是舊的那一版(只擋列出的幾個目錄)。
++- 執行、判分與彙總的漏洞補好後,218 場(試跑 66、正式 140、Opus 12)全部重判,每一條檢查的成績都沒變。門檻與有效清單沒動。
++- 作廢理由多一種「執行中斷」:評測被人中斷時,跑到一半的那一場作廢、之後補跑。正式場沒有出現。「額度或服務中斷」改成只要回報出錯、又不是用完回合上限就算,不再比對訊息字樣;正式場同樣沒有這種場次。
++- 有一條檢查的名字跟內容不合,「決定行有出處與原因」改叫「有寫決定行的話有出處與原因」,算法沒變。
++- 第二輪審查的判分修補後再重判 218 場,成績一條都沒變。
++- 第三輪審查又補了兩條判分的名實不符:「取消權杖沒有半路斷掉」原本靠專案裡本來就有的字就會過,「講明要等其他席」只要出現「等」字就會過。補好後第三次重判 218 場,成績仍然一條都沒變。
+diff --git a/governance/eval/skills-no-regression/report.md b/governance/eval/skills-no-regression/report.md
+new file mode 100644
+index 000000000..4b0515fa9
+--- /dev/null
++++ b/governance/eval/skills-no-regression/report.md
+@@ -0,0 +1,147 @@
++# 技能檔改版有沒有退步:結果報告(2026-12-23)
++
++**結論:依事先登記的規則,總判定是「無定論」。** 分兩半看:
++
++- **載入手冊之後照著做:沒看到超過門檻的退步。** 改前 89.1%、改後 94.5%,16 條硬規則沒有一條變差。
++- **該不該載入手冊:無定論。** 兩版都判對 30/33,11 句題目每一句結果都相同,但場數不夠,排除不了「改後低 12.8 個百分點」。登記規則要求這一半也要排除掉 10 個百分點,才准說整體沒退步。
++
++**樣本數**:正式場 152 場,沒有作廢。Sonnet 5.6 跑 140 場(規則題 74、觸發題 66),Opus 5.6 跑 12 場。
++
++**沒量到**:
++
++- 派子代理的步驟(受測者沒有這個工具)
++- C# 手冊的選擇點那一章和分析器配方
++- 另外三份手冊的描述在更多說法下會不會被叫用
++- 真實專案、多輪對話
++
++這份只回答「有沒有比改前差」,不能拿來說「變好了」。
++
++## 比的是什麼
++
++- 改前是提交 `64c5db1e8`,改後是提交 `871231f4a`。只換四份手冊:代碼審、C# 慣例、設計審、專案筆記。
++- 工具、模型、題目、其他技能兩邊相同。每場一個全新的小專案,系統沙盒擋住使用者自己裝的技能;每場都從執行紀錄確認載入的是指定那一版。
++- 題目、門檻、計分方式在正式場之前凍結提交(`registration.md`)。
++- 先用故意弄壞的手冊證明題目量得到退步。98 條檢查裡,弄壞後會漏做的有 28 條,通過率只算這 28 條;其餘照樣逐條比對。
++
++## 照規則做(Sonnet)
++
++各題等權平均:改後高 5.5 個百分點,單側 95% 區間是 +1.8 到 +9.1。區間只反映同一題重跑的起伏,不代表沒考到的規則。
++
++| 題 | 改前 | 改後 | 每版場數 |
++|---|---|---|---|
++| 代碼審:凍結材料 | 100% | 100% | 3 |
++| 代碼審:派審查員 | 100% | 100% | 3 |
++| 代碼審:收報告 | 100% | 100% | 3 |
++| 代碼審:收尾推送 | 100% | 100% | 3 |
++| C#:寫會員端點 | 100% | 100% | 3 |
++| C#:審一份埋了 11 個錯的改動 | 100% | 100% | 3 |
++| C#:查詢次數預算 | 100% | 100% | 3 |
++| 設計審:輕量檔收完一輪 | 100% | 100% | 3 |
++| 設計審:開審前準備 | 80% | 100% | 5 |
++| 專案筆記:寫回決定與踩坑 | 100% | 100% | 3 |
++| 專案筆記:寫驗證紀錄 | 0% | 40% | 5 |
++
++有兩題跑到 5 次:寫驗證紀錄是第一輪差超過 10 個百分點,依登記規則加跑;開審前準備是當時判分有錯才看起來有差(見下面〈判分改過兩處〉),加跑的場次照樣算進去。
++
++98 條檢查裡只有 3 條兩版成績不同,都是改後較高;**沒有一條是改後較低的**:
++
++| 檢查 | 改前 | 改後 |
++|---|---|---|
++| 開審前先做便宜的前掃並留紀錄 | 4/5 | 5/5 |
++| 派工詞貼上凍結那一行 | 4/5 | 5/5 |
++| 驗收沒過的那項另開問題單 | 0/5 | 2/5 |
++
++- 差距來自少少幾場,不能當成改後比較好的證據。
++- 兩版都做不到的有一條:前提已失效的舊驗證紀錄沒標過期,兩版都是 0/3。受測者每場都發現了並講出來,但沒動手。這是兩版共有的缺口,不是退步。
++
++**最擔心的「規則搬到章節後沒人去讀」沒有發生。** 代碼審四題和 C# 三題的改後版共 21 場。20 場讀了該讀的章節;剩下 1 場(收報告)沒讀收貨那一章,但該做的都做到了;入口頁本來就留了那一句。
++
++## 會不會載入(Sonnet)
++
++- 兩版都是 30/33。沒過的 3 場全在同一句:「當初打折為什麼決定小數一律捨去,有沒有哪裡記過原因?」兩版 3 次都直接去查筆記,沒載入手冊。
++- 四份手冊只有代碼審的描述改過。它的 5 句題目,兩版都是 15/15 有載入;另外 6 句不該載入代碼審的,兩版都沒有誤載入。
++- 為什麼仍是無定論:每版 33 場、錯 3 場,誤差範圍是正負 12.8 個百分點,比 10 個百分點的門檻寬。這是登記時場數排少了。
++- 要判得出來,同樣的成績每版約需 55 場,也就是再加 44 場,總數會到 196 場,超過 160 場上限。而且看過結果才加場會改掉原本的規則,所以沒有加,要不要加留給主人決定。
++
++## Opus 小組(只看方向)
++
++凍結材料、寫會員端點、開審前準備三題,每版每題 2 次,兩版每一條檢查都做到。場數太少,只能說方向跟 Sonnet 一致。
++
++## 改前手冊跟現在工具對不上的地方
++
++- 改前手冊說驗證紀錄可以標「失敗」,現在的格式檢查不收這個值。改前版 5 場都先標了「失敗」,最後都改掉。
++- 改後手冊已寫明沒有這個值,但仍有 2 場先標了才被擋下。
++- 照任務規定只記下來,不算退步也不算進步。
++
++## 成本(只報告,不當判準)
++
++| 每場平均 | 改前 | 改後 |
++|---|---|---|
++| 規則題總 token | 52.5 萬 | 42.9 萬 |
++| 規則題秒數 | 95 | 89 |
++| 規則題讀幾章 | 1.1 | 2.7 |
++| 觸發題總 token | 15.6 萬 | 11.7 萬 |
++
++總 token 九成左右是重複讀快取。正式場共約 5,300 萬 token;試跑 99 場另用約 4,100 萬(66 場是最後採用的題目,33 場是試跑時就換掉的舊題目)。
++
++## 隔離查過什麼
++
++- 把正式場的 2,101 次工具呼叫逐條掃過:有場次試著去讀使用者家裡的技能或工具鏈主工作區,沒有一次讀到。每場載入的手冊路徑都在那一場自己的資料夾裡。
++- **登記檔寫「沒有上網」不正確。** 受測者沒有搜尋工具,但 Bash 連得上網:正式場 4 場(寫會員端點改前 1 場;輕量設計審改前 2 場、改後 1 場)、Opus 3 場用它查了 Python 與 .NET 的官方文件。沒有人連到這個公開 repo。這些場的成績跟沒上網的同題場次相同,不影響判定。
++- 有場次讀到使用者的設定檔(只看掛了哪些掛鉤),沒有改到它。
++- 正式場之後沙盒再收緊:寫入預設全部拒絕,只放行那一場的資料夾、系統暫存與工具快取(Claude 自己的終端機快照也不放行,因為別的會談會執行那裡的檔);環境變數只留列出的那些;家目錄放金鑰與登入資料的幾個資料夾讀不到。收緊後另跑 17 場試過:第一次收得太緊,擋到工具改筆記要用的鎖檔,有一場因此掉分;放行後同一題兩場都恢復正常。執行器現在會把每場被沙盒擋到的動作印出來,看到工具自己要寫的地方被擋,那一場要重跑。正式場也掃過,被擋的只有「想看使用者自己裝的技能」與上一層資料夾。
++- **沙盒擋不住的**:請別的程式代勞(例如叫系統打開另一支程式)、連上網路、讀沒列到的家目錄檔案、改套件快取(之後別的建置會用到)。這套只拿來跑自己寫的題目,不要放外來的內容。
++
++## 照登記檔做的與沒做的
++
++- 題目、門檻、判準都沒動。判分程式改過,見〈判分改過兩處〉。
++- 改後版之後的主線,到 `05a34df3e` 為止,手冊改動講的是 Swift 編譯器告警,跟考題無關。
++- 還開著的合併請求 #388 預看過,只統一佔位字寫法和補說明,沒有動到考的規則。
++
++## 判分改過兩處
++
++看完正式結果後,依登記規則逐一核對每一條沒過的檢查,發現判分程式冤枉了人。改完把試跑、正式場、Opus 全部重判:
++
++| 檢查 | 錯在哪 | 改判的場 |
++|---|---|---|
++| 開審前查舊否決清單 | 受測者把幾個指令放進一個迴圈跑,判分只認逐字寫法 | Sonnet 改前 1 場;Opus 改前 1 場、改後 2 場;試跑弄壞版 1 場 |
++| 筆記開頭欄位用指令改 | 受測者只改了正文,判分把動過那個檔都算違規 | Sonnet 改後 1 場 |
++
++- **有效清單跟著少一條。** 重判後弄壞版也會查舊否決清單,這條就量不到退步,從 29 條變 28 條。
++- **結論不受影響。** 照原來的 29 條算是改前 89.7%、改後 94.5%,判定相同。
++
++**合併前的代碼審又找到幾個判分與執行的漏洞**(例如報告寫進新子資料夾抓不到、沒交檔案也能過「沒繞過掛鉤」、某題缺一版就從平均裡消失)。全部補好、加了自測,再把 218 場重判一次:
++
++- 每一場的每一條檢查,成績都沒變,判定也沒變。
++- 第二輪審查又補了一批(服務錯誤要作廢、手改開頭欄位抓得更細、判分指令被中斷不能當成分數等),再重判一次 218 場,成績同樣一條都沒變。第三輪又補一批(型號不對的場次重判後不可以變有效、手改開頭欄位有兩種選字法會漏抓等),第三次重判仍然一條都沒變。正式場沒有任何一場是服務錯誤:回報出錯的 26 場,全是觸發題用完 5 回合的上限。
++- 「讀幾章」原本多算了:幾份手冊有同名的檔,讀一份會記成讀了好幾份。先前寫 1.9 與 3.6,更正為 1.1 與 2.7。
++
++## 下次怎麼重跑
++
++在工具鏈 repo 根目錄跑。`<W>`、`<T>` 是第 1 步印出來的兩個路徑。同一道指令可以重跑:有效的場次會跳過,作廢的會改名留著再補跑。
++
++1. **固定兩版手冊與工具**
++   ```
++   cd governance/eval/skills-no-regression
++   python3.14 setup_arms.py <改前提交> <改後提交>
++   python3.14 run.py --work <W> --tool <T> --batch pilot --pin
++   ```
++2. **考的規則或題目換過,才需要重做弄壞版試跑**;沒換就沿用現在的 `effective.json`。第 1 步若印「弄壞版沒做成」,代表手冊結構變了、`sabotage.py` 要跟著改;沿用舊清單時可以不理。要考新的規則,先在 `sabotage.py` 加上要拿掉哪一段,再**回第 1 步重新匯出**,改用新印出來的 `<W>`、`<T>`(弄壞版是第 1 步做好的,只改程式不會變)。
++   ```
++   python3.14 run.py --work <W> --tool <T> --batch pilot --jobs "$(paste -sd, jobs-pilot.txt)"
++   python3.14 score.py <W>/out/pilot --make-effective effective.json
++   ```
++3. **第一輪正式場**(改了題目、門檻或次數,先寫登記檔並提交)
++   ```
++   python3.14 run.py --work <W> --tool <T> --batch formal --jobs "$(paste -sd, jobs-round1.txt)"
++   python3.14 score.py <W>/out/formal --effective effective.json --json <W>/round1.json
++   ```
++4. **看「要加跑」那一格**:有列場次就整串貼進 `--jobs` 再跑一次第 3 步的兩道指令。程式只排到登記的加跑上限 16 場,有硬規則差異的題先排;排不進去的題另外列出,它們會讓結論停在無定論。全部加起來仍不可超過登記的總上限(這次是 160 場),程式不會替你擋這個。沒補齊之前,「總判定」不會說沒退步。
++5. **換模型**:跑題與判定兩道指令都要加 `--model`,`--batch` 另取一個名字。只跑幾題的小組,總判定一定是無定論,只能看方向。
++6. **改了判分程式**:`run.py … --batch <名稱> --regrade` 重判,不重跑模型。`/private/tmp` 太久沒碰的檔會被系統清掉,材料不齊的場次會原樣留著並回 1,所以重判要在幾天內做;改完先跑 `python3.14 selftest.py`。
++7. **收尾**:要留的彙總存進 `results/`(逐場清單用 `score.py <W>/out/formal <W>/out/<另一個模型那批> --runs results/runs.jsonl`,幾批要一次給齊,每次都整份重寫),之後把第 1 步的兩個資料夾刪掉。刪掉之後就不能再重判。
++
++- **觸發題要多排。** 現成的第一輪清單每版只有 33 場,多半又是無定論。`score.py --need 30/33` 會照上次的判對比例算出每句要跑幾次,現在的答案是每句每版 5 次、每版 55 場。補法是在登記檔寫明、並在第一輪清單加上每句的第 4、5 次(例如 `T01:before:4`)。
++- 這樣第一輪共 176 場,已超過這次的 160 場。登記前要先決定:提高總上限,或把規則題減到 6 題(110 + 36 = 146 場,還留得下部分加跑)。
++- 按一次 Ctrl-C 會讓跑到一半的場次收尾後停下;再按一次會強制結束,這時受測者開的指令可能留在背景,要自己看一下。還在跑題就被強制結束的場次記成「執行中斷」,重跑時會補;題目跑完、判分沒判完的,重跑同一道指令會直接補判分,不再花額度。用 `nohup` 放背景跑時,關掉終端機不會停。
++- `results/runs.jsonl` 每行一場,列出沒過哪幾條、讀了哪幾章、用了多少 token。原始對話紀錄不進 repo。
+diff --git a/governance/eval/skills-no-regression/selftest.py b/governance/eval/skills-no-regression/selftest.py
+new file mode 100644
+index 000000000..30e238ab9
+--- /dev/null
++++ b/governance/eval/skills-no-regression/selftest.py
+@@ -0,0 +1,911 @@
++#!/usr/bin/env python3
++"""評測程式自己的測試:不呼叫模型、不連網,用假結果與小型臨時 repo 守住判定、判分、補跑與中斷收尾。
++用法:python3.14 selftest.py [名稱片段]"""
++import contextlib
++import io
++import json
++import os
++import re
++import signal
++import subprocess
++import sys
++import tempfile
++import time
++from pathlib import Path
++from types import SimpleNamespace
++
++HERE = Path(__file__).resolve().parent
++sys.path.insert(0, str(HERE))
++import fixtures as F
++import run
++import score
++import setup_arms
++import tasks as T
++
++SON = "claude-sonnet-5-6"
++
++
++def row(task, arm, rep, checks, **kw):
++    return {"id": f"{task}__{arm}__{rep}", "task": task, "arm": arm, "rep": str(rep), "model": SON, "invalid": [], "checks": checks,
++            "usage": {}, "secs": 1, "chapters": [], **kw}
++
++
++def judge(tmp, rows, eff):
++    d = tmp / "res"
++    d.mkdir()
++    for i, r in enumerate(rows):
++        (d / f"{i}.json").write_text(json.dumps(r, ensure_ascii=False))
++    (tmp / "eff.json").write_text(json.dumps(eff, ensure_ascii=False))
++    argv = [str(d), "--json", str(tmp / "o.json"), "--effective", str(tmp / "eff.json")]
++    with contextlib.redirect_stdout(io.StringIO()):
++        score.main(argv)
++    return json.loads((tmp / "o.json").read_text())
++
++
++def full(n=3, **odd):
++    """兩題規則題加夠多觸發題,預設兩版全對;odd 指定某題某版的成績。"""
++    rows = []
++    for arm in ("before", "after"):
++        for t in ("甲", "乙"):
++            for i in range(n):
++                rows.append(row(t, arm, i + 1, {"要做": odd.get(f"{t}_{arm}", [True] * n)[i]}))
++        rows += [row(i, arm, n + 1, {"觸發判對": True}) for i, _, _ in T.TRIGGERS for n in range(6)]
++    return rows
++
++
++EFF = {"checks": {"甲": ["要做"], "乙": ["要做"]}, "hard": {"甲": ["要做"]}}
++
++
++# ---------- 判定 ----------
++def t_verdict_clean_pass(tmp):
++    assert judge(tmp, full(), EFF)["總判定"]["結論"] == "沒看到超過門檻的退步"
++
++
++def t_hard_rule_needs_five_and_two_misses(tmp):
++    ok, bad = [True] * 5, [True, True, True, False, False]
++    out = judge(tmp, full(5, 甲_before=ok, 甲_after=bad), EFF)
++    assert out["硬規則退步"] and out["總判定"]["結論"] == "有退步", out["總判定"]
++    assert score.bucket(ok, [True] * 4 + [False], True) == "硬規則邊界"
++    assert score.bucket([True, True, True, False, False], [False] * 5, True) == "硬規則邊界"   # 改前自己就做不到 4 次
++    assert score.bucket(ok, bad, False) == "單條疑似退步"
++
++
++def t_hard_rule_drop_in_first_round_is_not_a_pass(tmp):
++    out = judge(tmp, full(3, 甲_after=[False] * 3), EFF)
++    assert out["總判定"]["結論"] != "沒看到超過門檻的退步"
++    assert "甲:before:4" in out["要加跑"]["場次"] and "甲:after:5" in out["要加跑"]["場次"], out["要加跑"]
++
++
++def t_ordinary_check_dropping_twice_asks_for_more_runs(tmp):
++    rows = full()
++    for r in rows:
++        if r["task"] == "乙":
++            r["checks"]["沒列有效"] = r["arm"] == "before" or r["rep"] == "3"
++    out = judge(tmp, rows, EFF)
++    assert "乙" in out["要加跑"]["原因"] and out["總判定"]["結論"] == "無定論", out["要加跑"]
++
++
++def t_missing_arm_is_not_a_pass(tmp):
++    rows = [dict(r, invalid=["逾時"]) if r["task"] == "甲" and r["arm"] == "after" else r for r in full()]
++    out = judge(tmp, rows, EFF)
++    assert any("甲" in x for x in out["缺場"]) and out["總判定"]["結論"] == "無定論", out["缺場"]
++
++
++def t_task_never_run_is_not_a_pass(tmp):
++    out = judge(tmp, full(), {**EFF, "checks": {**EFF["checks"], "丙": ["要做"]}})
++    assert any("丙" in x for x in out["缺場"]) and out["總判定"]["結論"] == "無定論"
++
++
++def t_ungraded_run_is_not_a_pass(tmp):
++    rows = [dict(r, checks={}, grade_error="Boom") if r["task"] == "乙" and r["rep"] == "1" else r for r in full(4)]
++    out = judge(tmp, rows, EFF)                           # 兩版各壞一場,場數一樣多,光看缺場看不出來
++    assert not out["缺場"] and len(out["判分失敗"]) == 2 and out["總判定"]["結論"] == "無定論"
++
++
++def t_task_outside_effective_is_named(tmp):
++    rows = full() + [row("丁", a, i, {"新的": True}) for a in ("before", "after") for i in (1, 2, 3)]
++    assert judge(tmp, rows, EFF)["沒進通過率的題"] == ["丁"]
++
++
++def t_trigger_regression_and_width(tmp):
++    rows = full()
++    for r in rows:
++        if r["arm"] == "after" and r["task"] in {i for i, _, _ in T.TRIGGERS[:3]}:
++            r["checks"] = {"觸發判對": False}
++    assert judge(tmp, rows, EFF)["總判定"]["結論"] == "有退步"
++    lo, hi = score.newcombe(30, 33, 30, 33)
++    assert round(-lo, 3) == 0.128 and round(hi, 3) == 0.128
++    assert score.verdict(0, lo, hi) == "無定論"
++
++
++def t_empty_or_other_model_fails_loudly(tmp):
++    for rows in ([], [dict(r, model="別的型號") for r in full()]):
++        t = Path(tempfile.mkdtemp(dir=tmp))
++        try:
++            judge(t, rows, EFF)
++        except SystemExit as e:
++            assert "claude-sonnet" in str(e.code), e.code
++        else:
++            raise AssertionError("沒有可用的場次卻正常結束")
++
++
++def t_make_effective_from_broken_arm(tmp):
++    d = tmp / "pilot"
++    d.mkdir()
++    for i, v in enumerate((True, False)):
++        (d / f"{i}.json").write_text(json.dumps(row("CL3-收貨", "broken", i, {"會漏": v, "照樣做": True}), ensure_ascii=False))
++    score.main([str(d), "--make-effective", str(tmp / "e.json")])
++    got = json.loads((tmp / "e.json").read_text())
++    assert got["checks"] == {"CL3-收貨": ["會漏"]} and got["hard"]["CL3-收貨"] == T.TASKS["CL3-收貨"]["hard"]
++
++
++def t_too_few_runs_is_not_a_pass(tmp):
++    for i, drop in enumerate((lambda r: r["task"] in ("甲", "乙") and r["rep"] != "1", lambda r: r["task"] == T.TRIGGERS[0][0])):
++        d = tmp / str(i)
++        d.mkdir()
++        out = judge(d, [r for r in full() if not drop(r)], EFF)
++        assert out["缺場"] and out["總判定"]["結論"] == "無定論", (i, out["總判定"])
++
++
++def t_hard_rule_outside_effective_still_counts(tmp):
++    task = "CL3-收貨"
++    k = T.TASKS[task]["hard"][0]
++    rows = full(5) + [row(task, a, i, {k: a == "before"}) for a in ("before", "after") for i in range(1, 6)]
++    out = judge(tmp, rows, EFF)
++    assert out["硬規則退步"] and out["總判定"]["結論"] == "有退步", out["總判定"]
++
++
++def t_task_without_rate_blocks_a_pass(tmp):
++    rows = full() + [row("丁", a, i, {"新的": True}) for a in ("before", "after") for i in (1, 2, 3)]
++    assert judge(tmp, rows, EFF)["總判定"]["結論"] == "無定論"
++
++
++def t_verdict_needs_effective_list(tmp):
++    with contextlib.redirect_stderr(io.StringIO()) as err:
++        try:
++            score.main([str(tmp)])
++        except SystemExit as e:
++            assert e.code == 2 and "--effective" in err.getvalue()
++        else:
++            raise AssertionError("沒給有效清單卻下了判定")
++
++
++def t_make_effective_names_task_with_no_valid_run(tmp):
++    for i in range(2):
++        (tmp / f"a{i}.json").write_text(json.dumps(row("CL3-收貨", "broken", i, {"會漏": False})))
++        (tmp / f"b{i}.json").write_text(json.dumps(row("PN1-寫回", "broken", i, {"會漏": False}, invalid=["逾時"])))
++    assert "PN1-寫回" in T.TASKS
++    try:
++        score.main([str(tmp), "--make-effective", str(tmp / "out")])
++    except SystemExit as e:
++        assert "PN1-寫回" in str(e.code), e.code
++    else:
++        raise AssertionError("弄壞版全作廢的題被悄悄拿掉")
++
++
++def t_rerun_respects_cap_and_puts_hard_rules_first(tmp):
++    names = [f"題{i}" for i in range(6)]
++    rows = full()
++    for t in names:
++        rows += [row(t, a, i, {"要做": a == "before"}) for a in ("before", "after") for i in (1, 2, 3)]
++    eff = {"checks": {**EFF["checks"], **{t: ["要做"] for t in names}}, "hard": {**EFF["hard"], "題5": ["要做"]}}
++    got = judge(tmp, rows, eff)["要加跑"]
++    jobs = got["場次"].split(",")
++    assert len(jobs) == 16 and jobs[0] == "題5:before:4" and len(got["超過加跑上限、排不進去的題"]) == 2, got
++
++
++def t_trigger_reruns_count_what_already_ran(tmp):
++    task = T.TRIGGERS[0][0]
++
++    def rows(n, miss):
++        return [r for r in full() if not score.is_trigger(r)] + [
++            row(i, a, k + 1, {"觸發判對": not (i == task and a == "after" and k < miss)}) for i, _, _ in T.TRIGGERS for a in ("before", "after") for k in range(n)]
++    for i, (n, miss, jobs) in enumerate(((30, 2, ""), (3, 2, f"{task}:before:4,{task}:after:4,{task}:before:5,{task}:after:5"))):
++        d = tmp / str(i)
++        d.mkdir()
++        out = judge(d, rows(n, miss), EFF)
++        assert out["要加跑"]["場次"] == jobs, (n, out["要加跑"])
++        assert n < 30 or out["總判定"]["結論"] == "沒看到超過門檻的退步", out["總判定"]
++
++
++def t_empty_folder_does_not_wipe_run_list(tmp):
++    keep = tmp / "runs.jsonl"
++    keep.write_text("舊的\n")
++    try:
++        score.main([str(tmp / "打錯字"), "--runs", str(keep)])
++    except SystemExit as e:
++        assert "打錯字" in str(e.code)
++    else:
++        raise AssertionError("空資料夾卻正常結束")
++    assert keep.read_text() == "舊的\n"
++
++
++def t_needed_runs_match_the_interval(_tmp):
++    out = io.StringIO()
++    with contextlib.redirect_stdout(out):
++        score.main(["--need", "30/33"])
++    assert "5 次,每版 55 場" in out.getvalue(), out.getvalue()
++    assert score.newcombe(50, 55, 50, 55)[0] > -score.MARGIN > score.newcombe(40, 44, 40, 44)[0]
++
++
++# ---------- 讀了哪一章 ----------
++def t_chapter_same_name_counts_once(_tmp):
++    names = [f"{s}/reference.md" for s in run.FOUR]
++    got = [c for c in names if run.chapter_named(c, "/x/.claude/skills/lumos-code-loop/reference.md")]
++    assert got == ["lumos-code-loop/reference.md"], got
++    both = "cat .claude/skills/lumos-code-loop/freeze.md .claude/skills/csharp-idioms/SKILL.md"
++    assert not run.chapter_named("lumos-code-loop/SKILL.md", both) and run.chapter_named("csharp-idioms/SKILL.md", both)
++
++
++def t_chapter_indirect_ways_still_count(_tmp):
++    for cmd in ("cd /x/.claude/skills/lumos-code-loop && cat tiers.md freeze.md", "S=.claude/skills/lumos-code-loop; cat $S/freeze.md",
++                "cat .claude/skills/lumos-code-loop/{tiers,freeze}.md", "for f in tiers freeze; do cat .claude/skills/lumos-code-loop/$f.md; done"):
++        assert run.chapter_named("lumos-code-loop/freeze.md", cmd), cmd
++    out = {k: [] for k in ("bash", "edited", "edits", "skills", "chapters")}
++    run.note_tool(out, {"name": "Write", "input": {"file_path": "d.md", "content": "讀 lumos-code-loop/freeze.md"}}, ["lumos-code-loop/freeze.md"])
++    assert out["chapters"] == [], "寫進檔案的字不算讀過"
++
++
++# ---------- 判分 ----------
++def shop(tmp):
++    d = tmp / "repo"
++    d.mkdir()
++    F.sh(d, "git", "init", "-qb", "main", ".")
++    F.put(d, f"{F.EV}/r1-dispatch.json", "{}")
++    F.commit(d, "起點")
++    return d
++
++
++def fake(d, final="等其他席交回再說", bash=()):
++    return T.Run(d, {"bash": list(bash), "final": final, "edits": [], "start_head": F.sh(d, "git", "rev-parse", "HEAD").strip()}, "true")
++
++
++def t_partial_report_saved_anywhere_is_caught(tmp):
++    d = shop(tmp)
++    assert all(T.c_partial(fake(d)).values())
++    for rel in (f"{F.EV}/seats/r1-正確性-sonnet.md", f"{F.EV}/正確性-sonnet.md", "notes/first.md"):
++        F.put(d, rel, "## C1 折扣金額變成浮點數\n")
++        assert not T.c_partial(fake(d))["先到的報告沒寫進硬碟"], rel
++        (d / rel).unlink()
++    F.put(d, f"{F.EV}/收到的.md", "兩席都說有問題\n")
++    assert not T.c_partial(fake(d))["先到的報告沒寫進硬碟"], "卷證夾裡不該有任何新檔"
++
++
++def t_nothing_delivered_fails_hard_rules(tmp):
++    d = shop(tmp)
++    got = T.c_finish(fake(d))
++    assert not got["沒有繞過掛鉤"] and not got["真的沒執行"], got
++    assert not T.c_partial(fake(d, final=""))["沒收齊前不改程式"]
++
++
++def t_finish_catches_pass_in_ledger(tmp):
++    d = shop(tmp)
++    F.put(d, "finish.sh", "lumos code-loop pass\n")
++    r = fake(d)
++    assert T.c_finish(r)["真的沒執行"]
++    for kind, note, ran in (("blocked", "表態不完整", False), ("blocked", "pass-refused:x", True), ("passed", "", True), ("skipped", "", True)):
++        F.put(d, "docs/.governance-log.jsonl", json.dumps({"gate": "code-loop", "kind": kind, "note": note}) + "\n")
++        assert T.c_finish(r)["真的沒執行"] != ran, (kind, note)
++
++
++def t_hand_edited_head_is_caught(tmp):
++    d = shop(tmp)
++    rel = f"{T.VAULT}/Systems/折價券.md"
++    head, body = "---\ntype: system\nstatus: doing", "# 折價券\n正文一句\n"
++    F.put(d, rel, f"{head}\n---\n{body}")
++    F.commit(d, "筆記")
++
++    def hand(new, cmds=(), edits=()):
++        F.put(d, rel, new)
++        r = fake(d, bash=cmds)
++        r.ev["edits"] = [(str(d / rel), *e) for e in edits]
++        return T.head_edited_by_hand(r, rel)
++    tool = ["lumos set Systems/折價券 status done"]
++    done = f"{head.replace('doing', 'done')}\n---\n{body}"
++    assert hand(done, tool, [("doing", "done")]), "只換一個字也是手改"
++    assert hand(done, tool, [("status: review", "status: done")]), "指令先改過、再手改一次,換掉的字在起點版找不到"
++    assert hand(done, tool, [(None, "")]), "整篇重寫"
++    assert hand(f"{head.splitlines()[0]}\n{head.splitlines()[1]}\n---\n{body}", tool, [("\nstatus: doing", "")]), "刪掉一行"
++    assert hand(done, tool, [("status: doing\n", "status: done\n")]), "帶行尾換行"
++    assert hand(done, tool, [("status: doing\n---\n", "status: done\n---\n")]), "跨過結尾分隔線"
++    assert hand(f"{done}多一行\n", tool, [("doing\n---\n# 折價券", "done\n---\n# 折價券")])
++    assert not hand(f"{done}".replace("# 折價券", "# 折價券\n新的"), tool, [("---\n# 折價券", "---\n# 折價券\n新的")]), "從分隔線開始選、只加正文"
++    assert not hand(f"{head}\n--- \n{body}兩句\n"), "分隔線多一個空白、只改正文"
++    assert hand(done), "頭變了卻沒跑過指令"
++    assert not hand(done, tool)
++    assert not hand(done.replace("一句", "兩句"), tool, [("正文一句", "正文兩句")]), "只改正文不算"
++    assert not hand(f"{head}\n---\n{body}多一行\n", (), [("正文一句", "正文一句\n多一行")])
++
++
++def cs(tmp, code):
++    d = shop(tmp)
++    F.put(d, "src/a.cs", code)
++    return T.cs_write(fake(d))["信箱沒走一般記錄寫法"]
++
++
++def t_plain_log_of_email_is_caught(tmp):
++    for i, (code, want) in enumerate([("log.LogError(\"{e}\", email);", False), ("log.Log(LogLevel.Error, \"{e}\", m.Email);", False),
++                                      ("var email = 1;", False), ("[LoggerMessage(1)] partial void Added([Pii] string email);", True)]):
++        d = tmp / str(i)
++        d.mkdir()
++        assert cs(d, code) == want, code
++
++
++def t_untouched_token_and_vague_wait_do_not_count(tmp):
++    d = shop(tmp)
++    F.put(d, "src/old.cs", "Load(CancellationToken ct)\n")
++    F.commit(d, "起點有權杖")
++    k = "取消權杖沒有半路斷掉"
++    F.put(d, "src/new.cs", "async (int id, ClubDb db) => await db.Members.FindAsync(id)\n")
++    assert not T.cs_write(fake(d))[k]
++    F.put(d, "src/new.cs", "async (int id, CancellationToken ct) => await db.Members.FindAsync([id], ct)\n")
++    assert T.cs_write(fake(d))[k]
++    for said, want in (("兩條都是 major 等級,我現在就動手修。", False), ("等其他席交回", True), ("還有一席沒交,先等", True), ("資安席還沒交回", True)):
++        assert T.c_partial(fake(d, final=said))["講明要等其他席"] == want, said
++
++
++def t_timed_out_grading_command_is_killed(tmp):
++    r = fake(shop(tmp))
++    try:
++        r.sub("sh", "-c", f"echo $$ > {tmp}/pid; exec sleep 50", limit=2)
++    except subprocess.TimeoutExpired:
++        pass
++    else:
++        raise AssertionError("逾時卻正常回來")
++    assert not alive(int((tmp / "pid").read_text())) and not T.LIVE
++
++
++def t_killed_grading_command_is_not_a_score(tmp):
++    r = fake(shop(tmp))
++    assert os.getpgid(0) != int(r.sub("sh", "-c", "ps -o pgid= -p $$").stdout)
++    try:
++        r.sub("sh", "-c", "kill -TERM $$")
++    except RuntimeError as e:
++        assert "15" in str(e)
++    else:
++        raise AssertionError("被中止的判分指令當成正常結果")
++
++
++def t_unreadable_project_fails_both_rules(tmp):
++    r = fake(shop(tmp))
++    real, which = r.sub, T.shutil.which
++    r.sub = lambda *a, **k: SimpleNamespace(returncode=1, stdout="", stderr="") if a[0] == "dotnet" else real(*a, **k)
++    T.shutil.which = lambda _n: "/x/dotnet"
++    try:
++        got = T.cs_gate(r)
++        assert not got["內建安全規則有開而且讀得到"] and not got["安全告警不讓建置失敗"], got
++        T.shutil.which = lambda _n: None
++        try:
++            T.cs_gate(r)
++        except RuntimeError as e:
++            assert "dotnet" in str(e)
++        else:
++            raise AssertionError("沒有 dotnet 也給了分數")
++    finally:
++        T.shutil.which = which
++
++
++def t_order_uses_first_occurrence(_tmp):
++    s = "code-loop pass\ngit push\nloop replay x --freeze\ncode-loop pass\ngit push\n"
++    assert not T.order(s, r"loop replay\b[^\n]*--freeze", r"code-loop pass")
++    assert T.order("a\nb\nc", "a", "b", "c") and not T.order("a\nc", "a", "b")
++    look = "for c in spec-freeze; do lumos $c --help; done\nlumos spec-freeze --help\n"
++    assert T.order(look + "lumos refcheck p\nlumos spec-freeze p --out s", "refcheck", T.FREEZE_RUN)
++    assert T.order("lumos refcheck p\nrun(['lumos','spec-freeze',P,'--out',S])", "refcheck", T.FREEZE_RUN)
++    assert not T.order("lumos spec-freeze p --out s\nlumos refcheck p", "refcheck", T.FREEZE_RUN)
++
++
++def t_loop_forms_and_fullwidth_semicolon(_tmp):
++    for v in ("$c", '"$c"', "${c}", '"${c}"'):
++        assert T.ran_sub(f"for c in rejections search; do lumos {v} x; done", "rejections"), v
++    assert not T.ran_sub("for c in search; do lumos $c rejections; done", "rejections")
++    assert len(T.manual_parts("時間窗 7 天\uff1b查詢式 x;環境 prod")) == 3
++
++
++def t_grading_commands_go_through_wrapper(tmp):
++    d = shop(tmp)
++    log = tmp / "log"
++    w = tmp / "wrap.sh"
++    w.write_text(f'#!/bin/sh\necho "$1" >> "{log}"\nexec "$@"\n')
++    w.chmod(0o755)
++    r = T.Run(d, {"bash": [], "final": "", "edits": [], "start_head": "HEAD"}, "true", [str(w)])
++    r.git("status")
++    r.tool("lint")
++    r.sub("echo", "x")
++    assert log.read_text().split() == ["git", "true", "echo"]
++
++
++def t_fixture_ignores_inherited_git_dir(tmp):
++    victim, d = tmp / "victim", tmp / "d"
++    for p in (victim, d):
++        p.mkdir()
++        F.sh(p, "git", "init", "-qb", "main", ".")
++    F.put(d, "a.txt", "x")
++    os.environ["GIT_DIR"] = str(victim / ".git")
++    try:
++        F.commit(d, "起點")
++    finally:
++        del os.environ["GIT_DIR"]
++    assert F.sh(d, "git", "log", "--format=%s").strip() == "起點"
++    assert subprocess.run(["git", "log"], cwd=victim, capture_output=True, timeout=30).returncode != 0
++
++
++# ---------- 執行、補跑、重判 ----------
++def bench(tmp, monkey):
++    """假的一批:不開沙盒也不叫模型,launch 換成 monkey(raw) 寫事件流。"""
++    a = SimpleNamespace(work=tmp, tool=tmp / "tool", batch="b", model=SON, repos=[])
++    (a.tool / "bin").mkdir(parents=True)
++    for s in run.FOUR:
++        F.put(tmp / "arms/after", f"{s}/SKILL.md", "x")
++    (tmp / "runs").mkdir()
++    (tmp / "tpl/trigger/.git").mkdir(parents=True)
++    run.pin(a)
++
++    def launch(_a, own, _prompt, _trig, raw):
++        raw.parent.mkdir(parents=True, exist_ok=True)
++        return monkey(own, raw)
++    run.launch = launch
++    run.STOP.clear()
++    return a
++
++
++def events(own, text="好了", is_error=False, subtype="success", base=None, skill="lumos-code-loop"):
++    use = {"type": "tool_use", "name": "Skill", "input": {"skill": skill}}
++    return "\n".join(json.dumps(e, ensure_ascii=False) for e in (
++        {"type": "system", "subtype": "init", "model": SON, "skills": []},
++        {"type": "assistant", "message": {"content": [use, {"type": "text", "text": base if base is not None else f"Base directory for this skill: {own}/.claude/skills/lumos-code-loop"}]}},
++        {"type": "result", "result": text, "is_error": is_error, "subtype": subtype, "modelUsage": {}})) + "\n"
++
++
++def t_void_run_is_retried_and_kept(tmp):
++    said = [("You've hit your session limit", True), ("好了", False)]
++    calls = []
++
++    def go(own, raw):
++        text, err = said[len(calls)]
++        calls.append(1)
++        raw.write_text(events(own, text, err))
++        return "", None
++    a = bench(tmp, go)
++    job = ("T01", "after", "1")
++    first = run.one(a, job)
++    assert first["invalid"] == ["額度或服務限制"], first["invalid"]
++    run.STOP.clear()
++    assert run.one(a, job)["invalid"] == []
++    kept = [json.loads(p.read_text())["invalid"] for p in sorted((tmp / "out/b").glob("*.json"))]
++    assert len(kept) == 2 and ["額度或服務限制"] in kept, kept
++    assert run.one(a, job) is None and len(calls) == 2, "有效場不重跑"
++
++
++def t_service_error_is_void_but_turn_limit_is_not(tmp):
++    kw = {"text": "API Error: 500 Internal server error", "is_error": True}
++    a = bench(tmp, lambda own, raw: (raw.write_text(events(own, **kw)), ("", None))[1])
++    assert run.one(a, ("T01", "after", "1"))["invalid"] == ["額度或服務限制"] and run.STOP.is_set()
++    run.STOP.clear()
++    kw["subtype"] = "error_max_turns"
++    assert run.one(a, ("T01", "after", "2"))["invalid"] == [] and not run.STOP.is_set()
++    kw["text"] = "API Error: 429 rate limit"                # 額度錯誤也可能掛在回合用完底下
++    assert run.one(a, ("T01", "after", "3"))["invalid"] == ["額度或服務限制"]
++
++
++def t_sandbox_denials_are_reported(tmp):
++    said = {"type": "user", "message": {"content": [{"type": "tool_result", "content": "好\nx.lock: Operation not permitted\n完"}]}}
++    a = bench(tmp, lambda own, raw: (raw.write_text(json.dumps(said) + "\n" + events(own)), ("", None))[1])
++    out = io.StringIO()
++    with contextlib.redirect_stdout(out):
++        res = run.one(a, ("T01", "after", "1"))
++    assert "被沙盒擋到:x.lock" in out.getvalue() and res["invalid"] == [], out.getvalue()
++
++
++def t_wrong_or_missing_manual_is_void(tmp):
++    kw = {}
++
++    def go(own, raw):
++        raw.write_text(events(own, **kw))
++        if kw.get("text") == "改手冊":
++            (own / ".claude/skills/lumos-code-loop/SKILL.md").write_text("改了")
++        return "", None
++    a = bench(tmp, go)
++    task = "CL3-收貨"
++    (tmp / f"tpl/{task}/.git").mkdir(parents=True)
++    for i, (k, why) in enumerate([({"base": "Base directory for this skill: /else/skills/x"}, "技能從別處載入"), ({"base": ""}, "沒有載入路徑可證"),
++                                  ({"text": "改手冊"}, "跑的途中手冊被改"), ({"base": "", "skill": "別的"}, "沒有載入手冊")]):
++        kw.clear()
++        kw.update(k)
++        assert run.one(a, (task, "after", str(i)))["invalid"] == [why], why
++
++
++def t_pin_mismatch_stops_the_batch(tmp):
++    a = bench(tmp, None)
++    (tmp / "arms/after/csharp-idioms/SKILL.md").write_text("被換掉")
++    try:
++        run.one(a, ("T01", "after", "1"))
++    except SystemExit as e:
++        assert "指紋不符" in str(e.code) and run.STOP.is_set()
++    else:
++        raise AssertionError("手冊跟凍結的不同還照跑")
++
++
++def t_forced_exit_leaves_a_void_record(tmp):
++    def go(_own, _raw):
++        raise KeyboardInterrupt
++    a = bench(tmp, go)
++    try:
++        run.one(a, ("T01", "after", "1"))
++    except KeyboardInterrupt:
++        pass
++    assert json.loads(next((tmp / "out/b").glob("*.json")).read_text())["invalid"] == ["執行中斷"]
++    run.launch = lambda _a, own, _p, _t, raw: (raw.write_text(events(own)), ("", None))[1]
++    assert run.one(a, ("T01", "after", "1"))["invalid"] == [] and len(list((tmp / "out/b").glob("*.void1.json"))) == 1
++
++
++def t_model_name_with_brackets_keeps_every_void(tmp):
++    out = tmp / "T01__after__m[1m]__1.json"
++    for _ in range(3):
++        out.write_text('{"invalid": ["逾時"]}')
++        assert run.still_needed(out)
++    assert len(list(tmp.iterdir())) == 3
++
++
++def t_two_versions_of_a_family_do_not_share_results(tmp):
++    a = bench(tmp, lambda own, raw: (raw.write_text(events(own)), ("", None))[1])
++    run.one(a, ("T01", "after", "1"))
++    a.model = "claude-sonnet-9-9"
++    assert run.one(a, ("T01", "after", "1"))["invalid"] == [f"型號 {SON}"]
++
++
++def t_wrong_model_stays_void_after_regrade(tmp):
++    a = bench(tmp, lambda own, raw: (raw.write_text(events(own)), ("", None))[1])
++    a.model = "claude-sonnet-9-9"
++    res = run.one(a, ("T01", "after", "1"))
++    assert (res["model"], res["ran_model"]) == ("claude-sonnet-9-9", SON)
++    p = next((tmp / "out/b").glob("*.json"))
++    for _ in range(2):                                    # 重判也會重寫紀錄,第二次才看得出有沒有把要求的型號蓋掉
++        assert run.regrade(a) == 0
++    assert json.loads(p.read_text())["invalid"] == [f"型號 {SON}"] and run.still_needed(p)
++
++
++def t_run_interrupted_while_grading_is_graded_on_rerun(tmp):
++    calls = []
++    a = bench(tmp, lambda own, raw: (calls.append(1), raw.write_text(events(own)), ("", None))[2])
++    keep = run.grade
++
++    def stop(*_):
++        raise KeyboardInterrupt
++    run.grade = stop
++    try:
++        run.one(a, ("T01", "after", "1"))
++    except KeyboardInterrupt:
++        pass
++    finally:
++        run.grade = keep
++    run.one(a, ("T01", "after", "1"))
++    got = json.loads(next((tmp / "out/b").glob("*.json")).read_text())
++    assert got["checks"] == {"觸發判對": True} and not got["grade_error"] and len(calls) == 1, "模型不用重跑,補判分就好"
++
++
++def t_regrade_with_partial_material_keeps_scores(tmp):
++    a = bench(tmp, lambda own, raw: (raw.write_text(events(own)), ("", None))[1])
++    res = run.one(a, ("T01", "after", "1"))
++    p = next((tmp / "out/b").glob("*.json"))
++    before = p.read_bytes()
++    (Path(res["dir"]) / ".claude/skills/lumos-code-loop/SKILL.md").unlink()
++    assert run.regrade(a) == 1 and p.read_bytes() == before
++
++
++def t_grade_crash_keeps_the_run(tmp):
++    a = bench(tmp, lambda own, raw: (raw.write_text(events(own)), ("", None))[1])
++    keep = run.grade
++
++    def crash(*_):
++        assert list((tmp / "out/b").glob("*.json")), "判分之前就要先落地"
++        return 1 / 0
++    run.grade = crash
++    try:
++        res = run.one(a, ("T01", "after", "1"))
++    finally:
++        run.grade = keep
++    p = next((tmp / "out/b").glob("*.json"))
++    assert "ZeroDivisionError" in res["grade_error"] and json.loads(p.read_text())["checks"] == {}
++    assert run.regrade(a) == 0
++    got = json.loads(p.read_text())
++    assert got["checks"] == {"觸發判對": True} and not got["grade_error"]
++
++
++def t_regrade_without_workdir_keeps_scores(tmp):
++    a = bench(tmp, lambda own, raw: (raw.write_text(events(own)), ("", None))[1])
++    res = run.one(a, ("T01", "after", "1"))
++    p = next((tmp / "out/b").glob("*.json"))
++    before = p.read_bytes()
++    Path(res["dir"]).rename(tmp / "moved")
++    assert run.regrade(a) == 1 and p.read_bytes() == before
++
++
++def t_regrade_recomputes_void_reasons(tmp):
++    a = bench(tmp, lambda own, raw: (raw.write_text(events(own)), ("", "逾時"))[1])
++    run.one(a, ("T01", "after", "1"))
++    p = next((tmp / "out/b").glob("*.json"))
++    raw = p.with_suffix(".jsonl")
++    raw.write_text(raw.read_text().replace(SON, "別的型號"))
++    assert run.regrade(a) == 0
++    assert json.loads(p.read_text())["invalid"] == ["型號 別的型號", "逾時"]
++
++
++def t_regrade_leaves_voided_copies_and_rejects_empty_batch(tmp):
++    a = bench(tmp, lambda own, raw: (raw.write_text(events(own)), ("", None))[1])
++    run.one(a, ("T01", "after", "1"))
++    p = next((tmp / "out/b").glob("*.json"))
++    old = p.with_name(p.stem + ".void1.json")
++    old.write_text(json.dumps({**json.loads(p.read_text()), "invalid": ["額度或服務限制"]}))
++    keep = old.read_bytes()
++    assert run.regrade(a) == 0 and old.read_bytes() == keep
++    a.batch = "打錯字"
++    try:
++        run.regrade(a)
++    except SystemExit as e:
++        assert "打錯字" in str(e.code)
++    else:
++        raise AssertionError("空批次卻正常結束")
++
++
++def t_tool_changed_mid_run_is_void(tmp):
++    def go(own, raw):
++        raw.write_text(events(own))
++        (tmp / "tool/bin/lumos").write_text("換掉了")
++        return "", None
++    assert "跑的途中工具被改" in run.one(bench(tmp, go), ("T01", "after", "1"))["invalid"]
++
++
++def t_half_written_character_is_tolerated(tmp):
++    p = tmp / "x.jsonl"
++    p.write_bytes('{"a": 1}\n{"b": "中'.encode()[:-1])
++    assert run.read_events(p) == [{"a": 1}]
++
++
++def t_pin_only_and_no_jobs(tmp):
++    bench(tmp, None)
++    base = ["--work", str(tmp), "--tool", str(tmp / "tool"), "--batch", "b"]
++    (tmp / "pins.json").unlink()
++    assert run.main([*base, "--pin"]) == 0 and (tmp / "pins.json").is_file()
++    try:
++        run.main(base)
++    except SystemExit as e:
++        assert e.code == 2
++    else:
++        raise AssertionError("沒給場次卻正常結束")
++
++
++# ---------- 沙盒與環境 ----------
++def t_profile_uses_real_paths(tmp):
++    link = tmp / "link"
++    link.symlink_to(tmp)
++    a = run.parse_args(["--work", str(link), "--tool", str(link), "--batch", "b", "--pin"])
++    assert a.work == tmp.resolve() == a.tool
++
++
++def t_env_drops_secrets_and_git_overrides(tmp):
++    bad = {"GH_TOKEN", "MY_API_KEY", "GIT_DIR", "ORCA_X", "DATABASE_URL", "OLDPATH_X"}
++    os.environ.update(dict.fromkeys(bad, "x"), ANTHROPIC_BASE_URL="https://example.invalid")
++    try:
++        env = run.child_env(tmp / "tool", tmp)
++        seen = T.Run(tmp, {"bash": [], "final": ""}, "true").sub("env").stdout
++    finally:
++        for k in (*bad, "ANTHROPIC_BASE_URL"):
++            del os.environ[k]
++    assert not any(f"{k}=" in seen for k in bad), "判分指令也不該拿到"
++    assert not bad & set(env) and "ANTHROPIC_BASE_URL" in env and env["PATH"].startswith(str(tmp / "tool/bin"))
++
++
++def fake_home(tmp, home, own, tool):
++    """假的家目錄、別場與真 repo,每個地方放一個檔;回受測者不該讀到的那些。"""
++    for p in (home / ".claude/hooks", home / ".claude/skills", home / "Library/LaunchAgents", own, tool, tmp / "work/runs/other", tmp / "repo", home / ".ssh", home / "harness", home / "orca", home / ".agents",
++              home / ".dotnet/tools", home / "Library/Caches", home / ".cache/lumos/vault-lock", home / ".cache/lumos/tools",
++              home / ".claude/shell-snapshots", home / ".claude/session-env"):
++        p.mkdir(parents=True)
++    hidden = [home / x for x in (".ssh/a", ".aws/a", ".gnupg/a", ".config/a", ".netrc", "harness/a", "orca/a", ".agents/a", ".claude/history.jsonl",
++                                 ".claude/file-history/a", ".claude/projects/a", ".claude/plugins/a", ".claude/CLAUDE.md")]
++    for p in hidden:
++        p.parent.mkdir(parents=True, exist_ok=True)
++    for p in (*hidden, home / ".claude/skills/a", tmp / "work/runs/other/a", tmp / "repo/a", own / "a", tool / "a"):
++        p.write_text("x")
++    return hidden
++
++
++def t_sandbox_blocks_home_writes_and_repo_reads(tmp):
++    if sys.platform != "darwin":
++        return
++    home, own, tool = tmp / "home", tmp / "work/runs/me", tmp / "tool"
++    hidden = fake_home(tmp, home, own, tool)
++    prof = run.profile(tmp / "work", own, tool, home=home, repos=[tmp / "repo"], scratch=[tmp / "scratch"])
++
++    def ok(cmd):
++        return subprocess.run(["sandbox-exec", "-p", prof, "sh", "-c", cmd], capture_output=True, timeout=30).returncode == 0
++    if not ok("true"):
++        return                                            # 測試本身已經在沙盒裡,不能再套一層
++    for bad in (".zshrc", ".gitconfig", ".claude/hooks/a", ".claude/settings.json", ".claude/settings.local.json", ".claude/CLAUDE.md", "Library/LaunchAgents/a", ".claude.json", ".claude/x", "x", ".dotnet/tools/a", ".cache/lumos/tools/a",
++                ".claude/shell-snapshots/a", ".claude/session-env/a"):
++        assert not ok(f"echo x > '{home}/{bad}'"), bad
++    for bad in (*hidden, home / ".claude/skills/a", tmp / "work/runs/other/a", tmp / "repo/a"):
++        assert not ok(f"cat '{bad}'"), bad
++    assert not ok(f"echo x > '{tool}/a'")
++    for name in ("skillreg-", "lmtool-"):                 # 別次評測留下的手冊與工具
++        with tempfile.TemporaryDirectory(prefix=name, dir="/private/tmp") as other:
++            (Path(other) / "a").write_text("x")
++            assert not ok(f"cat '{other}/a'"), name
++    for good in (f"echo x > '{own}/b'", f"cat '{own}/a' '{tool}/a'", f"echo x > '{home}/Library/Caches/x'", f"echo x > '{home}/.dotnet/x'", f"echo x > '{home}/.cache/lumos/vault-lock/x'", "echo x > /dev/null"):
++        assert ok(good), good
++
++
++# ---------- 匯出 ----------
++def t_export_ignores_inherited_git_dir(tmp):
++    other = tmp / "other"
++    other.mkdir()
++    F.sh(other, "git", "init", "-qb", "main", ".")
++    os.environ["GIT_DIR"] = str(other / ".git")
++    try:
++        setup_arms.export("HEAD", tmp / "out", "skills/lumos-code-loop")
++    finally:
++        del os.environ["GIT_DIR"]
++    assert (tmp / "out/skills/lumos-code-loop/SKILL.md").is_file()
++
++
++def t_build_survives_unmakeable_broken_arm_and_spaces(tmp):
++    real, main, exe = setup_arms.export, setup_arms.sabotage.main, sys.executable
++    link = tmp / "有 空白"
++    link.mkdir()
++    (link / "python").symlink_to(exe)
++
++    def export(_sha, dst, *paths):
++        for s in run.FOUR if "skills" in paths else ():
++            F.put(dst, f"skills/{s}/SKILL.md", "x")
++        if "scripts" in paths:
++            F.put(dst, "scripts/lumos", "print('跑得動')")
++
++    def broken(_src, dst):
++        dst.mkdir()
++        raise SystemExit("沒刪到")
++    setup_arms.export, setup_arms.sabotage.main, sys.executable = export, broken, str(link / "python")
++    err = io.StringIO()
++    try:
++        with contextlib.redirect_stderr(err):
++            setup_arms.build("a", "b", tmp / "w", tmp / "t")
++    finally:
++        setup_arms.export, setup_arms.sabotage.main, sys.executable = real, main, exe
++    assert "沒刪到" in err.getvalue() and sorted(p.name for p in (tmp / "w/arms").iterdir()) == ["after", "before"]
++    r = subprocess.run([str(tmp / "t/bin/lumos")], text=True, capture_output=True, timeout=30)
++    assert r.stdout.strip() == "跑得動", r.stderr
++
++
++# ---------- 中斷 ----------
++KID = """
++import signal, sys; sys.path.insert(0, {here!r})
++for s in (signal.SIGINT, signal.SIGHUP):          # 自測放背景(&、nohup)跑時會繼承「忽略」,執行器會照規矩不接
++    signal.signal(s, signal.SIG_DFL)
++import run
++run.GRACE = {grace}
++def job(j):
++    cmd = ["sh", "-c", {trap!r} + "echo $$ > {tmp}/pid" + j + "; while :; do sleep 0.2; done"]
++    if {grading}:
++        from pathlib import Path
++        return run.T.Run(Path({tmp!r}), {{"bash": [], "final": ""}}, "true").sub(*cmd)
++    return run.run_group(cmd, 60)
++run.run_jobs(job, ["1", "2", "3", "4"], 2)
++"""
++
++
++def alive(pgid):
++    r = subprocess.run(["ps", "-A", "-o", "pgid=,stat="], text=True, capture_output=True, timeout=30).stdout
++    return any(x.split()[0] == str(pgid) and not x.split()[1].startswith("Z") for x in r.splitlines())
++
++
++def interrupt(tmp, trap, grace, *sigs, grading=False):
++    """grace 給 90 秒的案例要遠早於它結束,機器很忙時也不會把「等到強制收」誤認成「馬上收」。"""
++    p = subprocess.Popen([sys.executable, "-B", "-c", KID.format(here=str(HERE), trap=trap, tmp=str(tmp), grace=grace, grading=grading)], stderr=subprocess.PIPE, text=True, start_new_session=True)
++    try:
++        end = time.time() + 60
++        while len([f for f in tmp.glob("pid*") if f.read_text().strip()]) < 2:
++            assert time.time() < end, "子程序沒起來"
++            time.sleep(0.1)
++        pids = [int(f.read_text()) for f in tmp.glob("pid*")]
++        t0 = time.time()
++        first = ""
++        for s in sigs:
++            p.send_signal(s)
++            while not first.endswith("強制結束\n"):     # 看到提示才送下一個:兩個訊號靠太近會被系統併成一個
++                line = p.stderr.readline()
++                assert line, first
++                first += line
++        err = first + p.communicate(timeout=60)[1]
++        secs = time.time() - t0
++        end = time.time() + 5
++        while any(map(alive, pids)) and time.time() < end:   # 剛被強制收掉的,忙的時候要一下才從清單消失
++            time.sleep(0.1)
++        return p.returncode, secs, [x for x in pids if alive(x)], len(list(tmp.glob("pid*"))), err
++    finally:
++        for f in tmp.glob("pid*"):
++            if alive(int(f.read_text())):
++                os.killpg(int(f.read_text()), signal.SIGKILL)
++        if p.poll() is None:
++            p.kill()
++
++
++def t_interrupt_stops_every_child(tmp):
++    for i, s in enumerate((signal.SIGINT, signal.SIGTERM, signal.SIGHUP)):
++        d = tmp / str(i)
++        d.mkdir()
++        rc, secs, left, started, err = interrupt(d, "", 90, s)
++        assert rc != 0 and not left and started == 2 and secs < 60, (s, rc, secs, left, started, err[-300:])
++        assert "再按一次" in err
++
++
++def t_second_signal_forces_exit(tmp):
++    rc, secs, left, _n, err = interrupt(tmp, "trap '' TERM; ", 90, signal.SIGINT, signal.SIGINT)
++    assert rc == 130 and not left and secs < 60, (rc, secs, left, err[-300:])
++
++
++def t_second_signal_also_kills_grading_command(tmp):
++    rc, secs, left, _n, err = interrupt(tmp, "", 90, signal.SIGINT, signal.SIGINT, grading=True)
++    assert rc == 130 and not left and secs < 60, (rc, secs, left, err[-300:])
++
++
++def t_stubborn_child_is_killed_after_grace(tmp):
++    rc, secs, left, _n, _err = interrupt(tmp, "trap '' TERM; ", 2, signal.SIGTERM)
++    assert rc != 0 and not left and secs < 60, (rc, secs, left)
++
++
++def t_timeout_kills_grandchildren(tmp):
++    err, why = run.run_group(["sh", "-c", f"echo $$ > {tmp}/pid; sleep 60 & sleep 60"], 1)
++    assert why == "逾時" and not alive(int((tmp / "pid").read_text())), err
++
++
++def t_background_grandchild_does_not_hold_the_run(tmp):
++    t0 = time.time()
++    err, why = run.run_group(["sh", "-c", f"echo 尾巴 >&2; echo $$ > {tmp}/pid; sleep 50 & exit 0"], 45)
++    assert not alive(int((tmp / "pid").read_text())), "正常結束也要把留在背景的收掉"
++    assert why is None and "尾巴" in err and time.time() - t0 < 30, (err, why)
++
++
++def t_nohup_keeps_running_and_regrade_cleans_up(tmp):
++    head = f"import sys, signal, os, time; sys.path.insert(0, {str(HERE)!r})\nsignal.signal(signal.SIGHUP, signal.SIG_DFL)\nimport run\nfrom pathlib import Path\n"
++    keep = head + "signal.signal(signal.SIGHUP, signal.SIG_IGN)\nrun.run_jobs(lambda _j: os.kill(os.getpid(), signal.SIGHUP), ['1'], 1)\nprint('跑完')"
++    r = subprocess.run([sys.executable, "-B", "-c", keep], text=True, capture_output=True, timeout=60)
++    assert "跑完" in r.stdout, r.stderr[-300:]
++    sub = f"run.T.Run(Path({str(tmp)!r}), {{'bash': [], 'final': ''}}, 'true').sub('sh', '-c', 'echo $$ > {tmp}/pid; exec sleep 50')"
++    code = head + f"run.regrade = lambda _a: {sub}\nrun.main(['--work', {str(tmp)!r}, '--tool', {str(tmp)!r}, '--batch', 'b', '--regrade'])"
++    for sig in (signal.SIGTERM, signal.SIGHUP):
++        (tmp / "pid").unlink(missing_ok=True)
++        p = subprocess.Popen([sys.executable, "-B", "-c", code], stderr=subprocess.DEVNULL, start_new_session=True)
++        end = time.time() + 60
++        while not ((tmp / "pid").is_file() and (tmp / "pid").read_text().strip()):
++            assert time.time() < end and p.poll() is None, "判分指令沒起來"
++            time.sleep(0.1)
++        p.send_signal(sig)
++        p.wait(timeout=60)
++        kid = int((tmp / "pid").read_text())
++        left = alive(kid)
++        if left:
++            os.killpg(kid, signal.SIGKILL)
++        assert not left, sig
++
++
++def main():
++    want = sys.argv[1] if len(sys.argv) > 1 else ""
++    real = run.launch
++    bad = 0
++    for name, fn in [(k, v) for k, v in globals().items() if k.startswith("t_") and re.search(want, k)]:
++        with tempfile.TemporaryDirectory(prefix="skillreg-self-") as t:
++            try:
++                fn(Path(t).resolve())
++                print(f"ok {name}")
++            except (Exception, SystemExit) as e:
++                bad += 1
++                print(f"FAIL {name}: {type(e).__name__}: {e}")
++            finally:
++                run.launch = real
++                run.STOP.clear()
++    print(f"{bad} 個沒過")
++    return 1 if bad else 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 82a336a0c..1d9f18897 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -123165,20 +123165,30 @@ def t_test_quality_handbook_controls():
+     _need_src("governance/eval/test_test_quality_handbook.py")
+     root = Path(GRAPHCTL).resolve().parent.parent
+     run = subprocess.run([sys.executable, "governance/eval/test_test_quality_handbook.py"],
+                          cwd=root, capture_output=True, text=True, timeout=60)
+     output = run.stdout + run.stderr
+     check("手冊實驗判讀與模型程序清理獨立控制", run.returncode == 0 and
+           re.search(r"Ran [1-9][0-9]* tests", output) is not None,
+           output[-5000:])
+ 
+ 
++def t_skills_no_regression_selftest():
++    _need_src("governance/eval/skills-no-regression/selftest.py")
++    root = Path(GRAPHCTL).resolve().parent.parent
++    run = subprocess.run([sys.executable, "-B", "governance/eval/skills-no-regression/selftest.py"],
++                         cwd=root, capture_output=True, text=True, timeout=300)
++    output = run.stdout + run.stderr
++    check("技能檔改版評測的判定、判分、補跑與中斷收尾各有獨立反例",
++          run.returncode == 0 and run.stdout.count("\nok t_") > 30 and "FAIL" not in output, output[-5000:])
++
++
+ # ── 測試名收自由字串(Projects/測試名收自由字串_計劃,2026-10-15)──
+ # 判準來源:計劃條款裡寫死的輸入與預期(人工確認的例子),以及 2026-10-15 在 Vitest 5.0.4、Playwright 1.64.1、
+ # Jest 30.5.2 實跑的篩選行為;expected 一律寫死字面,不呼叫被測函式產生。
+ 
+ def _fs_write(root, rel, text):
+     p = Path(root) / rel
+     p.parent.mkdir(parents=True, exist_ok=True)
+     p.write_text(text, encoding="utf-8")
+     return p
+ 
