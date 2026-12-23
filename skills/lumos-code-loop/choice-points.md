@@ -10,7 +10,7 @@ Kotlin 專案、或明寫 `csharp-xunit` 測試平台的 C# 專案,改到 `.kt`�
 
 ②`lumos choice-kill` 批次跑碰到的進行中計劃綁的測試、逐筆記治理帳(放背景跑;Gradle 單元測試任務預設先用一次合併呼叫確認「全部存活」,有失敗或不乾淨照逐支跑,`--no-merge` 或 `LUMOS_SKIP_CHOICE_MERGE=1` 關掉;合併判的存活在 choice-points 印「存活(合併快篩判)」,懷疑時逐行 `lumos choice-kill --no-merge --only <檔>:<行>` 重判,已放行的行要先撤放行,[[Projects/選擇點變異加速_計劃]])
 
-③存活先判讀分層(四步,[[Projects/選擇點存活回指條款_計劃]]):`lumos choice-layer --template` 出材料 → 派**全新代理**只看材料判(派工詞只放材料與作答格式,不放結論;拿不準歸第 1 層)→ `lumos choice-layer <結果.json> --list <編號>` 記下(逐筆收,只退不合的那幾筆)→ 看 `lumos choice-points` 的〈要人處理的〉照層處置([[Projects/選擇點減輕人工負擔_計劃]]):第 1 層規格沒寫、是 AI 自己選的,要問人(一次先問前 5 題,其餘標「還沒有人確認」,不是已處理)、
+③存活先判讀分層(四步,[[Projects/選擇點存活回指條款_計劃]]):`lumos choice-layer --template` 出材料 → 派**全新代理**只看材料判(派工詞只放材料與作答格式,不放結論;拿不準歸第 1 層)→ `lumos choice-layer <結果.json> --list <編號>` 記下(逐筆收,只退不合的那幾筆)→ 看 `lumos choice-points` 的〈要人處理的〉照層處置([[Projects/選擇點減輕人工負擔_計劃]]):第 1 層規格沒寫、是 AI 自己選的,要問人(一次先問前 5 題,其餘標「還沒有人確認」,不是已處理;問了沒人回答,一般專案就停下來等,無人值守也一樣,改 Lumos 本身除外,規則在 `lumos-project-notes` 的 `SKILL.md`〈2. 動手前〉新需求第 5 點)、
 
 第 2 層照判讀引的那一句(計劃正文或旁證)補條款與邊界測試(依據裡有提交說明的可信度低,先問人)、
 

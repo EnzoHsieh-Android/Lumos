@@ -199,7 +199,7 @@ assert total_price(quantity=3, unit_price=5) == 15
 
 例如需求只說「要加標記」，AI 用了「＋」，測試也寫死「＋」，但你要的其實是「※」。
 
-Lumos 會把條件分成「你說的」和「AI 自己補的」，在動工前和寫完後各挑最多五題來問你，你的回答會原話記回計劃。這一項只提醒，不擋提交。詳見 [計劃筆記](docs/lumos-toolchain-knowledge/Projects/標明細節是誰說的_計劃.md)。
+Lumos 會把條件分成「你說的」和「AI 自己補的」，在動工前和寫完後各挑最多五題來問你，你的回答會原話記回計劃。問了沒人回答時，守則要 AI 停下來等你，不能標個「還沒確認」就先做。這一項只提醒，不擋提交。詳見 [計劃筆記](docs/lumos-toolchain-knowledge/Projects/標明細節是誰說的_計劃.md)。
 
 ### Kotlin 與 C#：每個寫法選擇都要有需求撐著
 

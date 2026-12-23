@@ -707,11 +707,11 @@ lumos sync-verified-by --apply    # 真寫(T1 atomic append,自帶 dedup,冪等)
 > ```
 > **同一個平台底下有多個 Gradle 模組**(每個模組的測試任務不同):不用把每個模組設成一個平台,在那個平台多寫一張 `module_cmds` 表(鍵是相對平台根的模組資料夾、值是那個模組的測試指令;單平台寫法放 `test.module_cmds`),`[test:]` 照舊只寫測試名。鍵要跟磁碟上的資料夾名逐字相同(大小寫、Unicode 寫法)、不能經過符號連結、不是 Gradle 模組路徑;有表必有 `run_cmd`;多平台設定下 `test.module_cmds` 不生效。完整規矩、同名測試的處理與選擇點、人裁的差別見上面〈多模組專案依模組選測試指令〉。
 > 天花板:Check T 只驗測試識別子存在、不驗跑綠(CI 的事);E2E(maestro/playwright)要裝置/瀏覽器(無裝置才 skip);跨 repo 只讀不寫。**撰寫期用 Maestro MCP / Playwright MCP** 把 scaffold 的紅燈 stub 填到綠(開發工具、非合約守門)。
-> - **自我供裝(缺就自動裝、別叫使用者手動)**:要用該 MCP 但工具清單裡沒有(deferred 也 ToolSearch 不到)→ 先 `claude mcp list` 確認,沒有就自動配置再用:
->   - Playwright(web):`claude mcp add playwright npx @playwright/mcp@latest`(前置 Node18+;首用 `npx playwright install` 裝瀏覽器)
->   - Maestro(mobile):先裝 CLI `curl -Ls "https://get.maestro.mobile.dev" | bash`,再 `claude mcp add maestro -- maestro mcp`
+> - **工具缺席(先列出要裝什麼,人同意才裝;無人值守時也一樣)**:要用該 MCP 但工具清單裡沒有(deferred 也 ToolSearch 不到)→ 先 `claude mcp list` 確認真的沒有,再一項一項列給人看:**工具名稱、來源(套件名或下載網址)、版本、會改到什麼**(寫進哪個設定檔、改不改 PATH、另外下載什麼)。MCP 伺服器、命令列工具、瀏覽器下載都算;沒列到的不裝,裝的版本要跟列的一樣,不要用 `@latest`。決策見 [[Systems/細節出處檢查]] d1。
+>   - Playwright(web),同意後才跑:`claude mcp add playwright npx @playwright/mcp@<列給人看的版本>`(前置 Node18+);瀏覽器是另一項下載,也要列出來、同意才跑 `npx playwright@<版本> install`(版本要跟那版 MCP 用的一樣,查法 `npm view @playwright/mcp@<版本> dependencies.playwright`)。
+>   - Maestro(mobile),同意後才跑:先裝 CLI `curl -Ls "https://get.maestro.mobile.dev" | MAESTRO_VERSION=<列給人看的版本> bash`(裝進 `~/.maestro`,會在 shell 設定檔加 PATH),再 `claude mcp add maestro -- maestro mcp`。
 >   - 裝完**重啟 session** 或重跑 ToolSearch 讓 MCP 工具載入,再繼續填 stub。E2E 仍需模擬器/真機(mobile)或瀏覽器(web)才跑得起來。
->   - 供裝是這條 workflow 的預設動作;唯一該先問人的情況 = 該機器有明確不得自動裝軟體的政策。
+>   - 沒同意、或沒人回答:不裝,明記「UI 層未驗+原因」,不得靜默跳過、不得說成驗過。
 > **stub 的紅燈哨兵放在 skip 之前**——未填的整合守衛在無 DB 的 PR CI 也會紅(不被 skip 掩蓋成假綠);填完斷言後刪哨兵行,skip 才恢復「無 DB 才 skip」。
 
 ### 重生守衛(Check J):from-scratch 重建節點的 provenance 分級(2026-07-16)
@@ -1222,7 +1222,7 @@ python3 scripts/lumos doctor
    寫法與七個坑見 `reference.md` 的〈產 maestro UI flow 的派工要求〉。
    ★綁定前置★：`guard bind`／Check T **只認 `KEY:★INVARIANT★` 行**——該節點沒有合約行就
    **別為了綁而標**（鐵則：不確定是不是合約就不標）；先只寫 flow 檔、在節點內文記一句指向它。
-   沒裝置／起不了環境 → **明記「未驗＋原因」**，不得靜默跳過。
+   缺工具 → 先列出要裝什麼、人同意才裝（見〈`lumos guard`〉的「工具缺席」）；沒同意、沒裝置或起不了環境 → **明記「未驗＋原因」**，不得靜默跳過。
 ⚠ 新增一條 verified_by/related 連結**不算同步**。有裝 delguard（pre-commit Gate DG）的 repo，S1 命中時會機械吐**上面 1-3 這三問**（delguard 不管 UI，第 4 問純靠自律）；沒裝的 repo 四問全靠這段自律。
 
 

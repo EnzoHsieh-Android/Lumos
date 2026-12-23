@@ -39,7 +39,7 @@ description: Android 在實機上驗收與查效能。①改了畫面或功能:�
 | 改到共用的東西(共用元件、主題、網路層) | 整套跑;那些路徑要列在 `e2e.shared_paths`,推送前檢查才知道改到它要整套 | 同上 |
 | 回頭看驗過什麼 | `lumos android-e2e history [--feature <功能>] [--case <情境>]`;哪些 flow 常靠重跑才過加 `--flaky` | — |
 
-- 先 `--preflight` 只驗裝置與工具;缺 Perfetto 工具會在動 App 之前擋。開發中工作目錄有改動時要帶挑法一起驗(`--preflight --changed` 或 `--preflight --feature <功能>`),單獨的 `--preflight` 是整套跑的前置、會要求工作目錄乾淨。
+- 先 `--preflight` 只驗裝置與工具;缺 Perfetto 工具會在動 App 之前擋。缺 Maestro 或截圖工具(或要升級)時,先列出工具名稱、來源、版本、會改到什麼,人同意才裝,無人值守也一樣;沒同意就明記「未驗+原因」(寫法見 `lumos-project-notes` 的 `reference.md`〈`lumos guard`〉的「工具缺席」)。開發中工作目錄有改動時要帶挑法一起驗(`--preflight --changed` 或 `--preflight --feature <功能>`),單獨的 `--preflight` 是整套跑的前置、會要求工作目錄乾淨。
 - `--changed` 比的是「HEAD 跟主線分岔點的差異」加工作目錄的改動與沒追蹤的新檔;改到某個情境列的 flow 檔也算那個功能。回 2 說「對不到任何功能」時先看它印的改到的檔:列的是「(沒有改動)」,多半是你直接在主線上提交了(HEAD 就是分岔點),開分支或用 `--feature`;列了檔卻都不在任何功能的 `paths` 裡,才是補對照表或整套跑。不要當成沒事。
 - `e2e` 段還沒有 `features` 時,三種挑法一律回 2;先照下面補對照表。
 - 跑完把它印的紀錄檔 `git add` 提交(`.lumos/e2e-records/`,簿記檔,不會讓代碼審留痕失效)。
