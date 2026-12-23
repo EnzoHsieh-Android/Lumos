@@ -61,6 +61,7 @@ summary: |-
   PITFALL:只改 C# 測試檔(標略過、斷言改成自己比自己)的範圍 lint-new 回乾淨,不講作弊比對沒比過 C#;現在 --diff 模式狀態不是 off 就照 test-guard 同一支判斷印「作弊比對只看 Kotlin/Java 與有測試屬性的 C# 測試檔,沒比過它們」並列檔名(有測試屬性的 .cs 由 _tg_cs_compared 扣掉),結束碼不變 [出處:[[Issues/CSharp測試被動手腳新增告警閘回乾淨也不講沒比過]]] [根因:cmd_lint_new 沒叫 _unseen_files 與 _unseen_guard_lines] [test:t_lint_new_says_cs_tests_not_compared]
   PITFALL:改動前後兩版帶同一條建置錯誤(例如還原不了套件)時互相抵掉,lint-new 只說「沒有報告涵蓋它」、歸成刻意不查;現在沒被涵蓋那一邊有 error 級建置錯誤時,原因接上前三條錯誤與命令輸出最後一行(消毒過),unchecked_kind 改 failed [出處:[[Issues/新增告警閘兩版都建置失敗時只說沒檢查到]]] [根因:比差集前沒讀建置錯誤,_lint_project_uncovered 只有兩句寫死的話] [test:t_lint_new_both_sides_build_failed_says_so]
   PITFALL:SwiftLint 把檔案位置寫成絕對路徑少了開頭斜線,兩版告警對不起來:error 級的舊告警全算新增而誤擋,warning 級的整批被丟掉、真的新增也判成乾淨 [出處:Projects/閘認回少了開頭斜線的檔案位置_計劃 2026-12-18 用 SwiftLint 0.65.1 實測] [根因:工具在真實路徑落在 /private 底下的樹(macOS 暫存位置都是)、或收到經過符號連結的檔名時這樣寫;報告格式上它是合法的相對位置,閘就當成相對路徑] [修法:檔名還原那一支認樹的絕對路徑拿掉開頭斜線的字面、真實、拿掉 /private 三種寫法;樹裡真的有那支檔就不還原] [test:t_lint_new_slashless_locations_same_verdict]
+  PITFALL:要真工具(Xcode、SwiftLint)才跑得動的測試,本機全綠、併進主線後 Linux 的線上檢查判紅 [出處:2026-12-23 主線 05a34df3e 線上檢查] [根因:沒裝工具時丟 _SrcOnly 走跳過通道,來源 repo 的跳過上限是 0 支] [觸發:測試開頭先查工具在不在] [不適用:測試抓到真 bug,那要修程式,不是改成不跑] [修法:沒裝工具時照跑同一個專案、改驗閘講明沒檢查到,照綁的這支測試寫] [不適用:線上檢查裝得了的工具(gitleaks、ast-grep),那是裝起來真跑] [test:t_lint_new_xcodebuild_real]
 verified_by:
   - "[[Verification/2026-07-04_pitfalls-lint-adapter]]"
   - "[[Verification/2026-07-05_csharp-landmark-verify]]"

@@ -127884,20 +127884,28 @@ def t_lint_new_xcodebuild_bridge():
 
 
 def t_lint_new_xcodebuild_real():
-    """[編譯器告警 S7] 真的 Xcode:路徑帶空白的小套件,已有一條舊告警,這次在另一支檔加一個沒用到的變數、另在預覽區塊加一個 → 擋恰這兩條、落在原始檔。"""
-    ok = shutil.which("xcodebuild") and shutil.which("xcrun") and subprocess.run(["xcodebuild", "-version"], capture_output=True).returncode == 0
-    if not ok:
-        raise _SrcOnly("這台機器沒有 Xcode")
+    """[編譯器告警 S7] 真的 Xcode:路徑帶空白的小套件,已有一條舊告警,這次在另一支檔加一個沒用到的變數、另在預覽區塊加一個 → 擋恰這兩條、落在原始檔。
+    沒有 Xcode 的機器(Linux 的線上檢查)照樣跑同一個專案,改驗閘講明沒檢查到、不說乾淨;不走跳過通道(來源 repo 不准多出跳過),做法同 _swiftlint_real。"""
+    found = bool(shutil.which("xcodebuild") and shutil.which("xcrun"))
+    ok = found and subprocess.run(["xcodebuild", "-version"], capture_output=True).returncode == 0
     m = _lng_module()
     pkg = ('// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(name: "Pk", platforms: [.iOS(.v17)], '
            'products: [.library(name: "my-lib", targets: ["my-lib"])], targets: [.target(name: "my-lib", path: "My Src")])\n')
     ui = "import SwiftUI\nstruct V: View { var body: some View { Text(\"x\") } }\n"
     root, base, commit = _tqg_repo({"Package.swift": pkg, "My Src/A.swift": "func a() { let old = 1 }\n", "My Src/B.swift": ui})
     head = commit({"My Src/A.swift": "// 改一行\nfunc a() { let old = 1 }\n", "My Src/B.swift": ui + "func b() { let fresh = 1 }\n#Preview { let q = 3; return V() }\n"})
-    names = json.loads(subprocess.run(["xcodebuild", "-list", "-json"], cwd=str(root), capture_output=True, text=True).stdout)
-    scheme = (names.get("workspace") or names.get("project"))["schemes"][0]
+    scheme = "my-lib"
+    if ok:
+        names = json.loads(subprocess.run(["xcodebuild", "-list", "-json"], cwd=str(root), capture_output=True, text=True).stdout)
+        scheme = (names.get("workspace") or names.get("project"))["schemes"][0]
     _csg_declare(root, ["{LUMOS} xcodebuild-sarif --scheme " + scheme + " --out-dir {LINT_SARIF_DIR}"], ext="swift")
     v = _csg_verdict(m, root, f"{base}..{head}")[0]
+    if not ok:
+        print("    (這台機器沒有 Xcode,略過真建置)")
+        want, where, said = ("not-checked", "uncovered", "建置失敗") if found else ("env-unavailable", "undone", "找不到 xcodebuild")   # 找得到但跑不起來=只裝了命令列工具
+        check("S7 沒有 Xcode:講明沒檢查到,不說乾淨也不亂擋", v["status"] == want and v["new"] == [] and said in str(v[where]),
+              (v["status"], v["new"], v["uncovered"], v["undone"]))
+        return
     check("S7 真 Xcode:擋下恰這次新增的兩條、位置在原始檔、舊的不算", v["status"] == "blocked" and v["uncovered"] == []
           and sorted((c["file"], c["line"], c["rule"]) for c in v["new"]) == [("My Src/B.swift", 3, "NoUsage"), ("My Src/B.swift", 4, "NoUsage")],
           (v["status"], v["new"], v["uncovered"], v["undone"]))
