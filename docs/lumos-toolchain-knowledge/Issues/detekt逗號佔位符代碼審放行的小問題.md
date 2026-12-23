@@ -2,7 +2,7 @@
 type: issue
 status: open
 created: 2026-11-06
-updated: 2026-11-06
+updated: 2026-12-23
 aliases: []
 about_code: []
 tags:
@@ -12,8 +12,8 @@ tags:
   - scope/stack-knowledge
 summary: |-
   FLAG:TECHNICAL
-  PITFALL:改動檔路徑文字含佔位符字樣時,新增告警閘把那條命令判成環境不可用自動放行 [出處:2026-11-06 code-detekt逗號佔位符 r1 正確性甲席] [根因:_lint_run_and_parse 對換好檔名的成品命令再判一次有沒有佔位符] [repro:檔名 x{LINT_FILES}.kt 加 b.kt 交給帶逗號佔位符的命令,_lint_run_and_parse 回 ok=False]
-  REVISIT:2027-01-31 判要不要修這篇列的三件:佔位符字樣路徑誤放行、開程序失敗改回傳值、分隔字元路徑指紋與放行提示跟大檔共用一支 (2026-12-22 使用者裁定審查留下的小缺口一月做一批,這條排進那批)
+  PITFALL:改動檔路徑文字含佔位符字樣時,新增告警閘把那條命令判成環境不可用自動放行 [出處:2026-11-06 code-detekt逗號佔位符 r1 正確性甲席] [根因:_lint_run_and_parse 對換好檔名的成品命令再判一次有沒有佔位符] [觸發:先換檔名再判命令有沒有佔位符] [不適用:工作樹模式走參數清單、不看命令字面] [修法:2026-12-23 改成只對宣告的命令判([[Projects/小缺口第一批_計劃]])] [test:t_lint_run_path_looks_like_placeholder]
+  REVISIT:2027-01-31 判要不要修這篇剩下的兩件寫法不一致:開程序失敗改回傳值、分隔字元路徑指紋與放行提示跟大檔共用一支(佔位符字樣路徑誤放行 2026-12-23 修掉)
 related:
   - "[[Systems/pitfalls-code-loop]]"
   - "[[Projects/Android的detekt推送前真的擋_計劃]]"
@@ -38,7 +38,7 @@ related:
 
 ## 現在怎麼繞
 
-1. 路徑含佔位符字樣的檔極少見;遇到時改檔名。這個 repo 的威脅模型只防單人、AI 依序操作的誤用,不防刻意取名繞閘。
+1. 2026-12-23 修掉([[Projects/小缺口第一批_計劃]] 範圍 1),不用繞。
 2.–4. 行為正確,不用繞;只是寫法不一致。
 
 ## 什麼條件算修好

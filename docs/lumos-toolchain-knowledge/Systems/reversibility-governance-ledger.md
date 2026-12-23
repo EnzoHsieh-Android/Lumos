@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-06-26
-updated: 2026-12-15
+updated: 2026-12-23
 self_audit: sonnet/2026-08-21
 about_code_stamp: batch-2026-08-23/2026-08-23/c7db662e286f
 tags:
@@ -61,6 +61,7 @@ summary: |-
   WHY:本機帳名單多登記介面契約差異閘(contract-diff)的兩種——沒檢查(skipped)與乾淨或三種不比(passed,用 why 欄分 clean、on-mainline、no-base、nothing-to-compare);有破壞、沒比到、只提醒、略過、放寬延後照舊進版控帳 [出處:[[Projects/CSharp介面契約差異閘_計劃]] 範圍 1 與要人裁第 19 項] [因:照秘密掃描同一個理由——沒裝工具的機器每推一個 ref 都會記一筆,進版控帳會一直弄髒追蹤中的檔;閘開著時每次都記一筆,統計才分得出沒跑與跑了沒東西] [不選:全部進版控帳;只有沒有基準與新加的才記] [test:t_contract_diff_clean_passes] [test:t_contract_diff_tool_missing_unchecked] [test:t_gov_split_pairs_drift]
   WHY:審查帳的依據判讀欄位 basis_items 最多 200 筆、每筆理由 200 字,並帶判法版本 basis_rev [出處:[[Projects/記帳依據判讀與誤報紀錄_計劃]] 設計審 r1 資源併發席] [因:帳只能追加,欄位沒上限會被一份大報告撐爆;判法改了舊筆改不回來,要靠版本在統計時分開] [test:t_basis_items_cap]
   WHY:審查帳的誤報欄位 false_positives 最多 500 筆、每筆理由 200 字 [出處:[[Projects/記帳依據判讀與誤報紀錄_計劃]] 設計審 r1 資源併發席] [因:帳只能追加,一份列了上千個編號的誤報行不能把一筆帳撐爆] [test:t_false_positive_logged]
+  WHY:用環境變數跳過檢查時先寫帳再說話:寫成功才說已記,專案沒有治理帳或寫不進去都說沒有留下紀錄;十道檢查共用 `_skip_env_note` [出處:[[Projects/小缺口第一批_計劃]] 範圍 3] [因:原本先說已記才去寫、或寫完不看結果,沒有帳的專案看到的是假話] [代價:帳檔被換成指向黑洞裝置的捷徑時寫入回成功,照樣說已記] [test:t_skip_env_message_matches_ledger]
 decisions:
   - content: 可逆性走自己的平行函式 extract_reversibility,完全不碰 extract_contracts 管線
     id: d1

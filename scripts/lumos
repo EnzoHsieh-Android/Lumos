@@ -2346,6 +2346,14 @@ def _gate_event_or_warn(repo_root, gate, kind, note, **kw):
     return ok
 
 
+def _skip_env_note(ok, done="已記進治理帳"):
+    """用環境變數跳過一道檢查時,訊息裡「有沒有留下紀錄」那句話。ok 是 _gate_event_or_warn 的結果——★先寫帳再組訊息★,
+    先說已記才去寫的話,專案沒有治理帳或寫不進去時說的是假話([[Projects/小缺口第一批_計劃]] 範圍 3;十道檢查共用)。"""
+    if ok:
+        return done
+    return "沒有留下紀錄:這個專案沒有治理帳" if ok is None else "沒有留下紀錄:治理帳寫不進去"
+
+
 def _sp_run_text(cmd):
     import subprocess as _sp
     return _sp.run(cmd, capture_output=True, text=True, errors="replace").stdout.strip()
@@ -27030,7 +27038,8 @@ def _loop_close_stamps(env, known_loops=()):
         if gk in LOOP_CLOSE_EVENTS_BY_DETAIL and not named:
             detail = d.get("detail") or ""
             for lid in ordered:
-                if _re.search(r"(?<![\w-])" + _re.escape(lid) + r"(?![\w-])", detail):
+                # ★先看有沒有包含★:編號比正則快取的上限(512)多時,每一條說明都要把每個編號重編一次;字界比對要求整個編號出現,所以篩掉的一定不會中
+                if lid in detail and _re.search(r"(?<![\w-])" + _re.escape(lid) + r"(?![\w-])", detail):
                     if _loop_ts_newer(ts, stamps.get(lid, "")):
                         stamps[lid] = ts
                     break
@@ -29551,9 +29560,9 @@ def cmd_loop_fix_check(env, loop_id, round_id, repo=None, as_json=False, templat
     if template:
         return _fix_check_template(env, rr, loop_id, round_id)
     if os.environ.get("LUMOS_SKIP_FIX_CHECK") == "1":
-        _gate_event_or_warn(rr, "fix-check", "skipped-env", "LUMOS_SKIP_FIX_CHECK", hard=False, head_sha=_git_head(rr),
-                            extra={"loop": loop_id, "round": round_id, "token": uuid.uuid4().hex})
-        print(f"[fix-check] 跳過(LUMOS_SKIP_FIX_CHECK=1):{loop_id} {round_id} 的修正關卡沒驗,已記一筆跳過")
+        ok = _gate_event_or_warn(rr, "fix-check", "skipped-env", "LUMOS_SKIP_FIX_CHECK", hard=False, head_sha=_git_head(rr),
+                                 extra={"loop": loop_id, "round": round_id, "token": uuid.uuid4().hex})
+        print(f"[fix-check] 跳過(LUMOS_SKIP_FIX_CHECK=1):{loop_id} {round_id} 的修正關卡沒驗,{_skip_env_note(ok, '已記一筆跳過')}")
         return 0
     # ① 便宜的先決條件
     if not loop_id.startswith("code-"):
@@ -30651,6 +30660,10 @@ def cmd_loop_cap_decision(env, loop_id, decision, note, repo=None):
         evs, gerr = _retro_gov_events(root, loop_id)   # 讀回帳上剛寫的那筆人裁判情況,不另讀時鐘(代碼審 r1 正確性 F1、架構 A4)
         # 讀不動不等於沒有人裁(_retro_gov_events 的約定):照剛記的種類、不帶 ts 判,extra-round 就落在要求那邊(偏嚴,代碼審 r2 架構 A1)
         dec = ({"decision": decision} if gerr else next((e for e in reversed(evs) if _retro_is_decision(e)), None))
+        if gerr:
+            # 修帳的做法是寫給「被擋下、什麼都沒寫」的情況、結尾叫人重跑;這裡人裁已經寫進去,照著再敲一次會多一筆,所以先講明
+            print(f"    ⚠ {gerr}。這筆人裁已經記進去了,不用再敲一次;修帳時留著剛寫的那一筆")
+            print(f"    修帳:{_cap_retro_fix_cmd(root, loop_id, 'gov-bad')}")
         print(f"    {_cap_retro_fix_cmd(root, loop_id, 'none', _cap_world_case(dec))}")
     return 0
 
@@ -52050,8 +52063,8 @@ def _lint_load_and_validate(repo_root):
     return out
 
 
-def _lintcheck_smoke_cmd(cmd, stack, repo_root, sample=3):
-    """冒煙時把 {LINT_FILES} 換成專案裡真的有的那個棧的檔(取前幾支)。
+def _lintcheck_smoke_files(cmd, stack, repo_root, sample=3):
+    """冒煙時要拿哪幾支檔去換 {LINT_FILES}:專案裡真的有的那個棧的檔(取前幾支)→ 檔清單。命令沒有檔案佔位符回空清單(照跑、不給檔)。
     ★原本字面原樣送出★(2026-09-14 代碼審 r1 整合席實測):工具把 `{LINT_FILES}` 當成不存在的路徑,
     有的工具照樣吐得出結果(看起來通過)、有的印用法說明——dart-sarif 讀不懂就失敗,於是照文件接好的
     Dart 宣告在冒煙時被判「跑不動」。新增告警閘真跑時一定會換成檔案清單,冒煙要跟它一樣。
@@ -52061,19 +52074,16 @@ def _lintcheck_smoke_cmd(cmd, stack, repo_root, sample=3):
     「命令跑不出可解析 SARIF(task 不存在/工具沒裝?)」,★而那句診斷是假的★,工具好好的,
     只是還沒有那個副檔名的檔。呼叫端收到 None 就照實說「這個棧還沒有檔可驗」。
     ★逗號佔位符({LINT_FILES_CSV})取樣時跳過路徑含逗號或分號的檔★:detekt 會把那支拆成兩個不存在的路徑、整條拒跑,
-    冒煙就會報一個假的「跑不動」;換檔走同一支共用替換函式([[Projects/Android的detekt推送前真的擋_計劃]] 範圍 4)。"""
+    冒煙就會報一個假的「跑不動」;換檔在執行入口做([[Projects/Android的detekt推送前真的擋_計劃]] 範圍 4)。"""
     import subprocess
     if not _lint_gate_covers(cmd):
-        return cmd
+        return []
     r = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*." + str(stack)],
                        capture_output=True, text=True, errors="replace", cwd=str(repo_root))
     files = [f for f in (r.stdout.split("\0") if r.returncode == 0 else []) if f]
     if _lint_gate_covers(cmd, kind="csv"):
         files = [f for f in files if not _lint_sep_path(f)]
-    files = files[:sample]
-    if not files:
-        return None
-    return _lint_cmd_with_files(cmd, files)
+    return files[:sample] or None
 
 
 # ── lumos lint-new:審查前自己先跑新增告警那道(Projects/Android寫法寫完當下自動檢查_計劃 範圍 1)──────────────
@@ -54472,14 +54482,14 @@ def cmd_lint_check(repo=None, smoke=False, as_json=False):
     if smoke and not problems and isinstance(config, dict):
         for stack, cmds in config.items():
             for cmd in (cmds if isinstance(cmds, list) else []):
-                ready = _lintcheck_smoke_cmd(cmd, stack, repo_root)
-                if ready is None:
+                files = _lintcheck_smoke_files(cmd, stack, repo_root)
+                if files is None:
                     # ★沒檔可驗,不是命令壞了★:講實話,不要假警報也不要假裝驗過
                     skipped_stacks.append(stack)
                     continue
-                _claims, ok = _lint_run_and_parse(ready, repo_root)
+                _claims, ok = _lint_run_and_parse(cmd, repo_root, files=files)
                 if not ok:
-                    problems.append({"stack": stack, "issue": f"冒煙失敗:命令跑不出可解析 SARIF(task 不存在/工具沒裝?)｜{ready[:60]}"})
+                    problems.append({"stack": stack, "issue": f"冒煙失敗:命令跑不出可解析 SARIF(task 不存在/工具沒裝?)｜{cmd[:60]}"})
     advisories = _lint_detekt_advisories(config, repo_root)   # 只是提醒:不進 problems、不改退出碼
     android_adv = _lint_android_ci_advisories(config, repo_root)
     shape_adv = _lint_shape_advisories(config, repo_root)
@@ -54986,8 +54996,7 @@ def cmd_rule_check(repo=None, as_json=False):
                 problems.append({"rule": rid, "issue": "樣本檔不存在:" + str(sample)})
                 continue
             checked += 1
-            run_cmd = _lint_cmd_with_files(cmd, [str(sp)], repo_root)   # 命令在專案根跑:逗號佔位符換成相對路徑
-            claims, ok = _lint_run_and_parse(run_cmd, repo_root)
+            claims, ok = _lint_run_and_parse(cmd, repo_root, files=[str(sp)])
             if not ok:
                 problems.append({"rule": rid, "issue": "規則跑不動(工具沒裝?命令壞了?),這條等於沒有守衛"})
                 continue
@@ -57598,13 +57607,16 @@ def _lint_sarif_suppressed(result, sarif_v1):
             and not any(isinstance(x, dict) and x.get("status") in ("underReview", "rejected") for x in sup))
 
 
-def _lint_run_and_parse(cmd, repo_root, path_prefix=None, timeout=None, fail_info=None, argv=None):
+def _lint_run_and_parse(cmd, repo_root, path_prefix=None, timeout=None, fail_info=None, argv=None, files=None):
     """執行宣告的 lint 指令並解析 SARIF 輸出為 claims 清單。
-    cmd: 含 {LINT_SARIF_OUT} 佔位符的 shell 指令字串。
+    cmd: ★宣告的★ shell 指令字串(含 {LINT_SARIF_OUT};檔案佔位符還沒換),不要先換好檔名再交進來。
+    files: 選配。要換進檔案佔位符的檔清單;宣告有檔案佔位符而這裡是空的就不跑、回沒跑。★換檔名在這支裡做、而且最後才做★:
+      佔位符與整專案命令只對宣告的命令判——對換好的成品判,改動檔的路徑剛好含佔位符字樣時會被當成沒換掉、整條不跑,
+      新增告警閘再把它當環境問題自動放行([[Projects/小缺口第一批_計劃]] 範圍 1)。逗號佔位符裡的絕對路徑改寫成相對 repo_root。
     repo_root: git repo 根目錄(Path 或 str)——★同時是「在哪裡跑」與「路徑相對誰」★(既有語意,不動)。
     path_prefix: 選配。新增告警閘把兩份快照解到 .lumos/lintbase-<隨機>/{base,head}/ 底下跑,
       工具回報的檔名會帶著那層前綴;給了就從結果裡剝掉,還原成專案相對路徑。
-      ★一定要有預設值★:這支函式有兩個既有呼叫點與七處既有測試都用單一值呼叫。
+      ★一定要有預設值★:很多既有測試都只給命令與根目錄。
     timeout: 選配。不給就用 LINT_CMD_TIMEOUT;新增告警閘會傳「剩餘預算」進來,
       否則整條閘的時間預算管不到一條正在跑的命令。
     fail_info: 選配的 dict。開程序時系統回「參數太長」(E2BIG)就在這裡寫 too_long=True 再回沒跑——
@@ -57631,15 +57643,17 @@ def _lint_run_and_parse(cmd, repo_root, path_prefix=None, timeout=None, fail_inf
         # ★佔位符沒被換掉就不跑★(2026-09-16):原樣送出去,linter 會把那串文字當成一個
         # 不存在的路徑、回報「找不到檔」——而那條錯誤會被當成一條真發現,把風險分級撐高,
         # 同時真正該檢查的檔一支都沒讀到。回 ok=False 讓呼叫端記成「這條沒跑」而不是「乾淨」。
-        # 兩種佔位符({LINT_FILES}、{LINT_FILES_CSV})都算,辨認走共用那支
-        # 參數清單(工作樹模式)是 _lint_wt_argv 照整詞展開的,檔名裡就算有佔位符字樣也只是檔名,不再判
-        if (_lint_gate_covers(cmd) if argv is None else not argv):
+        # 兩種佔位符({LINT_FILES}、{LINT_FILES_CSV})都算,辨認走共用那支;看的是宣告的命令與檔清單,不看換好檔名的成品
+        # 參數清單(工作樹模式)是 _lint_wt_argv 照整詞展開的,只看清單是不是空的
+        if ((_lint_gate_covers(cmd) and not files) if argv is None else not argv):
             return [], False
         # 整專案命令誤寫進 .lumos/lint.json 時不開程序、回沒跑(Projects/CSharp檢查閘真的擋_計劃 範圍 1):
         # 原樣送出去,報告資料夾佔位會被當成字面檔名寫進執行目錄,而且整個建置在工作目錄或改動檔快照上跑沒有意義
         if _lint_is_project_cmd(cmd):
             return [], False
-        injected_cmd = None if argv is not None else cmd.replace("{LINT_SARIF_OUT}", shlex.quote(temp_path))
+        # ★報告路徑先換、檔名最後換★:反過來的話,檔名裡的 {LINT_SARIF_OUT} 字樣會被換成報告路徑
+        injected_cmd = None if argv is not None else _lint_cmd_with_files(
+            cmd.replace("{LINT_SARIF_OUT}", shlex.quote(temp_path)), files, repo_root)
         # 執行指令:使用 Popen 以便 TimeoutExpired 時能 killpg(開程序與輸出丟掉在 _lint_spawn)。
         # 開不了程序是因為參數太長時回沒跑,不往外丟(否則一路漏到新增告警閘外層、整道閘例外放行)
         dn_tmp = _dotnet_child_tmp(argv if argv is not None else injected_cmd)
@@ -59120,8 +59134,7 @@ def _lint_new_run_one(repo_root, cmd, want_files, sides, budget_end, wt_argv=Fal
         prefix = os.path.relpath(str(wdir), str(repo_root))
         for batch in (_lint_csv_batches(cmd, targets, repo_root) if csv else [targets]):
             fi = {}
-            claims, ok = _lint_run_and_parse(cmd if wt_argv else _lint_cmd_with_files(cmd, batch, repo_root), repo_root,
-                                             path_prefix=prefix, timeout=max(1, int(budget_end - _time.monotonic())), fail_info=fi,
+            claims, ok = _lint_run_and_parse(cmd, repo_root, files=batch, path_prefix=prefix, timeout=max(1, int(budget_end - _time.monotonic())), fail_info=fi,
                                              argv=_lint_wt_argv(cmd, batch, repo_root) if wt_argv else None)
             if not ok:
                 return None, ("too-long" if fi.get("too_long") else "env")
@@ -69353,8 +69366,8 @@ def _rg_precheck(root, diff_range, push_remote, pushed_ref):
         print("擋下:--diff 要給 <起點>..<終點>——恰好兩個點、兩端都要有", file=sys.stderr)
         return 2
     if os.environ.get("LUMOS_SKIP_ROOM_GUARD") == "1":
-        print("Room 守衛:LUMOS_SKIP_ROOM_GUARD 設了,這次跳過(已記進治理帳)", file=sys.stderr)
-        _gate_event_or_warn(root, "room-guard", "skipped-env", "LUMOS_SKIP_ROOM_GUARD")
+        ok = _gate_event_or_warn(root, "room-guard", "skipped-env", "LUMOS_SKIP_ROOM_GUARD")
+        print(f"Room 守衛:LUMOS_SKIP_ROOM_GUARD 設了,這次跳過({_skip_env_note(ok)})", file=sys.stderr)
         return 0
     sh = _lens_git(root, "rev-parse", "--is-shallow-repository")
     if sh is not None and sh.stdout.strip() == "true":
@@ -70547,10 +70560,10 @@ def _ss_ai_note(repo_root):
 
 def _ss_record(repo_root, kind, note, tip=None, hard=False, extra=None):
     """記一筆治理帳(_gate_event_or_warn 的契約就是不改變呼叫端的判定,不另包一層;代碼審 r1 a3)。進本機帳的兩種(skipped、passed)
-    不走這一支——它們的寫入點要寫成字面。--json 模式不記(_SS_QUIET)。"""
+    不走這一支——它們的寫入點要寫成字面。--json 模式不記(_SS_QUIET;那時也不印)。回 _gate_event_or_warn 的結果。"""
     if _SS_QUIET:
-        return
-    _gate_event_or_warn(repo_root, _SS_GATE_NAME, kind, note, hard=hard, head_sha=tip, extra=extra)
+        return None
+    return _gate_event_or_warn(repo_root, _SS_GATE_NAME, kind, note, hard=hard, head_sha=tip, extra=extra)
 
 
 def _ss_record_unchecked(repo_root, note):
@@ -70568,8 +70581,8 @@ def _ss_record_passed(repo_root, note, tip, extra):
 def _ss_say_skip_env(repo_root, note="LUMOS_SKIP_SECRET_SCAN", ctx=None):
     if ctx is not None:
         ctx["status"] = "skipped-env"
-    _ss_say(f"秘密掃描:{_SS_SKIP_ENV} 設了,這次略過(已記進治理帳)")
-    _ss_record(repo_root, "skipped-env", note)
+    ok = _ss_record(repo_root, "skipped-env", note)
+    _ss_say(f"秘密掃描:{_SS_SKIP_ENV} 設了,這次略過({_skip_env_note(ok)})")
     return 0
 
 
@@ -71207,8 +71220,8 @@ def _cd_say_exits(hit, slow=False):
 
 
 def _cd_record(repo_root, kind, note, tip=None, hard=False, extra=None):
-    """記一筆版控帳(blocked、not-scanned、warned、skipped-env、relax-deferred)。進本機帳的兩種不走這一支——寫入點寫成字面。"""
-    _gate_event_or_warn(repo_root, _CD_GATE_NAME, kind, note, hard=hard, head_sha=tip, extra=extra)
+    """記一筆版控帳(blocked、not-scanned、warned、skipped-env、relax-deferred)。進本機帳的兩種不走這一支——寫入點寫成字面。回 _gate_event_or_warn 的結果。"""
+    return _gate_event_or_warn(repo_root, _CD_GATE_NAME, kind, note, hard=hard, head_sha=tip, extra=extra)
 
 
 def _cd_record_unchecked(repo_root, note):
@@ -71220,8 +71233,8 @@ def _cd_record_passed(repo_root, note, tip, extra):
 
 
 def _cd_say_skip_env(repo_root, note="LUMOS_SKIP_CONTRACT_DIFF"):
-    _ss_say(f"介面契約差異閘:{_CD_SKIP_ENV} 設了,這次略過(已記進治理帳)")
-    _cd_record(repo_root, "skipped-env", note)
+    ok = _cd_record(repo_root, "skipped-env", note)
+    _ss_say(f"介面契約差異閘:{_CD_SKIP_ENV} 設了,這次略過({_skip_env_note(ok)})")
     return 0
 
 
@@ -75304,10 +75317,10 @@ def cmd_note_shape(repo=None, staged=False, diff_range=None, slots_flag=False):
         print("筆記形狀擋:這裡不是 git 專案,跳過", file=sys.stderr)
         return 0
     if os.environ.get("LUMOS_SKIP_NOTE_SHAPE") == "1":        # 只認 1,跟 LUMOS_SKIP_BOUND_TESTS 等鄰居一致(筆記內容審代碼審 r1 同族修)
-        print("筆記形狀擋:LUMOS_SKIP_NOTE_SHAPE 設了,這次跳過(已記進治理帳)", file=sys.stderr)
         # 提交時、掛鉤帶 --slots:跳過前算一次格子違規記進帳(RETIRE-IF 配對用);算不出來照樣放行(逃生口不能因此失效)
         extra = _ns_skip_slot_extra(root, slots_flag) if staged else None
-        _gate_event_or_warn(root, "note-shape", "skipped-env", "LUMOS_SKIP_NOTE_SHAPE", **({"extra": extra} if extra else {}))
+        ok = _gate_event_or_warn(root, "note-shape", "skipped-env", "LUMOS_SKIP_NOTE_SHAPE", **({"extra": extra} if extra else {}))
+        print(f"筆記形狀擋:LUMOS_SKIP_NOTE_SHAPE 設了,這次跳過({_skip_env_note(ok)})", file=sys.stderr)
         return 0
     if staged:
         mh = _lens_git(root, "rev-parse", "-q", "--verify", "MERGE_HEAD")
@@ -76614,8 +76627,8 @@ def cmd_note_audit_check(repo=None, diff_range=None):
         print("筆記內容審:這裡不是 git 專案,跳過", file=sys.stderr)
         return 0
     if os.environ.get("LUMOS_SKIP_NOTE_AUDIT") == "1":        # 只認 1:設成 0 表示不略過(代碼審 r1 外家席)
-        print("筆記內容審:LUMOS_SKIP_NOTE_AUDIT 設了,這次跳過(已記進治理帳;CI 照查)", file=sys.stderr)
-        _gate_event_or_warn(root, "note-audit", "skipped-env", "LUMOS_SKIP_NOTE_AUDIT")
+        ok = _gate_event_or_warn(root, "note-audit", "skipped-env", "LUMOS_SKIP_NOTE_AUDIT")
+        print(f"筆記內容審:LUMOS_SKIP_NOTE_AUDIT 設了,這次跳過({_skip_env_note(ok)};CI 照查)", file=sys.stderr)
         return 0
     base, tip, vault_rel = _note_audit_resolve(root, diff_range, "筆記內容審")
     if tip is None or isinstance(tip, int):
@@ -78278,8 +78291,9 @@ def cmd_note_audit_reread_check(repo=None, diff_range=None, push_remote=None, pu
         print("回頭重讀提醒:這次沒提醒:這裡不是 git 專案")
         return 0
     if os.environ.get("LUMOS_SKIP_REREAD_CHECK") == "1":        # 只認 1;只管本機(照另外兩道的單次略過慣例)
-        print("回頭重讀提醒:LUMOS_SKIP_REREAD_CHECK 設了,這次不跑(已記進 docs/.governance-log.jsonl:有進版控,跟著帳本提交送出)")
-        _gate_event_or_warn(root, "note-reread", "skipped-env", "LUMOS_SKIP_REREAD_CHECK")
+        ok = _gate_event_or_warn(root, "note-reread", "skipped-env", "LUMOS_SKIP_REREAD_CHECK")
+        said = _skip_env_note(ok, "已記進 docs/.governance-log.jsonl:有進版控,跟著帳本提交送出")
+        print(f"回頭重讀提醒:LUMOS_SKIP_REREAD_CHECK 設了,這次不跑({said})")
         return 0
     res = _note_reread_guarded(root, diff_range, push_remote, pushed_ref)
     return _note_reread_report(root, res, gate, push_remote is not None)
@@ -82932,8 +82946,8 @@ def cmd_drift_check(repo=None, diff_range=None, push_remote=None, pushed_ref=Non
         print("存量漂移檢查:這裡不是 git 專案,跳過", file=sys.stderr)
         return 0
     if os.environ.get("LUMOS_SKIP_DRIFT_CHECK") == "1":        # 只認 1
-        print("存量漂移檢查:LUMOS_SKIP_DRIFT_CHECK 設了,這次跳過(已記進治理帳;CI 照查)", file=sys.stderr)
-        _gate_event_or_warn(root, "drift-check", "skipped-env", "LUMOS_SKIP_DRIFT_CHECK")
+        ok = _gate_event_or_warn(root, "drift-check", "skipped-env", "LUMOS_SKIP_DRIFT_CHECK")
+        print(f"存量漂移檢查:LUMOS_SKIP_DRIFT_CHECK 設了,這次跳過({_skip_env_note(ok)};CI 照查)", file=sys.stderr)
         return 0
     if (push_remote is None) != (pushed_ref is None):
         # 只給一個會算錯(r3 外家 finder:只給遠端名時不知道推的是哪條,推主線本身會被判成「頂端已在主線」整步跳過)
@@ -88277,7 +88291,7 @@ def _pitfall_diff_collect(diff_range, repo_root, no_lint=False):
     # 推送前那道閘只跑「帶檔清單佔位」的宣告,沒帶的它降級成只報不擋。所以下面要記得
     # 每一條發現是哪種宣告報的——對不齊時的降級只能套在推送閘真的接得住的那種。
     for cmd, cmd_files in cmds.items():
-        lc, ok = _lint_run_and_parse(_lint_cmd_with_files(cmd, sorted(cmd_files)), repo_root)
+        lc, ok = _lint_run_and_parse(cmd, repo_root, files=sorted(cmd_files))
         if ok:
             lint_ran.append(cmd)
             # 每條發現標記它是哪種宣告報的:推送前那道閘只跑「帶檔清單佔位」的宣告,
@@ -112646,7 +112660,9 @@ def _codeloop_e2e_step(repo_root, marker_sha, marker_branch, raw_range):
         note = rep["reason"][:200]
         _gate_event_fit(repo_root, "android-e2e", ev[0], note, extra, "cases", hard=ev[1], head_sha=marker_sha,
                         ref=marker_branch)   # 情境多時從尾端截、記 cases_truncated
-        _gate_event_or_warn(repo_root, "android-e2e", ev[0], note, hard=ev[1], head_sha=marker_sha, ref=marker_branch, extra=extra)
+        ok = _gate_event_or_warn(repo_root, "android-e2e", ev[0], note, hard=ev[1], head_sha=marker_sha, ref=marker_branch, extra=extra)
+        if ev[0] == "skipped-env":
+            rep["ledger"] = ok        # 印的地方(_cl_say_e2e_notes)離這裡遠:寫帳結果跟著同一份驗收結果帶過去
     if rep["status"] != "blocked":
         return None
     return {"blocked": True, "reason_kind": "android_e2e", "reason": f"Android 端到端驗收:{rep['reason']}", "tier": "unknown",
@@ -112862,10 +112878,10 @@ def _codeloop_marker_skipped(repo_root, reason, head_sha):
                             "拒絕:合約測試閘已被跳過時不接受 LUMOS_SKIP_CODE_LOOP",
                             hard=False, head_sha=head_sha)
         return False
-    _gate_event_or_warn(repo_root, "code-loop", "skipped-env",
-                        f"env LUMOS_SKIP_CODE_LOOP=1;原本會擋的理由:{reason}",
-                        hard=False, head_sha=head_sha)
-    print("  ⚠ 代碼審留痕要求被 LUMOS_SKIP_CODE_LOOP=1 跳過——★這一筆會留在治理帳上★"
+    ok = _gate_event_or_warn(repo_root, "code-loop", "skipped-env",
+                             f"env LUMOS_SKIP_CODE_LOOP=1;原本會擋的理由:{reason}",
+                             hard=False, head_sha=head_sha)
+    print(f"  ⚠ 代碼審留痕要求被 LUMOS_SKIP_CODE_LOOP=1 跳過——★{_skip_env_note(ok, '這一筆會留在治理帳上')}★"
           "(合約測試閘不受影響,照跑)", file=sys.stderr)
     return True
 
@@ -113404,7 +113420,7 @@ def _cl_say_e2e_notes():
         print("  提醒:Android 端到端驗收第一版只在本機推送時判,這次偵測到 CI(CI 或 GITHUB_ACTIONS 有設)所以沒判、已記帳;"
               "不是在 CI 裡就清掉這兩個變數再推")
     elif st == "skipped-env":
-        print("  提醒:Android 端到端驗收這一次沒跑(LUMOS_SKIP_ANDROID_E2E=1,已記帳)")
+        print(f"  提醒:Android 端到端驗收這一次沒跑(LUMOS_SKIP_ANDROID_E2E=1,{_skip_env_note(rep.get('ledger'), '已記帳')})")
     elif st == "pass-by-feature":
         print(f"  提醒:按功能放行:驗了 {'、'.join(rep.get('cases') or []) or '(沒有要驗的情境)'};這一版沒有整套驗過")
         if rep.get("perf_only"):

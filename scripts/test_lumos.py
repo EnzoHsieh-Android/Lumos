@@ -15988,7 +15988,7 @@ def t_pitfalls_diff_ignores_vendored_toolchain():
     try:
         m._lint_load_config = lambda root: {"py": ["fakelint"]}
         m._lint_stacks_for_diff = lambda added, cfg, repo_root=None: {"fakelint": []}
-        m._lint_run_and_parse = lambda cmd, root: ([
+        m._lint_run_and_parse = lambda cmd, root, files=None: ([
             {"file": vend, "line": 2, "source": "lint:fake", "class": "lint", "question": "q"},
             {"file": "src/mine.py", "line": 1, "source": "lint:fake", "class": "lint", "question": "q"}], True)
         for aligned in (True, False):
@@ -35182,6 +35182,47 @@ def t_codeloop_pass_roundless_dead_end():
             r = _clp_pass(d, "--loop", "code-x")
             _clp_blocked(name, d, r, "skip", "換新編號")
             check(f"{name}:不給凍結指令", "--freeze" not in r.stderr, r.stderr[-300:])
+
+
+def t_loop_close_stamps_many_ids():
+    """[小缺口第一批 S3] 審查帳有六百個編號時,只替說明文字裡出現過的編號做正則比對,認出來的跟逐個編號比對一樣。
+    判準來源:Issues/列迴圈指令因正則快取爆掉變慢〈什麼條件算修好〉;對照答案由這支自己逐個比、不呼叫被測的函式。"""
+    import json as _j
+    import re as _re
+    m = _load_lumos()
+
+    class E:
+        pass
+    ids = [f"code-第{i}批" for i in range(596)] + ["code-b4", "code-b4b", "code-a.c", "b4"]
+    details = ["code-b4b r2 收斂", "code-b4 收斂", "xcode-b4bx 不算", "code-abc 不是 code-a.c 那一個", "code-b4-2 不算", "什麼都沒提", ""]
+    ev = [{"ts": f"2026-10-0{i + 1}T00:00:00+08:00", "gate": "code-loop", "kind": "passed", "nodes": [], "detail": d} for i, d in enumerate(details)]
+    want = {}
+    for e in ev:
+        for lid in sorted(ids, key=len, reverse=True):
+            if _re.compile(r"(?<![\w-])" + _re.escape(lid) + r"(?![\w-])").search(e["detail"]):
+                want[lid] = e["ts"]
+                break
+    check("★前置★ S3 長短相近的兩個編號各認各的", want.get("code-b4b") == ev[0]["ts"] and want.get("code-b4") == ev[1]["ts"], str(want))
+    with tempfile.TemporaryDirectory(prefix="gctl-stamps-") as d:
+        env = E()
+        env.vault = Path(d) / "docs" / "kg"
+        env.vault.mkdir(parents=True)
+        (Path(d) / "docs" / ".governance-log.jsonl").write_text(
+            "".join(_j.dumps(e, ensure_ascii=False) + "\n" for e in ev), encoding="utf-8")
+        calls, real = [], _re.search
+
+        def spy(pat, text, *a):
+            calls.append(text)
+            return real(pat, text, *a)
+        _re.search = spy
+        try:
+            got, bad = m._loop_close_stamps(env, ids)
+        finally:
+            _re.search = real
+    check("S3 認出的關門時間跟逐個比對一樣", got == want and bad == 0, f"{got} != {want}")
+    for text in details:
+        n, most = calls.count(text), sum(1 for x in ids if x in text)
+        check(f"S3 「{text or '(空的)'}」的比對次數不超過裡面出現的編號數", n <= most, f"{n} > {most}")
 
 
 def t_loop_close_reads_nodes_first():
@@ -70472,6 +70513,9 @@ def t_lens_repo_notes_r4_clauses_and_limits():
     def drop(text, w):
         return "\n".join(ln for ln in text.splitlines() if w not in ln)
 
+    def drop_revisit(text):          # 只認那句的內容、不認日期:日期會照到期回頭改([[Projects/小缺口第一批_計劃]] 範圍 5)
+        return "\n".join(ln for ln in text.splitlines() if not re.search(r"REVISIT:\d{4}-\d{2}-\d{2} 翻一次", ln))
+
     def sec(n):
         return _lr4_sec(plan, n)
     # 代碼審 r6 合約3:S27 寫「拿掉任一項應紅」,變異照實涵蓋清單裡每一支(原本只取最後 8 支)與 S13 三個寫法
@@ -70484,9 +70528,9 @@ def t_lens_repo_notes_r4_clauses_and_limits():
         "做法 6 拿掉「名字一律以資料形式印」": (plan.replace(sec(6), sec(6).replace("名字一律以資料形式印", "名字照印")), lens, codex),
         "做法 6 拿掉「整句仍印得出」": (plan.replace(sec(6), sec(6).replace("整句英文或中文指令仍印得出", "整句擋得住")), lens, codex),
         "做法 8 拿掉「被 _spec_what 取代」": (plan.replace(sec(8), sec(8).replace("被 `_spec_what` 取代", "改")), lens, codex),
-        "計劃拿掉回頭條件": (drop(plan, "REVISIT:2026-12-15 翻一次"), lens, codex),
+        "計劃拿掉回頭條件": (drop_revisit(plan), lens, codex),
         "加回承認句": (plan + "\n這跟節點內文本來就能寫字是同一個能力。", lens, codex),
-        "派工鏡頭拿掉回頭條件": (plan, drop(lens, "REVISIT:2026-12-15 翻一次"), codex),
+        "派工鏡頭拿掉回頭條件": (plan, drop_revisit(lens), codex),
         "codex-harness 拿掉 _spec_what 那行": (plan, lens, drop(codex, "_spec_what")),
     })
     muts.update({f"派工鏡頭拿掉「{w}」那行": (plan, drop(lens, f"[test:{t}]"), codex) for _p, w, t, _m in _LR5_LENS_WANT})
@@ -119191,6 +119235,34 @@ def t_cap_retro_template_write_world_fill():
 
 
 @_cap_real_cutoff
+def t_cap_decision_ledger_unreadable_says_why():
+    """[小缺口第一批 S5] 記完人裁、讀回治理帳失敗 → 印讀不動的原因、修帳的做法、「已經記進去」,再照給寫回顧的下一步。
+    判準來源:Systems/loop-convergence-recording 的回頭條件;不用再敲一次是設計審 r1 整合 F2(再敲會多一筆人裁)。"""
+    import contextlib
+    import io
+    m = _load_lumos()
+    for bad in (True, False):
+        c = _cr_repo()
+        _cr_loop(c)
+        orig = m._retro_gov_events
+        if bad:
+            m._retro_gov_events = lambda root, loop_id=None: ([], "治理帳讀不動(測試模擬)")
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                rc = m.cmd_loop_cap_decision(m.Env(c["vault"]), "crx", "extra-round", "人裁決定破例再開一輪看最後修正", repo=str(c["root"]))
+        finally:
+            m._retro_gov_events = orig
+        out = buf.getvalue()
+        check(f"S5 {'讀不動' if bad else '對照:讀得動'}:記到了、寫回顧的指令照給", rc == 0 and "✓ 已記人裁" in out and "--template --write" in out, f"{rc}\n{out}")
+        if bad:
+            spots = [out.find(w) for w in ("治理帳讀不動(測試模擬)", "已經記進去", m._cap_retro_fix_cmd(c["root"], "crx", "gov-bad"), "--template --write")]
+            check("S5 依序印:原因、已經記進去不用再敲、修帳的做法、寫回顧的指令", -1 not in spots and spots == sorted(spots), f"{spots}\n{out}")
+        else:
+            check("S5 對照:讀得動就不印這幾句", "已經記進去" not in out and "換回 repo 裡的一般檔" not in out, out)
+
+
+@_cap_real_cutoff
 def t_cap_decision_world_fill_ledger_unreadable():
     """[代碼審 r2 架構 A1] 記完人裁後讀回帳失敗:不當成沒有人裁(_retro_gov_events 說明要求),照偏嚴的那邊提醒補 world_check。"""
     import io, contextlib
@@ -140008,6 +140080,74 @@ def t_room_guard_records_passed_when_triggered():
     check("記一筆 passed 帶計數", len(ev) == 1 and ev[0].get("databases") == 1 and ev[0].get("dao_methods") == 0, str(ev))
 
 
+def t_skip_env_message_matches_ledger():
+    """[小缺口第一批 S4] 用環境變數跳過一道檢查:真的寫進治理帳才說已記;專案沒有治理帳、寫不進去都說沒有留下紀錄;三種都放行。
+    判準來源:Issues/回頭重讀指紋第六輪放行的小缺口 合約 F4(回報要跟事實一致)。每一道都走自己的入口,漏改哪一道就紅哪一道。"""
+    import contextlib
+    import io
+    import json as _j
+    import subprocess as sp
+    m = _load_lumos()
+
+    def e2e(root):
+        real = m._e2e_gate_evaluate
+        m._e2e_gate_evaluate = lambda *a, **k: m._e2e_gate_out("skipped-env", "LUMOS_SKIP_ANDROID_E2E=1:這一次整道不跑")
+        try:
+            blocked = m._codeloop_e2e_step(root, None, "main", None)
+            m._cl_say_e2e_notes()
+        finally:
+            m._e2e_gate_evaluate = real
+            m._codeloop_guard_verdict.last_e2e = None
+        return 1 if blocked else 0
+    gates = {
+        "room-guard": ("LUMOS_SKIP_ROOM_GUARD", lambda r: m._rg_precheck(r, "a..b", None, None), "已記進治理帳"),
+        "secret-scan": ("LUMOS_SKIP_SECRET_SCAN", lambda r: m._ss_say_skip_env(r), "已記進治理帳"),
+        "contract-diff": ("LUMOS_SKIP_CONTRACT_DIFF", lambda r: m._cd_say_skip_env(r), "已記進治理帳"),
+        "note-shape": ("LUMOS_SKIP_NOTE_SHAPE", lambda r: m.cmd_note_shape(repo=str(r), staged=True), "已記進治理帳"),
+        "note-audit": ("LUMOS_SKIP_NOTE_AUDIT", lambda r: m.cmd_note_audit_check(repo=str(r), diff_range="a..b"), "已記進治理帳;CI 照查"),
+        "note-reread": ("LUMOS_SKIP_REREAD_CHECK", lambda r: m.cmd_note_audit_reread_check(repo=str(r), diff_range="a..b"),
+                        "已記進 docs/.governance-log.jsonl:有進版控"),
+        "drift-check": ("LUMOS_SKIP_DRIFT_CHECK", lambda r: m.cmd_drift_check(repo=str(r), diff_range="a..b"), "已記進治理帳;CI 照查"),
+        "fix-check": ("LUMOS_SKIP_FIX_CHECK", lambda r: m.cmd_loop_fix_check(None, "code-x", "r1", repo=str(r)), "已記一筆跳過"),
+        "code-loop": ("LUMOS_SKIP_CODE_LOOP", lambda r: 0 if m._codeloop_marker_skipped(r, "沒留痕", None) is True else 1, "這一筆會留在治理帳上"),
+        "android-e2e": ("LUMOS_SKIP_ANDROID_E2E", e2e, "已記帳"),
+    }
+    m._codeloop_guard_verdict.last_bound = None
+    for kind in ("有帳", "沒有帳", "寫不進去"):
+        for gate, (var, run, said) in gates.items():
+            root = Path(tempfile.mkdtemp(prefix="gctl-skipsay-")).resolve()
+            sp.run(["git", "init", "-q"], cwd=root, capture_output=True)
+            (root / "a.txt").write_text("x\n", encoding="utf-8")
+            sp.run(["git", "add", "-A"], cwd=root, capture_output=True)
+            sp.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "c"], cwd=root, capture_output=True)
+            log = root / "docs" / ".governance-log.jsonl"
+            if kind != "沒有帳":
+                log.parent.mkdir()
+            if kind == "寫不進去":
+                log.mkdir()                    # 帳檔的位置是資料夾:寫入一定失敗(不靠權限,用 root 跑也成立)
+            saved = _os_mod.environ.get(var)
+            _os_mod.environ[var] = "1"
+            buf = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                    rc = run(root)
+            finally:
+                if saved is None:
+                    _os_mod.environ.pop(var, None)
+                else:
+                    _os_mod.environ[var] = saved
+            out = buf.getvalue()
+            check(f"S4 {gate}({kind}):照樣放行、講得出是哪個變數跳過", rc == 0 and var in out, f"rc={rc}\n{out}")
+            if kind == "有帳":
+                rows = [_j.loads(x) for x in log.read_text(encoding="utf-8").splitlines()] if log.is_file() else []
+                check(f"S4 {gate}(有帳):說已記、帳上真的多一筆",
+                      said in out and "沒有留下紀錄" not in out and [(e["gate"], e["kind"]) for e in rows] == [(gate, "skipped-env")], f"{out}\n{rows}")
+            else:
+                why = "沒有治理帳" if kind == "沒有帳" else "治理帳寫不進去"
+                check(f"S4 {gate}({kind}):說沒有留下紀錄與原因、不說已記",
+                      "沒有留下紀錄" in out and why in out and "已記" not in out and "會留在治理帳" not in out, out)
+
+
 def t_room_guard_skip_env_records():
     """[S33] LUMOS_SKIP_ROOM_GUARD=1 → 0、記 skipped-env。"""
     print("t_room_guard_skip_env_records")
@@ -147183,6 +147323,113 @@ def t_lint_files_csv_substitution():
     print("  ✓ t_lint_files_csv_substitution")
 
 
+# ── 改動檔的路徑長得像佔位符(2026-12-23 [[Projects/小缺口第一批_計劃]] 範圍 1)──────────────────────
+_LNG_ODD_NAMES = ("x{LINT_FILES}", "y{LINT_FILES_CSV}", "z{LINT_SARIF_OUT}", "w{LINT_SARIF_DIR}")
+
+
+def _lng_arg_recorder():
+    """假檢查工具:把收到的檔案參數一行一個附加進紀錄檔、交一份空的 SARIF → (命令前段, 讀紀錄的函式)。"""
+    helper = Path(tempfile.mkdtemp(prefix="gctl-lngargs-"))
+    log = helper / "args.txt"
+    (helper / "rec.py").write_text(
+        "import json, sys\n"
+        f"open({str(log)!r}, 'a', encoding='utf-8').write(''.join(a + '\\n' for a in sys.argv[2:]))\n"
+        "json.dump({'version': '2.1.0', 'runs': [{'tool': {'driver': {'name': 'Rec'}}, 'results': []}]}, open(sys.argv[1], 'w'))\n",
+        encoding="utf-8")
+
+    def take():
+        got = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+        log.unlink(missing_ok=True)
+        return got
+    return f"{sys.executable} {helper / 'rec.py'} {{LINT_SARIF_OUT}}", take
+
+
+def t_lint_run_path_looks_like_placeholder():
+    """[小缺口第一批 S1] 改動檔的路徑含任何一種佔位符字樣 → 檢查命令照常跑、路徑原樣交給工具;四個呼叫端都一樣。
+    判準來源:Issues/detekt逗號佔位符代碼審放行的小問題〈什麼條件算修好〉第 1 條(不對換好檔名的成品判佔位符)。
+    翻紅釘:執行入口改回對成品命令判、檔名改成先換、任一個呼叫端改回先換好檔名再交,各自會紅。"""
+    import contextlib
+    import io
+    import json as _j
+    m = _lng_module()
+    head, take = _lng_arg_recorder()
+    root, git = _lng_repo("gctl-lngodd-")
+    for tok in ("{LINT_FILES}", "{LINT_FILES_CSV}"):
+        cmd = f"{head} {tok}"
+        for name in _LNG_ODD_NAMES:
+            claims, ok = m._lint_run_and_parse(cmd, root, files=[f"src/{name}.kt"])
+            got = take()
+            check(f"S1 執行入口 {tok}、檔名 {name}.kt → 有跑、參數等於原檔名", ok is True and got == [f"src/{name}.kt"], f"{ok} {got}")
+    both = f"{head} {{LINT_FILES}} {{LINT_FILES_CSV}}"
+    names = [f"{n} a'b.kt" for n in _LNG_ODD_NAMES]
+    _c, ok = m._lint_run_and_parse(both, root, files=names)
+    got = take()
+    check("S1 兩種佔位符同時有、檔名含空白與引號 → 都原樣", ok is True and got == [*names, ",".join(names)], f"{ok} {got}")
+
+    cmd = f"{head} {{LINT_FILES}}"
+    _lng_declare(root, [cmd], ext="kt")
+    (root / "src").mkdir()
+    (root / "src" / "keep.txt").write_text("x\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-m", "base")
+    base = git("rev-parse", "HEAD").stdout.strip()
+    for name in _LNG_ODD_NAMES:
+        (root / "src" / f"{name}.kt").write_text("fun a() = 1\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-m", "head")
+    want = sorted(f"{n}.kt" for n in _LNG_ODD_NAMES)
+
+    def tails(rows):
+        return sorted(Path(x).name for x in rows)
+    v = m._lint_new_verdict(root, f"{base}..HEAD")
+    got = take()
+    check("S1 新增告警閘:命令有跑、四支檔都交到工具", v["ran"] == [cmd] and tails(got) == want, f"ran={v['ran']} got={got} {v.get('reason')}")
+    d = m._pitfall_diff_collect(f"{base}..HEAD", root) or {}
+    got = take()
+    check("S1 風險分級:命令有跑、四支檔都交到工具", cmd in d.get("lint_ran", []) and tails(got) == want, f"{d.get('lint_ran')} got={got}")
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = m.cmd_lint_check(repo=str(root), smoke=True)
+    got = take()
+    check("S1 冒煙:取到的檔原樣交給工具、不報壞掉",
+          rc == 0 and "冒煙失敗" not in buf.getvalue() and len(got) == 3 and set(tails(got)) <= set(want), f"rc={rc} got={got}\n{buf.getvalue()[-400:]}")
+
+    rr = _lng_rule_repo(fire=True)
+    rules = rr / ".lumos" / "rules"
+    idx = rules / "index.json"
+    data = _j.loads(idx.read_text(encoding="utf-8"))
+    for name in _LNG_ODD_NAMES:
+        (rules / "samples" / f"{name}.txt").write_text("BAD\n", encoding="utf-8")
+        data["rules"] = {"no-bad": f"samples/{name}.txt"}
+        idx.write_text(_j.dumps(data), encoding="utf-8")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = m.cmd_rule_check(repo=str(rr))
+        check(f"S1 規則索引:樣本檔名 {name}.txt → 規則跑得動、抓得到", rc == 0 and "每條都有樣本" in buf.getvalue(), f"rc={rc} {buf.getvalue()[-300:]}")
+
+
+def t_lint_run_declared_placeholder_without_files():
+    """[小缺口第一批 S2] 宣告的命令有檔案佔位符而沒有檔可換 → 不執行、回沒跑;沒有佔位符的命令不給檔照跑;整專案命令照舊不跑。
+    判準來源:佔位符沒換掉就不跑是既有規則(Systems/lint-declaration-health)。"""
+    m = _lng_module()
+    head, take = _lng_arg_recorder()
+    root, _git = _lng_repo("gctl-lngnof-")
+    for tok in ("{LINT_FILES}", "{LINT_FILES_CSV}"):
+        for label, kw in (("沒給檔清單", {}), ("給空清單", {"files": []})):
+            claims, ok = m._lint_run_and_parse(f"{head} ran {tok}", root, **kw)
+            got = take()
+            check(f"S2 {tok} {label} → 回沒跑、工具沒被叫起來", ok is False and claims == [] and got == [], f"{ok} {claims} {got}")
+    _c, ok = m._lint_run_and_parse(f"{head} ran", root)
+    check("S2 對照:沒有檔案佔位符的命令不給檔照跑", ok is True and take() == ["ran"], str(ok))
+    _c, ok = m._lint_run_and_parse(f"{head} {{LINT_SARIF_DIR}} {{LINT_FILES}}", root, files=["a.kt"])
+    got = take()
+    check("S2 對照:整專案命令給了檔也不在這裡跑", ok is False and got == [], f"{ok} {got}")
+    # 工作樹模式的參數清單是空的 = 沒有東西可執行:不開程序(空清單交給開程序會丟例外)
+    _c, ok = m._lint_run_and_parse(f"{head} {{LINT_FILES}}", root, files=["a.kt"], argv=[])
+    got = take()
+    check("S2 參數清單是空的 → 回沒跑、工具沒被叫起來", ok is False and got == [], f"{ok} {got}")
+
+
 def t_lint_files_csv_recognized_everywhere():
     """[S2] 命令只含 {LINT_FILES_CSV} 時,新增告警閘、執行入口、冒煙、風險分級、規則索引、說實話判定都把它當成有檔案佔位符;
     執行入口收到沒換掉的 {LINT_FILES_CSV} 時不執行、回沒跑。"""
@@ -147217,8 +147464,8 @@ def t_lint_files_csv_recognized_everywhere():
           f"ran={v['ran']} report_only={v['report_only']}")
     check("S2 新增告警閘:擋下新增的那一條", v["blocked"] is True and len(v["new"]) == 1, str(v.get("reason")))
     # 冒煙:換成專案裡真的檔
-    ready = m._lintcheck_smoke_cmd(cmd, "kt", root)
-    check("S2 冒煙:換成真檔、佔位符不留", isinstance(ready, str) and "{LINT_FILES_CSV}" not in ready and "src/A.kt" in ready, str(ready))
+    picked = m._lintcheck_smoke_files(cmd, "kt", root)
+    check("S2 冒煙:逗號佔位符也取得到專案裡真的檔", picked == ["src/A.kt"], str(picked))
     # 風險分級:跑了,而且標成推送閘接得住
     d = m._pitfall_diff_collect(f"{base}..HEAD", root)
     check("S2 風險分級:逗號佔位符的命令有跑", cmd in (d or {}).get("lint_ran", []), str((d or {}).get("lint_ran")))
