@@ -93792,7 +93792,8 @@ def t_docs_suite_reads_lumos_whitelist():
 
 
 def t_runner_suite_flags():
-    """執行器 --suite docs / --suite keys --keys:子集在分片之前挑(每片才不會空)、0 支 rc3(呼叫端決定退不退全套)、--list 0 支 rc0、旗標配對要對。"""
+    """執行器 --suite docs(_docs_suite_select 挑的):子集在分片之前挑(每片才不會空)、旗標配對要對。
+    關鍵字子集那一半在 t_runner_keys_subset_flags(2026-12-23 拆開:每叫一次執行器都要逐支取原始碼,合在一起在雲端超過 180 秒)。"""
     import subprocess as _sp
     runner = str(Path(__file__).resolve())
     def run_r(*a):
@@ -93817,29 +93818,37 @@ def t_runner_suite_flags():
     check("docs 子集不超過全套一成(不然省不到時間)", 0 < len(names) <= total * 0.10, f"{len(names)}/{total}")
     check("docs 子集含靠輔助函式讀文件的測試(r1 合約席:t_commands_table_shape 自己一個路徑字樣都沒有)", "t_commands_table_shape" in names, "")
     check("docs 子集不含跟文件無關的測試", "t_runner_exitfirst_and_failfirst" not in names and "t_guard_kill" not in names, "")
-    r = run_r("--list", "--suite", "keys", "--keys", "check")
-    check("太泛的關鍵字(check 選中全部)整個丟掉、印出來(r1 併發席)", r.returncode == 0 and "太泛的關鍵字不算" in r.stderr and not r.stdout.split(), f"rc={r.returncode} {r.stderr[:200]} n={len(r.stdout.split())}")
     r4 = run_r("--list", "--suite", "docs", "--shard", "4/4")
     check("先挑子集再切片:第 4 片還有東西", r4.returncode == 0 and len(r4.stdout.split()) > 0 and len(r4.stdout.split()) < len(names), r4.stdout[:200])
-    nk = len(run_r("--list", "--suite", "keys", "--keys", "_range_base").stdout.split())
-    r = run_r("--suite", "keys", "--keys", "_range_base", "--shard", f"{nk + 1}/{nk + 1}")   # 片數比選中的多一 → 最後一片一定空(別寫死 3/4:選中的支數會隨測試增加)
-    check("子集配分片、這片沒分到 → rc0 說「沒分到」(r2 正確性席 blocker:原本判紅擋合法推送)", r.returncode == 0 and "沒分到" in r.stdout, f"rc={r.returncode} {r.stdout[-200:]}")
     # ★片號要在片數之內★(r3 架構席:3/2 會先被「第幾片要在 1 到共幾片之間」那關擋成 rc2,根本走不到「這片沒分到」那條路——假綠見證)
     big = total + 1   # 片數比測試總數多一,最後一片一定空;寫死 2000 會在測試超過 2000 支時分到東西而假紅
     r = run_r("--shard", f"{big}/{big}")
     check("沒帶 --suite 的空片照舊擋 rc1(不是子集就真的是切錯)", r.returncode == 1 and "一支測試都沒分到" in r.stderr, f"rc={r.returncode} {r.stderr[-200:]}")
+    r = run_r("--suite", "nope"); check("--suite 不認得的值 argparse 擋 rc2", r.returncode == 2, f"rc={r.returncode}")
+
+
+def t_runner_keys_subset_flags():
+    """執行器 --suite keys --keys:0 支 rc3(呼叫端決定退不退全套)、--list 0 支 rc0、子集切片後的空片放行、旗標配對要對。"""
+    import subprocess as _sp
+    runner = str(Path(__file__).resolve())
+    def run_r(*a):
+        return _sp.run([sys.executable, runner, *a], capture_output=True, text=True)
+    r = run_r("--list", "--suite", "keys", "--keys", "check")
+    check("太泛的關鍵字(check 選中全部)整個丟掉、印出來(r1 併發席)", r.returncode == 0 and "太泛的關鍵字不算" in r.stderr and not r.stdout.split(), f"rc={r.returncode} {r.stderr[:200]} n={len(r.stdout.split())}")
+    nk = len(run_r("--list", "--suite", "keys", "--keys", "_range_base").stdout.split())
+    r = run_r("--suite", "keys", "--keys", "_range_base", "--shard", f"{nk + 1}/{nk + 1}")   # 片數比選中的多一 → 最後一片一定空(別寫死 3/4:選中的支數會隨測試增加)
+    check("子集配分片、這片沒分到 → rc0 說「沒分到」(r2 正確性席 blocker:原本判紅擋合法推送)", r.returncode == 0 and "沒分到" in r.stdout, f"rc={r.returncode} {r.stdout[-200:]}")
     # ★不存在的名字要在跑的時候拼出來★:寫成字面值,這支測試自己的原始碼就「整字提到」它,keys 子集會選中本支、
     # 本支再巢狀跑自己……直到超時(2026-09-18 第一版真的這樣紅掉)。
     nope = "zzz_" + "nope_at_all"
     r = run_r("--list", "--suite", "keys", "--keys", "_docs_suite_select," + nope)
-    check("keys 子集:整字對到 _docs_suite_select 的測試(含本支)", "t_runner_suite_flags" in r.stdout.split() and "t_docs_enumeration_drift" not in r.stdout.split(), r.stdout[:300])
+    check("keys 子集:整字對到 _docs_suite_select 的測試(含本支)", "t_runner_keys_subset_flags" in r.stdout.split() and "t_docs_enumeration_drift" not in r.stdout.split(), r.stdout[:300])
     r = run_r("--suite", "keys", "--keys", nope)
     check("keys 0 支:rc3(不是 1,讓呼叫端分得出「沒對到」跟「有紅」)", r.returncode == 3 and "選中 0 個" in r.stderr, f"rc={r.returncode} {r.stderr[:200]}")
     r = run_r("--list", "--suite", "keys", "--keys", nope)
     check("--list 0 支是查詢,rc0", r.returncode == 0 and "沒有對到" in r.stderr, f"rc={r.returncode}")
     r = run_r("--suite", "keys"); check("--suite keys 沒給 --keys 擋 rc2", r.returncode == 2, f"rc={r.returncode}")
     r = run_r("--keys", "x"); check("--keys 沒配 --suite keys 擋 rc2", r.returncode == 2, f"rc={r.returncode}")
-    r = run_r("--suite", "nope"); check("--suite 不認得的值 argparse 擋 rc2", r.returncode == 2, f"rc={r.returncode}")
 
 
 def _ppds_harness(name):
