@@ -122458,13 +122458,38 @@ def t_decisions_superseded_output_unchanged():
     check("②沒有時照舊印「無被推翻的決策」", r.stdout == "無被推翻的決策\n", repr(r.stdout))
 
 
-def t_test_quality_cli():
+_TQ_CLI_SPLIT = "test_failed_capture_stops_stream_detached_worker"   # 從這一支起歸第二段;改名或拿掉就 ValueError 紅,要另選分界
+
+
+def _tq_cli_part(first):
+    """收證工具那支測試檔照檔裡的順序切成兩段(前段收證與歸因,後段子程序收尾、缺檔與部署),各包成主測試檔的一支入口。整份在主線 CI 量到
+    81–127 秒(2026-12-22),一台同時跑兩份、單支上限 180 秒,機器一忙就逾時,所以拆兩支。上限 150 秒:每段約一半。跑到的案例數要等於這一段的
+    案例數,少跑不算過。不用單雙數分:條款綁的是前段那批歸因案例,拆散了綁一支只守到一半。"""
+    import ast as _ast
     _need_src("scripts/test_test_quality_cli.py")
-    # 上限 150 秒:CI 一台同時跑兩份,本支在主線 CI 量到 40 秒、同機那份變重時連兩次超過 60 秒;留在單支上限 180 秒之內
-    run = subprocess.run([sys.executable, "scripts/test_test_quality_cli.py"],
-                         cwd=Path(GRAPHCTL).resolve().parent.parent, capture_output=True, text=True, timeout=150)
-    check("測試品質收證、歸因與無效結果獨立控制", run.returncode == 0,
+    root = Path(GRAPHCTL).resolve().parent.parent
+    tree = _ast.parse((root / "scripts/test_test_quality_cli.py").read_text(encoding="utf-8"))   # 用語法樹列案例:逐行比對會漏掉簽名換行寫的、別的類別的
+    classes = [c for c in tree.body if isinstance(c, _ast.ClassDef)]
+    check("收證工具測試檔的類別都直接繼承 unittest.TestCase", all([_ast.unparse(b) for b in c.bases] == ["unittest.TestCase"] for c in classes),
+          "語法樹列不到繼承來的案例,會靜默少跑;要加變體類別就先改這裡列案例的方式")
+    names = [f"{c.name}.{f.name}" for c in classes for f in c.body
+             if isinstance(f, (_ast.FunctionDef, _ast.AsyncFunctionDef)) and f.name.startswith("test")]
+    cut = [n.split(".")[1] for n in names].index(_TQ_CLI_SPLIT)
+    part = names[:cut] if first else names[cut:]
+    run = subprocess.run([sys.executable, "scripts/test_test_quality_cli.py", *part],
+                         cwd=root, capture_output=True, text=True, timeout=150)
+    check("測試品質收證、歸因與無效結果獨立控制", bool(part) and len(set(names)) == len(names) and run.returncode == 0 and f"Ran {len(part)} tests" in run.stderr,
           (run.stdout + run.stderr)[-4000:])
+
+
+def t_test_quality_cli():
+    """scripts/test_test_quality_cli.py 的前段:收證與歸因。檔名要寫在這裡:推送前按改到的檔名挑測試,只看 t_ 函式自己的原始碼,不看它叫的輔助函式。"""
+    _tq_cli_part(True)
+
+
+def t_tq_cli_process_and_deploy():
+    """scripts/test_test_quality_cli.py 的後段:子程序收尾、缺檔與部署。名字不能含前段那支的全名:綁定用子字串挑測試,對到兩支會判撞名、證據不足。"""
+    _tq_cli_part(False)
 
 
 def t_qo_ablation_scorer_suite():
