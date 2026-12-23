@@ -2,7 +2,7 @@
 type: issue
 status: open
 created: 2026-12-15
-updated: 2026-12-15
+updated: 2026-12-23
 aliases: []
 about_code:
   - scripts/lumos
@@ -18,6 +18,7 @@ summary: |-
 ## 症狀
 
 - 推送閘在工作樹模式跑整專案命令(`_kill_run` 開 `lumos dotnet-sarif` 或 dotnet build)時收到 SIGTERM:處理器 `_lint_wt_on_term` 只收登記表裡的檢查工具程序,不收 `_KILL_RUN_LIVE` 裡的建置程序群組,接著刪掉借用暫存目錄、`os._exit(3)`;建置程序還活著,印的卻是「已收掉檢查工具」。
+  `lumos xcodebuild-sarif` 走同一條路,一樣碰到(2026-12-23 用睡 40 秒的子程序重現)。
 - guard kill、choice-kill 這類非工作樹模式的 `_kill_run` 跑 dotnet 命令,第二個中斷訊號走 `_situation_rule_force_exit` 的 `os._exit`:finally 不跑,`lumos-dotnet-tmp-*` 留在系統暫存區。
 
 ## 根因

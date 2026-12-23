@@ -2,9 +2,9 @@
 type: system
 status: doing
 created: 2026-07-04
-updated: 2026-12-22
+updated: 2026-12-23
 self_audit: sonnet/2026-07-24
-responsibility: 負責新增告警閘的檢查工具那一半:讀 .lumos/lint.json、lint-project.json 與 lint-deps.json 的宣告、檔案命令在改動前後兩份快照各跑一次、整專案命令在兩版各整棵取出的工作樹各跑一次、SARIF 解析合併、指紋與差集、放行檔與 lint-waive、自寫規則的出口閘(rule-check、rule-gap)與四支 SARIF 轉接(含 dotnet-sarif);不負責作弊比對的規則與它接進閘的那一層(test-guard)、閘在代碼審檢查裡的順序與擋下訊息的組法(pitfalls-code-loop)
+responsibility: 負責新增告警閘的檢查工具那一半:讀 .lumos/lint.json、lint-project.json 與 lint-deps.json 的宣告、檔案命令在改動前後兩份快照各跑一次、整專案命令在兩版各整棵取出的工作樹各跑一次、SARIF 解析合併、指紋與差集、放行檔與 lint-waive、自寫規則的出口閘(rule-check、rule-gap)與五支 SARIF 轉接(含 dotnet-sarif、xcodebuild-sarif);不負責作弊比對的規則與它接進閘的那一層(test-guard)、閘在代碼審檢查裡的順序與擋下訊息的組法(pitfalls-code-loop)
 tags:
   - type/system
   - status/doing
@@ -34,7 +34,14 @@ summary: |-
   WHY:fr/ 三條內建檢查不推翻「吃社群 linter、不自建規則庫」那條決策 [出處:[[Projects/審查發現收成檢查規則_計劃]] 設計審 r1 整合席] [因:它們是從 lumos 自己的審查帳長出來、只看三種寫法的檢查,不是某個棧的規則庫,也不接 SARIF 出口進閘] [不選:作廢那條決策]
   WHY:宣告多一種逗號佔位符 {LINT_FILES_CSV}(檔名逗號串成一個值、整串 shlex.quote,給了命令執行目錄就換成相對路徑),跟舊 {LINT_FILES} 由同一支替換函式一次掃完;辨認兩種佔位符全走 _lint_gate_covers;執行入口接住開程序時的參數太長、回沒跑 [出處:2026-11-06 [[Projects/Android的detekt推送前真的擋_計劃]] 範圍 1、3] [因:detekt 的 --input 只收逗號分隔,空白串兩支以上檔就拒跑,閘當環境問題放行,detekt 推送前從沒擋過;參數太長原本是例外,漏到閘外層變整道例外放行] [不選:替換函式依工具名自動改串法(一條命令可能串兩個工具,猜錯壞另一個)] [test:t_lint_files_csv_substitution] [test:t_lint_files_csv_recognized_everywhere] [test:t_lint_files_substitution_has_one_implementation]
   WHY:要整個專案一起編的檢查工具(dotnet 這類)另寫在 .lumos/lint-project.json,閘把改動前與現在兩版各整棵取出來各跑一次、只比改到的檔 [出處:Projects/CSharp檢查閘真的擋_計劃] [因:檔案命令的快照只有改動檔,編譯起不來;改快照形狀會動到所有既有棧] [不選:把整棵樹放進快照(成本落在每個棧)、只跑現在這一版(分不出新舊告警)] [代價:每次推送多兩次完整建置;規則設定兩邊各用自己那版,這次調嚴規則時改到的檔裡的既有違規會算成新增] [test:t_cs_gate_project_mode_blocks_new]
-  WHY:要建置才能檢查的整專案命令(例如 dotnet 接法)另寫一份涵蓋清單(報告資料夾裡的 .covered,一行一支編到的檔),改到的檔不在清單裡就算沒被檢查、不算乾淨;命令一份清單都沒交時不核對涵蓋(SwiftLint 的範本就是這種),改到的檔被工具設定檔排除時閘不會講 [出處:Projects/CSharp檢查閘真的擋_計劃] [因:報告只列有告警的檔,光看報告分不出「編了沒事」跟「根本沒編到」;第 0 層實測宣告只建一個專案時改別的專案照樣回乾淨] [test:t_cs_gate_project_coverage]
+  WHY:要建置才能檢查的整專案命令(例如 dotnet 接法)另寫一份涵蓋清單(報告資料夾裡的 .covered,一行一支編到的檔),改到的檔不在清單裡就算沒被檢查、不算乾淨;逐命令看:交過清單的命令在清單外的告警不算,兩版都沒交過清單的命令(SwiftLint 的範本就是這種)照樣全部比;同副檔名只要有一條交了清單,清單外的檔就點名沒檢查到,都沒交時改到的檔被工具設定檔排除閘不會講 [出處:Projects/CSharp檢查閘真的擋_計劃] [因:報告只列有告警的檔,光看報告分不出「編了沒事」跟「根本沒編到」;第 0 層實測宣告只建一個專案時改別的專案照樣回乾淨] [test:t_cs_gate_project_coverage]
+  WHY:兩版都沒交過涵蓋清單的整專案命令,不受同副檔名別條命令的清單影響 [出處:[[Projects/iOS編譯器告警進新增告警閘_計劃]] 前掃] [因:SwiftLint 旁邊加一條有清單的編譯器轉接之後,方案沒編到的檔上 SwiftLint 的新告警會被丟掉,建置一失敗就全部丟掉] [不選:替 SwiftLint 的範本補一份涵蓋清單(它自己不吐看過哪些檔)] [代價:C# 專案並列一條沒交清單的命令時,清單外的檔上它報的新告警從不擋變成擋] [test:t_lint_project_uncovered_other_command]
+  WHY:Swift 編譯器告警由 lumos xcodebuild-sarif 轉接,每次用新的建置資料夾乾淨建一次 [出處:[[Projects/iOS編譯器告警進新增告警閘_計劃]]〈實測〉] [因:沒重編的檔不會再報告警,沿用建置資料夾時五條變零條] [不選:開編譯快取(真專案量不到變快);解析建置輸出的文字(Xcode 自帶結果檔工具)] [代價:兩版各建一次,以分鐘計] [test:t_xcodebuild_sarif_fresh_build_dir]
+  PITFALL:Xcode 建置失敗時,沒編到的檔照樣列在原始檔清單裡,照列成涵蓋清單會把新告警漏掉、說成乾淨 [出處:[[Projects/iOS編譯器告警進新增告警閘_計劃]] 設計審 r1 兩席實測] [根因:清單在編譯之前就寫好;兩版同一條建置錯誤在差集裡互相抵掉] [觸發:用建置前產生的檔案清單證明編過] [不適用:清單是編譯完才寫的] [修法:建置離開碼不是零就交空的清單] [test:t_xcodebuild_sarif_covered]
+  PITFALL:Swift 巨集展開程式裡的告警(例如預覽區塊)位置指到系統暫存區的展開檔,照字面收會被閘丟掉、說成乾淨 [出處:[[Projects/iOS編譯器告警進新增告警閘_計劃]] 設計審 r1] [根因:結果檔沒有欄位指回原始檔] [觸發:巨集展開出來的程式] [不適用:還原工具沒講檔名的巨集,那種只印對不回去幾條] [修法:用 Xcode 自帶的 swift-demangle 還原模組、檔名與行;清單檔名是目標名不是模組名,先找同名檔、多支才比正規化後的模組名] [test:t_xcodebuild_sarif_macro]
+  PITFALL:推送前掛鉤在附加工作樹裡跑時,有外部套件的 Xcode 專案每次建置都失敗,閘永遠說沒檢查到 [出處:[[Projects/iOS編譯器告警進新增告警閘_計劃]] 代碼審 r1] [根因:git 給掛鉤設的 GIT_DIR 會傳給套件管理工具叫的 git,指到別的儲存庫] [觸發:掛鉤底下的命令再去別的儲存庫跑 git] [不適用:那個 git 本來就要對這個 repo 跑] [修法:起子程序前拿掉 git rev-parse --local-env-vars 列的那組變數,只留 GIT_CONFIG_COUNT 與 GIT_CONFIG_PARAMETERS(私有套件的連線設定靠它們,git 自己進子專案時也留)] [test:t_xcodebuild_sarif_git_env]
+  PITFALL:檔名帶重音的 Swift 檔,新告警被說成乾淨 [出處:[[Projects/iOS編譯器告警進新增告警閘_計劃]] 代碼審 r1] [根因:Xcode 結果檔把 é 寫成兩個字元,git 與原始檔清單寫成一個,拿字串比就對不上] [觸發:工具回報的檔名要跟 git 的檔名比] [不適用:檔名只有英數與中文] [修法:報告的路徑改寫成原始檔清單裡那一種寫法] [test:t_xcodebuild_sarif_name_forms]
+  PITFALL:整專案命令逾時後,編譯程序還在背景跑、繼續寫已經刪掉的暫存樹 [出處:[[Projects/iOS編譯器告警進新增告警閘_計劃]] 代碼審 r1] [根因:Xcode 的子程序自己另開程序群組,只收命令那一組收不到] [觸發:命令底下的工具自己另開群組] [不適用:交給系統常駐服務代跑的程序,它不是子孫,收不到] [修法:由上往下先停住、再列子程序,最後一起結束;列到一半被打斷也要殺已經停住的] [test:t_kill_run_tree_kills_other_groups] [test:t_kill_run_tree_freezes_between_rounds] [test:t_kill_run_tree_interrupted_still_kills]
   WHY:整專案宣告檔只要有一處格式問題就整支當讀不了、一條命令都不跑(比計劃寫的逐條跳過嚴) [出處:Projects/CSharp檢查閘真的擋_計劃 實作時裁] [因:只跑格式對的那幾條會讓寫壞的那個副檔名靜默沒檢查,正是這層要止住的事] [代價:一條寫壞會連累同檔其他副檔名都回沒檢查] [test:t_cs_gate_project_decl_validate]
   WHY:沒被整專案命令掃到的檔上出現新的編譯錯誤也算新增告警(連帶錯誤),而且不限沒改的檔——改到但宣告排除的檔(例如測試專案)上的 error 也比(比計劃寫的寬) [出處:Projects/CSharp檢查閘真的擋_計劃 實作時裁] [因:改甲檔的簽名會讓乙檔編不過,只比改到的檔就漏掉;error 級在兩版之間新增幾乎一定是這次改動造成] [test:t_cs_gate_project_cross_file_errors]
   WHY:被程式內註記關掉的告警(SARIF 的 suppressions)與 note 級只在整專案命令這條路分出來:新增的已抑制告警只提醒不擋,note 級不算 [出處:Projects/CSharp檢查閘真的擋_計劃;使用者 2026-12-05 裁「只提醒」] [因:dotnet 的報告會把 pragma 關掉的也列出來,當成告警會誤擋,完全不看又讓人用註記繞過閘] [test:t_cs_gate_suppressed_and_levels]
@@ -45,7 +52,7 @@ summary: |-
   WHY:連帶的編譯錯誤不看涵蓋清單、副檔名、起點,證明不了改動前就在的一律算新增 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第二輪] [因:error 級代表現在編不過,判錯的代價從「漏擋」換成「多擋一次、可逐筆放行」] [不選:繼續逐情況列出哪些能比——同一類問題連兩輪被打穿] [代價:上游專案改動前編不過時,修好後下游原有的錯誤會被算成新增] [test:t_cs_gate_project_error_unified]
   PITFALL:方案裡某個專案在編譯器跑之前就失敗(建置前的自訂步驟報錯、外部命令失敗),只要別的專案有交報告,轉接指令就回成功、閘判乾淨 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第三輪邊界席用 .NET 9 重現] [根因:建置工具自己的錯誤不寫進編譯器的報告,而轉接指令只數報告份數、不看建置的離開碼] [修法:另叫建置工具寫一份只記錯誤的紀錄檔,把編譯器報告裡沒有的錯誤合成一份報告;離開碼不是 0 而沒有任何 error 時補一條通用的;只算這次寫出的報告] [test:t_cs_gate_dotnet_build_errors]
   PITFALL:建置紀錄裡看不懂格式的錯誤行留著行首的節點編號,同一條建置錯誤兩次建置編號不同、被當成這次新增,放行的指紋也每次不同 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第四輪整合席、邊界席用 .NET 9 重現] [根因:節點編號只在認得標準格式的那條正則裡去掉,認不得的行整行原樣收進訊息] [修法:解析前一律先去掉行首的節點編號] [test:t_cs_gate_dotnet_build_errors]
-  PITFALL:改到的檔沒被任何報告涵蓋時,落在它上面的 error 跟著整批丟掉,只回沒檢查到而放行 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第四輪資安席用 .NET 9 重現] [根因:涵蓋核對把沒被涵蓋的檔兩邊的結果不分等級全部略過,建置前步驟把錯誤報在改到的檔上、專案沒編到時剛好落進去] [修法:沒被涵蓋的檔上 error 級的結果改進連帶錯誤的比對,warning 級照舊略過] [test:t_cs_gate_project_cross_file_errors]
+  PITFALL:改到的檔沒被任何報告涵蓋時,落在它上面的 error 跟著整批丟掉,只回沒檢查到而放行 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第四輪資安席用 .NET 9 重現] [根因:涵蓋核對把沒被涵蓋的檔兩邊的結果不分等級全部略過,建置前步驟把錯誤報在改到的檔上、專案沒編到時剛好落進去] [修法:沒被涵蓋的檔上 error 級的結果改進連帶錯誤的比對,warning 級照舊略過;這只對交過涵蓋清單的命令,兩版都沒交過的命令不分流、照常比] [test:t_cs_gate_project_cross_file_errors]
   WHY:整專案命令的觸發看這次所有改到與刪掉的檔,連不掃的測試檔也算 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第一輪] [因:連帶的編譯錯誤連測試路徑都算,只改測試檔卻不跑建置的話,測試專案編不過會被判成沒有要檢查的檔] [不選:只看要掃的檔——省一次建置,但文件說照算的錯誤實際上沒人看] [代價:只改測試檔的推送也要等兩次建置] [test:t_cs_gate_project_cross_file_errors]
   WHY:推送前與記通過前的新增告警那一步乾淨通過時記一筆 lint-new passed,只進本機帳(在本機帳分流白名單) [出處:2026-12-10 C# 實驗小修第一批 Y] [因:帳裡只有放行與擋下,看帳以為從沒跑過,要手跑才證明有跑] [不選:寫進版控帳(每次推送都改版控檔,推完工作目錄就髒)] [test:t_csharp_lab_fixes_batch2]
   PITFALL:新增告警閘乾淨通過那筆 passed 若用閘名常數寫,治理帳分流守衛找不到寫入點、CI 紅 [出處:2026-12-10 PR #295 CI 第 9–10 片] [根因:t_gov_split_pairs_drift 照字面「閘名, 種類」找 _GOV_LOCAL_PAIRS 每一組的寫入點,本機 -k 子集沒涵蓋這支守衛] [修法:那一行寫成字面 lint-new 並註明原因] [test:t_gov_split_pairs_drift]

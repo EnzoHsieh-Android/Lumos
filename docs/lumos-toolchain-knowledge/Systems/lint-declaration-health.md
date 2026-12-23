@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-17
-updated: 2026-12-19
+updated: 2026-12-23
 self_audit: sonnet/2026-07-27
 about_code_stamp: batch-2026-08-23/2026-08-23/4921126118e5
 tags:
@@ -38,7 +38,8 @@ summary: |-
   PITFALL:沒宣告檢查工具時 lint-check 一般模式零輸出、結束碼 0,跟「檢查過、健康」分不出來;現在印一行「沒宣告檢查工具……這次沒有檢查任何告警」,結束碼照舊 0、--json 不變 [出處:[[Issues/CSharp實跑查到的三個小毛病]]] [根因:沒宣告那條路只有 --json 會印] [test:t_lintcheck_undeclared_says_so]
   WHY:「沒宣告檢查工具、這次沒檢查」那句只放在具名常數 _LINT_UNDECLARED_SAY,lint-check 與推送放行小結共用 [出處:代碼審 code-CSharp問題單輸出批 r1] [因:兩處各內嵌一句、說法已經分歧] [不選:共用 _LINT_NEW_CLI_NO_CONFIG(那句講退出碼的意思,說法不同)] [test:t_lintcheck_undeclared_say_shared]
   WHY:Swift 專案沒接 SwiftLint 時比照 Kotlin 在健檢與 init 收尾講出來、健檢印可貼範本;兩則各自獨立判(同時沒接兩則都印,根目錄另有 eslint 設定也照印),「有這種原始碼而沒接」的判斷抽成兩邊共用一支(預設任一支宣告檔有那個鍵就算接了,Swift 另給看命令內容的判法);範本命令整個工具鏈只存程式裡一份,技能文件只指路 [出處:[[Projects/iOS新增告警接SwiftLint_計劃]] 設計審 r1] [因:新增告警閘不改程式就接得上 SwiftLint,缺的是沒人告訴使用者要接;命令另存一份會跟程式分歧] [不選:init 替使用者寫宣告檔(工具沒裝時健檢會一直唸);用 SwiftLint 自己的基準檔(跟閘的兩版差集是兩個「什麼算既有」的來源)] [test:t_swift_lint_unwired_hint]
-  WHY:Swift 有兩則各自判的沒接提醒:SwiftLint 看整專案宣告,規則包看逐檔宣告;逐檔宣告的 swift 鍵是看命令內容(有沒有指到規則包那個目錄、有沒有提到 swiftlint)分是誰,不是有鍵就算接了;空清單與不是清單的值兩則都不印 [出處:[[Projects/iOS規則包接回合結束檢查_計劃]] 設計審 r1] [因:原本任一支有 swift 鍵就算接了,接上規則包之後 SwiftLint 的提醒會跟著消失,反過來也一樣] [不選:兩則併成一則(存進哪一支檔、裝什麼工具都不同);用命令第一個字判(絕對路徑與別名會認錯)] [test:t_swift_pack_unwired_hint] [test:t_swift_lint_unwired_hint]
+  WHY:Swift 有兩則各自判的沒接提醒:SwiftLint 看整專案宣告(每一條都只是編譯器告警的轉接指令時不算接了),規則包看逐檔宣告;逐檔宣告的 swift 鍵是看命令內容(有沒有指到規則包那個目錄、有沒有提到 swiftlint)分是誰,不是有鍵就算接了;空清單與不是清單的值兩則都不印 [出處:[[Projects/iOS規則包接回合結束檢查_計劃]] 設計審 r1] [因:原本任一支有 swift 鍵就算接了,接上規則包之後 SwiftLint 的提醒會跟著消失,反過來也一樣] [不選:兩則併成一則(存進哪一支檔、裝什麼工具都不同);用命令第一個字判(絕對路徑與別名會認錯)] [test:t_swift_pack_unwired_hint] [test:t_swift_lint_unwired_hint]
+  WHY:整專案宣告的 swift 清單只有 xcodebuild-sarif 時,SwiftLint 沒接的提醒照印;清單裡有任何別的命令、空清單、不是清單照舊算接了 [出處:[[Projects/iOS編譯器告警進新增告警閘_計劃]] 設計審 r1 整合席] [因:照文件只接編譯器告警的專案,有 swift 鍵就會被當成 SwiftLint 接好了,從此沒人提醒] [不選:要求清單裡一定要出現 swiftlint(會打擾包成自己腳本的專案)] [test:t_swift_lint_unwired_xcodebuild_only]
   WHY:SwiftLint 的範本寫在整專案宣告、不寫在逐檔宣告 [出處:2026-12-18 使用者裁「改用既有整專案檢查」,[[Projects/iOS新增告警接SwiftLint_計劃]] 設計審第 1、2 輪] [因:逐檔宣告點名的是快照路徑,設定檔裡相對專案根的排除與只納入對不上——有的該排除卻被擋、有的該檢查卻安靜漏掉;整棵取出來跑時六種寫法都跟直接跑一致] [不選:教使用者把排除項目改寫成萬用字元(連兩輪審查各被一種寫法打穿);替閘加「快照的根」佔位符(要動共用的閘,既有的整專案宣告已經做到)] [代價:兩版各整棵取出一次;代碼審的風險掃描讀不到這條] [test:t_lint_new_swiftlint_real_excluded]
   WHY:SwiftLint 的範本帶降級參數,讓 SwiftLint 的 error 級都變成 warning [出處:2026-12-22 編排者實測,[[Projects/iOS新增告警接SwiftLint_計劃]]〈實測〉] [因:整專案宣告把落在沒改到的檔上的 error 當成連帶的編譯錯誤擋下,SwiftLint 的 error 只是嚴重度;規則一調嚴,整個專案的舊違規會一起擋] [不選:替閘加「這個工具的 error 不算編譯錯誤」的設定(工具自己的參數就做得到)] [test:t_lint_new_swiftlint_real_rule_tightened]
   WHY:Android 現成檢查提醒掃建置檔時層數從最近的建置根(直接放著設定檔的資料夾)起算、認每個建置根底下的版本目錄,另加離專案根六層的總上限;選指令擋 test 任務那一處維持從給的資料夾起算三層;lumos init 挑骨架那一處 2026-12-19 起改成從平台根起算三層(Gradle 專案在子資料夾時平台根會指過去,見 [[Projects/初始化列出模組與多模組設定寫法_計劃]]) [出處:[[Projects/子資料夾裡的Gradle根_計劃]] 設計審 r1] [因:Gradle 專案放子資料夾(android/、apps/mobile/android/)時原本讀不到版本目錄、放深一點整個專案不被認成 Android、提醒漏印;選指令問的是平台根自己的建置,跟著別的建置根會把隔壁的 Android 專案算進來、誤擋純 JVM 專案的 test] [不選:讓掃描讀宣告的平台根——宣告可能沒寫或是 .] [代價:設定檔在專案根往下第四層以後的 Gradle 專案照舊掃不到] [test:t_android_build_texts_build_root]

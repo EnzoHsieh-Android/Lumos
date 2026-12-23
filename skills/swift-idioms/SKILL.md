@@ -220,7 +220,7 @@ lumos update
 **怎麼接（三步）**
 
 1. 裝 SwiftLint：macOS 用 `brew install swiftlint`。Linux 的 CI 機器通常沒有它，那裡手動跑會回報「沒檢查到」，推送前則是放行並記一筆（見下面〈已知的洞〉）。
-2. 拿範本：在專案根跑下面這個指令，講檢查工具宣告的那一段，在「SwiftLint 沒接」底下會印一份可以照貼的宣告，存成 `.lumos/lint-project.json`（不是 `.lumos/lint.json`；已經有這支檔就把 `swift` 那一鍵併進去）。命令只存在工具裡那一份，這裡不另貼，免得兩邊不一致。同一段在「Swift 規則包沒接」底下可能還有另一份，那份存進 `.lumos/lint.json`，兩份不要存反。`.lumos/lint-project.json` 已經有 `swift` 鍵、`.lumos/lint.json` 的 `swift` 底下已經有規則包以外的命令、或其中一支不是合法 JSON 時，健檢不印 SwiftLint 這份範本。
+2. 拿範本：在專案根跑下面這個指令，講檢查工具宣告的那一段，在「SwiftLint 沒接」底下會印一份可以照貼的宣告，存成 `.lumos/lint-project.json`（不是 `.lumos/lint.json`；已經有這支檔就把 `swift` 那一鍵併進去）。命令只存在工具裡那一份，這裡不另貼，免得兩邊不一致。同一段在「Swift 規則包沒接」底下可能還有另一份，那份存進 `.lumos/lint.json`，兩份不要存反。`.lumos/lint-project.json` 的 `swift` 清單裡已經有〈編譯器告警〉那支轉接指令以外的命令（或是空清單）、`.lumos/lint.json` 的 `swift` 底下已經有規則包以外的命令、或其中一支不是合法 JSON 時，健檢不印 SwiftLint 這份範本。
 
    ```
    lumos doctor
@@ -272,3 +272,57 @@ lumos update
 
 - 需要編譯資訊的那一類 SwiftLint 規則（analyzer rules）不在範本裡；Swift 語法錯誤 SwiftLint 不報，那是編譯器的事。
 - 新增一條警告級的告警也會擋，閘不分等級。
+
+### 編譯器告警（要裝 Xcode）
+
+SwiftLint 與規則包只看文字與語法。用到棄用介面、變數沒用到、並行隔離這幾類只有編譯器知道，要另外接一條命令：它把方案乾淨地建一次，從 Xcode 的結果檔取出告警交給閘。
+
+**怎麼接**
+
+1. 在專案根乾淨建一次、量秒數（`xcodebuild -list` 看方案名；資料夾 `/tmp/xcb-try` 看完可以刪）：
+
+   ```
+   time lumos xcodebuild-sarif --scheme App --out-dir /tmp/xcb-try
+   ```
+
+   輸出要看到 `** BUILD SUCCEEDED **`，秒數才算數：方案名打錯、建置失敗時這支指令多半照樣正常結束（錯誤寫在報告裡），量到的是很快失敗的那一次。只有 macOS 的專案加 `--destination "generic/platform=macOS"`（預設是通用 iOS 模擬器），第 3 步的命令也要一起加。
+
+   **乾淨建一次超過十分鐘的專案不要接**：推送前要建兩次，而且線上檢查讀同一支宣告檔，沒辦法只在那邊跑。
+
+2. 把時限調到那個秒數的三倍以上（預設 300 秒，兩版各建一次很容易不夠），併進 `.lumos/config.json`，例如量到 200 秒：
+
+   ```json
+   {"lint_new": {"budget_sec": 600}}
+   ```
+
+3. 把命令加進 `.lumos/lint-project.json` 的 `swift` 清單。專案檔不只一個時加 `--project` 或 `--workspace`；要加別的 xcodebuild 參數，寫在最後的 `--` 後面。SwiftLint 那條照舊用健檢印的範本，放在這條前面：
+
+   ```json
+   {"swift": ["{LUMOS} xcodebuild-sarif --scheme App --out-dir {LINT_SARIF_DIR}"]}
+   ```
+
+4. 驗：在一支這個方案會編到的檔的函式裡加一行沒用到的變數（`let unused = 1`），不要提交，跑下面這條，應該擋下 `NoUsage`；驗完把那一行拿掉：
+
+   ```
+   lumos lint-new --diff "HEAD..$(git stash create)"
+   ```
+
+**時間不夠有兩種下場**
+
+- 只接這一條時，開跑後逾時只提醒、不擋。
+- 剩下的時間不足一條命令的保底（30 秒）而沒開跑，推送會被擋。跟 SwiftLint 並列時，改動前那一版的建置一逾時，時間就用光了，輪到現在那一版的 SwiftLint 沒時間開跑，推送就會被擋。把 `lint_new.budget_sec` 調大。
+
+**閘會說沒檢查到的情形**
+
+- 建置失敗。閘建的是取出來的提交，不是你的工作目錄：沒進版控的設定檔（`.xcconfig`、`GoogleService-Info.plist`）、由工具產生而沒提交的 `.xcodeproj`，在你這邊建得過、在閘裡每次都建不起來。巨集與建置外掛沒在這台機器信任過也會失敗，去 Xcode 裡開專案信任一次。
+- 逾時。
+- 改到的檔沒被編到：測試目標的檔、`Package.swift`、別的方案才有的檔。
+
+**閘說乾淨、但其實看不到的情形**
+
+- 專案設定把告警關掉（例如 `SWIFT_SUPPRESS_WARNINGS`）。
+- 告警落在這次沒改到的檔：把一個函式標成棄用，呼叫它的檔沒改，那裡的新告警不擋。
+- C 與 Objective-C 檔的告警：這條命令只管 `.swift`。
+- 巨集展開出來的程式裡的告警，有些對不回原始檔。單獨跑這支指令時會印有幾條；`#Preview` 裡的對得回去、照擋。
+- 同一支檔裡，在開頭那一行寫法相同的 `#Preview` 之間消掉一條、又新增一條同類的告警：都算在 `#Preview` 那一行，數量沒變就看不出來。
+- 同一支檔裡別的平台或別的條件編譯才會編到的那一半。

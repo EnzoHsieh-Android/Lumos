@@ -34388,15 +34388,58 @@ def _kill_proc_group(proc):
     直接拿它砍,不先 getpgid 再查一次(高風險代碼審 r3 資安席:查完到砍之間 pid 可能已被收走重用)。
     leader 還沒被 wait 收掉前 pid 不會被重用;Windows 沒有 killpg(AttributeError)就退回殺直接子程序。盡力而為。
     ★沒開新 session 的子程序★(choice-kill 平行的各份,_choice_shard_popen 刻意留在主程序的程序群組):pid 不是群組編號,killpg 找不到群組
-    (ProcessLookupError)走退回路徑、只殺直接子程序;它底下另開 session 的測試程序與隔離工作樹不在這裡收(代碼審 r1 資源 R2、架構對齊 B2)。"""
+    (ProcessLookupError)走退回路徑、只殺直接子程序;它底下另開 session 的測試程序與隔離工作樹不在這裡收(代碼審 r1 資源 R2、架構對齊 B2)。
+    物件上帶 _lumos_tree 標記的(_kill_run 的 tree)連另開程序群組的子孫一起收:先停住、列完整棵,才動手殺——先殺的話子孫會被系統收養,就找不到了。
+    ★停住之後一定要殺★:列到一半又來一次 Ctrl-C 也照殺已經列到的再往上丟,不然那幾支會停在暫停狀態、沒人收。"""
     import signal
+    kin = []
     try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except (ProcessLookupError, OSError, AttributeError):
+        if getattr(proc, "_lumos_tree", False):
+            _kill_freeze_tree(proc.pid, kin)
+    finally:
         try:
-            proc.kill()
-        except OSError:
-            pass
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, OSError, AttributeError):
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        for pid in kin:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+
+def _kill_freeze_tree(root, seen):
+    """把 root 底下的子孫逐層停住(SIGSTOP),到沒有新的為止;子孫的 pid 先記進 seen 再停(中途被打斷時呼叫端才知道要殺哪幾支)。停住才不會一邊列一邊又生新的。
+    最多列十輪;沒有 ps(Windows)或列不出來就停在已經列到的,盡力而為。root 自己也停住,由呼叫端殺。"""
+    import signal
+    import subprocess
+    fresh = [root]
+    for _ in range(10):
+        for pid in fresh:
+            try:
+                os.kill(pid, signal.SIGSTOP)
+            except (OSError, AttributeError):
+                pass
+        try:
+            rows = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL).stdout.split("\n")
+        except (OSError, subprocess.SubprocessError):
+            break
+        kids = {}
+        for a, b in (x for x in map(str.split, rows) if len(x) == 2):
+            kids.setdefault(int(b), []).append(int(a))
+        found, todo = [], [root]
+        while todo:
+            more = kids.get(todo.pop(), [])
+            found += more
+            todo += more
+        known = set(seen)
+        fresh = [pid for pid in found if pid not in known]
+        if not fresh:
+            break
+        seen += fresh
 
 
 _KILL_RUN_LIVE = {}   # _kill_run 正在跑的測試程序(pid → Popen;開在自己的 session,群組編號就是 pid)
@@ -34462,7 +34505,7 @@ _KILL_NOWATCH_FLAG = "-Dorg.gradle.vfs.watch=false"
 _KILL_NOWATCH_VARS = ("JAVA_OPTS", "GRADLE_OPTS")   # Gradle 啟動腳本依序把這兩個接進用戶端 JVM 參數;只改寫一個時另一個那道還在
 
 
-def _kill_run(cmd, cwd, timeout, keep_re=None, started=None, merge=None, keep_max=20, extra_env=None, nowatch=True):
+def _kill_run(cmd, cwd, timeout, keep_re=None, started=None, merge=None, keep_max=20, extra_env=None, nowatch=True, tree=False):
     """跑 run_cmd(shell,killpg 沿 lint 先例)。回 (rc, tail200, elapsed, timed_out)。
 
     keep_re 直接轉給 _kill_cap(keep_max 一併轉):輸出超過上限而要截斷時,符合這個樣式的行不得被砍掉
@@ -34479,6 +34522,8 @@ def _kill_run(cmd, cwd, timeout, keep_re=None, started=None, merge=None, keep_ma
     (原值去掉空白後是空的就只放這一段;extra_env 給的同名值先取代原值、是 None 當成沒有)。監看偶爾沒察覺壞法那次的寫檔、沿用舊編譯,
     該殺的壞法被判存活(Projects/殺傷力驗證Gradle沿用舊編譯_計劃)。只有跑沒改壞程式的四處(合約測試閘兩條、專案層程式檢查、冒煙探針)傳 False;
     吃預設的呼叫端一律不寫這個參數,既有測試替身多半不收它。
+    tree 為真:逾時或中斷時連另開程序群組的子孫一起收(_kill_proc_group 看 Popen 物件上的 _lumos_tree)。只有整專案檢查命令要——Xcode 的編譯程序各自一組,
+    只收自己那一組的話它們會在背景繼續吃滿處理器好幾分鐘;別的呼叫端不要(Gradle 的常駐程序剛開時也是子孫,不該跟著收)。
     命令字面叫到 dotnet 時另外改環境(不分呼叫端、沒有參數關):暫存目錄指到這一次自己開的資料夾、跑完整個刪,並關常駐建置節點與編譯伺服器
     (_dotnet_child_tmp 上面那段說明;extra_env 已給的同名關閉變數照它的)。"""
     import subprocess
@@ -34500,6 +34545,7 @@ def _kill_run(cmd, cwd, timeout, keep_re=None, started=None, merge=None, keep_ma
                 return subprocess.Popen(cmd, shell=True, cwd=str(cwd), start_new_session=True, env=run_env,
                                         stdout=buf, stderr=subprocess.STDOUT)   # 測試程序不繼承 choice-kill 子程序的協調變數(_choice_shard_scrub_env)
             proc = started.launch(_popen) if started is not None else _popen()
+            proc._lumos_tree = tree
             if merge is not None:
                 proc._lumos_merge = True   # 先標再登記:回呼看得到它時一定已帶標記
             _KILL_RUN_LIVE[proc.pid] = proc   # 人裁第二個終止訊號強制結束前照這張表收測試的程序群組(_situation_rule_force_exit)
@@ -43866,7 +43912,7 @@ _LINT_STACK_ADVICE = {
     "python": "Python 用 ruff 輸出 SARIF;照 python-idioms 技能的接線表",
     "node": "Node/TS 用 eslint 加 @microsoft/eslint-formatter-sarif;照 node-idioms 技能",
     "playwright": "Node/TS 用 eslint 加 @microsoft/eslint-formatter-sarif;照 node-idioms 技能",
-    "swift": "Swift 接兩支:.lumos/lint.json 跑 ast-grep 規則包(回合結束檢查與推送前)、.lumos/lint-project.json 跑 SwiftLint(推送前);"
+    "swift": "Swift 接兩支:.lumos/lint.json 跑 ast-grep 規則包(回合結束檢查與推送前)、.lumos/lint-project.json 跑 SwiftLint(推送前),要連編譯器告警一起擋就在同一支加 lumos xcodebuild-sarif;"
              "照 swift-idioms 技能〈回合結束檢查〉〈檢查閘接法〉",
     "dart": "Dart 用 dart analyze 加 lumos dart-sarif;照 dart-idioms 技能",
     "java": "Java 用 PMD 或 Checkstyle;照 java-idioms 技能",
@@ -44547,12 +44593,16 @@ def _lint_stack_unwired(root, key, ext, lf=None, wired=None):
 
 # Swift 專案沒接 SwiftLint 宣告的提醒(Projects/iOS新增告警接SwiftLint_計劃):init 收尾與健檢 F 段共用這幾句;命令整個工具鏈只存這一份
 _SWIFT_LINT_UNWIRED = "SwiftLint 沒接"
-_SWIFT_LINT_WHY = "看到 Swift 程式碼,但 .lumos/lint-project.json 沒有 swift 宣告,推送前的新增告警閘看不到 SwiftLint 的告警"
+_SWIFT_LINT_WHY = "看到 Swift 程式碼,但檢查工具宣告裡沒有 SwiftLint 的命令,推送前的新增告警閘看不到 SwiftLint 的告警"
 _SWIFT_LINT_TEMPLATE_HOME = "swift-idioms 技能的〈檢查閘接法〉"
 # 走整專案宣告、在取出的整棵樹裡跑:設定檔的排除與只納入怎麼寫都跟直接跑一致(逐檔宣告點名快照路徑,相對樣式會對不上)。
 # --lenient:SwiftLint 的 error 級不是編譯錯誤;不降級的話規則一調嚴,沒改到的檔的舊違規會被閘當成連帶的編譯錯誤擋下。
 # --no-cache:每次取出的樹路徑都不同,快取用不到、只會越積越多
 _SWIFT_LINT_TEMPLATE_CMD = "swiftlint lint --quiet --lenient --no-cache --reporter sarif --output {LINT_SARIF_DIR}/swiftlint.sarif"
+
+
+# 編譯器告警的轉接指令(Projects/iOS編譯器告警進新增告警閘_計劃):整專案宣告裡只有它不代表 SwiftLint 接了
+_SWIFT_COMPILER_MARK = "xcodebuild-sarif"
 
 
 # Swift 規則包(ast-grep)沒接的提醒(Projects/iOS規則包接回合結束檢查_計劃 範圍 2):只健檢 F 段用。命令裡有這一段路徑才算接了這一包
@@ -44572,9 +44622,11 @@ def _swift_file_cmds(lint):
 
 
 def _swift_lint_wired(lint, project):
-    """SwiftLint 算不算接了:整專案宣告有 swift 鍵,或逐檔宣告的 swift 底下有規則包以外的命令(提到 swiftlint 的一律算)。"""
-    cmds = _swift_file_cmds(lint)
-    return "swift" in project or cmds is None or any(_SWIFT_PACK_MARK not in c or "swiftlint" in c for c in cmds)
+    """SwiftLint 算不算接了:整專案宣告有 swift 鍵,或逐檔宣告的 swift 底下有規則包以外的命令(提到 swiftlint 的一律算)。
+    整專案那份每一條都只是編譯器告警的轉接指令時不算(空清單是專案自己停用、不是清單的由格式檢查講,兩種照舊算接了)。"""
+    cmds, proj = _swift_file_cmds(lint), project.get("swift")
+    only_compiler = isinstance(proj, list) and bool(proj) and all(_SWIFT_COMPILER_MARK in str(c) and "swiftlint" not in str(c) for c in proj)
+    return ("swift" in project and not only_compiler) or cmds is None or any(_SWIFT_PACK_MARK not in c or "swiftlint" in c for c in cmds)
 
 
 def _swift_pack_wired(lint, _project):
@@ -44618,7 +44670,7 @@ def _swift_lint_template():
 def _swift_lint_advice():
     """健檢 F 段 Swift 沒接那則的建議:三步加範本。"""
     return (f"接法三步:①裝 SwiftLint(brew install swiftlint);專案內附了 scripts/lumos 的先跑 lumos update,舊版看不到 SwiftLint 的告警、會一直說乾淨"
-            f"②把下面這份存成 {_LINT_PROJECT_REL}(不是 .lumos/lint.json;已經有的話把 swift 這一鍵併進去);專案有 .swiftlint.yml 的先提交它,沒提交的設定閘不會用"
+            f"②把下面這份存成 {_LINT_PROJECT_REL}(不是 .lumos/lint.json;已經有的話把 swift 這一鍵併進去,已經有 swift 鍵的把這條命令加在清單最前面);專案有 .swiftlint.yml 的先提交它,沒提交的設定閘不會用"
             "③在一支已提交、不在測試資料夾的 .swift 檔加一個直接跑 swiftlint 會報的寫法(例:try!),不要提交,跑 lumos lint-new --diff \"HEAD..$(git stash create)\" 看有沒有擋,看完把加的刪掉。"
             f"設定檔引用別份設定的要多驗一次,怎麼驗與已知的洞看 {_SWIFT_LINT_TEMPLATE_HOME}。範本:\n"
             + _swift_lint_template())
@@ -58489,14 +58541,14 @@ def _lint_project_run_one(job, tree, rdir, side, old2now, out, budget_end):
     """一條整專案命令在一棵取出的樹裡跑一次、讀它的報告資料夾 → {claims, supp, cross, covered, n_sarif, tail};
     當場就知道的失敗(開不了程序、開跑後逾時、有一份報告解析不了)記環境類、回 None。命令的離開碼不看(有編譯錯誤照樣有報告)。
     ★開程序用既有的 _kill_run★:開在自己的程序群組、登記進 _KILL_RUN_LIVE(第二個終止訊號強制結束前照這張表收)、
-    逾時與中斷時整組強殺。標準輸入接空裝置,建置工具不會卡在等輸入。報告不套大小上限(那個上限只管回合結束檢查)。"""
+    逾時與中斷時整棵子孫強殺(tree)。標準輸入接空裝置,建置工具不會卡在等輸入。報告不套大小上限(那個上限只管回合結束檢查)。"""
     import json
     import shlex
     which = "改動前" if side == "base" else "現在"
     lumos = shlex.quote(sys.executable) + " " + shlex.quote(str(Path(__file__).resolve()))
     cmd = job["cmd"].replace(_LINT_PROJECT_DIR_TOKEN, shlex.quote(rdir)).replace(_LINT_PROJECT_LUMOS_TOKEN, lumos)
     try:
-        _rc, tail, _elapsed, timed_out = _kill_run("( " + cmd + " ) </dev/null", tree, max(1, int(budget_end - time.monotonic())), nowatch=False)
+        _rc, tail, _elapsed, timed_out = _kill_run("( " + cmd + " ) </dev/null", tree, max(1, int(budget_end - time.monotonic())), nowatch=False, tree=True)
     except OSError as e:
         _lint_project_fail(job, out, "env", f"{which}那一版開不了程序({e.__class__.__name__})")
         return None
@@ -58617,14 +58669,17 @@ def _lint_project_collect(live, skip, res):
     """活著的命令兩邊留下來的結果(落在要掃的檔、而且有被涵蓋)分進 res 的 base/head 與 sbase/shead。
     ★沒被涵蓋的檔上的 error 不丟★:改成連帶的編譯錯誤(xbase/xhead),照統一規則進比對——專案在編譯前就失敗、而錯誤位置就是
     這次改到的那支檔時(建置前的自訂步驟、產生器),那支檔不在任何涵蓋清單裡,跟著丟掉的話只剩「沒檢查到」而放行
-    (2026-12-05 代碼審 r4 資安席用 .NET 9 重現)。warning 級照舊丟(那支檔沒被完整檢查,比不出新增)。"""
+    (2026-12-05 代碼審 r4 資安席用 .NET 9 重現)。warning 級照舊丟(那支檔沒被完整檢查,比不出新增)。
+    ★兩邊都沒交過涵蓋清單的命令不受別條命令的清單影響★:交清單是選配,同副檔名多接一條有清單的命令(SwiftLint 旁邊加編譯器轉接)
+    不該讓它原本擋得住的變成不擋;那支檔照樣列在沒檢查到。"""
     for j in live:
+        mine = skip if any(s["covered"] is not None for s in j["sides"].values() if s) else ()
         for side in ("base", "head"):
             got = j["sides"].get(side)
             if got:
-                res[side] += [c for c in got["claims"] if c["file"] not in skip]
-                res["x" + side] += [c for c in got["claims"] if c["file"] in skip and c.get("level") == "error"]
-                res["s" + side] += [c for c in got["supp"] if c["file"] not in skip]
+                res[side] += [c for c in got["claims"] if c["file"] not in mine]
+                res["x" + side] += [c for c in got["claims"] if c["file"] in mine and c.get("level") == "error"]
+                res["s" + side] += [c for c in got["supp"] if c["file"] not in mine]
 
 
 def _lint_project_cross(live, res):
@@ -88317,19 +88372,248 @@ def _dotnet_build_log_items(text, cwd):
     return items
 
 
-def _dotnet_build_sarif_doc(items):
-    """錯誤清單 → 一份 2.1 版報告(全部 error 級;有位置的寫成跳脫過的 file:// 位置,閘讀的時候會解回來)。"""
+def _lint_build_sarif_doc(items, driver="dotnet-build"):
+    """項目清單 → 一份 2.1 版報告(每一條自己帶 level,沒帶就是 error;driver:工具名,閘會整份略過沒有工具名的;C# 與 Xcode 兩支轉接共用;有位置的寫成跳脫過的 file:// 位置,閘讀的時候會解回來)。"""
     import urllib.parse
     results = []
     for it in items:
-        r = {"ruleId": it["rule"], "level": "error", "message": {"text": it["message"]}}
+        r = {"ruleId": it["rule"], "level": it.get("level", "error"), "message": {"text": it["message"]}}
         if it["file"]:
             phys = {"artifactLocation": {"uri": "file://" + urllib.parse.quote(it["file"])}}
             if it["line"]:
                 phys["region"] = {"startLine": it["line"]}
             r["locations"] = [{"physicalLocation": phys}]
         results.append(r)
-    return {"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "dotnet-build"}}, "results": results}]}
+    return {"version": "2.1.0", "runs": [{"tool": {"driver": {"name": driver}}, "results": results}]}
+
+
+_XCB_STEM = "xcodebuild"                       # 報告與涵蓋清單的固定檔名(不含副檔名),也是報告裡的工具名
+_XCB_OWN_ARGS = ("-derivedDataPath", "-resultBundlePath")   # 指令自己給的;重複給 xcodebuild 會回 64,兩版都一樣就互相抵掉、每次都放行
+_XCB_MASK = "<建置資料夾>"
+_XCB_MACRO_DIR = "swift-generated-sources"     # 巨集展開檔的資料夾名(在系統暫存區,不在建置資料夾)
+_XCB_MACRO_PRE = "@__swiftmacro_"
+_XCB_MACRO_SITE_RE = re.compile(r" in module (\S+) file (.+) line (\d+) column \d+$")
+
+
+def _xcb_prefixes(work):
+    """建置資料夾的各種路徑寫法(字面、真實、拿掉開頭 /private 的;長的在前)。同一次建置裡 /tmp/… 與 /private/tmp/… 會混用。"""
+    pres = set(_lint_tree_prefixes(str(work)))
+    return sorted(pres | {p[len("/private"):] for p in pres if p.startswith("/private/")}, key=len, reverse=True)
+
+
+def _xcb_mask(text, prefixes):
+    """訊息裡的建置資料夾路徑換成固定字樣:兩版的建置資料夾不同,不換的話同一條錯誤會被當成新增。後面還接著檔名用字的是別的資料夾,不換。"""
+    for p in prefixes:
+        text = re.sub(re.escape(p) + r"(?![\w.-])", lambda _m: _XCB_MASK, text)
+    return text
+
+
+def _xcb_issue_loc(url):
+    """結果檔的位置網址 → (路徑, 行號從 1 起算);沒有位置回 (None, 0)。網址的路徑是百分號編碼,行號在井號後面、從 0 起算。"""
+    import urllib.parse
+    u = urllib.parse.urlsplit(url) if isinstance(url, str) else None
+    if u is None or u.scheme != "file" or not u.path:
+        return None, 0
+    n = urllib.parse.parse_qs(u.fragment).get("StartingLineNumber", [""])[0]
+    return urllib.parse.unquote(u.path), int(n) + 1 if n.isdecimal() else 1
+
+
+def _xcb_file_lists(dd):
+    """建置資料夾裡的原始檔清單 → {真實路徑: {清單名(目標名), …}}。建置工具寫檔時逐條加命令列的跳脫,用標準函式庫照同一套規則拆。"""
+    import shlex
+    got = {}
+    for top, _dirs, names in os.walk(dd):
+        for name in names:
+            if not name.endswith(".SwiftFileList"):
+                continue
+            with open(os.path.join(top, name), encoding="utf-8", errors="replace") as fh:
+                for ln in fh.read().split("\n"):
+                    try:
+                        parts = shlex.split(ln)
+                    except ValueError:      # 引號不成對:不是照那套規則寫的,照原樣用
+                        parts = [ln]
+                    for p in parts:
+                        got.setdefault(os.path.realpath(p), set()).add(name[:-len(".SwiftFileList")])
+    return got
+
+
+def _xcb_macro_sites(paths, files):
+    """巨集展開檔的路徑 → {展開檔: (寫那個巨集的檔, 行)};對不回去的不在裡面。
+    檔名比對不分合併與拆開的寫法。展開檔的檔名是編譯器的內部名稱,Xcode 自帶的 swift-demangle 還原得出模組、檔名與行。檔名先跨全部清單找:清單用目標名、
+    還原出來的是模組名(目標 my-lib 的模組是 my_lib),不能直接比;同名檔有好幾支時才拿換成模組寫法的清單名來分。"""
+    import subprocess
+    keys = {}
+    for p in paths:
+        base = os.path.basename(p)
+        if os.path.basename(os.path.dirname(p)) == _XCB_MACRO_DIR and base.startswith(_XCB_MACRO_PRE):
+            keys["$s" + base[len(_XCB_MACRO_PRE):].removesuffix(".swift")] = p
+    got, names = {}, sorted(keys)
+    for i in range(0, len(names), 200):      # 一次給一批:一條一條叫太慢,全部一起給會撞到命令列長度上限
+        try:
+            out = subprocess.run(["xcrun", "swift-demangle", *names[i:i + 200]], capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL).stdout
+        except OSError:
+            break
+        for ln in out.splitlines():
+            name, sep, text = ln.partition(" ---> ")
+            site = _XCB_MACRO_SITE_RE.search(text)
+            if not sep or name not in keys or not site:
+                continue
+            same = {f: stems for f, stems in files.items() if nfc(os.path.basename(f)) == nfc(site[2])}
+            if len(same) > 1:
+                same = {f: stems for f, stems in same.items() if any(re.sub(r"\W", "_", s) == site[1] for s in stems)}
+            if len(same) == 1:
+                got[keys[name]] = (next(iter(same)), int(site[3]))
+    return got
+
+
+def _xcb_as_listed(paths, files):
+    """路徑 → 閘對得上的寫法:解成真實路徑,檔名用原始檔清單裡的那一種。
+    位置網址把 é、濁音這類字拆開寫,清單與 git 是合併的寫法;照網址寫的話閘對不上改到的檔,新告警會安靜地不見。不在清單裡的寫合併的寫法。"""
+    listed = {nfc(f): f for f in files}
+    real = {p: nfc(os.path.realpath(p)) for p in paths}
+    return {p: listed.get(r, r) for p, r in real.items()}
+
+
+def _xcb_items(doc, work, files):
+    """結果檔的內容 → (報告的項目清單(排好序、不重複), 對不回原始檔的巨集告警條數(同一條只算一次))。
+    落在建置資料夾裡的(抓下來的套件、產生的程式)與對不回去的巨集:告警不收,錯誤改成沒有位置、訊息前面補檔名。沒有位置的告警不收。"""
+    prefixes, rows = _xcb_prefixes(work), []
+    for key, level in (("errors", "error"), ("warnings", "warning")):
+        for it in doc.get(key) or []:
+            path, line = _xcb_issue_loc(it.get("sourceURL"))
+            rows.append((level, str(it.get("issueType") or "Xcode"), path, line, str(it.get("message") or "")))
+    sites = _xcb_macro_sites({r[2] for r in rows if r[2]}, files)
+    real = _xcb_as_listed({r[2] for r in rows if r[2]} | {f for f, _ in sites.values()}, files)
+    got, lost = set(), set()
+    for level, rule, path, line, msg in rows:
+        name = os.path.basename(path) if path else ""
+        macro = bool(path) and os.path.basename(os.path.dirname(path)) == _XCB_MACRO_DIR
+        if macro:
+            if level == "warning" and path not in sites:
+                lost.add((rule, path, line, msg))
+            path, line = sites.get(path, (None, 0))
+        if path:
+            path = real[path]
+            if not _lint_rel_to_root(nfc(path), nfc(str(work)), uri=False).startswith(".."):
+                path, line = None, 0
+        if path is None:
+            if level == "warning":
+                continue
+            msg = f"{name}:{msg}" if name else msg
+        got.add((rule, path or "", line, level, _xcb_mask(msg, prefixes)))
+    return [{"rule": r, "file": f or None, "line": n, "level": lv, "message": t} for r, f, n, lv, t in sorted(got)], len(lost)
+
+
+def _xcb_read_results(bundle):
+    """用 Xcode 自帶的工具讀結果檔 → 內容(物件);結果檔不在、讀不懂、不是那個形狀回 None。"""
+    import json
+    import subprocess
+    if not os.path.exists(bundle):
+        return None
+    try:
+        r = subprocess.run(["xcrun", "xcresulttool", "get", "build-results", "--path", bundle], stdout=subprocess.PIPE, stderr=sys.stderr, stdin=subprocess.DEVNULL)
+        doc = json.loads(r.stdout.decode("utf-8", "replace"))
+    except (OSError, ValueError):
+        return None
+    ok = isinstance(doc, dict) and "status" in doc and all(isinstance(doc.get(k) or [], list) and all(isinstance(x, dict) for x in doc.get(k) or [])
+                                                             for k in ("errors", "warnings"))
+    return doc if ok else None
+
+
+def _xcb_write(out_abs, items, covered):
+    """先寫涵蓋清單、再寫報告:只寫成報告的話,閘會當成這條命令沒交清單、不核對涵蓋。"""
+    import json
+    _write_bytes_atomic(Path(out_abs, _XCB_STEM + ".covered"), "".join(f + "\n" for f in covered).encode("utf-8", "surrogateescape"))
+    _write_bytes_atomic(Path(out_abs, _XCB_STEM + ".sarif"), json.dumps(_lint_build_sarif_doc(items, driver=_XCB_STEM)).encode("utf-8"))
+
+
+def _xcb_refuse(out_abs, project, workspace, extra):
+    """開跑前:建報告資料夾、刪掉上次留下的報告與涵蓋清單,再看該不該跑 → 不跑的理由,可以跑回 None。先刪再看:不跑時上次的報告留著會被當成這次的。"""
+    import shutil
+    try:
+        os.makedirs(out_abs, exist_ok=True)
+        for ext in (".sarif", ".covered"):
+            if os.path.lexists(os.path.join(out_abs, _XCB_STEM + ext)):
+                os.remove(os.path.join(out_abs, _XCB_STEM + ext))
+    except OSError as e:
+        return f"報告資料夾準備不了({e.__class__.__name__}):{out_abs}"
+    if project and workspace:
+        return "--project 與 --workspace 只能給一個。"
+    dup = [a for a in extra if a in _XCB_OWN_ARGS]
+    if dup:
+        return f"額外參數裡的 {'、'.join(dup)} 由這支指令自己給,重複給 xcodebuild 會直接失敗;請從宣告裡拿掉。"
+    if not (shutil.which("xcodebuild") and shutil.which("xcrun")):
+        return "找不到 xcodebuild 或 xcrun(要裝 Xcode)——不產出報告,免得一條沒跑的檢查被當成乾淨。"
+    return None
+
+
+def _git_foreign_env():
+    """要在別的 repo 裡跑 git 的子程序用的環境:拿掉指到目前這個 repo 的那組變數(GIT_DIR、GIT_WORK_TREE、GIT_INDEX_FILE…),其他照留。
+    git 跑掛鉤時會把這組變數放進環境,官方文件(githooks 開頭那段)要掛鉤碰別的 repo 之前先清掉;有哪些由 git 自己講,不寫死。
+    ★清單裡有兩個不拿★:用環境變數帶的 git 設定(私有套件的鏡像位址、代理、認證)靠它們生效,跟指到哪個 repo 無關;git 自己進子專案跑指令時也留這兩個(run-command.c)。"""
+    import subprocess
+    try:
+        names = subprocess.run(["git", "rev-parse", "--local-env-vars"], capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout.split()
+    except OSError:
+        names = []
+    return {k: v for k, v in os.environ.items() if k not in names or k in ("GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS")}
+
+
+def _xcb_build(work, out_abs, argv):
+    """在 work 底下乾淨建置一次、寫報告與涵蓋清單 → 做不到的理由,做完回 None。argv:方案、專案、目的地與額外參數那幾段。
+    ★環境先拿掉指到使用者 repo 的 git 變數★:在附加工作樹裡推送時掛鉤帶著 GIT_DIR,Xcode 抓套件用的 git 會跟著跑到使用者的 repo,
+    有外部套件的專案每次都建置失敗,等於這道檢查從來沒跑(手動跑又是好的,看不出來)。"""
+    import subprocess
+    dd, bundle = os.path.join(work, "dd"), os.path.join(work, "result.xcresult")
+    where, extra = argv
+    sys.stderr.flush()
+    rc = subprocess.run(["xcodebuild", "build", *where, "-derivedDataPath", dd, "-resultBundlePath", bundle, "CODE_SIGNING_ALLOWED=NO", *extra],
+                        stdout=sys.stderr, stderr=sys.stderr, stdin=subprocess.DEVNULL, env=_git_foreign_env()).returncode
+    doc = _xcb_read_results(bundle)
+    if doc is None and rc == 0:
+        return "建置成功但讀不到 Xcode 的結果檔——不產出報告,免得被當成乾淨。"
+    files = _xcb_file_lists(dd)
+    items, lost = _xcb_items(doc or {}, work, files)
+    if rc != 0 and not any(it["level"] == "error" for it in items):
+        items.append({"rule": "LUMOS-BUILD-FAILED", "file": None, "line": 0, "level": "error", "message": f"xcodebuild 建置失敗(離開碼 {rc}),但結果檔裡沒有任何錯誤"})
+    if lost:
+        print(f"提醒:有 {lost} 條巨集展開程式裡的告警對不回原始檔,沒有寫進報告——要看就在 Xcode 裡建一次。", file=sys.stderr)
+    real_work = os.path.realpath(work) + os.sep
+    _xcb_write(out_abs, items, sorted(f for f in files if not f.startswith(real_work)) if rc == 0 else [])
+    if doc is None:
+        return "建置失敗,而且沒有讀得懂的結果檔——看上面 xcodebuild 的輸出;報告裡已寫一條建置失敗的錯誤。"
+    return None
+
+
+def cmd_xcodebuild_sarif(scheme=None, out_dir=None, project=None, workspace=None, destination=None, extra=None):
+    """`lumos xcodebuild-sarif --scheme <方案> --out-dir <資料夾> [--project <專案檔> | --workspace <工作區>] [--destination <目的地>] [-- <額外的 xcodebuild 參數>]`
+    橋接:乾淨建置一次,從 Xcode 的結果檔取出編譯器的告警與錯誤,寫一份 SARIF 報告與一份涵蓋清單,給新增告警閘的整專案命令讀
+    (Projects/iOS編譯器告警進新增告警閘_計劃;擺法照 cmd_dotnet_sarif,不載知識圖譜)。
+    用法(專案 .lumos/lint-project.json 的 swift 棧):
+      {LUMOS} xcodebuild-sarif --scheme App --out-dir {LINT_SARIF_DIR}
+    ★每次用新的建置資料夾★:沒重編的檔不會再報告警(2026-12-23 實測 5 條變 0 條);放在 <資料夾> 底下,跑完連結果檔一起刪。
+    ★建置失敗時涵蓋清單是空的★:原始檔清單在編譯之前就寫好,失敗時列在裡面不代表編過——兩版同一條錯誤會互相抵掉,照列的話會被說成乾淨。
+    離開碼:結果檔讀得懂就寫報告、回 0(有編譯錯誤也是)。建置失敗而結果檔讀不懂:照寫一條沒有位置的錯誤與空清單,回 2。
+    其餘做不到的(找不到工具、參數互斥或重複、建置成功卻讀不到結果、寫不進去)不留報告,回 2。回 2 時標準錯誤都以「擋下:」開頭;閘不看離開碼、只讀資料夾。"""
+    import shutil
+    import tempfile
+    out_abs, extra, work = os.path.abspath(out_dir), list(extra or []), None
+    why = _xcb_refuse(out_abs, project, workspace, extra)
+    if why is None:
+        where = ["-project", project] if project else ["-workspace", workspace] if workspace else []
+        where += ["-scheme", scheme, "-destination", destination or "generic/platform=iOS Simulator"]
+        try:
+            work = tempfile.mkdtemp(prefix="lumos-xcb-", dir=out_abs)
+            why = _xcb_build(work, out_abs, (where, extra))
+        except OSError as e:
+            why = f"跑不起來或寫不進報告資料夾({e.__class__.__name__}:{e.filename or ''}):{out_abs}"
+        finally:
+            if work:
+                shutil.rmtree(work, ignore_errors=True)
+    if why:
+        print(f"擋下:{why}", file=sys.stderr)
+        return 2
+    return 0
 
 
 def _dotnet_sarif_listing(out_abs):
@@ -88385,7 +88669,7 @@ def _dotnet_build_synth(out_abs, fresh, rc, cwd, logged=True):
         return True
     try:
         with open(os.path.join(out_abs, _DOTNET_BUILD_SARIF_NAME), "w", encoding="utf-8") as fh:
-            json.dump(_dotnet_build_sarif_doc(items), fh)
+            json.dump(_lint_build_sarif_doc(items), fh)
         if not fresh:
             # 一份編譯器報告都沒有=沒有任何檔被編到。交一份空的涵蓋清單,閘才會把改到的檔列成沒檢查到;
             # 不交的話,兩邊都編不起來、錯誤又相同(機器沒網路)時差集是空的,會被說成乾淨
@@ -113644,6 +113928,8 @@ HELP_WHEN = {
     "dart-sarif": "把 dart analyze 的 JSON 輸出轉成 SARIF,接進 lint 適配器;讀不懂就失敗、不吐空結果。",
     "dotnet-sarif": "C# 專案接進推送前的新增告警閘:寫在 .lumos/lint-project.json 的整專案命令裡(範本 {LUMOS} dotnet-sarif --project <方案檔> --out-dir {LINT_SARIF_DIR}),"
                     "整個方案建置一次、每個專案各交一份報告與涵蓋清單。",
+    "xcodebuild-sarif": "iOS、macOS 專案把 Swift 編譯器的告警接進推送前的新增告警閘:寫在 .lumos/lint-project.json 的整專案命令裡(範本 {LUMOS} xcodebuild-sarif --scheme <方案> --out-dir {LINT_SARIF_DIR}),"
+                        "乾淨建置一次、交一份報告與涵蓋清單;要調大 lint_new.budget_sec,寫法見 swift-idioms〈檢查閘接法〉。",
     "anchor": "測試 / hook 檔有沒有被動過:verify 比對,approve 核可並留痕。",
     "python-path": "git 掛鉤用來挑直譯器:印一支 Python 3.14 以上的絕對路徑;有設 LUMOS_PYTHON 就只認它,不合格回 2 並說明。",
     "hook-api": "推送前掛鉤一開始自己叫:印一行 LUMOS-HOOK-API: <版本>,掛鉤拿它判這個工作樹的 lumos 跟掛鉤對不對得上(不夠新整次推送擋下);手動不用叫,推送被「版本對不上」擋下時可以單獨跑看它印什麼。",
@@ -114970,6 +115256,15 @@ def main():
     p.add_argument("--out-dir", dest="dotnet_out_dir", required=True, help="報告資料夾(整專案命令裡寫 {LINT_SARIF_DIR})")
     p.add_argument("dotnet_extra", nargs=argparse.REMAINDER, help="-- 之後的參數原樣交給 dotnet build")
 
+    p = sub.add_parser("xcodebuild-sarif", help="乾淨建置一次 Xcode 方案,把編譯器告警轉成 SARIF 報告與涵蓋清單(橋接 Swift 編譯器告警進新增告警閘的整專案命令;有編譯錯誤也交報告、rc0;結果檔讀不到、或沒辦法開跑 rc2)",
+                       description="什麼時候用:" + HELP_WHEN["xcodebuild-sarif"], formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--scheme", dest="xcb_scheme", required=True, help="方案名(xcodebuild -list 看得到)")
+    p.add_argument("--project", dest="xcb_project", help=".xcodeproj(跟 --workspace 只能給一個;都不給時照 xcodebuild 自己的規矩找目前資料夾裡的)")
+    p.add_argument("--workspace", dest="xcb_workspace", help=".xcworkspace")
+    p.add_argument("--destination", dest="xcb_destination", help="目的地(預設 generic/platform=iOS Simulator:只編譯、不開模擬器)")
+    p.add_argument("--out-dir", dest="xcb_out_dir", required=True, help="報告資料夾(整專案命令裡寫 {LINT_SARIF_DIR})")
+    p.add_argument("xcb_extra", nargs=argparse.REMAINDER, help="-- 之後的參數原樣接在 xcodebuild 命令最後")
+
     p = sub.add_parser("anchor", help="錨點完整性(vault-free):測試 runner/把關 hooks 的 sha256 baseline")
     asub = p.add_subparsers(dest="anchor_cmd", required=True)
     av = asub.add_parser("verify", help="比對錨點 sha256 vs baseline;不符 rc=1(baseline 不存在 rc=0+警示)")
@@ -115512,6 +115807,10 @@ def main():
         _extra = list(args.dotnet_extra or [])
         return cmd_dotnet_sarif(project=args.dotnet_project, out_dir=args.dotnet_out_dir,
                                 extra=_extra[1:] if _extra[:1] == ["--"] else _extra)
+    if args.cmd == "xcodebuild-sarif":
+        _extra = list(args.xcb_extra or [])
+        return cmd_xcodebuild_sarif(scheme=args.xcb_scheme, out_dir=args.xcb_out_dir, project=args.xcb_project, workspace=args.xcb_workspace,
+                                    destination=args.xcb_destination, extra=_extra[1:] if _extra[:1] == ["--"] else _extra)
     if args.cmd == "quote-check":
         return cmd_quote_check(args.qc_report, args.qc_spec, as_json=args.qc_json, rule=args.qc_rule)
     if args.cmd == "seat-check":
