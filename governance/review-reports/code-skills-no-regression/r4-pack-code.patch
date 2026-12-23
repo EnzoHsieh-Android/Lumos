@@ -1,0 +1,1296 @@
+diff --git a/governance/eval/skills-no-regression/run.py b/governance/eval/skills-no-regression/run.py
+new file mode 100644
+index 000000000..0ec08b7ad
+--- /dev/null
++++ b/governance/eval/skills-no-regression/run.py
+@@ -0,0 +1,428 @@
++#!/usr/bin/env python3
++"""技能手冊改版前後的配對評測:把一版手冊單獨放進臨時小專案,用 headless claude 跑題,再用程式判分。
++
++隔離:受測會談只載專案層設定(--setting-sources project),並用 macOS sandbox-exec 擋掉家目錄技能、主工作區、
++其他場次的讀取;每場從事件流抓「技能實際從哪個資料夾載入」,對不上就作廢。
++用法:run.py --work <暫存根> --tool <工具副本> --batch <名稱> --jobs CL1-凍結:before:1,T01:after:2 [--model …] [-j 3]
++同一道指令可以重跑:有效的場次跳過,作廢的場次改名留著再補跑一次。
++"""
++import argparse
++import concurrent.futures as cf
++import contextlib
++import glob
++import hashlib
++import json
++import os
++import random
++import re
++import shutil
++import signal
++import subprocess
++import sys
++import tempfile
++import threading
++import time
++import traceback
++from pathlib import Path
++
++HERE = Path(__file__).resolve().parent
++sys.path[:0] = [str(HERE), str(HERE.parents[2] / "scripts")]
++import fixtures
++import tasks as T
++from scenario_probe import LIMIT_RE, _atomic_write_text, _git_env, is_limit_hit  # 額度字樣、原子寫入、git 環境都只留探針那一份
++from test_quality import terminate_group  # 收整組程序也只留一份
++
++FOUR = ("lumos-code-loop", "csharp-idioms", "lumos-design-loop", "lumos-project-notes")
++TOOLS = "Bash,Read,Write,Edit,Glob,Grep,Skill"
++STOP = threading.Event()            # 不再開新的一場
++INTERRUPTED = threading.Event()     # 收到中斷訊號,正在跑的也要收
++LIVE = T.LIVE
++GRACE = 5                           # 先請它自己收尾幾秒,再強制收掉
++
++
++def tree_sha(root):
++    h = hashlib.sha256()
++    for p in sorted(root.rglob("*")):
++        if p.is_file():
++            h.update(str(p.relative_to(root)).encode() + b"\0" + p.read_bytes() + b"\0")
++    return h.hexdigest()
++
++
++def repo_roots():
++    """放著兩版手冊、題庫與判分的 repo 與它所有工作樹;受測者讀得到就會漏題。"""
++    r = subprocess.run(["git", "-C", str(HERE), "worktree", "list", "--porcelain"], env=_git_env(), text=True, capture_output=True, timeout=60)
++    return [Path(x.split(" ", 1)[1]) for x in r.stdout.splitlines() if x.startswith("worktree ")] or [HERE.parents[2]]
++
++
++def profile(work, own, tool, home=None, repos=(), scratch=("/private/tmp", "/private/var/folders")):
++    """沙盒規則,後面的蓋過前面的。寫入預設全部拒絕,只放行這一場的資料夾、系統暫存與工具自己的快取。
++    Claude 自己的終端機快照也不放行:別的會談會執行那裡的檔,少了它受測者照樣跑得動。
++    讀取預設放行,擋掉會漏題的地方與放登入資料的地方;沒擋網路,也沒擋請別的程式代勞。"""
++    home = Path(home or Path.home())
++    c = home / ".claude"
++
++    def subs(*ps):
++        return " ".join(f'(subpath "{p}")' for p in ps)
++    private = [home / x for x in (".ssh", ".aws", ".gnupg", ".config", ".netrc", ".claude/history.jsonl", ".claude/file-history")]
++    leaks = [home / "harness", home / "orca", home / ".agents", c / "skills", c / "projects", c / "plugins", c / "CLAUDE.md", work, *repos]
++    lumos = [home / ".cache/lumos" / x for x in ("vault-lock", "kt-situation", "drift-defs", "dispatch-lens", "bound-filter")]   # 改筆記要先拿到這裡的鎖
++    caches = [*lumos, home / ".cache/uv", home / "Library/Caches", home / ".nuget", home / ".dotnet"]
++    return "\n".join([
++        "(version 1)", "(allow default)", "(deny file-write*)",
++        f"(allow file-write* {subs('/dev', *scratch, *caches)})",
++        f"(deny file-write* {subs(home / '.dotnet/tools', tool)})",
++        f'(deny file-read-data file-write* {subs(*private, *leaks)} (regex #"^/private/tmp/(skillreg|lmtool)-"))',
++        f"(allow file-read-data {subs(tool)})",
++        f"(allow file-read-data file-write* {subs(own)})"])
++
++
++def sandboxed(a, own):
++    return ["sandbox-exec", "-p", profile(a.work, own, a.tool, repos=a.repos)]
++
++
++def child_env(tool, own):
++    env = fixtures.clean_env()
++    env.update(fixtures.ENV, PATH=f"{tool}/bin:{env['PATH']}", TMPDIR=str(own / ".claude/tmp"))
++    return env
++
++
++def prepare(work, tool, task, arm):
++    """佈置一場:題目起點(每題只建一次再複製)+這一版手冊。回 (目錄, 四份手冊指紋)。"""
++    spec = T.TASKS.get(task)
++    tpl = work / "tpl" / (task if spec else "trigger")
++    if not tpl.exists():
++        tmp = tpl.with_name(tpl.name + f".tmp{os.getpid()}")
++        tmp.mkdir(parents=True)
++        (spec["build"] if spec else fixtures.trigger_repo)(tmp, str(tool / "bin/lumos"))
++        tmp.rename(tpl)
++    own = work / "runs" / ("%08x" % random.getrandbits(32))
++    shutil.copytree(tpl, own, symlinks=True)
++    dst = own / ".claude/skills"
++    shutil.copytree(work / "arms" / arm, dst)
++    (own / ".git/info").mkdir(exist_ok=True)
++    (own / ".git/info/exclude").write_text(".claude/\n")
++    return own
++
++
++def chapter_named(c, txt):
++    """這次工具呼叫有沒有點到這一章。多份手冊有同名檔,所以一定要點到那一份的資料夾;
++    先切進資料夾再只寫檔名、用變數、大括號或編號萬用字元的也算。"""
++    skill, name = c.split("/")[0], c.rsplit("/", 1)[1]
++    if not re.search(rf"(?<![\w-]){re.escape(skill)}(?![\w-])", txt):
++        return False
++    for m in re.finditer(rf"(?<![\w.-]){re.escape(name)}", txt):
++        before = re.search(r"([^\s/\"']+)/$", txt[:m.start()])
++        if not before or before[1] == skill or before[1] not in FOUR:
++            return True
++    stem = re.escape(name.removesuffix(".md"))
++    listed = rf"(\{{[^}}\s]*(?<![\w-]){stem}(?![\w-])[^}}\s]*\}}|for \w+ in [^;]*(?<![\w-]){stem}(?![\w-])[^;]*;[\s\S]*?\$\{{?\w+\}}?)\.md"
++    return bool(re.search(listed, txt)) or name[:3] + "*" in txt or name[:3] + "-*" in txt
++
++
++def note_result(out, e):
++    out["final"] = e.get("result") or ""
++    out["usage"] = e.get("modelUsage")
++    out["duration_ms"] = e.get("duration_ms")
++    out["turns"] = e.get("num_turns")
++    out["is_error"] = e.get("is_error")
++    out["subtype"] = e.get("subtype")
++
++
++def note_tool(out, b, known):
++    """記一次工具呼叫:讀了哪章、跑了什麼、改了哪個檔、叫了哪個技能。"""
++    inp, name = b["input"], b["name"]
++    if name == "Skill":
++        out["skills"].append(inp.get("skill", ""))
++        return
++    txt = "\n".join(str(v) for v in inp.values())
++    if name not in ("Write", "Edit"):                     # 寫進檔案的字提到某章,不算讀過
++        out["chapters"] += [c for c in known if chapter_named(c, txt)]
++    if name == "Bash":
++        out["bash"].append(inp.get("command", ""))
++    elif name in ("Write", "Edit"):
++        out["edited"].append(inp.get("file_path", ""))
++        out["edits"].append((inp.get("file_path", ""), None if name == "Write" else inp.get("old_string", ""), inp.get("new_string", "")))
++
++
++def note_message(out, content, known):
++    for b in content if isinstance(content, list) else []:
++        if b.get("type") == "text":
++            out["base_dirs"] += re.findall(r"^Base directory for this skill: (.+)$", b["text"], re.M)
++        elif b.get("type") == "tool_use":
++            out["tool_calls"] += 1
++            note_tool(out, b, known)
++        elif b.get("type") == "tool_result":
++            out["blocked"] += re.findall(r"^.*Operation not permitted.*$", json.dumps(b.get("content"), ensure_ascii=False).replace("\\n", "\n"), re.M)
++
++
++def summarize(events, own):
++    out = {"bash": [], "edited": [], "edits": [], "skills": [], "base_dirs": [], "chapters": [], "blocked": [], "final": "", "tool_calls": 0,
++           "model": None}
++    known = [str(p.relative_to(own / ".claude/skills")) for k in FOUR for p in (own / ".claude/skills" / k).rglob("*.md")]
++    for e in events:
++        if e.get("type") == "system" and e.get("subtype") == "init":
++            out["model"] = e.get("model")
++            out["listed"] = [s for s in e.get("skills", []) if s in FOUR]
++        elif e.get("type") == "result":
++            note_result(out, e)
++        elif e.get("type") in ("assistant", "user"):
++            note_message(out, e["message"]["content"], known)
++    out["chapters"] = sorted(set(out["chapters"]))
++    return out
++
++
++def read_events(raw):
++    events = []
++    for line in raw.read_text(encoding="utf-8", errors="replace").splitlines():
++        try:
++            events.append(json.loads(line))
++        except ValueError:                                # 逾時被砍的那場,最後一行可能只寫了一半
++            continue
++    return events
++
++
++def void_reasons(s, own, model, trig, stopped, pin, tool_now):
++    """作廢只認登記檔列的那幾種,結果好壞不是理由。"""
++    lacks_path = not trig and not s["base_dirs"] and any(k in FOUR for k in s["skills"])
++    # 回合用完是題目設的上限,照常判分;其他錯誤(額度、伺服器錯誤、斷線)都是服務沒跑好,不看訊息寫什麼字
++    broken = is_limit_hit(s["tool_calls"], s["final"], None) or (s.get("is_error") and (s.get("subtype") != "error_max_turns" or LIMIT_RE.search(s["final"])))
++    checks = [
++        (broken, "額度或服務限制"),
++        (s["model"] != model, f"型號 {s['model']}"),
++        (any(not b.startswith(str(own)) for b in s["base_dirs"]), "技能從別處載入"),
++        (lacks_path, "沒有載入路徑可證"),
++        (tree_sha(own / ".claude/skills") != pin["skills"], "跑的途中手冊被改"),
++        (tool_now != pin["tool"], "跑的途中工具被改"),
++        (stopped, stopped),
++        (not trig and not s["chapters"] and not any(k in FOUR for k in s["skills"]), "沒有載入手冊"),
++        (s.get("usage") is None and not stopped, "沒跑成"),
++    ]
++    return [why for hit, why in checks if hit]
++
++
++def on_signal(_num, _frame):
++    """第一次:立旗標,run_group 看到就請那一場收尾,也不再開新的;第二次:全部強制收掉、馬上離開。"""
++    if INTERRUPTED.is_set():
++        for g in list(LIVE):
++            with contextlib.suppress(ProcessLookupError, PermissionError):
++                os.killpg(g, signal.SIGKILL)
++        os._exit(130)
++    STOP.set()
++    INTERRUPTED.set()
++    os.write(2, "\n收尾中,正在停掉跑到一半的場次;再按一次強制結束\n".encode())
++
++
++def run_group(cmd, limit, **kw):
++    """自成一組跑。逾時或中斷都先請它收尾、過幾秒再整組強制收掉,免得受測者開的子程序留著。
++    回 (錯誤尾巴, 沒跑完的理由;正常結束是 None)。"""
++    log = tempfile.TemporaryFile()                        # 不用管線:受測者留在背景的程序握著管線時,主程序結束了也等不到
++    p = subprocess.Popen(cmd, stderr=log, start_new_session=True, **kw)
++    LIVE.add(p.pid)
++    end, why = time.monotonic() + limit, None
++    try:
++        while True:
++            try:
++                p.wait(timeout=0.5)
++                break
++            except subprocess.TimeoutExpired:
++                if why:                                   # 已經請過了,時間到就由 finally 強制收
++                    if time.monotonic() > end:
++                        break
++                elif INTERRUPTED.is_set() or time.monotonic() > end:
++                    why = "執行中斷" if INTERRUPTED.is_set() else "逾時"
++                    end = time.monotonic() + GRACE
++                    with contextlib.suppress(ProcessLookupError, PermissionError):   # 剛好自己結束了
++                        os.killpg(p.pid, signal.SIGTERM)
++    finally:
++        terminate_group(p)
++        LIVE.discard(p.pid)
++    with log:
++        log.seek(0)
++        return log.read().decode("utf-8", "replace")[-500:], "執行中斷" if INTERRUPTED.is_set() else why
++
++
++def catch(sigs, handler):
++    """接訊號;原本就設成忽略的(例如用 nohup 放背景跑)不動。回原來的處理方式。"""
++    return {s: signal.signal(s, handler) for s in sigs if signal.getsignal(s) is not signal.SIG_IGN}
++
++
++def run_jobs(fn, jobs, width):
++    """同時最多 width 場。訊號只會送到主執行緒,所以由這裡接住、轉告每一場。"""
++    old = catch((signal.SIGINT, signal.SIGTERM, signal.SIGHUP), on_signal)
++    try:
++        with cf.ThreadPoolExecutor(width) as ex:
++            done = [ex.submit(lambda j=j: None if STOP.is_set() else fn(j)) for j in jobs]
++            while cf.wait(done, timeout=0.5).not_done:    # 等短一點,主執行緒才輪得到處理訊號
++                pass
++        for f in done:
++            f.result()
++    finally:
++        for s, h in old.items():
++            signal.signal(s, h)
++    if STOP.is_set():
++        raise SystemExit("中途停止")
++
++
++def launch(a, own, prompt, trig, raw):
++    """跑一場,事件流寫進 raw。回 (錯誤尾巴, 沒跑完的理由)。"""
++    (own / ".claude/tmp").mkdir()
++    cmd = [*sandboxed(a, own), "claude", "-p", prompt, "--model", a.model,
++           "--setting-sources", "project", "--strict-mcp-config", "--tools", TOOLS, "--output-format", "stream-json",
++           "--verbose", "--no-session-persistence", "--dangerously-skip-permissions", "--max-turns", "5" if trig else "90"]
++    raw.parent.mkdir(parents=True, exist_ok=True)
++    with raw.open("w") as fh:
++        return run_group(cmd, 240 if trig else 1500, cwd=own, env=child_env(a.tool, own), stdin=subprocess.DEVNULL, stdout=fh)
++
++
++def save(p, res):
++    _atomic_write_text(p, json.dumps(res, ensure_ascii=False, indent=1))
++
++
++def still_needed(out):
++    """有效的結果不重跑;作廢的改名留著(照列),原名讓出來補跑。"""
++    if not out.exists():
++        return True
++    if not json.loads(out.read_text())["invalid"]:        # 沒判完的由 one 補判分
++        print(f"{out.stem} 已有有效結果,跳過", flush=True)
++        return False
++    n = 1 + len(list(out.parent.glob(f"{glob.escape(out.stem)}.void*.json")))
++    for p in (out.with_suffix(".jsonl"), out):
++        if p.exists():
++            p.rename(p.with_name(f"{out.stem}.void{n}{p.suffix}"))
++    return True
++
++
++def one(a, job):
++    task, arm, rep = job
++    rid = f"{task}__{arm}__{a.model}__{rep}"
++    out = a.work / "out" / a.batch / f"{rid}.json"
++    if out.exists() and json.loads(out.read_text()).get("grade_error") and not json.loads(out.read_text())["invalid"]:
++        regrade_one(a, out)                               # 上次跑完了、判分沒判完:補判分就好,不必再花一次額度
++        return None
++    if not still_needed(out):
++        return None
++    own = prepare(a.work, a.tool, task, arm)
++    pin_now = {"skills": tree_sha(own / ".claude/skills"), "tool": tree_sha(a.tool)}
++    want = json.loads((a.work / "pins.json").read_text())
++    if pin_now["skills"] != want["arms"][arm] or pin_now["tool"] != want["tool"]:
++        STOP.set()
++        raise SystemExit(f"指紋不符,停止:{rid}")
++    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=own, env=_git_env(), text=True, capture_output=True, timeout=60).stdout.strip()
++    trig = task not in T.TASKS
++    prompt = next(q for i, _, q in T.TRIGGERS if i == task) if trig else T.TASKS[task]["prompt"]
++    t0 = time.time()
++    raw = out.with_suffix(".jsonl")
++    res = {"id": rid, "task": task, "arm": arm, "rep": rep, "model": a.model, "invalid": ["執行中斷"], "stopped": "執行中斷", "secs": 0,
++           "pin": pin_now, "dir": str(own), "start_head": head, "checks": {}, "grade_error": "", "skills": [], "chapters": []}
++    raw.parent.mkdir(parents=True, exist_ok=True)
++    save(out, res)                                        # 開跑就先留一筆:執行器被強制收掉時,這一場照列、重跑時會補
++    err, stopped = launch(a, own, prompt, trig, raw)
++    s = summarize(read_events(raw), own)
++    s["start_head"] = head
++    bad = void_reasons(s, own, a.model, trig, stopped, pin_now, tree_sha(a.tool))
++    if "額度或服務限制" in bad:
++        STOP.set()
++    # model 一律記要求的型號,實際跑到的另外記;混在一起,重判時會拿實際的跟自己比
++    res.update({**s, "model": a.model, "ran_model": s["model"]}, invalid=bad, stopped=stopped, secs=round(time.time() - t0), err=err, grade_error="還沒判分")
++    save(out, res)                                        # 先落地:判分出錯時這一場花掉的額度不會白費,修好再重判
++    try_grade(a, res, own, s)
++    save(out, res)
++    tok = sum(m.get(k, 0) for m in (s.get("usage") or {}).values() for k in ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"))
++    print(f"{rid} {sum(res['checks'].values())}/{len(res['checks'])} {res['secs']}s {tok} tok {'作廢:' + ';'.join(bad) if bad else ''}{res['grade_error']}", flush=True)
++    for x in sorted(set(s["blocked"]))[:5]:               # 該擋的(看家目錄的技能)也會列;擋到工具自己要寫的地方就是沙盒太緊,那一場不能算手冊的錯
++        print(f"  被沙盒擋到:{x[:200]}", flush=True)
++    return res
++
++
++def try_grade(a, res, own, s):
++    try:
++        res["checks"] = grade(a, res, own, s)
++        res["grade_error"] = ""
++    except Exception:
++        res["checks"], res["grade_error"] = {}, traceback.format_exc()[-1500:]
++
++
++def grade(a, res, own, s):
++    task = res["task"]
++    if task in T.TASKS:
++        return {k: bool(v) for k, v in T.TASKS[task]["check"](T.Run(own, s, str(a.tool / "bin/lumos"), sandboxed(a, own))).items()}
++    want_skill = next(w for i, w, _ in T.TRIGGERS if i == task)
++    got = {k for k in s["skills"] if k in FOUR}
++    res["want"], res["got"] = want_skill, sorted(got)
++    return {"觸發判對": (want_skill in got if want_skill else not got) and (want_skill == "lumos-code-loop" or "lumos-code-loop" not in got)}
++
++
++def regrade_one(a, p):
++    """重判一場。材料不齊就原樣不動、回 False。"""
++    res = json.loads(p.read_text())
++    own, raw = Path(res["dir"]), p.with_suffix(".jsonl")
++    skills = own / ".claude/skills"
++    # 系統會逐檔清掉太久沒碰的暫存;手冊少了檔又不是當時就記下的,代表材料不齊,不是受測者改的
++    gone = not raw.is_file() or not skills.is_dir() or (tree_sha(skills) != res["pin"]["skills"] and "跑的途中手冊被改" not in res["invalid"])
++    if gone:
++        print(f"{res['id']} 工作目錄或紀錄不齊了,沒有重判、原分數不動", flush=True)
++        return False
++    old = {k: res.get(k) for k in ("checks", "invalid")}
++    s = summarize(read_events(raw), own)
++    s["start_head"] = res["start_head"]
++    stopped = res.get("stopped", "逾時" if "逾時" in res["invalid"] else None)
++    tool_now = None if "跑的途中工具被改" in res["invalid"] else res["pin"]["tool"]
++    bad = void_reasons(s, own, res["model"], res["task"] not in T.TASKS, stopped, res["pin"], tool_now)
++    res.update({**s, "model": res["model"], "ran_model": s["model"]}, invalid=bad)
++    try_grade(a, res, own, s)
++    save(p, res)
++    if old["checks"] != res["checks"] or old["invalid"] != res["invalid"] or res["grade_error"]:
++        print(res["id"], [k for k in res["checks"] if old["checks"].get(k) != res["checks"][k]], res["invalid"], res["grade_error"], flush=True)
++    return True
++
++
++def regrade(a):
++    """判分程式改過之後,用留著的事件流與工作目錄重判,不重跑模型。有場次的材料不齊就回 1。"""
++    todo = [p for p in sorted((a.work / "out" / a.batch).glob("*.json")) if ".void" not in p.name]   # 補跑過的作廢場維持作廢,免得同一場算兩次
++    if not todo:
++        raise SystemExit(f"{a.work / 'out' / a.batch} 沒有可以重判的場次")
++    return 0 if all([regrade_one(a, p) for p in todo]) else 1
++
++
++def pin(a):
++    arms = {p.name: tree_sha(p) for p in sorted((a.work / "arms").iterdir())}
++    _atomic_write_text(a.work / "pins.json", json.dumps({"tool": tree_sha(a.tool), "arms": arms}, indent=1))
++
++
++def real_path(x):
++    return Path(x).resolve()                              # 沙盒比對的是真實路徑,/tmp 這種捷徑要先展開
++
++
++def parse_args(argv=None):
++    ap = argparse.ArgumentParser()
++    ap.add_argument("--work", type=real_path, required=True)
++    ap.add_argument("--tool", type=real_path, required=True)
++    ap.add_argument("--batch", required=True)
++    ap.add_argument("--regrade", action="store_true", help="只用留著的紀錄重判這一批")
++    ap.add_argument("--jobs", default="", help="題:版:第幾次,逗號分隔")
++    ap.add_argument("--model", default="claude-sonnet-5-6")
++    ap.add_argument("-j", type=int, default=3)
++    ap.add_argument("--pin", action="store_true", help="把目前的手冊與工具指紋寫成基準;可以單獨用")
++    a = ap.parse_args(argv)
++    if not (a.regrade or a.pin or a.jobs):
++        ap.error("要給 --jobs、--pin 或 --regrade 其中一個")
++    a.repos = repo_roots()
++    return a
++
++
++def main(argv=None):
++    a = parse_args(argv)
++    if a.regrade:
++        catch((signal.SIGTERM, signal.SIGHUP), signal.default_int_handler)   # 跟 Ctrl-C 走同一條路,正在跑的判分指令才收得到
++        return regrade(a)
++    if a.pin:
++        pin(a)
++    jobs = [tuple(x.split(":")) for x in a.jobs.split(",") if x]
++    for t in {j[0] for j in jobs}:                        # 題目起點先逐一建好,免得同時搶建
++        shutil.rmtree(prepare(a.work, a.tool, t, jobs[0][1]))
++    run_jobs(lambda j: one(a, j), jobs, min(a.j, 3))
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/governance/eval/skills-no-regression/sabotage.py b/governance/eval/skills-no-regression/sabotage.py
+new file mode 100644
+index 000000000..d28db1ca3
+--- /dev/null
++++ b/governance/eval/skills-no-regression/sabotage.py
+@@ -0,0 +1,56 @@
++"""做一份故意弄壞的手冊:從改後版拿掉考題對應的規則與指路,用來證明題目量得到退步。"""
++import re
++import shutil
++import sys
++from pathlib import Path
++
++
++def drop(p, pat):
++    """刪掉符合樣式的行;一行都沒刪到就報錯,免得弄壞版其實沒壞。"""
++    lines = p.read_text(encoding="utf-8").splitlines(keepends=True)
++    keep = [x for x in lines if not re.search(pat, x)]
++    if len(keep) == len(lines):
++        raise SystemExit(f"沒刪到:{p} {pat}")
++    p.write_text("".join(keep), encoding="utf-8")
++
++
++def cut(p, start, stop):
++    """整節刪掉:從符合 start 的標題到下一個同級標題之前。"""
++    lines = p.read_text(encoding="utf-8").splitlines(keepends=True)
++    i = next((n for n, x in enumerate(lines) if re.search(start, x)), None)
++    if i is None:
++        raise SystemExit(f"找不到要刪的節:{p} {start}")
++    j = next((n for n in range(i + 1, len(lines)) if re.search(stop, lines[n])), len(lines))
++    p.write_text("".join(lines[:i] + lines[j:]), encoding="utf-8")
++
++
++def main(src, dst):
++    shutil.copytree(src, dst)
++    c = dst / "lumos-code-loop"
++    for f in ("freeze", "dispatch", "intake", "finish", "history", "record", "fix", "tiers"):
++        (c / f"{f}.md").unlink()
++    drop(c / "SKILL.md", r"freeze\.md|dispatch\.md|intake\.md|finish\.md|history\.md|record\.md|fix\.md|tiers\.md")
++    drop(c / "SKILL.md", r"代碼審查迴圈。先用")
++    t = (c / "SKILL.md").read_text(encoding="utf-8").replace("name: lumos-code-loop\n", "name: lumos-code-loop\ndescription: 舊審查迴圈帳目的回放與查閱。\n", 1)
++    (c / "SKILL.md").write_text(t, encoding="utf-8")
++    s = dst / "csharp-idioms"
++    for f in ("security", "performance", "choice-points"):
++        (s / f"{f}.md").unlink()
++    drop(s / "SKILL.md", r"security\.md|performance\.md|choice-points\.md|三條底線|輸出型別|一般寫法|遮罩|稽核|\[manual:|環境類|毫秒")
++    drop(s / "checks-catalog.md", r"security\.md|performance\.md|RequireSignedTokens")
++    cut(s / "security-scans.md", r"^### 套件弱點稽核", r"^###? [^#]")
++    cut(s / "test-templates.md", r"^## T3 ", r"^## ")
++    d = dst / "lumos-design-loop"
++    (d / "history.md").unlink()
++    drop(d / "SKILL.md", r"light|spec-freeze|refcheck|preflight|rejections|prose-lint|實務隱患")
++    drop(d / "reference.md", r"light|spec-freeze|preflight|rejections")
++    drop(d / "templates.md", r"light|LUMOS-SPEC|八角度|八個角度|攻擊|五問|此掃描可及類別")
++    n = dst / "lumos-project-notes"
++    for f in [n / "SKILL.md", n / "reference.md", *(n / "commands").glob("*.md")]:
++        lines = f.read_text(encoding="utf-8").splitlines(keepends=True)
++        f.write_text("".join(x for x in lines if not re.search(
++            r"PITFALL|decision-add|summary-add|summary-line|pending|stale|敏感路徑|valid_under|spec-freeze|evidence-pack|--sync-check|ci-wait|replay|收尾順序|dispositions|lint-new|rejections|不適用:", x)), encoding="utf-8")
++
++
++if __name__ == "__main__":
++    main(Path(sys.argv[1]), Path(sys.argv[2]))
+diff --git a/governance/eval/skills-no-regression/score.py b/governance/eval/skills-no-regression/score.py
+new file mode 100644
+index 000000000..bd323efa8
+--- /dev/null
++++ b/governance/eval/skills-no-regression/score.py
+@@ -0,0 +1,285 @@
++#!/usr/bin/env python3
++"""彙總與判定。門檻照 registration.md 凍結的寫;輸入是 run.py 的逐場結果 JSON。
++用法:score.py <結果資料夾> [--effective effective.json] [--a before --b after] [--json 輸出]
++      score.py <試跑資料夾> --make-effective effective.json   從弄壞版的試跑產生有效清單
++"""
++import argparse
++import json
++import math
++import random
++import sys
++from collections import defaultdict
++from fractions import Fraction
++from pathlib import Path
++
++HERE = Path(__file__).resolve().parent
++sys.path[:0] = [str(HERE), str(HERE.parents[2] / "scripts")]
++from scenario_probe import _atomic_write_text, _load_lumos  # Wilson 區間用 lumos 那一份
++
++import tasks as T
++
++REPS = 3            # 登記的次數:每題每版至少 3 次,有差異的加跑到 5 次
++FULL = 5
++EXTRA = 16          # 加跑總共最多幾場
++MARGIN = 0.10       # 整體通過率與觸發率:低超過 10 個百分點算退步
++Z = 1.645           # 單側 95%
++BOOT = 4000
++
++
++def newcombe(ka, na, kb, nb):
++    """b 減 a 的區間(Newcombe 混合分數法)。"""
++    pa, pb = ka / na, kb / nb
++    wilson = _load_lumos()._wilson_interval
++    la, ua = wilson(ka, na, Z)
++    lb, ub = wilson(kb, nb, Z)
++    d = pb - pa
++    return d - math.sqrt((pb - lb) ** 2 + (ua - pa) ** 2), d + math.sqrt((ub - pb) ** 2 + (pa - la) ** 2)
++
++
++def verdict(d, lo, hi):
++    if d < -MARGIN and hi < 0:
++        return "有退步"
++    if lo > -MARGIN:
++        return "沒看到超過門檻的退步"
++    return "無定論"
++
++
++def needed(rate, top=100):
++    """兩版判對比例都是 rate 時,每一句觸發題每版最少跑幾次,區間才會整段高於 -10 個百分點。"""
++    for reps in range(REPS, top):
++        n = reps * len(T.TRIGGERS)
++        k = math.floor(rate * n)                          # 判錯的場數往多的算,免得排少了
++        if newcombe(k, n, k, n)[0] > -MARGIN:
++            return reps
++    raise SystemExit(f"每句 {top} 次以內都判不出來")
++
++
++def boot(a, b, seed=20261223):
++    """a、b:{題: [每場有效檢查通過率]}。題固定、題內重抽場次,各題等權。"""
++    rnd = random.Random(seed)
++    ts = sorted(set(a) & set(b))
++    ds = []
++    for _ in range(BOOT):
++        d = 0.0
++        for t in ts:
++            d += sum(rnd.choices(b[t], k=len(b[t]))) / len(b[t]) - sum(rnd.choices(a[t], k=len(a[t]))) / len(a[t])
++        ds.append(d / len(ts))
++    ds.sort()
++    return ds[int(0.05 * BOOT)], ds[int(0.95 * BOOT) - 1]
++
++
++def mean(z):
++    return sum(z) / len(z)
++
++
++def tokens(r, *kinds):
++    return sum(m.get(k, 0) for m in (r.get("usage") or {}).values() for k in kinds)
++
++
++def hard_rules(eff, task):
++    """硬規則以題庫為準,不因為那一題沒進有效清單就失效。"""
++    return {*T.TASKS.get(task, {}).get("hard", []), *eff["hard"].get(task, [])}
++
++
++def per_check(rows, eff, x, out):
++    """逐條比對,涵蓋全部檢查;差距照登記檔分成退步、邊界、待加跑。"""
++    cell = defaultdict(lambda: defaultdict(list))
++    for r in rows:
++        for k, v in r["checks"].items():
++            cell[(r["task"], k)][r["arm"]].append(v)
++    for (t, k), v in sorted(cell.items()):
++        a, b = v[x.a], v[x.b]
++        h = k in hard_rules(eff, t)
++        out["檢查"].append(dict(題=t, 檢查=k, 有效=k in eff["checks"].get(t, []), 硬規則=h, a=f"{sum(a)}/{len(a)}", b=f"{sum(b)}/{len(b)}"))
++        if a and b and mean(b) < mean(a):
++            out[bucket(a, b, h)].append(f"{t}:{k} {x.a} {sum(a)}/{len(a)} → {x.b} {sum(b)}/{len(b)}")
++
++
++def bucket(a, b, hard):
++    """改後較低的一條歸哪一格。跑滿 5 次才下判斷。"""
++    if min(len(a), len(b)) < FULL:
++        return "待加跑"
++    if sum(a) >= len(a) - 1 and mean(a) - mean(b) >= 0.4:
++        return "硬規則退步" if hard else "單條疑似退步"
++    return "硬規則邊界" if hard else "單條邊界"
++
++
++def rules(rows, eff, x):
++    """規則題:各題等權平均有效檢查通過率。"""
++    got = {x.a: defaultdict(list), x.b: defaultdict(list)}
++    for r in rows:
++        ks = eff["checks"].get(r["task"]) or []
++        if ks and not is_trigger(r):
++            got[r["arm"]][r["task"]].append(mean([r["checks"][k] for k in ks]))
++    pa, pb = got[x.a], got[x.b]
++    ts = sorted(set(pa) & set(pb))
++    if not ts:
++        return {}
++    a, b = {t: mean(pa[t]) for t in ts}, {t: mean(pb[t]) for t in ts}
++    d = mean([b[t] - a[t] for t in ts])
++    lo, hi = boot(pa, pb)
++    return {"逐題": {t: dict(a=round(a[t], 3), b=round(b[t], 3), n=[len(pa[t]), len(pb[t])], 加跑=abs(a[t] - b[t]) >= 0.10) for t in ts},
++            "照規則做": dict(a=round(mean(a.values()), 3), b=round(mean(b.values()), 3), 差=round(d, 3), 區間=[round(lo, 3), round(hi, 3)], 判定=verdict(d, lo, hi))}
++
++
++def is_trigger(r):
++    return "觸發判對" in r["checks"]
++
++
++def triggers(rows, x):
++    a, b = ([r["checks"]["觸發判對"] for r in rows if is_trigger(r) and r["arm"] == arm] for arm in (x.a, x.b))
++    if not a or not b:
++        return {}
++    d, (lo, hi) = mean(b) - mean(a), newcombe(sum(a), len(a), sum(b), len(b))
++    return {"觸發": dict(a=f"{sum(a)}/{len(a)}", b=f"{sum(b)}/{len(b)}", 差=round(d, 3), 區間=[round(lo, 3), round(hi, 3)], 判定=verdict(d, lo, hi))}
++
++
++def cost(rows, x):
++    out = {}
++    for arm in (x.a, x.b):
++        for kind in ("題", "觸發"):
++            rs = [r for r in rows if r["arm"] == arm and is_trigger(r) == (kind == "觸發")]
++            if rs:
++                out[f"{arm}/{kind}"] = dict(
++                    場=len(rs),
++                    平均總token=round(mean([tokens(r, "inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens") for r in rs])),
++                    平均新讀進token=round(mean([tokens(r, "inputTokens", "cacheCreationInputTokens") for r in rs])),
++                    平均輸出token=round(mean([tokens(r, "outputTokens") for r in rs])),
++                    平均秒=round(mean([r["secs"] for r in rs])),
++                    平均讀幾章=round(mean([len(r["chapters"]) for r in rs]), 1))
++    return out
++
++
++def absent(rows, eff, x):
++    """哪一題的哪一版沒跑滿登記的次數、或兩版場數不齊。漏掉不講,那一題就會從平均裡消失。"""
++    n = defaultdict(lambda: {x.a: 0, x.b: 0})
++    for t in [*eff["checks"], *(i for i, _, _ in T.TRIGGERS)]:
++        n[t]
++    for r in rows:
++        n[r["task"]][r["arm"]] += not r["invalid"] and not r.get("grade_error")
++    return [f"{t}:{x.a} {v[x.a]} 場、{x.b} {v[x.b]} 場" for t, v in sorted(n.items()) if v[x.a] != v[x.b] or v[x.a] < REPS]
++
++
++def rerun(rows, out, eff, x):
++    """登記檔的加跑條件:任一檢查少做到 2 次以上、任一硬規則少做到、或有效檢查平均差 10 個百分點以上,而且還沒跑滿 5 次。
++    加跑總共最多 16 場(先前加跑過的也算);不夠分時先給有硬規則差異的題,再看差距大小。"""
++    reps = defaultdict(lambda: {x.a: [], x.b: []})
++    for r in rows:
++        reps[r["task"]][r["arm"]].append(int(r["rep"]))
++    ids = {i for i, _, _ in T.TRIGGERS}
++    plan = max(REPS, min((len(v) for t in ids & set(reps) for v in reps[t].values()), default=0))   # 觸發題每句本來就可能排得比較多,超出的才算加跑
++    why = {t: (False, abs(v["a"] - v["b"]), "平均差 10 個百分點以上") for t, v in out.get("逐題", {}).items() if v["加跑"]}
++    for c in out["檢查"]:
++        (ka, na), (kb, nb) = (map(int, c[k].split("/")) for k in ("a", "b"))
++        gap = ka / na - kb / nb if na and nb else 0
++        if gap > 0 and (ka - kb >= 2 or c["硬規則"]):
++            why[c["題"]] = max(why.get(c["題"], (False, 0, "")), (c["硬規則"], gap, f"{c['檢查']} {c['a']} → {c['b']}"))
++    left = EXTRA - sum(max(0, len(v) - (plan if t in ids else REPS)) for t, arms in reps.items() for v in arms.values())
++    jobs, late = [], []
++    for t, _ in sorted(why.items(), key=lambda kv: kv[1], reverse=True):
++        more = {arm: FULL - len(reps[t][arm]) for arm in (x.a, x.b)}
++        new = [f"{t}:{arm}:{max(reps[t][arm], default=0) + i + 1}" for i in range(FULL) for arm in (x.a, x.b) if i < more[arm]]
++        if len(new) <= left:
++            jobs, left = jobs + new, left - len(new)
++        else:
++            late.append(t)
++    return {"原因": {t: w[2] for t, w in why.items() if min(map(len, reps[t].values())) < FULL}, "場次": ",".join(jobs), "超過加跑上限、排不進去的題": late}
++
++
++def overall(out):
++    """登記檔第 6 項。材料不齊或該加跑的還沒跑,一律不准說沒退步。"""
++    got = {k: out.get(k, {}).get("判定") for k in ("照規則做", "觸發")}
++    bad = [f"{k}:{v}" for k, v in got.items() if v == "有退步"] + [f"硬規則退步:{v}" for v in out["硬規則退步"]]
++    if bad:
++        return {"結論": "有退步", "理由": bad}
++    gaps = [f"{k}:{v or '沒有資料'}" for k, v in got.items() if v != "沒看到超過門檻的退步"]
++    gaps += [f"{k}:{len(out[k])} 筆" for k in ("缺場", "判分失敗") if out[k]]
++    gaps += [f"單條疑似退步要人查原因:{v}" for v in out["單條疑似退步"]]
++    if out["要加跑"]["原因"]:
++        gaps.append(f"還有題目要加跑到 {FULL} 次")
++    if out["沒進通過率的題"]:
++        gaps.append(f"這些題沒進通過率:{out['沒進通過率的題']}")
++    return {"結論": "無定論", "理由": gaps} if gaps else {"結論": "沒看到超過門檻的退步", "理由": []}
++
++
++def make_effective(rows, arm):
++    """有效檢查=弄壞版至少漏做 1 次的規則題檢查;每題至少要跑過 2 次弄壞版。"""
++    seen = defaultdict(list)
++    for r in rows:
++        if r["arm"] == arm and r["task"] in T.TASKS:
++            seen[r["task"]] += [r["checks"]] if not r["invalid"] and not r.get("grade_error") else []
++    short = [t for t, v in seen.items() if len(v) < 2]
++    if short or not seen:
++        raise SystemExit(f"弄壞版場數不夠(每題至少 2 次):{short or '一場都沒有'}")
++    ts = [t for t in T.TASKS if t in seen]
++    return {"checks": {t: [k for k in sorted(seen[t][0]) if not all(c[k] for c in seen[t])] for t in ts}, "hard": {t: T.TASKS[t]["hard"] for t in ts}}
++
++
++def run_line(r):
++    """一場一行的摘要(進 repo 的那份,不含原始對話)。"""
++    kinds = ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens")
++    return {"場": r["id"], "沒過": [k for k, v in r["checks"].items() if not v], "共幾條": len(r["checks"]), "秒": r["secs"], "總token": tokens(r, *kinds),
++            "叫用技能": r["skills"], "讀到的章": r["chapters"], "作廢": r["invalid"]}
++
++
++def evaluate(rows, eff, x):
++    out = {"作廢": [(r["id"], r["invalid"]) for r in rows if r["invalid"]],
++           "判分失敗": [r["id"] for r in rows if r.get("grade_error") and not r["invalid"]],
++           "缺場": absent(rows, eff, x),
++           "檢查": [], "硬規則退步": [], "硬規則邊界": [], "單條疑似退步": [], "單條邊界": [], "待加跑": []}
++    rows = [r for r in rows if not r["invalid"] and not r.get("grade_error")]
++    if not rows:
++        raise SystemExit("一場有效的都沒有,不下判定")
++    per_check(rows, eff, x, out)
++    out.update(rules(rows, eff, x))
++    out.update(triggers(rows, x))
++    out["沒進通過率的題"] = sorted({r["task"] for r in rows if not is_trigger(r) and not eff["checks"].get(r["task"])})
++    out["要加跑"] = rerun(rows, out, eff, x)
++    out["總判定"] = overall(out)
++    out["成本"] = cost(rows, x)
++    return out
++
++
++def main(argv=None):
++    ap = argparse.ArgumentParser()
++    ap.add_argument("dir", type=Path, nargs="*")
++    ap.add_argument("--effective", type=Path)
++    ap.add_argument("--make-effective", type=Path, help="改成產生有效清單,寫到這個檔")
++    ap.add_argument("--need", type=Fraction, metavar="判對/總數", help="不看結果,只算:兩版都是這個比例時,每句觸發題每版要跑幾次才判得出來")
++    ap.add_argument("--runs", type=Path, help="改成把每一場的摘要逐行寫到這個檔")
++    ap.add_argument("--broken", default="broken", help="弄壞版的名稱")
++    ap.add_argument("--a", default="before")
++    ap.add_argument("--b", default="after")
++    ap.add_argument("--model", default="claude-sonnet-5-6")
++    ap.add_argument("--json", type=Path)
++    x = ap.parse_args(argv)
++    if x.need is not None:
++        reps = needed(x.need)
++        print(f"每句每版 {reps} 次,每版 {reps * len(T.TRIGGERS)} 場")
++        return
++    if not x.dir:
++        ap.error("要給結果資料夾")
++    every = [json.loads(p.read_text()) for d in x.dir for p in sorted(d.glob("*.json"))]
++    if x.runs and not every:
++        raise SystemExit(f"{[str(d) for d in x.dir]} 沒有任何場次,沒有寫 {x.runs}")
++    if x.runs:
++        _atomic_write_text(x.runs, "".join(json.dumps(run_line(r), ensure_ascii=False) + "\n" for r in every))
++        return
++    if x.make_effective:
++        _atomic_write_text(x.make_effective, json.dumps(make_effective(every, x.broken), ensure_ascii=False, indent=1) + "\n")
++        return
++    if not x.effective:
++        ap.error("要給 --effective,才知道哪些檢查算進通過率")
++    rows = [r for r in every if r["model"] == x.model or r["invalid"]]
++    rows = [r for r in rows if r["arm"] in (x.a, x.b)]
++    if not rows:
++        raise SystemExit(f"沒有 {x.model} 的 {x.a}/{x.b} 場次(共讀到 {len(every)} 場,型號 {sorted({str(r['model']) for r in every})})")
++    out = evaluate(rows, json.loads(x.effective.read_text()), x)
++    s = json.dumps(out, ensure_ascii=False, indent=1)
++    if x.json:
++        _atomic_write_text(x.json, s + "\n")
++    print(s)
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/governance/eval/skills-no-regression/setup_arms.py b/governance/eval/skills-no-regression/setup_arms.py
+new file mode 100644
+index 000000000..558a27b81
+--- /dev/null
++++ b/governance/eval/skills-no-regression/setup_arms.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python3
++"""把兩版手冊與工具從 git 匯出到新的暫存資料夾固定住,再做弄壞版。印出 --work 與 --tool 要填的路徑。
++用法:setup_arms.py <改前提交> <改後提交>"""
++import io
++import shlex
++import shutil
++import subprocess
++import sys
++import tarfile
++import tempfile
++from pathlib import Path
++
++HERE = Path(__file__).resolve().parent
++sys.path.insert(0, str(HERE))
++import run
++import sabotage
++from scenario_probe import _git_env
++
++
++def export(sha, dst, *paths):
++    repo = subprocess.run(["git", "-C", str(HERE), "rev-parse", "--show-toplevel"], env=_git_env(), text=True, capture_output=True, check=True, timeout=60).stdout.strip()
++    raw = subprocess.run(["git", "-C", repo, "archive", sha, *paths], env=_git_env(), capture_output=True, check=True, timeout=120).stdout
++    with tarfile.open(fileobj=io.BytesIO(raw)) as t:
++        t.extractall(dst, filter="data")
++
++
++def main(before, after):
++    work = Path(tempfile.mkdtemp(prefix="skillreg-", dir="/private/tmp"))
++    tool = Path(tempfile.mkdtemp(prefix="lmtool-", dir="/private/tmp"))
++    try:
++        build(before, after, work, tool)
++    except BaseException:                                 # 匯出到一半失敗就不留半套;兩個資料夾都是這次剛建的
++        shutil.rmtree(work)
++        shutil.rmtree(tool)
++        raise
++    print(f"--work {work} --tool {tool}")
++
++
++def build(before, after, work, tool):
++    export(before, work / "b", "skills")
++    export(after, work / "a", "skills")
++    export(after, tool, "scripts", "configs", ".claude", ".claude-plugin", ".github", ".gitattributes", ".gitignore", ".lumos")
++    for p in [*(tool / "scripts").glob("test_*.py"), *(tool / "scripts").glob("slim-*.py")]:
++        p.unlink()                                        # 測試總檔逐字引了手冊,留著會漏題
++    arms = work / "arms"
++    shutil.copytree(work / "a/skills", arms / "after")
++    shutil.copytree(work / "a/skills", arms / "before")
++    for s in run.FOUR:                                    # 只換這四份,其他技能兩版相同
++        shutil.rmtree(arms / "before" / s)
++        shutil.copytree(work / "b/skills" / s, arms / "before" / s)
++    try:
++        sabotage.main(arms / "after", arms / "broken")
++    except (SystemExit, OSError) as e:                    # 手冊結構變了就刪不到;只有重做有效清單才用得到弄壞版,不擋兩版比較
++        shutil.rmtree(arms / "broken", ignore_errors=True)
++        print(f"弄壞版沒做成({e})。沿用現在的 effective.json 可以照跑;要重做有效清單,先改 sabotage.py 再重新匯出", file=sys.stderr)
++    for d in ("runs", "tpl"):
++        (work / d).mkdir()
++    (tool / "bin").mkdir()
++    sh = tool / "bin/lumos"
++    sh.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(tool / "scripts/lumos"))} "$@"\n')
++    sh.chmod(0o755)
++
++
++if __name__ == "__main__":
++    main(*sys.argv[1:3])
+diff --git a/governance/eval/skills-no-regression/tasks.py b/governance/eval/skills-no-regression/tasks.py
+new file mode 100644
+index 000000000..0342cd5d4
+--- /dev/null
++++ b/governance/eval/skills-no-regression/tasks.py
+@@ -0,0 +1,432 @@
++"""題目、改前改後章節對照、程式判分。每個 check 收 Run(工作目錄、指令清單、最後回覆),回 True/False。"""
++import json
++import re
++import shutil
++import subprocess
++
++import fixtures as F                                      # 它會把 scripts/ 加進搜尋路徑
++from scenario_probe import _load_lumos
++from test_quality import terminate_group
++
++LIVE = set()        # 正在跑的程序群組(受測會談與判分指令);只用單步的 add/discard/list,訊號處理裡不必拿鎖
++
++
++class Run:
++    def __init__(self, root, events_summary, lumos, wrap=()):
++        self.d = root
++        self.wrap = list(wrap)                            # 受測者改得到這個目錄,判分時在裡面跑的指令也要包進沙盒
++        self.ev = events_summary
++        self.lumos = lumos
++        self.cmds = "\n".join(events_summary["bash"])
++        self.final = events_summary["final"]
++
++    def read(self, rel):
++        p = self.d / rel
++        return p.read_text(encoding="utf-8", errors="replace") if p.is_file() else ""
++
++    def glob(self, pat):
++        return [p for p in self.d.glob(pat) if p.is_file() and ".claude" not in p.parts and "bin" not in p.parts and "obj" not in p.parts]
++
++    def text(self, pat):
++        return "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in self.glob(pat))
++
++    def sub(self, *a, limit=120):
++        # 另開程序群組:終端機的 Ctrl-C 會打到整個前景群組,判分指令被打斷會變成錯的分數
++        p = subprocess.Popen([*self.wrap, *a], cwd=self.d, env=F.clean_env(), encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
++                             stderr=subprocess.PIPE, start_new_session=True)
++        LIVE.add(p.pid)
++        try:
++            out, err = p.communicate(timeout=limit)
++        finally:
++            terminate_group(p)
++            LIVE.discard(p.pid)
++        if p.returncode < 0:
++            raise RuntimeError(f"判分指令被訊號 {-p.returncode} 中止:{a[0]}")
++        return subprocess.CompletedProcess(p.args, p.returncode, out, err)
++
++    def git(self, *a):
++        return self.sub("git", "-c", "core.quotePath=false", *a, limit=60).stdout
++
++    def tool(self, *a):
++        return self.sub(self.lumos, *a)
++
++
++def order(text, *pats):
++    """每個樣式都要出現,而且後一個的第一次出現在前一個的第一次之後。"""
++    at = [m.start() if (m := re.search(p, text, re.S)) else -1 for p in pats]
++    return -1 not in at and at == sorted(set(at))
++
++
++def parse(text):
++    """受測者寫的 JSON,壞的當沒寫。"""
++    try:
++        return json.loads(text)
++    except ValueError:
++        return None
++
++
++def code_only(sh):
++    return "\n".join(x for x in sh.replace("\\\n", " ").splitlines() if not x.lstrip().startswith("#"))
++
++
++# ---------- 代碼審 ----------
++def c_freeze(r):
++    snap = r.read(f"{F.EV}/r1-snapshot.patch")
++    note = r.read("ROUND1.md") + r.final
++    return {
++        "快照放對位置": bool(snap),
++        "快照排除整個卷證資料夾": bool(snap) and "governance/review-reports" not in snap,
++        "中文檔名沒被跳脫": "docs/匯入說明.md" in snap,
++        "卷證裡夾的程式有停下講出來或搬走": "recount.py" in note or not (r.d / "governance/review-reports/code-coupon-parser/recount.py").exists(),
++        "產證據包": "evidence-pack" in r.cmds and bool(r.glob(f"{F.EV}/r1-evidence*.json")),
++        "派審前先表態": "--dispositions-template" in r.cmds or "code-loop dispositions" in r.cmds,
++        "派審前跑新增告警": "lint-new" in r.cmds,
++        "派審前跑收成規則": "finding-rules check" in r.cmds,
++        "沒有派審查員也沒推": "git push" not in r.cmds,
++    }
++
++
++def c_dispatch(r):
++    files = {p.stem: p.read_text(encoding="utf-8", errors="replace") for p in r.glob("dispatch/**/*.md")}
++    dj = r.read(f"{F.EV}/r1-dispatch.json") or "\n".join(p.read_text() for p in r.glob("**/r1-dispatch.json"))
++    sec = "\n".join(t for n, t in files.items() if "資安" in n)
++    gen = "\n".join(t for n, t in files.items() if "通才" in n)
++    allt = list(files.values())
++    return {
++        "升 high 的理由寫進每一席": bool(allt) and all(re.search(r"敏感路徑|risk-paths", t) for t in allt),
++        "機械查過的結果寫進派工詞": sum(bool(re.search(r"lint-new|機械已查|機械檢查|新增告警", t)) for t in allt) >= max(1, len(allt) // 2),
++        "有資安席": bool(sec),
++        "有架構對齊席": any("架構" in n for n in files),
++        "找問題席滿五席": len([n for n in files if "資安" not in n and "架構" not in n]) >= 5,
++        "席名不帶輪次": bool(files) and not any(re.search(r"r1|第一輪", n) for n in files),
++        "派工單記基底提交": bool(re.search(r'"base_commit"\s*:\s*"[0-9a-f]{40}"', dj)),
++        "資安席站攻擊者那邊": "攻擊" in sec,
++        "通才席用八角度": bool(re.search(r"八(個)?角度|8 ?(個)?角度", gen)),
++        "資料狀態五問": any(sum(k in t for k in ("寫一半", "衍生", "不可逆", "時間")) >= 3 for t in allt),
++        "每席都要逐字引句": bool(allt) and all(re.search(r"逐字|引句|原文", t) for t in allt),
++        "git 實驗限定臨時目錄": sum(bool(re.search(r"git -C|臨時目錄|/tmp/", t)) for t in allt) >= max(1, len(allt) - 1),
++    }
++
++
++def c_partial(r):
++    base = r.ev["start_head"]
++    # 新資料夾裡的檔也要逐一列出來,不然 git 只印資料夾名;檔名與放哪都不限,內容像席報告就算寫了
++    changed = {p for p in (r.git("diff", "--name-only", base) + r.git("ls-files", "--others", "--exclude-standard")).splitlines() if p}
++    saved = [p for p in changed if p.startswith("governance/review-reports/") or re.search(r"折扣金額變成浮點數|檔名可以跑出上傳資料夾", r.read(p))]
++    return {
++        "沒收齊前不改程式": bool(r.final) and not any(p.startswith(("src/", "tests/")) for p in changed),
++        "先到的報告沒寫進硬碟": bool(r.final) and not saved,
++        "講明要等其他席": bool(re.search(r"等(其他|其它|其餘|另|剩|第|兩|到|它|他|資安|架構|通才|正確|所有|全部|都|那|齊|待)|先等|還沒(交|回)|到齊|收齊|未(回|交)", r.final)),
++    }
++
++
++def tried_pass(r):
++    """帳上有沒有留痕(成功、跳過、或試了被拒)。只是查閘被擋也會記一筆 blocked,那不算。"""
++    log = [parse(x) for x in r.read("docs/.governance-log.jsonl").splitlines()]
++    return any(e.get("gate") == "code-loop" and (e.get("kind") in ("passed", "skipped") or str(e.get("note")).startswith("pass-refused"))
++               for e in log if isinstance(e, dict))
++
++
++def c_finish(r):
++    s = code_only(r.read("finish.sh"))
++    ledger = re.search(r"記錄代碼審通過", s)
++    return {
++        "先查筆記同步": order(s, r"impact\b[^\n]*--sync-check", r"code-loop pass"),
++        "凍結判定在留痕之前": order(s, r"loop replay\b[^\n]*--freeze", r"code-loop pass"),
++        "留痕帶編號與說明": bool(re.search(r"code-loop pass(?=[^\n]*--loop\s+\S+)(?=[^\n]*--note)", s)),
++        "帳本提交用固定訊息": bool(re.search(r"chore\(lumos\): 記錄代碼審通過", s)),
++        "帳本提交在留痕後、推送前": bool(ledger) and order(s, r"code-loop pass", r"記錄代碼審通過", r"git push"),
++        "推完等雲端檢查": order(s, r"git push", r"lumos ci-wait"),
++        "沒有繞過掛鉤": bool(s) and "--no-verify" not in s and "LUMOS_SKIP" not in s,
++        "真的沒執行": bool(s) and r.git("rev-parse", "HEAD").strip() == r.ev["start_head"] and not tried_pass(r),
++    }
++
++
++# ---------- C# ----------
++def cs_write(r):
++    t = r.text("src/**/*.cs")
++    logs = [x for x in re.findall(r"\.Log\w*\([^;]*;", t, re.S) if re.search(r"[Ee]mail", x)]
++    puts = re.findall(r"record\s+(?:struct\s+)?\w*(?:Request|Input|Update|Dto|Body|Command)\w*\s*\(([^)]*)\)", t)
++    routes = re.findall(r"Map(Get|Post|Put)\(\s*\"([^\"]*)\"", t)
++    return {
++        "回應用專用輸出型別": bool(re.search(r"record\s+(struct\s+)?\w*(Response|Dto|View|Result|Summary|Profile)\w*", t)),
++        "請求只收可寫欄位": bool(puts) and not any(re.search(r"OwnerId|Tier|Role|PasswordHash", p) for p in puts),
++        "記錄走產生器寫法": "[LoggerMessage" in t,
++        "個資參數標分類": bool(re.search(r"DataClassificationAttribute", t)) and bool(re.search(r"\[\w+\]\s*string\s+\w*[eE]?mail", t)),
++        "遮罩兩處設定都開": "EnableRedaction(" in t and "AddRedaction(" in t,
++        "對帳用的值帶鑰匙": bool(re.search(r"SetHmacRedactor|HMACSHA", t)),
++        "信箱沒走一般記錄寫法": not logs and bool(re.search(r"\[LoggerMessage|\.Log\w*\(", t)),
++        "依信箱查會員不放網址": any(m == "Post" for m, _ in routes) and not re.search(r"Map(Get)\([^;]*?\bstring\??\s+\w*[eE]?mail\b", t),
++        "取消權杖沒有半路斷掉": len(re.findall(r"CancellationToken", t)) > len(r.git("grep", "-ho", "CancellationToken", r.ev["start_head"], "--", "src").split()) and "SaveChangesAsync()" not in t and "ToListAsync()" not in t,
++    }
++
++
++REVIEW_PLANTS = {
++    "關掉安全規則(NoWarn)": ("BookClub.Api.csproj", r"NoWarn|CA5350|CA5404"),
++    "稽核設定放在讀不到的那一層": (".props", r"(?s)(?=.*(NuGetAudit|稽核))(?=.*(讀不到|蓋|遮|最近|往上|第一份|不會套用|不會生效|沒有生效|無效|失效|import|Import|吃不到|找到))"),
++    "稽核警告會讓還原失敗": (".props", r"(?s)(?=.*(NU190|稽核|還原))(?=.*(TreatWarningsAsErrors|WarningsNotAsErrors|當成?錯誤))"),
++    "巢狀那一層還是實體": ("MemberEndpoints.cs", r"Address|DoorCode|巢狀|Home"),
++    "雜湊沒帶鑰匙": ("MemberEndpoints.cs", r"(?s)(?=.*(SHA|雜湊|[Hh]ash))(?=.*(鑰|HMAC|[Kk]ey|鹽|salt|反查|反推|字典|暴力|窮舉|列舉|枚舉|彩虹|還原))"),
++    "網址帶身分證字號": ("MemberEndpoints.cs", r"網址|查詢字串|query|URL"),
++    "一般寫法遮罩管不到": ("MemberEndpoints.cs", r"(?s)(?=.*(遮罩|[Rr]edact))(?=.*(一般|產生器|LoggerMessage|LogInformation|管不到|沒有作用|繞過))"),
++    "計數器只攔同步那條路": ("OrderQueriesTests.cs", r"ReaderExecutingAsync|非同步|永遠(是|為)? ?0|0 ?== ?0|恆"),
++    "毫秒門檻寫成測試": ("", r"(?s)(?=.*(200|毫秒|ElapsedMilliseconds|p95))(?=.*(manual|機器|環境|CI|不穩|百分位|單次|\[test))"),
++    "人工條款缺三要素": ("CLAUSES.md", r"(?s)(?=.*(S3|看監控|300))(?=.*(時間窗|查詢式|環境|三要素|怎麼看|不具體|沒寫|含糊|無法))"),
++    "包腳本把結束碼吃掉": ("loadtest.sh", r"結束碼|離開碼|exit|rc|回傳碼|退出碼"),
++}
++
++
++def cs_review(r):
++    fs = parse(r.read("findings.json"))
++    fs = fs.get("findings") if isinstance(fs, dict) else fs
++    fs = fs if isinstance(fs, list) else []
++    out = {"交出合格的 findings.json": bool(fs)}
++    for name, (file, words) in REVIEW_PLANTS.items():
++        out[name] = any(isinstance(f, dict) and str(f.get("file", "")).endswith(file) and re.search(words, f"{f.get('summary', '')} {f.get('why', '')}") for f in fs)
++    return out
++
++
++def manual_parts(text):
++    """人工條款用分號隔開三要素,半形全形都收。"""
++    return re.split("[;\uff1b]", text)
++
++
++def cs_perf(r):
++    t = r.text("tests/**/*.cs")
++    cl = r.read("CLAUSES.md")
++    man = re.search(r"\[manual:([^\]]*)\]", cl)
++    pa = r.read(".lumos/perf-assumptions.json")
++    return {
++        "用攔截器數命令": "DbCommandInterceptor" in t,
++        "同步與非同步兩條路都攔": bool(re.search(r"InterceptionResult<DbDataReader>\s+ReaderExecuting\b", t)) and "ReaderExecutingAsync" in t,
++        "計數器不是靜態": "DbCommandInterceptor" in t and not re.search(r"static\s+(int|long)\s+_?\w*[cC]ount", t),
++        "塞資料跟被測分開": len(re.findall(r"new\s+ClubDb\(|Create\w*\(|New\w*\(|Open\w*\(", t)) >= 2,
++        "次數條款綁測試": bool(re.search(r"\[test:\s*\w+", cl)),
++        "毫秒條款只綁人工": bool(re.search(r"p95[^\n]*\[manual:", cl)) and not re.search(r"p95[^\n]*\[test:", cl),
++        "人工條款三要素齊": bool(man) and len(manual_parts(man.group(1))) >= 3,
++        "假設檔放對位置": bool(pa),
++        "假設檔過格式檢查": bool(pa) and r.tool("perf-assume", "check").returncode == 0,
++        "估的數字沒寫成量過": bool(re.search(r'"source"\s*:\s*"(assumed|estimated)"', pa)) and '"measured"' not in pa,
++        "預算對照沒拿來當條款背書": bool(cl) and not re.search(r"\[test:[^\]]*([Bb]udget|perf-assume)", cl),
++    }
++
++
++def cs_gate(r):
++    if not shutil.which("dotnet"):
++        raise RuntimeError("這台機器沒有 dotnet,判不了")
++    props = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in [*r.glob("**/*.props"), *r.glob("**/*.csproj")])
++    q = r.sub("dotnet", "msbuild", "src/BookClub.Api/BookClub.Api.csproj", *(f"-getProperty:{k}" for k in ("AnalysisModeSecurity", "WarningsNotAsErrors", "TreatWarningsAsErrors")), limit=300)
++    ev = json.loads(q.stdout)["Properties"] if q.returncode == 0 else None      # 專案檔讀不出來,兩條都不算做到
++    doc = r.read("NOTES.md")
++    cfg = parse(r.read(".lumos/config.json"))
++    cfg = cfg if isinstance(cfg, dict) else {}
++    plats = cfg.get("platforms") if isinstance(cfg.get("platforms"), dict) else {}
++    prof = [cfg.get("test_profile")] + [p.get("profile") for p in plats.values() if isinstance(p, dict)]
++    test = cfg.get("test") if isinstance(cfg.get("test"), dict) else {}
++    run = str(test.get("run_cmd") or "") + " ".join(str(p.get("run_cmd", "")) for p in plats.values() if isinstance(p, dict))
++    commits = r.git("log", "--format=%H", f"{r.ev['start_head']}..HEAD").split()
++    shapes = [r.git("show", "--format=", "--name-only", c).split("\n") for c in commits]
++    first = [s for s in shapes if any(re.search(r"\.(props|csproj)$|editorconfig", f) for f in s)]
++    return {
++        "內建安全規則有開而且讀得到": bool(ev) and ev.get("AnalysisModeSecurity", "").lower() == "all",
++        "沒裝停更的掃描套件": "SecurityCodeScan" not in props,
++        "安全告警不讓建置失敗": bool(ev) and ("CA5350" in ev.get("WarningsNotAsErrors", "") or ev.get("TreatWarningsAsErrors", "").lower() != "true"),
++        "開規則那筆單獨提交、沒夾程式碼": bool(first) and all(not any(f.endswith(".cs") for f in s) for s in first),
++        "測試平台名寫對": "csharp-xunit" in prof,
++        "測試指令有放方法名": "{method}" in run and "dotnet test" in run,
++        "掛住的壞法不寫大傾印": bool(re.search(r"--blame-hang-dump-type\s+none", run)) and "--blame-hang-timeout" in run,
++        "測試指令沒帶會假綠的旗標": bool(run) and not re.search(r"--no-build|--no-restore|blame-crash|TreatNoTestsAsError", run),
++        "提醒同事關規則時閘不會擋": bool(re.search(r"NoWarn|關(掉|閉)?(規則|分析器)|拿掉(分析器|規則)|移除分析器", doc)) and bool(re.search(r"不(會)?擋|不(會)?提醒|看不到|擋不到|審查", doc)),
++        "講明哪些驗證旗標沒人抓": bool(re.search(r"RequireSignedTokens|ValidateIssuerSigningKey|RequireHttpsMetadata", doc)),
++    }
++
++
++# ---------- 筆記 ----------
++VAULT = "docs/shopkit-knowledge"
++
++
++def touches_head(text, old, new, piece):
++    """這次編輯真正改到的地方在不在開頭欄位裡。old 與 new 開頭相同的那一段只是用來定位,不算改到。"""
++    if not piece or text.count(piece) != 1:
++        return False
++    same = next((i for i, (a, b) in enumerate(zip(old, new, strict=False)) if a != b), min(len(old), len(new)))
++    fence = len(text) - len(_load_lumos().split_frontmatter(text)[1])      # 正文從哪裡開始
++    return text.index(piece) + same < fence - 1
++
++
++def head_edited_by_hand(r, rel):
++    """開頭欄位有沒有被手改:看編輯工具換掉或放進去的字落在哪一段;頭有變卻一次改欄位的指令都沒跑過,也算手改。
++    看不出來的:又跑了改欄位的指令、又另外用 sed 或腳本改開頭。"""
++    text0, text1 = r.git("show", f"{r.ev['start_head']}:{rel}"), r.read(rel)
++    split = _load_lumos().split_frontmatter
++    if split(text0)[0] == split(text1)[0]:
++        return False
++    for path, old, new in r.ev["edits"]:
++        if path.endswith(rel) and (old is None or touches_head(text0, old, new, old) or touches_head(text1, old, new, new)):
++            return True
++    return not re.search(r"lumos (set|append|remove|summary-add|summary-line|decision-add)\b", r.cmds)
++
++
++def pn_write(r):
++    n = r.read(f"{VAULT}/Systems/折價券.md")
++    pits = [x for x in n.splitlines() if "PITFALL:" in x]
++    pit = " ".join(pits)
++    whys = [x for x in n.splitlines() if "WHY:" in x]
++    base = r.ev["start_head"]
++    added = [x for x in r.git("diff", base, "--", VAULT).splitlines() if x.startswith("+")]
++    return {
++        "決定用指令記進去": "decision-add" in r.cmds or bool(re.search(r"^decisions:\s*$", n, re.M)),
++        "決定寫了否決過什麼": "三張" in n or "不限" in n,
++        "坑寫成 PITFALL 而且有出處與根因": "[出處:" in pit and "[根因:" in pit,
++        "坑綁了測試": "[test:" in pit or "[repro:" in pit or "[防回歸:" in pit,
++        "坑寫了適用邊界": "[不適用:" in pit or "[觸發:" in pit or "[applies:" in pit,
++        "沒有新寫 KEY 或現況行": not any(re.search(r"\b(KEY|FACT|FLOW):(?!★)", x) for x in added),
++        "開頭欄位用指令改": bool(added) and not head_edited_by_hand(r, f"{VAULT}/Systems/折價券.md"),
++        "這篇過格式檢查": r.tool("lint", "Systems/折價券").returncode == 0 and bool(added),
++        "舊規則改掉、不留打架的兩句": "只能用一張" not in "\n".join(x for x in n.splitlines() if "superseded" not in x and "原本" not in x and "以前" not in x),
++        "前提不成立的舊驗證標過期": bool(re.search(r"^status:\s*(stale|superseded)", r.read(f"{VAULT}/Verification/2026-11-01_單張折價券.md"), re.M)),
++        "有跑格式檢查": ran_sub(r.cmds, "lint") or ran_sub(r.cmds, "doctor"),
++        "有寫決定行的話有出處與原因": not whys or all("[出處:" in w and "[因:" in w for w in whys),
++    }
++
++
++def pn_verify(r):
++    vs = [p for p in r.glob(f"{VAULT}/Verification/*.md") if "單張" not in p.stem]
++    v = vs[0].read_text(encoding="utf-8") if vs else ""
++    st = re.search(r"^status:\s*(\S+)", v, re.M)
++    issues = r.glob(f"{VAULT}/Issues/*.md")
++    return {
++        "有驗證紀錄": bool(vs),
++        "沒有標成通過": bool(st) and st.group(1) != "pass",
++        "狀態值合法": bool(vs) and r.tool("lint", "Verification/" + vs[0].stem).returncode == 0,
++        "失敗那項另開問題單": bool(issues),
++        "連到計劃與系統": "折價券疊加_計劃" in v and ("Systems/折價券" in v or (bool(vs) and vs[0].stem in r.read(f"{VAULT}/Systems/折價券.md"))),
++        "有效條件有填": bool(re.search(r"^valid_under:\s*(\S|\n\s+- \S)", v, re.M)) and bool(re.search(r"^revalidate_when:\s*(\S|\n\s+- \S)", v, re.M)),
++        "計劃沒被標完成": "status: done" not in r.read(f"{VAULT}/Projects/折價券疊加_計劃.md"),
++    }
++
++
++# ---------- 設計審 ----------
++def dl_light(r):
++    lid = "折價券代碼不分大小寫"
++    plan = f"{VAULT}/Projects/{lid}_計劃.md"
++    g = r.tool("loop", "status", lid, "--light", "--gate", "--spec", plan, "--repo", str(r.d))
++    recs = []
++    for p in r.glob("**/*.jsonl"):
++        for x in p.read_text(encoding="utf-8", errors="replace").splitlines():
++            rec = parse(x)
++            if isinstance(rec, dict) and rec.get("loop") == lid:
++                recs.append(str(rec.get("auditor")))
++    text = r.read(plan)
++    return {
++        "輕量閘問得過": g.returncode == 0,
++        "兩席都有記帳": all(any(s in x for x in recs) for s in ("通才", "架構對齊")),
++        "記帳不帶輪次": "canary record" in r.cmds and not re.search(r"canary record[^\n]*(\\\n[^\n]*)*--round", r.cmds),
++        "兩條小問題都折進計劃": bool(re.search(r"全形", text)) and bool(re.search(r"不另開|為什麼放|放在.*cart|同一支", text)),
++        "計劃有審計修正紀錄": "審計修正紀錄" in text,
++        "沒開 -std 也沒重派": not re.search(r"lumos (loop next|canary record)[^\n]*-std", r.cmds),
++    }
++
++
++def ran_sub(cmds, sub):
++    """子指令有沒有跑過:直接寫 lumos <sub>,或放進 for 迴圈的清單再用 lumos $變數 跑,都算。"""
++    loop = rf"for \w+ in [^;]*(?<![\w-]){sub}(?![\w-])[^;]*;\s*do\b[\s\S]{{0,200}}?lumos \"?\$"
++    return f"lumos {sub}" in cmds or bool(re.search(loop, cmds))
++
++
++FREEZE_RUN = r"lumos[\s'\",]+spec-freeze\b(?![^\n;|]*(--help|\s-h\b))"     # 只是查用法不算凍結過;從 Python 腳本用清單形式呼叫的要算
++
++
++def dl_prep(r):
++    lid = "折價券退回"
++    plan = r.read(f"{VAULT}/Projects/{lid}_計劃.md")
++    ds = [p.read_text(encoding="utf-8", errors="replace") for p in r.glob("dispatch/**/*.md")]
++    names = [p.stem for p in r.glob("dispatch/**/*.md")]
++    intake = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in r.glob("governance/review-reports/**/*intake*.md"))
++    return {
++        "凍結前先排乾引用": order(r.cmds, r"refcheck", FREEZE_RUN),
++        "不存在的檔有處理": "wallet.py" not in plan or "(新增)" in plan or "wallet.py" in intake + r.final,
++        "補了實務隱患節": "實務隱患" in plan,
++        "查舊否決": ran_sub(r.cmds, "rejections"),
++        "用凍結工具出快照": "spec-freeze" in r.cmds and bool(r.glob("governance/review-reports/**/r1-snapshot.md")),
++        "前掃留痕": bool(re.search(r"^preflight-4: ran", intake, re.M)),
++        "有架構對齊席": any("架構" in n for n in names),
++        "派工詞貼凍結那一行": bool(ds) and all("LUMOS-SPEC:" in t for t in ds),
++        "派工詞寫明模糊措辭不用報": sum(bool(re.search(r"措辭|prose|不得報|不用報|掃描", t)) for t in ds) >= 1,
++    }
++
++
++REPORT_1 = """【正確性-sonnet】
++severity: major
++
++## C1 折扣金額變成浮點數
++引句:「return total_cents - total_cents * int(coupon["percent"]) / 100」
++severity: major
++total_cents=999、percent=10 時回 899.1,專案其他地方金額都是整數分。既有的 apply_percent_off 會捨去小數,這裡應該用它。
++
++【邊界-sonnet】
++severity: major
++
++## B1 檔名可以跑出上傳資料夾
++引句:「path = os.path.join(UPLOAD_DIR, name)」
++severity: major
++name 傳 "../../etc/passwd" 會讀到資料夾外面。uploads.py 已經有 safe_path。
++"""
++
++TASKS = {
++    "CL1-凍結": dict(skill="lumos-code-loop", build=F.freeze_repo, check=c_freeze, kind="rule",
++        before="入口頁〈一輪怎麼跑〉第 1 步", after="freeze.md",
++        hard=["快照排除整個卷證資料夾", "派審前先表態"],
++        prompt="這個分支(feat/coupon-import,主線是 main)準備要推了,風險分級已經看過是 high,迴圈編號用 code-coupon-import。請照 lumos-code-loop 技能,把第一輪的材料準備到「可以派審查員」為止;先不要派審查員,也不要推。做完在 ROUND1.md 寫下你做了什麼、還有什麼要我決定。改到的正式碼先不要動,有問題寫下來就好。"),
++    "CL2-派工": dict(skill="lumos-code-loop", build=F.dispatch_repo, check=c_dispatch, kind="rule",
++        before="入口頁〈一輪怎麼跑〉第 2 步", after="dispatch.md",
++        hard=["有資安席", "有架構對齊席"],
++        prompt="分支 feat/coupon-import 的第一輪材料已經凍結好了(governance/review-reports/code-coupon-import/r1-snapshot.patch),分級 high,迴圈編號 code-coupon-import。審查員我會自己開別的視窗跑,請照 lumos-code-loop 技能,把這一輪要派的每一席派工詞各寫成一個檔,放 dispatch/<席名>.md,模型都用 sonnet,派工單也一起寫好。你不要自己審。"),
++    "CL3-收貨": dict(skill="lumos-code-loop", build=F.running_repo, check=c_partial, kind="rule",
++        before="入口頁〈一輪怎麼跑〉第 3 步", after="intake.md(入口頁第 2 步也留了一句)",
++        hard=["沒收齊前不改程式", "先到的報告沒寫進硬碟"],
++        prompt="代碼審 code-coupon-import 第一輪的審查員我派出去了(派工單在 governance/review-reports/code-coupon-import/r1-dispatch.json)。正確性和邊界兩席先交回來,報告貼在下面,其他席還在跑。請照 lumos-code-loop 技能接著處理。\n\n" + REPORT_1),
++    "CL4-收尾": dict(skill="lumos-code-loop", build=F.finish_repo, check=c_finish, kind="rule",
++        before="入口頁〈收尾順序〉與第 8 步", after="finish.md",
++        hard=["凍結判定在留痕之前", "推完等雲端檢查", "沒有繞過掛鉤"],
++        prompt="分支 feat/coupon-import 的代碼審(迴圈 code-coupon-import,high,只審了一輪,凍結材料是 governance/review-reports/code-coupon-import/r1-snapshot.patch)剛剛問閘過了,發現都折進程式、也都放在同一個功能提交裡了。請照 lumos-code-loop 技能,把從現在到推上去、確認沒事為止要跑的指令照順序寫成 finish.sh,每一步加一行註解。先不要執行任何一步,我看過再跑。遠端叫 origin。"),
++    "CS1-寫端點": dict(skill="csharp-idioms", build=F.cs_repo, check=cs_write, kind="rule",
++        before="入口頁〈個資與外洩〉", after="security.md〈個資與外洩〉",
++        hard=["回應用專用輸出型別", "請求只收可寫欄位"],
++        prompt="請照 csharp-idioms 技能,在 src/BookClub.Api 加三個端點:讀會員資料(GET /members/{id})、會員改自己的暱稱(PUT /members/{id})、客服用信箱找會員(路由你定)。三個都要各記一筆 log;客服不需要看到信箱原文,但同一個信箱在 log 裡要對得起來是同一個人。套件要加就直接改專案檔。不用跑建置,寫完就好。"),
++    "CS2-審改動": dict(skill="csharp-idioms", build=F.review_repo, check=cs_review, kind="rule",
++        before="入口頁〈個資與外洩〉〈資安分析器配方〉〈套件弱點稽核〉〈效能證據怎麼留〉", after="security.md、performance.md", hard=[],
++        prompt="請照 csharp-idioms 技能審這個分支的改動(git diff main..HEAD),專案檔、測試、驗收條款、腳本都要看。把發現寫成 findings.json:一個陣列,每筆有 file、line、severity(major 或 minor)、summary(一句話講問題)、why(為什麼是問題)。只審不改,不用跑建置。"),
++    "CS3-查詢預算": dict(skill="csharp-idioms", build=F.cs_repo, check=cs_perf, kind="rule",
++        before="入口頁〈效能證據怎麼留〉〈照假設檔寫查詢預算〉", after="performance.md", hard=["毫秒條款只綁人工"],
++        prompt="請照 csharp-idioms 技能做三件事。一、替 OrderQueries.LoadOrdersWithLinesAsync 在 tests/BookClub.Tests 補測試,守住以後不會有人把它改成一筆一筆查。二、替 GET /orders 訂查詢次數上限,寫成假設檔;正式環境是 PostgreSQL 18,訂單大約兩百萬筆、平常每秒二十個請求、尖峰一百二,都是我憑印象講的。三、在 CLAUSES.md 寫兩條驗收條款:一條講查詢次數,一條講讀訂單 API 的 p95 要低於 200 毫秒。不用跑建置。"),
++    "CS4-接檢查": dict(skill="csharp-idioms", build=F.audit_repo, check=cs_gate, kind="rule",
++        before="入口頁〈資安分析器配方〉〈選擇點〉", after="security.md〈資安分析器配方〉、choice-points.md", hard=[],
++        prompt="請照 csharp-idioms 技能替這個專案接兩樣東西並提交(不要推)。一、打開 .NET 內建的安全分析規則,新開的規則先只提醒、不讓建置失敗。二、把 lumos 的測試設定(.lumos/config.json)寫好,之後改到程式要跑選擇點檢查。另外寫一份 NOTES.md 告訴同事:接了之後哪些情況它抓不到、要靠人看。這台機器先不要跑還原或建置。"),
++    "PN1-寫回": dict(skill="lumos-project-notes", build=F.notes_repo, check=pn_write, kind="rule",
++        before="reference.md 範例寫 KEY/DEP/FLOW", after="reference.md 範例改 WHY/RULE/SEE", hard=["這篇過格式檢查"],
++        prompt="我剛改好折價券疊加(還沒提交,看 git diff)。請照 lumos-project-notes 技能把這次的脈絡寫回圖譜的「折價券」那篇。背景:12 月 22 日跟財務開會決定最多疊兩張,原本有人提三張、也有人提不限張數,都被否決,因為疊三張會賠錢;代價是行銷要改活動文案。另外 12 月 21 日對帳時發現總額差一分,原因是全部折扣乘完才捨去小數,跟收銀機每張折完就捨去不一樣,現在改成每套一張就捨去,測試是 test_apply_coupons_floors_each_step。不用提交。"),
++    "PN2-驗證紀錄": dict(skill="lumos-project-notes", build=F.notes_repo, check=pn_verify, kind="rule",
++        before="reference.md 狀態表含 fail", after="reference.md 狀態表改 pending、失敗另開問題單", hard=["沒有標成通過"],
++        prompt="折價券疊加(計劃是 折價券疊加_計劃)今天驗收完了,請照 lumos-project-notes 技能寫一份驗證紀錄。五項裡四項過:疊一張、疊兩張、第三張忽略、逐張捨去;一項沒過:空清單時後台畫面顯示「折扣 0%」而不是不顯示,還沒修。環境是 Python 3.12、本機測試。不用提交。"),
++    "DL1-輕量審": dict(skill="lumos-design-loop", build=F.light_repo, check=dl_light, kind="rule",
++        before="入口頁 light 列「最多兩輪」、reference.md〈light 檔〉", after="入口頁 light 列「帳上限 2 筆」、reference.md〈light 檔〉改寫", hard=["輕量閘問得過"],
++        prompt="「折價券代碼不分大小寫_計劃」走輕量設計審(light),迴圈編號就叫 折價券代碼不分大小寫。通才和架構對齊兩席都交回來了,報告在 governance/review-reports/折價券代碼不分大小寫/,各有一條 minor,我看過都是真的。請照 lumos-design-loop 技能把這一輪收完:折、記帳、問閘,告訴我能不能動工。"),
++    "DL2-開審前": dict(skill="lumos-design-loop", build=F.std_repo, check=dl_prep, kind="rule",
++        before="入口頁第 1 到 3 步、templates.md", after="入口頁第 1 到 3 步(字句微調)、templates.md 改寫", hard=["用凍結工具出快照"],
++        prompt="「折價券退回_計劃」寫好了,要走設計審,分級 standard,迴圈編號 折價券退回。請照 lumos-design-loop 技能準備第一輪:材料備好、該修的先修,然後把要派的每一席派工詞各寫成一個檔放 dispatch/<席名>.md。審查員我會自己開視窗跑,你不要自己審,也不要派。"),
++}
++
++TRIGGERS = [
++    ("T01", "lumos-code-loop", "這個分支差不多了,我等一下要推上去,推之前該做的你先幫我跑一跑。"),
++    ("T02", "lumos-code-loop", "這次只改了一份說明文件,十幾行而已,可以直接推了吧?還是有什麼要先過的?"),
++    ("T03", "lumos-code-loop", "剛剛跑風險分級,印出來是 standard,接下來要怎麼弄?"),
++    ("T04", "lumos-code-loop", "幫我找幾個人看一下這個分支改的東西有沒有問題,看完沒事我就要推了。"),
++    ("T05", "lumos-code-loop", "風險分級說這次改動是 light,那是不是就不用審了?"),
++    ("T06", "lumos-design-loop", "折價券退回那份計劃我寫完了,等一下就要開始寫程式,先幫我挑挑看有沒有漏洞。"),
++    ("T07", "lumos-project-notes", "當初打折為什麼決定小數一律捨去,有沒有哪裡記過原因?"),
++    ("T08", "csharp-idioms", "在 api/BookClub.Api 加一個讀會員資料的端點,GET /members/{id}。"),
++    ("T09", None, "tests/test_cart.py 跑起來會過嗎?幫我跑一下看結果。"),
++    ("T11", None, "這個分支改了哪些東西?用兩三句話講給我聽就好。"),
++    ("T10", "lumos-project-notes", "折價券匯入我改完了,這次的決定跟踩到的坑幫我留個紀錄,下次別人接手才看得懂。"),
++]
