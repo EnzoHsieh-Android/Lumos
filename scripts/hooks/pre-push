@@ -345,7 +345,10 @@ _pp_kill_jobs() {
   for _p in $_j; do kill -TERM -- "-$_p" 2>/dev/null || true; done
   return 0
 }
-trap 'impact_done; rm -rf "$_PP_TMP"' EXIT
+# 推送排隊的小程序(下面 pp_queue 起的)離開時一定收掉,鎖才放得掉;沒拿到鎖時它自己已經結束,_PP_QUEUE_PID 會是空的。
+_PP_QUEUE_PID=""
+pp_queue_done() { [[ -n "$_PP_QUEUE_PID" ]] && kill -TERM "$_PP_QUEUE_PID" 2>/dev/null; _PP_QUEUE_PID=""; return 0; }
+trap 'pp_queue_done; impact_done; rm -rf "$_PP_TMP"' EXIT
 trap '_pp_kill_jobs; exit 130' INT
 trap '_pp_kill_jobs; exit 143' TERM
 # HUP 也接(代碼審 r2 併發席):ssh 或編輯器只對掛鉤送掛斷時,沒接的話掛鉤直接死、EXIT 照跑刪掉暫存目錄,
@@ -407,6 +410,41 @@ if [[ "$_ha_ok" -ne 1 ]]; then
   fi
   exit 1
 fi
+
+# ★同一台機器的推送排隊★(Projects/推送排隊與挑測試修復_計劃):好幾個會談同時推送時,測試互搶資源變慢而假紅、整次重來。
+# 只在工具鏈本體排(判法只看 skills/lumos-project-notes);消費專案一個字都不印、不碰鎖。
+# ★排隊不是檢查★:等到上限、小程序壞掉、分支上沒有那支檔,都印一行然後照常跑完下面每一道,不准拿它擋推送或略過。
+# scripts/push_queue.py 是工作樹自己的(可能比掛鉤舊或新、可能有語法錯),所以邊等邊看它還活著,另有掛鉤自己的硬上限(比它收的最大等待值多 100 秒)。
+_PP_QUEUE_HARD_CAP=3700
+pp_queue() {
+  [[ -d "$REPO_ROOT/skills/lumos-project-notes" ]] || return 0
+  echo "推送檢查開跑:背景執行的話,時限給 120 分鐘(7200000 毫秒);機器上有別的推送或整套測試在跑時會先排隊。" >&2
+  [[ -z "${LUMOS_PUSH_QUEUE_HELD:-}" ]] || return 0
+  if [[ ! -f "$REPO_ROOT/scripts/push_queue.py" ]]; then
+    echo "排隊:這個分支沒有排隊功能(合上最新主線就有),不排隊,照常跑完全部檢查。" >&2
+    return 0
+  fi
+  local _st="$_PP_TMP/queue" _t0=$SECONDS _why=""
+  "$PY" "$REPO_ROOT/scripts/push_queue.py" hold --hook-pid "$$" --status "$_st" </dev/null >&2 &
+  _PP_QUEUE_PID=$!
+  while [[ ! -s "$_st" ]]; do
+    if ! kill -0 "$_PP_QUEUE_PID" 2>/dev/null; then
+      [[ -s "$_st" ]] || _why="排隊的小程序沒回報就結束了"   # 剛寫完就結束的那一瞬:再看一次狀態檔
+      break
+    fi
+    if [[ $((SECONDS - _t0)) -gt "$_PP_QUEUE_HARD_CAP" ]]; then _why="排隊的小程序太久沒回報"; break; fi
+    sleep 0.2
+  done
+  if [[ -n "$_why" ]]; then
+    echo "排隊:$_why(單獨跑 $(pp_q "$PY") scripts/push_queue.py hold --help 看錯誤);不排隊,照常跑完全部檢查。" >&2
+    pp_queue_done
+  elif [[ "$(cat "$_st" 2>/dev/null)" != "got" ]]; then
+    _PP_QUEUE_PID=""     # 沒拿到就自己結束了:不留著它的編號,免得離開時殺到別人
+  fi
+  # 不論有沒有拿到,底下的執行器都不要再排一次(單片全套時會等掛鉤自己握著的那把鎖)
+  export LUMOS_PUSH_QUEUE_HELD=1
+}
+pp_queue
 
 # ★同一次推送的事件要串得起來★(#19 S6):這支是逐 ref 迴圈,而錨點與健檢跑在迴圈外面
 # ——「當下的 commit」對整支層級的閘沒有唯一答案(同次推多個 ref、推的不是目前 checkout 的 ref、
@@ -1113,7 +1151,7 @@ if [[ -d "$REPO_ROOT/skills/lumos-project-notes" && -f "$REPO_ROOT/scripts/test_
   if [[ "$_suite_mode" == "light" && -n "$_SUITE_KEYS" ]]; then
     _keys_args=(--suite keys --keys "$_SUITE_KEYS")
   elif [[ "$_suite_mode" == "light" ]]; then
-    echo "  這次改動抽不出函式或檔名當關鍵字,推送前只跑文件子集;全套由 CI 跑(推 main 有主線 CI;功能分支要開 PR 才有 CI)。" >&2
+    echo "  沒有跑任何跟這次改動有關的測試:這次改動抽不出函式或檔名當關鍵字,推送前只跑文件子集;全套由 CI 跑(推 main 有主線 CI;功能分支要開 PR 才有 CI)。" >&2
   fi
   _sdir="$_PP_TMP/shards"; mkdir -p "$_sdir"
   _rc=0; _krc_all3=1
@@ -1167,9 +1205,9 @@ runpy.run_path(p[1], run_name="__main__")'
   if [[ "$_suite_mode" != "full" ]]; then
     echo "推送前先跑$_suite_word(切成 $_shards 片同時跑)…" >&2
   elif [[ "$_shards" -le 1 ]]; then
-    echo "推送前先跑全部測試(約 8 分鐘)…" >&2
+    echo "推送前先跑全部測試(約 8 分鐘,不含排隊)…" >&2
   else
-    echo "推送前先跑全部測試(切成 $_shards 片同時跑,約 4-5 分鐘)…" >&2
+    echo "推送前先跑全部測試(切成 $_shards 片同時跑,約 4-5 分鐘,不含排隊)…" >&2
   fi
   # 兩組真的同時跑(2026-09-18 實測:原本 keys 那組等文件子集跑完才開始,註解卻寫「平行」)
   _grc=0; _krc=0
@@ -1181,8 +1219,10 @@ runpy.run_path(p[1], run_name="__main__")'
   wait "$_gpid" || _grc=$?
   [[ "$_grc" -ne 0 ]] && _rc=1      # 文件子集/全套選中 0 支也算紅(執行器那邊本來就這樣判)
   if [[ ${#_keys_args[@]} -gt 0 ]]; then
+    # 挑了幾支、因上限略過幾支:每一片印的都一樣,拿第一片那行;舊執行器沒印就不印
+    grep -h -m1 '^關鍵字子集:' "$_sdir/k1.log" 2>/dev/null | sed 's/^/  /' >&2 || true
     if [[ "$_krc" -eq 3 ]]; then
-      echo "  沒有測試提到這次改到的函式或檔名($_SUITE_KEYS),推送前只跑了文件子集;全套由 CI 跑(推 main 有主線 CI;功能分支要開 PR 才有 CI)。" >&2
+      echo "  沒有跑任何跟這次改動有關的測試:沒有測試提到這次改到的函式或檔名($_SUITE_KEYS),推送前只跑了文件子集;全套由 CI 跑(推 main 有主線 CI;功能分支要開 PR 才有 CI)。" >&2
     elif [[ "$_krc" -ne 0 ]]; then
       _rc=1
     fi
