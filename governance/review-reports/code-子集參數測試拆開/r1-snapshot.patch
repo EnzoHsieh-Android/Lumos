@@ -1,0 +1,216 @@
+diff --git a/docs/lumos-toolchain-knowledge/Issues/CI全套分片貼著45分鐘上限被取消.md b/docs/lumos-toolchain-knowledge/Issues/CI全套分片貼著45分鐘上限被取消.md
+index 8e4101418..2fbc47229 100644
+--- a/docs/lumos-toolchain-knowledge/Issues/CI全套分片貼著45分鐘上限被取消.md
++++ b/docs/lumos-toolchain-knowledge/Issues/CI全套分片貼著45分鐘上限被取消.md
+@@ -1,15 +1,15 @@
+ ---
+ type: issue
+ status: open
+ created: 2026-12-12
+-updated: 2026-12-17
++updated: 2026-12-23
+ aliases: []
+ about_code:
+   - .github/workflows/ci.yml
+ tags:
+   - type/issue
+   - status/open
+   - scope/platform
+ summary: |-
+   FLAG:TECHNICAL
+   PITFALL:2026-12-12 起 CI 全套常有單台在機器較慢時跑滿時間上限被取消,重跑同一個提交就綠 [出處:2026-12-12 證據包合併請求 #305 兩次、合併後主線一次,共三次被取消] [根因:當時實測單台 37–45 分鐘,離上限沒有餘裕;同一個提交兩次跑的耗時差到 6 分鐘以上] [repro:看主線 CI 運行 48932966611 第一次嘗試的第 1–2 片 04:52 開始、05:37 被取消,第二次嘗試同一片綠]
+@@ -94,20 +94,21 @@ summary: |-
+ |---|---|---|---|
+ | 8(原本) | 45.8 分 | 50.0 分 | 9% |
+ | 10 | 37.0 分 | 44.8 分 | 11% |
+ | 12(先試,實測最慢 35.8 分) | 31.1 分 | 44.5 分 | 16% |
+ | 14(再試,目標 35 分內) | 26.9 分 | 43.1 分 | 19% |
+ 
+   模擬假設機器快慢各半、兩趟之間沒有被新推送取消,是估計不是實測。排隊的時間不算進 45 分鐘上限。
+ - **跑滿時間上限之後,收尾步驟還是會跑,所以線索印得出來。** 依據:被時間上限砍掉的工作,那一步的結論是 cancelled,而且後面的收尾步驟照樣有跑(運行 49791578666 第 9、10 份);官方的取消流程說明也寫條件成立的步驟會繼續(https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-cancellation )。
+ - **單支測試也有四支貼著自己的時間上限。** 運行 49898707571 有一支處置閘測試因此超時判紅,斷言沒有錯;2026-12-17 回頭看近 14 趟,它最久 169 秒,另外三支最久也到自己上限的九成以上。決定讓測試變快、不放寬上限:量到其中三支的時間大半耗在工具啟動,省掉之後本機從 102、116、129 秒降到 11、3、10 秒;另一支的時間耗在真的推送檢查,本機量到每次約 35 秒,省不掉,所以用拆的。
+ - **還沒解決的:** 近 14 趟裡另有三支最久跑到上限的八成上下(t_android_e2e_run_script 153 秒、t_kill_recipe_check_matches_guard_kill 140 秒、t_runner_suite_flags 140 秒)。
++- **2026-12-23 第三支真的撞線,拆成兩支。** t_runner_suite_flags 近三趟全綠的檢查從 120、148 走到 165 秒,合併請求 388 那趟超過 180 秒判紅,跑到的斷言都過、只是沒跑完。它叫執行器約二十次,帶子集的每次要逐支取原始碼,本機量到每次約 8 秒(不帶的約 2.5 秒),會隨測試支數一直長。照文件子集與關鍵字子集拆開,斷言一條不少;沒去改取原始碼的寫法,因為要跟標準函式庫逐支切得一樣才安全。前兩支沒有動。
+ 
+ REVISIT:2027-01-07 數 2026-12-17 之後的全套 CI 有沒有任何一組跑滿 45 分鐘或超過 35 分鐘;連續 20 趟都沒有就收案,有就先刷新耗時表再看要不要加台數;同時看有沒有單支測試超過自己的時間上限
+ 
+ ## 被取消時怎麼繞
+ 
+ - `lumos ci-wait` 判 undetermined、那次 CI 是 cancelled 時,先 `gh run view <編號> --json jobs` 看被取消的工作是不是跑滿 45 分鐘;是就 `gh run rerun <編號> --failed`。
+ - 要分辨是逾時還是被新推送擠掉:看那一片的開始與結束時間差是不是剛好 45 分鐘。
+ 
+ ## 什麼條件算修好
+ 
+diff --git a/docs/lumos-toolchain-knowledge/Projects/雙向門放行_計劃.md b/docs/lumos-toolchain-knowledge/Projects/雙向門放行_計劃.md
+index 0a2701868..8b7c0d2dd 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/雙向門放行_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/雙向門放行_計劃.md
+@@ -149,21 +149,21 @@ PRIOR-ART:Amazon 單風險低判的是可逆與後果,不給大小數字;Meta RA
+   - 純文件(白名單裡的每一支都不是程式檔)→ 推送前與 CI 都只跑「文件子集」(執行器 `--suite docs`:原始碼提到 README/docs/assets 這些路徑的測試,分片照切)。
+   - 改到程式但 `spec-gate --push-check` 判 light(風險低計劃、全靠人驗、小改動閘過)→ 推送前跑文件子集 + `--suite keys`(原始碼整字提到改到的函式/子命令/檔名的測試);一支都沒對到不擋、講明 CI 會跑全套;**CI 仍跑全套當後盾**(改到程式的紅要在 push 後被抓到,而不是永遠沒人跑)。
+   - 其餘全套。判不出來(範圍算不出、首推、執行器太舊不認得旗標)一律全套——保守方向是多跑,不是少跑。
+ - **不是**:skills/ 的 markdown 不算文件(lumos 自己讀進去用、幾十支測試驗它);docs/ 或 governance/ 底下放 .py、.rb、.PY、沒副檔名的檔都不算文件(副檔名白名單:代碼審 r1 邊界席 blocker 用 .rb、正確性席用 .PY 各繞過第一版「不在程式清單就算文件」);從 scripts/ 搬進 docs/ 不算文件;範圍裡夾了測試檔/skills 這種既非文件也非程式的,light 也不准少跑(r1 資安席)。
+ - PRIOR-ART:GitHub Actions 的 `paths-ignore`(只看路徑、不看內容,連 docs/tool.py 也放過)、Bazel/Nx 的 affected targets(要有相依圖,本 repo 單檔工具鏈沒有)、pytest-testmon(追蹤覆蓋率挑測試,要跑一次全套建資料且要裝套件,零依賴家規不採)。借 paths-ignore 的形狀,補「內容也看」(副檔名/首行)與「執行器挑測試」兩層。
+ - RETIRE-IF:①任何一次走文件子集/light 子集放行的推送,CI 或下一次全套紅在子集外的測試 ≥2 次 → 子集規則太窄,回全套或改成追蹤真讀檔;②連續 60 天沒有一次推送走到子集 → 白做,拆掉。
+ - 誠實界線:文件子集是「原始碼字樣」挑的,不是追蹤誰真的讀了哪個檔;第一版單看字樣挑到 254 支跑 9 分半,比全套分片還慢。
+ - **2026-09-18 實推 README 改一句(Enzo:「也太久」)**:兩邊都真的走了文件子集,但推送前總共 292 秒、CI 約 5 分鐘——子集 209 支四片跑 234 秒(假環境裡順手寫 CLAUDE.md/README 的整合測試全被挑進來,最慢一支 136 秒),自主迴圈整支 68 秒每次都跑。修法:子集只挑「讀真 repo 根而且讀文件(不含圖譜)」的測試,63 支四片 21 秒;推送碰到圖譜筆記才加回讀真圖譜的 12 支(檢索品質;代碼審 code-文件子集收緊 r1 通才席抓到圖譜健檢驗不到這塊,r2 通才席抓到第一版連假環境圖譜也算、加回 46 支裡 34 支是假的),75 支四片 55 秒;純文件推送的自主迴圈只跑讀真 CLAUDE.md 那一條。- **2026-09-18 light 實測(Enzo:「light 的級別還會不會搞很久」)**:隔離工作樹造一個真 light 情境(風險低全靠人驗計劃、落點內改評測程式一行;前兩個候選落點被小改動閘的歷史維度與 risk/守衛面 標籤擋下,閘正常)。推送前 108 秒,67 秒是自主迴圈整支、兩組子集其實是串行;改成 light 也只跑自主迴圈那一條(改到它測的東西才整支)、兩組真的同時跑 → 40 秒。README 純文件同法重量 36 秒。
+ REVISIT:2026-09-25 下一次純文件推送量推送前總秒數,目標兩分鐘內(剩下的大頭是健檢與各閘的固定成本,那時再量)。 [closed:2026-10-13 實量一次純文件推送(走文件子集 847 條斷言)推送前總共 145 秒,比目標多 25 秒;單次量測、當時 Spotlight 剛排除工作樹,不再另追,等 11-17 那條一起看]
+ REVISIT:2026-11-17 數這兩個月走子集的推送有幾次、有沒有子集外紅的。
+-- 條款(綁 fixture 測試,全綠):`t_test_suite_docs_only_judgement`(判定十四種形狀含三點範圍)、`t_docs_suite_reads_lumos_whitelist`(執行器讀 lumos 的白名單、不抄)、`t_runner_suite_flags`(執行器旗標、先挑子集再切片、0 支 rc3、太泛關鍵字丟掉、輔助函式一跳)、`t_prepush_docs_and_light_run_subset`(掛鉤真跑五種推送:純文件/light/light 有紅擋/夾測試檔全套/一般全套)、`t_prepush_and_ci_wired_for_docs_suite`(接線守衛)。
++- 條款(綁 fixture 測試,全綠):`t_test_suite_docs_only_judgement`(判定十四種形狀含三點範圍)、`t_docs_suite_reads_lumos_whitelist`(執行器讀 lumos 的白名單、不抄)、`t_runner_suite_flags`(文件子集:執行器旗標、先挑子集再切片、輔助函式一跳)、`t_runner_suite_flags_keys`(關鍵字子集:0 支 rc3、太泛關鍵字丟掉、空片放行)、`t_prepush_docs_and_light_run_subset`(掛鉤真跑五種推送:純文件/light/light 有紅擋/夾測試檔全套/一般全套)、`t_prepush_and_ci_wired_for_docs_suite`(接線守衛)。
+ - 代碼審(code-純文件子集,high,外家缺席:Codex 額度用盡;結論是單家族視角):r1 六席 16 條全折(文件判定改副檔名白名單、三點範圍 merge-base、light 多 light_ok、push-check 改 tee、關鍵字只取頂層 def 且太泛的丟、執行器讀 lumos 白名單並看輔助函式一跳);r2 四席 7 條全折(子集配分片的空片回 0、片數非正整數串行、暫存目錄建不出來就擋、關鍵字不准 - 開頭、小改動閘同族改用 merge-base);r3(上限輪)三席:資安席抓到只改 hook 防竄改基準線會被當純文件、跳過驗它的測試 → 基準線與代碼審留痕目錄一律全套;架構席抓到一支迴歸測試是假綠見證(片號超出片數被前一關擋)→ 改對;r3 折入三處之後沒有下一輪新席看。REVISIT:2026-10-02 派一席只看 code-純文件子集 r3-intake 三處折法。卷證 `governance/review-reports/code-純文件子集/`。
+ 
+ ## 代碼審(code-雙向門放行,standard,2026-09-17)
+ 
+ - r1 兩席(通才、架構對齊):四條全折、零放行。F1 blocker=推送前只比條款指紋,正文事後塞金流敘述、條款不動照樣放行 → 推送前用 _door_judge 整個重判門,指紋再加四行已排除理由(S23);F2=引用塊裡的已排除行被當真 → 不算(S24);A1=新開的連結函式跟既有 _plan_system_links 重複 → 合成一支帶參數;E2(編排者實測)=只動程式檔的提交查不到計劃 → 從被改檔的家反查(S25)。
+ 
+ ## 設計(從主計劃第 4 版原封搬入,r4 六席的折入以「r4 折入」標註;搬入時未再審)
+ 
+ ### 一、門怎麼判(機械;預設單向,雙向要證明)
+ 
+diff --git a/governance/anchor-baseline.json b/governance/anchor-baseline.json
+index 808a6cbb8..49a2f20b8 100644
+--- a/governance/anchor-baseline.json
++++ b/governance/anchor-baseline.json
+@@ -1,23 +1,23 @@
+ {
+   "version": 1,
+   "anchors": {
+-    "scripts/test_lumos.py": "22786ff9d92321fe36cf3499d86a2546a023c8264e85132a619a0beaff2084a8",
++    "scripts/test_lumos.py": "23216ea6fca5ac1b724efc758aff631cbe91cfb4f036162ce0ef81cb0c573139",
+     "scripts/test_autonomous_loop.py": "ca55dc59a4fcfa5a9f285d9ede5b9c2794386c749bafc426169a75764c2a16a7",
+     "scripts/hooks/pre-commit": "fe862788786f29c8272c59599cc626f9c1be40ebec40abe8af8222432cfc9208",
+     "scripts/hooks/pre-push": "3d895c1122068325c36a1e716665df85b4feaf4ea06f02769d7e670bdfd50e6b",
+     "scripts/hooks/post-commit": "c0ec92bcab278cadce95626ddd5f1769f85a17afa7ac3842190a5a535e702f72",
+     "scripts/hooks/claude/dispatch-lens-hook.py": "69b390c2505dc3fb6bba95eb10544370a873ee0fb819e37212b7a604923590ce",
+     "scripts/hooks/claude/lumos-entry-hook.py": "1d706f888f4123e4877d47f65af4a90c14124aff31923e96a7726d16912fa89c",
+     "scripts/hooks/claude/impact-hook.py": "0b99f5ba558fc1429ad9e199edbc9191ceaf52e4a0003f23689739754f0bc20d",
+     "scripts/hooks/claude/check-graph-sync.py": "52ffdddec59d7fb72e9465d447b01fabe21c621b8148c26420e28a7445fb5b0c",
+     "scripts/hooks/claude/ci-status-hook.py": "df425dd105ba43e77ce07c22db3025432fd5c1dbb11cfbba4a4895f856e0ee83",
+     "scripts/hooks/claude/memory-sweep.py": "0d5101c1f4c65b4da16bfd4828368fd65c7bda7a2e7ef4a1e45eaf8eaac85699",
+     "scripts/hooks/claude/bypass-ask-hook.py": "656529581b2c220c97da69a5ef2de623a320452dc5393ca280df8400c35694a9",
+     "scripts/hooks/claude/_hookevent.py": "1c67b421309088c46d7b99f3f9e75c3ef4ad7207cb05894826e80dfb84e579bc",
+     "scripts/hooks/claude/stop-lint-hook.py": "947aa26417e3108e261960637c48957d2aa98cf4f859b1d309c3278faad4a9d3",
+     "scripts/hooks/claude/_hookshared.py": "057d332803d0098ff552e7bd56566e226d9ed1de44e0945c2ac53bcee3a12a5c",
+     "scripts/hooks/claude/deploy-verify-hook.py": "6b8d6043f938461bea13c17a95d2e7dfa5e6aa684b8950c2ca575dc7db476cc0"
+   },
+-  "approved_at": "2026-12-23T10:41:54+08:00",
+-  "note": "AI 代簽,待複核。主人 2026-12-22 原話「通告各個工作區進入無人值守,有裁量權、簽核權、功能做完合併到主線為目標」。這次改了測試總檔:加體檢提醒技能手冊的測試與 loop next 印章名的測試,審查後補了說明結尾、入口頁當底、註解略過等案例;沒有放寬或刪掉既有斷言"
++  "approved_at": "2026-12-23T13:48:35+08:00",
++  "note": "AI 代簽,待複核。主人 2026-12-22 原話「通告各個工作區進入無人值守,有裁量權、簽核權、功能做完合併到主線為目標」。測試總檔只把 t_runner_suite_flags 照文件子集與關鍵字子集拆成兩支(合在一起在雲端超過 180 秒);18 條斷言一條不少,一條選到本支的名字跟著換"
+ }
+diff --git a/governance/test-durations.json b/governance/test-durations.json
+index 5957ab220..c392b13ca 100644
+--- a/governance/test-durations.json
++++ b/governance/test-durations.json
+@@ -3730,21 +3730,22 @@
+   "t_runner_fanout_signal_handling": 5.813,
+   "t_runner_fanout_spawn_mask": 0.091,
+   "t_runner_isolates_claude_plugin": 0.001,
+   "t_runner_isolates_real_home_and_tmp": 0.118,
+   "t_runner_isolation_r1_fixes": 6.316,
+   "t_runner_k_zero_cases_rc1": 3.761,
+   "t_runner_now_file": 17.354,
+   "t_runner_parses_args_strictly": 94.595,
+   "t_runner_shard_by_duration": 159.66,
+   "t_runner_shard_partitions_completely": 106.788,
+-  "t_runner_suite_flags": 180.047,
++  "t_runner_suite_flags": 90.0,
++  "t_runner_suite_flags_keys": 90.0,
+   "t_s1_seat_check": 11.053,
+   "t_s1_seat_check_bad_dispatch": 112.003,
+   "t_s1_seat_check_preflight_order": 17.197,
+   "t_s1_seat_check_surrogateescape_dispatch": 7.791,
+   "t_s1_seat_check_valid_dispatch": 8.995,
+   "t_s2_canary_stats_type_coverage": 12.321,
+   "t_s2_loop_next_random_type_draw": 27.087,
+   "t_s2_waterline_rescue": 7.793,
+   "t_scaffold_no_longer_injects": 2.691,
+   "t_scaffold_project": 3.792,
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index bdae1b1ad..118dab930 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -93785,21 +93785,22 @@ def t_docs_suite_reads_lumos_whitelist():
+     import inspect as _insp
+     src = _insp.getsource(_docs_suite_select)
+     import re as _re
+     check("執行器不抄白名單,從 lumos 模組讀(本檔沒有任何模組層的白名單常數)", "_load_lumos_inproc()._DOCS_ONLY_PATHS" in src and not _re.search(r"^_DOCS_\w*PATHS\s*=", Path(__file__).read_text(encoding="utf-8"), _re.M), src[:200])
+     m = _load_lumos_inproc()
+     check("白名單裡的目錄都以 / 結尾、檔案都在根目錄", all(("/" not in w) or w.endswith("/") for w in m._DOCS_ONLY_PATHS), str(m._DOCS_ONLY_PATHS))
+     check("副檔名清單全小寫帶點", all(e.startswith(".") and e == e.lower() for e in m._DOCS_ONLY_EXTS), str(m._DOCS_ONLY_EXTS))
+ 
+ 
+ def t_runner_suite_flags():
+-    """執行器 --suite docs / --suite keys --keys:子集在分片之前挑(每片才不會空)、0 支 rc3(呼叫端決定退不退全套)、--list 0 支 rc0、旗標配對要對。"""
++    """執行器 --suite docs:子集在分片之前挑(每片才不會空)、旗標配對要對。
++    關鍵字子集那一半在 t_runner_suite_flags_keys(2026-12-23 拆開:每叫一次執行器都要逐支取原始碼,合在一起在雲端超過 180 秒)。"""
+     import subprocess as _sp
+     runner = str(Path(__file__).resolve())
+     def run_r(*a):
+         return _sp.run([sys.executable, runner, *a], capture_output=True, text=True)
+     r = run_r("--list", "--suite", "docs")
+     names = set(r.stdout.split())
+     r_all = run_r("--list")
+     total = len(r_all.stdout.split())
+     check("docs 子集包含讀真 README/CLAUDE.md 的測試", {"t_docs_enumeration_drift", "t_claude_block_matches_template", "t_release_channel_is_wired_everywhere", "t_docs_command_count"} <= names, str(sorted(names))[:300])
+     # 2026-09-18 實推量到:只因假環境裡寫了 CLAUDE.md/README 就被挑進來的重測試,讓子集跟全套一樣慢
+@@ -93810,43 +93811,51 @@ def t_runner_suite_flags():
+     # r2 通才席:只認 -knowledge 字樣時加回 46 支、其中 34 支是 x-knowledge/demo-knowledge 假環境;只認真圖譜目錄名後加回的要少於一半。
+     # 2026-12-07 讀真圖譜的測試自然長到 31 支(C# 型錄第二批加了兩支核對文件同步的),上限改 40:挑法鬆回只認字樣時會一次多出 46 支以上,40 仍擋得住;
+     # 改看測試原文有沒有假圖譜目錄名分不開(讀真圖譜的也會順手建假目錄),不採。數量逼近 40 時照 Systems/測試執行器 的回頭條件重看
+     check("--graph 只加回讀真圖譜的測試(不含只建假環境圖譜的評測 fixture)", len(gnames - names) < 40 and "t_eval_lane_buckets" not in gnames, f"加回 {len(gnames - names)} 支:{sorted(gnames - names)[:12]}")
+     r = run_r("--graph"); check("--graph 沒配 --suite docs 擋 rc2", r.returncode == 2, f"rc={r.returncode}")
+     # 2026-09-18 收緊後實測 66/1021 ≈ 6%、四組同時跑 38 秒;上限訂一成——超過就代表挑法又鬆掉了
+     # (第一版 254 支跑 9 分半;第二版 209 支實推 234 秒,都跟全套差不多慢),要回頭收緊
+     check("docs 子集不超過全套一成(不然省不到時間)", 0 < len(names) <= total * 0.10, f"{len(names)}/{total}")
+     check("docs 子集含靠輔助函式讀文件的測試(r1 合約席:t_commands_table_shape 自己一個路徑字樣都沒有)", "t_commands_table_shape" in names, "")
+     check("docs 子集不含跟文件無關的測試", "t_runner_exitfirst_and_failfirst" not in names and "t_guard_kill" not in names, "")
+-    r = run_r("--list", "--suite", "keys", "--keys", "check")
+-    check("太泛的關鍵字(check 選中全部)整個丟掉、印出來(r1 併發席)", r.returncode == 0 and "太泛的關鍵字不算" in r.stderr and not r.stdout.split(), f"rc={r.returncode} {r.stderr[:200]} n={len(r.stdout.split())}")
+     r4 = run_r("--list", "--suite", "docs", "--shard", "4/4")
+     check("先挑子集再切片:第 4 片還有東西", r4.returncode == 0 and len(r4.stdout.split()) > 0 and len(r4.stdout.split()) < len(names), r4.stdout[:200])
+-    nk = len(run_r("--list", "--suite", "keys", "--keys", "_range_base").stdout.split())
+-    r = run_r("--suite", "keys", "--keys", "_range_base", "--shard", f"{nk + 1}/{nk + 1}")   # 片數比選中的多一 → 最後一片一定空(別寫死 3/4:選中的支數會隨測試增加)
+-    check("子集配分片、這片沒分到 → rc0 說「沒分到」(r2 正確性席 blocker:原本判紅擋合法推送)", r.returncode == 0 and "沒分到" in r.stdout, f"rc={r.returncode} {r.stdout[-200:]}")
+     # ★片號要在片數之內★(r3 架構席:3/2 會先被「第幾片要在 1 到共幾片之間」那關擋成 rc2,根本走不到「這片沒分到」那條路——假綠見證)
+     big = total + 1   # 片數比測試總數多一,最後一片一定空;寫死 2000 會在測試超過 2000 支時分到東西而假紅
+     r = run_r("--shard", f"{big}/{big}")
+     check("沒帶 --suite 的空片照舊擋 rc1(不是子集就真的是切錯)", r.returncode == 1 and "一支測試都沒分到" in r.stderr, f"rc={r.returncode} {r.stderr[-200:]}")
++    r = run_r("--suite", "nope"); check("--suite 不認得的值 argparse 擋 rc2", r.returncode == 2, f"rc={r.returncode}")
++
++
++def t_runner_suite_flags_keys():
++    """執行器 --suite keys --keys:0 支 rc3(呼叫端決定退不退全套)、--list 0 支 rc0、子集切片後的空片放行、旗標配對要對。"""
++    import subprocess as _sp
++    runner = str(Path(__file__).resolve())
++    def run_r(*a):
++        return _sp.run([sys.executable, runner, *a], capture_output=True, text=True)
++    r = run_r("--list", "--suite", "keys", "--keys", "check")
++    check("太泛的關鍵字(check 選中全部)整個丟掉、印出來(r1 併發席)", r.returncode == 0 and "太泛的關鍵字不算" in r.stderr and not r.stdout.split(), f"rc={r.returncode} {r.stderr[:200]} n={len(r.stdout.split())}")
++    nk = len(run_r("--list", "--suite", "keys", "--keys", "_range_base").stdout.split())
++    r = run_r("--suite", "keys", "--keys", "_range_base", "--shard", f"{nk + 1}/{nk + 1}")   # 片數比選中的多一 → 最後一片一定空(別寫死 3/4:選中的支數會隨測試增加)
++    check("子集配分片、這片沒分到 → rc0 說「沒分到」(r2 正確性席 blocker:原本判紅擋合法推送)", r.returncode == 0 and "沒分到" in r.stdout, f"rc={r.returncode} {r.stdout[-200:]}")
+     # ★不存在的名字要在跑的時候拼出來★:寫成字面值,這支測試自己的原始碼就「整字提到」它,keys 子集會選中本支、
+     # 本支再巢狀跑自己……直到超時(2026-09-18 第一版真的這樣紅掉)。
+     nope = "zzz_" + "nope_at_all"
+     r = run_r("--list", "--suite", "keys", "--keys", "_docs_suite_select," + nope)
+-    check("keys 子集:整字對到 _docs_suite_select 的測試(含本支)", "t_runner_suite_flags" in r.stdout.split() and "t_docs_enumeration_drift" not in r.stdout.split(), r.stdout[:300])
++    check("keys 子集:整字對到 _docs_suite_select 的測試(含本支)", "t_runner_suite_flags_keys" in r.stdout.split() and "t_docs_enumeration_drift" not in r.stdout.split(), r.stdout[:300])
+     r = run_r("--suite", "keys", "--keys", nope)
+     check("keys 0 支:rc3(不是 1,讓呼叫端分得出「沒對到」跟「有紅」)", r.returncode == 3 and "選中 0 個" in r.stderr, f"rc={r.returncode} {r.stderr[:200]}")
+     r = run_r("--list", "--suite", "keys", "--keys", nope)
+     check("--list 0 支是查詢,rc0", r.returncode == 0 and "沒有對到" in r.stderr, f"rc={r.returncode}")
+     r = run_r("--suite", "keys"); check("--suite keys 沒給 --keys 擋 rc2", r.returncode == 2, f"rc={r.returncode}")
+     r = run_r("--keys", "x"); check("--keys 沒配 --suite keys 擋 rc2", r.returncode == 2, f"rc={r.returncode}")
+-    r = run_r("--suite", "nope"); check("--suite 不認得的值 argparse 擋 rc2", r.returncode == 2, f"rc={r.returncode}")
+ 
+ 
+ def _ppds_harness(name):
+     """推送前掛鉤子集測試(t_prepush_docs_run_subset、t_prepush_graph_note_runs_docs_graph、t_prepush_docs_and_light_run_subset)共用的場景:
+     執行器換成把參數記到檔裡的假貨。回 (d, kg, push, g, alog);push(base, head, **環境變數) 回 (掛鉤結果, 執行器每次的參數)。"""
+     import subprocess as _sp, os as _os
+     hook = str(Path(__file__).resolve().parent / "hooks" / "pre-push")
+     lumos_real = str(Path(__file__).resolve().parent / "lumos")
+     d, kg, p = _sc_setup(name)
+     (d / "skills" / "lumos-project-notes").mkdir(parents=True)

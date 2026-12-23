@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-06-26
-updated: 2026-12-15
+updated: 2026-12-23
 self_audit: sonnet/2026-08-26
 about_code_stamp: claude/2026-08-30/be0e9557e400
 tags:
@@ -76,6 +76,7 @@ summary: |-
   WHY:載體記帳印的密鑰去向清單不列已放行(waived)的命中 [出處:2026-12-15 實作前對照程式訂正,AI 代裁、待人複核] [因:派工詞對已放行的命中寫明不用逐條回答,清單追它們只會多出沒人該處理的提示] [不選:已放行的也要有去向] [test:t_secret_hits_without_disposition_listed]
   WHY:依據判讀要知道哪幾行是這次改動的,取差異與解析沿用筆記閘那一套,不另寫解析 [出處:代碼審 code-記帳依據判讀 r1 正確性席、架構對齊席] [因:自寫的解析沒處理 git 在含空白的檔名後補的定位字元,改動行被判成有依據、漏掉提示;既有那支已處理這件事與內容行長得像檔頭的坑] [代價:差異裡有 git 加引號的檔名時,指向沒改動檔的依據記判不了] [test:t_basis_file_uses_head_tree]
   WHY:gov --stats 的「每席 token 與折入數」段(`_render_gov_seat_tokens`)不吃 --since、以切點 `_REVIEW_BASIS_SINCE` 分上線前 90 天與上線後(有證據包的輪、不設尾),乾淨輪的折入數算 0 [出處:[[Projects/每席token統計_計劃]]] [因:證據包撤除條件要比上線前後的每席 token 中位數與每輪折入數,吃預設 90 天窗口會把上線前那段裁掉;乾淨輪排除的話證據包讓乾淨輪變多時折入數量不出下降] [不選:放進 _render_gov_stats(窗口內無資料會提前結束)、中位數用 `:g` 印(大數變科學記號)、tokens 登記型別(型別錯的整列被跳過,審查有沒有用段少算)] [test:t_seat_tokens_ignores_since]
+  WHY:`lumos loop next` 對代碼審的迴圈印這一步該讀手冊哪一章,設計審不印 [出處:[[Projects/技能檔機械檢查_計劃]] 範圍 3] [因:手冊拆成章之後,逐條比對找到 14 處規則放在太晚才讀到的章] [不選:只在目錄頁寫順序(長對話壓縮後不一定會再翻目錄)] [test:t_loop_next_names_chapter]
 decisions:
   - content: 收斂用 tail-K 滑動窗(append 序最後 K 筆全 caught+clean/minor),非「每輪都得乾淨」;排序用檔案 append 序而非 ts
     id: d1
@@ -155,7 +156,7 @@ lumos canary record caught|missed|none --loop <id> --severity clean|minor|major|
 ## 相關
 - 設計稿:`docs/design/2026-06-19-convergence-recording.md`(canary-護審計 7 輪、用本設計自己的 K=2 判準收斂)。
 - 實作落點:`scripts/lumos` `cmd_canary`(+loop/+severity threading)、`cmd_loop_status`、`cmd_gov` canary mapper、`loop` subparser。
-- skill 串接:`skills/lumos-project-notes/SKILL.md` canary 協議節(記 round + `loop status` 看收斂)。
+- skill 串接:lumos-project-notes 技能的「設計審查迴圈」與「代碼審與推送」兩份指令子檔(怎麼記每一輪、怎麼用 `loop status` 看收斂)。
 - 方向 memory:`lumos-governance-direction-loop-engineering`。
 
 ## 載體席的引句要全錨,而且記帳當下就驗(2026-09-06)

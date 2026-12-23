@@ -51,7 +51,8 @@
 
 ### 進實作前的硬閘:K 輪連續乾淨的舊問法
 
-lumos loop status <id> --need 2 --gate --spec <計劃節點.md> --repo <repo根>
+  ```
+  lumos loop status <id> --need 2 --gate --spec <計劃節點.md> --repo <repo根>
   ```
   回 exit 0(GATE PASS＝K-streak ∧ G1 引用座標 ∧ G2 發現枯竭)前**不得進實作**。lumos 擋不住「不跑就實作」——靠你記得調用 ＋ 誠實。
   > ⛔ 上面這條 `--need 2 --gate` 是 2026-08-04 前的 K-streak 舊閘;design-loop 新迴圈一律走處置閘 `lumos loop status <id> --disposal --spec … --repo …`(見〈二、每一輪的步驟〉)。舊指令只供回放舊帳。

@@ -28,7 +28,7 @@
 - 派乾淨審查員:抑噪紀律、圖譜鏡頭(〈派乾淨 reviewer〉)。`loop next` 仍會印 `canary_type`、「現在狀態 plant-canary」這類停用協議的字樣,一律略過、不要往審查材料植入錯誤。
 - 收貨三道,判讀,辯方殺假陽性(〈收貨三道〉〈判讀 + 辯方〉)。
 - 記帳:`canary record none`,載體席帶處置清單(〈記錄〉)。
-- 問閘:`loop status --disposal --spec <凍結 patch> --repo <root>`(〈問收斂〉)。
+- 問閘:`loop status --disposal --spec <凍結 patch> --repo <根>`(〈問收斂〉)。
 - (可選)mutation 冒煙補機械錨(〈mutation 冒煙〉)。
 
 記帳與問閘要成對:沒有處置清單的帳,`--disposal` 會一直卡在「無處置帳」。
@@ -66,7 +66,7 @@ Agent tool、`model: sonnet`(升級條件單源見 design-loop 護欄:引句大�
 **收貨三道(2026-08-08,plan:[[Projects/驗證層去模型化_計劃]] S2a;前置=派工當下落
 `rN-dispatch.json`(`{round,seat,lens,materials,auditor}`,與席報告同目錄同 commit))**:
 ①`lumos quote-check <席報告> --spec <凍結 patch>`(carrier 報告供 disposal gate 錨定條;其餘席 advisory)
-②`lumos refcheck <席報告> --repo <root>`(finding 引的 file:line 機械驗存在/範圍——引了不實指涉當場現形)
+②`lumos refcheck <席報告> --repo <根>`(finding 引的 file:line 機械驗存在/範圍——引了不實指涉當場現形)
 ③`lumos seat-check <席報告> --dispatch <rN-dispatch.json> --ledger <out-of-scope.jsonl> [--seat <席名>]`(有講沒做對帳,觀測 rc0;輸入壞損與挑不到席 rc2——派工單是 `seats` 陣列而報告檔名不是 `<round>-<席名>` 時帶 `--seat`)
 
 ### 判讀 + 辯方
@@ -122,11 +122,11 @@ fix commit(含必要的新測試)。測試收口分兩級:
 - **修正關卡**(只提醒不擋;[[Projects/代碼審修正關卡第0步_計劃]]):修完先提交、寫 `rN-fix.json`(每組根因、修了哪些檔的哪些地方、哪幾支測試守著;`lumos loop fix-check <編號> --round rN --record-template` 產骨架),派下一輪全新席之前或到上限要推之前,在背景跑 `lumos loop fix-check <編號> --round rN`。它只驗「修正後是綠的」與受波及合約測試,不驗「修之前會紅」——還原翻紅釘照舊要自己做。
 
 ### 記錄
-完整旗標以 `lumos loop next` 印出的記帳範本與 `record.md`(第 6 步)為準;同輪分兩種席:
+完整旗標以 `lumos loop next` 印出的記帳範本與 `record.md`(第 6 步)為準;同輪分兩種席(`<席>` 寫成「鏡頭-模型」,例 `正確性-sonnet`;只寫模型名,各席的統計會混在一起):
 
 **一般席**(同輪其餘各席,只記嚴重度與條數):
 ```bash
-lumos canary record none --loop code-<topic> --round rN --auditor <鏡頭>-<模型> \
+lumos canary record none --loop code-<topic> --round rN --auditor <席> \
   --severity <該席報告宣告的最高等級> --findings <該席存活條數> \
   --scope-lines <這輪 diff 幾行> --report <席報告路徑> --snapshot <審查快照路徑>
 ```
@@ -165,7 +165,7 @@ capture-recapture 的 finder 串也有了可信座標來源。
 
 ### 問收斂
 ```bash
-lumos loop status code-<topic> --disposal --spec <凍結 patch> --repo <repo根>
+lumos loop status code-<topic> --disposal --spec <凍結 patch> --repo <根>
 ```
 rc0 = 通過,去留痕;rc1 = 照逐錨明細修,回第 1 步。
 
@@ -264,7 +264,7 @@ lumos code-loop pass --loop code-<topic> --note "<收斂理由>"       # pre-pus
 
 ## 編制與收斂
 
-- **編制以 `lumos loop next` 印的應派名單為準**,這裡不抄人數。收斂時可跑 `lumos loop status <編號> --roster --repo <root>` 對帳「應派與實派」(只提醒,不影響過不過)。同一輪的席位鏡頭各異(工具鏈本 repo:資安席只看三類、併發與資源改資源鏡頭、§3 第 1 點併發兩問不問,見 templates.md §7.8〈工具鏈三類〉與 §7.7;跨 repo 派工時看被審 repo 的根自己判;消費專案照舊)。
+- **編制以 `lumos loop next` 印的應派名單為準**,這裡不抄人數。收斂時可跑 `lumos loop status <編號> --roster --repo <根>` 對帳「應派與實派」(只提醒,不影響過不過)。同一輪的席位鏡頭各異(工具鏈本 repo:資安席只看三類、併發與資源改資源鏡頭、§3 第 1 點併發兩問不問,見 templates.md §7.8〈工具鏈三類〉與 §7.7;跨 repo 派工時看被審 repo 的根自己判;消費專案照舊)。
 - **收斂以處置閘為準**(`loop status --disposal`):一輪裡每個發現都有去向就過,不用為了湊「連兩輪乾淨」再跑一輪;但這輪折入改了程式時,收斂前仍要派全新席掃這次修補的差異(見 `fix.md`(第 5 步));原報 major 照規則一律折。`--gate --panel` 只供 2026-08-25 前定錨的舊迴圈回放,做法在 `history.md`〈歷史與停用〉與它前面的 panel 段;回放用的程式與測試(含 `t_panel_k2_and_probe`)保留不刪。
 - **外家席是條件席**:預設不派、缺席不擋收斂。什麼時候加派、沒派時結論怎麼寫,見 `intake.md`(第 4 步)。
 - **spec-conformance 席**(high 而且有收斂的 spec 才派,不佔人數):輸入是收斂 spec 加 diff,逐條款對照「做了/縮水/多做/未實作」,縮水與未實作視同發現進辯方。計劃列了「合約候選清單」時,逐條看落地有沒有標 ★INVARIANT★ 並綁 `[test:]`,該綁沒綁算縮水。沒有 spec 的分支跳過並記一句。派工見 templates.md §7.5。
@@ -280,7 +280,7 @@ lumos loop capture-counts \
 # → capture_counts=… + 殘餘估計 + 可直接貼的 `canary record … --capture-counts <串>`
 ```
 - 重疊計數(同洞被幾個 finder 中)是 capture-recapture 核心輸入,**人手數易錯 → 該機械化**。
-- **linter 免手貼:`--from-pitfalls <range>` 一鍵收割**——`loop capture-counts --finder "<LLM A>" --finder "<LLM B>" --from-pitfalls main..HEAD --repo <root>` 會自己跑 `pitfalls --diff`、按 source 分組(每個 linter driver / pitfalls 內建各一個確定性 finder)、把命中的 `file:line` 併進來一起算重疊。手動 `--finder` 留給 LLM reviewer,確定性 finder 自動來。
+- **linter 免手貼:`--from-pitfalls <range>` 一鍵收割**——`loop capture-counts --finder "<LLM A>" --finder "<LLM B>" --from-pitfalls main..HEAD --repo <根>` 會自己跑 `pitfalls --diff`、按 source 分組(每個 linter driver / pitfalls 內建各一個確定性 finder)、把命中的 `file:line` 併進來一起算重疊。手動 `--finder` 留給 LLM reviewer,確定性 finder 自動來。
 - 拿到 `--capture-counts` 串 → 記帳時加 `--capture-counts <串>`(同一輪記一筆就好)。它只是觀測,不影響過不過;canary-stats 的重疊分布段也吃它。
 
 ## mutation 與 capture-recapture

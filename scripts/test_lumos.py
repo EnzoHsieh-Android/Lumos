@@ -12236,6 +12236,292 @@ def t_skill_reference_pointers_resolve():
         __import__("shutil").rmtree(d, ignore_errors=True)
 
 
+def _sh_skills(files):
+    """造一個只有 skills/ 的假工具鏈 repo;files = {相對 skills/ 的路徑: 內文}。"""
+    d = Path(tempfile.mkdtemp(prefix="gctl-skh-"))
+    for rel, body in files.items():
+        f = d / "skills" / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(body, encoding="utf-8")
+    return d
+
+
+_SH_FM = "---\nname: x\ndescription: 說明\n---\n"
+
+
+def t_skill_health_entry_size():
+    """[技能檔機械檢查 S1] 入口頁估計量超過上限才列。判準:計劃〈上限怎麼定〉(目標 5,000)。
+    應抓到的錯:把 frontmatter 算進去;沒超過也報;附檔也被拿來量;有自訂上限的技能照 5,000 報。"""
+    m = _load_lumos_inproc()
+    n_ok = int(5000 / 1.326)                       # 剛好在上限內的中文字數
+    d = _sh_skills({"a/SKILL.md": _SH_FM + "字" * (n_ok + 5), "b/SKILL.md": _SH_FM + "字" * n_ok,
+                    "b/big.md": "字" * 9000, "d/SKILL.md": "---\nname: d\ndescription: " + "字" * 9000 + "\n---\n短",
+                    "e/README.md": "字" * 9000, "f/SKILL.md": "\ufeff---\nname: f\ndescription: " + "字" * 9000 + "\n--- \n短"})
+    try:
+        rows = m._skill_entry_sizes(d)
+        by = {r["skill"]: r for r in rows}
+        check("S1 只量有入口頁的技能", sorted(by) == ["a", "b", "d", "f"], str(sorted(by)))
+        check("S1 檔頭有 BOM、收尾行帶空白,開頭欄位一樣不算", by["f"]["tokens"] < 10, str(by["f"]))
+        check("S1 超過 5,000 的那支超標", by["a"]["over"] and by["a"]["limit"] == 5000 and by["a"]["tokens"] > 5000, str(by["a"]))
+        check("S1 在上限內的不算超標", not by["b"]["over"], str(by["b"]))
+        check("S1 開頭欄位與附檔不算", by["d"]["tokens"] < 10, str(by["d"]))
+        old = dict(m._SKILL_TOKEN_LIMITS)
+        try:
+            m._SKILL_TOKEN_LIMITS["a"] = by["a"]["tokens"]
+            check("S1 剛好等於上限不算超標", not next(r for r in m._skill_entry_sizes(d) if r["skill"] == "a")["over"], str(by["a"]))
+            m._SKILL_TOKEN_LIMITS["a"] = 6000
+            check("S1 有自訂上限的照自訂的判", not next(r for r in m._skill_entry_sizes(d) if r["skill"] == "a")["over"], "")
+        finally:
+            m._SKILL_TOKEN_LIMITS.clear()
+            m._SKILL_TOKEN_LIMITS.update(old)
+    finally:
+        __import__("shutil").rmtree(d, ignore_errors=True)
+
+
+def t_skill_health_counts_chars_not_lines():
+    """[技能檔機械檢查 S2] 大小照字數估,不看行數。判準:計劃〈上限怎麼定〉實量的係數(中文每個約 1.326、其他約 0.469)。
+    應抓到的錯:只數行數(一行塞滿照過、很多短行被報);中文與英文用同一個係數。"""
+    m = _load_lumos_inproc()
+    d = _sh_skills({"one/SKILL.md": _SH_FM + "字" * 4000, "many/SKILL.md": _SH_FM + "x\n" * 2000})
+    try:
+        by = {r["skill"]: r for r in m._skill_entry_sizes(d)}
+        check("S2 一行塞滿四千個中文 → 超標", by["one"]["over"], str(by["one"]))
+        check("S2 兩千行、每行一個字母 → 不超標", not by["many"]["over"], str(by["many"]))
+        mixed = m._skill_token_estimate("字" * 1000 + "x" * 1000)
+        check("S2 一千個中文加一千個英文約 1795", mixed == 1795, str(mixed))
+    finally:
+        __import__("shutil").rmtree(d, ignore_errors=True)
+
+
+def t_skill_health_flag_values():
+    """[技能檔機械檢查 S4] 同一支技能的各檔對同一指令同一旗標的填值說明不同 → 列出指令、旗標、兩種說法、位置。
+    出處:設計審入口頁教嚴重度填「存活最高」、附檔教「該席報告宣告的最高等級」,程式只收後者(2026-12-23 查到)。
+    應抓到的錯:反斜線續行的旗標漏掉;只比第一段角括號(`<席>` 與 `<席>-<模型>` 當成一樣);同一行兩個指令時旗標算到第一個頭上;
+    不認 `--旗標=<說明>`。後兩種出處:代碼審 code-技能檔機械檢查 r1。"""
+    m = _load_lumos_inproc()
+    d = _sh_skills({"x.md": ""})
+    f = d / "skills" / "x.md"
+    try:
+        for name, body, want in (
+                ("&& 接第二個指令", "lumos aa bb --p <甲> && lumos cc dd --q <乙>", [("aa bb", "--p", "<甲>", 1), ("cc dd", "--q", "<乙>", 1)]),
+                ("中間沒有接續符號的第二個指令", "先 lumos aa 再 lumos cc dd --q <乙>", [("cc dd", "--q", "<乙>", 1)]),
+                ("分號接第二個指令", "lumos doctor; lumos cc dd --q <乙>", [("cc dd", "--q", "<乙>", 1)]),
+                ("後面接的是別的工具", "lumos aa x && git rebase --p <乙>", []),
+                ("接到別的工具的管線", "lumos aa --p <甲> | head --q <乙>", [("aa", "--p", "<甲>", 1)]),
+                ("沒有空白的直線是二選一,後面的旗標照算", "lumos aa --k one|two --p <甲>", [("aa", "--p", "<甲>", 1)]),
+                ("說明裡有直線、分號、巢狀括號", "lumos aa --p <甲 | 乙;<丙>> --q <丁>", [("aa", "--p", "<甲|乙;<丙>>", 1), ("aa", "--q", "<丁>", 1)]),
+                ("有空白的直線後面接旗標或說明,也是二選一", "lumos aa --p <甲> | --q <乙> | [--r <丙>]",
+                 [("aa", "--p", "<甲>", 1), ("aa", "--q", "<乙>", 1), ("aa", "--r", "<丙>", 1)]),
+                ("引號裡的分號與 && 不算結尾", "lumos aa --desc \"甲;乙 && 丙\" --p <丁>", [("aa", "--p", "<丁>", 1)]),
+                ("散文裡的大於小於不吃掉反引號裡的指令", "逾時 < 5 秒跑 `lumos aa --p <甲>`,> 5 秒跳過", [("aa", "--p", "<甲>", 1)]),
+                ("反引號結束,後面的旗標不算那個指令的", "`lumos aa` 加 `--p <甲>`", []),
+                ("接到別的工具再續行,續行不算 lumos 的", "lumos aa x && git rebase \\\n  --q <乙>", []),
+                ("檔頭有 BOM 的停用節一樣略過", "\ufeff## 歷史與停用\nlumos aa --p <甲>", []),
+                ("等號寫法", "lumos aa --p=<甲>", [("aa", "--p", "<甲>", 1)]),
+                *[(f"說明後面緊接 {t} 不算說明", f"lumos aa --p <甲>{t}", [("aa", "--p", "<甲>", 1)])
+                  for t in ("。再跑", "),或", "...,再", ":說明", "…", "(看情況)", "(看情況)", "——說明", "→x", "**", "?", "|", "”", ",", "-版", "--說明", "=理由", "/說明", "#說明", "~說明")],
+                ("連接符號後面接說明或英文算同一段", "lumos aa --p <甲>-<乙> --q <丙>#dN --r <丁>/a_b.json --s <戊>~1,<己>=2 --t <庚>/*.md",
+                 [("aa", "--p", "<甲>-<乙>", 1), ("aa", "--q", "<丙>#dN", 1), ("aa", "--r", "<丁>/a_b.json", 1), ("aa", "--s", "<戊>~1,<己>=2", 1), ("aa", "--t", "<庚>/*.md", 1)]),
+                ("說明後面緊貼分號:說明不含分號,指令到此為止", "lumos aa --p <甲>; git x --q <乙>", [("aa", "--p", "<甲>", 1)]),
+                ("說明後面緊貼 &&", "lumos aa --p <甲>&& git x --q <乙>", [("aa", "--p", "<甲>", 1)]),
+                ("說明後面接的字是說明的一部分", "lumos aa --p <甲>..HEAD --q <檔>:<行>", [("aa", "--p", "<甲>..HEAD", 1), ("aa", "--q", "<檔>:<行>", 1)]),
+                ("單引號裡的分號", "lumos aa --desc '甲;乙' --p <丁>", [("aa", "--p", "<丁>", 1)]),
+                ("等號後面引號裡的分號", "lumos aa --desc=\"甲;乙\" --p <丁>", [("aa", "--p", "<丁>", 1)]),
+                ("直線後面接角括號也是二選一", "lumos aa --p <甲> | <乙> --q <丙>", [("aa", "--p", "<甲>", 1), ("aa", "--q", "<丙>", 1)]),
+                ("位置引數的說明裡有分號", "lumos aa <甲;乙> --p <丙>", [("aa", "--p", "<丙>", 1)]),
+                ("續行中間的整行註解略過", "lumos aa \\\n  # 有 `反引號`;有 lumos bb --q <乙> \\\n  --p <甲>", [("aa", "--p", "<甲>", 3)]),
+                ("不在續行中的井號行照抓", "# lumos aa --p <甲>", [("aa", "--p", "<甲>", 1)]),
+                ("註解行沒接續行,指令就到此為止", "lumos aa \\\n  # 註解\n  --p <甲>", []),
+                ("一行兩個指令再接續行:旗標算最後那個的", "lumos aa bb && lumos cc dd \\\n  --q <乙>", [("cc dd", "--q", "<乙>", 2)])):
+            f.write_text(body + "\n", encoding="utf-8")
+            got = list(m._skill_flag_mentions(f))
+            check(f"S4 {name}", got == want, str(got))
+        f.write_text("lumos aa " + "<" * 200000 + ">" * 200000 + "\n", encoding="utf-8")
+        t0 = time.monotonic()
+        list(m._skill_flag_mentions(f))
+        check("S4 二十萬層的壞括號在五秒內掃完", time.monotonic() - t0 < 5, f"{time.monotonic() - t0:.1f}")
+    finally:
+        __import__("shutil").rmtree(d, ignore_errors=True)
+    d = _sh_skills({
+        "a/SKILL.md": _SH_FM + "跑 `lumos canary record none --loop <編號> --severity <存活最高> --findings <條數>`\n",
+        "a/ref.md": "```\nlumos canary record none --loop <編號> \\\n  --severity <該席報告宣告的最高等級>\n  --findings <不是那個指令的續行>\n```\n",
+        "b/SKILL.md": _SH_FM + "`lumos canary record none --auditor <席>`\n", "b/ref.md": "`lumos canary record none --auditor <席>-<模型>`\n"})
+    try:
+        rows = m._skill_flag_value_conflicts(d)
+        check("S4 兩支技能各列一處", len(rows) == 2 and "<席>-<模型>" in rows[1], str(rows))
+        r = rows[0] if rows else ""
+        check("S4 列出技能、指令、旗標、兩種說法", all(w in r for w in ("a", "canary record", "--severity", "存活最高", "該席報告宣告的最高等級")), r)
+        check("S4 列出位置(續行算在自己那一行)", "SKILL.md:5" in r and "ref.md:3" in r, r)
+    finally:
+        __import__("shutil").rmtree(d, ignore_errors=True)
+
+
+def t_skill_health_same_meaning_not_reported():
+    """[技能檔機械檢查 S5] 本來就該不同、或其實相同的寫法不報。每種各放一個,報出任何一筆就是誤報。
+    應抓到的錯:不同指令或不同技能的同名旗標混在一起比;history.md 或〈歷史與停用〉那一節的舊寫法被算進來;停用那一節之後的章節也被略過。"""
+    m = _load_lumos_inproc()
+    base = _SH_FM + "`lumos canary record none --loop <編號> --refuted-set <甲|乙>`、`lumos impact --diff <範圍>`、`lumos loop status <x> --spec <計劃>`\n" \
+        "`lumos loop status <x> --need <甲>`、`lumos loop status <x> --need <乙>`、`lumos canary record none --note \"<為什麼>\"`\n"
+    cases = {
+        "只差空白": "`lumos canary record none --loop <編 號>`\n",
+        "表格裡跳脫的直線": "| `lumos canary record none --refuted-set <甲\\|乙>` |\n",
+        "省略號": "`lumos canary record none --loop <…>`、`lumos canary record none --loop …`\n",
+        "別的指令": "`lumos loop replay <x> --loop <別的>`\n",
+        "隨情境換的旗標": "`lumos impact --diff <起點>..HEAD`、`lumos loop status <x> --spec <凍結 patch>`\n",
+        "分情況寫的那幾種,附檔照抄": "`lumos loop status <x> --need <甲>`、`lumos loop status <x> --need <乙>`\n",
+        "附檔只寫其中一種情況": "`lumos loop status <x> --need <甲>`\n",
+        "引號裡的自由文字": "`lumos canary record none --note \"<理由>\"`\n",
+        "停用的那一節": "## 歷史與停用(舊制)\n### 小節\n```\n## 圍欄裡的註解不是標題\n```\n`lumos canary record none --loop <舊寫法>`\n",
+    }
+    for name, body in cases.items():
+        d = _sh_skills({"a/SKILL.md": base, "a/ref.md": body, "a/history.md": "`lumos canary record none --loop <舊寫法>`\n",
+                        "b/SKILL.md": _SH_FM + "`lumos canary record none --loop <另一支技能的說法>`\n"})
+        try:
+            rows = m._skill_flag_value_conflicts(d)
+            check(f"S5 {name} → 不報", rows == [], str(rows))
+        finally:
+            __import__("shutil").rmtree(d, ignore_errors=True)
+    d = _sh_skills({"a/SKILL.md": base, "a/r1.md": "`lumos loop status <x> --need <甲>`\n", "a/r2.md": "`lumos loop status <x> --need <乙>`\n"})
+    try:
+        rows = m._skill_flag_value_conflicts(d)
+        check("S5 兩支附檔各抄入口頁的一種寫法 → 不報", rows == [], str(rows))
+        (d / "skills" / "a" / "r3.md").write_text("`lumos loop status <x> --need <丙>`\n", encoding="utf-8")
+        rows = m._skill_flag_value_conflicts(d)
+        check("S4 再多一支寫了別人都沒有的說法 → 照報", len(rows) == 1 and "<丙>(r3.md:1)" in rows[0], str(rows))
+        (d / "skills" / "a" / "r4.md").write_text("`lumos canary record none --loop <編號>`、`lumos canary record none --loop <又一種>`\n", encoding="utf-8")
+        (d / "skills" / "a" / "r5.md").write_text("`lumos canary record none --loop <又一種>`\n", encoding="utf-8")
+        rows = m._skill_flag_value_conflicts(d)
+        check("S4 有一支附檔把兩種說法都抄了,入口頁跟另一支的矛盾照報", len(rows) == 2 and "<又一種>" in rows[0] and "<編號>" in rows[0], str(rows))
+    finally:
+        __import__("shutil").rmtree(d, ignore_errors=True)
+    d = _sh_skills({"a/SKILL.md": base, "a/ref.md": "`lumos loop status <x> --need <甲>`、`lumos loop status <x> --need <丙>`\n"})
+    try:
+        rows = m._skill_flag_value_conflicts(d)
+        check("S4 兩支檔各有對方沒有的說法 → 照報", len(rows) == 1 and all(w in rows[0] for w in ("--need", "<甲>", "<乙>", "<丙>")), str(rows))
+    finally:
+        __import__("shutil").rmtree(d, ignore_errors=True)
+    d = _sh_skills({"a/SKILL.md": base, "a/ref.md": cases["停用的那一節"] + "## 現行\n`lumos canary record none --loop <又一種>`\n"})
+    try:
+        rows = m._skill_flag_value_conflicts(d)
+        check("S5 停用那一節之後的章節照比", len(rows) == 1 and "<又一種>" in rows[0] and "舊寫法" not in rows[0], str(rows))
+    finally:
+        __import__("shutil").rmtree(d, ignore_errors=True)
+
+
+def t_skill_health_doctor_section():
+    """[技能檔機械檢查 S3 S7] 體檢 S24:工具鏈來源 repo 才查;超標與填值不同都是提醒、不算進問題數。
+    應抓到的錯:消費專案也去量技能檔;提醒讓離開碼變成失敗;例外時印綠勾。
+    不在這裡斷言這個 repo 自己的手冊乾淨:那會讓「只提醒」的檢查在線上變成擋合併(設計審 技能檔機械檢查 r1)。"""
+    m = _load_lumos_inproc()
+    lines, over = m._doctor_skill_health_lines(None)
+    check("S3 沒有 repo 根 → 不適用", lines is None, str(lines))
+    d = _sh_skills({"other/SKILL.md": _SH_FM + "字" * 9000})
+    try:
+        check("S3 不是工具鏈來源 → 不適用(就算有 skills/)", m._doctor_skill_health_lines(d)[0] is None, "")
+        f = d / "skills" / "lumos-project-notes" / "SKILL.md"
+        f.parent.mkdir(parents=True)
+        f.write_text(_SH_FM + "短", encoding="utf-8")
+        lines, over = m._doctor_skill_health_lines(d)
+        (d / "skills" / "bad\x1b[2J").mkdir()
+        (d / "skills" / "bad\x1b[2J" / "SKILL.md").write_text(_SH_FM + "字" * 9000, encoding="utf-8")
+        (d / "skills" / "other" / "ref.md").write_text("`lumos aa --p <甲\x1b[2J>`\n", encoding="utf-8")
+        (d / "skills" / "other" / "ref2.md").write_text("`lumos aa --p <乙>`\n", encoding="utf-8")
+        got = m._doctor_skill_health_lines(d)[0]
+        check("S3 手冊原文的控制字元清掉", len(got) == 3 and "--p" in got[-1] and not any("\x1b" in x for x in got), str(got))
+        (d / "skills" / "other" / "ref2.md").unlink()
+        m._SKILL_TOKEN_LIMITS["bad\x1b[2J"] = 20000
+        try:
+            got = m._doctor_skill_health_lines(d)[1]
+        finally:
+            del m._SKILL_TOKEN_LIMITS["bad\x1b[2J"]
+        check("S3「目前放行」那行的控制字元也清掉", len(got) == 1 and "11,934" in got[0] and "\x1b" not in got[0], str(got))
+        check("S3 資料夾名的控制字元清掉", not any("\x1b" in x for x in m._doctor_skill_health_lines(d)[0]), str(m._doctor_skill_health_lines(d)[0]))
+        check("S3 是工具鏈來源 → 超標那行講技能名、估計量、上限", len(lines) == 1 and "other" in lines[0] and "5,000" in lines[0] and "11,934" in lines[0], str(lines))
+        check("S3 已經超標的不同時列進「目前放行」", over == [], str(over))
+    finally:
+        __import__("shutil").rmtree(d, ignore_errors=True)
+    v = mkvault()
+    r = run(v, "doctor")
+    sec = r.stdout.partition("[S24]")[2].partition("\n[")[0]
+    check("S3 消費專案的體檢只印不適用,跟 S23 同一種寫法", "不適用(" in sec and "⚠" not in sec and "✓" not in sec, sec[:300])
+    v2 = mkvault()   # 走真的體檢指令、真的從圖譜往上找 repo 根:傳錯根目錄時整段會消失(代碼審 code-技能檔機械檢查 r1)
+    subprocess.run(["git", "init", "-q", str(v2.parent)], check=True)
+    for name, body in (("lumos-project-notes", "短"), ("too-long", "字" * 9000)):
+        (v2.parent / "skills" / name).mkdir(parents=True)
+        (v2.parent / "skills" / name / "SKILL.md").write_text(_SH_FM + body, encoding="utf-8")
+    sec = run(v2, "doctor").stdout.partition("[S24]")[2]
+    check("S3 工具鏈來源 repo 的體檢指令真的印出超標那支", "too-long 的入口頁約 11,934" in sec, sec[:300])
+    _need_src("skills/lumos-code-loop/SKILL.md")
+    import contextlib
+    import io
+    env, real = m.Env(v), m._doctor_skill_health_lines
+    for name, fake, want in (("有要看的 → 印出那一行與改法", lambda root: (["甲 的入口頁太長"], []), ("甲 的入口頁太長", "拆成附檔")),
+                             ("都乾淨 → 印通過", lambda root: ([], ["乙 約 6,000"]), ("沒超過上限", "乙 約 6,000")),
+                             ("查到一半出錯 → 講沒查完", lambda root: 1 / 0, ("沒查完", "ZeroDivisionError"))):
+        m._doctor_skill_health_lines = fake
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                rc = m.run_doctor(env, False, False)
+        finally:
+            m._doctor_skill_health_lines = real
+        sec = buf.getvalue().partition("[S24]")[2]
+        check(f"S3 {name}、離開碼不變", all(w in sec for w in want) and rc == r.returncode, f"{rc} {r.returncode} {sec[:300]}")
+
+
+def t_loop_next_names_chapter():
+    """[技能檔機械檢查 S6] 代碼審的 loop next 每種狀態都講該讀手冊哪一章,章的檔真的在。
+    應抓到的錯:章改名後這裡還印舊檔名;只有第一輪印;某種狀態對到錯的章(後兩種出處:代碼審 code-技能檔機械檢查 r1)。
+    五種狀態都用帳本造到真的走到那裡,章名寫死在下面,不從程式的對照表讀。造法同 t_m1_loop_next。"""
+    import json as _j
+    m = _load_lumos_inproc()
+    v = mkvault()
+    r = run(v, "loop", "next", "code-ch1", "--tier", "standard", "--orchestrator", "claude")
+    line = next((ln for ln in r.stdout.splitlines() if ln.strip().startswith("手冊:")), "")
+    check("S6 派工:講 freeze.md 與 dispatch.md,上一輪沒修完的先回 fix.md", all(w in line for w in ("freeze.md、dispatch.md", "fix.md", "lumos-code-loop")), r.stdout[-600:])
+    d = _j.loads(run(v, "loop", "next", "code-ch1", "--tier", "standard", "--orchestrator", "claude", "--json").stdout.strip())
+    check("S6 --json 也有 chapter 欄", d.get("chapter", {}).get("files") == ["freeze.md", "dispatch.md"], str(d.get("chapter")))
+    spec = v / "Projects" / "chspec.md"
+    spec.write_text("規則甲:照字面實作要對,十個字以上。\n", encoding="utf-8")
+    snap = ("--report", _sevrep(v.parent), "--snapshot", str(spec))   # 代碼審每筆都要帶
+    seen = (*snap, "--reviewed", _sha256_of(spec), "--spec", str(spec))
+    full = ("--spec", str(spec), "--repo", str(v.parent))
+    run(v, "canary", "record", "caught", "--loop", "code-ch2", "--severity", "clean", "--findings", "0",
+        "--auditor", "solo", *seen, "--tier", "light", expect_rc=0)
+    run(v, "canary", "record", "caught", "--loop", "code-ch3", "--severity", "major", "--findings", "2", *seen, "--tier", "light", expect_rc=0)
+    for _ in range(2):
+        run(v, "canary", "record", "missed", "--loop", "code-ch4", *snap, "--tier", "light", expect_rc=0)
+    for lid, args, phase, files in (("code-ch2", (), "gate-pending", ["record.md"]), ("code-ch2", full, "converged", ["finish.md"]),
+                                    ("code-ch3", full, "escalate", ["tiers.md"]), ("code-ch4", full, "cap-reached", ["SKILL.md"])):
+        d = _j.loads(run(v, "loop", "next", lid, *args, "--json").stdout.strip())
+        check(f"★前置★ 現場成立:真的走到 {phase}", d["phase"] == phase, str(d["phase"]))
+        check(f"S6 {phase}:--json 講 {files}", d.get("chapter", {}).get("files") == files, str(d.get("chapter")))
+        out = run(v, "loop", "next", lid, *args).stdout
+        line = next((ln for ln in out.splitlines() if ln.strip().startswith("手冊:")), "")
+        check(f"S6 {phase}:印出來的那行也講", f"技能的 {'、'.join(files)};" in line, out[:500])
+    check("S6 要升級時講原編號加 -std、用 standard 以上重開", all(w in m._CL_PHASE_CHAPTERS["escalate"][1] for w in ("-std", "--tier standard")), str(m._CL_PHASE_CHAPTERS["escalate"]))
+    check("S6 五種狀態都有對應的章", set(m._CL_PHASE_CHAPTERS) == {"plant-canary", "gate-pending", "converged", "cap-reached", "escalate"}, str(sorted(m._CL_PHASE_CHAPTERS)))
+    _need_src("skills/lumos-code-loop/SKILL.md")
+    sk = Path(__file__).resolve().parent.parent / "skills" / "lumos-code-loop"
+    for ph, (files, why) in m._CL_PHASE_CHAPTERS.items():
+        for f in [*files, *__import__("re").findall(r"[\w-]+\.md", why)]:
+            check(f"S6 {ph} 講的 {f} 真的在", (sk / f).is_file(), f)
+        for sec in __import__("re").findall(r"〈([^〉]+)〉", why):
+            body = (sk / files[0]).read_text(encoding="utf-8")
+            check(f"S6 {ph} 講的〈{sec}〉在 {files[0]} 裡真的有這一節", any(ln.startswith("#") and sec in ln for ln in body.splitlines()), sec)
+
+
+def t_loop_next_design_no_chapter():
+    """[技能檔機械檢查〈不做〉] 設計審的 loop next 不講代碼審的章(兩支技能的檔名不同,講了會讀錯手冊)。"""
+    import json as _j
+    v = mkvault()
+    r = run(v, "loop", "next", "ch1-plan", "--tier", "standard", "--orchestrator", "claude")
+    check("有正常印出派工單", "[next] ch1-plan" in r.stdout, r.stdout[:400] + r.stderr[-200:])
+    check("設計審不講代碼審的章", "手冊:" not in r.stdout and "dispatch.md" not in r.stdout, r.stdout[-600:])
+    d = _j.loads(run(v, "loop", "next", "ch1-plan", "--tier", "standard", "--orchestrator", "claude", "--json").stdout.strip())
+    check("--json 也沒有 chapter 欄", "chapter" not in d, str(d.get("chapter")))
+
+
 def t_entry_hook_enforcement_alert():
     """入口 hook 的 _enforcement_alert:有 inactive/degraded 才回一行,全 active+unknown 靜默。
     (讓 lumos enforcement 不靠人記得敲——每個 session 開頭自動查,只在有層掉了才吭聲)"""
@@ -93602,7 +93888,8 @@ def t_docs_suite_reads_lumos_whitelist():
 
 
 def t_runner_suite_flags():
-    """執行器 --suite docs / --suite keys --keys:子集在分片之前挑(每片才不會空)、0 支 rc3(呼叫端決定退不退全套)、--list 0 支 rc0、旗標配對要對。"""
+    """執行器 --suite docs(_docs_suite_select 挑的):子集在分片之前挑(每片才不會空)、旗標配對要對。
+    關鍵字子集那一半在 t_runner_keys_subset_flags(2026-12-23 拆開:每叫一次執行器都要逐支取原始碼,合在一起在雲端超過 180 秒)。"""
     import subprocess as _sp
     runner = str(Path(__file__).resolve())
     def run_r(*a):
@@ -93627,29 +93914,37 @@ def t_runner_suite_flags():
     check("docs 子集不超過全套一成(不然省不到時間)", 0 < len(names) <= total * 0.10, f"{len(names)}/{total}")
     check("docs 子集含靠輔助函式讀文件的測試(r1 合約席:t_commands_table_shape 自己一個路徑字樣都沒有)", "t_commands_table_shape" in names, "")
     check("docs 子集不含跟文件無關的測試", "t_runner_exitfirst_and_failfirst" not in names and "t_guard_kill" not in names, "")
-    r = run_r("--list", "--suite", "keys", "--keys", "check")
-    check("太泛的關鍵字(check 選中全部)整個丟掉、印出來(r1 併發席)", r.returncode == 0 and "太泛的關鍵字不算" in r.stderr and not r.stdout.split(), f"rc={r.returncode} {r.stderr[:200]} n={len(r.stdout.split())}")
     r4 = run_r("--list", "--suite", "docs", "--shard", "4/4")
     check("先挑子集再切片:第 4 片還有東西", r4.returncode == 0 and len(r4.stdout.split()) > 0 and len(r4.stdout.split()) < len(names), r4.stdout[:200])
-    nk = len(run_r("--list", "--suite", "keys", "--keys", "_range_base").stdout.split())
-    r = run_r("--suite", "keys", "--keys", "_range_base", "--shard", f"{nk + 1}/{nk + 1}")   # 片數比選中的多一 → 最後一片一定空(別寫死 3/4:選中的支數會隨測試增加)
-    check("子集配分片、這片沒分到 → rc0 說「沒分到」(r2 正確性席 blocker:原本判紅擋合法推送)", r.returncode == 0 and "沒分到" in r.stdout, f"rc={r.returncode} {r.stdout[-200:]}")
     # ★片號要在片數之內★(r3 架構席:3/2 會先被「第幾片要在 1 到共幾片之間」那關擋成 rc2,根本走不到「這片沒分到」那條路——假綠見證)
     big = total + 1   # 片數比測試總數多一,最後一片一定空;寫死 2000 會在測試超過 2000 支時分到東西而假紅
     r = run_r("--shard", f"{big}/{big}")
     check("沒帶 --suite 的空片照舊擋 rc1(不是子集就真的是切錯)", r.returncode == 1 and "一支測試都沒分到" in r.stderr, f"rc={r.returncode} {r.stderr[-200:]}")
+    r = run_r("--suite", "nope"); check("--suite 不認得的值 argparse 擋 rc2", r.returncode == 2, f"rc={r.returncode}")
+
+
+def t_runner_keys_subset_flags():
+    """執行器 --suite keys --keys:0 支 rc3(呼叫端決定退不退全套)、--list 0 支 rc0、子集切片後的空片放行、旗標配對要對。"""
+    import subprocess as _sp
+    runner = str(Path(__file__).resolve())
+    def run_r(*a):
+        return _sp.run([sys.executable, runner, *a], capture_output=True, text=True)
+    r = run_r("--list", "--suite", "keys", "--keys", "check")
+    check("太泛的關鍵字(check 選中全部)整個丟掉、印出來(r1 併發席)", r.returncode == 0 and "太泛的關鍵字不算" in r.stderr and not r.stdout.split(), f"rc={r.returncode} {r.stderr[:200]} n={len(r.stdout.split())}")
+    nk = len(run_r("--list", "--suite", "keys", "--keys", "_range_base").stdout.split())
+    r = run_r("--suite", "keys", "--keys", "_range_base", "--shard", f"{nk + 1}/{nk + 1}")   # 片數比選中的多一 → 最後一片一定空(別寫死 3/4:選中的支數會隨測試增加)
+    check("子集配分片、這片沒分到 → rc0 說「沒分到」(r2 正確性席 blocker:原本判紅擋合法推送)", r.returncode == 0 and "沒分到" in r.stdout, f"rc={r.returncode} {r.stdout[-200:]}")
     # ★不存在的名字要在跑的時候拼出來★:寫成字面值,這支測試自己的原始碼就「整字提到」它,keys 子集會選中本支、
     # 本支再巢狀跑自己……直到超時(2026-09-18 第一版真的這樣紅掉)。
     nope = "zzz_" + "nope_at_all"
     r = run_r("--list", "--suite", "keys", "--keys", "_docs_suite_select," + nope)
-    check("keys 子集:整字對到 _docs_suite_select 的測試(含本支)", "t_runner_suite_flags" in r.stdout.split() and "t_docs_enumeration_drift" not in r.stdout.split(), r.stdout[:300])
+    check("keys 子集:整字對到 _docs_suite_select 的測試(含本支)", "t_runner_keys_subset_flags" in r.stdout.split() and "t_docs_enumeration_drift" not in r.stdout.split(), r.stdout[:300])
     r = run_r("--suite", "keys", "--keys", nope)
     check("keys 0 支:rc3(不是 1,讓呼叫端分得出「沒對到」跟「有紅」)", r.returncode == 3 and "選中 0 個" in r.stderr, f"rc={r.returncode} {r.stderr[:200]}")
     r = run_r("--list", "--suite", "keys", "--keys", nope)
     check("--list 0 支是查詢,rc0", r.returncode == 0 and "沒有對到" in r.stderr, f"rc={r.returncode}")
     r = run_r("--suite", "keys"); check("--suite keys 沒給 --keys 擋 rc2", r.returncode == 2, f"rc={r.returncode}")
     r = run_r("--keys", "x"); check("--keys 沒配 --suite keys 擋 rc2", r.returncode == 2, f"rc={r.returncode}")
-    r = run_r("--suite", "nope"); check("--suite 不認得的值 argparse 擋 rc2", r.returncode == 2, f"rc={r.returncode}")
 
 
 def _ppds_harness(name):
@@ -127589,20 +127884,28 @@ def t_lint_new_xcodebuild_bridge():
 
 
 def t_lint_new_xcodebuild_real():
-    """[編譯器告警 S7] 真的 Xcode:路徑帶空白的小套件,已有一條舊告警,這次在另一支檔加一個沒用到的變數、另在預覽區塊加一個 → 擋恰這兩條、落在原始檔。"""
-    ok = shutil.which("xcodebuild") and shutil.which("xcrun") and subprocess.run(["xcodebuild", "-version"], capture_output=True).returncode == 0
-    if not ok:
-        raise _SrcOnly("這台機器沒有 Xcode")
+    """[編譯器告警 S7] 真的 Xcode:路徑帶空白的小套件,已有一條舊告警,這次在另一支檔加一個沒用到的變數、另在預覽區塊加一個 → 擋恰這兩條、落在原始檔。
+    沒有 Xcode 的機器(Linux 的線上檢查)照樣跑同一個專案,改驗閘講明沒檢查到、不說乾淨;不走跳過通道(來源 repo 不准多出跳過),做法同 _swiftlint_real。"""
+    found = bool(shutil.which("xcodebuild") and shutil.which("xcrun"))
+    ok = found and subprocess.run(["xcodebuild", "-version"], capture_output=True).returncode == 0
     m = _lng_module()
     pkg = ('// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(name: "Pk", platforms: [.iOS(.v17)], '
            'products: [.library(name: "my-lib", targets: ["my-lib"])], targets: [.target(name: "my-lib", path: "My Src")])\n')
     ui = "import SwiftUI\nstruct V: View { var body: some View { Text(\"x\") } }\n"
     root, base, commit = _tqg_repo({"Package.swift": pkg, "My Src/A.swift": "func a() { let old = 1 }\n", "My Src/B.swift": ui})
     head = commit({"My Src/A.swift": "// 改一行\nfunc a() { let old = 1 }\n", "My Src/B.swift": ui + "func b() { let fresh = 1 }\n#Preview { let q = 3; return V() }\n"})
-    names = json.loads(subprocess.run(["xcodebuild", "-list", "-json"], cwd=str(root), capture_output=True, text=True).stdout)
-    scheme = (names.get("workspace") or names.get("project"))["schemes"][0]
+    scheme = "my-lib"
+    if ok:
+        names = json.loads(subprocess.run(["xcodebuild", "-list", "-json"], cwd=str(root), capture_output=True, text=True).stdout)
+        scheme = (names.get("workspace") or names.get("project"))["schemes"][0]
     _csg_declare(root, ["{LUMOS} xcodebuild-sarif --scheme " + scheme + " --out-dir {LINT_SARIF_DIR}"], ext="swift")
     v = _csg_verdict(m, root, f"{base}..{head}")[0]
+    if not ok:
+        print("    (這台機器沒有 Xcode,略過真建置)")
+        want, where, said = ("not-checked", "uncovered", "建置失敗") if found else ("env-unavailable", "undone", "找不到 xcodebuild")   # 找得到但跑不起來=只裝了命令列工具
+        check("S7 沒有 Xcode:講明沒檢查到,不說乾淨也不亂擋", v["status"] == want and v["new"] == [] and said in str(v[where]),
+              (v["status"], v["new"], v["uncovered"], v["undone"]))
+        return
     check("S7 真 Xcode:擋下恰這次新增的兩條、位置在原始檔、舊的不算", v["status"] == "blocked" and v["uncovered"] == []
           and sorted((c["file"], c["line"], c["rule"]) for c in v["new"]) == [("My Src/B.swift", 3, "NoUsage"), ("My Src/B.swift", 4, "NoUsage")],
           (v["status"], v["new"], v["uncovered"], v["undone"]))

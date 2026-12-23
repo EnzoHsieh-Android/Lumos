@@ -27,7 +27,7 @@
 - **用**:brainstorming 產出 spec／設計 doc 後、進 writing-plans／實作**前**。對象＝設計／spec 的對抗審計(非圖譜自足性審計)。
 - **硬閘(紀律強制,非技術鎖)**:
   ```
-  lumos loop status <id> --disposal --spec <計劃節點.md> --repo <repo根>
+  lumos loop status <id> --disposal --spec <計劃節點.md> --repo <根>
   ```
   回 exit 0(處置閘通過)前**不得進實作**。lumos 擋不住「不跑就實作」——靠你記得調用 ＋ 誠實。light 檔問法不同,見〈light 檔〉。
   - 手動 loop 無機械分級,靠你自判。
@@ -52,7 +52,7 @@
 1. **pre-flight 排乾**(步驟 2.7 照跑)——清單型缺陷機械掃掉,讓席位從高起點審。
 2. **派通才席與架構對齊席**(以 `loop next --tier light` 印的名單為準;通才用 `templates.md` §1 模板、**無鏡頭通才 framing**:不指定正確性／邊界／整合某一軸,要它全份逐節挑洞;架構對齊用 §7.6)。refute framing 照舊。
 3. **判讀**:收貨三道過、辯方裁決後**無存活 ≥major** → 這一輪乾淨。
-4. **收斂**:`lumos loop status <id> --light --gate --spec <計劃節點.md> --repo <root>`
+4. **收斂**:`lumos loop status <id> --light --gate --spec <計劃節點.md> --repo <根>`
    只判最後一筆帳:等級是 clean 或 minor、等級與發現數不矛盾、指紋鏈對得上現在的計劃檔(記帳要帶 `--spec`、`--reviewed`,缺了不過)→ rc0 收斂,不用再攤牌人裁。
    任何一筆出過 major 以上 → **永久不過**(下一條的升級);帳上限是 2 筆(工具數筆數、不數輪次),兩席各記一筆就滿。所以**先折完 minor、計劃不再改,兩席才用折入後的指紋記帳並問閘**;記完又改了計劃就沒有第二輪可跑,照下一條開 `-std` 走完整迴圈([[Issues/輕量設計審兩席各記一筆就用完上限]])。
 
@@ -76,7 +76,7 @@ light 檔 spec 的**下游逃逸率該留意**（逃逸帳＝調價器）：偏�
 **編排者(Claude 或 Codex)編排,lumos 出原語。** 你(主對話)用 Agent tool(Codex:spawn_agent)派審計員、判讀、修 spec;lumos 出 `canary record none`(輪處置帳載體)／`loop status` 記錄與算收斂。**lumos 不 spawn agent。**
 
 > ### 收斂走處置閘
-> **一輪流程**:pre-flight 排乾 → 派 panel(派工含★錨定紀律★:每條 finding 必附逐字原文引句 ≥10 字;派工當下順手落 dispatch manifest,見留痕慣例) → **收貨三道**(2026-08-06 S1,plan:[[Projects/驗證層自證三件_計劃]]):①逐席 `lumos quote-check <席報告> --spec <凍結快照>`(錨不到的條目不採信;★比對對象=派工當下凍結快照,勿用現檔——折入後引句會自我成真★)②`lumos refcheck <席報告> --repo <root>`(finding 引的 file:line 機械驗存在/行號範圍——報告引了不實指涉當場現形)③`lumos seat-check <席報告> --dispatch <rN-dispatch.json> --ledger <out-of-scope.jsonl>`(有講沒做對帳:unreported/out_of_scope;觀測 rc0 不擋收貨,只有輸入壞損與挑不到席 rc2;越界另記一本不進收斂帳;派工單是 `seats` 陣列時報告檔名要完全等於 `<round>-<席名>`,不然帶 `--seat <席名>`) → 辯方(≥major) → 處置帳 record(`lumos loop next` 的 `disposal_cmd` 模板;★blocker 只能折不能放行★) → `lumos loop status <id> --disposal --spec <計劃節點> --repo <root>`(處置閘各步全讀側可重算:G3∧處置全清∧留痕 sha 重驗∧引句全錨定∧條款綁定(設計審,2026-09-08)∧資安席(代碼審 high,2026-09-11)) → rc0 即收斂;上限依分級(見〈六、護欄〉);第二輪起照樣給整份凍結快照,火力放在擋人的問題與前一輪修復的驗收(見 `SKILL.md`〈停手與護欄〉末輪驗收紀律)。
+> **一輪流程**:pre-flight 排乾 → 派 panel(派工含★錨定紀律★:每條 finding 必附逐字原文引句 ≥10 字;派工當下順手落 dispatch manifest,見留痕慣例) → **收貨三道**(2026-08-06 S1,plan:[[Projects/驗證層自證三件_計劃]]):①逐席 `lumos quote-check <席報告> --spec <凍結快照>`(錨不到的條目不採信;★比對對象=派工當下凍結快照,勿用現檔——折入後引句會自我成真★)②`lumos refcheck <席報告> --repo <根>`(finding 引的 file:line 機械驗存在/行號範圍——報告引了不實指涉當場現形)③`lumos seat-check <席報告> --dispatch <rN-dispatch.json> --ledger <out-of-scope.jsonl>`(有講沒做對帳:unreported/out_of_scope;觀測 rc0 不擋收貨,只有輸入壞損與挑不到席 rc2;越界另記一本不進收斂帳;派工單是 `seats` 陣列時報告檔名要完全等於 `<round>-<席名>`,不然帶 `--seat <席名>`) → 辯方(≥major) → 處置帳 record(`lumos loop next` 的 `disposal_cmd` 模板;★blocker 只能折不能放行★) → `lumos loop status <id> --disposal --spec <計劃節點> --repo <根>`(處置閘各步全讀側可重算:G3∧處置全清∧留痕 sha 重驗∧引句全錨定∧條款綁定(設計審,2026-09-08)∧資安席(代碼審 high,2026-09-11)) → rc0 即收斂;上限依分級(見〈六、護欄〉);第二輪起照樣給整份凍結快照,火力放在擋人的問題與前一輪修復的驗收(見 `SKILL.md`〈停手與護欄〉末輪驗收紀律)。
 > **留痕慣例**:凍結快照與席報告存 `governance/review-reports/<loop-id>/`,檔名=`<round>-snapshot.md` 與 `<round>-<席>.md`(T3 慣例,補漏 2026-08-04 終審 spec 席);record 的 --report/--snapshot 指向它們(★該 loop 首筆帶 findings-set 後,留痕轉強制★;路徑以 repo root 相對落帳,gate 換 cwd 照樣可重驗)。**派工 manifest(S1)**:派工當下把 `{round, seat, lens, materials:[被審檔], auditor}` 落同目錄 `rN-dispatch.json`(per-seat 快照時可用 `rN-dispatch-s<i>.json`);與席報告同 commit 節奏一次進(不觸發 pass 追尾)。materials 空(最外層與挑到的那席都沒列)=seat-check vacuous 豁免;有席列了材料而挑不到席、或派工單與材料格式不對 → rc2;lens 只觀測不判定(見 [[Projects/實驗回饋小修第二批_計劃]] 範圍 2)。
 
 ## 每一輪(照做)
@@ -97,7 +97,7 @@ light 檔 spec 的**下游逃逸率該留意**（逃逸帳＝調價器）：偏�
 
 (步驟 2、4.5、6 屬停用的 canary 協議,已移到 `history.md`;其餘編號照舊,免得別處的引用對不上。)
 
-2.5. **機械核對(refcheck,對計劃節點真檔)**:`lumos refcheck <計劃節點.md> --repo <repo根> --json`。missing／line_out_of_range ＝機械 finding,直接修**真檔 spec**(記入審計修正紀錄、標「機械 refcheck」);manifest(ok 宣稱＋excerpts)留存、步驟 3 餵審計員。refcheck **只驗 spec→repo 指涉、不驗 spec 內部一致性**——內部一致性是審計員責任田。
+2.5. **機械核對(refcheck,對計劃節點真檔)**:`lumos refcheck <計劃節點.md> --repo <根> --json`。missing／line_out_of_range ＝機械 finding,直接修**真檔 spec**(記入審計修正紀錄、標「機械 refcheck」);manifest(ok 宣稱＋excerpts)留存、步驟 3 餵審計員。refcheck **只驗 spec→repo 指涉、不驗 spec 內部一致性**——內部一致性是審計員責任田。
 
 2.6. **pitfalls 核對**:`lumos pitfalls <計劃節點.md> --check`;rc 1(缺「## 實務隱患」節)→ 先在**真檔 spec** 補該節再繼續。不帶 `--check` 跑一次,提問清單附給步驟 3 的審計員當鏡頭之一。
 
@@ -128,8 +128,8 @@ light 檔 spec 的**下游逃逸率該留意**（逃逸帳＝調價器）：偏�
 
 5. **記錄**(kind 一律 `none`)。下面是 standard／high 各席的寫法,同輪另有一筆彙總帶處置清單(寫法見 `SKILL.md` 第 7 步)。**light 檔拿掉 `--round`,也不記彙總、不帶處置清單**(見 `SKILL.md` 第 7 步的 light 那一條):
    ```
-   lumos canary record none --loop <id> --round rN --auditor <席> --severity <該席報告宣告的最高等級> --findings <該席存活條數> \
-     --report <rN-席.md> --snapshot <rN-snapshot.md> --spec <計劃節點.md> --reviewed <sha256> [--tier <t>] --scope-lines <這輪被審 spec 幾行> \
+   lumos canary record none --loop <編號> --round rN --auditor <席> --severity <該席報告宣告的最高等級> --findings <該席存活條數> \
+     --report <rN-席.md> --snapshot <rN-snapshot.md> --spec <計劃節點.md> --reviewed <sha256> [--tier <t>] --scope-lines <行數> \
      --tokens <該席回報的 tokens> --wallclock-min <該席跑幾分鐘> --note "r<N> ..."
    ```
    - **時序**:有折入的輪,record 移到步驟 7 收尾**之後**——「fold → fold-check → record」連續序列,使 `--reviewed` 的 hash ＝ post-fold 版。空手輪(存活 0)當場 record 即收尾。
@@ -152,7 +152,7 @@ light 檔 spec 的**下游逃逸率該留意**（逃逸帳＝調價器）：偏�
 
 8. **問收斂**:
    ```
-   lumos loop status <id> --disposal --spec <計劃節點.md> --repo <repo根>
+   lumos loop status <id> --disposal --spec <計劃節點.md> --repo <根>
    ```
    單輪全處置即收斂;同輪任一席 blocker,那一輪不得有放行項。**exit 0 出 loop**;沒過 → 訊息講卡在哪一關,回 step 1。
    - **`[NEEDS CLARIFICATION]` 慣例(borrow:spec-kit)**:spec 內任何未解的 `[NEEDS CLARIFICATION: 問題]` ＝ **視同 blocker,不得收斂**(gate 前自查 `grep -c 'NEEDS CLARIFICATION' <spec>` 必須 0)。含糊之處**寫成這個標記**而不是含糊帶過——把「還不確定」變機械可擋。
@@ -199,7 +199,7 @@ light 檔 spec 的**下游逃逸率該留意**（逃逸帳＝調價器）：偏�
 
 ## 四、編制
 
-- **派誰、派幾個以 `lumos loop next` 印的名單為準**(單源是程式裡的編制表)。漏派不擋,問處置閘時會轉述當輪席位異常;要看全部輪次用 `lumos loop status <id> --roster --repo <root>`。settle 結清模式的記錄沒有輪次欄,自動對帳做不到,要手動帶 `--roster`(見 [[Issues/settle路徑席位對帳無輪次可對]])。
+- **派誰、派幾個以 `lumos loop next` 印的名單為準**(單源是程式裡的編制表)。漏派不擋,問處置閘時會轉述當輪席位異常;要看全部輪次用 `lumos loop status <id> --roster --repo <根>`。settle 結清模式的記錄沒有輪次欄,自動對帳做不到,要手動帶 `--roster`(見 [[Issues/settle路徑席位對帳無輪次可對]])。
 - **一輪 ＝ 平行派名單上標「必派」的每一席(條件席需要時才加),鏡頭各異**(立場與預設姿態見 `templates.md` §7.7):買獨立廣度,不是同族多輪的相關深度。席名用 `<鏡頭>-<模型>`(如 `correctness-sonnet`),供跨輪席位分析。
 - **第一輪其中一席改無鏡頭通才席**:窄鏡頭會有隧道視野,首輪買廣度;第二輪起恢復鏡頭分工。
 - 判定由編排者一次做完:逐席過收貨三道 → 去重(只合併同一段同性質的)→ 對存活 ≥major 照步驟 4 ③ 分流。
