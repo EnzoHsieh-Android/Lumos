@@ -1,0 +1,239 @@
+diff --git a/docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md b/docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md
+index 64da26b0c23a80dba241f4b7ee99c8d839c173a7..33034c6143ea80180a8f1d99e6cd76e9168d87c8 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md
++++ b/docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md
+@@ -251,21 +251,21 @@ REVISIT:2026-11-03 依試行計劃檢查樣本與成本，決定停止、縮減
+ ## 代碼審留痕的簿記豁免不只看路徑前綴(2026-10-01)
+ 
+ 留痕之後「中間只動簿記檔」才算有效。原本只比路徑前綴,而且用 git 預設的改名偵測:把程式檔改名搬進簿記資料夾(順便換成 .json)時只看到新路徑,「程式檔被刪」整個看不見,留痕照算有效;在簿記資料夾裡新增一支 .py 也照算簿記。回頭重讀代碼審 r1 資安席實測重現。現在這一個消費者改成:關掉改名偵測(搬家看成「刪程式檔+加新檔」)、簿記資料夾底下副檔名是程式檔的不算簿記。另外四個共用簿記名單的消費者(風險掃描、小改動閘、推送前測試範圍、來源髒檔合併)沒動——它們誤判的後果是多掃或多跑,不是放過沒審的碼。順手修掉一個舊病:git 預設把中文檔名加引號印出,簿記資料夾裡中文命名的卷證比不到前綴、會讓留痕無故失效,改用 -z 照原樣比。改之前查過:當時版控裡五個簿記資料夾共 4275 支檔,沒有一支是程式副檔名;本機未追蹤的 `governance/review-reports/maestro-visual-baseline-2026-09-10/` 有一支 .kt,若在留痕之後提交它,留痕會失效(照新規矩這是對的)。測試 `t_code_loop_bookkeeping_rejects_code_moved_in`;設計與取捨在 [[Projects/守檔筆記對照改動_計劃]] 的〈實作紀錄〉。
+ 
+ 第二輪(回頭重讀代碼審 r2 架構對齊席,major):第一版只接了「副檔名是程式」那一半,沒副檔名、首行 `#!` 的腳本放進簿記資料夾照樣豁免(席位重現:`governance/replay/run` 內容 `#!/bin/sh`)。現在判法跟每支檔有家同一套:副檔名在清單裡,或沒副檔名、首行是 `#!`;★首行用 git 讀目標提交裡那一版,不讀磁碟★(判的是那個版本),那一版刪掉了讀留痕那一版,兩邊都讀不到保守當程式檔(跟 `_is_code_file` 一樣)。戳記、游標這類沒副檔名的簿記檔首行不是 `#!`,照舊豁免。副檔名大小寫照舊敏感(大寫 `.PY` 不算程式,跟另外四份副檔名清單同口徑)。測試 `t_code_loop_bookkeeping_shebang_script_not_exempt`。
+ 
+ 第三輪(回頭重讀代碼審 r3,2026-10-01;上限輪,修完經使用者裁定不再派席,只經測試與翻紅核對):
+ - **檔名結尾的 \r 會讀到別支檔**(資安席,major):git 的批次讀取把每行結尾的 `\r` 當換行的一部分吃掉,查「run\r」拿回的是同目錄另一支「run」的內容。攻擊做法是放一支結尾帶 \r 的 `#!` 腳本、再放一支同名不帶 \r 的戳記當誘餌,第二輪的首行判法就讀到誘餌、整批算簿記。現在沒副檔名、要讀首行的路徑只要帶控制字元(跟回頭重讀同一組 Unicode 類別,不含非 UTF-8 的替身字元),就當判不了、保守算程式檔。共用的批次讀取函式沒改:它有十幾個呼叫端,有的把「整批讀不了」當空清單接著用,改它的行為要逐一確認,這次只修這一個消費者。測試 `t_code_loop_bookkeeping_ctrl_char_path_not_exempt`。
+ - **可執行的一律算程式、首行先去 BOM 與行首空白**(資安席):BOM 開頭、行首空白的 `#!` 腳本,以及有執行權限但沒寫 `#!` 的檔,bash 都照樣跑得起來(沒有可用 `#!` 的可執行檔,bash 會改用 sh 直接跑內容)。現在改用 `git diff --raw` 連檔案模式一起拿:簿記資料夾底下目標那一版(刪掉了就看留痕那一版)是 100755 的一律算程式,有副檔名也一樣;首行判 `#!` 前先去掉 UTF-8 BOM 與行首空白(只有這個消費者這樣去;每支檔有家維持嚴格口徑)。改之前查過:版控裡五個簿記資料夾(4295 支檔)沒有一支是可執行的。測試 `t_code_loop_bookkeeping_exec_mode_and_bom`。
+ - **`#!` 在第二行不算**:核心只認檔案最開頭兩個位元組的 `#!`,第二行的 `#!` 不會讓檔案變成那個直譯器的腳本。這種檔要嘛有執行權限(上一條的模式判法已經算它是程式),要嘛得有人明寫 `sh 檔名` 去跑——那樣任何文字檔都跑得起來,跟一般紀錄分不出來;把「任一行有 `#!`」都算進來,只會讓內文引用到 `#!` 的卷證與紀錄被誤判。跟每支檔有家同口徑。
+-- **讀首行走帶上限的批次讀取**(架構對齊席):改用同檔既有的 `_nodehome_cat_blobs_capped`,單支上限 1 MB,超過就讀不到、保守算程式。現在簿記資料夾裡沒副檔名的只有 .weekly-stamp(9 位元組)與 .rotation-cursor(約 5.6 KB,每輪加一行),以及分段帳的 FORMAT 與 .gitattributes(各幾十位元組),離上限很遠。目標那一版在不在改由 diff 的模式判(000000 就是刪掉了),不再用「讀不到」來猜——不然超過上限的會被誤當成刪掉、改讀留痕那一版。測試 `t_code_loop_bookkeeping_head_read_capped_and_deleted_stamp`(也守「刪掉的是一般戳記 → 退回讀留痕那一版、照舊豁免」那個分支,通才席指出原本拿掉它沒有測試會紅)。
++- **讀首行走帶上限的批次讀取**(架構對齊席):改用同檔既有的 `_nodehome_cat_blobs_capped`,單支上限 1 MB,超過就讀不到、保守算程式。現在簿記資料夾裡沒副檔名的只有 .weekly-stamp(9 位元組)與 .rotation-cursor(約 5.6 KB,每輪加一行),以及分段帳的 FORMAT 與 .gitattributes(各十位元組以內),離上限很遠。目標那一版在不在改由 diff 的模式判(000000 就是刪掉了),不再用「讀不到」來猜——不然超過上限的會被誤當成刪掉、改讀留痕那一版。測試 `t_code_loop_bookkeeping_head_read_capped_and_deleted_stamp`(也守「刪掉的是一般戳記 → 退回讀留痕那一版、照舊豁免」那個分支,通才席指出原本拿掉它沒有測試會紅)。
+ 
+ ## 合併提交認合進來那一側的留痕(2026-10-07)
+ 
+ 主線的推送檢查原本只讀記在主線名下的紀錄,合併請求的留痕記在它自己的分支,高風險合併請求一合進主線就判「留痕過時」(PR #28 是第一次)。現在目標分支沒有有效紀錄時(沒有、或過期兩條路都接,審查與表態兩關都接),`_codeloop_merge_side_lookup` 判目標是不是「可以認合進來那一側」的合併提交,條件全部成立才認:第一個母等於推送範圍原始起點(判定函式改寫全零起點之前存下的值;2026-12-04 起 code-loop check 帶 --push-old 時改比推送前的遠端舊值,見 `_codeloop_merge_range`——合過主線的一般增量推送起點是主線分岔點,不是推送前的現況);第一個母是第二個母的祖先(分支合併前跟上主線);合併結果對第二個母只差簿記檔(沿用 `_codeloop_record_valid_ex`,含改名偵測關閉、簿記資料夾裡的程式照算程式);紀錄從第二個母那棵樹的帳本讀,head_sha 落在第二個母往回第一母鏈 20 個提交內,紀錄那個提交包含第一個母而且之後只動簿記檔。整段一個期限(`_DISP_BUDGET`),判不了或超時一律不認——這是放寬,跟表態閘超時放行相反。三輪設計審每輪都有找繞法的席實測打穿前一版:只驗第二個母(未審分支擺第一個母的假合併)、逐檔等於其中一個母(挑分支舊版檔退掉主線修補、改名藏刪檔)、紀錄只要對頂端有效(還原提交把內容退回主線舊版、借主線舊紀錄)。
+ 
+ 不認(照舊擋)的形狀:起點全零或空樹(新分支首推)、沒給推送範圍(本機直接叫 check)、不是兩個母的提交(壓成單一提交的合併、章魚合併)——這幾種不適用;其中起點全零或空樹而目標是兩個母的合併提交時,原因後面接一句遠端還沒有這個分支、在這個分支用 --carry --branch <原分支>(2026-12-04,[[Projects/代碼審收尾順序_計劃]] 範圍 7),其餘不多接一句;其餘條件不成立時原因後面接「為什麼沒認」。放行訊息裡帳本來的分支名先清控制字元再印。帳本沒有簽章:在分支上手寫一筆指向自己頂端的 pass 一樣能過——直推主線本來就能手寫帳本,不是本案新增。
+ 
+ 既有行為(本案沒改,測試時發現):目標分支自己名下的舊紀錄,只要之後只動簿記檔就有效——內容被還原成那個審過的舊版本也算(留痕證明的是「內容被審過」)。
+ 
+ REVISIT:2026-12-31 決定要不要擋「主線內容被整個還原成某個審過的舊版本、把之後的修補拿掉」:目前目標分支自己名下的舊紀錄會放行這種還原,強制覆寫推送主線時掛鉤又把起點改寫成分岔點、起點條件形同不檢查。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/reversibility-governance-ledger.md b/docs/lumos-toolchain-knowledge/Systems/reversibility-governance-ledger.md
+index 93d79789e74bb9883b89741b550826cb7d24d1a6..476ef5434226c54f05c8019ed9fd6ff54c548d39 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/reversibility-governance-ledger.md
++++ b/docs/lumos-toolchain-knowledge/Systems/reversibility-governance-ledger.md
+@@ -15,21 +15,21 @@ verified_by:
+   - "[[Verification/2026-07-10_審計loop研究硬化]]"
+   - "[[Verification/2026-07-10_合約鏈補強234]]"
+   - "[[Verification/2026-08-21_L4交叉審計30節點清帳]]"
+   - "[[Verification/2026-08-21_doctor-run事件落地]]"
+   - "[[Verification/2026-10-04_治理帳寫讀設計遭鎖競態擋下]]"
+   - "[[Verification/2026-10-05_過期鎖安全接手實作驗證]]"
+   - "[[Verification/2026-10-06_修正關卡便宜錯誤先回報_驗證]]"
+   - "[[Verification/2026-10-06_修正關卡前置檢查主線CI]]"
+   - "[[Verification/測試品質分支第二輪修復驗證]]"
+ summary: |-
+-  PITFALL:治理帳檔尾缺換行(磁碟滿寫一半、編輯器刪掉檔尾換行)時,下一筆追加會黏在半行後面,讀側把黏壞的整行當壞行丟掉——寫的一方回成功、事件卻等於沒記 [出處:2026-10-06 代碼審 code-審查跑滿回顧 r1 併發席實跑:人裁紀錄黏行後三個擋點全部失效] [根因:追加前不看檔尾] [修法:`_append_governance_log` 與 `_drift_ledger_append` 追加前呼叫同一支 `_ledger_tail_needs_newline`(安全開檔讀檔尾),檔非空且最後不是換行就先補一個;`_gate_event` 2026-12-04 起改在寫入那把 flock 獨佔鎖裡判帳尾(`_ledger_write_once(heal=True)` → `_ledger_heal_locked`,判法相同,見下面平行追加那條 PITFALL);帳尾檢查跟隨捷徑(版控帳寫入器跟隨捷徑追加,要看同一個檔;r3 合約、邊界席;啟用分段帳的專案不跟隨,分段是捷徑就不寫,見 [[Systems/分段帳]]),讀最後一個位元組用 os.lseek + os.read(os.pread 只有 Unix 有,r3 邊界席);`_append_governance_log` 遇到不能編碼的字串不丟堆疊(r3 正確性、邊界席),而且逐筆組、只略過不能編碼的那筆,同一批其他事件照寫,略過與寫不進去都在 stderr 講一句(r4 邊界席:原本整批組成一個字串,一筆壞就整批靜默丟光);code-loop 的 `_codeloop_gov_log`、`_codeloop_dispositions_gov_log` 沒接帳尾檢查與編碼例外;審查帳寫入器 `_jsonl_append_verified` 2026-10-15 起接了帳尾檢查(編碼例外還沒接),見 [[Issues/治理帳與審查帳其他讀寫函式的硬化缺口]]] [test:t_cap_retro_gov_tail_newline] [test:t_cap_retro_r3_writers_portable] [test:t_cap_retro_r3_gov_ledger_rule] [test:t_cap_retro_r4_gov_batch_skips_bad]
++  PITFALL:治理帳檔尾缺換行(磁碟滿寫一半、編輯器刪掉檔尾換行)時,下一筆追加會黏在半行後面,讀側把黏壞的整行當壞行丟掉——寫的一方回成功、事件卻等於沒記 [出處:2026-10-06 代碼審 code-審查跑滿回顧 r1 併發席實跑:人裁紀錄黏行後三個擋點全部失效] [根因:追加前不看檔尾] [修法:`_append_governance_log` 與 `_drift_ledger_append` 追加前呼叫同一支 `_ledger_tail_needs_newline`(安全開檔讀檔尾),檔非空且最後不是換行就先補一個;`_gate_event` 2026-12-04 起改在寫入那把 flock 獨佔鎖裡判帳尾(`_ledger_write_once(heal=True)` → `_ledger_heal_locked`,判法相同,見下面平行追加那條 PITFALL);帳尾檢查跟隨捷徑(版控帳寫入器跟隨捷徑追加,要看同一個檔;r3 合約、邊界席;啟用分段帳的專案不跟隨,分段是捷徑就不寫,見 [[Systems/分段帳]]),讀最後一個位元組用 os.lseek + os.read(os.pread 只有 Unix 有,r3 邊界席);`_append_governance_log` 遇到不能編碼的字串不丟堆疊(r3 正確性、邊界席),而且逐筆組、只略過不能編碼的那筆,同一批其他事件照寫,略過與寫不進去都在 stderr 講一句(r4 邊界席:原本整批組成一個字串,一筆壞就整批靜默丟光);code-loop 的 `_codeloop_gov_log`、`_codeloop_dispositions_gov_log` 後來也接了帳尾檢查與編碼例外;審查帳寫入器 `_jsonl_append_verified` 2026-10-15 起接了帳尾檢查(編碼例外還沒接),見 [[Issues/治理帳與審查帳其他讀寫函式的硬化缺口]]] [test:t_cap_retro_gov_tail_newline] [test:t_cap_retro_r3_writers_portable] [test:t_cap_retro_r3_gov_ledger_rule] [test:t_cap_retro_r4_gov_batch_skips_bad]
+   PITFALL:鎖的「是不是我那一把」原本只比裝置與 inode 編號,Linux(ext4、tmpfs)刪檔後馬上建同名檔幾乎必拿到同一個 inode,別人剛換入的新鎖被認成自己的而刪掉;macOS 的 APFS 不馬上重用,所以本機綠、GitHub CI 與雲端必紅 [出處:2026-10-05 合併主線後 t_lens_spawn_failure_preserves_replacement_lock 在 CI 與雲端每次都紅] [根因:inode 編號不是唯一身份,會被重用] [修法:鎖檔第三行寫隨機識別碼,身份改成(裝置,inode,寫入內容),由 _excl_lock_is_mine 判(讀不到要回報清鎖失敗,不當成乾淨);寫到一半出錯的清理(_excl_lock_cleanup_failed)改成趁 fd 還開著比 inode 再刪、最後才關檔(開著時 inode 不會被重用,關檔後才比會把別人換入的空鎖當成自己的);釋放端在別的程序、手上沒有識別碼,照舊比第一行 PID] [test:t_lens_spawn_failure_preserves_replacement_lock] [test:t_excl_lock_creation_failure_cleans_own_file] [test:t_lens_spawn_failure_unreadable_lock_reports_cleanup_error] [同族:[[Issues/過期鎖接手可能雙持]]]
+   PITFALL:度量式撤除條件在本機帳不在(新 clone、CI、被刪)時把走本機帳的閘數成零筆、誤報該撤 [出處:2026-10-04 代碼審 code-gov-ledger-split r1 正確性席實跑] [根因:暖機護欄只看版控帳最舊一筆] [修法:走本機帳的組合看本機帳的暖機起點(第二早的時間),本機帳不在就不判] [test:t_gov_split_review_r1_fixes]
+   WHY:自動檢查跑出的例行觀察(通過、只提醒的 check-*、doctor-run 等,名單是 _GOV_LOCAL_PAIRS)改寫不進版控的 docs/.governance-local.jsonl,主動決定與硬擋留在版控帳 [出處:Projects/治理帳例行紀錄分流_計劃] [因:例行紀錄每次提交推送都弄髒工作目錄,CI 拿全新副本本來就讀不到] [不選:放 .git/ 底下(另一套路徑規則);整本帳不進版控(CI 要讀代碼審留痕)] [test:t_gov_split_routine_goes_local]
+   WHY:_gate_event_fit 是跨閘共用的 4 KB 裁法,舊句檢查帳、筆記形狀擋的 relaxed 帳與回頭重讀有東西那一筆(第三個使用者,2026-10-09)共用、不另寫第二支;list_key 可給一串鍵、照順序丟(回頭重讀先丟 rows 再丟 layer1_fps,各記自己的旗標);留幾筆用二分找——原本逐筆丟再重量是平方時間,補括號的行一多推送閘會卡幾十秒(代碼審 r1 四席實量) [出處:2026-10-03 [[Projects/舊行尾追加不算新寫_計劃]]] [因:兩道閘各寫一支裁法會分岔(設計審 r3 架構席)]
+   WHY:[2026-10-02 Projects/代碼審修正關卡第0步_計劃]新閘名 fix-check(kind passed/warned/skipped-env、hard false,欄位 loop/round/record_sha256/head_sha/secs/failed_items/token);讀端對它吐 token(同提交連跑兩次不被折成一筆),_GOV_FIELD_TYPES 補 record_sha256/head_sha/secs/failed_items——加之前掃過本機全部帳沒有型別衝突 [test:t_fix_check_gov_event]
+   KEY:[2026-07-10]signoff 簽核留痕(validation 那半:lumos signoff → .signoff-log.jsonl+frontmatter signed_off;gov 第6支load)
+   KEY:[2026-07-10]gov 加 canary 分帳段(per-auditor caught/missed+missed-rate+type 分佈;missed-rate 一級指標)
+   FLOW:① 可逆性 — Systems KEY 行標 ★IRREVERSIBLE★/★CHECKPOINT★ + [rollback:decisions]/[guard:decisions] → doctor Check R / lint 強制 → ③ findings 經 doctor(僅 --ci)寫進治理帳(啟用分段的專案寫在分段,見 [[Systems/分段帳]])→ lumos gov 唯讀彙整查詢 [來源:人工] [confirmed:2026-12-23]
+   KEY:可逆性走平行函式 extract_reversibility,完全不碰 extract_contracts 的 7 個 callsite(invariant 合約家族零靜默失效)[test:t_reversibility_doctor]
+   KEY:不可逆標記缺實質回退 → doctor --ci / lint error(硬擋);兩軌任一合規即放行:[rollback:decisions](事後回退)或 [guard:decisions](事前冪等/核可閘)[test:t_reversibility_guard_doctor]
+diff --git a/docs/lumos-toolchain-knowledge/Systems/分段帳.md b/docs/lumos-toolchain-knowledge/Systems/分段帳.md
+index 2cb9358b3c7be8812853a43c405b3aeba9d0fb00..06c78143b5b48b2173c6c457795c68691622010f 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/分段帳.md
++++ b/docs/lumos-toolchain-knowledge/Systems/分段帳.md
+@@ -18,21 +18,21 @@ summary: |-
+   WHY:啟用過的帳一定寫分段,就算格式檔被刪或後來被忽略也不寫回舊帳 [出處:[[Projects/帳本拆成分段檔_計劃]] 首輪前掃] [因:舊帳排在所有分段前面,寫回去會讓最新的紀錄排到最前,「最後一筆」就判錯] [test:t_lsplit_never_back_to_old]
+   WHY:帳壞(認不得的格式版本、捷徑、檔名不合、索引有而磁碟沒有)時會放行的入口先擋,不走到各讀者自己「讀不到當空的」那條路 [出處:[[Projects/帳本拆成分段檔_計劃]] 設計審第一、二輪] [因:少讀一筆,該擋的就會放行] [代價:部分簽出要把帳本資料夾納進來才能問閘] [test:t_lsplit_missing_on_disk]
+   WHY:舊帳第一行放一行說明,讓改動前的版本看得到要更新:審查帳那行不是 JSON,舊版的處置閘與記通過讀到就擋下;治理帳那行是合法事件(時刻寫死在 2099 年),舊版不擋,只在統計最前面看得到 [出處:實測 2026-12-23] [因:舊版不能回頭改,安靜當成沒有紀錄最危險] [test:t_lsplit_old_reader_told]
+   PITFALL:留痕檢查遇到帳壞若回 2,推送前掛鉤會當成工具異常而放行 [出處:2026-12-23 實作時讀掛鉤發現] [根因:掛鉤只把 1 當擋下] [觸發:在會被推送前掛鉤呼叫的指令新增擋下的離開碼] [不適用:處置閘、記通過這類人直接下的指令,照原約定回 2] [test:t_lsplit_damaged_blocks]
+   PITFALL:在帳本區以外直接開舊帳檔,只讀得到啟用前那一半,判定會少算而且不報錯 [出處:[[Projects/帳本拆成分段檔_計劃]] 盤點] [根因:新紀錄不在舊帳裡] [觸發:新寫讀帳的指令、統計腳本或圖譜裡的重跑指令] [不適用:夾具專案沒啟用分段,而且測的就是舊帳] [test:t_lsplit_no_direct_open]
+   PITFALL:還原一個功能提交會把它帶的分段一起刪掉,而且不衝突 [出處:[[Projects/帳本拆成分段檔_計劃]] 設計審第一輪回滾席] [根因:分段是那個提交新增的檔] [觸發:用 git revert 還原帶帳本的提交] [不適用:還原的提交沒有帶分段] [修法:照竄改比對印的指令從起點把分段拿回來] [test:t_lsplit_tamper_visible]
+   PITFALL:整個分段資料夾不在磁碟上(部分簽出)時,若先看磁碟才決定要不要問 git,會安靜地只讀到舊帳、還能把新紀錄寫成功 [出處:2026-12-23 代碼審第一輪邊界、正確性席] [根因:「看得出啟用過才問」的線索跟要查的東西一起不見了] [觸發:替讀帳或寫帳省一次 git 呼叫] [不適用:不在 git 裡的資料夾] [test:t_lsplit_write_edges]
+   PITFALL:檢查指令印的多行說明,推送放行時只有含固定字樣的行會出現,其他行整行不見 [出處:2026-12-23 代碼審第一輪整合席] [根因:推送前掛鉤放行時用樣式過濾輸出] [觸發:在留痕檢查裡新增給人看的行] [不適用:擋下的輸出,那時全部轉印] [修法:每行以「提醒:」開頭,照貼用的指令另加進掛鉤的樣式] [test:t_lsplit_damaged_told]
+   PITFALL:讀帳指令自己往上找有帳檔的資料夾,會讀到跟寫帳不同的那一本 [出處:2026-12-23 代碼審第二輪架構對齊席] [根因:寫帳用知識庫位置決定帳在哪,讀帳另寫一套找法] [觸發:新增在子資料夾也能跑的讀帳入口] [不適用:呼叫端已經給了專案根] [修法:一律用找知識庫那支函式,取它的上一層] [test:t_lsplit_second_look]
+   PITFALL:部分簽出只納入分段資料夾時,舊帳本身仍不在磁碟,會只讀到啟用之後的紀錄 [出處:2026-12-23 代碼審第二輪整合席] [根因:缺檔檢查只比對分段,沒比對舊帳] [觸發:用非錐形模式的部分簽出] [不適用:沒啟用分段的專案,沒有檔就是沒有帳] [修法:先納入分段資料夾,還是缺再納入那本舊帳檔] [test:t_lsplit_second_look]
+-  PITFALL:在 git 掛鉤裡讀別的資料夾的帳,會拿掛鉤那個儲存庫的檔案清單來比,誤報少了紀錄 [出處:2026-12-24 推送時自主迴圈測試在附加工作樹裡翻紅] [根因:git 跑掛鉤時把指到目前儲存庫的那組環境變數傳給子程序,原本只拿掉臨時索引那個] [觸發:替讀寫帳新增問 git 的地方,或在別的儲存庫的掛鉤裡叫比對兩個提交的函式(那幾支不自己清,ledger 指令在入口清)] [不適用:專案根沒有 .git、自己用環境變數指到儲存庫的,全清掉反而看不出少了紀錄] [修法:問 git 都帶 _ledger_inherited 給的清單] [test:t_lsplit_foreign_git_env]
++  PITFALL:在 git 掛鉤裡讀別的資料夾的帳,會拿掛鉤那個儲存庫的檔案清單來比,誤報少了紀錄 [出處:2026-12-24 推送時自主迴圈測試在附加工作樹裡翻紅] [根因:git 跑掛鉤時把指到目前儲存庫的那組環境變數傳給子程序,原本只拿掉臨時索引那個] [觸發:替讀寫帳新增問 git 的地方,或在別的儲存庫的掛鉤裡叫比對兩個提交的函式(那幾支不自己清,ledger 指令在入口清)] [不適用:專案根沒有 .git,而且 GIT_DIR 有設、GIT_WORK_TREE 是專案根的絕對路徑,那是專案自己指定的,清掉反而看不出少了紀錄;只設 GIT_DIR 或給相對路徑的分不出來,照清,這種專案少了紀錄不會講] [修法:問 git 都帶 _ledger_inherited 給的清單] [test:t_lsplit_foreign_git_env]
+   PITFALL:讀帳時用正規式掃整本治理帳找說明行,二十幾 MB 掃一次約 0.6 秒,一個指令讀好幾次就多出約 1 秒 [出處:2026-12-23 真實帳本新舊格式比對的計時] [根因:正規式每個位置都試一次,位元組搜尋不會] [觸發:在合併讀取那條路上加任何逐位元組或逐行的處理] [不適用:只處理單一個小分段] [修法:先用位元組搜尋定位,命中才看前後] [repro:拿本 repo 的治理帳對 _ledger_blank_marks 計時,應在 0.05 秒內]
+   SEE:[[Systems/reversibility-governance-ledger]] [[Projects/治理帳封存_計劃]]
+ verified_by:
+   - "[[Verification/2026-12-23_帳本拆成分段檔]]"
+ ---
+ # 分段帳
+ 
+ > 白話:四本自動紀錄以前都是「一個檔、一直往尾端加行」,兩條分支各加各的,合併時一定撞在檔尾。現在每段工作寫自己的小檔,合併時兩邊只是各自多了幾個檔。舊的四個檔不動,讀的時候接在最前面。
+ 
+ ## 要改這一帶之前
+diff --git a/scripts/lumos b/scripts/lumos
+index 95fd7e3ecf9e19305a0de787b00e324b3fb0e3f6..f5d89400e4b570ef551bd1099bb2edfb47b4d110 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -2061,25 +2061,26 @@ def _ledger_blank_marks(raw, mark):
+ 
+ def _ledger_warn_once(msg):
+     if msg not in _LEDGER_WARNED:
+         _LEDGER_WARNED.add(msg)
+         print(f"⚠ 分段帳有問題:{msg}", file=sys.stderr)
+ 
+ 
+ def _ledger_inherited(root):
+     """讀寫帳問 git 之前要拿掉的環境變數名。掛鉤帶著指到它那個 repo 的一組(GIT_DIR、GIT_INDEX_FILE…),帳可能在別的資料夾;
+     不拿掉會拿掛鉤那個 repo 的檔案清單來比,誤報少了紀錄(推送時踩過)。哪些要拿掉由 _git_foreign_env 問 git,不另列一份;沒有 GIT_ 開頭的變數就不問。
+-    例外:root 沒有 .git、那組變數的工作樹就是 root(專案自己靠環境變數指到儲存庫)→ 只拿掉臨時索引;全拿掉會變成「不在 git 裡」,少了分段也不講。"""
++    例外:root 沒有 .git、那組變數的工作樹就是 root(專案自己靠環境變數指到儲存庫)→ 只拿掉臨時索引;全拿掉會變成「不在 git 裡」,少了分段也不講。
++    只認絕對路徑的 GIT_WORK_TREE:相對路徑或沒設時 git 拿目前資料夾當工作樹,對誰都像自己,分不出是掛鉤帶來的還是專案指定的 → 當掛鉤帶來的。"""
+     if not any(k.startswith("GIT_") for k in os.environ):
+         return ()
+     tree = os.environ.get("GIT_WORK_TREE")
+-    if tree and os.environ.get("GIT_DIR") and not os.path.lexists(Path(root) / ".git") and os.path.realpath(Path(root) / tree) == os.path.realpath(root):
++    if tree and os.path.isabs(tree) and os.environ.get("GIT_DIR") and not os.path.lexists(Path(root) / ".git") and os.path.realpath(tree) == os.path.realpath(root):
+         return ("GIT_INDEX_FILE",)
+     keep = _git_foreign_env()
+     return tuple({"GIT_INDEX_FILE", *(k for k in os.environ if k not in keep)})
+ 
+ 
+ def _ledger_drop_inherited(root):
+     """ledger 指令的入口用:在別的 repo 的掛鉤裡跑時,這個程序之後的每次 git 都問 root 那個 repo,不只讀帳那幾處
+     (比兩個提交那條路用的是大家共用的函式,不在那裡各自清)。"""
+     for k in _ledger_inherited(root):
+         os.environ.pop(k, None)
+@@ -2723,21 +2724,21 @@ def _ledger_tool_too_old(root):
+             old = b"_LEDGER_SEG_NAME" not in tool.read_bytes()
+         except OSError as e:
+             return [f"擋下:專案裡的 scripts/lumos 讀不到({e.__class__.__name__}),確認不了它認不認得分段帳"]
+         if old:
+             return ["擋下:專案裡的 scripts/lumos 是舊版,讀不到分段;推送檢查與線上檢查跑的是它,啟用後會一直擋", "  接下來:先跑 lumos update,提交之後再啟用"]
+     return None
+ 
+ 
+ def _ledger_enable_blocked(root, docs, books, use):
+     """現在能不能啟用 → 擋下訊息的行,或 None。一個檔都還沒動。"""
+-    r = _lens_git(root, "rev-parse", "--show-prefix")
++    r = _lens_git(root, "rev-parse", "--show-prefix", unset=_ledger_inherited(root))
+     if r is None or r.returncode != 0:
+         return ["擋下:這裡不在 git 儲存庫裡,問不出哪幾本帳被忽略;先 git init 再啟用"]
+     if r.stdout.strip() or not docs.is_dir():
+         return ["擋下:分段帳只支援紀錄檔放在 repo 根的 docs/ 底下;這個專案照舊寫單一檔,不受影響"]
+     old = _ledger_tool_too_old(root)
+     if old:
+         return old
+     try:
+         for b in books:
+             b.segments()
+@@ -2775,21 +2776,21 @@ def _ledger_enable(root):
+             if not _ledger_prepend_mark(b):
+                 return 1, [f"沒做完:docs/{b.legacy.name} 一直有別的程序在寫;等它停了再跑一次(已做的不用重來)"]
+             done.append(f"docs/{b.legacy.name}")
+         if not (base / "FORMAT").exists():
+             _write_bytes_atomic(base / "FORMAT", (_LEDGER_FORMAT + "\n").encode())
+             done.append("docs/.ledger/FORMAT")
+     except OSError as e:
+         return 1, [f"沒做完:寫不進去({e});修好再跑一次(已做的不用重來)"]
+     skipped = [b.legacy.name for b in books if b not in use]
+     mine = [f"docs/{b.legacy.name}" for b in use] + [f"{_LEDGER_SEG_REL}.gitattributes", _LEDGER_SEG_REL + "FORMAT"]
+-    r = _lens_git(root, "status", "--porcelain", "-z", "-uall", "--", *mine)
++    r = _lens_git(root, "status", "--porcelain", "-z", "-uall", "--", *mine, unset=_ledger_inherited(root))
+     left = _porcelain_z_paths(r.stdout) if r is not None and r.returncode == 0 else mine      # 上次做到一半、這次沒動到的也要一起提交
+     lines = ["✓ 分段帳本來就啟用了,沒有東西要補" if not done else "✓ 分段帳啟用了:之後的紀錄寫在 docs/.ledger 底下,舊的紀錄留在原處照讀"]
+     if skipped:
+         lines.append(f"  沒進版控、照舊寫單一檔的:{'、'.join(skipped)}")
+     if left:
+         lines += ["  接下來:把這幾個檔提交", "    git add " + " ".join(p for p in mine if p in left)]
+     return 0, lines
+ 
+ 
+ def _ledger_init_hint(root):
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 44b5ce730afd5aa3babf81300cc12db2f7e475ea..9e4d5e5680f3b0b933b16a2090167d8d5ed39bdb 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -235183,39 +235183,48 @@ def t_lsplit_revision_edges():
+               == [True, True, True, False, False, False], "")
+         check("S10 治理分段算治理帳", m._gov_ledger_path_hit("docs/.ledger/governance/" + name) and not m._gov_ledger_path_hit("docs/.ledger/canary/" + name), "")
+     finally:
+         _lsp_rm(root)
+ 
+ 
+ def t_lsplit_foreign_git_env():
+     """[S20][S2] git 掛鉤裡讀、寫別的資料夾的帳:繼承來的 GIT_DIR、GIT_INDEX_FILE 指到掛鉤那個 repo,不能拿它的索引、忽略規則、頂端紀錄來判。
+     判準來源:git 官方文件 githooks(碰別的 repo 之前先清掉 `git rev-parse --local-env-vars` 那組);2026-12-24 推送時自主迴圈測試在附加工作樹的掛鉤裡誤報少 13 個分段。
+     翻紅釘:_ledger_inherited 改回只回 GIT_INDEX_FILE → 前兩條紅;問頂端、問忽略規則的那兩處各自不拿掉 → S3、S4 各自紅;cmd_ledger 入口不清 → S14 紅;不分專案自己指定的 → 最後一條紅。"""
++    import shutil
+     from unittest import mock
+     a, b, c, plain = _lsp_repo(), _lsp_repo(), _lsp_repo(enable=False), Path(tempfile.mkdtemp(prefix="gctl-lsplit-")).resolve()
+     try:
+         _lsp_put(a, "canary", "a1")
+         _lsp_git(a, "rm", "-q", "--cached", "docs/.kill-log.jsonl")
+         (a / ".git" / "info").mkdir(exist_ok=True)
+         (a / ".git" / "info" / "exclude").write_text("docs/.kill-log.jsonl\n", encoding="utf-8")
+         _lsp_commit(a, "a")
+         _lsp_git(b, "rm", "-q", "docs/.kill-log.jsonl")                 # 只剩 FORMAT 說啟用過,才輪到忽略規則決定寫哪裡
+         _lsp_commit(b, "no kill")
+         hook = {"GIT_DIR": str(a / ".git"), "GIT_INDEX_FILE": str(a / ".git" / "index")}
+         (plain / "docs" / "p-knowledge").mkdir(parents=True)
+         (plain / "docs" / ".canary-log.jsonl").write_bytes(_lsp_row("canary", "mine"))
+         r = _lsp_cli(plain, "ledger", "cat", "canary", "--repo", str(plain), env=hook)
+         check("S20 不在 git 裡的資料夾:不拿掛鉤那個 repo 的清單說它少紀錄", r.returncode == 0 and "mine" in r.stdout, r.stdout + r.stderr)
+         r = _lsp_cli(b, "ledger", "cat", "canary", "--repo", str(b), env=hook)
+         check("S20 另一個 git repo 也一樣", r.returncode == 0 and "old0" in r.stdout, r.stdout + r.stderr)
+         r = _lsp_cli(plain, "ledger", "cat", "canary", "--repo", str(plain), env={**hook, "GIT_WORK_TREE": str(a)})
+         check("S20 那組變數連工作樹都指到別人 → 不當成專案自己指定的", r.returncode == 0 and "mine" in r.stdout, r.stdout + r.stderr)
++        r = _lsp_cli(plain, "ledger", "cat", "canary", "--repo", str(plain), env={**hook, "GIT_WORK_TREE": "."})
++        check("S20 工作樹是相對路徑:對誰都像自己,一樣不當成專案自己指定的", r.returncode == 0 and "mine" in r.stdout, r.stdout + r.stderr)
++        for where in (plain / "new", b / "sub"):
++            where.mkdir()
++            r = _lsp_cli(where, "init", "--no-hooks", "--name", "p", env={"GIT_DIR": hook["GIT_DIR"]})
++            check("S23 在掛鉤環境裡初始化不在 git 根的資料夾 → 照樣不啟用、不建舊帳", r.returncode == 0 and (where / "docs").is_dir()
++                  and not (where / "docs" / ".ledger").exists() and not list((where / "docs").glob(".*-log.jsonl")), r.stdout[-600:] + r.stderr[-300:])
++            shutil.rmtree(where)
+         with mock.patch.dict(_os_mod.environ, hook):
+             _lsp_put(b, "canary", "b1")
+             _lsp_put(b, "kill", "k1")
+         check("S4 忽略規則看自己的:a 的 info/exclude 忽略殺傷力帳,b 還沒有這本、也沒忽略 → 照寫分段", len(_lsp_segs(b, "kill")) == 1, _lsp_segs(b, "kill"))
+         _lsp_commit(b, "b1")
+         with mock.patch.dict(_os_mod.environ, hook):
+             _lsp_put(b, "canary", "b2")
+         check("S2 封口看自己的索引:b1 提交過 → b2 另開新檔", len(_lsp_segs(b, "canary")) == 2, _lsp_segs(b, "canary"))
+         _lsp_commit(b, "b2")
+         _lsp_git(b, "reset", "-q", "HEAD~1")                           # b2 退回成沒暫存的檔:索引裡沒有,只剩頂端動過看得出來
+@@ -235231,20 +235240,25 @@ def t_lsplit_foreign_git_env():
+         check("S14 比兩個提交也看自己的 repo:帶著那組變數照樣點名少掉的分段", r.returncode == 1 and "少了這個分段" in r.stdout, r.stdout + r.stderr)
+         r = _lsp_cli(c, "ledger", "enable", "--repo", str(c), env=hook)
+         check("S12 啟用看自己的 repo:要提交的檔列得出來", r.returncode == 0 and "docs/.ledger/FORMAT" in r.stdout and "docs/.kill-log.jsonl" in r.stdout, r.stdout + r.stderr)
+         _lsp_commit(c, "enable")
+         _lsp_put(c, "canary", "c1")
+         _lsp_commit(c, "c1")
+         (c / ".git").rename(plain / "store")
+         _lsp_segs(c, "canary")[0].unlink()
+         r = _lsp_cli(c, "ledger", "cat", "canary", "--repo", str(c), env={"GIT_DIR": str(plain / "store"), "GIT_WORK_TREE": str(c)})
+         check("S20 專案自己就靠那組變數指到儲存庫 → 不清掉,少分段照樣擋", r.returncode == 2 and "1 個分段" in r.stderr, r.stdout + r.stderr)
++        src = Path(GRAPHCTL).read_text(encoding="utf-8")
++        zone = src[src.index("def _ledger_inherited("):src.index("# ── 分段帳到這裡")]
++        calls = [x.strip() for x in zone.splitlines() if re.search(r"_(lens_git(_dl)?|gov_ledger_ignored)\(", x)]
++        miss = [x for x in calls if "unset=_ledger_inherited(root)" not in x]
++        check("帳本區每個問 git 的地方都帶清除(少一處就是上面某一條的翻版)", len(calls) >= 5 and not miss, (len(calls), miss))
+     finally:
+         _lsp_rm(a, b, c, plain)
+ 
+ 
+ def t_lsplit_second_look():
+     """[S14][S17][S20] 第二次看修補時找到的:讀帳跟寫帳找同一個專案;舊帳在 git 裡、磁碟沒有也算缺;問不到 git 而且分段資料夾整個不在照樣擋;
+     治理帳寫不進去不說「已留痕」;拿回分段的指令不帶檔名裡的控制字元。
+     判準來源:寫帳端的 find_vault、計劃〈做法〉第 4 點「git 沒答出來時,啟用過的專案在會放行的入口也擋」、代碼審 r2 各席的重現。翻紅釘:逐條還原成 r2 審的那一版 → 各自那條紅。"""
+     import os
+     import shutil

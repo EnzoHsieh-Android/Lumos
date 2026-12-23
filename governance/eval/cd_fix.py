@@ -1,4 +1,7 @@
 import json, collections
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from autonomous_loop.run_ledger import merged
 ORDER={"clean":0,"minor":1,"major":2,"blocker":3}
 REPOS={"mOrangePos":"/Users/enzo/mOrangePos","Landmark":"/Users/enzo/backend/LandmarkMember","toolchain":"/Users/enzo/harness/lumos-toolchain"}
 def cclist(cc):
@@ -10,7 +13,7 @@ def residual(l):
 print("═══ C(修). 殘餘<1.0 之後,下一輪實際挖到什麼 ═══")
 hits=clean=0
 for name,repo in REPOS.items():
-    rows=[json.loads(l) for l in open(repo+"/docs/.canary-log.jsonl") if l.strip()]
+    rows=[json.loads(ln) for ln in merged(repo, "canary") if ln.strip()]
     loops=collections.OrderedDict()
     for r in rows:
         if r.get("loop"): loops.setdefault(r["loop"],[]).append(r)
@@ -38,7 +41,7 @@ print(f"—— 帳面「快抓完」後下一輪仍出 major+ : {hits}/{hits+cle
 print()
 print("═══ D(修). 重疊分布 ═══")
 for name,repo in REPOS.items():
-    rows=[json.loads(l) for l in open(repo+"/docs/.canary-log.jsonl") if l.strip()]
+    rows=[json.loads(ln) for ln in merged(repo, "canary") if ln.strip()]
     f1t=tot=ns=0
     for r in rows:
         cc=r.get("capture_counts")
