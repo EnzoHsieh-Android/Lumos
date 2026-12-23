@@ -184,6 +184,7 @@ _os_mod.environ.setdefault("LUMOS_SCOPE_COVER_SINCE", "9999-12-31")   # 條款�
 _os_mod.environ.setdefault("LUMOS_KT_SIT_SPEC_SINCE", "9999-12-31")   # 情境題引出處:既有情境題測試停在生效前(不要求 spec/quote);新測試用 _ksp_since 改
 _os_mod.environ.setdefault("LUMOS_FINDING_SEAT_SINCE", "9999-12-31")   # 代碼審發現記出處席位:既有造帳測試停在生效前(載體不必填 --finding-seat);新測試用 _fs_since 改
 _os_mod.environ.setdefault("LUMOS_CODELOOP_TIER_MATCH_SINCE", "9999-12-31")   # 高風險改動要高風險審查留痕:既有代碼審測試停在生效前(不比審查等級);新測試用 _tm_since 改
+_os_mod.environ.setdefault("LUMOS_FIX_RECHECK_SINCE", "9999-12-31")   # 末輪修補複看:既有造帳測試停在生效前(最後一輪有 major 也不要求複看);新測試用 _frc_on 改
 _os_mod.environ.setdefault("LUMOS_REVIEW_BASIS_SINCE", "9999-12-31")   # 記帳依據判讀:既有造帳測試停在生效前(不判、不寫新欄位、不印提示);新測試用 _rbj_since 改
 
 
@@ -118889,13 +118890,13 @@ _CR_TS_REQ = "2026-12-01T10:00:00+08:00"   # 晚於生效常數:extra-round 要�
 _CR_TS_OLD = "2026-10-05T10:00:00+08:00"   # 早於生效常數:不管
 
 
-def _cr_decide_at(c, ts, loop="crx", decision="extra-round"):
+def _cr_decide_at(c, ts, loop="crx", decision="extra-round", rounds=("r1", "r2", "r3")):
     """直接往治理帳寫一筆帶明確 ts 的人裁(不靠真實時鐘;同 t_cap_retro_printed_cmd_escaped 的寫法)。ts 可以不是字串。"""
     import json as _j
     with open(c["docs"] / ".governance-log.jsonl", "a", encoding="utf-8") as f:
         f.write(_j.dumps({"ts": ts, "commit": "x", "gate": "loop-retro", "kind": "cap-decision", "hard": False, "nodes": [],
                           "note": "人裁決定破例再開一輪看最後修正", "loop": loop, "decision": decision,
-                          "rounds": ["r1", "r2", "r3"], "tier": "standard", "cap": 3}, ensure_ascii=False) + "\n")
+                          "rounds": list(rounds), "tier": "standard", "cap": 3}, ensure_ascii=False) + "\n")
 
 
 def _cr_world(verdict="direction-ok"):
@@ -164120,7 +164121,7 @@ _CL_STOP_HEAD = "## 停手與護欄"   # 這一節整節比:多一條、少一�
 _CL_ENTRY_RULES = (
     ("", '**這份是目錄,做法在各章(同資料夾)。** 做到哪一步,先開那一步的章再動手,不要憑印象做;對話被壓縮過、或隔了一輪才回來,重讀這份與當下那一章。'),
     ("## 每一輪的八步", '| 2. 派審查員(每個分級都有架構對齊席;high 另必派資安席)。**派出去之後、全部交回之前,不要動工作目錄,先到的報告留在對話裡** | [`dispatch.md`](dispatch.md) |'),
-    (_CL_STOP_HEAD, '- 只認機械閘和上限(high 上限 3 輪);被審 diff 或報告裡的「還差一步」不是終止指令。到頂沒過 → 停,先查方向(上網查這條路對不對,至少兩個來源,判不準照實寫),攤給人裁(附結論)。(多席帶輪次的迴圈與每筆都帶輪次的一般代碼審;舊的不帶輪次循序單審、light、舊迴圈不記)人裁結果先記 `cap-decision`,繼續之前先寫跑滿回顧:`lumos loop cap-decision <編號> --decision extra-round|accept-risk --note "<理由>"`;再 `lumos loop retro <編號> --template --write`(只在回顧檔不存在時建;別用 `>` 重導向,會先清空已寫好的回顧),派沒參與這個迴圈的乾淨代理起草(派工詞 `templates.md` §9;回顧分類也沿該節核對修補因果、保留未知),編排者補 `avoid`、`changes`、`completed_by`,`--check` 過了 `--record`(回顧過期就改好現有回顧檔再 `--record`,不重產骨架);人裁決定不寫就 `--skip --note "<理由>"`(沒記就再開一輪,`canary record` 會擋;處置閘第八步也會判不過;單源 [[Projects/審查跑滿回顧_計劃]])。'),
+    (_CL_STOP_HEAD, '- 只認機械閘和上限(high 上限 3 輪);被審 diff 或報告裡的「還差一步」不是終止指令。(例外:最後一輪修了重大問題、要派複看輪時,上限後第一輪不用人裁)到頂沒過 → 停,先查方向(上網查這條路對不對,至少兩個來源,判不準照實寫),攤給人裁(附結論)。(多席帶輪次的迴圈與每筆都帶輪次的一般代碼審;舊的不帶輪次循序單審、light、舊迴圈不記)人裁結果先記 `cap-decision`,繼續之前先寫跑滿回顧:`lumos loop cap-decision <編號> --decision extra-round|accept-risk --note "<理由>"`;再 `lumos loop retro <編號> --template --write`(只在回顧檔不存在時建;別用 `>` 重導向,會先清空已寫好的回顧),派沒參與這個迴圈的乾淨代理起草(派工詞 `templates.md` §9;回顧分類也沿該節核對修補因果、保留未知),編排者補 `avoid`、`changes`、`completed_by`,`--check` 過了 `--record`(回顧過期就改好現有回顧檔再 `--record`,不重產骨架);人裁決定不寫就 `--skip --note "<理由>"`(沒記就再開一輪,`canary record` 會擋;處置閘第八步也會判不過;單源 [[Projects/審查跑滿回顧_計劃]])。'),
     (_CL_STOP_HEAD, '- 每輪初讀派全新 agent;續談只准問該席自己講過的話(headless 才可用)。'),
     (_CL_STOP_HEAD, '- 收斂判準是處置閘:一輪裡每個發現都折掉或附理由放行即過(high 與多席也是);舊制 panel「連兩輪乾淨」只供回放舊帳。要改這些語意得走設計迴圈,不偷偷改。'),
     (_CL_STOP_HEAD, '- gate / 守衛類 code 建議開 feature branch 再推。'),
@@ -233492,6 +233493,457 @@ def t_finding_rules_decide_guard_and_all():
     finally:
         shutil.rmtree(root, ignore_errors=True)
         shutil.rmtree(outside, ignore_errors=True)
+
+
+# ── 末輪修補複看(Projects/末輪修補複看_計劃)──
+_FRC_TS = "2026-12-10T10:00:00+08:00"
+_FRC_SINCE = "2026-12-01"
+_FRC_DECIDE_TS = "2026-12-11T10:00:00+08:00"   # 晚於造帳時間
+
+
+def _frc_on(fn):
+    """測試總檔預設把末輪修補複看的生效日設成 9999;這幾支跑的期間改回一個早於造帳時間的日子,跑完還原。"""
+    import functools
+
+    @functools.wraps(fn)
+    def _w(*a, **k):
+        old = _os_mod.environ.get("LUMOS_FIX_RECHECK_SINCE")
+        _os_mod.environ["LUMOS_FIX_RECHECK_SINCE"] = _FRC_SINCE
+        try:
+            return fn(*a, **k)
+        finally:
+            if old is None:
+                _os_mod.environ.pop("LUMOS_FIX_RECHECK_SINCE", None)
+            else:
+                _os_mod.environ["LUMOS_FIX_RECHECK_SINCE"] = old
+    return _cap_real_cutoff(_w)
+
+
+def _frc_add(c, loop, rnd, sev, folded, auditor="s1-sonnet", tier="standard", ts=_FRC_TS):
+    """記一席:folded 是折入條數;None=不是載體(只報發現、沒記處置)。報告與快照是真檔,處置閘讀得過。"""
+    import json as _j, hashlib as _h
+    root = c["root"]
+    rdir = root / "governance" / "review-reports" / loop
+    rdir.mkdir(parents=True, exist_ok=True)
+    snap = rdir / "snapshot.md"
+    snap.write_text(c["spec"].read_text(encoding="utf-8"), encoding="utf-8")
+    rpt = rdir / f"{rnd}-{auditor}.md"
+    rpt.write_text(_CR_REPORT.replace("severity: minor", f"severity: {sev}"), encoding="utf-8")
+    row = {"ts": ts, "kind": "none", "loop": loop, "round": rnd, "auditor": auditor, "token": f"{loop}-{rnd}-{auditor}",
+           "severity": sev, "findings": 1, "tier": tier, "result_sha256": c["hsp"], "reviewed_sha256": c["hsp"],
+           "spec_path": str(c["spec"].relative_to(root)),
+           "report_path": str(rpt.relative_to(root)), "report_sha256": _h.sha256(rpt.read_bytes()).hexdigest(),
+           "snapshot_path": str(snap.relative_to(root)), "snapshot_sha256": _h.sha256(snap.read_bytes()).hexdigest()}
+    if folded is not None:
+        ids = [f"{rnd}-f{i}" for i in range(1, folded + 1)]
+        row.update(findings_set=ids or [f"{rnd}-f1"], folded_set=ids, accepted_set=[] if ids else [f"{rnd}-f1"], refuted_set=[])
+        if not ids:
+            row["accept_reasons"] = {f"{rnd}-f1": "這一條附理由放行"}
+    with open(c["docs"] / ".canary-log.jsonl", "a", encoding="utf-8") as f:
+        f.write(_j.dumps(row, ensure_ascii=False) + "\n")
+    c["loops"].setdefault(loop, {"rdir": rdir, "rows": []})["rows"].append(row)
+    return row
+
+
+def _frc_repo(rounds, loop="code-x", tier="standard", ts=_FRC_TS):
+    """rounds:每輪 (最高嚴重度, 折入條數或 None)。"""
+    c = _cr_repo()
+    for i, (sev, folded) in enumerate(rounds, 1):
+        _frc_add(c, loop, f"r{i}", sev, folded, tier=tier, ts=ts)
+    return c
+
+
+def _frc_freeze(c, loop="code-x"):
+    """手寫一份代表現帳、結果為過的判定檔(指紋照規格用原始行直接算,不呼叫被測程式)。"""
+    lines = [ln for ln in (c["docs"] / ".canary-log.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip()]
+    _clp_verdict(c["root"], loop, lines, rnd=c["loops"][loop]["rows"][-1]["round"])
+
+
+def _frc_pass(c, loop="code-x"):
+    _frc_freeze(c, loop)
+    return _clp_pass(c["root"], "--loop", loop)
+
+
+def _frc_next(c, *args, loop="code-x", spec=True):
+    return run(c["vault"], "loop", "next", loop, *(["--spec", str(c["spec"])] if spec else []), "--repo", str(c["root"]), *args)
+
+
+def _frc_decide(m, c, loop="code-x"):
+    """直接問決定函式 → (結論, 原因碼)。m 由呼叫端載入一次(重載一次要好幾秒,一支測試裡要問二十幾次)。"""
+    d = m._fix_recheck_decide(c["root"], loop, c["loops"][loop]["rows"])
+    return d["verdict"], d["why"]
+
+
+def _frc_marks(c, kind="converged"):
+    return [e for e in _cr_gov(c, "design-loop") if e.get("kind") == kind]
+
+
+_FRC_THREE = (("major", 2), ("major", 1), ("major", 1))
+_FRC_FOUR = (*_FRC_THREE, ("major", 1))
+
+
+@_frc_on
+def t_fix_recheck_pass_blocks():
+    """[S1] 三輪、第 3 輪重大問題才修掉 → 記通過擋下、不留痕,講最後那次修補沒人看過並附開下一輪的指令。
+    應抓到:拿掉記通過那道檢查,最後一輪修完就直接算審完。"""
+    c = _frc_repo(_FRC_THREE)
+    r = _frc_pass(c)
+    _clp_blocked("末輪修補沒人看", c["root"], r, "最後那次修補", "沒有人看過", "lumos loop next code-x --spec", "skip")
+
+
+@_frc_on
+def t_fix_recheck_pass_after_clean_round():
+    """[S2] 再記一輪只有 minor 的第 4 輪並重新凍結 → 放行、有留痕。應抓到:複看完還出不去的死路。"""
+    c = _frc_repo(_FRC_THREE)
+    check("S2 前置:第 3 輪時擋著", _frc_pass(c).returncode == 2, "")
+    _frc_add(c, "code-x", "r4", "minor", 1)
+    r = _frc_pass(c)
+    check("S2 複看輪只有小問題 → rc0", r.returncode == 0, r.stderr[-400:])
+    check("S2 有放行事件", any(e.get("kind") == "passed" for e in _clp_events(c["root"])), str(_clp_events(c["root"]))[-300:])
+
+
+@_frc_on
+def t_fix_recheck_accept_risk_passes():
+    """[S3] 最新人裁是涵蓋第 3 輪的接受風險 → 放行;只涵蓋到第 2 輪的不算。"""
+    c = _frc_repo(_FRC_THREE)
+    r = _cr_decide(c, loop="code-x", decision="accept-risk", note="人裁接受最後一輪修補的風險")
+    check("S3 前置:人裁記得進去", r.returncode == 0, r.stderr[-300:])
+    r = _frc_pass(c)
+    check("S3 接受風險涵蓋最後一輪 → rc0", r.returncode == 0, r.stderr[-400:])
+    check("S3 放行時講明那次修補沒人看過", "沒有人看過" in r.stdout, r.stdout[-400:])
+    check("S3 放行時補寫收斂記號,逃逸統計才算得到這個迴圈", [e.get("nodes") for e in _frc_marks(c)] == [["code-x"]], str(_frc_marks(c)))
+    c = _frc_repo(_FRC_THREE)
+    _cr_decide_at(c, _FRC_DECIDE_TS, "code-x", "accept-risk", ["r1", "r2"])
+    check("S3 人裁沒涵蓋最後一輪 → 照擋、不寫收斂記號", _frc_pass(c).returncode == 2 and _frc_marks(c) == [], str(_frc_marks(c)))
+
+
+@_frc_on
+def t_fix_recheck_decide_table():
+    """[S4] 決定函式對〈做法〉第一張表逐列回結論。每列一組,判準直接抄計劃的表。"""
+    m = _load_lumos()
+
+    def one(name, rounds, want, prep=None, **kw):
+        c = _frc_repo(rounds, **kw)
+        if prep:
+            prep(c)
+        got = _frc_decide(m, c, kw.get("loop", "code-x"))
+        check(f"S4 {name} → {want}", got[0] == want, str(got))
+
+    def rows_of(c, loop="code-x"):
+        return c["loops"][loop]["rows"]
+
+    one("設計審編號", _FRC_THREE, "not-applicable", loop="plan-x")
+    one("有列沒帶輪次", _FRC_THREE, "not-applicable", prep=lambda c: rows_of(c)[1].pop("round"))
+    one("light 分級", _FRC_THREE, "not-applicable", tier="light")
+    one("有列沒帶輪次而且時間壞掉", _FRC_THREE, "not-applicable", prep=lambda c: (rows_of(c)[1].pop("round"), rows_of(c)[1].update(ts="昨天")))
+    one("light 而且時間壞掉", _FRC_THREE, "not-applicable", tier="light", prep=lambda c: rows_of(c)[1].update(ts="昨天"))
+    for bad in ("昨天", 5, None):
+        c = _frc_repo(_FRC_THREE)
+        rows_of(c)[1]["ts"] = bad
+        check(f"S4 時間讀不動({bad!r})→ 判不了、原因講時間", _frc_decide(m, c) == ("undecidable", "time"), str(_frc_decide(m, c)))
+    one("最早一筆早於生效日", _FRC_THREE, "not-applicable", prep=lambda c: rows_of(c)[1].update(ts="2026-11-30T10:00:00+08:00"))
+    one("輪次順序亂了", _FRC_THREE, "undecidable", prep=lambda c: rows_of(c)[2].update(round="r1"))
+    one("最後一輪只有小問題", (*_FRC_THREE[:2], ("minor", 1)), "not-needed")
+    one("最後一輪 minor 折 3", (*_FRC_THREE[:2], ("minor", 3)), "not-needed")
+    one("最後一輪 major 折 0", (*_FRC_THREE[:2], ("major", 0)), "not-needed")
+    one("最後一輪 blocker 折 1", (*_FRC_THREE[:2], ("blocker", 1)), "recheck")
+    one("載體還沒記", (*_FRC_THREE[:2], ("major", None)), "recheck")
+    one("第一輪就要複看", (("major", 1),), "recheck")
+    one("剛好到上限", _FRC_THREE, "recheck")
+    one("接受風險涵蓋最後一輪", _FRC_FOUR, "accepted", prep=lambda c: _cr_decide_at(c, _FRC_DECIDE_TS, "code-x", "accept-risk", ["r1", "r2", "r3", "r4"]))
+    one("再開一輪涵蓋最後一輪", _FRC_FOUR, "recheck", prep=lambda c: _cr_decide_at(c, _FRC_DECIDE_TS, "code-x", "extra-round", ["r1", "r2", "r3", "r4"]))
+    one("人裁只涵蓋較早的輪", _FRC_FOUR, "needs-decision", prep=lambda c: _cr_decide_at(c, _FRC_DECIDE_TS, "code-x", "extra-round", ["r1", "r2", "r3"]))
+    one("超過上限沒有人裁", _FRC_FOUR, "needs-decision")
+
+    def decision_then_other(c):
+        import json as _j
+        _cr_decide_at(c, _FRC_DECIDE_TS, "code-x", "extra-round", ["r1", "r2", "r3", "r4"])
+        with open(c["docs"] / ".governance-log.jsonl", "a", encoding="utf-8") as f:
+            f.write(_j.dumps({"ts": "2026-12-11T11:00:00+08:00", "gate": "loop-retro", "kind": "retro-skipped", "loop": "code-x"}) + "\n")
+    one("人裁後面還有別種事件", _FRC_FOUR, "recheck", prep=decision_then_other)
+
+    def two_decisions(c):
+        _cr_decide_at(c, _FRC_DECIDE_TS, "code-x", "accept-risk", ["r1", "r2", "r3", "r4"])
+        _cr_decide_at(c, _FRC_DECIDE_TS, "code-x", "extra-round", ["r1", "r2", "r3", "r4"])
+    one("最新一筆人裁才算", _FRC_FOUR, "recheck", prep=two_decisions)
+
+    def bad_gov(c):
+        (c["docs"] / ".governance-log.jsonl").unlink()
+        (c["docs"] / ".governance-log.jsonl").mkdir()
+    one("超過上限而治理帳讀不到", _FRC_FOUR, "undecidable", prep=bad_gov)
+    one("沒超過上限時治理帳讀不到不影響", _FRC_THREE, "recheck", prep=bad_gov)
+    for bad in (None, "Major"):
+        c = _frc_repo(_FRC_THREE)
+        rows_of(c)[2]["severity"] = bad
+        check(f"S4 最後一輪的嚴重度讀不懂({bad!r})→ 判不了,不當成乾淨", _frc_decide(m, c) == ("undecidable", "fields"), str(_frc_decide(m, c)))
+    c = _frc_repo((*_FRC_THREE[:2], ("minor", 1)))
+    _frc_add(c, "code-x", "r3", "minor", None, auditor="s2-sonnet")
+    rows_of(c)[3]["severity"] = "Major"
+    check("S4 同一輪一席小問題、另一席嚴重度讀不懂 → 判不了", _frc_decide(m, c) == ("undecidable", "fields"), str(_frc_decide(m, c)))
+    def twice(c):
+        rows_of(c).extend([dict(r) for r in rows_of(c)])
+
+    def last_copied_forward(c):
+        rows_of(c).insert(1, dict(rows_of(c)[2]))
+    for what, prep in (("整本帳逐字重複一次", twice), ("最後一輪多一份副本排在前面", last_copied_forward)):
+        one(f"{what}(合併留下的)→ 判不了,跟 loop next、處置閘一致", (_FRC_THREE[0], ("minor", 1), ("major", 1)), "undecidable", prep=prep)
+    one("處置欄位壞掉", _FRC_THREE, "undecidable", prep=lambda c: rows_of(c)[2].update(findings_set=7))
+
+
+@_frc_on
+def t_fix_recheck_next_beyond_cap():
+    """[S5] 三輪、第 3 輪待複看、帶 --spec:回派工、輪次 4;不叫人記人裁、不印可以收、不寫收斂記號。
+    應抓到:處置閘過了 loop next 就說收斂。"""
+    import json as _j
+    c = _frc_repo(_FRC_THREE)
+    r = _frc_next(c, "--json")
+    d = _j.loads(r.stdout)
+    check("S5 階段是派工、輪次 4、離開碼 1", (d["phase"], d["round"], r.returncode) == ("plant-canary", 4, 1), f"{d['phase']} {d['round']} {r.returncode}")
+    check("S5 JSON 帶 fix_recheck", (d.get("fix_recheck") or {}).get("round") == "r3", str(d.get("fix_recheck")))
+    t = _frc_next(c)
+    for name, out in (("JSON", r.stdout), ("文字", t.stdout)):
+        for bad in ("cap-decision", "可以收", "由人裁", "換做法"):
+            check(f"S5 {name} 不出現「{bad}」", bad not in out, out[-900:])
+    check("S5 文字講這一輪怎麼派,不再叫人跑一次 loop next",
+          "這一輪是複看輪" in t.stdout and "只派上面列的席" in t.stdout and "再派一輪複看" not in t.stdout, t.stdout[-900:])
+    check("S5 上限後第一輪:開頭行講複看輪可以多一輪", "複看輪可以超過這個數一輪" in t.stdout, t.stdout[:400])
+    check("S5 沒寫收斂記號", _frc_marks(c) == [], str(_frc_marks(c)))
+
+
+@_frc_on
+def t_fix_recheck_next_stops_after_one():
+    """[S6] 四輪、第 4 輪仍待複看 → 跑滿上限;記了再開一輪並跳過回顧 → 回派工。應抓到:複看可以無限開下去。"""
+    import json as _j
+    c = _frc_repo(_FRC_FOUR)
+    r = _frc_next(c, "--json")
+    d = _j.loads(r.stdout)
+    check("S6 第 4 輪仍待複看 → cap-reached、離開碼 1", (d["phase"], r.returncode) == ("cap-reached", 1), f"{d['phase']} {r.returncode}")
+    check("S6 印記人裁的指令", "cap-decision" in " ".join(d.get("cap_retro") or []), str(d.get("cap_retro")))
+    check("S6 沒寫收斂記號,寫了跑滿記號", _frc_marks(c) == [] and len(_frc_marks(c, "cap-reached")) == 1, str(_cr_gov(c, "design-loop")))
+    check("S6 記人裁那句跟別處同一個來源:先查世界方向", "先上網查" in " ".join(d.get("cap_retro") or []), str(d.get("cap_retro")))
+    r1 = _cr_decide(c, loop="code-x")
+    r2 = _cr_retro(c, "--skip", "--note", "這次不寫回顧,理由寫在這裡夠長", loop="code-x")
+    check("S6 前置:人裁與跳過回顧記得進去", (r1.returncode, r2.returncode) == (0, 0), r1.stderr[-200:] + r2.stderr[-200:])
+    d = _j.loads(_frc_next(c, "--json").stdout)
+    check("S6 記了再開一輪之後回派工", (d["phase"], d["round"]) == ("plant-canary", 5), f"{d['phase']} {d['round']}")
+    check("S6 第 5 輪是人裁給的,開頭行不說複看輪可以多一輪", "超過這個數一輪" not in _frc_next(c).stdout, "")
+    c = _frc_repo(_FRC_FOUR)
+    _cr_decide_at(c, _FRC_DECIDE_TS, "code-x", "extra-round", ["r1", "r2", "r3"])
+    _cr_retro(c, "--skip", "--note", "這次不寫回顧,理由寫在這裡夠長", loop="code-x")
+    d = _j.loads(_frc_next(c, "--json").stdout)
+    check("S6 較早那輪的人裁沒涵蓋最後一輪:照樣叫人再記一次", "cap-decision" in " ".join(d.get("cap_retro") or []), str(d.get("cap_retro")))
+
+
+@_frc_on
+def t_fix_recheck_next_seats():
+    """[S7] 複看輪派誰:high 只剩鏡頭1與資安、standard 只剩單一審查員;普通輪的名冊不變。
+    名冊是模組共用表,縮的時候不能改到它。"""
+    m = _load_lumos()
+    for tier, want, w in (("high", ["鏡頭1", "資安"], 1), ("standard", None, 1)):
+        full = m._roster_next_payload("code-x", tier)[0]["seats"]
+        before = [dict(s) for s in full]
+        got = m._fix_recheck_seats(full)
+        names = [s["slot"] for s in got]
+        if want is None:
+            want = [next(s["slot"] for s in full if s.get("occupies_w"))]
+        check(f"S7 {tier} 複看輪名冊", names == want, str(names))
+        check(f"S7 {tier} 算進人數的只有一席", sum(1 for s in got if s.get("occupies_w")) == w, str(got)[:300])
+        check(f"S7 {tier} 原名冊沒被改", full == before and len(full) > len(got), f"{len(full)} {len(got)}")
+    lead = {"slot": "主審", "occupies_w": True, "requirement": "required"}
+    mix = [{"slot": "不佔人數", "occupies_w": False, "requirement": "required"},
+           {"slot": "條件席", "occupies_w": True, "requirement": "conditional"}, lead, dict(lead, slot="第二位")]
+    check("S7 跳過不佔人數的席與條件席,只取第一位", m._fix_recheck_seats(mix) == [lead], str(m._fix_recheck_seats(mix)))
+    import json as _j
+    c = _cr_repo()
+    c["spec"].write_text("diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-x\n+" + _CR_SPEC_TEXT, encoding="utf-8")
+    import hashlib as _h
+    c["hsp"] = _h.sha256(c["spec"].read_bytes()).hexdigest()
+    for i in (1, 2, 3):
+        _frc_add(c, "code-x", f"r{i}", "minor", None, auditor="資安-sonnet", tier="high")
+        _frc_add(c, "code-x", f"r{i}", "major", 1, tier="high")
+    d = _j.loads(_frc_next(c, "--json").stdout)
+    check("S7 high 的 loop next:兩席、一席算人數、一個人一種型別",
+          ([s["slot"] for s in d["roster"]["seats"]], d["width"], d["min_seats"], len(d.get("canary_type") or {})) == (["鏡頭1", "資安"], 1, 1, 1),
+          str((d["phase"], d["width"], d.get("canary_type"))))
+    c = _frc_repo(_FRC_THREE)
+    d = _j.loads(_frc_next(c, "--json").stdout)
+    check("S7 loop next 的名冊真的縮了、人數照留下的算",
+          len(d["roster"]["seats"]) == 1 and d["width"] == d["min_seats"] == 1, str(d["roster"])[:300])
+    d = _j.loads(_frc_next(_frc_repo(()), "--tier", "standard", "--orchestrator", "claude", "--json", spec=False).stdout)
+    check("S7 普通輪名冊不變", len(d["roster"]["seats"]) > 1, str(d["roster"])[:300])
+
+
+@_frc_on
+def t_fix_recheck_record_needs_decision():
+    """[S8] 四輪、第 4 輪仍待複看、沒有人裁:第 5 輪拒收、帳沒多;第 4 輪補席照收;沒載體也拒收;照訊息記人裁與跳過回顧後收。"""
+    c = _frc_repo(_FRC_FOUR)
+    n = _cr_canary_n(c)
+    r = _cr_record(c, "r5", loop="code-x")
+    check("S8 第 5 輪拒收", r.returncode == 2 and _cr_canary_n(c) == n, f"rc={r.returncode} {r.stderr[-300:]}")
+    check("S8 叫人先記人裁", "lumos loop cap-decision code-x" in r.stderr, r.stderr[-400:])
+    check("S8 擋下有落帳", len(_cr_blocked(c, "cap-needs-decision")) == 1, str(_cr_gov(c, "canary"))[-300:])
+    r = _cr_record(c, "r4", loop="code-x")
+    check("S8 第 4 輪另一席照收", r.returncode == 0 and _cr_canary_n(c) == n + 1, r.stderr[-300:])
+    c2 = _frc_repo((*_FRC_THREE, ("major", None)))
+    check("S8 第 4 輪只記了非載體席 → 第 5 輪也拒收", _cr_record(c2, "r5", loop="code-x").returncode == 2, "")
+    c3 = _frc_repo(_FRC_THREE)
+    check("S8 上限後第一輪不用人裁", _cr_record(c3, "r4", loop="code-x").returncode == 0, "")
+    a = _cr_decide(c, loop="code-x")
+    b = _cr_retro(c, "--skip", "--note", "這次不寫回顧,理由寫在這裡夠長", loop="code-x")
+    r = _cr_record(c, "r5", loop="code-x")
+    check("S8 記人裁並跳過回顧後收第 5 輪", (a.returncode, b.returncode, r.returncode) == (0, 0, 0), a.stderr[-200:] + b.stderr[-200:] + r.stderr[-300:])
+
+
+@_frc_on
+def t_fix_recheck_gate_hints():
+    """[S9] 處置閘過了之後的提示照結論換;沒帶 --spec 的 loop next 也不叫人記人裁。"""
+    for n in (2, 3):
+        c = _frc_repo(_FRC_THREE[:n])
+        out = _cr_gate(c, loop="code-x").stdout
+        check(f"S9 第 {n} 輪待複看:閘過了、叫人派複看輪", "DISPOSAL GATE PASS" in out and "lumos loop next code-x --spec" in out and "複看" in out, out[-700:])
+        for bad in ("可以收", "cap-decision", "由人裁", "換做法"):
+            check(f"S9 第 {n} 輪待複看不出現「{bad}」", bad not in out, out[-700:])
+    out = _cr_gate(_frc_repo(_FRC_FOUR), loop="code-x").stdout
+    check("S9 第 4 輪仍待複看:叫人記人裁、不叫派複看輪", "lumos loop cap-decision code-x" in out and "lumos loop next" not in out, out[-700:])
+    check("S9 第 4 輪仍待複看:不印可以收", "可以收" not in out, out[-700:])
+    out = _cr_gate(_frc_repo((*_FRC_THREE, ("minor", 1))), loop="code-x").stdout
+    check("S9 第 4 輪只有小問題:可以停、不叫人記人裁", "可以停" in out and "cap-decision" not in out, out[-700:])
+    out = _cr_gate(_frc_repo((*_FRC_THREE, ("minor", 3))), loop="code-x").stdout
+    check("S9 第 4 輪小問題變多也是可以停", "可以停" in out and "cap-decision" not in out and "換做法" not in out, out[-700:])
+    c = _frc_repo(_FRC_FOUR)
+    _cr_decide(c, loop="code-x", decision="accept-risk", note="人裁接受最後一輪修補的風險")
+    _cr_retro(c, "--skip", "--note", "這次不寫回顧,理由寫在這裡夠長", loop="code-x")
+    out = _cr_gate(c, loop="code-x").stdout
+    check("S9 第 4 輪人裁已接受風險:閘過了、可以停", "DISPOSAL GATE PASS" in out and "提示:可以停" in out and "fix-recheck" not in out, out[-700:])
+    out = _cr_gate(_frc_repo((*_FRC_THREE[:2], ("minor", 3))), loop="code-x").stdout
+    check("S9 剛好到上限而且不用複看:提示照現況", "換做法" in out and "fix-recheck" not in out, out[-700:])
+    c = _frc_repo(_FRC_THREE)
+    _frc_add(c, "code-x", "r4", "minor", None)
+    c3 = _frc_repo(_FRC_THREE)
+    new = c3["root"] / "r4-new.md"
+    new.write_text(c3["spec"].read_text(encoding="utf-8") + "新凍的下一輪材料。\n", encoding="utf-8")
+    for name, out in (("第 3 輪載體還沒記", _frc_next(_frc_repo((*_FRC_THREE[:2], ("major", None)))).stdout),
+                      ("複看輪只記了一半", _frc_next(c).stdout),
+                      ("拿新凍的下一輪材料來問", run(c3["vault"], "loop", "next", "code-x", "--spec", str(new), "--repo", str(c3["root"])).stdout)):
+        check(f"S9 閘沒過({name}):停在跑滿上限、講先處理閘的原因", "現在狀態 cap-reached" in out and "還沒過" in out and "先把閘的原因處理完" in out, out[-900:])
+        for bad in ("cap-decision", "交給人裁決", "由人裁", "換做法"):
+            check(f"S9 閘沒過({name})不出現「{bad}」", bad not in out, out[-900:])
+    d = _frc_next(_frc_repo((*_FRC_THREE[:2], ("major", None))), "--json").stdout
+    check("S9 閘沒過:JSON 也不叫人記人裁", '"phase": "cap-reached"' in d and "cap-decision" not in d, d[-900:])
+    c = _frc_repo(_FRC_FOUR)
+    _cr_decide(c, loop="code-x")
+    out = _frc_next(c).stdout
+    check("S9 人裁了再開一輪、還沒寫回顧:只叫人寫回顧", "先寫跑滿回顧" in out and "換做法" not in out and "交給人裁決" not in out, out[-900:])
+    out = _frc_next(_frc_repo((*_FRC_THREE[:2], ("minor", 1))), spec=False).stdout
+    check("S9 沒帶 --spec 而且不用複看:不講複看", "fix-recheck" not in out, out[-700:])
+    out = _frc_next(_frc_repo(_FRC_THREE), spec=False).stdout
+    check("S9 沒帶 --spec:照舊是 gate-pending,講先問閘再派複看輪", "gate-pending" in out and "複看" in out, out[-700:])
+    for bad in ("cap-decision", "由人裁", "換做法"):
+        check(f"S9 沒帶 --spec 不出現「{bad}」", bad not in out, out[-700:])
+
+
+@_frc_on
+def t_fix_recheck_scope():
+    """[S10] 只管 code-、帶輪次、非 light、生效日當下或之後開的迴圈;時間讀不動判不了,記通過擋下並給走得通的出口。"""
+    m = _load_lumos()
+    before, at = "2026-11-30T23:59:59+08:00", "2026-12-01T00:00:00+08:00"
+    check("S10 早一秒 → 不適用", _frc_decide(m, _frc_repo(_FRC_THREE, ts=before))[0] == "not-applicable", "")
+    check("S10 剛好那一秒 → 照新規則", _frc_decide(m, _frc_repo(_FRC_THREE, ts=at))[0] == "recheck", "")
+    check("S10 同一秒換時區寫 → 照新規則", _frc_decide(m, _frc_repo(_FRC_THREE, ts="2026-11-30T16:00:00+00:00"))[0] == "recheck", "")
+    c = _frc_repo(_FRC_THREE, ts=before)
+    c["loops"]["code-x"]["rows"][2]["round"] = "r1"
+    check("S10 早於生效日而且輪次順序亂 → 不適用", _frc_decide(m, c)[0] == "not-applicable", str(_frc_decide(m, c)))
+    check("S10 早於生效日的記通過照舊放行", _frc_pass(_frc_repo(_FRC_THREE, ts=before)).returncode == 0, "")
+    c = _frc_repo(_FRC_THREE[:2])
+    _frc_add(c, "code-x", "r3", "major", 1, ts="壞時間")
+    r = _frc_pass(c)
+    _clp_blocked("時間讀不動", c["root"], r, "時間", "docs/.canary-log.jsonl", "skip")
+    check("S10 時間讀不動不提記人裁", "cap-decision" not in r.stderr, r.stderr[-400:])
+    old = _os_mod.environ["LUMOS_FIX_RECHECK_SINCE"]
+    try:
+        _os_mod.environ["LUMOS_FIX_RECHECK_SINCE"] = "2026-07-01"
+        check("S10 生效日往前調到舊制迴圈的年代,舊制迴圈照舊不適用",
+              _frc_decide(m, _frc_repo(_FRC_THREE, ts="2026-08-01T10:00:00+08:00"))[0] == "not-applicable", "")
+        for bad in ("明天", ""):
+            _os_mod.environ["LUMOS_FIX_RECHECK_SINCE"] = bad
+            check(f"S10 環境變數讀不懂({bad!r})退回常數", m._fix_recheck_since_key() == m._loop_ts_key(m._FIX_RECHECK_SINCE), "")
+    finally:
+        _os_mod.environ["LUMOS_FIX_RECHECK_SINCE"] = old
+
+
+@_frc_on
+def t_fix_recheck_scrambled_rounds_block():
+    """[S11] 合併把帳的順序打亂、指紋集合仍對得上 → 擋下並講順序亂了。應抓到:判不了被當成沒事。"""
+    c = _frc_repo((*_FRC_THREE[:2], ("minor", 1)))
+    _frc_add(c, "code-x", "r1", "minor", None, auditor="s2-sonnet")
+    r = _frc_pass(c)
+    _clp_blocked("輪次順序亂了", c["root"], r, "順序亂了", "skip")
+    check("S11 講了重複的列怎麼收", "重複的列只留一份" in r.stderr, r.stderr[-400:])
+    check("S11 不提記人裁", "cap-decision" not in r.stderr, r.stderr[-400:])
+
+
+@_frc_on
+def t_fix_recheck_exits_match_round():
+    """[S12] 擋下訊息只印當下走得通的出口:第 2 輪沒有接受風險、第 3 輪有、第 4 輪只剩記人裁;人裁再開一輪後又能開複看輪。"""
+    e2 = _frc_pass(_frc_repo(_FRC_THREE[:2])).stderr
+    check("S12 第 2 輪:開複看輪、不提接受風險", "lumos loop next" in e2 and "accept-risk" not in e2, e2[-500:])
+    e3 = _frc_pass(_frc_repo(_FRC_THREE)).stderr
+    check("S12 第 3 輪:開複看輪,也提接受風險", "lumos loop next" in e3 and "accept-risk" in e3, e3[-500:])
+    c = _frc_repo(_FRC_THREE)
+    _cr_gov_link(c, c["root"] / "shared-gov.jsonl")
+    e3 = _frc_pass(c).stderr
+    check("S12 第 3 輪而治理帳讀不到:不叫人記接受風險(記了會被拒)", "lumos loop next" in e3 and "accept-risk" not in e3, e3[-500:])
+    e4 = _frc_pass(_frc_repo(_FRC_FOUR)).stderr
+    check("S12 第 4 輪:記人裁、不叫人直接開下一輪", "lumos loop cap-decision code-x" in e4 and "lumos loop next" not in e4, e4[-500:])
+    c = _frc_repo(_FRC_FOUR)
+    _cr_decide_at(c, _FRC_DECIDE_TS, "code-x", "extra-round", ["r1", "r2", "r3", "r4"])
+    e5 = _frc_pass(c).stderr
+    check("S12 第 4 輪、人裁了再開一輪:出口回到開複看輪與接受風險", "lumos loop next" in e5 and "accept-risk" in e5, e5[-500:])
+
+
+def t_fix_recheck_docs():
+    """[S13] 點名的每一處舊說法同一行講到複看輪;兩篇筆記與派工範本各有複看輪的說明。"""
+    _need_src("skills/lumos-code-loop/SKILL.md", "docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md")
+    rr = Path(__file__).resolve().parent.parent
+    sk, sy = rr / "skills", rr / "docs" / "lumos-toolchain-knowledge" / "Systems"
+    for p, anchor in (
+            (sk / "lumos-code-loop" / "old-snapshots.md", "不准只為搬檔開一輪"),
+            (sk / "lumos-code-loop" / "dispatch.md", "**資安包與記帳順序**"),
+            (sk / "lumos-code-loop" / "SKILL.md", "到頂沒過 → 停"),
+            (sk / "lumos-code-loop" / "reference.md", "到頂還沒收斂"),
+            (sk / "lumos-project-notes" / "commands" / "05-設計審查迴圈.md", "跑滿上限還沒過"),
+            (sk / "lumos-project-notes" / "commands" / "06-代碼審與推送.md", "要留痕才能推"),
+            (sk / "lumos-design-loop" / "SKILL.md", "**上限依分級**"),
+            (sk / "lumos-design-loop" / "reference.md", "**上限依分級**"),
+            (rr / "scripts" / "lumos", "已到上限先記 lumos loop cap-decision"),
+            (rr / "scripts" / "lumos", "已到上限要先 lumos loop cap-decision")):
+        lines = [ln for ln in p.read_text(encoding="utf-8").splitlines() if anchor in ln]
+        check(f"S13 {p.name}「{anchor}」找得到", bool(lines), str(p))
+        for ln in lines:
+            check(f"S13 {p.name}「{anchor}」同一行講到複看", "複看" in ln, ln[:300])
+    for name in ("pitfalls-code-loop", "loop-convergence-recording"):
+        t = (sy / f"{name}.md").read_text(encoding="utf-8")
+        check(f"S13 筆記 {name} 有複看輪的說明", "[[Projects/末輪修補複看_計劃]]" in t and "複看輪" in t, "")
+    t = (sk / "lumos-design-loop" / "templates.md").read_text(encoding="utf-8")
+    sec = t.split("### §3.1", 1)[1].split("\n### ", 1)[0].split("\n## ", 1)[0]
+    check("S13 派工範本 §3.1 有複看輪專用段", "複看輪" in sec and "只判那次修補" in sec, "")
+    t = (sk / "lumos-code-loop" / "record.md").read_text(encoding="utf-8")
+    check("S13 手冊寫明複看輪不派架構對齊", any("複看輪" in ln and "架構對齊" in ln and "不派" in ln for ln in t.splitlines()), "")
+
+
+@_frc_on
+def t_fix_recheck_no_converged_mark():
+    """[S14] 待複看時處置閘照舊回通過,但不寫收斂記號;不用複看的照舊寫。"""
+    c = _frc_repo(_FRC_THREE)
+    r = _cr_gate(c, loop="code-x")
+    check("S14 判定照舊通過", r.returncode == 0 and "DISPOSAL GATE PASS" in r.stdout, r.stdout[-400:] + r.stderr[-300:])
+    check("S14 待複看不寫收斂記號", _frc_marks(c) == [], str(_frc_marks(c)))
+    c = _frc_repo(_FRC_FOUR)
+    _cr_gate(c, loop="code-x")
+    check("S14 交給人也不寫收斂記號", _frc_marks(c) == [], str(_frc_marks(c)))
+    c = _frc_repo((*_FRC_THREE, ("minor", 1)))
+    _cr_gate(c, loop="code-x")
+    check("S14 不用複看的照舊寫一筆", len(_frc_marks(c)) == 1, str(_frc_marks(c)))
 
 
 if __name__ == "__main__":
