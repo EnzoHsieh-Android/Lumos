@@ -2398,7 +2398,8 @@ def choice_pack_main(argv, sg):
 # 不開提示級)共用這支自檢,不另寫一支(兩份判準會漂,[[Systems/csharp規則包]] 的 WHY)。這個語言的值全部從命令列給;
 # 不帶 --alert-pack 時這一段一行都不跑,Kotlin 整套自檢與 --choice-pack 不變(S21)。C# 的跑法(在工具鏈根目錄):
 #   check.py --alert-pack --rules configs/ast-grep/csharp --id-prefix cs- --code-prefix SGC- --catalog skills/csharp-idioms/checks-catalog.md
-#     --catalog-section 告警型錄 --skill skills/csharp-idioms/SKILL.md --fp-must-hit --require-ignores
+#     --catalog-section 告警型錄 --skill skills/csharp-idioms/SKILL.md --skill skills/csharp-idioms/security.md
+#     --skill skills/csharp-idioms/performance.md --skill skills/csharp-idioms/choice-points.md --fp-must-hit --require-ignores
 ALERT_LEVELS = (("rules", "sgconfig.yml"), ("rules-review", "sgconfig-review.yml"), ("rules-unwired", "sgconfig-unwired.yml"))
 ALERT_UNWIRED = "rules-unwired"
 # --require-ignores 要每個規則檔的規則層 ignores 至少有這八項:.NET 產生碼的檔名不送掃(計劃 S22;規則層 ignores 見
@@ -2412,8 +2413,9 @@ ALERT_REQUIRED_IGNORES = ("**/*.g.cs", "**/*.g.i.cs", "**/*.generated.cs", "**/*
                           "**/TemporaryGeneratedFile_*", "**/*.AssemblyInfo.cs", "**/*.AssemblyAttributes.cs")
 ALERT_LEVEL_NAMES = {"rules": "接閘", "rules-review": "覆核", "rules-unwired": "停放"}   # 型錄「級別」欄與結果那一行的用詞
 _ALERT_USAGE = ("用法:check.py --alert-pack --rules <規則包目錄> [--id-prefix <規則 id 前綴>] [--code-prefix <型錄代號前綴>] "
-                "[--catalog <型錄檔> --catalog-section <節名>] [--skill <技能文件>] [--fp-must-hit] [--require-ignores] [--sg <ast-grep 路徑>] [--json]")
+                "[--catalog <型錄檔> --catalog-section <節名>] [--skill <技能文件>]… [--fp-must-hit] [--require-ignores] [--sg <ast-grep 路徑>] [--json]")
 _ALERT_VALUED = ("--rules", "--id-prefix", "--code-prefix", "--catalog", "--catalog-section", "--skill")
+_ALERT_MULTI = ("--skill",)   # 可以給多次:技能文件拆成入口頁加附檔時,規則標註散在幾支檔,合起來比
 _ALERT_FLAGS = ("--alert-pack", "--fp-must-hit", "--require-ignores", "--json")
 
 
@@ -2629,7 +2631,7 @@ def _alert_read(path, tag, what):
 
 def alert_pack_problems(sg, pack, *, id_prefix, code_prefix, catalog=None, section=None, skill=None, fp_must_hit=False, require_ignores=False):
     """--alert-pack 整包自檢 → (規則清單, [(誰, 問題)], {"catalog": 比對了沒, "skill": 比對了沒})。
-    catalog、skill 不給就不比那一邊;明給了卻比不成(檔不在、不是 UTF-8、型錄沒有 section 那一節)算問題,不是「沒比對」放行。"""
+    skill 是技能文件的清單,合起來比。catalog、skill 不給就不比那一邊;明給了卻比不成(檔不在、不是 UTF-8、型錄沒有 section 那一節)算問題,不是「沒比對」放行。"""
     _TIMED_OUT[0] = False
     read_errors = []
     rules = alert_load_rules(pack, read_errors)
@@ -2648,25 +2650,25 @@ def alert_pack_problems(sg, pack, *, id_prefix, code_prefix, catalog=None, secti
             probs += alert_catalog_problems(rules, text, section, code_prefix)
             compared["catalog"] = _section(text, section) is not None
     if skill is not None:
-        text, err = _alert_read(skill, "<skill>", "技能文件")
-        if err:
-            probs.append(err)
-        else:
-            probs += skill_problems(rules, text, id_prefix, code_prefix)
+        read = [_alert_read(p, "<skill>", "技能文件") for p in skill]
+        errs = [err for _text, err in read if err]
+        probs += errs
+        if not errs:   # 有一支讀不到就不比:少一支會把寫在那支裡的規則全報成沒標註,蓋掉真正的原因
+            probs += skill_problems(rules, "\n".join(text for text, _err in read), id_prefix, code_prefix)
             compared["skill"] = True
     uniq = list(dict.fromkeys(probs))
     return rules, uniq, compared
 
 
 def _alert_args(argv):
-    """--alert-pack 的參數 → ({參數: 值}, None) 或 (None, 錯誤訊息)。缺 --rules、同一個參數給兩次、前綴組合等於 Kotlin 預設、
+    """--alert-pack 的參數 → ({參數: 值}, None) 或 (None, 錯誤訊息)。缺 --rules、同一個參數給兩次(--skill 可以多次)、前綴組合等於 Kotlin 預設、
     --catalog 與 --catalog-section 沒成對、規則包目錄不在、跟 --choice-pack 一起給都算錯。"""
     vals = {}
     for name in _ALERT_VALUED:
         got, err = _argv_values(argv, name)
-        if err or len(got) > 1:
+        if err or (len(got) > 1 and name not in _ALERT_MULTI):
             return None, err or name + " 只能給一次"
-        vals[name] = got[0] if got else None
+        vals[name] = None if not got else got if name in _ALERT_MULTI else got[0]
     dup = [f for f in _ALERT_FLAGS if argv.count(f) > 1]
     vals["--id-prefix"] = ALERT_KT_ID_PREFIX if vals["--id-prefix"] is None else vals["--id-prefix"]
     why = next((w for bad, w in (

@@ -159004,6 +159004,40 @@ def t_csharp_rulepack_security_toplevel_order():
               str(_cspack_lines(m, sg, cfg, fixed, rule=rid, name=name)))
 
 
+def t_alert_pack_skill_given_twice():
+    """--alert-pack 的 --skill 給兩次:規則標註散在兩支技能文件時合起來比;其中一支不在 → 只報那支不在,不把寫在它裡面的規則報成沒標註。
+    出處:2026-12-23 C# 慣例拆附檔,11 條資安規則的標註搬走,只讀入口頁的自檢全報成沒寫。其他參數照舊只能給一次。
+    翻紅釘:只讀第一支 → 兩支合比那條紅;少一支照比 → 「只報不在」那條紅;放寬到全部參數 → --catalog 給兩次那條紅。"""
+    print("t_alert_pack_skill_given_twice")
+    import shutil as _sh
+    m = _ktpack()
+    base = ["--alert-pack", "--rules", str(_cspack_repo() / _CSPACK_REL), "--id-prefix", "cs-"]
+    vals, why = m._alert_args([*base, "--skill", "a.md", "--skill", "b.md"])
+    check("--skill 給兩次 → 兩支都收", why is None and vals["--skill"] == ["a.md", "b.md"], str(why or vals))
+    check("--skill 沒給 → 不比那一邊", m._alert_args(base)[0]["--skill"] is None, str(m._alert_args(base)))
+    why = m._alert_args([*base, "--catalog", "a.md", "--catalog", "b.md", "--catalog-section", "x"])[1]
+    check("--catalog 給兩次 → 照舊擋", why == "--catalog 只能給一次", str(why))
+    sg = _ktpack_sg()
+    if not sg:
+        print("  (本機沒有 ast-grep,只跑了不靠 ast-grep 的那半;CI 裝了 0.51.1 會跑全部)")
+        return
+    root = _cspack_copy()
+    try:
+        tag = "`cs-task-result`(型錄代號 SGC-3)"
+        skill, extra = root / _CSSKILL_REL, root / "extra.md"
+        text = skill.read_text(encoding="utf-8")
+        check("前置:入口頁有那條標註", text.count(tag) == 1, str(text.count(tag)))
+        skill.write_text(text.replace(tag, "`cs-task-result`"), encoding="utf-8")
+        extra.write_text(tag + "\n", encoding="utf-8")
+        code, o = _cspack_cli(root, sg, "--skill", str(extra))
+        check("標註在第二支 → 通過", code == 0 and "通過" in o, f"rc={code} {o[:400]}")
+        extra.unlink()
+        code, o = _cspack_cli(root, sg, "--skill", str(extra))
+        check("第二支不在 → rc1、只報它不在", code == 1 and "<skill>: 技能文件不在" in o and "沒有「`cs-" not in o, f"rc={code} {o[:400]}")
+    finally:
+        _sh.rmtree(root, ignore_errors=True)
+
+
 def _cssec_strip_auth(root):
     """把複本裡第一批資安規則整批拿掉(規則檔、樣本、型錄列、技能文件小節)→ 回到「加入前」的規則包,拿來對「停放級多 11 條」。"""
     import re as _re
