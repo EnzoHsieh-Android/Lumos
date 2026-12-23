@@ -267,7 +267,7 @@ print('LINE', line_notify.send(line_notify.build_alert(os.environ['MSG']), t) if
   LEDGER_OUT="$(cd "$REPO" && python3 -c "
 import sys; sys.path.insert(0,'governance')
 from autonomous_loop import run_ledger
-lg='docs/.canary-log.jsonl'
+lg=run_ledger.merged('.', 'canary')
 print(run_ledger.format_week_line(run_ledger.summarize_week(lg,'$TODAY')))
 print('CONSEC_FAIL' if run_ledger.consecutive_fail_days(lg,'$TODAY') else 'OK')
 " 2>>"$LOGDIR/finalize-$TODAY.err" || echo '')"

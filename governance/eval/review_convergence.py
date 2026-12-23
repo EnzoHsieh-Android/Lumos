@@ -1,4 +1,7 @@
-"""Readonly, bounded evidence collection and paired review convergence evaluation."""
+"""Readonly, bounded evidence collection and paired review convergence evaluation.
+
+帳檔路徑由參數給。用分段帳的專案先倒成一個檔再傳:lumos ledger cat canary > /tmp/canary.jsonl
+"""
 
 import argparse
 from collections import Counter

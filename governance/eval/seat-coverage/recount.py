@@ -2,12 +2,15 @@
 """席間覆蓋率離線重算(2026-09-03)。
 
 什麼時候用:想知道「一個審查席會漏掉同儕找到的多少真缺陷」時重跑這支,不需要派任何 agent。
-資料源=docs/.canary-log.jsonl 的 capture_counts 欄(每個相異缺陷被幾席同時抓到)。
+資料源=審查帳的 capture_counts 欄(每個相異缺陷被幾席同時抓到)。
+不帶參數讀這個 repo 的帳(經 lumos ledger cat,含分段);要算別份就先倒成一個檔再傳進來:lumos ledger cat canary > /tmp/canary.jsonl。
 唯讀、零配額、零副作用。輸出直接印,數字要進圖譜就自己抄。
 """
 import json, collections, statistics as st, sys, pathlib
 
-LEDGER = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "docs/.canary-log.jsonl")
+ROOT = pathlib.Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "governance"))
+from autonomous_loop.run_ledger import merged  # 要先加路徑
 
 
 def rate(rs):
@@ -21,7 +24,8 @@ def rate(rs):
 
 
 def main():
-    rows = [json.loads(l) for l in LEDGER.read_text(encoding="utf-8").splitlines() if l.strip()]
+    lines = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").splitlines() if len(sys.argv) > 1 else merged(ROOT, "canary")
+    rows = [json.loads(ln) for ln in lines if ln.strip()]
     cc = [r for r in rows if r.get("capture_counts")]
     if not cc:
         print("帳上沒有 capture_counts 欄——這支算不出東西。")

@@ -1,4 +1,4 @@
-import json, os, tempfile, time, unittest, sys, io, urllib.error
+import json, os, subprocess, tempfile, time, unittest, sys, io, urllib.error
 from pathlib import Path
 from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "governance"))
@@ -863,6 +863,10 @@ class TestLoopShellTrap(unittest.TestCase):
             "    f.write(json.dumps(sys.argv[1:], ensure_ascii=False) + chr(10))",
             "if 'anchor' in sys.argv:",
             "    sys.exit(0 if %s else 1)" % ("True" if anchor_ok else "False"),
+            # 收尾的週彙總用 ledger cat 讀帳(分段帳之後不直接開檔),替身照樣把帳印出來
+            "if sys.argv[1:2] == ['ledger']:",
+            "    f = pathlib.Path(sys.argv[5]) / 'docs' / ('.' + sys.argv[3] + '-log.jsonl')",
+            "    sys.stdout.write(f.read_text() if f.exists() else '')",
             "sys.exit(0)", ""])
         (scripts / "lumos").write_text(stub)
         (scripts / "lumos").chmod(0o755)
@@ -1044,6 +1048,10 @@ class TestLoopShellTrapR1Folds(unittest.TestCase):
             "    f.write(json.dumps(sys.argv[1:], ensure_ascii=False) + chr(10))",
             "if 'anchor' in sys.argv:",
             "    sys.exit(0 if %s else 1)" % ("True" if anchor_ok else "False"),
+            # 收尾的週彙總用 ledger cat 讀帳(分段帳之後不直接開檔),替身照樣把帳印出來
+            "if sys.argv[1:2] == ['ledger']:",
+            "    f = pathlib.Path(sys.argv[5]) / 'docs' / ('.' + sys.argv[3] + '-log.jsonl')",
+            "    sys.stdout.write(f.read_text() if f.exists() else '')",
             "sys.exit(0)", ""])
         (scripts / "lumos").write_text(stub); (scripts / "lumos").chmod(0o755)
         home = root / "home"; (home / ".config" / "ai-daily").mkdir(parents=True)
@@ -1783,6 +1791,15 @@ class TestReplayWeekly(unittest.TestCase):
     def setUp(self):
         from autonomous_loop import replay_weekly
         self.m = replay_weekly
+        # 各支測試把 subprocess.run 換成假的重跑結果;讀帳也走子程序,要用真的那個讀,不然讀到的是假輸出
+        real_run, real_merged = subprocess.run, replay_weekly.merged
+
+        def merged(repo, name):
+            with mock.patch.object(subprocess, "run", real_run):
+                return real_merged(repo, name)
+        p = mock.patch.object(replay_weekly, "merged", merged)
+        p.start()
+        self.addCleanup(p.stop)
         self.repo = Path(tempfile.mkdtemp())
         (self.repo / "docs").mkdir()
         (self.repo / "governance" / "replay").mkdir(parents=True)
@@ -1808,6 +1825,19 @@ class TestReplayWeekly(unittest.TestCase):
             state["t"] += per_call
             return state["t"]
         return fake
+
+    def test_damaged_ledger_is_an_error_not_zero(self):
+        """帳讀不到(不認得的分段格式)→ 記進 errors,不當成零筆;連續失敗判定那條路也丟得出來。判準來源:代碼審 r1 資源席。"""
+        from autonomous_loop import run_ledger
+        # 不建 git repo:在附加工作樹的推送掛鉤裡(帶著 GIT_DIR)git init 會去改主目錄的設定,把它標成沒有工作目錄
+        (self.repo / "docs" / ".ledger").mkdir()
+        (self.repo / "docs" / ".ledger" / "FORMAT").write_text("9\n", encoding="utf-8")
+        out = self.m.run_weekly(self.repo)
+        self.assertTrue(any("帳讀不到" in e for e in out["errors"]), out["errors"])
+        with self.assertRaises(RuntimeError):
+            run_ledger.merged(self.repo, "canary")
+        with mock.patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("x", 1)), self.assertRaises(RuntimeError):
+            run_ledger.merged(self.repo, "canary")
 
     def test_new_always_run_and_rotation_cursor_advances(self):
         """輪替抽樣本身的路徑:明講把升級全量的門檻壓到 1 秒(存量再便宜也不升級),才量得到抽 5 那條規則。"""

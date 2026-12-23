@@ -1,4 +1,7 @@
 import json, collections, statistics
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from autonomous_loop.run_ledger import merged
 def _cclist(cc):
     # 2026-08-14 code-loop r1 s5 nit 修:帳上 capture_counts 是 list,str().split 解析必炸→C/D 段死碼
     if isinstance(cc, list):
@@ -12,8 +15,9 @@ def residual(cc):
     return f1*(f1-1)/(2*(f2+1))
 allrows={}
 for name,repo in REPOS.items():
-    try: rows=[json.loads(l) for l in open(repo+"/docs/.canary-log.jsonl") if l.strip()]
-    except FileNotFoundError: continue
+    if not os.path.isdir(repo):
+        continue
+    rows=[json.loads(ln) for ln in merged(repo, "canary") if ln.strip()]
     allrows[name]=rows
 
 print("═══ A. 逐 loop 輪序剖面(輪=round id 或逐筆;嚴重度序列看長尾) ═══")

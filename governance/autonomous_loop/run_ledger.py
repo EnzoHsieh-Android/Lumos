@@ -8,25 +8,49 @@
 import json
 import re
 import datetime
+import subprocess
+import sys
 from pathlib import Path
+
+_LUMOS = Path(__file__).resolve().parents[2] / "scripts" / "lumos"
+
+
+def merged(repo, name):
+    """一本帳(governance、canary、kill、escape)合起來的每一行。★不直接開 docs/ 底下的帳檔★:用分段帳的專案,新紀錄在
+    docs/.ledger 底下,直接開只讀得到舊的那半(Projects/帳本拆成分段檔_計劃 範圍 5)。沒有這本帳回空清單;★讀不到(帳壞、逾時)丟 RuntimeError★,
+    不回空清單:空的會被當成「這週零筆、沒有連續失敗」。"""
+    try:
+        r = subprocess.run([sys.executable, str(_LUMOS), "ledger", "cat", name, "--repo", str(repo)], capture_output=True, timeout=120, check=False)
+    except subprocess.TimeoutExpired as e:
+        raise RuntimeError(f"讀 {name} 帳超過 120 秒") from e
+    if r.returncode != 0:
+        raise RuntimeError(f"{name} 帳讀不到:{r.stderr.decode('utf-8', 'replace').strip()}")
+    return re.split("\r\n|\n|\r", r.stdout.decode("utf-8", "replace"))
+
+
+def _log_lines(canary_log):
+    """審查帳的每一行:給 merged() 的結果就照用,給路徑就讀那個檔(不存在=空)。"""
+    if isinstance(canary_log, list):
+        return canary_log
+    p = Path(canary_log)
+    return p.read_text(encoding="utf-8").splitlines() if p.exists() else []
 
 
 def _auto_rows(canary_log, today, days=7):
     """過去 days 個日曆天(含今天)內 loop 名 auto-* 的列;壞行/壞 ts 跳過。"""
-    p = Path(canary_log)
-    if not p.exists():
-        return []
     try:
         cutoff = datetime.date.fromisoformat(today) - datetime.timedelta(days=days - 1)
     except ValueError:
         return []
     rows = []
-    for l in p.read_text(encoding="utf-8").splitlines():
-        if not l.strip():
+    for ln in _log_lines(canary_log):
+        if not ln.strip():
             continue
         try:
-            r = json.loads(l)
+            r = json.loads(ln)
         except ValueError:
+            continue
+        if not isinstance(r, dict):
             continue
         # 只收 auto-<日期> 形狀——auto-smoke / auto-loop-repair-v2(設計審 loop id)這類
         # 同字首但非每日結局帳的列要排除,否則彙總被假數字灌水(實作當天煙測就撞到)
