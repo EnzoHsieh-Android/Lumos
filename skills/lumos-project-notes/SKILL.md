@@ -44,7 +44,7 @@ description: 專案知識圖譜(docs/{project}-knowledge/)的進場與讀寫—�
   2. 對照風險面(`lumos pitfalls <計劃筆記路徑> --stage <需求|架構|實作|驗證|效能|交付>` 會列出那一階段的;計劃提到前端字樣時多列前端面)找缺口;能自己查、能推得出、有安全預設的自己答並寫出處。
   3. 只把業務規則、成本、風險能接受到哪、做了回不去的決定、產品行為交給人;會擋住後面工作的、做了回不去的有幾題就一次問完,其他排後面,每題附建議答案。
   4. 題目用 `lumos question-add <計劃> "<問題>" --class <類> --stage <階段>` 寫進計劃開頭欄位 `pending_questions`(不寫正文;見 [[Projects/待決問題改存開頭欄位_計劃]]),可加 `--blocking` `--irreversible`;狀態取 待查/自答/待人/延後/已決/已驗,自答附 `--source`、延後附 `--reason`、已決附 `--decision "<節點>#dN"`、已驗再加 `--tests <條款綁的測試名>`;有答案了用 `lumos question-set <計劃> Q<n> status=已決 decision=#dN`。不可逆不得自答、阻塞不得延後(指令會擋);標阻塞的需求或架構題沒結,規格閘不放進實作。
-  5. 要人決定的題沒回答前不寫程式。
+  5. 要人決定的題沒回答前不寫程式。**一般專案沒人回答就停下來等,無人值守時也一樣**:標「還沒有人確認」不等於可以動工,停的是依賴那個答案的部分。改 Lumos 工具鏈本身時不用停:先自己查做法,帶依據決定。判不出是哪一種就當一般專案([[Systems/細節出處檢查]] 決策 d1)。
 - **碰到登入、權限、付款、個資、上傳下載、對外呼叫、管理後台的功能，先登記資安護欄**（寫計劃時登記成候選、證據齊了改生效；沒登記的專案推送閘整個不判資安）：寫法、要哪些證據、哪些判斷要使用者用金鑰簽，見 `commands/10-資安護欄.md`。
 
 ## 3. 寫回(同一次工作內;pre-commit 擋「改 code 沒動圖譜」)
@@ -93,7 +93,7 @@ KEY:★IRREVERSIBLE★ <做了回不去> [rollback:decisions]     KEY:★CHECKPO
 
 1. `lumos lint <每篇動過的>` → `lumos doctor`(紅的段先修;`--verbose` 看全部提醒)。
 2. 計劃轉正或收尾後:跑 `lumos drift scan`,有列出的照它印的 `lumos drift fix` / `lumos drift ack` 處理(細節見 commands/04)。
-3. code 有「拿掉 / 反轉」的改動:把那些名字逐個 `lumos search <名> --code`,逐句判筆記還成不成立,不成立當場改或標作廢。動到畫面 → 補可重放的 UI flow 並 `[test:<平台>:<flow>]` 綁回(沒裝置要明寫「未驗+原因」);Android 專案有 `e2e` 段時,flow 登記進 `e2e.features`,開發中 `android-e2e-run.sh --changed` 驗、推之前整套跑(lumos-android-evidence〈端到端驗收〉)。
+3. code 有「拿掉 / 反轉」的改動:把那些名字逐個 `lumos search <名> --code`,逐句判筆記還成不成立,不成立當場改或標作廢。動到畫面 → 補可重放的 UI flow 並 `[test:<平台>:<flow>]` 綁回(缺畫面測試工具時先列出要裝什麼、人同意才裝,見 `reference.md`〈`lumos guard`〉的「工具缺席」;沒裝置或沒同意就明寫「未驗+原因」);Android 專案有 `e2e` 段時,flow 登記進 `e2e.features`,開發中 `android-e2e-run.sh --changed` 驗、推之前整套跑(lumos-android-evidence〈端到端驗收〉)。
 4. 圖譜實質更新後:派乾淨 agent 只讀圖譜還原脈絡,對不上就補到一致,留痕 `lumos self-audit <節點>`。
 5. push 後(專案有宣告 ci 區塊才有):`lumos ci-wait`,紅就當輪修,修不完要在收尾明講。
 6. 跨 session 傳訊只傳「指標+觸發」(我動了哪篇、你去讀哪篇),不傳內容本身;規則權威在圖譜不在誰的記憶。
