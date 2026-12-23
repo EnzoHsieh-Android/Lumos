@@ -50,7 +50,7 @@ description: 設計 spec 或計劃寫完、要進實作之前的審查迴圈—�
    ```
    lumos canary record none --loop <編號> --round rN --auditor <席> --severity <該席報告宣告的最高等級> --findings <該席存活條數> \
      --findings-set <id串> --folded-set <id串> --accepted-set <id串> --accept-reason <id=理由> \
-     --refuted-set <id=理由串|none> [--intake <rN-intake.md>] \
+     --refuted-set <id=理由,…|none> [--intake <rN-intake.md>] \
      --report <rN-席.md> --snapshot <rN-snapshot.md> --spec <計劃.md> --reviewed <sha256> --scope-lines <行數>
    ```
    - light 分級不帶 `--round`(light 不分輪;帶了 `loop status --light` 會拒讀),**也不記處置帳**:各席只記 severity/findings/report 留痕,不帶三個 set(處置帳必須綁輪次,不帶輪次會被擋);light 閘只判末筆 ≤minor,minor 的去向寫進計劃「審計修正紀錄」。出 major 照規則升級成 -std,處置帳在那邊記([[Issues/輕量設計審手冊叫人記處置帳但工具不收]])。

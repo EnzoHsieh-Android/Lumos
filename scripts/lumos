@@ -3882,6 +3882,25 @@ def run_doctor(env: Env, strict: bool, color: bool, suggest=False, ci=False, ver
                   "Android 測試設定這段跑到一半出錯,這次沒查完(不計入問題數):", "回報這個例外")
     print()
 
+    # 技能檔又長回去、同一個旗標兩種說法(Projects/技能檔機械檢查_計劃):只有工具鏈來源 repo 有技能檔;不計入問題數、不寫帳,位置與例外的接法同 S22
+    section("S24", "技能檔的入口頁有沒有太長、同一個旗標有沒有兩種說法(提醒,不擋)")
+    try:
+        _sk24, _big24 = _doctor_skill_health_lines(_vault_repo_root(env))
+        if _sk24 is None:
+            print("  不適用(這個專案不是技能檔的來源)")
+        elif not _sk24:
+            ok("技能檔的入口頁都沒超過上限,同一個旗標的填法說明一致")
+        else:
+            warn_soft(_sk24, f"技能檔有 {len(_sk24)} 處要看(不計入問題數):",
+                      "太長的把只在某種情況才用的段落拆成附檔、由入口頁直接連過去;兩種說法的先對程式或 --help 確認哪邊對,再改成一樣")
+        if _big24:
+            print(f"  比官方建議的 {_SKILL_TOKEN_TARGET:,} token 大、目前放行的有 {len(_big24)} 支:"
+                  + "、".join(_big24))
+    except Exception as _e24:   # 這段壞了要看得到:不印綠勾,照軟提醒印例外(同 S22)
+        warn_soft([_esc_clean(f"{_e24.__class__.__name__}: {_e24}", _DOCTOR_LINE_MAX)],
+                  "技能檔這段跑到一半出錯,這次沒查完(不計入問題數):", "回報這個例外")
+    print()
+
     # ── 每支檔有家的舊帳(2026-09-11,Projects/每支檔有家_計劃 [S28]):排在合約條數那段之後、[H] 之前——
     # 軟段截斷那支測試切的是 [S] 到 [E1],插進那個窗口會被數進去而翻紅(鄰居三段同一條位置紀律)。
     _nhl = _nodehome_ledger(_vault_repo_root(env), env.vault)
@@ -5411,6 +5430,110 @@ def _doctor_plan_sources_lines(env):
         if probs and _plan_sources_is_new(env, rr, rel, head):
             out.append(_esc_clean(f"{rel[:-3]}:{probs[0]}", _DOCTOR_LINE_MAX))
     return out
+
+
+# 技能入口頁大小(Projects/技能檔機械檢查_計劃〈上限怎麼定〉):兩個係數是 2026-12-23 用 claude-sonnet-5-6 實量八支入口頁算的,
+# 誤差正負 3% 內;換主力模型要重量。目標 5,000 是官方建議,Claude Code 壓縮對話後每支技能也只保留開頭這麼多。
+_SKILL_TOKEN_TARGET = 5000
+_SKILL_TOKEN_CJK, _SKILL_TOKEN_OTHER = 1.326, 0.469
+# 已經比目標大的:上限=拆完後的實際大小往上取到 500 的整數,只防它再長大;拆短之後調低或拿掉那一列
+_SKILL_TOKEN_LIMITS = {
+    "csharp-idioms": 17500, "dart-idioms": 5500, "java-idioms": 6500, "kotlin-idioms": 12500, "lumos-android-evidence": 15000,
+    "lumos-design-loop": 12000, "lumos-project-notes": 8500, "python-idioms": 7500, "swift-idioms": 10500,
+}
+
+
+# 填的東西隨情境換、各處本來就會不同的旗標,不比:--diff 是版本範圍(起點寫分岔點、遠端舊值、某一輪的起點都合法);
+# --spec 是被審的那份檔(設計審填計劃,代碼審填凍結的差異檔)
+_SKILL_FLAG_FREE = {"--diff", "--spec"}
+
+
+def _skill_token_estimate(text):
+    """一段文字大約幾個 token(估計,不是計費數字):中文字與全形標點、其他字元各乘一個係數。"""
+    cjk = len(re.findall(r"[\u3000-\u9fff\uff00-\uffef]", text))
+    return round(_SKILL_TOKEN_CJK * cjk + _SKILL_TOKEN_OTHER * (len(text) - cjk))
+
+
+def _skill_entry_sizes(root):
+    """skills/ 底下每支入口頁 → [{skill, tokens, limit, over}];開頭欄位不算(那一段平常就在脈絡裡,不佔內文額度)。"""
+    rows = []
+    for f in sorted((Path(root) / "skills").glob("*/SKILL.md")):
+        _fm, body = split_frontmatter(f.read_text(encoding="utf-8-sig"))
+        tokens = _skill_token_estimate(body)
+        limit = _SKILL_TOKEN_LIMITS.get(f.parent.name, _SKILL_TOKEN_TARGET)
+        rows.append({"skill": f.parent.name, "tokens": tokens, "limit": limit, "over": tokens > limit})
+    return rows
+
+
+_SKILL_OLD_H2_RE = re.compile(r"##\s.*歷史與停用")
+# 手冊裡一段指令文字的記號,從左到右一次掃過:角括號說明(可巢狀一層)與引號裡的字整塊吃掉,裡面的 | ; 不算數。
+# cut=這個指令到此為止:&&、;、前後有空白的 |。| 後面接 -、<、[ 是用法說明的「二選一」(同一個指令的另一種旗標),不算
+_SKILL_PH = r"<(?:[^<>]|<[^<>]*>)*>"
+_SKILL_TOK_RE = re.compile(
+    r"""(?<=[\s=])(?:"[^"]*"|'[^']*')|(?P<cut>&&|;|\s\|\s(?!\s*[-<\[]))|(?<![\w-])lumos (?P<cmd>[a-z][\w-]*(?: [a-z][\w-]*)?)"""
+    rf"""|(?P<flag>--[a-z][\w-]*)[ =](?P<val>{_SKILL_PH}(?:{_SKILL_PH}|[A-Za-z0-9_./:#=,*~-])*)|{_SKILL_PH}""")
+
+
+def _skill_flag_mentions(f):
+    """一支手冊檔裡每個「lumos 指令 --旗標 <說明>」→ (指令, 旗標, 去掉空白的說明, 行號)。
+    反引號是界線:指令不跨反引號;反斜線續行算同一個指令,續行中間的整行註解略過;標題含「歷史與停用」的那一節整節略過(圍欄裡的行也算在那一節);
+    說明=旗標後面那段角括號,連同緊接著的英數、連接符號與別的角括號(<檔>:<行>、<起點>..HEAD);碰到其他字就停,中文後綴、角括號外的直線與方括號之後不算;是省略號的、旗標在 _SKILL_FLAG_FREE 的、放在引號裡的不列(引號裡是自由文字)。
+    天花板:第二個英文字一律當成子指令,節點名直接寫成英文(lumos show node-a)會跟寫成 <節點> 的對不起來,漏報;
+    說明裡再放反引號(<填 `x` 的值>)會被切開,漏報。"""
+    text, spans = f.read_text(encoding="utf-8-sig"), []
+    _h2_section_lines(text, _SKILL_OLD_H2_RE, spans=spans)
+    cmd = None
+    for i, ln in enumerate(_note_lines(text), 1):
+        if any(a <= i <= b for a, b in spans):
+            ln = ""
+        elif cmd and ln.lstrip().startswith("#"):   # 續行中間的整行註解:裡面的反引號、分號、指令名都是說明文字
+            ln = ln.rstrip()[-1]
+        for k, seg in enumerate(ln.split("`")):
+            cmd = cmd if k == 0 else None
+            for m in _SKILL_TOK_RE.finditer(seg):
+                if m["cut"] or m["cmd"]:
+                    cmd = m["cmd"]
+                elif m["flag"] and cmd:
+                    val = re.sub(r"\s", "", m["val"]).replace("\\|", "|").rstrip(".,:-=/#*~")   # 尾端孤零零的標點與連接符號不算說明
+                    if m["flag"] not in _SKILL_FLAG_FREE and val.strip("<>.…"):
+                        yield cmd, m["flag"], val, i
+        if not ln.rstrip().endswith("\\"):
+            cmd = None
+
+
+def _skill_flag_value_conflicts(root):
+    """同一支技能的各檔,對同一個指令的同一個旗標寫了不同的填值說明(`--旗標 <說明>` 的說明)→ 每處一行。
+    入口頁可以分情況寫好幾種,附檔照抄或只寫其中幾種的不比;剩下的檔兩兩比,各有對方沒寫的說法就報。
+    只拿入口頁當底:換成「任一支檔」的話,一支把幾種說法都抄過的參考檔會把真矛盾蓋掉(設計審折入後實測)。
+    history.md 不比(舊寫法本來就不同)。只看字面,說明換句話講也會列出來。"""
+    out = []
+    for entry in sorted((Path(root) / "skills").glob("*/SKILL.md")):
+        seen = {}   # (指令, 旗標) → {說明: {檔: 第一次出現的行}}
+        for f in sorted(p for p in entry.parent.rglob("*.md") if p.name != "history.md"):
+            for cmd, flag, val, i in _skill_flag_mentions(f):
+                seen.setdefault((cmd, flag), {}).setdefault(val, {}).setdefault(f.relative_to(entry.parent).as_posix(), i)
+        for (cmd, flag), vals in sorted(seen.items()):
+            by_file = {}
+            for v, at in vals.items():
+                for rel in at:
+                    by_file.setdefault(rel, set()).add(v)
+            entry_says = by_file.pop("SKILL.md", set())
+            says_left = [entry_says] + [a for a in by_file.values() if not a <= entry_says]
+            if any(a - b and b - a for a in says_left for b in says_left):
+                says = ";".join(f"{v}({'、'.join(f'{rel}:{i}' for rel, i in sorted(at.items()))})" for v, at in sorted(vals.items()))
+                out.append(f"{entry.parent.name}:lumos {cmd} 的 {flag} 有 {len(vals)} 種填法說明:{says}")
+    return out
+
+
+def _doctor_skill_health_lines(root):
+    """doctor S24 要印的行 → (提醒行, 比目標大但沒超過自己上限的入口頁);不是工具鏈來源 repo 回 (None, [])。
+    資料夾名與手冊內容都是外來文字,每一行清控制字元並截長(同 S22、S23,在這裡做完)。"""
+    if root is None or not _is_toolchain_repo(root):
+        return None, []
+    rows = _skill_entry_sizes(root)
+    lines = [f"{r['skill']} 的入口頁約 {r['tokens']:,} token,超過上限 {r['limit']:,}" for r in rows if r["over"]]
+    bigger = [f"{r['skill']} 約 {r['tokens']:,}" for r in rows if r["tokens"] > _SKILL_TOKEN_TARGET and not r["over"]]
+    return tuple([_esc_clean(x, _DOCTOR_LINE_MAX) for x in xs] for xs in (lines + _skill_flag_value_conflicts(root), bigger))
 
 
 def _doctor_fact_recheck_lines(env, today=None):
@@ -30645,6 +30768,17 @@ _SNAP_PLACEHOLDER = "<這一席審的那份凍結材料(拆包審時填該席那
 _SCOPE_PLACEHOLDER = "<這一席那份的行數(拆包審時填該席那一包)>"
 
 
+# 代碼審手冊拆成目錄加章節之後,每種狀態先讀哪一章(Projects/技能檔機械檢查_計劃 範圍 3):{狀態: (先讀的章, 接下來)};
+# 章名對不對由 t_loop_next_names_chapter 守
+_CL_PHASE_CHAPTERS = {
+    "plant-canary": (("freeze.md", "dispatch.md"), "上一輪還有沒修完的先回 fix.md;派出去、第一席交回時讀 intake.md"),
+    "gate-pending": (("record.md",), "問閘沒過要修讀 fix.md,要派下一輪讀 freeze.md 與 dispatch.md"),
+    "converged": (("finish.md",), "照〈收尾順序〉走"),
+    "cap-reached": (("SKILL.md",), "看〈停手與護欄〉"),
+    "escalate": (("tiers.md",), "開新編號(原編號加 -std),第一次就帶 --tier standard 以上"),
+}
+
+
 def _loop_next_hints(loop_id, eff_tier, n_next):
     """loop next 在派工階段(plant-canary)印的提示清單(記帳與迴圈工具小修_計劃 第 8、9 節):只講順序與範圍,不判定。
     高風險代碼審:資安包與記帳順序;設計審:先排乾再凍結(首輪多一句前掃)。看不出種類的編號照最嚴當代碼審。"""
@@ -30973,11 +31107,15 @@ def cmd_loop_next(env, loop_id, tier=None, as_json=False, need=2, spec=None, rep
             out["lens_scope"] = "toolchain" if _lens_root is not None and _is_toolchain_repo(_lens_root) else "default"
         except Exception:
             out["lens_scope"] = "default"
+        if str(loop_id).startswith("code-") and phase in _CL_PHASE_CHAPTERS:
+            out["chapter"] = {"skill": "lumos-code-loop", "files": list(_CL_PHASE_CHAPTERS[phase][0]), "then": _CL_PHASE_CHAPTERS[phase][1]}
         if as_json:
             print(_json.dumps(out, ensure_ascii=False))
         else:
             print(f"[next] {loop_id}:現在狀態 {phase},分級 {eff_tier},接下來第 {n_next} 輪,"
                   f"這輪要 {width} 人審,最多跑 {cap} 輪")
+            if out.get("chapter"):
+                print(f"  手冊: 這一步先讀 {out['chapter']['skill']} 技能的 {'、'.join(out['chapter']['files'])};{out['chapter']['then']}")
             if out.get("roster"):
                 for s in out["roster"]["seats"]:
                     _fam = ("同門[" + out.get("orchestrator", "claude") + "]") if s['family'] == "claude" else ("外家(不是 " + out.get("orchestrator", "claude") + " 那一家)" if s['family'] == "external" else s['family'])

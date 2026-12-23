@@ -11,7 +11,7 @@ description: '分支推送前的代碼審查迴圈。先用 lumos pitfalls --dif
 ## 每一輪的八步
 | 要做的事 | 動手前先讀 |
 |---|---|
-| 0. 跑 `lumos pitfalls --diff <merge-base>..HEAD` 算分級(light 派架構對齊一席;standard 派一位審查員加架構對齊;high 派多席再加資安席),再 `lumos loop next <編號> --tier … --orchestrator claude\|codex --spec <凍結 patch>` 拿第幾輪、派誰、記帳範本(印的 `canary_type`、plant-canary 是停用協議的字樣,略過、不要植入錯誤) | [`tiers.md`](tiers.md) |
+| 0. 跑 `lumos pitfalls --diff <merge-base>..HEAD` 算分級(light 派架構對齊一席;standard 派一位審查員加架構對齊;high 派多席再加資安席),再 `lumos loop next <編號> --tier … --orchestrator claude\|codex --spec <凍結 patch>` 拿第幾輪、派誰、記帳範本、這一步該讀哪一章(印的 `canary_type`、plant-canary 是停用協議的字樣,略過、不要植入錯誤) | [`tiers.md`](tiers.md) |
 | 1. 凍結這一輪的 patch、先表態、先機械查。改筆記、壓提交會讓表態過期,要放在表態之前,順序見 [`finish.md`](finish.md)〈收尾順序〉 | [`freeze.md`](freeze.md) |
 | 2. 派審查員(每個分級都有架構對齊席;high 另必派資安席)。**派出去之後、全部交回之前,不要動工作目錄,先到的報告留在對話裡** | [`dispatch.md`](dispatch.md) |
 | 3–4. 全部交回才收貨,重現後判讀 | [`intake.md`](intake.md) |
