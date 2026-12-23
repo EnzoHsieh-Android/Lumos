@@ -1,6 +1,6 @@
 # C# 資安掃描怎麼跑(csharp-idioms 的參考檔)
 
-這支是 `SKILL.md`〈檢查閘接法〉底下四段資安掃描的完整內容:指令、怎麼讀結果、正向對照、實測到的坑。`SKILL.md` 只留每一段的用途、什麼時候要讀與硬規則;要動手跑、要登記成資安證據、或結果看不懂時讀這裡。個資的寫法(回應欄位、請求型別、記錄遮罩)不在這支,在 `SKILL.md`〈個資與外洩〉;行為測試範本在 `test-templates.md`。
+這支是 `SKILL.md`〈檢查閘接法〉底下四段資安掃描的完整內容:指令、怎麼讀結果、正向對照、實測到的坑。`SKILL.md` 只留每一段的用途、什麼時候要讀與硬規則;要動手跑、要登記成資安證據、或結果看不懂時讀這裡。個資的寫法(回應欄位、請求型別、記錄遮罩)不在這支,在 `security.md`〈個資與外洩〉;行為測試範本在 `test-templates.md`。
 
 目錄:
 
@@ -15,7 +15,7 @@
 
 ### 套件弱點稽核:正向對照、排查與選用寫法
 
-設定本身(開全部模式、排除四個稽核代號)在 `SKILL.md`〈套件弱點稽核〉。這裡是設完之後怎麼確認它在作用、對照沒中怎麼查、設定會失效的幾種形狀、要擋時怎麼加([[Projects/CSharp資安第三方掃描_計劃]] 範圍 1)。
+設定本身(開全部模式、排除四個稽核代號)在 `security.md`〈套件弱點稽核〉。這裡是設完之後怎麼確認它在作用、對照沒中怎麼查、設定會失效的幾種形狀、要擋時怎麼加([[Projects/CSharp資安第三方掃描_計劃]] 範圍 1)。
 
 - **放在離專案最近的那一份 `Directory.Build.props`。** MSBuild 從專案資料夾往上找,找到第一份就停,不會再往上讀。根目錄開了全部模式、`src/` 底下另有一份(哪怕只設了語言版本)時,`src/` 裡的專案讀不到根目錄那份:全部模式沒生效,而且沒有任何錯誤或警告(實測:還原 0 條稽核警告)。兩種修法:把設定寫進最近那一份;或在較近那一份的開頭把上一層匯進來:
 
@@ -89,18 +89,18 @@
   - `dotnet msbuild -getProperty:NuGetAuditLevel`:`NuGetAuditLevel` 要是 `low`(預設就是;設成 `moderate` 以上時,低於門檻的公告不報)。
   - `dotnet msbuild -getProperty:NuGetAuditMode`:印 `direct` 就是沒生效(印 `all` 只代表全部模式設到了,不代表稽核在作用),多半是上面「離專案最近的那一份」那個洞(官方寫這個旗標 MSBuild 17.8 起才有;實測 .NET SDK 9.0.117)。
   - 套件來源有沒有公告資料:見下面講內部套件來源的那一條。
-  - `dotnet msbuild -getProperty:NoWarn`:不能含 `NU1901` 到 `NU1904`。`NoWarn` 會把稽核警告整個靜音:上面三個屬性都正常,還原卻一條稽核警告都沒有(實測),而 `dotnet list package --vulnerable --include-transitive` 照樣列得出那個套件。`WarningsNotAsErrors` 含這四個代號是 `SKILL.md` 教的排除,不會讓對照不中,只讓那一行維持 `warning`。
+  - `dotnet msbuild -getProperty:NoWarn`:不能含 `NU1901` 到 `NU1904`。`NoWarn` 會把稽核警告整個靜音:上面三個屬性都正常,還原卻一條稽核警告都沒有(實測),而 `dotnet list package --vulnerable --include-transitive` 照樣列得出那個套件。`WarningsNotAsErrors` 含這四個代號是 `security.md`〈套件弱點稽核〉教的排除,不會讓對照不中,只讓那一行維持 `warning`。
   - `dotnet msbuild -getProperty:RestoreLockedMode`:印 `true` 而還原那一行沒帶 `-p:RestoreLockedMode=false` 時,輸出是 `error NU1004`、沒有稽核結果(實測)。
   - 這幾個屬性只在某個條件下才設時(建置組態、`CI` 環境變數),查的時候帶同一個條件(`-p:Configuration=Release`、先 `export CI=true`)。
 - **專案開了 `TreatWarningsAsErrors` 時,「只提醒、不擋」不成立:稽核警告會變成錯誤,還原直接失敗。** 寫在專案檔、`Directory.Build.props` 或命令列都一樣,低、中風險的 NU1901、NU1902 也算;開全部模式的那一刻,原本看不到的間接相依公告就讓建置紅掉。有沒有被當成錯誤,最準的是上面的正向對照(那一行是 `error` 就是有)。讀屬性(`dotnet msbuild -getProperty:TreatWarningsAsErrors` 印 `true` 就是有)有兩種看不到:
   - **只在 Release 開的。** 屬性帶建置組態的條件時,不帶 `-p:Configuration=Release` 查會印 `false`,而 CI 的 `dotnet build -c Release` 以 `error NU1903` 失敗(實測)。
   - **命令列的 `-warnaserror`。** `-warnaserror` 不是屬性,讀屬性照樣印 `false`,還原照樣以錯誤失敗(實測)。
 
-  要維持只提醒,在同一處把四個稽核代號排除;寫法在 `SKILL.md`〈套件弱點稽核〉(官方文件的寫法;實測對屬性與 `-warnaserror` 兩種都有效)。
+  要維持只提醒,在同一處把四個稽核代號排除;寫法在 `security.md`〈套件弱點稽核〉(官方文件的寫法;實測對屬性與 `-warnaserror` 兩種都有效)。
 
 - **專案檔裡單純賦值的 `WarningsNotAsErrors` 會蓋掉上層的排除。** 專案檔寫 `<WarningsNotAsErrors>CS1591</WarningsNotAsErrors>` 這種沒帶上既有值的寫法時,`Directory.Build.props` 排除的四個稽核代號整組不見,稽核警告又變回錯誤(實測:`error NU1903`),而且沒有任何提示。專案檔的值要帶上既有值,寫成 `$(WarningsNotAsErrors);CS1591`(實測:回到警告)。上面的正向對照看得出這個洞(那一行變成 `error`)。
 - **稽核警告被當成錯誤、還沒排除的期間,新增告警閘對 C# 是沒檢查到。** 還原失敗時編譯器不跑、沒有報告可比,推送前的新增告警閘把改到的檔記成沒檢查到(not-checked),不是擋下;這段期間新寫進去的分析器告警沒有東西擋(實測:沒排除時新加的一條 CA5350 沒被擋下,加了排除之後同類的改動被擋下)。所以排除那一段要跟開全部模式放同一筆。
-- **只改專案檔的推送,閘整道不跑建置**(見 `SKILL.md`〈資安分析器配方〉)。加套件、升降版本正好就是只改專案檔,所以「這一筆加進一個有洞的套件」推送閘不會擋,要靠專案自己的建置與 CI。
+- **只改專案檔的推送,閘整道不跑建置**(見 `security.md`〈資安分析器配方〉)。加套件、升降版本正好就是只改專案檔,所以「這一筆加進一個有洞的套件」推送閘不會擋,要靠專案自己的建置與 CI。
 - **要讀結果就讀 JSON,不要看結束碼。** `dotnet list package --vulnerable --include-transitive --format json` 有弱點時結束碼仍是 0;不加 `--include-transitive` 時只列直接相依,間接相依的公告看不到(實測:同一個專案不加時說沒有弱點套件,加了列出一則高風險)。這道指令要先還原,沒還原是結束碼 1。
 - **只用內部套件來源的專案,稽核可能整個沒資料可查:沒有任何提示,而且會印「沒有弱點」。** `nuget.config` 把來源清掉、只留不提供公告資料的來源(內部來源、資料夾來源)時,還原 0 條稽核警告、結束碼 0;`dotnet list package --vulnerable` 印 `has no vulnerable packages given the current sources`(實測:同一個專案換回官方來源就報一則高風險)。官方說明:沒設稽核來源時拿套件來源查,而且「查不到公告資料」的那條警告 NU1905 不會出。要另外設稽核來源(`auditSources`;只拿來查公告,不拿來下載套件),寫在 `nuget.config` 的 `<configuration>` 底下:
 
@@ -394,7 +394,7 @@ codeql database analyze <資料庫目錄> <查詢包目錄>/codeql/csharp-querie
 | SQL 注入、路徑、轉址 | 有 | 宣告了;有命中就不合格 |
 | 命令注入(`cs/command-line-injection`)、跨站腳本(`cs/web/xss`)、XML 外部實體(`cs/xml/insecure-dtd-handling`)、不可信資料的反序列化(`cs/unsafe-deserialization-untrusted-input`)、記錄偽造(`cs/log-forging`),與其餘沒宣告的資安規則 | 有 | **不看**:沒宣告的規則有命中,證據照樣判合格,也沒有人要簽(實餵)。這幾條準不準這裡沒驗 |
 | 別人的資料拿不拿得到(資源授權):`cs/web/insecure-direct-object-reference`、`cs/web/missing-function-level-access-control` | 有(精確度標成中;預設組不選,安全加強組才選) | **不看**(沒宣告)。這兩支是啟發式查詢:只認 MVC 控制器的動作方法(最小 API 的端點不認;實測 0 筆),看的是「有沒有掛授權、參數名像不像編號」。實測:完全沒掛授權的刪除動作兩支各報一筆;掛了授權但沒比對擁有者的讀取、修改、刪除都沒報。只能當線索,不能當「物件授權」的證據;那一類的證據是測試範本 T2 |
-| 個資寫進記錄檔或其他外部位置:`cs/exposure-of-sensitive-information`(另有 `cs/cleartext-storage-of-sensitive-information`) | 有 | **不看**(沒宣告)。啟發式查詢:靠變數名、方法名像不像個資(名字裡有 `email`、`telephone` 這類字)來認,不看資料實際是什麼。實測:名叫 `email` 的參數寫進記錄報一筆;同一支方法裡物件屬性 `m.Phone` 寫進記錄沒報。只能當線索,不能當「記錄檔沒有個資」的證據;寫法見 `SKILL.md`〈個資與外洩〉的〈記錄檔遮罩〉 |
+| 個資寫進記錄檔或其他外部位置:`cs/exposure-of-sensitive-information`(另有 `cs/cleartext-storage-of-sensitive-information`) | 有 | **不看**(沒宣告)。啟發式查詢:靠變數名、方法名像不像個資(名字裡有 `email`、`telephone` 這類字)來認,不看資料實際是什麼。實測:名叫 `email` 的參數寫進記錄報一筆;同一支方法裡物件屬性 `m.Phone` 寫進記錄沒報。只能當線索,不能當「記錄檔沒有個資」的證據;寫法見 `security.md`〈記錄檔遮罩〉 |
 | 伺服器端請求偽造(SSRF,`cs/request-forgery`) | **沒有**(放在查詢包的實驗目錄,兩個查詢組都不選) | 工具沒跑這一種 |
 | 寫死的密碼(`cs/hardcoded-credentials`、`cs/hardcoded-connection-string-credentials`) | **沒有**(精確度標成低,兩個查詢組都不選) | 工具沒跑這一種 |
 | 弱雜湊(MD5、SHA-1) | **沒有**(查詢包裡沒找到對應的查詢) | 工具沒跑這一種 |

@@ -1,0 +1,1678 @@
+diff --git a/configs/ast-grep/kotlin-android/check.py b/configs/ast-grep/kotlin-android/check.py
+index d1aa66dc1..a82387c06 100644
+--- a/configs/ast-grep/kotlin-android/check.py
++++ b/configs/ast-grep/kotlin-android/check.py
+@@ -2391,36 +2391,37 @@ def choice_pack_main(argv, sg):
+         print(f"{rid}: {why}")
+     print(f"選擇點表 {len(tables['choice'])} 列,乾節點規則 {len(tables['arid'])} 列,問題 {len(probs)} 個")
+     return 1 if probs else 0
+ 
+ 
+ # ── 告警規則包參數模式(--alert-pack)──────────────────────────────────────────
+ # [[Projects/CSharp規則包地基與回合結束檢查_計劃]] 範圍 1:Kotlin 以外語言的告警規則包(三級:rules 接閘、rules-review 覆核、rules-unwired 停放;
+ # 不開提示級)共用這支自檢,不另寫一支(兩份判準會漂,[[Systems/csharp規則包]] 的 WHY)。這個語言的值全部從命令列給;
+ # 不帶 --alert-pack 時這一段一行都不跑,Kotlin 整套自檢與 --choice-pack 不變(S21)。C# 的跑法(在工具鏈根目錄):
+ #   check.py --alert-pack --rules configs/ast-grep/csharp --id-prefix cs- --code-prefix SGC- --catalog skills/csharp-idioms/checks-catalog.md
+-#     --catalog-section 告警型錄 --skill skills/csharp-idioms/SKILL.md --fp-must-hit --require-ignores
++#     --catalog-section 告警型錄 --skill skills/csharp-idioms/SKILL.md --skill skills/csharp-idioms/security.md --fp-must-hit --require-ignores
+ ALERT_LEVELS = (("rules", "sgconfig.yml"), ("rules-review", "sgconfig-review.yml"), ("rules-unwired", "sgconfig-unwired.yml"))
+ ALERT_UNWIRED = "rules-unwired"
+ # --require-ignores 要每個規則檔的規則層 ignores 至少有這八項:.NET 產生碼的檔名不送掃(計劃 S22;規則層 ignores 見
+ # https://ast-grep.github.io/reference/yaml.html)。★只用檔名、不用目錄名★(代碼審 r1 c1):ast-grep 拿整條路徑比 glob,回合結束檢查傳的是絕對路徑,
+ # **/obj/**、**/bin/** 會被任何一層祖先目錄命中——專案放在叫 bin 或 obj 的目錄底下時整條規則靜默失效。建置資料夾改靠消費專案的 .gitignore
+ # (技能文件〈回合結束檢查〉的先決條件)。清單:Roslyn 認產生碼的檔名慣例(GeneratedCodeUtilities.IsGeneratedCodeFile:TemporaryGeneratedFile_ 開頭,
+ # .designer、.generated、.g、.g.i 結尾;https://github.com/dotnet/roslyn/blob/main/src/Compilers/Core/Portable/SourceGeneration/GeneratedCodeUtilities.cs),
+ # 加 .NET SDK 固定寫進 obj/ 的 <專案>.AssemblyInfo.cs、<目標框架>.AssemblyAttributes.cs。ast-grep 的 glob 分大小寫(Roslyn 不分;0.51.2 實跑),
+ # 所以 designer 列兩種常見寫法;其他大小寫(例 .Generated.cs、.G.cs)不略過。
+ ALERT_REQUIRED_IGNORES = ("**/*.g.cs", "**/*.g.i.cs", "**/*.generated.cs", "**/*.designer.cs", "**/*.Designer.cs",
+                           "**/TemporaryGeneratedFile_*", "**/*.AssemblyInfo.cs", "**/*.AssemblyAttributes.cs")
+ ALERT_LEVEL_NAMES = {"rules": "接閘", "rules-review": "覆核", "rules-unwired": "停放"}   # 型錄「級別」欄與結果那一行的用詞
+ _ALERT_USAGE = ("用法:check.py --alert-pack --rules <規則包目錄> [--id-prefix <規則 id 前綴>] [--code-prefix <型錄代號前綴>] "
+-                "[--catalog <型錄檔> --catalog-section <節名>] [--skill <技能文件>] [--fp-must-hit] [--require-ignores] [--sg <ast-grep 路徑>] [--json]")
++                "[--catalog <型錄檔> --catalog-section <節名>] [--skill <技能文件>]… [--fp-must-hit] [--require-ignores] [--sg <ast-grep 路徑>] [--json]")
+ _ALERT_VALUED = ("--rules", "--id-prefix", "--code-prefix", "--catalog", "--catalog-section", "--skill")
++_ALERT_MULTI = ("--skill",)   # 可以給多次:技能文件拆成入口頁加附檔時,規則標註散在幾支檔,合起來比
+ _ALERT_FLAGS = ("--alert-pack", "--fp-must-hit", "--require-ignores", "--json")
+ 
+ 
+ def alert_load_rules(pack, errors=None):
+     """告警規則包三級目錄的規則(讀法跟 Kotlin 整套同一套 _load_rule_dirs);errors 轉傳給它。"""
+     return _load_rule_dirs(Path(pack), ALERT_LEVELS, errors)
+ 
+ 
+ def alert_rule_code(rule, code_prefix):
+     """規則訊息開頭的型錄代號(例 SGC-1);沒有回空字串。"""
+@@ -2622,58 +2623,58 @@ def _alert_read(path, tag, what):
+     except FileNotFoundError:
+         return None, (tag, f"{what}不在:{path}")
+     except UnicodeDecodeError as e:
+         return None, (tag, f"{what}不是 UTF-8:第 {e.start} 個位元組讀不了({e.reason})")
+     except OSError as e:
+         return None, (tag, f"讀不到{what}({e.__class__.__name__}:{e.strerror or e}):{path}")
+ 
+ 
+ def alert_pack_problems(sg, pack, *, id_prefix, code_prefix, catalog=None, section=None, skill=None, fp_must_hit=False, require_ignores=False):
+     """--alert-pack 整包自檢 → (規則清單, [(誰, 問題)], {"catalog": 比對了沒, "skill": 比對了沒})。
+-    catalog、skill 不給就不比那一邊;明給了卻比不成(檔不在、不是 UTF-8、型錄沒有 section 那一節)算問題,不是「沒比對」放行。"""
++    skill 給一支或一串檔,一串就合起來比。catalog、skill 不給就不比那一邊;明給了卻比不成(檔不在、不是 UTF-8、型錄沒有 section 那一節)算問題,不是「沒比對」放行。"""
+     _TIMED_OUT[0] = False
+     read_errors = []
+     rules = alert_load_rules(pack, read_errors)
+     probs = [] if rules else [("<pack>", "一條規則都沒讀到(rules/、rules-review/、rules-unwired/ 都是空的?)")]
+     probs += read_errors
+     probs += alert_rule_problems(rules, id_prefix, code_prefix)
+     if require_ignores:
+         probs += alert_ignores_problems(rules)
+     probs += alert_sample_problems(sg, pack, rules, fp_must_hit)
+     compared = {"catalog": False, "skill": False}   # 真的比到了才是 True:沒給、檔不在、讀不了、型錄沒有那一節都是 False(後三種同時算問題)
+     if catalog is not None:
+         text, err = _alert_read(catalog, "<catalog>", "型錄檔")
+         if err:
+             probs.append(err)
+         else:
+             probs += alert_catalog_problems(rules, text, section, code_prefix)
+             compared["catalog"] = _section(text, section) is not None
+     if skill is not None:
+-        text, err = _alert_read(skill, "<skill>", "技能文件")
+-        if err:
+-            probs.append(err)
+-        else:
+-            probs += skill_problems(rules, text, id_prefix, code_prefix)
++        read = [_alert_read(p, "<skill>", "技能文件") for p in ([skill] if isinstance(skill, (str, os.PathLike)) else skill)]
++        errs = [err for _text, err in read if err]
++        probs += errs
++        if not errs:   # 有一支讀不到就不比:少一支會把寫在那支裡的規則全報成沒標註,蓋掉真正的原因
++            probs += skill_problems(rules, "\n".join(text for text, _err in read), id_prefix, code_prefix)
+             compared["skill"] = True
+     uniq = list(dict.fromkeys(probs))
+     return rules, uniq, compared
+ 
+ 
+ def _alert_args(argv):
+-    """--alert-pack 的參數 → ({參數: 值}, None) 或 (None, 錯誤訊息)。缺 --rules、同一個參數給兩次、前綴組合等於 Kotlin 預設、
++    """--alert-pack 的參數 → ({參數: 值}, None) 或 (None, 錯誤訊息)。缺 --rules、同一個參數給兩次(--skill 可以多次)、前綴組合等於 Kotlin 預設、
+     --catalog 與 --catalog-section 沒成對、規則包目錄不在、跟 --choice-pack 一起給都算錯。"""
+     vals = {}
+     for name in _ALERT_VALUED:
+         got, err = _argv_values(argv, name)
+-        if err or len(got) > 1:
++        if err or (len(got) > 1 and name not in _ALERT_MULTI):
+             return None, err or name + " 只能給一次"
+-        vals[name] = got[0] if got else None
++        vals[name] = None if not got else got if name in _ALERT_MULTI else got[0]
+     dup = [f for f in _ALERT_FLAGS if argv.count(f) > 1]
+     vals["--id-prefix"] = ALERT_KT_ID_PREFIX if vals["--id-prefix"] is None else vals["--id-prefix"]
+     why = next((w for bad, w in (
+         (bool(dup), "、".join(dup) + " 只能給一次"),
+         ("--choice-pack" in argv, "--alert-pack 與 --choice-pack 不能一起給"),
+         (vals["--rules"] is None, "--rules 要給(規則包目錄)"),
+         ((vals["--id-prefix"], vals["--code-prefix"]) == (ALERT_KT_ID_PREFIX, None),
+          "--alert-pack 是給 Kotlin 以外的語言用的(--id-prefix、--code-prefix 至少一個跟 Kotlin 預設不同);Kotlin 用不帶參數的整套自檢"),
+         ((vals["--catalog"] is None) != (vals["--catalog-section"] is None), "--catalog 與 --catalog-section 要一起給"),
+     ) if bad), None)
+diff --git a/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md b/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md
+index c55e1baf9..a2a997f73 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md
++++ b/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md
+@@ -1,16 +1,16 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-12-05
+-updated: 2026-12-20
+-responsibility: 負責 C# 選擇點的 ast-grep 規則包(規則、樣本)與 C# 告警規則包(`configs/ast-grep/csharp/`:接閘、覆核、停放三級的規則、設定與樣本;地基 4 條、第一批資安 11 條、指標規則 1 條,資安與指標那 12 條全在停放級)、C# 型錄 checks-catalog.md 的內容與列號(含〈告警型錄〉的 SGC- 代號、〈資安涵蓋〉與它的〈沒檢查的〉,以及排在〈告警型錄〉之前的〈介面契約差異閘〉那一節的採用說明;那道閘本身的家是 contract-diff)、技能文件的〈資安分析器配方〉〈套件弱點稽核〉〈相依套件弱點掃描當資安證據〉〈秘密掃描〉〈污點分析(CodeQL)當資安證據〉(這四段掃描的完整做法在參考檔 `skills/csharp-idioms/security-scans.md`,技能檔本體只留設定配方、硬規則與指路)〈資安自寫規則〉〈指標當驗收證據〉〈效能證據怎麼留〉〈照假設檔寫查詢預算〉〈個資與外洩〉與測試範本(T1 端點授權、T2 資源擁有者,含 T2 的〈再收一種:破壞測試證據〉;T3 照假設檔寫查詢預算,是技能檔那一節的例子與指令細節、不是資安範本;T4 帳本與對帳的性質測試,是 cs-ledger、cs-recon 兩題指過來的範本,也不是資安範本;T5 並行請求的回應歸類) `skills/csharp-idioms/test-templates.md`,以及選擇點語言表 C# 那一列的說明;C# 業務情境題在 `skills/csharp-idioms/checks-catalog.md` 的〈情境決策表〉(表本身只給審查參考、不接閘;D-3、D-11、D-14 另由 C# 流程證據四題在推送前問);不負責型錄與告警包的自檢程式本身(在 kotlin規則包,共用自檢的 --choice-pack、--alert-pack 兩種參數模式)、不負責選擇點掃描與跑壞法的判定(在 guard-kill 與規格閘)、不負責回合結束鉤子與新增告警閘(在 回合結束寫法檢查 與 lint-new-gate)、不負責資安證據閘怎麼判分析器報告(在 安全證據閘)、不負責讀效能假設檔與對查詢次數上限的指令本身(在 效能假設檔)
++updated: 2026-12-23
++responsibility: 負責 C# 選擇點的 ast-grep 規則包(規則、樣本)與 C# 告警規則包(`configs/ast-grep/csharp/`:接閘、覆核、停放三級的規則、設定與樣本;地基 4 條、第一批資安 11 條、指標規則 1 條,資安與指標那 12 條全在停放級)、C# 型錄 checks-catalog.md 的內容與列號(含〈告警型錄〉的 SGC- 代號、〈資安涵蓋〉與它的〈沒檢查的〉,以及排在〈告警型錄〉之前的〈介面契約差異閘〉那一節的採用說明;那道閘本身的家是 contract-diff)、技能文件的〈資安分析器配方〉〈套件弱點稽核〉〈相依套件弱點掃描當資安證據〉〈秘密掃描〉〈污點分析(CodeQL)當資安證據〉(這四段掃描的完整做法在參考檔 `skills/csharp-idioms/security-scans.md`,設定配方在 `skills/csharp-idioms/security.md`,技能檔本體只留硬規則與指路)〈資安自寫規則〉〈指標當驗收證據〉〈效能證據怎麼留〉〈照假設檔寫查詢預算〉〈個資與外洩〉與測試範本(T1 端點授權、T2 資源擁有者,含 T2 的〈再收一種:破壞測試證據〉;T3 照假設檔寫查詢預算,是技能檔那一節的例子與指令細節、不是資安範本;T4 帳本與對帳的性質測試,是 cs-ledger、cs-recon 兩題指過來的範本,也不是資安範本;T5 並行請求的回應歸類) `skills/csharp-idioms/test-templates.md`,以及選擇點語言表 C# 那一列的說明;C# 業務情境題在 `skills/csharp-idioms/checks-catalog.md` 的〈情境決策表〉(表本身只給審查參考、不接閘;D-3、D-11、D-14 另由 C# 流程證據四題在推送前問);不負責型錄與告警包的自檢程式本身(在 kotlin規則包,共用自檢的 --choice-pack、--alert-pack 兩種參數模式)、不負責選擇點掃描與跑壞法的判定(在 guard-kill 與規格閘)、不負責回合結束鉤子與新增告警閘(在 回合結束寫法檢查 與 lint-new-gate)、不負責資安證據閘怎麼判分析器報告(在 安全證據閘)、不負責讀效能假設檔與對查詢次數上限的指令本身(在 效能假設檔)
+ aliases: []
+ about_code:
+   - skills/csharp-idioms/checks-catalog.md
+   - skills/csharp-idioms/SKILL.md
+   - configs/ast-grep/csharp-choice/rules-arid/arid.yml
+   - configs/ast-grep/csharp-choice/rules-choice/aor.yml
+   - configs/ast-grep/csharp-choice/rules-choice/api.yml
+   - configs/ast-grep/csharp-choice/rules-choice/lcr.yml
+   - configs/ast-grep/csharp-choice/rules-choice/nul.yml
+   - configs/ast-grep/csharp-choice/rules-choice/ror.yml
+@@ -42,20 +42,23 @@ about_code:
+   - configs/ast-grep/csharp/rules-unwired/cs-auth-open-redirect-nonliteral.yml
+   - configs/ast-grep/csharp/rules-unwired/cs-auth-read-token-no-validation.yml
+   - configs/ast-grep/csharp/rules-unwired/cs-auth-signature-validator-returns-token.yml
+   - configs/ast-grep/csharp/rules-unwired/cs-auth-tvp-literal-signing-key.yml
+   - configs/ast-grep/csharp/rules-unwired/cs-auth-useauthorization-without-prior-useauthentication.yml
+   - skills/csharp-idioms/test-templates.md
+   - configs/ast-grep/csharp/rules-unwired/cs-metriccollector-null-scope.yml
+   - skills/csharp-idioms/security-scans.md
+   - configs/ast-grep/csharp-choice/samples/choice-batch3.cs
+   - skills/csharp-idioms/analyzer-recipe.md
++  - skills/csharp-idioms/security.md
++  - skills/csharp-idioms/performance.md
++  - skills/csharp-idioms/choice-points.md
+ tags:
+   - type/system
+   - status/doing
+   - scope/stack-knowledge
+ summary: |-
+   WHY:C# 的選擇點表放在 C# 慣例 skill 的資料夾、語法樹規則另放一個規則包目錄,讀表與自檢共用 [[Systems/kotlin規則包]] 那支自檢程式(帶參數);C# 專屬的資料(比較列排第一的對照表)放語言表、當參數傳進去,不寫進那支自檢程式 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 4] [因:類別、錨點、型別前提的詞表兩個語言本來就共用,另抄一份自檢會變成兩套實作;自檢程式載入時若去讀 C# 的表,C# 表壞會連 Kotlin 的情境題一起壞] [不選:替 C# 另寫一支自檢程式;把 C# 的對照表寫進自檢程式] [test:t_cs_choice_catalog_selfcheck]
+   WHY:語言表只放選擇點這條鏈專用的東西(型錄、規則包、列號前綴、文字編輯的語法、C# 跑法要帶什麼、要不要暖身、錯誤行樣式);測試工具通用的讀法(骨架指令、跑過幾支、環境缺件)留在以 profile 為鍵的表,副檔名由 profile 表衍生、不另寫 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 1,設計審架構席要求說明落在這一篇] [因:接手的人找「某個測試工具的輸出怎麼讀」只去 profile 表、找「選擇點對某個語言怎麼做」只來語言表;同一份資料兩處各寫一份會漂] [不選:語言表另寫副檔名與輸出讀法] [test:t_cs_choice_lang_table]
+   WHY:C# 的列號前綴用 CS-(選擇點)、CA-(乾節點),跟 Kotlin 的 C-、A- 不重疊 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 2、4 與〈實務隱患〉資料遷移] [因:掃描輸出靠前綴分選擇點、乾節點與表壞;治理帳的壞法事件不加語言欄,依列號分組的統計靠前綴才不會把兩個語言併成同一列;舊版工具讀到 CS- 只是排到最後、不會出錯] [不選:兩個語言共用同一組前綴、帳上另加語言欄(要改帳的形狀)] [test:t_cs_choice_mixed_langs]
+   WHY:第一批只收 47 列選擇點加 3 列乾節點(運算子、空值、刪陳述與通用的 API 兄弟寫法);後端業務寫法另開 [[Projects/CSharp型錄與業務選擇點_計劃]](第二批收 22 列;第三批 [[Projects/CSharp選擇點第三批_計劃]] 收 45 列,選擇點表現在共 114 列),型別敏感的互換留之後的批次 [出處:[[Projects/CSharp選擇點回指_計劃]]〈為什麼〉與〈不做〉] [因:引擎改動碰推送閘、要高風險審查,型錄是內容、量大而風險型態不同,合在一起一輪審不完;C# 這一版不做合批編譯,編不過的壞法每筆都要人處置,所以實測會編不過的幾組先不收] [代價:第一批時冪等、補償、對帳捨入這類業務選擇沒有壞法可挑(第二批補了對帳捨入,其餘幾類見那份〈不做〉)]
+   WHY:第二批業務寫法的收列標準照 Kotlin 型錄第三批:兩種寫法都合法、編得過、測試分得出,哪一個對取決於業務,每列寫要問作者的業務問題;另加一道:每列要在開工前硬門經引擎套上壞法、建置、被測試殺掉才收 [出處:[[Projects/CSharp型錄與業務選擇點_計劃]]〈為什麼〉、〈開工前硬門〉] [因:永遠只有一邊對的寫法存活也問不出業務題,歸靜態告警;沒經引擎實跑的列收進來就是帶著推定上線] [不選:照草案 37 列全收] [test:t_cs_choice_biz_rows_wellformed]
+@@ -110,26 +113,26 @@ summary: |-
+   WHY:範本 T2 加 OWN05(甲夾帶擁有者欄位,之後這一筆要還在甲名下),技能檔加〈請求不直接綁實體〉 [出處:[[Projects/CSharp資安第三方掃描_計劃]] 範圍 5、6 與〈審計修正紀錄〉G6;[[Verification/2026-12-08_CSharp個資補強實跑]] 第 5.1 節] [因:請求直接綁實體時擁有者比對還在、範本前五支全綠,專案會拿那份全綠的報告登記成物件授權的行為證據] [不選:只在技能檔寫壞例好例,不加測試] [代價:只驗擁有者一個欄位;角色、價格這類欄位要專案自己加] [test:t_csharp_idioms_privacy_section]
+   PITFALL:記錄時把整個物件攤開記,開了遮罩也照印沒標分類的欄位(實測:密碼雜湊原文);技能檔原本的好例就是這樣寫 [出處:[[Verification/2026-12-08_CSharp個資補強實跑]] 第 5.2 節;設計審第一輪威脅席] [根因:攤開的寫法會記所有公開屬性,遮罩只管標了分類的;物件日後加欄位也是預設照印] [修法:好例改成逐個參數明列;一定要攤開時每個欄位標分類或標排除] [test:t_csharp_idioms_privacy_section]
+   PITFALL:技能檔圍欄裡的設定檔範例用了雙中括號(TOML 的表格陣列標頭),被檢查技能檔筆記連結的測試當成指不到的筆記 [出處:[[Projects/CSharp資安第三方掃描_計劃]]〈實測〉(設計審第一輪折入時加秘密掃描自訂規則範例撞到)] [根因:那道檢查原本對整份原文找雙中括號,沒分圍欄內外] [修法:檢查改成略過圍欄裡的字;圍欄外指不到的連結照樣紅] [test:t_cs_choice_r1fix_skill_docs]
+   WHY:技能檔裡「設完自查」改成正向對照:拿一個已知會中的樣本,用專案同一套設定實際跑一次,看到它被報出來才算這道掃描有在作用;讀設定值降成對照沒中時的排查清單;沒實跑過的專案形狀不寫保證句,只列實測過的形狀 [出處:[[Projects/CSharp資安第三方掃描_計劃]]〈審計修正紀錄〉第二輪(編排者依使用者授權代裁,待使用者複核);[[Verification/2026-12-08_CSharp掃描工具實跑與實餵資安證據閘]] 第七節] [因:第一輪補的自查都是讀某個設定值、列舉會壞的情況,第二輪又被新的情況打穿(稽核被關掉、門檻調高、來源沒有公告資料時讀屬性照樣印 all;設定檔沒有沿用預設規則時照樣說沒有洩漏);同一類連兩輪,再列舉也列不完] [不選:繼續補列舉;寫一支工具替專案自動做對照——這一份不改工具] [代價:對照只證明那個樣本、那條路徑有在作用;套件稽核的樣本會因公告撤回或改級而失效,要先在空專案驗樣本] [test:t_csharp_idioms_nuget_audit_recipe]
+   PITFALL:套件稽核照配方開了全部模式、讀屬性也印 all,其實整道沒在看:稽核開關被關掉、門檻被調到只報嚴重、或只用不提供公告資料的內部套件來源時,還原 0 條稽核警告、沒有任何提示,內建的弱點清單指令還印沒有弱點 [出處:[[Verification/2026-12-08_CSharp掃描工具實跑與實餵資安證據閘]] 第 7.1 節;設計審第二輪邊界席、威脅席] [根因:全部模式只是稽核的其中一個設定;沒設稽核來源時拿套件來源查,查不到資料的那條警告不會出] [修法:用正向對照確認;內部來源另設稽核來源指到官方來源] [test:t_csharp_idioms_nuget_audit_recipe]
+   PITFALL:OSV-Scanner 連不上漏洞庫時結束碼 127,卻照樣寫出 0 筆結果的報告,餵資安證據閘那一項判合格 [出處:[[Verification/2026-12-08_CSharp掃描工具實跑與實餵資安證據閘]] 第 7.2、7.5 節;設計審第二輪邊界席;[[Issues/資安證據閘收了連線失敗的OSV報告]]] [根因:報告裡沒有分得出連線失敗的欄位,閘只讀報告內容、拿不到結束碼(閘的家是 [[Systems/安全證據閘]])] [修法:技能檔寫結束碼只有 0 與 1 算掃完、其他不登記,校準樣本同一趟重掃當正向對照;閘沒改] [test:t_csharp_idioms_dependency_scan_evidence]
+   PITFALL:相依掃描證據登記之後沒人重掃,抓取時間後第 15 天起這個專案每次推送都被擋;想退掉登記,在分支上拿掉證據或把護欄降成候選也被擋 [出處:[[Verification/2026-12-08_CSharp掃描工具實跑與實餵資安證據閘]] 第 7.5 節;設計審第二輪回滾席] [根因:漏洞庫抓取時間過了 14 天證據判過期;登記進主線的護欄變弱或被拿掉要核可鏈上的修訂核可(閘的家是 [[Systems/安全證據閘]])] [修法:技能檔在登記之前寫明維護成本(至少每 14 天重掃並提交、例外每 30 天再簽)與撤回要使用者簽,先在分支上試] [test:t_csharp_idioms_dependency_scan_evidence]
+   PITFALL:gitleaks 另有三種回報沒有洩漏、結束碼 0 的少掃:秘密只在合併提交自己的差異裡(解衝突時手打的);repo 自帶的設定檔沒有沿用預設規則;那一行帶行內放行註解 [出處:[[Verification/2026-12-08_CSharp掃描工具實跑與實餵資安證據閘]] 第 7.3 節;設計審第二輪邊界席、威脅席、整合席、回滾席] [根因:git 列歷史時預設不印合併提交的差異,gitleaks 掃的就是那份輸出;設定檔沒寫沿用預設時預設規則整組不載入;行內放行不留痕跡] [修法:兩道指令帶 -m(同一個秘密會多報、大 repo 明顯變慢,技能檔照實寫);用正向對照確認設定抓得到;掃前列出行內放行逐處看過] [test:t_csharp_idioms_secret_scan_howto]
+   PITFALL:技能檔第一輪給的自訂連線字串規則會中一般的指派式(例:把請求的密碼欄位指給變數),而同一節說命中要當外洩處理 [出處:[[Verification/2026-12-08_CSharp掃描工具實跑與實餵資安證據閘]] 第 7.3 節;設計審第二輪整合席] [根因:規則只看「password 或 pwd 後面接等號與六個字元」,沒要求是連線字串] [修法:規則收窄成同一行前面要有另一個連線字串欄位、值不是佔位字開頭;測試拿範例裡的正則對 15 行負樣本與 4 行正樣本實際比對] [影響:密碼欄位排最前、拆行串接的連線字串抓不到,技能檔照實寫] [test:t_csharp_idioms_secret_scan_howto]
+   PITFALL:把 gitleaks 列進專案的工具清單,秘密管理類原本走人工替代的護欄在護欄層被判證據不足,而它的報告現在登記不成證據、補不上 [出處:[[Verification/2026-12-08_CSharp掃描工具實跑與實餵資安證據閘]] 第 7.5 節;設計審第二輪整合席] [根因:工具清單有秘密掃描類的工具時,類別表的最低證據從人工替代變回秘密掃描(閘的家是 [[Systems/安全證據閘]])] [修法:技能檔寫明不要列;等閘收得了它的報告再說] [test:t_csharp_idioms_secret_scan_howto]
+-  WHY:四段資安掃描(套件稽核的對照與排查、相依掃描、秘密掃描、CodeQL)的完整做法放在技能資料夾的參考檔 `skills/csharp-idioms/security-scans.md`,技能檔本體只留套件稽核的設定配方、每段的硬規則、什麼時候讀與指路;〈個資與外洩〉留在本體 [出處:[[Projects/CSharp資安第三方掃描_計劃]]〈審計修正紀錄〉第三輪(架構對齊 1;編排者依使用者授權代裁,待使用者複核)] [因:本體從 475 行長到 926 行,其他棧的本體都在 250 行以內、長東西放參考檔;掃描教學只在要跑那個工具時才用得到,個資那一節是寫程式與審查每次都要看的] [不選:全部留本體;連個資那一節也搬走] [代價:本體搬完當時仍有 682 行(之後分析器配方也搬出去;現在幾行以檔案為準),高於 Anthropic 技能文件建議的 500 行;讀者要多開一支檔才看得到指令] [test:t_csharp_idioms_scan_reference_split]
++  WHY:四段資安掃描(套件稽核的對照與排查、相依掃描、秘密掃描、CodeQL)的完整做法放在技能資料夾的參考檔 `skills/csharp-idioms/security-scans.md`,技能檔本體只留每段的硬規則、什麼時候讀與指路;〈個資與外洩〉的對照表與三條底線留在本體,好壞例與套件稽核的設定配方在 `skills/csharp-idioms/security.md` [出處:[[Projects/技能檔矛盾清理與拆檔_計劃]]〈第二段怎麼拆〉(個資好壞例搬出本體,待使用者複核);[[Projects/CSharp資安第三方掃描_計劃]]〈審計修正紀錄〉第三輪(架構對齊 1;編排者依使用者授權代裁,待使用者複核)] [因:本體從 475 行長到 926 行,其他棧的本體都在 250 行以內、長東西放參考檔;掃描教學只在要跑那個工具時才用得到,個資那張表是寫程式與審查每次都要看的] [不選:全部留本體;連個資的對照表也搬走] [代價:本體搬完當時仍有 682 行(之後分析器配方也搬出去;現在幾行以檔案為準),高於 Anthropic 技能文件建議的 500 行;讀者要多開一支檔才看得到指令] [test:t_csharp_idioms_scan_reference_split]
+   WHY:套件稽核與秘密掃描的正向對照各寫成一整段貼上的區塊:子殼層包住、第一句失敗即停、先回 repo 根、臨時目錄用 mktemp、離開時只刪那個目錄、寫檔與提交前先確認人在複本裡、複本帶著還沒提交的設定,最後一定印出中或沒中 [出處:[[Projects/CSharp資安第三方掃描_計劃]]〈審計修正紀錄〉第三輪 H1;[[Verification/2026-12-08_CSharp掃描工具實跑與實餵資安證據閘]] 第八節] [因:第二輪寫的分行指令沒有串起來,複製那一步失敗時後面幾行照跑,實測會把假權杖提交進使用者真的 repo、刪掉隔壁同名的資料夾,還印出對照通過;另開工作樹只取得到已提交的內容,剛設好還沒提交的設定驗不到] [不選:每行用 && 串起來(中斷時不清理、固定名字的資料夾照樣撞);寫成工具指令(這一份不改工具)] [代價:區塊長,只在 bash、zsh、dash 試過;被版控忽略的檔只帶 nuget.config] [test:t_csharp_idioms_secret_scan_howto]
+   PITFALL:秘密掃描的增量指令寫成 `-m 上次..終點` 時,沒併進終點的分支、被強制推送蓋掉的提交、壓成一筆合併前的原始提交都掃不到,結束碼 0 [出處:[[Projects/CSharp資安第三方掃描_計劃]]〈審計修正紀錄〉第三輪 H2(威脅席 F2,實測:同一個臨時 repo 這樣掃 2 筆 0 發現,改成涵蓋所有分支後 5 筆 2 發現)] [根因:git 的 A..B 只列終點的祖先;秘密一旦推上遠端就算外洩,不管那個分支後來有沒有合併] [修法:增量那一道改成 `--all ^上次掃到的提交`,合併請求的 ref 要另外抓;沒合併的分支每次都會重掃] [test:t_csharp_idioms_secret_scan_howto]
+   PITFALL:把整份 CodeQL 報告提交進公開 repo,等於公開一張「哪個檔第幾行有沒修的弱點」的清單;資安證據閘只看宣告的規則,其餘命中它不看、也不擋 [出處:[[Projects/CSharp資安第三方掃描_計劃]]〈審計修正紀錄〉第三輪 H2(威脅席 F3,實測:最小專案的報告 7 筆裡 6 筆不在宣告的規則內,都帶檔名與行號)] [根因:登記成證據要求報告在樹上,而閘的判定([[Systems/安全證據閘]])只對宣告的規則負責] [修法:技能檔教提交前讀整份、公開 repo 不建議登記,或先把報告過濾成只留宣告的規則(過濾前後餵閘判定相同)] [test:t_csharp_idioms_codeql_evidence]
+   PITFALL:CodeQL 在私有套件來源連不上的專案上照樣結束碼 0、結果變少(實測 7 筆變 5 筆,SQL 注入那一筆不見),只看筆數會當成乾淨 [出處:[[Projects/CSharp資安第三方掃描_計劃]]〈審計修正紀錄〉第三輪 H4(邊界席 F4);[[Verification/2026-12-08_CSharp掃描工具實跑與實餵資安證據閘]] 第八節] [根因:不建置的擷取模式還原不到套件時認不出呼叫的目標,污點走不過去;工具只在報告的通知區與統計欄留訊號] [修法:技能檔教看通知區有沒有 error 級、看「呼叫認得出目標的比例」;那份報告餵閘會判無效] [test:t_csharp_idioms_codeql_evidence]
+-  WHY:技能檔〈照假設檔寫查詢預算〉寫明只給查詢文字判讀不穩、給假設檔讓答案變穩但沒有明顯變準,並附實驗量到的數字 [出處:[[Projects/效能假設檔與查詢預算_計劃]] 範圍 11 與實驗 9(2026-12-08,一個模型、每種材料各判三次)] [因:不寫的話讀的人會以為有了假設檔 AI 就判得準,實驗量到的是可重現、不是變準] [不選:只教怎麼寫假設檔、不講它幫得到哪裡] [test:t_csharp_idioms_perf_assume_section]
++  WHY:效能附檔 `skills/csharp-idioms/performance.md`〈照假設檔寫查詢預算〉寫明只給查詢文字判讀不穩、給假設檔讓答案變穩但沒有明顯變準,並附實驗量到的數字 [出處:[[Projects/效能假設檔與查詢預算_計劃]] 範圍 11 與實驗 9(2026-12-08,一個模型、每種材料各判三次)] [因:不寫的話讀的人會以為有了假設檔 AI 就判得準,實驗量到的是可重現、不是變準] [不選:只教怎麼寫假設檔、不講它幫得到哪裡] [test:t_csharp_idioms_perf_assume_section]
+   WHY:第三批(`CS-76` 到 `CS-120`,45 列)收常見業務寫法的兄弟互換,收列標準與「每列先經引擎實跑」那一道同第二批;規則照類別進 `api.yml`、`aor.yml`、`uoi.yml`,樣本一支 `choice-batch3.cs` [出處:[[Projects/CSharp選擇點第三批_計劃]]〈為什麼〉、〈開工前硬門〉] [因:第一、二批沒有時間長度、次要排序、累加累減、條件取反這幾類日常業務寫法的壞法可挑;候選來自 2026-12-08 調研的 60 項主表] [不選:60 項全收;沒經引擎實跑就收] [test:t_cs_choice_b3_rows_wellformed]
+   WHY:新列不准搶走既有列原本會挑的行:跟既有運算子列同一級的新列(條件取反 `CS-81`、複合指派 `CS-82`、`CS-83`)把規則收窄到「那一行沒有二元運算式或 `!`」的形狀(既有的前綴列只有 `CS-9` 的 `!`,負號與 `~` 沒有既有列會挑、不算),`total += a * b`、`if (a && b)` 這種行留給既有列 [出處:編排者依使用者「無人值守,你幫我做最佳判斷」授權代裁(2026-12-08),待使用者複核;[[Projects/CSharp選擇點第三批_計劃]]〈既有列優先〉] [因:引擎一行只挑一個,同一級的類別照行指紋打亂、同類別照錨點由左到右,沒有「先來的列優先」這種順序可設;不收窄時 818 支 C# 檔的語料上有 25 行從既有列改挑到這三列,這些行上既有列的業務題會被擠掉(已經放行或殺掉的行不重問,還沒處置的行換成新列的題)] [不選:改引擎加一欄列的優先序(要動推送閘用的挑法、另開高風險審查);照原型不收窄] [代價:`total += a * b` 這種最像業務計算的累加行,累加方向的壞法挑不到] [test:t_cs_choice_b3_existing_rows_first]
+   WHY:第三批原型試過五種壞法沒收、不佔列號:`ThenBy(…)` 整個拿掉、`Take($N)` 加 1、`Contains` 換 `StartsWith`、`++` 與 `--` 互換兩種 [出處:[[Projects/CSharp選擇點第三批_計劃]]〈不做〉;2026-12-08 探針實跑] [因:前兩種跟既有列或同批的列命中同一個呼叫,引擎一行只挑一個、永遠輪不到或永遠蓋掉別人;`Contains` 分不出集合與字串,7 個形狀 4 個編不過(CS1929);`++`、`--` 整個節點換樣板時引擎會加括號,`(x--);` 不是合法陳述,9 個形狀 4 個編不過(CS0201)] [不選:照收再靠「編不過記跑不出結果」吸收]
+   PITFALL:新加的運算子級列會把既有列原本挑的行搶走(同一行改挑新列:放行與殺掉過的行不會重問,舊的放行理由蓋在沒人看過的新壞法上;還沒處置、存活或跑不出結果的行換成新壞法) [出處:2026-12-08 第三批原型,新舊規則包對同一份語料各跑一次挑選比出來] [根因:挑法同一級內照行指紋打亂類別、同類別照錨點位置,新列的錨點在前或類別排前就贏,跟列號先後無關] [修法:新列的規則自己排除「那一行已有既有運算子列會命中」的形狀;API 類的新列排在較低等級之前是等級表既有的設計,不在此列] [test:t_cs_choice_b3_existing_rows_first]
+   WHY:第三批的 API 類新列照等級表排在較低等級的既有列之前(真實專案 eShop 與 eShopOnWeb 舊包有壞法的 1647 行裡 11 行、含為新列造的探針與樣本合計 101 行(設計審第二輪修補後重量;樣本多了排除條件各一行那幾段),原本由比較、空值、算術、刪陳述的列挑,改由 API 列挑);同一行有新舊兩個 API 列、新列的錨點在左邊時也會換掉既有的 API 列(語料 0 行、構造得出,樣本釘六行);兩種都接受、不收窄 [出處:編排者依使用者「無人值守,你幫我做最佳判斷」授權代裁(2026-12-08),待使用者複核;[[Projects/CSharp選擇點第三批_計劃]]〈既有列優先〉、〈實務隱患〉] [因:引擎本來就讓 API 類最先挑,既有的 API 列也是這樣蓋過比較、空值、算術的列,第三批沒有引入新的優先規則] [不選:把 42 條 API 規則收窄到整句沒有既有列會命中的形狀(這些列在最有業務意義的行上都不出場);改引擎加列的優先序] [代價:這些行原本的壞法換成 API 壞法,不是多一個;已經放行或殺掉過的行不重問] [test:t_cs_choice_b3_existing_rows_first]
+   WHY:複合指派 `CS-82`、`CS-83` 認事件接線只看結構、不看名字:右邊是 lambda、匿名方法、委派建立的形狀(new 恰好一個引數,而且是 lambda、匿名方法或沒被呼叫的名字;引數是常數、呼叫或不只一個的 new 是值的累加,照收),右邊是帶泛型引數卻沒被呼叫的名字(不看宣告在哪,一律不收),右邊的名字(含包了轉型的)是同一個型別裡宣告的方法、或同一個區塊裡的區域函式,或左邊是同一個型別裡用 event 宣告的成員,就不收;處理器與事件都宣告在別的檔、委派變數相加、頂層敘述裡的區域函式(不在任何區塊裡,規則找不到)這三種認不出來、照挑,前兩種在樣本釘成已知行為 [出處:[[Projects/CSharp選擇點第三批_計劃]]〈實務隱患〉;2026-12-08 設計審第一輪在 eShop、eShopOnWeb 上量到] [因:原本靠「名字像事件、像處理器」的字表,真實專案 10 行複合指派命中裡 5 行是事件接線、全漏;訂閱換成取消訂閱編得過但沒有業務題可問,每筆都要人放行] [不選:擴名字字表(詞太多、同類工具 Stryker.NET 也不靠名字);只在已知限制寫認不出事件] [test:t_cs_choice_b3_samples]
+   PITFALL:條件取反 `CS-81` 的規則在深層巢狀的大檔會慢到掃描超時、輸出上百 MB(1000 節的方法鏈單跑 7 秒;2000 條的 else-if 鏈 3 秒、輸出 156MB) [出處:2026-12-08 設計審第一輪資源席實測,修補時二分到三個原因] [根因:語法樹工具取父節點要從樹根往下找、成本跟深度成正比,而這條規則每個識別字、成員存取、呼叫都要問;原寫法把掃整棵子樹的檢查排在最前面、if 的排除連後面整串 else 都掃、父節點比對直接寫會把父節點整段原文附在每一筆輸出裡] [修法:先問一次父節點(收的條件位置併成一次問;設計審第二輪起只收 if 與三元的條件,迴圈條件整類不收)、坐在條件位置上的才掃子樹;if 的排除不往後掃整串 else-if;父節點比對包兩層否定] [影響:改寫這條規則時看起來等價的寫法就會退回去,改完要跑那支測試] [test:t_cs_choice_b3_deep_nesting_scan]
+   PITFALL:型錄「候選壞法」欄改錯了,自檢與列的形狀測試都不會紅(自檢只核規則命中哪裡,不核換成什麼) [出處:2026-12-08 設計審第一輪正確性席把三列的候選欄改壞,當時五支測試全綠] [根因:換成什麼只寫在型錄的候選欄,原本只靠開工前硬門人工實跑一次] [修法:第三批 45 列逐列釘候選欄,並由引擎對樣本實際套用、釘換出來的那一行] [test:t_cs_choice_b3_candidates]
+   WHY:第三批的規則自己決定「這一行不挑」時,只留看語法結構就講得死的情形(換了一定等價、一定編不過、迴圈一定不結束或一次都不跑,或那一行有既有列會挑);靠名字猜語意的排除能換成看結構就換,換不了就拿掉、照挑、寫進型錄已知限制 [出處:編排者依使用者「無人值守,你幫我做最佳判斷」授權代裁(2026-12-08),待使用者複核;[[Projects/CSharp選擇點第三批_計劃]]〈排除條件〉] [因:靠名字的排除連兩輪設計審被新寫法打穿:第一輪事件接線的名字字表漏一半,第二輪只憑 `IsEnabled` 這個名字讓開,把功能旗標 `flags.IsEnabled("beta")` 這種測試翻得了的業務條件一起漏問;漏問的代價是該守的業務條件沒人守,多問的代價只是一筆放行] [不選:替每種認不出來的寫法再加名字或啟發式(`log.IsDebugEnabled`、`while (true)` 加 `break` 的游標);照舊只憑名字讓開] [代價:認不出來的記錄守衛、自訂環境旗標、迴圈游標的其他寫法照挑,每一行要人放行一次,迴圈不結束的還要等滿逾時上限] [test:t_cs_choice_b3_samples]
+   PITFALL:規則裡的排除條件改壞了(拿掉一個名字、一個分支),樣本自檢與列的形狀測試照綠 [出處:2026-12-08 設計審第二輪正確性席與邊界席各自在副本改壞八、九處,測試全綠] [根因:樣本只替每一列放至少一行命中與一行不中,沒有替每一個排除條件各放一行;`CS-82` 與 `CS-83` 是兩份複製,反例只標在其中一份] [修法:機械列舉每條規則的每個子條件(每個 not、任一與全部的每一項、正則的每個選項),各配一行只靠它決定挑不挑的樣本,逐個拿掉確認測試紅;測試釘住規則段雜湊與每列的標記行數,規則或樣本單獨被動就紅] [影響:改第三批任一條規則都要重做列舉與逐個改壞、更新釘值] [test:t_cs_choice_b3_exclusion_arms]
+@@ -144,60 +147,61 @@ summary: |-
+   PITFALL:想用 Meziantou 的 MA0032(呼叫時沒給取消權杖就報)補「方法或端點自己沒收取消權杖」這個洞,拿來當閘會擋到一堆合理的寫法、又漏掉真的 [出處:[[Verification/2026-12-09_CSharp分析器配方實跑]] 所附草稿報告第三節;[[Projects/CSharp分析器配方_計劃]]〈不做〉] [根因:它不看手上有沒有權杖可傳,啟動程式、種子資料、前端互通這些本來就沒有權杖的地方都會中(真實專案既有程式 96 條:正式碼 28、測試碼 68);而新寫的「端點沒收權杖、裡面呼叫兩個收得了權杖的方法」它一條都沒報,原因沒查出來,只觀察到漏的兩處都是泛型方法上的選填權杖參數] [修法:配方把它降成建議級,不進閘;這個洞照技能檔 R5 靠審查] [test:t_csharp_idioms_analyzer_recipe_severity]
+   PITFALL:分析器配方的嚴重度片段貼進專案的 .editorconfig 時漏了開頭的區段標頭那一行,整段設定對 C# 檔不生效而且沒有任何訊息;接完自驗的探針只剩 RS0030,看起來跟 Meziantou 沒載入一模一樣 [出處:代碼審第一輪通才席 a2;[[Verification/2026-12-09_CSharp分析器配方實跑]]〈六〉] [根因:EditorConfig 的設定行要在區段標頭底下才套得到檔案;RS0030 原廠預設就是警告所以照報,MA0245 要靠這一段才開] [修法:參考檔〈接完自己驗一次〉改成四列判讀表並寫明怎麼分(標頭漏掉時 CA 開頭的規則也不報、降掉的 VSTHRD200 反而以警告出現;Meziantou 沒載入時其他規則照常)] [同族:禁用清單沒接上時探針只剩 MA0245(本篇下一行)] [test:t_csharp_idioms_analyzer_recipe_severity]
+   PITFALL:分析器配方的專案檔少了把禁用清單接成 AdditionalFiles 的那一行時,本地時鐘的禁用清單整個不作用,建置照樣成功、沒有任何訊息 [出處:代碼審第一輪通才席 a2、a3;[[Verification/2026-12-09_CSharp分析器配方實跑]]〈六〉] [根因:BannedApiAnalyzers 只讀以 AdditionalFiles 加進專案的清單檔,清單檔只是放在根目錄不算;第一版的測試只看套件參照與禁用清單的三行字,沒看這一行,而且用中央套件管理的那一份專案檔原本只有一句散文、沒有範例可以守] [修法:參考檔補上中央套件管理那一份專案檔的完整範例;測試守兩段完整範例各有一行接線且在只套 C# 專案的那一組裡;判讀表寫明只看到 MA0245 代表這個] [test:t_csharp_idioms_analyzer_recipe_packages]
+   PITFALL:技能檔各條規則的機檢欄提到的分析器規則,有幾條不在配方點名的清單裡(Meziantou 整包先關後不會報)或被配方降成建議級,讀的人會以為那件事有規則擋著而不再人工看 [出處:代碼審第一輪通才席 a1;[[Verification/2026-12-09_CSharp分析器配方實跑]]〈六〉] [根因:配方改成整包先關、點名才開,各條的機檢欄是更早寫的、沒有人回頭對;兩邊沒有東西綁在一起] [修法:機檢欄照實寫(配方沒點名的寫明不會報與怎麼自己加開,降掉的寫明不擋);那五條不收進配方,因為真實專案的雜訊沒量過] [影響:測試只看同一行有沒有寫明,同一行提到兩條沒點名的規則而只漏標一條時抓不到] [test:t_csharp_idioms_analyzer_recipe_body_rule_mentions]
+   WHY:SKILL.md 開頭加〈接入清單〉一節,只按順序指路到既有各節與參考檔、不重抄做法 [出處:2026-12-10 C# 全流程實驗發現 G、J] [因:接入步驟散在分析器配方、檢查閘、資安掃描、選擇點各節,探針照紀律區塊找不到 C# 指路,init 也不產〈架構參考 Skills〉] [不選:init 自動改寫消費專案 CLAUDE.md(紀律區塊由安裝流程管,另寫一節會跟它搶)] [test:t_csharp_lab_fixes_batch3]
+   WHY:掃描參考檔〈秘密掃描〉多一段指到推送前那一道(lumos secret-scan):哪個設定開、它不吃專案的 gitleaks 設定檔與忽略檔、誤報怎麼放行、掃不到什麼;整段貼上的正向對照區塊不動,型錄與技能主檔原本說工具鏈不掃的幾句改成「專案開了才掃、沒開就沒有檢查」 [出處:[[Projects/秘密掃描與套件弱點接進推送前_計劃]] 範圍 4] [因:推送前那一道落地之後,對開了閘的專案「工具鏈不跑秘密掃描」不再是真的;正向對照是給手動跑、吃專案設定時用的,那一道不吃專案設定、用不到它] [test:t_csharp_idioms_scan_reference_points_to_push_gate] [test:t_csharp_idioms_secret_scan_howto]
+   WHY:介面契約差異閘的採用說明放在型錄的〈介面契約差異閘〉一節(排在〈告警型錄〉之前,因為既有守衛要求〈資安涵蓋〉是最後一節;不是表、自檢不讀),技能主檔只在〈參考檔〉那一句補半句指過去,〈個資與外洩〉那張「外洩的路、誰顧」表不加列 [出處:[[Projects/CSharp介面契約差異閘_計劃]] 範圍 8 與〈連帶要改的既有守衛與文件〉第 8 項] [因:介面相容不是外洩,放進外洩那張表會讓人以為這道閘顧個資;技能主檔本體只留規則與指路] [不選:在技能主檔另開一節] [test:t_contract_diff_docs_mention]
+   WHY:範本 T4 比調研建議多一條 L00「送出的每筆都照原樣進帳」防空轉,並用夾具實跑正確版與十二種埋錯版逐列核對紅綠 [出處:[[Projects/CSharp對帳不變量範本_計劃]] 預期值表 S4] [因:動筆前實跑發現帳本什麼都不記時借貸平衡、餘額、只增不改、重送、沖正五條全綠,只有 L00 會紅;同一個坑在架構範本叫規則空轉] [不選:只靠範本說明提醒專案自己改壞,工具鏈不實跑] [test:t_csharp_t4_recon_dotnet]
+   WHY:T4 的實跑測試重用架構範本的 dotnet 輔助,只加專案檔路徑與額外環境變數兩個參數(預設值就是舊行為);另加一支還原再建置的小輔助,把失敗分成還原失敗與編譯失敗,都算紅 [出處:[[Projects/CSharp對帳不變量範本_計劃]] 範圍 3] [因:設計審架構席指出另寫一套子程序封裝會成第二種做法;中文介面下失敗行不是英文,所以這支呼叫時傳 DOTNET_CLI_UI_LANGUAGE=en] [不選:把語言變數加進輔助的預設環境,會改到架構那支] [test:t_csharp_t4_recon_dotnet]
+   WHY:C# 範本 T4 加兩條覆蓋統計(C01 操作序列、C02 對帳輸入,每類至少 20 次,自己的次數常數 CoverIter=2000、不跟打真資料庫時調小的 Iter)與 T5 並行請求回應歸類(共用 TaskCompletionSource 起跑、不用 Barrier) [出處:[[Projects/測試訊號三條補強_計劃]] 範圍 6] [因:CsCheck 4.9.1 的分類版只印不擋,要自己計數斷言;Barrier 是同步等待,請求多時會佔滿執行緒池(設計審邊界席的推論,沒實測;範本只用 TaskCompletionSource 實跑過)] [不選:用 CsCheck 分類版(不會紅);覆蓋統計跟 Iter 一起縮(縮了最稀那類撞不到門檻)] [test:t_csharp_t4_recon_shape] [test:t_csharp_t5_concurrency_shape]
++  WHY:效能條款的好壞例與查詢預算、量測的完整做法放 `skills/csharp-idioms/performance.md`,選擇點題庫怎麼用放 `skills/csharp-idioms/choice-points.md`,本體只留硬規則與什麼時候讀 [出處:[[Projects/技能檔矛盾清理與拆檔_計劃]]〈第二段怎麼拆〉] [因:Claude Code 壓縮對話後每支技能只保留開頭 5,000 token,只在做效能或答選擇點題時才用得到的內容留在本體,會把每次都要看的規則擠掉] [不選:整份規則按主題全拆(每次寫程式都要看的那些會變成要多開幾支檔)] [代價:本體拆完仍約 1.7 萬 token]
+ verified_by:
+   - "[[Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門]]"
+   - "[[Verification/2026-12-06_CSharp選擇點實機驗收]]"
+   - "[[Verification/2026-12-08_CSharp停放規則樣本外量測]]"
+   - "[[Verification/2026-12-08_CSharp_OpenTelemetry指標條款_落地]]"
+   - "[[Verification/2026-12-08_CSharp掃描工具實跑與實餵資安證據閘]]"
+   - "[[Verification/2026-12-08_CSharp個資補強實跑]]"
+   - "[[Verification/2026-12-08_CSharp選擇點第三批_開工前硬門]]"
+   - "[[Verification/2026-12-09_CSharp分析器配方實跑]]"
+   - "[[Verification/2026-12-20_測試訊號三條補強CSharp實跑]]"
+ ---
+ # csharp規則包
+ 
+ > 白話:改動選擇點([[Projects/改動選擇點都要有需求守住_計劃]])對 C# 用的兩樣東西——一張「這種寫法可以換成哪幾種壞寫法」的表(型錄),與一包用語法樹找出這些寫法在哪裡的規則(規則包)。這一篇另外說明工具裡那張「語言表」:選擇點對每個語言各自怎麼做,都查它。來源計劃:[[Projects/CSharp選擇點回指_計劃]]。
+ 
+ ## 檔案與分工
+ 
+ - `skills/csharp-idioms/checks-catalog.md`:型錄,有選擇點要讀的兩節〈選擇點表〉〈乾節點規則〉,給審查參考、表本身不接閘的〈情境決策表〉(`D-1` 到 `D-16`,業務情境;D-3、D-11、D-14 另由 [[Projects/CSharp流程證據門檻_計劃]] 的四題在推送前問;第二批各列的「對應決策表」欄指到重疊的 `D-` 列),告警規則包各條代號對照的〈告警型錄〉(`SGC-` 代號,見下面告警規則包那條),加上講資安規則各自對應哪一類風險、哪些沒檢查的〈資安涵蓋〉。壞法(候選樣板、型別前提、錨點)以它為單一來源;列號只准往後加,撤掉的列號記在表格前面那一行「已撤列號」。
+ - `configs/ast-grep/csharp-choice/sgconfig.yml`(設定檔)、`configs/ast-grep/csharp-choice/rules-choice/` 底下依類別分檔的選擇點規則(`ror.yml` 比較與相等、`lcr.yml` 邏輯、`uoi.yml` 前綴否定、`aor.yml` 算術、`sbr.yml` 刪陳述、`nul.yml` 空值處理、`api.yml` API 兄弟寫法;第二批 `CS-48` 起的業務寫法也照類別放,API 類進 `api.yml`、SBR 類 `CS-53`、`CS-54`、`CS-72` 進 `sbr.yml`,不另開業務主題的檔,新樣本是 `choice-batch2.cs`;第三批 `CS-76` 起也照類別放,API 類進 `api.yml`、複合指派 `CS-82`、`CS-83` 進 `aor.yml`、條件取反 `CS-81` 進 `uoi.yml`,新樣本是 `choice-batch3.cs`)、`configs/ast-grep/csharp-choice/rules-arid/arid.yml`(乾節點)、`configs/ast-grep/csharp-choice/rules-syntax/error.yml`(語法錯誤):規則包。規則只負責「命中哪個語法節點、帶回哪些運算元」,規則 id 等於型錄列號;換成什麼不寫在規則裡。語法錯誤規則另收語法樹會剖錯的形狀,命中範圍內的選擇點略過(少檢查的方向)。
+ - `configs/ast-grep/csharp-choice/samples/`:樣本。每一列至少一筆命中與一筆不中,標記寫在行尾註解裡,自檢拿真的語法樹工具掃過核對。分八支:`choice-batch3.cs`(第三批 CS-76 起的兄弟互換各列,含「同一行有既有運算子列時不挑」的反例,見 [[Projects/CSharp選擇點第三批_計劃]])、`choice-batch2.cs`(第二批 CS-48 起的業務寫法各列,資料存取、外呼韌性、權限、金額、交易、快取等形狀,見 [[Projects/CSharp型錄與業務選擇點_計劃]] 範圍 1–4)、`choice.cs`(運算子、空值、刪陳述各列)、`api.cs`(API 兄弟寫法)、`api-guards.cs`(API 列的位置限定,逐列各放)、`arid.cs`(乾節點)、`error.cs`(語法樹會剖錯的形狀)、`broken.cs`(文法不認得的語法;故意編不過,另放一支免得剖壞別的樣本)。樣本只求剖得出語法樹,不求編得過。
+-- `skills/csharp-idioms/SKILL.md`:C# 慣例 skill。跟型錄同資料夾所以歸這一篇管;它的〈選擇點〉節是給消費專案看的設定與注意事項,內容變了(開跑前檢查擋什麼、哪些情形記跑不出結果、哪些檔不挑)要跟著改。
++- `skills/csharp-idioms/SKILL.md`:C# 慣例 skill。跟型錄同資料夾所以歸這一篇管;給消費專案看的選擇點設定與注意事項在附檔 `skills/csharp-idioms/choice-points.md`,內容變了(開跑前檢查擋什麼、哪些情形記跑不出結果、哪些檔不挑)要跟著改。
+ - `skills/csharp-idioms/analyzer-recipe.md`:分析器配方的參考檔([[Projects/CSharp分析器配方_計劃]])。照抄用的三支檔(套件、禁用清單、嚴重度)、接完自己驗一次、為什麼這樣配、抓得到與抓不到、降掉哪些;技能檔本體的〈機檢接線〉只留硬規則與指路。釘的版本與點名的規則改了,要照 [[Verification/2026-12-09_CSharp分析器配方實跑]] 的做法重驗,並連三支讀原文的測試裡的清單一起改。
+ - `configs/ast-grep/csharp/`:C# 告警規則包([[Projects/CSharp規則包地基與回合結束檢查_計劃]]),消費專案在 `.lumos/lint.json` 的 `cs` 鍵宣告它,回合結束檢查與推送前的新增告警閘會擋新增的告警(接法寫在 `skills/csharp-idioms/SKILL.md` 的〈回合結束檢查〉)。三級各一份設定:`sgconfig.yml` 只載 `rules/`(接閘,首批只有 `configs/ast-grep/csharp/rules/cs-empty-catch.yml`)、`sgconfig-review.yml` 載 `rules-review/`(覆核,目前空的,放 `.gitkeep` 讓目錄存在)、`sgconfig-unwired.yml` 載 `rules-unwired/`(停放:地基那批三條 `configs/ast-grep/csharp/rules-unwired/cs-async-void.yml`、`configs/ast-grep/csharp/rules-unwired/cs-task-result.yml`、`configs/ast-grep/csharp/rules-unwired/cs-transactionscope-suppress-in-async.yml`,加上第一批資安規則(檔名都是 `cs-auth-` 開頭)與之後各計劃加的規則;有哪幾條以這個目錄與型錄〈告警型錄〉為準,這裡不逐條列)。一條規則一個檔、id 等於檔名、id 用 `cs-` 開頭;訊息開頭是型錄〈告警型錄〉的代號 `[SGC-n]`,不超過 120 字;每個規則檔都帶同一份規則層 `ignores`,只列產生碼的檔名(`.g.cs`、`.g.i.cs`、`.generated.cs`、`.designer.cs`、`.Designer.cs` 結尾,`TemporaryGeneratedFile_` 開頭,`.AssemblyInfo.cs`、`.AssemblyAttributes.cs` 結尾),不列 `obj/`、`bin/` 這種資料夾名(原因見摘要的 PITFALL);建置資料夾靠消費專案的 `.gitignore`。樣本放 `samples/bad|good/<規則 id>/`,好例裡 `review-fp-` 開頭的檔是停放級已知誤報的形狀,一定要被停放級命中;壞例裡 `known-miss-` 開頭的檔是已知漏的形狀,共用自檢不認得這個前綴,由各條規則自己的測試釘成 0 命中;樣本照第 2 層的樣本排除不當產品碼掃、不用有家。這個目錄不放自檢程式。
+ - 讀表與自檢的程式不在這裡:兩個語言共用 [[Systems/kotlin規則包]] 的那支自檢程式(選擇點走 `--choice-pack`、告警規則包走 `--alert-pack` 兩種參數模式),這一篇不另有一份。掃描、挑壞法、要不要求的判定在 [[Systems/規格閘]];跑壞法的執行核心與 C# 專屬的跑法在 [[Systems/guard-kill]]。
+ - `configs/ast-grep/csharp/rules-unwired/cs-metriccollector-null-scope.yml`:指標規則([[Projects/CSharp_OpenTelemetry指標條款_計劃]]),抓測試裡收集器的範圍傳 null。它配技能檔的〈指標當驗收證據〉一節:那一節教指標類驗收條款怎麼寫成測試(計數類綁測試、延遲百分位這類只能靠人看營運環境),節尾的〈機檢〉講這條規則。這條只對測試碼有意義、只當停放級提醒;已知漏六種與已知誤報一種都留了樣本、由它自己的測試釘住現況,這一版不修。技能檔那一節的條款範例、好例壞例也各有一支測試守(範例不出現收費字眼、好例先等再讀、該節寫的代號等於規則檔的代號)。
+ 
+ ## 自檢
+ 
+ 改型錄或規則包之後跑這一條,要「問題 0 個」(2026-12-08 實跑:選擇點表 114 列,乾節點規則 3 列,問題 0 個):
+ 
+ ```
+ python3.14 configs/ast-grep/kotlin-android/check.py --choice-pack --catalog skills/csharp-idioms/checks-catalog.md --rules configs/ast-grep/csharp-choice --choice-prefix CS- --arid-prefix CA- --sample-ext .cs --first 'CS-1=$A >= $B' --first 'CS-2=$A <= $B' --first 'CS-3=$A > $B' --first 'CS-4=$A < $B'
+ ```
+ 
+ `--first` 那四項是「比較列挑到時哪個候選排第一」的對照表(邊界互換),正式的值放在語言表 C# 那一列;手跑自檢時要照抄一份傳進去,兩邊不一致時以語言表為準、把這裡的命令改掉。要裝 ast-grep。
+ 
+ 改告警規則包(`configs/ast-grep/csharp/`)、型錄〈告警型錄〉或技能檔提到規則代號的地方之後跑這一條,要印「告警規則包自檢通過」(2026-12-08 實跑:16 條規則,接閘 1、覆核 0、停放 15;停放的 15 條裡 11 條是 cs-auth- 開頭的資安規則):
+ 
+ ```
+-python3.14 configs/ast-grep/kotlin-android/check.py --alert-pack --rules configs/ast-grep/csharp --id-prefix cs- --code-prefix SGC- --catalog skills/csharp-idioms/checks-catalog.md --catalog-section 告警型錄 --skill skills/csharp-idioms/SKILL.md --fp-must-hit --require-ignores
++python3.14 configs/ast-grep/kotlin-android/check.py --alert-pack --rules configs/ast-grep/csharp --id-prefix cs- --code-prefix SGC- --catalog skills/csharp-idioms/checks-catalog.md --catalog-section 告警型錄 --skill skills/csharp-idioms/SKILL.md --skill skills/csharp-idioms/security.md --fp-must-hit --require-ignores
+ ```
+ 
+ 它查:id 不重複、`cs-` 開頭、等於檔名;嚴重度對目錄(`rules/` 只收 error、warning,`rules-review/` 只收 info,`rules-unwired/` 各級);訊息以 `[SGC-n]` 開頭、有分號與「改用/改成」、不超過 120 字;每條規則壞例至少中一處、好例三級都不中(`review-fp-` 的規矩見上);三級設定載到的規則跟目錄一致;規則層 `ignores` 八項檔名帶齊;型錄〈告警型錄〉每條代號有一列、每列欄位數跟表頭一樣、「規則 id」就是規則檔裡那條規則、「級別」等於規則所在目錄、出處不空;技能檔寫的「`規則 id`(型錄代號 SGC-n)」跟規則檔一致,而且規則包每條規則都要有這個標註。`--catalog`、`--skill` 明給的檔不在或不是 UTF-8、`--catalog-section` 明給的節型錄裡沒有,都算問題(以 1 結束),不會印「沒比對」放行。沒裝 ast-grep 以 2 結束、掃描失敗以 1 結束,都不印通過。
+ 
+ ## 語言表各欄位為什麼這樣分
+ 
+ 語言表(`_CHOICE_LANGS`,在選擇點程式旁;家是 [[Systems/規格閘]])以語言為鍵,Kotlin 一列、C# 一列,是選擇點這條鏈唯一的語言來源。欄位的值看程式;這裡記的是分組的理由。
+ 
+ | 組 | 放什麼 | 為什麼放語言表 |
+ |---|---|---|
+diff --git a/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md b/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
+index 043de1dfd..5a0784a71 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
++++ b/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-11-05
+-updated: 2026-12-20
++updated: 2026-12-23
+ responsibility: 負責 Kotlin/Android 寫法的 ast-grep 規則包(規則、樣本、自我檢查)與型錄 checks-catalog.md 的格式;自我檢查程式 check.py 的選擇點讀表與樣本自檢現在 Kotlin 與 C# 兩個語言共用(C# 由語言參數傳入,C# 的規則與型錄歸 [[Systems/csharp規則包]]);不負責新增告警閘本身的判定(那在 pitfalls-code-loop)、不負責 detekt 共用設定
+ aliases: []
+ about_code:
+   - configs/ast-grep/kotlin-android/check.py
+   - configs/ast-grep/kotlin-android/sgconfig.yml
+   - configs/ast-grep/kotlin-android/sgconfig-hints.yml
+   - skills/kotlin-idioms/checks-catalog.md
+   - configs/ast-grep/kotlin-android/sgconfig-review.yml
+   - skills/kotlin-idioms/test-templates.md
+   - configs/ast-grep/kotlin-android/sgconfig-unwired.yml
+@@ -111,20 +111,21 @@ summary: |-
+   WHY:TEST-27 改由推送前 test-guard 的 tq/no-assertion 守、撤掉提示級 kt-test-no-assertion;TEST-39~42 通電批次寫推送前 test-guard,check.py 的 tq_wiring_problems 驗規則 id 在 _TG_WHY [出處:[[Projects/test-guard補敷衍寫法規則_計劃]]] [因:提示級規則預設不接任何閘,test-guard 推送前會擋]
+   WHY:CHOICE_KILL_HINTS(存活提示「怎麼殺掉它」每類一句)跟 CHOICE_TIERS 同一種寫法:鍵跟 CHOICE_CATEGORIES 一一對上、值是非空字串,choice_tables 自檢(_choice_hint_problems)對不上就把整張選擇點表判壞、choice-points 與 choice-kill 照既有慣例擋下;choice_tables 多輸出 hints,lumos 讀表同 tiers 那條路 [出處:[[Projects/選擇點存活分得開的輸入_計劃]] 範圍 1] [因:提示表壞了不該靜默少印一類] [test:t_choice_kill_hints_table]
+   WHY:[2026-12-05 [[Projects/選擇點變異回報修補_計劃]]]check.py 的 CHOICE_FIRST_CAND({列號: 那一列某個候選樣板},現在是 C-1 到 C-4 的邊界互換)經 choice_tables 交出 first;自檢(_choice_first_cand)放在讀完列之後,只對「表裡有、類別是 ROR」的鍵驗值要是那一列候選之一,不是就整張表判壞(同 CHOICE_TIERS);表裡沒有(撤列、合成型錄)或不是 ROR 的鍵不起作用、不回報;型錄〈選擇點表〉說明段補一句指到常數 [出處:設計審 design-選擇點變異回報修補 r1 邊界、通才席] [因:只看常數本身的自檢會讓撤列或只帶別類的合成型錄整張表判壞] [不選:型錄表格加一欄(要動全部列與 section_table 欄位)] [test:t_choice_tables_first_cand_problems]
+   WHY:型錄自檢程式的讀表函式改成收參數(型錄路徑、列號前綴、規則包目錄、排第一對照表),Kotlin 與 C# 共用同一個引擎,C# 的規則與型錄另放一個目錄;Kotlin 不帶參數時的結果不變,模組載入時不讀 C# 型錄 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 4] [因:C# 型錄的列號前綴、樣本副檔名與額外檢查(需補的 import 一律是無)跟 Kotlin 不同,但表格格式與自檢項目相同,另寫一支會兩邊漂] [不選:替 C# 另寫一支自檢程式] [test:t_cs_choice_catalog_isolated]
+   WHY:[2026-12-06 [[Projects/新專案骨架首推正規路_計劃]]]刪陳述規則 C-18(sbr.yml)的不刪清單多兩支:直接寫在覆寫函式本體的 super.on<大寫開頭>(…),以及直接寫在覆寫 onCreate 本體裡、沒有接收者的 setContent、setContentView、enableEdgeToEdge;父鏈只看直接父層(statements → function_body → 帶 override 的 function_declaration),區域函式、lambda 裡的同名呼叫、非覆寫的同名 onCreate 裡的 setContentView、覆寫函式裡帶接收者的 x.onResume() 照產生刪除壞法(樣本逐行釘),引數與 lambda 內部照掃。分工規則:靠名稱認出、呼叫內部也不值得變異的放乾節點列(整個呼叫判乾),只有刪掉這個呼叫沒意義、內部要照掃的放 C-18 不刪清單(只停用刪除);型錄〈乾節點規則〉說明段寫明。樣本 samples/android-boilerplate.kt [出處:2026-12-03 新 Android 小專案實驗 T7;設計審 design-新專案骨架首推正規路 r1] [因:空白 Activity 範本的 super.onCreate、enableEdgeToEdge、setContent 被當成選擇點要人逐行交代] [不選:加乾節點列(setContent 整個呼叫判乾會連 lambda 裡整棵畫面程式不產生壞法);只看名稱不看覆寫;inside 加 stopBy: end(區域函式的 super.on… 也被排除);排除範本主題檔 Theme.kt(含真分支)] [test:t_skelpush_sbr_framework_calls_sample] [test:t_skelpush_empty_activity_no_choice_points] [test:t_skelpush_catalog_mentions_framework_calls]
+   WHY:自檢程式 check.py 另有 --alert-pack 參數模式,給 Kotlin 以外語言的告警規則包用(跟 --choice-pack 並列;第一個用的是 C# 包 configs/ast-grep/csharp/,家在 [[Systems/csharp規則包]]):規則包目錄、id 前綴、代號前綴、型錄節名、技能文件從命令列給,讀規則檔與訊息格式的判準跟 Kotlin 整套共用同一套;不帶它時 Kotlin 整套與 --choice-pack 的輸出一字不變 [出處:[[Projects/CSharp規則包地基與回合結束檢查_計劃]] 範圍 1(設計審 r1 a1)] [因:另寫一支自檢兩份判準會漂;別的語言的資料不寫進這支檔] [不選:替 C# 另寫一支自檢程式;C# 告警包不自檢] [test:t_kotlin_rulepack_check_unchanged_by_alert_pack]
+   WHY:--alert-pack 讀型錄〈告警型錄〉走共用的 section_table、命中檔歸屬走共用的 _sample_owner(加根目錄參數,不給就是 Kotlin 現行),不另寫一套;--catalog、--skill 明給的檔不在或不是 UTF-8、--catalog-section 明給的節不在都算問題,不印「沒比對」放行 [出處:代碼審 code-CSharp規則包地基 r1 a1、a2、c3、c4(governance/review-reports/code-CSharp規則包地基/r1-intake.md)] [因:兩套讀表的欄位規則會漂(短列被吞、多一格照過);路徑或節名打錯時文件對規則那半邊檢查會靜默消失] [不選:保留「沒比對」放行;另寫 _alert_owner] [test:t_csharp_rulepack_catalog_table_checks]
+   PITFALL:共用自檢 --alert-pack 下,--catalog、--skill 指的檔或規則包裡的規則檔讀不了(沒權限、不是 UTF-8、是資料夾或具名管道)時,輸出是一整段 traceback 或卡著不結束,看不出是哪支檔 [出處:[[Projects/CSharp資安靜態檢查_計劃]] 範圍 7(地基代碼審第二輪放行時留下)] [根因:讀檔只接了「檔不在」與型錄檔、技能文件的「不是 UTF-8」,其餘沒人接;規則檔逐檔讀的那一步 Kotlin 整套也在用,不能直接改行為] [修法:讀之前先看是不是一般檔,分成不在、是資料夾、不是一般檔、讀不到四種各回一行問題;規則檔那一步加預設關的 errors 參數,只有 --alert-pack 傳] [test:t_csharp_rulepack_alert_read_oserror]
+   PITFALL:規則檔放成自檢讀不到、掃描工具卻照載的樣子(副檔名 .yaml、放在子資料夾、接在帶註解的分隔線後面、檔頭 BOM 而 id: 在第一行、寫成 id :)時,告警包自檢照樣通過,那條規則一道檢查都沒經過 [出處:[[Projects/CSharp資安靜態檢查_計劃]] 設計審第一、二輪] [根因:自檢的每一道守衛都從自己讀到的規則清單出發,沒跟掃描工具實際載入的對過] [修法:跟掃描工具實際載入的清單對(scan --inspect entity),多載、少載兩個方向都比;問不到算問題、不當通過] [test:t_csharp_rulepack_loaded_rules_match]
+   WHY:告警包自檢向掃描工具問實際載入的規則清單來對,不在自檢裡補找檔規則 [出處:[[Projects/CSharp資安靜態檢查_計劃]] 設計審第一、二輪] [因:逐種補(看每支檔有沒有讀到 id)連兩輪被打穿,繞法全是自檢沒去看的檔;載入什麼只有掃描工具自己說了算] [不選:多認 .yaml 與往子資料夾找——擋不到帶註解的分隔線,下一種也擋不到] [代價:靠 --inspect entity 的文字輸出,官方沒有承諾格式不變;解析不到就整個報「問不到」、自檢紅在這一行] [test:t_csharp_rulepack_loaded_rules_match]
++  WHY:`--alert-pack` 的 `--skill` 可以給多次,幾支技能文件合起來比;其中一支讀不到就整個不比、只報讀不到 [出處:[[Projects/技能檔矛盾清理與拆檔_計劃]]〈第二段怎麼拆〉] [因:C# 的 11 條資安規則標註跟著搬到附檔 `security.md`,只讀入口頁會全報成沒寫] [不選:在入口頁再列一份標註(同一件事兩份會漂)、少一支照比(會把那支裡的規則全報成沒標註,蓋掉真正的原因)] [test:t_alert_pack_skill_given_twice]
+ verified_by:
+   - "[[Verification/2026-11-05_Kotlin規則包真專案實測]]"
+   - "[[Verification/2026-11-06_Android行為測試範本紅綠矩陣實跑]]"
+   - "[[Verification/2026-11-06_Android儀器測試範本與架構測試實跑]]"
+   - "[[Verification/2026-11-09_Android型錄待查證列逐列核對]]"
+   - "[[Verification/2026-11-09_Android型錄出處不全列重查]]"
+   - "[[Verification/2026-11-12_情境決策點窮舉實作驗證]]"
+   - "[[Verification/2026-11-17_選擇點第二批上線前實測]]"
+   - "[[Verification/2026-11-22_選擇點第三批上線前實測]]"
+   - "[[Verification/2026-12-01_選擇點第五批上線前實測]]"
+diff --git a/docs/lumos-toolchain-knowledge/Systems/每輪修補差異派工.md b/docs/lumos-toolchain-knowledge/Systems/每輪修補差異派工.md
+index 7ed7a8904..348743b61 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/每輪修補差異派工.md
++++ b/docs/lumos-toolchain-knowledge/Systems/每輪修補差異派工.md
+@@ -4,95 +4,116 @@ status: doing
+ created: 2026-10-06
+ updated: 2026-12-08
+ responsibility: 管理代碼審修訂輪的修補差異材料與副作用提問，不負責測試執行或回歸因果裁定
+ self_audit: gpt-5.6-sol/2026-10-07
+ aliases: []
+ about_code:
+   - skills/lumos-code-loop/SKILL.md
+   - skills/lumos-design-loop/templates.md
+   - skills/lumos-project-notes/commands/06-代碼審與推送.md
+   - skills/lumos-code-loop/reference.md
++  - skills/lumos-code-loop/tiers.md
++  - skills/lumos-code-loop/freeze.md
++  - skills/lumos-code-loop/dispatch.md
++  - skills/lumos-code-loop/intake.md
++  - skills/lumos-code-loop/fix.md
++  - skills/lumos-code-loop/record.md
++  - skills/lumos-code-loop/finish.md
++  - skills/lumos-code-loop/choice-points.md
++  - skills/lumos-code-loop/android-blind-judge.md
++  - skills/lumos-code-loop/merge-back.md
++  - skills/lumos-code-loop/old-snapshots.md
+ tags:
+   - type/system
+   - status/doing
+   - scope/loop-engineering
+ summary: |-
+   WHY:修補鏡頭沿用既有工具，先改善材料與查證問法 [出處:本篇d1] [因:不把人工歸因宣稱為機械保證]
+   WHY:代碼審與設計審每組根因修補前先上網查業界做法與論文,在 rN-intake.md 寫〈先查世界〉(每組一行 PRIOR-ART: 附來源、採用或排除的理由) [出處:使用者 2026-11-02 裁定] [因:代碼審 code-Android測試防竄改檢查 r5–r7 連三輪憑自己猜補 catch 的 Kotest 名字字表(寬、窄、前綴白名單各被打穿一次),上網查到 Error Prone 的 AssertionFailureIgnored 只看結構不看 catch 內容,才換掉字面判讀] [不選:只在跑滿回顧或卡關時才查(那時已多燒好幾輪)] [代價:每輪多一段搜尋時間]
+   REVISIT:2026-12-15 修前先查世界目前只寫在兩本 skill;看最近幾輪 rN-intake.md 有沒有〈先查世界〉一節、同類根因連兩輪有 major 時有沒有 `方向:對|要換|判不準 —` 那一行,常漏就把它做成 fix-check 或處置閘的機械檢查 [closed:2026-12-22 12 月 228 份收貨紀錄有 202 份寫了那一節、85 份有方向那一行,沒有常漏,不做成機械檢查]
+   WHY:〈先查世界〉在同類根因連兩輪出現、這一輪那組有 major 時擴成也查方向,多寫一行 `方向:對|要換|判不準 —`(對與要換附兩個來源);跑滿加開時的保底在跑滿回顧的 world_check。跟 [不選:只在跑滿回顧或卡關時才查] 不衝突:那條否決的是把查修法延到跑滿,這裡主觸發仍在第二輪、跑滿時保底查的是方向 [出處:[[Projects/跑滿後查世界方向_計劃]] d1] [因:高風險測試證據加嚴設計審 r1、r2 同類接縫連兩輪,r2 後查世界才換到站得住的形狀] [test:t_manuals_world_direction_sync]
+-  WHY:lumos-code-loop SKILL 與 lumos-project-notes 06 各放一份同順序的〈收尾順序〉節(八步短句逐條照抄程式常數 _FINISH_ORDER)與「合回主線再推」一條,原本散落的順序句(SKILL 先表態、壓提交那句,06 筆記內容審與回頭重讀的先後)改成指到〈收尾順序〉 [出處:Projects/代碼審收尾順序_計劃 範圍 2、9] [因:2026-12-03 實驗 T24、T25、T26:放行檔、回頭重讀、壓提交各自排在表態之後,做完才發現要重來] [test:t_finish_order_docs_match] [test:t_dispatch_cross_repo_doc_first]
++  WHY:lumos-code-loop 的 `finish.md` 與 lumos-project-notes 06 各放一份同順序的〈收尾順序〉節(八步短句逐條照抄程式常數 _FINISH_ORDER),「合回主線再推」在 lumos-code-loop 的 `merge-back.md` 與 06,原本散落的順序句(SKILL 先表態、壓提交那句,06 筆記內容審與回頭重讀的先後)改成指到〈收尾順序〉 [出處:Projects/代碼審收尾順序_計劃 範圍 2、9] [因:2026-12-03 實驗 T24、T25、T26:放行檔、回頭重讀、壓提交各自排在表態之後,做完才發現要重來] [test:t_finish_order_docs_match] [test:t_dispatch_cross_repo_doc_first]
+   WHY:[2026-12-05 [[Projects/規格閘四個卡點修補_計劃]] 範圍 4]`skills/lumos-design-loop/templates.md` §5 實作派工範本第 1 點的 TDD 改成先寫測試、跑 lumos spec-gate 留紅(風險低要看到新行為各自紅並留下留痕)、再實作 [出處:議題 [[Issues/規格閘先紅證據的補跑說明太繞]]] [因:實驗裡實作代理照 TDD 做卻沒停下跑規格閘,子代理只讀派工詞] [test:t_sgfix_impl_template_has_spec_gate_stop];同一次 SKILL.md 先判門段的改法寫在 [[Systems/design-loop]]
+   WHY:代碼審資安席派工範本(§7.8)「這個技術棧慣例 skill 裡的資安條款」那一行加 C#:點名 csharp-idioms 的〈個資與外洩〉三個小節與〈審查鏡頭〉的個資三問(設計審第二輪補了請求端一問) [出處:[[Projects/CSharp資安第三方掃描_計劃]] 範圍 9 與〈審計修正紀錄〉G7(設計審第一輪整合席)] [因:那一行原本只列五個棧;沒有程式讀技能檔的〈審查鏡頭〉節,派工範本只給技能名,不點名的話那兩問送不到資安席,而那兩條外洩的路只有人審在顧] [不選:只在技能檔寫審查鏡頭、不動派工範本] [test:t_csharp_idioms_security_seat_lens_wired]
+ verified_by:
+   - "[[Verification/2026-10-06_修補鏡頭派工驗證]]"
+   - "[[Verification/2026-10-06_兩版案例可比性驗證]]"
+   - "[[Verification/2026-10-06_根因修復與保留配對驗證]]"
+   - "[[Verification/2026-10-06_修復與重構分段驗證]]"
+   - "[[Verification/2026-10-06_高風險修補測試有效性驗證]]"
+   - "[[Verification/2026-10-06_修補鏡頭歷史CLI回放驗證]]"
+   - "[[Verification/2026-10-06_同類提醒與根因歸因驗證]]"
+   - "[[Verification/2026-10-07_主線回顧與修補鏡頭整合驗證]]"
+   - "[[Verification/2026-10-07_跑滿回顧因果證據銜接驗證]]"
+   - "[[Verification/2026-10-07_同類提醒實輪修復紀錄試用]]"
+   - "[[Verification/2026-10-07_Claude代碼審公開片段調研]]"
+   - "[[Verification/2026-10-07_修訂輪非必要改動歷史核對]]"
+   - "[[Verification/2026-10-07_合併前最新主線整合]]"
+   - "[[Verification/2026-10-07_審材來源能從遠端完整還原]]"
+   - "[[Verification/2026-10-07_自足封存可離線還原兩端]]"
+   - "[[Verification/2026-12-23_技能檔第一段改寫逐條比對]]"
++  - "[[Verification/2026-12-23_技能檔第二段拆檔逐條比對]]"
++  - "[[Verification/2026-12-23_代碼審手冊目錄版對照實驗]]"
+ decisions:
+   - content: 修訂輪先用既有固定版本與Git差異準備材料，再要求三問查證；回歸因果保留未判定，不新增CLI強制點
+     id: d1
+     decided: 2026-10-06
+     valid: true
++  - content: 代碼審手冊的入口頁改成目錄,步驟 0 到 8 拆成七章(第 3–4 步、第 6–7 步各合成一章),附檔由目錄頁直接連到
++    id: d2
++    context: 入口頁約 2.6 萬 token,是官方建議上限 5,000 的五倍;Claude Code 壓縮對話後每支技能只保留開頭 5,000 token,長頁後段的規則會不見
++    why_chosen: 六種審查情境的新舊版對照品質持平、讀進的量較少;使用者 2026-12-23 同意。不選:只把長頁刪短(會掉規則)、只拆四支附檔(入口仍約 2.3 萬字元)。撤除條件見計劃的 RETIRE-IF
++    decided: 2026-12-23
++    valid: true
+ ---
+ # 每輪修補差異派工
+ 
+ 
+ WHY:修補鏡頭落在技能來源而非額外執行框架 [出處:本篇d1與使用者2026-10-06授權] [因:固定版本與Git差異已有可用工具，優先讓下一輪看清修補副作用]
+ 
+ WHY:未判定保留原嚴重度與處置流程 [出處:Projects/每輪修復副作用驗證調研_計劃] [因:確認缺陷存在與確認缺陷由誰造成是兩件事，因果不足不應隱藏真問題]
+ 
+ 技能來源實作已完成；doing保留給實際試行觀察，並非Verification的材料驗證未過。觀察與安裝入口見 [[Projects/每輪修補差異派工_計劃]] 的〈接手與觀察入口〉。
+ 
+ 設計審派工前一律先跑 `lumos spec-freeze`(計劃在會談目錄或別的工作樹都一樣),`skills/lumos-design-loop/templates.md` §1 的「Spec 檔案」與 `LUMOS-SPEC:` 那兩格改用 `lumos spec-freeze` 寫出的凍結快照:席位材料、rN-snapshot 與 `--reviewed` 的指紋都是那一份,派工單另記 `spec_commit`;怎麼凍、為什麼不用工作副本見 [[Projects/派工鏡頭可指定目標repo_計劃]] 做法 9–10,手冊步驟在 [[Systems/design-loop]] 管的那份 SKILL.md 第 1、3 步。
+ 
+-詳細步驟的單一來源是 `skills/lumos-design-loop/templates.md` §3.1；`skills/lumos-code-loop/SKILL.md` 接上派工步驟，`skills/lumos-project-notes/commands/06-代碼審與推送.md` 只指路。
++詳細步驟的單一來源是 `skills/lumos-design-loop/templates.md` §3.1；`skills/lumos-code-loop/SKILL.md` 是目錄、`skills/lumos-code-loop/freeze.md` 接上派審前的修補材料準備、`skills/lumos-code-loop/fix.md` 接上修補步驟，`skills/lumos-project-notes/commands/06-代碼審與推送.md` 只指路。
+ 
+ REVISIT:2026-10-20 在既定修正關卡觀察入口核對實際修補鏡頭使用與成本；這次手冊落地不代表所有已安裝副本均已更新，也不代表機械攔截或收斂效果成立。
+ 
+ WHY:兩版同一案例證據也用於正向修復與路徑保留主張 [出處:修補差異派工案例可比性設計審g1與x1] [因:零finding時也可能以被改過的測試得到假綠，需保留未判定]
+ 
+ WHY:比較區間退化與目標修補因果分開判讀 [出處:同設計審e1與三版本重現卷證] [因:中間可達變更未隔離時，綠到紅不足以歸因特定修補]
+ 
+ WHY:每個程式修復根因組先配原問題與既有行為保留候選，兩種結果分開看 [出處:2026-10-06 使用者同意與根因修復與行為保留配對計劃] [因:原問題修好仍可能把上限或相鄰呼叫者弄壞，不能只看修復案例綠燈]
+ 
+ WHY:可獨立的修補與重構各留可執行固定驗證點 [出處:2026-10-06 使用者繼續授權與修復與重構分段驗證計劃] [因:中間保留案例結果能縮小退化區間，不能把順序本身當因果證據]
+ 
+ WHY:高風險案例先驗能否抓到相關小錯誤 [出處:Projects/高風險修補測試有效性抽查_計劃] [因:只驗修補成功會漏掉保留斷言無法偵測的退化，弱證據與摘要不能取代真正斷言] [代價:挑選少量案例與固定對照，沿原觀察入口量測用途與成本]
+ 
+ WHY:保留案例核對真正診斷與落帳，不只核對退出碼 [出處:Verification/2026-10-06_修補鏡頭歷史CLI回放驗證] [因:相同拒收碼仍可把缺檔誤分類為編碼錯，repair綠會漏掉此退化]
+ 
+ WHY:同類提醒維持原prior要求，具體根因與修補因果另按案例核對，避免為填why_failed編造前次修錯 [出處:Projects/同類提醒與根因歸因分開_計劃 與2026-10-06七項helper查證]
+ 
+ WHY:整合主線跑滿回顧流程而保留修訂輪案例與根因判讀，讓回顧與修補證據共用同一套界線 [出處:Verification/2026-10-07_主線回顧與修補鏡頭整合驗證] [因:主線新增回顧不應讓既有修補來源或當輪保留案例消失]
+ 
+-WHY:修前先把每個根因組同一條規則、同一種說法的全部出處列進 intake 再修，修補與拆函式照〈分開驗修補與重構〉分開保存，修補當輪的重現輸出(遮罩後)另存 rN-repro.txt(下一輪第6步可連到它)；寫在 `skills/lumos-design-loop/templates.md` §3.1 第0步〈先列出處清單再修〉,`skills/lumos-code-loop/SKILL.md` 第 5 步與 `skills/lumos-project-notes/commands/06-代碼審與推送.md` 只留一句指路 [出處:2026-10-27 Enzo 核可 code-e2e-by-feature 跑滿回顧(governance/review-reports/code-e2e-by-feature/cap-retro.json changes 欄)] [因:那次四輪都因同類疏漏沒在第一輪一次掃完而再出 major(路徑規則多套、文件說法與實作相反、新守衛缺反向案例);修補和拆小同一個提交、原始輸出沒存,下一輪判不出是不是修補造成的] [不選:手冊另寫一份完整做法(會跟單源分岔)]
++WHY:修前先把每個根因組同一條規則、同一種說法的全部出處列進 intake 再修，修補與拆函式照〈分開驗修補與重構〉分開保存，修補當輪的重現輸出(遮罩後)另存 rN-repro.txt(下一輪第6步可連到它)；寫在 `skills/lumos-design-loop/templates.md` §3.1 第0步〈先列出處清單再修〉,`skills/lumos-code-loop/fix.md`(第 5 步)與 `skills/lumos-project-notes/commands/06-代碼審與推送.md` 只留一句指路 [出處:2026-10-27 Enzo 核可 code-e2e-by-feature 跑滿回顧(governance/review-reports/code-e2e-by-feature/cap-retro.json changes 欄)] [因:那次四輪都因同類疏漏沒在第一輪一次掃完而再出 major(路徑規則多套、文件說法與實作相反、新守衛缺反向案例);修補和拆小同一個提交、原始輸出沒存,下一輪判不出是不是修補造成的] [不選:手冊另寫一份完整做法(會跟單源分岔)]
+ 
+ WHY:派工詞範本寫明刪檔一律用字面絕對路徑——`skills/lumos-design-loop/templates.md` §0 一條,每份第一行是 `LUMOS-SEAT:` 的派工詞與 §5、§6、§3.1 修補鏡頭追加段、§9 跑滿回顧起草者四份派工詞第二行照抄同一句原文(§3.1、§9 也交給子代理,所以一樣要寫) [出處:2026-10-14 使用者裁、[[Projects/工具鏈代碼審資安與資源鏡頭範圍_計劃]] 做法 9] [因:Claude Code 的關鍵路徑刪除保險絲在略過權限模式下照樣會問、允許規則與掛鉤批准不了它,刪除目標事先算得出來才不卡無人看顧的子代理;子代理看不到 §0,只寫「照 §0」解不開] [test:t_templates_rm_literal_absolute_path]
+ 
+-WHY:工具鏈本 repo 的代碼審鏡頭範圍用範本填空切換,不複製第二份派工詞——`skills/lumos-design-loop/templates.md` §7.8 圍欄只留一份,「逐類想過」與「不報」段末各一個填空,圍欄後〈消費專案六類〉(原文搬出、一字不改)〈網頁前端類〉(2026-10-15 加)〈工具鏈三類〉〈工具鏈範圍外〉四個 ### 小節;§7.7 資源併發列與 §7 鏡頭列補只限代碼審的資源鏡頭句;§3 第 1 點原句不改,工具鏈的替換句寫在圍欄前的編排者須知;`skills/lumos-code-loop/SKILL.md` 步驟 2 鏡頭列、該 skill 的 reference.md 現行段落(refute framing 與每一行「鏡頭各異」,歷史與停用段落不補)、`skills/lumos-project-notes/commands/06-代碼審與推送.md` 第一列各補一句指路 [出處:[[Projects/工具鏈代碼審資安與資源鏡頭範圍_計劃]] 做法 2–4、10;規則在 [[Systems/pitfalls-code-loop]] d8 與兩條 RULE] [因:攻擊路徑四件、嚴重度錨、席名只該有一份;§3 與 §7.8 圍欄所有專案共用、原樣貼給子代理,工具鏈例外寫進圍欄會被消費專案的子代理讀到——所以「不報」段 DoS 那句維持原文,「這個 repo 歸資源席」寫在〈工具鏈三類〉裡,消費專案把範圍外填空整行刪掉] [不選:§7.8 複製第二份工具鏈圍欄(共用段落會分岔)] [test:t_templates_toolchain_lens_scope] [test:t_templates_toolchain_resource_lens] [test:t_templates_toolchain_idempotency_scope] [test:t_toolchain_lens_scope_doc_sync]
++WHY:工具鏈本 repo 的代碼審鏡頭範圍用範本填空切換,不複製第二份派工詞——`skills/lumos-design-loop/templates.md` §7.8 圍欄只留一份,「逐類想過」與「不報」段末各一個填空,圍欄後〈消費專案六類〉(原文搬出、一字不改)〈網頁前端類〉(2026-10-15 加)〈工具鏈三類〉〈工具鏈範圍外〉四個 ### 小節;§7.7 資源併發列與 §7 鏡頭列補只限代碼審的資源鏡頭句;§3 第 1 點原句不改,工具鏈的替換句寫在圍欄前的編排者須知;`skills/lumos-code-loop/dispatch.md`(步驟 2)鏡頭列、該 skill 的 reference.md 現行段落(refute framing 與每一行「鏡頭各異」,歷史與停用段落不補)、`skills/lumos-project-notes/commands/06-代碼審與推送.md` 第一列各補一句指路 [出處:[[Projects/工具鏈代碼審資安與資源鏡頭範圍_計劃]] 做法 2–4、10;規則在 [[Systems/pitfalls-code-loop]] d8 與兩條 RULE] [因:攻擊路徑四件、嚴重度錨、席名只該有一份;§3 與 §7.8 圍欄所有專案共用、原樣貼給子代理,工具鏈例外寫進圍欄會被消費專案的子代理讀到——所以「不報」段 DoS 那句維持原文,「這個 repo 歸資源席」寫在〈工具鏈三類〉裡,消費專案把範圍外填空整行刪掉] [不選:§7.8 複製第二份工具鏈圍欄(共用段落會分岔)] [test:t_templates_toolchain_lens_scope] [test:t_templates_toolchain_resource_lens] [test:t_templates_toolchain_idempotency_scope] [test:t_toolchain_lens_scope_doc_sync]
+ PITFALL:§7.8〈工具鏈三類〉要貼給子代理的句子被搬到圍欄外(不會被貼出去)仍照綠,範圍外紀錄的「手法一句」沒有長度與字元規則,manifest 併發題收貨沒有帳上可執行的落法 [出處:[[Issues/鏡頭範圍代碼審第二輪放行的小缺口]] B 類(代碼審 code-工具鏈代碼審資安與資源鏡頭範圍 r2 邊界 1、資安 3、通才 2)] [根因:逐句斷言比對整個小節、不分圍欄內外;範本只寫「由編排者轉述」;§3 須知只寫「照範圍外標誤報」] [修法:要貼的句子只在圍欄內比、說明只在圍欄外比;手法一句限 60 字並去掉換行、`|`、`[[`、反引號;manifest 併發題折入、`--finding-kind <id>=process`、intake 寫範圍外(新規則 2)、不記進範圍外手法紀錄;同批補 §3 須知指向新規則 3、`--finding-kind` 有給才全標、§7.8 說明段反向跨 repo 以被審 repo 的根為準、〈工具鏈範圍外〉貼給席位那段判不出刻意與否當③照常報] [test:t_templates_toolchain_lens_scope]
+ 
+ ## 實輪觀察收尾的範圍
+ 
+ 本System觀察依賴為 [[Projects/每輪修補差異派工_計劃]]（鏡頭及同一案例可比性）、[[Projects/根因修復與行為保留配對_計劃]]、[[Projects/修復與重構分段驗證_計劃]]、[[Projects/高風險修補測試有效性抽查_計劃]]、[[Projects/同類提醒與根因歸因分開_計劃]]、[[Projects/跑滿回顧沿用修補因果證據_計劃]]。[[Projects/修補鏡頭歷史案例回放_計劃]] 已只以歷史回放範圍收尾，不作實輪樣本。
+ 
+ 接手的收尾判準：逐項依各計劃既定實際樣本與觀察入口完成記錄，沿原RETIRE-IF判保留／簡化／撤除，將決定與對應來源處置寫成verification指回計劃後，該項觀察才算收尾；本System所有上述觀察收尾才轉done。每輪修補差異派工計劃內的鏡頭用途／成本與同一案例證據兩組觀察都要完成，不能只滿一組。合成或歷史回放不算實輪；樣本不足維持未判定，關閉REVISIT前接30天內日期。這是本次接手補充的觀察收尾指路，不改已凍結計劃正文、其樣本門檻、閘或歷史審查判定，也不等同證明輪數下降。
+ 
+ WHY:跑滿回顧沿用逐finding案例證據，不把報告分類當已證實修補致因 [出處:Projects/跑滿回顧沿用修補因果證據_計劃] [因:形式合格可以容納沒有因果證據的族別，需人工保留未知而非建立另一套歸因機器]
+ 
+ WHY:完整版本碼不保證整理提交後仍能取得來源；来源封存要實際從空物件庫及已記入口還原前置，再核對commit/tree/blob；archive不代答提交血緣。操作規則、技能、搜尋及補讀都算1800行，不把本次超額R3席冒列受控行數成功樣本。出處[[Projects/修補驗證與來源留存整合_計劃]]及r3-validation冷還原收據；既有cap、severity及處置閘不變。
+ 
+ WHY:活動main可取得前置只證當時可讀；本次另留自足回復錨並作無網路冷還原，後續增量沿該錨取前置，不把SHA當來源可取得。出處[[Verification/2026-10-07_自足封存可離線還原兩端]]。
+ SEE:[[Systems/design-loop]]
++
++代碼審手冊的各章也由這篇管(改哪一步就改哪一章,規則只寫一處,別章用一句話指過去):分級與推送檢查 `skills/lumos-code-loop/tiers.md`、凍結與派審前檢查 `skills/lumos-code-loop/freeze.md`、收貨與判讀 `skills/lumos-code-loop/intake.md`、記帳與問閘 `skills/lumos-code-loop/record.md`、收尾留痕 `skills/lumos-code-loop/finish.md`;遇到才讀的四章是選擇點 `skills/lumos-code-loop/choice-points.md`、Android 盲判 `skills/lumos-code-loop/android-blind-judge.md`、合回主線 `skills/lumos-code-loop/merge-back.md`、舊輪壓縮 `skills/lumos-code-loop/old-snapshots.md`。把規則搬到別章時,先問「照順序做的人讀到它的時候,來得及照做嗎」;來不及就在前一章補一句指路。
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 31149034f..f9050936b 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -147,20 +147,42 @@ def _need_src(*rels):
+     """來源 repo 專用產物的守門:任一不存在 → 拋 _SrcOnly,由 runner 記成 skip。
+ 
+     ★只認檔案系統實況★——不看測試名字、不維護清單(分支簿記天生會漏,本專案
+     2026-08-01 才因同型的簿記漏一條被代碼審抓到)。"""
+     repo = Path(GRAPHCTL).resolve().parent.parent
+     for rel in rels:
+         if not (repo / rel).exists():
+             raise _SrcOnly(f"需要來源 repo 的 {rel}(消費端專案沒有,非失敗)")
+ 
+ 
++# 代碼審手冊的入口頁是目錄,做法分在各章(Projects/技能檔矛盾清理與拆檔_計劃);守手冊內容的測試讀「目錄頁加各章」接起來的全文,
++# 不綁哪一句在哪一章。章的名單與順序照目錄頁兩張表最後一欄的連結:有測試從「第 2 步」切到「第 3 步」,順序亂了會切到別章、抓不到該抓的
++# (改用檔名排序時真的發生過)。資料夾裡的章沒進目錄、或目錄連不到,由 t_skill_reference_pointers_resolve 抓。
++def _cl_chapters():
++    import re as _re
++    p = Path(GRAPHCTL).resolve().parent.parent / "skills" / "lumos-code-loop" / "SKILL.md"
++    rows = p.read_text(encoding="utf-8").splitlines() if p.is_file() else []   # 消費專案沒有來源技能檔;用到它的測試自己先過 _need_src
++    return tuple(dict.fromkeys(m[1] for m in (_re.search(r"\| \[`([\w-]+\.md)`\]\([^)]*\)[^|]*\|\s*$", ln) for ln in rows) if m))
++
++
++_CL_CHAPTERS = _cl_chapters()
++
++
++def _skill_doc_text(repo, rel):
++    """讀 repo 底下的說明檔;rel 是代碼審入口頁時回目錄頁加各章的全文,其他檔原樣讀。"""
++    p = Path(repo) / rel
++    t = p.read_text(encoding="utf-8")
++    if rel != "skills/lumos-code-loop/SKILL.md":
++        return t
++    return "\n".join([t] + [(p.parent / c).read_text(encoding="utf-8") for c in _CL_CHAPTERS])
++
++
+ import os as _os_mod
+ _os_mod.environ.setdefault("LUMOS_PANEL_RETIRE_CUTOFF", "9999-12-31")   # probe輪退場 d1:既有 panel 行為測試凍結在退役前語意;退役行為由 t_panel_probe_retired 自帶 cutoff 覆寫驗
+ _os_mod.environ.setdefault("LUMOS_HIGH_RISK_EVIDENCE_SINCE", "9999-12-31")   # 高風險測試證據加嚴:既有規格閘測試停在生效前(不要求預期值表與簽);新測試用 _hre_since 改
+ _os_mod.environ.setdefault("LUMOS_PLAN_SOURCES_SINCE", "9999-12-31")   # 計劃依據來源必填:既有規格閘、推送前與健檢測試停在生效前(不要求〈依據來源〉);新測試用 _psrc_since 改
+ _os_mod.environ.setdefault("LUMOS_SCOPE_COVER_SINCE", "9999-12-31")   # 條款回指範圍:既有規格閘、推送前測試停在生效前(範圍覆蓋只提醒不擋);新測試用 _scope_since 改
+ _os_mod.environ.setdefault("LUMOS_KT_SIT_SPEC_SINCE", "9999-12-31")   # 情境題引出處:既有情境題測試停在生效前(不要求 spec/quote);新測試用 _ksp_since 改
+ _os_mod.environ.setdefault("LUMOS_FINDING_SEAT_SINCE", "9999-12-31")   # 代碼審發現記出處席位:既有造帳測試停在生效前(載體不必填 --finding-seat);新測試用 _fs_since 改
+ _os_mod.environ.setdefault("LUMOS_CODELOOP_TIER_MATCH_SINCE", "9999-12-31")   # 高風險改動要高風險審查留痕:既有代碼審測試停在生效前(不比審查等級);新測試用 _tm_since 改
+ _os_mod.environ.setdefault("LUMOS_REVIEW_BASIS_SINCE", "9999-12-31")   # 記帳依據判讀:既有造帳測試停在生效前(不判、不寫新欄位、不印提示);新測試用 _rbj_since 改
+ 
+@@ -6776,21 +6798,21 @@ def t_reference_residual_lens_docs():
+     root = Path(GRAPHCTL).resolve().parent.parent
+     rd = lambda rel: (root / rel).read_text(encoding="utf-8")
+     tpl = rd("skills/lumos-design-loop/templates.md")
+     s3 = tpl[tpl.find("### §3 編排者派工前須知"):]
+     s3 = s3[:s3.find("\n### ", 10)] if "\n### " in s3[10:] else s3
+     six = rd("skills/lumos-project-notes/commands/06-代碼審與推送.md")
+     row = next((ln for ln in six.splitlines() if "固定席節點自動附進派工詞了嗎" in ln), "")
+     for name, txt in (("templates §3", s3), ("06 固定席那列", row)):
+         check(f"G6 {name} 寫明新增殘留段是從頂端讀的例外、附防護(注入框、字數上限、消毒)",
+               _re.search(r"這次新增的殘留[^\n]{0,80}頂端", txt) is not None and "注入框" in txt and "字數上限" in txt and "消毒" in txt, txt[:300])
+-    sk = rd("skills/lumos-code-loop/SKILL.md")
++    sk = _skill_doc_text(root, "skills/lumos-code-loop/SKILL.md")
+     check("G6 code-loop SKILL.md 不再說沒答的席照漏答固定席處理", "漏答固定席處理" not in sk, "")
+     ln = next((x for x in sk.splitlines() if "這次新增的殘留" in x), "")
+     check("G6 code-loop SKILL.md 照實寫把關強度(推送升 high、審查席有沒有答沒有機械核對)與附段前提",
+           "沒有機械核對" in ln and "LUMOS-IMPACT" in ln and "base 在主線" in ln and "逾時" in ln and "已提交" in ln, ln[:400])
+     for rel in ("skills/lumos-project-notes/reference.md", "skills/lumos-project-notes/commands/06-代碼審與推送.md", "docs/methodology/圖譜即合約.md"):
+         t = rd(rel)
+         check(f"G6 {rel} 寫明新增判 untestable 的問答也升 high", _re.search(r"新增[^。\n]{0,12}判[^。\n]{0,6}(untestable|測不到)[^。\n]{0,8}問答[^。\n]{0,30}(升 high|高風險)", t) is not None, "")
+         check(f"G6 {rel} 寫明改到存著已登記殘留決策的筆記也升 high", "存著已登記殘留" in t, "")
+     # r6 G6(合約席):把關強度在各處照實寫,不只 SKILL.md;粗粒度的代價與「只改筆記也附段」寫進使用者面的手冊
+     plan = rd("docs/lumos-toolchain-knowledge/Projects/審查收斂規則_計劃.md")
+@@ -12149,45 +12171,76 @@ def t_probe_weekly_sample_deterministic():
+         r = _sp.run([sys.executable, str(root / "scripts" / "scenario_probe.py"), "--scenarios", sc,
+                      "--sample", "8", "--seed", seed, "--dry-list"], capture_output=True, text=True)
+         return r.stdout.strip().split(",")
+     a, b, c = pick("2026-W34"), pick("2026-W34"), pick("2026-W35")
+     check("同種子抽同一組", a == b and len(a) == 8, f"{a} vs {b}")
+     check("換種子換一組", a != c, f"{a} vs {c}")
+     check("抽樣跨兩份情境檔", any(x.startswith("v") for x in a + c) and any(x.startswith("s") for x in a + c), f"{a} {c}")
+     print("  ✓ t_probe_weekly_sample_deterministic")
+ 
+ 
+-def t_skill_reference_pointers_resolve():
+-    """工具鏈補強十件 #9:五份 SKILL.md 頭版裡「`reference.md`〈X〉」「`templates.md`〈X〉」「`history.md`〈X〉」的 X,
+-    對應檔案裡必須真的有一個標題含 X——2026-08-22 人工比對時七個指標三個指到不存在的標題。"""
++def _skill_pointer_problems(skills_root):
++    """技能資料夾裡(history.md 除外)的指路 → 對不上的清單。兩種:連結 `](檔.md)` 照自己那支檔的位置找不到檔(圍欄裡的不看,那是範例);
++    「`檔.md`〈節〉」那支檔沒有那一節(圍欄裡的照看:派工範本整份寫在圍欄裡)。後者的檔先在同資料夾找,再從技能根、skills/ 底下找(寫「`技能名` 的 `檔.md`」就找那支技能的);沒寫成連結又找不到的檔,只有技能固定的三支(reference、templates、history)算錯,
++    其他不判(可能是別的 repo 的檔或範例名)。節=標題(# 開頭)或整段粗體開頭的那一句,反引號與全形括號不計較。"""
+     import re as _re
+-    root = Path(__file__).resolve().parent.parent / "skills"
+-    bad = []
+-    for sk in sorted(root.glob("lumos-*/SKILL.md")):
+-        text = sk.read_text(encoding="utf-8")
+-        refs = {}
+-        for fname in ("reference.md", "templates.md", "history.md"):
+-            fp = sk.parent / fname
+-            refs[fname] = [l.lstrip("#").strip() for l in fp.read_text(encoding="utf-8").splitlines()
+-                           if l.startswith("#")] if fp.exists() else None
+-        # 抓「`reference.md`〈A〉〈B〉」這種串:檔名後面緊接的一串〈…〉
+-        for m in _re.finditer(r"`(reference\.md|templates\.md|history\.md)`[^〈|`\n]*((?:〈[^〉]+〉)+)", text):
+-            fname, chain = m.group(1), m.group(2)
+-            heads = refs.get(fname)
+-            if heads is None:
+-                bad.append(f"{sk.parent.name}: 指到不存在的 {fname}"); continue
+-            for x in _re.findall(r"〈([^〉]+)〉", chain):
+-                key = x.replace("`", "")
+-                if not any(key in h.replace("`", "") for h in heads):
+-                    bad.append(f"{sk.parent.name}/{fname}: 找不到標題含「{x}」")
+-    check("★頭版指到的 reference/templates 段落都存在★", not bad, "\n".join(bad))
+-    print("  ✓ t_skill_reference_pointers_resolve")
++
++    def norm(s):
++        return s.replace("`", "").replace("（", "(").replace("）", ")")
++    root, heads, bad, visible = Path(skills_root), {}, [], _load_lumos_inproc()._visible_lines   # 剝圍欄用工具既有的那一支
++
++    def find(p, name):
++        return next((c for c in (p.parent / name, root / p.relative_to(root).parts[0] / name, root / name) if c.is_file()), None)
++    for p in sorted(root.glob("*/**/*.md")):
++        if p.name == "history.md":
++            continue
++        lines = p.read_text(encoding="utf-8").split("\n")
++        shown = {no for no, _ln in visible(lines)}
++        for no, ln in enumerate(lines, 1):
++            at = f"{p.relative_to(root)}:{no} → "
++            bad += [f"{at}{x}(沒有這支檔)" for x in _re.findall(r"\]\((?![a-z]+:)([^)\s#]+\.md)(?:#[^)]*)?\)", ln) if not (p.parent / x).is_file() and no in shown]
++            for skill, name, chain in _re.findall(r"(?:`?([a-z][\w-]*)`? 的 )?(?:`|\]\()((?:[\w./-]+/)?[\w-]+\.md)(?:`\]\([^)]*\)|`|\))[^〈|`\n。；;]*((?:〈[^〉]+〉)+)", ln):
++                fp = find(p, name) if not skill else next((c for c in [root / skill / name] if c.is_file()), None)
++                if fp is None:
++                    bad += [f"{at}{name}(沒有這支檔)"] if name in ("reference.md", "templates.md", "history.md") else []
++                    continue
++                if fp not in heads:
++                    body = fp.read_text(encoding="utf-8")
++                    heads[fp] = [norm(x) for x in _re.findall(r"(?m)^#+\s+(.+)$", body) + _re.findall(r"(?m)^\s*(?:[-*]\s+|\d+\.\s+)?\*\*(.{1,60}?)\*\*", body)]
++                bad += [f"{at}{name}〈{x}〉" for x in _re.findall(r"〈([^〉]+)〉", chain) if not any(norm(x) in h for h in heads[fp])]
++    return bad
++
++
++def t_skill_reference_pointers_resolve():
++    """[技能檔矛盾清理 S4][工具鏈補強十件 #9] 技能的入口頁與附檔寫「`檔.md`〈節〉」時那支檔真的有那一節,連結到的檔真的在。
++    出處:2026-08-22 人工比對,入口頁七個指標三個指到不存在的標題;2026-12-23 拆檔後逐條比對,附檔裡 17 處還指到入口頁已經搬走的節。
++    翻紅釘:把 csharp-idioms/analyzer-recipe.md 的 `security.md`〈資安分析器配方〉改回 `SKILL.md`〈資安分析器配方〉→ 點名那一行。天花板:沒加反引號的檔名、檔名與節名之間隔了句號或分號的看不到;節的標題刪了但同檔還有同字的粗體開頭時不會紅。"""
++    _need_src("skills/lumos-code-loop/SKILL.md")
++    cl = Path(__file__).resolve().parent.parent / "skills" / "lumos-code-loop"
++    have = {p.name for p in cl.glob("*.md")} - {"SKILL.md", "reference.md", "history.md"}
++    check("代碼審每一章都在目錄頁的表裡", sorted(_CL_CHAPTERS) == sorted(have) and len(have) >= 11, f"{_CL_CHAPTERS} {sorted(have)}")
++    bad = _skill_pointer_problems(Path(__file__).resolve().parent.parent / "skills")
++    check("★入口頁與附檔指到的檔與節都存在★", not bad, "\n".join(bad))
++    d = Path(tempfile.mkdtemp(prefix="gctl-skptr-"))
++    try:
++        (d / "x").mkdir()
++        (d / "x" / "SKILL.md").write_text("# 入口\n## 甲節\n看 [`b.md`](b.md)〈乙節〉與 `b.md`〈粗體節〉\n看 [`c.md`](c.md)、`history.md`〈舊〉、`y` 的 `reference.md`〈丙節〉、照 `b.md` 做；見〈隔了一句的節〉\n```\n[範例](圍欄裡.md) 看 y 的 `reference.md`〈圍欄裡的節〉\n```\n看 `b.md`（長版）〈夾括號的節〉\n", encoding="utf-8")
++        (d / "y").mkdir()
++        (d / "x" / "sub").mkdir()
++        (d / "x" / "sub" / "a.md").write_text("[錯](b.md) [對](../b.md#乙節) [對](https://example.com/z.md)\n", encoding="utf-8")
++        (d / "y" / "reference.md").write_text("## 丙節\n", encoding="utf-8")
++        (d / "x" / "b.md").write_text("## 乙節（全形）\n- **粗體節**:字\n看 `SKILL.md` 的〈甲節〉〈沒有的節〉、`沒這檔.md`〈隨便〉\n", encoding="utf-8")
++        want = ["x/SKILL.md:4 → c.md(沒有這支檔)", "x/SKILL.md:4 → history.md(沒有這支檔)", "x/SKILL.md:6 → reference.md〈圍欄裡的節〉", "x/SKILL.md:8 → b.md〈夾括號的節〉",
++                "x/b.md:3 → SKILL.md〈沒有的節〉", "x/sub/a.md:1 → b.md(沒有這支檔)"]
++        check("只點名真的找不到的檔與節", _skill_pointer_problems(d) == want, str(_skill_pointer_problems(d)))
++    finally:
++        __import__("shutil").rmtree(d, ignore_errors=True)
+ 
+ 
+ def t_entry_hook_enforcement_alert():
+     """入口 hook 的 _enforcement_alert:有 inactive/degraded 才回一行,全 active+unknown 靜默。
+     (讓 lumos enforcement 不靠人記得敲——每個 session 開頭自動查,只在有層掉了才吭聲)"""
+     import importlib.util
+     from importlib.machinery import SourceFileLoader
+     root = Path(__file__).resolve().parent.parent
+     hookpath = root / "scripts" / "hooks" / "claude" / "lumos-entry-hook.py"
+     loader = SourceFileLoader("_entryhook", str(hookpath))
+@@ -62405,21 +62458,21 @@ def t_canary_record_warns_large_evidence():
+ 
+ def t_code_loop_freeze_cmd_excludes_evidence_dir():
+     """[卷證壓縮 S13] 技能文件的代碼審凍結指令(只在入口頁寫一處)與修補差異指令都帶排除 governance/review-reports/ 的路徑規格;
+     凍結前檢查那條帶 --raw、<merge-base>..HEAD 與 -- ':(top)governance/review-reports/'、技能文件不用 --summary;資安席一步抓不到檔名的擋下訊息帶同一組排除;
+     照凍結指令在含卷證提交的測試 repo(從子資料夾執行)產出的快照不含卷證資料夾的檔。
+     翻紅釘:SKILL.md 凍結指令拿掉排除 → ①與⑥翻紅。"""
+     import re as _re
+     import inspect
+     _need_src("skills/lumos-code-loop/SKILL.md", "skills/lumos-code-loop/reference.md", "skills/lumos-design-loop/templates.md")
+     src = Path(GRAPHCTL).resolve().parent.parent
+-    sk = (src / "skills" / "lumos-code-loop" / "SKILL.md").read_text(encoding="utf-8")
++    sk = _skill_doc_text(src, "skills/lumos-code-loop/SKILL.md")
+     ref = (src / "skills" / "lumos-code-loop" / "reference.md").read_text(encoding="utf-8")
+     tpl = (src / "skills" / "lumos-design-loop" / "templates.md").read_text(encoding="utf-8")
+     EXC = "-- ':/' ':(top,exclude)governance/review-reports/'"
+ 
+     def cmd_lines(text, needle):
+         return [ln for ln in text.splitlines() if needle in ln and "git" in ln and "diff" in ln]
+     sk_freeze = [ln for ln in cmd_lines(sk, "rN-snapshot.patch") if "凍結材料" in ln]
+     tpl_rep = [ln for ln in tpl.splitlines() if "rN-repair.patch" in ln and "產生兩版差異" in ln]
+     check("S13 reference.md 不另寫一份凍結指令、不叫人產 /tmp 工作副本(單一寫法在入口頁)",
+           not cmd_lines(ref, "rN-snapshot.patch") and "/tmp/code-<topic>-diff.patch" not in ref, "")
+@@ -67531,21 +67584,21 @@ def _role_cards_missing(cards, tpl, skill):
+         miss.append("代碼審 skill 步驟 2 指路句")
+     return miss
+ 
+ 
+ def t_role_cards_guard_names_missing_item():
+     """[S12] 卡片任一題被刪或掏空、範本第 5 點/標記行/第 7 節分流句、skill 指路句被刪,守衛點名缺哪一處。"""
+     import copy
+     m = _load_lumos_inproc()
+     root = Path(GRAPHCTL).resolve().parent.parent
+     tpl = (root / "skills" / "lumos-design-loop" / "templates.md").read_text(encoding="utf-8")
+-    skill = (root / "skills" / "lumos-code-loop" / "SKILL.md").read_text(encoding="utf-8")
++    skill = _skill_doc_text(root, "skills/lumos-code-loop/SKILL.md")
+     check("S12: 現況齊全", _role_cards_missing(m._ROLE_CARDS, tpl, skill) == [], str(_role_cards_missing(m._ROLE_CARDS, tpl, skill)))
+     cut = copy.deepcopy(m._ROLE_CARDS); cut = {k: tuple(q for q in v if q["id"] != "fe-xss") for k, v in cut.items()}
+     check("S12: 刪掉 fe-xss → 點名 fe-xss", _role_cards_missing(cut, tpl, skill) == ["fe-xss"], str(_role_cards_missing(cut, tpl, skill)))
+     hollow = {k: tuple(dict(q, q="") if q["id"] == "be-authz" else q for q in v) for k, v in m._ROLE_CARDS.items()}
+     check("S12: be-authz 題文掏空 → 點名 be-authz", _role_cards_missing(hollow, tpl, skill) == ["be-authz"], "")
+     for label, old in (("範本第 3 節第 5 點", "5. **角色鏡頭"), ("範本第 3 節標記行", "\nLUMOS-ROLE-CARDS: on\n"),
+                        ("範本第 7 節分流句", "LUMOS-ROLE-CARDS: on` 那行同樣只留給正確性/邏輯席")):
+         t2 = tpl.replace(old, "\n" if old.startswith("\n") else "", 1)
+         check(f"S12: 刪掉{label} → 點名", label in _role_cards_missing(m._ROLE_CARDS, t2, skill), str(_role_cards_missing(m._ROLE_CARDS, t2, skill)))
+     check("S12: skill 指路句被刪 → 點名", _role_cards_missing(m._ROLE_CARDS, tpl, skill.replace("LUMOS-ROLE-CARDS: on", "")) == ["代碼審 skill 步驟 2 指路句"], "")
+@@ -75069,21 +75122,21 @@ def t_no_adhoc_normalizer_in_review_reports():
+     # 真的入版控才擋得到——而「寫下去當下就該擋」才是這條守衛的意思。
+     # ★不靠檔名關鍵字★(r1 外家席:改叫 clean.py / convert.py 就繞過,而 normalize_measurements.py
+     # 這種正當名字又被誤傷)。改成「卷證目錄裡不該有任何可執行腳本」——卷證是證據不是程式,
+     # 要跑的東西應該在 scripts/ 底下受測試與審查管;這條同時把命名繞法整個關掉。
+     rr = root / "governance" / "review-reports"
+     exts = (".py", ".sh", ".js", ".rb", ".pl")
+     bad = [str(q.relative_to(root)) for q in (rr.rglob("*") if rr.is_dir() else [])
+            if q.is_file() and q.suffix.lower() in exts and "__pycache__" not in q.parts]
+     check("卷證目錄不得有任何腳本(卷證是證據不是程式;派工詞照範本寫就不需要臨場正規化)", not bad, str(bad))
+     # 同時釘住:code-loop skill 必須指向格式的單一來源,不要自己再寫一份
+-    sk = (root / "skills" / "lumos-code-loop" / "SKILL.md").read_text(encoding="utf-8")
++    sk = _skill_doc_text(root, "skills/lumos-code-loop/SKILL.md")
+     check("code-loop skill 指向席報告格式的單一來源(templates.md 卷證規則)",
+           "templates.md" in sk and "卷證規則" in sk, "")
+     check("code-loop skill 明寫引句內不要再包同型括號(巢狀會被收貨截斷)",
+           "巢狀" in sk, "")
+ 
+ 
+ def t_skill_single_source_not_duplicated():
+     """宣稱「單源見某某」的頁面,不得又把那段內容自己抄一份(2026-09-06 全 repo 審視 #15)。
+ 
+     出身:兩份 SKILL.md 都寫著 Codex 對照單源=templates.md,卻又各抄一整段同樣的版本事實
+@@ -79427,21 +79480,21 @@ def t_tension_doc_sync():
+     """[張力 S6]口徑住在九處文字,漂移守衛釘九處都含「tension」(同 t_marker_doc_sync 形狀;消費端沒 skills/vault → _SrcOnly)。"""
+     repo = Path(__file__).resolve().parent.parent
+     kg = repo / "docs" / "lumos-toolchain-knowledge"
+     files = [repo / "skills" / "lumos-code-loop" / "SKILL.md", repo / "skills" / "lumos-code-loop" / "reference.md",
+              repo / "skills" / "lumos-design-loop" / "templates.md", repo / "skills" / "lumos-project-notes" / "commands" / "06-代碼審與推送.md",
+              kg / "Systems" / "棧別提問表態閘.md", kg / "Systems" / "效能檢核目錄.md", kg / "Systems" / "arch-alignment-lens.md",
+              kg / "Issues" / "架構對齊席與棧別檢核題可能相反.md", kg / "Projects" / "兩席相反時端出張力_計劃.md"]
+     if not all(p.exists() for p in files):
+         raise _SrcOnly("消費端沒有 skills/ 或來源圖譜(非來源 repo),這段沒驗到")
+     for p in files:
+-        check(f"drift: tension 在 {p.name}", "tension" in p.read_text(encoding="utf-8"), f"{p} 沒提到 tension")
++        check(f"drift: tension 在 {p.name}", "tension" in _skill_doc_text(repo, p.relative_to(repo).as_posix()), f"{p} 沒提到 tension")
+ 
+ 
+ # 代碼審派工詞第 1 點「正確性」的子題對照表(Projects/代碼審資料狀態鏡頭_計劃):標頭 → 那一行必須含的字樣。
+ # 只驗標頭會被「留標頭、掏空內容」繞過(設計審 std r1 邊界席),所以每題釘至少一個必要字樣;逐字精修不擋。
+ _DATA_STATE_NEW_HEADS = ("新舊互讀", "寫一半", "衍生資料", "時間", "不可逆")
+ _CORRECTNESS_LENS_ITEMS = {
+     "邊界": ("空集合",), "資源": ("錯誤路徑和提早 return",), "例外與 None": ("丟例外或回 None",),
+     "冪等與併發": ("讀了兩次", "重複生效"),
+     "新舊互讀": ("舊程式讀新資料",), "寫一半": ("救得回",), "衍生資料": ("取哪一筆",),
+     "時間": ("具體時刻",), "不可逆": ("不該動",),
+@@ -79515,21 +79568,21 @@ def t_data_state_lens_doc_sync():
+     current = ref.read_text(encoding="utf-8")
+     ht = (repo / "skills" / "lumos-code-loop" / "history.md").read_text(encoding="utf-8")
+     cut = ht.find("## 歷史與停用")
+     check("①歷史區在 history.md、不在 reference", cut > 0 and "## 歷史與停用" not in current, "history.md 找不到「## 歷史與停用」,或 reference.md 又長回來")
+     history = ht[max(cut, 0):]
+     framing = next((ln for ln in current.splitlines() if ln.startswith("**refute framing**")), "")
+     check("②reference 現行 refute framing 五個新子題標頭齊全", framing and all(h in framing for h in _DATA_STATE_NEW_HEADS),
+           f"缺:{[h for h in _DATA_STATE_NEW_HEADS if h not in framing]}")
+     check("③reference 歷史區不含新子題標頭", not any(h in history for h in ("新舊互讀", "寫一半", "衍生資料")),
+           "歷史區被補上了新子題——那段只供回放舊帳,要保持原文")
+-    step2 = next((ln for ln in skill.read_text(encoding="utf-8").splitlines() if ln.startswith("2. **派審查員**")), "")
++    step2 = next((ln for ln in _skill_doc_text(repo, "skills/lumos-code-loop/SKILL.md").splitlines() if ln.startswith("2. **派審查員**")), "")
+     check("④代碼審 skill 步驟 2 指到資料狀態", "資料狀態" in step2, "步驟 2 沒提資料狀態")
+     tt = tpl.read_text(encoding="utf-8")
+     s7 = tt.split("## 7. 平行 panel 派工", 1)[-1].split("\n## ", 1)[0] if "## 7. 平行 panel 派工" in tt else ""
+     check("⑤§7 平行 panel 節有分流句", "只留給正確性" in s7, "§7 沒寫五個新子題只留給正確性席")
+ 
+ 
+ def t_init_writes_config_skeleton():
+     """[消費專案接入靜默失效 S1]init 產設定骨架:單語言依偵測、多語言走多平台格式、認不出寫說明;
+     骨架標示「推測」;既有設定不覆寫;★產出的必須是合法 JSON★(寫成帶 // 註解的檔會讓整份設定解析失敗)。
+     翻紅釘:把 SYMBOL_PROFILES 的 swift 條目拿掉(_stack_guess 反查自它)→ ①翻紅。"""
+@@ -80584,29 +80637,29 @@ _SEC_SEAT_STALE_GATE_FILES = (
+ 
+ 
+ def t_security_seat_doc_sync():
+     """[代碼審資安席 S5]文件同步守衛(照 t_marker_doc_sync):清單上每個檔都提到資安席;清單上的檔不再寫「四條合取」;
+     設計審派席說明沒有資安席(設計審編制不加)。消費專案沒有這些文件 → 標來源專屬。"""
+     import pathlib
+     repo = pathlib.Path(__file__).resolve().parent.parent
+     if not (repo / "skills" / "lumos-code-loop" / "SKILL.md").exists():
+         raise _SrcOnly("消費端沒有 skills/ 與 docs/methodology(非來源 repo),這段沒驗到")
+     for rel in _SEC_SEAT_DOC_FILES:
+-        t = (repo / rel).read_text(encoding="utf-8")
++        t = _skill_doc_text(repo, rel)
+         check(f"資安席文件同步:{rel} 提到資安席", "資安席" in t, rel)
+     for rel in _SEC_SEAT_STALE_GATE_FILES:
+         t = (repo / rel).read_text(encoding="utf-8")
+         check(f"資安席文件同步:{rel} 不再寫過期的「四條合取」", "四條合取" not in t, rel)
+     dl = (repo / "skills" / "lumos-design-loop" / "SKILL.md").read_text(encoding="utf-8")
+     check("資安席文件同步:設計審派席說明沒有資安席(設計審編制不加)", "資安席" not in dl, "")
+     # 代碼審 r1 架構對齊 B1:凍結材料照專案慣例從源頭關掉 git 的中文檔名跳脫(同 scripts/lumos 各處 -c core.quotePath=false)
+-    cl = (repo / "skills" / "lumos-code-loop" / "SKILL.md").read_text(encoding="utf-8")
++    cl = _skill_doc_text(repo, "skills/lumos-code-loop/SKILL.md")
+     step1 = cl.split("1. **凍結材料**", 1)[-1].split("\n", 1)[0]
+     check("資安席文件同步:代碼審凍結材料指令帶 -c core.quotePath=false", "core.quotePath=false" in step1, step1[:200])
+ 
+ 
+ def t_templates_security_seat_section():
+     """[代碼審資安席 S4]templates.md §7.8 資安席派工:看什麼、不報什麼(測試檔真憑證例外)、每條必附攻擊路徑、席名寫法;
+     §7.7 立場表有資安一列。"""
+     import pathlib, re as _re
+     repo = pathlib.Path(__file__).resolve().parent.parent
+     p = repo / "skills" / "lumos-design-loop" / "templates.md"
+@@ -80654,21 +80707,21 @@ def t_templates_generalist_lens_section():
+     print("  ✓ t_templates_generalist_lens_section")
+ 
+ 
+ def t_skill_code_loop_mentions_security_seat():
+     """[代碼審資安席 S5]lumos-code-loop SKILL.md 步驟 2 講明 high 必派資安席、指向 §7.8、問閘會擋。"""
+     import pathlib
+     repo = pathlib.Path(__file__).resolve().parent.parent
+     p = repo / "skills" / "lumos-code-loop" / "SKILL.md"
+     if not p.exists():
+         raise _SrcOnly("消費端沒有 skills/(非來源 repo),這段沒驗到")
+-    step2 = p.read_text(encoding="utf-8").split("2. **派審查員**", 1)[-1].split("\n3. ", 1)[0]
++    step2 = _skill_doc_text(repo, "skills/lumos-code-loop/SKILL.md").split("2. **派審查員**", 1)[-1].split("\n3. ", 1)[0]
+     check("SKILL 步驟 2:high 必派資安席", "資安" in step2 and "§7.8" in step2, step2[:200])
+     check("SKILL 步驟 2:講明問閘會擋", "問閘" in step2 and "資安" in step2, "")
+ 
+ 
+ def t_bound_tests_multiplatform_missing_cmd():
+     """[Issues/多平台設定下測試指令被默默略過]①有指令的平台照跑、沒指令的平台那幾支列成「沒跑」,不整批放棄
+     ②全部沒指令 → no-config,訊息點名缺指令的平台;最上層還留著 test.run_cmd 就講它在多平台模式不生效、要搬
+     ③懸空的綁定照樣紅,不被「沒指令」吞掉 ④code-loop check 與 bound-tests 兩條路都印得出這個說明 ⑤單平台照舊。
+     翻紅釘:把 _run_bound_tests 裡「沒指令 → 記成沒跑、繼續」改回「return None, 'no-config'」→ ①③翻紅。"""
+     import subprocess as _sp, json as _j, os as _os, shutil as _sh
+@@ -81237,50 +81290,50 @@ def t_bound_tests_no_config_message_not_doubled():
+ 
+ def t_skill_entry_pages_no_dated_history():
+     """[skills提示工程優化 S2] 兩支迴圈 skill 的入口頁不放日期敘事(官方 skill 指南:不放會過時的資訊);
+     原文搬進各自歷史檔 history.md〈入口頁舊版全文(去時效前)〉。守衛:入口頁本體的日期 ≤3 個(留給生效日這類規則本身要的日期),
+     且歷史檔真的有那一段、入口頁真的指到它、參考檔沒有再留一份。翻紅釘:把任一支入口頁換回改寫前的版本 → 日期超標翻紅。"""
+     import re as _re
+     _need_src("skills/lumos-code-loop/SKILL.md", "skills/lumos-design-loop/SKILL.md",
+               "skills/lumos-code-loop/history.md", "skills/lumos-design-loop/history.md")
+     root = Path(__file__).resolve().parent.parent
+     for sk in ("lumos-code-loop", "lumos-design-loop"):
+-        s = (root / "skills" / sk / "SKILL.md").read_text(encoding="utf-8")
++        s = _skill_doc_text(root, f"skills/{sk}/SKILL.md")
+         body = s[s.index("\n---\n", 4) + 5:]
+         dates = _re.findall(r"20\d\d-\d\d-\d\d", body)
+         check(f"{sk} 入口頁日期 ≤3(防日期與事故敘事又長回來)", len(dates) <= 3, f"{len(dates)} 個:{dates[:8]}")
+         check(f"{sk} 入口頁指到舊版全文那一段", "〈入口頁舊版全文(去時效前)〉" in body, "")
+         ref = (root / "skills" / sk / "reference.md").read_text(encoding="utf-8")
+         his = (root / "skills" / sk / "history.md").read_text(encoding="utf-8")
+         check(f"{sk} 歷史檔有〈入口頁舊版全文(去時效前)〉那一段、參考檔沒有", "\n# 入口頁舊版全文(去時效前)\n" in his
+               and "\n# 入口頁舊版全文(去時效前)\n" not in ref, "")
+ 
+ 
+ def t_loop_skill_reference_no_stopped_flow():
+     """[技能檔矛盾清理 S1] 停用流程只放 history.md:參考檔與派工範本不得逐字留著歷史檔的長行(去空白與標點記號後 ≥60 字),
+     現行檔也不得教停用的指令(`canary record caught|missed`、植 bug canary、`--need 2`、`--gate --panel`);
+     同一行有劃線、⛔、作廢、停用的不算(同 t_templates_no_stopped_canary_phrases);「舊」「回放」只放行 `--gate --panel`,
+     因為它還要給舊迴圈回放用,其他三種若也認,「照舊」這種常用字就會讓停用指令混過去。
+     只比長行逐字相同,抓不到換句話說的重述。翻紅釘:把 history.md 的〈步驟 5 — 記錄〉整段貼回 reference.md → 兩道都翻紅。"""
+     import re as _re
+-    files = [(sk, f) for sk, fs in (("lumos-code-loop", ("SKILL.md", "reference.md")),
++    files = [(sk, f) for sk, fs in (("lumos-code-loop", ("SKILL.md", "reference.md", *_CL_CHAPTERS)),
+                                     ("lumos-design-loop", ("SKILL.md", "reference.md", "templates.md"))) for f in fs]
+     _need_src(*[f"skills/{sk}/{f}" for sk, f in files], "skills/lumos-code-loop/history.md", "skills/lumos-design-loop/history.md")
+     root = Path(__file__).resolve().parent.parent / "skills"
+     stopped = _re.compile(r"canary record (?:caught|missed)|植 bug canary|--need 2\b")
+     marks = ("~~", "⛔", "作廢", "停用")   # 跟 t_templates_no_stopped_canary_phrases 同一組
+ 
+     def norm(ln):
+         return _re.sub(r"[\s>*`★#|-]", "", ln)
+     for sk, f in files:
+         lines = (root / sk / f).read_text(encoding="utf-8").splitlines()
+-        if f != "SKILL.md":
++        if f != "SKILL.md" and f not in _CL_CHAPTERS:   # 各章是從入口頁拆出來的現行規則,跟入口頁一樣會跟歷史檔的入口頁全文同句,不算留舊制
+             old = {norm(ln) for ln in (root / sk / "history.md").read_text(encoding="utf-8").splitlines()}
+             old = {x for x in old if len(x) >= 60}
+             check(f"★前置★ {sk} 歷史檔真的有長行可比", len(old) >= 10, str(len(old)))
+             dup = [ln[:80] for ln in lines if norm(ln) in old]
+             check(f"{sk}/{f} 沒有逐字留著歷史檔的長行", not dup, str(dup)[:400])
+         bad = [ln[:120] for ln in lines if (stopped.search(ln) and not any(k in ln for k in marks))
+                or ("--gate --panel" in ln and not any(k in ln for k in marks + ("舊", "回放")))]
+         check(f"{sk}/{f} 沒有教停用的指令", not bad, str(bad)[:400])
+ 
+ 
+@@ -118691,32 +118744,32 @@ def t_manuals_world_direction_sync():
+         (sk / "lumos-project-notes" / "commands" / "05-設計審查迴圈.md", "跑滿上限沒過,人裁決定", "先查方向"),
+         (sk / "lumos-project-notes" / "commands" / "05-設計審查迴圈.md", "記了人裁,要寫跑滿回顧", "world_check"),
+         (sk / "lumos-project-notes" / "commands" / "05-設計審查迴圈.md", "跑滿上限還沒過", "先查方向"),
+         (sk / "lumos-project-notes" / "commands" / "06-代碼審與推送.md", "lumos loop retro-stats --json", "world_verdicts"),
+         (rr / "README.en.md", "lumos loop cap-decision", "check the direction"),
+         (rr / "docs" / "指令參考.md", "lumos loop cap-decision", "先查方向"),
+         (rr / "docs" / "command-reference.md", "lumos loop cap-decision", "check the direction"),
+         (rr / "docs" / "心智模型.md", "沒過:再開一輪", "先查方向"),
+     ]
+     for p, anchor, needle in points:
+-        lines = [ln for ln in p.read_text(encoding="utf-8").splitlines() if anchor in ln]
++        lines = [ln for ln in _skill_doc_text(rr, p.relative_to(rr).as_posix()).splitlines() if anchor in ln]
+         check(f"S8 {p.name}「{anchor}」至少一處", bool(lines), str(p))
+         for ln in lines:
+             check(f"S8 {p.name}「{anchor}」那一處含「{needle}」", needle in ln, ln[:300])
+     for name in ("lumos-design-loop", "lumos-code-loop"):
+-        t = (sk / name / "SKILL.md").read_text(encoding="utf-8")
++        t = _skill_doc_text(rr, f"skills/{name}/SKILL.md")
+         ln = next((x for x in t.splitlines() if "**修前先查世界**" in x), "")
+         check(f"S8 {name}〈修前先查世界〉含同類連兩輪查方向", "連續兩輪" in ln and "方向:對|要換|判不準" in ln, ln[:400])
+     t = (sk / "lumos-design-loop" / "templates.md").read_text(encoding="utf-8")
+     ln = next((x for x in t.splitlines() if x.startswith("不要填:")), "")
+     check("S8 §9 派工詞的不要填清單含 world_check", "world_check" in ln, ln)
+-    code_step4 = next((x for x in (sk / "lumos-code-loop" / "SKILL.md").read_text(encoding="utf-8").splitlines()
++    code_step4 = next((x for x in _skill_doc_text(rr, "skills/lumos-code-loop/SKILL.md").splitlines()
+                        if "同類第二次被打穿就換形狀" in x), "")
+     check("S8 代碼審第 4 步換形狀前先查方向", "先查方向" in code_step4 or "查方向" in code_step4, code_step4[:300])
+ 
+ 
+ @_cap_real_cutoff
+ def t_cap_retro_record_blocks_new_round():
+     """[S1] extra-round 而回顧不合格 → 新一輪第一席回 2、不寫帳、落 cap-retro-missing;合格或跳過照常;同輪後續席與沒人裁的迴圈不擋。"""
+     c = _cr_repo()
+     _cr_loop(c)
+     _cr_loop(c, loop="cry")
+@@ -119309,21 +119362,21 @@ def t_cap_retro_template_write_no_clobber():
+     # 重導向是它唯一用法(2026-11-07 推送閘:字面比對把盲判那行誤判成回顧)。
+     import re as _re
+     _retro_redirect = _re.compile(r"loop retro\b[^`\n]*--template\s*>")
+     check("1 前置:判準抓得到回顧樣板的重導向寫法",
+           bool(_retro_redirect.search("`lumos loop retro code-x --template > governance/x/cap-retro.json`")), "")
+     check("1 前置:判準不把盲判樣板的重導向當成回顧",
+           not _retro_redirect.search("`lumos code-loop blind-judge --template > /tmp/bj.json`"), "")
+     for rel in _CR_MANUALS + ("skills/lumos-design-loop/templates.md",):
+         f = repo / rel
+         if f.exists():
+-            t = f.read_text(encoding="utf-8")
++            t = _skill_doc_text(repo, rel)
+             check(f"1 手冊 {rel} 不教重導向、教 --template --write",
+                   not _retro_redirect.search(t) and "--template --write" in t, rel)
+ 
+ 
+ @_cap_real_cutoff
+ def t_cap_retro_ledger_line_separators():
+     """[r1 第 2 組/r2 第 7 組] 審查帳一列含 U+2028、U+2029、U+0085 不能被劈開丟掉(各一個案例,標籤跟內容一致);
+     retro 一族用既有 _loop_records 那套讀法,不另寫一套。"""
+     import json as _j
+     for label, ch in (("U+2028", chr(0x2028)), ("U+2029", chr(0x2029)), ("U+0085", chr(0x85))):
+@@ -119509,21 +119562,21 @@ def t_cap_retro_next_hint_scope_only():
+     env = m.Env(c["vault"])
+     with contextlib.redirect_stdout(io.StringIO()):
+         got = {lp: " ".join(m._cap_retro_next_lines(env, lp, str(c["root"]))) for lp in ("crx", "old", "seq", "lite")}
+     check("12 範圍內的迴圈印記人裁指令", "cap-decision" in got["crx"], got["crx"])
+     for lp in ("old", "seq", "lite"):
+         check(f"12 {lp} 不在 cap-decision 範圍 → 不叫人記人裁", "cap-decision" not in got[lp], got[lp])
+     repo = Path(GRAPHCTL).resolve().parent.parent
+     for rel in _CR_MANUALS:
+         f = repo / rel
+         if f.exists():
+-            check(f"12 {rel} 到頂句標明多席帶輪次", "多席帶輪次" in f.read_text(encoding="utf-8"), rel)
++            check(f"12 {rel} 到頂句標明多席帶輪次", "多席帶輪次" in _skill_doc_text(repo, rel), rel)
+ 
+ 
+ @_cap_real_cutoff
+ def t_cap_retro_accept_risk_ledger_bad_exit():
+     """[r1 第 13 組] accept-risk 而審查帳壞:擋下訊息的出口是修帳或改記 extra-round,不是 --skip(--skip 解不了)。"""
+     import json as _j
+     c = _cr_repo()
+     _cr_loop(c)
+     _cr_decide(c, decision="accept-risk", note="人裁接受剩下的風險不再開一輪")
+     with open(c["docs"] / ".canary-log.jsonl", "a", encoding="utf-8") as f:
+@@ -121599,21 +121652,21 @@ def t_seat_templates_carry_marker():
+         first = next((ln.strip() for ln in L[j + 1:] if ln.strip()), "") if j >= 0 else ""
+         m = seat_re.match(first)
+         check(f"S11 {head} 派工詞第一行是合格的 LUMOS-SEAT", bool(m) and len(m.group(1).split("/")) == 3, first)
+         end = next((k for k in range(j + 1, len(L)) if L[k].startswith("```")), len(L)) if j >= 0 else 0
+         check(f"S11 {head} 派工詞把實驗目錄指到席位工作資料夾", "/tmp/lumos-seat-work/" in "\n".join(L[j:end]), "")
+     body = "\n".join(L)
+     check("S11 編排者須知寫明席報告收齊前不寫到硬碟", "收齊前不寫到硬碟" in body, "")
+     check("S11 編排者須知寫明收貨時自己看 repo", "git status" in body and "不報" in body, "")
+     for rel in ("skills/lumos-design-loop/SKILL.md", "skills/lumos-code-loop/SKILL.md",
+                 "skills/lumos-design-loop/reference.md", "skills/lumos-code-loop/reference.md"):
+-        txt = (repo / rel).read_text(encoding="utf-8")
++        txt = _skill_doc_text(repo, rel)
+         check(f"S11 {rel} 不再寫「先存檔放著」(決策 d5 收齊前不落地)", "先存檔放著" not in txt, "")
+ 
+ 
+ # 派工詞刪檔紀律(Projects/工具鏈代碼審資安與資源鏡頭範圍_計劃 做法 9、S9):規則原文逐字寫在這裡當獨立基準,不從範本抽
+ _RM_LITERAL_RULE = ("刪檔一律寫成不含變數的字面絕對路徑:不准先 cd 到變數路徑再用相對路徑刪、"
+                     "不准 `目錄/*` 萬用字元、不准 `\"$S/tmp\"` 這種變數接路徑")
+ _RM_LITERAL_BANNED = ("先 cd 到變數路徑再用相對路徑刪", "`目錄/*` 萬用字元", "`\"$S/tmp\"` 這種變數接路徑")
+ # 同一行另禁按名字殺程序(證據包代碼審 r3 跑滿回顧的改進項;r4 整合 #3:原本沒有測試守這句)
+ _RM_NO_NAME_KILL = "不准用 pkill、killall 這類按名字殺程序的指令"
+ 
+@@ -122043,21 +122096,21 @@ def t_templates_toolchain_idempotency_scope():
+     check("⑧manifest 那條寫明收貨落法:折入、--finding-kind <id>=process、intake 寫範圍外(新規則 2)、不記進範圍外手法紀錄",
+           all(w in mani for w in ("折入", "`--finding-kind <id>=process`", "範圍外(新規則 2", "不記進 [[Issues/工具鏈範圍外手法紀錄]]")), mani[-300:])
+ 
+ 
+ def t_toolchain_lens_scope_doc_sync():
+     """[鏡頭範圍 S6]代碼審說明同步:SKILL.md 步驟 2 鏡頭列、reference.md 現行段落的 refute framing 與每一行「鏡頭各異」、
+     06 子檔第一列,各自(切到那一段,不整檔搜字)帶工具鏈範圍那一句;歷史檔 history.md 的歷史與停用段落不補。"""
+     _need_src("skills/lumos-code-loop/SKILL.md", "skills/lumos-code-loop/reference.md", "skills/lumos-code-loop/history.md",
+               "skills/lumos-project-notes/commands/06-代碼審與推送.md")
+     repo = Path(GRAPHCTL).resolve().parent.parent
+-    sk = (repo / "skills" / "lumos-code-loop" / "SKILL.md").read_text(encoding="utf-8")
++    sk = _skill_doc_text(repo, "skills/lumos-code-loop/SKILL.md")
+     step2 = sk.split("2. **派審查員**", 1)[-1].split("\n3. ", 1)[0]
+     lens_row = next((ln for ln in step2.split("\n") if "正確性 / 併發與資源 / 邊界與輸入 / 合約與圖譜一致" in ln), "")
+     check("①SKILL.md 步驟 2 鏡頭列帶工具鏈範圍", _TOOLCHAIN_DOC_LINE in lens_row, lens_row[:200])
+     rt = (repo / "skills" / "lumos-code-loop" / "reference.md").read_text(encoding="utf-8")
+     ht = (repo / "skills" / "lumos-code-loop" / "history.md").read_text(encoding="utf-8")
+     cut = ht.find("## 歷史與停用")
+     check("★前置★ history.md 有歷史與停用標題", cut > 0, "")
+     cur, hist = rt, ht[max(cut, 0):]
+     framing = next((ln for ln in cur.split("\n") if ln.startswith("**refute framing**")), "")
+     check("②reference.md 現行 refute framing 帶工具鏈範圍", _TOOLCHAIN_DOC_LINE in framing, framing[-300:])
+@@ -148388,21 +148441,21 @@ def t_lint_new_no_config_says_nothing_machine_checked():
+     oc = rc_.stdout + rc_.stderr
+     check("★前置★ 對照組是檢查過且乾淨(狀態 clean)", rc_.returncode == 0 and "狀態 clean" in oc, oc[-400:])
+     check("對照:檢查過且乾淨的不印「沒有任何類別被機器檢查」", "沒有任何類別被機器檢查" not in oc, oc[-400:])
+ 
+ 
+ def t_code_loop_skill_says_how_to_handle_no_config():
+     """代碼審手冊步驟 1 要寫沒宣告檢查工具時怎麼處理(Issues/沒宣告檢查工具時新增告警閘回成功碼)。
+     手冊只在來源 repo 有(消費專案沒有 skills/),所以從上一支拆出來掛 _need_src(代碼審 r1 通才席;筆記內容閘的既有 PITFALL)。"""
+     import re as _re
+     _need_src("skills/lumos-code-loop/SKILL.md")
+-    skill = (Path(GRAPHCTL).resolve().parent.parent / "skills" / "lumos-code-loop" / "SKILL.md").read_text(encoding="utf-8")
++    skill = _skill_doc_text(Path(GRAPHCTL).resolve().parent.parent, "skills/lumos-code-loop/SKILL.md")
+     step = next((ln for ln in skill.splitlines() if "派審查員前先機械查" in ln), "")
+     check("手冊步驟 1 寫了沒宣告檢查工具時怎麼處理(派工詞寫明沒有類別被機器檢查)",
+           "沒宣告" in step and _re.search(r"沒宣告[^。]*派工詞", step) is not None, step[:600])
+ 
+ 
+ def t_lint_new_cli_status_codes():
+     """[S1] `lumos lint-new --diff <範圍>`:狀態跟推送前閘同一支判定;擋 rc1、乾淨或刻意不查 rc0、沒檢查到 rc3;
+     沒給 --diff rc2;只給一個版本 rc3 並提醒給兩端;沒裝工具 rc3 並印「沒裝 <工具>」;--repo 指到另一個 repo 判那個 repo;
+     不寫治理帳。預期狀態來自造的現場(八種各造一個),再拿推送前閘那支判定在同一範圍的狀態對照「相同」。
+     翻紅釘:退出碼對照表任一格改掉 → 那一格紅;第一個詞找得到也印「沒裝」→ ⑨b紅;擋下不印指紋 → ②紅(放行後重跑才會變 rc0)。"""
+@@ -157507,20 +157560,21 @@ def t_stop_lint_hook_registration():
+ 
+ # ── C# 告警規則包地基與回合結束檢查([[Projects/CSharp規則包地基與回合結束檢查_計劃]],2026-12-07)──────────
+ # 白話:C# 也有一把收工時量的尺(configs/ast-grep/csharp/):接閘級只放 cs-empty-catch,另三條停放不接閘。自檢不另寫程式,
+ # 走共用的 configs/ast-grep/kotlin-android/check.py --alert-pack(參數模式);判準住在那支檔,這裡只呼叫它。
+ # 預期值來自計劃的驗收條款 S1 到 S26 與預期值表(分級表、T1 到 T6 的實測、附錄 A 的形狀),不照實作抄。
+ # 回合結束那幾條用真的 ast-grep 與真的規則包跑(假 ast-grep 只認 Kotlin 的 GlobalScope);本機沒裝時只跑不靠 ast-grep 的那半,CI 一定要有(_ktpack_sg)。
+ 
+ _CSPACK_REL = Path("configs") / "ast-grep" / "csharp"
+ _CSCAT_REL = Path("skills") / "csharp-idioms" / "checks-catalog.md"
+ _CSSKILL_REL = Path("skills") / "csharp-idioms" / "SKILL.md"
++_CSSKILL_SEC_REL = _CSSKILL_REL.with_name("security.md")   # 資安規則的標註寫在這支附檔(2026-12-23 從入口頁拆出)
+ # 計劃範圍 3 的分級表:接閘只有 cs-empty-catch(要人裁第 2 項 A 案),交易規則從選擇點型錄移來、停放
+ # 2026-12-08 加第一批 11 條資安規則(cs-auth- 開頭),全部停放([[Projects/CSharp資安靜態檢查_計劃]] 範圍 2;id 與代號在下面的 _CSSEC_CODES)
+ _CSPACK_LEVELS = {"cs-empty-catch": "rules", "cs-async-void": "rules-unwired", "cs-task-result": "rules-unwired",
+                   "cs-transactionscope-suppress-in-async": "rules-unwired",
+                   "cs-auth-read-token-no-validation": "rules-unwired", "cs-auth-config-flag-false": "rules-unwired",
+                   "cs-auth-cert-validation-disabled": "rules-unwired", "cs-auth-cors-any-origin-with-credentials": "rules-unwired",
+                   "cs-auth-addauthorization-without-fallbackpolicy": "rules-unwired", "cs-auth-http-endpoint-literal": "rules-unwired",
+                   "cs-auth-tvp-literal-signing-key": "rules-unwired", "cs-auth-signature-validator-returns-token": "rules-unwired",
+                   "cs-auth-minimal-endpoint-without-authorization": "rules-unwired",
+                   "cs-auth-useauthorization-without-prior-useauthentication": "rules-unwired", "cs-auth-open-redirect-nonliteral": "rules-unwired",
+@@ -157544,39 +157598,44 @@ _CSWT_NEW = ("public class NewSvc\n{\n"
+              "    public void A() { try { System.Console.WriteLine(1); } catch { } }\n"
+              "    public async void B() { await System.Threading.Tasks.Task.Delay(1); }\n}\n")
+ _CSWT_FILES = {"src/App/Svc.cs": _CSWT_OLD, "src/App/App.csproj": '<Project Sdk="Microsoft.NET.Sdk"></Project>\n',
+                "tests/App.Tests/SvcTests.cs": "namespace App.Tests;\npublic class SvcTests { }\n"}
+ 
+ 
+ def _cspack_repo():
+     return Path(GRAPHCTL).resolve().parents[1]
+ 
+ 
++def _csskill_text():
++    """寫了規則標註的技能文件(入口頁加資安附檔)接起來的全文,跟自檢的 --skill 給兩次比的是同一份。"""
++    return "\n".join((_cspack_repo() / rel).read_text(encoding="utf-8") for rel in (_CSSKILL_REL, _CSSKILL_SEC_REL))
++
++
+ def _cspack_copy():
+     """把 C# 告警規則包、型錄、技能文件複製到暫存目錄(同樣的相對位置)→ 複本根目錄;給「改壞一份看自檢抓不抓得到」用,不碰真檔。"""
+     import shutil as _sh
+     repo = _cspack_repo()
+     root = Path(tempfile.mkdtemp(prefix="gctl-cspack-"))
+     _sh.copytree(repo / _CSPACK_REL, root / _CSPACK_REL)
+-    for rel in (_CSCAT_REL, _CSSKILL_REL):
++    for rel in (_CSCAT_REL, _CSSKILL_REL, _CSSKILL_SEC_REL):
+         (root / rel).parent.mkdir(parents=True, exist_ok=True)
+         _sh.copy2(repo / rel, root / rel)
+     return root
+ 
+ 
+ def _cspack_cli(root, sg, *extra, flags=True, env=None):
+     """用命令列跑共用自檢 check.py --alert-pack(照計劃範圍 1 的跑法)對 root 底下的 C# 包 → (離開碼, stdout+stderr)。
+     flags=False 時不帶 --fp-must-hit 與 --require-ignores(看預設行為)。"""
+     root = Path(root)
+     chk = _cspack_repo() / _KTPACK_REL / "check.py"
+     args = [sys.executable, str(chk), "--alert-pack", "--rules", str(root / _CSPACK_REL), "--id-prefix", "cs-", "--code-prefix", "SGC-",
+-            "--catalog", str(root / _CSCAT_REL), "--catalog-section", "告警型錄", "--skill", str(root / _CSSKILL_REL)]
++            "--catalog", str(root / _CSCAT_REL), "--catalog-section", "告警型錄", "--skill", str(root / _CSSKILL_REL), "--skill", str(root / _CSSKILL_SEC_REL)]
+     if flags:
+         args += ["--fp-must-hit", "--require-ignores"]
+     if sg:
+         args += ["--sg", sg]
+     r = subprocess.run(args + list(extra), capture_output=True, text=True, timeout=300, env=env, check=False)
+     return r.returncode, r.stdout + r.stderr
+ 
+ 
+ def _cspack_lines(m, sg, cfg, text, rule=None, name="Shape.cs"):
+     """把一段 C# 寫進暫存檔、用真 C# 包的某一級設定掃(共用 check.py 的 alert_scan)→ 命中的行號(排序;rule 有給只留那一條)。"""
+@@ -158050,21 +158109,21 @@ def t_csharp_idioms_skill_codes_match_rules():
+     """[S17] csharp-idioms 技能文件寫的型錄代號要跟規則檔一致:文件裡出現的 SGC-n 集合,等於文件用「`規則 id`(型錄代號 SGC-n)」
+     標註的那些規則在規則檔裡的代號集合;每個標註的代號等於那條規則訊息開頭的代號,標註的 id 要存在。判準住在共用 check.py 的
+     skill_problems,--alert-pack --skill 會跑到。預期值的來源是規則檔本身:不在測試裡寫死代號,改壞的文件都從真文件換字產生。
+     翻紅釘:只比數量 → 「換成另一條規則的代號」紅;不比標註的代號 → 舊前綴、另一條規則的代號、不存在的代號三條紅;
+     不比文件多寫的代號 → 「多寫一個沒標註的代號」紅;不查標註的 id 存不存在 → 不存在 id 那條紅;--alert-pack 沒接 → 複本自檢那條紅。"""
+     print("t_csharp_idioms_skill_codes_match_rules")
+     import shutil as _sh
+     m = _ktpack()
+     rules = m.alert_load_rules(_cspack_repo() / _CSPACK_REL)
+     code_of = {r["id"]: m.alert_rule_code(r, "SGC-") for r in rules}            # 答案來源:規則檔訊息開頭的代號
+-    text = (_cspack_repo() / _CSSKILL_REL).read_text(encoding="utf-8")
++    text = _csskill_text()
+ 
+     def _tag(rid, code, t):
+         for lp, rp in (("(", ")"), ("\uff08", "\uff09")):
+             if f"`{rid}`{lp}型錄代號 {code}{rp}" in t:
+                 return f"`{rid}`{lp}型錄代號 {code}{rp}"
+         return ""
+     tagged = [(rid, code, _tag(rid, code, text)) for rid, code in sorted(code_of.items()) if code and _tag(rid, code, text)]
+     check("★前置★ 真技能文件至少標註一條規則、而且寫的就是規則檔裡的代號", bool(tagged), f"規則檔代號 {code_of};文件標註 {tagged}")
+     real = m.skill_problems(rules, text, "cs-", "SGC-")
+     check("S17 真技能文件寫的代號跟規則檔一致(0 個問題)", real == [], str(real))
+@@ -158322,21 +158381,21 @@ def t_csharp_idioms_skill_covers_all_rules():
+     整段標註拿掉、或只拿掉其中一條的,共用自檢要報出缺的那條並 rc1;--skill 明給但檔不在 → 算問題、rc1(跟 --catalog 檔不在一致,
+     不再印「沒比對」放行);--skill 的檔不是 UTF-8 → 報成一行「<skill>: …」、rc1、不噴 traceback。預期值的來源是規則檔清單本身。
+     翻紅釘:不查涵蓋 → 逐條拿掉那幾條紅;檔不在當沒比對 → 檔不在那條紅;不接 UnicodeDecodeError → 非 UTF-8 那條紅。"""
+     print("t_csharp_idioms_skill_covers_all_rules")
+     import json as _json
+     import re as _re
+     import shutil as _sh
+     m = _ktpack()
+     rules = m.alert_load_rules(_cspack_repo() / _CSPACK_REL)
+     code_of = {r["id"]: m.alert_rule_code(r, "SGC-") for r in rules}
+-    text = (_cspack_repo() / _CSSKILL_REL).read_text(encoding="utf-8")
++    text = _csskill_text()
+     tags = {rid: f"`{rid}`(型錄代號 {code})" for rid, code in code_of.items()}
+     check("前置:真技能文件每條規則的標註各出現恰好一次(條數等於規則檔數)", len(tags) == len(_CSPACK_LEVELS) and all(text.count(tg) == 1 for tg in tags.values()),
+           str({rid: text.count(tg) for rid, tg in tags.items()}))
+     check("S17 真技能文件涵蓋每一條規則(0 個問題)", m.skill_problems(rules, text, "cs-", "SGC-") == [], str(m.skill_problems(rules, text, "cs-", "SGC-")))
+     for rid, tg in tags.items():
+         cut = text.replace(tg, f"`{rid}`")                       # 標註拿掉、代號也不留(留著會先被「多寫的代號」那條報,看不出涵蓋有沒有查)
+         got = m.skill_problems(rules, cut, "cs-", "SGC-")
+         check(f"★改壞★ 拿掉 {rid} 的標註 → 報這條規則沒有標註、而且只報它", [a for a, b in got if "沒有" in b and "標註" in b] == [rid]
+               and all(a == rid for a, _b in got), str(got))
+     cut_all = _re.sub(r"[((]型錄代號 SGC-\d+[))]", "", text)
+@@ -158950,35 +159009,67 @@ def t_csharp_rulepack_security_toplevel_order():
+     check("S3 真壞例各 1 筆:Program.cs 第 4 行、Startup.cs 第 10 行",
+           bad == {"Program.cs": [(rid, "Program.cs", 4)], "Startup.cs": [(rid, "Startup.cs", 10)]}, str(bad))
+     for name, anchor in (("Program.cs", "app.UseRouting();\n"), ("Startup.cs", "        app.UseRouting();\n")):
+         f = pack / "samples" / "bad" / rid / name
+         src = f.read_text(encoding="utf-8") if f.is_file() else ""
+         fixed = src.replace(anchor, anchor + anchor.replace("UseRouting", "UseAuthentication"), 1)
+         check(f"S3 壞例 {name} 補一行 app.UseAuthentication(); → 0 筆", anchor in src and _cspack_lines(m, sg, cfg, fixed, rule=rid, name=name) == [],
+               str(_cspack_lines(m, sg, cfg, fixed, rule=rid, name=name)))
+ 
+ 
++def t_alert_pack_skill_given_twice():
++    """--alert-pack 的 --skill 給兩次:規則標註散在兩支技能文件時合起來比;其中一支不在 → 只報那支不在,不把寫在它裡面的規則報成沒標註。
++    出處:2026-12-23 C# 慣例拆附檔,11 條資安規則的標註搬走,只讀入口頁的自檢全報成沒寫。其他參數照舊只能給一次。
++    翻紅釘:只讀第一支 → 兩支合比那條紅;少一支照比 → 「只報不在」那條紅;放寬到全部參數 → --catalog 給兩次那條紅。"""
++    print("t_alert_pack_skill_given_twice")
++    import shutil as _sh
++    m = _ktpack()
++    base = ["--alert-pack", "--rules", str(_cspack_repo() / _CSPACK_REL), "--id-prefix", "cs-"]
++    vals, why = m._alert_args([*base, "--skill", "a.md", "--skill", "b.md"])
++    check("--skill 給兩次 → 兩支都收", why is None and vals["--skill"] == ["a.md", "b.md"], str(why or vals))
++    check("--skill 沒給 → 不比那一邊", m._alert_args(base)[0]["--skill"] is None, str(m._alert_args(base)))
++    why = m._alert_args([*base, "--catalog", "a.md", "--catalog", "b.md", "--catalog-section", "x"])[1]
++    check("--catalog 給兩次 → 照舊擋", why == "--catalog 只能給一次", str(why))
++    sg = _ktpack_sg()
++    if not sg:
++        print("  (本機沒有 ast-grep,只跑了不靠 ast-grep 的那半;CI 裝了 0.51.1 會跑全部)")
++        return
++    root = _cspack_copy()
++    try:
++        tag = "`cs-task-result`(型錄代號 SGC-3)"
++        skill, extra = root / _CSSKILL_REL, root / "extra.md"
++        text = skill.read_text(encoding="utf-8")
++        check("前置:入口頁有那條標註", text.count(tag) == 1, str(text.count(tag)))
++        skill.write_text(text.replace(tag, "`cs-task-result`"), encoding="utf-8")
++        extra.write_text(tag + "\n", encoding="utf-8")
++        code, o = _cspack_cli(root, sg, "--skill", str(extra))
++        check("標註在第二支 → 通過", code == 0 and "通過" in o, f"rc={code} {o[:400]}")
++        extra.unlink()
++        code, o = _cspack_cli(root, sg, "--skill", str(extra))
++        check("第二支不在 → rc1、只報它不在", code == 1 and "<skill>: 技能文件不在" in o and "沒有「`cs-" not in o, f"rc={code} {o[:400]}")
++    finally:
++        _sh.rmtree(root, ignore_errors=True)
++
++
+ def _cssec_strip_auth(root):
+     """把複本裡第一批資安規則整批拿掉(規則檔、樣本、型錄列、技能文件小節)→ 回到「加入前」的規則包,拿來對「停放級多 11 條」。"""
+     import re as _re
+     import shutil as _sh
+     cp = root / _CSPACK_REL
+     for f in (cp / "rules-unwired").glob(_CSSEC_PREFIX + "*.yml"):
+         f.unlink()
+     for kind in ("bad", "good"):
+         for d in (cp / "samples" / kind).glob(_CSSEC_PREFIX + "*"):
+             _sh.rmtree(d)
+     cat = (root / _CSCAT_REL).read_text(encoding="utf-8")
+     (root / _CSCAT_REL).write_text("".join(ln for ln in cat.splitlines(keepends=True) if not _re.match(r"\| SGC-\d+ \| `cs-auth-", ln)), encoding="utf-8")
+-    skill = (root / _CSSKILL_REL).read_text(encoding="utf-8")
+-    sec = _cssec_md_section(skill, "### 資安自寫規則")
+-    (root / _CSSKILL_REL).write_text(skill.replace(sec + "\n", "") if sec else skill, encoding="utf-8")
++    (root / _CSSKILL_SEC_REL).write_text("", encoding="utf-8")   # 資安規則的標註整份都在這支附檔
+ 
+ 
+ def t_csharp_rulepack_security_selfcheck():
+     """[S4] 加了第一批資安規則的規則包跑共用自檢(--fp-must-hit --require-ignores):結束碼 0、印「告警規則包自檢通過:16 條規則(接閘 1、覆核 0、停放 15)」;
+     把複本的資安規則整批拿掉(加入前的樣子)再跑是「5 條規則、停放 4」,所以停放級多的正好是 11 條。六種改壞各以 1 結束並點名那條規則
+     (訊息照計劃預期值表 S4 的 M1、M2、M6、M7、M9、M10 實跑原文)。
+     翻紅釘:自檢不查型錄列 → M1 紅;不查 ignores → M2 紅;不查分號 → M6 紅;不查字數 → M7 紅;不查缺壞例 → M9 紅;好例跨規則不查 → M10 紅。"""
+     print("t_csharp_rulepack_security_selfcheck")
+     import shutil as _sh
+     sg = _cssec_need_sg()
+@@ -159125,21 +159216,21 @@ def _cssec_skill_rule_note_problems(skill, auth, wired, caps):
+ 
+ def t_csharp_skill_security_rules_notes():
+     """[S7] csharp-idioms 技能文件:每條 cs-auth- 規則的「`規則 id`(型錄代號 SGC-n)」標註整份恰好一次;〈資安自寫規則〉寫明真正會擋的是分析器、
+     關簽章驗證沒有任何機檢、(全部在停放級時)全部停放不會載到;「N 條資安規則」「這 N 條」的數字等於 cs-auth- 規則檔數;〈回合結束檢查〉寫明
+     超過大小上限的檔先被擋(數字等於程式預設的 60000 行、5000000 位元組)、產生碼檔名也一樣;「接閘級目前只有」那一句列的 id 等於 rules/ 底下實際的規則檔。
+     預期值:規則檔清單、scripts/lumos 的 _LINT_NEW_DEFAULTS、計劃預期值表 S7 的四種改壞。
+     翻紅釘:撤一條規則而文件的「11 條」不改 → 點名寫 11、實際 10;拿掉超大檔那一句 → 紅;把一條資安規則搬進 rules/ 而那一句不改 → 點名少列哪一條。"""
+     print("t_csharp_skill_security_rules_notes")
+     m = _ktpack()
+     pack = _cspack_repo() / _CSPACK_REL
+-    skill = (_cspack_repo() / _CSSKILL_REL).read_text(encoding="utf-8")
++    skill = _csskill_text()
+     auth = _cssec_auth_rules(m, pack)
+     wired = {r["id"] for r in m.alert_load_rules(pack) if r["dir"] == "rules"}
+     dflt = _lng_module()._LINT_NEW_DEFAULTS
+     caps = (dflt["max_file_lines"], dflt["max_file_bytes"])
+     check("S7 前置:規則包有 11 條 cs-auth- 規則、程式的單檔上限是 60000 行與 5000000 位元組(計劃寫的數字)",
+           len(auth) == 11 and caps == (60000, 5000000), f"{len(auth)} {caps}")
+     got = _cssec_skill_rule_note_problems(skill, auth, wired, caps)
+     check("S7 真技能文件 0 個問題", got == [], str(got)[:600])
+     check("S7 小節不寫 sgconfig-unwired.yml 這個檔名(計劃範圍 2;範圍 9 的負向斷言會查)",
+           "sgconfig-unwired.yml" not in (_cssec_md_section(skill, "### 資安自寫規則") or "sgconfig-unwired.yml"), "")
+@@ -159176,46 +159267,49 @@ _CSSEC_WIRING_NEED = (
+     ("首次開分析器要單獨提交", ("只改專案檔", "單獨提交")),
+     ("同一批改動關規則或拿掉分析器時閘不擋也不提醒", ("`NoWarn`", "拿掉分析器", "不擋", "沒有提醒")),
+     ("建置逾時算沒檢查到並點名 lint_new.budget_sec", ("逾時", "`lint_new.budget_sec`", "沒檢查到")),
+ )
+ 
+ 
+ def _cssec_skill_wiring_problems(skill):
+     """[S8] 技能文件〈資安分析器配方〉小節 → 問題清單。每一項要求的幾個詞要落在同一條(同一行),免得各自散在不相干的句子裡。"""
+     import re as _re
+     gate = _cssec_md_section(skill, "## 檢查閘接法")
++    home = _cssec_md_section(skill, "## 資安檢查怎麼接")   # 在資安附檔;預算倍數那條留在入口檔的〈檢查閘接法〉
+     sec = _cssec_md_section(skill, "### 資安分析器配方")
+-    if gate is None or sec is None or sec not in gate:
+-        return ["技能文件〈檢查閘接法〉底下沒有〈資安分析器配方〉小節(三級標題)"]
++    if gate is None:
++        return ["技能文件沒有〈檢查閘接法〉一節"]
++    if home is None or sec is None or sec not in home:
++        return ["技能文件〈資安檢查怎麼接〉底下沒有〈資安分析器配方〉小節(三級標題)"]
+     probs = []
+-    if "### 資安自寫規則" in gate and gate.index("### 資安分析器配方") > gate.index("### 資安自寫規則"):
++    if "### 資安自寫規則" in home and home.index("### 資安分析器配方") > home.index("### 資安自寫規則"):
+         probs.append("〈資安分析器配方〉要放在〈資安自寫規則〉之前")
+     lines = sec.splitlines()
+     for what, keys in _CSSEC_WIRING_NEED:
+         if not any(all(k in ln for k in keys) for ln in lines):
+             probs.append(f"〈資安分析器配方〉沒寫明{what}(同一條要有:{'、'.join(keys)})")
+     if _re.search(r"SGC-\d", sec):
+         probs.append("〈資安分析器配方〉不提自寫規則的代號(沒標是哪條規則的 SGC-數字共用自檢會報)")
+     if _re.search(r"[一二兩三四五六七八九十\d]+倍", sec):
+         probs.append("〈資安分析器配方〉不另寫預算倍數(指到〈檢查閘接法〉既有的〈時間預算〉那一條)")
+-    times = set(_re.findall(r"[一二兩三四五六七八九十\d]+倍", gate))
++    times = set(_re.findall(r"[一二兩三四五六七八九十\d]+倍", gate + home))
+     if times != {"三倍"}:
+-        probs.append(f"〈檢查閘接法〉整節只留一種預算倍數(三倍),現在有 {sorted(times)}")
++        probs.append(f"〈檢查閘接法〉與〈資安檢查怎麼接〉合起來只留一種預算倍數(三倍),現在有 {sorted(times)}")
+     return probs
+ 
+ 
+ def t_csharp_skill_security_wiring_notes():
+-    """[S8] csharp-idioms〈資安分析器配方〉小節(〈檢查閘接法〉底下、〈資安自寫規則〉之前)寫明:CA5404 只管四個屬性、不管簽章;首次開分析器那一筆只改專案檔、
++    """[S8] csharp-idioms〈資安分析器配方〉小節(資安附檔〈資安檢查怎麼接〉底下、〈資安自寫規則〉之前)寫明:CA5404 只管四個屬性、不管簽章;首次開分析器那一筆只改專案檔、
+     單獨提交;同一批改動加 NoWarn 或拿掉分析器時閘不擋也沒有提醒;建置逾時算沒檢查到並點名 lint_new.budget_sec。小節不寫 SGC 代號、不另寫預算倍數
+     (整節只留既有的「三倍」)。預期值:計劃範圍 1 與預期值表 S8。翻紅釘:六項各拿掉關鍵字一次 → 各報自己那一項。"""
+     print("t_csharp_skill_security_wiring_notes")
+-    skill = (_cspack_repo() / _CSSKILL_REL).read_text(encoding="utf-8")
++    skill = _csskill_text()
+     got = _cssec_skill_wiring_problems(skill)
+     check("S8 真技能文件 0 個問題", got == [], str(got)[:600])
+     sec = _cssec_md_section(skill, "### 資安分析器配方") or ""
+     check("S8 小節建議 SonarAnalyzer.CSharp、SecurityCodeScan 註明不建議並寫理由(四年沒有發版)", "SonarAnalyzer.CSharp" in sec
+           and any("SecurityCodeScan" in ln and "不建議" in ln and "沒有發版" in ln for ln in sec.splitlines()), "")
+     check("S8 小節給 lint-project.json 的宣告(dotnet-sarif 轉接指令)", "{LUMOS} dotnet-sarif --project" in sec and "{LINT_SARIF_DIR}" in sec, "")
+     for (what, _keys), cut in zip(_CSSEC_WIRING_NEED, ("AnalysisModeSecurity>All<", "`ValidateAudience`", "沒有任何分析器告警", "單獨提交", "沒有提醒",
+                                                     "`lint_new.budget_sec`")):
+         bad = skill.replace(sec, sec.replace(cut, "…"))
+         got = _cssec_skill_wiring_problems(bad)
+@@ -159544,21 +159638,21 @@ def t_csharp_test_templates_sections():
+         got = _cssec_template_problems(tpl.replace(key, "…", 1), cat)
+         check(f"★改壞★ 使用前提拿掉「{what}」→ 點名那一項", len(got) == 1 and what in got[0], str(got)[:300])
+     got = _cssec_template_problems(tpl.replace("工具不檢查它在不在、有沒有人跑", "工具不檢查"), cat)
+     check("★改壞★ 拿掉「工具不檢查它在不在、有沒有人跑」→ 報", len(got) == 1 and "工具不檢查它在不在、有沒有人跑" in got[0], str(got)[:300])
+ 
+ 
+ def _cspack_argv(root, *extra):
+     """共用自檢 --alert-pack 對 root 底下 C# 包的參數(同 _cspack_cli 帶旗標的跑法),給同一個程序裡直接呼叫 alert_pack_main 用。"""
+     root = Path(root)
+     return ["--alert-pack", "--rules", str(root / _CSPACK_REL), "--id-prefix", "cs-", "--code-prefix", "SGC-", "--catalog", str(root / _CSCAT_REL),
+-            "--catalog-section", "告警型錄", "--skill", str(root / _CSSKILL_REL), "--fp-must-hit", "--require-ignores", *extra]
++            "--catalog-section", "告警型錄", "--skill", str(root / _CSSKILL_REL), "--skill", str(root / _CSSKILL_SEC_REL), "--fp-must-hit", "--require-ignores", *extra]
+ 
+ 
+ def _cspack_inproc(m, root, sg, *extra, deny=None):
+     """同一個程序裡跑共用自檢的 alert_pack_main → (離開碼, 印出來的字);deny 有給時,讀那一支檔的那一步換成會丟 PermissionError 的替身
+     (不靠改檔案權限:執行身分是 root 時權限擋不住)。例外沒被接住時離開碼回 None、輸出尾端附 traceback(看得出「噴 traceback」)。"""
+     import contextlib as _cl
+     import io as _io
+     import pathlib as _pl
+     import traceback as _tb
+     from unittest import mock as _mock
+@@ -161535,21 +161629,21 @@ def t_perf_assume_r2_small_edges():
+     with tempfile.TemporaryDirectory(prefix="gctl-pa-") as td:
+         r = _pa_run(os.path.join(td, "nope"), "check")
+         check("S2 專案目錄本身不存在 → 照舊當沒有假設檔、回 0", r.returncode == 0 and "沒有效能假設檔" in r.stdout, r.stdout + r.stderr)
+         (Path(td) / ".lumos").write_text("x", encoding="utf-8")
+         r = _pa_run(td, "check")
+         check("S2 .lumos 是一支檔不是目錄 → 照舊當沒有假設檔、回 0", r.returncode == 0 and "沒有效能假設檔" in r.stdout, r.stdout + r.stderr)
+     mod = _load_lumos_inproc()
+     bad = [hex(cp) for cp in (0x1b, 0x0a, 0x7f, 0x85, 0xad, 0x200b, 0x202e, 0x2028, 0xfeff, 0xd800, 0xe0041) if not mod._pa_dirty("GET /a" + chr(cp))]
+     check("S37 端點鍵的髒字判斷跟專案既有的路徑特殊字元判斷同一組(控制碼、看不見的格式字元、分行字元、孤立代理字元)", bad == [], str(bad))
+     check("S37 剛好 120 字不算髒、121 字算、一般中文不算", not mod._pa_dirty("G" * 120) and mod._pa_dirty("G" * 121) and not mod._pa_dirty("GET /訂單/{編號}"), "")
+-    sec = _csperf_skill_text()
++    sec = _csperf_skill_text("performance.md")
+     ln = [x for x in sec.splitlines() if "90 天" in x]
+     check("技能檔講過期提醒時寫明只對假設與估算(量測來的不提醒)", bool(ln) and all("假設或估算" in x and "量過的不提醒" in x for x in ln), str(ln)[:300])
+ 
+ 
+ def t_perf_assume_r3_small_edges():
+     """[S2][S28][S37] 代碼審第三輪補的小邊界:端點鍵裡帶推送前記逃逸帳的那串字照樣算髒(放行的鍵印出來一定跟原文一樣);
+     問不到假設檔在不在時,訊息照實際原因講(沒有權限才講沒有權限,連結繞圈這類講系統回報的代號);
+     偏斜比例單純加總超過 1 時,訊息不提位數太多(只有真的算不出精確加總才提)。"""
+     print("t_perf_assume_r3_small_edges")
+     import json, os, tempfile
+@@ -161597,25 +161691,27 @@ def t_perf_assume_r3_small_edges():
+                 os.chmod(d, 0o700)
+ 
+ 
+ def t_csharp_idioms_perf_assume_section():
+     """[S11][S19] csharp-idioms 技能檔〈照假設檔寫查詢預算〉:三支指令、依假設成立不能當背書、端點鍵三處逐字相同,並指到範本檔 T3;
+     範本檔 T3 有最小假設檔例、結果檔最小例、寫結果檔的測試範例(長例子放範本檔,技能檔本體有行數上限);
+     另寫明只給查詢文字判讀不穩、給假設檔變穩但沒有明顯變準(實驗量到 62%、68%)。
+     翻紅釘:拿掉任一個例子、任一支指令、任一句 → 各自紅;標題用低一級會被併進上一節 → 紅。"""
+     print("t_csharp_idioms_perf_assume_section")
+     import json
+-    skill = (_cspack_repo() / _CSSKILL_REL).read_text(encoding="utf-8")
++    skill = _csperf_skill_text("performance.md")   # 整節在效能附檔,入口檔只留指路(技能檔拆檔)
+     sec = _cssec_md_section(skill, "## 照假設檔寫查詢預算") or ""
+     check("★前置★ 技能檔有〈照假設檔寫查詢預算〉一節(跟〈效能證據怎麼留〉同一級)", bool(sec), "")
+-    check("S11 沒有被併進〈效能證據怎麼留〉那一節", "照假設檔寫查詢預算" not in _csperf_skill_section(), "")
++    check("S11 沒有被併進〈效能證據怎麼留〉那一節", "照假設檔寫查詢預算" not in _csperf_skill_section(text=skill), "")
+     check("S11 接在〈效能證據怎麼留〉之後", 0 < skill.find("\n## 效能證據怎麼留") < skill.find("\n## 照假設檔寫查詢預算"), "")
++    stub = _cssec_md_section(_csperf_skill_text(), "## 照假設檔寫查詢預算") or ""
++    check("S11 入口檔的同名一節指到效能附檔", "](performance.md)" in stub, stub[:200])
+     tpl = _cssec_md_section(_csperf_skill_text("test-templates.md"), "## T3 照假設檔寫查詢預算") or ""
+     check("★前置★ 範本檔有〈T3 照假設檔寫查詢預算〉一節", bool(tpl), "")
+     check("S11 技能檔那一節指到範本檔的 T3、本體不放圍欄(長例子不寫回本體)",
+           "[`test-templates.md`](test-templates.md)〈T3 照假設檔寫查詢預算〉" in sec and "```" not in sec, "")
+     blocks = _kt_fence_blocks(_ktpack(), tpl, "json")
+     objs = []
+     for b in blocks:
+         try:
+             objs.append(json.loads(b))
+         except ValueError:
+@@ -161676,42 +161772,42 @@ def _csperf_blocks(sec):
+     return pick("// 計數器"), pick("// 壞"), pick("// 好")
+ 
+ 
+ def t_csharp_idioms_perf_evidence_section():
+     """[S1] csharp-idioms 技能檔〈效能證據怎麼留〉:五個小節標題齊;講明推送前只收次數、毫秒與吞吐量只當交付證據、
+     出處指到裁定那篇計劃;常見的坑提到內建累計計數器、共用 CI、基準重存、只攔一條路;整節沒有收費字眼。
+     預期值:計劃 [[Projects/CSharp效能證據_計劃]] 範圍 2 與 S1。翻紅釘:小節標題改名、分工句改字、拿掉出處連結、
+     坑拿掉任一個關鍵字、整節出現收費字眼 → 各自紅。"""
+     print("t_csharp_idioms_perf_evidence_section")
+     import re as _re
+-    sec = _csperf_skill_section()
++    sec = _csperf_skill_section(text=_csperf_skill_text("performance.md"))
+     check("★前置★ 技能檔有〈效能證據怎麼留〉一節", bool(sec), "")
+     lines = [ln.rstrip() for ln in sec.splitlines()]
+     for h in _CSPERF_HEADINGS:
+         check(f"S1 小節標題在:{h}", h in lines, "")
+     check("S1 講明分工:推送前只收次數、毫秒與吞吐量只當交付證據、出處指到裁定那篇計劃",
+           "推送前只收數得出來的次數" in sec and "毫秒與吞吐量只當交付證據" in sec
+           and "[[Projects/併發與效能表態要合約背書_計劃]]" in sec, "")
+     for kw in ("Microsoft.EntityFrameworkCore", "共用 CI", "重存", "只攔了一條路"):
+         check(f"S1 常見的坑提到:{kw}", kw in sec, "")
+     pay = _re.findall(r"(?i)pay|付款|收費|扣款|金流", sec)
+     check("S1 整節不出現收費字眼(照抄條款的計劃會被規格閘判成風險高)", bool(sec) and pay == [], str(pay))
+ 
+ 
+ def t_csharp_idioms_perf_evidence_examples():
+     """[S2] csharp-idioms 技能檔〈效能證據怎麼留〉的程式範例:計數器、壞例、好例各恰好一段;計數器同步與非同步兩條路都攔、
+     計數是實例欄位;好例跑兩種資料量(大的至少十倍)並斷言次數相同;壞例只跑一種資料量、不數命令;外呼段斷言被叫幾次。
+     預期值:計劃範圍 2 與 S2。翻紅釘:計數器非同步那支改名、不加一、欄位改 static、好例拿掉 100 筆那次或改成 20 筆、
+     好例拿掉次數相同那句、好例改方法名、壞例改成數命令、壞例註解改成「好」、外呼段拿掉次數斷言 → 各自紅。"""
+     print("t_csharp_idioms_perf_evidence_examples")
+     import re as _re
+-    sec = _csperf_skill_section()
++    sec = _csperf_skill_section(text=_csperf_skill_text("performance.md"))
+     check("★前置★ 技能檔有〈效能證據怎麼留〉一節", bool(sec), "")
+     counter, bad, good = _csperf_blocks(sec)
+     check("S2 計數器、壞例、好例三段 csharp 各恰好一段(首行註解標計數器、壞、好)",
+           (len(counter), len(bad), len(good)) == (1, 1, 1), f"{len(counter)}/{len(bad)}/{len(good)}")
+     c, b, g = (counter or [""])[0], (bad or [""])[0], (good or [""])[0]
+     check("S2 計數器繼承 DbCommandInterceptor,同步與非同步兩條路都覆寫",
+           "DbCommandInterceptor" in c and _re.search(r"override\s[^\n]*\bReaderExecuting\(", c) is not None
+           and _re.search(r"override\s[^\n]*\bReaderExecutingAsync\(", c) is not None, c[:300])
+     check("S2 計數器兩條路各加一次(Interlocked.Increment 出現兩次)", c.count("Interlocked.Increment(") == 2, c[:300])
+     check("S2 計數器的計數是實例欄位、不是靜態(平行測試才不互相影響)",
+@@ -161727,21 +161823,21 @@ def t_csharp_idioms_perf_evidence_examples():
+ 
+ 
+ def t_csharp_idioms_perf_evidence_clauses():
+     """[S3] csharp-idioms 技能檔〈效能證據怎麼留〉的條款範例與 k6 段:次數類綁 [test:] 且測試名等於好例的方法名;
+     講毫秒的只綁 [manual:] 且三要素齊、標記在行尾;範例條款過得了計劃條款的文法;結束碼 0 與 99 都寫到;
+     包裝腳本在執行的下一行存結束碼、最後原樣傳出。
+     預期值:計劃範圍 2 與 S3。翻紅釘:次數條款改綁 manual 或別的測試名、毫秒條款改綁 test、manual 少一個要素或放右中括號、
+     條款拿掉「應」、拿掉講 0 或 99 的那句、包裝腳本在執行後先插一行或最後固定傳 0 → 各自紅。"""
+     print("t_csharp_idioms_perf_evidence_clauses")
+     import re as _re
+-    sec = _csperf_skill_section()
++    sec = _csperf_skill_section(text=_csperf_skill_text("performance.md"))
+     check("★前置★ 技能檔有〈效能證據怎麼留〉一節", bool(sec), "")
+     m = _lng_module()
+     clauses = [ln.strip() for ln in sec.splitlines() if _re.match(r"\s*- \[S\d+\]", ln)]
+     count = [x for x in clauses if "[test:" in x]
+     env = [x for x in clauses if "[manual:" in x]
+     check("S3 條款範例:次數類(綁 test)與毫秒類(綁 manual)各恰好一條、沒有兩種都沒綁的",
+           len(count) == 1 and len(env) == 1 and len(clauses) == 2, str(clauses))
+     for x in clauses:
+         ok, _kind, why = m._clause_grammar(m._clause_body_of(x))
+         check(f"S3 範例條款過得了條款文法:{x[:24]}…", ok, why)
+@@ -161846,33 +161942,33 @@ _CSSECDOC_NUGET = (
+     ("講不用固定名字的資料夾", "不用固定名字的資料夾"),
+     ("講樣本只加在複本裡", "樣本那一行只加在複本裡的專案檔"),
+     ("講中央套件管理時版本加在複本裡的中央那支", "版本加在複本裡的 `Directory.Packages.props`"),
+     ("講複本帶著還沒提交的設定", "複本帶著還沒提交的設定"),
+     ("講被忽略的 nuget.config 也帶", "被 `.gitignore` 忽略的 `nuget.config`"),
+     ("講屬性式鎖定模式要用命令列蓋掉", "`-p:RestoreLockedMode=false` 留著"),
+     ("講屬性式鎖定模式的實測", "屬性式鎖定模式下不帶這個覆寫是 `error NU1004`"),
+     ("講區塊的限制", "這個區塊的限制"),
+     ("講其他被忽略的檔不帶時對照不算數", "複本跟真的不一樣,對照中了不算數"),
+     ("講排查清單:NoWarn 靜音", "`dotnet msbuild -getProperty:NoWarn`:不能含 `NU1901` 到 `NU1904`"),
+-    ("講排查清單:排除用的屬性不會讓對照不中", "`WarningsNotAsErrors` 含這四個代號是 `SKILL.md` 教的排除"),
++    ("講排查清單:排除用的屬性不會讓對照不中", "`WarningsNotAsErrors` 含這四個代號是 `security.md`〈套件弱點稽核〉教的排除"),
+     ("講排查清單:屬性式鎖定模式", "`dotnet msbuild -getProperty:RestoreLockedMode`"),
+     ("講什麼時候讀參考檔", "**什麼時候讀參考檔**"),
+ )
+ 
+ 
+ def t_csharp_idioms_nuget_audit_recipe():
+     """[S1] csharp-idioms 技能檔〈套件弱點稽核〉:預設的設定只開全部模式、不升成錯誤(第一段 xml 圍欄驗);要擋的寫法在選用段、
+     兩個副作用寫明;預設只看直接相依、清單指令結束碼 0、只改專案檔的推送閘不跑、警告不在編譯器報告;個別公告放行;
+     SecurityCodeScan 改成不建議、配方節不再說它可選。"""
+     print("t_csharp_idioms_nuget_audit_recipe")
+-    skill = _csperf_skill_text()
+-    # 設計審 r3(架構對齊 1):設定配方留在本體,對照、排查與選用寫法在參考檔;兩段接起來驗(本體那段在前)
++    skill = _csskill_text()
++    # 設計審 r3(架構對齊 1):設定配方在資安附檔,對照、排查與選用寫法在參考檔;兩段接起來驗(本體那段在前)
+     body = _csperf_skill_section("### 套件弱點稽核", skill)
+     ref = _csperf_skill_section("### 套件弱點稽核:正向對照、排查與選用寫法", _csperf_skill_text(_CSSCAN_NAME))
+     check("★前置★ 技能檔有〈套件弱點稽核〉一段", bool(body), "")
+     check("★前置★ 參考檔有〈套件弱點稽核:正向對照、排查與選用寫法〉一段", bool(ref), "")
+     sec = body + "\n" + ref
+     _cssecdoc_needles("S1", sec, _CSSECDOC_NUGET)
+     xml = _csperf_fences(sec, "xml")
+     check("S1 六段 xml(預設、排除稽核代號、匯入上一層、稽核來源、要擋、放行)", len(xml) == 6, str(len(xml)))
+     check("S1 本體只留設定用的兩段 xml(預設、排除),沒有可執行的區塊",
+           len(_csperf_fences(body, "xml")) == 2 and _csperf_fences(body, "bash") == [] and bool(body), str(len(_csperf_fences(body, "xml"))))
+@@ -162427,21 +162523,21 @@ _CSSECDOC_PRIVACY = (
+     ("對照表:那條路沒人顧", "**沒人顧**"),
+     ("天花板:CodeQL 那支只認名字", "只認變數與方法的名字"),
+ )
+ 
+ 
+ def t_csharp_idioms_privacy_section():
+     """[S5][S12] 技能檔〈個資與外洩〉:對照表每條路誰顧、明寫資源層級授權沒有掃描工具抓得到;回應欄位與記錄遮罩各有壞例與好例;
+     審查鏡頭多兩問;範本檔有 T2、五個標籤齊、寫明怎麼登記成資安證據。"""
+     print("t_csharp_idioms_privacy_section")
+     skill = _csperf_skill_text()
+-    sec = _csperf_skill_section("## 個資與外洩", skill)
++    sec = "\n".join(_csperf_skill_section("## 個資與外洩", t) for t in (skill, _csperf_skill_text("security.md")))   # 對照表在入口檔,五個小節在資安附檔
+     check("★前置★ 技能檔有〈個資與外洩〉一節", bool(sec), "")
+     for h in ("### 回應不多給欄位", "### 請求不直接綁實體", "### 記錄檔遮罩", "### 常見的坑", "### 誠實講的天花板"):
+         check(f"S5 小節標題在:{h}", h in [ln.rstrip() for ln in sec.splitlines()], "")
+     _cssecdoc_needles("S5", sec, _CSSECDOC_PRIVACY)
+     rows = [ln for ln in sec.splitlines() if ln.startswith("| ") and not ln.startswith("| 外洩的路") and not ln.startswith("|---")]
+     check("S5 對照表八條路(設計審 r3 補個資本身被放進版控)", len(rows) == 8, str(len(rows)))
+     lrow = next((ln for ln in rows if ln.startswith("| 記錄檔、錯誤訊息印出個資")), "")
+     check("S5 對照表記錄檔那一列點名 CodeQL 那支查詢、不再寫沒有機檢", "`cs/exposure-of-sensitive-information`" in lrow and "沒有機檢" not in lrow, lrow)
+     drow = next((ln for ln in rows if ln.startswith("| 個資本身被放進版控")), "")
+     check("S5 對照表個資進版控那一列列出資料檔的種類與人工做法", all(x in drow for x in ("種子資料", "測試固定資料", "匯出檔", "傾印", "審查時看")), drow)
+@@ -162684,21 +162780,24 @@ def t_csharp_idioms_security_seat_lens_wired():
+     _need_src("skills/lumos-design-loop/templates.md")   # 消費端沒有這支(非來源 repo)時記成跳過,跟其他讀來源 repo 產物的測試同一個守門
+     p = _cspack_repo() / "skills" / "lumos-design-loop" / "templates.md"
+     lines = [ln for ln in p.read_text(encoding="utf-8").splitlines() if ln.startswith("這個技術棧慣例 skill 裡的資安條款:")]
+     check("★前置★ 資安席派工範本有「資安條款」那一行、恰好一行", len(lines) == 1, str(len(lines)))
+     line = (lines or [""])[0]
+     check("S17 那一行點名 csharp-idioms 的〈個資與外洩〉", "csharp-idioms 的〈個資與外洩〉" in line, line[-200:])
+     check("S17 那一行點名〈審查鏡頭〉的個資三問", "〈審查鏡頭〉的個資三問" in line, line[-200:])
+     check("S17 那一行結尾仍留「其他棧沒有就寫無」", line.rstrip().endswith("其他棧沒有就寫「無」}"), line[-60:])
+     part = line.split("csharp-idioms 的〈個資與外洩〉", 1)[-1].split(";", 1)[0]
+     skill = _csperf_skill_text()
+-    sec = _csperf_skill_section("## 個資與外洩", skill)
++    sec = _csperf_skill_section("## 個資與外洩", _csperf_skill_text("security.md"))   # 三個小節在資安附檔,入口檔留對照表並指過去
++    stub = _csperf_skill_section("## 個資與外洩", skill)
++    check("S17 入口檔的〈個資與外洩〉指到資安附檔、點名三個小節", "](security.md)" in stub
++          and all(x in stub for x in ("回應不多給欄位", "請求不直接綁實體", "記錄檔遮罩")), stub[:300])
+     heads = [ln.rstrip() for ln in sec.splitlines()]
+     named = [x for x in ("回應不多給欄位", "請求不直接綁實體", "記錄檔遮罩") if x in part]
+     check("S17 那一行列的三個小節名齊全", len(named) == 3, part)
+     for x in named:
+         check(f"S17 點到的小節在技能檔〈個資與外洩〉裡真的有:{x}", f"### {x}" in heads, x)
+     lens = _csperf_skill_section("## 審查鏡頭（code-loop 用）", skill)
+     check("S17 技能檔〈審查鏡頭〉真的有那三問",
+           "回的欄位有沒有多給" in lens and "收的請求型別是不是資料表實體" in lens and "有沒有帶進個資" in lens, "")
+ 
+ 
+@@ -171644,21 +171743,21 @@ def t_choice_range_mainline_slash_remote():
+ 
+ 
+ def t_choice_docs_ledger_order():
+     """[代碼審 code-改動選擇點 r1 G10 k2、G12 k3] 文件與程式對得上:放行檔不在帳本檔清單(通過後提交它會讓代碼審留痕失效),所以計劃與
+     lumos-code-loop 手冊都要寫「lint-waive 與 choice-kill 都在 code-loop pass 之前做、通過後只提交治理帳」;計劃不用不存在的名字 stop_group_on_kill。
+     判準來源:合約席在暫存 repo 驗到只提交放行檔會讓 _codeloop_record_valid 回假。翻紅釘:文件改回「之後只有帳本提交(…lint-waive 只寫放行檔)」→ 紅;
+     放行檔被加進帳本檔清單 → 前置那條紅(那時文件要跟著改)。"""
+     m = _load_lumos_inproc()
+     rt = Path(GRAPHCTL).resolve().parents[1]
+     plan = (rt / "docs" / "lumos-toolchain-knowledge" / "Projects" / "改動選擇點都要有需求守住_計劃.md").read_text(encoding="utf-8")
+-    skill = (rt / "skills" / "lumos-code-loop" / "SKILL.md").read_text(encoding="utf-8")
++    skill = _skill_doc_text(rt, "skills/lumos-code-loop/SKILL.md")
+     check("G10 前置:放行檔不在帳本檔清單", m._LINT_NEW_WAIVERS_REL not in m._BOOKKEEPING_FILES, str(m._BOOKKEEPING_FILES)[:200])
+     for label, text in (("計劃", plan), ("lumos-code-loop 手冊", skill)):
+         check(f"G10 {label}:lint-waive 與 choice-kill 在 code-loop pass 之前、通過後只提交治理帳",
+               "lint-waive 與 choice-kill 都在 `code-loop pass` 之前做" in text and "通過後只提交治理帳" in text, "")
+         check(f"G10 {label}:沒有「之後只剩/只有帳本提交」的舊說法", "之後只剩帳本提交" not in text and "之後只有帳本提交" not in text, "")
+     check("G12 計劃不用不存在的名字 stop_group_on_kill", "stop_group_on_kill" not in plan, "")
+ 
+ 
+ def t_gov_stats_choice_dedup():
+     """[代碼審 code-改動選擇點 r1 G11 c31 g4 g6] gov --stats 選擇點段吃去重列(同一筆寫兩次只算一次);第一次跑殺掉率只算 via run(人裁寫回那筆
+@@ -188559,29 +188658,29 @@ def t_cs_choice_r1fix_named_out_arg():
+     check("r1fix g2 具名引數加 out 加泛型型別 `Foo(x: out List<int> z)` 不命中 syntax-error", 2 not in err_lines, str(sorted(err_lines)))
+     check("r1fix g2 ★對照★ `Foo(out List<int> w)` 不命中、`F(a < b, c > d)` 命中", 3 not in err_lines and 4 in err_lines, str(sorted(err_lines)))
+ 
+ 
+ def t_cs_choice_r1fix_skill_docs():
+     """[代碼審 r1 i2 i4] csharp-idioms 的兩支說明檔:①設定範例的 json 區塊每一塊都讀得過 json.loads(lumos 讀 .lumos/config.json 用 json.loads,
+     範例裡有 `//` 註解照抄會讀不了);②每個 [[連結]] 都指到圖譜裡存在的筆記。翻紅釘:範例放回 `//` 註解 → ①紅;型錄放回還沒開的計劃連結 → ②紅。"""
+     import json as _j
+     import re
+     root = Path(_REPO_ROOT_FOR_CS)
+-    skill = (root / "skills/csharp-idioms/SKILL.md").read_text(encoding="utf-8")
++    skill = (root / "skills/csharp-idioms/choice-points.md").read_text(encoding="utf-8")
+     blocks = re.findall(r"```json\n(.*?)```", skill, re.S)
+     bad = []
+     for b in blocks:
+         try:
+             _j.loads(b)
+         except ValueError as e:
+             bad.append(f"{b[:60]!r}: {e}")
+-    check("r1fix i4 SKILL.md 的 json 區塊(至少單平台、多平台兩塊)每一塊都讀得過 json.loads",
++    check("r1fix i4 choice-points.md 的 json 區塊(至少單平台、多平台兩塊)每一塊都讀得過 json.loads",
+           len(blocks) >= 2 and not bad and any('"test_profile"' in b for b in blocks) and any('"platforms"' in b for b in blocks), str(bad)[:400])
+     kg = root / "docs/lumos-toolchain-knowledge"
+     dangling = []
+     for fn in sorted(p.name for p in (root / "skills/csharp-idioms").glob("*.md")):   # 資料夾裡帶筆記連結的說明檔都掃(代碼審 -std r1 架構對齊 a1;改成掃整個資料夾,新增參考檔不用回來補名單)
+         # 圍欄裡的不算連結:設定檔範例會出現同樣的雙中括號(例:TOML 的表格陣列標頭),那不是筆記連結
+         # 剝圍欄用工具既有的那一支(不自寫成對正則:收尾縮排的圍欄會錯配、把後面的散文吞掉;代碼審 r1 架構對齊 a1)
+         prose = _load_lumos_inproc()._strip_fences_text((root / "skills/csharp-idioms" / fn).read_text(encoding="utf-8"))
+         for lk in re.findall(r"\[\[([^\]|#]+)", prose):
+             if not (kg / f"{lk.strip()}.md").is_file():
+                 dangling.append(f"{fn}: {lk}")
+@@ -194321,21 +194420,21 @@ def t_finish_order_docs_match():
+     """[代碼審收尾順序 S4] 兩份手冊的〈收尾順序〉節跟程式常數 _FINISH_ORDER 的步驟與順序一致;改壞複本:06 少了第 2 步 → 點名 06 與第 2 步;
+     SKILL 第 3、4 步對調 → 點名 SKILL 與順序。判準來源:計劃〈做法〉3 與預期值表 S4 兩列。"""
+     print("t_finish_order_docs_match")
+     _need_src("skills/lumos-code-loop/SKILL.md", "skills/lumos-project-notes/commands/06-代碼審與推送.md")
+     m = _load_lumos_inproc()
+     steps = list(getattr(m, "_FINISH_ORDER", ()))
+     check("①程式有八步的 _FINISH_ORDER", len(steps) == 8, str(steps))
+     if len(steps) != 8:
+         return
+     src = Path(GRAPHCTL).resolve().parent.parent
+-    sk = (src / "skills" / "lumos-code-loop" / "SKILL.md").read_text(encoding="utf-8")
++    sk = _skill_doc_text(src, "skills/lumos-code-loop/SKILL.md")
+     c06 = (src / "skills" / "lumos-project-notes" / "commands" / "06-代碼審與推送.md").read_text(encoding="utf-8")
+     probs = _fo_order_problems(sk, "SKILL", steps) + _fo_order_problems(c06, "06", steps)
+     check("②兩份手冊的〈收尾順序〉節跟程式同步驟同順序", not probs, "\n".join(probs))
+     bad06 = "\n".join(ln for ln in c06.split("\n") if not __import__("re").match(r"^\s*2\.\s+" + __import__("re").escape(steps[1]), ln))
+     p = _fo_order_problems(bad06, "06", steps)
+     check("③改壞:06 少了第 2 步 → 點名 06 與第 2 步", any(x.startswith("06") and "第 2 步" in x for x in p), str(p))
+     badsk = sk.replace(steps[2], "\0").replace(steps[3], steps[2]).replace("\0", steps[3])
+     p = _fo_order_problems(badsk, "SKILL", steps)
+     check("④改壞:SKILL 第 3、4 步對調 → 點名 SKILL 與順序", any(x.startswith("SKILL") and "順序" in x for x in p), str(p))
+     print("  ✓ t_finish_order_docs_match")
+@@ -194368,21 +194467,21 @@ def t_finish_order_back_to_reread():
+     print("t_finish_order_back_to_reread")
+     _need_src("skills/lumos-code-loop/SKILL.md", "skills/lumos-project-notes/commands/06-代碼審與推送.md")
+     m = _load_lumos_inproc()
+     back = getattr(m, "_FINISH_ORDER_BACK", "")
+     check("①程式有 _FINISH_ORDER_BACK:寫回第 ② 步往下走、只壓提交才回第 ③ 步",
+           "回第 ② 步往下走" in back and back.endswith("回第 ③ 步") and "只要再壓提交" in back, back)
+     if not back:
+         return
+     hint = m._finish_order_hint(5)
+     src = Path(GRAPHCTL).resolve().parent.parent
+-    sk = (src / "skills" / "lumos-code-loop" / "SKILL.md").read_text(encoding="utf-8")
++    sk = _skill_doc_text(src, "skills/lumos-code-loop/SKILL.md")
+     c06 = (src / "skills" / "lumos-project-notes" / "commands" / "06-代碼審與推送.md").read_text(encoding="utf-8")
+     probs = _fo_back_problems(hint, "hint", back) + _fo_back_problems(sk, "SKILL", back) + _fo_back_problems(c06, "06", back)
+     check("②hint 與兩份手冊都含常數全文、都不留舊句", not probs, "\n".join(probs))
+     check("②b hint 不含舊句「…回第 ③ 步」", "折入改了非簿記檔、或要再壓提交,回第 ③ 步" not in hint, hint)
+     nb = _fo_circ_norm(back)
+     bad = sk.replace(nb, nb.replace("回第 2 步", "回第 3 步"))
+     p = _fo_back_problems(bad, "SKILL", back)
+     check("③改壞:SKILL 複本那句「回第 2 步」改成「回第 3 步」→ 點名 SKILL", bad != sk and any(x.startswith("SKILL") for x in p), str(p))
+     bad = c06.replace(nb, "")
+     p = _fo_back_problems(bad, "06", back)
+@@ -195444,21 +195543,21 @@ def _fo_first_dispatch_item(text, label):
+             return ln.strip()
+     return None
+ 
+ 
+ def t_dispatch_cross_repo_doc_first():
+     """[代碼審收尾順序 S17] 兩份手冊的派工步驟第一條是「會談開在別的 repo 時」那條(派工鏡頭算不出範圍時怎麼辦)。
+     判準來源:計劃範圍 9 與預期值表 S17。"""
+     print("t_dispatch_cross_repo_doc_first")
+     _need_src("skills/lumos-code-loop/SKILL.md", "skills/lumos-project-notes/commands/06-代碼審與推送.md")
+     src = Path(GRAPHCTL).resolve().parent.parent
+-    sk = (src / "skills" / "lumos-code-loop" / "SKILL.md").read_text(encoding="utf-8")
++    sk = _skill_doc_text(src, "skills/lumos-code-loop/SKILL.md")
+     c06 = (src / "skills" / "lumos-project-notes" / "commands" / "06-代碼審與推送.md").read_text(encoding="utf-8")
+     for label, txt in (("SKILL", sk), ("06", c06)):
+         first = _fo_first_dispatch_item(txt, label)
+         check(f"{label} 派工步驟第一條是「會談開在別的 repo 時」", bool(first) and "會談開在別的 repo" in first and "LUMOS-LENS" in first, str(first)[:200])
+     print("  ✓ t_dispatch_cross_repo_doc_first")
+ 
+ # ── C# 誠實層:只認特定語言的檢查碰到宣告的程式語言卻沒看的檔,要講「沒看」(Projects/CSharp誠實層_沒檢查要講_計劃)──
+ _HONEST_CS0 = "namespace Svc;\npublic class Foo {\n    public void Run(int a, int b) {\n        Go();\n    }\n}\n"
+ _HONEST_CS1 = "namespace Svc;\npublic class Foo {\n    public void Run(int a, int b) {\n        Go();\n        if (a >= b) Go();\n    }\n}\n"
+ _HONEST_T = "X.Tests/FooTests.cs"
+@@ -200700,21 +200799,21 @@ def t_csharp_lab_fixes_batch1():
+     # F:init 骨架的計數
+     files = {f"src/App/C{n}.cs": "x\n" for n in range(3)} | {"src/App/App.csproj": "<Project/>\n"}
+     files |= {f"src/App/obj/Debug/G{n}.cs": "x\n" for n in range(9)} | {f"src/App/bin/Debug/B{n}.cs": "x\n" for n in range(9)}
+     d, out = _rrf_init(files)
+     check("F obj/、bin/ 跟專案檔同層 → 不算,說看到 3 個 .cs", "看到 3 個 .cs" in d.get("_推測", ""), str(d)[:400])
+     files = {f"lib/L{n}.dart": "x\n" for n in range(2)} | {f"bin/M{n}.dart": "x\n" for n in range(3)} | {"pubspec.yaml": "name: a\n"}
+     d, out = _rrf_init(files)
+     check("F 沒有專案檔的 bin/(Dart)照算,說看到 5 個 .dart", "看到 5 個 .dart" in d.get("_推測", ""), str(d)[:400])
+     # 代碼審 r1:講 perf-assume 結束碼的說明都要講到回 3(沒檢查到)
+     sk = Path(GRAPHCTL).resolve().parent.parent / "skills"
+-    for rel in ("lumos-project-notes/reference.md", "lumos-project-notes/commands/04-自檢與健康.md", "csharp-idioms/SKILL.md"):
++    for rel in ("lumos-project-notes/reference.md", "lumos-project-notes/commands/04-自檢與健康.md", "csharp-idioms/performance.md"):
+         lines = [x for x in (sk / rel).read_text(encoding="utf-8").splitlines() if "perf-assume" in x and "回 2" in x]
+         check(f"A 文件 {rel} 講 check 結束碼的那一行也講回 3", lines and all("回 3" in x for x in lines), str([x[:160] for x in lines]))
+     print("  ✓ t_csharp_lab_fixes_batch1")
+ 
+ 
+ def t_csharp_lab_fixes_batch2():
+     """[C# 實驗小修第一批 H/K/M/T/Y] 2026-12-10 C# 全流程實驗踩到的:
+     H doctor [F]「沒接 linter」第①步不看技術棧(C# 專案被建議 eslint/detekt/ruff)——照設定檔宣告的棧指路;沒設定檔照舊通用說法;
+     K 刪掉 .lumos/config.json 裡的說明字串(內含 lumos)被報成「被刪符號 lumos」——JSON 檔只把鍵名當識別字;
+     M lumos new system 範本留的空白 RULE: 被 S16 算成「有效 RULE 沒寫 confirmed」;
+@@ -208009,21 +208108,21 @@ def t_evidence_marker_paste_same():
+     """[工單 7] 證據包標記行的貼法三處一致:審查派工範本、命令速查、代碼審說明都寫「印的 `LUMOS-EVIDENCE:` 那一行原樣貼」;
+     照範本把 evidence-pack 印的整行貼進佔位,派工掛鉤收到的值就是 <路徑>#<sha256>(不會變成 LUMOS-EVIDENCE: 開頭)。
+     應抓到的錯:範本那行開頭自帶 LUMOS-EVIDENCE:、又要人貼冒號後的值,照另外兩處整行貼會疊成兩層。"""
+     import json as _j
+     import re as _re
+     _need_src("skills/lumos-design-loop/templates.md", "skills/lumos-code-loop/SKILL.md", "skills/lumos-project-notes/commands/06-代碼審與推送.md")
+     sk = Path(GRAPHCTL).resolve().parent.parent / "skills"
+     phrase = "印的 `LUMOS-EVIDENCE:` 那一行原樣貼"
+     tpl = (sk / "lumos-design-loop" / "templates.md").read_text(encoding="utf-8")
+     for rel in ("lumos-design-loop/templates.md", "lumos-code-loop/SKILL.md", "lumos-project-notes/commands/06-代碼審與推送.md"):
+-        txt = (sk / rel).read_text(encoding="utf-8")
++        txt = _skill_doc_text(sk.parent, f"skills/{rel}")
+         check(f"工單 7 {rel} 有「{phrase}」", phrase in txt, "")
+     line = next((ln for ln in tpl.splitlines() if phrase in ln), "")
+     sha = "cd" * 32
+     printed = f"LUMOS-EVIDENCE: governance/review-reports/x/r1-evidence.json#{sha}"
+     pasted = _re.sub(r"\{[^{}]*\}", lambda _m: printed, line, count=1)
+     hm = _load_hook_mod("dlens_evp_paste", "dispatch-lens-hook.py")
+     seen = []
+     _evp_hook_fire(hm, f"審查。\nLUMOS-IMPACT: main..HEAD\n{pasted}\n",
+                    _evp_fake_lumos(seen, lambda argv: (0, _j.dumps({"text": "G", "shown": 1, "pinned": 1}), "")))
+     ev = [a for a in (seen[0] if seen else []) if a.startswith("--evidence")]
+@@ -231005,21 +231104,21 @@ def t_finding_rules_three_gates_cli():
+             shutil.rmtree(r, ignore_errors=True)
+ 
+ 
+ def t_finding_rules_note_docs():
+     """[S14] 三關條件與不收清單全文只在 reference 一處;講標記的技能都指到 note;兩份慣例技能小段不超過 4 行、指到那一節。
+     判準:計劃預期值表 S14。翻紅釘:刪掉任一條件、任一處的 note、或把小段寫成 5 行 → 點名那一處。"""
+     _need_src("skills/lumos-design-loop")
+     root = Path(__file__).resolve().parent.parent
+ 
+     def text(rel):
+-        return (root / rel).read_text(encoding="utf-8")
++        return _skill_doc_text(root, rel)
+ 
+     def section(t, title):
+         lines = t.splitlines()
+         at = [i for i, ln in enumerate(lines) if ln.startswith("#") and ln.lstrip("# ").startswith(title)]
+         if not at:
+             return None
+         lv = len(lines[at[0]]) - len(lines[at[0]].lstrip("#"))
+         body = []
+         for ln in lines[at[0] + 1:]:
+             if ln.startswith("#") and len(ln) - len(ln.lstrip("#")) <= lv:
+@@ -231051,21 +231150,21 @@ def t_finding_rules_note_docs():
+ 
+ def t_finding_rules_docs_wired():
+     """[S13] 長期方向寫進流程說明:兩份迴圈技能、判讀規則、兩份 reference 提明確標記並指到計劃;code-loop 前置步驟跑 check;
+     指令速查列四個子指令;idioms 有對照;決策帳在簿記清單。判準:計劃預期值表 S13。翻紅釘:刪掉任一處那句 → 點名那一處。"""
+     _need_src("skills/lumos-design-loop")
+     root = Path(__file__).resolve().parent.parent
+     m = _fr_mod()
+ 
+     def has(rel, *needles):
+         p = root / rel
+-        t = p.read_text(encoding="utf-8") if p.exists() else ""
++        t = _skill_doc_text(root, rel) if p.exists() else ""
+         miss = [n for n in needles if n not in t]
+         check(f"S13 {rel} 有 {'、'.join(needles)}", not miss, f"缺: {miss}")
+     plan = "審查發現收成檢查規則_計劃"
+     for rel in ("skills/lumos-design-loop/SKILL.md", "skills/lumos-code-loop/SKILL.md", "skills/lumos-design-loop/templates.md",
+                 "skills/lumos-design-loop/reference.md", "skills/lumos-code-loop/reference.md"):
+         has(rel, "機檢:", plan)
+     has("skills/lumos-code-loop/SKILL.md", "finding-rules check --diff")
+     has("skills/lumos-project-notes/commands/06-代碼審與推送.md", "finding-rules stats", "finding-rules candidates",
+         "finding-rules decide", "finding-rules check")
+     has("skills/python-idioms/SKILL.md", "R19", "finding-rules check")

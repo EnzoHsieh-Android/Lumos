@@ -4,6 +4,15 @@
 
 這支檔有五張表:改動選擇點要讀的〈選擇點表〉與〈乾節點規則〉([[Projects/CSharp選擇點回指_計劃]] 範圍 4),給審查參考的〈情境決策表〉([[Projects/CSharp型錄與業務選擇點_計劃]] 範圍 6;這一版不接閘:推送前的情境題閘只讀 Kotlin 型錄,這張表本身不出題、不擋;D-3、D-11、D-14 的情境另由 C# 流程證據四題(`cs-dedupe`、`cs-compensate`、`cs-comprerun`、`cs-timeoutdone`)在推送前問、證據只收測試([[Projects/CSharp流程證據門檻_計劃]]);D-2(outbox)與 D-10(伺服端冪等鍵)不在題內),加上 C# 告警規則包(`configs/ast-grep/csharp/`)各條代號對照的〈告警型錄〉([[Projects/CSharp規則包地基與回合結束檢查_計劃]] 範圍 5),以及回答「哪種資安錯法誰抓、哪些沒檢查」的〈資安涵蓋〉([[Projects/CSharp資安靜態檢查_計劃]] 範圍 4;最後一張表,只給人查,共用自檢不讀它);〈乾節點規則〉與〈告警型錄〉之間另有一節〈介面契約差異閘〉,是推送前比 OpenAPI 文件那一道的採用說明([[Projects/CSharp介面契約差異閘_計劃]] 範圍 8;不是表,自檢不讀);寫法慣例在同資料夾的 `SKILL.md`。前三張的格式、欄位、詞表跟 Kotlin 型錄(`skills/kotlin-idioms/checks-catalog.md`)的同名三節相同,讀表與自檢是同一套程式(`configs/ast-grep/kotlin-android/check.py` 的 choice_tables、choice_pack_problems),列號前綴不同:選擇點 `CS-`、乾節點 `CA-`(Kotlin 是 `C-`、`A-`,不重疊)。後端業務寫法第二批(`CS-48` 起)收了對帳捨入與文化格式、EF Core 查詢與關聯、交易邊界、外呼韌性、授權角色、併發版本這幾類([[Projects/CSharp型錄與業務選擇點_計劃]]);冪等、補償、訊息重送、快取一致挑不出單行選擇點,JWT 驗證旗標歸靜態告警,這一版不收成選擇點列(計劃〈不做〉)。
 
+目錄:
+
+- 〈情境決策表〉
+- 〈選擇點表〉
+- 〈乾節點規則〉
+- 〈介面契約差異閘〉
+- 〈告警型錄〉
+- 〈資安涵蓋〉
+
 ## 情境決策表
 
 後端業務寫法裡挑不出單行選擇點的情境(批次存檔、outbox、補償、交易與隔離層級、追蹤查詢、冪等、訊息確認、快取、外呼韌性數值、金額分攤、日界線)歸納成「看到這個情境 → 預設這樣寫 → 什麼時候不適用、改怎麼寫」,寫程式或審查時先認情境再照那一列寫([[Projects/CSharp型錄與業務選擇點_計劃]] 範圍 6)。欄位與表頭照 Kotlin 型錄〈情境決策表〉,讀表是同一支(`configs/ast-grep/kotlin-android/check.py` 的 `dt_table`)。
@@ -252,7 +261,7 @@ C# 告警規則包(`configs/ast-grep/csharp/`)每條規則的訊息開頭是這�
 
 ## 資安涵蓋
 
-這一節回答「這種資安錯法誰抓」,不是代號型錄:自寫規則每條代號的正式那一列在上一節〈告警型錄〉(共用自檢比的是那一節),這裡只引同一個代號與規則 id([[Projects/CSharp資安靜態檢查_計劃]] 範圍 4)。「誰抓」欄寫分析器代號時,拿那種壞寫法實跑過會報的才寫「抓」;沒實跑過的一律寫「可能,沒實跑」(官方原文有寫判斷條件的,條件抄在實測狀態欄);官方原文寫明管的是別的型別或屬性的寫「不管」。一格裡有好幾個來源時用分號隔開,每個分析器代號所在的那一段都要有這三種字樣之一。第二批與延後的自寫規則還沒入包,寫成「還沒有檢查」、不寫代號。行為測試範本在同資料夾的 `test-templates.md`,這裡用「範本 T<n>」指過去;範本要專案自己貼進測試專案、接進自己的測試流程,工具不檢查它在不在、有沒有人跑。分析器那幾列要專案照 `SKILL.md`〈資安分析器配方〉開了分析器、接了整專案命令才有;停放級規則不接閘,零命中也不代表沒有這種錯法(認不到的寫法列在〈告警型錄〉那一列的「已知漏與誤報」欄)。
+這一節回答「這種資安錯法誰抓」,不是代號型錄:自寫規則每條代號的正式那一列在上一節〈告警型錄〉(共用自檢比的是那一節),這裡只引同一個代號與規則 id([[Projects/CSharp資安靜態檢查_計劃]] 範圍 4)。「誰抓」欄寫分析器代號時,拿那種壞寫法實跑過會報的才寫「抓」;沒實跑過的一律寫「可能,沒實跑」(官方原文有寫判斷條件的,條件抄在實測狀態欄);官方原文寫明管的是別的型別或屬性的寫「不管」。一格裡有好幾個來源時用分號隔開,每個分析器代號所在的那一段都要有這三種字樣之一。第二批與延後的自寫規則還沒入包,寫成「還沒有檢查」、不寫代號。行為測試範本在同資料夾的 `test-templates.md`,這裡用「範本 T<n>」指過去;範本要專案自己貼進測試專案、接進自己的測試流程,工具不檢查它在不在、有沒有人跑。分析器那幾列要專案照 `security.md`〈資安分析器配方〉開了分析器、接了整專案命令才有;停放級規則不接閘,零命中也不代表沒有這種錯法(認不到的寫法列在〈告警型錄〉那一列的「已知漏與誤報」欄)。
 
 | 錯法 | 誰抓 | 級別 | 出處 | 實測狀態 |
 |---|---|---|---|---|
@@ -280,10 +289,10 @@ C# 告警規則包(`configs/ast-grep/csharp/`)每條規則的訊息開頭是這�
 | 匿名標註、沒掛授權的控制器(清單) | 還沒有檢查(清單型自寫規則沒入包);專案貼了範本 T1 並有人跑時由 SEC01、SEC02 擋 | 範本:專案貼了並有人跑才擋 | https://learn.microsoft.com/en-us/aspnet/core/security/authorization/simple | 範本 2026-12-08 實跑;清單型規則沒有樣本 |
 | 寫死的密碼、金鑰、`ClientSecret` | 還沒有檢查(自寫規則沒入包);分析器 Sonar S2068、S6418:可能,沒實跑(只核過代號與標題);專案自己跑 gitleaks 時抓得到一部分(見下面「金鑰、連線字串、權杖進了版控」那一列) | 專案開了 `secret_scan.gate` 時推送前會掃(`lumos secret-scan`),沒開就沒有檢查 | 微軟「Safe storage of app secrets」 https://learn.microsoft.com/en-us/aspnet/core/security/app-secrets | 沒實跑 |
 | 授權政策的條件一律回 `true`;OAuth 端點沒帶 state 或 PKCE | 還沒有檢查(自寫規則延後:前者依據待補,後者出處講協定、規則形狀對不上) | 沒有檢查 | OWASP Top 10:2021 A01 https://owasp.org/Top10/2021/A01_2021-Broken_Access_Control/ ;RFC 6749 https://datatracker.ietf.org/doc/html/rfc6749 ;RFC 9700 https://datatracker.ietf.org/doc/html/rfc9700 | 沒有樣本,沒實跑 |
-| 用了有已知弱點的套件(直接引用的,或別的套件帶進來的間接相依) | 工具鏈的閘不抓;專案照 `SKILL.md`〈套件弱點稽核〉開全部模式後,.NET SDK 內建的套件稽核在還原時出警告(NU1901 到 NU1904);設完要跑正向對照(`security-scans.md`〈套件弱點稽核:正向對照、排查與選用寫法〉),沒跑或沒中算沒看;要當資安證據時用 OSV-Scanner 掃鎖檔(`security-scans.md`〈相依套件弱點掃描當資安證據〉) | 套件稽核:只提醒(選用寫法才讓還原失敗),回合結束與推送前都不接;OSV-Scanner:專案核可並登記後由資安證據閘收(閘只看宣告的公告編號,報告要有人另外讀),沒裝是沒掃 | https://learn.microsoft.com/en-us/nuget/concepts/auditing-packages ;[[Projects/CSharp資安第三方掃描_計劃]] 範圍 1、2 | 2026-12-08 實跑(.NET SDK 9.0.117、OSV-Scanner 2.5.1):net9.0 專案預設不報間接相依的高風險公告,開全部模式報一條 NU1903、還原結束碼 0;乾淨專案的掃描報告餵資安證據閘判合格 |
+| 用了有已知弱點的套件(直接引用的,或別的套件帶進來的間接相依) | 工具鏈的閘不抓;專案照 `security.md`〈套件弱點稽核〉開全部模式後,.NET SDK 內建的套件稽核在還原時出警告(NU1901 到 NU1904);設完要跑正向對照(`security-scans.md`〈套件弱點稽核:正向對照、排查與選用寫法〉),沒跑或沒中算沒看;要當資安證據時用 OSV-Scanner 掃鎖檔(`security-scans.md`〈相依套件弱點掃描當資安證據〉) | 套件稽核:只提醒(選用寫法才讓還原失敗),回合結束與推送前都不接;OSV-Scanner:專案核可並登記後由資安證據閘收(閘只看宣告的公告編號,報告要有人另外讀),沒裝是沒掃 | https://learn.microsoft.com/en-us/nuget/concepts/auditing-packages ;[[Projects/CSharp資安第三方掃描_計劃]] 範圍 1、2 | 2026-12-08 實跑(.NET SDK 9.0.117、OSV-Scanner 2.5.1):net9.0 專案預設不報間接相依的高風險公告,開全部模式報一條 NU1903、還原結束碼 0;乾淨專案的掃描報告餵資安證據閘判合格 |
 | 金鑰、連線字串、權杖進了版控 | 專案開了 `secret_scan.gate` 時推送前會掃(`lumos secret-scan`),沒開就沒有檢查;另外專案可照 `security-scans.md`〈秘密掃描:專案自己跑,目前不能登記成證據〉自己跑 gitleaks:抓有固定格式的權杖與一部分金鑰,連線字串密碼預設規則常抓不到(要自訂規則或審查) | 專案開了 `secret_scan.gate` 時推送前會掃(`lumos secret-scan`),沒開就沒有檢查;沒裝是沒檢查;報告目前登記不成資安證據 | https://github.com/gitleaks/gitleaks ;[[Projects/CSharp資安第三方掃描_計劃]] 範圍 4 | 2026-12-08 實跑(gitleaks 8.30.1、臨時 repo 的假權杖):帶專用結束碼掃得到;範圍寫錯時結束碼 0、掃了 0 筆提交;報告餵資安證據閘判覆蓋沒證明;四個假秘密裡兩個帶符號的連線字串密碼沒抓到,`Pwd=` 寫法的也沒抓到 |
 | 資源層級授權沒比對擁有者(甲拿乙的編號讀得到、改得到、刪得到乙的資料,列表帶出別人的資料) | 行為測試 範本 T2(OWN01 到 OWN04;請求夾帶擁有者欄位另由 OWN05 驗);掃描工具的報告當不了證據(程式裡沒有危險寫法,只是少比一句):CodeQL 查詢組裡的 `cs/web/insecure-direct-object-reference` 與 `cs/web/missing-function-level-access-control` 是啟發式查詢、只認 MVC 控制器的動作,實測掛了授權但沒比對擁有者的動作不報,只能當線索 | 專案貼了並有人跑才擋 | OWASP API 安全十大風險 2023 第一項 https://api-security.owasp.org/editions/2023/en/0x11-t10 | 2026-12-08 在 net9 最小 API 小專案實跑:端點掛了授權但沒比對擁有者時 OWN01 到 OWN04 都失敗,補上比對後五支全過;請求直接綁實體時前五支全綠、只有後來加的 OWN05 紅;只跑過最小 API,控制器寫法沒試 |
-| 記錄檔印出個資(一般的記錄寫法帶進信箱、電話、身分證字號) | 沒有能當證據的檢查;寫法見 `SKILL.md`〈個資與外洩〉的〈記錄檔遮罩〉,靠審查的人看。CodeQL `cs/exposure-of-sensitive-information`:只有啟發式線索(專案可用 CodeQL 時;靠變數與方法的名字認個資,實測參數 `email` 報、物件屬性不報),不能當證據 | 工具鏈沒有檢查;CodeQL 那一支只在 CI 或手動跑,沒宣告、閘不看 | https://learn.microsoft.com/en-us/dotnet/core/extensions/data-redaction | 2026-12-08 主控台小程式實跑(`Microsoft.Extensions.Compliance.Redaction` 9.10.0):開了遮罩,產生器寫法加分類印成遮罩後的值,一般的記錄寫法照印原文;CodeQL 2026-12-08 實跑(2.27.6、查詢包 1.11.2,控制器寫法的小樣本):名叫 `email` 的參數寫進記錄報一筆,物件屬性沒報 |
+| 記錄檔印出個資(一般的記錄寫法帶進信箱、電話、身分證字號) | 沒有能當證據的檢查;寫法見 `security.md`〈記錄檔遮罩〉,靠審查的人看。CodeQL `cs/exposure-of-sensitive-information`:只有啟發式線索(專案可用 CodeQL 時;靠變數與方法的名字認個資,實測參數 `email` 報、物件屬性不報),不能當證據 | 工具鏈沒有檢查;CodeQL 那一支只在 CI 或手動跑,沒宣告、閘不看 | https://learn.microsoft.com/en-us/dotnet/core/extensions/data-redaction | 2026-12-08 主控台小程式實跑(`Microsoft.Extensions.Compliance.Redaction` 9.10.0):開了遮罩,產生器寫法加分類印成遮罩後的值,一般的記錄寫法照印原文;CodeQL 2026-12-08 實跑(2.27.6、查詢包 1.11.2,控制器寫法的小樣本):名叫 `email` 的參數寫進記錄報一筆,物件屬性沒報 |
 
 ### 沒檢查的
 
