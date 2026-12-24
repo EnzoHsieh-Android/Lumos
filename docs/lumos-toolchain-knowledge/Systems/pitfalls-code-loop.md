@@ -371,7 +371,7 @@ WHY:`pitfalls` 的人可讀輸出在 `tier:` 那行下面多印「這級仍要�
 代碼審 r3(2026-10-15)折入:批次讀取「在但沒讀 → 空字串」只給建置檔與 package.json(`_role_marker_file`);被審的原始檔(.java、.kt…)超過單檔或整批上限沒讀時維持 None、判不出——空字串會讓 .java 走到「沒有 android 匯入 → 後端」。問大小的 `_nodehome_cat_sizes` 遇到含換行的路徑整批回 None(跟 `_nodehome_cat_blobs` 一樣,避免輸出行數錯位)。測試檔判定的 `test_` 只認檔名開頭或 / 之後(contest_form.tsx 不算)。測試 t_review_roles_huge_source_stays_unknown、t_review_roles_total_cap_source_stays_unknown、t_nodehome_cat_sizes_newline_path_whole_batch_none、t_test_pat_test_underscore_anchored。
 
 
-2026-12-17([[Projects/原始碼集分類統一判測試_計劃]]):「這支檔算不算測試、要不要出題」改問 `_scan_test_path`——字面樣式照舊,再加 Gradle 預設版面的測試原始碼集(`testDebug`、`androidTestDemo`、`commonTest` 這類資料夾底下的 Kotlin、Java 檔;名字規則與會認錯的情況只寫在 [[Systems/gradle模組認法]])。問它的是提問類:棧別題與情境題出不出、決策列、角色鏡頭算不算、平台排除、不可逆提示,以及推送前分級後段逐檔的三處。專案在主線設定的 `source_sets` 宣告成測試的資料夾也不出題、宣告成正式碼的照出([[Projects/原始碼集專案宣告_計劃]];入口各讀一次主線可信版本、當參數傳給 `_scan_test_path`;不可逆提示那一處不傳,照名字規則;規則寫在 [[Systems/gradle模組認法]]〈專案宣告〉)。刻意不跟的(這幾處也不讀宣告):
+2026-12-17([[Projects/原始碼集分類統一判測試_計劃]]):「這支檔算不算測試、要不要出題」改問 `_scan_test_path`——字面樣式照舊,再加 Gradle 預設版面的測試原始碼集(`testDebug`、`androidTestDemo`、`commonTest` 這類資料夾底下的 Kotlin、Java 檔;名字規則與會認錯的情況只寫在 [[Systems/gradle模組認法]])。問它的是提問類:棧別題與情境題出不出、決策列、角色鏡頭算不算、平台排除、不可逆提示、沒登記資安護欄的提醒,以及推送前分級後段逐檔的三處。專案在主線設定的 `source_sets` 宣告成測試的資料夾也不出題、宣告成正式碼的照出([[Projects/原始碼集專案宣告_計劃]];入口各讀一次主線可信版本、當參數傳給 `_scan_test_path`;不可逆提示那一處不傳,照名字規則;規則寫在 [[Systems/gradle模組認法]]〈專案宣告〉)。刻意不跟的(這幾處也不讀宣告):
 
 - 逐行掃風險型樣的那一段照舊只用字面樣式——測試原始碼集裡的危險寫法照掃、照算進風險分級。名字規則裡「以 Test 結尾」那一半沒有官方保證(產品風味叫 `abTest` 時是正式碼),認錯時少掉的只能是提問,不能是分級。
 - 架構對齊與舊檔清單(`_arch_code_file`、`_arch_alignment_hints`)與 `_stack_changed_ok` 本體照舊用字面樣式(情境段是在它外面多問一次 `_scan_test_path`):變體與跨平台測試資料夾的檔照舊會被拿去對齊(多問)。後一半裁成不跟(舊檔清單的條款明訂含這類檔,代價是多問、不少查),見 [[Projects/原始碼集專案宣告_計劃]]〈不做〉。
