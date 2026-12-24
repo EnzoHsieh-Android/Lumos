@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-02
-updated: 2026-12-23
+updated: 2026-12-24
 self_audit: sonnet/2026-08-21
 about_code_stamp: batch-2026-08-23/2026-08-23/082e219ba898
 responsibility: 負責測試 profile 與平台設定的載入(.lumos/config.json 的 platforms 與單平台寫法的 test)、綁定寫法的平台前綴解析、平台測試索引,以及平台底下的模組指令表(module_cmds)與依模組選測試指令的共用查法;不負責認一支檔屬於哪個 Gradle 模組(Systems/gradle模組認法)、不負責拿查到的指令去跑或判定(合約測試閘在 Systems/bound-tests-gate、殺傷力驗證在 Systems/guard-kill)
@@ -20,6 +20,7 @@ verified_by:
   - "[[Verification/2026-12-17_路徑開頭與測試骨架跟著模組走_實跑]]"
   - "[[Verification/2026-12-18_iOS補棧在真實App重驗]]"
   - "[[Verification/2026-12-23_iOS多模組依套件換指令實跑]]"
+  - "[[Verification/2026-12-24_iOS測試照名字對到完整名稱實跑]]"
 plan_refs:
   - "[[Projects/多平台合約測試綁定_計劃]]"
 tags:
@@ -63,8 +64,11 @@ summary: |-
   WHY:表的鍵查得到建置檔就照過;查不到時才分辨原因:對資料夾裡一個建置檔名問狀態(不列目錄),進不去講「讀不到資料夾」,不存在、路徑中間是檔、名字太長、檔名是繞圈的連結照舊講沒有建置檔 [出處:governance/review-reports/code-多模組依模組選測試指令/r1-intake.md 的 b1、r2-intake.md 的 h1 與 v2;Python 官方文件 os.path.exists 條目;POSIX opendir 條目] [不選:查建置檔之前先列目錄(列目錄要讀取權限、拿裡面的檔只要進入權限;只有進入權限的資料夾裡建置檔拿得到,卻會被講成讀不到)] [因:查檔案在不在的函式遇到權限不足也回不在,使用者會照「沒有建置檔」去找一個其實存在的檔] [test:t_module_cmds_config]
   WHY:共用查法的快取由一道閘的最外層建一份、往下傳給這道閘裡每個要查的地方,一次合約測試閘、規格閘各只建一次測試名對測試檔的索引;修正關卡判紀錄裡的測試那一項一次,受波及合約那一項用合約測試閘自己的一份,合計兩次 [出處:governance/review-reports/code-多模組依模組選測試指令/r1-intake.md 的 g2] [因:原本每一層各建一份,一次合約測試閘把平台根走兩遍、規格閘約三遍] [不選:做成整個程序共用的快取(要多一個檔案有沒有變的失效判斷)] [test:t_bound_prechecks_module_cmd]
   PITFALL:Swift 套件跑過測試後,編譯資料夾裡的測試進入點檔被當成真的測試(5 支找到 13 支),合約綁到那些名字會被當成存在 [出處:2026-12-18 自造套件實跑] [根因:找測試與掃程式碼共用的略過目錄清單沒有 .build 與 DerivedData] [修法:兩個名字加進共用清單;這張清單有九個讀者(找測試、符號檢查、健檢數檔、測試目錄偵測、派工鏡頭備援、計劃路徑判斷、選擇點覆蓋),改它是九處一起改] [影響:升級後原本綁到那些假名字的合約會變懸空被擋,改綁真的測試] [test:t_swift_discovery_skips_build_dirs] [[Projects/iOS跑過才算跑過_計劃]]
-  WHY:模組指令表也收 swift-xctest,一個直接放著 Package.swift 的資料夾當一個模組;不讀 Package.swift 的內容 [出處:[[Projects/iOS多模組依模組選測試指令_計劃]]] [因:21 個開源 iOS App 有 13 個把測試放在本地套件裡,一條指令跑不到;清單檔常用迴圈產生目標、自訂路徑,讀內容會漏] [不選:每個套件設成一個平台;自動填 Xcode 的完整測試名稱(留給下一份計劃)] [代價:xcodebuild 的表列仍要寫死測試模組與類別,一列只跑得到一個類別,其他類別判證不出] [test:t_swift_module_cmds_config] [test:t_swift_module_cmd_targets]
+  WHY:模組指令表也收 swift-xctest,一個直接放著 Package.swift 的資料夾當一個模組;不讀 Package.swift 的內容 [出處:[[Projects/iOS多模組依模組選測試指令_計劃]]] [因:21 個開源 iOS App 有 13 個把測試放在本地套件裡,一條指令跑不到;清單檔常用迴圈產生目標、自訂路徑,讀內容會漏] [不選:每個套件設成一個平台] [代價:直接寫 xcodebuild 的表列一列只跑得到一個類別,要跑全部類別改用 [[Systems/xcodebuild-test轉接指令]]] [test:t_swift_module_cmds_config] [test:t_swift_module_cmd_targets]
   WHY:Swift 走訪測試檔時,沒有 import 測試框架、相對平台根的路徑也不像測試的檔不算,旁邊放著 workspace-state.json 的 checkouts 與 registry 不進去 [出處:[[Projects/iOS多模組依模組選測試指令_計劃]] 設計審 r1、r2] [因:正式碼的 func testConnection 與下載回來的相依套件會跟自己的測試撞名,使用者沒寫錯也被判證不出;平台根自己的名字是 clone 或工作樹的資料夾名,算進去同一個提交會有不同答案] [不選:只看 import(21 個專案會漏 56 支路徑像測試的檔);照資料夾名略過(會丟掉自己的測試);解析語法看繼承(要多一個工具)] [代價:只繼承自家基底類別、自己沒有 import、路徑也不像測試的真測試會被排除,寫法提示會講出條件;它跟別處的真測試同名時只跑別處那支、沒有提示] [test:t_swift_walk_test_files_only]
+  PITFALL:認測試的樣式沒關的括號、字串或泛型重複很多次時會慢成平方級 [出處:2026-12-24 寫測試時量到,二十萬個井字 19 秒] [根因:每一個開頭都往後掃到檔尾才放棄] [修法:量詞用不回溯的,往後找結尾的幾段(原始字串、標記括號的退路、泛型參數)各自限長,標記後面的屬性不收標記自己] [觸發:每次健檢與推送前都會掃全部測試檔] [不適用:只掃一次的小字串] [test:t_swift_test_re_forms]
+  WHY:認 Swift 測試的樣式改成標記括號收到五層、括號裡的字串當字串看、標記與函式之間收任意屬性、名稱收中文與反引號、收泛型參數 [出處:[[Projects/iOS測試照名字自動對到完整名稱_計劃]]〈實測〉] [因:21 個開源 iOS 專案 27235 個標記原本漏兩成多,漏掉的綁不了合約;新樣式全部認得、原本認得的一個沒少] [不選:叫 Xcode 列測試當索引(每次健檢與推送前都要編譯)] [test:t_swift_test_re_forms]
+  PITFALL:主程式用舊版 Python 載入時整支崩掉 [出處:2026-12-24 推送前的相關測試抓到] [根因:測試樣式用了 3.11 才有的不回溯量詞,載入時就編譯樣式] [觸發:在檔案最外層編譯的正規式用新版才有的寫法] [不適用:直接執行 lumos 時開頭會先換到 3.14,走不到這行] [test:t_hook_event_timestamp_roundtrips_on_old_python]
 aliases:
   - 多平台合約測試綁定
 about_code:
