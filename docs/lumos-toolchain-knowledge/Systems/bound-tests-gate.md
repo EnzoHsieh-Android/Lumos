@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-08-22
-updated: 2026-12-23
+updated: 2026-12-24
 about_code_stamp: batch-2026-08-23/2026-08-23/5461ed371d06
 self_audit: sonnet/2026-08-30
 responsibility: 負責推送前與 CI 跑哪些測試:合約測試閘(綁了 [test:] 的測試當場跑)、推送前掛鉤的閘順序與一次列出全部擋下原因、CI 的範圍判定與測試要的外部工具安裝;不負責各道閘自己的判定(歸各閘的家)
@@ -93,15 +93,17 @@ summary: |-
   WHY:CI 全套多切幾台,目標是抽到最慢的機器也在 35 分鐘內,不追求最快 [出處:[[Issues/CI全套分片貼著45分鐘上限被取消]]] [因:CI 機器快慢差約 1.45 倍,抽到慢機器的那台要 42 到 45 分以上;先試切少一點,實測最慢 35.8 分沒到目標,再往上切之後照最慢的估約 31 分] [不選:一台跑三份以上(2026-11-15 一台四份就逾時);再往上切(免費方案全帳號同時最多 20 台,兩趟重疊時排隊變多);放寬上限(只是把撞牆往後延)] [test:t_ci_yml_matrix_and_gates_shape]
   WHY:被時間上限砍掉的那一台也要留得下線索,讓人知道最後卡在哪一支 [出處:[[Issues/CI全套分片貼著45分鐘上限被取消]]] [因:2026-12-12 到 16 日好幾次被砍之後,都查不出當時卡在哪一支] [test:t_ci_yml_speed_shape]
   PITFALL:只用 Swift Testing 的測試真的跑了卻被判成沒證據(XCTest 那行固定印 Executed 0 tests) [出處:2026-12-18 IceCubesApp 複本實跑,16 支都跑了] [根因:Swift 的證據樣式只認 XCTest 的總結行] [修法:一條樣式吃兩種總結行(_RAN_EVIDENCE_SWIFT_RE);Swift Testing 那行錨行首、行首只收色碼與符號與空白、最多 12 個] [test:t_swift_ran_evidence_two_frameworks] [[Projects/iOS跑過才算跑過_計劃]]
-  RULE:被停用或條件不成立而跳過的 Swift 測試也算進總結行的支數,綁到它會被判成有跑過;這是輸出樣式判法的天花板,要逐支判得改讀結果檔 [依據:審計] [since:2026-12-18] [confirmed:2026-12-18] [retire:when-status:Projects/iOS平移總路線_計劃=done] [[Projects/iOS跑過才算跑過_計劃]]
+  RULE:測試指令直接寫 xcodebuild 或 swift test 時,被停用或條件不成立而跳過的 Swift 測試也算進總結行的支數,綁到它會被判成有跑過;這是輸出樣式判法的天花板,要逐支判就改用讀結果檔的 lumos xcodebuild-test [不適用:走 lumos xcodebuild-test 的,它讀結果檔,有跳過就算沒跑成] [依據:審計] [since:2026-12-18] [confirmed:2026-12-18] [retire:when-status:Projects/iOS平移總路線_計劃=done] [[Projects/iOS跑過才算跑過_計劃]]
   WHY:靠專案宣告的敏感路徑升 high 的推送,合約測試照高風險那條路硬擋,不替它另開一條只提醒的路 [出處:[[Projects/人工指定高風險路徑_計劃]]〈不做〉與〈實務隱患〉] [因:這道閘只認分級結果、不看是哪個來源升的;計劃明寫不改 high 之後的編制與下游閘] [代價:清單寫太寬時,原本只提醒的紅測試全部變成擋推送]
   PITFALL:過了代碼審的功能分支推送前幾乎沒跑到相關測試,只印抽不出關鍵字 [出處:2026-12-23 重放 14 次推送,關鍵字全部是空的] [根因:帶留痕檔時判全套提早回傳、沒交出檔清單,降成子集後沒有字可用] [觸發:推送同時改到守衛檔與程式檔] [不適用:只改守衛檔或純文件,本來就沒有程式可抽] [test:t_affected_keys_survive_guard_files]
+  WHY:iOS 的合約測試建議走 xcodebuild-test,閘本身不改:沒跑成回非 0 照舊判紅擋下、印原因 [出處:[[Projects/iOS測試照名字自動對到完整名稱_計劃]]〈做法〉] [因:直接寫 xcodebuild 時停用的測試印「跑了 1 支」、結束碼 0,會被當成跑過;結果檔只有轉接指令讀得到] [不選:像 C# 那樣由閘自己加結果檔參數再讀(要先列測試才知道跑哪些)] [test:t_xcodebuild_test_not_run]
 verified_by:
   - "[[Verification/2026-09-09_接入靜默失效七項落地]]"
   - "[[Verification/2026-09-11_多平台缺指令逐平台處理]]"
   - "[[Verification/2026-10-15_order-web實地跑vitest合約測試]]"
   - "[[Verification/多模組依模組選測試指令實驗專案實跑]]"
   - "[[Verification/2026-12-18_iOS補棧在真實App重驗]]"
+  - "[[Verification/2026-12-24_iOS測試照名字對到完整名稱實跑]]"
 about_code:
   - .github/workflows/ci.yml
   - scripts/hooks/pre-push
@@ -227,7 +229,7 @@ WHY:推送行程的環境帶一個放了 sitecustomize 的 PYTHONPATH,就能讓�
 
 ## 名稱篩選的跳脫與撞名(2026-10-15)
 
-- `_run_cmd_expand` 依平台 `name_filter` 跳脫:regex(Jest/Vitest -t)跳脫正規式字元與斜線再加 shell 引號;regex_tail(Playwright -g)跳脫後錨在結尾 `\s<名字>(?:\s@\S+)*$`(容許 Playwright 接在標題後面的 tag)(-g 比專案名、檔名、describe、標題整串);plain(dart)與 ident 只加引號。POSIX 上「加引號」照佔位符在樣板裡的引號狀態決定(已在單引號或雙引號裡就照那種引號跳脫、不再包一層,見 [[Systems/test-profile-multiplatform]] 測試名含空白那條 PITFALL)。Windows 上名稱含 `& | < > ^ % " !` 判不合法(cmd.exe 不認單引號)。 [test:t_run_cmd_name_filter_escape]
+- `_run_cmd_expand` 依平台 `name_filter` 跳脫:regex(Jest/Vitest -t)跳脫正規式字元與斜線再加 shell 引號;regex_tail(Playwright -g)跳脫後錨在結尾 `\s<名字>(?:\s@\S+)*$`(容許 Playwright 接在標題後面的 tag)(-g 比專案名、檔名、describe、標題整串);swift 看指令:有 `swift test` 就照 regex 跳脫,否則當 ident;plain(dart)與 ident 只加引號。POSIX 上「加引號」照佔位符在樣板裡的引號狀態決定(已在單引號或雙引號裡就照那種引號跳脫、不再包一層,見 [[Systems/test-profile-multiplatform]] 測試名含空白那條 PITFALL)。Windows 上名稱含 `& | < > ^ % " !` 判不合法(cmd.exe 不認單引號)。 [test:t_run_cmd_name_filter_escape]
 - `_run_bound_tests` 對名稱篩選型平台先做靜態撞名檢查(`_name_collision_reason`,guard kill 也用):數「篩選選得到的全部標題」(含 it.skip、帶 ${ 的樣板、.each、含逗號的標題),拿實際會用的篩選式比每個標題(regex 含這個名字、不分大小寫;regex_tail 用錨定式 search、只看測試;plain 含這個名字、分大小寫;describe 加測試的拼名只在同一支檔裡配對),撞名就不跑、記證不出(不是綠)。Windows 上 {method} 改用 list2cmdline(cmd.exe 不認單引號),規格閘與推送前閘一致。跑過的證據補了 playwright 一筆實測樣式(vitest 跟 jest 共用 node-jest 那一條,見下一節)。單源 [[Projects/測試名收自由字串_計劃]]。 [test:t_name_filter_collision_not_green]
 - 推送前合約測試閘的名稱合法性改用 `_test_name_ok`;`類別.方法` 拿最後一段比,只在點號兩邊都是識別字時才用;C# 平台例外:用最後一個點切開、兩邊不空也不含空白就取後段,容許非 ASCII 的名字(取方法段共用 `_test_ref_method`,[[Projects/CSharp選擇點回指_計劃]] 範圍 3)。 [test:t_test_name_ok_rules] [test:t_clause_binds_free_string]
 

@@ -4217,9 +4217,11 @@ def t_swift_profile_discovery():
         "    @Test\n    private static func nextLineAfterAttribute() { #expect(true) }\n"
         "    func helperNotATest() {}\n"
         "}\n", encoding="utf-8")
-    prof = dict(m.TEST_PROFILES["swift-xctest"])
+    prof = m._profile_copy("swift-xctest")
     got = m.discover_test_methods(root, prof)
     check("swift ①XCTest func test* 認得", "testTotalIncludesTax" in got, f"{got}")
+    single = m.discover_test_methods(root, m.load_test_profile(root, {"test_profile": "swift-xctest"}))
+    check("swift ①b 從單平台設定讀進來的也認得一樣多", single.keys() == got.keys() if isinstance(got, dict) else single == got, f"{single}")
     check("swift ②@Test func 任意名認得", "emptyCartHasZeroTotal" in got, f"{got}")
     check("swift ③@Test(\"顯示名\") 與 @Test 換行+修飾詞都認得",
           "addingItemIncrementsCount" in got and "nextLineAfterAttribute" in got, f"{got}")
@@ -80313,7 +80315,8 @@ def t_init_writes_config_skeleton():
         data = _j.loads(cfg.read_text(encoding="utf-8"))   # 合法 JSON 才 parse 得動
         check("①單語言:猜到 swift 的兩個 profile", data.get("test_profile") == "swift-xctest" and data.get("symbol_profile") == "swift", str(data))
         check("①骨架標示是推測的、要人確認", "_請先確認" in data and "推測" in _j.dumps(data, ensure_ascii=False), str(list(data)))
-        check("①測試指令的形狀含三段式與 {method}", "{method}" in data["test"]["run_cmd"] and data["test"]["run_cmd"].count("/") >= 2, data["test"]["run_cmd"])
+        _rc = data["test"]["run_cmd"]
+        check("①測試指令是轉接指令、結尾用 {method},沒有要人填的測試模組與類別", _rc.startswith("{LUMOS} xcodebuild-test --scheme ") and _rc.endswith(" --test {method}") and "/" not in _rc, _rc)
         check("①load_test_profile 讀回來認得 .swift", ".swift" in m.load_test_profile(root).get("exts"), str(m.load_test_profile(root).get("exts")))
         before = cfg.read_text(encoding="utf-8")
         m._init_config_skeleton(root)
@@ -101651,7 +101654,7 @@ def t_lumos_module_level_regex_loads_on_old_python():
     re.compile 不能用 3.11 才有的寫法(佔有式量詞 *+ ++ ?+ {m,n}+、原子群組 (?>…));那種正規式要等第一次用到才編(_lazy_re)。
     這條不靠機器上有沒有舊版直譯器(t_lumos_old_python_reexec_or_explain 在沒有舊版的機器與 CI 上驗不到):直接解析原始碼,
     把模組層(函式本體以外)每一支字面 re.compile 的 pattern 交給正規式剖析器,看裡面有沒有那兩種節點。
-    應抓到的錯:模組層直接 re.compile 一支佔有式量詞的 pattern(2026-10-20 _C_STRIP_RE、_RAW_TITLE_RE 就是)→ ①紅;pattern 用 + 拼出來(2026-12-16 _SO_TOK_RE 就是,① 看不到)→ ②紅。"""
+    應抓到的錯:模組層直接 re.compile 一支佔有式量詞的 pattern(2026-10-20 _C_STRIP_RE、_RAW_TITLE_RE 就是)→ ①紅;pattern 用 + 拼出來(2026-12-16 _SO_TOK_RE 就是,① 看不到)→ ②紅;直接編在 TEST_PROFILES 裡 → ③紅。"""
     import ast as _ast
     # 剖析器真的認得出新寫法(不然 ① 永遠綠);字元類裡的 *+ 不算
     check("⓪剖析器認得佔有式量詞與原子群組", _re_has_new_syntax(r"a*+") and _re_has_new_syntax(r"(?>a)")
@@ -101664,6 +101667,10 @@ def t_lumos_module_level_regex_loads_on_old_python():
     made = {n: v.pattern for n, v in vars(_load_lumos_inproc()).items() if isinstance(v, re.Pattern)}
     joined = sorted(n for n, pat in made.items() if isinstance(pat, str) and _re_has_new_syntax(pat))
     check("②拼接出來的模組層正規式也沒有 3.11 才有的寫法", len(made) > 50 and not joined, f"看了 {len(made)} 支;違規:{joined}")
+    # 直接編在測試設定對照表裡的,② 看不到(不是模組層的名字)
+    profs = {n: p["method_re"] for n, p in _load_lumos_inproc().TEST_PROFILES.items()}
+    bad = sorted(n for n, v in profs.items() if isinstance(v, re.Pattern) and _re_has_new_syntax(v.pattern))
+    check("③測試設定對照表裡編好的正規式也沒有", len(profs) > 5 and not bad, f"看了 {len(profs)} 份;違規:{bad}")
 
 
 def _py314_sysbin(tmp, keep_python=False):
@@ -123387,7 +123394,7 @@ def _fs_discover(profile, files):
     root = Path(tempfile.mkdtemp(prefix="gctl-fsname-"))
     for rel, text in files.items():
         _fs_write(root, rel, text)
-    return m.discover_test_methods(root, dict(m.TEST_PROFILES[profile]))
+    return m.discover_test_methods(root, m._profile_copy(profile))
 
 
 def t_js_free_string_test_names_discovered():
@@ -128331,6 +128338,433 @@ def t_swift_lint_unwired_xcodebuild_only():
     d = _swift_skeleton({".lumos/lint-project.json": json.dumps({"swift": [x]})})
     r = subprocess.run([sys.executable, GRAPHCTL, "init", "--name", "demo", "--no-hooks"], cwd=str(d), capture_output=True, text=True)
     check("①init 收尾也講", _SWIFT_HINT in r.stdout + r.stderr, (r.stdout + r.stderr)[-800:])
+
+
+# ── 測試轉接指令 lumos xcodebuild-test(Projects/iOS測試照名字自動對到完整名稱_計劃)──
+_XCT_FAKE = r'''#!@PY@
+import json, os, sys
+from pathlib import Path
+cfg = json.loads(os.environ.get("FAKE_XCT") or "{}")
+a = sys.argv[1:]
+who = os.path.basename(sys.argv[0])
+with open(os.environ["FAKE_XCT_LOG"], "a", encoding="utf-8") as fh:
+    fh.write(json.dumps({"who": who, "argv": a, "git": sorted(k for k in os.environ if k.startswith("GIT_"))}) + "\n")
+def put(path, body):
+    if body is not None:
+        Path(path).write_text(body if isinstance(body, str) else json.dumps(body, ensure_ascii=False), encoding="utf-8")
+if who == "xcrun":
+    if a[:1] == ["--find"]:
+        sys.exit(cfg.get("find_rc", 0))
+    p = Path(a[a.index("--path") + 1])
+    if not p.exists():
+        sys.exit(1)
+    sys.stdout.write(p.read_text(encoding="utf-8"))
+    sys.exit(cfg.get("read_rc", 0))
+if a == ["-version"]:
+    print("Xcode 27.3")
+    sys.exit(cfg.get("version_rc", 0))
+step = cfg.get("list" if "-enumerate-tests" in a else "run") or {}
+sys.stdout.write(step.get("out", ""))
+sys.stdout.flush()
+sys.stderr.write(step.get("err", ""))
+if "-enumerate-tests" in a:
+    put(a[a.index("-test-enumeration-output-path") + 1], step.get("json"))
+else:
+    put(a[a.index("-resultBundlePath") + 1], step.get("json"))
+sys.exit(step.get("rc", 0))
+'''
+# 清單與摘要的形狀抄 2026-12-24 用 Xcode 27.3 實跑到的
+_XCT_NAMES = ("OtherTests/OtherX/testPay()", "PayTests/PayX/testPay()", "PayTests/PayX/testPayLater()", "PayTests/S/Inner/deep()", "PayTests/S/arg(n:m:)",
+              "PayTests/支付成功()", "PayTests/`raw name with space`()", "PayTests/`pay (x)`()", "PayTests/Old/testOld")
+
+
+def _xct_list(on=_XCT_NAMES, off=(), errors=(), more=()):
+    """列測試的清單檔內容;more 是另外的測試計劃,每份給 (開的, 關的)。"""
+    return {"errors": list(errors), "values": [{"testPlan": f"P{i}", "enabledTests": [{"identifier": x} for x in e], "disabledTests": [{"identifier": x} for x in d]}
+                                               for i, (e, d) in enumerate([(on, off), *more])]}
+
+
+def _xct_sum(p=0, f=0, s=0, k=0, per=None):
+    """結果檔的摘要:通過、失敗、跳過、預期失敗;per 是每個裝置與設定各自的四個數,不給就跟最上層一樣。"""
+    keys = ("passedTests", "failedTests", "skippedTests", "expectedFailures")
+    return {**dict(zip(keys, (p, f, s, k))), "result": "Failed" if f else "Passed", "totalTestCount": p + f + s + k,
+            "devicesAndConfigurations": [{**dict(zip(keys, x)), "device": {"deviceName": "My Mac"}} for x in (per or [(p, f, s, k)])]}
+
+
+def _xct_run(cfg, name="testPay", *extra, args=("--scheme", "App", "--destination", "platform=macOS"), work=None, more=None, path=None):
+    """真的跑一次轉接指令(兩個輸出合在一起讀,跟閘一樣)→ {rc, out, last, runs(叫 xcodebuild test 的那幾次), all, only(每次的 -only-testing)}。"""
+    work = Path(work or tempfile.mkdtemp(prefix="gctl-xct-")).resolve()
+    bindir, log, tmp = work / "bin", work / "xct.log", work / "tmp"
+    if not bindir.exists():
+        bindir.mkdir()
+        tmp.mkdir()
+        for n in ("xcodebuild", "xcrun"):
+            (bindir / n).write_text(_XCT_FAKE.replace("@PY@", sys.executable), encoding="utf-8")
+            (bindir / n).chmod(0o755)
+    cfg = {"list": {"json": _xct_list()}, "run": {"json": _xct_sum(2)}, **cfg}
+    env = dict(os.environ, PATH=path if path is not None else f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}", FAKE_XCT=json.dumps(cfg),
+               FAKE_XCT_LOG=str(log), TMPDIR=str(tmp), **(more or {}))
+    r = subprocess.run([sys.executable, GRAPHCTL, "xcodebuild-test", *args, *(("--test", name) if name is not None else ()), *extra],
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env, cwd=str(work), stdin=subprocess.DEVNULL)
+    rows = [json.loads(ln) for ln in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+    runs = [x for x in rows if x["who"] == "xcodebuild" and x["argv"] != ["-version"]]
+    return {"rc": r.returncode, "out": r.stdout, "last": (r.stdout.splitlines() or [""])[-1], "runs": runs, "all": rows, "tmp": tmp,
+            "only": [[a[len("-only-testing:"):] for a in x["argv"] if a.startswith("-only-testing")] for x in runs]}
+
+
+_XCT_HEAD = "擋下:xcodebuild-test 沒跑成:"
+
+
+def _xct_not_run(r, *words):
+    return r["rc"] == 2 and r["last"].startswith(_XCT_HEAD) and all(w in r["last"] for w in words)
+
+
+def t_xcodebuild_test_selects():
+    """[iOS 完整名稱 S1] 方法名對到完整名稱:同名全選、原樣交給 Xcode、只跑那些;片段與類別名不算;兩份測試計劃都列同一支只給一次。
+    翻紅:只選第一支、用開頭或包含比、切斜線與括號時不管反引號、不去重、把名稱改寫(去括號、去反引號)再交出去 → 各自紅。"""
+    r = _xct_run({})
+    check("S1 同名的兩支都選、不選名字更長的,第一次只列測試", r["rc"] == 0 and r["only"] == [[], ["OtherTests/OtherX/testPay()", "PayTests/PayX/testPay()"]], (r["rc"], r["only"], r["out"][-300:]))
+    for name, full in (("deep", "PayTests/S/Inner/deep()"), ("arg", "PayTests/S/arg(n:m:)"), ("支付成功", "PayTests/支付成功()"),
+                       ("raw name with space", "PayTests/`raw name with space`()"), ("pay (x)", "PayTests/`pay (x)`()"), ("testOld", "PayTests/Old/testOld")):
+        r = _xct_run({"run": {"json": _xct_sum(1)}}, name)
+        check(f"S1 {name} → 恰好一支、完整名稱逐字照清單", r["rc"] == 0 and r["only"][-1:] == [[full]], (r["rc"], r["only"], r["out"][-300:]))
+    for name in ("Pay", "S", "pay", "testPay()", ""):
+        r = _xct_run({}, name)
+        check(f"S1 {name or '空字串'} 不是任何一支的名字 → 沒對到、不往下跑", _xct_not_run(r, "沒對到") and len(r["runs"]) == 1, (r["rc"], r["last"], r["only"]))
+    r = _xct_run({"list": {"json": _xct_list(more=[(_XCT_NAMES, ())])}}, "testOld")
+    check("S1 兩份測試計劃都列同一支 → 只給一次", r["only"][-1:] == [["PayTests/Old/testOld"]], r["only"])
+    r = _xct_run({"list": {"json": _xct_list(["PayTests/`a/b`()", "PayTests/a/`b`()"])}, "run": {"json": _xct_sum(1)}}, "b")
+    check("S1 斜線在反引號裡不切", r["only"][-1:] == [["PayTests/a/`b`()"]], r["only"])
+
+
+def t_xcodebuild_test_args():
+    """[iOS 完整名稱 S2] 兩次叫 Xcode 用同一組方案、專案或工作區、目的地、額外參數,環境沒有指到使用者 repo 的 git 變數,印的東西原樣放行;
+    回 0 時多印一行合約測試閘認得的支數。翻紅:其中一次少帶、環境照傳、吃掉輸出、不印支數、改用 test-without-building → 各自紅。"""
+    m = _load_lumos_inproc()
+    keep = {"GIT_SSH_COMMAND": "ssh -o BatchMode=yes", "GIT_CONFIG_COUNT": "0"}
+    r = _xct_run({"list": {"json": _xct_list(), "out": "列測試印的\n"}, "run": {"json": _xct_sum(2), "out": "Test case 'A.testPay()' passed on 'My Mac'\n", "err": "錯誤輸出那一行\n"}},
+                 "testPay", "--", "-skipMacroValidation", "-testPlan", "P 1", args=("--scheme", "App", "--destination", "platform=macOS", "--workspace", "A.xcworkspace"),
+                 more={"GIT_DIR": "/no/such/.git", "GIT_INDEX_FILE": "/no/such/index", **keep})
+    want = ["-workspace", "A.xcworkspace", "-scheme", "App", "-destination", "platform=macOS"]
+    tail = ["-skipMacroValidation", "-testPlan", "P 1"]
+    av = [x["argv"] for x in r["runs"]]
+    check("S2 兩次都是 xcodebuild test,帶同一組方案、工作區、目的地與額外參數",
+          r["rc"] == 0 and len(av) == 2 and all(a[0] == "test" and a[1:7] == want and a[-3:] == tail for a in av), (r["rc"], av, r["out"][-300:]))
+    check("S2 指到某個 repo 的變數不傳下去、連線設定照傳", all(not set(x["git"]) & {"GIT_DIR", "GIT_INDEX_FILE"} and set(keep) <= set(x["git"]) for x in r["runs"]), r["runs"])
+    check("S2 兩次印的東西(含錯誤輸出)都看得到", all(w in r["out"] for w in ("列測試印的\n", "Test case 'A.testPay()' passed on 'My Mac'\n", "錯誤輸出那一行\n")), r["out"])
+    check("S2 平行跑時 Xcode 不印支數 → 自己印一行,合約測試閘認得", "Executed 2 tests" in r["out"] and m._ran_evidence_check("swift-xctest", r["out"])[0] is True, r["out"])
+    check("★前置★ 少了那一行,合約測試閘不認", m._ran_evidence_check("swift-xctest", r["out"].replace("Executed 2 tests", ""))[0] is False, "")
+    r = _xct_run({"run": {"json": _xct_sum(3)}})
+    check("S2 印的是結果檔的通過數,不是選到幾支", r["rc"] == 0 and "Executed 3 tests" in r["out"], (r["rc"], r["out"]))
+    r = _xct_run({}, args=("--scheme", "App", "--destination", "platform=macOS", "--project", "A.xcodeproj"))
+    check("S2 給專案檔時兩次都帶", len(r["runs"]) == 2 and all(x["argv"][1:3] == ["-project", "A.xcodeproj"] for x in r["runs"]), r["runs"])
+    r = _xct_run({})
+    check("S2 都不給時不帶", len(r["runs"]) == 2 and not any({"-project", "-workspace"} & set(x["argv"]) for x in r["runs"]), r["runs"])
+
+
+def t_xcodebuild_test_exit_codes():
+    """[iOS 完整名稱 S3] Xcode 結束碼非 0、而且有失敗的證據 → 回同一個結束碼;列測試失敗時不再叫第二次。
+    翻紅:路徑有空白或中文不認、fatal error 不認、色碼蓋住就不認、列測試失敗還往下跑、固定回 1、不看結果檔的失敗數 → 各自紅。"""
+    for what, line in (("路徑有空白與中文", "/a b/中文/T.swift:3:26: error: cannot find 'x'"), ("C 檔的 fatal error", "/a/c.c:1:10: fatal error: 'x.h' file not found"),
+                       ("一般編譯錯誤", "/a/T.swift:3:26: error: cannot find 'x' in scope"), ("帶色碼", "\x1b[1m/a/T.swift:3:26: \x1b[31merror: \x1b[0mcannot find 'x'")):
+        r = _xct_run({"list": {"rc": 65, "out": f"前面\n{line}\n** TEST FAILED **\n"}})
+        check(f"S3 列測試編譯失敗({what}) → 回 65、只叫一次、沒有固定開頭", r["rc"] == 65 and len(r["runs"]) == 1 and _XCT_HEAD not in r["out"], (r["rc"], r["out"][-300:]))
+    r = _xct_run({"run": {"rc": 65, "json": _xct_sum(1, 1), "out": "✘ Test testPay() failed\n"}})
+    check("S3 有一支失敗 → 回 65、不印支數", r["rc"] == 65 and _XCT_HEAD not in r["out"] and "Executed" not in r["out"], (r["rc"], r["out"][-300:]))
+    r = _xct_run({"run": {"rc": 74, "json": None, "out": "/a/T.swift:3:26: error: cannot find 'x'\n"}})
+    check("S3 跑測試那次補建置才編譯失敗 → 回 Xcode 的結束碼", r["rc"] == 74, (r["rc"], r["out"][-300:]))
+
+
+def t_xcodebuild_test_not_run():
+    """[iOS 完整名稱 S4] 不是每一支都通過、又沒有失敗的證據 → 回 2,合在一起讀的最後一行以固定開頭講是哪一種。
+    翻紅:結束碼非 0 一律照回、Package.swift 或沒有欄的當編譯錯誤、只看最上層的跳過、通過數不比支數、讀不懂當成通過、不看清單的 errors、
+    關掉的那支不管、只看指令在不在、參數錯走原本的出口、最後一行接在別的字後面、時間當成編譯錯誤、暫存資料夾建不起來就噴追蹤訊息 → 各自紅。"""
+    import contextlib
+    import io
+    from unittest import mock
+    for what, rc, out, words in (("方案名打錯", 65, 'xcodebuild: error: The project named "App" does not contain a scheme named "Nope".\n', ("65", "does not contain a scheme")),
+                                 ("找不到目的地", 70, "xcodebuild: error: Unable to find a device matching the provided destination specifier:\n\t\t{ name:NoMac }\n", ("找不到目的地", "70", "Unable to find")),
+                                 ("建置資料夾被鎖", 65, "error: unable to attach DB: error: accessing build database: database is locked\n", ("65", "database is locked")),
+                                 ("連結失敗", 65, "Undefined symbols for architecture arm64:\nclang: error: linker command failed with exit code 1\n** TEST FAILED **\n", ("65", "linker command failed")),
+                                 ("Package.swift 寫錯", 74, "/a/Package.swift:3:42: error: cannot find 'x'\n", ("74", "Package.swift")),
+                                 ("指定工具版本的 Package 檔寫錯", 74, "/a/Package@swift-6.1.swift:3:42: error: cannot find 'x'\n", ("74",)),
+                                 ("只有行沒有欄", 65, "/a/T.swift:31: error: x\n", ("65",)), ("編譯錯誤的樣子不在行首", 65, "note: see /a/T.swift\n  x /a/T.swift:3:1 error: y\n", ("65",)),
+                                 ("帶時間的紀錄行", 65, "2026-12-24 10:12:33: error: net down\n", ("65", "net down")),
+                                 ("什麼都沒印", 65, "", ("65",)), ("最後沒換行", 65, "沒有換行的尾巴", ("65",))):
+        r = _xct_run({"list": {"rc": rc, "out": out}})
+        check(f"S4 列測試失敗:{what} → 回 2、講結束碼與錯誤那一行、不往下跑", _xct_not_run(r, *words) and len(r["runs"]) == 1, (r["rc"], r["last"]))
+    r = _xct_run({"version_rc": 1})
+    check("S4 只裝命令列工具(指令在、-version 回 1)→ 找不到 Xcode、沒有列測試", _xct_not_run(r, "找不到 Xcode") and r["runs"] == [], (r["rc"], r["last"], r["runs"]))
+    r = _xct_run({"find_rc": 72})
+    check("S4 找不到讀結果檔的工具 → 找不到 Xcode、沒有列測試", _xct_not_run(r, "找不到 Xcode") and r["runs"] == [], (r["rc"], r["last"], r["runs"]))
+    r = _xct_run({}, path="/no/such/bin")
+    check("S4 連指令都沒有 → 找不到 Xcode", _xct_not_run(r, "找不到 Xcode"), (r["rc"], r["last"]))
+    r = _xct_run({"list": {"json": _xct_list(errors=["test runner crashed\nbefore loading"])}})
+    check("S4 清單說有測試包壞掉 → 印出那一句、不往下跑", _xct_not_run(r, "test runner crashed") and len(r["runs"]) == 1, (r["rc"], r["last"]))
+    r = _xct_run({}, "nope")
+    check("S4 名字沒對到 → 講是哪個名字、不往下跑", _xct_not_run(r, "nope", "沒對到") and len(r["runs"]) == 1, (r["rc"], r["last"]))
+    r = _xct_run({"list": {"json": _xct_list(["PayTests/x()"], ["PayTests/PayX/testPay()"])}})
+    check("S4 只在關掉的清單裡 → 列出是哪一支", _xct_not_run(r, "關掉", "PayTests/PayX/testPay()") and len(r["runs"]) == 1, (r["rc"], r["last"]))
+    r = _xct_run({"list": {"json": _xct_list(["PayTests/PayX/testPay()"], ["OtherTests/OtherX/testPay()"])}})
+    check("S4 一支開、同名另一支關 → 也算沒跑成、列關掉的那支", _xct_not_run(r, "關掉", "OtherTests/OtherX/testPay()") and len(r["runs"]) == 1, (r["rc"], r["last"]))
+    for what, name, cfg, words in (
+            ("一支被跳過", "deep", {"json": _xct_sum(0, 0, 1)}, ("跳過",)), ("一支通過一支跳過", "testPay", {"json": _xct_sum(1, 0, 1)}, ("跳過", "OtherTests/OtherX/testPay()", "PayTests/PayX/testPay()")),
+            ("兩支只通過一支", "testPay", {"json": _xct_sum(1)}, ("1", "2")), ("預期失敗", "deep", {"json": _xct_sum(0, 0, 0, 1)}, ("已知問題",)),
+            ("通過數夠但有一支預期失敗", "deep", {"json": _xct_sum(1, 0, 0, 1)}, ("已知問題",)),
+            ("其中一個設定跳過", "deep", {"json": _xct_sum(1, per=[(1, 0, 0, 0), (0, 0, 1, 0)])}, ("跳過",)),
+            ("最上層跳過、分設定的沒寫", "deep", {"json": _xct_sum(1, 0, 1, per=[(1, 0, 0, 0)])}, ("跳過",)),
+            ("其中一個設定預期失敗", "deep", {"json": _xct_sum(1, per=[(1, 0, 0, 0), (0, 0, 0, 1)])}, ("已知問題",)),
+            ("結束碼 0 但摘要有失敗", "testPay", {"json": _xct_sum(2, 1)}, ("失敗",)), ("結束碼非 0 但沒有失敗", "deep", {"rc": 65, "json": _xct_sum(1), "out": "xcodebuild: error: lost connection\n"}, ("65", "lost connection")),
+            ("沒有結果檔", "deep", {"json": None}, ("結果檔",)), ("結果檔不是 JSON", "deep", {"json": "not json"}, ("結果檔",)), ("摘要缺數字", "deep", {"json": {"passedTests": 1}}, ("結果檔",)),
+            ("摘要的數字是字串", "deep", {"json": {**_xct_sum(1), "skippedTests": "0"}}, ("結果檔",)), ("摘要是清單", "deep", {"json": []}, ("結果檔",)),
+            ("沒有分裝置那一段", "deep", {"json": {**_xct_sum(1), "devicesAndConfigurations": None}}, ("結果檔",))):
+        r = _xct_run({"run": cfg}, name)
+        check(f"S4 跑完:{what} → 回 2、不印支數", _xct_not_run(r, *words) and "Executed" not in r["out"], (r["rc"], r["last"]))
+    for what, body in (("沒有清單檔", None), ("清單不是 JSON", "x{"), ("清單是陣列", [1]), ("清單是字串", '"x"'), ("清單沒有 values", {"errors": []}), ("values 裡不是物件", {"errors": [], "values": [1]}),
+                       ("測試不是物件", {"errors": [], "values": [{"enabledTests": ["a"], "disabledTests": []}]}),
+                       ("測試沒有名稱", {"errors": [], "values": [{"enabledTests": [{"id": 1}], "disabledTests": []}]}), ("名稱不是字串", {"errors": [], "values": [{"enabledTests": [{"identifier": 1}]}]})):
+        r = _xct_run({"list": {"json": body}})
+        check(f"S4 {what} → 回 2、不往下跑", _xct_not_run(r, "讀不懂 Xcode 列出的測試清單") and len(r["runs"]) == 1, (r["rc"], r["last"]))
+    ok = ("--scheme", "App", "--destination", "platform=macOS")
+    for what, name, args, extra, word in (("少給目的地", "testPay", ("--scheme", "App"), (), "--destination"), ("旗標打錯", None, ok, ("--tset", "testPay"), "--test"),
+                                          ("必填都給、多一個不認得的", None, (*ok, "--test", "testPay", "--workspce", "A"), (), "--workspce"),
+                                          ("專案與工作區都給", "testPay", (*ok, "--project", "a", "--workspace", "b"), (), "--workspace")):
+        r = _xct_run({}, name, *extra, args=args)
+        check(f"S4 {what} → 回 2、最後一行有固定開頭、沒有叫 Xcode", _xct_not_run(r, word) and r["runs"] == [], (r["rc"], r["out"][-400:]))
+    for bad in (("-only-testing:X/Y",), ("-only-testing", "X/Y"), ("-skip-testing:X/Y",), ("-enumerate-tests",), ("-test-enumeration-style", "flat"), ("-resultBundlePath", "x"),
+                ("-destination", "x"), ("-scheme", "x"), ("-project", "x"), ("-workspace", "x"), ("-quiet",)):
+        r = _xct_run({}, "testPay", "--", *bad)
+        check(f"S4 額外參數有 {bad[0]} → 回 2、講是哪一個、沒有叫 Xcode", _xct_not_run(r, bad[0].split(":")[0]) and r["all"] == [], (r["rc"], r["last"]))
+    r = _xct_run({}, "testPay", "--", "-skipMacroValidation", "-only-test-configuration", "A")
+    check("S4 名字只是像的額外參數照收", r["rc"] == 0, (r["rc"], r["last"]))
+    m, err, boom = _load_lumos_inproc(), io.StringIO(), OSError(28, "No space left on device", "/tmp/x")
+    with mock.patch.object(m, "_xct_xcode_missing", return_value=""), mock.patch("tempfile.mkdtemp", side_effect=boom), contextlib.redirect_stderr(err):
+        rc = m.cmd_xcodebuild_test("App", "platform=macOS", "testPay")
+    check("S4 暫存資料夾建不起來 → 回 2、講原因", rc == 2 and err.getvalue().splitlines()[-1].startswith(_XCT_HEAD) and "寫不進暫存資料夾" in err.getvalue(), (rc, err.getvalue()))
+    r2 = run(mkvault(), "search", "xcodebuild-test", "--nope")
+    check("S4 別的子命令打錯旗標不多印這一行", r2.returncode == 2 and _XCT_HEAD not in r2.stderr, r2.stderr)
+
+
+def _xct_gate_repo(tag, table):
+    """Swift 平台的規格閘 fixture:假測試指令照 out.json 的表印東西、回結束碼 → (根, 圖譜, 改表的函式)。"""
+    d = mkvault().parent.parent / tag
+    subprocess.run(["git", "init", "-q", str(d)])
+    (d / "run.py").write_text("import json, sys\nout, rc = json.load(open('out.json', encoding='utf-8'))[sys.argv[1]]\nprint(out)\nsys.exit(rc)\n", encoding="utf-8")
+    (d / ".gitignore").write_text("out.json\n", encoding="utf-8")
+    (d / ".lumos").mkdir()
+    (d / ".lumos" / "config.json").write_text(json.dumps({"test_profile": "swift-xctest", "test": {"run_cmd": "python3 run.py {method}"}}), encoding="utf-8")
+    (d / "AppTests").mkdir()
+    (d / "AppTests" / "T.swift").write_text("import Testing\n" + "".join(f"@Test func {n}() {{ #expect(false) }}\n" for n in table), encoding="utf-8")
+    kg = d / "docs" / "x-knowledge"
+    (kg / "Projects").mkdir(parents=True)
+    (d / "docs" / ".governance-log.jsonl").write_text(_RB_LEDGER0 + "\n", encoding="utf-8")
+
+    def put(t):
+        (d / "out.json").write_text(json.dumps(t), encoding="utf-8")
+    put(table)
+    _sg_commit(d, "base")
+    return d, kg, put
+
+
+def t_xcodebuild_test_spec_gate_weak():
+    """[iOS 完整名稱 S5] 規格閘看得懂「沒跑成」:證不出、看得到原因,推送前照擋並記漏網;機器問題(找不到 Xcode、目的地)照擋、不記;真的失敗照舊紅。
+    翻紅:_run_no_result 不認固定開頭、只要輸出任何地方有那幾個字就認、機器問題沒進環境那張表、停用的測試也進環境那張表 → 各自紅。"""
+    m = _load_lumos_inproc()
+    red, red2 = ("✘ Test redOne() failed after 0.001 seconds", 65), ("/a/T.swift:3:1: error: cannot find 'x' in scope", 65)
+    nr = m._run_no_result
+    check("S5 行首有固定開頭 → 沒有測試結果", nr("swift-xctest", "前面\n" + _XCT_HEAD + "名字 nope 沒對到\n") is True, "")
+    check("S5 帶色碼照認", nr("swift-xctest", "\x1b[31m" + _XCT_HEAD + "名字 nope 沒對到\x1b[0m\n") is True, "")
+    check("S5 不在行首(測試自己印的字)→ 不認", nr("swift-xctest", "log: " + _XCT_HEAD + "x\n") is False, "")
+    check("S5 別的測試格式不看這個", nr("node-jest", _XCT_HEAD + "x\n") is False, "")
+    for why in ("找不到 Xcode", "找不到目的地"):
+        check(f"S5 {why} 歸環境、不歸沒有結果", nr("swift-xctest", _XCT_HEAD + why + "\n") is False and m._env_missing_why("swift-xctest", _XCT_HEAD + why + "\n") in m._ENV_MISSING_WHYS, "")
+    check("S5 別的原因不歸環境", m._env_missing_why("swift-xctest", _XCT_HEAD + "名字「找不到 Xcode」沒對到\n") is None, "")
+    d, kg, put = _xct_gate_repo("xctgate", {"redOne": red, "redTwo": red2})
+    _sg_plan2(kg, "甲", ["- [S1] 系統應回 200 [test:redOne]", "- [S2] 系統應回 201 [test:redTwo]"])
+    put({"redOne": ("some log\n" + _XCT_HEAD + "名字 nope 沒對到任何測試", 2), "redTwo": red2})
+    r = run(kg, "spec-gate", "Projects/甲_計劃")
+    check("S5 沒跑成 → 證不出、看得到原因、不放行", r.returncode == 1 and "S1 弱證據" in r.stdout and "nope" in r.stdout and "S2 紅" in r.stdout and _sg_records(kg) == [], r.stdout[-900:])
+    put({"redOne": red, "redTwo": red2})
+    r = run(kg, "spec-gate", "Projects/甲_計劃")
+    check("S5 斷言失敗與編譯失敗照舊是紅、放行", r.returncode == 0 and "S1 紅" in r.stdout and "S2 紅" in r.stdout and len(_sg_records(kg)) == 1, r.stdout[-900:])
+    _sg_commit(d, "plan")
+    ok = ("Executed 1 tests", 0)
+    for why in ("找不到 Xcode(xcodebuild -version 回 1)", "找不到目的地(Xcode 結束碼 70)"):
+        n0 = _xct_escapes(kg)
+        put({"redOne": (_XCT_HEAD + why, 2), "redTwo": ok})
+        r = _mp_push(d, kg)
+        check(f"S5 推送前 {why[:8]}:照擋、講環境沒跑起來、不記漏網", r.returncode == 1 and "環境沒跑起來" in r.stdout and _xct_escapes(kg) == n0, (r.returncode, r.stdout[-600:], n0))
+    n0 = _xct_escapes(kg)
+    put({"redOne": (_XCT_HEAD + "選到的測試有 1 支被跳過", 2), "redTwo": ok})
+    r = _mp_push(d, kg)
+    check("S5 推送前測試被停用:照擋、看得到原因、記一筆漏網", r.returncode == 1 and "被跳過" in r.stdout and _xct_escapes(kg) == n0 + 1, (r.returncode, r.stdout[-600:], n0))
+
+
+def _xct_escapes(kg):
+    """逃逸帳有幾筆。"""
+    p = kg.parent / ".escape-log.jsonl"
+    return len(p.read_text(encoding="utf-8").splitlines()) if p.exists() else 0
+
+
+def t_run_cmd_lumos_token():
+    """[iOS 完整名稱 S6] 測試指令的 {LUMOS} 換成這個 Python 與這支主程式兩個詞,路徑有空白不拆開;沒有時輸出不變;包了引號健檢會點名。
+    翻紅:不換、整串當一個詞、路徑不加引號、整套跑(沒有測試名)時不換、Windows 用單引號、健檢不看模組指令表 → 各自紅。"""
+    import shlex
+    m = _load_lumos_inproc()
+    old, win = m.__file__, m._IS_WIN
+    try:
+        m.__file__ = "/a b/中文/lumos"
+        me = [sys.executable, str(Path("/a b/中文/lumos").resolve())]
+        got = shlex.split(m._run_cmd_expand("{LUMOS} xcodebuild-test --test {method}", "pay (x)"))
+        check("S6 切詞後是 Python、主程式、其餘照舊", got == [*me, "xcodebuild-test", "--test", "pay (x)"], got)
+        check("S6 整套跑(沒有測試名)也換", shlex.split(m._run_cmd_expand("{LUMOS} x"))[:2] == me, "")
+        m._IS_WIN = True
+        got = m._run_cmd_expand("{LUMOS} x", "t")
+        check("S6 Windows 用雙引號", f'"{me[1]}"' in got and "'" not in got, got)
+    finally:
+        m.__file__, m._IS_WIN = old, win
+    for cmd in ("swift build && ./t '{method}'", "./gradlew test --tests '*{method}'", "echo {LUMOSX} {method}"):
+        check(f"S6 沒有這個佔位符的指令不變:{cmd}", m._run_cmd_expand(cmd, "testA") == cmd.replace("'{method}'", "'testA'").replace("{method}", "testA"), m._run_cmd_expand(cmd, "testA"))
+    v = mkvault()
+    root = v.parent.parent
+    subprocess.run(["git", "init", "-q", str(root)])
+    (root / ".lumos").mkdir(exist_ok=True)
+
+    (root / "Packages" / "Pay").mkdir(parents=True)
+    (root / "Packages" / "Pay" / "Package.swift").write_text("// swift-tools-version: 6.0\n", encoding="utf-8")
+
+    def doc(cfg):
+        (root / ".lumos" / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+        return run(v, "doctor", "--verbose").stdout.partition("[S25]")[2].partition("\n[")[0]
+    base = "xcodebuild-test --scheme A --destination x --test {method}"
+    for q in ("'", '"'):
+        s = doc({"test_profile": "swift-xctest", "test": {"run_cmd": f"{q}{{LUMOS}}{q} {base}"}})
+        check(f"S6 健檢點名 {q} 包住的佔位符", "test.run_cmd" in s and "引號" in s, s)
+    s = doc({"platforms": {"ios": {"profile": "swift-xctest", "root": ".", "run_cmd": "{LUMOS} " + base, "module_cmds": {"Packages/Pay": "'{LUMOS}' " + base}}}})
+    check("S6 健檢也看模組指令表,而且只點名那一列", "module_cmds" in s and "Packages/Pay" in s and "run_cmd 把" not in s, s)
+    s = doc({"platforms": {"ios": {"profile": "swift-xctest", "root": ".", "run_cmd": "'{LUMOS}' " + base}}})
+    check("S6 健檢也看多平台設定的 run_cmd", "platforms.ios.run_cmd" in s and "引號" in s, s)
+    s = doc({"test_profile": "swift-xctest", "test": {"run_cmd": "{LUMOS} " + base}})
+    check("S6 寫對時不點名", "✓" in s and "引號:" not in s, s)
+
+
+def t_swift_test_re_forms():
+    """[iOS 完整名稱 S8] Swift 測試的認法:標記括號巢狀與字串、夾屬性、中文與反引號名、泛型都認得、名稱正確;不是測試的不收;大輸入線性。
+    翻紅:括號只收一層、字串裡的括號當真、屬性不收、名稱只收英數、泛型不收、把 @Test 自己當屬性(連續很多個時平方級)、量詞改成會回溯、標記括號碰到下一個 @Test 不放棄(後面的測試被吞掉)、把 @TestActor 也當成 @Test → 各自紅。"""
+    m = _load_lumos_inproc()
+    rx = m._profile_copy("swift-xctest")["method_re"]
+
+    def names(src):
+        t = m._strip_test_comments(src, "c-style")
+        return [m._test_name_of_match(x) for x in rx.finditer(t)]
+    for src, want in (("@Test(arguments: zip([1], [2])) func a(x: Int, y: Int) {}", "a"), ('@Test("pay (x)") func b() {}', "b"), ("@Test @MainActor func c() {}", "c"),
+                      ("@Test @available(iOS 17, *) func d() {}", "d"), ("@Test func 支付成功() {}", "支付成功"), ("@Test func `raw name`() {}", "raw name"), ("@Test func g<T>(x: T) {}", "g"),
+                      ("@Test(\n  .tags(.pay),\n  arguments: [1,\n 2]\n)\nfunc multi(\n  n: Int\n) {}", "multi"), ("@Test(arguments: [(1, (2, 3))]) func h(x: Int) {}", "h"), ("@Testing.Test func i() {}", "i"), ("@Test(arguments: [(1, (2, (3, (4, 5))))]) func deep5(x: Int) {}", "deep5"),
+                      ('@Test("""\na (\n""") func l() {}', "l"), ('@Test(#"a "b" ("#) func j() {}', "j"), ("@Test func k<T: Sequence<Int>>(x: T) {}", "k"),
+                      ("func testPay() {}", "testPay"), ("@Test static func s() async throws {}", "s"), ("func `testRaw x`() {}", "testRaw x"), ("func testGen<T>(x: T) {}", "testGen"),
+                      ("@Test nonisolated(unsafe) func n() {}", "n"), ('@Test(arguments: [#"""\n{"a": "f(x)"}\n"""#])\nfunc rawMulti(j: String) {}', "rawMulti"),
+                      ('@Test(arguments: [#"' + "a" * 1100 + '"#]) func rawLong(x: String) {}', "rawLong"), ('@Test(arguments: [#"""\n' + '{"a": 1}\n' * 600 + '"""#]) func rawMultiLong(x: String) {}', "rawMultiLong"),
+                      ('@Test(arguments: [/a"b/]) func regexQuote(x: R) {}', "regexQuote"), ('@Test(#""#) func rawEmpty() {}', "rawEmpty"), ('@Test(arguments: [(1, #""""#), (2, #""1""#)]) func rawQuotes(x: String) {}', "rawQuotes"),
+                      ('@Test(#"' + "a" * 900 + ')"#) func rawParenFar(x: String) {}', "rawParenFar"), ('@Test(#"""\n' + "a" * 1900 + ')\n"""#) func rawMultiParenFar(x: String) {}', "rawMultiParenFar"), ("@Test(.bug(\"x\", id: 1)) @MainActor private final func p() {}", "p"), ('@Test("a \\" ( b") func q() {}', "q")):
+        check(f"S8 認得:{src[:44]!r}", names(src) == [want], names(src))
+    two = '@Test(arguments: [#""""#, "x"]) func rA() {}\n@Test(#"""\n)\n"""#) func rB() {}'
+    check("S8 內容是兩個引號的原始字串不會被當成多行的開頭、把後面那支吞掉", names(two) == ["rA", "rB"], names(two))
+    odd = '@Test(arguments: [/\\(/]) func openParen(x: R) {}\n%s\n@Test(arguments: [/\\)/]) func closeParen(x: R) {}'
+    for what, mid, want in (("中間是 @Test", "@Test func middle() {}", "middle"), ("中間是 XCTest", "func testMiddle() {}", "testMiddle"), ("中間是 @Testing.Test", "@Testing.Test\nfunc middle() {}", "middle")):
+        got = names(odd % mid)
+        check(f"S8 正規式字面值有單邊括號時不會把後面的測試吞掉:{what}", got[:2] == ["openParen", want], got)
+    for mark in ("@Test", "@Testing.Test"):
+        got = names('@Test(arguments: [/"/]) func quote(x: R) { let q = /"/ }\n%s(arguments: [/\\)/]) func closeParen(x: R) { let r = /\\(/ }' % mark)
+        check(f"S8 引號把自己的 func 蓋住時,碰到下一個 {mark} 也要放棄", got[:1] == ["quote"], got)
+    got = names('@Test(arguments: [#/a(b)c/#]) func hashRegex(x: R) {}')
+    check("S8 前後帶井號的正規式字面值,括號成對就認得", got == ["hashRegex"], got)
+    got = names('@Test(arguments: [Foo.f(of: "x", @MainActor { $0 })], [{ @TestActor in f(1) }], funcs) func others(x: R) {}')
+    check("S8 引數裡有 f 開頭的字、別的 @ 屬性照樣認得", got == ["others"], got)
+    got = names('@Test("""\npay (x) \\\nmore\n""") func contLine() {}')
+    check("S8 多行字串用行尾反斜線接行照樣認得", got == ["contLine"], got)
+    for word in ("public", "package", "open", "private", "internal", "fileprivate", "static", "class", "final", "mutating", "override", "nonisolated"):
+        check(f"S8 認得修飾詞:{word}", names(f"@Test {word} func a() {{}}") == ["a"], names(f"@Test {word} func a() {{}}"))
+    for src in ("func helper() {}", "@Testable func x() {}", "@Test struct Y {}", "// @Test func z() {}", "/* @Test func z() {} */", "@Test\nstruct S { func helper() {} }", "myfunc testX()"):
+        check(f"S8 不收:{src[:40]!r}", names(src) == [], names(src))
+    check("S8 一支檔好幾支、順序照原樣", names("@Test func a() {}\n@Test @MainActor func b() {}\nfunc testC() {}\nfunc no() {}\n@Test(\"x\") func d() {}\n") == ["a", "b", "testC", "d"], "")
+    for what, src in (("二十萬個左括號", "@Test(" + "(" * 200000), ("沒關的字串", '@Test("' + "a" * 200000), ("沒關的多行字串", '@Test("""' + 'a"' * 100000), ("沒關的標記重複五千次", '@Test("x", (1, ' * 5000),
+                      ("五萬個不接函式的標記", "@Test " * 50000), ("兩萬組標記接屬性", "@Test @MainActor " * 20000), ("兩萬組帶括號的標記", "@Test(1) @A(2) " * 20000),
+                      ("很長的泛型", "@Test func a<" + "T, " * 60000), ("很多個井字", "@Test(" + "#" * 200000), ("很多修飾詞", "@Test " + "public " * 50000),
+                      ("沒關的原始字串重複兩萬次", '@Test(#"a ' * 20000), ("沒關的泛型重複兩萬次", "func testA<T, " * 20000), ("沒關的多行原始字串重複兩萬次", '@Test(#"""a\n' * 20000), ("沒關的標記夾別的字重複六萬次", "@Test(x, " * 60000), ("標記後面很多空白", "@Test" + " " * 200000),
+                      ("很長的名字後面沒有括號", "func test" + "a" * 200000), ("名字後面很多空白", "func testA" + " " * 200000)):
+        t0 = time.time()
+        list(rx.finditer(src))
+        check(f"S8 大輸入兩秒內:{what}", time.time() - t0 < 2, round(time.time() - t0, 2))
+
+
+def t_xcodebuild_test_guard_kill_not_run():
+    """[iOS 完整名稱 S11] 壞法讓測試變成跳過時,轉接指令回 2 又印「0 failures」:記 error、帶那一行,不算抓到。真的失敗照舊歸因;別的測試格式不看這一行。
+    翻紅:不看固定開頭 → 「0 failures」含 FAIL,被當成抓到。"""
+    skipped = "print('testPay skipped')\n    print('TestLimitFive: 1 test skipped and 0 failures')\n    "
+    for what, prof, tail, want in (("跳過", "swift-xctest", skipped + "print('" + _XCT_HEAD + "選到的測試有 1 支被跳過'); sys.exit(2)", "error"),
+                                   ("真的失敗", "swift-xctest", "print('✘ Test TestLimitFive() failed after 0.001 seconds with 1 issue.'); sys.exit(65)", "killed"),
+                                   ("別的測試格式", "python", skipped + "print('" + _XCT_HEAD + "x'); sys.exit(2)", "killed")):
+        root, v = _mk_attr_env("import prod, sys\nif prod.LIMIT != 5:\n    " + tail + "\nprint('Executed 1 test')\n")
+        (root / ".lumos" / "config.json").write_text(json.dumps({"test_profile": prof, "test": {"run_cmd": "python3 fake_runner.py"}}), encoding="utf-8")
+        (root / "AppTests").mkdir()
+        (root / "AppTests" / "T.swift").write_text("import Testing\n@Test func TestLimitFive() {}\n", encoding="utf-8")
+        (root / "tests").mkdir()
+        (root / "tests" / "test_x.py").write_text("def TestLimitFive():\n    pass\n", encoding="utf-8")
+        _sg_commit(root, "swift")
+        a = run(v, "guard", "kill-add", "Systems/Limit", "上限恆為5", "--file", "prod.py", "--old", "LIMIT = 5", "--new", "LIMIT = 99")
+        r = run(v, "guard", "kill", "Systems/Limit", "--json")
+        got = json.loads(r.stdout.strip().splitlines()[-1])["results"][0] if r.stdout.strip() else {}
+        check(f"S11 {what} → {want}", got.get("verdict") == want, (got, a.stderr[-200:], r.stderr[-300:]))
+        if want == "error":
+            check("S11 說明帶那一行", "被跳過" in got.get("detail", ""), got)
+
+
+def t_swift_test_filter_escapes_name():
+    """[iOS 完整名稱 S12] 指令含 swift test 時名稱裡的正規式字元跳脫(不跳脫 `pay a|b` 會跑到 otherb);轉接指令要逐字比,不跳脫。
+    翻紅:不跳脫、所有 Swift 指令都跳脫、swift 與 test 中間多空白就不認 → 各自紅。"""
+    import shlex
+    m = _load_lumos_inproc()
+    pkg = m._SWIFT_PKG_SKELETON_RUN_CMD
+    pat = lambda cmd, n, prof="swift-xctest": shlex.split(m._run_cmd_expand(cmd, n, name_filter=m.TEST_PROFILES[prof].get("name_filter", "ident")))[-1]
+    raw = shlex.split(pkg)[-1]
+    check("S12 直線前面多一個反斜線,其他字不變", pat(pkg, "pay a|b") == raw.replace("{method}", "pay a\\|b"), pat(pkg, "pay a|b"))
+    for f, want in (("PayTests.`pay a|b`()", True), ("PayTests.otherb()", False)):
+        check(f"S12 代入後對 {f} {'對得到' if want else '對不到'}", (re.search(pat(pkg, "pay a|b"), f) is not None) is want, pat(pkg, "pay a|b"))
+    check("S12 一般名稱不變", pat(pkg, "testPay_2") == raw.replace("{method}", "testPay_2"), "")
+    check("S12 中間空白多一點、帶路徑也認", pat("cd P && xcrun swift  test --filter '{method}'", "a.b") == "a\\.b", "")
+    for cmd in ("{LUMOS} xcodebuild-test --scheme A --destination x --test {method}", "xcodebuild test -only-testing:A/B/{method}"):
+        check(f"S12 其他指令原樣代入:{cmd[:30]}", pat(cmd, "pay (x)").endswith("pay (x)"), pat(cmd, "pay (x)"))
+    check("S12 別的測試格式不看指令裡有沒有 swift test", pat("./swift test '{method}'", "a.b", "python") == "a.b", "")
+
+
+def t_xcodebuild_test_tempdir():
+    """[iOS 完整名稱 S13] 清單與結果檔都在自己的暫存資料夾、跑完刪;開跑前清超過一天的同開頭資料夾,一天內的不動。翻紅:不刪、不清、連新的也清 → 各自紅。"""
+    work = Path(tempfile.mkdtemp(prefix="gctl-xct-")).resolve()
+    _xct_run({}, work=work)
+    tmp = work / "tmp"
+    for name, age in (("lumos-xctest-old", 2 * 86400), ("lumos-xctest-new", 60), ("other-old", 2 * 86400)):
+        (tmp / name).mkdir()
+        os.utime(tmp / name, (time.time() - age,) * 2)
+    r = _xct_run({}, work=work)
+    left = sorted(p.name for p in tmp.iterdir())
+    check("S13 自己的刪了、兩天前的清了、剛建的與別人的還在", r["rc"] == 0 and left == ["lumos-xctest-new", "other-old"], (r["rc"], left))
+    paths = [x["argv"][x["argv"].index(k) + 1] for x in r["runs"] for k in ("-resultBundlePath", "-test-enumeration-output-path") if k in x["argv"]]
+    check("S13 清單與兩次的結果檔都在專用資料夾裡、路徑都不同", len(paths) == len(set(paths)) and len(paths) >= 6 and all("/tmp/lumos-xctest-" in p for p in paths), paths)
+    for cfg in ({"list": {"rc": 65}}, {"run": {"rc": 65, "json": _xct_sum(0, 1)}}, {"list": {"json": "x"}}):
+        _xct_run(cfg, work=work)
+    left = sorted(p.name for p in tmp.iterdir())
+    check("S13 失敗也不留", left == ["lumos-xctest-new", "other-old"], left)
+
+
+def t_swift_package_hint_matches_raw_names():
+    """[iOS 完整名稱 S14] 純套件提示的 swift test 指令:一般名稱、帶參數、反引號名、XCTest 都對得到,不連到名字更長的。翻紅:拿掉反引號那一段、結尾不錨 → 紅。"""
+    import shlex
+    m = _load_lumos_inproc()
+    hit = lambda n, full: re.search(shlex.split(m._run_cmd_expand(m._SWIFT_PKG_SKELETON_RUN_CMD, n, name_filter="swift"))[-1], full) is not None
+    for n, full in (("testPay", "PayTests.testPay()"), ("arg", "PayTests.S/arg(n:)"), ("raw name", "PayTests.`raw name`()"), ("testPay", "PayTests.PayX/testPay"), ("pay (x)", "PayTests.S/`pay (x)`(n:)")):
+        check(f"S14 {n} 對得到 {full}", hit(n, full), m._SWIFT_PKG_SKELETON_RUN_CMD)
+    for n, full in (("testPay", "PayTests.testPayLater()"), ("testPay", "PayTests.mytestPay()"), ("raw name", "PayTests.`raw name 2`()"), ("raw", "PayTests.`raw name`()")):
+        check(f"S14 {n} 對不到 {full}", not hit(n, full), m._SWIFT_PKG_SKELETON_RUN_CMD)
 
 
 # ── 前端分層目標架構範本(2026-10-15,Projects/前端框架從vue分出_計劃 F7;形狀照 DDD 範本那三支)──
@@ -203205,22 +203639,30 @@ def t_swift_discovery_skips_build_dirs():
 
 
 def t_swift_init_run_cmd_package_vs_xcode():
-    """[S6][S7] 初始化:Swift 專案的測試指令一律照舊給 xcodebuild;根目錄是純套件時「請先確認」多一句替代指令提示(Projects/iOS跑過才算跑過_計劃)。
+    """[S6][S7] 初始化:Swift 專案的測試指令一律給轉接指令 xcodebuild-test(照名字自己對到完整名稱,不用填測試模組與類別;
+    Projects/iOS測試照名字自動對到完整名稱_計劃);根目錄是純套件時「請先確認」多一句替代指令提示(Projects/iOS跑過才算跑過_計劃)。
     不換預設指令的原因(2026-12-18 實測):宣告只支援 iOS、import UIKit 的套件用 swift test 直接編譯失敗。
     應抓到的錯:純套件把預設指令換成 swift test → ①紅;不寫提示 → ②紅;提示沒講適用條件 → ③紅;篩選字面被改 → ④紅;
     不看 Xcode 專案檔或工作區 → ⑤⑥紅;往子資料夾找 Package.swift → ⑦紅;影響別的語言 → ⑧紅;多平台骨架漏掉 → ⑨紅。"""
+    import shlex
     m = _load_lumos_inproc()
     sw = {f"Sources/Core/V{n}.swift": "x\n" for n in range(4)}
     cmd = lambda d: (d.get("test") or {}).get("run_cmd")
     note = lambda d: d.get("_請先確認", "")
     xc, pkg = m._SKELETON_RUN_CMD["swift-xctest"], m._SWIFT_PKG_SKELETON_RUN_CMD
     d, _ = _rrf_init({**sw, "Package.swift": "// swift-tools-version: 6.0\n"})
-    check("①根目錄只有 Package.swift → 測試指令照舊是 xcodebuild", d.get("test_profile") == "swift-xctest" and cmd(d) == xc, str(d)[:400])
+    check("①根目錄只有 Package.swift → 測試指令照舊是跑 Xcode 那一條", d.get("test_profile") == "swift-xctest" and cmd(d) == xc, str(d)[:400])
+    check("①b 是轉接指令、帶測試名、不要人填測試模組與類別", xc.startswith("{LUMOS} xcodebuild-test ") and "--test {method}" in xc and "--destination" in xc
+          and "-only-testing" not in xc and "測試類別" not in xc, xc)
+    words = shlex.split(m._run_cmd_expand(xc.replace("<你的 scheme>", "App").replace("<模擬器名>", "iPhone 17"), "testPay"))
+    r = _xct_run({}, None, args=tuple(words[words.index("xcodebuild-test") + 1:]))
+    check("①c 填好方案與模擬器名,轉接指令真的收得下", r["rc"] == 0 and [x["argv"][x["argv"].index("-destination") + 1] for x in r["runs"]] == ["platform=iOS Simulator,name=iPhone 17"] * 2,
+          (r["rc"], r["last"], r["runs"]))
     check("②純套件 → 請先確認 多一句,內含替代指令的字面", pkg in note(d), note(d))
     check("③提示講明只適用於不用 iOS 專屬介面的套件", "iOS 專屬" in note(d), note(d))
     # 篩選字面是 Swift 6.4.4 實測定下來的:結尾要求「()」相連時(2026-12-18 那一條),帶參數的測試 arg(n:) 跑 0 支;
-    # 2026-12-23 改成只要求左括號,無參數、帶參數、XCTest 三種各跑剛好 1 支
-    check("④替代指令的字面照實測那一條", pkg == "swift test --filter '[./]{method}(\\(|$)'", pkg)
+    # 2026-12-23 改成只要求左括號,無參數、帶參數、XCTest 三種各跑剛好 1 支;2026-12-24 起容許反引號(列出的名稱帶反引號)
+    check("④替代指令的字面照實測那一條", pkg == "swift test --filter '[./]`?{method}`?(\\(|$)'", pkg)
     hit = lambda name, full: re.search(pkg.split("'")[1].replace("{method}", name), full) is not None
     for name, full in (("arg", "PayTests.arg(n:)"), ("arg", "PayTests.S/arg(n:)"), ("freeOne", "PayTests.freeOne()"), ("testPay", "PayTests.PayX/testPay")):
         check(f"④b篩選填 {name} → 對得到 {full}", hit(name, full), pkg)
@@ -224874,7 +225316,7 @@ def t_swift_module_cmd_targets():
 
 
 def _swf_walk_names(m, root, profile="swift-xctest"):
-    return m.discover_test_methods(root, dict(m.TEST_PROFILES[profile]))
+    return m.discover_test_methods(root, m._profile_copy(profile))
 
 
 def t_swift_walk_test_files_only():
