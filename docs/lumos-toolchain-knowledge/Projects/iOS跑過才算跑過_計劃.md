@@ -39,7 +39,7 @@ RETIRE-IF: Swift 的合約測試與選擇點都改讀結果檔之後,這條主�
 
 1. 「跑過的證據」的 Swift 樣式加 Swift Testing 總結行:樣式字串另立具名常數 _RAN_EVIDENCE_SWIFT_RE(放在 jest 那條樣式常數旁邊),是「XCTest 的 Executed 行」與「Swift Testing 總結行」兩個分支;Swift Testing 分支錨在行首,行首到「Test run with」之間只准出現色碼、非文字的符號、同一行的空白,合計最多 12 個,不借用 jest 那段行首前綴(那段會吃「字加冒號」的前綴,記錄行就擋不住)。這條字串有兩個讀者——去色後對整段找的那個、輸出太長要截斷時逐行找而且不去色的那個——兩個都要認得帶色碼的總結行。同一列的實測說明與修法提示一起改:修法提示要同時講 xcodebuild 的 -quiet 與兩種測試框架。落在 [[Systems/bound-tests-gate]]。
 2. 找測試與掃程式碼共用的略過目錄清單加 Swift 套件的編譯資料夾與 Xcode 的衍生資料夾;落在 [[Systems/test-profile-multiplatform]],並在那篇留一行講這張清單有九個讀者。
-3. 初始化:Swift 專案根目錄是純套件時(本篇的「純套件」=根目錄有 Package.swift,而且根目錄沒有任何名字以 .xcodeproj 或 .xcworkspace 結尾的項目;只看根目錄這一層),測試指令照舊給 xcodebuild 那一條,另在「請先確認」那段說明後面多一句替代指令提示,單一語言的骨架與多平台骨架都一樣。替代指令的字面存成常數 _SWIFT_PKG_SKELETON_RUN_CMD,內容固定是 `swift test --filter '[./]{method}(\(\)|$)'`(篩選放在單引號裡);提示要講明只適用於不用 iOS 專屬介面的套件。探測照既有 Android、C# 那兩個探測的寫法(第一次用到才掃、之後沿用)。落在 [[Systems/lumos-cli-lifecycle]]。
+3. 初始化:Swift 專案根目錄是純套件時(本篇的「純套件」=根目錄有 Package.swift,而且根目錄沒有任何名字以 .xcodeproj 或 .xcworkspace 結尾的項目;只看根目錄這一層),測試指令照舊給 xcodebuild 那一條,另在「請先確認」那段說明後面多一句替代指令提示,單一語言的骨架與多平台骨架都一樣。替代指令的字面存成常數 _SWIFT_PKG_SKELETON_RUN_CMD,內容固定是 `swift test --filter '[./]{method}(\(\)|$)'`(篩選放在單引號裡;2026-12-23 起改成 `(\(|$)`,因為要求左右括號相連時帶參數的測試跑 0 支,見 [[Projects/iOS多模組依模組選測試指令_計劃]]);提示要講明只適用於不用 iOS 專屬介面的套件。探測照既有 Android、C# 那兩個探測的寫法(第一次用到才掃、之後沿用)。落在 [[Systems/lumos-cli-lifecycle]]。
 4. 落地後會變成過時說法的地方一起改:骨架指令表上方「Executed 那行是唯一證據」的註解、[[Systems/測試假綠形態]] 講怎麼接住 iOS 假綠的那一段、[[Issues/多平台設定下測試指令被默默略過]] 講 iOS 那道閘看什麼的那一句、[[Systems/test-profile-multiplatform]] 寫「尚無真專案跑過」的那一行。 [noclause:只改註解與筆記的說法,沒有行為]
 5. 重驗 2026-09 那次補棧:把 2026-12-18 在 isowords 與 IceCubesApp 兩個開源 App 複本上跑的結果(找到幾支測試、跟 Xcode 實際跑的支數對不對得上、初始化猜的技術棧、各道檢查的反應)寫成一篇驗證紀錄,掛到 [[Projects/iOS與Node後端補棧_計劃]] 與本篇。 [noclause:寫驗證紀錄,沒有程式行為]
 

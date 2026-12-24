@@ -7813,6 +7813,13 @@ PLAYWRIGHT_TEST_RE = re.compile(_TITLE_CALL_HEAD + r"test(?:\.describe(?:\.(?:se
 # Dart/Flutter:test('名')/testWidgets('名'),字串標題整串收(同上);Dart 有 // 與 /*..*/ 註解,剝註解走認得字串的那種。
 DART_TEST_RE = re.compile(_TITLE_CALL_HEAD + r"test(?:Widgets)?\(\s*" + _DART_TITLE_LIT)
 
+# import 測試框架的那一句:行首(容許檔頭標記 BOM 與空格、tab——條件編譯區塊裡會縮排)或分號後面;前面可以有屬性(@preconcurrency)與存取修飾詞,
+# 模組名前可以有種類字(import class XCTest.XCTestCase),模組名後要斷字(TestingSupport 不算)。空白只收空格與 tab,不跨行。
+SWIFT_TEST_IMPORT_RE = re.compile(
+    r"(?:^\ufeff?|;)[ \t]*(?:@\w+(?:\([^()\n]*\))?[ \t]+)*(?:(?:public|package|internal|private|fileprivate)[ \t]+)?"
+    r"import[ \t]+(?:(?:class|struct|enum|protocol|typealias|func|let|var)[ \t]+)?(?:XCTest|Testing)\b", re.M)
+_SWIFT_TEST_FILE_HINT = ";檔案要有 import XCTest 或 Testing,或相對平台根的路徑(含檔名)有一段以 Test、Tests 結尾;套件工具下載的相依套件不算"
+
 # Swift(2026-09-08,iOS 補棧):兩代框架並存——XCTest 靠命名慣例(方法名必須 test 開頭,runner 才收),
 # Swift Testing 靠 @Test 巨集(任何名字、任何位置;@Test("顯示名") 也算)。單一 capture group:
 # @Test 分支收任意識別字,裸 func 分支用 lookahead 限定 test 前綴。修飾詞(private/static/…)可夾在中間。
@@ -8025,11 +8032,18 @@ TEST_PROFILES = {
     # XCTest 方法名 test 開頭 + Swift Testing @Test 巨集兩代並收(SWIFT_TEST_RE);測試 target 慣例
     # 是頂層 <App>Tests / <App>UITests 目錄 → suffix 模式(同 C#),pure 排除 UITests;SwiftPM 的
     # Tests/ 也是 suffix "Tests" 命中。跑單支:xcodebuild -only-testing:Target/Class/method(XCTest)。
+    # 哪些 .swift 不算測試檔(2026-12-23,Projects/iOS多模組依模組選測試指令_計劃 範圍 3;_walk_test_files 套用):
+    # skip_dirs_beside=(資料夾名們, 同一層要有的檔名):套件工具下載相依套件的地方,兩種工具都把 workspace-state.json 放在旁邊;
+    # 只看名字會丟掉專案自己叫 checkouts 的資料夾。file_or_path_test=內容比不到這條、路徑也不像測試的檔不算(正式碼的 func testConnection)。
+    # file_hint=被排除時看得出原因的那一句:接在 attr_hint 後面,專案自設 method_regex 換掉 attr_hint 時也照接。
     "swift-xctest": {
         "exts": {".swift"}, "method_re": SWIFT_TEST_RE, "scaffold_ext": ".swift",
         "comment_strip": "c-style",
         "dir_mode": "suffix", "rglob_under": None,
-        "attr_hint": "XCTest: func test*() / Swift Testing: @Test func 任意名(兩代都認)",
+        "skip_dirs_beside": (("checkouts", "registry"), "workspace-state.json"),
+        "file_or_path_test": SWIFT_TEST_IMPORT_RE,
+        "file_hint": _SWIFT_TEST_FILE_HINT,
+        "attr_hint": "XCTest: func test*() / Swift Testing: @Test func 任意名(兩代都認)" + _SWIFT_TEST_FILE_HINT,
         "fail_hint": "XCTFail(哨兵) / Issue.record(哨兵)",
         # suffix 模式取字母序第一個命中目錄,而 AppUITests 也以 Tests 結尾——所以 behavioral 只列 UITests
         # (沒有 UI 測試 target 的專案 → None → scaffold 要 --out),state 跟 pure 一樣落單元 target。
@@ -8119,7 +8133,7 @@ def _apply_test_overrides(prof, ov, where):
             if prof.get("custom_regex_strip"):
                 prof["comment_strip"] = prof["custom_regex_strip"]
             # 提示改指向自設正則:內建的屬性清單這個專案已經不認,照印會誤導(推送閘偽證據訊息與 doctor Check T 都讀它;代碼審 r1)
-            prof["attr_hint"] = f"本專案自設的 {where}.method_regex 比得到的寫法"
+            prof["attr_hint"] = f"本專案自設的 {where}.method_regex 比得到的寫法" + prof.get("file_hint", "")
         else:
             print(f"⚠ {where}.method_regex 不採用({err}),沿用 profile 內建", file=sys.stderr)
     return prof
@@ -8217,7 +8231,9 @@ _PLATFORM_ROOT_WARNED = set()   # {(平台, root)}:root 不存在的警告這次
 #   _module_cmd_*(單數)與 _ModuleCmdCache:替「一支測試」查它要用哪條指令(共用查法,在合約測試閘那一區)。
 #   _platform_module_*:掛在 load_platforms 回的平台資料上的(把表放進平台資料、用「平台加模組」取模組平台資料)。
 # 另有兩支照所在那一區的慣例取名、不帶這三種開頭:_test_cmds、_test_cmd_unfilterable(合約測試閘外面幾處問「這支測試實際用的指令」)。
-_MODULE_CMDS_PROFILES = ("kotlin-junit", "java-junit")   # 認模組只看 Gradle 建置檔(_gradle_module_of),別種語言寫了表永遠對不到
+# 能寫表的平台格式 → 認模組看哪些建置檔:資料夾裡直接放著其中一支就是一個模組。None=Gradle 那幾個檔名(_GRADLE_BUILD_NAMES,
+# 傳給認模組的函式時等於沒給、走原本的路);不在這張表裡的語言沒有認模組的規則,寫了表永遠對不到。
+_MODULE_CMDS_BUILD_FILES = {"kotlin-junit": None, "java-junit": None, "swift-xctest": ("Package.swift",)}
 _MODULE_CMDS_SHOW = 80          # 錯誤訊息裡每一段來自外面的字(鍵原文、平台名、磁碟上的資料夾名、路徑)最多留幾個字
 # {(平台根的絕對路徑, 平台, 訊息)}:表有錯的警告這次執行講過了。★跟 _PLATFORM_ROOT_WARNED 的規則不同★:
 # 舊集合是「印了就記」,把標準錯誤收起來的呼叫端(_unseen_decl)自己備份還原;這個集合是「印的那一刻標準錯誤是程序原本那一個才記」
@@ -8303,7 +8319,7 @@ def _module_cmds_disk_issue(root, norm):
     return msg
 
 
-def _module_cmds_dir_probe(mdir):
+def _module_cmds_dir_probe(mdir, names=None):
     """鍵指的資料夾裡查不到建置檔時,分辨原因:進不去(這個資料夾或任一層上層沒有進入權限)丟 OSError,由呼叫端轉成「讀不到資料夾」;
     其餘不丟,呼叫端照舊講「沒有建置檔」——資料夾不存在、路徑中間是檔案、名字長到檔案系統建不出來、那個檔名是繞圈的符號連結(資料夾本身進得去)。
     ★只在查不到建置檔之後才叫★(_module_cmds_key_issue):建置檔查得到就代表拿得到,不必問。
@@ -8312,10 +8328,11 @@ def _module_cmds_dir_probe(mdir):
     用列目錄當判準會把「能進不能列」的資料夾(權限 311、100 這類,裡面的建置檔明明拿得到)講成讀不到(代碼審 r2 通才、世界兩席)。
     為什麼要有這一支(代碼審 r1 邊界席):查建置檔用的 os.path.isfile 對「沒有權限」與「沒有檔」都回 False(Python 文件只保證它回不回 True),
     上層資料夾權限是 0 時會被講成「沒有建置檔、鍵要寫模組自己的資料夾」,使用者去改本來沒錯的鍵。
-    權限以外、上面沒列到的 OSError(例:輸入輸出錯誤)照樣往外丟:那也是「查不了」,不是「沒有」。"""
+    權限以外、上面沒列到的 OSError(例:輸入輸出錯誤)照樣往外丟:那也是「查不了」,不是「沒有」。
+    names 同 _module_cmds_key_issue。"""
     import errno
     try:
-        os.stat(os.path.join(mdir, _GRADLE_BUILD_NAMES[0]))
+        os.stat(os.path.join(mdir, (names or _GRADLE_BUILD_NAMES)[0]))
     except (FileNotFoundError, NotADirectoryError):
         return
     except OSError as e:
@@ -8323,22 +8340,24 @@ def _module_cmds_dir_probe(mdir):
             raise
 
 
-def _module_cmds_key_issue(table, k, root):
+def _module_cmds_key_issue(table, k, root, names=None):
     """表裡一個鍵依序過五道(路徑規則、冒號、值、建置檔、磁碟寫法)→ (正規化後的鍵, None) 或 (None, 接在「…的鍵「<鍵>」」後面的問題句)。
     從 _module_cmds_check 拆出來(那支的分支數超過複雜度上限);順序與每一句的字面是那支說明裡定死的,不要調。
-    檔案系統查詢丟的 OSError 在這裡轉成「讀不到資料夾」,不往外丟。"""
+    檔案系統查詢丟的 OSError 在這裡轉成「讀不到資料夾」,不往外丟。
+    names 是這個平台的建置檔名(_MODULE_CMDS_BUILD_FILES 那一格);None=Gradle,每一句逐字照舊。"""
     if _e2e_relpath_err(k, "鍵") is not None:
         return None, "不是合法的相對資料夾(要相對平台根、不含 ..、不含萬用字元與看不見的字元)"
     if ":" in k:   # 冒號不是路徑規則擋的字元;不擋的話 :core:money 會被當成一個永遠對不到的資料夾名
-        return None, "含冒號:這裡要寫資料夾,例 core/money,不是 Gradle 模組路徑"
+        return None, "含冒號:這裡要寫資料夾,例 " + ("Packages/Core" if names else "core/money,不是 Gradle 模組路徑")
     if not isinstance(table[k], str) or not table[k].strip():
         return None, "的值要是非空字串(那個模組的測試指令)"
     norm = _e2e_norm(k)
     mdir = os.path.join(str(root), *norm.split("/"))
     try:
-        if not _gradle_has_build(mdir):   # 打錯字、寫成沒有建置檔的上層資料夾(寫 core 而模組在 core/money)都在這裡點名,不安靜落回 run_cmd
-            _module_cmds_dir_probe(mdir)  # 查不到時才分辨原因:進不去就丟 OSError(下面轉成「讀不到資料夾」),不把它講成「沒有建置檔」
-            return None, f"指的資料夾裡沒有 Gradle 建置檔({'、'.join(_GRADLE_BUILD_NAMES)});鍵要寫模組自己的資料夾(相對平台根)"
+        if not (_dir_has_build(mdir, names) if names else _gradle_has_build(mdir)):   # 打錯字、寫成沒有建置檔的上層資料夾(寫 core 而模組在 core/money)都在這裡點名,不安靜落回 run_cmd
+            _module_cmds_dir_probe(mdir, names)  # 查不到時才分辨原因:進不去就丟 OSError(下面轉成「讀不到資料夾」),不把它講成「沒有建置檔」
+            what = f"{'、'.join(names)};鍵要寫套件" if names else f"Gradle 建置檔({'、'.join(_GRADLE_BUILD_NAMES)});鍵要寫模組"
+            return None, f"指的資料夾裡沒有 {what}自己的資料夾(相對平台根)"
         issue = _module_cmds_disk_issue(root, norm)
     except OSError:
         return None, f":讀不到資料夾 {_module_cmds_show(mdir)},無法核對鍵的寫法"
@@ -8348,7 +8367,7 @@ def _module_cmds_key_issue(table, k, root):
 def _module_cmds_check(spec, where, profile_name, root, run_cmd):
     """平台設定的 module_cmds → (正規化後的表, None)、沒有表 (None, None)、或有錯 (None, 一句訊息)。★不丟例外★(理由見 load_platforms 的註解)。
     「有沒有寫」看鍵在不在、不看值的真假:null、空字串、0、空清單、false 都是寫壞的值,當成沒寫會安靜落回 run_cmd;只有空物件 {} 算沒有表。
-    檢查分三段,遇到第一條不合就停、只記那一句:①整張表(要是物件、平台是 Gradle 的 profile、平台自己有 run_cmd——表只是「這幾個模組例外」,
+    檢查分三段,遇到第一條不合就停、只記那一句:①整張表(要是物件、平台的 profile 在 _MODULE_CMDS_BUILD_FILES 裡、平台自己有 run_cmd——表只是「這幾個模組例外」,
     沒列到的模組要有預設指令可用;鍵都要是字串);②照鍵原字串的字典序一個鍵一個鍵來,每個鍵依序做完路徑規則、冒號、值、建置檔、磁碟寫法五道才換下一個
     (逐鍵與逐道兩種順序對同一張表會講出不同的錯,定死一種);③全部鍵都過了才查正規化後重複。
     ★路徑規則沿用實機驗收那一區的 _e2e_relpath_err、_e2e_norm★:這裡是那一區以外第一個叫它們的地方。全檔沒有更中性的相對路徑檢查,
@@ -8363,8 +8382,8 @@ def _module_cmds_check(spec, where, profile_name, root, run_cmd):
         return None, f"{head} 要是一個物件(鍵是模組資料夾、值是那個模組的測試指令),現在是 {type(table).__name__}"
     if not table:
         return None, None
-    if profile_name not in _MODULE_CMDS_PROFILES:
-        return None, (f"{head} 只有 Gradle 的 profile({'、'.join(_MODULE_CMDS_PROFILES)})能用:認模組看的是 Gradle 建置檔,"
+    if profile_name not in _MODULE_CMDS_BUILD_FILES:
+        return None, (f"{head} 只有這幾種 profile 能用({'、'.join(_MODULE_CMDS_BUILD_FILES)}):認模組看的是 Gradle 建置檔或 Swift 套件的 Package.swift,"
                       f"這個平台的 profile 是 {_module_cmds_show(profile_name)}")
     if not isinstance(run_cmd, str) or not run_cmd.strip():
         return None, f"{head} 要跟 {where}.run_cmd 一起寫:表只列例外的模組,沒列到的模組與不屬於任何模組的測試要有預設指令(不支援只寫表)"
@@ -8373,7 +8392,7 @@ def _module_cmds_check(spec, where, profile_name, root, run_cmd):
         return None, f"{head} 的鍵要是字串(模組資料夾,例 core/money),現在有 {len(odd)} 個鍵不是字串(第一個是 {_module_cmds_show(odd[0])})"
     norms = {}
     for k in sorted(table):
-        norm, issue = _module_cmds_key_issue(table, k, root)
+        norm, issue = _module_cmds_key_issue(table, k, root, _MODULE_CMDS_BUILD_FILES[profile_name])
         if issue:
             return None, f"{head} 的鍵「{_module_cmds_show(k)}」{issue}"
         norms.setdefault(norm, []).append(k)
@@ -8847,8 +8866,11 @@ def _walk_test_files(repo_root, profile, with_path=False, on_error=None):
     exts = profile["exts"]
     must = profile.get("file_must_match")   # 選填:只認內容含此 marker 的檔(如 Maestro ^appId:)
     fname_globs = profile.get("file_name_match")   # 選填:basename fnmatch 檔名錨(python:test_*.py)
+    beside, beside_file = profile.get("skip_dirs_beside") or ((), None)   # 選填:同一層有那支檔時才略過的資料夾(Swift 的下載套件)
+    ftest = profile.get("file_or_path_test")   # 選填:內容比不到這條、路徑也不像測試的檔不算(Swift 正式碼的 func test…)
     for dp, dirs, files in os.walk(repo_root, onerror=on_error):
-        dirs[:] = [d for d in dirs if d not in CODE_SKIP_DIRS]
+        skip = beside if beside_file in files else ()
+        dirs[:] = [d for d in dirs if d not in CODE_SKIP_DIRS and d not in skip]
         for f in files:
             if Path(f).suffix.lower() not in exts:
                 continue
@@ -8862,6 +8884,10 @@ def _walk_test_files(repo_root, profile, with_path=False, on_error=None):
             # file_must_match:讀檔後、去註解前先過濾(如 .yaml 一堆,只認真 Maestro flow;
             # 濾掉 CI yaml 的 name: 被誤收)。現有 profile 無此鍵→.get() 回 None→不過濾。
             if must is not None and not must.search(txt):
+                continue
+            # 路徑只看平台根以內:單平台時平台根的名字是 clone 或工作樹的資料夾名,算進去同一個提交會有不同答案
+            if ftest is not None and not ftest.search(txt) and not _cs_choice_test_name(
+                    os.path.relpath(os.path.join(dp, f), repo_root).replace(os.sep, "/")):
                 continue
             yield ((str(Path(dp) / f), txt) if with_path else txt)
 
@@ -46323,8 +46349,9 @@ _ANDROID_SKELETON_NOTE = ("偵測到 Android 專案:run_cmd 的 " + _ANDROID_SKE
 # Swift 專案根目錄是純套件(有 Package.swift、沒有 Xcode 專案檔或工作區)時,說明裡多給的替代指令(Projects/iOS跑過才算跑過_計劃)。
 # ★只當提示、不換預設★:swift test 在這台 Mac 上建置,套件用到 UIKit 這類 iOS 專屬介面就編不過(2026-12-18 實測:unable to resolve module dependency)。
 # 篩選字面是實測定的:Swift Testing 的測試名是「模組.函式()」或「模組.Suite/函式()」、XCTest 是「模組.類別/方法」;
-# 結尾寫成只收行尾、或「()」加行尾,對 Swift Testing 全部對不到;這一條對兩種各對到剛好一支、不連到名字更長的測試。篩選要放在單引號裡。
-_SWIFT_PKG_SKELETON_RUN_CMD = "swift test --filter '[./]{method}(\\(\\)|$)'"
+# 結尾只收行尾,對 Swift Testing 全部對不到;要求「()」左右相連,帶參數的測試 arg(n:) 跑 0 支而且結束碼 0(2026-12-23 實測)。
+# 所以只要求左括號或行尾:無參數、帶參數、XCTest 各對到剛好一支、不連到名字更長的測試。篩選要放在單引號裡。
+_SWIFT_PKG_SKELETON_RUN_CMD = "swift test --filter '[./]{method}(\\(|$)'"
 _SWIFT_PKG_SKELETON_NOTE = ("根目錄是 Swift 套件(有 Package.swift、沒有 Xcode 專案檔或工作區):套件不用 iOS 專屬的介面(UIKit 這類)時,"
                             "run_cmd 可以改用不開模擬器、比較快的 " + _SWIFT_PKG_SKELETON_RUN_CMD
                             + " ;用到 iOS 專屬介面的套件這樣跑會編譯失敗,照舊用 xcodebuild 那一條。")
@@ -99309,7 +99336,7 @@ class _ModuleCmdCache:
     """共用查法(_module_cmd_targets)一次執行期間的快取:分開的三本字典,不混放。index 是「(平台根的絕對路徑, 平台名) → 測試名對測試檔的索引」(一個平台只建一次;
     鍵帶平台根:同一份快取先後給兩次載入的設定用時,同名的平台指到不同的根不會互相拿錯索引;用絕對路徑:單平台寫法的根是呼叫端傳的原樣,
     可能是相對路徑 .;鍵帶平台名:同一個根的兩個平台語言不同時,索引掃的檔不同);
-    dirs 是「(平台根的絕對路徑, 相對資料夾) → 那個資料夾有沒有建置檔」(_gradle_build_dirs_fs 的 cache,原樣交給它);
+    dirs 是「(平台根的絕對路徑, 相對資料夾) → 那個資料夾有沒有建置檔」(_gradle_build_dirs_fs 的 cache,原樣交給它;不是 Gradle 的平台鍵多一格建置檔名);
     gaps 跟 index 同一個鍵 → 建索引時列不出來的資料夾(相對平台根的路徑清單;不是空的表示索引不完整,查不到的測試名不能退回平台指令)。
     最外層的呼叫端建一份、建在逐支迴圈外面(建在裡面索引會從每次執行一份變成每支測試一份),一路往下傳;只活在一次執行裡,不跨程序、不落檔。
     交給 _run_bound_tests 時掛在旁路字典上(那支的簽名不能動):建旁路字典時當參數給,_BtTails(快取) 或 _BtReasons(快取),兩本同一種給法;
@@ -99386,7 +99413,7 @@ def _module_cmd_items(pdata, plat, method, cache):
         return [(None, run_cmd, False, ())], None
     root = str(p["root"])
     rels = sorted(os.path.relpath(str(f), root).replace(os.sep, "/") for f in files)
-    have = _gradle_build_dirs_fs(root, rels, cache.dirs)
+    have = _gradle_build_dirs_fs(root, rels, cache.dirs, _MODULE_CMDS_BUILD_FILES.get(p.get("profile_name")))
     by_mod = {}
     for rel in rels:   # ★先認出真正的模組再查表★,不拿表的鍵當「有建置檔的資料夾」:巢狀模組自己有建置檔但沒列時要落到平台指令,不能被往上歸
         by_mod.setdefault(_gradle_module_of(have, rel), []).append(rel)
@@ -99421,7 +99448,7 @@ def _module_cmd_targets(pdata, plat, method, cache):
     錯誤不是 None 時清單是空的。清單每項三格 (認出的模組資料夾或 None, 指令, 這個模組在不在表裡)。cache 是呼叫端給的 _ModuleCmdCache(同一次執行共用一份)。
     ①平台的表有錯 → 錯誤;②平台沒有表 → 一項 (None, 平台的 run_cmd, False),不讀任何檔;③有表 → 取「測試名 → 測試檔」索引
     (_platform_name_files,不另外過濾;它跟判「測試存不存在」的 discover_test_methods 是兩支平行的掃描、走同一批測試檔,兩者只在字串標題型語言有差,
-    而表只收 Gradle 的 profile);④查的名字先過 _test_ref_method;⑤名字不在索引裡 → 同②那一項(存在與否由既有的判定管,這裡不重判);
+    而能寫表的 profile(_MODULE_CMDS_BUILD_FILES)都不是字串標題型);④查的名字先過 _test_ref_method;⑤名字不在索引裡 → 同②那一項(存在與否由既有的判定管,這裡不重判);
     ⑥每支測試檔認模組(_gradle_build_dirs_fs、_gradle_module_of);⑦模組在表裡用表裡的指令;⑧不在表裡或不屬於任何模組用 run_cmd,一律算數、不丟任何檔;
     ⑨同時有表內與表外的項 → 不回清單、回錯誤;⑩依指令去重、依資料夾排序。兩種錯誤都是整句可以直接接在 _MODULE_CMDS_TAG 後面的話,呼叫端不用分辨。
     認模組讀的是那份平台資料的平台根所在的檔案系統:呼叫端給哪個專案根載入設定,就讀哪一棵樹。"""
@@ -103535,7 +103562,8 @@ def _gradle_dir_prefixes(rel):
 
 
 def _gradle_module_of(build_dirs, rel):
-    """一支檔屬於哪個 Gradle 模組:從它的上一層往上,第一個在 build_dirs(有建置檔的資料夾集合)裡的資料夾;不含根,沒有回 None。
+    """一支檔屬於哪個模組:從它的上一層往上,第一個在 build_dirs(有建置檔的資料夾集合)裡的資料夾;不含根,沒有回 None。
+    名字留著 gradle 是因為先替它寫的;只看資料夾集合,Swift 套件(Package.swift)的歸屬也用這一支。
     檔案系統(_gradle_module_candidate)與提交樹(_gradle_build_dirs_at)兩種來源共用這一支(Projects/多模組設定漏列模組要講_計劃)。"""
     for d in reversed(_gradle_dir_prefixes(rel)):
         if d in build_dirs:
@@ -103616,10 +103644,16 @@ def _gradle_module_dirs(build_dirs, roots):
     return set(build_dirs) | set(roots)
 
 
+def _dir_has_build(dirpath, names):
+    """這個資料夾有沒有直接放著 names 裡的一支建置檔。在檔案系統上「看一層有沒有建置檔」只有這一份寫法:Gradle 走下面那支,
+    Swift 套件(Package.swift)的認模組與檢查鍵直接叫這支(Projects/iOS多模組依模組選測試指令_計劃)。"""
+    return any(os.path.isfile(os.path.join(dirpath, fn)) for fn in names)
+
+
 def _gradle_has_build(dirpath):
-    """這個資料夾有沒有直接放著一支 Gradle 建置檔(_GRADLE_BUILD_NAMES)。在檔案系統上「看一層有沒有建置檔」只有這一支:
+    """這個資料夾有沒有直接放著一支 Gradle 建置檔(_GRADLE_BUILD_NAMES)。
     認模組(_gradle_build_dirs_fs)與模組指令表檢查鍵(_module_cmds_check)共用。"""
-    return any(os.path.isfile(os.path.join(dirpath, fn)) for fn in _GRADLE_BUILD_NAMES)
+    return _dir_has_build(dirpath, _GRADLE_BUILD_NAMES)
 
 
 def _gradle_has_settings(dirpath, filenames):
@@ -103671,21 +103705,28 @@ def _gradle_layout_fs(root, max_depth=6, max_modules=200):
     return out
 
 
-def _gradle_build_dirs_fs(root, rels, cache=None):
+def _gradle_build_dirs_fs(root, rels, cache=None, names=None):
     """在檔案系統上,rels(相對 root、用 / 分隔的檔路徑)這幾支檔的上層資料夾哪些直接放著建置檔 → 資料夾集合(不含根;層數上限同 _gradle_dir_prefixes)。
     從 _gradle_module_candidate 抽出(它不帶 cache,行為不變),給依模組選測試指令的共用查法用(Projects/多模組依模組選測試指令_計劃 範圍 2);
     提交樹那一邊的對應是 _gradle_build_dirs_at。cache 給一個 dict 就把每個資料夾的查詢結果記在裡面,
-    鍵是(平台根的絕對路徑, 相對資料夾)兩格:兩個平台的根可能不同,少了根就會互相拿錯答案。"""
+    鍵是(平台根的絕對路徑, 相對資料夾)兩格:兩個平台的根可能不同,少了根就會互相拿錯答案。
+    names(選填)是建置檔名:不給就是 Gradle;Swift 套件給 ("Package.swift",),這時快取的鍵多一格檔名——同一個根同時有 Kotlin 與 Swift 平台時,
+    少了這一格,先查的那一邊會把答案留給另一邊。"""
     root = str(root)
     aroot = os.path.abspath(root) if cache is not None else None
+
+    def has_build(d):
+        full = os.path.join(root, *d.split("/"))
+        return _dir_has_build(full, names) if names else _gradle_has_build(full)
     out = set()
     for d in dict.fromkeys(d for r in rels for d in _gradle_dir_prefixes(r)):
         if cache is None:
-            has = _gradle_has_build(os.path.join(root, *d.split("/")))
+            has = has_build(d)
         else:
-            if (aroot, d) not in cache:
-                cache[(aroot, d)] = _gradle_has_build(os.path.join(root, *d.split("/")))
-            has = cache[(aroot, d)]
+            ck = (aroot, d, names) if names else (aroot, d)
+            if ck not in cache:
+                cache[ck] = has_build(d)
+            has = cache[ck]
         if has:
             out.add(d)
     return out
@@ -105879,7 +105920,10 @@ _CS_TEST_HELPER_SEGS = frozenset({"Testing", "TestUtilities", "TestUtils", "Test
 def _cs_choice_test_name(rel):
     """C# 測試檔的額外判法(語言表「測試檔的額外判法」):路徑的每一段(檔名先去掉副檔名)再用 `.` 切開,任一分段以大小寫敏感的 Test 或 Tests 結尾、
     或是常見的測試輔助字樣(_CS_TEST_HELPER_SEGS)就算測試檔(OrderServiceTest.cs、MyApp.Tests/Orders/PricingFacts.cs、UITests.cs、
-    MyApp.Tests.Common/X.cs、MyApp.TestUtilities/X.cs 算;Latest.cs、Contest/Foo.cs、MyApp.Testimonials/X.cs 不算;代碼審 r1 e2)。"""
+    MyApp.Tests.Common/X.cs、MyApp.TestUtilities/X.cs 算;Latest.cs、Contest/Foo.cs、MyApp.Testimonials/X.cs 不算;代碼審 r1 e2)。
+    ★Swift 走訪測試檔也用這一支★(_walk_test_files 的 file_or_path_test,2026-12-23):21 個開源 iOS 專案裡,沒有 import 測試框架又被這支判成
+    不像測試的 37 支檔逐支看過都不是測試。不用另外兩支路徑判法:_testmap_is_test 不認 AppUITests/ 這種資料夾名,
+    _nodehome_in_stack_test_dir 只看最上層資料夾、認不到套件裡的測試。改這裡的判法兩種語言都會變。"""
     parts = rel.split("/")
     parts[-1] = parts[-1].rsplit(".", 1)[0] if "." in parts[-1] else parts[-1]
     return any(seg.endswith(("Test", "Tests")) or seg in _CS_TEST_HELPER_SEGS for p in parts for seg in p.split("."))
