@@ -986,6 +986,7 @@ class Env:
         self.resolve = make_resolver(self.notes, self.by_stem)
         self._edges = None
         self._texts = None
+        self._code_refs = {}     # repo 根 → {筆記: 它提到的檔};_impact_reverse_lookup 掃過就記住
 
     @classmethod
     def from_texts(cls, vault, texts, unreadable=()):
@@ -1007,6 +1008,7 @@ class Env:
         self.by_stem = build_index(self.notes)
         self.resolve = make_resolver(self.notes, self.by_stem)
         self._edges = None
+        self._code_refs = {}
         return self
 
     @property
@@ -6953,6 +6955,7 @@ def _rank_score_candidates(env, query, candidates):
     q_tokens = list(dict.fromkeys(_rank_tokenize(query)))
     if not q_tokens or not candidates:
         return [(r, 0.0, []) for r in candidates]
+    wanted = set(q_tokens)      # 逐詞問在不在:清單要從頭找,改動大時查詢上千詞、每篇筆記幾千詞,時間全花在這
     docs = {}
     for rel in candidates:
         fields = _rank_fields(env, rel)
@@ -6963,7 +6966,7 @@ def _rank_score_candidates(env, query, candidates):
             toks = _rank_tokenize(ftext)
             dl += len(toks)          # 長度用未加權 token 數(spec §1)
             for tok in toks:
-                if tok in q_tokens:
+                if tok in wanted:
                     tfs[tok] = tfs.get(tok, 0.0) + w   # tf 加權於飽和前
         docs[rel] = (tfs, dl)
     n_docs = len(docs)
@@ -19273,7 +19276,7 @@ def _spec_gate_push_candidates(env, rr, vrel, touched):
     if code:   # 實作提交常只動程式檔不動筆記(編排者實測 E2):被改的檔的家也算被碰到——家對照表走唯一算法 _impact_home_map(代碼審 r2 架構席:自己掃 about_code 會漏掉 status 過濾與路徑正規化)
         homes, _own = _impact_home_map(env)
         for f in code:
-            for srel in homes.get(_nodehome_key(f), []):
+            for srel in (h for k in _suite_home_keys(f) for h in homes.get(k, [])):
                 systems.add(srel[:-3] if srel.endswith(".md") else srel)
     if systems:   # 落點被碰到:lands_in/related/正文連結任一指向被改的 Systems 節點(跟門判定訊號 2 同一份連結來源)
         for prel, n in env.notes.items():
@@ -33424,7 +33427,7 @@ def _guard_touched_hits(files, touched):
     所以走指令寫進去的不會踩到;留著是因為★寫入端的保證不等於讀取端的保證★——開頭欄位可以被手改,
     而這一層漏掉是沒人會發現的(多擋一次訊息會講清楚為什麼)。
     """
-    tset = {_nodehome_key(x) for x in touched}
+    tset = {k for x in touched for k in _suite_home_keys(x)}
     tset.discard("")
     hits, only_case = [], []
     for raw in files:
@@ -45569,6 +45572,18 @@ def _suite_part_rels(root):
                                   "(只收 test_ 開頭、小寫英數與底線的 .py 一般檔)")
         out.append(f"{_SUITE_PARTS_REL}/{q.name}")
     return out
+
+
+def _suite_home_keys(rel):
+    """查「這支檔歸哪篇筆記管」要用的比對鍵:檔自己;測試分檔再加入口。筆記的 about_code 與正文只寫入口,分檔是從它拆出去的,
+    只拿分檔自己的路徑查會一篇都查不到,合約測試、必看筆記、回頭重讀跟著安靜消失(代碼審 code-機械搬移測試總檔 r1 正確性席)。"""
+    k = _nodehome_key(rel)
+    return [k, _SUITE_ENTRY_REL] if k.startswith(_SUITE_PARTS_REL + "/") else [k]
+
+
+def _suite_with_entry(paths):
+    """一批改到的路徑 → 集合;裡面有測試分檔就連入口一起放(拿整批去跟筆記管的檔取交集時用,逐支比的用 _suite_home_keys)。"""
+    return {k for p in paths for k in (p, *_suite_home_keys(p)[1:])}
 
 
 def _suite_has_parts(root):
@@ -66558,7 +66573,7 @@ def _nodehome_staged_route_tests(repo_root, B, N, changed_paths, tree, vault_rel
     listing = _nodehome_list(repo_root, tree)
     if changes is None or listing is None:
         return set()
-    changed_paths = {p for _c, old_path, new_path in changes for p in (old_path, new_path) if p}
+    changed_paths = _suite_with_entry(p for _c, old_path, new_path in changes for p in (old_path, new_path) if p)
     files, all_paths = listing
     layouts = (_nodehome_layout(B.all_paths, srcset_decl), _nodehome_layout(all_paths, srcset_decl))   # 新舊兩側用同一份宣告(可信版本)
     old = {_nodehome_key(value) for note in B.notes.values() for value in note["about"]}
@@ -66600,7 +66615,8 @@ def _nodehome_staged_route_tests(repo_root, B, N, changed_paths, tree, vault_rel
 
 def _nodehome_group_route_tests(repo_root, group, notes, route_cache, cfg, skip, srcset_decl=()):
     """讀取層收集同提交測試證據;共享最近兩版完整清單,讀不到就撤回額外證據。"""
-    candidates = {p for info in notes.values() for p in group["paths"] & info["own"]}
+    paths = _suite_with_entry(group["paths"])
+    candidates = {p for info in notes.values() for p in paths & info["own"]}
     routes = set()
     if not candidates:
         return routes
@@ -66800,7 +66816,7 @@ def _nodehome_evaluate(repo_root, B, N, changes, cfg, vendored_skip, vault_rel, 
             if not g_code:
                 continue                                    # 純整理節點的提交:規則三不管 [S11]
             g_route_code = g_code | (g.get("route_tests", set()) if g["sha"] else (
-                g_paths & staged_route_tests))
+                _suite_with_entry(g_paths) & staged_route_tests))
             if g["sha"] and "content_notes" in g:
                 # ★推送前:判定在那個提交自己裡面做★——那篇的內容是不是在這個提交改的(只補簿記不算)、它在這個提交前後管的檔
                 # 跟這個提交改的程式對不對得上;不跨提交追名字(2026-09-11 平板 POS 第一次真推送踩到的誤擋、代碼審兩輪抓到的改名與合併)
@@ -78404,8 +78420,9 @@ def _note_reread_scan(root, base, tip, vault_rel, deadline=None):
     pre = vault_rel + "/"
     homed = set()
     for f in changed:
-        homed.update(homes_t.get(f, ()))
-        homed.update(homes_b.get(f, ()))
+        for k in _suite_home_keys(f):
+            homed.update(homes_t.get(k, ()))
+            homed.update(homes_b.get(k, ()))
     touched_rel = {q[len(pre):] for q in (nfc(p) for p in touched) if q.startswith(pre)}
     cands = sorted(r for r in homed & touched_rel if pre + r in oids)
     ctrl = [r for r in cands if _note_reread_has_ctrl(r)]
@@ -78570,7 +78587,7 @@ def _note_reread_fp_sizes(scan, base):
         return base["sizes"], base.get("sizes_why")
     keys = set()
     for rel in scan["cands"]:
-        keys |= _note_reread_about(scan, rel)
+        keys.update(_note_reread_fp_walk_keys(_note_reread_about(scan, rel), base["raw"]))
     oids = list(dict.fromkeys(o for k in sorted(keys) for e in base["raw"].get(k, ()) for o in _note_reread_fp_oids(e)))
     t, got, why = _git_timeout(base["dl"]), [], None
     if oids:
@@ -78665,7 +78682,7 @@ def _note_reread_fp_diff_batch(scan, base, path):
             oids = _note_reread_fp_oids(e)
             return e["status"] != "T" and all(o in sizes and sizes[o] <= _NOTE_REREAD_FP_MAX for o in oids)
         base["diff_order"] = list(dict.fromkeys(e["path"] for rel in scan["cands"]
-                                                for k in _note_reread_fp_walk_keys(_note_reread_about(scan, rel))
+                                                for k in _note_reread_fp_walk_keys(_note_reread_about(scan, rel), base["raw"])
                                                 for e in base["raw"].get(k, ()) if wanted(e)))
         base["diff_cost"] = {e["path"]: sum(sizes.get(o, 0) for o in _note_reread_fp_oids(e))
                              for ents in base["raw"].values() for e in ents}
@@ -78782,9 +78799,15 @@ _NOTE_REREAD_FP_PREFETCH_MAX = 1024 * 1024         # 頂端內容一次批次讀
 _NOTE_REREAD_FP_PREFETCH_TOTAL = 64 * 1024 * 1024
 
 
-def _note_reread_fp_walk_keys(about):
-    """算一篇 v2 指紋時依序走的 about_code 鍵(_note_reread_contrast_fp_v2 與批次讀的順序共用這一支)。"""
-    return sorted({k for k in (_nodehome_key(v) for v in about) if k})
+def _note_reread_fp_walk_keys(about, raw):
+    """算一篇 v2 指紋時依序走的 about_code 鍵(_note_reread_contrast_fp_v2、查大小與批次讀的順序共用這一支)。raw 是這條分支改過的檔的清單。
+    列了測試入口時,分檔只認清單裡的:沒改的分檔不寫進指紋,不然主線多一支測試檔,別條分支的紀錄就作廢;
+    清單裡的一律算,分支刪掉、兩邊的樹都已經沒有的也在內。"""
+    keys = {k for k in (_nodehome_key(v) for v in about) if k}
+    if _SUITE_ENTRY_REL in keys:
+        parts = {k for k in (*keys, *raw) if k.startswith(_SUITE_PARTS_REL + "/")}
+        keys = (keys - parts) | (parts & set(raw))
+    return sorted(keys)
 
 
 def _note_reread_fp_prefetch(scan, base, start):
@@ -78799,7 +78822,7 @@ def _note_reread_fp_prefetch(scan, base, start):
     sizes = base.get("sizes") or {}
     if base.get("blob_order") is None:
         base["blob_order"] = list(dict.fromkeys(e["noid"] for rel in scan["cands"]
-                                                for k in _note_reread_fp_walk_keys(_note_reread_about(scan, rel))
+                                                for k in _note_reread_fp_walk_keys(_note_reread_about(scan, rel), base["raw"])
                                                 for e in base["raw"].get(k, ())
                                                 if e["nmode"] != "160000" and not _NOTE_REREAD_FP_ZERO.fullmatch(e["noid"])))
     order = base["blob_order"]
@@ -78973,7 +78996,7 @@ def _note_reread_contrast_fp_v2(scan, note_full, about, deadline=None):
     base = _note_reread_fp_base(scan, deadline)
     if base["why"]:
         return None, base["why"], [], []
-    keys = _note_reread_fp_walk_keys(about)   # 批次讀照同一個順序讀(_note_reread_fp_prefetch)
+    keys = _note_reread_fp_walk_keys(about, base["raw"])   # 批次讀照同一個順序讀(_note_reread_fp_prefetch)
     parts = [nfc(note_full), f"範本版本 {_NOTE_REREAD_PROMPT_VERSION}", "指紋算法 v2"]
     files, hit = [], []
     for k in keys:
@@ -78998,12 +79021,16 @@ def _note_reread_contrast_fp_v2(scan, note_full, about, deadline=None):
 
 
 def _note_reread_about(scan, rel, sides=("tside",)):
-    """那篇在指定那幾邊的 about_code(經 _nodehome_key 正規化、NFC)。讀不出的那一邊當空的。"""
+    """那篇在指定那幾邊的 about_code(經 _nodehome_key 正規化、NFC)。讀不出的那一邊當空的。
+    列了測試入口的連分檔一起算(兩邊的樹都看,刪掉的分檔也算):不然分檔再改,對照指紋不變、舊紀錄照算數。
+    v2 指紋再從裡面只留這條分支改過的分檔(_note_reread_fp_walk_keys)。"""
     out = set()
     for s in sides:
         n = scan[s].notes.get(rel)
         if n:
             out |= {k for k in (_nodehome_key(v) for v in n["about"]) if k}
+    if _SUITE_ENTRY_REL in out:
+        out |= {p for s in ("tside", "bside") for p in scan[s].all_paths if p.startswith(_SUITE_PARTS_REL + "/")}
     return out
 
 
@@ -85224,7 +85251,7 @@ def _drift_m1_corpus(run, tf, tl):
 
 def _drift_m1_homes(run, envs, coded):
     """家(照參考實作 homes_any):起點樹或終點樹任一邊的 about_code 列了這次改到的任何一支程式檔的筆記。"""
-    paths = {c[1] for c in coded}
+    paths = {k for c in coded for k in _suite_home_keys(c[1])}
     out = set()
     for env in envs:
         for rel, n in env.notes.items():
@@ -89486,7 +89513,7 @@ def _residual_tier_hits(repo_root, diff_range, names=None):
         if whole or bguard or hguard:
             out["files_unknown"] = True
     else:
-        hits = sorted(f for f in names if _posix_norm(f) in whole)
+        hits = sorted(f for f in names if _posix_norm(f) in whole or not whole.isdisjoint(_suite_home_keys(f)))
         if hits:
             out["files"] = hits
         bnotes, bwhy = _residual_index_notes(bents)
@@ -89708,8 +89735,8 @@ def _affected_test_keys(repo_root, diff_range, code_files, dirs=False):
         if k and k not in keys and _KEY_OK_RE.fullmatch(k):
             keys.append(k)
     for f in code_files:
-        b = f.rsplit("/", 1)[-1]
-        _add(b.rsplit(".", 1)[0] if "." in b.lstrip(".") else b)
+        for b in (x.rsplit("/", 1)[-1] for x in (f, *_suite_home_keys(f)[1:])):   # 改到測試分檔,連入口的檔名一起給
+            _add(b.rsplit(".", 1)[0] if "." in b.lstrip(".") else b)
         for k in _key_dirs(f) if dirs else ():
             _add(k)
     for m in re.finditer(r"^(?:@@.*@@\s*|[+-])(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)", d.stdout, re.M):
@@ -92645,8 +92672,8 @@ def _impact_reverse_lookup(rel_code_path, env, repo_root):
         rp = os.path.relpath(rp, str(repo_root))
 
     # R2:裸檔名比對的前置——目標檔 basename 在 tracked 母體唯一才啟用
-    base_ok = False
-    base = Path(rp).name
+    rps = {rp, *_suite_home_keys(rp)}      # 測試分檔連入口一起找
+    base_ok, bases = set(), {Path(x).name for x in rps}
     if int(_impact_knob("LUMOS_IMPACT_BASENAME_MATCH", 1)):   # 2026-08-07 考卷轉正預設 1(knob=0 留逃生)
         key = str(repo_root)
         counts = _BASENAME_COUNTS_CACHE.get(key)
@@ -92656,26 +92683,27 @@ def _impact_reverse_lookup(rel_code_path, env, repo_root):
                 b = Path(ln).name
                 counts[b] = counts.get(b, 0) + 1
             _BASENAME_COUNTS_CACHE[key] = counts
-        base_ok = counts.get(base, 0) == 1
+        base_ok = {b for b in bases if counts.get(b, 0) == 1}
 
     hits = []
-    for node_rel, note in env.notes.items():
-        # 重讀盤:Note 不存 body,直接讀原始 .md 文字
-        md_path = env.vault / node_rel
-        try:
-            text = md_path.read_text(encoding="utf-8-sig", errors="replace")
-        except OSError:
-            continue
-        claims, _n_missing, _n_oor, _n_ok = _refcheck_scan(text, repo_root)
+    seen = env._code_refs.setdefault(str(repo_root), {})
+    for node_rel in env.notes:
+        # 一篇筆記提到哪些檔,跟這次問哪支檔無關:同一個 env 只掃一次,--diff 改到 N 支檔不必把全部筆記掃 N 遍
+        got = seen.get(node_rel)
+        if got is None:
+            # 重讀盤:Note 不存 body,直接讀原始 .md 文字
+            try:
+                text = (env.vault / node_rel).read_text(encoding="utf-8-sig", errors="replace")
+            except OSError:
+                continue
+            # 第二格是第二條抽取路:裸 token(無 /)——與 _refcheck_scan 同一支抽取(_node_code_ref_tokens)
+            got = seen[node_rel] = (frozenset(c["token"] for c in _refcheck_scan(text, repo_root)[0]),
+                                    frozenset(_node_code_ref_tokens(text, set())[1]))
         hit = None
-        for claim in claims:
-            if claim["token"] == rp:
-                hit = "body-inline-code"   # 完整路徑優先
-                break
-        if hit is None and base_ok:
-            # 第二條抽取路:裸 token(無 /)——與 _refcheck_scan 同一支抽取(_node_code_ref_tokens)
-            if base in _node_code_ref_tokens(text, set())[1]:
-                hit = "basename-match"
+        if rps & got[0]:
+            hit = "body-inline-code"   # 完整路徑優先
+        elif base_ok & got[1]:
+            hit = "basename-match"
         if hit:
             hits.append((node_rel, hit))   # 同一節點只算一次
     return hits
@@ -93006,7 +93034,8 @@ def _impact_home_pool(env, rel_file):
     家對照表有行程內快取,兩邊各自數會在快取比圖譜舊時一邊當大檔一邊不當(代碼審 code-CSharp問題單提示批 r1 a1)。"""
     if not int(_impact_knob("LUMOS_IMPACT_HOME", 1)):
         return [], False
-    mine = _impact_home_map(env)[0].get(_nodehome_key(rel_file), [])
+    homes = _impact_home_map(env)[0]
+    mine = list(dict.fromkeys(h for k in _suite_home_keys(rel_file) for h in homes.get(k, [])))
     big = len(mine) >= _impact_about_max()
     return [n for n in mine if env.notes.get(n) is not None], big
 
@@ -93022,14 +93051,14 @@ def _impact_confirmed_homes(env, rel_file, repo_root):
         return [], big
     all_paths = _impact_repo_files(repo_root)
     tops = _nodehome_top_dirs(all_paths)
-    target = _nodehome_key(rel_file)
+    targets = _suite_home_keys(rel_file)
     out = []
     for node in mine:
         try:
             text = (env.vault / node).read_text(encoding="utf-8-sig")
         except OSError:
             continue
-        if _home_confirmed(text, target, tops, all_paths):
+        if any(_home_confirmed(text, t, tops, all_paths) for t in targets):
             out.append(node)
     return out, big
 
@@ -93053,7 +93082,7 @@ def _impact_print_unconfirmed_homes(env, rel_file, repo_root):
     print(f"── 只在開頭欄位登記、正文沒寫路徑的家 ({len(loose)},不推) ──")
     for n in loose:
         print(f"  {_kill_esc(n)}")
-    print(f"  要它被推:在那篇的摘要或正文用反引號寫一次 `{_kill_esc(_nodehome_key(rel_file))}`(推筆記只認寫出來的家)")
+    print(f"  要它被推:在那篇的摘要或正文用反引號寫一次 `{_kill_esc(_suite_home_keys(rel_file)[-1])}`(推筆記只認寫出來的家)")
 
 
 def _impact_mark_home(env, results, lane_raw, rel_file, repo_root):
@@ -93106,16 +93135,16 @@ def _impact_mark_about(env, results, rel_file):
     if int(_impact_knob("LUMOS_IMPACT_ABOUT", 1)) == 0:
         return
     _norm = _posix_norm   # 跟寫入側同一個路徑正規化(r3 整合席:原本只剝開頭的 ./,不解 ..)
-    target = _norm(rel_file)
+    targets = {_norm(k) for k in (rel_file, *_suite_home_keys(rel_file))}
     counts = _impact_about_counts(env)
-    if counts.get(target, 0) >= _impact_about_max():
+    if sum(counts.get(t, 0) for t in targets) >= _impact_about_max():
         return
     for r in results:
         n = env.notes.get(r["node"])
         if n is None:
             continue
         vals = [_norm(x) for x in as_list(n.fields.get("about_code"))]
-        if target not in vals:
+        if targets.isdisjoint(vals):
             continue
         expired, _nh, _sh = about_code_expired(env.vault, r["node"], n.fields.get("about_code_stamp"))
         if expired:
@@ -93178,6 +93207,7 @@ def _match_incident_triggers(file_rel, file_content, env):
     from pathlib import PurePath
 
     results = []
+    rels = list(dict.fromkeys((file_rel, *_suite_home_keys(file_rel))))      # 測試分檔連入口一起比路徑
     for node_rel, note in env.notes.items():
         triggers = as_list(note.fields.get("pitfall_when"))
         if not triggers:
@@ -93188,12 +93218,12 @@ def _match_incident_triggers(file_rel, file_content, env):
                 # PurePath.match 支援 ** 遞迴匹配(Python 3.12+);
                 # 對舊版用 fnmatch.fnmatch 作後備以支援基本 * 通配。
                 try:
-                    hit = PurePath(file_rel).match(pat)
+                    hit = any(PurePath(f).match(pat) for f in rels)
                 except Exception:
                     hit = False
                 if not hit:
                     # fnmatch 後備:支援 **/*Repository*.py 型 pattern
-                    hit = fnmatch.fnmatch(file_rel, pat)
+                    hit = any(fnmatch.fnmatch(f, pat) for f in rels)
                 if hit:
                     results.append({"node": node_rel, "matched_by": trigger})
                     break  # 同節點只計一次

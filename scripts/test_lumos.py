@@ -33127,6 +33127,326 @@ def t_impact_reverse_lookup():
           "Systems/C.md" not in hits_abs, f"hits_abs={hits_abs}")
 
 
+def t_impact_reverse_lookup_scans_notes_once():
+    """[Projects/拆測試總檔_計劃 推送前挑測試不能明顯變慢] 同一個 env 問很多支檔,每篇筆記只掃一次;
+    問的先後不影響答案(完整路徑、裸檔名、沒人提到、另一個 repo 根各一)。
+    出身:2026-12-25 測試總檔拆成 142 個分檔那次,改到幾支檔就把全部筆記掃幾遍,推送前十五分鐘還沒算完。
+    翻紅釘:拿掉「掃過就記住」→ 次數那條紅;記住時不分 repo 根 → 另一個根那條紅。"""
+    import tempfile as _tf
+    from pathlib import Path as _P
+    m = _load_lumos_inproc()
+    d = _P(_tf.mkdtemp())
+    for r in ("one", "two"):
+        (d / r / "src").mkdir(parents=True)
+        for f in ("a.py", "bb.py", "c.py"):
+            (d / r / "src" / f).write_text("x = 1\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(d / "one")], check=True)
+    subprocess.run(["git", "-C", str(d / "one"), "add", "-A"], check=True)
+    v = d / "one" / "docs" / "p-knowledge"
+    (v / "Systems").mkdir(parents=True)
+    for n, body in (("A", "看 `src/a.py`。"), ("B", "看 `bb.py`。"), ("C", "沒提到檔。")):
+        (v / "Systems" / f"{n}.md").write_text(f"---\ntype: system\nstatus: done\n---\n# {n}\n{body}\n", encoding="utf-8")
+    env, calls, real = m.Env(v), [], m._refcheck_scan
+    m._refcheck_scan = lambda text, root: (calls.append(str(root)), real(text, root))[1]
+    try:
+        got = {f: m._impact_reverse_lookup(f, env, d / "one") for f in ("src/c.py", "src/bb.py", "src/a.py")}
+        check("反向查詢:完整路徑、裸檔名、沒人提到,各答各的",
+              got == {"src/c.py": [], "src/bb.py": [("Systems/B.md", "basename-match")], "src/a.py": [("Systems/A.md", "body-inline-code")]}, str(got))
+        check("反向查詢:問 3 支檔,3 篇筆記各只掃一次", len(calls) == 3, str(len(calls)))
+        (d / "two" / "src" / "a.py").unlink()
+        (d / "two" / "src").rename(d / "two" / "lib")
+        other = m._impact_reverse_lookup("src/a.py", env, d / "two")
+        check("反向查詢:換一個 repo 根要重掃,不拿別的根記住的答案", other == [] and len(calls) == 6, f"{other} {len(calls)}")
+    finally:
+        m._refcheck_scan = real
+
+
+
+def t_rank_score_many_query_words():
+    """[Projects/拆測試總檔_計劃 推送前不能明顯變慢] 查詢上千詞、筆記十萬詞時計分照樣很快,命中的詞與分數不受大小影響。
+    出身:2026-12-25 推送前的波及計算,改動大時逐詞在清單裡從頭找,一次改 8 支檔就要多花半分鐘以上。
+    翻紅釘:「詞在不在查詢裡」改回拿清單找 → 時間那條紅(十億次比較,本機約 8 秒;用集合不到 1 秒)。"""
+    import time as _t
+    m = _load_lumos_inproc()
+    env, _repo = make_fixture_vault({"Systems/A.md": "---\ntype: system\nstatus: done\n---\n" + " ".join(f"zz{chr(97 + i % 26)}{'x' * (i % 7)}q" for i in range(100000)) + " needle\n",
+                                     "Systems/B.md": "---\ntype: system\nstatus: done\n---\nneedle needle\n"})
+    query = " ".join(f"w{'abcdefghij'[i % 10]}{'klmnopqrst'[i // 10 % 10]}{'uvwxyzabcd'[i // 100 % 10]}{'efghijklmn'[i // 1000]}" for i in range(10000)) + " needle"
+    t0 = _t.monotonic()
+    got = m._rank_score_candidates(env, query, ["Systems/A.md", "Systems/B.md"])
+    took = _t.monotonic() - t0
+    check("大查詢計分:兩篇都只命中 needle,短的那篇分數高", [(r, h) for r, _s, h in got] == [("Systems/B.md", ["needle"]), ("Systems/A.md", ["needle"])], str(got))
+    check("大查詢計分:四秒內算完", took < 4, f"{took:.1f} 秒")
+
+
+def t_suite_part_homes_follow_entry():
+    """[Projects/拆測試總檔_計劃 防竄改不可下降] 改到測試分檔,查得到的筆記要跟改入口一樣:筆記的 about_code 與正文只寫入口。
+    出身:代碼審 code-機械搬移測試總檔 r1 正確性席——搬移後改分檔,必看筆記 24 篇變 0、推送前合約測試 59 支變 0,沒有任何東西紅。
+    翻紅釘:_suite_home_keys 不加入口 → 前五條紅;連不相干的資料夾也算分檔 → 最後兩條紅。"""
+    m = _load_lumos_inproc()
+    entry, part, other = "scripts/test_lumos.py", "scripts/lumos_tests/test_001_a.py", "scripts/lumos_tests_old/test_001_a.py"
+    root = _nh_repo(None)
+    for f in (entry, part, other):
+        _nh_file(root, f, "\n".join(f"x{i} = {i}" for i in range(9)) + "\n")
+    _nh_node(root, "H", about=[entry], body=f"看 `{entry}`。")
+    _nh_node(root, "N", about=[], body="沒提到檔。")
+    vrel = next(q for q in (root / "docs").iterdir() if q.is_dir()).relative_to(root).as_posix()
+    (root / vrel / "Projects").mkdir(parents=True, exist_ok=True)
+    (root / vrel / "Projects" / "甲_計劃.md").write_text(
+        "---\ntype: project\nstatus: doing\nlands_in:\n  - Systems/H\n---\n# 甲_計劃\n", encoding="utf-8")
+    _nh_commit(root, "init")
+    env = m.Env(root / vrel)
+    got = {f: ([n for n, _h in m._impact_reverse_lookup(f, env, root)], m._impact_confirmed_homes(env, f, root)[0]) for f in (entry, part, other)}
+    check("分檔:正文提到入口的筆記與確認過的家都查得到,跟問入口一樣", got[part] == got[entry] == (["Systems/H.md"], ["Systems/H.md"]), str(got))
+    plans = {f: m._spec_gate_push_candidates(env, root, vrel, [f]) for f in (entry, part, other)}
+    check("分檔:推送前規格閘照樣找到落點是那個家的計劃", plans[part] == plans[entry] == {"Projects/甲_計劃.md"}, str(plans))
+    check("分檔:合約節點管的是入口,改分檔算碰到", bool(m._guard_touched_hits([entry], [part])[0]), "")
+    coded = lambda f: m._drift_m1_homes(None, [env], [("M", f, "py")])
+    check("分檔:舊句檢查認得家", coded(part) == coded(entry) == {"Systems/H.md"}, f"{coded(part)} {coded(entry)}")
+    base = _na_head(root)
+    for f in (part, f"{vrel}/Systems/H.md"):
+        _rr_touch(root, f)
+    _nh_commit(root, "part")
+    fp1 = m._note_reread_fps(m._note_reread_scan(root, base, _na_head(root), vrel))
+    _rr_touch(root, part, "y = 1")
+    _nh_commit(root, "part again")
+    fp2 = m._note_reread_fps(m._note_reread_scan(root, base, _na_head(root), vrel))
+    check("分檔:回頭重讀列得出家,分檔再改一次對照指紋就變(舊紀錄不能照算數)",
+          list(fp1) == list(fp2) == ["Systems/H.md"] and fp1 != fp2, f"{fp1} {fp2}")
+    check("名字相近的別的資料夾不算分檔", got[other] == ([], []) and plans[other] == set(), f"{got[other]} {plans[other]}")
+    check("名字相近的別的資料夾:合約節點與舊句檢查也不算", not m._guard_touched_hits([entry], [other])[0] and coded(other) == set(), "")
+
+
+def t_suite_part_other_lookups_follow_entry():
+    """[Projects/拆測試總檔_計劃 防竄改不可下降] 不經過家對照表的幾處也要認得分檔:殘留索引升高風險、事故的路徑觸發、關掉家入口時的加分、
+    推送前挑測試的關鍵字、家沒寫路徑時的提示。出身:代碼審 code-機械搬移測試總檔 r2 邊界席 F2、正確性席 F1 與 F2、架構對齊席 F1、資安席 F1。
+    翻紅釘:每一處各自改回只比改到的檔自己 → 各自那一條紅;加分那處兩邊改用不同的正規化 → 「組字拆開」那條紅。"""
+    print("t_suite_part_other_lookups_follow_entry")
+    import contextlib
+    import io
+    import json as _j
+    import re
+    import types
+    import unicodedata as _u
+    from unittest.mock import patch
+    m = _load_lumos_inproc()
+    entry, part, other = "scripts/test_lumos.py", "scripts/lumos_tests/test_001_a.py", "scripts/lumos_tests_old/test_001_a.py"
+    nfd = _u.normalize("NFD", "src/café.py")
+    root = _nh_repo(None)
+    for f in (entry, part, other):
+        _nh_file(root, f, "x = 1\n")
+    ent = {"node": "Systems/H", "fp": "x", "residuals": [], "about_code": [entry], "test_files": []}
+    _nh_file(root, "governance/residual-index.json", _j.dumps({"version": 1, "entries": [ent]}))
+    _nh_commit(root, "init")
+    base = _na_head(root)
+    hits = {}
+    for f in (entry, part, other):
+        _nh_git(root, "checkout", "-q", "--detach", base)
+        _rr_touch(root, f, "y = 2")
+        _nh_commit(root, f)
+        hits[f] = m._residual_tier_hits(root, f"{base}..HEAD").get("files")
+    check("分檔:殘留索引守的是入口,改分檔照樣升高風險;名字相近的不算", hits == {entry: [entry], part: [part], other: None}, str(hits))
+    env = types.SimpleNamespace(notes={"Issues/X.md": types.SimpleNamespace(fields={"pitfall_when": [f"glob:{entry}"]})})
+    trig = {f: [r["node"] for r in m._match_incident_triggers(f, "", env)] for f in (entry, part, other)}
+    check("分檔:事故寫入口當路徑觸發,改分檔也推;名字相近的不推", trig == {entry: ["Issues/X.md"], part: ["Issues/X.md"], other: []}, str(trig))
+    keys = {f: m._affected_test_keys(root, f"{base}..{base}", [f]) for f in (entry, part, other)}
+    check("分檔:推送前挑測試的關鍵字連入口的檔名一起給,自己的也留", keys == {entry: ["test_lumos"], part: ["test_001_a", "test_lumos"], other: ["test_001_a"]}, str(keys))
+    fields = lambda v: types.SimpleNamespace(fields={"about_code": [v], "about_code_stamp": "x"})
+    marked = {}
+    for tag, val, ask in (("entry", entry, entry), ("part", entry, part), ("other", entry, other), ("nfd", nfd, nfd)):
+        rows = [{"node": "Systems/H.md"}]
+        with patch.object(m, "about_code_expired", lambda *_a: (False, None, None)):
+            m._impact_mark_about(types.SimpleNamespace(vault=root / tag, notes={"Systems/H.md": fields(val)}), rows, ask)
+        marked[tag] = bool(rows[0].get("about_hit"))
+    check("分檔:關掉家入口時的加分也認;組字拆開的檔名兩邊寫一樣仍比得到", marked == {"entry": True, "part": True, "other": False, "nfd": True}, str(marked))
+    said = {}
+    for f in (entry, part, other):
+        buf = io.StringIO()
+        with patch.object(m, "_impact_unconfirmed_homes", lambda *_a: ["Systems/H.md"]), contextlib.redirect_stdout(buf):
+            m._impact_print_unconfirmed_homes(None, f, root)
+        said[f] = re.findall(r"寫一次 `([^`]*)`", buf.getvalue())
+    check("分檔:家沒寫路徑時,提示要寫的是入口(分檔寫進去也沒人認)", said == {entry: [entry], part: [entry], other: [other]}, str(said))
+
+
+def t_suite_part_note_route():
+    """[Projects/拆測試總檔_計劃 防竄改不可下降] 改了程式、改了測試、把教訓寫進測試總檔的家:測試在分檔時,提交前與推送前都要跟改入口一樣放行;
+    名字相近的別的資料夾照擋。出身:代碼審 code-機械搬移測試總檔 r3 正確性席(major):拆檔後照規矩寫回會被擋,救法還教人把分檔逐支登記。
+    翻紅釘:_nodehome_staged_route_tests 或判定那層不補入口 → 提交前那條紅;_nodehome_group_route_tests 不補 → 推送前那條紅。"""
+    print("t_suite_part_note_route")
+    entry, part, other = "scripts/test_lumos.py", "scripts/lumos_tests/test_001_a.py", "scripts/lumos_tests_old/test_001_a.py"
+    got = {}
+    for tag, f, gone in (("entry", entry, False), ("part", part, False), ("part-del", part, True), ("other", other, False)):
+        root = _nh_repo(None)
+        for q in ("src/a.py", entry, part, other):
+            _nh_file(root, q)
+        _nh_node(root, "A", about=["src/a.py"], body="實作在 `src/a.py`。")
+        _nh_node(root, "T", about=[entry], body=f"測試在 `{entry}`。")
+        _nh_commit(root, "init")
+        _rr_touch(root, "src/a.py", "y = 2")
+        if gone:
+            (root / f).unlink()
+        else:
+            _rr_touch(root, f, "y = 2")
+        _rr_touch(root, _rr_note("T"), "這次學到的教訓。")
+        _nh_git(root, "add", "-A")
+        staged = _nh_check(root)
+        _nh_commit(root, "change")
+        pushed = _nh_check(root, "--diff", "HEAD~1..HEAD")
+        got[tag] = (staged[0], pushed[0])
+    check("提交前:改分檔(含刪掉)、寫進入口的家照樣放行,跟改入口一樣;名字相近的照擋",
+          {k: v[0] for k, v in got.items()} == {"entry": 0, "part": 0, "part-del": 0, "other": 1}, str(got))
+    check("推送前:同上", {k: v[1] for k, v in got.items()} == {"entry": 0, "part": 0, "part-del": 0, "other": 1}, str(got))
+
+
+# 主程式每一支碰到「筆記管哪支檔」的函式:(碰到幾處, 走測試分檔的對應幾處),照「為什麼這樣就夠」分組。t_suite_part_lookup_inventory 逐支核對,
+# 任何一支多一處、少一處都要回來看那一處認不認得測試分檔,看過才改數字。
+_SUITE_LOOKUP_KNOWN = {
+    "自己走測試分檔的對應": {
+        "_spec_gate_push_candidates": (1, 1), "_guard_touched_hits": (1, 1), "_suite_home_keys": (1, 1),
+        "_nodehome_staged_route_tests": (12, 1), "_nodehome_group_route_tests": (1, 1), "_nodehome_evaluate": (5, 1),
+        "_note_reread_scan": (10, 1), "_note_reread_fp_walk_keys": (1, 1), "_note_reread_about": (2, 1), "_residual_tier_hits": (2, 1),
+        "_impact_home_pool": (1, 1), "_impact_mark_about": (1, 1), "_match_incident_triggers": (1, 1),
+        "_drift_m1_homes": (1, 1),
+    },
+    "只讀筆記自己的欄位,不拿改到的檔去比": {
+        "run_doctor": (1, 0), "_nl_rule_about_code": (1, 0), "cmd_guard_scaffold": (1, 0), "cmd_about_code_restamp": (1, 0),
+        "cmd_about_code_revert": (2, 0), "_nodehome_landing_existing": (1, 0), "_impact_about_counts": (1, 0),
+        "_lens_residual_new_lines": (2, 0), "_nodehome_render_build": (1, 0),
+    },
+    "只把欄位交出去,比對在別支做、那支有走對應(_guard_touched_hits、_residual_tier_hits、_drift_m1_homes)": {
+        "_drift_m1_about": (1, 0), "_guard_touches": (1, 0), "_residual_index_entries": (2, 0), "_residual_index_view": (1, 0),
+    },
+    "殘留索引自己跟自己比,兩邊都是筆記寫的原樣": {
+        "_residual_index_row_key": (1, 0), "_residual_index_mismatch": (1, 0),
+    },
+    "資安證據:測試檔由證據的 test_sources 逐支列,故障只比被改壞的實作檔,不靠家節點認測試分檔": {
+        "_secev_stage_ctx": (3, 0), "_secev_tq_relevance": (1, 0), "_secev_bindings_problems": (1, 0), "_secev_judge_item": (1, 0),
+        "_secev_node_items": (1, 0), "_secev_control_items": (1, 0),
+    },
+    "欄位名清單,或照人給的那一個值增刪欄位": {
+        "模組層:_KNOWN_FRONTMATTER_KEYS": (2, 0), "模組層:LIST_KEYS": (2, 0), "_cmd_append_locked": (2, 0), "_cmd_remove_locked": (2, 0),
+        "cmd_new": (1, 0),
+    },
+    "建對照表或做路徑正規化的底層,由呼叫端決定要查哪些鍵": {
+        "_nodehome_parse_note": (2, 0), "_home_map_from_notes": (1, 0), "_nodehome_homes": (2, 0), "_nodehome_worktree_homes": (3, 0),
+        "_impact_home_map": (4, 0), "_nodehome_mark_note_content": (3, 0), "cmd_home_check": (1, 0), "_note_reread_fp_parse_raw": (1, 0),
+        "_note_reread_contrast_fp": (1, 0),
+    },
+    "拿到的清單已經把分檔展開好了(_note_reread_about)": {
+        "_note_reread_given": (2, 0),
+    },
+    "只看需要有家的程式檔或正式碼,測試檔本來就排除": {
+        "_nodehome_ledger": (3, 0), "_sc_diffusion": (2, 0), "_secgap_registry": (2, 0), "_secgap_diff": (1, 0),
+    },
+    "只服務 Kotlin 或 C# 的檔": {
+        "_kt_bj_specs": (2, 0), "_home_systems": (1, 0), "_choice_test_order": (2, 0), "_choice_scope_route2": (2, 0),
+        "_choice_layer_src_homes": (2, 0), "_situation_rule_cands_scope": (2, 0),
+    },
+    "只看事故的內容觸發,不比路徑": {
+        "_pitfall_scan_known": (1, 0),
+    },
+    "欄位剛好同名,跟筆記無關": {
+        "_cd_run": (1, 0), "_cd_settings": (1, 0), "_so_own_words": (3, 0),
+    },
+}
+_SUITE_LOOKUP_FIELDS = {"about_code", "about", "own", "pitfall_when", "homes_t", "homes_b"}
+_SUITE_LOOKUP_NAMES = {"homes_t", "homes_b", "home_about", "_impact_home_map", "_nodehome_homes", "_home_map_from_notes", "_nodehome_key",
+                       "_nodehome_worktree_homes", "_residual_index_view", "_home_systems", "_drift_m1_about"}
+_SUITE_LOOKUP_USES = {"_suite_home_keys", "_suite_with_entry", "_SUITE_ENTRY_REL"}
+
+
+def _suite_lookup_scan(src):
+    """主程式原文 → {函式名: (碰到「筆記管哪支檔」幾處, 走測試分檔的對應幾處)},只列有碰到的。
+    看語法樹不看文字:欄位名怎麼取(get 帶不帶預設值、下標)都算,註解與說明文字不算;類別的方法記成「類別.方法」,模組層敘述記成「模組層:名字」。"""
+    import ast
+    units = []
+    for n in ast.parse(src).body:
+        if isinstance(n, ast.ClassDef):
+            units += [(f"{n.name}.{getattr(x, 'name', '本體')}", x) for x in n.body]
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            units.append((n.name, n))
+        else:
+            units.append(("模組層:" + ",".join(ast.unparse(t) for t in getattr(n, "targets", [])), n))
+    out = {}
+    for name, n in units:
+        docs, hits, uses = set(), 0, 0
+        for x in ast.walk(n):
+            if isinstance(x, ast.Expr) and isinstance(x.value, ast.Constant):
+                docs.add(id(x.value))
+            elif isinstance(x, ast.Constant):
+                hits += isinstance(x.value, str) and x.value in _SUITE_LOOKUP_FIELDS and id(x) not in docs
+            elif isinstance(x, (ast.Name, ast.Attribute)):
+                k = x.id if isinstance(x, ast.Name) else x.attr
+                hits += k in _SUITE_LOOKUP_NAMES
+                uses += k in _SUITE_LOOKUP_USES
+        if hits:
+            h, u = out.get(name, (0, 0))
+            out[name] = (h + hits, u + uses)
+    return out
+
+
+def t_suite_part_lookup_inventory():
+    """[Projects/拆測試總檔_計劃 防竄改不可下降] 總盤點:主程式每一支碰到「筆記管哪支檔」的函式,都登記過碰到幾處、走測試分檔的對應幾處。
+    出身:代碼審 code-機械搬移測試總檔連三輪都找到「某一處不認得分檔」,逐處補永遠差一處;第四輪兩席指出第一版只比文字、例外整支放行,平常寫法就繞得過。
+    守不到的:欄位名是拼出來的、或包成還沒列名的函式再拿去比的;同一支裡一加一減剛好抵銷的;登記時人看錯的(那要各自的行為測試)。
+    翻紅釘:任何一支多一處比對、拿掉一處對應、新寫一支沒登記 → 第一條紅;同一個名字登記在兩組 → 第二條紅;掃描認不出 → 第三條紅。"""
+    print("t_suite_part_lookup_inventory")
+    got = _suite_lookup_scan(Path(GRAPHCTL).read_text(encoding="utf-8"))
+    rows = [r for names in _SUITE_LOOKUP_KNOWN.values() for r in names.items()]
+    known = dict(rows)
+    diff = {n: f"登記 {known.get(n)} 現在 {got.get(n)}" for n in sorted(set(got) | set(known)) if got.get(n) != known.get(n)}
+    check("每支碰到「筆記管哪支檔」的函式,處數都跟 _SUITE_LOOKUP_KNOWN 登記的一樣", not diff,
+          f"{diff}——看那一處:拿改到的檔去比就用 _suite_home_keys 或 _suite_with_entry,不用比就歸到寫明理由的那一組,再改數字(碰到幾處, 走對應幾處)")
+    walk = _SUITE_LOOKUP_KNOWN["自己走測試分檔的對應"]
+    check("沒有重複登記;走對應那組真的都有走", len(rows) == len(known) and all(u for _h, u in walk.values()), str(walk))
+    probe = _suite_lookup_scan(
+        'def plain(n):\n    """說明 about_code _suite_home_keys"""\n    return n.fields.get("about_code")\n\n\n'
+        'def default(n):\n    # 註解裡的 _suite_home_keys(f) 不算\n    return n.fields.get("about_code", []) or n["about"]\n\n\n'
+        'def half(f, n):\n    return f in n["about"] or _nodehome_key(f) in _suite_home_keys(f)\n\n\n'
+        'def doc():\n    """about_code"""\n\n\nclass C:\n    def m(self, ctx):\n        return ctx.home_about(1)\n\n\nKEYS = ("about_code",)\n')
+    check("掃描認得出:帶預設值、下標、類別方法、模組層都算;註解與說明不算;走對應的處數分開數",
+          probe == {"plain": (1, 0), "default": (2, 0), "half": (2, 1), "C.m": (1, 0), "模組層:KEYS": (1, 0)}, str(probe))
+
+
+def t_reread_fp_suite_parts_only_own_changes():
+    """[Projects/回頭重讀指紋不因主線前進失效_計劃、Projects/拆測試總檔_計劃] 家列了測試入口時,指紋只認這條分支自己改過的分檔:
+    主線多一支、刪一支、改一支不相干的分檔 → 指紋不變、仍是新算法;分支自己再改分檔 → 指紋變;分支刪掉的分檔,範圍起點換了也照算。
+    出身:代碼審 code-機械搬移測試總檔 r2 邊界席、資源席(major):上一輪把樹裡全部分檔都寫進指紋,主線多一支測試檔,別條分支的紀錄就作廢。
+    翻紅釘:_note_reread_fp_walk_keys 不拿掉沒改的分檔 → 前三條紅;不補清單裡的分檔、或查大小那處改回只看樹裡的 → 「刪掉的分檔」那條紅。"""
+    print("t_reread_fp_suite_parts_only_own_changes")
+    m = _load_lumos_inproc()
+    d = "scripts/lumos_tests"
+
+    def setup(r):
+        for f in ("scripts/test_lumos.py", f"{d}/test_001_a.py", f"{d}/test_002_b.py", f"{d}/test_003_c.py", f"{d}/test_004_d.py"):
+            _nh_file(r, f, "\n".join(f"x{i} = {i}" for i in range(9)) + f"\n# {f}\n")     # 每支內容都不同:相同的話 git 只存一份,漏查其中一支的大小看不出來
+        _nh_node(r, "A", about=["scripts/test_lumos.py"], body="A 的第一行")
+
+    def fp(start=None):
+        scan = m._note_reread_scan(root, start or _nh_git(root, "rev-parse", "origin/main").stdout.strip(), _na_head(root), vrel)
+        return m._note_reread_fp_info(scan, "Systems/A.md")
+    root, _base = _rfp_repo(setup)
+    vrel = next(q for q in (root / "docs").iterdir() if q.is_dir()).relative_to(root).as_posix()
+    _rfp_line(root, f"{d}/test_001_a.py", 5, "x4 = 40")
+    (root / d / "test_004_d.py").unlink()
+    _rr_touch(root, _rr_note("A"), "A 追加")
+    _nh_commit(root, "feat")
+    one = fp()
+    check("前置:改了分檔、家列入口 → 用新算法,認得改到與刪掉的兩支", one["ver"] == "v2" and sorted(one["files"]) == [f"{d}/test_001_a.py", f"{d}/test_004_d.py"], str(one))
+    for what, edit in (("多一支", lambda r: _nh_file(r, f"{d}/test_005_new.py", "n = 1\n")),
+                       ("刪一支", lambda r: (r / d / "test_002_b.py").unlink()),
+                       ("改一支", lambda r: _rfp_line(r, f"{d}/test_003_c.py", 2, "x1 = 10"))):
+        _rfp_main_advance(root, edit)
+        now = fp()
+        check(f"主線{what}不相干的分檔 → 指紋不變、仍是新算法", (now["ver"], now["fp"]) == ("v2", one["fp"]), f"{one} {now}")
+    mid = _na_head(root)
+    _rfp_line(root, f"{d}/test_001_a.py", 5, "x4 = 41")
+    _rr_touch(root, _rr_note("A"), "A 再追加")
+    _nh_commit(root, "part again")
+    again, late = fp(), fp(mid)
+    check("分支自己再改分檔 → 指紋變(舊紀錄不能照算數)", again["ver"] == "v2" and again["fp"] != one["fp"], f"{one} {again}")
+    check("刪掉的分檔:同一個頂端,範圍起點換成分支後來的提交(兩邊的樹都沒有它)→ 指紋不變", (late["ver"], late["fp"]) == ("v2", again["fp"]), f"{again} {late}")
+
+
 def t_impact_contract():
     """Task 3: _impact_contract(note) -> (contract, combo) 兩軸偵測。"""
     import importlib.util

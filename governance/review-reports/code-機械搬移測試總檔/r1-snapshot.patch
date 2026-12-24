@@ -1,0 +1,444 @@
+# 說明:第二段只有兩個提交。這份是「人要看的部分」:第一個提交(工具檔頭、測試、手冊、筆記)全文,加第二個提交裡搬移以外的改動。
+# 第二個提交把 scripts/test_lumos.py 的測試搬進 scripts/lumos_tests/ 142 個分檔並各簽一份 governance/anchors/;那 35 MB 不放進來,由搬移程式與審查席各自寫的比對器重驗。
+# ── 第一個提交 939efa1487bd1ede270fabca9ecd1ebc8cb044ad ──
+diff --git a/docs/lumos-toolchain-knowledge/Systems/測試分檔工具.md b/docs/lumos-toolchain-knowledge/Systems/測試分檔工具.md
+index 51d50cbc0..905d0d11b 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/測試分檔工具.md
++++ b/docs/lumos-toolchain-knowledge/Systems/測試分檔工具.md
+@@ -1,33 +1,34 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-12-24
+-updated: 2026-12-24
++updated: 2026-12-25
+ responsibility: 負責把測試總檔切成分檔、證明只有搬沒有改、替拆檔前的舊分支搬修改(suite_split.py),以及重做歷史合併數衝突(merge_replay.py);不負責載入分檔與挑測試(歸測試執行器)、不負責簽章(歸 anchor-integrity)
+ aliases: []
+ about_code:
+   - scripts/suite_split.py
+   - governance/eval/merge_replay.py
+ tags:
+   - type/system
+   - status/doing
+   - scope/platform
+ summary: |-
+   WHY:切檔照原本先後連續切、逐位元組搬,不照功能重新歸類 [出處:[[Projects/拆測試總檔_計劃]]] [因:只有連續切才能逐段證明沒改內容;模組層有五百多處先後相依,重新歸類會改載入順序] [不選:照功能歸類(看起來好找,但要改內容而且證明不了)] [test:t_tsplit_split_and_verify]
+   WHY:舊分支接主線用程式把三個版本照主線的歸屬切開再逐檔三方合併,寫出的每個檔都登記進 git 索引 [出處:[[Projects/拆測試總檔_計劃]] 設計審 r2] [因:只登記衝突的檔時,別的檔工作目錄跟索引對不上,git merge --abort 會失敗] [不選:手冊教人手解(整個總檔都是衝突)] [test:t_tsplit_carry_old_branch]
+   PITFALL:解衝突時整檔選了主線版,只比測試名單會照樣通過,分支加強的斷言安靜消失 [出處:2026-12-24 設計審 r2 回滾席實測] [根因:測試名沒變,名單看不出內容] [觸發:兩邊改到同一個分檔] [不適用:兩邊都改過同一支測試——那要人看,程式只列名] [test:t_tsplit_carry_check_and_rerun]
+   WHY:整份總檔不一次解析,先粗切成約兩千行再解析 [出處:[[Projects/拆測試總檔_計劃]]〈依據來源〉] [因:17MB 一次解析要半分鐘,時間隨長度平方成長] [test:t_tsplit_big_file_in_pieces]
+   PITFALL:接舊分支時主線的主題分檔沒有開頭說明,整個檔被寫成兩份還回報成功 [出處:2026-12-24 代碼審 r1 三席] [根因:比對的是中間算出來的內容,不是實際要寫出去的] [觸發:手寫、沒經過切檔程式的分檔] [不適用:切檔程式產的分檔(都有開頭說明)] [test:t_tsplit_carry_writes_checked]
+   REVISIT:2027-02-15 用 merge_replay.py 重做最近兩個月的合併,看測試檔與簽章造成的衝突次數,並看分檔有沒有超過 5,000 行的
+   PITFALL:直接寫 git 索引之後沒刷新,git merge --abort 說 not uptodate 而拒絕 [出處:2026-12-24 代碼審 r2 資源席] [根因:這樣登記的項目沒有檔案時間,git 以為工作目錄被改過;先跑過 git status 會順手刷新,測試因此照綠] [觸發:用 update-index --index-info 登記檔案] [不適用:用 git add 登記] [test:t_tsplit_carry_old_branch]
+   WHY:入口自己撞衝突時,看衝突標記裡分支那一側找它加的測試,兩種都讀不懂才留給解完後的檢查 [出處:2026-12-24 代碼審 r3 四席] [因:等人解完衝突才說測試放錯地方,要放棄合併重來,解的工夫白費] [不選:逐行比對函式名(字串裡的假定義會誤擋)] [test:t_tsplit_carry_writes_checked]
++  WHY:分檔的檔頭只關掉「名字沒定義」這一種告警 [出處:2026-12-25 搬移後的風險提示從幾千行變成 6MB] [因:共用的名字在入口,單看一個分檔的檢查器每一行都報] [不選:在 lumos 裡對這個資料夾特判(只有這個 repo 用得到)] [代價:分檔裡打錯名字,靜態檢查不會講,要等那支測試跑到才紅] [test:t_tsplit_split_and_verify]
+ verified_by:
+   - "[[Verification/拆測試總檔_歷史合併重演與搬移比對_2026-12-24]]"
+ ---
+ # 測試分檔工具
+ 
+ `scripts/suite_split.py` 有三個子指令:`split`(照界線表切)、`verify`(逐段比搬前搬後)、`carry`(拆檔前分出去的分支接主線)。用法在 lumos-project-notes 的 `commands/04-自檢與健康.md`〈一檔一份簽章與拆檔前的舊分支〉。
+ 
+ `governance/eval/merge_replay.py` 重做主線歷史裡「把主線接回分支」的合併,一次印三個數字:當時會撞、四本帳拆成分段檔之後、測試總檔拆檔加簽章一檔一份之後。第三個是模擬:同一個分檔兩邊都改過就算撞。
+ 
+ 載入分檔與挑測試的規則在 [[Systems/測試執行器]],簽章在 [[Systems/anchor-integrity]]。
+diff --git a/scripts/suite_split.py b/scripts/suite_split.py
+index 56cf5360d..c92f61db4 100644
+--- a/scripts/suite_split.py
++++ b/scripts/suite_split.py
+@@ -23,21 +23,22 @@ import tempfile
+ from collections import Counter, namedtuple
+ from pathlib import Path
+ 
+ ENTRY = "scripts/test_lumos.py"
+ PARTS = "scripts/lumos_tests"
+ PLAN = "governance/suite-split-plan.json"
+ BASELINE = "governance/anchor-baseline.json"
+ HEADER_END = "# ── 以下照原樣搬自測試總檔 ──\n"
+ HEADER = ("# SPDX-FileCopyrightText: 2026 Enzo Hsieh\n# SPDX-License-Identifier: MIT\n"
+           "# {topic}:測試總檔的分檔,由 scripts/test_lumos.py 在它自己的命名空間裡載入,不單獨執行。\n"
+-          "# 改完要跑 lumos anchor approve;新功能的測試另開 test_<主題>.py(不帶編號)。\n" + HEADER_END)
++          "# 改完要跑 lumos anchor approve;新功能的測試另開 test_<主題>.py(不帶編號)。\n"
++          "# ruff: noqa: F821\n" + HEADER_END)   # 共用的名字在入口,單看一個分檔的檢查器會每一行都報「名字沒定義」;別種告警照樣報
+ Unit = namedtuple("Unit", "keys text dump")
+ 
+ 
+ class SplitError(Exception):
+     """講得出原因的失敗:主程式印訊息、回 2。"""
+ 
+ 
+ def _keys_of(node):
+     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+         return [node.name]
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 63f90fdb1..e6aaa9500 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -238481,20 +238481,23 @@ def t_tsplit_split_and_verify():
+     翻紅釘:驗證改成只比名單 → 改斷言那條紅。"""
+     sp = _ts_split_mod()
+     root, tool = _ts_mini_repo()
+     rc, out = tool("split")
+     a, c, entry = (root / f for f in (_TS_A, "scripts/lumos_tests/test_002_c.py", "scripts/test_lumos.py"))
+     body = a.read_text(encoding="utf-8")
+     check("S13 切得開、驗得過", rc == 0 and tool("verify", "--before", "HEAD")[0] == 0, out + tool("verify", "--before", "HEAD")[1])
+     check("S13 裝飾器與沒有名字的迴圈跟著走", "@deco\ndef t_b" in body and "R[_k] = 1" in body, body)
+     check("S13 執行器、載入行、共用輔助函式留在入口,入口沒有測試",
+           all(x in entry.read_text(encoding="utf-8") for x in ("def main", "def mkvault", "# >>> 載入測試分檔")) and "def t_" not in entry.read_text(encoding="utf-8"), "")
++    head = body.split(sp.HEADER_END)[0]
++    check("S13 檔頭只關掉「名字沒定義」這一種告警(名字在入口,單看分檔一定報),別種照樣報",
++          "\n# ruff: noqa: F821\n" in head and head.count("noqa") == 1, head)
+     moved = "".join(sp.strip_header(p.read_text(encoding="utf-8")) for p in (a, c))
+     check("S13 逐位元組:分檔與入口的每一行加起來就是原本那份", sorted((moved + entry.read_text(encoding="utf-8")).split("\n")) == sorted(_TS_MINI.split("\n")), "")
+     for label, name, do in (("改一個字元", "t_a", lambda: _ts_sub(root, _TS_A, "y = 1", "y = 2")),
+                             ("少一支測試", "t_d", lambda: _ts_sub(root, "scripts/lumos_tests/test_002_c.py", "\n\ndef t_d():\n    pass\n", "")),
+                             ("多一支測試", "t_zz", lambda: c.write_text(c.read_text(encoding="utf-8") + "\n\ndef t_zz():\n    pass\n", encoding="utf-8")),
+                             ("只動註解", "t_c", lambda: _ts_sub(root, "scripts/lumos_tests/test_002_c.py", "# ═══ 乙 ═══", "# ═══ 丙 ═══"))):
+         keep = {p: p.read_bytes() for p in (a, c)}
+         do()
+         rc, out = tool("verify", "--before", "HEAD")
+         check(f"S13 ★改壞★ {label}:回 1 並列出 {name}", rc == 1 and name in out, out)
+diff --git a/skills/lumos-project-notes/commands/03-寫回圖譜.md b/skills/lumos-project-notes/commands/03-寫回圖譜.md
+index 16de035fb..1c2e150d4 100644
+--- a/skills/lumos-project-notes/commands/03-寫回圖譜.md
++++ b/skills/lumos-project-notes/commands/03-寫回圖譜.md
+@@ -54,21 +54,21 @@
+ **開發與審查接點：** 實作者先列四項判準，再寫紅→綠測試；審查者檢查 expected 的來源，問「永遠成功、固定回傳、略過關鍵步驟，這條斷言會紅嗎？」。修 bug 與關鍵守衛需核對實際抓錯證據。這是人工工作規範；CLI 的紀錄形狀檢查不能證明判準獨立或測試有用。
+ 
+ 參考：[Matt Pocock 的 TDD 測試指引](https://github.com/mattpocock/skills/blob/main/skills/engineering/tdd/tests.md)。
+ 
+ 各棧接入測試撰寫、故障證據與工具時，讀 [測試品質接入標準](test-quality-standard.md)；前端的假計時器、fetch 替身與同輪連點測法在同一份的〈網頁前端〉節;Android 的 Room 查詢、資料限制、交易與升級怎麼測在〈Android 資料層(Room)〉節。Android 本機單元測試要有哪些、協程與 Flow 怎麼測、什麼證據才算驗收過,在〈Android 本機單元測試的驗收標準〉節。讓 AI 寫測試(答案表先行、寫的人看不到實作)在〈開發時〉的「讓 AI 寫測試」那段;推送前會把刪測試、加跳過、改弱斷言、改預期值列成作弊候選,抓什麼、抓不到什麼、怎麼放行在〈推送前的防竄改檢查〉節。獨立答案需來源核對，故障翻紅不能替代它；對疑似實作耦合的測試，再按標準做保持行為的重構檢查。
+ 
+ ## 新測試放哪（只有 lumos 自己的 repo）
+ 
+ - **先看 `scripts/lumos_tests/` 在不在**:資料夾還不在,代表總檔還沒拆,新測試照舊加在 `scripts/test_lumos.py`,不要自己先開;在了才照下面做。
+ - 測試放在 `scripts/lumos_tests/` 的分檔,由 `scripts/test_lumos.py`(入口)載入;跑法照舊(`-k`、`--shard`…)。入口只放共用輔助函式與執行器,不放測試。
+-- **新功能的測試開一個主題分檔 `scripts/lumos_tests/test_<主題>.py`**(小寫英數與底線、不帶編號);改既有行為就改原本那個分檔。兩條分支各改各的檔,合併才不會撞。
++- **新功能的測試開一個主題分檔 `scripts/lumos_tests/test_<主題>.py`**(小寫英數與底線、不帶編號);改既有行為就改原本那個分檔。兩條分支各改各的檔,合併才不會撞。新檔開頭加一行 `# ruff: noqa: F821`:共用函式在入口,不加的話推送前的風險提示會每一行都報「名字沒定義」。
+ - 分檔不用 import:共用輔助函式(`check`、`mkvault`、`run`…)直接用。最外層的函式與變數全套只能有一個同名的,撞名會停下或變紅。
+ - 要讀「整套測試的原文」用 `_suite_text()`,不要讀 `__file__`(只看得到入口)。
+ - 寫完要 `python3.14 scripts/lumos anchor approve --note "<理由>"`,它也會提醒編號分檔多了測試、分檔超過 5,000 行。
+ 
+ ## 事後掃描與執行收證（已安裝 CLI）
+ 
+ 更新來源與消費專案 vendor 後，可在消費專案直接執行 `lumos test-quality`（或 `python3 scripts/lumos test-quality`）：
+ 
+ ```sh
+ lumos test-quality scan /path/to/project/tests --json
+# ── 第二個提交 decbab8fe9cc2e41e6a3d1b851e24a1c346f7949,搬移與簽章以外 ──
+diff --git a/docs/lumos-toolchain-knowledge/Systems/check-y-symbol-existence.md b/docs/lumos-toolchain-knowledge/Systems/check-y-symbol-existence.md
+index e8e696b28..e8c7c56dc 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/check-y-symbol-existence.md
++++ b/docs/lumos-toolchain-knowledge/Systems/check-y-symbol-existence.md
+@@ -18,21 +18,21 @@ related:
+   - "[[Systems/check-n-recomputable]]"
+   - "[[Systems/check-u-overgeneralization]]"
+   - "[[Systems/drift-history]]"
+ summary: |-
+   FLOW:doctor 掃 Systems 節點正文的 inline-code→篩「方法/類別形狀」→比對 code haystack→查無則軟提醒
+   KEY:★守的是成因 D「寫的時候就錯」★——code 從沒變過也會發生,故 ★diff-based 守衛(delguard)結構上抓不到★。與 delguard 分工:delguard 驗「被刪的符號圖譜還在講」(diff-based、commit 時);Y 驗「圖譜提到的符號 repo 有沒有」(全量、隨時)
+   KEY:★首發實績★=抓到活動報名寫 ActivityService.RegisterAsync(實為 SubmitRegistrationAsync)、滿額贈寫 ListAvailableAsync/GetOrdersForRedeemAsync(實為 GetActivitiesAsync/GetOrderSelectionAsync)——★這三條在同日 10 個 agent 的兩階段交叉審計中全被漏掉★(實證員驗了行為、沒挑方法名)
+   KEY:★只掃 Systems★是語意決定不是調參——只有 Systems 宣稱「現在長怎樣」;Projects 提未來方法、Verification/Issues 記歷史狀態,對它們報「查無」是誤報。實測:全型別 37 命中 → 限 Systems 1 命中且為真陽性★原記 4,程式碼註解 scripts/lumos:1197 為 1(2026-08-21 程式碼實證)★
+   KEY:★否定語境豁免★=節點常「正確地記錄某符號已不存在」(「X 全庫零命中」「原記 X 無此方法」),對這種行報錯是把正確紀錄當錯誤;此為★唯一★誤報來源(2026-08-12 補足詞彙後真實圖譜誤報歸零),清單以 `NEG_LEXICONS["zh"]` 為準(scripts/lumos:1925-1930,截至 2026-08-21 共 26 詞,含中英文「已移除/查無/棄用/deprecated/unused/obsolete」等);★本行不再列舉,列舉必漂(2026-08-21 程式碼實證)★
+   DEP:[[Systems/lumos-cli-read]]
+-  TEST:`t_checky_*` 牙齒測試(共 10 條 <!--lumos:count=10 re=(?m)^def t_checky_ in=scripts/test_lumos.py-->;含否定語境豁免、Projects 不掃、形狀過濾、profile 切換、neg_extra 可設定)★原記 5 條(2026-08-21 程式碼實證)★
++  TEST:`t_checky_*` 牙齒測試(共 10 條 <!--lumos:count=10 re=(?m)^def t_checky_ in=scripts/lumos_tests/test_010_arch_target.py-->;含否定語境豁免、Projects 不掃、形狀過濾、profile 切換、neg_extra 可設定)★原記 5 條(2026-08-21 程式碼實證)★
+ verified_by:
+   - "[[Verification/2026-08-12_CheckY_符號存在性]]"
+   - "[[Verification/2026-08-12_通用性修正_profile化與歷史重放]]"
+   - "[[Verification/2026-08-21_L4交叉審計30節點清帳]]"
+   - "[[Verification/2026-09-08_iOS與Node補棧合成樣本測試]]"
+ about_code:
+   - scripts/lumos
+ ---
+ 
+ # Check Y — 被提及符號存在性（幽靈符號守衛）
+# ── 第二個提交的檔案與行數 ──
+ docs/.ledger/governance/20261224T172253805735Z-f7ad3a1e.jsonl                |      1 +
+ docs/lumos-toolchain-knowledge/Systems/check-y-symbol-existence.md           |      2 +-
+ governance/anchors/scripts/lumos_tests/test_001_about_code.py.json           |      6 +
+ governance/anchors/scripts/lumos_tests/test_002_set_condition.py.json        |      6 +
+ governance/anchors/scripts/lumos_tests/test_003_rel_cascade.py.json          |      6 +
+ governance/anchors/scripts/lumos_tests/test_004_export_html.py.json          |      6 +
+ governance/anchors/scripts/lumos_tests/test_005_pitfalls_residual.py.json    |      6 +
+ governance/anchors/scripts/lumos_tests/test_006_guard_plan.py.json           |      6 +
+ governance/anchors/scripts/lumos_tests/test_007_gov_split.py.json            |      6 +
+ governance/anchors/scripts/lumos_tests/test_008_skill_health.py.json         |      6 +
+ governance/anchors/scripts/lumos_tests/test_009_deinit_remove.py.json        |      6 +
+ governance/anchors/scripts/lumos_tests/test_010_arch_target.py.json          |      6 +
+ governance/anchors/scripts/lumos_tests/test_011_risk_paths.py.json           |      6 +
+ governance/anchors/scripts/lumos_tests/test_012_risk_paths.py.json           |      6 +
+ governance/anchors/scripts/lumos_tests/test_013_android_memstab.py.json      |      6 +
+ governance/anchors/scripts/lumos_tests/test_014_android_native.py.json       |      6 +
+ governance/anchors/scripts/lumos_tests/test_015_spec_path.py.json            |      6 +
+ governance/anchors/scripts/lumos_tests/test_016_android_e2e.py.json          |      6 +
+ governance/anchors/scripts/lumos_tests/test_017_android_e2e.py.json          |      6 +
+ governance/anchors/scripts/lumos_tests/test_018_android_memstab.py.json      |      6 +
+ governance/anchors/scripts/lumos_tests/test_019_impact_hook.py.json          |      6 +
+ governance/anchors/scripts/lumos_tests/test_020_codeloop_pass.py.json        |      6 +
+ governance/anchors/scripts/lumos_tests/test_021_codeloop_check.py.json       |      6 +
+ governance/anchors/scripts/lumos_tests/test_022_runner_default.py.json       |      6 +
+ governance/anchors/scripts/lumos_tests/test_023_extract_span.py.json         |      6 +
+ governance/anchors/scripts/lumos_tests/test_024_guard_kill.py.json           |      6 +
+ governance/anchors/scripts/lumos_tests/test_025_impact_diff.py.json          |      6 +
+ governance/anchors/scripts/lumos_tests/test_026_quote_full.py.json           |      6 +
+ governance/anchors/scripts/lumos_tests/test_027_slim_uninstall.py.json       |      6 +
+ governance/anchors/scripts/lumos_tests/test_028_slim_install.py.json         |      6 +
+ governance/anchors/scripts/lumos_tests/test_029_impact_query.py.json         |      6 +
+ governance/anchors/scripts/lumos_tests/test_030_note_wording.py.json         |      6 +
+ governance/anchors/scripts/lumos_tests/test_031_summary_line.py.json         |      6 +
+ governance/anchors/scripts/lumos_tests/test_032_enforcement_vendored.py.json |      6 +
+ governance/anchors/scripts/lumos_tests/test_033_seat_check.py.json           |      6 +
+ governance/anchors/scripts/lumos_tests/test_034_escape_stats.py.json         |      6 +
+ governance/anchors/scripts/lumos_tests/test_035_evidence_xz.py.json          |      6 +
+ governance/anchors/scripts/lumos_tests/test_036_evidence_xz.py.json          |      6 +
+ governance/anchors/scripts/lumos_tests/test_037_impact_hook.py.json          |      6 +
+ governance/anchors/scripts/lumos_tests/test_038_dispatch_lens.py.json        |      6 +
+ governance/anchors/scripts/lumos_tests/test_039_dispatch_lens.py.json        |      6 +
+ governance/anchors/scripts/lumos_tests/test_040_dispatch_lens.py.json        |      6 +
+ governance/anchors/scripts/lumos_tests/test_041_probe_boundary.py.json       |      6 +
+ governance/anchors/scripts/lumos_tests/test_042_update_dry.py.json           |      6 +
+ governance/anchors/scripts/lumos_tests/test_043_hook_event.py.json           |      6 +
+ governance/anchors/scripts/lumos_tests/test_044_bound_tests.py.json          |      6 +
+ governance/anchors/scripts/lumos_tests/test_045_bound_tests.py.json          |      6 +
+ governance/anchors/scripts/lumos_tests/test_046_impact_home.py.json          |      6 +
+ governance/anchors/scripts/lumos_tests/test_047_nodehome_optional.py.json    |      6 +
+ governance/anchors/scripts/lumos_tests/test_048_lint_new.py.json             |      6 +
+ governance/anchors/scripts/lumos_tests/test_049_spec_gate.py.json            |      6 +
+ governance/anchors/scripts/lumos_tests/test_050_spec_gate.py.json            |      6 +
+ governance/anchors/scripts/lumos_tests/test_051_spec_gate.py.json            |      6 +
+ governance/anchors/scripts/lumos_tests/test_052_ns_append.py.json            |      6 +
+ governance/anchors/scripts/lumos_tests/test_053_note_audit.py.json           |      6 +
+ governance/anchors/scripts/lumos_tests/test_054_guard_settle.py.json         |      6 +
+ governance/anchors/scripts/lumos_tests/test_055_prepush_summary.py.json      |      6 +
+ governance/anchors/scripts/lumos_tests/test_056_drift_code.py.json           |      6 +
+ governance/anchors/scripts/lumos_tests/test_057_when_changed.py.json         |      6 +
+ governance/anchors/scripts/lumos_tests/test_058_note_audit.py.json           |      6 +
+ governance/anchors/scripts/lumos_tests/test_059_reread_fp.py.json            |      6 +
+ governance/anchors/scripts/lumos_tests/test_060_reread_fp.py.json            |      6 +
+ governance/anchors/scripts/lumos_tests/test_061_reread_fp.py.json            |      6 +
+ governance/anchors/scripts/lumos_tests/test_062_drift_fix.py.json            |      6 +
+ governance/anchors/scripts/lumos_tests/test_063_drift_m1.py.json             |      6 +
+ governance/anchors/scripts/lumos_tests/test_064_drift_m1.py.json             |      6 +
+ governance/anchors/scripts/lumos_tests/test_065_guard_kill.py.json           |      6 +
+ governance/anchors/scripts/lumos_tests/test_066_note_shape.py.json           |      6 +
+ governance/anchors/scripts/lumos_tests/test_067_doctor_check3.py.json        |      6 +
+ governance/anchors/scripts/lumos_tests/test_068_cap_retro.py.json            |      6 +
+ governance/anchors/scripts/lumos_tests/test_069_cap_retro.py.json            |      6 +
+ governance/anchors/scripts/lumos_tests/test_070_events_reader.py.json        |      6 +
+ governance/anchors/scripts/lumos_tests/test_071_loop_next.py.json            |      6 +
+ governance/anchors/scripts/lumos_tests/test_072_canary_record.py.json        |      6 +
+ governance/anchors/scripts/lumos_tests/test_073_canary_record.py.json        |      6 +
+ governance/anchors/scripts/lumos_tests/test_074_prepush_spec.py.json         |      6 +
+ governance/anchors/scripts/lumos_tests/test_075_xcodebuild_sarif.py.json     |      6 +
+ governance/anchors/scripts/lumos_tests/test_076_arch_template.py.json        |      6 +
+ governance/anchors/scripts/lumos_tests/test_077_review_roles.py.json         |      6 +
+ governance/anchors/scripts/lumos_tests/test_078_secguide_example.py.json     |      6 +
+ governance/anchors/scripts/lumos_tests/test_079_seclist_r2.py.json           |      6 +
+ governance/anchors/scripts/lumos_tests/test_080_secev_s32.py.json            |      6 +
+ governance/anchors/scripts/lumos_tests/test_081_secev_r1.py.json             |      6 +
+ governance/anchors/scripts/lumos_tests/test_082_room_mig.py.json             |      6 +
+ governance/anchors/scripts/lumos_tests/test_083_tq_guard.py.json             |      6 +
+ governance/anchors/scripts/lumos_tests/test_084_tq_guard.py.json             |      6 +
+ governance/anchors/scripts/lumos_tests/test_085_tq_guard.py.json             |      6 +
+ governance/anchors/scripts/lumos_tests/test_086_kotlin_rulepack.py.json      |      6 +
+ governance/anchors/scripts/lumos_tests/test_087_lint_new.py.json             |      6 +
+ governance/anchors/scripts/lumos_tests/test_088_push_queue.py.json           |      6 +
+ governance/anchors/scripts/lumos_tests/test_089_codeloop_check.py.json       |      6 +
+ governance/anchors/scripts/lumos_tests/test_090_kt_situation.py.json         |      6 +
+ governance/anchors/scripts/lumos_tests/test_091_blind_judge.py.json          |      6 +
+ governance/anchors/scripts/lumos_tests/test_092_situation_rule.py.json       |      6 +
+ governance/anchors/scripts/lumos_tests/test_093_situation_rule.py.json       |      6 +
+ governance/anchors/scripts/lumos_tests/test_094_blind_judge.py.json          |      6 +
+ governance/anchors/scripts/lumos_tests/test_095_csharp_rulepack.py.json      |      6 +
+ governance/anchors/scripts/lumos_tests/test_096_csharp_rulepack.py.json      |      6 +
+ governance/anchors/scripts/lumos_tests/test_097_perf_assume.py.json          |      6 +
+ governance/anchors/scripts/lumos_tests/test_098_csharp_idioms.py.json        |      6 +
+ governance/anchors/scripts/lumos_tests/test_099_lwt_r1.py.json               |      6 +
+ governance/anchors/scripts/lumos_tests/test_100_lwt_r3.py.json               |      6 +
+ governance/anchors/scripts/lumos_tests/test_101_psrc_first.py.json           |      6 +
+ governance/anchors/scripts/lumos_tests/test_102_choice_kill.py.json          |      6 +
+ governance/anchors/scripts/lumos_tests/test_103_situation_rule.py.json       |      6 +
+ governance/anchors/scripts/lumos_tests/test_104_spec_gate.py.json            |      6 +
+ governance/anchors/scripts/lumos_tests/test_105_choice_kill.py.json          |      6 +
+ governance/anchors/scripts/lumos_tests/test_106_choice_kill.py.json          |      6 +
+ governance/anchors/scripts/lumos_tests/test_107_choice_points.py.json        |      6 +
+ governance/anchors/scripts/lumos_tests/test_108_choice_cov.py.json           |      6 +
+ governance/anchors/scripts/lumos_tests/test_109_choice_compile.py.json       |      6 +
+ governance/anchors/scripts/lumos_tests/test_110_choice_layer.py.json         |      6 +
+ governance/anchors/scripts/lumos_tests/test_111_spec_gate.py.json            |      6 +
+ governance/anchors/scripts/lumos_tests/test_112_choice_infect.py.json        |      6 +
+ governance/anchors/scripts/lumos_tests/test_113_choice_kill.py.json          |      6 +
+ governance/anchors/scripts/lumos_tests/test_114_cs_choice.py.json            |      6 +
+ governance/anchors/scripts/lumos_tests/test_115_cs_choice.py.json            |      6 +
+ governance/anchors/scripts/lumos_tests/test_116_cs_choice.py.json            |      6 +
+ governance/anchors/scripts/lumos_tests/test_117_cs_choice.py.json            |      6 +
+ governance/anchors/scripts/lumos_tests/test_118_cs_choice.py.json            |      6 +
+ governance/anchors/scripts/lumos_tests/test_119_blind_judge.py.json          |      6 +
+ governance/anchors/scripts/lumos_tests/test_120_cs_gate.py.json              |      6 +
+ governance/anchors/scripts/lumos_tests/test_121_bound_tests.py.json          |      6 +
+ governance/anchors/scripts/lumos_tests/test_122_spec_gate.py.json            |      6 +
+ governance/anchors/scripts/lumos_tests/test_123_secret_scan.py.json          |      6 +
+ governance/anchors/scripts/lumos_tests/test_124_secret_scan.py.json          |      6 +
+ governance/anchors/scripts/lumos_tests/test_125_secret_scan.py.json          |      6 +
+ governance/anchors/scripts/lumos_tests/test_126_evidence_pack.py.json        |      6 +
+ governance/anchors/scripts/lumos_tests/test_127_contract_diff.py.json        |      6 +
+ governance/anchors/scripts/lumos_tests/test_128_deploy_verify.py.json        |      6 +
+ governance/anchors/scripts/lumos_tests/test_129_deploy_stop.py.json          |      6 +
+ governance/anchors/scripts/lumos_tests/test_130_deploy_cluster.py.json       |      6 +
+ governance/anchors/scripts/lumos_tests/test_131_deploy_cluster.py.json       |      6 +
+ governance/anchors/scripts/lumos_tests/test_132_test_tools.py.json           |      6 +
+ governance/anchors/scripts/lumos_tests/test_133_spec_origin.py.json          |      6 +
+ governance/anchors/scripts/lumos_tests/test_134_swift_module.py.json         |      6 +
+ governance/anchors/scripts/lumos_tests/test_135_guard_kill.py.json           |      6 +
+ governance/anchors/scripts/lumos_tests/test_136_situation_rule.py.json       |      6 +
+ governance/anchors/scripts/lumos_tests/test_137_spec_decisions.py.json       |      6 +
+ governance/anchors/scripts/lumos_tests/test_138_spec_decisions.py.json       |      6 +
+ governance/anchors/scripts/lumos_tests/test_139_finding_rules.py.json        |      6 +
+ governance/anchors/scripts/lumos_tests/test_140_finding_rules.py.json        |      6 +
+ governance/anchors/scripts/lumos_tests/test_141_fix_recheck.py.json          |      6 +
+ governance/anchors/scripts/lumos_tests/test_142_secgap_diff.py.json          |      6 +
+ governance/anchors/scripts/test_lumos.py.json                                |      6 +-
+ scripts/lumos_tests/test_001_about_code.py                                   |   1572 +
+ scripts/lumos_tests/test_002_set_condition.py                                |   1160 +
+ scripts/lumos_tests/test_003_rel_cascade.py                                  |   1128 +
+ scripts/lumos_tests/test_004_export_html.py                                  |   1288 +
+ scripts/lumos_tests/test_005_pitfalls_residual.py                            |   1361 +
+ scripts/lumos_tests/test_006_guard_plan.py                                   |   2448 ++
+ scripts/lumos_tests/test_007_gov_split.py                                    |   1887 +
+ scripts/lumos_tests/test_008_skill_health.py                                 |   1833 +
+ scripts/lumos_tests/test_009_deinit_remove.py                                |   1835 +
+ scripts/lumos_tests/test_010_arch_target.py                                  |   2393 ++
+ scripts/lumos_tests/test_011_risk_paths.py                                   |   1914 +
+ scripts/lumos_tests/test_012_risk_paths.py                                   |   1858 +
+ scripts/lumos_tests/test_013_android_memstab.py                              |   1874 +
+ scripts/lumos_tests/test_014_android_native.py                               |   2192 ++
+ scripts/lumos_tests/test_015_spec_path.py                                    |   1843 +
+ scripts/lumos_tests/test_016_android_e2e.py                                  |   2975 ++
+ scripts/lumos_tests/test_017_android_e2e.py                                  |   1588 +
+ scripts/lumos_tests/test_018_android_memstab.py                              |   1570 +
+ scripts/lumos_tests/test_019_impact_hook.py                                  |   1394 +
+ scripts/lumos_tests/test_020_codeloop_pass.py                                |   1130 +
+ scripts/lumos_tests/test_021_codeloop_check.py                               |   1624 +
+ scripts/lumos_tests/test_022_runner_default.py                               |   2722 ++
+ scripts/lumos_tests/test_023_extract_span.py                                 |   2065 +
+ scripts/lumos_tests/test_024_guard_kill.py                                   |   2079 +
+ scripts/lumos_tests/test_025_impact_diff.py                                  |   2051 +
+ scripts/lumos_tests/test_026_quote_full.py                                   |   2332 ++
+ scripts/lumos_tests/test_027_slim_uninstall.py                               |   2486 ++
+ scripts/lumos_tests/test_028_slim_install.py                                 |   2280 ++
+ scripts/lumos_tests/test_029_impact_query.py                                 |   1228 +
+ scripts/lumos_tests/test_030_note_wording.py                                 |   1376 +
+ scripts/lumos_tests/test_031_summary_line.py                                 |   1420 +
+ scripts/lumos_tests/test_032_enforcement_vendored.py                         |   1161 +
+ scripts/lumos_tests/test_033_seat_check.py                                   |   1190 +
+ scripts/lumos_tests/test_034_escape_stats.py                                 |   1204 +
+ scripts/lumos_tests/test_035_evidence_xz.py                                  |   2030 +
+ scripts/lumos_tests/test_036_evidence_xz.py                                  |   1891 +
+ scripts/lumos_tests/test_037_impact_hook.py                                  |   1928 +
+ scripts/lumos_tests/test_038_dispatch_lens.py                                |   1922 +
+ scripts/lumos_tests/test_039_dispatch_lens.py                                |   1934 +
+ scripts/lumos_tests/test_040_dispatch_lens.py                                |   1910 +
+ scripts/lumos_tests/test_041_probe_boundary.py                               |   2080 +
+ scripts/lumos_tests/test_042_update_dry.py                                   |   1774 +
+ scripts/lumos_tests/test_043_hook_event.py                                   |   1901 +
+ scripts/lumos_tests/test_044_bound_tests.py                                  |   2138 +
+ scripts/lumos_tests/test_045_bound_tests.py                                  |   1601 +
+ scripts/lumos_tests/test_046_impact_home.py                                  |   2002 +
+ scripts/lumos_tests/test_047_nodehome_optional.py                            |   1924 +
+ scripts/lumos_tests/test_048_lint_new.py                                     |   1900 +
+ scripts/lumos_tests/test_049_spec_gate.py                                    |   2582 ++
+ scripts/lumos_tests/test_050_spec_gate.py                                    |   1310 +
+ scripts/lumos_tests/test_051_spec_gate.py                                    |   1328 +
+ scripts/lumos_tests/test_052_ns_append.py                                    |   2681 ++
+ scripts/lumos_tests/test_053_note_audit.py                                   |   1119 +
+ scripts/lumos_tests/test_054_guard_settle.py                                 |   1714 +
+ scripts/lumos_tests/test_055_prepush_summary.py                              |   1691 +
+ scripts/lumos_tests/test_056_drift_code.py                                   |   1699 +
+ scripts/lumos_tests/test_057_when_changed.py                                 |   1493 +
+ scripts/lumos_tests/test_058_note_audit.py                                   |   1846 +
+ scripts/lumos_tests/test_059_reread_fp.py                                    |   1476 +
+ scripts/lumos_tests/test_060_reread_fp.py                                    |   1275 +
+ scripts/lumos_tests/test_061_reread_fp.py                                    |   1113 +
+ scripts/lumos_tests/test_062_drift_fix.py                                    |   1924 +
+ scripts/lumos_tests/test_063_drift_m1.py                                     |   1241 +
+ scripts/lumos_tests/test_064_drift_m1.py                                     |   1399 +
+ scripts/lumos_tests/test_065_guard_kill.py                                   |   2130 +
+ scripts/lumos_tests/test_066_note_shape.py                                   |   1407 +
+ scripts/lumos_tests/test_067_doctor_check3.py                                |   1283 +
+ scripts/lumos_tests/test_068_cap_retro.py                                    |   1148 +
+ scripts/lumos_tests/test_069_cap_retro.py                                    |   1193 +
+ scripts/lumos_tests/test_070_events_reader.py                                |   1260 +
+ scripts/lumos_tests/test_071_loop_next.py                                    |   1292 +
+ scripts/lumos_tests/test_072_canary_record.py                                |   1611 +
+ scripts/lumos_tests/test_073_canary_record.py                                |   1174 +
+ scripts/lumos_tests/test_074_prepush_spec.py                                 |   1333 +
+ scripts/lumos_tests/test_075_xcodebuild_sarif.py                             |   1576 +
+ scripts/lumos_tests/test_076_arch_template.py                                |   1883 +
+ scripts/lumos_tests/test_077_review_roles.py                                 |   1117 +
+ scripts/lumos_tests/test_078_secguide_example.py                             |   1442 +
+ scripts/lumos_tests/test_079_seclist_r2.py                                   |   1653 +
+ scripts/lumos_tests/test_080_secev_s32.py                                    |   1644 +
+ scripts/lumos_tests/test_081_secev_r1.py                                     |   2804 ++
+ scripts/lumos_tests/test_082_room_mig.py                                     |   1169 +
+ scripts/lumos_tests/test_083_tq_guard.py                                     |   1952 +
+ scripts/lumos_tests/test_084_tq_guard.py                                     |   1318 +
+ scripts/lumos_tests/test_085_tq_guard.py                                     |   1614 +
+ scripts/lumos_tests/test_086_kotlin_rulepack.py                              |   1759 +
+ scripts/lumos_tests/test_087_lint_new.py                                     |   1219 +
+ scripts/lumos_tests/test_088_push_queue.py                                   |   2027 +
+ scripts/lumos_tests/test_089_codeloop_check.py                               |   1556 +
+ scripts/lumos_tests/test_090_kt_situation.py                                 |   1368 +
+ scripts/lumos_tests/test_091_blind_judge.py                                  |   1255 +
+ scripts/lumos_tests/test_092_situation_rule.py                               |   1120 +
+ scripts/lumos_tests/test_093_situation_rule.py                               |   2214 ++
+ scripts/lumos_tests/test_094_blind_judge.py                                  |   1703 +
+ scripts/lumos_tests/test_095_csharp_rulepack.py                              |   1231 +
+ scripts/lumos_tests/test_096_csharp_rulepack.py                              |   1366 +
+ scripts/lumos_tests/test_097_perf_assume.py                                  |   2034 +
+ scripts/lumos_tests/test_098_csharp_idioms.py                                |   1694 +
+ scripts/lumos_tests/test_099_lwt_r1.py                                       |   1516 +
+ scripts/lumos_tests/test_100_lwt_r3.py                                       |   1622 +
+ scripts/lumos_tests/test_101_psrc_first.py                                   |   1523 +
+ scripts/lumos_tests/test_102_choice_kill.py                                  |   1372 +
+ scripts/lumos_tests/test_103_situation_rule.py                               |   1127 +
+ scripts/lumos_tests/test_104_spec_gate.py                                    |   1231 +
+ scripts/lumos_tests/test_105_choice_kill.py                                  |   1596 +
+ scripts/lumos_tests/test_106_choice_kill.py                                  |   1499 +
+ scripts/lumos_tests/test_107_choice_points.py                                |   1107 +
+ scripts/lumos_tests/test_108_choice_cov.py                                   |   2281 ++
+ scripts/lumos_tests/test_109_choice_compile.py                               |   1308 +
+ scripts/lumos_tests/test_110_choice_layer.py                                 |   1734 +
+ scripts/lumos_tests/test_111_spec_gate.py                                    |   1634 +
+ scripts/lumos_tests/test_112_choice_infect.py                                |   1142 +
+ scripts/lumos_tests/test_113_choice_kill.py                                  |   2296 ++
+ scripts/lumos_tests/test_114_cs_choice.py                                    |   1317 +
+ scripts/lumos_tests/test_115_cs_choice.py                                    |   1615 +
+ scripts/lumos_tests/test_116_cs_choice.py                                    |   1810 +
+ scripts/lumos_tests/test_117_cs_choice.py                                    |   1497 +
+ scripts/lumos_tests/test_118_cs_choice.py                                    |   1421 +
+ scripts/lumos_tests/test_119_blind_judge.py                                  |   1548 +
+ scripts/lumos_tests/test_120_cs_gate.py                                      |   2589 ++
+ scripts/lumos_tests/test_121_bound_tests.py                                  |   1526 +
+ scripts/lumos_tests/test_122_spec_gate.py                                    |   1293 +
+ scripts/lumos_tests/test_123_secret_scan.py                                  |   2080 +
+ scripts/lumos_tests/test_124_secret_scan.py                                  |   2076 +
+ scripts/lumos_tests/test_125_secret_scan.py                                  |   2184 ++
+ scripts/lumos_tests/test_126_evidence_pack.py                                |   1966 +
+ scripts/lumos_tests/test_127_contract_diff.py                                |   1755 +
+ scripts/lumos_tests/test_128_deploy_verify.py                                |   1732 +
+ scripts/lumos_tests/test_129_deploy_stop.py                                  |   1417 +
+ scripts/lumos_tests/test_130_deploy_cluster.py                               |   1733 +
+ scripts/lumos_tests/test_131_deploy_cluster.py                               |   1633 +
+ scripts/lumos_tests/test_132_test_tools.py                                   |   1632 +
+ scripts/lumos_tests/test_133_spec_origin.py                                  |   2370 ++
+ scripts/lumos_tests/test_134_swift_module.py                                 |   1817 +
+ scripts/lumos_tests/test_135_guard_kill.py                                   |   1642 +
+ scripts/lumos_tests/test_136_situation_rule.py                               |   1265 +
+ scripts/lumos_tests/test_137_spec_decisions.py                               |   1948 +
+ scripts/lumos_tests/test_138_spec_decisions.py                               |   1131 +
+ scripts/lumos_tests/test_139_finding_rules.py                                |   1279 +
+ scripts/lumos_tests/test_140_finding_rules.py                                |   1848 +
+ scripts/lumos_tests/test_141_fix_recheck.py                                  |   1834 +
+ scripts/lumos_tests/test_142_secgap_diff.py                                  |   1581 +
+ scripts/test_lumos.py                                                        | 239249 +---------------------------------------------------------------------------------------------------------------
+ 288 files changed, 240089 insertions(+), 238384 deletions(-)
