@@ -128626,9 +128626,9 @@ def t_run_cmd_lumos_token():
     for cmd in ("swift build && ./t '{method}'", "./gradlew test --tests '*{method}'", "echo {LUMOSX} {method}"):
         check(f"S6 沒有這個佔位符的指令不變:{cmd}", m._run_cmd_expand(cmd, "testA") == cmd.replace("'{method}'", "'testA'").replace("{method}", "testA"), m._run_cmd_expand(cmd, "testA"))
     v = mkvault()
-    root = v.parent.parent
+    root = v.parent   # 再往上一層就是整個暫存夾,在那裡建 git 會害別的測試以為自己在 git 專案裡
     subprocess.run(["git", "init", "-q", str(root)])
-    (root / ".lumos").mkdir(exist_ok=True)
+    (root / ".lumos").mkdir()
 
     (root / "Packages" / "Pay").mkdir(parents=True)
     (root / "Packages" / "Pay" / "Package.swift").write_text("// swift-tools-version: 6.0\n", encoding="utf-8")
