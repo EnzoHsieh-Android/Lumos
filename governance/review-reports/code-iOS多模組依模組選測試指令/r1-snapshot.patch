@@ -1,0 +1,1442 @@
+diff --git a/docs/lumos-toolchain-knowledge/Issues/Swift測試有兩成多認不出來.md b/docs/lumos-toolchain-knowledge/Issues/Swift測試有兩成多認不出來.md
+new file mode 100644
+index 000000000..809dce2ae
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Issues/Swift測試有兩成多認不出來.md
+@@ -0,0 +1,29 @@
++---
++type: issue
++status: open
++created: 2026-12-23
++updated: 2026-12-23
++aliases:
++  - 測試名找不到
++  - 帶參數的 @Test 綁不上
++tags:
++  - type/issue
++  - status/open
++  - scope/guards-gates
++related:
++  - "[[Systems/test-profile-multiplatform]]"
++  - "[[Projects/iOS多模組依模組選測試指令_計劃]]"
++summary: |-
++  PITFALL:Swift Testing 的測試有兩成多認不出來,綁不了合約,會被說成不是真的測試 [出處:2026-12-23 設計審 r1 正確性、邊界席] [根因:測試樣式的標記括號裡不容許再有括號,標記與 func 之間不收 @MainActor 這類屬性,函式名首字只收英文與底線] [觸發:@Test(arguments: zip(…))、@Test("說明 (x)")、@Test @MainActor func、中文或反引號函式名] [不適用:XCTest 的 func test 開頭方法] [repro:拿 SWIFT_TEST_RE 比「@Test @MainActor func m() {}」回空]
++---
++# Swift測試有兩成多認不出來
++
++白話:Lumos 靠一條文字樣式找 Swift 的測試。新式框架(Swift Testing)有幾種常見寫法不在樣式裡,那些測試在工具眼裡不存在。
++
++- 2026-12-23 用 21 個開源 iOS 專案數:剝掉註解後約 27235 個 `@Test` 標記,樣式認得 21192 個,漏約 22%。標記總數是用單字比對數的,字串裡提到的也會算進去,所以是近似值。
++- 逐一試過認不到的:`@Test(arguments: [(1,2)])`、`@Test(arguments: zip([1],[2]))`、`@Test("pay (x)")`、`@Test @MainActor func`、`@Test func 支付成功()`。
++- 後果是擋下來而不是放過:綁這種測試會被判成不是真的測試,不會假綠。
++
++修的方向:跟「自動填 Xcode 完整測試名稱」那一塊一起做——Xcode 自己列得出全部測試,可以拿來核對樣式漏了哪些。
++
++REVISIT:2027-01-31 自動填完整測試名稱的計劃動工時一起修樣式
+diff --git a/docs/lumos-toolchain-knowledge/Projects/iOS多模組依模組選測試指令_計劃.md b/docs/lumos-toolchain-knowledge/Projects/iOS多模組依模組選測試指令_計劃.md
+new file mode 100644
+index 000000000..ee63728e9
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Projects/iOS多模組依模組選測試指令_計劃.md
+@@ -0,0 +1,225 @@
++---
++type: project
++status: doing
++created: 2026-12-23
++updated: 2026-12-23
++tags:
++  - type/project
++  - status/doing
++  - scope/guards-gates
++lands_in:
++  - Systems/test-profile-multiplatform
++  - Systems/gradle模組認法
++  - Systems/lumos-cli-lifecycle
++related:
++  - "[[Projects/iOS平移總路線_計劃]]"
++  - "[[Projects/Android多模組支援總路線_計劃]]"
++  - "[[Projects/多模組依模組選測試指令_計劃]]"
++---
++# iOS多模組依模組選測試指令_計劃
++
++## 白話
++
++[[Projects/iOS平移總路線_計劃]] 第 7 層的第一塊。真實的 iOS App 多半是「一個 Xcode 專案加好幾個本地 Swift 套件」,測試兩邊都有,而 Lumos 一個平台只有一條測試指令,指到 App 的指令跑不到套件裡的測試。Android 已經有一張「哪個模組資料夾用哪條指令」的表([[Projects/多模組依模組選測試指令_計劃]]),這一塊把同一張表開放給 Swift:一個套件(直接放著 `Package.swift` 的資料夾)當一個模組。
++
++指令要填 Xcode 的「測試模組/類別/方法」完整名稱是另一個問題,留給下一份計劃(見〈不做〉)。
++
++## 名詞
++
++- **套件**:直接放著 `Package.swift` 的資料夾。一支檔屬於往上最近的那一個;平台根本身不算(跟 Android 同一條規則)。
++- **模組指令表**:平台設定的選填鍵 `module_cmds`,鍵是相對平台根的資料夾、值是測試指令。
++- **共用查法**:回答「這支測試要用哪條指令跑」的那一支函式(`_module_cmd_targets`,本體 `_module_cmd_items`)。
++- **平台格式**:設定裡 `profile` 填的名字(`swift-xctest`、`kotlin-junit`…),對應程式裡 `TEST_PROFILES` 的一列。
++- **合約測試閘、規格閘**:推送前真的跑綁定測試的那一道;設計寫完、動手前跑綁定測試看紅綠的那一道。
++- **殺傷力驗證**:把正式碼改壞一處,看綁定的測試會不會紅(`lumos guard kill`)。
++- **判證不出**:沒有可信結果,推送前不當成綠。
++
++## 需求原話
++
++- 2026-12-18:「IOS同樣要適配多模組」
++- 2026-12-22:「照建議，再做多模組」
++- 2026-12-23:「我要授權你做這些決定」
++
++## 實測(2026-12-23,Xcode 27.3、Swift 6.4.4)
++
++**21 個開源 iOS App 的組織方式**(數測試檔在不在某個 Package.swift 底下):
++
++- 13 個有套件、而且套件裡有測試模組;其中 10 個套件外也有測試檔(例:kickstarter 內 229、外 210;woo 內 812、外 877;wikipedia 內 163、外 134)。
++- 套件數最多的 ddg 88 個;有 3 個把 Package.swift 放在最上層,下面還有別的套件。
++- Package.swift 常用迴圈產生目標、常自訂 path,所以讀它的內容認模組不可靠;「檔案往上找最近的 Package.swift」不受影響。
++
++**Xcode 的單支測試篩選**(自造兩個套件,XCTest 與 Swift Testing 混用):
++
++- 要「測試模組/類別/方法」一字不差;Swift Testing 要帶括號與參數標籤,巢狀 Suite 每層都要。差一點就跑 0 支、結束碼 0。合約測試閘與規格閘會看輸出裡「跑過幾支」,判證不出、不會假綠;殺傷力驗證不看這個,基準會被當成綠、壞法判成沒抓到(會誤報「測試沒守住」,不會誤報「抓到了」)。
++- 現行設定只換方法名,類別與測試模組要寫死在指令裡,所以一條指令只跑得到一個類別的測試。
++- Xcode 內建列出測試(`-enumerate-tests`,輸出 JSON)直接給出完整名稱;8 種寫法(含擴充裡的測試、巢狀 Suite、帶參數的)列出的名稱原樣餵回去,每個都恰好跑 1 支。已編譯過時列一次約 5 秒。
++
++**套件工具**:`swift test --package-path <套件資料夾> --filter …` 可以從平台根跑指定套件(路徑相對平台根,因為測試指令在平台根執行),同名測試只跑那個套件的。
++
++**只支援 iOS 的套件**(自造一個 `import UIKit` 的套件,上層另放一個 `.xcodeproj` 資料夾):`swift test` 編譯失敗;`cd Packages/Ui && xcodebuild test -scheme Ui -destination 'platform=iOS Simulator,name=iPhone 17e' -only-testing:UiTests/UiX/testHalf` 在模擬器跑 1 支、通過。方法名換成不存在的,跑 0 支、結束碼 0。
++
++**測試檔走訪會掃進下載回來的相依套件**(在自造專案上直接叫走訪函式):
++
++- 套件工具的 `.build` 已經略過;放在專案裡的 `SourcePackages/checkouts/…` 沒有略過,裡面的 `testPay` 跟自己的 `testPay` 被當成同名的兩支。
++- 開了表之後,這會變成「一半表內、一半表外」,那支測試判證不出,使用者卻沒寫錯任何東西。真實專案有這樣放的:kickstarter 的線上檢查用 `-clonedSourcePackagesDirPath SourcePackages`。
++
++**下載資料夾認得出來,不用靠名字**:套件工具與 `xcodebuild -clonedSourcePackagesDirPath` 各指到自取的名字(`.spmA`、`.spmB`)實跑,裡面都是 `checkouts` 旁邊放著 `workspace-state.json`。
++
++**正式碼裡有 `func test…` 的一般函式**(例:`testConnection`,「測試連線」按鈕用的):Swift 的測試樣式不要求標記,會把它們當成測試。用 21 個開源專案量「有測試樣式命中」的檔:
++
++| 檔案裡有沒有 import XCTest 或 Testing | 路徑或檔名像測試 | 支數 |
++|---|---|---|
++| 有 | 是 | 11108 |
++| 有 | 否 | 6 |
++| 沒有 | 是 | 56(不少是真測試,例:kickstarter、firefox 的畫面測試) |
++| 沒有 | 否 | 37(逐支看過函式名與位置,全部不是測試) |
++
++「路徑或檔名像測試」用的是專案既有的 C# 判法 `_cs_choice_test_name`,路徑相對平台根(量的時候平台根就是專案根)。
++
++所以只看 import 會漏掉真測試;兩樣都沒有才排除,在這批專案裡沒有誤殺。
++
++**建議給人用的套件指令**:`swift test --package-path <套件> --filter '[./]{method}(\(|$)'`。自造套件裡 `testPay`(旁邊有 `testPayLater`)、`freeOne`(旁邊有 `freeOneMore`)、帶參數的 `arg` 各只跑 1 支;不存在的名字印「No matching test cases were run」、結束碼 0。
++
++**初始化現在教人用的那條篩選漏掉帶參數的測試**:字面是 `[./]{method}(\(\)|$)`,要求左右括號相連;帶參數的 `arg(n:)` 跑 0 支、結束碼 0。改成 `[./]{method}(\(|$)` 後,`arg`、`freeOne`、`testPay` 各跑 1 支。
++
++PRIOR-ART:Tuist 的選擇性測試與 XcodeSelectiveTesting 都以模組或套件為單位決定跑什麼(https://tuist.dev/en/docs/guides/features/selective-testing ;https://github.com/mikeger/XcodeSelectiveTesting )。它們解的是「跑哪些」,這裡要的是「一支綁定的測試用哪條指令跑」,所以只借「以套件為單位」,機制用本工具既有的模組指令表。
++
++RETIRE-IF:Xcode 或套件工具提供「給測試名就自己找到所在套件、找不到時結束碼非 0」的單一指令;或已知的 iOS 消費專案到 2027-12-31 沒有一個在設定裡寫 `module_cmds`。
++
++## 範圍
++
++1. 模組指令表收 `swift-xctest` 平台,建置檔認 `Package.swift`;錯誤訊息照語言講對建置檔的名字。
++2. 依模組選指令的共用查法對 Swift 平台用 `Package.swift` 認模組;同一個根底下同時有 Gradle 平台與 Swift 平台時,兩邊的查詢結果不互相拿錯。
++3. Swift 平台走訪測試檔時,不算進兩種檔:套件工具下載回來的相依套件;既沒有 import 測試框架、路徑與檔名也不像測試的正式碼。
++4. 初始化印給 Swift 純套件的替代指令,篩選改成帶參數的測試也跑得到的寫法。
++5. 說明文件與筆記補上 Swift 的寫法。 [noclause:只改文件,由 S6 人工核對]
++
++## 做法
++
++- 一張「平台格式 → 建置檔名」的對照表取代現在只列 Gradle 格式的常數:`kotlin-junit`、`java-junit` 對原本那兩個名字,`swift-xctest` 對 `Package.swift`。能不能寫表,就看在不在這張對照表。
++- 抽一支底層函式收「資料夾、檔名清單」,回答有沒有直接放著其中一支。`_gradle_has_build` 改成呼叫它、簽名不變;Swift 的認模組與檢查鍵也呼叫它。「看一層有沒有建置檔」仍只有一份寫法。
++- `_gradle_build_dirs_fs` 多一個選填參數收建置檔名:沒給就照舊叫 `_gradle_has_build(資料夾)`,給了才帶檔名叫底層那支。它的另一個呼叫端(情境規則推模組候選)不給,行為不變。
++- `_gradle_has_build` 不加參數的理由:既有測試有三處把它換成只收一個參數的替身,那些測試要一字不改地通過才證得出「Gradle 沒變」。
++- `_gradle_*` 這幾支保留舊名(改名會動到十幾個呼叫端與測試),在函式說明與 [[Systems/gradle模組認法]] 寫明 Swift 也用;模組指令表那一區寫「只看 Gradle 建置檔」的註解、`_module_cmd_targets` 的說明、`_ModuleCmdCache` 的快取鍵說明一起改。
++- 查詢快取的鍵現在是「平台根、資料夾」兩格;給了建置檔名時多一格檔名,沒給時照舊兩格。不加的話,跨平台專案(同一個根有 Kotlin 與 Swift)先查的那一邊會把答案留給另一邊。
++- `_gradle_module_of` 只看資料夾集合,不用改。
++- 檢查鍵的那幾支(`_module_cmds_check`、`_module_cmds_key_issue`、`_module_cmds_dir_probe`)照平台格式取建置檔名;「含冒號」那句對 Swift 不提 Gradle。Gradle 平台的每一句逐字不變。
++- 「這個格式不能寫表」那一句要改字,因為現在寫「只有 Gradle 的 profile 能用」:改成列出三種能用的格式,說明認模組看的是 Gradle 建置檔或 `Package.swift`。
++- 初始化骨架也叫檢查鍵的那一支(只對 Gradle),走預設參數。
++- 不算測試的檔寫在 `swift-xctest` 的格式定義裡(三個選填格,跟既有的 `file_must_match` 同一種加法):前兩格管哪些檔不算,由 `_walk_test_files` 套用;第三格是印給人看的條件。所以判「測試存不存在」與認模組看到同一批檔。
++  - 下載資料夾:名字是 `checkouts` 或 `registry`(從套件登錄處下載的放這裡)、而且同一層有 `workspace-state.json` 才不進去。看同層檔案才跳是既有做法(`_dotnet_output_dir` 對 .NET 的 `obj`、`bin`)。
++  - 像不像測試檔:兩樣有一樣就算,兩樣都沒有才不算。
++    - 內容有一句 import XCTest 或 Testing:在行首或分號後面,前面可以有空格與 tab(條件編譯區塊裡會縮排)、檔頭標記(BOM)、屬性(`@preconcurrency`)與存取修飾詞(`public`),模組名前可以有種類字(`import class XCTest.XCTestCase`),模組名後要斷字(`import TestingSupport` 不算)。
++    - 路徑:拿相對平台根的路徑問既有的 `_cs_choice_test_name`(有一段以 `Test`、`Tests` 結尾,或是 `TestUtilities` 這類輔助字樣;分大小寫),不另寫一套。函式保留舊名,說明補一句 Swift 走訪也用。
++    - 平台根自己與更上層的名字都不看:單平台時那是 clone 或工作樹的資料夾名,不是專案內容;看了的話,同一個提交在主目錄、殺傷力驗證的暫存工作樹、線上檢查會有不同答案。代價:平台根直接指到 `AppTests` 時,裡面沒有 import、檔名也不像測試的檔不收。
++    - 不用另外兩支既有判法的理由:測試地圖那支(`_testmap_is_test`)不認 `AppUITests/` 這種資料夾,同一批專案裡會多丟 4 支有 `Test`、`Tests` 字尾的檔;測試資料夾免家那支(`_nodehome_in_stack_test_dir`)只看最上層資料夾,還要旁邊有同名的程式資料夾,套件裡的測試認不到(同一批專案裡沒有 import 的檔會排除 85 支)。
++  - 被排除時要看得出原因:`swift-xctest` 的寫法提示(`attr_hint`)補一句「檔案要有 import XCTest 或 Testing,或路徑有一段以 Test、Tests 結尾;下載的相依套件不算」。合約測試閘與健檢判「不是真的測試方法」時本來就會印這個提示,不用新的訊息管道。專案自設 `method_regex` 時提示會整句換掉,而檔案篩選照樣套用,所以那一句也要接上去(寫成格式定義的一個選填格,兩處共用)。
++  - 不動共用名單 `CODE_SKIP_DIRS`(約十處共用)。
++- 既有測試 `t_swift_discovery_skips_build_dirs` 的兩支假檔沒有 import、路徑也不像測試,會先被新規則排除,之後略過清單壞了也照綠。給那兩支假檔加上 import,斷言不動,並各拿掉一次略過項確認會紅。
++- 初始化的替代指令改常數 `_SWIFT_PKG_SKELETON_RUN_CMD` 與它上面那段註解;既有測試 `t_swift_init_run_cmd_package_vs_xcode` 逐字釘住舊寫法,跟著改那一個預期值(理由:實測舊寫法漏掉帶參數的測試,不是為了讓測試變綠),並新增拿正規式比預期值表 S8 那幾個名稱的斷言,不能只比字面。
++- 之後的合約測試閘、規格閘、修正關卡、一般殺傷力驗證都經共用查法拿指令,不用另外改。Swift 不走過濾探針(它靠輸出裡「跑過幾支」的證據),這點不變。
++
++## 不做
++
++- **自動填 Xcode 的完整測試名稱**。現在用 `xcodebuild -only-testing` 的表列仍要把測試模組與類別寫死,一列只跑得到一個類別,其他類別的測試判證不出(不會假綠)。Apple 的說明寫明,用列出測試的旗標產生的扁平清單可以原樣餵給篩選旗標(本機 `man xcodebuild` 的 `-test-enumeration-style`),下一份計劃照這個做。
++- 初始化時列出套件、健檢提醒漏列的套件:等這一塊上線再做,先看人會不會自己寫表。
++- 單一 Xcode 專案檔裡的多個目標:沒有 `Package.swift`,照舊用平台的 `run_cmd`。
++- 不讀 `Package.swift` 的內容,也不認只有 `Package@swift-6.0.swift` 這種帶版本檔名的資料夾。
++
++- 認不出的 Swift Testing 寫法:標記的括號裡再有括號、標記後面接 `@MainActor`、中文或反引號的函式名,現有樣式都認不到,綁不了合約;範圍 4 只修篩選寫法,不代表這些已經支援。這是既有限制,記在 [[Issues/Swift測試有兩成多認不出來]]。
++- Carthage 的 `Carthage/Checkouts`:21 個專案沒有一個用 Carthage,不加規則;真的碰到時,同名測試會判證不出,出口是把其中一支改名。
++
++REVISIT:2027-01-31 自動填 Xcode 完整測試名稱的計劃開了沒;沒開就在總路線寫明為什麼
++
++## 驗收條款
++
++- [S1] 當 `swift-xctest` 平台寫了鍵都指到套件資料夾的 `module_cmds` 時,`load_platforms` 應 把表放進平台資料並造出模組平台資料、不記錯誤;鍵的資料夾沒有 `Package.swift`(含只有 `build.gradle.kts` 的)時 應 記一句點名那個鍵與 `Package.swift` 的錯誤;不在對照表裡的格式 應 記錯誤並列出能用的格式 [test:t_swift_module_cmds_config] [scope:1]
++- [S2] 當 Swift 平台有表時,共用查法 應 依測試檔往上最近的 `Package.swift` 回指令:在表內的套件回表裡那條;巢狀套件自己沒列、平台根的套件、不在任何套件裡的測試 應 回 `run_cmd`;同名測試一半表內一半表外 應 回錯誤 [test:t_swift_module_cmd_targets] [scope:2]
++- [S3] 當同一個根同時有 Kotlin 與 Swift 平台、共用同一份快取時,兩邊 應 各認各的建置檔,而且先查哪一邊不影響答案 [test:t_swift_module_cmd_targets] [scope:2]
++- [S4] 當平台是 `swift-xctest` 時,走訪測試檔 應 不進同一層有 `workspace-state.json` 的 `checkouts` 與 `registry`,也不收「沒有 import 測試框架、相對平台根的路徑與檔名也不像測試」的檔,而且答案不隨平台根的資料夾名改變;其他同名資料夾與只符合其中一樣的檔 應 照收;其他平台格式 應 跟改之前相同 [test:t_swift_walk_test_files_only] [scope:3]
++- [S9] 當 Swift 合約綁的名字只出現在被排除的檔裡時,合約測試閘的說明 應 寫出檔案要符合的條件(import 或路徑),專案自設 `method_regex` 時也一樣 [test:t_swift_walk_test_files_only] [scope:3]
++- [S8] 當初始化替 Swift 純套件印替代指令時,那條篩選 應 對到無參數與帶參數的 Swift Testing 測試與 XCTest 方法,不應 對到名字更長的測試 [test:t_swift_init_run_cmd_package_vs_xcode] [scope:4]
++- [S5] 當平台是 Gradle 格式時,模組指令表的錯誤訊息、認模組與依模組選指令 應 跟改之前相同 [test:t_module_cmds_config] [test:t_module_cmd_targets] [keeps] [scope:1]
++- [S6] 當實作完成時,下列每一處 應 都改到 [manual:逐處打開核對,設定例用 JSON 解析一次,結果記進實作紀錄] [scope:5]
++  - `skills/lumos-project-notes/reference.md`:
++    - 〈多模組專案依模組選測試指令〉整節逐條改,凡是把模組講成只有 Gradle 的都要補 Swift(只有 Gradle 能寫表、鍵的資料夾要放 Gradle 建置檔、建置檔要用預設檔名)。
++    - 〈多平台〉那段講同一平台底下多個 Gradle 模組的引言、〈測試棧 profile〉的 `swift-xctest` 那句(哪些檔不收)、`guard kill` 段講 `module_cmds` 的那句。
++    - Swift 的設定例(JSON 裡反斜線要寫兩個):一列 `swift test`、一列只支援 iOS 的套件用 `cd … && xcodebuild`(照〈實測〉那條)。
++    - 講明:鍵與指令裡的路徑都相對平台根、`xcodebuild` 一列只跑得到一個類別、已照舊提示設好的專案要自己把篩選換成新寫法。
++  - [[Systems/test-profile-multiplatform]]:表收哪些格式、哪些檔不算 Swift 測試檔。
++  - [[Systems/gradle模組認法]]:責任欄與「Swift 套件共用同一支歸屬判斷」。
++  - [[Systems/lumos-cli-lifecycle]]:替代指令的篩選為什麼改。
++  - [[Projects/iOS跑過才算跑過_計劃]] 與 [[Projects/多模組依模組選測試指令_計劃]]:各加一行,指到本計劃改掉的那一句。
++- [S7] 當真的 Swift 專案(App 加兩個套件)寫好表時,合約測試閘 應 對兩個套件各一支綁定測試判綠,把其中一支改壞後 應 判紅 [manual:在自造專案(其中一個套件只支援 iOS)與一個開源 App 的套件上實跑,輸出重點寫成驗證紀錄] [scope:2]
++
++## 預期值表
++
++名稱對照:`App/` 是 App 專案,其餘是套件。例樹:`App/`(沒有建置檔)、`Packages/Pay/Package.swift`、`Packages/Pay/Inner/Package.swift`、`Packages/Ui/Package.swift`;`run_cmd` 是 `RUN app {method}`,表是 {`Packages/Pay`: `RUN pay {method}`}。
++
++| 條款 | 輸入 | 預期 | 來源 |
++|---|---|---|---|
++| S1 | 例樹與例表 | 沒有 `module_cmds_error`;模組平台資料的 `run_cmd` 是 `RUN pay {method}`、`module` 是 `Packages/Pay` | 2026-12-18「IOS同樣要適配多模組」;形狀照 Android 定案 |
++| S1 | 鍵是 `Packages`(在、沒有 `Package.swift`) | 有錯誤,含 `Packages` 與 `Package.swift`,不含 `build.gradle` | 寫錯不能安靜落回 `run_cmd`(Android 同條) |
++| S1 | 鍵指到只有 `build.gradle.kts` 的資料夾 | 同上 | 跨平台專案最可能的誤寫 |
++| S1 | 鍵是 `Packages/Pay:x` | 有錯誤,含「冒號」,不含「Gradle」 | 對 iOS 開發者講 Gradle 沒有意義 |
++| S1 | 平台格式是 `python`、寫了表 | 有錯誤,列出 `kotlin-junit`、`java-junit`、`swift-xctest`,仍含「Gradle」與「Package.swift」 | 沒有認模組規則的語言,表永遠對不到 |
++| S2 | 測試在 `Packages/Pay/Tests/PayTests/A.swift` | 一項:`Packages/Pay`、`RUN pay {method}`、在表裡 | 需求本身 |
++| S2 | 測試在 `Packages/Pay/Inner/Tests/…` | 一項:`RUN app {method}`、不在表裡 | 巢狀套件是另一個套件,往上歸會用錯指令 |
++| S2 | 測試在 `Packages/Ui/Tests/…`(沒列) | 一項:`RUN app {method}`、不在表裡 | 沒列到的用預設指令 |
++| S2 | 測試在 `AppTests/B.swift`;平台根另有 `Package.swift` 時同一支 | 兩次都是一項:`RUN app {method}`、模組是空 | 實測:21 個專案裡 3 個把 `Package.swift` 放最上層 |
++| S2 | 同名測試在 `Packages/Pay` 與 `AppTests` 各一支 | 沒有指令,錯誤列出兩邊 | Android 同條:分不出就不猜 |
++| S3 | `mix/` 只有 `build.gradle.kts`、`mix/ios/` 只有 `Package.swift`;同一份快取先查 Kotlin 再查 Swift | `mix/ios` 下的 Kotlin 測試檔歸 `mix`、Swift 測試檔歸 `mix/ios` | 快取鍵少一格就會拿錯 |
++| S3 | 同上,順序相反 | 答案相同 | 理由同上一列 |
++| S4 | `.deps/checkouts/Dep/Tests/D.swift` 有 `testPay`,`.deps/` 有 `workspace-state.json` | `testPay` 只對到自己那支檔 | 實測:下載資料夾可以自己取名 |
++| S4 | `Tools/checkouts/Tests/E.swift` 有 `testE`,同一層沒有 `workspace-state.json` | 找得到 `testE` | 只看名字會丟掉專案自己的測試 |
++| S4 | `App/Settings.swift` 有一般函式 `testConnection`、沒有 import 測試框架;`Packages/Pay/Tests/PayTests/A.swift` 有真測試 `testConnection` | 只對到後者;共用查法回 `RUN pay {method}` 一項 | 設計審 r1 正確性席;開源專案有 37 支這種檔 |
++| S4 | `AppUITests/Login.swift` 沒有 import、有 `testLogin` | 找得到 | 實測:56 支這種檔裡不少是真測試 |
++| S4 | `Runner/Shots.swift` 有 import XCTest、有 `testShots` | 找得到 | 實測:6 支路徑不像測試 |
++| S4 | `.deps/registry/downloads/a/b/1.0.0/Tests/F.swift` 有 `testF`,`.deps/` 有 `workspace-state.json` | 找不到 `testF` | 套件工具原始碼:登錄處的下載位置 |
++| S4 | 同一棵樹放在 `/…/SpeedTest`、`/…/wt`、`/…/MyTests/app` 三種平台根,`App/Net.swift` 有一般函式 `testNet`、沒有 import | 三次都找不到 `testNet` | 設計審 r2:資料夾名是使用者 clone 時取的,答案不能跟著變 |
++| S4 | 平台根用相對路徑 `.` 傳入,`AppTests/B.swift` 有 `testB`、沒有 import | 找得到 `testB` | 單平台的根可能是相對路徑 |
++| S4 | `Runner/` 下三支檔:縮排的 `import Testing` 包在 `#if canImport(Testing)` 裡;檔頭有 BOM、第一行就是 `import XCTest`;`import Foundation; import XCTest` 同一行 | 三支裡的測試都找得到 | 設計審 r2 邊界席實跑:三種都是合法寫法,測試照常執行 |
++| S9 | 合約綁 `testLogin`,只在 `Verify/LoginChecks.swift`(`import AppTestSupport`)裡 | 判不是真的測試,說明含 `import XCTest` 與 `Tests` | 說明只講 `func test*` 時,使用者寫的正是那樣,查不到原因 |
++| S9 | 同上,專案另設 `method_regex` | 說明同時含 `method_regex` 與上面那句條件 | 自設寫法只換函式的比法,檔案篩選照套 |
++| S4 | `Src/C.swift` 只有 `import TestingSupport` 與 `testC`;`Src/D.swift` 是 `@preconcurrency import XCTest` 與 `testD` | 找不到 `testC`、找得到 `testD` | 名字相近的模組不是測試框架 |
++| S4 | `python` 平台在 `checkouts/test_a.py` 有 `test_x`,同一層有 `workspace-state.json` | 照舊找得到 | 只影響 Swift |
++| S8 | 篩選的正規式比 `PayTests.arg(n:)`、`PayTests.S/arg(n:)`、`PayTests.freeOne()`、`PayTests.PayX/testPay` | 填對應的方法名時各自對到 | 實測 2026-12-23 列出的名稱形狀 |
++| S8 | 填 `freeOne` 比 `PayTests.freeOneMore()`;填 `testPay` 比 `PayTests.PayX/testPayLater` | 都對不到 | 名字更長的不能連帶選中 |
++| S6 | 照 S6 清單逐處打開 | reference 四處(依模組選指令整節、〈多平台〉引言、〈測試棧 profile〉、`guard kill` 段)都講到 Swift;設定例兩列(`swift test`、只支援 iOS 的 `cd … && xcodebuild`)能用 JSON 解析、篩選寫法帶邊界;講明路徑相對平台根、`xcodebuild` 一列只跑得到一個類別、舊設定要自己換;其餘五篇各有清單指定的那一句 | 限制寫在〈不做〉,使用者要看得到 |
++| S7 | App 加兩個套件(其中一個只支援 iOS),各綁一支測試,表列兩個套件 | 兩支都綠;把其中一支的正式碼改壞,那支變紅、另一支仍綠 | 2026-12-18「IOS同樣要適配多模組」 |
++
++## 依據來源
++
++| 機制 | 依據 | 出處 |
++|---|---|---|
++| 以 `Package.swift` 所在資料夾當模組 | 21 個開源 App 裡 13 個有套件測試;清單檔內容常用迴圈與自訂路徑,讀內容不可靠 | 實測 2026-12-23:數 21 個開源 App 的測試檔在不在 `Package.swift` 底下,細節在〈實測〉 |
++| 沿用模組指令表的形狀 | 同一個問題在 Android 已定案並上線;另立一套是第二種做法 | [[Projects/多模組依模組選測試指令_計劃]] |
++| 平台根的套件不算模組 | 根的測試本來就由 `run_cmd` 負責 | [[Systems/gradle模組認法]];本計劃〈實測〉 |
++| 指令用套件資料夾參數指到套件 | 從平台根實跑,只跑那個套件;`swift test --help` 寫明 `--package-path` 指定要操作的套件、`--filter` 收正規式 | 實測 2026-12-23:Swift 6.4.4 自造套件實跑四個名字 |
++| 篩選寫法改成左括號或行尾 | 舊寫法對帶參數的測試跑 0 支,新寫法三種各跑 1 支 | 實測 2026-12-23:Swift 6.4.4 自造套件,兩種寫法各跑三個名字 |
++| 下載資料夾看 `checkouts` 加 `workspace-state.json` | 套件工具的原始碼把這兩個名字寫死在同一個資料夾;Xcode 自取名字的下載資料夾也是同樣內容;真實專案把套件下載在專案根 | https://github.com/swiftlang/swift-package-manager/blob/main/Sources/Workspace/Workspace%2BConfiguration.swift ;https://github.com/kickstarter/ios-oss/blob/main/.circleci/config.yml ;實測 2026-12-23:兩種工具各指到自取的名字 |
++| 正式碼的 `func test…` 不算測試 | 蘋果的語言服務認測試也不只看函式名,還看外層類別有沒有繼承;這裡不解析語法,用 import 加路徑近似 | https://github.com/swiftlang/sourcekit-lsp/blob/main/Sources/SwiftLanguageService/SyntacticSwiftXCTestScanner.swift ;實測 2026-12-23:21 個開源專案 11207 支檔的分布 |
++| 路徑像不像測試沿用 `_cs_choice_test_name` | 專案已有三套判法。沒有 import 又被判不像測試的,這一套 37 支(逐支看過全部不是測試)、測試地圖那支 42 支、測試資料夾免家那支 85 支;不再加第四套 | 實測 2026-12-23:21 個開源專案各用三套判法重跑一次 |
++| 只支援 iOS 的套件先進套件資料夾再叫 `xcodebuild` | 沒有專案檔的套件資料夾可以直接用 scheme 測試 | https://www.jessesquires.com/blog/2021/11/03/swift-package-ios-tests/ ;實測 2026-12-23:Xcode 27.3 自造套件在模擬器跑 1 支 |
++| 完整測試名稱留給下一份 | 列出的扁平清單可以交給篩選旗標 | 實測 2026-12-23:讀 Xcode 27.3 的 `man xcodebuild`,並把 8 種寫法列出的名稱餵回去各跑 1 支 |
++
++## 實務隱患
++
++- **併發**:已排除——沒有新的共用狀態,快取是同一次執行自己的。
++- **效能**:只有寫了表的平台多讀檔案系統,成本跟 Android 相同;略過下載資料夾會讓走訪變少。
++- **安全**:表裡的指令跟 `run_cmd` 一樣來自專案設定,信任程度不變。訊息裡的外來文字照舊截短消毒。
++- **相容**:Swift 平台少算兩種檔——綁到正式碼函式或下載套件測試的合約,走工作目錄的檢查會判成不是真的測試(那本來就守不住東西);真測試被誤排除時(例:只繼承自家基底類別、自己沒有 import,路徑也不像測試),把檔名或資料夾取成 `Tests` 結尾就會收,說明會印這個條件。被排除的那支若跟別處的真測試同名,就只剩別處那支、不會有任何提示:`E2E/LoginFlow.swift` 的 `testLogin` 被排除、套件裡也有 `testLogin` 時,合約只跑套件那支,綠了就算綠(改之前是判證不出);21 個專案裡沒有這種檔。讀提交樹判「名字在不在」的那幾道(表態、筆記綁定)不套這條:綁到正式碼函式、或進了版控的相依套件測試時,兩邊會不一致(那幾道說找得到,走工作目錄的說不是測試)。名字像測試的正式碼(`SpeedTest.swift`、`ABTest/`)仍會被當成測試檔,跟改之前一樣。
++- **資料與外部呼叫**:已排除——不寫資料、不連網。
++- **使用者容易踩的**:只支援 iOS 的套件不能用 `swift test`(它在 Mac 上編譯),要先進套件資料夾再叫 `xcodebuild`(寫法見〈實測〉),而那會碰到〈不做〉第一項;說明文件要講。
++
++## 回退
++
++還原這個提交即可,沒有資料格式變動。已照新提示換過篩選的設定檔,舊版照樣能用。退版後留著 `module_cmds` 的 Swift 平台會回到「只有 Gradle 能用」的錯誤,綁定測試全部判證不出、高風險推送被擋,要把表從設定拿掉。
++
++## 審計修正紀錄
++
++- r1(2026-12-23,四席):17 條/blocking 3/全部折入。兩個 blocking 同一個根因(把不該算的檔當成自己的測試,或反過來丟掉自己的),從比資料夾名字換成看結構;第三個是建置檔的判斷寫成兩份。席報告在 `governance/review-reports/iOS多模組依模組選測試指令/`。
++  - 折入後另派一席只看差異核對鏡像,五點再折:登錄處的下載位置、import 怎麼比、平台根自己的名字、不一致的範圍、既有測試會空轉。
++  - 不加新規則的最小解為什麼不夠:不略過下載資料夾與正式碼函式,使用者沒寫錯任何東西也會被判證不出,而且訊息叫他去改相依套件或正式碼。
++- r2(2026-12-23,四席):14 條/blocking 3/全部折入。三條 blocking 是兩個根因加一個做法問題:路徑判法看了平台根的名字,答案跟著資料夾名變(改成只看相對路徑);被排除時說明指錯方向(寫法提示補條件);又寫了一套路徑判法(改用既有的 C# 那支)。
++  - 不加提示格的最小解為什麼不夠:只改 `attr_hint` 的話,專案自設 `method_regex` 時整句會被換掉,那些專案還是看不到原因。
+diff --git a/docs/lumos-toolchain-knowledge/Projects/iOS平移總路線_計劃.md b/docs/lumos-toolchain-knowledge/Projects/iOS平移總路線_計劃.md
+index f8a3ed367..9526c278a 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/iOS平移總路線_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/iOS平移總路線_計劃.md
+@@ -73,28 +73,30 @@ RETIRE-IF: 使用者的工作確定不碰 iOS,或某一層在真的 iOS 專案
+ 
+ | 層 | 內容 | 為什麼排這裡 |
+ |---|---|---|
+ | 0 跑過才算跑過(2026-12-18 實作完成,[[Projects/iOS跑過才算跑過_計劃]]) | 「有沒有真的跑」同時認 XCTest 與 Swift Testing 兩種輸出;找測試不進編譯產物的資料夾;初始化對純套件多給一句不開模擬器的替代指令(預設指令不換:用到 iOS 專屬介面的套件不開模擬器會編譯失敗,實測);兩個場地重驗 2026-09 那次補棧的結果在 [[Verification/2026-12-18_iOS補棧在真實App重驗]] | 最小,而且是後面每一層判紅綠的地基;判錯會讓選擇點與合約測試全部失準 |
+ | 1 檢查閘真的擋 | SwiftLint 的 SARIF 接進新增告警閘(沒接時健檢與初始化提醒並給可貼範本,不替使用者寫宣告檔;既有告警靠閘的兩版差集濾掉);編譯器告警從結果檔取;原始碼裡就地關掉告警的寫法(SwiftLint 的停用註解、Swift 6.4 的就地關告警標記)要提醒;ast-grep 的 Swift 規則包接回合結束寫法檢查 | 每天推送都會碰到 |
+ | 2 選擇點 | 語言表加 Swift 一列、Swift 的壞法規則包、判哪支測試紅了改讀測試結果檔;解析出錯的節點跳過不挑壞法 | 引擎與 C# 那次同一條路([[Projects/CSharp選擇點回指_計劃]]),實測已證明零件齊 |
+ | 3 測試防竄改 | 測試比對認 Swift:兩種測試框架各自的「看起來在、其實沒在擋」寫法(跳過、停用、預期失敗、已知問題、測試計劃裡的略過清單、方法名不是 test 開頭) | C# 第一版([[Projects/CSharp測試比對_計劃]])另開新機制,審了四輪收不了而作廢;第二版([[Projects/CSharp測試比對第二版_計劃]])沿用現成的比對流程、只換讀原文的前端才上線。這一層照第二版的形狀做:流程、放行與新增告警閘都不動,只多一個切 Swift 原文的前端 |
+ | 4 型錄與盲判 | Swift 寫法慣例技能補〈情境決策表〉與檢查型錄,接情境題表態與盲判 | 要有真專案的業務寫法當語料,排在引擎之後 |
+ | 5 資安與架構 | Swift 的資安靜態規則、相依套件弱點掃描、秘密掃描、隱私清單缺漏檢查;架構範本加 Swift 一棧 | 沿用 C# 第 4 層已抽好的資安證據介面 |
+ | 6 端到端驗收與效能 | 模擬器上的端到端驗收(功能對照表、查證紀錄沿用 Android 的形狀);效能逐層:啟動與卡頓量測→xctrace 錄製匯出 | 最重、最依賴真 App,排最後 |
+-| 7 多模組 | 先支援 Swift 套件拆模組(單一套件多模組、多個本地套件兩種),再支援單一 Xcode 專案檔(含 Xcode 16 起的同步資料夾);列模組、檔案歸模組與正式碼或測試碼、依模組換測試指令 | 使用者指示等 Android 多模組收尾再借鑑;設定形狀(依模組的指令表、原始碼集宣告)要等那邊定案 |
++| 7 多模組 | 先支援 Swift 套件拆模組(單一套件多模組、多個本地套件兩種),再支援單一 Xcode 專案檔(含 Xcode 16 起的同步資料夾);列模組、檔案歸模組與正式碼或測試碼、依模組換測試指令 | 使用者指示等 Android 多模組收尾再借鑑;那邊 2026-12 已定案「模組資料夾對測試指令」的表,這一層直接沿用 |
+ 
+ 第 1 層切成四塊、各開一份計劃(2026-12-18 編排者排的順序):①SwiftLint 接新增告警閘的提醒與範本([[Projects/iOS新增告警接SwiftLint_計劃]]);②Swift 的 ast-grep 規則包接回合結束檢查([[Projects/iOS規則包接回合結束檢查_計劃]]);③編譯器告警轉成報告([[Projects/iOS編譯器告警進新增告警閘_計劃]]);④就地關告警沒寫理由就擋([[Projects/iOS就地關告警要提醒_計劃]])。
+ 
+ 四塊的切法與順序使用者 2026-12-22 確認(原話「照建議，再做多模組」):後三塊依序做完,再開第 7 層多模組,第 2 到 6 層排在多模組之後。
+ 
+ REVISIT:2027-01-18 第 1 層最後一塊(就地關告警的提醒)開一份計劃 [closed:2026-12-23 開成 iOS就地關告警要提醒_計劃]
+ 
++第 7 層分塊開計劃:①每個 Swift 套件各設一條測試指令([[Projects/iOS多模組依模組選測試指令_計劃]]);②自動填 Xcode 的「測試模組/類別/方法」完整名稱,連同補認漏掉的 Swift Testing 寫法([[Issues/Swift測試有兩成多認不出來]])。
++
+ 第 0 到 6 層在單模組假設下做,凡是「這支檔屬於哪個模組、該跑哪個指令」的地方留成一個查表點,第 7 層再接上;不在第 0 到 6 層自己發明模組認法。
+ 
+ ## 不做
+ 
+ - 不支援 CocoaPods(套件來源 2026-12 起唯讀,不會再有新版)與 Bazel(查不到普及資料,指令沒驗證)。
+ - 不支援 iOS 實機上的端到端驗收(Maestro 不支援 iOS 實機);只做模擬器。
+ - 上線後的裝置回傳資料(MetricKit)不當推送前的閘。
+ - 這篇不寫任何一層的條款;條款寫在各層自己的計劃。
+ - Tuist、XcodeGen 的設定檔不另外解析;它們產出的 Xcode 專案檔與本地套件由第 7 層的兩種認法涵蓋。
+ 
+@@ -119,17 +121,17 @@ REVISIT:2027-01-18 第 1 層最後一塊(就地關告警的提醒)開一份計
+ 
+ - 已排除:金流:這篇只排順序,沒有任何程式或設定改動
+ - 已排除:對外送出:這篇只排順序,不寄送、不呼叫任何外部服務
+ - 已排除:不可逆:這篇只是一篇筆記,還原提交就回到沒有這篇
+ - 已排除:守衛面:這篇不改任何一道閘的程式;各層真的動到閘時,在各層自己的計劃過規格閘與設計審
+ - 兩個場地都是別人的開源 App,不是使用者新工作的專案;到職後看到真專案的組織方式,分層順序與第 7 層先做哪一種可能要改。
+ - 純套件不開模擬器跑測試比較快,但套件用到 iOS 專屬的介面時編譯失敗(2026-12-18 第 0 層實測);工具不自動判斷用不用得到,預設一律給開模擬器的指令。
+ - 結果檔讀取工具的 JSON 格式 Apple 不公布,Xcode 升版可能變;讀它的地方要對「讀不懂」明說沒檢查,不能當成零筆。
+ - 每一層改到工具的測試總檔時,都要當次的簽名;無人看顧時會停在那裡。
+ 
+-REVISIT:[when-status:Projects/Android多模組支援總路線_計劃=done|superseded][by:2027-02-28] Android 多模組收尾時開第 7 層的計劃,借它定案的設定形狀;到期還沒收尾就問使用者要不要先做 Swift 套件那一半
++REVISIT:[when-status:Projects/Android多模組支援總路線_計劃=done|superseded][by:2027-02-28] Android 多模組收尾時開第 7 層的計劃,借它定案的設定形狀;到期還沒收尾就問使用者要不要先做 Swift 套件那一半 [closed:2026-12-23 已開第 7 層第一塊,沿用 Android 那張指令表]
+ REVISIT:2027-01-31 使用者到職後看到真的 iOS 專案怎麼組織,回頭校正分層表與第 7 層的先後
+ REVISIT:[when-status:Projects/CSharp測試比對_計劃=done|superseded][by:2027-03-31] C# 測試比對落地或撤回時,決定第 3 層照它的形狀做還是另起 [closed:2026-12-22 第一版作廢、第二版已上線;決定照第二版的形狀做,寫在〈分層順序〉第 3 層]
+ 
+ ## 回退
+ 
+ 這篇只是路線,沒有程式改動;要撤就把狀態改成 superseded 並寫明原因。各層的回退寫在各層自己的計劃。
+diff --git a/docs/lumos-toolchain-knowledge/Projects/iOS跑過才算跑過_計劃.md b/docs/lumos-toolchain-knowledge/Projects/iOS跑過才算跑過_計劃.md
+index f441012ee..e4473f7ff 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/iOS跑過才算跑過_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/iOS跑過才算跑過_計劃.md
+@@ -32,21 +32,21 @@ lands_in:
+ - 初始化只給 xcodebuild 加模擬器那一種指令;不用 iOS 專屬介面的純套件不開模擬器跑同一個小模組約 15 秒,開模擬器約 27 到 33 秒。但套件用到 iOS 專屬介面(例如 UIKit)時,不開模擬器的跑法在這台 Mac 上直接編譯失敗(實測:宣告只支援 iOS、原始碼 import UIKit 的套件,錯誤是 unable to resolve module dependency: 'UIKit'),所以不能把預設指令換掉,只能當替代提示。
+ 
+ PRIOR-ART: 兩種測試框架各自的總結行都是工具自己印的固定字樣,照既有做法(以測試格式為鍵的「跑過的證據」樣式表,jest 與 vitest 已是一條樣式吃兩家)加一個分支,不另建機制。Xcode 另有結果檔可讀成 JSON(C# 就是改讀結果檔),這一版不採:純套件不開模擬器的跑法不產結果檔,兩種跑法要兩套讀法;等選擇點那一層需要逐支判紅時再評估。
+ 
+ RETIRE-IF: Swift 的合約測試與選擇點都改讀結果檔之後,這條主控台樣式只剩保尾巴用途,屆時比照 C# 那一列降成非證據。
+ 
+ ## 範圍
+ 
+ 1. 「跑過的證據」的 Swift 樣式加 Swift Testing 總結行:樣式字串另立具名常數 _RAN_EVIDENCE_SWIFT_RE(放在 jest 那條樣式常數旁邊),是「XCTest 的 Executed 行」與「Swift Testing 總結行」兩個分支;Swift Testing 分支錨在行首,行首到「Test run with」之間只准出現色碼、非文字的符號、同一行的空白,合計最多 12 個,不借用 jest 那段行首前綴(那段會吃「字加冒號」的前綴,記錄行就擋不住)。這條字串有兩個讀者——去色後對整段找的那個、輸出太長要截斷時逐行找而且不去色的那個——兩個都要認得帶色碼的總結行。同一列的實測說明與修法提示一起改:修法提示要同時講 xcodebuild 的 -quiet 與兩種測試框架。落在 [[Systems/bound-tests-gate]]。
+ 2. 找測試與掃程式碼共用的略過目錄清單加 Swift 套件的編譯資料夾與 Xcode 的衍生資料夾;落在 [[Systems/test-profile-multiplatform]],並在那篇留一行講這張清單有九個讀者。
+-3. 初始化:Swift 專案根目錄是純套件時(本篇的「純套件」=根目錄有 Package.swift,而且根目錄沒有任何名字以 .xcodeproj 或 .xcworkspace 結尾的項目;只看根目錄這一層),測試指令照舊給 xcodebuild 那一條,另在「請先確認」那段說明後面多一句替代指令提示,單一語言的骨架與多平台骨架都一樣。替代指令的字面存成常數 _SWIFT_PKG_SKELETON_RUN_CMD,內容固定是 `swift test --filter '[./]{method}(\(\)|$)'`(篩選放在單引號裡);提示要講明只適用於不用 iOS 專屬介面的套件。探測照既有 Android、C# 那兩個探測的寫法(第一次用到才掃、之後沿用)。落在 [[Systems/lumos-cli-lifecycle]]。
++3. 初始化:Swift 專案根目錄是純套件時(本篇的「純套件」=根目錄有 Package.swift,而且根目錄沒有任何名字以 .xcodeproj 或 .xcworkspace 結尾的項目;只看根目錄這一層),測試指令照舊給 xcodebuild 那一條,另在「請先確認」那段說明後面多一句替代指令提示,單一語言的骨架與多平台骨架都一樣。替代指令的字面存成常數 _SWIFT_PKG_SKELETON_RUN_CMD,內容固定是 `swift test --filter '[./]{method}(\(\)|$)'`(篩選放在單引號裡;2026-12-23 起改成 `(\(|$)`,因為要求左右括號相連時帶參數的測試跑 0 支,見 [[Projects/iOS多模組依模組選測試指令_計劃]]);提示要講明只適用於不用 iOS 專屬介面的套件。探測照既有 Android、C# 那兩個探測的寫法(第一次用到才掃、之後沿用)。落在 [[Systems/lumos-cli-lifecycle]]。
+ 4. 落地後會變成過時說法的地方一起改:骨架指令表上方「Executed 那行是唯一證據」的註解、[[Systems/測試假綠形態]] 講怎麼接住 iOS 假綠的那一段、[[Issues/多平台設定下測試指令被默默略過]] 講 iOS 那道閘看什麼的那一句、[[Systems/test-profile-multiplatform]] 寫「尚無真專案跑過」的那一行。 [noclause:只改註解與筆記的說法,沒有行為]
+ 5. 重驗 2026-09 那次補棧:把 2026-12-18 在 isowords 與 IceCubesApp 兩個開源 App 複本上跑的結果(找到幾支測試、跟 Xcode 實際跑的支數對不對得上、初始化猜的技術棧、各道檢查的反應)寫成一篇驗證紀錄,掛到 [[Projects/iOS與Node後端補棧_計劃]] 與本篇。 [noclause:寫驗證紀錄,沒有程式行為]
+ 
+ ## 驗收條款
+ 
+ - [S1] 當測試輸出有一行是 Swift Testing 的總結行(行首只有符號與空白,接「Test run with N test(s)」)且 N 至少是 1,不論通過或失敗,系統應判定有跑過的證據 [scope:1] [test:t_swift_ran_evidence_two_frameworks]
+ - [S2] 當測試輸出的 XCTest 行是 0 支,而且沒有 N 至少是 1 的 Swift Testing 總結行(篩選對不到、只有「No matching test cases were run」警告、總結行寫 0 支、帶 -quiet 沒有任何一行),系統應判定沒有證據並給修法提示(提示同時講到 xcodebuild 的 -quiet 與兩種測試框架) [scope:1] [test:t_swift_ran_evidence_two_frameworks]
+ - [S3] 當「Test run with N tests」字樣出現在行的中間(前面有文字,例如測試自己印的訊息或記錄行),系統應不把它當成證據 [scope:1] [test:t_swift_ran_evidence_two_frameworks]
+ - [S4] 當測試輸出有 XCTest 的「Executed N tests」且 N 至少是 1,系統應照舊判定有跑過的證據 [scope:1] [keeps] [test:t_swift_ran_evidence_two_frameworks]
+ - [S5] 當專案的測試檔所在位置底下有 Swift 套件的編譯資料夾(.build)或 Xcode 的衍生資料夾(DerivedData),系統應不把裡面的檔算進找到的測試 [scope:2] [test:t_swift_discovery_skips_build_dirs]
+diff --git a/docs/lumos-toolchain-knowledge/Projects/多模組依模組選測試指令_計劃.md b/docs/lumos-toolchain-knowledge/Projects/多模組依模組選測試指令_計劃.md
+index e5f50a5bc..e2cd98fb5 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/多模組依模組選測試指令_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/多模組依模組選測試指令_計劃.md
+@@ -110,21 +110,21 @@ RETIRE-IF:殺傷力帳本(`.kill-log.jsonl`)在所有消費專案連續兩季沒
+ - 不放進 `platforms` 的理由:`platforms` 在十三處被原樣當成「筆記裡 `[test:平台:名字]` 可以寫的前綴表」;另有一處靠「平台數等於一」做判斷(`cmd_guard_scaffold`)、三處走訪全部平台、一處查「名字在不在 `platforms`」,放進去都會把它當成使用者宣告的平台。
+ - 一支小函式 `_platform_module_entry(pdata, plat, module)`:module 是 None 回 `platforms[plat]`,否則回 `derived[plat][module]`;查不到回 None。
+ - 多平台設定(寫了 `platforms`)下最上層 `test` 整段不生效是既有行為,`test.module_cmds` 也一樣;載入設定時在標準錯誤提醒一次(同一次執行只講一次;不擋、不記成表的錯誤),理由見〈不做〉最後一條。
+ 
+ ### 共用查法(範圍 2)
+ 
+ - `_gradle_build_dirs_fs(root, rels, cache=None)`:在檔案系統上,rels 這幾支檔的上層資料夾哪些直接放著建置檔(`_GRADLE_BUILD_NAMES`)→ 資料夾集合。從 `_gradle_module_candidate` 內嵌的那一段抽出,`_gradle_module_candidate` 改叫它(不帶 cache),行為不變。給了 cache 就把每個資料夾的查詢結果記在裡面,鍵是「平台根的絕對路徑、相對資料夾」兩格:兩個平台的根可能不同,少了根就會互相拿錯答案。
+ - `_module_cmd_targets(pdata, plat, method, cache)` → `(清單, 錯誤)`。錯誤不是 None 時清單是空的。清單每項三格 `(認出的模組資料夾或 None, 指令, 這個模組在不在表裡)`:
+   1. 平台資料有 `module_cmds_error`:回 `([], 那句訊息)`。
+   2. 平台沒有表:回一項 `(None, 平台的 run_cmd, False)`、錯誤 None。這條路不讀任何檔,跟現況的成本一樣。
+-  3. 有表:用 cache(一次執行共用一份:最外層的呼叫端建好、一路往下傳,見〈外面四處〉「快取由誰建」;一個平台只建一次)取「測試名 → 測試檔」索引(`_platform_name_files`,殘留索引、紅燈版、涵蓋報告已在用的那一支掃描),不另外過濾。它跟合約測試閘判「測試存不存在」(`_classify_one` 用的 `discover_test_methods`)是兩支平行的掃描,走的是同一批測試檔;兩者只在字串標題型語言有差,而表只收 Gradle 的 profile,所以這裡看到的名字一樣。建索引時丟 `OSError` 就當成名字不在索引裡(走第 5 步),跟既有呼叫端(`_redbase_find_one`)吞掉並退成空索引的寫法相同。cache 是一個物件裡分開的兩本字典:索引一本(鍵是「平台根的絕對路徑、平台名」兩格:同一份快取會活過不只一次載入,同名的平台可能指到不同的根;同一個根的兩個平台語言不同時索引掃的檔也不同;用絕對路徑是因為單平台寫法的根是呼叫端傳的原樣,可能是相對路徑 `.`)、資料夾查詢一本(鍵見上一條),不混放。
++  3. 有表:用 cache(一次執行共用一份:最外層的呼叫端建好、一路往下傳,見〈外面四處〉「快取由誰建」;一個平台只建一次)取「測試名 → 測試檔」索引(`_platform_name_files`,殘留索引、紅燈版、涵蓋報告已在用的那一支掃描),不另外過濾。它跟合約測試閘判「測試存不存在」(`_classify_one` 用的 `discover_test_methods`)是兩支平行的掃描,走的是同一批測試檔;兩者只在字串標題型語言有差,而表只收 Gradle 的 profile,所以這裡看到的名字一樣(2026-12-23 起也收 `swift-xctest`、看 `Package.swift`,它同樣不是字串標題型,見 [[Projects/iOS多模組依模組選測試指令_計劃]])。建索引時丟 `OSError` 就當成名字不在索引裡(走第 5 步),跟既有呼叫端(`_redbase_find_one`)吞掉並退成空索引的寫法相同。cache 是一個物件裡分開的兩本字典:索引一本(鍵是「平台根的絕對路徑、平台名」兩格:同一份快取會活過不只一次載入,同名的平台可能指到不同的根;同一個根的兩個平台語言不同時索引掃的檔也不同;用絕對路徑是因為單平台寫法的根是呼叫端傳的原樣,可能是相對路徑 `.`)、資料夾查詢一本(鍵見上一條),不混放。
+   4. 查的名字先過 `_test_ref_method(名字, profile 名, dotted=False)`,跟 `_classify_one` 同一個呼叫法:C# 平台取方法段,其他平台整串比。
+   5. 名字不在索引裡:回一項 `(None, run_cmd, False)`(存在與否由既有的判定管,這裡不重判)。
+   6. 每支測試檔取相對平台根的路徑,用 `_gradle_build_dirs_fs` 與 `_gradle_module_of` 認模組。
+   7. 模組在表裡:那一項是 `(模組, 表裡的指令, True)`,一律算數。
+   8. 模組不在表裡、或檔不屬於任何模組:那一項是 `(模組或 None, run_cmd, False)`,一律算數,不丟任何檔。
+   9. 清單同時有在表裡的項與不在表裡的項(同名測試一半表內一半表外):不回清單,回 `([], 錯誤)`。錯誤那句是「平台 <名> 的測試 <測試名> 同時在表內的模組(<資料夾>…)與沒列進表的地方(<資料夾或「平台根」>…;檔 <路徑>…),分不出平台的 run_cmd 跑不跑得到後者;請把後者的模組列進表,或把其中一支改名」。資料夾與檔路徑各自最多列五個、超過的寫「等 N 處」;每一段照〈設定與載入〉講訊息那一條截短消毒。
+   10. 走到這裡的清單只有兩種:全部在表裡,或全部不在表裡。依指令去重(同一條指令只留排序在前的那一項),依模組資料夾字母序排(None 排最前)。全部不在表裡時每一項都是同一條 `run_cmd`,去重後剩一項,跟沒有表時一樣只跑一次。
+ - 第 9 步的錯誤跟第 1 步(表有錯)一樣是整句可以直接接在固定標記後面的話;第 1 步那句是「平台 <名> 的 module_cmds 有錯——<訊息>;修好設定之前這個平台的綁定測試都判證不出」。呼叫端不用分辨是哪一種。
+ - 為什麼一半表內一半表外時不猜,而是回錯誤:
+   - 兩條都跑(r2 之前的做法)不行:平台的 `run_cmd` 多半跑不到表內那個模組以外的另一份(它若剛好是別的模組的任務),那一條會因找不到測試而紅;這個紅在規格閘會被當成「新行為還沒做」的紅,風險低計劃靠它過關;實作做完之後它仍然紅,推送前重跑留痕時還會自動記一筆假的漏網(設計審 r4 正確性席)。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/gradle模組認法.md b/docs/lumos-toolchain-knowledge/Systems/gradle模組認法.md
+index aae0249dc..97b9d4671 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/gradle模組認法.md
++++ b/docs/lumos-toolchain-knowledge/Systems/gradle模組認法.md
+@@ -1,16 +1,16 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-12-14
+-updated: 2026-12-19
+-responsibility: 負責從檔案位置認出一支檔屬於哪個 Gradle 模組(往上找最近一層有建置檔的資料夾,檔案系統與提交樹兩種來源共用一支判斷)、從提交樹認建置根(設定檔在不在、資料夾是不是叫 buildSrc)與建置類檔名,從一個資料夾往下列出底下的建置根與模組資料夾(只看工作目錄,給初始化的設定骨架與健檢用)、模組資料夾有沒有單元測試資料夾,src/ 下一層的原始碼集名分類(這個資料夾是正式碼、本機測試還是裝置測試,只看名字形狀;專案在主線設定的 source_sets 宣告蓋在名字規則上面,宣告的檢查、讀哪一版與比對也歸這裡),以及模組資料夾有沒有 Android 旁證(清單檔、資源資料夾、裝置測試原始碼集);不負責模組該跑哪個測試任務、不讀 settings 檔的內容(只看它在不在),也不負責拿模組、建置根、原始碼集種類或旁證去擋什麼(實機驗收的擋在 Systems/android-e2e-acceptance,規則檢查的提醒與風險掃描在 Systems/pitfalls-code-loop,要不要有家在 Systems/每支檔有家,擋 Android 的 test 任務在 Systems/棧別提問表態閘),也不負責初始化怎麼用列出來的結果產骨架(Systems/lumos-cli-lifecycle)與健檢怎麼提醒(Systems/lumos-cli-read)
++updated: 2026-12-23
++responsibility: 負責從檔案位置認出一支檔屬於哪個 Gradle 模組(往上找最近一層有建置檔的資料夾,檔案系統與提交樹兩種來源共用一支判斷;Swift 套件用 Package.swift 認模組也走同一支歸屬判斷,只有檔案系統那一邊)、從提交樹認建置根(設定檔在不在、資料夾是不是叫 buildSrc)與建置類檔名,從一個資料夾往下列出底下的建置根與模組資料夾(只看工作目錄,給初始化的設定骨架與健檢用)、模組資料夾有沒有單元測試資料夾,src/ 下一層的原始碼集名分類(這個資料夾是正式碼、本機測試還是裝置測試,只看名字形狀;專案在主線設定的 source_sets 宣告蓋在名字規則上面,宣告的檢查、讀哪一版與比對也歸這裡),以及模組資料夾有沒有 Android 旁證(清單檔、資源資料夾、裝置測試原始碼集);不負責模組該跑哪個測試任務、不讀 settings 檔的內容(只看它在不在),也不負責拿模組、建置根、原始碼集種類或旁證去擋什麼(實機驗收的擋在 Systems/android-e2e-acceptance,規則檢查的提醒與風險掃描在 Systems/pitfalls-code-loop,要不要有家在 Systems/每支檔有家,擋 Android 的 test 任務在 Systems/棧別提問表態閘),也不負責初始化怎麼用列出來的結果產骨架(Systems/lumos-cli-lifecycle)與健檢怎麼提醒(Systems/lumos-cli-read)
+ aliases: []
+ about_code:
+   - scripts/lumos
+ tags:
+   - type/system
+   - status/doing
+   - scope/stack-knowledge
+ summary: |-
+   WHY:模組從檔案位置往上找最近一層有建置檔的資料夾來認,不解析 settings 檔的 include [出處:[[Projects/多模組設定漏列模組要講_計劃]]] [因:settings 檔的寫法太多(不帶冒號、跨行、另外指定資料夾、迴圈產生),讀錯一種就漏一個模組;每個模組都有自己的建置檔] [不選:讀 settings 檔的 include 清單;跑 Gradle 取模組清單(推送前太慢)] [代價:凡有建置檔的資料夾都算模組,含 buildSrc、範例專案、放在子資料夾的 Gradle 專案的根;建置檔另外取名的資料夾不算模組,它的檔會被歸到上層最近一個有預設檔名建置檔的資料夾(寫了模組指令表時的後果與出口見 [[Systems/test-profile-multiplatform]]);實機驗收那道另把 git 根以外的建置根(沒有建置檔的 buildSrc、只有設定檔的資料夾)也當模組資料夾,別處不跟:挑指令與出報告的地方不是守衛,沒有建置檔的資料夾在那裡也沒有指令可挑] [test:t_gradle_module_of]
+   WHY:檔案系統與提交樹兩種來源共用同一支歸屬判斷,各自只負責回答「哪些資料夾有建置檔」 [出處:[[Projects/多模組設定漏列模組要講_計劃]] 設計審 r1 架構對齊席] [因:推送前判定只能讀被推送提交的樹,情境規則的錯誤提示讀工作目錄;判斷寫兩份會各自漂] [test:t_gradle_module_of]
+@@ -21,26 +21,28 @@ summary: |-
+   WHY:在檔案系統上查「哪些資料夾有建置檔」抽成獨立一支並帶選填的快取,快取的鍵是平台根的絕對路徑加相對資料夾兩格 [出處:[[Projects/多模組依模組選測試指令_計劃]]〈共用查法〉] [因:依模組選測試指令要對很多支測試檔認模組,原本那段內嵌在給情境規則用的函式裡、拿不出來用;兩個平台的根可能不同,鍵少了根會互相拿錯答案] [不選:共用查法自己另寫一套找建置檔的程式] [test:t_module_cmd_targets]
+   WHY:src/ 下一層的原始碼集是測試還是正式碼,由一支只看名字形狀的共用分類回答(test、androidTest 可接大寫開頭的變體名,或小寫開頭以 Test 結尾),不各自寫名單、不讀建置檔 [出處:[[Projects/原始碼集分類統一判測試_計劃]]] [因:同一件事原本有好幾支判斷各寫各的,變體與跨平台的測試資料夾(testDebug、androidTestDemo、commonTest)有的認有的不認;官方預設名字有固定前綴,列名單追不上變體組合] [不選:固定名單(變體名是專案自己取的,列不完);讀建置檔或跑 Gradle 問原始碼集(推送前太慢、寫法太多)] [代價:以 Test 結尾那一半沒有官方保證,產品風味叫 abTest 時它的正式碼會被當成本機測試;回頭條件在計劃的 REVISIT] [test:t_srcset_kind]
+   WHY:手上只有一條路徑的檢查另要「原始碼集名的下一段是 kotlin 或 java」當旁證,手上有整棵樹的每支檔有家改用「同模組有同副檔名的正式碼」當旁證(名字只是以 Test 結尾的,另要那份正式碼在跨平台形狀的原始碼集裡,不能只有 src/main) [出處:[[Projects/原始碼集分類統一判測試_計劃]]〈名字規則〉] [因:傳統 Java 版面把 src 當原始碼根,src/loadTest/Runner.java 是套件 loadTest 的正式碼,只看名字會認錯] [代價:測試原始碼集底下不是 kotlin、java 語言資料夾的檔,風險掃描的提問類認不出、照原本判法多問] [test:t_srcset_callers]
+   WHY:測試棧對照表裡 src/ 底下的資料夾名只留給「測試骨架寫到哪」與副檔名聯集用,判「是不是測試」以共用名字規則為準,守衛測試釘住名字規則是對照表那幾個名字的超集 [出處:[[Projects/原始碼集分類統一判測試_計劃]]〈跟測試棧對照表的關係〉] [因:對照表的名字另有用途,把變體與跨平台名字全塞進去,骨架會不知道該選哪個資料夾] [test:t_srcset_single_source]
+   WHY:名字規則認錯或認不出的資料夾由專案在設定的 source_sets 明寫是測試或正式碼,蓋在名字規則上面;宣告一律讀主線可信版本(起點與主線的分叉點),分支上寫的合進主線才生效 [出處:[[Projects/原始碼集專案宣告_計劃]]] [因:測試專用模組把測試碼放在 src/main、產品風味名以 Test 結尾,從路徑分不出來;宣告成測試會少掉提問與守檔要求,讓分支自己改等於分支自己免審] [不選:從建置檔的外掛代號自動認測試專用模組(建置檔是分支自己的內容);讀被推送那一版的設定] [代價:每個讀宣告的入口多三次 git,沒用這個功能的專案也付;雲端檢查只抓淺層歷史時當成沒宣告] [test:t_srcset_decl_trusted]
+   WHY:宣告成 main 只更正名字規則那一步,字面樣式與測試地圖認的測試不變;多項命中取段數最多的一項,main 的項碰到 test、androidTest 開頭的測試原始碼集跳過 [出處:[[Projects/原始碼集專案宣告_計劃]] 設計審第二輪正確性席] [因:送檢範圍用字面樣式又不讀宣告,連字面樣式也蓋只會半套生效;常見寫法是整個模組是測試、其中一個資料夾是正式碼,答案不該看兩項誰寫在前面] [不選:第一條命中算數(目標架構宣告的做法)] [代價:正式碼的套件資料夾剛好叫 test 時宣告成 main 也蓋不到] [test:t_srcset_decl_apply]
+   WHY:建置根(Gradle 一次建置的最上層資料夾)只看檔在不在與資料夾叫什麼來認:git 根、直接放著設定檔的資料夾、名字正好叫 buildSrc 而且上一層是建置根的資料夾;不讀設定檔內容,一律用被推送提交判 [出處:[[Projects/影響全部的建置檔改了要講_計劃]]] [因:Gradle 官方把設定檔所在處當成一次建置的根、建置根底下的 buildSrc 自動併入;併入的建置有沒有真的被用到要解析設定檔才知道,寫法太多] [不選:解析設定檔的 includeBuild;跑 Gradle 問] [代價:沒有建置檔的 buildSrc 只靠這次改到又還在的檔認,只刪檔不改檔時認不出;這裡的建置根是從提交樹推出來的,跟設定宣告的平台根是兩回事] [test:t_e2e_gate_buildsrc]
+   WHY:建置類檔名(結尾 .gradle 或 .gradle.kts、gradle.properties、gradle-wrapper.properties、結尾 .versions.toml、上一層正好叫 gradle 的 .toml、相依鎖定檔)只給實機驗收那道認全域建置檔用,跟別處共用的只有建置檔名與設定檔名兩個常數 [出處:[[Projects/影響全部的建置檔改了要講_計劃]]] [因:Android 偵測找版本目錄(建置根正下方 gradle 資料夾裡的那一個檔名)、測試守衛判建置腳本各有各的用途,硬併成一張表會互相牽動] [代價:寫死的清單,用別的檔名放版本目錄、鎖建置用 JVM 版本的檔、相依驗證檔認不到] [test:t_gradle_buildish_name]
+   WHY:模組是不是 Android 除了看那一層建置檔的外掛字樣,多看模組資料夾的旁證(清單檔、資源資料夾、裝置測試原始碼集),不靠外掛名字猜;兩樣都沒有就是判不出、不擋 [出處:[[Projects/模組種類看旁證與任務不收篩選要講_計劃]]] [因:外掛包成自家名字的模組建置檔沒有 Android 字樣,原本判不出,模組的 test 任務帶 --tests 要到 Gradle 才失敗] [不選:靠外掛名字猜(自家名字沒有規則);解析自家外掛的原始碼(寫法太多);為了認種類跑 Gradle;判不出時預設擋(純 JVM 模組的 test 是對的)] [代價:沒有這三種旁證的 Android 模組仍判不出,由殺傷力驗證在基準不綠時翻譯 Gradle 那一句補;純 JVM 模組放了這三種東西會被誤擋,沒有放行開關] [test:t_gradle_android_evidence]
+   WHY:初始化與健檢要「從一個資料夾往下列出底下有哪些建置根與模組資料夾」另寫一支,不重用往上找的那幾支,也不執行 Gradle [出處:[[Projects/初始化列出模組與多模組設定寫法_計劃]]] [因:既有幾支答的是「這支檔屬於誰」,範圍各不相同(有的把 buildSrc 當建置根、有的把建置根算進模組),拿來列骨架會多列 buildSrc 與根專案;帶著巢狀獨立建置的專案要分得出頂層才挑得出平台根] [不選:執行 Gradle 列模組(初始化時專案可能還建不起來、也慢);解析設定檔的 include(寫法太多)] [代價:設定檔沒收進來的殘留資料夾會被列進骨架;資料夾名字剛好在工具共用略過名單裡的模組列不到;離起點超過六層、每個建置根超過 200 個的不列] [test:t_gradle_layout_fs]
++  WHY:Swift 套件共用同一支歸屬判斷與檔案系統查法,只換建置檔名;不是 Gradle 時快取的鍵多一格建置檔名,Gradle 那一條的函式簽名與鍵不變 [出處:[[Projects/iOS多模組依模組選測試指令_計劃]] 設計審 r1 架構對齊席] [因:同一個根同時有 Kotlin 與 Swift 平台時,少一格的話先查的那一邊會把答案留給另一邊;看一層有沒有建置檔寫兩份會各自漂] [不選:替 Swift 另寫一套;把函式改名(會動到十幾個呼叫端與測試)] [代價:名字帶 gradle 的函式也服務 Swift,要看說明才知道] [test:t_swift_module_cmd_targets]
+ verified_by:
+   - "[[Verification/Android多模組實驗專案實跑基線]]"
+   - "[[Verification/原始碼集分類實驗專案新舊版對照]]"
+   - "[[Verification/原始碼集專案宣告實驗專案新舊版對照]]"
+   - "[[Verification/2026-12-19_模組種類旁證與任務不收篩選實驗專案實跑]]"
+   - "[[Verification/2026-12-19_初始化列出模組與多模組設定實驗專案實跑]]"
++  - "[[Verification/2026-12-23_iOS多模組依套件換指令實跑]]"
+ ---
+ # gradle模組認法
+ 
+ 管 `scripts/lumos` 裡這幾支函式:`_gradle_module_of`(歸屬判斷)、`_gradle_build_dirs_at`(從提交樹查哪些資料夾有建置檔)、`_gradle_tree_present`(給一批路徑、回提交樹裡哪些是一般檔)、`_gradle_buildish_name`(檔名是不是建置類)、`_gradle_build_roots` 與 `_gradle_root_of`(認建置根、找一支檔最近的建置根)、`_gradle_module_dirs`(實機驗收那道用的模組資料夾)、`_gradle_build_dirs_fs`(在檔案系統上查同一件事)、`_gradle_has_build`(看一個資料夾裡有沒有直接放著建置檔)、`_gradle_module_candidate`(在檔案系統上查,給情境規則的錯誤提示用,回 `:a:b` 寫法);以及原始碼集名分類的幾支:`_srcset_name_kind`(一個資料夾名是哪一種)、`_srcset_hit`(幾支共用的路徑走法)、`_srcset_kind`(一條路徑落在哪一種原始碼集)、`_srcset_sure_test`(是不是有官方保證的測試原始碼集)、`_srcset_is_test_code`(是不是預設版面裡的 Kotlin、Java 測試碼)與它們共用的名字樣式 `_SRCSET_TEST_NAME_RE`;以及專案宣告的幾支:`_srcset_decl_config` 與 `_srcset_decl_item`(檢查設定裡的宣告:整個鍵與單一項)、`_srcset_decl_from` 與 `_srcset_decl_at`(讀主線可信版本的宣告)、`_srcset_declared`(一條路徑照宣告算哪一種)、`_srcset_decl_in_worktree`、`_srcset_decl_warn_once`(警告只印一次);以及模組旁證的兩支:`_gradle_android_evidence`(模組資料夾有沒有 Android 旁證、是哪一種)、`_gradle_module_android`(憑建置檔字樣或旁證判成 Android 的依據句)。
+ 
+ `_gradle_build_dirs_fs` 是從 `_gradle_module_candidate` 裡抽出來的(後者改叫它,行為不變),所以檔案系統與提交樹兩邊現在各有一支「哪些資料夾有建置檔」、共用同一支歸屬判斷。它有一個選填的快取參數:給了就把每個資料夾的查詢結果記在裡面,同一次呼叫裡查很多支測試檔時不重複問檔案系統。快取的鍵帶平台根的絕對路徑——兩個平台的根可能不同,只用相對資料夾當鍵會互相拿錯答案。
+ 
+ 用它的地方:實機驗收推送前判「改到的模組有沒有被驗收設定涵蓋」(那一道另外把建置根也當模組資料夾,見〈建置根與建置類檔名〉;[[Systems/android-e2e-acceptance]]),新增告警閘推送摘要講「沒被檢查的檔落在哪些模組」([[Systems/pitfalls-code-loop]])。依模組選測試指令的共用查法也用這一支認模組、不另寫(拿測試檔的位置認出模組,再去查平台的模組指令表;主說明在 [[Systems/test-profile-multiplatform]],起因是 [[Issues/多模組專案只能設一條測試指令]]);模組指令表載入時檢查「鍵指的資料夾有沒有建置檔」用的也是這裡的 `_gradle_has_build`。這一篇只回答「這支檔屬於哪個模組」,不讀模組指令表,也不管模組該跑哪條指令。
+ 
+ ## 建置根與建置類檔名(2026-12-18,[[Projects/影響全部的建置檔改了要講_計劃]])
+diff --git a/docs/lumos-toolchain-knowledge/Systems/lumos-cli-lifecycle.md b/docs/lumos-toolchain-knowledge/Systems/lumos-cli-lifecycle.md
+index 7cc818949..c9f63d8cd 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/lumos-cli-lifecycle.md
++++ b/docs/lumos-toolchain-knowledge/Systems/lumos-cli-lifecycle.md
+@@ -52,20 +52,21 @@ summary: |-
+   PITFALL:取 git 根用 strip()/rstrip("\n") 會把目錄名自己結尾的空白或換行吃掉,同一目錄在 init、bootstrap、deinit、teardown、install 提示算出不同的根(init 會在旁邊另建一整棵、teardown 的來源 repo 守衛比不出相等) [出處:[[Issues/接上判準與取git根的剩餘小毛病]]] [根因:git rev-parse 印路徑原樣加一個換行,各取用點各自去尾] [修法:scripts/lumos 取 git 根一律過 _git_line(只去一個換行);_wt_changed_nofilter 跟收工點名鉤子是逐字複本,兩份留同語意手寫去尾;掛鉤檔另見 [[Issues/取git路徑去尾寫法剩餘不一致]]] [test:t_git_toplevel_keeps_dir_name_trailing_newline]
+   WHY:圖譜資料夾名與 slug 的轉換只走 `_vault_rel`/`_slug_of_vault` 這一對,舊名 docs/knowledge 對到空字串 slug;init 在既有圖譜(非獨立圖譜 repo 根)上一律沿用它的 slug,update 與 doctor 的紀律區塊檢查也走同一對 [出處:[[Issues/舊名圖譜佈局docs-knowledge該移除支援或修init]]] [因:原本 init 只沿用 -knowledge 結尾的名稱、update 與 doctor 各自去尾碼,舊名專案照提示跑 init --force 另長 docs/<repo 目錄名>-knowledge、update 拼成 docs/knowledge-knowledge,原筆記被空圖譜遮住] [不選:移除 docs/knowledge 舊名支援(還在用舊名的專案會直接失效;常用目錄找不到不等於世界上沒有);拿 knowledge 當舊名 slug(既有 docs/knowledge-knowledge 專案會被誤指到 docs/knowledge)] [代價:空字串 slug 是約定,新寫的程式拼圖譜路徑要走 _vault_rel,自己拼 docs/<slug>-knowledge 會在舊名專案上拼錯;手建的 docs/-knowledge 去尾碼也是空的,_slug_of_vault 對它回 None、init 與 update 擋下、doctor 紀律區塊檢查明講推不出(代碼審 r2)] [test:t_wire_suggestion_keeps_legacy_docs_knowledge_vault,t_vault_slug_round_trip_rejects_bare_dash_knowledge]
+   WHY:git 印路徑的旗標(--show-toplevel、--git-common-dir、--absolute-git-dir、--git-path、--show-prefix)輸出一律只去 git 加的那一個換行,連目前結尾固定是 .git 或狀態檔名、strip 結果相同的取用點也統一(scripts/lumos 走 _git_line、掛鉤檔匯入不到就各自 removesuffix);守衛只掃 scripts/lumos 與 Claude 掛鉤 .py,已知沒統一的:危險指令確認掛鉤的 _git_out 包裝函式對所有輸出 strip(守衛看不到包裝函式內部;那處 --git-common-dir 只拿來判在不在暫存根底下、結尾固定是 .git,沒有行為差)、情境探針 scripts/scenario_probe.py 不在掃描範圍(strip 那處取 --absolute-git-dir、結尾固定是 .git 沒有行為差;splitlines 那處讀工具自建的暫存副本)、shell 掛鉤與腳本的命令替換(見 [[Issues/shell掛鉤取git根吃掉結尾換行]]) [出處:[[Issues/取git路徑去尾寫法剩餘不一致]]] [因:兩套寫法並存時新取用點會照抄錯的那套;結構守衛用 ast 在作用域內做污染追蹤(照 Semgrep taint mode),掃 scripts/lumos 與 Claude 掛鉤檔,指派右邊整棵子樹有來源就算,認單雙引號、splitlines、split、不限行距] [不選:逐處判斷有沒有行為差再決定改不改(守衛分不出哪處安全)] [test:t_git_path_strip_guard_cases]
+   PITFALL:lumos init 給 C# 專案的預設測試指令 `dotnet test --filter …` 在根目錄有不只一支方案檔或專案檔時必死(MSB1011),一支測試都跑不到 [出處:2026-12-08 eShopOnWeb 實跑] [根因:設定骨架不看根目錄有幾支方案檔、專案檔] [修法:挑不出來時 run_cmd 留佔位 YOUR_SOLUTION_OR_PROJECT、_請先確認 列候選、印一行提醒(_init_cs_ambiguous;同 Android 的 YOUR_MODULE);恰好一支或同名的方案檔加專案檔照舊] [test:t_init_csharp_ambiguous_solution] [[Issues/測試指令跑不起來被規格閘當成紅]]
+   WHY:init 給 C# 的兩條測試指令骨架都帶 --blame-hang-timeout 120s --blame-hang-dump-type none [出處:2026-12-10 C# 實驗小修第一批 E] [因:csharp-idioms〈選擇點〉強烈建議兩個一起帶,骨架不帶兩邊說法不一;傾印型別要 none 才過得了選擇點開跑前檢查] [test:t_csharp_lab_fixes_batch1]
+   WHY:數技術棧副檔名時,跟 .NET 專案檔(.csproj、.fsproj、.vbproj)同層的 obj、bin 不進去;沒有專案檔的 bin 照算 [出處:2026-12-10 C# 實驗小修第一批 F] [因:init 說看到 69 個 .cs,13 支是 obj 底下的產生檔;Dart 的 bin/main.dart 是原始碼,不能放進共用略過名單] [不選:把 obj、bin 加進共用略過名單] [test:t_csharp_lab_fixes_batch1]
+   WHY:doctor [D] 的紀律範本長度提醒只在工具鏈本體印 [出處:2026-12-10 C# 實驗小修第一批 I] [因:消費專案的範本是 init 裝進來的副本,瘦身提醒與它指的計劃在那邊修不了] [test:t_doctor_discipline_size_reminder]
+   WHY:init 骨架宣告了選擇點涵蓋的語言(Kotlin、C#)就印一行預告:第一個功能先開計劃寫 lands_in,不然推送前擋「無規格」;C# 另指到接入清單 [出處:2026-12-10 C# 全流程實驗發現 X] [因:照規則擋是對的,但探針第一個功能就撞上、init 與 CLAUDE.md 一句都沒講] [不選:只對 C# 預告(Kotlin 走同一道擋)] [test:t_csharp_lab_fixes_batch3]
+   PITFALL:init 建新圖譜時先印建好骨架、又印「vault 已存在,跳過」;現在 _vendor_toolchain 已跑到建骨架那步時,cmd_init 第 4 步不再叫 _scaffold_project,來源不可用(vendor 沒跑到)時照舊補建 [出處:[[Issues/CSharp實跑查到的三個小毛病]]] [根因:建骨架的函式在 vendor 與 init 第 4 步各叫一次] [test:t_init_scaffold_reported_once]
+   WHY:Swift 純套件初始化時不把預設測試指令換成不開模擬器的 swift test,只在說明裡多給一句替代指令 [出處:2026-12-18 設計審三席各自實測] [因:swift test 在主機上建置,套件用到 UIKit 這類 iOS 專屬介面就編譯失敗,而編譯失敗會被當成測試紅] [不選:看套件宣告的平台或 import 自動判斷——都是字面,條件編譯與相依套件會讓它判錯] [test:t_swift_init_run_cmd_package_vs_xcode] [[Projects/iOS跑過才算跑過_計劃]]
++  WHY:那句替代指令的篩選結尾只要求左括號或行尾 [出處:[[Projects/iOS多模組依模組選測試指令_計劃]]] [因:要求左右括號相連時,帶參數的 Swift Testing 測試跑 0 支而且結束碼 0(2026-12-23 實測)] [不選:只收行尾(對 Swift Testing 全部對不到)] [代價:照舊提示設好的專案要自己換,工具不改既有設定] [test:t_swift_init_run_cmd_package_vs_xcode]
+   WHY:Swift 純套件的探測照 C#、Android 的接法包成「第一次叫才掃、之後沿用」的函式再傳給產生說明的函式,雖然目前只有一個呼叫點 [出處:2026-12-18 代碼審架構對齊席] [因:同一段初始化的三種探測用同一種接法,接手的人不用在兩套之間猜] [不選:直接把根目錄傳進去在裡面掃——行為一樣,但跟鄰居形狀不同] [test:t_swift_init_run_cmd_package_vs_xcode] [[Projects/iOS跑過才算跑過_計劃]]
+   WHY:初始化替 Android 多模組專案把模組資料夾列在設定骨架一個不生效的鍵裡、指令留佔位字,不直接寫成生效的模組指令表;Gradle 專案放在子資料夾而且往下正好一個時把平台根指過去(骨架改用多平台寫法),兩個以上不挑 [出處:[[Projects/初始化列出模組與多模組設定寫法_計劃]]] [因:工具不知道每個模組的 Gradle 路徑與任務名(模組可以在設定檔改位置、任務名隨風味不同),寫成生效的等於每個模組都拿一條跑不起來的指令;單平台寫法沒有地方寫平台根;挑錯平台根的後果是測試指令在錯的資料夾跑] [不選:工具推模組路徑與任務名(被否決過,會猜錯);找到多個時挑第一個] [代價:單語言專案也可能拿到多平台寫法,會碰到 [[Issues/多平台寫法下兩處仍讀最上層測試設定]];骨架要人逐列搬] [test:t_init_android_module_skeleton]
+ decisions:
+   - content: 機器層 vs 專案層二分:install/uninstall/bootstrap 動機器共用項(~/.local/bin 全域 lumos、~/.claude skills+hooks);init/update/deinit 只動本 repo
+     id: d1
+     context: 同事 onboarding 與多 repo 使用需要分清「一輩子裝一次的機器設定」與「每個 repo 各自要做的」;deinit 反安裝若誤碰機器共用項會傷到其他 repo
+     why_chosen: bootstrap 一鍵把機器層全裝(clone Lumos+全域+skills+repo hooks);init/deinit 對稱只在本 repo 增刪,deinit 明確不碰 ~/.claude,降低反安裝爆炸半徑
+     decided: 2026-06-26
+     valid: true
+   - content: 全域 lumos 與 skills 用 symlink/junction 指向來源 clone(非 copy),graph-discipline.md 則 per-project 注入
+diff --git a/docs/lumos-toolchain-knowledge/Systems/test-profile-multiplatform.md b/docs/lumos-toolchain-knowledge/Systems/test-profile-multiplatform.md
+index 3bca03cfc..7a4ce874b 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/test-profile-multiplatform.md
++++ b/docs/lumos-toolchain-knowledge/Systems/test-profile-multiplatform.md
+@@ -1,31 +1,32 @@
+ ---
+ type: system
+ status: done
+ created: 2026-07-02
+-updated: 2026-12-18
++updated: 2026-12-23
+ self_audit: sonnet/2026-08-21
+ about_code_stamp: batch-2026-08-23/2026-08-23/082e219ba898
+ responsibility: 負責測試 profile 與平台設定的載入(.lumos/config.json 的 platforms 與單平台寫法的 test)、綁定寫法的平台前綴解析、平台測試索引,以及平台底下的模組指令表(module_cmds)與依模組選測試指令的共用查法;不負責認一支檔屬於哪個 Gradle 模組(Systems/gradle模組認法)、不負責拿查到的指令去跑或判定(合約測試閘在 Systems/bound-tests-gate、殺傷力驗證在 Systems/guard-kill)
+ related:
+   - "[[Systems/check-t-sentinel]]"
+ verified_by:
+   - "[[Verification/2026-07-02_multiplatform-test-binding]]"
+   - "[[Verification/2026-07-25_CheckT-Python-profile]]"
+   - "[[Verification/2026-08-21_L4交叉審計30節點清帳]]"
+   - "[[Verification/2026-09-08_iOS與Node補棧合成樣本測試]]"
+   - "[[Verification/2026-09-12_Java補棧合成樣本測試]]"
+   - "[[Verification/選擇點寫回_真實專案試用_2026-12-13]]"
+   - "[[Verification/多模組依模組選測試指令實驗專案實跑]]"
+   - "[[Verification/選擇點與人裁依模組換指令實驗專案實跑]]"
+   - "[[Verification/2026-12-17_路徑開頭與測試骨架跟著模組走_實跑]]"
+   - "[[Verification/2026-12-18_iOS補棧在真實App重驗]]"
++  - "[[Verification/2026-12-23_iOS多模組依套件換指令實跑]]"
+ plan_refs:
+   - "[[Projects/多平台合約測試綁定_計劃]]"
+ tags:
+   - type/system
+   - status/done
+   - scope/guards-gates
+ summary: |-
+   KEY:單一圖譜跨平台綁測試——config 從單 test_profile 擴為 platforms 多根多 profile map;`[test:]` 的「平台:名稱」寫法 的**平台前綴**(android/backend/maestro/playwright)★注意:平台前綴≠profile 名★——profile 名截至 2026-09-12 共 10 個鍵(csharp-xunit/kotlin-junit/java-junit/maestro/playwright/dart/python/swift-xctest/node-jest/node-vitest,其中 node-vitest 是 node-jest 的別名)——★這串每次補棧都要跟著改★:2026-09-08 加 swift/node、2026-09-11 加 python 時都漏了,2026-09-12 補回;兩者同名的只有 maestro/playwright,android 對應 kotlin-junit、backend 對應 csharp-xunit
+   KEY:向後相容以「config 有無 platforms 鍵」為信號(multiplatform bool)——無 platforms=legacy,resolve 不切分整串當方法名,舊 test_profile/裸 `[test:]` 只寫名稱 照舊
+   KEY:default_platform 規則——多平台缺省即報錯(不猜);未定義平台前綴(半形冒號、前面長得像平台名)Check T 明確報錯(不 fallback);前面含空白、中文或用全形冒號的整串當名稱(2026-10-15 起,見 [[Projects/測試名收自由字串_計劃]])
+@@ -55,20 +56,22 @@ summary: |-
+   WHY:表裡每一列在工具內部造成一份模組平台資料(原平台資料的複本、只換指令與跟指令連動的合批編譯旗標),它沒有自己的平台名、不放進 platforms,只能用平台名加模組資料夾兩格查到 [出處:[[Projects/多模組依模組選測試指令_計劃]] 設計審 r1] [因:platforms 被原樣當成筆記裡綁定可以寫的平台前綴表,另有靠平台數判斷與走訪全部平台的地方,放進去會被當成使用者宣告的平台;合成名字(平台名@模組)會撞名,也能被配方的平台欄或 --platform 手寫出來繞過分組] [不選:每個模組成為一個有名字的衍生平台] [test:t_module_cmds_config]
+   WHY:模組平台資料的合批編譯旗標用那條模組指令重算,不沿用原平台的值 [出處:[[Projects/多模組依模組選測試指令_計劃]]〈設定與載入〉] [因:預設值是從指令推的,沿用會在原平台是純 Kotlin 任務、模組是 Android 任務時把合批編譯檢查安靜關掉] [test:t_module_cmds_config]
+   WHY:同名測試一半在表內的模組、一半在沒列進表的地方(沒列的模組、平台根、專案裡的整份副本、buildSrc、另一個建置)時共用查法不回任何指令,回一句列出兩邊資料夾的錯誤,由呼叫端判證不出 [出處:[[Projects/多模組依模組選測試指令_計劃]] 設計審 r2 到 r4] [因:兩條都跑時平台指令多半跑不到表外那一份而紅,規格閘會把那個紅當成新行為還沒做、推送前重跑還會記一筆假的漏網;看資料夾結構推表外那一份算不算,連三輪各被一種版型打穿,錯的方向都是安靜少跑] [不選:兩條都跑;只跑表內那一條;看 Gradle 設定檔或建置邊界推斷哪一份算數] [代價:專案裡只要有一份表外的同名測試,那支綁定測試在高風險推送會被擋到把那個模組列進表、改名或移走副本為止] [test:t_module_cmd_targets]
+   WHY:表的鍵在載入時就要過檢查並點名:資料夾裡要直接放著 Gradle 建置檔、每一段跟磁碟上的資料夾名逐字相同(大小寫與 Unicode 寫法)、不能經過符號連結、不含冒號;檢查時讀不到資料夾也算表有錯,不往外丟 OSError [出處:[[Projects/多模組依模組選測試指令_計劃]] 設計審 r2 到 r4] [因:認模組是字串逐字比對,不分大小寫的檔案系統上寫錯大小寫照樣找得到建置檔,但認出的模組對不到鍵、安靜落回 run_cmd;走測試檔不進符號連結的資料夾;外面有的呼叫端只接 ValueError、有的把 OSError 當成設定讀不動而整段放行] [不選:只寫進說明文件不檢查;比對前先把兩邊正規化(檢查會過、之後認模組照樣對不到鍵)] [代價:每次載入設定都重查檔案系統,很多鍵共用同一個上層資料夾時成本隨鍵數平方成長] [test:t_module_cmds_config]
+   WHY:表有錯的警告同一次執行同一句只印一次,而且印的那一刻標準錯誤是程序原本那一個才記成講過;記號含平台根的絕對路徑 [出處:[[Projects/多模組依模組選測試指令_計劃]] 設計審 r3、r4] [因:把標準錯誤收起來的呼叫端有好幾處、底下會載入設定,收聲的那一次若記成講過,之後該看到的人就看不到;逐處備份還原會漏,也擋不住之後新增的收聲點;同一個程序先後載入兩個專案時不能互相吃掉] [不選:照平台根不存在那一行警告的做法(印了就記,由收聲的呼叫端自己備份還原)] [test:t_module_cmds_config]
+   WHY:多平台設定(寫了 platforms)而最上層 test 裡有 module_cmds 時,載入設定在標準錯誤提醒一次,不擋、不記成表的錯誤 [出處:governance/review-reports/code-多模組依模組選測試指令/r1-intake.md 的 s1] [因:單平台專案加了第二個平台之後,原本寫在 test 底下的表安靜失效,症狀是別模組的測試找不到,從訊息看不出是表沒生效;同樣情形下最上層的 test.run_cmd 本來就有提醒] [不選:照設計時的決定不提醒(結果是紅不是假綠);記成表的錯誤讓綁定測試判證不出(最上層 test 整段不生效是既有行為,不該因這個鍵變成擋)] [test:t_module_cmds_config]
+   WHY:表的鍵在磁碟上找不到逐字相同的名字時,用 Unicode 官方的不分大小寫比對(先分解、轉比對用小寫、再分解)找只差寫法的那一個 [出處:governance/review-reports/code-多模組依模組選測試指令/r1-intake.md 的 w2;Unicode 核心規格第 3 章 D145] [因:轉比對用小寫之後字串可能離開正規化的形式,只做合成再轉小寫時同一個名字的兩種寫法對不起來,訊息變成找不到同名的資料夾] [不選:先合成再轉小寫(原本的寫法)] [test:t_module_cmds_config]
+   WHY:表的鍵查得到建置檔就照過;查不到時才分辨原因:對資料夾裡一個建置檔名問狀態(不列目錄),進不去講「讀不到資料夾」,不存在、路徑中間是檔、名字太長、檔名是繞圈的連結照舊講沒有建置檔 [出處:governance/review-reports/code-多模組依模組選測試指令/r1-intake.md 的 b1、r2-intake.md 的 h1 與 v2;Python 官方文件 os.path.exists 條目;POSIX opendir 條目] [不選:查建置檔之前先列目錄(列目錄要讀取權限、拿裡面的檔只要進入權限;只有進入權限的資料夾裡建置檔拿得到,卻會被講成讀不到)] [因:查檔案在不在的函式遇到權限不足也回不在,使用者會照「沒有建置檔」去找一個其實存在的檔] [test:t_module_cmds_config]
+   WHY:共用查法的快取由一道閘的最外層建一份、往下傳給這道閘裡每個要查的地方,一次合約測試閘、規格閘各只建一次測試名對測試檔的索引;修正關卡判紀錄裡的測試那一項一次,受波及合約那一項用合約測試閘自己的一份,合計兩次 [出處:governance/review-reports/code-多模組依模組選測試指令/r1-intake.md 的 g2] [因:原本每一層各建一份,一次合約測試閘把平台根走兩遍、規格閘約三遍] [不選:做成整個程序共用的快取(要多一個檔案有沒有變的失效判斷)] [test:t_bound_prechecks_module_cmd]
+   PITFALL:Swift 套件跑過測試後,編譯資料夾裡的測試進入點檔被當成真的測試(5 支找到 13 支),合約綁到那些名字會被當成存在 [出處:2026-12-18 自造套件實跑] [根因:找測試與掃程式碼共用的略過目錄清單沒有 .build 與 DerivedData] [修法:兩個名字加進共用清單;這張清單有九個讀者(找測試、符號檢查、健檢數檔、測試目錄偵測、派工鏡頭備援、計劃路徑判斷、選擇點覆蓋),改它是九處一起改] [影響:升級後原本綁到那些假名字的合約會變懸空被擋,改綁真的測試] [test:t_swift_discovery_skips_build_dirs] [[Projects/iOS跑過才算跑過_計劃]]
++  WHY:模組指令表也收 swift-xctest,一個直接放著 Package.swift 的資料夾當一個模組;不讀 Package.swift 的內容 [出處:[[Projects/iOS多模組依模組選測試指令_計劃]]] [因:21 個開源 iOS App 有 13 個把測試放在本地套件裡,一條指令跑不到;清單檔常用迴圈產生目標、自訂路徑,讀內容會漏] [不選:每個套件設成一個平台;自動填 Xcode 的完整測試名稱(留給下一份計劃)] [代價:xcodebuild 的表列仍要寫死測試模組與類別,一列只跑得到一個類別,其他類別判證不出] [test:t_swift_module_cmds_config] [test:t_swift_module_cmd_targets]
++  WHY:Swift 走訪測試檔時,沒有 import 測試框架、相對平台根的路徑也不像測試的檔不算,旁邊放著 workspace-state.json 的 checkouts 與 registry 不進去 [出處:[[Projects/iOS多模組依模組選測試指令_計劃]] 設計審 r1、r2] [因:正式碼的 func testConnection 與下載回來的相依套件會跟自己的測試撞名,使用者沒寫錯也被判證不出;平台根自己的名字是 clone 或工作樹的資料夾名,算進去同一個提交會有不同答案] [不選:只看 import(21 個專案會漏 56 支路徑像測試的檔);照資料夾名略過(會丟掉自己的測試);解析語法看繼承(要多一個工具)] [代價:只繼承自家基底類別、自己沒有 import、路徑也不像測試的真測試會被排除,寫法提示會講出條件;它跟別處的真測試同名時只跑別處那支、沒有提示] [test:t_swift_walk_test_files_only]
+ aliases:
+   - 多平台合約測試綁定
+ about_code:
+   - scripts/lumos
+ ---
+ # 多平台合約測試綁定（test-profile multiplatform）
+ 
+ 讓**單一知識圖譜**把 ★INVARIANT★ 的 `[test:]` 綁到**不同平台**的測試（C# xunit / Kotlin JUnit / Maestro E2E / Playwright），解決舊機制「一 repo 一 profile、只掃自己 repo」的三道牆。設計與審計全紀錄見計劃節點 [[Projects/多平台合約測試綁定_計劃]]（design-loop 4 輪收斂）。
+ 
+ ## 核心元件（scripts/lumos）
+diff --git a/docs/lumos-toolchain-knowledge/Verification/2026-12-23_iOS多模組依套件換指令實跑.md b/docs/lumos-toolchain-knowledge/Verification/2026-12-23_iOS多模組依套件換指令實跑.md
+new file mode 100644
+index 000000000..accc56513
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Verification/2026-12-23_iOS多模組依套件換指令實跑.md
+@@ -0,0 +1,44 @@
++---
++type: verification
++status: pass
++date: 2026-12-23
++valid_under: Xcode 27.3、Swift 6.4.4、iOS 27.3 模擬器(iPhone 17e);場地是自造專案與 NetNewsWire 提交 f58920f 的複本
++revalidate_when: Xcode 或 Swift 升大版、模組指令表或 Swift 走訪測試檔的規則改動、或第一個工作上的多套件 iOS 專案接入時
++tags:
++  - type/verification
++  - status/pass
++  - scope/stack-knowledge
++plan_refs:
++  - "[[Projects/iOS多模組依模組選測試指令_計劃]]"
++---
++# 2026-12-23_iOS多模組依套件換指令實跑
++
++## 白話
++
++一個 iOS 專案裡有好幾個套件時,每支綁定測試有沒有用對自己套件的指令、改壞正式碼時會不會只有對的那支變紅。在一個自造專案與一個開源 App 的複本上實跑推送前那道合約測試檢查。
++
++## 場地
++
++- 自造專案:`App`(只有一支設定畫面的正式碼,裡面放了跟套件測試同名的一般函式)、套件 `Pay`(不用 iOS 專屬介面,測試是帶參數的 Swift Testing)、套件 `Ui`(只支援 iOS,import UIKit,測試是 XCTest)。
++- NetNewsWire 複本:18 個本地套件,挑 `RSCore` 與 `Articles`,各綁一支專案原有的 Swift Testing 測試。
++
++兩個都放在會談暫存區,沒有推回去。
++
++## 結果
++
++| 做了什麼 | 結果 |
++|---|---|
++| 自造專案,兩個套件的正式碼各加一行註解 | 2 支都綠,分別走 `swift test` 與「先進套件資料夾再叫 xcodebuild」,含編譯約 63 秒 |
++| 自造專案,把 `Pay` 的費率改壞 | 擋下;只有 `Pay` 那支紅,`Ui` 那支沒有被列出來 |
++| 自造專案,`App` 裡跟 `Ui` 的測試同名的一般函式 | 沒有被當成測試,沒有判成「一半表內一半表外」 |
++| NetNewsWire,兩個套件的正式碼各加一行註解 | 2 支都綠,含編譯約 58 秒 |
++| NetNewsWire,把 `Articles` 判斷附件種類的函式改壞 | 擋下;只有 `Articles` 那支紅 |
++| 21 個開源專案,新舊程式各走訪一次 | 新版剛好少 37 支有測試樣式的檔,跟設計時逐支看過的一致;全部走完舊版約 11 秒、新版約 14 秒 |
++| 新寫的判斷逐條改壞 32 處,看測試會不會紅 | 首次 28 處紅、4 處照綠;4 處都是測試沒斷言到(兩處是問錯檔名、一處是訊息後半句、一處是同名的資料夾),補斷言後那 4 處都紅 |
++
++## 這篇不能證明什麼
++
++- NetNewsWire 只跑了套件,沒有編譯 App 本身,App 的測試目標沒跑。
++- 沒有測 iOS 實機。
++- 開源 App 的兩個套件都能用 `swift test`;只支援 iOS 的套件只在自造專案驗過。
++- `xcodebuild` 那一列仍然只跑得到寫死的那個測試類別。
+diff --git a/scripts/lumos b/scripts/lumos
+index 39712a640..7dd220aa4 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -6921,20 +6921,27 @@ _JS_TITLE_LIT = (r"(?:'((?:[^'\\\n]|\\.){0,200})'|\"((?:[^\"\\\n]|\\.){0,200})\"
+ _DART_TITLE_LIT = (r"(?:'((?:[^'\\\n$]|\\.){0,200})'|\"((?:[^\"\\\n$]|\\.){0,200})\")(?=\s*[,)])")
+ _TITLE_CALL_HEAD = r"(?<![.\w$])"
+ # Playwright 的宣告一定有本體那個引數(test('名', async () => …)):字面後面要接逗號。測試本體裡的
+ # test.skip('原因')、test.fixme('原因') 是執行期標註,不是宣告(代碼審 code-測試名收自由字串 r1 邊界席)。
+ PLAYWRIGHT_TEST_RE = re.compile(_TITLE_CALL_HEAD + r"test(?:\.describe(?:\.(?:serial|parallel|only|skip))?|\.(?:only|skip|fixme|fail))?\(\s*"
+                                 + _JS_TITLE_LIT[:-len(r"(?=\s*[,)])")] + r"(?=\s*,)")
+ 
+ # Dart/Flutter:test('名')/testWidgets('名'),字串標題整串收(同上);Dart 有 // 與 /*..*/ 註解,剝註解走認得字串的那種。
+ DART_TEST_RE = re.compile(_TITLE_CALL_HEAD + r"test(?:Widgets)?\(\s*" + _DART_TITLE_LIT)
+ 
++# import 測試框架的那一句:行首(容許檔頭標記 BOM 與空格、tab——條件編譯區塊裡會縮排)或分號後面;前面可以有屬性(@preconcurrency)與存取修飾詞,
++# 模組名前可以有種類字(import class XCTest.XCTestCase),模組名後要斷字(TestingSupport 不算)。空白只收空格與 tab,不跨行。
++SWIFT_TEST_IMPORT_RE = re.compile(
++    r"(?:^\ufeff?|;)[ \t]*(?:@\w+(?:\([^()\n]*\))?[ \t]+)*(?:(?:public|package|internal|private|fileprivate)[ \t]+)?"
++    r"import[ \t]+(?:(?:class|struct|enum|protocol|typealias|func|let|var)[ \t]+)?(?:XCTest|Testing)\b", re.M)
++_SWIFT_TEST_FILE_HINT = ";檔案要有 import XCTest 或 Testing,或相對平台根的路徑(含檔名)有一段以 Test、Tests 結尾;套件工具下載的相依套件不算"
++
+ # Swift(2026-09-08,iOS 補棧):兩代框架並存——XCTest 靠命名慣例(方法名必須 test 開頭,runner 才收),
+ # Swift Testing 靠 @Test 巨集(任何名字、任何位置;@Test("顯示名") 也算)。單一 capture group:
+ # @Test 分支收任意識別字,裸 func 分支用 lookahead 限定 test 前綴。修飾詞(private/static/…)可夾在中間。
+ SWIFT_TEST_RE = re.compile(
+     r"(?:@Test\b(?:\([^)]*\))?\s*(?:(?:public|private|internal|fileprivate|static|final|mutating|override|nonisolated)\s+)*func\s+"
+     r"|\bfunc\s+(?=test))([A-Za-z_]\w*)\s*\(")
+ 
+ # Jest / Vitest(2026-09-08,Node 補棧):test('名')/it('名')/describe('名'),含 .only/.skip/.concurrent/.todo/.fails
+ # 修飾;字串標題整串收(同上,2026-10-15 起收句子名)。.each 帶樣板字串不收。
+ JEST_TEST_RE = re.compile(_TITLE_CALL_HEAD + r"(?:test|it|describe)(?:\.(?:only|skip|concurrent|todo|fails))?\(\s*" + _JS_TITLE_LIT)
+@@ -7133,25 +7140,32 @@ TEST_PROFILES = {
+         "attr_hint": "行首 def t_*/def test_*(名字錨非框架註冊——無斷言 helper 也會被認,天花板)",
+         "fail_hint": "raise AssertionError",
+         "dirs": {"pure": (["tests", "scripts"], []),
+                  "behavioral": (["tests"], []),
+                  "state": (["tests"], [])},
+     },
+     # Swift / iOS(2026-09-08,plan:Projects/iOS與Node後端補棧_計劃;★尚無真專案跑過★):
+     # XCTest 方法名 test 開頭 + Swift Testing @Test 巨集兩代並收(SWIFT_TEST_RE);測試 target 慣例
+     # 是頂層 <App>Tests / <App>UITests 目錄 → suffix 模式(同 C#),pure 排除 UITests;SwiftPM 的
+     # Tests/ 也是 suffix "Tests" 命中。跑單支:xcodebuild -only-testing:Target/Class/method(XCTest)。
++    # 哪些 .swift 不算測試檔(2026-12-23,Projects/iOS多模組依模組選測試指令_計劃 範圍 3;_walk_test_files 套用):
++    # skip_dirs_beside=(資料夾名們, 同一層要有的檔名):套件工具下載相依套件的地方,兩種工具都把 workspace-state.json 放在旁邊;
++    # 只看名字會丟掉專案自己叫 checkouts 的資料夾。file_or_path_test=內容比不到這條、路徑也不像測試的檔不算(正式碼的 func testConnection)。
++    # file_hint=被排除時看得出原因的那一句:接在 attr_hint 後面,專案自設 method_regex 換掉 attr_hint 時也照接。
+     "swift-xctest": {
+         "exts": {".swift"}, "method_re": SWIFT_TEST_RE, "scaffold_ext": ".swift",
+         "comment_strip": "c-style",
+         "dir_mode": "suffix", "rglob_under": None,
+-        "attr_hint": "XCTest: func test*() / Swift Testing: @Test func 任意名(兩代都認)",
++        "skip_dirs_beside": (("checkouts", "registry"), "workspace-state.json"),
++        "file_or_path_test": SWIFT_TEST_IMPORT_RE,
++        "file_hint": _SWIFT_TEST_FILE_HINT,
++        "attr_hint": "XCTest: func test*() / Swift Testing: @Test func 任意名(兩代都認)" + _SWIFT_TEST_FILE_HINT,
+         "fail_hint": "XCTFail(哨兵) / Issue.record(哨兵)",
+         # suffix 模式取字母序第一個命中目錄,而 AppUITests 也以 Tests 結尾——所以 behavioral 只列 UITests
+         # (沒有 UI 測試 target 的專案 → None → scaffold 要 --out),state 跟 pure 一樣落單元 target。
+         "dirs": {"pure": (["Tests"], ["UITests"]),
+                  "behavioral": (["UITests"], []),
+                  "state": (["Tests"], ["UITests"])},
+     },
+     # Node.js / TypeScript 後端(2026-09-08,同上計劃;★尚無真專案跑過★):Jest 與 Vitest 同一套
+     # test/it/describe('id') 語法(JEST_TEST_RE),檔名錨走兩家共同預設 *.test.* / *.spec.*
+     # (__tests__/ 目錄下不帶後綴的檔不在錨內=誠實天花板,要用就 config.json 的 test.exts/method_regex
+@@ -7227,21 +7241,21 @@ def _apply_test_overrides(prof, ov, where):
+             print(f"⚠ {where}.file_name_match 應為字串陣列,忽略", file=sys.stderr)
+     if "method_regex" in ov:
+         rx, err = _safe_user_regex(ov["method_regex"])   # F2:編譯 + ReDoS 探針
+         if rx is not None:
+             prof["method_re"] = rx
+             # 設定列有 custom_regex_strip(C# 那列)時,自設正則被採用就換剝法:自設正則可能從字串取名,連字串一起剝會全取不到
+             # (Projects/CSharp測試屬性共用清單_計劃 範圍 2);沒被採用(編不過、巢狀量詞)時剝法不換
+             if prof.get("custom_regex_strip"):
+                 prof["comment_strip"] = prof["custom_regex_strip"]
+             # 提示改指向自設正則:內建的屬性清單這個專案已經不認,照印會誤導(推送閘偽證據訊息與 doctor Check T 都讀它;代碼審 r1)
+-            prof["attr_hint"] = f"本專案自設的 {where}.method_regex 比得到的寫法"
++            prof["attr_hint"] = f"本專案自設的 {where}.method_regex 比得到的寫法" + prof.get("file_hint", "")
+         else:
+             print(f"⚠ {where}.method_regex 不採用({err}),沿用 profile 內建", file=sys.stderr)
+     return prof
+ 
+ 
+ def _platform_cov_flag(spec, where):
+     """平台設定的 coverage 鍵(Projects/選擇點存活回指條款_計劃 範圍 1:true 才做 choice-kill 的逐測試覆蓋)→ bool;沒設是 False,
+     不是布林照既有欄位丟 ValueError(呼叫端照「設定錯誤」那條路印擋下)。"""
+     v = spec.get("coverage", False) if isinstance(spec, dict) else False
+     if not isinstance(v, bool):
+@@ -7325,21 +7339,23 @@ def _platform_declares(repo_root, profile_name):
+ 
+ 
+ _PLATFORM_ROOT_WARNED = set()   # {(平台, root)}:root 不存在的警告這次執行講過了(load_platforms 一次規格閘會被叫好幾次)
+ 
+ # ── 模組指令表(Projects/多模組依模組選測試指令_計劃 範圍 1):平台的選填鍵 module_cmds,{模組資料夾(相對平台根): 那個模組的測試指令} ──
+ # 這個功能的函式名有三種開頭,各管一件事(找同一功能的函式時三種都要搜):
+ #   _module_cmds_*(複數,跟設定鍵 module_cmds 同名):表本身——載入、檢查、錯誤訊息裡怎麼印;常數 _MODULE_CMDS_* 同。
+ #   _module_cmd_*(單數)與 _ModuleCmdCache:替「一支測試」查它要用哪條指令(共用查法,在合約測試閘那一區)。
+ #   _platform_module_*:掛在 load_platforms 回的平台資料上的(把表放進平台資料、用「平台加模組」取模組平台資料)。
+ # 另有兩支照所在那一區的慣例取名、不帶這三種開頭:_test_cmds、_test_cmd_unfilterable(合約測試閘外面幾處問「這支測試實際用的指令」)。
+-_MODULE_CMDS_PROFILES = ("kotlin-junit", "java-junit")   # 認模組只看 Gradle 建置檔(_gradle_module_of),別種語言寫了表永遠對不到
++# 能寫表的平台格式 → 認模組看哪些建置檔:資料夾裡直接放著其中一支就是一個模組。None=Gradle 那幾個檔名(_GRADLE_BUILD_NAMES,
++# 傳給認模組的函式時等於沒給、走原本的路);不在這張表裡的語言沒有認模組的規則,寫了表永遠對不到。
++_MODULE_CMDS_BUILD_FILES = {"kotlin-junit": None, "java-junit": None, "swift-xctest": ("Package.swift",)}
+ _MODULE_CMDS_SHOW = 80          # 錯誤訊息裡每一段來自外面的字(鍵原文、平台名、磁碟上的資料夾名、路徑)最多留幾個字
+ # {(平台根的絕對路徑, 平台, 訊息)}:表有錯的警告這次執行講過了。★跟 _PLATFORM_ROOT_WARNED 的規則不同★:
+ # 舊集合是「印了就記」,把標準錯誤收起來的呼叫端(_unseen_decl)自己備份還原;這個集合是「印的那一刻標準錯誤是程序原本那一個才記」
+ # (_stderr_is_real),收聲的那一次照印不記、之後該看到的人仍看得到。全檔收聲的地方有五處、四處底下會載入設定,逐處還原會漏,
+ # 也擋不住之後新增的收聲點;這條規則不需要 finally,載入中途丟例外或被中斷也不會留下「記了但沒人看到」的記號。舊集合的做法是既有行為,不動。
+ # 記號的根用絕對路徑:單平台寫法的根是呼叫端傳的原樣(可能是相對路徑 .),同一個程序先後載入兩個專案時不互相吃掉。
+ _MODULE_CMDS_WARNED = set()
+ 
+ 
+ def _stderr_is_real():
+@@ -7411,91 +7427,94 @@ def _module_cmds_disk_issue(root, norm):
+         disk.append(real)
+         here = os.path.join(here, real)
+     if not differ:
+         return None
+     msg = f"的寫法跟磁碟上的資料夾「{_module_cmds_show('/'.join(disk))}」不同(認模組是逐字比對,對不到就不會用這條指令)"
+     if only_nfc:
+         msg += ";兩者看起來一樣但 Unicode 寫法不同;同一個資料夾在不同機器上的寫法可能不同,建議把資料夾改成只用英數字的名字"
+     return msg
+ 
+ 
+-def _module_cmds_dir_probe(mdir):
++def _module_cmds_dir_probe(mdir, names=None):
+     """鍵指的資料夾裡查不到建置檔時,分辨原因:進不去(這個資料夾或任一層上層沒有進入權限)丟 OSError,由呼叫端轉成「讀不到資料夾」;
+     其餘不丟,呼叫端照舊講「沒有建置檔」——資料夾不存在、路徑中間是檔案、名字長到檔案系統建不出來、那個檔名是繞圈的符號連結(資料夾本身進得去)。
+     ★只在查不到建置檔之後才叫★(_module_cmds_key_issue):建置檔查得到就代表拿得到,不必問。
+     做法是對資料夾裡一個建置檔名問一次狀態(os.stat),不列目錄:POSIX 的資料夾權限分兩種,讀取權限管「列出裡面的名字」,
+     進入權限管「經過它去拿裡面的東西」;查建置檔、Gradle 讀建置檔要的都是進入權限。沒有進入權限時不管那個名字在不在都是權限錯誤,所以問一個名字就夠。
+     用列目錄當判準會把「能進不能列」的資料夾(權限 311、100 這類,裡面的建置檔明明拿得到)講成讀不到(代碼審 r2 通才、世界兩席)。
+     為什麼要有這一支(代碼審 r1 邊界席):查建置檔用的 os.path.isfile 對「沒有權限」與「沒有檔」都回 False(Python 文件只保證它回不回 True),
+     上層資料夾權限是 0 時會被講成「沒有建置檔、鍵要寫模組自己的資料夾」,使用者去改本來沒錯的鍵。
+-    權限以外、上面沒列到的 OSError(例:輸入輸出錯誤)照樣往外丟:那也是「查不了」,不是「沒有」。"""
++    權限以外、上面沒列到的 OSError(例:輸入輸出錯誤)照樣往外丟:那也是「查不了」,不是「沒有」。
++    names 同 _module_cmds_key_issue。"""
+     import errno
+     try:
+-        os.stat(os.path.join(mdir, _GRADLE_BUILD_NAMES[0]))
++        os.stat(os.path.join(mdir, (names or _GRADLE_BUILD_NAMES)[0]))
+     except (FileNotFoundError, NotADirectoryError):
+         return
+     except OSError as e:
+         if e.errno not in (errno.ENAMETOOLONG, errno.ELOOP):
+             raise
+ 
+ 
+-def _module_cmds_key_issue(table, k, root):
++def _module_cmds_key_issue(table, k, root, names=None):
+     """表裡一個鍵依序過五道(路徑規則、冒號、值、建置檔、磁碟寫法)→ (正規化後的鍵, None) 或 (None, 接在「…的鍵「<鍵>」」後面的問題句)。
+     從 _module_cmds_check 拆出來(那支的分支數超過複雜度上限);順序與每一句的字面是那支說明裡定死的,不要調。
+-    檔案系統查詢丟的 OSError 在這裡轉成「讀不到資料夾」,不往外丟。"""
++    檔案系統查詢丟的 OSError 在這裡轉成「讀不到資料夾」,不往外丟。
++    names 是這個平台的建置檔名(_MODULE_CMDS_BUILD_FILES 那一格);None=Gradle,每一句逐字照舊。"""
+     if _e2e_relpath_err(k, "鍵") is not None:
+         return None, "不是合法的相對資料夾(要相對平台根、不含 ..、不含萬用字元與看不見的字元)"
+     if ":" in k:   # 冒號不是路徑規則擋的字元;不擋的話 :core:money 會被當成一個永遠對不到的資料夾名
+-        return None, "含冒號:這裡要寫資料夾,例 core/money,不是 Gradle 模組路徑"
++        return None, "含冒號:這裡要寫資料夾,例 " + ("Packages/Core" if names else "core/money,不是 Gradle 模組路徑")
+     if not isinstance(table[k], str) or not table[k].strip():
+         return None, "的值要是非空字串(那個模組的測試指令)"
+     norm = _e2e_norm(k)
+     mdir = os.path.join(str(root), *norm.split("/"))
+     try:
+-        if not _gradle_has_build(mdir):   # 打錯字、寫成沒有建置檔的上層資料夾(寫 core 而模組在 core/money)都在這裡點名,不安靜落回 run_cmd
+-            _module_cmds_dir_probe(mdir)  # 查不到時才分辨原因:進不去就丟 OSError(下面轉成「讀不到資料夾」),不把它講成「沒有建置檔」
+-            return None, f"指的資料夾裡沒有 Gradle 建置檔({'、'.join(_GRADLE_BUILD_NAMES)});鍵要寫模組自己的資料夾(相對平台根)"
++        if not (_dir_has_build(mdir, names) if names else _gradle_has_build(mdir)):   # 打錯字、寫成沒有建置檔的上層資料夾(寫 core 而模組在 core/money)都在這裡點名,不安靜落回 run_cmd
++            _module_cmds_dir_probe(mdir, names)  # 查不到時才分辨原因:進不去就丟 OSError(下面轉成「讀不到資料夾」),不把它講成「沒有建置檔」
++            what = f"{'、'.join(names)};鍵要寫套件" if names else f"Gradle 建置檔({'、'.join(_GRADLE_BUILD_NAMES)});鍵要寫模組"
++            return None, f"指的資料夾裡沒有 {what}自己的資料夾(相對平台根)"
+         issue = _module_cmds_disk_issue(root, norm)
+     except OSError:
+         return None, f":讀不到資料夾 {_module_cmds_show(mdir)},無法核對鍵的寫法"
+     return (None, issue) if issue else (norm, None)
+ 
+ 
+ def _module_cmds_check(spec, where, profile_name, root, run_cmd):
+     """平台設定的 module_cmds → (正規化後的表, None)、沒有表 (None, None)、或有錯 (None, 一句訊息)。★不丟例外★(理由見 load_platforms 的註解)。
+     「有沒有寫」看鍵在不在、不看值的真假:null、空字串、0、空清單、false 都是寫壞的值,當成沒寫會安靜落回 run_cmd;只有空物件 {} 算沒有表。
+-    檢查分三段,遇到第一條不合就停、只記那一句:①整張表(要是物件、平台是 Gradle 的 profile、平台自己有 run_cmd——表只是「這幾個模組例外」,
++    檢查分三段,遇到第一條不合就停、只記那一句:①整張表(要是物件、平台的 profile 在 _MODULE_CMDS_BUILD_FILES 裡、平台自己有 run_cmd——表只是「這幾個模組例外」,
+     沒列到的模組要有預設指令可用;鍵都要是字串);②照鍵原字串的字典序一個鍵一個鍵來,每個鍵依序做完路徑規則、冒號、值、建置檔、磁碟寫法五道才換下一個
+     (逐鍵與逐道兩種順序對同一張表會講出不同的錯,定死一種);③全部鍵都過了才查正規化後重複。
+     ★路徑規則沿用實機驗收那一區的 _e2e_relpath_err、_e2e_norm★:這裡是那一區以外第一個叫它們的地方。全檔沒有更中性的相對路徑檢查,
+     另寫一套是第二種做法(同類先例:_out_clean 原本也是那一區專屬,後來改成底層共用)。只用它的「合不合」,不轉述它回的句子:
+     它有三個分支把鍵原文整串放進句子、不截短,而且句子講的是「相對專案根」(這裡是相對平台根)。
+     訊息一律自己組,每一段來自外面的字都過 _module_cmds_show(截短再消毒)。
+     檔案系統查詢(建置檔在不在、列上層資料夾、查符號連結)丟 OSError 也算表有錯、不往外丟:外面有的地方只接 ValueError(合約測試閘會直接崩潰),
+     有的地方把 OSError 當成「平台設定讀不動」而整段放行(推送前重跑規格閘留痕),兩種都是「寫壞或環境怪就把閘關掉」。"""
+     head = f"設定檔 {where}.module_cmds"
+     table = spec["module_cmds"]
+     if not isinstance(table, dict):
+         return None, f"{head} 要是一個物件(鍵是模組資料夾、值是那個模組的測試指令),現在是 {type(table).__name__}"
+     if not table:
+         return None, None
+-    if profile_name not in _MODULE_CMDS_PROFILES:
+-        return None, (f"{head} 只有 Gradle 的 profile({'、'.join(_MODULE_CMDS_PROFILES)})能用:認模組看的是 Gradle 建置檔,"
++    if profile_name not in _MODULE_CMDS_BUILD_FILES:
++        return None, (f"{head} 只有這幾種 profile 能用({'、'.join(_MODULE_CMDS_BUILD_FILES)}):認模組看的是 Gradle 建置檔或 Swift 套件的 Package.swift,"
+                       f"這個平台的 profile 是 {_module_cmds_show(profile_name)}")
+     if not isinstance(run_cmd, str) or not run_cmd.strip():
+         return None, f"{head} 要跟 {where}.run_cmd 一起寫:表只列例外的模組,沒列到的模組與不屬於任何模組的測試要有預設指令(不支援只寫表)"
+     odd = [type(k).__name__ for k in table if not isinstance(k, str)]
+     if odd:   # 設定檔讀出來的鍵一定是字串;呼叫端自己給的字典才可能不是。放在排序之前:混了別種型別的鍵一排序就丟 TypeError
+         return None, f"{head} 的鍵要是字串(模組資料夾,例 core/money),現在有 {len(odd)} 個鍵不是字串(第一個是 {_module_cmds_show(odd[0])})"
+     norms = {}
+     for k in sorted(table):
+-        norm, issue = _module_cmds_key_issue(table, k, root)
++        norm, issue = _module_cmds_key_issue(table, k, root, _MODULE_CMDS_BUILD_FILES[profile_name])
+         if issue:
+             return None, f"{head} 的鍵「{_module_cmds_show(k)}」{issue}"
+         norms.setdefault(norm, []).append(k)
+     for ks in norms.values():
+         if len(ks) > 1:
+             return None, f"{head} 的鍵「{_module_cmds_show(ks[0])}」與「{_module_cmds_show(ks[1])}」重複:兩個鍵正規化後相同(只差結尾斜線、開頭的 ./ 或頭尾空白)"
+     return {norm: table[ks[0]] for norm, ks in norms.items()}, None
+ 
+ 
+ def _module_cmds_warn_once(root, plat, msg):
+@@ -7955,36 +7974,43 @@ def _walk_test_files(repo_root, profile, with_path=False, on_error=None):
+     with_path=True 改吐 (檔案路徑, 內容)(殘留索引要記「綁定測試在哪支檔」,審查收斂規則〈做法〉5)。
+ 
+     ★走檔只有這一份★:宣告掃描(discover_test_methods)與「刻意放寬」那份都走這裡。
+     兩邊各寫一份 os.walk,哪天檔案篩選改了只改一邊,兩份看到的檔就不一樣,而差異沒有東西會翻紅。
+     on_error(選填):原樣交給 os.walk 的 onerror(列不出來的資料夾會叫它、帶那個 OSError);不給時列不出的資料夾照舊安靜跳過。
+     """
+     import os, fnmatch
+     exts = profile["exts"]
+     must = profile.get("file_must_match")   # 選填:只認內容含此 marker 的檔(如 Maestro ^appId:)
+     fname_globs = profile.get("file_name_match")   # 選填:basename fnmatch 檔名錨(python:test_*.py)
++    beside, beside_file = profile.get("skip_dirs_beside") or ((), None)   # 選填:同一層有那支檔時才略過的資料夾(Swift 的下載套件)
++    ftest = profile.get("file_or_path_test")   # 選填:內容比不到這條、路徑也不像測試的檔不算(Swift 正式碼的 func test…)
+     for dp, dirs, files in os.walk(repo_root, onerror=on_error):
+-        dirs[:] = [d for d in dirs if d not in CODE_SKIP_DIRS]
++        skip = beside if beside_file in files else ()
++        dirs[:] = [d for d in dirs if d not in CODE_SKIP_DIRS and d not in skip]
+         for f in files:
+             if Path(f).suffix.lower() not in exts:
+                 continue
+             # 檔名錨:ext 檢查後、讀檔前套(CheckT-Python-profile_計劃 std F4)
+             if fname_globs and not any(fnmatch.fnmatch(f, g) for g in fname_globs):
+                 continue
+             try:
+                 txt = (Path(dp) / f).read_text(encoding="utf-8", errors="ignore")
+             except Exception:
+                 continue
+             # file_must_match:讀檔後、去註解前先過濾(如 .yaml 一堆,只認真 Maestro flow;
+             # 濾掉 CI yaml 的 name: 被誤收)。現有 profile 無此鍵→.get() 回 None→不過濾。
+             if must is not None and not must.search(txt):
+                 continue
++            # 路徑只看平台根以內:單平台時平台根的名字是 clone 或工作樹的資料夾名,算進去同一個提交會有不同答案
++            if ftest is not None and not ftest.search(txt) and not _cs_choice_test_name(
++                    os.path.relpath(os.path.join(dp, f), repo_root).replace(os.sep, "/")):
++                continue
+             yield ((str(Path(dp) / f), txt) if with_path else txt)
+ 
+ 
+ # C 式註解與字串的單一掃描(_strip_c_comments 用;主線 r3 G1 的 _C_SCAN_RE 併進來,不留兩套)。
+ # 展開式寫法(普通字元一段一段吃、跳脫一個一個吃):群組加星號的寫法每走一個字元就多推一格狀態,
+ # 32MB 的字串要 4GB 記憶體(代碼審 code-測試名收自由字串 r1 資源席實測);展開式只要字串本身那麼多。
+ # 多行字串放在最前面(代碼審 r2 邊界席:沒認得的話,多行字串裡單獨一個 /* 會被當成沒收尾的註解、刪掉後面全部測試):
+ # 三個雙引號(Kotlin、Swift、C# 11、Dart;Swift 前後帶 # 的寫法,# 留在程式碼裡無妨)、三個單引號(Dart)、
+ # @ 加雙引號(C# 逐字字串,可跨行,兩個雙引號是跳脫)。JS 沒有這幾種寫法(三個雙引號在 JS 是空字串接一個引號,極少見)。
+ # 量詞一律用佔有式(*+、++,Python 3.11 起有;本專案最低 3.14):每一段的字元類互斥,佔有與否比中的結果相同,但不留回溯狀態——
+@@ -45382,22 +45408,23 @@ def _init_test_profile(tp, root):
+ # 骨架給格式、模組用 YOUR_MODULE 佔位(不用角括號:在 shell 是轉向),說明裡講 flavor 與 tasks --all(Projects/人裁殺傷力在真實Android專案跑得起來_計劃 範圍 3)
+ _ANDROID_SKELETON_PLACEHOLDER = "YOUR_MODULE"   # 骨架指令、事前檢查、健檢共用這一個字(C# 那邊是 _CS_SKELETON_PLACEHOLDER)
+ _ANDROID_SKELETON_RUN_CMD = "./gradlew :" + _ANDROID_SKELETON_PLACEHOLDER + ":testDebugUnitTest --tests '*{method}'"
+ _ANDROID_SKELETON_NOTE = ("偵測到 Android 專案:run_cmd 的 " + _ANDROID_SKELETON_PLACEHOLDER + " 換成測試所在模組(例 app、feature:search);"
+                           "有 product flavor 時任務名是 test<Flavor>DebugUnitTest,用 ./gradlew tasks --all 看實際名稱。")
+ 
+ 
+ # Swift 專案根目錄是純套件(有 Package.swift、沒有 Xcode 專案檔或工作區)時,說明裡多給的替代指令(Projects/iOS跑過才算跑過_計劃)。
+ # ★只當提示、不換預設★:swift test 在這台 Mac 上建置,套件用到 UIKit 這類 iOS 專屬介面就編不過(2026-12-18 實測:unable to resolve module dependency)。
+ # 篩選字面是實測定的:Swift Testing 的測試名是「模組.函式()」或「模組.Suite/函式()」、XCTest 是「模組.類別/方法」;
+-# 結尾寫成只收行尾、或「()」加行尾,對 Swift Testing 全部對不到;這一條對兩種各對到剛好一支、不連到名字更長的測試。篩選要放在單引號裡。
+-_SWIFT_PKG_SKELETON_RUN_CMD = "swift test --filter '[./]{method}(\\(\\)|$)'"
++# 結尾只收行尾,對 Swift Testing 全部對不到;要求「()」左右相連,帶參數的測試 arg(n:) 跑 0 支而且結束碼 0(2026-12-23 實測)。
++# 所以只要求左括號或行尾:無參數、帶參數、XCTest 各對到剛好一支、不連到名字更長的測試。篩選要放在單引號裡。
++_SWIFT_PKG_SKELETON_RUN_CMD = "swift test --filter '[./]{method}(\\(|$)'"
+ _SWIFT_PKG_SKELETON_NOTE = ("根目錄是 Swift 套件(有 Package.swift、沒有 Xcode 專案檔或工作區):套件不用 iOS 專屬的介面(UIKit 這類)時,"
+                             "run_cmd 可以改用不開模擬器、比較快的 " + _SWIFT_PKG_SKELETON_RUN_CMD
+                             + " ;用到 iOS 專屬介面的套件這樣跑會編譯失敗,照舊用 xcodebuild 那一條。")
+ 
+ 
+ def _init_swift_pkg(root):
+     """根目錄(只看這一層)是不是純套件:有 Package.swift,而且沒有任何名字以 .xcodeproj 或 .xcworkspace 結尾的項目。列不出根目錄當成不是。"""
+     try:
+         names = [e.name for e in os.scandir(root)]
+     except OSError:
+@@ -98320,21 +98347,21 @@ _MODULE_CMDS_REASON = "module-cmds"   # 同一件事在 _run_bound_tests 原因
+ # 同名測試在多個表內模組時合約測試閘合成的說明(_bt_multi_detail)與殺傷力驗證的錯誤句(_kill_module_group)的模組項數也用它
+ _MODULE_CMDS_LIST_MAX = 5
+ # 一支測試對到多條指令(同名測試在多個表內的模組)時,各條的判定合成一個、取最差的;數字大的比較差
+ _BT_VERDICT_RANK = {"green": 0, "no-cmd": 1, "unproven": 2, "red": 3}
+ 
+ 
+ class _ModuleCmdCache:
+     """共用查法(_module_cmd_targets)一次執行期間的快取:分開的三本字典,不混放。index 是「(平台根的絕對路徑, 平台名) → 測試名對測試檔的索引」(一個平台只建一次;
+     鍵帶平台根:同一份快取先後給兩次載入的設定用時,同名的平台指到不同的根不會互相拿錯索引;用絕對路徑:單平台寫法的根是呼叫端傳的原樣,
+     可能是相對路徑 .;鍵帶平台名:同一個根的兩個平台語言不同時,索引掃的檔不同);
+-    dirs 是「(平台根的絕對路徑, 相對資料夾) → 那個資料夾有沒有建置檔」(_gradle_build_dirs_fs 的 cache,原樣交給它);
++    dirs 是「(平台根的絕對路徑, 相對資料夾) → 那個資料夾有沒有建置檔」(_gradle_build_dirs_fs 的 cache,原樣交給它;不是 Gradle 的平台鍵多一格建置檔名);
+     gaps 跟 index 同一個鍵 → 建索引時列不出來的資料夾(相對平台根的路徑清單;不是空的表示索引不完整,查不到的測試名不能退回平台指令)。
+     最外層的呼叫端建一份、建在逐支迴圈外面(建在裡面索引會從每次執行一份變成每支測試一份),一路往下傳;只活在一次執行裡,不跨程序、不落檔。
+     交給 _run_bound_tests 時掛在旁路字典上(那支的簽名不能動):建旁路字典時當參數給,_BtTails(快取) 或 _BtReasons(快取),兩本同一種給法;
+     其餘函式用 cache 參數。
+     ★為什麼是小類別、不是字典★(代碼審 r1 架構對齊席;全檔既有的快取有三種寫法):一本純字典(殺傷力驗證的 coll_cache)裝不下——這裡是三本(index 與 gaps 同一種鍵、dirs 另一種)、
+     鍵的形狀不同,而且 dirs 要能單獨交給 _gradle_build_dirs_fs;帶欄位的字典(殺傷力驗證的 top_ctx = {"tops": {}})做得到,但建立的地方有好幾處(每條用到表的路各一處),
+     每處都要把欄位名寫對、之後多一本每處都要改;要帶附屬資料時用小類別是 _BtTails 的先例。用類別後建立只有 _ModuleCmdCache() 一種寫法,
+     誤傳一般的 {} 會在第一次查時直接出錯(沒有 index 屬性),不會安靜地每次重建。"""
+ 
+     def __init__(self):
+@@ -98397,21 +98424,21 @@ def _module_cmd_items(pdata, plat, method, cache):
+         return [], f"平台 {_module_cmds_show(plat)} 的平台根取不到絕對路徑(工作目錄不在了?);這支測試這次判不出用哪條指令"
+     files = _module_cmd_index(p, ik, cache).get(_test_ref_method(method, p.get("profile_name"), dotted=False))   # 同 _classify_one 的呼叫法
+     if not files and cache.gaps.get(ik):
+         # 索引不完整而這支測試名不在索引裡:它可能就在列不出來的資料夾裡,不退回平台指令(安靜用錯指令),回錯誤由呼叫端判證不出
+         return [], (f"平台 {_module_cmds_show(plat)} 底下有資料夾列不出來({_module_cmds_some(cache.gaps[ik])}),測試檔的索引不完整,"
+                     f"分不出測試 {_module_cmds_show(method)} 在哪個模組;請修好資料夾權限")
+     if not files:
+         return [(None, run_cmd, False, ())], None
+     root = str(p["root"])
+     rels = sorted(os.path.relpath(str(f), root).replace(os.sep, "/") for f in files)
+-    have = _gradle_build_dirs_fs(root, rels, cache.dirs)
++    have = _gradle_build_dirs_fs(root, rels, cache.dirs, _MODULE_CMDS_BUILD_FILES.get(p.get("profile_name")))
+     by_mod = {}
+     for rel in rels:   # ★先認出真正的模組再查表★,不拿表的鍵當「有建置檔的資料夾」:巢狀模組自己有建置檔但沒列時要落到平台指令,不能被往上歸
+         by_mod.setdefault(_gradle_module_of(have, rel), []).append(rel)
+     order = sorted(by_mod, key=lambda d: (d is not None, d or ""))   # 依模組資料夾字母序,None(不屬於任何模組)排最前
+     inside = [d for d in order if d is not None and d in table]
+     outside = [d for d in order if d is None or d not in table]
+     if inside and outside:
+         # ★一半表內一半表外不猜★:兩條都跑,平台指令多半跑不到表外那一份而紅,那個紅在規格閘會被當成「新行為還沒做」;
+         # 看資料夾結構推「表外那一份算不算」三輪各被一種版型打穿,錯的方向都是安靜少跑。回一句錯誤,由呼叫端判證不出。
+         out_files = [f for d in outside for f in by_mod[d]]
+@@ -98432,21 +98459,21 @@ def _module_cmds_error_why(pdata, plat, cache):
+     只在那個平台帶 module_cmds_error 時叫(_module_cmd_items 在表有錯時不看測試名、不讀檔)。一般殺傷力驗證的錯誤列、人裁的拒絕、
+     選擇點開跑前的擋下三處都叫它,各自要接的尾巴在呼叫端接;措辭要改只改 _module_cmd_items 那一處。"""
+     return _MODULE_CMDS_TAG + str(_module_cmd_items(pdata, plat, "", cache)[1])
+ 
+ 
+ def _module_cmd_targets(pdata, plat, method, cache):
+     """依模組選測試指令的共用查法(Projects/多模組依模組選測試指令_計劃 範圍 2):這支綁定測試要用哪幾條指令跑 → (清單, 錯誤)。
+     錯誤不是 None 時清單是空的。清單每項三格 (認出的模組資料夾或 None, 指令, 這個模組在不在表裡)。cache 是呼叫端給的 _ModuleCmdCache(同一次執行共用一份)。
+     ①平台的表有錯 → 錯誤;②平台沒有表 → 一項 (None, 平台的 run_cmd, False),不讀任何檔;③有表 → 取「測試名 → 測試檔」索引
+     (_platform_name_files,不另外過濾;它跟判「測試存不存在」的 discover_test_methods 是兩支平行的掃描、走同一批測試檔,兩者只在字串標題型語言有差,
+-    而表只收 Gradle 的 profile);④查的名字先過 _test_ref_method;⑤名字不在索引裡 → 同②那一項(存在與否由既有的判定管,這裡不重判);
++    而能寫表的 profile(_MODULE_CMDS_BUILD_FILES)都不是字串標題型);④查的名字先過 _test_ref_method;⑤名字不在索引裡 → 同②那一項(存在與否由既有的判定管,這裡不重判);
+     ⑥每支測試檔認模組(_gradle_build_dirs_fs、_gradle_module_of);⑦模組在表裡用表裡的指令;⑧不在表裡或不屬於任何模組用 run_cmd,一律算數、不丟任何檔;
+     ⑨同時有表內與表外的項 → 不回清單、回錯誤;⑩依指令去重、依資料夾排序。兩種錯誤都是整句可以直接接在 _MODULE_CMDS_TAG 後面的話,呼叫端不用分辨。
+     認模組讀的是那份平台資料的平台根所在的檔案系統:呼叫端給哪個專案根載入設定,就讀哪一棵樹。"""
+     items, err = _module_cmd_items(pdata, plat, method, cache)
+     return [x[:3] for x in items], err
+ 
+ 
+ def _test_cmds(pdata, plat, method, cache):
+     """這支測試實際會用的指令清單 → (指令清單, 錯誤);_module_cmd_targets 的第二格。過濾探針、規格閘開跑前、修正關卡、低風險推送的延後判斷四處共用。
+     回了錯誤時那四處一律當成「照跑」(不延後、不略過、不先記失敗),交給 _run_bound_tests 判證不出並講原因。"""
+@@ -102542,21 +102569,22 @@ GRADLE_SPEC_BYTES_MAX = 100000  # 候選路徑總長上限:再長命令列參數
+ 
+ def _gradle_dir_prefixes(rel):
+     """rel(相對根、用 / 分隔的檔路徑)的上層資料夾,由淺到深、不含根;只取離根最近的 E2E_PATH_DEPTH_MAX 層(同 _e2e_prefixes)。
+     跟 _kt_build_candidates 不共用:那支回的是建置檔路徑(含根那一層、含 pom.xml、不限層數),給編譯用的類別路徑找建置檔;
+     這裡回的是資料夾、不含根、有層數上限,給「這支檔屬於哪個模組」查表。"""
+     pres = list(_e2e_prefixes(rel, E2E_PATH_DEPTH_MAX))
+     return pres[:-1] if rel.count("/") < E2E_PATH_DEPTH_MAX else pres
+ 
+ 
+ def _gradle_module_of(build_dirs, rel):
+-    """一支檔屬於哪個 Gradle 模組:從它的上一層往上,第一個在 build_dirs(有建置檔的資料夾集合)裡的資料夾;不含根,沒有回 None。
++    """一支檔屬於哪個模組:從它的上一層往上,第一個在 build_dirs(有建置檔的資料夾集合)裡的資料夾;不含根,沒有回 None。
++    名字留著 gradle 是因為先替它寫的;只看資料夾集合,Swift 套件(Package.swift)的歸屬也用這一支。
+     檔案系統(_gradle_module_candidate)與提交樹(_gradle_build_dirs_at)兩種來源共用這一支(Projects/多模組設定漏列模組要講_計劃)。"""
+     for d in reversed(_gradle_dir_prefixes(rel)):
+         if d in build_dirs:
+             return d
+     return None
+ 
+ 
+ def _gradle_tree_present(root, rev, paths, timeout):
+     """提交 rev 的樹裡,paths 這幾條路徑哪些是一般檔 → 集合;git 失敗、逾時 → None。
+     路徑是空的直接回空集合、不問 git(空清單交給 _ls_tree_items 會列整棵樹);路徑不多就只查這幾條,太多或太長才列整棵樹。
+@@ -102623,24 +102651,30 @@ def _gradle_root_of(roots, rel):
+             return d
+     return ""
+ 
+ 
+ def _gradle_module_dirs(build_dirs, roots):
+     """實機驗收那道算「一支檔歸哪個模組」用的模組資料夾:有建置檔的資料夾,加上 git 根以外的建置根(沒有建置檔的 buildSrc、只有設定檔的資料夾)。
+     ★只給那道用★:工具別處(新增告警閘的摘要、選指令)照舊只認有建置檔的資料夾。"""
+     return set(build_dirs) | set(roots)
+ 
+ 
++def _dir_has_build(dirpath, names):
++    """這個資料夾有沒有直接放著 names 裡的一支建置檔。在檔案系統上「看一層有沒有建置檔」只有這一份寫法:Gradle 走下面那支,
++    Swift 套件(Package.swift)的認模組與檢查鍵直接叫這支(Projects/iOS多模組依模組選測試指令_計劃)。"""
++    return any(os.path.isfile(os.path.join(dirpath, fn)) for fn in names)
++
++
+ def _gradle_has_build(dirpath):
+-    """這個資料夾有沒有直接放著一支 Gradle 建置檔(_GRADLE_BUILD_NAMES)。在檔案系統上「看一層有沒有建置檔」只有這一支:
++    """這個資料夾有沒有直接放著一支 Gradle 建置檔(_GRADLE_BUILD_NAMES)。
+     認模組(_gradle_build_dirs_fs)與模組指令表檢查鍵(_module_cmds_check)共用。"""
+-    return any(os.path.isfile(os.path.join(dirpath, fn)) for fn in _GRADLE_BUILD_NAMES)
++    return _dir_has_build(dirpath, _GRADLE_BUILD_NAMES)
+ 
+ 
+ def _gradle_has_settings(dirpath, filenames):
+     """這個資料夾有沒有直接放著一支 Gradle 設定檔(_GRADLE_SETTINGS_NAMES;要是一般檔、不是符號連結)——在檔案系統上認「建置根」
+     只有這一支,條件跟提交樹那一版(只認一般檔的設定檔所在的資料夾)一致。filenames 是這個資料夾底下的檔名(os.walk 給的那份)。
+     Android 現成檢查提醒的掃描(_android_build_texts 的 nested_roots)用([[Projects/子資料夾裡的Gradle根_計劃]])。"""
+     return any(fn in _GRADLE_SETTINGS_NAMES and os.path.isfile(os.path.join(dirpath, fn))
+                and not os.path.islink(os.path.join(dirpath, fn)) for fn in filenames)
+ 
+ 
+@@ -102678,35 +102712,42 @@ def _gradle_layout_fs(root, max_depth=6, max_modules=200):
+         r = _gradle_root_of(inner, m)
+         groups.setdefault(r, []).append(m[len(r) + 1:] if r else m)
+     for r in sorted(groups):
+         names = sorted(groups[r])
+         if len(names) > max_modules:
+             out["truncated"].append(r)
+         out["modules"][r] = names[:max_modules]
+     return out
+ 
+ 
+-def _gradle_build_dirs_fs(root, rels, cache=None):
++def _gradle_build_dirs_fs(root, rels, cache=None, names=None):
+     """在檔案系統上,rels(相對 root、用 / 分隔的檔路徑)這幾支檔的上層資料夾哪些直接放著建置檔 → 資料夾集合(不含根;層數上限同 _gradle_dir_prefixes)。
+     從 _gradle_module_candidate 抽出(它不帶 cache,行為不變),給依模組選測試指令的共用查法用(Projects/多模組依模組選測試指令_計劃 範圍 2);
+     提交樹那一邊的對應是 _gradle_build_dirs_at。cache 給一個 dict 就把每個資料夾的查詢結果記在裡面,
+-    鍵是(平台根的絕對路徑, 相對資料夾)兩格:兩個平台的根可能不同,少了根就會互相拿錯答案。"""
++    鍵是(平台根的絕對路徑, 相對資料夾)兩格:兩個平台的根可能不同,少了根就會互相拿錯答案。
++    names(選填)是建置檔名:不給就是 Gradle;Swift 套件給 ("Package.swift",),這時快取的鍵多一格檔名——同一個根同時有 Kotlin 與 Swift 平台時,
++    少了這一格,先查的那一邊會把答案留給另一邊。"""
+     root = str(root)
+     aroot = os.path.abspath(root) if cache is not None else None
++
++    def has_build(d):
++        full = os.path.join(root, *d.split("/"))
++        return _dir_has_build(full, names) if names else _gradle_has_build(full)
+     out = set()
+     for d in dict.fromkeys(d for r in rels for d in _gradle_dir_prefixes(r)):
+         if cache is None:
+-            has = _gradle_has_build(os.path.join(root, *d.split("/")))
++            has = has_build(d)
+         else:
+-            if (aroot, d) not in cache:
+-                cache[(aroot, d)] = _gradle_has_build(os.path.join(root, *d.split("/")))
+-            has = cache[(aroot, d)]
++            ck = (aroot, d, names) if names else (aroot, d)
++            if ck not in cache:
++                cache[ck] = has_build(d)
++            has = cache[ck]
+         if has:
+             out.add(d)
+     return out
+ 
+ 
+ def _gradle_module_candidate(proot, src_abs):
+     """這段所在檔推出的模組候選:從檔所在資料夾往上找最近一層有 Gradle 建置檔(_KT_BUILD_FILES 裡 build.gradle 開頭的)的資料夾
+     (到平台根為止、不含平台根),相對平台根轉成 `:a:b`;有一層名字不合 `^[A-Za-z0-9_.-]+$` 就不給(回 None)。
+     哪一層算模組由 _gradle_module_of 判(跟推送前從提交樹認模組同一支),這裡只負責在檔案系統上看各層有沒有建置檔。"""
+     root = os.path.realpath(str(proot))
+@@ -104886,21 +104927,24 @@ _CS_GENERATED = {"dirs": ("Migrations", "obj", "bin"),
+ _CS_COMPILE_ERR_RE = re.compile(r"(?m)^[ \t]*(\S[^\n]*?\.cs)\((\d+),\d+\): error [A-Za-z]+\d+[^\n]*")
+ 
+ 
+ # C# 測試輔助專案常見的點分段(代碼審 r1 e2;.NET 沒有官方命名規範,取常見寫法:<產品>.TestUtilities、<產品>.Testing 這一類)
+ _CS_TEST_HELPER_SEGS = frozenset({"Testing", "TestUtilities", "TestUtils", "TestHelpers", "TestCommon", "TestSupport", "TestFixtures"})
+ 
+ 
+ def _cs_choice_test_name(rel):
+     """C# 測試檔的額外判法(語言表「測試檔的額外判法」):路徑的每一段(檔名先去掉副檔名)再用 `.` 切開,任一分段以大小寫敏感的 Test 或 Tests 結尾、
+     或是常見的測試輔助字樣(_CS_TEST_HELPER_SEGS)就算測試檔(OrderServiceTest.cs、MyApp.Tests/Orders/PricingFacts.cs、UITests.cs、
+-    MyApp.Tests.Common/X.cs、MyApp.TestUtilities/X.cs 算;Latest.cs、Contest/Foo.cs、MyApp.Testimonials/X.cs 不算;代碼審 r1 e2)。"""
++    MyApp.Tests.Common/X.cs、MyApp.TestUtilities/X.cs 算;Latest.cs、Contest/Foo.cs、MyApp.Testimonials/X.cs 不算;代碼審 r1 e2)。
++    ★Swift 走訪測試檔也用這一支★(_walk_test_files 的 file_or_path_test,2026-12-23):21 個開源 iOS 專案裡,沒有 import 測試框架又被這支判成
++    不像測試的 37 支檔逐支看過都不是測試。不用另外兩支路徑判法:_testmap_is_test 不認 AppUITests/ 這種資料夾名,
++    _nodehome_in_stack_test_dir 只看最上層資料夾、認不到套件裡的測試。改這裡的判法兩種語言都會變。"""
+     parts = rel.split("/")
+     parts[-1] = parts[-1].rsplit(".", 1)[0] if "." in parts[-1] else parts[-1]
+     return any(seg.endswith(("Test", "Tests")) or seg in _CS_TEST_HELPER_SEGS for p in parts for seg in p.split("."))
+ 
+ 
+ _CHOICE_LANGS = {
+     "kotlin": {
+         "profile": "kotlin-junit", "label": "Kotlin",
+         "declared_by": "platforms",          # 宣告判法照現況:看 load_platforms 的回傳有沒有這個 profile
+         "manual_always": True,                # 手動入口無條件算(照現況,不看宣告與生效日)
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 416794454..593b7bc36 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -202129,21 +202129,22 @@ def t_swift_ran_evidence_two_frameworks():
+     ok12, _ = chk("✔" * 11 + " Test run with 1 test in 0 suites passed after 0.001 seconds.\n")
+     ok13, _ = chk("✔" * 12 + " Test run with 1 test in 0 suites passed after 0.001 seconds.\n")
+     check("⑰行首前綴合計最多 12 個:12 個認、13 個不認", ok12 is True and ok13 is False, f"{ok12} {ok13}")
+     print("  ✓ t_swift_ran_evidence_two_frameworks")
+ 
+ 
+ def t_swift_discovery_skips_build_dirs():
+     """[S5] 找測試不進 Swift 套件的編譯資料夾與 Xcode 的衍生資料夾(Projects/iOS跑過才算跑過_計劃)。
+     樣本照 2026-12-18 實測:套件跑過 swift test 後 .build 底下有 test_entry_point.swift,裡面是 testCase、testSuite 這類函式。
+     應抓到的錯:略過清單沒有 .build → ①紅;沒有 DerivedData → ②紅;略過清單誤傷真的測試目錄 → ③紅。"""
+-    entry = "final class R {\n  func testCaseWillStart() {}\n  func testSuiteDidFinish() {}\n}\n"
++    # 兩支假檔帶 import XCTest(2026-12-23):不帶的話會先被「沒有 import、路徑也不像測試就不算」排除,略過清單壞了也照綠
++    entry = "import XCTest\nfinal class R {\n  func testCaseWillStart() {}\n  func testSuiteDidFinish() {}\n}\n"
+     got = _fs_discover("swift-xctest", {
+         "Tests/CoreTests/PriceTests.swift": "import XCTest\nfinal class P: XCTestCase {\n  func testReal() {}\n}\n",
+         ".build/out/Intermediates.noindex/P.build/Debug/CoreTests-p.build/DerivedSources/test_entry_point.swift": entry,
+         "DerivedData/P/Build/Intermediates.noindex/CoreTests.build/test_entry_point.swift": entry.replace("testCaseWillStart", "testDerivedOnly"),
+     })
+     check("①.build 底下的不算", "testCaseWillStart" not in got, str(got))
+     check("②DerivedData 底下的不算", "testDerivedOnly" not in got and "testSuiteDidFinish" not in got, str(got))
+     check("③真的測試照舊找得到", "testReal" in got, str(got))
+     print("  ✓ t_swift_discovery_skips_build_dirs")
+ 
+@@ -202155,22 +202156,28 @@ def t_swift_init_run_cmd_package_vs_xcode():
+     不看 Xcode 專案檔或工作區 → ⑤⑥紅;往子資料夾找 Package.swift → ⑦紅;影響別的語言 → ⑧紅;多平台骨架漏掉 → ⑨紅。"""
+     m = _load_lumos_inproc()
+     sw = {f"Sources/Core/V{n}.swift": "x\n" for n in range(4)}
+     cmd = lambda d: (d.get("test") or {}).get("run_cmd")
+     note = lambda d: d.get("_請先確認", "")
+     xc, pkg = m._SKELETON_RUN_CMD["swift-xctest"], m._SWIFT_PKG_SKELETON_RUN_CMD
+     d, _ = _rrf_init({**sw, "Package.swift": "// swift-tools-version: 6.0\n"})
+     check("①根目錄只有 Package.swift → 測試指令照舊是 xcodebuild", d.get("test_profile") == "swift-xctest" and cmd(d) == xc, str(d)[:400])
+     check("②純套件 → 請先確認 多一句,內含替代指令的字面", pkg in note(d), note(d))
+     check("③提示講明只適用於不用 iOS 專屬介面的套件", "iOS 專屬" in note(d), note(d))
+-    # 篩選字面是 2026-12-18 在 Swift 6.4.4 實測定下來的:只收行尾或「()」加行尾的寫法對 Swift Testing 全部對不到,這一條對兩種框架各對到剛好一支
+-    check("④替代指令的字面照實測那一條", pkg == "swift test --filter '[./]{method}(\\(\\)|$)'", pkg)
++    # 篩選字面是 Swift 6.4.4 實測定下來的:結尾要求「()」相連時(2026-12-18 那一條),帶參數的測試 arg(n:) 跑 0 支;
++    # 2026-12-23 改成只要求左括號,無參數、帶參數、XCTest 三種各跑剛好 1 支
++    check("④替代指令的字面照實測那一條", pkg == "swift test --filter '[./]{method}(\\(|$)'", pkg)
++    hit = lambda name, full: re.search(pkg.split("'")[1].replace("{method}", name), full) is not None
++    for name, full in (("arg", "PayTests.arg(n:)"), ("arg", "PayTests.S/arg(n:)"), ("freeOne", "PayTests.freeOne()"), ("testPay", "PayTests.PayX/testPay")):
++        check(f"④b篩選填 {name} → 對得到 {full}", hit(name, full), pkg)
++    for name, full in (("freeOne", "PayTests.freeOneMore()"), ("testPay", "PayTests.PayX/testPayLater")):
++        check(f"④c篩選填 {name} → 對不到名字更長的 {full}", not hit(name, full), pkg)
+     d, _ = _rrf_init({**sw, "Package.swift": "x\n", "App.xcodeproj/project.pbxproj": "x\n"})
+     check("⑤根目錄另有 Xcode 專案檔 → 照舊、不寫提示", cmd(d) == xc and pkg not in note(d), str(d)[:400])
+     d, _ = _rrf_init({**sw, "Package.swift": "x\n", "App.xcworkspace/contents.xcworkspacedata": "x\n"})
+     check("⑥根目錄另有工作區 → 照舊、不寫提示", cmd(d) == xc and pkg not in note(d), str(d)[:400])
+     d, _ = _rrf_init({**sw, "Packages/Core/Package.swift": "x\n"})
+     check("⑦Package.swift 只在子資料夾 → 照舊、不寫提示", cmd(d) == xc and pkg not in note(d), str(d)[:400])
+     d, _ = _rrf_init({f"app/K{n}.kt": "x\n" for n in range(4)} | {"Package.swift": "x\n"})
+     check("⑧不是 Swift 專案(Kotlin)根目錄剛好有 Package.swift → 不寫提示",
+           d.get("test_profile") == "kotlin-junit" and pkg not in note(d) and "Swift 套件" not in note(d), str(d)[:400])
+     d, _ = _rrf_init({**sw, **{f"api/C{n}.cs": "x\n" for n in range(4)}, "Package.swift": "x\n"})
+@@ -223692,20 +223699,197 @@ def t_module_cmd_targets():
+               got2 == {"core/money"} and dc == {(os.path.abspath(rr), "core"): False, (os.path.abspath(rr), "core/money"): True}, str(dc))
+         cand = m._gradle_module_candidate
+         check("S2 _gradle_module_candidate 對既有輸入的回傳不變",
+               cand(root, root / "core/money/internal/src/test/kotlin/InnerTest.kt") == ":core:money:internal" and cand(root, root / "app/src/test/kotlin/AppTest.kt") == ":app"
+               and cand(root, root / "src/test/kotlin/RootTest.kt") is None and cand(root, top / "elsewhere.kt") is None)
+     finally:
+         _mc_cleanup(top)
+     print("  ✓ t_module_cmd_targets")
+ 
+ 
++_SMC_APP = "RUN app {method}"
++_SMC_TABLE = {"Packages/Pay": "RUN pay {method}"}
++_SMC_PKGS = ("Packages/Pay", "Packages/Pay/Inner", "Packages/Ui")
++
++
++def _smc_xct(*names):
++    """一支有 import 的 XCTest 檔。"""
++    return "import XCTest\nfinal class T: XCTestCase {\n" + "".join(f"  func {n}() {{}}\n" for n in names) + "}\n"
++
++
++def _smc_tree(root, pkgs=_SMC_PKGS, files=None):
++    """例樹:pkgs 每個資料夾放 Package.swift、App/ 沒有建置檔、files 是 {相對路徑: 內容}。"""
++    root = Path(root)
++    (root / "App").mkdir(parents=True, exist_ok=True)
++    for d in pkgs:
++        _fs_write(root, f"{d}/Package.swift" if d else "Package.swift", "// swift-tools-version: 6.0\n")
++    for rel, text in (files or {}).items():
++        _fs_write(root, rel, text)
++    return root
++
++
++def _smc_cfg(table=None, profile="swift-xctest"):
++    return {"platforms": {"ios": {"profile": profile, "root": ".", "run_cmd": _SMC_APP, "module_cmds": dict(_SMC_TABLE) if table is None else table}}}
++
++
++def t_swift_module_cmds_config():
++    """[iOS 多模組依模組選測試指令 S1] Swift 平台能寫模組指令表,鍵要指到直接放著 Package.swift 的資料夾;錯誤訊息講 Swift 的檔名。
++    判準來源:計劃〈預期值表〉S1 各列。應抓到的錯:Swift 仍被當成不能寫表、拿 Gradle 建置檔判 Swift 的鍵(或反過來)、
++    對 iOS 專案講 Gradle、不能用的格式沒列出能用的三種、進不去的資料夾被講成沒有 Package.swift。"""
++    import os
++    m = _load_lumos_module()
++    top = _mc_tmp("smc1")
++    try:
++        root = _smc_tree(top / "p")
++        pd, err = _mc_load(m, root, _smc_cfg())
++        a, d = pd["platforms"]["ios"], ((pd.get("derived") or {}).get("ios") or {}).get("Packages/Pay") or {}
++        check("S1 例樹與例表 → 沒有錯誤、表放進平台資料、不印警告", "module_cmds_error" not in a and a.get("module_cmds") == _SMC_TABLE and err == "", f"{a.get('module_cmds_error')} {err}")
++        check("S1 模組平台資料的指令是表裡那條、模組是套件資料夾", d.get("run_cmd") == "RUN pay {method}" and d.get("module") == "Packages/Pay", str(d)[:300])
++        _fs_write(root, "droid/build.gradle.kts", "// g\n")
++        (root / "Packages" / "Dir" / "Package.swift").mkdir(parents=True)   # 同名的資料夾不是建置檔
++        for k in ("Packages", "droid", "Packages/Nope", "Packages/Dir"):
++            msg, px, _e = _mc_err(m, root, _smc_cfg({k: "X {method}"}), "ios")
++            check(f"S1 鍵 {k} 沒有 Package.swift → 點名鍵與 Package.swift、不提 build.gradle、當成沒有表",
++                  f"「{k}」" in msg and "Package.swift" in msg and "鍵要寫套件自己的資料夾(相對平台根)" in msg and "build.gradle" not in msg and "Gradle" not in msg and "derived" not in px, msg)
++        msg = _mc_err(m, root, _smc_cfg({"Packages/Pay:x": "X {method}"}), "ios")[0]
++        check("S1 鍵含冒號 → 講冒號、不提 Gradle", "冒號" in msg and "Gradle" not in msg, msg)
++        msg = _mc_err(m, root, _smc_cfg(profile="python"), "ios")[0]
++        check("S1 不在對照表裡的格式 → 列出三種能用的、講兩種建置檔",
++              all(x in msg for x in ("kotlin-junit", "java-junit", "swift-xctest", "Gradle", "Package.swift")), msg)
++        msg = _mc_err(m, root, {"platforms": {"ios": {"profile": "kotlin-junit", "root": ".", "run_cmd": _SMC_APP, "module_cmds": _SMC_TABLE}}}, "ios")[0]
++        check("S1 Kotlin 平台的鍵指到只有 Package.swift 的資料夾 → 照舊講 Gradle 建置檔", "Gradle 建置檔" in msg and "Package.swift" not in msg, msg)
++        if os.geteuid() != 0:
++            lock = root / "Packages" / "Lock"
++            _fs_write(root, "Packages/Lock/Package.swift", "x\n")
++            (root / "Packages" / "Link").mkdir()
++            os.symlink(lock / "Package.swift", root / "Packages" / "Link" / "Package.swift")
++            os.chmod(lock, 0)
++            try:
++                msg = _mc_err(m, root, _smc_cfg({"Packages/Lock": "X {method}"}), "ios")[0]
++                linked = _mc_err(m, root, _smc_cfg({"Packages/Link": "X {method}"}), "ios")[0]
++            finally:
++                os.chmod(lock, 0o755)
++            check("S1 套件資料夾進不去 → 講讀不到,不講成沒有 Package.swift", "讀不到資料夾" in msg, msg)
++            check("S1 Package.swift 是連結、指到的地方進不去 → 一樣講讀不到(要用 Package.swift 這個名字去問)", "讀不到資料夾" in linked, linked)
++    finally:
++        _mc_cleanup(top)
++    print("  ✓ t_swift_module_cmds_config")
++
++
++def t_swift_module_cmd_targets():
++    """[iOS 多模組依模組選測試指令 S2 S3] 共用查法對 Swift 平台用 Package.swift 認模組;同一個根的 Kotlin 與 Swift 平台共用快取時各認各的。
++    判準來源:計劃〈預期值表〉S2、S3 各列。應抓到的錯:認模組仍看 Gradle 建置檔、巢狀套件被歸到外層、平台根的套件被當成模組、
++    快取鍵少了建置檔名(先查的那一邊把答案留給另一邊)。"""
++    m = _load_lumos_module()
++    top = _mc_tmp("smc2")
++    try:
++        def tg(pd, name, plat="ios", cache=None):
++            return m._module_cmd_targets(pd, plat, name, m._ModuleCmdCache() if cache is None else cache)
++        files = {"Packages/Pay/Tests/PayTests/A.swift": _smc_xct("testPay", "testBoth"), "Packages/Pay/Inner/Tests/InnerTests/I.swift": _smc_xct("testInner"),
++                 "Packages/Ui/Tests/UiTests/U.swift": _smc_xct("testUi"), "AppTests/B.swift": _smc_xct("testApp", "testBoth")}
++        root = _smc_tree(top / "p", files=files)
++        pd = _mc_load(m, root, _smc_cfg())[0]
++        for name, want in (("testPay", ("Packages/Pay", "RUN pay {method}", True)), ("testInner", ("Packages/Pay/Inner", _SMC_APP, False)),
++                           ("testUi", ("Packages/Ui", _SMC_APP, False)), ("testApp", (None, _SMC_APP, False))):
++            got = tg(pd, name)
++            check(f"S2 {name} → 一項 {want}", got == ([want], None), str(got))
++        lst, e = tg(pd, "testBoth")
++        check("S2 同名測試一半在套件、一半在 AppTests → 沒有指令、錯誤列出兩邊", lst == [] and "Packages/Pay" in str(e) and "平台根" in str(e) and "AppTests/B.swift" in str(e), str(e))
++        r2 = _smc_tree(top / "rootpkg", pkgs=("", *_SMC_PKGS), files=files)
++        got = tg(_mc_load(m, r2, _smc_cfg())[0], "testApp")
++        check("S2 平台根自己有 Package.swift → 一樣不算模組", got == ([(None, _SMC_APP, False)], None), str(got))
++
++        mix = top / "mix"
++        _fs_write(mix, "mix/build.gradle.kts", "// g\n")
++        _fs_write(mix, "mix/ios/Package.swift", "// p\n")
++        _mc_kt(mix / "mix/ios/src/test/kotlin/KTest.kt", ("ktOnly",))
++        _fs_write(mix, "mix/ios/Tests/STests/S.swift", _smc_xct("testSwiftOnly"))
++        pm = _mc_load(m, mix, {"default_platform": "k", "platforms": {
++            "k": {"profile": "kotlin-junit", "root": ".", "run_cmd": "RUN k {method}", "module_cmds": {"mix": "RUN kmix {method}"}},
++            "s": {"profile": "swift-xctest", "root": ".", "run_cmd": "RUN s {method}", "module_cmds": {"mix/ios": "RUN smix {method}"}}}})[0]
++        want = {"k": ([("mix", "RUN kmix {method}", True)], None), "s": ([("mix/ios", "RUN smix {method}", True)], None)}
++        names = {"k": "ktOnly", "s": "testSwiftOnly"}
++        for order in (("k", "s"), ("s", "k")):
++            cache = m._ModuleCmdCache()
++            got = {p: tg(pm, names[p], p, cache) for p in order}
++            check(f"S3 共用一份快取、先查 {order[0]} → 兩邊各認各的建置檔", got == want, str(got))
++    finally:
++        _mc_cleanup(top)
++    print("  ✓ t_swift_module_cmd_targets")
++
++
++def _swf_walk_names(m, root, profile="swift-xctest"):
++    return m.discover_test_methods(root, dict(m.TEST_PROFILES[profile]))
++
++
++def t_swift_walk_test_files_only():
++    """[iOS 多模組依模組選測試指令 S4 S9] Swift 走訪測試檔不算進下載回來的相依套件,也不算「沒有 import 測試框架、路徑也不像測試」的正式碼;
++    被排除時合約測試閘的說明講得出檔案要符合什麼條件。
++    判準來源:計劃〈預期值表〉S4、S9 各列(分布量自 21 個開源 iOS 專案)。應抓到的錯:只看資料夾名就略過(丟掉自己的 checkouts)、只看 import
++    (丟掉畫面測試)、只看路徑(丟掉路徑不像測試的真測試)、把平台根自己的名字算進去、import 比法漏掉縮排、檔頭標記、分號,
++    名字相近的模組也算、影響別的語言、說明只講函式寫法。"""
++    import os
++    m = _load_lumos_inproc()
++    top = _mc_tmp("swf")
++    plain = lambda n: f"func {n}() {{}}\n"
++    try:
++        files = {
++            "Packages/Pay/Package.swift": "// p\n", "Packages/Pay/Tests/PayTests/A.swift": _smc_xct("testPay", "testConnection"),
++            ".deps/workspace-state.json": "{}", ".deps/checkouts/Dep/Tests/D.swift": _smc_xct("testPay", "testDepOnly"),
++            ".deps/registry/downloads/a/b/1.0.0/Tests/F.swift": _smc_xct("testF"), ".deps/mine/Tests/G.swift": _smc_xct("testG"),
++            "Tools/checkouts/Tests/E.swift": _smc_xct("testE"), "Tools/registry/Tests/R.swift": _smc_xct("testR"),
++            "App/Settings.swift": "struct S {\n  func testConnection() {}\n}\n", "App/Net.swift": plain("testNet"),
++            "AppUITests/Login.swift": plain("testLogin"), "AppTests/B.swift": plain("testB"), "Src/PriceTests.swift": plain("testPrice"),
++            "Runner/Shots.swift": _smc_xct("testShots"),
++            "Runner/Indent.swift": "#if canImport(Testing)\n    import Testing\n\n    @Test func indented() {}\n#endif\n",
++            "Runner/Bom.swift": "\ufeffimport XCTest\n" + plain("testBom"), "Runner/Semi.swift": "import Foundation; import XCTest\n" + plain("testSemi"),
++            "Src/C.swift": "import TestingSupport\n" + plain("testC"), "Src/D.swift": "@preconcurrency import XCTest\n" + plain("testD"),
++            "Src/P.swift": "public import Testing\n" + plain("testP"), "Src/K.swift": "import class XCTest.XCTestCase\n" + plain("testK"),
++            "Src/M.swift": "// 這裡不要 import XCTest\n" + plain("testM"),
++        }
++        root = _smc_tree(top / "p", pkgs=(), files=files)
++        got = _swf_walk_names(m, root)
++        for n in ("testPay", "testConnection", "testG", "testE", "testR", "testLogin", "testB", "testPrice", "testShots", "indented", "testBom", "testSemi", "testD", "testP", "testK"):
++            check(f"S4 {n} 找得到", n in got, str(sorted(got)))
++        for n in ("testDepOnly", "testF", "testNet", "testC", "testM"):
++            check(f"S4 {n} 不算測試", n not in got, str(sorted(got)))
++        pd = _mc_load(m, root, _smc_cfg())[0]
++        for n in ("testPay", "testConnection"):
++            t = m._module_cmd_targets(pd, "ios", n, m._ModuleCmdCache())
++            check(f"S4 {n} 只對到套件那支、共用查法回套件的指令", t == ([("Packages/Pay", "RUN pay {method}", True)], None), str(t))
++        for name in ("SpeedTest", "wt", "MyTests/app"):
++            r = _smc_tree(top / name, pkgs=(), files={"App/Net.swift": plain("testNet"), "AppTests/B.swift": plain("testB")})
++            g = _swf_walk_names(m, r)
++            check(f"S4 平台根叫 {name} → 答案不隨資料夾名變", "testNet" not in g and "testB" in g, str(sorted(g)))
++        cwd = os.getcwd()
++        try:
++            os.chdir(top / "SpeedTest")
++            g = _swf_walk_names(m, Path("."))
++        finally:
++            os.chdir(cwd)
++        check("S4 平台根是相對路徑 . → 一樣", "testNet" not in g and "testB" in g, str(sorted(g)))
++        py = top / "py"
++        _fs_write(py, "checkouts/test_a.py", "def test_x():\n    pass\n")
++        _fs_write(py, "workspace-state.json", "{}")
++        check("S4 別的語言不受影響", "test_x" in _swf_walk_names(m, py, "python"), "")
++
++        r9 = _smc_tree(top / "s9", pkgs=(), files={"Verify/LoginChecks.swift": "import AppTestSupport\nfinal class L: Base {\n  func testLogin() {}\n}\n"})
++        for extra, where in (({}, "內建寫法"), ({"method_regex": r"func\s+(test\w+)"}, "自設 method_regex")):
++            _fs_write(r9, ".lumos/config.json", json.dumps({"platforms": {"ios": {"profile": "swift-xctest", "root": ".", "run_cmd": _SMC_APP, **extra}}}))
++            check(f"S9 {where}:被排除的檔裡的名字不算真的測試", "testLogin" not in m.discover_test_methods(r9, m.load_platforms(r9)["platforms"]["ios"]["profile"]), "")
++            why = str(m._run_bound_tests(r9, [("Systems/x", "ios", "testLogin", "fake")]))
++            check(f"S9 {where}:說明講得出檔案條件", "import XCTest" in why and "Tests 結尾" in why and (not extra or "method_regex" in why), why)
++    finally:
++        _mc_cleanup(top)
++    print("  ✓ t_swift_walk_test_files_only")
++
++
+ def _mc_gov_bound(proj):
+     import json as _j
+     p = proj / "docs" / ".governance-log.jsonl"
+     rows = [_j.loads(ln) for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()] if p.exists() else []
+     return [r for r in rows if r.get("gate") == "bound-tests"]
+ 
+ 
+ def _mc_two_cfg(table):
+     """兩個平台:android(帶表)與 other(另一個 Kotlin 平台、平台根在 other、沒寫表)。"""
+     return {"default_platform": "android", "platforms": {**_mc_run_cfg(table=table)["platforms"],
+diff --git a/skills/lumos-project-notes/reference.md b/skills/lumos-project-notes/reference.md
+index af033ac3f..3213e6cb6 100644
+--- a/skills/lumos-project-notes/reference.md
++++ b/skills/lumos-project-notes/reference.md
+@@ -520,62 +520,78 @@ KEY:★INVARIANT★ 點數不足 → INSUFFICIENT_POINTS,在扣點/寫 Registrat
+ `[test:]` 證保鑣存在、`[audit:]` 審保鑣合格——都沒真打一拳。高風險/金流合約建議補第三級：
+ 
+ ```bash
+ lumos guard kill-add <node> "<KEY子字串>" --file F --old X --new Y --note "業務上壞了什麼" [--covers 題目id,…] [--try]   # --try 寫完當場只跑這一條
+ lumos guard kill <node> [--id <短身分>]   # 沙盒(worktree)真弄壞 → 綁定測試必翻紅;survived=稻草人 rc1
+ ```
+ - **`--covers`(2026-10-01,[[Projects/併發與效能表態要合約背書_計劃]])**:宣告這條壞法涵蓋哪幾題要背書的棧別檢核題(`java-concurrency`、`swift-concurrency`、`sql-transaction`、`sql-nplus1`、`cs-data`、`node-data`、`java-data`)。同一條配方(同筆記、同 invariant、同 file、同 old)已存在時,`--new` 相同、`--note/--platform/--test` 沒帶或跟既有相同 → 只把 covers 換成這次的清單;其他情況照舊擋。這幾題表態 satisfied 時,寫表態那一刻工具會在本機讀 kill-log 算背書:破壞測試那次的 HEAD 要對被表態的版本有效(同一版或只差簿記檔)、涵蓋這題的配方沒有任何一次 survived、而且至少有一次非弱的 killed(整套一起跑、flaky 平台、筆記沒提交就跑都算弱)。沒有背書只在推送前提醒一行,不擋。
+ - **怎麼拿到背書(補救順序)**:寫次數或併發測試 → 在管那支檔的筆記寫一條 ★INVARIANT★(若還沒有)→ `lumos guard bind` 綁上測試 → `guard kill-add --covers <題目id>` → 把測試、程式、含配方的筆記一起提交(要壓提交就先壓)→ `guard kill`(環境失敗就修好環境在同一版上重跑)→ 重表態。
+ - **併發測試怎麼寫才咬得住**:用同步起跑(barrier)讓請求同時撞進關鍵段;斷言最終狀態(成功幾次、餘額多少),不斷言花了多久;最穩是在讀與寫之間留一個測試專用的暫停點,強制製造交錯。配方拿掉鎖、交易、唯一鍵或冪等檢查。偶發才紅的測試破壞測試抓不準,別拿來背書。**每一筆回應都要歸類**:成功、預期中的拒絕(例:庫存不足回 409),其餘(5xx、逾時、例外、錯誤碼不對)算歸不了類,斷言歸不了類 = 0 再看最終狀態——只看最終狀態,大半回 500 也照綠。C# 起跑閘用共用的 `TaskCompletionSource`(只保證放行前沒人進關鍵段、不保證到齊),不用 `Barrier`。範本:kotlin-idioms T4〈測試:並行請求每筆回應都要歸類〉、csharp-idioms T5。
+ - **效能怎麼寫才咬得住**:斷言次數不斷言毫秒——查詢次數、對外呼叫次數、一次載入的筆數;資料量從 10 變 100 時次數不變。配方把批次改回逐筆。絕對延遲(p95 之類)不收當背書:寫成 `RULE:` 加 `FACT:[來源:生產]`,交給固定機器的效能 CI 或監控。
+-- 壞法**從業務行為推導**（「驗章短路成恆真」），不從實作反轉；跑測試的指令由 `.lumos/config.json` 宣告（多平台 `platforms.<名>.run_cmd`、單平台 `test.run_cmd`，含 `{method}` 佔位）。Gradle 多模組專案每個模組的測試任務不同時，在同一層多寫一張模組指令表 `module_cmds`，`guard kill` 會照配方綁的測試所在的模組換指令——寫法與限制見下面〈多模組專案依模組選測試指令〉。
++- 壞法**從業務行為推導**（「驗章短路成恆真」），不從實作反轉；跑測試的指令由 `.lumos/config.json` 宣告（多平台 `platforms.<名>.run_cmd`、單平台 `test.run_cmd`，含 `{method}` 佔位）。Gradle 多模組專案、或 iOS 專案裡有好幾個 Swift 套件，每個模組的測試指令不同時，在同一層多寫一張模組指令表 `module_cmds`，`guard kill` 會照配方綁的測試所在的模組換指令——寫法與限制見下面〈多模組專案依模組選測試指令〉。
+ - 八態（2026-07-29 oracle 品質包升級七態；2026-11-14 改動選擇點加 `skipped`）：**`killed`＝強證據**（綁定測試名與失敗標記鄰近共現，且標記不落在名字串內）／**`killed_unattributed`＝弱證據**（紅了但歸因不到綁定測試，可能是編譯錯/環境掛，印警告建議 run_cmd 加 filter）／**`timed_out_weak`＝弱證據且不計 killed**（刻意變更：掛掉可能是環境非變異）／`survived`（稻草人）／`drifted`（配方漂移重寫）／`abort`（baseline 就紅）／`error`／`skipped`（只在呼叫端傳了 stop_group_on 時出現：同一組已有決定性結果就略過，不算進 rc）。
+ - rc 優先序：survived→1；drifted/abort/error→2；**全部弱證據→1**（沒有任一條被證實咬住，不得以 rc0 報成功）；有強殺且無錯→0。摘要「咬得住」只配全強殺，混弱證據改印「強殺 X / 弱 Y」。留痕 docs/.kill-log.jsonl，`lumos gov` 可查。
+ - 天花板：證「接得住這條壞法」不證「接得住所有壞法」；沙盒只隔離程式碼不隔離 DB——只對自我清理的測試跑。
+ 
+ #### 多模組專案依模組選測試指令（`module_cmds`，2026-12-15）
+ 
+ Android 專案拆成多個模組時，每個模組跑測試的 Gradle 任務都不一樣，平台只有一條 `run_cmd` 時別模組的測試一律「找不到」。平台設定可以多寫一張表：鍵是模組資料夾，值是那個模組的指令。筆記裡的 `[test:]` 照舊只寫測試名，工具自己從測試名找到測試檔、認出模組、換指令。主說明在 [[Systems/test-profile-multiplatform]]。
+ 
+ ```json
+ {"platforms": {"android": {"profile": "kotlin-junit", "root": ".",
+   "run_cmd": "./gradlew :app:testDemoDebugUnitTest --tests '*{method}'",
+   "module_cmds": {
+     "core/money": "./gradlew :core:money:test --tests '*{method}'",
+     "payments/legacy-pay-impl": "./gradlew :legacy-pay:testDebugUnitTest --tests '*{method}'"}}}}
+ ```
+ 
+ 單平台寫法把它放在 `test.module_cmds`。
+ 
++**iOS：一個 Swift 套件當一個模組**（2026-12-23，[[Projects/iOS多模組依模組選測試指令_計劃]]）。常見的樣子是一個 Xcode 專案加好幾個本地套件，兩邊都有測試。鍵是直接放著 `Package.swift` 的資料夾：
++
++```json
++{"platforms": {"ios": {"profile": "swift-xctest", "root": ".",
++  "run_cmd": "xcodebuild test -scheme App -destination 'platform=iOS Simulator,name=iPhone 17e' -only-testing:AppTests/PriceTests/{method}",
++  "module_cmds": {
++    "Packages/Pay": "swift test --package-path Packages/Pay --filter '[./]{method}(\\(|$)'",
++    "Packages/Ui": "cd Packages/Ui && xcodebuild test -scheme Ui -destination 'platform=iOS Simulator,name=iPhone 17e' -only-testing:UiTests/BadgeTests/{method}"}}}}
++```
++
++- **指令在平台根執行**，所以指令裡的路徑跟鍵一樣從平台根寫起；`root` 是 `ios` 時寫 `Packages/Pay`，不寫 `ios/Packages/Pay`。
++- **不用 iOS 專屬介面的套件用 `swift test`**：不開模擬器、比較快。篩選寫成上面那樣（JSON 裡反斜線要寫兩個），無參數、帶參數的 Swift Testing 測試與 XCTest 方法各對到一支。
++- **只支援 iOS 的套件（用到 UIKit 這類）不能用 `swift test`**，它在 Mac 上編譯會失敗；照 `Packages/Ui` 那一列，先進套件資料夾再叫 `xcodebuild`。
++- **`xcodebuild` 一列只跑得到一個類別的測試**：`-only-testing` 要寫「測試模組/類別/方法」，工具只換方法名。別的類別的測試會跑 0 支，合約測試閘與規格閘判「證不出」，不會假綠；`guard kill` 不看跑了幾支，會誤報成「測試沒守住」。Swift Testing 的方法名還要帶括號與參數標籤，這一列對它跑不到。
++- **以前照 `lumos init` 的提示設過 `swift test` 的專案要自己換篩選**：舊提示是 `(\\(\\)|$)`，帶參數的測試會跑 0 支；換成上面的 `(\\(|$)`。工具不替你改設定。
++
+ **新專案:`lumos init` 會先列出模組資料夾**（2026-12-19）。專案還沒有設定檔、判成 Android、而且往下找到兩個以上的模組資料夾時，設定骨架多一個鍵 `_module_cmds_骨架`：每個模組資料夾一列，指令留著 `YOUR_MODULE` 佔位。這個鍵以底線開頭、載入時不讀，**不生效**；工具只列資料夾，不替你填 Gradle 路徑與任務名（模組可以在設定檔改位置，上例的 `:legacy-pay` 就不在同名資料夾）。照骨架 `_請先確認` 的說明做：
+ 
+ - `run_cmd` 是**沒列進表的模組**用的指令：先把它的 `YOUR_MODULE` 換成最主要那個模組的 Gradle 路徑（通常是 app）。
+ - 其他有測試的模組各搬一列到 `test.module_cmds`（多平台是 `platforms.<平台>.module_cmds`），`YOUR_MODULE` 換成那個模組的 Gradle 路徑；純 Kotlin、Java 的模組任務改成 `test`。
+ - 搬完把 `_module_cmds_骨架` 整個刪掉。
+ - Gradle 專案放在子資料夾、而且往下正好只有一個時，骨架直接用多平台寫法把那個平台的 `root` 指過去；找到兩個以上不替你挑，說明欄列出候選。
+ - 純 JVM 的多模組專案不列骨架（頂層的 `./gradlew test --tests` 本來就會跑所有模組）；模組超過 200 個只列照名字排序的前 200 個，說明欄會講；離平台根超過六層的不列、也不講。
+ 
+ 已經有設定檔的專案 `lumos init` 不碰。漏寫由 `lumos doctor` 的「Android 測試設定」段點名（只提醒、不擋、不算進問題數）：指令還留著 `YOUR_MODULE`、指令以 `./gradlew` 開頭而平台根底下沒有 `gradlew`、有兩個以上「有單元測試資料夾」的模組沒列進表、表有錯。專案確定只測一個模組時，最後那一行會一直在。
+ 
+ **誰會照表換指令**：推送前的合約測試閘、規格閘、代碼審修正關卡、`lumos guard kill`，以及選擇點（`lumos choice-kill`）與人裁（`lumos situation-rule`）。選擇點與人裁的事前檢查與實際執行看的是同一條指令：測試在表內模組就用表裡那條，其餘用平台的 `run_cmd`。
+ 
+ **寫表的規矩**（寫錯會在載入時被點名，標準錯誤印一行「⚠ 」開頭的警告）：
+ 
+-- **鍵是資料夾，不是 Gradle 模組路徑。** 寫 `core/money`，不寫 `:core:money`；模組另外指定了資料夾時（上例 `:legacy-pay` 在 payments/legacy-pay-impl）寫資料夾。鍵含冒號算錯。
++- **鍵是資料夾，不是 Gradle 模組路徑**（Swift 是套件資料夾，不是套件名或 scheme）。寫 `core/money`，不寫 `:core:money`；模組另外指定了資料夾時（上例 `:legacy-pay` 在 payments/legacy-pay-impl）寫資料夾。鍵含冒號算錯。
+ - **鍵從平台根寫起。** Gradle 專案放在平台根底下的子資料夾時要帶那一段，例 `android/core/money`。
+ - **鍵相對平台根，別的設定從 git 根寫起。** 實機驗收的 `app_dirs`、效能結果資料夾（`results_dirs`）、選擇點略過資料夾（`choice.skip_dirs`）都從 git 根寫起；平台根在子資料夾（例 `root` 是 `android`）時兩種寫法差一層——表裡寫 `core/money`，那幾個設定寫 `android/core/money`。工具不替你轉換。
+-- **鍵指的資料夾裡要直接放著 Gradle 建置檔。** 寫成沒有建置檔的上層資料夾（寫 `core` 而模組在 `core/money`）算錯。
++- **鍵指的資料夾裡要直接放著建置檔**：Gradle 是 `build.gradle.kts` 或 `build.gradle`，Swift 是 `Package.swift`。 寫成沒有建置檔的上層資料夾（寫 `core` 而模組在 `core/money`）算錯。
+ - **鍵的大小寫與 Unicode 寫法要跟磁碟上的資料夾名逐字相同。** 不同會被點名，訊息給出磁碟上的寫法。只差 Unicode 組合寫法時（兩串字看起來一樣），訊息建議把資料夾改成只用英數字的名字——設定檔跨機器共用，同一個資料夾在不同機器上的寫法可能不同，照本機的寫法改不保險。「是不是只差寫法」用 Unicode 官方的不分大小寫比對來認（不是只轉小寫），少數轉小寫後會變形的字也對得起來。建置檔查不到而且資料夾進不去（這一層或上層沒有進入權限）時，訊息講「讀不到資料夾」，不講「沒有建置檔」；資料夾只是不能列、建置檔拿得到時照過。訊息裡看不見的字、像一般空白的字（不換行空白、全形空白這類）會印成 `\uXXXX`（超出基本平面的字是 8 碼的 `\UXXXXXXXX`），看到這種寫法就是鍵裡夾了那個字。
+-- **模組的建置檔要用預設檔名**（`build.gradle.kts` 或 `build.gradle`）。建置檔另外取名的模組：它自己列在表裡會被點名「沒有 Gradle 建置檔」；它沒列、而它的上層資料夾在表裡時，它的測試會被當成上層模組的、用上層的指令跑：上層那條指令帶 `{method}` 時，結果是找不到測試而紅；上層那條是整套跑（不帶 `{method}`）時，結束碼 0 就判綠，那支測試其實沒被跑到——這是已知限制。出口：改回預設檔名，或不要把它的上層列進表。
++- **模組的建置檔要用預設檔名**（`build.gradle.kts` 或 `build.gradle`；Swift 是 `Package.swift`，只有 `Package@swift-6.0.swift` 這種帶版本檔名的資料夾不認）。建置檔另外取名的模組：它自己列在表裡會被點名「沒有 Gradle 建置檔」；它沒列、而它的上層資料夾在表裡時，它的測試會被當成上層模組的、用上層的指令跑：上層那條指令帶 `{method}` 時，結果是找不到測試而紅；上層那條是整套跑（不帶 `{method}`）時，結束碼 0 就判綠，那支測試其實沒被跑到——這是已知限制。出口：改回預設檔名，或不要把它的上層列進表。
+ - **鍵不能經過符號連結**，要寫實際的資料夾。
+ - **有表必有 `run_cmd`。** 表只列例外的模組；沒列到的模組與不屬於任何模組的測試用平台的 `run_cmd`。不支援只寫表。
+-- **只有 Gradle 的 profile（`kotlin-junit`、`java-junit`）能寫表。**
++- **能寫表的 profile 有三種**：`kotlin-junit`、`java-junit`（看 Gradle 建置檔）與 `swift-xctest`（看 `Package.swift`）。
+ - **多平台設定下 `test.module_cmds` 不生效**：寫了 `platforms` 之後最上層 `test` 整段都不生效，這個鍵也一樣；載入設定時會在標準錯誤提醒一次（只提醒、不擋），看到就把表搬到 `platforms.<平台>.module_cmds`。
+ - 值裡沒有 `{method}` 不算錯，代表那個模組整套跑。
+ - 工具不替你拼任務名，也不檢查鍵跟指令裡的模組路徑對不對得上；指令寫錯的結果是那條指令找不到測試，合約測試閘會判紅或證不出。
+ 
+ **表寫錯會怎樣**：那個平台的綁定測試全部判「證不出」（說明以「模組指令表:」開頭、點名是哪個鍵錯在哪），高風險推送擋到修好為止；`guard kill` 對那個平台的配方各記一列錯誤。這幾條路上別的平台照常。選擇點與人裁不一樣：`lumos choice-kill` 是開跑前整次擋下（這次的守衛測試所屬的平台有一個表有錯就不跑、不寫帳、結束碼 2，別的平台的行這次也不跑）；`lumos situation-rule` 是事前拒絕（殺傷力沒跑、計劃沒動）。兩者的訊息都以「模組指令表:」開頭、點名平台與那句錯誤，修好設定再跑。
+ 
+ **同名測試**（同一個測試名在專案裡有好幾份）：
+ 
+ - 全部在沒列進表的地方：只跑一次 `run_cmd`，跟沒有表時一樣。
+ - 全部在表內的模組：合約測試閘每個模組的指令各跑一次、有一條紅就紅；`guard kill` 不跑那條配方、記錯誤，請把其中一支改名（殺傷力驗證要一支明確的測試，工具不替你挑）。
+@@ -683,36 +699,36 @@ lumos sync-verified-by --apply    # 真寫(T1 atomic append,自帶 dedup,冪等)
+ 
+ **⛔ 防帶風向鐵則(leading the witness)**:這套指令存在的前提是「claim 的真來自**人確認的意圖**,不是 code 反推」。Claude 用它時必須:
+ 
+ 1. **先問「這裡什麼必須永遠為真」,再去看 code 怎麼實作**——不可先讀 code 反推出斷言、再包裝成「請確認」讓人蓋章(那是假 validation,繞回 Check T 在打的套套邏輯)。
+ 2. **誠實標記每條斷言的來源**:是「你(人)講的意圖」還是「我從 code 猜的、請你裁示」——後者必須明講、等人確認才寫進 `--claim`。
+ 3. **重大 invariant 的 claim 等同重大決策**:確認時順手把 `decisions[]` 的 context/why 補上(見下節),別只留一句斷言。
+ 4. **殘餘誠實**:人可能確認一條錯的 invariant——這是 validation 的天花板,工具只保證 claim 被攤開+明確確認,不保證人一定對。別吹過頭。
+ 
+ > scaffold/bind 只省「打字」,不省「確認」。doctor Check T + 誠實鐵則(上節)照舊兜底:stub 不填(留 Assert.Fail)= 紅;綁了不存在的方法 = 懸空被擋。
+ >
+-> **測試棧 profile(語言可插拔,P5)**:guard/Check T 的「認哪些測試方法」由 `.lumos/config.json` 決定。內建 profile(以 `TEST_PROFILES` 為準):**`csharp-xunit`(預設)**、**`kotlin-junit`**(Android 單元)、**`maestro`**(Android/iOS E2E,綁 flow `name:` 欄位;`file_must_match=^appId:` 只認真 flow;多字 name NO MATCH)、**`playwright`**(web E2E,綁 `test('名')`/`test.describe('名')`,標題整串比對,中文與空白都可以;不收半形逗號與方括號;檔名錨 `*.spec.*`/`*.test.*`)、**`dart`**(Flutter,檔名錨 `*_test.dart`)、**`python`**(行首 `def test_*`+檔名錨)、**`swift-xctest`**(iOS:XCTest `func test*` 與 Swift Testing `@Test func` 兩代並收;頂層 `*Tests` 目錄,pure 排除 `*UITests`;2026-09-08 補,★尚無真專案跑過★)、**`node-jest`** / **`node-vitest`**(Node 後端,同一份設定:`test/it/describe('名')` 含 `.only/.skip`,標題整串比對(句子名可綁,2026-10-15 起,見 [[Projects/測試名收自由字串_計劃]]);檔名錨 `*.test.*`/`*.spec.*`,`__tests__/` 下無後綴的檔不在錨內;2026-09-08 補,★尚無真專案跑過★)。各 profile 定:掃哪些副檔名、方法 regex、scaffold 副檔名、測試目錄偵測。**無 config = csharp-xunit,完全向後相容**。逃生口:`config.json` 的 `test` 可欄位級覆蓋 `exts`/`scaffold_ext`/`method_regex`/`file_name_match`(測試檔名錨,Playwright 自訂 testMatch 時用);多平台時寫在那個平台的設定裡(跟 `run_cmd` 同一層)。範本仍技術棧專屬、放各專案 `.lumos/guard-templates/`。
++> **測試棧 profile(語言可插拔,P5)**:guard/Check T 的「認哪些測試方法」由 `.lumos/config.json` 決定。內建 profile(以 `TEST_PROFILES` 為準):**`csharp-xunit`(預設)**、**`kotlin-junit`**(Android 單元)、**`maestro`**(Android/iOS E2E,綁 flow `name:` 欄位;`file_must_match=^appId:` 只認真 flow;多字 name NO MATCH)、**`playwright`**(web E2E,綁 `test('名')`/`test.describe('名')`,標題整串比對,中文與空白都可以;不收半形逗號與方括號;檔名錨 `*.spec.*`/`*.test.*`)、**`dart`**(Flutter,檔名錨 `*_test.dart`)、**`python`**(行首 `def test_*`+檔名錨)、**`swift-xctest`**(iOS:XCTest `func test*` 與 Swift Testing `@Test func` 兩代並收;頂層 `*Tests` 目錄,pure 排除 `*UITests`;沒有 import XCTest 或 Testing、相對平台根的路徑也沒有一段以 `Test`/`Tests` 結尾的檔不算測試檔,套件工具下載回來的相依套件也不算)、**`node-jest`** / **`node-vitest`**(Node 後端,同一份設定:`test/it/describe('名')` 含 `.only/.skip`,標題整串比對(句子名可綁,2026-10-15 起,見 [[Projects/測試名收自由字串_計劃]]);檔名錨 `*.test.*`/`*.spec.*`,`__tests__/` 下無後綴的檔不在錨內;2026-09-08 補,★尚無真專案跑過★)。各 profile 定:掃哪些副檔名、方法 regex、scaffold 副檔名、測試目錄偵測。**無 config = csharp-xunit,完全向後相容**。逃生口:`config.json` 的 `test` 可欄位級覆蓋 `exts`/`scaffold_ext`/`method_regex`/`file_name_match`(測試檔名錨,Playwright 自訂 testMatch 時用);多平台時寫在那個平台的設定裡(跟 `run_cmd` 同一層)。範本仍技術棧專屬、放各專案 `.lumos/guard-templates/`。
+ > ```json
+ > // 單平台:Android 專案 .lumos/config.json
+ > { "test_profile": "kotlin-junit" }
+ > ```
+ > **多平台(單一圖譜跨平台綁測試,見 [[Systems/test-profile-multiplatform]])**:圖譜記錄橫跨前後端的系統時,用 `platforms` 多根多 profile map,讓 `[test:平台:方法]` 綁到不同 repo 的測試。`default_platform` 給無前綴裸 ref 的歸屬(多平台缺省即報錯)。`load_platforms`/`resolve_test_refs` 以「config 有無 `platforms` 鍵」為 legacy 信號,舊 `test_profile`/裸 ref 照舊。`guard bind/scaffold --platform` 指定平台(平台另帶,bind 寫 `[test:平台:名稱]`;bind 收句子名,名稱有冒號時必帶 `--platform`;scaffold 拿名字產程式碼,`--method` 維持識別字)。Check T/`classify_invariants`/`cmd_archive` 各 ref 對其平台的 root+profile 判定(跨 repo)。
+ > ```json
+ > // 多平台:<圖譜所在 repo>/.lumos/config.json(平台名/profile/root 依專案自訂)
+ > { "default_platform": "app",
+ >   "platforms": {
+ >     "app":     {"profile": "kotlin-junit", "root": "."},          // 前端 App(同 repo)
+ >     "e2e":     {"profile": "maestro",      "root": "."},          // 同 repo 的 E2E flow
+ >     "backend": {"profile": "csharp-xunit", "root": "../<後端 repo>"}  // 後端 API(另一 repo)
+ >   } }
+ > ```
+-> **同一個平台底下有多個 Gradle 模組**(每個模組的測試任務不同):不用把每個模組設成一個平台,在那個平台多寫一張 `module_cmds` 表(鍵是相對平台根的模組資料夾、值是那個模組的測試指令;單平台寫法放 `test.module_cmds`),`[test:]` 照舊只寫測試名。鍵要跟磁碟上的資料夾名逐字相同(大小寫、Unicode 寫法)、不能經過符號連結、不是 Gradle 模組路徑;有表必有 `run_cmd`;多平台設定下 `test.module_cmds` 不生效。完整規矩、同名測試的處理與選擇點、人裁的差別見上面〈多模組專案依模組選測試指令〉。
++> **同一個平台底下有多個 Gradle 模組或 Swift 套件**(每個模組的測試指令不同):不用把每個模組設成一個平台,在那個平台多寫一張 `module_cmds` 表(鍵是相對平台根的模組資料夾、值是那個模組的測試指令;單平台寫法放 `test.module_cmds`),`[test:]` 照舊只寫測試名。鍵要跟磁碟上的資料夾名逐字相同(大小寫、Unicode 寫法)、不能經過符號連結、不是 Gradle 模組路徑;有表必有 `run_cmd`;多平台設定下 `test.module_cmds` 不生效。完整規矩、同名測試的處理與選擇點、人裁的差別見上面〈多模組專案依模組選測試指令〉。
+ > 天花板:Check T 只驗測試識別子存在、不驗跑綠(CI 的事);E2E(maestro/playwright)要裝置/瀏覽器(無裝置才 skip);跨 repo 只讀不寫。**撰寫期用 Maestro MCP / Playwright MCP** 把 scaffold 的紅燈 stub 填到綠(開發工具、非合約守門)。
+ > - **自我供裝(缺就自動裝、別叫使用者手動)**:要用該 MCP 但工具清單裡沒有(deferred 也 ToolSearch 不到)→ 先 `claude mcp list` 確認,沒有就自動配置再用:
+ >   - Playwright(web):`claude mcp add playwright npx @playwright/mcp@latest`(前置 Node18+;首用 `npx playwright install` 裝瀏覽器)
+ >   - Maestro(mobile):先裝 CLI `curl -Ls "https://get.maestro.mobile.dev" | bash`,再 `claude mcp add maestro -- maestro mcp`
+ >   - 裝完**重啟 session** 或重跑 ToolSearch 讓 MCP 工具載入,再繼續填 stub。E2E 仍需模擬器/真機(mobile)或瀏覽器(web)才跑得起來。
+ >   - 供裝是這條 workflow 的預設動作;唯一該先問人的情況 = 該機器有明確不得自動裝軟體的政策。
+ > **stub 的紅燈哨兵放在 skip 之前**——未填的整合守衛在無 DB 的 PR CI 也會紅(不被 skip 掩蓋成假綠);填完斷言後刪哨兵行,skip 才恢復「無 DB 才 skip」。
+ 
+ ### 重生守衛(Check J):from-scratch 重建節點的 provenance 分級(2026-07-16)
+ 

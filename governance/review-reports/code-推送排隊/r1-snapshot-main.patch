@@ -1,0 +1,1842 @@
+diff --git a/CLAUDE.md b/CLAUDE.md
+index 50f6bf921..ab366f6f7 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -98,13 +98,13 @@
+ ## 本 repo 的測試子集怎麼跑(紀律區塊鐵則三說的「看專案自己的說明」就是這裡)
+ 
+ 改完程式先跑跟改動相關的子集,全套(約 8 分鐘、3700+ 案例)留給推送前的閘(推 main 時)與 PR 的 CI(推功能分支時):
+ 
+ ```
+ python3.14 scripts/test_lumos.py -k <關鍵字>
+ ```
+ 
+ 測試要用 Python 3.14 跑(系統內建的 `python3` 若是 3.9,測試總檔跑不起來;[[Projects/最低Python版本改3.14_計劃]])。關鍵字比對測試函式名(例:`-k stop_block`、`-k codex`);對照組 Codex 曾因在對話裡跑全套而超時([[Projects/Codex行為精修_計劃]] 基線)。
+ 
+-真的要在本機跑全套,直接 `python3.14 scripts/test_lumos.py` 不帶參數:執行器自己切成 4 片(`LUMOS_TEST_SHARDS` 調)、各開子程序同時跑再彙總,約 4-5 分鐘;要單一程序跑才加 `--serial`(約 8 分鐘,機器忙時會拖到好幾個小時)。在對話裡跑全套一律放背景。([[Projects/測試總檔預設切片_計劃]])
++真的要在本機跑全套,直接 `python3.14 scripts/test_lumos.py` 不帶參數:執行器自己切成 4 片(`LUMOS_TEST_SHARDS` 調)、各開子程序同時跑再彙總,約 4-5 分鐘(不含排隊:同一台機器有別的推送或整套測試在跑時會先等);要單一程序跑才加 `--serial`(約 8 分鐘,機器忙時會拖到好幾個小時)。在對話裡跑全套一律放背景。([[Projects/測試總檔預設切片_計劃]])
+ 
+ 推送前的閘會自己看這次改了什麼:只改 README / docs / assets 這類文件就只跑文件子集(`--suite docs`),改到程式但判成 light 的、或推的是功能分支(不是 main、master、遠端預設分支)的,跑文件子集加「原始碼提到改到的函式或檔名」的測試(`--suite keys`),推 main 才在本機跑全套;功能分支的全套由 PR 的 CI 跑(PR 事件一律全套),合併一律走 PR、等 PR 最新頭提交的 `lumos ci-wait --sha <PR 頭提交>` 判定是 green 才合併(一般合併,不要 squash、rebase),合併後再對 main 的合併提交 `ci-wait` 一次([[Projects/推送只跑受影響測試_計劃]])。CI 對純文件推送也只跑文件子集。細節在 [[Systems/bound-tests-gate]]。
+diff --git a/docs/lumos-toolchain-knowledge/Projects/推送排隊與挑測試修復_計劃.md b/docs/lumos-toolchain-knowledge/Projects/推送排隊與挑測試修復_計劃.md
+new file mode 100644
+index 000000000..89ed139a9
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Projects/推送排隊與挑測試修復_計劃.md
+@@ -0,0 +1,182 @@
++---
++type: project
++status: doing
++created: 2026-12-23
++updated: 2026-12-23
++tags:
++  - type/project
++  - status/doing
++  - scope/guards-gates
++lands_in:
++  - Systems/推送排隊
++  - Systems/測試執行器
++  - Systems/bound-tests-gate
++  - Systems/pitfalls-code-loop
++related:
++  - "[[Projects/推送只跑受影響測試_計劃]]"
++  - "[[Projects/推送與CI提速_計劃]]"
++  - "[[Projects/測試總檔預設切片_計劃]]"
++  - "[[Issues/執行器參數測試子呼叫六十秒在機器忙時逾時]]"
++---
++# 推送排隊與挑測試修復_計劃
++
++## 白話
++
++推送前的檢查有兩個毛病。一是常常白跑:背景時限給太短被砍,或同一台機器好幾個會談同時跑測試,測試因為太慢而假紅,整次重來。二是「只跑跟改動有關的測試」這一步幾乎沒生效:過了代碼審的分支一定會改到守衛檔,程式碰到守衛檔就提早收工,沒把改了哪些程式檔交出來,於是一個關鍵字都抽不到。
++
++這篇做兩件事:同一台機器的推送檢查與整套測試共用一把鎖,一次只跑一份;修好關鍵字,並替選中的測試排順序、設時間上限。
++
++## 需求原話
++
++- [Q1] 使用者 2026-12-23
++  > 照建議
++- [Q2] 編排者派工單 2026-12-23
++  > 背景推送的時限至少 45 分鐘;機器很忙或已有別的推送/整套測試在跑時排隊;有等待上限;等的時候印出在等誰、等多久;拿鎖的程序死掉要能自動放掉;等到上限時的行為講清楚,不能變成靜默略過檢查;macOS 與 Linux 都能用;雲端檢查不受影響;沒用 lumos 開發本體的專案不會被拖慢;選太多要有上限與明講被略掉什麼;抽不出時要明白印出來,不能看起來像有測過
++
++## 用自己的話重述
++
++- 目標:推送一次就跑出可信的結果,而且本機真的測到這次改的東西。
++- 要解決的問題:同機互搶造成的假紅與重推;過審分支推送時只跑了文件測試,真問題要等雲端半小時才知道。
++
++## 現況與重現(2026-12-23)
++
++- 拿 14 次真實推送的範圍重放,現行程式抽到的關鍵字數全部是 0。成因是 `_test_suite_for_range` 碰到守衛檔提早回傳、程式檔清單留空。
++- 只把清單補回來:一次選中 1300 到 2000 支、耗時表合計約 310 到 510 分,是整套的三到五成。推送會慢到不能用,所以一定要排順序與設上限。
++- 六支真的在雲端紅過的守衛,靠「原始碼提到改到的名字」只挑得到三支。另外三支是把主程式整份原文讀進來掃的,不會提到函式名。
++- 六支都挑得到的最小上限是耗時表 20 分(10 分漏一支、15 分漏一支),切 4 片約 5 分。
++- 量測當下機器一分鐘負載是 96 到 160(10 核心),好幾個會談同時在跑測試。
++
++PRIOR-ART: 等鎖時講清楚在等誰、可以選擇不等,是 Bazel 的既有做法(「Another command (pid=…) is running」);用核心的檔案鎖,拿鎖的程序死掉由核心放掉,不靠鎖檔裡的程序編號判死活。時間有限時先跑最相關的、其餘延到提交後跑,是 Google 提交前後兩段測試的既有做法(Elbaum 等,FSE 2014);Facebook 的預測式選測同樣只跑一部分,靠提交後的完整測試補。不採機器學習選測:沒有訓練資料管線,維護成本大於省下的時間。
++
++RETIRE-IF: 鎖:連續四週同一台機器沒有任何一次推送真的等過;或雲端改成接手本機所有測試。關鍵字上限:[[Projects/依實測覆蓋挑測試_計劃]] 做完、改成照實測覆蓋挑時,整段換掉。
++
++舊否決對照:[[Projects/推送只跑受影響測試_計劃]] 的〈不做〉寫「新選測演算法」留給第二步。這裡不是新的選法:照舊是「原始碼提到改到的名字」,只補回漏交的檔清單、排順序、設上限。
++
++## 依據來源
++
++| 機制 | 依據 | 出處 |
++|---|---|---|
++| 一台機器一把鎖、程序死了自動放 | 核心檔案鎖在持有者的檔案描述子全關時釋放;子程序繼承描述子會讓鎖放不掉,所以由一支不生子程序的小程序拿鎖 | https://snapshots.sourceware.org/glibc/trunk/latest/manual/html_node/File-Locks.html 、https://bugzilla.redhat.com/show_bug.cgi?id=183298 |
++| 等的時候印在等誰 | Bazel 等鎖時印持有者的程序編號 | https://groups.google.com/g/bazel-discuss/c/mS98nXz9PbY |
++| 不重用筆記庫寫入鎖 | 那把鎖刻意不自動接手死掉的持有者,跟這裡的需求相反;重用的是審查帳寫入那邊的核心檔案鎖做法 | [[Systems/reversibility-governance-ledger]];實測 2026-12-23:讀 `scripts/lumos` 的 `_excl_lock_try`(不自動接手)與 `_ledger_write_once`(核心檔案鎖)兩支說明 |
++| 先跑最相關的、有上限、其餘交給雲端 | 提交前選一部分、延後的在提交後跑 | https://cs.uwaterloo.ca/~m2nagapp/courses/CS846/1171/papers/elbaum_fse14.pdf 、https://engineering.fb.com/2018/11/21/developer-tools/predictive-test-selection/ |
++| 上限 20 分、掃原文的守衛優先、第二類配額 15 分 | 六次真紅重放;有固定時間預算時替類別留配額是既有研究方向(Hou 等,ICSM 2008,只查到書目、沒讀到內文) | 實測 2026-12-23:拿 17 次真實推送的範圍重放挑測試,上限 10、15、20、30、40 分各比一次 |
++
++## 範圍
++
++1. **排隊**:新檔 `scripts/push_queue.py`,推送掛鉤與測試執行器共用。不裝進消費專案;它會在推送時自動跑,所以列進裁判檔清單 `ANCHOR_FILES`。
++   - 鎖檔固定在 `~/.cache/lumos/push-queue.lock`,用核心檔案鎖(非阻塞地試,每秒一次)。目錄用 `scripts/lumos` 現成的 `_mkdir_trusted_under_home` 建與檢查,鎖檔本身不跟著符號連結開;目錄不可信就當成「鎖檔開不了」。
++   - 拿到後在鎖檔寫一行持有者資料:程序編號、在做什麼、工作目錄、開始時間。
++   - 拿到鎖之後看一分鐘負載:超過核心數的 3 倍就握著鎖再等,最多 5 分鐘;不夠時也受總上限限制。
++   - 全部加起來最多等 50 分鐘。`LUMOS_PUSH_QUEUE_WAIT` 可改總等待秒數:只收 0 到 3600 的半形整數,0 是試一次、拿不到就不等(單次停用排隊用它);其他值印一行、改用預設。
++   - 開始等時馬上印一次、之後每分鐘印一次:在等誰(或負載多少)、已等多久、最多等多久。
++   - 等到上限、鎖檔開不了、或平台沒有檔案鎖(Windows):印一行原因,**照常跑完全部檢查**,不略過也不擋。
++   - 內部標記 `LUMOS_PUSH_QUEUE_HELD=1` 表示上層已經排過(不論有沒有拿到),不再排;在雲端(判法用 `scripts/lumos` 的 `_in_ci`)不排。
++2. **掛鉤接上**:只在工具鏈本體的 repo(只看有沒有 `skills/lumos-project-notes`)、確認版本對得上之後、第一道閘之前排隊。
++   - 背景起一支小程序拿鎖並一直握著,結果寫進掛鉤暫存目錄裡的狀態檔,掛鉤輪詢那個檔。小程序每半秒看一次掛鉤還在不在,不在就結束,鎖跟著放掉;還在排隊時掛鉤就不在了也一樣結束。掛鉤正常結束、被擋、被中斷時也主動收掉它。
++   - 掛鉤邊等邊看小程序還活著;小程序沒回報就結束(語法錯、不認得參數、被系統殺掉),或掛鉤自己等超過 3700 秒,都印一行原因並照常跑完全部檢查。掛鉤與小程序的參數不合時走的就是這條,所以不另立版本號。
++   - 排完之後不論有沒有拿到,都把內部標記交給後面的子程序,底下的執行器不會再排一次。
++   - 小程序不握著掛鉤的輸入,排完隊就不再握著輸出,不會讓 `git push | tee` 收不了尾。
++   - 本體但工作目錄沒有那支檔(舊分支):印一行「這個分支沒有排隊功能」,照常往下跑。
++   - 開跑時印一句:背景推送的時限給 120 分鐘(7200000 毫秒),不要少於 45 分鐘。
++3. **整套測試接上**:執行器不帶篩選條件跑整套時(切片或單一程序)先排隊;帶 `-k`、`--suite`、`--shard`、`--list` 的不排。
++   - 只在工具鏈本體(同掛鉤的判法)而且有 `scripts/push_queue.py` 時排;消費專案與沙盒副本不排、不印。
++   - 順序:先用啟動時的環境值判要不要排、排完,再把內部標記設進環境,再換假家目錄、開子程序或跑測試。標記不准寫在檔案最上層:那會讓整套測試永遠不排。
++4. **修關鍵字**:`_test_suite_for_range` 碰到守衛檔時照樣交出檔清單;關鍵字從「這次改到、不是純文件也不是簿記」的全部檔抽,測試檔與技能檔也算,所以改到的測試本身也會被挑中。
++   - 說明檔與設定檔(`.md`、`.yml`、`.yaml`、`.json`、`.toml`)另外加上一層資料夾名,因為 `SKILL` 這種檔名太泛;`skills/` 底下的檔再加技能名那一層。
++   - 全套或子集的判斷、`light_ok` 都不變。自主迴圈測試要不要整支跑(`_autoloop_full_for`)照舊用原本那份只含程式檔的關鍵字判,守衛檔命中時照舊整支跑,不因為關鍵字變多而少跑。
++5. **排順序與上限**:關鍵字子集分三類依序挑,總上限是耗時表累計 20 分鐘。
++   - 第一類:名字就在關鍵字裡的測試(改到的測試本身)。
++   - 第二類:關鍵字含主程式檔名 `lumos` 時(看丟掉太泛的字之前的清單),測試自己的原始碼裡直接讀 `GRAPHCTL` 那支檔的(對 `GRAPHCTL` 用 `read_text`、`read_bytes` 或 `open`)。這一類最多用 15 分鐘;現在有 59 支、約 12 分。
++   - 第三類:其餘選中的。估 0.2 秒以內的先收(幾乎不花時間;實作後重放時,一支 0.01 秒的雲端紅過的守衛被擠到預算外),再照「它提到的名字裡最少測試提到的那個」由少到多。第二類因配額放不下的,排在第三類後面再試。
++   - 同級的快的先,再照名字。放不下的跳過、繼續試下一支;排在最前面的那一支不管多久一定收。
++   - 表裡沒有的測試用全表中位數估(跟切片同一個算法);整份表不在時每支用 12 秒估;表讀不懂照切片的做法擋下。
++6. **講清楚**:執行器印一行:選中幾支、三類各幾支、估幾分鐘、因上限略過幾支、估幾分鐘、舉三支。掛鉤把這行印出來(現在只留在暫存檔裡)。抽不出關鍵字時掛鉤印「沒有跑任何跟這次改動有關的測試」與原因。
++7. **手冊**:代碼審收尾章與「代碼審與推送」子檔寫明背景推送時限 120 分鐘、會排隊、等到上限會怎樣;「自動跑的」子檔的推送步驟補上排隊;專案說明與掛鉤開跑訊息裡的整套耗時補一句「不含排隊」。全 repo 沒有其他教背景推送時限的地方(2026-12-23 查過手冊、範本、派工詞、掛鉤與自主迴圈程式)。
++
++## 驗收條款
++
++- [S1] 當另一支程序握著鎖,排隊的程序應等待,並印出持有者的程序編號、在做什麼與已等多久;持有者放掉後應拿到鎖 [scope:1] [test:t_push_queue_waits_and_names_holder]
++- [S2] 當握著鎖的程序被強制結束,下一個排隊的程序應在 5 秒內拿到鎖 [scope:1] [test:t_push_queue_released_on_kill]
++- [S3] 當等到上限、鎖檔開不了或平台沒有檔案鎖,系統應印出原因並回報「沒拿到、照常跑」 [scope:1] [test:t_push_queue_limit_and_unavailable]
++- [S4] 當負載超過核心數的 3 倍,系統應繼續等並印出負載數字,降下來就放行,超過 5 分鐘也放行並講明 [scope:1] [test:t_push_queue_load_wait]
++- [S5] 當在雲端或上層已排過,系統應不排隊、不碰鎖檔 [scope:1] [test:t_push_queue_skips_ci_and_held]
++- [S6] 當工具鏈本體的推送開始而鎖被佔著,掛鉤應先等再跑第一道閘;等到上限時應照常跑完測試、不略過;不論有沒有拿到,底下的執行器都應收到「已排過」的標記;掛鉤結束後鎖應放掉 [scope:2] [test:t_prepush_queue_before_gates]
++- [S7] 當掛鉤被強制結束,握鎖的小程序應在 5 秒內結束並放掉鎖;還在排隊的小程序也應跟著結束 [scope:2] [test:t_prepush_queue_released_when_hook_killed]
++- [S8] 當 repo 不是工具鏈本體,掛鉤應完全不碰排隊;是本體但沒有那支檔時應印一行並照常往下跑 [scope:2] [test:t_prepush_queue_scope]
++- [S9] 當執行器不帶條件跑整套而且環境沒有任何排隊變數,應先排隊再開跑(切片與單一程序都是),鎖檔應在真的家目錄,子程序應收到「已排過」的標記;帶篩選條件、或沒有排隊程式時應不排 [scope:3] [test:t_runner_full_suite_queues]
++- [S10] 當這次改到守衛檔也改到程式檔,`pitfalls --json` 的關鍵字應包含改到的函式名與檔名,`suite` 應仍是 full、`light_ok` 應仍是 false [scope:4] [test:t_affected_keys_survive_guard_files]
++- [S11] 當這次改到測試檔或技能檔,關鍵字應包含改到的測試名、技能檔名與它的資料夾名 [scope:4] [test:t_affected_keys_cover_tests_and_skills]
++- [S12] 當功能分支的推送同時帶守衛檔與程式檔,掛鉤應跑關鍵字子集 [scope:4] [test:t_prepush_guard_file_still_runs_keys]
++- [S13] 當選中的測試超過時間上限,執行器應照三類順序挑、不超過上限、印出略過幾支與估計時間;沒超過時應全選 [scope:5] [scope:6] [test:t_keys_select_order_and_budget]
++- [S14] 當改到主程式,直接讀主程式原文的守衛應被挑中 [scope:5] [test:t_keys_select_source_guards]
++- [S15] 當掛鉤跑了關鍵字子集,應印出選中與略過的那一行;抽不出關鍵字時應印「沒有跑任何跟這次改動有關的測試」 [scope:6] [test:t_prepush_reports_key_selection]
++- [S17] 當小程序沒回報就結束(語法錯、不認得參數),掛鉤應印出原因並照常跑完全部檢查 [scope:2] [test:t_prepush_queue_helper_broken]
++- [S18] 當關鍵字因守衛檔或測試檔變多,`autoloop_full` 應跟修之前一樣 [scope:4] [test:t_autoloop_full_unchanged_by_new_keys]
++- [S19] 當鎖檔所在的家目錄路徑經過符號連結,系統應不在那裡建檔,並印原因、照常跑 [scope:1] [test:t_push_queue_untrusted_dir]
++- [S16] 當讀代碼審收尾章與「代碼審與推送」子檔,應找得到 7200000 毫秒的背景推送時限與等到上限的行為 [scope:7] [test:t_push_queue_docs]
++
++## 預期值表
++
++| 條款 | 輸入 | 預期 | 來源 |
++|---|---|---|---|
++| S1 | 甲握鎖、做的事是「推送檢查」,乙開始排 | 乙的輸出有甲的程序編號與「推送檢查」 | 派工單:印出在等誰、等多久 |
++| S2 | 對握鎖的程序送強制結束 | 5 秒內乙拿到 | 派工單:死掉要能自動放掉 |
++| S3 | 總等待設 2 秒、鎖一直被佔 | 結果是沒拿到,印「照常跑」 | 派工單:不能變成靜默略過 |
++| S4 | 10 核心、負載 31 | 等 | 本篇〈範圍〉1:3 倍 |
++| S4 | 10 核心、負載 30 | 放行 | 同上,剛好 3 倍不算超過 |
++| S5 | `CI=true` | 沒有鎖檔 | 派工單:雲端不受影響 |
++| S6 | 鎖被佔、總等待 2 秒、片數 1 | 掛鉤離開碼 0,假執行器有被叫到而且環境有內部標記 | 派工單:不能變成靜默略過;設計審:單片時會自己等自己 |
++| S7 | 對正在跑測試的掛鉤送強制結束 | 5 秒內別的程序拿得到鎖 | 派工單:死掉要能自動放掉 |
++| S8 | 一般專案的推送 | 輸出沒有任何排隊字樣、家目錄沒有鎖檔 | 派工單:沒用 lumos 開發本體的專案不受影響 |
++| S9 | 不帶條件跑整套,鎖被佔、總等待 1 秒 | 印在等誰,之後照常切片跑完 | 派工單:整套測試也要排隊 |
++| S9 | 帶 `-k` | 不排、不印 | 本篇〈不做〉 |
++| S10 | 改 `app/main.py` 的 foo 與 `governance/code-loop/x.json` | 關鍵字有 foo、main | 重放:現行是空的 |
++| S11 | 改 `skills/csharp-idioms/SKILL.md` | 關鍵字有 SKILL、csharp-idioms | 重放:雲端紅過的行數上限守衛靠資料夾名才挑得到 |
++| S13 | 三支各估 600 秒、上限 1200 秒 | 選 2 支、略過 1 支 | 本篇〈範圍〉5 |
++| S13 | 一支估 1300 秒、上限 1200 秒 | 選 1 支 | 本篇〈範圍〉5:至少選一支 |
++| S12 | 推功能分支,改 foo 與一支守衛檔 | 假執行器收到 `--suite keys`,關鍵字含 foo | 重放:現行沒有這一趟 |
++| S14 | 改到 `scripts/lumos` | 掃 `zip(…, strict=)` 的守衛被選中 | 雲端 2026-12-22 真紅過 |
++| S15 | 功能分支只改守衛檔 | 印「沒有跑任何跟這次改動有關的測試」 | 派工單:不能看起來像有測過 |
++| S16 | 收尾章全文 | 找得到 7200000 | 派工單:至少 45 分鐘;等待上限 50 分加一次推送最長 60 分,湊成背景工具的上限 120 分 |
++| S3 | `LUMOS_PUSH_QUEUE_WAIT=nan` | 印看不懂、改用 3000 秒 | 設計審:怪值不能變成無限等 |
++| S13 | 第二類三支各 600 秒、第三類一支 300 秒 | 第二類選 1 支、第三類那支選中 | 本篇〈範圍〉5:第二類配額 900 秒 |
++| S13 | 表裡沒有的測試 | 用中位數估,不當 0 秒 | 跟切片同一個算法 |
++| S17 | 把 `scripts/push_queue.py` 換成語法錯的檔 | 掛鉤離開碼 0,印「照常跑」 | 派工單:不能變成靜默略過 |
++| S18 | 改 `scripts/test_autonomous_loop.py` 與 `governance/code-loop/x.json` | `autoloop_full` 是 true | 修之前的行為 |
++| S19 | `~/.cache` 是指到別處的符號連結 | 別處沒有新檔,印「照常跑」 | 既有做法:`_mkdir_trusted_under_home` |
++| S11 | 改 `skills/lumos-project-notes/commands/06-代碼審與推送.md` | 關鍵字有 lumos-project-notes | 設計審:中文檔名抽不出字 |
++
++## 不做
++
++- 不沿用上次的測試結果、不減少任何閘、不改全套的條件(使用者只核准前兩項)。
++- 不讓帶 `-k` 的測試排隊:那是開發中一直在跑的短測試,排隊會卡住每個會談;負載檢查間接顧到它們。
++- 不保證先到先得:核心檔案鎖沒有順序,等太久由上限兜底。
++- 不去掉「文件子集與關鍵字子集都選中同一支」的重複:現在就有,跟這次的問題無關。
++- 不改三個進行中分支的內容。
++
++## 實務隱患
++
++- 併發:等到上限的人會不拿鎖就開跑,好幾個同時到上限會一起跑,跟現在一樣慢。這是「不能靜默略過、也不能無限等」的取捨;上限拉到 50 分鐘是為了蓋過大多數推送的持鎖時間。
++- 併發:舊分支沒有排隊程式,過渡期還是會跟握鎖的人同時跑。
++- 併發:掛鉤被強制結束時,已經開跑的測試片可能還在跑,鎖卻先放了。這跟現在一樣,只在強制結束時發生。
++- 併發:測試裡會真跑推送掛鉤,外層又握著鎖就會自己等自己。執行器在排隊判斷之後才把內部標記設進環境,要測排隊的測試自己拿掉它並換家目錄。
++- 效能:每次功能分支推送會多跑最多耗時表 20 分的測試(切 4 片約 5 分)。這是刻意的代價。
++- 資源:多跑測試會讓忙碌的機器更忙,所以跟排隊同一批上線。
++- 資安:只在使用者自己的家目錄建一個鎖檔,不跟著符號連結走,逐層檢查沿用現成的那支,內容去掉控制字元後只拿來印。
++
++## 回退
++
++- 排隊:設 `LUMOS_PUSH_QUEUE_WAIT=0` 單次不等;永久停用就還原掛鉤與執行器的呼叫、移除 `scripts/push_queue.py`。鎖檔留著無害。
++- 關鍵字:還原 `_test_suite_for_range`、`_affected_test_keys`、`_keys_suite_select` 三處,回到只跑文件子集。
++- 沒有資料格式變動。
++
++REVISIT:2027-02-28 看推送輸出裡「等到上限」出現幾次;常出現就改成等到上限的人也排成一列
++
++## 審計修正紀錄
++
++r1(2026-12-23,六席):原稿會自己等自己、整套測試永遠不排、自主迴圈少跑、消費專案缺檔、小程序壞掉會卡住、第二類沒有判法,全部改進〈範圍〉;時限由 90 改 120 分鐘、總等待由 30 改 50 分鐘、負載等待由 10 改 5 分鐘。
++
++實作時補兩點(2026-12-23):第三類先收 0.2 秒以內的測試(重放漏掉一支雲端紅過的守衛);排隊途中掛鉤被強制結束時小程序也要結束(改壞驗測試時發現)。
++
++preflight 由編排者自查:名詞、引用與範圍已對過程式。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md b/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md
+index 71fff93de..4dd543d8c 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md
++++ b/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: done
+ created: 2026-08-22
+-updated: 2026-12-20
++updated: 2026-12-23
+ about_code_stamp: batch-2026-08-23/2026-08-23/5461ed371d06
+ self_audit: sonnet/2026-08-30
+ responsibility: 負責推送前與 CI 跑哪些測試:合約測試閘(綁了 [test:] 的測試當場跑)、推送前掛鉤的閘順序與一次列出全部擋下原因、CI 的範圍判定與測試要的外部工具安裝;不負責各道閘自己的判定(歸各閘的家)
+ aliases:
+   - 受波及合約測試真跑閘
+   - bound tests
+   - 合約測試閘
+ tags:
+   - type/system
+   - status/done
+@@ -38,21 +38,21 @@ summary: |-
+   WHY:[2026-09-30 Projects/存量漂移防線_計劃 [S18]]推送前掛鉤在 code-loop check 之後、test-layers 與全套測試之前多一段 drift check(每個 ref,分支與 tag 都查;code-loop 約 0.6 秒、它最壞每個 ref 60 秒預算加前置的 git 呼叫、全套 8 分鐘,便宜的先擋)。回傳碼:1 擋;128 以上(被訊號殺掉)整支掛鉤停下、不跑全套;其他非零(工具錯誤、git 太慢逾時)講一句「這次沒檢查」再放行。CI 那步回 1 印擋下原因並紅,其他非零照原碼紅(工具出錯寧可紅,同 code-loop gate、note-shape 兩步)——掛鉤與 CI 對「其他非零」刻意不同,CI 是最後一道後盾。掛鉤裡的上線標記註解是 lumos 截範圍起點用的,不能改寫。CI 的全套測試仍在它前面(CI 是後盾,順序只影響全套紅時這步有沒有跑到)。模式、判定與訊息都在 [[Systems/存量漂移守衛]],這裡只管掛接 [test:t_prepush_and_ci_wire_drift_check]
+   WHY:[2026-09-30 推送閘接漂移檢查代碼審 r2 架構對齊席 F3]推送前掛鉤裡「rc1 擋、其他非零放行」的九道閘(每支檔有家、筆記形狀擋、spec-gate --push-check、code-loop check、drift check、2026-10-28 起的 Room 守衛 room-guard、2026-12-09 起的秘密掃描 secret-scan、2026-12-12 起的介面契約差異閘 contract-diff,以及 2026-10-09 起帶 --gate 的回頭重讀 note-audit reread-check)都先過 pp_stop_if_signaled:回傳碼 128 以上(被訊號殺掉,多半是 Ctrl-C)就印「<閘名>被中斷(rc=…),推送停下,後面的檢查不跑。」並以那個回傳碼離開、不跑全套——被中斷不是工具錯誤,當成放行等於按一下 Ctrl-C 就繞過那道閘;原本只有 drift 那道會停。anchor verify、doctor 那兩道是任何非零都擋(2026-10-14 起也先過 pp_stop_if_signaled;要接的呼叫列在掛鉤的「中斷就停」註解區塊、刻意不接的附理由),advisory 的(test-layers、bound-tests --advisory、pitfalls)恆放行,不接 [出處:2026-09-30 推送閘接漂移檢查代碼審 r2 架構對齊席 F3;2026-12-09 [[Projects/秘密掃描與套件弱點接進推送前_計劃]] 範圍 4 把數字對齊成八道;[[Projects/CSharp介面契約差異閘_計劃]] 範圍 6 加一道成九道] [因:被中斷不是工具錯誤,當成放行等於按一下 Ctrl-C 就繞過那道閘] [test:t_prepush_interrupt_stops_every_gate]
+   PITFALL:[2026-09-30 推送閘接漂移檢查代碼審 r1 正確性席、併發回滾席、外家席實測;r2 正確性席、邊界席、架構對齊席、外家否決席]範圍起點的坑:①把 遠端舊值..本地新值 原樣當範圍,功能分支合過主線、或重定基底後 force push 時,git log 舊..新 會把合進來的主線提交(別人的轉正)算成這次的;②共用起點判法(_lens_push_base)只在舊值是全 0 或找不到時才算分岔點,主線只認 main/master 的 upstream;③CI 裡前一步 fetch 過,main 的 upstream 就是這次頂端,before 是全 0 或找不到時會判「頂端已在主線、沒有新東西」整步跳過。r1 折入時在掛鉤的 bash 與 CI 的 shell 各補一份起點算法,r2 查出兩份各有洞:CI 補法只在 before 找不到時換起點(合過主線照樣算進別人的轉正)、新分支首推退到頂端的父提交(一次推多個提交時前面的不查,頂端是合主線的合併提交時反而查進主線那一側);掛鉤的主線候選 upstream 排在遠端預設分支前面(git-flow、主線叫 trunk 時用到過期的 main/master)、交叉合併只看 git 挑的第一個合併基底。★現在起點只在 lumos 的 _push_range_start 算一處★:掛鉤原樣交 遠端舊值..本地頂端 加 --push-remote <遠端名> --pushed-ref <遠端 ref>,CI 交 before..sha(空的換成 40 個 0)加 --push-remote origin --pushed-ref "$GITHUB_REF";主線候選是遠端 HEAD、main/master 的 upstream、遠端 main/master,跳過指到 refs/remotes/<推送遠端>/<被推分支> 的那個(遠端與分支都比;推主線本身時用遠端舊值),其餘全部一起算分岔點(merge-base --all 頂端 加 所有候選),取離頂端最近的——r3 查出照順序取第一個候選時 git-flow 與 fork 兩頭顧不到、只比分支短名會把正本的 main 當成被推的那條跳過;每一個分岔點都是舊值的祖先才用舊值,否則用不是舊值祖先的分岔點裡歷史最長的那個;舊值或主線候選的 git 查詢本身失敗(逾時、跑不起來)算判不了,不退成只查最後一個提交。CI 裡 actions/checkout 不建 origin/HEAD,那步先照 github.event.repository.default_branch 補上,預設分支叫 develop/trunk 也找得到主線 [test:t_prepush_drift_range_ref_shapes,t_prepush_drift_start_mainline_shapes,t_ci_drift_start_shapes,t_ci_drift_default_branch_shapes,t_drift_check_push_start_edges,t_prepush_and_ci_wire_drift_check]
+   KEY:逃生門 `code-loop check --skip-bound-tests --note` 或 `bound-tests --skip --note`(留痕 kind=skipped);CI 設 LUMOS_SKIP_BOUND_TESTS=1(CI 的全套在另一個工作同時跑當後盾)
+   KEY:★2026-09-12 這道閘的核心保證被實際打穿過一次(Java 補棧代碼審 r1 資安席)★——閘驗的是「合約綁的名字有沒有出現在 discover_test_methods 掃出來的集合裡」,所以★掃描器認錯名字=閘直接失效★:當時 Java 的方法正則太鬆,一支「掛註解但不是 void 的誘餌方法」後面接一支完全沒掛註解的空方法,那支空方法就被收成真證據,健檢一聲不吭。教訓:新增任何語言的測試掃描時,除了「收得到真測試」還要有「收不到假測試」的斷言,兩邊都要 [test:t_java_profile_discovery]
+   DEP:[[Systems/pitfalls-code-loop]]
+   DEP:[[Systems/guard-kill]]
+   KEY:[2026-09-11 多平台缺指令,Issues/多平台設定下測試指令被默默略過]沒設 run_cmd 改成★逐平台★——有指令的平台照跑,沒指令的平台那幾支列成 not_run(平台點名);全部沒指令才 no-config(寫了模組指令表的平台一定有 run_cmd,不會走到沒指令;表有錯是另一條路、判證不出,見下面講模組指令表的那幾行);原本碰到第一支沒指令就整批 no-config,連前面已判的懸空紅都被吞掉(違反上一行合約「任一懸空 → 擋」的原意)。訊息改由 _no_run_cmd_reason 給:多平台點名平台,最上層還留著 test.run_cmd 就照 2026-07-10 並存優先序講明它不生效、要搬;code-loop check 與 bound-tests 兩條路共用 [test:t_bound_tests_multiplatform_missing_cmd]
+   KEY:[2026-09-12,2026-10-06 起改成多台機器,見上面那行 WHY]CI 的全套測試改成切 4 片同時跑(`--shard i/4`,跟推送前掛鉤同一支旗標);單行程版本已經從 25–27 分鐘漲到撞 job 上限 30 分被砍(8a45751b 那次),不是測試紅、是跑不完。上限同時拉到 45 分留餘裕;任一片紅就整步紅,四片的尾端都會印出來
+   KEY:[2026-09-17]推送閘擋下時的逃逸自動記:code-loop check 回 rc1 那個分支多兩個 grep——「受波及合約的測試沒過」→ lumos loop escape --auto --stage push-gate;「tier=high 且」開頭的缺留痕句 → --stage push-gate-unreviewed(lumos 端查有風險低留痕才記);兩者都 || true,記帳失敗不能變成擋推送的第二個理由。單源:[[Projects/逃逸自動記_計劃]]
+-  KEY:[2026-09-18]推送前與 CI 的全套測試,純文件改動只跑文件子集(Enzo 裁「像這種改動 CI 可以跳過吧」「判成 light 的也不用」):掛鉤每個 ref 讀 pitfalls 的 suite,全部 docs → 分片改帶 `--suite docs`(執行器挑「讀真 repo 根、而且讀 README/根目錄文件/assets/docs 底下非圖譜文件」的測試,連看它呼叫的本檔輔助函式一跳;2026-09-18 實推量到舊挑法 209 支四片跑 234 秒、跟全套一樣慢——假環境裡順手寫 CLAUDE.md 的重測試全被挑進來;收緊後 63/1021 支、四片 21 秒,測試釘 ≤10% 且不含 t_ci_wait/t_slim_gate;讀真圖譜的測試平常不算;★推送碰到圖譜筆記時★(pitfalls 的 suite_graph)加 `--graph` 把讀★真★圖譜(lumos 找到的那個目錄名,不是任何 -knowledge 字樣:假環境 x-knowledge 會把 34 支評測 fixture 帶回來)的 12 支加回——圖譜健檢只驗結構、驗不到檢索品質(代碼審 code-文件子集收緊 r1/r2 通才席),合計 75 支、四片 55 秒;掛鉤先讀檔探執行器認不認得 `--graph`,不認得退全套;先挑子集再切片);改到程式但 spec-gate --push-check 判 light ★且 pitfalls light_ok★ 的,文件子集之外再跑 `--suite keys --keys <affected_keys>`(原始碼整字提到改到的頂層函式/檔名的測試;一個關鍵字選中 >30% 就丟),兩組各自分片、真的同時跑(2026-09-18 實測前一版是一組跑完才跑下一組,註解卻寫平行);keys 每片都 rc3(沒對到)不擋、講明全套由 CI 跑(推 main 有主線 CI;功能分支要開 PR 才有 CI),有紅照擋;其餘全套。CI 只認 docs(push 事件用 before..sha 問 lumos;首推/force-push 對不到起點/pull_request 一律全套)。純文件推送的自主迴圈測試(整支 68 秒)兩邊都只跑讀真 CLAUDE.md 那一條(`-k real_claude_md`,接線測試真跑確認選得到 1 支);★light 推送前也一樣★,除非 pitfalls 的 `autoloop_full` 為真:affected_keys 有任一個整字出現在那支測試的原始碼裡(它測自主迴圈模組、主程式常數、兩支探針腳本),或抽不出任何關鍵字(不知道改了什麼就整支跑);整字比對只有 lumos `_keys_mentioned` 一份,執行器 `--suite keys` 也用它(代碼審 code-light自主迴圈 r1)——2026-09-18 在隔離工作樹造真 light 情境實測 108 秒 → 40 秒。CI 對 light 照跑全套(推 main 的 push 事件與 PR 事件;功能分支沒開 PR 前沒有 CI)。[2026-11-05 [[Projects/推送只跑受影響測試_計劃]]]推功能分支(pitfalls `--pushed-ref` 判出 `pushed_mainline` false 而且 `suite_computed` true)原本判全套的也降成 light 跑法,不受 light_ok 約束;判主線看的是推去的目的地(掛鉤每行的遠端 ref),不看本機分支名——`git push Lumos feat:main` 照全套(t_prepush_feature_branch_mixed_with_main 釘兩個不同名案例,代碼審 r2 通才席抓到原測試全同名);全套由 PR 的 CI 跑(PR 事件一律全套),推 main 照舊本機全套。執行器不認得 --suite(讀檔探旗標)就退全套。push-check 輸出用 tee 即時印(r1 併發席:先存檔再印人會以為卡住);暫存檔全收 _PP_TMP 掛 trap。★誠實界線★:文件子集是「原始碼字樣」挑的,不是真的追蹤誰讀了哪個檔——第一版單看字樣挑到 254 支跑 9 分半比全套分片還慢,現在 docs/、governance/ 要跟真 repo 根寫法同現才算
++  KEY:[2026-09-18]推送前與 CI 的全套測試,純文件改動只跑文件子集(Enzo 裁「像這種改動 CI 可以跳過吧」「判成 light 的也不用」):掛鉤每個 ref 讀 pitfalls 的 suite,全部 docs → 分片改帶 `--suite docs`(執行器挑「讀真 repo 根、而且讀 README/根目錄文件/assets/docs 底下非圖譜文件」的測試,連看它呼叫的本檔輔助函式一跳;2026-09-18 實推量到舊挑法 209 支四片跑 234 秒、跟全套一樣慢——假環境裡順手寫 CLAUDE.md 的重測試全被挑進來;收緊後 63/1021 支、四片 21 秒,測試釘 ≤10% 且不含 t_ci_wait/t_slim_gate;讀真圖譜的測試平常不算;★推送碰到圖譜筆記時★(pitfalls 的 suite_graph)加 `--graph` 把讀★真★圖譜(lumos 找到的那個目錄名,不是任何 -knowledge 字樣:假環境 x-knowledge 會把 34 支評測 fixture 帶回來)的 12 支加回——圖譜健檢只驗結構、驗不到檢索品質(代碼審 code-文件子集收緊 r1/r2 通才席),合計 75 支、四片 55 秒;掛鉤先讀檔探執行器認不認得 `--graph`,不認得退全套;先挑子集再切片);改到程式但 spec-gate --push-check 判 light ★且 pitfalls light_ok★ 的,文件子集之外再跑 `--suite keys --keys <affected_keys>`(原始碼整字提到改到的頂層函式/檔名的測試;一個關鍵字選中 >30% 就丟;2026-12-23 起排順序、設時間上限,見 [[Systems/測試執行器]]),兩組各自分片、真的同時跑(2026-09-18 實測前一版是一組跑完才跑下一組,註解卻寫平行);keys 每片都 rc3(沒對到)不擋、講明全套由 CI 跑(推 main 有主線 CI;功能分支要開 PR 才有 CI),有紅照擋;其餘全套。CI 只認 docs(push 事件用 before..sha 問 lumos;首推/force-push 對不到起點/pull_request 一律全套)。純文件推送的自主迴圈測試(整支 68 秒)兩邊都只跑讀真 CLAUDE.md 那一條(`-k real_claude_md`,接線測試真跑確認選得到 1 支);★light 推送前也一樣★,除非 pitfalls 的 `autoloop_full` 為真:只從程式檔抽的關鍵字(不是整份 affected_keys;2026-12-23 起分開算)有任一個整字出現在那支測試的原始碼裡(它測自主迴圈模組、主程式常數、兩支探針腳本),或抽不出任何關鍵字(不知道改了什麼就整支跑);整字比對只有 lumos `_keys_mentioned` 一份,執行器 `--suite keys` 也用它(代碼審 code-light自主迴圈 r1)——2026-09-18 在隔離工作樹造真 light 情境實測 108 秒 → 40 秒。CI 對 light 照跑全套(推 main 的 push 事件與 PR 事件;功能分支沒開 PR 前沒有 CI)。[2026-11-05 [[Projects/推送只跑受影響測試_計劃]]]推功能分支(pitfalls `--pushed-ref` 判出 `pushed_mainline` false 而且 `suite_computed` true)原本判全套的也降成 light 跑法,不受 light_ok 約束;判主線看的是推去的目的地(掛鉤每行的遠端 ref),不看本機分支名——`git push Lumos feat:main` 照全套(t_prepush_feature_branch_mixed_with_main 釘兩個不同名案例,代碼審 r2 通才席抓到原測試全同名);全套由 PR 的 CI 跑(PR 事件一律全套),推 main 照舊本機全套。執行器不認得 --suite(讀檔探旗標)就退全套。push-check 輸出用 tee 即時印(r1 併發席:先存檔再印人會以為卡住);暫存檔全收 _PP_TMP 掛 trap。★誠實界線★:文件子集是「原始碼字樣」挑的,不是真的追蹤誰讀了哪個檔——第一版單看字樣挑到 254 支跑 9 分半比全套分片還慢,現在 docs/、governance/ 要跟真 repo 根寫法同現才算
+   TEST:t_bound_tests_gate(綠/紅/懸空/逃生門/env/no-config/壞設定檔/新分支首推 12 斷言(2026-08-30 機械重數訂正,原記十));本 repo 實跑 42 支 29s
+   WHY:[2026-09-29 [[Projects/最低Python版本改3.14_計劃]]]測試指令用 {python} 佔位符,由 lumos 代入自己那支直譯器並加引號(Windows 用 list2cmdline;POSIX 照佔位符在樣板裡的引號狀態跳脫,2026-12-13 起);原本吃 PATH 上的 python3,3.14 只以 python3.14 存在的機器會把每一支綁定測試跑紅、被當成「證不出跑過」擋推送。三處代入點(guard kill、合約測試閘本體、過濾探針)都經同一支函式 [test:t_test_run_cmd_uses_running_python]
+   WHY:[2026-09-29 [[Projects/最低Python版本改3.14_計劃]]]pre-push 有 scripts/lumos 卻找不到 Python 3.14 就擋下,不再像以前「找不到 python 就放行、找到 3.9 就拿 3.9 跑」;沒有 scripts/lumos 的 repo 照舊放行 [test:t_hooks_block_without_python314]
+   WHY:[status:superseded] [被取代:[[Projects/拆掉推送掛鉤配舊版lumos的相容_計劃]]] pp_cl_reason 加第六種 android_e2e,逃生路文字補 Android 端到端驗收那條(跑驗收、提交紀錄、waive 放行、LUMOS_SKIP_ANDROID_E2E=1);ci.yml 的擋下說明不加這一種 [出處:[[Projects/Android端到端驗收_計劃]] 設計審 r3 整合席] [因:CI 不跑這道,列進 ci.yml 是永遠不會出現的死條目;種類名帶數字,兩支守衛測試抽種類名的樣式改成收數字] [test-gone:t_prepush_cl_reason_table_matches_lumos] [test-gone:t_prepush_cl_reason_sentences_match_plan]
+   WHY:[2026-10-30 Enzo 裁]推送被擋時掛鉤輸出的最後一行改成第一筆擋下那道閘實際跑的指令(`下一步:…`),全套測試紅與自主迴圈紅兩條不經彙總的路也各補一行重跑指令;重查會印該道修法,所以不把修法再抄一份;指令由各閘交給 `pp_record_block`,掛鉤自己印、不經 lumos,所以 push-summary 出錯時也有 [出處:2026-10-30 研究報告現況核對抽 5 道閘] [因:原本最後一行是散文或 git push --no-verify,而受控實驗顯示訊息指名下一個做得到的呼叫才恢復得好(2609.35381 v2,OpenAI 模型與無終端情境,套到 Claude 是推論)] [不選:lumos 依閘名查表再填一個共用範圍(各閘範圍不同,新分支首推與推標籤會重查到別的東西,2026-10-30 代碼審抓到);只調換各閘順序(全套前的閘最後印的是彙總,換了也看不到);印預演指令(預演沒落地)] [test:t_prepush_next_step_is_the_call_the_gate_ran] [test:t_prepush_blocked_last_line_is_next_step]
+   PITFALL:被擋時「最後一行是重查指令」只到掛鉤輸出為止,真的 git push 之後還會印自己的 error: failed to push some refs 那行 [出處:2026-10-30 代碼審實測] [根因:那行由 git 在掛鉤回非零後印,掛鉤管不到] [防回歸:量代理被擋後的行為時,要把這行算進它讀到的最後一句]
+   PITFALL:掛鉤多一行含閘門指令名的提示字串,掃掛鉤文字數呼叫的接線測試就把它算成第二個呼叫而變紅 [出處:2026-10-31 推送被全套測試擋下] [根因:測試用指令名子字串認呼叫,分不出真的呼叫與印給人看的字串] [修法:只認帶 "$GRAPHCTL" 前綴的呼叫行] [test:t_reread_block_hook_and_ci_wiring]
+   WHY:CI 裝 detekt 之後多下載 compose-rules detekt 外掛 0.4.28、比對寫死的 sha256,路徑放進 LUMOS_DETEKT_COMPOSE_JAR,CI 上找不到時外掛那支測試判紅 [出處:2026-11-06 Projects/Android現成檢查接上CI與推送前_計劃 範圍 2] [因:本機沒外掛時測試只能略過,CI 不真跑就等於沒驗] [test:t_detekt_compose_rules_shared_config]
+   WHY:pre-push 呼叫 spec-gate --push-check 回 1 時印通用的「推送前規格閘擋下,原因見上面列的每一條」(擋下記錄的理由同樣改通用),不再只講風險低計劃的條款測試 [出處:[[Projects/計劃依據來源必填_計劃]] 範圍 2] [因:push-check 擋的原因有條款測試、預期值表簽核、新計劃的〈依據來源〉、改動選擇點沒有有效處置幾種,固定文案會把缺〈依據來源〉講成測試沒綠] [test:t_psrc_hook_generic_message]
+   PITFALL:純文件推送時 CI 只跑 prep 工作的文件子集,原本只裝 ruff;文件子集裡有要外部工具的測試(t_detekt_compose_rules_shared_config 等,CI 上找不到 ast-grep、detekt、compose-rules 外掛會判紅),#178 合併後主線紅 3 支,而且只印每片尾巴、查不出名字 [出處:2026-11-08 #178 主線 CI] [根因:三支工具只在全套的 shards 工作裝,prep 跑文件子集前沒裝] [修法:prep 在文件子集前照 shards 抄安裝步驟(當時三步,2026-12-11 加 gitleaks 成四步、2026-12-12 加 oasdiff 成五步)、只多一行 if suite == docs(照專案每個工作各自抄的做法,不另立複合動作;代碼審 r1 架構對齊),兩處除了 if 逐字相同由 t_ci_yml_test_tools_in_sync 守;文件子集紅時照全套那步先撈 ✗ 行] [repro:CI=1 不給 LUMOS_AST_GREP 跑 python3.14 scripts/test_lumos.py --shard 4/4 --suite docs --graph,t_detekt_compose_rules_shared_config 紅]
+@@ -88,20 +88,21 @@ summary: |-
+   WHY:模組指令表有錯、或綁定測試一半在表內模組一半在表外時,那支測試不跑、判證不出而不判紅,說明以固定標記「模組指令表:」開頭,原因旁路帶 module-cmds;表有錯只影響那個平台,一半表內一半表外只影響那一支 [出處:[[Projects/多模組依模組選測試指令_計劃]] 設計審 r2] [因:紅在規格閘代表新行為還沒做、測試如預期失敗,設定寫錯不是這個意思,判紅會讓風險低計劃靠假的紅燈過關;當成沒有設定則整道閘只提醒不擋] [不選:判紅;沿用載入設定丟例外(整道閘當成沒有設定)] [test:t_bound_tests_module_cmd]
+   WHY:合約測試閘外層認模組指令表的證不出用原因旁路,而且拿到旁路之後第一步先把 module-cmds 分到另一本、從 C# 那本拿掉;這幾支用那句說明(2026-12-19 起原因最前面另加表的問題那一句,_bound_mc_unproven),不套「跑完回成功但看不到有跑過」,也不算進「有沒有其他種類的證不出」 [出處:[[Projects/多模組依模組選測試指令_計劃]] 設計審 r3] [因:C# 那本之後會被寫成治理帳上的 C# 專用欄位,不能混進別的語言;這一處既有的做法就是原因旁路,另用標記開頭比對會變成同一支函式裡兩種寫法;通用那句叫人去看 run_cmd,對設定有錯幫不上忙] [不選:外層比對說明開頭的標記] [test:t_bound_tests_module_cmd]
+   WHY:過濾探針、低風險推送的延後判斷看的是每支測試實際會用的每條指令(共用查法回的),不是平台的 run_cmd;共用查法回了錯誤時一律當成照跑,交給真跑那一步判證不出 [出處:[[Projects/多模組依模組選測試指令_計劃]]〈外面四處〉] [因:模組指令沒被探到就是假綠的入口;平台指令整套跑而模組指令鎖得到單支時,照平台指令判會把跑得了的測試延後] [不選:只看平台指令] [代價:表有幾條用得到的指令,探針第一次就多探幾次,每次是一次真的 Gradle 呼叫] [test:t_bound_prechecks_module_cmd]
+   WHY:同名測試在多個表內模組時合成的說明最多列五項、其餘寫「等 N 處」,超過五項時先列判定最差的 [出處:governance/review-reports/code-多模組依模組選測試指令/r1-intake.md 的 r1] [因:同名測試遍佈三百個模組時這句量到三萬多字,紅燈時又被印好幾次;被截掉的不能是讓整支判紅的那幾項] [不選:照模組資料夾順序截(紅的那一項可能被截掉)] [test:t_bound_tests_module_cmd]
+   WHY:真跑綁定測試的函式用呼叫端掛在旁路物件上的共用查法快取,不為它多開參數 [出處:governance/review-reports/code-多模組依模組選測試指令/r1-intake.md 的 g2] [因:這支函式已被太複雜的規則檢查點名並列在既有告警的基準裡,新增告警閘靠函式定義那一行的字面認告警,那一行一動就被當成新告警擋下] [不選:多收一個選填的 cache 參數] [test:t_bound_prechecks_module_cmd]
+   WHY:CI 全套多切幾台,目標是抽到最慢的機器也在 35 分鐘內,不追求最快 [出處:[[Issues/CI全套分片貼著45分鐘上限被取消]]] [因:CI 機器快慢差約 1.45 倍,抽到慢機器的那台要 42 到 45 分以上;先試切少一點,實測最慢 35.8 分沒到目標,再往上切之後照最慢的估約 31 分] [不選:一台跑三份以上(2026-11-15 一台四份就逾時);再往上切(免費方案全帳號同時最多 20 台,兩趟重疊時排隊變多);放寬上限(只是把撞牆往後延)] [test:t_ci_yml_matrix_and_gates_shape]
+   WHY:被時間上限砍掉的那一台也要留得下線索,讓人知道最後卡在哪一支 [出處:[[Issues/CI全套分片貼著45分鐘上限被取消]]] [因:2026-12-12 到 16 日好幾次被砍之後,都查不出當時卡在哪一支] [test:t_ci_yml_speed_shape]
+   PITFALL:只用 Swift Testing 的測試真的跑了卻被判成沒證據(XCTest 那行固定印 Executed 0 tests) [出處:2026-12-18 IceCubesApp 複本實跑,16 支都跑了] [根因:Swift 的證據樣式只認 XCTest 的總結行] [修法:一條樣式吃兩種總結行(_RAN_EVIDENCE_SWIFT_RE);Swift Testing 那行錨行首、行首只收色碼與符號與空白、最多 12 個] [test:t_swift_ran_evidence_two_frameworks] [[Projects/iOS跑過才算跑過_計劃]]
+   RULE:被停用或條件不成立而跳過的 Swift 測試也算進總結行的支數,綁到它會被判成有跑過;這是輸出樣式判法的天花板,要逐支判得改讀結果檔 [依據:審計] [since:2026-12-18] [confirmed:2026-12-18] [retire:when-status:Projects/iOS平移總路線_計劃=done] [[Projects/iOS跑過才算跑過_計劃]]
+   WHY:靠專案宣告的敏感路徑升 high 的推送,合約測試照高風險那條路硬擋,不替它另開一條只提醒的路 [出處:[[Projects/人工指定高風險路徑_計劃]]〈不做〉與〈實務隱患〉] [因:這道閘只認分級結果、不看是哪個來源升的;計劃明寫不改 high 之後的編制與下游閘] [代價:清單寫太寬時,原本只提醒的紅測試全部變成擋推送]
++  PITFALL:過了代碼審的功能分支推送前幾乎沒跑到相關測試,只印抽不出關鍵字 [出處:2026-12-23 重放 14 次推送,關鍵字全部是空的] [根因:帶留痕檔時判全套提早回傳、沒交出檔清單,降成子集後沒有字可用] [觸發:推送同時改到守衛檔與程式檔] [不適用:只改守衛檔或純文件,本來就沒有程式可抽] [test:t_affected_keys_survive_guard_files]
+ verified_by:
+   - "[[Verification/2026-09-09_接入靜默失效七項落地]]"
+   - "[[Verification/2026-09-11_多平台缺指令逐平台處理]]"
+   - "[[Verification/2026-10-15_order-web實地跑vitest合約測試]]"
+   - "[[Verification/多模組依模組選測試指令實驗專案實跑]]"
+   - "[[Verification/2026-12-18_iOS補棧在真實App重驗]]"
+ about_code:
+   - .github/workflows/ci.yml
+   - scripts/hooks/pre-push
+   - scripts/lumos
+diff --git a/docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md b/docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md
+index 3fddd415e..9b2e9acd0 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md
++++ b/docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md
+@@ -58,21 +58,21 @@ summary: |-
+   KEY:PITFALL_CLASSES 四類名 ≡ difficulty.RISK_CLASSES、_PITFALL_BLACKLIST ≡ difficulty._BLACKLIST——漂移守衛落 test_autonomous_loop.py(toolchain-only、非 vendored);詞表/pattern 表自帶 scripts/lumos(difficulty.py 不 vendored)
+   KEY:diff class 用代碼形態類軸(併發/效能/資源)非四業務類;pattern 去重疊(SELECT→效能 N+1、INSERT/UPDATE/DELETE→併發交易);SQL 注入題另走資安類軸、獨立判定不參與去重疊,同一行可跟 N+1 或交易題並列;過濾繼承 Check H 全套(skip .md/.txt/.rst+測試檔+註解行;不可逆提示跳測試檔時 Gradle 預設版面的測試原始碼集也算,見 [[Systems/gradle模組認法]])
+   KEY:★[2026-09-11 d6 取代 d5]高風險代碼審一律必派一席「資安」★(Enzo 裁;所有專案,工具鏈自己也算;只在 tier high,不改風險掃描觸發)——處置閘加「資安席」一步(第六步,第五步是條款綁定):整個迴圈要有資安席帳列、報告 sha 對、看過的檔涵蓋最後一版;編制表新值 required-gated;生效日 2026-09-12(2026-09-11 落地,驗證 [[Verification/2026-09-11_代碼審資安席落地]];代碼審待跑) [test:t_disposal_security_seat_required] [test:t_roster_code_high_has_security_seat];單源 [[Projects/代碼審資安席_計劃]]。舊 d5(2026-08-27 刻意排除,理由單人私有 repo)前提已不成立:repo 公開、一行安裝、09-06 hook 信任邊界事件(工具鏈本 repo 的派工範圍見 Systems/pitfalls-code-loop d8 與 RULE)
+   RULE:工具鏈本 repo(根有 skills/lumos-project-notes/SKILL.md)的代碼審,資安席只看提示注入、讀寫與執行越界(含 hook、安裝腳本、CI 執行不可信的檔、安裝腳本下載來源,新寫進程式範本公開文件的密鑰與信箱;卷證的本機路徑不報)、非刻意一步就能繞過三類;刻意多步偽造(git 內部物件或 ref、手填帳本欄位、換編號或改檔名重來、為繞過刻意設環境變數)是系統天花板,資安席標 minor,編排者記進 Issues/工具鏈範圍外手法紀錄、只在散文才拿掉不存在的保護說法,不加機制;消費專案照舊 [依據:人] [since:2026-10-14] [retire:人裁] [until:2027-04-14] [confirmed:2026-10-14]
+   RULE:工具鏈本 repo 的代碼審,資安席報的提示注入、外來文字(設定值、紀錄欄位、檔名)原樣印進擋下訊息或偽造輸出行這一類,只要不會讓判定錯誤放行或資料消失,一律判範圍外、附理由放行,不追加機制;派資安席時把這條寫進派工詞的範圍外 [依據:人] [since:2026-10-27] [retire:人裁] [until:2027-04-27] [confirmed:2026-10-27] [出處:2026-10-27 使用者在 code-e2e-gate 第五輪說「自用框架，不用過度修正資安風險」;那個迴圈五輪每輪都在新的輸出點找到這一類,修補又引出回歸、不收斂]
+   RULE:工具鏈本 repo 的代碼審,原併發與資源席改成資源鏡頭,只看孤兒行程、逾時誤擋、記憶體與大輸入耗時,§3 第 1 點只問重跑與對外重試,不審多人或多會談同時寫入的競態;消費專案照舊 [依據:人] [since:2026-10-14] [retire:人裁] [until:2027-04-14] [confirmed:2026-10-14]
+   KEY:誠實天花板——pattern 提示器非偵測器(單行掃描,跨行語境小行窗啟發為限)｜canary 校準+溯源排除靠自律｜--check 只驗節存在不驗內容｜mutation 冒煙抽樣非覆蓋｜code-loop 少一道 G1(--spec 可選、G1 skip)｜事故語料進圖譜留 v2
+   KEY:[2026-09-18 Enzo 裁]改動風險分級單一算法 _pitfall_tier(★維持 vault-free★,代碼審 r1 兩席):殘留索引升 high 最先判(2026-10-14 [[Projects/審查收斂規則_計劃]]:改到索引列的 about_code 或綁定測試所在的檔(都整檔)、推送範圍裡新增殘留(頂端有起點沒有)、拿掉殘留(起點有頂端沒有)或縮小同一筆殘留守的檔(殘留身分=節點、合約指紋、殘留指標)、頂端索引讀不出而起點有殘留或這次動過索引、起點索引 git 讀不出、檔名清單失敗而索引有殘留、起點版本治理帳的 residual-ask 列頂端少了,理由各寫一句;這裡只列主要幾種,完整觸發另含合約改字、改到存著殘留決策的筆記、新增判 untestable 的問答、治理帳讀不出,見下面講分級理由與 notes 欄的兩行);專案宣告的敏感路徑命中、改到清單本身、或有清單而讀不出時 → high,理由接在殘留理由後面,排在 light 之前,所以只改文件但命中清單也是 high(2026-12-19 [[Projects/人工指定高風險路徑_計劃]],見下面敏感路徑那三條 WHY);命中風險型樣/新告警 → high(2026-12-06 起推送閘接得住的檢查工具命中不算,見下面那條 WHY);上面幾種升 high 的都沒命中時,改動裡沒有「需要有家的程式檔」(_is_code_file:副檔名清單或首行 #!)是 light、有就是 standard,審查帳有全靠人驗留痕時多印一句「跑 spec-gate --push-check 看是不是 light」;「計劃風險低且全靠人驗且小改動閘過 → light」由 spec-gate --push-check 印(只有它有圖譜、本來就在 pre-push 跑,不重跑測試)。JSON 多 tier_reason [test:t_pitfalls_tier_light_sources]
+   KEY:[2026-09-17 小改動閘 r2]簿記目錄單一源 _BOOKKEEPING_DIR 擴成 _BOOKKEEPING_DIRS(當時是 governance/code-loop、review-reports、replay 三個,之後陸續加了別的;現在有哪些以程式為準):三個消費者(pitfalls --diff 掃描排除、code-loop 留痕失效豁免、小改動閘的擴散量)共用;效果=卷證/凍結判定的提交不再讓 pass 留痕失效 [test:t_prepush_small_change_gate]
+   WHY:簿記目錄加上 .lumos/e2e-records/(Android 端到端驗收的查證紀錄,細節在 [[Systems/android-e2e-acceptance]]) [出處:[[Projects/Android端到端驗收_計劃]] 第 3 步] [因:紀錄是推送檢查的輸入、不是程式;驗收跑完才提交,不該讓代碼審留痕失效,也不該讓下一次驗收的開跑前檢查當成工作目錄有改動] [test:t_android_e2e_judge_dirty_tree]
+-  KEY:[2026-09-18 純文件推送不跑全套]`pitfalls --diff --json` 多六欄:`suite`(docs|full)、`suite_reason`、`affected_keys`、`light_ok`、`suite_graph`(docs 且範圍碰到 docs/<名>-knowledge/ → 執行器加 --graph 跑讀真圖譜的測試)、`suite_computed`(改動清單算不算得出來,2026-11-05 起);給了 `--pushed-ref` 再多 `pushed_mainline`(見 [[Projects/推送只跑受影響測試_計劃]])。docs=改到的每一支都過兩層白名單:路徑(README/根目錄 .md/LICENSE/docs/assets/diagrams/governance)★且★副檔名在文件清單 _DOCS_ONLY_EXTS(不分大小寫);沒副檔名、.rb/.PY 這種一律不算文件(代碼審 r1 邊界席 blocker+正確性席:第一版「路徑對且不在程式清單」被繞兩次,改成反過來列文件)。scripts/skills/.github 任一支、從 scripts/ 搬進 docs/(--no-renames 看成刪程式檔)都 full;★守衛本身★(governance/anchor-baseline.json、governance/code-loop/)碰到就 full(r3 資安席:只推基準線會跳過 t_anchor);其餘簿記帳不算;範圍算不出 → full。affected_keys=改到的程式檔裡動到的★頂層★函式名(cmd_x 也給子命令 x;縮排的 def 不算,check 會選中全部)與檔名,只留 [A-Za-z0-9_.-]{3,}。light_ok=非文件檔全是程式檔(資安席:測試檔/skills 這種既非文件也非程式的不准跟著 light 少跑全套)。三點範圍起點用 merge-base(_range_base)。執行器 `--suite docs` 直接讀 _DOCS_ONLY_PATHS,不抄第二份
++  KEY:[2026-09-18 純文件推送不跑全套]`pitfalls --diff --json` 多六欄:`suite`(docs|full)、`suite_reason`、`affected_keys`、`light_ok`、`suite_graph`(docs 且範圍碰到 docs/<名>-knowledge/ → 執行器加 --graph 跑讀真圖譜的測試)、`suite_computed`(改動清單算不算得出來,2026-11-05 起);給了 `--pushed-ref` 再多 `pushed_mainline`(見 [[Projects/推送只跑受影響測試_計劃]])。docs=改到的每一支都過兩層白名單:路徑(README/根目錄 .md/LICENSE/docs/assets/diagrams/governance)★且★副檔名在文件清單 _DOCS_ONLY_EXTS(不分大小寫);沒副檔名、.rb/.PY 這種一律不算文件(代碼審 r1 邊界席 blocker+正確性席:第一版「路徑對且不在程式清單」被繞兩次,改成反過來列文件)。scripts/skills/.github 任一支、從 scripts/ 搬進 docs/(--no-renames 看成刪程式檔)都 full;★守衛本身★(governance/anchor-baseline.json、governance/code-loop/)碰到就 full(r3 資安席:只推基準線會跳過 t_anchor);其餘簿記帳不算;範圍算不出 → full。affected_keys=改到的檔(非純文件、非簿記,含測試檔、技能檔、設定檔;碰到守衛檔也照給,2026-12-23 起,[[Projects/推送排隊與挑測試修復_計劃]])裡動到的★頂層★函式名(cmd_x 也給子命令 x;縮排的 def 不算,check 會選中全部)、檔名,說明檔與設定檔另加資料夾名、技能檔加技能名,只留 [A-Za-z0-9_.-]{3,}。light_ok=非文件檔全是程式檔(資安席:測試檔/skills 這種既非文件也非程式的不准跟著 light 少跑全套)。三點範圍起點用 merge-base(_range_base)。執行器 `--suite docs` 直接讀 _DOCS_ONLY_PATHS,不抄第二份
+   DEP:[[risk-tiered-review]](分級哲學延伸到 diff 層)｜[[convergence-evidence-gate]](gate --spec 改可選)｜[[lumos-refcheck]]｜doctor Check H(diff 掃描骨架)
+   TEST:t_pitfalls_spec(9)+t_pitfalls_diff(截至 2026-08-21 為 12;★原記 11(2026-08-21 程式碼實證)★,含行號值+併發寫入)+TestPitfallsDrift(2,類名+黑名單)+t_loop_gate 案14翻契約+t_loop_gate_no_spec;當時 374 passed(★全量數字已漂,以 CI 為準★)
+   VERIFY:[[2026-07-04_pitfalls-code-loop]]
+   WHY:[2026-09-29 [[Projects/代碼審資料狀態鏡頭_計劃]]]代碼審派工詞正確性鏡頭加 DDIA 資料狀態五問(新舊互讀/寫一半/衍生資料/時間/不可逆),冪等與併發擴寫同次讀兩次與對外送出重試;只寫進審查員鏡頭、不做推送前表態閘——推送前表態版經設計審 r1 撤案(會在 60–85% 推送上亮、放大無圖譜死結),小實驗只量到鏡頭形式多抓一次已知 bug([[Projects/代碼審鏡頭對照DDIA_調研]]);多席時五問只留給正確性席(靠編排者照做);範本內容由 t_data_state_lens_in_code_template 等三支測試釘住
+   WHY:[2026-09-29 [[Projects/代碼審前後端角色鏡頭_計劃]]]代碼審正確性席派工詞加 `LUMOS-ROLE-CARDS: on` 時,依改到前端或後端附角色鏡頭卡(前端 6 題、後端 2 題,題號 fe-/be- 不得改:撤除條件靠它計數);判定建立在既有題組鍵上不另造分類,宣告讀起點版本(被審分支不能自己關卡);推送前分級只在人讀輸出多一行角色統計、不進 JSON。只接 Claude 通道,Codex 領席每席同一份文字做不到只給正確性席(d4)
+   PITFALL:[2026-09-29 代碼審角色鏡頭 r1 正確性席與外家席各自重現]角色段放在「參考資料」框外(框外=審查員照做的指令區),壞宣告的警告若回填專案寫的 role/path 值,被審專案就能往指令區塞字;警告只准寫第幾條與固定原因 [test:t_review_role_warning_never_echoes_config_values]
+   WHY:風險分級多一條升 high:這次改到的檔(git diff --no-renames,改名的舊路徑也算)落在殘留索引起點或頂端版本(git show 讀;頂端是工作目錄就讀工作目錄那份)列的 about_code 或綁定測試所在的檔(兩種都整檔)裡 → high,理由寫「改到帶殘留合約守的程式」;頂端有、起點沒有的殘留(節點、合約指紋、殘留指標)→ high,理由寫「這次推送新增了殘留,要過高風險代碼審(派工鏡頭把殘留決策與問答附給審查席逐條答)」——「同一反例只准問一次」只是方便,靠字面身分擋不住換編號、改節點名、改字重問(代碼審 r1–r3 同類三次),改成外層看門:挑答案的那次推送要過一輪高風險代碼審(只保證跑一輪高風險代碼審,審查席有沒有答沒有機械核對);起點有、頂端沒有的殘留 → high(拿掉殘留,分兩次推送也躲不掉);同一筆殘留起點守的檔頂端少了 → high(先縮守備範圍、下次再改程式也躲不掉);頂端索引讀不出或形狀不對、而起點有殘留或這次推送動過索引 → high;起點索引 git 讀不出(不是路徑不存在)→ high;檔名清單失敗而索引有殘留 → high;起點版本 docs/.governance-log.jsonl 的 residual-ask 列頂端少了 → high(刪掉 testable 那列就能重問;比兩版帳檔用 git show --no-textconv 讀出的列、以整列去頭尾空白為單位計數相減(重複的整列各算一筆,代碼審 r4),不看 diff 文字——代碼審 r3:.gitattributes 標 -diff 或塞一個 NUL 就沒有刪除行可數,帳尾續寫、重排、改 CRLF 又誤升;檔名清單失敗時照比、任一版讀不出當成有);頂端帳新增了判 untestable 的 residual-ask 列(讀不出判定的也算)→ high,理由寫「這次推送新增了判測不到的問答(記殘留的來源),要過高風險代碼審」(代碼審 r4:同一筆決策追加反例不動索引的鍵,殘留的來源是問答,看問答比看可手改的索引貼近要擋的動作);同一篇、同一筆殘留,起點那條合約的指紋頂端沒了、頂端多一條新指紋 → high,理由寫「合約句子改了(舊的拿掉、新的加入),要過代碼審」(不再寫成拿掉殘留);git replace 由主程式入口統一關掉(main 開頭設 GIT_NO_REPLACE_OBJECTS,所有子行程繼承;代碼審 r4 資安席找到、r5 從逐呼叫帶環境改成入口一次),本機偽造不了起點;起點也沒有殘留就什麼都不做。仍不載圖譜(分級 vault-free 不動),升 high 後交給既有的代碼審留痕要求 [出處:[[Projects/審查收斂規則_計劃]]〈做法〉5] [因:帶殘留的合約是測試守不住的地方,只能靠人看;讀起點版本才擋得住同一提交拿掉標記又改程式] [不選:放在推送前規格閘讀主線版圖譜(拿不到被推的提交、CI 不跑、直推主線時主線版就是頂端,設計審 r3)] [不選:測試檔只在 diff 增刪行或 hunk 標頭碰到綁定測試名才算(代碼審 r1 試過;r2 四席實測縮排在 class 裡的測試方法只改本體、只改輔助函式都判不到——hunk 標頭只帶頂格的 class 名)] [代價:節點管很多檔時,跟那條合約無關的小改動也要代碼審;本 repo 的測試全在 scripts/test_lumos.py 一支檔,改到它的推送常升 high] [test:t_pitfalls_tier_high_on_residual_index] [test:t_pitfalls_residual_test_file_whole] [test:t_pitfalls_residual_guard_shrunk] [test:t_pitfalls_residual_git_failures] [test:t_pitfalls_residual_ask_rows_dropped] [test:t_pitfalls_residual_added_needs_review] [test:t_pitfalls_residual_ask_rows_compare_versions] [test:t_pitfalls_residual_key_has_contract] [test:t_pitfalls_residual_new_untestable_ask] [test:t_pitfalls_residual_ignores_git_replace] [test:t_pitfalls_residual_ask_rows_counted]
+   WHY:派工鏡頭的合約行徽章多一格「⚠帶殘留 N 筆」(N=不同殘留決策數),不依賴綁定測試徽章(平台設定讀不到時照樣標);範本 §3 代碼審派工詞第 3 點加一句:看到徽章去讀那幾筆殘留決策、逐型答 [出處:[[Projects/審查收斂規則_計劃]]〈做法〉4] [因:鏡頭只印合約行前 200 字,戳記常在後半(設計審 r1 數過 36 條有 22 條),放在行文字裡審查席看不到] [test:t_dispatch_lens_badge_shows_residual]
+   WHY:派工鏡頭在固定席之後多附一段自帶框的「這次新增的殘留」:範圍內新增的殘留(索引頂端有、起點沒有)或新增的判 untestable 問答,每條合約列殘留指標、決策內容(單行、拆框線、300 字上限)與那條合約在頂端帳的問答列(編號、判定、checker、ts,標這次新增),框外一題逐條必答「這筆殘留的問答有沒有換編號或改字重問?第二個代理是不是另一個代理?」(殘留段被整段截斷截掉時,這題換成叫席位自己跑 lumos dispatch-lens 看完整殘留再逐條必答);內容從頂端版本讀(新增的殘留只在這次的提交裡),讀法跟分級同一套(git replace、grafts 與差異選項環境變數由主程式入口統一關掉,代碼審 r5);lumos-code-loop 派審查員那步與範本 §3 各補一句 [出處:代碼審 code-審查收斂規則 r4 合約席] [因:文件說把關是審查席看殘留決策與問答,手冊與派工卻沒有任何一席被要求去看,升 high 只保證跑一輪審] [不選:只在文件改口說「把關是要跑一輪審」(那等於承認換編號重問沒人看)] [test:t_dispatch_lens_residual_new_section]
+   WHY:風險分級再多一條升 high:改到起點殘留索引 notes 欄記的、存著殘留決策的那篇筆記(整篇算,改哪一段都升);那筆沒記在哪篇(舊索引)而這次改到圖譜的檔 → 也升;頂端索引記的那篇跟起點不同 → 也升。派工鏡頭把這幾筆也列進「這次新增的殘留」;兩版索引或帳任一邊讀不出、時間不夠時印「算不出來」並照附必答題;合約清單真的殘留變化排最前、不在殘留索引的問答標出來排後面,問答列這次新增的先列;這段接鏡頭的時間預算。治理帳讀不出跟刪改問答分成兩句理由 [出處:代碼審 code-審查收斂規則 r5 資安席 F1、正確性席、通才席、邊界席、併發席] [因:反例清單寫在決策內容裡,逐種比對內容被不同手法連續打穿,改成看「動了那篇沒有」的外層看門] [不選:比對決策內容有沒有變(下一種手法又繞過)] [代價:碰到那篇筆記就要過一輪高風險代碼審] [test:t_pitfalls_residual_decision_note_touched] [test:t_dispatch_lens_residual_unreadable_says_so]
+diff --git a/docs/lumos-toolchain-knowledge/Systems/推送排隊.md b/docs/lumos-toolchain-knowledge/Systems/推送排隊.md
+new file mode 100644
+index 000000000..c2fd7d1f0
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Systems/推送排隊.md
+@@ -0,0 +1,27 @@
++---
++type: system
++status: doing
++created: 2026-12-23
++updated: 2026-12-23
++responsibility: 負責同一台機器的推送檢查與整套測試排隊、一次只跑一份,以及等到上限或鎖用不了時怎麼辦;不負責決定跑哪些測試,也不擋推送
++aliases: []
++about_code:
++  - scripts/push_queue.py
++tags:
++  - type/system
++  - status/doing
++  - scope/guards-gates
++summary: |-
++  WHY:用核心檔案鎖,拿鎖的程序結束或被殺掉就自動放 [出處:[[Projects/推送排隊與挑測試修復_計劃]]] [因:好幾個會談同時推送,測試互搶資源變慢而假紅、整次重來] [不選:重用筆記庫寫入鎖(刻意不自動接手死掉的持有者)、用鎖檔裡的程序編號判死活] [test:t_push_queue_released_on_kill]
++  WHY:掛鉤起一支不生子程序的小程序握鎖,不自己握 [出處:[[Projects/推送排隊與挑測試修復_計劃]]] [因:檔案描述子會被測試起的常駐程序繼承走,掛鉤結束了鎖還放不掉] [代價:小程序要自己看掛鉤還在不在,掛鉤也要邊等邊看它活著] [test:t_prepush_queue_released_when_hook_killed]
++  WHY:等到上限、鎖用不了、小程序壞掉一律印原因並照常跑完全部檢查 [出處:[[Projects/推送排隊與挑測試修復_計劃]]] [因:排隊不是檢查,不准變成略過或擋下的理由] [不選:無限等、等到上限就擋推送] [代價:好幾個同時等到上限會一起跑,跟沒排隊一樣慢] [test:t_push_queue_limit_and_unavailable]
++  WHY:總等待 50 分、握鎖後等負載最多 5 分、背景時限 120 分鐘 [出處:[[Projects/推送排隊與挑測試修復_計劃]]] [因:一次推送最長約 60 分,加上等待要塞進背景工具 120 分的上限;握著鎖等負載時後面的人都在等,不能長] [test:t_push_queue_load_wait]
++  SEE:[[Systems/測試執行器]] [[Systems/bound-tests-gate]] [[Projects/推送排隊與挑測試修復_計劃]]
++---
++# 推送排隊
++
++`scripts/push_queue.py` 就是排隊本身:替推送掛鉤與測試執行器拿同一把鎖、印在等誰和等多久、握著鎖等機器不那麼忙。
++
++- 誰會排:推送掛鉤(握手之後、第一道檢查之前),以及不帶參數的整套測試。只跑關鍵字或子集的不排,雲端不排,沒有這支檔的專案照舊。
++- 這次不想等:`LUMOS_PUSH_QUEUE_WAIT=0`,試一次拿不到就直接跑。檢查一道都不會少。
++- 要整個退回:拿掉掛鉤與執行器裡叫它的那幾行,再刪這支檔。鎖檔留在家目錄的快取資料夾,不刪也沒有影響。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/測試執行器.md b/docs/lumos-toolchain-knowledge/Systems/測試執行器.md
+index 65d7832d6..b7275a48d 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/測試執行器.md
++++ b/docs/lumos-toolchain-knowledge/Systems/測試執行器.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-11-05
+-updated: 2026-12-18
++updated: 2026-12-23
+ responsibility: 負責 scripts/test_lumos.py 的執行入口:參數解析、子集挑選(-k、--suite)、分片(--shard、耗時表)、不帶條件時的預設切片與彙總、暫存隔離與收尾;不負責個別測試的內容與判準(那些歸各功能的家)
+ aliases: []
+ about_code:
+   - scripts/test_lumos.py
+ tags:
+   - type/system
+   - status/doing
+   - scope/platform
+ summary: |-
+   WHY:不帶條件跑全套時執行器自己切成 LUMOS_TEST_SHARDS(預設 4)片、各開子程序跑 --shard i/N 再彙總,--serial 才單一程序;推送前閘與 CI 照舊自帶 --shard [出處:[[Projects/測試總檔預設切片_計劃]]] [因:全套一再被單一程序跑,2026-11-04 一次 3 小時 40 分鐘只跑完一成五] [不選:Claude Code 工具前掛鉤擋(只管 AI)] [test:t_runner_default_fanout_green]
+@@ -30,16 +30,18 @@ summary: |-
+   REVISIT:2027-03-07 重數 t_runner_suite_flags 的 --graph 加回支數(2026-12-07 是 31、上限 40),逼近上限就改成跟讀真圖譜測試總數的比例,不再只調數字
+   PITFALL:規格閘測試的前置要一支「實作前是紅的」C# 測試時,假測試指令只回結束碼 1、不寫結果檔,那是指令沒跑起來、不是測試失敗;規格閘現在判弱證據、不留痕,後面的斷言全落空 [出處:2026-12-08 eShopOnWeb 實跑修補時 t_bound_tests_cs_unproven_reason 翻紅] [根因:鋪設把「結束碼非 0」當成「測試失敗」] [修法:前置的紅要讓假指令寫一份有 Failed 那一筆的結果檔(_rrf_red 的寫法)] [test:t_spec_gate_cs_broken_cmd_not_red]
+   PITFALL:整支掛鉤真跑好幾趟的測試在 CI 貼著每支 180 秒上限,推送流程每多一步(每個 ref 多啟動一次 lumos)就被推過線、斷言沒跑到就判紅 [出處:2026-12-12 PR #306 的 CI 同一支連兩次逾時] [根因:這類測試在主線 CI 已經要 139 到 157 秒,CI 機器比本機慢、同一台又同時跑兩片] [修法:在測試總檔的個別上限表給踩到的那幾支各 360 秒(目前三支),不調全域上限] [防回歸:測試結尾的最慢五支清單會標餘裕不足 3 倍的,加掛鉤步驟前先看]
+   PITFALL:測試在程序內叫 lumos 時,執行器的逾時例外被受測程式最外層的 except Exception 當成內部錯誤吞掉,鬧鐘用掉、之後真卡住就沒有上限 [出處:2026-12-13 代碼審 code-介面比對測試程序內跑 r1 正確性席] [根因:TestTimeout 原本繼承 Exception] [修法:改繼承 BaseException,同 pytest 的 OutcomeException] [test:t_contract_diff_inproc_runner_keeps_test_timeout]
+   PITFALL:新增一大批重測試卻沒登進分片耗時表,工具照中位數(約 2 秒)估,分片排不平均,同台機器的其他測試被拖到超時,而且每次紅的是不同支 [出處:2026-12-12 介面契約差異閘 52 支測試實測合計約 11 分鐘,PR #306 與合併後主線 CI 連四次各紅一支貼著上限的測試] [根因:耗時表沒有那批測試] [修法:新增重測試的同一次用 lumos test-durations refresh 把實測秒數登進耗時表;已經貼著上限的測試給個別上限] [repro:把耗時表裡 t_contract_diff_ 開頭的列刪掉再看 --shard 的分配,那批測試會被當成每支約 2 秒]
+   REVISIT:2027-03-31 決定要不要在推送前或 CI 加一道提醒:這次新增的測試裡有沒登進分片耗時表、而且本機實測超過 30 秒的,就印出名字與 lumos test-durations refresh 的指令
+   WHY:整份測試被外面砍掉之後,人要查得出最後在跑哪一支 [出處:[[Issues/CI全套分片貼著45分鐘上限被取消]]] [因:2026-12-12 到 16 日雲端好幾次跑滿時間被砍,事後都查不出卡在哪一支] [不選:每支開跑在輸出多印一行(擔心讀輸出找測試名的工具認錯)] [test:t_runner_now_file]
+   PITFALL:帶起訖位置的正規式比對,起點大於終點時舊版 Python 有些寫法回空的比對結果、3.14.11 一律回 None,假資料位置給錯的測試在 CI 分到 3.14.11 的那台才紅 [出處:2026-12-16 主線 CI 運行 49791578666 的 t_choice_points_str_concat_chain] [根因:當時的假資料把加號右邊的 id 認成字串 "id=" 裡的 id,兩個運算元的位置前後顛倒] [修法:假資料要照真實的先後給位置;2026-12-17 用真工具掃 995 個命中沒有一個顛倒,所以產品程式沒動] [觸發:同一趟各台實際分到的小版本不同,2026-12-16 那趟七台 3.14.10、一台 3.14.11] [test:t_choice_points_str_concat_chain]
+   WHY:測試貼著自己的時間上限時,先讓它變快,不放寬上限 [出處:[[Issues/CI全套分片貼著45分鐘上限被取消]]] [因:2026-12-17 量到三支的時間大半耗在工具啟動(每次約 1.5 秒),近 14 趟雲端檢查最久都到上限的九成以上,其中一支超時判紅] [不選:放寬上限(下一個照樣被推過線);一律拆測試(綁著計劃條款的那些,拆了要改一串別人的計劃;慢在真的推送、省不掉的才拆)] [test:t_run_inproc_matches_subprocess]
+   PITFALL:新增幾支測試之後,雲端全套紅了兩支沒動過的測試:分片照耗時重排,原本不同片的兩支排到同一片,前一支換掉共用模組的函式沒換回;另一支寫死各片支數最多差 1 [出處:2026-12-18 合併請求 351 的 CI] [根因:同一片的測試共用一份載進來的 lumos 模組;照耗時分之後支數不保證只差 1] [修法:換共用模組的名字一律用 _sd_swap 這種離開會換回的寫法;平不平均改看秒數] [test:t_choice_layer_template_parts] [test:t_runner_shard_partitions_completely]
++  WHY:關鍵字子集分三類依序收(改到的測試本身、改到主程式時直接讀主程式原文的守衛、提到改到名字的),總上限是耗時表 20 分、第二類最多 15 分,0.2 秒內的先收,略過幾支照實印 [出處:[[Projects/推送排隊與挑測試修復_計劃]]] [因:只補回檔清單會選中 1300 到 2000 支、310 到 510 分;七次雲端真紅的推送在這個上限下都挑得到,當時的版本上也真的會紅] [不選:機器學習選測、整數規劃] [代價:每次功能分支推送多約 5 分鐘(4 片);被略過的要等雲端] [test:t_keys_select_order_and_budget]
++  PITFALL:標記「已排過隊」寫在測試檔最上層的話,整套測試永遠不排隊而且測試照樣綠 [出處:2026-12-23 設計審五席獨立指出] [根因:測試檔就是執行器,最上層比主函式先跑] [觸發:替測試設環境預設值] [不適用:預設值跟執行器自己的判斷無關] [test:t_runner_full_suite_queues]
+ ---
+ # 測試執行器
+ 
+ 管 `scripts/test_lumos.py` 的執行入口那一段(`main()` 與它前面的參數解析、子集挑選、分片、預設切片、彙總與暫存收尾),不管檔裡各支測試的內容;個別測試的判準歸各功能的家。
+ 
+ 預設切片的設計與驗收條款見 [[Projects/測試總檔預設切片_計劃]];推送前閘怎麼挑測試子集見 [[Systems/bound-tests-gate]]。
+diff --git a/scripts/hooks/pre-push b/scripts/hooks/pre-push
+index 1765b80a0..3d694015f 100755
+--- a/scripts/hooks/pre-push
++++ b/scripts/hooks/pre-push
+@@ -338,21 +338,24 @@ fi
+ # 第二發只送整組:組長已結束、群組還有成員時組號仍有效;群組已空或不是組長(子殼)會失敗,錯誤吞掉。
+ _pp_kill_jobs() {
+   local _j _p
+   _j="$(jobs -p 2>/dev/null)"
+   for _p in $_j; do kill -TERM -- "-$_p" 2>/dev/null || kill -TERM "$_p" 2>/dev/null; done
+   [ -n "$_j" ] || return 0
+   sleep 0.2 2>/dev/null || true
+   for _p in $_j; do kill -TERM -- "-$_p" 2>/dev/null || true; done
+   return 0
+ }
+-trap 'impact_done; rm -rf "$_PP_TMP"' EXIT
++# 推送排隊的小程序(下面 pp_queue 起的)離開時一定收掉,鎖才放得掉;沒拿到鎖時它自己已經結束,_PP_QUEUE_PID 會是空的。
++_PP_QUEUE_PID=""
++pp_queue_done() { [[ -n "$_PP_QUEUE_PID" ]] && kill -TERM "$_PP_QUEUE_PID" 2>/dev/null; _PP_QUEUE_PID=""; return 0; }
++trap 'pp_queue_done; impact_done; rm -rf "$_PP_TMP"' EXIT
+ trap '_pp_kill_jobs; exit 130' INT
+ trap '_pp_kill_jobs; exit 143' TERM
+ # HUP 也接(代碼審 r2 併發席):ssh 或編輯器只對掛鉤送掛斷時,沒接的話掛鉤直接死、EXIT 照跑刪掉暫存目錄,
+ # 跑測試的子殼與各片全部繼續跑(/bin/bash 3.2.57 實測 8 片全活著)。129 = 128 + SIGHUP。
+ trap '_pp_kill_jobs; exit 129' HUP
+ # (2026-09-11 起「該動哪篇」的點名改由每支檔有家照家算——下面 home check --diff 會印;原本這裡以反引號為種子的
+ #  impact --sync-only 會把人推回寫了一堆別人檔名的大雜燴節點,拿掉。Projects/每支檔有家_計劃 [S15]。impact_once 留給合約測試閘用。)
+ # ★合約測試閘:低風險也跑,紅了印出來記帳但不擋;高風險照舊擋★(人裁 2026-09-07)
+ # 不選「低風險也擋」的理由:擋下去最可能的結果不是人去修測試,是人改走 --no-verify
+ # ——而這支腳本自己在別的地方就把那條當第三選項在教,那條零留痕。
+@@ -401,20 +404,55 @@ if [[ "$_ha_ok" -ne 1 ]]; then
+       echo "擋下:這個工作樹的 lumos 跟推送掛鉤版本對不上(掛鉤要掛鉤介面第 $_PP_HOOK_API_MIN 版以上;lumos hook-api 離開碼 $ha_rc,輸出:$_ha_show)。"
+       echo "工具鏈本 repo 的工作樹:scripts/lumos 是分支上的那一份,先把這個分支合上最新主線再推;消費專案:跑 lumos update 讓 scripts/lumos 跟掛鉤一起更新。確定要先推,用 git push --no-verify(要先問人,本機不留痕、CI 會標紅)。"
+     } >&2
+   else
+     # 其他非零:lumos 自己跑壞(例如分支上的 scripts/lumos 有語法錯),不說成版本對不上
+     echo "擋下:lumos 跑不起來(lumos hook-api 離開碼 $ha_rc);先單獨跑 python3 scripts/lumos hook-api 看錯誤。" >&2
+   fi
+   exit 1
+ fi
+ 
++# ★同一台機器的推送排隊★(Projects/推送排隊與挑測試修復_計劃):好幾個會談同時推送時,測試互搶資源變慢而假紅、整次重來。
++# 只在工具鏈本體排(判法只看 skills/lumos-project-notes);消費專案一個字都不印、不碰鎖。
++# ★排隊不是檢查★:等到上限、小程序壞掉、分支上沒有那支檔,都印一行然後照常跑完下面每一道,不准拿它擋推送或略過。
++# scripts/push_queue.py 是工作樹自己的(可能比掛鉤舊或新、可能有語法錯),所以邊等邊看它還活著,另有掛鉤自己的硬上限(比它收的最大等待值多 100 秒)。
++_PP_QUEUE_HARD_CAP=3700
++pp_queue() {
++  [[ -d "$REPO_ROOT/skills/lumos-project-notes" ]] || return 0
++  echo "推送檢查開跑:背景執行的話,時限給 120 分鐘(7200000 毫秒),不要少於 45 分鐘;機器上有別的推送或整套測試在跑時會先排隊。" >&2
++  [[ -z "${LUMOS_PUSH_QUEUE_HELD:-}" ]] || return 0
++  if [[ ! -f "$REPO_ROOT/scripts/push_queue.py" ]]; then
++    echo "排隊:這個分支沒有排隊功能(合上最新主線就有),不排隊,照常跑完全部檢查。" >&2
++    return 0
++  fi
++  local _st="$_PP_TMP/queue" _t0=$SECONDS _why=""
++  "$PY" "$REPO_ROOT/scripts/push_queue.py" hold --hook-pid "$$" --status "$_st" </dev/null >&2 &
++  _PP_QUEUE_PID=$!
++  while [[ ! -s "$_st" ]]; do
++    if ! kill -0 "$_PP_QUEUE_PID" 2>/dev/null; then
++      [[ -s "$_st" ]] || _why="排隊的小程序沒回報就結束了"   # 剛寫完就結束的那一瞬:再看一次狀態檔
++      break
++    fi
++    if [[ $((SECONDS - _t0)) -gt "$_PP_QUEUE_HARD_CAP" ]]; then _why="排隊的小程序太久沒回報"; break; fi
++    sleep 0.2
++  done
++  if [[ -n "$_why" ]]; then
++    echo "排隊:$_why(單獨跑 $(pp_q "$PY") scripts/push_queue.py hold --help 看錯誤);不排隊,照常跑完全部檢查。" >&2
++    pp_queue_done
++  elif [[ "$(cat "$_st" 2>/dev/null)" != "got" ]]; then
++    _PP_QUEUE_PID=""     # 沒拿到就自己結束了:不留著它的編號,免得離開時殺到別人
++  fi
++  # 不論有沒有拿到,底下的執行器都不要再排一次(單片全套時會等掛鉤自己握著的那把鎖)
++  export LUMOS_PUSH_QUEUE_HELD=1
++}
++pp_queue
++
+ # ★同一次推送的事件要串得起來★(#19 S6):這支是逐 ref 迴圈,而錨點與健檢跑在迴圈外面
+ # ——「當下的 commit」對整支層級的閘沒有唯一答案(同次推多個 ref、推的不是目前 checkout 的 ref、
+ # detached HEAD 或推 tag,盲取 HEAD 都會歸錯)。所以整支層級的事件改用這個一次性識別碼,
+ # 逐 ref 的事件另外帶那一行真正的 sha。lumos 端讀這個環境變數,hook 只負責產生它。
+ export LUMOS_PUSH_ATTEMPT="$(date -u '+%Y%m%dT%H%M%SZ')-$$"
+ 
+ # 簽出與被推版本不同要提醒(Projects/代碼審收尾順序_計劃 範圍 8):下面的裁判簽名與全套測試讀工作目錄,推的 ref 不是目前簽出的版本時,
+ # 它們驗的不是被推的那一版。只比推 refs/heads/* 而且不是刪除的(推標籤、刪除 ref 不比);只提醒不擋,回頭條件見計劃的 REVISIT。
+ _PP_HEAD="$(git rev-parse -q --verify HEAD 2>/dev/null || true)"
+ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
+@@ -1106,21 +1144,21 @@ if [[ -d "$REPO_ROOT/skills/lumos-project-notes" && -f "$REPO_ROOT/scripts/test_
+       echo "  合併一律走 PR,等 PR 最新頭提交的 lumos ci-wait --sha <PR 頭提交> 判定是 green(rc 0 不等於綠)才合併,用一般合併(不要 squash、rebase);"
+       echo "  合併後再對 main 的合併提交 lumos ci-wait 一次。"
+     } >&2
+   fi
+   # light 的關鍵字子集跟文件子集一起分片、平行跑(r1 併發席:原本等分片收完才串行跑一趟);
+   # 一支都沒對到(每片都 rc3)不擋,只把話講清楚:全套由 PR 的 CI 跑。有紅照擋。
+   _keys_args=()
+   if [[ "$_suite_mode" == "light" && -n "$_SUITE_KEYS" ]]; then
+     _keys_args=(--suite keys --keys "$_SUITE_KEYS")
+   elif [[ "$_suite_mode" == "light" ]]; then
+-    echo "  這次改動抽不出函式或檔名當關鍵字,推送前只跑文件子集;全套由 CI 跑(推 main 有主線 CI;功能分支要開 PR 才有 CI)。" >&2
++    echo "  沒有跑任何跟這次改動有關的測試:這次改動抽不出函式或檔名當關鍵字,推送前只跑文件子集;全套由 CI 跑(推 main 有主線 CI;功能分支要開 PR 才有 CI)。" >&2
+   fi
+   _sdir="$_PP_TMP/shards"; mkdir -p "$_sdir"
+   _rc=0; _krc_all3=1
+   # 換到自己的行程群組再 exec 成真正要跑的程式(argv[1:]);bash 3.2 沒有 setsid,macOS 也沒附 setsid 指令,這裡本來就有 Python。
+   # ★沒有 os.setpgid 就不換群組、在同一個行程裡照舊跑測試檔★(代碼審 r4 正確性席、併發席、通才席):原生 Windows 的 Python 沒有 setpgid
+   # (每片 AttributeError、推送永遠被擋),它的 os.execv 又是起新行程後讓舊的立刻回 0(測試沒跑完就判綠),所以那邊不走 execv、改用 runpy;
+   # setpgid 本身失敗(不准換群組的環境)就不換群組、照樣 execv。離開碼一律是測試檔自己的(t_prepush_interrupt_launcher_without_setpgid)。
+   _PP_OWN_PGRP='import os, sys
+ p = sys.argv[1:]
+ if hasattr(os, "setpgid"):
+@@ -1160,36 +1198,38 @@ runpy.run_path(p[1], run_name="__main__")'
+     # ★用每個子行程自己的離開碼判★,不是用有沒有寫出摘要檔判——摘要檔是給人看的加值,
+     # 拿它當判準等於「runner 不支援新旗標就一律紅」。
+     for _p in "${_pids[@]}"; do _r=0; wait "$_p" || _r=$?; [[ "$_r" -eq 3 ]] && _any3=1; [[ "$_r" -ne 0 && "$_r" -ne 3 ]] && _bad=1; done
+     [[ "$_bad" -eq 1 ]] && return 1
+     [[ "$_any3" -eq 1 ]] && return 3
+     return 0
+   }
+   if [[ "$_suite_mode" != "full" ]]; then
+     echo "推送前先跑$_suite_word(切成 $_shards 片同時跑)…" >&2
+   elif [[ "$_shards" -le 1 ]]; then
+-    echo "推送前先跑全部測試(約 8 分鐘)…" >&2
++    echo "推送前先跑全部測試(約 8 分鐘,不含排隊)…" >&2
+   else
+-    echo "推送前先跑全部測試(切成 $_shards 片同時跑,約 4-5 分鐘)…" >&2
++    echo "推送前先跑全部測試(切成 $_shards 片同時跑,約 4-5 分鐘,不含排隊)…" >&2
+   fi
+   # 兩組真的同時跑(2026-09-18 實測:原本 keys 那組等文件子集跑完才開始,註解卻寫「平行」)
+   _grc=0; _krc=0
+   ( run_group s ${_suite_args+"${_suite_args[@]}"} ) & _gpid=$!
+   if [[ ${#_keys_args[@]} -gt 0 ]]; then
+     ( run_group k "${_keys_args[@]}" ) & _kpid=$!
+     wait "$_kpid" || _krc=$?
+   fi
+   wait "$_gpid" || _grc=$?
+   [[ "$_grc" -ne 0 ]] && _rc=1      # 文件子集/全套選中 0 支也算紅(執行器那邊本來就這樣判)
+   if [[ ${#_keys_args[@]} -gt 0 ]]; then
++    # 挑了幾支、因上限略過幾支:每一片印的都一樣,拿第一片那行;舊執行器沒印就不印
++    grep -h -m1 '^關鍵字子集:' "$_sdir/k1.log" 2>/dev/null | sed 's/^/  /' >&2 || true
+     if [[ "$_krc" -eq 3 ]]; then
+-      echo "  沒有測試提到這次改到的函式或檔名($_SUITE_KEYS),推送前只跑了文件子集;全套由 CI 跑(推 main 有主線 CI;功能分支要開 PR 才有 CI)。" >&2
++      echo "  沒有跑任何跟這次改動有關的測試:沒有測試提到這次改到的函式或檔名($_SUITE_KEYS),推送前只跑了文件子集;全套由 CI 跑(推 main 有主線 CI;功能分支要開 PR 才有 CI)。" >&2
+     elif [[ "$_krc" -ne 0 ]]; then
+       _rc=1
+     fi
+   fi
+   { cat "$_sdir"/*.log > "$_TESTS_LOG"; } 2>/dev/null || true
+   if [[ $_rc -ne 0 ]]; then
+     {
+       echo ""
+       echo "擋下:test_lumos.py 有紅,有測試沒過。"
+       echo "紅的是這幾支:"
+diff --git a/scripts/lumos b/scripts/lumos
+index 39712a640..98b5069ea 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -46684,20 +46684,22 @@ ANCHOR_FILES = [
+     # ★2026-09-08 #19 S4:五支 hook 共用的事件寫入器★——它被那五支 import、
+     # 而且會跟著複製到 ~/.claude/hooks/,所以它也是「一打開資料夾就自動跑」的程式的一部分。
+     # 漏登記的話 anchor verify 會直接擋推送(r1 架構對齊席當場重現),而那道★永遠不可跳★。
+     "scripts/hooks/claude/_hookevent.py",
+     # 2026-11-06 收工寫法檢查(Projects/Android寫法回合結束檢查與改檔前推列_計劃):新鉤子與它跟收工點名共用的模組,
+     # 一樣是「一打開資料夾就自動跑」的程式(要 anchor approve 把基準補上)
+     "scripts/hooks/claude/stop-lint-hook.py",
+     "scripts/hooks/claude/_hookshared.py",
+     # 2026-12-11 部署後驗收(Projects/部署後驗收_計劃):每次 Bash 之後與收工時自動跑(要 anchor approve 把基準補上)
+     "scripts/hooks/claude/deploy-verify-hook.py",
++    # 2026-12-23 推送排隊(Projects/推送排隊與挑測試修復_計劃):推送掛鉤與測試執行器會自動跑它(要 anchor approve 把基準補上)
++    "scripts/push_queue.py",
+ ]
+ _ANCHOR_BASELINE_REL = "governance/anchor-baseline.json"
+ 
+ 
+ def _anchor_files_for(repo_root):
+     """這個 repo 的錨點清單:工具鏈 repo 自己用整份 ANCHOR_FILES;消費專案只留會裝進去的檔(跟 _VENDORED_ALL 取交集),
+     工具鏈專用的驗證器(如 scripts/test_autonomous_loop.py)消費專案本來就不會有,不該被提醒「不存在」
+     (Issues/消費專案的錨點清單含工具鏈專用檔)。工具鏈 repo 的判法沿用 _is_toolchain_repo。"""
+     if _is_toolchain_repo(repo_root):
+         return list(ANCHOR_FILES)
+@@ -88028,78 +88030,100 @@ def _range_base(rr, diff_range):
+             return r.stdout.strip() or None if r.returncode == 0 else None
+         except OSError:
+             return None
+     if ".." in diff_range:
+         return diff_range.split("..", 1)[0] or None
+     return None
+ 
+ 
+ def _test_suite_for_range(repo_root, diff_range):
+     """這段範圍推送前/CI 該跑哪個測試範圍。回 dict:suite(docs|full)、reason、code(非文件且是程式檔的清單)、
++    key_files(抽關鍵字用的:不是純文件也不是簿記的全部檔,含測試檔、技能檔、設定檔;守衛檔提早回 full 時照樣給——
++    過了代碼審的分支一定帶留痕檔,原本這時清單是空的,推送前一個關鍵字都抽不到;Projects/推送排隊與挑測試修復_計劃)、
+     light_ok(非文件檔★全部★是「需要有家的程式檔」——小改動閘的擴散只查程式檔,測試檔/skills/workflow 這種既不是文件也不是程式的
+     會從它眼皮下溜過,所以 light 不准帶著這種檔一起少跑全套;代碼審 r1 資安席)。
+     自己用 git 算檔清單(不用 pitfalls 的 files:那份已經把 .json/.jsonl 按副檔名擋掉);--no-renames:從 scripts/ 搬進 docs/ 的檔會拆成
+     「刪程式檔+加文件」,刪的那支讓它跑全套。簿記帳與卷證不算;算不出範圍 → full(fail-safe 是多跑,不是少跑)。
+     computed:改動清單算不算得出來(git 失敗才是 False)。★守衛檔提早回 full 時也是 True★——推功能分支時掛鉤看
+     pitfalls 的 pushed_mainline 與 suite_computed 會把這個 full 降成子集,全套交給 PR 的 CI(Projects/推送只跑受影響測試_計劃);
+     推 main 時照全套。每條回傳都要帶這個鍵:讀端直接索引,漏帶就丟例外、pitfalls 不出 JSON、掛鉤照全套。"""
+     base = _range_base(repo_root, diff_range)
+-    full = {"suite": "full", "code": [], "light_ok": False, "graph": False, "computed": True}
++    full = {"suite": "full", "code": [], "key_files": [], "light_ok": False, "graph": False, "computed": True}
+     try:
+         r = subprocess.run(["git", "-C", str(repo_root), "-c", "core.quotePath=false", "diff", "--no-ext-diff", "--name-only", "-z",
+                             "--no-renames", diff_range, "--"], capture_output=True, text=True, errors="replace")
+     except OSError:
+         return dict(full, reason="算不出改動清單", computed=False)
+     if r.returncode != 0:
+         return dict(full, reason=f"範圍 {diff_range} 算不出來", computed=False)
+     raw = [f for f in r.stdout.split("\0") if f.strip()]
+-    guard = [f for f in raw if f in _DOCS_ONLY_NEVER or f.startswith(tuple(w for w in _DOCS_ONLY_NEVER if w.endswith("/")))]
+-    if guard:
+-        return dict(full, reason="改到 " + "、".join(guard[:3]) + " 這種守衛本身的檔(基準線/留痕),要全套")
+     files = [f for f in raw if not (f in _BOOKKEEPING_FILES or f.startswith(_BOOKKEEPING_DIRS))]
+     non_docs = [f for f in files if not _docs_only_file(f)]
++    guard = [f for f in raw if f in _DOCS_ONLY_NEVER or f.startswith(tuple(w for w in _DOCS_ONLY_NEVER if w.endswith("/")))]
++    if guard:
++        return dict(full, key_files=non_docs, reason="改到 " + "、".join(guard[:3]) + " 這種守衛本身的檔(基準線/留痕),要全套")
+     if not non_docs:
+         # 碰到圖譜筆記(docs/<名>-knowledge/)要多跑「讀真圖譜」的測試(檢索品質、評測、goldset):圖譜健檢只驗結構,
+         # 驗不到「搜尋還找不找得到」(2026-09-18 代碼審 code-文件子集收緊 r1 通才席)
+         graph = any(_vault_slug_of(f) for f in files)
+         return {"suite": "docs", "reason": "改到的只有 README、docs、assets 這類文件(沒碰程式與 skills)" + (";含圖譜筆記,加跑讀真圖譜的測試" if graph else ""),
+-                "code": [], "light_ok": False, "graph": graph, "computed": True}
++                "code": [], "key_files": [], "light_ok": False, "graph": graph, "computed": True}
+     code = [f for f in non_docs if _is_code_file(repo_root, f, base)]
+     return {"suite": "full", "reason": "改到 " + "、".join(non_docs[:3]) + ("…" if len(non_docs) > 3 else "") + " 這種不是純文件的檔",
+-            "code": code, "light_ok": len(code) == len(non_docs), "graph": False, "computed": True}
++            "code": code, "key_files": non_docs, "light_ok": len(code) == len(non_docs), "graph": False, "computed": True}
+ 
+ 
+ def _keys_mentioned(text, keys):
+     """回 text 裡★整字★出現過的 keys(前後都不是英數字底線;key 照字面比,句點不當萬用字元)。
+     整字比對的唯一定義:測試執行器的 --suite keys 與推送前「自主迴圈要不要整支跑」都用它
+     (2026-09-18 代碼審 code-light自主迴圈 r1 架構席:掛鉤原本自己用 grep -w,句點被當萬用字元,跟執行器判得不一樣)。"""
+-    return [k for k in keys if k and re.search(r"(?<![A-Za-z0-9_])" + re.escape(k) + r"(?![A-Za-z0-9_])", text)]
++    # 先用子字串篩一次(快很多:關鍵字可以上百個、每個都要對幾千支測試的原始碼),再驗前後邊界;判法不變
++    return [k for k in keys if k and k in text and re.search(r"(?<![A-Za-z0-9_])" + re.escape(k) + r"(?![A-Za-z0-9_])", text)]
+ 
+ 
+ def _autoloop_full_for(repo_root, keys):
+     """light 推送時,自主迴圈測試要不要整支跑:抽不出關鍵字就整支跑(不知道改了什麼,不能賭——r1 通才席);
+     有關鍵字就看它們有沒有整字出現在那支測試的原始碼裡。讀不到那支檔(消費專案沒有)回 False。"""
+     f = Path(repo_root) / "scripts" / "test_autonomous_loop.py"
+     try:
+         text = f.read_text(encoding="utf-8", errors="replace")
+     except OSError:
+         return False
+     return (not keys) or bool(_keys_mentioned(text, keys))
+ 
+ 
+ _KEY_OK_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{2,}")   # 不准 - 開頭:進了執行器的 --keys 會被 argparse 當旗標(r2 資安席/邊界席)
+ 
+ 
+-def _affected_test_keys(repo_root, diff_range, code_files):
++_KEY_DIR_EXTS = (".md", ".yml", ".yaml", ".json", ".toml")   # 這幾種檔的檔名太泛(SKILL、ci、config),抽關鍵字時另加資料夾名
++
++
++def _key_dirs(path):
++    """一支檔要另外當關鍵字的資料夾名:說明檔與設定檔的上一層,加上 skills/ 底下的技能名。"""
++    up = path.split("/")[:-1]
++    out = up[-1:] if path.lower().endswith(_KEY_DIR_EXTS) else []
++    return out + (up[1:2] if up[:1] == ["skills"] else [])
++
++
++def _affected_keys_for(repo_root, diff_range, suite):
++    """推送前挑測試的兩份結果,回 (關鍵字, 自主迴圈要不要整支跑);suite 是 _test_suite_for_range 的結果。
++    ★自主迴圈那半照舊只看程式檔的關鍵字★:它的規則是「抽不出關鍵字就整支跑」,改吃新的關鍵字的話,帶守衛檔的推送會從整支
++    縮成一條,等於少跑檢查(設計審 r1 四席獨立抓到)。"""
++    return (_affected_test_keys(repo_root, diff_range, suite["key_files"], dirs=True),
++            _autoloop_full_for(repo_root, _affected_test_keys(repo_root, diff_range, suite["code"])))
++
++
++def _affected_test_keys(repo_root, diff_range, code_files, dirs=False):
+     """小改動推送前挑測試用的關鍵字:改到的程式檔裡動到的★頂層★函式名(hunk 標頭與 +/- 頂格的 def 行;縮排的 def 是巢狀/方法,
+     像測試裡到處都有的 check,拿來挑會選中全部——代碼審 r1 併發席)、加檔名(去副檔名)。
+-    只留 [A-Za-z0-9_.-] 且 ≥3 字、不以 - 開頭的(逗號、空白會在 shell 的逗號串裡被切錯——r1 邊界席;- 開頭會被 argparse 當旗標——r2 資安席);算不出回空清單。"""
++    只留 [A-Za-z0-9_.-] 且 ≥3 字、不以 - 開頭的(逗號、空白會在 shell 的逗號串裡被切錯——r1 邊界席;- 開頭會被 argparse 當旗標——r2 資安席);算不出回空清單。
++    dirs=True:說明檔與設定檔另加上一層資料夾名,skills/ 底下的檔再加技能名(中文檔名抽不出字,只剩這一層)。"""
+     if not code_files:
+         return []
+     try:
+         # 旗標的由來見 t_lumos_content_diffs_all_disable_external_drivers 與
+         # [[Systems/hook信任邊界]]〈第二個入口〉:取差異內容的呼叫一律關掉外部程式與文字轉換
+         d = subprocess.run(["git", "-C", str(repo_root), "-c", "core.quotePath=false",
+                             "diff", "--no-ext-diff", "--no-textconv", "-U0", diff_range, "--", *code_files],
+                            capture_output=True, text=True, errors="replace")
+     except OSError:
+         return []
+@@ -88108,20 +88132,22 @@ def _affected_test_keys(repo_root, diff_range, code_files):
+         if k and k not in keys and _KEY_OK_RE.fullmatch(k):
+             keys.append(k)
+     for m in re.finditer(r"^(?:@@.*@@\s*|[+-])(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)", d.stdout, re.M):
+         n = m.group(1)
+         _add(n)
+         if n.startswith("cmd_"):
+             _add(n[4:].replace("_", "-"))     # 測試多半走 CLI:cmd_spec_gate → "spec-gate"
+     for f in code_files:
+         b = f.rsplit("/", 1)[-1]
+         _add(b.rsplit(".", 1)[0] if "." in b.lstrip(".") else b)
++        for k in _key_dirs(f) if dirs else ():
++            _add(k)
+     return keys
+ 
+ 
+ def _pitfall_diff_collect(diff_range, repo_root, no_lint=False):
+     """掃 git diff <range> 算代碼形態風險 claims(regex 層 + 選擇性 lint 層)——**純計算、不印**。
+     回 dict {"claims", "tier"[, "lint_ran", "lint_skipped", "filtered"]};git 錯回 None(呼叫端印錯)。
+     供 _pitfall_diff_mode(印)與 loop capture-counts(收割成異質 finder)共用同一計算。"""
+     import subprocess
+     try:
+         # core.quotePath=false:CJK 檔名不轉義加引號(否則 "+++ b/" 前綴比對全失效,
+@@ -88248,23 +88274,23 @@ def _pitfall_diff_collect(diff_range, repo_root, no_lint=False):
+                                  applicable_ids={r["id"] for rows in stack_meta.values() for r in rows if r["applicable"]})
+ 
+     # ── Task 4: lint 整合 ─────────────────────────────────────────────────
+     _names = _diff_changed_names(repo_root, diff_range)   # 改動檔名只列一次,殘留分級與敏感路徑共用(列不出來是 None,兩邊各自再試一次)
+     _rp = _risk_paths_safe(repo_root, diff_range, names=_names)   # 專案宣告的敏感路徑:算一次,兩個回傳點共用同一份
+     config = None if no_lint else _lint_load_config(repo_root)
+     if config is None:
+         # fallback: no_lint 或無 config → 維持 regex-only 輸出(不加 lint_ran/lint_skipped)
+         _t, _why = _pitfall_tier(claims, list(added) + list(changed_lines), repo_root, diff_range, risk=_rp, names=_names)
+         _sr = _test_suite_for_range(repo_root, diff_range)
+-        _ak = _affected_test_keys(repo_root, diff_range, _sr["code"])
++        _ak, _al = _affected_keys_for(repo_root, diff_range, _sr)
+         return {"claims": claims, "tier": _t, "tier_reason": _why, "risk_paths": _risk_paths_public(_rp), "suite": _sr["suite"], "suite_reason": _sr["reason"],
+-                "affected_keys": _ak, "autoloop_full": _autoloop_full_for(repo_root, _ak), "light_ok": _sr["light_ok"], "suite_graph": _sr["graph"], "suite_computed": _sr["computed"],
++                "affected_keys": _ak, "autoloop_full": _al, "light_ok": _sr["light_ok"], "suite_graph": _sr["graph"], "suite_computed": _sr["computed"],
+                 "stack_questions": stack_qs, "stack_questions_applicable": stack_app,
+                 "stack_questions_meta": stack_meta, "arch_alignment": arch, **({"situation_segments": sit_segs} if sit_segs else {})}
+ 
+     # 有 config: 補 source 到 regex claims
+     for c in claims:
+         c["source"] = "pitfalls-builtin"
+ 
+     # 回的是「命令 → 這次改到的哪幾支檔」;宣告的指令要收到真檔名才檢查得到東西
+     cmds = _lint_stacks_for_diff(added, config, repo_root)
+     aligned = _lint_aligned(diff_range, repo_root)
+@@ -88317,23 +88343,23 @@ def _pitfall_diff_collect(diff_range, repo_root, no_lint=False):
+     # 卻把這種命中算進去,同一段改動手跑判 high、推送閘判 standard。現在兩條路同一個算法;命中照樣列出,
+     # 沒算進去的條數放 lint_not_in_tier。沒帶檔清單佔位的宣告推送閘不跑,照舊算進分級(上面 r1 外家席那段)。
+     _tier_claims = [c for c in lint_claims if not c.get("_push_gate_covers")] + claims
+     _lint_not_in_tier = sum(1 for c in lint_claims if c.get("_push_gate_covers"))
+     for c in lint_claims:          # 內部標記不外流到輸出
+         c.pop("_push_gate_covers", None)
+ 
+     all_claims = lint_claims + claims
+     _t, _why = _pitfall_tier(_tier_claims, list(added) + list(changed_lines), repo_root, diff_range, risk=_rp, names=_names)
+     _sr = _test_suite_for_range(repo_root, diff_range)
+-    _ak = _affected_test_keys(repo_root, diff_range, _sr["code"])
++    _ak, _al = _affected_keys_for(repo_root, diff_range, _sr)
+     out = {"claims": all_claims, "tier": _t, "tier_reason": _why, "risk_paths": _risk_paths_public(_rp), "suite": _sr["suite"], "suite_reason": _sr["reason"],
+-           "affected_keys": _ak, "autoloop_full": _autoloop_full_for(repo_root, _ak), "light_ok": _sr["light_ok"], "suite_graph": _sr["graph"], "suite_computed": _sr["computed"],
++           "affected_keys": _ak, "autoloop_full": _al, "light_ok": _sr["light_ok"], "suite_graph": _sr["graph"], "suite_computed": _sr["computed"],
+            "lint_ran": lint_ran, "lint_skipped": lint_skipped, "lint_not_in_tier": _lint_not_in_tier,
+            "stack_questions": stack_qs, "stack_questions_applicable": stack_app,
+            "stack_questions_meta": stack_meta, "arch_alignment": arch, **({"situation_segments": sit_segs} if sit_segs else {})}
+     if filtered_marker is not None:
+         out["filtered"] = filtered_marker
+     return out
+ 
+ 
+ def _pitfalls_pushed_mainline(repo_root, diff_range, pushed_ref):
+     """推送前掛鉤判「這次推的是不是主線」(Projects/推送只跑受影響測試_計劃 做法 1):true=照全套。
+diff --git a/scripts/push_queue.py b/scripts/push_queue.py
+new file mode 100755
+index 000000000..7a174861d
+--- /dev/null
++++ b/scripts/push_queue.py
+@@ -0,0 +1,208 @@
++#!/usr/bin/env python3
++# SPDX-FileCopyrightText: 2026 Enzo Hsieh
++# SPDX-License-Identifier: MIT
++# MIT licensed. Full text: scripts/lumos header, or LICENSE at
++# https://github.com/EnzoHsieh-Android/Lumos
++"""push_queue.py — 同一台機器的推送檢查與整套測試排隊,一次只跑一份(只用標準函式庫;只給工具鏈本體用,不裝進消費專案)。
++
++為什麼要有:好幾個會談同時推送時,測試互搶資源變慢而假紅,整次推送要重來(Projects/推送排隊與挑測試修復_計劃)。
++★排隊不是檢查★:等到上限、鎖用不了都只印一行原因,呼叫端照常跑完全部檢查,不准拿它當略過的理由。
++
++用法有兩種:
++  測試執行器  在自己的程序裡叫 acquire("整套測試"),回來的檔案要一直留著,程序結束鎖就放掉。
++  推送掛鉤    背景起 `push_queue.py hold --hook-pid <掛鉤> --status <檔>`:結果寫進狀態檔後一直握著鎖,掛鉤不在了就結束。
++              掛鉤是 bash,自己握著鎖的話檔案描述子會被測試起的常駐程序繼承走、放不掉,所以由這支不起子程序的小程序握。
++"""
++import argparse
++import json
++import os
++import re
++import sys
++import time
++from pathlib import Path
++
++HELD_ENV = "LUMOS_PUSH_QUEUE_HELD"    # 內部標記:上層已經排過(不論有沒有拿到),底下的不再排
++WAIT_ENV = "LUMOS_PUSH_QUEUE_WAIT"    # 使用者調總等待秒數;0 是試一次、拿不到就不等
++WAIT_DEFAULT = 3000                   # 50 分鐘:加上一次推送最長約 60 分鐘,湊在背景工具 120 分鐘的上限裡
++WAIT_MAX = 3600
++LOAD_WAIT = 300                       # 拿到鎖之後等負載降下來最多幾秒(握著鎖等,不能長:後面的人都在等)
++LOAD_FACTOR = 3                       # 一分鐘負載超過核心數的幾倍算太忙
++TICK = 1.0
++REPORT_EVERY = 60
++_GO = "照常跑完全部檢查,不略過"
++
++
++def _say(msg):
++    print("排隊:" + msg, file=sys.stderr, flush=True)
++
++
++def _load_lumos():
++    """載入隔壁的主程式:家目錄的信任檢查與「是不是在雲端」都用它那一份,不另寫。"""
++    import importlib.machinery
++    import importlib.util
++    loader = importlib.machinery.SourceFileLoader("_lumos_for_queue", str(Path(__file__).resolve().parent / "lumos"))
++    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("_lumos_for_queue", loader))
++    loader.exec_module(mod)
++    return mod
++
++
++def wait_limit(environ):
++    """總等待秒數:只收 0 到 3600 的半形整數;看不懂就講一聲、用預設(nan、inf 這種值不能變成無限等)。"""
++    v = environ.get(WAIT_ENV)
++    if v is None or v == "":
++        return WAIT_DEFAULT
++    if re.fullmatch(r"[0-9]{1,4}", v) and int(v) <= WAIT_MAX:
++        return int(v)
++    _say(f"{WAIT_ENV} 只收 0 到 {WAIT_MAX} 的整數,改用預設 {WAIT_DEFAULT} 秒")
++    return WAIT_DEFAULT
++
++
++def _mins(secs):
++    return f"{secs:.0f} 秒" if secs < 60 else f"{secs / 60:.0f} 分鐘"
++
++
++def _holder(fd):
++    """鎖檔裡寫的持有者,一行人話;讀不懂回「不知道是誰」。內容只拿來印,控制字元拿掉。"""
++    try:
++        d = json.loads(os.pread(fd, 4096, 0).decode("utf-8", "replace"))
++        txt = f"程序 {int(d['pid'])}({d['what']},{d['cwd']},{d['since']} 開始)"
++    except (OSError, ValueError, KeyError, TypeError):
++        return "不知道是誰(還沒寫下來)"
++    return "".join(c for c in txt if c.isprintable())[:300]
++
++
++def _open_lock(lumos):
++    """開鎖檔,回 (檔案描述子, 開不了的原因)。目錄逐層檢查(不是自己的、別人可寫、經過符號連結都不用),鎖檔不跟著連結開。"""
++    if not lumos._mkdir_trusted_under_home(".cache", "lumos"):
++        return None, "家目錄底下的 .cache/lumos 不能信任或建不出來"
++    p = Path.home() / ".cache" / "lumos" / "push-queue.lock"
++    try:
++        return os.open(p, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0), 0o600), None
++    except OSError as e:
++        return None, f"鎖檔開不了({e.strerror})"
++
++
++def _wait_lock(fd, limit, flock, start, clock, sleep, alive=lambda: True):
++    """非阻塞地試,每秒一次;拿到回 True,到上限回 False。等的時候馬上印一次、之後每分鐘印一次。
++    alive 回假就馬上不排了(替掛鉤排隊的小程序:掛鉤都不在了還排下去,會白佔名額、一直印字)。"""
++    said = None
++    while alive():
++        if flock(fd):
++            return True
++        waited = clock() - start
++        if waited >= limit:
++            _say(f"等到上限({_mins(limit)})還沒輪到,在等 {_holder(fd)};不等了,{_GO}。")
++            return False
++        if said is None or waited - said >= REPORT_EVERY:
++            _say(f"在等 {_holder(fd)},已等 {_mins(waited)},最多等 {_mins(limit)}。")
++            said = waited
++        sleep(min(TICK, limit - waited))
++    return False
++
++
++def _wait_load(limit, load, cores, start, clock, sleep, alive=lambda: True):
++    """一分鐘負載超過核心數的 LOAD_FACTOR 倍就再等,最多 LOAD_WAIT 秒、也不超過總上限。"""
++    began, said = clock(), None
++    while alive():
++        try:
++            now = load()
++        except (OSError, AttributeError):
++            return
++        if now <= cores * LOAD_FACTOR:
++            return
++        waited = clock() - began
++        cap = min(LOAD_WAIT, max(0, limit - (began - start)))
++        if waited >= cap:
++            _say(f"機器還是很忙(一分鐘負載 {now:.0f},{cores} 核心),已等 {_mins(waited)};不等了,{_GO}。")
++            return
++        if said is None or waited - said >= REPORT_EVERY:
++            _say(f"機器很忙(一分鐘負載 {now:.0f},{cores} 核心,要降到 {cores * LOAD_FACTOR} 以下),已等 {_mins(waited)},最多等 {_mins(cap)}。")
++            said = waited
++        sleep(min(TICK, cap - waited))
++
++
++def _flock_fn():
++    """核心檔案鎖:拿著的程序結束或被殺掉,核心自己放鎖。沒有的平台(Windows)回 None。"""
++    try:
++        import fcntl
++    except ImportError:
++        return None
++
++    def take(fd):
++        try:
++            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
++            return True
++        except BlockingIOError:
++            return False
++    return take
++
++
++def acquire(what, load=None, cores=None, clock=time.monotonic, sleep=time.sleep, alive=lambda: True):
++    """排隊。拿到回檔案描述子(留著就是握著鎖,別關);不用排、排不到、用不了回 None——三種都照常往下跑。"""
++    if os.environ.get(HELD_ENV):
++        return None
++    flock = _flock_fn()
++    if flock is None:
++        _say(f"這個平台沒有檔案鎖,這次不排隊;{_GO}。")
++        return None
++    try:
++        lumos = _load_lumos()
++        in_ci = lumos._in_ci()
++    except Exception as e:   # 載入主程式丟什麼都有可能;排隊壞掉不能擋推送,但要講出來
++        _say(f"主程式載不進來({type(e).__name__}),這次不排隊;{_GO}。")
++        return None
++    if in_ci:
++        return None
++    limit, start = wait_limit(os.environ), clock()
++    fd, why = _open_lock(lumos)
++    if fd is None:
++        _say(f"{why},這次不排隊;{_GO}。")
++        return None
++    try:
++        got = _wait_lock(fd, limit, flock, start, clock, sleep, alive)
++    except OSError as e:
++        _say(f"鎖用不了({e.strerror}),這次不排隊;{_GO}。")
++        got = False
++    if not got:
++        os.close(fd)
++        return None
++    me = {"pid": os.getpid(), "what": what, "cwd": os.getcwd(), "since": time.strftime("%H:%M:%S")}
++    try:
++        os.ftruncate(fd, 0)
++        os.pwrite(fd, json.dumps(me, ensure_ascii=False).encode("utf-8", "replace"), 0)
++    except OSError:
++        pass   # 寫不下來只影響別人看不到在等誰,鎖照樣有效
++    _wait_load(limit, load or (lambda: os.getloadavg()[0]), cores or os.cpu_count() or 1, start, clock, sleep, alive)
++    return fd
++
++
++def _hold(args):
++    def alive():
++        return os.getppid() == args.hook_pid
++    fd = acquire("推送檢查", alive=alive)
++    if not alive():
++        return 0
++    tmp = args.status + ".tmp"
++    with open(tmp, "w", encoding="utf-8") as fh:
++        fh.write("got\n" if fd is not None else "none\n")
++    os.replace(tmp, args.status)
++    if fd is None:
++        return 0
++    null = os.open(os.devnull, os.O_RDWR)   # 不握著掛鉤的輸出:`git push | tee` 要收得了尾
++    os.dup2(null, 1)
++    os.dup2(null, 2)
++    while alive():
++        time.sleep(0.5)
++    return 0
++
++
++def main(argv=None):
++    p = argparse.ArgumentParser(prog="push_queue.py", description="推送檢查與整套測試的排隊;平常由推送掛鉤與測試執行器自己叫。")
++    h = p.add_subparsers(dest="cmd", required=True).add_parser("hold", help="拿鎖、寫狀態檔、握到掛鉤結束")
++    h.add_argument("--hook-pid", type=int, required=True)
++    h.add_argument("--status", required=True)
++    return _hold(p.parse_args(argv))
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 416794454..a23bd0c95 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -48,42 +48,97 @@ def _helper_sources_in(src):
+             continue
+         if name not in _HELPER_SRC_CACHE:
+             try:
+                 _HELPER_SRC_CACHE[name] = _insp.getsource(fn)
+             except (OSError, TypeError):
+                 _HELPER_SRC_CACHE[name] = ""
+         out.append(_HELPER_SRC_CACHE[name])
+     return out
+ 
+ 
+-def _keys_suite_select(tests, keys, cap=0.3):
+-    """挑出原始碼裡整字提到任何一個關鍵字(改到的頂層函式名/子命令名/檔名)的測試。
+-    一個關鍵字選中超過 cap 的測試就當它太泛、整個丟掉(併發席 r1:改到 check 這種名字會選中全部,單行程跑比全套分片還慢);
+-    回 (選中的測試, 丟掉的關鍵字)。"""
++_KEYS_BUDGET = 1200          # 關鍵字子集的時間上限(耗時表累計秒數):六支雲端真紅的守衛都挑得到的最小值,切 4 片約 5 分鐘
++_KEYS_SOURCE_BUDGET = 900    # 其中「讀主程式原文」那一類最多用這麼多,留 5 分鐘給提到改到名字的測試
++_KEYS_QUICK = 0.2            # 幾乎不花時間的測試在第三類裡先收:不然 0.01 秒的守衛會被擠到預算外(重放時真的漏過一支雲端紅過的)
++_KEYS_NO_TABLE_SECS = 12.0   # 整份耗時表不在時每支估幾秒(2026-12-23 全表平均 11.9)
++# 直接把主程式整份讀進來掃的守衛:不會提到改到的函式名,靠名字挑不到(雲端紅過六支裡有這種),改到主程式時另外成一類
++_KEYS_READS_SOURCE = r"GRAPHCTL\)?(?:\.resolve\(\))?\)?\.read_(?:text|bytes)\(|open\(GRAPHCTL"
++
++
++def _keys_suite_select(tests, keys, cap=0.3, table=None):
++    """挑出跟這次改動有關的測試(keys:改到的頂層函式名/子命令名/檔名/資料夾名),排順序、設時間上限。回 (選中的測試, 說明 dict)。
++    分三類依序收(Projects/推送排隊與挑測試修復_計劃 範圍 5):①名字就在 keys 裡的 ②改到主程式時,直接讀主程式原文的守衛(有自己的配額)
++    ③原始碼整字提到任何一個關鍵字的:0.2 秒以內的先收,其餘提到的名字越少測試用的越先。同級快的先、再照名字;放不下的跳過、續試下一支;排最前面那支一定收。
++    一個關鍵字選中超過 cap 的測試就當它太泛、整個丟掉(併發席 r1:改到 check 這種名字會選中全部,單行程跑比全套分片還慢)。
++    每一片都各自算一次,所以同樣的輸入一定要挑出同一批(不看時鐘、不看上次結果)。"""
+     import inspect as _insp
+     import re as _re
++    import statistics as _st
+     srcs = []
+     for t in tests:
+         try:
+-            srcs.append((t, _insp.getsource(t)))
++            srcs.append((t.__name__, _insp.getsource(t)))
+         except (OSError, TypeError):
+-            srcs.append((t, ""))
+-    picked, dropped = {}, []
++            srcs.append((t.__name__, ""))
++    med = _st.median(table.values()) if table else _KEYS_NO_TABLE_SECS   # 表裡沒有的用中位數,跟 _shard_by_duration 同一個算法
++    secs = {n: max(float((table or {}).get(n, med)), _DURATION_FLOOR) for n, _s in srcs}
++    rare, dropped = {}, []
+     _mentioned = _load_lumos_inproc()._keys_mentioned   # 整字比對只有一份定義(在 lumos;推送前掛鉤那邊也用它)
+     for k in keys:
+-        hit = [t for t, src in srcs if _mentioned(src, [k])]
++        hit = [n for n, src in srcs if _mentioned(src, [k])]
+         if tests and len(hit) > cap * len(tests):
+             dropped.append(k)
+             continue
+-        for t in hit:
+-            picked[t.__name__] = t
+-    return [t for t in tests if t.__name__ in picked], dropped
++        for n in hit:
++            rare[n] = min(rare.get(n, len(hit)), len(hit))
++    own = [n for n, _s in srcs if n in set(keys)]
++    reads = _re.compile(_KEYS_READS_SOURCE)
++    # 看丟掉太泛的字之前的 keys:主程式的檔名 lumos 本身就快被三成門檻丟掉了
++    src_guards = [n for n, src in srcs if n not in own and reads.search(src)] if Path(GRAPHCTL).name in keys else []
++    rest = [n for n in rare if n not in own and n not in src_guards]
++    by = lambda n: (secs[n] > _KEYS_QUICK, rare.get(n, 0), secs[n], n)   # noqa: E731
++    fast = lambda n: (secs[n], n)   # noqa: E731
++    picked, used, late = [], 0.0, []
++
++    def _take(n):
++        nonlocal used
++        if picked and used + secs[n] > _KEYS_BUDGET:
++            return False
++        picked.append(n)
++        used += secs[n]
++        return True
++    for n in sorted(own, key=fast):
++        _take(n)
++    quota = 0.0
++    for n in sorted(src_guards, key=fast):
++        if picked and quota + secs[n] > _KEYS_SOURCE_BUDGET:
++            late.append(n)
++        elif _take(n):
++            quota += secs[n]
++    for n in [*sorted(rest, key=by), *late]:
++        _take(n)
++    got = set(picked)
++    skipped = [n for n in [*sorted(own, key=fast), *sorted(src_guards, key=fast), *sorted(rest, key=by)] if n not in got]
++    info = {"dropped": dropped, "own": len(got & set(own)), "source": len(got & set(src_guards)), "mention": len(got & set(rest)),
++            "secs": used, "skipped": skipped, "skipped_secs": sum(secs[n] for n in skipped)}
++    return [t for t in tests if t.__name__ in got], info
++
++
++def _keys_suite_line(info):
++    """關鍵字子集挑了什麼、略過什麼,一行講完;推送掛鉤從第一片的輸出抓這一行印給人看(開頭的字不要改)。"""
++    n = info["own"] + info["source"] + info["mention"]
++    out = (f"關鍵字子集:選中 {n} 支(改到的測試 {info['own']}、讀主程式原文的守衛 {info['source']}、提到改到名字的 {info['mention']};"
++           f"單一程序估 {info['secs'] / 60:.1f} 分)")
++    sk = info["skipped"]
++    if sk:
++        out += (f";超過 {_KEYS_BUDGET // 60} 分的上限,略過 {len(sk)} 支(估 {info['skipped_secs'] / 60:.1f} 分),"
++                f"例:{'、'.join(sk[:3])},這些由雲端的全套跑")
++    return out
+ 
+ 
+ def _docs_suite_select(tests, graph=False):
+     """挑出★真的去讀這個 repo 的文件★的測試:測試(或它呼叫的本檔輔助函式,一跳)用了「真 repo 根」的寫法,
+     而且同一批原始碼提到純文件路徑(README、CLAUDE.md、docs/、assets/…)。
+ 
+     2026-09-18 實推一次 README 改字才量到:第一版只看「有沒有提到那些路徑」,挑了 209 支、四片跑 234 秒,
+     跟全套幾乎一樣慢——因為一堆整合測試在假環境裡順手寫了一份 CLAUDE.md 或 README(最慢一支 136 秒)。
+     假環境裡的文件跟這次改的真文件無關,所以改成兩個條件都要:讀的是真 repo 根、而且讀的是文件。"""
+     import inspect as _insp
+@@ -58362,20 +58417,45 @@ def _chat_guard_log(kind, reason=""):
+     寫法走 scripts/lumos 的 _home_cache_append_line(逐層信任檢查、O_NOFOLLOW、0600,代碼審 r1 架構對齊席);
+     只在真的要記時才載入 scripts/lumos,平常啟動不載。載入或寫入失敗都略過,不影響判斷。"""
+     import json as _jg, time as _tg
+     line = _jg.dumps({"ts": _tg.strftime("%Y-%m-%dT%H:%M:%S"), "kind": kind, "reason": reason[:200]}, ensure_ascii=False) + "\n"
+     try:
+         _load_lumos_inproc()._home_cache_append_line((".cache", "lumos", "full-suite-guard"), "events.jsonl", line)
+     except Exception:   # 計數是盡力而為:scripts/lumos 讀不到或載入出錯都不該讓擋下判斷跟著壞
+         pass
+ 
+ 
++def _full_suite_queue(args):
++    """不帶篩選條件跑整套時先跟同一台機器的推送與其他整套測試排隊(Projects/推送排隊與挑測試修復_計劃 範圍 3);回要一直留著的鎖(或 None)。
++    只在工具鏈本體、而且有 scripts/push_queue.py 時排;消費專案與沙盒副本不排、不印。排隊壞掉不擋測試。
++    ★叫的時機有講究★:要在換假家目錄之前(鎖在真的家目錄才互斥得到)、設內部標記之前(標記寫在檔案最上層的話整套永遠不排)。"""
++    if args.keyword or args.suite or args.shard or args.list:
++        return None
++    f = Path(GRAPHCTL).resolve().parent / "push_queue.py"
++    if not f.is_file() or not (f.parent.parent / "skills" / "lumos-project-notes").is_dir():
++        return None
++    try:
++        return _load_push_queue().acquire("整套測試")
++    except Exception as e:
++        print(f"排隊:排隊程式跑不起來({type(e).__name__}: {e});不排隊,照常跑完全部檢查。", file=sys.stderr)
++        return None
++
++
++def _load_push_queue():
++    """把 scripts/push_queue.py 當模組載入(執行器與測試共用)。"""
++    import importlib.util
++    spec = importlib.util.spec_from_file_location("push_queue", Path(GRAPHCTL).resolve().parent / "push_queue.py")
++    mod = importlib.util.module_from_spec(spec)
++    spec.loader.exec_module(mod)
++    return mod
++
++
+ def _fanout_wanted(args):
+     """全套(沒帶 -k、--shard、--suite、--list、--serial、-x)而且片數大於 1 才切;其他照舊在本程序跑。
+     -x 要的是「一紅就停」,切片後只停得了紅的那一片、其他片照跑完,所以帶 -x 照舊單一程序跑(代碼審 r1)。
+     ★帶 LUMOS_FANOUT_CHILD 的一律不切★:子程序本來就帶 --shard,這是第二道——參數判斷哪天寫錯,子程序也不會一層層再開
+     (2026-11-05 自我變異把「帶 --shard 就不切」改壞,沙盒裡分裂出 245 支、吃光記憶體,整台當機)。"""
+     import os
+     if os.environ.get(_FANOUT_CHILD_ENV):
+         return False
+     return not (args.keyword or args.shard or args.suite or args.list or args.serial or args.exitfirst) and _fanout_shards() > 1
+ 
+@@ -58665,38 +58745,47 @@ def main():
+         _args.keyword = _args.keyword_pos
+     # 判在隔離與切片之前:還沒開子程序、沒建暫存根目錄、HOME 還是真的家目錄(做 3)
+     _chat_msg, _chat_kind = _chat_full_suite_block(_args, _chat_snap)
+     if _chat_kind == "block":
+         _chat_guard_log("block")
+         print(_chat_msg, file=sys.stderr)
+         return 2
+     if _chat_kind == "allow":
+         _chat_guard_log("allow", _chat_snap["LUMOS_ALLOW_FULL_SUITE"])
+         print(f"對話裡放行,理由:{_chat_snap['LUMOS_ALLOW_FULL_SUITE']}", file=sys.stderr)
++    _queue_lock = _full_suite_queue(_args)   # 留著這個檔案描述子就是握著鎖,整支跑完才放
++    # 從這裡起,測試裡真跑的推送掛鉤與切片子程序都不再排:外層握著鎖時會自己等自己
++    _os_env.environ["LUMOS_PUSH_QUEUE_HELD"] = "1"
+     if _fanout_wanted(_args):   # 不帶條件跑全套:預設切片同時跑(Projects/測試總檔預設切片_計劃)
+         return _fanout_main(_args)
+     _now_file = Path(_args.now_file).resolve() if _args.now_file else None   # 先轉絕對路徑:測試會換工作目錄
+     _run_root = _isolate_environment()
+     try:
+         tests = [v for k, v in sorted(globals().items()) if k.startswith("t_")]
+         # ★子集要在分片之前挑★:先切片再挑,某一片可能一支都不剩,「0 支視為失敗」就會冤枉它。
+         if _args.suite == "docs":
+             tests = _docs_suite_select(tests, graph=_args.graph)
+             if not _args.list:
+                 print(f"文件子集:{len(tests)} 支(原始碼提到 README/docs/assets 這些路徑的)")
+         elif _args.suite == "keys":
+             _keys = [k.strip() for k in _args.keys.split(",") if k.strip()]
+-            tests, _dropped = _keys_suite_select(tests, _keys)
++            try:
++                _ktable, _khash = _load_durations_table()
++            except (OSError, ValueError) as _e:
++                print(f"擋下:耗時表讀不懂({_e});修好或刪掉它(刪掉就每支當 {_KEYS_NO_TABLE_SECS:.0f} 秒估)", file=sys.stderr)
++                return 2
++            tests, _kinfo = _keys_suite_select(tests, _keys, table=_ktable)
+             if not _args.list:
+-                print(f"關鍵字子集:{len(tests)} 支(原始碼整字提到 {'、'.join(_keys[:8])}{'…' if len(_keys) > 8 else ''})")
+-            if _dropped:
+-                print(f"  太泛的關鍵字不算(各自選中超過三成的測試,等於全套):{'、'.join(_dropped)}", file=sys.stderr)
++                print(_keys_suite_line(_kinfo))
++                print(f"  關鍵字:{'、'.join(_keys[:8])}{f'…共 {len(_keys)} 個' if len(_keys) > 8 else ''}")
++            if _kinfo["dropped"]:
++                print(f"  太泛的關鍵字不算(各自選中超過三成的測試,等於全套):{'、'.join(_kinfo['dropped'])}", file=sys.stderr)
+         if _args.suite and not tests:
+             if _args.list:
+                 print(f"(--suite {_args.suite} 沒有對到任何測試)", file=sys.stderr)
+                 return 0
+             print(f"✗ --suite {_args.suite} 選中 0 個測試——視為失敗(跑了個寂寞不算通過;要退回全套由呼叫端決定)", file=sys.stderr)
+             return 3
+         if _args.shard:
+             # ★分片★:把測試名排序後平均切成 N 片,只跑第 I 片。
+             # 切的依據是「排序後的位置」,不是執行順序——所以同一個 I/N 每次拿到的內容一樣,
+             # 跟 --seed 打不打亂無關(打亂只影響片內順序)。
+@@ -149395,20 +149484,607 @@ def t_prepush_feature_branch_autoloop():
+     d, push, g, alog, _kg = _ppfb_harness("ppfb-autoloop")
+     base, head = _ppfb_change(d, g)
+     r, _c = push([("refs/heads/feat", head, "refs/heads/feat", base)])
+     check("沒提到 foo:自主迴圈只跑 -k real_claude_md", r.returncode == 0 and alog.read_text().strip() == "-k real_claude_md", repr(alog.read_text()) + r.stderr[-300:])
+     af = d / "scripts" / "test_autonomous_loop.py"
+     af.write_text(af.read_text().replace("other_mod", "other_mod 與 foo"))
+     r2, _c2 = push([("refs/heads/feat", head, "refs/heads/feat", base)])
+     check("提到 foo:自主迴圈整支跑(不帶 -k)", r2.returncode == 0 and alog.read_text().strip() == "", repr(alog.read_text()) + r2.stderr[-300:])
+ 
+ 
++def _pqk_repo(name):
++    """推送挑測試的關鍵字測試共用的小 repo:有一支程式、一支測試總檔、技能檔、自主迴圈測試。回 (d, change)。
++    change({路徑: 內容}) 寫檔並提交,回這次提交的範圍字串。"""
++    import subprocess as _sp
++    d = Path(tempfile.mkdtemp(prefix=f"gctl-{name}-")).resolve() / "demo"
++    first = {"app/main.py": "def foo():\n    return 1\n", "scripts/test_lumos.py": "def t_one():\n    pass\n",
++             "scripts/test_autonomous_loop.py": "class T:\n    def test_a(self):\n        pass\n",
++             "skills/csharp-idioms/SKILL.md": "# 規則\n", "skills/lumos-project-notes/commands/06-代碼審與推送.md": "# 推送\n",
++             ".github/workflows/ci.yml": "on: push\n", "governance/code-loop/x.json": "{}\n", "docs/a.md": "# a\n"}
++
++    def git(*a):
++        return _sp.run(["git", "-C", str(d), *a], capture_output=True, text=True, check=True).stdout.strip()
++
++    def change(files):
++        for rel, body in files.items():
++            (d / rel).parent.mkdir(parents=True, exist_ok=True)
++            (d / rel).write_text(body, encoding="utf-8")
++        git("add", "-A")
++        git("commit", "-qm", "x")
++        return "HEAD~1..HEAD"
++    d.mkdir()
++    git("init", "-q")
++    git("commit", "-q", "--allow-empty", "-m", "init")
++    change(first)
++    return d, change
++
++
++def _pqk_json(d, rng):
++    """真的跑 lumos pitfalls --diff <範圍> --json,回那份 dict。"""
++    import json as _j, subprocess as _sp
++    r = _sp.run([sys.executable, GRAPHCTL, "pitfalls", "--diff", rng, "--json", "--repo", str(d)], cwd=str(d), capture_output=True, text=True)
++    try:
++        return _j.loads(r.stdout)
++    except ValueError:
++        return {"err": r.stdout[-300:] + r.stderr[-300:]}
++
++
++def t_affected_keys_survive_guard_files():
++    """[S10] 同時改到守衛檔(代碼審留痕)與程式檔時,關鍵字照樣抽得到;全套與 light_ok 的判斷不變。
++    重放 14 次過審分支的推送,修之前關鍵字全部是空的(Projects/推送排隊與挑測試修復_計劃)。
++    翻紅釘:碰到守衛檔時不交出檔清單 → 第一條紅。"""
++    print("t_affected_keys_survive_guard_files")
++    d, change = _pqk_repo("pqk-guard")
++    r = _pqk_json(d, change({"app/main.py": "def foo():\n    return 2\n", "governance/code-loop/x.json": '{"a": 1}\n'}))
++    ks = r.get("affected_keys") or []
++    check("S10 守衛檔加程式檔:關鍵字有 foo 與 main", {"foo", "main"} <= set(ks), r.get("err") or ks)
++    check("S10 照舊判全套、light_ok 是假、算得出範圍", (r.get("suite"), r.get("light_ok"), r.get("suite_computed")) == ("full", False, True), r)
++    r2 = _pqk_json(d, change({"governance/code-loop/x.json": '{"a": 2}\n'}))
++    check("★對照★ 只改守衛檔:沒有程式可抽,關鍵字是空的(留痕檔自己不算)", r2.get("affected_keys") == [] and r2.get("suite") == "full", r2)
++    r3 = _pqk_json(d, change({"docs/a.md": "# b\n"}))
++    check("★對照★ 純文件:關鍵字照舊是空的、suite 是 docs", r3.get("affected_keys") == [] and r3.get("suite") == "docs", r3)
++
++
++def t_affected_keys_cover_tests_and_skills():
++    """[S11] 測試檔、技能檔、設定檔也抽得到關鍵字:改到的測試名、技能檔名與它的資料夾名;中文檔名抽不出字時還有技能名那一層。
++    翻紅釘:資料夾名那一層拿掉 → 技能與設定檔兩條紅;技能名那一層拿掉 → 中文檔名那條紅。"""
++    print("t_affected_keys_cover_tests_and_skills")
++    d, change = _pqk_repo("pqk-kinds")
++    ks = _pqk_json(d, change({"scripts/test_lumos.py": "def t_one():\n    pass\n\n\ndef t_two():\n    pass\n"})).get("affected_keys") or []
++    check("S11 改測試檔:關鍵字有新增的測試名", "t_two" in ks, ks)
++    ks = _pqk_json(d, change({"skills/csharp-idioms/SKILL.md": "# 規則二\n"})).get("affected_keys") or []
++    check("S11 改技能檔:有檔名也有資料夾名", {"SKILL", "csharp-idioms"} <= set(ks), ks)
++    ks = _pqk_json(d, change({"skills/lumos-project-notes/commands/06-代碼審與推送.md": "# 推送二\n"})).get("affected_keys") or []
++    check("S11 技能子資料夾的中文檔名:還有技能名那一層", "lumos-project-notes" in ks, ks)
++    ks = _pqk_json(d, change({".github/workflows/ci.yml": "on: pull_request\n"})).get("affected_keys") or []
++    check("S11 設定檔:檔名太短時還有資料夾名", "workflows" in ks, ks)
++
++
++def t_autoloop_full_unchanged_by_new_keys():
++    """[S18] 關鍵字變多之後,自主迴圈測試要不要整支跑跟修之前一樣:守衛檔命中、只改測試檔時照舊整支跑。
++    翻紅釘:改用新的關鍵字判 → 前兩條紅。"""
++    print("t_autoloop_full_unchanged_by_new_keys")
++    d, change = _pqk_repo("pqk-autoloop")
++    body = "class T:\n    def test_a(self):\n        assert 1\n"
++    r = _pqk_json(d, change({"scripts/test_autonomous_loop.py": body, "governance/code-loop/x.json": '{"a": 1}\n'}))
++    check("S18 改自主迴圈測試加守衛檔:照舊整支跑", r.get("autoloop_full") is True, r)
++    r = _pqk_json(d, change({"app/main.py": "def foo():\n    return 3\n", "governance/code-loop/x.json": '{"a": 2}\n'}))
++    check("S18 程式檔加守衛檔:照舊整支跑", r.get("autoloop_full") is True and "foo" in (r.get("affected_keys") or []), r)
++    r = _pqk_json(d, change({"app/main.py": "def foo():\n    return 4\n"}))
++    check("★對照★ 只改程式檔、名字沒出現在那支測試:照舊不整支跑", r.get("autoloop_full") is False, r)
++
++
++def _pq_env(home, **kw):
++    """排隊測試的環境:假家目錄,拿掉執行器設的內部標記與雲端變數(不拿掉就根本不排)。"""
++    env = {k: v for k, v in _os_mod.environ.items() if k not in ("LUMOS_PUSH_QUEUE_HELD", "LUMOS_PUSH_QUEUE_WAIT", "CI", "GITHUB_ACTIONS")}
++    env["HOME"] = str(home)
++    env.update(kw)
++    return env
++
++
++def _pq_home(name):
++    home = Path(tempfile.mkdtemp(prefix=f"gctl-{name}-")).resolve() / "home"
++    home.mkdir()
++    return home
++
++
++def _pq_start(home, what="推送檢查", **kw):
++    """另開一支程序排隊(負載當 0,免得機器忙時在等負載);拿到印 got、沒拿到印 none,然後睡著。"""
++    import subprocess as _sp
++    code = ("import importlib.util, sys, time\n"
++            f"s = importlib.util.spec_from_file_location('push_queue', {str(Path(GRAPHCTL).resolve().parent / 'push_queue.py')!r})\n"
++            "m = importlib.util.module_from_spec(s); s.loader.exec_module(m)\n"
++            f"fd = m.acquire({what!r}, load=lambda: 0)\n"
++            "print('got' if fd is not None else 'none', flush=True)\n"
++            "time.sleep(900)\n")
++    return _sp.Popen([sys.executable, "-c", code], stdout=_sp.PIPE, stderr=_sp.PIPE, text=True, env=_pq_env(home, **kw))
++
++
++def _pq_stop(*ps):
++    for p in ps:
++        if p.poll() is None:
++            p.kill()
++        p.communicate()
++
++
++def _pq_line(p):
++    """讀那支程序標準輸出的第一行與用掉的秒數。"""
++    import time as _tm
++    t0 = _tm.time()
++    return p.stdout.readline().strip(), _tm.time() - t0
++
++
++def _pq_free(home, secs=0):
++    """鎖現在(最多等 secs 秒)拿不拿得到;拿到馬上放。"""
++    import fcntl as _f, time as _tm
++    end = _tm.time() + secs
++    while True:
++        with open(home / ".cache" / "lumos" / "push-queue.lock", "a+b") as fh:
++            try:
++                _f.flock(fh, _f.LOCK_EX | _f.LOCK_NB)
++                return True
++            except BlockingIOError:
++                pass
++        if _tm.time() >= end:
++            return False
++        _tm.sleep(0.1)
++
++
++def _pq_need():
++    _need_src("scripts/push_queue.py")
++    if _load_push_queue()._flock_fn() is None:
++        raise _SrcOnly("沒有核心檔案鎖的平台,這段沒驗到")
++
++
++def t_push_queue_waits_and_names_holder():
++    """[S1] 鎖被別人拿著時會等、講出在等誰;對方放掉就拿到。等很久時每分鐘印一次(用假時鐘)。
++    翻紅釘:沒拿到也照樣回拿到 → 第一條紅;持有者沒寫進鎖檔 → 第二條紅。"""
++    print("t_push_queue_waits_and_names_holder")
++    _pq_need()
++    home, ps = _pq_home("pq-wait"), []
++    try:
++        a = _pq_start(home)
++        ps.append(a)
++        check("★前置★ 甲拿到鎖", _pq_line(a)[0] == "got", "")
++        b = _pq_start(home, what="整套測試")
++        ps.append(b)
++        line = b.stderr.readline()
++        check("S1 乙在等,印出甲的程序編號、在做什麼、等多久、最多等多久",
++              all(x in line for x in ("在等", str(a.pid), "推送檢查", "已等 0 秒", "最多等 50 分鐘")) and b.poll() is None, line)
++        a.terminate()
++        got, secs = _pq_line(b)
++        check("S1 甲結束後乙拿到", got == "got" and secs < 5, (got, secs))
++        check("S1 鎖檔只有自己讀得到", (home / ".cache/lumos/push-queue.lock").stat().st_mode & 0o777 == 0o600, "")
++    finally:
++        _pq_stop(*ps)
++    m, now, said = _load_push_queue(), [0.0], []
++    m._say = said.append
++    m._holder = lambda _fd: "甲"
++    r = m._wait_lock(0, 150, lambda _fd: False, 0.0, lambda: now[0], lambda s: now.__setitem__(0, now[0] + s))
++    check("S1 等 150 秒:開始印一次、之後每分鐘一次,再加到上限那一次", r is False and len(said) == 4 and "等到上限" in said[-1], said)
++
++
++def t_push_queue_released_on_kill():
++    """[S2] 拿著鎖的程序被強制結束(收不到任何通知),下一個 5 秒內拿到。"""
++    print("t_push_queue_released_on_kill")
++    _pq_need()
++    home, ps = _pq_home("pq-kill"), []
++    try:
++        a = _pq_start(home)
++        ps.append(a)
++        check("★前置★ 甲拿到鎖", _pq_line(a)[0] == "got", "")
++        b = _pq_start(home)
++        ps.append(b)
++        b.stderr.readline()
++        a.kill()
++        got, secs = _pq_line(b)
++        check("S2 強制結束後 5 秒內換乙拿到", got == "got" and secs < 5, (got, secs))
++    finally:
++        _pq_stop(*ps)
++
++
++def t_push_queue_limit_and_unavailable():
++    """[S3] 等到上限、鎖檔開不了、平台沒有檔案鎖、等待秒數寫怪:都講出原因、講明照常跑,不會無限等。"""
++    print("t_push_queue_limit_and_unavailable")
++    from unittest import mock as _mock
++    _pq_need()
++    home, ps = _pq_home("pq-limit"), []
++    try:
++        a = _pq_start(home)
++        ps.append(a)
++        check("★前置★ 甲拿到鎖", _pq_line(a)[0] == "got", "")
++        b = _pq_start(home, LUMOS_PUSH_QUEUE_WAIT="2")
++        ps.append(b)
++        got, secs = _pq_line(b)
++        b.kill()
++        err = b.communicate()[1]
++        check("S3 上限 2 秒:沒拿到就不等了,印「照常跑」", got == "none" and secs < 10 and "等到上限(2 秒)" in err and "照常跑" in err, (got, secs, err))
++    finally:
++        _pq_stop(*ps)
++    m, said = _load_push_queue(), []
++    m._say = said.append
++    for v, want in (("0", 0), ("3600", 3600), ("", 3000), ("nan", 3000), ("inf", 3000), ("-1", 3000), ("3601", 3000), ("\uff15", 3000), ("1e3", 3000)):
++        check(f"S3 等待秒數 {v!r} → {want}", m.wait_limit({m.WAIT_ENV: v}) == want, said)
++    check("S3 看不懂的六個值各講一聲", len(said) == 6, said)
++    said.clear()
++    with _mock.patch.dict(_os_mod.environ, _pq_env(home), clear=True):
++        m._flock_fn = lambda: None
++        check("S3 平台沒有檔案鎖 → 不排、講原因", m.acquire("x") is None and "沒有檔案鎖" in said[-1] and "照常跑" in said[-1], said)
++        m = _load_push_queue()
++        m._say = said.append
++        lock = home / ".cache" / "lumos" / "push-queue.lock"
++        lock.unlink()
++        lock.mkdir()
++        check("S3 鎖檔開不了(那個位置是資料夾)→ 不排、講原因", m.acquire("x") is None and "鎖檔開不了" in said[-1] and "照常跑" in said[-1], said)
++
++
++def t_push_queue_untrusted_dir():
++    """[S19] 家目錄底下的 .cache 是指到別處的符號連結、或鎖檔本身是連結:不在那裡建檔、講原因、照常跑。"""
++    print("t_push_queue_untrusted_dir")
++    from unittest import mock as _mock
++    _pq_need()
++    home, m, said = _pq_home("pq-link"), _load_push_queue(), []
++    m._say = said.append
++    other = home.parent / "other"
++    other.mkdir()
++    (home / ".cache").symlink_to(other)
++    with _mock.patch.dict(_os_mod.environ, _pq_env(home), clear=True):
++        check("S19 .cache 是連結:不排、別處沒有新檔", m.acquire("x") is None and list(other.iterdir()) == [] and "照常跑" in said[-1], (said, list(other.iterdir())))
++        (home / ".cache").unlink()
++        (home / ".cache" / "lumos").mkdir(parents=True, mode=0o700)
++        (home / ".cache" / "lumos" / "push-queue.lock").symlink_to(other / "victim")
++        check("S19 鎖檔是連結:不排、不跟著建檔", m.acquire("x") is None and not (other / "victim").exists() and "鎖檔開不了" in said[-1], said)
++
++
++def t_push_queue_load_wait():
++    """[S4] 拿到鎖之後負載超過核心數 3 倍就再等;剛好 3 倍不算;5 分鐘或總上限先到就放行並講明(假時鐘、假負載)。"""
++    print("t_push_queue_load_wait")
++    m = _load_push_queue()
++
++    def run(loads, limit=3000, start=0.0):
++        now, said, it = [100.0], [], iter(loads)
++        m._say = said.append
++        last = [0]
++
++        def load():
++            last[0] = next(it, last[0])
++            return last[0]
++        m._wait_load(limit, load, 10, start, lambda: now[0], lambda s: now.__setitem__(0, now[0] + s))
++        return now[0] - 100, said
++    check("S4 10 核心、負載 30:剛好 3 倍,馬上放行、不印", run([30]) == (0, []), run([30]))
++    secs, said = run([31, 31, 12])
++    check("S4 負載 31 → 等,降下來就放行,印得出負載數字", secs == 2 and len(said) == 1 and "負載 31" in said[0], (secs, said))
++    secs, said = run([90])
++    check("S4 一直很忙:5 分鐘後放行、講明照常跑", secs == 300 and "照常跑" in said[-1] and "負載 90" in said[-1], (secs, said))
++    secs, said = run([90], limit=120)
++    check("S4 總上限只剩 20 秒:只再等 20 秒", secs == 20, (secs, said))
++
++
++def t_push_queue_skips_ci_and_held():
++    """[S5] 在雲端、或上層已經排過:不排、不印、不碰鎖檔。"""
++    print("t_push_queue_skips_ci_and_held")
++    from unittest import mock as _mock
++    _pq_need()
++    home, said = _pq_home("pq-skip"), []
++    m = _load_push_queue()
++    m._say = said.append
++    for name, extra in (("CI=true", {"CI": "true"}), ("GITHUB_ACTIONS=true", {"GITHUB_ACTIONS": "true"}), ("已排過的標記", {"LUMOS_PUSH_QUEUE_HELD": "1"})):
++        with _mock.patch.dict(_os_mod.environ, _pq_env(home, **extra), clear=True):
++            check(f"S5 {name}:不排、不印、沒有鎖檔", m.acquire("x") is None and not said and not (home / ".cache").exists(), said)
++    with _mock.patch.dict(_os_mod.environ, _pq_env(home), clear=True):
++        fd = m.acquire("x", load=lambda: 0)
++        check("★對照★ 三個都沒設:會排、有鎖檔", fd is not None and (home / ".cache/lumos/push-queue.lock").is_file(), said)
++        _os_mod.close(fd)
++
++
++def t_runner_full_suite_queues():
++    """[S9] 執行器不帶條件跑整套會先排隊(切片與單一程序都是)、鎖在真的家目錄、子程序帶著已排過的標記;帶 -k 或沒有排隊程式時不排。
++    環境裡不設任何排隊變數來跑:標記若寫在測試檔最上層,整套永遠不排,這支會紅。"""
++    print("t_runner_full_suite_queues")
++    import shutil as _sh
++    _pq_need()
++    box, runner, marks = _fan_box()
++    home, ps = _pq_home("pq-runner"), []
++    (box / "skills" / "lumos-project-notes").mkdir(parents=True)
++    runner.write_text(runner.read_text(encoding="utf-8").replace(_FAN_EXTRA, _FAN_EXTRA + _PQ_EXTRA, 1), encoding="utf-8")
++    base = {k: v for k, v in _pq_env(home).items() if k not in ("LUMOS_TEST_SHARDS", "LUMOS_FANOUT_CHILD", "CLAUDECODE")}
++
++    def run(*args, **kw):
++        import subprocess as _sp
++        for f in marks.glob("held-*"):
++            f.unlink()
++        r = _sp.run([sys.executable, str(runner), *args], capture_output=True, text=True, timeout=300,
++                    env=dict(base, ZZFAN_DIR=str(marks), ZZFAN_MODE="", LUMOS_PUSH_QUEUE_WAIT="1", LUMOS_TEST_SHARDS="2", LUMOSEXPECTED_SKIP_MAX="99", **kw))
++        return r, sorted(f.read_text() for f in marks.glob("held-*"))
++    try:
++        import argparse as _ap
++        from unittest import mock as _mock
++        ns = lambda **kw: _ap.Namespace(**{**dict(keyword=None, suite=None, shard=None, list=False), **kw})   # noqa: E731
++        me = sys.modules[__name__]
++        with _mock.patch.dict(_os_mod.environ, _pq_env(home), clear=True), _mock.patch.object(me, "GRAPHCTL", str(box / "scripts" / "lumos")):
++            check("S9 沒有排隊程式(消費專案、沙盒):不排、不碰家目錄", _full_suite_queue(ns()) is None and not (home / ".cache").exists(), "")
++            _sh.copy(Path(__file__).resolve().parent / "push_queue.py", box / "scripts" / "push_queue.py")
++            for kw in ({"keyword": "x"}, {"suite": "docs"}, {"shard": "1/2"}, {"list": True}):
++                check(f"S9 帶篩選條件 {kw} 不排", _full_suite_queue(ns(**kw)) is None and not (home / ".cache").exists(), "")
++        a = _pq_start(home)
++        ps.append(a)
++        check("★前置★ 甲拿到鎖", _pq_line(a)[0] == "got", "")
++        r, held = run()
++        check("S9 切片跑整套:印在等誰,等到上限照常切片跑完", str(a.pid) in r.stderr and "照常跑" in r.stderr and "切成 2 片" in r.stdout and r.returncode == 0, (r.returncode, r.stdout[-300:], r.stderr[-500:]))
++        check("S9 子程序帶著已排過的標記、沒有再排一次", held == ["1"] and r.stderr.count("等到上限") == 1, (held, r.stderr[-300:]))
++        r, held = run("--serial")
++        check("S9 單一程序跑整套:在換假家目錄之前就排(看得到真家目錄那把鎖)", str(a.pid) in r.stderr and held == ["1"], (held, r.stderr[-500:]))
++    finally:
++        _pq_stop(*ps)
++        _sh.rmtree(box, ignore_errors=True)
++
++
++_PQ_EXTRA = '''
++
++
++def t_zzfan_held():
++    import os
++    (Path(os.environ["ZZFAN_DIR"]) / f"held-{os.getpid()}").write_text(os.environ.get("LUMOS_PUSH_QUEUE_HELD", "沒有"))
++    check("held", True, "")
++'''
++
++
++_PQH_LUMOS = '''#!/usr/bin/env python3
++# 假的主程式:握手回對的版本;算範圍與風險分級(關鍵字從那裡來)轉給真的;其他一律回 0、不印。掛鉤跑一次從幾十秒變幾秒
++import os, sys
++if sys.argv[1:2] in (["pitfalls"], ["push-range"]):
++    os.execv(sys.executable, [sys.executable, %r, *sys.argv[1:]])
++if sys.argv[1:2] == ["hook-api"]:
++    print("LUMOS-HOOK-API: %d")
++elif sys.argv[1:2] == ["python-path"]:
++    print(sys.executable)
++''' % (GRAPHCTL, _HOOK_API_PIN[0])
++
++
++def _pqh_harness(name, queue="link", lumos_src=_PQH_LUMOS):
++    """推送掛鉤排隊測試的場景:_ppfb_harness 的 repo 加上 scripts/push_queue.py(queue:link=真的那支、None=沒有、其他字串=檔案內容),
++    假執行器另外記下環境標記與鎖有沒有被握著。回 (d, home, start, g);start(行, **環境) 回跑著的掛鉤程序。"""
++    import subprocess as _sp
++    d, _push, g, _alog, _kg = _ppfb_harness(name, lumos_src=lumos_src)
++    home = _pq_home(name + "-home")
++    q = d / "scripts" / "push_queue.py"
++    if queue == "link":
++        q.symlink_to(Path(GRAPHCTL).resolve().parent / "push_queue.py")
++    elif queue is not None:
++        q.write_text(queue, encoding="utf-8")
++    log = d.parent / "runner-state.log"
++    (d / "scripts" / "test_lumos.py").write_text(
++        '# 假執行器:認得 "--shard"、"--suite" 與 "--graph"\n'
++        "import fcntl, os, sys, time\n"
++        "busy = 'nofile'\n"
++        f"p = {str(home / '.cache' / 'lumos' / 'push-queue.lock')!r}\n"
++        "if os.path.exists(p):\n"
++        "    with open(p, 'rb') as fh:\n"
++        "        try:\n            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB); busy = 'free'\n"
++        "        except BlockingIOError:\n            busy = 'busy'\n"
++        f"open({str(log)!r}, 'a').write(f\"{{os.getpid()}} {{os.environ.get('LUMOS_PUSH_QUEUE_HELD', 'none')}} {{busy}} {{' '.join(sys.argv[1:])}}\\n\")\n"
++        "if 'keys' in sys.argv:\n    print('關鍵字子集:選中 3 支(假的);略過 7 支')\n"
++        "time.sleep(float(os.environ.get('FAKE_SLEEP', '0')))\n", encoding="utf-8")
++    _sg_commit(d, "queue harness")   # 先提交,免得混進後面那次改動的範圍
++
++    def start(lines, **kw):
++        log.write_text("")
++        env = _pq_env(home, GIT_DIR=str(d / ".git"), **{"LUMOS_TEST_SHARDS": "1", "LUMOS_PUSH_QUEUE_WAIT": "2", **kw})
++        p = _sp.Popen(["bash", str(Path(GRAPHCTL).resolve().parent / "hooks" / "pre-push")], cwd=str(d), stdin=_sp.PIPE, stdout=_sp.PIPE, stderr=_sp.PIPE, text=True, env=env)
++        p.stdin.write("".join(" ".join(x) + "\n" for x in lines))
++        p.stdin.close()
++        p.stdin = None
++        return p
++    return d, home, start, g, log
++
++
++def _pqh_main(d, g):
++    b, h = _ppfb_change(d, g)
++    return [("refs/heads/main", h, "refs/heads/main", b)]
++
++
++def t_prepush_queue_before_gates():
++    """[S6] 推送先排隊再跑第一道閘:別人握著鎖時等到上限照常跑完測試;沒人握時整段推送握著鎖、結束就放。單片全套也只排一次(不會等自己)。"""
++    print("t_prepush_queue_before_gates")
++    _pq_need()
++    d, home, start, g, log = _pqh_harness("pqh-main")
++    lines, ps = _pqh_main(d, g), []
++    try:
++        a = _pq_start(home)
++        ps.append(a)
++        check("★前置★ 甲拿到鎖", _pq_line(a)[0] == "got", "")
++        p = start(lines)
++        _, err = p.communicate(timeout=170)
++        runs = [x.split()[1:3] for x in log.read_text().splitlines()]
++        check("S6 等到上限:照常跑完測試、放行,執行器帶著已排過的標記", p.returncode == 0 and runs == [["1", "busy"]] and "照常跑" in err, (p.returncode, runs, err[-600:]))
++        check("S6 先印在等誰,才跑測試", 0 <= err.find(f"在等 程序 {a.pid}") < err.find("推送前先跑全部測試"), err[:600])
++        _pq_stop(a)
++        p = start(lines)
++        _, err = p.communicate(timeout=170)
++        runs = [x.split()[1:3] for x in log.read_text().splitlines()]
++        check("S6 沒人在跑:測試期間鎖握著、執行器帶標記", p.returncode == 0 and runs == [["1", "busy"]], (p.returncode, runs, err[-600:]))
++        check("S6 掛鉤結束後鎖就放掉", _pq_free(home, 5), "")
++        check("S6 開跑時講背景時限", "7200000 毫秒" in err and "45 分鐘" in err, err[:300])
++    finally:
++        _pq_stop(*ps)
++
++
++def t_prepush_queue_released_when_hook_killed():
++    """[S7] 掛鉤被強制結束(收尾沒機會跑):握鎖的小程序自己發現掛鉤不在了,5 秒內放鎖。"""
++    print("t_prepush_queue_released_when_hook_killed")
++    import time as _tm
++    _pq_need()
++    d, home, start, g, log = _pqh_harness("pqh-kill")
++    p = start(_pqh_main(d, g), FAKE_SLEEP="60")
++    pids = []
++    try:
++        end = _tm.time() + 150
++        while _tm.time() < end and not log.read_text().strip() and p.poll() is None:
++            _tm.sleep(0.2)
++        pids = [int(x.split()[0]) for x in log.read_text().splitlines()]
++        check("★前置★ 測試跑到一半、鎖握著", pids and not _pq_free(home), log.read_text())
++        p.kill()
++        check("S7 強制結束掛鉤後 5 秒內鎖放掉", _pq_free(home, 5), "")
++    finally:
++        _fan_reap(pids)
++        _pq_stop(p)
++    # 還在排隊時掛鉤就死了:小程序不准繼續排下去(不然它會等到上限、一直印字,還可能搶到鎖)
++    a = _pq_start(home)
++    q = start(_pqh_main(d, g), LUMOS_PUSH_QUEUE_WAIT="600")
++    try:
++        check("★前置★ 甲拿到鎖", _pq_line(a)[0] == "got", "")
++        for line in q.stderr:
++            if "在等 程序" in line:
++                break
++        q.kill()
++        t0 = _tm.time()
++        q.stderr.read()      # 小程序還活著就會一直握著這條輸出,讀不到結尾
++        check("S7 排隊途中掛鉤被強制結束:小程序跟著結束", _tm.time() - t0 < 10, _tm.time() - t0)
++    finally:
++        _pq_stop(a)
++        q.stdout.close()
++        q.wait()
++
++
++def t_prepush_queue_scope():
++    """[S8] 不是工具鏈本體:一個排隊的字都不印、不碰家目錄;是本體但分支上沒有那支檔:印一行、照常往下跑。"""
++    print("t_prepush_queue_scope")
++    import shutil as _sh
++    _pq_need()
++    d, home, start, g, log = _pqh_harness("pqh-scope", queue=None)
++    lines = _pqh_main(d, g)
++    p = start(lines)
++    _out, err = p.communicate(timeout=170)
++    check("S8 分支上沒有那支檔:印一行、照常跑完測試", p.returncode == 0 and "這個分支沒有排隊功能" in err and len(log.read_text().splitlines()) == 1, (p.returncode, err[-600:]))
++    _sh.rmtree(d / "skills")
++    p = start(lines)
++    _out, err = p.communicate(timeout=170)
++    check("S8 不是本體:不印任何排隊字樣、家目錄沒有鎖檔", p.returncode == 0 and "排隊" not in err and "7200000" not in err and not (home / ".cache" / "lumos" / "push-queue.lock").exists(), (p.returncode, err[:600]))
++
++
++def t_prepush_queue_helper_broken():
++    """[S17] 分支上的排隊程式壞了(語法錯、不認得參數):掛鉤講出原因、照常跑完測試,不會一直等也不會擋推送。"""
++    print("t_prepush_queue_helper_broken")
++    _pq_need()
++    d, _home, start, g, log = _pqh_harness("pqh-broken", queue="def broken(:\n")
++    lines = _pqh_main(d, g)
++    for name, body in (("語法錯", None), ("不認得參數", "import sys\nsys.exit(2)\n")):
++        if body:
++            (d / "scripts" / "push_queue.py").write_text(body, encoding="utf-8")
++        p = start(lines)
++        _out, err = p.communicate(timeout=170)
++        check(f"S17 {name}:印原因、照常跑完、放行", p.returncode == 0 and "沒回報就結束了" in err and "照常跑" in err and len(log.read_text().splitlines()) == 1, (p.returncode, err[-600:]))
++
++
++def t_prepush_guard_file_still_runs_keys():
++    """[S12][S15] 功能分支同時帶守衛檔與程式檔:跑關鍵字子集,並把選中與略過那一行印給人看。"""
++    print("t_prepush_guard_file_still_runs_keys")
++    _need_src("scripts/hooks/pre-push")
++    d, _home, start, g, log = _pqh_harness("pqh-keys", queue=None)
++    base = g("rev-parse", "HEAD")
++    (d / "app" / "main.py").write_text("def foo():\n    return 2\n")
++    (d / "governance" / "code-loop").mkdir(parents=True, exist_ok=True)
++    (d / "governance" / "code-loop" / "x.json").write_text("{}\n")
++    _sg_commit(d, "foo + guard")
++    p = start([("refs/heads/feat", g("rev-parse", "HEAD"), "refs/heads/feat", base)])
++    _out, err = p.communicate(timeout=170)
++    ks = [x for x in log.read_text().splitlines() if "--suite keys" in x]
++    check("S12 有關鍵字子集那一趟,關鍵字含 foo", p.returncode == 0 and len(ks) == 1 and "foo" in ks[0], (p.returncode, log.read_text(), err[-500:]))
++    check("S15 印出選中與略過那一行", err.count("關鍵字子集:選中 3 支(假的);略過 7 支") == 1, err[-600:])
++
++
++def t_prepush_reports_key_selection():
++    """[S15] 功能分支只改守衛檔、抽不出關鍵字:明講沒有跑任何跟這次改動有關的測試。"""
++    print("t_prepush_reports_key_selection")
++    _need_src("scripts/hooks/pre-push")
++    d, _home, start, g, log = _pqh_harness("pqh-nokeys", queue=None)
++    base = g("rev-parse", "HEAD")
++    (d / "governance" / "code-loop").mkdir(parents=True, exist_ok=True)
++    (d / "governance" / "code-loop" / "x.json").write_text("{}\n")
++    _sg_commit(d, "guard only")
++    p = start([("refs/heads/feat", g("rev-parse", "HEAD"), "refs/heads/feat", base)])
++    _out, err = p.communicate(timeout=170)
++    check("S15 沒有關鍵字那一趟,而且講明沒有跑任何相關測試", p.returncode == 0 and "--suite keys" not in log.read_text() and "沒有跑任何跟這次改動有關的測試" in err, (p.returncode, log.read_text(), err[-600:]))
++
++
++def _pq_fake_tests(src):
++    """把一段原始碼寫成模組載入,回裡面的 t_ 函式(要讀得到原始碼,所以得真的寫檔)。"""
++    import importlib.util
++    f = Path(tempfile.mkdtemp(prefix="gctl-pqsel-")) / "faketests.py"
++    f.write_text(src, encoding="utf-8")
++    spec = importlib.util.spec_from_file_location("faketests_" + f.parent.name.replace("-", "_"), f)
++    mod = importlib.util.module_from_spec(spec)
++    sys.modules[spec.name] = mod
++    spec.loader.exec_module(mod)
++    return [v for k, v in sorted(vars(mod).items()) if k.startswith("t_")]
++
++
++def t_keys_select_order_and_budget():
++    """[S13] 關鍵字子集的順序與時間上限:改到的測試本身最先;放不下的跳過續試;最前面那支一定收;沒登錄的用中位數;略過的講得出來。"""
++    print("t_keys_select_order_and_budget")
++    body = "".join(f"def t_{n}():\n    {b}\n\n\n" for n, b in (
++        ("own", "pass"), ("rare", "zz_rare = zz_common = 1"), ("common_a", "zz_common = 1"), ("common_b", "zz_common = 1"),
++        ("quick", "zz_common = 1"), ("other", "pass"), ("o2", "pass"), ("o3", "pass"), ("o4", "pass"), ("o5", "pass"), ("o6", "pass"), ("o7", "pass"), ("o8", "pass")))
++    ts = _pq_fake_tests(body)
++    keys = ["t_own", "zz_rare", "zz_common"]
++
++    def pick(table, ks=keys, cap=0.9):
++        got, info = _keys_suite_select(ts, ks, cap=cap, table=table)
++        return {t.__name__ for t in got}, info
++    full = dict.fromkeys([t.__name__ for t in ts], 1.0)
++    got, info = pick(full)
++    check("S13 沒超過上限:全選、沒有略過", got == {"t_own", "t_rare", "t_common_a", "t_common_b", "t_quick"} and info["skipped"] == [], (got, info))
++    got, info = pick(dict(full, t_own=600.0, t_rare=600.0, t_common_a=600.0, t_common_b=600.0, t_quick=0.01))
++    check("S13 改到的測試先、幾乎不花時間的先、再來是名字最少見的;不超過 1200 秒", got == {"t_own", "t_quick"}, (got, info))
++    check("S13 上限是硬的:0.05+600+600 超過,所以 rare 放不下,列在略過", info["secs"] <= 1200 and "t_rare" in info["skipped"] and info["skipped_secs"] == 1800, info)
++    got, info = pick(dict(full, t_own=500.0, t_rare=600.0, t_common_a=600.0, t_common_b=50.0))
++    check("S13 放不下的跳過、後面塞得下的照收", got == {"t_own", "t_rare", "t_common_b", "t_quick"} and info["skipped"] == ["t_common_a"], (got, info))
++    got, info = pick(dict(full, t_own=1300.0))
++    check("S13 排最前面那支超過上限也收,其他就不收", got == {"t_own"} and len(info["skipped"]) == 4, (got, info))
++    got, info = pick({k: 700.0 for k in full if k != "t_rare"})
++    check("S13 沒登錄的測試用中位數估,不當 0 秒", info["secs"] == 700.0 and "t_rare" in info["skipped"], (got, info))
++    got, info = pick(None)
++    check("S13 整份表不在:每支 12 秒估", info["secs"] == 60.0 and len(got) == 5, (got, info))
++    _g, info = pick(full, cap=0.2)
++    check("S13 太泛的關鍵字照舊丟掉", info["dropped"] == ["zz_common"], info)
++    line = _keys_suite_line(pick(dict(full, t_own=1300.0))[1])
++    check("S13 講得出選幾支、估幾分、略過幾支、舉例", all(x in line for x in ("關鍵字子集:選中 1 支", "估 21.7 分", "略過 4 支", "例:")), line)
++
++
++def t_keys_select_source_guards():
++    """[S14] 改到主程式時,直接讀主程式原文的守衛會被挑中(它們不提函式名);那一類有自己的配額,不會吃光其他測試的時間。"""
++    print("t_keys_select_source_guards")
++    rd = "Path(GRAPH" + "CTL).read_text(encoding='utf-8')"   # 拆開寫:連著寫的話這支測試自己也會被當成讀原文的守衛
++    ts = _pq_fake_tests("".join(f"def t_g{i}():\n    return {rd}\n\n\n" for i in (1, 2, 3)) + "def t_m():\n    zz_name = 1\n\n\n"
++                        + "".join(f"def t_x{i}():\n    pass\n\n\n" for i in range(6)))
++    table = {**dict.fromkeys([t.__name__ for t in ts], 1.0), "t_g1": 600.0, "t_g2": 600.0, "t_g3": 600.0, "t_m": 300.0}
++    got, info = _keys_suite_select(ts, ["lumos", "zz_name"], table=table)
++    check("S14 改到主程式:讀原文的守衛最多用 900 秒,提到名字的那支照樣選中", {t.__name__ for t in got} == {"t_g1", "t_m"} and info["source"] == 1, (info, got))
++    got, _i = _keys_suite_select(ts, ["zz_name"], table=table)
++    check("★對照★ 沒改到主程式:不挑讀原文的守衛", {t.__name__ for t in got} == {"t_m"}, got)
++    tests = [v for k, v in sorted(globals().items()) if k.startswith("t_")]
++    got, _i = _keys_suite_select(tests, ["lumos"], table=_load_durations_table()[0])
++    names = {t.__name__ for t in got}
++    check("S14 真的測試檔:雲端紅過的「git 呼叫要容錯」守衛被挑中(它讀主程式原文、不提函式名)", "t_every_text_mode_git_call_tolerates_undecodable_output" in names, len(names))
++
++
++def t_push_queue_docs():
++    """[S16] 收尾章與「代碼審與推送」子檔都寫了背景推送的時限、會排隊、等到上限照常跑;「自動跑的」子檔提到排隊。"""
++    print("t_push_queue_docs")
++    _need_src("skills/lumos-code-loop/finish.md")
++    root = Path(GRAPHCTL).resolve().parent.parent / "skills"
++    for rel in ("lumos-code-loop/finish.md", "lumos-project-notes/commands/06-代碼審與推送.md"):
++        t = (root / rel).read_text(encoding="utf-8")
++        check(f"S16 {rel}:時限 7200000 毫秒、排隊、等到上限照常跑", all(x in t for x in ("7200000", "排隊", "照常跑完")), rel)
++    check("S16 「自動跑的」子檔提到推送會先排隊", "排隊" in (root / "lumos-project-notes/commands/08-自動跑的.md").read_text(encoding="utf-8"), "")
++
++
+ def t_tq_guard_skips_rulepack_samples():
+     """規則包教材樣本(configs/ast-grep/<包>/samples/ 底下的 .kt)故意寫沒斷言的測試當壞例,測試防竄改比對不當產品測試;
+     同樣內容放在一般測試路徑照列 tq/no-assertion(2026-11-05 推送閘把樣本報成 19 條,Issues/Kotlin規則包代碼審放行的小問題 第 7 項)。"""
+     smp = "configs/ast-grep/kotlin-android/samples/bad/kt-x/src/test/kotlin/XTest.kt"
+     bad = "    @Test\n    fun bad() { vm.load() }\n"
+     root, base, commit = _tqg_repo({smp: _tqg_kt(), _TQG_T: _tqg_kt()})
+     h = commit({smp: _tqg_kt(bad), _TQG_T: _tqg_kt(bad)})
+     rules = _tqg_rules(root, base, h)
+     check("規則包樣本裡沒斷言的測試不列", not any(f == smp for _r, f in rules), str(rules))
+     check("★對照★ 一般測試路徑照列 tq/no-assertion", ("tq/no-assertion", _TQG_T) in rules, str(rules))
+diff --git a/skills/lumos-code-loop/finish.md b/skills/lumos-code-loop/finish.md
+index 271735126..082bccff0 100644
+--- a/skills/lumos-code-loop/finish.md
++++ b/skills/lumos-code-loop/finish.md
+@@ -15,14 +15,15 @@
+ 過期規則不放寬:第 2 步之後(含第 3 步解衝突、第 5 步折入)又改了非簿記檔,回第 2 步往下走(回頭重讀照範圍自己算有沒有要對照或要處理的,沒有就直接過;做過的第 4–6 步一定要重來);只要再壓提交、沒改檔,回第 3 步;過期訊息會點名是哪幾支非簿記檔害的([[Projects/代碼審收尾順序_計劃]])。
+ 
+ **合回主線再推**(功能分支合進 main 之後推 main,或把主線合進功能分支再推):先讀同資料夾的 [`merge-back.md`](merge-back.md)——推送前算哪一段、怎麼沿用原分支的情境題盲判、本機跟推送算出的範圍哪裡不同都在那裡。合主線會帶進非簿記檔,表態與留痕必定失效:照這一節的順序重表態、重跑 `code-loop pass`。
+ 
+ ## 過了留痕
+ 8. **過了留痕**:
+    - 先 `lumos impact --diff <範圍> --sync-check` 確認波及的圖譜筆記都同步了(強制,不可跳)。
+    - 凍結判定在留痕之前:程式、筆記、卷證、帳本放進同一個功能提交之後,`lumos loop replay <編號> --freeze --spec <凍結 patch> --repo <根>` 凍結判定,產出的 verdict 併進同一個功能提交(還沒推可以改寫那個提交)——凍結記的是檔案內容指紋不是提交編號,併進去不影響回放。
+    - 再 `lumos code-loop pass --loop <編號> --note "<審了什麼、幾席、幾條折入>"`(專案有審查帳就必帶編號;這段改動判 high 時迴圈要是 `--tier high` 開的,別的等級開的迴圈、沒有審查帳的工作目錄都記不了通過,照訊息用新編號開 high 迴圈或走 `skip`(不審也要先表態,做法見 `freeze.md`);工具先跑新增告警與表態兩道、不乾淨就不留痕;宣告了選擇點支援語言(Kotlin、C#)測試平台的專案再做一次選擇點預判(不跑測試,跟推送前同一份判定):缺紀錄就先照它印的指令跑 `lumos choice-kill`(可放背景,紀錄不用先提交)再 pass,存活要先處置、放行檔與計劃與補的測試要先提交;再驗凍結判定存在、過了、帳沒再變,人裁接受風險的迴圈也放行;沒過回 rc2,照訊息處理);決定不審:`lumos code-loop skip --note "<為什麼>"`(合法,但會被統計)。
+    - 留痕之後只准提交帳本,訊息固定 `chore(lumos): 記錄代碼審通過`,然後推。風險高計劃的預期值表簽核(`lumos signoff <計劃> --expected`)事件也寫在治理帳,留痕之後才簽的就跟這個帳本提交一起帶上;推送前規格閘沒看到對得上整張表指紋的簽核會擋。
++   - 推送用背景跑時,時限給 7200000 毫秒(120 分鐘),不要少於 45 分鐘:工具鏈本 repo 會先排隊(同一台機器有別的推送或整套測試在跑),最多等 50 分鐘,等到上限照常跑完全部檢查,不是略過。時限給短了會被砍,整次重來。
+    - 然後 `lumos ci-wait`:**rc0 不等於綠**(timeout / no-run / unavailable / undetermined 都不算過),紅燈當輪修,修兩次仍紅開 Issue 攤人,收尾報告不得對紅燈悶不吭聲。
+ 
+ ## 推完之後才發現缺陷
+ 推完之後若下游(實作/CI/prod/使用者)發現可歸因到某次已放行審查的缺陷:`lumos loop escape <編號> --stage <站> --severity <s> --desc <一句> --sha <提交>`(佐證必附:`--sha <提交>` 或 `--defect-ref <Issue/報告>`,真的沒有就 `--missing-defect-ref "<為什麼沒有>"`;記錯了用 `lumos loop escape --withdraw <token> --reason "<理由>" --withdrawn-by <誰>` 撤回(追加一筆、統計不算、清單標已撤回);各類別放行後漏了多少看 `lumos loop escape-stats`。)(逃逸帳=審查系統的漏網紀錄,append-only 不進閘;`lumos gov --stats`「審查有沒有用」段印累計筆數與最重等級)。
+diff --git a/skills/lumos-project-notes/commands/06-代碼審與推送.md b/skills/lumos-project-notes/commands/06-代碼審與推送.md
+index 4df98bb04..5c4881991 100644
+--- a/skills/lumos-project-notes/commands/06-代碼審與推送.md
++++ b/skills/lumos-project-notes/commands/06-代碼審與推送.md
+@@ -78,20 +78,27 @@
+ 7. 只提交帳本——帳本與卷證是簿記檔,不讓前面重來
+ 8. 推送
+ 第 2 步之後(含第 3 步解衝突、第 5 步折入)又改了非簿記檔,回第 2 步往下走(回頭重讀照範圍自己算有沒有要對照或要處理的,沒有就直接過;做過的第 4–6 步一定要重來);只要再壓提交、沒改檔,回第 3 步,過期訊息點名是哪幾支檔害的;過期規則本身不放寬([[Projects/代碼審收尾順序_計劃]])。
+ 
+ **合回主線再推**(功能分支合進 main 之後推 main,或把主線合進功能分支再推):推送前會擋的範圍、本機不帶範圍的 `code-loop check` 與 `code-loop blind-judge --template` 都用同一支起點算法(推送前掛鉤問 `lumos push-range`;本機 check 與盲判樣板在 lumos 裡直接叫同一支,遠端舊值改用本機的遠端舊值 `<分支>@{push}`、主線候選多加本機 main/master,所以手跑 `lumos push-range` 不一定重現本機的範圍):合過主線就從跟主線的分岔點算,主線帶進來的別人改動不算這次的;一般增量推送照舊從遠端舊值算;遠端舊值本機找不到(force-push 後沒 fetch)照舊從空樹算。推 main 而遠端還沒有這個分支時範圍從空樹算、認不了合進來那一側,在 main 上用 `lumos pitfalls --diff <範圍> --dispositions-template --carry --branch <原分支>` 帶表態——情境題那一項會寫 `carried_from: <原分支>`,main 某一格(段身分、列)沒有第一盲判時,逐格沿用原分支同一段身分那格的票;main 已有第一盲判的格照用 main 自己的。main 對原分支的第一盲判寫的仲裁照收、帳上記它判的是哪個分支的第一盲判,只配同來源(段材料改了一字就不沿用)。合主線會帶進非簿記檔,表態與留痕必定失效:照上面的順序重表態、重跑 `code-loop pass`。本機跟推送算出的範圍有兩種不同:本機主線有還沒推的提交時本機 check 比推送窄(推送前掛鉤照算,不會漏擋);功能分支推過之後本機 check 只看還沒推的提交——想看整條分支對主線的風險,帶 `--diff <分岔點>..HEAD`。一個遠端都沒有、預設起點會算成空樹時(含只在本機的 main),本機不帶範圍的 check 不判(放行、記一筆 fail-open,原因句講怎麼帶 `--diff`);盲判樣板印同一句、沒有段,盲判寫入與 `situation-rule` 要帶 `--diff`,`code-loop pass` 的兩道不判、照記通過。第一次推送時推送閘照舊從空樹整段判;有遠端(遠端還沒有主線)時本機照舊從空樹算。
+ 
+ ## 派審查員
+ 派工詞、席位編制與鏡頭見 `lumos-code-loop/dispatch.md` 與上表「派審查員時」那幾列;先看這一條:
+ - 會談開在別的 repo 時:派工鏡頭在會談的專案目錄算範圍,範圍在那裡算不出來就只附一行 `LUMOS-LENS:` 說明、不附節點——照那行說明從開在目標 repo 的會談派席,或在目標 repo 手跑 `lumos impact --diff <base>..<head 完整提交編號>` 把固定席貼進派工詞。
+ 
++## 背景推送與排隊
++
++- 用背景工具跑 `git push` 時,時限給 7200000 毫秒(120 分鐘),不要少於 45 分鐘;給短了會被砍,整次重來。
++- 工具鏈本 repo 的推送與不帶條件的整套測試共用一把鎖,一次只跑一份;機器太忙(一分鐘負載超過核心數 3 倍)會再等最多 5 分鐘。等的時候每分鐘印一次在等誰、等了多久。
++- 最多等 50 分鐘,等到上限照常跑完全部檢查,不略過也不擋。不想等:`LUMOS_PUSH_QUEUE_WAIT=0 git push`(只收 0 到 3600 秒)。
++- 帶 `-k`、`--suite` 的測試、雲端、消費專案都不排。由來見 [[Systems/推送排隊]]。
++
+ ## 筆記內容審:新寫的筆記是不是程式碼推得出來(推送前)
+ 
+ 白話:推之前,把這段範圍裡新寫、而且還留著的筆記行一行一行交給一位判定者,問它「這句只看程式碼就能確認嗎」。判成推得出來(CODE)或一半一半(MIXED)的要刪、改,或申訴;判成脈絡(CONTEXT)的才算過。計劃收尾(status 改成 done 或 superseded)那次,整篇再判一次。只防疏忽,不防存心繞過。設計與取捨:[[Projects/筆記內容審_計劃]]。
+ 
+ **★目前還沒接進推送前掛鉤與 CI★**:要等兩家編排者的校準都達標才接。在那之前可以手動跑,結果不會擋推送。
+ 
+ 一串做完的順序:
+ 1. **出清單**(判定者跟你同一家,模型工具寫死:claude → opus;codex → 工具裡 Codex 審查席用的那個):
+    ```
+    lumos note-audit prepare --diff <起點>..<終點> --orchestrator claude|codex
+diff --git a/skills/lumos-project-notes/commands/08-自動跑的.md b/skills/lumos-project-notes/commands/08-自動跑的.md
+index e5ea6c1ec..85c520b3e 100644
+--- a/skills/lumos-project-notes/commands/08-自動跑的.md
++++ b/skills/lumos-project-notes/commands/08-自動跑的.md
+@@ -1,15 +1,15 @@
+ # 08 自動跑的(hook 會替你呼叫,不用手敲;但要看得懂它印什麼)
+ 
+ | 時機 | 自動跑什麼 | 擋不擋 |
+ |---|---|---|
+ | `git commit` 前(pre-commit) | 污染檢查、`lumos lint` 逐篇、`lumos home check --staged`(每支檔有家;「該動哪篇」的點名也在這裡照家算)、`lumos note-shape --staged`(筆記形狀擋;另印否定現況句提醒,不擋)、「改 code 沒動圖譜」檢查、`lumos cochange check`、`lumos delguard` | 前五項擋;後兩項(`cochange`、`delguard`)提醒 |
+ | `git commit` 後(post-commit) | 記 bypass 帳(用 --no-verify 繞過也會留痕) | 不擋 |
+-| `git push` 前(pre-push) | 一開始先 `lumos hook-api` 握手(lumos 不夠新或跑不起來整次擋下)、`lumos anchor verify`、測試(工具鏈本 repo:推 main 跑全套;推功能分支只跑文件子集加關鍵字子集,全套交 PR 的 CI——Projects/推送只跑受影響測試_計劃)、`lumos home check --diff`(每支檔有家,這次要推的範圍整段查一次)、`lumos note-shape --diff`(筆記形狀擋,同一段範圍)、`lumos code-loop check`(每個分支 ref 無條件叫;新分支首推時它與分級、雙向門放行、波及計算、給 doctor 的觸及清單改用 `lumos push-range` 算的跟主線分岔點當起點,算不出來照舊從空樹;合約測試紅 / 效能檢核題沒表態 / 新增告警 / 高風險沒審查留痕 / 資安護欄的證據不合格 / 有 e2e 段時 Android 端到端驗收沒過或沒紀錄,六道判定各自擋;安全證據那一道排在最前、不看 tier,沒登記資安護欄的專案輸出不變;推 tag 等非分支 ref 時只跑安全證據那一道 `code-loop check --security-only`,任何非 0 都擋)、`lumos drift check --diff <遠端舊值>..<頂端> --push-remote <遠端> --pushed-ref <ref>`(存量漂移檢查,分支與 tag 都查;同一次也跑舊句檢查 m1:這次消失的程式名稱筆記還在講的句子,開關另一個 `drift_check.old_sentence`,有改到程式檔就一定印一行結論、記一筆帳;起點由工具算:所有主線候選(遠端 HEAD、main/master 的 upstream、遠端 main/master,跳過就是這次推的那條)一起取離頂端最近的分岔點,跟遠端舊值取比較新的;兩個參數要一起給)、`lumos note-audit reread-check --gate`(回頭重讀守檔筆記:這次改到的程式檔的家、而且這次也改過的筆記,還沒對照過這一版程式的,或判定點出的規則類條目還在又沒表態的;怎麼做見 `commands/06-代碼審與推送.md`〈推送前回頭重讀守檔筆記〉)、`lumos doctor --ci --capped`(結束碼照 --ci,每段只列前幾條;CI 照舊 `--ci` 全列) | 全擋;★reread-check★:`note_reread.gate` 沒寫就是 block 擋(2026-10-09 起,只有掛鉤帶 `--gate` 才擋),設 warn 只印、設 off 不跑;判不了在 block 時也擋;單次略過 `LUMOS_SKIP_REREAD_CHECK=1`(留帳);★drift check 例外★:c1 到 c5 與回頭條件沒寫設定就擋(2026-09-30 起預設 block),`.lumos/config.json` 的 `drift_check.gate` 設 warn 只印、設 off 關掉;舊句檢查另一個開關 `drift_check.old_sentence`,沒寫就照 gate(預設擋;gate 設 warn 只印、設 off 不跑),明寫 block/warn/off 照原義、不受 gate 影響;單次略過 `LUMOS_SKIP_DRIFT_CHECK=1`(兩種一起略過、留帳);舊句檢查擋下時,沒明寫 `old_sentence` 的專案把 gate 設 warn 就只印(會連 c1 到 c5 一起),明寫了 `old_sentence=block` 的要改 `drift_check.old_sentence`;舊句檢查自己出錯(內部例外、時間到、git 讀不出)算判不了:old_sentence=warn 講一句、回 0 放行,block 回 1 擋;其他工具沒跑成(錯誤、git 太慢)講一句就放行(被 Ctrl-C 等訊號中斷、回傳碼 128 以上則停下,其他閘也一樣) |
++| `git push` 前(pre-push) | 一開始先 `lumos hook-api` 握手(lumos 不夠新或跑不起來整次擋下)、工具鏈本 repo 再跟同一台機器的其他推送與整套測試排隊(做法見 `commands/06-代碼審與推送.md`〈背景推送與排隊〉)、`lumos anchor verify`、測試(工具鏈本 repo:推 main 跑全套;推功能分支只跑文件子集加關鍵字子集,全套交 PR 的 CI——Projects/推送只跑受影響測試_計劃)、`lumos home check --diff`(每支檔有家,這次要推的範圍整段查一次)、`lumos note-shape --diff`(筆記形狀擋,同一段範圍)、`lumos code-loop check`(每個分支 ref 無條件叫;新分支首推時它與分級、雙向門放行、波及計算、給 doctor 的觸及清單改用 `lumos push-range` 算的跟主線分岔點當起點,算不出來照舊從空樹;合約測試紅 / 效能檢核題沒表態 / 新增告警 / 高風險沒審查留痕 / 資安護欄的證據不合格 / 有 e2e 段時 Android 端到端驗收沒過或沒紀錄,六道判定各自擋;安全證據那一道排在最前、不看 tier,沒登記資安護欄的專案輸出不變;推 tag 等非分支 ref 時只跑安全證據那一道 `code-loop check --security-only`,任何非 0 都擋)、`lumos drift check --diff <遠端舊值>..<頂端> --push-remote <遠端> --pushed-ref <ref>`(存量漂移檢查,分支與 tag 都查;同一次也跑舊句檢查 m1:這次消失的程式名稱筆記還在講的句子,開關另一個 `drift_check.old_sentence`,有改到程式檔就一定印一行結論、記一筆帳;起點由工具算:所有主線候選(遠端 HEAD、main/master 的 upstream、遠端 main/master,跳過就是這次推的那條)一起取離頂端最近的分岔點,跟遠端舊值取比較新的;兩個參數要一起給)、`lumos note-audit reread-check --gate`(回頭重讀守檔筆記:這次改到的程式檔的家、而且這次也改過的筆記,還沒對照過這一版程式的,或判定點出的規則類條目還在又沒表態的;怎麼做見 `commands/06-代碼審與推送.md`〈推送前回頭重讀守檔筆記〉)、`lumos doctor --ci --capped`(結束碼照 --ci,每段只列前幾條;CI 照舊 `--ci` 全列) | 全擋;★reread-check★:`note_reread.gate` 沒寫就是 block 擋(2026-10-09 起,只有掛鉤帶 `--gate` 才擋),設 warn 只印、設 off 不跑;判不了在 block 時也擋;單次略過 `LUMOS_SKIP_REREAD_CHECK=1`(留帳);★drift check 例外★:c1 到 c5 與回頭條件沒寫設定就擋(2026-09-30 起預設 block),`.lumos/config.json` 的 `drift_check.gate` 設 warn 只印、設 off 關掉;舊句檢查另一個開關 `drift_check.old_sentence`,沒寫就照 gate(預設擋;gate 設 warn 只印、設 off 不跑),明寫 block/warn/off 照原義、不受 gate 影響;單次略過 `LUMOS_SKIP_DRIFT_CHECK=1`(兩種一起略過、留帳);舊句檢查擋下時,沒明寫 `old_sentence` 的專案把 gate 設 warn 就只印(會連 c1 到 c5 一起),明寫了 `old_sentence=block` 的要改 `drift_check.old_sentence`;舊句檢查自己出錯(內部例外、時間到、git 讀不出)算判不了:old_sentence=warn 講一句、回 0 放行,block 回 1 擋;其他工具沒跑成(錯誤、git 太慢)講一句就放行(被 Ctrl-C 等訊號中斷、回傳碼 128 以上則停下,其他閘也一樣) |
+ | `git push` 前(pre-push,低風險那一路) | 同一次 `code-loop check` 帶 `--bound-tests-advisory`:這次改動碰到的硬合約綁的測試紅了只印 | ★合約測試只提醒不擋★(人裁 2026-09-07);表態閘照擋(不看 tier,2026-09-09) |
+ | CI(push 後) | 同 pre-push + `lumos code-loop check`(含安全證據那一道)、tag 推送另跑 `lumos code-loop check --security-only`(工具鏈 CI 的 security_tag 工作;tag 只跑這一個)、`lumos drift check`(補查 --no-verify 繞過的;drift 那步先照預設分支補 origin/HEAD(actions/checkout 不建),再交 before..sha 加 `--push-remote origin --pushed-ref "$GITHUB_REF"`,起點跟推送前同一支算) | 紅燈(reread-check 那步不帶 `--gate`,恆不紅、只提醒;drift check 沒寫設定就是 block;設了 warn 不紅;工具出錯照紅,但舊句檢查自己出錯時照它的開關:old_sentence=warn 不紅、block 紅) |
+ | Claude 要 Edit/Write 前(impact hook) | `lumos impact --file <檔>` 的結果注入 | 只提醒;邊界仍要自己查 |
+ | 回合結束(check-graph-sync,Stop hook) | 提醒「改了 code 還沒動圖譜」 | 兩家同 session 擋一次續做(`LUMOS_STOP_BLOCK_OFF=1` 關;2026-09-05 起 Claude 也擋) |
+ | 每天 09:30(autonomous-loop) | 自動選題 → 設計審查 → 備 pending 等人放行(由下一列的 daily-governance 叫起;派工那段目前預設暫停,`LUMOS_AUTOLOOP_OFF=0` 才跑,週期觀測照跑) | — |
+ | 每天 09:30(launchd daily-governance) | 治理日報、lint-watch 版本掃、doctor --ci、testmap 重建、每週回放與探針抽查;★自主迭代 loop 的派工 2026-09-05 起暫停(LUMOS_AUTOLOOP_OFF 預設 1)★ | 全 fail-open;腳本已包成 main() 免邊跑邊改讀到半行 |
+ 
+ 看到「擋下:」就是上面某一道擋了,訊息第一句講發生什麼、最後一行給該敲的指令。

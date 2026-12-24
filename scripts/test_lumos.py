@@ -55,28 +55,103 @@ def _helper_sources_in(src):
     return out
 
 
-def _keys_suite_select(tests, keys, cap=0.3):
-    """挑出原始碼裡整字提到任何一個關鍵字(改到的頂層函式名/子命令名/檔名)的測試。
-    一個關鍵字選中超過 cap 的測試就當它太泛、整個丟掉(併發席 r1:改到 check 這種名字會選中全部,單行程跑比全套分片還慢);
-    回 (選中的測試, 丟掉的關鍵字)。"""
+_KEYS_BUDGET = 1200          # 關鍵字子集的時間上限(耗時表累計秒數):雲端真紅過的六支守衛(七次推送)都挑得到的最小值,切 4 片約 5 分鐘
+_KEYS_SOURCE_BUDGET = 900    # 其中「讀原文的守衛」那一類最多用這麼多,留 5 分鐘給提到改到名字的測試
+_KEYS_QUICK = 0.2            # 幾乎不花時間的測試在第三類裡先收:不然 0.01 秒的守衛會被擠到預算外(重放時真的漏過一支雲端紅過的)
+_KEYS_NO_TABLE_SECS = 12.0   # 整份耗時表不在時每支估幾秒(2026-12-23 全表平均 11.9)
+# 直接把主程式整份讀進來掃的守衛:不會提到改到的函式名,靠名字挑不到(雲端紅過六支裡有這種),改到主程式時另外成一類
+_KEYS_SOURCE_PATH = r"(?:GRAPHCTL|(?:\"scripts\"|\.parent) / \"lumos\")\)*(?:\.resolve\(\))?\)*"   # 主程式的路徑在測試裡的寫法(Path(GRAPHCTL)、root / "scripts" / "lumos"…)
+_KEYS_SELF_PATH = r"(?:__file__|/ \"test_lumos\.py\")\)*(?:\.resolve\(\))?\)*"   # 測試總檔自己的路徑;掃總檔原文的守衛同樣不提改到的名字
+_KEYS_SOURCE_READ = r"\.read_(?:text|bytes)\("
+
+
+def _reads_main_source(src):
+    """這支測試是不是把主程式整份讀進來掃。假環境裡的 scripts/lumos 光看原始碼分不出來,照算(多挑,不會少挑)。
+    直接讀的認寬一點(任何 / "lumos"):守衛的根變數各自取名;存成變數的要認得出是 scripts 底下那支,不然瘦身版的重測試也會進來。"""
+    return _reads_whole_file(src, rf"(?:{_KEYS_SOURCE_PATH}|/ \"lumos\"\)*(?:\.resolve\(\))?\)*)", _KEYS_SOURCE_PATH)
+
+
+def _reads_whole_file(src, at, saved):
+    """原始碼裡有沒有整份讀某一支檔:直接讀(路徑寫法 at),或先存成變數再讀(寫法 saved,看讀之前最近一次指定)。只是執行它、讀別的檔的不算。"""
+    import re as _re
+    if _re.search(rf"{at}{_KEYS_SOURCE_READ}|(?<![A-Za-z_])open\({at}(?!\w)", src):
+        return True
+    for m in _re.finditer(rf"\b(\w+)(?:{_KEYS_SOURCE_READ})|(?<![A-Za-z_])open\((\w+)\b", src):
+        put = _re.findall(rf"\b{m.group(1) or m.group(2)} = ([^\n]*)", src[:m.start()])
+        if put and _re.search(saved + r"[ \t]*(?:#.*)?$", put[-1]):
+            return True
+    return False
+
+
+def _keys_suite_select(tests, keys, cap=0.3, table=None):
+    """挑出跟這次改動有關的測試(keys:改到的頂層函式名/子命令名/檔名/資料夾名),排順序、設時間上限。回 (選中的測試, 說明 dict)。
+    分三類依序收(Projects/推送排隊與挑測試修復_計劃 範圍 5):①名字就在 keys 裡的 ②改到主程式或測試總檔時,直接讀那支檔原文的守衛(有自己的配額)
+    ③原始碼整字提到任何一個關鍵字的:0.2 秒以內的先收,其餘提到的名字越少測試用的越先。同級快的先、再照名字;放不下的跳過、續試下一支;排最前面那支一定收。
+    一個關鍵字選中超過 cap 的測試就當它太泛、整個丟掉(併發席 r1:改到 check 這種名字會選中全部,單行程跑比全套分片還慢)。
+    每一片都各自算一次,所以同樣的輸入一定要挑出同一批(不看時鐘、不看上次結果)。"""
     import inspect as _insp
     import re as _re
+    import statistics as _st
     srcs = []
     for t in tests:
         try:
-            srcs.append((t, _insp.getsource(t)))
+            srcs.append((t.__name__, _insp.getsource(t)))
         except (OSError, TypeError):
-            srcs.append((t, ""))
-    picked, dropped = {}, []
+            srcs.append((t.__name__, ""))
+    med = _st.median(table.values()) if table else _KEYS_NO_TABLE_SECS   # 表裡沒有的用中位數,跟 _shard_by_duration 同一個算法
+    secs = {n: max(float((table or {}).get(n, med)), _DURATION_FLOOR) for n, _s in srcs}
+    rare, dropped = {}, []
     _mentioned = _load_lumos_inproc()._keys_mentioned   # 整字比對只有一份定義(在 lumos;推送前掛鉤那邊也用它)
     for k in keys:
-        hit = [t for t, src in srcs if _mentioned(src, [k])]
+        hit = [n for n, src in srcs if _mentioned(src, [k])]
         if tests and len(hit) > cap * len(tests):
             dropped.append(k)
             continue
-        for t in hit:
-            picked[t.__name__] = t
-    return [t for t in tests if t.__name__ in picked], dropped
+        for n in hit:
+            rare[n] = min(rare.get(n, len(hit)), len(hit))
+    own = [n for n, _s in srcs if n in set(keys)]
+    # 看丟掉太泛的字之前的 keys:主程式的檔名 lumos 本身就快被三成門檻丟掉了
+    main, me = Path(GRAPHCTL).name in keys, Path(__file__).stem in keys
+    src_guards = [n for n, src in srcs if n not in own and (main and _reads_main_source(src) or me and _reads_whole_file(src, _KEYS_SELF_PATH, _KEYS_SELF_PATH))]
+    rest = [n for n in rare if n not in own and n not in src_guards]
+    by = lambda n: (secs[n] > _KEYS_QUICK, rare.get(n, 0), secs[n], n)   # noqa: E731
+    fast = lambda n: (secs[n], n)   # noqa: E731
+    picked, used, late = [], 0.0, []
+
+    def _take(n):
+        nonlocal used
+        if picked and used + secs[n] > _KEYS_BUDGET:
+            return False
+        picked.append(n)
+        used += secs[n]
+        return True
+    for n in sorted(own, key=fast):
+        _take(n)
+    quota = 0.0
+    for n in sorted(src_guards, key=fast):
+        if picked and quota + secs[n] > _KEYS_SOURCE_BUDGET:
+            late.append(n)
+        elif _take(n):
+            quota += secs[n]
+    for n in [*sorted(rest, key=by), *late]:
+        _take(n)
+    got = set(picked)
+    skipped = [n for n in [*sorted(own, key=fast), *sorted(src_guards, key=fast), *sorted(rest, key=by)] if n not in got]
+    info = {"dropped": dropped, "own": len(got & set(own)), "source": len(got & set(src_guards)), "mention": len(got & set(rest)),
+            "secs": used, "skipped": skipped, "skipped_secs": sum(secs[n] for n in skipped)}
+    return [t for t in tests if t.__name__ in got], info
+
+
+def _keys_suite_line(info):
+    """關鍵字子集挑了什麼、略過什麼,一行講完;推送掛鉤從第一片的輸出抓這一行印給人看(開頭的字不要改)。"""
+    n = info["own"] + info["source"] + info["mention"]
+    out = (f"關鍵字子集:選中 {n} 支(改到的測試 {info['own']}、讀主程式或測試總檔原文的守衛 {info['source']}、提到改到名字的 {info['mention']};"
+           f"單一程序估 {info['secs'] / 60:.1f} 分)")
+    sk = info["skipped"]
+    if sk:
+        out += (f";超過 {_KEYS_BUDGET // 60} 分的上限,略過 {len(sk)} 支(估 {info['skipped_secs'] / 60:.1f} 分),"
+                f"例:{'、'.join(sk[:3])},這些由雲端的全套跑")
+    return out
 
 
 def _docs_suite_select(tests, graph=False):
@@ -58413,6 +58488,33 @@ def _chat_guard_log(kind, reason=""):
         pass
 
 
+_PUSH_QUEUE_HELD_ENV = "LUMOS_PUSH_QUEUE_HELD"   # 跟 scripts/push_queue.py 的 HELD_ENV 同一個(消費專案沒有那支檔,不能從它拿;測試比對兩邊一致)
+
+def _full_suite_queue(args):
+    """不帶篩選條件跑整套時先跟同一台機器的推送與其他整套測試排隊(Projects/推送排隊與挑測試修復_計劃 範圍 3);回要一直留著的鎖(或 None)。
+    只在工具鏈本體、而且有 scripts/push_queue.py 時排;消費專案與沙盒副本不排、不印。排隊壞掉不擋測試。
+    ★叫的時機有講究★:要在換假家目錄之前(鎖在真的家目錄才互斥得到)、設內部標記之前(標記寫在檔案最上層的話整套永遠不排)。"""
+    if args.keyword or args.suite or args.shard or args.list:
+        return None
+    f = Path(GRAPHCTL).resolve().parent / "push_queue.py"
+    if not f.is_file() or not (f.parent.parent / "skills" / "lumos-project-notes").is_dir():
+        return None
+    try:
+        return _load_push_queue().acquire("整套測試")
+    except Exception as e:
+        print(f"排隊:排隊程式跑不起來({type(e).__name__}: {e});不排隊,照常跑完全部檢查。", file=sys.stderr)
+        return None
+
+
+def _load_push_queue():
+    """把 scripts/push_queue.py 當模組載入(執行器與測試共用)。"""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("push_queue", Path(GRAPHCTL).resolve().parent / "push_queue.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def _fanout_wanted(args):
     """全套(沒帶 -k、--shard、--suite、--list、--serial、-x)而且片數大於 1 才切;其他照舊在本程序跑。
     -x 要的是「一紅就停」,切片後只停得了紅的那一片、其他片照跑完,所以帶 -x 照舊單一程序跑(代碼審 r1)。
@@ -58716,6 +58818,9 @@ def main():
     if _chat_kind == "allow":
         _chat_guard_log("allow", _chat_snap["LUMOS_ALLOW_FULL_SUITE"])
         print(f"對話裡放行,理由:{_chat_snap['LUMOS_ALLOW_FULL_SUITE']}", file=sys.stderr)
+    _queue_lock = _full_suite_queue(_args)   # 留著這個檔案描述子就是握著鎖,整支跑完才放
+    # 從這裡起,測試裡真跑的推送掛鉤與切片子程序都不再排:外層握著鎖時會自己等自己
+    _os_env.environ[_PUSH_QUEUE_HELD_ENV] = "1"
     if _fanout_wanted(_args):   # 不帶條件跑全套:預設切片同時跑(Projects/測試總檔預設切片_計劃)
         return _fanout_main(_args)
     _now_file = Path(_args.now_file).resolve() if _args.now_file else None   # 先轉絕對路徑:測試會換工作目錄
@@ -58729,11 +58834,17 @@ def main():
                 print(f"文件子集:{len(tests)} 支(原始碼提到 README/docs/assets 這些路徑的)")
         elif _args.suite == "keys":
             _keys = [k.strip() for k in _args.keys.split(",") if k.strip()]
-            tests, _dropped = _keys_suite_select(tests, _keys)
+            try:
+                _ktable, _khash = _load_durations_table()
+            except (OSError, ValueError) as _e:
+                print(f"擋下:耗時表讀不懂({_e});修好或刪掉它(刪掉就每支當 {_KEYS_NO_TABLE_SECS:.0f} 秒估)", file=sys.stderr)
+                return 2
+            tests, _kinfo = _keys_suite_select(tests, _keys, table=_ktable)
             if not _args.list:
-                print(f"關鍵字子集:{len(tests)} 支(原始碼整字提到 {'、'.join(_keys[:8])}{'…' if len(_keys) > 8 else ''})")
-            if _dropped:
-                print(f"  太泛的關鍵字不算(各自選中超過三成的測試,等於全套):{'、'.join(_dropped)}", file=sys.stderr)
+                print(_keys_suite_line(_kinfo))
+                print(f"  關鍵字:{'、'.join(_keys[:8])}{f'…共 {len(_keys)} 個' if len(_keys) > 8 else ''}")
+            if _kinfo["dropped"]:
+                print(f"  太泛的關鍵字不算(各自選中超過三成的測試,等於全套):{'、'.join(_kinfo['dropped'])}", file=sys.stderr)
         if _args.suite and not tests:
             if _args.list:
                 print(f"(--suite {_args.suite} 沒有對到任何測試)", file=sys.stderr)
@@ -149665,6 +149776,684 @@ def t_prepush_feature_branch_autoloop():
     check("提到 foo:自主迴圈整支跑(不帶 -k)", r2.returncode == 0 and alog.read_text().strip() == "", repr(alog.read_text()) + r2.stderr[-300:])
 
 
+def _pqk_repo(name):
+    """推送挑測試的關鍵字測試共用的小 repo:有一支程式、一支測試總檔、技能檔、自主迴圈測試。回 (d, change)。
+    change({路徑: 內容}) 寫檔並提交,回這次提交的範圍字串。"""
+    import subprocess as _sp
+    d = Path(tempfile.mkdtemp(prefix=f"gctl-{name}-")).resolve() / "demo"
+    first = {"app/main.py": "def foo():\n    return 1\n", "scripts/test_lumos.py": "def t_one():\n    pass\n",
+             "scripts/test_autonomous_loop.py": "class T:\n    def test_a(self):\n        pass\n",
+             "skills/csharp-idioms/SKILL.md": "# 規則\n", "skills/lumos-project-notes/commands/06-代碼審與推送.md": "# 推送\n",
+             ".github/workflows/ci.yml": "on: push\n", "governance/code-loop/x.json": "{}\n", "docs/a.md": "# a\n"}
+
+    def git(*a):
+        return _sp.run(["git", "-C", str(d), *a], capture_output=True, text=True, check=True).stdout.strip()
+
+    def change(files):
+        for rel, body in files.items():
+            (d / rel).parent.mkdir(parents=True, exist_ok=True)
+            (d / rel).write_text(body, encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-qm", "x")
+        return "HEAD~1..HEAD"
+    d.mkdir()
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "init")
+    change(first)
+    return d, change
+
+
+def _pqk_json(d, rng):
+    """真的跑 lumos pitfalls --diff <範圍> --json,回那份 dict。"""
+    import json as _j, subprocess as _sp
+    r = _sp.run([sys.executable, GRAPHCTL, "pitfalls", "--diff", rng, "--json", "--repo", str(d)], cwd=str(d), capture_output=True, text=True)
+    try:
+        return _j.loads(r.stdout)
+    except ValueError:
+        return {"err": r.stdout[-300:] + r.stderr[-300:]}
+
+
+def t_affected_keys_survive_guard_files():
+    """[S10] 同時改到守衛檔(代碼審留痕)與程式檔時,關鍵字照樣抽得到;全套與 light_ok 的判斷不變。
+    重放 14 次過審分支的推送,修之前關鍵字全部是空的(Projects/推送排隊與挑測試修復_計劃)。
+    翻紅釘:碰到守衛檔時不交出檔清單 → 第一條紅。"""
+    print("t_affected_keys_survive_guard_files")
+    d, change = _pqk_repo("pqk-guard")
+    r = _pqk_json(d, change({"app/main.py": "def foo():\n    return 2\n", "governance/code-loop/x.json": '{"a": 1}\n'}))
+    ks = r.get("affected_keys") or []
+    check("S10 守衛檔加程式檔:關鍵字有 foo 與 main", {"foo", "main"} <= set(ks), r.get("err") or ks)
+    check("S10 照舊判全套、light_ok 是假、算得出範圍", (r.get("suite"), r.get("light_ok"), r.get("suite_computed")) == ("full", False, True), r)
+    r2 = _pqk_json(d, change({"governance/code-loop/x.json": '{"a": 2}\n'}))
+    check("★對照★ 只改守衛檔:沒有程式可抽,關鍵字是空的(留痕檔自己不算)", r2.get("affected_keys") == [] and r2.get("suite") == "full", r2)
+    r3 = _pqk_json(d, change({"docs/a.md": "# b\n"}))
+    check("★對照★ 純文件:關鍵字照舊是空的、suite 是 docs", r3.get("affected_keys") == [] and r3.get("suite") == "docs", r3)
+
+
+def t_affected_keys_cover_tests_and_skills():
+    """[S11] 測試檔、技能檔、設定檔也抽得到關鍵字:改到的測試名、技能檔名與它的資料夾名;中文檔名抽不出字時還有技能名那一層。
+    翻紅釘:資料夾名那一層拿掉 → 技能與設定檔兩條紅;技能名那一層拿掉 → 中文檔名那條紅。"""
+    print("t_affected_keys_cover_tests_and_skills")
+    d, change = _pqk_repo("pqk-kinds")
+    ks = _pqk_json(d, change({"scripts/test_lumos.py": "def t_one():\n    pass\n\n\ndef t_two():\n    pass\n"})).get("affected_keys") or []
+    check("S11 改測試檔:關鍵字有新增的測試名", "t_two" in ks, ks)
+    body = 'def t_emb():\n    s = """\nimport os\nx = 1\n"""\n    y = 1\n    assert %s\n'
+    change({"scripts/test_emb.py": body % "s"})
+    ks = _pqk_json(d, change({"scripts/test_emb.py": body % "not s"})).get("affected_keys") or []
+    check("S11 改在內嵌腳本(字串裡有頂格的字)之後:改到的測試名照樣抽得到", "t_emb" in ks, ks)
+    ks = _pqk_json(d, change({"skills/csharp-idioms/SKILL.md": "# 規則二\n"})).get("affected_keys") or []
+    check("S11 改技能檔:有檔名也有資料夾名", {"SKILL", "csharp-idioms"} <= set(ks), ks)
+    ks = _pqk_json(d, change({"skills/lumos-project-notes/commands/06-代碼審與推送.md": "# 推送二\n"})).get("affected_keys") or []
+    check("S11 技能子資料夾的中文檔名:還有技能名那一層", "lumos-project-notes" in ks, ks)
+    ks = _pqk_json(d, change({".github/workflows/ci.yml": "on: pull_request\n"})).get("affected_keys") or []
+    check("S11 設定檔:檔名太短時還有資料夾名", "workflows" in ks, ks)
+
+
+def t_autoloop_full_unchanged_by_new_keys():
+    """[S18] 關鍵字變多之後,自主迴圈測試要不要整支跑跟修之前一樣:守衛檔命中、只改測試檔時照舊整支跑。
+    翻紅釘:改用新的關鍵字判 → 前兩條紅。"""
+    print("t_autoloop_full_unchanged_by_new_keys")
+    d, change = _pqk_repo("pqk-autoloop")
+    body = "class T:\n    def test_a(self):\n        assert 1\n"
+    r = _pqk_json(d, change({"scripts/test_autonomous_loop.py": body, "governance/code-loop/x.json": '{"a": 1}\n'}))
+    check("S18 改自主迴圈測試加守衛檔:照舊整支跑", r.get("autoloop_full") is True, r)
+    r = _pqk_json(d, change({"app/main.py": "def foo():\n    return 3\n", "governance/code-loop/x.json": '{"a": 2}\n'}))
+    check("S18 程式檔加守衛檔:照舊整支跑", r.get("autoloop_full") is True and "foo" in (r.get("affected_keys") or []), r)
+    r = _pqk_json(d, change({"app/main.py": "def foo():\n    return 4\n"}))
+    check("★對照★ 只改程式檔、名字沒出現在那支測試:照舊不整支跑", r.get("autoloop_full") is False, r)
+
+
+def _pq_env(home, **kw):
+    """排隊測試的環境:假家目錄,拿掉執行器設的內部標記與雲端變數(不拿掉就根本不排)。"""
+    env = {k: v for k, v in _os_mod.environ.items() if k not in ("LUMOS_PUSH_QUEUE_HELD", "LUMOS_PUSH_QUEUE_WAIT", "CI", "GITHUB_ACTIONS")}
+    env["HOME"] = str(home)
+    env.update(kw)
+    return env
+
+
+def _pq_home(name):
+    home = Path(tempfile.mkdtemp(prefix=f"gctl-{name}-")).resolve() / "home"
+    home.mkdir()
+    return home
+
+
+def _pq_start(home, what="推送檢查", **kw):
+    """另開一支程序排隊(負載當 0,免得機器忙時在等負載);拿到印 got、沒拿到印 none,然後睡著。"""
+    import subprocess as _sp
+    code = ("import importlib.util, sys, time\n"
+            f"s = importlib.util.spec_from_file_location('push_queue', {str(Path(GRAPHCTL).resolve().parent / 'push_queue.py')!r})\n"
+            "m = importlib.util.module_from_spec(s); s.loader.exec_module(m)\n"
+            f"fd = m.acquire({what!r}, load=lambda: 0)\n"
+            "print('got' if fd is not None else 'none', flush=True)\n"
+            "time.sleep(900)\n")
+    return _sp.Popen([sys.executable, "-c", code], stdout=_sp.PIPE, stderr=_sp.PIPE, text=True, env=_pq_env(home, **kw))
+
+
+def _pq_stop(*ps):
+    for p in ps:
+        if p.poll() is None:
+            p.kill()
+        p.communicate()
+
+
+def _pq_line(p):
+    """讀那支程序標準輸出的第一行與用掉的秒數。"""
+    import time as _tm
+    t0 = _tm.time()
+    return p.stdout.readline().strip(), _tm.time() - t0
+
+
+def _pq_free(home, secs=0):
+    """鎖現在(最多等 secs 秒)拿不拿得到;拿到馬上放。"""
+    import fcntl as _f, time as _tm
+    end = _tm.time() + secs
+    while True:
+        with open(home / ".cache" / "lumos" / "push-queue.lock", "a+b") as fh:
+            try:
+                _f.flock(fh, _f.LOCK_EX | _f.LOCK_NB)
+                return True
+            except BlockingIOError:
+                pass
+        if _tm.time() >= end:
+            return False
+        _tm.sleep(0.1)
+
+
+def _pq_need():
+    _need_src("scripts/push_queue.py")
+    if _load_push_queue()._flock_fn() is None:
+        raise _SrcOnly("沒有核心檔案鎖的平台,這段沒驗到")
+
+
+def t_push_queue_waits_and_names_holder():
+    """[S1] 鎖被別人拿著時會等、講出在等誰;對方放掉就拿到。等很久時每分鐘印一次(用假時鐘)。
+    翻紅釘:沒拿到也照樣回拿到 → 第一條紅;持有者沒寫進鎖檔 → 第二條紅。"""
+    print("t_push_queue_waits_and_names_holder")
+    _pq_need()
+    home, ps = _pq_home("pq-wait"), []
+    try:
+        a = _pq_start(home)
+        ps.append(a)
+        check("★前置★ 甲拿到鎖", _pq_line(a)[0] == "got", "")
+        b = _pq_start(home, what="整套測試")
+        ps.append(b)
+        line = b.stderr.readline()
+        check("S1 乙在等,印出甲的程序編號、在做什麼、等多久、最多等多久",
+              all(x in line for x in ("在等", str(a.pid), "推送檢查", "已等 0 秒", "最多等 50 分鐘")) and b.poll() is None, line)
+        a.terminate()
+        got, secs = _pq_line(b)
+        check("S1 甲結束後乙拿到", got == "got" and secs < 5, (got, secs))
+        check("S1 鎖檔只有自己讀得到", (home / ".cache/lumos/push-queue.lock").stat().st_mode & 0o777 == 0o600, "")
+    finally:
+        _pq_stop(*ps)
+    m, now, said = _load_push_queue(), [0.0], []
+    m._say = said.append
+    m._holder = lambda _fd: "甲"
+    r = m._wait_lock(0, 150, lambda _fd: False, 0.0, lambda: now[0], lambda s: now.__setitem__(0, now[0] + s))
+    check("S1 等 150 秒:開始印一次、之後每分鐘一次,再加到上限那一次", r is False and len(said) == 4 and "等到上限" in said[-1], said)
+
+
+def t_push_queue_released_on_kill():
+    """[S2] 拿著鎖的程序被強制結束(收不到任何通知),下一個 5 秒內拿到。"""
+    print("t_push_queue_released_on_kill")
+    _pq_need()
+    home, ps = _pq_home("pq-kill"), []
+    try:
+        a = _pq_start(home)
+        ps.append(a)
+        check("★前置★ 甲拿到鎖", _pq_line(a)[0] == "got", "")
+        b = _pq_start(home)
+        ps.append(b)
+        b.stderr.readline()
+        a.kill()
+        got, secs = _pq_line(b)
+        check("S2 強制結束後 5 秒內換乙拿到", got == "got" and secs < 5, (got, secs))
+    finally:
+        _pq_stop(*ps)
+
+
+def t_push_queue_limit_and_unavailable():
+    """[S3] 等到上限、鎖檔開不了、平台沒有檔案鎖、等待秒數寫怪:都講出原因、講明照常跑,不會無限等。"""
+    print("t_push_queue_limit_and_unavailable")
+    from unittest import mock as _mock
+    _pq_need()
+    home, ps = _pq_home("pq-limit"), []
+    try:
+        a = _pq_start(home)
+        ps.append(a)
+        check("★前置★ 甲拿到鎖", _pq_line(a)[0] == "got", "")
+        b = _pq_start(home, LUMOS_PUSH_QUEUE_WAIT="2")
+        ps.append(b)
+        got, secs = _pq_line(b)
+        b.kill()
+        err = b.communicate()[1]
+        check("S3 上限 2 秒:沒拿到就不等了,印「照常跑」", got == "none" and secs < 10 and "等到上限(2 秒)" in err and "照常跑" in err, (got, secs, err))
+    finally:
+        _pq_stop(*ps)
+    m, said = _load_push_queue(), []
+    check("執行器設的標記跟排隊程式認的是同一個", m.HELD_ENV == _PUSH_QUEUE_HELD_ENV, m.HELD_ENV)
+    m._say = said.append
+    for v, want in (("0", 0), ("3600", 3600), ("", 3000), ("nan", 3000), ("inf", 3000), ("-1", 3000), ("3601", 3000), ("\uff15", 3000), ("1e3", 3000)):
+        check(f"S3 等待秒數 {v!r} → {want}", m.wait_limit({m.WAIT_ENV: v}) == want, said)
+    check("S3 看不懂的六個值各講一聲", len(said) == 6, said)
+    said.clear()
+    with _mock.patch.dict(_os_mod.environ, _pq_env(home), clear=True):
+        m._flock_fn = lambda: None
+        check("S3 平台沒有檔案鎖 → 不排、講原因", m.acquire("x") is None and "沒有檔案鎖" in said[-1] and "照常跑" in said[-1], said)
+        m = _load_push_queue()
+        m._say = said.append
+        lock = home / ".cache" / "lumos" / "push-queue.lock"
+        lock.unlink()
+        _os_mod.mkfifo(lock)
+        check("S3 鎖檔的位置是具名管道 → 不當成鎖、講原因", m.acquire("x") is None and "鎖檔開不了" in said[-1] and "照常跑" in said[-1], said)
+        lock.unlink()
+        lock.mkdir()
+        check("S3 鎖檔開不了(那個位置是資料夾)→ 不排、講原因", m.acquire("x") is None and "鎖檔開不了" in said[-1] and "照常跑" in said[-1], said)
+
+
+def t_push_queue_untrusted_dir():
+    """[S19] 家目錄底下的 .cache 是指到別處的符號連結、或鎖檔本身是連結:不在那裡建檔、講原因、照常跑。"""
+    print("t_push_queue_untrusted_dir")
+    from unittest import mock as _mock
+    _pq_need()
+    home, m, said = _pq_home("pq-link"), _load_push_queue(), []
+    m._say = said.append
+    other = home.parent / "other"
+    other.mkdir()
+    (home / ".cache").symlink_to(other)
+    with _mock.patch.dict(_os_mod.environ, _pq_env(home), clear=True):
+        check("S19 .cache 是連結:不排、別處沒有新檔", m.acquire("x") is None and list(other.iterdir()) == [] and "照常跑" in said[-1], (said, list(other.iterdir())))
+        (home / ".cache").unlink()
+        (home / ".cache" / "lumos").mkdir(parents=True, mode=0o700)
+        (home / ".cache" / "lumos" / "push-queue.lock").symlink_to(other / "victim")
+        check("S19 鎖檔是連結:不排、不跟著建檔", m.acquire("x") is None and not (other / "victim").exists() and "鎖檔開不了" in said[-1], said)
+
+
+def t_push_queue_load_wait():
+    """[S4] 拿到鎖之後負載超過核心數 3 倍就再等;剛好 3 倍不算;5 分鐘或總上限先到就放行並講明(假時鐘、假負載)。"""
+    print("t_push_queue_load_wait")
+    _need_src("scripts/push_queue.py")
+    m = _load_push_queue()
+
+    def run(loads, limit=3000, start=0.0):
+        now, said, it = [100.0], [], iter(loads)
+        m._say = said.append
+        last = [0]
+
+        def load():
+            last[0] = next(it, last[0])
+            return last[0]
+        m._wait_load(limit, load, 10, start, lambda: now[0], lambda s: now.__setitem__(0, now[0] + s))
+        return now[0] - 100, said
+    check("S4 10 核心、負載 30:剛好 3 倍,馬上放行、不印", run([30]) == (0, []), run([30]))
+    secs, said = run([31, 31, 12])
+    check("S4 負載 31 → 等,降下來就放行,印得出負載數字", secs == 2 and len(said) == 1 and "負載 31" in said[0], (secs, said))
+    secs, said = run([90])
+    check("S4 一直很忙:5 分鐘後放行、講明照常跑", secs == 300 and "照常跑" in said[-1] and "負載 90" in said[-1], (secs, said))
+    secs, said = run([90], limit=120)
+    check("S4 總上限只剩 20 秒:只再等 20 秒", secs == 20, (secs, said))
+
+
+def t_push_queue_skips_ci_and_held():
+    """[S5] 在雲端、或上層已經排過:不排、不印、不碰鎖檔。"""
+    print("t_push_queue_skips_ci_and_held")
+    from unittest import mock as _mock
+    _pq_need()
+    home, said = _pq_home("pq-skip"), []
+    m = _load_push_queue()
+    m._say = said.append
+    for name, extra in (("CI=true", {"CI": "true"}), ("GITHUB_ACTIONS=true", {"GITHUB_ACTIONS": "true"}), ("已排過的標記", {"LUMOS_PUSH_QUEUE_HELD": "1"})):
+        with _mock.patch.dict(_os_mod.environ, _pq_env(home, **extra), clear=True):
+            check(f"S5 {name}:不排、不印、沒有鎖檔", m.acquire("x") is None and not said and not (home / ".cache").exists(), said)
+    with _mock.patch.dict(_os_mod.environ, _pq_env(home), clear=True):
+        fd = m.acquire("x", load=lambda: 0)
+        check("★對照★ 三個都沒設:會排、有鎖檔", fd is not None and (home / ".cache/lumos/push-queue.lock").is_file(), said)
+        _os_mod.close(fd)
+
+
+def t_runner_full_suite_queues():
+    """[S9] 執行器不帶條件跑整套會先排隊(切片與單一程序都是)、鎖在真的家目錄、子程序帶著已排過的標記;帶 -k 或沒有排隊程式時不排。
+    環境裡不設任何排隊變數來跑:標記若寫在測試檔最上層,整套永遠不排,這支會紅。"""
+    print("t_runner_full_suite_queues")
+    import shutil as _sh
+    _pq_need()
+    box, runner, marks = _fan_box()
+    home, ps = _pq_home("pq-runner"), []
+    (box / "skills" / "lumos-project-notes").mkdir(parents=True)
+    runner.write_text(runner.read_text(encoding="utf-8").replace(_FAN_EXTRA, _FAN_EXTRA + _PQ_EXTRA, 1), encoding="utf-8")
+    base = {k: v for k, v in _pq_env(home).items() if k not in ("LUMOS_TEST_SHARDS", "LUMOS_FANOUT_CHILD", "CLAUDECODE")}
+
+    def run(*args, **kw):
+        import subprocess as _sp
+        for f in marks.glob("held-*"):
+            f.unlink()
+        r = _sp.run([sys.executable, str(runner), *args], capture_output=True, text=True, timeout=300,
+                    env=dict(base, ZZFAN_DIR=str(marks), ZZFAN_MODE="", LUMOS_PUSH_QUEUE_WAIT="1", LUMOS_TEST_SHARDS="2", LUMOSEXPECTED_SKIP_MAX="99", **kw))
+        return r, sorted(f.read_text() for f in marks.glob("held-*"))
+    try:
+        import argparse as _ap
+        from unittest import mock as _mock
+        ns = lambda **kw: _ap.Namespace(**{**dict(keyword=None, suite=None, shard=None, list=False), **kw})   # noqa: E731
+        me = sys.modules[__name__]
+        with _mock.patch.dict(_os_mod.environ, _pq_env(home), clear=True), _mock.patch.object(me, "GRAPHCTL", str(box / "scripts" / "lumos")):
+            check("S9 沒有排隊程式(消費專案、沙盒):不排、不碰家目錄", _full_suite_queue(ns()) is None and not (home / ".cache").exists(), "")
+            _sh.copy(Path(__file__).resolve().parent / "push_queue.py", box / "scripts" / "push_queue.py")
+            for kw in ({"keyword": "x"}, {"suite": "docs"}, {"shard": "1/2"}, {"list": True}):
+                check(f"S9 帶篩選條件 {kw} 不排", _full_suite_queue(ns(**kw)) is None and not (home / ".cache").exists(), "")
+        a = _pq_start(home)
+        ps.append(a)
+        check("★前置★ 甲拿到鎖", _pq_line(a)[0] == "got", "")
+        r, held = run()
+        check("S9 切片跑整套:印在等誰,等到上限照常切片跑完", str(a.pid) in r.stderr and "照常跑" in r.stderr and "切成 2 片" in r.stdout and r.returncode == 0, (r.returncode, r.stdout[-300:], r.stderr[-500:]))
+        check("S9 子程序帶著已排過的標記、沒有再排一次", held == ["1"] and r.stderr.count("等到上限") == 1, (held, r.stderr[-300:]))
+        r, held = run("--serial")
+        check("S9 單一程序跑整套:在換假家目錄之前就排(看得到真家目錄那把鎖)", str(a.pid) in r.stderr and held == ["1"], (held, r.stderr[-500:]))
+    finally:
+        _pq_stop(*ps)
+        _sh.rmtree(box, ignore_errors=True)
+
+
+_PQ_EXTRA = '''
+
+
+def t_zzfan_held():
+    import os
+    (Path(os.environ["ZZFAN_DIR"]) / f"held-{os.getpid()}").write_text(os.environ.get("LUMOS_PUSH_QUEUE_HELD", "沒有"))
+    check("held", True, "")
+'''
+
+
+_PQH_LUMOS = '''#!/usr/bin/env python3
+# 假的主程式:握手回對的版本;算範圍與風險分級(關鍵字從那裡來)轉給真的;其他一律回 0、不印。掛鉤跑一次從幾十秒變幾秒
+# 每次被叫都記一行「子命令 排過的標記 鎖有沒有人握著」:驗每一道閘都在排隊之後
+import fcntl, os, sys
+_home = os.environ["HOME"]
+_state = "nofile"
+if os.path.exists(_home + "/.cache/lumos/push-queue.lock"):
+    with open(_home + "/.cache/lumos/push-queue.lock", "rb") as _fh:
+        try:
+            fcntl.flock(_fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _state = "free"
+        except BlockingIOError:
+            _state = "busy"
+with open(_home + "/lumos-calls.log", "a") as _fh:
+    _fh.write(" ".join([(sys.argv[1:2] or ["-"])[0], os.environ.get("LUMOS_PUSH_QUEUE_HELD", "none"), _state]) + "\\n")
+if sys.argv[1:2] in (["pitfalls"], ["push-range"]):
+    os.execv(sys.executable, [sys.executable, %r, *sys.argv[1:]])
+''' % (GRAPHCTL,) + _HOOK_API_FAKE + '''
+if sys.argv[1:2] == ["python-path"]:
+    print(sys.executable)
+'''
+
+
+def _pqh_harness(name, queue="link", lumos_src=_PQH_LUMOS):
+    """推送掛鉤排隊測試的場景:_ppfb_harness 的 repo 加上 scripts/push_queue.py(queue:link=真的那支、None=沒有、其他字串=檔案內容),
+    假執行器另外記下環境標記與鎖有沒有被握著。回 (d, home, start, g);start(行, **環境) 回跑著的掛鉤程序。"""
+    import subprocess as _sp
+    d, _push, g, _alog, _kg = _ppfb_harness(name, lumos_src=lumos_src)
+    home = _pq_home(name + "-home")
+    q = d / "scripts" / "push_queue.py"
+    if queue == "link":
+        q.symlink_to(Path(GRAPHCTL).resolve().parent / "push_queue.py")
+    elif queue is not None:
+        q.write_text(queue, encoding="utf-8")
+    log = d.parent / "runner-state.log"
+    (d / "scripts" / "test_lumos.py").write_text(
+        '# 假執行器:認得 "--shard"、"--suite" 與 "--graph"\n'
+        "import fcntl, os, sys, time\n"
+        "busy = 'nofile'\n"
+        f"p = {str(home / '.cache' / 'lumos' / 'push-queue.lock')!r}\n"
+        "if os.path.exists(p):\n"
+        "    with open(p, 'rb') as fh:\n"
+        "        try:\n            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB); busy = 'free'\n"
+        "        except BlockingIOError:\n            busy = 'busy'\n"
+        f"open({str(log)!r}, 'a').write(f\"{{os.getpid()}} {{os.environ.get('LUMOS_PUSH_QUEUE_HELD', 'none')}} {{busy}} {{' '.join(sys.argv[1:])}}\\n\")\n"
+        "if 'keys' in sys.argv:\n    print('關鍵字子集:選中 3 支(假的);略過 7 支')\n"
+        "time.sleep(float(os.environ.get('FAKE_SLEEP', '0')))\n", encoding="utf-8")
+    _sg_commit(d, "queue harness")   # 先提交,免得混進後面那次改動的範圍
+
+    def start(lines, **kw):
+        log.write_text("")
+        env = _pq_env(home, GIT_DIR=str(d / ".git"), **{"LUMOS_TEST_SHARDS": "1", "LUMOS_PUSH_QUEUE_WAIT": "2", **kw})
+        p = _sp.Popen(["bash", str(Path(GRAPHCTL).resolve().parent / "hooks" / "pre-push")], cwd=str(d), stdin=_sp.PIPE, stdout=_sp.PIPE, stderr=_sp.PIPE, text=True, env=env)
+        p.stdin.write("".join(" ".join(x) + "\n" for x in lines))
+        p.stdin.close()
+        p.stdin = None
+        return p
+    return d, home, start, g, log
+
+
+def _pqh_main(d, g):
+    b, h = _ppfb_change(d, g)
+    return [("refs/heads/main", h, "refs/heads/main", b)]
+
+
+def t_prepush_queue_before_gates():
+    """[S6] 推送先排隊再跑第一道閘:別人握著鎖時等到上限照常跑完測試;沒人握時整段推送握著鎖、結束就放。單片全套也只排一次(不會等自己)。"""
+    print("t_prepush_queue_before_gates")
+    _pq_need()
+    d, home, start, g, log = _pqh_harness("pqh-main")
+    lines, ps = _pqh_main(d, g), []
+    try:
+        a = _pq_start(home)
+        ps.append(a)
+        check("★前置★ 甲拿到鎖", _pq_line(a)[0] == "got", "")
+        p = start(lines)
+        _, err = p.communicate(timeout=170)
+        runs = [x.split()[1:3] for x in log.read_text().splitlines()]
+        check("S6 等到上限:照常跑完測試、放行,執行器帶著已排過的標記", p.returncode == 0 and runs == [["1", "busy"]] and "照常跑" in err, (p.returncode, runs, err[-600:]))
+        check("S6 先印在等誰,才跑測試", 0 <= err.find(f"在等 程序 {a.pid}") < err.find("推送前先跑全部測試"), err[:600])
+        _pq_stop(a)
+        p = start(lines)
+        _, err = p.communicate(timeout=170)
+        runs = [x.split()[1:3] for x in log.read_text().splitlines()]
+        check("S6 沒人在跑:測試期間鎖握著、執行器帶標記", p.returncode == 0 and runs == [["1", "busy"]], (p.returncode, runs, err[-600:]))
+        gates = [x.split() for x in (home / "lumos-calls.log").read_text().splitlines() if x.split()[0] not in ("hook-api", "python-path")]
+        check("S6 每一道閘(不只跑測試那段)都在排隊之後:兩次推送叫到主程式時都已排過、鎖都有人握著",
+              len(gates) >= 4 and all(x[1:] == ["1", "busy"] for x in gates), gates[:12])
+        check("S6 掛鉤結束後鎖就放掉", _pq_free(home, 5), "")
+        check("S6 開跑時講背景時限", "7200000 毫秒" in err and "45 分鐘" not in err, err[:300])
+    finally:
+        _pq_stop(*ps)
+
+
+def t_prepush_queue_released_when_hook_killed():
+    """[S7] 掛鉤被強制結束(收尾沒機會跑):握鎖的小程序自己發現掛鉤不在了,5 秒內放鎖。"""
+    print("t_prepush_queue_released_when_hook_killed")
+    import time as _tm
+    _pq_need()
+    d, home, start, g, log = _pqh_harness("pqh-kill")
+    p = start(_pqh_main(d, g), FAKE_SLEEP="60")
+    pids = []
+    try:
+        end = _tm.time() + 150
+        while _tm.time() < end and not log.read_text().strip() and p.poll() is None:
+            _tm.sleep(0.2)
+        pids = [int(x.split()[0]) for x in log.read_text().splitlines()]
+        check("★前置★ 測試跑到一半、鎖握著", pids and not _pq_free(home), log.read_text())
+        p.kill()
+        check("S7 強制結束掛鉤後 5 秒內鎖放掉", _pq_free(home, 5), "")
+    finally:
+        _fan_reap(pids)
+        _pq_stop(p)
+    # 還在排隊時掛鉤就死了:小程序不准繼續排下去(不然它會等到上限、一直印字,還可能搶到鎖)
+    a = _pq_start(home)
+    q = start(_pqh_main(d, g), LUMOS_PUSH_QUEUE_WAIT="600")
+    try:
+        check("★前置★ 甲拿到鎖", _pq_line(a)[0] == "got", "")
+        for line in q.stderr:
+            if "在等 程序" in line:
+                break
+        q.kill()
+        t0 = _tm.time()
+        q.stderr.read()      # 小程序還活著就會一直握著這條輸出,讀不到結尾
+        check("S7 排隊途中掛鉤被強制結束:小程序跟著結束", _tm.time() - t0 < 10, _tm.time() - t0)
+    finally:
+        _pq_stop(a)
+        q.stdout.close()
+        q.wait()
+
+
+def t_prepush_queue_scope():
+    """[S8] 不是工具鏈本體:一個排隊的字都不印、不碰家目錄;是本體但分支上沒有那支檔:印一行、照常往下跑。"""
+    print("t_prepush_queue_scope")
+    import shutil as _sh
+    _pq_need()
+    d, home, start, g, log = _pqh_harness("pqh-scope", queue=None)
+    lines = _pqh_main(d, g)
+    p = start(lines)
+    _out, err = p.communicate(timeout=170)
+    check("S8 分支上沒有那支檔:印一行、照常跑完測試", p.returncode == 0 and "這個分支沒有排隊功能" in err and len(log.read_text().splitlines()) == 1, (p.returncode, err[-600:]))
+    _sh.rmtree(d / "skills")
+    p = start(lines)
+    _out, err = p.communicate(timeout=170)
+    check("S8 不是本體:不印任何排隊字樣、家目錄沒有鎖檔", p.returncode == 0 and "排隊" not in err and "7200000" not in err and not (home / ".cache" / "lumos" / "push-queue.lock").exists(), (p.returncode, err[:600]))
+
+
+def t_prepush_queue_helper_broken():
+    """[S17] 分支上的排隊程式壞了(語法錯、不認得參數):掛鉤講出原因、照常跑完測試,不會一直等也不會擋推送。"""
+    print("t_prepush_queue_helper_broken")
+    _pq_need()
+    d, _home, start, g, log = _pqh_harness("pqh-broken", queue="def broken(:\n")
+    lines = _pqh_main(d, g)
+    for name, body in (("語法錯", None), ("不認得參數", "import sys\nsys.exit(2)\n")):
+        if body:
+            (d / "scripts" / "push_queue.py").write_text(body, encoding="utf-8")
+        p = start(lines)
+        _out, err = p.communicate(timeout=170)
+        check(f"S17 {name}:印原因、照常跑完、放行", p.returncode == 0 and "沒回報就結束了" in err and "照常跑" in err and len(log.read_text().splitlines()) == 1, (p.returncode, err[-600:]))
+
+
+def t_prepush_guard_file_still_runs_keys():
+    """[S12][S15] 功能分支同時帶守衛檔與程式檔:跑關鍵字子集,並把選中與略過那一行印給人看。"""
+    print("t_prepush_guard_file_still_runs_keys")
+    _need_src("scripts/hooks/pre-push")
+    d, _home, start, g, log = _pqh_harness("pqh-keys", queue=None)
+    base = g("rev-parse", "HEAD")
+    (d / "app" / "main.py").write_text("def foo():\n    return 2\n")
+    (d / "governance" / "code-loop").mkdir(parents=True, exist_ok=True)
+    (d / "governance" / "code-loop" / "x.json").write_text("{}\n")
+    _sg_commit(d, "foo + guard")
+    p = start([("refs/heads/feat", g("rev-parse", "HEAD"), "refs/heads/feat", base)])
+    _out, err = p.communicate(timeout=170)
+    ks = [x for x in log.read_text().splitlines() if "--suite keys" in x]
+    check("S12 有關鍵字子集那一趟,關鍵字含 foo", p.returncode == 0 and len(ks) == 1 and "foo" in ks[0], (p.returncode, log.read_text(), err[-500:]))
+    check("S15 印出選中與略過那一行", err.count("關鍵字子集:選中 3 支(假的);略過 7 支") == 1, err[-600:])
+
+
+def t_prepush_reports_key_selection():
+    """[S15] 功能分支只改守衛檔、抽不出關鍵字:明講沒有跑任何跟這次改動有關的測試。"""
+    print("t_prepush_reports_key_selection")
+    _need_src("scripts/hooks/pre-push")
+    d, _home, start, g, log = _pqh_harness("pqh-nokeys", queue=None)
+    base = g("rev-parse", "HEAD")
+    (d / "governance" / "code-loop").mkdir(parents=True, exist_ok=True)
+    (d / "governance" / "code-loop" / "x.json").write_text("{}\n")
+    _sg_commit(d, "guard only")
+    p = start([("refs/heads/feat", g("rev-parse", "HEAD"), "refs/heads/feat", base)])
+    _out, err = p.communicate(timeout=170)
+    check("S15 沒有關鍵字那一趟,而且講明沒有跑任何相關測試", p.returncode == 0 and "--suite keys" not in log.read_text() and "沒有跑任何跟這次改動有關的測試" in err, (p.returncode, log.read_text(), err[-600:]))
+
+
+def _pq_fake_tests(src):
+    """把一段原始碼寫成模組載入,回裡面的 t_ 函式(要讀得到原始碼,所以得真的寫檔)。"""
+    import importlib.util
+    f = Path(tempfile.mkdtemp(prefix="gctl-pqsel-")) / "faketests.py"
+    f.write_text(src, encoding="utf-8")
+    spec = importlib.util.spec_from_file_location("faketests_" + f.parent.name.replace("-", "_"), f)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return [v for k, v in sorted(vars(mod).items()) if k.startswith("t_")]
+
+
+def t_keys_select_order_and_budget():
+    """[S13] 關鍵字子集的順序與時間上限:改到的測試本身最先;放不下的跳過續試;最前面那支一定收;沒登錄的用中位數;略過的講得出來。"""
+    print("t_keys_select_order_and_budget")
+    body = "".join(f"def t_{n}():\n    {b}\n\n\n" for n, b in (
+        ("own", "pass"), ("rare", "zz_rare = zz_common = 1"), ("common_a", "zz_common = 1"), ("common_b", "zz_common = 1"),
+        ("quick", "zz_common = 1"), ("other", "pass"), ("o2", "pass"), ("o3", "pass"), ("o4", "pass"), ("o5", "pass"), ("o6", "pass"), ("o7", "pass"), ("o8", "pass")))
+    ts = _pq_fake_tests(body)
+    keys = ["t_own", "zz_rare", "zz_common"]
+
+    def pick(table, ks=keys, cap=0.9):
+        got, info = _keys_suite_select(ts, ks, cap=cap, table=table)
+        return {t.__name__ for t in got}, info
+    full = dict.fromkeys([t.__name__ for t in ts], 1.0)
+    got, info = pick(full)
+    check("S13 沒超過上限:全選、沒有略過", got == {"t_own", "t_rare", "t_common_a", "t_common_b", "t_quick"} and info["skipped"] == [], (got, info))
+    got, info = pick(dict(full, t_own=600.0, t_rare=600.0, t_common_a=600.0, t_common_b=600.0, t_quick=0.01))
+    check("S13 改到的測試先、幾乎不花時間的先、再來是名字最少見的;不超過 1200 秒", got == {"t_own", "t_quick"}, (got, info))
+    check("S13 上限是硬的:0.05+600+600 超過,所以 rare 放不下,列在略過", info["secs"] <= 1200 and "t_rare" in info["skipped"] and info["skipped_secs"] == 1800, info)
+    got, info = pick(dict(full, t_own=500.0, t_rare=600.0, t_common_a=600.0, t_common_b=50.0))
+    check("S13 放不下的跳過、後面塞得下的照收", got == {"t_own", "t_rare", "t_common_b", "t_quick"} and info["skipped"] == ["t_common_a"], (got, info))
+    got, info = pick(dict(full, t_own=1300.0))
+    check("S13 排最前面那支超過上限也收,其他就不收", got == {"t_own"} and len(info["skipped"]) == 4, (got, info))
+    got, info = pick({k: 700.0 for k in full if k != "t_rare"})
+    check("S13 沒登錄的測試用中位數估,不當 0 秒", info["secs"] == 700.0 and "t_rare" in info["skipped"], (got, info))
+    got, info = pick(None)
+    check("S13 整份表不在:每支 12 秒估", info["secs"] == 60.0 and len(got) == 5, (got, info))
+    _g, info = pick(full, cap=0.2)
+    check("S13 太泛的關鍵字照舊丟掉", info["dropped"] == ["zz_common"], info)
+    line = _keys_suite_line(pick(dict(full, t_own=1300.0))[1])
+    check("S13 講得出選幾支、估幾分、略過幾支、舉例", all(x in line for x in ("關鍵字子集:選中 1 支", "估 21.7 分", "略過 4 支", "例:")), line)
+
+
+def t_keys_select_source_guards():
+    """[S14] 改到主程式時,直接讀主程式原文的守衛會被挑中(它們不提函式名);那一類有自己的配額,不會吃光其他測試的時間。"""
+    print("t_keys_select_source_guards")
+    rd = "Path(GRAPH" + "CTL).read_text(encoding='utf-8')"   # 拆開寫:連著寫的話這支測試自己也會被當成讀原文的守衛
+    ts = _pq_fake_tests("".join(f"def t_g{i}():\n    return {rd}\n\n\n" for i in (1, 2, 3)) + "def t_m():\n    zz_name = 1\n\n\n"
+                        + "".join(f"def t_x{i}():\n    pass\n\n\n" for i in range(6)))
+    table = {**dict.fromkeys([t.__name__ for t in ts], 1.0), "t_g1": 600.0, "t_g2": 600.0, "t_g3": 600.0, "t_m": 300.0}
+    got, info = _keys_suite_select(ts, ["lumos", "zz_name"], table=table)
+    check("S14 改到主程式:讀原文的守衛最多用 900 秒,提到名字的那支照樣選中", {t.__name__ for t in got} == {"t_g1", "t_m"} and info["source"] == 1, (info, got))
+    got, _i = _keys_suite_select(ts, ["zz_name"], table=table)
+    check("★對照★ 沒改到主程式:不挑讀原文的守衛", {t.__name__ for t in got} == {"t_m"}, got)
+    for i, src in enumerate(('(root / "scripts" / "lu' 'mos").read_text(encoding="utf-8")', '(Path(__file__).resolve().parent / "lu' 'mos").read_bytes()',
+                             'open(GRAPH' 'CTL, encoding="utf-8").read()')):
+        check(f"S14 讀主程式原文的第 {i + 1} 種寫法也算", _reads_main_source(f"def t_x():\n    s = {src}\n"), src)
+    check("S14 先存成變數再讀也算", _reads_main_source('def t_x():\n    p = root / "scripts" / "lu' 'mos"   # 主程式\n    s = p.read_text()\n'), "")
+    for src in ('subprocess.Popen(GRAPH' 'CTL)', 'p = root / "scripts" / "lu' 'mos"\n    q.read_text()', '(root / "lu' 'mos.md").read_text()'):
+        check("★對照★ 只是執行主程式、讀別的檔:不算", not _reads_main_source(f"def t_x():\n    {src}\n"), src)
+    for why, src in (("別的資料夾裡的瘦身版", 'p = root / "lu' 'mos"\n    p.read_text()'),
+                     ("變數後來改指別的檔", 'p = root / "scripts" / "lu' 'mos"\n    p = d / "a.md"\n    p.read_text()')):
+        check(f"★對照★ {why}:不算", not _reads_main_source(f"def t_x():\n    {src}\n"), src)
+    check("S14 直接讀、根變數自己取名:算", _reads_main_source('def t_x():\n    s = (base / "lu' 'mos").read_text()\n'), "")
+    check("S14 直接讀、根變數自己取名、中間接 resolve:也算", _reads_main_source('def t_x():\n    s = (base / "lu' 'mos").resolve().read_text()\n'), "")
+    check("S14 變數先指別的檔、讀之前才改指主程式:算", _reads_main_source('def t_x():\n    p = d / "a.md"\n    p = root / "scripts" / "lu' 'mos"\n    p.read_text()\n'), "")
+    gd = _pq_fake_tests("def t_self():\n    return Path(__fi" "le__).read_text(encoding='utf-8')\n\n\ndef t_near():\n    return (Path(__fi" "le__).parent / 'a.md').read_text()\n\n\n"
+                        + "".join(f"def t_x{i}():\n    pass\n\n\n" for i in range(6)))
+    for ks, want in ((["test_lumos"], {"t_self"}), (["lumos"], set())):
+        got, info = _keys_suite_select(gd, ks, table=dict.fromkeys([t.__name__ for t in gd], 1.0))
+        check(f"S14 改到 {ks[0]}:讀測試總檔原文的守衛{'挑中' if want else '不挑'}(只讀隔壁檔的不算)", {t.__name__ for t in got} == want and info["source"] == len(want), (ks, info, got))
+    tests = [v for k, v in sorted(globals().items()) if k.startswith("t_")]
+    got, _i = _keys_suite_select(tests, ["test_lumos"], table=_load_durations_table()[0])
+    check("S14 真的測試檔:改到測試總檔時,「假主程式要接共用握手」那支守衛被挑中(2026-12-24 本機漏掉、雲端才紅)", "t_hook_fakes_answer_hook_api" in {t.__name__ for t in got}, len(got))
+    got, _i = _keys_suite_select(tests, ["lumos"], table=_load_durations_table()[0])
+    names = {t.__name__ for t in got}
+    check("S14 真的測試檔:雲端紅過的「git 呼叫要容錯」守衛被挑中(它讀主程式原文、不提函式名)", "t_every_text_mode_git_call_tolerates_undecodable_output" in names, len(names))
+    check("S14 真的測試檔:用另一種寫法讀原文的守衛也被挑中", "t_lint_files_substitution_has_one_implementation" in names, len(names))
+
+
+def t_push_queue_reports_none_without_flock():
+    """[S3] 沒有檔案鎖的平台(Windows 的 Git Bash 上父程序編號也對不上):小程序照樣回報「沒拿到」,掛鉤才不會說它壞了。"""
+    print("t_push_queue_reports_none_without_flock")
+    from types import SimpleNamespace as _ns
+    from unittest import mock as _mock
+    _need_src("scripts/push_queue.py")
+    m, st = _load_push_queue(), Path(tempfile.mkdtemp(prefix="gctl-pq-win-")) / "queue"
+    m._say = lambda _msg: None
+    m._flock_fn = lambda: None
+    with _mock.patch.dict(_os_mod.environ, _pq_env(st.parent), clear=True):
+        rc = m._hold(_ns(hook_pid=-1, status=str(st)))
+    check("S3 沒有檔案鎖、父程序編號對不上:狀態檔寫 none、回 0", rc == 0 and st.is_file() and st.read_text() == "none\n", (rc, st.exists()))
+
+
+def t_affected_keys_capped():
+    """[S13] 範圍退回整個歷史時會抽出上萬個關鍵字:只留前面一段並講明,不然每一片光挑選就多兩分鐘、Linux 上還會超過單一參數的長度上限。"""
+    print("t_affected_keys_capped")
+    import contextlib as _cl
+    import io as _io
+    from unittest import mock as _mock
+    m, err = _load_lumos_inproc(), _io.StringIO()
+    many = [f"name_{i:05d}" for i in range(20000)]
+    with _mock.patch.object(m, "_affected_test_keys", lambda *_a, **_k: list(many)), _cl.redirect_stderr(err):
+        ks, _full = m._affected_keys_for(".", "a..b", {"key_files": ["x.py"], "code": ["x.py"]})
+    check("S13 合起來不超過 40000 字元、從最前面留、講明只拿了幾個", len(",".join(ks)) <= 40000 and ks == many[:len(ks)] and len(ks) > 3000 and str(len(ks)) in err.getvalue() and "20000" in err.getvalue(), (len(ks), err.getvalue()))
+    err = _io.StringIO()
+    with _mock.patch.object(m, "_affected_test_keys", lambda *_a, **_k: ["foo", "bar"]), _cl.redirect_stderr(err):
+        ks, _full = m._affected_keys_for(".", "a..b", {"key_files": ["x.py"], "code": ["x.py"]})
+    check("★對照★ 平常的量:一個不少、不出聲", ks == ["foo", "bar"] and err.getvalue() == "", (ks, err.getvalue()))
+    d, change = _pqk_repo("pqk-cap")
+    rng = change({"scripts/lumos": "".join(f"def name_{i:05d}():\n    pass\n" for i in range(5000))})
+    with _cl.redirect_stderr(_io.StringIO()):
+        ks, _full = m._affected_keys_for(d, rng, {"key_files": ["scripts/lumos"], "code": ["scripts/lumos"]})
+    check("S13 太多時檔名先留(主程式的檔名不見,讀主程式原文的守衛就整類不挑)", len(ks) < 5000 and "lumos" in ks, (len(ks), ks[:3]))
+
+
+def t_affected_keys_header_scope():
+    """[S13] 認函式行的標頭設定只給挑測試那半用:自主迴圈要不要整支跑,跟改之前一樣;改類別裡的方法不算到前面的函式頭上。"""
+    print("t_affected_keys_header_scope")
+    m, (d, change) = _load_lumos_inproc(), _pqk_repo("pqk-hdr")
+    body = "def helper_alpha():\n    return 1\n\n\nclass Box:\n    def get(self):\n        return %d\n\n\ndef tail_beta():\n    return 3\n\n\nLIMITS = [\n    %d,\n]\n"
+    change({"mod.py": body % (1, 1), "scripts/test_autonomous_loop.py": "# uses helper_alpha tail_beta\n"})
+    ks, full = m._affected_keys_for(d, change({"mod.py": body % (2, 1)}), {"key_files": ["mod.py"], "code": ["mod.py"]})
+    check("改類別的方法:不冒出前面那個沒改到的函式,自主迴圈不用整支跑", ks == ["mod"] and full is False, (ks, full))
+    _ks, full = m._affected_keys_for(d, change({"mod.py": body % (2, 2)}), {"key_files": ["mod.py"], "code": ["mod.py"]})
+    check("改頂層常數:自主迴圈那半跟以前一樣,不用整支跑", full is False, (_ks, full))
+
+
+def t_push_queue_docs():
+    """[S16] 收尾章與「代碼審與推送」子檔都寫了背景推送的時限、會排隊、等到上限照常跑;「自動跑的」子檔提到排隊。"""
+    print("t_push_queue_docs")
+    _need_src("skills/lumos-code-loop/finish.md")
+    root = Path(GRAPHCTL).resolve().parent.parent / "skills"
+    for rel in ("lumos-code-loop/finish.md", "lumos-project-notes/commands/06-代碼審與推送.md"):
+        t = (root / rel).read_text(encoding="utf-8")
+        check(f"S16 {rel}:時限 7200000 毫秒、排隊、等到上限照常跑", all(x in t for x in ("7200000", "排隊", "照常跑完")) and "45 分鐘" not in t, rel)
+    check("S16 「自動跑的」子檔提到推送會先排隊", "排隊" in (root / "lumos-project-notes/commands/08-自動跑的.md").read_text(encoding="utf-8"), "")
+
+
 def t_tq_guard_skips_rulepack_samples():
     """規則包教材樣本(configs/ast-grep/<包>/samples/ 底下的 .kt)故意寫沒斷言的測試當壞例,測試防竄改比對不當產品測試;
     同樣內容放在一般測試路徑照列 tq/no-assertion(2026-11-05 推送閘把樣本報成 19 條,Issues/Kotlin規則包代碼審放行的小問題 第 7 項)。"""
@@ -202402,7 +203191,8 @@ def t_swift_discovery_skips_build_dirs():
     """[S5] 找測試不進 Swift 套件的編譯資料夾與 Xcode 的衍生資料夾(Projects/iOS跑過才算跑過_計劃)。
     樣本照 2026-12-18 實測:套件跑過 swift test 後 .build 底下有 test_entry_point.swift,裡面是 testCase、testSuite 這類函式。
     應抓到的錯:略過清單沒有 .build → ①紅;沒有 DerivedData → ②紅;略過清單誤傷真的測試目錄 → ③紅。"""
-    entry = "final class R {\n  func testCaseWillStart() {}\n  func testSuiteDidFinish() {}\n}\n"
+    # 兩支假檔帶 import XCTest(2026-12-23):不帶的話會先被「沒有 import、路徑也不像測試就不算」排除,略過清單壞了也照綠
+    entry = "import XCTest\nfinal class R {\n  func testCaseWillStart() {}\n  func testSuiteDidFinish() {}\n}\n"
     got = _fs_discover("swift-xctest", {
         "Tests/CoreTests/PriceTests.swift": "import XCTest\nfinal class P: XCTestCase {\n  func testReal() {}\n}\n",
         ".build/out/Intermediates.noindex/P.build/Debug/CoreTests-p.build/DerivedSources/test_entry_point.swift": entry,
@@ -202428,8 +203218,14 @@ def t_swift_init_run_cmd_package_vs_xcode():
     check("①根目錄只有 Package.swift → 測試指令照舊是 xcodebuild", d.get("test_profile") == "swift-xctest" and cmd(d) == xc, str(d)[:400])
     check("②純套件 → 請先確認 多一句,內含替代指令的字面", pkg in note(d), note(d))
     check("③提示講明只適用於不用 iOS 專屬介面的套件", "iOS 專屬" in note(d), note(d))
-    # 篩選字面是 2026-12-18 在 Swift 6.4.4 實測定下來的:只收行尾或「()」加行尾的寫法對 Swift Testing 全部對不到,這一條對兩種框架各對到剛好一支
-    check("④替代指令的字面照實測那一條", pkg == "swift test --filter '[./]{method}(\\(\\)|$)'", pkg)
+    # 篩選字面是 Swift 6.4.4 實測定下來的:結尾要求「()」相連時(2026-12-18 那一條),帶參數的測試 arg(n:) 跑 0 支;
+    # 2026-12-23 改成只要求左括號,無參數、帶參數、XCTest 三種各跑剛好 1 支
+    check("④替代指令的字面照實測那一條", pkg == "swift test --filter '[./]{method}(\\(|$)'", pkg)
+    hit = lambda name, full: re.search(pkg.split("'")[1].replace("{method}", name), full) is not None
+    for name, full in (("arg", "PayTests.arg(n:)"), ("arg", "PayTests.S/arg(n:)"), ("freeOne", "PayTests.freeOne()"), ("testPay", "PayTests.PayX/testPay")):
+        check(f"④b篩選填 {name} → 對得到 {full}", hit(name, full), pkg)
+    for name, full in (("freeOne", "PayTests.freeOneMore()"), ("testPay", "PayTests.PayX/testPayLater")):
+        check(f"④c篩選填 {name} → 對不到名字更長的 {full}", not hit(name, full), pkg)
     d, _ = _rrf_init({**sw, "Package.swift": "x\n", "App.xcodeproj/project.pbxproj": "x\n"})
     check("⑤根目錄另有 Xcode 專案檔 → 照舊、不寫提示", cmd(d) == xc and pkg not in note(d), str(d)[:400])
     d, _ = _rrf_init({**sw, "Package.swift": "x\n", "App.xcworkspace/contents.xcworkspacedata": "x\n"})
@@ -223964,6 +224760,190 @@ def t_module_cmd_targets():
     finally:
         _mc_cleanup(top)
     print("  ✓ t_module_cmd_targets")
+
+
+_SMC_APP = "RUN app {method}"
+_SMC_TABLE = {"Packages/Pay": "RUN pay {method}"}
+_SMC_PKGS = ("Packages/Pay", "Packages/Pay/Inner", "Packages/Ui")
+
+
+def _smc_xct(*names):
+    """一支有 import 的 XCTest 檔。"""
+    return "import XCTest\nfinal class T: XCTestCase {\n" + "".join(f"  func {n}() {{}}\n" for n in names) + "}\n"
+
+
+def _smc_tree(root, pkgs=_SMC_PKGS, files=None):
+    """例樹:pkgs 每個資料夾放 Package.swift、App/ 沒有建置檔、files 是 {相對路徑: 內容}。"""
+    root = Path(root)
+    (root / "App").mkdir(parents=True, exist_ok=True)
+    for d in pkgs:
+        _fs_write(root, f"{d}/Package.swift" if d else "Package.swift", "// swift-tools-version: 6.0\n")
+    for rel, text in (files or {}).items():
+        _fs_write(root, rel, text)
+    return root
+
+
+def _smc_cfg(table=None, profile="swift-xctest"):
+    return {"platforms": {"ios": {"profile": profile, "root": ".", "run_cmd": _SMC_APP, "module_cmds": dict(_SMC_TABLE) if table is None else table}}}
+
+
+def t_swift_module_cmds_config():
+    """[iOS 多模組依模組選測試指令 S1] Swift 平台能寫模組指令表,鍵要指到直接放著 Package.swift 的資料夾;錯誤訊息講 Swift 的檔名。
+    判準來源:計劃〈預期值表〉S1 各列。應抓到的錯:Swift 仍被當成不能寫表、拿 Gradle 建置檔判 Swift 的鍵(或反過來)、
+    對 iOS 專案講 Gradle、不能用的格式沒列出能用的三種、進不去的資料夾被講成沒有 Package.swift。"""
+    import os
+    m = _load_lumos_module()
+    top = _mc_tmp("smc1")
+    try:
+        root = _smc_tree(top / "p")
+        pd, err = _mc_load(m, root, _smc_cfg())
+        a, d = pd["platforms"]["ios"], ((pd.get("derived") or {}).get("ios") or {}).get("Packages/Pay") or {}
+        check("S1 例樹與例表 → 沒有錯誤、表放進平台資料、不印警告", "module_cmds_error" not in a and a.get("module_cmds") == _SMC_TABLE and err == "", f"{a.get('module_cmds_error')} {err}")
+        check("S1 模組平台資料的指令是表裡那條、模組是套件資料夾", d.get("run_cmd") == "RUN pay {method}" and d.get("module") == "Packages/Pay", str(d)[:300])
+        _fs_write(root, "droid/build.gradle.kts", "// g\n")
+        (root / "Packages" / "Dir" / "Package.swift").mkdir(parents=True)   # 同名的資料夾不是建置檔
+        for k in ("Packages", "droid", "Packages/Nope", "Packages/Dir"):
+            msg, px, _e = _mc_err(m, root, _smc_cfg({k: "X {method}"}), "ios")
+            check(f"S1 鍵 {k} 沒有 Package.swift → 點名鍵與 Package.swift、不提 build.gradle、當成沒有表",
+                  f"「{k}」" in msg and "Package.swift" in msg and "鍵要寫套件自己的資料夾(相對平台根)" in msg and "build.gradle" not in msg and "Gradle" not in msg and "derived" not in px, msg)
+        msg = _mc_err(m, root, _smc_cfg({"Packages/Pay:x": "X {method}"}), "ios")[0]
+        check("S1 鍵含冒號 → 講冒號、不提 Gradle", "冒號" in msg and "Gradle" not in msg, msg)
+        msg = _mc_err(m, root, _smc_cfg(profile="python"), "ios")[0]
+        check("S1 不在對照表裡的格式 → 列出三種能用的、講兩種建置檔",
+              all(x in msg for x in ("kotlin-junit", "java-junit", "swift-xctest", "Gradle", "Package.swift")), msg)
+        msg = _mc_err(m, root, {"platforms": {"ios": {"profile": "kotlin-junit", "root": ".", "run_cmd": _SMC_APP, "module_cmds": _SMC_TABLE}}}, "ios")[0]
+        check("S1 Kotlin 平台的鍵指到只有 Package.swift 的資料夾 → 照舊講 Gradle 建置檔", "Gradle 建置檔" in msg and "Package.swift" not in msg, msg)
+        if os.geteuid() != 0:
+            lock = root / "Packages" / "Lock"
+            _fs_write(root, "Packages/Lock/Package.swift", "x\n")
+            (root / "Packages" / "Link").mkdir()
+            os.symlink(lock / "Package.swift", root / "Packages" / "Link" / "Package.swift")
+            os.chmod(lock, 0)
+            try:
+                msg = _mc_err(m, root, _smc_cfg({"Packages/Lock": "X {method}"}), "ios")[0]
+                linked = _mc_err(m, root, _smc_cfg({"Packages/Link": "X {method}"}), "ios")[0]
+            finally:
+                os.chmod(lock, 0o755)
+            check("S1 套件資料夾進不去 → 講讀不到,不講成沒有 Package.swift", "讀不到資料夾" in msg, msg)
+            check("S1 Package.swift 是連結、指到的地方進不去 → 一樣講讀不到(要用 Package.swift 這個名字去問)", "讀不到資料夾" in linked, linked)
+    finally:
+        _mc_cleanup(top)
+    print("  ✓ t_swift_module_cmds_config")
+
+
+def t_swift_module_cmd_targets():
+    """[iOS 多模組依模組選測試指令 S2 S3] 共用查法對 Swift 平台用 Package.swift 認模組;同一個根的 Kotlin 與 Swift 平台共用快取時各認各的。
+    判準來源:計劃〈預期值表〉S2、S3 各列。應抓到的錯:認模組仍看 Gradle 建置檔、巢狀套件被歸到外層、平台根的套件被當成模組、
+    快取鍵少了建置檔名(先查的那一邊把答案留給另一邊)。"""
+    m = _load_lumos_module()
+    top = _mc_tmp("smc2")
+    try:
+        def tg(pd, name, plat="ios", cache=None):
+            return m._module_cmd_targets(pd, plat, name, m._ModuleCmdCache() if cache is None else cache)
+        files = {"Packages/Pay/Tests/PayTests/A.swift": _smc_xct("testPay", "testBoth"), "Packages/Pay/Inner/Tests/InnerTests/I.swift": _smc_xct("testInner"),
+                 "Packages/Ui/Tests/UiTests/U.swift": _smc_xct("testUi"), "AppTests/B.swift": _smc_xct("testApp", "testBoth")}
+        root = _smc_tree(top / "p", files=files)
+        pd = _mc_load(m, root, _smc_cfg())[0]
+        for name, want in (("testPay", ("Packages/Pay", "RUN pay {method}", True)), ("testInner", ("Packages/Pay/Inner", _SMC_APP, False)),
+                           ("testUi", ("Packages/Ui", _SMC_APP, False)), ("testApp", (None, _SMC_APP, False))):
+            got = tg(pd, name)
+            check(f"S2 {name} → 一項 {want}", got == ([want], None), str(got))
+        lst, e = tg(pd, "testBoth")
+        check("S2 同名測試一半在套件、一半在 AppTests → 沒有指令、錯誤列出兩邊", lst == [] and "Packages/Pay" in str(e) and "平台根" in str(e) and "AppTests/B.swift" in str(e), str(e))
+        r2 = _smc_tree(top / "rootpkg", pkgs=("", *_SMC_PKGS), files=files)
+        got = tg(_mc_load(m, r2, _smc_cfg())[0], "testApp")
+        check("S2 平台根自己有 Package.swift → 一樣不算模組", got == ([(None, _SMC_APP, False)], None), str(got))
+
+        mix = top / "mix"
+        _fs_write(mix, "mix/build.gradle.kts", "// g\n")
+        _fs_write(mix, "mix/ios/Package.swift", "// p\n")
+        _mc_kt(mix / "mix/ios/src/test/kotlin/KTest.kt", ("ktOnly",))
+        _fs_write(mix, "mix/ios/Tests/STests/S.swift", _smc_xct("testSwiftOnly"))
+        pm = _mc_load(m, mix, {"default_platform": "k", "platforms": {
+            "k": {"profile": "kotlin-junit", "root": ".", "run_cmd": "RUN k {method}", "module_cmds": {"mix": "RUN kmix {method}"}},
+            "s": {"profile": "swift-xctest", "root": ".", "run_cmd": "RUN s {method}", "module_cmds": {"mix/ios": "RUN smix {method}"}}}})[0]
+        want = {"k": ([("mix", "RUN kmix {method}", True)], None), "s": ([("mix/ios", "RUN smix {method}", True)], None)}
+        names = {"k": "ktOnly", "s": "testSwiftOnly"}
+        for order in (("k", "s"), ("s", "k")):
+            cache = m._ModuleCmdCache()
+            got = {p: tg(pm, names[p], p, cache) for p in order}
+            check(f"S3 共用一份快取、先查 {order[0]} → 兩邊各認各的建置檔", got == want, str(got))
+    finally:
+        _mc_cleanup(top)
+    print("  ✓ t_swift_module_cmd_targets")
+
+
+def _swf_walk_names(m, root, profile="swift-xctest"):
+    return m.discover_test_methods(root, dict(m.TEST_PROFILES[profile]))
+
+
+def t_swift_walk_test_files_only():
+    """[iOS 多模組依模組選測試指令 S4 S9] Swift 走訪測試檔不算進下載回來的相依套件,也不算「沒有 import 測試框架、路徑也不像測試」的正式碼;
+    被排除時合約測試閘的說明講得出檔案要符合什麼條件。
+    判準來源:計劃〈預期值表〉S4、S9 各列(分布量自 21 個開源 iOS 專案)。應抓到的錯:只看資料夾名就略過(丟掉自己的 checkouts)、只看 import
+    (丟掉畫面測試)、只看路徑(丟掉路徑不像測試的真測試)、把平台根自己的名字算進去、import 比法漏掉縮排、檔頭標記、分號,
+    名字相近的模組也算、影響別的語言、說明只講函式寫法。"""
+    import os
+    m = _load_lumos_inproc()
+    top = _mc_tmp("swf")
+    plain = lambda n: f"func {n}() {{}}\n"
+    try:
+        files = {
+            "Packages/Pay/Package.swift": "// p\n", "Packages/Pay/Tests/PayTests/A.swift": _smc_xct("testPay", "testConnection"),
+            ".deps/workspace-state.json": "{}", ".deps/checkouts/Dep/Tests/D.swift": _smc_xct("testPay", "testDepOnly"),
+            ".deps/registry/downloads/a/b/1.0.0/Tests/F.swift": _smc_xct("testF"), ".deps/mine/Tests/G.swift": _smc_xct("testG"),
+            "Tools/checkouts/Tests/E.swift": _smc_xct("testE"), "Tools/registry/Tests/R.swift": _smc_xct("testR"),
+            "App/Settings.swift": "struct S {\n  func testConnection() {}\n}\n", "App/Net.swift": plain("testNet"),
+            "AppUITests/Login.swift": plain("testLogin"), "AppTests/B.swift": plain("testB"), "Src/PriceTests.swift": plain("testPrice"),
+            "Runner/Shots.swift": _smc_xct("testShots"),
+            "Runner/Indent.swift": "#if canImport(Testing)\n    import Testing\n\n    @Test func indented() {}\n#endif\n",
+            "Runner/Bom.swift": "\ufeffimport XCTest\n" + plain("testBom"), "Runner/Semi.swift": "import Foundation; import XCTest\n" + plain("testSemi"),
+            "Src/C.swift": "import TestingSupport\n" + plain("testC"), "Src/D.swift": "@preconcurrency import XCTest\n" + plain("testD"),
+            "Src/P.swift": "public import Testing\n" + plain("testP"), "Src/K.swift": "import class XCTest.XCTestCase\n" + plain("testK"),
+            "Src/M.swift": "// 這裡不要 import XCTest\n" + plain("testM"),
+            "Src/Tab.swift": "#if canImport(XCTest)\n\timport XCTest\n" + plain("testTab") + "#endif\n",
+            "Src/Spi.swift": "@_spi(Experimental) import Testing\n" + plain("testSpi"),
+        }
+        access = ("package", "internal", "private", "fileprivate")
+        kinds = ("struct", "enum", "protocol", "typealias", "func", "let", "var")
+        files.update({f"Src/Acc{i}.swift": f"{w} import XCTest\n" + plain(f"testAcc{i}") for i, w in enumerate(access)})
+        files.update({f"Src/Kind{i}.swift": f"import {w} Testing.X\n" + plain(f"testKind{i}") for i, w in enumerate(kinds)})
+        written = [f"testAcc{i}" for i in range(len(access))] + [f"testKind{i}" for i in range(len(kinds))]
+        root = _smc_tree(top / "p", pkgs=(), files=files)
+        got = _swf_walk_names(m, root)
+        for n in ("testPay", "testConnection", "testG", "testE", "testR", "testLogin", "testB", "testPrice", "testShots", "indented", "testBom", "testSemi", "testD", "testP", "testK", "testTab", "testSpi", *written):
+            check(f"S4 {n} 找得到", n in got, str(sorted(got)))
+        for n in ("testDepOnly", "testF", "testNet", "testC", "testM"):
+            check(f"S4 {n} 不算測試", n not in got, str(sorted(got)))
+        pd = _mc_load(m, root, _smc_cfg())[0]
+        for n in ("testPay", "testConnection"):
+            t = m._module_cmd_targets(pd, "ios", n, m._ModuleCmdCache())
+            check(f"S4 {n} 只對到套件那支、共用查法回套件的指令", t == ([("Packages/Pay", "RUN pay {method}", True)], None), str(t))
+        for name in ("SpeedTest", "wt", "MyTests/app"):
+            r = _smc_tree(top / name, pkgs=(), files={"App/Net.swift": plain("testNet"), "AppTests/B.swift": plain("testB")})
+            g = _swf_walk_names(m, r)
+            check(f"S4 平台根叫 {name} → 答案不隨資料夾名變", "testNet" not in g and "testB" in g, str(sorted(g)))
+        cwd = os.getcwd()
+        try:
+            os.chdir(top / "SpeedTest")
+            g = _swf_walk_names(m, Path("."))
+        finally:
+            os.chdir(cwd)
+        check("S4 平台根是相對路徑 . → 一樣", "testNet" not in g and "testB" in g, str(sorted(g)))
+        py = top / "py"
+        _fs_write(py, "checkouts/test_a.py", "def test_x():\n    pass\n")
+        _fs_write(py, "workspace-state.json", "{}")
+        check("S4 別的語言不受影響", "test_x" in _swf_walk_names(m, py, "python"), "")
+
+        r9 = _smc_tree(top / "s9", pkgs=(), files={"Verify/LoginChecks.swift": "import AppTestSupport\nfinal class L: Base {\n  func testLogin() {}\n}\n"})
+        for extra, where in (({}, "內建寫法"), ({"method_regex": r"func\s+(test\w+)"}, "自設 method_regex")):
+            _fs_write(r9, ".lumos/config.json", json.dumps({"platforms": {"ios": {"profile": "swift-xctest", "root": ".", "run_cmd": _SMC_APP, **extra}}}))
+            check(f"S9 {where}:被排除的檔裡的名字不算真的測試", "testLogin" not in m.discover_test_methods(r9, m.load_platforms(r9)["platforms"]["ios"]["profile"]), "")
+            why = str(m._run_bound_tests(r9, [("Systems/x", "ios", "testLogin", "fake")]))
+            check(f"S9 {where}:說明講得出檔案條件", "import XCTest" in why and "Tests 結尾" in why and (not extra or "method_regex" in why), why)
+    finally:
+        _mc_cleanup(top)
+    print("  ✓ t_swift_walk_test_files_only")
 
 
 def _mc_gov_bound(proj):
