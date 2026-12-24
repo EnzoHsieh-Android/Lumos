@@ -22,7 +22,8 @@ summary: |-
   REVISIT:2027-01-31 看 room-guard 的擋下、跳過帳與誤擋回報,決定要不要在 CI 補一步(推送時加 --no-verify 就繞得過推送前掛鉤)
   PITFALL:Room 3 專案的型別轉換器整段沒有提醒、只改轉換器檔時整道不觸發 [出處:2026-10-29 Room 3.0.3 實驗專案實跑 [[Verification/2026-10-29_Room守衛Room3實跑]]] [根因:Room 3 把 @TypeConverter 改名成 @ColumnTypeConverter,觸發與找轉換函式只認舊名字] [修法:兩個名字都認] [同族:Room 再出主版本時先對一次註記名、Gradle 外掛與設定區塊名] [test:t_room_column_typeconverter_warns]
   WHY:方法切法同時給測試防竄改比對用(傳測試註記當 kinds),2026-11-02 擴充:運算式本體 = x { 配到右大括號、反引號函式名照樣認(名稱回空字串;Room 這半的 DAO 方法與型別轉換不收空名字,跟擴充前一樣不檢查,收了只會要求一支不可能有的測試)、註記後的宣告只在 600 字內找 [出處:[[Projects/Android測試防竄改檢查_計劃]] 做法一] [因:作弊比對要整個測試本體;不擴充就得另寫一套切法] [代價:DAO 裡 = db.withTransaction { … } 這類運算式本體的範圍從一行變成整個區塊(只會多要求、不會少要求測試)] [test:t_rg_methods_expression_body_and_backtick] [test:t_room_dao_backtick_method_not_required]
-  REVISIT:2027-01-31 反引號命名的 DAO 方法與型別轉換目前不檢查:評估從原文取回反引號名,並用不剝字串的測試文字找呼叫,補上這個缺口 (2026-12-22 使用者裁定審查留下的小缺口一月做一批,這條排進那批)
+  WHY:反引號命名的 DAO 方法與型別轉換不檢查,等看到第一個實例再做 [出處:[[Projects/小缺口第二批_計劃]] 不做] [因:2026-12-24 在手上的真專案一個都找不到]
+  REVISIT:2027-06-30 再找一次手上的專案有沒有反引號命名的 DAO 方法或型別轉換,有就補上檢查
   WHY:[2026-11-03 [[Projects/紅燈版實跑三缺口_計劃]]]_rg_split_args 多一個選填參數 stripped,只給測試防竄改比對用(照剝過字串的文字切、配括號用 _rg_bracket_map;那條路抽在 _rg_split_args_stripped);Room 守衛的呼叫不帶,它拿到的本來就是剝過字串的原始碼,行為不變 [出處:本計劃做法 1] [因:比對工具原本拿原文切,字串裡的逗號被當分隔] [不選:另寫一支切參數函式(同功能第二套)] [test:t_tq_guard_string_comma_args]
   WHY:規則包教材樣本不當產品碼:觸發判斷、git grep 找資料庫與測試、DAO 差異三處都排除 [出處:2026-11-05 Kotlin 規則包推送閘把範例 UserDao 報成 7 處缺口] [因:範例 DAO 不是真資料庫;樣本裡的測試也不能充當真 DAO 的測試] [不選:每次改樣本 LUMOS_SKIP_ROOM_GUARD 單次略過] [test:t_room_guard_skips_rulepack_samples]
 verified_by:

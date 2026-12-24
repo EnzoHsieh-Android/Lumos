@@ -47626,7 +47626,7 @@ def t_quote_full_span_rule_stamped_on_ledger():
 def t_quote_full_span_block_event_and_stats():
     """[引句錨定整段比對 S6]寫側擋下記 canary blocked 事件(note 以 quote-rule: 開頭、帶 kind、cats、report=、report_sha=、id=,
     quote= 片段排最後並以看得見的跳脫寫出看不見的字元;kind 分得出 new-only/both/legacy-only,另一版求 kind 出錯記 unknown 照樣擋、
-    遇到記憶體不足照常往外丟);gov --stats 四格互斥相加等於總數;手動 quote-check 缺 --spec 擋下 rc2。"""
+    遇到記憶體不足照常往外丟);gov --stats 五格互斥相加等於總數;手動 quote-check 缺 --spec 擋下 rc2。"""
     import json as _j, shutil as _sh, tempfile as _tf
     root, v, d, spec, snap, f = _qfs_project("gctl-qce-")
     try:
@@ -47681,8 +47681,8 @@ def t_quote_full_span_block_event_and_stats():
                                     "x", "x", str(f["good"]), "l", "a")
         check("引句整段 S6:舊判準的格式不合列(沒有 kind)記 cats=unclosed,不記成 miss", "cats=unclosed" in n_leg, n_leg)
         st = run(v, "gov", "--since", "9999", "--stats", expect_rc=0).stdout
-        check("引句整段 S6:gov --stats 四格互斥、相加等於總數(片段裡含 report-not-normalized 字樣的那筆只算引句判準)",
-              "記帳被寫側擋下 6 次(報告沒正規化 0 / 缺 refuted-set 0 / findings 多於 reported 0 / 引句判準 6)" in st, st[-600:])
+        check("引句整段 S6:gov --stats 五格互斥、相加等於總數(片段裡含 report-not-normalized 字樣的那筆只算引句判準)",
+              "記帳被寫側擋下 6 次(報告沒正規化 0 / 缺 refuted-set 0 / findings 多於 reported 0 / 引句判準 6 / 行數跟派工單對不上 0)" in st, st[-600:])
         b = run(v, "quote-check", str(f["good"]))
         check("引句整段 S6:一般模式缺 --spec → rc2 擋下", b.returncode == 2 and "擋下" in b.stderr, (b.returncode, b.stderr[-200:]))
     finally:
@@ -48467,6 +48467,135 @@ def t_canary_scope_lines_records_review_size():
     nx = run(v, "loop", "next", f"sc3-{_M1U}", "--tier", "standard", "--orchestrator", "claude")
     check("★loop next 的記帳模板必須帶上它(不然沒人會用)★",
           "--scope-lines" in nx.stdout, nx.stdout[-300:])
+
+
+def _scope_disp_repo():
+    """行數核對的場景:git 倉庫、整份快照 2000 行、程式包 300 行、派工單只給這一席程式包。回 (圖譜, 倉庫根, 卷證資料夾, 記帳函式, 寫派工單函式)。"""
+    import json as _j, subprocess as _sp
+    root, v = _stats_fixture("gctl-scopedisp-", [])   # 自己一個倉庫根:mkvault 的上層是整次測試共用的
+    _sp.run(["git", "-C", str(root), "init", "-q"], capture_output=True)
+    ev = root / "governance" / "review-reports" / "code-scopedisp"
+    ev.mkdir(parents=True)
+    (ev / "r1-snapshot.patch").write_bytes(b"+x\n" * 2000)
+    (ev / "r1-pkg-code.patch").write_bytes(b"+x\n" * 300)
+    (v.parent / ".governance-log.jsonl").write_text("", encoding="utf-8")
+
+    def disp(seats, name="r1-dispatch.json", **top):
+        (ev / name).write_text(_j.dumps(dict({"round": "r1", "seats": seats}, **top), ensure_ascii=False), encoding="utf-8")
+
+    def rec(lines="2000", seat="正確性-sonnet"):
+        return run(v, "canary", "record", "none", "--loop", "code-scopedisp", "--round", "r1", "--auditor", seat, "--severity", "clean",
+                   "--findings", "0", "--report", _sevrep(v.parent), "--tier", "standard", "--orchestrator", "claude", "--scope-lines", lines,
+                   "--snapshot", str(ev / "r1-pkg-code.patch"))
+    return v, root, ev, rec, disp
+
+
+def _scope_disp_rows(v):
+    import json as _j
+    p = v.parent / ".canary-log.jsonl"
+    return [_j.loads(x) for x in p.read_text(encoding="utf-8").splitlines() if x.strip()] if p.is_file() else []
+
+
+def t_canary_scope_lines_vs_dispatch():
+    """[小缺口第二批 S1] 派工單上那一席(併上最外層)沒列整份快照,行數卻填整份 → rc2、審查帳不動、治理帳多一筆、訊息有各份行數與兩條改法。
+    判準來源:Issues/拆包審的席把行數填成整份〈什麼條件算修好〉。翻紅釘:不核對 → ①紅;用 splitlines 數 → ③紅;多份不加總 → ④紅。"""
+    print("t_canary_scope_lines_vs_dispatch")
+    v, _root, ev, rec, disp = _scope_disp_repo()
+    disp([{"seat": "正確性", "auditor": "正確性-sonnet", "materials": ["r1-pkg-code.patch"]}])
+    r = rec()
+    check("① 行數填整份 → rc2、審查帳一筆都沒寫", r.returncode == 2 and _scope_disp_rows(v) == [], f"rc={r.returncode} {r.stderr[-400:]}")
+    check("① 訊息有那一包的檔名與行數、快照也改那一份、講補派工單那條路", "r1-pkg-code.patch" in r.stderr and "300" in r.stderr
+          and "--snapshot 也改成那一份" in r.stderr and "派工單" in r.stderr, r.stderr[-600:])
+    gov = (v.parent / ".governance-log.jsonl").read_text(encoding="utf-8")
+    hit = [ln for ln in gov.splitlines() if "scope-lines-over-dispatch" in ln]
+    check("② 治理帳記一筆 blocked,帶迴圈、輪次、席名", len(hit) == 1 and '"blocked"' in hit[0] and "code-scopedisp" in hit[0] and "r1" in hit[0]
+          and "正確性-sonnet" in hit[0], gov[-400:])
+    st = run(v, "gov", "--stats", "--since", "9999").stdout
+    check("② 治理統計算進自己那一格,不混進缺 refuted-set", "記帳被寫側擋下 1 次(報告沒正規化 0 / 缺 refuted-set 0 / findings 多於 reported 0 / 引句判準 0 / 行數跟派工單對不上 1)" in st, st[-700:])
+    raw = b"+x\n" * 1000 + b"+a\x0cb\n" * 1000 + b"tail"
+    (ev / "r1-snapshot.patch").write_bytes(raw)
+    r = rec("2000")
+    check("③ 整份含換頁字元、結尾沒換行,照 wc -l 的數字填 → 一樣擋", r.returncode == 2, f"rc={r.returncode} {r.stderr[-300:]}")
+    (ev / "r1-pkg-docs.patch").write_bytes(b"+y\n" * 41)
+    disp([{"seat": "正確性", "auditor": "正確性-sonnet", "materials": ["r1-pkg-code.patch", "r1-pkg-docs.patch"]}])
+    r = rec("2000")
+    check("④ 好幾份材料 → 只列各份行數、叫人自己加,不給猜的數字,也不叫人改快照", r.returncode == 2 and "300 行" in r.stderr and "41 行" in r.stderr
+          and "341" not in r.stderr and "加起來" in r.stderr and "--snapshot 照舊" in r.stderr, r.stderr[-600:])
+    disp([{"seat": "別席", "auditor": "sonnet", "materials": ["r1-pkg-docs.patch"]}], name="r1-dispatch-b.json")
+    check("⑤ 一輪有兩份派工單,另一份沒有這一席 → 照擋", rec("2000").returncode == 2, "")
+    mine = [{"seat": "正確性", "auditor": "正確性-sonnet", "materials": ["r1-pkg-code.patch", "r1-pkg-docs.patch"]}]
+    disp([{"seat": "別席", "auditor": "sonnet", "materials": ["r1-pkg-docs.patch"]}])
+    disp(mine, name="r1-dispatch-b.json")
+    check("⑤ 這一席只寫在第二份派工單 → 照擋", rec("2000").returncode == 2, "")
+    (ev / "r1-snapshot.patch").rename(ev / "r1-snapshot.md")
+    check("⑤ 整份快照是 .md(設計審) → 照擋", rec("2000").returncode == 2, "")
+    me = {"seat": "正確性", "auditor": "正確性-sonnet"}
+    rel = "governance/review-reports/code-scopedisp/"
+    (ev / "r1-pkg-rest.patch").write_bytes(b"+z\n" * 1700)
+    (ev / "r1-half.patch").write_bytes(b"+h\n" * 1000)
+    (ev / "r1-pkg-code.diff").write_bytes(b"+d\n" * 200)
+    (ev / "r1-dispatch-b.json").unlink()
+    for what, seats, top, want in (
+            ("最外層是各包總表,這一席只拿其中一包", [dict(me, materials=["r1-pkg-code.patch"])], ["r1-pkg-code.patch", "r1-pkg-rest.patch"], "300"),
+            ("總表與這一席用不同寫法指同一包", [dict(me, materials=[rel + "r1-pkg-code.patch"])], ["r1-pkg-code.patch", "r1-pkg-rest.patch"], "300"),
+            ("這一席沒列材料 → 看最外層", [me], ["r1-pkg-code.patch"], "300"),
+            ("同一包寫了兩種路徑,不能算兩次", [dict(me, materials=["r1-half.patch", rel + "r1-half.patch"])], None, "1000"),
+            ("副檔名是 .diff 的包", [dict(me, materials=["r1-pkg-code.diff"])], None, "200")):
+        disp(seats, **({"materials": top} if top else {}))
+        r = rec("2000")
+        check(f"⑦ {what} → 擋、叫人改填 {want}、沒列別席的包", r.returncode == 2 and f"改填 {want};" in r.stderr and "pkg-rest" not in r.stderr, f"rc={r.returncode} {r.stderr[-600:]}")
+    check("⑥ 擋過之後改填那一包就記得進去", rec("341").returncode == 0 and _scope_disp_rows(v)[-1].get("scope_lines") == 341, str(_scope_disp_rows(v))[-300:])
+    print("  ✓ t_canary_scope_lines_vs_dispatch")
+
+
+def t_canary_scope_lines_dispatch_pass():
+    """[小缺口第二批 S2] 分不出來或沒填錯的都照舊寫帳。判準來源:同 S1 那篇 Issue「派工單讀不到就照舊放行」與設計審 r1。
+    翻紅釘:比完整路徑 → 「別的目錄」紅;不併最外層 → 「只有最外層」紅;形狀不對丟例外 → 「物件」紅;不管上限 → 「1700 行」紅。"""
+    print("t_canary_scope_lines_dispatch_pass")
+    code = ["r1-pkg-code.patch"]
+    me = {"seat": "正確性", "auditor": "正確性-sonnet"}
+
+    def case(name, setup, lines="2000"):
+        v, _root, ev, rec, disp = _scope_disp_repo()
+        disp([dict(me, materials=code)])
+        setup(ev, disp)
+        r = rec(lines)
+        rows = _scope_disp_rows(v)
+        check(f"{name} → rc0、帳多一筆", r.returncode == 0 and len(rows) == 1 and rows[0].get("scope_lines") == int(lines)
+              and "Traceback" not in r.stderr, f"rc={r.returncode} {r.stderr[:900]}")
+    case("那一席列了整份", lambda ev, d: d([dict(me, materials=[*code, "governance/review-reports/code-scopedisp/r1-snapshot.patch"])]))
+    case("派工單壞掉", lambda ev, d: (ev / "r1-dispatch.json").write_text("{壞", encoding="utf-8"))
+    case("沒有派工單", lambda ev, d: (ev / "r1-dispatch.json").unlink())
+    case("材料是空清單", lambda ev, d: d([dict(me, materials=[])]))
+    case("材料欄是物件", lambda ev, d: d([dict(me, materials={"正確性": code})]))
+    case("席名不同", lambda ev, d: d([{"seat": "邊界", "auditor": "邊界-sonnet", "materials": code}]))
+    case("沒有整份快照", lambda ev, d: (ev / "r1-snapshot.patch").unlink())
+    case("材料是別的目錄的同名快照", lambda ev, d: d([dict(me, materials=["governance/review-reports/code-other/r1-snapshot.patch"])]))
+    case("只有最外層列整份", lambda ev, d: d([dict(me, materials=code)], materials=["r1-snapshot.patch"]))
+    case("兩席同名、其中一席拿整份", lambda ev, d: d([dict(me, materials=code), dict(me, materials=["r1-snapshot.patch"])]))
+    case("那一包剛好也是 2000 行", lambda ev, d: (ev / "r1-pkg-code.patch").write_bytes(b"+z\n" * 2000))
+    case("有一份材料是沒有人寫的管線(讀它會卡住)、另一份剛好 2000 行", lambda ev, d: (
+        os.mkfifo(ev / "r1-pipe.patch"), (ev / "r1-real.md").write_bytes(b"+z\n" * 2000), d([dict(me, materials=["r1-pipe.patch", "r1-real.md"])])))
+    case("整份拆成兩包、兩包都給這一席", lambda ev, d: ((ev / "r1-pkg-rest.patch").write_bytes(b"+z\n" * 1700),
+                                          d([dict(me, materials=[*code, "r1-pkg-rest.patch"])])))
+    rel = "governance/review-reports/code-scopedisp/"
+
+    def rest(ev, d, mats, **top):
+        (ev / "r1-pkg-rest.patch").write_bytes(b"+z\n" * 1700)
+        (ev / "ref.md").write_bytes(b"n\n" * 40)
+        d([dict(me, materials=mats)], **top)
+    case("兩包都給、寫 repo 相對路徑、從別的目錄記帳", lambda ev, d: rest(ev, d, [rel + "r1-pkg-code.patch", rel + "r1-pkg-rest.patch"]))
+    case("兩包都給、另附參考筆記", lambda ev, d: rest(ev, d, [*code, "r1-pkg-rest.patch", "ref.md"]))
+    case("另一包列在最外層當共用材料", lambda ev, d: rest(ev, d, code, materials=["r1-pkg-rest.patch"]))
+    case("另一包列在最外層當共用材料、兩邊又都列了參考筆記", lambda ev, d: rest(ev, d, [*code, "ref.md"], materials=["r1-pkg-rest.patch", "ref.md"]))
+    case("兩包裡有一包已經讀不到", lambda ev, d: d([dict(me, materials=[*code, "gone/r1-pkg-rest.patch"])]))
+    case("唯一一包讀不到", lambda ev, d: d([dict(me, materials=["gone/r1-pkg-code.patch"])]))
+    case("整份快照後面寫了說明文字", lambda ev, d: d([dict(me, materials=[*code, "r1-snapshot.patch(完整改動,2000 行)"])]))
+    case("最外層列了這一包與整份(後面有說明文字)", lambda ev, d: d([dict(me, materials=code)], materials=[*code, "r1-snapshot.patch(完整改動,2000 行)"]))
+    case("行數填那一包", lambda ev, d: None, lines="300")
+    case("整份只有 1700 行(沒超過上限)", lambda ev, d: (ev / "r1-snapshot.patch").write_bytes(b"+x\n" * 1700), lines="1700")
+    print("  ✓ t_canary_scope_lines_dispatch_pass")
+
 
 
 def t_m1_loop_next():
@@ -55459,19 +55588,19 @@ def t_drift_ack_routed_expiry():
     print("  ✓ t_drift_ack_routed_expiry")
 
 
-def t_drift_ack_routed_legacy():
-    """[照留表態 S5] 沒有 until 也沒有 tracked_in 的舊照留以 _DRIFT_ACK_LEGACY_UNTIL 為期限:當天有效、隔天失效。
-    翻紅釘:舊表態分支回空字串(永久有效)→ ②紅。"""
-    print("t_drift_ack_routed_legacy")
+def t_drift_ack_no_fields_dead():
+    """[小缺口第二批 S5;原照留表態 S5 的寬限 2026-11-05 到期後拿掉] 要看期限的三種照留沒寫期限也沒綁去處 → 不論哪一天都失效並講原因。
+    翻紅釘:沒欄位當永久有效或補回寬限日期 → ①紅。"""
+    print("t_drift_ack_no_fields_dead")
     import datetime as _dt
     m = _load_lumos_inproc()
-    lim = _dt.date.fromisoformat(m._DRIFT_ACK_LEGACY_UNTIL)
-    a = {"kind": "probe", "path": "p", "text": "t", "reason": "舊的", "date": "2026-09-30"}
-    check("①期限當天:有效", m._drift_ack_live(a, lim, lambda p: None) == "", m._drift_ack_live(a, lim, lambda p: None))
-    got = m._drift_ack_live(a, lim + _dt.timedelta(days=1), lambda p: None)
-    check("②隔天:失效並講期限", got != "" and m._DRIFT_ACK_LEGACY_UNTIL in got, got)
-    check("③retire 同一套", m._drift_ack_live(dict(a, kind="retire"), lim + _dt.timedelta(days=1), lambda p: None) != "", "")
-    print("  ✓ t_drift_ack_routed_legacy")
+    check("前置:看期限的就是這三種", set(m._DRIFT_EXPIRING_KINDS) == {"probe", "retire", "changed"}, str(m._DRIFT_EXPIRING_KINDS))
+    days = [_dt.date(2026, 11, 5), _dt.date(2026, 11, 6), _dt.date(2020, 1, 1)]
+    got = {m._drift_ack_live({"kind": k, "path": "p", "text": "t", "reason": "舊的", "date": "2026-09-30"}, d, lambda p: None)
+           for k in m._DRIFT_EXPIRING_KINDS for d in days}
+    check("① 三種、三個日子都回同一句原因", got == {"沒寫期限也沒綁去處"}, str(got))
+    check("② 寬限常數拿掉了", not hasattr(m, "_DRIFT_ACK_LEGACY_UNTIL"), "")
+    print("  ✓ t_drift_ack_no_fields_dead")
 
 
 def t_drift_check_born_needs_routed_ack():
@@ -60836,7 +60965,7 @@ def t_canary_reported_normalized():
         _rej = [l for l in gov.splitlines() if '"blocked"' in l and "report-not-normalized" in l]
         check("reported:被擋三次都留 blocked 事件(report-not-normalized),三筆各自獨立", len(_rej) == 3, gov[-300:])
         _st = run(v, "gov", "--since", "9999", "--stats", expect_rc=0).stdout
-        check("reported:gov --stats 算到擋下 3 次(連撞多半在同一秒,靠事件隨機碼分開;r1 f5/codex f3)", "記帳被寫側擋下 3 次(報告沒正規化 3 / 缺 refuted-set 0 / findings 多於 reported 0 / 引句判準 0)" in _st, _st[-600:])
+        check("reported:gov --stats 算到擋下 3 次(連撞多半在同一秒,靠事件隨機碼分開;r1 f5/codex f3)", "記帳被寫側擋下 3 次(報告沒正規化 3 / 缺 refuted-set 0 / findings 多於 reported 0 / 引句判準 0 / 行數跟派工單對不上 0)" in _st, _st[-600:])
         check("reported:被擋沒落 canary 帳", not (d / ".canary-log.jsonl").exists() or "rptn" not in (d / ".canary-log.jsonl").read_text(encoding="utf-8"), "")
         rep.write_text("severity: major\n<!-- 來源:席位 -->\n## F1\nseverity: major\n## F2\nseverity: minor\n## F3\nseverity: clean\n"
                        "引句:「severity: blocker 原文」\n> severity: blocker\n```\nseverity: blocker\n```\n最嚴重 severity: major\n", encoding="utf-8")
@@ -60967,7 +61096,7 @@ def t_gov_stats_review_yield():
         check("stats-yield:Σ 五數", "Σ席位報 3 → Σ存活 4 / Σ編排者重現不到 1 → Σ折 4 / Σ放行 0;存活多於席位報的輪 2(共 Σ2 條)" in out, out[-900:])
         check("stats-yield:回頭條件兩個數(有載體 2 輪/記了 refuted-set 2 輪/非 0 的 1 輪;S>0 的輪 2)", "有載體的 2 輪裡記了 refuted-set 的 2 輪、其中非 0 的 1 輪;S>0 的輪 2" in out, out[-900:])
         check("stats-yield:K<5 → 樣本太少", "樣本太少,別下結論(K=2" in out, out[-900:])
-        check("stats-yield:寫側擋下 2 次分四類(第四類引句判準 0)", "記帳被寫側擋下 2 次(報告沒正規化 1 / 缺 refuted-set 1 / findings 多於 reported 0 / 引句判準 0)" in out, out[-900:])
+        check("stats-yield:寫側擋下 2 次分五類(引句判準與行數兩類都是 0)", "記帳被寫側擋下 2 次(報告沒正規化 1 / 缺 refuted-set 1 / findings 多於 reported 0 / 引句判準 0 / 行數跟派工單對不上 0)" in out, out[-900:])
         check("stats-yield:逃逸帳 1 筆最重 major", "逃逸帳 1 筆" in out and "最重 major" in out, out[-900:])
         check("stats-yield:段內不印比率", "審查有用率" not in out.split("審查有沒有用", 1)[1].split("\n\n", 1)[0].replace("別自己算 Σ折/Σ報 當『審查有用率』", ""), "")
         # r1 f2:只有「被擋」、一輪都沒記成、沒逃逸 → 段落照印(擋下次數正是要給人看的)
@@ -149336,7 +149465,7 @@ def t_detekt_compose_rules_shared_config():
 
 def t_kt_catalog_unverified_rows():
     """[[Projects/計劃依據來源必填_計劃]] S5:型錄自檢數「還沒逐列查證」的列——來源欄沒有〔查證 日期:網址〕、名稱也沒標(出處不全)。
-    只有縮寫、只有網址的都算;有查證紀錄或標了出處不全的不算;數字另印一行,不進 catalog_problems、不改退出碼。
+    只有縮寫、只有網址的都算;有查證紀錄或標了出處不全的不算;數字另印一行,不進 catalog_problems;自檢的退出碼把它算進去([[Projects/小缺口第二批_計劃]] S6 起)。
     判準來源是條款原文;預期值來自造的四列型錄,不拿被測函式算。翻紅釘:有網址就當查過 → ②紅;出處不全也算 → ④紅;
     數字併進問題清單 → ⑥紅;只認四個字不認標記 → ④b紅;完整檢查不印 → ⑦紅;提醒挪到 --json 判斷外面 → ⑧紅。"""
     print("t_kt_catalog_unverified_rows")
@@ -149384,12 +149513,62 @@ def t_kt_catalog_unverified_rows():
         js = None
     check("⑧ --json 的輸出維持純 JSON、不混進提醒那一行", isinstance(js, dict) and "還沒逐列查證" not in buf3.getvalue(),
           buf3.getvalue()[-300:])
-    check("⑦ 完整檢查路徑也另印同一行,退出碼不受影響", any(ln.startswith(want) for ln in out2.splitlines()) and rc_full == 0,
+    n_unv = len(m.catalog_unverified())
+    check("⑦ 完整檢查路徑也另印同一行,退出碼照沒查證列數算",
+          any(ln.startswith(want) for ln in out2.splitlines()) and rc_full == (1 if n_unv else 0),
           f"rc={rc_full} {out2[-300:]}")
     probs = m.catalog_problems(m.load_rules())
-    check("⑥ 數字不進 catalog_problems、退出碼照問題清單算", rc == (1 if (probs + m.situation_sample_problems()) else 0)
+    check("⑥ 數字不進 catalog_problems、退出碼照問題清單加沒查證列算",
+          rc == (1 if (probs + m.situation_sample_problems() or n_unv) else 0)
           and not any("逐列查證" in why for _rid, why in probs), f"rc={rc}")
     print("  ✓ t_kt_catalog_unverified_rows")
+
+
+def t_kt_catalog_unverified_blocks():
+    """[小缺口第二批 S6] 型錄有一列沒逐列查證 → 只查型錄與整套自檢兩條路都回失敗、那一列在問題清單裡、總數算進去、--json 也有。
+    輸入先確認 catalog_problems 是 0 條(改動前這份複本離開碼是 0),免得靠別的問題變紅。判準來源:計劃依據來源必填_計劃 的到期回頭條件。
+    翻紅釘:任一條路沒併 → 那條路紅。"""
+    print("t_kt_catalog_unverified_blocks")
+    import contextlib, io, json, re
+    m = _ktpack(copy=True)
+    lib = m.CATALOG.parents[2] / "scripts"   # 只查型錄那條路要載入主程式,複本旁邊放一份
+    lib.mkdir(exist_ok=True)
+    (lib / "lumos").write_bytes(Path(GRAPHCTL).read_bytes())
+    text = m.CATALOG.read_text(encoding="utf-8")
+    pat = re.compile("〔查證 \\d{4}-\\d{2}-\\d{2}:[^〕]*〕")
+    n = int(re.search(r"逐列查證\(來源欄有[^)]*\):(\d+) 列", text).group(1))
+    for rid, c in m.main_rows(text).items():
+        raw = next((x for x in text.split("\n") if x.startswith(f"| {rid} |")), "")
+        if "出處不全" in c[1] or not pat.search(raw) or not raw.rstrip().endswith(c[11] + " |"):
+            continue
+        new = raw.rstrip()[:-len(c[11] + " |")] + "PLAN |"
+        trial = text.replace(raw, new, 1).replace(f"):{n} 列;沒有的 1 列", f"):{n - 1} 列;沒有的 2 列", 1)
+        m.CATALOG.write_text(trial, encoding="utf-8")
+        if not m.catalog_problems(m.load_rules()):
+            break
+    else:
+        check("前置:找得到一列拿掉查證紀錄後其他檢查照樣 0 條", False, "")
+        return
+    check("前置:只有這一列沒查證、其他檢查 0 條", m.catalog_unverified() == [rid], f"{rid} {m.catalog_unverified()}")
+
+    def go(argv):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = m.main(argv)
+        return rc, buf.getvalue()
+    rc, out = go(["--catalog-only"])
+    check("① 只查型錄:rc1、問題清單有那一列、總數是 1", rc == 1 and any(x.startswith(f"{rid}: ") for x in out.splitlines()) and "型錄問題 1 個" in out, out[-400:])
+    check("① 不再說只提醒", "只提醒" not in out, out[-200:])
+    m.check = lambda sg: ([], [])
+    rc, out = go(["--sg", sys.executable])
+    check("② 整套自檢:rc1、問題清單有那一列、總數是 1", rc == 1 and any(x.startswith(f"{rid}: ") for x in out.splitlines()) and "問題 1 個" in out, out[-400:])
+    rc, out = go(["--sg", sys.executable, "--json"])
+    check("③ --json:rc1、問題清單有那一列", rc == 1 and [x[0] for x in json.loads(out)["problems"]] == [rid], out[-300:])
+    m.CATALOG.write_text(text, encoding="utf-8")
+    rc, out = go(["--catalog-only"])
+    check("④ 原本的型錄 → rc0", rc == 0, out[-300:])
+    print("  ✓ t_kt_catalog_unverified_blocks")
+
 
 
 def t_kt_catalog_batch4_evidence():
@@ -161163,10 +161342,10 @@ def t_kotlin_rulepack_check_unchanged_by_alert_pack():
     check("S21 Kotlin 整套自檢照舊通過(rc0、問題 0 個)", base[0] == 0 and _re.search(r"規則 \d+ 條,問題 0 個", base[1]) is not None, base[1][-300:] + base[2][-300:])
     check("S21 Kotlin 整套自檢多塞 --alert-pack 專用參數 → 輸出與離開碼逐字相同", base == more, f"{base[1][-200:]} | {more[1][-200:]}")
     # 絕對錨點(代碼審 r1 t2):上面那條兩邊跑的是同一份程式,預設輸出本身變了它看不出來;這裡釘整份輸出的形狀——
-    # 通過時 stdout 恰好兩行、stderr 空,每行的樣式照加參數模式之前的輸出快照(2026-12-07 取:「規則 227 條,問題 0 個」與「還沒逐列查證 N 列…(只提醒,不影響退出碼)」),
+    # 通過時 stdout 恰好兩行、stderr 空,每行的樣式照加參數模式之前的輸出快照(2026-12-07 取:「規則 227 條,問題 0 個」與「還沒逐列查證 N 列」;2026-12-24 起那一行不再說只提醒,有沒查證的列就失敗),
     # 只放過會隨規則數、還沒查證的列變的部分。
     n_rules = len(_ktpack().load_rules())
-    shape = (r"規則 (\d+) 條,問題 0 個", r"還沒逐列查證 \d+ 列(?::[^\n]+)?\(只提醒,不影響退出碼\)")
+    shape = (r"規則 (\d+) 條,問題 0 個", r"還沒逐列查證 0 列")
     lines = base[1].split("\n")
     check("S21 Kotlin 整套通過時的輸出形狀:stdout 恰好兩行(規則與問題數、還沒逐列查證的提醒)、結尾一個換行、stderr 空",
           base[2] == "" and len(lines) == 3 and lines[2] == "" and all(_re.fullmatch(pat, ln) for pat, ln in zip(shape, lines[:2], strict=True)),
