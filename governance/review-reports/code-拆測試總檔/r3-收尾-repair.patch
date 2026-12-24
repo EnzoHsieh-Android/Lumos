@@ -1,0 +1,738 @@
+diff --git a/docs/lumos-toolchain-knowledge/Projects/拆測試總檔_計劃.md b/docs/lumos-toolchain-knowledge/Projects/拆測試總檔_計劃.md
+index 2c2053133..22be7ab50 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/拆測試總檔_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/拆測試總檔_計劃.md
+@@ -62,31 +62,31 @@ related:
+ 
+ PRIOR-ART: (1) 清單拆開存:Go 把版本與指紋分成兩個一行一筆的檔,Bazel 把鎖檔格式設計成少撞、另附合併程式,但鎖檔仍是一個檔、官方文件承認照樣會撞。這裡走更徹底的一檔一份,因為每份簽章還帶核可時間與理由,一行一筆時相鄰兩行同時改仍會撞。不採合併程式:GitHub 網頁合併不跑本機設定的合併程式(跟前案否決 `merge=union` 同一個理由)。(2) 大測試檔拆資料夾:CPython 的 `Lib/test/libregrtest/findtests.py` 把測試資料夾展開成子測試,入口名不變。照搬「入口不變、執行器自己找分檔」。不採 pytest:零依賴。(3) 證明只有搬:`git diff --color-moved` 只供肉眼看,另有人比測試收集數。這裡做得更嚴:逐個頂層單位比原文與語法樹,再比測試名單與每支結果。
+ RETIRE-IF: 連續兩個月用同一套歷史重做,把分檔與簽章合回單檔模擬也不會多出 5 次以上衝突;或分檔載入造成的測試漏跑事故一季達兩次。
+ REVISIT:2027-02-15 用 `governance/eval/merge_replay.py` 重做最近兩個月的合併,核對測試檔與簽章造成的衝突次數,並看分檔有沒有超過 5,000 行的
+ 
+ ## 名詞
+ 
+ - **入口**:`scripts/test_lumos.py`。拆完後只放共用輔助函式、執行器(參數、分片、逾時、暫存)、載入器,不放任何測試。
+ - **分檔**:`scripts/lumos_tests/`(新增)底下的 `test_*.py`,放測試與只有那幾支測試用的輔助函式。
+ - **編號分檔**:`test_NNN_<主題>.py`(三位數),由切檔程式從舊總檔切出來,編號保住原本先後。
+ - **主題分檔**:`test_<主題>.py`(不帶編號),之後的新功能開這種;檔名排序自然在編號分檔之後。
+ - **頂層單位**:檔案最外層的一段(一個函式、類別、賦值或 `if`,連同它的裝飾器與前面的註解、空行)。沒有名字的敘述(例如往字典填值的 `for`)算進前一個有名字的單位。
+ - **單檔包**:把分檔內容照順序塞回入口的載入位置,組成的一整份文字。
+ - **簽章**:一支驗證器檔的內容指紋(sha256)加核可時間與理由。
+ - **墓碑**:指紋欄是空值的簽章,代表「這支檔核可過不再把關」(檔刪了,或從該簽名單撤下來)。
+-- **一檔一份模式**:簽章資料夾存在,或指路檔是版本 2,兩個有一個成立就是。
++- **一檔一份模式**:簽章資料夾存在、有測試分檔(只有系統雜檔的空資料夾不算;有不認得的東西算有,照嚴的驗)、或指路檔是版本 2,有一個成立就是。
+ 
+ ## 範圍
+ 
+ 1. 載入器。入口在標記包住的一段裡,把分檔照檔名排序逐一編譯,在入口自己的命名空間執行。分檔資料夾不存在就跳過(第一個合併請求、消費專案的單檔包都是這樣)。
+    - 用同一個命名空間:現有測試會用 `global`、會換掉入口裡的函式、會用 `__file__` 找 repo,改成各自獨立的模組就得改測試內容,違反「不改斷言」。
+    - 載入順序就是原本的先後:模組層有 508 處先後相依,161 處跨超過 3,000 行。
+    - 資料夾裡只准 `__pycache__`、`.DS_Store` 與一般檔,檔名是 `test_` 開頭、小寫英數與底線、`.py` 結尾(不准大寫,免得只差大小寫的兩個名字在 macOS 上變同一個檔)。捷徑、子資料夾、別種檔名一律報錯停下,不默默略過。
+    - 主程式另有一支列分檔的函式,給組單檔包與驗簽共用。入口啟動時不能依賴主程式,所以規則有兩份;一支測試拿同一組好壞資料夾餵兩邊,判得不一樣就紅。
+    - 入口與所有分檔裡,最外層同名的函式或類別出現兩次就報錯,講出是哪兩個檔。名單取自編譯結果(略過 Python 自動產生的雙底線與尖括號名稱),不另做語法分析,啟動才不會變慢。
+    - 變數同名由一支測試查(要做語法分析,放在啟動時會慢):跨檔重複賦值就紅,例外只有最外層 `for` 的迴圈變數與 import 同一個模組。搬移前就重複賦值的變數,切檔時放在同一個分檔。
+    - 執行與列出的先後照舊是函式名排序,跟檔名無關。
+    - 載入完一支 `t_` 開頭的測試都沒有,就以離開碼 2 停下,講「分檔不見了;消費專案請再跑一次 lumos update」。
+ 2. 讀整套原文。`scripts/lumos` 加一支函式組出單檔包(某個分檔結尾沒換行就補一個,免得下一檔的第一行黏上去);入口的 `_suite_text()`(新增)呼叫它。
+    - 讀測試總檔自己原文的守衛測試(目前 16 處)與把執行器複製進沙盒的測試,全部改用它,看得到全部分檔。複製的寫法有兩種都要改:從 `__file__` 複製,以及從主程式旁邊照檔名 `test_lumos.py` 複製。
+    - 一支測試掃所有分檔:只有列名的函式准許直接讀 `__file__` 的原文。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/anchor-integrity.md b/docs/lumos-toolchain-knowledge/Systems/anchor-integrity.md
+index 8d458fddd..d5745bfc1 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/anchor-integrity.md
++++ b/docs/lumos-toolchain-knowledge/Systems/anchor-integrity.md
+@@ -18,31 +18,31 @@ verified_by:
+   - "[[Verification/拆測試總檔_歷史合併重演與搬移比對_2026-12-24]]"
+ summary: |-
+   WHY:派工鏡頭的掛鉤也列成錨點 [出處:2026-09-03 加入錨點清單] [因:它會改寫子代理收到的輸入,被人改了審查席拿到的材料就被動過手腳,跟測試執行檔與 git 掛鉤一樣是裁判]
+   KEY:守「驗證器本身被悄悄改成一律通過」——測試綠/hook 放行的前提(批改程式沒被動過)從盲信變成可機械核對宣稱;外部實證=八大評測被 conftest 鉤子破
+   KEY:刻意不守 scripts/lumos 本體(天天迭代→盲簽疲勞);分層=baseline 守驗證器、測試守被驗物
+   KEY:loop 入口比 pre-push 嚴——missing baseline 視同失敗(無人看顧無人眼兜底);pre-push 維持 rc0+警示(漸進採用)
+   KEY:[2026-07-28]調研 gap 候選(arXiv 2607.05743:「檢查時刻vs使用時刻」分離=agent 執行安全通病)——anchor verify 在 pre-push 本機驗、測試實跑在稍後雲端 CI,中間空窗無人看;候選解=CI 端跑測試前自算受護檔雜湊寫入該次執行紀錄、放行時比對「當時真正跑的是哪一版把關程式」;未排程(與既有天花板「真解留 future CI」同向,此為具體形狀)
+   KEY:誠實天花板——同 repo 守衛悖論:決意繞過者可連守衛一起改;買到的是無痕篡改被封死(必留 baseline diff/缺 approve 事件/bypass 軌跡其一),非不可繞。baseline 自身無自我保護(手改 json 靠對帳抓,v1 人工);core.hooksPath 一行可指走整個 hooks 層(loop 入口 shell 直呼=第二條路,真解留 future CI)
+   DEP:[[lumos-refcheck]](vault-free 同型)｜_append_governance_log(寫者宣稱已改:doctor --ci + anchor approve)
+   TEST:t_anchor 14 checks(無 baseline 警示/approve 建檔+留痕/gov 顯示 note/改檔+缺檔 rc1/--json/重簽容缺/repo 解析 rc2)
+   VERIFY:[[2026-07-02_anchor-integrity]]
+   WHY:anchor approve 的錨點清單分兩種:工具鏈 repo(有 skills/lumos-project-notes/SKILL.md)用整份 ANCHOR_FILES,消費專案只留會裝進去的檔(跟 _VENDORED_ALL 取交集),工具鏈專用驗證器不再被提醒不存在 [出處:[[Issues/消費專案的錨點清單含工具鏈專用檔]]] [因:消費專案第一次 approve 就被提醒 scripts/test_autonomous_loop.py 不存在,那支本來就不會裝進去,提醒變噪音] [不選:只拿掉提醒、清單照舊(消費專案若剛好有同名自家檔會被當錨點)] [test:t_anchor_consumer_skips_toolchain_only_files]
+   WHY:lumos 自己的 repo 改成一支檔一份簽章(governance/anchors/),清單檔變成內容固定的指路檔;消費專案照舊單檔 [出處:[[Projects/拆測試總檔_計劃]] 範圍 4] [因:近一個月 116 次接主線,拆帳本後仍有 88 次衝突,51 次只撞簽章清單] [不選:一行一筆(相鄰兩行同時改仍會撞);git 自訂合併程式(網頁合併不跑)] [代價:多一批小檔] [test:t_tsplit_two_branches_merge_clean]
+   WHY:刪掉或撤下的檔留一份指紋是空值的墓碑,不直接刪簽章 [出處:[[Projects/拆測試總檔_計劃]] 範圍 5] [因:不留的話,分檔連簽章一起刪、再多一個提交,驗簽就分不出是核可過還是不小心] [test:t_tsplit_retired_file_has_exit] [test:t_tsplit_tamper_each_blocked]
+   WHY:線上檢查推主線時用 --base 帶推送前的舊頂端,讀不到就擋;核可也收同一個 --base [出處:[[Projects/拆測試總檔_計劃]] 設計審 r1、r2] [因:推主線時分岔點就是頂端自己,一次推多個提交時簽章在中間消失比不出來;核可不收的話擋下之後補不出墓碑] [test:t_tsplit_vanished_needs_base]
+-  WHY:lumos 自己的 repo 只要有測試分檔資料夾就照一檔一份驗,不信清單檔自己宣告的版本 [出處:2026-12-24 代碼審 r1 正確性席] [因:清單檔改回單檔版、簽章資料夾刪掉時,分檔沒人簽而驗簽照過] [test:t_tsplit_parts_force_split]
++  WHY:lumos 自己的 repo 只要有測試分檔(或分檔資料夾裡有不認得的東西)就照一檔一份驗,不信清單檔自己宣告的版本 [出處:2026-12-24 代碼審 r1 正確性席] [因:清單檔改回單檔版、簽章資料夾刪掉時,分檔沒人簽而驗簽照過] [test:t_tsplit_parts_force_split]
+   PITFALL:一檔一份模式漏接「掛鉤資料夾多了沒登記的檔」那道檢查,多一支自動執行的掛鉤驗簽照過 [出處:2026-12-24 代碼審 r1 三席] [根因:新模式另寫一條驗法,沒逐項對照單檔模式查了什麼] [觸發:替同一件事加第二種模式] [不適用:消費專案(沒換模式)] [test:t_tsplit_tamper_each_blocked]
+   PITFALL:舊清單裡的檔名直接拿去組簽章檔路徑,絕對路徑或往上跳會寫到 repo 外面 [出處:2026-12-24 代碼審 r1 資安席] [根因:換模式時清單內容從「比對用的鍵」變成「寫檔的位置」] [觸發:換模式或補墓碑時讀到舊清單] [不適用:工作目錄裡列出來的簽章檔(列資料夾得到,不會往上跳)] [test:t_tsplit_old_list_bad_names]
+   PITFALL:用全域的舊版 lumos 在換過的 repo 重簽,會把指路檔改寫成單檔清單 [出處:[[Projects/拆測試總檔_計劃]] 設計審 r1] [根因:舊版無條件覆寫清單] [觸發:repo 換成一檔一份而安裝版沒更新] [不適用:消費專案(沒換模式)] [修法:用 repo 裡那份 scripts/lumos 再核可一次] [test:t_tsplit_old_tool_told]
+   PITFALL:推送掛鉤把 git 印在標準錯誤的警告當成「簽章有改動」,內容乾淨也擋下;查不出來時又接著記了一筆通過 [出處:2026-12-24 代碼審 r2 五席] [根因:為了印失敗原因把兩種輸出混在一起收,再拿有沒有字當判準] [觸發:用輸出是不是空的來判有沒有改動] [不適用:只看離開碼的檢查] [test:t_tsplit_prepush_unsaved_signature]
+   PITFALL:有登記的掛鉤簽章壞掉或不見時,驗簽說它「沒登記」 [出處:2026-12-24 代碼審 r2 五席] [根因:拿「簽過的」當名單去比,該比的是「該簽的加上簽過的」] [觸發:接上只認單檔清單的舊檢查] [不適用:真的沒寫進名單的掛鉤] [test:t_tsplit_known_hook_message]
+   REVISIT:2027-02-15 簽章資料夾整個算簿記檔、只看路徑,消費專案剛好有同名資料夾時裡面的程式改動不進分級;看有沒有真的發生,有就改成只認 .json(代碼審 r2 資安席,原有做法、附理由放行)
+ decisions:
+   - content: 方案 A baseline hash+顯式 approve;否決 RHB 環境硬化(方案 B)與純 diff 標記送審(方案 C)
+     id: d1
+     context: 本機單人工作流沒有 agent 摸不到的執行面,硬寫隔離=自欺;marker 對 agent 零成本自貼、無內容 hash 底線
+     why_chosen: 機械、確定性、零依賴;無痕篡改被封死到只剩「連守衛一起改」,人 review 有明確紅旗;B 留 future 真 CI(baseline 屆時直接複用)
+     decided: 2026-07-02
+     valid: true
+   - content: 錨點集合 v1 固定列舉 5 檔,不含 scripts/lumos 本體
+     id: d2
+diff --git a/governance/anchors/scripts/hooks/pre-push.json b/governance/anchors/scripts/hooks/pre-push.json
+index 89a50e4c8..97c2e4c94 100644
+--- a/governance/anchors/scripts/hooks/pre-push.json
++++ b/governance/anchors/scripts/hooks/pre-push.json
+@@ -1,6 +1,6 @@
+ {
+   "file": "scripts/hooks/pre-push",
+-  "sha256": "83c8dc2c7ecc114281665d32213d8baa0fc730e0e9645f06fcdd66c0b7cfa637",
+-  "approved_at": "2026-12-24T22:55:35+08:00",
+-  "note": "拆測試總檔代碼審第二輪修補:掛鉤只看標準輸出、名單改用該簽的加簽過的、補十一處案例;沒有刪測試或弱化斷言(代簽,待複核)"
++  "sha256": "a2ea97f65e387a990659c997eb35d2ff6729c197355921bb27cd1c3bc8ef06c9",
++  "approved_at": "2026-12-24T23:42:51+08:00",
++  "note": "拆測試總檔代碼審第三輪修補:補入口撞衝突、怪檔名、太長檔名、中斷四種案例;沒有刪測試或弱化斷言(代簽,待複核)"
+ }
+diff --git a/governance/anchors/scripts/test_lumos.py.json b/governance/anchors/scripts/test_lumos.py.json
+index 86b187683..d5a7009db 100644
+--- a/governance/anchors/scripts/test_lumos.py.json
++++ b/governance/anchors/scripts/test_lumos.py.json
+@@ -1,6 +1,6 @@
+ {
+   "file": "scripts/test_lumos.py",
+-  "sha256": "88edea007718cfc55502f25d8b44696e05991278db773bb2eaa70d03b93e45b3",
+-  "approved_at": "2026-12-24T23:07:40+08:00",
+-  "note": "拆測試總檔代碼審第二輪修補,補寫檔前擋寫法沒整理過的檔名案例;沒有刪測試或弱化斷言(代簽,待複核)"
++  "sha256": "895a5d8037bfae24c1dc3ded49f062b8016f3a7941f9352372c355d5756aff88",
++  "approved_at": "2026-12-24T23:42:51+08:00",
++  "note": "拆測試總檔代碼審第三輪修補:補入口撞衝突、怪檔名、太長檔名、中斷四種案例;沒有刪測試或弱化斷言(代簽,待複核)"
+ }
+diff --git a/scripts/hooks/pre-push b/scripts/hooks/pre-push
+index 5d3e89a73..604590794 100755
+--- a/scripts/hooks/pre-push
++++ b/scripts/hooks/pre-push
+@@ -487,40 +487,38 @@ if [[ "$av_rc" -ne 0 ]]; then
+   } >&2
+   pp_record_block anchor "" "裁判檔(測試程式、掛鉤)跟登記過的版本不一樣,沒簽名" "lumos anchor verify"
+ else
+   pp_record_gate anchor "" passed "離開碼 0"
+ fi
+ 
+ # ★簽名檔要跟著推★(2026-09-06 實際被 CI 咬到):上面那道拿的是「工作目錄現在的樣子」,
+ # 所以你剛簽完名它就是綠的;但 CI 拿的是「已經推上去的內容」。簽名檔沒 commit 就推,
+ # 這邊全綠、CI 必紅——而且錯誤訊息會叫你再簽一次名,再簽也沒用,因為問題是沒提交。
+ # 一檔一份簽章時(governance/anchors/),新簽章還沒 git add 也算沒提交,所以用 status 看,不是 diff。
+ _BASELINE="governance/anchor-baseline.json"
+ [[ ! -d "$REPO_ROOT/governance/anchors" || ! -d "$REPO_ROOT/skills/lumos-project-notes" ]] || _BASELINE="governance/anchor-baseline.json governance/anchors"
+ _BASELINE_RC=0
+ _BASELINE_DIRTY=""
+ if [[ -f "$REPO_ROOT/governance/anchor-baseline.json" ]]; then
+-  # 只看標準輸出:git 成功時也可能在錯誤輸出印警告,混進來會把乾淨的當成有改動
++  # 只收標準輸出來判:git 成功時也可能在錯誤輸出印警告,混進來會把乾淨的當成有改動。錯誤輸出照常印在終端
+   # shellcheck disable=SC2086
+-  _BASELINE_DIRTY="$(git -C "$REPO_ROOT" status --porcelain --untracked-files=all -- $_BASELINE 2>/dev/null)" || _BASELINE_RC=$?
++  _BASELINE_DIRTY="$(git -C "$REPO_ROOT" status --porcelain --untracked-files=all -- $_BASELINE)" || _BASELINE_RC=$?
+ fi
+ if [[ "$_BASELINE_RC" -ne 0 ]]; then
+   {
+     echo ""
+-    echo "擋下:查不出簽名檔有沒有提交(git status 失敗,離開碼 $_BASELINE_RC),不能當成乾淨。git 說:"
+-    # shellcheck disable=SC2086
+-    git -C "$REPO_ROOT" status --porcelain --untracked-files=all -- $_BASELINE 2>&1 >/dev/null || true
++    echo "擋下:查不出簽名檔有沒有提交(git status 失敗,離開碼 $_BASELINE_RC),不能當成乾淨。git 講的原因印在上面。"
+     echo ""
+   } >&2
+   pp_record_block anchor-baseline "" "查不出簽名檔有沒有提交,git status 失敗" "git status -- $_BASELINE"
+ elif [[ -n "$_BASELINE_DIRTY" ]]; then
+   {
+     echo ""
+     echo "擋下:簽名檔改過了但沒提交,這樣推上去 CI 一定紅。"
+     echo "你剛才簽了名(或它被更新過),但那個改動還留在工作目錄裡沒進版控;"
+     echo "推送前的檢查看的是工作目錄所以是綠的,CI 看的是推上去的內容,對不起來。"
+     echo ""
+     echo "把它一起提交再推:"
+     echo "       git add $_BASELINE && git commit -m \"gov: 錨點簽名\""
+     echo ""
+   } >&2
+   pp_record_block anchor-baseline "" "簽名檔改過了但沒提交" "git add $_BASELINE && git commit -m \"gov: 錨點簽名\""
+diff --git a/scripts/lumos b/scripts/lumos
+index 924f12383..66b0daaf8 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -47922,33 +47922,34 @@ def _anchor_old_revs(root, base=None):
+     fork = _lens_fork_point(root, head)
+     if fork:
+         revs.append(fork)
+     if base and not base.strip("0"):
+         notes.append("沒比到舊版(給的舊頂端是 40 個 0,代表推送前沒有這條分支)")
+     elif base:
+         b = _lens_full_sha(root, base)
+         if not b:   # 先單獨確認提交在:批次讀法對「提交不在」與「路徑不在」回同一個字,會安靜變成沒東西可比
+             return revs, notes, f"給的舊頂端 {base} 讀不到(可能被強制推送換掉了);先把它抓下來(git fetch <遠端> {base})再驗"
+         revs.append(b)
+     return list(dict.fromkeys(revs)), notes, ""
+ 
+ 
+ def _anchor_name_unsafe(rel):
+     """清單裡的檔名會拿去組簽章檔的路徑,指到 repo 外面(絕對路徑、往上跳)或不能當檔名的不收;寫法沒整理過的(a//b、./a)也不收:
+-    寫出去的位置跟名字對不上,會一直被說簽章不見了。列檔案得到的名字不會長這樣,略過不會漏簽。"""
++    寫出去的位置跟名字對不上,會一直被說簽章不見了。超過 200 位元組的也不收:加上簽章資料夾與副檔名會超過作業系統的上限。
++    該簽的檔都比這短(真的有這麼長的,寫的那支會擋下來講),略過舊清單裡的不會漏簽。"""
+     from pathlib import PurePosixPath
+-    return _repo_ref_token_unsafe(rel) or PurePosixPath(rel).as_posix() != rel or bool(re.search("[\0\ud800-\udfff]", rel))
++    return _repo_ref_token_unsafe(rel) or PurePosixPath(rel).as_posix() != rel or bool(re.search("[\0\ud800-\udfff]", rel)) or len(rel.encode("utf-8")) > 200
+ 
+ 
+ def _anchor_vanished(root, revs, present):
+     """舊版本裡有指紋、現在整份簽章不在的檔 → (排序過的清單, git 有沒有答)。
+     舊版本還是單檔清單時,拿那份清單當指紋來源(換模式那一次也要比得出來)。"""
+     specs = []
+     for rev in revs:
+         r = _lens_git(root, "ls-tree", "-r", "-z", "--name-only", rev, "--", _ANCHOR_DIR_REL, binary=True)
+         if r is None or r.returncode != 0:
+             return [], False
+         paths = [raw.decode("utf-8", "surrogateescape") for raw in r.stdout.split(b"\0") if raw]
+         specs += [(rev, p) for p in paths if p.endswith(".json") and p[len(_ANCHOR_DIR_REL) + 1:-5] not in present]
+         if not paths:
+             specs.append((rev, _ANCHOR_BASELINE_REL))
+     blobs = _nodehome_cat_blobs(root, [f"{rev}:{path}" for rev, path in specs])
+@@ -48002,95 +48003,96 @@ def _anchor_scope_problems(root, scope, good, bad):
+     for rel in (r for r in scope if r not in bad):
+         actual = hashlib.sha256((root / rel).read_bytes()).hexdigest()
+         if good.get(rel) is None:
+             msgs.append(f"沒簽過的檔:{rel}")
+         elif good[rel] != actual:
+             mism.append({"file": rel, "expected": good[rel], "actual": actual})
+     for rel in sorted(k for k, v in good.items() if v is not None and k not in set(scope)):
+         if (root / rel).is_file():
+             msgs.append(f"簽過、但已經不在該簽名單裡:{rel}")
+         else:
+             mism.append({"file": rel, "expected": good[rel], "actual": "(缺檔)"})
+     return mism, msgs
+ 
+ 
+ def _anchor_split_problems(root, base=None):
+-    """一檔一份模式的驗簽 → (不符清單, 其他擋下原因, 只是講一聲的話, 簽了幾支, 取回不見的檔的指令)。規則逐條見 Projects/拆測試總檔_計劃 範圍 5。"""
++    """一檔一份模式的驗簽 → (不符清單, 其他擋下原因, 只是講一聲的話, 簽了幾支, 取回不見的檔的指令, 其他原因裡屬於「多了沒登記的掛鉤」的)。規則逐條見 Projects/拆測試總檔_計劃 範圍 5。"""
+     root = Path(root)
+     good, bad = _anchor_sigs(root)
+     msgs = [f"簽章 {_ANCHOR_DIR_REL}/{k} {v}" for k, v in sorted(bad.items())]
+     try:
+         scope = _anchor_scope(root)
+     except SuitePartsError as e:
+         scope = [rel for rel in _anchor_files_for(root) if (root / rel).is_file()]
+         msgs.append(str(e))
+     mism, more = _anchor_scope_problems(root, scope, good, bad)
+     # 名單=該簽的加上簽過的;只拿簽過的來比,簽章壞掉或不見的掛鉤會被說成沒登記。檔不在的上面已經逐檔講過
+     listed = set(scope) | {k for k, v in good.items() if v is not None and (root / k).is_file()}
+-    msgs += more + _anchor_hook_roster(root, {"anchors": listed}) + _anchor_layout_problems(root)
++    roster = _anchor_hook_roster(root, {"anchors": listed})
++    msgs += more + roster + _anchor_layout_problems(root)
+     revs, notes, stop = _anchor_old_revs(root, base)
+     if stop:
+         msgs.append(stop)
+     gone, answered = _anchor_vanished(root, revs, set(good) | set(bad))
+     if not answered:
+         msgs.append("git 沒有回答,比不出簽章有沒有消失;再跑一次")
+     msgs += [f"簽章不見了:{rel}(以前簽過,刪檔也要核可)" for rel in gone]
+     lost = sorted({*gone, *(m["file"] for m in mism if m["actual"] == "(缺檔)")})
+-    return mism, msgs, notes, sum(v is not None for v in good.values()), _anchor_restore_cmds(root, revs, lost) if lost else []
++    return mism, msgs, notes, sum(v is not None for v in good.values()), _anchor_restore_cmds(root, revs, lost) if lost else [], roster
+ 
+ 
+ def _anchor_verify_split(repo_root, base=None, as_json=False):
+     """一檔一份模式的 anchor verify:印法、離開碼、治理帳跟單檔模式同一套。"""
+-    mism, msgs, notes, n, restore = _anchor_split_problems(repo_root, base)
++    mism, msgs, notes, n, restore, roster = _anchor_split_problems(repo_root, base)
+     ok = not mism and not msgs
+ 
+     def show(s):      # 檔名可能帶控制字元
+         return _kill_esc(s, hidden=True, wide=True)
+     if as_json:
+         print(json.dumps({"ok": ok, "mismatches": mism, "roster": msgs, "notes": notes}, ensure_ascii=False))
+     else:
+         for x in notes:
+             print(f"anchor: {x}")
+         if ok:
+             print(f"✓ anchor verify — {n} 個驗證器檔案都跟各自的簽章一致,沒被動過")
+         else:
+             print("✗ anchor verify 失敗——驗證器(測試/檢查腳本)跟核可過的簽章對不上:")
+             for m in mism:
+                 act = m["actual"] if m["actual"] == "(缺檔)" else m["actual"][:16] + "…"
+                 print(f"  {show(m['file'])}(期望 {m['expected'][:16]}… 實際 {act})")
+             for x in msgs:
+                 print(f"  {show(x)}")
+             print("不是故意改的 → 用 git checkout 還原")
+             if restore:
+                 print("  不見的檔與簽章這樣拿回來:")
+                 for x in restore:
+                     print(f"    {show(x)}")
+             print("是刻意改的 → 用這個 repo 裡那份 lumos 重新核可並留理由:\n    "
+                   + _ANCHOR_CMD_SELF + (f" --base {base}" if base and base.strip("0") else ""))
+-            if any("支沒登記的檔" in x for x in msgs):
++            if roster:
+                 print("  掛鉤是自己加的 → 先寫進 scripts/lumos 的 ANCHOR_FILES 再核可")
+     if ok:
+         return 0
+     _anchor_blocked(repo_root, mism, msgs)
+     return 1
+ 
+ 
+ def _anchor_write_sig(root, rel, sha, when, note):
+     top = (Path(root) / _ANCHOR_DIR_REL).resolve()
+     q = top / f"{rel}.json"
+     if _anchor_name_unsafe(rel) or not q.resolve().is_relative_to(top):   # 解析過捷徑與往上跳之後再確認一次,寫檔前最後一關
+-        raise SuitePartsError(f"這個檔名不能拿來寫簽章(會寫到 {_ANCHOR_DIR_REL} 外面,或寫法沒整理過):{rel}")
++        raise SuitePartsError(f"這個檔名不能拿來寫簽章(會寫到 {_ANCHOR_DIR_REL} 外面、寫法沒整理過、或太長):{rel}")
+     q.parent.mkdir(parents=True, exist_ok=True)
+     _write_bytes_atomic(q, (json.dumps({"file": rel, "sha256": sha, "approved_at": when, "note": note},
+                                        ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+ 
+ 
+ def _anchor_growth_hints(root, changed):
+     """核可時順便提醒:編號分檔多了測試 → 新功能請開主題分檔;分檔太長 → 拆。改測試一定要核可,所以一定會看到。"""
+     head = _lens_full_sha(root, "HEAD")
+     fork = (_lens_fork_point(root, head) or head) if head else None
+     parts = [rel for rel in changed if rel.startswith(_SUITE_PARTS_REL + "/") and (Path(root) / rel).is_file()]
+     old = _nodehome_cat_blobs(root, [f"{fork}:{rel}" for rel in parts]) if fork and parts else None
+     out = []
+ 
+     def names(raw):
+         return set(re.findall(rb"(?m)^def (t_\w+)", raw))
+@@ -48117,30 +48119,33 @@ def _anchor_approve_split(root, note, when, base=None):
+     scope = _anchor_scope(root)
+     want = {rel: hashlib.sha256((root / rel).read_bytes()).hexdigest() for rel in scope}
+     good, bad = _anchor_sigs(root)
+     links = [k for k, v in bad.items() if v == "是捷徑" or v.startswith("不是簽章檔")]
+     if links:
+         raise SuitePartsError(f"{_ANCHOR_DIR_REL} 裡有不該在的東西,先移走再核可:{'、'.join(sorted(links))}")
+     revs, _notes, stop = _anchor_old_revs(root, base)
+     if base and stop:
+         raise SuitePartsError(stop)
+     gone, answered = _anchor_vanished(root, revs, set(good) | set(bad))
+     if not answered:
+         raise SuitePartsError("git 沒有回答,查不出有沒有簽章不見;再跑一次")
+     signed = [rel for rel in scope if good.get(rel) != want[rel]]
+     retired = sorted({k for k, v in good.items() if v is not None and k not in want} | {k for k in bad if k not in want}
+                      | {k for k in gone if k not in want})
++    odd = [f"{_ANCHOR_DIR_REL}/{rel}.json" for rel in signed + retired if _anchor_name_unsafe(rel)]      # 寫任何一份之前先看完,不然會停在寫了一半
++    if odd:
++        raise SuitePartsError(f"這幾份簽章的檔名不合格,先移走再核可:{'、'.join(odd)}")
+     for rel in signed:
+         _anchor_write_sig(root, rel, want[rel], when, note)
+     for rel in retired:
+         _anchor_write_sig(root, rel, None, when, note)
+     bp = root / _ANCHOR_BASELINE_REL
+     if bp.is_symlink() or not bp.is_file() or bp.read_bytes() != _ANCHOR_POINTER.encode("utf-8"):
+         if bp.is_symlink():
+             bp.unlink()
+         _write_bytes_atomic(bp, _ANCHOR_POINTER.encode("utf-8"))
+     return signed, retired, len(want)
+ 
+ 
+ def _anchor_repo_root(repo):
+     """--repo 顯式優先;省略時 cwd 逐層向上找 .git(同 refcheck 慣例)。失敗印錯回 None。"""
+     if repo is not None:
+@@ -50480,31 +50485,31 @@ def enforcement_status(root=None, home=None):
+ 
+     # ⑧ CI workflow
+     try:
+         ci = list((root / ".github" / "workflows").glob("*.yml")) if (root / ".github" / "workflows").exists() else []
+         add("ci-workflow", "active" if ci else "inactive",
+             ", ".join(p.name for p in ci) or "無 .github/workflows/*.yml")
+     except Exception as e:
+         add("ci-workflow", "unknown", str(e))
+ 
+     # ⑨ anchor baseline(有 baseline 且全符=active;有 baseline 但 mismatch=degraded;無 baseline=inactive)
+     try:
+         bp = root / _ANCHOR_BASELINE_REL
+         if not bp.exists():
+             add("anchor-baseline", "inactive", "無 baseline(裁判防竄改未啟用)")
+         elif _anchor_is_split(root):
+-            mism, msgs, _notes, n, _restore = _anchor_split_problems(root)
++            mism, msgs, _notes, n, _restore, _roster = _anchor_split_problems(root)
+             add("anchor-baseline", "degraded" if mism or msgs else "active",
+                 f"{n} 個錨點" + (f",{len(mism) + len(msgs)} 個不符" if mism or msgs else "全符"))
+         else:
+             import hashlib as _hl
+             data = _json.loads(bp.read_text(encoding="utf-8"))
+             bad = 0
+             for rel, expected in (data.get("anchors") or {}).items():
+                 f = root / rel
+                 if not f.is_file() or _hl.sha256(f.read_bytes()).hexdigest() != expected:
+                     bad += 1
+             add("anchor-baseline", "active" if bad == 0 else "degraded",
+                 f"{len(data.get('anchors', {}))} 個錨點" + (f",{bad} 個不符" if bad else "全符"))
+     except Exception as e:
+         add("anchor-baseline", "unknown", str(e))
+ 
+@@ -50748,31 +50753,31 @@ def _anchor_log_approve(vault, changed, note):
+ 
+ def _anchor_approve_split_cmd(repo_root, note, vault, base=None):
+     """anchor approve 在一檔一份模式(或剛要換過去)的那一半。"""
+     import datetime
+     try:
+         signed, retired, n = _anchor_approve_split(repo_root, note, datetime.datetime.now().astimezone().isoformat(timespec="seconds"), base)
+     except (SuitePartsError, OSError) as e:
+         print(f"擋下:{_kill_esc(e, hidden=True, wide=True)}", file=sys.stderr)
+         return 2
+     for rel in retired:
+         why = "檔還在,但不在該簽名單裡了" if (Path(repo_root) / rel).is_file() else "檔不見了"
+         print(f"⚠ 不再把關:{_kill_esc(rel, hidden=True, wide=True)}({why};留一份墓碑)")
+     for x in _anchor_growth_hints(repo_root, signed):
+         print(x)
+     _anchor_log_approve(vault, signed + retired, note)
+-    print(f"✓ anchor approve — 該簽的 {n} 支都有簽章({len(signed) + len(retired)} 份有變);提交時帶上 {_ANCHOR_DIR_REL} 與 {_ANCHOR_BASELINE_REL}")
++    print(f"✓ anchor approve — 該簽的 {n} 支都有簽章({len(signed) + len(retired)} 份有變);提交時帶上 {_ANCHOR_DIR_REL}、{_ANCHOR_BASELINE_REL} 與治理帳(docs/.ledger)")
+     return 0
+ 
+ 
+ def cmd_anchor_approve(repo=None, note=None, vault=None, per_file=False, base=None):
+     """重算全部錨點 sha256 寫回 baseline + governance-log 留痕(anchor-approve 事件)。per_file:把單檔清單換成一檔一份(只准工具鏈 repo)。
+     改錨點檔的唯一合法路徑;--note 必填(空理由=無資訊留痕)。"""
+     import json
+     import hashlib
+     import datetime
+     if not note or not note.strip():
+         print("擋下:核可一定要帶 --note 寫理由,不然以後沒人知道為什麼改", file=sys.stderr)
+         return 2
+     repo_root = _anchor_repo_root(repo)
+     if repo_root is None:
+         return 2
+diff --git a/scripts/suite_split.py b/scripts/suite_split.py
+index 028f9c46d..f20c5280a 100644
+--- a/scripts/suite_split.py
++++ b/scripts/suite_split.py
+@@ -259,40 +259,56 @@ def _carry_sides(root):
+         raise SplitError("不在合併途中。先跑 git merge <主線>,撞在測試總檔時再跑這支(解完衝突的檢查要在提交之前跑)")
+     if _git(root, "ls-tree", "--name-only", "HEAD", "--", PARTS).stdout:
+         raise SplitError("這條分支已經有分檔了,照一般衝突解就好")
+     theirs = suite_at(root, "MERGE_HEAD")
+     if len(theirs) < 2:
+         raise SplitError("要接進來的那一側還沒拆測試總檔")
+     fork = _git(root, "merge-base", "HEAD", "MERGE_HEAD").stdout.decode("ascii").strip()
+     base, ours = (units(_git(root, "show", f"{rev}:{ENTRY}").stdout.decode("utf-8")) for rev in (fork, "HEAD"))
+     return base, ours, theirs
+ 
+ 
+ def _marks(text):
+     return Counter(re.findall(r"(?m)^(?:<{7}|>{7}|\|{7}) .*$", text))
+ 
+ 
++def _branch_side(text):
++    """衝突標記之間只留分支那一側(標記是 _merge3 寫的:分支在上、主線在下,中間可能夾共同起點)。"""
++    out, inside, keep = [], False, True
++    for ln in text.splitlines(keepends=True):
++        if ln.startswith("<<<<<<< "):
++            inside = True
++        elif inside and ln.startswith(">>>>>>> "):
++            inside, keep = False, True
++        elif inside and (ln.startswith("||||||| ") or ln.rstrip("\r\n") == "======="):      # 平常內容裡的一行等號不算分隔
++            keep = False
++        elif keep:
++            out.append(ln)
++    return "".join(out)
++
++
+ def _defs(us):
+     return Counter(u.keys[0] for u in us if u.dump.startswith(("FunctionDef", "AsyncFunctionDef", "ClassDef")))
+ 
+ 
+ def _entry_strays(theirs, result):
+     """入口多出來的測試(分支把它加在入口要留的那幾段裡)→ 擋下的話。入口不放測試:放了核可與載入都過,但兩條分支又會撞在同一個檔。"""
+     try:
+-        names = [set(test_names(units(x[ENTRY]))) for x in (result, theirs)]
+-    except SplitError:      # 入口自己留著衝突標記,讀不懂:解完之後 --check 會再看一次
+-        return []
++        got = units(result[ENTRY])
++    except SplitError:      # 入口自己撞到、留著衝突標記:看分支那一側就找得到它加的測試,不必等人解完才說
++        got = units(_branch_side(result[ENTRY]))
++    names = [set(test_names(us)) for us in (got, units(theirs[ENTRY]))]
+     return [f"測試 {n} 會落在入口,入口不放測試;重跑 carry 加 --new-file <主題>,把新加的收進自己的分檔(已經搬過了就先 git merge --abort 再合併一次)"
+             for n in sorted(names[0] - names[1])]
+ 
+ 
+ def _carry_layout_problems(ours, theirs, result):
+     """語法讀得懂也看不出來的三種:字串裡留著衝突標記、測試落在入口、最外層同名兩份(載入會停下)。"""
+     known = _marks("".join([*theirs.values(), *(u.text for u in ours)]))
+     bad = [f"{f} 還留著衝突標記:{m}" for f, t in result.items() for m in _marks(t) - known]
+     bad += _entry_strays(theirs, result)
+     if bad:
+         return bad
+     was, now = (_defs([u for t in x.values() for u in units(t)]) for x in (theirs, result))
+     return [f"最外層有 {k} 份同名的 {n}(載入會停下);改掉其中一份的名字" for n, k in sorted(now.items()) if k > max(1, was[n])]
+ 
+ 
+@@ -313,61 +329,62 @@ def _carry_problems(base, ours, theirs, result):
+             continue
+         k = u.keys[0] if u.keys else ""
+         if k and base_by.get(k) == main_by.get(k):
+             bad.append(f"分支改過的 {k} 沒有進到結果裡(主線沒動過它)")
+         else:
+             look.append(k or u.text.strip().splitlines()[0][:60])
+     return bad, look, len(g)
+ 
+ 
+ def _carry_report(bad, look, n):
+     for x in bad:
+         print("✗", x)
+     for k in look:
+         print(f"⚠ 兩邊都改過、結果跟分支那版不完全一樣,看一眼對不對:{k}")
+     if not bad:
+-        print(f"✓ 測試 {n} 支,等於主線加上這條分支的增減。接著:python3.14 scripts/lumos anchor approve --note \"<理由>\",git add governance,再 git commit")
++        print(f"✓ 測試 {n} 支,等於主線加上這條分支的增減。接著:python3.14 scripts/lumos anchor approve --note \"<理由>\",git add governance docs/.ledger,再 git commit")
+     return 1 if bad else 0
+ 
+ 
+ def _write_all(root, files, clash):
+     """一次寫完、一次登記進暫存區;中途失敗就把已經寫的還原(做一半的現場沒辦法重跑)。
+     clash 裡的檔給 (共同起點, 分支, 主線) 三份,登記成沒解的衝突:git status 看得到、git merge --abort 退得回去。"""
+     modes = {x.split("\t", 1)[1]: x.split(" ", 1)[0] for x in
+              _git(root, "ls-tree", "-r", "-z", "MERGE_HEAD", "--", *files).stdout.decode("utf-8").split("\0") if x}
+     lines = []
+     for rel, text in files.items():
+         lines.append(f"0 {'0' * 40}\t{rel}")
+         for n, t in enumerate(clash[rel], 1) if rel in clash else [(0, text)]:
+             sha = _git(root, "hash-object", "-w", "--stdin", data=t.encode("utf-8")).stdout.decode("ascii").strip()
+             lines.append(f"{modes.get(rel, '100644')} {sha} {n}\t{rel}")
+     old = {rel: (root / rel).read_bytes() if (root / rel).is_file() else None for rel in files}
+     done = []
+     try:
+         for rel, text in files.items():
+             done.append(rel)
+             _write(root / rel, text)
+         _git(root, "update-index", "--index-info", data=("\n".join(lines) + "\n").encode("utf-8"))
+-        # 這樣登記的項目沒有檔案時間,不補一次刷新,git merge --abort 會說 not uptodate 而拒絕;有沒解的衝突時它回非 0,不算錯
+-        _git(root, "update-index", "-q", "--unmerged", "--refresh", check=False)
+     except BaseException:
+         for rel in done:
+             if old[rel] is not None:
+                 (root / rel).write_bytes(old[rel])
+             elif (root / rel).is_file():
+                 (root / rel).unlink()
+         raise
++    # 這樣登記的項目沒有檔案時間,不補一次刷新,git merge --abort 會說 not uptodate 而拒絕;有沒解的衝突時它回非 0,不算錯。
++    # 放在還原範圍外面:走到這裡檔案與暫存區已經是同一版,這時被中斷再還原檔案反而變成兩版
++    _git(root, "update-index", "-q", "--unmerged", "--refresh", check=False)
+ 
+ 
+ def cmd_carry_check(root):
+     base, ours, theirs = _carry_sides(root)
+     return _carry_report(*_carry_problems(base, ours, theirs, suite_at(root)))
+ 
+ 
+ def _carry_merge(root, topic, base, ours, theirs):
+     """分支對總檔的修改逐檔合進分檔(只算、不寫)→ (各檔檔頭, 各檔結果, 動到的檔, {撞到的檔: 三個版本})。"""
+     heads = {ENTRY: ""}
+     for f in theirs:
+         if f != ENTRY:      # 自己新開的主題分檔不一定有開頭說明
+             head, end, _rest = _git(root, "show", f"MERGE_HEAD:{PARTS}/{f}").stdout.decode("utf-8").partition(HEADER_END)
+             heads[f] = head + end if end else ""
+     owner = _owner_map(theirs)
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index df0717520..394ee9e4b 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -237981,53 +237981,62 @@ def t_tsplit_small_change_judge():
+ 
+ def t_tsplit_old_list_bad_names():
+     """[S7] 舊的單檔清單裡夾了指到外面的檔名(絕對路徑、往上跳、藏在中間往上跳、空字串、控制字元、不是字串):核可不寫到簽章資料夾外面、
+     不當掉;正常的那支照樣留墓碑。印出來的檔名不帶控制字元。
+     翻紅釘:拿掉檔名檢查 → 外面多出檔而紅。"""
+     import json as _json
+     root, _v, go = _ts_repo(switch=False)
+     out = Path(tempfile.mkdtemp(prefix="gctl-tsout-"))
+     victim = out / "victim.json"
+     victim.write_text("原本的內容\n", encoding="utf-8")
+     up = "/".join([".."] * 30) + str(victim)[:-5]
+     bp = root / "governance/anchor-baseline.json"
+     data = _json.loads(bp.read_text(encoding="utf-8"))
+     sha = "a" * 64
+     data["anchors"].update({str(victim)[:-5]: sha, up: sha, "scripts/../../../esc": sha, "": sha, "a\u0000b": sha, "scripts/\u001b[31mred.py": sha, "scripts/old.py": sha,
+-                            "scripts//two.py": sha, "./scripts/dot.py": sha, "\ud800": sha, "scripts/": sha})
++                            "scripts//two.py": sha, "./scripts/dot.py": sha, "\ud800": sha, "scripts/": sha, "scripts/" + "x" * 300: sha, "d/" * 600 + "x": sha})
+     bp.write_text(_json.dumps(data), encoding="utf-8")
+     _ts_git(root, "commit", "-qam", "舊清單")
+     before = {p for p in root.parent.glob("*")}
+     r = go("approve", "--per-file", "--note", "換")
+     sigs = root / "governance/anchors"
+     check("S7 外面的檔沒被動到", victim.read_text(encoding="utf-8") == "原本的內容\n" and {p for p in root.parent.glob("*")} == before, r.stdout + r.stderr)
+     check("S7 正常的那支留墓碑", r.returncode == 0 and _json.loads((sigs / "scripts/old.py.json").read_text(encoding="utf-8"))["sha256"] is None, r.stdout + r.stderr)
+     check("S7 核可印出來的字不帶控制字元", "\x1b" not in r.stdout + r.stderr and "red.py" in r.stdout, repr(r.stdout + r.stderr))
+     r = go("verify")
+     check("S7 核可一次之後驗得過(沒整理過的寫法不會一直說簽章不見了)", r.returncode == 0, r.stdout)
+     m = _load_lumos_inproc()      # 寫檔前的最後一關,名單那道漏了也擋得住
+     for label, bad in (("寫到外面", "../../../esc2"), ("寫法沒整理過", "scripts//three.py")):
+         try:
+             m._anchor_write_sig(root, bad, None, "now", "x")
+             got = "沒擋"
+         except m.SuitePartsError as e:
+             got = str(e)
+         check(f"S7 直接叫寫檔的那支{label}:擋下、沒有寫出檔", got != "沒擋" and not (sigs / f"{bad}.json").exists(), got)
+     _ts_put(root, "scripts/lumos_tests/\u001b[31mevil.py", "x\n")
+     r, r2 = go("verify"), go("approve", "--note", "x")
+     check("S7 驗簽與擋下的訊息也不帶控制字元", r.returncode == 1 and r2.returncode == 2 and "\x1b" not in r.stdout + r.stderr + r2.stdout + r2.stderr
+           and "evil.py" in r.stdout and "evil.py" in r2.stderr, repr(r.stdout + r2.stderr))
++    root, _v, go = _ts_repo()      # 簽章資料夾裡有一支只叫 .json 的檔:寫任何一份之前就指名擋下,移走就好了
++    a = root / _TS_A
++    a.write_text(a.read_text(encoding="utf-8") + "# 改\n", encoding="utf-8")
++    _ts_put(root, _TS_SIG + "scripts/.json", "x")
++    was = _ts_git(root, "status", "--porcelain").stdout
++    r = go("approve", "--note", "x")
++    check("S7 名字不合格的簽章檔:指名那個檔、一份都沒寫", r.returncode == 2 and "governance/anchors/scripts/.json" in r.stderr and _ts_git(root, "status", "--porcelain").stdout == was, r.stdout + r.stderr)
++    (root / _TS_SIG / "scripts/.json").unlink(missing_ok=True)
++    check("S7 移走之後核可得過", go("approve", "--note", "x").returncode == 0 and go("verify").returncode == 0, "")
+ 
+ 
+ def t_tsplit_approve_touches_only_changed():
+     """[S8] 核可只改寫有變的那一份簽章,其他檔一個位元組都不動;刪掉的檔留墓碑並印出檔名。
+     翻紅釘:每次都整批重寫 → 改到的檔變多而紅。"""
+     root, _v, go = _ts_repo()
+     (root / _TS_A).write_text("def t_a():\n    assert 5\n", encoding="utf-8")
+     r = go("approve", "--note", "改 a")
+     st = sorted(x[3:] for x in _ts_git(root, "status", "--porcelain", "--", "governance").stdout.splitlines())
+     check("S8 只多一份簽章的修改", r.returncode == 0 and st == [f"{_TS_SIG}{_TS_A}.json"], f"{st}\n{r.stdout}{r.stderr}")
+     r = go("approve", "--note", "沒事再簽一次")
+     check("S8 沒有東西變時再核可,一份都不改", "0 份有變" in r.stdout, r.stdout)
+     (root / _TS_B).unlink()
+     r = go("approve", "--note", "刪 b")
+     import json as _json
+@@ -238195,32 +238204,33 @@ def t_tsplit_prepush_unsaved_signature():
+         stdin = f"refs/heads/main {head} refs/heads/main {base}\n"
+         rc, _l, out = _ppc_run(root, stdin)
+         check("S11 前置:簽章都提交了就不擋", rc == 0, out[-800:])
+         for label, rel in (("改了沒提交", "scripts/a.py.json"), ("還沒追蹤", "scripts/b.py.json")):
+             _ts_put(root, _TS_SIG + rel, '{"x": 1}\n')
+             rc, _l, out = _ppc_run(root, stdin)
+             check(f"S11 {label}:擋下,提交指令含 governance/anchors", rc == 1 and "git add governance/anchor-baseline.json governance/anchors" in out, out[-800:])
+             _ts_git(root, "checkout", "-q", "--", "governance")
+             _ts_git(root, "clean", "-qfd", "--", "governance")
+         import shutil as _sh
+         real, box = _sh.which("git"), Path(tempfile.mkdtemp(prefix="gctl-tsgit-"))
+         _ts_put(box, "git", f'#!/bin/sh\ncase "$*" in *"status --porcelain --untracked-files=all -- governance"*) echo "壞了" >&2; exit 128;; esac\nexec "{real}" "$@"\n')
+         (box / "git").chmod(0o755)
+         path = f"{box}:{_os_mod.environ['PATH']}"
+         rc, _l, out = _ppc_run(root, stdin, PATH=path)
+-        check("S11 git 查不出有沒有提交:擋下並講查不出來(帶 git 的原話),不當成乾淨", rc == 1 and "查不出簽名檔" in out and "壞了" in out and "改過了但沒提交" not in out, out[-800:])
+         text = (Path(GRAPHCTL).resolve().parent / "hooks" / "pre-push").read_text(encoding="utf-8")
++        check("S11 簽章狀態只問 git 一次(失敗後再問一次,原因可能已經不見)", text.count('status --porcelain --untracked-files=all -- $_BASELINE') == 1, "")
++        check("S11 git 查不出有沒有提交:擋下並講查不出來(帶 git 的原話),不當成乾淨", rc == 1 and "查不出簽名檔" in out and "壞了" in out and "改過了但沒提交" not in out, out[-800:])
+         a = text.index('_BASELINE_DIRTY=""\n')      # 同一道閘只記一筆:把那一段抽出來、兩支記帳函式換成印字
+         part = text[text.index('_BASELINE="governance/anchor-baseline.json"\n'):text.index("# ══ 閘的順序", a)]
+         fake = 'pp_record_block() { echo "記擋下 $1"; }\npp_record_gate() { echo "記 $1 $3"; }\n'
+         r = subprocess.run(["/bin/bash", "-c", f'REPO_ROOT="{root}"\n{fake}{part}'], capture_output=True, text=True, env={**_os_mod.environ, "PATH": path})
+         check("S11 查不出來時只記擋下,不再記一筆通過", [x for x in r.stdout.splitlines() if x.startswith("記")] == ["記擋下 anchor-baseline"], r.stdout + r.stderr)
+         _ts_put(box, "git", f'#!/bin/sh\ncase "$*" in *"status --porcelain"*) echo "warning: 只是警告" >&2;; esac\nexec "{real}" "$@"\n')
+         rc, _l, out = _ppc_run(root, stdin, PATH=path)
+         check("S11 git 成功但印了警告:不當成有改動", rc == 0, out[-800:])
+         _sh.rmtree(root / "skills" / "lumos-project-notes")      # 消費專案:剛好自己有 governance/anchors,指令照舊講單檔清單
+         _ts_put(root, "governance/anchor-baseline.json", '{"x": 1}\n')
+         _ts_put(root, _TS_SIG + "scripts/c.py.json", "{}\n")
+         rc, _l, out = _ppc_run(root, stdin)
+         check("S11 消費專案:提交指令只提清單檔", rc == 1 and "git add governance/anchor-baseline.json &&" in out, out[-800:])
+     finally:
+         _ppc_cleanup(root)
+@@ -238427,58 +238437,82 @@ def t_tsplit_carry_writes_checked():
+     entry, c = "scripts/test_lumos.py", "scripts/lumos_tests/test_002_c.py"
+ 
+     def branch_adds(text, main_edit=None):
+         root, tool = _ts_old_branch(main_edit)
+         _ts_git(root, "merge", "--abort")
+         _ts_put(root, entry, (root / entry).read_text(encoding="utf-8").replace("# ═══ 執行器 ═══\n", text + "# ═══ 執行器 ═══\n", 1))
+         _ts_git(root, "commit", "-qam", "再加")
+         _ts_git(root, "merge", "main", ok=False)
+         return root, tool
+     # 沒有開頭說明的分檔
+     root, tool = _ts_old_branch(lambda r: _ts_put(r, c, _ts_split_mod().strip_header((r / c).read_text(encoding="utf-8"))))
+     rc, out = tool("carry")
+     text = (root / c).read_text(encoding="utf-8")
+     check("S14 主線的分檔沒有開頭說明:內容只有一份", rc == 0 and text.count("def t_c(") == 1 and text.count("def t_new(") == 1, out + text)
+     # ① 分支把新測試加在入口要留的那段裡;別檔另外撞到時也一樣要擋
+-    for what, main_edit, rc_ok in (("別檔都乾淨", None, 0), ("別檔另外撞到", lambda r: _ts_sub(r, _TS_A, "y = 1", "y = 8"), 1)):
++    for what, main_edit, rc_ok in (("別檔都乾淨", None, 0), ("別檔另外撞到", lambda r: _ts_sub(r, _TS_A, "y = 1", "y = 8"), 1),
++                                   ("入口自己撞到", lambda r: _ts_sub(r, entry, "return 1\n", "return 3\n"), 1)):
+         root, tool = _ts_old_branch(main_edit)
+         _ts_git(root, "merge", "--abort")
+         _ts_put(root, entry, (root / entry).read_text(encoding="utf-8").replace("def main():\n    return 5\n", "def main():\n    return 5\n\n\ndef t_stray():\n    pass\n", 1))
+         _ts_git(root, "commit", "-qam", "加在執行器後面")
+         _ts_git(root, "merge", "main", ok=False)
+         rc, out, same = _ts_no_change(root, tool, "carry")
+         check(f"S14 新測試會落在入口({what}):擋下、指名、叫人加 --new-file,一個檔都不動", rc != 0 and "t_stray" in out and "--new-file" in out and same, out)
+         rc, out = tool("carry", "--new-file", "mine")
+         check(f"S14 照提示加 --new-file 就搬得過去({what})", rc == rc_ok and "def t_stray" in (root / "scripts/lumos_tests/test_mine.py").read_text(encoding="utf-8"), out)
++    side = _ts_split_mod()._branch_side("a\n=======\nb\n<<<<<<< 這條分支\nc\n||||||| 共同起點\nd\n=======\ne\n>>>>>>> 主線\nf\n")
++    check("S14 衝突標記之間只留分支那側,平常的一行等號照留", side == "a\n=======\nb\nc\nf\n", side)
+     root, tool = _ts_old_branch()      # 入口的輔助函式裡有一段字串長得像測試:不是測試,不擋
+     _ts_git(root, "merge", "--abort")
+     _ts_put(root, entry, (root / entry).read_text(encoding="utf-8").replace("    return 7\n", '    s = """\ndef t_fixture():\n"""\n    return 7\n', 1))
+     _ts_git(root, "commit", "-qam", "字串")
+     _ts_git(root, "merge", "main", ok=False)
+     rc, out = tool("carry")
+     check("S14 字串裡的假測試不算落在入口", rc == 0 and "def t_fixture" in (root / entry).read_text(encoding="utf-8"), out)
+     # ② 兩邊各加一份同名的(分在不同檔,逐檔合都是乾淨的)
+     for kind in ("class Zz:\n    pass\n\n\n", "def _zz():\n    return 1\n\n\n"):
+         root, tool = branch_adds(kind, lambda r, k=kind: _ts_put(r, c, (r / c).read_text(encoding="utf-8") + "\n\n" + k))
+         rc, out, same = _ts_no_change(root, tool, "carry", "--new-file", "dup")
+         check(f"S14 同名的 {kind.split(':')[0]} 兩邊各一份:擋下、不動檔", rc != 0 and "zz" in out.lower() and same, out)
+     # ③ 寫到一半失敗:資料夾裡有一個同名的資料夾擋著
+     root, tool = _ts_old_branch()
+     (root / _TS_A).unlink(missing_ok=True)
+     (root / _TS_A / "x").mkdir(parents=True)
+     rc, out, same = _ts_no_change(root, tool, "carry")
+     check("S14 寫不進去:離開碼 2,已經寫的還原、暫存區沒變", rc == 2 and same, out)
++    # ④ 都登記好了、只差刷新時被中斷:工作目錄跟暫存區要是同一版,放棄合併退得回去
++    root, _tool = _ts_old_branch()
++    sp = _ts_split_mod()
++    real = sp._git
++
++    def stop(r, *a, **k):
++        if "--refresh" in a:
++            raise KeyboardInterrupt
++        return real(r, *a, **k)
++    import contextlib
++    import io
++    import unittest.mock as _mock
++    with _mock.patch.object(sp, "_git", stop), contextlib.redirect_stdout(io.StringIO()):
++        try:
++            sp.cmd_carry(root, None)
++        except KeyboardInterrupt:
++            pass
++    left = _ts_git(root, "diff", "--name-only").stdout
++    _ts_git(root, "status")
++    r = _ts_git(root, "merge", "--abort", ok=False)
++    check("S14 登記完、刷新前被中斷:工作目錄跟暫存區一致,放棄合併退得回去", not left and r.returncode == 0, left + r.stderr)
+ 
+ 
+ def t_tsplit_carry_leftover_markers():
+     """[S25] 衝突標記落在三引號字串裡時語法照樣讀得懂:--check 要自己找標記,不能當成解完。標籤不限這支工具印的那種。
+     翻紅釘:拿掉找標記那條 → 紅。"""
+     root, tool = _ts_old_branch(lambda r: _ts_sub(r, _TS_A, "x = 1", "x = 9"))
+     check("S25 前置:搬得成", tool("carry")[0] == 0, "")
+     p = root / _TS_A
+     good = p.read_text(encoding="utf-8")
+     for mark in ("<<<<<<< 這條分支", ">>>>>>> 主線", "<<<<<<< ours", ">>>>>>> theirs", "||||||| 共同起點"):
+         p.write_text(good.replace("    y = 2\n", f'    y = 2\n    s = """\n{mark}\n"""\n'), encoding="utf-8")
+         rc, out = tool("carry", "--check")
+         check(f"S25 字串裡留著 {mark}:回 1 並指名檔", rc == 1 and "test_001_a.py" in out and "衝突標記" in out, out)
+     p.write_text(good, encoding="utf-8")
+     check("S25 對照:拿掉就過", tool("carry", "--check")[0] == 0, tool("carry", "--check")[1])
+diff --git a/skills/lumos-project-notes/commands/04-自檢與健康.md b/skills/lumos-project-notes/commands/04-自檢與健康.md
+index a9c78adcd..cd8ad0f66 100644
+--- a/skills/lumos-project-notes/commands/04-自檢與健康.md
++++ b/skills/lumos-project-notes/commands/04-自檢與健康.md
+@@ -32,21 +32,21 @@ doctor 各段怎麼讀:段名已經是人話;`[X]` 只是段碼。紅的段落
+ ## 一檔一份簽章與拆檔前的舊分支（只有 lumos 自己的 repo）
+ 
+ - 簽章放 `governance/anchors/<檔的路徑>.json`,一支檔一份;`governance/anchor-baseline.json` 是內容固定的指路檔,不要手改。
+ - 核可一律用 repo 那份:`python3.14 scripts/lumos anchor approve --note "<理由>"`(全域的 `lumos` 可能是舊版,會把指路檔改壞;改壞了再用 repo 那份跑一次就恢復)。只改寫有變的那幾份;刪掉的檔留一份指紋是空值的墓碑。提交時帶上 `governance/anchors/`。
+ - 線上檢查說「簽章不見了」:不是故意刪的,照它印的 `git checkout` 取回;是故意的,照它印的核可指令跑(會帶 `--base <推送前的舊頂端>`,少了它補不出墓碑)。
+ - 兩條分支改到同一個分檔時,那份簽章會撞:先解完測試檔的衝突,再核可一次、`git add`。
+ 
+ 拆檔前就分出去的分支,第一次接主線會撞在 `scripts/test_lumos.py`。不要手解,照這個順序:
+ 
+ ```sh
+ git merge <主線>                                   # 撞在測試總檔
+ python3.14 scripts/suite_split.py carry            # 把分支對總檔的修改搬進對應的分檔;新測試想另開檔就加 --new-file <主題>
+ # 它回 1 = 兩邊改到同一段:解掉標記、git add,然後
+ python3.14 scripts/suite_split.py carry --check    # 提交之前比一次:測試名單對不對、分支改過的有沒有弄丟
+ python3.14 scripts/lumos anchor approve --note "<理由>"
+-git add governance && git commit
++git add governance docs/.ledger && git commit      # 核可會寫一筆治理帳,一起提交
+ ```
+ 
+ - `suite_split.py` 是主線那邊帶來的;合併途中工作目錄裡已經有。想放棄就 `git merge --abort`。
+ - 它印「兩邊都改過、看一眼」的那幾支,文字合得起來,但合得對不對要人看。
+ 

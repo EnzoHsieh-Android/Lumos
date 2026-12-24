@@ -64,7 +64,9 @@ jobs:
         with:
           python-version: "3.14"   # 2026-09-29 工具最低版本改 3.14(Projects/最低Python版本改3.14_計劃)
       - name: Compile check
-        run: python -m compileall -q scripts/lumos scripts/test_lumos.py
+        run: |
+          python -m compileall -q scripts/lumos scripts/test_lumos.py
+          if [ -d scripts/lumos_tests ]; then python -m compileall -q scripts/lumos_tests; fi
       # 2026-09-29 [S7]:scripts/lumos 等三類檔必須 3.9 還能解析,舊版啟動時才跑得到開頭的版本檢查
       # (Projects/最低Python版本改3.14_計劃 做法第 2、7 點)。這裡的 python 是 3.14,拿它編譯擋不到 3.12 才合法的
       # f-string 寫法,所以裝釘死版本的 ruff、以 py39 為目標只查語法錯誤——ruff 只在 CI 當工具裝,不是工具鏈的依賴。
@@ -73,7 +75,7 @@ jobs:
           python -m pip install --quiet ruff==0.16.7
           ruff check --isolated --target-version py39 --select E9 scripts/lumos scripts/merge-claude-settings.py scripts/hooks/claude/*.py
       - name: SyntaxWarning 歸零閘
-        run: python -W error::SyntaxWarning -c "compile(open('scripts/lumos').read(),'lumos','exec'); compile(open('scripts/test_lumos.py').read(),'t','exec')"
+        run: python -W error::SyntaxWarning -c "compile(open('scripts/lumos').read(),'lumos','exec'); import glob; [compile(open(f).read(),f,'exec') for f in ['scripts/test_lumos.py',*sorted(glob.glob('scripts/lumos_tests/*.py'))]]"
       # 2026-09-12:全套在 CI 單行程跑要 25–30 分鐘,已經撞到 job 上限被砍(8a45751b)。
       # 推送前掛鉤早就把它切成幾片同時跑,CI 照同一支旗標切——不改測試內容、只改跑法;
       # 任何一片紅就整步紅,而且把每一片的尾端印出來(不然只看得到「有片紅了」)。
@@ -340,7 +342,7 @@ jobs:
           for i in $MY_SHARDS; do
             # 每份印開始時間與「第 i 份耗時 N 秒」:看分片平不平均用;撤除條件量的是每台(兩份)的耗時,看這個工作的總時間(推送與CI提速 RETIRE-IF)
             # 子殼層裡先 set +e:預設 bash -e 會在測試紅時直接結束子殼層,紅的那份就印不出耗時(代碼審 r1 通才、合約圖譜席)
-            ( set +e; s=$(date +%s); echo "第 $i 份開始 $(date -u +%H:%M:%S)"; python scripts/test_lumos.py --shard "$i/$SHARD_TOTAL" --now-file "/tmp/shard-now-$i.txt"; rc=$?; echo "第 $i 份耗時 $(( $(date +%s) - s )) 秒"; exit $rc ) > "/tmp/shard-$i.log" 2>&1 &
+            ( set +e; s=$(date +%s); echo "第 $i 份開始 $(date -u +%H:%M:%S)"; python scripts/test_lumos.py --shard "$i/$SHARD_TOTAL" --now-file "/tmp/shard-now-$i.txt" --json-summary "/tmp/shard-sum-$i.json"; rc=$?; echo "第 $i 份耗時 $(( $(date +%s) - s )) 秒"; exit $rc ) > "/tmp/shard-$i.log" 2>&1 &
           done
           for job in $(jobs -p); do wait "$job" || rc=1; done
           for i in $MY_SHARDS; do
@@ -365,6 +367,7 @@ jobs:
             fi
             grep -m1 "份開始" "/tmp/shard-$i.log" || true   # 開始時間在日誌最前面,尾端 25 行看不到(代碼審 r3 合約圖譜席)
             tail -25 "/tmp/shard-$i.log"
+            echo "每支結果 $(cat "/tmp/shard-sum-$i.json" 2>/dev/null)"   # 一行:兩次執行之間逐支比對用(Projects/拆測試總檔_計劃 S19)
           done
           exit $rc
       # 跑滿時間上限(或被新推送擠掉)時,上一步整個被砍、日誌還在暫存檔裡沒印出來;取消後 if 成立的步驟照樣會跑(最多 5 分鐘),
@@ -506,6 +509,10 @@ jobs:
           fi
           python scripts/lumos note-audit reread-check --diff "$BEFORE..$SHA" --push-remote origin --pushed-ref "$GITHUB_REF" --repo . || true
       - name: Anchor verify (baseline 缺失必紅)
+        env:
+          BEFORE: ${{ github.event.before }}   # 推主線時頂端就是遠端主線,要靠推送前的舊頂端才比得出簽章有沒有消失;合併請求事件是空的
         run: |
           test -f governance/anchor-baseline.json || { echo "anchor baseline 缺失"; exit 1; }
-          python scripts/lumos anchor verify
+          # 強制推送後舊頂端可能不在這份複本裡,先試著抓一次;抓不到就由驗簽擋下並講是哪個提交
+          if [ -n "$BEFORE" ] && ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then git fetch -q --no-tags origin "$BEFORE" || true; fi
+          python scripts/lumos anchor verify ${BEFORE:+--base "$BEFORE"}

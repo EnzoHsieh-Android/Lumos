@@ -1,0 +1,1335 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index dd7c2f034..1fe53dd09 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -57,30 +57,32 @@ jobs:
+       # PR 事件取出的是不在任何分支上的合併提交,本機只有 origin/main、沒有 main;找主線的測試(main@{upstream})
+       # 會整支紅。補一個追蹤 origin/main 的本機 main,讓 PR 跟推到 main 時是同一種環境(2026-10-03 第一個 PR 實際踩到)。
+       # 工作之間不共用機器,每個工作都要自己補(Projects/CI加速_計劃)
+       - name: PR 事件補上本機 main
+         if: github.event_name == 'pull_request'
+         run: git branch --track main origin/main
+       - uses: actions/setup-python@v5
+         with:
+           python-version: "3.14"   # 2026-09-29 工具最低版本改 3.14(Projects/最低Python版本改3.14_計劃)
+       - name: Compile check
+-        run: python -m compileall -q scripts/lumos scripts/test_lumos.py
++        run: |
++          python -m compileall -q scripts/lumos scripts/test_lumos.py
++          if [ -d scripts/lumos_tests ]; then python -m compileall -q scripts/lumos_tests; fi
+       # 2026-09-29 [S7]:scripts/lumos 等三類檔必須 3.9 還能解析,舊版啟動時才跑得到開頭的版本檢查
+       # (Projects/最低Python版本改3.14_計劃 做法第 2、7 點)。這裡的 python 是 3.14,拿它編譯擋不到 3.12 才合法的
+       # f-string 寫法,所以裝釘死版本的 ruff、以 py39 為目標只查語法錯誤——ruff 只在 CI 當工具裝,不是工具鏈的依賴。
+       - name: 3.9 語法守衛
+         run: |
+           python -m pip install --quiet ruff==0.16.7
+           ruff check --isolated --target-version py39 --select E9 scripts/lumos scripts/merge-claude-settings.py scripts/hooks/claude/*.py
+       - name: SyntaxWarning 歸零閘
+-        run: python -W error::SyntaxWarning -c "compile(open('scripts/lumos').read(),'lumos','exec'); compile(open('scripts/test_lumos.py').read(),'t','exec')"
++        run: python -W error::SyntaxWarning -c "compile(open('scripts/lumos').read(),'lumos','exec'); import glob; [compile(open(f).read(),f,'exec') for f in ['scripts/test_lumos.py',*sorted(glob.glob('scripts/lumos_tests/*.py'))]]"
+       # 2026-09-12:全套在 CI 單行程跑要 25–30 分鐘,已經撞到 job 上限被砍(8a45751b)。
+       # 推送前掛鉤早就把它切成幾片同時跑,CI 照同一支旗標切——不改測試內容、只改跑法;
+       # 任何一片紅就整步紅,而且把每一片的尾端印出來(不然只看得到「有片紅了」)。
+       # 2026-09-18(Enzo 裁「像這種改動 CI 可以跳過吧,跟程式碼無關」):push 事件先問 lumos 這段推送改到什麼——
+       # 只改到 README/docs/assets 這類文件(pitfalls --json 的 suite=docs)就只跑文件子集(原始碼提到那些路徑的測試);
+       # 碰到程式、skills、workflow 任何一支都跑全套。判不出來(首推、force-push 對不到起點、lumos 出錯)一律全套——
+       # 保守方向是多跑,不是少跑。pull_request 事件沒有 before,也是全套。
+       - name: 這次推送要跑哪個測試範圍
+         id: suite
+         env:
+@@ -333,21 +335,21 @@ jobs:
+           "$d/bin/oasdiff" --version
+       - name: 全套的這幾份(${{ matrix.shards }} / 共 ${{ env.SHARD_TOTAL }} 份)
+         env:
+           MY_SHARDS: ${{ matrix.shards }}
+         run: |
+           set -u
+           rc=0
+           for i in $MY_SHARDS; do
+             # 每份印開始時間與「第 i 份耗時 N 秒」:看分片平不平均用;撤除條件量的是每台(兩份)的耗時,看這個工作的總時間(推送與CI提速 RETIRE-IF)
+             # 子殼層裡先 set +e:預設 bash -e 會在測試紅時直接結束子殼層,紅的那份就印不出耗時(代碼審 r1 通才、合約圖譜席)
+-            ( set +e; s=$(date +%s); echo "第 $i 份開始 $(date -u +%H:%M:%S)"; python scripts/test_lumos.py --shard "$i/$SHARD_TOTAL" --now-file "/tmp/shard-now-$i.txt"; rc=$?; echo "第 $i 份耗時 $(( $(date +%s) - s )) 秒"; exit $rc ) > "/tmp/shard-$i.log" 2>&1 &
++            ( set +e; s=$(date +%s); echo "第 $i 份開始 $(date -u +%H:%M:%S)"; python scripts/test_lumos.py --shard "$i/$SHARD_TOTAL" --now-file "/tmp/shard-now-$i.txt" --json-summary "/tmp/shard-sum-$i.json"; rc=$?; echo "第 $i 份耗時 $(( $(date +%s) - s )) 秒"; exit $rc ) > "/tmp/shard-$i.log" 2>&1 &
+           done
+           for job in $(jobs -p); do wait "$job" || rc=1; done
+           for i in $MY_SHARDS; do
+             echo "===== 第 $i 片 ====="
+             # 紅的時候先把失敗那幾行撈出來——tail 只看得到尾巴,而紅的那支通常在中間,
+             # 以前紅了要靠猜是哪一支(2026-09-15 實際踩到:CI 紅、本機全綠、查不出名字)
+             if grep -qE "^  ✗|, [1-9][0-9]* failed" "/tmp/shard-$i.log"; then
+               echo "--- 這一片紅了,以下是失敗的斷言與所在測試 ---"
+               grep -nE "^  ✗|EXCEPTION" "/tmp/shard-$i.log" | tail -40 || true
+               echo "--- 失敗處前後文 ---"
+@@ -358,20 +360,21 @@ jobs:
+               # 另外要認得逾時/零斷言/跳過判紅——那三種紅不印 FAILED 也不印 EXCEPTION,
+               # 而它們正是「CI 紅、本機綠」最常見的成因,漏掉等於在最該用的場合失效。
+               grep -nE "^  ✗ (FAILED|TIMEOUT|判紅)|EXCEPTION|^  ✗ .*一條斷言都沒有" \
+                 "/tmp/shard-$i.log" | head -3 | cut -d: -f1 | while read ln; do
+                 sed -n "$((ln>12 ? ln-12 : 1)),$((ln+3))p" "/tmp/shard-$i.log"
+               done || true
+               echo "--- 以下是該片尾端 ---"
+             fi
+             grep -m1 "份開始" "/tmp/shard-$i.log" || true   # 開始時間在日誌最前面,尾端 25 行看不到(代碼審 r3 合約圖譜席)
+             tail -25 "/tmp/shard-$i.log"
++            echo "每支結果 $(cat "/tmp/shard-sum-$i.json" 2>/dev/null)"   # 一行:兩次執行之間逐支比對用(Projects/拆測試總檔_計劃 S19)
+           done
+           exit $rc
+       # 跑滿時間上限(或被新推送擠掉)時,上一步整個被砍、日誌還在暫存檔裡沒印出來;取消後 if 成立的步驟照樣會跑(最多 5 分鐘),
+       # 在這裡印每份最後在跑哪一支、已經紅的斷言。只印不判,不改變這個工作的結論
+       - name: 被取消時印出最後在跑哪一支
+         if: cancelled()
+         env:
+           MY_SHARDS: ${{ matrix.shards }}
+         run: |
+           for i in $MY_SHARDS; do
+@@ -499,13 +502,17 @@ jobs:
+           BEFORE: ${{ github.event.before }}
+           SHA: ${{ github.sha }}
+           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+         run: |
+           [ -n "$BEFORE" ] || BEFORE=0000000000000000000000000000000000000000
+           if [ -n "$DEFAULT_BRANCH" ] && ! git rev-parse -q --verify refs/remotes/origin/HEAD >/dev/null && git rev-parse -q --verify "refs/remotes/origin/$DEFAULT_BRANCH" >/dev/null; then
+             git symbolic-ref refs/remotes/origin/HEAD "refs/remotes/origin/$DEFAULT_BRANCH"
+           fi
+           python scripts/lumos note-audit reread-check --diff "$BEFORE..$SHA" --push-remote origin --pushed-ref "$GITHUB_REF" --repo . || true
+       - name: Anchor verify (baseline 缺失必紅)
++        env:
++          BEFORE: ${{ github.event.before }}   # 推主線時頂端就是遠端主線,要靠推送前的舊頂端才比得出簽章有沒有消失;合併請求事件是空的
+         run: |
+           test -f governance/anchor-baseline.json || { echo "anchor baseline 缺失"; exit 1; }
+-          python scripts/lumos anchor verify
++          # 強制推送後舊頂端可能不在這份複本裡,先試著抓一次;抓不到就由驗簽擋下並講是哪個提交
++          if [ -n "$BEFORE" ] && ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then git fetch -q --no-tags origin "$BEFORE" || true; fi
++          python scripts/lumos anchor verify ${BEFORE:+--base "$BEFORE"}
+diff --git a/governance/anchor-baseline.json b/governance/anchor-baseline.json
+index ac905cd55..1cebdb12e 100644
+--- a/governance/anchor-baseline.json
++++ b/governance/anchor-baseline.json
+@@ -1,24 +1,7 @@
+ {
+-  "version": 1,
++  "version": 2,
+   "anchors": {
+-    "scripts/test_lumos.py": "9c78fe915254bedda3390abe625acfc9bffd9c08b3afef4936bcc095e2ccb15f",
+-    "scripts/test_autonomous_loop.py": "9447f0b8db1c05f64efd39af0bb7632030b22735c369560cbe3ee7b23fd0db8f",
+-    "scripts/hooks/pre-commit": "fe862788786f29c8272c59599cc626f9c1be40ebec40abe8af8222432cfc9208",
+-    "scripts/hooks/pre-push": "7d4bf340f5aa01c7829a65ae7503c8a59abb7427b2eb90e1efaa2706db969e82",
+-    "scripts/hooks/post-commit": "c0ec92bcab278cadce95626ddd5f1769f85a17afa7ac3842190a5a535e702f72",
+-    "scripts/hooks/claude/dispatch-lens-hook.py": "69b390c2505dc3fb6bba95eb10544370a873ee0fb819e37212b7a604923590ce",
+-    "scripts/hooks/claude/lumos-entry-hook.py": "1d706f888f4123e4877d47f65af4a90c14124aff31923e96a7726d16912fa89c",
+-    "scripts/hooks/claude/impact-hook.py": "0b99f5ba558fc1429ad9e199edbc9191ceaf52e4a0003f23689739754f0bc20d",
+-    "scripts/hooks/claude/check-graph-sync.py": "52ffdddec59d7fb72e9465d447b01fabe21c621b8148c26420e28a7445fb5b0c",
+-    "scripts/hooks/claude/ci-status-hook.py": "df425dd105ba43e77ce07c22db3025432fd5c1dbb11cfbba4a4895f856e0ee83",
+-    "scripts/hooks/claude/memory-sweep.py": "0d5101c1f4c65b4da16bfd4828368fd65c7bda7a2e7ef4a1e45eaf8eaac85699",
+-    "scripts/hooks/claude/bypass-ask-hook.py": "656529581b2c220c97da69a5ef2de623a320452dc5393ca280df8400c35694a9",
+-    "scripts/hooks/claude/_hookevent.py": "1c67b421309088c46d7b99f3f9e75c3ef4ad7207cb05894826e80dfb84e579bc",
+-    "scripts/hooks/claude/stop-lint-hook.py": "947aa26417e3108e261960637c48957d2aa98cf4f859b1d309c3278faad4a9d3",
+-    "scripts/hooks/claude/_hookshared.py": "057d332803d0098ff552e7bd56566e226d9ed1de44e0945c2ac53bcee3a12a5c",
+-    "scripts/hooks/claude/deploy-verify-hook.py": "6b8d6043f938461bea13c17a95d2e7dfa5e6aa684b8950c2ca575dc7db476cc0",
+-    "scripts/push_queue.py": "b599dff37fcbb78a14cd791aced0d13482bc5c20b2ed4875aaa8d56dacb26211"
++    "governance/anchors/_這個lumos太舊_請先更新lumos再驗簽或重簽": "0000000000000000000000000000000000000000000000000000000000000000"
+   },
+-  "approved_at": "2026-12-24T18:45:49+08:00",
+-  "note": "修 iOS 那塊測試的假專案根算高一層、弄髒共用暫存夾(只改一支測試的資料夾,預期值沒動);使用者 2026-12-23 原話「我要授權你做這些決定」"
++  "note": "簽章已改成一支檔一份,放在 governance/anchors/。這個檔的內容固定不變,不要手改;壞了就用 repo 裡那份 scripts/lumos 跑 anchor approve 修回來。"
+ }
+diff --git a/governance/anchors/scripts/hooks/claude/_hookevent.py.json b/governance/anchors/scripts/hooks/claude/_hookevent.py.json
+new file mode 100644
+index 000000000..12ae62d97
+--- /dev/null
++++ b/governance/anchors/scripts/hooks/claude/_hookevent.py.json
+@@ -0,0 +1,6 @@
++{
++  "file": "scripts/hooks/claude/_hookevent.py",
++  "sha256": "1c67b421309088c46d7b99f3f9e75c3ef4ad7207cb05894826e80dfb84e579bc",
++  "approved_at": "2026-12-24T18:51:53+08:00",
++  "note": "簽章改成一支檔一份、測試執行器支援分檔(代簽,待複核)"
++}
+diff --git a/governance/anchors/scripts/hooks/claude/_hookshared.py.json b/governance/anchors/scripts/hooks/claude/_hookshared.py.json
+new file mode 100644
+index 000000000..39109f483
+--- /dev/null
++++ b/governance/anchors/scripts/hooks/claude/_hookshared.py.json
+@@ -0,0 +1,6 @@
++{
++  "file": "scripts/hooks/claude/_hookshared.py",
++  "sha256": "057d332803d0098ff552e7bd56566e226d9ed1de44e0945c2ac53bcee3a12a5c",
++  "approved_at": "2026-12-24T18:51:53+08:00",
++  "note": "簽章改成一支檔一份、測試執行器支援分檔(代簽,待複核)"
++}
+diff --git a/governance/anchors/scripts/hooks/claude/bypass-ask-hook.py.json b/governance/anchors/scripts/hooks/claude/bypass-ask-hook.py.json
+new file mode 100644
+index 000000000..4a5f34311
+--- /dev/null
++++ b/governance/anchors/scripts/hooks/claude/bypass-ask-hook.py.json
+@@ -0,0 +1,6 @@
++{
++  "file": "scripts/hooks/claude/bypass-ask-hook.py",
++  "sha256": "656529581b2c220c97da69a5ef2de623a320452dc5393ca280df8400c35694a9",
++  "approved_at": "2026-12-24T18:51:53+08:00",
++  "note": "簽章改成一支檔一份、測試執行器支援分檔(代簽,待複核)"
++}
+diff --git a/governance/anchors/scripts/hooks/claude/check-graph-sync.py.json b/governance/anchors/scripts/hooks/claude/check-graph-sync.py.json
+new file mode 100644
+index 000000000..1891b3f8a
+--- /dev/null
++++ b/governance/anchors/scripts/hooks/claude/check-graph-sync.py.json
+@@ -0,0 +1,6 @@
++{
++  "file": "scripts/hooks/claude/check-graph-sync.py",
++  "sha256": "52ffdddec59d7fb72e9465d447b01fabe21c621b8148c26420e28a7445fb5b0c",
++  "approved_at": "2026-12-24T18:51:53+08:00",
++  "note": "簽章改成一支檔一份、測試執行器支援分檔(代簽,待複核)"
++}
+diff --git a/governance/anchors/scripts/hooks/claude/ci-status-hook.py.json b/governance/anchors/scripts/hooks/claude/ci-status-hook.py.json
+new file mode 100644
+index 000000000..20fb0368d
+--- /dev/null
++++ b/governance/anchors/scripts/hooks/claude/ci-status-hook.py.json
+@@ -0,0 +1,6 @@
++{
++  "file": "scripts/hooks/claude/ci-status-hook.py",
++  "sha256": "df425dd105ba43e77ce07c22db3025432fd5c1dbb11cfbba4a4895f856e0ee83",
++  "approved_at": "2026-12-24T18:51:53+08:00",
++  "note": "簽章改成一支檔一份、測試執行器支援分檔(代簽,待複核)"
++}
+diff --git a/governance/anchors/scripts/hooks/claude/deploy-verify-hook.py.json b/governance/anchors/scripts/hooks/claude/deploy-verify-hook.py.json
+new file mode 100644
+index 000000000..b7c70ee40
+--- /dev/null
++++ b/governance/anchors/scripts/hooks/claude/deploy-verify-hook.py.json
+@@ -0,0 +1,6 @@
++{
++  "file": "scripts/hooks/claude/deploy-verify-hook.py",
++  "sha256": "6b8d6043f938461bea13c17a95d2e7dfa5e6aa684b8950c2ca575dc7db476cc0",
++  "approved_at": "2026-12-24T18:51:53+08:00",
++  "note": "簽章改成一支檔一份、測試執行器支援分檔(代簽,待複核)"
++}
+diff --git a/governance/anchors/scripts/hooks/claude/dispatch-lens-hook.py.json b/governance/anchors/scripts/hooks/claude/dispatch-lens-hook.py.json
+new file mode 100644
+index 000000000..49542e216
+--- /dev/null
++++ b/governance/anchors/scripts/hooks/claude/dispatch-lens-hook.py.json
+@@ -0,0 +1,6 @@
++{
++  "file": "scripts/hooks/claude/dispatch-lens-hook.py",
++  "sha256": "69b390c2505dc3fb6bba95eb10544370a873ee0fb819e37212b7a604923590ce",
++  "approved_at": "2026-12-24T18:51:53+08:00",
++  "note": "簽章改成一支檔一份、測試執行器支援分檔(代簽,待複核)"
++}
+diff --git a/governance/anchors/scripts/hooks/claude/impact-hook.py.json b/governance/anchors/scripts/hooks/claude/impact-hook.py.json
+new file mode 100644
+index 000000000..afef9856d
+--- /dev/null
++++ b/governance/anchors/scripts/hooks/claude/impact-hook.py.json
+@@ -0,0 +1,6 @@
++{
++  "file": "scripts/hooks/claude/impact-hook.py",
++  "sha256": "0b99f5ba558fc1429ad9e199edbc9191ceaf52e4a0003f23689739754f0bc20d",
++  "approved_at": "2026-12-24T18:51:53+08:00",
++  "note": "簽章改成一支檔一份、測試執行器支援分檔(代簽,待複核)"
++}
+diff --git a/governance/anchors/scripts/hooks/claude/lumos-entry-hook.py.json b/governance/anchors/scripts/hooks/claude/lumos-entry-hook.py.json
+new file mode 100644
+index 000000000..7c7ad6fdf
+--- /dev/null
++++ b/governance/anchors/scripts/hooks/claude/lumos-entry-hook.py.json
+@@ -0,0 +1,6 @@
++{
++  "file": "scripts/hooks/claude/lumos-entry-hook.py",
++  "sha256": "1d706f888f4123e4877d47f65af4a90c14124aff31923e96a7726d16912fa89c",
++  "approved_at": "2026-12-24T18:51:53+08:00",
++  "note": "簽章改成一支檔一份、測試執行器支援分檔(代簽,待複核)"
++}
+diff --git a/governance/anchors/scripts/hooks/claude/memory-sweep.py.json b/governance/anchors/scripts/hooks/claude/memory-sweep.py.json
+new file mode 100644
+index 000000000..92f51fed4
+--- /dev/null
++++ b/governance/anchors/scripts/hooks/claude/memory-sweep.py.json
+@@ -0,0 +1,6 @@
++{
++  "file": "scripts/hooks/claude/memory-sweep.py",
++  "sha256": "0d5101c1f4c65b4da16bfd4828368fd65c7bda7a2e7ef4a1e45eaf8eaac85699",
++  "approved_at": "2026-12-24T18:51:53+08:00",
++  "note": "簽章改成一支檔一份、測試執行器支援分檔(代簽,待複核)"
++}
+diff --git a/governance/anchors/scripts/hooks/claude/stop-lint-hook.py.json b/governance/anchors/scripts/hooks/claude/stop-lint-hook.py.json
+new file mode 100644
+index 000000000..0a25f77bd
+--- /dev/null
++++ b/governance/anchors/scripts/hooks/claude/stop-lint-hook.py.json
+@@ -0,0 +1,6 @@
++{
++  "file": "scripts/hooks/claude/stop-lint-hook.py",
++  "sha256": "947aa26417e3108e261960637c48957d2aa98cf4f859b1d309c3278faad4a9d3",
++  "approved_at": "2026-12-24T18:51:53+08:00",
++  "note": "簽章改成一支檔一份、測試執行器支援分檔(代簽,待複核)"
++}
+diff --git a/governance/anchors/scripts/hooks/post-commit.json b/governance/anchors/scripts/hooks/post-commit.json
+new file mode 100644
+index 000000000..03f4ca5ab
+--- /dev/null
++++ b/governance/anchors/scripts/hooks/post-commit.json
+@@ -0,0 +1,6 @@
++{
++  "file": "scripts/hooks/post-commit",
++  "sha256": "c0ec92bcab278cadce95626ddd5f1769f85a17afa7ac3842190a5a535e702f72",
++  "approved_at": "2026-12-24T18:51:53+08:00",
++  "note": "簽章改成一支檔一份、測試執行器支援分檔(代簽,待複核)"
++}
+diff --git a/governance/anchors/scripts/hooks/pre-commit.json b/governance/anchors/scripts/hooks/pre-commit.json
+new file mode 100644
+index 000000000..c9efa9418
+--- /dev/null
++++ b/governance/anchors/scripts/hooks/pre-commit.json
+@@ -0,0 +1,6 @@
++{
++  "file": "scripts/hooks/pre-commit",
++  "sha256": "fe862788786f29c8272c59599cc626f9c1be40ebec40abe8af8222432cfc9208",
++  "approved_at": "2026-12-24T18:51:53+08:00",
++  "note": "簽章改成一支檔一份、測試執行器支援分檔(代簽,待複核)"
++}
+diff --git a/governance/anchors/scripts/hooks/pre-push.json b/governance/anchors/scripts/hooks/pre-push.json
+new file mode 100644
+index 000000000..b6e9b8f87
+--- /dev/null
++++ b/governance/anchors/scripts/hooks/pre-push.json
+@@ -0,0 +1,6 @@
++{
++  "file": "scripts/hooks/pre-push",
++  "sha256": "9611da083fbc79c64c892cfdd6bce8b9586afc005307481933f709740163dc20",
++  "approved_at": "2026-12-24T21:58:48+08:00",
++  "note": "代碼審第一輪修補:分檔測試補案例、推送掛鉤查不出簽名檔有沒有提交時改擋(代簽,待複核)"
++}
+diff --git a/governance/anchors/scripts/push_queue.py.json b/governance/anchors/scripts/push_queue.py.json
+new file mode 100644
+index 000000000..f56d224cf
+--- /dev/null
++++ b/governance/anchors/scripts/push_queue.py.json
+@@ -0,0 +1,6 @@
++{
++  "file": "scripts/push_queue.py",
++  "sha256": "b599dff37fcbb78a14cd791aced0d13482bc5c20b2ed4875aaa8d56dacb26211",
++  "approved_at": "2026-12-24T18:51:53+08:00",
++  "note": "簽章改成一支檔一份、測試執行器支援分檔(代簽,待複核)"
++}
+diff --git a/governance/anchors/scripts/test_autonomous_loop.py.json b/governance/anchors/scripts/test_autonomous_loop.py.json
+new file mode 100644
+index 000000000..fd62bcd11
+--- /dev/null
++++ b/governance/anchors/scripts/test_autonomous_loop.py.json
+@@ -0,0 +1,6 @@
++{
++  "file": "scripts/test_autonomous_loop.py",
++  "sha256": "9447f0b8db1c05f64efd39af0bb7632030b22735c369560cbe3ee7b23fd0db8f",
++  "approved_at": "2026-12-24T18:51:53+08:00",
++  "note": "簽章改成一支檔一份、測試執行器支援分檔(代簽,待複核)"
++}
+diff --git a/governance/anchors/scripts/test_lumos.py.json b/governance/anchors/scripts/test_lumos.py.json
+new file mode 100644
+index 000000000..f831aacb6
+--- /dev/null
++++ b/governance/anchors/scripts/test_lumos.py.json
+@@ -0,0 +1,6 @@
++{
++  "file": "scripts/test_lumos.py",
++  "sha256": "53bb2c8ad89c42ce238167677eb91698b3159baaaf33c41087b1e4786dc4994e",
++  "approved_at": "2026-12-24T21:58:48+08:00",
++  "note": "代碼審第一輪修補:分檔測試補案例、推送掛鉤查不出簽名檔有沒有提交時改擋(代簽,待複核)"
++}
+diff --git a/scripts/hooks/pre-push b/scripts/hooks/pre-push
+index 3015cb4a8..4345ca3bc 100755
+--- a/scripts/hooks/pre-push
++++ b/scripts/hooks/pre-push
+@@ -470,46 +470,61 @@ pp_stop_if_signaled "$av_rc" "裁判簽名"
+ if [[ "$av_rc" -ne 0 ]]; then
+   {
+     echo ""
+     echo "擋下:負責把關的檔案(測試程式、hook 腳本)跟登記過的版本不一樣。"
+     echo "這些檔案是裁判,裁判被改過而沒人簽名,後面所有「測試綠、檢查過」都不可信,所以先擋。"
+     echo ""
+     echo "三條路選一條:"
+     echo "  1. 不是故意改的 → 把那個檔還原再推:"
+     echo "       git checkout -- <檔案>"
+     echo "  2. 是故意改的 → 簽名登記新版本再推:"
+-    echo "       lumos anchor approve --note \"為什麼改\""
++    if [[ -d "$REPO_ROOT/governance/anchors" && -d "$REPO_ROOT/skills/lumos-project-notes" ]]; then   # 一檔一份簽章(只有 lumos 自己的 repo):全域的 lumos 可能是舊版,用它重簽會改壞指路檔
++      echo "       python3.14 scripts/lumos anchor approve --note \"為什麼改\""
++    else
++      echo "       lumos anchor approve --note \"為什麼改\""
++    fi
+     echo "  3. 真的要先推 → git push --no-verify(CI 之後會發現少了簽名紀錄)"
+     echo ""
+   } >&2
+   pp_record_block anchor "" "裁判檔(測試程式、掛鉤)跟登記過的版本不一樣,沒簽名" "lumos anchor verify"
+ else
+   pp_record_gate anchor "" passed "離開碼 0"
+ fi
+ 
+ # ★簽名檔要跟著推★(2026-09-06 實際被 CI 咬到):上面那道拿的是「工作目錄現在的樣子」,
+ # 所以你剛簽完名它就是綠的;但 CI 拿的是「已經推上去的內容」。簽名檔沒 commit 就推,
+ # 這邊全綠、CI 必紅——而且錯誤訊息會叫你再簽一次名,再簽也沒用,因為問題是沒提交。
++# 一檔一份簽章時(governance/anchors/),新簽章還沒 git add 也算沒提交,所以用 status 看,不是 diff。
+ _BASELINE="governance/anchor-baseline.json"
+-if [[ -f "$REPO_ROOT/$_BASELINE" ]] && ! git -C "$REPO_ROOT" diff --quiet -- "$_BASELINE" 2>/dev/null; then
++[[ ! -d "$REPO_ROOT/governance/anchors" || ! -d "$REPO_ROOT/skills/lumos-project-notes" ]] || _BASELINE="governance/anchor-baseline.json governance/anchors"
++_BASELINE_DIRTY=""
++if [[ -f "$REPO_ROOT/governance/anchor-baseline.json" ]]; then
++  # shellcheck disable=SC2086
++  if ! _BASELINE_DIRTY="$(git -C "$REPO_ROOT" status --porcelain --untracked-files=all -- $_BASELINE 2>&1)"; then
++    { echo ""; echo "擋下:查不出簽名檔有沒有提交(git status 失敗),不能當成乾淨。git 說:"; echo "$_BASELINE_DIRTY"; echo ""; } >&2
++    pp_record_block anchor-baseline "" "查不出簽名檔有沒有提交,git status 失敗" "git status -- $_BASELINE"
++    _BASELINE_DIRTY=""
++  fi
++fi
++if [[ -n "$_BASELINE_DIRTY" ]]; then
+   {
+     echo ""
+     echo "擋下:簽名檔改過了但沒提交,這樣推上去 CI 一定紅。"
+     echo "你剛才簽了名(或它被更新過),但那個改動還留在工作目錄裡沒進版控;"
+     echo "推送前的檢查看的是工作目錄所以是綠的,CI 看的是推上去的內容,對不起來。"
+     echo ""
+     echo "把它一起提交再推:"
+     echo "       git add $_BASELINE && git commit -m \"gov: 錨點簽名\""
+     echo ""
+   } >&2
+   pp_record_block anchor-baseline "" "簽名檔改過了但沒提交" "git add $_BASELINE && git commit -m \"gov: 錨點簽名\""
+-elif [[ -f "$REPO_ROOT/$_BASELINE" ]]; then
++elif [[ -f "$REPO_ROOT/governance/anchor-baseline.json" ]]; then
+   pp_record_gate anchor-baseline "" passed "簽名檔跟提交的一樣"
+ else
+   pp_record_gate anchor-baseline "" skipped "沒有簽名檔"
+ fi
+ 
+ # ══ 閘的順序(2026-09-06 全 repo 審視 #12 重排)══
+ # 便宜的先跑、貴的最後。實測:除了全套測試以外,所有閘加起來約 13 秒
+ # (anchor 0.22s / 簽名檔 0.04s / doctor 1.1s / pitfalls 0.23s / code-loop 0.61s
+ #  / test-layers 0.21s / 自主迴圈那支 10.3s),而全套是 8 分鐘。
+ # ★原本全套排在第四位★,所以被那 13 秒裡任何一道擋下時,8 分鐘已經白燒完了。
+diff --git a/scripts/lumos b/scripts/lumos
+index 15ea8c2fd..9391509ba 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -48,20 +48,21 @@
+ 
+ 解析範圍(對齊 Obsidian 行為與 skill 鐵則):
+   - body 的 [[wikilink]],排除 fenced code block 與 inline code(Obsidian 不索引)
+   - frontmatter: 整個值恰為一個 wikilink 才索引(散文中夾帶的 [[..]] 不算;
+     2026-06-13 並跑首日 parity diff 修正)
+   - block scalar(summary: |- 等)內的 [[..]] 不算連結(鐵則 2)
+   - 連結解析: 路徑優先,fallback basename,大小寫不敏感,NFC 正規化
+ """
+ import argparse
+ import bisect
++import json
+ import os
+ import re
+ import uuid
+ import sys
+ import time
+ import unicodedata
+ from collections import Counter, defaultdict, deque, namedtuple
+ from pathlib import Path
+ 
+ _IS_WIN = os.name == "nt"
+@@ -19419,32 +19420,31 @@ def _sc_churn(rr, git_range, files):
+         lt = None
+         if base:
+             g = subprocess.run(["git", "-C", str(rr), "show", f"{base}:{old}"], capture_output=True, text=True, errors="replace")
+             lt = len(g.stdout.splitlines()) if g.returncode == 0 else 0
+         if lt is None or churn > lt * C["max_rel_churn"]:
+             bad.append(f"相對量:{path} 改了 {churn} 行(原本 {lt if lt is not None else '?'} 行),超過 {int(C['max_rel_churn'] * 100)}% 也超過 {C['max_abs_lines']} 行")
+     return bad
+ 
+ 
+ def _sc_judge(rr, files, git_range=None, states=None):
+-    """歷史維度的裁判檔(錨點清單/scripts/hooks/)→ 沒過的原因清單。吃沒濾過工具副本的清單(Projects/實驗回饋小修第二批_計劃 範圍 1):
++    """歷史維度的裁判檔(錨點清單/scripts/hooks/與測試分檔)→ 沒過的原因清單。吃沒濾過工具副本的清單(Projects/實驗回饋小修第二批_計劃 範圍 1):
+     只豁免「這次才新增的原封不動工具副本」——終點原封不動(_vendored_state 終點的第一個集合)而且起點那一版沒有這支檔(不在起點的第二個集合;
+     起點是空樹時一支都沒有)。換掉、改過、刪掉、改名搬走(看舊路徑)的工具 hook 與錨點檔、沒有指紋清單的舊安裝第一次更新(起點有那支檔)照舊點名;
+     工具鏈本體不豁免(那裡 scripts/hooks 是產品)。git_range 沒給就不豁免。states:_vendored_range_states 已算好的就沿用(不重算)。"""
+     anchors = set()
+     try:   # 錨點清單走既有路徑常數與解析寫法(r1 架構席)
+-        import json as _j
+-        anchors = {nfc(str(k)) for k in (_j.loads((rr / _ANCHOR_BASELINE_REL).read_text(encoding="utf-8")).get("anchors") or {})}
++        anchors = {nfc(str(k)) for k in _anchor_registered(rr)}
+     except (OSError, ValueError, AttributeError, RecursionError, TypeError):   # 超深巢狀、anchors 不能迭代都當成讀不到(代碼審 r2 E2、r3 E2)
+         pass
+     # 新路徑與舊路徑都看:把 hook 或錨點檔改名、搬到別的目錄,舊路徑照舊點名(代碼審 r2 S2)
+-    judge = list(dict.fromkeys(p for f in files for p in (f[0], f[4]) if p in anchors or p.startswith("scripts/hooks/")))
++    judge = list(dict.fromkeys(p for f in files for p in (f[0], f[4]) if p in anchors or p.startswith(("scripts/hooks/", _SUITE_PARTS_REL + "/"))))
+     if judge and git_range and not _is_toolchain_repo(rr) and _vendored_has_names(judge):
+         (_is, present_start), (intact_end, _pe) = states or _vendored_range_states(rr, git_range)
+         new_intact = intact_end - present_start
+         judge = [p for p in judge if p not in new_intact]
+     return ["歷史:碰到裁判檔(hook/錨點):" + "、".join(judge[:5])] if judge else []
+ 
+ 
+ def _sc_history(env, rr, files, links, git_range=None, all_files=None, states=None):
+     """歷史:落點掛 risk/ 標籤、碰到裁判檔(_sc_judge,吃 all_files=沒濾過工具副本的清單,沒給就用 files)、近 N 天逃逸帳有同落點的列。"""
+     C, bad = _SMALL_CHANGE, []
+@@ -45464,30 +45464,83 @@ def _py314_upgrade_pending(root):
+ def _toolchain_src_ok(src):
+     """工具來源有效嗎(以安裝腳本當探針,薄殼亦在);無效時印擋下訊息。套用與 update --dry-run 共用。"""
+     if (Path(src) / "scripts" / "install-graph-toolchain.sh").exists():
+         return True
+     print(f"擋下:找不到 Lumos 工具鏈的來源({src} 底下沒有安裝腳本)。\n"
+           f"  三種解法擇一:--source <路徑> 指定、設環境變數 $LUMOS_HOME、或 clone 到 ~/harness/lumos-toolchain",
+           file=sys.stderr)
+     return False
+ 
+ 
++_SUITE_ENTRY_REL = "scripts/test_lumos.py"
++_SUITE_PARTS_REL = "scripts/lumos_tests"
++_SUITE_PART_RE = re.compile(r"test_[a-z0-9_]+\.py")
++_SUITE_MARKS = (b"\n# >>> \xe8\xbc\x89\xe5\x85\xa5\xe6\xb8\xac\xe8\xa9\xa6\xe5\x88\x86\xe6\xaa\x94\n",      # 「載入測試分檔」:入口裡包住載入那一行的兩個標記
++                b"\n# <<< \xe8\xbc\x89\xe5\x85\xa5\xe6\xb8\xac\xe8\xa9\xa6\xe5\x88\x86\xe6\xaa\x94\n")
++
++
++class SuitePartsError(ValueError):
++    """測試分檔資料夾裡有不認得的東西,或入口少了載入標記。"""
++
++
++def _suite_part_rels(root):
++    """測試分檔清單(相對路徑、照檔名排序);資料夾不在回空清單,有不認得的東西丟 SuitePartsError。
++    組單檔包與驗簽共用。入口啟動時不能依賴 lumos,自己另有一份同樣的規則(_load_suite_parts),由 t_tsplit_loader_refuses 比對兩邊。"""
++    d = Path(root) / _SUITE_PARTS_REL
++    if d.is_symlink() or (d.exists() and not d.is_dir()):
++        raise SuitePartsError(f"{_SUITE_PARTS_REL} 不是一般資料夾")
++    if not d.is_dir():
++        return []
++    out = []
++    for q in sorted(d.iterdir(), key=lambda x: x.name):
++        if q.name in ("__pycache__", ".DS_Store"):
++            continue
++        if q.is_symlink() or not q.is_file() or not _SUITE_PART_RE.fullmatch(q.name):
++            raise SuitePartsError(f"測試分檔資料夾裡有不認得的東西:{_SUITE_PARTS_REL}/{q.name}"
++                                  "(只收 test_ 開頭、小寫英數與底線的 .py 一般檔)")
++        out.append(f"{_SUITE_PARTS_REL}/{q.name}")
++    return out
++
++
++def _suite_bundle(root):
++    """測試總檔的單檔包(位元組):把所有分檔照順序塞回入口的載入位置。沒有分檔就是入口原樣。
++    給消費專案安裝、給要讀整套測試原文的守衛用(Projects/拆測試總檔_計劃 範圍 2、3)。"""
++    root = Path(root)
++    entry, rels = (root / _SUITE_ENTRY_REL).read_bytes(), _suite_part_rels(root)
++    if not rels:
++        return entry
++    if any(entry.count(m) != 1 for m in _SUITE_MARKS):
++        raise SuitePartsError(f"{_SUITE_ENTRY_REL} 裡找不到(或不只一組)載入測試分檔的標記,組不出單檔包")
++    a, b = entry.index(_SUITE_MARKS[0]) + 1, entry.index(_SUITE_MARKS[1]) + len(_SUITE_MARKS[1])
++    if a >= b:
++        raise SuitePartsError(f"{_SUITE_ENTRY_REL} 裡載入測試分檔的標記前後顛倒")
++    body = []
++    for rel in rels:
++        data = (root / rel).read_bytes()
++        body.append(data if data.endswith(b"\n") else data + b"\n")   # 缺結尾換行就補:下一檔的第一行會黏上去,整支測試不見
++    return entry[:a] + b"".join(body) + entry[b:]
++
++
+ def _vendored_pending(src, root):
+     """工具清單上「來源有、專案沒有或內容不同(逐位元組)」的檔 → 相對路徑清單。
+-    套用時的結尾自癒與 update --dry-run 共用這一支(Projects/update預覽規範檔變更_計劃〈做法〉4;設計審 r1 架構對齊席)。"""
++    套用時的結尾自癒與 update --dry-run 共用這一支(Projects/update預覽規範檔變更_計劃〈做法〉4;設計審 r1 架構對齊席)。
++    測試總檔比的是單檔包(來源拆成很多分檔,專案只裝一個檔;Projects/拆測試總檔_計劃 範圍 3);組不出來丟 SuitePartsError。"""
+     import filecmp
+     out = []
+     for rel in list(_VENDORED_TOOLKIT) + list(_VENDORED_TREE_FILES):
+         s, t = src / rel, root / rel
+         if not s.exists():
+             continue
+-        if (not t.exists()) or not filecmp.cmp(s, t, shallow=False):
++        if rel == _SUITE_ENTRY_REL:
++            if not t.exists() or t.read_bytes() != _suite_bundle(src):
++                out.append(rel)
++        elif (not t.exists()) or not filecmp.cmp(s, t, shallow=False):
+             out.append(rel)
+     return out
+ 
+ 
+ def _update_rule_plan(src, root, slug):
+     """update 會怎麼改每個紀律區塊目標檔 → {target: _reinject_compute 的結果}(不寫檔)。
+     範本取法照套用時的順序:來源有範本就用來源的(套用時會先複製進專案),來源沒有就用專案裡那份(套用時跳過不複製)。
+     讀不了的目標檔:status=unreadable、reason=原因。"""
+     tpl_root = src if (Path(src) / "scripts" / "templates" / "graph-discipline.md").exists() else root
+     body = _expected_claude_body(Path(tpl_root), slug)
+@@ -45528,33 +45581,38 @@ def _preview_rule_target(t, it, source_repo):
+         shown = [f"| {ln}" for ln in it["block"].splitlines()]
+     for ln in shown:
+         print(f"      {ln}")
+     if it.get("normalized"):
+         print(f"      另外:{t} 原本有 BOM 或 CRLF 換行,套用時整檔會統一成 LF 換行、去掉 BOM(不只區塊)")
+     return 0, True
+ 
+ 
+ def _preview_vendored(src, root):
+     """印工具檔清單與套用時還會做的其餘動作(_update_preview 的後半)。"""
+-    pend = _vendored_pending(src, root)
++    try:
++        pend = _vendored_pending(src, root)
++    except SuitePartsError as e:
++        print(f"  ⚠ 工具來源的測試總檔組不起來({e}),套用時會擋下")
++        return False
+     print(f"  工具檔({len(pend)} 支會換新或新增;只差換行也算,套用時會整檔換掉):")
+     for rel in pend:
+         print(f"    {'會換新' if (root / rel).exists() else '會新增'}: {rel}")
+     if "scripts/hooks/pre-commit" in pend and _py314_upgrade_pending(root):
+         print(_PY314_UPGRADE_NOTICE)
+     print("  套用時還會做(這裡不細算):")
+     print("    專案裡:補設定骨架與 governance/.gitignore、補 docs/.gitignore 的本機帳兩行、寫 .lumos/vendored.json、"
+           "設定 git config core.hooksPath")
+     print("    ★專案外★:同步全域 hooks 到 ~/.claude/(會影響這台機器上其他專案的 Claude Code hooks)")
+     q = _sh_quote(str(Path(src).resolve()))
+     print(f"  要套用就跑:lumos update --source {q} --no-pull")
+     print(f"  想先預覽最新版:git -C {q} pull --ff-only,再跑一次 lumos update --dry-run")
++    return True
+ 
+ 
+ def _update_preview(src, root, slug, source_repo=False):
+     """`lumos update --dry-run`:用目前這份工具來源預覽會改什麼,專案、工具來源與家目錄一個檔都不動、不拉來源
+     (Projects/update預覽規範檔變更_計劃)。回傳碼 = 同樣條件下真的套用會回的碼;讀不了的目標檔回 2。"""
+     print("lumos update --dry-run(僅預演,不改動):")
+     print(f"  root: {root}")
+     try:
+         sha = _sp_run_text(["git", "-C", str(src), "rev-parse", "--short", "HEAD"])
+     except OSError:                          # 沒有 git 指令:當成不是 git 來源,不讓預覽崩潰
+@@ -45564,22 +45622,21 @@ def _update_preview(src, root, slug, source_repo=False):
+     rc, changed = 0, False
+     for t, it in _update_rule_plan(src, root, slug).items():
+         r, c = _preview_rule_target(t, it, source_repo)
+         rc, changed = max(rc, r), changed or c
+     if not changed and rc == 0:
+         print("    這次 update 不會改規範檔")
+     if source_repo:
+         print("  (工具來源 repo 自身:套用時只刷新紀律區塊)")
+         print("  要套用就跑:lumos update")
+         return rc
+-    _preview_vendored(src, root)
+-    return rc
++    return rc if _preview_vendored(src, root) else 2
+ 
+ 
+ def _print_vendored_copy(fresh, healed, added, replaced):
+     """_vendor_toolchain 複製完工具檔後的說明,分三種講:第一次裝(撞到專案自己的同路徑檔另講蓋掉了哪幾支)、補缺或換新、都一致
+     (Issues/init印installer漏檔讓人以為安裝出錯;從 _vendor_toolchain 抽出,免得它的分支數過新增告警閘)。"""
+     if fresh and healed:
+         print(f"  ✓ 裝入工具檔 {len(healed)} 支")
+         if replaced:   # 第一次裝也可能撞到專案自己的同路徑檔,蓋掉了要講出來
+             print(f"  其中 {len(replaced)} 支蓋掉了專案原本的同名檔 → {', '.join(replaced)}")
+     elif healed:
+@@ -45595,20 +45652,25 @@ def _vendor_toolchain(src, root, slug, no_pull=False, allow_stale=False):
+     """從 Lumos 來源 src vendor 工具組到專案 root(python 單一源 scaffold + hooks + 結尾自癒)。
+     回傳 0;來源無效回傳 None。圖譜資料受 _scaffold_project 的 skip 保護不被動。
+     cmd_update / cmd_init(--with-hooks) 共用。"""
+     import shutil
+     if not _toolchain_src_ok(src):
+         return None
+     if not no_pull:
+         rc_p = _pull_source_or_abort(src, allow_stale)
+         if rc_p is None:
+             return None                      # fail-closed:一個檔都還沒動就退場
++    try:
++        suite = _suite_bundle(src) if (Path(src) / _SUITE_ENTRY_REL).exists() else b""
++    except (SuitePartsError, OSError) as e:
++        print(f"擋下:工具來源的測試總檔組不起來({e}),專案一個檔都沒動。先把來源還原成乾淨的版本再跑一次", file=sys.stderr)
++        return None
+     # 安裝邏輯收進 python 單一源(scaffold + hooks);bash 安裝器僅留薄殼。
+     _scaffold_project(root, slug)
+     _init_additive_setup(root)     # 只加不覆寫;掛在這裡讓 `lumos update` 也能把設定骨架補給既有專案
+     _set_hooks_path(root)          # 全域同步★不在這裡★——要等下面的 copy2 自癒把 vendored 檔換新
+     rc = 0
+     _py314_upgrade = _py314_upgrade_pending(root)
+     # 結尾 diff 自癒:python 端逐檔比對 src↔target,差異即補(可安全覆寫)。
+     # ★只複製精確清單上的檔★(第三輪外家否決席:原本整個目錄照來源 rglob,來源裡沒進版控的檔也被裝進去,
+     # 可是跳過清單只列受版控的檔——裝進去的檔不在清單上,消費專案又把它當成自己的程式掃)。清單跟來源受版控的檔
+     # 是否一致,由 t_vendored_file_list_matches_what_install_ships 守
+@@ -45616,21 +45678,24 @@ def _vendor_toolchain(src, root, slug, no_pull=False, allow_stale=False):
+     # 不再沿用 bash 安裝器時代「補齊 installer 漏的檔」的說法——第一次 init 的人會以為安裝壞了一半
+     # (Issues/init印installer漏檔讓人以為安裝出錯)。
+     # 第一次裝=專案裡還沒有 scripts/lumos(工具本體);不看「任一工具檔路徑在不在」——
+     # 專案自己剛好有一支同路徑的檔(例 scripts/hooks/pre-commit)時,第一次裝會被說成「補齊缺的」
+     fresh = not (root / "scripts" / "lumos").exists()
+     healed, added, replaced = [], [], []
+     for rel in _vendored_pending(src, root):
+         s, t = src / rel, root / rel
+         (replaced if t.exists() else added).append(rel)
+         t.parent.mkdir(parents=True, exist_ok=True)
+-        shutil.copy2(s, t)
++        if rel == _SUITE_ENTRY_REL:
++            _write_bytes_atomic(t, suite)
++        else:
++            shutil.copy2(s, t)
+         if s.stat().st_mode & 0o111:
+             t.chmod(t.stat().st_mode | 0o111)
+         healed.append(rel)
+     _print_vendored_copy(fresh, healed, added, replaced)
+     if _py314_upgrade and "scripts/hooks/pre-commit" in healed:
+         print(_PY314_UPGRADE_NOTICE)
+     # 記下工具檔的內容指紋:風險掃描與健檢只跳過「內容跟這裡一模一樣」的工具檔(r3 併發資源席)
+     _vendored_manifest_write(root)
+     # 範本已是最新(copy2 迴圈完成) → reinject 紀律區塊(CLAUDE.md + Codex 指示檔,d1)
+     _reinject_all(root, slug)
+@@ -47746,20 +47811,331 @@ _ANCHOR_BASELINE_REL = "governance/anchor-baseline.json"
+ 
+ def _anchor_files_for(repo_root):
+     """這個 repo 的錨點清單:工具鏈 repo 自己用整份 ANCHOR_FILES;消費專案只留會裝進去的檔(跟 _VENDORED_ALL 取交集),
+     工具鏈專用的驗證器(如 scripts/test_autonomous_loop.py)消費專案本來就不會有,不該被提醒「不存在」
+     (Issues/消費專案的錨點清單含工具鏈專用檔)。工具鏈 repo 的判法沿用 _is_toolchain_repo。"""
+     if _is_toolchain_repo(repo_root):
+         return list(ANCHOR_FILES)
+     return [rel for rel in ANCHOR_FILES if rel in _VENDORED_ALL]
+ 
+ 
++# ── 一檔一份簽章(Projects/拆測試總檔_計劃 範圍 4、5;家 Systems/anchor-integrity)──
++# 單檔清單每次核可都改寫同一個檔,兩條分支各改各的測試也必撞。一檔一份:governance/anchors/<檔的路徑>.json。
++# 墓碑=sha256 是 null 的簽章:核可過不再把關(檔刪了,或從 ANCHOR_FILES 撤下來)。
++_ANCHOR_DIR_REL = "governance/anchors"
++# 指路檔:換過之後 _ANCHOR_BASELINE_REL 的固定內容。登記一個不存在的檔名,讓舊版工具驗它時判不符並印出那個名字
++_ANCHOR_POINTER = json.dumps({
++    "version": 2, "anchors": {"governance/anchors/_這個lumos太舊_請先更新lumos再驗簽或重簽": "0" * 64},
++    "note": "簽章已改成一支檔一份,放在 governance/anchors/。這個檔的內容固定不變,不要手改;壞了就用 repo 裡那份 scripts/lumos 跑 anchor approve 修回來。",
++}, ensure_ascii=False, indent=2) + "\n"
++_ANCHOR_CMD_SELF = 'python3.14 scripts/lumos anchor approve --note "<理由>"'   # 全域的 lumos 可能是舊版,用它重簽會改壞指路檔
++
++
++def _anchor_is_split(root):
++    """這個 repo 是不是一檔一份簽章:簽章資料夾或測試分檔資料夾在,或清單檔是版本 2,有一個成立就是。清單檔讀不懂當成不是版本 2。
++    分檔資料夾也算:單檔清單不看分檔,換回單檔版等於分檔沒人簽。
++    資料夾那兩條只認工具鏈 repo:消費專案不會換成一檔一份,剛好自己有同名資料夾時不能被當成換過。"""
++    if any(os.path.lexists(Path(root) / d) for d in (_ANCHOR_DIR_REL, _SUITE_PARTS_REL)) and _is_toolchain_repo(root):
++        return True
++    try:
++        data = json.loads((Path(root) / _ANCHOR_BASELINE_REL).read_text(encoding="utf-8"))
++        return isinstance(data, dict) and data.get("version") == 2
++    except (OSError, ValueError, RecursionError):
++        return False
++
++
++def _anchor_parse_sig(raw, rel):
++    """一份簽章的位元組 → (指紋或 None=墓碑, "") ;不合格回 (False, 原因)。rel 是它的位置對應的檔。"""
++    try:
++        d = json.loads(raw.decode("utf-8"))
++    except (ValueError, RecursionError):
++        return False, "讀不懂(可能還有合併衝突標記)"
++    if not isinstance(d, dict) or "sha256" not in d or d.get("file") != rel:
++        return False, "裡面寫的檔名跟它的位置不符,或少了欄位"
++    sha = d["sha256"]
++    if sha is not None and not (isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{64}", sha)):
++        return False, "指紋不是 64 位十六進位"
++    return sha, ""
++
++
++def _anchor_sigs(root):
++    """工作目錄裡的簽章 → ({檔: 指紋或 None=墓碑}, {檔: 為什麼不合格})。不跟著捷徑走。"""
++    top, good, bad = Path(root) / _ANCHOR_DIR_REL, {}, {}
++    if top.is_symlink():
++        return {}, {_ANCHOR_DIR_REL: "是捷徑"}
++    for d, subs, names in os.walk(top):
++        for n in [*subs, *names]:
++            q = Path(d) / n
++            rel = q.relative_to(top).as_posix()
++            if q.is_symlink():
++                bad[rel] = "是捷徑"
++            elif n in names and n != ".DS_Store":
++                if not n.endswith(".json"):
++                    bad[rel] = "不是簽章檔(簽章檔名要以 .json 結尾)"
++                    continue
++                sha, why = _anchor_parse_sig(q.read_bytes(), rel[:-5])
++                if why:
++                    bad[rel[:-5]] = why
++                else:
++                    good[rel[:-5]] = sha
++    return good, bad
++
++
++def _anchor_scope(root):
++    """一檔一份模式下該簽的檔:ANCHOR_FILES 裡存在的,加上全部測試分檔(列資料夾得到,不寫進清單,否則清單又是大家都要改的檔)。"""
++    return [rel for rel in _anchor_files_for(root) if (Path(root) / rel).is_file()] + _suite_part_rels(root)
++
++
++def _anchor_registered(root):
++    """登記把關中的檔 → {檔: 指紋},兩種模式共用;讀清單檔的例外(OSError、ValueError…)照丟給呼叫端。"""
++    if _anchor_is_split(root):
++        return {k: v for k, v in _anchor_sigs(root)[0].items() if v is not None}
++    data = json.loads((Path(root) / _ANCHOR_BASELINE_REL).read_text(encoding="utf-8"))
++    anchors = (data.get("anchors") or {}) if isinstance(data, dict) else None
++    if not isinstance(anchors, dict):
++        raise ValueError(f"{_ANCHOR_BASELINE_REL} 的內容不是清單檔的樣子")
++    return anchors
++
++
++def _anchor_old_revs(root, base=None):
++    """要拿來比「簽章有沒有消失」的舊版本 → (完整提交編號清單, 要講的話, 擋下的話或 "")。
++    頂端、第一個父提交、跟主線的分岔點,再加 base(線上檢查推主線時給推送前的舊頂端:那時分岔點就是頂端自己)。"""
++    head = _lens_full_sha(root, "HEAD")
++    if head is None:
++        return [], ["沒比到舊版(不在 git 裡,或還沒有任何提交)"], ""
++    revs, notes = [head], []
++    parent = _lens_full_sha(root, "HEAD^1")
++    if parent:
++        revs.append(parent)
++    else:
++        r = _lens_git(root, "rev-parse", "--is-shallow-repository")
++        if r is not None and r.stdout.strip() == "true":
++            return revs, notes, "這份複本只抓了最近的提交,比不出簽章有沒有消失;先抓完整歷史(git fetch --unshallow,線上檢查設 fetch-depth: 0)"
++        notes.append("沒比到舊版(這是第一個提交)")
++    fork = _lens_fork_point(root, head)
++    if fork:
++        revs.append(fork)
++    if base and not base.strip("0"):
++        notes.append("沒比到舊版(給的舊頂端是 40 個 0,代表推送前沒有這條分支)")
++    elif base:
++        b = _lens_full_sha(root, base)
++        if not b:   # 先單獨確認提交在:批次讀法對「提交不在」與「路徑不在」回同一個字,會安靜變成沒東西可比
++            return revs, notes, f"給的舊頂端 {base} 讀不到(可能被強制推送換掉了);先把它抓下來(git fetch <遠端> {base})再驗"
++        revs.append(b)
++    return list(dict.fromkeys(revs)), notes, ""
++
++
++def _anchor_name_unsafe(rel):
++    """清單裡的檔名會拿去組簽章檔的路徑,指到 repo 外面(絕對路徑、往上跳)或根本不能當檔名的不收;repo 裡的檔不會長這樣,略過不會漏簽。"""
++    return _repo_ref_token_unsafe(rel) or "\0" in rel
++
++
++def _anchor_vanished(root, revs, present):
++    """舊版本裡有指紋、現在整份簽章不在的檔 → (排序過的清單, git 有沒有答)。
++    舊版本還是單檔清單時,拿那份清單當指紋來源(換模式那一次也要比得出來)。"""
++    specs = []
++    for rev in revs:
++        r = _lens_git(root, "ls-tree", "-r", "-z", "--name-only", rev, "--", _ANCHOR_DIR_REL, binary=True)
++        if r is None or r.returncode != 0:
++            return [], False
++        paths = [raw.decode("utf-8", "surrogateescape") for raw in r.stdout.split(b"\0") if raw]
++        specs += [(rev, p) for p in paths if p.endswith(".json") and p[len(_ANCHOR_DIR_REL) + 1:-5] not in present]
++        if not paths:
++            specs.append((rev, _ANCHOR_BASELINE_REL))
++    blobs = _nodehome_cat_blobs(root, [f"{rev}:{path}" for rev, path in specs])
++    if blobs is None:
++        return [], False
++    gone = set()
++    for (_rev, path), raw in zip(specs, blobs):
++        if raw is None:
++            continue
++        if path == _ANCHOR_BASELINE_REL:
++            try:
++                old = json.loads(raw.decode("utf-8"))
++                gone |= {k for k in old["anchors"] if k not in present and not _anchor_name_unsafe(k)} if old.get("version") == 1 else set()
++            except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
++                pass   # 舊版本自己那份就讀不懂:沒有指紋可以比
++            continue
++        rel = path[len(_ANCHOR_DIR_REL) + 1:-5]
++        if _anchor_parse_sig(raw, rel)[0]:
++            gone.add(rel)
++    return sorted(gone), True
++
++
++def _anchor_restore_cmds(root, revs, rels):
++    """不見的檔或簽章 → 從哪個舊版本取回的指令(每個檔一行;舊版本都沒有那個檔就不列)。免得誤刪被照著核可掉。"""
++    want = [(rel, rev, path) for rel in rels for rev in revs for path in (rel, f"{_ANCHOR_DIR_REL}/{rel}.json")]
++    have = {w for w, size in zip(want, _nodehome_cat_sizes(root, [f"{rev}:{path}" for _r, rev, path in want], 60) or []) if size is not None}
++    out = []
++    for rel in rels:
++        rev = next((v for v in revs if (rel, v, rel) in have), None)
++        if rev:
++            sig = f"{_ANCHOR_DIR_REL}/{rel}.json"
++            out.append(f"git checkout {rev[:12]} -- " + " ".join(_sh_quote(p) for p in (rel, sig) if (rel, rev, p) in have))
++    return out
++
++
++def _anchor_layout_problems(root):
++    """一檔一份模式的兩個固定位置:指路檔逐位元組相同、簽章資料夾在。回擋下原因清單。"""
++    pointer = root / _ANCHOR_BASELINE_REL
++    try:
++        pointer_ok = not pointer.is_symlink() and pointer.read_bytes() == _ANCHOR_POINTER.encode("utf-8")
++    except OSError:
++        pointer_ok = False
++    out = [] if pointer_ok else [f"{_ANCHOR_BASELINE_REL} 不是固定的指路內容(多半是舊版 lumos 重簽過,或換模式做到一半)"]
++    return out if (root / _ANCHOR_DIR_REL).is_dir() else [*out, f"{_ANCHOR_DIR_REL} 不見了"]
++
++
++def _anchor_scope_problems(root, scope, good, bad):
++    """該簽名單逐檔比指紋,再看簽過卻不在名單裡的 → (不符清單, 其他擋下原因)。"""
++    import hashlib
++    msgs, mism = [], []
++    for rel in (r for r in scope if r not in bad):
++        actual = hashlib.sha256((root / rel).read_bytes()).hexdigest()
++        if good.get(rel) is None:
++            msgs.append(f"沒簽過的檔:{rel}")
++        elif good[rel] != actual:
++            mism.append({"file": rel, "expected": good[rel], "actual": actual})
++    for rel in sorted(k for k, v in good.items() if v is not None and k not in set(scope)):
++        if (root / rel).is_file():
++            msgs.append(f"簽過、但已經不在該簽名單裡:{rel}")
++        else:
++            mism.append({"file": rel, "expected": good[rel], "actual": "(缺檔)"})
++    return mism, msgs
++
++
++def _anchor_split_problems(root, base=None):
++    """一檔一份模式的驗簽 → (不符清單, 其他擋下原因, 只是講一聲的話, 簽了幾支, 取回不見的檔的指令)。規則逐條見 Projects/拆測試總檔_計劃 範圍 5。"""
++    root = Path(root)
++    good, bad = _anchor_sigs(root)
++    msgs = [f"簽章 {_ANCHOR_DIR_REL}/{k} {v}" for k, v in sorted(bad.items())]
++    try:
++        scope = _anchor_scope(root)
++    except SuitePartsError as e:
++        scope = [rel for rel in _anchor_files_for(root) if (root / rel).is_file()]
++        msgs.append(str(e))
++    mism, more = _anchor_scope_problems(root, scope, good, bad)
++    live = {k for k, v in good.items() if v is not None and (root / k).is_file()}   # 檔不在的上面已經逐檔講過
++    extra = _anchor_hook_roster(root, {"anchors": live})
++    msgs += more + extra + (["掛鉤是自己加的 → 先寫進 scripts/lumos 的 ANCHOR_FILES 再核可"] if extra else []) + _anchor_layout_problems(root)
++    revs, notes, stop = _anchor_old_revs(root, base)
++    if stop:
++        msgs.append(stop)
++    gone, answered = _anchor_vanished(root, revs, set(good) | set(bad))
++    if not answered:
++        msgs.append("git 沒有回答,比不出簽章有沒有消失;再跑一次")
++    msgs += [f"簽章不見了:{rel}(以前簽過,刪檔也要核可)" for rel in gone]
++    lost = sorted({*gone, *(m["file"] for m in mism if m["actual"] == "(缺檔)")})
++    return mism, msgs, notes, sum(v is not None for v in good.values()), _anchor_restore_cmds(root, revs, lost) if lost else []
++
++
++def _anchor_verify_split(repo_root, base=None, as_json=False):
++    """一檔一份模式的 anchor verify:印法、離開碼、治理帳跟單檔模式同一套。"""
++    mism, msgs, notes, n, restore = _anchor_split_problems(repo_root, base)
++    ok = not mism and not msgs
++
++    def show(s):      # 檔名可能帶控制字元
++        return _kill_esc(s, hidden=True, wide=True)
++    if as_json:
++        print(json.dumps({"ok": ok, "mismatches": mism, "roster": msgs, "notes": notes}, ensure_ascii=False))
++    else:
++        for x in notes:
++            print(f"anchor: {x}")
++        if ok:
++            print(f"✓ anchor verify — {n} 個驗證器檔案都跟各自的簽章一致,沒被動過")
++        else:
++            print("✗ anchor verify 失敗——驗證器(測試/檢查腳本)跟核可過的簽章對不上:")
++            for m in mism:
++                act = m["actual"] if m["actual"] == "(缺檔)" else m["actual"][:16] + "…"
++                print(f"  {show(m['file'])}(期望 {m['expected'][:16]}… 實際 {act})")
++            for x in msgs:
++                print(f"  {show(x)}")
++            print("不是故意改的 → 用 git checkout 還原")
++            if restore:
++                print("  不見的檔與簽章這樣拿回來:")
++                for x in restore:
++                    print(f"    {show(x)}")
++            print("是刻意改的 → 用這個 repo 裡那份 lumos 重新核可並留理由:\n    "
++                  + _ANCHOR_CMD_SELF + (f" --base {base}" if base and base.strip("0") else ""))
++    if ok:
++        return 0
++    _anchor_blocked(repo_root, mism, msgs)
++    return 1
++
++
++def _anchor_write_sig(root, rel, sha, when, note):
++    top = (Path(root) / _ANCHOR_DIR_REL).resolve()
++    q = top / f"{rel}.json"
++    if not q.resolve().is_relative_to(top):   # 解析過捷徑與往上跳之後再確認一次,寫檔前最後一關
++        raise SuitePartsError(f"簽章要寫到 {_ANCHOR_DIR_REL} 外面去了:{rel}")
++    q.parent.mkdir(parents=True, exist_ok=True)
++    _write_bytes_atomic(q, (json.dumps({"file": rel, "sha256": sha, "approved_at": when, "note": note},
++                                       ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
++
++
++def _anchor_growth_hints(root, changed):
++    """核可時順便提醒:編號分檔多了測試 → 新功能請開主題分檔;分檔太長 → 拆。改測試一定要核可,所以一定會看到。"""
++    head = _lens_full_sha(root, "HEAD")
++    fork = (_lens_fork_point(root, head) or head) if head else None
++    parts = [rel for rel in changed if rel.startswith(_SUITE_PARTS_REL + "/") and (Path(root) / rel).is_file()]
++    old = _nodehome_cat_blobs(root, [f"{fork}:{rel}" for rel in parts]) if fork and parts else None
++    out = []
++
++    def names(raw):
++        return set(re.findall(rb"(?m)^def (t_\w+)", raw))
++    for rel, was in zip(parts, old or [None] * len(parts)):
++        now = (Path(root) / rel).read_bytes()
++        added = sorted(names(now) - names(was)) if was is not None else []
++        if added and re.search(r"/test_\d", rel):
++            out.append(f"提醒:{rel} 多了 {len(added)} 支測試(例 {added[0].decode()})。新功能的測試請另開 {_SUITE_PARTS_REL}/test_<主題>.py,"
++                       "平行的分支才不會撞在同一個檔;只是補這個檔原本功能的案例就不用搬")
++        lines = now.count(b"\n")
++        if lines > _SUITE_PART_WARN_LINES:
++            out.append(f"提醒:{rel} 有 {lines} 行,超過 {_SUITE_PART_WARN_LINES} 行;把一部分搬到新的分檔")
++    return out
++
++
++_SUITE_PART_WARN_LINES = 5000
++
++
++def _anchor_approve_split(root, note, when, base=None):
++    """一檔一份模式的核可:把狀態補齊,只改寫有變的那幾份 → (改到的檔, 變成墓碑的檔, 簽了幾支)。
++    簽章先寫、指路檔最後寫;中斷了再跑一次就補齊。分檔資料夾有不認得的東西、base 讀不到、git 沒回答時丟 SuitePartsError(一個檔都還沒寫)。"""
++    import hashlib
++    root = Path(root)
++    scope = _anchor_scope(root)
++    want = {rel: hashlib.sha256((root / rel).read_bytes()).hexdigest() for rel in scope}
++    good, bad = _anchor_sigs(root)
++    links = [k for k, v in bad.items() if v == "是捷徑" or v.startswith("不是簽章檔")]
++    if links:
++        raise SuitePartsError(f"{_ANCHOR_DIR_REL} 裡有不該在的東西,先移走再核可:{'、'.join(sorted(links))}")
++    revs, _notes, stop = _anchor_old_revs(root, base)
++    if base and stop:
++        raise SuitePartsError(stop)
++    gone, answered = _anchor_vanished(root, revs, set(good) | set(bad))
++    if not answered:
++        raise SuitePartsError("git 沒有回答,查不出有沒有簽章不見;再跑一次")
++    signed = [rel for rel in scope if good.get(rel) != want[rel]]
++    retired = sorted({k for k, v in good.items() if v is not None and k not in want} | {k for k in bad if k not in want}
++                     | {k for k in gone if k not in want})
++    for rel in signed:
++        _anchor_write_sig(root, rel, want[rel], when, note)
++    for rel in retired:
++        _anchor_write_sig(root, rel, None, when, note)
++    bp = root / _ANCHOR_BASELINE_REL
++    if bp.is_symlink() or not bp.is_file() or bp.read_bytes() != _ANCHOR_POINTER.encode("utf-8"):
++        if bp.is_symlink():
++            bp.unlink()
++        _write_bytes_atomic(bp, _ANCHOR_POINTER.encode("utf-8"))
++    return signed, retired, len(want)
++
++
+ def _anchor_repo_root(repo):
+     """--repo 顯式優先;省略時 cwd 逐層向上找 .git(同 refcheck 慣例)。失敗印錯回 None。"""
+     if repo is not None:
+         p = Path(repo)
+         if not p.is_dir():
+             print(f"擋下:--repo 指的不是目錄: {repo}", file=sys.stderr)
+             return None
+         return p
+     cur = _cochange_repo_root(None)
+     if cur is None:
+@@ -50096,20 +50472,24 @@ def enforcement_status(root=None, home=None):
+         add("ci-workflow", "active" if ci else "inactive",
+             ", ".join(p.name for p in ci) or "無 .github/workflows/*.yml")
+     except Exception as e:
+         add("ci-workflow", "unknown", str(e))
+ 
+     # ⑨ anchor baseline(有 baseline 且全符=active;有 baseline 但 mismatch=degraded;無 baseline=inactive)
+     try:
+         bp = root / _ANCHOR_BASELINE_REL
+         if not bp.exists():
+             add("anchor-baseline", "inactive", "無 baseline(裁判防竄改未啟用)")
++        elif _anchor_is_split(root):
++            mism, msgs, _notes, n, _restore = _anchor_split_problems(root)
++            add("anchor-baseline", "degraded" if mism or msgs else "active",
++                f"{n} 個錨點" + (f",{len(mism) + len(msgs)} 個不符" if mism or msgs else "全符"))
+         else:
+             import hashlib as _hl
+             data = _json.loads(bp.read_text(encoding="utf-8"))
+             bad = 0
+             for rel, expected in (data.get("anchors") or {}).items():
+                 f = root / rel
+                 if not f.is_file() or _hl.sha256(f.read_bytes()).hexdigest() != expected:
+                     bad += 1
+             add("anchor-baseline", "active" if bad == 0 else "degraded",
+                 f"{len(data.get('anchors', {}))} 個錨點" + (f",{bad} 個不符" if bad else "全符"))
+@@ -50221,39 +50601,22 @@ def _anchor_blocked(repo_root, mismatches, extra_msgs):
+     if mismatches:
+         bits.append("%d 個驗證器檔跟基準線不一樣:%s" % (len(mismatches), ", ".join(
+             (m if isinstance(m, str)
+              else str(m.get("file") or m.get("path") or m))[:60] for m in mismatches[:4])))
+     if extra_msgs:
+         bits.append(";".join(str(x)[:80] for x in extra_msgs[:3]))
+     _gate_event_or_warn(repo_root, "anchor", "blocked", "|".join(bits) or "anchor verify 失敗",
+                         hard=True)
+ 
+ 
+-def cmd_anchor_verify(repo=None, as_json=False):
+-    """錨點完整性核對:baseline 內每個錨點檔算 sha256 比對。
+-    全符 rc=0;mismatch/缺檔 rc=1;baseline 不存在 rc=0+警示(漸進採用);參數錯 rc=2。
+-    只證「驗證器檔案沒被動過」,不證測試本身寫得對(spec 誠實天花板)。"""
+-    import json
+-    import hashlib
+-    repo_root = _anchor_repo_root(repo)
+-    if repo_root is None:
+-        return 2
+-    bp = repo_root / _ANCHOR_BASELINE_REL
+-    if not bp.exists():
+-        print("anchor: 還沒有基準線,驗證器防竄改檢查未啟用——建立後才生效:\n    lumos anchor approve --note \"理由\"")
+-        return 0
+-    try:
+-        data = json.loads(bp.read_text(encoding="utf-8"))
+-    except (OSError, ValueError) as e:
+-        print(f"擋下:基準線檔讀不到: {e}", file=sys.stderr)
+-        return 2
+-    mismatches = []
++def _anchor_hook_roster(repo_root, data):
++    """單檔清單:scripts/hooks 底下的檔跟清單登記的對不對得上 → 擋下原因清單。"""
+     # ★集合檢查:偷偷多一支 hook 檔,至少要留下一種痕跡★(2026-09-06 全 repo 審視 #6)
+     # 原本只逐條比對「清單裡有的檔」,所以在 scripts/hooks 底下新增一支從來沒人看。
+     # ★誠實講清楚這條買到什麼★:它買到的是「無聲新增」變成有聲——不是防線。
+     # 真正的攻擊者在你 checkout 的那一刻碼就已經跑過了,這條只保證事後對得出帳。
+     _extra_msgs = []
+     try:
+         # ★用檔案系統當真相來源,不是版控★(第一版寫成 git ls-files,結果「hook 存在但沒
+         # git add」時會誤報成「登記過但檔案不在了」——而逐檔比對那半看的是檔案系統,
+         # 兩個來源混用就會互相打架。而且沒進版控的 hook 照樣會自動跑,它才是這條要盯的東西。)
+         _hooks_dir = repo_root / "scripts" / "hooks"
+@@ -50280,29 +50643,40 @@ def cmd_anchor_verify(repo=None, as_json=False):
+                 _present.add(str(_f.relative_to(repo_root)))
+         _listed = {k for k in data.get("anchors", {}) if k.startswith("scripts/hooks")}
+         _new = sorted(_present - _listed)
+         _gone = sorted(_listed - _present)
+         if _new:
+             _extra_msgs.append(f"scripts/hooks 底下多了 {len(_new)} 支沒登記的檔:{', '.join(_new)}")
+         if _gone:
+             _extra_msgs.append(f"登記過但檔案不在了:{', '.join(_gone)}")
+     except OSError:
+         pass    # 不在 git 專案裡 / 沒有 git → 這條檢查跳過,不影響逐條比對
++    return _extra_msgs
++
+ 
++def _anchor_single_mismatches(repo_root, data):
++    """單檔清單:逐檔比指紋 → 不符清單。"""
++    import hashlib
++    mismatches = []
+     for rel, expected in sorted(data.get("anchors", {}).items()):
+         f = repo_root / rel
+         if not f.is_file():
+             mismatches.append({"file": rel, "expected": expected, "actual": "(缺檔)"})
+             continue
+         actual = hashlib.sha256(f.read_bytes()).hexdigest()
+         if actual != expected:
+             mismatches.append({"file": rel, "expected": expected, "actual": actual})
++    return mismatches
++
++
++def _anchor_single_report(repo_root, data, mismatches, _extra_msgs, as_json):
++    """單檔清單:印結果、留帳 → 離開碼。"""
+     if as_json:
+         print(json.dumps({"ok": not mismatches and not _extra_msgs, "mismatches": mismatches,
+                           "roster": _extra_msgs}, ensure_ascii=False))
+         if mismatches or _extra_msgs:
+             _anchor_blocked(repo_root, mismatches, _extra_msgs)
+             return 1
+         return 0
+     if _extra_msgs:
+         print("✗ anchor verify 失敗——會自動執行的 hook 檔,登記的名單跟實際檔案對不上:")
+         for _msg in _extra_msgs:
+@@ -50320,60 +50694,109 @@ def cmd_anchor_verify(repo=None, as_json=False):
+             print(f"  {m['file']}(期望 {m['expected'][:16]}… 實際 {act})")
+         print("不是故意改的 → 用 git checkout 還原;是刻意改的 → 重新核可並留理由:\n    lumos anchor approve --note \"理由\"")
+     else:
+         print(f"✓ anchor verify — {len(data.get('anchors', {}))} 個驗證器檔案都跟基準線一致,沒被動過")
+     if mismatches:
+         _anchor_blocked(repo_root, mismatches, _extra_msgs)
+         return 1
+     return 0
+ 
+ 
+-def cmd_anchor_approve(repo=None, note=None, vault=None):
+-    """重算全部錨點 sha256 寫回 baseline + governance-log 留痕(anchor-approve 事件)。
++def cmd_anchor_verify(repo=None, as_json=False, base=None):
++    """錨點完整性核對:baseline 內每個錨點檔算 sha256 比對。一檔一份簽章的 repo 走 _anchor_verify_split(base 只有它用)。
++    全符 rc=0;mismatch/缺檔 rc=1;baseline 不存在 rc=0+警示(漸進採用);參數錯 rc=2。
++    只證「驗證器檔案沒被動過」,不證測試本身寫得對(spec 誠實天花板)。"""
++    repo_root = _anchor_repo_root(repo)
++    if repo_root is None:
++        return 2
++    if _anchor_is_split(repo_root):
++        return _anchor_verify_split(repo_root, base, as_json)
++    if base:
++        print("這個專案是單檔清單,用不到 --base,略過", file=sys.stderr)
++    bp = repo_root / _ANCHOR_BASELINE_REL
++    if not bp.exists():
++        print("anchor: 還沒有基準線,驗證器防竄改檢查未啟用——建立後才生效:\n    lumos anchor approve --note \"理由\"")
++        return 0
++    try:
++        data = json.loads(bp.read_text(encoding="utf-8"))
++    except (OSError, ValueError) as e:
++        print(f"擋下:基準線檔讀不到: {e}", file=sys.stderr)
++        return 2
++    return _anchor_single_report(repo_root, data, _anchor_single_mismatches(repo_root, data), _anchor_hook_roster(repo_root, data), as_json)
++
++
++def _anchor_log_approve(vault, changed, note):
++    """核可寫一筆治理帳;沒有圖譜就講一聲。兩種模式共用。"""
++    v = vault or find_vault(Path.cwd())
++    if v is None:
++        print("⚠ 無 vault:baseline 已寫,governance-log 留痕跳過")
++        return
++    _append_governance_log(v, [{"gate": "anchor-approve", "kind": "approved",
++                                "hard": False, "nodes": changed, "note": note}])
++
++
++def _anchor_approve_split_cmd(repo_root, note, vault, base=None):
++    """anchor approve 在一檔一份模式(或剛要換過去)的那一半。"""
++    import datetime
++    try:
++        signed, retired, n = _anchor_approve_split(repo_root, note, datetime.datetime.now().astimezone().isoformat(timespec="seconds"), base)
++    except (SuitePartsError, OSError) as e:
++        print(f"擋下:{_kill_esc(e, hidden=True, wide=True)}", file=sys.stderr)
++        return 2
++    for rel in retired:
++        why = "檔還在,但不在該簽名單裡了" if (Path(repo_root) / rel).is_file() else "檔不見了"
++        print(f"⚠ 不再把關:{_kill_esc(rel, hidden=True, wide=True)}({why};留一份墓碑)")
++    for x in _anchor_growth_hints(repo_root, signed):
++        print(x)
++    _anchor_log_approve(vault, signed + retired, note)
++    print(f"✓ anchor approve — 該簽的 {n} 支都有簽章({len(signed) + len(retired)} 份有變);提交時帶上 {_ANCHOR_DIR_REL} 與 {_ANCHOR_BASELINE_REL}")
++    return 0
++
++
++def cmd_anchor_approve(repo=None, note=None, vault=None, per_file=False, base=None):
++    """重算全部錨點 sha256 寫回 baseline + governance-log 留痕(anchor-approve 事件)。per_file:把單檔清單換成一檔一份(只准工具鏈 repo)。
+     改錨點檔的唯一合法路徑;--note 必填(空理由=無資訊留痕)。"""
+     import json
+     import hashlib
+     import datetime
+     if not note or not note.strip():
+         print("擋下:核可一定要帶 --note 寫理由,不然以後沒人知道為什麼改", file=sys.stderr)
+         return 2
+     repo_root = _anchor_repo_root(repo)
+     if repo_root is None:
+         return 2
+-    anchors, absent = {}, []
+-    for rel in _anchor_files_for(repo_root):
+-        f = repo_root / rel
+-        if f.is_file():
+-            anchors[rel] = hashlib.sha256(f.read_bytes()).hexdigest()
+-        else:
+-            absent.append(rel)
++    if per_file and not _is_toolchain_repo(repo_root):
++        print("擋下:一檔一份簽章只給 lumos 自己的 repo 用;這個專案只簽幾支檔,單檔清單就夠", file=sys.stderr)
++        return 2
++    if per_file or _anchor_is_split(repo_root):
++        return _anchor_approve_split_cmd(repo_root, note, vault, base)
++    if base:
++        print("這個專案是單檔清單,用不到 --base,略過", file=sys.stderr)
++    names = _anchor_files_for(repo_root)
++    anchors = {rel: hashlib.sha256((repo_root / rel).read_bytes()).hexdigest() for rel in names if (repo_root / rel).is_file()}
++    absent = [rel for rel in names if rel not in anchors]
+     if absent:
+         print(f"提醒:這些驗證器檔案不存在,沒列進基準線: {', '.join(absent)}")
+     bp = repo_root / _ANCHOR_BASELINE_REL
+     prev = {}
+     if bp.exists():
+         try:
+             prev = json.loads(bp.read_text(encoding="utf-8")).get("anchors", {})
+         except (OSError, ValueError):
+             prev = {}
+     changed = sorted({k for k in anchors if anchors[k] != prev.get(k)} | (set(prev) - set(anchors)))
+     bp.parent.mkdir(parents=True, exist_ok=True)
+     payload = {"version": 1, "anchors": anchors,
+                "approved_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+                "note": note}
+     bp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+-    v = vault or find_vault(Path.cwd())
+-    if v is None:
+-        print("⚠ 無 vault:baseline 已寫,governance-log 留痕跳過")
+-    else:
+-        _append_governance_log(v, [{"gate": "anchor-approve", "kind": "approved",
+-                                    "hard": False, "nodes": changed, "note": note}])
++    _anchor_log_approve(vault, changed, note)
+     print(f"✓ anchor approve — {len(anchors)} 個錨點寫入 baseline({len(changed)} 個變更)")
+     return 0
+ 
+ 
+ def _repo_ref_token_unsafe(token):
+     """repo 內檔案指涉的消毒(_validate_repo_ref 與〈依據來源〉出處判路徑 _plan_src_path_ok 共用):空值、絕對路徑(POSIX 或 Windows)、
+     含 `..` 一段的,一律不算(說明見 _validate_repo_ref)。"""
+     from pathlib import PurePosixPath, PureWindowsPath
+     return (not token or PurePosixPath(token).is_absolute() or PureWindowsPath(token).is_absolute()
+             or ".." in PurePosixPath(token).parts)
+@@ -52368,21 +52791,21 @@ _BOOKKEEPING_FILES = (_TEST_DURATIONS_REL, "docs/.governance-log.jsonl", "docs/.
+                       # 存量漂移的修復帳(drift fix 每改一筆記一行稽核紀錄;同表態檔,是人對發現的處理紀錄;存量漂移改法 第 7 節)
+                       "governance/drift-fixes.jsonl")
+ # ↑ canary-log/bypass-log 2026-08-27 補（[[Issues/簿記白名單漏canary與bypass帳]] 死結根治）:
+ # 審計記帳(canary record)在 loop 中發生,pass 後提交它們原本會讓留痕失效→擋推。
+ # ★真效果只在 code-loop 留痕豁免這第二消費者★:pitfalls 那端 canary-log 早被
+ # _PITFALL_DIFF_SKIP_EXT(.json/.jsonl,2026-08-22)按副檔名擋掉、輪不到白名單這關(s1-f1)。
+ # ↑ kill-log/signoff-log 2026-09-06 補([[Projects/全repo審視_計劃]] #5):兩本同樣是工具自己
+ # 寫的 append-only 帳(kill-log 由 guard kill 寫、signoff-log 由 signoff 寫),而這次替
+ # _pull_source_or_abort 加「來源只髒簿記帳就聯集合併不擋人」時,漏了它們就等於那條路對這兩本
+ # 失效——有人在來源 clone 跑過 guard kill 或 signoff,更新照樣被擋。
+-_BOOKKEEPING_DIRS = ("docs/.ledger/", "governance/code-loop/", "governance/review-reports/", "governance/replay/",
++_BOOKKEEPING_DIRS = ("docs/.ledger/", _ANCHOR_DIR_REL + "/", "governance/code-loop/", "governance/review-reports/", "governance/replay/",
+                      "governance/note-verdicts/",   # 2026-09-17 小改動閘 r2:卷證目錄也是紀錄不是碼(三個消費者共用這一組)
+                      # 2026-10-01 回頭重讀的對照紀錄:理由同筆記內容審判定檔——紀錄不是碼,提交它不該讓代碼審留痕失效
+                      # (Projects/守檔筆記對照改動_計劃 [S8];整案回退時要同一個 revert 提交裡 git rm -r 這個資料夾)
+                      "governance/reread-verdicts/",
+                      # 2026-11-27 選擇點存活判讀檔:判讀代理的結論與依據,是紀錄不是碼(Projects/選擇點存活回指條款_計劃 範圍 9;回退時同一個提交 git rm 這個資料夾)
+                      "governance/choice-layers/",
+                      # 2026-11-03 規格閘紅燈版:規格閘判紅那一刻存下的測試內容,是紀錄不是碼(Projects/規格閘紅燈測試快照_計劃)
+                      "governance/redbase/",
+                      # Android 端到端驗收的查證紀錄:推送檢查的輸入,不是碼;提交它不該讓代碼審留痕失效(Projects/Android端到端驗收_計劃 第 3 步)
+                      ".lumos/e2e-records/")
+@@ -89050,21 +89473,21 @@ def _vault_slug_of(path, bare=False):
+ # skills/ 的 markdown 是 lumos 自己讀進去用的、被幾十支測試驗,不算文件),而且★副檔名★在 _DOCS_ONLY_EXTS 裡(比對不分大小寫)。
+ # 第一版是「路徑在白名單、且副檔名不在程式清單」——代碼審 r1 邊界席(blocker)與正確性席各繞過一次:governance/ 底下放 .rb/.dart(清單沒收的語言)
+ # 或 .PY(大小寫)就被當文件。反過來列「什麼才算文件」才擋得住不認得的東西;沒副檔名的(Makefile、無名腳本)一律不算文件。
+ # 執行器那邊 `--suite docs` 直接讀這兩個常數挑「原始碼提到這些路徑」的測試(架構席 r1:別抄第二份)。
+ _DOCS_ONLY_PATHS = ("README.md", "README.en.md", "CLAUDE.md", "AGENTS.md", "CHANGELOG.md", "ARCHITECTURE.md",
+                     "ONBOARDING.md", "RELEASING.md", "SDD-vs-Lumos.md", "SDD-vs-Lumos.en.md", "LICENSE",
+                     "docs/", "assets/", "diagrams/", "governance/")
+ _DOCS_ONLY_EXTS = (".md", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".txt", ".json", ".jsonl", ".csv")
+ # 在白名單目錄裡但★不是文件、是守衛本身★的:hook 防竄改基準線(改它等於改守衛,而驗它的測試只在全套裡)、代碼審留痕(pass 綁版本)。
+ # 碰到任一支就全套(代碼審 r3 資安席:只推基準線會被當純文件,連 t_anchor 都跳過——兩段式竄改的第一步)。
+-_DOCS_ONLY_NEVER = ("governance/anchor-baseline.json", "governance/code-loop/")
++_DOCS_ONLY_NEVER = ("governance/anchor-baseline.json", _ANCHOR_DIR_REL + "/", "governance/code-loop/")
+ 
+ 
+ def _docs_only_file(path):
+     """這支檔算不算「純文件」:路徑在白名單(根目錄那幾個檔要全名相等;目錄要前綴相等)且副檔名在文件清單(不分大小寫)。
+     只看路徑與副檔名、不讀內容:讀內容的那條路(首行 #!)第一版有,但它只認「已知的程式」,不認得的照放——反過來列文件才安全。"""
+     if not any(path == w or (w.endswith("/") and path.startswith(w)) for w in _DOCS_ONLY_PATHS):
+         return False
+     if path in _DOCS_ONLY_PATHS:          # 根目錄的全名白名單(LICENSE 沒副檔名)
+         return True
+     base = path.rsplit("/", 1)[-1]
+@@ -117230,23 +117653,26 @@ def main():
+     p.add_argument("--test", dest="xct_test", required=True, help="測試方法名(測試指令裡寫 {method});同名的全部跑")
+     p.add_argument("--project", dest="xct_project", help=".xcodeproj(跟 --workspace 只能給一個;都不給時照 xcodebuild 自己的規矩找目前資料夾裡的)")
+     p.add_argument("--workspace", dest="xct_workspace", help=".xcworkspace")
+     p.add_argument("xct_extra", nargs=argparse.REMAINDER, help="-- 之後的參數原樣接在兩次 xcodebuild 命令最後")
+ 
+     p = sub.add_parser("anchor", help="錨點完整性(vault-free):測試 runner/把關 hooks 的 sha256 baseline")
+     asub = p.add_subparsers(dest="anchor_cmd", required=True)
+     av = asub.add_parser("verify", help="比對錨點 sha256 vs baseline;不符 rc=1(baseline 不存在 rc=0+警示)")
+     av.add_argument("--repo", dest="anchor_repo", help="repo root(預設 cwd 逐層向上找 .git)")
+     av.add_argument("--json", dest="as_json", action="store_true", help="輸出 JSON")
++    av.add_argument("--base", metavar="提交", help="一檔一份簽章時,另外拿這個舊版本比簽章有沒有消失(線上檢查推主線時給推送前的舊頂端)")
+     aa = asub.add_parser("approve", help="重算錨點 hash 寫回 baseline + governance-log 留痕(改錨點的合法路徑)")
+     aa.add_argument("--repo", dest="anchor_repo", help="repo root(預設 cwd 逐層向上找 .git)")
+     aa.add_argument("--note", required=True, help="一句話理由(必填,進留痕)")
++    aa.add_argument("--base", metavar="提交", help="一檔一份簽章時,另外拿這個舊版本找出不見的簽章來補墓碑(線上檢查擋下時它會印出要帶哪個)")
++    aa.add_argument("--per-file", dest="per_file", action="store_true", help="把單檔清單換成一檔一份簽章(governance/anchors/;只給 lumos 自己的 repo)")
+ 
+     sub.add_parser("python-path", help="印一支 Python 3.14 以上的絕對路徑(git 掛鉤用;LUMOS_PYTHON 有設就只認它)")
+     sub.add_parser("hook-api", help="印這份 lumos 支援的掛鉤介面版本(推送前掛鉤一開始握手用;不讀設定、不碰 git)")
+ 
+     p = sub.add_parser("enforcement", help="各層防護現在有沒有生效(唯讀匯總:hooks/pre-commit/pre-push/CI/anchor/版本)")
+     p.add_argument("--repo", dest="enf_repo", help="repo root(預設 cwd 逐層向上找 .git)")
+     p.add_argument("--json", dest="enf_json", action="store_true", help="輸出 JSON")
+ 
+     p = sub.add_parser("quote-check", help="[T2 錨定檢查] 報告引句逐條對回凍結快照(vault-free;rc0 全 ok/rc1 有 miss/rc2 IO或零引句)")
+     p.add_argument("qc_report", nargs="?", default=None, metavar="報告.md")
+@@ -117788,22 +118214,22 @@ def main():
+         return cmd_quote_check(args.qc_report, args.qc_spec, as_json=args.qc_json, rule=args.qc_rule)
+     if args.cmd == "seat-check":
+         return cmd_seat_check(args.sc_report, args.sc_dispatch, ledger=args.sc_ledger, as_json=args.sc_json, seat=args.sc_seat)
+     if args.cmd == "severity-check":
+         return cmd_severity_check(args.sv_loop, args.sv_round, args.sv_auditor, repo=args.sv_repo)
+     if args.cmd == "link-candidates":
+         return cmd_link_candidates(code_file=args.lc_file, goldset=args.lc_goldset,
+                                    repo=args.lc_repo, as_json=args.lc_json)
+     if args.cmd == "anchor":
+         if args.anchor_cmd == "verify":
+-            return cmd_anchor_verify(repo=args.anchor_repo, as_json=args.as_json)
+-        return cmd_anchor_approve(repo=args.anchor_repo, note=args.note, vault=args.vault)
++            return cmd_anchor_verify(repo=args.anchor_repo, as_json=args.as_json, base=args.base)
++        return cmd_anchor_approve(repo=args.anchor_repo, note=args.note, vault=args.vault, per_file=args.per_file, base=args.base)
+     if args.cmd == "python-path":
+         return cmd_python_path()
+     if args.cmd == "hook-api":
+         return cmd_hook_api()
+     if args.cmd == "events":
+         return cmd_events(repo=args.ev_repo, session=args.ev_session, as_json=args.ev_json,
+                           prune=args.ev_prune, days=args.ev_days)
+     if args.cmd == "enforcement":
+         return cmd_enforcement(repo=args.enf_repo, as_json=args.enf_json)
+     if args.cmd == "lint-watch":

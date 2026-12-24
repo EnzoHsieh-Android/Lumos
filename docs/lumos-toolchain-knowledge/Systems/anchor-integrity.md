@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-02
-updated: 2026-12-04
+updated: 2026-12-24
 self_audit: sonnet/2026-08-21
 about_code_stamp: batch-2026-08-23/2026-08-23/be1575ecbbcb
 tags:
@@ -15,6 +15,7 @@ verified_by:
   - "[[Verification/2026-08-21_L4交叉審計30節點清帳]]"
   - "[[Verification/2026-09-03_派工鏡頭注入驗收]]"
   - "[[Verification/2026-09-04_Codex完全支援S1hook適配驗收]]"
+  - "[[Verification/拆測試總檔_歷史合併重演與搬移比對_2026-12-24]]"
 summary: |-
   WHY:派工鏡頭的掛鉤也列成錨點 [出處:2026-09-03 加入錨點清單] [因:它會改寫子代理收到的輸入,被人改了審查席拿到的材料就被動過手腳,跟測試執行檔與 git 掛鉤一樣是裁判]
   KEY:守「驗證器本身被悄悄改成一律通過」——測試綠/hook 放行的前提(批改程式沒被動過)從盲信變成可機械核對宣稱;外部實證=八大評測被 conftest 鉤子破
@@ -26,6 +27,16 @@ summary: |-
   TEST:t_anchor 14 checks(無 baseline 警示/approve 建檔+留痕/gov 顯示 note/改檔+缺檔 rc1/--json/重簽容缺/repo 解析 rc2)
   VERIFY:[[2026-07-02_anchor-integrity]]
   WHY:anchor approve 的錨點清單分兩種:工具鏈 repo(有 skills/lumos-project-notes/SKILL.md)用整份 ANCHOR_FILES,消費專案只留會裝進去的檔(跟 _VENDORED_ALL 取交集),工具鏈專用驗證器不再被提醒不存在 [出處:[[Issues/消費專案的錨點清單含工具鏈專用檔]]] [因:消費專案第一次 approve 就被提醒 scripts/test_autonomous_loop.py 不存在,那支本來就不會裝進去,提醒變噪音] [不選:只拿掉提醒、清單照舊(消費專案若剛好有同名自家檔會被當錨點)] [test:t_anchor_consumer_skips_toolchain_only_files]
+  WHY:lumos 自己的 repo 改成一支檔一份簽章(governance/anchors/),清單檔變成內容固定的指路檔;消費專案照舊單檔 [出處:[[Projects/拆測試總檔_計劃]] 範圍 4] [因:近一個月 116 次接主線,拆帳本後仍有 88 次衝突,51 次只撞簽章清單] [不選:一行一筆(相鄰兩行同時改仍會撞);git 自訂合併程式(網頁合併不跑)] [代價:多一批小檔] [test:t_tsplit_two_branches_merge_clean]
+  WHY:刪掉或撤下的檔留一份指紋是空值的墓碑,不直接刪簽章 [出處:[[Projects/拆測試總檔_計劃]] 範圍 5] [因:不留的話,分檔連簽章一起刪、再多一個提交,驗簽就分不出是核可過還是不小心] [test:t_tsplit_retired_file_has_exit] [test:t_tsplit_tamper_each_blocked]
+  WHY:線上檢查推主線時用 --base 帶推送前的舊頂端,讀不到就擋;核可也收同一個 --base [出處:[[Projects/拆測試總檔_計劃]] 設計審 r1、r2] [因:推主線時分岔點就是頂端自己,一次推多個提交時簽章在中間消失比不出來;核可不收的話擋下之後補不出墓碑] [test:t_tsplit_vanished_needs_base]
+  WHY:lumos 自己的 repo 只要有測試分檔(或分檔資料夾裡有不認得的東西)就照一檔一份驗,不信清單檔自己宣告的版本 [出處:2026-12-24 代碼審 r1 正確性席] [因:清單檔改回單檔版、簽章資料夾刪掉時,分檔沒人簽而驗簽照過] [test:t_tsplit_parts_force_split]
+  PITFALL:一檔一份模式漏接「掛鉤資料夾多了沒登記的檔」那道檢查,多一支自動執行的掛鉤驗簽照過 [出處:2026-12-24 代碼審 r1 三席] [根因:新模式另寫一條驗法,沒逐項對照單檔模式查了什麼] [觸發:替同一件事加第二種模式] [不適用:消費專案(沒換模式)] [test:t_tsplit_tamper_each_blocked]
+  PITFALL:舊清單裡的檔名直接拿去組簽章檔路徑,絕對路徑或往上跳會寫到 repo 外面 [出處:2026-12-24 代碼審 r1 資安席] [根因:換模式時清單內容從「比對用的鍵」變成「寫檔的位置」] [觸發:換模式或補墓碑時讀到舊清單] [不適用:工作目錄裡列出來的簽章檔(列資料夾得到,不會往上跳)] [test:t_tsplit_old_list_bad_names]
+  PITFALL:用全域的舊版 lumos 在換過的 repo 重簽,會把指路檔改寫成單檔清單 [出處:[[Projects/拆測試總檔_計劃]] 設計審 r1] [根因:舊版無條件覆寫清單] [觸發:repo 換成一檔一份而安裝版沒更新] [不適用:消費專案(沒換模式)] [修法:用 repo 裡那份 scripts/lumos 再核可一次] [test:t_tsplit_old_tool_told]
+  PITFALL:推送掛鉤把 git 印在標準錯誤的警告當成「簽章有改動」,內容乾淨也擋下;查不出來時又接著記了一筆通過 [出處:2026-12-24 代碼審 r2 五席] [根因:為了印失敗原因把兩種輸出混在一起收,再拿有沒有字當判準] [觸發:用輸出是不是空的來判有沒有改動] [不適用:只看離開碼的檢查] [test:t_tsplit_prepush_unsaved_signature]
+  PITFALL:有登記的掛鉤簽章壞掉或不見時,驗簽說它「沒登記」 [出處:2026-12-24 代碼審 r2 五席] [根因:拿「簽過的」當名單去比,該比的是「該簽的加上簽過的」] [觸發:接上只認單檔清單的舊檢查] [不適用:真的沒寫進名單的掛鉤] [test:t_tsplit_known_hook_message]
+  REVISIT:2027-02-15 簽章資料夾整個算簿記檔、只看路徑,消費專案剛好有同名資料夾時裡面的程式改動不進分級;看有沒有真的發生,有就改成只認 .json(代碼審 r2 資安席,原有做法、附理由放行)
 decisions:
   - content: 方案 A baseline hash+顯式 approve;否決 RHB 環境硬化(方案 B)與純 diff 標記送審(方案 C)
     id: d1
@@ -50,6 +61,10 @@ related:
 
 `lumos anchor verify/approve`——**錨點完整性守衛**(vault-free):測試 runner 與把關 hooks 的 sha256 baseline + 顯式 approve 留痕。
 
+## 一檔一份(2026-12-24)
+
+lumos 自己的 repo 每支該簽的檔各有一份 `governance/anchors/<路徑>.json`;該簽的檔 = `ANCHOR_FILES` 裡存在的加全部測試分檔(列資料夾得到,不寫進清單)。規則與怎麼退回見 [[Projects/拆測試總檔_計劃]]〈範圍〉4、5 與〈回退〉;下面講單檔清單的段落,消費專案照舊適用。
+
 ## 動機
 方法論最底層退路「CI 跑真測試、綠才算數」把測試結果當不可造假真值,但 runner/評分器本身可被悄悄改寫(外部實證:八大權威評測被 conftest 鉤子全破)。lumos 自主 loop 的 agent 摸得到整個 repo,同樣風險。
 
@@ -64,7 +79,7 @@ related:
 
 ## 第六個錨點(2026-09-03,新類別)
 
-`scripts/hooks/claude/dispatch-lens-hook.py` 是第一支被錨的 Claude Code hook。理由:它用 `updatedInput` 改寫子代理的派工詞,與提示注入技術同構、差別只在善意——[[Verification/2026-09-03_派工攔截點實測]] 定為硬約束。其餘四支 claude hook 只注入上下文、改不了輸入,維持不錨。★錨點只罩 repo 裡那份★,`lumos install` 複製到 `~/.claude/hooks/` 的副本在機制外(能改家目錄的人本來就能做任何事)。`ANCHOR_FILES` 與 baseline 鍵集合由 `t_anchor_files_match_baseline` 交叉互證(之前兩者從無測試互證)。
+`scripts/hooks/claude/dispatch-lens-hook.py` 是第一支被錨的 Claude Code hook。理由:它用 `updatedInput` 改寫子代理的派工詞,與提示注入技術同構、差別只在善意——[[Verification/2026-09-03_派工攔截點實測]] 定為硬約束。其餘四支 claude hook 只注入上下文、改不了輸入,維持不錨。★錨點只罩 repo 裡那份★,`lumos install` 複製到 `~/.claude/hooks/` 的副本在機制外(能改家目錄的人本來就能做任何事)。`ANCHOR_FILES`(加上測試分檔)與 `governance/anchors/` 裡有簽章的檔由 `t_anchor_files_match_baseline` 交叉互證;單檔清單時比的是清單的鍵。
 
 ## ★簽名檔本身沒提交,是這道守衛的天生破口(2026-09-06 實際被 CI 咬到)★
 
