@@ -22,6 +22,7 @@ summary: |-
   WHY:結束碼只有三種意思:選到的每一支都通過才回 0,有失敗的證據(帶位置的編譯錯誤,或結果檔有失敗)才回 Xcode 的結束碼,其餘回 2 說沒跑成 [出處:[[Projects/iOS測試照名字自動對到完整名稱_計劃]]〈實測〉] [因:Xcode 的結束碼 65 同時代表編譯失敗、連結失敗、方案名打錯與測試失敗;停用的測試印「跑了 1 支」而且結束碼 0] [不選:從輸出文字判通過或跳過(結果檔有現成數字)] [test:t_xcodebuild_test_exit_codes] [test:t_xcodebuild_test_not_run]
   WHY:第二步用 xcodebuild test,不用 test-without-building [出處:[[Projects/iOS測試照名字自動對到完整名稱_計劃]]〈實測〉] [因:後者不看原始碼有沒有變,列完之後別人在同一個建置資料夾重建,壞的原始碼也會回 0] [不選:每次開新的建置資料夾(每支測試都從頭編譯)] [test:t_xcodebuild_test_args]
   PITFALL:專案用到網路上的 Swift 套件時,無人看顧的檢查可能卡住十幾分鐘沒有任何輸出 [出處:2026-12-24 在開源 App 複本上實跑] [根因:Xcode 下載套件前要從使用者鑰匙圈讀登入資料,螢幕上等人按授權] [觸發:套件還沒下載過、而且來源是遠端] [修法:公開套件在指令最後加 -- -packageAuthorizationProvider netrc,改成不讀鑰匙圈] [不適用:私有套件要登入才拿得到,得由人先授權或備好登入檔] [repro:全新複本、清掉已下載套件後直接跑轉接指令]
+  WHY:判紅而且結果檔有失敗時,多印一行方法名加 FAILED [出處:[[Projects/iOS改動選擇點_計劃]]〈實測〉] [因:測試取了自訂顯示名稱時,Xcode 的輸出沒有函式名,殺傷力驗證歸不了因] [不選:讓殺傷力驗證自己讀結果檔(轉接指令已經讀過一次)] [test:t_sw_choice_red_evidence]
 plan_refs:
   - "[[Projects/iOS測試照名字自動對到完整名稱_計劃]]"
 verified_by:

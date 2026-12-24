@@ -163068,7 +163068,8 @@ def t_swift_rulepack_ignores_filename_only():
     check("S5 規則包的 Swift 樣本不當產品碼掃、不用有家", m._stack_changed_ok(smp) is False and m._cochange_excluded(smp, ig), str(ig))
     check("★對照★ 一般 .swift 與別處的 samples 照掃,規則檔要有家", m._stack_changed_ok("Sources/App.swift") is True and m._stack_changed_ok("src/samples/bad/X.swift") is True
           and not m._cochange_excluded("configs/ast-grep/swift/rules/sw-empty-catch.yml", ig), "")
-    check("S5 選擇點的語言表沒有因此多認 Swift", all(".swift" not in m._choice_lang_exts(lang) for lang in m._CHOICE_LANGS), str(list(m._CHOICE_LANGS)))
+    check("S5 選擇點只有 Swift 那一列認 .swift,規則包各用各的目錄", [x for x in m._CHOICE_LANGS if ".swift" in m._choice_lang_exts(x)] == ["swift"]
+          and "ast-grep/swift/" not in str(m._CHOICE_LANGS["swift"]["pack_cfg"]), str(list(m._CHOICE_LANGS)))
     sg = _swpack_need_sg()
     kp = _ktpack()
     d = Path(tempfile.mkdtemp(prefix="gctl-swign-")).resolve()
@@ -172423,7 +172424,7 @@ def t_choice_kill_interrupt():
         m = _load_lumos_inproc()
         with m._isolated_worktree(root, "", "lumos-kill-") as wt:
             inside = m._KILL_WT_LIVE.get(wt.path)
-        check("S12 活著的隔離工作樹登記在模組層清單(強制結束時印路徑)、收掉就拿掉", inside == str(root) and wt.path not in m._KILL_WT_LIVE,
+        check("S12 活著的隔離工作樹登記在模組層清單(強制結束時印路徑)、收掉就拿掉", inside == wt.scratch and wt.path not in m._KILL_WT_LIVE,
               f"{inside} {list(m._KILL_WT_LIVE)}")
     finally:
         _ck_cleanup(root, fake, tmp)
@@ -189737,7 +189738,7 @@ def t_cs_choice_lang_table():
     import io
     m = _load_lumos_inproc()
     kt, cs = m._CHOICE_LANGS["kotlin"], m._CHOICE_LANGS["csharp"]
-    check("S1 語言表兩列,順序 kotlin、csharp", list(m._CHOICE_LANGS) == ["kotlin", "csharp"], str(list(m._CHOICE_LANGS)))
+    check("S1 語言表三列,順序 kotlin、csharp、swift", list(m._CHOICE_LANGS) == ["kotlin", "csharp", "swift"], str(list(m._CHOICE_LANGS)))
     check("S1 kotlin 列衍生出的副檔名只有 .kt,而且等於情境題的副檔名常數",
           m._choice_lang_exts("kotlin") == (".kt",) == tuple(m._KT_SIT_EXTS), str(m._choice_lang_exts("kotlin")))
     check("S1 kotlin 列的平台 profile 名只有 kotlin-junit", kt["profile"] == "kotlin-junit", str(kt["profile"]))
@@ -190688,7 +190689,7 @@ def t_cs_choice_honest_layer():
         ln = _honest_line(out, "選擇點只看")
         check("S13 把語言表的 C# 那一列拿掉;同時宣告 csharp-xunit 與 java-junit,改一支 .java,跑列出選擇點 → 提醒行回到原字樣(含「選擇點只看 Kotlin,」,沒有「、C#」)",
               rc == 0 and ln == "提醒:這次改到 1 支 .java 正式碼,選擇點只看 Kotlin,沒看過它們", f"rc={rc}\n{out[-300:]}")
-        check("S13 補:拿掉那一列之後語言表恢復原樣(兩列、順序不變)", list(m._CHOICE_LANGS) == ["kotlin", "csharp"], str(list(m._CHOICE_LANGS)))
+        check("S13 補:拿掉那一列之後語言表恢復原樣(三列、順序不變)", list(m._CHOICE_LANGS) == ["kotlin", "csharp", "swift"], str(list(m._CHOICE_LANGS)))
         kt_java = {"default_platform": "android", "platforms": {"android": {"profile": "kotlin-junit"}, "svc": {"profile": "java-junit"}}}
         kjroot = repo({"svc/J.java": java}, config=kt_java)
         (rc, out, _e, _f) = _cs_points(kjroot, fake)
@@ -191566,7 +191567,7 @@ def t_cs_choice_r1fix_lang_table_sites():
         m._choice_lang_declared = lambda rr, lang, pdata=None: False
         got = m._choice_requirement_langs(Path("."), "a..b", "x")
         check("r1fix 沒宣告平台的原因:legacy 那一列(對調後是 C#)講「專案沒有 <profile> 平台」,其餘講「沒有宣告 <語言> 測試平台」",
-              got[1] == {"kotlin": "沒有宣告 Kotlin 測試平台", "csharp": "專案沒有 csharp-xunit 平台"}, str(got))
+              got[1] == {"kotlin": "沒有宣告 Kotlin 測試平台", "csharp": "專案沒有 csharp-xunit 平台", "swift": "沒有宣告 Swift 測試平台"}, str(got))
         m.load_platforms, m._choice_lang_declared = keep["load_platforms"], keep["_choice_lang_declared"]
         kt, cs = [{"file": "app/X.kt", "fp": "a"}], [{"file": "src/X.cs", "fp": "b"}]
         check("r1fix 無規格出口句:legacy 對調後 .kt 的行附 Kotlin 的出口句、.cs 的行不附",
@@ -195053,6 +195054,578 @@ def _csr_judge(m, bound, files, rc=1, out="", base=None):
         _ksp_sh.rmtree(d, ignore_errors=True)
         if bd is not None:
             _ksp_sh.rmtree(bd, ignore_errors=True)
+
+
+# ── Swift 改動選擇點(Projects/iOS改動選擇點_計劃 條款 S1 到 S11;輸入與預期照計劃〈預期值表〉)──
+# 型錄、規則包、讀表模組都用真的;要掃語法樹的用真的 ast-grep(CI 有裝)。測試指令是假的(_SW_RUNNER,照行為檔回離開碼與輸出)。
+_SW_MAIN = "Sources/Shop/Cart.swift"
+_SW_CFG = {"test_profile": "swift-xctest", "test": {"run_cmd": "{python} tests/run.py {method}"}}
+_SW_TEST_SRC = "import Testing\n\nstruct CartTests {\n    @Test func alphaCase() {}\n    @Test func bravoCase() {}\n}\n"
+_SW_RUNNER = r'''import json, os, subprocess, sys, time
+m = sys.argv[1]
+top = os.getcwd()
+while not os.path.exists(os.path.join(top, "tests", "run.py")):
+    top = os.path.dirname(top)
+src = "".join(open(os.path.join(top, f), encoding="utf-8").read() for f in ("Sources/Shop/Cart.swift", "app/src/main/java/x/Vm.kt") if os.path.exists(os.path.join(top, f)))
+beh = json.load(open(os.environ["SW_BEH"], encoding="utf-8")).get(m, {})
+ent = beh.get("mut" if (">=" in src or "!==" in src) else "base", {})
+dd = os.environ.get("LUMOS_XCT_DERIVED_DATA")
+if dd:
+    os.makedirs(dd, exist_ok=True)
+with open(os.environ["SW_LOG"], "a", encoding="utf-8") as fh:
+    fh.write(json.dumps({"m": m, "dd": dd, "cwd": os.getcwd(), "mut": "mut" if ">=" in src else "base"}) + "\n")
+if ent.get("child"):
+    p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"], start_new_session=True)
+    open(ent["child"], "w").write(str(p.pid))
+    time.sleep(300)
+if ent.get("pad"):
+    print(("x" * 99 + "\n") * 1500 + ent["out"] + "\n" + ("x" * 99 + "\n") * 1500)
+else:
+    print(ent.get("out", m + " ok"))
+sys.exit(ent.get("rc", 0))
+'''
+
+
+def _sw_wrap(body):
+    """一支 Swift 檔:struct 包住一個方法本體 body(每行已帶縮排);本體第一行是第 5 行。"""
+    return f"import Foundation\n\nstruct Cart {{\n    func load() {{\n{body}    }}\n}}\n"
+
+
+def _sw_tables():
+    m = _load_lumos_inproc()
+    t, why, _miss = m._choice_lang_tables("swift")
+    assert t is not None, why
+    return m, t
+
+
+def _sw_scan(m, src):
+    _swpack_need_sg()
+    scan, _ver, bad = m._choice_scan(Path(_REPO_ROOT_FOR_CS), {"a.swift": src}, 120, lang="swift")
+    assert not bad, bad
+    return scan["a.swift"]
+
+
+def _sw_news(m, t, *lines):
+    """每個輸入各放一行(可以含換行),真掃整份 → 每個輸入一格:[(列號, 換完之後那個輸入的整段)…],照挑法順序的全部候選。"""
+    at, body = [], []
+    for ln in lines:
+        at.append(5 + sum(x.count("\n") + 1 for x in body))
+        body.append(ln)
+    src = _sw_wrap("".join(x + "\n" for x in body))
+    scan, out = _sw_scan(m, src), []
+    for ln, start in zip(lines, at):
+        got = []
+        for k in range(start, start + ln.count("\n") + 1):
+            for r, _tpl, _new, full in _cse_cands(m, t, src, scan["choice"], k, rel=_SW_MAIN, errors=scan["error"]):
+                got.append((r, "\n".join(full.split("\n")[start - 1:start + ln.count("\n")])))
+        out.append(got)
+    return out
+
+
+def _sw_bin():
+    """放在 PATH 最前面的工具資料夾:真的 ast-grep 的連結。"""
+    import shutil as _sh
+    sg = _sh.which(str(_swpack_need_sg())) or str(_swpack_need_sg())
+    d = Path(tempfile.mkdtemp(prefix="gctl-swbin-"))
+    (d / "ast-grep").symlink_to(Path(sg).resolve())
+    return d
+
+
+def _sw_repo(change=None, config=_SW_CFG, **kw):
+    base = {"tests/run.py": _SW_RUNNER, "Tests/ShopTests/CartTests.swift": _SW_TEST_SRC, **kw.pop("base", {})}
+    return _cs_repo(change or {_SW_MAIN: _sw_wrap("        let k1 = a1 > b1\n")}, config=config, base=base, **{"homes": (_SW_MAIN,), **kw})
+
+
+_SW_ENV = {"LUMOS_CHOICE_SINCE_SWIFT": "2000-01-01"}
+
+
+class _SwBox(_CsrBox):
+    def env(self, **kw):
+        return {"SW_BEH": str(self.tmp / "beh.json"), "SW_LOG": str(self.tmp / "run.log"), "LUMOS_XCT_DERIVED_DATA": None, **_SW_ENV, **kw}
+
+
+def _sw_recipes(tests=("alphaCase",), kt=False):
+    f, old, new = (_CHOICE_MAIN, "a1 === b1", "a1 !== b1") if kt else (_SW_MAIN, "a1 > b1", "a1 >= b1")
+    return [{"invariant": f"g1|{t}", "test": t, "file": f, "old": old, "new": new, "group": "g1"} for t in tests]
+
+
+def t_sw_choice_lang_table():
+    """[iOS選擇點 S1] 語言表第三列是 Swift,對到 swift-xctest、Swift 型錄與規則包;Kotlin 與 C# 兩列的既有欄位不變、新欄位都是關的;三列欄位一致。
+    翻紅:列的順序或欄位換掉、新欄位在別的語言打開、某一列漏填 → 各自紅。"""
+    m, t = _sw_tables()
+    L = m._CHOICE_LANGS
+    sw = L["swift"]
+    check("S1 三列,順序 Kotlin、C#、Swift", list(L) == ["kotlin", "csharp", "swift"], str(list(L)))
+    check("S1 副檔名歸語言", (m._choice_lang_of("a/A.swift"), m._choice_lang_of("a/A.kt"), m._choice_lang_of("a/A.cs"), m._choice_lang_of("a/A.m")) == ("swift", "kotlin", "csharp", None), "")
+    check("S1 Swift 那一列:平台、顯示名、前綴、副檔名、型錄、規則包、生效日變數",
+          (sw["profile"], sw["label"], sw["row_prefix"], sw["arid_prefix"], m._choice_lang_exts("swift"), str(sw["catalog_rel"]), str(sw["pack_cfg"]), sw["since_env"])
+          == ("swift-xctest", "Swift", "SW-", "SA-", (".swift",), "skills/swift-idioms/checks-catalog.md", "configs/ast-grep/swift-choice/sgconfig.yml",
+              "LUMOS_CHOICE_SINCE_SWIFT"), str(sw))
+    check("S1 要在設定檔明寫平台才算宣告", sw["declared_by"] == "config", sw["declared_by"])
+    check("S1 生效日是日期", _re_mod.fullmatch(r"20\d\d-\d\d-\d\d", sw["since"]) is not None, sw["since"])
+    check("S1 真的型錄讀得出來,列號前綴都對", len(t["choice"]) == 33 and len(t["arid"]) == 6 and all(r["id"].startswith("SW-") for r in t["choice"])
+          and all(r["id"].startswith("SA-") for r in t["arid"]), str((len(t["choice"]), len(t["arid"]))))
+    check("S1 三列的欄位名一致(少填一格,查那一欄的地方會當掉)", set(L["kotlin"]) == set(L["csharp"]) == set(sw), str(set(sw) ^ set(L["kotlin"])))
+    check("S1 編輯參數的欄位名也一致", set(L["kotlin"]["edit"]) == set(L["csharp"]["edit"]) == set(sw["edit"]), str(set(sw["edit"]) ^ set(L["kotlin"]["edit"])))
+    for k in ("kotlin", "csharp"):
+        r, e = L[k], L[k]["edit"]
+        check(f"S1 {k}:這次加的欄位都是關的", (r["run_tree"], r["single"], r["skip_name_re"], e["swap_in_place"], e["op_re"], e["null_lit"], e["str_open"], e["loose_re"])
+              == (False, "", None, False, None, "null", "", None) and m._kill_lang_kw(r["profile"], ".") == {} and m._choice_lang_run(r["profile"]) is None, str(r))
+    check("S1 Swift 的 run_env 是空的,不會被當成 C# 的跑法", sw["run_env"] == {} and m._cs_lang_row("swift-xctest") is None and m._cs_lang_row("csharp-xunit") is L["csharp"], "")
+    check("S1 測試骨架:小寫開頭、Swift Testing、本體先紅",
+          m._choice_draft_test_name("swift", "Sources/Cart.swift", "Line5", set()) == "cartLine5Boundary"
+          and m._choice_draft_skel("swift", "x", ["註"])[:3] == ["@Test", "func x() {", "    // 註"]
+          and m._choice_draft_skel("swift", "x", [])[2].strip().startswith('Issue.record("'), str(m._choice_draft_skel("swift", "x", ["註"])))
+    check("S1 ★對照★ Kotlin 與 C# 的骨架照舊", m._choice_draft_skel("kotlin", "x", [])[1] == "fun x() {" and m._choice_draft_skel("csharp", "x", [])[0] == "[Fact]", "")
+
+
+def t_sw_choice_declared_and_since():
+    """[iOS選擇點 S2] 要不要求:明寫平台而且已生效才列、才擋;沒宣告不要求;還沒生效不要求並印提醒;變數設未來只關 Swift;擋下訊息指到 Swift 的變數、沒有 C# 的說法。
+    翻紅:宣告看退回的預設值、生效日不分語言、出口句寫死 C# 的例子 → 各自紅。"""
+    m = _load_lumos_inproc()
+    dirs = [_sw_bin()]
+    fake = dirs[0]
+    D = {"created": "2026-12-20", "commit_day": "2026-12-20"}
+    kt = _choice_wrap("        val k1 = a1 > b1\n")
+    try:
+        root = _sw_repo({_SW_MAIN: _sw_wrap("        let ok = total >= 100\n")}, base={_SW_MAIN: _sw_wrap("        let ok = total > 100\n")}, **D)
+        dirs.append(root)
+        (rc, out, err, _f) = _cs_points(root, fake, env=_SW_ENV, today="2026-12-28")
+        check("S2 宣告且已生效:列出一個 SW- 開頭的選擇點", rc == 0 and out.count("SW-") >= 1 and f"{_SW_MAIN}:5" in out and "CS-" not in out, f"{rc}\n{out}\n{err}")
+        (bad, out, _e, _f) = _cs_push(root, fake, env=_SW_ENV, today="2026-12-28")
+        msg = str(bad)
+        check("S2 推送前擋缺紀錄,出口指到 Swift 的變數與沒有 Xcode", len(bad) == 1 and "缺紀錄 1 行" in msg and "LUMOS_CHOICE_SINCE_SWIFT" in msg and "這台機器沒有 Xcode" in msg, msg)
+        check("S2 訊息裡沒有 C# 才有的說法", not any(w in msg for w in ("LUMOS_CHOICE_SINCE_CSHARP", "套件還原不了", "C# 的建置環境")), msg)
+        cs_fix = m._choice_push_fix("缺紀錄", [{"file": _CS_MAIN, "fp": "f"}], {})
+        check("S2 ★對照★ C# 的出口句照舊", "C# 的建置環境在這裡跑不起來時(套件還原不了、開跑前檢查過不了又改不了 `run_cmd`):逐行放行" in cs_fix and "Swift" not in cs_fix, cs_fix)
+        off = {"LUMOS_CHOICE_SINCE_SWIFT": "2026-12-29"}
+        (rc, out, _e, _f) = _cs_points(root, fake, env=off, today="2026-12-28")
+        check("S2 宣告了、生效日是明天:不列,印對 Swift 還沒生效", rc == 0 and "SW-" not in out and "選擇點對 Swift 還沒生效(生效日 2026-12-29)" in out, out)
+        (bad, out, _e, _f) = _cs_push(root, fake, env=off, today="2026-12-28")
+        check("S2 還沒生效:推送前不擋", bad == [], str(bad))
+        bare = _sw_repo(config=None, **D)
+        dirs.append(bare)
+        (bad, out, _e, _f) = _cs_push(bare, fake, env=_SW_ENV, today="2026-12-28")
+        (req, whys, _n), _o, _e = _cs_req(bare, fake, env=_SW_ENV, today="2026-12-28")
+        check("S2 沒有設定檔:不要求,原因講沒宣告", bad == [] and "swift" not in req and "沒有宣告 Swift 測試平台" in whys.get("swift", ""), f"{bad} {req} {whys}")
+        both = {"default_platform": "ios", "platforms": {"ios": {"profile": "swift-xctest", "run_cmd": "{python} tests/run.py {method}"},
+                                                         "android": {"profile": "kotlin-junit", "run_cmd": "{python} tests/run.py {method}"}}}
+        mix = _sw_repo({_SW_MAIN: _sw_wrap("        let ok = total >= 100\n"), _CHOICE_MAIN: kt}, config=both, homes=(_SW_MAIN, _CHOICE_MAIN), **D)
+        dirs.append(mix)
+        (req, _w, _n), _o, _e = _cs_req(mix, fake, env=_SW_ENV, today="2026-12-28")
+        (req2, _w, _n), _o, _e = _cs_req(mix, fake, env={"LUMOS_CHOICE_SINCE_SWIFT": "9999-12-31"}, today="2026-12-28")
+        check("S2 變數設成未來:只關 Swift,Kotlin 照舊要求", set(req) == {"kotlin", "swift"} and set(req2) == {"kotlin"}, f"{req} {req2}")
+    finally:
+        _ck_cleanup(*dirs)
+
+
+def t_sw_choice_changed_lines():
+    """[iOS選擇點 S3] 測試檔、自動產生的檔、套件清單、import 行、註解不挑;長得像測試的正式碼資料夾照挑;綁定的測試在 UITests 資料夾時守的測試雜湊算得出來。
+    翻紅:單數 Test 資料夾也當測試、字尾不收、清單檔照挑、檔頭標記不看、兩個呼叫端判法不同 → 各自紅。"""
+    m = _load_lumos_inproc()
+    body = _sw_wrap("        let ok = a > b\n")
+    skip = ("Tests/ShopTests/T.swift", "AppUITests/Flow.swift", "AppUITests/A.swift", "Modules/Sources/UITestsFoundation/Screen.swift", "SharedTestUtils/Mock.swift",
+            "Modules/TestKit/Fake.swift", "Sources/NetTestHelpers/F.swift", "Core/Testing/F.swift", "Core/TestingSupport/F.swift", "Core/SnapshotTestingSupport/F.swift", "Core/TestFixtures/F.swift",
+            "Pods/X/A.swift", "Carthage/A.swift", "Sources/Generated/A.swift", "Ext/SourcePackages/A.swift", "Ext/DerivedData/A.swift", "Ext/.build/A.swift", "Api.pb.swift", "Sources/Shop/Assets.generated.swift")
+    manifest = {"Package.swift": "// swift-tools-version:6.0\n" + body, "Sub/Package@swift-6.0.swift": "\n  //swift-tools-version: 6.0\n" + body}
+    take = ("Sources/Shop/Latest.swift", "Sources/ABTest/Variant.swift", "Sources/ABTesting/Variant.swift", "Shop/AB Testing/Variant.swift", "Shop/Models/Package.swift", "Sources/PerformanceTest/Run.swift", "Sources/Contesting/A.swift", "Sources/Shop/MyPackage.swift",
+            "Sources/TestimonialsKit/A.swift", "Sources/Shop/LoadTesting.swift", "Sources/Shop/Cart.swift")
+    head = {"Sources/Shop/Gen1.swift": "// Generated using SwiftGen — https://github.com/SwiftGen\n" + body, "Sources/Shop/Gen2.swift": "//\n// DO NOT EDIT.\n" + body,
+            "Sources/Shop/NotGen.swift": body + "// Generated using SwiftGen\n", "Sources/Shop/Note.swift": "// swift-tools-version:6.0\n" + body}
+    lines = ["@testable import Shop", "import struct Foundation.Date", "public import Foundation", "// let ok = a > b", "/* 外 /* 內 */ let ok = a > b */", "let ok = a > b", "importantCall(a > b)"]
+    root = _sw_repo({**{p: body for p in (*skip, *take)}, **manifest, **head, "Sources/Shop/Lines.swift": "\n".join(lines) + "\n"})
+    try:
+        (root / "Sources/Shop/Big5.swift").write_bytes("// 中文註解\nlet ok = a > b\n".encode("big5"))
+        subprocess.run(["git", "add", "-A"], cwd=root, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-qm", "Big5"], cwd=root, check=True, capture_output=True)
+        rng, sha = _cs_rng(root)
+        info = {}
+        got, _big, _sk = m._choice_changed(str(root), rng, sha, langs=("swift",), info=info)
+        for p in (*skip, *manifest):
+            check(f"S3 不挑:{p}", p not in got, "")
+        for p in take:
+            check(f"S3 照挑:{p}", p in got, "")
+        check("S3 檔頭寫自動產生的不挑;字樣在檔尾的照挑", "Sources/Shop/Gen1.swift" not in got and "Sources/Shop/Gen2.swift" not in got and "Sources/Shop/NotGen.swift" in got, str(sorted(got)))
+        check("S3 別的檔名開頭寫了版本宣告:照挑", "Sources/Shop/Note.swift" in got, "")
+        check("S3 編碼不是 UTF-8 的檔不挑,列進「編碼不是 UTF-8」", "Sources/Shop/Big5.swift" not in got and info["bad_enc"] == ["Sources/Shop/Big5.swift"], str(info["bad_enc"]))
+        check("S3 套件清單不列進「自動產生的檔」", not any("Package.swift" in p or "Package@" in p for p in info["generated"]) and "Api.pb.swift" in info["generated"], str(info))
+        one = got["Sources/Shop/Lines.swift"]
+        check("S3 匯入行(帶屬性、種類、存取層級的都算)不算改到,importantCall 照算", not set(one["lines"]) & {1, 2, 3} and {6, 7} <= set(one["lines"]), str(one["lines"]))
+        tabs = _sw_tables()[1]
+        pts = {p["line"]: p["status"] for p in m._choice_file_points("Sources/Shop/Lines.swift", one["text"], one["lines"], _sw_scan(m, one["text"]), tabs)}
+        check("S3 註解(含巢狀的區塊註解)裡的比較不挑,一般行照挑", "mutant" not in (pts.get(4), pts.get(5)) and pts.get(6) == "mutant", str(pts))
+        unseen = m._unseen_choice_cell({"files": [(p, ".swift", "main") for p in ("Package.swift", "Sources/Shop/MyPackage.swift")]})
+        check("S3 清單檔也不算「沒看過的檔」", [f[0] for f in unseen] == ["Sources/Shop/MyPackage.swift"], str(unseen))
+        n = m._choice_push_files(str(root), rng, ("swift",))
+        gen = [p for p in skip if m._choice_generated_path(p)]
+        check("S3 叫 Package.swift 的正式碼算進回報上限的檔數(只有它一支時上限不能是 0)", "Shop/Models/Package.swift" not in gen
+              and n == len(skip) + len(manifest) + len(take) + len(head) + 2 - len(gen), f"{n} {gen}")
+        check("S3 ★對照★ 只認整個檔名,別的語言不受影響", not m._choice_skip_name("Package.kt") and not m._choice_skip_name("a/Package.cs"), "")
+    finally:
+        _ck_cleanup(root)
+    # 找守的測試所在檔走同一支判法:測試放在 App/AppUITests/ 時雜湊算得出來
+    ui = "App/AppUITests/CartFlow.swift"
+    root = _sw_repo(base={"Tests/ShopTests/CartTests.swift": "// 空\n", ui: _SW_TEST_SRC})
+    try:
+        pd = m.load_platforms(str(root))
+        plat = next(iter(pd["platforms"]))
+        blobs, ok = m._choice_test_blobs(str(root), _lens_sha(root, "HEAD"), [{"plat": plat, "name": "alphaCase"}], pd["platforms"])
+        check("S3 綁定的測試在 AppUITests 裡:守的測試雜湊算得出來", ok and [b[:2] for b in blobs] == [[plat, "alphaCase"]] and _re_mod.fullmatch(r"[0-9a-f]{40}", blobs[0][2]) is not None, f"{ok} {blobs}")
+    finally:
+        _ck_cleanup(root)
+    src = "import struct Foundation.Date\n\nactor Shop {\n    class func make() {\n        let x = 1\n    }\n\n    enum Kind {\n        case a\n\n        func f() {\n            let y = 1\n        }\n    }\n}\n"
+    st = m._choice_strip("swift", src).split("\n")
+    row = m._CHOICE_LANGS["swift"]
+    enc = m._choice_enclosing_decls(st, m._kt_sit_levels("\n".join(st), row["hdr_kw_re"], row["hdr_class_kws"]), row["decl_re"])
+    check("S3 巢狀的區塊註解整段剝掉", "class" not in m._choice_strip("swift", "/* 外 /* 內 */ class Fake { */\nlet x = 1\n"), "")
+    src2 = "struct Shop {\n    enum Kind {\n        case a\n    }\n\n    func f() {\n        let ok = a > b\n    }\n}\n"
+    pts = m._choice_file_points("Sources/Shop/A.swift", src2, [7], _sw_scan(m, src2), _sw_tables()[1])
+    check("S3 選擇點帶的外層宣告是包住那一行的型別,不是往上最近的那個", [p["decl"] for p in pts] == ["struct Shop {"], str([p.get("decl") for p in pts]))
+    check("S3 外層宣告取最內層型別;`class func` 是成員、`import struct` 不是宣告", (enc[4], enc[11]) == (3, 8), str(enc))
+
+
+def t_sw_choice_catalog_selfcheck():
+    """[iOS選擇點 S4] 真的語法樹工具掃樣本:型錄與規則一一對上、每個標記都符合;拿掉規則、改掉標記都會被抓到。
+    翻紅:拿掉 SW-1 那條規則不點名 → 紅;樣本標記不核對 → 紅。"""
+    m, t = _sw_tables()
+    sg = _swpack_need_sg()
+    mod, why = m._kt_pack_check()
+    assert mod is not None, why
+    row = m._CHOICE_LANGS["swift"]
+    root = Path(_REPO_ROOT_FOR_CS)
+    cat, pack = root / row["catalog_rel"], (root / row["pack_cfg"]).parent
+    kw = {"choice_prefix": "SW-", "arid_prefix": "SA-", "sample_ext": ".swift", "first_cand": dict(row["first_cand"])}
+    tabs, probs = mod.choice_pack_problems(sg, cat, pack, **kw)
+    check("S4 全部對得上:0 個問題", probs == [] and len(tabs["choice"]) == 33, str(probs)[:600])
+    tmp = Path(tempfile.mkdtemp(prefix="gctl-swpack-"))
+    try:
+        p2 = tmp / "pack"
+        _ksp_sh.copytree(pack, p2)
+        ror = p2 / "rules-choice" / "ror.yml"
+        docs = ror.read_text(encoding="utf-8").split("\n---\n")
+        keep = [d for d in docs if not _re_mod.search(r"(?m)^id: SW-1$", d)]
+        assert len(keep) == len(docs) - 1
+        ror.write_text("\n---\n".join(keep), encoding="utf-8")
+        _t, pr = mod.choice_pack_problems(sg, cat, p2, **kw)
+        check("S4 刪掉 SW-1 的規則:自檢失敗並點名", any("SW-1" in f"{a} {b}" for a, b in pr), str(pr)[:400])
+        ror.write_text("\n---\n".join(docs), encoding="utf-8")
+        smp = p2 / "samples" / "choice.swift"
+        txt = smp.read_text(encoding="utf-8")
+        for what, old, new in (("該命中的標成不該命中", "let gt = a > b // HIT SW-1", "let gt = a > b // MISS SW-1"), ("不該命中的標成該命中", "// MISS SW-10 SW-2", "// HIT SW-10 SW-2")):
+            assert old in txt
+            smp.write_text(txt.replace(old, new, 1), encoding="utf-8")
+            _t, pr = mod.choice_pack_problems(sg, cat, p2, **kw)
+            check(f"S4 {what}:自檢失敗", pr != [], str(pr)[:300])
+    finally:
+        _ck_cleanup(tmp)
+    check("S4 規則包的樣本不當產品碼掃", bool(m._RULEPACK_SAMPLE_RE.match("configs/ast-grep/swift-choice/samples/choice.swift")), "")
+
+
+def t_sw_choice_arid():
+    """[iOS選擇點 S5] 記錄輸出、斷言、等號與雜湊樣板、預覽裡的比較不挑;同一段搬到一般程式照挑。
+    翻紅:乾節點規則拿掉一條、名字用包含比 → 各自紅。"""
+    m, t = _sw_tables()
+    cases = {"print(a > b)": "arid", "assert(a > b)": "arid", "logger.debug(a > b)": "arid", "let ok = a > b": "mutant", "blueprint(a > b)": "mutant", "x.check(a > b)": "mutant"}
+    src = _sw_wrap("".join(f"        {ln}\n" for ln in cases) + "        done()\n")
+    scan = _sw_scan(m, src)
+    pts = {p["line"]: p["status"] for p in m._choice_file_points(_SW_MAIN, src, list(range(5, 5 + len(cases))), scan, t)}
+    for i, (ln, want) in enumerate(cases.items()):
+        check(f"S5 {ln} → {want}", pts.get(5 + i) == want, str(pts))
+    src = ("struct X: Equatable {\n    static func == (l: X, r: X) -> Bool { l.id == r.id }\n    func same(l: X, r: X) -> Bool { l.id == r.id }\n"
+           "    var description: String { a > b ? p : q }\n    var title: String { a > b ? p : q }\n}\n#Preview { V(on: a > b) }\nfunc make() -> V { V(on: a > b) }\n")
+    scan = _sw_scan(m, src)
+    pts = {p["line"]: p["status"] for p in m._choice_file_points(_SW_MAIN, src, list(range(1, 9)), scan, t)}
+    check("S5 == 的本體、description、#Preview 不挑;同一段在一般函式、一般屬性照挑", (pts.get(2), pts.get(4), pts.get(7)) == ("arid",) * 3 and (pts.get(3), pts.get(5), pts.get(8)) == ("mutant",) * 3, str(pts))
+
+
+def t_sw_choice_edits():
+    """[iOS選擇點 S6] 換運算子只換那幾個字,不加括號、不動別的字;沒空白的相等換成不等補兩邊空白;條件加 ! 看得到每一段;游標、字串、陣列不挑。
+    翻紅:照優先層級加括號、認不得 ..< 與 +=、不補空白、字串與陣列照減 → 各自紅。"""
+    m, t = _sw_tables()
+    mix = "        let ok = x >= 3 && total < 9 || !e"
+    lines = [mix, "        for i in 0..<n { use(i) }", "        for i in 0...n { use(i) }", "        total += fee", "        total -= fee", "        if !isDigit(b) { go() }",
+             "        guard a.x, ready else { return }", "        if let user = find(id) { go() }", "        if case .ok = state { go() }", "        if #available(iOS 17, *) { go() }",
+             "        let e1 = x==y", "        let e2 = x == y", "        let e3 = x===y", "        repeat { i += 1 } while i < n", "        while i < n { i += 1 }", "        s += \"x\"",
+             "        xs += [1]", "        let t1 = name + \": \" + id", "        let t2 = items + [x]", "        let t3 = a + b * c", "        let t4 = xs.first",
+             "        let t5 = #\"raw\"# + y", "        let t6 = p === nil",
+             "        save(); done()", "        self.init(n: 1)"]
+    got = dict(zip(lines, _sw_news(m, t, *lines)))
+    news = lambda ln: [x[1].strip() for x in got[ln]]
+    first = {r: n for r, n in reversed([(r, n.strip()) for r, n in got[mix]])}
+    check("S6 `>=` 先換成 `>`,其餘一字不動", first.get("SW-3") == "let ok = x > 3 && total < 9 || !e", str(got[mix]))
+    for want in ("let ok = x >= 3 || total < 9 || !e", "let ok = x >= 3 && total < 9 && !e", "let ok = x >= 3 && total <= 9 || !e", "let ok = x >= 3 && total < 9 || e"):
+        check(f"S6 同一行:{want}", want in news(mix), str(news(mix)))
+    check("S6 這一行的候選都沒有多括號", news(mix) and not any("(" in x for x in news(mix)), str(news(mix)))
+    eq = lambda ln, *w: check(f"S6 {ln.strip()}", all(x in news(ln) for x in w) if w else news(ln) == [], str(got[ln]))
+    eq(lines[1], "for i in 0...n { use(i) }")
+    eq(lines[2], "for i in 0..<n { use(i) }")
+    check("S6 += 換 -=、-= 換 +=", news(lines[3]) == ["total -= fee"] and news(lines[4]) == ["total += fee"], str((got[lines[3]], got[lines[4]])))
+    check("S6 `!isDigit(b)`:只拿掉 !,不再多加", news(lines[5]) == ["if isDigit(b) { go() }"], str(got[lines[5]]))
+    check("S6 guard 的兩段各加一次 !", sorted(news(lines[6])) == ["guard !a.x, ready else { return }", "guard a.x, !ready else { return }"], str(got[lines[6]]))
+    check("S6 綁定、比對樣式、版本檢查不加 !", not any("!" in x for ln in lines[7:10] for x in news(ln)), str([got[x] for x in lines[7:10]]))
+    check("S6 沒空白的 == 換成 != 補兩邊空白", news(lines[10]) == ["let e1 = x != y"], str(got[lines[10]]))
+    check("S6 有空白的不多補", news(lines[11]) == ["let e2 = x != y"], str(got[lines[11]]))
+    check("S6 沒空白的 === 同樣補", news(lines[12]) == ["let e3 = x !== y"], str(got[lines[12]]))
+    check("S6 迴圈條件裡的游標不換方向", not any("-=" in x for ln in lines[13:15] for x in news(ln)), str([got[x] for x in lines[13:15]]))
+    check("S6 字串與陣列字面值不換成減", all(not any(r in ("SW-15", "SW-20") for r, _n in got[ln]) for ln in (*lines[15:19], lines[21])), str([got[x] for x in (*lines[15:19], lines[21])]))
+    check("S6 `*` 換 `/` 不加括號", "let t3 = a + b / c" in news(lines[19]), str(got[lines[19]]))
+    check("S6 方法名只換識別字", news(lines[20]) == ["let t4 = xs.last"], str(got[lines[20]]))
+    check("S6 同一行兩個呼叫:刪第一個時分號一起刪", news(lines[23]) == ["done()", "save();"], str(got[lines[23]]))
+    # 後面緊接 #if 的一句一律不刪(鏈可能接在裡面,刪了編不過;獨立的一句跟著放掉,是刻意的)
+    chain = {"只接屬性": "#if A\n.p\n#endif", "巢狀": "#if A\n#if B\n.b()\n#endif\n#endif",
+             "條件跨行": "#if (os(macOS)\n    || os(iOS))\n.b()\n#endif", "條件跨行只接屬性": "#if (os(macOS)\n    || os(iOS))\n.p\n#endif", "指令行尾的多行註解": "#if A /* 桌\n面 */\n.b()\n#endif",
+             "前面有巢狀註解": "/* a /* b */ c */\n#if A\n.b()\n#endif", "獨立的一句": "#if A\nb()\n#endif",
+             "中間有註解與空行": "// 註 a.b\n\n/* 塊\n.x */\n#if A && os(iOS)\n.b()\n#endif", "接呼叫": "#if A\n.b()\n#endif"}
+    alone = {"後面是 #else 以外的指令": "#sourceLocation()\nb()", "註解裡才有 #if": "// #if A\n/* #if B */\nb()", "註解裡才有點": "// .b()\nb()", "兩段註解中間有另一句": "/* 1 */\nb() /* 2 */\n.c()", "跨行註解後面另一句": "/* 1\n2 */\nb()"}
+    heads = [f"        v.a()\n{x}" for x in (*chain.values(), *alone.values())]
+    cut = [[n for r, n in got_ if r == "SW-23" and not n.lstrip().startswith("v.a()")] for h in heads for got_ in _sw_news(m, t, h + "\n        done()")]   # 一案一檔:擠在一起時前面的 #if 會干擾後面的語法樹
+    for what, c in zip(chain, cut):
+        check(f"S6 後面緊接 #if({what}):第一句不刪", c == [], str(c))
+    for what, c in zip(alone, cut[len(chain):]):
+        check(f"S6 ★對照★ {what}:照刪", len(c) == 1, str(c))
+    check("S6 self.init(…) 不刪", news(lines[24]) == [], str(got[lines[24]]))
+    check("S6 ★對照★ Kotlin 刪呼叫照舊只刪那一句", m._choice_edits(b"a(); b()", {"s": 0, "e": 3, "mv": {}}, {}, None, "delete", "kotlin") == [(0, 3, b"")]
+          and m._choice_edits(b"a()\n.b()", {"s": 0, "e": 3, "mv": {}}, {}, None, "delete", "kotlin") == [(0, 3, b"")], "")
+    check("S6 ★對照★ Kotlin 換運算子照舊依優先層級加括號", m._choice_swap_edits(b"x + a * b", {"s": 4, "e": 9, "mv": {"A": (4, 5, "a"), "B": (8, 9, "b")}}, (6, 7), "+", "kotlin")
+          == [(6, 7, b"+"), (4, 4, b"("), (9, 9, b")")], "")
+    check("S6 ★對照★ Kotlin 的空值字面值照舊只認 null、[ 不當字串", m._choice_excluded({"precondition": "運算元有 null 字面值"}, {"mv": {"A": (0, 1, "nil")}}) is False
+          and not m._choice_stringy("[1]") and m._choice_stringy("[1]", "swift"), "")
+
+
+def t_sw_choice_coalesce():
+    """[iOS選擇點 S7] `左邊 ?? 右邊` 換 `左邊!`:左邊不是單一記號或含可選鏈就包括號;兩邊頂層有更鬆的運算子、右邊是 nil 就不產生。
+    翻紅:可選鏈不包、鬆的運算子不看、nil 照換 → 各自紅。"""
+    m, t = _sw_tables()
+    want = {"d[k] ?? 0": "d[k]!", "a as? Int ?? 0": "(a as? Int)!", 'u?.name ?? "guest"': "(u?.name)!", 'm?["k"] ?? 0': '(m?["k"])!', "u?.t() ?? x": "(u?.t())!",
+            "name ?? other": "name!", "find(id: 3) ?? x": "find(id: 3)!", "d[k] ?? 0 > 3": None, "x ?? nil": None, "p && q ?? r": "p && q!", "q ?? r && p": None, "c ? x ?? y : z": "c ? x! : z"}
+    lines = [f"        let v = {k}" for k in want]
+    for (k, w), got in zip(want.items(), _sw_news(m, t, *lines)):
+        g = [n.strip()[len("let v = "):] for r, n in got if r == "SW-22"]
+        check(f"S7 {k} → {w or '不產生'}", g == ([w] if w else []), str(got))
+    ed = lambda b, a: m._choice_anchor_edits(b.encode(), {"s": 0, "e": len(b), "mv": {"A": (0, len(a), a), "B": (len(b) - 1, len(b), b[-1])}}, {"anchor": "運算子"}, (0, 1), "$A!!", "kotlin")
+    check("S7 ★對照★ Kotlin 的 !! 左邊含可選鏈照舊不包", ed("u?.name ?: x", "u?.name") == [(0, 12, b"u?.name!!")], str(ed("u?.name ?: x", "u?.name")))
+
+
+def t_sw_choice_red_evidence():
+    """[iOS選擇點 S8] 轉接指令判紅而且結果檔有失敗:多印一行方法名加 FAILED,殺傷力驗證歸成強證據;編譯失敗、沒跑成、全過時沒有這一行。
+    翻紅:不印、只看結束碼就印、沒跑成也印 → 各自紅。"""
+    m = _load_lumos_inproc()
+    name, show = "freeAtBoundary", "✘ Test \"滿額免運\" recorded an issue at CartTests.swift:9:5\n** TEST FAILED **\n"
+    lst = {"json": _xct_list(["ShopTests/freeAtBoundary()"])}
+    mark = f"{name} FAILED(lumos 讀結果檔:失敗 "
+    red = _xct_run({"list": lst, "run": {"rc": 65, "out": show, "json": _xct_sum(0, 1)}}, name)
+    check("S8 自訂顯示名稱的測試失敗:有方法名加 FAILED 那一行,支數照結果檔,離開碼不變", red["rc"] == 65 and f"\n{mark}1 支)\n" in red["out"], red["out"])
+    check("S8 歸因找得到", m._kill_attribute(red["out"], name)[0] is True, red["out"])
+    check("★前置★ 拿掉那一行就歸不了因", m._kill_attribute(red["out"].replace(mark, ""), name)[0] is False, "")
+    comp = "/a/Cart.swift:3:5: error: cannot find 'x'\n"
+    for what, cfg in (("編譯失敗(結果檔失敗 0)", {"run": {"rc": 65, "out": comp, "json": _xct_sum()}}), ("編譯失敗而且沒有結果檔", {"run": {"rc": 65, "out": comp}}),
+                      ("列測試時就編不過", {"list": {"rc": 65, "out": comp, "json": None}}), ("沒跑成", {"run": {"rc": 70, "out": "x\n", "json": _xct_sum()}}),
+                      ("全過", {"run": {"json": _xct_sum(1)}}), ("結束碼 0 卻有失敗", {"run": {"json": _xct_sum(0, 1)}})):
+        r = _xct_run({"list": lst, **cfg}, name)
+        check(f"S8 {what}:沒有那一行", "FAILED(lumos" not in r["out"], f"{r['rc']} {r['out']}")
+    both = _xct_run({"list": lst, "run": {"rc": 65, "out": "Foo.swift:3:5: error: bad\n", "json": _xct_sum(0, 1)}}, name)
+    check("S8 測試自己印了像編譯錯誤的行:照樣有那一行", mark in both["out"], both["out"])
+    beh = {"alphaCase": {"mut": {"rc": 65, "out": red["out"].replace(name, "alphaCase")}}}
+    root, box = _sw_repo(), _SwBox(beh)
+    try:
+        rc, rows, out, err = _csr_gk(root, "/nonexistent", box, _sw_recipes(), env=_SW_ENV)
+        check("S8 跑壞法:判殺掉、不是弱證據", [(r["verdict"], r["weak"], r["compile_error"]) for r in rows] == [("killed", False, False)], f"{rows}\n{out}\n{err}")
+    finally:
+        box.close()
+        _ck_cleanup(root)
+
+
+def t_sw_choice_compile_error():
+    """[iOS選擇點 S9] 壞法編不過記成編不過;斷言失敗的行、有測試失敗時碰巧像編譯錯誤的行不算;錯誤行落在超長輸出中段仍認得。
+    翻紅:樣式不認 Swift、不看欄、叫 Package.swift 的檔漏掉、不看 FAILED 那一行、截斷時不留 → 各自紅。"""
+    m = _load_lumos_inproc()
+    rx = m._KILL_COMPILE_RE
+    for ln in ("/a b/A.swift:1:50: error: cannot convert value", "/a/A.swift:1:5: fatal error: x", "Sources/A.swift:12:3: error: x", "/a/MyPackage.swift:3:4: error: x", "/a/App/Models/Package.swift:3:42: error: x",
+               "e: file:///w/Vm.kt:5:20 Unresolved"):
+        check(f"S9 認得:{ln}", bool(rx.search("前面\n" + ln + "\n")), "")
+    for ln in ("/a/T.swift:6: error: -[X testFree] : XCTAssertTrue failed", "/a/A.swift:1:50: warning: x",
+               "10:12:33: error: x"):
+        check(f"S9 不算:{ln}", not rx.search("前面\n" + ln + "\n"), "")
+    comp = "/a b/A.swift:1:50: error: cannot convert value"
+    cases = (("編譯錯誤", {"rc": 65, "out": comp}, True, None), ("XCTest 斷言失敗", {"rc": 65, "out": "/a/T.swift:6: error: -[X alphaCase] : XCTAssertTrue failed\nTest Case '-[X alphaCase]' failed"}, False, "killed"),
+             ("有測試失敗、另印像編譯錯誤的行", {"rc": 65, "out": "Foo.swift:3:5: error: bad\nalphaCase FAILED(lumos 讀結果檔:失敗 1 支)"}, False, "killed"),
+             ("300 KB 的輸出,錯誤行在正中間", {"rc": 65, "out": comp, "pad": 1}, True, None))
+    root = _sw_repo()
+    try:
+        for what, mut, is_comp, verdict in cases:
+            box = _SwBox({"alphaCase": {"mut": mut}})
+            try:
+                rc, rows, out, err = _csr_gk(root, "/nonexistent", box, _sw_recipes(), env=_SW_ENV)
+                check(f"S9 {what} → {'編不過' if is_comp else verdict}", len(rows) == 1 and rows[0]["compile_error"] is is_comp and (verdict is None or rows[0]["verdict"] == verdict), f"{rows}\n{out}\n{err}")
+            finally:
+                box.close()
+    finally:
+        _ck_cleanup(root)
+
+
+def t_sw_choice_timeout_and_single():
+    """[iOS選擇點 S10] 第二支測試的壞法時限不短於這棵樹最久的基準;別的平台照舊;被總時限壓小而逾時記成沒跑;逾時連另開群組的子孫一起收;有 Swift 壞法只跑一份並印原因。
+    翻紅:只看自己的基準、Kotlin 也套新算法、不帶 tree、照設定開多份、不印原因 → 各自紅。"""
+    import signal
+    m = _load_lumos_inproc()
+    kt_cfg = {"test_profile": "kotlin-junit", "test": {"run_cmd": "{python} tests/run.py {method}"}}
+    dirs, pids = [], []
+    two = ("alphaCase", "bravoCase")
+    try:
+        root = _sw_repo()
+        ktroot = _sw_repo({_CHOICE_MAIN: _choice_wrap("        val k1 = a1 === b1\n")}, config=kt_cfg)
+        dirs += [root, ktroot]
+        for what, rr, kt, want in (("Swift", root, False, 60.0), ("Kotlin", ktroot, True, 20.0)):
+            box = _SwBox()
+            try:
+                rc, rows, out, err = _csr_gk(rr, "/nonexistent", box, _sw_recipes(two, kt), env={"LUMOS_KILL_TIMEOUT_FLOOR": "20"}, patch={"_kill_run": box.spy(m, elapsed=[60.0, 1.0, 2.0, 1.0])})
+                ts = [c["timeout"] for c in box.calls]
+                check(f"S10 {what}:第一支基準 60 秒、第二支 2 秒 → 第二支的壞法時限 {want} 秒", len(ts) == 4 and ts[1] == 300.0 and ts[3] == want, f"{ts} {rows}\n{err}")
+                check(f"S10 {what}:{'基準與壞法都' if not kt else '都不'}帶連子孫一起收的參數", all(("tree" in c["kw"]) is not kt for c in box.calls), str(box.calls))
+            finally:
+                box.close()
+        for what, rr, kt, n in (("Swift:記成沒跑,沒有列", root, False, 0), ("★對照★ Kotlin:照舊記一列逾時", ktroot, True, 1)):
+            box = _SwBox()
+            try:
+                rc, rows, out, err = _csr_gk(rr, "/nonexistent", box, _sw_recipes(kt=kt), left=30, patch={"_kill_run": box.spy(m, elapsed=[60.0], timed_out={1})})
+                check(f"S10 被剩下的總時限壓小而逾時,{what}", len(rows) == n and (kt or box.calls[1]["timeout"] <= 30), f"{rows} {box.calls}")
+            finally:
+                box.close()
+        for what, rr, kt in (("Swift", root, False), ("Kotlin", ktroot, True)):
+            pf = Path(tempfile.mkdtemp(prefix="gctl-swpid-")) / "pid"
+            dirs.append(pf.parent)
+            box = _SwBox({"alphaCase": {"mut": {"child": str(pf)}}})
+            try:
+                rc, rows, out, err = _csr_gk(rr, "/nonexistent", box, _sw_recipes(kt=kt), env={"LUMOS_KILL_TIMEOUT_FLOOR": "4"})
+                pid = int(pf.read_text())
+                pids.append(pid)
+                stat = ""
+                for _ in range(30 if not kt else 1):
+                    stat = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+                    if not stat or stat[:1] == "Z":
+                        break
+                    _time_slow.sleep(0.1)
+                gone = not stat or stat[:1] == "Z"
+                check(f"S10 {what}:逾時後另開群組的子程序{'不在了' if not kt else '照舊還在(只收自己那一組)'}", gone is not kt and [r["verdict"] for r in rows] == ["timed_out_weak"], f"{stat} {rows}")
+            finally:
+                box.close()
+        # 合約測試閘那條路(推送前、修正關卡、規格閘都走它)也要連子孫一起收
+        pf = Path(tempfile.mkdtemp(prefix="gctl-swpid-")) / "pid"
+        dirs.append(pf.parent)
+        box = _SwBox({"alphaCase": {"base": {"child": str(pf)}}})
+        try:
+            plat = next(iter(m.load_platforms(str(root))["platforms"]))
+            res = _cs_run(root, "/nonexistent", lambda mm: mm._run_bound_tests(str(root), [("n", plat, "alphaCase", "real")]), env=box.env(LUMOS_TEST_TIMEOUT="4"))[0]
+            pid = int(pf.read_text())
+            pids.append(pid)
+            for _ in range(30):
+                stat = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+                if not stat or stat[:1] == "Z":
+                    break
+                _time_slow.sleep(0.1)
+            check("S10 合約測試閘跑 Swift 測試逾時:判紅,另開群組的子程序不在了", (not stat or stat[:1] == "Z") and res[0][0][3] == "red", f"{stat} {res}")
+        finally:
+            box.close()
+        par = _sw_repo(config={**_SW_CFG, "choice_kill": {"parallel": 4}})
+        dirs.append(par)
+        sw, kt1 = {"file": _SW_MAIN}, {"file": _CHOICE_MAIN}
+        n, info = m._choice_shard_plan(str(par), 4, 600, single=m._choice_shard_single([kt1, sw, kt1, kt1]))
+        check("S10 設定開 4 份、壞法裡有 .swift → 一份,印原因", n == 1 and len(info["lines"]) == 1 and "Swift" in info["lines"][0] and "只跑一份" in info["lines"][0], f"{n} {info}")
+        check("S10 ★對照★ 都是 .kt、.cs → 沒有原因句", m._choice_shard_single([kt1, {"file": _CS_MAIN}]) == "", "")
+        n, info = m._choice_shard_plan(str(root), 4, 600, single=m._choice_shard_single([sw]))
+        check("S10 本來就設一份時不多印", n == 1 and info["lines"] == [], str(info))
+        src = _sw_wrap("        let k1 = a1 > b1\n        let k2 = a1 > c1\n")
+        fake = _cs_fake_sg({src: [_choice_hit(src, "SW-1", f"a1 > {b}1", mv={"A": "a1", "B": f"{b}1"}) for b in "bc"]})
+        many = _sw_repo({_SW_MAIN: src}, config={**_SW_CFG, "choice_kill": {"parallel": 4}})
+        dirs += [fake, many]
+        box = _SwBox()
+        try:
+            rc, out, err = _csr_ck(many, fake, box)
+            check("S10 真的跑 choice-kill:印只跑一份的原因與時限算式", "這次有 Swift 的壞法,只跑一份" in out and "Swift 再跟量過最久的那次基準取大" in out and "2 個壞法" in out, f"{rc}\n{out}\n{err}")
+        finally:
+            box.close()
+    finally:
+        for p in pids:
+            try:
+                _os_mod.kill(p, signal.SIGKILL)
+            except OSError:
+                pass
+        _ck_cleanup(*dirs)
+
+
+def t_sw_choice_derived_data():
+    """[iOS選擇點 S11] 隔離工作樹裡跑時,兩次叫 Xcode 都帶同一個建置資料夾、位置在隔離樹旁邊、跑完不在;平常直接跑或使用者自己給了就不加。
+    翻紅:只有一次帶、直接跑也帶、蓋掉使用者的、放進別處、修正關卡那條路沒傳 → 各自紅。"""
+    import json as _j
+    m = _load_lumos_inproc()
+    flag = "-derivedDataPath"
+    dd = lambda r: [[x["argv"][i + 1] for i, a in enumerate(x["argv"]) if a == flag] for x in r["runs"]]
+    r = _xct_run({}, more={"LUMOS_XCT_DERIVED_DATA": "/t/dd"})
+    check("S11 有變數:兩次都帶同一個", r["rc"] == 0 and dd(r) == [["/t/dd"], ["/t/dd"]], str(dd(r)))
+    check("S11 沒設、設成空白:都不帶", dd(_xct_run({})) == dd(_xct_run({}, more={"LUMOS_XCT_DERIVED_DATA": " "})) == [[], []], "")
+    r = _xct_run({}, "testPay", "--", flag, "/x", more={"LUMOS_XCT_DERIVED_DATA": "/t/dd"})
+    check("S11 使用者自己給了:只有他的那一個", dd(r) == [["/x"], ["/x"]], str(dd(r)))
+    root, box = _sw_repo(), _SwBox()
+    real = _os_mod.path.realpath
+    try:
+        rc, rows, out, err = _csr_gk(root, "/nonexistent", box, _sw_recipes(), env=_SW_ENV)
+        got = box.log()
+        paths = {x["dd"] for x in got}
+        one = Path(next(iter(paths)) or "/none")
+        check("S11 殺傷力驗證:基準與壞法看到同一個,在 lumos-kill- 開頭的暫存夾裡、工作樹外面", len(got) == 2 and len(paths) == 1 and one.parent.name.startswith("lumos-kill-")
+              and all(Path(real(x["cwd"])).parent == one.parent for x in got), str(got))
+        check("S11 跑完那個夾不在", len(got) == 2 and not one.parent.exists(), str(one))
+        items = [("n", next(iter(m.load_platforms(str(root))["platforms"])), "alphaCase", "real")]
+
+        def bound(where):
+            return _cs_run(root, "/nonexistent", lambda mm: mm._run_bound_tests(where, items), env=box.env())[0]
+
+        def iso(mm):
+            with mm._isolated_worktree(root, "HEAD", mm._FIX_CHECK_PREFIX) as iw:
+                return iw.scratch, mm._run_bound_tests(_os_mod.path.realpath(iw.path), items)
+        (scratch, _res), _o, _e, _f = _cs_run(root, "/nonexistent", iso, env=box.env())
+        got = box.log()[2:]
+        check("S11 修正關卡的隔離樹裡跑:位置在那棵樹旁邊,跑完不在", len(got) == 1 and got[0]["dd"] == _os_mod.path.join(real(_os_mod.path.dirname(scratch)), Path(scratch).name, "dd")
+              and not Path(scratch).exists(), f"{got} {scratch}")
+        sub = _cs_run(root, "/nonexistent", lambda mm: (lambda cm: (cm.__enter__(), mm, cm))(mm._isolated_worktree(root, "HEAD", mm._FIX_CHECK_PREFIX)), env=box.env())[0]
+        iw, mm, cm = sub
+        try:
+            real_top = _os_mod.path.realpath(iw.path)
+            kws = [mm._kill_lang_kw("swift-xctest", x).get("extra_env") for x in (real_top, real_top + "/Sources", real_top + "x", str(root))]
+            check("S11 隔離樹的根與子資料夾(平台根不在 git 根時)都認,隔壁同名開頭的資料夾與專案本身不認", bool(kws[0]) and kws[0] == kws[1] and kws[2:] == [None, None], str(kws))
+        finally:
+            cm.__exit__(None, None, None)
+        bound(str(root))
+        got = box.log()[3:]
+        check("S11 直接在專案裡跑合約測試:沒有這個變數", len(got) == 1 and got[0]["dd"] is None, str(got))
+    finally:
+        box.close()
+        _ck_cleanup(root)
+    # 真的跑一次 lumos loop fix-check
+    root, v, _b, _h = _fc_env()
+    box = _SwBox()
+    try:
+        (root / "tests" / "run.py").write_text(_SW_RUNNER, encoding="utf-8")
+        (root / "Tests2" / "ShopTests").mkdir(parents=True)
+        (root / "Tests2" / "ShopTests" / "CartTests.swift").write_text(_SW_TEST_SRC, encoding="utf-8")
+        cfg = {**_SW_CFG, "test": {"run_cmd": f"{sys.executable} tests/run.py {{method}}"}}
+        (root / ".lumos" / "config.json").write_text(_j.dumps(cfg), encoding="utf-8")
+        _fc_git(root, "add", "-A"); _fc_git(root, "commit", "-qm", "swift 平台")
+        base = _fc_git(root, "rev-parse", "HEAD").stdout.strip()
+        (root / "prod.py").write_text("def clamp(n):\n    return min(n, 6)\n", encoding="utf-8")
+        _fc_git(root, "add", "-A"); _fc_git(root, "commit", "-qm", "改")
+        _fc_ledger(root, v)
+        _fc_record(root, base, [_fc_group(tests=["alphaCase"])])
+        r = _fc_check(root, v, env_extra={k: val for k, val in box.env().items() if val is not None})
+        got = box.log()
+        check("S11 loop fix-check 跑 Swift 測試:有這個變數,位置在關卡自己的隔離樹旁邊", bool(got) and all(x["dd"] and Path(x["dd"]).parent.name.startswith(m._FIX_CHECK_PREFIX) for x in got),
+              f"{got} {r.returncode} {r.stdout[-600:]} {r.stderr[-300:]}")
+    finally:
+        box.close()
+        _ck_cleanup(root)
+
+
+# ── Swift 改動選擇點:測試到這裡為止 ──
 
 
 def t_cs_choice_run_env():

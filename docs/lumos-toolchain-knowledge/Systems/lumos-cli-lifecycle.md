@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-06-26
-updated: 2026-12-24
+updated: 2026-12-25
 self_audit: sonnet/2026-08-21
 about_code_stamp: batch-2026-08-23/2026-08-23/de8e7c27fa36
 responsibility: 負責 lumos 的安裝、更新、初始化與拆除(install、uninstall、update、bootstrap、init、deinit、teardown)以及把工具檔複製進消費專案,連同安裝入口腳本;不負責掛鉤本身的檢查邏輯、也不負責找 3.14 的做法(那是 Systems/python直譯器選擇)
@@ -56,13 +56,14 @@ summary: |-
   WHY:init 給 C# 的兩條測試指令骨架都帶 --blame-hang-timeout 120s --blame-hang-dump-type none [出處:2026-12-10 C# 實驗小修第一批 E] [因:csharp-idioms〈選擇點〉強烈建議兩個一起帶,骨架不帶兩邊說法不一;傾印型別要 none 才過得了選擇點開跑前檢查] [test:t_csharp_lab_fixes_batch1]
   WHY:數技術棧副檔名時,跟 .NET 專案檔(.csproj、.fsproj、.vbproj)同層的 obj、bin 不進去;沒有專案檔的 bin 照算 [出處:2026-12-10 C# 實驗小修第一批 F] [因:init 說看到 69 個 .cs,13 支是 obj 底下的產生檔;Dart 的 bin/main.dart 是原始碼,不能放進共用略過名單] [不選:把 obj、bin 加進共用略過名單] [test:t_csharp_lab_fixes_batch1]
   WHY:doctor [D] 的紀律範本長度提醒只在工具鏈本體印 [出處:2026-12-10 C# 實驗小修第一批 I] [因:消費專案的範本是 init 裝進來的副本,瘦身提醒與它指的計劃在那邊修不了] [test:t_doctor_discipline_size_reminder]
-  WHY:init 骨架宣告了選擇點涵蓋的語言(Kotlin、C#)就印一行預告:第一個功能先開計劃寫 lands_in,不然推送前擋「無規格」;C# 另指到接入清單 [出處:2026-12-10 C# 全流程實驗發現 X] [因:照規則擋是對的,但探針第一個功能就撞上、init 與 CLAUDE.md 一句都沒講] [不選:只對 C# 預告(Kotlin 走同一道擋)] [test:t_csharp_lab_fixes_batch3]
+  WHY:init 骨架宣告了選擇點涵蓋的語言(語言表的每一列)就印一行預告:第一個功能先開計劃寫 lands_in,不然推送前擋「無規格」;C# 另指到接入清單 [出處:2026-12-10 C# 全流程實驗發現 X] [因:照規則擋是對的,但探針第一個功能就撞上、init 與 CLAUDE.md 一句都沒講] [不選:只對 C# 預告(Kotlin 走同一道擋)] [test:t_csharp_lab_fixes_batch3]
   PITFALL:init 建新圖譜時先印建好骨架、又印「vault 已存在,跳過」;現在 _vendor_toolchain 已跑到建骨架那步時,cmd_init 第 4 步不再叫 _scaffold_project,來源不可用(vendor 沒跑到)時照舊補建 [出處:[[Issues/CSharp實跑查到的三個小毛病]]] [根因:建骨架的函式在 vendor 與 init 第 4 步各叫一次] [test:t_init_scaffold_reported_once]
   WHY:Swift 純套件初始化時不把預設測試指令換成不開模擬器的 swift test,只在說明裡多給一句替代指令 [出處:2026-12-18 設計審三席各自實測] [因:swift test 在主機上建置,套件用到 UIKit 這類 iOS 專屬介面就編譯失敗,而編譯失敗會被當成測試紅] [不選:看套件宣告的平台或 import 自動判斷——都是字面,條件編譯與相依套件會讓它判錯] [test:t_swift_init_run_cmd_package_vs_xcode] [[Projects/iOS跑過才算跑過_計劃]]
   WHY:那句替代指令的篩選結尾只要求左括號或行尾 [出處:[[Projects/iOS多模組依模組選測試指令_計劃]]] [因:要求左右括號相連時,帶參數的 Swift Testing 測試跑 0 支而且結束碼 0(2026-12-23 實測)] [不選:只收行尾(對 Swift Testing 全部對不到)] [代價:照舊提示設好的專案要自己換,工具不改既有設定] [test:t_swift_init_run_cmd_package_vs_xcode]
   WHY:Swift 純套件的探測照 C#、Android 的接法包成「第一次叫才掃、之後沿用」的函式再傳給產生說明的函式,雖然目前只有一個呼叫點 [出處:2026-12-18 代碼審架構對齊席] [因:同一段初始化的三種探測用同一種接法,接手的人不用在兩套之間猜] [不選:直接把根目錄傳進去在裡面掃——行為一樣,但跟鄰居形狀不同] [test:t_swift_init_run_cmd_package_vs_xcode] [[Projects/iOS跑過才算跑過_計劃]]
   WHY:初始化替 Android 多模組專案把模組資料夾列在設定骨架一個不生效的鍵裡、指令留佔位字,不直接寫成生效的模組指令表;Gradle 專案放在子資料夾而且往下正好一個時把平台根指過去(骨架改用多平台寫法),兩個以上不挑 [出處:[[Projects/初始化列出模組與多模組設定寫法_計劃]]] [因:工具不知道每個模組的 Gradle 路徑與任務名(模組可以在設定檔改位置、任務名隨風味不同),寫成生效的等於每個模組都拿一條跑不起來的指令;單平台寫法沒有地方寫平台根;挑錯平台根的後果是測試指令在錯的資料夾跑] [不選:工具推模組路徑與任務名(被否決過,會猜錯);找到多個時挑第一個] [代價:單語言專案也可能拿到多平台寫法,會碰到 [[Issues/多平台寫法下兩處仍讀最上層測試設定]];骨架要人逐列搬] [test:t_init_android_module_skeleton]
   WHY:初始化給 iOS 專案的測試指令改用 {LUMOS} xcodebuild-test,只剩方案與目的地要填 [出處:[[Projects/iOS測試照名字自動對到完整名稱_計劃]] 範圍 4] [因:舊的骨架要人填測試模組與類別,填完也只跑得到那一個類別] [test:t_swift_init_run_cmd_package_vs_xcode]
+  SEE:[[Projects/iOS改動選擇點_計劃]] [[Systems/swift規則包]]
   WHY:消費專案只裝一個單檔的 scripts/test_lumos.py(來源的入口加全部分檔合成),預覽、比新舊、複製都拿合成後的位元組,寫任何檔之前先組好 [出處:[[Projects/拆測試總檔_計劃]] 範圍 3] [因:來源拆成一百多個分檔,消費專案不改測試總檔,多裝一百多個檔沒有好處而且移除清單要跟著改] [不選:把分檔整個資料夾裝過去] [test:t_tsplit_vendor_bundle]
 decisions:
   - content: 機器層 vs 專案層二分:install/uninstall/bootstrap 動機器共用項(~/.local/bin 全域 lumos、~/.claude skills+hooks);init/update/deinit 只動本 repo

@@ -201,7 +201,7 @@ assert total_price(quantity=3, unit_price=5) == 15
 
 Lumos 會把條件分成「你說的」和「AI 自己補的」，在動工前和寫完後各挑最多五題來問你，你的回答會原話記回計劃。超過五題就分批問，會影響程式的都答完，才寫受影響的部分。問了沒人回答時，守則要 AI 把受影響的部分停下來等你，不能標個「還沒確認」就先做；跟問題無關的可以先做。這一項只提醒，不擋提交。詳見 [計劃筆記](docs/lumos-toolchain-knowledge/Projects/標明細節是誰說的_計劃.md)。
 
-### Kotlin 與 C#：每個寫法選擇都要有需求撐著
+### Kotlin、C# 與 Swift：每個寫法選擇都要有需求撐著
 
 很多地方換個寫法照樣編得過，行為卻不一樣，例如 `<` 換成 `<=`、`flatMapLatest` 換成 `flatMapConcat`。這些地方叫「選擇點」，背後應該有一條需求。
 
@@ -213,7 +213,7 @@ Lumos 會把條件分成「你說的」和「AI 自己補的」，在動工前�
   </a>
 </p>
 
-目前支援 Kotlin（Android）和 C#（.NET、xUnit），推送前會多花一些跑測試的時間。做法參考 Google 的 [Practical Mutation Testing at Scale](https://arxiv.org/abs/2102.11378)。詳見 [計劃筆記](docs/lumos-toolchain-knowledge/Projects/改動選擇點都要有需求守住_計劃.md)，C# 的設定見 [csharp-idioms](skills/csharp-idioms/SKILL.md)。
+目前支援 Kotlin（Android）、C#（.NET、xUnit）和 Swift（iOS、Xcode），推送前會多花一些跑測試的時間。做法參考 Google 的 [Practical Mutation Testing at Scale](https://arxiv.org/abs/2102.11378)。詳見 [計劃筆記](docs/lumos-toolchain-knowledge/Projects/改動選擇點都要有需求守住_計劃.md)，C# 的設定見 [csharp-idioms](skills/csharp-idioms/SKILL.md)，Swift 的設定見 [Swift 選擇點](skills/swift-idioms/choice-points.md)。
 
 ### Android：在實機上驗效能、記憶體和畫面
 
