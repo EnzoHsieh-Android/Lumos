@@ -236693,7 +236693,7 @@ def _sgap_put(root, files):
     for rel, text in files.items():
         f = Path(root) / rel
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(text, encoding="utf-8")
+        f.write_bytes(text if isinstance(text, bytes) else text.encode("utf-8"))
 
 
 def _sgap_node(lifecycle, about):
@@ -236826,9 +236826,14 @@ def t_secgap_diff_registered_elsewhere():
             ("登記放錯資料夾", None, {**chg, "docs/x-knowledge/Projects/P.md": fence}, None),
             ("一篇兩塊", fence + fence[fence.index("```lumos"):], chg, None),
             ("筆記庫外的範例圍欄", None, {**chg, "README.md": fence, "docs/manual.md": fence}, ("project", ["src/A.cs"])),
+            ("沒登記、另有一篇標籤寫法不對的無關筆記", None, {**chg, "docs/x-knowledge/Systems/T.md": "---\ntype: system\nstatus: doing\ntags: [flag/security-relevant]\n---\n# T\n"}, ("project", ["src/A.cs"])),
+            ("沒登記、另有一篇不是 UTF-8 的無關筆記", None, {**chg, "docs/x-knowledge/Systems/L.md": b"---\ntype: system\n---\n\xe9\n"}, ("project", ["src/A.cs"])),
+            ("沒登記、起點就有一篇不是 UTF-8 的筆記", {"docs/x-knowledge/Systems/L.md": b"---\ntype: system\n---\n\xe9\n"}, chg, ("project", ["src/A.cs"])),
+            ("沒登記、有兩個筆記庫", {"docs/y-knowledge/Systems/Y.md": "---\ntype: system\n---\n# Y\n"}, chg, ("project", ["src/A.cs"])),
+            ("兩個筆記庫、其中一個有登記", {"docs/y-knowledge/Systems/Home.md": fence}, chg, None),
             ("庫外有範例、庫裡有生效的", "active", {**chg_b, "README.md": _sgap_node("active", ["src/B.cs"])}, ("files", ["src/B.cs"]))):
-        note = life if life is None or life.startswith("---") else _sgap_node(life, ["src/A.cs"])
-        root = _sgap_repo({home: note} if note else {})
+        note = life if life is None or not isinstance(life, str) or life.startswith("---") else _sgap_node(life, ["src/A.cs"])
+        root = _sgap_repo(note if isinstance(note, dict) else {home: note} if note else {})
         try:
             gap, _out, _tier, _rc = _sgap_diff(root, _sgap_commit(root, files))
             got = (gap["scope"], gap["files"]) if gap else None
@@ -236858,8 +236863,9 @@ def t_secgap_diff_quiet():
                       "auth.signInWithEmailAndPassword(e, p)", '[HttpDelete, Authorize(Roles="Admin")]', "@attribute [Authorize]", "jwt.verify(t, k)",
                       "check_password(p)", "def reset_password(u):", "sign_in(user)", "[AuthorizeAttribute]"],
              ["int[] design = signing;", "loginButton.text = x", "authorize = 1"]),
-            ("付款", ["orders.refund(id)", "StripeClient.create()", "stripe.charges.create(x)", "_stripe.Refunds(x)", "create_payment(o)"],
-             ["refundable = true", "// 退款", "StripedTable<Row>", "stripes.map(x)", "drawStripe(canvas)", "zebraStripe(x)", "new StripedList()"]),
+            ("付款", ["orders.refund(id)", "StripeClient.create()", "stripe.charges.create(x)", "_stripe.Refunds(x)", "create_payment(o)",
+                    "const p = loadStripe(key)", "const s = useStripe();", "await getStripe().checkout"],
+             ["refundable = true", "// 退款", "StripedTable<Row>", "stripes.map(x)", "drawStripe(canvas)", "zebraStripe(x)", "new StripedList()", "createStripedRow(x)"]),
             ("個資", ["user.nationalId", "passport_no = x", "creditCardNumber"], ["birthday", "userId", "cardNumbers"]),
             ("檔案上傳或下載", ["IFormFile file", "await DownloadImageAsync(url)", 'consumes = "multipart/form-data"', "def upload_file(x):", "download_attachment(u)"], ["upload = 1", "downloaded"]),
             ("對外通知", ["var webhookUrl = x", "client.sendSms(p)", "send_mail(s, b)", "def send_email(to):"], ["send(x)", "notification"])):
@@ -236905,6 +236911,7 @@ def t_secgap_plan():
             ("只寫在實務隱患的已排除行", {}, "Plain", "多一個按鈕。\n\n## 實務隱患\n\n- 已排除:登入與權限:這次不動\n", None),
             ("別節一句話帶到已排除、正文照樣碰", {}, "Plain", "舊寫法已排除,使用者登入後依權限看到自己的資料。", "project"),
             ("連到的只在散文提到登記", {"docs/x-knowledge/Systems/Home.md": prose}, "Home", auth, "project"),
+            ("沒登記、另有一篇不是 UTF-8 的筆記", {"docs/x-knowledge/Systems/L.md": b"---\ntype: system\n---\n\xe9\n"}, "Plain", auth, "project"),
             ("連結不寫資料夾、連到有登記的", reg, "[[Home]]", auth, None),
             ("只寫在不做那節", {}, "Plain", "多一個按鈕。\n\n## 不做\n\n- 不改登入與權限\n\n## 別的\n", None)):
         root = _sgap_repo({**files, plan: body(link, text)})
@@ -236948,6 +236955,8 @@ _SGAP_KT = (
      {"D-61"}, {"D-61"}),
     ("拿掉加密物件後剩下的那一行", "class U {\n    fun open() {\n        prompt.authenticate(info)\n    }\n}\n", {"D-61"}, set()),
     ("加密物件用變數傳、換行寫", "class U {\n    fun open() {\n        prompt.authenticate(\n            info,\n            cryptoObject,\n        )\n    }\n}\n", {"D-61"}, {"D-61"}),
+    ("具名引數、換行寫", "class U {\n    fun open(c: Cipher) {\n        prompt.authenticate(\n            info = info,\n            crypto = BiometricPrompt.CryptoObject(c),\n        )\n    }\n}\n", {"D-61"}, {"D-61"}),
+    ("加密物件存進欄位卻沒傳進去", "class U {\n    fun open(c: Cipher) {\n        cryptoObject = BiometricPrompt.CryptoObject(c)\n        saved = cryptoObject\n        prompt.authenticate(info)\n    }\n}\n", {"D-61"}, set()),
     ("建了加密物件卻沒傳進去", "class U {\n    fun open(c: Cipher) {\n        val co = BiometricPrompt.CryptoObject(c)\n        prompt.authenticate(info)\n    }\n}\n", {"D-61"}, set()),
     ("加密物件傳 null", "class U {\n    fun open() = prompt.authenticate(info, crypto = null)\n}\n", {"D-61"}, set()),
     ("用呼叫擋被蓋住的觸控", "fun guard(v: View) {\n    v.setFilterTouchesWhenObscured(true)\n}\n", {"D-62"}, {"D-62"}),

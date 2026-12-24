@@ -89127,7 +89127,7 @@ _SECGAP_KINDS = {k: re.compile(v) for k, v in {
               r"|\b(?:TokenValidationParameters|BiometricPrompt|CredentialManager|LAContext)\b|\bpassport\.authenticate\s{0,4}\("
               r"|\bjwt\.(?:sign|verify|decode|encode)\s{0,4}\(|\b(?:login_required|permission_required|permission_classes)\b"
               r"|(?i:\b(?:sign_?in|signInWith\w{1,40}|password_?sign_?in|log_?in|do_?login|user_?login|(?:change|reset|verify|check|hash)_?password)(?:Async)?\s{0,4}\()"),
-    "付款": (r"(?i)(?:(?<![a-z])stripe(?![ds])|\b\w{0,40}?(?:refund|payment_?intent|charge_?card|credit_?card|(?:capture|create|do|process)_?payment|pay_?order|order_?pay"
+    "付款": (r"(?i)(?:(?<![a-z])(?:(?:load|use|get|create|new|init)_?)?stripe(?![ds])|\b\w{0,40}?(?:refund|payment_?intent|charge_?card|credit_?card|(?:capture|create|do|process)_?payment|pay_?order|order_?pay"
            r"|checkout_?session|BillingClient|SKPayment))\w{0,40}\s{0,4}[(.<]"),
     "個資": (r"(?i)\b(?:national_?id|id_?card_?(?:no|number)|identity_?(?:no|number)|passport_?(?:no|number)|(?:credit_?)?card_?number|ssn"
            r"|social_?security_?(?:no|number))\b"),
@@ -89171,15 +89171,19 @@ def _secgap_changed(changed_lines, srcset_decl):
 
 def _secgap_registry(repo_root, sha):
     """那一版的登記 → (狀態, 生效護欄節點的 about_code 鍵集合)。盤點用資安證據那一道同一支(_secev_vault_report:只看筆記庫、只准 Systems/、
-    每篇一塊),庫外文件裡的範例圍欄不算。狀態:none=沒有登記;broken=寫壞或不只一個圖譜(不提醒:資安證據那一道會擋);
-    inactive=有登記但沒有一條生效的資安護欄;active。"""
+    每篇一塊),庫外文件裡的範例圍欄不算。狀態:none=沒有登記;broken=有登記痕跡而盤點有錯(不提醒:資安證據那一道會擋);
+    ★沒有登記痕跡時不管盤點有沒有錯都算 none★:那一道也是先看痕跡,沒痕跡就不判,一篇無關的壞筆記不能讓提醒消失;inactive=有登記但沒有一條生效的資安護欄;active。"""
     rep, env, _rel, _over = _secev_vault_report(repo_root, _SecevTree(repo_root, sha), _secinv_today(), None)
-    if rep is None or rep["errors"]:
+    if rep is None:             # 不只一個圖譜:照那一道的預檢,看整個 repo 有沒有登記痕跡
+        return ("none" if _secev_grep_trace(repo_root, sha) is False else "broken"), set()
+    if not _secev_trace_in(rep):
+        return "none", set()
+    if rep["errors"]:
         return "broken", set()
     nodes = {r["node"] for r in rep["records"] if _secev_active_sec(r)}
     if nodes:
         return "active", {_nodehome_key(a) for n in nodes for a in as_list(env.notes[n].fields.get("about_code"))}
-    return ("inactive" if _secev_trace_in(rep) else "none"), set()
+    return "inactive", set()
 
 
 def _secgap_diff(repo_root, diff_range, changed_lines, srcset_decl):
@@ -89260,7 +89264,7 @@ def _secgap_plan_file(md, text):
         vault = _secinv_select_vault(None, md.parent)[0]
         if vault is None or not md.is_relative_to(vault.resolve()):
             return None
-        env = _secinv_env(vault, load_vault_safe(vault), _SecinvErrors([]))
+        _rep, env = _secinv_build(vault, load_vault_safe(vault), want_env=True)   # 讀不到的筆記當成沒登記(同改動側:無關的壞筆記不讓提醒消失)
         return _secgap_plan(env, nfc(md.relative_to(vault.resolve()).as_posix()), text)
     except _SECEV_RESILIENT as e:
         return {"scope": "unknown", "kinds": [], "files": [], "error": e.__class__.__name__}
