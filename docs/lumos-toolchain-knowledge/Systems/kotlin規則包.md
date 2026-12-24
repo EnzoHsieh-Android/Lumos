@@ -119,6 +119,10 @@ summary: |-
   PITFALL:規則檔放成自檢讀不到、掃描工具卻照載的樣子(副檔名 .yaml、放在子資料夾、接在帶註解的分隔線後面、檔頭 BOM 而 id: 在第一行、寫成 id :)時,告警包自檢照樣通過,那條規則一道檢查都沒經過 [出處:[[Projects/CSharp資安靜態檢查_計劃]] 設計審第一、二輪] [根因:自檢的每一道守衛都從自己讀到的規則清單出發,沒跟掃描工具實際載入的對過] [修法:跟掃描工具實際載入的清單對(scan --inspect entity),多載、少載兩個方向都比;問不到算問題、不當通過] [test:t_csharp_rulepack_loaded_rules_match]
   WHY:告警包自檢向掃描工具問實際載入的規則清單來對,不在自檢裡補找檔規則 [出處:[[Projects/CSharp資安靜態檢查_計劃]] 設計審第一、二輪] [因:逐種補(看每支檔有沒有讀到 id)連兩輪被打穿,繞法全是自檢沒去看的檔;載入什麼只有掃描工具自己說了算] [不選:多認 .yaml 與往子資料夾找——擋不到帶註解的分隔線,下一種也擋不到] [代價:靠 --inspect entity 的文字輸出,官方沒有承諾格式不變;解析不到就整個報「問不到」、自檢紅在這一行] [test:t_csharp_rulepack_loaded_rules_match]
   WHY:`--alert-pack` 的 `--skill` 可以給多次,幾支技能文件合起來比;其中一支讀不到就整個不比、只報讀不到 [出處:[[Projects/技能檔矛盾清理與拆檔_計劃]]〈第二段怎麼拆〉] [因:C# 的 11 條資安規則標註跟著搬到附檔 `security.md`,只讀入口頁會全報成沒寫] [不選:在入口頁再列一份標註(同一件事兩份會漂)、少一支照比(會把那支裡的規則全報成沒標註,蓋掉真正的原因)] [test:t_alert_pack_skill_given_twice]
+  WHY:生物辨識、蓋畫面與無障礙代點、防截圖、裝置真偽四件只進情境決策表(D-61 到 D-64)問,不寫會擋的規則 [出處:[[Projects/資安檢查補三個缺口_計劃]] 範圍 2] [因:該不該防要看畫面與保護的東西敏不敏感,形狀判不出;防點擊劫持那支 lint 只在元件名稱含特定英文字時才報,Compose 沒有元件名稱] [不選:把生物辨識那條規則當提示接上——規則包只有會擋與不接兩種結果;寫防截圖的規則] [代價:要人答題,答錯靠盲判] [test:t_kt_security_situation_rows]
+  RULE:D-61 到 D-64 的證據樣式只認「打開防護」的寫法(設成 true、有 FLAG_SECURE 而同一行沒有 clearFlags),不准只認名字;新增樣式時把關掉防護的寫法放進反例樣本 [依據:審計] [since:2026-12-24] [confirmed:2026-12-24] [retire:when-gone:skills/kotlin-idioms/checks-catalog.md::| D-62 |] [applies:skills/kotlin-idioms/checks-catalog.md] [test:t_kt_security_situation_rows]
+  PITFALL:資安情境題沒跳出來,不代表那個畫面有防護 [出處:[[Projects/資安檢查補三個缺口_計劃]] 設計審第一輪] [根因:情境題只看新增的行、只看 Kotlin、只認觸發字] [觸發:完全沒用到觸發字的敏感畫面(例如只有一顆付款按鈕)、只刪掉防護的改動、XML 版面、Java 檔] [不適用:密碼欄用了遮罩類別時會問] [修法:代碼審看 ARCH-75、ARCH-92 到 ARCH-94] [test:t_kt_security_situation_rows]
+  PITFALL:專案更新工具鏈後,更新前寫好、還沒推的情境表態可能要重填 [出處:[[Projects/資安檢查補三個缺口_計劃]] 設計審第一輪] [根因:同一段程式多命中一列新的決策列時,段身分跟著變] [觸發:決策表加列或加觸發字] [修法:照推送前印的新段身分重答那幾段] [防回歸:只影響還沒推的表態,已推的不回頭查]
 verified_by:
   - "[[Verification/2026-11-05_Kotlin規則包真專案實測]]"
   - "[[Verification/2026-11-06_Android行為測試範本紅綠矩陣實跑]]"

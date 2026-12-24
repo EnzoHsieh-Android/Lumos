@@ -149257,21 +149257,21 @@ def _kt_line_sub(prefix, old, new):
 # [[Projects/Android資安靜態檢查補齊第二批_計劃]] S4 的判準:〈統計〉每個手寫的數(照真型錄現行寫法寫死在這裡,不從型錄或被測函式算),
 # 各改成另一個數,型錄自檢都要抓到。(行首, 那行裡的「名稱 數」);名稱前的分隔(: 或 、)一起寫死,免得 B 對到 A+B
 _KT_STATS_LINES = (
-    ("- 總列數:", ("總列數:541",)),
-    ("- 各主題:", ("API 51", "FLOW 32", "STATE 28", "CO 44", "UI 112", "ARCH 91", "DATA 100", "TEST 44", "PERF 39")),
-    ("- 各級(列的級含該字母", ("A 242", "B 234", "C 68", "D 59")),
-    ("- 各級(以第一個字母計", ("A 242", "B 204", "C 52", "D 43")),
+    ("- 總列數:", ("總列數:544",)),
+    ("- 各主題:", ("API 51", "FLOW 32", "STATE 28", "CO 44", "UI 112", "ARCH 94", "DATA 100", "TEST 44", "PERF 39")),
+    ("- 各級(列的級含該字母", ("A 242", "B 234", "C 68", "D 62")),
+    ("- 各級(以第一個字母計", ("A 242", "B 204", "C 52", "D 46")),
     ("- 級的組合:", (":A 207", "、A+B 28", "、A+B+C 2", "、A+C 3", "、A+C+D 1", "、A+D 1", "、B 185", "、B+C 9", "、B+C+D 1",
-                    "、B+D 9", "、C 48", "、C+D 4", "、D 43")),
-    ("- 情境:", ("形狀類 434", "語意類 107")),
+                    "、B+D 9", "、C 48", "、C+D 4", "、D 46")),
+    ("- 情境:", ("形狀類 434", "語意類 110")),
     ("- 待查證:", ("待查證:0 列", "規則代號待查 0 列", "來源待核對 0 列")),
     ("- 規則包條數:", ("規則包條數:227", "error 49", "warning 118", "info 12", "hint 48", "其中 27 條")),
     ("- 被會擋的規則守到的列數", (":131",)),
     ("- 出處不全的列:", ("列:15", "人裁的列:4")),
-    ("- 逐列查證", ("\u3015):540 列",)),
+    ("- 逐列查證", ("\u3015):543 列",)),
     # [情境決策點窮舉與壞寫法要叫得出 S8] 新兩節的數
     ("- API 決策點:", ("公開名稱 434", "D-n 62", "撞名 4", "決策不問主表列 18", "決策不問代碼審 95", "無決策 266")),
-    ("- 叫不出的壞寫法:", ("壞寫法:111 個", "規則 5", "範本 0", "代碼審 104", "不是寫法 2")),
+    ("- 叫不出的壞寫法:", ("壞寫法:113 個", "規則 5", "範本 0", "代碼審 106", "不是寫法 2")),
 )
 
 
@@ -235921,6 +235921,71 @@ def t_secgap_evidence_howto():
         check("S5 --json 判定不變", j["status"] == "no_registration" and j["blocked"] is False, str(j["status"]))
     finally:
         shutil.rmtree(root)
+
+
+# 範圍 2:Android 四列(預期值來自計劃預期值表 S6 與官方文件的範例寫法,不從型錄或樣本檔抄)
+_SGAP_KT = (
+    # (說明, 程式, 要叫得出的列, 主寫對得上的列)
+    ("綁加密物件", "class U(private val p: BiometricPrompt) {\n    fun open(c: Cipher) = p.authenticate(info, BiometricPrompt.CryptoObject(c))\n}\n",
+     {"D-61"}, {"D-61"}),
+    ("拿掉加密物件後剩下的那一行", "class U {\n    fun open() {\n        prompt.authenticate(info)\n    }\n}\n", {"D-61"}, set()),
+    ("擋被蓋住的觸控", "fun guard(v: View) {\n    v.filterTouchesWhenObscured = true\n}\n", {"D-62"}, {"D-62"}),
+    ("把擋觸控關掉", "fun relax(v: View) {\n    v.filterTouchesWhenObscured = false\n}\n", {"D-62"}, set()),
+    ("把藏覆蓋層關掉", "fun relax(w: Window) {\n    w.setHideOverlayWindows(false)\n}\n", {"D-62"}, set()),
+    ("密碼欄什麼都沒防", "@Composable\nfun Login(pw: String) {\n    TextField(pw, {}, visualTransformation = PasswordVisualTransformation())\n}\n",
+     {"D-62", "D-63"}, set()),
+    ("整個視窗防截圖", "fun hide(w: Window) {\n    w.addFlags(WindowManager.LayoutParams.FLAG_SECURE)\n}\n", {"D-63"}, {"D-63"}),
+    ("把防截圖清掉", "fun show(w: Window) {\n    w.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)\n}\n", {"D-63"}, set()),
+    ("權杖綁這次請求", "fun req(hash: String) = StandardIntegrityTokenRequest.builder()\n    .setRequestHash(hash)\n    .build()\n", {"D-64"}, {"D-64"}),
+    ("沒綁請求", "fun req() = IntegrityTokenRequest.builder().build()\n", {"D-64"}, set()),
+    ("App 裡自己判 root", "fun check(c: Context) {\n    if (RootBeer(c).isRooted) finish()\n}\n", {"D-64"}, set()),
+)
+_SGAP_KT_ROWS = {"D-61", "D-62", "D-63", "D-64"}
+
+
+def _sgap_kt_problems(m, kp, rows):
+    """每段程式當成新檔送進推送前的情境題:叫得出哪幾列、主寫的證據樣式對不對得上 → 跟預期不同的清單。"""
+    by_id = {r["id"]: r for r in rows}
+    if not _SGAP_KT_ROWS <= set(by_id):
+        return [f"決策表少了 {sorted(_SGAP_KT_ROWS - set(by_id))}"]
+    out = []
+    for what, code, want, ok in _SGAP_KT:
+        segs = m._kt_sit_text_segments("a/b/X.kt", code, rows)
+        got = {rid for sg in segs for rid in sg["rows"]} & _SGAP_KT_ROWS
+        if got != want:
+            out.append(f"{what}:叫出 {sorted(got)},預期 {sorted(want)}")
+        passed = {rid for rid in got if kp._sit_first_pass(m, [sg for sg in segs if rid in sg["rows"]], by_id[rid], "main")[0] is not None}
+        if passed != ok:
+            out.append(f"{what}:主寫對得上 {sorted(passed)},預期 {sorted(ok)}")
+    return out
+
+
+def t_kt_security_situation_rows():
+    """[S6] D-61 到 D-64:改動碰到生物辨識、密碼欄遮罩、防截圖、裝置真偽的寫法時叫得出對應的列;標準寫法對得上主寫、把防護關掉的寫法對不上。
+    翻紅釘:觸發字拿掉 authenticate( → 「拿掉加密物件後剩下的那一行」叫不出;證據樣式改成只認名字 → 「把擋觸控關掉」「把防截圖清掉」變成對得上。"""
+    print("t_kt_security_situation_rows")
+    m, kp = _lng_module(), _ktpack()
+    rows, probs = kp.dt_table(kp.CATALOG.read_text(encoding="utf-8"))
+    check("S6 前置:決策表讀得懂", probs == [], str(probs[:3]))
+    got = _sgap_kt_problems(m, kp, rows)
+    check("S6 十一段寫法叫得出的列與主寫對不對得上,都跟預期一樣", got == [], str(got)[:800])
+    code = "class U {\n    fun open() {\n        prompt.authenticate(info)\n    }\n}\n"
+    adds, dels = [(3, "        prompt.authenticate(info)")], ["        prompt.authenticate(info, BiometricPrompt.CryptoObject(c))"]
+    rx = m._kt_sit_rows_rx(rows)
+    hits = m._kt_sit_hits((adds, dels), code.split("\n"), rx)
+    check("S6 把加密物件從呼叫裡拿掉的改動,新增的那一行叫得出 D-61", [(ln, "D-61" in g) for ln, g in hits] == [(3, True)], str(hits))
+    check("已知限制:整行刪掉防護、沒有新增行的改動問不到(寫在型錄與 kotlin規則包;情境題改成也看刪行時這條要跟著改)",
+          m._kt_sit_hits(([], ["    w.addFlags(WindowManager.LayoutParams.FLAG_SECURE)"]), code.split("\n"), rx) == [], "")
+    text = kp.CATALOG.read_text(encoding="utf-8")
+    for rid, old, new, what in (("D-61", "CryptoObject、authenticate(", "CryptoObject", "拿掉加密物件後剩下的那一行"),
+                                ("D-62", r"\bfilterTouchesWhenObscured\s*=\s*true", r"\bfilterTouchesWhenObscured\b", "把擋觸控關掉"),
+                                ("D-63", r"^(?!.*\bclearFlags\b).*\bFLAG_SECURE\b", r"\bFLAG_SECURE\b", "把防截圖清掉")):
+        line = next((x for x in text.split("\n") if x.startswith(f"| {rid} |")), "")
+        bad_rows, _p = kp.dt_table(text.replace(line, line.replace(old, new), 1))
+        got = _sgap_kt_problems(m, kp, bad_rows)
+        check(f"★改壞★ {rid} 改成抓不到或只認名字 → 點名「{what}」", old in line and any(p.startswith(what) for p in got), str(got)[:300])
+    note = (_cspack_repo() / _KTPACK_REL / "rules-unwired" / "architecture.yml").read_text(encoding="utf-8")
+    check("生物辨識規則仍在不接閘那一級,而且寫明改由 D-61 問", "id: kt-biometric-no-crypto" in note and "D-61" in note, "")
 
 
 if __name__ == "__main__":
