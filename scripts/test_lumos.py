@@ -236752,6 +236752,14 @@ def _sgap_diff(root, rng="HEAD~1..HEAD", human=False):
     return d.get("security_gap"), h, d["tier"], (rcj, rch)
 
 
+def _sgap_gap(root, rng):
+    """只問提醒那一支(整套風險掃描一次要 4 秒、一百多道 git;案例多的表用這支,整條路由 _sgap_diff 顧)→ security_gap 或 None。"""
+    r = _sgap_git(root, "-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", "-z", rng)
+    lines = {f: [ln[1:] for ln in _sgap_git(root, "diff", "--no-renames", "-U0", rng, "--", f).splitlines()
+                 if ln[:1] in "+-" and not ln.startswith(("+++", "---"))] for f in r.split("\0") if f and not f.endswith(".md")}   # 筆記不是產品程式檔,而且有一案故意不是 UTF-8
+    return _sgap_cap(_load_lumos_inproc()._secgap_diff, root, rng, lines, ())[0]
+
+
 def t_secgap_diff_unregistered():
     """S1:碰到敏感寫法而專案沒登記 → pitfalls --diff 與 code-loop check(放行、擋下都要)印沒有判、哪一組、怎麼登記;離開碼與分級不變。"""
     import re as _re
@@ -236836,9 +236844,12 @@ def t_secgap_diff_registered_elsewhere():
         note = life if life is None or not isinstance(life, str) or life.startswith("---") else _sgap_node(life, ["src/A.cs"])
         root = _sgap_repo(note if isinstance(note, dict) else {home: note} if note else {})
         try:
-            gap, _out, _tier, _rc = _sgap_diff(root, _sgap_commit(root, files))
+            rng = _sgap_commit(root, files)
+            gap = _sgap_gap(root, rng)
             got = (gap["scope"], gap["files"]) if gap else None
             check(f"S2 {label}", got == want, f"{got} 要 {want}")
+            if label == "A、B 一起改":
+                check("S2 對照:整套風險掃描交出來的跟只問這一支一樣", _sgap_diff(root, rng)[0] == gap, str(gap))
         finally:
             shutil.rmtree(root)
 
