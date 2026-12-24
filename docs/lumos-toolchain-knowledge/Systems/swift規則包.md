@@ -2,8 +2,8 @@
 type: system
 status: doing
 created: 2026-12-22
-updated: 2026-12-23
-responsibility: 負責 Swift 告警規則包(接閘、覆核、停放三級的規則、設定與樣本)、swift-idioms 技能文件與它的告警型錄;不負責健檢與初始化的提醒(lint-declaration-health)、閘怎麼判怎麼擋(pitfalls-code-loop、回合結束寫法檢查)、共用自檢程式(kotlin規則包)
+updated: 2026-12-25
+responsibility: 負責 Swift 告警規則包(接閘、覆核、停放三級的規則、設定與樣本)、Swift 選擇點的壞法規則包與說明頁、swift-idioms 技能文件與它的型錄;不負責健檢與初始化的提醒(lint-declaration-health)、閘怎麼判怎麼擋(pitfalls-code-loop、回合結束寫法檢查)、選擇點怎麼挑怎麼換字(規格閘)、共用自檢程式(kotlin規則包)
 aliases: []
 about_code:
   - configs/ast-grep/swift/rules-unwired/sw-sleep-swallows-cancel.yml
@@ -17,6 +17,20 @@ about_code:
   - skills/swift-idioms/SKILL.md
   - skills/swift-idioms/checks-catalog.md
   - skills/swift-idioms/gates.md
+  - configs/ast-grep/swift-choice/rules-arid/arid.yml
+  - configs/ast-grep/swift-choice/rules-choice/aor.yml
+  - configs/ast-grep/swift-choice/rules-choice/api.yml
+  - configs/ast-grep/swift-choice/rules-choice/lcr.yml
+  - configs/ast-grep/swift-choice/rules-choice/nul.yml
+  - configs/ast-grep/swift-choice/rules-choice/ror.yml
+  - configs/ast-grep/swift-choice/rules-choice/sbr.yml
+  - configs/ast-grep/swift-choice/rules-choice/uoi.yml
+  - configs/ast-grep/swift-choice/rules-syntax/error.yml
+  - configs/ast-grep/swift-choice/samples/arid.swift
+  - configs/ast-grep/swift-choice/samples/choice.swift
+  - configs/ast-grep/swift-choice/samples/error.swift
+  - configs/ast-grep/swift-choice/sgconfig.yml
+  - skills/swift-idioms/choice-points.md
 tags:
   - type/system
   - status/doing
@@ -32,8 +46,14 @@ summary: |-
   SEE:[[Systems/kotlin規則包]] [[Systems/csharp規則包]] [[Systems/回合結束寫法檢查]] [[Systems/lint-declaration-health]]
   WHY:就地關掉告警有寫理由就放行、沒寫才擋,不做成只提醒 [出處:[[Projects/iOS就地關告警要提醒_計劃]]] [因:SwiftLint 與編譯器的報告都不列被關掉的告警;兩個工具本來就有寫理由的正式位置,補一句就過] [不選:只提醒(檔案命令那條路沒有提醒通道,要改閘的程式);上一行的註解也算理由(開源碼抽看 14 處只有 2 處是在講關的理由)] [代價:寫一句空話就過,靠審查看] [test:t_swift_rulepack_suppress_comment]
   REVISIT:2027-03-23 抽看 sw-suppress-no-reason 上線後補上的理由,一半以上是空話就收回這條規則
+  WHY:Swift 加進選擇點的語言表,推翻接回合結束檢查那次「刻意不加」的裁定 [出處:[[Projects/iOS改動選擇點_計劃]]] [因:當時不加是怕看起來有選擇點支援、實際沒有;現在壞法表、規則包、跑測試的那一側都補齊了] [不選:另做一套只給 Swift 用的變異工具(Muter 只能指定到檔、不能只換改到的行)] [test:t_sw_choice_lang_table]
+  WHY:壞法只收實際換上去編譯過、多數編得過的(取餘數換除法那一列例外,語料沒用到、沒量);`?.` 改寫、`prefix` 換 `suffix` 這類不收 [出處:[[Projects/iOS改動選擇點_計劃]]〈實測〉] [因:編不過的壞法不會換下一個候選,每一筆都要人處置] [代價:空值那一塊只有 `??` 一種] [test:t_sw_choice_catalog_selfcheck]
+  PITFALL:鏈接在 #if 裡的呼叫被當成好幾句,刪掉任何一句都編不過 [出處:代碼審 code-iOS改動選擇點 r1] [根因:語法樹把接在條件編譯後面的成員存取拆成從指令起頭的另一句] [觸發:SwiftUI 的修飾鏈中間夾 #if] [修法:從指令起頭的由規則排除,後面緊接 #if 的那一句由主程式一律不刪,不去認是不是鏈] [不適用:#if 裡面的一般呼叫照刪] [test:t_sw_choice_edits]
 verified_by:
   - "[[Verification/iOS規則包接回合結束檢查實跑_2026-12-22]]"
+  - "[[Verification/Swift選擇點在開源套件實跑_2026-12-24]]"
+plan_refs:
+  - "[[Projects/iOS改動選擇點_計劃]]"
 ---
 # swift規則包
 
@@ -49,4 +69,9 @@ verified_by:
 - `configs/ast-grep/swift/sgconfig.yml`:接閘級設定,專案宣告的就是這一份;`configs/ast-grep/swift/sgconfig-review.yml`:覆核級,目前沒有規則;`configs/ast-grep/swift/sgconfig-unwired.yml`:停放級,只給自檢與重量誤報用。
 - `configs/ast-grep/swift/rules/sw-empty-catch.yml`:空 catch 的判法;`configs/ast-grep/swift/rules/sw-observedobject-owned.yml`:ObservedObject 自己建物件的判法;`configs/ast-grep/swift/rules/sw-suppress-no-reason.yml`:就地關告警沒寫理由的判法。
 - `configs/ast-grep/swift/rules-unwired/sw-sleep-swallows-cancel.yml`、`configs/ast-grep/swift/rules-unwired/sw-timer-strong-self.yml`:兩條停放規則。
-- `skills/swift-idioms/SKILL.md`:Swift 慣例;`skills/swift-idioms/gates.md`:兩道檢查怎麼接、擋下怎麼改(入口頁太長拆出來的);`skills/swift-idioms/checks-catalog.md`:告警代號對照。
+- 選擇點的規則跟告警規則分開兩個目錄、互不讀;`configs/ast-grep/swift-choice/sgconfig.yml` 是它的設定檔。
+- 壞法規則一類一檔:`configs/ast-grep/swift-choice/rules-choice/ror.yml` 比較、相等與範圍;`configs/ast-grep/swift-choice/rules-choice/lcr.yml` 且或;`configs/ast-grep/swift-choice/rules-choice/uoi.yml` 加不加驚嘆號;`configs/ast-grep/swift-choice/rules-choice/aor.yml` 算術;`configs/ast-grep/swift-choice/rules-choice/nul.yml` 空值預設;`configs/ast-grep/swift-choice/rules-choice/sbr.yml` 刪掉一句呼叫;`configs/ast-grep/swift-choice/rules-choice/api.yml` 換方法名。
+- `configs/ast-grep/swift-choice/rules-arid/arid.yml` 是不挑的地方;`configs/ast-grep/swift-choice/rules-syntax/error.yml` 找剖析出錯的節點,好略過它們。
+- 樣本給自檢用:`configs/ast-grep/swift-choice/samples/choice.swift`、`configs/ast-grep/swift-choice/samples/arid.swift`、`configs/ast-grep/swift-choice/samples/error.swift`。
+- `skills/swift-idioms/choice-points.md`:選擇點的 Swift 設定、不挑哪些檔、擋下時的出口。
+- `skills/swift-idioms/SKILL.md`:Swift 慣例;`skills/swift-idioms/gates.md`:兩道檢查怎麼接、擋下怎麼改(入口頁太長拆出來的);`skills/swift-idioms/checks-catalog.md`:告警代號對照,以及選擇點的壞法表與不挑的寫法表。

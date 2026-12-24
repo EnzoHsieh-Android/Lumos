@@ -3,7 +3,7 @@ type: system
 status: doing
 created: 2026-11-05
 updated: 2026-12-24
-responsibility: 負責 Kotlin/Android 寫法的 ast-grep 規則包(規則、樣本、自我檢查)與型錄 checks-catalog.md 的格式;自我檢查程式 check.py 的選擇點讀表與樣本自檢現在 Kotlin 與 C# 兩個語言共用(C# 由語言參數傳入,C# 的規則與型錄歸 [[Systems/csharp規則包]]);不負責新增告警閘本身的判定(那在 pitfalls-code-loop)、不負責 detekt 共用設定
+responsibility: 負責 Kotlin/Android 寫法的 ast-grep 規則包(規則、樣本、自我檢查)與型錄 checks-catalog.md 的格式;自我檢查程式 check.py 的選擇點讀表與樣本自檢現在三個語言共用(Kotlin、C#、Swift;後兩個由命令列給值,規則與型錄歸 [[Systems/csharp規則包]]、[[Systems/swift規則包]]);不負責新增告警閘本身的判定(那在 pitfalls-code-loop)、不負責 detekt 共用設定
 aliases: []
 about_code:
   - configs/ast-grep/kotlin-android/check.py
@@ -124,6 +124,7 @@ summary: |-
   PITFALL:資安情境題沒跳出來,不代表那個畫面有防護 [出處:[[Projects/資安檢查補三個缺口_計劃]] 設計審第一輪] [根因:情境題只看新增的行、只看 Kotlin、只認觸發字] [觸發:完全沒用到觸發字的敏感畫面(例如只有一顆付款按鈕)、只刪掉防護的改動、XML 版面、Java 檔] [不適用:密碼欄用了遮罩類別時會問] [修法:代碼審看 ARCH-75、ARCH-92 到 ARCH-94] [test:t_kt_security_situation_rows]
   PITFALL:專案更新工具鏈後,更新前寫好、還沒推的情境表態可能要重填 [出處:[[Projects/資安檢查補三個缺口_計劃]] 設計審第一輪] [根因:同一段程式多命中一列新的決策列時,段身分跟著變] [觸發:決策表加列或加觸發字] [不適用:那一段沒有多命中新列時身分不變、不用重填] [修法:照推送前印的新段身分重答那幾段] [防回歸:只影響還沒推的表態,已推的不回頭查]
   PITFALL:情境題的證據樣式只認名字、或只排除一種關掉的寫法,把防護清掉的改動就會被當成照做 [出處:代碼審第一輪,卷證 code-資安檢查補三個缺口] [根因:樣式一次只看一行,旗標自己單獨一行時加旗標與清旗標長一樣] [修法:列舉打開的寫法;分不出來的寧可不認、交盲判看] [觸發:替一列情境寫或改證據樣式] [不適用:該列的例外寫法本來就是不做那件事] [test:t_kt_security_situation_rows]
+  SEE:[[Projects/iOS改動選擇點_計劃]] [[Systems/swift規則包]]
 verified_by:
   - "[[Verification/2026-11-05_Kotlin規則包真專案實測]]"
   - "[[Verification/2026-11-06_Android行為測試範本紅綠矩陣實跑]]"
