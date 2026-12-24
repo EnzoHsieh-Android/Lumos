@@ -527,7 +527,7 @@ lumos guard kill <node> [--id <短身分>]   # 沙盒(worktree)真弄壞 → 綁
 - **怎麼拿到背書(補救順序)**:寫次數或併發測試 → 在管那支檔的筆記寫一條 ★INVARIANT★(若還沒有)→ `lumos guard bind` 綁上測試 → `guard kill-add --covers <題目id>` → 把測試、程式、含配方的筆記一起提交(要壓提交就先壓)→ `guard kill`(環境失敗就修好環境在同一版上重跑)→ 重表態。
 - **併發測試怎麼寫才咬得住**:用同步起跑(barrier)讓請求同時撞進關鍵段;斷言最終狀態(成功幾次、餘額多少),不斷言花了多久;最穩是在讀與寫之間留一個測試專用的暫停點,強制製造交錯。配方拿掉鎖、交易、唯一鍵或冪等檢查。偶發才紅的測試破壞測試抓不準,別拿來背書。**每一筆回應都要歸類**:成功、預期中的拒絕(例:庫存不足回 409),其餘(5xx、逾時、例外、錯誤碼不對)算歸不了類,斷言歸不了類 = 0 再看最終狀態——只看最終狀態,大半回 500 也照綠。C# 起跑閘用共用的 `TaskCompletionSource`(只保證放行前沒人進關鍵段、不保證到齊),不用 `Barrier`。範本:kotlin-idioms T4〈測試:並行請求每筆回應都要歸類〉、csharp-idioms T5。
 - **效能怎麼寫才咬得住**:斷言次數不斷言毫秒——查詢次數、對外呼叫次數、一次載入的筆數;資料量從 10 變 100 時次數不變。配方把批次改回逐筆。絕對延遲(p95 之類)不收當背書:寫成 `RULE:` 加 `FACT:[來源:生產]`,交給固定機器的效能 CI 或監控。
-- 壞法**從業務行為推導**（「驗章短路成恆真」），不從實作反轉；跑測試的指令由 `.lumos/config.json` 宣告（多平台 `platforms.<名>.run_cmd`、單平台 `test.run_cmd`，含 `{method}` 佔位）。Gradle 多模組專案每個模組的測試任務不同時，在同一層多寫一張模組指令表 `module_cmds`，`guard kill` 會照配方綁的測試所在的模組換指令——寫法與限制見下面〈多模組專案依模組選測試指令〉。
+- 壞法**從業務行為推導**（「驗章短路成恆真」），不從實作反轉；跑測試的指令由 `.lumos/config.json` 宣告（多平台 `platforms.<名>.run_cmd`、單平台 `test.run_cmd`，含 `{method}` 佔位）。Gradle 多模組專案、或 iOS 專案裡有好幾個 Swift 套件，每個模組的測試指令不同時，在同一層多寫一張模組指令表 `module_cmds`，`guard kill` 會照配方綁的測試所在的模組換指令——寫法與限制見下面〈多模組專案依模組選測試指令〉。
 - 八態（2026-07-29 oracle 品質包升級七態；2026-11-14 改動選擇點加 `skipped`）：**`killed`＝強證據**（綁定測試名與失敗標記鄰近共現，且標記不落在名字串內）／**`killed_unattributed`＝弱證據**（紅了但歸因不到綁定測試，可能是編譯錯/環境掛，印警告建議 run_cmd 加 filter）／**`timed_out_weak`＝弱證據且不計 killed**（刻意變更：掛掉可能是環境非變異）／`survived`（稻草人）／`drifted`（配方漂移重寫）／`abort`（baseline 就紅）／`error`／`skipped`（只在呼叫端傳了 stop_group_on 時出現：同一組已有決定性結果就略過，不算進 rc）。
 - rc 優先序：survived→1；drifted/abort/error→2；**全部弱證據→1**（沒有任一條被證實咬住，不得以 rc0 報成功）；有強殺且無錯→0。摘要「咬得住」只配全強殺，混弱證據改印「強殺 X / 弱 Y」。留痕進殺傷力帳(`lumos ledger cat kill`)，`lumos gov` 可查。
 - 天花板：證「接得住這條壞法」不證「接得住所有壞法」；沙盒只隔離程式碼不隔離 DB——只對自我清理的測試跑。
@@ -546,6 +546,22 @@ Android 專案拆成多個模組時，每個模組跑測試的 Gradle 任務都�
 
 單平台寫法把它放在 `test.module_cmds`。
 
+**iOS：一個 Swift 套件當一個模組**（2026-12-23，[[Projects/iOS多模組依模組選測試指令_計劃]]）。常見的樣子是一個 Xcode 專案加好幾個本地套件，兩邊都有測試。鍵是直接放著 `Package.swift` 的資料夾：
+
+```json
+{"platforms": {"ios": {"profile": "swift-xctest", "root": ".",
+  "run_cmd": "xcodebuild test -scheme App -destination 'platform=iOS Simulator,name=iPhone 17e' -only-testing:AppTests/PriceTests/{method}",
+  "module_cmds": {
+    "Packages/Pay": "swift test --package-path Packages/Pay --filter '[./]{method}(\\(|$)'",
+    "Packages/Ui": "cd Packages/Ui && xcodebuild test -scheme Ui -destination 'platform=iOS Simulator,name=iPhone 17e' -only-testing:UiTests/BadgeTests/{method}"}}}}
+```
+
+- **指令在平台根執行**，所以指令裡的路徑跟鍵一樣從平台根寫起；`root` 是 `ios` 時寫 `Packages/Pay`，不寫 `ios/Packages/Pay`。
+- **不用 iOS 專屬介面的套件用 `swift test`**：不開模擬器、比較快。篩選寫成上面那樣（JSON 裡反斜線要寫兩個），無參數、帶參數的 Swift Testing 測試與 XCTest 方法各對到一支。
+- **只支援 iOS 的套件（用到 UIKit 這類）不能用 `swift test`**，它在 Mac 上編譯會失敗；照 `Packages/Ui` 那一列，先進套件資料夾再叫 `xcodebuild`。
+- **`xcodebuild` 一列只跑得到一個類別的測試**：`-only-testing` 要寫「測試模組/類別/方法」，工具只換方法名。別的類別的測試會跑 0 支，合約測試閘與規格閘判「證不出」，不會假綠；`guard kill` 不看跑了幾支，會誤報成「測試沒守住」。Swift Testing 的方法名還要帶括號與參數標籤，這一列對它跑不到。
+- **以前照 `lumos init` 的提示設過 `swift test` 的專案要自己換篩選**：舊提示是 `(\\(\\)|$)`，帶參數的測試會跑 0 支；換成上面的 `(\\(|$)`。工具不替你改設定。
+
 **新專案:`lumos init` 會先列出模組資料夾**（2026-12-19）。專案還沒有設定檔、判成 Android、而且往下找到兩個以上的模組資料夾時，設定骨架多一個鍵 `_module_cmds_骨架`：每個模組資料夾一列，指令留著 `YOUR_MODULE` 佔位。這個鍵以底線開頭、載入時不讀，**不生效**；工具只列資料夾，不替你填 Gradle 路徑與任務名（模組可以在設定檔改位置，上例的 `:legacy-pay` 就不在同名資料夾）。照骨架 `_請先確認` 的說明做：
 
 - `run_cmd` 是**沒列進表的模組**用的指令：先把它的 `YOUR_MODULE` 換成最主要那個模組的 Gradle 路徑（通常是 app）。
@@ -560,15 +576,15 @@ Android 專案拆成多個模組時，每個模組跑測試的 Gradle 任務都�
 
 **寫表的規矩**（寫錯會在載入時被點名，標準錯誤印一行「⚠ 」開頭的警告）：
 
-- **鍵是資料夾，不是 Gradle 模組路徑。** 寫 `core/money`，不寫 `:core:money`；模組另外指定了資料夾時（上例 `:legacy-pay` 在 payments/legacy-pay-impl）寫資料夾。鍵含冒號算錯。
+- **鍵是資料夾，不是 Gradle 模組路徑**（Swift 是套件資料夾，不是套件名或 scheme）。寫 `core/money`，不寫 `:core:money`；模組另外指定了資料夾時（上例 `:legacy-pay` 在 payments/legacy-pay-impl）寫資料夾。鍵含冒號算錯。
 - **鍵從平台根寫起。** Gradle 專案放在平台根底下的子資料夾時要帶那一段，例 `android/core/money`。
 - **鍵相對平台根，別的設定從 git 根寫起。** 實機驗收的 `app_dirs`、效能結果資料夾（`results_dirs`）、選擇點略過資料夾（`choice.skip_dirs`）都從 git 根寫起；平台根在子資料夾（例 `root` 是 `android`）時兩種寫法差一層——表裡寫 `core/money`，那幾個設定寫 `android/core/money`。工具不替你轉換。
-- **鍵指的資料夾裡要直接放著 Gradle 建置檔。** 寫成沒有建置檔的上層資料夾（寫 `core` 而模組在 `core/money`）算錯。
+- **鍵指的資料夾裡要直接放著建置檔**：Gradle 是 `build.gradle.kts` 或 `build.gradle`，Swift 是 `Package.swift`。 寫成沒有建置檔的上層資料夾（寫 `core` 而模組在 `core/money`）算錯。
 - **鍵的大小寫與 Unicode 寫法要跟磁碟上的資料夾名逐字相同。** 不同會被點名，訊息給出磁碟上的寫法。只差 Unicode 組合寫法時（兩串字看起來一樣），訊息建議把資料夾改成只用英數字的名字——設定檔跨機器共用，同一個資料夾在不同機器上的寫法可能不同，照本機的寫法改不保險。「是不是只差寫法」用 Unicode 官方的不分大小寫比對來認（不是只轉小寫），少數轉小寫後會變形的字也對得起來。建置檔查不到而且資料夾進不去（這一層或上層沒有進入權限）時，訊息講「讀不到資料夾」，不講「沒有建置檔」；資料夾只是不能列、建置檔拿得到時照過。訊息裡看不見的字、像一般空白的字（不換行空白、全形空白這類）會印成 `\uXXXX`（超出基本平面的字是 8 碼的 `\UXXXXXXXX`），看到這種寫法就是鍵裡夾了那個字。
-- **模組的建置檔要用預設檔名**（`build.gradle.kts` 或 `build.gradle`）。建置檔另外取名的模組：它自己列在表裡會被點名「沒有 Gradle 建置檔」；它沒列、而它的上層資料夾在表裡時，它的測試會被當成上層模組的、用上層的指令跑：上層那條指令帶 `{method}` 時，結果是找不到測試而紅；上層那條是整套跑（不帶 `{method}`）時，結束碼 0 就判綠，那支測試其實沒被跑到——這是已知限制。出口：改回預設檔名，或不要把它的上層列進表。
+- **模組的建置檔要用預設檔名**（`build.gradle.kts` 或 `build.gradle`；Swift 是 `Package.swift`，只有 `Package@swift-6.0.swift` 這種帶版本檔名的資料夾不認）。建置檔另外取名的模組：它自己列在表裡會被點名「沒有 Gradle 建置檔」；它沒列、而它的上層資料夾在表裡時，它的測試會被當成上層模組的、用上層的指令跑：上層那條指令帶 `{method}` 時，結果是找不到測試而紅；上層那條是整套跑（不帶 `{method}`）時，結束碼 0 就判綠，那支測試其實沒被跑到——這是已知限制。出口：改回預設檔名，或不要把它的上層列進表。
 - **鍵不能經過符號連結**，要寫實際的資料夾。
 - **有表必有 `run_cmd`。** 表只列例外的模組；沒列到的模組與不屬於任何模組的測試用平台的 `run_cmd`。不支援只寫表。
-- **只有 Gradle 的 profile（`kotlin-junit`、`java-junit`）能寫表。**
+- **能寫表的 profile 有三種**：`kotlin-junit`、`java-junit`（看 Gradle 建置檔）與 `swift-xctest`（看 `Package.swift`）。
 - **多平台設定下 `test.module_cmds` 不生效**：寫了 `platforms` 之後最上層 `test` 整段都不生效，這個鍵也一樣；載入設定時會在標準錯誤提醒一次（只提醒、不擋），看到就把表搬到 `platforms.<平台>.module_cmds`。
 - 值裡沒有 `{method}` 不算錯，代表那個模組整套跑。
 - 工具不替你拼任務名，也不檢查鍵跟指令裡的模組路徑對不對得上；指令寫錯的結果是那條指令找不到測試，合約測試閘會判紅或證不出。
@@ -690,7 +706,7 @@ lumos sync-verified-by --apply    # 真寫(T1 atomic append,自帶 dedup,冪等)
 
 > scaffold/bind 只省「打字」,不省「確認」。doctor Check T + 誠實鐵則(上節)照舊兜底:stub 不填(留 Assert.Fail)= 紅;綁了不存在的方法 = 懸空被擋。
 >
-> **測試棧 profile(語言可插拔,P5)**:guard/Check T 的「認哪些測試方法」由 `.lumos/config.json` 決定。內建 profile(以 `TEST_PROFILES` 為準):**`csharp-xunit`(預設)**、**`kotlin-junit`**(Android 單元)、**`maestro`**(Android/iOS E2E,綁 flow `name:` 欄位;`file_must_match=^appId:` 只認真 flow;多字 name NO MATCH)、**`playwright`**(web E2E,綁 `test('名')`/`test.describe('名')`,標題整串比對,中文與空白都可以;不收半形逗號與方括號;檔名錨 `*.spec.*`/`*.test.*`)、**`dart`**(Flutter,檔名錨 `*_test.dart`)、**`python`**(行首 `def test_*`+檔名錨)、**`swift-xctest`**(iOS:XCTest `func test*` 與 Swift Testing `@Test func` 兩代並收;頂層 `*Tests` 目錄,pure 排除 `*UITests`;2026-09-08 補,★尚無真專案跑過★)、**`node-jest`** / **`node-vitest`**(Node 後端,同一份設定:`test/it/describe('名')` 含 `.only/.skip`,標題整串比對(句子名可綁,2026-10-15 起,見 [[Projects/測試名收自由字串_計劃]]);檔名錨 `*.test.*`/`*.spec.*`,`__tests__/` 下無後綴的檔不在錨內;2026-09-08 補,★尚無真專案跑過★)。各 profile 定:掃哪些副檔名、方法 regex、scaffold 副檔名、測試目錄偵測。**無 config = csharp-xunit,完全向後相容**。逃生口:`config.json` 的 `test` 可欄位級覆蓋 `exts`/`scaffold_ext`/`method_regex`/`file_name_match`(測試檔名錨,Playwright 自訂 testMatch 時用);多平台時寫在那個平台的設定裡(跟 `run_cmd` 同一層)。範本仍技術棧專屬、放各專案 `.lumos/guard-templates/`。
+> **測試棧 profile(語言可插拔,P5)**:guard/Check T 的「認哪些測試方法」由 `.lumos/config.json` 決定。內建 profile(以 `TEST_PROFILES` 為準):**`csharp-xunit`(預設)**、**`kotlin-junit`**(Android 單元)、**`maestro`**(Android/iOS E2E,綁 flow `name:` 欄位;`file_must_match=^appId:` 只認真 flow;多字 name NO MATCH)、**`playwright`**(web E2E,綁 `test('名')`/`test.describe('名')`,標題整串比對,中文與空白都可以;不收半形逗號與方括號;檔名錨 `*.spec.*`/`*.test.*`)、**`dart`**(Flutter,檔名錨 `*_test.dart`)、**`python`**(行首 `def test_*`+檔名錨)、**`swift-xctest`**(iOS:XCTest `func test*` 與 Swift Testing `@Test func` 兩代並收;頂層 `*Tests` 目錄,pure 排除 `*UITests`;沒有 import XCTest 或 Testing、相對平台根的路徑也沒有一段以 `Test`/`Tests` 結尾的檔不算測試檔,套件工具下載回來的相依套件也不算)、**`node-jest`** / **`node-vitest`**(Node 後端,同一份設定:`test/it/describe('名')` 含 `.only/.skip`,標題整串比對(句子名可綁,2026-10-15 起,見 [[Projects/測試名收自由字串_計劃]]);檔名錨 `*.test.*`/`*.spec.*`,`__tests__/` 下無後綴的檔不在錨內;2026-09-08 補,★尚無真專案跑過★)。各 profile 定:掃哪些副檔名、方法 regex、scaffold 副檔名、測試目錄偵測。**無 config = csharp-xunit,完全向後相容**。逃生口:`config.json` 的 `test` 可欄位級覆蓋 `exts`/`scaffold_ext`/`method_regex`/`file_name_match`(測試檔名錨,Playwright 自訂 testMatch 時用);多平台時寫在那個平台的設定裡(跟 `run_cmd` 同一層)。範本仍技術棧專屬、放各專案 `.lumos/guard-templates/`。
 > ```json
 > // 單平台:Android 專案 .lumos/config.json
 > { "test_profile": "kotlin-junit" }
@@ -705,7 +721,7 @@ lumos sync-verified-by --apply    # 真寫(T1 atomic append,自帶 dedup,冪等)
 >     "backend": {"profile": "csharp-xunit", "root": "../<後端 repo>"}  // 後端 API(另一 repo)
 >   } }
 > ```
-> **同一個平台底下有多個 Gradle 模組**(每個模組的測試任務不同):不用把每個模組設成一個平台,在那個平台多寫一張 `module_cmds` 表(鍵是相對平台根的模組資料夾、值是那個模組的測試指令;單平台寫法放 `test.module_cmds`),`[test:]` 照舊只寫測試名。鍵要跟磁碟上的資料夾名逐字相同(大小寫、Unicode 寫法)、不能經過符號連結、不是 Gradle 模組路徑;有表必有 `run_cmd`;多平台設定下 `test.module_cmds` 不生效。完整規矩、同名測試的處理與選擇點、人裁的差別見上面〈多模組專案依模組選測試指令〉。
+> **同一個平台底下有多個 Gradle 模組或 Swift 套件**(每個模組的測試指令不同):不用把每個模組設成一個平台,在那個平台多寫一張 `module_cmds` 表(鍵是相對平台根的模組資料夾、值是那個模組的測試指令;單平台寫法放 `test.module_cmds`),`[test:]` 照舊只寫測試名。鍵要跟磁碟上的資料夾名逐字相同(大小寫、Unicode 寫法)、不能經過符號連結、不是 Gradle 模組路徑;有表必有 `run_cmd`;多平台設定下 `test.module_cmds` 不生效。完整規矩、同名測試的處理與選擇點、人裁的差別見上面〈多模組專案依模組選測試指令〉。
 > 天花板:Check T 只驗測試識別子存在、不驗跑綠(CI 的事);E2E(maestro/playwright)要裝置/瀏覽器(無裝置才 skip);跨 repo 只讀不寫。**撰寫期用 Maestro MCP / Playwright MCP** 把 scaffold 的紅燈 stub 填到綠(開發工具、非合約守門)。
 > - **工具缺席(先列出要裝什麼,人同意才裝;無人值守時也一樣)**:要用該 MCP 但工具清單裡沒有(deferred 也 ToolSearch 不到)→ 先 `claude mcp list` 確認真的沒有,再一項一項列給人看:**工具名稱、來源(套件名或下載網址)、版本、會改到什麼**(寫進哪個設定檔、改不改 PATH、另外下載什麼)。MCP 伺服器、命令列工具、瀏覽器下載都算;沒列到的不裝,裝的版本要跟列的一樣,不要用 `@latest`。決策見 [[Systems/細節出處檢查]] d1。
 >   - Playwright(web),同意後才跑:`claude mcp add playwright npx @playwright/mcp@<列給人看的版本>`(前置 Node18+);瀏覽器是另一項下載,也要列出來、同意才跑 `npx playwright@<版本> install`(版本要跟那版 MCP 用的一樣,查法 `npm view @playwright/mcp@<版本> dependencies.playwright`)。

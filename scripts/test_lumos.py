@@ -203186,7 +203186,8 @@ def t_swift_discovery_skips_build_dirs():
     """[S5] 找測試不進 Swift 套件的編譯資料夾與 Xcode 的衍生資料夾(Projects/iOS跑過才算跑過_計劃)。
     樣本照 2026-12-18 實測:套件跑過 swift test 後 .build 底下有 test_entry_point.swift,裡面是 testCase、testSuite 這類函式。
     應抓到的錯:略過清單沒有 .build → ①紅;沒有 DerivedData → ②紅;略過清單誤傷真的測試目錄 → ③紅。"""
-    entry = "final class R {\n  func testCaseWillStart() {}\n  func testSuiteDidFinish() {}\n}\n"
+    # 兩支假檔帶 import XCTest(2026-12-23):不帶的話會先被「沒有 import、路徑也不像測試就不算」排除,略過清單壞了也照綠
+    entry = "import XCTest\nfinal class R {\n  func testCaseWillStart() {}\n  func testSuiteDidFinish() {}\n}\n"
     got = _fs_discover("swift-xctest", {
         "Tests/CoreTests/PriceTests.swift": "import XCTest\nfinal class P: XCTestCase {\n  func testReal() {}\n}\n",
         ".build/out/Intermediates.noindex/P.build/Debug/CoreTests-p.build/DerivedSources/test_entry_point.swift": entry,
@@ -203212,8 +203213,14 @@ def t_swift_init_run_cmd_package_vs_xcode():
     check("①根目錄只有 Package.swift → 測試指令照舊是 xcodebuild", d.get("test_profile") == "swift-xctest" and cmd(d) == xc, str(d)[:400])
     check("②純套件 → 請先確認 多一句,內含替代指令的字面", pkg in note(d), note(d))
     check("③提示講明只適用於不用 iOS 專屬介面的套件", "iOS 專屬" in note(d), note(d))
-    # 篩選字面是 2026-12-18 在 Swift 6.4.4 實測定下來的:只收行尾或「()」加行尾的寫法對 Swift Testing 全部對不到,這一條對兩種框架各對到剛好一支
-    check("④替代指令的字面照實測那一條", pkg == "swift test --filter '[./]{method}(\\(\\)|$)'", pkg)
+    # 篩選字面是 Swift 6.4.4 實測定下來的:結尾要求「()」相連時(2026-12-18 那一條),帶參數的測試 arg(n:) 跑 0 支;
+    # 2026-12-23 改成只要求左括號,無參數、帶參數、XCTest 三種各跑剛好 1 支
+    check("④替代指令的字面照實測那一條", pkg == "swift test --filter '[./]{method}(\\(|$)'", pkg)
+    hit = lambda name, full: re.search(pkg.split("'")[1].replace("{method}", name), full) is not None
+    for name, full in (("arg", "PayTests.arg(n:)"), ("arg", "PayTests.S/arg(n:)"), ("freeOne", "PayTests.freeOne()"), ("testPay", "PayTests.PayX/testPay")):
+        check(f"④b篩選填 {name} → 對得到 {full}", hit(name, full), pkg)
+    for name, full in (("freeOne", "PayTests.freeOneMore()"), ("testPay", "PayTests.PayX/testPayLater")):
+        check(f"④c篩選填 {name} → 對不到名字更長的 {full}", not hit(name, full), pkg)
     d, _ = _rrf_init({**sw, "Package.swift": "x\n", "App.xcodeproj/project.pbxproj": "x\n"})
     check("⑤根目錄另有 Xcode 專案檔 → 照舊、不寫提示", cmd(d) == xc and pkg not in note(d), str(d)[:400])
     d, _ = _rrf_init({**sw, "Package.swift": "x\n", "App.xcworkspace/contents.xcworkspacedata": "x\n"})
@@ -224748,6 +224755,190 @@ def t_module_cmd_targets():
     finally:
         _mc_cleanup(top)
     print("  ✓ t_module_cmd_targets")
+
+
+_SMC_APP = "RUN app {method}"
+_SMC_TABLE = {"Packages/Pay": "RUN pay {method}"}
+_SMC_PKGS = ("Packages/Pay", "Packages/Pay/Inner", "Packages/Ui")
+
+
+def _smc_xct(*names):
+    """一支有 import 的 XCTest 檔。"""
+    return "import XCTest\nfinal class T: XCTestCase {\n" + "".join(f"  func {n}() {{}}\n" for n in names) + "}\n"
+
+
+def _smc_tree(root, pkgs=_SMC_PKGS, files=None):
+    """例樹:pkgs 每個資料夾放 Package.swift、App/ 沒有建置檔、files 是 {相對路徑: 內容}。"""
+    root = Path(root)
+    (root / "App").mkdir(parents=True, exist_ok=True)
+    for d in pkgs:
+        _fs_write(root, f"{d}/Package.swift" if d else "Package.swift", "// swift-tools-version: 6.0\n")
+    for rel, text in (files or {}).items():
+        _fs_write(root, rel, text)
+    return root
+
+
+def _smc_cfg(table=None, profile="swift-xctest"):
+    return {"platforms": {"ios": {"profile": profile, "root": ".", "run_cmd": _SMC_APP, "module_cmds": dict(_SMC_TABLE) if table is None else table}}}
+
+
+def t_swift_module_cmds_config():
+    """[iOS 多模組依模組選測試指令 S1] Swift 平台能寫模組指令表,鍵要指到直接放著 Package.swift 的資料夾;錯誤訊息講 Swift 的檔名。
+    判準來源:計劃〈預期值表〉S1 各列。應抓到的錯:Swift 仍被當成不能寫表、拿 Gradle 建置檔判 Swift 的鍵(或反過來)、
+    對 iOS 專案講 Gradle、不能用的格式沒列出能用的三種、進不去的資料夾被講成沒有 Package.swift。"""
+    import os
+    m = _load_lumos_module()
+    top = _mc_tmp("smc1")
+    try:
+        root = _smc_tree(top / "p")
+        pd, err = _mc_load(m, root, _smc_cfg())
+        a, d = pd["platforms"]["ios"], ((pd.get("derived") or {}).get("ios") or {}).get("Packages/Pay") or {}
+        check("S1 例樹與例表 → 沒有錯誤、表放進平台資料、不印警告", "module_cmds_error" not in a and a.get("module_cmds") == _SMC_TABLE and err == "", f"{a.get('module_cmds_error')} {err}")
+        check("S1 模組平台資料的指令是表裡那條、模組是套件資料夾", d.get("run_cmd") == "RUN pay {method}" and d.get("module") == "Packages/Pay", str(d)[:300])
+        _fs_write(root, "droid/build.gradle.kts", "// g\n")
+        (root / "Packages" / "Dir" / "Package.swift").mkdir(parents=True)   # 同名的資料夾不是建置檔
+        for k in ("Packages", "droid", "Packages/Nope", "Packages/Dir"):
+            msg, px, _e = _mc_err(m, root, _smc_cfg({k: "X {method}"}), "ios")
+            check(f"S1 鍵 {k} 沒有 Package.swift → 點名鍵與 Package.swift、不提 build.gradle、當成沒有表",
+                  f"「{k}」" in msg and "Package.swift" in msg and "鍵要寫套件自己的資料夾(相對平台根)" in msg and "build.gradle" not in msg and "Gradle" not in msg and "derived" not in px, msg)
+        msg = _mc_err(m, root, _smc_cfg({"Packages/Pay:x": "X {method}"}), "ios")[0]
+        check("S1 鍵含冒號 → 講冒號、不提 Gradle", "冒號" in msg and "Gradle" not in msg, msg)
+        msg = _mc_err(m, root, _smc_cfg(profile="python"), "ios")[0]
+        check("S1 不在對照表裡的格式 → 列出三種能用的、講兩種建置檔",
+              all(x in msg for x in ("kotlin-junit", "java-junit", "swift-xctest", "Gradle", "Package.swift")), msg)
+        msg = _mc_err(m, root, {"platforms": {"ios": {"profile": "kotlin-junit", "root": ".", "run_cmd": _SMC_APP, "module_cmds": _SMC_TABLE}}}, "ios")[0]
+        check("S1 Kotlin 平台的鍵指到只有 Package.swift 的資料夾 → 照舊講 Gradle 建置檔", "Gradle 建置檔" in msg and "Package.swift" not in msg, msg)
+        if os.geteuid() != 0:
+            lock = root / "Packages" / "Lock"
+            _fs_write(root, "Packages/Lock/Package.swift", "x\n")
+            (root / "Packages" / "Link").mkdir()
+            os.symlink(lock / "Package.swift", root / "Packages" / "Link" / "Package.swift")
+            os.chmod(lock, 0)
+            try:
+                msg = _mc_err(m, root, _smc_cfg({"Packages/Lock": "X {method}"}), "ios")[0]
+                linked = _mc_err(m, root, _smc_cfg({"Packages/Link": "X {method}"}), "ios")[0]
+            finally:
+                os.chmod(lock, 0o755)
+            check("S1 套件資料夾進不去 → 講讀不到,不講成沒有 Package.swift", "讀不到資料夾" in msg, msg)
+            check("S1 Package.swift 是連結、指到的地方進不去 → 一樣講讀不到(要用 Package.swift 這個名字去問)", "讀不到資料夾" in linked, linked)
+    finally:
+        _mc_cleanup(top)
+    print("  ✓ t_swift_module_cmds_config")
+
+
+def t_swift_module_cmd_targets():
+    """[iOS 多模組依模組選測試指令 S2 S3] 共用查法對 Swift 平台用 Package.swift 認模組;同一個根的 Kotlin 與 Swift 平台共用快取時各認各的。
+    判準來源:計劃〈預期值表〉S2、S3 各列。應抓到的錯:認模組仍看 Gradle 建置檔、巢狀套件被歸到外層、平台根的套件被當成模組、
+    快取鍵少了建置檔名(先查的那一邊把答案留給另一邊)。"""
+    m = _load_lumos_module()
+    top = _mc_tmp("smc2")
+    try:
+        def tg(pd, name, plat="ios", cache=None):
+            return m._module_cmd_targets(pd, plat, name, m._ModuleCmdCache() if cache is None else cache)
+        files = {"Packages/Pay/Tests/PayTests/A.swift": _smc_xct("testPay", "testBoth"), "Packages/Pay/Inner/Tests/InnerTests/I.swift": _smc_xct("testInner"),
+                 "Packages/Ui/Tests/UiTests/U.swift": _smc_xct("testUi"), "AppTests/B.swift": _smc_xct("testApp", "testBoth")}
+        root = _smc_tree(top / "p", files=files)
+        pd = _mc_load(m, root, _smc_cfg())[0]
+        for name, want in (("testPay", ("Packages/Pay", "RUN pay {method}", True)), ("testInner", ("Packages/Pay/Inner", _SMC_APP, False)),
+                           ("testUi", ("Packages/Ui", _SMC_APP, False)), ("testApp", (None, _SMC_APP, False))):
+            got = tg(pd, name)
+            check(f"S2 {name} → 一項 {want}", got == ([want], None), str(got))
+        lst, e = tg(pd, "testBoth")
+        check("S2 同名測試一半在套件、一半在 AppTests → 沒有指令、錯誤列出兩邊", lst == [] and "Packages/Pay" in str(e) and "平台根" in str(e) and "AppTests/B.swift" in str(e), str(e))
+        r2 = _smc_tree(top / "rootpkg", pkgs=("", *_SMC_PKGS), files=files)
+        got = tg(_mc_load(m, r2, _smc_cfg())[0], "testApp")
+        check("S2 平台根自己有 Package.swift → 一樣不算模組", got == ([(None, _SMC_APP, False)], None), str(got))
+
+        mix = top / "mix"
+        _fs_write(mix, "mix/build.gradle.kts", "// g\n")
+        _fs_write(mix, "mix/ios/Package.swift", "// p\n")
+        _mc_kt(mix / "mix/ios/src/test/kotlin/KTest.kt", ("ktOnly",))
+        _fs_write(mix, "mix/ios/Tests/STests/S.swift", _smc_xct("testSwiftOnly"))
+        pm = _mc_load(m, mix, {"default_platform": "k", "platforms": {
+            "k": {"profile": "kotlin-junit", "root": ".", "run_cmd": "RUN k {method}", "module_cmds": {"mix": "RUN kmix {method}"}},
+            "s": {"profile": "swift-xctest", "root": ".", "run_cmd": "RUN s {method}", "module_cmds": {"mix/ios": "RUN smix {method}"}}}})[0]
+        want = {"k": ([("mix", "RUN kmix {method}", True)], None), "s": ([("mix/ios", "RUN smix {method}", True)], None)}
+        names = {"k": "ktOnly", "s": "testSwiftOnly"}
+        for order in (("k", "s"), ("s", "k")):
+            cache = m._ModuleCmdCache()
+            got = {p: tg(pm, names[p], p, cache) for p in order}
+            check(f"S3 共用一份快取、先查 {order[0]} → 兩邊各認各的建置檔", got == want, str(got))
+    finally:
+        _mc_cleanup(top)
+    print("  ✓ t_swift_module_cmd_targets")
+
+
+def _swf_walk_names(m, root, profile="swift-xctest"):
+    return m.discover_test_methods(root, dict(m.TEST_PROFILES[profile]))
+
+
+def t_swift_walk_test_files_only():
+    """[iOS 多模組依模組選測試指令 S4 S9] Swift 走訪測試檔不算進下載回來的相依套件,也不算「沒有 import 測試框架、路徑也不像測試」的正式碼;
+    被排除時合約測試閘的說明講得出檔案要符合什麼條件。
+    判準來源:計劃〈預期值表〉S4、S9 各列(分布量自 21 個開源 iOS 專案)。應抓到的錯:只看資料夾名就略過(丟掉自己的 checkouts)、只看 import
+    (丟掉畫面測試)、只看路徑(丟掉路徑不像測試的真測試)、把平台根自己的名字算進去、import 比法漏掉縮排、檔頭標記、分號,
+    名字相近的模組也算、影響別的語言、說明只講函式寫法。"""
+    import os
+    m = _load_lumos_inproc()
+    top = _mc_tmp("swf")
+    plain = lambda n: f"func {n}() {{}}\n"
+    try:
+        files = {
+            "Packages/Pay/Package.swift": "// p\n", "Packages/Pay/Tests/PayTests/A.swift": _smc_xct("testPay", "testConnection"),
+            ".deps/workspace-state.json": "{}", ".deps/checkouts/Dep/Tests/D.swift": _smc_xct("testPay", "testDepOnly"),
+            ".deps/registry/downloads/a/b/1.0.0/Tests/F.swift": _smc_xct("testF"), ".deps/mine/Tests/G.swift": _smc_xct("testG"),
+            "Tools/checkouts/Tests/E.swift": _smc_xct("testE"), "Tools/registry/Tests/R.swift": _smc_xct("testR"),
+            "App/Settings.swift": "struct S {\n  func testConnection() {}\n}\n", "App/Net.swift": plain("testNet"),
+            "AppUITests/Login.swift": plain("testLogin"), "AppTests/B.swift": plain("testB"), "Src/PriceTests.swift": plain("testPrice"),
+            "Runner/Shots.swift": _smc_xct("testShots"),
+            "Runner/Indent.swift": "#if canImport(Testing)\n    import Testing\n\n    @Test func indented() {}\n#endif\n",
+            "Runner/Bom.swift": "\ufeffimport XCTest\n" + plain("testBom"), "Runner/Semi.swift": "import Foundation; import XCTest\n" + plain("testSemi"),
+            "Src/C.swift": "import TestingSupport\n" + plain("testC"), "Src/D.swift": "@preconcurrency import XCTest\n" + plain("testD"),
+            "Src/P.swift": "public import Testing\n" + plain("testP"), "Src/K.swift": "import class XCTest.XCTestCase\n" + plain("testK"),
+            "Src/M.swift": "// 這裡不要 import XCTest\n" + plain("testM"),
+            "Src/Tab.swift": "#if canImport(XCTest)\n\timport XCTest\n" + plain("testTab") + "#endif\n",
+            "Src/Spi.swift": "@_spi(Experimental) import Testing\n" + plain("testSpi"),
+        }
+        access = ("package", "internal", "private", "fileprivate")
+        kinds = ("struct", "enum", "protocol", "typealias", "func", "let", "var")
+        files.update({f"Src/Acc{i}.swift": f"{w} import XCTest\n" + plain(f"testAcc{i}") for i, w in enumerate(access)})
+        files.update({f"Src/Kind{i}.swift": f"import {w} Testing.X\n" + plain(f"testKind{i}") for i, w in enumerate(kinds)})
+        written = [f"testAcc{i}" for i in range(len(access))] + [f"testKind{i}" for i in range(len(kinds))]
+        root = _smc_tree(top / "p", pkgs=(), files=files)
+        got = _swf_walk_names(m, root)
+        for n in ("testPay", "testConnection", "testG", "testE", "testR", "testLogin", "testB", "testPrice", "testShots", "indented", "testBom", "testSemi", "testD", "testP", "testK", "testTab", "testSpi", *written):
+            check(f"S4 {n} 找得到", n in got, str(sorted(got)))
+        for n in ("testDepOnly", "testF", "testNet", "testC", "testM"):
+            check(f"S4 {n} 不算測試", n not in got, str(sorted(got)))
+        pd = _mc_load(m, root, _smc_cfg())[0]
+        for n in ("testPay", "testConnection"):
+            t = m._module_cmd_targets(pd, "ios", n, m._ModuleCmdCache())
+            check(f"S4 {n} 只對到套件那支、共用查法回套件的指令", t == ([("Packages/Pay", "RUN pay {method}", True)], None), str(t))
+        for name in ("SpeedTest", "wt", "MyTests/app"):
+            r = _smc_tree(top / name, pkgs=(), files={"App/Net.swift": plain("testNet"), "AppTests/B.swift": plain("testB")})
+            g = _swf_walk_names(m, r)
+            check(f"S4 平台根叫 {name} → 答案不隨資料夾名變", "testNet" not in g and "testB" in g, str(sorted(g)))
+        cwd = os.getcwd()
+        try:
+            os.chdir(top / "SpeedTest")
+            g = _swf_walk_names(m, Path("."))
+        finally:
+            os.chdir(cwd)
+        check("S4 平台根是相對路徑 . → 一樣", "testNet" not in g and "testB" in g, str(sorted(g)))
+        py = top / "py"
+        _fs_write(py, "checkouts/test_a.py", "def test_x():\n    pass\n")
+        _fs_write(py, "workspace-state.json", "{}")
+        check("S4 別的語言不受影響", "test_x" in _swf_walk_names(m, py, "python"), "")
+
+        r9 = _smc_tree(top / "s9", pkgs=(), files={"Verify/LoginChecks.swift": "import AppTestSupport\nfinal class L: Base {\n  func testLogin() {}\n}\n"})
+        for extra, where in (({}, "內建寫法"), ({"method_regex": r"func\s+(test\w+)"}, "自設 method_regex")):
+            _fs_write(r9, ".lumos/config.json", json.dumps({"platforms": {"ios": {"profile": "swift-xctest", "root": ".", "run_cmd": _SMC_APP, **extra}}}))
+            check(f"S9 {where}:被排除的檔裡的名字不算真的測試", "testLogin" not in m.discover_test_methods(r9, m.load_platforms(r9)["platforms"]["ios"]["profile"]), "")
+            why = str(m._run_bound_tests(r9, [("Systems/x", "ios", "testLogin", "fake")]))
+            check(f"S9 {where}:說明講得出檔案條件", "import XCTest" in why and "Tests 結尾" in why and (not extra or "method_regex" in why), why)
+    finally:
+        _mc_cleanup(top)
+    print("  ✓ t_swift_walk_test_files_only")
 
 
 def _mc_gov_bound(proj):
