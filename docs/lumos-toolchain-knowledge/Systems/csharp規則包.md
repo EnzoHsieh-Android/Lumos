@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-12-05
-updated: 2026-12-23
+updated: 2026-12-24
 responsibility: 負責 C# 選擇點的 ast-grep 規則包(規則、樣本)與 C# 告警規則包(`configs/ast-grep/csharp/`:接閘、覆核、停放三級的規則、設定與樣本;地基 4 條、資安 12 條、指標規則 1 條,資安與指標那 13 條全在停放級)、C# 型錄 checks-catalog.md 的內容與列號(含〈告警型錄〉的 SGC- 代號、〈資安涵蓋〉與它的〈沒檢查的〉,以及排在〈告警型錄〉之前的〈介面契約差異閘〉那一節的採用說明;那道閘本身的家是 contract-diff)、技能文件的〈資安分析器配方〉〈套件弱點稽核〉〈相依套件弱點掃描當資安證據〉〈秘密掃描〉〈污點分析(CodeQL)當資安證據〉(這四段掃描的完整做法在參考檔 `skills/csharp-idioms/security-scans.md`,設定配方在 `skills/csharp-idioms/security.md`,技能檔本體只留硬規則與指路)〈資安自寫規則〉〈指標當驗收證據〉〈效能證據怎麼留〉〈照假設檔寫查詢預算〉〈個資與外洩〉與測試範本(T1 端點授權、T2 資源擁有者,含 T2 的〈再收一種:破壞測試證據〉;T3 照假設檔寫查詢預算,是技能檔那一節的例子與指令細節、不是資安範本;T4 帳本與對帳的性質測試,是 cs-ledger、cs-recon 兩題指過來的範本,也不是資安範本;T5 並行請求的回應歸類) `skills/csharp-idioms/test-templates.md`,以及選擇點語言表 C# 那一列的說明;C# 業務情境題在 `skills/csharp-idioms/checks-catalog.md` 的〈情境決策表〉(表本身只給審查參考、不接閘;D-3、D-11、D-14 另由 C# 流程證據四題在推送前問);不負責型錄與告警包的自檢程式本身(在 kotlin規則包,共用自檢的 --choice-pack、--alert-pack 兩種參數模式)、不負責選擇點掃描與跑壞法的判定(在 guard-kill 與規格閘)、不負責回合結束鉤子與新增告警閘(在 回合結束寫法檢查 與 lint-new-gate)、不負責資安證據閘怎麼判分析器報告(在 安全證據閘)、不負責讀效能假設檔與對查詢次數上限的指令本身(在 效能假設檔)
 aliases: []
 about_code:
@@ -86,7 +86,7 @@ summary: |-
   PITFALL:有解密金鑰就當成「只解密的權杖」而不報,會放過真漏洞 [出處:[[Projects/資安檢查補三個缺口_計劃]] 設計審第一輪] [根因:以為沒有那把金鑰就造不出權杖,沒實跑;不要求簽章時,沒簽章也沒加密的權杖一樣被收下] [觸發:替這類規則加「不報」的條件] [不適用:另給 SignatureValidator 時函式庫改走那支委派,寫得對不對由 SGC-14 管] [修法:每個不報的條件先拿真函式庫跑一次攻擊者的權杖] [test:t_csharp_unsigned_token_rule]
   RULE:資安自寫規則要離開停放級,除了上面那條「樣本外判到 10 處以上、誤報一成以下」,還要先備齊四件:逐項拿掉規則條件的改壞證據(每拿掉一個比對樣式、正規式選項或結構條件,都有一支樣本變紅)、規則檔頭每一項已知漏各有一支 known-miss- 開頭的壞例樣本並釘 0 命中、帶已知誤報樣本的先收窄到樣本不中再重量、要進回合結束檢查的先量掃描秒數(三萬行的平坦檔與單句一萬層的長鏈各只跑那一條,都要在 2 秒內) [依據:審計] [since:2026-12-08] [confirmed:2026-12-08] [retire:when-gone:skills/csharp-idioms/checks-catalog.md::cs-auth-]
   WHY:資安規則「逐項拿掉規則條件」的改壞證據在停放時不做、升級前才做 [出處:[[Projects/CSharp資安靜態檢查_計劃]] 2026-12-08 裁定採乙] [因:升級前要重量樣本外,那時規則形狀還會動,現在補的證據到時要重做;SGC-8、SGC-10 這一版改了規則本體,所以已經先做] [不選:這一版就把 11 條都補齊]
-  PITFALL:帶已知誤報樣本(review-fp- 開頭)的規則搬進接閘級或覆核級,共用自檢就不過 [出處:[[Projects/CSharp資安靜態檢查_計劃]]〈實測〉八、十] [根因:自檢不准接閘級與覆核級命中任何好例,已知誤報樣本也算好例] [repro:把 cs-auth-minimal-endpoint-without-authorization.yml 搬進 rules/ 跑共用自檢,3 個問題] [修法:先把規則收窄到樣本不中、樣本改名成一般好例、重量樣本外] [影響:SGC-11、13、15、17、18 五條照現在的形狀沒有直接升級的路;SGC-13 的設定鍵名誤報是其中一例,清單型的 SGC-11 收窄不了就留在停放]
+  PITFALL:帶已知誤報樣本(review-fp- 開頭)的規則搬進接閘級或覆核級,共用自檢就不過 [出處:[[Projects/CSharp資安靜態檢查_計劃]]〈實測〉八、十] [根因:自檢不准接閘級與覆核級命中任何好例,已知誤報樣本也算好例] [repro:把 cs-auth-minimal-endpoint-without-authorization.yml 搬進 rules/ 跑共用自檢,3 個問題] [修法:先把規則收窄到樣本不中、樣本改名成一般好例、重量樣本外] [影響:SGC-11、13、15、17、18、26 六條照現在的形狀沒有直接升級的路;SGC-13 的設定鍵名誤報是其中一例,清單型的 SGC-11 收窄不了就留在停放]
   PITFALL:SGC-10 的原型抓 AllowAnyOrigin() 配 AllowCredentials(),每一次命中都不是真問題 [出處:[[Projects/CSharp資安靜態檢查_計劃]] 設計審第一輪] [根因:寫規則時只讀了文件的警告句、沒實跑;這種寫法框架建政策時就丟例外,服務起不來] [修法:只留判斷一律回 true 的 SetIsOriginAllowed 配 AllowCredentials()] [防回歸:好例 FrameworkRejectsAnyOrigin.cs(共用自檢要求好例 0 命中),t_csharp_rulepack_security_rules 另釘它 0 命中]
   WHY:技能文件的負向斷言(提到覆核或停放設定檔的子句要帶否定詞、json 範本不准指到那兩份設定、提到 obj/ 或 bin/ 要同時提 .gitignore)只當一張列得出來的黑名單,不宣稱擋得住所有矛盾 [出處:[[Projects/CSharp資安靜態檢查_計劃]] 2026-12-08 裁定第 9 項] [因:原型五種改壞抓到四種,同一個子句裡接相反的話擋不到] [不選:只留整句釘——另起一句說可以接停放級時照綠] [test:t_csharp_idioms_skill_no_contradiction]
   WHY:指標規則 cs-metriccollector-null-scope(SGC-4,抓測試裡收集器範圍傳 null)放進這一包的停放級,而且只當提醒、不打算升級進閘 [出處:[[Projects/CSharp_OpenTelemetry指標條款_計劃]] 範圍 4、〈已裁定〉1 與 4(編排者依使用者授權代裁,待使用者複核)] [因:樣本外命中數是 0;官方允許刻意聽靜態全域 Meter 時傳 null,規則分不出這種正當用法;它只對測試碼有意義,而回合結束檢查預設不掃測試路徑,為一條規則改路徑規則不划算] [不選:另開一包放測試寫法規則;為它改回合結束檢查的路徑規則;放進 test-guard——test-guard 判的是斷言敷不敷衍,這條抓的是測試之間互相汙染,不是同一件事] [test:t_csharp_rulepack_unwired_dir]

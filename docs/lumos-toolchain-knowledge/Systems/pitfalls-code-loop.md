@@ -244,7 +244,7 @@ WHY: 本次優先補正常行為保護與新問題歸因，因為只證明原問
 REVISIT:2026-11-03 依試行計劃檢查樣本與成本，決定停止、縮減或經使用者裁決後延長。
 
 ## 組件
-- `scripts/lumos` `cmd_pitfalls`:三模式(spec 提問 / --check 缺節擋 / --diff 代碼風險 manifest+tier),vault-free、詞表自帶。
+- `scripts/lumos` `cmd_pitfalls`:三模式(spec 提問 / --check 缺節擋 / --diff 代碼風險 manifest+tier),詞表自帶;分級不讀筆記庫。會讀的只有兩處提醒:計劃模式比已知坑,以及碰到敏感面時查有沒有登記資安護欄(改動側讀提交樹那一版)。
 - `cmd_loop_status --gate` 的 `--spec` 改可選(缺 → G1 skip;供 code-loop 吃 G2 枯竭錨)。
 - `skills/lumos-code-loop/SKILL.md`:對抗代碼審(bug canary 四型+三道防污染+辯方+證據閘+mutation 冒煙),tier high 觸發。
 - 接線:orchestrator-prompt(步驟1節名+2.8 pitfalls --check)/graph-discipline(終審前 --diff→code-loop)/design-loop skill(審前 --check)/project-notes(指令表+gate 契約)。
