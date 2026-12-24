@@ -221907,7 +221907,7 @@ def t_choice_push_grouped():
               out[-3500:])
         l1 = out.split("存活·第1層", 1)[-1].split("[選擇點]", 1)[0]
         l3 = out.split("存活·第3層", 1)[-1].split("[選擇點]", 1)[0]
-        check("S5 第 1 層印前 5 題與「其餘 2 題」,每題都標還沒有人確認,7 個位置都在", "其餘 2 題" in l1 and len(_re.findall(r"第 \d 題\(還沒有人確認\)", l1)) == 7
+        check("S5 第 1 層印前 5 題與「其餘 2 題」,每題都標還沒有人確認,7 個位置都在", "其餘 2 題" in l1 and "這批答完再問下一批;會影響程式的都答完,才寫受影響的部分" in l1 and len(_re.findall(r"第 \d 題\(還沒有人確認\)", l1)) == 7
               and sorted(set(_cpl_locs(l1))) == list(range(5, 12)), l1)
         g3 = l3.split(_CPL_S3, 1)[-1].split(_CPL_S1, 1)[0] if l3.find(_CPL_S1) > l3.find(_CPL_S3) else l3.split(_CPL_S3, 1)[-1]
         check("S5 第 3 層照條款分兩組、S3 那組列 2 個位置、兩組都帶 ⚠", _CPL_S3 in l3 and _CPL_S1 in l3 and set(_cpl_locs(g3.split("→", 1)[0])) == {12, 13}
@@ -231259,15 +231259,15 @@ def t_spec_decisions_units_view():
     top = "沒講定的決定(寫完程式後列的,清單 LA):2 個,都是 AI 補的"
     check("列決定 S10 沒有題目時只印開頭一行", pr() == [top], str(pr()))
     check("直接列 S7 去掉的逐題印;照舊版的多一行", pr(stale="照舊版", dropped=[yes, one]) == [top, "  ⚠ 照舊版", "  去掉 2 題,人已經回答過照這樣(指錯就會少問,請掃一眼):", "    d-000000aa 答過 甲 → 現在:答過 甲的做法", "    d-00000003 說不要 → 現在:說不要的做法"], "\n".join(pr(stale="照舊版", dropped=[yes, one])))
-    tell = lambda i: [f"     記回答:lumos spec-origin 'P_計劃' --answer {i} --quote=\"<那個人的原話>\"(照這樣就加 --as-is)", "     只記那個人真的說過的話;還沒有人回答就留著,不要自己代填;一般專案沒人回答就停下來等,標記不等於可以動工"]
+    tell = lambda i: [f"     記回答:lumos spec-origin 'P_計劃' --answer {i} --quote=\"<那個人的原話>\"(照這樣就加 --as-is)", "     只記那個人真的說過的話;還沒有人回答就留著,不要自己代填;一般專案沒人回答就停下來等(只停受影響的部分,判不出就當作受影響),標記不等於可以動工"]
     body = ["     也說得通:別的做法", "     位置:S1"]
     check("直接列 S8 人說不要的那一段,記回答的指令用它的題號", pr(against=[one]) == [top, "人說過不要這樣,現在還是這樣(1 題,先處理;改好了就重列一次,那個人改變主意就再記一次回答):", "  - d-00000003 說不要 → 現在:說不要的做法", *body, *tell("d-00000003")], "\n".join(pr(against=[one])))
     ask = [_sd_one(_sd_kept(1, "甲")), lone]
     got = pr(ask=ask, against=[one], rest=[_sd_one(_sd_kept(2, "乙")), lone], degraded=[_sd_hard(9, "#")])
     check("直接列 S6 先問的題:編號、細節、指令用第一題的題號", got[5:13] == ["先問人這 2 題(改成白話再問,值要照抄;都是 AI 補的,還沒有人確認):", "  1. d-00000001 甲 → 現在:甲的做法", *body, "  2. v-1 「※」 — 預期值表第 9 行,條款 S1", "     需求沒說過要用「※」,它出現在「印配料」這一條。這是你要的嗎?不是的話要什麼?", *tell("d-00000001")], "\n".join(got))
-    check("列決定 S10 其餘的題與舊符號逐題一行", got[13:] == ["其餘 2 題(AI 補的,還沒有人確認):", "  d-00000002 乙 → 現在:乙的做法 — S1", "  v-1 「※」 — 預期值表第 9 行,條款 S1", "改動前的程式出現過、但需求沒說的符號 1 題(出現過不代表這裡也該用;還沒有人確認):", "  v-9 「#」 — 預期值表第 9 行,條款 S1"], "\n".join(got[13:]))
+    check("列決定 S10 其餘的題與舊符號逐題一行", got[13:] == ["其餘 2 題(AI 補的,還沒有人確認):這批答完再問下一批;會影響程式的都答完,才寫受影響的部分", "  d-00000002 乙 → 現在:乙的做法 — S1", "  v-1 「※」 — 預期值表第 9 行,條款 S1", "改動前的程式出現過、但需求沒說的符號 1 題(出現過不代表這裡也該用;還沒有人確認):", "  v-9 「#」 — 預期值表第 9 行,條款 S1"], "\n".join(got[13:]))
     got = pr(rest=[_sd_one(_sd_kept(2, "乙")), lone], degraded=[_sd_hard(9, "#")], all_=False)
-    check("選項代號 S7 預設:其餘與舊符號各一行,只有題數與指令", got == [top, "其餘 2 題(AI 補的,還沒有人確認):先不用看;要看全部:lumos spec-origin 'P_計劃' --all", "改動前的程式出現過、但需求沒說的符號 1 題(出現過不代表這裡也該用;還沒有人確認):先不用看;要看全部:lumos spec-origin 'P_計劃' --all"], "\n".join(got))
+    check("選項代號 S7 預設:其餘與舊符號各一行,只有題數與指令", got == [top, "其餘 2 題(AI 補的,還沒有人確認):這批答完再問下一批;會影響程式的都答完,才寫受影響的部分;先不用看;要看全部:lumos spec-origin 'P_計劃' --all", "改動前的程式出現過、但需求沒說的符號 1 題(出現過不代表這裡也該用;還沒有人確認):先不用看;要看全部:lumos spec-origin 'P_計劃' --all"], "\n".join(got))
     got = pr(ask=ask[:1], unconfirmed=[_sd_one(_sd_kept(4, "早"))])
     check("選項代號 S5 沒答的那一段:題號、細節、還沒有人確認", got[-6:] == ["動工前問過、寫完後沒再列出的 1 題,還沒有人確認(跟這次要問的一起問):", "  - d-00000004 早 → 現在:早的做法", *body, *tell("d-00000001")], "\n".join(got))
     check("列決定 S10 動工前那份標動工前", "動工前先問人這 1 題(" in "\n".join(pr(kind="before", ask=ask[:1])) and "動工前列的" in pr(kind="before")[0])
@@ -231335,13 +231335,13 @@ def t_spec_decisions_units_merge():
     plain = [ask(f"問{i}", hit(i)) for i in range(1, 8)]
     plain[1]["more"], plain[1]["state"], plain[6]["where"], plain[5]["state"] = ["細一", "細二"], "人已經回答過", "條款 S1", "人已經回答過"
     open_ = "還沒有人確認"
-    want = [f"  要問人的決定 7 題,涵蓋 7 個存活(都是 AI 自己選的,{open_};一次先問前 5 題;一般專案沒人回答就停下來等,標記不等於可以動工):"]
+    want = [f"  要問人的決定 7 題,涵蓋 7 個存活(都是 AI 自己選的,{open_};一次先問前 5 題;一般專案沒人回答就停下來等(只停受影響的部分,判不出就當作受影響),標記不等於可以動工):"]
     for i in range(1, 6):
         want += [f"    第 {i} 題({'人已經回答過' if i == 2 else open_}):問{i}", f"      為什麼排這裡:{why(plain[i - 1])}", *(["      細一", "      細二"] if i == 2 else []), row(plain[i - 1]["rows"][0])]
-    want += [f"  其餘 2 題:AI 的決定,{open_}(不是已處理;推送閘照它的回報上限擋):", f"    第 6 題(人已經回答過):問6 — {locs(plain[5])}", f"    第 7 題({open_}):問7 — {locs(plain[6])}、條款 S1"]
+    want += [f"  其餘 2 題:AI 的決定,{open_}(不是已處理;這批答完再問下一批;會影響程式的都答完,才寫受影響的部分;推送閘照它的回報上限擋):", f"    第 6 題(人已經回答過):問6 — {locs(plain[5])}", f"    第 7 題({open_}):問7 — {locs(plain[6])}、條款 S1"]
     check("列決定 S11 要問人的決定:前五題全印、其餘一題一行", m._choice_human_asks(plain) == want, "\n".join(m._choice_human_asks(plain)))
     bare = {**ask("只有決定"), "where": "條款 S1"}
-    check("列決定 S11 沒有存活時標題照講;剛好五題就沒有其餘", m._choice_human_asks([bare])[0] == f"  要問人的決定 1 題,沒有存活(都是 AI 自己選的,{open_};一次先問前 5 題;一般專案沒人回答就停下來等,標記不等於可以動工):" and len([x for x in m._choice_human_asks([bare] * 5) if "其餘" in x]) == 0 and m._choice_human_asks([bare] * 6)[-1] == f"    第 6 題({open_}):只有決定 — 條款 S1")
+    check("列決定 S11 沒有存活時標題照講;剛好五題就沒有其餘", m._choice_human_asks([bare])[0] == f"  要問人的決定 1 題,沒有存活(都是 AI 自己選的,{open_};一次先問前 5 題;一般專案沒人回答就停下來等(只停受影響的部分,判不出就當作受影響),標記不等於可以動工):" and len([x for x in m._choice_human_asks([bare] * 5) if "其餘" in x]) == 0 and m._choice_human_asks([bare] * 6)[-1] == f"    第 6 題({open_}):只有決定 — 條款 S1")
 
     def lines(rows, merge=None, **sp):
         got = {"asks": [], "clauses": {}, "body": [], "equiv": [], "undecided": [], "unread": [], "unjudged": [], **sp}
@@ -231471,7 +231471,7 @@ def t_spec_decisions_units_io():
         check("列決定 S13 推送前:列過、沒改過不印;照舊版的講一句;比的是被推的那個提交", push() == "" and push(stale="照舊版") == f"{head}P_計劃 照舊版(只是提醒,不用重列)\n" and told == [({"base": None}, "docs/x-knowledge/", "完整T")] and (push(rng="main.."), told[0][2])[1] == "完整HEAD", str(told))
         early = {"kind": "before", "rows": [_sd_kept(1, "早"), _sd_kept(2, "晚")]}
         check("選項代號 S5 推送前:動工前問過、寫完後沒再列出 → 一行帶題數與指令;再列出的不算", (push(early=early), push(early=early, doc=({"kind": "after", "rows": [_sd_kept(7, "新", same_as="d-00000001")]}, None)), push(early=early, doc=({"kind": "after", "rows": [_sd_kept(7, "新", same_as="d-00000001"), _sd_kept(8, "新", same_as="d-00000002")]}, None)))
-              == (*(f"{head}P_計劃 動工前問過 {n} 題,寫完後沒再列出,還沒有人確認(一般專案沒人回答就停下來等,標記不等於可以動工):lumos spec-origin 'P_計劃'(只提示不擋)\n" for n in (2, 1)), ""), push(early=early))
+              == (*(f"{head}P_計劃 動工前問過 {n} 題,寫完後沒再列出,還沒有人確認(一般專案沒人回答就停下來等(只停受影響的部分,判不出就當作受影響),標記不等於可以動工):lumos spec-origin 'P_計劃'(只提示不擋)\n" for n in (2, 1)), ""), push(early=early))
         other = "Projects/A_計劃.md"
         (env.vault / other).write_text(_so_plan_text(clauses=_SD_CL), encoding="utf-8")
         check("列決定 S13 推送前:沒有原話的計劃跳過,後面的照印", push(doc=(None, None), plans=(rel, other)) == miss)
@@ -231489,7 +231489,7 @@ def t_spec_decisions_units_io():
             return call(m._sd_points, e, str(d), "R", "T", view if view is not None else {"guard": {"live": [rel]}}, **{"_sd_docs": lambda *a: docs, "_so_report": lambda e_, r_, t_, tip=None: {"decisions": v, "tip": tip}, **kw})[0]
         got, notes = points()
         check("列決定 S11 併進選擇點:說不要的、沒答的、答過的都交出去,帶決定落在哪幾行", [(x["plan"], x["said"], x["g"]["id"][-1], x["cover"], x["rep"]["tip"]) for x in got] == [(rel, "other", "2", set(), "T"), (rel, None, "1", {("a.kt", 7)}, "T"), (rel, None, "3", set(), "T"), (rel, None, "5", set(), "T"), (rel, None, "1", set(), "T"), (rel, "as_is", "4", {("a.kt", 8)}, "T")] and notes == [], f"{got}\n{notes}")
-        check("選項代號 S5 併進選擇點那一份:沒答的題只多一行,不排進題目", (lambda x: (len(x[0]), x[1]))(points({**v, "unconfirmed": [1, 2]})) == (6, ["⚠ P_計劃 動工前問過 2 題,寫完後沒再列出,還沒有人確認(一般專案沒人回答就停下來等,標記不等於可以動工):lumos spec-origin 'P_計劃'"]))
+        check("選項代號 S5 併進選擇點那一份:沒答的題只多一行,不排進題目", (lambda x: (len(x[0]), x[1]))(points({**v, "unconfirmed": [1, 2]})) == (6, ["⚠ P_計劃 動工前問過 2 題,寫完後沒再列出,還沒有人確認(一般專案沒人回答就停下來等(只停受影響的部分,判不出就當作受影響),標記不等於可以動工):lumos spec-origin 'P_計劃'"]))
         got, notes = points({**v, "stale": "照舊版", "files": None}, docs=({"after": 1}, ["壞一份"]))
         check("列決定 S11 照舊版的:講一句、都不帶行", [x["cover"] for x in got] == [set()] * 6 and notes == ["⚠ 壞一份", "⚠ P_計劃 沒講定的決定:照舊版;不拿它跟存活併題"], str(notes))
         check("列決定 S11 沒收過清單、計劃不在圖譜裡、沒有碰到的計劃 → 空的", [points(docs=({}, [])), points(e=NS(vault=env.vault, notes={})), points(view={"guard": None}, _choice_manual_langs=lambda _r: [], _choice_guard=lambda *a, **k: (None, "x"))] == [([], [])] * 3)
@@ -232043,6 +232043,7 @@ def t_spec_decisions_rest():
         more = "lumos spec-origin 'P_計劃' --all"
         last = _so_json(v)["rest"][0]["id"]
         check("選項代號 S7 沒收過清單:第 6 題只給題數與指令", "其餘 1 題(AI 補的,還沒有人確認)" in show() and more in show() and last not in show(), show())
+        check("沒收過清單:其餘那一行講這批答完再問下一批,--all 也講", all("其餘 1 題(AI 補的,還沒有人確認):這批答完再問下一批;會影響程式的都答完,才寫受影響的部分" in show(*a) for a in ((), ("--all",))), show())
         check("選項代號 S7 沒收過清單:--all 逐題印、不再叫人展開", last in show("--all") and more not in show("--all"), show("--all"))
         _t, lid, _r = _sd_mat(v, "before")
         _sd_rec(d, v, lid, [_sd_row(f"情況{i}") for i in range(1, 8)])
