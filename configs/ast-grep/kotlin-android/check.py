@@ -1964,7 +1964,7 @@ _UNVERIFIED_SHOW = 20
 def catalog_unverified(text=None):
     """主表裡還沒逐列查證的列編號([[Projects/計劃依據來源必填_計劃]] S5):來源欄沒有查證紀錄(龜甲括號包的「查證 YYYY-MM-DD:網址」)、名稱也沒標
     (出處不全)。只有縮寫或只有網址的都算(網址可能只是縮寫展開的首頁)。讀表走 main_rows(主表唯一讀法);
-    只回清單、不進 catalog_problems,呼叫端另印一行,不改退出碼。"""
+    只回清單、不進 catalog_problems;主流程的兩條路用 _unverified_problems 併進問題清單,有一列就回失敗(Projects/小缺口第二批_計劃 範圍 4)。"""
     out = []
     for rid, c in main_rows(text).items():
         name, src = c[1], c[11]
@@ -1973,10 +1973,15 @@ def catalog_unverified(text=None):
     return out
 
 
+def _unverified_problems():
+    """沒逐列查證的列 → 問題清單的格式 [(編號, 講法)]。"""
+    return [(rid, "還沒逐列查證:來源欄補查證紀錄(龜甲括號包「查證 日期:網址」),查不到就在名稱標(出處不全)") for rid in catalog_unverified()]
+
+
 def _print_unverified():
     ids = catalog_unverified()
     more = f" 等 {len(ids)} 列" if len(ids) > _UNVERIFIED_SHOW else ""
-    print(f"還沒逐列查證 {len(ids)} 列" + (f":{'、'.join(ids[:_UNVERIFIED_SHOW])}{more}" if ids else "") + "(只提醒,不影響退出碼)")
+    print(f"還沒逐列查證 {len(ids)} 列" + (f":{'、'.join(ids[:_UNVERIFIED_SHOW])}{more}" if ids else ""))
 
 
 def _fence_regions(lines, strict):
@@ -2740,6 +2745,7 @@ def main(argv):
                      *bad_snippet_reach_problems(text, rows, rules=rules, lumos=lumos), *tq_wiring_problems(text, rows, lumos=lumos)]
         else:
             probs = [*catalog_problems(rules, sg=sg_c), ("<lumos>", "證據樣式自測、API 決策點、反查與 test-guard 接電要載入 scripts/lumos:" + why)]
+        probs += _unverified_problems()
         if not sg_c:
             print(f"選擇點規則樣本:沒檢查到(--sg 給的 {sg} 不能執行)" if sg else "選擇點規則樣本:沒檢查到(沒裝 ast-grep)")
         for rid, why in probs:
@@ -2752,6 +2758,7 @@ def main(argv):
         print("找不到 ast-grep(帶 --sg <路徑>)", file=sys.stderr)
         return 2
     rules, problems = check(sg)
+    problems = [*problems, *_unverified_problems()]
     if "--json" in argv:
         print(json.dumps({"rules": len(rules), "problems": problems}, ensure_ascii=False))
     else:

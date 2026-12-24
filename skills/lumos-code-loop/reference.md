@@ -128,7 +128,7 @@ fix commit(含必要的新測試)。測試收口分兩級:
 ```bash
 lumos canary record none --loop code-<topic> --round rN --auditor <席> \
   --severity <該席報告宣告的最高等級> --findings <該席存活條數> \
-  --scope-lines <這輪 diff 幾行> --report <席報告路徑> --snapshot <審查快照路徑>
+  --scope-lines <這一席那一包幾行> --report <席報告路徑> --snapshot <審查快照路徑>
 ```
 
 **載體席**(同輪恰一席,彙整全輪處置;這輪有任何發現就必帶處置清單,帶了 `--findings-set` 沒帶 `--refuted-set` 會被擋下 rc2):
@@ -161,7 +161,7 @@ capture-recapture 的 finder 串也有了可信座標來源。
 並記 triage 結果。實證:2026-08-04 T8 終審 r1 + 2026-08-14 Landmark code-crossclaim r4,
 可疑席各交出真 major 靠 repro 撈回——直接丟=結構性誤殺,「撈」是硬步驟不是裁量。
 
-> **`--scope-lines` 為什麼要填**:外部實測指出**東西越多越抓不到**是最主導的因素(arXiv 2606.15689:抓得到合成缺陷**不可靠地預測**抓得到真實缺陷,且 **diff 大小是主導混淆變數**)。本專案十輪 code-loop 的 diff 從 332 到 2770 行,**在帳上長得一模一樣**——不填就永遠答不出「小 diff 上的 caught 是不是灌水」。**不進 gate、純 telemetry**;`wc -l <patch>` 即可。
+> **`--scope-lines` 為什麼要填**:外部實測指出**東西越多越抓不到**是最主導的因素(arXiv 2606.15689:抓得到合成缺陷**不可靠地預測**抓得到真實缺陷,且 **diff 大小是主導混淆變數**)。本專案十輪 code-loop 的 diff 從 332 到 2770 行,**在帳上長得一模一樣**——不填就永遠答不出「小 diff 上的 caught 是不是灌水」。**不進收斂判定**;`wc -l <patch>` 即可,拆包審填那一席自己那一包(派工單只給一包卻填整份會被擋)。
 
 ### 問收斂
 ```bash
@@ -260,7 +260,7 @@ lumos code-loop pass --loop code-<topic> --note "<收斂理由>"       # pre-pus
 
 > **為什麼**:審查員要在 N 行裡找出作者沒看到的錯,而**脈絡越長注意力越差**是已發表的實測(有效脈絡約標稱值 60–70%,**退化在 32K token 就量得到**,報告退化幅度 13.9%–85%)。
 
-> **超標不擋**（輪已經跑完才記帳，擋也來不及），但 `canary record --scope-lines N` 會在帳上標 `scope_oversize` 並當場喊——**那一輪的「乾淨」是弱證據**：審查員可能是「看不完」而不是「沒問題」，收斂宣稱要講小。
+> **超標本身不擋**（輪已經跑完才記帳，擋也來不及；會擋的只有一種：派工單只給這一席一包，行數卻填成整份——照訊息改填那一包，真的看了整份就先補派工單），但 `canary record --scope-lines N` 會在帳上標 `scope_oversize` 並當場喊——**那一輪的「乾淨」是弱證據**：審查員可能是「看不完」而不是「沒問題」，收斂宣稱要講小。
 
 ## 編制與收斂
 

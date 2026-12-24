@@ -1,0 +1,624 @@
+diff --git a/scripts/lumos b/scripts/lumos
+index 4d1b3ac66f69522925a213d16c5d69994e25e568..ee06260191a76e363a5cd4227b06c3ce91516290 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -16811,82 +16811,132 @@ def _spec_gate_sources_part(env, rel, text):
+     _plan_sources_block_event(rr, rel, f"{rel}:" + ";".join(probs)[:300], cells, probs)
+     return 1
+ 
+ 
+ def _test_exists_before(rr, commit, name):
+     """計劃建立前的樹(那個提交的上一個)裡整字找得到這個測試名;沒有上一個提交=樹是空的=不存在。"""
+     return _test_name_in_rev(rr, commit + "^", name)
+ 
+ 
+ def _test_name_in_rev(rr, rev, name):
+-    """rev 那一版的提交樹裡整字找得到這個測試名;rev 不存在(例:還沒有任何提交的 HEAD)=不存在。"""
++    """rev 那一版的提交樹裡整字找得到這個測試名;rev 不存在(例:還沒有任何提交的 HEAD)=不存在;git 查到一半失敗也當不存在(要分開的用 _test_rev_state)。"""
++    return _test_rev_state(rr, rev, name) is True
++
++
++def _test_rev_state(rr, rev, name):
++    """同上但三態:True 找得到、False 確定沒有(git grep 回 1,或沒有那一版)、None 沒查成(其他回傳碼、回 1 但有錯誤輸出,或 git 叫不起來;
++    例:部分複製離線,檔案內容拿不到)。"""
+     try:
+         r = subprocess.run(["git", "-C", str(rr), "rev-parse", "-q", "--verify", rev], capture_output=True, text=True, errors="replace")
+         if r.returncode != 0:
+             return False
+         g = subprocess.run(["git", "-C", str(rr), "grep", "-q", "-w", "-e", name, r.stdout.strip(), "--"], capture_output=True, text=True, errors="replace")
+-        return g.returncode == 0
++        if g.returncode == 1 and g.stderr.strip():   # 檔案內容讀不到時 git grep 照樣回 1,只在錯誤輸出留一行(git 2.54 實測)
++            return None
++        return {0: True, 1: False}.get(g.returncode)
+     except OSError:
++        return None
++
++
++def _tree_gitlinks(ls_tree_out):
++    """`git ls-tree -r -z` 的輸出 → 子模組的路徑清單。"""
++    return [x.split("\t", 1)[1] for x in ls_tree_out.split("\0") if x.startswith("160000 ") and "\t" in x]
++
++
++def _root_touches_gitlink(repo_root, plat_root, links):
++    """平台根落在某個子模組底下(含等於它)、或平台根底下有子模組 → True;平台根在 repo 外 → False。"""
++    try:
++        rel = Path(plat_root).resolve().relative_to(Path(repo_root).resolve()).as_posix()
++    except ValueError:
+         return False
++    rel = "" if rel == "." else rel
++    return any(not rel or rel == g or rel.startswith(g + "/") or g.startswith(rel + "/") for g in links)
+ 
+ 
+ _KEEPS_SHALLOW = ("標了 [keeps] 的條款要驗「測試在計劃建立前就存在」,但這是淺複製(只抓了部分歷史),早就有的測試也會看起來像新的,驗不了;"
+                   "先 git fetch --unshallow 再跑")
+ 
+ 
+ def _keeps_missing(clauses, ids, names, exists):
+-    """ids 裡的條款綁的測試,哪幾支 exists(名字) 說不存在 → 「條款 測試名」清單。風險低、風險高共用(小缺口第二批_計劃 範圍 2)。"""
++    """ids 裡的條款綁的測試,哪幾支 exists(名字) 說不存在 → 「條款 測試名」清單(風險低用;風險高要分「沒有」與「沒查成」,見 _spec_gate_high_keeps)。"""
+     return [f"{b['id']} {nm}" for b in clauses if b["id"] in ids for nm in names.get(b["id"], []) if not exists(nm)]
+ 
+ 
+-def _spec_gate_high_keeps(p, rr, rel, text, clauses, names):
++def _high_keeps_elsewhere(rr, plats):
++    """回 f(平台):這個平台的測試有沒有可能不在計劃所在 repo 的提交樹裡。平台根在 repo 外(隔壁 repo)、或跟子模組有關 → True
++    (git grep 看不進子模組;判法同 note-shape 的 _submodule_hit)。子模組清單只列一次,列不出來當有關。"""
++    links = None
++
++    def f(plat):
++        nonlocal links
++        root = (plats.get(plat) or {}).get("root") or rr
++        if not Path(root).resolve().is_relative_to(Path(rr).resolve()):
++            return True
++        if links is None:
++            r = _lens_git(rr, "ls-tree", "-r", "-z", "HEAD")
++            links = _tree_gitlinks(r.stdout) if r is not None and r.returncode == 0 else False
++        return links is False or _root_touches_gitlink(rr, root, links)
++    return f
++
++
++def _spec_gate_high_keeps(p, rr, rel, text, clauses, refs, plats):
+     """風險高的計劃:標了 [keeps] 的測試要在計劃建立前就存在(小缺口第二批_計劃 範圍 2;標錯的話選擇點那一圈會跳過這條的測試)→ (要印的行, 擋不擋)。
+-    計劃還沒進歷史就跟 HEAD 比;人裁寫回的條款不管;不在 git 或沒有提交只講沒驗。不要求至少一條新行為(重構可以全標)。"""
++    計劃還沒進歷史就跟 HEAD 比;人裁寫回的條款不管;不在 git、沒有提交、測試在別的 repo 或子模組、git 查到一半失敗,都只講沒驗。
++    不要求至少一條新行為(重構可以全標)。refs=條款編號 → [(平台, 測試名)]。"""
+     P = "[spec-gate] 既有行為:"
+     ids = _spec_gate_keeps_rows(text, clauses)[0]
+     if ids:
+         ids = ids - _spec_gate_ruled_ids(rr, rel, text, clauses)
+-    if not any(names.get(b["id"]) for b in clauses if b["id"] in ids):
++    todo = [(b["id"], pl, nm) for b in clauses if b["id"] in ids for pl, nm in refs.get(b["id"], [])]
++    if not todo:
+         return [], False
+     _root, head, shallow = _plan_head(rr)
+     if head is None:
+         return [f"{P} 這條沒驗——標了 [keeps] 的測試要在計劃建立前就存在,但這裡不是 git 倉庫、還沒有提交,或 git 查不到"], False
+     first = _plan_first_commit(rr, _spec_gate_repo_rel(p, rr))
+     if first is not None and shallow:
+         return [f"{P} ✗ — {_KEEPS_SHALLOW}"], True
+-    bad = _keeps_missing(clauses, ids, names, (lambda nm: _test_name_in_rev(rr, "HEAD", nm)) if first is None else (lambda nm: _test_exists_before(rr, first, nm)))
+-    if not bad:
+-        return [], False
+-    base = "目前已提交的版本" if first is None else "計劃建立前的提交樹"
+-    return [f"{P} ✗ — 這幾條標了 [keeps] 但測試在{base}裡不存在:{'、'.join(bad)}。keeps 只給早就有的測試;"
+-            "改法:把 [keeps] 拿掉、在預期值表補一列——留著的話,推送前的選擇點檢查會跳過這幾條的測試"], True
++    elsewhere = _high_keeps_elsewhere(rr, plats)
++    bad, unsure = [], []
++    for cid, pl, nm in todo:
++        st = _test_rev_state(rr, "HEAD" if first is None else first + "^", nm)
++        if not st:
++            (unsure if st is None or elsewhere(pl) else bad).append(f"{cid} {nm}")
++    out = []
++    if unsure:
++        out.append(f"{P} 這幾條沒驗——測試在子模組或別的 repo,或 git 讀不到舊版本的內容,查不出計劃建立前有沒有:{'、'.join(unsure)}")
++    if bad:
++        base = "目前已提交的版本" if first is None else "計劃建立前的提交樹"
++        out.append(f"{P} ✗ — 這幾條標了 [keeps] 但測試在{base}裡不存在:{'、'.join(bad)}。keeps 只給早就有的測試;"
++                   "改法:把 [keeps] 拿掉、在預期值表補一列——留著的話,推送前的選擇點檢查會跳過這幾條的測試")
++    return out, bool(bad)
+ 
+ 
+ def _spec_gate_twoway_static(text, clauses, names, rr, plan_repo_rel, ruled=frozenset()):
+     """風險低的靜態條件(跑測試之前):至少一條沒標 keeps;標 keeps 的測試在計劃建立前就存在(計劃沒進歷史=驗不了,擋)。回 (要印的行, 擋不擋)。
+     ruled=人裁寫回而且沒改過字的條款(_spec_gate_ruled_ids):同 keeps 的待遇(不算新行為),但不要求「測試在計劃建立前就存在」——
+     人裁的測試是寫回當下才綁上的,殺傷力驗證已證過它咬得住(情境題引出處計劃範圍 5)。"""
+     P = "[spec-gate] 風險低:"
+     keeps, variant = _spec_gate_keeps_rows(text, clauses)
+     out = []
+     if variant:
+         out.append(f"{P} 看到疑似 keeps 變體({'、'.join(variant)}):只認半形小寫 [keeps],這幾條當新行為(測試要紅)")
+     if ruled:
+         out.append(f"{P} 人裁寫回的條款({'、'.join(sorted(ruled, key=lambda x: int(x[1:])))})治理帳對得上條款文字:當既有行為(測試要綠、不要求紅)")
+     if not [b for b in clauses if b["id"] not in keeps and b["id"] not in ruled]:
+         out.append(f"{P} ✗ — 全部條款都標 [keeps],至少一條要是新行為(沒標 keeps 的測試現在是紅的、或靠人驗的 [manual:]);全標 keeps 等於什麼都沒驗")
+         return out, True
+     if not names or all(not names.get(b["id"]) for b in clauses):
+         out.append(f"{P} 全部條款都靠人驗(一支測試都沒有):放行後推送時走小改動閘——碰 ≤{_SMALL_CHANGE['max_files']} 檔/≤{_SMALL_CHANGE['max_dirs']} 目錄且都在計劃落點內、每檔改動 ≤{int(_SMALL_CHANGE['max_rel_churn'] * 100)}% 或 ≤{_SMALL_CHANGE['max_abs_lines']} 行、落點沒風險標籤也不是裁判檔、近 {_SMALL_CHANGE['escape_days']} 天沒逃逸、不是修 bug")
+     if keeps - ruled:
+         first = _plan_first_commit(rr, plan_repo_rel)
+-        if first is not None and _plan_head(rr)[2]:
++        if first is not None and any(names.get(cid) for cid in keeps - ruled) and _plan_head(rr)[2]:   # 只靠人驗的沒有東西要對歷史
+             out.append(f"{P} ✗ — {_KEEPS_SHALLOW}")
+             return out, True
+         if first is None:
+             out.append(f"{P} ✗ — 標了 [keeps] 的條款要驗「測試在計劃建立前就存在」,但這份計劃還沒進 git 歷史,驗不了;先提交計劃再跑")
+             # 第二條規則一起講(C# 實驗小修第二批 27):計劃之後才提交,keeps 的測試現在已提交的樹裡沒有,提交計劃之後一樣會擋
+             late = _keeps_missing(clauses, keeps - ruled, names, lambda nm: _test_name_in_rev(rr, "HEAD", nm))
+             if late:
+                 out.append(f"{P} 另外這幾條標了 [keeps] 的測試在目前已提交的樹裡沒有:{'、'.join(late)}——keeps 只給計劃建立前就存在的綠測試,"
+                            "新測試就別標(提交計劃之後一樣會擋)")
+             return out, True
+@@ -18007,21 +18057,21 @@ def _spec_gate_front(env, node, no_run):
+     clauses = [b for b in rows_b if b["state"] != "undefined"]
+     prep = _spec_gate_prepare(rr, text, clauses)
+     if prep is None:
+         return 1 if door == "low" else 0
+     if door == "low":
+         keeps = _spec_gate_twoway_gate(p, rr, text, clauses, prep[4], rel=rel)
+         if keeps is None:
+             return 1
+     else:
+         keeps = set()
+-        hk_lines, hk_block = _spec_gate_high_keeps(p, rr, rel, text, clauses, prep[4])
++        hk_lines, hk_block = _spec_gate_high_keeps(p, rr, rel, text, clauses, prep[6], prep[3])
+         for ln in hk_lines:
+             print(ln)
+         if hk_block:
+             return 1
+     if no_run:
+         if door == "low":
+             print("[spec-gate] 跑: —(--no-run;風險低要跑過測試才放行、才留痕)")
+         return 0
+     return p, text, rel, rr, judged, rows_b, clauses, keeps, prep
+ 
+@@ -28801,55 +28851,54 @@ def _newline_count(path):
+         if not path.is_file():
+             return None
+         with open(path, "rb") as f:
+             return sum(chunk.count(b"\n") for chunk in iter(lambda: f.read(1 << 20), b""))
+     except (OSError, ValueError):
+         return None
+ 
+ 
+ def _scope_lines_dispatch_block(repo_root, loop, rid, seat, n):
+     """記帳填的行數是不是「派工單只給一包、卻填成整份」(Projects/小缺口第二批_計劃 範圍 1)→ 要印的擋下訊息(行的清單),沒問題或判不出來回 None。
+-    判不出來一律放行:派工單不在或壞掉、材料欄形狀不對、對不到席、沒列材料、沒有整份快照。這一席的材料併上最外層的再看——
+-    最外層有的派工單當「每席共用」、有的當「各包的總表」,分不出來。整份只認檔名,不比完整路徑(有派工單寫別的迴圈目錄的同名快照)。"""
++    ★只在確定時擋★:這一席的每份材料都讀得到,而且全部加起來都不到填的行數。其他一律放行——派工單不在或壞掉、材料欄形狀不對、對不到席、沒列材料、
++    沒有整份快照、有一份讀不到。材料欄裡提到整份快照的檔名就算列了整份(有人在後面加說明文字,也有人寫別的迴圈目錄的同名快照)。"""
+     d = _retro_dir(repo_root, loop)   # 沒帶編號、輪次或席名時,下面找不到整份快照或對不到席,一樣放行
+-    full_names = {f"{rid}-snapshot.patch", f"{rid}-snapshot.md"}
++    full_names = (f"{rid}-snapshot.patch", f"{rid}-snapshot.md")
+     if n not in {_newline_count(d / x) for x in full_names}:
+         return None
+-    mats = {}   # 材料 → 寫著它的那份派工單(讀相對路徑要用);保留順序、去重
+-    hit = False
++    mine, shared = {}, {}   # 實際檔案 → (派工單上的寫法, 行數或 None);同一份寫兩種路徑只算一次
+     try:
+         for f in sorted(x for x in d.iterdir() if x.name.startswith(f"{rid}-dispatch") and x.name.endswith(".json")):
+             top = json.loads(f.read_text(encoding="utf-8"))
+             elems, _kind, _err = _dispatch_seat_elems(top)
+-            mine = [e for e in elems or [] if seat in _seat_check_names(e)]
+-            if not mine:
++            seats = [e for e in elems or [] if seat in _seat_check_names(e)]
++            if not seats:
+                 continue
+-            hit = True
+-            for e in [*mine, top] if isinstance(top, dict) else mine:
++            for box, e in [*((mine, e) for e in seats), *([(shared, top)] if isinstance(top, dict) else [])]:
+                 for mp in _seat_check_materials(e.get("materials"), "materials"):
+-                    mats.setdefault(mp, f)
++                    if any(x in mp for x in full_names):
++                        return None
++                    # 找法同 seat-check(目前目錄、派工單所在目錄),再加 repo 根:手冊教的是 repo 相對路徑,記帳不一定在根目錄跑
++                    spots = [_under_root(r, mp) for r in (None, f.parent, repo_root)]
++                    got = next(((c.resolve(), k) for c in spots if (k := _newline_count(c)) is not None), (mp, None))
++                    box.setdefault(got[0], (mp, got[1]))
+     except (OSError, ValueError, RecursionError):   # 壞掉的 JSON、解不開的位元組、形狀不對的材料欄都是 ValueError 家族
+         return None
+-    if not hit or not mats or any(Path(mp).name in full_names for mp in mats):
+-        return None
+-    counts = {}
+-    for mp, f in mats.items():   # 讀法同 seat-check:先照目前目錄、再照派工單所在目錄
+-        got = (_newline_count(c) for c in (_under_root(None, mp), _under_root(f.parent, mp)))
+-        counts[mp] = next((x for x in got if x is not None), None)
+-    pack = {mp: c for mp, c in counts.items() if Path(mp).suffix in (".patch", ".md")}
+-    known = [c for c in pack.values() if c is not None]
+-    if n in counts.values() or n == sum(known):   # 加起來剛好是整份:拆成幾包、全部都給了這一席
++    # 最外層有的當「每席共用」、有的當「各包的總表」:跟這一席有重疊就是總表,只看這一席自己的;沒重疊才併進來
++    mats = list((mine if mine.keys() & shared.keys() else {**mine, **shared}).values())
++    if not mats or any(k is None for _mp, k in mats) or sum(k for _mp, k in mats) >= n:
+         return None
+     out = [f"擋下:--scope-lines 填 {n} 是整份審查材料的行數,但派工單只給 {seat} 這一席下面這幾份(帳寫了改不掉,所以寫之前先擋):"]
+-    out += [f"    {mp}:{'讀不到' if c is None else str(c) + ' 行'}" for mp, c in (pack or counts).items()]
+-    fix = f"--scope-lines 改填 {sum(known)}" if known else "--scope-lines 改填這一席那幾份加起來的行數(wc -l)"
+-    fix += ";--snapshot 也改成那一份" if len(pack) == 1 else ";--snapshot 照舊(好幾份,改成其中一份會讓引句錨不到)"
++    out += [f"    {mp}:{k} 行" for mp, k in mats]
++    if len(mats) == 1:
++        fix = f"--scope-lines 改填 {mats[0][1]};--snapshot 也改成那一份"
++    else:   # 分不出哪幾份是審查材料、哪幾份是參考筆記,不給猜的數字
++        fix = "--scope-lines 改填其中審查材料那幾份加起來的行數(參考筆記不算);--snapshot 照舊(好幾份,改成其中一份會讓引句錨不到)"
+     return [*out, f"  這一席只看了這幾份 → {fix}", f"  真的把整份給了這一席 → 先在 {rid} 的派工單把整份快照補進它的 materials,再記一次"]
+ 
+ 
+ def _roster_dispatch_entries(loop_dir, rid):
+     """解析一輪的 rN-dispatch*.json → (auditor 串列, 跳過檔數)。形狀走共用的 _dispatch_seat_elems(seats 陣列優先、頂層陣列、扁平物件);
+     壞損 JSON 與不符形狀同一處置=跳過不計。"""
+     import json as _json
+     auditors, skipped = [], 0
+     for f in sorted(loop_dir.glob(f"{rid}-dispatch*.json")):
+         try:
+@@ -68583,29 +68632,24 @@ class _NsTrJudge:
+         if self.st["gitlinks"] is None:
+             left = self.left()
+             r = _lens_git(self.root, "ls-tree", "-r", "-z", self.tip,
+                           timeout=_NS_TR_GREP_CAP if left is None else max(0.1, min(_NS_TR_GREP_CAP, left)))
+             if r is None:        # 逾時(或叫不起 git):同第②道逾時,剩下的名稱這次不查(代碼審 r2 架構對齊席 F1)
+                 self.st["out"] = True
+                 self.st["notes"].append("列推送版本子模組清單的 git 逾時或叫不起來,剩下的名稱這次不查")
+             if r is None or r.returncode != 0:
+                 self.st["gitlinks"] = False
+             else:
+-                self.st["gitlinks"] = [x.split("\t", 1)[1] for x in r.stdout.split("\0") if x.startswith("160000 ") and "\t" in x]
++                self.st["gitlinks"] = _tree_gitlinks(r.stdout)
+         if self.st["gitlinks"] is False:
+             return None
+-        try:
+-            rel = Path(plat_root).resolve().relative_to(Path(self.root).resolve()).as_posix()
+-        except ValueError:
+-            return False
+-        rel = "" if rel == "." else rel
+-        return any(not rel or rel == g or rel.startswith(g + "/") or g.startswith(rel + "/") for g in self.st["gitlinks"])
++        return _root_touches_gitlink(self.root, plat_root, self.st["gitlinks"])
+ 
+ 
+ def _ns_tr_judge(repo_root, tip, pidx, budget=_NS_TR_BUDGET):
+     """→ (judge, 狀態);judge 是 _NsTrJudge(可呼叫),狀態裡的 notes 是要印給人看的「判不了/跳過」原因。"""
+     j = _NsTrJudge(repo_root, tip, pidx, budget)
+     return j, j.st
+ 
+ 
+ def _ns_tr_guard(repo_root, tip, pdata):
+     """推送時工作目錄跟被推的版本對不上的三種 → 原因字串或 None(〈做法〉5)。"""
+@@ -114839,22 +114883,22 @@ def main():
+                     help="panel 輪 id(一輪 W 個平行審計員的記錄共享;供 loop status --panel 分組)")
+     cr.add_argument("--capture-counts", dest="capture_counts",
+                     help="panel 輪的 capture-recapture 輸入:各 distinct 缺陷被幾個審計員找到,逗號分隔(如 '2,2,1');供殘餘估計")
+     cr.add_argument("--clusters",
+                     help="M2 risk-cluster 三態帳:'名=狀態,...'(resolved/accepted-minor:理由/disputed-major);每輪至多一筆帶,loop status --panel 消費")
+     cr.add_argument("--spec", dest="rec_spec",
+                     help="M1包 雙 hash:計算當下真檔 sha256 存 result_sha256(record 於 fold 後執行=post-fold);須與 --reviewed 同現")
+     cr.add_argument("--reviewed", help="M1包 雙 hash:派工當下真檔 sha256 hex(dispatch 快照);須與 --spec 同現")
+     cr.add_argument("--tokens", type=int, help="M1包 成本欄:該輪 subagent tokens(非負整數,選配)")
+     cr.add_argument("--scope-lines", type=int, dest="scope_lines",
+-                    help="這輪被審材料的行數(diff/spec;非負整數,選配)。★不進任何 gate★——"
+-                         "純telemetry,供日後分析『caught 率是不是隨規模掉』(外部實測:規模是主導混淆變數)")
++                    help="這輪被審材料的行數(diff/spec;非負整數,選配;拆包審填這一席那一包)。不進收斂判定;"
++                         "只有派工單給一包、卻填成整份時會擋。供日後分析『caught 率是不是隨規模掉』(外部實測:規模是主導混淆變數)")
+     cr.add_argument("--wallclock-min", type=int, dest="wallclock_min", help="M1包 成本欄:該輪 wall-clock 分鐘(非負整數,選配)")
+     cr.add_argument("--outcome", dest="rec_outcome",
+                     help="[自主迴圈結局帳] 這一輪最後怎麼收:converged / unconverged:<細類> / "
+                          "tier-blocked:<細類> / skipped / pipeline_fail:<死因>。"
+                          "機器要回讀的資料開結構化欄,不塞 note 散文(auto-loop-repair-v2)")
+     cr.add_argument("--usd", dest="rec_usd", type=float,
+                     help="[自主迴圈結局帳] 這一輪實際花的美元(claude -p 回傳,非估算;非負,選配)")
+     cr.add_argument("--tier", dest="rec_tier", choices=("light", "standard", "high"),
+                     help="M1包 tier 定錨欄:該 loop 首個帶 tier 的記錄定錨 loop tier(loop next/gate 讀取)")
+     cr.add_argument("--orchestrator", dest="rec_orch", choices=("claude", "codex"),
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 67007c0a8c468b61e7b8853854acb5d440a3aaba..81f930d060eeef32c707026d81927eb38c1800ab 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -48417,48 +48417,63 @@ def _scope_disp_rows(v):
+     import json as _j
+     p = v.parent / ".canary-log.jsonl"
+     return [_j.loads(x) for x in p.read_text(encoding="utf-8").splitlines() if x.strip()] if p.is_file() else []
+ 
+ 
+ def t_canary_scope_lines_vs_dispatch():
+     """[小缺口第二批 S1] 派工單上那一席(併上最外層)沒列整份快照,行數卻填整份 → rc2、審查帳不動、治理帳多一筆、訊息有各份行數與兩條改法。
+     判準來源:Issues/拆包審的席把行數填成整份〈什麼條件算修好〉。翻紅釘:不核對 → ①紅;用 splitlines 數 → ③紅;多份不加總 → ④紅。"""
+     print("t_canary_scope_lines_vs_dispatch")
+     v, _root, ev, rec, disp = _scope_disp_repo()
+-    mats = ["r1-pkg-code.patch", "governance/x/r1-manifest.json"]
+-    disp([{"seat": "正確性", "auditor": "正確性-sonnet", "materials": mats}])
++    disp([{"seat": "正確性", "auditor": "正確性-sonnet", "materials": ["r1-pkg-code.patch"]}])
+     r = rec()
+     check("① 行數填整份 → rc2、審查帳一筆都沒寫", r.returncode == 2 and _scope_disp_rows(v) == [], f"rc={r.returncode} {r.stderr[-400:]}")
+     check("① 訊息有那一包的檔名與行數、快照也改那一份、講補派工單那條路", "r1-pkg-code.patch" in r.stderr and "300" in r.stderr
+           and "--snapshot 也改成那一份" in r.stderr and "派工單" in r.stderr, r.stderr[-600:])
+     gov = (v.parent / ".governance-log.jsonl").read_text(encoding="utf-8")
+     hit = [ln for ln in gov.splitlines() if "scope-lines-over-dispatch" in ln]
+     check("② 治理帳記一筆 blocked,帶迴圈、輪次、席名", len(hit) == 1 and '"blocked"' in hit[0] and "code-scopedisp" in hit[0] and "r1" in hit[0]
+           and "正確性-sonnet" in hit[0], gov[-400:])
+     st = run(v, "gov", "--stats", "--since", "9999").stdout
+     check("② 治理統計算進自己那一格,不混進缺 refuted-set", "記帳被寫側擋下 1 次(報告沒正規化 0 / 缺 refuted-set 0 / findings 多於 reported 0 / 引句判準 0 / 行數跟派工單對不上 1)" in st, st[-700:])
+     raw = b"+x\n" * 1000 + b"+a\x0cb\n" * 1000 + b"tail"
+     (ev / "r1-snapshot.patch").write_bytes(raw)
+     r = rec("2000")
+     check("③ 整份含換頁字元、結尾沒換行,照 wc -l 的數字填 → 一樣擋", r.returncode == 2, f"rc={r.returncode} {r.stderr[-300:]}")
+     (ev / "r1-pkg-docs.patch").write_bytes(b"+y\n" * 41)
+     disp([{"seat": "正確性", "auditor": "正確性-sonnet", "materials": ["r1-pkg-code.patch", "r1-pkg-docs.patch"]}])
+     r = rec("2000")
+-    check("④ 好幾份材料 → 給加起來的行數,不叫人改快照", r.returncode == 2 and "341" in r.stderr and "--snapshot 照舊" in r.stderr, r.stderr[-600:])
++    check("④ 好幾份材料 → 只列各份行數、叫人自己加,不給猜的數字,也不叫人改快照", r.returncode == 2 and "300 行" in r.stderr and "41 行" in r.stderr
++          and "341" not in r.stderr and "加起來" in r.stderr and "--snapshot 照舊" in r.stderr, r.stderr[-600:])
+     disp([{"seat": "別席", "auditor": "sonnet", "materials": ["r1-pkg-docs.patch"]}], name="r1-dispatch-b.json")
+     check("⑤ 一輪有兩份派工單,另一份沒有這一席 → 照擋", rec("2000").returncode == 2, "")
+     mine = [{"seat": "正確性", "auditor": "正確性-sonnet", "materials": ["r1-pkg-code.patch", "r1-pkg-docs.patch"]}]
+     disp([{"seat": "別席", "auditor": "sonnet", "materials": ["r1-pkg-docs.patch"]}])
+     disp(mine, name="r1-dispatch-b.json")
+     check("⑤ 這一席只寫在第二份派工單 → 照擋", rec("2000").returncode == 2, "")
+     (ev / "r1-snapshot.patch").rename(ev / "r1-snapshot.md")
+     check("⑤ 整份快照是 .md(設計審) → 照擋", rec("2000").returncode == 2, "")
++    me = {"seat": "正確性", "auditor": "正確性-sonnet"}
++    rel = "governance/review-reports/code-scopedisp/"
++    (ev / "r1-pkg-rest.patch").write_bytes(b"+z\n" * 1700)
++    (ev / "r1-half.patch").write_bytes(b"+h\n" * 1000)
++    (ev / "r1-pkg-code.diff").write_bytes(b"+d\n" * 200)
++    (ev / "r1-dispatch-b.json").unlink()
++    for what, seats, top, want in (
++            ("最外層是各包總表,這一席只拿其中一包", [dict(me, materials=["r1-pkg-code.patch"])], ["r1-pkg-code.patch", "r1-pkg-rest.patch"], "300"),
++            ("總表與這一席用不同寫法指同一包", [dict(me, materials=[rel + "r1-pkg-code.patch"])], ["r1-pkg-code.patch", "r1-pkg-rest.patch"], "300"),
++            ("這一席沒列材料 → 看最外層", [me], ["r1-pkg-code.patch"], "300"),
++            ("同一包寫了兩種路徑,不能算兩次", [dict(me, materials=["r1-half.patch", rel + "r1-half.patch"])], None, "1000"),
++            ("副檔名是 .diff 的包", [dict(me, materials=["r1-pkg-code.diff"])], None, "200")):
++        disp(seats, **({"materials": top} if top else {}))
++        r = rec("2000")
++        check(f"⑦ {what} → 擋、叫人改填 {want}、沒列別席的包", r.returncode == 2 and f"改填 {want};" in r.stderr and "pkg-rest" not in r.stderr, f"rc={r.returncode} {r.stderr[-600:]}")
+     check("⑥ 擋過之後改填那一包就記得進去", rec("341").returncode == 0 and _scope_disp_rows(v)[-1].get("scope_lines") == 341, str(_scope_disp_rows(v))[-300:])
+     print("  ✓ t_canary_scope_lines_vs_dispatch")
+ 
+ 
+ def t_canary_scope_lines_dispatch_pass():
+     """[小缺口第二批 S2] 分不出來或沒填錯的都照舊寫帳。判準來源:同 S1 那篇 Issue「派工單讀不到就照舊放行」與設計審 r1。
+     翻紅釘:比完整路徑 → 「別的目錄」紅;不併最外層 → 「只有最外層」紅;形狀不對丟例外 → 「物件」紅;不管上限 → 「1700 行」紅。"""
+     print("t_canary_scope_lines_dispatch_pass")
+     code = ["r1-pkg-code.patch"]
+     me = {"seat": "正確性", "auditor": "正確性-sonnet"}
+@@ -48479,20 +48494,33 @@ def t_canary_scope_lines_dispatch_pass():
+     case("席名不同", lambda ev, d: d([{"seat": "邊界", "auditor": "邊界-sonnet", "materials": code}]))
+     case("沒有整份快照", lambda ev, d: (ev / "r1-snapshot.patch").unlink())
+     case("材料是別的目錄的同名快照", lambda ev, d: d([dict(me, materials=["governance/review-reports/code-other/r1-snapshot.patch"])]))
+     case("只有最外層列整份", lambda ev, d: d([dict(me, materials=code)], materials=["r1-snapshot.patch"]))
+     case("兩席同名、其中一席拿整份", lambda ev, d: d([dict(me, materials=code), dict(me, materials=["r1-snapshot.patch"])]))
+     case("那一包剛好也是 2000 行", lambda ev, d: (ev / "r1-pkg-code.patch").write_bytes(b"+z\n" * 2000))
+     case("有一份材料是沒有人寫的管線(讀它會卡住)、另一份剛好 2000 行", lambda ev, d: (
+         os.mkfifo(ev / "r1-pipe.patch"), (ev / "r1-real.md").write_bytes(b"+z\n" * 2000), d([dict(me, materials=["r1-pipe.patch", "r1-real.md"])])))
+     case("整份拆成兩包、兩包都給這一席", lambda ev, d: ((ev / "r1-pkg-rest.patch").write_bytes(b"+z\n" * 1700),
+                                           d([dict(me, materials=[*code, "r1-pkg-rest.patch"])])))
++    rel = "governance/review-reports/code-scopedisp/"
++
++    def rest(ev, d, mats, **top):
++        (ev / "r1-pkg-rest.patch").write_bytes(b"+z\n" * 1700)
++        (ev / "ref.md").write_bytes(b"n\n" * 40)
++        d([dict(me, materials=mats)], **top)
++    case("兩包都給、寫 repo 相對路徑、從別的目錄記帳", lambda ev, d: rest(ev, d, [rel + "r1-pkg-code.patch", rel + "r1-pkg-rest.patch"]))
++    case("兩包都給、另附參考筆記", lambda ev, d: rest(ev, d, [*code, "r1-pkg-rest.patch", "ref.md"]))
++    case("另一包列在最外層當共用材料", lambda ev, d: rest(ev, d, code, materials=["r1-pkg-rest.patch"]))
++    case("兩包裡有一包已經讀不到", lambda ev, d: d([dict(me, materials=[*code, "gone/r1-pkg-rest.patch"])]))
++    case("唯一一包讀不到", lambda ev, d: d([dict(me, materials=["gone/r1-pkg-code.patch"])]))
++    case("整份快照後面寫了說明文字", lambda ev, d: d([dict(me, materials=[*code, "r1-snapshot.patch(完整改動,2000 行)"])]))
++    case("最外層列了這一包與整份(後面有說明文字)", lambda ev, d: d([dict(me, materials=code)], materials=[*code, "r1-snapshot.patch(完整改動,2000 行)"]))
+     case("行數填那一包", lambda ev, d: None, lines="300")
+     case("整份只有 1700 行(沒超過上限)", lambda ev, d: (ev / "r1-snapshot.patch").write_bytes(b"+x\n" * 1700), lines="1700")
+     print("  ✓ t_canary_scope_lines_dispatch_pass")
+ 
+ 
+ 
+ def t_m1_loop_next():
+     """M1包 #1 loop next:零記錄 rc2/plant-canary/tier 定錨+衝突 rc2/escalate/gate-pending/converged/cap/min-seats/json。"""
+     print("t_m1_loop_next")
+     import json as _j, subprocess as _sp
+@@ -160080,24 +160108,24 @@ def t_kotlin_rulepack_check_unchanged_by_alert_pack():
+         _sh.rmtree(rj / _CSPACK_REL / "samples" / "good" / "cs-async-void")
+         rc, o = _cspack_cli(rj, sg, "--json")
+         check("★改壞★ --alert-pack --json 有問題 → rc1(不是只有文字輸出才非零)", rc == 1 and _json.loads(o)["problems"], f"rc={rc} {o[:300]}")
+     finally:
+         _sh.rmtree(rj, ignore_errors=True)
+     base = run(["--sg", sg])
+     more = run(["--sg", sg, *alert_only])
+     check("S21 Kotlin 整套自檢照舊通過(rc0、問題 0 個)", base[0] == 0 and _re.search(r"規則 \d+ 條,問題 0 個", base[1]) is not None, base[1][-300:] + base[2][-300:])
+     check("S21 Kotlin 整套自檢多塞 --alert-pack 專用參數 → 輸出與離開碼逐字相同", base == more, f"{base[1][-200:]} | {more[1][-200:]}")
+     # 絕對錨點(代碼審 r1 t2):上面那條兩邊跑的是同一份程式,預設輸出本身變了它看不出來;這裡釘整份輸出的形狀——
+-    # 通過時 stdout 恰好兩行、stderr 空,每行的樣式照加參數模式之前的輸出快照(2026-12-07 取:「規則 227 條,問題 0 個」與「還沒逐列查證 N 列…(只提醒,不影響退出碼)」),
++    # 通過時 stdout 恰好兩行、stderr 空,每行的樣式照加參數模式之前的輸出快照(2026-12-07 取:「規則 227 條,問題 0 個」與「還沒逐列查證 N 列」;2026-12-24 起那一行不再說只提醒,有沒查證的列就失敗),
+     # 只放過會隨規則數、還沒查證的列變的部分。
+     n_rules = len(_ktpack().load_rules())
+-    shape = (r"規則 (\d+) 條,問題 0 個", r"還沒逐列查證 \d+ 列(?::[^\n]+)?\(只提醒,不影響退出碼\)")
++    shape = (r"規則 (\d+) 條,問題 0 個", r"還沒逐列查證 0 列")
+     lines = base[1].split("\n")
+     check("S21 Kotlin 整套通過時的輸出形狀:stdout 恰好兩行(規則與問題數、還沒逐列查證的提醒)、結尾一個換行、stderr 空",
+           base[2] == "" and len(lines) == 3 and lines[2] == "" and all(_re.fullmatch(pat, ln) for pat, ln in zip(shape, lines[:2], strict=True)),
+           repr(base[1][-400:]) + repr(base[2][-200:]))
+     m0 = _re.fullmatch(shape[0], lines[0]) if lines else None
+     check("S21 第一行印的規則數就是規則檔讀到的條數(不是寫死的字)", m0 is not None and int(m0.group(1)) == n_rules and n_rules > 0, f"{lines[:1]} vs {n_rules}")
+     bj, mj = run(["--sg", sg, "--json"]), run(["--sg", sg, "--json", *alert_only])
+     check("S21 Kotlin 整套 --json 多塞參數 → 逐字相同", bj == mj and bj[0] == 0, f"{bj[1][-200:]} | {mj[1][-200:]}")
+     try:
+         jo = _json.loads(bj[1])
+@@ -210992,93 +211020,147 @@ def t_csharp_lab_fixes2_keeps_all_at_once():
+     check("27 計劃沒提交 → 照舊擋、講先提交計劃", r.returncode == 1 and "還沒進 git 歷史" in out, out[-800:])
+     line = next((ln for ln in out.splitlines() if "t_fresh27" in ln), "")
+     check("27 同一次就點名沒提交的 keeps 測試、講新測試別標", line and "S2" in line and "別標" in line, out[-800:])
+     check("27 已提交的 t_green 不被點名", "t_green" not in line, line)
+     _sg_commit(d, "plan")   # 代碼審 r2:計劃提交之後只走既有那條擋(計劃前不存在),不再多印「另外這幾條」
+     r2 = run(kg, "spec-gate", "Projects/甲_計劃", "--no-run")
+     check("27 計劃已提交 → 照舊擋 t_fresh27、不多印「另外這幾條」", r2.returncode == 1 and "t_fresh27" in r2.stdout and "另外這幾條" not in r2.stdout, r2.stdout[-800:])
+     print("  ✓ t_csharp_lab_fixes2_keeps_all_at_once")
+ 
+ 
+-def _hk_plan(kg, clauses, extra="", name="甲"):
+-    """風險高的計劃(沒有四行已排除):條款之外不需要預期值表(日期早於生效日)。"""
+-    p = kg / "Projects" / f"{name}_計劃.md"
+-    p.write_text("---\ntype: project\nstatus: doing\n" + _SG_CREATED + "---\n# " + name + "\n\n## 驗收條款\n\n" + "\n".join(clauses) + "\n" + extra
+-                 + _SG_ROLLBACK, encoding="utf-8")
+-    return p
+-
+-
+ def _hk_new_test(d, name):
+     tx = d / "tests" / "test_x.py"
+     tx.write_text(tx.read_text(encoding="utf-8") + f"\ndef {name}():\n    pass\n", encoding="utf-8")
+ 
+ 
+ def t_spec_gate_high_keeps_must_preexist():
+     """[小缺口第二批 S3] 風險高的計劃標 [keeps] 而測試在計劃建立前不存在 → 擋並點名;計劃沒提交改比目前已提交的版本;
+     淺複製不論風險高低都只講補歷史。判準來源:Verification/選擇點在收款金額段的真專案試跑。
+     翻紅釘:風險高不驗 → ①②紅;沒提交時不比 HEAD → ②紅;淺複製照判 → ③④紅。"""
+     print("t_spec_gate_high_keeps_must_preexist")
+     d, kg = _mk_spec_gate_repo(mkvault().parent.parent / "hk1")
+-    _hk_plan(kg, ["- [S1] 當送出表單,系統應回 200 [test:t_green] [keeps]", "- [S2] 當送出表單,系統應存檔 [test:t_late] [keeps]"])
++    _sg_plan(kg, "甲", ["- [S1] 當送出表單,系統應回 200 [test:t_green] [keeps]", "- [S2] 當送出表單,系統應存檔 [test:t_late] [keeps]"])
+     _sg_commit(d, "plan")
+     _hk_new_test(d, "t_late")
+     _sg_commit(d, "test")
+     r = run(kg, "spec-gate", "Projects/甲_計劃", "--no-run")
+     line = next((x for x in r.stdout.splitlines() if "t_late" in x and "keeps" in x), "")
+     check("① 前置:門是風險高", "計劃風險: 高" in r.stdout, r.stdout[:300])
+     check("① 計劃之後才加的測試標 [keeps] → rc1、點名條款與測試、沒點到早就有的", r.returncode == 1 and "S2" in line and "t_green" not in line, r.stdout[-600:])
+     check("① 講改法:拿掉標記、補預期值、不然選擇點會跳過", "預期值" in r.stdout and "選擇點" in r.stdout, r.stdout[-600:])
+     r = run(kg, "spec-gate", "Projects/甲_計劃")
+     check("① 會跑測試的模式也擋,而且不留痕", r.returncode == 1 and _sg_records(kg) == [], r.stdout[-400:])
+ 
+     d2, kg2 = _mk_spec_gate_repo(mkvault().parent.parent / "hk2")
+     _hk_new_test(d2, "t_late")
+-    _hk_plan(kg2, ["- [S1] 當送出表單,系統應存檔 [test:t_late] [keeps]"])
++    _sg_plan(kg2, "甲", ["- [S1] 當送出表單,系統應存檔 [test:t_late] [keeps]"])
+     r = run(kg2, "spec-gate", "Projects/甲_計劃", "--no-run")
+     check("② 計劃與測試都沒提交 → rc1、點名", r.returncode == 1 and "S1 t_late" in r.stdout, r.stdout[-600:])
+ 
+     d3, kg3 = _mk_spec_gate_repo(mkvault().parent.parent / "hk3")
+-    _hk_plan(kg3, ["- [S1] 當送出表單,系統應回 200 [test:t_green] [keeps]", "- [S2] 當送出表單,系統應存檔 [test:t_red]"])
++    _sg_plan(kg3, "甲", ["- [S1] 當送出表單,系統應回 200 [test:t_green] [keeps]", "- [S2] 當送出表單,系統應存檔 [test:t_red]"])
+     _sg_plan2(kg3, "乙", ["- [S1] 系統應回 200 [test:t_green] [keeps]", "- [S2] 系統應存檔 [test:t_red]"])
+     _sg_commit(d3, "plan")
+     for nm in ("甲", "乙"):
+         r = run(kg3, "spec-gate", f"Projects/{nm}_計劃", "--no-run")
+         check(f"③ 前置:完整歷史 {nm} → 這條放行", r.returncode == 0, r.stdout[-400:])
+     c = d3.parent / "hk3-shallow"
+     subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{d3}", str(c)], capture_output=True, check=True)
+     for nm in ("甲", "乙"):
+         r = run(c / "docs" / "x-knowledge", "spec-gate", f"Projects/{nm}_計劃", "--no-run")
+         check(f"④ 淺複製 {nm} → rc1、只講補歷史、不叫人拿掉標記", r.returncode == 1 and "git fetch --unshallow" in r.stdout
+               and "拿掉" not in r.stdout and "別標" not in r.stdout, r.stdout[-600:])
+     print("  ✓ t_spec_gate_high_keeps_must_preexist")
+ 
+ 
++def t_spec_gate_high_keeps_unverifiable():
++    """[小缺口第二批 S4] 測試所屬平台的程式不在這個 repo 的提交樹裡(隔壁 repo、子模組),或 git 查到一半失敗 → 查不到不等於不存在:
++    印「這條沒驗」照舊往下走,不叫人拿掉標記。判準來源:代碼審 r1 通才席 F2、資源席 F2 的重現。
++    翻紅釘:找不到就算不存在 → ①②③紅;整條改成查不到就放行 → ④紅。"""
++    print("t_spec_gate_high_keeps_unverifiable")
++    import json as _j
++    clause = ["- [S1] 當送出表單,系統應回 200 [test:lib:t_old] [keeps]"]
++
++    def lib_at(d, where):
++        (where / "tests").mkdir(parents=True)
++        (where / "tests" / "test_l.py").write_text("def t_old():\n    pass\n", encoding="utf-8")
++        subprocess.run(["git", "init", "-q", str(where)], check=True)
++        _sg_commit(where, "lib")
++
++    def cfg(d, root):
++        one = {"profile": "python", "test": {"method_regex": "(?m)^def (t_[A-Za-z0-9_]+)\\s*\\(", "run_cmd": "true {method}"}}
++        (d / ".lumos" / "config.json").write_text(_j.dumps({"default_platform": "py", "platforms": {
++            "py": dict(one, root="."), "lib": dict(one, root=root)}}), encoding="utf-8")
++    for no, name, root in (("①", "隔壁 repo", "../hku-lib"), ("②", "子模組", "lib")):
++        d, kg = _mk_spec_gate_repo(mkvault().parent.parent / f"hku{'12'[no == '②']}")
++        lib_at(d, (d / root).resolve())
++        cfg(d, root)
++        _sg_commit(d, "lib")
++        _sg_plan(kg, "甲", clause)
++        _sg_commit(d, "plan")
++        r = run(kg, "spec-gate", "Projects/甲_計劃", "--no-run")
++        check(f"{no} 測試在{name}裡 → 不擋、講這條沒驗與是哪一條", r.returncode == 0 and "沒驗" in r.stdout and "S1 t_old" in r.stdout and "拿掉" not in r.stdout, r.stdout[-700:])
++        _hk_new_test(d, "t_late")
++        _sg_plan(kg, "甲", [*clause, "- [S2] 當送出表單,系統應存檔 [test:t_late] [keeps]"])
++        r = run(kg, "spec-gate", "Projects/甲_計劃", "--no-run")
++        if root != "lib":   # 根目錄底下有子模組時,預設平台找不到也可能是在子模組裡
++            check("④ 同一份計劃另有一條是本 repo 的新測試 → 照擋、只點名那一條", r.returncode == 1 and "不存在:S2 t_late" in r.stdout, r.stdout[-700:])
++
++    d, kg = _mk_spec_gate_repo(mkvault().parent.parent / "hku3")
++    _hk_new_test(d, "t_late")   # t_green 在假執行器那支檔裡也有,拿掉測試檔照樣找得到
++    _sg_commit(d, "test")
++    _sg_plan(kg, "甲", ["- [S1] 當送出表單,系統應回 200 [test:t_late] [keeps]"])
++    _sg_commit(d, "plan")
++    old = subprocess.run(["git", "-C", str(d), "rev-parse", "HEAD~1:tests/test_x.py"], capture_output=True, text=True, check=True).stdout.strip()
++    (d / ".git" / "objects" / old[:2] / old[2:]).unlink()   # 部分複製離線時就是這樣:樹在、檔案內容拿不到
++    r = run(kg, "spec-gate", "Projects/甲_計劃", "--no-run")
++    check("③ 舊版本的檔案內容讀不到 → 不擋、講沒驗", r.returncode == 0 and "沒驗" in r.stdout and "拿掉" not in r.stdout, r.stdout[-700:])
++    print("  ✓ t_spec_gate_high_keeps_unverifiable")
++
++
++def t_spec_gate_keeps_manual_shallow():
++    """[小缺口第二批 S4] 標 [keeps] 的條款只靠人驗、沒綁測試 → 沒有東西要對歷史,淺複製也不擋(風險低、風險高都一樣)。
++    判準來源:代碼審 r1 正確性席 F4。翻紅釘:只看有沒有標 [keeps] → 風險低紅。"""
++    print("t_spec_gate_keeps_manual_shallow")
++    d, kg = _mk_spec_gate_repo(mkvault().parent.parent / "hkm")
++    rows = ["- [S1] 系統應回 200 [manual:開頁面看一次] [keeps]", "- [S2] 系統應存檔 [test:t_red]"]
++    _sg_plan(kg, "甲", [r.replace("系統應", "當送出表單,系統應") for r in rows])
++    _sg_plan2(kg, "乙", rows)
++    _sg_commit(d, "plan")
++    c = d.parent / "hkm-shallow"
++    subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{d}", str(c)], capture_output=True, check=True)
++    for nm, door in (("甲", "高"), ("乙", "低")):
++        r = run(c / "docs" / "x-knowledge", "spec-gate", f"Projects/{nm}_計劃", "--no-run")
++        check(f"風險{door}:淺複製、[keeps] 那條只靠人驗 → 不擋", f"計劃風險: {door}" in r.stdout and r.returncode == 0 and "unshallow" not in r.stdout, r.stdout[-600:])
++    print("  ✓ t_spec_gate_keeps_manual_shallow")
++
++
+ def t_spec_gate_high_keeps_ok():
+     """[小缺口第二批 S4] 測試早就存在、人裁寫回的條款、不在 git 裡 → 照舊往下走;風險高全部標 [keeps] 也可以。
+     翻紅釘:人裁沒排除 → ③紅;不在 git 就擋 → ④紅;要求至少一條新行為 → ①紅。"""
+     print("t_spec_gate_high_keeps_ok")
+     import json as _j, shutil
+     d, kg = _mk_spec_gate_repo(mkvault().parent.parent / "hk5")
+-    _hk_plan(kg, ["- [S1] 當送出表單,系統應回 200 [test:t_green] [keeps]"])
++    _sg_plan(kg, "甲", ["- [S1] 當送出表單,系統應回 200 [test:t_green] [keeps]"])
+     r = run(kg, "spec-gate", "Projects/甲_計劃", "--no-run")
+     check("② 計劃沒提交、測試已提交 → 放行", "計劃風險: 高" in r.stdout and r.returncode == 0, r.stdout[-500:])
+     _sg_commit(d, "plan")
+     r = run(kg, "spec-gate", "Projects/甲_計劃", "--no-run")
+     check("① 測試先提交、計劃後提交,全部標 [keeps] → 放行", r.returncode == 0, r.stdout[-500:])
+-    _hk_plan(kg, ["- [S1] 當送出表單,系統應回 200 [test:t_green] [keeps]", "- [S2] 當送出表單,系統應存檔 [test:t_late]"])
++    _sg_plan(kg, "甲", ["- [S1] 當送出表單,系統應回 200 [test:t_green] [keeps]", "- [S2] 當送出表單,系統應存檔 [test:t_late]"])
+     _hk_new_test(d, "t_late")
+     r = run(kg, "spec-gate", "Projects/甲_計劃", "--no-run")
+     check("① 沒標 [keeps] 的條款綁新測試 → 不受這條管", r.returncode == 0 and "既有行為:" not in r.stdout, r.stdout[-500:])
+ 
+     d3, kg3 = _mk_spec_gate_repo(mkvault().parent.parent / "hk6")
+     ln = "- [S1] 當送出表單,系統應存檔 [test:t_late] [keeps]"
+-    _hk_plan(kg3, [ln])
++    _sg_plan(kg3, "甲", [ln])
+     _sg_commit(d3, "plan")
+     _hk_new_test(d3, "t_late")
+     r = run(kg3, "spec-gate", "Projects/甲_計劃", "--no-run")
+     check("③ 前置:沒有人裁紀錄時會擋", r.returncode == 1, r.stdout[-400:])
+     ev = {"ts": "2026-12-24T00:00:00+08:00", "gate": "situation-rule", "kind": "situation-rule", "hard": False, "nodes": ["Projects/甲_計劃.md"],
+           "plan": "Projects/甲_計劃.md", "clause_id": "S1", "clause_sha": _load_lumos_inproc()._clause_sha(ln), "test_name": "t_late", "consent": "好"}
+     (d3 / "docs" / ".governance-log.jsonl").write_text(_j.dumps(ev, ensure_ascii=False) + "\n", encoding="utf-8")
+     r = run(kg3, "spec-gate", "Projects/甲_計劃", "--no-run")
+     check("③ 人裁寫回的條款綁新測試 → 不因這條被擋", r.returncode == 0, r.stdout[-500:])
+ 
+@@ -211094,21 +211176,21 @@ def t_spec_gate_high_keeps_ok():
+     r = run(kg5, "spec-gate", "Projects/甲_計劃", "--no-run")
+     check("③ 風險低、另有一條早就有的、計劃沒提交 → 叫人先提交、不點名人裁那條", r.returncode == 1 and "先提交計劃" in r.stdout and "S1 t_late" not in r.stdout, r.stdout[-500:])
+     subprocess.run(["git", "-C", str(d5), "stash", "push", "-q", "--", "tests/test_x.py"], capture_output=True, check=True)
+     _sg_commit(d5, "plan")
+     subprocess.run(["git", "-C", str(d5), "stash", "pop", "-q"], capture_output=True, check=True)
+     r = run(kg5, "spec-gate", "Projects/甲_計劃", "--no-run")
+     check("③ 風險低、計劃已提交、人裁那條的測試是之後才加的 → 不擋", r.returncode == 0, r.stdout[-500:])
+ 
+     d4, kg4 = _mk_spec_gate_repo(mkvault().parent.parent / "hk7")
+     _hk_new_test(d4, "t_late")
+-    _hk_plan(kg4, [ln])
++    _sg_plan(kg4, "甲", [ln])
+     shutil.rmtree(d4 / ".git")
+     r = run(kg4, "spec-gate", "Projects/甲_計劃", "--no-run")
+     check("④ 不在 git 裡 → 印這條沒驗、照舊往下走", r.returncode == 0 and "沒驗" in r.stdout and "[keeps]" in r.stdout, f"rc={r.returncode} {r.stdout[-500:]}")
+     print("  ✓ t_spec_gate_high_keeps_ok")
+ 
+ 
+ 
+ def t_csharp_lab_fixes2_requirement_label():
+     """[C# 實驗小修第二批 18] loop next 印「派工要求:required」,實驗的 AI 以為缺席會擋(實際只有 required-gated 那一種問閘會擋,
+     其他 required 只提醒、席位對帳只轉述)。人讀輸出改印實話:required → 必派;缺席會提醒,處置閘不擋;conditional → 條件席;

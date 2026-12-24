@@ -47,7 +47,7 @@ RETIRE-IF: 型錄自檢的「還沒逐列查證」連續八週都是 0、而且�
 2. **抽查**:編排者隨機抽 20 列 verified,用 curl 直接抓原頁比對引句(WebFetch 的回傳可能是摘要,不一定逐字):20 列都找得到(17 列逐字、3 列字詞全中)。contradicted 3 列、二次深查新 verified 3 列也逐一抓原頁核對,全中。
 3. **套回型錄**:verified 的列在來源欄尾加〔查證 2026-11-07:網址〕;weak 的列名稱標(出處不全);contradicted 的列照官方原文改(CO-27 後果、UI-100 標準寫法與情境怎麼認)。
 4. **掛著會擋規則的 weak 列再深查一次**:API-14、DATA-37、FLOW-8、STATE-21、TEST-31 第一次查不到、但掛著 `rules/` 底下會擋的規則,另派一個代理深查;DATA-37、FLOW-8、STATE-21 找到官方原文(都是官方建議的寫法,壞寫法是從建議推出來的),補上查證紀錄,規則照擋;API-14、TEST-31 仍找不到,這一批不標出處不全(一標就違反「出處不全只准放不接閘的 rules-unwired/」、等於同時降級會擋的規則),留在「還沒逐列查證」的數字裡,降不降級交使用者裁;2026-11-08 人裁後改標出處不全、三條規則搬 rules-unwired/(見〈待人裁〉)。
-5. **接上數字**:`check.py` 新增 `catalog_unverified`,`--catalog-only` 與完整檢查的文字輸出都另印一行「還沒逐列查證 N 列」與前 20 個編號(`--json` 例外:維持純 JSON,這個數字不在 JSON 裡),不進問題清單、不改退出碼([[Projects/計劃依據來源必填_計劃]] S5 的實作,那條條款原本懸空等兩條分支合併)。
+5. **接上數字**:`check.py` 新增 `catalog_unverified`,`--catalog-only` 與完整檢查的文字輸出都另印一行「還沒逐列查證 N 列」與前 20 個編號(`--json` 例外:維持純 JSON,這個數字不在 JSON 裡),不進問題清單、不改退出碼(2026-12-24 起改成併進問題清單、回失敗,`--json` 也帶,見 [[Projects/小缺口第二批_計劃]] 範圍 4)([[Projects/計劃依據來源必填_計劃]] S5 的實作,那條條款原本懸空等兩條分支合併)。
 6. **統計節**:規則包等級條數、會擋規則守到的列數、出處不全列數照程式重算,另加一行逐列查證列數。
 
 ### 不做
@@ -77,14 +77,14 @@ RETIRE-IF: 型錄自檢的「還沒逐列查證」連續八週都是 0、而且�
 | 機制 | 依據 | 出處 |
 |---|---|---|
 | 每列要有打開讀過的官方出處、查不到標出處不全 | 使用者要求 | 使用者 2026-11-05:「你的標準、最佳寫法來源要有依據，不要你自己寫」 |
-| 還沒逐列查證的數字只提醒、不改退出碼 | 計劃依據來源必填做法 6 與條款 S5 | `docs/lumos-toolchain-knowledge/Projects/計劃依據來源必填_計劃.md` |
+| 還沒逐列查證的數字先只提醒(2026-12-24 起回失敗) | 計劃依據來源必填做法 6 與條款 S5 | `docs/lumos-toolchain-knowledge/Projects/計劃依據來源必填_計劃.md` |
 | WebFetch 引句要抓原頁抽查 | 查證代理自己回報 WebFetch 回傳是摘要、不一定逐字;實測 20 列抽查 | 實測 2026-11-07:20 列抽查 17 列逐字、3 列字詞全中(卷證 all-results.json) |
 | 三列相反照官方改 | 官方原文 | https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/with-context.html 、https://raw.githubusercontent.com/mrmans0n/compose-rules/main/docs/rules.md |
 | API-14、TEST-31 標出處不全、DATA-12 改成人裁列 | 使用者人裁 | 使用者 2026-11-08「照你建議」;DATA-12 官方原文 https://developer.android.com/reference/kotlin/androidx/datastore/core/DataStore |
 
 ## 驗收條款
 
-- [S1] 當型錄主表有一列來源欄只有縮寫或只有網址、沒有查證紀錄、名稱沒標出處不全時,型錄自檢 應 把它算進「還沒逐列查證」並另印一行;有查證紀錄或標了出處不全的列 應 不算;問題清單與退出碼 應 不因這個數字改變 [test:t_kt_catalog_unverified_rows]
+- [S1] 當型錄主表有一列來源欄只有縮寫或只有網址、沒有查證紀錄、名稱沒標出處不全時,型錄自檢 應 把它算進「還沒逐列查證」並另印一行;有查證紀錄或標了出處不全的列 應 不算;`catalog_problems` 的回傳 應 不因這個數字改變 [test:t_kt_catalog_unverified_rows]
 - [S2] 當跑型錄自檢時,真實型錄 應 是 0 個問題、還沒逐列查證 0 列(2026-11-08 人裁後;原本是 API-14、TEST-31 兩列) [test:t_kt_catalog_security_lint_ids]
 - [S3] 當型錄某列名稱標了(出處不全)時,訊息引用那一列編號的規則 應 全在 `rules-unwired/`;API-14、TEST-31 兩列標出處不全之後,`kt-async-await-immediately`、`kt-compose-test-node-by-index`、`kt-compose-test-node-by-literal-text` 應 在 `rules-unwired/`、不在 `rules/` 或 `rules-hints/` [test:t_kotlin_rulepack_unwired_dir]
 

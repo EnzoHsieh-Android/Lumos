@@ -24234,12 +24234,13 @@ def _render_gov_stats(rows, ded, loaded, since_days, cutoff, node, repo_root, es
             print(f"    逃逸帳 {len(escapes)} 筆(審查放行後下游抓到的;最重 {_worst or '—'};歸因是人工判斷)")
         if _rej:
             _d = lambda r: str(r.get("detail", "") or r.get("note", ""))
-            # 四格互斥:先判 note 開頭是不是 quote-rule:(引句判準擋下,note 裡可能引到別的字樣),其餘照原本的包含判斷
+            # 五格互斥:先判 note 開頭是不是 quote-rule:(引句判準擋下,note 裡可能引到別的字樣),其餘照原本的包含判斷
             _rq = [r for r in _rej if _d(r).startswith("quote-rule:")]
             _rest = [r for r in _rej if not _d(r).startswith("quote-rule:")]
             _rn = sum(1 for r in _rest if "report-not-normalized" in _d(r))
             _rf = sum(1 for r in _rest if "findings-over-reported" in _d(r))
-            print(f"    記帳被寫側擋下 {len(_rej)} 次(報告沒正規化 {_rn} / 缺 refuted-set {len(_rest) - _rn - _rf} / findings 多於 reported {_rf} / 引句判準 {len(_rq)});擋下後有沒有補記,對照上面 K 看")
+            _rs = sum(1 for r in _rest if "scope-lines-over-dispatch" in _d(r))
+            print(f"    記帳被寫側擋下 {len(_rej)} 次(報告沒正規化 {_rn} / 缺 refuted-set {len(_rest) - _rn - _rf - _rs} / findings 多於 reported {_rf} / 引句判準 {len(_rq)} / 行數跟派工單對不上 {_rs});擋下後有沒有補記,對照上面 K 看")
         print()
     # 設計迴圈結案方式(工具鏈補強十件 #6):達上限卻從沒過關的審查編號 = 人裁放行。
     # 只看 gate=design-loop 的事件(2026-08-22 起才記;之前的迴圈沒帳,算不出來,這裡如實講)。
@@ -26584,7 +26585,8 @@ def cmd_canary(env, kind, auditor=None, token=None, note=None, loop=None, severi
     # 最主導的因素(arXiv 2606.15689:合成缺陷抓得到不可靠地預測真實缺陷抓得到,
     # 且 diff 大小是主導混淆變數)。本專案十輪 code-loop 的 diff 從 332 到 2770 行,
     # ★在帳上長得一模一樣★——等於無法回答「小 diff 上的 caught 是不是灌水」。
-    # 這一欄不改任何判定、不進任何 gate,★純粹是把缺的變數記下來★,好讓
+    # 這一欄不進任何收斂判定,只有一種填法會被擋:派工單只給這一席一包、卻填整份的行數(_scope_lines_dispatch_block)。
+    # ★純粹是把缺的變數記下來★,好讓
     # 「caught 率 vs 規模」這個問題日後答得出來(三種結果都有用:有關係→大 diff
     # 要切開或加席;沒關係→這個擔心在本情境不成立、寫下來別再擔心;反過來→查)。
     # ★不能回溯★:既有記錄沒有這個數字,時鐘從加上去那天才開始走。
@@ -26596,6 +26598,12 @@ def cmd_canary(env, kind, auditor=None, token=None, note=None, loop=None, severi
                 return 2
             rec[_name] = _val
     if scope_lines is not None and scope_lines > _CANARY_SCOPE_SOFT_CAP_LINES:
+        _sb = _scope_lines_dispatch_block(_vault_repo_root(env), loop, round_id, auditor, scope_lines)
+        if _sb:   # 帳寫了改不掉,寫之前就擋(小缺口第二批_計劃 範圍 1)
+            _gate_event_or_warn(_vault_repo_root(env), "canary", "blocked", f"scope-lines-over-dispatch:{scope_lines} loop={loop} round={round_id} auditor={auditor} id={uuid.uuid4().hex[:8]}", hard=True)
+            for _ln in _sb:
+                _seat_check_line(_ln, sys.stderr)
+            return 2
         rec["scope_oversize"] = True
         print(f"提醒:這輪要審的東西有 {scope_lines} 行,超過建議的軟上限 {_CANARY_SCOPE_SOFT_CAP_LINES} 行"
               f"(外部研究認為材料太多審查員容易看不完、漏審)。", file=sys.stderr)
@@ -29413,7 +29421,7 @@ _TIER_PARAMS = {"light": (1, 2), "standard": (3, 3), "high": (5, 3), "legacy": (
 #      3/3 大 payload 席位講反、1/1 小 payload 席位找到)。★該假說 n=4、觀察性、
 #      編碼者=提出者,尚未閉合 maker≠checker,★不得據以動 gate★。
 # 門檻取 1800 行 ≈ 30K token,是★借用已發表的 32K 起點取略保守整數★,不是本專案量出來的。
-# 這是軟上限:超過不擋(輪已經跑完才記帳,擋也來不及),但★記進帳並要求收斂宣稱講小★。
+# 這是軟上限:超過本身不擋(輪已經跑完才記帳,擋也來不及;只有派工單給一包卻填整份行數會擋,_scope_lines_dispatch_block),但★記進帳並要求收斂宣稱講小★。
 _CANARY_SCOPE_SOFT_CAP_LINES = 1800
 _CANARY_EVIDENCE_SOFT_CAP_BYTES = 50 * 1024 * 1024   # 記帳的報告/快照/收貨紀錄大於這個就提醒(代管平台超過 50 MiB 警告、超過 100 MiB 擋推送);只提醒不擋
 
@@ -29718,6 +29726,57 @@ def _dispatch_seat_elems(obj):
     if isinstance(obj, dict):
         return [obj], "flat", None
     return None, None, "dispatch 必須是 JSON 物件或陣列"
+
+
+def _newline_count(path):
+    """檔案的行數,數法同手冊教的 wc -l(只數換行字元)。不用 splitlines():它還會在換頁、U+2028 等字元切行,現有整份快照有 45 份兩種數法不同。
+    不是一般檔(管線、裝置、目錄)或讀不到回 None。"""
+    try:
+        if not path.is_file():
+            return None
+        with open(path, "rb") as f:
+            return sum(chunk.count(b"\n") for chunk in iter(lambda: f.read(1 << 20), b""))
+    except (OSError, ValueError):
+        return None
+
+
+def _scope_lines_dispatch_block(repo_root, loop, rid, seat, n):
+    """記帳填的行數是不是「派工單只給一包、卻填成整份」(Projects/小缺口第二批_計劃 範圍 1)→ 要印的擋下訊息(行的清單),沒問題或判不出來回 None。
+    ★只在確定時擋★:這一席的每份材料都讀得到,而且全部加起來都不到填的行數。其他一律放行——派工單不在或壞掉、材料欄形狀不對、對不到席、沒列材料、
+    沒有整份快照、有一份讀不到。材料欄裡提到整份快照的檔名就算列了整份(有人在後面加說明文字,也有人寫別的迴圈目錄的同名快照)。"""
+    d = _retro_dir(repo_root, loop)   # 沒帶編號、輪次或席名時,下面找不到整份快照或對不到席,一樣放行
+    full_names = (f"{rid}-snapshot.patch", f"{rid}-snapshot.md")
+    if n not in {_newline_count(d / x) for x in full_names}:
+        return None
+    mine, shared = {}, {}   # 實際檔案 → (派工單上的寫法, 行數或 None);同一份寫兩種路徑只算一次
+    try:
+        for f in sorted(x for x in d.iterdir() if x.name.startswith(f"{rid}-dispatch") and x.name.endswith(".json")):
+            top = json.loads(f.read_text(encoding="utf-8"))
+            elems, _kind, _err = _dispatch_seat_elems(top)
+            seats = [e for e in elems or [] if seat in _seat_check_names(e)]
+            if not seats:
+                continue
+            for box, e in [*((mine, e) for e in seats), *([(shared, top)] if isinstance(top, dict) else [])]:
+                for mp in _seat_check_materials(e.get("materials"), "materials"):
+                    if any(x in mp for x in full_names):
+                        return None
+                    # 找法同 seat-check(目前目錄、派工單所在目錄),再加 repo 根:手冊教的是 repo 相對路徑,記帳不一定在根目錄跑
+                    spots = [_under_root(r, mp) for r in (None, f.parent, repo_root)]
+                    got = next(((c.resolve(), k) for c in spots if (k := _newline_count(c)) is not None), (mp, None))
+                    box.setdefault(got[0], (mp, got[1]))
+    except (OSError, ValueError, RecursionError):   # 壞掉的 JSON、解不開的位元組、形狀不對的材料欄都是 ValueError 家族
+        return None
+    # 最外層有的當「每席共用」、有的當「各包的總表」:這一席的材料全在最外層裡就是總表,只看這一席自己的;有一份不在就併進來
+    mats = list((mine if mine and mine.keys() <= shared.keys() else {**mine, **shared}).values())
+    if not mats or any(k is None for _mp, k in mats) or sum(k for _mp, k in mats) >= n:
+        return None
+    out = [f"擋下:--scope-lines 填 {n} 是整份審查材料的行數,但派工單只給 {seat} 這一席下面這幾份(帳寫了改不掉,所以寫之前先擋):"]
+    out += [f"    {mp}:{k} 行" for mp, k in mats]
+    if len(mats) == 1:
+        fix = f"--scope-lines 改填 {mats[0][1]};--snapshot 也改成那一份"
+    else:   # 分不出哪幾份是審查材料、哪幾份是參考筆記,不給猜的數字
+        fix = "--scope-lines 改填其中審查材料那幾份加起來的行數(參考筆記不算);--snapshot 照舊(好幾份,改成其中一份會讓引句錨不到)"
+    return [*out, f"  這一席只看了這幾份 → {fix}", f"  真的把整份給了這一席 → 先在 {rid} 的派工單把整份快照補進它的 materials,再記一次"]
 
 
 def _roster_dispatch_entries(loop_dir, rid):
@@ -32137,7 +32196,8 @@ def cmd_loop_next(env, loop_id, tier=None, as_json=False, need=2, spec=None, rep
                 "就拆開審——切成多輪,或分給多人各審一段。"
                 "材料太長審查員會看不完、漏東西,這是外部研究的結論;"
                 "本專案自己跑過三次對照實驗都量不到這個效應,所以別拿自家資料當佐證。"
-                "超標不擋,但帳上會標成範圍過大、那輪抓到的結果算弱證據。")
+                "超標不擋,但帳上會標成範圍過大、那輪抓到的結果算弱證據。"
+                "拆包審時,記帳的行數填那一席自己那一包;派工單只給一包卻填整份會被擋。")
         # ★cluster 帳的選擇只有第一輪能做★(2026-08-02):模式由「第一個有效輪」定錨,之後
         # 要換只能開新 loop id。而 M2 落地至今 316 筆 canary 記錄裡★只有 1 筆帶 clusters★,
         # 且那一筆是開發它的 code-m2cluster 自己——34 個 panel loop 中有 33 個靜默落回
@@ -79775,8 +79835,6 @@ _DRIFT_BOUND_KINDS = ("c2", "c3", "c6")    # 表態要綁當時連著的已收�
 # 推送檢查不看日期、也不看那篇開不開(同一個推送範圍任何時候重跑結果一樣),只對「這次新寫就已成立」的要求綁了去處
 _DRIFT_EXPIRING_KINDS = ("probe", "retire", "changed")
 _DRIFT_ACK_DAYS = 30
-# 舊表態(兩個欄位都沒有)的期限:合併進主線那天 + 30 天(Enzo 2026-10-06 裁「舊表態從上線日起算 30 天」)
-_DRIFT_ACK_LEGACY_UNTIL = "2026-11-05"
 _DRIFT_GOLIVE_MARK = "drift check"
 _DRIFT_GATE_VALUES = ("block", "warn", "off")
 # ★沒寫設定時的預設★(計劃〈做法〉第 4 節第 4 點):三條門檻(考卷正例全對、歷史重放不亂擋、噪音 ≤5)考過,
@@ -82570,7 +82628,7 @@ def _drift_ack_tracked(a):
 
 def _drift_ack_live(a, as_of, note_state):
     """probe/retire 照留在 as_of 那天還算不算數 → 失效原因(還算數回空字串)。綁了去處看那篇開不開,沒綁看期限
-    (until;舊表態兩個欄位都沒有,用 _DRIFT_ACK_LEGACY_UNTIL);期限當天還算。只收 10 個字元的 YYYY-MM-DD;
+    (until),兩個欄位都沒有就是失效;期限當天還算。只收 10 個字元的 YYYY-MM-DD;
     任何型別不對都回失效原因,不丟例外。不看表態日 date(手改表態檔本來就能改任何欄位)。"""
     import datetime as _dt
     if "tracked_in" in a:
@@ -82584,7 +82642,9 @@ def _drift_ack_live(a, as_of, note_state):
         if not _drift_route_open(*st):
             return f"綁的 {name} 已收尾或不是 Issue/計劃({st[0] or '沒有類型'}/{st[1] or '沒有狀態'})"
         return ""
-    until = a["until"] if "until" in a else _DRIFT_ACK_LEGACY_UNTIL
+    if "until" not in a:
+        return "沒寫期限也沒綁去處"
+    until = a["until"]
     if not (isinstance(until, str) and len(until) == 10 and re.fullmatch(r"\d{4}-\d{2}-\d{2}", until)):
         return "期限寫壞了"
     try:
@@ -116295,8 +116355,8 @@ def main():
     cr.add_argument("--reviewed", help="M1包 雙 hash:派工當下真檔 sha256 hex(dispatch 快照);須與 --spec 同現")
     cr.add_argument("--tokens", type=int, help="M1包 成本欄:該輪 subagent tokens(非負整數,選配)")
     cr.add_argument("--scope-lines", type=int, dest="scope_lines",
-                    help="這輪被審材料的行數(diff/spec;非負整數,選配)。★不進任何 gate★——"
-                         "純telemetry,供日後分析『caught 率是不是隨規模掉』(外部實測:規模是主導混淆變數)")
+                    help="這輪被審材料的行數(diff/spec;非負整數,選配;拆包審填這一席那一包)。不進收斂判定;"
+                         "只有派工單給一包、卻填成整份時會擋。供日後分析『caught 率是不是隨規模掉』(外部實測:規模是主導混淆變數)")
     cr.add_argument("--wallclock-min", type=int, dest="wallclock_min", help="M1包 成本欄:該輪 wall-clock 分鐘(非負整數,選配)")
     cr.add_argument("--outcome", dest="rec_outcome",
                     help="[自主迴圈結局帳] 這一輪最後怎麼收:converged / unconverged:<細類> / "
