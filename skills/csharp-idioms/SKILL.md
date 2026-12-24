@@ -136,7 +136,7 @@ AI 每回合收工時,工具只對這一回合改過、還沒提交的檔跑 ast
 - 檔案清單照寫 `{LINT_FILES}`(空白分隔,ast-grep 一次收多支檔),不要換成 `{LINT_FILES_CSV}`。
 - 只宣告 `sgconfig.yml`(接閘級)。同目錄的 `sgconfig-review.yml`、`sgconfig-unwired.yml` 是覆核級與停放級,誤報還沒量夠,不要接;白名單只看目錄,接錯了不會被擋。
 - 接閘級目前只有 `cs-empty-catch`(型錄代號 SGC-1):接住所有例外(沒寫型別,或型別是 `Exception`、`System.Exception`)又沒有 `when` 篩選的空 catch,區塊只有註解也算空。改法是記錄後重拋,或只接處理得了的型別;補一行註解不算改。確定是誤報時照擋下訊息裡印的 `lumos lint-waive …` 放行。已知抓不到:區塊裡只有 `;`、巢狀空區塊、只有 `#if` 指示詞的區塊。
-- 停放級(不接閘、回合結束與推送前都不會擋,誤報量夠才升)通用的有三條(另有 11 條資安規則,列在 `security.md`〈資安自寫規則〉;還有一條只對測試碼有意義的指標規則,列在〈指標當驗收證據〉的〈機檢〉):`cs-async-void`(型錄代號 SGC-2)、`cs-task-result`(型錄代號 SGC-3)、`cs-transactionscope-suppress-in-async`(型錄代號 SGC-5)。各條抓什麼、已知漏與誤報列在型錄 `checks-catalog.md` 的〈告警型錄〉;規則包每條規則都要在這份文件寫成「`規則 id`(型錄代號)」,自檢會比對。
+- 停放級(不接閘、回合結束與推送前都不會擋,誤報量夠才升)通用的有三條(另有 12 條資安規則,列在 `security.md`〈資安自寫規則〉;還有一條只對測試碼有意義的指標規則,列在〈指標當驗收證據〉的〈機檢〉):`cs-async-void`(型錄代號 SGC-2)、`cs-task-result`(型錄代號 SGC-3)、`cs-transactionscope-suppress-in-async`(型錄代號 SGC-5)。各條抓什麼、已知漏與誤報列在型錄 `checks-catalog.md` 的〈告警型錄〉;規則包每條規則都要在這份文件寫成「`規則 id`(型錄代號)」,自檢會比對。
 - **先決條件**:專案要有 `.gitignore` 排除 `obj/`、`bin/`(`dotnet new gitignore` 產得出來)。沒有的話建置產物會被算進這回合的改動,下一條的 50 支上限被吃掉,整回合不檢查。建置資料夾只靠這份 `.gitignore` 擋:規則只略過產生碼的檔名(`.g.cs`、`.g.i.cs`、`.generated.cs`、`.designer.cs`/`.Designer.cs` 結尾,`TemporaryGeneratedFile_` 開頭,`.AssemblyInfo.cs`、`.AssemblyAttributes.cs` 結尾;大小寫要一樣),不看資料夾名——照資料夾名略過的話,專案放在叫 `bin` 或 `obj` 的目錄底下時整條規則會失效。但檔案超過大小上限(預設 60000 行或 5000000 位元組)時,會先被「檔太大沒被檢查」擋下,這一步在看檔名之前,產生碼的檔名也一樣;很大的產生碼檔(例如產生出來的 API 客戶端)第一次提交要照訊息逐檔放行一次。
 - 這回合改的檔(不分語言,`.md`、`.json` 這類除外)超過 50 支就不檢查,留給推送前。
 - 只改 `.csproj`、`Directory.Build.props`、`.editorconfig` 的回合不會檢查(沒有 `.cs` 可量)。
@@ -183,7 +183,7 @@ C# 的告警要整個專案一起編才跑得出來,所以它的宣告另寫一�
 
 ### 資安檢查
 
-開分析器的安全規則、調告警級別或移除分析器(〈資安分析器配方〉),設套件弱點稽核(〈套件弱點稽核〉),看規則包那 11 條自寫規則抓什麼(〈資安自寫規則〉)之前,先讀 [`security.md`](security.md)。沒跑、沒跑完、正向對照沒中,一律算**沒檢查**。
+開分析器的安全規則、調告警級別或移除分析器(〈資安分析器配方〉),設套件弱點稽核(〈套件弱點稽核〉),看規則包那 12 條自寫規則抓什麼(〈資安自寫規則〉)之前,先讀 [`security.md`](security.md)。沒跑、沒跑完、正向對照沒中,一律算**沒檢查**。
 
 審查時,改到專案檔、`Directory.Build.props` 或 `.editorconfig` 的改動要多看一件事:有沒有加 `NoWarn`、關規則或拿掉分析器。閘不擋也不提醒,只有審查看得到;finding 不用條號,改引 `security.md`〈資安分析器配方〉。
 

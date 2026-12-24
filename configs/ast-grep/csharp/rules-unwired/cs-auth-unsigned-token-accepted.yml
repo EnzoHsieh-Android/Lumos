@@ -1,0 +1,27 @@
+# 停放級(不接閘)。抓物件初始化式裡的 RequireSignedTokens = false:函式庫會收下完全沒簽章的權杖(2026-12-24 用
+# JsonWebTokenHandler 與 JwtSecurityTokenHandler 8.3.1 實跑)。ValidateIssuerSigningKey = false 不抓:它就是預設值,錯的金鑰與沒簽章照樣被擋。
+# 不報兩種:同一個初始化式另給 SignatureValidator(SGC-14 管);檔裡用 SAML 權杖型別、而且沒有 JWT 的寫法(簽章在外層文件上)。
+# 有解密金鑰照報:實跑過,設了解密金鑰但不要求簽章時,沒簽章也沒加密的權杖照收。
+# 樣本外實測(2026-12-24,64 個沒看過的專案、每個一處):誤報 8 處,12.5%,超過一成,所以停放。量完又拿掉「有解密金鑰就不報」、
+# 收窄 SAML 那條,新形狀沒有重抽;要升級時照 Systems/csharp規則包 的升級 RULE 重撈重量。
+# 已知誤報:驗證交給自己的中介軟體、只給開發環境用的設定、測試輔助碼、加密外層裡的內層權杖。
+# 已知漏:先建物件再改屬性(p.RequireSignedTokens = false;)、值是常數或從設定讀、(false) 這種加括號的寫法。
+id: cs-auth-unsigned-token-accepted
+language: csharp
+severity: warning
+message: "[SGC-26]RequireSignedTokens 設成 false 會收下沒簽章的權杖,誰都能自己寫一張;改成拿掉這一行(預設就是要簽章)"
+# 產生碼的檔名不送掃(每條 C# 規則都帶同一份;共用自檢 --require-ignores 守)。只用檔名、不用目錄名:ast-grep 拿整條絕對路徑比 glob,
+# **/obj/**、**/bin/** 會被祖先目錄命中、整條規則靜默失效;建置資料夾靠專案的 .gitignore(技能文件〈回合結束檢查〉的先決條件)。
+ignores: ["**/*.g.cs", "**/*.g.i.cs", "**/*.generated.cs", "**/*.designer.cs", "**/*.Designer.cs", "**/TemporaryGeneratedFile_*", "**/*.AssemblyInfo.cs", "**/*.AssemblyAttributes.cs"]
+rule:
+  kind: assignment_expression
+  regex: '^RequireSignedTokens\s*=\s*false$'
+  inside:
+    kind: initializer_expression
+    not: { has: { kind: assignment_expression, regex: '^SignatureValidator\w*\s*=' } }
+  not:
+    inside:
+      kind: compilation_unit
+      stopBy: end
+      regex: 'Saml2?SecurityToken'
+      not: { regex: 'AddJwtBearer|JwtSecurityTokenHandler|JsonWebTokenHandler' }

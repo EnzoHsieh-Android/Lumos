@@ -24,7 +24,7 @@
 - 開內建的安全規則:在 `Directory.Build.props` 或專案檔加 `<AnalysisModeSecurity>All</AnalysisModeSecurity>`(SDK 內建,不用加套件)。
 - 建議另加 `SonarAnalyzer.CSharp`。`SecurityCodeScan` 不建議使用:最新版是 2022 年 9 月,之後四年沒有發版(2026-12-08 查)。已經裝了的不必急著移除;要移除就單獨一筆提交,審查時對照移除前後的告警數——拿掉分析器時閘不擋也沒有提醒(見下面「同一批改動」那一條)。
 - 宣告照 `SKILL.md`〈檢查閘接法〉的範本:`.lumos/lint-project.json` 寫 `{"cs": ["{LUMOS} dotnet-sarif --project <專案檔> --out-dir {LINT_SARIF_DIR}"]}`。`ErrorLog` 不用自己寫,轉接指令會掛。
-- **CA5404 管什麼、不管什麼**:它只管 `TokenValidationParameters` 的 `RequireExpirationTime`、`ValidateAudience`、`ValidateIssuer`、`ValidateLifetime` 四個屬性設成 `false`(`ValidateLifetime` 實跑過會報並擋下,另三個照官方說明)。`RequireSignedTokens`、`ValidateIssuerSigningKey`、`RequireHttpsMetadata` 設成 `false` 沒有任何分析器告警(實跑);還有哪些沒人抓,見型錄 `checks-catalog.md`〈資安涵蓋〉節的〈沒檢查的〉。
+- **CA5404 管什麼、不管什麼**:它只管 `TokenValidationParameters` 的 `RequireExpirationTime`、`ValidateAudience`、`ValidateIssuer`、`ValidateLifetime` 四個屬性設成 `false`(`ValidateLifetime` 實跑過會報並擋下,另三個照官方說明)。`RequireSignedTokens`、`ValidateIssuerSigningKey`、`RequireHttpsMetadata` 設成 `false` 沒有任何分析器告警(實跑;其中 `ValidateIssuerSigningKey` 的預設就是 `false`,不是錯法);還有哪些沒人抓,見型錄 `checks-catalog.md`〈資安涵蓋〉節的〈沒檢查的〉。
 - **首次開分析器那一筆只改專案檔、單獨提交單獨推**:只改專案檔的推送整道不跑建置,存量告警不會被拿來比;開分析器的同一筆又改到舊的 `.cs` 時,舊檔原有的告警會被當成這次新增而擋下。被擋到就照訊息逐筆放行,或把改動拆成兩筆提交。
 - **同一批改動加 `NoWarn` 或拿掉分析器,閘不擋、也沒有提醒**:新的壞寫法跟著被關掉的規則一起看不到,推送照過(實跑)。這是現況;關規則或拿掉分析器的改動要靠審查看專案檔的差異。
 - **專案有 `TreatWarningsAsErrors` 時,把新開的規則設成警告級沒有用。** 警告級的告警照樣被當成錯誤,建置紅掉(實測:`.editorconfig` 把 CA5350 設成 `warning`,建置以 `error CA5350` 失敗、結束碼 1)。要先只提醒,把新開的那幾條逐條排除:`<WarningsNotAsErrors>$(WarningsNotAsErrors);CA5350</WarningsNotAsErrors>`(實測:加了之後回到警告、結束碼 0)。專案檔裡的寫法要帶上既有值,理由見 `security-scans.md`〈套件弱點稽核:正向對照、排查與選用寫法〉「單純賦值」那一條。
@@ -57,10 +57,11 @@
 
 ### 資安自寫規則
 
-規則包裡另有 11 條自寫的資安規則,全部在停放級:消費專案照 `SKILL.md`〈回合結束檢查〉只宣告 `sgconfig.yml` 時不會載到它們,回合結束與推送前都不擋。它們只看寫法的形狀、分不出對錯的情形多(授權掛在群組、最小主機自動補中介軟體、字面字串其實是設定鍵名),要量過樣本外誤報才會升級;真正會擋的資安檢查是要建置的 Roslyn 分析器(〈資安分析器配方〉的 `lint-project.json` 那條路)。
+規則包裡另有 12 條自寫的資安規則,全部在停放級:消費專案照 `SKILL.md`〈回合結束檢查〉只宣告 `sgconfig.yml` 時不會載到它們,回合結束與推送前都不擋。它們只看寫法的形狀、分不出對錯的情形多(授權掛在群組、最小主機自動補中介軟體、字面字串其實是設定鍵名),要量過樣本外誤報才會升級;真正會擋的資安檢查是要建置的 Roslyn 分析器(〈資安分析器配方〉的 `lint-project.json` 那條路)。
 
-- 這 11 條:`cs-auth-read-token-no-validation`(型錄代號 SGC-6);`cs-auth-config-flag-false`(型錄代號 SGC-7);`cs-auth-cert-validation-disabled`(型錄代號 SGC-8);`cs-auth-cors-any-origin-with-credentials`(型錄代號 SGC-10);`cs-auth-addauthorization-without-fallbackpolicy`(型錄代號 SGC-11)——清單型,只列出來給人看;`cs-auth-http-endpoint-literal`(型錄代號 SGC-12);`cs-auth-tvp-literal-signing-key`(型錄代號 SGC-13);`cs-auth-signature-validator-returns-token`(型錄代號 SGC-14);`cs-auth-minimal-endpoint-without-authorization`(型錄代號 SGC-15);`cs-auth-useauthorization-without-prior-useauthentication`(型錄代號 SGC-17);`cs-auth-open-redirect-nonliteral`(型錄代號 SGC-18)。各條抓什麼、已知漏與誤報、出處列在型錄 `checks-catalog.md` 的〈告警型錄〉。
-- 關簽章驗證(`RequireSignedTokens = false`、`ValidateIssuerSigningKey = false`)這 11 條都不抓,分析器 CA5404 也不管;目前沒有任何機檢。
+- 這 12 條:`cs-auth-read-token-no-validation`(型錄代號 SGC-6);`cs-auth-config-flag-false`(型錄代號 SGC-7);`cs-auth-cert-validation-disabled`(型錄代號 SGC-8);`cs-auth-cors-any-origin-with-credentials`(型錄代號 SGC-10);`cs-auth-addauthorization-without-fallbackpolicy`(型錄代號 SGC-11)——清單型,只列出來給人看;`cs-auth-http-endpoint-literal`(型錄代號 SGC-12);`cs-auth-tvp-literal-signing-key`(型錄代號 SGC-13);`cs-auth-signature-validator-returns-token`(型錄代號 SGC-14);`cs-auth-minimal-endpoint-without-authorization`(型錄代號 SGC-15);`cs-auth-useauthorization-without-prior-useauthentication`(型錄代號 SGC-17);`cs-auth-open-redirect-nonliteral`(型錄代號 SGC-18);`cs-auth-unsigned-token-accepted`(型錄代號 SGC-26)。各條抓什麼、已知漏與誤報、出處列在型錄 `checks-catalog.md` 的〈告警型錄〉。
+- 關簽章驗證(`RequireSignedTokens = false`)沒有會擋的機檢:分析器 CA5404 不管,自寫規則只有停放級的 `cs-auth-unsigned-token-accepted` 認得。這樣設會收下完全沒簽章的權杖,另設解密金鑰也擋不住;審查看到就要求拿掉那一行。
+- `ValidateIssuerSigningKey = false` 不等於關簽章驗證:它就是預設值,錯的金鑰與沒簽章的權杖照樣被擋(實跑)。
 
 ## 個資與外洩
 

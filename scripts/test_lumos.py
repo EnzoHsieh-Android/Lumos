@@ -158917,11 +158917,13 @@ _CSPACK_LEVELS = {"cs-empty-catch": "rules", "cs-async-void": "rules-unwired", "
                   "cs-auth-tvp-literal-signing-key": "rules-unwired", "cs-auth-signature-validator-returns-token": "rules-unwired",
                   "cs-auth-minimal-endpoint-without-authorization": "rules-unwired",
                   "cs-auth-useauthorization-without-prior-useauthentication": "rules-unwired", "cs-auth-open-redirect-nonliteral": "rules-unwired",
+                  "cs-auth-unsigned-token-accepted": "rules-unwired",
                   "cs-metriccollector-null-scope": "rules-unwired"}   # 末列:[[Projects/CSharp_OpenTelemetry指標條款_計劃]] 範圍 4,停放級(SGC-4)
-# 已知誤報樣本(review-fp- 開頭)與命中它們的停放級規則:地基 1 支加資安 5 支(計劃〈實測〉八),加指標規則 1 支(指標條款計劃範圍 4)
+# 已知誤報樣本(review-fp- 開頭)與命中它們的停放級規則:地基 1 支加資安 6 支(計劃〈實測〉八的 5 支,加 [[Projects/資安檢查補三個缺口_計劃]] 1 支),加指標規則 1 支(指標條款計劃範圍 4)
 _CSPACK_FP_FILES = ["cs-auth-addauthorization-without-fallbackpolicy/review-fp-BuilderSetFallback.cs",
                     "cs-auth-minimal-endpoint-without-authorization/review-fp-GroupAuthorized.cs",
                     "cs-auth-open-redirect-nonliteral/review-fp-CheckedWithIsLocalUrl.cs", "cs-auth-tvp-literal-signing-key/review-fp-ConfigKeyName.cs",
+                    "cs-auth-unsigned-token-accepted/review-fp-OwnMiddleware.cs",
                     "cs-auth-useauthorization-without-prior-useauthentication/review-fp-MinimalHostAutoAdds.cs",
                     "cs-metriccollector-null-scope/review-fp-WrappedNew.cs", "cs-task-result/review-fp-ActionResult.cs"]
 # 計劃範圍 3、S22(代碼審 r1 c1 改):規則層 ignores 只用檔名、不用目錄名——ast-grep 拿整條絕對路徑比 glob,**/bin/** 會被祖先目錄命中。
@@ -159041,7 +159043,7 @@ def t_csharp_rulepack_samples():
     m = _ktpack()
     pack = _cspack_repo() / _CSPACK_REL
     got = {r["id"]: r["dir"] for r in m.alert_load_rules(pack)}
-    check("S1 規則分級照計劃分級表(接閘只有 cs-empty-catch、通用三條、指標規則一條與資安 11 條停放)", got == _CSPACK_LEVELS, str(got))
+    check("S1 規則分級照計劃分級表(接閘只有 cs-empty-catch、通用三條、指標規則一條與資安 12 條停放)", got == _CSPACK_LEVELS, str(got))
     for rid in _CSPACK_LEVELS:
         for kind in ("bad", "good"):
             fs = sorted((pack / "samples" / kind / rid).glob("*.cs"))
@@ -159060,8 +159062,8 @@ def t_csharp_rulepack_samples():
         print("  (本機沒有 ast-grep,只跑了不靠 ast-grep 的那半;CI 裝了 0.51.1 會跑全部)")
         return
     rc, o = _cspack_cli(_cspack_repo(), sg)
-    check("S1 真規則包共用自檢 rc0、印通過與 16 條規則(接閘 1、覆核 0、停放 15)", rc == 0 and "通過" in o and "16 條規則" in o
-          and "接閘 1" in o and "覆核 0" in o and "停放 15" in o, f"rc={rc} {o[-600:]}")
+    check("S1 真規則包共用自檢 rc0、印通過與 17 條規則(接閘 1、覆核 0、停放 16)", rc == 0 and "通過" in o and "17 條規則" in o
+          and "接閘 1" in o and "覆核 0" in o and "停放 16" in o, f"rc={rc} {o[-600:]}")
     hits = m.alert_scan(sg, pack, "sgconfig.yml", pack / "samples" / "bad" / "cs-empty-catch" / "EmptyCatch.cs")
     check("S1 接閘設定掃 EmptyCatch.cs 恰好 3 筆 cs-empty-catch(第 13、23、32 行)",
           hits is not None and [(h[0], h[2]) for h in hits] == [("cs-empty-catch", 13), ("cs-empty-catch", 23), ("cs-empty-catch", 32)], str(hits))
@@ -159124,7 +159126,7 @@ def t_csharp_rulepack_good_cross_rule():
     for shape in ("_log.Error(e)", "catch (OperationCanceledException) { }", ") when (", "EventArgs", "override async void", "ActionResult<"):
         check(f"S2 好例含易誤報形狀 {shape}", shape in text, "")
     fp = [f for f in sorted(good.rglob("*.cs")) if f.name.startswith(m.REVIEW_FP_PREFIX)]
-    check("S2 已知誤報樣本是地基 1 支、資安 5 支、指標規則 1 支(_CSPACK_FP_FILES)", [f"{f.parent.name}/{f.name}" for f in fp] == _CSPACK_FP_FILES, str(fp))
+    check("S2 已知誤報樣本是地基 1 支、資安 6 支、指標規則 1 支(_CSPACK_FP_FILES)", [f"{f.parent.name}/{f.name}" for f in fp] == _CSPACK_FP_FILES, str(fp))
     sg = _ktpack_sg()
     if not sg:
         print("  (本機沒有 ast-grep,只跑了不靠 ast-grep 的那半;CI 裝了 0.51.1 會跑全部)")
@@ -159138,7 +159140,7 @@ def t_csharp_rulepack_good_cross_rule():
         check(f"S2 {f.parent.name}/{f.name}:接閘與覆核 0 命中、停放級命中而且只有 {f.parent.name}",
               fph["sgconfig.yml"] == [] and fph["sgconfig-review.yml"] == [] and bool(fph["sgconfig-unwired.yml"])
               and {h[0] for h in fph["sgconfig-unwired.yml"]} == {f.parent.name}, str(fph))
-    check("S2 七支已知誤報樣本涵蓋七條停放級規則", len({f.parent.name for f in fp}) == 7, str(sorted({f.parent.name for f in fp})))
+    check("S2 八支已知誤報樣本涵蓋八條停放級規則", len({f.parent.name for f in fp}) == 8, str(sorted({f.parent.name for f in fp})))
     bad_catch = "class X { void M() { try { F(); } catch { } } }\n"
     roots = [_cspack_copy() for _ in range(3)]
     try:
@@ -159320,7 +159322,7 @@ def t_csharp_rulepack_messages_cite_catalog():
     check("S11 真規則包的訊息與 id 全過", probs == [], str(probs[:5]))
     codes = sorted(m.alert_rule_code(r, "SGC-") for r in rules)
     want_codes = sorted(["SGC-1", "SGC-2", "SGC-3", "SGC-4", "SGC-5", *_CSSEC_CODES.values()])
-    check("S11 地基四條的型錄代號是 SGC-1、2、3、5,指標規則 SGC-4,加資安 11 條的 SGC-6、7、8、10 到 15、17、18(不重複)", codes == want_codes, str(codes))
+    check("S11 地基四條的型錄代號是 SGC-1、2、3、5,指標規則 SGC-4,加資安 12 條的 SGC-6、7、8、10 到 15、17、18、26(不重複)", codes == want_codes, str(codes))
     fake = [
         {"id": "cs-a", "dir": "rules", "file": "cs-a.yml", "severity": "warning", "message": "沒有代號;改成 await"},
         {"id": "cs-b", "dir": "rules", "file": "cs-b.yml", "severity": "warning", "message": "[API-3]別的型錄的代號;改成 await"},
@@ -160134,13 +160136,14 @@ _CSSEC_CODES = {
     "cs-auth-cors-any-origin-with-credentials": "SGC-10", "cs-auth-addauthorization-without-fallbackpolicy": "SGC-11",
     "cs-auth-http-endpoint-literal": "SGC-12", "cs-auth-tvp-literal-signing-key": "SGC-13",
     "cs-auth-signature-validator-returns-token": "SGC-14", "cs-auth-minimal-endpoint-without-authorization": "SGC-15",
-    "cs-auth-useauthorization-without-prior-useauthentication": "SGC-17", "cs-auth-open-redirect-nonliteral": "SGC-18"}
-_CSSEC_LIST_RULE = "cs-auth-addauthorization-without-fallbackpolicy"   # 清單型:嚴重度 info,其餘 10 條 warning(計劃範圍 2)
+    "cs-auth-useauthorization-without-prior-useauthentication": "SGC-17", "cs-auth-open-redirect-nonliteral": "SGC-18",
+    "cs-auth-unsigned-token-accepted": "SGC-26"}   # 末條:[[Projects/資安檢查補三個缺口_計劃]] 範圍 3
+_CSSEC_LIST_RULE = "cs-auth-addauthorization-without-fallbackpolicy"   # 清單型:嚴重度 info,其餘 11 條 warning(計劃範圍 2)
 # ★保留代號常數★(計劃範圍 9;S5 與 S22 共用):編過號但沒入包的代號,不准出現在規則訊息、〈告警型錄〉表列、〈資安涵蓋〉節;
 # 型錄〈告警型錄〉節首段「這幾個代號保留、不拿去編別的規則」那一句列的代號(範圍寫法展開後)要跟這裡是同一個集合。
 # 第二批入包或撤掉一條規則時改這裡,同時改節首段那一句(計劃附錄 G 的步驟);不含 SGC-4(第 5 層的指標規則,已入包)。
 _CSSEC_RESERVED = ("SGC-9", "SGC-16", "SGC-19", "SGC-20", "SGC-21", "SGC-22", "SGC-23", "SGC-24", "SGC-25")
-# 計劃預期值表 S2、S3:停放設定掃壞例,每條規則命中自己壞例的檔與行號(合計 33 處)
+# 計劃預期值表 S2、S3:停放設定掃壞例,每條規則命中自己壞例的檔與行號(合計 33 處),加 SGC-26 的 4 處
 _CSSEC_BAD_HITS = {
     "cs-auth-read-token-no-validation": {"ReadTokenNoValidation.cs": [10, 15]},
     "cs-auth-config-flag-false": {"ConfigFlagFalse.cs": [11, 12, 17]},
@@ -160152,17 +160155,19 @@ _CSSEC_BAD_HITS = {
     "cs-auth-signature-validator-returns-token": {"SignatureValidatorReturnsToken.cs": [13, 19]},
     "cs-auth-minimal-endpoint-without-authorization": {"Program.cs": [3, 4, 13]},
     "cs-auth-useauthorization-without-prior-useauthentication": {"Program.cs": [4], "Startup.cs": [10]},
-    "cs-auth-open-redirect-nonliteral": {"OpenRedirect.cs": [10, 15, 18]}}
-# 計劃預期值表 S2:五支已知誤報樣本(review-fp- 開頭)被所屬那條停放級規則命中的行號(合計 8 處)
+    "cs-auth-open-redirect-nonliteral": {"OpenRedirect.cs": [10, 15, 18]},
+    "cs-auth-unsigned-token-accepted": {"DecryptionKeyStillUnsigned.cs": [9], "SamlAndJwtSameFile.cs": [11], "UnsignedTokenAccepted.cs": [14, 19]}}
+# 計劃預期值表 S2:五支已知誤報樣本(review-fp- 開頭)被所屬那條停放級規則命中的行號(合計 8 處),加 SGC-26 的 1 處
 _CSSEC_FP_HITS = {
     "cs-auth-addauthorization-without-fallbackpolicy": ("review-fp-BuilderSetFallback.cs", [13, 18]),
     "cs-auth-tvp-literal-signing-key": ("review-fp-ConfigKeyName.cs", [14]),
     "cs-auth-minimal-endpoint-without-authorization": ("review-fp-GroupAuthorized.cs", [8, 9]),
     "cs-auth-useauthorization-without-prior-useauthentication": ("review-fp-MinimalHostAutoAdds.cs", [8]),
-    "cs-auth-open-redirect-nonliteral": ("review-fp-CheckedWithIsLocalUrl.cs", [17, 22])}
-_CSSEC_PLAIN_GOOD = 13     # 不是 review-fp- 開頭的資安好例支數(計劃預期值表 S2)
-# 三級設定掃整個 samples/ 的處數(計劃〈實測〉十一、十二的 52 處,加指標規則的壞例 4 處與已知誤報樣本 1 處)
-_CSSEC_SAMPLE_TOTALS = {"sgconfig.yml": 3, "sgconfig-review.yml": 0, "sgconfig-unwired.yml": 57}
+    "cs-auth-open-redirect-nonliteral": ("review-fp-CheckedWithIsLocalUrl.cs", [17, 22]),
+    "cs-auth-unsigned-token-accepted": ("review-fp-OwnMiddleware.cs", [13])}
+_CSSEC_PLAIN_GOOD = 16     # 不是 review-fp- 開頭的資安好例支數(計劃預期值表 S2 的 13 支,加 SGC-26 的 3 支)
+# 三級設定掃整個 samples/ 的處數(計劃〈實測〉十一、十二的 52 處,加指標規則的壞例 4 處與已知誤報樣本 1 處、SGC-26 的壞例 4 處與已知誤報樣本 1 處)
+_CSSEC_SAMPLE_TOTALS = {"sgconfig.yml": 3, "sgconfig-review.yml": 0, "sgconfig-unwired.yml": 62}
 _CSSEC_CFGS = ("sgconfig.yml", "sgconfig-review.yml", "sgconfig-unwired.yml")
 _CSSEC_MIN_RULE = ('id: {rid}\nlanguage: csharp\nseverity: {sev}\nmessage: "[SGC-1]測試用的假規則;改成別的寫法"\n'
                    "rule:\n  pattern: ZzNoSuchCall.Qq()\n")
@@ -160246,7 +160251,7 @@ def _cssec_hit_problems(m, sg, pack):
 
 
 def t_csharp_rulepack_security_not_wired():
-    """[S1] 接閘設定與覆核設定掃 11 條資安規則的壞例與好例都是 0 命中(它們全在停放級,照範本只宣告 sgconfig.yml 的專案不會載到)。
+    """[S1] 接閘設定與覆核設定掃 12 條資安規則的壞例與好例都是 0 命中(它們全在停放級,照範本只宣告 sgconfig.yml 的專案不會載到)。
     對照:同一批壞例用停放設定掃有命中(證明前兩個 0 不是掃描空轉)。預期值:計劃預期值表 S1。
     翻紅釘:把一條資安規則搬進 rules/ → 接閘設定掃它的壞例不再是 0。"""
     print("t_csharp_rulepack_security_not_wired")
@@ -160254,12 +160259,12 @@ def t_csharp_rulepack_security_not_wired():
     m = _ktpack()
     pack = _cspack_repo() / _CSPACK_REL
     dirs = [pack / "samples" / kind / rid for rid in _CSSEC_CODES for kind in ("bad", "good")]
-    check("S1 前置:11 條資安規則的壞例與好例目錄都在(22 個)", len(dirs) == 22 and all(d.is_dir() for d in dirs),
+    check("S1 前置:12 條資安規則的壞例與好例目錄都在(24 個)", len(dirs) == 24 and all(d.is_dir() for d in dirs),
           str([str(d.relative_to(pack)) for d in dirs if not d.is_dir()][:4]))
     sg = _cssec_need_sg()
     for cfg in ("sgconfig.yml", "sgconfig-review.yml"):
         got = {str(d.relative_to(pack)): _cssec_scan(m, sg, pack, cfg, d) for d in dirs}
-        check(f"S1 {cfg} 掃 22 個資安樣本目錄都是 0 命中", all(v == [] for v in got.values()), str({k: v for k, v in got.items() if v != []})[:400])
+        check(f"S1 {cfg} 掃 24 個資安樣本目錄都是 0 命中", all(v == [] for v in got.values()), str({k: v for k, v in got.items() if v != []})[:400])
     bad_unwired = {rid: _cssec_scan(m, sg, pack, "sgconfig-unwired.yml", pack / "samples" / "bad" / rid) for rid in _CSSEC_CODES}
     check("★對照★ 停放設定掃同一批壞例每條都有命中(前面的 0 不是掃描空轉)", all(v for v in bad_unwired.values()),
           str({k: v for k, v in bad_unwired.items() if not v})[:300])
@@ -160276,9 +160281,9 @@ def t_csharp_rulepack_security_not_wired():
 
 
 def t_csharp_rulepack_security_rules():
-    """[S2] 停放設定掃資安壞例:11 條各自命中自己的壞例,檔名、處數、行號等於計劃預期值表(合計 33 處,沒有被別條命中);
-    13 支不是 review-fp- 開頭的資安好例三級設定都 0 命中(含 FrameworkRejectsAnyOrigin.cs:AllowAnyOrigin 配 AllowCredentials 框架自己會擋,不抓);
-    五支 review-fp- 好例各自只被所屬那條停放級規則命中(行號照表,合計 8 處);三級設定掃整個 samples/ 是接閘 3、覆核 0、停放 57 處(資安與地基 52 處,加指標規則 5 處)。
+    """[S2] 停放設定掃資安壞例:12 條各自命中自己的壞例,檔名、處數、行號等於計劃預期值表(合計 37 處,沒有被別條命中);
+    16 支不是 review-fp- 開頭的資安好例三級設定都 0 命中(含 FrameworkRejectsAnyOrigin.cs:AllowAnyOrigin 配 AllowCredentials 框架自己會擋,不抓);
+    六支 review-fp- 好例各自只被所屬那條停放級規則命中(行號照表,合計 9 處);三級設定掃整個 samples/ 是接閘 3、覆核 0、停放 62 處(資安與地基 57 處,加指標規則 5 處)。
     翻紅釘:SGC-8 的正規式拿掉 (?s)(不認換行)→ 第 22、31 行不中、點名那條;SGC-10 拿掉「只認最外層呼叫」那個結構條件 →
     共用自檢照樣通過(它只要求至少命中一處)、這裡的逐行比對會紅。"""
     print("t_csharp_rulepack_security_rules")
@@ -160288,7 +160293,7 @@ def t_csharp_rulepack_security_rules():
     plain = sorted(f for rid in _CSSEC_CODES for f in (pack / "samples" / "good" / rid).glob("*.cs") if not f.name.startswith(m.REVIEW_FP_PREFIX))
     fps = sorted(f.name for rid in _CSSEC_CODES for f in (pack / "samples" / "good" / rid).glob("*.cs") if f.name.startswith(m.REVIEW_FP_PREFIX))
     check(f"S2 前置:不是 review-fp- 開頭的資安好例有 {_CSSEC_PLAIN_GOOD} 支", len(plain) == _CSSEC_PLAIN_GOOD, str([f.name for f in plain]))
-    check("S2 前置:已知誤報樣本就是預期值表那五支", fps == sorted(n for n, _l in _CSSEC_FP_HITS.values()), str(fps))
+    check("S2 前置:已知誤報樣本就是預期值表那六支", fps == sorted(n for n, _l in _CSSEC_FP_HITS.values()), str(fps))
     cors_good = sorted(f.name for f in (pack / "samples" / "good" / "cs-auth-cors-any-origin-with-credentials").glob("*.cs"))
     check("S2 前置:SGC-10 的一般好例有 FrameworkRejectsAnyOrigin.cs 與 CorsNamedOrigins.cs", cors_good == ["CorsNamedOrigins.cs", "FrameworkRejectsAnyOrigin.cs"],
           str(cors_good))
@@ -160298,14 +160303,14 @@ def t_csharp_rulepack_security_rules():
           "AllowAnyOrigin()" in ftext and "AllowCredentials()" in ftext, ftext[:200])
     sg = _cssec_need_sg()
     probs = _cssec_hit_problems(m, sg, pack)
-    check("S2 停放設定掃資安壞例與已知誤報樣本:檔名、處數、行號逐一等於預期值表(壞例 33 處、誤報樣本 8 處)", probs == [], str(probs)[:600])
+    check("S2 停放設定掃資安壞例與已知誤報樣本:檔名、處數、行號逐一等於預期值表(壞例 37 處、誤報樣本 9 處)", probs == [], str(probs)[:600])
     for cfg in _CSSEC_CFGS:
         got = {f.name: _cssec_scan(m, sg, pack, cfg, f) for f in plain}
         check(f"S2 {cfg} 掃 {_CSSEC_PLAIN_GOOD} 支一般資安好例各 0 命中(含 FrameworkRejectsAnyOrigin.cs)",
               bool(got) and all(v == [] for v in got.values()), str({k: v for k, v in got.items() if v != []})[:400])
     scans = {cfg: _cssec_scan(m, sg, pack, cfg, pack / "samples") for cfg in _CSSEC_CFGS}
     totals = {cfg: None if g is None else len(g) for cfg, g in scans.items()}
-    check("S2 三級設定掃整個 samples/:接閘 3、覆核 0、停放 57 處", totals == _CSSEC_SAMPLE_TOTALS, str(totals))
+    check("S2 三級設定掃整個 samples/:接閘 3、覆核 0、停放 62 處", totals == _CSSEC_SAMPLE_TOTALS, str(totals))
     roots = [_cspack_copy() for _ in range(2)]
     try:
         ra, rb = (r / _CSPACK_REL for r in roots)
@@ -160414,7 +160419,7 @@ def _cssec_strip_auth(root):
 
 
 def t_csharp_rulepack_security_selfcheck():
-    """[S4] 加了第一批資安規則的規則包跑共用自檢(--fp-must-hit --require-ignores):結束碼 0、印「告警規則包自檢通過:16 條規則(接閘 1、覆核 0、停放 15)」;
+    """[S4] 加了第一批資安規則的規則包跑共用自檢(--fp-must-hit --require-ignores):結束碼 0、印「告警規則包自檢通過:17 條規則(接閘 1、覆核 0、停放 16)」;
     把複本的資安規則整批拿掉(加入前的樣子)再跑是「5 條規則、停放 4」,所以停放級多的正好是 11 條。六種改壞各以 1 結束並點名那條規則
     (訊息照計劃預期值表 S4 的 M1、M2、M6、M7、M9、M10 實跑原文)。
     翻紅釘:自檢不查型錄列 → M1 紅;不查 ignores → M2 紅;不查分號 → M6 紅;不查字數 → M7 紅;不查缺壞例 → M9 紅;好例跨規則不查 → M10 紅。"""
@@ -160422,8 +160427,8 @@ def t_csharp_rulepack_security_selfcheck():
     import shutil as _sh
     sg = _cssec_need_sg()
     code, out = _cspack_cli(_cspack_repo(), sg)
-    check("S4 真規則包共用自檢 rc0,最後一行是「告警規則包自檢通過:16 條規則(接閘 1、覆核 0、停放 15)」",
-          code == 0 and out.strip().splitlines()[-1:] == ["告警規則包自檢通過:16 條規則(接閘 1、覆核 0、停放 15)"], f"rc={code} {out[-500:]}")
+    check("S4 真規則包共用自檢 rc0,最後一行是「告警規則包自檢通過:17 條規則(接閘 1、覆核 0、停放 16)」",
+          code == 0 and out.strip().splitlines()[-1:] == ["告警規則包自檢通過:17 條規則(接閘 1、覆核 0、停放 16)"], f"rc={code} {out[-500:]}")
     roots = [_cspack_copy() for _ in range(7)]
     try:
         r0, r1, r2, r6, r7, r9, r10 = roots
@@ -160489,8 +160494,8 @@ def _cssec_reserved_problems(messages, catalog):
 
 
 def t_csharp_rulepack_security_levels():
-    """[S5] 列舉規則包:cs-auth- 規則恰好 11 條、全部在 rules-unwired/,rules/ 與 rules-review/ 沒有任何 cs-auth- 規則檔(.yml 與 .yaml 都算),
-    rules-review/.gitkeep 還在;清單型那一條嚴重度 info、其餘 10 條 warning;代號集合恰好是附錄 B 的 SGC-6、7、8、10、11、12、13、14、15、17、18;
+    """[S5] 列舉規則包:cs-auth- 規則恰好 12 條、全部在 rules-unwired/,rules/ 與 rules-review/ 沒有任何 cs-auth- 規則檔(.yml 與 .yaml 都算),
+    rules-review/.gitkeep 還在;清單型那一條嚴重度 info、其餘 11 條 warning;代號集合恰好是附錄 B 的 SGC-6、7、8、10、11、12、13、14、15、17、18 加 SGC-26;
     保留代號常數裡每一個都不出現在規則訊息、〈告警型錄〉表列、〈資安涵蓋〉節。預期值:計劃範圍 2 與附錄 B,不從規則檔反推。
     翻紅釘:一條規則搬進 rules/ → 分級那條紅;清單型改成 warning → 嚴重度那條紅;一條的代號連同型錄改成 SGC-9(三邊一致、共用自檢看不出來)→ 保留代號那條紅。
     ★升級一條規則時這支會紅,是預期的★:把「全部在 rules-unwired/」改成明列每條的級別(計劃附錄 G)。"""
@@ -160498,16 +160503,16 @@ def t_csharp_rulepack_security_levels():
     m = _ktpack()
     pack = _cspack_repo() / _CSPACK_REL
     rules = [r for r in m.alert_load_rules(pack) if r["id"].startswith(_CSSEC_PREFIX)]
-    check("S5 cs-auth- 規則恰好 11 條、id 就是附錄 B 那 11 個", sorted(r["id"] for r in rules) == sorted(_CSSEC_CODES), str(sorted(r["id"] for r in rules)))
-    check("S5 11 條全部在 rules-unwired/", bool(rules) and {r["dir"] for r in rules} == {"rules-unwired"}, str({r["id"]: r["dir"] for r in rules if r["dir"] != "rules-unwired"}))
+    check("S5 cs-auth- 規則恰好 12 條、id 就是附錄 B 那 11 個加 cs-auth-unsigned-token-accepted", sorted(r["id"] for r in rules) == sorted(_CSSEC_CODES), str(sorted(r["id"] for r in rules)))
+    check("S5 12 條全部在 rules-unwired/", bool(rules) and {r["dir"] for r in rules} == {"rules-unwired"}, str({r["id"]: r["dir"] for r in rules if r["dir"] != "rules-unwired"}))
     stray = sorted(str(f.relative_to(pack)) for lvl in ("rules", "rules-review") for f in (pack / lvl).rglob("*") if f.name.startswith(_CSSEC_PREFIX))
     check("S5 rules/ 與 rules-review/ 沒有任何 cs-auth- 開頭的檔", stray == [], str(stray))
     check("S5 rules-review/.gitkeep 還在", (pack / "rules-review" / ".gitkeep").is_file(), "")
     sev = {r["id"]: r["severity"] for r in rules}
-    check("S5 清單型那一條嚴重度是 info、其餘 10 條是 warning",
+    check("S5 清單型那一條嚴重度是 info、其餘 11 條是 warning",
           sev == {rid: ("info" if rid == _CSSEC_LIST_RULE else "warning") for rid in _CSSEC_CODES}, str(sev))
     codes = {r["id"]: m.alert_rule_code(r, "SGC-") for r in rules}
-    check("S5 每條規則訊息開頭的代號等於附錄 B(SGC-6、7、8、10、11、12、13、14、15、17、18)", codes == _CSSEC_CODES, str(codes))
+    check("S5 每條規則訊息開頭的代號等於附錄 B(SGC-6、7、8、10、11、12、13、14、15、17、18)加 SGC-26", codes == _CSSEC_CODES, str(codes))
     cat = (_cspack_repo() / _CSCAT_REL).read_text(encoding="utf-8")
     msgs = {r["id"]: r["message"] for r in m.alert_load_rules(pack)}
     check("S5 前置:型錄有〈資安涵蓋〉節(保留代號那條才比得到它)", m._section(cat, "資安涵蓋") is not None, "")
@@ -160538,8 +160543,8 @@ def _cssec_skill_rule_note_problems(skill, auth, wired, caps):
     units = _cssec_units(sec)
     if not any("真正會擋" in u and "分析器" in u for u in units):
         probs.append("〈資安自寫規則〉沒寫明真正會擋的是分析器")
-    if not any("關簽章驗證" in u and "沒有任何機檢" in u for u in units):
-        probs.append("〈資安自寫規則〉沒寫明關簽章驗證沒有任何機檢")
+    if not any("關簽章驗證" in u and "沒有會擋的機檢" in u for u in units):
+        probs.append("〈資安自寫規則〉沒寫明關簽章驗證沒有會擋的機檢")
     if auth and all(d == "rules-unwired" for d, _c in auth.values()) and not any("全部在停放級" in u and "不會載到" in u for u in units):
         probs.append("cs-auth- 規則全在 rules-unwired/,〈資安自寫規則〉卻沒寫明全部在停放級、照範本宣告時不會載到")
     nums = [("「N 條資安規則」", int(x)) for x in _re.findall(r"(\d+) 條(?:自寫的)?資安規則", skill)]
@@ -160564,10 +160569,10 @@ def _cssec_skill_rule_note_problems(skill, auth, wired, caps):
 
 def t_csharp_skill_security_rules_notes():
     """[S7] csharp-idioms 技能文件:每條 cs-auth- 規則的「`規則 id`(型錄代號 SGC-n)」標註整份恰好一次;〈資安自寫規則〉寫明真正會擋的是分析器、
-    關簽章驗證沒有任何機檢、(全部在停放級時)全部停放不會載到;「N 條資安規則」「這 N 條」的數字等於 cs-auth- 規則檔數;〈回合結束檢查〉寫明
+    關簽章驗證沒有會擋的機檢、(全部在停放級時)全部停放不會載到;「N 條資安規則」「這 N 條」的數字等於 cs-auth- 規則檔數;〈回合結束檢查〉寫明
     超過大小上限的檔先被擋(數字等於程式預設的 60000 行、5000000 位元組)、產生碼檔名也一樣;「接閘級目前只有」那一句列的 id 等於 rules/ 底下實際的規則檔。
     預期值:規則檔清單、scripts/lumos 的 _LINT_NEW_DEFAULTS、計劃預期值表 S7 的四種改壞。
-    翻紅釘:撤一條規則而文件的「11 條」不改 → 點名寫 11、實際 10;拿掉超大檔那一句 → 紅;把一條資安規則搬進 rules/ 而那一句不改 → 點名少列哪一條。"""
+    翻紅釘:撤一條規則而文件的「12 條」不改 → 點名寫 12、實際 11;拿掉超大檔那一句 → 紅;把一條資安規則搬進 rules/ 而那一句不改 → 點名少列哪一條。"""
     print("t_csharp_skill_security_rules_notes")
     m = _ktpack()
     pack = _cspack_repo() / _CSPACK_REL
@@ -160576,8 +160581,8 @@ def t_csharp_skill_security_rules_notes():
     wired = {r["id"] for r in m.alert_load_rules(pack) if r["dir"] == "rules"}
     dflt = _lng_module()._LINT_NEW_DEFAULTS
     caps = (dflt["max_file_lines"], dflt["max_file_bytes"])
-    check("S7 前置:規則包有 11 條 cs-auth- 規則、程式的單檔上限是 60000 行與 5000000 位元組(計劃寫的數字)",
-          len(auth) == 11 and caps == (60000, 5000000), f"{len(auth)} {caps}")
+    check("S7 前置:規則包有 12 條 cs-auth- 規則、程式的單檔上限是 60000 行與 5000000 位元組(計劃寫的數字)",
+          len(auth) == 12 and caps == (60000, 5000000), f"{len(auth)} {caps}")
     got = _cssec_skill_rule_note_problems(skill, auth, wired, caps)
     check("S7 真技能文件 0 個問題", got == [], str(got)[:600])
     check("S7 小節不寫 sgconfig-unwired.yml 這個檔名(計劃範圍 2;範圍 9 的負向斷言會查)",
@@ -160585,8 +160590,8 @@ def t_csharp_skill_security_rules_notes():
     less = {k: v for k, v in auth.items() if k != "cs-auth-cert-validation-disabled"}
     cut = skill.replace("`cs-auth-cert-validation-disabled`(型錄代號 SGC-8);", "")
     got = _cssec_skill_rule_note_problems(cut, less, wired, caps)
-    check("★改壞★ 撤掉 SGC-8(規則與標註)而「11 條」不改 → 每一處數字都點名寫 11、實際 10",
-          len(got) >= 2 and all("寫 11,實際的 cs-auth- 規則檔是 10 支" in p for p in got), str(got)[:500])
+    check("★改壞★ 撤掉 SGC-8(規則與標註)而「12 條」不改 → 每一處數字都點名寫 12、實際 11",
+          len(got) >= 2 and all("寫 12,實際的 cs-auth- 規則檔是 11 支" in p for p in got), str(got)[:500])
     over = next((ln for ln in skill.splitlines() if "檔太大沒被檢查" in ln), "")
     got = _cssec_skill_rule_note_problems(skill.replace("檔太大沒被檢查", "檔太大"), auth, wired, caps)
     check("★改壞★ 〈回合結束檢查〉沒寫超過大小上限的檔會先被擋 → 只報那一條", bool(over) and len(got) == 1 and "大小上限" in got[0], str(got)[:400])
@@ -160600,7 +160605,7 @@ def t_csharp_skill_security_rules_notes():
     check("★對照★ 有規則升級之後不再要求「全部在停放級」字樣(計劃附錄 G:升級那次改字不會被這條擋)", not any("全部在停放級" in p for p in got), str(got)[:300])
     got = _cssec_skill_rule_note_problems(skill.replace("全部在停放級", "多半在停放級"), auth, wired, caps)
     check("★改壞★ 全部都還在停放級、文件卻拿掉「全部在停放級」→ 報那一條", len(got) == 1 and "全部在停放級" in got[0], str(got)[:300])
-    for key, what in (("沒有任何機檢", "關簽章驗證沒有任何機檢"), ("真正會擋", "真正會擋的是分析器")):
+    for key, what in (("沒有會擋的機檢", "關簽章驗證沒有會擋的機檢"), ("真正會擋", "真正會擋的是分析器")):
         got = _cssec_skill_rule_note_problems(skill.replace(key, "…"), auth, wired, caps)
         check(f"★改壞★ 拿掉「{what}」那句的關鍵字 → 報那一條", len(got) == 1 and what in got[0], str(got)[:300])
     dup = skill.replace("`cs-auth-open-redirect-nonliteral`(型錄代號 SGC-18)", "`cs-auth-open-redirect-nonliteral`(型錄代號 SGC-18)" * 2, 1)
@@ -160742,8 +160747,8 @@ def t_csharp_security_catalog_covers_rules():
     repo = _cspack_repo()
     cat = (repo / _CSCAT_REL).read_text(encoding="utf-8")
     codes = {r["id"]: m.alert_rule_code(r, "SGC-") for r in m.alert_load_rules(repo / _CSPACK_REL)}
-    check("S15 前置:型錄有〈資安涵蓋〉節、規則包有 11 條 cs-auth- 規則", m._section(cat, "資安涵蓋") is not None
-          and sum(1 for r in codes if r.startswith(_CSSEC_PREFIX)) == 11, "")
+    check("S15 前置:型錄有〈資安涵蓋〉節、規則包有 12 條 cs-auth- 規則", m._section(cat, "資安涵蓋") is not None
+          and sum(1 for r in codes if r.startswith(_CSSEC_PREFIX)) == 12, "")
     got = _cssec_cover_problems(cat, codes) if m._section(cat, "資安涵蓋") is not None else ["沒有〈資安涵蓋〉節"]
     check("S15 真型錄〈資安涵蓋〉節 0 個問題", got == [], str(got)[:700])
     check("S15 〈資安涵蓋〉是型錄最後一節、排在〈告警型錄〉之後", _re.findall(r"^## (.+)$", cat, _re.M)[-2:] == ["告警型錄", "資安涵蓋"],
@@ -161091,7 +161096,7 @@ def t_csharp_rulepack_alert_read_oserror():
         errs = []
         with _mock.patch.object(_pl.Path, "read_text", _cssec_deny_reader(rf / _CSPACK_REL / flag_rel)):
             got = m.alert_load_rules(rf / _CSPACK_REL, errs)
-        check("S19 讀不了的那一支跳過、其他 15 條規則照常讀到、問題記成(級別目錄/檔名, 原因)", len(got) == 15 and "cs-auth-config-flag-false" not in {r["id"] for r in got}
+        check("S19 讀不了的那一支跳過、其他 16 條規則照常讀到、問題記成(級別目錄/檔名, 原因)", len(got) == 16 and "cs-auth-config-flag-false" not in {r["id"] for r in got}
               and errs == [(flag_rel, "讀不到規則檔(PermissionError:Permission denied)")], f"{len(got)} {errs}")
         for fn, label in ((lambda: m._load_rule_dirs(rf / _CSPACK_REL, m.ALERT_LEVELS), "_load_rule_dirs 沒傳 errors"),
                           (lambda: m.alert_load_rules(rf / _CSPACK_REL), "alert_load_rules 沒傳 errors")):
@@ -161119,7 +161124,7 @@ def t_csharp_rulepack_alert_read_oserror():
         check("S19 規則檔不是 UTF-8 時不印 Traceback、不印通過", "Traceback" not in out and "通過" not in out, out[-300:])
         errs = []
         got = m.alert_load_rules(rg / _CSPACK_REL, errs)
-        check("S19 不是 UTF-8 的那一支跳過、其他 15 條規則照常讀到", len(got) == 15 and len(errs) == 1 and errs[0][0] == flag_rel, f"{len(got)} {errs}")
+        check("S19 不是 UTF-8 的那一支跳過、其他 16 條規則照常讀到", len(got) == 16 and len(errs) == 1 and errs[0][0] == flag_rel, f"{len(got)} {errs}")
         try:
             m._load_rule_dirs(rg / _CSPACK_REL, m.ALERT_LEVELS)
             raised = None
@@ -161250,8 +161255,8 @@ def t_csharp_rulepack_loaded_rules_match():
         (root / _CSPACK_REL / "rules" / "cs-zz-empty.yml").write_text("", encoding="utf-8")
         (root / _CSPACK_REL / "rules" / "cs-zz-comment-only.yml").write_text("# 只有註解\n", encoding="utf-8")
         code, out = _cspack_cli(root, sg)
-        check("S23 既有規則檔只是檔頭多了 BOM(第一行是註解)、多一支空檔與一支只有註解的規則檔 → 照常通過、印 16 條",
-              first.startswith("#") and code == 0 and "告警規則包自檢通過:16 條規則" in out, f"rc={code} {out[-400:]}")
+        check("S23 既有規則檔只是檔頭多了 BOM(第一行是註解)、多一支空檔與一支只有註解的規則檔 → 照常通過、印 17 條",
+              first.startswith("#") and code == 0 and "告警規則包自檢通過:17 條規則" in out, f"rc={code} {out[-400:]}")
         cfg0 = _cspack_repo() / _CSPACK_REL / "sgconfig.yml"
         got = _ktpack().loaded_rule_ids(str(root / "no-such-sg"), cfg0)
         check("S23 --sg 指的執行檔不在(函式層)→ 問不到,原因是「ast-grep 跑不起來(FileNotFoundError)」", got == (None, "ast-grep 跑不起來(FileNotFoundError)"), str(got))
@@ -235986,6 +235991,90 @@ def t_kt_security_situation_rows():
         check(f"★改壞★ {rid} 改成抓不到或只認名字 → 點名「{what}」", old in line and any(p.startswith(what) for p in got), str(got)[:300])
     note = (_cspack_repo() / _KTPACK_REL / "rules-unwired" / "architecture.yml").read_text(encoding="utf-8")
     check("生物辨識規則仍在不接閘那一級,而且寫明改由 D-61 問", "id: kt-biometric-no-crypto" in note and "D-61" in note, "")
+
+
+_SGAP_CSRULE = "cs-auth-unsigned-token-accepted"
+
+
+def t_csharp_unsigned_token_rule():
+    """[S7] cs-auth-unsigned-token-accepted:壞例四處都報、已知漏兩支與一般好例不報(行號另由 _CSSEC_BAD_HITS 那支逐行釘);
+    拿掉任何一個排除條件,都有一支好例變成誤報;把量完後放掉的兩個排除條件加回去,對應的壞例就漏掉。預期值:計劃預期值表 S7 與 2026-12-24 實跑。"""
+    print("t_csharp_unsigned_token_rule")
+    import shutil as _sh
+    m, sg = _ktpack(), _cssec_need_sg()
+    root = _cspack_copy()
+    try:
+        pack = root / _CSPACK_REL
+        yml = pack / "rules-unwired" / f"{_SGAP_CSRULE}.yml"
+        orig = yml.read_text(encoding="utf-8")
+
+        def names():
+            got = {}
+            for kind in ("bad", "good"):
+                hits = _cssec_scan(m, sg, pack, "sgconfig-unwired.yml", pack / "samples" / kind / _SGAP_CSRULE)
+                got[kind] = None if hits is None else {n: sum(1 for r, x, _ln in hits if x == n and r == _SGAP_CSRULE) for n in {h[1] for h in hits}}
+            return got
+
+        base = names()
+        want_bad = {"UnsignedTokenAccepted.cs": 2, "DecryptionKeyStillUnsigned.cs": 1, "SamlAndJwtSameFile.cs": 1}
+        check("S7 壞例四處都報,兩支 known-miss- 不報", base["bad"] == want_bad, str(base["bad"]))
+        check("S7 好例只有已知誤報那支會中", base["good"] == {"review-fp-OwnMiddleware.cs": 1}, str(base["good"]))
+        miss = sorted(f.name for f in (pack / "samples" / "bad" / _SGAP_CSRULE).glob("known-miss-*.cs"))
+        check("S7 前置:兩支已知漏樣本在", miss == ["known-miss-AssignedLater.cs", "known-miss-NotLiteral.cs"], str(miss))
+        sig = "    not: { has: { kind: assignment_expression, regex: '^SignatureValidator\\w*\\s*=' } }\n"
+        jwt = "      not: { regex: 'AddJwtBearer|JwtSecurityTokenHandler|JsonWebTokenHandler' }\n"
+        saml = orig[orig.index("  not:\n    inside:\n      kind: compilation_unit"):]
+        for what, old, new, side, name, flagged in (
+                ("拿掉「另給 SignatureValidator 就不報」", sig, "", "good", "CustomSignatureValidator.cs", True),
+                ("拿掉「只用 SAML 的檔不報」", saml, "", "good", "SamlEnvelope.cs", True),
+                ("SAML 那條不管檔裡有沒有 JWT", jwt, "", "bad", "SamlAndJwtSameFile.cs", False),
+                ("加回「有解密金鑰就不報」", "SignatureValidator\\w*", "(SignatureValidator|TokenDecryptionKey)\\w*", "bad", "DecryptionKeyStillUnsigned.cs", False),
+                ("改成連 true 也抓", r"=\s*false$", r"=\s*(true|false)$", "good", "SignedTokensRequired.cs", True),
+                ("改成也抓 ValidateIssuerSigningKey", "'^RequireSignedTokens", "'^(RequireSignedTokens|ValidateIssuerSigningKey)", "good",
+                 "SignedTokensRequired.cs", True)):
+            yml.write_text(orig.replace(old, new, 1), encoding="utf-8")
+            got = names()[side]
+            check(f"★改壞★ {what} → {name} {'被誤報' if flagged else '漏掉'}", orig.count(old) == 1 and got is not None and (name in got) is flagged, str(got))
+    finally:
+        _sh.rmtree(root, ignore_errors=True)
+
+
+def _sgap_signing_doc_problems(cat, sec):
+    """[S8] 型錄與技能文件講簽章驗證的字 → 問題清單。"""
+    out = []
+    row = next((x for x in cat.split("\n") if x.startswith("| SGC-26 |")), "")
+    if f"`{_SGAP_CSRULE}`" not in row or "| 停放 |" not in row:
+        out.append("〈告警型錄〉沒有 SGC-26 那一列,或級別不是停放")
+    cover = _ktpack()._section(cat, "資安涵蓋") or ""
+    cells = [x for x in cover.split("\n") if x.startswith("| ")]
+    if not any(x.split("|")[1].count("`RequireSignedTokens`") and "SGC-26" in x and "停放(不擋)" in x for x in cells):
+        out.append("〈資安涵蓋〉沒寫 RequireSignedTokens 由停放級的 SGC-26 認、不擋")
+    for name, text in (("型錄", cat), ("技能文件", sec)):
+        if not any("ValidateIssuerSigningKey" in x and "預設值" in x and "不等於關簽章驗證" in x for x in text.split("\n")):
+            out.append(f"{name}沒寫明 ValidateIssuerSigningKey = false 是預設值、不等於關簽章驗證")
+        if "`RequireSignedTokens = false`、`ValidateIssuerSigningKey = false`" in text or "`RequireSignedTokens`、`ValidateIssuerSigningKey` 設成 `false`)" in text:
+            out.append(f"{name}還把兩個屬性並列成關簽章驗證")
+    if not any("RequireSignedTokens = false" in x and "沒有會擋的機檢" in x and f"`{_SGAP_CSRULE}`" in x for x in sec.split("\n")):
+        out.append("技能文件沒寫明 RequireSignedTokens = false 沒有會擋的機檢、只有停放級那條規則認得")
+    return out
+
+
+def t_csharp_signing_docs_correct():
+    """[S8] 型錄與技能文件:RequireSignedTokens = false 只有停放級規則認得、不擋;ValidateIssuerSigningKey = false 是預設值、不等於關簽章驗證。
+    翻紅釘:兩個屬性寫回並列、拿掉「不等於」那句、把級別寫成接閘,各報一條。"""
+    print("t_csharp_signing_docs_correct")
+    repo = _cspack_repo()
+    cat, sec = (repo / _CSCAT_REL).read_text(encoding="utf-8"), (repo / _CSSKILL_SEC_REL).read_text(encoding="utf-8")
+    got = _sgap_signing_doc_problems(cat, sec)
+    check("S8 真文件 0 個問題", got == [], str(got))
+    row = next((x for x in cat.split("\n") if x.startswith("| SGC-26 |")), "")
+    for what, c2, s2, key in (
+            ("技能文件兩個屬性又並列", cat, sec + "\n- 關簽章驗證(`RequireSignedTokens = false`、`ValidateIssuerSigningKey = false`)\n", "技能文件還把兩個屬性並列"),
+            ("技能文件拿掉「不等於關簽章驗證」", cat, sec.replace("不等於關簽章驗證", "也算關簽章驗證"), "技能文件沒寫明 ValidateIssuerSigningKey"),
+            ("SGC-26 寫成接閘", cat.replace(row, row.replace("| 停放 |", "| 接閘 |"), 1), sec, "級別不是停放"),
+            ("技能文件說有會擋的機檢", cat, sec.replace("沒有會擋的機檢", "有機檢"), "沒有會擋的機檢")):
+        got = _sgap_signing_doc_problems(c2, s2)
+        check(f"★改壞★ {what} → 報那一條", len(got) == 1 and key in got[0], str(got))
 
 
 if __name__ == "__main__":
