@@ -71,6 +71,11 @@ def _reads_main_source(src):
     return _reads_whole_file(src, rf"(?:{_KEYS_SOURCE_PATH}|/ \"lumos\"\)*(?:\.resolve\(\))?\)*)", _KEYS_SOURCE_PATH)
 
 
+def _reads_suite_source(src):
+    """這支測試是不是把測試總檔的原文讀進來掃:走 _suite_text(),或自己照路徑讀那支檔。"""
+    return "_suite_text()" in src or _reads_whole_file(src, _KEYS_SELF_PATH, _KEYS_SELF_PATH)
+
+
 def _reads_whole_file(src, at, saved):
     """原始碼裡有沒有整份讀某一支檔:直接讀(路徑寫法 at),或先存成變數再讀(寫法 saved,看讀之前最近一次指定)。只是執行它、讀別的檔的不算。"""
     import re as _re
@@ -111,8 +116,9 @@ def _keys_suite_select(tests, keys, cap=0.3, table=None):
             rare[n] = min(rare.get(n, len(hit)), len(hit))
     own = [n for n, _s in srcs if n in set(keys)]
     # 看丟掉太泛的字之前的 keys:主程式的檔名 lumos 本身就快被三成門檻丟掉了
-    main, me = Path(GRAPHCTL).name in keys, Path(__file__).stem in keys
-    src_guards = [n for n, src in srcs if n not in own and (main and _reads_main_source(src) or me and _reads_whole_file(src, _KEYS_SELF_PATH, _KEYS_SELF_PATH))]
+    parts = {Path(p).stem for p in _load_lumos_inproc()._suite_part_rels(_SUITE_DIR.parents[1])}   # 改到測試分檔等於改到測試總檔
+    main, me = Path(GRAPHCTL).name in keys, bool({Path(__file__).stem, *parts} & set(keys))
+    src_guards = [n for n, src in srcs if n not in own and ((main and _reads_main_source(src)) or (me and _reads_suite_source(src)))]
     rest = [n for n in rare if n not in own and n not in src_guards]
     by = lambda n: (secs[n] > _KEYS_QUICK, rare.get(n, 0), secs[n], n)   # noqa: E731
     fast = lambda n: (secs[n], n)   # noqa: E731
@@ -399,6 +405,12 @@ def _load_lumos_inproc():
         loader.exec_module(mod)
         _LUMOS_INPROC = mod
     return _LUMOS_INPROC
+
+
+def _suite_text():
+    """整套測試的原文(入口加全部分檔,組成一份)。要掃「測試總檔」自己原文的守衛、要把執行器複製進沙盒的測試都用它;
+    直接讀 __file__ 只看得到入口,拆檔之後會安靜變成少看一大半(Projects/拆測試總檔_計劃 範圍 2,由 t_tsplit_suite_text_sees_all 守)。"""
+    return _load_lumos_inproc()._suite_bundle(Path(GRAPHCTL).resolve().parents[1]).decode("utf-8")
 
 
 def write(vault, rel, fm, body="# x\n"):
@@ -740,7 +752,7 @@ def t_runner_isolation_r1_fixes():
     ③★收尾要用 finally★:原本寫在 return 之前,所以 `-k` 打錯字的早退、Ctrl-C、
       以及測試迴圈外的例外通通會繞過它,把整個現場留在系統暫存目錄裡。"""
     import subprocess, os, re
-    src = Path(__file__).resolve().read_text(encoding="utf-8")
+    src = _suite_text()
     repo = Path(GRAPHCTL).resolve().parent.parent
 
     # ① 條件式設定:來源 repo 才指自己
@@ -36350,7 +36362,7 @@ def t_private_dir_trust_shared_across_four_sites():
     #   信任檢查跟著搬到共用那支;測試執行器對話裡擋全套的計數也走它
     mm = _re_w.search(r"def _drift_m1_ledger_miss\(.*?(?=\ndef )", src, _re_w.S)
     check("私有目錄: _drift_m1_ledger_miss 走共用的 _home_cache_append_line", bool(mm) and "_home_cache_append_line(" in mm.group(0), "")
-    _runner_src = Path(__file__).read_text(encoding="utf-8")
+    _runner_src = _suite_text()
     mm = _re_w.search(r"def _chat_guard_log\(.*?(?=\ndef )", _runner_src, _re_w.S)
     check("私有目錄: 執行器的 _chat_guard_log 走共用的 _home_cache_append_line", bool(mm) and "._home_cache_append_line(" in mm.group(0), "")
     for site in ("_lens_arm_dir_ok", "_home_cache_write", "cmd_dispatch_lens_arm",
@@ -36752,7 +36764,7 @@ def t_lens_tests_avoid_branch_dependent_range():
     改用 _lens_smallest_commit 挑主線上改動最小的那一個提交。翻紅釘:任一支改回 f"{ml}..HEAD" → 紅並列出函式名。"""
     print("t_lens_tests_avoid_branch_dependent_range")
     import re as _re
-    src = Path(__file__).read_text(encoding="utf-8")
+    src = _suite_text()
     funcs = _re.split(r"(?m)^(?=def )", src)
     bad, seen = [], []
     for f in funcs:
@@ -38037,7 +38049,7 @@ def t_runner_exitfirst_and_failfirst():
     ★這支靠植入一支必紅的假測試來驗★,不是比對原始碼字串——旗標有沒有真的改變執行行為,
     只能用真的跑一次來證明。"""
     import subprocess as _sp, os as _os, json as _j, textwrap
-    runner_src = Path(__file__).resolve().read_text(encoding="utf-8")
+    runner_src = _suite_text()
     work = Path(tempfile.mkdtemp(prefix="gctl-flags-"))
     # 造一支只有三支測試的迷你 runner:借真 runner 的 main()/check() 太重,直接搭一個同形狀的
     mini = work / "mini_runner.py"
@@ -38207,7 +38219,7 @@ def _fan_box():
     box = Path(tempfile.mkdtemp(prefix="gctl-fanout-"))
     (box / "scripts").mkdir()
     _sh.copy(GRAPHCTL, box / "scripts" / "lumos")
-    src = Path(__file__).resolve().read_text(encoding="utf-8")
+    src = _suite_text()
     tail = '\n\nif __name__ == "__main__":'
     check("★前置★ 沙盒:執行器檔尾的進入點只有一處", src.count(tail) == 1, src.count(tail))
     (box / "scripts" / "test_lumos.py").write_text(src.replace(tail, _FAN_EXTRA + tail), encoding="utf-8")
@@ -38920,7 +38932,7 @@ def t_runner_shard_by_duration():
         (base / "scripts").mkdir()
         (base / "governance").mkdir()
         runner = base / "scripts" / "test_lumos.py"
-        _sh.copy(Path(__file__).resolve(), runner)
+        runner.write_text(_suite_text(), encoding="utf-8")
         _sh.copy(GRAPHCTL, base / "scripts" / "lumos")   # 讀表規則在主程式,執行器載入它來用
         def run(*a):
             return _sp.run([sys.executable, str(runner), *a], capture_output=True, text=True, timeout=180)
@@ -39115,7 +39127,7 @@ def t_test_durations_refresh():
         # 讀表規則與路徑只有主程式一份,執行器載入它來用(r2 架構對齊席:本檔慣例是讀活的常數,不抄第二份)
         m = _load_lumos_inproc()
         import inspect as _insp, re as _re
-        own = Path(__file__).read_text(encoding="utf-8")
+        own = _suite_text()
         check("執行器沒有自己的一份秒數規則或讀表規則", not _re.search(r"^def (_duration_ok|_read_durations_table)\b", own, _re.M)
               and "_load_lumos_inproc()._read_durations_table" in _insp.getsource(_load_durations_table), "")
         check("執行器讀的耗時表路徑就是主程式的常數",
@@ -39144,7 +39156,7 @@ def t_test_durations_refresh():
     try:
         (box / "scripts").mkdir()
         _sh.copy(GRAPHCTL, box / "scripts" / "lumos")   # 讀表規則在主程式,執行器載入它來用
-        src = Path(__file__).resolve().read_text(encoding="utf-8")
+        src = _suite_text()
         tail = '\n\nif __name__ == "__main__":'
         extra = ('\n\ndef t_zzdur_ok():\n    check("ok", True, "")\n'
                  '\n\ndef t_zzdur_red():\n    check("紅", False, "")\n'
@@ -48370,7 +48382,7 @@ def t_need_src_guards_cannot_silently_disable_coverage():
     消費端 skip 掉，而那正是它該沉默的地方——消費端本來就缺那些產物）。"""
     import re as _re9
     repo = Path(GRAPHCTL).resolve().parent.parent
-    src = Path(__file__).resolve().read_text(encoding="utf-8")
+    src = _suite_text()
     # ★只認「獨立成行的呼叫」★——不然 docstring 裡提到的 `_need_src(...)` 也會被掃進來
     # (第一版就踩到,掃出一個叫 '...' 的假路徑)。
     rels = sorted(set(_re9.findall(r'^\s*_need_src\(\s*"([^"]+)"', src, _re9.M)))
@@ -57279,8 +57291,8 @@ def t_vendored_consumer_srconly_skip_regression():
     root = Path(tempfile.mkdtemp(prefix="gctl-consumer-sim-"))
     (root / "scripts").mkdir()
     src_scripts = Path(GRAPHCTL).resolve().parent
-    for f in ("lumos", "test_lumos.py"):
-        _sh.copy(src_scripts / f, root / "scripts" / f)
+    _sh.copy(src_scripts / "lumos", root / "scripts" / "lumos")
+    (root / "scripts" / "test_lumos.py").write_text(_suite_text(), encoding="utf-8")   # 消費專案裝的是單檔包
     if (src_scripts / "hooks").is_dir():
         _sh.copytree(src_scripts / "hooks", root / "scripts" / "hooks")
     # 陷阱形狀:governance/eval 與 autonomous_loop 目錄存在(消費端有自己的考卷/腳本)
@@ -57318,6 +57330,7 @@ TEST_TIMEOUT_SEC = int(_os_timeout.environ.get("LUMOS_TEST_TIMEOUT", "180"))
 # 上限要對「現在最慢那支」有足夠餘裕,否則慢一點的機器(CI)會假紅,
 # 然後下一步就是有人把 LUMOS_TEST_TIMEOUT 設 0 繞過——閘變裝飾。
 SLOWEST = []
+_PER_TEST = {}           # 這一輪每支測試 → [過的斷言數, 紅的斷言數],寫進機讀摘要;兩次執行之間逐支比對用(Projects/拆測試總檔_計劃 S19)
 _DURATIONS = {}          # 這一輪每支測試的實測秒數(過、紅、逾時、例外都記;跳過的不記),跑完寫給耗時表刷新用
 _DURATION_FLOOR = 0.05   # 權重下限:一堆 0 秒的測試不能全擠進同一份(推送與CI提速 r1 邊界失效席)
 
@@ -58851,6 +58864,35 @@ def _skip_baseline_applies():
     return (Path(GRAPHCTL).resolve().parent.parent / "skills" / "lumos-project-notes").is_dir() and sys.platform != "win32"
 
 
+_SUITE_DIR = Path(__file__).resolve().parent / "lumos_tests"
+
+
+def _load_suite_parts(folder, ns):
+    """把測試分檔照檔名排序逐一在入口的命名空間執行(Projects/拆測試總檔_計劃 範圍 1)。資料夾不存在就跳過(消費專案裝的是單檔包)。
+    收哪些檔的規則跟主程式的 _suite_part_rels 是兩份(入口啟動時不能依賴主程式),由 t_tsplit_loader_refuses 拿同一組資料夾比對兩邊。"""
+    import re as _re
+    import types as _types
+    if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+        raise SystemExit(f"擋下:測試分檔資料夾不是一般資料夾:{folder}")
+    if not folder.is_dir():
+        return
+    where = {k: Path(__file__).name for k, v in ns.items()
+             if isinstance(v, (_types.FunctionType, type)) and getattr(v, "__module__", None) == ns["__name__"]}
+    for p in sorted(folder.iterdir(), key=lambda q: q.name):
+        if p.name in ("__pycache__", ".DS_Store"):
+            continue
+        if p.is_symlink() or not p.is_file() or not _re.fullmatch(r"test_[a-z0-9_]+\.py", p.name):
+            raise SystemExit(f"擋下:測試分檔資料夾裡有不認得的東西,先移走再跑:{p}")
+        code = compile(p.read_bytes(), str(p), "exec", dont_inherit=True)
+        for c in code.co_consts:
+            name = getattr(c, "co_name", "_")
+            if isinstance(c, _types.CodeType) and not name.startswith(("<", "__")):
+                if name in where:
+                    raise SystemExit(f"擋下:最外層有兩個同名的 {name}:{where[name]} 與 {p.name},改掉一個名字再跑")
+                where[name] = p.name
+        exec(code, ns)
+
+
 def main():
     # ★把 git 的環境變數從進程 env 清掉(2026-08-01,pre-push 假紅實錘)★
     #
@@ -58940,6 +58982,9 @@ def main():
         return 2
     if _args.keyword_pos:
         _args.keyword = _args.keyword_pos
+    if not any(k.startswith("t_") for k in globals()):
+        print("擋下:一支測試都沒有,測試分檔(scripts/lumos_tests/)不見了。消費專案請再跑一次 lumos update;lumos 自己的 repo 用 git checkout 把資料夾還原", file=sys.stderr)
+        return 2
     # 判在隔離與切片之前:還沒開子程序、沒建暫存根目錄、HOME 還是真的家目錄(做 3)
     _chat_msg, _chat_kind = _chat_full_suite_block(_args, _chat_snap)
     if _chat_kind == "block":
@@ -59081,7 +59126,7 @@ def main():
         _failed_names = []
         for _nth, t in enumerate(tests, 1):
             _write_now_file(_now_file, f"{_time_slow.strftime('%H:%M:%S')} 開始跑第 {_nth} 支(共 {len(tests)} 支):{t.__name__}")
-            _round_fail_before = FAIL
+            _round_fail_before, _round_pass_before = FAIL, PASS
             _dur_start = _time_slow.time()
             try:
                 # ★單一處的自動規則,不往每支測試塞一行★:`t_slim_*` 整族驗的是「交付包」
@@ -59119,6 +59164,7 @@ def main():
             except Exception as e:
                 FAIL += 1
                 print(f"  ✗ {t.__name__} EXCEPTION: {e}")
+            _PER_TEST[t.__name__] = [PASS - _round_pass_before, FAIL - _round_fail_before]
             if t.__name__ not in SKIPPED_NAMES:
                 _DURATIONS[t.__name__] = round(_time_slow.time() - _dur_start, 3)
             # 這一支有沒有紅,決定要不要進「上次紅過」的快取,以及 -x 要不要停在這裡
@@ -59176,7 +59222,7 @@ def main():
                 Path(_args.json_summary).write_text(_jsum.dumps(
                     {"passed": PASS, "failed": FAIL, "skipped": SKIP,
                      "failed_names": _failed_names, "skipped_names": SKIPPED_NAMES,
-                     "shard": _args.shard}, ensure_ascii=False), encoding="utf-8")
+                     "shard": _args.shard, "per_test": _PER_TEST}, ensure_ascii=False), encoding="utf-8")
             except OSError as _e:
                 print(f"  (寫不出機讀摘要:{_e})", file=sys.stderr)
         tail = f", {SKIP} skipped(來源 repo 專用)" if SKIP else ""
@@ -65127,6 +65173,7 @@ def t_metric_criteria_drift_guard():
             continue
         if ".escape-log.jsonl" in body or "★圖譜攔截★" in body:
             hits.add(str(q.relative_to(root)))
+    hits -= {h for h in hits if h.startswith("scripts/lumos_tests/")}   # 測試分檔算測試總檔的一部分
     check("★引用點漂移:三帳記號在執行面的引用檔全數在允許清單內(新引用=先人判再放行)★",
           hits <= ALLOWED, f"清單外新引用:{sorted(hits - ALLOWED)}——讀側/文件就加進本測試的允許清單;是拿數字值當閘條件就立事故(spec C 節禁令)")
 
@@ -65452,14 +65499,15 @@ def t_dispatch_lens_registered_everywhere():
 
 
 def t_anchor_files_match_baseline():
-    """★ANCHOR_FILES 與 anchor-baseline.json 鍵集合必須相等★(r3 極端輸入席:兩者從無測試互證,錨點修復可以落地卻沒真保護)。"""
-    import json as _json
+    """★該簽的檔與簽章的檔名集合必須相等★(r3 極端輸入席:兩者從無測試互證,錨點修復可以落地卻沒真保護)。
+    2026-12-24 簽章改成一支檔一份之後,比的是 governance/anchors/;該簽的還要加上全部測試分檔。兩個方向都比。"""
     m = _load_lumos_inproc()
     bp = Path(__file__).resolve().parent.parent / "governance" / "anchor-baseline.json"
     if not bp.is_file():
         raise _SrcOnly("沒有 anchor baseline(非來源 repo),這段沒驗到")
-    keys = set(_json.loads(bp.read_text(encoding="utf-8")).get("anchors", {}))
-    check("anchor: ANCHOR_FILES == baseline 鍵集合", keys == set(m.ANCHOR_FILES), f"baseline={sorted(keys)} code={sorted(m.ANCHOR_FILES)}")
+    root = bp.parents[1]
+    keys, want = set(m._anchor_registered(root)), set(m.ANCHOR_FILES) | set(m._suite_part_rels(root))
+    check("anchor: 該簽的檔 == 有簽章的檔", keys == want, f"多={sorted(keys - want)} 少={sorted(want - keys)}")
 
 def _mk_lens_bound_repo(multi=False, residual=False):
     """v1.1 fixture:主線一篇節點四種綁定狀態(有/懸空/偽證據/裸)+一條超長行 [test:] 在 200 字之後;feat 改 alpha.py。
@@ -76043,7 +76091,7 @@ def t_no_zero_assertion_return_paths():
     ★所以盤點改成機械做★:靜態掃每支 t_ 函式,任何 return 之前一個 check() 都沒有的,一律要求
     改走 raise _SrcOnly(跳過通道會被 runner 記成 skip,零斷言判紅只咬真的忘了斷言的)。"""
     import ast as _ast
-    src = Path(__file__).resolve().read_text(encoding="utf-8")
+    src = _suite_text()
 
     def _calls_check(node):
         return any(isinstance(x, _ast.Call) and isinstance(x.func, _ast.Name) and x.func.id == "check"
@@ -77714,7 +77762,7 @@ def t_watchdog_tests_never_notify_the_desktop():
     下次再加一支測試忘了帶,這裡會紅。
     """
     import re as _re
-    src = Path(__file__).resolve().read_text(encoding="utf-8")
+    src = _suite_text()
     bad = []
     for m in _re.finditer(r'_sp\.run\(\["bash", str\((wd|g / "wrapper-watchdog\.sh")\)\]', src):
         # ★窗口要前後都看★:設定安靜環境的那一行可能寫在呼叫的前面(env=… 先算好),
@@ -82470,7 +82518,7 @@ def t_lens_recount_tests_guarded():
     """[推播miss量測 S5] 載入 lens-utilization/recount.py 的測試都要先 _need_src(消費專案沒有 governance/eval/,
     test_lumos.py 卻會被裝進去)。翻紅釘:拿掉任一支的 _need_src → 翻紅。"""
     import re as _re
-    src = Path(__file__).read_text(encoding="utf-8")
+    src = _suite_text()
     bad = []
     for mm in _re.finditer(r"\ndef (t_\w+)\(\):\n(.*?)(?=\ndef |\nif __name__)", src, _re.S):
         name, body = mm.group(1), mm.group(2)
@@ -92520,7 +92568,7 @@ def t_nogo_light_review_text_gone():
     fs = _sp.run(["git", "-C", str(root), "-c", "core.quotepath=off", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines()
     seen, bad = [], []
     for f in fs:
-        if f.startswith("governance/") or any(x in f for x in ("/Projects/", "/Issues/", "/Verification/")) or f == "scripts/test_lumos.py":
+        if f.startswith("governance/") or any(x in f for x in ("/Projects/", "/Issues/", "/Verification/")) or f.startswith(("scripts/test_lumos.py", "scripts/lumos_tests/")):
             continue
         if not (f.endswith((".md", ".sh", ".py", ".json", ".toml", ".yml", ".yaml", ".txt", ".svg")) or "." not in f.rsplit("/", 1)[-1]):
             continue
@@ -94347,7 +94395,7 @@ def t_docs_suite_reads_lumos_whitelist():
     import inspect as _insp
     src = _insp.getsource(_docs_suite_select)
     import re as _re
-    check("執行器不抄白名單,從 lumos 模組讀(本檔沒有任何模組層的白名單常數)", "_load_lumos_inproc()._DOCS_ONLY_PATHS" in src and not _re.search(r"^_DOCS_\w*PATHS\s*=", Path(__file__).read_text(encoding="utf-8"), _re.M), src[:200])
+    check("執行器不抄白名單,從 lumos 模組讀(本檔沒有任何模組層的白名單常數)", "_load_lumos_inproc()._DOCS_ONLY_PATHS" in src and not _re.search(r"^_DOCS_\w*PATHS\s*=", _suite_text(), _re.M), src[:200])
     m = _load_lumos_inproc()
     check("白名單裡的目錄都以 / 結尾、檔案都在根目錄", all(("/" not in w) or w.endswith("/") for w in m._DOCS_ONLY_PATHS), str(m._DOCS_ONLY_PATHS))
     check("副檔名清單全小寫帶點", all(e.startswith(".") and e == e.lower() for e in m._DOCS_ONLY_EXTS), str(m._DOCS_ONLY_EXTS))
@@ -94527,7 +94575,7 @@ def t_prepush_and_ci_wired_for_docs_suite():
     check("自主迴圈測試:純文件推送兩邊都只跑讀真 CLAUDE.md 那條(-k real_claude_md),其餘整支", "_AUTOLOOP_ARGS=(-k real_claude_md)" in hook and 'extra="-k real_claude_md"' in ci and "test_autonomous_loop.py $extra" in ci, "")
     check("推送前兩組子集真的同時跑(背景起、分別 wait)", "( run_group s " in hook and "( run_group k " in hook and 'wait "$_kpid"' in hook, "")
     check("自主迴圈要不要整支跑:掛鉤只讀 pitfalls 的 autoloop_full,不自己在 bash 比對關鍵字(r1 架構席)", '"autoloop_full": *true' in hook and "grep -qw" not in hook, "")
-    check("執行器的關鍵字子集用 lumos 那支整字比對(只有一份定義)", "_load_lumos_inproc()._keys_mentioned" in (root / "scripts" / "test_lumos.py").read_text(encoding="utf-8"), "")
+    check("執行器的關鍵字子集用 lumos 那支整字比對(只有一份定義)", "_load_lumos_inproc()._keys_mentioned" in _suite_text(), "")
     check("碰到圖譜筆記:掛鉤與 CI 都加 --graph;掛鉤先探執行器認不認得", '"suite_graph": *true' in hook and "_suite_args+=(--graph)" in hook and "'\"--graph\"'" in hook and 'extra="$extra --graph"' in ci, "")
     import subprocess as _sp
     _r = _sp.run([sys.executable, str(root / "scripts" / "test_autonomous_loop.py"), "-k", "real_claude_md"], capture_output=True, text=True)
@@ -98726,7 +98774,7 @@ def t_hook_fakes_answer_hook_api():
     check("①前置:新加一段會回 python-path 的假 lumos、沒接共用片段 → 掃得出來", _hook_fakes_missing(fake_bad) == ([2], 1),
           str(_hook_fakes_missing(fake_bad)))
     check("②前置:接了共用片段 → 不報", _hook_fakes_missing(fake_ok) == ([], 1), str(_hook_fakes_missing(fake_ok)))
-    bad, n = _hook_fakes_missing(Path(__file__).read_text(encoding="utf-8"))
+    bad, n = _hook_fakes_missing(_suite_text())
     check("③測試總檔裡每段會回 python-path 的假 lumos 都接了 _HOOK_API_FAKE(至少找到 6 段)", not bad and n >= 6, f"沒接的行:{bad} 共 {n} 段")
 
 
@@ -102135,7 +102183,8 @@ _DR_CI_GATE_STEP_FP = {
     "note-shape gate (筆記形狀擋;--no-verify 後盾)": "6e82ad401c1f6fa6",
     "drift check (存量漂移檢查;--no-verify 後盾)": "f6f6bc3db304d1e7",
     "note reread reminder (回頭重讀守檔筆記;只提醒、不擋)": "e72639490ed32108",
-    "Anchor verify (baseline 缺失必紅)": "53dc952f8a95ec57",
+    # 2026-12-24 驗簽帶推送前的舊頂端(--base),簽章連檔一起刪、又隔了提交才推時才比得出來(Projects/拆測試總檔_計劃 範圍 5)
+    "Anchor verify (baseline 缺失必紅)": "b138fb104e3c0129",
 }
 
 
@@ -114239,6 +114288,7 @@ def t_negation_hint_consumer_sim():
         if (src / rel).is_file():
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
             _sh.copy(src / rel, root / rel)
+    (root / "scripts" / "test_lumos.py").write_text(_suite_text(), encoding="utf-8")   # 消費專案裝的是單檔包
     for d in m._VENDORED_TREE_DIRS:
         if (src / d).is_dir():
             _sh.copytree(src / d, root / d)
@@ -134336,7 +134386,7 @@ def t_seclist_r2_changed_dedupe():
 def t_test_file_no_duplicate_defs():
     """R5 守衛:test_lumos.py 不得有重複的頂層 def(同名時後一支蓋掉前一支,前一支從沒跑過、或輔助函式被別的區塊換掉)。"""
     import ast as _ast
-    src = Path(__file__).read_text(encoding="utf-8")
+    src = _suite_text()
     seen, dup = {}, []
     for node in _ast.parse(src).body:
         if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef)):
@@ -192079,7 +192129,7 @@ def t_cs_choice_fix6_docs_synced():
     root = Path(_REPO_ROOT_FOR_CS)
     kg = root / "docs/lumos-toolchain-knowledge"
     plan = (kg / "Projects/CSharp選擇點回指_計劃.md").read_text(encoding="utf-8")
-    me = Path(__file__).read_text(encoding="utf-8")
+    me = _suite_text()
     old5 = re.compile(r"五個(環境)?變數|額外的五個|(共五個)|不含這五個")
     cs_tests = "\n".join(seg for seg in re.split(r"\n(?=def )", me) if seg.startswith("def t_cs_choice_run_env"))
     check("r3 u3 計劃沒有「五個環境變數」類舊說法", not old5.search(plan), str(old5.findall(plan)))
@@ -237744,6 +237794,1125 @@ def t_csharp_signing_docs_correct():
             ("技能文件說有會擋的機檢", cat, sec.replace("沒有會擋的機檢", "有機檢"), "沒有會擋的機檢")):
         got = _sgap_signing_doc_problems(c2, s2)
         check(f"★改壞★ {what} → 報那一條", len(got) == 1 and key in got[0], str(got))
+
+
+# ═══ 測試總檔拆成分檔、簽章一檔一份(Projects/拆測試總檔_計劃)═══
+_TS_ENTRY_TEXT = None
+_TS_STUB = '_SIT_FROZEN_CATALOG = ""\n'
+
+
+def _ts_split_mod():
+    """切檔程式當模組載入;消費專案沒有就跳過。"""
+    _need_src("scripts/suite_split.py")
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_suite_split_t", Path(GRAPHCTL).resolve().parent / "suite_split.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _ts_entry():
+    """不含任何測試的入口原文:拆過了就是入口本身;還沒拆(或單檔包)就照界線表把入口那幾段挑出來。"""
+    global _TS_ENTRY_TEXT
+    if _TS_ENTRY_TEXT is None:
+        text = Path(__file__).resolve().read_bytes().decode("utf-8")
+        if "\ndef t_" in text:
+            sp = _ts_split_mod()
+            us = sp.units(text)
+            owner = sp.assign(us, *sp.load_plan(Path(GRAPHCTL).resolve().parents[1]))
+            text = "".join(u.text for u, f in zip(us, owner) if f == sp.ENTRY)
+        _TS_ENTRY_TEXT = text
+    return _TS_ENTRY_TEXT
+
+
+def _ts_box(parts):
+    """沙盒:scripts/lumos、不含測試的入口、分檔 parts({檔名: 原文})→ (根目錄, 跑執行器的函式)。"""
+    import os as _os, shutil as _sh
+    box = Path(tempfile.mkdtemp(prefix="gctl-tsplit-"))
+    (box / "scripts").mkdir()
+    _sh.copy(GRAPHCTL, box / "scripts" / "lumos")
+    (box / "scripts" / "test_lumos.py").write_text(_ts_entry(), encoding="utf-8")
+    if parts:      # 入口開跑時要用、但定義在別的分檔裡的那個常數
+        parts = {"test_000_stub.py": _TS_STUB, **parts}
+    for name, text in parts.items():
+        (box / "scripts" / "lumos_tests").mkdir(exist_ok=True)
+        (box / "scripts" / "lumos_tests" / name).write_text(text, encoding="utf-8")
+
+    def go(*a):
+        return subprocess.run([sys.executable, str(box / "scripts" / "test_lumos.py"), *a], capture_output=True, text=True,
+                              timeout=180, env=dict(_os.environ, TMPDIR=tempfile.gettempdir()))
+    return box, go
+
+
+def _ts_git(root, *a, ok=True):
+    r = subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t.t", "-c", "core.hooksPath=/dev/null", *a],
+                       capture_output=True, text=True)
+    if ok and r.returncode != 0:
+        raise AssertionError(f"git {a} rc={r.returncode}\n{r.stdout}{r.stderr}")
+    return r
+
+
+def _ts_put(root, rel, text):
+    p = Path(root) / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text, encoding="utf-8")
+
+
+_TS_A, _TS_B = "scripts/lumos_tests/test_001_a.py", "scripts/lumos_tests/test_002_b.py"
+_TS_SIG = "governance/anchors/"
+
+
+def _ts_repo(switch=True):
+    """臨時工具鏈 repo:5 支假的該簽檔、2 個測試分檔,換成一檔一份簽章並提交 → (根目錄, 圖譜, 跑 lumos 的函式)。"""
+    root, vault = _mk_anchor_repo()
+    if switch:      # 單檔清單配分檔不是合法的組合,見 t_tsplit_parts_force_split
+        _ts_put(root, _TS_A, "def t_a():\n    assert 1 == 1\n\n\ndef t_a2():\n    assert True\n")
+        _ts_put(root, _TS_B, "def t_only_in_b():\n    assert 2 == 2\n")
+
+    def go(*a):
+        return run_inproc("anchor", *a, "--repo", str(root), vault=vault, cwd=root)
+    r = go("approve", "--note", "初始", *(["--per-file"] if switch else []))
+    if r.returncode != 0:
+        raise AssertionError(r.stdout + r.stderr)
+    _ts_git(root, "add", "-A")
+    _ts_git(root, "commit", "-qm", "簽好")
+    return root, vault, go
+
+
+def t_tsplit_two_branches_merge_clean():
+    """[S1] 兩條分支各改不同分檔的測試、各自重簽,互相合併零衝突,合完直接驗得過。
+    輸入:甲改分檔 a、乙改分檔 b;再一輪甲、乙各開一個新的主題分檔。預期:合併 rc0、驗簽 rc0。判準來源:任務要求 1。
+    對照組:同一件事用單檔清單做,合併會撞(證明這支測試分得出兩種簽法)。
+    翻紅釘:簽章寫回同一個檔 → 紅。"""
+    for label, edits in (("各改各的分檔", ((_TS_A, "\n\ndef t_new_a():\n    assert 3\n"), (_TS_B, "\n\ndef t_new_b():\n    assert 4\n"))),
+                         ("各開新的主題分檔", (("scripts/lumos_tests/test_pay.py", "def t_p():\n    pass\n"),
+                                       ("scripts/lumos_tests/test_ship.py", "def t_s():\n    pass\n")))):
+        for split in (True, False):
+            root, _v, go = _ts_repo(switch=split)
+            main = _ts_git(root, "rev-parse", "HEAD").stdout.strip()
+            for name, (rel, text) in zip(("one", "two"), edits):
+                _ts_git(root, "checkout", "-q", "-b", name, main)
+                p = root / (rel if split else "scripts/test_lumos.py")      # 對照組:單檔清單只有總檔,用改總檔代表「加一支測試」
+                _ts_put(root, p.relative_to(root), (p.read_text(encoding="utf-8") if p.exists() else "") + (text if split else f"# {name}\n"))
+                if go("approve", "--note", name).returncode != 0:
+                    raise AssertionError("核可失敗")
+                _ts_git(root, "add", "scripts", "governance")
+                _ts_git(root, "commit", "-qm", name)
+            r = _ts_git(root, "merge", "--no-edit", "one", ok=False)
+            if split:
+                v = go("verify")
+                check(f"S1 {label}:合併沒有衝突", r.returncode == 0, r.stdout + r.stderr)
+                check(f"S1 {label}:合完不用重簽就驗得過", v.returncode == 0, v.stdout + v.stderr)
+            else:
+                check(f"S1 {label}:對照組——單檔清單撞在清單上", r.returncode != 0 and "anchor-baseline.json" in r.stdout, r.stdout + r.stderr)
+
+
+def t_tsplit_loader_runs_parts():
+    """[S2] 入口照舊用 -k、--list、--shard、--suite 時,找得到也跑得到分檔裡的每一支。
+    輸入:兩個分檔各一支測試,第二個用到第一個的輔助函式,入口沒有任何測試。
+    預期:--list 照函式名列 2 支;-k 跑 2 支全過;兩片合起來剛好 2 支;關鍵字子集挑得到;紅的測試讓離開碼非 0。
+    翻紅釘:拿掉載入那一行 → 全紅。"""
+    box, go = _ts_box({"test_001_x.py": "def _zz_help():\n    return 3\n\n\ndef t_zz_b():\n    check('b', True, '')\n",
+                       "test_002_y.py": "def t_zz_a():\n    check('a', _zz_help() == 3 and Path(__file__).name == 'test_lumos.py', __file__)\n"})
+    names = lambda r: [x for x in r.stdout.splitlines() if x.startswith("t_")]   # noqa: E731
+    r = go("--list")
+    check("S2 --list 照函式名列出 2 支", r.returncode == 0 and names(r) == ["t_zz_a", "t_zz_b"], r.stdout + r.stderr)
+    r = go("-k", "t_zz_")
+    check("S2 -k 兩支都跑到、都過;分檔看到的 __file__ 是入口", r.returncode == 0 and "2 passed, 0 failed" in r.stdout, r.stdout + r.stderr)
+    import json as _json
+    _ts_put(box, "scripts/lumos_tests/test_003_z.py", "def t_zz_c():\n    check('c1', True, '')\n    check('c2', True, '')\n    check('c3', False, '')\n\n\n"
+                                                       "def t_zz_d():\n    raise _SrcOnly('這台不跑')\n")
+    go("-k", "t_zz_", "--json-summary", str(box / "sum.json"))
+    got = _json.loads((box / "sum.json").read_text(encoding="utf-8"))
+    check("S19 機讀摘要帶每支過幾條、紅幾條(搬移前後靠它逐支比)", got.get("per_test") == {"t_zz_a": [1, 0], "t_zz_b": [1, 0], "t_zz_c": [2, 1], "t_zz_d": [0, 0]}
+          and got["skipped_names"] == ["t_zz_d"], str(got))
+    (box / "scripts/lumos_tests/test_003_z.py").unlink()
+    got = [names(go("--shard", f"{i}/2", "--list")) for i in (1, 2)]
+    check("S2 兩片合起來剛好是全部", sorted(got[0] + got[1]) == ["t_zz_a", "t_zz_b"] and all(got), str(got))
+    r = go("--suite", "keys", "--keys", "t_zz_a", "--list")
+    check("S2 關鍵字子集挑得到分檔裡的測試", "t_zz_a" in names(r), r.stdout + r.stderr)
+    _ts_put(box, "scripts/lumos_tests/test_002_y.py", "def t_zz_a():\n    check('a', False, '')\n")
+    r = go("-k", "t_zz_a")
+    check("S2 分檔裡的測試紅了,離開碼非 0", r.returncode == 1 and "1 failed" in r.stdout, r.stdout + r.stderr)
+
+
+def t_tsplit_loader_refuses():
+    """[S3] 分檔資料夾裡有不認得的東西、或最外層同名,就停下並講是哪個檔。入口與主程式各有一份收檔規則,拿同一組資料夾餵兩邊,判得要一樣。
+    翻紅釘:任一邊的檔名規則放寬(例如收大寫)→ 紅;同名檢查拿掉 → 紅。"""
+    m = _load_lumos_inproc()
+    body = "def t_zz_ok():\n    pass\n"
+
+    def both(make):
+        root = Path(tempfile.mkdtemp(prefix="gctl-tsload-"))
+        d = root / "scripts" / "lumos_tests"
+        d.mkdir(parents=True)
+        make(d)
+        got = []
+        for f in (lambda: _load_suite_parts(d, {"__name__": "zz"}), lambda: m._suite_part_rels(root)):
+            try:
+                f()
+                got.append("")
+            except (SystemExit, m.SuitePartsError) as e:
+                got.append(str(e))
+        return got
+    good = {"一般分檔": lambda d: (d / "test_a1_b.py").write_text(body, encoding="utf-8"),
+            "位元組碼快取與 .DS_Store 略過": lambda d: ((d / "__pycache__").mkdir(), (d / ".DS_Store").write_bytes(b"x"))}
+    bad = {"helper.txt": lambda d: (d / "helper.txt").write_text("x", encoding="utf-8"),
+           "sub": lambda d: (d / "sub").mkdir(),
+           "test_Up.py": lambda d: (d / "test_Up.py").write_text(body, encoding="utf-8"),
+           "conftest.py": lambda d: (d / "conftest.py").write_text(body, encoding="utf-8"),
+           "test_a.py.bak": lambda d: (d / "test_a.py.bak").write_text(body, encoding="utf-8"),
+           "test_link.py": lambda d: ((d.parent / "real.py").write_text(body, encoding="utf-8"), (d / "test_link.py").symlink_to(d.parent / "real.py"))}
+    for k, f in good.items():
+        check(f"S3 兩邊都收:{k}", both(f) == ["", ""], str(both(f)))
+    for k, f in bad.items():
+        got = both(f)
+        check(f"S3 兩邊都擋並講出 {k}", all(k in x for x in got), str(got))
+    outside = Path(tempfile.mkdtemp(prefix="gctl-tsload-out-"))
+    root = Path(tempfile.mkdtemp(prefix="gctl-tsload-"))
+    (root / "scripts").mkdir()
+    (root / "scripts" / "lumos_tests").symlink_to(outside)
+    got = []
+    for f in (lambda: _load_suite_parts(root / "scripts" / "lumos_tests", {"__name__": "zz"}), lambda: m._suite_part_rels(root)):
+        try:
+            f()
+            got.append(False)
+        except (SystemExit, m.SuitePartsError):
+            got.append(True)
+    check("S3 整個資料夾是捷徑,兩邊都擋", got == [True, True], str(got))
+    _box, go = _ts_box({"test_a.py": body, "test_b.py": body})
+    r = go("--list")
+    check("S3 兩個分檔有同名測試:停下並講出兩個檔", r.returncode != 0 and all(x in r.stderr for x in ("t_zz_ok", "test_a.py", "test_b.py")), r.stderr)
+    _box, go = _ts_box({"test_a.py": "def check():\n    pass\n"})
+    r = go("--list")
+    check("S3 分檔蓋掉入口的輔助函式:停下並講出來", r.returncode != 0 and "check" in r.stderr and "test_a.py" in r.stderr, r.stderr)
+
+
+def t_tsplit_entry_without_parts():
+    """[S4] 入口一支測試都找不到(舊版工具只抄到入口、或資料夾被刪):離開碼 2 並叫人再更新一次,不能印「0 支」就算過。"""
+    _box, go = _ts_box({})
+    for a in (("-k", "t_x"), ("--list",), ("--suite", "docs")):
+        r = go(*a)
+        check(f"S4 {a}:離開碼 2、講要再跑 lumos update", r.returncode == 2 and "lumos update" in r.stderr, f"{r.returncode} {r.stderr}")
+
+
+_TS_SELF_READERS = ("_ts_entry", "t_tsplit_growth_reminders")      # 准許直接讀 __file__ 原文的函式:它們要的就是入口那一支
+
+
+def t_tsplit_suite_text_sees_all():
+    """[S5] 要讀測試總檔原文的守衛,拿到的要是全部分檔;有人直接讀 __file__ 就紅。
+    輸入:入口加兩個分檔,第一個結尾沒換行。預期:單檔包裡兩個分檔的測試都在行首、編得過、標記不在了。
+    翻紅釘:拿掉補換行 → 第二檔第一支不見;任一支守衛改回直接讀 __file__ → 掃描紅。"""
+    import re as _re
+    m = _load_lumos_inproc()
+    root = Path(tempfile.mkdtemp(prefix="gctl-tsbundle-"))
+    mark = "\n# >>> 載入測試分檔\n_load(1)\n# <<< 載入測試分檔\n"
+    _ts_put(root, "scripts/test_lumos.py", "X = 1\n" + mark + "\nif 1:\n    pass\n")
+    check("S5 沒有分檔時就是入口原樣", m._suite_bundle(root) == (root / "scripts/test_lumos.py").read_bytes(), "")
+    _ts_put(root, _TS_A, "def t_a():\n    pass")
+    _ts_put(root, _TS_B, "def t_only_in_b():\n    pass\n")
+    got = m._suite_bundle(root).decode("utf-8")
+    ns = {}
+    exec(compile(got, "bundle", "exec"), ns)
+    check("S5 兩個分檔的測試都在,載入那行拿掉了", {"t_a", "t_only_in_b", "X"} <= set(ns) and "_load(1)" not in got, got)
+    for label, text in (("沒有標記", "X = 1\n"), ("標記兩組", mark + mark), ("標記顛倒", "\n# <<< 載入測試分檔\n\n# >>> 載入測試分檔\n")):
+        _ts_put(root, "scripts/test_lumos.py", text)
+        try:
+            m._suite_bundle(root)
+            ok = False
+        except m.SuitePartsError:
+            ok = True
+        check(f"S5 入口{label}而有分檔:擋下,不給半份", ok, "")
+    src = _suite_text()
+    check("S5 這個 repo 的單檔包看得到每一支測試", {n for n in globals() if n.startswith("t_")} <= set(_re.findall(r"(?m)^def (t_\w+)", src)), "")
+    me = r"__file__\)*(?:\.resolve\(\))?\)*"
+    bad = []
+    for piece in _re.split(r"(?m)^(?=def )", src)[1:]:
+        name = _re.match(r"def (\w+)", piece).group(1)
+        if name not in _TS_SELF_READERS and (_reads_whole_file(piece, r"(?<!m\.)" + me, me) or _re.search(r"\bcopy\w*\((?:\w+\.)?Path\(__file__\)(?:\.resolve\(\))?,", piece)):
+            bad.append(name)
+    check("S5 沒有測試直接讀或複製 __file__ 的原文(改用 _suite_text())", not bad, "、".join(bad))
+    fake = "def t_x():\n    src = Path(__file__).read_" + "text()\n"
+    check("S5 ★改壞★ 直接讀的寫法抓得到", _reads_whole_file(fake, r"(?<!m\.)" + me, me), fake)
+
+
+def t_tsplit_vendor_bundle():
+    """[S6] 安裝與更新消費專案:專案裡只有一個測試檔,含全部測試;第二次更新不再說要換新;來源組不起來時一個檔都不動。
+    翻紅釘:改回逐檔照抄 → 專案的測試檔是空殼而紅;比對新舊沒用單檔包 → 第二次照樣說要換新而紅。"""
+    m = _load_lumos_mod("lumos_tsplit_vendor")
+    with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+        src, root = _mk_vendor_src(a), Path(b)
+        subprocess.run(["git", "-C", str(root), "init", "-q"], capture_output=True)
+        _ts_put(src, "scripts/test_lumos.py", _ts_entry())
+        _ts_put(src, _TS_A, _TS_STUB + "\n\ndef t_zz_1():\n    check('1', True, '')")      # 結尾故意沒換行:下一檔的第一行不能黏上來
+        _ts_put(src, _TS_B, "def t_zz_2():\n    check('2', True, '')\n")
+        check("S6 前置:安裝成功", _run_vendor(src, root) == 0, "")
+        have = sorted(p.relative_to(root).as_posix() for p in root.rglob("*test*.py") if ".git/" not in p.as_posix())
+        check("S6 專案裡只有一個測試檔", have == ["scripts/test_lumos.py"], str(have))
+        import shutil as _sh
+        _sh.copy(GRAPHCTL, root / "scripts" / "lumos")      # 夾具的來源放的是假 lumos,執行器要真的那支
+        r = subprocess.run([sys.executable, str(root / "scripts" / "test_lumos.py"), "--list"], capture_output=True, text=True, timeout=180)
+        check("S6 單檔裡有全部測試", [x for x in r.stdout.splitlines() if x.startswith("t_")] == ["t_zz_1", "t_zz_2"], r.stdout + r.stderr)
+        check("S6 第二次更新不再說測試檔要換新", "scripts/test_lumos.py" not in m._vendored_pending(src, root), str(m._vendored_pending(src, root)))
+        _ts_put(src, _TS_B, "def t_zz_3():\n    pass\n")
+        check("S6 來源的分檔變了就要換新", "scripts/test_lumos.py" in m._vendored_pending(src, root), "")
+        _ts_put(src, "scripts/lumos_tests/oops.txt", "x")
+        before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file() and ".git/" not in p.as_posix()}
+        check("S6 來源組不起來:擋下", _run_vendor(src, root) is None, "")
+        check("S6 來源組不起來:專案一個檔都沒動", before == {p: p.read_bytes() for p in root.rglob("*") if p.is_file() and ".git/" not in p.as_posix()}, "")
+
+
+def t_tsplit_tamper_each_blocked():
+    """[S7] 防竄改不比單檔時弱:刪一支測試、弱化斷言、刪整個分檔、刪一份簽章、加沒簽的分檔、連簽章一起刪(改完另開提交也算),
+    逐種做一次,驗簽都要回 1 並指名那個檔。判準來源:任務要求 4。
+    翻紅釘:拿掉任一條判斷 → 對應那一種紅。"""
+    root, _v, go = _ts_repo()
+    base = _ts_git(root, "rev-parse", "HEAD").stdout.strip()
+    check("S7 前置:沒動過時驗得過", go("verify").returncode == 0, go("verify").stdout)
+    a, b = root / _TS_A, root / _TS_B
+    sig_b = root / f"{_TS_SIG}{_TS_B}.json"
+    import json as _json
+    cases = (
+        ("刪一支測試", _TS_A, lambda: a.write_text("def t_a():\n    assert 1 == 1\n", encoding="utf-8")),
+        ("弱化一條斷言", _TS_A, lambda: a.write_text(a.read_text(encoding="utf-8").replace("1 == 1", "True"), encoding="utf-8")),
+        ("刪整個分檔", _TS_B, lambda: b.unlink()),
+        ("刪一份簽章", _TS_B, lambda: sig_b.unlink()),
+        ("加沒簽的分檔", "test_new.py", lambda: _ts_put(root, "scripts/lumos_tests/test_new.py", "def t_n():\n    pass\n")),
+        ("分檔連簽章一起刪", _TS_B, lambda: (b.unlink(), sig_b.unlink())),
+        ("簽章改成墓碑但檔還在", _TS_B, lambda: sig_b.write_text(_json.dumps({"file": _TS_B, "sha256": None}), encoding="utf-8")),
+        ("簽章寫別的檔名", _TS_B, lambda: sig_b.write_text(sig_b.read_text(encoding="utf-8").replace("test_002_b", "test_001_a"), encoding="utf-8")),
+        ("簽章留著合併衝突標記", _TS_B, lambda: sig_b.write_text("<<<<<<< HEAD\n" + sig_b.read_text(encoding="utf-8"), encoding="utf-8")),
+        ("簽章的指紋寫成數字", _TS_B, lambda: sig_b.write_text(_json.dumps({"file": _TS_B, "sha256": 5}), encoding="utf-8")),
+        ("簽章是捷徑", _TS_B, lambda: (sig_b.rename(root / "x.json"), sig_b.symlink_to(root / "x.json"))),
+        ("整個簽章資料夾刪掉", "governance/anchors", lambda: __import__("shutil").rmtree(root / "governance" / "anchors")),
+        ("指路檔被改", "anchor-baseline.json", lambda: (root / "governance" / "anchor-baseline.json").write_text("{}\n", encoding="utf-8")),
+        ("分檔資料夾裡有不認得的東西", "helper.txt", lambda: _ts_put(root, "scripts/lumos_tests/helper.txt", "x")),
+        ("多一支沒登記的 git 掛鉤", "scripts/hooks/post-merge", lambda: _ts_put(root, "scripts/hooks/post-merge", "x\n")),
+        ("多一支沒登記的會談掛鉤", "scripts/hooks/claude/extra.py", lambda: _ts_put(root, "scripts/hooks/claude/extra.py", "x = 1\n")),
+    )
+    for label, name, do in cases:
+        for commit in (False, True):
+            do()
+            if commit:
+                _ts_git(root, "add", "-A")
+                _ts_git(root, "commit", "-qm", label)
+            r = go("verify")
+            check(f"S7 {label}{'(已提交)' if commit else ''}:驗簽回 1 並指名 {name}", r.returncode == 1 and name in r.stdout, f"{r.returncode}\n{r.stdout}{r.stderr}")
+            _ts_git(root, "reset", "-q", "--hard", base)
+            _ts_git(root, "clean", "-qfd")
+    b.unlink()
+    sig_b.unlink()
+    r = go("verify")
+    check("S7 不見的檔:先印怎麼從舊提交取回檔與簽章,再印核可的完整指令",
+          f"git checkout {base[:12]} -- {_TS_B} {_TS_SIG}{_TS_B}.json" in r.stdout and 'python3.14 scripts/lumos anchor approve --note "' in r.stdout
+          and r.stdout.index("git checkout " + base[:12]) < r.stdout.index("anchor approve --note"), r.stdout)
+    _ts_git(root, "checkout", base[:12], "--", _TS_B, f"{_TS_SIG}{_TS_B}.json")
+    check("S7 照印的指令取回就驗得過", go("verify").returncode == 0, go("verify").stdout)
+
+
+def t_tsplit_known_hook_message():
+    """[S7] 早就登記的掛鉤只是簽章撞衝突或不見:照擋,但不說它「沒登記」、不叫人去改名單;真的多一支才說。
+    處置提示只印給人看,不混進機讀輸出的原因清單。翻紅釘:名單只拿「簽章合格的」來比 → 紅。"""
+    import json as _json
+    root, _v, go = _ts_repo()
+    sig = root / f"{_TS_SIG}scripts/hooks/pre-push.json"
+    good = sig.read_text(encoding="utf-8")
+    for label, do in (("撞衝突", lambda: sig.write_text("<<<<<<< HEAD\n" + good, encoding="utf-8")), ("不見", lambda: sig.unlink())):
+        do()
+        r = go("verify")
+        check(f"S7 掛鉤簽章{label}:擋下、指名,不說沒登記", r.returncode == 1 and "scripts/hooks/pre-push" in r.stdout and "沒登記" not in r.stdout and "ANCHOR_FILES" not in r.stdout, r.stdout)
+    sig.write_text(good, encoding="utf-8")
+    _ts_put(root, "scripts/hooks/extra", "x\n")
+    r, j = go("verify"), go("verify", "--json")
+    check("S7 真的多一支:說沒登記、教怎麼處理", "沒登記" in r.stdout and "ANCHOR_FILES" in r.stdout, r.stdout)
+    check("S7 機讀輸出只有原因,沒有處置提示", len(_json.loads(j.stdout)["roster"]) == 1, j.stdout)
+
+
+def t_tsplit_parts_force_split():
+    """[S7] 有測試分檔就一定照一檔一份驗:把清單檔換回單檔版、簽章資料夾刪掉,分檔就沒人簽,要擋下;再核可一次補得回來。
+    翻紅釘:判模式只看簽章資料夾與清單版本 → 紅。"""
+    root, _v, go = _ts_repo(switch=False)
+    single = (root / "governance/anchor-baseline.json").read_bytes()
+    check("S7 前置:沒有分檔時單檔清單照舊驗得過", go("verify").returncode == 0, go("verify").stdout)
+    _ts_put(root, "scripts/lumos_tests/.DS_Store", "x")
+    check("S7 分檔資料夾是空殼(只有雜檔):不算有分檔", go("verify").returncode == 0, go("verify").stdout)
+    _ts_put(root, "scripts/lumos_tests/sub/x.py", "x\n")
+    check("S7 資料夾裡有不認得的東西:照一檔一份擋下", go("verify").returncode == 1, go("verify").stdout)
+    __import__("shutil").rmtree(root / "scripts/lumos_tests")
+    _ts_put(root, _TS_A, "def t_a():\n    assert True\n")
+    r = go("verify")
+    check("S7 單檔清單配分檔:擋下並指名分檔", r.returncode == 1 and _TS_A in r.stdout, r.stdout)
+    check("S7 核可一次就換成一檔一份、驗得過", go("approve", "--note", "補").returncode == 0 and go("verify").returncode == 0
+          and (root / "governance/anchor-baseline.json").read_bytes() != single, go("verify").stdout)
+
+
+def t_tsplit_small_change_judge():
+    """[S7] 判小改動時,測試分檔跟掛鉤一樣算裁判檔:改到、刪掉(刪了就不在簽章名單裡)、改名搬走都點名。
+    翻紅釘:拿掉分檔那個前綴 → 刪掉與搬走兩條紅。"""
+    m = _load_lumos_inproc()
+    root, _v, _go = _ts_repo()
+    gone = "scripts/lumos_tests/test_gone.py"
+    for label, f in (("改到", (_TS_A, 1, 0, "M", _TS_A)), ("刪掉", (gone, 0, 9, "D", gone)), ("改名搬走", ("x.py", 0, 0, "R", gone))):
+        got = m._sc_judge(root, [f])
+        check(f"S7 {label}分檔:點名", len(got) == 1 and "lumos_tests/" in got[0], str(got))
+    check("S7 對照:不相干的檔不點名", m._sc_judge(root, [("x.py", 1, 0, "M", "x.py")]) == [], "")
+
+
+def t_tsplit_old_list_bad_names():
+    """[S7] 舊的單檔清單裡夾了指到外面的檔名(絕對路徑、往上跳、藏在中間往上跳、空字串、控制字元、不是字串):核可不寫到簽章資料夾外面、
+    不當掉;正常的那支照樣留墓碑。印出來的檔名不帶控制字元。
+    翻紅釘:拿掉檔名檢查 → 外面多出檔而紅。"""
+    import json as _json
+    root, _v, go = _ts_repo(switch=False)
+    out = Path(tempfile.mkdtemp(prefix="gctl-tsout-"))
+    victim = out / "victim.json"
+    victim.write_text("原本的內容\n", encoding="utf-8")
+    up = "/".join([".."] * 30) + str(victim)[:-5]
+    bp = root / "governance/anchor-baseline.json"
+    data = _json.loads(bp.read_text(encoding="utf-8"))
+    sha = "a" * 64
+    data["anchors"].update({str(victim)[:-5]: sha, up: sha, "scripts/../../../esc": sha, "": sha, "a\u0000b": sha, "scripts/\u001b[31mred.py": sha, "scripts/old.py": sha,
+                            "scripts//two.py": sha, "./scripts/dot.py": sha, "\ud800": sha, "scripts/": sha, "scripts/" + "x" * 300: sha, "d/" * 600 + "x": sha})
+    bp.write_text(_json.dumps(data), encoding="utf-8")
+    _ts_git(root, "commit", "-qam", "舊清單")
+    before = {p for p in root.parent.glob("*")}
+    r = go("approve", "--per-file", "--note", "換")
+    sigs = root / "governance/anchors"
+    check("S7 外面的檔沒被動到", victim.read_text(encoding="utf-8") == "原本的內容\n" and {p for p in root.parent.glob("*")} == before, r.stdout + r.stderr)
+    check("S7 正常的那支留墓碑", r.returncode == 0 and _json.loads((sigs / "scripts/old.py.json").read_text(encoding="utf-8"))["sha256"] is None, r.stdout + r.stderr)
+    check("S7 核可印出來的字不帶控制字元", "\x1b" not in r.stdout + r.stderr and "red.py" in r.stdout, repr(r.stdout + r.stderr))
+    r = go("verify")
+    check("S7 核可一次之後驗得過(沒整理過的寫法不會一直說簽章不見了)", r.returncode == 0, r.stdout)
+    m = _load_lumos_inproc()      # 寫檔前的最後一關,名單那道漏了也擋得住
+    for label, bad in (("寫到外面", "../../../esc2"), ("寫法沒整理過", "scripts//three.py")):
+        try:
+            m._anchor_write_sig(root, bad, None, "now", "x")
+            got = "沒擋"
+        except m.SuitePartsError as e:
+            got = str(e)
+        check(f"S7 直接叫寫檔的那支{label}:擋下、沒有寫出檔", got != "沒擋" and not (sigs / f"{bad}.json").exists(), got)
+    _ts_put(root, "scripts/lumos_tests/\u001b[31mevil.py", "x\n")
+    r, r2 = go("verify"), go("approve", "--note", "x")
+    check("S7 驗簽與擋下的訊息也不帶控制字元", r.returncode == 1 and r2.returncode == 2 and "\x1b" not in r.stdout + r.stderr + r2.stdout + r2.stderr
+          and "evil.py" in r.stdout and "evil.py" in r2.stderr, repr(r.stdout + r2.stderr))
+    root, _v, go = _ts_repo()      # 簽章資料夾裡有一支只叫 .json 的檔:寫任何一份之前就指名擋下,移走就好了
+    a = root / _TS_A
+    a.write_text(a.read_text(encoding="utf-8") + "# 改\n", encoding="utf-8")
+    _ts_put(root, _TS_SIG + "scripts/.json", "x")
+    was = _ts_git(root, "status", "--porcelain").stdout
+    r = go("approve", "--note", "x")
+    check("S7 名字不合格的簽章檔:指名那個檔、一份都沒寫", r.returncode == 2 and "governance/anchors/scripts/.json" in r.stderr and _ts_git(root, "status", "--porcelain").stdout == was, r.stdout + r.stderr)
+    (root / _TS_SIG / "scripts/.json").unlink(missing_ok=True)
+    check("S7 移走之後核可得過", go("approve", "--note", "x").returncode == 0 and go("verify").returncode == 0, "")
+
+
+def t_tsplit_approve_touches_only_changed():
+    """[S8] 核可只改寫有變的那一份簽章,其他檔一個位元組都不動;刪掉的檔留墓碑並印出檔名。
+    翻紅釘:每次都整批重寫 → 改到的檔變多而紅。"""
+    root, _v, go = _ts_repo()
+    (root / _TS_A).write_text("def t_a():\n    assert 5\n", encoding="utf-8")
+    r = go("approve", "--note", "改 a")
+    st = sorted(x[3:] for x in _ts_git(root, "status", "--porcelain", "--", "governance").stdout.splitlines())
+    check("S8 只多一份簽章的修改", r.returncode == 0 and st == [f"{_TS_SIG}{_TS_A}.json"], f"{st}\n{r.stdout}{r.stderr}")
+    r = go("approve", "--note", "沒事再簽一次")
+    check("S8 沒有東西變時再核可,一份都不改", "0 份有變" in r.stdout, r.stdout)
+    (root / _TS_B).unlink()
+    r = go("approve", "--note", "刪 b")
+    import json as _json
+    d = _json.loads((root / f"{_TS_SIG}{_TS_B}.json").read_text(encoding="utf-8"))
+    check("S8 刪掉的檔:印出檔名、留墓碑與理由", _TS_B in r.stdout and d["sha256"] is None and d["note"] == "刪 b", f"{d}\n{r.stdout}")
+    check("S8 留了墓碑就驗得過", go("verify").returncode == 0, go("verify").stdout)
+
+
+def _ts_old_lumos():
+    """改簽章格式之前那一版的 lumos(主線上的固定提交);這份複本沒有那段歷史就回 None。"""
+    r = subprocess.run(["git", "-C", str(Path(GRAPHCTL).resolve().parents[1]), "show", "9cab01e4fc506cab7ec7e9d9f426da37cac10803:scripts/lumos"], capture_output=True)
+    if r.returncode != 0:
+        return None
+    p = Path(tempfile.mkdtemp(prefix="gctl-oldlumos-")) / "lumos"
+    p.write_bytes(r.stdout)
+    return p
+
+
+def t_tsplit_old_tool_told():
+    """[S9] 舊版工具驗換過的專案:判不符並印出「要更新 lumos」;舊版重簽過之後,新版擋下,照印的指令跑一次就恢復。
+    真的拿改動前那一版跑;線上淺層複本拿不到時,用它會寫出來的那份清單代替(只少了舊版驗簽那一條)。
+    翻紅釘:指路檔改成空的 anchors → 舊版誤判通過而紅;新版不查指路檔內容 → 重簽過照樣放行而紅。"""
+    root, vault, go = _ts_repo()
+    old = _ts_old_lumos()
+    if old:
+        r = subprocess.run([sys.executable, str(old), "--vault", str(vault), "anchor", "verify", "--repo", str(root)], capture_output=True, text=True)
+        check("S9 舊版驗簽:判不符,印得出要更新", r.returncode == 1 and "請先更新lumos" in r.stdout, r.stdout + r.stderr)
+        r = subprocess.run([sys.executable, str(old), "--vault", str(vault), "anchor", "approve", "--repo", str(root), "--note", "舊版"], capture_output=True, text=True)
+        check("S9 前置:舊版重簽真的改掉了指路檔", r.returncode == 0 and '"version": 1' in (root / "governance/anchor-baseline.json").read_text(encoding="utf-8"), r.stdout + r.stderr)
+    else:
+        _ts_put(root, "governance/anchor-baseline.json", '{"version": 1, "anchors": {}}\n')
+    r = go("verify")
+    check("S9 舊版重簽過:新版擋下並講指路檔", r.returncode == 1 and "anchor-baseline.json" in r.stdout, r.stdout)
+    check("S9 照它印的指令核可一次就恢復", go("approve", "--note", "修回來").returncode == 0 and go("verify").returncode == 0, go("verify").stdout)
+
+
+def t_tsplit_single_file_mode_unchanged():
+    """[S10] 沒換成一檔一份的專案(消費專案都是):核可與驗簽的輸出、離開碼、檔案內容跟改動前那一版相同。
+    消費專案剛好自己有 governance/anchors 資料夾時,也不能被當成換過。"""
+    import json as _json
+    import re as _re
+    outs = []
+    for tool in (Path(GRAPHCTL), _ts_old_lumos()):
+        if tool is None:
+            continue
+        root, vault = _mk_git_vault()
+        for rel in ("scripts/test_lumos.py", "scripts/hooks/pre-commit", "scripts/hooks/pre-push", "governance/anchors/mine.json"):
+            _ts_put(root, rel, "x\n")
+        got = []
+        for a in (("approve", "--note", "一"), ("verify",), ("verify", "--json"), None, ("verify",)):
+            if a is None:
+                _ts_put(root, "scripts/hooks/pre-push", "y\n")
+                continue
+            r = subprocess.run([sys.executable, str(tool), "--vault", str(vault), "anchor", *a, "--repo", str(root)], capture_output=True, text=True)
+            got.append((r.returncode, (r.stdout + r.stderr).replace(str(root), "ROOT")))
+        text = (root / "governance/anchor-baseline.json").read_text(encoding="utf-8")
+        got.append(_re.sub(r'"approved_at": "[^"]*"', "", text))
+        outs.append(got)
+        check("S10 清單仍是版本 1、沒有動到專案自己的資料夾", _json.loads(text)["version"] == 1 and sorted(p.name for p in (root / "governance/anchors").iterdir()) == ["mine.json"], text)
+    check("S10 輸出、離開碼、檔案內容跟改動前相同", len(outs) == 1 or outs[0] == outs[1], str(outs))
+    check("S10 前置:核可成功、改壞擋得下來", [x[0] for x in outs[0][:-1]] == [0, 0, 0, 1], str(outs[0]))
+
+
+def t_tsplit_retired_file_has_exit():
+    """[S22] 檔從該簽名單撤下、或連檔一起刪掉:核可後留墓碑,驗簽過得去;之後同一支檔又回來要重簽。
+    翻紅釘:核可不替撤下的檔寫墓碑 → 永遠擋而紅。"""
+    import json as _json
+    m = _load_lumos_inproc()
+    root, _v, go = _ts_repo()
+    keep, rel = m.ANCHOR_FILES, "scripts/test_autonomous_loop.py"
+    sig = root / f"{_TS_SIG}{rel}.json"
+    try:
+        m.ANCHOR_FILES = [x for x in keep if x != rel]
+        r = go("verify")
+        check("S22 撤下名單、檔還在:先擋", r.returncode == 1 and rel in r.stdout, r.stdout)
+        check("S22 核可後留墓碑、驗得過", go("approve", "--note", "撤").returncode == 0 and _json.loads(sig.read_text(encoding="utf-8"))["sha256"] is None
+              and go("verify").returncode == 0, go("verify").stdout)
+        (root / rel).unlink()
+        check("S22 連檔一起刪也過", go("verify").returncode == 0, go("verify").stdout)
+        hook = "scripts/hooks/post-commit"      # 掛鉤資料夾裡的檔會自動跑:撤下名單但檔還在,照舊擋(單檔清單也是這樣)
+        m.ANCHOR_FILES = [x for x in m.ANCHOR_FILES if x != hook]
+        go("approve", "--note", "撤掛鉤")
+        r = go("verify")
+        check("S22 掛鉤撤下名單、檔還在:核可後照舊擋", r.returncode == 1 and hook in r.stdout, r.stdout)
+        (root / hook).unlink()
+        check("S22 掛鉤刪掉就過", go("verify").returncode == 0, go("verify").stdout)
+    finally:
+        m.ANCHOR_FILES = keep
+    _ts_put(root, rel, "# 又回來了\n")
+    r = go("verify")
+    check("S22 又列回名單、檔也在:墓碑不算簽過", r.returncode == 1 and rel in r.stdout, r.stdout)
+
+
+def t_tsplit_vanished_needs_base():
+    """[S23] 簽章消失跟推送前的舊頂端比。輸入照預期值表:提交 1 有分檔與簽章,提交 2 兩個一起刪,提交 3 改別的。
+    預期:不帶舊頂端比不出來(已知邊界,對照用);帶提交 1 → 擋,印的核可指令帶同一個 --base;照跑 → 留墓碑、再驗過得去。
+    40 個 0 → 印「沒比到舊版」不擋;不存在的提交 → 擋並印出來,核可也擋;淺層複本 → 擋並講要完整歷史;舊版還是單檔清單 → 照樣比得出來。
+    翻紅釘:--base 沒接進核可 → 墓碑補不出來而紅;讀不到就略過 → 紅。"""
+    import json as _json
+    root, _v, go = _ts_repo()
+    one = _ts_git(root, "rev-parse", "HEAD").stdout.strip()
+    sig = root / f"{_TS_SIG}{_TS_B}.json"
+    (root / _TS_B).unlink()
+    sig.unlink()
+    _ts_git(root, "commit", "-qam", "二")
+    _ts_put(root, "x.txt", "x")
+    _ts_git(root, "add", "-A")
+    _ts_git(root, "commit", "-qm", "三")
+    _ts_git(root, "remote", "add", "origin", str(root))      # 沒登記遠端就找不到主線
+    _ts_git(root, "update-ref", "refs/remotes/origin/main", one)      # 還在分支上:分岔點是提交 1
+    r = go("verify")
+    check("S23 分支上隔一個提交才驗:靠分岔點比得出來", r.returncode == 1 and _TS_B in r.stdout, r.stdout)
+    _ts_git(root, "update-ref", "refs/remotes/origin/main", "HEAD")      # 已經推上主線:分岔點就是頂端自己
+    check("S23 對照:不帶舊頂端比不出來", go("verify").returncode == 0, go("verify").stdout)
+    r = go("verify", "--base", one)
+    check("S23 帶舊頂端:擋下、指名、核可指令帶同一個 --base", r.returncode == 1 and _TS_B in r.stdout and f"--base {one}" in r.stdout, r.stdout)
+    r = go("verify", "--base", "0" * 40)
+    check("S23 40 個 0:印沒比到舊版、不擋", r.returncode == 0 and "沒比到舊版" in r.stdout, r.stdout)
+    gone = "1234567890" * 4
+    r, r2 = go("verify", "--base", gone), go("approve", "--note", "x", "--base", gone)
+    check("S23 不存在的提交:驗簽擋下並印出那個提交;核可也擋", r.returncode == 1 and gone in r.stdout and r2.returncode == 2 and gone in r2.stderr, r.stdout + r2.stderr)
+    r = go("approve", "--note", "真的要刪", "--base", one)
+    check("S23 照指令核可:留墓碑,帶舊頂端再驗過得去", r.returncode == 0 and _json.loads(sig.read_text(encoding="utf-8"))["sha256"] is None
+          and go("verify", "--base", one).returncode == 0, r.stdout + go("verify", "--base", one).stdout)
+    shallow = Path(tempfile.mkdtemp(prefix="gctl-tsshallow-")) / "c"
+    subprocess.run(["git", "clone", "-q", "--depth", "1", root.as_uri(), str(shallow)], capture_output=True)
+    r = run_inproc("anchor", "verify", "--repo", str(shallow), cwd=shallow)
+    check("S23 淺層複本:擋下並講要完整歷史", r.returncode == 1 and "完整歷史" in r.stdout, r.stdout + r.stderr)
+    root, _v, go = _ts_repo(switch=False)      # 舊版本是單檔清單,換模式的同時刪掉一支該簽的檔
+    (root / "scripts/hooks/post-commit").unlink()
+    r = go("approve", "--per-file", "--note", "換")
+    sig = root / f"{_TS_SIG}scripts/hooks/post-commit.json"
+    check("S23 換模式那一次順手刪檔:留墓碑並印出來", "scripts/hooks/post-commit" in r.stdout and sig.is_file(), r.stdout + r.stderr)
+    sig.unlink()
+    r = go("verify")
+    check("S23 舊版本是單檔清單,也比得出少了簽章", r.returncode == 1 and "scripts/hooks/post-commit" in r.stdout, r.stdout)
+
+
+def t_tsplit_switch_interrupted_or_refused():
+    """[S24] 換模式做到一半中斷(只有一半簽章、清單還是版本 1):驗簽擋,再核可一次就補齊。消費專案下換模式:擋下,一個檔都不動。"""
+    root, _v, go = _ts_repo(switch=False)
+    old = (root / "governance/anchor-baseline.json").read_bytes()
+    go("approve", "--per-file", "--note", "換")
+    for rel in ("scripts/test_lumos.py", "scripts/hooks/pre-push"):
+        (root / f"{_TS_SIG}{rel}.json").unlink()
+    (root / "governance/anchor-baseline.json").write_bytes(old)
+    check("S24 做到一半:驗簽擋", go("verify").returncode == 1, go("verify").stdout)
+    check("S24 再核可一次補齊", go("approve", "--note", "補").returncode == 0 and go("verify").returncode == 0, go("verify").stdout)
+    root, vault = _mk_git_vault()
+    _ts_put(root, "scripts/hooks/pre-commit", "x\n")
+    before = _ts_git(root, "status", "--porcelain", "-uall").stdout
+    r = run_inproc("anchor", "approve", "--per-file", "--note", "x", "--repo", str(root), vault=vault, cwd=root)
+    check("S24 消費專案:擋下、一個檔都不動", r.returncode == 2 and _ts_git(root, "status", "--porcelain", "-uall").stdout == before, r.stdout + r.stderr)
+
+
+def t_tsplit_prepush_unsaved_signature():
+    """[S11] 簽章改了沒提交、或新簽章還沒 git add:推送掛鉤擋下並印提交指令(不然線上才紅)。翻紅釘:改回只看 diff → 沒追蹤的那種漏掉。"""
+    _need_src("scripts/hooks/pre-push")
+    root, base, head = _ppc_repo()
+    try:
+        _ts_put(root, _TS_SIG + "scripts/a.py.json", "{}\n")
+        _ts_git(root, "add", "governance")
+        _ts_git(root, "commit", "-qm", "簽章")
+        head = _ts_git(root, "rev-parse", "HEAD").stdout.strip()
+        stdin = f"refs/heads/main {head} refs/heads/main {base}\n"
+        rc, _l, out = _ppc_run(root, stdin)
+        check("S11 前置:簽章都提交了就不擋", rc == 0, out[-800:])
+        for label, rel in (("改了沒提交", "scripts/a.py.json"), ("還沒追蹤", "scripts/b.py.json")):
+            _ts_put(root, _TS_SIG + rel, '{"x": 1}\n')
+            rc, _l, out = _ppc_run(root, stdin)
+            check(f"S11 {label}:擋下,提交指令含 governance/anchors", rc == 1 and "git add governance/anchor-baseline.json governance/anchors" in out, out[-800:])
+            _ts_git(root, "checkout", "-q", "--", "governance")
+            _ts_git(root, "clean", "-qfd", "--", "governance")
+        import shutil as _sh
+        real, box = _sh.which("git"), Path(tempfile.mkdtemp(prefix="gctl-tsgit-"))
+        _ts_put(box, "git", f'#!/bin/sh\ncase "$*" in *"status --porcelain --untracked-files=all -- governance"*) echo "壞了" >&2; exit 128;; esac\nexec "{real}" "$@"\n')
+        (box / "git").chmod(0o755)
+        path = f"{box}:{_os_mod.environ['PATH']}"
+        rc, _l, out = _ppc_run(root, stdin, PATH=path)
+        text = (Path(GRAPHCTL).resolve().parent / "hooks" / "pre-push").read_text(encoding="utf-8")
+        check("S11 簽章狀態只問 git 一次(失敗後再問一次,原因可能已經不見)", text.count('status --porcelain --untracked-files=all -- $_BASELINE') == 1, "")
+        check("S11 git 查不出有沒有提交:擋下並講查不出來(帶 git 的原話),不當成乾淨", rc == 1 and "查不出簽名檔" in out and "壞了" in out and "改過了但沒提交" not in out, out[-800:])
+        a = text.index('_BASELINE_DIRTY=""\n')      # 同一道閘只記一筆:把那一段抽出來、兩支記帳函式換成印字
+        part = text[text.index('_BASELINE="governance/anchor-baseline.json"\n'):text.index("# ══ 閘的順序", a)]
+        fake = 'pp_record_block() { echo "記擋下 $1"; }\npp_record_gate() { echo "記 $1 $3"; }\n'
+        r = subprocess.run(["/bin/bash", "-c", f'REPO_ROOT="{root}"\n{fake}{part}'], capture_output=True, text=True, env={**_os_mod.environ, "PATH": path})
+        check("S11 查不出來時只記擋下,不再記一筆通過", [x for x in r.stdout.splitlines() if x.startswith("記")] == ["記擋下 anchor-baseline"], r.stdout + r.stderr)
+        _ts_put(box, "git", f'#!/bin/sh\ncase "$*" in *"status --porcelain"*) echo "warning: 只是警告" >&2;; esac\nexec "{real}" "$@"\n')
+        rc, _l, out = _ppc_run(root, stdin, PATH=path)
+        check("S11 git 成功但印了警告:不當成有改動", rc == 0, out[-800:])
+        _sh.rmtree(root / "skills" / "lumos-project-notes")      # 消費專案:剛好自己有 governance/anchors,指令照舊講單檔清單
+        _ts_put(root, "governance/anchor-baseline.json", '{"x": 1}\n')
+        _ts_put(root, _TS_SIG + "scripts/c.py.json", "{}\n")
+        rc, _l, out = _ppc_run(root, stdin)
+        check("S11 消費專案:提交指令只提清單檔", rc == 1 and "git add governance/anchor-baseline.json &&" in out, out[-800:])
+    finally:
+        _ppc_cleanup(root)
+
+
+def t_tsplit_readers_follow():
+    """[S12] 讀簽章名單的其他地方都認得一檔一份:小改動閘的裁判檔、簿記檔、純文件、各層防護狀態。"""
+    import os as _os
+    m = _load_lumos_inproc()
+    root, _vault, go = _ts_repo()
+    got = m._sc_judge(root, [(_TS_A, "M", 1, 1, "")])
+    check("S12 小改動閘:改到有簽章的分檔算動到裁判", any(_TS_A in x for x in got), str(got))
+    sig = f"{_TS_SIG}{_TS_A}.json"
+    check("S12 簽章檔算簿記,不算程式改動", sig.startswith(m._BOOKKEEPING_DIRS), "")
+    _ts_put(root, sig, "{}\n")
+    _ts_git(root, "commit", "-qam", "只動簽章")
+    r = m._test_suite_for_range(root, "HEAD~1..HEAD")
+    check("S12 只推簽章檔:不算純文件推送,要全套", r["suite"] == "full" and _TS_SIG in r["reason"], str(r))
+    row = lambda: next(x for x in m.enforcement_status(root, Path(_os.environ["HOME"])) if x["layer"] == "anchor-baseline")   # noqa: E731
+    check("S12 防護狀態:簽章壞了 → degraded", row()["status"] == "degraded", str(row()))
+    go("approve", "--note", "修")
+    check("S12 防護狀態:修好 → active", row()["status"] == "active", str(row()))
+    root, _vault, _go = _ts_repo(switch=False)
+    for text in ("[]\n", '{"anchors": [1]}\n'):
+        _ts_put(root, "governance/anchor-baseline.json", text)
+        try:
+            got = m._anchor_registered(root)
+        except ValueError as e:
+            got = str(e)
+        check(f"S12 單檔清單的內容不是清單的樣子 {text.strip()}:講得出是哪個檔", "anchor-baseline.json" in str(got), str(got))
+
+
+_TS_MINI = ('import sys\n\n\ndef mkvault():\n    return 1\n\n\n# ═══ 甲 ═══\ndef t_a():\n    x = 1\n    k = 0\n    z = 0\n    y = 1\n\n\n'
+            '@deco\ndef t_b():\n    pass\n\n\nfor _k in "ab":\n    R[_k] = 1\n\n\n# ═══ 執行器 ═══\ndef _load_suite_parts(d, ns):\n    pass\n\n\ndef main():\n    return 0\n\n\n'
+            '# ═══ 乙 ═══\ndef t_c():\n    v = 1\n\n\ndef t_d():\n    pass\n\n\n# >>> 載入測試分檔\n_load_suite_parts(1, globals())\n# <<< 載入測試分檔\n\n\n'
+            'if __name__ == "__main__":\n    sys.exit(main())\n')
+
+
+def _ts_mini_repo():
+    """只有一支小總檔與界線表的 repo → (根目錄, 跑切檔程式的函式)。"""
+    import json as _json
+    _need_src("scripts/suite_split.py")
+    root = Path(tempfile.mkdtemp(prefix="gctl-tsmini-"))
+    _ts_git(root, "init", "-q", "-b", "main")
+    _ts_put(root, "scripts/test_lumos.py", _TS_MINI)
+    _ts_put(root, "governance/suite-split-plan.json", _json.dumps(
+        {"entry": [["", "t_a"], ["_k", "t_c"]], "parts": [["test_001_a.py", "t_a"], ["test_002_c.py", "t_c"]]}))
+    _ts_put(root, "governance/anchor-baseline.json", '{"a": 1}\n')
+    _ts_git(root, "add", "-A")
+    _ts_git(root, "commit", "-qm", "拆之前")
+
+    def tool(*a):
+        r = subprocess.run([sys.executable, str(Path(GRAPHCTL).resolve().parent / "suite_split.py"), "--root", str(root), *a], capture_output=True, text=True)
+        return r.returncode, r.stdout + r.stderr
+    return root, tool
+
+
+def _ts_sub(root, rel, a, b):
+    p = Path(root) / rel
+    s = p.read_text(encoding="utf-8")
+    if s.count(a) != 1:
+        raise AssertionError(f"{rel} 裡 {a!r} 有 {s.count(a)} 處")
+    p.write_text(s.replace(a, b), encoding="utf-8")
+
+
+def t_tsplit_split_and_verify():
+    """[S13] 切檔程式:切完每個頂層單位的原文與語法樹、測試名單與先後都相同;改一個字元、少一支、換先後,驗證都要回 1 並列名。
+    裝飾器跟著它的函式、沒有名字的迴圈跟著前一個單位、執行器夾在測試中間也留在入口。界線表對不上時擋下、不寫檔。
+    翻紅釘:驗證改成只比名單 → 改斷言那條紅。"""
+    sp = _ts_split_mod()
+    root, tool = _ts_mini_repo()
+    rc, out = tool("split")
+    a, c, entry = (root / f for f in (_TS_A, "scripts/lumos_tests/test_002_c.py", "scripts/test_lumos.py"))
+    body = a.read_text(encoding="utf-8")
+    check("S13 切得開、驗得過", rc == 0 and tool("verify", "--before", "HEAD")[0] == 0, out + tool("verify", "--before", "HEAD")[1])
+    check("S13 裝飾器與沒有名字的迴圈跟著走", "@deco\ndef t_b" in body and "R[_k] = 1" in body, body)
+    check("S13 執行器、載入行、共用輔助函式留在入口,入口沒有測試",
+          all(x in entry.read_text(encoding="utf-8") for x in ("def main", "def mkvault", "# >>> 載入測試分檔")) and "def t_" not in entry.read_text(encoding="utf-8"), "")
+    moved = "".join(sp.strip_header(p.read_text(encoding="utf-8")) for p in (a, c))
+    check("S13 逐位元組:分檔與入口的每一行加起來就是原本那份", sorted((moved + entry.read_text(encoding="utf-8")).split("\n")) == sorted(_TS_MINI.split("\n")), "")
+    for label, name, do in (("改一個字元", "t_a", lambda: _ts_sub(root, _TS_A, "y = 1", "y = 2")),
+                            ("少一支測試", "t_d", lambda: _ts_sub(root, "scripts/lumos_tests/test_002_c.py", "\n\ndef t_d():\n    pass\n", "")),
+                            ("多一支測試", "t_zz", lambda: c.write_text(c.read_text(encoding="utf-8") + "\n\ndef t_zz():\n    pass\n", encoding="utf-8")),
+                            ("只動註解", "t_c", lambda: _ts_sub(root, "scripts/lumos_tests/test_002_c.py", "# ═══ 乙 ═══", "# ═══ 丙 ═══"))):
+        keep = {p: p.read_bytes() for p in (a, c)}
+        do()
+        rc, out = tool("verify", "--before", "HEAD")
+        check(f"S13 ★改壞★ {label}:回 1 並列出 {name}", rc == 1 and name in out, out)
+        for p, raw in keep.items():
+            p.write_bytes(raw)
+    keep = a.read_bytes(), c.read_bytes()
+    a.write_bytes(keep[1])
+    c.write_bytes(keep[0])
+    check("S13 ★改壞★ 換了先後:回 1", tool("verify", "--before", "HEAD")[0] == 1, "")
+    for label, plan in (("名字找不到", '{"entry": [["", "t_a"]], "parts": [["test_001_a.py", "t_nope"]]}'),
+                        ("測試落在入口要留的範圍", '{"entry": [["", "t_c"]], "parts": [["test_001_a.py", "t_c"]]}'),
+                        ("檔名排序跟先後不合", '{"entry": [["", "t_a"], ["_k", "t_c"]], "parts": [["test_002_a.py", "t_a"], ["test_001_c.py", "t_c"]]}')):
+        root, tool = _ts_mini_repo()
+        _ts_put(root, "governance/suite-split-plan.json", plan)
+        rc, out = tool("split")
+        check(f"S13 界線表{label}:擋下、不寫檔", rc == 2 and not (root / "scripts/lumos_tests").exists() and (root / "scripts/test_lumos.py").read_text(encoding="utf-8") == _TS_MINI, out)
+
+
+def _ts_old_branch(main_edit=None):
+    """拆檔前分出去的分支:改 t_a、刪 t_b、加 t_new、改共用輔助函式 mkvault 與執行器 main;主線拆檔(再做 main_edit)→ 接主線撞在總檔的現場。"""
+    root, tool = _ts_mini_repo()
+    _ts_git(root, "checkout", "-q", "-b", "old")
+    for x, y in (("y = 1", "y = 2"), ("@deco\ndef t_b():\n    pass\n\n\n", ""), ("return 1\n", "return 7\n"), ("return 0\n", "return 5\n"),
+                 ("def t_d():\n    pass\n", "def t_d():\n    pass\n\n\ndef t_new():\n    pass\n")):
+        _ts_sub(root, "scripts/test_lumos.py", x, y)
+    _ts_put(root, "governance/anchor-baseline.json", '{"a": 2}\n')
+    _ts_git(root, "commit", "-qam", "分支的修改")
+    _ts_git(root, "checkout", "-q", "main")
+    if tool("split")[0] != 0:
+        raise AssertionError("切檔失敗")
+    _ts_put(root, "governance/anchor-baseline.json", '{"a": 3}\n')
+    if main_edit:
+        main_edit(root)
+    _ts_git(root, "add", "-A")
+    _ts_git(root, "commit", "-qm", "主線拆檔")
+    _ts_git(root, "checkout", "-q", "old")
+    if _ts_git(root, "merge", "main", ok=False).returncode == 0:
+        raise AssertionError("這個現場應該要撞")
+    return root, tool
+
+
+def t_tsplit_carry_old_branch():
+    """[S14] 拆檔前分出去的分支接主線:分支的改、加、刪、入口輔助函式與執行器的修改都搬到對的檔,主線的修改也在。
+    ①主線另改別支 ②兩邊改同一支相隔幾行的兩處 → 自動合得起來、列名給人看 ③兩邊改同一行、同時別檔乾淨、新測試收進新檔 → 留衝突、回 1,
+    而且 git merge --abort 之後工作目錄乾淨。預期值照計劃的預期值表 S14。
+    翻紅釘:寫出的檔不登記進 git → ③放棄合併失敗而紅;入口不當歸屬目標 → mkvault 那條紅。"""
+    c = "scripts/lumos_tests/test_002_c.py"
+    root, tool = _ts_old_branch(lambda r: _ts_sub(r, c, "v = 1", "v = 9"))
+    rc, out = tool("carry")
+    a, cc, entry = ((root / f).read_text(encoding="utf-8") for f in (_TS_A, c, "scripts/test_lumos.py"))
+    check("S14 ①搬成功:分支版的 t_a、沒有 t_b、有 t_new、主線版的 t_c",
+          rc == 0 and "y = 2" in a and "t_b" not in a and "def t_new" in cc and "v = 9" in cc, out + a + cc)
+    book = (Path(GRAPHCTL).resolve().parents[1] / "skills/lumos-project-notes/commands/04-自檢與健康.md").read_text(encoding="utf-8")
+    check("S14 ①提示與手冊的提交指令都帶上核可寫的治理帳", all("git add governance docs/.ledger" in x for x in (out, book)), out)
+    check("S14 ①分支改的共用輔助函式與執行器在入口裡", "return 7" in entry and "return 5" in entry and "<<<<<<<" not in entry, entry)
+    check("S14 ①沒有沒解的衝突,清單檔取主線那版", not _ts_git(root, "ls-files", "-u").stdout and '"a": 3' in (root / "governance/anchor-baseline.json").read_text(encoding="utf-8"), out)
+    root, tool = _ts_old_branch(lambda r: _ts_sub(r, _TS_A, "x = 1", "x = 9"))
+    rc, out = tool("carry")
+    a = (root / _TS_A).read_text(encoding="utf-8")
+    check("S14 ②兩邊改同一支的不同行:兩處都在、列出那支", rc == 0 and "x = 9" in a and "y = 2" in a and "t_a" in out, out + a)
+    root, tool = _ts_old_branch(lambda r: _ts_sub(r, _TS_A, "y = 1", "y = 8"))
+    rc, out = tool("carry", "--new-file", "fresh")
+    r = _ts_git(root, "merge", "--abort", ok=False)      # 中間不能先跑 git status:它會順手刷新索引,把問題蓋掉
+    check("S14 ③搬完立刻放棄合併:離開碼 0、工作目錄乾淨", r.returncode == 0 and not _ts_git(root, "status", "--porcelain").stdout, r.stderr)
+    _ts_git(root, "merge", "main", ok=False)
+    rc, out = tool("carry", "--new-file", "fresh")
+    st = _ts_git(root, "status", "--porcelain").stdout
+    check("S14 ③同一行:留衝突標記、回 1、git status 看得到沒解", rc == 1 and "<<<<<<<" in (root / _TS_A).read_text(encoding="utf-8") and _TS_A in _ts_git(root, "ls-files", "-u").stdout, out + st)
+    check("S14 ③分支新加的測試收進新的主題分檔", "def t_new" in (root / "scripts/lumos_tests/test_fresh.py").read_text(encoding="utf-8"), st)
+    r = _ts_git(root, "merge", "--abort", ok=False)
+    check("S14 ③放棄合併:離開碼 0、工作目錄乾淨、新檔不在", r.returncode == 0 and not _ts_git(root, "status", "--porcelain").stdout
+          and not (root / "scripts/lumos_tests").exists(), r.stderr + _ts_git(root, "status", "--porcelain").stdout)
+    rc, out = tool("carry")
+    check("S14 不在合併途中:擋下並講要先 merge", rc == 2 and "git merge" in out, out)
+
+
+def t_tsplit_carry_check_and_rerun():
+    """[S25] 解衝突時選錯邊:carry --check 回 1 並列出只有分支改過的那支。接過之後再跑一次 carry:拒絕、所有檔不變。
+    翻紅釘:--check 只比名單 → 整檔選主線版照樣過而紅。"""
+    entry = "scripts/test_lumos.py"
+    root, tool = _ts_old_branch(lambda r: _ts_sub(r, _TS_A, "y = 1", "y = 8"))
+    tool("carry")
+    snap = lambda: {p: p.read_bytes() for p in (root / "scripts").rglob("*.py")}   # noqa: E731
+    before = snap()
+    rc, out = tool("carry")
+    check("S25 接過之後再跑 carry:拒絕、檔都沒變", rc == 2 and snap() == before, out)
+    whole = (root / entry).read_bytes()
+    (root / entry).write_bytes(whole + b"\n<<<<<<< x\n")      # 已經 git add 過,只是檔裡還留著標記:重跑會蓋掉人解到一半的內容
+    before = snap()
+    rc, out = tool("carry")
+    check("S25 git add 過、還留著標記時再跑 carry:拒絕、檔都沒變", rc == 2 and snap() == before, out)
+    (root / entry).write_bytes(whole)
+    _ts_sub(root, _TS_A, "<<<<<<< 這條分支\n", "")
+    text = (root / _TS_A).read_text(encoding="utf-8")
+    good = text[:text.index("=======\n")] + text[text.index(">>>>>>> 主線\n") + len(">>>>>>> 主線\n"):]
+    (root / _TS_A).write_text(good, encoding="utf-8")
+    rc, out = tool("carry", "--check")
+    check("S25 衝突選了分支版:過", rc == 0, out)
+    _ts_sub(root, entry, "return 7", "return 1")
+    rc, out = tool("carry", "--check")
+    check("S25 弄丟分支改過的共用輔助函式:回 1 並列名", rc == 1 and "mkvault" in out, out)
+    _ts_sub(root, entry, "    return 1\n", "    return 7\n")
+    (root / "scripts/lumos_tests/test_002_c.py").write_text(
+        _ts_git(root, "show", "MERGE_HEAD:scripts/lumos_tests/test_002_c.py").stdout, encoding="utf-8")
+    rc, out = tool("carry", "--check")
+    check("S25 整檔選主線版、弄丟分支加的測試:回 1 並列名", rc == 1 and "t_new" in out, out)
+
+
+def _ts_no_change(root, tool, *a):
+    """跑一次 carry → (離開碼, 輸出, 工作目錄與暫存區有沒有跟跑之前一樣)。"""
+    snap = lambda: ({p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file() and ".git/" not in p.as_posix()},   # noqa: E731
+                    _ts_git(root, "ls-files", "-s").stdout)
+    before = snap()
+    rc, out = tool(*a)
+    return rc, out, snap() == before
+
+
+def t_tsplit_carry_writes_checked():
+    """[S14] 搬之前擋得下來的都擋,而且一個檔都不動:①會落在入口的新測試 ②同名的類別或輔助函式兩邊各加一份 ③中途寫不進去。
+    另外:主線的分檔沒有開頭說明時,那個檔照原樣合,不會多出一份。翻紅釘:檔頭不分有沒有標記 → 內容重複而紅;先寫一半再登記 → ③紅。"""
+    entry, c = "scripts/test_lumos.py", "scripts/lumos_tests/test_002_c.py"
+
+    def branch_adds(text, main_edit=None):
+        root, tool = _ts_old_branch(main_edit)
+        _ts_git(root, "merge", "--abort")
+        _ts_put(root, entry, (root / entry).read_text(encoding="utf-8").replace("# ═══ 執行器 ═══\n", text + "# ═══ 執行器 ═══\n", 1))
+        _ts_git(root, "commit", "-qam", "再加")
+        _ts_git(root, "merge", "main", ok=False)
+        return root, tool
+    # 沒有開頭說明的分檔
+    root, tool = _ts_old_branch(lambda r: _ts_put(r, c, _ts_split_mod().strip_header((r / c).read_text(encoding="utf-8"))))
+    rc, out = tool("carry")
+    text = (root / c).read_text(encoding="utf-8")
+    check("S14 主線的分檔沒有開頭說明:內容只有一份", rc == 0 and text.count("def t_c(") == 1 and text.count("def t_new(") == 1, out + text)
+    # ① 分支把新測試加在入口要留的那段裡;別檔另外撞到時也一樣要擋
+    for what, main_edit, rc_ok in (("別檔都乾淨", None, 0), ("別檔另外撞到", lambda r: _ts_sub(r, _TS_A, "y = 1", "y = 8"), 1),
+                                   ("入口自己撞到", lambda r: _ts_sub(r, entry, "return 1\n", "return 3\n"), 1)):
+        root, tool = _ts_old_branch(main_edit)
+        _ts_git(root, "merge", "--abort")
+        _ts_put(root, entry, (root / entry).read_text(encoding="utf-8").replace("def main():\n    return 5\n", "def main():\n    return 5\n\n\ndef t_stray():\n    pass\n", 1))
+        _ts_git(root, "commit", "-qam", "加在執行器後面")
+        _ts_git(root, "merge", "main", ok=False)
+        rc, out, same = _ts_no_change(root, tool, "carry")
+        check(f"S14 新測試會落在入口({what}):擋下、指名、叫人加 --new-file,一個檔都不動", rc != 0 and "t_stray" in out and "--new-file" in out and same, out)
+        rc, out = tool("carry", "--new-file", "mine")
+        check(f"S14 照提示加 --new-file 就搬得過去({what})", rc == rc_ok and "def t_stray" in (root / "scripts/lumos_tests/test_mine.py").read_text(encoding="utf-8"), out)
+    side = _ts_split_mod()._branch_side("a\n=======\nb\n<<<<<<< 這條分支\nc\n||||||| 共同起點\nd\n=======\ne\n>>>>>>> 主線\nf\n")
+    check("S14 衝突標記之間只留分支那側,平常的一行等號照留", side == "a\n=======\nb\nc\nf\n", side)
+    got = _ts_split_mod()._entry_strays({entry: "x = 1\n"}, {entry: '<<<<<<< 這條分支\ns = """\n=======\n"""\n=======\ns = 3\n>>>>>>> 主線\n'})
+    check("S14 分支那側也讀不懂:交給人解完之後的 --check,不整個停下", got == [], str(got))
+    root, tool = _ts_old_branch()      # 入口的輔助函式裡有一段字串長得像測試:不是測試,不擋
+    _ts_git(root, "merge", "--abort")
+    _ts_put(root, entry, (root / entry).read_text(encoding="utf-8").replace("    return 7\n", '    s = """\ndef t_fixture():\n"""\n    return 7\n', 1))
+    _ts_git(root, "commit", "-qam", "字串")
+    _ts_git(root, "merge", "main", ok=False)
+    rc, out = tool("carry")
+    check("S14 字串裡的假測試不算落在入口", rc == 0 and "def t_fixture" in (root / entry).read_text(encoding="utf-8"), out)
+    # ② 兩邊各加一份同名的(分在不同檔,逐檔合都是乾淨的)
+    for kind in ("class Zz:\n    pass\n\n\n", "def _zz():\n    return 1\n\n\n"):
+        root, tool = branch_adds(kind, lambda r, k=kind: _ts_put(r, c, (r / c).read_text(encoding="utf-8") + "\n\n" + k))
+        rc, out, same = _ts_no_change(root, tool, "carry", "--new-file", "dup")
+        check(f"S14 同名的 {kind.split(':')[0]} 兩邊各一份:擋下、不動檔", rc != 0 and "zz" in out.lower() and same, out)
+    # ③ 寫到一半失敗:資料夾裡有一個同名的資料夾擋著
+    root, tool = _ts_old_branch()
+    (root / _TS_A).unlink(missing_ok=True)
+    (root / _TS_A / "x").mkdir(parents=True)
+    rc, out, same = _ts_no_change(root, tool, "carry")
+    check("S14 寫不進去:離開碼 2,已經寫的還原、暫存區沒變", rc == 2 and same, out)
+    # ④ 都登記好了、只差刷新時被中斷:工作目錄跟暫存區要是同一版,放棄合併退得回去
+    root, _tool = _ts_old_branch()
+    sp = _ts_split_mod()
+    real = sp._git
+
+    def stop(r, *a, **k):
+        if "--refresh" in a:
+            raise KeyboardInterrupt
+        return real(r, *a, **k)
+    import contextlib
+    import io
+    import unittest.mock as _mock
+    said = io.StringIO()
+    with _mock.patch.object(sp, "_git", stop), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(said):
+        try:
+            sp.cmd_carry(root, None)
+        except KeyboardInterrupt:
+            pass
+    check("S14 登記完、刷新前被中斷:講明要先 git status 再放棄合併(這時直接放棄會被 git 拒絕)", "git status" in said.getvalue()
+          and _ts_git(root, "merge", "--abort", ok=False).returncode != 0, said.getvalue())
+    left = _ts_git(root, "status", "--porcelain").stdout
+    r = _ts_git(root, "merge", "--abort", ok=False)
+    check("S14 照它講的做:工作目錄跟暫存區是同一版,放棄合併退得回去", not [x for x in left.splitlines() if x[1] != " "] and r.returncode == 0, left + r.stderr)
+
+
+def t_tsplit_carry_leftover_markers():
+    """[S25] 衝突標記落在三引號字串裡時語法照樣讀得懂:--check 要自己找標記,不能當成解完。標籤不限這支工具印的那種。
+    翻紅釘:拿掉找標記那條 → 紅。"""
+    root, tool = _ts_old_branch(lambda r: _ts_sub(r, _TS_A, "x = 1", "x = 9"))
+    check("S25 前置:搬得成", tool("carry")[0] == 0, "")
+    p = root / _TS_A
+    good = p.read_text(encoding="utf-8")
+    for mark in ("<<<<<<< 這條分支", ">>>>>>> 主線", "<<<<<<< ours", ">>>>>>> theirs", "||||||| 共同起點"):
+        p.write_text(good.replace("    y = 2\n", f'    y = 2\n    s = """\n{mark}\n"""\n'), encoding="utf-8")
+        rc, out = tool("carry", "--check")
+        check(f"S25 字串裡留著 {mark}:回 1 並指名檔", rc == 1 and "test_001_a.py" in out and "衝突標記" in out, out)
+    p.write_text(good, encoding="utf-8")
+    check("S25 對照:拿掉就過", tool("carry", "--check")[0] == 0, tool("carry", "--check")[1])
+    import shutil as _sh
+    box = Path(tempfile.mkdtemp(prefix="gctl-tsbox-"))
+    _sh.copy(Path(GRAPHCTL).resolve().parent / "suite_split.py", box / "suite_split.py")
+    (box / "lumos").write_text("<<<<<<< HEAD\nx = 1\n", encoding="utf-8")      # 主程式自己也撞到、還沒解
+    r = subprocess.run([sys.executable, str(box / "suite_split.py"), "--root", str(root), "carry", "--check"], capture_output=True, text=True)
+    check("S25 主程式還沒解完衝突:回 2 並指名主程式,不噴錯誤堆疊", r.returncode == 2 and "scripts/lumos" in r.stderr and "Traceback" not in r.stderr, r.stdout + r.stderr)
+
+
+def t_tsplit_big_file_in_pieces():
+    """[S13] 大檔分段解析:一次解析的行數有上限(耗時隨長度平方成長),接回來仍跟原文一樣。切點落在三引號字串裡時往後延。
+    翻紅釘:改成整份一次解析 → 行數上限那條紅。"""
+    sp = _ts_split_mod()
+    text = "".join(f"def f{i}():\n    return {i}\n\n\n" for i in range(1500)) + 's = """\n' + "def g():\n" * 2500 + '"""\n' + "def t_end():\n    pass\n"
+    sizes, real = [], sp.ast.parse
+
+    def spy(src, *a, **k):
+        sizes.append(src.count("\n"))
+        return real(src, *a, **k)
+    from unittest import mock as _mock
+    with _mock.patch.object(sp.ast, "parse", spy):
+        us = sp.units(text[:text.index('s = """')])
+    check("S13 6,000 行分成三段以上解析,每段不超過 2,100 行", len(sizes) >= 3 and max(sizes) <= 2100, str(sizes))
+    check("S13 分段讀得到每一支", [u.keys[0] for u in us if u.keys] == [f"f{i}" for i in range(1500)], str(len(us)))
+    n = len(sizes)
+    with _mock.patch.object(sp.ast, "parse", spy):
+        sp.units(text[:text.index('s = """')])
+    check("S13 同一份內容不解析第二次(接舊分支時整套會用到好幾次)", len(sizes) == n, str(len(sizes)))
+    us = sp.units(text)
+    check("S13 切點落在長字串裡:接得回原文,後面的測試還在", "".join(u.text for u in us) == text and us[-1].keys == ["t_end"], str(us[-1].keys))
+
+
+def t_tsplit_bundle_compiles():
+    """[S6] 分檔塞回入口之後的單檔包要編譯得過:逐檔載入時合法、塞到檔中間就不合法的寫法(檔頭的 BOM、from __future__)只有這樣看得到。
+    翻紅釘:拿掉真 repo 那條編譯 → 分檔加一行 from __future__ 照樣綠,消費專案的測試檔卻壞掉。"""
+    m = _load_lumos_inproc()
+
+    def broken(root):
+        try:
+            compile(m._suite_bundle(root), "bundle", "exec", dont_inherit=True)
+            return ""
+        except SyntaxError as e:
+            return str(e)
+    for label, raw, bad in (("一般分檔", b"def t_x():\n    pass\n", False), ("檔頭有 BOM", b"\xef\xbb\xbfdef t_x():\n    pass\n", True),
+                            ("有 from __future__", b"from __future__ import annotations\n\n\ndef t_x():\n    pass\n", True)):
+        root, _tool = _ts_mini_repo()
+        (root / "scripts/lumos_tests").mkdir()
+        (root / _TS_A).write_bytes(raw)
+        check(f"S6 {label}:{'編譯不過' if bad else '編譯得過'}", bool(broken(root)) is bad, broken(root))
+    if any(_SUITE_DIR.glob("test_*.py")):      # 沒有分檔時單檔包就是正在跑的這個檔,已經編譯過
+        check("S6 這個 repo 的單檔包編譯得過", not broken(Path(GRAPHCTL).resolve().parents[1]), broken(Path(GRAPHCTL).resolve().parents[1]))
+
+
+def t_tsplit_replay_reads_names():
+    """[S20] 重演腳本判「名字在哪個分檔」用語法樹:字串裡長得像函式定義的行不算。git 失敗要停下講原因,不能印出一排 0。
+    翻紅釘:改回逐行比對 → 第一條紅。"""
+    _need_src("governance/eval/merge_replay.py")
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_merge_replay_t", Path(GRAPHCTL).resolve().parents[1] / "governance/eval/merge_replay.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    root, _tool = _ts_mini_repo()
+    _ts_put(root, _TS_A, 's = """\ndef t_b():\n"""\n')
+    _ts_put(root, _TS_B, "def t_b():\n    pass\n")
+    _ts_git(root, "add", "-A")
+    _ts_git(root, "commit", "-qm", "分檔")
+    mod.ROOT = root
+    got = mod.owners("HEAD")
+    check("S20 拆過之後入口自己的名字算入口的", got.get("main") == "scripts/test_lumos.py" and got.get("mkvault") == "scripts/test_lumos.py", str(got))
+    check("S20 字串裡的假定義不算,名字歸真的那個分檔", got.get("t_b") == _TS_B, str(got))
+    r = subprocess.run([sys.executable, str(Path(GRAPHCTL).resolve().parents[1] / "governance/eval/merge_replay.py"), "--tip", "沒有這個版本"], capture_output=True, text=True)
+    check("S20 git 失敗:離開碼非 0、不印數字", r.returncode != 0 and "還會撞" not in r.stdout and "沒有這個版本" in r.stderr, r.stdout + r.stderr[-400:])
+
+
+def t_tsplit_growth_reminders():
+    """[S15] 編號分檔多了測試、分檔超過 5,000 行:核可時提醒。硬上限:分檔不得超過 8,000 行;有分檔時入口不得有測試。
+    跟主線的分岔點比,所以先提交再核可也提醒得到。翻紅釘:改成跟頂端比 → 已提交那條紅。"""
+    import re as _re
+    root, _v, go = _ts_repo()
+    _ts_git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _ts_git(root, "checkout", "-q", "-b", "feat")
+    a = root / _TS_A
+    a.write_text(a.read_text(encoding="utf-8") + "\n\ndef t_a3():\n    pass\n", encoding="utf-8")
+    _ts_git(root, "commit", "-qam", "先提交")
+    r = go("approve", "--note", "x")
+    check("S15 編號分檔多一支(先提交了也算):提醒開主題分檔", "t_a3" in r.stdout and "test_<主題>.py" in r.stdout, r.stdout)
+    _ts_put(root, "scripts/lumos_tests/test_big.py", "def t_big():\n    pass\n" + "#\n" * 5000)
+    r = go("approve", "--note", "x")
+    check("S15 新的主題分檔不提醒搬,但超過 5,000 行提醒拆", "超過 5000 行" in r.stdout and "test_big.py 多了" not in r.stdout, r.stdout)
+    parts = sorted(_SUITE_DIR.glob("test_*.py"))
+    big = [f"{p.name}({n} 行)" for p in parts if (n := p.read_bytes().count(b"\n")) > 8000]
+    check("S15 沒有分檔超過 8,000 行", not big, "、".join(big))
+    if parts:
+        stray = _re.findall(r"(?m)^def (t_\w+)", Path(__file__).resolve().read_text(encoding="utf-8"))
+        check("S15 有分檔時入口不放測試", not stray, "、".join(stray[:5]))
+
+
+def t_tsplit_keys_suite_part_changed():
+    """[S16] 推送只改到一個分檔:挑得到改到的那支測試,也挑得到讀整套原文的守衛。
+    翻紅釘:分檔的檔名不算測試總檔 → 守衛那條紅。"""
+    m = _load_lumos_inproc()
+    root, _v, _go = _ts_repo()
+    _ts_sub(root, _TS_B, "2 == 2", "2 == 3")
+    _ts_git(root, "commit", "-qam", "改 b")
+    keys = m._affected_keys_for(root, "HEAD~1..HEAD", m._test_suite_for_range(root, "HEAD~1..HEAD"))[0]
+    check("S16 關鍵字有改到的測試與那個分檔的檔名", {"t_only_in_b", "test_002_b"} <= set(keys), str(keys))
+    _box, go = _ts_box({"test_002_b.py": "def t_only_in_b():\n    pass\n\n\ndef t_zz_reader():\n    src = _suite_text()\n    check('x', src, '')\n\n\n"
+                                         "def t_zz_other():\n    pass\n"})
+    r = go("--suite", "keys", "--keys", ",".join(keys), "--list")
+    got = [x for x in r.stdout.splitlines() if x.startswith("t_")]
+    check("S16 挑到改到的測試與讀整套原文的守衛,不相干的不挑", got == ["t_only_in_b", "t_zz_reader"], r.stdout + r.stderr)
+
+
+def _ts_entry_path_conditions(vault):
+    """圖譜裡帶著測試總檔路徑的回頭條件(測試會搬家,只寫測試名就好)→ 筆記清單。"""
+    return sorted({p.relative_to(vault).as_posix() for p in Path(vault).rglob("*.md")
+                   if "[when-test:scripts/test_lumos.py::" in p.read_text(encoding="utf-8", errors="replace")
+                   or "[retire:when-test:scripts/test_lumos.py::" in p.read_text(encoding="utf-8", errors="replace")})
+
+
+def t_tsplit_no_entry_path_conditions():
+    """[S17] 圖譜的回頭條件不准寫「測試總檔路徑加測試名」:測試搬到分檔後,那個條件只看那一支檔,會誤判成測試不見了。"""
+    _need_src("docs/lumos-toolchain-knowledge")
+    bad = _ts_entry_path_conditions(Path(GRAPHCTL).resolve().parents[1] / "docs" / "lumos-toolchain-knowledge")
+    check("S17 沒有筆記的回頭條件帶著測試總檔路徑(只寫測試名)", not bad, "、".join(bad))
+    d = Path(tempfile.mkdtemp(prefix="gctl-tscond-"))
+    _ts_put(d, "Issues/x.md", "REVISIT:[when-test:scripts/test_lumos.py::t_x][by:2027-01-01] 看\n")
+    check("S17 ★改壞★ 抓得到並指名那篇", _ts_entry_path_conditions(d) == ["Issues/x.md"], "")
+
+
+def _ts_undefined_names(ns, mod_name):
+    """命名空間裡所有函式用到、卻沒有人定義的全域名稱 → {名稱: 用到它的函式}。"""
+    import builtins
+    import dis
+    import types
+    known, used, put = set(ns) | set(dir(builtins)), {}, set()
+    todo = [(k, v.__code__) for k, v in ns.items() if isinstance(v, types.FunctionType) and v.__module__ == mod_name]
+    while todo:
+        k, c = todo.pop()
+        todo += [(k, x) for x in c.co_consts if isinstance(x, types.CodeType)]
+        if set(c.co_names) <= known:      # 先用便宜的篩掉:名稱全都認得就不用拆指令
+            continue
+        for i in dis.get_instructions(c):
+            if i.opname == "LOAD_GLOBAL" and i.argval not in known:
+                used.setdefault(i.argval, set()).add(k)
+            elif i.opname == "STORE_GLOBAL":
+                put.add(i.argval)
+    return {n: v for n, v in used.items() if n not in put}
+
+
+def t_tsplit_no_undefined_names():
+    """[S18] 名字分散在各分檔,逐檔看不出有沒有定義;對載入完的整套命名空間查一次。"""
+    bad = _ts_undefined_names(globals(), __name__)
+    check("S18 整套測試沒有用到沒定義的名稱", not bad, str({k: sorted(v)[:3] for k, v in bad.items()}))
+    ns = {"__name__": "zz"}
+    exec("def t_x():\n    return [_nope for _ in range(3)]\n\n\ndef t_y():\n    return len('a')\n", ns)
+    check("S18 ★改壞★ 沒定義的 _nope 抓得到,內建函式不誤報", _ts_undefined_names(ns, "zz") == {"_nope": {"t_x"}}, str(_ts_undefined_names(ns, "zz")))
+
+
+def _ts_module_names(text):
+    """最外層會賦值的變數名(語法樹判,字串裡的行不算):含型別註記、累加、if/try/with 裡面的;不含迴圈變數、推導式與函式類別裡面的。"""
+    import ast as _ast
+    out, todo = set(), [_ast.parse(text)]
+    while todo:
+        n = todo.pop()
+        if isinstance(n, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef, _ast.Lambda, _ast.ListComp, _ast.SetComp, _ast.DictComp, _ast.GeneratorExp)):
+            continue
+        if isinstance(n, _ast.Name) and isinstance(n.ctx, _ast.Store):
+            out.add(n.id)
+        todo += [*n.body, *n.orelse] if isinstance(n, (_ast.For, _ast.AsyncFor)) else _ast.iter_child_nodes(n)
+    return out
+
+
+def _ts_names_twice(texts):
+    """{檔名: 原文} → 在兩個檔各賦值一次的變數。"""
+    seen, bad = {}, []
+    for f, text in texts.items():
+        for n in _ts_module_names(text):
+            if seen.setdefault(n, f) != f:
+                bad.append(f"{n}:{seen[n]} 與 {f}")
+    return sorted(bad)
+
+
+def t_tsplit_module_names_once():
+    """變數跨檔重複賦值就紅(範圍 1):後面的檔會安靜蓋掉前面的。同一個檔裡重複、最外層迴圈的變數、匯入同一個模組不算。
+    翻紅釘:改回逐行看文字 → 字串裡的行誤報、型別註記與縮排賦值漏掉,兩邊都紅。"""
+    for label, a, b, want in (("普通賦值", "X = 1\n", "X = 2\n", 1), ("型別註記", "X: int = 1\n", "X = 2\n", 1), ("縮排在 if 裡", "if 1:\n    X = 1\n", "X = 2\n", 1),
+                              ("拆開賦值與累加", "X, Y = 1, 2\n", "Y += 1\n", 1), ("迴圈裡面的賦值", "for i in ():\n    X = 1\n", "X = 2\n", 1),
+                              ("字串裡的行", 'S = """\nX = 1\n"""\n', "X = 2\n", 0), ("迴圈變數", "for X in ():\n    pass\n", "X = 2\n", 0),
+                              ("推導式", "A = [X for X in ()]\n", "X = 2\n", 0), ("函式裡面", "def f():\n    X = 1\n", "X = 2\n", 0),
+                              ("匯入同一個模組", "import os\n", "import os\n", 0), ("同一檔重複", "X = 1\nX = 2\n", "Y = 1\n", 0)):
+        got = _ts_names_twice({"a": a, "b": b})
+        check(f"範圍 1 {label}:{'抓到' if want else '不誤報'}", len(got) == want, str(got))
+    parts = sorted(_SUITE_DIR.glob("test_*.py"))
+    bad = _ts_names_twice({p.name: p.read_bytes().decode("utf-8") for p in [*parts, Path(__file__).resolve()]}) if parts else []      # 沒拆時只有一個檔,不會跨檔
+    check("沒有變數在兩個檔各賦值一次", not bad, "、".join(bad[:10]))
+
+
+def t_tsplit_docs():
+    """[S21] 手冊找得到:新測試放哪、一檔一份簽章怎麼用、拆檔前的舊分支怎麼接、掃品質要帶分檔資料夾。"""
+    _need_src("skills/lumos-project-notes/commands/03-寫回圖譜.md")
+    root = Path(GRAPHCTL).resolve().parents[1] / "skills" / "lumos-project-notes" / "commands"
+    w, h = ((root / f).read_text(encoding="utf-8") for f in ("03-寫回圖譜.md", "04-自檢與健康.md"))
+    for what, text, needles in (("新測試放哪", w, ("scripts/lumos_tests/test_<主題>.py", "資料夾還不在")),
+                                ("掃品質帶分檔", w, ("test-quality scan scripts/test_lumos.py scripts/lumos_tests",)),
+                                ("一檔一份簽章", h, ("governance/anchors/", "anchor approve")),
+                                ("舊分支怎麼接", h, ("suite_split.py carry", "carry --check", "git merge --abort"))):
+        check(f"S21 手冊寫了{what}", all(n in text for n in needles), str([n for n in needles if n not in text]))
+
+
+# >>> 載入測試分檔
+_load_suite_parts(_SUITE_DIR, globals())
+# <<< 載入測試分檔
 
 
 if __name__ == "__main__":

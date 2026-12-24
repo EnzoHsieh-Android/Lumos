@@ -477,7 +477,11 @@ if [[ "$av_rc" -ne 0 ]]; then
     echo "  1. 不是故意改的 → 把那個檔還原再推:"
     echo "       git checkout -- <檔案>"
     echo "  2. 是故意改的 → 簽名登記新版本再推:"
-    echo "       lumos anchor approve --note \"為什麼改\""
+    if [[ -d "$REPO_ROOT/governance/anchors" && -d "$REPO_ROOT/skills/lumos-project-notes" ]]; then   # 一檔一份簽章(只有 lumos 自己的 repo):全域的 lumos 可能是舊版,用它重簽會改壞指路檔
+      echo "       python3.14 scripts/lumos anchor approve --note \"為什麼改\""
+    else
+      echo "       lumos anchor approve --note \"為什麼改\""
+    fi
     echo "  3. 真的要先推 → git push --no-verify(CI 之後會發現少了簽名紀錄)"
     echo ""
   } >&2
@@ -489,8 +493,24 @@ fi
 # ★簽名檔要跟著推★(2026-09-06 實際被 CI 咬到):上面那道拿的是「工作目錄現在的樣子」,
 # 所以你剛簽完名它就是綠的;但 CI 拿的是「已經推上去的內容」。簽名檔沒 commit 就推,
 # 這邊全綠、CI 必紅——而且錯誤訊息會叫你再簽一次名,再簽也沒用,因為問題是沒提交。
+# 一檔一份簽章時(governance/anchors/),新簽章還沒 git add 也算沒提交,所以用 status 看,不是 diff。
 _BASELINE="governance/anchor-baseline.json"
-if [[ -f "$REPO_ROOT/$_BASELINE" ]] && ! git -C "$REPO_ROOT" diff --quiet -- "$_BASELINE" 2>/dev/null; then
+[[ ! -d "$REPO_ROOT/governance/anchors" || ! -d "$REPO_ROOT/skills/lumos-project-notes" ]] || _BASELINE="governance/anchor-baseline.json governance/anchors"
+_BASELINE_RC=0
+_BASELINE_DIRTY=""
+if [[ -f "$REPO_ROOT/governance/anchor-baseline.json" ]]; then
+  # 只收標準輸出來判:git 成功時也可能在錯誤輸出印警告,混進來會把乾淨的當成有改動。錯誤輸出照常印在終端
+  # shellcheck disable=SC2086
+  _BASELINE_DIRTY="$(git -C "$REPO_ROOT" status --porcelain --untracked-files=all -- $_BASELINE)" || _BASELINE_RC=$?
+fi
+if [[ "$_BASELINE_RC" -ne 0 ]]; then
+  {
+    echo ""
+    echo "擋下:查不出簽名檔有沒有提交(git status 失敗,離開碼 $_BASELINE_RC),不能當成乾淨。git 講的原因印在上面。"
+    echo ""
+  } >&2
+  pp_record_block anchor-baseline "" "查不出簽名檔有沒有提交,git status 失敗" "git status -- $_BASELINE"
+elif [[ -n "$_BASELINE_DIRTY" ]]; then
   {
     echo ""
     echo "擋下:簽名檔改過了但沒提交,這樣推上去 CI 一定紅。"
@@ -502,7 +522,7 @@ if [[ -f "$REPO_ROOT/$_BASELINE" ]] && ! git -C "$REPO_ROOT" diff --quiet -- "$_
     echo ""
   } >&2
   pp_record_block anchor-baseline "" "簽名檔改過了但沒提交" "git add $_BASELINE && git commit -m \"gov: 錨點簽名\""
-elif [[ -f "$REPO_ROOT/$_BASELINE" ]]; then
+elif [[ -f "$REPO_ROOT/governance/anchor-baseline.json" ]]; then
   pp_record_gate anchor-baseline "" passed "簽名檔跟提交的一樣"
 else
   pp_record_gate anchor-baseline "" skipped "沒有簽名檔"

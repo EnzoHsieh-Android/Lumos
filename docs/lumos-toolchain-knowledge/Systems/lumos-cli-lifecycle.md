@@ -63,6 +63,7 @@ summary: |-
   WHY:Swift 純套件的探測照 C#、Android 的接法包成「第一次叫才掃、之後沿用」的函式再傳給產生說明的函式,雖然目前只有一個呼叫點 [出處:2026-12-18 代碼審架構對齊席] [因:同一段初始化的三種探測用同一種接法,接手的人不用在兩套之間猜] [不選:直接把根目錄傳進去在裡面掃——行為一樣,但跟鄰居形狀不同] [test:t_swift_init_run_cmd_package_vs_xcode] [[Projects/iOS跑過才算跑過_計劃]]
   WHY:初始化替 Android 多模組專案把模組資料夾列在設定骨架一個不生效的鍵裡、指令留佔位字,不直接寫成生效的模組指令表;Gradle 專案放在子資料夾而且往下正好一個時把平台根指過去(骨架改用多平台寫法),兩個以上不挑 [出處:[[Projects/初始化列出模組與多模組設定寫法_計劃]]] [因:工具不知道每個模組的 Gradle 路徑與任務名(模組可以在設定檔改位置、任務名隨風味不同),寫成生效的等於每個模組都拿一條跑不起來的指令;單平台寫法沒有地方寫平台根;挑錯平台根的後果是測試指令在錯的資料夾跑] [不選:工具推模組路徑與任務名(被否決過,會猜錯);找到多個時挑第一個] [代價:單語言專案也可能拿到多平台寫法,會碰到 [[Issues/多平台寫法下兩處仍讀最上層測試設定]];骨架要人逐列搬] [test:t_init_android_module_skeleton]
   WHY:初始化給 iOS 專案的測試指令改用 {LUMOS} xcodebuild-test,只剩方案與目的地要填 [出處:[[Projects/iOS測試照名字自動對到完整名稱_計劃]] 範圍 4] [因:舊的骨架要人填測試模組與類別,填完也只跑得到那一個類別] [test:t_swift_init_run_cmd_package_vs_xcode]
+  WHY:消費專案只裝一個單檔的 scripts/test_lumos.py(來源的入口加全部分檔合成),預覽、比新舊、複製都拿合成後的位元組,寫任何檔之前先組好 [出處:[[Projects/拆測試總檔_計劃]] 範圍 3] [因:來源拆成一百多個分檔,消費專案不改測試總檔,多裝一百多個檔沒有好處而且移除清單要跟著改] [不選:把分檔整個資料夾裝過去] [test:t_tsplit_vendor_bundle]
 decisions:
   - content: 機器層 vs 專案層二分:install/uninstall/bootstrap 動機器共用項(~/.local/bin 全域 lumos、~/.claude skills+hooks);init/update/deinit 只動本 repo
     id: d1
