@@ -149368,21 +149368,21 @@ def _kt_line_sub(prefix, old, new):
 # [[Projects/Android資安靜態檢查補齊第二批_計劃]] S4 的判準:〈統計〉每個手寫的數(照真型錄現行寫法寫死在這裡,不從型錄或被測函式算),
 # 各改成另一個數,型錄自檢都要抓到。(行首, 那行裡的「名稱 數」);名稱前的分隔(: 或 、)一起寫死,免得 B 對到 A+B
 _KT_STATS_LINES = (
-    ("- 總列數:", ("總列數:541",)),
-    ("- 各主題:", ("API 51", "FLOW 32", "STATE 28", "CO 44", "UI 112", "ARCH 91", "DATA 100", "TEST 44", "PERF 39")),
-    ("- 各級(列的級含該字母", ("A 242", "B 234", "C 68", "D 59")),
-    ("- 各級(以第一個字母計", ("A 242", "B 204", "C 52", "D 43")),
+    ("- 總列數:", ("總列數:544",)),
+    ("- 各主題:", ("API 51", "FLOW 32", "STATE 28", "CO 44", "UI 112", "ARCH 94", "DATA 100", "TEST 44", "PERF 39")),
+    ("- 各級(列的級含該字母", ("A 242", "B 234", "C 68", "D 62")),
+    ("- 各級(以第一個字母計", ("A 242", "B 204", "C 52", "D 46")),
     ("- 級的組合:", (":A 207", "、A+B 28", "、A+B+C 2", "、A+C 3", "、A+C+D 1", "、A+D 1", "、B 185", "、B+C 9", "、B+C+D 1",
-                    "、B+D 9", "、C 48", "、C+D 4", "、D 43")),
-    ("- 情境:", ("形狀類 434", "語意類 107")),
+                    "、B+D 9", "、C 48", "、C+D 4", "、D 46")),
+    ("- 情境:", ("形狀類 434", "語意類 110")),
     ("- 待查證:", ("待查證:0 列", "規則代號待查 0 列", "來源待核對 0 列")),
     ("- 規則包條數:", ("規則包條數:227", "error 49", "warning 118", "info 12", "hint 48", "其中 27 條")),
     ("- 被會擋的規則守到的列數", (":131",)),
     ("- 出處不全的列:", ("列:15", "人裁的列:4")),
-    ("- 逐列查證", ("\u3015):540 列",)),
+    ("- 逐列查證", ("\u3015):543 列",)),
     # [情境決策點窮舉與壞寫法要叫得出 S8] 新兩節的數
     ("- API 決策點:", ("公開名稱 434", "D-n 62", "撞名 4", "決策不問主表列 18", "決策不問代碼審 95", "無決策 266")),
-    ("- 叫不出的壞寫法:", ("壞寫法:111 個", "規則 5", "範本 0", "代碼審 104", "不是寫法 2")),
+    ("- 叫不出的壞寫法:", ("壞寫法:113 個", "規則 5", "範本 0", "代碼審 106", "不是寫法 2")),
 )
 
 
@@ -159706,11 +159706,13 @@ _CSPACK_LEVELS = {"cs-empty-catch": "rules", "cs-async-void": "rules-unwired", "
                   "cs-auth-tvp-literal-signing-key": "rules-unwired", "cs-auth-signature-validator-returns-token": "rules-unwired",
                   "cs-auth-minimal-endpoint-without-authorization": "rules-unwired",
                   "cs-auth-useauthorization-without-prior-useauthentication": "rules-unwired", "cs-auth-open-redirect-nonliteral": "rules-unwired",
+                  "cs-auth-unsigned-token-accepted": "rules-unwired",
                   "cs-metriccollector-null-scope": "rules-unwired"}   # 末列:[[Projects/CSharp_OpenTelemetry指標條款_計劃]] 範圍 4,停放級(SGC-4)
-# 已知誤報樣本(review-fp- 開頭)與命中它們的停放級規則:地基 1 支加資安 5 支(計劃〈實測〉八),加指標規則 1 支(指標條款計劃範圍 4)
+# 已知誤報樣本(review-fp- 開頭)與命中它們的停放級規則:地基 1 支加資安 6 支(計劃〈實測〉八的 5 支,加 [[Projects/資安檢查補三個缺口_計劃]] 1 支),加指標規則 1 支(指標條款計劃範圍 4)
 _CSPACK_FP_FILES = ["cs-auth-addauthorization-without-fallbackpolicy/review-fp-BuilderSetFallback.cs",
                     "cs-auth-minimal-endpoint-without-authorization/review-fp-GroupAuthorized.cs",
                     "cs-auth-open-redirect-nonliteral/review-fp-CheckedWithIsLocalUrl.cs", "cs-auth-tvp-literal-signing-key/review-fp-ConfigKeyName.cs",
+                    "cs-auth-unsigned-token-accepted/review-fp-OwnMiddleware.cs",
                     "cs-auth-useauthorization-without-prior-useauthentication/review-fp-MinimalHostAutoAdds.cs",
                     "cs-metriccollector-null-scope/review-fp-WrappedNew.cs", "cs-task-result/review-fp-ActionResult.cs"]
 # 計劃範圍 3、S22(代碼審 r1 c1 改):規則層 ignores 只用檔名、不用目錄名——ast-grep 拿整條絕對路徑比 glob,**/bin/** 會被祖先目錄命中。
@@ -159830,7 +159832,7 @@ def t_csharp_rulepack_samples():
     m = _ktpack()
     pack = _cspack_repo() / _CSPACK_REL
     got = {r["id"]: r["dir"] for r in m.alert_load_rules(pack)}
-    check("S1 規則分級照計劃分級表(接閘只有 cs-empty-catch、通用三條、指標規則一條與資安 11 條停放)", got == _CSPACK_LEVELS, str(got))
+    check("S1 規則分級照計劃分級表(接閘只有 cs-empty-catch、通用三條、指標規則一條與資安 12 條停放)", got == _CSPACK_LEVELS, str(got))
     for rid in _CSPACK_LEVELS:
         for kind in ("bad", "good"):
             fs = sorted((pack / "samples" / kind / rid).glob("*.cs"))
@@ -159849,8 +159851,8 @@ def t_csharp_rulepack_samples():
         print("  (本機沒有 ast-grep,只跑了不靠 ast-grep 的那半;CI 裝了 0.51.1 會跑全部)")
         return
     rc, o = _cspack_cli(_cspack_repo(), sg)
-    check("S1 真規則包共用自檢 rc0、印通過與 16 條規則(接閘 1、覆核 0、停放 15)", rc == 0 and "通過" in o and "16 條規則" in o
-          and "接閘 1" in o and "覆核 0" in o and "停放 15" in o, f"rc={rc} {o[-600:]}")
+    check("S1 真規則包共用自檢 rc0、印通過與 17 條規則(接閘 1、覆核 0、停放 16)", rc == 0 and "通過" in o and "17 條規則" in o
+          and "接閘 1" in o and "覆核 0" in o and "停放 16" in o, f"rc={rc} {o[-600:]}")
     hits = m.alert_scan(sg, pack, "sgconfig.yml", pack / "samples" / "bad" / "cs-empty-catch" / "EmptyCatch.cs")
     check("S1 接閘設定掃 EmptyCatch.cs 恰好 3 筆 cs-empty-catch(第 13、23、32 行)",
           hits is not None and [(h[0], h[2]) for h in hits] == [("cs-empty-catch", 13), ("cs-empty-catch", 23), ("cs-empty-catch", 32)], str(hits))
@@ -159913,7 +159915,7 @@ def t_csharp_rulepack_good_cross_rule():
     for shape in ("_log.Error(e)", "catch (OperationCanceledException) { }", ") when (", "EventArgs", "override async void", "ActionResult<"):
         check(f"S2 好例含易誤報形狀 {shape}", shape in text, "")
     fp = [f for f in sorted(good.rglob("*.cs")) if f.name.startswith(m.REVIEW_FP_PREFIX)]
-    check("S2 已知誤報樣本是地基 1 支、資安 5 支、指標規則 1 支(_CSPACK_FP_FILES)", [f"{f.parent.name}/{f.name}" for f in fp] == _CSPACK_FP_FILES, str(fp))
+    check("S2 已知誤報樣本是地基 1 支、資安 6 支、指標規則 1 支(_CSPACK_FP_FILES)", [f"{f.parent.name}/{f.name}" for f in fp] == _CSPACK_FP_FILES, str(fp))
     sg = _ktpack_sg()
     if not sg:
         print("  (本機沒有 ast-grep,只跑了不靠 ast-grep 的那半;CI 裝了 0.51.1 會跑全部)")
@@ -159927,7 +159929,7 @@ def t_csharp_rulepack_good_cross_rule():
         check(f"S2 {f.parent.name}/{f.name}:接閘與覆核 0 命中、停放級命中而且只有 {f.parent.name}",
               fph["sgconfig.yml"] == [] and fph["sgconfig-review.yml"] == [] and bool(fph["sgconfig-unwired.yml"])
               and {h[0] for h in fph["sgconfig-unwired.yml"]} == {f.parent.name}, str(fph))
-    check("S2 七支已知誤報樣本涵蓋七條停放級規則", len({f.parent.name for f in fp}) == 7, str(sorted({f.parent.name for f in fp})))
+    check("S2 八支已知誤報樣本涵蓋八條停放級規則", len({f.parent.name for f in fp}) == 8, str(sorted({f.parent.name for f in fp})))
     bad_catch = "class X { void M() { try { F(); } catch { } } }\n"
     roots = [_cspack_copy() for _ in range(3)]
     try:
@@ -160109,7 +160111,7 @@ def t_csharp_rulepack_messages_cite_catalog():
     check("S11 真規則包的訊息與 id 全過", probs == [], str(probs[:5]))
     codes = sorted(m.alert_rule_code(r, "SGC-") for r in rules)
     want_codes = sorted(["SGC-1", "SGC-2", "SGC-3", "SGC-4", "SGC-5", *_CSSEC_CODES.values()])
-    check("S11 地基四條的型錄代號是 SGC-1、2、3、5,指標規則 SGC-4,加資安 11 條的 SGC-6、7、8、10 到 15、17、18(不重複)", codes == want_codes, str(codes))
+    check("S11 地基四條的型錄代號是 SGC-1、2、3、5,指標規則 SGC-4,加資安 12 條的 SGC-6、7、8、10 到 15、17、18、26(不重複)", codes == want_codes, str(codes))
     fake = [
         {"id": "cs-a", "dir": "rules", "file": "cs-a.yml", "severity": "warning", "message": "沒有代號;改成 await"},
         {"id": "cs-b", "dir": "rules", "file": "cs-b.yml", "severity": "warning", "message": "[API-3]別的型錄的代號;改成 await"},
@@ -160923,13 +160925,14 @@ _CSSEC_CODES = {
     "cs-auth-cors-any-origin-with-credentials": "SGC-10", "cs-auth-addauthorization-without-fallbackpolicy": "SGC-11",
     "cs-auth-http-endpoint-literal": "SGC-12", "cs-auth-tvp-literal-signing-key": "SGC-13",
     "cs-auth-signature-validator-returns-token": "SGC-14", "cs-auth-minimal-endpoint-without-authorization": "SGC-15",
-    "cs-auth-useauthorization-without-prior-useauthentication": "SGC-17", "cs-auth-open-redirect-nonliteral": "SGC-18"}
-_CSSEC_LIST_RULE = "cs-auth-addauthorization-without-fallbackpolicy"   # 清單型:嚴重度 info,其餘 10 條 warning(計劃範圍 2)
+    "cs-auth-useauthorization-without-prior-useauthentication": "SGC-17", "cs-auth-open-redirect-nonliteral": "SGC-18",
+    "cs-auth-unsigned-token-accepted": "SGC-26"}   # 末條:[[Projects/資安檢查補三個缺口_計劃]] 範圍 3
+_CSSEC_LIST_RULE = "cs-auth-addauthorization-without-fallbackpolicy"   # 清單型:嚴重度 info,其餘 11 條 warning(計劃範圍 2)
 # ★保留代號常數★(計劃範圍 9;S5 與 S22 共用):編過號但沒入包的代號,不准出現在規則訊息、〈告警型錄〉表列、〈資安涵蓋〉節;
 # 型錄〈告警型錄〉節首段「這幾個代號保留、不拿去編別的規則」那一句列的代號(範圍寫法展開後)要跟這裡是同一個集合。
 # 第二批入包或撤掉一條規則時改這裡,同時改節首段那一句(計劃附錄 G 的步驟);不含 SGC-4(第 5 層的指標規則,已入包)。
 _CSSEC_RESERVED = ("SGC-9", "SGC-16", "SGC-19", "SGC-20", "SGC-21", "SGC-22", "SGC-23", "SGC-24", "SGC-25")
-# 計劃預期值表 S2、S3:停放設定掃壞例,每條規則命中自己壞例的檔與行號(合計 33 處)
+# 計劃預期值表 S2、S3:停放設定掃壞例,每條規則命中自己壞例的檔與行號(合計 33 處),加 SGC-26 的 7 處
 _CSSEC_BAD_HITS = {
     "cs-auth-read-token-no-validation": {"ReadTokenNoValidation.cs": [10, 15]},
     "cs-auth-config-flag-false": {"ConfigFlagFalse.cs": [11, 12, 17]},
@@ -160941,17 +160944,19 @@ _CSSEC_BAD_HITS = {
     "cs-auth-signature-validator-returns-token": {"SignatureValidatorReturnsToken.cs": [13, 19]},
     "cs-auth-minimal-endpoint-without-authorization": {"Program.cs": [3, 4, 13]},
     "cs-auth-useauthorization-without-prior-useauthentication": {"Program.cs": [4], "Startup.cs": [10]},
-    "cs-auth-open-redirect-nonliteral": {"OpenRedirect.cs": [10, 15, 18]}}
-# 計劃預期值表 S2:五支已知誤報樣本(review-fp- 開頭)被所屬那條停放級規則命中的行號(合計 8 處)
+    "cs-auth-open-redirect-nonliteral": {"OpenRedirect.cs": [10, 15, 18]},
+    "cs-auth-unsigned-token-accepted": {"DecryptionKeyStillUnsigned.cs": [9], "SamlAndJwtSameFile.cs": [11], "SamlAndJwtOptionsSameFile.cs": [12, 14], "SignatureValidatorNull.cs": [9], "UnsignedTokenAccepted.cs": [14, 19]}}
+# 計劃預期值表 S2:五支已知誤報樣本(review-fp- 開頭)被所屬那條停放級規則命中的行號(合計 8 處),加 SGC-26 的 1 處
 _CSSEC_FP_HITS = {
     "cs-auth-addauthorization-without-fallbackpolicy": ("review-fp-BuilderSetFallback.cs", [13, 18]),
     "cs-auth-tvp-literal-signing-key": ("review-fp-ConfigKeyName.cs", [14]),
     "cs-auth-minimal-endpoint-without-authorization": ("review-fp-GroupAuthorized.cs", [8, 9]),
     "cs-auth-useauthorization-without-prior-useauthentication": ("review-fp-MinimalHostAutoAdds.cs", [8]),
-    "cs-auth-open-redirect-nonliteral": ("review-fp-CheckedWithIsLocalUrl.cs", [17, 22])}
-_CSSEC_PLAIN_GOOD = 13     # 不是 review-fp- 開頭的資安好例支數(計劃預期值表 S2)
-# 三級設定掃整個 samples/ 的處數(計劃〈實測〉十一、十二的 52 處,加指標規則的壞例 4 處與已知誤報樣本 1 處)
-_CSSEC_SAMPLE_TOTALS = {"sgconfig.yml": 3, "sgconfig-review.yml": 0, "sgconfig-unwired.yml": 57}
+    "cs-auth-open-redirect-nonliteral": ("review-fp-CheckedWithIsLocalUrl.cs", [17, 22]),
+    "cs-auth-unsigned-token-accepted": ("review-fp-OwnMiddleware.cs", [13])}
+_CSSEC_PLAIN_GOOD = 16     # 不是 review-fp- 開頭的資安好例支數(計劃預期值表 S2 的 13 支,加 SGC-26 的 3 支)
+# 三級設定掃整個 samples/ 的處數(計劃〈實測〉十一、十二的 52 處,加指標規則的壞例 4 處與已知誤報樣本 1 處、SGC-26 的壞例 7 處與已知誤報樣本 1 處)
+_CSSEC_SAMPLE_TOTALS = {"sgconfig.yml": 3, "sgconfig-review.yml": 0, "sgconfig-unwired.yml": 65}
 _CSSEC_CFGS = ("sgconfig.yml", "sgconfig-review.yml", "sgconfig-unwired.yml")
 _CSSEC_MIN_RULE = ('id: {rid}\nlanguage: csharp\nseverity: {sev}\nmessage: "[SGC-1]測試用的假規則;改成別的寫法"\n'
                    "rule:\n  pattern: ZzNoSuchCall.Qq()\n")
@@ -161035,7 +161040,7 @@ def _cssec_hit_problems(m, sg, pack):
 
 
 def t_csharp_rulepack_security_not_wired():
-    """[S1] 接閘設定與覆核設定掃 11 條資安規則的壞例與好例都是 0 命中(它們全在停放級,照範本只宣告 sgconfig.yml 的專案不會載到)。
+    """[S1] 接閘設定與覆核設定掃 12 條資安規則的壞例與好例都是 0 命中(它們全在停放級,照範本只宣告 sgconfig.yml 的專案不會載到)。
     對照:同一批壞例用停放設定掃有命中(證明前兩個 0 不是掃描空轉)。預期值:計劃預期值表 S1。
     翻紅釘:把一條資安規則搬進 rules/ → 接閘設定掃它的壞例不再是 0。"""
     print("t_csharp_rulepack_security_not_wired")
@@ -161043,12 +161048,12 @@ def t_csharp_rulepack_security_not_wired():
     m = _ktpack()
     pack = _cspack_repo() / _CSPACK_REL
     dirs = [pack / "samples" / kind / rid for rid in _CSSEC_CODES for kind in ("bad", "good")]
-    check("S1 前置:11 條資安規則的壞例與好例目錄都在(22 個)", len(dirs) == 22 and all(d.is_dir() for d in dirs),
+    check("S1 前置:12 條資安規則的壞例與好例目錄都在(24 個)", len(dirs) == 24 and all(d.is_dir() for d in dirs),
           str([str(d.relative_to(pack)) for d in dirs if not d.is_dir()][:4]))
     sg = _cssec_need_sg()
     for cfg in ("sgconfig.yml", "sgconfig-review.yml"):
         got = {str(d.relative_to(pack)): _cssec_scan(m, sg, pack, cfg, d) for d in dirs}
-        check(f"S1 {cfg} 掃 22 個資安樣本目錄都是 0 命中", all(v == [] for v in got.values()), str({k: v for k, v in got.items() if v != []})[:400])
+        check(f"S1 {cfg} 掃 24 個資安樣本目錄都是 0 命中", all(v == [] for v in got.values()), str({k: v for k, v in got.items() if v != []})[:400])
     bad_unwired = {rid: _cssec_scan(m, sg, pack, "sgconfig-unwired.yml", pack / "samples" / "bad" / rid) for rid in _CSSEC_CODES}
     check("★對照★ 停放設定掃同一批壞例每條都有命中(前面的 0 不是掃描空轉)", all(v for v in bad_unwired.values()),
           str({k: v for k, v in bad_unwired.items() if not v})[:300])
@@ -161065,9 +161070,9 @@ def t_csharp_rulepack_security_not_wired():
 
 
 def t_csharp_rulepack_security_rules():
-    """[S2] 停放設定掃資安壞例:11 條各自命中自己的壞例,檔名、處數、行號等於計劃預期值表(合計 33 處,沒有被別條命中);
-    13 支不是 review-fp- 開頭的資安好例三級設定都 0 命中(含 FrameworkRejectsAnyOrigin.cs:AllowAnyOrigin 配 AllowCredentials 框架自己會擋,不抓);
-    五支 review-fp- 好例各自只被所屬那條停放級規則命中(行號照表,合計 8 處);三級設定掃整個 samples/ 是接閘 3、覆核 0、停放 57 處(資安與地基 52 處,加指標規則 5 處)。
+    """[S2] 停放設定掃資安壞例:12 條各自命中自己的壞例,檔名、處數、行號等於計劃預期值表(合計 40 處,沒有被別條命中);
+    16 支不是 review-fp- 開頭的資安好例三級設定都 0 命中(含 FrameworkRejectsAnyOrigin.cs:AllowAnyOrigin 配 AllowCredentials 框架自己會擋,不抓);
+    六支 review-fp- 好例各自只被所屬那條停放級規則命中(行號照表,合計 9 處);三級設定掃整個 samples/ 是接閘 3、覆核 0、停放 65 處(資安與地基 60 處,加指標規則 5 處)。
     翻紅釘:SGC-8 的正規式拿掉 (?s)(不認換行)→ 第 22、31 行不中、點名那條;SGC-10 拿掉「只認最外層呼叫」那個結構條件 →
     共用自檢照樣通過(它只要求至少命中一處)、這裡的逐行比對會紅。"""
     print("t_csharp_rulepack_security_rules")
@@ -161077,7 +161082,7 @@ def t_csharp_rulepack_security_rules():
     plain = sorted(f for rid in _CSSEC_CODES for f in (pack / "samples" / "good" / rid).glob("*.cs") if not f.name.startswith(m.REVIEW_FP_PREFIX))
     fps = sorted(f.name for rid in _CSSEC_CODES for f in (pack / "samples" / "good" / rid).glob("*.cs") if f.name.startswith(m.REVIEW_FP_PREFIX))
     check(f"S2 前置:不是 review-fp- 開頭的資安好例有 {_CSSEC_PLAIN_GOOD} 支", len(plain) == _CSSEC_PLAIN_GOOD, str([f.name for f in plain]))
-    check("S2 前置:已知誤報樣本就是預期值表那五支", fps == sorted(n for n, _l in _CSSEC_FP_HITS.values()), str(fps))
+    check("S2 前置:已知誤報樣本就是預期值表那六支", fps == sorted(n for n, _l in _CSSEC_FP_HITS.values()), str(fps))
     cors_good = sorted(f.name for f in (pack / "samples" / "good" / "cs-auth-cors-any-origin-with-credentials").glob("*.cs"))
     check("S2 前置:SGC-10 的一般好例有 FrameworkRejectsAnyOrigin.cs 與 CorsNamedOrigins.cs", cors_good == ["CorsNamedOrigins.cs", "FrameworkRejectsAnyOrigin.cs"],
           str(cors_good))
@@ -161087,14 +161092,14 @@ def t_csharp_rulepack_security_rules():
           "AllowAnyOrigin()" in ftext and "AllowCredentials()" in ftext, ftext[:200])
     sg = _cssec_need_sg()
     probs = _cssec_hit_problems(m, sg, pack)
-    check("S2 停放設定掃資安壞例與已知誤報樣本:檔名、處數、行號逐一等於預期值表(壞例 33 處、誤報樣本 8 處)", probs == [], str(probs)[:600])
+    check("S2 停放設定掃資安壞例與已知誤報樣本:檔名、處數、行號逐一等於預期值表(壞例 40 處、誤報樣本 9 處)", probs == [], str(probs)[:600])
     for cfg in _CSSEC_CFGS:
         got = {f.name: _cssec_scan(m, sg, pack, cfg, f) for f in plain}
         check(f"S2 {cfg} 掃 {_CSSEC_PLAIN_GOOD} 支一般資安好例各 0 命中(含 FrameworkRejectsAnyOrigin.cs)",
               bool(got) and all(v == [] for v in got.values()), str({k: v for k, v in got.items() if v != []})[:400])
     scans = {cfg: _cssec_scan(m, sg, pack, cfg, pack / "samples") for cfg in _CSSEC_CFGS}
     totals = {cfg: None if g is None else len(g) for cfg, g in scans.items()}
-    check("S2 三級設定掃整個 samples/:接閘 3、覆核 0、停放 57 處", totals == _CSSEC_SAMPLE_TOTALS, str(totals))
+    check("S2 三級設定掃整個 samples/:接閘 3、覆核 0、停放 65 處", totals == _CSSEC_SAMPLE_TOTALS, str(totals))
     roots = [_cspack_copy() for _ in range(2)]
     try:
         ra, rb = (r / _CSPACK_REL for r in roots)
@@ -161203,7 +161208,7 @@ def _cssec_strip_auth(root):
 
 
 def t_csharp_rulepack_security_selfcheck():
-    """[S4] 加了第一批資安規則的規則包跑共用自檢(--fp-must-hit --require-ignores):結束碼 0、印「告警規則包自檢通過:16 條規則(接閘 1、覆核 0、停放 15)」;
+    """[S4] 加了第一批資安規則的規則包跑共用自檢(--fp-must-hit --require-ignores):結束碼 0、印「告警規則包自檢通過:17 條規則(接閘 1、覆核 0、停放 16)」;
     把複本的資安規則整批拿掉(加入前的樣子)再跑是「5 條規則、停放 4」,所以停放級多的正好是 11 條。六種改壞各以 1 結束並點名那條規則
     (訊息照計劃預期值表 S4 的 M1、M2、M6、M7、M9、M10 實跑原文)。
     翻紅釘:自檢不查型錄列 → M1 紅;不查 ignores → M2 紅;不查分號 → M6 紅;不查字數 → M7 紅;不查缺壞例 → M9 紅;好例跨規則不查 → M10 紅。"""
@@ -161211,8 +161216,8 @@ def t_csharp_rulepack_security_selfcheck():
     import shutil as _sh
     sg = _cssec_need_sg()
     code, out = _cspack_cli(_cspack_repo(), sg)
-    check("S4 真規則包共用自檢 rc0,最後一行是「告警規則包自檢通過:16 條規則(接閘 1、覆核 0、停放 15)」",
-          code == 0 and out.strip().splitlines()[-1:] == ["告警規則包自檢通過:16 條規則(接閘 1、覆核 0、停放 15)"], f"rc={code} {out[-500:]}")
+    check("S4 真規則包共用自檢 rc0,最後一行是「告警規則包自檢通過:17 條規則(接閘 1、覆核 0、停放 16)」",
+          code == 0 and out.strip().splitlines()[-1:] == ["告警規則包自檢通過:17 條規則(接閘 1、覆核 0、停放 16)"], f"rc={code} {out[-500:]}")
     roots = [_cspack_copy() for _ in range(7)]
     try:
         r0, r1, r2, r6, r7, r9, r10 = roots
@@ -161278,8 +161283,8 @@ def _cssec_reserved_problems(messages, catalog):
 
 
 def t_csharp_rulepack_security_levels():
-    """[S5] 列舉規則包:cs-auth- 規則恰好 11 條、全部在 rules-unwired/,rules/ 與 rules-review/ 沒有任何 cs-auth- 規則檔(.yml 與 .yaml 都算),
-    rules-review/.gitkeep 還在;清單型那一條嚴重度 info、其餘 10 條 warning;代號集合恰好是附錄 B 的 SGC-6、7、8、10、11、12、13、14、15、17、18;
+    """[S5] 列舉規則包:cs-auth- 規則恰好 12 條、全部在 rules-unwired/,rules/ 與 rules-review/ 沒有任何 cs-auth- 規則檔(.yml 與 .yaml 都算),
+    rules-review/.gitkeep 還在;清單型那一條嚴重度 info、其餘 11 條 warning;代號集合恰好是附錄 B 的 SGC-6、7、8、10、11、12、13、14、15、17、18 加 SGC-26;
     保留代號常數裡每一個都不出現在規則訊息、〈告警型錄〉表列、〈資安涵蓋〉節。預期值:計劃範圍 2 與附錄 B,不從規則檔反推。
     翻紅釘:一條規則搬進 rules/ → 分級那條紅;清單型改成 warning → 嚴重度那條紅;一條的代號連同型錄改成 SGC-9(三邊一致、共用自檢看不出來)→ 保留代號那條紅。
     ★升級一條規則時這支會紅,是預期的★:把「全部在 rules-unwired/」改成明列每條的級別(計劃附錄 G)。"""
@@ -161287,16 +161292,16 @@ def t_csharp_rulepack_security_levels():
     m = _ktpack()
     pack = _cspack_repo() / _CSPACK_REL
     rules = [r for r in m.alert_load_rules(pack) if r["id"].startswith(_CSSEC_PREFIX)]
-    check("S5 cs-auth- 規則恰好 11 條、id 就是附錄 B 那 11 個", sorted(r["id"] for r in rules) == sorted(_CSSEC_CODES), str(sorted(r["id"] for r in rules)))
-    check("S5 11 條全部在 rules-unwired/", bool(rules) and {r["dir"] for r in rules} == {"rules-unwired"}, str({r["id"]: r["dir"] for r in rules if r["dir"] != "rules-unwired"}))
+    check("S5 cs-auth- 規則恰好 12 條、id 就是附錄 B 那 11 個加 cs-auth-unsigned-token-accepted", sorted(r["id"] for r in rules) == sorted(_CSSEC_CODES), str(sorted(r["id"] for r in rules)))
+    check("S5 12 條全部在 rules-unwired/", bool(rules) and {r["dir"] for r in rules} == {"rules-unwired"}, str({r["id"]: r["dir"] for r in rules if r["dir"] != "rules-unwired"}))
     stray = sorted(str(f.relative_to(pack)) for lvl in ("rules", "rules-review") for f in (pack / lvl).rglob("*") if f.name.startswith(_CSSEC_PREFIX))
     check("S5 rules/ 與 rules-review/ 沒有任何 cs-auth- 開頭的檔", stray == [], str(stray))
     check("S5 rules-review/.gitkeep 還在", (pack / "rules-review" / ".gitkeep").is_file(), "")
     sev = {r["id"]: r["severity"] for r in rules}
-    check("S5 清單型那一條嚴重度是 info、其餘 10 條是 warning",
+    check("S5 清單型那一條嚴重度是 info、其餘 11 條是 warning",
           sev == {rid: ("info" if rid == _CSSEC_LIST_RULE else "warning") for rid in _CSSEC_CODES}, str(sev))
     codes = {r["id"]: m.alert_rule_code(r, "SGC-") for r in rules}
-    check("S5 每條規則訊息開頭的代號等於附錄 B(SGC-6、7、8、10、11、12、13、14、15、17、18)", codes == _CSSEC_CODES, str(codes))
+    check("S5 每條規則訊息開頭的代號等於附錄 B(SGC-6、7、8、10、11、12、13、14、15、17、18)加 SGC-26", codes == _CSSEC_CODES, str(codes))
     cat = (_cspack_repo() / _CSCAT_REL).read_text(encoding="utf-8")
     msgs = {r["id"]: r["message"] for r in m.alert_load_rules(pack)}
     check("S5 前置:型錄有〈資安涵蓋〉節(保留代號那條才比得到它)", m._section(cat, "資安涵蓋") is not None, "")
@@ -161327,8 +161332,8 @@ def _cssec_skill_rule_note_problems(skill, auth, wired, caps):
     units = _cssec_units(sec)
     if not any("真正會擋" in u and "分析器" in u for u in units):
         probs.append("〈資安自寫規則〉沒寫明真正會擋的是分析器")
-    if not any("關簽章驗證" in u and "沒有任何機檢" in u for u in units):
-        probs.append("〈資安自寫規則〉沒寫明關簽章驗證沒有任何機檢")
+    if not any("關簽章驗證" in u and "沒有會擋的機檢" in u for u in units):
+        probs.append("〈資安自寫規則〉沒寫明關簽章驗證沒有會擋的機檢")
     if auth and all(d == "rules-unwired" for d, _c in auth.values()) and not any("全部在停放級" in u and "不會載到" in u for u in units):
         probs.append("cs-auth- 規則全在 rules-unwired/,〈資安自寫規則〉卻沒寫明全部在停放級、照範本宣告時不會載到")
     nums = [("「N 條資安規則」", int(x)) for x in _re.findall(r"(\d+) 條(?:自寫的)?資安規則", skill)]
@@ -161353,10 +161358,10 @@ def _cssec_skill_rule_note_problems(skill, auth, wired, caps):
 
 def t_csharp_skill_security_rules_notes():
     """[S7] csharp-idioms 技能文件:每條 cs-auth- 規則的「`規則 id`(型錄代號 SGC-n)」標註整份恰好一次;〈資安自寫規則〉寫明真正會擋的是分析器、
-    關簽章驗證沒有任何機檢、(全部在停放級時)全部停放不會載到;「N 條資安規則」「這 N 條」的數字等於 cs-auth- 規則檔數;〈回合結束檢查〉寫明
+    關簽章驗證沒有會擋的機檢、(全部在停放級時)全部停放不會載到;「N 條資安規則」「這 N 條」的數字等於 cs-auth- 規則檔數;〈回合結束檢查〉寫明
     超過大小上限的檔先被擋(數字等於程式預設的 60000 行、5000000 位元組)、產生碼檔名也一樣;「接閘級目前只有」那一句列的 id 等於 rules/ 底下實際的規則檔。
     預期值:規則檔清單、scripts/lumos 的 _LINT_NEW_DEFAULTS、計劃預期值表 S7 的四種改壞。
-    翻紅釘:撤一條規則而文件的「11 條」不改 → 點名寫 11、實際 10;拿掉超大檔那一句 → 紅;把一條資安規則搬進 rules/ 而那一句不改 → 點名少列哪一條。"""
+    翻紅釘:撤一條規則而文件的「12 條」不改 → 點名寫 12、實際 11;拿掉超大檔那一句 → 紅;把一條資安規則搬進 rules/ 而那一句不改 → 點名少列哪一條。"""
     print("t_csharp_skill_security_rules_notes")
     m = _ktpack()
     pack = _cspack_repo() / _CSPACK_REL
@@ -161365,8 +161370,8 @@ def t_csharp_skill_security_rules_notes():
     wired = {r["id"] for r in m.alert_load_rules(pack) if r["dir"] == "rules"}
     dflt = _lng_module()._LINT_NEW_DEFAULTS
     caps = (dflt["max_file_lines"], dflt["max_file_bytes"])
-    check("S7 前置:規則包有 11 條 cs-auth- 規則、程式的單檔上限是 60000 行與 5000000 位元組(計劃寫的數字)",
-          len(auth) == 11 and caps == (60000, 5000000), f"{len(auth)} {caps}")
+    check("S7 前置:規則包有 12 條 cs-auth- 規則、程式的單檔上限是 60000 行與 5000000 位元組(計劃寫的數字)",
+          len(auth) == 12 and caps == (60000, 5000000), f"{len(auth)} {caps}")
     got = _cssec_skill_rule_note_problems(skill, auth, wired, caps)
     check("S7 真技能文件 0 個問題", got == [], str(got)[:600])
     check("S7 小節不寫 sgconfig-unwired.yml 這個檔名(計劃範圍 2;範圍 9 的負向斷言會查)",
@@ -161374,8 +161379,8 @@ def t_csharp_skill_security_rules_notes():
     less = {k: v for k, v in auth.items() if k != "cs-auth-cert-validation-disabled"}
     cut = skill.replace("`cs-auth-cert-validation-disabled`(型錄代號 SGC-8);", "")
     got = _cssec_skill_rule_note_problems(cut, less, wired, caps)
-    check("★改壞★ 撤掉 SGC-8(規則與標註)而「11 條」不改 → 每一處數字都點名寫 11、實際 10",
-          len(got) >= 2 and all("寫 11,實際的 cs-auth- 規則檔是 10 支" in p for p in got), str(got)[:500])
+    check("★改壞★ 撤掉 SGC-8(規則與標註)而「12 條」不改 → 每一處數字都點名寫 12、實際 11",
+          len(got) >= 2 and all("寫 12,實際的 cs-auth- 規則檔是 11 支" in p for p in got), str(got)[:500])
     over = next((ln for ln in skill.splitlines() if "檔太大沒被檢查" in ln), "")
     got = _cssec_skill_rule_note_problems(skill.replace("檔太大沒被檢查", "檔太大"), auth, wired, caps)
     check("★改壞★ 〈回合結束檢查〉沒寫超過大小上限的檔會先被擋 → 只報那一條", bool(over) and len(got) == 1 and "大小上限" in got[0], str(got)[:400])
@@ -161389,7 +161394,7 @@ def t_csharp_skill_security_rules_notes():
     check("★對照★ 有規則升級之後不再要求「全部在停放級」字樣(計劃附錄 G:升級那次改字不會被這條擋)", not any("全部在停放級" in p for p in got), str(got)[:300])
     got = _cssec_skill_rule_note_problems(skill.replace("全部在停放級", "多半在停放級"), auth, wired, caps)
     check("★改壞★ 全部都還在停放級、文件卻拿掉「全部在停放級」→ 報那一條", len(got) == 1 and "全部在停放級" in got[0], str(got)[:300])
-    for key, what in (("沒有任何機檢", "關簽章驗證沒有任何機檢"), ("真正會擋", "真正會擋的是分析器")):
+    for key, what in (("沒有會擋的機檢", "關簽章驗證沒有會擋的機檢"), ("真正會擋", "真正會擋的是分析器")):
         got = _cssec_skill_rule_note_problems(skill.replace(key, "…"), auth, wired, caps)
         check(f"★改壞★ 拿掉「{what}」那句的關鍵字 → 報那一條", len(got) == 1 and what in got[0], str(got)[:300])
     dup = skill.replace("`cs-auth-open-redirect-nonliteral`(型錄代號 SGC-18)", "`cs-auth-open-redirect-nonliteral`(型錄代號 SGC-18)" * 2, 1)
@@ -161531,8 +161536,8 @@ def t_csharp_security_catalog_covers_rules():
     repo = _cspack_repo()
     cat = (repo / _CSCAT_REL).read_text(encoding="utf-8")
     codes = {r["id"]: m.alert_rule_code(r, "SGC-") for r in m.alert_load_rules(repo / _CSPACK_REL)}
-    check("S15 前置:型錄有〈資安涵蓋〉節、規則包有 11 條 cs-auth- 規則", m._section(cat, "資安涵蓋") is not None
-          and sum(1 for r in codes if r.startswith(_CSSEC_PREFIX)) == 11, "")
+    check("S15 前置:型錄有〈資安涵蓋〉節、規則包有 12 條 cs-auth- 規則", m._section(cat, "資安涵蓋") is not None
+          and sum(1 for r in codes if r.startswith(_CSSEC_PREFIX)) == 12, "")
     got = _cssec_cover_problems(cat, codes) if m._section(cat, "資安涵蓋") is not None else ["沒有〈資安涵蓋〉節"]
     check("S15 真型錄〈資安涵蓋〉節 0 個問題", got == [], str(got)[:700])
     check("S15 〈資安涵蓋〉是型錄最後一節、排在〈告警型錄〉之後", _re.findall(r"^## (.+)$", cat, _re.M)[-2:] == ["告警型錄", "資安涵蓋"],
@@ -161880,7 +161885,7 @@ def t_csharp_rulepack_alert_read_oserror():
         errs = []
         with _mock.patch.object(_pl.Path, "read_text", _cssec_deny_reader(rf / _CSPACK_REL / flag_rel)):
             got = m.alert_load_rules(rf / _CSPACK_REL, errs)
-        check("S19 讀不了的那一支跳過、其他 15 條規則照常讀到、問題記成(級別目錄/檔名, 原因)", len(got) == 15 and "cs-auth-config-flag-false" not in {r["id"] for r in got}
+        check("S19 讀不了的那一支跳過、其他 16 條規則照常讀到、問題記成(級別目錄/檔名, 原因)", len(got) == 16 and "cs-auth-config-flag-false" not in {r["id"] for r in got}
               and errs == [(flag_rel, "讀不到規則檔(PermissionError:Permission denied)")], f"{len(got)} {errs}")
         for fn, label in ((lambda: m._load_rule_dirs(rf / _CSPACK_REL, m.ALERT_LEVELS), "_load_rule_dirs 沒傳 errors"),
                           (lambda: m.alert_load_rules(rf / _CSPACK_REL), "alert_load_rules 沒傳 errors")):
@@ -161908,7 +161913,7 @@ def t_csharp_rulepack_alert_read_oserror():
         check("S19 規則檔不是 UTF-8 時不印 Traceback、不印通過", "Traceback" not in out and "通過" not in out, out[-300:])
         errs = []
         got = m.alert_load_rules(rg / _CSPACK_REL, errs)
-        check("S19 不是 UTF-8 的那一支跳過、其他 15 條規則照常讀到", len(got) == 15 and len(errs) == 1 and errs[0][0] == flag_rel, f"{len(got)} {errs}")
+        check("S19 不是 UTF-8 的那一支跳過、其他 16 條規則照常讀到", len(got) == 16 and len(errs) == 1 and errs[0][0] == flag_rel, f"{len(got)} {errs}")
         try:
             m._load_rule_dirs(rg / _CSPACK_REL, m.ALERT_LEVELS)
             raised = None
@@ -162039,8 +162044,8 @@ def t_csharp_rulepack_loaded_rules_match():
         (root / _CSPACK_REL / "rules" / "cs-zz-empty.yml").write_text("", encoding="utf-8")
         (root / _CSPACK_REL / "rules" / "cs-zz-comment-only.yml").write_text("# 只有註解\n", encoding="utf-8")
         code, out = _cspack_cli(root, sg)
-        check("S23 既有規則檔只是檔頭多了 BOM(第一行是註解)、多一支空檔與一支只有註解的規則檔 → 照常通過、印 16 條",
-              first.startswith("#") and code == 0 and "告警規則包自檢通過:16 條規則" in out, f"rc={code} {out[-400:]}")
+        check("S23 既有規則檔只是檔頭多了 BOM(第一行是註解)、多一支空檔與一支只有註解的規則檔 → 照常通過、印 17 條",
+              first.startswith("#") and code == 0 and "告警規則包自檢通過:17 條規則" in out, f"rc={code} {out[-400:]}")
         cfg0 = _cspack_repo() / _CSPACK_REL / "sgconfig.yml"
         got = _ktpack().loaded_rule_ids(str(root / "no-such-sg"), cfg0)
         check("S23 --sg 指的執行檔不在(函式層)→ 問不到,原因是「ast-grep 跑不起來(FileNotFoundError)」", got == (None, "ast-grep 跑不起來(FileNotFoundError)"), str(got))
@@ -165254,7 +165259,7 @@ _CSSECDOC_HARD_RULES = (   # (節標題, 本體那一節「硬規則」整行);�
 # 拆檔後刻意留在入口頁的硬規則:(節標題, 整行),做法同 _CSSECDOC_HARD_RULES——取出那一節、整行相等才算過,少一句、改一字、搬到別節都紅;
 # 要改規則就連這裡一起改。節標題空字串=第一個二級標題之前那一段。不收「只釘一小段字」:沒釘到的後半句被改掉照綠(代碼審 code-技能檔拆章程式 r2)。
 _CSSKILL_ENTRY_RULES = (
-    ('### 資安檢查', '開分析器的安全規則、調告警級別或移除分析器(〈資安分析器配方〉),設套件弱點稽核(〈套件弱點稽核〉),看規則包那 11 條自寫規則抓什麼(〈資安自寫規則〉)之前,先讀 [`security.md`](security.md)。沒跑、沒跑完、正向對照沒中,一律算**沒檢查**。'),
+    ('### 資安檢查', '開分析器的安全規則、調告警級別或移除分析器(〈資安分析器配方〉),設套件弱點稽核(〈套件弱點稽核〉),看規則包那 12 條自寫規則抓什麼(〈資安自寫規則〉)之前,先讀 [`security.md`](security.md)。沒跑、沒跑完、正向對照沒中,一律算**沒檢查**。'),
     ('### 資安檢查', '審查時,改到專案檔、`Directory.Build.props` 或 `.editorconfig` 的改動要多看一件事:有沒有加 `NoWarn`、關規則或拿掉分析器。閘不擋也不提醒,只有審查看得到;finding 不用條號,改引 `security.md`〈資安分析器配方〉。'),
     ('## 效能證據怎麼留', '推送前只收數得出來的次數(查了幾次資料庫、叫了幾次下游),綁 `[test:]`;毫秒與吞吐量只當交付證據,條款只能綁 `[manual:]`。寫法(計數器、資料量放大次數不變、條款怎麼寫、量毫秒怎麼存、常見的坑)在 [`performance.md`](performance.md)。**什麼時候讀**:條款提到查詢次數、外呼次數或速度;或改到迴圈裡的查詢與外呼;或要替檢核題 `cs-data` 補測試背書。'),
     ('## 照假設檔寫查詢預算', '把「表多大、端點一次最多查幾次」寫成假設檔,跟測試量到的次數對一對;只提醒、不擋,也不能當條款的背書。做法在 [`performance.md`](performance.md) 的同名一節。**什麼時候讀**:專案有 `.lumos/perf-assumptions.json`,或要替端點定查詢上限。'),
@@ -236660,6 +236665,464 @@ def t_lsplit_damaged_told():
         check("S17 舊帳是捷徑 → 擋下、不印出內容", r.returncode == 2 and "hunter2" not in r.stdout + r.stderr, r.stderr)
     finally:
         _lsp_rm(root)
+
+
+# ── 沒登記資安護欄時明講「這次沒有判」([[Projects/資安檢查補三個缺口_計劃]] S1-S5)──
+_SGAP_SAY = "提醒:資安證據檢查這次沒有判"
+_SGAP_HOWTO = "commands/10-資安護欄.md"
+
+
+def _sgap_env():
+    """子程序的環境:拿掉掛鉤傳下來的 git 變數,免得臨時儲存庫的指令落到別的 repo。"""
+    e = {k: v for k, v in _os_mod.environ.items() if not k.startswith("GIT_")}
+    return {**e, **_SG_ENV}
+
+
+def _sgap_run(*args, cwd):
+    return subprocess.run([str(a) for a in args], capture_output=True, text=True, cwd=str(cwd), env=_sgap_env())
+
+
+def _sgap_git(root, *a):
+    r = _sgap_run("git", *a, cwd=root)
+    if r.returncode != 0:
+        raise AssertionError(f"git {a} 失敗:{r.stderr}")
+    return r.stdout.strip()
+
+
+def _sgap_put(root, files):
+    for rel, text in files.items():
+        f = Path(root) / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(text if isinstance(text, bytes) else text.encode("utf-8"))
+
+
+def _sgap_node(lifecycle, about):
+    """登記一條護欄的節點;lifecycle=candidate、active…,broken=JSON 寫壞。"""
+    import json as _j
+    ctl = _seclist_ctrl("C1", lifecycle=lifecycle, evidence_refs=[], source={"kind": "requirement", "claim": "只有本人看得到", "decision_ref": "Systems/Home#d1"},
+                        **({"retirement_reason": "入口拿掉", "replacement_id": None} if lifecycle == "retired" else {}))
+    body = "{壞" if lifecycle == "broken" else _j.dumps({"schema_version": 1, "controls": [ctl]}, ensure_ascii=False)
+    return ("---\ntype: system\nstatus: doing\nabout_code:\n" + "".join(f"  - {a}\n" for a in about)
+            + "decisions:\n  - id: d1\n    content: 定案\n    status: active\n    decided_on: 2026-09-01\n---\n# Home\n\n```lumos-security-v1\n" + body + "\n```\n")
+
+
+def _sgap_repo(files=None):
+    """main 一筆:兩支 C# 檔、一篇沒登記的節點;files 蓋上去或多加。"""
+    root = Path(tempfile.mkdtemp(prefix="gctl-secgap-")).resolve()
+    _sgap_git(root, "init", "-q", "-b", "main")
+    _sgap_put(root, {"src/A.cs": "class A {\n  [Authorize]\n  void M() {}\n}\n", "src/B.cs": "class B {\n  void M() {}\n}\n",
+                     "docs/x-knowledge/Systems/Plain.md": "---\ntype: system\nstatus: doing\n---\n# Plain\n",
+                     "docs/x-knowledge/MOC/i.md": "---\ntype: moc\n---\n# i\n", **(files or {})})
+    _sgap_git(root, "add", "-A")
+    _sgap_git(root, "commit", "-qm", "base")
+    return root
+
+
+def _sgap_commit(root, files, msg="改"):
+    """一筆改動 → 範圍字串(這一筆的前後)。"""
+    _sgap_put(root, files)
+    _sgap_git(root, "add", "-A")
+    _sgap_git(root, "commit", "-qm", msg)
+    return "HEAD~1..HEAD"
+
+
+def _sgap_cap(fn, *a, **k):
+    """同一行程呼叫、收 stdout(每次開子程序要 1 到 3 秒);git 環境變數同樣先拿掉 → (回傳值, 印的字)。"""
+    import contextlib
+    import io
+    old = {k2: v for k2, v in _os_mod.environ.items() if k2.startswith("GIT_")}
+    for k2 in old:
+        del _os_mod.environ[k2]
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            rv = fn(*a, **k)
+    finally:
+        _os_mod.environ.update(old)
+    return rv, buf.getvalue()
+
+
+def _sgap_diff(root, rng="HEAD~1..HEAD", human=False):
+    """→ (--json 的 security_gap, 人讀輸出(human=True 才跑,每跑一次一百多道 git), 分級, 離開碼)"""
+    import json as _j
+    mod = _load_lumos_inproc()
+    rcj, j = _sgap_cap(mod._pitfall_diff_mode, rng, root, True, no_lint=True)
+    rch, h = _sgap_cap(mod._pitfall_diff_mode, rng, root, False, no_lint=True) if human else (rcj, "")
+    d = _j.loads(next(ln for ln in j.splitlines() if ln.startswith("{")))
+    return d.get("security_gap"), h, d["tier"], (rcj, rch)
+
+
+def _sgap_gap(root, rng):
+    """只問提醒那一支(整套風險掃描一次要 4 秒、一百多道 git;案例多的表用這支,整條路由 _sgap_diff 顧)→ security_gap 或 None。"""
+    r = _sgap_git(root, "-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", "-z", rng)
+    lines = {f: [ln[1:] for ln in _sgap_git(root, "diff", "--no-renames", "-U0", rng, "--", f).splitlines()
+                 if ln[:1] in "+-" and not ln.startswith(("+++", "---"))] for f in r.split("\0") if f and not f.endswith(".md")}   # 筆記不是產品程式檔,而且有一案故意不是 UTF-8
+    return _sgap_cap(_load_lumos_inproc()._secgap_diff, root, rng, lines, ())[0]
+
+
+def t_secgap_diff_unregistered():
+    """S1:碰到敏感寫法而專案沒登記 → pitfalls --diff 與 code-loop check(放行、擋下都要)印沒有判、哪一組、怎麼登記;離開碼與分級不變。"""
+    import re as _re
+    import json as _j
+    root = _sgap_repo()
+    try:
+        plain = _sgap_commit(root, {"src/B.cs": "class B {\n  int n;\n  void M() {}\n}\n"})
+        gap0, _o, tier0, _rc = _sgap_diff(root, plain)
+        check("S1 對照:沒碰到敏感寫法不印", gap0 is None, str(gap0))
+        for label, files in (("加 [AllowAnonymous]", {"src/B.cs": "class B {\n  int n;\n  [AllowAnonymous]\n  void M() {}\n}\n"}),
+                             ("刪掉 [Authorize]", {"src/A.cs": "class A {\n  void M() {}\n}\n"})):
+            gap, out, tier, rcs = _sgap_diff(root, _sgap_commit(root, files, label), human=label.startswith("加"))
+            check(f"S1 {label}:scope=project、組名對、點名那支檔", gap == {"scope": "project", "kinds": ["登入或權限"], "files": list(files)}, str(gap))
+            check(f"S1 {label}:離開碼 0、分級跟沒碰到時一樣", rcs == (0, 0) and tier == tier0, f"{rcs} {tier} {tier0}")
+            if label.startswith("刪掉"):
+                continue        # 印的句子與 code-loop check 走同一條路,真的跑一次就夠
+            check(f"S1 {label}:人讀輸出印沒有判、組名、怎麼登記", _SGAP_SAY in out and "登入或權限" in out and _SGAP_HOWTO in out, out[-600:])
+            c = _sgap_run(sys.executable, GRAPHCTL, "code-loop", "check", "--diff", "HEAD~1..HEAD", "--repo", root, cwd=root)
+            check(f"S1 {label}:code-loop check 放行小結也印", c.returncode == 0 and _SGAP_SAY in c.stdout and _SGAP_HOWTO in c.stdout, c.stdout + c.stderr)
+            hook = (Path(GRAPHCTL).resolve().parent / "hooks" / "pre-push").read_text(encoding="utf-8")
+            fwd = _re.search(r"_cl_ok_forward_re='([^']+)'", hook).group(1)
+            said = [ln for ln in c.stdout.splitlines() if _SGAP_SAY in ln or _SGAP_HOWTO in ln]
+            check(f"S1 {label}:兩行都過得了掛鉤的放行轉印樣式", len(said) == 2 and all(_re.search(fwd, ln) for ln in said), f"{fwd}\n{said}")
+            cj = _sgap_run(sys.executable, GRAPHCTL, "code-loop", "check", "--diff", "HEAD~1..HEAD", "--json", "--repo", root, cwd=root)
+            check(f"S1 {label}:code-loop check --json 帶 security_gap", _j.loads(cj.stdout.strip().splitlines()[-1]).get("security_gap") == gap, cj.stdout[-400:])
+        mod = _load_lumos_inproc()
+        esc = "\n".join(mod._secgap_say({"scope": "project", "kinds": ["付款"], "files": ["a\u202eb.cs"]}))
+        check("S1 檔名的控制字元要跳脫", "\u202e" not in esc and "\\u202e" in esc, esc)
+        # 真的被別的檢查擋下(改到付款、寫資料庫的題沒有表態):一樣要印、照樣擋
+        _sgap_commit(root, {"src/Pay.cs": "class Pay {\n  void M() { orders.refund(id); db.Execute(\"DELETE FROM t\"); }\n}\n"})
+        c = _sgap_run(sys.executable, GRAPHCTL, "code-loop", "check", "--diff", "HEAD~1..HEAD", "--repo", root, cwd=root)
+        out = c.stdout + c.stderr
+        check("S1 前置:這筆真的被別的檢查(風險題沒表態)擋下", c.returncode == 1 and "擋下:" in out, f"{c.returncode} {out[-600:]}")
+        check("S1 被別的檢查擋下時也印", _SGAP_SAY in out and "付款" in out and _SGAP_HOWTO in out, out[-600:])
+        # 登記狀態算不出來:只印一行,分級與離開碼不變
+        real = mod._secev_vault_report
+
+        def boom(*_a, **_k):
+            raise OSError("讀不到")
+        for where in ("讀登記出錯",):
+            mod._secev_vault_report = boom
+            try:
+                gap, out, tier, rcs = _sgap_diff(root, "HEAD~2..HEAD~1", human=True)
+            finally:
+                mod._secev_vault_report = real
+            check(f"S1 {where} → 只說算不出來,分級與離開碼照舊", (gap or {}).get("scope") == "unknown" and "提醒:" in out and "算不出來" in out
+                  and _SGAP_SAY not in out and rcs == (0, 0) and tier == tier0, f"{gap} {rcs} {tier} {out[-300:]}")
+        # 資安證據那一道有判(主線或起點還有生效護欄)時,不能又說沒有判;「檔沒蓋到」跟它不衝突
+        for scope, sec, shown in (("project", {"status": "blocked", "blocked": True, "controls": []}, False), ("inactive", {"status": "pass", "blocked": False, "controls": [{}]}, False),
+                                  ("inactive", {"status": "pass", "blocked": False, "controls": []}, True), ("project", {"status": "no_registration"}, True),
+                                  ("files", {"status": "pass", "blocked": False, "controls": [{}]}, True)):
+            got = mod._secgap_unless_judged({"scope": scope, "kinds": ["付款"], "files": ["a.cs"]}, sec)
+            check(f"S2 {scope}、資安證據{'有' if sec.get('controls') or sec.get('blocked') else '沒'}判 → {'印' if shown else '不印'}", bool(got) is shown, str(got))
+    finally:
+        shutil.rmtree(root)
+
+
+def t_secgap_diff_registered_elsewhere():
+    """S2:有登記時分三種——沒有一條生效(inactive)、生效但檔不在節點裡(files,只點名那幾支)、都蓋到(不印);寫壞與被這個分支刪掉也不印。"""
+    home = "docs/x-knowledge/Systems/Home.md"
+    gone, fence = "---\ntype: system\nstatus: doing\n---\n# Home\n", _sgap_node("active", ["src/A.cs"])
+    chg = {"src/A.cs": "class A {\n  void M() {}\n}\n"}
+    chg_b = {"src/B.cs": "class B {\n  [AllowAnonymous]\n  void M() {}\n}\n"}
+    for label, life, files, want in (
+            ("只改有蓋到的 A", "active", chg, None), ("只改沒蓋到的 B", "active", chg_b, ("files", ["src/B.cs"])),
+            ("A、B 一起改", "active", {**chg, **chg_b}, ("files", ["src/B.cs"])), ("只有候選", "candidate", chg, ("inactive", ["src/A.cs"])),
+            ("已退役", "retired", chg, ("inactive", ["src/A.cs"])), ("登記寫壞", "broken", chg, None),
+            ("這個分支把生效登記刪了", "active", {**chg, home: gone}, None), ("這個分支把候選登記刪了", "candidate", {**chg, home: gone}, ("project", ["src/A.cs"])),
+            ("這個分支把生效降成候選", "active", {**chg, home: _sgap_node("candidate", ["src/A.cs"])}, None),
+            ("這個分支把生效退役", "active", {**chg, home: _sgap_node("retired", ["src/A.cs"])}, None),
+            ("用途欄型別不對", _sgap_node("active", ["src/A.cs"]).replace('["security"]', "5"), chg, None),
+            ("登記放錯資料夾", None, {**chg, "docs/x-knowledge/Projects/P.md": fence}, None),
+            ("一篇兩塊", fence + fence[fence.index("```lumos"):], chg, None),
+            ("筆記庫外的範例圍欄", None, {**chg, "README.md": fence, "docs/manual.md": fence}, ("project", ["src/A.cs"])),
+            ("沒登記、另有一篇標籤寫法不對的無關筆記", None, {**chg, "docs/x-knowledge/Systems/T.md": "---\ntype: system\nstatus: doing\ntags: [flag/security-relevant]\n---\n# T\n"}, ("project", ["src/A.cs"])),
+            ("沒登記、另有一篇不是 UTF-8 的無關筆記", None, {**chg, "docs/x-knowledge/Systems/L.md": b"---\ntype: system\n---\n\xe9\n"}, ("project", ["src/A.cs"])),
+            ("沒登記、起點就有一篇不是 UTF-8 的筆記", {"docs/x-knowledge/Systems/L.md": b"---\ntype: system\n---\n\xe9\n"}, chg, ("project", ["src/A.cs"])),
+            ("有登記的那篇變成不是 UTF-8(登記讀不出來,不能說成沒登記)", {home: fence.encode("utf-8") + b"\xe9\n"}, chg, ("unknown", [])),
+            ("沒登記、有兩個筆記庫", {"docs/y-knowledge/Systems/Y.md": "---\ntype: system\n---\n# Y\n"}, chg, ("project", ["src/A.cs"])),
+            ("兩個筆記庫、其中一個有登記", {"docs/y-knowledge/Systems/Home.md": fence}, chg, None),
+            ("庫外有範例、庫裡有生效的", "active", {**chg_b, "README.md": _sgap_node("active", ["src/B.cs"])}, ("files", ["src/B.cs"]))):
+        note = life if life is None or not isinstance(life, str) or life.startswith("---") else _sgap_node(life, ["src/A.cs"])
+        root = _sgap_repo(note if isinstance(note, dict) else {home: note} if note else {})
+        try:
+            rng = _sgap_commit(root, files)
+            gap = _sgap_gap(root, rng)
+            got = (gap["scope"], gap["files"]) if gap else None
+            check(f"S2 {label}", got == want, f"{got} 要 {want}")
+            if label == "A、B 一起改":
+                check("S2 對照:整套風險掃描交出來的跟只問這一支一樣", _sgap_diff(root, rng)[0] == gap, str(gap))
+        finally:
+            shutil.rmtree(root)
+
+
+def t_secgap_diff_quiet():
+    """S3:測試檔(含 C# 測試專案)、整行註解、文件、沒碰到五組寫法、超長行 → 不印、--json 不帶鍵。"""
+    root = _sgap_repo()
+    try:
+        _sgap_commit(root, {"src/A.Tests/LoginTests.cs": "class LoginTests {\n  [Authorize]\n  void M() {}\n}\n",
+                            "src/A.TestUtilities/Fake.cs": "class Fake {\n  [Authorize]\n}\n",
+                            "src/B.cs": "class B {\n  // signIn(user) 之後再說\n  /* [Authorize] */\n  string birthday;\n  int[] login = null;\n  void M() {}\n}\n",
+                            "docs/readme.md": "[Authorize] signIn(\n",
+                            "web/min.js": "a" * 1990 + ";signIn(x);\n"})
+        gap, _o, _t, _r = _sgap_diff(root)
+        check("S3 都不提醒", gap is None, f"{gap}")
+        gap, _o, _t, _r = _sgap_diff(root, _sgap_commit(root, {"web/app.js": "function f() { signIn(x); }\n", "web/P.razor": "@attribute [Authorize]\n"}))
+        check("S3 對照:同一種寫法在產品程式、正常行長會提醒", gap and gap["files"] == ["web/P.razor", "web/app.js"], str(gap))
+    finally:
+        shutil.rmtree(root)
+    mod = _load_lumos_inproc()
+    for kind, yes, no in (
+            ("登入或權限", ["await HttpContext.SignInAsync(p)", "_m.PasswordSignInAsync(u, p)", "x.CheckPasswordAsync(u)", "h.HashPassword(u, p)",
+                      "auth.signInWithEmailAndPassword(e, p)", '[HttpDelete, Authorize(Roles="Admin")]', "@attribute [Authorize]", "jwt.verify(t, k)",
+                      "check_password(p)", "def reset_password(u):", "sign_in(user)", "[AuthorizeAttribute]"],
+             ["int[] design = signing;", "loginButton.text = x", "authorize = 1"]),
+            ("付款", ["orders.refund(id)", "StripeClient.create()", "stripe.charges.create(x)", "_stripe.Refunds(x)", "create_payment(o)",
+                    "const p = loadStripe(key)", "const s = useStripe();", "await getStripe().checkout", "initStripe({ key })",
+                    "createStripeClient()", "newStripe(key)"],
+             ["refundable = true", "// 退款", "StripedTable<Row>", "stripes.map(x)", "drawStripe(canvas)", "zebraStripe(x)", "new StripedList()", "createStripedRow(x)"]),
+            ("個資", ["user.nationalId", "passport_no = x", "creditCardNumber"], ["birthday", "userId", "cardNumbers"]),
+            ("檔案上傳或下載", ["IFormFile file", "await DownloadImageAsync(url)", 'consumes = "multipart/form-data"', "def upload_file(x):", "download_attachment(u)"], ["upload = 1", "downloaded"]),
+            ("對外通知", ["var webhookUrl = x", "client.sendSms(p)", "send_mail(s, b)", "def send_email(to):"], ["send(x)", "notification"])):
+        rx = mod._SECGAP_KINDS[kind]
+        check(f"S3 {kind} 該中的都中", all(rx.search(s) for s in yes), str([s for s in yes if not rx.search(s)]))
+        check(f"S3 {kind} 不該中的都不中", not any(rx.search(s) for s in no), str([s for s in no if rx.search(s)]))
+    check("S3 PHP 的 #[…] 是屬性不是註解;# 開頭的註解照樣不看",
+          (mod._secgap_lines_hit(["#[IsGranted('X')] function login($u) {"]), mod._secgap_lines_hit(["# login(u) 之後再說"])) == ({"登入或權限"}, set()), "")
+    import time as _t
+    t0 = _t.monotonic()
+    for s in ("a" * 2000, "refund" * 333, "stripe" * 333, "send_" * 400, "[a" * 1000, "signInWith" * 200, "sendMail " * 222):
+        mod._secgap_lines_hit([s] * 20)
+    check("S3 上限長度的行 100 行 3 秒內比完(沒有平方時間)", _t.monotonic() - t0 < 3, str(_t.monotonic() - t0))
+
+
+def t_secgap_plan():
+    """S4:計劃提到敏感面而連到的節點沒登記 → pitfalls、--stage 需求與驗證、spec-gate 都印同一句;連到有登記的(候選也算)就不印。"""
+    import json as _j
+    plan = "docs/x-knowledge/Projects/P_計劃.md"
+    pad = "這份計劃說明整體流程與畫面安排,逐步列出每一個步驟要做的事情與順序。" * 8
+
+    def body(link, text):
+        link = f'"{link}"' if link.startswith("[") else "Systems/" + link
+        return (f"---\ntype: project\nstatus: doing\ncreated: 2026-10-01\nlands_in:\n  - {link}\n---\n# P\n\n## 為什麼\n\n{text}\n{pad}\n\n"
+                "## 驗收條款\n\n- [S1] 當使用者按下按鈕時,系統應顯示結果。[manual:人工看畫面]\n\n## 回退\n\n還原提交。\n")
+    auth = "使用者登入後依權限看到自己的資料。"
+    reg = {"docs/x-knowledge/Systems/Home.md": _sgap_node("candidate", ["src/A.cs"])}
+    prose = "---\ntype: system\nstatus: doing\n---\n# Home\n\n登記寫在 `lumos-security-v1` 區塊,這篇還沒寫。\n"
+
+    mod = _load_lumos_inproc()
+
+    def outs(root):
+        f, got = str(root / plan), {}
+        for label, stage in (("計劃", None), ("需求", "需求"), ("驗證", "驗證"), ("架構", "架構")):
+            got[label] = _sgap_cap(mod.cmd_pitfalls, f, repo=str(root), stage=stage)[1]
+        env = mod.Env(root / "docs/x-knowledge")
+        got["規格閘"] = _sgap_cap(mod._spec_gate_security_line, env, "Projects/P_計劃.md")[1]
+        return got
+    for label, files, link, text, scope in (
+            ("整個專案沒登記", {}, "Plain", auth, "project"), ("連到的沒登記、別篇有", reg, "Plain", auth, "plan"), ("連到有登記的", reg, "Home", auth, None),
+            ("沒提到敏感面", {}, "Plain", "畫面多一個排序按鈕。", None), ("只提一次付款", {}, "Plain", "付款完成後回到首頁,退款另案。", None),
+            ("付款提三次", {}, "Plain", "退款要能查。退款失敗要重試。退款完成要通知。", "project"),
+            ("只寫在實務隱患的已排除行", {}, "Plain", "多一個按鈕。\n\n## 實務隱患\n\n- 已排除:登入與權限:這次不動\n", None),
+            ("別節一句話帶到已排除、正文照樣碰", {}, "Plain", "舊寫法已排除,使用者登入後依權限看到自己的資料。", "project"),
+            ("連到的只在散文提到登記", {"docs/x-knowledge/Systems/Home.md": prose}, "Home", auth, "project"),
+            ("沒登記、另有一篇不是 UTF-8 的筆記", {"docs/x-knowledge/Systems/L.md": b"---\ntype: system\n---\n\xe9\n"}, "Plain", auth, "project"),
+            ("連結不寫資料夾、連到有登記的", reg, "[[Home]]", auth, None),
+            ("只寫在不做那節", {}, "Plain", "多一個按鈕。\n\n## 不做\n\n- 不改登入與權限\n\n## 別的\n", None)):
+        root = _sgap_repo({**files, plan: body(link, text)})
+        try:
+            got = outs(root)
+            hits = {k: _SGAP_SAY in v for k, v in got.items()}
+            want = scope is not None
+            check(f"S4 {label}:四個入口一致", hits == {"計劃": want, "需求": want, "驗證": want, "規格閘": want, "架構": False}, f"{hits}\n{got['規格閘'][-500:]}")
+            j = _sgap_cap(mod.cmd_pitfalls, str(root / plan), repo=str(root), as_json=True)[1]
+            sj = _sgap_cap(mod.cmd_pitfalls, str(root / plan), stage="需求", as_json=True)[1]
+            jd, sd = _j.loads(j[j.index("{"):]), _j.loads(sj)
+            check(f"S4 {label}:--json 的 scope", [(d.get("security_gap") or {}).get("scope") for d in (jd, sd)] == [scope, scope], f"{jd.get('security_gap')} {sd.get('security_gap')}")
+        finally:
+            shutil.rmtree(root)
+    outside = Path(tempfile.mkdtemp(prefix="gctl-secgap-")).resolve()
+    try:
+        _sgap_put(outside, {"p.md": body("Plain", auth)})
+        r = _sgap_run(sys.executable, GRAPHCTL, "pitfalls", "p.md", "--stage", "需求", cwd=outside)
+        check("S4 計劃不在筆記庫裡 → 不印", r.returncode == 0 and _SGAP_SAY not in r.stdout, r.stdout + r.stderr)
+    finally:
+        shutil.rmtree(outside)
+
+
+def t_secgap_evidence_howto():
+    """S5:沒登記的專案跑 security evidence → 多一行怎麼登記;離開碼與判定不變。"""
+    import json as _j
+    root = _sgap_repo()
+    try:
+        r = _sgap_run(sys.executable, GRAPHCTL, "security", "evidence", cwd=root)
+        check("S5 印怎麼登記、離開碼 0", r.returncode == 0 and _SGAP_HOWTO in r.stdout and "這一道不判" in r.stdout, r.stdout + r.stderr)
+        j = _j.loads(_sgap_run(sys.executable, GRAPHCTL, "security", "evidence", "--json", cwd=root).stdout)
+        check("S5 --json 判定不變", j["status"] == "no_registration" and j["blocked"] is False, str(j["status"]))
+    finally:
+        shutil.rmtree(root)
+
+
+# 範圍 2:Android 四列(預期值來自計劃預期值表 S6 與官方文件的範例寫法,不從型錄或樣本檔抄)
+_SGAP_KT = (
+    # (說明, 程式, 要叫得出的列, 主寫對得上的列)
+    ("綁加密物件", "class U(private val p: BiometricPrompt) {\n    fun open(c: Cipher) = p.authenticate(info, BiometricPrompt.CryptoObject(c))\n}\n",
+     {"D-61"}, {"D-61"}),
+    ("拿掉加密物件後剩下的那一行", "class U {\n    fun open() {\n        prompt.authenticate(info)\n    }\n}\n", {"D-61"}, set()),
+    ("加密物件用變數傳、換行寫", "class U {\n    fun open() {\n        prompt.authenticate(\n            info,\n            cryptoObject,\n        )\n    }\n}\n", {"D-61"}, {"D-61"}),
+    ("具名引數、換行寫", "class U {\n    fun open(c: Cipher) {\n        prompt.authenticate(\n            info = info,\n            crypto = BiometricPrompt.CryptoObject(c),\n        )\n    }\n}\n", {"D-61"}, {"D-61"}),
+    ("加密物件存進欄位卻沒傳進去", "class U {\n    fun open(c: Cipher) {\n        cryptoObject = BiometricPrompt.CryptoObject(c)\n        saved = cryptoObject\n        prompt.authenticate(info)\n    }\n}\n", {"D-61"}, set()),
+    ("建了加密物件卻沒傳進去", "class U {\n    fun open(c: Cipher) {\n        val co = BiometricPrompt.CryptoObject(c)\n        prompt.authenticate(info)\n    }\n}\n", {"D-61"}, set()),
+    ("加密物件傳 null", "class U {\n    fun open() = prompt.authenticate(info, crypto = null)\n}\n", {"D-61"}, set()),
+    ("用呼叫擋被蓋住的觸控", "fun guard(v: View) {\n    v.setFilterTouchesWhenObscured(true)\n}\n", {"D-62"}, {"D-62"}),
+    ("擋被蓋住的觸控", "fun guard(v: View) {\n    v.filterTouchesWhenObscured = true\n}\n", {"D-62"}, {"D-62"}),
+    ("把擋觸控關掉", "fun relax(v: View) {\n    v.filterTouchesWhenObscured = false\n}\n", {"D-62"}, set()),
+    ("把藏覆蓋層關掉", "fun relax(w: Window) {\n    w.setHideOverlayWindows(false)\n}\n", {"D-62"}, set()),
+    ("密碼欄什麼都沒防", "@Composable\nfun Login(pw: String) {\n    TextField(pw, {}, visualTransformation = PasswordVisualTransformation())\n}\n",
+     {"D-62", "D-63"}, set()),
+    ("整個視窗防截圖", "fun hide(w: Window) {\n    w.addFlags(WindowManager.LayoutParams.FLAG_SECURE)\n}\n", {"D-63"}, {"D-63"}),
+    ("把防截圖清掉", "fun show(w: Window) {\n    w.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)\n}\n", {"D-63"}, set()),
+    ("換行寫的清掉防截圖", "fun show(w: Window) {\n    w.clearFlags(\n        WindowManager.LayoutParams.FLAG_SECURE,\n    )\n}\n", {"D-63"}, set()),
+    ("用 setFlags 清掉防截圖", "fun show(w: Window) {\n    w.setFlags(0, WindowManager.LayoutParams.FLAG_SECURE)\n}\n", {"D-63"}, set()),
+    ("用反遮罩清掉防截圖", "fun show(p: WindowManager.LayoutParams) {\n    p.flags = p.flags and WindowManager.LayoutParams.FLAG_SECURE.inv()\n}\n", {"D-63"}, set()),
+    ("用 or 加上防截圖", "fun hide(p: WindowManager.LayoutParams) {\n    p.flags = p.flags or WindowManager.LayoutParams.FLAG_SECURE\n}\n", {"D-63"}, {"D-63"}),
+    ("在 apply 裡綁挑戰值", "fun spec(c: ByteArray) = KeyGenParameterSpec.Builder(\"d\", 4).apply {\n    setAttestationChallenge(c)\n}.build()\n", {"D-64"}, {"D-64"}),
+    ("挑戰值給 null", "fun spec() = KeyGenParameterSpec.Builder(\"d\", 4).setAttestationChallenge( null).build()\n", {"D-64"}, set()),
+    ("權杖綁這次請求", "fun req(hash: String) = StandardIntegrityTokenRequest.builder()\n    .setRequestHash(hash)\n    .build()\n", {"D-64"}, {"D-64"}),
+    ("沒綁請求", "fun req() = IntegrityTokenRequest.builder().build()\n", {"D-64"}, set()),
+    ("App 裡自己判 root", "fun check(c: Context) {\n    if (RootBeer(c).isRooted) finish()\n}\n", {"D-64"}, set()),
+)
+_SGAP_KT_ROWS = {"D-61", "D-62", "D-63", "D-64"}
+
+
+def _sgap_kt_problems(m, kp, rows):
+    """每段程式當成新檔送進推送前的情境題:叫得出哪幾列、主寫的證據樣式對不對得上 → 跟預期不同的清單。"""
+    by_id = {r["id"]: r for r in rows}
+    if not _SGAP_KT_ROWS <= set(by_id):
+        return [f"決策表少了 {sorted(_SGAP_KT_ROWS - set(by_id))}"]
+    out = []
+    for what, code, want, ok in _SGAP_KT:
+        segs = m._kt_sit_text_segments("a/b/X.kt", code, rows)
+        got = {rid for sg in segs for rid in sg["rows"]} & _SGAP_KT_ROWS
+        if got != want:
+            out.append(f"{what}:叫出 {sorted(got)},預期 {sorted(want)}")
+        passed = {rid for rid in got if kp._sit_first_pass(m, [sg for sg in segs if rid in sg["rows"]], by_id[rid], "main")[0] is not None}
+        if passed != ok:
+            out.append(f"{what}:主寫對得上 {sorted(passed)},預期 {sorted(ok)}")
+    return out
+
+
+def t_kt_security_situation_rows():
+    """[S6] D-61 到 D-64:改動碰到生物辨識、密碼欄遮罩、防截圖、裝置真偽的寫法時叫得出對應的列;標準寫法對得上主寫、把防護關掉的寫法對不上。
+    翻紅釘:觸發字拿掉 authenticate( → 「拿掉加密物件後剩下的那一行」叫不出;證據樣式改成只認名字 → 「把擋觸控關掉」「把防截圖清掉」變成對得上。"""
+    print("t_kt_security_situation_rows")
+    m, kp = _lng_module(), _ktpack()
+    rows, probs = kp.dt_table(kp.CATALOG.read_text(encoding="utf-8"))
+    check("S6 前置:決策表讀得懂", probs == [], str(probs[:3]))
+    got = _sgap_kt_problems(m, kp, rows)
+    check("S6 每段寫法叫得出的列與主寫對不對得上,都跟預期一樣", got == [], str(got)[:800])
+    code = "class U {\n    fun open() {\n        prompt.authenticate(info)\n    }\n}\n"
+    adds, dels = [(3, "        prompt.authenticate(info)")], ["        prompt.authenticate(info, BiometricPrompt.CryptoObject(c))"]
+    rx = m._kt_sit_rows_rx(rows)
+    hits = m._kt_sit_hits((adds, dels), code.split("\n"), rx)
+    check("S6 把加密物件從呼叫裡拿掉的改動,新增的那一行叫得出 D-61", [(ln, "D-61" in g) for ln, g in hits] == [(3, True)], str(hits))
+    check("已知限制:整行刪掉防護、沒有新增行的改動問不到(寫在型錄與 kotlin規則包;情境題改成也看刪行時這條要跟著改)",
+          m._kt_sit_hits(([], ["    w.addFlags(WindowManager.LayoutParams.FLAG_SECURE)"]), code.split("\n"), rx) == [], "")
+    text = kp.CATALOG.read_text(encoding="utf-8")
+    for rid, old, new, what in (("D-61", "CryptoObject、authenticate(", "CryptoObject", "拿掉加密物件後剩下的那一行"),
+                                ("D-62", r"\bfilterTouchesWhenObscured\s*=\s*true", r"\bfilterTouchesWhenObscured\b", "把擋觸控關掉"),
+                                ("D-63", r"\baddFlags\s*\(.*\bFLAG_SECURE\b", r"\bFLAG_SECURE\b", "把防截圖清掉"),
+                                ("D-64", r"(?!\s*null\b)", "", "挑戰值給 null")):
+        line = next((x for x in text.split("\n") if x.startswith(f"| {rid} |")), "")
+        bad_rows, _p = kp.dt_table(text.replace(line, line.replace(old, new), 1))
+        got = _sgap_kt_problems(m, kp, bad_rows)
+        check(f"★改壞★ {rid} 改成抓不到或只認名字 → 點名「{what}」", old in line and any(p.startswith(what) for p in got), str(got)[:300])
+    note = (_cspack_repo() / _KTPACK_REL / "rules-unwired" / "architecture.yml").read_text(encoding="utf-8")
+    check("生物辨識規則仍在不接閘那一級,而且寫明改由 D-61 問", "id: kt-biometric-no-crypto" in note and "D-61" in note, "")
+
+
+_SGAP_CSRULE = "cs-auth-unsigned-token-accepted"
+
+
+def t_csharp_unsigned_token_rule():
+    """[S7] cs-auth-unsigned-token-accepted:壞例每處都報、已知漏三支與一般好例不報(行號另由 _CSSEC_BAD_HITS 那支逐行釘);
+    拿掉任何一個排除條件,都有一支好例變成誤報;把量完後放掉的兩個排除條件加回去,對應的壞例就漏掉。預期值:計劃預期值表 S7 與 2026-12-24 實跑。"""
+    print("t_csharp_unsigned_token_rule")
+    import shutil as _sh
+    m, sg = _ktpack(), _cssec_need_sg()
+    root = _cspack_copy()
+    try:
+        pack = root / _CSPACK_REL
+        yml = pack / "rules-unwired" / f"{_SGAP_CSRULE}.yml"
+        orig = yml.read_text(encoding="utf-8")
+
+        def names():
+            got = {}
+            for kind in ("bad", "good"):
+                hits = _cssec_scan(m, sg, pack, "sgconfig-unwired.yml", pack / "samples" / kind / _SGAP_CSRULE)
+                got[kind] = None if hits is None else {n: sum(1 for r, x, _ln in hits if x == n and r == _SGAP_CSRULE) for n in {h[1] for h in hits}}
+            return got
+
+        base = names()
+        want_bad = {"UnsignedTokenAccepted.cs": 2, "DecryptionKeyStillUnsigned.cs": 1, "SamlAndJwtSameFile.cs": 1, "SamlAndJwtOptionsSameFile.cs": 2, "SignatureValidatorNull.cs": 1}
+        check("S7 壞例每處都報,三支 known-miss- 不報", base["bad"] == want_bad, str(base["bad"]))
+        check("S7 好例只有已知誤報那支會中", base["good"] == {"review-fp-OwnMiddleware.cs": 1}, str(base["good"]))
+        miss = sorted(f.name for f in (pack / "samples" / "bad" / _SGAP_CSRULE).glob("known-miss-*.cs"))
+        check("S7 前置:三支已知漏樣本在", miss == ["known-miss-AssignedLater.cs", "known-miss-CommentTricks.cs", "known-miss-NotLiteral.cs"], str(miss))
+        sig = "    not: { has: { kind: assignment_expression, regex: '^SignatureValidator\\w*\\s*=', not: { regex: '=\\s*null$' } } }\n"
+        jwt = "      not: { regex: 'AddJwtBearer|JwtBearerOptions|JwtSecurityToken|JsonWebTokenHandler' }\n"
+        saml = orig[orig.index("  not:\n    inside:\n      kind: compilation_unit"):]
+        for what, old, new, side, name, flagged in (
+                ("拿掉「另給 SignatureValidator 就不報」", sig, "", "good", "CustomSignatureValidator.cs", True),
+                ("拿掉「只用 SAML 的檔不報」", saml, "", "good", "SamlEnvelope.cs", True),
+                ("SAML 那條不管檔裡有沒有 JWT", jwt, "", "bad", "SamlAndJwtSameFile.cs", False),
+                ("加回「有解密金鑰就不報」", "SignatureValidator\\w*", "(SignatureValidator|TokenDecryptionKey)\\w*", "bad", "DecryptionKeyStillUnsigned.cs", False),
+                ("SignatureValidator 給 null 也當成另有驗證", ", not: { regex: '=\\s*null$' }", "", "bad", "SignatureValidatorNull.cs", False),
+                ("JWT 字樣少了 JwtBearerOptions 與 JwtSecurityToken", "JwtBearerOptions|JwtSecurityToken|", "", "bad", "SamlAndJwtOptionsSameFile.cs", False),
+                ("改成連 true 也抓", r"=\s*false$", r"=\s*(true|false)$", "good", "SignedTokensRequired.cs", True),
+                ("改成也抓 ValidateIssuerSigningKey", "'^RequireSignedTokens", "'^(RequireSignedTokens|ValidateIssuerSigningKey)", "good",
+                 "SignedTokensRequired.cs", True)):
+            yml.write_text(orig.replace(old, new, 1), encoding="utf-8")
+            got = names()[side]
+            check(f"★改壞★ {what} → {name} {'被誤報' if flagged else '漏掉'}", orig.count(old) == 1 and got is not None and (name in got) is flagged, str(got))
+    finally:
+        _sh.rmtree(root, ignore_errors=True)
+
+
+def _sgap_signing_doc_problems(cat, sec):
+    """[S8] 型錄與技能文件講簽章驗證的字 → 問題清單。"""
+    out = []
+    row = next((x for x in cat.split("\n") if x.startswith("| SGC-26 |")), "")
+    if f"`{_SGAP_CSRULE}`" not in row or "| 停放 |" not in row:
+        out.append("〈告警型錄〉沒有 SGC-26 那一列,或級別不是停放")
+    cover = _ktpack()._section(cat, "資安涵蓋") or ""
+    cells = [x for x in cover.split("\n") if x.startswith("| ")]
+    if not any(x.split("|")[1].count("`RequireSignedTokens`") and "SGC-26" in x and "停放(不擋)" in x for x in cells):
+        out.append("〈資安涵蓋〉沒寫 RequireSignedTokens 由停放級的 SGC-26 認、不擋")
+    for name, text in (("型錄", cat), ("技能文件", sec)):
+        if not any("ValidateIssuerSigningKey" in x and "預設值" in x and "不等於關簽章驗證" in x for x in text.split("\n")):
+            out.append(f"{name}沒寫明 ValidateIssuerSigningKey = false 是預設值、不等於關簽章驗證")
+        if "`RequireSignedTokens = false`、`ValidateIssuerSigningKey = false`" in text or "`RequireSignedTokens`、`ValidateIssuerSigningKey` 設成 `false`)" in text:
+            out.append(f"{name}還把兩個屬性並列成關簽章驗證")
+    if not any("RequireSignedTokens = false" in x and "沒有會擋的機檢" in x and f"`{_SGAP_CSRULE}`" in x for x in sec.split("\n")):
+        out.append("技能文件沒寫明 RequireSignedTokens = false 沒有會擋的機檢、只有停放級那條規則認得")
+    return out
+
+
+def t_csharp_signing_docs_correct():
+    """[S8] 型錄與技能文件:RequireSignedTokens = false 只有停放級規則認得、不擋;ValidateIssuerSigningKey = false 是預設值、不等於關簽章驗證。
+    翻紅釘:兩個屬性寫回並列、拿掉「不等於」那句、把級別寫成接閘,各報一條。"""
+    print("t_csharp_signing_docs_correct")
+    repo = _cspack_repo()
+    cat, sec = (repo / _CSCAT_REL).read_text(encoding="utf-8"), (repo / _CSSKILL_SEC_REL).read_text(encoding="utf-8")
+    got = _sgap_signing_doc_problems(cat, sec)
+    check("S8 真文件 0 個問題", got == [], str(got))
+    row = next((x for x in cat.split("\n") if x.startswith("| SGC-26 |")), "")
+    for what, c2, s2, key in (
+            ("技能文件兩個屬性又並列", cat, sec + "\n- 關簽章驗證(`RequireSignedTokens = false`、`ValidateIssuerSigningKey = false`)\n", "技能文件還把兩個屬性並列"),
+            ("技能文件拿掉「不等於關簽章驗證」", cat, sec.replace("不等於關簽章驗證", "也算關簽章驗證"), "技能文件沒寫明 ValidateIssuerSigningKey"),
+            ("SGC-26 寫成接閘", cat.replace(row, row.replace("| 停放 |", "| 接閘 |"), 1), sec, "級別不是停放"),
+            ("技能文件說有會擋的機檢", cat, sec.replace("沒有會擋的機檢", "有機檢"), "沒有會擋的機檢")):
+        got = _sgap_signing_doc_problems(c2, s2)
+        check(f"★改壞★ {what} → 報那一條", len(got) == 1 and key in got[0], str(got))
 
 
 if __name__ == "__main__":

@@ -35,6 +35,7 @@ verified_by:
   - "[[Verification/2026-11-02_留痕驗過審查實作驗證]]"
   - "[[Verification/代碼審收尾順序首輪自我變異]]"
   - "[[Verification/2026-12-11_高風險改動要高風險審查留痕實作驗證]]"
+  - "[[Verification/2026-12-24_資安檢查補三個缺口]]"
 summary: |-
   WHY:高風險代碼審的鏡頭5 通才照 Claude Code 官方 `/code-review` 的八角度審法看(範本 §7.9),仍用 Lumos 子代理跑 [出處:[[Projects/原生代碼審當通才席_計劃]];使用者 2026-10-14 裁] [因:要官方的審法,又要保住子代理的唯讀隔離、自寫引句與嚴重度規則] [不選:無頭跑官方工具再轉格式(設計審 r1 四席指出隔離變弱、第二套引句與等級規則、注入假等級行)] [代價:官方更新不會自動跟上,靠回頭條件定期比對] [test:t_templates_generalist_lens_section]
   WHY:[2026-10-07 [[Projects/合併進主線認合進來那側的留痕_計劃]]]推送檢查遇到合併提交時,審查留痕與表態在目標分支沒有或過期時,改認「合進來那一側」的紀錄:第一個母是推送範圍原始起點(2026-12-04 起推送前掛鉤另傳 --push-old 時改比推送前的遠端舊值)、第一個母是第二個母的祖先、合併結果只差簿記檔、紀錄從第二個母那棵樹的帳本讀、紀錄那個提交包含第一個母且之後只動簿記檔(不看分支名);判不了一律不認;2026-12-11 起分級 high 時那一側的通過紀錄還要拿得出 high 審查的證據,最新一筆拿不出而那一側自己的提交上有較早的 high 審查就補足([[Projects/高風險改動要高風險審查留痕_計劃]]) [出處:PR #28 合進主線後 CI 紅燈;設計審三輪,每條都是審查席實測打穿過的洞] [因:主線檢查只讀 branch=main 的紀錄,高風險合併請求一合進主線就紅] [不選:合併後在主線補記一筆(沒審過任何東西的紀錄)] [test:t_codeloop_check_merge_side_pass] [test:t_codeloop_check_merge_side_dispositions]
@@ -243,7 +244,7 @@ WHY: 本次優先補正常行為保護與新問題歸因，因為只證明原問
 REVISIT:2026-11-03 依試行計劃檢查樣本與成本，決定停止、縮減或經使用者裁決後延長。
 
 ## 組件
-- `scripts/lumos` `cmd_pitfalls`:三模式(spec 提問 / --check 缺節擋 / --diff 代碼風險 manifest+tier),vault-free、詞表自帶。
+- `scripts/lumos` `cmd_pitfalls`:三模式(spec 提問 / --check 缺節擋 / --diff 代碼風險 manifest+tier),詞表自帶;分級不讀筆記庫。會讀的只有兩處提醒:計劃模式比已知坑,以及碰到敏感面時查有沒有登記資安護欄(改動側讀提交樹那一版)。
 - `cmd_loop_status --gate` 的 `--spec` 改可選(缺 → G1 skip;供 code-loop 吃 G2 枯竭錨)。
 - `skills/lumos-code-loop/SKILL.md`:對抗代碼審(bug canary 四型+三道防污染+辯方+證據閘+mutation 冒煙),tier high 觸發。
 - 接線:orchestrator-prompt(步驟1節名+2.8 pitfalls --check)/graph-discipline(終審前 --diff→code-loop)/design-loop skill(審前 --check)/project-notes(指令表+gate 契約)。
@@ -309,7 +310,7 @@ WHY:表態的來源座標必須共用引用驗證入口，避免同一個不存�
 
 ## 架構對齊段多了目標架構兩鍵(2026-10-09,[[Projects/架構對齊可宣告目標架構_計劃]])
 
-`pitfalls --diff --json` 的 arch_alignment 在專案宣告了 arch_targets 時才多 targets(節點→檔清單)與 warnings(壞宣告的固定警告);沒宣告的專案輸出逐字不變,files 的值型別也沒改。目標組的檔不找鄰居、沒有鄰居也照列,也不算張力候選。這裡只讀起點版設定、不讀節點——維持不載圖譜;規則內容由派工鏡頭附(見 [[Systems/arch-alignment-lens]])。code-loop check 用跟表態同一個範圍印「架構對齊基準:目標 <節點> N 支檔」,範圍內改了宣告或目標節點再多印一行,兩行都不改判定。
+`pitfalls --diff --json` 的 arch_alignment 在專案宣告了 arch_targets 時才多 targets(節點→檔清單)與 warnings(壞宣告的固定警告);沒宣告的專案輸出逐字不變,files 的值型別也沒改。目標組的檔不找鄰居、沒有鄰居也照列,也不算張力候選。這一段只讀起點版設定、不讀節點、不載圖譜(會載圖譜的是另一段:改動碰到敏感寫法時的沒登記資安護欄提醒);規則內容由派工鏡頭附(見 [[Systems/arch-alignment-lens]])。code-loop check 用跟表態同一個範圍印「架構對齊基準:目標 <節點> N 支檔」,範圍內改了宣告或目標節點再多印一行,兩行都不改判定。
 
 `pitfalls --diff --json` 的輸出改成無損跳脫(2026-10-09,[[Projects/架構對齊可宣告目標架構_計劃]] 代碼審 r2):行與段分隔、控制、雙向覆寫這幾類字元寫成 JSON 的 \uXXXX,讀回來的值不變。原因是檔名由被審分支決定,U+2028 原樣輸出時 code-loop check 與 pre-push 用逐行方式找 JSON 那一行會切壞,走 fail-open 放行。讀 diff 那一端同理(r3):解析 git diff 只照換行切行,不用 splitlines——它也在 U+2028、U+0085、單獨的 CR 切,內容或檔名帶這些字元時,一行新增碼會被切成「新增的前半」加「當成脈絡的後半」,風險寫法漏掃、分級被繞過。r4 再補兩處:git 輸出改用位元組讀(文字模式會先把單獨的 CR 換成換行),檔頭認得 git 加了 C 式引號的檔名(檔名含 tab、雙引號、反斜線時 git 整段包引號,原本認不得,那支檔的新增行被算到上一支檔頭上或整支消失);切行與檔頭跟派工鏡頭共用同兩支函式。
 
@@ -370,7 +371,7 @@ WHY:`pitfalls` 的人可讀輸出在 `tier:` 那行下面多印「這級仍要�
 代碼審 r3(2026-10-15)折入:批次讀取「在但沒讀 → 空字串」只給建置檔與 package.json(`_role_marker_file`);被審的原始檔(.java、.kt…)超過單檔或整批上限沒讀時維持 None、判不出——空字串會讓 .java 走到「沒有 android 匯入 → 後端」。問大小的 `_nodehome_cat_sizes` 遇到含換行的路徑整批回 None(跟 `_nodehome_cat_blobs` 一樣,避免輸出行數錯位)。測試檔判定的 `test_` 只認檔名開頭或 / 之後(contest_form.tsx 不算)。測試 t_review_roles_huge_source_stays_unknown、t_review_roles_total_cap_source_stays_unknown、t_nodehome_cat_sizes_newline_path_whole_batch_none、t_test_pat_test_underscore_anchored。
 
 
-2026-12-17([[Projects/原始碼集分類統一判測試_計劃]]):「這支檔算不算測試、要不要出題」改問 `_scan_test_path`——字面樣式照舊,再加 Gradle 預設版面的測試原始碼集(`testDebug`、`androidTestDemo`、`commonTest` 這類資料夾底下的 Kotlin、Java 檔;名字規則與會認錯的情況只寫在 [[Systems/gradle模組認法]])。問它的是提問類:棧別題與情境題出不出、決策列、角色鏡頭算不算、平台排除、不可逆提示,以及推送前分級後段逐檔的三處。專案在主線設定的 `source_sets` 宣告成測試的資料夾也不出題、宣告成正式碼的照出([[Projects/原始碼集專案宣告_計劃]];入口各讀一次主線可信版本、當參數傳給 `_scan_test_path`;不可逆提示那一處不傳,照名字規則;規則寫在 [[Systems/gradle模組認法]]〈專案宣告〉)。刻意不跟的(這幾處也不讀宣告):
+2026-12-17([[Projects/原始碼集分類統一判測試_計劃]]):「這支檔算不算測試、要不要出題」改問 `_scan_test_path`——字面樣式照舊,再加 Gradle 預設版面的測試原始碼集(`testDebug`、`androidTestDemo`、`commonTest` 這類資料夾底下的 Kotlin、Java 檔;名字規則與會認錯的情況只寫在 [[Systems/gradle模組認法]])。問它的是提問類:棧別題與情境題出不出、決策列、角色鏡頭算不算、平台排除、不可逆提示、沒登記資安護欄的提醒,以及推送前分級後段逐檔的三處。專案在主線設定的 `source_sets` 宣告成測試的資料夾也不出題、宣告成正式碼的照出([[Projects/原始碼集專案宣告_計劃]];入口各讀一次主線可信版本、當參數傳給 `_scan_test_path`;不可逆提示那一處不傳,照名字規則;規則寫在 [[Systems/gradle模組認法]]〈專案宣告〉)。刻意不跟的(這幾處也不讀宣告):
 
 - 逐行掃風險型樣的那一段照舊只用字面樣式——測試原始碼集裡的危險寫法照掃、照算進風險分級。名字規則裡「以 Test 結尾」那一半沒有官方保證(產品風味叫 `abTest` 時是正式碼),認錯時少掉的只能是提問,不能是分級。
 - 架構對齊與舊檔清單(`_arch_code_file`、`_arch_alignment_hints`)與 `_stack_changed_ok` 本體照舊用字面樣式(情境段是在它外面多問一次 `_scan_test_path`):變體與跨平台測試資料夾的檔照舊會被拿去對齊(多問)。後一半裁成不跟(舊檔清單的條款明訂含這類檔,代價是多問、不少查),見 [[Projects/原始碼集專案宣告_計劃]]〈不做〉。
@@ -384,7 +385,7 @@ WHY:`pitfalls` 的人可讀輸出在 `tier:` 那行下面多印「這級仍要�
 - 架構對齊對照檔排除原封不動的工具自帶檔(見 [[Systems/arch-alignment-lens]])。
 - 綁的測試:`t_pitfalls_stage_frontend_facets_listed`、`t_pitfalls_spec_mode_lists_frontend_facets`、`t_pitfalls_check_frontend_hint_keeps_rc`、`t_stack_key_e2e_path_is_infra`、`t_pitfalls_diff_e2e_sql_not_product_claim`、`t_pitfalls_diff_plain_shell_sql_still_claimed`、`t_test_infra_path_skips_e2ee_source`、`t_test_infra_data_files_no_stack_key`。
 
-- 2026-10-20 code-loop check 多一道安全證據(reason_kind `security_evidence`),排在所有放行早退之前、不看 tier;沒登記資安護欄的專案輸出不變。說明的家在 [[Systems/安全證據閘]]。
+- 2026-10-20 code-loop check 多一道安全證據(reason_kind `security_evidence`),排在所有放行早退之前、不看 tier;沒登記資安護欄的專案不判;2026-12-24 起改動碰到敏感寫法時由 `_secgap_diff` 多印兩行提醒、`--json` 多 `security_gap` 鍵,不進分級([[Projects/資安檢查補三個缺口_計劃]])。說明的家在 [[Systems/安全證據閘]]。
 - 2026-10-20 `--stage` 的觸發判法收成 `_facet_triggered`:既有各項照舊用 `when`(任一條命中);資安七項改用選填鍵 `triggers`(`[{"words": [...], "min_distinct": 2}, {"words": [...], "min_distinct": 1, "plus_any": [...]}]`,任一條規則成立就觸發),一項只能有其中一個;選填鍵 `hint` 由通用迴圈在問題句後多印一行。`--stage --json` 照舊原樣序列化整列,新項多 `triggers`、`hint` 鍵、沒有 `when`,既有各項逐字不變(`t_secq_s08_s11_existing_unchanged`)。表的內容源在 [[Systems/情境出題]]。
 
 ## 新增告警那一步接作弊比對(2026-11-02)
