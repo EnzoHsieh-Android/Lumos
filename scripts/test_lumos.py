@@ -160932,7 +160932,7 @@ _CSSEC_LIST_RULE = "cs-auth-addauthorization-without-fallbackpolicy"   # 清單�
 # 型錄〈告警型錄〉節首段「這幾個代號保留、不拿去編別的規則」那一句列的代號(範圍寫法展開後)要跟這裡是同一個集合。
 # 第二批入包或撤掉一條規則時改這裡,同時改節首段那一句(計劃附錄 G 的步驟);不含 SGC-4(第 5 層的指標規則,已入包)。
 _CSSEC_RESERVED = ("SGC-9", "SGC-16", "SGC-19", "SGC-20", "SGC-21", "SGC-22", "SGC-23", "SGC-24", "SGC-25")
-# 計劃預期值表 S2、S3:停放設定掃壞例,每條規則命中自己壞例的檔與行號(合計 33 處),加 SGC-26 的 4 處
+# 計劃預期值表 S2、S3:停放設定掃壞例,每條規則命中自己壞例的檔與行號(合計 33 處),加 SGC-26 的 7 處
 _CSSEC_BAD_HITS = {
     "cs-auth-read-token-no-validation": {"ReadTokenNoValidation.cs": [10, 15]},
     "cs-auth-config-flag-false": {"ConfigFlagFalse.cs": [11, 12, 17]},
@@ -160955,8 +160955,8 @@ _CSSEC_FP_HITS = {
     "cs-auth-open-redirect-nonliteral": ("review-fp-CheckedWithIsLocalUrl.cs", [17, 22]),
     "cs-auth-unsigned-token-accepted": ("review-fp-OwnMiddleware.cs", [13])}
 _CSSEC_PLAIN_GOOD = 16     # 不是 review-fp- 開頭的資安好例支數(計劃預期值表 S2 的 13 支,加 SGC-26 的 3 支)
-# 三級設定掃整個 samples/ 的處數(計劃〈實測〉十一、十二的 52 處,加指標規則的壞例 4 處與已知誤報樣本 1 處、SGC-26 的壞例 4 處與已知誤報樣本 1 處)
-_CSSEC_SAMPLE_TOTALS = {"sgconfig.yml": 3, "sgconfig-review.yml": 0, "sgconfig-unwired.yml": 62}
+# 三級設定掃整個 samples/ 的處數(計劃〈實測〉十一、十二的 52 處,加指標規則的壞例 4 處與已知誤報樣本 1 處、SGC-26 的壞例 7 處與已知誤報樣本 1 處)
+_CSSEC_SAMPLE_TOTALS = {"sgconfig.yml": 3, "sgconfig-review.yml": 0, "sgconfig-unwired.yml": 65}
 _CSSEC_CFGS = ("sgconfig.yml", "sgconfig-review.yml", "sgconfig-unwired.yml")
 _CSSEC_MIN_RULE = ('id: {rid}\nlanguage: csharp\nseverity: {sev}\nmessage: "[SGC-1]測試用的假規則;改成別的寫法"\n'
                    "rule:\n  pattern: ZzNoSuchCall.Qq()\n")
@@ -161070,9 +161070,9 @@ def t_csharp_rulepack_security_not_wired():
 
 
 def t_csharp_rulepack_security_rules():
-    """[S2] 停放設定掃資安壞例:12 條各自命中自己的壞例,檔名、處數、行號等於計劃預期值表(合計 37 處,沒有被別條命中);
+    """[S2] 停放設定掃資安壞例:12 條各自命中自己的壞例,檔名、處數、行號等於計劃預期值表(合計 40 處,沒有被別條命中);
     16 支不是 review-fp- 開頭的資安好例三級設定都 0 命中(含 FrameworkRejectsAnyOrigin.cs:AllowAnyOrigin 配 AllowCredentials 框架自己會擋,不抓);
-    六支 review-fp- 好例各自只被所屬那條停放級規則命中(行號照表,合計 9 處);三級設定掃整個 samples/ 是接閘 3、覆核 0、停放 62 處(資安與地基 57 處,加指標規則 5 處)。
+    六支 review-fp- 好例各自只被所屬那條停放級規則命中(行號照表,合計 9 處);三級設定掃整個 samples/ 是接閘 3、覆核 0、停放 65 處(資安與地基 60 處,加指標規則 5 處)。
     翻紅釘:SGC-8 的正規式拿掉 (?s)(不認換行)→ 第 22、31 行不中、點名那條;SGC-10 拿掉「只認最外層呼叫」那個結構條件 →
     共用自檢照樣通過(它只要求至少命中一處)、這裡的逐行比對會紅。"""
     print("t_csharp_rulepack_security_rules")
@@ -161092,14 +161092,14 @@ def t_csharp_rulepack_security_rules():
           "AllowAnyOrigin()" in ftext and "AllowCredentials()" in ftext, ftext[:200])
     sg = _cssec_need_sg()
     probs = _cssec_hit_problems(m, sg, pack)
-    check("S2 停放設定掃資安壞例與已知誤報樣本:檔名、處數、行號逐一等於預期值表(壞例 37 處、誤報樣本 9 處)", probs == [], str(probs)[:600])
+    check("S2 停放設定掃資安壞例與已知誤報樣本:檔名、處數、行號逐一等於預期值表(壞例 40 處、誤報樣本 9 處)", probs == [], str(probs)[:600])
     for cfg in _CSSEC_CFGS:
         got = {f.name: _cssec_scan(m, sg, pack, cfg, f) for f in plain}
         check(f"S2 {cfg} 掃 {_CSSEC_PLAIN_GOOD} 支一般資安好例各 0 命中(含 FrameworkRejectsAnyOrigin.cs)",
               bool(got) and all(v == [] for v in got.values()), str({k: v for k, v in got.items() if v != []})[:400])
     scans = {cfg: _cssec_scan(m, sg, pack, cfg, pack / "samples") for cfg in _CSSEC_CFGS}
     totals = {cfg: None if g is None else len(g) for cfg, g in scans.items()}
-    check("S2 三級設定掃整個 samples/:接閘 3、覆核 0、停放 62 處", totals == _CSSEC_SAMPLE_TOTALS, str(totals))
+    check("S2 三級設定掃整個 samples/:接閘 3、覆核 0、停放 65 處", totals == _CSSEC_SAMPLE_TOTALS, str(totals))
     roots = [_cspack_copy() for _ in range(2)]
     try:
         ra, rb = (r / _CSPACK_REL for r in roots)
