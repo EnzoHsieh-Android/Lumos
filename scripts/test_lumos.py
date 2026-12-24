@@ -239061,6 +239061,9 @@ def t_tsplit_split_and_verify():
     check("S13 裝飾器與沒有名字的迴圈跟著走", "@deco\ndef t_b" in body and "R[_k] = 1" in body, body)
     check("S13 執行器、載入行、共用輔助函式留在入口,入口沒有測試",
           all(x in entry.read_text(encoding="utf-8") for x in ("def main", "def mkvault", "# >>> 載入測試分檔")) and "def t_" not in entry.read_text(encoding="utf-8"), "")
+    head = body.split(sp.HEADER_END)[0]
+    check("S13 檔頭只關掉「名字沒定義」這一種告警(名字在入口,單看分檔一定報),別種照樣報",
+          "\n# ruff: noqa: F821\n" in head and head.count("noqa") == 1, head)
     moved = "".join(sp.strip_header(p.read_text(encoding="utf-8")) for p in (a, c))
     check("S13 逐位元組:分檔與入口的每一行加起來就是原本那份", sorted((moved + entry.read_text(encoding="utf-8")).split("\n")) == sorted(_TS_MINI.split("\n")), "")
     for label, name, do in (("改一個字元", "t_a", lambda: _ts_sub(root, _TS_A, "y = 1", "y = 2")),
