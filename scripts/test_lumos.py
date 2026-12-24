@@ -235681,5 +235681,247 @@ def t_lsplit_damaged_told():
         _lsp_rm(root)
 
 
+# ── 沒登記資安護欄時明講「這次沒有判」([[Projects/資安檢查補三個缺口_計劃]] S1-S5)──
+_SGAP_SAY = "提醒:資安證據檢查這次沒有判"
+_SGAP_HOWTO = "commands/10-資安護欄.md"
+
+
+def _sgap_env():
+    """子程序的環境:拿掉掛鉤傳下來的 git 變數,免得臨時儲存庫的指令落到別的 repo。"""
+    e = {k: v for k, v in _os_mod.environ.items() if not k.startswith("GIT_")}
+    return {**e, **_SG_ENV}
+
+
+def _sgap_run(*args, cwd):
+    return subprocess.run([str(a) for a in args], capture_output=True, text=True, cwd=str(cwd), env=_sgap_env())
+
+
+def _sgap_git(root, *a):
+    r = _sgap_run("git", *a, cwd=root)
+    if r.returncode != 0:
+        raise AssertionError(f"git {a} 失敗:{r.stderr}")
+    return r.stdout.strip()
+
+
+def _sgap_put(root, files):
+    for rel, text in files.items():
+        f = Path(root) / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text, encoding="utf-8")
+
+
+def _sgap_node(lifecycle, about):
+    """登記一條護欄的節點;lifecycle=candidate、active…,broken=JSON 寫壞。"""
+    import json as _j
+    ctl = {"id": "C1", "revision": "r1", "concerns": ["security"], "lifecycle": lifecycle}
+    body = "{壞" if lifecycle == "broken" else _j.dumps({"schema_version": 2, "controls": [ctl]}, ensure_ascii=False)
+    return ("---\ntype: system\nstatus: doing\nabout_code:\n" + "".join(f"  - {a}\n" for a in about)
+            + "---\n# Home\n\n```lumos-security-v1\n" + body + "\n```\n")
+
+
+def _sgap_repo(files=None):
+    """main 一筆:兩支 C# 檔、一篇沒登記的節點;files 蓋上去或多加。"""
+    root = Path(tempfile.mkdtemp(prefix="gctl-secgap-")).resolve()
+    _sgap_git(root, "init", "-q", "-b", "main")
+    _sgap_put(root, {"src/A.cs": "class A {\n  [Authorize]\n  void M() {}\n}\n", "src/B.cs": "class B {\n  void M() {}\n}\n",
+                     "docs/x-knowledge/Systems/Plain.md": "---\ntype: system\nstatus: doing\n---\n# Plain\n",
+                     "docs/x-knowledge/MOC/i.md": "---\ntype: moc\n---\n# i\n", **(files or {})})
+    _sgap_git(root, "add", "-A")
+    _sgap_git(root, "commit", "-qm", "base")
+    return root
+
+
+def _sgap_commit(root, files, msg="改"):
+    """一筆改動 → 範圍字串(這一筆的前後)。"""
+    _sgap_put(root, files)
+    _sgap_git(root, "add", "-A")
+    _sgap_git(root, "commit", "-qm", msg)
+    return "HEAD~1..HEAD"
+
+
+def _sgap_cap(fn, *a, **k):
+    """同一行程呼叫、收 stdout(每次開子程序要 1 到 3 秒);git 環境變數同樣先拿掉 → (回傳值, 印的字)。"""
+    import contextlib
+    import io
+    old = {k2: v for k2, v in _os_mod.environ.items() if k2.startswith("GIT_")}
+    for k2 in old:
+        del _os_mod.environ[k2]
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            rv = fn(*a, **k)
+    finally:
+        _os_mod.environ.update(old)
+    return rv, buf.getvalue()
+
+
+def _sgap_diff(root, rng="HEAD~1..HEAD", human=False):
+    """→ (--json 的 security_gap, 人讀輸出(human=True 才跑,每跑一次一百多道 git), 分級, 離開碼)"""
+    import json as _j
+    mod = _load_lumos_inproc()
+    rcj, j = _sgap_cap(mod._pitfall_diff_mode, rng, root, True, no_lint=True)
+    rch, h = _sgap_cap(mod._pitfall_diff_mode, rng, root, False, no_lint=True) if human else (rcj, "")
+    d = _j.loads(next(ln for ln in j.splitlines() if ln.startswith("{")))
+    return d.get("security_gap"), h, d["tier"], (rcj, rch)
+
+
+def t_secgap_diff_unregistered():
+    """S1:碰到敏感寫法而專案沒登記 → pitfalls --diff 與 code-loop check(放行、擋下都要)印沒有判、哪一組、怎麼登記;離開碼與分級不變。"""
+    import re as _re
+    import json as _j
+    root = _sgap_repo()
+    try:
+        plain = _sgap_commit(root, {"src/B.cs": "class B {\n  int n;\n  void M() {}\n}\n"})
+        gap0, _o, tier0, _rc = _sgap_diff(root, plain)
+        check("S1 對照:沒碰到敏感寫法不印", gap0 is None, str(gap0))
+        for label, files in (("加 [AllowAnonymous]", {"src/B.cs": "class B {\n  int n;\n  [AllowAnonymous]\n  void M() {}\n}\n"}),
+                             ("刪掉 [Authorize]", {"src/A.cs": "class A {\n  void M() {}\n}\n"})):
+            gap, out, tier, rcs = _sgap_diff(root, _sgap_commit(root, files, label), human=label.startswith("加"))
+            check(f"S1 {label}:scope=project、組名對、點名那支檔", gap == {"scope": "project", "kinds": ["登入或權限"], "files": list(files)}, str(gap))
+            check(f"S1 {label}:離開碼 0、分級跟沒碰到時一樣", rcs == (0, 0) and tier == tier0, f"{rcs} {tier} {tier0}")
+            if label.startswith("刪掉"):
+                continue        # 印的句子與 code-loop check 走同一條路,真的跑一次就夠
+            check(f"S1 {label}:人讀輸出印沒有判、組名、怎麼登記", _SGAP_SAY in out and "登入或權限" in out and _SGAP_HOWTO in out, out[-600:])
+            c = _sgap_run(sys.executable, GRAPHCTL, "code-loop", "check", "--diff", "HEAD~1..HEAD", "--repo", root, cwd=root)
+            check(f"S1 {label}:code-loop check 放行小結也印", c.returncode == 0 and _SGAP_SAY in c.stdout and _SGAP_HOWTO in c.stdout, c.stdout + c.stderr)
+            hook = (Path(GRAPHCTL).resolve().parent / "hooks" / "pre-push").read_text(encoding="utf-8")
+            fwd = _re.search(r"_cl_ok_forward_re='([^']+)'", hook).group(1)
+            said = [ln for ln in c.stdout.splitlines() if _SGAP_SAY in ln or _SGAP_HOWTO in ln]
+            check(f"S1 {label}:兩行都過得了掛鉤的放行轉印樣式", len(said) == 2 and all(_re.search(fwd, ln) for ln in said), f"{fwd}\n{said}")
+            cj = _sgap_run(sys.executable, GRAPHCTL, "code-loop", "check", "--diff", "HEAD~1..HEAD", "--json", "--repo", root, cwd=root)
+            check(f"S1 {label}:code-loop check --json 帶 security_gap", _j.loads(cj.stdout.strip().splitlines()[-1]).get("security_gap") == gap, cj.stdout[-400:])
+        mod = _load_lumos_inproc()
+        esc = "\n".join(mod._secgap_say({"scope": "project", "kinds": ["付款"], "files": ["a\u202eb.cs"]}))
+        check("S1 檔名的控制字元要跳脫", "\u202e" not in esc and "\\u202e" in esc, esc)
+        # 擋下的那條路:把判定換成「被代碼審留痕擋下」,看印不印
+        real = mod._codeloop_guard_verdict
+
+        def fake(*_a, **_k):
+            fake.last_secgap = {"scope": "project", "kinds": ["付款"], "files": ["a.cs"]}
+            return {"blocked": True, "reason": "沒有留痕", "reason_kind": "code_loop", "tier": "high"}
+        mod._codeloop_guard_verdict = fake
+        try:
+            rc, said = _sgap_cap(mod.cmd_code_loop, "check", diff_range="HEAD~1..HEAD", repo=str(root))
+        finally:
+            mod._codeloop_guard_verdict = real
+        check("S1 被別的檢查擋下時也印、照樣擋", rc == 1 and _SGAP_SAY in said, f"{rc} {said[-500:]}")
+    finally:
+        shutil.rmtree(root)
+
+
+def t_secgap_diff_registered_elsewhere():
+    """S2:有登記時分三種——沒有一條生效(inactive)、生效但檔不在節點裡(files,只點名那幾支)、都蓋到(不印);寫壞與被這個分支刪掉也不印。"""
+    home = "docs/x-knowledge/Systems/Home.md"
+    chg = {"src/A.cs": "class A {\n  void M() {}\n}\n"}
+    chg_b = {"src/B.cs": "class B {\n  [AllowAnonymous]\n  void M() {}\n}\n"}
+    for label, life, files, want in (
+            ("只改有蓋到的 A", "active", chg, None), ("只改沒蓋到的 B", "active", chg_b, ("files", ["src/B.cs"])),
+            ("A、B 一起改", "active", {**chg, **chg_b}, ("files", ["src/B.cs"])), ("只有候選", "candidate", chg, ("inactive", ["src/A.cs"])),
+            ("已退役", "retired", chg, ("inactive", ["src/A.cs"])), ("登記寫壞", "broken", chg, None),
+            ("這個分支把登記刪了", "active", {**chg, home: "---\ntype: system\nstatus: doing\n---\n# Home\n"}, None)):
+        root = _sgap_repo({home: _sgap_node(life, ["src/A.cs"])})
+        try:
+            gap, _out, _tier, _rc = _sgap_diff(root, _sgap_commit(root, files))
+            got = (gap["scope"], gap["files"]) if gap else None
+            check(f"S2 {label}", got == want, f"{got} 要 {want}")
+        finally:
+            shutil.rmtree(root)
+
+
+def t_secgap_diff_quiet():
+    """S3:測試檔(含 C# 測試專案)、整行註解、文件、沒碰到五組寫法、超長行 → 不印、--json 不帶鍵。"""
+    root = _sgap_repo()
+    try:
+        _sgap_commit(root, {"src/A.Tests/LoginTests.cs": "class LoginTests {\n  [Authorize]\n  void M() {}\n}\n",
+                            "src/A.TestUtilities/Fake.cs": "class Fake {\n  [Authorize]\n}\n",
+                            "src/B.cs": "class B {\n  // signIn(user) 之後再說\n  /* [Authorize] */\n  string birthday;\n  int[] login = null;\n  void M() {}\n}\n",
+                            "docs/readme.md": "[Authorize] signIn(\n",
+                            "web/min.js": "a" * 1990 + ";signIn(x);\n"})
+        gap, _o, _t, _r = _sgap_diff(root)
+        check("S3 都不提醒", gap is None, f"{gap}")
+        gap, _o, _t, _r = _sgap_diff(root, _sgap_commit(root, {"web/app.js": "function f() { signIn(x); }\n", "web/P.razor": "@attribute [Authorize]\n"}))
+        check("S3 對照:同一種寫法在產品程式、正常行長會提醒", gap and gap["files"] == ["web/P.razor", "web/app.js"], str(gap))
+    finally:
+        shutil.rmtree(root)
+    mod = _load_lumos_inproc()
+    for kind, yes, no in (
+            ("登入或權限", ["await HttpContext.SignInAsync(p)", "_m.PasswordSignInAsync(u, p)", "x.CheckPasswordAsync(u)", "h.HashPassword(u, p)",
+                      "auth.signInWithEmailAndPassword(e, p)", '[HttpDelete, Authorize(Roles="Admin")]', "@attribute [Authorize]", "jwt.verify(t, k)"],
+             ["int[] design = signing;", "loginButton.text = x", "authorize = 1"]),
+            ("付款", ["orders.refund(id)", "StripeClient.create()"], ["refundable = true", "// 退款"]),
+            ("個資", ["user.nationalId", "passport_no = x", "creditCardNumber"], ["birthday", "userId", "cardNumbers"]),
+            ("檔案上傳或下載", ["IFormFile file", "await DownloadImageAsync(url)", 'consumes = "multipart/form-data"'], ["upload = 1", "downloaded"]),
+            ("對外通知", ["var webhookUrl = x", "client.sendSms(p)"], ["send(x)", "notification"])):
+        rx = mod._SECGAP_KINDS[kind]
+        check(f"S3 {kind} 該中的都中", all(rx.search(s) for s in yes), str([s for s in yes if not rx.search(s)]))
+        check(f"S3 {kind} 不該中的都不中", not any(rx.search(s) for s in no), str([s for s in no if rx.search(s)]))
+    import time as _t
+    t0 = _t.monotonic()
+    for s in ("a" * 2000, "refund" * 333, "[a" * 1000, "signInWith" * 200, "sendMail " * 222):
+        mod._secgap_lines_hit([s] * 20)
+    check("S3 上限長度的行 100 行 3 秒內比完(沒有平方時間)", _t.monotonic() - t0 < 3, str(_t.monotonic() - t0))
+
+
+def t_secgap_plan():
+    """S4:計劃提到敏感面而連到的節點沒登記 → pitfalls、--stage 需求與驗證、spec-gate 都印同一句;連到有登記的(候選也算)就不印。"""
+    import json as _j
+    plan = "docs/x-knowledge/Projects/P_計劃.md"
+    pad = "這份計劃說明整體流程與畫面安排,逐步列出每一個步驟要做的事情與順序。" * 8
+
+    def body(link, text):
+        return (f"---\ntype: project\nstatus: doing\ncreated: 2026-10-01\nlands_in:\n  - Systems/{link}\n---\n# P\n\n## 為什麼\n\n{text}\n{pad}\n\n"
+                "## 驗收條款\n\n- [S1] 當使用者按下按鈕時,系統應顯示結果。[manual:人工看畫面]\n\n## 回退\n\n還原提交。\n")
+    auth = "使用者登入後依權限看到自己的資料。"
+    reg = {"docs/x-knowledge/Systems/Home.md": _sgap_node("candidate", ["src/A.cs"])}
+
+    mod = _load_lumos_inproc()
+
+    def outs(root):
+        f, got = str(root / plan), {}
+        for label, stage in (("計劃", None), ("需求", "需求"), ("驗證", "驗證"), ("架構", "架構")):
+            got[label] = _sgap_cap(mod.cmd_pitfalls, f, repo=str(root), stage=stage)[1]
+        env = mod.Env(root / "docs/x-knowledge")
+        got["規格閘"] = _sgap_cap(mod._spec_gate_security_line, env, "Projects/P_計劃.md")[1]
+        return got
+    for label, files, link, text, scope in (
+            ("整個專案沒登記", {}, "Plain", auth, "project"), ("連到的沒登記、別篇有", reg, "Plain", auth, "plan"), ("連到有登記的", reg, "Home", auth, None),
+            ("沒提到敏感面", {}, "Plain", "畫面多一個排序按鈕。", None), ("只提一次付款", {}, "Plain", "付款完成後回到首頁,退款另案。", None),
+            ("付款提三次", {}, "Plain", "退款要能查。退款失敗要重試。退款完成要通知。", "project"),
+            ("只寫在已排除那行", {}, "Plain", "- 已排除:登入與權限不動", None),
+            ("只寫在不做那節", {}, "Plain", "多一個按鈕。\n\n## 不做\n\n- 不改登入與權限\n\n## 別的\n", None)):
+        root = _sgap_repo({**files, plan: body(link, text)})
+        try:
+            got = outs(root)
+            hits = {k: _SGAP_SAY in v for k, v in got.items()}
+            want = scope is not None
+            check(f"S4 {label}:四個入口一致", hits == {"計劃": want, "需求": want, "驗證": want, "規格閘": want, "架構": False}, f"{hits}\n{got['規格閘'][-500:]}")
+            j = _sgap_cap(mod.cmd_pitfalls, str(root / plan), repo=str(root), as_json=True)[1]
+            sj = _sgap_cap(mod.cmd_pitfalls, str(root / plan), stage="需求", as_json=True)[1]
+            jd, sd = _j.loads(j[j.index("{"):]), _j.loads(sj)
+            check(f"S4 {label}:--json 的 scope", [(d.get("security_gap") or {}).get("scope") for d in (jd, sd)] == [scope, scope], f"{jd.get('security_gap')} {sd.get('security_gap')}")
+        finally:
+            shutil.rmtree(root)
+    outside = Path(tempfile.mkdtemp(prefix="gctl-secgap-")).resolve()
+    try:
+        _sgap_put(outside, {"p.md": body("Plain", auth)})
+        r = _sgap_run(sys.executable, GRAPHCTL, "pitfalls", "p.md", "--stage", "需求", cwd=outside)
+        check("S4 計劃不在筆記庫裡 → 不印", r.returncode == 0 and _SGAP_SAY not in r.stdout, r.stdout + r.stderr)
+    finally:
+        shutil.rmtree(outside)
+
+
+def t_secgap_evidence_howto():
+    """S5:沒登記的專案跑 security evidence → 多一行怎麼登記;離開碼與判定不變。"""
+    import json as _j
+    root = _sgap_repo()
+    try:
+        r = _sgap_run(sys.executable, GRAPHCTL, "security", "evidence", cwd=root)
+        check("S5 印怎麼登記、離開碼 0", r.returncode == 0 and _SGAP_HOWTO in r.stdout and "這一道不判" in r.stdout, r.stdout + r.stderr)
+        j = _j.loads(_sgap_run(sys.executable, GRAPHCTL, "security", "evidence", "--json", cwd=root).stdout)
+        check("S5 --json 判定不變", j["status"] == "no_registration" and j["blocked"] is False, str(j["status"]))
+    finally:
+        shutil.rmtree(root)
+
+
 if __name__ == "__main__":
     sys.exit(main())

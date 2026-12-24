@@ -384,7 +384,7 @@ WHY:`pitfalls` 的人可讀輸出在 `tier:` 那行下面多印「這級仍要�
 - 架構對齊對照檔排除原封不動的工具自帶檔(見 [[Systems/arch-alignment-lens]])。
 - 綁的測試:`t_pitfalls_stage_frontend_facets_listed`、`t_pitfalls_spec_mode_lists_frontend_facets`、`t_pitfalls_check_frontend_hint_keeps_rc`、`t_stack_key_e2e_path_is_infra`、`t_pitfalls_diff_e2e_sql_not_product_claim`、`t_pitfalls_diff_plain_shell_sql_still_claimed`、`t_test_infra_path_skips_e2ee_source`、`t_test_infra_data_files_no_stack_key`。
 
-- 2026-10-20 code-loop check 多一道安全證據(reason_kind `security_evidence`),排在所有放行早退之前、不看 tier;沒登記資安護欄的專案輸出不變。說明的家在 [[Systems/安全證據閘]]。
+- 2026-10-20 code-loop check 多一道安全證據(reason_kind `security_evidence`),排在所有放行早退之前、不看 tier;沒登記資安護欄的專案不判;2026-12-24 起改動碰到敏感寫法時由 `_secgap_diff` 多印兩行提醒、`--json` 多 `security_gap` 鍵,不進分級([[Projects/資安檢查補三個缺口_計劃]])。說明的家在 [[Systems/安全證據閘]]。
 - 2026-10-20 `--stage` 的觸發判法收成 `_facet_triggered`:既有各項照舊用 `when`(任一條命中);資安七項改用選填鍵 `triggers`(`[{"words": [...], "min_distinct": 2}, {"words": [...], "min_distinct": 1, "plus_any": [...]}]`,任一條規則成立就觸發),一項只能有其中一個;選填鍵 `hint` 由通用迴圈在問題句後多印一行。`--stage --json` 照舊原樣序列化整列,新項多 `triggers`、`hint` 鍵、沒有 `when`,既有各項逐字不變(`t_secq_s08_s11_existing_unchanged`)。表的內容源在 [[Systems/情境出題]]。
 
 ## 新增告警那一步接作弊比對(2026-11-02)

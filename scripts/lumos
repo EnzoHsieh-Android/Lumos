@@ -13934,6 +13934,7 @@ def _secev_render(rep):
          f"security_verdict: {rep['security_verdict']}(固定)", f"commit: {rep['commit']}  today_utc: {rep['today_utc']}"]
     if rep["status"] == "no_registration":
         L.append("沒有任何資安登記痕跡(lumos-security-v1 圍欄):這一道不判。")
+        L.append(_SECGAP_HOWTO)
         L += [f"提醒:{_secinv_show(w)}" for w in rep["warnings"]]
         return _secinv_lines_text(L)
     _secev_render_head(rep, L)
@@ -19074,18 +19075,14 @@ def cmd_spec_gate(env, node, no_run=False):
 
 def _spec_gate_security_line(env, rel, report=None):
     """規格閘的資安提醒(只印、不擋,不影響判門、退出碼與留痕;Projects/資安風險提問分階段_計劃〈三〉):
-    先便宜地看計劃 lands_in 與 related 連到的節點原文有沒有 lumos-security-v1 字樣,一篇都沒有就不印也不建快照;
+    先便宜地看計劃 lands_in 與 related 連到的節點原文有沒有 lumos-security-v1 字樣,一篇都沒有就不建快照,只在計劃碰到敏感面時印沒登記的提醒(_secgap_plan);
     有字樣才走盤點同一支 _secinv_report。出錯(讀取不完整、errors 非空、讀法拋錯)一律只印一行警告。"""
     try:
         n = env.notes.get(rel)
-        links = []
-        for k in ("lands_in", "related"):
-            for x in as_list(n.fields.get(k)) if n is not None else []:
-                t = str(x).strip().strip('"').removeprefix("[[").removesuffix("]]").split("|")[0]
-                if t:
-                    links.append(nfc(t if t.endswith(".md") else t + ".md"))
-        linked = [x for x in dict.fromkeys(links) if x in env.notes and _SECINV_MARK in (env_text(env, x) or "")]
+        linked = [x for x in _plan_linked_rels(n.fields if n is not None else {}) if x in env.notes and _SECINV_MARK in (env_text(env, x) or "")]
         if not linked:
+            for ln in _secgap_say(_secgap_plan(env.vault / rel, env_text(env, rel) or "")):
+                print(f"[spec-gate] {ln}")
             return
         rep, inv = report if report is not None else _secinv_report(env.vault)
         if not rep["read_complete"] or rep["errors"] or (inv is None and any(
@@ -89056,6 +89053,158 @@ def _affected_test_keys(repo_root, diff_range, code_files):
     return keys
 
 
+# ── 沒登記資安護欄時明講「這次沒有判」([[Projects/資安檢查補三個缺口_計劃]] 範圍 1)──
+# 資安證據那一道只判生效的資安護欄(_secev_active_sec);沒登記、只有候選、或碰到的檔不在生效護欄的節點裡,它都不判。這裡只提醒、不擋。
+# 五組寫法刻意窄:2026-12-24 在 11 個真實專案、1,196 個動到程式的提交上量過,約 5% 會提醒;中文詞與生日拿掉了(只中註解、字串與一般欄位)。
+# 每段重複都有上限、整行超過 _SECGAP_LINE_MAX 就不比:壓縮過的 js 一行幾萬字時,不設上限會變成平方時間(同 _EXTCODE_WHEN 的做法)。
+_SECGAP_KINDS = {k: re.compile(v) for k, v in {
+    "登入或權限": (r"\[[^\]\n]{0,200}?\b(?:Authorize|AllowAnonymous)\b|@(?:PreAuthorize|PostAuthorize|Secured|RolesAllowed|PermitAll)\b|\bSecurityFilterChain\b"
+              r"|\b(?:RequireAuthorization|AllowAnonymous|AddAuthentication|AddAuthorization|AddJwtBearer|UseAuthentication|UseAuthorization)\s{0,4}\("
+              r"|\b(?:TokenValidationParameters|BiometricPrompt|CredentialManager|LAContext)\b|\bpassport\.authenticate\s{0,4}\("
+              r"|\bjwt\.(?:sign|verify|decode|encode)\s{0,4}\(|\b(?:login_required|permission_required|permission_classes)\b"
+              r"|(?i:\b(?:signIn|signInWith\w{1,40}|passwordSignIn|logIn|doLogin|userLogin|(?:change|reset|verify|check|hash)Password)(?:Async)?\s{0,4}\()"),
+    "付款": (r"(?i)\b\w{0,40}?(?:refund|stripe|PaymentIntent|chargeCard|creditCard|capturePayment|createPayment|doPayment|processPayment|payOrder|orderPay"
+           r"|checkoutSession|BillingClient|SKPayment)\w{0,40}\s{0,4}[(.<]"),
+    "個資": (r"(?i)\b(?:national_?id|id_?card_?(?:no|number)|identity_?(?:no|number)|passport_?(?:no|number)|(?:credit_?)?card_?number|ssn"
+           r"|social_?security_?(?:no|number))\b"),
+    "檔案上傳或下載": (r"\b(?:IFormFile|MultipartFile|MultipartBody|UploadFile|DownloadManager)\b|multipart/form-data"
+                r"|\b(?:multer|PhysicalFile|putFile|putObject|PutObjectAsync)\s{0,4}\("
+                r"|(?i:\b(?:upload|download)(?:File|Image|Photo|Avatar|Attachment|Document|Apk)\w{0,40}\s{0,4}\()"),
+    "對外通知": (r"(?i)\bwebhook\w{0,40}\b|\b(?:SmtpClient|MailMessage|JavaMailSender|nodemailer|smtplib|FirebaseMessaging)\b|\bsendgrid\w{0,40}\b"
+             r"|\bsend(?:Email|Mail|Sms|Push)\w{0,40}\s{0,4}\("),
+}.items()}
+_SECGAP_EXTS = frozenset("kt java cs swift dart ts tsx js jsx vue py go rs php rb razor cshtml".split())
+_SECGAP_CS_EXTS = frozenset(("cs", "razor", "cshtml"))
+_SECGAP_LINE_MAX = 2000
+_SECGAP_SHOW_FILES = 3
+_SECGAP_PLAN_MIN = 3          # 計劃裡付款、對外送出的詞要出現幾次才算(一兩次多半只是順口提到)
+_SECGAP_HOWTO = "提醒:要讓它判就登記資安護欄:照技能 lumos-project-notes 的 commands/10-資安護欄.md 寫,再用 lumos security list 確認認得(這裡只提醒、不擋)"
+
+
+def _secgap_lines_hit(lines):
+    """一支檔的改動行 → 碰到的組名集合。整行註解與超長行不看;行尾註解與字串照看。"""
+    got = set()
+    for ln in lines:
+        s = ln.strip()
+        if not s or len(s) > _SECGAP_LINE_MAX or s.startswith(("//", "#", "--", "/*", "*", "<!--", "@*")):
+            continue
+        got.update(k for k, rx in _SECGAP_KINDS.items() if k not in got and rx.search(s))
+    return got
+
+
+def _secgap_changed(changed_lines, srcset_decl):
+    """這次改動 {檔: 增行與刪行} → {檔: 碰到的組名集合},只留有碰到的產品程式檔。"""
+    out = {}
+    for f, lines in changed_lines.items():
+        ext = f.rsplit(".", 1)[-1].lower() if "." in f.rsplit("/", 1)[-1] else ""
+        if ext not in _SECGAP_EXTS or _scan_test_path(f, srcset_decl) or (ext in _SECGAP_CS_EXTS and _cs_choice_test_name(f)):
+            continue
+        got = _secgap_lines_hit(lines)
+        if got:
+            out[f] = got
+    return out
+
+
+def _secgap_active_files(repo_root, sha):
+    """那一版的登記 → (狀態, 生效護欄節點的 about_code 鍵集合)。狀態:none=沒有登記;broken=寫壞或讀不到(不提醒:資安證據那一道會擋,或不猜);
+    inactive=有登記但沒有一條生效的資安護欄;active。"""
+    trace = _secev_grep_trace(repo_root, sha)
+    if trace is not True:
+        return ("none" if trace is False else "broken"), set()
+    r = _secev_git(repo_root, "grep", "-l", "-z", "-F", "--no-color", _SECINV_MARK, sha, "--", "*.md")
+    if r is None or r.returncode != 0:
+        return "broken", set()
+    paths = [p.removeprefix(sha + ":") for p in r.stdout.split("\0") if p]
+    blobs = _nodehome_cat_blobs_capped(repo_root, [f"{sha}:{p}" for p in paths], _VAULT_SAFE_FILE_MAX)
+    files, active = set(), False
+    for p, raw in zip(paths, blobs or [None] * len(paths)):
+        if raw is None:
+            return "broken", set()
+        note = _nodehome_parse_note(raw)
+        blocks, errs = _secinv_blocks(p, note["text"])
+        objs = [_secinv_parse_block(p, line, body, errs) for line, body in blocks]
+        if errs:
+            return "broken", set()
+        ctls = [c for o in objs for c in (o.get("controls") if isinstance(o.get("controls"), list) else []) if isinstance(c, dict)]
+        if any(_secev_active_sec(c) for c in ctls):
+            active = True
+            files.update(_nodehome_key(a) for a in note["about"])
+    return ("active" if active else "inactive"), files
+
+
+def _secgap_diff(repo_root, diff_range, changed_lines, srcset_decl):
+    """改動碰到敏感寫法、而資安證據那一道不會判 → {"scope","kinds","files"};不用提醒回 None。
+    沒碰到就不查登記狀態(不多跑 git)。終點沒登記而起點有(這個分支把登記刪了)不提醒:資安證據那一道會擋。"""
+    hits = _secgap_changed(changed_lines, srcset_decl)
+    if not hits:
+        return None
+    base, tip = _diff_range_ends(repo_root, diff_range)
+    state, homes = _secgap_active_files(repo_root, tip or "HEAD")
+    if state == "broken" or (state == "none" and base and _secev_grep_trace(repo_root, base) is not False):
+        return None
+    if state == "active":
+        hits = {f: k for f, k in hits.items() if _nodehome_key(f) not in homes}
+        if not hits:
+            return None
+    kinds = set().union(*hits.values())
+    return {"scope": {"none": "project", "active": "files"}.get(state, state),
+            "kinds": [k for k in _SECGAP_KINDS if k in kinds], "files": sorted(hits)}
+
+
+def _secgap_plan_kinds(text):
+    """計劃正文碰到哪幾種敏感面(詞表與剝除都用既有的;〈不做〉整節與寫了「已排除」的行不看)。"""
+    body = re.sub(r"(?ms)^## 不做.*?(?=^## |\Z)", "", "\n".join(split_frontmatter(text)[1].splitlines()))
+    body = _pitfall_strip_spec("\n".join(ln for ln in body.split("\n") if "已排除" not in ln), quiet=True)
+    out = ["登入、權限或個資"] if _facet_triggered(next(f for f in _REQUIREMENT_FACETS if f["id"] == "verify-sec-evidence"), body) else []
+    return out + [zh for cls, zh in (("payment", "付款"), ("external-send", "對外送出"))
+                  if sum(len(rx.findall(body)) for rx in _PITFALL_COMPILED[cls]) >= _SECGAP_PLAN_MIN]
+
+
+def _plan_linked_rels(fields):
+    """計劃 lands_in 與 related 連到的筆記(圖譜內相對路徑,照出現順序、不重複)。規格閘的資安那一行與沒登記提醒共用。"""
+    out = []
+    for k in ("lands_in", "related"):
+        for x in as_list((fields or {}).get(k)):
+            t = str(x).strip().strip('"').removeprefix("[[").removesuffix("]]").split("|")[0]
+            if t:
+                out.append(nfc(t if t.endswith(".md") else t + ".md"))
+    return list(dict.fromkeys(out))
+
+
+def _secgap_registered_note(path):
+    """工作目錄裡這篇筆記有沒有登記痕跡(候選與寫壞的都算:寫計劃時就是先登記成候選)。讀不到當成沒有。"""
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError):
+        return False
+    return _SECINV_MARK in text and any(_secinv_blocks(path.name, text))
+
+
+def _secgap_plan(md, text):
+    """計劃碰到敏感面、而它連到的節點都沒登記 → {"scope": "project"|"plan", …};不用提醒、或計劃不在筆記庫裡回 None。"""
+    kinds = _secgap_plan_kinds(text)
+    md = Path(md).resolve()
+    vault = next((v for par in md.parents for v in _vault_in(par, all_candidates=True) if v.resolve() in md.parents), None) if kinds else None
+    if vault is None:
+        return None
+    fields = parse_frontmatter(split_frontmatter(text)[0] or [])[0]
+    if any(_secgap_registered_note(vault / rel) for rel in _plan_linked_rels(fields) if ".." not in rel.split("/")):
+        return None
+    anywhere = any(_secgap_registered_note(p) for p in vault.rglob("*.md"))
+    return {"scope": "plan" if anywhere else "project", "kinds": kinds, "files": []}
+
+
+def _secgap_say(gap):
+    """提醒的兩行。★每一行都以「提醒:」開頭★:推送前掛鉤放行時只轉印含這種字樣的行。檔名被審分支可控,一律跳脫。"""
+    if not gap:
+        return []
+    files = [_kill_esc(f) for f in gap["files"][:_SECGAP_SHOW_FILES]]
+    where = "、".join(files) + (f" 等 {len(gap['files'])} 支檔" if len(gap["files"]) > len(files) else "")
+    why = {"project": "專案一條資安護欄都沒登記", "inactive": "專案登記的護欄沒有一條生效(只有候選、退役或別的用途)",
+           "files": "這幾支檔不在任何一條生效護欄的節點裡", "plan": "計劃連到的節點都沒登記資安護欄"}[gap["scope"]]
+    return [f"提醒:資安證據檢查這次沒有判——碰到{'、'.join(gap['kinds'])}" + (f"({where})" if where else "") + f",{why}", _SECGAP_HOWTO]
+
+
 def _pitfall_diff_collect(diff_range, repo_root, no_lint=False):
     """掃 git diff <range> 算代碼形態風險 claims(regex 層 + 選擇性 lint 層)——**純計算、不印**。
     回 dict {"claims", "tier"[, "lint_ran", "lint_skipped", "filtered"]};git 錯回 None(呼叫端印錯)。
@@ -89168,6 +89317,8 @@ def _pitfall_diff_collect(diff_range, repo_root, no_lint=False):
     for w in _sq_cfg["warnings"]:
         print(f"提醒:{w}", file=sys.stderr)
 
+    secgap = _secgap_diff(repo_root, diff_range, changed_lines, srcset_decl)   # 沒登記資安護欄:只提醒,不進分級
+
     # ── 架構對齊三問(2026-08-22,Enzo:自動開發不得產出跟既有不一樣或不入流的寫法)──
     # 對每支改動的 code 檔,列同資料夾、同副檔名、最相似檔名的 3 個既有檔當「對照組」;
     # 審查員/編排者拿這三個檔去問「分層與依賴方向 / 命名與錯誤處理 / 有沒有引入第二種做法」。
@@ -89197,7 +89348,7 @@ def _pitfall_diff_collect(diff_range, repo_root, no_lint=False):
         return {"claims": claims, "tier": _t, "tier_reason": _why, "risk_paths": _risk_paths_public(_rp), "suite": _sr["suite"], "suite_reason": _sr["reason"],
                 "affected_keys": _ak, "autoloop_full": _autoloop_full_for(repo_root, _ak), "light_ok": _sr["light_ok"], "suite_graph": _sr["graph"], "suite_computed": _sr["computed"],
                 "stack_questions": stack_qs, "stack_questions_applicable": stack_app,
-                "stack_questions_meta": stack_meta, "arch_alignment": arch, **({"situation_segments": sit_segs} if sit_segs else {})}
+                "stack_questions_meta": stack_meta, "arch_alignment": arch, **({"situation_segments": sit_segs} if sit_segs else {}), **({"security_gap": secgap} if secgap else {})}
 
     # 有 config: 補 source 到 regex claims
     for c in claims:
@@ -89267,7 +89418,7 @@ def _pitfall_diff_collect(diff_range, repo_root, no_lint=False):
            "affected_keys": _ak, "autoloop_full": _autoloop_full_for(repo_root, _ak), "light_ok": _sr["light_ok"], "suite_graph": _sr["graph"], "suite_computed": _sr["computed"],
            "lint_ran": lint_ran, "lint_skipped": lint_skipped, "lint_not_in_tier": _lint_not_in_tier,
            "stack_questions": stack_qs, "stack_questions_applicable": stack_app,
-           "stack_questions_meta": stack_meta, "arch_alignment": arch, **({"situation_segments": sit_segs} if sit_segs else {})}
+           "stack_questions_meta": stack_meta, "arch_alignment": arch, **({"situation_segments": sit_segs} if sit_segs else {}), **({"security_gap": secgap} if secgap else {})}
     if filtered_marker is not None:
         out["filtered"] = filtered_marker
     return out
@@ -89346,6 +89497,8 @@ def _pitfall_diff_mode(diff_range, repo_root, as_json, no_lint=False, pushed_ref
         print(f"tier: {data['tier']}" + (f"({data['tier_reason']})" if data.get("tier_reason") else ""))
         for _ln in _pitfall_lint_not_in_tier_lines(data, diff_range):
             print(_ln)
+        for _ln in _secgap_say(data.get("security_gap")):
+            print(_ln)
         for _ln in _pitfall_tier_review_lines(data.get("tier")):   # 記帳與迴圈工具小修_計劃 第 6 節:每個分級都講要派誰(只在人可讀輸出)
             print(_ln)
         # 角色鏡頭統計(Projects/代碼審前後端角色鏡頭_計劃):只給人看、不進 JSON、不是檢核題,不改變分級
@@ -89384,9 +89537,9 @@ def _pitfall_diff_mode(diff_range, repo_root, as_json, no_lint=False, pushed_ref
     return 0
 
 
-def _pitfall_strip_spec(md_text):
+def _pitfall_strip_spec(md_text, quiet=False):
     """spec 模式剝除:## 切分→黑名單剝樣板節(前提節保留)→防呆回退→剝 inline-code/檔名。
-    對齊 difficulty.assess_spec 慣例、獨立實作(同 refcheck 對 Check P 不共用)。"""
+    對齊 difficulty.assess_spec 慣例、獨立實作(同 refcheck 對 Check P 不共用)。quiet=回退時不印那一行(同一次指令已經印過)。"""
     parts = re.split(r"(?m)^(## .*)$", md_text)
     kept = [parts[0]] if parts and parts[0].strip() else []
     n_sections = 0
@@ -89399,7 +89552,8 @@ def _pitfall_strip_spec(md_text):
         i += 2
     corpus = "\n".join(kept)
     if n_sections < 2 or len(corpus) < 200:
-        print("⚠ pitfalls: 剝除後餘文近空(節數<2 或字元<200),回退全文掃描(偏嚴)")
+        if not quiet:
+            print("⚠ pitfalls: 剝除後餘文近空(節數<2 或字元<200),回退全文掃描(偏嚴)")
         corpus = md_text
     corpus = INLINE_CODE_RE.sub(" ", corpus)
     corpus = re.sub(r"[\w\-./]+\.(?:md|py|sh|json|yml|yaml|txt)\b", " ", corpus)
@@ -90043,8 +90197,9 @@ def _pitfalls_stage(md, stage, as_json, diff=None):
     _present, qs, errs = pq_parse(*_pq_fm_of_text(text))   # 開頭欄位的待決問題;不需要筆記庫
     err = f"待決問題清單無法判定(第 {errs[0][0]} 行:{errs[0][1]});逐處看 lumos lint <計劃>" if errs else None
     open_qs = [] if errs else sorted((q for q in qs if q["stage"] == stage and q["status"] in ("待查", "待人")), key=_pq_stage_sort_key)
+    gap = _secgap_plan(md, text) if stage in ("需求", "驗證") else None
     if as_json:
-        out = {"stage": stage, "facets": facets}
+        out = {"stage": stage, "facets": facets, **({"security_gap": gap} if gap else {})}
         if qs and not errs:
             out["questions"] = [{k: q.get(k) for k in ("id", "text", "stage", "status", "blocking", "irreversible")} for q in open_qs]
         if err:
@@ -90062,6 +90217,8 @@ def _pitfalls_stage(md, stage, as_json, diff=None):
         for q in open_qs:
             tag = ("[阻塞]" if q["blocking"] else "") + ("[不可逆]" if q["irreversible"] else "")
             print(f"    - [{q['id']}] {q['text']} {tag}({q['status']})".replace("  (", " ("))
+    for ln in _secgap_say(gap):
+        print(f"  {ln}")
     if err:
         print(f"擋下:{err}", file=sys.stderr)
         return 2
@@ -90123,10 +90280,11 @@ def cmd_pitfalls(md=None, diff=None, repo=None, check=False, as_json=False, sect
     # (--check 已在上面 return,保持 vault-free 0.18s——Env(vault) 實測 4.7s,不能每輪付)。
     # known-pitfall = 有 pitfall_ask 的節點,pitfall_when content: 命中 corpus;advisory only。
     known = _pitfall_scan_known(corpus, repo_root)
+    gap = _secgap_plan(md, text)
     if as_json:
         print(json.dumps({"hits": hits, "general": _PITFALL_GENERAL,
                           "class_questions": {c: _PITFALL_QUESTIONS[c] for c in hits},
-                          "known_pitfalls": known, **_pitfalls_frontend_json(text)}, ensure_ascii=False))
+                          "known_pitfalls": known, **_pitfalls_frontend_json(text), **({"security_gap": gap} if gap else {})}, ensure_ascii=False))
         return 0
     print("這幾題每次都要想一下(寫進「實務隱患」節):")
     for q in _PITFALL_GENERAL:
@@ -90141,6 +90299,8 @@ def cmd_pitfalls(md=None, diff=None, repo=None, check=False, as_json=False, sect
             src = f"  (來源 {k['source']})" if k.get("source") else ""
             print(f"  - {k['ask']}{src}")
     _pitfalls_frontend_print(text)
+    for ln in _secgap_say(gap):
+        print(ln)
     return 0
 
 
@@ -113362,6 +113522,7 @@ def _codeloop_guard_verdict(repo_root, diff_range=None, at_sha=None, branch=None
     _codeloop_guard_verdict.last_arch = None
     _codeloop_guard_verdict.last_security = None
     _codeloop_guard_verdict.last_e2e = None
+    _codeloop_guard_verdict.last_secgap = None
     _codeloop_guard_verdict.last_unseen = None
     _codeloop_guard_verdict.last_tier_deferred = None
     marker_sha = at_sha or _codeloop_git_head(repo_root)
@@ -113377,7 +113538,8 @@ def _codeloop_guard_verdict(repo_root, diff_range=None, at_sha=None, branch=None
                                       _codeloop_unseen_step(repo_root, marker_branch, marker_sha, diff_range)))
 
     # 1.5 安全證據(Projects/安全主張驗收閘_計劃〈四〉):★排在所有放行早退之前★——取不到 HEAD、merge-base 等於 HEAD、
-    # 算不出 merge-base、全零起點、pitfalls 失敗這五條直接放行的路上照樣判;不看 tier。沒登記痕跡回 None,輸出一字不變。
+    # 算不出 merge-base、全零起點、pitfalls 失敗這五條直接放行的路上照樣判;不看 tier。沒登記痕跡回 None、這一道不印;
+    # 碰到敏感寫法時「沒有判」那兩行由下面 pitfalls 帶回的 security_gap 印(_cl_say_secgap)。
     # 只跑兩道(mech_only)時這兩道不跑
     _sec_stop = kg.hit(None if mech_only else _codeloop_security_step(repo_root, marker_sha, marker_branch, raw_range))
     if _sec_stop:
@@ -113452,6 +113614,7 @@ def _codeloop_guard_verdict(repo_root, diff_range=None, at_sha=None, branch=None
     import sys as _sys
     graphctl = Path(__file__).resolve()
     data, tier, pf_fail = _codeloop_pitfalls_tier(repo_root, diff_range)
+    _codeloop_guard_verdict.last_secgap = (data or {}).get("security_gap")
     if pf_fail is not None:
         kg.lint_on_pf_fail(lambda: _codeloop_lint_new_step(repo_root, diff_range, "unknown"))
         return _fin(pf_fail)
@@ -114201,6 +114364,9 @@ def cmd_code_loop(subcmd, note=None, repo=None, as_json=False, diff_range=None, 
         if as_json and "security_evidence" not in verdict:
             verdict["security_evidence"] = (dict({"status": "no_registration"}, **({"warnings": _srep["warnings"]} if _srep and _srep.get("warnings") else {}))
                                             if not _srep or _srep.get("status") == "no_registration" else _secev_compact(_srep))
+        _gap = getattr(_codeloop_guard_verdict, "last_secgap", None)
+        if as_json and _gap:
+            verdict["security_gap"] = _gap
         blocked = verdict["blocked"]
         reason = verdict["reason"]
         tier = verdict["tier"]
@@ -114222,6 +114388,7 @@ def cmd_code_loop(subcmd, note=None, repo=None, as_json=False, diff_range=None, 
             elif blocked:
                 _say(verdict.get("reason_kind"), reason)
             if blocked:
+                _cl_say_secgap()
                 _cl_say_unseen()   # 擋下時也講哪些檔沒被看過(放行時印在放行小結裡;推送前掛鉤擋下時整段原樣轉印)
             else:
                 print(f"✅ code-loop check: OK——可以推(分支 {branch},版本 {head_sha[:8]},tier={tier}):{reason}")
@@ -114505,9 +114672,15 @@ def _cl_say_lint_next(_lv, _new, _other, _tq):
         print("    LUMOS_SKIP_LINT_NEW=1 git push", file=sys.stderr)
 
 
+def _cl_say_secgap():
+    """放行與擋下時都印:碰到敏感寫法、而資安證據那一道沒有判(沒登記、沒生效、檔沒蓋到)。"""
+    for ln in _secgap_say(getattr(_codeloop_guard_verdict, "last_secgap", None)):
+        print(f"  {ln}")
+
+
 def _cl_say_ok_extras(dv):
     """code-loop check 放行時印的表態閘與新增告警閘小結(從 cmd_code_loop 搬出來、內容不變);有資安登記時另印安全證據一行
-    與 7 天內到期的提醒(沒登記的專案一字不多)。"""
+    與 7 天內到期的提醒(沒登記的專案沒有這一行,碰到敏感寫法時由 _cl_say_secgap 講沒有判)。"""
     _er = getattr(_codeloop_guard_verdict, "last_e2e", None)
     if _er and _er.get("status") in ("pass", "waived", "not-required"):
         print(f"  Android 端到端驗收:{_er['reason']}")
@@ -114523,6 +114696,7 @@ def _cl_say_ok_extras(dv):
     if _lv:
         _cl_say_lint_guard_notes(_lv)
         _cl_say_lint_ok(_lv)
+    _cl_say_secgap()
     _cl_say_unseen()
 
 
