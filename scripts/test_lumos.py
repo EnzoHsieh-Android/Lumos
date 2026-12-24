@@ -236829,6 +236829,7 @@ def t_secgap_diff_registered_elsewhere():
             ("沒登記、另有一篇標籤寫法不對的無關筆記", None, {**chg, "docs/x-knowledge/Systems/T.md": "---\ntype: system\nstatus: doing\ntags: [flag/security-relevant]\n---\n# T\n"}, ("project", ["src/A.cs"])),
             ("沒登記、另有一篇不是 UTF-8 的無關筆記", None, {**chg, "docs/x-knowledge/Systems/L.md": b"---\ntype: system\n---\n\xe9\n"}, ("project", ["src/A.cs"])),
             ("沒登記、起點就有一篇不是 UTF-8 的筆記", {"docs/x-knowledge/Systems/L.md": b"---\ntype: system\n---\n\xe9\n"}, chg, ("project", ["src/A.cs"])),
+            ("有登記的那篇變成不是 UTF-8(登記讀不出來,不能說成沒登記)", {home: fence.encode("utf-8") + b"\xe9\n"}, chg, ("unknown", [])),
             ("沒登記、有兩個筆記庫", {"docs/y-knowledge/Systems/Y.md": "---\ntype: system\n---\n# Y\n"}, chg, ("project", ["src/A.cs"])),
             ("兩個筆記庫、其中一個有登記", {"docs/y-knowledge/Systems/Home.md": fence}, chg, None),
             ("庫外有範例、庫裡有生效的", "active", {**chg_b, "README.md": _sgap_node("active", ["src/B.cs"])}, ("files", ["src/B.cs"]))):
@@ -236864,7 +236865,8 @@ def t_secgap_diff_quiet():
                       "check_password(p)", "def reset_password(u):", "sign_in(user)", "[AuthorizeAttribute]"],
              ["int[] design = signing;", "loginButton.text = x", "authorize = 1"]),
             ("付款", ["orders.refund(id)", "StripeClient.create()", "stripe.charges.create(x)", "_stripe.Refunds(x)", "create_payment(o)",
-                    "const p = loadStripe(key)", "const s = useStripe();", "await getStripe().checkout"],
+                    "const p = loadStripe(key)", "const s = useStripe();", "await getStripe().checkout", "initStripe({ key })",
+                    "createStripeClient()", "newStripe(key)"],
              ["refundable = true", "// 退款", "StripedTable<Row>", "stripes.map(x)", "drawStripe(canvas)", "zebraStripe(x)", "new StripedList()", "createStripedRow(x)"]),
             ("個資", ["user.nationalId", "passport_no = x", "creditCardNumber"], ["birthday", "userId", "cardNumbers"]),
             ("檔案上傳或下載", ["IFormFile file", "await DownloadImageAsync(url)", 'consumes = "multipart/form-data"', "def upload_file(x):", "download_attachment(u)"], ["upload = 1", "downloaded"]),
