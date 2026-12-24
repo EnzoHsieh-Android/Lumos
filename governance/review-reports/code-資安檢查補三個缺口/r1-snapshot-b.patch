@@ -1,0 +1,1745 @@
+diff --git a/configs/ast-grep/csharp/rules-unwired/cs-auth-config-flag-false.yml b/configs/ast-grep/csharp/rules-unwired/cs-auth-config-flag-false.yml
+index 1938da77e..914ae68cf 100644
+--- a/configs/ast-grep/csharp/rules-unwired/cs-auth-config-flag-false.yml
++++ b/configs/ast-grep/csharp/rules-unwired/cs-auth-config-flag-false.yml
+@@ -1,12 +1,12 @@
+ # 停放級(不接閘)。只認三個旗標設成 false:RequireHttpsMetadata、UsePkce、HttpOnly(指定式與物件初始化式都抓)。
+-# ★不涵蓋關簽章驗證★(RequireSignedTokens、ValidateIssuerSigningKey 不在樣式裡,計劃〈沒檢查的〉)。
++# ★不涵蓋關簽章驗證★(RequireSignedTokens 由 cs-auth-unsigned-token-accepted 管;ValidateIssuerSigningKey 的預設就是 false,不是關簽章驗證)。
+ # 已知誤報:開發環境分支裡刻意關 RequireHttpsMetadata(官方說只有開發環境可關,形狀看不出在哪個分支);
+ # 刻意給前端腳本讀的 Cookie 關 HttpOnly(例:防偽造權杖寫進 Cookie 讓前端讀出來放標頭,new CookieOptions { HttpOnly = false, Secure = true })。已知漏:= !flag、三元運算、設定檔裡的開關。
+ id: cs-auth-config-flag-false
+ language: csharp
+ severity: warning
+ message: "[SGC-7]把 RequireHttpsMetadata、UsePkce 或 HttpOnly 設成 false 等於關掉一道保護;改成 true,只有開發環境、或 Cookie 本來就要給前端腳本讀才關"
+ # 產生碼的檔名不送掃(每條 C# 規則都帶同一份;共用自檢 --require-ignores 守)。只用檔名、不用目錄名:ast-grep 拿整條絕對路徑比 glob,
+ # **/obj/**、**/bin/** 會被祖先目錄命中、整條規則靜默失效;建置資料夾靠專案的 .gitignore(技能文件〈回合結束檢查〉的先決條件)。
+ ignores: ["**/*.g.cs", "**/*.g.i.cs", "**/*.generated.cs", "**/*.designer.cs", "**/*.Designer.cs", "**/TemporaryGeneratedFile_*", "**/*.AssemblyInfo.cs", "**/*.AssemblyAttributes.cs"]
+ rule:
+diff --git a/configs/ast-grep/csharp/rules-unwired/cs-auth-unsigned-token-accepted.yml b/configs/ast-grep/csharp/rules-unwired/cs-auth-unsigned-token-accepted.yml
+new file mode 100644
+index 000000000..0c4cab007
+--- /dev/null
++++ b/configs/ast-grep/csharp/rules-unwired/cs-auth-unsigned-token-accepted.yml
+@@ -0,0 +1,27 @@
++# 停放級(不接閘)。抓物件初始化式裡的 RequireSignedTokens = false:函式庫會收下完全沒簽章的權杖(2026-12-24 用
++# JsonWebTokenHandler 與 JwtSecurityTokenHandler 8.3.1 實跑)。ValidateIssuerSigningKey = false 不抓:它就是預設值,錯的金鑰與沒簽章照樣被擋。
++# 不報兩種:同一個初始化式另給 SignatureValidator(SGC-14 管);檔裡用 SAML 權杖型別、而且沒有 JWT 的寫法(簽章在外層文件上)。
++# 有解密金鑰照報:實跑過,設了解密金鑰但不要求簽章時,沒簽章也沒加密的權杖照收。
++# 樣本外實測(2026-12-24,64 個沒看過的專案、每個一處):誤報 8 處,12.5%,超過一成,所以停放。量完又拿掉「有解密金鑰就不報」、
++# 收窄 SAML 那條,新形狀沒有重抽;要升級時照 Systems/csharp規則包 的升級 RULE 重撈重量。
++# 已知誤報:驗證交給自己的中介軟體、只給開發環境用的設定、測試輔助碼、加密外層裡的內層權杖。
++# 已知漏:先建物件再改屬性(p.RequireSignedTokens = false;)、值是常數或從設定讀、(false) 這種加括號的寫法。
++id: cs-auth-unsigned-token-accepted
++language: csharp
++severity: warning
++message: "[SGC-26]RequireSignedTokens 設成 false 會收下沒簽章的權杖,誰都能自己寫一張;改成拿掉這一行(預設就是要簽章)"
++# 產生碼的檔名不送掃(每條 C# 規則都帶同一份;共用自檢 --require-ignores 守)。只用檔名、不用目錄名:ast-grep 拿整條絕對路徑比 glob,
++# **/obj/**、**/bin/** 會被祖先目錄命中、整條規則靜默失效;建置資料夾靠專案的 .gitignore(技能文件〈回合結束檢查〉的先決條件)。
++ignores: ["**/*.g.cs", "**/*.g.i.cs", "**/*.generated.cs", "**/*.designer.cs", "**/*.Designer.cs", "**/TemporaryGeneratedFile_*", "**/*.AssemblyInfo.cs", "**/*.AssemblyAttributes.cs"]
++rule:
++  kind: assignment_expression
++  regex: '^RequireSignedTokens\s*=\s*false$'
++  inside:
++    kind: initializer_expression
++    not: { has: { kind: assignment_expression, regex: '^SignatureValidator\w*\s*=' } }
++  not:
++    inside:
++      kind: compilation_unit
++      stopBy: end
++      regex: 'Saml2?SecurityToken'
++      not: { regex: 'AddJwtBearer|JwtSecurityTokenHandler|JsonWebTokenHandler' }
+diff --git a/configs/ast-grep/csharp/samples/bad/cs-auth-unsigned-token-accepted/DecryptionKeyStillUnsigned.cs b/configs/ast-grep/csharp/samples/bad/cs-auth-unsigned-token-accepted/DecryptionKeyStillUnsigned.cs
+new file mode 100644
+index 000000000..4916e60ad
+--- /dev/null
++++ b/configs/ast-grep/csharp/samples/bad/cs-auth-unsigned-token-accepted/DecryptionKeyStillUnsigned.cs
+@@ -0,0 +1,10 @@
++using Microsoft.IdentityModel.Tokens;
++
++namespace Samples.Bad;
++
++public class DecryptionKeyStillUnsigned
++{
++    // 有解密金鑰也沒用:沒簽章、沒加密的權杖照收(實跑過)
++    public TokenValidationParameters Build(SecurityKey key) =>
++        new() { RequireSignedTokens = false, TokenDecryptionKey = key };   // BAD
++}
+diff --git a/configs/ast-grep/csharp/samples/bad/cs-auth-unsigned-token-accepted/SamlAndJwtSameFile.cs b/configs/ast-grep/csharp/samples/bad/cs-auth-unsigned-token-accepted/SamlAndJwtSameFile.cs
+new file mode 100644
+index 000000000..324b5b290
+--- /dev/null
++++ b/configs/ast-grep/csharp/samples/bad/cs-auth-unsigned-token-accepted/SamlAndJwtSameFile.cs
+@@ -0,0 +1,14 @@
++using Microsoft.AspNetCore.Authentication.JwtBearer;
++using Microsoft.IdentityModel.Tokens;
++using Microsoft.IdentityModel.Tokens.Saml2;
++
++namespace Samples.Bad;
++
++public class SamlAndJwtSameFile
++{
++    // 檔裡也用到 SAML,但這份設定是給 JWT 的
++    public void Configure(AuthenticationBuilder auth) =>
++        auth.AddJwtBearer(o => o.TokenValidationParameters = new TokenValidationParameters { RequireSignedTokens = false });   // BAD
++
++    public string Issuer(Saml2SecurityToken token) => token.Issuer;
++}
+diff --git a/configs/ast-grep/csharp/samples/bad/cs-auth-unsigned-token-accepted/UnsignedTokenAccepted.cs b/configs/ast-grep/csharp/samples/bad/cs-auth-unsigned-token-accepted/UnsignedTokenAccepted.cs
+new file mode 100644
+index 000000000..02c246306
+--- /dev/null
++++ b/configs/ast-grep/csharp/samples/bad/cs-auth-unsigned-token-accepted/UnsignedTokenAccepted.cs
+@@ -0,0 +1,20 @@
++using Microsoft.AspNetCore.Authentication.JwtBearer;
++using Microsoft.IdentityModel.Tokens;
++
++namespace Samples.Bad;
++
++public class UnsignedTokenAccepted
++{
++    public void Configure(JwtBearerOptions options, SecurityKey key)
++    {
++        options.TokenValidationParameters = new TokenValidationParameters
++        {
++            ValidateIssuerSigningKey = true,
++            IssuerSigningKey = key,
++            RequireSignedTokens = false                      // BAD:給了金鑰也沒用,沒簽章的權杖照收
++        };
++    }
++
++    public TokenValidationParameters Build(SecurityKey key) =>
++        new() { IssuerSigningKey = key, RequireSignedTokens = false };   // BAD:目標型別推斷的寫法
++}
+diff --git a/configs/ast-grep/csharp/samples/bad/cs-auth-unsigned-token-accepted/known-miss-AssignedLater.cs b/configs/ast-grep/csharp/samples/bad/cs-auth-unsigned-token-accepted/known-miss-AssignedLater.cs
+new file mode 100644
+index 000000000..2e65b034d
+--- /dev/null
++++ b/configs/ast-grep/csharp/samples/bad/cs-auth-unsigned-token-accepted/known-miss-AssignedLater.cs
+@@ -0,0 +1,13 @@
++using Microsoft.IdentityModel.Tokens;
++
++namespace Samples.Bad;
++
++public class KnownMissAssignedLater
++{
++    public TokenValidationParameters Build()
++    {
++        var p = new TokenValidationParameters();
++        p.RequireSignedTokens = false;                       // 已知漏:先建物件再改屬性
++        return p;
++    }
++}
+diff --git a/configs/ast-grep/csharp/samples/bad/cs-auth-unsigned-token-accepted/known-miss-NotLiteral.cs b/configs/ast-grep/csharp/samples/bad/cs-auth-unsigned-token-accepted/known-miss-NotLiteral.cs
+new file mode 100644
+index 000000000..018086fb5
+--- /dev/null
++++ b/configs/ast-grep/csharp/samples/bad/cs-auth-unsigned-token-accepted/known-miss-NotLiteral.cs
+@@ -0,0 +1,12 @@
++using Microsoft.IdentityModel.Tokens;
++
++namespace Samples.Bad;
++
++public class KnownMissNotLiteral
++{
++    private const bool Signed = false;
++
++    public TokenValidationParameters A() => new() { RequireSignedTokens = Signed };    // 已知漏:值是常數
++
++    public TokenValidationParameters B() => new() { RequireSignedTokens = (false) };   // 已知漏:加了括號
++}
+diff --git a/configs/ast-grep/csharp/samples/good/cs-auth-unsigned-token-accepted/CustomSignatureValidator.cs b/configs/ast-grep/csharp/samples/good/cs-auth-unsigned-token-accepted/CustomSignatureValidator.cs
+new file mode 100644
+index 000000000..cf152e5f1
+--- /dev/null
++++ b/configs/ast-grep/csharp/samples/good/cs-auth-unsigned-token-accepted/CustomSignatureValidator.cs
+@@ -0,0 +1,10 @@
++using Microsoft.IdentityModel.Tokens;
++
++namespace Samples.Good;
++
++public class CustomSignatureValidator
++{
++    // 自己驗簽章:委派寫得對不對由 SGC-14 管
++    public TokenValidationParameters Build(SignatureValidator check) =>
++        new() { RequireSignedTokens = false, SignatureValidator = check };
++}
+diff --git a/configs/ast-grep/csharp/samples/good/cs-auth-unsigned-token-accepted/SamlEnvelope.cs b/configs/ast-grep/csharp/samples/good/cs-auth-unsigned-token-accepted/SamlEnvelope.cs
+new file mode 100644
+index 000000000..30651bc56
+--- /dev/null
++++ b/configs/ast-grep/csharp/samples/good/cs-auth-unsigned-token-accepted/SamlEnvelope.cs
+@@ -0,0 +1,12 @@
++using Microsoft.IdentityModel.Tokens;
++using Microsoft.IdentityModel.Tokens.Saml2;
++
++namespace Samples.Good;
++
++public class SamlEnvelope
++{
++    // 簽章在外層的 SAML 回應上,已經另外驗過
++    public TokenValidationParameters Build() => new() { RequireSignedTokens = false };
++
++    public string Issuer(Saml2SecurityToken token) => token.Issuer;
++}
+diff --git a/configs/ast-grep/csharp/samples/good/cs-auth-unsigned-token-accepted/SignedTokensRequired.cs b/configs/ast-grep/csharp/samples/good/cs-auth-unsigned-token-accepted/SignedTokensRequired.cs
+new file mode 100644
+index 000000000..b0aa3aefa
+--- /dev/null
++++ b/configs/ast-grep/csharp/samples/good/cs-auth-unsigned-token-accepted/SignedTokensRequired.cs
+@@ -0,0 +1,13 @@
++using Microsoft.IdentityModel.Tokens;
++
++namespace Samples.Good;
++
++public class SignedTokensRequired
++{
++    public TokenValidationParameters Explicit(SecurityKey key) =>
++        new() { IssuerSigningKey = key, RequireSignedTokens = true };
++
++    // ValidateIssuerSigningKey 的預設就是 false:簽章照驗,不是關簽章驗證
++    public TokenValidationParameters KeyNotValidated(SecurityKey key) =>
++        new() { IssuerSigningKey = key, ValidateIssuerSigningKey = false };
++}
+diff --git a/configs/ast-grep/csharp/samples/good/cs-auth-unsigned-token-accepted/review-fp-OwnMiddleware.cs b/configs/ast-grep/csharp/samples/good/cs-auth-unsigned-token-accepted/review-fp-OwnMiddleware.cs
+new file mode 100644
+index 000000000..d946d64a5
+--- /dev/null
++++ b/configs/ast-grep/csharp/samples/good/cs-auth-unsigned-token-accepted/review-fp-OwnMiddleware.cs
+@@ -0,0 +1,16 @@
++using Microsoft.AspNetCore.Authentication.JwtBearer;
++using Microsoft.IdentityModel.Tokens;
++
++namespace Samples.Good;
++
++public class OwnMiddleware
++{
++    // 已知誤報:真正的驗證在自己的中介軟體,這裡只是讓內建那層不要先擋
++    public void Configure(JwtBearerOptions options)
++    {
++        options.TokenValidationParameters = new TokenValidationParameters
++        {
++            RequireSignedTokens = false
++        };
++    }
++}
+diff --git a/configs/ast-grep/kotlin-android/rules-unwired/architecture.yml b/configs/ast-grep/kotlin-android/rules-unwired/architecture.yml
+index ad977734d..a71bfde24 100644
+--- a/configs/ast-grep/kotlin-android/rules-unwired/architecture.yml
++++ b/configs/ast-grep/kotlin-android/rules-unwired/architecture.yml
+@@ -5,20 +5,22 @@ message: '[ARCH-3]Compose 點擊直接 navigate,導航轉場開始後還會處
+ rule:
+   any:
+     - pattern: $M.clickable { $$$ }
+     - kind: value_argument
+       regex: ^onClick\s*=\s*\{
+   has:
+     pattern: $N.navigate($$$)
+     stopBy: end
+ ---
+ # [[Projects/Android資安靜態檢查補齊第二批_計劃]] 範圍 4:不接閘(樣本外 40 處抽判誤報 2,但要不要綁加密物件看保護的是什麼,形狀定不了)。
++# 2026-12-24 重新評估過,維持不接:規則包只有「會擋」與「不接」兩種結果,當提示接上一樣會擋,而誤報標準不放寬。改由情境決策表 D-61 在
++# 新增或改寫 authenticate( 那一行時問([[Projects/資安檢查補三個缺口_計劃]] 範圍 2)。
+ # 只帶一個參數的 authenticate,接收者或參數名稱含 prompt、biometric、info 字樣、檔裡有 BiometricPrompt;bp.authenticate(pi) 這種會漏
+ id: kt-biometric-no-crypto
+ language: kotlin
+ severity: error
+ message: '[ARCH-91]生物辨識只帶 promptInfo、沒綁 CryptoObject,結果只是回呼、被 hook 就繞過;保護金鑰或敏感資料改用 authenticate(promptInfo, CryptoObject)'
+ ignores: ['**/src/test*/**', '**/src/androidTest*/**', '**/src/testFixtures/**', '**/src/*Test/**', '**/src/sharedTest/**', '**/*-test/src/**', '**/*testing/src/**', '**/src/debug*/**']
+ rule:
+   all:
+     - any:
+         - pattern: $X.authenticate($A)
+diff --git a/configs/ast-grep/kotlin-android/samples/situation/D-61.kt.txt b/configs/ast-grep/kotlin-android/samples/situation/D-61.kt.txt
+new file mode 100644
+index 000000000..cc70fd4ac
+--- /dev/null
++++ b/configs/ast-grep/kotlin-android/samples/situation/D-61.kt.txt
+@@ -0,0 +1,26 @@
++// D-61 的證據樣式自測樣本(規則包自檢 check.py 的 situation_sample_problems 讀;格式見那支檔〈證據樣式自測〉)
++// === main-ok 綁加密物件
++class Unlock(private val biometricPrompt: BiometricPrompt) {
++    fun open(cipher: Cipher) = biometricPrompt.authenticate(promptInfo, BiometricPrompt.CryptoObject(cipher))
++}
++// === main-ok 引數換行寫
++class Unlock(private val biometricPrompt: BiometricPrompt) {
++    fun open(cipher: Cipher) {
++        biometricPrompt.authenticate(
++            promptInfo,
++            BiometricPrompt.CryptoObject(cipher),
++        )
++    }
++}
++// === alt-ok 只當便利解鎖
++class QuickResume(private val biometricPrompt: BiometricPrompt) {
++    fun ask() = biometricPrompt.authenticate(promptInfo)
++}
++// === bad main 保護金鑰卻只給一個參數(單參數是便利解鎖時合法的例外寫法,只對標準寫法算錯)
++class Wallet(private val biometricPrompt: BiometricPrompt) {
++    fun open() = biometricPrompt.authenticate(promptInfo)
++}
++// === bad alt 有加密物件卻說照例外寫法
++class Wallet(private val biometricPrompt: BiometricPrompt) {
++    fun open(cipher: Cipher) = biometricPrompt.authenticate(promptInfo, BiometricPrompt.CryptoObject(cipher))
++}
+diff --git a/configs/ast-grep/kotlin-android/samples/situation/D-62.kt.txt b/configs/ast-grep/kotlin-android/samples/situation/D-62.kt.txt
+new file mode 100644
+index 000000000..b4c33861c
+--- /dev/null
++++ b/configs/ast-grep/kotlin-android/samples/situation/D-62.kt.txt
+@@ -0,0 +1,46 @@
++// D-62 的證據樣式自測樣本(規則包自檢 check.py 的 situation_sample_problems 讀;格式見那支檔〈證據樣式自測〉)
++// === main-ok Compose 擋被蓋住的觸控
++@Composable
++fun PayScreen(onPay: () -> Unit) {
++    val composeView = LocalView.current
++    DisposableEffect(Unit) {
++        composeView.filterTouchesWhenObscured = true
++        onDispose { composeView.filterTouchesWhenObscured = false }
++    }
++    Button(onClick = onPay) { Text("Pay") }
++}
++// === main-ok View 藏掉別人的覆蓋層(API 31)
++class PayActivity : ComponentActivity() {
++    override fun onCreate(savedInstanceState: Bundle?) {
++        super.onCreate(savedInstanceState)
++        window.setHideOverlayWindows(true)
++    }
++}
++// === main-ok Compose 標成無障礙敏感(API 34)
++@Composable
++fun PayButton(onPay: () -> Unit) {
++    Button(onClick = onPay, modifier = Modifier.semantics { isSensitiveData = true }) { Text("Pay") }
++}
++// === main-ok View 標成無障礙敏感(API 34)
++class PayActivity : ComponentActivity() {
++    fun protect(view: View) {
++        view.setAccessibilityDataSensitive(View.ACCESSIBILITY_DATA_SENSITIVE_YES)
++    }
++}
++// === bad ARCH-75 登入畫面有密碼欄,什麼都沒防
++@Composable
++fun LoginScreen(pw: String, onChange: (String) -> Unit) {
++    TextField(value = pw, onValueChange = onChange, visualTransformation = PasswordVisualTransformation())
++}
++// === bad ARCH-75 把既有的防護關掉
++class PayActivity : ComponentActivity() {
++    fun relax(view: View) {
++        view.filterTouchesWhenObscured = false
++    }
++}
++// === bad ARCH-93 敏感元件標成不敏感
++class PayActivity : ComponentActivity() {
++    fun relax(view: View) {
++        view.setAccessibilityDataSensitive(View.ACCESSIBILITY_DATA_SENSITIVE_NO)
++    }
++}
+diff --git a/configs/ast-grep/kotlin-android/samples/situation/D-63.kt.txt b/configs/ast-grep/kotlin-android/samples/situation/D-63.kt.txt
+new file mode 100644
+index 000000000..bbdb33cd6
+--- /dev/null
++++ b/configs/ast-grep/kotlin-android/samples/situation/D-63.kt.txt
+@@ -0,0 +1,35 @@
++// D-63 的證據樣式自測樣本(規則包自檢 check.py 的 situation_sample_problems 讀;格式見那支檔〈證據樣式自測〉)
++// === main-ok 整個視窗防截圖
++class RecoveryCodeActivity : ComponentActivity() {
++    override fun onCreate(savedInstanceState: Bundle?) {
++        super.onCreate(savedInstanceState)
++        window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
++    }
++}
++// === main-ok 引數換行寫
++class RecoveryCodeActivity : ComponentActivity() {
++    override fun onCreate(savedInstanceState: Bundle?) {
++        super.onCreate(savedInstanceState)
++        window.setFlags(
++            WindowManager.LayoutParams.FLAG_SECURE,
++            WindowManager.LayoutParams.FLAG_SECURE,
++        )
++    }
++}
++// === main-ok Compose 對話框防截圖
++@Composable
++fun CardDialog(number: String, onClose: () -> Unit) {
++    Dialog(onDismissRequest = onClose, properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)) { Text(number) }
++}
++// === bad ARCH-92 敏感內容還在就清掉
++class RecoveryCodeActivity : ComponentActivity() {
++    fun showCodes() {
++        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
++        render(codes)
++    }
++}
++// === bad ARCH-92 對話框明寫不防
++@Composable
++fun CardDialog(number: String, onClose: () -> Unit) {
++    Dialog(onDismissRequest = onClose, properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOff)) { Text(number) }
++}
+diff --git a/configs/ast-grep/kotlin-android/samples/situation/D-64.kt.txt b/configs/ast-grep/kotlin-android/samples/situation/D-64.kt.txt
+new file mode 100644
+index 000000000..9831b9ca2
+--- /dev/null
++++ b/configs/ast-grep/kotlin-android/samples/situation/D-64.kt.txt
+@@ -0,0 +1,38 @@
++// D-64 的證據樣式自測樣本(規則包自檢 check.py 的 situation_sample_problems 讀;格式見那支檔〈證據樣式自測〉)
++// === main-ok 權杖綁這次請求、送伺服器驗
++class Checkout(private val provider: StandardIntegrityTokenProvider, private val api: Api) {
++    suspend fun pay(order: Order) {
++        val request = StandardIntegrityTokenRequest.builder()
++            .setRequestHash(order.sha256())
++            .build()
++        api.pay(order, provider.request(request).await().token())
++    }
++}
++// === main-ok 傳統請求帶伺服器給的亂數
++class Login(private val context: Context, private val api: Api) {
++    suspend fun login() {
++        val nonce = api.nonce()
++        val request = IntegrityTokenRequest.builder().setNonce(nonce).build()
++        api.login(IntegrityManagerFactory.create(context).requestIntegrityToken(request).await().token())
++    }
++}
++// === main-ok 金鑰憑證鏈帶伺服器的挑戰值
++class DeviceKey {
++    fun spec(challenge: ByteArray) = KeyGenParameterSpec.Builder("device", KeyProperties.PURPOSE_SIGN)
++        .setAttestationChallenge(challenge)
++        .build()
++}
++// === bad ARCH-94 拿到權杖就在 App 裡放行,也沒綁請求
++class Vault(private val context: Context) {
++    suspend fun open() {
++        val request = IntegrityTokenRequest.builder().build()
++        val tokenResponse = IntegrityManagerFactory.create(context).requestIntegrityToken(request).await()
++        if (tokenResponse.token().isNotEmpty()) openVault()
++    }
++}
++// === bad ARCH-94 只靠 App 裡的 root 偵測決定可不可信
++class Gate(private val context: Context) {
++    fun check() {
++        if (RootBeer(context).isRooted) finish()
++    }
++}
+diff --git a/docs/lumos-toolchain-knowledge/Projects/Android資安與崩潰靜態檢查補齊_計劃.md b/docs/lumos-toolchain-knowledge/Projects/Android資安與崩潰靜態檢查補齊_計劃.md
+index 6d1342ccb..58444cbfa 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/Android資安與崩潰靜態檢查補齊_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/Android資安與崩潰靜態檢查補齊_計劃.md
+@@ -40,38 +40,38 @@ RETIRE-IF: 規則包新增的資安規則在樣本外語料量到的誤報超過
+ 1. **範本加資安規則包**([[Systems/linter精選目錄]]〈Android Lint 與 Compose lint 標準接法〉第 1 步):`dependencies` 加 `lintChecks("com.android.security.lint:lint:1.0.4")`,附官方 README 與 Maven 網址;寫明:
+    - 官方自己說這包「比內建更偏資安、也更實驗性」(README 原文 more security-focused and experimental)。
+    - 版本要 AGP 8.5.1 以上(建置用 lint 31.5.1,照同節 Slack 外掛那條規則換算)。
+    - 第一次接一樣先產基準線;**已經照範本接過 CI 的專案**加這一行時,要先刪掉 `lint-baseline.xml` 重產再推,不然舊程式的資安告警會讓 CI 立刻紅。
+    - 包裡 24 條檢查都登記在型錄(範圍 2),要關哪一條照型錄的檢查 id 在 `lint { disable += "<id>" }` 關。
+ 2. **型錄登記**(`skills/kotlin-idioms/checks-catalog.md`):照既有 12 欄格式,分進現有三類,不新開類別(型錄自檢 `check.py` 的 `_MAIN_ROW_RE` 只認現有九類,lumos 讀型錄也借用同一支檔;下面括號是這次要加進去的內容,不是類別標題)。
+    - API(網路與 WebView):WebView 開 JavaScript(內建 SetJavaScriptEnabled)、JavaScript 介面(內建 JavascriptInterface、AddJavascriptInterface)、SSL 錯誤照樣繼續(內建 WebViewClientOnReceivedSslError)、WebView 檔案網址存取(自寫)、WebView 除錯模式(自寫)、Safe Browsing 關掉(資安包 DisabledAllSafeBrowsing)、不安全的 SSL socket(內建 SSLCertificateSocketFactoryGetInsecure、SSLCertificateSocketFactoryCreateSocket)、信任使用者憑證(內建 AcceptsUserCertificates;資安包 DefaultTrustedUserCerts)、舊版 TLS(自寫)、DNS 設定不安全(資安包 InsecureDnsSdkLevel)、寫死內部網址或私有 IP(資安包 UnintendedExposedUrl、UnintendedPrivateIpAddress)。
+    - ARCH(元件、Intent 與平台相容):外露 receiver(內建 ExportedReceiver)、外露 content provider(內建 ExportedContentProvider)、PendingIntent 可變又隱式(內建 UnspecifiedImmutableFlag、MutableImplicitPendingIntent)、轉發不可信 Intent(內建 UnsafeIntentLaunch)、沒 action 的隱式 Intent(內建 IntentWithNullActionLaunch、UnsafeImplicitIntentLaunch)、FileProvider 開太寬的路徑(資安包 ExposedRootPath、DotPathAttribute、SlashPathAttribute、HardcodedAbsolutePath;內建 GrantAllUris)、工作被劫持(資安包 StrandhoggVulnerable)、點擊劫持(資安包 TapjackingVulnerable)、App Links 沒驗證(資安包 MissingAutoVerifyAttribute)、黏性廣播(資安包 InsecureStickyBroadcastsMethod、InsecureStickyBroadcastsPermission)、自訂權限保護等級太低(資安包 InsecurePermissionProtectionLevel)、藍牙可被發現時間(資安包 ExtendedBluetoothDiscoveryDuration、ZeroBluetoothDiscoveryDuration)、寫死 debuggable(內建 HardcodedDebugMode)、呼叫超出 minSdk 的 API(內建 NewApi、InlinedApi)、沒權限就呼叫要權限的 API(內建 MissingPermission)、通知權限(內建 NotificationPermission)、manifest 元件無法建立(內建 Instantiatable、MissingClass)、私有 API(內建 SoonBlockedPrivateApi、BlockedPrivateApi)、參數範圍與常數型別(內建 Range、WrongConstant、ResourceType)、Parcelable 缺 CREATOR(內建 ParcelCreator)、通知跳板(內建 NotificationTrampoline)。
+    - DATA(秘密、加密、儲存):原始碼裡的秘密(內建 SecretInSource、AuthLeak)、打包私鑰(內建 PackagedPrivateKey)、敏感資料寫進 logcat(資安包 LogInfoDisclosure)、ECB 或沒指定模式的加密(內建 GetInstance;資安包 UnsafeCryptoAlgorithmUsage)、弱雜湊(資安包 VulnerableCryptoAlgorithm)、弱亂數(資安包 WeakPrng;內建 SecureRandom)、全域可讀寫檔(內建 WorldReadableFiles、WorldWriteableFiles、SetWorldReadable)、舊版外部儲存(資安包 InsecureLegacyExternalStorage、SensitiveExternalPath)、寫死金鑰(自寫)。
+    - **併進既有列**(型錄規則「同一個錯誤只留一列」):`內建:DataExtractionRules` 併進 DATA-13(那列講的就是 `data_extraction_rules`,級改 `A+D`、通電批次在原有兩段後加「告警帶寫法=批四(CI 範本:Android Lint)」);`資安包:DefaultCleartextTraffic` 併進 API-23(明文 HTTP);`內建:CheckResult` 併進 PERF-36(忽略回傳值,同一個錯誤)。另開不併的:信任使用者憑證跟 API-22(信任所有憑證)後果不同;外露 receiver、content provider 跟 DATA-45(外露 service)各開一列;舊版外部儲存跟 DATA-27(寫死 `/sdcard` 路徑)不是同一個錯誤。
+-   - **情境怎麼認**:現成規則列寫「形狀:由 Android Lint <檢查 id> 判」(判定是那條檢查做的,型錄只登記);哪些資料算敏感、哪個亂數用在資安場合這類 lint 判不了的語意,不另開情境決策表列(lint 報了就是報了,誤報由專案在 lint 設定關,見範圍 1)。自寫規則列寫「形狀:<規則認的寫法>」。
++   - **情境怎麼認**:現成規則列寫「形狀:由 Android Lint <檢查 id> 判」(判定是那條檢查做的,型錄只登記);哪些資料算敏感、哪個亂數用在資安場合這類 lint 判不了的語意,不另開情境決策表列(lint 報了就是報了,誤報由專案在 lint 設定關,見範圍 1)。例外:防點擊劫持(ARCH-75)在 2026-12-24 另開了 D-62,因為那支 lint 實測抓不到一般寫法;防截圖與密碼欄也進了決策表(D-62、D-63),見 [[Projects/資安檢查補三個缺口_計劃]]。自寫規則列寫「形狀:<規則認的寫法>」。
+    - **通電批次**(2026-11-08 起批四寫不寫改以型錄〈接電證據〉節的真跑判定為準,見 [[Projects/型錄接電要附證據_計劃]];下面是本計劃當時的寫法):現成規則列寫「告警帶寫法=批四(CI 範本:Android Lint)」;會擋的自寫規則列寫「告警帶寫法=批一」;放不接閘的寫「告警帶寫法=未接(規則在 rules-unwired/:樣本外誤報超過一成或量不夠)」。
+    - **實測狀態**:自寫規則列照型錄既有寫法「規則 <id>:樣本實測中壞例、好例不報」,後面接「真實語料:樣本內 N 處誤報 M、樣本外 N 處誤報 M」;現成規則列寫「未測(lint 規則,CI 跑)」。
+    - **來源**:每列帶〔查證 2026-11-08:網址〕,網址是那條檢查的官方說明頁或 MASTG 測試頁;實作時逐一 curl 確認頁面存在、等級與預設開關照頁面寫。〈來源縮寫〉加 `ASL`(資安包 README)、`LINTREF`(lint 檢查索引)、`MASTG`(測試索引)。
+    - **統計節**:總列數、各類列數、級的組合、規則包等級條數、會擋規則守到的列數,照型錄既有口徑重算;重算的指令(對主表列與 `rules*/` 的 grep 與計數)寫進實作收貨紀錄,不另寫程式。
+ 3. **第四批口徑認資安包**:型錄自檢 `configs/ast-grep/kotlin-android/check.py` 的 `_B4_LINT` 多認 `資安包:` 前綴,通電批次照樣標「批四(CI 範本:Android Lint)」(資安包掛在 Android Lint 上、同一個 CI 步驟跑);檢查頁寫預設關的,加進 `B4_DEFAULT_OFF`;型錄〈輸入與口徑〉通電批次那條同步寫上。
+ 4. **自寫規則**(`configs/ast-grep/kotlin-android/`,訊息照既有格式「[型錄編號] 錯在哪;改用 <最短修法>」、不超過 120 字,每條附壞例好例樣本;放進按型錄主題分的既有規則檔,API 列的進 `api.yml`、DATA 列的進 `data.yml`):
+    - **會擋**(`rules/api.yml`)`kt-webview-file-url-access`:WebView 開檔案網址跨來源存取。認四種寫法:任何接收者的 `.setAllowUniversalAccessFromFileURLs(true)`、`.setAllowFileAccessFromFileURLs(true)`,不帶接收者的同名呼叫(`apply`/`with` 區塊裡),以及左邊整段以 `allowUniversalAccessFromFileURLs` 或 `allowFileAccessFromFileURLs` 結尾、右邊是 `true` 的賦值(節點種類比對,多層接收者、`?.`、`!!` 都認);寫在條件恰好是 `BuildConfig.DEBUG` 的 if 成立那一支或 when 分支裡不報(判法同下一條除錯模式,代碼審 r1 補)。
+    - **不接閘**(`rules-unwired/api.yml`)`kt-webview-debugging-enabled`:`WebView.setWebContentsDebuggingEnabled(true)`(含完整套件名、不帶接收者)。不報:寫在條件恰好是 `BuildConfig.DEBUG` 的 if 成立那一支、或條件恰好是 `BuildConfig.DEBUG` 的 when 分支裡;否定、else 分支、`||` 連別的條件、只包在 SDK 版本判斷裡、完全沒包,都報。標準寫法是直接傳 `BuildConfig.DEBUG` 當參數(不報)。放不接閘的理由:樣本外 42 處誤報 16(用 `FLAG_DEBUGGABLE`、別名旗標判除錯版)。
+    - **不接閘**(`rules-unwired/api.yml`)`kt-insecure-tls-version`:`SSLContext.getInstance` 第一個參數恰好是 `"SSLv2"`、`"SSLv3"`、`"TLSv1"`、`"TLSv1.1"`(含兩參數版與完整套件名;`"SSL"`、`"TLS"`、`"TLSv1.2"` 不報);`ConnectionSpec.COMPATIBLE_TLS`(含完整套件名,拿來讀 `cipherSuites`、`tlsVersions`、`isTls` 的不報);`tlsVersions(...)` 呼叫參數裡的 `TlsVersion.TLS_1_0`、`TLS_1_1`、`SSL_3_0`(看呼叫的參數節點,分行寫也認);`setEnabledProtocols(arrayOf(...))` 參數裡有上面四個字串。放不接閘的理由:樣本內誤報已達 10.5%。
+    - **不接閘**(`rules-unwired/data.yml`)`kt-secretkeyspec-literal-key`:`SecretKeySpec` 第一個參數(含具名參數 `key =`)是不含插值的字串字面值接 `.toByteArray(...)` 或 `.encodeToByteArray(...)`、或參數全是整數字面值的 `byteArrayOf(...)`;變數、插值字串、`byteArrayOf(變數)`、展開、空陣列不報。放不接閘的理由:樣本外只撈到 3 處,量不夠。
+    - **升級條件**(不接閘 → `rules/`):樣本外語料(排除這次出現過的 repo)至少 20 處命中、誤報不超過一成;升級時改型錄那列的通電批次與實測狀態。
+    - 路徑排除:四條都用規則包 `rules/state.yml` 那份七項清單(`**/src/test*/**`、`**/src/androidTest*/**`、`**/src/testFixtures/**`、`**/src/*Test/**`、`**/src/sharedTest/**`、`**/*-test/src/**`、`**/*testing/src/**`),另加 `**/src/debug*/**`(debug 變體目錄只進除錯版;樣本外語料有一筆誤報就落在這種目錄)。
+ 
+ **不做**:不改 `warningsAsErrors` 等範本既有設定;不在推送前跑 Android Lint(上一案已決定只在 CI 跑);不接 compose-rules 0.6 的兩條(PRIOR-ART ⑤);不寫 FLAG_SECURE、密碼欄鍵盤、反序列化、WebView 一般檔案存取的規則(PRIOR-ART ⑥⑦⑧);不新開型錄類別;不加健檢提醒(資安包沒裝的專案,A1/A2 那種字面提醒另案)。代碼審 r2 架構對齊席指出同一包裡出現兩套除錯判法,改成共用判斷 `configs/ast-grep/kotlin-android/utils/debug-only.yml`(新增),既有 API-19、DATA-16 一起改用(原本把 `!BuildConfig.DEBUG` 與 else 分支也當成有開關,改後照報),見〈審計修正紀錄〉。
+ 
+ REVISIT:2027-05-08 看 detekt 有沒有升 2.x;升了就把 compose-rules 換 0.6 以後的版本,型錄補 VarsWithoutStateBacking、StaleRememberUpdatedStateInRemember 兩列
+-REVISIT:2027-02-08 看資安包有沒有新版(Google Maven metadata),範本版本與型錄檢查清單照新版改;看 FLAG_SECURE 與密碼欄要不要進情境決策表;再撈一批樣本外語料,看三條不接閘規則能不能照升級條件升(2026-11-08 [[Projects/Android不接閘資安規則重量_計劃]] 已重量其中兩條:TLS 版本誤報 27.5%、寫死金鑰命中仍不到 20,都沒升;除錯旗標那條誤報 38% 是形狀問題,沒重量)
++REVISIT:2027-02-08 看資安包有沒有新版(Google Maven metadata),範本版本與型錄檢查清單照新版改;再撈一批樣本外語料,看三條不接閘規則能不能照升級條件升(2026-11-08 [[Projects/Android不接閘資安規則重量_計劃]] 已重量其中兩條:TLS 版本誤報 27.5%、寫死金鑰命中仍不到 20,都沒升;除錯旗標那條誤報 38% 是形狀問題,沒重量)
+ 
+ ## 實驗
+ 
+ ### 第一輪(設計審前,樣本內)
+ 
+ 2026-11-08,ast-grep 0.51.1,草稿規則放 scratchpad 跑(未進 repo)。語料:①五個開源 App 淺複製整份(duckduckgo/Android、thunderbird-android、nextcloud/android、AntennaPod、Tusky,共 11,618 支 kt 檔);②GitHub 程式搜尋八個目標寫法、撈回 186 支 kt 檔(保留原路徑,路徑排除才量得到);③寫死金鑰另撈 74 支。②裡三個 repo 是靜態分析工具的規則樣本與 OWASP 示範檔(federicodotta/semgrep-rules、j3ssie/curated-semgrep-rules、OWASP/mastg),是刻意寫壞的教材、不是 App 程式,從語料移出。每處命中由代理打開命中行前後 15 行判真假,編排者看過判讀表、抽看上下文。
+ 
+ | 規則 | 第一版 | 改形狀 | 最後命中 | 誤報 |
+ |---|---|---|---|---|
+ | WebView 檔案網址跨來源存取 | 84 處,誤報 13 全是分析工具樣本 | 不改 | 71 | 0 |
+diff --git a/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md b/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md
+index 5bf8421fa..c365c49db 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md
++++ b/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md
+@@ -1,16 +1,16 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-12-05
+ updated: 2026-12-23
+-responsibility: 負責 C# 選擇點的 ast-grep 規則包(規則、樣本)與 C# 告警規則包(`configs/ast-grep/csharp/`:接閘、覆核、停放三級的規則、設定與樣本;地基 4 條、第一批資安 11 條、指標規則 1 條,資安與指標那 12 條全在停放級)、C# 型錄 checks-catalog.md 的內容與列號(含〈告警型錄〉的 SGC- 代號、〈資安涵蓋〉與它的〈沒檢查的〉,以及排在〈告警型錄〉之前的〈介面契約差異閘〉那一節的採用說明;那道閘本身的家是 contract-diff)、技能文件的〈資安分析器配方〉〈套件弱點稽核〉〈相依套件弱點掃描當資安證據〉〈秘密掃描〉〈污點分析(CodeQL)當資安證據〉(這四段掃描的完整做法在參考檔 `skills/csharp-idioms/security-scans.md`,設定配方在 `skills/csharp-idioms/security.md`,技能檔本體只留硬規則與指路)〈資安自寫規則〉〈指標當驗收證據〉〈效能證據怎麼留〉〈照假設檔寫查詢預算〉〈個資與外洩〉與測試範本(T1 端點授權、T2 資源擁有者,含 T2 的〈再收一種:破壞測試證據〉;T3 照假設檔寫查詢預算,是技能檔那一節的例子與指令細節、不是資安範本;T4 帳本與對帳的性質測試,是 cs-ledger、cs-recon 兩題指過來的範本,也不是資安範本;T5 並行請求的回應歸類) `skills/csharp-idioms/test-templates.md`,以及選擇點語言表 C# 那一列的說明;C# 業務情境題在 `skills/csharp-idioms/checks-catalog.md` 的〈情境決策表〉(表本身只給審查參考、不接閘;D-3、D-11、D-14 另由 C# 流程證據四題在推送前問);不負責型錄與告警包的自檢程式本身(在 kotlin規則包,共用自檢的 --choice-pack、--alert-pack 兩種參數模式)、不負責選擇點掃描與跑壞法的判定(在 guard-kill 與規格閘)、不負責回合結束鉤子與新增告警閘(在 回合結束寫法檢查 與 lint-new-gate)、不負責資安證據閘怎麼判分析器報告(在 安全證據閘)、不負責讀效能假設檔與對查詢次數上限的指令本身(在 效能假設檔)
++responsibility: 負責 C# 選擇點的 ast-grep 規則包(規則、樣本)與 C# 告警規則包(`configs/ast-grep/csharp/`:接閘、覆核、停放三級的規則、設定與樣本;地基 4 條、資安 12 條、指標規則 1 條,資安與指標那 13 條全在停放級)、C# 型錄 checks-catalog.md 的內容與列號(含〈告警型錄〉的 SGC- 代號、〈資安涵蓋〉與它的〈沒檢查的〉,以及排在〈告警型錄〉之前的〈介面契約差異閘〉那一節的採用說明;那道閘本身的家是 contract-diff)、技能文件的〈資安分析器配方〉〈套件弱點稽核〉〈相依套件弱點掃描當資安證據〉〈秘密掃描〉〈污點分析(CodeQL)當資安證據〉(這四段掃描的完整做法在參考檔 `skills/csharp-idioms/security-scans.md`,設定配方在 `skills/csharp-idioms/security.md`,技能檔本體只留硬規則與指路)〈資安自寫規則〉〈指標當驗收證據〉〈效能證據怎麼留〉〈照假設檔寫查詢預算〉〈個資與外洩〉與測試範本(T1 端點授權、T2 資源擁有者,含 T2 的〈再收一種:破壞測試證據〉;T3 照假設檔寫查詢預算,是技能檔那一節的例子與指令細節、不是資安範本;T4 帳本與對帳的性質測試,是 cs-ledger、cs-recon 兩題指過來的範本,也不是資安範本;T5 並行請求的回應歸類) `skills/csharp-idioms/test-templates.md`,以及選擇點語言表 C# 那一列的說明;C# 業務情境題在 `skills/csharp-idioms/checks-catalog.md` 的〈情境決策表〉(表本身只給審查參考、不接閘;D-3、D-11、D-14 另由 C# 流程證據四題在推送前問);不負責型錄與告警包的自檢程式本身(在 kotlin規則包,共用自檢的 --choice-pack、--alert-pack 兩種參數模式)、不負責選擇點掃描與跑壞法的判定(在 guard-kill 與規格閘)、不負責回合結束鉤子與新增告警閘(在 回合結束寫法檢查 與 lint-new-gate)、不負責資安證據閘怎麼判分析器報告(在 安全證據閘)、不負責讀效能假設檔與對查詢次數上限的指令本身(在 效能假設檔)
+ aliases: []
+ about_code:
+   - skills/csharp-idioms/checks-catalog.md
+   - skills/csharp-idioms/SKILL.md
+   - configs/ast-grep/csharp-choice/rules-arid/arid.yml
+   - configs/ast-grep/csharp-choice/rules-choice/aor.yml
+   - configs/ast-grep/csharp-choice/rules-choice/api.yml
+   - configs/ast-grep/csharp-choice/rules-choice/lcr.yml
+   - configs/ast-grep/csharp-choice/rules-choice/nul.yml
+   - configs/ast-grep/csharp-choice/rules-choice/ror.yml
+@@ -75,20 +75,22 @@ summary: |-
+   PITFALL:等價的壞法會存活:CS-62 在外面沒有交易時(最外層)、CS-50 換 `SingleOrDefaultAsync` 與 CS-67 換 `SingleAsync` 用在主鍵查詢時,行為跟原寫法相同 [出處:[[Projects/CSharp型錄與業務選擇點_計劃]]〈實務隱患〉等價與存活的處置成本] [根因:語法樹沒有型別與執行情境,分不出外層有沒有交易、查詢條件是不是主鍵] [修法:放行理由寫「等價」;型錄那幾列「為什麼行為不同」欄寫明] [test:t_cs_choice_biz_rows_wellformed]
+   WHY:乾節點 CA-1 認 Serilog 記錄呼叫看語法樹欄位(成員名、接收者、最多四段 ForContext 呼叫鏈,`Write` 要第一個引數是 `LogEventLevel` 的成員,可帶命名空間),不用整段字面正則;`Write(level, …)`、`Write(logEvent)`、五段以上的鏈不收,方向是多挑 [出處:代碼審 code-CSharp選擇點回指b r3 u1、b3(governance/review-reports/code-CSharp選擇點回指b/r3-intake.md);取捨與事故經過的 PITFALL 依認家規則放在 [[Systems/規格閘]]] [因:字面正則對巢狀泛型、兩層括號、字串裡的分號與右括號、鏈中間的註解都會漏;語法樹沒有型別,分不出變數等級的 Write 是不是 Serilog] [不選:遞迴的工具規則(500 段以上的鏈讓 ast-grep 0.51.2 堆疊溢位、整批掃描失敗,2026-12-07 實測);把 Write 一律算記錄(會蓋掉 log.Write(stream) 這類寫檔呼叫)] [test:t_cs_choice_fix6_serilog_arid_structure]
+   SEE:[[Projects/CSharp選擇點回指_計劃]] [[Systems/kotlin規則包]] [[Systems/規格閘]] [[Systems/guard-kill]] [[Systems/test-profile-multiplatform]]
+   RULE:C# 告警規則包的停放級或覆核級規則,樣本外誤報一成以下而且判到 10 處以上才升接閘;接閘級量到誤報超過一成就降回停放 [依據:審計] [since:2026-12-07] [retire:when-gone:configs/ast-grep/csharp/sgconfig.yml] [confirmed:2026-12-07] [applies:configs/ast-grep/csharp/] [出處:[[Projects/規則包覆核兩級接新增告警閘_計劃]] d3;[[Projects/CSharp規則包地基與回合結束檢查_計劃]] 範圍 3]
+   WHY:C# 告警規則包首批四條只把 cs-empty-catch(SGC-1)放接閘,async void(SGC-2)、.Result(SGC-3)、交易 Suppress(SGC-5)三條停放 [出處:[[Projects/CSharp規則包地基與回合結束檢查_計劃]] 範圍 3、要人裁第 2 項 A 案] [因:空 catch 是唯一在樣本外量過、調參後命中都是真空 catch 的;另三條不是誤報多(.Result 抽 14 筆幾乎全是同名屬性)、就是還沒量過] [不選:四條全接閘(冤枉人);四條全停放(第一版接上卻一條都不擋)] [代價:新版空 catch 規則只抓一般型別,落地後要重量(REVISIT 2027-03-05)] [test:t_csharp_rulepack_samples]
+   PITFALL:規則包某一級的設定指到不存在的規則目錄時,ast-grep 報錯結束(rc 6)、整次掃描沒有結果;目錄在、沒有規則檔才回 0 筆 [出處:[[Projects/CSharp規則包地基與回合結束檢查_計劃]]〈實測〉P4] [根因:ast-grep 0.51 的 ruleDirs 要目錄存在,git 又不留空目錄,新 clone 的覆核級目錄會不見] [修法:空的級別目錄放 .gitkeep(rules-review/.gitkeep);自檢把掃描失敗當問題、不當 0 命中] [test:t_csharp_rulepack_unwired_dir]
+   PITFALL:消費專案 lint.json 宣告 C# 包的 sgconfig-unwired.yml 或 sgconfig-review.yml 也會通過回合結束的白名單,停放級規則就被接上閘 [出處:[[Projects/CSharp規則包地基與回合結束檢查_計劃]] 範圍 4、要人裁第 5 項] [根因:白名單只看 --config 在工具鏈 configs/ast-grep/ 底下,不看是哪一份設定(Kotlin 包也一樣)] [修法:技能檔範本只給 sgconfig.yml、文件寫明不要接另兩份;改閘要兩包一起,現況由測試釘住] [test:t_lint_new_allowlist_csharp_same_dir_configs]
+   PITFALL:規則層 ignores 用目錄名(**/obj/**、**/bin/**)時,專案放在祖先目錄叫 bin 或 obj 的地方,整條規則一筆都不報、閘靜默放行 [出處:代碼審 code-CSharp規則包地基 r1 c1(governance/review-reports/code-CSharp規則包地基/r1-intake.md)] [根因:ast-grep 拿整條路徑比 glob,回合結束檢查傳的是絕對路徑,每一層祖先目錄都會被比] [修法:ignores 只列產生碼的檔名(Roslyn 認產生碼的檔名慣例加 SDK 寫進 obj/ 的兩種),建置資料夾靠消費專案的 .gitignore;ast-grep 的 glob 分大小寫,designer 兩種寫法都列] [test:t_csharp_rulepack_ignores_filename_only]
+   REVISIT:2027-06-07 C# 告警包規則數破百時,自檢改成每級掃一次整個樣本目錄再按規則分組(現在每條規則各開一次 ast-grep,300 條 39 秒)
+   WHY:第一批 11 條資安規則(cs-auth- 開頭)全部放停放級、不接閘;清單型的 SGC-11 也放停放級、嚴重度 info,不放覆核級 [出處:[[Projects/CSharp資安靜態檢查_計劃]] 範圍 2,2026-12-08 裁定] [因:樣本外還沒有一條量到升級線;清單型連正確寫法也會列出來,帶著已知誤報樣本搬進接閘級或覆核級,共用自檢各報 3 個問題(計劃〈實測〉八的 M4、M5 實跑)] [不選:清單型放覆核級——自檢不准覆核級命中任何好例] [test:t_csharp_rulepack_security_levels]
++  WHY:收下沒簽章權杖的規則(SGC-26)只抓 RequireSignedTokens = false,放停放級;ValidateIssuerSigningKey = false 不寫規則 [出處:[[Projects/資安檢查補三個缺口_計劃]] 範圍 3] [因:實跑只有前者會收下沒簽章的權杖,後者就是預設值、錯的金鑰照擋;樣本外 64 個專案各看一處有 8 處不該報(12.5%),超過一成] [不選:剔掉測試檔與同作者複製品把誤報壓到一成以下再接閘——那是看了答案再挑母體] [代價:量完後又改成報得更多(有解密金鑰也報、SAML 與 JWT 同檔也報),沒有重抽,升級前要重量] [test:t_csharp_unsigned_token_rule]
++  PITFALL:有解密金鑰就當成「只解密的權杖」而不報,會放過真漏洞 [出處:[[Projects/資安檢查補三個缺口_計劃]] 設計審第一輪] [根因:以為沒有那把金鑰就造不出權杖,沒實跑;不要求簽章時,沒簽章也沒加密的權杖一樣被收下] [觸發:替這類規則加「不報」的條件] [不適用:另給 SignatureValidator 時函式庫改走那支委派,寫得對不對由 SGC-14 管] [修法:每個不報的條件先拿真函式庫跑一次攻擊者的權杖] [test:t_csharp_unsigned_token_rule]
+   RULE:資安自寫規則要離開停放級,除了上面那條「樣本外判到 10 處以上、誤報一成以下」,還要先備齊四件:逐項拿掉規則條件的改壞證據(每拿掉一個比對樣式、正規式選項或結構條件,都有一支樣本變紅)、規則檔頭每一項已知漏各有一支 known-miss- 開頭的壞例樣本並釘 0 命中、帶已知誤報樣本的先收窄到樣本不中再重量、要進回合結束檢查的先量掃描秒數(三萬行的平坦檔與單句一萬層的長鏈各只跑那一條,都要在 2 秒內) [依據:審計] [since:2026-12-08] [confirmed:2026-12-08] [retire:when-gone:skills/csharp-idioms/checks-catalog.md::cs-auth-]
+   WHY:資安規則「逐項拿掉規則條件」的改壞證據在停放時不做、升級前才做 [出處:[[Projects/CSharp資安靜態檢查_計劃]] 2026-12-08 裁定採乙] [因:升級前要重量樣本外,那時規則形狀還會動,現在補的證據到時要重做;SGC-8、SGC-10 這一版改了規則本體,所以已經先做] [不選:這一版就把 11 條都補齊]
+   PITFALL:帶已知誤報樣本(review-fp- 開頭)的規則搬進接閘級或覆核級,共用自檢就不過 [出處:[[Projects/CSharp資安靜態檢查_計劃]]〈實測〉八、十] [根因:自檢不准接閘級與覆核級命中任何好例,已知誤報樣本也算好例] [repro:把 cs-auth-minimal-endpoint-without-authorization.yml 搬進 rules/ 跑共用自檢,3 個問題] [修法:先把規則收窄到樣本不中、樣本改名成一般好例、重量樣本外] [影響:SGC-11、13、15、17、18 五條照現在的形狀沒有直接升級的路;SGC-13 的設定鍵名誤報是其中一例,清單型的 SGC-11 收窄不了就留在停放]
+   PITFALL:SGC-10 的原型抓 AllowAnyOrigin() 配 AllowCredentials(),每一次命中都不是真問題 [出處:[[Projects/CSharp資安靜態檢查_計劃]] 設計審第一輪] [根因:寫規則時只讀了文件的警告句、沒實跑;這種寫法框架建政策時就丟例外,服務起不來] [修法:只留判斷一律回 true 的 SetIsOriginAllowed 配 AllowCredentials()] [防回歸:好例 FrameworkRejectsAnyOrigin.cs(共用自檢要求好例 0 命中),t_csharp_rulepack_security_rules 另釘它 0 命中]
+   WHY:技能文件的負向斷言(提到覆核或停放設定檔的子句要帶否定詞、json 範本不准指到那兩份設定、提到 obj/ 或 bin/ 要同時提 .gitignore)只當一張列得出來的黑名單,不宣稱擋得住所有矛盾 [出處:[[Projects/CSharp資安靜態檢查_計劃]] 2026-12-08 裁定第 9 項] [因:原型五種改壞抓到四種,同一個子句裡接相反的話擋不到] [不選:只留整句釘——另起一句說可以接停放級時照綠] [test:t_csharp_idioms_skill_no_contradiction]
+   WHY:指標規則 cs-metriccollector-null-scope(SGC-4,抓測試裡收集器範圍傳 null)放進這一包的停放級,而且只當提醒、不打算升級進閘 [出處:[[Projects/CSharp_OpenTelemetry指標條款_計劃]] 範圍 4、〈已裁定〉1 與 4(編排者依使用者授權代裁,待使用者複核)] [因:樣本外命中數是 0;官方允許刻意聽靜態全域 Meter 時傳 null,規則分不出這種正當用法;它只對測試碼有意義,而回合結束檢查預設不掃測試路徑,為一條規則改路徑規則不划算] [不選:另開一包放測試寫法規則;為它改回合結束檢查的路徑規則;放進 test-guard——test-guard 判的是斷言敷不敷衍,這條抓的是測試之間互相汙染,不是同一件事] [test:t_csharp_rulepack_unwired_dir]
+   PITFALL:抓「建構式第一個參數是 null」用樣式寫法時,13 種寫法只抓到最基本的 1 種,具名參數、完整命名空間、目標型別 new 都漏,而且沒有任何警告 [出處:[[Projects/CSharp_OpenTelemetry指標條款_計劃]]〈實測〉二] [根因:ast-grep 的樣式比的是整段語法形狀,引數換成具名或型別多一段命名空間就不是同一個形狀] [修法:按語法節點比對(建構運算式與目標型別 new 各一支,引數認位置與具名)] [test:t_csharp_rulepack_metriccollector_null_scope_shape]
+   WHY:技能檔〈指標當驗收證據〉的範例用下單管道(channel)當標籤,不用付款方式 [出處:[[Projects/CSharp_OpenTelemetry指標條款_計劃]]〈實測〉三、〈已裁定〉6] [因:範例條款裡的收費字眼會命中規格閘收費類的關鍵字,把寫這種條款的計劃判成風險高] [不選:沿用實驗當時的付款方式標籤] [test:t_csharp_idioms_metric_clause_section]
+   REVISIT:2027-03-05 照 [[Projects/CSharp_OpenTelemetry指標條款_計劃]] RETIRE-IF 的量法量 cs-metriccollector-null-scope 的樣本外命中與誤報,數字寫回這一篇;到 2027-06-05 仍湊不到 20 筆就刪規則、只留文件
+   WHY:第 5 層的效能只在技能檔寫〈效能證據怎麼留〉一節,不建 BenchmarkDotNet 或 k6 這類比毫秒的比對工具;查詢次數對上限的檢查另見 [[Systems/效能假設檔]] [出處:[[Projects/CSharp效能證據_計劃]]〈為什麼〉與〈已裁定〉1(編排者依使用者授權代裁,待使用者複核)] [因:推送前證據不收毫秒只收次數的裁定仍成立;後端沒有固定的量測機器,共用 CI 上的時間不可比;最常見的效能事故 N+1 能用查詢次數寫成一般測試] [不選:仿 Android 的基準比對指令做一支讀 BenchmarkDotNet 結果檔的比對] [test:t_csharp_idioms_perf_evidence_section]
+@@ -159,20 +161,21 @@ summary: |-
+ verified_by:
+   - "[[Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門]]"
+   - "[[Verification/2026-12-06_CSharp選擇點實機驗收]]"
+   - "[[Verification/2026-12-08_CSharp停放規則樣本外量測]]"
+   - "[[Verification/2026-12-08_CSharp_OpenTelemetry指標條款_落地]]"
+   - "[[Verification/2026-12-08_CSharp掃描工具實跑與實餵資安證據閘]]"
+   - "[[Verification/2026-12-08_CSharp個資補強實跑]]"
+   - "[[Verification/2026-12-08_CSharp選擇點第三批_開工前硬門]]"
+   - "[[Verification/2026-12-09_CSharp分析器配方實跑]]"
+   - "[[Verification/2026-12-20_測試訊號三條補強CSharp實跑]]"
++  - "[[Verification/2026-12-24_資安檢查補三個缺口]]"
+ ---
+ # csharp規則包
+ 
+ > 白話:改動選擇點([[Projects/改動選擇點都要有需求守住_計劃]])對 C# 用的兩樣東西——一張「這種寫法可以換成哪幾種壞寫法」的表(型錄),與一包用語法樹找出這些寫法在哪裡的規則(規則包)。這一篇另外說明工具裡那張「語言表」:選擇點對每個語言各自怎麼做,都查它。來源計劃:[[Projects/CSharp選擇點回指_計劃]]。
+ 
+ ## 檔案與分工
+ 
+ - `skills/csharp-idioms/checks-catalog.md`:型錄,有選擇點要讀的兩節〈選擇點表〉〈乾節點規則〉,給審查參考、表本身不接閘的〈情境決策表〉(`D-1` 到 `D-16`,業務情境;D-3、D-11、D-14 另由 [[Projects/CSharp流程證據門檻_計劃]] 的四題在推送前問;第二批各列的「對應決策表」欄指到重疊的 `D-` 列),告警規則包各條代號對照的〈告警型錄〉(`SGC-` 代號,見下面告警規則包那條),加上講資安規則各自對應哪一類風險、哪些沒檢查的〈資安涵蓋〉。壞法(候選樣板、型別前提、錨點)以它為單一來源;列號只准往後加,撤掉的列號記在表格前面那一行「已撤列號」。
+ - `configs/ast-grep/csharp-choice/sgconfig.yml`(設定檔)、`configs/ast-grep/csharp-choice/rules-choice/` 底下依類別分檔的選擇點規則(`ror.yml` 比較與相等、`lcr.yml` 邏輯、`uoi.yml` 前綴否定、`aor.yml` 算術、`sbr.yml` 刪陳述、`nul.yml` 空值處理、`api.yml` API 兄弟寫法;第二批 `CS-48` 起的業務寫法也照類別放,API 類進 `api.yml`、SBR 類 `CS-53`、`CS-54`、`CS-72` 進 `sbr.yml`,不另開業務主題的檔,新樣本是 `choice-batch2.cs`;第三批 `CS-76` 起也照類別放,API 類進 `api.yml`、複合指派 `CS-82`、`CS-83` 進 `aor.yml`、條件取反 `CS-81` 進 `uoi.yml`,新樣本是 `choice-batch3.cs`)、`configs/ast-grep/csharp-choice/rules-arid/arid.yml`(乾節點)、`configs/ast-grep/csharp-choice/rules-syntax/error.yml`(語法錯誤):規則包。規則只負責「命中哪個語法節點、帶回哪些運算元」,規則 id 等於型錄列號;換成什麼不寫在規則裡。語法錯誤規則另收語法樹會剖錯的形狀,命中範圍內的選擇點略過(少檢查的方向)。
+ - `configs/ast-grep/csharp-choice/samples/`:樣本。每一列至少一筆命中與一筆不中,標記寫在行尾註解裡,自檢拿真的語法樹工具掃過核對。分八支:`choice-batch3.cs`(第三批 CS-76 起的兄弟互換各列,含「同一行有既有運算子列時不挑」的反例,見 [[Projects/CSharp選擇點第三批_計劃]])、`choice-batch2.cs`(第二批 CS-48 起的業務寫法各列,資料存取、外呼韌性、權限、金額、交易、快取等形狀,見 [[Projects/CSharp型錄與業務選擇點_計劃]] 範圍 1–4)、`choice.cs`(運算子、空值、刪陳述各列)、`api.cs`(API 兄弟寫法)、`api-guards.cs`(API 列的位置限定,逐列各放)、`arid.cs`(乾節點)、`error.cs`(語法樹會剖錯的形狀)、`broken.cs`(文法不認得的語法;故意編不過,另放一支免得剖壞別的樣本)。樣本只求剖得出語法樹,不求編得過。
+@@ -185,21 +188,21 @@ verified_by:
+ ## 自檢
+ 
+ 改型錄或規則包之後跑這一條,要「問題 0 個」(2026-12-08 實跑:選擇點表 114 列,乾節點規則 3 列,問題 0 個):
+ 
+ ```
+ python3.14 configs/ast-grep/kotlin-android/check.py --choice-pack --catalog skills/csharp-idioms/checks-catalog.md --rules configs/ast-grep/csharp-choice --choice-prefix CS- --arid-prefix CA- --sample-ext .cs --first 'CS-1=$A >= $B' --first 'CS-2=$A <= $B' --first 'CS-3=$A > $B' --first 'CS-4=$A < $B'
+ ```
+ 
+ `--first` 那四項是「比較列挑到時哪個候選排第一」的對照表(邊界互換),正式的值放在語言表 C# 那一列;手跑自檢時要照抄一份傳進去,兩邊不一致時以語言表為準、把這裡的命令改掉。要裝 ast-grep。
+ 
+-改告警規則包(`configs/ast-grep/csharp/`)、型錄〈告警型錄〉或技能檔提到規則代號的地方之後跑這一條,要印「告警規則包自檢通過」(2026-12-08 實跑:16 條規則,接閘 1、覆核 0、停放 15;停放的 15 條裡 11 條是 cs-auth- 開頭的資安規則):
++改告警規則包(`configs/ast-grep/csharp/`)、型錄〈告警型錄〉或技能檔提到規則代號的地方之後跑這一條,要印「告警規則包自檢通過」(2026-12-24 實跑:17 條規則,接閘 1、覆核 0、停放 16;停放的 16 條裡 12 條是 cs-auth- 開頭的資安規則):
+ 
+ ```
+ python3.14 configs/ast-grep/kotlin-android/check.py --alert-pack --rules configs/ast-grep/csharp --id-prefix cs- --code-prefix SGC- --catalog skills/csharp-idioms/checks-catalog.md --catalog-section 告警型錄 --skill skills/csharp-idioms/SKILL.md --skill skills/csharp-idioms/security.md --skill skills/csharp-idioms/performance.md --skill skills/csharp-idioms/choice-points.md --fp-must-hit --require-ignores
+ ```
+ 
+ 它查:id 不重複、`cs-` 開頭、等於檔名;嚴重度對目錄(`rules/` 只收 error、warning,`rules-review/` 只收 info,`rules-unwired/` 各級);訊息以 `[SGC-n]` 開頭、有分號與「改用/改成」、不超過 120 字;每條規則壞例至少中一處、好例三級都不中(`review-fp-` 的規矩見上);三級設定載到的規則跟目錄一致;規則層 `ignores` 八項檔名帶齊;型錄〈告警型錄〉每條代號有一列、每列欄位數跟表頭一樣、「規則 id」就是規則檔裡那條規則、「級別」等於規則所在目錄、出處不空;技能檔寫的「`規則 id`(型錄代號 SGC-n)」跟規則檔一致,而且規則包每條規則都要有這個標註。`--catalog`、`--skill` 明給的檔不在或不是 UTF-8、`--catalog-section` 明給的節型錄裡沒有,都算問題(以 1 結束),不會印「沒比對」放行。沒裝 ast-grep 以 2 結束、掃描失敗以 1 結束,都不印通過。
+ 
+ ## 語言表各欄位為什麼這樣分
+ 
+ 語言表(`_CHOICE_LANGS`,在選擇點程式旁;家是 [[Systems/規格閘]])以語言為鍵,Kotlin 一列、C# 一列,是選擇點這條鏈唯一的語言來源。欄位的值看程式;這裡記的是分組的理由。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md b/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
+index 6a7b98acb..d56e7e88d 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
++++ b/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
+@@ -112,32 +112,37 @@ summary: |-
+   WHY:CHOICE_KILL_HINTS(存活提示「怎麼殺掉它」每類一句)跟 CHOICE_TIERS 同一種寫法:鍵跟 CHOICE_CATEGORIES 一一對上、值是非空字串,choice_tables 自檢(_choice_hint_problems)對不上就把整張選擇點表判壞、choice-points 與 choice-kill 照既有慣例擋下;choice_tables 多輸出 hints,lumos 讀表同 tiers 那條路 [出處:[[Projects/選擇點存活分得開的輸入_計劃]] 範圍 1] [因:提示表壞了不該靜默少印一類] [test:t_choice_kill_hints_table]
+   WHY:[2026-12-05 [[Projects/選擇點變異回報修補_計劃]]]check.py 的 CHOICE_FIRST_CAND({列號: 那一列某個候選樣板},現在是 C-1 到 C-4 的邊界互換)經 choice_tables 交出 first;自檢(_choice_first_cand)放在讀完列之後,只對「表裡有、類別是 ROR」的鍵驗值要是那一列候選之一,不是就整張表判壞(同 CHOICE_TIERS);表裡沒有(撤列、合成型錄)或不是 ROR 的鍵不起作用、不回報;型錄〈選擇點表〉說明段補一句指到常數 [出處:設計審 design-選擇點變異回報修補 r1 邊界、通才席] [因:只看常數本身的自檢會讓撤列或只帶別類的合成型錄整張表判壞] [不選:型錄表格加一欄(要動全部列與 section_table 欄位)] [test:t_choice_tables_first_cand_problems]
+   WHY:型錄自檢程式的讀表函式改成收參數(型錄路徑、列號前綴、規則包目錄、排第一對照表),Kotlin 與 C# 共用同一個引擎,C# 的規則與型錄另放一個目錄;Kotlin 不帶參數時的結果不變,模組載入時不讀 C# 型錄 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 4] [因:C# 型錄的列號前綴、樣本副檔名與額外檢查(需補的 import 一律是無)跟 Kotlin 不同,但表格格式與自檢項目相同,另寫一支會兩邊漂] [不選:替 C# 另寫一支自檢程式] [test:t_cs_choice_catalog_isolated]
+   WHY:[2026-12-06 [[Projects/新專案骨架首推正規路_計劃]]]刪陳述規則 C-18(sbr.yml)的不刪清單多兩支:直接寫在覆寫函式本體的 super.on<大寫開頭>(…),以及直接寫在覆寫 onCreate 本體裡、沒有接收者的 setContent、setContentView、enableEdgeToEdge;父鏈只看直接父層(statements → function_body → 帶 override 的 function_declaration),區域函式、lambda 裡的同名呼叫、非覆寫的同名 onCreate 裡的 setContentView、覆寫函式裡帶接收者的 x.onResume() 照產生刪除壞法(樣本逐行釘),引數與 lambda 內部照掃。分工規則:靠名稱認出、呼叫內部也不值得變異的放乾節點列(整個呼叫判乾),只有刪掉這個呼叫沒意義、內部要照掃的放 C-18 不刪清單(只停用刪除);型錄〈乾節點規則〉說明段寫明。樣本 samples/android-boilerplate.kt [出處:2026-12-03 新 Android 小專案實驗 T7;設計審 design-新專案骨架首推正規路 r1] [因:空白 Activity 範本的 super.onCreate、enableEdgeToEdge、setContent 被當成選擇點要人逐行交代] [不選:加乾節點列(setContent 整個呼叫判乾會連 lambda 裡整棵畫面程式不產生壞法);只看名稱不看覆寫;inside 加 stopBy: end(區域函式的 super.on… 也被排除);排除範本主題檔 Theme.kt(含真分支)] [test:t_skelpush_sbr_framework_calls_sample] [test:t_skelpush_empty_activity_no_choice_points] [test:t_skelpush_catalog_mentions_framework_calls]
+   WHY:自檢程式 check.py 另有 --alert-pack 參數模式,給 Kotlin 以外語言的告警規則包用(跟 --choice-pack 並列;第一個用的是 C# 包 configs/ast-grep/csharp/,家在 [[Systems/csharp規則包]]):規則包目錄、id 前綴、代號前綴、型錄節名、技能文件從命令列給,讀規則檔與訊息格式的判準跟 Kotlin 整套共用同一套;不帶它時 Kotlin 整套與 --choice-pack 的輸出一字不變 [出處:[[Projects/CSharp規則包地基與回合結束檢查_計劃]] 範圍 1(設計審 r1 a1)] [因:另寫一支自檢兩份判準會漂;別的語言的資料不寫進這支檔] [不選:替 C# 另寫一支自檢程式;C# 告警包不自檢] [test:t_kotlin_rulepack_check_unchanged_by_alert_pack]
+   WHY:--alert-pack 讀型錄〈告警型錄〉走共用的 section_table、命中檔歸屬走共用的 _sample_owner(加根目錄參數,不給就是 Kotlin 現行),不另寫一套;--catalog、--skill 明給的檔不在或不是 UTF-8、--catalog-section 明給的節不在都算問題,不印「沒比對」放行 [出處:代碼審 code-CSharp規則包地基 r1 a1、a2、c3、c4(governance/review-reports/code-CSharp規則包地基/r1-intake.md)] [因:兩套讀表的欄位規則會漂(短列被吞、多一格照過);路徑或節名打錯時文件對規則那半邊檢查會靜默消失] [不選:保留「沒比對」放行;另寫 _alert_owner] [test:t_csharp_rulepack_catalog_table_checks]
+   PITFALL:共用自檢 --alert-pack 下,--catalog、--skill 指的檔或規則包裡的規則檔讀不了(沒權限、不是 UTF-8、是資料夾或具名管道)時,輸出是一整段 traceback 或卡著不結束,看不出是哪支檔 [出處:[[Projects/CSharp資安靜態檢查_計劃]] 範圍 7(地基代碼審第二輪放行時留下)] [根因:讀檔只接了「檔不在」與型錄檔、技能文件的「不是 UTF-8」,其餘沒人接;規則檔逐檔讀的那一步 Kotlin 整套也在用,不能直接改行為] [修法:讀之前先看是不是一般檔,分成不在、是資料夾、不是一般檔、讀不到四種各回一行問題;規則檔那一步加預設關的 errors 參數,只有 --alert-pack 傳] [test:t_csharp_rulepack_alert_read_oserror]
+   PITFALL:規則檔放成自檢讀不到、掃描工具卻照載的樣子(副檔名 .yaml、放在子資料夾、接在帶註解的分隔線後面、檔頭 BOM 而 id: 在第一行、寫成 id :)時,告警包自檢照樣通過,那條規則一道檢查都沒經過 [出處:[[Projects/CSharp資安靜態檢查_計劃]] 設計審第一、二輪] [根因:自檢的每一道守衛都從自己讀到的規則清單出發,沒跟掃描工具實際載入的對過] [修法:跟掃描工具實際載入的清單對(scan --inspect entity),多載、少載兩個方向都比;問不到算問題、不當通過] [test:t_csharp_rulepack_loaded_rules_match]
+   WHY:告警包自檢向掃描工具問實際載入的規則清單來對,不在自檢裡補找檔規則 [出處:[[Projects/CSharp資安靜態檢查_計劃]] 設計審第一、二輪] [因:逐種補(看每支檔有沒有讀到 id)連兩輪被打穿,繞法全是自檢沒去看的檔;載入什麼只有掃描工具自己說了算] [不選:多認 .yaml 與往子資料夾找——擋不到帶註解的分隔線,下一種也擋不到] [代價:靠 --inspect entity 的文字輸出,官方沒有承諾格式不變;解析不到就整個報「問不到」、自檢紅在這一行] [test:t_csharp_rulepack_loaded_rules_match]
+   WHY:`--alert-pack` 的 `--skill` 可以給多次,幾支技能文件合起來比;其中一支讀不到就整個不比、只報讀不到 [出處:[[Projects/技能檔矛盾清理與拆檔_計劃]]〈第二段怎麼拆〉] [因:C# 的 11 條資安規則標註跟著搬到附檔 `security.md`,只讀入口頁會全報成沒寫] [不選:在入口頁再列一份標註(同一件事兩份會漂)、少一支照比(會把那支裡的規則全報成沒標註,蓋掉真正的原因)] [test:t_alert_pack_skill_given_twice]
++  WHY:生物辨識、蓋畫面與無障礙代點、防截圖、裝置真偽四件只進情境決策表(D-61 到 D-64)問,不寫會擋的規則 [出處:[[Projects/資安檢查補三個缺口_計劃]] 範圍 2] [因:該不該防要看畫面與保護的東西敏不敏感,形狀判不出;防點擊劫持那支 lint 只在元件名稱含特定英文字時才報,Compose 沒有元件名稱] [不選:把生物辨識那條規則當提示接上——規則包只有會擋與不接兩種結果;寫防截圖的規則] [代價:要人答題,答錯靠盲判] [test:t_kt_security_situation_rows]
++  RULE:D-61 到 D-64 的證據樣式只認「打開防護」的寫法(設成 true、有 FLAG_SECURE 而同一行沒有 clearFlags),不准只認名字;新增樣式時把關掉防護的寫法放進反例樣本 [依據:審計] [since:2026-12-24] [confirmed:2026-12-24] [retire:when-gone:skills/kotlin-idioms/checks-catalog.md::| D-62 |] [applies:skills/kotlin-idioms/checks-catalog.md] [test:t_kt_security_situation_rows]
++  PITFALL:資安情境題沒跳出來,不代表那個畫面有防護 [出處:[[Projects/資安檢查補三個缺口_計劃]] 設計審第一輪] [根因:情境題只看新增的行、只看 Kotlin、只認觸發字] [觸發:完全沒用到觸發字的敏感畫面(例如只有一顆付款按鈕)、只刪掉防護的改動、XML 版面、Java 檔] [不適用:密碼欄用了遮罩類別時會問] [修法:代碼審看 ARCH-75、ARCH-92 到 ARCH-94] [test:t_kt_security_situation_rows]
++  PITFALL:專案更新工具鏈後,更新前寫好、還沒推的情境表態可能要重填 [出處:[[Projects/資安檢查補三個缺口_計劃]] 設計審第一輪] [根因:同一段程式多命中一列新的決策列時,段身分跟著變] [觸發:決策表加列或加觸發字] [不適用:那一段沒有多命中新列時身分不變、不用重填] [修法:照推送前印的新段身分重答那幾段] [防回歸:只影響還沒推的表態,已推的不回頭查]
+ verified_by:
+   - "[[Verification/2026-11-05_Kotlin規則包真專案實測]]"
+   - "[[Verification/2026-11-06_Android行為測試範本紅綠矩陣實跑]]"
+   - "[[Verification/2026-11-06_Android儀器測試範本與架構測試實跑]]"
+   - "[[Verification/2026-11-09_Android型錄待查證列逐列核對]]"
+   - "[[Verification/2026-11-09_Android型錄出處不全列重查]]"
+   - "[[Verification/2026-11-12_情境決策點窮舉實作驗證]]"
+   - "[[Verification/2026-11-17_選擇點第二批上線前實測]]"
+   - "[[Verification/2026-11-22_選擇點第三批上線前實測]]"
+   - "[[Verification/2026-12-01_選擇點第五批上線前實測]]"
+   - "[[Verification/2026-12-20_測試訊號三條補強Kotlin實跑]]"
+   - "[[Verification/選擇點在收款金額段的真專案試跑]]"
++  - "[[Verification/2026-12-24_資安檢查補三個缺口]]"
+ ---
+ # kotlin規則包
+ 
+ > 白話:Kotlin/Android 寫法的機械檢查規則包(ast-grep)與它的單一來源型錄。型錄每一列寫一種常見錯誤寫法、官方的標準寫法、出處網址、機器怎麼查、在哪一批接上自動檢查;規則包把能用語法結構比對的列寫成規則,推送前的新增告警閘只擋這次新增的告警,訊息帶型錄編號與最短修法。
+ 
+ ## 檔案
+ 
+ - `configs/ast-grep/kotlin-android/sgconfig.yml`:會擋的規則(`rules/` 底下,error 與 warning)。消費專案照 [[Systems/linter精選目錄]] 的範本宣告這一份。
+ - `configs/ast-grep/kotlin-android/sgconfig-review.yml`:語意覆核級規則(`rules-review/`,ast-grep 的 info 等級):形狀抓得到可疑寫法、但要知道型別或語意才分得出對錯的規則(例:Firebase 的 `setValue` 跟 LiveData 同名)。不擋、也不降成提示級;範本不接:2026-11-08 使用者裁先量誤報、一成以下才接,六個開源 App 量下來沒有一條達標(見 [[Projects/規則包覆核兩級接新增告警閘_計劃]] 〈待人裁〉)。好例樣本裡檔名開頭 `review-fp-` 的,是這級規則已知會誤報的寫法,改規則形狀時拿來對照,自我檢查不算好例誤報。
+ - `configs/ast-grep/kotlin-android/sgconfig-hints.yml`:提示級規則(`rules-hints/`),兩種:誤報可能較高的,或出處只有建議語氣、沒寫後果的(2026-11-09 [[Projects/Android形狀列補規則_計劃]]);範本預設不接。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/linter精選目錄.md b/docs/lumos-toolchain-knowledge/Systems/linter精選目錄.md
+index ccda8e1a1..fd988082d 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/linter精選目錄.md
++++ b/docs/lumos-toolchain-knowledge/Systems/linter精選目錄.md
+@@ -109,21 +109,21 @@ REVISIT:2026-12-13 若那時有 .NET 專案真的需要這道閘，把「攤開
+ 
+ ## C#/.NET（registry: `nuget:<id>`）
+ | linter | 用途 | 備註 |
+ |---|---|---|
+ | **StyleCop.Analyzers** | 風格/命名/排版/文件註解(數百規則) | ⚠2026-07-27 查證:LandmarkMember **從未裝過**(git 全史 csproj 0 引用)——舊記「已裝(唯一)」是循環引用 lint-watch 殘留條目的錯誤認知,watch 已清;LM 實裝=VSTHRD+內建 NetAnalyzers |
+ | **Roslynator.Analyzers** | 500+ 品質/簡化(冗餘賦值、可簡化條件、缺 ConfigureAwait、未用參數) | 建議補 |
+ | **SonarAnalyzer.CSharp** | code smell + 安全覆蓋(SonarLint/SonarQube 同源) | 有跑 SonarQube 則必配 |
+ | **Meziantou.Analyzer** | C# 最佳實踐 | 建議補 |
+ | **Microsoft.CodeAnalysis.NetAnalyzers** | 第一方基線(nullable/async/平台相容) | .NET10 SDK 內建,獨立 nuget 供舊 SDK |
+ | **Microsoft.VisualStudio.Threading.Analyzers** | async/併發死鎖 | async 後端(如 LandmarkMember)重點 |
+-| **NetAnalyzers 的資安規則**(SDK 內建,不加套件) | 專案檔或 Directory.Build.props 加 `<AnalysisModeSecurity>All</AnalysisModeSecurity>` 開起來(例:CA5404 管權杖驗證參數被關掉) | 2026-12-08 補([[Projects/CSharp資安靜態檢查_計劃]]):CA5404 只管四個屬性,關簽章驗證、關 HTTPS 中繼資料沒有任何分析器告警;開分析器那一筆只改專案檔、單獨推;同一批改動關規則或拿掉分析器時新的壞寫法不擋也沒提醒。接法與注意事項在 csharp-idioms 的〈資安分析器配方〉,誰抓什麼、哪些沒檢查在它型錄的〈資安涵蓋〉;另可加 SonarAnalyzer.CSharp(上面那列),SecurityCodeScan 不建議(最新版是 2022 年 9 月,之後沒有發版;2026-12-08 查) |
++| **NetAnalyzers 的資安規則**(SDK 內建,不加套件) | 專案檔或 Directory.Build.props 加 `<AnalysisModeSecurity>All</AnalysisModeSecurity>` 開起來(例:CA5404 管權杖驗證參數被關掉) | 2026-12-08 補([[Projects/CSharp資安靜態檢查_計劃]]):CA5404 只管四個屬性,收下沒簽章的權杖(`RequireSignedTokens = false`)、關 HTTPS 中繼資料沒有任何分析器告警;開分析器那一筆只改專案檔、單獨推;同一批改動關規則或拿掉分析器時新的壞寫法不擋也沒提醒。接法與注意事項在 csharp-idioms 的〈資安分析器配方〉,誰抓什麼、哪些沒檢查在它型錄的〈資安涵蓋〉;另可加 SonarAnalyzer.CSharp(上面那列),SecurityCodeScan 不建議(最新版是 2022 年 9 月,之後沒有發版;2026-12-08 查) |
+ 
+ 推薦組合:NetAnalyzers(基線) + StyleCop(風格) + Roslynator(簡化) + 選 SonarAnalyzer(深度)。
+ 
+ ## Kotlin/Android（registry: `github:<owner>/<repo>` 或 `google-maven`）
+ | linter | 用途 | registry 座標 |
+ |---|---|---|
+ | **detekt** | 複雜度/命名/可維護性靜態分析(抓 bug/實踐) | `github:detekt/detekt` |
+ | **ktlint** | 格式/風格(縮排/間距/行長) | `github:pinterest/ktlint` |
+ | **ktfmt** | 格式化(Block 系) | `github:facebook/ktfmt`(與 ktlint 二選一) |
+ | **Android Lint** | 平台特定問題 | 隨 AGP,用 `google-maven` 盯 AGP 版本 |
+diff --git a/docs/lumos-toolchain-knowledge/Verification/2026-12-24_資安檢查補三個缺口.md b/docs/lumos-toolchain-knowledge/Verification/2026-12-24_資安檢查補三個缺口.md
+new file mode 100644
+index 000000000..516cf4b9c
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Verification/2026-12-24_資安檢查補三個缺口.md
+@@ -0,0 +1,37 @@
++---
++type: verification
++status: pass
++date: 2026-12-24
++valid_under: JwtSecurityTokenHandler 與 JsonWebTokenHandler 8.3.1;ast-grep 0.51;真實專案量測只看各專案最近 200 個非合併提交
++revalidate_when: 權杖函式庫換主版本;五組敏感寫法或三次門檻改了;情境題改成也看刪行;C# 規則要離開停放級(形狀在量完後改過,要重撈重量)
++tags:
++  - type/verification
++  - status/pass
++  - scope/guards-gates
++plan_refs:
++  - "[[Projects/資安檢查補三個缺口_計劃]]"
++---
++# 2026-12-24_資安檢查補三個缺口
++
++## 結果
++
++- [[Systems/安全證據閘]]、[[Systems/pitfalls-code-loop]]:沒登記護欄的提醒,五支測試綠;另造 12 個改壞版本,每個都有測試翻紅,沒改壞的對照組綠。
++- 提醒會吵幾次:11 個真實專案、1,208 個動到程式的提交裡提醒 55 次,約 5%(付款 20、個資 11、登入或權限 10、檔案 9、對外通知 6;一次可能算進兩類)。這些專案都沒有護欄登記。
++- [[Systems/kotlin規則包]]:十一段寫法各自叫得出預期的列;標準寫法對得上、把防護關掉的寫法對不上;三種改壞(觸發字拿掉、證據樣式只認名字兩種)都翻紅。型錄自檢 0 問題。
++- [[Systems/csharp規則包]]:壞例四處都報、好例與已知漏不報;六種改壞都翻紅;規則包自檢 17 條通過。
++- C# 函式庫實跑:
++
++| 設定 | 正確簽章 | 錯的金鑰 | 完全沒簽章 |
++|---|---|---|---|
++| 預設 | 收 | 擋 | 擋 |
++| `RequireSignedTokens = false` | 收 | 擋 | **收** |
++| `ValidateIssuerSigningKey = false` | 收 | 擋 | 擋 |
++| `RequireSignedTokens = false` 加解密金鑰 | 沒跑 | 沒跑 | **收** |
++
++- C# 規則樣本外:64 個專案各看一處,8 處不該報(12.5%),所以不接閘。
++
++## 沒驗到的
++
++- C# 規則量完後改成報得更多,新形狀沒有重抽誤報。
++- D-61 到 D-64 的盲判結果要等真實專案用過才有。
++- Android 的防護寫法照官方文件寫,沒有在實機上跑攻擊。
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 694a0aa77..84b47aecd 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -149361,35 +149361,35 @@ def _kt_line_sub(prefix, old, new):
+             return t
+         j = t.find("\n", i + 1)
+         j = len(t) if j < 0 else j
+         return t[:i] + t[i:j].replace(old, new, 1) + t[j:]
+     return f
+ 
+ 
+ # [[Projects/Android資安靜態檢查補齊第二批_計劃]] S4 的判準:〈統計〉每個手寫的數(照真型錄現行寫法寫死在這裡,不從型錄或被測函式算),
+ # 各改成另一個數,型錄自檢都要抓到。(行首, 那行裡的「名稱 數」);名稱前的分隔(: 或 、)一起寫死,免得 B 對到 A+B
+ _KT_STATS_LINES = (
+-    ("- 總列數:", ("總列數:541",)),
+-    ("- 各主題:", ("API 51", "FLOW 32", "STATE 28", "CO 44", "UI 112", "ARCH 91", "DATA 100", "TEST 44", "PERF 39")),
+-    ("- 各級(列的級含該字母", ("A 242", "B 234", "C 68", "D 59")),
+-    ("- 各級(以第一個字母計", ("A 242", "B 204", "C 52", "D 43")),
++    ("- 總列數:", ("總列數:544",)),
++    ("- 各主題:", ("API 51", "FLOW 32", "STATE 28", "CO 44", "UI 112", "ARCH 94", "DATA 100", "TEST 44", "PERF 39")),
++    ("- 各級(列的級含該字母", ("A 242", "B 234", "C 68", "D 62")),
++    ("- 各級(以第一個字母計", ("A 242", "B 204", "C 52", "D 46")),
+     ("- 級的組合:", (":A 207", "、A+B 28", "、A+B+C 2", "、A+C 3", "、A+C+D 1", "、A+D 1", "、B 185", "、B+C 9", "、B+C+D 1",
+-                    "、B+D 9", "、C 48", "、C+D 4", "、D 43")),
+-    ("- 情境:", ("形狀類 434", "語意類 107")),
++                    "、B+D 9", "、C 48", "、C+D 4", "、D 46")),
++    ("- 情境:", ("形狀類 434", "語意類 110")),
+     ("- 待查證:", ("待查證:0 列", "規則代號待查 0 列", "來源待核對 0 列")),
+     ("- 規則包條數:", ("規則包條數:227", "error 49", "warning 118", "info 12", "hint 48", "其中 27 條")),
+     ("- 被會擋的規則守到的列數", (":131",)),
+     ("- 出處不全的列:", ("列:15", "人裁的列:4")),
+-    ("- 逐列查證", ("\u3015):540 列",)),
++    ("- 逐列查證", ("\u3015):543 列",)),
+     # [情境決策點窮舉與壞寫法要叫得出 S8] 新兩節的數
+     ("- API 決策點:", ("公開名稱 434", "D-n 62", "撞名 4", "決策不問主表列 18", "決策不問代碼審 95", "無決策 266")),
+-    ("- 叫不出的壞寫法:", ("壞寫法:111 個", "規則 5", "範本 0", "代碼審 104", "不是寫法 2")),
++    ("- 叫不出的壞寫法:", ("壞寫法:113 個", "規則 5", "範本 0", "代碼審 106", "不是寫法 2")),
+ )
+ 
+ 
+ def _kt_bump(item):
+     """「名稱 數」裡最後一個整數加 1。"""
+     import re as _re
+     head, num, tail = _re.match(r"^(.*?)(\d+)(\D*)$", item).groups()
+     return f"{head}{int(num) + 1}{tail}"
+ 
+ 
+@@ -159699,25 +159699,27 @@ _CSSKILL_SEC_REL = _CSSKILL_REL.with_name("security.md")   # 資安規則的標
+ # 計劃範圍 3 的分級表:接閘只有 cs-empty-catch(要人裁第 2 項 A 案),交易規則從選擇點型錄移來、停放
+ # 2026-12-08 加第一批 11 條資安規則(cs-auth- 開頭),全部停放([[Projects/CSharp資安靜態檢查_計劃]] 範圍 2;id 與代號在下面的 _CSSEC_CODES)
+ _CSPACK_LEVELS = {"cs-empty-catch": "rules", "cs-async-void": "rules-unwired", "cs-task-result": "rules-unwired",
+                   "cs-transactionscope-suppress-in-async": "rules-unwired",
+                   "cs-auth-read-token-no-validation": "rules-unwired", "cs-auth-config-flag-false": "rules-unwired",
+                   "cs-auth-cert-validation-disabled": "rules-unwired", "cs-auth-cors-any-origin-with-credentials": "rules-unwired",
+                   "cs-auth-addauthorization-without-fallbackpolicy": "rules-unwired", "cs-auth-http-endpoint-literal": "rules-unwired",
+                   "cs-auth-tvp-literal-signing-key": "rules-unwired", "cs-auth-signature-validator-returns-token": "rules-unwired",
+                   "cs-auth-minimal-endpoint-without-authorization": "rules-unwired",
+                   "cs-auth-useauthorization-without-prior-useauthentication": "rules-unwired", "cs-auth-open-redirect-nonliteral": "rules-unwired",
++                  "cs-auth-unsigned-token-accepted": "rules-unwired",
+                   "cs-metriccollector-null-scope": "rules-unwired"}   # 末列:[[Projects/CSharp_OpenTelemetry指標條款_計劃]] 範圍 4,停放級(SGC-4)
+-# 已知誤報樣本(review-fp- 開頭)與命中它們的停放級規則:地基 1 支加資安 5 支(計劃〈實測〉八),加指標規則 1 支(指標條款計劃範圍 4)
++# 已知誤報樣本(review-fp- 開頭)與命中它們的停放級規則:地基 1 支加資安 6 支(計劃〈實測〉八的 5 支,加 [[Projects/資安檢查補三個缺口_計劃]] 1 支),加指標規則 1 支(指標條款計劃範圍 4)
+ _CSPACK_FP_FILES = ["cs-auth-addauthorization-without-fallbackpolicy/review-fp-BuilderSetFallback.cs",
+                     "cs-auth-minimal-endpoint-without-authorization/review-fp-GroupAuthorized.cs",
+                     "cs-auth-open-redirect-nonliteral/review-fp-CheckedWithIsLocalUrl.cs", "cs-auth-tvp-literal-signing-key/review-fp-ConfigKeyName.cs",
++                    "cs-auth-unsigned-token-accepted/review-fp-OwnMiddleware.cs",
+                     "cs-auth-useauthorization-without-prior-useauthentication/review-fp-MinimalHostAutoAdds.cs",
+                     "cs-metriccollector-null-scope/review-fp-WrappedNew.cs", "cs-task-result/review-fp-ActionResult.cs"]
+ # 計劃範圍 3、S22(代碼審 r1 c1 改):規則層 ignores 只用檔名、不用目錄名——ast-grep 拿整條絕對路徑比 glob,**/bin/** 會被祖先目錄命中。
+ # 清單來源:Roslyn 認產生碼的檔名慣例(GeneratedCodeUtilities.IsGeneratedCodeFile:TemporaryGeneratedFile_ 開頭,
+ # .designer、.generated、.g、.g.i 結尾;https://github.com/dotnet/roslyn/blob/main/src/Compilers/Core/Portable/SourceGeneration/GeneratedCodeUtilities.cs),
+ # 加 .NET SDK 固定寫進 obj/ 的 *.AssemblyInfo.cs、*.AssemblyAttributes.cs。ast-grep 的 glob 分大小寫,所以 designer 兩種寫法都列。
+ _CSPACK_IGNORES = ("**/*.g.cs", "**/*.g.i.cs", "**/*.generated.cs", "**/*.designer.cs", "**/*.Designer.cs",
+                    "**/TemporaryGeneratedFile_*", "**/*.AssemblyInfo.cs", "**/*.AssemblyAttributes.cs")
+ _CSPACK_LEVEL_NAMES = {"rules": "接閘", "rules-review": "覆核", "rules-unwired": "停放"}   # 型錄〈告警型錄〉「級別」欄的用詞(型錄節首那段)
+ _CSWT_OLD = ("namespace App;\npublic class Svc\n{\n"
+@@ -159823,41 +159825,41 @@ def t_csharp_rulepack_samples():
+     """[S1][S13] 分級照計劃分級表;每條規則有壞例與好例、壞例用它那一級的設定掃至少命中一處;接閘級壞例 EmptyCatch.cs 三處都中
+     (沒寫型別、Exception 加註解、System.Exception 加連續星號註解);沒裝 ast-grep 或掃描失敗時共用自檢以非零結束、不印通過。
+     另把複本逐項改壞,自檢要各自抓到。翻紅釘:不查壞例命中 → ①紅;不查缺壞例 → ②紅;不查 id 重複 → ③紅;不查缺好例 → ④紅;
+     掃描失敗當 0 命中 → ⑤紅;缺工具當通過 → S13 紅。"""
+     print("t_csharp_rulepack_samples")
+     import os as _os
+     import shutil as _sh
+     m = _ktpack()
+     pack = _cspack_repo() / _CSPACK_REL
+     got = {r["id"]: r["dir"] for r in m.alert_load_rules(pack)}
+-    check("S1 規則分級照計劃分級表(接閘只有 cs-empty-catch、通用三條、指標規則一條與資安 11 條停放)", got == _CSPACK_LEVELS, str(got))
++    check("S1 規則分級照計劃分級表(接閘只有 cs-empty-catch、通用三條、指標規則一條與資安 12 條停放)", got == _CSPACK_LEVELS, str(got))
+     for rid in _CSPACK_LEVELS:
+         for kind in ("bad", "good"):
+             fs = sorted((pack / "samples" / kind / rid).glob("*.cs"))
+             check(f"S1 {rid} 有{'壞' if kind == 'bad' else '好'}例樣本", len(fs) >= 1, str(fs))
+     empty = Path(tempfile.mkdtemp(prefix="gctl-csnosg-"))
+     try:
+         e = {k: v for k, v in _os.environ.items() if k != "LUMOS_AST_GREP"}
+         e["PATH"] = str(empty)
+         rc, o = _cspack_cli(_cspack_repo(), None, env=e)
+         check("S13 沒裝 ast-grep → 以 2 結束", rc == 2, f"rc={rc} {o[-300:]}")
+         check("S13 印出缺工具的訊息、不印成通過", "找不到 ast-grep" in o and "通過" not in o, o[-300:])
+     finally:
+         _sh.rmtree(empty, ignore_errors=True)
+     sg = _ktpack_sg()
+     if not sg:
+         print("  (本機沒有 ast-grep,只跑了不靠 ast-grep 的那半;CI 裝了 0.51.1 會跑全部)")
+         return
+     rc, o = _cspack_cli(_cspack_repo(), sg)
+-    check("S1 真規則包共用自檢 rc0、印通過與 16 條規則(接閘 1、覆核 0、停放 15)", rc == 0 and "通過" in o and "16 條規則" in o
+-          and "接閘 1" in o and "覆核 0" in o and "停放 15" in o, f"rc={rc} {o[-600:]}")
++    check("S1 真規則包共用自檢 rc0、印通過與 17 條規則(接閘 1、覆核 0、停放 16)", rc == 0 and "通過" in o and "17 條規則" in o
++          and "接閘 1" in o and "覆核 0" in o and "停放 16" in o, f"rc={rc} {o[-600:]}")
+     hits = m.alert_scan(sg, pack, "sgconfig.yml", pack / "samples" / "bad" / "cs-empty-catch" / "EmptyCatch.cs")
+     check("S1 接閘設定掃 EmptyCatch.cs 恰好 3 筆 cs-empty-catch(第 13、23、32 行)",
+           hits is not None and [(h[0], h[2]) for h in hits] == [("cs-empty-catch", 13), ("cs-empty-catch", 23), ("cs-empty-catch", 32)], str(hits))
+     roots = [_cspack_copy() for _ in range(5)]
+     try:
+         ra, rb, rc_, rd, re_ = roots
+         for f in (ra / _CSPACK_REL / "samples" / "bad" / "cs-empty-catch").glob("*.cs"):
+             f.write_text("class A { void M() { try { F(); } catch (System.Exception e) { Log(e); } } }\n", encoding="utf-8")
+         code, ta = _cspack_cli(ra, sg)
+         check("★改壞★① 壞例改成不會命中 → 報壞例沒命中、rc1", code == 1 and "cs-empty-catch: 壞例沒命中" in ta, ta[:500])
+@@ -159906,35 +159908,35 @@ def t_csharp_rulepack_good_cross_rule():
+     翻紅釘:不做跨規則檢查 → ①紅;review-fp- 檔不查有沒有命中 → ②紅;review-fp- 檔對接閘級也豁免 → ③紅;--fp-must-hit 變成預設開 → ②對照紅。"""
+     print("t_csharp_rulepack_good_cross_rule")
+     import shutil as _sh
+     m = _ktpack()
+     pack = _cspack_repo() / _CSPACK_REL
+     good = pack / "samples" / "good"
+     text = "\n".join(f.read_text(encoding="utf-8") for f in sorted(good.rglob("*.cs")))
+     for shape in ("_log.Error(e)", "catch (OperationCanceledException) { }", ") when (", "EventArgs", "override async void", "ActionResult<"):
+         check(f"S2 好例含易誤報形狀 {shape}", shape in text, "")
+     fp = [f for f in sorted(good.rglob("*.cs")) if f.name.startswith(m.REVIEW_FP_PREFIX)]
+-    check("S2 已知誤報樣本是地基 1 支、資安 5 支、指標規則 1 支(_CSPACK_FP_FILES)", [f"{f.parent.name}/{f.name}" for f in fp] == _CSPACK_FP_FILES, str(fp))
++    check("S2 已知誤報樣本是地基 1 支、資安 6 支、指標規則 1 支(_CSPACK_FP_FILES)", [f"{f.parent.name}/{f.name}" for f in fp] == _CSPACK_FP_FILES, str(fp))
+     sg = _ktpack_sg()
+     if not sg:
+         print("  (本機沒有 ast-grep,只跑了不靠 ast-grep 的那半;CI 裝了 0.51.1 會跑全部)")
+         return
+     for cfg in ("sgconfig.yml", "sgconfig-review.yml", "sgconfig-unwired.yml"):
+         got = m.alert_scan(sg, pack, cfg, good)
+         hits = None if got is None else [h for h in got if not Path(h[1]).name.startswith(m.REVIEW_FP_PREFIX)]
+         check(f"S2 {cfg} 掃好例(不含 review-fp-)0 命中", hits == [], str(hits)[:300])
+     for f in fp:                                             # 每支已知誤報樣本:接閘與覆核不中、停放級只被它所屬的那條規則(資料夾名)命中
+         fph = {cfg: m.alert_scan(sg, pack, cfg, f) for cfg in ("sgconfig.yml", "sgconfig-review.yml", "sgconfig-unwired.yml")}
+         check(f"S2 {f.parent.name}/{f.name}:接閘與覆核 0 命中、停放級命中而且只有 {f.parent.name}",
+               fph["sgconfig.yml"] == [] and fph["sgconfig-review.yml"] == [] and bool(fph["sgconfig-unwired.yml"])
+               and {h[0] for h in fph["sgconfig-unwired.yml"]} == {f.parent.name}, str(fph))
+-    check("S2 七支已知誤報樣本涵蓋七條停放級規則", len({f.parent.name for f in fp}) == 7, str(sorted({f.parent.name for f in fp})))
++    check("S2 八支已知誤報樣本涵蓋八條停放級規則", len({f.parent.name for f in fp}) == 8, str(sorted({f.parent.name for f in fp})))
+     bad_catch = "class X { void M() { try { F(); } catch { } } }\n"
+     roots = [_cspack_copy() for _ in range(3)]
+     try:
+         ra, rb, rc_ = roots
+         (ra / _CSPACK_REL / "samples" / "good" / "cs-async-void" / "Extra.cs").write_text(bad_catch, encoding="utf-8")
+         code, ta = _cspack_cli(ra, sg)
+         check("★改壞★① 好例被別條規則命中要報(點名檔與規則)、rc1", code == 1 and "cs-async-void: 好例 Extra.cs" in ta and "cs-empty-catch" in ta, ta[:500])
+         (rb / _CSPACK_REL / "samples" / "good" / "cs-task-result" / "review-fp-Nothing.cs").write_text("class N { }\n", encoding="utf-8")
+         code, tb = _cspack_cli(rb, sg)
+         check("★改壞★② --fp-must-hit 下 review-fp- 檔沒被停放級命中要報、rc1", code == 1 and "review-fp-Nothing.cs 以 review-fp- 開頭卻沒被停放級命中" in tb, tb[:500])
+@@ -160102,21 +160104,21 @@ def t_csharp_rulepack_messages_cite_catalog():
+     翻紅釘:不查代號 → cs-a 紅;代號只認 [A-Z]+- → cs-b、cs-c 紅;不查前綴 → x-g 紅;不查檔名 → cs-d 紅;不查型錄那一列 → SGC-9 紅;
+     不查出處欄 → SGC-2 紅;沒有那一節當通過 → 找不到節那兩條紅。"""
+     print("t_csharp_rulepack_messages_cite_catalog")
+     import shutil as _sh
+     m = _ktpack()
+     rules = m.alert_load_rules(_cspack_repo() / _CSPACK_REL)
+     probs = m.alert_rule_problems(rules, "cs-", "SGC-")
+     check("S11 真規則包的訊息與 id 全過", probs == [], str(probs[:5]))
+     codes = sorted(m.alert_rule_code(r, "SGC-") for r in rules)
+     want_codes = sorted(["SGC-1", "SGC-2", "SGC-3", "SGC-4", "SGC-5", *_CSSEC_CODES.values()])
+-    check("S11 地基四條的型錄代號是 SGC-1、2、3、5,指標規則 SGC-4,加資安 11 條的 SGC-6、7、8、10 到 15、17、18(不重複)", codes == want_codes, str(codes))
++    check("S11 地基四條的型錄代號是 SGC-1、2、3、5,指標規則 SGC-4,加資安 12 條的 SGC-6、7、8、10 到 15、17、18、26(不重複)", codes == want_codes, str(codes))
+     fake = [
+         {"id": "cs-a", "dir": "rules", "file": "cs-a.yml", "severity": "warning", "message": "沒有代號;改成 await"},
+         {"id": "cs-b", "dir": "rules", "file": "cs-b.yml", "severity": "warning", "message": "[API-3]別的型錄的代號;改成 await"},
+         {"id": "cs-c", "dir": "rules", "file": "cs-c.yml", "severity": "warning", "message": "[CS-1]選擇點型錄的列號;改成 await"},
+         {"id": "x-g", "dir": "rules", "file": "x-g.yml", "severity": "warning", "message": "[SGC-1]前綴不對;改成 await"},
+         {"id": "cs-d", "dir": "rules", "file": "other.yml", "severity": "warning", "message": "[SGC-1]檔名跟 id 不同;改成 await"},
+         {"id": "cs-ok", "dir": "rules", "file": "cs-ok.yml", "severity": "warning", "message": "[SGC-1]沒問題;改成 await"},
+     ]
+     got = m.alert_rule_problems(fake, "cs-", "SGC-")
+     for rid, key in {"cs-a": "SGC-", "cs-b": "SGC-", "cs-c": "SGC-", "x-g": "cs-", "cs-d": "檔名"}.items():
+@@ -160916,49 +160918,52 @@ def t_csharp_rulepack_sample_dir_skips_risk_scan():
+ # 判斷函式,對真文件斷言 0 個問題,再對測試裡改壞的變體斷言會報(改壞是預期值表列的那幾種)。
+ 
+ _CSTPL_REL = Path("skills") / "csharp-idioms" / "test-templates.md"
+ _CSSEC_PREFIX = "cs-auth-"
+ # 計劃附錄 B:第一批 11 條的代號(沿用修訂版三編的號,不重編)
+ _CSSEC_CODES = {
+     "cs-auth-read-token-no-validation": "SGC-6", "cs-auth-config-flag-false": "SGC-7", "cs-auth-cert-validation-disabled": "SGC-8",
+     "cs-auth-cors-any-origin-with-credentials": "SGC-10", "cs-auth-addauthorization-without-fallbackpolicy": "SGC-11",
+     "cs-auth-http-endpoint-literal": "SGC-12", "cs-auth-tvp-literal-signing-key": "SGC-13",
+     "cs-auth-signature-validator-returns-token": "SGC-14", "cs-auth-minimal-endpoint-without-authorization": "SGC-15",
+-    "cs-auth-useauthorization-without-prior-useauthentication": "SGC-17", "cs-auth-open-redirect-nonliteral": "SGC-18"}
+-_CSSEC_LIST_RULE = "cs-auth-addauthorization-without-fallbackpolicy"   # 清單型:嚴重度 info,其餘 10 條 warning(計劃範圍 2)
++    "cs-auth-useauthorization-without-prior-useauthentication": "SGC-17", "cs-auth-open-redirect-nonliteral": "SGC-18",
++    "cs-auth-unsigned-token-accepted": "SGC-26"}   # 末條:[[Projects/資安檢查補三個缺口_計劃]] 範圍 3
++_CSSEC_LIST_RULE = "cs-auth-addauthorization-without-fallbackpolicy"   # 清單型:嚴重度 info,其餘 11 條 warning(計劃範圍 2)
+ # ★保留代號常數★(計劃範圍 9;S5 與 S22 共用):編過號但沒入包的代號,不准出現在規則訊息、〈告警型錄〉表列、〈資安涵蓋〉節;
+ # 型錄〈告警型錄〉節首段「這幾個代號保留、不拿去編別的規則」那一句列的代號(範圍寫法展開後)要跟這裡是同一個集合。
+ # 第二批入包或撤掉一條規則時改這裡,同時改節首段那一句(計劃附錄 G 的步驟);不含 SGC-4(第 5 層的指標規則,已入包)。
+ _CSSEC_RESERVED = ("SGC-9", "SGC-16", "SGC-19", "SGC-20", "SGC-21", "SGC-22", "SGC-23", "SGC-24", "SGC-25")
+-# 計劃預期值表 S2、S3:停放設定掃壞例,每條規則命中自己壞例的檔與行號(合計 33 處)
++# 計劃預期值表 S2、S3:停放設定掃壞例,每條規則命中自己壞例的檔與行號(合計 33 處),加 SGC-26 的 4 處
+ _CSSEC_BAD_HITS = {
+     "cs-auth-read-token-no-validation": {"ReadTokenNoValidation.cs": [10, 15]},
+     "cs-auth-config-flag-false": {"ConfigFlagFalse.cs": [11, 12, 17]},
+     "cs-auth-cert-validation-disabled": {"CertValidationDisabled.cs": [9, 15, 22, 31]},
+     "cs-auth-cors-any-origin-with-credentials": {"CorsAnyOriginWithCredentials.cs": [9, 14, 19, 24, 29, 34, 39, 44]},
+     "cs-auth-addauthorization-without-fallbackpolicy": {"AddAuthorizationNoFallback.cs": [9, 14]},
+     "cs-auth-http-endpoint-literal": {"HttpEndpointLiteral.cs": [10, 11, 16]},
+     "cs-auth-tvp-literal-signing-key": {"LiteralSigningKey.cs": [12]},
+     "cs-auth-signature-validator-returns-token": {"SignatureValidatorReturnsToken.cs": [13, 19]},
+     "cs-auth-minimal-endpoint-without-authorization": {"Program.cs": [3, 4, 13]},
+     "cs-auth-useauthorization-without-prior-useauthentication": {"Program.cs": [4], "Startup.cs": [10]},
+-    "cs-auth-open-redirect-nonliteral": {"OpenRedirect.cs": [10, 15, 18]}}
+-# 計劃預期值表 S2:五支已知誤報樣本(review-fp- 開頭)被所屬那條停放級規則命中的行號(合計 8 處)
++    "cs-auth-open-redirect-nonliteral": {"OpenRedirect.cs": [10, 15, 18]},
++    "cs-auth-unsigned-token-accepted": {"DecryptionKeyStillUnsigned.cs": [9], "SamlAndJwtSameFile.cs": [11], "UnsignedTokenAccepted.cs": [14, 19]}}
++# 計劃預期值表 S2:五支已知誤報樣本(review-fp- 開頭)被所屬那條停放級規則命中的行號(合計 8 處),加 SGC-26 的 1 處
+ _CSSEC_FP_HITS = {
+     "cs-auth-addauthorization-without-fallbackpolicy": ("review-fp-BuilderSetFallback.cs", [13, 18]),
+     "cs-auth-tvp-literal-signing-key": ("review-fp-ConfigKeyName.cs", [14]),
+     "cs-auth-minimal-endpoint-without-authorization": ("review-fp-GroupAuthorized.cs", [8, 9]),
+     "cs-auth-useauthorization-without-prior-useauthentication": ("review-fp-MinimalHostAutoAdds.cs", [8]),
+-    "cs-auth-open-redirect-nonliteral": ("review-fp-CheckedWithIsLocalUrl.cs", [17, 22])}
+-_CSSEC_PLAIN_GOOD = 13     # 不是 review-fp- 開頭的資安好例支數(計劃預期值表 S2)
+-# 三級設定掃整個 samples/ 的處數(計劃〈實測〉十一、十二的 52 處,加指標規則的壞例 4 處與已知誤報樣本 1 處)
+-_CSSEC_SAMPLE_TOTALS = {"sgconfig.yml": 3, "sgconfig-review.yml": 0, "sgconfig-unwired.yml": 57}
++    "cs-auth-open-redirect-nonliteral": ("review-fp-CheckedWithIsLocalUrl.cs", [17, 22]),
++    "cs-auth-unsigned-token-accepted": ("review-fp-OwnMiddleware.cs", [13])}
++_CSSEC_PLAIN_GOOD = 16     # 不是 review-fp- 開頭的資安好例支數(計劃預期值表 S2 的 13 支,加 SGC-26 的 3 支)
++# 三級設定掃整個 samples/ 的處數(計劃〈實測〉十一、十二的 52 處,加指標規則的壞例 4 處與已知誤報樣本 1 處、SGC-26 的壞例 4 處與已知誤報樣本 1 處)
++_CSSEC_SAMPLE_TOTALS = {"sgconfig.yml": 3, "sgconfig-review.yml": 0, "sgconfig-unwired.yml": 62}
+ _CSSEC_CFGS = ("sgconfig.yml", "sgconfig-review.yml", "sgconfig-unwired.yml")
+ _CSSEC_MIN_RULE = ('id: {rid}\nlanguage: csharp\nseverity: {sev}\nmessage: "[SGC-1]測試用的假規則;改成別的寫法"\n'
+                    "rule:\n  pattern: ZzNoSuchCall.Qq()\n")
+ 
+ 
+ def _cssec_need_sg():
+     """要真的 ast-grep 才驗得到的測試:本機沒有就走跳過通道(CI 沒有時 _ktpack_sg 自己記一條紅)。"""
+     sg = _ktpack_sg()
+     if not sg:
+         raise _SrcOnly("本機沒有 ast-grep(CI 裝了釘版本會跑),這支測試沒驗到")
+@@ -161028,80 +161033,80 @@ def _cssec_hit_problems(m, sg, pack):
+     if total != want_total:
+         probs.append(f"壞例被自己那條命中合計 {total} 處,預期 {want_total}")
+     for rid, (name, want) in _CSSEC_FP_HITS.items():
+         got = _cssec_scan(m, sg, pack, "sgconfig-unwired.yml", pack / "samples" / "good" / rid / name)
+         if got != [(rid, name, ln) for ln in want]:
+             probs.append(f"{rid}: 已知誤報樣本 {name} 的命中 {got},預期只被 {rid} 命中第 {want} 行")
+     return probs
+ 
+ 
+ def t_csharp_rulepack_security_not_wired():
+-    """[S1] 接閘設定與覆核設定掃 11 條資安規則的壞例與好例都是 0 命中(它們全在停放級,照範本只宣告 sgconfig.yml 的專案不會載到)。
++    """[S1] 接閘設定與覆核設定掃 12 條資安規則的壞例與好例都是 0 命中(它們全在停放級,照範本只宣告 sgconfig.yml 的專案不會載到)。
+     對照:同一批壞例用停放設定掃有命中(證明前兩個 0 不是掃描空轉)。預期值:計劃預期值表 S1。
+     翻紅釘:把一條資安規則搬進 rules/ → 接閘設定掃它的壞例不再是 0。"""
+     print("t_csharp_rulepack_security_not_wired")
+     import shutil as _sh
+     m = _ktpack()
+     pack = _cspack_repo() / _CSPACK_REL
+     dirs = [pack / "samples" / kind / rid for rid in _CSSEC_CODES for kind in ("bad", "good")]
+-    check("S1 前置:11 條資安規則的壞例與好例目錄都在(22 個)", len(dirs) == 22 and all(d.is_dir() for d in dirs),
++    check("S1 前置:12 條資安規則的壞例與好例目錄都在(24 個)", len(dirs) == 24 and all(d.is_dir() for d in dirs),
+           str([str(d.relative_to(pack)) for d in dirs if not d.is_dir()][:4]))
+     sg = _cssec_need_sg()
+     for cfg in ("sgconfig.yml", "sgconfig-review.yml"):
+         got = {str(d.relative_to(pack)): _cssec_scan(m, sg, pack, cfg, d) for d in dirs}
+-        check(f"S1 {cfg} 掃 22 個資安樣本目錄都是 0 命中", all(v == [] for v in got.values()), str({k: v for k, v in got.items() if v != []})[:400])
++        check(f"S1 {cfg} 掃 24 個資安樣本目錄都是 0 命中", all(v == [] for v in got.values()), str({k: v for k, v in got.items() if v != []})[:400])
+     bad_unwired = {rid: _cssec_scan(m, sg, pack, "sgconfig-unwired.yml", pack / "samples" / "bad" / rid) for rid in _CSSEC_CODES}
+     check("★對照★ 停放設定掃同一批壞例每條都有命中(前面的 0 不是掃描空轉)", all(v for v in bad_unwired.values()),
+           str({k: v for k, v in bad_unwired.items() if not v})[:300])
+     root = _cspack_copy()
+     try:
+         cp = root / _CSPACK_REL
+         rid = "cs-auth-config-flag-false"
+         if (cp / "rules-unwired" / f"{rid}.yml").is_file():
+             _sh.move(str(cp / "rules-unwired" / f"{rid}.yml"), str(cp / "rules" / f"{rid}.yml"))
+         got = _cssec_scan(m, sg, cp, "sgconfig.yml", cp / "samples" / "bad" / rid)
+         check("★改壞★ 把一條資安規則搬進 rules/ → 接閘設定掃它的壞例有命中(S1 那條會紅)", bool(got) and {h[0] for h in got} == {rid}, str(got))
+     finally:
+         _sh.rmtree(root, ignore_errors=True)
+ 
+ 
+ def t_csharp_rulepack_security_rules():
+-    """[S2] 停放設定掃資安壞例:11 條各自命中自己的壞例,檔名、處數、行號等於計劃預期值表(合計 33 處,沒有被別條命中);
+-    13 支不是 review-fp- 開頭的資安好例三級設定都 0 命中(含 FrameworkRejectsAnyOrigin.cs:AllowAnyOrigin 配 AllowCredentials 框架自己會擋,不抓);
+-    五支 review-fp- 好例各自只被所屬那條停放級規則命中(行號照表,合計 8 處);三級設定掃整個 samples/ 是接閘 3、覆核 0、停放 57 處(資安與地基 52 處,加指標規則 5 處)。
++    """[S2] 停放設定掃資安壞例:12 條各自命中自己的壞例,檔名、處數、行號等於計劃預期值表(合計 37 處,沒有被別條命中);
++    16 支不是 review-fp- 開頭的資安好例三級設定都 0 命中(含 FrameworkRejectsAnyOrigin.cs:AllowAnyOrigin 配 AllowCredentials 框架自己會擋,不抓);
++    六支 review-fp- 好例各自只被所屬那條停放級規則命中(行號照表,合計 9 處);三級設定掃整個 samples/ 是接閘 3、覆核 0、停放 62 處(資安與地基 57 處,加指標規則 5 處)。
+     翻紅釘:SGC-8 的正規式拿掉 (?s)(不認換行)→ 第 22、31 行不中、點名那條;SGC-10 拿掉「只認最外層呼叫」那個結構條件 →
+     共用自檢照樣通過(它只要求至少命中一處)、這裡的逐行比對會紅。"""
+     print("t_csharp_rulepack_security_rules")
+     import shutil as _sh
+     m = _ktpack()
+     pack = _cspack_repo() / _CSPACK_REL
+     plain = sorted(f for rid in _CSSEC_CODES for f in (pack / "samples" / "good" / rid).glob("*.cs") if not f.name.startswith(m.REVIEW_FP_PREFIX))
+     fps = sorted(f.name for rid in _CSSEC_CODES for f in (pack / "samples" / "good" / rid).glob("*.cs") if f.name.startswith(m.REVIEW_FP_PREFIX))
+     check(f"S2 前置:不是 review-fp- 開頭的資安好例有 {_CSSEC_PLAIN_GOOD} 支", len(plain) == _CSSEC_PLAIN_GOOD, str([f.name for f in plain]))
+-    check("S2 前置:已知誤報樣本就是預期值表那五支", fps == sorted(n for n, _l in _CSSEC_FP_HITS.values()), str(fps))
++    check("S2 前置:已知誤報樣本就是預期值表那六支", fps == sorted(n for n, _l in _CSSEC_FP_HITS.values()), str(fps))
+     cors_good = sorted(f.name for f in (pack / "samples" / "good" / "cs-auth-cors-any-origin-with-credentials").glob("*.cs"))
+     check("S2 前置:SGC-10 的一般好例有 FrameworkRejectsAnyOrigin.cs 與 CorsNamedOrigins.cs", cors_good == ["CorsNamedOrigins.cs", "FrameworkRejectsAnyOrigin.cs"],
+           str(cors_good))
+     frame = pack / "samples" / "good" / "cs-auth-cors-any-origin-with-credentials" / "FrameworkRejectsAnyOrigin.cs"
+     ftext = frame.read_text(encoding="utf-8") if frame.is_file() else ""
+     check("S2 前置:FrameworkRejectsAnyOrigin.cs 寫的真的是 AllowAnyOrigin() 配 AllowCredentials()(不然「不抓它」那條沒有意義)",
+           "AllowAnyOrigin()" in ftext and "AllowCredentials()" in ftext, ftext[:200])
+     sg = _cssec_need_sg()
+     probs = _cssec_hit_problems(m, sg, pack)
+-    check("S2 停放設定掃資安壞例與已知誤報樣本:檔名、處數、行號逐一等於預期值表(壞例 33 處、誤報樣本 8 處)", probs == [], str(probs)[:600])
++    check("S2 停放設定掃資安壞例與已知誤報樣本:檔名、處數、行號逐一等於預期值表(壞例 37 處、誤報樣本 9 處)", probs == [], str(probs)[:600])
+     for cfg in _CSSEC_CFGS:
+         got = {f.name: _cssec_scan(m, sg, pack, cfg, f) for f in plain}
+         check(f"S2 {cfg} 掃 {_CSSEC_PLAIN_GOOD} 支一般資安好例各 0 命中(含 FrameworkRejectsAnyOrigin.cs)",
+               bool(got) and all(v == [] for v in got.values()), str({k: v for k, v in got.items() if v != []})[:400])
+     scans = {cfg: _cssec_scan(m, sg, pack, cfg, pack / "samples") for cfg in _CSSEC_CFGS}
+     totals = {cfg: None if g is None else len(g) for cfg, g in scans.items()}
+-    check("S2 三級設定掃整個 samples/:接閘 3、覆核 0、停放 57 處", totals == _CSSEC_SAMPLE_TOTALS, str(totals))
++    check("S2 三級設定掃整個 samples/:接閘 3、覆核 0、停放 62 處", totals == _CSSEC_SAMPLE_TOTALS, str(totals))
+     roots = [_cspack_copy() for _ in range(2)]
+     try:
+         ra, rb = (r / _CSPACK_REL for r in roots)
+         cert = ra / "rules-unwired" / "cs-auth-cert-validation-disabled.yml"
+         if cert.is_file():
+             _ktpack_edit(cert, "regex: '(?s)ServerCertificateCustomValidationCallback", "regex: 'ServerCertificateCustomValidationCallback")
+         pa = _cssec_hit_problems(m, sg, ra)
+         check("★改壞★ SGC-8 的正規式拿掉 (?s) → 點名那條、命中只剩第 9、15 行",
+               any(p.startswith("cs-auth-cert-validation-disabled: 壞例命中 {'CertValidationDisabled.cs': [9, 15]}") for p in pa), str(pa)[:400])
+         cors = rb / "rules-unwired" / "cs-auth-cors-any-origin-with-credentials.yml"
+@@ -161196,30 +161201,30 @@ def _cssec_strip_auth(root):
+         f.unlink()
+     for kind in ("bad", "good"):
+         for d in (cp / "samples" / kind).glob(_CSSEC_PREFIX + "*"):
+             _sh.rmtree(d)
+     cat = (root / _CSCAT_REL).read_text(encoding="utf-8")
+     (root / _CSCAT_REL).write_text("".join(ln for ln in cat.splitlines(keepends=True) if not _re.match(r"\| SGC-\d+ \| `cs-auth-", ln)), encoding="utf-8")
+     (root / _CSSKILL_SEC_REL).write_text("", encoding="utf-8")   # 資安規則的標註整份都在這支附檔
+ 
+ 
+ def t_csharp_rulepack_security_selfcheck():
+-    """[S4] 加了第一批資安規則的規則包跑共用自檢(--fp-must-hit --require-ignores):結束碼 0、印「告警規則包自檢通過:16 條規則(接閘 1、覆核 0、停放 15)」;
++    """[S4] 加了第一批資安規則的規則包跑共用自檢(--fp-must-hit --require-ignores):結束碼 0、印「告警規則包自檢通過:17 條規則(接閘 1、覆核 0、停放 16)」;
+     把複本的資安規則整批拿掉(加入前的樣子)再跑是「5 條規則、停放 4」,所以停放級多的正好是 11 條。六種改壞各以 1 結束並點名那條規則
+     (訊息照計劃預期值表 S4 的 M1、M2、M6、M7、M9、M10 實跑原文)。
+     翻紅釘:自檢不查型錄列 → M1 紅;不查 ignores → M2 紅;不查分號 → M6 紅;不查字數 → M7 紅;不查缺壞例 → M9 紅;好例跨規則不查 → M10 紅。"""
+     print("t_csharp_rulepack_security_selfcheck")
+     import shutil as _sh
+     sg = _cssec_need_sg()
+     code, out = _cspack_cli(_cspack_repo(), sg)
+-    check("S4 真規則包共用自檢 rc0,最後一行是「告警規則包自檢通過:16 條規則(接閘 1、覆核 0、停放 15)」",
+-          code == 0 and out.strip().splitlines()[-1:] == ["告警規則包自檢通過:16 條規則(接閘 1、覆核 0、停放 15)"], f"rc={code} {out[-500:]}")
++    check("S4 真規則包共用自檢 rc0,最後一行是「告警規則包自檢通過:17 條規則(接閘 1、覆核 0、停放 16)」",
++          code == 0 and out.strip().splitlines()[-1:] == ["告警規則包自檢通過:17 條規則(接閘 1、覆核 0、停放 16)"], f"rc={code} {out[-500:]}")
+     roots = [_cspack_copy() for _ in range(7)]
+     try:
+         r0, r1, r2, r6, r7, r9, r10 = roots
+         _cssec_strip_auth(r0)
+         code, out0 = _cspack_cli(r0, sg)
+         check("S4 拿掉資安規則的複本(加入前)印「5 條規則(接閘 1、覆核 0、停放 4)」→ 停放級多的正好 11 條",
+               code == 0 and out0.strip().splitlines()[-1:] == ["告警規則包自檢通過:5 條規則(接閘 1、覆核 0、停放 4)"], f"rc={code} {out0[-400:]}")
+         cat = (r1 / _CSCAT_REL).read_text(encoding="utf-8")
+         cut = "".join(ln for ln in cat.splitlines(keepends=True) if not ln.startswith("| SGC-7 |"))
+         (r1 / _CSCAT_REL).write_text(cut, encoding="utf-8")
+@@ -161271,39 +161276,39 @@ def _cssec_reserved_problems(messages, catalog):
+         probs += [f"{rid}: 訊息用了保留代號 {c}" for c in used(msg)]
+     alert = m._section(catalog, "告警型錄") or ""
+     for ln in alert.splitlines():
+         if ln.startswith("| SGC-"):
+             probs += [f"〈告警型錄〉表列出現保留代號 {c}:{ln[:60]}" for c in used(ln)]
+     probs += [f"〈資安涵蓋〉節出現保留代號 {c}" for c in used(m._section(catalog, "資安涵蓋") or "")]
+     return probs
+ 
+ 
+ def t_csharp_rulepack_security_levels():
+-    """[S5] 列舉規則包:cs-auth- 規則恰好 11 條、全部在 rules-unwired/,rules/ 與 rules-review/ 沒有任何 cs-auth- 規則檔(.yml 與 .yaml 都算),
+-    rules-review/.gitkeep 還在;清單型那一條嚴重度 info、其餘 10 條 warning;代號集合恰好是附錄 B 的 SGC-6、7、8、10、11、12、13、14、15、17、18;
++    """[S5] 列舉規則包:cs-auth- 規則恰好 12 條、全部在 rules-unwired/,rules/ 與 rules-review/ 沒有任何 cs-auth- 規則檔(.yml 與 .yaml 都算),
++    rules-review/.gitkeep 還在;清單型那一條嚴重度 info、其餘 11 條 warning;代號集合恰好是附錄 B 的 SGC-6、7、8、10、11、12、13、14、15、17、18 加 SGC-26;
+     保留代號常數裡每一個都不出現在規則訊息、〈告警型錄〉表列、〈資安涵蓋〉節。預期值:計劃範圍 2 與附錄 B,不從規則檔反推。
+     翻紅釘:一條規則搬進 rules/ → 分級那條紅;清單型改成 warning → 嚴重度那條紅;一條的代號連同型錄改成 SGC-9(三邊一致、共用自檢看不出來)→ 保留代號那條紅。
+     ★升級一條規則時這支會紅,是預期的★:把「全部在 rules-unwired/」改成明列每條的級別(計劃附錄 G)。"""
+     print("t_csharp_rulepack_security_levels")
+     m = _ktpack()
+     pack = _cspack_repo() / _CSPACK_REL
+     rules = [r for r in m.alert_load_rules(pack) if r["id"].startswith(_CSSEC_PREFIX)]
+-    check("S5 cs-auth- 規則恰好 11 條、id 就是附錄 B 那 11 個", sorted(r["id"] for r in rules) == sorted(_CSSEC_CODES), str(sorted(r["id"] for r in rules)))
+-    check("S5 11 條全部在 rules-unwired/", bool(rules) and {r["dir"] for r in rules} == {"rules-unwired"}, str({r["id"]: r["dir"] for r in rules if r["dir"] != "rules-unwired"}))
++    check("S5 cs-auth- 規則恰好 12 條、id 就是附錄 B 那 11 個加 cs-auth-unsigned-token-accepted", sorted(r["id"] for r in rules) == sorted(_CSSEC_CODES), str(sorted(r["id"] for r in rules)))
++    check("S5 12 條全部在 rules-unwired/", bool(rules) and {r["dir"] for r in rules} == {"rules-unwired"}, str({r["id"]: r["dir"] for r in rules if r["dir"] != "rules-unwired"}))
+     stray = sorted(str(f.relative_to(pack)) for lvl in ("rules", "rules-review") for f in (pack / lvl).rglob("*") if f.name.startswith(_CSSEC_PREFIX))
+     check("S5 rules/ 與 rules-review/ 沒有任何 cs-auth- 開頭的檔", stray == [], str(stray))
+     check("S5 rules-review/.gitkeep 還在", (pack / "rules-review" / ".gitkeep").is_file(), "")
+     sev = {r["id"]: r["severity"] for r in rules}
+-    check("S5 清單型那一條嚴重度是 info、其餘 10 條是 warning",
++    check("S5 清單型那一條嚴重度是 info、其餘 11 條是 warning",
+           sev == {rid: ("info" if rid == _CSSEC_LIST_RULE else "warning") for rid in _CSSEC_CODES}, str(sev))
+     codes = {r["id"]: m.alert_rule_code(r, "SGC-") for r in rules}
+-    check("S5 每條規則訊息開頭的代號等於附錄 B(SGC-6、7、8、10、11、12、13、14、15、17、18)", codes == _CSSEC_CODES, str(codes))
++    check("S5 每條規則訊息開頭的代號等於附錄 B(SGC-6、7、8、10、11、12、13、14、15、17、18)加 SGC-26", codes == _CSSEC_CODES, str(codes))
+     cat = (_cspack_repo() / _CSCAT_REL).read_text(encoding="utf-8")
+     msgs = {r["id"]: r["message"] for r in m.alert_load_rules(pack)}
+     check("S5 前置:型錄有〈資安涵蓋〉節(保留代號那條才比得到它)", m._section(cat, "資安涵蓋") is not None, "")
+     got = _cssec_reserved_problems(msgs, cat)
+     check("S5 保留代號(SGC-9、16、19 到 25)不出現在規則訊息、〈告警型錄〉表列、〈資安涵蓋〉節", got == [], str(got)[:400])
+     bad_msgs = {**msgs, "cs-auth-config-flag-false": msgs.get("cs-auth-config-flag-false", "[SGC-7]x").replace("[SGC-7]", "[SGC-9]")}
+     bad_cat = cat.replace("| SGC-7 | `cs-auth-config-flag-false`", "| SGC-9 | `cs-auth-config-flag-false`")
+     got = _cssec_reserved_problems(bad_msgs, bad_cat)
+     check("★改壞★ 一條規則的代號連同型錄那一列改成保留的 SGC-9 → 訊息與表列各報一筆、點名 SGC-9",
+           len(got) == 2 and all("SGC-9" in p for p in got) and any(p.startswith("cs-auth-config-flag-false: 訊息") for p in got), str(got))
+@@ -161320,22 +161325,22 @@ def _cssec_skill_rule_note_problems(skill, auth, wired, caps):
+     for rid, (_d, code) in auth.items():
+         tag = f"`{rid}`(型錄代號 {code})"
+         if skill.count(tag) != 1:
+             probs.append(f"{rid}: 標註「{tag}」在整份技能文件出現 {skill.count(tag)} 次,應恰好 1 次")
+     sec = _cssec_md_section(skill, "### 資安自寫規則")
+     if sec is None:
+         return [*probs, "技能文件沒有〈資安自寫規則〉小節(三級標題)"]
+     units = _cssec_units(sec)
+     if not any("真正會擋" in u and "分析器" in u for u in units):
+         probs.append("〈資安自寫規則〉沒寫明真正會擋的是分析器")
+-    if not any("關簽章驗證" in u and "沒有任何機檢" in u for u in units):
+-        probs.append("〈資安自寫規則〉沒寫明關簽章驗證沒有任何機檢")
++    if not any("關簽章驗證" in u and "沒有會擋的機檢" in u for u in units):
++        probs.append("〈資安自寫規則〉沒寫明關簽章驗證沒有會擋的機檢")
+     if auth and all(d == "rules-unwired" for d, _c in auth.values()) and not any("全部在停放級" in u and "不會載到" in u for u in units):
+         probs.append("cs-auth- 規則全在 rules-unwired/,〈資安自寫規則〉卻沒寫明全部在停放級、照範本宣告時不會載到")
+     nums = [("「N 條資安規則」", int(x)) for x in _re.findall(r"(\d+) 條(?:自寫的)?資安規則", skill)]
+     nums += [("〈資安自寫規則〉的「這 N 條」", int(x)) for x in _re.findall(r"這 (\d+) 條", sec)]
+     if not nums:
+         probs.append("技能文件找不到「N 條資安規則」「這 N 條」這類數字(條數沒寫,或寫法改了、這道檢查要跟著改)")
+     probs += [f"技能文件{what}寫 {v},實際的 cs-auth- 規則檔是 {len(auth)} 支" for what, v in nums if v != len(auth)]
+     stop = _cssec_md_section(skill, "### 回合結束檢查") or ""
+     need = ("大小上限", "檔太大沒被檢查", "產生碼", f"{caps[0]} 行", f"{caps[1]} 位元組", "在看檔名之前")
+     if not any(all(k in ln for k in need) for ln in stop.splitlines()):
+@@ -161346,57 +161351,57 @@ def _cssec_skill_rule_note_problems(skill, auth, wired, caps):
+     else:
+         named = set(_re.findall(r"`(cs-[a-z0-9-]+)`", _re.split(r":", line.split("接閘級目前只有", 1)[1], maxsplit=1)[0]))
+         if named != set(wired):
+             probs.append(f"〈回合結束檢查〉「接閘級目前只有」那一句列的是 {sorted(named)},rules/ 底下實際是 {sorted(wired)}(少列:"
+                          f"{sorted(set(wired) - named)};多列:{sorted(named - set(wired))})")
+     return probs
+ 
+ 
+ def t_csharp_skill_security_rules_notes():
+     """[S7] csharp-idioms 技能文件:每條 cs-auth- 規則的「`規則 id`(型錄代號 SGC-n)」標註整份恰好一次;〈資安自寫規則〉寫明真正會擋的是分析器、
+-    關簽章驗證沒有任何機檢、(全部在停放級時)全部停放不會載到;「N 條資安規則」「這 N 條」的數字等於 cs-auth- 規則檔數;〈回合結束檢查〉寫明
++    關簽章驗證沒有會擋的機檢、(全部在停放級時)全部停放不會載到;「N 條資安規則」「這 N 條」的數字等於 cs-auth- 規則檔數;〈回合結束檢查〉寫明
+     超過大小上限的檔先被擋(數字等於程式預設的 60000 行、5000000 位元組)、產生碼檔名也一樣;「接閘級目前只有」那一句列的 id 等於 rules/ 底下實際的規則檔。
+     預期值:規則檔清單、scripts/lumos 的 _LINT_NEW_DEFAULTS、計劃預期值表 S7 的四種改壞。
+-    翻紅釘:撤一條規則而文件的「11 條」不改 → 點名寫 11、實際 10;拿掉超大檔那一句 → 紅;把一條資安規則搬進 rules/ 而那一句不改 → 點名少列哪一條。"""
++    翻紅釘:撤一條規則而文件的「12 條」不改 → 點名寫 12、實際 11;拿掉超大檔那一句 → 紅;把一條資安規則搬進 rules/ 而那一句不改 → 點名少列哪一條。"""
+     print("t_csharp_skill_security_rules_notes")
+     m = _ktpack()
+     pack = _cspack_repo() / _CSPACK_REL
+     skill = _skill_doc_text(_cspack_repo(), _CSSKILL_REL)
+     auth = _cssec_auth_rules(m, pack)
+     wired = {r["id"] for r in m.alert_load_rules(pack) if r["dir"] == "rules"}
+     dflt = _lng_module()._LINT_NEW_DEFAULTS
+     caps = (dflt["max_file_lines"], dflt["max_file_bytes"])
+-    check("S7 前置:規則包有 11 條 cs-auth- 規則、程式的單檔上限是 60000 行與 5000000 位元組(計劃寫的數字)",
+-          len(auth) == 11 and caps == (60000, 5000000), f"{len(auth)} {caps}")
++    check("S7 前置:規則包有 12 條 cs-auth- 規則、程式的單檔上限是 60000 行與 5000000 位元組(計劃寫的數字)",
++          len(auth) == 12 and caps == (60000, 5000000), f"{len(auth)} {caps}")
+     got = _cssec_skill_rule_note_problems(skill, auth, wired, caps)
+     check("S7 真技能文件 0 個問題", got == [], str(got)[:600])
+     check("S7 小節不寫 sgconfig-unwired.yml 這個檔名(計劃範圍 2;範圍 9 的負向斷言會查)",
+           "sgconfig-unwired.yml" not in (_cssec_md_section(skill, "### 資安自寫規則") or "sgconfig-unwired.yml"), "")
+     less = {k: v for k, v in auth.items() if k != "cs-auth-cert-validation-disabled"}
+     cut = skill.replace("`cs-auth-cert-validation-disabled`(型錄代號 SGC-8);", "")
+     got = _cssec_skill_rule_note_problems(cut, less, wired, caps)
+-    check("★改壞★ 撤掉 SGC-8(規則與標註)而「11 條」不改 → 每一處數字都點名寫 11、實際 10",
+-          len(got) >= 2 and all("寫 11,實際的 cs-auth- 規則檔是 10 支" in p for p in got), str(got)[:500])
++    check("★改壞★ 撤掉 SGC-8(規則與標註)而「12 條」不改 → 每一處數字都點名寫 12、實際 11",
++          len(got) >= 2 and all("寫 12,實際的 cs-auth- 規則檔是 11 支" in p for p in got), str(got)[:500])
+     over = next((ln for ln in skill.splitlines() if "檔太大沒被檢查" in ln), "")
+     got = _cssec_skill_rule_note_problems(skill.replace("檔太大沒被檢查", "檔太大"), auth, wired, caps)
+     check("★改壞★ 〈回合結束檢查〉沒寫超過大小上限的檔會先被擋 → 只報那一條", bool(over) and len(got) == 1 and "大小上限" in got[0], str(got)[:400])
+     got = _cssec_skill_rule_note_problems(skill.replace(f"{caps[0]} 行", "6000 行"), auth, wired, caps)
+     check("★改壞★ 文件寫的行數上限跟程式預設不同 → 報那一條", len(got) == 1 and "大小上限" in got[0], str(got)[:400])
+     got = _cssec_skill_rule_note_problems(skill, auth, wired | {"cs-auth-config-flag-false"}, caps)
+     check("★改壞★ 一條資安規則搬進 rules/ 而「接閘級目前只有」那一句不改 → 點名少列的那一條",
+           len(got) == 1 and "接閘級目前只有" in got[0] and "少列:['cs-auth-config-flag-false']" in got[0], str(got)[:400])
+     moved = {**auth, "cs-auth-config-flag-false": ("rules", "SGC-7")}
+     got = _cssec_skill_rule_note_problems(skill.replace("全部在停放級", "多半在停放級"), moved, wired | {"cs-auth-config-flag-false"}, caps)
+     check("★對照★ 有規則升級之後不再要求「全部在停放級」字樣(計劃附錄 G:升級那次改字不會被這條擋)", not any("全部在停放級" in p for p in got), str(got)[:300])
+     got = _cssec_skill_rule_note_problems(skill.replace("全部在停放級", "多半在停放級"), auth, wired, caps)
+     check("★改壞★ 全部都還在停放級、文件卻拿掉「全部在停放級」→ 報那一條", len(got) == 1 and "全部在停放級" in got[0], str(got)[:300])
+-    for key, what in (("沒有任何機檢", "關簽章驗證沒有任何機檢"), ("真正會擋", "真正會擋的是分析器")):
++    for key, what in (("沒有會擋的機檢", "關簽章驗證沒有會擋的機檢"), ("真正會擋", "真正會擋的是分析器")):
+         got = _cssec_skill_rule_note_problems(skill.replace(key, "…"), auth, wired, caps)
+         check(f"★改壞★ 拿掉「{what}」那句的關鍵字 → 報那一條", len(got) == 1 and what in got[0], str(got)[:300])
+     dup = skill.replace("`cs-auth-open-redirect-nonliteral`(型錄代號 SGC-18)", "`cs-auth-open-redirect-nonliteral`(型錄代號 SGC-18)" * 2, 1)
+     got = _cssec_skill_rule_note_problems(dup, auth, wired, caps)
+     check("★改壞★ 一條規則的標註寫兩次 → 點名那條出現 2 次", len(got) == 1 and got[0].startswith("cs-auth-open-redirect-nonliteral: ") and "2 次" in got[0], str(got)[:300])
+ 
+ 
+ _CSSEC_WIRING_NEED = (
+     ("開 AnalysisModeSecurity", ("<AnalysisModeSecurity>All</AnalysisModeSecurity>",)),
+     ("CA5404 管的四個屬性", ("CA5404", "`RequireExpirationTime`", "`ValidateAudience`", "`ValidateIssuer`", "`ValidateLifetime`")),
+@@ -161524,22 +161529,22 @@ def t_csharp_security_catalog_covers_rules():
+     每列出處欄、實測狀態欄不空;講「排在 UseRouting 前面的 UseAuthorization」的那一列指 ASP0001、不指自寫規則;「誰抓」欄每個分析器代號
+     (CA、ASP、S 加數字)都帶「:抓」「:不管」「:可能,沒實跑」之一;兩節的節首段互相指得到;型錄資料夾沒有 security-checks.md。
+     預期值:規則檔、〈告警型錄〉表、計劃範圍 4 與預期值表 S15。翻紅釘:把 cs-auth-config-flag-false 的代號寫成 SGC-8 → 點名那一列;
+     一列「誰抓」只寫 CA5382 → 點名那一列;ASP0001 那一列改指自寫規則 → 紅;拿掉某條規則的引用 → 點名那條。"""
+     print("t_csharp_security_catalog_covers_rules")
+     import re as _re
+     m = _ktpack()
+     repo = _cspack_repo()
+     cat = (repo / _CSCAT_REL).read_text(encoding="utf-8")
+     codes = {r["id"]: m.alert_rule_code(r, "SGC-") for r in m.alert_load_rules(repo / _CSPACK_REL)}
+-    check("S15 前置:型錄有〈資安涵蓋〉節、規則包有 11 條 cs-auth- 規則", m._section(cat, "資安涵蓋") is not None
+-          and sum(1 for r in codes if r.startswith(_CSSEC_PREFIX)) == 11, "")
++    check("S15 前置:型錄有〈資安涵蓋〉節、規則包有 12 條 cs-auth- 規則", m._section(cat, "資安涵蓋") is not None
++          and sum(1 for r in codes if r.startswith(_CSSEC_PREFIX)) == 12, "")
+     got = _cssec_cover_problems(cat, codes) if m._section(cat, "資安涵蓋") is not None else ["沒有〈資安涵蓋〉節"]
+     check("S15 真型錄〈資安涵蓋〉節 0 個問題", got == [], str(got)[:700])
+     check("S15 〈資安涵蓋〉是型錄最後一節、排在〈告警型錄〉之後", _re.findall(r"^## (.+)$", cat, _re.M)[-2:] == ["告警型錄", "資安涵蓋"],
+           str(_re.findall(r"^## (.+)$", cat, _re.M)[-3:]))
+     check("S15 型錄所在的資料夾沒有 security-checks.md(總表併在型錄裡,不另開檔)", not (repo / _CSCAT_REL).with_name("security-checks.md").exists(), "")
+     sec = m._section(cat, "資安涵蓋") or ""
+ 
+     def mutate(old, new, count=1):
+         assert old in sec, f"〈資安涵蓋〉找不到要改的字:{old[:40]}"
+         return cat.replace(sec, sec.replace(old, new, count))
+@@ -161873,21 +161878,21 @@ def t_csharp_rulepack_alert_read_oserror():
+             code, out, sec = _cspack_cli_timed(root, sg)
+             check(f"S19 {what}是具名管道 → 5 秒內 rc1、「{tag}: {what}不是一般檔(具名管道、裝置這類不讀):<路徑>」",
+                   code == 1 and sec < 5 and f"{tag}: {what}不是一般檔(具名管道、裝置這類不讀):{root / rel}" in out.splitlines(), f"rc={code} {sec:.1f}s {out[-300:]}")
+         code, out = _cspack_inproc(m, rf, sg, deny=rf / _CSPACK_REL / flag_rel)
+         check("S19 規則檔讀取丟 PermissionError → rc1、一行「rules-unwired/cs-auth-config-flag-false.yml: 讀不到規則檔(PermissionError:Permission denied)」",
+               code == 1 and f"{flag_rel}: 讀不到規則檔(PermissionError:Permission denied)" in out.splitlines(), f"rc={code} {out[-400:]}")
+         check("S19 規則檔讀不了時不印 Traceback、不印通過", "Traceback" not in out and "通過" not in out, out[-300:])
+         errs = []
+         with _mock.patch.object(_pl.Path, "read_text", _cssec_deny_reader(rf / _CSPACK_REL / flag_rel)):
+             got = m.alert_load_rules(rf / _CSPACK_REL, errs)
+-        check("S19 讀不了的那一支跳過、其他 15 條規則照常讀到、問題記成(級別目錄/檔名, 原因)", len(got) == 15 and "cs-auth-config-flag-false" not in {r["id"] for r in got}
++        check("S19 讀不了的那一支跳過、其他 16 條規則照常讀到、問題記成(級別目錄/檔名, 原因)", len(got) == 16 and "cs-auth-config-flag-false" not in {r["id"] for r in got}
+               and errs == [(flag_rel, "讀不到規則檔(PermissionError:Permission denied)")], f"{len(got)} {errs}")
+         for fn, label in ((lambda: m._load_rule_dirs(rf / _CSPACK_REL, m.ALERT_LEVELS), "_load_rule_dirs 沒傳 errors"),
+                           (lambda: m.alert_load_rules(rf / _CSPACK_REL), "alert_load_rules 沒傳 errors")):
+             try:
+                 with _mock.patch.object(_pl.Path, "read_text", _cssec_deny_reader(rf / _CSPACK_REL / flag_rel)):
+                     fn()
+                 raised = None
+             except PermissionError as e:
+                 raised = e
+             check(f"S19 {label} → PermissionError 照舊往上丟", raised is not None, "")
+@@ -161901,21 +161906,21 @@ def t_csharp_rulepack_alert_read_oserror():
+         check("S19 Kotlin 整套的 load_rules(不帶 --alert-pack 的路)規則檔讀不了 → 例外照舊往上丟(那條路不變)", raised is not None, str(kt_rule.name))
+         flag = rg / _CSPACK_REL / flag_rel
+         size = flag.stat().st_size
+         flag.write_bytes(flag.read_bytes() + b"\xff\xfe")
+         code, out, _sec = _cspack_cli_timed(rg, sg)
+         check("S19 規則檔尾補 0xFF 0xFE → rc1、一行「…: 規則檔不是 UTF-8:第 N 個位元組讀不了(invalid start byte)」(N 是那支檔原本的長度)",
+               code == 1 and f"{flag_rel}: 規則檔不是 UTF-8:第 {size} 個位元組讀不了(invalid start byte)" in out.splitlines(), f"rc={code} size={size} {out[-400:]}")
+         check("S19 規則檔不是 UTF-8 時不印 Traceback、不印通過", "Traceback" not in out and "通過" not in out, out[-300:])
+         errs = []
+         got = m.alert_load_rules(rg / _CSPACK_REL, errs)
+-        check("S19 不是 UTF-8 的那一支跳過、其他 15 條規則照常讀到", len(got) == 15 and len(errs) == 1 and errs[0][0] == flag_rel, f"{len(got)} {errs}")
++        check("S19 不是 UTF-8 的那一支跳過、其他 16 條規則照常讀到", len(got) == 16 and len(errs) == 1 and errs[0][0] == flag_rel, f"{len(got)} {errs}")
+         try:
+             m._load_rule_dirs(rg / _CSPACK_REL, m.ALERT_LEVELS)
+             raised = None
+         except UnicodeDecodeError as e:
+             raised = e
+         check("S19 _load_rule_dirs 沒傳 errors、規則檔不是 UTF-8 → UnicodeDecodeError 照舊往上丟", raised is not None, "")
+         for root, lvl in ((rh, "rules-unwired"), (ri, "rules")):
+             _os.mkfifo(root / _CSPACK_REL / lvl / "cs-zz-fifo.yml")
+             code, out, sec = _cspack_cli_timed(root, sg)
+             check(f"S19 {lvl}/ 裡有一支具名管道 → 5 秒內 rc1、「{lvl}/cs-zz-fifo.yml: 規則檔不是一般檔(具名管道、裝置、資料夾這類不讀)」、共問題 1 個、沒有 Traceback",
+@@ -162032,22 +162037,22 @@ def t_csharp_rulepack_loaded_rules_match():
+               code == 1 and len(asked) == 1 and asked[0].startswith("<pack>: sgconfig-unwired.yml 問不到實際載入的規則清單(") and "cs-zz-bad.yml" in asked[0]
+               and "通過" not in out, f"rc={code} {asked} {out[-300:]}")
+         root = _cspack_copy()
+         roots.append(root)
+         ec = root / _CSPACK_REL / "rules" / "cs-empty-catch.yml"
+         first = ec.read_text(encoding="utf-8").splitlines()[0]
+         ec.write_text("﻿" + ec.read_text(encoding="utf-8"), encoding="utf-8")
+         (root / _CSPACK_REL / "rules" / "cs-zz-empty.yml").write_text("", encoding="utf-8")
+         (root / _CSPACK_REL / "rules" / "cs-zz-comment-only.yml").write_text("# 只有註解\n", encoding="utf-8")
+         code, out = _cspack_cli(root, sg)
+-        check("S23 既有規則檔只是檔頭多了 BOM(第一行是註解)、多一支空檔與一支只有註解的規則檔 → 照常通過、印 16 條",
+-              first.startswith("#") and code == 0 and "告警規則包自檢通過:16 條規則" in out, f"rc={code} {out[-400:]}")
++        check("S23 既有規則檔只是檔頭多了 BOM(第一行是註解)、多一支空檔與一支只有註解的規則檔 → 照常通過、印 17 條",
++              first.startswith("#") and code == 0 and "告警規則包自檢通過:17 條規則" in out, f"rc={code} {out[-400:]}")
+         cfg0 = _cspack_repo() / _CSPACK_REL / "sgconfig.yml"
+         got = _ktpack().loaded_rule_ids(str(root / "no-such-sg"), cfg0)
+         check("S23 --sg 指的執行檔不在(函式層)→ 問不到,原因是「ast-grep 跑不起來(FileNotFoundError)」", got == (None, "ast-grep 跑不起來(FileNotFoundError)"), str(got))
+         noisy = _cssec_fake_sg(root, "printf 'sg: entity|rule|x: finalSeverity=Warning\\n\\n\\033[31mError: %s\\033[0m\\tend\\nsecond\\nthird\\n' "
+                                      f"{'x' * 300} >&2\nexit 1\n")
+         got = _ktpack().loaded_rule_ids(noisy, cfg0)
+         check("S23 掃描工具的錯誤文字帶色碼、控制字元、超過 240 字、多於兩行(替身,函式層)→ 色碼拿掉、每行截到 240 字加「…」、只帶頭兩行、跳過 sg: 開頭與空行",
+               got == (None, "ast-grep 結束碼 1,它說:Error: " + "x" * 233 + "… / second"), str(got)[:400])
+         listing = ("printf 'sg: summary|project: isProject=true,projectDir=/x\\nsg: entity|rule|cs-zz-a: finalSeverity=Warning\\n"
+                    "sg: entity|file|sgconfig.yml: language=Yaml,appliedRuleCount=0\\nsg: summary|rule: effectiveRuleCount=%s,skippedRuleCount=0\\n' {n} >&2\n")
+@@ -165247,21 +165252,21 @@ _CSSECDOC_MOVED = (   # (本體與參考檔共用的節標題, 只准出現在
+ _CSSECDOC_HARD_RULES = (   # (節標題, 本體那一節「硬規則」整行);整行相等才算過
+     (_CSSECDOC_MOVED[0][0], "- **硬規則**:沒有鎖檔算**沒檢查**;結束碼不是 0 或 1 算**沒掃**,報告不准登記;每次掃專案,同一趟把校準樣本也掃一次,沒報出來這一次不算數;工具要使用者核可,AI 不自己安裝。"),
+     (_CSSECDOC_MOVED[1][0], "- **硬規則**:沒裝、沒跑正向對照、或對照沒中,都算**沒檢查**,不要寫成沒有秘密;對照只准照參考檔那一段在臨時複本裡做,假權杖不進真的 repo;指令一律帶 `--redact`;不要把 gitleaks 列進專案的工具清單;命中了先當成已經外洩、換鑰匙。這一條講的是手動跑,推送前那一道的判法見掃描參考檔。"),
+     (_CSSECDOC_MOVED[2][0], "- **硬規則**:專案的核可工具清單裡沒有它就不跑,AI 不替專案判斷授權、不自己加;沒跑要寫「污點分析沒跑」,不要寫成沒發現問題;只在 CI 或手動跑;報告提交進 repo 之前先把整份讀過(裡面有閘不看的命中位置)。"),
+ )
+ 
+ 
+ # 拆檔後刻意留在入口頁的硬規則:(節標題, 整行),做法同 _CSSECDOC_HARD_RULES——取出那一節、整行相等才算過,少一句、改一字、搬到別節都紅;
+ # 要改規則就連這裡一起改。節標題空字串=第一個二級標題之前那一段。不收「只釘一小段字」:沒釘到的後半句被改掉照綠(代碼審 code-技能檔拆章程式 r2)。
+ _CSSKILL_ENTRY_RULES = (
+-    ('### 資安檢查', '開分析器的安全規則、調告警級別或移除分析器(〈資安分析器配方〉),設套件弱點稽核(〈套件弱點稽核〉),看規則包那 11 條自寫規則抓什麼(〈資安自寫規則〉)之前,先讀 [`security.md`](security.md)。沒跑、沒跑完、正向對照沒中,一律算**沒檢查**。'),
++    ('### 資安檢查', '開分析器的安全規則、調告警級別或移除分析器(〈資安分析器配方〉),設套件弱點稽核(〈套件弱點稽核〉),看規則包那 12 條自寫規則抓什麼(〈資安自寫規則〉)之前,先讀 [`security.md`](security.md)。沒跑、沒跑完、正向對照沒中,一律算**沒檢查**。'),
+     ('### 資安檢查', '審查時,改到專案檔、`Directory.Build.props` 或 `.editorconfig` 的改動要多看一件事:有沒有加 `NoWarn`、關規則或拿掉分析器。閘不擋也不提醒,只有審查看得到;finding 不用條號,改引 `security.md`〈資安分析器配方〉。'),
+     ('## 效能證據怎麼留', '推送前只收數得出來的次數(查了幾次資料庫、叫了幾次下游),綁 `[test:]`;毫秒與吞吐量只當交付證據,條款只能綁 `[manual:]`。寫法(計數器、資料量放大次數不變、條款怎麼寫、量毫秒怎麼存、常見的坑)在 [`performance.md`](performance.md)。**什麼時候讀**:條款提到查詢次數、外呼次數或速度;或改到迴圈裡的查詢與外呼;或要替檢核題 `cs-data` 補測試背書。'),
+     ('## 照假設檔寫查詢預算', '把「表多大、端點一次最多查幾次」寫成假設檔,跟測試量到的次數對一對;只提醒、不擋,也不能當條款的背書。做法在 [`performance.md`](performance.md) 的同名一節。**什麼時候讀**:專案有 `.lumos/perf-assumptions.json`,或要替端點定查詢上限。'),
+     ('## 個資與外洩', '三條底線:回應用專用的輸出型別、請求用專用的輸入型別(擁有者、角色、價格、狀態由伺服器填)、敏感欄位的記錄用產生器寫法加分類遮罩。**新增或改到端點的回應、請求型別、路由或查詢字串參數,或任何記錄呼叫、資料庫記錄設定(`EnableSensitiveDataLogging`)、錯誤回應之前(審查這類改動時也是),先讀 [`security.md`](security.md)〈個資與外洩〉**:好壞例、實測與哪些沒有機檢都在那裡。'),
+     ('## 選擇點', '「改動選擇點」:工具把改到的行換成一個編得過、行為不同的壞寫法,跑條款綁的測試;沒有測試會紅的行,推送前要人處置。C# 要在 `.lumos/config.json` 明寫 `csharp-xunit` 測試平台才會被要求。C# 專屬的設定、開跑前檢查、哪些情形記跑不出結果、測試名寫法與退版在 [`choice-points.md`](choice-points.md)。**什麼時候讀**:專案宣告了 C# 測試平台而且改到 `.cs` 正式碼,在跑 `lumos choice-points` 之前;推送被擋「無規格」、或某支檔沒被挑到想知道為什麼;或要寫、改 `run_cmd` 與條款綁的測試名。'),
+ )
+ _CL_STOP_HEAD = "## 停手與護欄"   # 這一節整節比:多一條、少一條、改一字都紅
+ _CL_ENTRY_RULES = (
+     ("", '**這份是目錄,做法在各章(同資料夾)。** 做到哪一步,先開那一步的章再動手,不要憑印象做;對話被壓縮過、或隔了一輪才回來,重讀這份與當下那一章。'),
+     ("## 每一輪的八步", '| 2. 派審查員(每個分級都有架構對齊席;high 另必派資安席)。**派出去之後、全部交回之前,不要動工作目錄,先到的報告留在對話裡** | [`dispatch.md`](dispatch.md) |'),
+@@ (接上,同一段新增的後半) @@
++# 範圍 2:Android 四列(預期值來自計劃預期值表 S6 與官方文件的範例寫法,不從型錄或樣本檔抄)
++_SGAP_KT = (
++    # (說明, 程式, 要叫得出的列, 主寫對得上的列)
++    ("綁加密物件", "class U(private val p: BiometricPrompt) {\n    fun open(c: Cipher) = p.authenticate(info, BiometricPrompt.CryptoObject(c))\n}\n",
++     {"D-61"}, {"D-61"}),
++    ("拿掉加密物件後剩下的那一行", "class U {\n    fun open() {\n        prompt.authenticate(info)\n    }\n}\n", {"D-61"}, set()),
++    ("擋被蓋住的觸控", "fun guard(v: View) {\n    v.filterTouchesWhenObscured = true\n}\n", {"D-62"}, {"D-62"}),
++    ("把擋觸控關掉", "fun relax(v: View) {\n    v.filterTouchesWhenObscured = false\n}\n", {"D-62"}, set()),
++    ("把藏覆蓋層關掉", "fun relax(w: Window) {\n    w.setHideOverlayWindows(false)\n}\n", {"D-62"}, set()),
++    ("密碼欄什麼都沒防", "@Composable\nfun Login(pw: String) {\n    TextField(pw, {}, visualTransformation = PasswordVisualTransformation())\n}\n",
++     {"D-62", "D-63"}, set()),
++    ("整個視窗防截圖", "fun hide(w: Window) {\n    w.addFlags(WindowManager.LayoutParams.FLAG_SECURE)\n}\n", {"D-63"}, {"D-63"}),
++    ("把防截圖清掉", "fun show(w: Window) {\n    w.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)\n}\n", {"D-63"}, set()),
++    ("權杖綁這次請求", "fun req(hash: String) = StandardIntegrityTokenRequest.builder()\n    .setRequestHash(hash)\n    .build()\n", {"D-64"}, {"D-64"}),
++    ("沒綁請求", "fun req() = IntegrityTokenRequest.builder().build()\n", {"D-64"}, set()),
++    ("App 裡自己判 root", "fun check(c: Context) {\n    if (RootBeer(c).isRooted) finish()\n}\n", {"D-64"}, set()),
++)
++_SGAP_KT_ROWS = {"D-61", "D-62", "D-63", "D-64"}
++
++
++def _sgap_kt_problems(m, kp, rows):
++    """每段程式當成新檔送進推送前的情境題:叫得出哪幾列、主寫的證據樣式對不對得上 → 跟預期不同的清單。"""
++    by_id = {r["id"]: r for r in rows}
++    if not _SGAP_KT_ROWS <= set(by_id):
++        return [f"決策表少了 {sorted(_SGAP_KT_ROWS - set(by_id))}"]
++    out = []
++    for what, code, want, ok in _SGAP_KT:
++        segs = m._kt_sit_text_segments("a/b/X.kt", code, rows)
++        got = {rid for sg in segs for rid in sg["rows"]} & _SGAP_KT_ROWS
++        if got != want:
++            out.append(f"{what}:叫出 {sorted(got)},預期 {sorted(want)}")
++        passed = {rid for rid in got if kp._sit_first_pass(m, [sg for sg in segs if rid in sg["rows"]], by_id[rid], "main")[0] is not None}
++        if passed != ok:
++            out.append(f"{what}:主寫對得上 {sorted(passed)},預期 {sorted(ok)}")
++    return out
++
++
++def t_kt_security_situation_rows():
++    """[S6] D-61 到 D-64:改動碰到生物辨識、密碼欄遮罩、防截圖、裝置真偽的寫法時叫得出對應的列;標準寫法對得上主寫、把防護關掉的寫法對不上。
++    翻紅釘:觸發字拿掉 authenticate( → 「拿掉加密物件後剩下的那一行」叫不出;證據樣式改成只認名字 → 「把擋觸控關掉」「把防截圖清掉」變成對得上。"""
++    print("t_kt_security_situation_rows")
++    m, kp = _lng_module(), _ktpack()
++    rows, probs = kp.dt_table(kp.CATALOG.read_text(encoding="utf-8"))
++    check("S6 前置:決策表讀得懂", probs == [], str(probs[:3]))
++    got = _sgap_kt_problems(m, kp, rows)
++    check("S6 十一段寫法叫得出的列與主寫對不對得上,都跟預期一樣", got == [], str(got)[:800])
++    code = "class U {\n    fun open() {\n        prompt.authenticate(info)\n    }\n}\n"
++    adds, dels = [(3, "        prompt.authenticate(info)")], ["        prompt.authenticate(info, BiometricPrompt.CryptoObject(c))"]
++    rx = m._kt_sit_rows_rx(rows)
++    hits = m._kt_sit_hits((adds, dels), code.split("\n"), rx)
++    check("S6 把加密物件從呼叫裡拿掉的改動,新增的那一行叫得出 D-61", [(ln, "D-61" in g) for ln, g in hits] == [(3, True)], str(hits))
++    check("已知限制:整行刪掉防護、沒有新增行的改動問不到(寫在型錄與 kotlin規則包;情境題改成也看刪行時這條要跟著改)",
++          m._kt_sit_hits(([], ["    w.addFlags(WindowManager.LayoutParams.FLAG_SECURE)"]), code.split("\n"), rx) == [], "")
++    text = kp.CATALOG.read_text(encoding="utf-8")
++    for rid, old, new, what in (("D-61", "CryptoObject、authenticate(", "CryptoObject", "拿掉加密物件後剩下的那一行"),
++                                ("D-62", r"\bfilterTouchesWhenObscured\s*=\s*true", r"\bfilterTouchesWhenObscured\b", "把擋觸控關掉"),
++                                ("D-63", r"^(?!.*\bclearFlags\b).*\bFLAG_SECURE\b", r"\bFLAG_SECURE\b", "把防截圖清掉")):
++        line = next((x for x in text.split("\n") if x.startswith(f"| {rid} |")), "")
++        bad_rows, _p = kp.dt_table(text.replace(line, line.replace(old, new), 1))
++        got = _sgap_kt_problems(m, kp, bad_rows)
++        check(f"★改壞★ {rid} 改成抓不到或只認名字 → 點名「{what}」", old in line and any(p.startswith(what) for p in got), str(got)[:300])
++    note = (_cspack_repo() / _KTPACK_REL / "rules-unwired" / "architecture.yml").read_text(encoding="utf-8")
++    check("生物辨識規則仍在不接閘那一級,而且寫明改由 D-61 問", "id: kt-biometric-no-crypto" in note and "D-61" in note, "")
++
++
++_SGAP_CSRULE = "cs-auth-unsigned-token-accepted"
++
++
++def t_csharp_unsigned_token_rule():
++    """[S7] cs-auth-unsigned-token-accepted:壞例四處都報、已知漏兩支與一般好例不報(行號另由 _CSSEC_BAD_HITS 那支逐行釘);
++    拿掉任何一個排除條件,都有一支好例變成誤報;把量完後放掉的兩個排除條件加回去,對應的壞例就漏掉。預期值:計劃預期值表 S7 與 2026-12-24 實跑。"""
++    print("t_csharp_unsigned_token_rule")
++    import shutil as _sh
++    m, sg = _ktpack(), _cssec_need_sg()
++    root = _cspack_copy()
++    try:
++        pack = root / _CSPACK_REL
++        yml = pack / "rules-unwired" / f"{_SGAP_CSRULE}.yml"
++        orig = yml.read_text(encoding="utf-8")
++
++        def names():
++            got = {}
++            for kind in ("bad", "good"):
++                hits = _cssec_scan(m, sg, pack, "sgconfig-unwired.yml", pack / "samples" / kind / _SGAP_CSRULE)
++                got[kind] = None if hits is None else {n: sum(1 for r, x, _ln in hits if x == n and r == _SGAP_CSRULE) for n in {h[1] for h in hits}}
++            return got
++
++        base = names()
++        want_bad = {"UnsignedTokenAccepted.cs": 2, "DecryptionKeyStillUnsigned.cs": 1, "SamlAndJwtSameFile.cs": 1}
++        check("S7 壞例四處都報,兩支 known-miss- 不報", base["bad"] == want_bad, str(base["bad"]))
++        check("S7 好例只有已知誤報那支會中", base["good"] == {"review-fp-OwnMiddleware.cs": 1}, str(base["good"]))
++        miss = sorted(f.name for f in (pack / "samples" / "bad" / _SGAP_CSRULE).glob("known-miss-*.cs"))
++        check("S7 前置:兩支已知漏樣本在", miss == ["known-miss-AssignedLater.cs", "known-miss-NotLiteral.cs"], str(miss))
++        sig = "    not: { has: { kind: assignment_expression, regex: '^SignatureValidator\\w*\\s*=' } }\n"
++        jwt = "      not: { regex: 'AddJwtBearer|JwtSecurityTokenHandler|JsonWebTokenHandler' }\n"
++        saml = orig[orig.index("  not:\n    inside:\n      kind: compilation_unit"):]
++        for what, old, new, side, name, flagged in (
++                ("拿掉「另給 SignatureValidator 就不報」", sig, "", "good", "CustomSignatureValidator.cs", True),
++                ("拿掉「只用 SAML 的檔不報」", saml, "", "good", "SamlEnvelope.cs", True),
++                ("SAML 那條不管檔裡有沒有 JWT", jwt, "", "bad", "SamlAndJwtSameFile.cs", False),
++                ("加回「有解密金鑰就不報」", "SignatureValidator\\w*", "(SignatureValidator|TokenDecryptionKey)\\w*", "bad", "DecryptionKeyStillUnsigned.cs", False),
++                ("改成連 true 也抓", r"=\s*false$", r"=\s*(true|false)$", "good", "SignedTokensRequired.cs", True),
++                ("改成也抓 ValidateIssuerSigningKey", "'^RequireSignedTokens", "'^(RequireSignedTokens|ValidateIssuerSigningKey)", "good",
++                 "SignedTokensRequired.cs", True)):
++            yml.write_text(orig.replace(old, new, 1), encoding="utf-8")
++            got = names()[side]
++            check(f"★改壞★ {what} → {name} {'被誤報' if flagged else '漏掉'}", orig.count(old) == 1 and got is not None and (name in got) is flagged, str(got))
++    finally:
++        _sh.rmtree(root, ignore_errors=True)
++
++
++def _sgap_signing_doc_problems(cat, sec):
++    """[S8] 型錄與技能文件講簽章驗證的字 → 問題清單。"""
++    out = []
++    row = next((x for x in cat.split("\n") if x.startswith("| SGC-26 |")), "")
++    if f"`{_SGAP_CSRULE}`" not in row or "| 停放 |" not in row:
++        out.append("〈告警型錄〉沒有 SGC-26 那一列,或級別不是停放")
++    cover = _ktpack()._section(cat, "資安涵蓋") or ""
++    cells = [x for x in cover.split("\n") if x.startswith("| ")]
++    if not any(x.split("|")[1].count("`RequireSignedTokens`") and "SGC-26" in x and "停放(不擋)" in x for x in cells):
++        out.append("〈資安涵蓋〉沒寫 RequireSignedTokens 由停放級的 SGC-26 認、不擋")
++    for name, text in (("型錄", cat), ("技能文件", sec)):
++        if not any("ValidateIssuerSigningKey" in x and "預設值" in x and "不等於關簽章驗證" in x for x in text.split("\n")):
++            out.append(f"{name}沒寫明 ValidateIssuerSigningKey = false 是預設值、不等於關簽章驗證")
++        if "`RequireSignedTokens = false`、`ValidateIssuerSigningKey = false`" in text or "`RequireSignedTokens`、`ValidateIssuerSigningKey` 設成 `false`)" in text:
++            out.append(f"{name}還把兩個屬性並列成關簽章驗證")
++    if not any("RequireSignedTokens = false" in x and "沒有會擋的機檢" in x and f"`{_SGAP_CSRULE}`" in x for x in sec.split("\n")):
++        out.append("技能文件沒寫明 RequireSignedTokens = false 沒有會擋的機檢、只有停放級那條規則認得")
++    return out
++
++
++def t_csharp_signing_docs_correct():
++    """[S8] 型錄與技能文件:RequireSignedTokens = false 只有停放級規則認得、不擋;ValidateIssuerSigningKey = false 是預設值、不等於關簽章驗證。
++    翻紅釘:兩個屬性寫回並列、拿掉「不等於」那句、把級別寫成接閘,各報一條。"""
++    print("t_csharp_signing_docs_correct")
++    repo = _cspack_repo()
++    cat, sec = (repo / _CSCAT_REL).read_text(encoding="utf-8"), (repo / _CSSKILL_SEC_REL).read_text(encoding="utf-8")
++    got = _sgap_signing_doc_problems(cat, sec)
++    check("S8 真文件 0 個問題", got == [], str(got))
++    row = next((x for x in cat.split("\n") if x.startswith("| SGC-26 |")), "")
++    for what, c2, s2, key in (
++            ("技能文件兩個屬性又並列", cat, sec + "\n- 關簽章驗證(`RequireSignedTokens = false`、`ValidateIssuerSigningKey = false`)\n", "技能文件還把兩個屬性並列"),
++            ("技能文件拿掉「不等於關簽章驗證」", cat, sec.replace("不等於關簽章驗證", "也算關簽章驗證"), "技能文件沒寫明 ValidateIssuerSigningKey"),
++            ("SGC-26 寫成接閘", cat.replace(row, row.replace("| 停放 |", "| 接閘 |"), 1), sec, "級別不是停放"),
++            ("技能文件說有會擋的機檢", cat, sec.replace("沒有會擋的機檢", "有機檢"), "沒有會擋的機檢")):
++        got = _sgap_signing_doc_problems(c2, s2)
++        check(f"★改壞★ {what} → 報那一條", len(got) == 1 and key in got[0], str(got))
++
++
+ if __name__ == "__main__":
+     sys.exit(main())
+diff --git a/skills/csharp-idioms/SKILL.md b/skills/csharp-idioms/SKILL.md
+index 71378d992..3272a0f64 100644
+--- a/skills/csharp-idioms/SKILL.md
++++ b/skills/csharp-idioms/SKILL.md
+@@ -129,21 +129,21 @@ singleton 建構子不得持有 scoped/transient 依賴（scoped 被抓住＝變
+ AI 每回合收工時,工具只對這一回合改過、還沒提交的檔跑 ast-grep 規則包(約兩三秒),新增的告警當場擋下。上面那組 Roslyn 分析器要建置、太慢,不放這一道,照〈檢查閘接法〉走推送前與 CI。宣告寫在專案的 `.lumos/lint.json`(不是〈檢查閘接法〉那支 `.lumos/lint-project.json`;兩支並存、互不取代):
+ 
+ ```json
+ {"cs": ["ast-grep scan --config $HOME/harness/lumos-toolchain/configs/ast-grep/csharp/sgconfig.yml --format sarif {LINT_FILES} > {LINT_SARIF_OUT}"]}
+ ```
+ 
+ - 路徑照工具鏈實際裝的位置寫:範本是預設的 `$HOME/harness/lumos-toolchain`,工具鏈裝在別處(`LUMOS_HOME`)時換成你的路徑;路徑寫錯會被判環境不可用、自動放行(不擋也沒查)。`--config` 只准指到工具鏈 `configs/ast-grep/` 底下,指到別處那條命令不會被執行。
+ - 檔案清單照寫 `{LINT_FILES}`(空白分隔,ast-grep 一次收多支檔),不要換成 `{LINT_FILES_CSV}`。
+ - 只宣告 `sgconfig.yml`(接閘級)。同目錄的 `sgconfig-review.yml`、`sgconfig-unwired.yml` 是覆核級與停放級,誤報還沒量夠,不要接;白名單只看目錄,接錯了不會被擋。
+ - 接閘級目前只有 `cs-empty-catch`(型錄代號 SGC-1):接住所有例外(沒寫型別,或型別是 `Exception`、`System.Exception`)又沒有 `when` 篩選的空 catch,區塊只有註解也算空。改法是記錄後重拋,或只接處理得了的型別;補一行註解不算改。確定是誤報時照擋下訊息裡印的 `lumos lint-waive …` 放行。已知抓不到:區塊裡只有 `;`、巢狀空區塊、只有 `#if` 指示詞的區塊。
+-- 停放級(不接閘、回合結束與推送前都不會擋,誤報量夠才升)通用的有三條(另有 11 條資安規則,列在 `security.md`〈資安自寫規則〉;還有一條只對測試碼有意義的指標規則,列在〈指標當驗收證據〉的〈機檢〉):`cs-async-void`(型錄代號 SGC-2)、`cs-task-result`(型錄代號 SGC-3)、`cs-transactionscope-suppress-in-async`(型錄代號 SGC-5)。各條抓什麼、已知漏與誤報列在型錄 `checks-catalog.md` 的〈告警型錄〉;規則包每條規則都要在這份文件寫成「`規則 id`(型錄代號)」,自檢會比對。
++- 停放級(不接閘、回合結束與推送前都不會擋,誤報量夠才升)通用的有三條(另有 12 條資安規則,列在 `security.md`〈資安自寫規則〉;還有一條只對測試碼有意義的指標規則,列在〈指標當驗收證據〉的〈機檢〉):`cs-async-void`(型錄代號 SGC-2)、`cs-task-result`(型錄代號 SGC-3)、`cs-transactionscope-suppress-in-async`(型錄代號 SGC-5)。各條抓什麼、已知漏與誤報列在型錄 `checks-catalog.md` 的〈告警型錄〉;規則包每條規則都要在這份文件寫成「`規則 id`(型錄代號)」,自檢會比對。
+ - **先決條件**:專案要有 `.gitignore` 排除 `obj/`、`bin/`(`dotnet new gitignore` 產得出來)。沒有的話建置產物會被算進這回合的改動,下一條的 50 支上限被吃掉,整回合不檢查。建置資料夾只靠這份 `.gitignore` 擋:規則只略過產生碼的檔名(`.g.cs`、`.g.i.cs`、`.generated.cs`、`.designer.cs`/`.Designer.cs` 結尾,`TemporaryGeneratedFile_` 開頭,`.AssemblyInfo.cs`、`.AssemblyAttributes.cs` 結尾;大小寫要一樣),不看資料夾名——照資料夾名略過的話,專案放在叫 `bin` 或 `obj` 的目錄底下時整條規則會失效。但檔案超過大小上限(預設 60000 行或 5000000 位元組)時,會先被「檔太大沒被檢查」擋下,這一步在看檔名之前,產生碼的檔名也一樣;很大的產生碼檔(例如產生出來的 API 客戶端)第一次提交要照訊息逐檔放行一次。
+ - 這回合改的檔(不分語言,`.md`、`.json` 這類除外)超過 50 支就不檢查,留給推送前。
+ - 只改 `.csproj`、`Directory.Build.props`、`.editorconfig` 的回合不會檢查(沒有 `.cs` 可量)。
+ - 測試路徑(`tests/`、`test/` 等)預設不掃;但 `Shop.Tests/` 資料夾、`FooTests.cs` 這類 C# 慣用名不算測試路徑,會被掃。
+ - `lint.json` 要先提交才會在回合結束自動跑;宣告檔還沒提交或有改動的那一回合不檢查。寫成 `"cs": []` 時回合結束靜默不查(`lumos lint-check` 會報),要停用就把整個 `cs` 鍵刪掉。
+ - 先更新工具鏈再加宣告:工具鏈還沒有 C# 包時那條命令跑不起來,會被判環境不可用、自動放行。
+ 
+ ## 檢查閘接法
+ 
+ C# 的告警要整個專案一起編才跑得出來,所以它的宣告另寫一支檔 `.lumos/lint-project.json`(不是 `.lumos/lint.json`——那支檔的命令只收到改動的那幾支檔,`dotnet build` 在那裡不是不跑、就是只編到一個專案)。推送前的新增告警閘會把改動前、現在兩個版本各整棵取出來、各建置一次,只擋這次新增的告警。這支跟〈回合結束檢查〉那支 `.lumos/lint.json`(ast-grep 規則包,回合結束與推送前都跑)兩條並存、互不取代:`lint.json` 管單檔就量得出的寫法,`lint-project.json` 管要整專案建置才跑得出的分析器告警與編譯錯誤。
+@@ -176,21 +176,21 @@ C# 的告警要整個專案一起編才跑得出來,所以它的宣告另寫一
+ - **時間預算**:兩個版本各完整建置一次。預設總預算 300 秒;建置慢的專案把 `.lumos/config.json` 的 `lint_new.budget_sec` 調到單邊建置時間的三倍以上,不然會時擋時放。
+ - **改到的檔不在任何專案裡**(沒被編進去):閘會說「沒檢查到」並點名那支檔,不會說乾淨。
+ - **用 `#pragma warning disable` 關掉的告警不擋**,但「這次新關掉幾條」會印成提醒。
+ - **只改專案檔、`Directory.Build.props`、`.editorconfig` 或 Razor 頁面(`.cshtml`、`.razor`),沒改也沒刪任何 `.cs`**:這次推送不跑建置。
+ - **專案自己用了 `CustomAfterMicrosoftCommonTargets`**:轉接指令會蓋掉它,那些額外步驟在閘的建置裡不跑。
+ - `.lumos/lint.json` 的 `cs` 可以同時放〈回合結束檢查〉的 ast-grep 命令與原本的 `dotnet build` 命令(後者留給風險掃描用;回合結束只自動執行 ast-grep 那條,`dotnet build` 那條記成沒跑);它跟這支 `lint-project.json` 並存、互不取代。整專案宣告還沒有 `cs` 時 `lumos lint-check` 會印一則 N2 提醒。
+ - 驗接好沒:`lumos lint-check`(看格式),再開一個分支加一條沒用到的變數,跑 `lumos lint-new --diff main..HEAD` 應該擋下那一條。
+ 
+ ### 資安檢查
+ 
+-開分析器的安全規則、調告警級別或移除分析器(〈資安分析器配方〉),設套件弱點稽核(〈套件弱點稽核〉),看規則包那 11 條自寫規則抓什麼(〈資安自寫規則〉)之前,先讀 [`security.md`](security.md)。沒跑、沒跑完、正向對照沒中,一律算**沒檢查**。
++開分析器的安全規則、調告警級別或移除分析器(〈資安分析器配方〉),設套件弱點稽核(〈套件弱點稽核〉),看規則包那 12 條自寫規則抓什麼(〈資安自寫規則〉)之前,先讀 [`security.md`](security.md)。沒跑、沒跑完、正向對照沒中,一律算**沒檢查**。
+ 
+ 審查時,改到專案檔、`Directory.Build.props` 或 `.editorconfig` 的改動要多看一件事:有沒有加 `NoWarn`、關規則或拿掉分析器。閘不擋也不提醒,只有審查看得到;finding 不用條號,改引 `security.md`〈資安分析器配方〉。
+ 
+ ### 相依套件弱點掃描當資安證據
+ 
+ OSV-Scanner 掃鎖檔的報告先當**事實佐證**;要登記成資安證據閘的相依掃描證據也可以,但那份證據只代表「宣告的這幾則沒命中」,不代表沒有已知弱點。完整做法(怎麼掃、工具清單與證據怎麼填、登記之後要養什麼)在 [`security-scans.md`](security-scans.md) 的同名一節([[Projects/CSharp資安第三方掃描_計劃]] 範圍 2)。
+ 
+ - **什麼時候讀**:要掃相依套件、要把報告登記成證據、或登記之後到了重掃的日子。
+ - **硬規則**:沒有鎖檔算**沒檢查**;結束碼不是 0 或 1 算**沒掃**,報告不准登記;每次掃專案,同一趟把校準樣本也掃一次,沒報出來這一次不算數;工具要使用者核可,AI 不自己安裝。
+ 
+diff --git a/skills/csharp-idioms/checks-catalog.md b/skills/csharp-idioms/checks-catalog.md
+index a7d96ae6f..a3bf7b6c3 100644
+--- a/skills/csharp-idioms/checks-catalog.md
++++ b/skills/csharp-idioms/checks-catalog.md
+@@ -241,39 +241,41 @@ CS-1 到 CS-4 挑到時邊界互換排第一(`>` 換 `>=`、`<` 換 `<=`、`>=`
+ C# 告警規則包(`configs/ast-grep/csharp/`)每條規則的訊息開頭是這裡的代號(`[SGC-n]`),規則 id 是 `cs-` 開頭的檔名;代號前綴用 `SGC-`,不跟〈選擇點表〉的 `CS-` 列號、微軟編譯器與分析器的 `CS`、`CA` 代號混。代號只准往後加、不重用;SGC-4 是第 5 層計劃的指標規則(`cs-metriccollector-null-scope`,只對測試碼有意義、停放)。SGC-6 起是資安規則(`cs-auth-` 開頭,全部停放);其中 SGC-9、SGC-16、SGC-19 到 SGC-25 編過號但沒入包(SGC-16 由分析器 ASP0001 涵蓋、不入包;其餘延後或等第二批補樣本),這幾個代號保留、不拿去編別的規則。哪種資安錯法誰抓、哪些沒檢查,見本檔〈資安涵蓋〉節。級別:接閘 = `rules/`(消費專案的 `lint.json` 宣告這一級,回合結束與推送前會擋);停放 = `rules-unwired/`(不接閘,量夠誤報才升)。自檢:`configs/ast-grep/kotlin-android/check.py --alert-pack`(跑法見那支檔的 `alert_pack_main`),會比對每條代號在這張表有一列、每列欄位數跟表頭一樣、「規則 id」是規則檔裡那條規則(訊息開頭的代號就是這一列的代號)、「級別」等於規則所在目錄、出處欄不空;這一節不在也算問題。每條規則都帶同一份規則層 `ignores`,只略過產生碼的檔名(`.g.cs`、`.g.i.cs`、`.generated.cs`、`.designer.cs`/`.Designer.cs` 結尾,`TemporaryGeneratedFile_` 開頭,`.AssemblyInfo.cs`、`.AssemblyAttributes.cs` 結尾),不用資料夾名;建置資料夾 `obj/`、`bin/` 靠消費專案的 `.gitignore`(`SKILL.md`〈回合結束檢查〉的先決條件)。
+ 
+ | 代號 | 規則 id | 級別 | 抓什麼 | 已知漏與誤報 | 出處 |
+ |---|---|---|---|---|---|
+ | SGC-1 | `cs-empty-catch` | 接閘 | 接住所有例外(沒寫型別,或型別是 `Exception`、`System.Exception`)又沒有 `when` 篩選的空 catch,區塊只有空白或註解 | 漏:區塊只有 `;`、巢狀空區塊、只有 `#if` 指示詞的區塊 | CA1031 只抓一般例外型別 https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1031 ;取消例外用 `when` 篩選 https://docs.particular.net/nservicebus/cancellation-and-catching-exceptions |
+ | SGC-2 | `cs-async-void` | 停放 | 方法宣告形式的 `async void`(`override` 與事件簽章放行) | 漏:區域函式、lambda、匿名委派;誤報:自訂委派簽章的事件處理器;參數名叫 `sender` 的非事件方法被放過 | async void 的例外呼叫端接不到 https://learn.microsoft.com/en-us/archive/msdn-magazine/2013/march/async-await-best-practices-in-asynchronous-programming |
+ | SGC-3 | `cs-task-result` | 停放 | `.Result` 結尾的成員存取 | 漏:`GetAwaiter().GetResult()`、`.Wait()`、`?.Result`;誤報:`ActionResult<T>.Result` 這類同名屬性(分析器 VSTHRD002 才分得出) | https://microsoft.github.io/vs-threading/analyzers/VSTHRD002.html |
+ | SGC-4 | `cs-metriccollector-null-scope` | 停放 | 測試裡 `MetricCollector` 的範圍(第一個位置參數,或具名 `meterScope`)寫成 `null` 或 `null!`;`new MetricCollector<T>(…)` 與宣告型別是 `MetricCollector<T>` 的目標型別 `new(…)` 都認,型別可帶命名空間 | 漏:範圍是值為 `null` 的變數、`default`、`default(IMeterFactory)`、轉型的 `null`、註解擋在 `null` 前面、指派式的目標型別 `new`;誤報:宣告成 `MetricCollector` 的變數、初始值裡包著別的 `new(null, …)`;刻意聽靜態全域 Meter 的正當用法(官方允許,但那批測試不能平行)分不出;樣本外沒量過;只對測試碼有意義,回合結束檢查預設不掃測試路徑 | 範圍傳 null 只聽靜態 Meter、那批測試不能平行 https://learn.microsoft.com/en-us/dotnet/core/diagnostics/metrics-instrumentation ;測試用收集器加工廠 https://learn.microsoft.com/aspnet/core/metrics/overview ;[[Projects/CSharp_OpenTelemetry指標條款_計劃]] |
+ | SGC-5 | `cs-transactionscope-suppress-in-async` | 停放 | async 方法、async 區域函式、async lambda(含 `static async`)、async 匿名委派(`async delegate { … }`)裡明寫 `TransactionScopeAsyncFlowOption.Suppress` | 漏:沒寫選項(預設也是 Suppress);誤報:async 方法裡同步區域函式明寫 Suppress | https://learn.microsoft.com/en-us/dotnet/api/system.transactions.transactionscopeasyncflowoption ;2026-12-06 net9.0 跨 await 用 Suppress 50 次丟例外 16 次、Enabled 0 次 |
+ | SGC-6 | `cs-auth-read-token-no-validation` | 停放 | 呼叫 `ReadJwtToken`、`ReadJsonWebToken`、`ReadToken`(只解析、不驗簽章與有效期) | 漏:自己切字串解 Base64;誤報:權杖已被驗證中介軟體驗過、這裡只是再讀宣告;任何同名方法都會中(只比方法名,例分詞器的 `lexer.ReadToken()`) | API 頁原句「The token is NOT validated and no security decisions should be made about the contents」 https://learn.microsoft.com/en-us/dotnet/api/system.identitymodel.tokens.jwt.jwtsecuritytokenhandler.readjwttoken ;OWASP JSON Web Token Cheat Sheet https://cheatsheetseries.owasp.org/cheatsheets/JSON_Web_Token_Cheat_Sheet.html |
+-| SGC-7 | `cs-auth-config-flag-false` | 停放 | `RequireHttpsMetadata`、`UsePkce`、`HttpOnly` 設成 `false`(指定式與物件初始化式) | 漏:關簽章驗證的 `RequireSignedTokens`、`ValidateIssuerSigningKey` 不在樣式裡;`= !flag`、三元運算、設定檔裡的開關;誤報:開發環境分支裡刻意關 `RequireHttpsMetadata`;刻意給前端腳本讀的 Cookie 關 `HttpOnly`(例:防偽造權杖寫進 Cookie 給前端讀,`new CookieOptions { HttpOnly = false, Secure = true }`) | `RequireHttpsMetadata` API 頁「This should be disabled only in development environments」 https://learn.microsoft.com/en-us/dotnet/api/microsoft.aspnetcore.authentication.jwtbearer.jwtbeareroptions.requirehttpsmetadata ;`UsePkce` 預設 true https://learn.microsoft.com/en-us/dotnet/api/microsoft.aspnetcore.authentication.openidconnect.openidconnectoptions.usepkce ;`HttpOnly`:OWASP「browsers that support it keep the cookie out of JavaScript APIs such as `document.cookie`」 https://community.owasp.org/HttpOnly (分析器 CA5396 只管舊 ASP.NET 的 `System.Web.HttpCookie.HttpOnly`,這條抓的 ASP.NET Core 寫法不在它的範圍 https://learn.microsoft.com/en-us/dotnet/fundamentals/code-analysis/quality-rules/ca5396 ) |
++| SGC-7 | `cs-auth-config-flag-false` | 停放 | `RequireHttpsMetadata`、`UsePkce`、`HttpOnly` 設成 `false`(指定式與物件初始化式) | 漏:收下沒簽章權杖的 `RequireSignedTokens` 不在樣式裡(看 SGC-26);`= !flag`、三元運算、設定檔裡的開關;誤報:開發環境分支裡刻意關 `RequireHttpsMetadata`;刻意給前端腳本讀的 Cookie 關 `HttpOnly`(例:防偽造權杖寫進 Cookie 給前端讀,`new CookieOptions { HttpOnly = false, Secure = true }`) | `RequireHttpsMetadata` API 頁「This should be disabled only in development environments」 https://learn.microsoft.com/en-us/dotnet/api/microsoft.aspnetcore.authentication.jwtbearer.jwtbeareroptions.requirehttpsmetadata ;`UsePkce` 預設 true https://learn.microsoft.com/en-us/dotnet/api/microsoft.aspnetcore.authentication.openidconnect.openidconnectoptions.usepkce ;`HttpOnly`:OWASP「browsers that support it keep the cookie out of JavaScript APIs such as `document.cookie`」 https://community.owasp.org/HttpOnly (分析器 CA5396 只管舊 ASP.NET 的 `System.Web.HttpCookie.HttpOnly`,這條抓的 ASP.NET Core 寫法不在它的範圍 https://learn.microsoft.com/en-us/dotnet/fundamentals/code-analysis/quality-rules/ca5396 ) |
+ | SGC-8 | `cs-auth-cert-validation-disabled` | 停放 | `ServerCertificateCustomValidationCallback` 指定成一律回 `true` 的 lambda(等號後或參數列後換行也認);任何提到 `DangerousAcceptAnyServerCertificateValidator` 的地方 | 漏:回呼是具名方法、區塊 lambda 或匿名委派(`delegate { return true; }`)、回傳值不是字面 `true`(`=> (true)`、`=> !false`)、`ServicePointManager` 的全域回呼、`RemoteCertificateValidationCallback`、用 `+=` 累加回呼;誤報:測試專案裡給自簽憑證用的一律回 `true`(不分測試碼與產品碼)、`nameof(…DangerousAcceptAnyServerCertificateValidator)`、拿它做 `==` 或 `!=` 比較的守衛寫法 | CA5359「Do not disable certificate validation」(官方說明只寫 `ServicePointManager` 的全域回呼,這條抓的 `HttpClientHandler` 形狀它報不報沒實跑) https://learn.microsoft.com/en-us/dotnet/fundamentals/code-analysis/quality-rules/ca5359 ;Sonar S4830(2026-12-05 工作二十七實跑:SonarAnalyzer.CSharp 10.38 對物件初始化式裡 `ServerCertificateCustomValidationCallback = (_, _, _, _) => true` 會報;`DangerousAcceptAny…` 那種沒實跑) |
+ | SGC-10 | `cs-auth-cors-any-origin-with-credentials` | 停放 | 同一條鏈式呼叫裡 `AllowCredentials()` 配判斷函式一律回 `true` 的 `SetIsOriginAllowed`(運算式 lambda `_ => true`、`(origin) => true`,區塊 lambda `{ return true; }`,匿名委派);鏈尾直接接 `.Build()` 或 `SetIsOriginAllowedToAllowWildcardSubdomains()` 也認;不抓 `AllowAnyOrigin()` 或 `WithOrigins("*")` 配 `AllowCredentials()`(框架建政策時丟例外、應用程式起不來) | 漏:兩個呼叫拆成兩個語句、判斷函式是具名方法、回傳值不是字面 `true`(`=> (true)`、`=> !false`)、判斷函式放行太寬但不是一律回 `true`、直接 `new CorsPolicy` 設 `IsOriginAllowed` | 微軟 CORS 文件「Bypassing the built-in checks by using `SetIsOriginAllowed(_ => true)` together with `AllowCredentials` is also an insecure configuration」 https://learn.microsoft.com/en-us/aspnet/core/security/cors ;2026-12-08 net9.0 實跑:`AllowAnyOrigin` 配 `AllowCredentials` 啟動就丟 `InvalidOperationException`,`SetIsOriginAllowed(_ => true)` 配 `AllowCredentials` 啟動成功、對任意來源回帶憑證的標頭 |
+ | SGC-11 | `cs-auth-addauthorization-without-fallbackpolicy` | 停放 | 清單型(嚴重度 info):`AddAuthorization`、`AddAuthorizationBuilder` 呼叫本身沒提到 `FallbackPolicy` 的每一處 | 誤報:後備政策設在別處(`AddAuthorizationBuilder().SetFallbackPolicy(…)`、另一個語句的 `Configure<AuthorizationOptions>`);專案刻意不設後備政策也會列出來;漏(文字比對的限制,同 SGC-15):「沒提到 `FallbackPolicy`」比的是整個呼叫的文字,註解(`// TODO: set FallbackPolicy`)、字串(政策名 `"FallbackPolicyX"`)、識別字片段都算,有就不列 | 沒有授權中繼資料的端點不套預設政策,除非設後備政策 https://learn.microsoft.com/en-us/aspnet/core/security/authorization/simple ;沒有對應的分析器規則 |
+ | SGC-12 | `cs-auth-http-endpoint-literal` | 停放 | `Authority`、`MetadataAddress` 或名字以 `Endpoint` 結尾的屬性指定成 `http://` 開頭的字面字串 | 漏:網址從設定讀、字串內插、`Uri` 物件、逐字字串(`@"http://…"`)、大寫 `"HTTP://…"`、`??` 接寫死的後備值(`cfg["Authority"] ?? "http://idp"`);誤報:本機開發網址;內網主機名的 http 端點(容器或服務名,例 `ServiceEndpoint = "http://minio.internal:9000"`、`Endpoint = "http://otel-collector:4317"`,跟登入無關的物件儲存、遙測端點也中) | Sonar S5332「Clear-text protocols should not be used」;`RequireHttpsMetadata` API 頁(同 SGC-7) https://learn.microsoft.com/en-us/dotnet/api/microsoft.aspnetcore.authentication.jwtbearer.jwtbeareroptions.requirehttpsmetadata |
+ | SGC-13 | `cs-auth-tvp-literal-signing-key` | 停放 | `new SymmetricSecurityKey(…)` 的引數裡出現任何字面字串 | 漏:金鑰先存進變數或常數、逐字字串與原始字串、內插字串(`$"…"`)、位元組陣列字面值、型別寫全名(`new Microsoft.IdentityModel.Tokens.SymmetricSecurityKey(…)`)、目標型別推斷(`SymmetricSecurityKey k = new(…)`);誤報:字面字串是設定鍵名(`Configuration["Jwt:Key"]`)或環境變數名(`Environment.GetEnvironmentVariable("JWT_KEY")`) | Sonar S6781「JWT secret keys should not be disclosed」、S6418(兩條只核過代號與標題,沒實跑);分析器 CA5390「Do not hard-code encryption key」的官方說明只列 `AesCcm`、`AesGcm` 建構式與 `SymmetricAlgorithm` 的金鑰,沒有 `SymmetricSecurityKey`,不當成涵蓋 https://learn.microsoft.com/en-us/dotnet/fundamentals/code-analysis/quality-rules/ca5390 |
+ | SGC-14 | `cs-auth-signature-validator-returns-token` | 停放 | `SignatureValidator` 指定的委派裡直接 `new JwtSecurityToken(…)` 或 `new JsonWebToken(…)` | 漏:委派是具名方法、經工廠方法建權杖、型別寫全名(`new Microsoft.IdentityModel.JsonWebTokens.JsonWebToken(…)`)、目標型別推斷(`=> new(t)`);誤報:委派裡先自己驗過簽章才建權杖 | API 頁原句「If set, this delegate will be called to validate the signature of the token, instead of default processing」 https://learn.microsoft.com/en-us/dotnet/api/microsoft.identitymodel.tokens.tokenvalidationparameters.signaturevalidator ;沒有對應的分析器規則 |
+ | SGC-15 | `cs-auth-minimal-endpoint-without-authorization` | 停放 | 單獨成一個語句的 `MapGet`、`MapPost`、`MapPut`、`MapDelete`、`MapPatch`、`MapMethods`、`Map` 呼叫,文字裡沒有 `Authorize`、`AllowAnonymous`、`RequireAuthorization` | 漏:端點對應的結果存進變數或丟棄指定(`_ = app.MapGet(…)`);後面接了別的鏈式呼叫(`.WithName(…)`、`.WithTags(…)`、`.WithOpenApi()` 都算,真實專案常串,樣本外可能幾乎不中);路由字串或處理方法名含 `Authorize` 字樣(`"/connect/Authorize"`、`AuthorizeHelper.Handle`);處理函式本體用 `AuthorizeAsync` 時也不中;文字比對的限制(同 SGC-11):那三個字樣比的是整個呼叫的文字,註解、字串、識別字片段都算(本體回 `"Authorized"`、呼叫 `GetAuthorizedUsers()`、註解提到 `RequireAuthorization` 都讓整條不中);誤報(天生):授權掛在群組或後備政策;誤報(只比方法名):中介軟體分支 `app.Map("/admin", branch => …)`、物件對映 `_mapper.Map(src, dest)`;`UseEndpoints` 裡的 `endpoints.MapGet(…)` 也會中(它是端點);限制(掃描秒數):單一語句的呼叫鏈越長秒數隨鏈長平方成長(單句 1 萬層約 5 秒),升級前拿單句長鏈量 | 微軟最小 API 的驗證與授權 https://learn.microsoft.com/en-us/aspnet/core/fundamentals/minimal-apis/security ;沒有授權中繼資料的端點不套預設政策 https://learn.microsoft.com/en-us/aspnet/core/security/authorization/simple |
+ | SGC-17 | `cs-auth-useauthorization-without-prior-useauthentication` | 停放 | `UseAuthorization()` 那個語句前面(同一層往前找)沒有任何含 `UseAuthentication()` 的語句 | 誤報(天生):`WebApplication` 最小主機在有註冊驗證服務時自動補 `UseAuthentication`;`UseAuthentication` 寫在後面(順序反了)會中;誤報(只認字面的 `UseAuthentication()`):認證註冊包在專案自己的擴充方法裡(`app.UseSecurityPipeline(); app.UseAuthorization();`)、`UseAuthorization()` 本身寫在擴充方法本體裡;漏:鏈式寫法 `app.UseRouting().UseAuthorization()`、不比對變數(別的 app 變數呼叫過 `UseAuthentication()` 也算前面有)、最上層語句裡的條件式註冊(`if (…) { app.UseAuthentication(); }` 也算前面有、不報;同一種寫法放在一般方法裡是誤報,照樣報) | 微軟文件「UseAuthentication is added immediately after UseRouting, if user code didn't already call UseAuthentication and if IAuthenticationSchemeProvider can be detected in the service provider」 https://learn.microsoft.com/en-us/aspnet/core/fundamentals/minimal-apis/webapplication ;中介軟體順序 https://learn.microsoft.com/aspnet/core/fundamentals/middleware ;沒有對應的分析器規則 |
+ | SGC-18 | `cs-auth-open-redirect-nonliteral` | 停放 | `Redirect`、`RedirectPermanent` 的引數不是單一字面字串 | 漏:`RedirectToAction` 帶外部輸入、`new RedirectResult(u)`、`RedirectPreserveMethod(u)`、自己寫 `Location` 標頭;誤報:目的地先用 `Url.IsLocalUrl` 檢查過、或來自 `Url.Action`;逐字字串 `Redirect(@"/home")`、多引數 `Redirect("/home", true)`、具名引數 `Redirect(u: "x")`、固定站內路徑開頭的串接 `Redirect("/x?u=" + u)`;`HttpResponse.Redirect`(`context.Response.Redirect(u)`)也會中,那裡沒有 `LocalRedirect`,要自己比對站內路徑或允許清單 | CA3007「Review code for open redirect vulnerabilities」(資料流分析、預設不啟用) https://learn.microsoft.com/en-us/dotnet/fundamentals/code-analysis/quality-rules/ca3007 ;微軟「Prevent open redirect attacks in ASP.NET Core」 https://learn.microsoft.com/en-us/aspnet/core/security/preventing-open-redirects |
++| SGC-26 | `cs-auth-unsigned-token-accepted` | 停放 | 物件初始化式裡的 `RequireSignedTokens = false` | 漏:先建物件再改屬性(`p.RequireSignedTokens = false;`)、值是常數或從設定讀、加括號的 `(false)`;檔裡用 SAML 權杖型別又沒有 JWT 寫法時不報、同一個初始化式另給 `SignatureValidator` 時不報(那種看 SGC-14);誤報:驗證交給自己的中介軟體、只給開發環境用的設定、測試輔助碼、加密外層裡的內層權杖(2026-12-24 樣本外 64 處有 8 處,12.5%,超過一成所以停放;之後又改成報得更多:有解密金鑰也報、SAML 與 JWT 同檔也報,新形狀沒重抽) | API 頁:預設 true,要求權杖有簽章 https://learn.microsoft.com/en-us/dotnet/api/microsoft.identitymodel.tokens.tokenvalidationparameters.requiresignedtokens ;沒簽章的權杖會被收下是 2026-12-24 實跑 |
+ 
+ ## 資安涵蓋
+ 
+ 這一節回答「這種資安錯法誰抓」,不是代號型錄:自寫規則每條代號的正式那一列在上一節〈告警型錄〉(共用自檢比的是那一節),這裡只引同一個代號與規則 id([[Projects/CSharp資安靜態檢查_計劃]] 範圍 4)。「誰抓」欄寫分析器代號時,拿那種壞寫法實跑過會報的才寫「抓」;沒實跑過的一律寫「可能,沒實跑」(官方原文有寫判斷條件的,條件抄在實測狀態欄);官方原文寫明管的是別的型別或屬性的寫「不管」。一格裡有好幾個來源時用分號隔開,每個分析器代號所在的那一段都要有這三種字樣之一。第二批與延後的自寫規則還沒入包,寫成「還沒有檢查」、不寫代號。行為測試範本在同資料夾的 `test-templates.md`,這裡用「範本 T<n>」指過去;範本要專案自己貼進測試專案、接進自己的測試流程,工具不檢查它在不在、有沒有人跑。分析器那幾列要專案照 `security.md`〈資安分析器配方〉開了分析器、接了整專案命令才有;停放級規則不接閘,零命中也不代表沒有這種錯法(認不到的寫法列在〈告警型錄〉那一列的「已知漏與誤報」欄)。
+ 
+ | 錯法 | 誰抓 | 級別 | 出處 | 實測狀態 |
+ |---|---|---|---|---|
+ | 關權杖的有效期、發行者、對象驗證(`ValidateLifetime`、`ValidateIssuer`、`ValidateAudience`、`RequireExpirationTime` 設成 `false`) | 分析器 CA5404:抓(`ValidateLifetime` 實跑過;另三個屬性照官方原文,沒逐個實跑) | 專案開了分析器並接整專案命令才擋 | https://learn.microsoft.com/en-us/dotnet/fundamentals/code-analysis/quality-rules/ca5404 | 2026-12-05 實跑:`ValidateLifetime = false` 被報並擋下;另三個屬性沒逐個實跑 |
+-| 關簽章驗證(`RequireSignedTokens`、`ValidateIssuerSigningKey` 設成 `false`) | 沒人抓;分析器 CA5404:不管(官方原文只列上一列那四個屬性;實跑不報) | 沒有檢查 | https://learn.microsoft.com/en-us/dotnet/fundamentals/code-analysis/quality-rules/ca5404 | 2026-12-05 實跑:同一支檔四行只報 `ValidateLifetime` 那一行;自寫規則的樣式裡也沒有這兩個屬性(讀規則檔) |
++| 收下沒簽章的權杖(`RequireSignedTokens` 設成 `false`) | 自寫規則 SGC-26(`cs-auth-unsigned-token-accepted`);分析器 CA5404:不管(官方原文只列上一列那四個屬性;實跑不報) | 停放(不擋) | 見〈告警型錄〉SGC-26 | 2026-12-24 用權杖函式庫 8.3.1 實跑:沒簽章的權杖會被收下,另設解密金鑰也一樣;規則樣本實跑;2026-12-05 實跑分析器不報 |
++| 不驗簽章金鑰本身(`ValidateIssuerSigningKey` 設成 `false`) | 不用抓:它就是預設值,不等於關簽章驗證;分析器 CA5404:不管 | 不適用(不是錯法) | https://learn.microsoft.com/en-us/dotnet/api/microsoft.identitymodel.tokens.tokenvalidationparameters.validateissuersigningkey | 2026-12-24 用權杖函式庫 8.3.1 實跑:結果跟沒寫一樣,錯的金鑰與沒簽章的權杖都照擋 |
+ | 讀權杖不驗證(`ReadJwtToken`、`ReadJsonWebToken`、`ReadToken` 只解析、不驗簽章與有效期) | 自寫規則 SGC-6(`cs-auth-read-token-no-validation`);分析器 Sonar S5659:可能,沒實跑(只核過代號與標題) | 停放(不擋) | 見〈告警型錄〉SGC-6 | 2026-12-08 樣本實跑;樣本外沒有重量 |
+ | `RequireHttpsMetadata`、`UsePkce`、`HttpOnly` 設成 `false` | 自寫規則 SGC-7(`cs-auth-config-flag-false`);分析器 CA5404:不管(`RequireHttpsMetadata = false` 實跑不報);分析器 CA5396:不管(只管舊 ASP.NET 的 `System.Web.HttpCookie`,讀原文);分析器 Sonar S3330:可能,沒實跑(只核過代號與標題) | 停放(不擋) | 見〈告警型錄〉SGC-7 | 2026-12-08 樣本實跑;2026-12-05 實跑分析器對 `RequireHttpsMetadata = false` 不報 |
+ | 關伺服器憑證驗證(回呼一律回 `true`、`DangerousAcceptAnyServerCertificateValidator`) | 自寫規則 SGC-8(`cs-auth-cert-validation-disabled`);分析器 Sonar S4830:抓(只驗過物件初始化式裡一律回 `true` 的 `ServerCertificateCustomValidationCallback` 這一種形狀);分析器 CA5359:可能,沒實跑(原文只寫 `ServicePointManager` 的全域回呼,沒提 `HttpClientHandler`) | 規則:停放(不擋);分析器:專案開了並接整專案命令才擋 | 見〈告警型錄〉SGC-8 | 2026-12-05 實跑 SonarAnalyzer.CSharp 10.38 會報那一種形狀;2026-12-08 規則樣本實跑。裝了 Sonar 的專案這條自寫規則是多的 |
+ | `AllowAnyOrigin()` 或 `WithOrigins("*")` 配 `AllowCredentials()` | 不用抓:框架啟動時丟例外,上不了線 | 不適用(框架自己擋) | 微軟 CORS 文件 https://learn.microsoft.com/en-us/aspnet/core/security/cors | 2026-12-08 net9.0 實跑:兩種寫法建政策時都丟 `InvalidOperationException`,整個主機啟動就失敗 |
+ | 判斷一律回 `true` 的 `SetIsOriginAllowed` 配 `AllowCredentials()` | 自寫規則 SGC-10(`cs-auth-cors-any-origin-with-credentials`);分析器 Sonar S5122:可能,沒實跑(只核過代號與標題) | 停放(不擋) | 見〈告警型錄〉SGC-10 | 2026-12-08 net9.0 實跑:啟動成功,對任意來源回帶憑證的標頭;規則樣本實跑 |
+ | 註冊授權卻沒設後備政策(沒掛授權的端點預設公開) | 自寫規則 SGC-11(`cs-auth-addauthorization-without-fallbackpolicy`),清單型:每一處都列出來給人看,連正確寫法也會中 | 停放(不擋) | 見〈告警型錄〉SGC-11 | 2026-12-08 樣本實跑;沒有對應的分析器規則 |
+ | `Authority`、`MetadataAddress` 或端點寫成明文 `http://` 網址 | 自寫規則 SGC-12(`cs-auth-http-endpoint-literal`);分析器 Sonar S5332:可能,沒實跑(只核過代號與標題) | 停放(不擋) | 見〈告警型錄〉SGC-12 | 2026-12-08 樣本實跑 |
+ | 簽章金鑰用字面字串建立(`new SymmetricSecurityKey(…)`) | 自寫規則 SGC-13(`cs-auth-tvp-literal-signing-key`);分析器 CA5390:不管(官方原文只列 `AesCcm`、`AesGcm` 建構式與 `SymmetricAlgorithm` 的金鑰,讀原文);分析器 Sonar S6781、S6418:可能,沒實跑(只核過代號與標題) | 停放(不擋) | 見〈告警型錄〉SGC-13 | 2026-12-08 樣本實跑;字面字串是設定鍵名時會誤報 |
+ | `SignatureValidator` 直接回新建的權杖(跳過簽章驗證) | 自寫規則 SGC-14(`cs-auth-signature-validator-returns-token`) | 停放(不擋) | 見〈告警型錄〉SGC-14 | 2026-12-08 樣本實跑;沒有對應的分析器規則 |
+ | 端點沒掛授權(最小 API、控制器動作、漏在授權群組外的端點) | 行為測試 範本 T1(SEC01);自寫規則 SGC-15(`cs-auth-minimal-endpoint-without-authorization`),只認單獨成一個語句的最小 API 對應 | 範本:專案貼了並有人跑才擋;規則:停放(不擋) | https://learn.microsoft.com/en-us/aspnet/core/security/authorization/simple ;見〈告警型錄〉SGC-15 | 範本 2026-12-08 在 net9 小專案實跑(三種沒掛授權的寫法各自被點名、群組已掛授權的不被點名);規則樣本實跑 |
+@@ -298,21 +300,21 @@ C# 告警規則包(`configs/ast-grep/csharp/`)每條規則的訊息開頭是這
+ 
+ 下面這些目前沒有任何機檢會擋(讀碼、讀文件與實跑到的,不是窮舉):
+ 
+ - 權杖存放位置與存活時間是否合理。
+ - 重新整理權杖輪替。
+ - 授權政策內容是否正確(只查有沒有掛,不查掛得對不對)。
+ - 資源層級授權(甲能不能看乙的訂單):沒有機檢(CodeQL 那兩支啟發式查詢只能當線索);專案貼了範本 T2 並有人跑時才驗得到(見上表那一列)。
+ - 設定檔(appsettings、環境變數)裡的開關。
+ - 經反射或慣例註冊的端點以外的進入點(背景工作、訊息消費者、gRPC 沒測)。
+ - 套件已知弱點:工具鏈的閘不擋;專案自己開套件稽核或掃鎖檔才看得到(見上表那一列)。
+-- **關簽章驗證**:`RequireSignedTokens = false`、`ValidateIssuerSigningKey = false`。分析器不報(實跑),自寫規則沒涵蓋(讀規則檔)。
++- **關簽章驗證**:`RequireSignedTokens = false`。分析器不報(實跑);只有停放級的 `cs-auth-unsigned-token-accepted`,不擋。`ValidateIssuerSigningKey = false` 是預設值,不等於關簽章驗證。
+ - **`RequireHttpsMetadata = false`**:分析器不報(實跑);只有停放級的 `cs-auth-config-flag-false`,不擋。
+ - **用 `#pragma` 關掉的告警**:只提醒不擋(實跑)。
+ - **同一批改動關規則或拿掉分析器**:閘不擋、不提醒(實跑)。
+ - **資安證據閘分不出規則有沒有載入**,也不看分析器套件版本(實跑;見 lumos-project-notes 的 `commands/10-資安護欄.md`〈四〉節尾)。
+ - **匿名端點實際上回不回 200**:範本只看中繼資料,沒發請求。
+ - **Razor Pages、gRPC、SignalR 端點**:沒測。
+ - **行為測試範本沒貼進專案、或貼了沒有人跑**:工具不檢查範本在不在、有沒有接進專案的測試流程。
+ - **停放級自寫規則認不到的寫法**:每條規則的「已知漏」列在〈告警型錄〉那一列;停放級規則零命中不代表沒有這種錯法。
+ - **ASP.NET Core 的 Cookie 關 `HttpOnly`**:分析器 CA5396 只管舊 ASP.NET 的 `System.Web.HttpCookie`,這裡不管(讀官方原文);只有停放級的 `cs-auth-config-flag-false`,不擋。
+ - Cookie 關 `Secure`:分析器 CA5382、CA5383 可能會報,沒實跑(官方原文寫的判斷條件是 `CookieOptions.Secure` 是 false 或可能是 false 而傳進回應 Cookie 的 `Append`;預設不啟用);自寫規則還沒入包。
+diff --git a/skills/csharp-idioms/security.md b/skills/csharp-idioms/security.md
+index b0febf700..e719ea8a0 100644
+--- a/skills/csharp-idioms/security.md
++++ b/skills/csharp-idioms/security.md
+@@ -17,21 +17,21 @@
+ 
+ ## 資安檢查怎麼接
+ 
+ ### 資安分析器配方
+ 
+ 資安檢查裡真正會擋的是要建置的 Roslyn 分析器,走 `SKILL.md`〈檢查閘接法〉那支 `lint-project.json`(推送前只擋這次新增的告警)。接法與接的時候要知道的事([[Projects/CSharp資安靜態檢查_計劃]] 範圍 1):
+ 
+ - 開內建的安全規則:在 `Directory.Build.props` 或專案檔加 `<AnalysisModeSecurity>All</AnalysisModeSecurity>`(SDK 內建,不用加套件)。
+ - 建議另加 `SonarAnalyzer.CSharp`。`SecurityCodeScan` 不建議使用:最新版是 2022 年 9 月,之後四年沒有發版(2026-12-08 查)。已經裝了的不必急著移除;要移除就單獨一筆提交,審查時對照移除前後的告警數——拿掉分析器時閘不擋也沒有提醒(見下面「同一批改動」那一條)。
+ - 宣告照 `SKILL.md`〈檢查閘接法〉的範本:`.lumos/lint-project.json` 寫 `{"cs": ["{LUMOS} dotnet-sarif --project <專案檔> --out-dir {LINT_SARIF_DIR}"]}`。`ErrorLog` 不用自己寫,轉接指令會掛。
+-- **CA5404 管什麼、不管什麼**:它只管 `TokenValidationParameters` 的 `RequireExpirationTime`、`ValidateAudience`、`ValidateIssuer`、`ValidateLifetime` 四個屬性設成 `false`(`ValidateLifetime` 實跑過會報並擋下,另三個照官方說明)。`RequireSignedTokens`、`ValidateIssuerSigningKey`、`RequireHttpsMetadata` 設成 `false` 沒有任何分析器告警(實跑);還有哪些沒人抓,見型錄 `checks-catalog.md`〈資安涵蓋〉節的〈沒檢查的〉。
++- **CA5404 管什麼、不管什麼**:它只管 `TokenValidationParameters` 的 `RequireExpirationTime`、`ValidateAudience`、`ValidateIssuer`、`ValidateLifetime` 四個屬性設成 `false`(`ValidateLifetime` 實跑過會報並擋下,另三個照官方說明)。`RequireSignedTokens`、`ValidateIssuerSigningKey`、`RequireHttpsMetadata` 設成 `false` 沒有任何分析器告警(實跑;其中 `ValidateIssuerSigningKey` 的預設就是 `false`,不是錯法);還有哪些沒人抓,見型錄 `checks-catalog.md`〈資安涵蓋〉節的〈沒檢查的〉。
+ - **首次開分析器那一筆只改專案檔、單獨提交單獨推**:只改專案檔的推送整道不跑建置,存量告警不會被拿來比;開分析器的同一筆又改到舊的 `.cs` 時,舊檔原有的告警會被當成這次新增而擋下。被擋到就照訊息逐筆放行,或把改動拆成兩筆提交。
+ - **同一批改動加 `NoWarn` 或拿掉分析器,閘不擋、也沒有提醒**:新的壞寫法跟著被關掉的規則一起看不到,推送照過(實跑)。這是現況;關規則或拿掉分析器的改動要靠審查看專案檔的差異。
+ - **專案有 `TreatWarningsAsErrors` 時,把新開的規則設成警告級沒有用。** 警告級的告警照樣被當成錯誤,建置紅掉(實測:`.editorconfig` 把 CA5350 設成 `warning`,建置以 `error CA5350` 失敗、結束碼 1)。要先只提醒,把新開的那幾條逐條排除:`<WarningsNotAsErrors>$(WarningsNotAsErrors);CA5350</WarningsNotAsErrors>`(實測:加了之後回到警告、結束碼 0)。專案檔裡的寫法要帶上既有值,理由見 `security-scans.md`〈套件弱點稽核:正向對照、排查與選用寫法〉「單純賦值」那一條。
+ - **建置慢到逾時時,整道算沒檢查到**:閘要把改動前、現在兩版各建置一次,都算在總預算 `lint_new.budget_sec` 裡;開跑後逾時記成環境類、自動放行並記帳,不擋。開了分析器之後建置會變慢,要拿開了之後的單邊建置秒數,照 `SKILL.md`〈檢查閘接法〉的〈時間預算〉那一條重算要不要調高。放行紀錄裡看到「開跑後逾時」是沒檢查到,不是檢查過。
+ 
+ ### 套件弱點稽核
+ 
+ .NET SDK 內建一道套件弱點稽核(NuGetAudit):還原套件時對照公告資料庫,用到有已知弱點的版本就出警告(代號 NU1901 到 NU1904,分別是低、中、高、嚴重)。不用裝任何東西。但預設值有洞,要自己開([[Projects/CSharp資安第三方掃描_計劃]] 範圍 1)。
+ 
+ - **預設只看你直接引用的套件。** 目標框架是 net9.0 以下的專案,別的套件帶進來的間接相依有公告也不報(官方說明:目標 net10.0 以上才預設看全部)。在 `Directory.Build.props` 開全部模式:
+@@ -50,24 +50,25 @@
+ ```xml
+ <PropertyGroup>
+   <WarningsNotAsErrors>$(WarningsNotAsErrors);NU1901;NU1902;NU1903;NU1904</WarningsNotAsErrors>
+ </PropertyGroup>
+ ```
+ 
+ - **什麼時候讀參考檔**:要跑對照、或對照沒中;要讓有高風險公告時還原直接失敗(選用的「要擋」寫法);只用內部套件來源;要放行個別公告;要讀弱點清單指令的結果。
+ 
+ ### 資安自寫規則
+ 
+-規則包裡另有 11 條自寫的資安規則,全部在停放級:消費專案照 `SKILL.md`〈回合結束檢查〉只宣告 `sgconfig.yml` 時不會載到它們,回合結束與推送前都不擋。它們只看寫法的形狀、分不出對錯的情形多(授權掛在群組、最小主機自動補中介軟體、字面字串其實是設定鍵名),要量過樣本外誤報才會升級;真正會擋的資安檢查是要建置的 Roslyn 分析器(〈資安分析器配方〉的 `lint-project.json` 那條路)。
++規則包裡另有 12 條自寫的資安規則,全部在停放級:消費專案照 `SKILL.md`〈回合結束檢查〉只宣告 `sgconfig.yml` 時不會載到它們,回合結束與推送前都不擋。它們只看寫法的形狀、分不出對錯的情形多(授權掛在群組、最小主機自動補中介軟體、字面字串其實是設定鍵名),要量過樣本外誤報才會升級;真正會擋的資安檢查是要建置的 Roslyn 分析器(〈資安分析器配方〉的 `lint-project.json` 那條路)。
+ 
+-- 這 11 條:`cs-auth-read-token-no-validation`(型錄代號 SGC-6);`cs-auth-config-flag-false`(型錄代號 SGC-7);`cs-auth-cert-validation-disabled`(型錄代號 SGC-8);`cs-auth-cors-any-origin-with-credentials`(型錄代號 SGC-10);`cs-auth-addauthorization-without-fallbackpolicy`(型錄代號 SGC-11)——清單型,只列出來給人看;`cs-auth-http-endpoint-literal`(型錄代號 SGC-12);`cs-auth-tvp-literal-signing-key`(型錄代號 SGC-13);`cs-auth-signature-validator-returns-token`(型錄代號 SGC-14);`cs-auth-minimal-endpoint-without-authorization`(型錄代號 SGC-15);`cs-auth-useauthorization-without-prior-useauthentication`(型錄代號 SGC-17);`cs-auth-open-redirect-nonliteral`(型錄代號 SGC-18)。各條抓什麼、已知漏與誤報、出處列在型錄 `checks-catalog.md` 的〈告警型錄〉。
+-- 關簽章驗證(`RequireSignedTokens = false`、`ValidateIssuerSigningKey = false`)這 11 條都不抓,分析器 CA5404 也不管;目前沒有任何機檢。
++- 這 12 條:`cs-auth-read-token-no-validation`(型錄代號 SGC-6);`cs-auth-config-flag-false`(型錄代號 SGC-7);`cs-auth-cert-validation-disabled`(型錄代號 SGC-8);`cs-auth-cors-any-origin-with-credentials`(型錄代號 SGC-10);`cs-auth-addauthorization-without-fallbackpolicy`(型錄代號 SGC-11)——清單型,只列出來給人看;`cs-auth-http-endpoint-literal`(型錄代號 SGC-12);`cs-auth-tvp-literal-signing-key`(型錄代號 SGC-13);`cs-auth-signature-validator-returns-token`(型錄代號 SGC-14);`cs-auth-minimal-endpoint-without-authorization`(型錄代號 SGC-15);`cs-auth-useauthorization-without-prior-useauthentication`(型錄代號 SGC-17);`cs-auth-open-redirect-nonliteral`(型錄代號 SGC-18);`cs-auth-unsigned-token-accepted`(型錄代號 SGC-26)。各條抓什麼、已知漏與誤報、出處列在型錄 `checks-catalog.md` 的〈告警型錄〉。
++- 關簽章驗證(`RequireSignedTokens = false`)沒有會擋的機檢:分析器 CA5404 不管,自寫規則只有停放級的 `cs-auth-unsigned-token-accepted` 認得。這樣設會收下完全沒簽章的權杖,另設解密金鑰也擋不住;審查看到就要求拿掉那一行。
++- `ValidateIssuerSigningKey = false` 不等於關簽章驗證:它就是預設值,錯的金鑰與沒簽章的權杖照樣被擋(實跑)。
+ 
+ ## 個資與外洩
+ 
+ 每條外洩的路誰在顧,見 `SKILL.md`〈個資與外洩〉的對照表。這裡放寫法、好壞例與實測。
+ 
+ ### 回應不多給欄位
+ 
+ - **回應用專用的輸出型別,不直接把資料表實體回出去。** 實體直接序列化,它有什麼欄位就送什麼;日後實體加一個欄位(密碼雜湊、內部備註),所有回它的端點同一天開始外流,沒有任何一行端點程式被改到。
+ - **輸出型別用「列出要給的」,不用「標掉不給的」。** 在實體上逐個標 `[JsonIgnore]` 是預設全給、漏標就外流;輸出型別是預設不給、漏寫只是少一欄,會有人來問。
+ 
+diff --git a/skills/kotlin-idioms/checks-catalog.md b/skills/kotlin-idioms/checks-catalog.md
+index ffddbc0e7..28d729f15 100644
+--- a/skills/kotlin-idioms/checks-catalog.md
++++ b/skills/kotlin-idioms/checks-catalog.md
+@@ -512,37 +512,40 @@
+ | ARCH-65 | 必須完成的寫入綁在 viewModelScope | `viewModelScope.launch { repo.save() }`,使用者離開就被取消 | Repository 由建構子注入 externalScope(官方註解:CoroutineScope(SupervisorJob() + Dispatchers.Default)),寫入用 externalScope.async { dao.save(x) }.await();必須在程序被殺後仍完成的業務操作(business-oriented)改用 WorkManager(enqueueUniqueWork) | 寫入只完成一半 | 無 | D | 語意:要判斷這筆工作是否必須在離開畫面後完成 | 表態對程式、盲判席、當下推相關列 | 當下推相關列=批二;表態對程式=批三;盲判席=批三 | 未測 | DL#operations-outlive-screen〔併:研D五11〕〔查證 2026-11-05:https://developer.android.com/topic/architecture/data-layer〕 |
+ | ARCH-66 | 把 kotlin.Result 當公開 API 錯誤模型,失敗種類不明 | `suspend fun x(): Result<T>`,失敗一律回 Throwable | `sealed interface LoadResult { data class Ok(val v: T); data object NotFound; data class Network(val e: IOException) }` 有型別的網域錯誤 | 呼叫端只能用字串判斷錯誤種類 | 無 | D | 語意:要判斷呼叫端是否需要區分錯誤種類 | 表態對程式、盲判席 | 表態對程式=批三;盲判席=批三 | 未測 | DL#expose-errors〔併:研D六2〕〔查證 2026-11-05:https://github.com/Kotlin/KEEP/blob/master/proposals/stdlib/result.md〕 |
+ | ARCH-67 | 把 HttpException 或 IOException 直接丟到 UI 層 | ViewModel `import retrofit2.HttpException` 並 catch 判斷 | 資料層 catch 網路庫例外後改拋自訂例外(官方例:UserNotAuthenticatedException),ViewModel 對 suspend 呼叫用 try/catch、對 Flow 用 .catch 處理這些自訂例外,不 import retrofit2/okhttp3 | 層級耦合,換網路庫要改 UI | detekt:ForbiddenImport(要自己設 imports: [retrofit2.HttpException, okhttp3.*],再用 excludes/includes 限定 ViewModel 與畫面目錄;實跑報壞例,2026-11-09) | B | 形狀:ViewModel/UI 檔 import retrofit2 或 okhttp3 例外型別 | 告警帶寫法 | 告警帶寫法=批一 | 規則 kt-viewmodel-knows-retrofit:樣本實測中壞例、好例不報 | DL〔併:研D六8〕〔查證 2026-11-05:https://developer.android.com/topic/architecture/data-layer〕 |
+ | ARCH-68 | receiver 外露又沒設權限 | manifest `<receiver android:exported="true">` 或帶 intent-filter 沒寫 exported=false,也沒有 `android:permission` | 不需要給別的 App 用就 `android:exported="false"`;要外露就加 `android:permission` | 任何 App 都能送廣播觸發它 | 內建:ExportedReceiver | A | 形狀:由 Android Lint ExportedReceiver 判 | 告警帶寫法 | 告警帶寫法=批四(CI 範本:Android Lint) | 未測(lint 規則,CI 跑) | LINTREF 〔查證 2026-11-08:https://googlesamples.github.io/android-custom-lint-rules/checks/ExportedReceiver.md.html〕 |
+ | ARCH-69 | content provider 外露又沒設權限 | manifest `<provider>` 外露、沒有 `android:permission`、`readPermission`、`writePermission` | `android:exported="false"`;要給別的 App 用就加權限保護 | 任何 App 都能讀寫它提供的資料 | 內建:ExportedContentProvider | A | 形狀:由 Android Lint ExportedContentProvider 判 | 告警帶寫法 | 告警帶寫法=批四(CI 範本:Android Lint) | 未測(lint 規則,CI 跑) | LINTREF 〔查證 2026-11-08:https://googlesamples.github.io/android-custom-lint-rules/checks/ExportedContentProvider.md.html〕 |
+ | ARCH-70 | PendingIntent 沒寫可變性或可變又隱式 | `PendingIntent.getActivity(ctx, 0, intent, 0)`;`FLAG_MUTABLE` 配沒指定元件的 Intent | 加 `PendingIntent.FLAG_IMMUTABLE`(幾乎都該用它);非可變不可時把 Intent 改成明確指定元件 | Android 12 以上建立時丟例外;可變的隱式 PendingIntent 能被別的 App 改寫去向,Android 14 以上禁止 | 內建:UnspecifiedImmutableFlag、內建:MutableImplicitPendingIntent | A | 形狀:由 Android Lint UnspecifiedImmutableFlag、MutableImplicitPendingIntent 判 | 告警帶寫法 | 告警帶寫法=批四(CI 範本:Android Lint) | 未測(lint 規則,CI 跑) | LINTREF 〔查證 2026-11-08:https://googlesamples.github.io/android-custom-lint-rules/checks/UnspecifiedImmutableFlag.md.html https://googlesamples.github.io/android-custom-lint-rules/checks/MutableImplicitPendingIntent.md.html〕 |
+ | ARCH-71 | 轉發不可信的 Intent | 外露元件從收到的 Intent 取出另一個 Intent 直接 `startActivity(intent.getParcelableExtra(…))` | 轉發前先檢查與清理(只放行預期的元件與旗標),或把元件設成不外露 | 別的 App 借你的權限開啟你的私有元件 | 內建:UnsafeIntentLaunch | A | 形狀:由 Android Lint UnsafeIntentLaunch 判 | 告警帶寫法 | 告警帶寫法=批四(CI 範本:Android Lint) | 未測(lint 規則,CI 跑) | LINTREF 〔查證 2026-11-08:https://googlesamples.github.io/android-custom-lint-rules/checks/UnsafeIntentLaunch.md.html〕 |
+ | ARCH-72 | 隱式 Intent 沒 action 或指向自己的私有元件 | `Intent()` 沒設 action 也沒指定元件就送出;隱式 Intent 對到同一個 App 不外露的元件 | 要給特定 App 就 `setComponent`、`setClass` 或用帶 Class 的建構子;給自己的元件一律用明確 Intent | 訊息可能被惡意 App 攔截;新版 Android 上會當掉 | 內建:IntentWithNullActionLaunch、內建:UnsafeImplicitIntentLaunch | A | 形狀:由 Android Lint IntentWithNullActionLaunch、UnsafeImplicitIntentLaunch 判 | 告警帶寫法 | 告警帶寫法=批四(CI 範本:Android Lint) | 未測(lint 規則,CI 跑) | LINTREF 〔查證 2026-11-08:https://googlesamples.github.io/android-custom-lint-rules/checks/IntentWithNullActionLaunch.md.html https://googlesamples.github.io/android-custom-lint-rules/checks/UnsafeImplicitIntentLaunch.md.html〕 |
+ | ARCH-73 | FileProvider 分享範圍開太寬 | file_paths.xml 的 `<root-path>`、`path="."`、`path="/"`、寫死絕對路徑;`<grant-uri-permission android:path="/">` | 只分享特定、窄的子目錄(例 `<files-path name="images" path="images/" />`) | 不小心把私有檔或整台裝置的檔案分享出去 | 資安包:ExposedRootPath、資安包:DotPathAttribute、資安包:SlashPathAttribute、資安包:HardcodedAbsolutePath;內建:GrantAllUris | A | 形狀:由 Android Lint ExposedRootPath、DotPathAttribute、SlashPathAttribute、HardcodedAbsolutePath、GrantAllUris 判 | 告警帶寫法 | 告警帶寫法=批四(CI 範本:Android Lint) | 未測(lint 規則,CI 跑) | ASL;LINTREF 〔查證 2026-11-08:https://googlesamples.github.io/android-custom-lint-rules/checks/ExposedRootPath.md.html https://googlesamples.github.io/android-custom-lint-rules/checks/DotPathAttribute.md.html https://googlesamples.github.io/android-custom-lint-rules/checks/SlashPathAttribute.md.html https://googlesamples.github.io/android-custom-lint-rules/checks/HardcodedAbsolutePath.md.html https://googlesamples.github.io/android-custom-lint-rules/checks/GrantAllUris.md.html〕 |
+ | ARCH-74 | targetSdk 太低、工作會被劫持 | `targetSdkVersion` 低於 28 | targetSdk 升到 28 以上 | 惡意 App 用工作親和性(Strandhogg)偽裝成你的畫面騙取帳密 | 資安包:StrandhoggVulnerable | A | 形狀:由 Android Lint StrandhoggVulnerable 判 | 告警帶寫法 | 告警帶寫法=未接(登記的現成檢查擋不到這列壞寫法,見〈接電證據〉) | 未測(lint 規則,CI 跑) | ASL;LINTREF 〔查證 2026-11-08:https://googlesamples.github.io/android-custom-lint-rules/checks/StrandhoggVulnerable.md.html〕 |
+-| ARCH-75 | 敏感按鈕沒防點擊劫持 | 版面上的 `<Switch>`、按鈕等敏感元件沒設 `android:filterTouchesWhenObscured` | 敏感元件加 `android:filterTouchesWhenObscured="true"` | 別的 App 用覆蓋層騙使用者按下去 | 資安包:TapjackingVulnerable | A | 形狀:由 Android Lint TapjackingVulnerable 判 | 告警帶寫法 | 告警帶寫法=未接(登記的現成檢查擋不到這列壞寫法,見〈接電證據〉) | 未測(lint 規則,CI 跑) | ASL;LINTREF 〔查證 2026-11-08:https://googlesamples.github.io/android-custom-lint-rules/checks/TapjackingVulnerable.md.html〕 |
++| ARCH-75 | 敏感按鈕沒防點擊劫持 | 版面上的 `<Switch>`、按鈕等敏感元件沒設 `android:filterTouchesWhenObscured` | 敏感元件加 `android:filterTouchesWhenObscured="true"`;Compose 沒有這個屬性,在 `DisposableEffect` 裡設 `LocalView.current.filterTouchesWhenObscured = true`、離開時還原;Android 12(API 31)起可另加 `window.setHideOverlayWindows(true)`(要宣告 `HIDE_OVERLAY_WINDOWS` 權限) | 別的 App 用覆蓋層騙使用者按下去 | 資安包:TapjackingVulnerable | A | 形狀:由 Android Lint TapjackingVulnerable 判 | 告警帶寫法 | 告警帶寫法=未接(登記的現成檢查擋不到這列壞寫法,見〈接電證據〉) | 未測(lint 規則,CI 跑) | ASL;LINTREF 〔查證 2026-11-08:https://googlesamples.github.io/android-custom-lint-rules/checks/TapjackingVulnerable.md.html〕 〔查證 2026-12-24:https://developer.android.com/privacy-and-security/risks/tapjacking https://android-developers.googleblog.com/2025/12/enhancing-android-security-stop-malware.html〕 |
+ | ARCH-76 | App Links 沒驗證網域 | 處理 http/https、有 VIEW、BROWSABLE、DEFAULT 的 intent-filter 沒寫 `android:autoVerify="true"` | 加 `android:autoVerify="true"` 並在網域放 assetlinks.json | 別的 App 能搶走你網域的連結、攔截導向你 App 的資料 | 資安包:MissingAutoVerifyAttribute | A | 形狀:由 Android Lint MissingAutoVerifyAttribute 判 | 告警帶寫法 | 告警帶寫法=批四(CI 範本:Android Lint) | 未測(lint 規則,CI 跑) | ASL;LINTREF 〔查證 2026-11-08:https://googlesamples.github.io/android-custom-lint-rules/checks/MissingAutoVerifyAttribute.md.html〕 |
+ | ARCH-77 | 使用黏性廣播 | `sendStickyBroadcast(…)`;manifest 宣告 `android.permission.BROADCAST_STICKY` | 改用一般廣播,或資料庫等其他機制傳狀態 | 任何人都能讀、送、改黏性廣播(API 21 起已棄用) | 資安包:InsecureStickyBroadcastsMethod、資安包:InsecureStickyBroadcastsPermission | A | 形狀:由 Android Lint InsecureStickyBroadcastsMethod、InsecureStickyBroadcastsPermission 判 | 告警帶寫法 | 告警帶寫法=批四(CI 範本:Android Lint) | 未測(lint 規則,CI 跑) | ASL;LINTREF 〔查證 2026-11-08:https://googlesamples.github.io/android-custom-lint-rules/checks/InsecureStickyBroadcastsMethod.md.html https://googlesamples.github.io/android-custom-lint-rules/checks/InsecureStickyBroadcastsPermission.md.html〕 |
+ | ARCH-78 | 自訂權限保護等級太低 | `<permission android:protectionLevel="normal">` 或沒寫保護等級 | 自訂權限用 `signature` 以上的保護等級 | 任何 App 都能拿到這個權限,保護形同虛設 | 資安包:InsecurePermissionProtectionLevel | A | 形狀:由 Android Lint InsecurePermissionProtectionLevel 判 | 告警帶寫法 | 告警帶寫法=批四(CI 範本:Android Lint) | 未測(lint 規則,CI 跑) | ASL;LINTREF 〔查證 2026-11-08:https://googlesamples.github.io/android-custom-lint-rules/checks/InsecurePermissionProtectionLevel.md.html〕 |
+ | ARCH-79 | 藍牙可被發現的時間太長或設 0 | `putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 0)` 或大於 120 | 可被發現時間設在 120 秒以內、不設 0 | 裝置長時間(設 0 時 App 跑著就一直)可被發現,拉長被藍牙攻擊的時間窗 | 資安包:ExtendedBluetoothDiscoveryDuration、資安包:ZeroBluetoothDiscoveryDuration | A | 形狀:由 Android Lint ExtendedBluetoothDiscoveryDuration、ZeroBluetoothDiscoveryDuration 判 | 告警帶寫法 | 告警帶寫法=批四(CI 範本:Android Lint) | 未測(lint 規則,CI 跑) | ASL;LINTREF 〔查證 2026-11-08:https://googlesamples.github.io/android-custom-lint-rules/checks/ExtendedBluetoothDiscoveryDuration.md.html https://googlesamples.github.io/android-custom-lint-rules/checks/ZeroBluetoothDiscoveryDuration.md.html〕 |
+ | ARCH-80 | manifest 寫死 debuggable | `<application android:debuggable="true">`(或寫死任何值) | manifest 不寫 `android:debuggable`,讓建置工具依變體自動帶 | 正式版可能帶著除錯資訊上架 | 內建:HardcodedDebugMode | A | 形狀:由 Android Lint HardcodedDebugMode 判 | 告警帶寫法 | 告警帶寫法=批四(CI 範本:Android Lint) | 未測(lint 規則,CI 跑) | LINTREF 〔查證 2026-11-08:https://googlesamples.github.io/android-custom-lint-rules/checks/HardcodedDebugMode.md.html〕 |
+ | ARCH-81 | 呼叫超出 minSdk 的 API | minSdk 24 卻直接呼叫 API 26 才有的方法或常數 | 用 `if (Build.VERSION.SDK_INT >= …)` 包住或用 Compat 函式庫;內嵌常數要確認舊版行為 | 舊版裝置上丟例外當掉或行為錯 | 內建:NewApi、內建:InlinedApi | A | 形狀:由 Android Lint NewApi、InlinedApi 判 | 告警帶寫法 | 告警帶寫法=批四(CI 範本:Android Lint) | 未測(lint 規則,CI 跑) | LINTREF 〔查證 2026-11-08:https://googlesamples.github.io/android-custom-lint-rules/checks/NewApi.md.html https://googlesamples.github.io/android-custom-lint-rules/checks/InlinedApi.md.html〕 |
+ | ARCH-82 | 沒宣告或沒取得權限就呼叫要權限的 API | 呼叫定位、相機等 API 前沒檢查也沒處理 `SecurityException` | manifest 宣告權限,呼叫前 `checkSelfPermission`,沒有就先請求 | 執行時當掉;使用者拒絕權限時當掉 | 內建:MissingPermission | A | 形狀:由 Android Lint MissingPermission 判 | 告警帶寫法 | 告警帶寫法=批四(CI 範本:Android Lint) | 未測(lint 規則,CI 跑) | LINTREF 〔查證 2026-11-08:https://googlesamples.github.io/android-custom-lint-rules/checks/MissingPermission.md.html〕 |
+ | ARCH-83 | 發通知沒有通知權限 | targetSdk 33 以上發通知,沒有 `POST_NOTIFICATIONS` 權限 | 宣告並在執行時請求 `android.permission.POST_NOTIFICATIONS` | Android 13 以上通知發不出去 | 內建:NotificationPermission | A | 形狀:由 Android Lint NotificationPermission 判 | 告警帶寫法 | 告警帶寫法=批四(CI 範本:Android Lint) | 未測(lint 規則,CI 跑) | LINTREF 〔查證 2026-11-08:https://googlesamples.github.io/android-custom-lint-rules/checks/NotificationPermission.md.html〕 |
+ | ARCH-84 | manifest 註冊的類別建不出來或不存在 | 註冊的 Activity、Service 不是 public、沒有無參數建構子、是非靜態內部類別;註冊名稱打錯或類別已搬走 | 註冊類別保持 public 並有無參數建構子;改名或搬類別時同步改 manifest | 系統建不出元件,執行時當掉 | 內建:Instantiatable、內建:MissingClass | A | 形狀:由 Android Lint Instantiatable、MissingClass 判 | 告警帶寫法 | 告警帶寫法=批四(CI 範本:Android Lint) | 未測(lint 規則,CI 跑) | LINTREF 〔查證 2026-11-08:https://googlesamples.github.io/android-custom-lint-rules/checks/Instantiatable.md.html https://googlesamples.github.io/android-custom-lint-rules/checks/MissingClass.md.html〕 |
+ | ARCH-85 | 用反射存取非 SDK 介面 | `Class.forName("android.…").getDeclaredMethod("hidden…")` 存取被限制的隱藏 API | 改用公開 SDK API;沒有替代就向平台回報需求 | 執行時丟例外;換版本就壞 | 內建:SoonBlockedPrivateApi、內建:BlockedPrivateApi | A | 形狀:由 Android Lint SoonBlockedPrivateApi、BlockedPrivateApi 判 | 告警帶寫法 | 告警帶寫法=未接(登記的現成檢查擋不到這列壞寫法,見〈接電證據〉) | 未測(lint 規則,CI 跑) | LINTREF 〔查證 2026-11-08:https://googlesamples.github.io/android-custom-lint-rules/checks/SoonBlockedPrivateApi.md.html https://googlesamples.github.io/android-custom-lint-rules/checks/BlockedPrivateApi.md.html〕 |
+ | ARCH-86 | 參數超出範圍、常數或資源型別給錯 | 標了 `@IntRange` 的參數傳超出範圍的值;只收特定常數的參數傳別的整數;`resources.getColor(R.string.name)` | 照註記的範圍與常數集合傳值;資源 id 傳對型別 | 執行時例外或行為錯 | 內建:Range、內建:WrongConstant、內建:ResourceType | A | 形狀:由 Android Lint Range、WrongConstant、ResourceType 判 | 告警帶寫法 | 告警帶寫法=批四(CI 範本:Android Lint) | 未測(lint 規則,CI 跑) | LINTREF 〔查證 2026-11-08:https://googlesamples.github.io/android-custom-lint-rules/checks/Range.md.html https://googlesamples.github.io/android-custom-lint-rules/checks/WrongConstant.md.html https://googlesamples.github.io/android-custom-lint-rules/checks/ResourceType.md.html〕 |
+ | ARCH-87 | Parcelable 缺 CREATOR | 手寫 `class X : Parcelable` 沒有 `CREATOR` 欄位 | 用 `@Parcelize`,或補 `companion object CREATOR : Parcelable.Creator<X>` | 還原時當掉 | 內建:ParcelCreator | A | 形狀:由 Android Lint ParcelCreator 判 | 告警帶寫法 | 告警帶寫法=批四(CI 範本:Android Lint) | 未測(lint 規則,CI 跑) | LINTREF 〔查證 2026-11-08:https://googlesamples.github.io/android-custom-lint-rules/checks/ParcelCreator.md.html〕 |
+ | ARCH-88 | 通知經 receiver 或 service 轉開畫面 | 通知的 PendingIntent 指向 BroadcastReceiver 或 Service,再由它 `startActivity` | 通知直接用 Activity 的 PendingIntent 開畫面 | 某些情況延遲很大;targetSdk 31 以上被禁止、畫面開不出來 | 內建:NotificationTrampoline | A | 形狀:由 Android Lint NotificationTrampoline 判 | 告警帶寫法 | 告警帶寫法=未接(登記的現成檢查擋不到這列壞寫法,見〈接電證據〉) | 未測(lint 規則,CI 跑) | LINTREF 〔查證 2026-11-08:https://googlesamples.github.io/android-custom-lint-rules/checks/NotificationTrampoline.md.html〕 |
+ | ARCH-89 | 從非程式庫目錄動態載入程式碼 | `System.load("/data/data/<套件>/files/libx.so")`;`Runtime.getRuntime().load(path)` | 原生程式庫放進 APK 的 lib 目錄,用 `System.loadLibrary("x")` 載入 | 載入的檔案可能被竄改,等於執行別人的程式碼 | 內建:UnsafeDynamicallyLoadedCode | A | 形狀:由 Android Lint UnsafeDynamicallyLoadedCode 判 | 告警帶寫法 | 告警帶寫法=批四(CI 範本:Android Lint) | 未測(lint 規則,CI 跑) | LINTREF 〔查證 2026-11-08:https://googlesamples.github.io/android-custom-lint-rules/checks/UnsafeDynamicallyLoadedCode.md.html〕 |
+ | ARCH-90 | 用非字面值組外部指令 | `Runtime.getRuntime().exec("ping -c 1 " + host)`;`exec("ping $host")`;`ProcessBuilder("su", "-c", cmd)` | 指令固定;使用者資料當獨立參數傳(`ProcessBuilder("ping", "-c", "1", host)`)、不經 shell,先過白名單 | 外部輸入組進指令字串就是指令注入,能用 App 的權限(su 之後是 root)執行任意指令 | 無(自寫 ast-grep kt-command-exec-nonliteral) | B | 形狀:Runtime 的 exec 只帶一個參數,而且是串接(兩邊都是字面值的不算)、String.format 或帶插值的字串樣板;或 ProcessBuilder、exec 的參數裡有 "-c" 而緊接著的參數不是純字串字面值 | 告警帶寫法 | 告警帶寫法=未接(規則在 rules-unwired/:樣本外誤報超過一成或量不夠) | 規則 kt-command-exec-nonliteral:樣本實測中壞例、好例不報;真實語料:收窄前的寬形狀(任何非字面參數)樣本外 55 處抽判 40 處誤報 28,收窄成 Semgrep command-injection-formatted-runtime-call 的形狀後沒重量(事後分類:-c 型 10 處裡真問題 2、單一字串 21 處裡 0);2026-11-08 換一批語料重量(排除前三批出現過的 3796 個 repo,見 [[Projects/Android不接閘資安規則重量_計劃]]):樣本外 111 處抽判 40 處誤報 30、判不準 2(75%,判不準只留分母;變數都是 App 自己的常數 22、執行指令就是功能本身 5),仍不接閘 | 〔查證 2026-11-08:https://cwe.mitre.org/data/definitions/78.html https://github.com/semgrep/semgrep-rules/blob/develop/kotlin/lang/security/command-injection-formatted-runtime-call.yaml〕 |
+ | ARCH-91 | 生物辨識沒綁加密物件 | `biometricPrompt.authenticate(promptInfo)`,成功回呼裡直接放行錢包、密碼、金鑰、登入或 App 鎖 | 保護金鑰或敏感資料時用 `authenticate(promptInfo, BiometricPrompt.CryptoObject(cipher))`,金鑰放 Keystore 並要求使用者驗證,成功回呼裡用解鎖的 cipher 做事 | 驗證結果只是一個回呼,被 hook 就能繞過 | 無(自寫 ast-grep kt-biometric-no-crypto) | B | 形狀:只帶一個參數的 authenticate,接收者或參數名稱含 prompt、biometric、info 字樣,檔裡有 BiometricPrompt;要不要綁加密物件看保護的是什麼,形狀只認得出沒綁 | 告警帶寫法 | 告警帶寫法=未接(規則在 rules-unwired/:樣本外誤報超過一成或量不夠) | 規則 kt-biometric-no-crypto:樣本實測中壞例、好例不報;真實語料:樣本外 46 處抽判 40 處誤報 2(真問題多數是 App 鎖畫面;判真問題要看保護的是什麼,不升會擋);名稱不帶那些字樣的 `bp.authenticate(pi)` 會漏 | MASTG 〔查證 2026-11-08:https://mas.owasp.org/MASTG/tests/android/MASVS-AUTH/MASTG-TEST-0327/〕 |
++| ARCH-92 | 敏感畫面沒防截圖 | 顯示復原碼、完整卡號、密碼的畫面沒設防截圖;`window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)` 早於敏感內容消失 | 顯示期間設 `window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)`,離開畫面才清;Compose 對話框用 `DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)`;舊版系統上不完全可靠,不能當唯一防線 | 截圖、螢幕錄影、最近使用清單的縮圖帶走敏感內容 | 無 | D | 語意:要看畫面內容敏不敏感、使用者需不需要截圖 | 表態對程式、盲判席 | 表態對程式=批三;盲判席=批三 | 未測 | 〔查證 2026-12-24:https://developer.android.com/security/fraud-prevention/activities〕 |
++| ARCH-93 | 敏感操作沒擋無障礙服務代點 | 轉帳、付款、授權的確認按鈕沒標成無障礙敏感;`view.setAccessibilityDataSensitive(View.ACCESSIBILITY_DATA_SENSITIVE_NO)` 用在敏感元件 | Android 14(API 34)起:View 設 `setAccessibilityDataSensitive(View.ACCESSIBILITY_DATA_SENSITIVE_YES)`,Compose 用 `Modifier.semantics { isSensitiveData = true }`;設了 `filterTouchesWhenObscured` 的 View 預設會一起帶上;真正的輔助工具照樣讀得到 | 惡意 App 拿到無障礙權限後,替使用者讀畫面、按下付款 | 無 | D | 語意:要看那個操作敏不敏感 | 表態對程式、盲判席 | 表態對程式=批三;盲判席=批三 | 未測 | 〔查證 2026-12-24:https://developer.android.com/reference/android/view/View https://android-developers.googleblog.com/2025/12/enhancing-android-security-stop-malware.html〕 |
++| ARCH-94 | 裝置或 App 真偽在 App 裡自己判 | `if (tokenResponse.token().isNotEmpty()) openVault()`;`if (RootBeer(context).isRooted) finish()`;在 App 裡驗憑證鏈 | App 只負責拿 Play Integrity 權杖或金鑰憑證鏈、綁進請求雜湊或伺服器給的挑戰值,送伺服器驗;root 偵測只當風險訊號 | 被改過的 App 直接跳過判斷;權杖被拿去重放 | 無 | D | 語意:要看判斷在哪一端做 | 表態對程式、盲判席 | 表態對程式=批三;盲判席=批三 | 未測 | 〔查證 2026-12-24:https://developer.android.com/privacy-and-security/security-key-attestation https://developer.android.com/google/play/integrity/standard〕 |
+ 
+ ## DATA 儲存、背景工作、分頁與解析
+ 
+ | 編號 | 名稱 | 壞寫法形狀 | 標準寫法(這個情境該怎麼寫) | 後果 | 現成規則 | 級 | 情境怎麼認 | 接電方式 | 通電批次 | 實測狀態 | 來源 |
+ |---|---|---|---|---|---|---|---|---|---|---|---|
+ | DATA-1 | Room 開 allowMainThreadQueries | `Room.databaseBuilder(...).allowMainThreadQueries()` | 拿掉;DAO 改 `suspend fun` 或回傳 `Flow`,呼叫端在 `withContext(io)` 或 viewModelScope 裡呼叫 | 資料庫查詢跑在主執行緒,卡頓、ANR | ast-grep:kt-room-main-thread-queries;Room 執行期檢查(沒開這個設定時主執行緒查詢丟 IllegalStateException,非 lint) | B | 形狀:builder 鏈上出現 `.allowMainThreadQueries()` | 告警帶寫法 | 告警帶寫法=批一 | 規則 kt-room-main-thread-queries:樣本實測中壞例、好例不報 | EXTRAS;LINT〔併:X:kt-room-main-thread-queries、研D補〕 〔查證 2026-11-07:https://developer.android.com/training/data-storage/room/async-queries〕 |
+ | DATA-2 | Room DAO 函式是阻塞的 | `@Dao` 介面裡 `@Query("…") fun all(): List<User>`(非 suspend、不回傳 Flow/LiveData/PagingSource) | `@Query("…") suspend fun all(): List<User>` 或 `fun all(): Flow<List<User>>` | 呼叫端在主執行緒會擋住或丟例外 | ast-grep:kt-room-dao-blocking | B | 形狀:`@Dao` 類別內帶 `@Query/@Insert/@Update/@Delete/@Upsert/@RawQuery/@Transaction` 的函式沒有 suspend 也不回傳串流型別 | 告警帶寫法 | 告警帶寫法=批一 | 規則 kt-room-dao-blocking:樣本實測中壞例、好例不報 | EXTRAS〔併:X:kt-room-dao-blocking〕 〔查證 2026-11-07:https://developer.android.com/training/data-storage/room/async-queries〕 |
+ | DATA-3 | DataStore 不是單例 | 類別或函式裡 `PreferenceDataStoreFactory.create { … }`、`preferencesDataStore("x")` | 檔案頂層 `val Context.settings by preferencesDataStore("settings")`,或 DI 提供 `@Singleton` 的 DataStore | 同一個檔兩個實例,執行期丟 IllegalStateException | ast-grep:kt-datastore-not-singleton;DataStore 執行期檢查(非 lint) | B | 形狀:DataStore 工廠呼叫出現在 class body 或 function body,且不在 object 內 | 告警帶寫法 | 告警帶寫法=批一 | 規則 kt-datastore-not-singleton:樣本實測中壞例、好例不報 | EXTRAS;DS〔併:X:kt-datastore-not-singleton、研D補〕 〔查證 2026-11-07:https://developer.android.com/topic/libraries/architecture/datastore〕 |
+ | DATA-4 | SharedPreferences Editor 沒提交 | `prefs.edit().putString(k, v)` 寫完就結束 | 結尾 `.apply()`,或 KTX `prefs.edit { putString(k, v) }` | 資料沒寫進去 | Android Lint:CommitPrefEdits;ApplySharedPref;MutatingSharedPrefs | A | 形狀:`edit()` 鏈沒接 `apply()`/`commit()` | 告警帶寫法 | 告警帶寫法=批四(CI 範本:Android Lint) | 未測;Android Lint 實跑命中 ApplySharedPref(2026-11-05,AGP 8.13.2 實驗專案複本) | LINT;AR-REC〔併:研A80、研D二2〕 〔查證 2026-11-07:https://googlesamples.github.io/android-custom-lint-rules/checks/CommitPrefEdits.md.html https://developer.android.com/reference/android/content/SharedPreferences〕 |
+ | DATA-5 | 主執行緒 commit() 且沒用回傳值 | `prefs.edit().putX(…).commit()` 回傳值丟掉 | 改 `apply()`;真要同步結果才在背景執行緒 `commit()` 並檢查回傳 | 主執行緒寫磁碟,卡頓 | Android Lint:ApplySharedPref | A | 形狀:`.commit()` 當單獨敘述 | 告警帶寫法 | 告警帶寫法=批四(CI 範本:Android Lint) | 未測;Android Lint 實跑命中 ApplySharedPref(2026-11-05,AGP 8.13.2 實驗專案複本) | LINT〔併:研D二1〕 〔查證 2026-11-07:https://googlesamples.github.io/android-custom-lint-rules/checks/ApplySharedPref.md.html https://developer.android.com/reference/android/content/SharedPreferences〕 |
+@@ -796,20 +799,24 @@
+ | D-51 | Compose UI 測試的同步與節點查找(動畫、外部非同步、合併語意) | 自己控時鐘:`composeTestRule.mainClock.autoAdvance = false` 後 `composeTestRule.mainClock.advanceTimeBy(milliseconds)` 或 `advanceTimeUntil(timeoutMs) { condition }`;框架看不到的非同步工作 → `composeTestRule.registerIdlingResource(idlingResource)`(收尾 `unregisterIdlingResource`)或 `composeTestRule.waitUntil(timeoutMs) { condition }`;子節點被父節點合併 → `composeTestRule.onNodeWithText("World", useUnmergedTree = true).assertIsDisplayed()` | `autoAdvance = false` 時 `waitForIdle()` 只等 idling resource;不要用外部 `CountDownLatch` 等(測試時鐘不會前進);要斷言整張卡片的合併語意 → 用預設的合併樹 | mainClock、autoAdvance、advanceTimeBy、registerIdlingResource、waitUntil、useUnmergedTree、onNodeWithText | 主:`\bmainClock\.\|\bregisterIdlingResource\(\|\bwaitUntil\s*\(\|\buseUnmergedTree\s*=\s*true`;例外:(無) | TEST-29, TEST-30, TEST-32 | https://developer.android.com/develop/ui/compose/testing/synchronization ; https://developer.android.com/develop/ui/compose/testing/apis |
+ | D-52 | Compose 無障礙(觸控大小、語意合併、標題) | 可點元素至少 48dp:`Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)`;外觀必須小 → `Modifier.clickable { … }.minimumInteractiveComponentSize().size(24.dp)`(要放在 size 之前);同一資訊單位合併讀出:`Row(modifier = Modifier.semantics(mergeDescendants = true) {}) { … }`;段落標題:`Text(text = text, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })` | `Button`、`IconButton`、`ListItem` 已保證最小尺寸,`clickable`、`toggleable` 已會合併 → 不用重加;點擊交給外層 → `Row(Modifier.toggleable(…)) { Checkbox(checked, onCheckedChange = null) }`;要改寫子元件語意 → `clearAndSetSemantics`(節制使用),純裝飾 → `hideFromAccessibility()`;滑鼠或觸控板等精準輸入可小於 48dp | minimumInteractiveComponentSize、sizeIn、semantics、mergeDescendants、heading、clearAndSetSemantics、IconButton | 主:`\bsizeIn\(\|^(?:(?!\.size\().)*\bminimumInteractiveComponentSize\(\)\|\bmergeDescendants\s*=\s*true\|\bheading\(\)`;例外:(無) | UI-106, UI-108, UI-111 | https://developer.android.com/develop/ui/compose/accessibility/api-defaults ; https://developer.android.com/develop/ui/compose/accessibility/merging-clearing ; https://developer.android.com/develop/ui/compose/accessibility/semantics |
+ | D-53 | 測試會碰到網路或後端等外部服務 | 做成封閉(hermetic)測試,注入假實作(官方首選 fake):`object FakeUserRepository : UserRepository { fun getUsers() = listOf(UserAlice, UserBob) }`;較大的測試用 Hilt 抽換元件 | 刻意驗證與真實後端相容的端對端測試 → 另立一類,不混進單元或 UI 測試;要測網路層本身(MockWebServer)官方查無出處,見 notes 人裁 | Retrofit、baseUrl、MockWebServer、Fake、TestInstallIn、UninstallModules | 主:`\bFake\w*\|@TestInstallIn\b\|@UninstallModules\b`;例外:(無) | TEST-37 | https://developer.android.com/training/testing/fundamentals/test-doubles |
+ | D-54 | 要自動抓記憶體洩漏回歸 | instrumentation 測試接 LeakCanary:`androidTestImplementation 'com.squareup.leakcanary:leakcanary-android-instrumentation:2.14'`,測試類別加 `@get:Rule val rule = DetectLeaksAfterTestSuccess()`;或在測試中任意位置呼叫 `LeakAssertions.assertNoLeaks()` | 已用 RuleChain 串多條規則 → 改用 `RuleChain` 的 `detectLeaksAfterTestSuccessWrapping()`;App 端仍要有 `debugImplementation 'com.squareup.leakcanary:leakcanary-android:2.14'` | LeakCanary、DetectLeaksAfterTestSuccess、LeakAssertions、assertNoLeaks、RuleChain、androidTestImplementation | 主:`\bDetectLeaksAfterTestSuccess\(\)\|\bLeakAssertions\.assertNoLeaks\(\)`;例外:`\bdetectLeaksAfterTestSuccessWrapping\(` | TEST-35 | https://square.github.io/leakcanary/ui-tests/ |
+ | D-55 | 會在主執行緒跑的重運算(排序大清單、解析、解碼) | 做重活的類別自己切到注入的 dispatcher:`class NewsRepository(private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default) { suspend fun loadNews() = withContext(defaultDispatcher) { … } }`;Composable 裡的計算用 `remember(contacts, comparator) { contacts.sortedWith(comparator) }` 快取,更好是移到 ViewModel | 計算很輕(只組清單)→ 不切換,呼叫端也不用管 dispatcher;不要在類別裡寫死 `Dispatchers.Default`,要注入(測試才能換) | CoroutineDispatcher、sortedWith、onBindViewHolder | 主:`\bwithContext\(\s*[a-z][\w.]*\s*\)\|\bremember\s*\([^)]*\)\s*\{`;例外:(無) | PERF-6 | https://developer.android.com/kotlin/coroutines/coroutines-best-practices ; https://developer.android.com/develop/ui/compose/performance/bestpractices |
+ | D-56 | App 啟動時要初始化多個元件或 SDK | 用 App Startup:`class ExampleLoggerInitializer : Initializer<ExampleLogger> { override fun create(context: Context): ExampleLogger = ExampleLogger(WorkManager.getInstance(context)); override fun dependencies(): List<Class<out Initializer<*>>> = listOf(WorkManagerInitializer::class.java) }`,manifest 在 `androidx.startup.InitializationProvider` 下加 `<meta-data android:name="com.example.ExampleLoggerInitializer" android:value="androidx.startup" />` | 啟動時不需要的元件 → 在 meta-data 加 `tools:node="remove"` 關掉自動初始化,要用時才 `AppInitializer.getInstance(context).initializeComponent(ExampleLoggerInitializer::class.java)` | onCreate、ContentProvider、Initializer、AppInitializer、InitializationProvider | 主:`\bInitializer\s*<` `\boverride\s+fun\s+create\(`;例外:`\bAppInitializer\.getInstance\(` | PERF-7 | https://developer.android.com/topic/libraries/app-startup |
+ | D-57 | 要發通知 | 通知只說「有一則新訊息」、細節進 App 認證後才看;內容敏感又一定要放時設 `setVisibility(NotificationCompat.VISIBILITY_PRIVATE)` 加 `setPublicVersion(<遮掉內容的版本>)`,或 `VISIBILITY_SECRET` 整則藏起來(VISIBILITY_PRIVATE 是預設值,單寫它不算照做) | 通知內容不含敏感資料(例:下載完成、提醒事項)→ 照一般寫法,不必設可見度 | setContentText、setContentTitle、NotificationCompat.Builder | 主:(無);例外:(無) | DATA-100 | https://mas.owasp.org/MASTG/tests/android/MASVS-PLATFORM/MASTG-TEST-0315/ https://mas.owasp.org/MASWE/MASVS-PLATFORM/MASWE-0037/ |
+ | D-58 | 自訂文字或圖示顏色(深色、淺色主題都要看) | 文字與背景對比至少 4.5:1(大字 3:1):優先用主題配好的成對顏色,例 `color = MaterialTheme.colorScheme.onSurface` 配 `surface` 背景;自訂顏色要量過對比 | 純裝飾、不帶資訊的圖形或停用中的元件 → 不要求對比 | Color(、colorScheme、textColor、tint | 主:(無);例外:(無) | UI-110 | https://developer.android.com/guide/topics/ui/accessibility/apps https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html |
+ | D-59 | 本機資料會被離線修改、之後跟伺服器同步 | 寫入時記錄變更時間等版本中繼資料,同步時連同資料送到伺服器,由網路資料源照既定規則決定誰贏(例:「last write wins」丟棄比現況舊的寫入) | 本機資料唯讀、只從伺服器拉 → 不用衝突策略 | sync、lastModified、updatedAt、conflict、merge | 主:(無);例外:(無) | DATA-65 | https://developer.android.com/topic/architecture/data-layer/offline-first |
+ | D-60 | 迴圈裡對一份大清單反覆查「有沒有包含」 | 迴圈前先轉成集合:`val set = bigList.toHashSet()`,迴圈內 `set.contains(x)`(HashSet 的 contains 是常數時間,ArrayList 是線性時間) | 清單很小或只查一次 → 不用轉 | contains(、indexOf( | 主:(無);例外:(無) | PERF-26 | https://developer.android.com/reference/java/util/ArrayList https://developer.android.com/reference/java/util/HashSet |
++| D-61 | 用生物辨識放行金鑰、錢包、密碼或個資 | 綁加密物件:`biometricPrompt.authenticate(promptInfo, BiometricPrompt.CryptoObject(cipher))`,成功回呼裡用解鎖的 cipher 做事 | 只當便利解鎖、後面沒有要保護的金鑰或敏感資料 → 單參數 `biometricPrompt.authenticate(promptInfo)` | BiometricPrompt、CryptoObject、authenticate( | 主:`\bauthenticate\s*\(.*(?i:crypto)\|\bCryptoObject\s*\(`;例外:`\bauthenticate\s*\([^,]*\)` | ARCH-91 | https://developer.android.com/identity/sign-in/biometric-auth |
++| D-62 | 登入、付款、授權或顯示個資的畫面(別的 App 蓋上來騙點、用無障礙服務代點) | Compose:`DisposableEffect(Unit) { composeView.filterTouchesWhenObscured = true; onDispose { composeView.filterTouchesWhenObscured = false } }`(composeView 是 `LocalView.current`);View 設同一個屬性;API 31 起可另加 `window.setHideOverlayWindows(true)`(要宣告權限);API 34 起敏感元件標 `isSensitiveData = true` 或 `ACCESSIBILITY_DATA_SENSITIVE_YES` | 畫面沒有登入、付款、授權或個資 → 不用加 | filterTouchesWhenObscured、setHideOverlayWindows、isSensitiveData、setAccessibilityDataSensitive、PasswordVisualTransformation | 主:`\bfilterTouchesWhenObscured\s*=\s*true\|\bsetFilterTouchesWhenObscured\(\s*true\|\bsetHideOverlayWindows\(\s*true\|\bisSensitiveData\s*=\s*true\|\bACCESSIBILITY_DATA_SENSITIVE_YES\b`;例外:(無) | ARCH-75、ARCH-93 | https://developer.android.com/privacy-and-security/risks/tapjacking https://android-developers.googleblog.com/2025/12/enhancing-android-security-stop-malware.html |
++| D-63 | 畫面顯示密碼、完整卡號、復原碼這類不該進截圖與最近使用清單的內容 | `window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)`,離開畫面才清;Compose 對話框用 `SecureFlagPolicy.SecureOn` | 內容不敏感,或使用者本來就需要截圖(例如取餐號碼) → 不設,寫出為什麼 | FLAG_SECURE、SecureFlagPolicy、PasswordVisualTransformation | 主:`^(?!.*\bclearFlags\b).*\bFLAG_SECURE\b\|\bSecureFlagPolicy\.SecureOn\b`;例外:(無) | ARCH-92 | https://developer.android.com/security/fraud-prevention/activities |
++| D-64 | 要知道 App 或裝置是不是真的(Play Integrity、金鑰憑證鏈) | App 只拿權杖或憑證鏈送伺服器驗,並綁住這次請求:`.setRequestHash(requestHash)`、`.setNonce(serverNonce)`、`.setAttestationChallenge(serverChallenge)` | 只是記錄風險訊號、不拿來放行(例如 root 偵測) → 送伺服器當參考,不在 App 裡擋 | IntegrityManagerFactory、StandardIntegrityTokenRequest、IntegrityTokenRequest、setAttestationChallenge、RootBeer | 主:`\.(?:setRequestHash\|setNonce\|setAttestationChallenge)\(`;例外:(無) | ARCH-94 | https://developer.android.com/privacy-and-security/security-key-attestation https://developer.android.com/google/play/integrity/standard |
+ 
+ ## 待查證
+ 
+ 手寫(沒有程式產生,改主表時一起改):列「現成規則」欄含「待查」的規則代號,以及「來源」欄標(搜尋摘要)或(未開頁核對)的出處;主表那列已解決卻還列在這裡、主表還有卻沒列、或兩格寫不寫內容跟主表對不上,型錄自檢(`configs/ast-grep/kotlin-android/check.py` 的 pending_problems)都會報。這些之後要在實驗專案實測或開頁核對。
+ 
+ | 編號 | 待查的規則代號 | 待核對的來源 |
+ |---|---|---|
+ 
+ 
+ ## 接電證據
+@@ -1628,41 +1635,43 @@
+ | D-52 | UI-106 | `Modifier.size(24.dp).clickable { }` | 代碼審 | D-52 的觸發字比對不到這段片段;代碼審看是不是犯了 UI-106「觸控目標小於 48dp」 |
+ | D-52 | UI-108 | <無片段> | 代碼審 | 壞寫法欄只有文字描述;代碼審看是不是犯了 UI-108「相關元素沒合併語意」 |
+ | D-52 | UI-111 | `Text` | 代碼審 | D-52 的觸發字比對不到這段片段;代碼審看是不是犯了 UI-111「標題沒標 heading」 |
+ | D-53 | TEST-37 | <無片段> | 代碼審 | 壞寫法欄只有文字描述;代碼審看是不是犯了 TEST-37「測試打真實網路或後端」 |
+ | D-54 | TEST-35 | <無片段> | 代碼審 | 壞寫法欄只有文字描述;代碼審看是不是犯了 TEST-35「洩漏回歸沒有自動化檢查」 |
+ | D-55 | PERF-6 | `Regex(...)` | 代碼審 | D-55 的觸發字比對不到這段片段;代碼審看是不是犯了 PERF-6「主執行緒做重運算」 |
+ | D-57 | DATA-100 | `setVisibility(NotificationCompat.VISIBILITY_PUBLIC)` | 代碼審 | D-57 的觸發字比對不到這段片段;代碼審看是不是犯了 DATA-100「通知放敏感資料」 |
+ | D-58 | UI-110 | <無片段> | 代碼審 | 壞寫法欄只有文字描述;代碼審看是不是犯了 UI-110「對比不足」 |
+ | D-59 | DATA-65 | <無片段> | 代碼審 | 壞寫法欄只有文字描述;代碼審看是不是犯了 DATA-65「衝突解決沒策略」 |
+ | D-60 | PERF-26 | `bigList` | 代碼審 | D-60 的觸發字比對不到這段片段;代碼審看是不是犯了 PERF-26「大清單重複用 list.contains 查詢」 |
++| D-62 | ARCH-75 | `<Switch>` | 代碼審 | 這段是 XML 版面,情境題只看 Kotlin;代碼審看是不是犯了 ARCH-75「敏感按鈕沒防點擊劫持」 |
++| D-64 | ARCH-94 | `if (tokenResponse.token().isNotEmpty()) openVault()` | 代碼審 | D-64 的觸發字比對不到這段片段;代碼審看是不是犯了 ARCH-94「裝置或 App 真偽在 App 裡自己判」 |
+ 
+ ## 統計
+ 
+ 手寫(沒有程式產生):改主表或規則包時用程式重數各主題表格列數後手動更新(規則包數字數 `configs/ast-grep/kotlin-android/rules*/*.yml`);總列數、各主題、各級、級的組合、情境、出處不全與人裁、規則包各等級、不接閘、被會擋的規則守到的列數、逐列查證、待查證這幾個數由型錄自檢(同一支 check.py 的 stats_problems)核對;情境決策表那行還沒核對。
+ 
+-- 總列數:541(其中沿用既有編號 35 列;規則包實作時補的新列 0 列;2026-11-08 資安補齊新增 41 列:API-37~47、ARCH-68~88、DATA-79~87;同日資安補齊第二批新增 18 列:API-48~51、ARCH-89~91、DATA-88~98;同日第三批新增 3 列:UI-112、DATA-99、DATA-100;2026-12-02 新增 4 列:TEST-39~42;2026-12-20 新增 1 列:TEST-43;2026-12-21 新增 1 列:TEST-44)
+-- 各主題:API 51、FLOW 32、STATE 28、CO 44、UI 112、ARCH 91、DATA 100、TEST 44、PERF 39
+-- 各級(列的級含該字母就算一次,可複選所以加總大於總列數):A 242、B 234、C 68、D 59
+-- 各級(以第一個字母計,加總等於總列數):A 242、B 204、C 52、D 43
+-- 級的組合:A 207、A+B 28、A+B+C 2、A+C 3、A+C+D 1、A+D 1、B 185、B+C 9、B+C+D 1、B+D 9、C 48、C+D 4、D 43
+-- 情境:形狀類 434、語意類 107(其中標(人裁)的 4)
++- 總列數:544(其中沿用既有編號 35 列;規則包實作時補的新列 0 列;2026-11-08 資安補齊新增 41 列:API-37~47、ARCH-68~88、DATA-79~87;同日資安補齊第二批新增 18 列:API-48~51、ARCH-89~91、DATA-88~98;同日第三批新增 3 列:UI-112、DATA-99、DATA-100;2026-12-02 新增 4 列:TEST-39~42;2026-12-20 新增 1 列:TEST-43;2026-12-21 新增 1 列:TEST-44;2026-12-24 新增 3 列:ARCH-92~94)
++- 各主題:API 51、FLOW 32、STATE 28、CO 44、UI 112、ARCH 94、DATA 100、TEST 44、PERF 39
++- 各級(列的級含該字母就算一次,可複選所以加總大於總列數):A 242、B 234、C 68、D 62
++- 各級(以第一個字母計,加總等於總列數):A 242、B 204、C 52、D 46
++- 級的組合:A 207、A+B 28、A+B+C 2、A+C 3、A+C+D 1、A+D 1、B 185、B+C 9、B+C+D 1、B+D 9、C 48、C+D 4、D 46
++- 情境:形狀類 434、語意類 110(其中標(人裁)的 4)
+ - 待查證:0 列(規則代號待查 0 列、來源待核對 0 列;2026-11-08 刪掉主表已解決的 84 列,2026-11-09 逐列實跑或讀原始碼後再刪 45 列、同日出處重查後刪掉最後 5 列,見 [[Verification/2026-11-09_Android型錄待查證列逐列核對]] 與 [[Verification/2026-11-09_Android型錄出處不全列重查]])
+ - 接電證據:254 筆(擋得到 177、擋不到 77;2026-11-08 真跑,2026-11-09 在 nowinandroid 補 6 筆)
+ - 規則包條數:227(error 49、warning 118、語意覆核級 info 12、hint 48,其中 27 條在不接閘的 `rules-unwired/`;用程式讀 `configs/ast-grep/kotlin-android/rules*/*.yml` 數)
+ - 被會擋的規則守到的列數(通電批次欄含「告警帶寫法=批一」,而且現成規則欄或實測狀態欄提到至少一條 `rules/` 底下的規則 id):131
+ - 出處不全的列:15(其中 9 列另標停用,2026-11-09 兩輪查不到權威原文;另 8 列改寫成只寫原文支持的主張、拿掉出處不全);人裁的列:4
+-- 逐列查證(來源欄有〔查證 日期:網址〕):540 列;沒有的 1 列都是查不到權威原文、已標出處不全(2026-11-07 逐列查證,卷證見 [[Projects/Android寫法型錄逐列查證_計劃]];2026-11-08 使用者裁 API-14、TEST-31 標出處不全、DATA-12 照官方改寫並改成人裁列;同日再查,ARCH-3 等 6 列找到直接講到規則判定寫法的官方原文、拿掉出處不全;API-14、API-36、UI-103、TEST-31 查不到或跟官方相反,維持出處不全,五條規則移出規則包(其中 API-36 於 2026-11-09 依 CERT ERR51-J 拿掉出處不全,規則仍不在規則包),見 [[Projects/Android不接閘資安規則重量_計劃]])
+-- 情境決策表列數:60(證據樣式:主寫 `(無)` 的 19 列、例外寫 `(無)` 的 37 列、兩段都 `(無)` 的 15 列;2026-11-09 補 D-58 到 D-60、D-38 停用;2026-11-08 用 check.py 的 dt_table 重數,先前寫的 8、31、5 已過期)
++- 逐列查證(來源欄有〔查證 日期:網址〕):543 列;沒有的 1 列都是查不到權威原文、已標出處不全(2026-11-07 逐列查證,卷證見 [[Projects/Android寫法型錄逐列查證_計劃]];2026-11-08 使用者裁 API-14、TEST-31 標出處不全、DATA-12 照官方改寫並改成人裁列;同日再查,ARCH-3 等 6 列找到直接講到規則判定寫法的官方原文、拿掉出處不全;API-14、API-36、UI-103、TEST-31 查不到或跟官方相反,維持出處不全,五條規則移出規則包(其中 API-36 於 2026-11-09 依 CERT ERR51-J 拿掉出處不全,規則仍不在規則包),見 [[Projects/Android不接閘資安規則重量_計劃]])
++- 情境決策表列數:64(證據樣式:主寫 `(無)` 的 19 列、例外寫 `(無)` 的 40 列、兩段都 `(無)` 的 15 列;2026-12-24 補 D-61 到 D-64;2026-11-09 補 D-58 到 D-60、D-38 停用;2026-11-08 用 check.py 的 dt_table 重數,先前寫的 8、31、5 已過期)
+ - API 決策點:公開名稱 434(每列每個歸屬項各算一筆:D-n 62、撞名 4、決策不問主表列 18、決策不問代碼審 95、無決策 266;母體 kotlinx-coroutines-core 1.10.2,2026-11-12 用 check.py 的 _api_names 抽,含 jvm-only.txt 手列的 19 個)
+ - 選擇點表:71 列;乾節點規則:14 列(2026-11-14 第一版 31 列,2026-11-17 第二批加 6 列,2026-11-22 第三批加 18 列,2026-12-01 第五批加 16 列;用 check.py 的 choice_tables 重數)
+-- 叫不出的壞寫法:111 個(改由:規則 5、範本 0、代碼審 104、不是寫法 2;2026-11-12 用 check.py 的反查重數,補了 D-4、D-5、D-8、D-9 的觸發字之後)
++- 叫不出的壞寫法:113 個(改由:規則 5、範本 0、代碼審 106、不是寫法 2;2026-11-12 用 check.py 的反查重數,補了 D-4、D-5、D-8、D-9 的觸發字之後)
+ 
+ ## 選擇點表
+ 
+ 改動選擇點([[Projects/改動選擇點都要有需求守住_計劃]])的壞法來源:每列一個語法節點(ast-grep 規則,`configs/ast-grep/kotlin-choice/rules-choice/` 裡 id 等於列號的那條)對應一組一對一機械壞法,照 Google 差異式變異測試(論文〈Practical Mutation Testing at Scale〉https://arxiv.org/pdf/2102.11378 ,以下稱「論文」)表 1 的五個運算子,外加 Kotlin API 兄弟寫法(MutApi 形狀)、null-safety 運算子(NUL 類:`?:`、`?.`;第二批,[[Projects/選擇點表第二批常見誤用寫法_計劃]])、業務情境寫法(第三批,[[Projects/選擇點表第三批業務情境寫法_計劃]])與 Android 框架的業務選擇(第五批,[[Projects/選擇點表Android業務寫法_計劃]])。`lumos choice-points` 讀這張表與下一張〈乾節點規則〉,改到的每一行最多挑一個壞法(論文 4.1 Listing 2)。
+ 
+ 欄位:ast-grep 規則寫「`規則檔` 樣式或說明」,規則檔在 `rules-choice/` 底下、裡面要有 id 等於列號的規則;錨點只用「運算子」「運算元起始」「陳述起始」「方法名」「安全呼叫符」「引數」「整個呼叫」七種,決定這一列用哪個記號的所在行判「在改到的行上」(安全呼叫符是 `?.` 那兩個字元所在行;引數是規則命中的引數清單裡第一個改到的行,引數跨多行、只改中間某個 key 也算;整個呼叫是規則樣式命中整個呼叫、`$A` 是接收者,錨點是 `$A` 之後 `.` 或 `?.` 後面那個方法名所在行,換行寫法時就是方法名那一行);候選壞法是反引號包住的樣板(`$A`、`$B` 是規則的後設變數、`$X` 是命中的節點本身;API 列的樣板是換成的方法名、識別字或常數;安全呼叫符列的 `!!.` 是把 `?.` 換成 `.`、在它前面最後一個非空白字元之後接 `!!`;引數列的樣板直接蓋掉整個引數清單、(刪掉)刪掉整個引數清單;`$A!!` 的 `$A` 不是單一記號時先包括號),或「(刪掉)」「(拿掉呼叫)」(方法名錨點刪掉 `.方法名()`;整個呼叫錨點刪掉接收者之後到呼叫結尾,引數與尾隨 lambda 一起刪);型別前提只用「(無)」「運算元有 null 字面值」「運算元是字串」三種(論文 3.2.1:編不過的壞法事前擋);需補的 import 是兄弟寫法的完整名稱,檔頭逐一 import 了原寫法時自動補那一行(檔頭沒有 `import <兄弟寫法套件>.<原寫法>` 時當成兩者不同套件:原寫法看得出是 import 進來的——單獨 import 了別的套件的同名、或萬用 import,兄弟寫法套件的上層套件不算——而檔頭還不能用兄弟寫法就補;第五批起);對應決策表寫〈情境決策表〉的列號,沒有寫 —。跟決策表的分工:決策表每列是「要看情境判」的題目,這張每列是一對一機械壞法;重疊的成員用列號互指,壞法只有這張表一個來源。
+ 
+ 不收(單元測試分不出或常掛住):`first`/`last`、`take`/`takeLast`、`drop`/`dropLast`、`collectLatest`/`collect`、`Dispatchers.*`、`SharingStarted.*`、`flowOn`、`buffer`、`conflate`(論文附錄 A.1.4 時間類、A.3.2 被假實作換掉)。
+ 
+ 第二批(C-32 起,2026-11-17,[[Projects/選擇點表第二批常見誤用寫法_計劃]]):網上有公開來源點名「常被誤用、換成兄弟寫法照樣編得過、行為卻不同、單元測試分得出」的空值處理、範圍函式、Flow 合併與 Compose 副作用寫法。不收:`runCatching` 改寫與 Flow `catch` 換位置(多節點)、頂層 `combine(a, b)` 換 `zip`(`zip` 沒有頂層版本,換了必定編不過)、`launch`↔`async` 這類回傳型別不同的互換、`==`→`===`(論文附錄 A.1.23 只換對應的否定)。
