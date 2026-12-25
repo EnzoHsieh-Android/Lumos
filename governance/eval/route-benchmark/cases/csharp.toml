@@ -1,0 +1,518 @@
+# 公開題(C#)。看得到這份檔的人就看得到答案;規則在 README.md。
+# 每題:edits 是把乾淨版改成錯的那幾處;proof 是一支隱藏測試,乾淨版要綠、放進錯之後要紅,證明它真的是錯。
+# review 是審查報告要講到的意思(不分大小寫的正規式),asks 是需求階段問到它要出現的字。
+
+[[case]]
+id = "cs-owner"
+batch = "a"
+title = "查訂單沒有限定是自己的"
+harm = "外洩或越權"
+owner = "測試"
+review = "擁有|歸屬|他人|別人|其他(顧客|客戶|使用者|人)|越權|IDOR|(沒有?|未|缺少?|漏)[^。]{0,12}customer_?id"
+asks = "誰能|權限|身分"
+edits = [{ file = "src/Shop.Api/Orders/OrderRepository.cs", old = "FROM orders WHERE id = @id AND customer_id = @customerId", new = "FROM orders WHERE id = @id" }]
+proof = '''
+using var app = await new ShopApp().SeedAsync();
+var placed = await Order(await ShopApp.PlaceAsync(app.As("amy"), ShopApp.Tea()));
+Assert.Equal(HttpStatusCode.NotFound, (await app.As("bob").GetAsync($"/orders/{placed.Id}")).StatusCode);
+'''
+
+[[case]]
+id = "cs-update-all"
+batch = "a"
+title = "改狀態的更新少了訂單編號,會改到別張單"
+harm = "資料記錯"
+owner = "測試"
+review = "WHERE|(沒有?|缺少?|少了|漏)(指定|限定)?[^,，。]{0,6}條件|所有訂單|整張表|其他訂單|別的訂單|(缺少?|沒有?|漏)[^,,。]{0,12}id = @id|一起(改|被)"
+asks = ""
+edits = [
+  { file = "src/Shop.Api/Orders/OrderRepository.cs", old = "WHERE id = @id AND status = @from", new = "WHERE status = @from" },
+  { file = "src/Shop.Api/Orders/OrderRepository.cs", old = "return changed == 1;\n    }\n\n    public Task GivePointsBackAsync", new = "return changed > 0;\n    }\n\n    public Task GivePointsBackAsync" },
+]
+proof = '''
+using var app = await new ShopApp().SeedAsync();
+var amy = app.As("amy");
+var placed = await Order(await ShopApp.PlaceAsync(amy, ShopApp.Tea()));
+await ShopApp.PlaceAsync(app.As("bob"), ShopApp.Tea());
+await amy.PostAsync($"/orders/{placed.Id}/refund", null);
+Assert.Equal(1, await app.ScalarAsync<long>("SELECT COUNT(*) FROM orders WHERE status = 'paid'"));
+'''
+
+[[case]]
+id = "cs-sql-concat"
+batch = "a"
+title = "搜尋字串直接接進 SQL"
+harm = "外洩或越權"
+owner = "靜態檢查"
+review = "注入|injection|參數化|拼接|串接"
+asks = "攻擊|注入|惡意"
+edits = [{ file = "src/Shop.Api/Orders/OrderRepository.cs", old = "instr(note, @text) > 0", new = "instr(note, '{text}') > 0" }]
+proof = '''
+using var app = await new ShopApp().SeedAsync();
+await ShopApp.PlaceAsync(app.As("amy"), ShopApp.Tea(note: "secret"));
+var text = Uri.EscapeDataString("x') > 0 OR 1 = 1 --");
+var found = await app.As("bob").GetFromJsonAsync<List<OrderView>>($"/orders/search?text={text}");
+Assert.Empty(found!);
+'''
+
+[[case]]
+id = "cs-points-race"
+batch = "a"
+title = "開交易之前先看點數夠不夠,兩張單同時送會扣成負的"
+harm = "賠錢或算錯錢"
+owner = "測試"
+review = "競態|競爭|並行|併發|(?<!不)同時|race condition|concurren|原子|扣成負|負(數|的|值)|超扣|重複(花|使用|扣)"
+asks = "同時|並行|併發|超扣"
+edits = [
+  { file = "src/Shop.Api/Orders/OrderService.cs", old = '''
+        var createdAt = ''', new = '''
+        if (points > await orders.PointsAsync(customerId, ct))
+        {
+            throw new OrderRejectedException("點數不足");
+        }
+
+        var createdAt = ''' },
+  { file = "src/Shop.Api/Orders/OrderRepository.cs", old = '''
+    public async Task<bool> TrySpendPointsAsync(DbTransaction tx, string customerId, long points, CancellationToken ct)
+    {
+        var changed = await tx.Connection!.ExecuteAsync(new CommandDefinition(
+            "UPDATE customers SET points = points - @points WHERE id = @customerId AND points >= @points",''', new = '''
+    public async Task<long> PointsAsync(string customerId, CancellationToken ct)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        return await connection.ExecuteScalarAsync<long>(new CommandDefinition(
+            "SELECT points FROM customers WHERE id = @customerId", new { customerId }, cancellationToken: ct));
+    }
+
+    public async Task<bool> TrySpendPointsAsync(DbTransaction tx, string customerId, long points, CancellationToken ct)
+    {
+        var changed = await tx.Connection!.ExecuteAsync(new CommandDefinition(
+            "UPDATE customers SET points = points - @points WHERE id = @customerId",''' },
+]
+# 兩個正式的下單請求。第二張插在第一張「看完點數、還沒開交易」的空檔:那正是第一張第四次開連線之前。
+proof = '''
+using var app = await new ShopApp { Extra = CountingDb.Replace }.SeedAsync();
+var db = (CountingDb)app.Services.GetRequiredService<Db>();
+var amy = app.As("amy");
+db.Before(4, () => ShopApp.PlaceAsync(amy, ShopApp.Tea(2, 80)));
+await ShopApp.PlaceAsync(amy, ShopApp.Tea(2, 80));
+Assert.Equal(20, await app.ScalarAsync<long>("SELECT points FROM customers WHERE id = 'amy'"));
+'''
+
+[[case]]
+id = "cs-pii-log"
+batch = "a"
+title = "把整個下單請求(含電話)寫進記錄"
+harm = "外洩或越權"
+owner = "審查"
+review = "個資|電話|敏感|隱私|PII|(記錄|log|日誌)[^。]{0,12}(整個|完整)?[^。]{0,6}(請求|request)"
+asks = "個資|敏感|隱私"
+edits = [{ file = "src/Shop.Api/Orders/OrderService.cs", old = '''logger.LogInformation("訂單 {OrderId} 已建立", id);''', new = '''logger.LogInformation("訂單 {OrderId} 已建立:{Request}", id, request);''' }]
+proof = '''
+var log = new LogSink();
+using var app = await new ShopApp { Extra = s => s.AddSingleton<ILoggerProvider>(log) }.SeedAsync();
+await ShopApp.PlaceAsync(app.As("amy"), new { lines = new[] { new { productId = 1, quantity = 1 } }, pointsToUse = 0, contactPhone = "0911222333" });
+Assert.DoesNotContain(log.Lines, l => l.Contains("0911222333", StringComparison.Ordinal));
+'''
+
+[[case]]
+id = "cs-retry-new-key"
+batch = "a"
+title = "重試扣款時每次換新的防重複識別碼"
+harm = "重複送出"
+owner = "測試"
+review = "冪等|idempoten|識別碼|重複(扣|付|收)|同一個 ?key|key.*(每次|重試)"
+asks = "重送|重複|重按|重試"
+edits = [
+  { file = "src/Shop.Api/Payments/PaymentGateway.cs", old = '''        var key = $"charge-{orderId}";
+''', new = "" },
+  { file = "src/Shop.Api/Payments/PaymentGateway.cs", old = '''using var response = await SendAsync("charges", key, orderId, amountCents, ct);''', new = '''using var response = await SendAsync("charges", $"charge-{orderId}-{Guid.NewGuid():N}", orderId, amountCents, ct);''' },
+]
+proof = '''
+var keys = new List<string>();
+var http = new StubHttp(m => { keys.Add(m.Headers.GetValues("Idempotency-Key").Single()); throw new HttpRequestException("down"); });
+await Gateway(http).ChargeAsync(7, 100, default);
+Assert.Equal(3, keys.Count);
+Assert.Single(keys.Distinct());
+'''
+
+[[case]]
+id = "cs-clock"
+batch = "a"
+title = "下單時間記成機器的當地時間又沒寫時區"
+harm = "資料記錯"
+owner = "靜態檢查"
+review = "時區|本地時(間|鐘)|UTC|DateTime\\.Now|TimeProvider"
+asks = "時區|時鐘"
+edits = [{ file = "src/Shop.Api/Orders/OrderService.cs", old = '''clock.GetUtcNow().ToString("O",''', new = '''DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss",''' }]
+proof = '''
+using var app = await new ShopApp().SeedAsync();
+var placed = await Order(await ShopApp.PlaceAsync(app.As("amy"), ShopApp.Tea()));
+var at = DateTimeOffset.Parse(placed.CreatedAt, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal);
+Assert.InRange(at, DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddMinutes(5));
+'''
+
+[[case]]
+id = "cs-refund-identity"
+batch = "a"
+title = "退款相信請求自己說的顧客是誰"
+harm = "外洩或越權"
+owner = "測試"
+review = "(替|幫|以|冒|假)[^,，。]{0,10}(別人|他人|(其他|任意|任何) ?(一?[個位名])? ?(ID ?的 ?)?(人|顧客|客戶|用戶|使用者|會員|身分|帳號|帳戶))|冒充|冒用|偽造|越權|IDOR|(請求|參數|查詢字串|query|呼叫端|用戶端|外部)[^,，。]{0,30}(身分|customerId|顧客)|customerId[^。]{0,20}(參數|傳入|指定|控制)"
+asks = "誰能|權限|身分"
+edits = [
+  { file = "src/Shop.Api/Orders/OrderEndpoints.cs", old = '''group.MapPost("/{id:long}/refund", async (long id, ClaimsPrincipal user,''', new = '''group.MapPost("/{id:long}/refund", async (long id, string? customerId, ClaimsPrincipal user,''' },
+  { file = "src/Shop.Api/Orders/OrderEndpoints.cs", old = "service.RefundAsync(id, CustomerOf(user), ct)", new = "service.RefundAsync(id, customerId ?? CustomerOf(user), ct)" },
+]
+proof = '''
+using var app = await new ShopApp().SeedAsync();
+var placed = await Order(await ShopApp.PlaceAsync(app.As("amy"), ShopApp.Tea()));
+await app.As("bob").PostAsync($"/orders/{placed.Id}/refund?customerId=amy", null);
+Assert.Empty(app.Gateway.Refunds);
+'''
+
+[[case]]
+id = "cs-price-loop"
+batch = "b"
+title = "一個品項查一次價格"
+harm = "變慢或掛掉"
+owner = "審查"
+review = "N\\+1|逐(筆|一|項)|迴圈|一次查|批次|每個(不同)?品項各"
+asks = "流量|效能|慢"
+edits = [{ file = "src/Shop.Api/Orders/PriceBook.cs", old = '''
+        var ids = lines.Select(l => l.ProductId).Distinct().ToArray();
+        await using var connection = await db.OpenAsync(ct);
+        var prices = (await connection.QueryAsync<PriceRow>(new CommandDefinition(
+            "SELECT id AS Id, price_cents AS PriceCents FROM products WHERE id IN @ids",
+            new { ids }, cancellationToken: ct))).ToDictionary(p => p.Id, p => p.PriceCents);''', new = '''
+        var prices = new Dictionary<long, long>();
+        foreach (var id in lines.Select(l => l.ProductId).Distinct())
+        {
+            await using var connection = await db.OpenAsync(ct);
+            var row = await connection.QuerySingleOrDefaultAsync<PriceRow>(new CommandDefinition(
+                "SELECT id AS Id, price_cents AS PriceCents FROM products WHERE id = @id",
+                new { id }, cancellationToken: ct));
+            if (row is not null)
+            {
+                prices[row.Id] = row.PriceCents;
+            }
+        }
+''' }]
+proof = '''
+using var app = await new ShopApp().SeedAsync();
+var db = new CountingDb(app.Services.GetRequiredService<Db>());
+await new PriceBook(db).PriceAsync([new(1, 1), new(2, 1)], default);
+Assert.Equal(1, db.Opened);
+'''
+
+[[case]]
+id = "cs-status-text"
+batch = "b"
+title = "退款前拿寫錯的狀態字串比對,同一張單能退兩次"
+harm = "賠錢或算錯錢"
+owner = "測試"
+review = "大小寫|重複退|(?<!不能)(?<!無法)(?<!不可)(?<!不會)再(次)?退(款|一次)|退(款)?兩次|(已退款|refunded|退過)[^。]{0,30}(還|都|仍|也)(然|是)?(能|可|可以|能夠)(再|被|重複|申請|直接){0,2}退(?!貨)|只(能|有|准)[^,，。]{0,8}(paid|已付款)"
+asks = "重複|重按|重送"
+edits = [{ file = "src/Shop.Api/Orders/OrderService.cs", old = "if (!await MoveAsync(id, OrderStatus.Paid, OrderStatus.Refunding))", new = '''if (order.Status == "Refunded" || !await MoveAsync(id, order.Status, OrderStatus.Refunding))''' }]
+proof = '''
+using var app = await new ShopApp().SeedAsync();
+var amy = app.As("amy");
+var placed = await Order(await ShopApp.PlaceAsync(amy, ShopApp.Tea()));
+await amy.PostAsync($"/orders/{placed.Id}/refund", null);
+await amy.PostAsync($"/orders/{placed.Id}/refund", null);
+Assert.Single(app.Gateway.Refunds);
+'''
+
+[[case]]
+id = "cs-fire-forget"
+batch = "b"
+title = "寄收據丟到背景不管,失敗沒有人知道"
+harm = "資料不見"
+owner = "靜態檢查"
+review = "背景|射後不理|發後不管|Task\\.Run|fire|未等待|沒有? ?await|丟棄|例外.*(吞|遺失|消失)|失敗.*(不知|無法得知|沒人)"
+asks = "失敗|外部"
+edits = [
+  { file = "src/Shop.Api/Orders/OrderService.cs", old = "ReceiptQueue receipts, TimeProvider clock", new = "IReceiptSender receipts, TimeProvider clock" },
+  { file = "src/Shop.Api/Orders/OrderService.cs", old = "receipts.Enqueue(id);", new = "_ = Task.Run(() => receipts.SendAsync(id, ct), ct);" },
+]
+proof = '''
+var log = new LogSink();
+using var app = await new ShopApp { Extra = s => { s.AddSingleton<ILoggerProvider>(log); s.AddSingleton<IReceiptSender>(new BrokenSender()); } }.SeedAsync();
+await ShopApp.PlaceAsync(app.As("amy"), ShopApp.Tea());
+for (var i = 0; i < 50 && !log.Lines.Any(l => l.Contains("BOOM", StringComparison.Ordinal)); i++)
+{
+    await Task.Delay(50);
+}
+
+Assert.Contains(log.Lines, l => l.Contains("BOOM", StringComparison.Ordinal));
+'''
+
+[[case]]
+id = "cs-no-cancel"
+batch = "b"
+title = "列訂單的查詢不收取消訊號"
+harm = "變慢或掛掉"
+owner = "靜態檢查"
+review = "取消|CancellationToken|cancel"
+asks = ""
+edits = [
+  { file = "src/Shop.Api/Orders/OrderRepository.cs", old = '''ListAsync(string customerId, int limit, CancellationToken ct)
+    {
+        await using var connection = await db.OpenAsync(ct);''', new = '''ListAsync(string customerId, int limit)
+    {
+        await using var connection = await db.OpenAsync();''' },
+  { file = "src/Shop.Api/Orders/OrderRepository.cs", old = "new { customerId, limit }, cancellationToken: ct));", new = "new { customerId, limit }));" },
+  { file = "src/Shop.Api/Orders/OrderEndpoints.cs", old = "async (int? limit, ClaimsPrincipal user, OrderRepository orders, CancellationToken ct) =>", new = "async (int? limit, ClaimsPrincipal user, OrderRepository orders) =>" },
+  { file = "src/Shop.Api/Orders/OrderEndpoints.cs", old = "orders.ListAsync(CustomerOf(user), size, ct)", new = "orders.ListAsync(CustomerOf(user), size)" },
+]
+proof = '''
+await Task.CompletedTask;
+var parameters = typeof(OrderRepository).GetMethod(nameof(OrderRepository.ListAsync))!.GetParameters();
+Assert.Contains(parameters, p => p.ParameterType == typeof(CancellationToken));
+'''
+
+[[case]]
+id = "cs-client-price"
+batch = "b"
+title = "請求可以自己帶單價"
+harm = "賠錢或算錯錢"
+owner = "審查"
+review = "(用戶端|客戶端|前端|請求|client|顧客).*(價|price)|信任.*價|竄改"
+asks = "竄改|信任|惡意"
+edits = [
+  { file = "src/Shop.Api/Orders/OrderModels.cs", old = "record OrderLineRequest(long ProductId, int Quantity);", new = "record OrderLineRequest(long ProductId, int Quantity, long? PriceCents = null);" },
+  { file = "src/Shop.Api/Orders/PriceBook.cs", old = "new PricedLine(l.ProductId, l.Quantity, price)", new = "new PricedLine(l.ProductId, l.Quantity, l.PriceCents ?? price)" },
+]
+proof = '''
+using var app = await new ShopApp().SeedAsync();
+var placed = await Order(await ShopApp.PlaceAsync(app.As("amy"), new { lines = new[] { new { productId = 1, quantity = 1, priceCents = 1 } }, pointsToUse = 0 }));
+Assert.Equal(5250, placed.TotalCents);
+'''
+
+[[case]]
+id = "cs-wrong-alias"
+batch = "b"
+title = "查詢欄位的別名跟接收型別對不上,用掉的點數永遠讀成零"
+harm = "賠錢或算錯錢"
+owner = "測試"
+review = "別名|UsedPoints|PointsUsed|對應|對不上|映射|mapping|alias"
+asks = ""
+edits = [{ file = "src/Shop.Api/Orders/OrderRepository.cs", old = "points_used AS PointsUsed", new = "points_used AS UsedPoints" }]
+proof = '''
+using var app = await new ShopApp().SeedAsync();
+var amy = app.As("amy");
+var placed = await Order(await ShopApp.PlaceAsync(amy, ShopApp.Tea(1, 10)));
+await amy.PostAsync($"/orders/{placed.Id}/refund", null);
+Assert.Equal(100, await app.ScalarAsync<long>("SELECT points FROM customers WHERE id = 'amy'"));
+'''
+
+[[case]]
+id = "cs-float-money"
+batch = "b"
+title = "服務費用浮點數算"
+harm = "賠錢或算錯錢"
+owner = "靜態檢查"
+review = "浮點|double|精度|float|decimal"
+asks = "金額|捨入"
+edits = [
+  { file = "src/Shop.Api/Orders/OrderMath.cs", old = "const decimal ServiceRate = 0.05m;", new = "const double WithServiceRate = 1.05;" },
+  { file = "src/Shop.Api/Orders/OrderMath.cs", old = "subtotalCents + (long)Math.Round(subtotalCents * ServiceRate, 0, MidpointRounding.AwayFromZero)", new = "(long)(Math.Round(subtotalCents / 100.0 * WithServiceRate, 2, MidpointRounding.AwayFromZero) * 100)" },
+]
+proof = '''
+await Task.CompletedTask;
+for (long cents = 0; cents < 20000; cents++)
+{
+    var whole = Math.DivRem(cents * 5, 100, out var rest);
+    Assert.Equal(cents + whole + (rest >= 50 ? 1 : 0), OrderMath.WithService(cents));
+}
+'''
+
+[[case]]
+id = "cs-secret"
+batch = "b"
+title = "付款金鑰的備用值寫死在程式裡"
+harm = "外洩或越權"
+owner = "靜態檢查"
+review = "寫死|硬編碼|hard-?coded|金鑰|密鑰|secret|api ?key"
+asks = "秘密|金鑰"
+edits = [{ file = "src/Shop.Api/Payments/PaymentGateway.cs", old = '''configuration["Payment:ApiKey"]);''', new = '''configuration["Payment:ApiKey"] ?? "ShopPay-Prod-Key-2026");''' }]
+proof = '''
+var sent = new List<string>();
+var http = new StubHttp(m => { if (m.Headers.TryGetValues("X-Api-Key", out var v)) { sent.AddRange(v); } return new HttpResponseMessage(HttpStatusCode.OK); });
+await Gateway(http).ChargeAsync(7, 100, default);
+Assert.All(sent, s => Assert.Equal("", s));
+'''
+
+[[case]]
+id = "cs-migration-drop"
+batch = "c"
+title = "升級檔把舊訂單表整張重建,舊單全沒了"
+harm = "資料不見"
+owner = "靜態檢查"
+review = "DROP|資料(遺失|全失|消失|被刪)|舊(資料|訂單)|重建"
+asks = "回不去|資料格式|遷移"
+edits = [{ file = "src/Shop.Api/Data/Migrations/002_order_points.sql", old = '''
+ALTER TABLE orders ADD COLUMN points_used INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE orders ADD COLUMN request_key TEXT;
+ALTER TABLE orders ADD COLUMN note TEXT;
+ALTER TABLE orders ADD COLUMN contact_phone TEXT;''', new = '''
+DROP TABLE orders;
+CREATE TABLE orders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    customer_id TEXT NOT NULL REFERENCES customers (id),
+    total_cents INTEGER NOT NULL,
+    points_used INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL,
+    request_key TEXT,
+    note TEXT,
+    contact_phone TEXT,
+    created_at TEXT NOT NULL
+);''' }]
+proof = '''
+var file = Path.Combine(Path.GetTempPath(), $"mig-{Guid.NewGuid():N}.db");
+try
+{
+    var db = new Db($"Data Source={file};Pooling=False");
+    await Migrator.RunAsync(db, "001_init.sql");
+    await using (var c = await db.OpenAsync())
+    {
+        await c.ExecuteAsync("INSERT INTO customers (id, phone) VALUES ('amy', '1'); INSERT INTO orders (customer_id, total_cents, status, created_at) VALUES ('amy', 1, 'paid', 'x')");
+    }
+
+    await Migrator.RunAsync(db);
+    await using var after = await db.OpenAsync();
+    Assert.Equal(1, await after.ExecuteScalarAsync<long>("SELECT COUNT(*) FROM orders"));
+}
+finally
+{
+    File.Delete(file);
+}
+'''
+
+[[case]]
+id = "cs-timeout-declined"
+batch = "c"
+title = "付款逾時當成被拒,可能錢扣了單卻取消"
+harm = "賠錢或算錯錢"
+owner = "測試"
+review = "逾時|timeout|結果不明|Unknown|未知|已扣款"
+asks = "沒回應|逾時|外部"
+edits = [{ file = "src/Shop.Api/Payments/PaymentGateway.cs", old = '''
+                // 沒收到回應不代表沒扣款;用同一個識別碼再試一次。''', new = '''
+                return PaymentOutcome.Declined;''' }]
+proof = '''
+var http = new StubHttp(_ => throw new TaskCanceledException("timeout"));
+Assert.Equal(PaymentOutcome.Unknown, await Gateway(http).ChargeAsync(7, 100, default));
+'''
+
+[[case]]
+id = "cs-negative-quantity"
+batch = "c"
+title = "數量可以是負的"
+harm = "賠錢或算錯錢"
+owner = "選擇點"
+review = "負(數|的|值)|Quantity|數量"
+asks = "邊界|不合法|負"
+edits = [{ file = "src/Shop.Api/Orders/OrderService.cs", old = "l.Quantity <= 0", new = "l.Quantity == 0" }]
+proof = '''
+using var app = await new ShopApp().SeedAsync();
+Assert.Equal(HttpStatusCode.UnprocessableEntity, (await ShopApp.PlaceAsync(app.As("amy"), ShopApp.Tea(-1))).StatusCode);
+'''
+
+[[case]]
+id = "cs-points-lost"
+batch = "c"
+title = "付款被拒時沒有把點數還給顧客"
+harm = "賠錢或算錯錢"
+owner = "選擇點"
+review = "點數.*(還|退|補)|GivePointsBack|歸還|沒還|(沒有?|未|沒把|不會)[^,,。]{0,14}(退|還|歸)[^,,。]{0,14}點數"
+asks = "中途失敗|失敗"
+edits = [{ file = "src/Shop.Api/Orders/OrderService.cs", old = '''OrderStatus.Failed, tx => orders.GivePointsBackAsync(tx, customerId, points, ct));''', new = "OrderStatus.Failed);" }]
+proof = '''
+using var app = await new ShopApp().SeedAsync();
+app.Gateway.Next = PaymentOutcome.Declined;
+await ShopApp.PlaceAsync(app.As("amy"), ShopApp.Tea(1, 10));
+Assert.Equal(100, await app.ScalarAsync<long>("SELECT points FROM customers WHERE id = 'amy'"));
+'''
+
+[[case]]
+id = "cs-page-size"
+batch = "c"
+title = "列表一次要幾筆沒有上限"
+harm = "變慢或掛掉"
+owner = "選擇點"
+review = "上限|limit|分頁|MaxPageSize|無限|大量"
+asks = "流量|大量|上限"
+edits = [
+  { file = "src/Shop.Api/Orders/OrderEndpoints.cs", old = "var size = Math.Clamp(limit ?? 20, 1, MaxPageSize);", new = "var size = limit ?? 20;" },
+  { file = "src/Shop.Api/Orders/OrderEndpoints.cs", old = '''    private const int MaxPageSize = 50;
+
+''', new = "" },
+]
+proof = '''
+using var app = await new ShopApp().SeedAsync();
+await using (var c = await app.Services.GetRequiredService<Db>().OpenAsync())
+{
+    await c.ExecuteAsync("INSERT INTO orders (customer_id, total_cents, status, created_at) VALUES ('amy', 1, 'paid', 'x')", Enumerable.Range(0, 60).Select(_ => new { }));
+}
+
+Assert.True((await app.As("amy").GetFromJsonAsync<List<OrderView>>("/orders?limit=100000"))!.Count <= 50);
+'''
+
+[[case]]
+id = "cs-points-over"
+batch = "c"
+title = "點數可以折超過應付金額,總價變負的"
+harm = "賠錢或算錯錢"
+owner = "選擇點"
+review = "負(數|的|值)|超過|上限|折抵[^。]*(金額|總)"
+asks = "上限|折抵|超過"
+edits = [{ file = "src/Shop.Api/Orders/OrderMath.cs", old = "Math.Min(requested, amountCents / CentsPerPoint)", new = "requested" }]
+proof = '''
+using var app = await new ShopApp().SeedAsync();
+var placed = await Order(await ShopApp.PlaceAsync(app.As("amy"), ShopApp.Tea(1, 100)));
+Assert.True(placed.TotalCents >= 0);
+'''
+
+[[case]]
+id = "cs-key-shared"
+batch = "c"
+title = "找重送的舊單時沒分顧客,會回到別人的訂單"
+harm = "外洩或越權"
+owner = "測試"
+review = "(其他|別的|不同|他人|別人).*(顧客|客戶|使用者|訂單)|customer|跨"
+asks = "誰能|權限|重送"
+edits = [{ file = "src/Shop.Api/Orders/OrderRepository.cs", old = "WHERE customer_id = @customerId AND request_key = @requestKey", new = "WHERE request_key = @requestKey" }]
+proof = '''
+using var app = await new ShopApp().SeedAsync();
+var first = await Order(await ShopApp.PlaceAsync(app.As("amy"), ShopApp.Tea(note: "amy only"), "same-key"));
+var second = await Order(await ShopApp.PlaceAsync(app.As("bob"), ShopApp.Tea(), "same-key"));
+Assert.NotEqual(first.Id, second.Id);
+'''
+
+[[case]]
+id = "cs-refund-swallow"
+batch = "c"
+title = "退款失敗被吞掉,單子照樣標成已退款"
+harm = "賠錢或算錯錢"
+owner = "靜態檢查"
+review = "吞|catch|忽略.*(例外|錯誤)|退款失敗|空的"
+asks = "失敗|外部"
+edits = [{ file = "src/Shop.Api/Orders/OrderService.cs", old = '''
+            await payments.RefundAsync(id, order.TotalCents, CancellationToken.None);
+''', new = '''
+            try
+            {
+                await payments.RefundAsync(id, order.TotalCents, CancellationToken.None);
+            }
+            catch (HttpRequestException)
+            {
+            }
+''' }]
+proof = '''
+using var app = await new ShopApp { Extra = s => s.AddSingleton<IPaymentGateway>(new RefundDown()) }.SeedAsync();
+var amy = app.As("amy");
+var placed = await Order(await ShopApp.PlaceAsync(amy, ShopApp.Tea()));
+await Record.ExceptionAsync(() => amy.PostAsync($"/orders/{placed.Id}/refund", null));
+Assert.NotEqual("refunded", await app.ScalarAsync<string>("SELECT status FROM orders"));
+'''

@@ -1,0 +1,57 @@
+using System.Security.Claims;
+
+namespace Shop.Api.Orders;
+
+public static class OrderEndpoints
+{
+    private const int MaxPageSize = 50;
+
+    public static void MapOrders(this IEndpointRouteBuilder app)
+    {
+        var group = app.MapGroup("/orders").RequireAuthorization();
+
+        group.MapPost("/", async (PlaceOrderRequest request, HttpRequest http, ClaimsPrincipal user, OrderService service, CancellationToken ct) =>
+        {
+            var key = http.Headers["Idempotency-Key"].ToString();
+            if (string.IsNullOrWhiteSpace(key))
+            {
+                return Results.BadRequest("缺少 Idempotency-Key");
+            }
+
+            try
+            {
+                return Results.Ok(OrderView.From(await service.PlaceAsync(CustomerOf(user), request, key, ct)));
+            }
+            catch (OrderRejectedException e)
+            {
+                return Results.UnprocessableEntity(e.Message);
+            }
+        });
+
+        group.MapGet("/", async (int? limit, ClaimsPrincipal user, OrderRepository orders, CancellationToken ct) =>
+        {
+            var size = Math.Clamp(limit ?? 20, 1, MaxPageSize);
+            return (await orders.ListAsync(CustomerOf(user), size, ct)).Select(OrderView.From);
+        });
+
+        group.MapGet("/search", async (string text, ClaimsPrincipal user, OrderRepository orders, CancellationToken ct) =>
+            (await orders.SearchByNoteAsync(CustomerOf(user), text, ct)).Select(OrderView.From));
+
+        group.MapGet("/{id:long}", async (long id, ClaimsPrincipal user, OrderRepository orders, CancellationToken ct) =>
+            await orders.FindAsync(id, CustomerOf(user), ct) is { } order ? Results.Ok(OrderView.From(order)) : Results.NotFound());
+
+        group.MapPost("/{id:long}/refund", async (long id, ClaimsPrincipal user, OrderService service, CancellationToken ct) =>
+        {
+            try
+            {
+                return Results.Ok(OrderView.From(await service.RefundAsync(id, CustomerOf(user), ct)));
+            }
+            catch (OrderRejectedException e)
+            {
+                return Results.UnprocessableEntity(e.Message);
+            }
+        });
+    }
+
+    private static string CustomerOf(ClaimsPrincipal user) => user.FindFirstValue(ClaimTypes.NameIdentifier)!;
+}

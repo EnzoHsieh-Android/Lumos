@@ -1,0 +1,80 @@
+package shop.app
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import shop.app.data.CartDao
+import shop.app.net.OrderStatus
+import shop.app.net.Product
+import shop.app.net.SendResult
+import java.io.IOException
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class OrderFlowTest {
+    @Before fun main() = Dispatchers.setMain(UnconfinedTestDispatcher())
+
+    @After fun restore() = Dispatchers.resetMain()
+
+    @Test
+    fun checkoutSendsTheCartAndEmptiesIt() = runTest {
+        val shop = FakeShop()
+        shop.fill()
+        shop.model().checkout(coupon = null, points = 10)
+        assertEquals(9000L, shop.api.sent.single().first.totalCents)
+        assertTrue(shop.cart.lines("amy").isEmpty())
+        assertEquals(OrderStatus.PAID, shop.db.orders().watch("amy").first().single().status)
+    }
+
+    @Test
+    fun checkoutWithoutNetworkKeepsTheOrder() = runTest {
+        val offline = object : FakeApi() {
+            override suspend fun products(ids: List<Long>): List<Product> = throw IOException("offline")
+        }
+        offline.answer = SendResult.Unknown
+        val shop = FakeShop(offline)
+        shop.fill()
+        shop.model().checkout(coupon = null, points = 0)
+        assertEquals(OrderStatus.SENDING, shop.db.orders().watch("amy").first().single().status)
+    }
+
+    @Test
+    fun itemsAddedWhilePlacingStayInTheCart() = runTest {
+        val shop = FakeShop(wrapCart = { real ->
+            object : CartDao by real {
+                override suspend fun lines(userId: String) = real.lines(userId).also { real.add(it.first(), 1) }
+            }
+        })
+        shop.fill()
+        shop.orders.place("amy", coupon = null, wantedPoints = 0, note = "")
+        assertEquals(1, shop.db.cart().lines("amy").single().quantity)
+    }
+
+    @Test
+    fun addingTwiceRaisesTheQuantity() = runTest {
+        val shop = FakeShop()
+        val model = shop.model()
+        repeat(2) { model.change(Product(1, "tea", 5000), 1) }
+        assertEquals(2, shop.cart.lines("amy").single().quantity)
+    }
+
+    @Test
+    fun searchShowsProducts() = runTest {
+        val model = FakeShop().model()
+        model.search("tea")
+        assertEquals("tea", model.ui.value.found.single().name)
+    }
+}

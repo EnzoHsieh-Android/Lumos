@@ -1,0 +1,65 @@
+package shop.app.data
+
+import androidx.room.Dao
+import androidx.room.Entity
+import androidx.room.Index
+import androidx.room.Insert
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import androidx.room.Transaction
+import androidx.room.Update
+import kotlinx.coroutines.flow.Flow
+import shop.app.net.OrderStatus
+
+@Entity(tableName = "orders", indices = [Index("requestKey", unique = true)])
+data class OrderEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val userId: String,
+    val requestKey: String,
+    val lines: String,
+    val totalCents: Long,
+    val points: Long,
+    val note: String,
+    val status: OrderStatus,
+    val createdAt: Long,
+)
+
+/** 只改名稱與價格;數量留給正在按加減的人。 */
+data class CartPrice(val userId: String, val productId: Long, val name: String, val priceCents: Long)
+
+@Dao
+interface OrderDao {
+    @Query("SELECT * FROM orders WHERE userId = :userId ORDER BY id DESC")
+    fun watch(userId: String): Flow<List<OrderEntity>>
+
+    @Query("SELECT * FROM orders WHERE userId = :userId AND status = 'SENDING' ORDER BY id")
+    suspend fun unsent(userId: String): List<OrderEntity>
+
+    @Query("SELECT * FROM orders WHERE userId = :userId AND instr(note, :text) > 0 ORDER BY id DESC")
+    suspend fun findByNote(userId: String, text: String): List<OrderEntity>
+
+    @Insert
+    suspend fun insert(order: OrderEntity): Long
+
+    @Update(entity = CartLine::class)
+    suspend fun reprice(lines: List<CartPrice>)
+
+    @Query("UPDATE cart_lines SET quantity = quantity - :ordered WHERE userId = :userId AND productId = :productId")
+    suspend fun take(userId: String, productId: Long, ordered: Int)
+
+    @Query("DELETE FROM cart_lines WHERE userId = :userId AND quantity <= 0")
+    suspend fun dropTaken(userId: String)
+
+    /** 單存好才從購物車扣掉下單的數量,結帳途中又加的留著;任何一步失敗兩邊都不變。 */
+    @Transaction
+    suspend fun placeFromCart(order: OrderEntity, ordered: List<CartLine>): Long {
+        val id = insert(order)
+        ordered.forEach { take(it.userId, it.productId, it.quantity) }
+        dropTaken(order.userId)
+        return id
+    }
+
+    /** 只改還在送的;晚到的回應不蓋掉已經有結果的單。 */
+    @Query("UPDATE orders SET status = :status WHERE id = :id AND status = 'SENDING'")
+    suspend fun setStatus(id: Long, status: OrderStatus)
+}
