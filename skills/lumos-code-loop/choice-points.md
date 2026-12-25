@@ -4,7 +4,7 @@ Kotlin 專案、或明寫 `csharp-xunit`、`swift-xctest` 測試平台的 C#、S
 
 **改動選擇點**(支援 Kotlin、C#、Swift;Kotlin 專案照舊,C# 與 Swift 要在 `.lumos/config.json` 明寫 `csharp-xunit`、`swift-xctest` 測試平台才做,差異見這份最後;宣告了其他程式語言時,選擇點看不懂的檔由 `choice-points` 與推送判定的放行小結印沒看提醒,只提醒不擋,[[Projects/CSharp誠實層_沒檢查要講_計劃]];[[Projects/改動選擇點都要有需求守住_計劃]];照 Google 論文〈Practical Mutation Testing at Scale〉https://arxiv.org/pdf/2102.11378 的差異式變異測試):
 
-推送前規格閘(`spec-gate --push-check`)另起一圈,改到的 `.kt`、`.cs` 正式碼每行用 ast-grep 語法樹挑一個壞法(論文 4.1),**沒有有效處置的行會擋**——缺紀錄、過期、不唯一、跑不出結果、回報上限抽中的存活(上限是有增行的檔數 × 7,論文 2.3)。
+推送前規格閘(`spec-gate --push-check`)另起一圈,改到的 `.kt`、`.cs`、`.swift` 正式碼每行用 ast-grep 語法樹挑一個壞法(論文 4.1),**沒有有效處置的行會擋**——缺紀錄、過期、不唯一、跑不出結果、回報上限抽中的存活(上限是有增行的檔數 × 7,論文 2.3)。
 
 所以**在 `code-loop pass` 之前**做:①`lumos choice-points` 看哪些行有壞法 
 
