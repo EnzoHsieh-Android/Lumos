@@ -105,6 +105,8 @@ REVISIT:2027-06-30 看共用層(`_lint_spawn`、`_lint_wait`、`_lens_git` 那�
 
 `lumos secret-scan --diff A..B --json`:判定順序跟上面一樣,只是不印人讀的句子、不記任何一本治理帳、不寫狀態檔,標準輸出只有一行 `{"status": …, "hits": […], "waived_hits": […], "unseen": {…}}`,離開碼一律 0(範圍形狀不對這類用法錯照回 2、不印物件)。狀態八種:`scanned`、`nothing`、`off`、`skipped-env`、`not-installed`、`too-old`、`timeout`、`error`。`hits` 只在 `scanned` 時有內容,每個指紋一筆,只有規則、檔、行、提交前 8 碼與指紋(算不出指紋是 null),秘密原文與比對字串一律不帶。`waived_hits` 是放行檔蓋掉的命中,形狀跟 `hits` 一樣(每個指紋一筆),同樣只在 `scanned` 時有內容。`unseen` 是人讀模式「看不到」那幾行提醒的同一份資料,只放筆數:`utf16`、`nul`、`unread`(太大或讀不到沒看內容)是支數,`merges` 是沒掃的合併提交,`waived` 是放行檔蓋掉的命中(照指紋算,等於 `waived_hits` 的筆數);只在 `scanned`、`nothing` 有值,其他狀態各欄 0。`nothing` 有兩種:沒有要掃的提交,和範圍裡只有合併提交(`unseen.merges` 非零)。證據包怎麼用這個結果在 [[Systems/證據包]]。
 
+專案沒開這道閘時手動跑只會回「沒開」。加 `--even-if-off` 就當成擋人模式照掃,用在把還沒推送的內容送出去之前([[Systems/雲端試跑]] 就是這樣叫的);推送前模式帶它是用法錯,因為推送前要不要掃由專案設定決定。
+
 開檢查工具與算碰到位置的 git 時,子程序在 exec 之前先解除父程序為了登記空窗擋住的訊號(`_lint_spawn_preexec`),工具收得到 SIGTERM、SIGINT、SIGHUP;理由在 [[Systems/證據包]] 的摘要。
 
 ## 掃不到什麼

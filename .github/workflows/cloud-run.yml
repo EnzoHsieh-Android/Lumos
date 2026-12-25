@@ -1,0 +1,76 @@
+# 雲端試跑(Systems/雲端試跑):把重的測試實驗搬到這裡跑。★不是放行證據★,只有手動觸發,由 scripts/cloud_run.py send 送。
+# 名字不能跟正式檢查一樣:lumos ci-wait 靠名字認正式檢查。
+name: cloud-run
+run-name: cloud-run ${{ fromJSON(inputs.request).id }}
+on:
+  workflow_dispatch:
+    inputs:
+      request:
+        description: 由 scripts/cloud_run.py 產生的請求;不要手打
+        required: true
+        type: string
+permissions:
+  contents: read
+# 一次只跑一趟;等待中的不會被新來的擠掉
+concurrency:
+  group: cloud-run
+  queue: max
+jobs:
+  prepare:
+    name: 驗請求(試跑,不是放行證據)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.request.outputs.commit }}
+      machines: ${{ steps.request.outputs.machines }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0       # 要驗那個提交在本專案的分支上;只抓歷史,檔案內容用到才抓
+          filter: blob:none
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - id: request
+        env:
+          REQUEST: ${{ inputs.request }}
+        run: python scripts/cloud_run.py cloud
+  run:
+    name: 第 ${{ matrix.machine }} 台(試跑,不是放行證據)
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: ${{ fromJSON(needs.prepare.outputs.machines) }}
+    steps:
+      - run: echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"   # 工具照這個時間算自己什麼時候該停手
+      # 工具用主線那一版,被測的提交放另一個資料夾
+      - uses: actions/checkout@v4
+        with:
+          path: tool
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: subject
+          ref: ${{ needs.prepare.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - uses: ./subject/.github/actions/test-tools   # 被測提交自己那份,工具版本才跟正式檢查一樣
+      - name: 照請求跑
+        env:
+          REQUEST: ${{ inputs.request }}
+          MACHINE: ${{ matrix.machine }}
+        run: python tool/scripts/cloud_run.py cloud --machine "$MACHINE" --subject subject --out result.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-${{ matrix.machine }}
+          path: result.json
+          if-no-files-found: error
+          retention-days: 14

@@ -124,6 +124,7 @@ summary: |-
   WHY:有 Swift 壞法時選擇點一律只跑一份,不照 choice_kill.parallel [出處:[[Projects/iOS改動選擇點_計劃]]] [因:同一台模擬器上同一個 App 只有一份,後裝的會蓋掉先裝的] [不選:每份各開一台模擬器(記憶體與開機時間沒量過)] [代價:壞法多的時候比較久] [applies:Swift 平台] [test:t_sw_choice_timeout_and_single]
   WHY:Swift 的壞法時限跟這棵隔離樹量過最久的基準取大,逾時時連子孫程序一起收 [出處:[[Projects/iOS改動選擇點_計劃]]] [因:只有第一支測試的基準含冷編譯,後面的很短、壞法重編很久;Xcode 的編譯程序各自另開群組,沒收掉會繼續寫同一個建置資料夾、弄壞下一個壞法] [不選:每個壞法開新的建置資料夾(每次都冷編譯)] [applies:Swift 平台] [test:t_sw_choice_timeout_and_single]
   WHY:隔離工作樹裡跑 Swift 測試時,建置資料夾放在那棵樹旁邊、收尾一起刪;靠隔離樹登記表認,殺傷力驗證與修正關卡共用同一處 [出處:[[Projects/iOS改動選擇點_計劃]]] [因:不指定時 Xcode 照工作目錄在使用者資料夾留一個,每跑一次多一個] [不選:替執行合約測試的函式加參數(每個呼叫端都要記得傳)] [applies:Swift 平台] [test:t_sw_choice_derived_data]
+  WHY:雲端試跑的改壞測試驗證不走 guard kill,判得比這裡嚴(例外、逾時、編不過都不算抓到) [出處:[[Projects/雲端試跑_計劃]]] [因:那邊是臨時指定、在雲端重複多次,不寫配方也不記殺傷力帳本] [不選:共用歸因函式]
 related:
   - "[[Projects/guard殺傷力驗證_計劃]]"
   - "[[Systems/check-t-sentinel]]"
