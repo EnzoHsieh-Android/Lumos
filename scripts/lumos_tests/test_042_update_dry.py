@@ -915,7 +915,7 @@ def t_lint_warns_unknown_frontmatter_key():
 
 
 def t_daily_wrapper_health_and_lock():
-    """★每日治理 wrapper:五步各自的結果留得住、鎖會清、健康檔寫得出來★
+    """★每日治理 wrapper:五步各自的結果留得住、鎖會放、健康檔寫得出來★
     (2026-09-07 全 repo 審視 #18)。
 
     出身:9/5 那次它跑到第二步就死了、後三步全沒跑、整天沒人發現——因為
@@ -923,29 +923,17 @@ def t_daily_wrapper_health_and_lock():
     ②三步共用同一個變數名互相覆蓋 ③函式最後一條是無條件的收尾 echo,所以恆回 0。
 
     這條用假的子腳本跑真的骨架:第二步故意失敗,驗
-    ①整支回非零 ②健康檔記得住是「哪一步」失敗 ③鎖收尾清掉了。
+    ①整支回非零 ②健康檔記得住是「哪一步」失敗 ③跑完鎖就放,下一次照常跑。
+    誰在跑、讓行、搶鎖那些由 test_run_lock.py 守。
     """
     import json as _j
-    import os as _os
     import shutil as _sh
     import subprocess as _sp
     _need_src("governance/daily-governance.sh")
-    src = (Path(GRAPHCTL).resolve().parent.parent / "governance" / "daily-governance.sh").read_text(encoding="utf-8")
-    root = Path(tempfile.mkdtemp(prefix="gctl-wrapper-"))
+    root, g, env = _wrapper_sandbox()
     try:
-        g = root / "governance"
-        g.mkdir()
-        (root / "scripts").mkdir()
-        (g / "daily-governance.sh").write_text(src, encoding="utf-8")
-        for name, rc in (("ai-governance-research.sh", 0), ("autonomous-loop.sh", 7),
-                         ("lint-watch-check.sh", 0)):
-            f = g / name
-            f.write_text("#!/bin/bash\nexit %d\n" % rc, encoding="utf-8")
-            _os.chmod(f, 0o755)
-        lum = root / "scripts" / "lumos"
-        lum.write_text("#!/usr/bin/env python3\nimport sys;sys.exit(0)\n", encoding="utf-8")
-        _os.chmod(lum, 0o755)
-        r = _sp.run(["bash", str(g / "daily-governance.sh")], capture_output=True, text=True, timeout=120)
+        (g / "autonomous-loop.sh").write_text("#!/bin/bash\nexit 7\n", encoding="utf-8")
+        r = _sp.run(["bash", str(g / "daily-governance.sh")], capture_output=True, text=True, timeout=120, env=env)
         check("★中間某一步失敗,整支要回非零★(原本恆回 0)", r.returncode != 0,
               "rc=%d\n%s" % (r.returncode, r.stdout[-400:]))
         hp = g / ".daily-governance-health.json"
@@ -957,69 +945,17 @@ def t_daily_wrapper_health_and_lock():
             check("★沒失敗的步驟要各自留 0,不能互相覆蓋★",
                   [hd["steps"][k] for k in ("governance", "lint_watch", "doctor", "testmap")] == [0, 0, 0, 0], hd)
             check("加總是邏輯聚合(非零)", hd.get("total") == 1, hd)
-        check("★收尾把鎖清掉了★(靠 trap,不是寫在函式結尾)",
-              not (g / ".daily-governance.lock").exists(), "鎖殘留")
-        # 第二次跑:上一次的鎖已清,應該照常跑得起來
-        r2 = _sp.run(["bash", str(g / "daily-governance.sh")], capture_output=True, text=True, timeout=120)
-        check("鎖清乾淨之後下一次照常跑", "wrapper 開始" in r2.stdout, r2.stdout[-300:])
-        # 有人持鎖 → 要讓行,不能搶。
-        # ★持鎖者的身分必須真的對得上★:這條原本拿測試行程自己的 pid 當持鎖者,
-        # 而那是一支 python——2026-09-07 代碼審 r1 三席各自實測「pid 會被作業系統回收給無關的
-        # 行程,那時 kill -0 說活著,wrapper 就永遠讓行」之後,取鎖多了一道身分驗證,
-        # 這條測試當場翻紅。它翻得對:舊寫法把那個 bug 當成正確行為釘住了。
-        # ★身分驗證後來又換過一次★(code-batch19 通才席 blocker:比對指令列名字被實跑打穿,
-        # 持鎖者換個名字啟動就會被搶鎖)。現在鎖裡除了 pid 還要有「持鎖者的啟動時刻」——
-        # 不寫那個檔的話,這條會走「驗不出→鎖齡兜底」一樣讓行、一樣綠,
-        # ★但驗到的就不是「認得出活著的持鎖者」這件事了★,那是假綠。
-        lock = g / ".daily-governance.lock"
-        holder = g / "fake-daily-governance.sh"
-        holder.write_text("#!/bin/bash\nsleep 60\n", encoding="utf-8")
-        _os.chmod(holder, 0o755)
-        hp_proc = _sp.Popen(["bash", str(holder)], stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
-        try:
-            lock.mkdir()
-            (lock / "pid").write_text(str(hp_proc.pid), encoding="utf-8")
-            (lock / "start").write_text(_lock_identity(hp_proc.pid), encoding="utf-8")
-            r3 = _sp.run(["bash", str(g / "daily-governance.sh")], capture_output=True, text=True, timeout=120)
-            check("★另一份正在跑(pid 活著、而且真的是這支)→ 讓行不搶★",
-                  "正在跑" in r3.stdout and "wrapper 開始" not in r3.stdout, r3.stdout[-300:])
-            check("讓行時不刪別人的鎖", lock.exists(), "把別人的鎖刪了")
-        finally:
-            hp_proc.kill()
-            hp_proc.wait(timeout=10)
-        # ★pid 活著但不是這支(作業系統回收 pid)→ 要接管,不能永遠讓行★
-        _sh.rmtree(lock, ignore_errors=True)
-        unrel = _sp.Popen([sys.executable, "-c", "import time;time.sleep(60)"],
-                          stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
-        try:
-            lock.mkdir()
-            (lock / "pid").write_text(str(unrel.pid), encoding="utf-8")
-            _os.utime(lock, (0, __import__("time").time() - 7200))
-            r4 = _sp.run(["bash", str(g / "daily-governance.sh")], capture_output=True, text=True, timeout=120)
-            check("★pid 被無關的活行程佔用 → 要接管,不能永遠讓行★",
-                  "wrapper 開始" in r4.stdout, r4.stdout[-300:])
-        finally:
-            unrel.kill()
-            unrel.wait(timeout=10)
-        # ★pid 檔內容壞掉(非數字)等同「還沒寫 pid」→ 年輕鎖要讓行,不能搶★
-        _sh.rmtree(lock, ignore_errors=True)
-        lock.mkdir()
-        (lock / "pid").write_text("garbage-not-a-pid", encoding="utf-8")
-        r5 = _sp.run(["bash", str(g / "daily-governance.sh")], capture_output=True, text=True, timeout=120)
-        check("★pid 檔寫壞 + 鎖很年輕 → 讓行★(第一版兩個分支都不成立,直接搶 0 秒齡的鎖)",
-              "讓行" in r5.stdout and "wrapper 開始" not in r5.stdout, r5.stdout[-300:])
-        _sh.rmtree(lock, ignore_errors=True)
+        # 第二次跑:上一次的鎖已放,應該照常跑得起來
+        r2 = _sp.run(["bash", str(g / "daily-governance.sh")], capture_output=True, text=True, timeout=120, env=env)
+        check("★跑完就放鎖,下一次照常跑★", "wrapper 開始" in r2.stdout, r2.stdout[-300:] + r2.stderr[-300:])
     finally:
         _sh.rmtree(root, ignore_errors=True)
     print("  ✓ t_daily_wrapper_health_and_lock")
 
 
-def _wrapper_sandbox(hold=None):
-    """搭一個能真的跑 daily-governance.sh 的假現場(五支子腳本都是 exit 0)。回 (root, governance 目錄)。
-
-    hold(秒)有給時,持鎖期間的第一步與最後一步各往 governance/hold-events.log 記一行時刻
-    (第一步記 enter 後睡 hold 秒,最後一步記 leave),給「兩份有沒有同時持鎖」的測試排時間線用;
-    真腳本一個字都不改。"""
+def _wrapper_sandbox():
+    """搭一個能真的跑 daily-governance.sh 的假現場(五支子腳本都是 exit 0)。回 (root, governance 目錄, 環境)。
+    環境換了假的家目錄:鎖檔放在家目錄底下,測試不准在真的家目錄留東西。"""
     import os as _os
     import tempfile as _tf
     _need_src("governance/daily-governance.sh")
@@ -1028,8 +964,9 @@ def _wrapper_sandbox(hold=None):
     g = root / "governance"
     g.mkdir()
     (root / "scripts").mkdir()
-    (g / "daily-governance.sh").write_text(
-        (repo / "governance" / "daily-governance.sh").read_text(encoding="utf-8"), encoding="utf-8")
+    (root / "home").mkdir()
+    for name in ("daily-governance.sh", "run-lock.sh"):
+        (g / name).write_text((repo / "governance" / name).read_text(encoding="utf-8"), encoding="utf-8")
     for name in ("ai-governance-research.sh", "autonomous-loop.sh", "lint-watch-check.sh"):
         f = g / name
         f.write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
@@ -1037,209 +974,7 @@ def _wrapper_sandbox(hold=None):
     lum = root / "scripts" / "lumos"
     lum.write_text("#!/usr/bin/env python3\nimport sys;sys.exit(0)\n", encoding="utf-8")
     _os.chmod(lum, 0o755)
-    if hold is not None:
-        ev = str(g / "hold-events.log")
-        mark = "import sys,time;open(sys.argv[1],'a').write('%s %r\\n' % (sys.argv[2], time.time()))"
-        first = g / "ai-governance-research.sh"      # 真腳本拿到鎖之後跑的第一步
-        first.write_text("#!/bin/bash\npython3 -c \"%s;time.sleep(float(sys.argv[3]))\" '%s' enter %s\nexit 0\n"
-                         % (mark, ev, hold), encoding="utf-8")
-        _os.chmod(first, 0o755)
-        # 最後一步(testmap build)記 leave;doctor 那一步不記
-        lum.write_text("#!/usr/bin/env python3\nimport sys,time\nif 'testmap' in sys.argv:\n"
-                       "    open(%r,'a').write('leave %%r\\n' %% time.time())\nsys.exit(0)\n" % ev, encoding="utf-8")
-        _os.chmod(lum, 0o755)
-    return root, g
-
-
-def _lock_identity(pid):
-    """照兩支治理腳本的 lock_proc_start 算出「這個行程的身分」,給測試替持鎖者寫鎖用。
-    有 /proc 的系統(Linux)是「linux:<開機識別碼>:<開機後第幾個時脈啟動>」,其他系統是 ps 的 lstart。
-    ★這裡跟腳本是兩份寫法★:腳本改了格式這裡沒跟上,讓行的那幾條會掉到鎖齡兜底、印的字不一樣而翻紅。"""
-    import subprocess as _sp
-    if Path("/proc/self/stat").exists():
-        s = Path("/proc/%d/stat" % pid).read_text(encoding="utf-8")
-        boot = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="utf-8").strip()
-        return "linux:%s:%s" % (boot, s.rsplit(") ", 1)[1].split()[19])
-    return _sp.run(["ps", "-p", str(pid), "-o", "lstart="], capture_output=True, text=True).stdout.strip()
-
-
-def _fake_skewed_ps(d):
-    """在 d/bin 放一支假的 ps:問 lstart 時回一個跟真值不同的時刻,其他照轉真的 ps。
-    模擬「機器在兩次查詢之間校了時,同一個活著的行程問到的啟動時刻差了一秒」。回 bin 目錄。
-    (test_autonomous_loop.py 有同名同內容的一份;兩支測試檔互不 import。)"""
-    import os as _os
-    import shutil as _sh
-    real = _sh.which("ps") or "/bin/ps"
-    b = Path(d) / "bin"
-    b.mkdir(exist_ok=True)
-    f = b / "ps"
-    f.write_text('#!/bin/bash\ncase "$*" in *lstart=*) echo "Thu Jan  1 00:00:01 1970"; exit 0 ;; esac\n'
-                 'exec %s "$@"\n' % real, encoding="utf-8")
-    _os.chmod(f, 0o755)
-    return b
-
-
-def _lock_race_hogs():
-    """搶鎖測試期間把 CPU 佔滿(核心數兩倍、最多 24 支空轉行程),回行程清單;用完交給 _lock_race_hogs_stop。
-    ★為什麼要佔滿★:八份同時起跑、機器又閒的時候步調太整齊,壞掉的接管(先刪再建)也很少真的撞上
-    ——2026-12-18 本機量同一種改壞法:不佔 40 輪抓到 0 輪、佔 10 支 3 輪、佔 20 支 12 輪。
-    行程被排程打亂之後後到的才會刪到前一份剛建好的鎖。判法看時間重疊,機器再忙也不會誤報。
-    LUMOS_T_LOCK_HOGS 可改支數(0=不佔)。"""
-    import os as _os
-    import subprocess as _sp
-    try:
-        n = int(_os.environ.get("LUMOS_T_LOCK_HOGS", ""))
-    except ValueError:
-        n = min(24, 2 * (_os.cpu_count() or 2))
-    return [_sp.Popen([sys.executable, "-c", "while True: pass"], stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
-            for _ in range(max(0, n))]
-
-
-def _lock_race_hogs_stop(hogs):
-    for h in hogs:
-        try:
-            h.kill()
-            h.wait(timeout=10)
-        except Exception:
-            pass
-
-
-def _hold_overlaps(events):
-    """持鎖時間線 [(時刻, 'enter'|'leave'), …] → 同時持鎖的次數:照時刻排好之後,前一份還沒 leave 就又有一份 enter 算一次。
-    先後接手(前一份 leave 之後才 enter)不算——那是鎖正常換人。"""
-    held, bad = 0, 0
-    for _t, kind in sorted(events):
-        if kind == "enter":
-            bad += 1 if held else 0
-            held += 1
-        else:
-            held = max(0, held - 1)
-    return bad
-
-
-def _read_hold_events(path):
-    ev = []
-    for ln in (path.read_text(encoding="utf-8").splitlines() if path.exists() else []):
-        kind, _sp, t = ln.partition(" ")
-        ev.append((float(t), kind))
-    return ev
-
-
-def t_daily_wrapper_takeover_is_atomic():
-    """★接管殘鎖不准讓兩份同時跑起來★(2026-09-07 代碼審 r1 併發與資源席,實測重現)。
-
-    第一版接管是「rm 掉舊鎖再 mkdir」,擋不住這個排列:
-      A 刪 → A 建(成功)→ B 刪(把 A 剛建好的砍掉)→ B 建(成功)
-    兩邊的 mkdir 都回 0,兩邊都以為自己拿到鎖。實測八個行程搶同一把殘鎖,
-    30 輪有 19 輪出現多人同時拿到;拿真腳本跑,15 輪有 2 輪整支被跑了兩遍
-    ——兩份會同時寫同一批 log、各自寫健康檔互相蓋掉。
-
-    改成用 mv 把舊鎖原子搬走:兩個接管者只有一個的 rename 會成功。
-
-    ★判的是「持鎖的時間有沒有重疊」,不是「幾份印了開始」★([[Issues/每日治理接管測試把先後接手算成雙開]]):
-    沙盒裡整支腳本原本只持鎖零點幾秒,晚到的行程在前一份放鎖之後合法拿到鎖也會印開始,
-    舊判法把這種先後接手算成雙開(CI 忙的時候偶發紅)。現在讓拿到鎖的那一份在第一步多待一段時間、
-    第一步與最後一步各記一個時刻,排成時間線看有沒有兩份同時在裡面;跟機器快慢無關。
-    量不到的:兩份的重疊只落在「拿到鎖到第一步之前」或「最後一步之後到放鎖」那幾十毫秒裡的情況。
-    """
-    import os as _os
-    import shutil as _sh
-    import subprocess as _sp
-    import time as _tm
-    root, g = _wrapper_sandbox(hold=0.3)
-    hogs = _lock_race_hogs()
-    try:
-        lock = g / ".daily-governance.lock"
-        evlog = g / "hold-events.log"
-        doubled, handover, never, first_bad = 0, 0, 0, None
-        # ★輪數要夠★:修完第一版(改用 mv 搬走)之後量到的殘餘漏網率約 1/12,
-        # 8 輪只有一半機率抓得到。
-        rounds = 20
-        for _ in range(rounds):
-            _sh.rmtree(lock, ignore_errors=True)
-            if evlog.exists():
-                evlog.unlink()
-            lock.mkdir()
-            (lock / "pid").write_text("999999", encoding="utf-8")   # 確定死透
-            _os.utime(lock, (0, _tm.time() - 7200))                 # 鎖齡 2 小時
-            procs = [_sp.Popen(["bash", str(g / "daily-governance.sh")],
-                               stdout=_sp.PIPE, stderr=_sp.DEVNULL, text=True) for _ in range(8)]
-            outs = [p.communicate(timeout=120)[0] for p in procs]
-            ev = _read_hold_events(evlog)
-            started = sum(1 for o in outs if "wrapper 開始" in o)
-            if started != sum(1 for _t, k in ev if k == "enter") or started != sum(1 for _t, k in ev if k == "leave"):
-                never += 1      # 時間線跟「印了開始」的份數對不上:量法自己壞了,不能當成沒雙開
-            if _hold_overlaps(ev):
-                doubled += 1
-                first_bad = first_bad or sorted(ev)
-            elif started > 1:
-                handover += 1
-            if started == 0:
-                never += 1
-        check("★前置★ 每一輪都有人拿到鎖,而且時間線的進出筆數跟印了開始的份數一致(量法有在量)",
-              never == 0, "%d/%d 輪對不上" % (never, rounds))
-        check("★八個行程搶同一把殘鎖,不准有任何一輪兩份同時持鎖★",
-              doubled == 0, "%d/%d 輪同時持鎖;第一個出事那輪的時間線:%s" % (doubled, rounds, first_bad))
-        if handover:
-            print("  · 這次有 %d/%d 輪是先後接手(前一份放鎖後另一份才拿到,不算雙開)" % (handover, rounds))
-        # 量法自己的對照:同時與先後要分得出來
-        check("量法:兩份區間重疊算一次同時持鎖",
-              _hold_overlaps([(1.0, "enter"), (1.1, "enter"), (1.3, "leave"), (1.4, "leave")]) == 1, "")
-        check("量法:前一份 leave 之後才 enter 是先後接手,不算",
-              _hold_overlaps([(1.0, "enter"), (1.3, "leave"), (1.31, "enter"), (1.6, "leave")]) == 0, "")
-        check("量法:三份同時在裡面算兩次",
-              _hold_overlaps([(1.0, "enter"), (1.1, "enter"), (1.2, "enter"), (1.5, "leave"), (1.6, "leave"), (1.7, "leave")]) == 2, "")
-    finally:
-        _lock_race_hogs_stop(hogs)
-        _sh.rmtree(root, ignore_errors=True)
-    print("  ✓ t_daily_wrapper_takeover_is_atomic")
-
-
-def t_daily_wrapper_lock_identity_ignores_clock_step():
-    """★機器校時不准讓活著的持鎖者被認成死人★(2026-12-22 主線 CI 第 9 片實測兩份同時持鎖)。
-
-    持鎖者身分原本是 ps 的 lstart。Linux 的 lstart 是拿核心的開機時刻換算的,而開機時刻會跟著
-    牆上時鐘校正移動:容器裡把時鐘撥快 1.2 秒,同一個活著的行程從 :52 變成 :53。
-    差一秒在取鎖段等於「確定不是同一個行程」,後到的那份當場把活人的鎖搬走、自己也跑起來。
-    這裡讓持鎖者真的拿著鎖,再叫第二份用一支「lstart 回不同值」的假 ps 來搶:
-    第二份必須認得出持鎖者還活著、讓行。macOS 的 lstart 是核心存的啟動時刻本身、校時不會動它,
-    那邊不會遇到這種飄移,而假 ps 模擬不出真實情況,所以只在有 /proc 的系統上跑。
-    """
-    import os as _os
-    import subprocess as _sp
-    import time as _tm
-    if not Path("/proc/self/stat").exists():
-        raise _SrcOnly("這台沒有 /proc:macOS 的 lstart 不受校時影響,假 ps 模擬不出真實情況(Linux 的 CI 會跑)")
-    root, g = _wrapper_sandbox(hold=4)
-    try:
-        evlog = g / "hold-events.log"
-        holder = _sp.Popen(["bash", str(g / "daily-governance.sh")], stdout=_sp.PIPE, stderr=_sp.DEVNULL, text=True)
-        try:
-            deadline = _tm.time() + 30
-            while _tm.time() < deadline and not (evlog.exists() and "enter" in evlog.read_text(encoding="utf-8")):
-                _tm.sleep(0.05)
-            check("★前置★ 持鎖者真的拿到鎖、跑進第一步了", evlog.exists() and "enter" in evlog.read_text(encoding="utf-8"), "")
-            env = dict(_os.environ, PATH="%s:%s" % (_fake_skewed_ps(root), _os.environ.get("PATH", "")))
-            late = _sp.run(["bash", str(g / "daily-governance.sh")], capture_output=True, text=True, timeout=120, env=env)
-            check("★持鎖者活著、只是 ps 問到的啟動時刻跟鎖裡記的差了一點 → 後到的要讓行,不准接管★",
-                  "wrapper 開始" not in late.stdout and "接管" not in late.stdout, late.stdout[-400:])
-            check("認得出是同一個行程(走「正在跑」那條,不是掉到鎖齡兜底才碰巧讓行)",
-                  "正在跑" in late.stdout, late.stdout[-400:])
-            # ★升級前寫的鎖(ps 格式)遇上活著的持鎖者:認不出來 → 鎖齡兜底讓行,不准當成死了接管★
-            lock = g / ".daily-governance.lock"
-            (lock / "start").write_text(
-                _sp.run(["ps", "-p", (lock / "pid").read_text(encoding="utf-8").strip(), "-o", "lstart="],
-                        capture_output=True, text=True).stdout.strip(), encoding="utf-8")
-            old_fmt = _sp.run(["bash", str(g / "daily-governance.sh")], capture_output=True, text=True, timeout=120)
-            check("★鎖裡是升級前的 ps 格式、持鎖者還活著 → 走「身分驗不出」讓行,不准接管★",
-                  "身分驗不出" in old_fmt.stdout and "接管" not in old_fmt.stdout and "wrapper 開始" not in old_fmt.stdout,
-                  old_fmt.stdout[-400:])
-        finally:
-            holder.communicate(timeout=120)
-    finally:
-        import shutil as _sh
-        _sh.rmtree(root, ignore_errors=True)
-    print("  ✓ t_daily_wrapper_lock_identity_ignores_clock_step")
+    return root, g, dict(_os.environ, HOME=str(root / "home"))
 
 
 def t_daily_wrapper_health_write_failure_is_a_failure():
@@ -1255,11 +990,11 @@ def t_daily_wrapper_health_write_failure_is_a_failure():
     """
     import shutil as _sh
     import subprocess as _sp
-    root, g = _wrapper_sandbox()
+    root, g, env = _wrapper_sandbox()
     try:
         (g / ".daily-governance-health.json").mkdir()      # ① 路徑變目錄
         r = _sp.run(["bash", str(g / "daily-governance.sh")],
-                    capture_output=True, text=True, timeout=120)
+                    capture_output=True, text=True, timeout=120, env=env)
         check("★健康檔寫不進去 → 整支要回非零★(第一版回 0,偽裝成功)",
               r.returncode != 0, "rc=%d\n%s" % (r.returncode, r.stderr[-300:]))
         check("★而且要講出「不是普通檔案」這件事★,不能只說寫不進去",
@@ -1290,8 +1025,8 @@ def t_wrapper_watchdog_no_health_but_wrapper_ran():
     try:
         g = root / "governance"; (g / "logs").mkdir(parents=True)
         wd = g / "wrapper-watchdog.sh"
-        wd.write_text((repo / "governance" / "wrapper-watchdog.sh").read_text(encoding="utf-8"),
-                      encoding="utf-8")
+        for name in ("wrapper-watchdog.sh", "run-lock.sh"):
+            (g / name).write_text((repo / "governance" / name).read_text(encoding="utf-8"), encoding="utf-8")
         wlog = g / "logs" / "daily-wrapper.log"
         st = g / ".wrapper-watchdog-state"
 
