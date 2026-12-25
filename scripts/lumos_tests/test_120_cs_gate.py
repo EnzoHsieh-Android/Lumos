@@ -85,8 +85,8 @@ def t_honest_test_guard_names_unseen_cs():
     lines = r.stdout.splitlines()
     i_hint = next((i for i, x in enumerate(lines) if "作弊比對只看" in x), -1)
     i_head = next((i for i, x in enumerate(lines) if x.startswith("作弊候選")), -1)
-    check("S2 文字輸出:「提醒:」開頭、含「1 支 .cs 測試檔」與「作弊比對只看 Kotlin/Java 與有測試屬性的 C# 測試檔」", ln.startswith("提醒:") and "1 支 .cs 測試檔" in ln
-          and "作弊比對只看 Kotlin/Java 與有測試屬性的 C# 測試檔" in ln, r.stdout[:600])
+    check("S2 文字輸出:「提醒:」開頭、含「1 支 .cs 測試檔」與「作弊比對只看 Kotlin/Java 與認得出測試的 C#、Swift 檔」", ln.startswith("提醒:") and "1 支 .cs 測試檔" in ln
+          and "作弊比對只看 Kotlin/Java 與認得出測試的 C#、Swift 檔" in ln, r.stdout[:600])
     check("S2 提醒行在候選清單前、下面逐行列出那支檔", 0 <= i_hint < i_head and any(_HONEST_T in x for x in lines[i_hint + 1:i_head]),
           r.stdout[:600])
     check("S2 rc 照舊 0", r.returncode == 0, f"rc={r.returncode} {r.stderr[-300:]}")
@@ -119,10 +119,10 @@ def t_honest_test_guard_names_unseen_cs():
         m._TG_SRC_EXTS = saved
     check("S2 _TG_SRC_EXTS 換成含 .cs → 不再出現沒看提醒行與逐行檔名", "提醒:這次改到" not in out1 and "作弊比對只看" not in out1
           and f"  {_HONEST_T}(測試檔)" not in out1, out1[-400:])
-    _honest_cs_compared_checks()
+    _honest_text_compared_checks()
 
 
-def _honest_cs_compared_checks():
+def _honest_text_compared_checks():
     """[C# 測試比對第二版 S18] 有測試屬性的 .cs 作弊比對逐檔比過,誠實層不再列它「沒比過」;同一次改動裡沒有測試屬性的 .cs 照列;判讀逾時(截止時間已過)
     回 None、原因寫進 memo、清單尾加一句「C# 測試檔判讀沒做完」且 .cs 全部照列。守的錯:誠實層沒扣掉比過的、扣成整個副檔名、逾時時靜默少列。"""
     fact = _HONEST_T0.replace("[Scenario]", "[Fact]")
@@ -138,12 +138,12 @@ def _honest_cs_compared_checks():
     check("S18 比過的那支有候選(斷言變少)", "[tq/assert-weakened]" in r.stdout, r.stdout[:800])
     m = _load_lumos_inproc()
     memo = {}
-    got = m._tg_cs_compared(str(root), "HEAD~1..HEAD", 0.0, memo)
-    check("S18 截止時間已過:回 None、原因寫進 memo", got is None and memo.get("cs_compared_err"), memo)
+    got = m._tg_text_compared(str(root), "HEAD~1..HEAD", 0.0, memo)
+    check("S18 截止時間已過:回 None、原因寫進 memo", got is None and memo.get("text_compared_err"), memo)
     res = m._unseen_files(str(root), "HEAD~1..HEAD", m._TG_SRC_EXTS, "any", __import__("time").monotonic() + 30, compared=got)
-    out = m._unseen_guard_lines(res, memo.get("cs_compared_err"))
+    out = m._unseen_guard_lines(res, memo.get("text_compared_err"))
     check("S18 判讀沒做完:兩支 .cs 全部照列、尾行講明", sum(1 for x in out if x.endswith("(測試檔)")) == 2
-          and any("C# 測試檔判讀沒做完" in x for x in out), out)
+          and any("C#、Swift 測試檔判讀沒做完" in x for x in out), out)
 
 
 def t_honest_test_guard_unseen_list_capped():

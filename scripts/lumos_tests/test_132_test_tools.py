@@ -904,7 +904,7 @@ def _hon2_lint_new(root, rng):
 
 def t_lint_new_says_cs_tests_not_compared():
     """[Issues/CSharp測試被動手腳新增告警閘回乾淨也不講沒比過] 新增告警閘把作弊比對算在裡面,但作弊比對只認 Kotlin/Java:
-    只改 C# 測試檔的範圍跑 lint-new,不論是乾淨(有整專案宣告、全部涵蓋)還是沒宣告檢查工具,輸出都要有「作弊比對只看 Kotlin/Java 與有測試屬性的 C# 測試檔,沒比過它們」那句並列出檔名(那支 .cs 用自訂屬性,不是測試屬性);
+    只改 C# 測試檔的範圍跑 lint-new,不論是乾淨(有整專案宣告、全部涵蓋)還是沒宣告檢查工具,輸出都要有「作弊比對只看 Kotlin/Java 與認得出測試的 C#、Swift 檔,沒比過它們」那句並列出檔名(那支 .cs 用自訂屬性,不是測試屬性);
     rc 照舊(乾淨 0、沒宣告 0)。只改 .kt 測試檔的 Kotlin 專案不唸。判準來源:單子〈什麼條件算修好〉(重現:回「沒有新增的告警」rc 0、沒有那句)。
     翻紅釘:lint-new 不叫共用判斷 → 前兩條紅;判斷寫成恆唸 → Kotlin 那條紅。"""
     tfile = "X.Tests/FooTests.cs"
@@ -913,12 +913,12 @@ def t_lint_new_says_cs_tests_not_compared():
     rc, out = _hon2_lint_new(root, f"{base}..{head}")
     ln = _honest_line(out, "作弊比對只看")
     check("★前置★ 整專案宣告涵蓋了那支檔,新增告警閘乾淨、rc 0", rc == 0 and "狀態 clean" in out, f"rc={rc}\n{out[-800:]}")
-    check("乾淨出口:印「提醒:」開頭、含「1 支 .cs 測試檔」與「作弊比對只看 Kotlin/Java 與有測試屬性的 C# 測試檔」,下面列出那支檔",
-          ln.startswith("提醒:") and "1 支 .cs 測試檔" in ln and "作弊比對只看 Kotlin/Java 與有測試屬性的 C# 測試檔" in ln and f"  {tfile}(測試檔)" in out.splitlines(), out[-800:])
+    check("乾淨出口:印「提醒:」開頭、含「1 支 .cs 測試檔」與「作弊比對只看 Kotlin/Java 與認得出測試的 C#、Swift 檔」,下面列出那支檔",
+          ln.startswith("提醒:") and "1 支 .cs 測試檔" in ln and "作弊比對只看 Kotlin/Java 與認得出測試的 C#、Swift 檔" in ln and f"  {tfile}(測試檔)" in out.splitlines(), out[-800:])
     root2 = _sit_repo({tfile: _HONEST_T0, "X/Calc.cs": "public class Calc {}\n"}, {tfile: _HONEST_T1}, config=_HONEST_CSX)
     rc2, out2 = _hon2_lint_new(root2, "HEAD~1..HEAD")
-    check("沒宣告檢查工具(no-config):照樣唸「作弊比對只看 Kotlin/Java 與有測試屬性的 C# 測試檔」、rc 照舊 0",
-          rc2 == 0 and "no-config" in out2 and "作弊比對只看 Kotlin/Java 與有測試屬性的 C# 測試檔" in _honest_line(out2, "作弊比對只看"), f"rc={rc2}\n{out2[-800:]}")
+    check("沒宣告檢查工具(no-config):照樣唸「作弊比對只看 Kotlin/Java 與認得出測試的 C#、Swift 檔」、rc 照舊 0",
+          rc2 == 0 and "no-config" in out2 and "作弊比對只看 Kotlin/Java 與認得出測試的 C#、Swift 檔" in _honest_line(out2, "作弊比對只看"), f"rc={rc2}\n{out2[-800:]}")
     root3 = _sit_repo({_TQG_T: _tqg_kt("    @Test\n    fun a() { assertEquals(1, f()) }\n")},
                       {_TQG_T: _tqg_kt("    @Test\n    fun a() { assertEquals(2, f()) }\n")}, config={"test_profile": "kotlin-junit"})
     rc3, out3 = _hon2_lint_new(root3, "HEAD~1..HEAD")

@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-07-04
-updated: 2026-12-23
+updated: 2026-12-25
 self_audit: sonnet/2026-07-24
 responsibility: 負責新增告警閘的檢查工具那一半:讀 .lumos/lint.json、lint-project.json 與 lint-deps.json 的宣告、檔案命令在改動前後兩份快照各跑一次、整專案命令在兩版各整棵取出的工作樹各跑一次、SARIF 解析合併、指紋與差集、放行檔與 lint-waive、自寫規則的出口閘(rule-check、rule-gap)與五支 SARIF 轉接(含 dotnet-sarif、xcodebuild-sarif);不負責作弊比對的規則與它接進閘的那一層(test-guard)、閘在代碼審檢查裡的順序與擋下訊息的組法(pitfalls-code-loop)
 tags:
@@ -58,7 +58,7 @@ summary: |-
   PITFALL:新增告警閘乾淨通過那筆 passed 若用閘名常數寫,治理帳分流守衛找不到寫入點、CI 紅 [出處:2026-12-10 PR #295 CI 第 9–10 片] [根因:t_gov_split_pairs_drift 照字面「閘名, 種類」找 _GOV_LOCAL_PAIRS 每一組的寫入點,本機 -k 子集沒涵蓋這支守衛] [修法:那一行寫成字面 lint-new 並註明原因] [test:t_gov_split_pairs_drift]
   WHY:放行檔的分類多一類——指紋 secret: 開頭的是秘密掃描的放行,_lint_waivers_split 多回第四份,健檢條數、AI 放的還沒人看過、推送前小結都跟新增告警分開數;lint-waive --ack --all 跳過這一類、結束時印還有幾筆要逐筆標 [出處:[[Projects/秘密掃描與套件弱點接進推送前_計劃]] 範圍 3、設計審 r3 整合席與架構席] [因:秘密放行防的事不可逆,不可以跟著一句話整批標成看過;混在新增告警那一類的話,小結提示的 --ack --all 又跳過它,照提示做了那一行也不會消失] [不選:另開一支函式再切一次(同一個前綴分類會有兩層)] [test:t_secret_scan_waiver_bucket] [test:t_lint_waive_ack_all_skips_secret]
   WHY:放行檔的分類再多一類——指紋 contract: 開頭的是介面契約差異閘的放行,_lint_waivers_split 回第五份、加在最後(前四份順序不動,叫 [3] 取秘密掃描那份的地方照舊對);健檢條數、AI 放的還沒人看過、--list 都跟新增告警分開數;lint-waive --ack --all 跳過它(跟 secret: 一樣要逐筆標),放行前問的那一句與成功那行講介面契約,放行事件多一類 scope contract-diff [出處:[[Projects/CSharp介面契約差異閘_計劃]] 範圍 5 與要人裁第 9 項] [因:混在新增告警那一類會被整批標成看過、被問成「這條新增告警」;放行次數要能數,撤除條件才判得了] [不選:另開放行檔;--ack --all 一起標] [test:t_contract_diff_waiver_bucket] [test:t_lint_waive_ack_all_skips_secret]
-  PITFALL:只改 C# 測試檔(標略過、斷言改成自己比自己)的範圍 lint-new 回乾淨,不講作弊比對沒比過 C#;現在 --diff 模式狀態不是 off 就照 test-guard 同一支判斷印「作弊比對只看 Kotlin/Java 與有測試屬性的 C# 測試檔,沒比過它們」並列檔名(有測試屬性的 .cs 由 _tg_cs_compared 扣掉),結束碼不變 [出處:[[Issues/CSharp測試被動手腳新增告警閘回乾淨也不講沒比過]]] [根因:cmd_lint_new 沒叫 _unseen_files 與 _unseen_guard_lines] [test:t_lint_new_says_cs_tests_not_compared]
+  PITFALL:只改 C# 測試檔(標略過、斷言改成自己比自己)的範圍 lint-new 回乾淨,不講作弊比對沒比過 C#;現在 --diff 模式狀態不是 off 就照 test-guard 同一支判斷印「作弊比對沒比過它們」那句並列檔名(認得出測試的 C# 與 Swift 檔已比過,會扣掉),結束碼不變 [出處:[[Issues/CSharp測試被動手腳新增告警閘回乾淨也不講沒比過]]] [根因:cmd_lint_new 沒叫 _unseen_files 與 _unseen_guard_lines] [test:t_lint_new_says_cs_tests_not_compared]
   PITFALL:改動前後兩版帶同一條建置錯誤(例如還原不了套件)時互相抵掉,lint-new 只說「沒有報告涵蓋它」、歸成刻意不查;現在沒被涵蓋那一邊有 error 級建置錯誤時,原因接上前三條錯誤與命令輸出最後一行(消毒過),unchecked_kind 改 failed [出處:[[Issues/新增告警閘兩版都建置失敗時只說沒檢查到]]] [根因:比差集前沒讀建置錯誤,_lint_project_uncovered 只有兩句寫死的話] [test:t_lint_new_both_sides_build_failed_says_so]
   PITFALL:SwiftLint 把檔案位置寫成絕對路徑少了開頭斜線,兩版告警對不起來:error 級的舊告警全算新增而誤擋,warning 級的整批被丟掉、真的新增也判成乾淨 [出處:Projects/閘認回少了開頭斜線的檔案位置_計劃 2026-12-18 用 SwiftLint 0.65.1 實測] [根因:工具在真實路徑落在 /private 底下的樹(macOS 暫存位置都是)、或收到經過符號連結的檔名時這樣寫;報告格式上它是合法的相對位置,閘就當成相對路徑] [修法:檔名還原那一支認樹的絕對路徑拿掉開頭斜線的字面、真實、拿掉 /private 三種寫法;樹裡真的有那支檔就不還原] [test:t_lint_new_slashless_locations_same_verdict]
   PITFALL:要真工具(Xcode、SwiftLint)才跑得動的測試,本機全綠、併進主線後 Linux 的線上檢查判紅 [出處:2026-12-23 主線 05a34df3e 線上檢查] [根因:沒裝工具時丟 _SrcOnly 走跳過通道,來源 repo 的跳過上限是 0 支] [觸發:測試開頭先查工具在不在] [不適用:測試抓到真 bug,那要修程式,不是改成不跑] [修法:沒裝工具時照跑同一個專案、改驗閘講明沒檢查到,照綁的這支測試寫] [不適用:線上檢查裝得了的工具(gitleaks、ast-grep),那是裝起來真跑] [test:t_lint_new_xcodebuild_real]

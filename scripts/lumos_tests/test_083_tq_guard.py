@@ -1810,7 +1810,7 @@ def t_tq_guard_cli_contract():
         _tool = ";".join(m._TG_LIMITS)
         check("S11 r2 工具的抓不到清單跟測試品質標準那條逐字相同(少一句、多一句都紅)", _seg == _tool, (_seg[:120], _tool[:120]))
     # [C# 測試比對第二版 S19] 每一句開頭標它講的是哪一邊,而且含 C# 那幾句(C# 天花板沒進清單、或標錯語言就紅)
-    check("S19 抓不到清單每一句以「Kotlin/Java:」「C#:」「共通:」之一開頭", all(x.startswith(("Kotlin/Java:", "C#:", "共通:")) for x in m._TG_LIMITS),
+    check("S19 抓不到清單每一句以「Kotlin/Java:」「C#:」「Swift:」「共通:」之一開頭", all(x.startswith(("Kotlin/Java:", "C#:", "Swift:", "共通:")) for x in m._TG_LIMITS),
           [x[:20] for x in m._TG_LIMITS])
     check("S19 抓不到清單含 C# 那幾句(至少 10 句、含 tq/conditional-assert 只看 if 鏈那句)",
           sum(x.startswith("C#:") for x in m._TG_LIMITS) >= 10 and any(x.startswith("C#:tq/conditional-assert") for x in m._TG_LIMITS), "")
