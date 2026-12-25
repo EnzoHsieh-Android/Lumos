@@ -30,7 +30,8 @@ BASELINE = "governance/anchor-baseline.json"
 HEADER_END = "# ── 以下照原樣搬自測試總檔 ──\n"
 HEADER = ("# SPDX-FileCopyrightText: 2026 Enzo Hsieh\n# SPDX-License-Identifier: MIT\n"
           "# {topic}:測試總檔的分檔,由 scripts/test_lumos.py 在它自己的命名空間裡載入,不單獨執行。\n"
-          "# 改完要跑 lumos anchor approve;新功能的測試另開 test_<主題>.py(不帶編號)。\n" + HEADER_END)
+          "# 改完要跑 lumos anchor approve;新功能的測試另開 test_<主題>.py(不帶編號)。\n"
+          "# ruff: noqa: F821\n" + HEADER_END)   # 共用的名字在入口,單看一個分檔的檢查器會每一行都報「名字沒定義」;別種告警照樣報
 Unit = namedtuple("Unit", "keys text dump")
 
 
