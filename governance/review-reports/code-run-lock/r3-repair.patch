@@ -1,0 +1,334 @@
+diff --git a/docs/lumos-toolchain-knowledge/Issues/看門狗與每日治理的python呼叫會從目前目錄找模組.md b/docs/lumos-toolchain-knowledge/Issues/看門狗與每日治理的python呼叫會從目前目錄找模組.md
+new file mode 100644
+index 000000000..f37f6715e
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Issues/看門狗與每日治理的python呼叫會從目前目錄找模組.md
+@@ -0,0 +1,35 @@
++---
++type: issue
++status: open
++created: 2026-12-26
++updated: 2026-12-26
++aliases: []
++about_code:
++  - governance/wrapper-watchdog.sh
++tags:
++  - type/issue
++  - status/open
++  - scope/guards-gates
++related:
++  - "[[Systems/每日治理看門狗]]"
++  - "[[Systems/排程整跑鎖]]"
++summary: |-
++  PITFALL:在放了同名模組(例:json.py)的目錄裡手動執行看門狗或每日治理,那支檔會被當成標準模組執行,健康檔會被講成讀不動 [出處:2026-12-26 代碼審第二輪資安席,實跑看門狗重現] [根因:python 用 -c 或從標準輸入執行時,目前目錄排在找模組的最前面] [觸發:人在下載來的專案裡手動跑這幾支腳本] [不適用:排程啟動,工作目錄固定在治理資料夾;上鎖那三處已帶 -I] [repro:目前目錄放一支會寫檔的 json.py,執行看門狗,那個檔會出現]
++---
++# 看門狗與每日治理的python呼叫會從目前目錄找模組
++
++## 症狀
++
++目前目錄有一支 `json.py` 時,看門狗讀健康檔那一步會先執行它,然後說健康檔讀不動。只有看門狗這一步實跑過;每日治理寫健康檔、自主迴圈的同類呼叫是讀程式推的。
++
++## 為什麼這次沒一起改
++
++[[Systems/排程整跑鎖]] 那次只處理互斥:上鎖靠 python,載到假模組會讓鎖失效,所以三處都加了 -I。其他呼叫不影響互斥。自主迴圈有些呼叫刻意先切到專案目錄、要載入專案自己的模組,一律加 -I 會弄壞,得逐個分。
++
++## 現在怎麼繞
++
++從治理資料夾或專案最上層執行,不要在別人的專案目錄裡執行。
++
++## 什麼條件算修好
++
++三支腳本裡只用標準模組的 python 呼叫都帶 -I,而且有測試:目前目錄放同名模組,看門狗與每日治理的輸出跟沒放時一樣。
+diff --git a/docs/lumos-toolchain-knowledge/Projects/排程鎖換核心檔案鎖_計劃.md b/docs/lumos-toolchain-knowledge/Projects/排程鎖換核心檔案鎖_計劃.md
+index e245e2ab8..de31c7a88 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/排程鎖換核心檔案鎖_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/排程鎖換核心檔案鎖_計劃.md
+@@ -123,21 +123,21 @@ RETIRE-IF: 三支排程腳本退場,或改由一個常駐排程器保證單一
+ - 理由:同一個設計前後補了七個洞,這次又重現兩條;洞都來自「判斷過期」跟「動手」分成兩步。
+ - 怎麼退回:還原這個提交。退回前先確認三個新鎖檔都沒有程序開著;新鎖檔留著無害。
+ 
+ ## 驗收條款
+ 
+ - [S1] 當上一份在取鎖途中被強制結束、留下的東西已過兩小時、兩份同時起跑,三支腳本應至少一份拿到鎖而且沒有任何兩份的持鎖時間重疊 [scope:1] [scope:3] [test:t_run_lock_no_overlap_after_broken_takeover]
+ - [S2] 當上一份還沒寫下編號就被強制結束、第一份跑完而第三份剛起步時第二份才繼續,系統應至少一份拿到鎖而且沒有任何兩份的持鎖時間重疊 [scope:1] [scope:3] [test:t_run_lock_no_overlap_after_blank_holder]
+ - [S3] 當多份同時起跑,系統應每輪至少一份拿到鎖而且持鎖時間不重疊(前一份結束與下一份開始同一時刻不算重疊);拿掉上鎖那一行時,同一個量法應量到重疊 [scope:1] [test:t_run_lock_stress_and_unlocked_control]
+ - [S4] 當持有者被強制結束而且沒有子程序留下,下一份應在 5 秒內拿到鎖,不需要人清 [scope:1] [test:t_run_lock_released_on_kill]
+ - [S5] 當持有者正常在跑,後到的那份應印出程序編號與開始時間、離開碼 0、什麼都不做;持有者換個名字啟動、或鎖檔裡本來留著上一任的名字時也一樣 [scope:1] [test:t_run_lock_yields_to_live_holder]
+-- [S6] 當持有者已死而它的子程序還握著鎖,後到的那份應離開碼 3 並說明是留下的程序握著;程序編號已被無關的程序用走時也一樣;持有者資料讀不懂或寫的時間在未來時,應離開碼 3 並說判不出 [scope:2] [test:t_run_lock_orphan_is_failure] [test:t_run_lock_unsure_is_failure]
++- [S6] 當持有者已死而它的子程序還握著鎖,後到的那份應離開碼 3 並說明是留下的程序握著;程序編號已被無關的程序用走時也一樣;持有者資料讀不懂、或程序還在但寫的時間在未來時,應離開碼 3 並說判不出 [scope:2] [test:t_run_lock_orphan_is_failure] [test:t_run_lock_unsure_is_failure]
+ - [S7] 當鎖檔所在目錄建不出來、鎖檔打不開、那個位置是符號連結或不是一般檔、上層有符號連結或別人可寫、家目錄變數沒設、持有者寫不進去,腳本應放掉鎖、以離開碼 3 離開並說明原因 [scope:2] [test:t_run_lock_unusable_is_failure]
+ - [S8] 當鎖檔在執行中被刪掉或換掉,持有者收尾時應說明可能有另一份同時跑,並以失敗離開 [scope:2] [scope:5] [test:t_run_lock_replaced_midrun_is_failure]
+ - [S9] 當舊版鎖目錄還在,不論裡面的程序是活是死,新版應離開碼 3、不動那個目錄,並附刪除指令 [scope:2] [scope:6] [test:t_run_lock_legacy_dir_refuses]
+ - [S10] 當舊版每日治理正在跑而新版起跑,新版應不進場;舊版跑完後,新版應拿得到鎖 [scope:6] [test:t_run_lock_handover_from_old_version]
+ - [S11] 當每日治理叫了自主迴圈之後被強制結束,自主迴圈還在跑時,另一份每日治理應不進場 [scope:3] [test:t_run_lock_nested_keeps_outer]
+ - [S12] 當腳本在持鎖中收到結束訊號,沒有子程序留下時鎖應在 5 秒內放掉;子程序還在時鎖應留到它結束 [scope:1] [scope:3] [test:t_run_lock_released_on_term]
+ - [S13] 當剛拿到鎖的那份還沒寫下名字,後到的那份應等它寫完後正常讓行,不應報成孤兒 [scope:1] [test:t_run_lock_waits_for_holder_name]
+ - [S14] 當看門狗讀到每日治理的持有者活著,應記成正在跑;開始超過 36 小時應喊卡住了;開始秒數讀不懂或不合理時應說判不出跑多久;持有者不在、或編號被另一個指令裡也有每日治理字樣的程序用走時,應照健康檔判 [scope:4] [test:t_run_lock_watchdog_reads_holder]
+ - [S15] 當看門狗自己的鎖出問題、或擋住它的那份已跑超過 10 分鐘,應發通知、照樣判完每日治理、以離開碼 3 結束;正常被擋時應離開碼 0 而且不發通知;同一天同一個原因應只通知一次,修好後應講一次恢復;叫通知程式時不應把鎖傳下去 [scope:3] [test:t_run_lock_watchdog_own_lock]
+ - [S17] 當同一份工作目錄經指到上層的捷徑、直接指到治理資料夾的捷徑、或在不分大小寫的磁碟上用不同大小寫的路徑啟動,後到的那份應正常讓行 [scope:1] [test:t_run_lock_same_dir_other_spelling]
+@@ -151,21 +151,21 @@ RETIRE-IF: 三支排程腳本退場,或改由一個常駐排程器保證單一
+ |---|---|---|---|
+ | S1 | 用同一套步驟擺現場:真的起一份、殺在取鎖途中、把它留下的東西改成 7200 秒前,再起兩份並在取鎖中間插等待 | 拿到鎖的份數至少 1、重疊 0 次;舊腳本上每輪重疊 1 次 | Q3:現行紅、改後綠 |
+ | S1 | 同上,拿掉上鎖那一行 | 重疊至少 1 次 | Q3:拿掉上鎖那行會紅 |
+ | S2 | 同一套步驟,殺在寫編號之前;第一份跑完、第三份停在寫編號之前、再放第二份 | 拿到鎖的份數至少 2、重疊 0 次;舊腳本上每輪重疊 1 次 | Q3:現行紅、改後綠 |
+ | S2 | 同上,拿掉上鎖那一行 | 重疊至少 1 次 | Q3:拿掉上鎖那行會紅 |
+ | S3 | 8 份同時起跑,持鎖 0.4 秒,20 輪 | 重疊 0 次,沒人拿到的輪數 0 | Q3:看持鎖時間有沒有重疊 |
+ | S3 | 同上,上鎖那一行拿掉,3 輪 | 至少 1 輪重疊 | Q3:拿掉上鎖那行會紅 |
+ | S4 | 強制結束持有者,沒有子程序留下 | 5 秒內下一份離開碼 0 而且真的跑了 | Q2:真的雙開就修好,不能換成停擺 |
+ | S5 | 持有者活著 | 離開碼 0,輸出有「正在跑」與程序編號 | 現行行為 |
+ | S6 | 持有者被強制結束,子程序再活 10 秒 | 離開碼 3,輸出有「留下的程序」 | Q3:不可以安靜當成正常讓行 |
+-| S6 | 鎖被握著,鎖檔寫的開始時間在一小時後 | 離開碼 3,輸出有「判不出」、沒有「留下的程序」 | Q3:不可以安靜當成正常讓行;代碼審第一輪 |
++| S6 | 鎖被握著,鎖檔寫的那個程序還在、開始時間在一小時後 | 離開碼 3,輸出有「判不出」、沒有「留下的程序」 | Q3:不可以安靜當成正常讓行;代碼審第一輪 |
+ | S7 | 鎖檔位置是一個目錄 | 離開碼 3 | Q3:鎖檔開不了 |
+ | S7 | `run-locks` 是指到別處的符號連結;或權限 0775 | 離開碼 3 | 主程式既有判準 |
+ | S7 | 家目錄變數沒設 | 每日治理離開碼 3;看門狗照樣寫下判定、離開碼 3 | Q3:鎖檔開不了 |
+ | S7 | 鎖檔位置是指向不存在檔案的捷徑 | 離開碼 3,捷徑指的地方沒有被建出檔案 | 主程式既有判準:先檢查再動手 |
+ | S8 | 持鎖 3 秒期間刪掉鎖檔 | 每日治理離開碼 1、健康檔 `lock` 是 1;自主迴圈離開碼 3 | Q3:鎖檔執行中被刪 |
+ | S9 | 舊鎖目錄裡的程序編號已死,工作目錄路徑含空白與中文 | 離開碼 3,目錄還在,印出的指令貼回 shell 指到同一個目錄 | Q3:舊版鎖目錄還在 |
+ | S10 | 舊版持鎖 3 秒,新版在第 1 秒起跑 | 新版離開碼 3;第 5 秒再跑拿得到 | Q3:新舊交接 |
+ | S11 | 外層被強制結束,內層再跑 10 秒 | 後到的每日治理離開碼 3 | Q3:被孤兒子程序握著鎖 |
+ | S12 | 持鎖中送結束訊號,沒有子程序 | 5 秒內下一份拿得到 | 現行行為:收到訊號會放鎖 |
+ | S12 | 同上,子程序再活 10 秒 | 後到的離開碼 3 | 本篇〈範圍〉1:子程序還在做事時鎖要留著 |
+@@ -259,11 +259,15 @@ REVISIT:2027-02-28 查每日治理紀錄檔裡「留下的程序還握著鎖」
+ 
+ - r1(2026-12-25,六席):28 條、blocking 10 條。同一個根因五席都抓到:鎖檔名照路徑字串算,換個寫法就雙開。已全部折入,報告在 `governance/review-reports/排程鎖換核心檔案鎖/`。
+ - r1 改了什麼(輸入→預期):經捷徑啟動第二份→讓行;S1、S2 拿掉上鎖那行→紅;同一天鎖壞三次→通知一則;共用程式不見→看門狗照樣判;`run-locks` 是符號連結→離開碼 3。
+ - 新增機制的理由:看門狗多一個狀態檔,因為塞進既有那一格會跟每日治理的判定互相蓋掉。
+ - r2(2026-12-25,六席):22 條、blocking 7 條。多半是 r1 的修法寫得不夠精確。已全部折入。
+ - r2 改了什麼(輸入→預期):捷徑直接指到治理資料夾→仍是同一把鎖;舊版 bash 載入壞掉的共用程式→離開碼 3 而不是 0;鎖檔留著上一任名字→後到者讀到的是現任;開始秒數是 0→「判不出跑多久」。
+ - r3(2026-12-25,六席):14 條、blocking 1 條。看門狗「被卡住超過 10 分鐘」那格測試,規則沒寫也會綠。已全部折入;這輪折入的內容沒有再派人看,由代碼審接手驗。
+ - r3 改了什麼(輸入→預期):另一份看門狗跑 9 分鐘→離開碼 0、跑 11 分鐘→離開碼 3 並講超過 10 分鐘;載入共用程式後某一步失敗→後面照跑;問不到已執行時間→講判不出。
+ - 代碼審 r1(2026-12-26,七席):15 條、major 2 條(都是測試缺口:換掉治理資料夾、被卡住時照樣判完)。已全部折入,報告在 `governance/review-reports/code-run-lock/`。
+ - 代碼審 r1 改了什麼(輸入→預期):目前目錄有同名模組→第二份照樣讓行;鎖檔寫一小時後→離開碼 3 並說判不出;同一天鎖換了三種壞法→通知三則;lsof 卡住→原因照講、10 秒內結束。
++- 代碼審 r2(2026-12-26,只看修補,兩席):5 條、major 0 條;折 4 條,放行 1 條(跟鎖無關的舊寫法,立了 [[Issues/看門狗與每日治理的python呼叫會從目前目錄找模組]])。
++- 代碼審 r2 改了什麼(輸入→預期):機器預設權限是 002→鎖測試照樣全綠;上鎖程式任一處 python 拿掉隔離模式→測試紅。
++- 代碼審 r3 之前補看(2026-12-26,資安一席看含主線改動的整份):2 條、major 0 條,都折入。
++- 補看改了什麼(輸入→預期):環境變數 `SCRATCH`、`PROMPT_FILE` 指到自己的目錄與檔、自主迴圈被拒跑→兩個都還在;機器沒有 `lsof` 時照文件查鎖→讀成沒查成,不讀成沒人握著。
+ - 實作時的調整(2026-12-26,已改進上面的範圍文字):通知程式改用子殼關描述子;資料夾檢查整段放在 shell;看門狗判「開始秒數是未來」留 60 秒容許,跟判持有者用同一個數;看門狗結尾也比對鎖檔,被換掉就通知並以離開碼 3 結束。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/autonomous-iteration-loop.md b/docs/lumos-toolchain-knowledge/Systems/autonomous-iteration-loop.md
+index 51d9f1238..f94927299 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/autonomous-iteration-loop.md
++++ b/docs/lumos-toolchain-knowledge/Systems/autonomous-iteration-loop.md
+@@ -36,20 +36,21 @@ summary: |-
+   KEY:★2026-09-05 wrapper 慣例★:daily-governance.sh 是 repo 唯一「活著等三小時」的外層腳本,主體包 `main()`、結尾同一行 `main "$@"; exit`——bash 邊讀邊跑,跑到一半改檔會從舊 byte 位置續讀(當天實發生 syntax error 後段全沒跑;沒 exit 更會整支重跑一遍)。守衛 [test:t_daily_governance_wrapper_is_function_wrapped](前奏白名單/五步名冊/結尾 exit/bash -n);之後再有長跑 wrapper 沿用這個寫法,不要各自發明(代碼審 r1 架構對齊席)。實驗 [[Verification/2026-09-05_wrapper邊跑邊改實驗]]
+   KEY:★2026-09-06 訂正暫停開關的位置★:09-05 那版把 LUMOS_AUTOLOOP_OFF 寫在 daily-governance.sh 裡包住整支 autonomous-loop.sh,結果檢索考卷、情境探針、空轉提醒與 14 天升級鏈、回放週跑、backlog 每日衰減這五段一起停了——而三處筆記寫著「便宜的日常段照跑」,落地當下那句就是假的。★監看的東西和被監看的東西同命★,回訪到期的升級鏈因此沒有出口,那正是同期「五件逾期沒人管」的上游原因。修法照 feature toggle 只包最小單元:開關搬進 autonomous-loop.sh、放在選 gap 之前,wrapper 無條件呼叫 [test:t_autoloop_pause_only_stops_dispatch]
+   KEY:[2026-09-21]回放週跑的「夠快就全量跑」門檻改成常數 `FULL_SWEEP_SECONDS=180`(原本寫死 60 秒):存量長到 134 包、實測全量 58 秒、平均 0.45 秒一包,估 60.3 秒剛好卡在舊門檻外,於是每週只抽 5 包、跑完一圈要半年(游標實況 done 110/134)。180 秒仍在 300 秒總預算內,存量約 400 包才會退回抽樣;測試 t_full_sweep_threshold_covers_real_stock 用 134 包 × 0.45 秒釘住,門檻改回 60 就翻紅
+   SEE:[[Projects/週評通知改看重複失敗與顯著下降_計劃]]、[[Systems/codex-harness]]
+   DEP:governance/daily-governance.sh(真入口:launchd com.enzo.lumos.daily-governance 09:30 單次喚醒,腳本內串接呼叫——原「兩支獨立 cron 09:30/10:10」因 Mac 閉蓋睡眠中途醒不來已棄,見該檔頭註)｜governance/autonomous-loop.sh(被 daily-governance.sh:26 以 --dry-run 6 呼叫)｜autonomous_loop/{gap_select,backlog,cross_audit,confidence_report,line_notify,orchestrator_result,run_ledger,replay_weekly}.py(replay_weekly=每週凍結判定回放:新凍必跑+輪替抽 5,實測夠便宜才升級全量) + orchestrator-prompt.md｜scripts/lumos canary record / loop status｜gh CLI｜LINE curl broadcast
+   TEST:scripts/test_autonomous_loop.py 全綠(2026-08-30 機械數=106;08-21 時為 53;★原記 27(2026-08-21 程式碼實證)★);dry-run 端到端真機跑通 06-20→06-26(入口現=daily-governance 09:30;測試數 2026-08-30 為 106 條)
+   VERIFY:[[Verification/2026-06-20_autonomous-iteration-loop]]
+   PITFALL:自主迴圈的週彙總與重跑判定若直接開舊帳檔,啟用分段帳之後新紀錄全部漏算 [出處:[[Projects/帳本拆成分段檔_計劃]] 盤點] [根因:新紀錄寫在分段,不在舊帳] [觸發:替這一帶加讀帳的程式] [不適用:讀本迴圈自己的執行紀錄檔] [修法:一律走週彙總那支的合併讀取函式,它呼叫 lumos ledger cat] [repro:在啟用分段帳的專案跑週彙總,對照 lumos ledger cat canary 的 auto- 開頭筆數]
+   WHY:週彙總的函式收合併後的行清單,也還收一個檔案路徑 [出處:[[Projects/帳本拆成分段檔_計劃]] 範圍 5] [因:既有測試與手動分析拿單一檔餵它,不必為了它們先建一個啟用分段的專案] [不選:只收專案根目錄(每支測試都要起子程序,慢一秒以上)]
+   WHY:合併讀帳讀不到(帳壞、逾時)時丟錯,不回空清單;週回放把它記進錯誤清單、已凍結的照樣重放 [出處:2026-12-23 代碼審第一輪資源席] [因:空清單會被算成「這週零筆、沒有連續失敗」,該喊人的不喊] [不選:只在標準錯誤講一聲再回空的(沒人看那個檔)]
++  PITFALL:自主迴圈沒拿到鎖就退出時,會刪掉呼叫的人環境變數 SCRATCH 指的整個目錄 [出處:2026-12-26 代碼審補看資安席] [根因:收尾器裝在取鎖之前,會刪的變數到後面才賦值,先讀到繼承來的同名環境變數] [觸發:shell 腳本先裝收尾器、後面才賦值它要刪的路徑] [不適用:變數在裝收尾器之前就清空] [修法:裝收尾器之前先清空它會刪的變數] [test:t_run_lock_refused_keeps_caller_files]
+ decisions:
+   - content: 定調為「自動備料 + 自審 + 停在放行閘等人」,而非「無人迭代」;放行(merge PR)永遠人手動,自動只到「備好待放行 spec」,絕不自動實作 / 自動 merge
+     id: d1
+     context: user 願景是「永遠在迭代的 lumos」;但全自動判收斂仍是沒閉合的迴歸(judge/cross-family 也是 AI、也會錯),且自動 brainstorm 沒人回澄清、AI 自選 gap 有自我強化偏誤
+     why_chosen: 放大放行帶寬不等於消滅放行;末端人 review PR 是全鏈唯一外部錨點、最後真兜底,對齊「AI 全工人只驗證撐不起、人只在最高槓桿放行點」
+     decided: 2026-06-20
+     valid: true
+   - content: dry-run≠模擬——orchestrator-prompt 加「執行紀律」塊強制真執行所有工具,收尾前自查 scratch spec + .canary-log.jsonl 必須存在,否則本輪無效重做;dry-run 與 --pr 唯一差別在收尾(寫 pending vs 開 PR),過程完全相同
+     id: d2
+     context: 06-23 真機發現 orchestrator 把 dry-run 誤解成「腦內模擬、什麼都不真做」——report converged/endorsed 但 scratch spec 空、無 canary-log,canary/judge/cross-family 全是它自說自話的幻覺,架空整個 loop(很可能從 06-20 上線起一直如此)
+diff --git a/docs/lumos-toolchain-knowledge/Systems/排程整跑鎖.md b/docs/lumos-toolchain-knowledge/Systems/排程整跑鎖.md
+index 5c83a5ee3..bbef2bfac 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/排程整跑鎖.md
++++ b/docs/lumos-toolchain-knowledge/Systems/排程整跑鎖.md
+@@ -49,21 +49,21 @@ verified_by:
+ 
+ 1. 先切到要更新的那份主目錄的最上層,再查三支腳本都沒在跑、三個舊鎖目錄都不在。第一行印出的路徑要是那份主目錄,否則是在別的地方查,結果不算數:
+ 
+    ```
+    git rev-parse --show-toplevel
+    pgrep -fl 'daily-governance.sh|autonomous-loop.sh|wrapper-watchdog.sh'
+    find governance -maxdepth 1 -name '.*.lock'
+    ```
+ 
+ 2. 後兩個指令都沒有印出任何東西(包括錯誤訊息),才更新。
+-3. 更新完再查一次新鎖檔有沒有程序開著。沒有輸出就是沒有;印「No such file or directory」是新版還沒跑過,也算沒有:
++3. 更新完再查一次新鎖檔有沒有程序開著。沒有輸出就是沒有;說 `run-locks` 這個目錄「No such file or directory」是新版還沒跑過,也算沒有。訊息裡說找不到的是 `lsof`,代表這台機器沒有這個工具、根本沒查成,不能當成沒有:
+ 
+    ```
+    find ~/.local/state/lumos/run-locks -name '*.lock' -exec lsof {} +
+    ```
+ 
+ - 忘了查,每日治理與自主迴圈也不會雙開:新版看到舊鎖目錄就不跑並說原因;舊版跑完會自己清掉,下一次就正常。看門狗會照樣做完,最多重複通知一次。
+ - 舊版是被強制結束的,目錄會留著。確認沒有舊版在跑,再照訊息裡的指令刪。
+ - 剩一個毫秒級的空檔:舊版已經起跑、還沒建鎖目錄的那一瞬間更新。所以才要求先查。
+ 
+ ## 退回舊版
+diff --git a/docs/lumos-toolchain-knowledge/Verification/排程鎖換核心檔案鎖實跑_2026-12-26.md b/docs/lumos-toolchain-knowledge/Verification/排程鎖換核心檔案鎖實跑_2026-12-26.md
+index e53091e01..5f2258a69 100644
+--- a/docs/lumos-toolchain-knowledge/Verification/排程鎖換核心檔案鎖實跑_2026-12-26.md
++++ b/docs/lumos-toolchain-knowledge/Verification/排程鎖換核心檔案鎖實跑_2026-12-26.md
+@@ -21,20 +21,21 @@ plan_refs:
+ |---|---|---|
+ | 線上檢查,不插等待 | 20 輪有 1 輪,兩份的持鎖時間重疊約 0.42 秒 | https://github.com/EnzoHsieh-Android/Lumos/actions/runs/51803623261 |
+ | 雲端 Linux,每台另開 8 個忙碌程序,舊測試 40 次 | 紅 1 次,約 800 輪 1 輪,重疊約 0.46 秒 | https://github.com/EnzoHsieh-Android/Lumos/actions/runs/51816734574 |
+ | 本機,只在指令之間插等待 | 兩條路、三支腳本都重現重疊 | 新測試在舊腳本上全部會紅 |
+ 
+ ## 換掉之後
+ 
+ | 做了什麼 | 結果 |
+ |---|---|
+ | 雲端 Linux 4 台、每台 8 個忙碌程序,搶鎖測試重複 100 次 | 全過,失敗率上限約 3%(95% 把握);https://github.com/EnzoHsieh-Android/Lumos/actions/runs/51837488317 。這是代碼審第一輪修補前的版本 |
++| 修補後的版本再送一次:搶鎖與兩條雙開的路各重複 100 次 | 判定與次數看那一趟的總結:https://github.com/EnzoHsieh-Android/Lumos/actions/runs/51844659203 |
+ | 拿掉上鎖那一行 | 同一套量法量到重疊,會紅 |
+ | 本機逐道改壞 35 處 | 每一處都有測試紅 |
+ 
+ 舊測試約 40 次紅 1 次。所以單獨看這 100 次全過,有大約 8% 的機會只是碰巧;主要的證據是兩條雙開的路都照步驟重演、改後不重疊,而且拿掉鎖會紅。
+ 
+ ## 每日治理完整跑一次
+ 
+ 在另開的複本、假的家目錄裡跑,訊息出口換成替身,沒有動主人的排程、主目錄與正式紀錄。
+ 
+ - 跑了 1513 秒,五步與鎖那一格全部是 0。
+diff --git a/governance/autonomous-loop.sh b/governance/autonomous-loop.sh
+index b8d598a52..86260c7c0 100755
+--- a/governance/autonomous-loop.sh
++++ b/governance/autonomous-loop.sh
+@@ -22,32 +22,34 @@ load_run_lock() {   # $1=共用上鎖程式;0=六個函式都在。三支腳本
+   # shellcheck disable=SC1090
+   . "$1"
+   [ -z "$had_e" ] || set -e
+   for f in run_lock_path run_lock_take run_lock_holder run_lock_holder_state run_lock_verify run_lock_finish; do
+     declare -F "$f" >/dev/null || return 1
+   done
+ }
+ # ── 收尾器:★整支只有這一個 trap,而且裝在取鎖之前★
+ # 跟 daily-governance.sh 同一種做法:沒拿到鎖時收鎖是空操作,不需要旗標,也不需要中途換 trap。
+ # 定義搬到取鎖之前之所以安全:收尾器開頭就用 GAP_JSON 空不空判「還沒選中題目」,
+-# 空的話只清鎖就回去,底下那些要跑到後面才有值的變數(LOGDIR/TODAY/REPO…)碰都不會碰到。
+-# 所以下面那排記帳變數必須跟著搬上來(set -u:沒宣告就讀會當場中止)。
++# 空的話只清暫存與鎖就回去,底下那些要跑到後面才有值的變數(LOGDIR/TODAY/REPO…)碰都不會碰到。
++# 所以下面那排變數必須跟著搬上來(set -u:沒宣告就讀會當場中止);SCRATCH、PROMPT_FILE 是收尾器會刪的,
++# 一定要在這裡清空——不然沒拿到鎖就退出時,會刪掉呼叫的人環境變數裡同名變數指到的目錄與檔。
+ #
+ # ── 收尾器做的四件事(auto-loop-repair-v2 [S1]+[S3]+[S4]):trap EXIT 統一做四件事——
+ # ①未處置 gap 原分放回(失敗不丟件,涵蓋全部早退點;滿 3 次熔斷 covered+喊人)
+ # ②結局落帳(結構化欄 --outcome/--usd;與成本抽取解耦,PARSE_FAIL 也有帳)
+ # ③連兩個有跑日全失敗 → LINE 喊人(素訊息,不套「備好待放行」模板)
+ # ④七天產出一行(失敗日也印——放 trap 就是為了這個)
+ # 內部所有指令都要 fail-open(|| true / if 判),trap 裡一個炸掉會吞掉後面全部。
+ # ★誠實邊界(code-r1 s2-f3)★:trap EXIT 接得住 bash 攔得到的退出,接不住 SIGKILL/斷電;
+ # 那個窗口由 in-flight 標記檔補——選中 gap 先落標記,下次開場發現殘留標記就放回。
+ GAP_JSON=""; GAP_DISPOSED=""; OUTCOME=""; COST_ARGS=""; FINAL_DONE=""; ROUND_RECORDED=""
++SCRATCH=""; PROMPT_FILE=""
+ INFLIGHT="$SCRIPT_DIR/.inflight-gap.json"
+ finalize(){
+   [ -n "$FINAL_DONE" ] && return 0; FINAL_DONE=1
+   rm -f "${PROMPT_FILE:-}" 2>/dev/null || true
+   [ -n "${SCRATCH:-}" ] && rm -rf "$SCRATCH" 2>/dev/null || true   # code-r1 s2-f5:暫存不累積
+   if [ -z "$GAP_JSON" ]; then run_lock_finish || exit 3; return 0; fi   # 還沒選中 gap 的早退(無日報/無 gap):無輪無帳
+   if [ -z "$GAP_DISPOSED" ]; then
+     RQ="$(echo "$GAP_JSON" | python3 -c "
+ import sys, json; sys.path.insert(0,'$REPO/governance')
+ from autonomous_loop import gap_select
+diff --git a/scripts/lumos_tests/test_run_lock.py b/scripts/lumos_tests/test_run_lock.py
+index ff7aeebef..76b734144 100644
+--- a/scripts/lumos_tests/test_run_lock.py
++++ b/scripts/lumos_tests/test_run_lock.py
+@@ -57,27 +57,27 @@ log('leave')
+ '''
+ 
+ 
+ class _RunLockScene:
+     """一份假的工作目錄加假的家目錄。kind=要測哪一支;unlocked=把上鎖那一行拿掉(對照組);real_auto=每日治理叫真的自主迴圈。"""
+ 
+     def __init__(self, kind, unlocked=False, real_auto=False, dirname="repo"):
+         import shutil as _sh
+         _need_src("governance/daily-governance.sh", "governance/autonomous-loop.sh", "governance/wrapper-watchdog.sh")
+         self.kind, self.procs = kind, []
++        self.umask = os.umask(0o022)      # 現場裡建的資料夾固定權限:預設權限放寬的機器(002)上,鎖不收別人也寫得進的資料夾
+         self.src = Path(GRAPHCTL).resolve().parent.parent / "governance"
+         self.top = Path(tempfile.mkdtemp(prefix="gctl-runlock-"))
+         self.repo, self.home, self.sync = self.top / dirname, self.top / "home", self.top / "sync"
+         self.g, self.bin = self.repo / "governance", self.home / ".local" / "bin"
+         for d in (self.g, self.repo / "scripts", self.bin, self.sync):
+             d.mkdir(parents=True)
+-        (self.home / ".local").chmod(0o700)      # 預設權限放寬的機器(umask 002)上,鎖不收別人也寫得進的資料夾
+         real = {n: _sh.which(n) for n in ("mkdir", "mv", "ps", "mktemp")}
+         real["python3"] = sys.executable
+         for n, r in real.items():
+             self.put(self.bin / n, _RL_STUB.replace("@BODY@", _RL_BODY.get(n, ":")).replace("@SYNC@", str(self.sync))
+                      .replace("@REAL@", r).replace("@NAME@", n))
+         self.put(self.sync / "hold", _RL_HOLD.replace("@PY@", sys.executable).replace("@SYNC@", str(self.sync)))
+         # 桌面通知的替身:記下訊息;看門狗拿到鎖之後第一件看得到的事就是發通知,所以持鎖那一步也放這裡
+         self.put(self.bin / "osascript", '#!/bin/sh\nfor m; do :; done\nprintf "%%s\\n" "$m" >> "%s/notes"\n'
+                  '[ -n "${RL_HOLD:-}" ] && "%s/hold"\nexit 0\n' % (self.sync, self.sync))
+         self.put(self.bin / "open", "#!/bin/sh\nexit 1\n")
+@@ -195,20 +195,21 @@ class _RunLockScene:
+         for p in self.procs:
+             try:
+                 os.killpg(p.pid, _sg.SIGKILL)
+             except (ProcessLookupError, PermissionError):
+                 pass
+             try:
+                 p.wait(timeout=20)
+             except Exception:
+                 pass
+         _sh.rmtree(self.top, ignore_errors=True)
++        os.umask(self.umask)
+ 
+     def __enter__(self):
+         return self
+ 
+     def __exit__(self, *_a):
+         self.close()
+ 
+ 
+ def _rl_overlaps(events):
+     """持鎖時間線 → 同時持鎖幾次:前一份還沒 leave 就又有一份 enter 算一次;同一時刻先算 leave。"""
+@@ -611,20 +612,35 @@ def t_run_lock_replaced_midrun_is_failure():
+         check("★開檔到上鎖之間檔被換掉:鎖到的是路徑上的新檔,後到的看得到★", rc == 0 and "正在跑" in out and sc.got() == 1, "rc=%s\n%s" % (rc, out[-400:]))
+         sc.leave(a)
+         sc.out(a)
+         check("那一份收尾也對得上", a.returncode == 0, a.returncode)
+     with _RunLockScene("daily") as sc:
+         sc.run("a", hold="0")
+         h = _j.loads((sc.g / ".daily-governance-health.json").read_text(encoding="utf-8"))
+         check("對照:鎖沒出事時記 0、整支算成功", h["steps"].get("lock") == 0 and h["total"] == 0, h)
+ 
+ 
++def t_run_lock_refused_keeps_caller_files():
++    """沒拿到鎖就退出的自主迴圈,不會刪掉環境變數 SCRATCH、PROMPT_FILE 剛好指到的目錄與檔案。"""
++    with _RunLockScene("auto") as sc:
++        keep = Path(sc.legacy).parent / "使用者自己的目錄"
++        keep.mkdir()
++        (keep / "a.txt").write_text("x", encoding="utf-8")
++        note = keep.parent / "使用者自己的檔.txt"
++        note.write_text("x", encoding="utf-8")
++        sc.legacy.mkdir()
++        out, rc = sc.run("a", hold="0", SCRATCH=str(keep), PROMPT_FILE=str(note))
++        check("前提:舊鎖目錄還在,自主迴圈拒跑(離開碼 3)", rc == 3 and sc.got() == 0, "rc=%s\n%s" % (rc, out[-500:]))
++        check("★拒跑時沒刪 SCRATCH 指的目錄★", (keep / "a.txt").is_file(), out[-500:])
++        check("★拒跑時沒刪 PROMPT_FILE 指的檔★", note.is_file(), out[-500:])
++
++
+ def t_run_lock_legacy_dir_refuses():
+     """[S9] 舊版留下的鎖目錄還在:不論裡面的程序死活都拒跑、離開碼 3、不動那個目錄;印的刪除指令貼回去指到同一個目錄。"""
+     import re as _re, subprocess as _sp
+     for kind in _RL_SCRIPTS:
+         for who, word in (("99999999", "不在"), (str(os.getpid()), "還在"), (None, "讀不到")):
+             with _RunLockScene(kind, dirname="有 空白'的 repo") as sc:
+                 sc.legacy.mkdir()
+                 if who:
+                     (sc.legacy / "pid").write_text(who, encoding="utf-8")
+                 before = sorted(p.name for p in sc.legacy.iterdir())
+@@ -968,12 +984,15 @@ def t_run_lock_single_source():
+         takes = _re.findall(r"^.*\brun_lock_take\b(?! run_lock).*$", code, _re.M)
+         takes = [x for x in takes if _re.search(r"run_lock_take \d", x)]
+         check("★%s:取鎖只叫一次,用描述子 %d★" % (kind, fd), len(takes) == 1 and "run_lock_take %d %s " % (fd, _RL_NAMES[kind]) in takes[0], takes)
+         left = [w for w in (".steal", "lstart", ".dead.", ".rel.", 'mkdir "$LOCKDIR"', 'mkdir "$WLOCK"', "boot_id") if w in t]
+         check("%s:沒有自製鎖的殘留" % kind, not left, left)
+         traps = [ln.strip() for ln in code.splitlines() if ln.strip().startswith("trap ")]
+         check("★%s:收尾器只有一個,裝在取鎖之前★" % kind, traps == ["trap finalize EXIT"] and takes and code.index("trap finalize EXIT") < code.index(takes[0]), traps)
+         m = _re.search(r"^( *)load_run_lock\(\) \{.*?^\1\}$", t, _re.S | _re.M)
+         loaders.add(_re.sub(r"^ +", "", m[0], flags=_re.M) if m else kind)
+     check("★三支的載入寫法一字不差★", len(loaders) == 1, len(loaders))
++    lib = "\n".join(ln for ln in (gov / "run-lock.sh").read_text(encoding="utf-8").splitlines() if not ln.lstrip().startswith("#"))
++    runs = _re.findall(r"\$\(python3 .{0,12}|^ *python3 .{0,12}", lib, _re.M)
++    check("★上鎖程式每一處 python 都帶隔離模式,不從目前目錄找模組★", len(runs) == 3 and all("python3 -I -c" in x for x in runs), runs)
+     ig = (gov / ".gitignore").read_text(encoding="utf-8").splitlines()
+     check("看門狗記鎖狀態的檔不進版控", ".wrapper-watchdog-lock-state" in ig, "")

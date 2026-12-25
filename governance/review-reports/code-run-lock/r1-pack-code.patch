@@ -1,0 +1,1144 @@
+diff --git a/governance/.gitignore b/governance/.gitignore
+index 6cbcb67fa..3fa5fe0dc 100644
+--- a/governance/.gitignore
++++ b/governance/.gitignore
+@@ -14,14 +14,15 @@ governance/nags-last-week.txt
+ autonomous_loop/decay-state.json
+ .autonomous-loop.lock/
+ .inflight-gap.json
+ # 壞行側檔(本機回收用,不是總帳)
+ *.jsonl.bad
+ # 每日治理 wrapper 的執行期狀態(2026-09-07 全 repo 審視 #18)——每台機器各自的事實,
+ # 提交出去等於帶著別人的日期散播(同上面那批的理由)。
+ .daily-governance.lock/
+ .daily-governance-health.json
+ .wrapper-watchdog-state
++.wrapper-watchdog-lock-state
+ logs/wrapper-watchdog.log
+ .wrapper-watchdog.lock/
+ # 通知用的 app:安裝時現建的產生物(同 scripts/bin/ 那支下載二進位的慣例)
+ .notifier/
+diff --git a/governance/autonomous-loop.sh b/governance/autonomous-loop.sh
+index 3117fb3eb..b8d598a52 100755
+--- a/governance/autonomous-loop.sh
++++ b/governance/autonomous-loop.sh
+@@ -1,249 +1,59 @@
+ #!/usr/bin/env bash
+ set -euo pipefail
+-export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
++export PATH="${HOME:-}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ REPO="$(cd "$SCRIPT_DIR/.." && pwd)"
+ MODE="${1:---dry-run}"
+ MAXR="${2:-6}"
+ # 非 dry-run 停用(2026-07-29 使用者裁定,Codex 外審採納):子 agent 權限隔離
+ # (Systems/nested-agent-permission-scope,planned)落地前,confused-deputy 已知漏洞
+ # 不留可執行入口——--pr 直接拒跑。解禁條件:read-only child isolation 落地+過 code-loop。
+ if [ "$MODE" != "--dry-run" ]; then
+   echo "autonomous-loop: 非 dry-run 已停用(2026-07-29 裁定,詳見圖譜 nested-agent-permission-scope);dry-run 照常" >&2
+   exit 2
+ fi
+-# ── 整跑鎖(code-r1 s2-f1/f2):launchd+人工同時跑會互蓋 backlog/archive——mkdir 原子搶鎖,
+-# 鎖裡放 PID;持鎖行程已死視為殘鎖接管。SIGKILL 殘鎖靠這條自癒。
+-#
+-# ★2026-09-07 補三個洞,三個都實測過★(全 repo 審視 #18 在抄這段時被五席挖出來,
+-#  當時只修了抄過去那一份,這裡是回頭把來源也修掉;守衛 t_daily_wrapper_lock_matches_source
+-#  比的是四個行為還在不在、不比逐字,所以兩邊寫法不必一樣):
+-#
+-#  ①★雙開★:「rm 掉舊鎖再 mkdir」擋不住這個排列——
+-#    A 刪 → A 建(成功)→ B 刪(把 A 剛建好的砍掉)→ B 建(成功),兩邊都以為自己拿到鎖。
+-#    ★set -e 幫不上忙★:兩個 mkdir 都成功,沒有非零可攔。實測這一段的舊邏輯
+-#    30 輪 × 8 行程有 1 輪多人同時拿到(比 daily-governance 的 19/30 低,是因為
+-#    set -e 攔掉了「輸的那個 mkdir 失敗」那半,但沒攔掉這條)。
+-#    改法:接管整段走一把「接管權」小鎖,進去後再確認殘鎖還是原來那一把。
+-#
+-#  ②★pid 被作業系統回收給無關的活行程★ → kill -0 說「活著」→ 這支永遠讓行、
+-#    自主迴圈永久停擺而且完全沒有訊息。實測:10 天前的殘鎖 + 一個活著的無關行程,
+-#    舊邏輯印「另一份正在跑」直接退出。改法:再問一次「那個 pid 的指令像不像我們這支」。
+-#    ★問不出來就保守當成活著★:誤判成死掉會雙開,比多讓一次行嚴重得多。
+-#
+-#  ③★pid 檔內容不是數字★(寫到一半被砍)→ 兩個分支都不成立 → 直接掉到「接管」,
+-#    連 0 秒齡的新鎖都搶。實測:pid 寫 garbage、鎖 0 秒齡,舊邏輯當場接管。
+-#    改法:非數字一律當成「pid 讀不到」,走鎖齡兜底那條。
+-# ★同源:daily-governance.sh 的取鎖段★。兩邊是同一把鎖的兩份拷貝,
+-# 血緣是雙向的——#18 那批先在 daily-governance.sh 上被五席修好,code-batch19 這批
+-# 再把修法搬回來,而 batch19 自己的三席又同時修了兩邊。任何一邊改了另一邊要跟著改;
+-# 守衛 t_daily_wrapper_lock_matches_source 會比對兩份的關鍵行為(雙向都查)。
+-LOCKDIR="$SCRIPT_DIR/.autonomous-loop.lock"
+-lock_secs_since() {   # $1=路徑;印出它幾秒前被動過;問不出來印空字串
+-  python3 -c 'import os,sys,time;print(int(time.time()-os.path.getmtime(sys.argv[1])))' "$1" 2>/dev/null || echo ''
+-}
+-lock_proc_start() {   # $1=pid;印出那個行程的身分(啟動時刻);pid 不存在或問不出來印空字串
+-  # ★Linux 讀核心原始值,不讀 ps 換算過的牆上時刻★(2026-12-22 主線 CI 實測雙開):
+-  # ps 的 lstart 是「開機時刻 + 開機後經過多久」換算出來的,而核心回報的開機時刻是
+-  # 「現在的牆上時鐘 - 開機後經過多久」——機器一校時(雲端虛擬機會定期校),同一個活著的
+-  # 行程問兩次就可能差一秒。差一秒在這裡等於「確定不是同一個行程」,活著的持鎖者被判成死的、
+-  # 鎖當場被搶走。/proc/<pid>/stat 第 22 欄是「開機後第幾個時脈啟動」,校時不會動它;
+-  # 配上開機識別碼(重開機後同一個 pid、同一個時脈數不會被當成同一個行程)。
+-  # macOS 沒有 /proc;那邊 lstart 來自核心存的啟動時刻本身,校時不會改它,照舊用 ps。
+-  if [ -r /proc/self/stat ]; then
+-    local s b f
+-    s="$(cat "/proc/$1/stat" 2>/dev/null || echo '')"
+-    b="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo '')"
+-    [ -z "$s" ] || [ -z "$b" ] && { echo ''; return 0; }
+-    # 第 2 欄是括號包住的程式名,裡面可能有空白與括號:從最後一個 ") " 之後才是固定欄位(第 3 欄起)
+-    read -r -a f <<< "${s##*) }"
+-    [ -n "${f[19]:-}" ] && echo "linux:$b:${f[19]}" || echo ''
+-    return 0
+-  fi
+-  ps -p "$1" -o lstart= 2>/dev/null | sed 's/^ *//;s/ *$//' || echo ''
+-}
+-lock_holder_alive() {   # $1=pid;0=就是當初建這把鎖的那個行程 1=確定不是 2=問不出來
+-  # ★不再用「指令列長得像不像我們」認人★(2026-09-07 code-batch19 通才席 blocker)。
+-  # 那個做法它實跑打穿了:持鎖者只要換個名字啟動(符號連結、包一層 wrapper、
+-  # 未來重構成 bin/run-with-lock.sh …),ps 的指令列裡就沒有我們的名字,
+-  # 活著的持鎖者會被判成死的,鎖當場被搶走——★它量到兩個行程同時跑起來★,
+-  # 而那正是這把鎖存在的唯一理由。改名字錨也只是把洞縮小,沒有關掉。
+-  #
+-  # 改用硬身分:pid 加上「那個行程的啟動時刻」。取鎖時把啟動時刻一起寫進鎖裡,
+-  # 之後拿 pid 去問系統要同一個值來比。pid 會被回收、名字會變,
+-  # 但「同一個 pid 而且啟動時刻一模一樣」只可能是同一個行程。
+-  # 舊格式的鎖(只有 pid 沒有啟動時刻)問不出來 → 回 2 → 呼叫端走鎖齡兜底。
+-  kill -0 "$1" 2>/dev/null || return 1
+-  local want got wk gk
+-  want="$(cat "$LOCKDIR/start" 2>/dev/null || echo '')"
+-  [ -z "$want" ] && return 2
+-  got="$(lock_proc_start "$1")"
+-  [ -z "$got" ] && return 2
+-  # ★兩邊格式不同就是認不出來,不是「確定不是」★:升級前寫進鎖的是 ps 的格式,
+-  # 升級後在 Linux 問到的是核心原始值——直接比會把活著的舊版持鎖者判成死的。走鎖齡兜底。
+-  case "$want" in linux:*) wk=linux ;; *) wk=ps ;; esac
+-  case "$got" in linux:*) gk=linux ;; *) gk=ps ;; esac
+-  [ "$wk" = "$gk" ] || return 2
+-  [ "$want" = "$got" ] && return 0
+-  return 1
+-}
+-lock_write_pid() {   # 兩個檔都走暫存→改名:這個 repo 的教訓是共用檔一律原子寫入
+-  # ★啟動時刻要先寫★:這樣「pid 檔存在」就保證「啟動時刻也在」,
+-  # 讀的人不會拿到只有一半的身分。
+-  local st; st="$(lock_proc_start $$)"
+-  [ -z "$st" ] && return 1
+-  local t="$LOCKDIR/start.tmp"
+-  echo "$st" > "$t" 2>/dev/null && mv -f "$t" "$LOCKDIR/start" 2>/dev/null || return 1
+-  t="$LOCKDIR/pid.tmp"
+-  echo $$ > "$t" 2>/dev/null && mv -f "$t" "$LOCKDIR/pid" 2>/dev/null
+-}
+-take_lock() {   # 0=拿到  1=別人在跑,正常讓行  2=鎖壞了,不正常
+-  # ★寫 pid 失敗要當成沒拿到★(r1 外家席 f1):這個函式被寫成 `take_lock || {...}`
+-  # 的左手邊,而 bash 在那個位置會把整個函式體的 set -e 關掉——
+-  # 所以「寫 pid 失敗就自動中止」是假的,失敗會被吞掉然後照樣回報成功。
+-  # 後果是我們在動 backlog,鎖裡卻沒有 pid;60 分鐘後別人用鎖齡兜底接管 → 雙開。
+-  if mkdir "$LOCKDIR" 2>/dev/null; then
+-    lock_write_pid && return 0
+-    rmdir "$LOCKDIR" 2>/dev/null || true
+-    echo "[$(date '+%F %T')] ★鎖建起來了但 pid 寫不進去($LOCKDIR)★——這次沒跑,要人來看" >&2
+-    return 2
+-  fi
+-  local oldpid; oldpid="$(cat "$LOCKDIR/pid" 2>/dev/null || echo '')"
+-  case "$oldpid" in ''|*[!0-9]*) oldpid="" ;; esac   # 見③:壞內容等同讀不到
+-  if [ -n "$oldpid" ]; then
+-    # ★不要寫成「呼叫;讀 $?」★:那個寫法只有在 take_lock 本身被當成 `||` 左手邊
+-    # 呼叫時才安全(bash 那時才會關掉 errexit)。誰哪天改成直接呼叫 take_lock,
+-    # 這裡就會在「持鎖者已死」這條完全正常的路上整支中止(通才席查證點 1)。
+-    local hv=0; lock_holder_alive "$oldpid" || hv=$?
+-    if [ "$hv" -eq 0 ]; then
+-      echo "[$(date '+%F %T')] 另一份 autonomous-loop 正在跑(pid $oldpid),本次退出——不搶寫 backlog"
+-      return 1
+-    fi
+-  fi
+-  if [ "$oldpid" = "" ] || [ "${hv:-2}" -eq 2 ]; then
+-    # 身分問不出來(舊格式的鎖、ps 讀不到)也走這條,不是無條件讓行——
+-    # 無條件讓行那條路上沒有兜底,一旦誤判就是永久停擺而且完全沒有訊息。
+-    # ★空 pid ≠ 殘鎖★(r2 d-f2 TOCTOU):對方可能剛 mkdir 成功、還沒來得及寫 pid。
+-    # 鎖齡用 python 算(stat -f 是 BSD 專屬,Linux 上整句壞掉;r3 e-f1)。
+-    # ★量不出=讓行★:寧可少跑一天,不搶對方剛拿到的鎖。
+-    local age; age="$(lock_secs_since "$LOCKDIR")"
+-    if [ -z "$age" ] || [ "$age" -lt 3600 ]; then
+-      echo "[$(date '+%F %T')] 另一份 autonomous-loop 疑似剛起步(鎖存在 ${age:-量不出}s、身分驗不出),本次退出讓行"
+-      return 1
+-    fi
+-  fi
+-  echo "[$(date '+%F %T')] 發現殘鎖(pid ${oldpid:-讀不到} 不是這支、或鎖齡過老),接管"
+-  # 見①:接管整段要互斥,而且進去之後要再確認一次
+-  local steal="$LOCKDIR.steal"
+-  if ! mkdir "$steal" 2>/dev/null; then
+-    local sage; sage="$(lock_secs_since "$steal")"
+-    if [ -z "$sage" ] || [ "$sage" -lt 60 ]; then
+-      echo "[$(date '+%F %T')] 另一個接管者正在處理,本次退出"; return 1
+-    fi
+-    # ★破接管權也要原子★(r1 外家席 f2):原本寫成「rm 掉再 mkdir」,
+-    # 那正是這一批在修的同一個形態——兩個人可以各刪一次各建一次,雙雙進到下面那段,
+-    # 然後各自在結尾無條件刪掉接管權,把還在裡面的第三個人曝出去。
+-    # 改用 mv:同一個目錄只有一個人搬得走,搬不走的就是輸的那個,直接讓行。
+-    # ★誠實記:這一改沒有行為層的守衛★——真正的互斥在下一層(`mv "$LOCKDIR"` 同一個來源
+-    # 只有一個人搬得走),所以就算兩個人都以為自己拿到接管權,也只有一個接管得成。
+-    # 通才席跑 15 輪 × 8 行程量到 0/15;我寫的「量得到」的測試量錯了(把合法的接續
+-    # 當成同時),CI 上翻紅才發現。留著的理由是「同一個形態不要留第二份」,
+-    # 守衛是結構層的:t_daily_wrapper_lock_matches_source 釘住兩支都要用 mv,改回去會紅。
+-    local sdead="$steal.dead.$$"
+-    mv "$steal" "$sdead" 2>/dev/null || { echo "[$(date '+%F %T')] 接管權剛被別人處理掉,本次退出"; return 1; }
+-    rm -rf "$sdead" 2>/dev/null || true
+-    rm -rf "$steal".dead.* 2>/dev/null || true
+-    mkdir "$steal" 2>/dev/null || { echo "[$(date '+%F %T')] 接管失敗(接管權搶不到),本次退出"; return 1; }
+-  fi
+-  local rc=1
+-  # ★進來之後再確認一次殘鎖還是我看到的那一把★。它守的窗口是「B 讀到舊 pid 決定接管、
+-  # 卡在接管權外面,A 在這期間完成接管並釋放接管權,B 才進去」——沒有這一句,
+-  # B 會把 A 那把全新的鎖搬走,兩邊同時跑。
+-  # ★這句話我原本寫成「沒辦法從外部穩定構造,所以沒有守衛」,那是錯的★(r1 外家席 f6 指出):
+-  # 只要在 B 印出「發現殘鎖」之後把 B 停住(SIGSTOP)、替它把鎖換成 A 的新鎖、再放行,
+-  # 順序就是穩定的。守衛已補在 test_autonomous_loop.py 的 takeover_rechecks_pid 那支。
+-  local nowpid; nowpid="$(cat "$LOCKDIR/pid" 2>/dev/null || echo '')"
+-  case "$nowpid" in ''|*[!0-9]*) nowpid="" ;; esac
+-  if [ "$nowpid" != "$oldpid" ]; then
+-    echo "[$(date '+%F %T')] 進來後發現鎖已經換人(pid ${nowpid:-讀不到}),不接管,本次退出"
+-  else
+-    local dead="$LOCKDIR.dead.$$"
+-    if ! mv "$LOCKDIR" "$dead" 2>/dev/null; then
+-      if [ ! -w "$SCRIPT_DIR" ]; then
+-        echo "[$(date '+%F %T')] ★鎖搬不走而且 $SCRIPT_DIR 寫不進去★——這次沒跑,要人來看" >&2
+-        rc=2
+-      else
+-        echo "[$(date '+%F %T')] 接管失敗(鎖剛被釋放),本次退出"
+-      fi
+-    else
+-      rm -rf "$dead" 2>/dev/null || true
+-      rm -rf "$LOCKDIR".dead.* 2>/dev/null || true
+-      if ! mkdir "$LOCKDIR" 2>/dev/null; then
+-        echo "[$(date '+%F %T')] ★接管後鎖建不起來($LOCKDIR)★——這次沒跑,要人來看" >&2
+-        rc=2
+-      elif ! lock_write_pid; then
+-        rmdir "$LOCKDIR" 2>/dev/null || true
+-        echo "[$(date '+%F %T')] ★接管後 pid 寫不進去($LOCKDIR)★——這次沒跑,要人來看" >&2
+-        rc=2
+-      else
+-        rc=0
+-      fi
+-    fi
+-  fi
+-  rm -rf "$steal" 2>/dev/null || true
+-  return "$rc"
+-}
+-
+-release_lock() {
+-  # ★只清自己的那把★:收尾原本是無條件 rm——如果這支跑到一半被別人★合法接管★走了
+-  # (殘鎖判定成立時真的會發生),那一下刪的是別人正在用的鎖。
+-  # 判準是鎖裡的 pid 是不是自己,不另外用旗標:旗標只知道「我曾經拿到過」,
+-  # 而且「拿到鎖」跟「設旗標」之間有一個收不到訊號的窗口(r1 外家席 f3)。
+-  [ "$(cat "$LOCKDIR/pid" 2>/dev/null || echo '')" = "$$" ] || return 0
+-  # ★先搬走再確認★(r1 外家席 f5):讀 pid 跟刪目錄中間還有一段,
+-  # 那段時間裡鎖可能已經合法換人,無條件 rm 刪掉的是新持有者正在用的鎖。
+-  # mv 是原子的:搬得走才輪到我處置,搬完再看一次裡面的 pid 是不是自己。
+-  local held="$LOCKDIR.rel.$$"
+-  mv "$LOCKDIR" "$held" 2>/dev/null || return 0
+-  if [ "$(cat "$held/pid" 2>/dev/null || echo '')" = "$$" ]; then
+-    rm -rf "$held" 2>/dev/null || true
+-  else
+-    # 搬到的是別人的:原樣還回去。還不回去(對方已經另建一把)就留著不刪
+-    # ——留一坨看得見的證據,比默默刪掉別人的鎖好。
+-    mv "$held" "$LOCKDIR" 2>/dev/null || \
+-      echo "[$(date '+%F %T')] ★收尾搬到的不是自己的鎖、又還不回去★:留在 $held,要人來看" >&2
+-  fi
++# ── 整跑鎖:launchd 與人工同時跑會互蓋 backlog/archive。做法在 run-lock.sh,三支排程腳本共用 ──
++load_run_lock() {   # $1=共用上鎖程式;0=六個函式都在。三支腳本同一種寫法(t_run_lock_single_source 比對)
++  # macOS 內建的 bash 3.2 在 set -e 下載入壞掉的檔會直接以 0 結束,接在後面的處理不會跑:
++  # 所以先用同一個 bash 查語法,關掉 -e 才載入,載完還原成原本的樣子(有的腳本本來就沒開 -e)。
++  local had_e="" f
++  "$BASH" -n "$1" 2>/dev/null || return 1
++  case $- in *e*) had_e=1; set +e ;; esac
++  # shellcheck disable=SC1090
++  . "$1"
++  [ -z "$had_e" ] || set -e
++  for f in run_lock_path run_lock_take run_lock_holder run_lock_holder_state run_lock_verify run_lock_finish; do
++    declare -F "$f" >/dev/null || return 1
++  done
+ }
+ # ── 收尾器:★整支只有這一個 trap,而且裝在取鎖之前★
+-# 這是照 daily-governance.sh 註解⑤的既有做法寫的(那支也是單一 trap 裝在取鎖前,
+-# 靠收尾器自己確認鎖裡的 pid 是不是自己)。r1 架構對齊席 F1 指出這批原本改成
+-# 「臨時 trap + 全域旗標 + 中途換 trap」,那是這個 repo 原本沒有的第二種做法。
++# 跟 daily-governance.sh 同一種做法:沒拿到鎖時收鎖是空操作,不需要旗標,也不需要中途換 trap。
+ # 定義搬到取鎖之前之所以安全:收尾器開頭就用 GAP_JSON 空不空判「還沒選中題目」,
+ # 空的話只清鎖就回去,底下那些要跑到後面才有值的變數(LOGDIR/TODAY/REPO…)碰都不會碰到。
+ # 所以下面那排記帳變數必須跟著搬上來(set -u:沒宣告就讀會當場中止)。
+ #
+ # ── 收尾器做的四件事(auto-loop-repair-v2 [S1]+[S3]+[S4]):trap EXIT 統一做四件事——
+ # ①未處置 gap 原分放回(失敗不丟件,涵蓋全部早退點;滿 3 次熔斷 covered+喊人)
+ # ②結局落帳(結構化欄 --outcome/--usd;與成本抽取解耦,PARSE_FAIL 也有帳)
+ # ③連兩個有跑日全失敗 → LINE 喊人(素訊息,不套「備好待放行」模板)
+ # ④七天產出一行(失敗日也印——放 trap 就是為了這個)
+ # 內部所有指令都要 fail-open(|| true / if 判),trap 裡一個炸掉會吞掉後面全部。
+ # ★誠實邊界(code-r1 s2-f3)★:trap EXIT 接得住 bash 攔得到的退出,接不住 SIGKILL/斷電;
+ # 那個窗口由 in-flight 標記檔補——選中 gap 先落標記,下次開場發現殘留標記就放回。
+ GAP_JSON=""; GAP_DISPOSED=""; OUTCOME=""; COST_ARGS=""; FINAL_DONE=""; ROUND_RECORDED=""
+ INFLIGHT="$SCRIPT_DIR/.inflight-gap.json"
+ finalize(){
+   [ -n "$FINAL_DONE" ] && return 0; FINAL_DONE=1
+   rm -f "${PROMPT_FILE:-}" 2>/dev/null || true
+   [ -n "${SCRATCH:-}" ] && rm -rf "$SCRATCH" 2>/dev/null || true   # code-r1 s2-f5:暫存不累積
+-  if [ -z "$GAP_JSON" ]; then release_lock; return 0; fi   # 還沒選中 gap 的早退(無日報/無 gap):無輪無帳
++  if [ -z "$GAP_JSON" ]; then run_lock_finish || exit 3; return 0; fi   # 還沒選中 gap 的早退(無日報/無 gap):無輪無帳
+   if [ -z "$GAP_DISPOSED" ]; then
+     RQ="$(echo "$GAP_JSON" | python3 -c "
+ import sys, json; sys.path.insert(0,'$REPO/governance')
+ from autonomous_loop import gap_select
+ g=json.load(sys.stdin)
+ print(gap_select.requeue_pipeline_fail('$SCRIPT_DIR/backlog.jsonl', g, '$SCRIPT_DIR/covered.jsonl'))
+ " 2>>"$LOGDIR/finalize-$TODAY.err" || echo '?')"
+     log "失敗不丟件:gap 已放回 backlog($RQ;分數不動,pipeline_failures 累計,滿 3 次轉 covered 留人)"
+     if [ "$RQ" = "covered" ]; then
+       MSG="⚠ 自主迴圈:某 gap 連 3 次管線失敗,已轉 covered 留人手動(weakness 見 governance/covered.jsonl 末行)"       LINE_TOKEN="$(cat "$HOME/.config/ai-daily/line_token" 2>/dev/null)" python3 -c "
+@@ -277,28 +87,29 @@ print('CONSEC_FAIL' if run_ledger.consecutive_fail_days(lg,'$TODAY') else 'OK')
+       log "⚠ 連兩個有跑日全是管線失敗——不是天氣,喊人"
+       MSG="⚠ 自主迴圈連兩個有跑日管線全失敗($(echo "$LEDGER_OUT" | head -1));死因分類看 canary 帳 outcome 欄,log $LOGDIR/"       LINE_TOKEN="$(cat "$HOME/.config/ai-daily/line_token" 2>/dev/null)" python3 -c "
+ import sys, os; sys.path.insert(0,'$REPO/governance')
+ from autonomous_loop import line_notify
+ t=os.environ.get('LINE_TOKEN','')
+ print('LINE', line_notify.send(line_notify.build_alert(os.environ['MSG']), t) if t else 'no-token')" || true
+     fi
+   else
+     log "七天彙總:算不出來(詳 $LOGDIR/finalize-$TODAY.err)——不擋收尾,但這行沒了要查"
+   fi
+-  release_lock
++  run_lock_finish || exit 3
+ }
+-# ★取鎖與收尾之間不能有裸奔的窗口★:取鎖成功到「裝好收尾」之間如果收到 TERM/HUP,
+-# 鎖就會留到 60 分鐘後才自癒(r1 架構對齊席 F1 + 外家席 f3)。
+-# 收尾器自己會驗鎖裡的 pid 是不是自己,沒拿到鎖時呼叫它是空操作,
+-# 所以 trap 可以無條件裝在取鎖之前,不需要旗標,也不需要中途換 trap。
++if ! load_run_lock "$SCRIPT_DIR/run-lock.sh"; then
++  echo "[$(date '+%F %T')] ★共用上鎖程式載不進來($SCRIPT_DIR/run-lock.sh 不見了、語法錯或少了函式)★——這次沒跑,要人來看" >&2
++  exit 3
++fi
+ trap finalize EXIT
+-take_lock || { _lk=$?; [ "$_lk" -eq 2 ] && exit 3; exit 0; }
++# ★只認 0(拿到)與 1(別人正常在跑)★:其他一律當成有問題,不准偽裝成成功
++run_lock_take 8 autonomous-loop "$SCRIPT_DIR" "$SCRIPT_DIR/.autonomous-loop.lock" || { [ "$?" -eq 1 ] && exit 0; exit 3; }
+ 
+ TODAY="$(date +%F)"
+ REPORT="$SCRIPT_DIR/reports/governance-$TODAY.json"
+ PENDING="$SCRIPT_DIR/pending";  mkdir -p "$PENDING"
+ LOGDIR="$SCRIPT_DIR/logs";      mkdir -p "$LOGDIR"
+ SCRATCH="$(mktemp -d "/tmp/auto-loop-$TODAY.XXXXXX")"; mkdir -p "$SCRATCH/kg" "$SCRATCH/spec"   # mktemp:防可預測路徑搶佔(外審 minor)
+ log(){ echo "[$(date '+%F %T')] $*"; }
+ 
+ 
+ # ── in-flight 殘留回收(code-r1 s2-f3):上次被 SIGKILL/斷電砍在半路的 gap 放回 ──
+diff --git a/governance/daily-governance.sh b/governance/daily-governance.sh
+index 2919288e7..3fda93c7a 100755
+--- a/governance/daily-governance.sh
++++ b/governance/daily-governance.sh
+@@ -26,234 +26,70 @@ main() {
+   # ★所有東西都在 main() 體內★(守衛 t_daily_governance_wrapper_is_function_wrapped 釘死):
+   # bash 是邊讀邊執行,main() 外面的任何一行——包含變數指派與函式定義——在檔案被截斷或
+   # 邊跑邊改時都會先被執行。函式體要找到配對的 } 才算讀完,所以整包放進來才是真的安全。
+   # 第一版把鎖與健康檔那幾支放在 main() 外面,守衛當場擋下,而它是對的。
+   HEALTH="$DIR/.daily-governance-health.json"   # 不進版控:每台機器各自的事實
+   # ★這支的 stdout 由 launchd 導到這裡★(那份 plist 的 StandardOutPath)。
+   # wrapper-watchdog.sh 在健康檔不在時會讀它當第二個來源,所以這是兩邊共用的約定:
+   # 改一邊要改另一邊,守衛 t_wrapper_log_path_agrees 會比對。
+   # 這一側自己不寫它(是 launchd 寫的),宣告在這裡是為了讓約定看得見、grep 得到。
+   WRAPPER_LOG="$DIR/logs/daily-wrapper.log"
+-  LOCKDIR="$DIR/.daily-governance.lock"
+-  # ── 整跑鎖 ──────────────────────────────────────────────────────────────────
+-  # ★同源:autonomous-loop.sh 的取鎖段★(2026-09-07 全 repo 審視 #18 抄過來)。
+-  # 那邊改了這裡要跟著改;守衛 t_daily_wrapper_lock_matches_source 會比對兩份的關鍵行為。
+-  #
+-  # 抄的時候要知道這幾件事(第一版的計劃寫錯或漏了其中三件,設計審 r1 三席抓出來;
+-  # 另外五件是代碼審 r1 五席各自「真的跑實驗」跑出來的,不是讀碼推論):
+-  #  ① 建目錄是唯一的原子取鎖點。
+-  #  ② ★判「持鎖的還活著嗎」不能只用 kill -0★——作業系統會把 pid 回收給完全無關的行程,
+-  #     那時 kill -0 說「活著」,這支就永遠讓行、五步永遠不跑,而且完全沒有訊息。
+-  #     ★第一版是再問「那個 pid 的指令長得像不像我們這支」,那個做法錯了★
+-  #     (2026-09-07 code-batch19 通才席實跑打穿:持鎖者換個名字啟動就認不出來,
+-  #     鎖被搶走、兩個行程同時跑)。現在改成硬身分——取鎖時把自己的啟動時刻寫進鎖裡,
+-  #     之後拿 pid 去問系統要同一個值來比。細節在下面 holder_alive 的註解。
+-  #     問不出來不是無條件讓行,是掉到③的鎖齡兜底:無條件讓行那條路上沒有兜底,
+-  #     一旦誤判就回到「永久停擺而且完全沒有訊息」。
+-  #  ③ 60 分鐘只用在「pid 讀不到」那個競態(對方剛建好目錄還沒寫 pid)。
+-  #     ★「讀不到」包含「內容不是數字」★:pid 檔被寫壞(寫到一半被砍)時,第一版兩個分支
+-  #     都不成立,直接掉到「接管」,連 0 秒齡的新鎖都搶。
+-  #  ④ ★接管要用 mv 把舊鎖原子搬走,不是「rm 掉再 mkdir」★。rm+mkdir 擋不住這個排列:
+-  #     A 刪 → A 建(成功)→ B 刪(把 A 剛建好的砍掉)→ B 建(成功),兩邊都以為自己拿到鎖。
+-  #     實測:八個行程搶同一把殘鎖,30 輪有 19 輪出現多人同時拿到;拿真腳本跑,15 輪有 2 輪雙開。
+-  #     改用 mv 之後,兩個接管者只有一個的 rename 會成功,另一個的來源已經不在。
+-  #     附帶好處:mv 要的是外層目錄的寫權限,所以鎖目錄自己變唯讀時也不會卡死。
+-  #  ⑤ ★清除靠 trap EXIT,而且 trap 要裝在取鎖之前★:這支用 set -u,踩到未設變數會立刻中止,
+-  #     手寫在結尾的清除根本不會執行。裝在取鎖之後則留下一個「拿到鎖但還沒裝 trap」的窗口。
+-  #     裝在前面之所以安全,是因為 finalize 會先確認鎖裡的 pid 就是自己才動手。
+-  finalize() {
+-    [ "$(cat "$LOCKDIR/pid" 2>/dev/null || echo '')" = "$$" ] || return 0
+-    # ★先搬走再確認★(2026-09-07 code-batch19 外家席 f5):讀 pid 跟刪目錄中間還有一段,
+-    # 那段時間裡鎖可能已經合法換人,無條件 rm 刪掉的是新持有者正在用的鎖。
+-    # mv 是原子的:搬得走才輪到我處置,搬完再看一次裡面的 pid 是不是自己。
+-    local held="$LOCKDIR.rel.$$"
+-    mv "$LOCKDIR" "$held" 2>/dev/null || return 0
+-    if [ "$(cat "$held/pid" 2>/dev/null || echo '')" = "$$" ]; then
+-      rm -rf "$held" 2>/dev/null || true
+-    else
+-      # 搬到的是別人的:原樣還回去。還不回去(對方已經另建一把)就留著不刪
+-      # ——留一坨看得見的證據,比默默刪掉別人的鎖好。
+-      mv "$held" "$LOCKDIR" 2>/dev/null || \
+-        echo "[$(ts)] ★收尾搬到的不是自己的鎖、又還不回去★:留在 $held,要人來看" >&2
+-    fi
+-  }
+-  lock_secs_since() {   # $1=路徑;印出它幾秒前被動過;問不出來印空字串
+-    python3 -c 'import os,sys,time;print(int(time.time()-os.path.getmtime(sys.argv[1])))' "$1" 2>/dev/null || echo ''
+-  }
+-  lock_proc_start() {   # $1=pid;印出那個行程的身分(啟動時刻);pid 不存在或問不出來印空字串
+-    # ★Linux 讀核心原始值,不讀 ps 換算過的牆上時刻★(2026-12-22 主線 CI 實測雙開):
+-    # ps 的 lstart 是「開機時刻 + 開機後經過多久」換算出來的,而核心回報的開機時刻是
+-    # 「現在的牆上時鐘 - 開機後經過多久」——機器一校時(雲端虛擬機會定期校),同一個活著的
+-    # 行程問兩次就可能差一秒。差一秒在這裡等於「確定不是同一個行程」,活著的持鎖者被判成死的、
+-    # 鎖當場被搶走。/proc/<pid>/stat 第 22 欄是「開機後第幾個時脈啟動」,校時不會動它;
+-    # 配上開機識別碼(重開機後同一個 pid、同一個時脈數不會被當成同一個行程)。
+-    # macOS 沒有 /proc;那邊 lstart 來自核心存的啟動時刻本身,校時不會改它,照舊用 ps。
+-    if [ -r /proc/self/stat ]; then
+-      local s b f
+-      s="$(cat "/proc/$1/stat" 2>/dev/null || echo '')"
+-      b="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo '')"
+-      [ -z "$s" ] || [ -z "$b" ] && { echo ''; return 0; }
+-      # 第 2 欄是括號包住的程式名,裡面可能有空白與括號:從最後一個 ") " 之後才是固定欄位(第 3 欄起)
+-      read -r -a f <<< "${s##*) }"
+-      [ -n "${f[19]:-}" ] && echo "linux:$b:${f[19]}" || echo ''
+-      return 0
+-    fi
+-    ps -p "$1" -o lstart= 2>/dev/null | sed 's/^ *//;s/ *$//' || echo ''
+-  }
+-  holder_alive() {   # $1=pid;0=就是當初建這把鎖的那個行程 1=確定不是 2=問不出來
+-    # ★不再用「指令列長得像不像我們」認人★(2026-09-07 code-batch19 通才席 blocker)。
+-    # 那個做法它實跑打穿了:持鎖者只要換個名字啟動(符號連結、包一層 wrapper、
+-    # 未來重構成 bin/run-with-lock.sh …),ps 的指令列裡就沒有我們的名字,
+-    # 活著的持鎖者會被判成死的,鎖當場被搶走——★它量到兩個行程同時跑起來★,
+-    # 而那正是這把鎖存在的唯一理由。改名字錨也只是把洞縮小,沒有關掉。
+-    #
+-    # 改用硬身分:pid 加上「那個行程的啟動時刻」。取鎖時把啟動時刻一起寫進鎖裡,
+-    # 之後拿 pid 去問系統要同一個值來比。pid 會被回收、名字會變,
+-    # 但「同一個 pid 而且啟動時刻一模一樣」只可能是同一個行程。
+-    # 舊格式的鎖(只有 pid 沒有啟動時刻)問不出來 → 回 2 → 呼叫端走鎖齡兜底。
+-    kill -0 "$1" 2>/dev/null || return 1
+-    local want got wk gk
+-    want="$(cat "$LOCKDIR/start" 2>/dev/null || echo '')"
+-    [ -z "$want" ] && return 2
+-    got="$(lock_proc_start "$1")"
+-    [ -z "$got" ] && return 2
+-    # ★兩邊格式不同就是認不出來,不是「確定不是」★:升級前寫進鎖的是 ps 的格式,
+-    # 升級後在 Linux 問到的是核心原始值——直接比會把活著的舊版持鎖者判成死的。走鎖齡兜底。
+-    case "$want" in linux:*) wk=linux ;; *) wk=ps ;; esac
+-    case "$got" in linux:*) gk=linux ;; *) gk=ps ;; esac
+-    [ "$wk" = "$gk" ] || return 2
+-    [ "$want" = "$got" ] && return 0
+-    return 1
+-  }
+-  write_pid() {   # 兩個檔都走暫存→改名:這個 repo 的教訓是共用檔一律原子寫入
+-    # ★啟動時刻要先寫★:這樣「pid 檔存在」就保證「啟動時刻也在」,
+-    # 讀的人不會拿到只有一半的身分。
+-    local st; st="$(lock_proc_start $$)"
+-    [ -z "$st" ] && return 1
+-    local t="$LOCKDIR/start.tmp"
+-    echo "$st" > "$t" 2>/dev/null && mv -f "$t" "$LOCKDIR/start" 2>/dev/null || return 1
+-    t="$LOCKDIR/pid.tmp"
+-    echo $$ > "$t" 2>/dev/null && mv -f "$t" "$LOCKDIR/pid" 2>/dev/null
++  # ── 整跑鎖:做法在 run-lock.sh,三支排程腳本共用 ──
++  load_run_lock() {   # $1=共用上鎖程式;0=六個函式都在。三支腳本同一種寫法(t_run_lock_single_source 比對)
++    # macOS 內建的 bash 3.2 在 set -e 下載入壞掉的檔會直接以 0 結束,接在後面的處理不會跑:
++    # 所以先用同一個 bash 查語法,關掉 -e 才載入,載完還原成原本的樣子(有的腳本本來就沒開 -e)。
++    local had_e="" f
++    "$BASH" -n "$1" 2>/dev/null || return 1
++    case $- in *e*) had_e=1; set +e ;; esac
++    # shellcheck disable=SC1090
++    . "$1"
++    [ -z "$had_e" ] || set -e
++    for f in run_lock_path run_lock_take run_lock_holder run_lock_holder_state run_lock_verify run_lock_finish; do
++      declare -F "$f" >/dev/null || return 1
++    done
+   }
+-  take_lock() {   # 0=拿到  1=別人在跑,正常讓行  2=鎖壞了,不正常
+-    # ★寫 pid 失敗要當成沒拿到★(外家席 f1):這支沒開 set -e(檔頭第 12 行寫了理由),
+-    # 所以 write_pid 失敗會被整個吞掉,然後照樣回報「拿到了」。
+-    # 後果是我們在寫紀錄,鎖裡卻沒有 pid;60 分鐘後別人用鎖齡兜底接管 → 雙開。
+-    if mkdir "$LOCKDIR" 2>/dev/null; then
+-      write_pid && return 0
+-      rmdir "$LOCKDIR" 2>/dev/null || true
+-      echo "[$(ts)] ★鎖建起來了但 pid 寫不進去($LOCKDIR)★——這次五步都沒跑,要人來看" >&2
+-      return 2
+-    fi
+-    local oldpid; oldpid="$(cat "$LOCKDIR/pid" 2>/dev/null || echo '')"
+-    case "$oldpid" in ''|*[!0-9]*) oldpid="" ;; esac   # 見③:壞內容等同讀不到
+-    if [ -n "$oldpid" ]; then
+-      # ★不要寫成「呼叫;讀 $?」★:這支沒開 set -e 所以現在沒事,但那個寫法一旦被
+-      # 抄到有開 errexit 的地方,「持鎖者已死」這條完全正常的路會整支中止。
+-      local hv=0; holder_alive "$oldpid" || hv=$?
+-      if [ "$hv" -eq 0 ]; then
+-        echo "[$(ts)] 另一份 daily-governance 正在跑(pid $oldpid),本次退出——不搶寫紀錄"
+-        return 1
+-      fi
+-    fi
+-    if [ "$oldpid" = "" ] || [ "${hv:-2}" -eq 2 ]; then
+-      # 身分問不出來(舊格式的鎖、ps 讀不到)也走這條,不是無條件讓行——
+-      # 無條件讓行那條路上沒有兜底,一旦誤判就是永久停擺而且完全沒有訊息。
+-      local age; age="$(lock_secs_since "$LOCKDIR")"
+-      if [ -z "$age" ] || [ "$age" -lt 3600 ]; then
+-        echo "[$(ts)] 另一份疑似剛起步(鎖存在 ${age:-量不出}s、身分驗不出),本次退出讓行"
+-        return 1
+-      fi
+-    fi
+-    echo "[$(ts)] 發現殘鎖(pid ${oldpid:-讀不到} 不是這支、或鎖齡過老),接管"
+-    # ★接管要整段互斥,不是只有搬走那一下原子★(2026-09-07 代碼審 r1 之後自己再量出來的:
+-    # 第一版改用 mv 之後,八個行程搶同一把殘鎖 12 輪還有 1 輪雙開)。原因是
+-    # 「判定它死了」跟「動手搬」中間隔了一段:
+-    #   A 搬走殘鎖 → A 重建鎖 → A 開始跑 → D(老早就判定要接管)把 A 那把全新的鎖也搬走 → D 也開始跑。
+-    # mv 本身確實原子,但 D 搬的已經是另一把鎖了。所以接管整段要走一把「接管權」小鎖,
+-    # 進去之後★再確認一次殘鎖還是我看到的那一把★(pid 對不對得上)。
+-    # 這把小鎖自己也可能殘留(接管中途被砍),用時間兜底:接管只花毫秒,超過 60 秒一定是殘的。
+-    local steal="$LOCKDIR.steal"
+-    if ! mkdir "$steal" 2>/dev/null; then
+-      local sage; sage="$(lock_secs_since "$steal")"
+-      if [ -z "$sage" ] || [ "$sage" -lt 60 ]; then
+-        echo "[$(ts)] 另一個接管者正在處理,本次退出"
+-        return 1
+-      fi
+-      # ★破接管權也要原子★(外家席 f2):原本寫成「rm 掉再 mkdir」,
+-      # 那正是這把鎖在修的同一個形態——兩個人可以各刪一次各建一次,雙雙進到下面那段,
+-      # 然後各自在結尾無條件刪掉接管權,把還在裡面的第三個人曝出去。
+-      # 改用 mv:同一個目錄只有一個人搬得走,搬不走的就是輸的那個,直接讓行。
+-      local sdead="$steal.dead.$$"
+-      mv "$steal" "$sdead" 2>/dev/null || { echo "[$(ts)] 接管權剛被別人處理掉,本次退出"; return 1; }
+-      rm -rf "$sdead" 2>/dev/null || true
+-      rm -rf "$steal".dead.* 2>/dev/null || true
+-      mkdir "$steal" 2>/dev/null || { echo "[$(ts)] 接管失敗(接管權搶不到),本次退出"; return 1; }
+-    fi
+-    local rc=1
+-    local nowpid; nowpid="$(cat "$LOCKDIR/pid" 2>/dev/null || echo '')"
+-    case "$nowpid" in ''|*[!0-9]*) nowpid="" ;; esac
+-    if [ "$nowpid" != "$oldpid" ]; then
+-      echo "[$(ts)] 進來後發現鎖已經換人(pid ${nowpid:-讀不到}),不接管,本次退出"
+-    else
+-      local dead="$LOCKDIR.dead.$$"
+-      if ! mv "$LOCKDIR" "$dead" 2>/dev/null; then
+-        if [ ! -w "$DIR" ]; then
+-          echo "[$(ts)] ★鎖搬不走而且 $DIR 寫不進去★——這次五步都沒跑,要人來看" >&2
+-          rc=2
+-        else
+-          echo "[$(ts)] 接管失敗(鎖剛被釋放),本次退出"
+-        fi
+-      else
+-        rm -rf "$dead" 2>/dev/null || true
+-        rm -rf "$LOCKDIR".dead.* 2>/dev/null || true   # 前幾次刪不掉的殘留(例如目錄被改成唯讀)
+-        if ! mkdir "$LOCKDIR" 2>/dev/null; then
+-          echo "[$(ts)] ★接管後鎖建不起來($LOCKDIR)★——這次五步都沒跑,要人來看" >&2
+-          rc=2
+-        elif ! write_pid; then
+-          rmdir "$LOCKDIR" 2>/dev/null || true
+-          echo "[$(ts)] ★接管後 pid 寫不進去($LOCKDIR)★——這次五步都沒跑,要人來看" >&2
+-          rc=2
+-        else
+-          rc=0
+-        fi
+-      fi
+-    fi
+-    rm -rf "$steal" 2>/dev/null || true
+-    return "$rc"
++  finalize() {   # 收尾只有這一個,裝在取鎖之前;沒拿到鎖時收鎖是空操作
++    local rc=$?
++    run_lock_finish || [ "$rc" -ne 0 ] || exit 1   # 只在要改成失敗時才 exit:被訊號結束的那種照原樣結束
+   }
+ 
+   # ★原子寫入健康檔★:寫暫存 → 自驗讀得回來 → 換上 → ★再回頭確認真的落在那個路徑★。
+   # 暫存檔跟目的檔★同一層★(跨檔案系統改名會失敗;這也是 scripts/lumos 既有寫檔的做法)。
+   # 最後那一次回讀是代碼審 r1 邊界席逼出來的:$HEALTH 這個路徑如果意外變成一個「目錄」
+   # (中斷殘留、備份工具建了同名資料夾),mv 會把暫存檔**搬進那個目錄**而不是回報失敗
+   # ——於是 wrapper 天天印成功、健檢說「沒事」、看門狗說「從沒跑過」,三層同時失明且零訊號。
+-  write_health() {   # $1..$5 = 五步的 rc;$6 = 加總
++  write_health() {   # $1..$5 = 五步的 rc;$6 = 鎖檔中途被換掉過(1=是);$7 = 加總
+     if [ -e "$HEALTH" ] && [ ! -f "$HEALTH" ]; then
+       echo "[$(ts)] ★健康檔的位置不是一個普通檔案($HEALTH)★——先把它清掉才寫得進去" >&2
+       return 1
+     fi
+     local tmp="$HEALTH.tmp.$$"
+-    printf '{"started_at":"%s","finished_at":"%s","run_id":"%s","steps":{"governance":%s,"autonomous":%s,"lint_watch":%s,"doctor":%s,"testmap":%s},"total":%s}\n' \
+-      "$STARTED_AT" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$RUN_ID" "$1" "$2" "$3" "$4" "$5" "$6" \
++    printf '{"started_at":"%s","finished_at":"%s","run_id":"%s","steps":{"governance":%s,"autonomous":%s,"lint_watch":%s,"doctor":%s,"testmap":%s,"lock":%s},"total":%s}\n' \
++      "$STARTED_AT" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$RUN_ID" "$1" "$2" "$3" "$4" "$5" "$6" "$7" \
+       > "$tmp" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 1; }
+     python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+     mv -f "$tmp" "$HEALTH" 2>/dev/null || { rm -f "$tmp"; return 1; }
+     python3 -c "import json,sys;sys.exit(0 if json.load(open(sys.argv[1])).get('run_id')==sys.argv[2] else 1)" \
+       "$HEALTH" "$RUN_ID" 2>/dev/null || return 1
+     return 0
+   }
+ 
+-  trap finalize EXIT                     # ⑤ 裝在取鎖之前;finalize 自己會確認鎖是不是我的
+-  local _lk; take_lock; _lk=$?
+-  [ "$_lk" -eq 1 ] && return 0           # 正常讓行
+-  [ "$_lk" -ne 0 ] && return 3           # 鎖壞了:回非零,不要偽裝成成功
++  if ! load_run_lock "$DIR/run-lock.sh"; then
++    echo "[$(ts)] ★共用上鎖程式載不進來($DIR/run-lock.sh 不見了、語法錯或少了函式)★——這次五步都沒跑,要人來看" >&2
++    return 3
++  fi
++  trap finalize EXIT
++  # ★只認 0(拿到)與 1(別人正常在跑)★:其他一律當成有問題,不准偽裝成成功
++  local lk=0
++  run_lock_take 9 daily-governance "$DIR" "$DIR/.daily-governance.lock" || lk=$?
++  [ "$lk" -eq 1 ] && return 0
++  [ "$lk" -ne 0 ] && return 3
+   STARTED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+   RUN_ID="$(date '+%Y%m%d-%H%M%S')-$$"
+   echo "[$(ts)] daily-governance wrapper 開始(run $RUN_ID)"
+ 
+   # ★每一步的結果要存進「自己的」變數,而且指令與賦值同一行★
+   # (2026-09-07 全 repo 審視 #18,設計審 r1 通才席實測):
+   # 原本第 1、2 步寫成 `cmd` 然後 `echo "... rc=$?"`——那個 $? 抓到的是 echo 裡
+   # $(ts) 這個指令替換自己的結束碼(幾乎恆為 0),不是前面那支腳本的。
+   # 實測:`bash -c 'false; echo "[$(date +%s)] rc=$?"'` 印出 rc=0。
+   # 而且原本第 3-5 步共用同一個變數名 rc,互相覆蓋,只有最後一步留得下來。
+@@ -280,32 +116,34 @@ main() {
+   ( cd "$DIR/.." && python3 scripts/lumos doctor --ci ) >> "$DIR/logs/doctor-daily.log" 2>&1; rc4=$?  # --ci=治理事件入帳(回訪掃描 v3 接電條款:無此則 nags 14 天升級鏈斷路)
+   echo "[$(ts)] doctor 段結束 rc=$rc4"
+ 
+   # 5) testmap 每日重建(2026-09-05 第二輪審視 d5:建過一次後落後 614 個 commit 沒人重建;0.6 秒)
+   ( cd "$DIR/.." && python3 scripts/lumos testmap build ) >> "$DIR/logs/testmap.log" 2>&1; rc5=$?
+   echo "[$(ts)] testmap 重建 rc=$rc5"
+ 
+   # ★「加總」是邏輯聚合,不是算術相加★(設計審 r2 通才席實測):
+   # 退出碼只吃 0-255。兩步各回 128(被訊號中止的慣例編碼)算術相加是 256,取模變 0
+   # ——兩個真實失敗會被壓成「全部成功」,跟原本「恆回 0」是同一種靜默失敗。
+-  local total=0
+-  for _r in "$rc1" "$rc2" "$rc3" "$rc4" "$rc5"; do
++  # 鎖檔中途被刪或被換,這段時間可能有另一份同時跑:寫健康檔之前(鎖還在手上)先比對,跟著五步一起記下來
++  local total=0 rcl=0
++  run_lock_verify || rcl=1
++  for _r in "$rc1" "$rc2" "$rc3" "$rc4" "$rc5" "$rcl"; do
+     [ "$_r" -ne 0 ] && total=1
+   done
+ 
+   # ★寫不進健康檔 = 這一次算失敗★(代碼審 r1 外家 finder 實測:第一版只印一句提醒、
+   # total 不動,五步全成功時整支照樣回 0——排程端看到「成功」,而看門狗那邊要等 36 小時
+   # 才會從舊時間戳發現不對。既然這一批的核心賣點就是「死了要有人知道」,不能在自己的
+   # 收尾這一步製造一個「回 0 但其實沒留下任何紀錄」的洞)。
+-  if ! write_health "$rc1" "$rc2" "$rc3" "$rc4" "$rc5" "$total"; then
++  if ! write_health "$rc1" "$rc2" "$rc3" "$rc4" "$rc5" "$rcl" "$total"; then
+     echo "[$(ts)] ★健康狀態檔寫不進去($HEALTH)★——看門狗會把這次當成沒跑完,所以這一次整支算失敗" >&2
+     total=1
+   fi
+ 
+-  echo "[$(ts)] 五步 rc=$rc1/$rc2/$rc3/$rc4/$rc5,加總 $total"
++  echo "[$(ts)] 五步 rc=$rc1/$rc2/$rc3/$rc4/$rc5,鎖 $rcl,加總 $total"
+   echo "[$(ts)] daily-governance wrapper 完成"
+   # ★函式最後一行要是真正的加總★:原本最後一條是無條件的收尾 echo,
+   # 所以這支不管發生什麼都回 0(不是我原本以為的「回最後一步的結果」)。
+   return "$total"
+ }
+ 
+ main "$@"; exit
+diff --git a/governance/run-lock.sh b/governance/run-lock.sh
+new file mode 100644
+index 000000000..fcd00cf23
+--- /dev/null
++++ b/governance/run-lock.sh
+@@ -0,0 +1,257 @@
++# shellcheck shell=bash
++# SPDX-FileCopyrightText: 2026 Enzo Hsieh
++# SPDX-License-Identifier: MIT
++# 三支排程腳本(每日治理、自主迴圈、看門狗)共用的整跑鎖:同一份工作目錄裡,同一支腳本任何時刻最多一份在做事。
++# 只給人載入,不單獨執行。設計與限制在 Projects/排程鎖換核心檔案鎖_計劃、Systems/排程整跑鎖。
++#
++# 做法:shell 開一個描述子指到鎖檔,對它上作業系統的檔案鎖(macOS 沒有 flock 指令,借 python 的 fcntl)。
++# 鎖跟著「開著的描述子」走,不跟著檔案在不在走:主程序死了系統就放,不必判過期、不必搶;
++# 但它生的子程序會跟著拿著這個描述子,子程序還在做事時鎖就還在——這是刻意的,那時候放下一份進場會兩份同時寫。
++#
++# 給人叫的六個:run_lock_path、run_lock_take、run_lock_holder、run_lock_holder_state、run_lock_verify、run_lock_finish。
++# 底線開頭的是內部用。載入的腳本有的開 set -e、有的只開 set -u,也要能在 macOS 內建的 bash 3.2 上跑。
++
++RUN_LOCK_FD=""; RUN_LOCK_FILE=""; RUN_LOCK_NAME=""; RUN_LOCK_DIR=""   # 手上這把;沒拿到時都是空的
++RUN_LOCK_HOLDER_PID=""; RUN_LOCK_HOLDER_START=""                      # 讓行時:是誰、幾點開始(秒數)
++RUN_LOCK_KIND=""; RUN_LOCK_WHY=""                                     # 出問題時:哪一種、一句話原因
++RUN_LOCK_SAID=""                                                      # 「鎖檔被換掉」講過了沒
++
++_run_lock_say() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1"; }
++_run_lock_problem() {   # $1=哪一種 $2=原因 $3=人要做什麼
++  RUN_LOCK_KIND="$1"; RUN_LOCK_WHY="$2"
++  _run_lock_say "★${2}★——${3}" >&2
++}
++_run_lock_num() {   # 是不是 1 以上、合理長度的十進位數
++  case "$1" in ''|0*|*[!0-9]*) return 1 ;; esac
++  [ "${#1}" -le 12 ]
++}
++_run_lock_when() {   # 秒數 → 看得懂的時間(先 macOS 的寫法,再 GNU 的)
++  date -r "$1" '+%F %H:%M:%S' 2>/dev/null || date -d "@$1" '+%F %H:%M:%S' 2>/dev/null || echo "$1"
++}
++_run_lock_quote() {   # 單引號包起來,貼回 shell 指到同一條路徑;bash 3.2 的 printf %q 會把中文弄成壞掉的位元組
++  printf "'%s'" "$(printf '%s' "$1" | LC_ALL=C sed "s/'/'\\\\''/g")"
++}
++_run_lock_etime() {   # ps 的「[[天-]時:]分:秒」→ 秒。補零要明講十進位,不然 08、09 會被當成壞掉的八進位
++  local t="$1" d=0 h=0 m s
++  case "$t" in *-*) d="${t%%-*}"; t="${t#*-}" ;; esac
++  case "$t" in *:*:*) h="${t%%:*}"; t="${t#*:}" ;; *:*) ;; *) return 1 ;; esac
++  m="${t%%:*}"; s="${t#*:}"
++  case "$d$h$m$s" in *[!0-9]*) return 1 ;; esac
++  [ -n "$d" ] && [ -n "$h" ] && [ -n "$m" ] && [ -n "$s" ] || return 1
++  echo $(( 10#$d * 86400 + 10#$h * 3600 + 10#$m * 60 + 10#$s ))
++}
++
++run_lock_path() {   # $1=腳本名 $2=治理資料夾;印出鎖檔路徑,算不出來回 1
++  # 用資料夾自己的裝置編號加檔案編號,不用路徑字串:捷徑、大小寫不同的寫法都要算到同一把。
++  # -L 不能省:治理資料夾自己是捷徑時,不加會問到捷徑的編號。不靠 python:python 壞掉時看門狗還讀得到持有者。
++  local id
++  case "${HOME:-}" in /*) ;; *) return 1 ;; esac
++  id="$(stat -L -c '%d-%i' "$2" 2>/dev/null || stat -L -f '%d-%i' "$2" 2>/dev/null || true)"
++  case "$id" in ''|-*|*-|*-*-*|*[!0-9-]*) return 1 ;; esac
++  echo "${HOME%/}/.local/state/lumos/run-locks/$1-$id.lock"
++}
++
++_run_lock_mkdirs() {   # 家目錄以下逐層建、逐層查:真的資料夾、自己的、別人不可寫;不過就印哪一層、為什麼
++  # 判準跟 scripts/lumos 的 _mkdir_trusted_under_home 相同,另寫是因為看門狗的排程用系統內建的 python 3.9,載不起主程式;
++  # 兩邊判得一不一樣由 t_run_lock_trust_matches_lumos 比對。先查完才建下一層,不在別人的地方留東西。
++  local cur="${HOME%/}" seg
++  for seg in .local state lumos run-locks; do
++    cur="$cur/$seg"
++    [ -e "$cur" ] || [ -L "$cur" ] || mkdir -m 700 "$cur" 2>/dev/null || true
++    if [ -L "$cur" ]; then echo "$cur 是捷徑"; return 1; fi
++    if [ ! -d "$cur" ]; then echo "$cur 建不出來或不是資料夾"; return 1; fi
++    if [ ! -O "$cur" ]; then echo "$cur 不是你的"; return 1; fi
++    if [ -n "$(find "$cur" -prune \( -perm -020 -o -perm -002 \) 2>/dev/null || echo '?')" ]; then
++      echo "$cur 別人也寫得進去"; return 1
++    fi
++  done
++}
++
++# 上鎖那一步。離開碼:0=拿到而且名字寫好了 11=別人握著 12=路徑上的檔已經不是手上這個 13=舊版鎖目錄冒出來了 14=有問題(印原因)。
++# 名字原地寫進手上的檔,不走本 repo 共用檔「寫暫存檔再改名」的慣例:改名會讓路徑指到一個沒上鎖的新檔。
++_RUN_LOCK_TAKE_PY='
++import fcntl, os, stat, sys, time
++fd, path, legacy, pid = int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
++def bad(why):
++    sys.stdout.buffer.write(why.encode("utf-8", "surrogateescape"))
++    sys.exit(14)
++st = os.fstat(fd)
++if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o022:
++    bad("鎖檔不是自己的一般檔,或別人也寫得進去")
++try:
++    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
++except BlockingIOError:
++    sys.exit(11)
++except OSError as e:
++    bad("這個檔案系統上不了鎖:%s" % e)
++try:
++    now = os.lstat(path)
++except OSError:
++    sys.exit(12)
++if (now.st_dev, now.st_ino) != (st.st_dev, st.st_ino):
++    sys.exit(12)
++if os.path.lexists(legacy):
++    sys.exit(13)
++try:
++    os.ftruncate(fd, 0)
++    os.lseek(fd, 0, os.SEEK_SET)
++    os.write(fd, ("%s\n%d\n" % (pid, time.time())).encode())
++except OSError as e:
++    bad("鎖上了但名字寫不進去:%s" % e)
++'
++_RUN_LOCK_SAME_PY='
++import os, sys
++a = os.fstat(int(sys.argv[2]))
++try:
++    b = os.lstat(sys.argv[3])
++except OSError:
++    sys.exit(21)
++sys.exit(0 if (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino) else 21)
++'
++
++_run_lock_open() {   # $1=描述子 $2=鎖檔。先擋捷徑與非一般檔:<> 會順著懸空捷徑在別處建出檔
++  # 用 <> 不用 >:開檔就清空會洗掉正在跑那份的名字。清空由上鎖那段 python 拿到鎖之後才做
++  local mask rc=0
++  [ ! -L "$2" ] || return 1
++  [ ! -e "$2" ] || [ -f "$2" ] || return 1
++  mask="$(umask)"; umask 077
++  { eval "exec $1<>\"\$2\""; } 2>/dev/null || rc=1
++  umask "$mask"
++  return "$rc"
++}
++
++_run_lock_legacy() {   # $1=舊版鎖目錄
++  local p state="讀不到"
++  p="$(cat "$1/pid" 2>/dev/null || true)"
++  if _run_lock_num "$p"; then
++    if kill -0 "$p" 2>/dev/null; then state="$p 還在"; else state="$p 已經不在"; fi
++  fi
++  _run_lock_problem legacy "舊版的鎖目錄還在($1,裡面的程序編號:$state),這次不跑" \
++    "可能是更新前的舊版還在跑;等它跑完會自己清掉。確認沒有舊版在跑之後才刪:
++  rm -rf $(_run_lock_quote "$1")"
++}
++
++_run_lock_orphan() {   # $1=鎖檔 $2=持有者的判定(1=不在 2=判不出);叫之前要先關掉自己的描述子,不然會列到自己
++  local who="看不出原本是哪一份(鎖檔裡的名字讀不懂)" list=""
++  if _run_lock_num "$RUN_LOCK_HOLDER_PID"; then
++    who="原本那份(程序 $RUN_LOCK_HOLDER_PID"
++    if _run_lock_num "$RUN_LOCK_HOLDER_START"; then who="$who,$(_run_lock_when "$RUN_LOCK_HOLDER_START") 開始"; fi
++    if [ "$2" -eq 1 ]; then who="$who)已經不在"; else who="$who)判不出還在不在"; fi
++  fi
++  if command -v lsof >/dev/null 2>&1; then
++    list="$(lsof -nP -- "$1" 2>/dev/null || true)"
++  fi
++  _run_lock_problem orphan "$who,但它留下的程序還握著鎖,這次不跑" \
++    "查是誰握著、它做完或結束後就會恢復(機器時鐘剛被往前調過也會這樣講):
++  lsof -- $(_run_lock_quote "$1")${list:+
++$list
++  (同時在等這把鎖的其他份也可能列在上面)}"
++}
++
++run_lock_holder() {   # $1=鎖檔;印「程序編號 開始秒數」,讀不懂的那格印 -
++  local p="" s=""
++  if [ -f "$1" ] && [ ! -L "$1" ]; then
++    { IFS= read -r p; IFS= read -r s; } 2>/dev/null < "$1" || true
++  fi
++  _run_lock_num "$p" || p=-
++  _run_lock_num "$s" || s=-
++  echo "$p $s"
++}
++
++run_lock_holder_state() {   # $1=程序編號 $2=開始秒數;0=還在 1=不在(或編號被別人用走了) 2=判不出
++  local e up
++  _run_lock_num "$1" && _run_lock_num "$2" || return 2
++  kill -0 "$1" 2>/dev/null || return 1
++  e="$(ps -o etime= -p "$1" 2>/dev/null | tr -d ' ' || true)"
++  if ! up="$(_run_lock_etime "$e")"; then
++    kill -0 "$1" 2>/dev/null || return 1
++    return 2
++  fi
++  # 啟動得比「寫下名字的時刻」還晚,就是同一個編號的別人;60 秒是校時與取整的誤差
++  [ $(( $(date +%s) - up )) -le $(( $2 + 60 )) ] || return 1
++}
++
++run_lock_take() {   # $1=描述子 $2=腳本名 $3=治理資料夾 $4=舊版鎖目錄;0=拿到 1=別人正常在跑 2=有問題要人看
++  # 分類只決定「讓行」還是「有問題」,兩種都不進場;判錯不會雙開。
++  local fd="$1" name="$2" dir="$3" legacy="$4" file why rc st i=0
++  RUN_LOCK_HOLDER_PID=""; RUN_LOCK_HOLDER_START=""; RUN_LOCK_KIND=""; RUN_LOCK_WHY=""
++  if [ -e "$legacy" ] || [ -L "$legacy" ]; then _run_lock_legacy "$legacy"; return 2; fi
++  if ! file="$(run_lock_path "$name" "$dir")"; then
++    _run_lock_problem unusable "算不出鎖檔要放哪,這次不跑" "家目錄變數 HOME 要是絕對路徑(現在是「${HOME:-}」),而且要問得到 $dir 的檔案編號"
++    return 2
++  fi
++  if ! why="$(_run_lock_mkdirs)"; then
++    _run_lock_problem unusable "放鎖檔的資料夾用不了($why),這次不跑" "家目錄以下每一層都要是真的資料夾、是自己的、別人不可寫"
++    return 2
++  fi
++  while :; do
++    if ! _run_lock_open "$fd" "$file"; then
++      _run_lock_problem unusable "鎖檔打不開,或那個位置不是一般檔($file),這次不跑" "看那個位置是什麼,清掉或修好權限"
++      return 2
++    fi
++    rc=0
++    why="$(python3 -c "$_RUN_LOCK_TAKE_PY" run-lock-take "$fd" "$file" "$legacy" "$$" 2>&1)" || rc=$?
++    if [ "$rc" -eq 0 ]; then
++      RUN_LOCK_FD="$fd"; RUN_LOCK_FILE="$file"; RUN_LOCK_NAME="$name"; RUN_LOCK_DIR="$dir"; RUN_LOCK_SAID=""
++      return 0
++    fi
++    eval "exec $fd>&-"
++    case "$rc" in
++      11)
++        why="$(run_lock_holder "$file")"
++        RUN_LOCK_HOLDER_PID="${why% *}"; RUN_LOCK_HOLDER_START="${why#* }"
++        st=0; run_lock_holder_state "$RUN_LOCK_HOLDER_PID" "$RUN_LOCK_HOLDER_START" || st=$?
++        if [ "$st" -eq 0 ]; then
++          _run_lock_say "另一份 $name 正在跑(程序 $RUN_LOCK_HOLDER_PID,$(_run_lock_when "$RUN_LOCK_HOLDER_START") 開始),本次退出——不搶寫紀錄"
++          return 1
++        fi ;;
++      12) ;;     # 開檔到上鎖之間檔被刪掉或換掉:重開一次
++      13) _run_lock_legacy "$legacy"; return 2 ;;
++      14)
++        _run_lock_problem unusable "$why($file),這次不跑" "看那個檔的權限、磁碟空間與檔案系統"
++        return 2 ;;
++      *)
++        _run_lock_problem unusable "上鎖用的 python3 跑不起來(離開碼 $rc),這次不跑($file)" "看 python3 能不能用:${why:-沒有訊息}"
++        return 2 ;;
++    esac
++    # 剛拿到鎖的那份還沒寫下名字也會走到這裡,等它一下(最多 2 秒)再下結論
++    i=$((i + 1))
++    if [ "$i" -gt 20 ]; then
++      if [ "$rc" -eq 12 ]; then
++        _run_lock_problem unusable "鎖檔一直被換掉($file),這次不跑" "查是誰在刪那個資料夾裡的檔"
++      else
++        _run_lock_orphan "$file" "$st"
++      fi
++      return 2
++    fi
++    sleep 0.1
++  done
++}
++
++run_lock_verify() {   # 手上的鎖還是不是大家會去搶的那一把:0=是(或手上沒鎖) 1=不是或判不出。可重複叫,只講一次
++  local rc=0
++  [ -n "$RUN_LOCK_FD" ] || return 0
++  [ -z "$RUN_LOCK_SAID" ] || return 1
++  if [ "$(run_lock_path "$RUN_LOCK_NAME" "$RUN_LOCK_DIR" || true)" = "$RUN_LOCK_FILE" ]; then
++    python3 -c "$_RUN_LOCK_SAME_PY" run-lock-same "$RUN_LOCK_FD" "$RUN_LOCK_FILE" 2>/dev/null || rc=$?
++  else
++    rc=21       # 治理資料夾整個被換掉,別人算到的已經是另一把
++  fi
++  case "$rc" in
++    0) return 0 ;;
++    21) _run_lock_problem replaced "執行中鎖檔被刪掉或換掉了($RUN_LOCK_FILE),這段時間可能有另一份同時跑" "看這段時間的紀錄有沒有兩份交錯,再查是誰動那個檔" ;;
++    *) _run_lock_problem replaced "判不出鎖檔有沒有被換過($RUN_LOCK_FILE),當成出事" "看 python3 能不能用(離開碼 $rc)" ;;
++  esac
++  RUN_LOCK_SAID=1
++  return 1
++}
++
++run_lock_finish() {   # 收尾:再比對一次,關掉自己的描述子。沒拿到鎖時是空操作
++  # 不主動解鎖、也不清名字:子程序還在做事時鎖要留著,後到的那份才講得出原本是誰。
++  local rc=0
++  [ -n "$RUN_LOCK_FD" ] || return 0
++  run_lock_verify || rc=1
++  eval "exec $RUN_LOCK_FD>&-"
++  RUN_LOCK_FD=""
++  return "$rc"
++}
+diff --git a/governance/wrapper-watchdog.sh b/governance/wrapper-watchdog.sh
+index 9368764be..7c1cabe23 100755
+--- a/governance/wrapper-watchdog.sh
++++ b/governance/wrapper-watchdog.sh
+@@ -6,23 +6,22 @@
+ # ①它不管發生什麼都回 0 ②沒有任何東西在讀它印的東西。
+ # 而圖譜裡同一週剛好記過一條教訓:「監看的東西和被監看的東西同命」。
+ # 所以告警器不能住在 wrapper 裡,也不能只靠「有人跑健檢時順便看到」
+ # ——那正是這個 repo 前科事故失敗過的做法(一條軟提醒響了 46 天、18,283 次沒人發現)。
+ #
+ # 這支只做三件事:讀健康檔 → 判斷 → 有事說出去。不改任何東西。
+ set -uo pipefail
+ 
+ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ HEALTH="$DIR/.daily-governance-health.json"
+-LOCKDIR="$DIR/.daily-governance.lock"     # 被監看那支的鎖(拿來分辨「正在跑」和「死了」)
+ STATE="$DIR/.wrapper-watchdog-state"      # 上次喊過什麼(邊緣觸發用;不進版控)
+-WLOCK="$DIR/.wrapper-watchdog.lock"       # 這支自己的鎖
++LOCK_STATE="$DIR/.wrapper-watchdog-lock-state"   # 自己的鎖上次喊過什麼(不跟上面那格共用,免得互相蓋掉;不進版控)
+ LOG="$DIR/logs/wrapper-watchdog.log"
+ ts() { date '+%Y-%m-%d %H:%M:%S'; }
+ 
+ # 逾期門檻:排程是每天一次,給到 36 小時(睡過一天還有機會補)。
+ STALE_SEC=$(( 36 * 3600 ))
+ # ★「機器醒著多久」要問「上次從睡眠醒來」,不是「開機多久」★
+ # (設計審 r2 通才席判 blocker,實測:這台閉蓋 Mac 開機 59 天沒重開過,
+ #  「開機超過兩小時」永遠成立,那個條件從第一天就是空的、而且不會有任何錯誤訊息)。
+ # 真實紀錄裡有過一次 129 小時的合法空窗(長假),這條就是為了不在那種時候誤報。
+ AWAKE_MIN_SEC=$(( 2 * 3600 ))
+@@ -89,56 +88,80 @@ notify() {
+     fi
+   fi
+   command -v osascript >/dev/null 2>&1 || return 0
+   osascript -e 'on run argv
+     display notification (item 1 of argv) with title "Lumos 治理看門狗"
+   end run' "$1" >/dev/null 2>&1 || true
+ }
+ emit() {   # $1=kind  $2=一句話
+   local kind="$1" msg="$2"
+   echo "[$(ts)] $msg"
+-  notify "$msg"
++  # 通知程式會常駐,不能讓它跟著握住這支的鎖。要在子殼裡真的關掉:寫成「notify … 7>&-」時
++  # bash 會先把 7 號備份到 10 號,通知程式照樣繼承到(t_run_lock_watchdog_own_lock 抓到過)
++  ( exec 7>&-; notify "$msg" )
+   mkdir -p "$DIR/logs" 2>/dev/null || true
+   printf '{"ts":"%s","kind":"%s","note":"%s"}\n' \
+     "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$kind" "$msg" >> "$LOG" 2>/dev/null || true
+ }
+ 
+-# ★這支自己也要一把鎖★(代碼審 r1 併發席:被監看的有鎖、監看的自己沒有,是不對稱的疏漏。
+-# 手動測試撞上排程那一次,兩份會各自判成「狀態改變」、重複寫帳)。
+-# ★但故意不學 wrapper 那套 pid 身分驗證★:監看器被一把殘鎖永久關掉,比偶爾兩份同時跑嚴重
+-# 得多,所以這裡一律用時間兜底、寧可搶——這支跑幾秒就結束,鎖超過 10 分鐘一定是殘的。
+-wlock_release() { rm -rf "$WLOCK" 2>/dev/null || true; }
+-take_wlock() {
+-  mkdir "$WLOCK" 2>/dev/null && return 0
+-  local age
+-  age="$(python3 -c "import os,time;print(int(time.time()-os.path.getmtime('$WLOCK')))" 2>/dev/null || echo 99999)"
+-  [ "$age" -lt 600 ] && return 1
+-  mv "$WLOCK" "$WLOCK.dead.$$" 2>/dev/null || return 1
+-  rm -rf "$WLOCK.dead.$$" 2>/dev/null || true
+-  mkdir "$WLOCK" 2>/dev/null || return 1
+-  return 0
++# ── 這支自己也要一把整跑鎖(不然手動測試撞上排程時,兩份會各自判成「狀態改變」、重複寫帳)──
++# 做法在 run-lock.sh,三支排程腳本共用。★自己的鎖壞掉時照樣把該看的看完★:監看器被一把鎖永久關掉,
++# 比偶爾兩份同時講話嚴重得多。所以鎖出問題只是多講一件事、離開碼改成 3,不提早離開。
++load_run_lock() {   # $1=共用上鎖程式;0=六個函式都在。三支腳本同一種寫法(t_run_lock_single_source 比對)
++  # macOS 內建的 bash 3.2 在 set -e 下載入壞掉的檔會直接以 0 結束,接在後面的處理不會跑:
++  # 所以先用同一個 bash 查語法,關掉 -e 才載入,載完還原成原本的樣子(有的腳本本來就沒開 -e)。
++  local had_e="" f
++  "$BASH" -n "$1" 2>/dev/null || return 1
++  case $- in *e*) had_e=1; set +e ;; esac
++  # shellcheck disable=SC1090
++  . "$1"
++  [ -z "$had_e" ] || set -e
++  for f in run_lock_path run_lock_take run_lock_holder run_lock_holder_state run_lock_verify run_lock_finish; do
++    declare -F "$f" >/dev/null || return 1
++  done
++}
++finalize() {   # 收尾只有這一個,裝在取鎖之前;共用程式沒載進來時沒有鎖可收
++  local rc=$?
++  declare -F run_lock_finish >/dev/null || return 0
++  run_lock_finish || [ "$rc" -ne 0 ] || exit 3
++}
++lock_trouble() {   # $1=哪一種 $2=一句話。同一天同一種只通知一次,跟下面每日治理那格同一條規矩
++  local now; now="$1|$(date +%F)"
++  LOCK_RC=3
++  if [ "$(cat "$LOCK_STATE" 2>/dev/null || true)" != "$now" ]; then
++    emit "watchdog-lock" "看門狗自己的鎖出問題:$2。每日治理照樣有判,但這段時間可能會重複通知。"
++    { printf '%s' "$now" > "$LOCK_STATE"; } 2>/dev/null || true
++  fi
++}
++lock_fine() {
++  [ -s "$LOCK_STATE" ] || return 0
++  emit "watchdog-lock-recovered" "看門狗自己的鎖恢復正常。"
++  rm -f "$LOCK_STATE" 2>/dev/null || true
+ }
+ 
+-# 被監看那支現在是不是真的在跑(看它的鎖)。回傳 0=在跑,1=沒在跑。
+-# ★不看鎖就會誤報★(代碼審 r1 併發席實測):自主迴圈那段可以跑三小時,只看
+-# finished_at 的年齡,會在它正在跑的時候喊「超過 36 小時沒跑完、它不會自己喊」
+-# ——而那句話還會誘使人去 kill 一個其實正常的行程,一 kill 就掉進殘鎖接管那條路。
++# 被監看那支現在是不是真的在跑:讀它鎖檔裡的名字。0=在跑(RUNNING_SEC 是跑了幾秒) 1=沒在跑 2=在跑但判不出多久 3=判不出是不是在跑
++# ★不看鎖就會誤報★(代碼審 r1 併發席實測):自主迴圈那段可以跑三小時,只看 finished_at 的年齡,會在它正在跑的時候喊
++# 「超過 36 小時沒跑完」——而那句話還會誘使人去 kill 一個其實正常的行程。
++# 鎖檔跑完也不刪,裡面平常就留著上一次的名字,所以程序在、指令對之外,還要對得上啟動時刻才算。
++# 不去試著上鎖:那一下會讓剛好要起跑的每日治理拿不到鎖。
++RUNNING_SEC=""
+ wrapper_running() {
+-  [ -d "$LOCKDIR" ] || return 1
+-  local p; p="$(cat "$LOCKDIR/pid" 2>/dev/null || echo '')"
+-  case "$p" in ''|*[!0-9]*) return 1 ;; esac
+-  kill -0 "$p" 2>/dev/null || return 1
+-  local cmd; cmd="$(ps -p "$p" -o command= 2>/dev/null || echo '')"
+-  case "$cmd" in *daily-governance*) return 0 ;; *) return 1 ;; esac
+-}
+-lock_age() {
+-  python3 -c "import os,time;print(int(time.time()-os.path.getmtime('$LOCKDIR')))" 2>/dev/null || echo ''
++  local f who p s now st=0
++  [ -n "$LIB_OK" ] && f="$(run_lock_path daily-governance "$DIR")" || return 3
++  who="$(run_lock_holder "$f")"; p="${who% *}"; s="${who#* }"
++  [ "$p" != - ] && kill -0 "$p" 2>/dev/null || return 1
++  case "$(ps -p "$p" -o command= 2>/dev/null || true)" in *daily-governance*) ;; *) return 1 ;; esac
++  now="$(date +%s)"
++  [ "$s" != - ] && [ "$s" -le $(( now + 60 )) ] || return 2
++  run_lock_holder_state "$p" "$s" || st=$?
++  [ "$st" -eq 0 ] || return "$st"
++  RUNNING_SEC=$(( now - s ))
+ }
+ 
+ # ★健康檔不在時,要去問第二個來源再開口★(2026-09-08 真的講錯話之後補的)。
+ # 出過的事:健康檔不存在,這支就每天喊一次「這台機器上的 wrapper 從來沒跑完過」
+ # ——而 wrapper 自己的紀錄檔裡,前一天和當天都白紙黑字寫著「完成」。
+ # 原因是「寫健康檔」是後來才加進 wrapper 的,排程當時跑的還是舊版,舊版不寫那個檔。
+ # ★這支只有一個來源,而那個來源的沉默被它當成了「沒發生過」。★
+ # 現在的規矩:健康檔不在 → 去看 wrapper 自己的紀錄檔;它最近有跑完的話,
+ # 講的話要換成「有在跑但沒留下健康檔」,而不是「從來沒跑完過」。
+ # ★仍然要喊★:那個狀態代表這支看門狗是瞎的,值得知道一次;只是不能講假話。
+@@ -216,41 +239,56 @@ if isinstance(steps, dict):
+     agg = 1 if bad else 0
+     mismatch = "1" if d.get("total") != agg else "0"
+     readable = "1"
+ else:
+     bad, mismatch, readable = "", "0", "0"
+ print(fin); print(bad); print(mismatch); print(readable)
+ PY
+ }
+ 
+ main() {
+-  take_wlock || { echo "[$(ts)] 另一份看門狗正在跑,這次跳過"; return 0; }
+-  trap wlock_release EXIT
++  local lk=0; LIB_OK=""; LOCK_RC=0
++  trap finalize EXIT
++  if load_run_lock "$DIR/run-lock.sh"; then
++    LIB_OK=1
++    run_lock_take 7 wrapper-watchdog "$DIR" "$DIR/.wrapper-watchdog.lock" || lk=$?
++    if [ "$lk" -eq 0 ]; then
++      lock_fine
++    elif [ "$lk" -eq 1 ]; then
++      # 這支平常幾秒就跑完。另一份跑超過 10 分鐘就是卡住了,不能安靜跳過
++      [ $(( $(date +%s) - RUN_LOCK_HOLDER_START )) -gt 600 ] || return 0
++      lock_trouble blocked "另一份看門狗(程序 $RUN_LOCK_HOLDER_PID)已經跑超過 10 分鐘,多半卡住了"
++    else
++      lock_trouble "${RUN_LOCK_KIND:-unknown}" "${RUN_LOCK_WHY:-拿鎖回了看不懂的離開碼 $lk}"
++    fi
++  else
++    lock_trouble library "共用上鎖程式載不進來($DIR/run-lock.sh 不見了、語法錯或少了函式)"
++  fi
+ 
+   # ★邊緣觸發★(設計審 r2 外家席):照字面每小時寫一筆,故障持續期間一天寫 24 筆同樣的東西
+   # ——而這一案自己正在處理帳本膨脹。只在「第一次發現 / 狀態改變 / 換日 / 恢復」時寫。
+   local prev=""; [ -f "$STATE" ] && prev="$(cat "$STATE" 2>/dev/null || echo '')"
+   local today; today="$(date +%F)"
+   local now_state="" msg=""
+ 
+-  if wrapper_running; then
+-    local la; la="$(lock_age)"
+-    if [ -z "$la" ]; then
+-      # ★量不出鎖齡 ≠ 沒事★(外家席 f2,我實跑重現):舊寫法把空值一路帶到 else,
+-      # 判成「正在跑,不喊」。造個現場:鎖在、pid 活著、指令名對得上、鎖齡 72 小時,
+-      # 但 python3 壞掉(launchd 那種精簡環境真的會遇到)→ ★整支一聲不吭★。
+-      # 「問不出來」要當成看得見的未知狀態,不能靜靜地當成健康。
+-      now_state="lockage-unknown|$today"
+-      msg="每日治理 wrapper 看起來正在跑,但這支算不出它跑多久了(鎖 $LOCKDIR 的時間讀不到,多半是 python3 出問題)——所以「卡住了沒」現在判不出來。"
+-    elif [ "$la" -gt "$STALE_SEC" ]; then
++  local run=0 unsure=""
++  wrapper_running || run=$?
++  if [ "$run" -eq 3 ]; then unsure="(也判不出它是不是還在跑:$DIR/run-lock.sh 或 HOME 有問題。)"; fi
++  if [ -e "$DIR/.daily-governance.lock" ]; then unsure="${unsure}(舊版的鎖目錄還在,可能是舊版還在跑,先確認再動手。)"; fi
++  if [ "$run" -eq 2 ]; then
++    # ★量不出跑多久 ≠ 沒事★(外家席 f2 實跑重現過:卡了 72 小時一聲不吭)。問不出來要講成看得見的未知狀態。
++    now_state="lockage-unknown|$today"
++    msg="每日治理 wrapper 看起來正在跑,但這支算不出它跑多久了(鎖檔裡的開始時間讀不懂,或問不到它的已執行時間)——所以「卡住了沒」現在判不出來。"
++  elif [ "$run" -eq 0 ]; then
++    if [ "$RUNNING_SEC" -gt "$STALE_SEC" ]; then
+       now_state="hung|$today"
+-      msg="每日治理 wrapper 從 $(( la / 3600 )) 小時前就一直在跑、沒有結束——多半是卡住了。鎖在 $LOCKDIR。"
++      msg="每日治理 wrapper 從 $(( RUNNING_SEC / 3600 )) 小時前就一直在跑、沒有結束——多半是卡住了。"
+     else
+       now_state="running|$today"   # 正在跑,沒事,不喊
+     fi
+   elif [ ! -f "$HEALTH" ]; then
+     # ★檔案不存在 ≠ 死掉★(設計審 r1 外家席:第一版完全沒定義這個語意)。
+     # 新機、重新 clone、清過紀錄都會這樣,訊息要跟「死掉了」分開講,而且不算逾期。
+     # ★而且不存在也 ≠ 沒跑過★(2026-09-08):先問 wrapper 自己的紀錄檔。
+     local lf ls_
+     lf="$(wrapper_log_last_finish)"; ls_="$(secs_since_local "$lf")"
+     if [ -n "$ls_" ] && [ "$ls_" -le "$STALE_SEC" ]; then
+@@ -284,21 +322,21 @@ print(int((datetime.datetime.now(datetime.timezone.utc)-d).total_seconds()))" "$
+         # 第一版時間解析失敗只讓 age 變空字串,控制流直接落到下面比 total,total 剛好是 0
+         # 就靜默判成正常——一份完全讀不懂的健康檔換來一個綠燈)。
+         now_state="unreadable|$today"
+         msg="每日治理 wrapper 的健康狀態檔內容不對($HEALTH:時間或 steps 欄讀不動)——看不出它跑了沒。"
+       elif [ "$age" -gt "$STALE_SEC" ]; then
+         local aw; aw="$(awake_sec || echo '')"
+         if [ -n "$aw" ] && [ "$aw" -lt "$AWAKE_MIN_SEC" ]; then
+           now_state="justwoke|$today"   # 剛醒來,排程還沒輪到——不喊(那 129 小時空窗的形態)
+         else
+           now_state="stale|$today"
+-          msg="每日治理 wrapper 超過 36 小時沒跑完(最後一次 $fin)——第 3-5 步可能整批沒跑,而它不會自己喊。"
++          msg="每日治理 wrapper 超過 36 小時沒跑完(最後一次 $fin)——第 3-5 步可能整批沒跑,而它不會自己喊。$unsure"
+         fi
+       elif [ "$mismatch" = "1" ]; then
+         now_state="inconsistent|$today"
+         msg="每日治理 wrapper 的健康狀態檔自相矛盾($HEALTH 的 total 跟 steps 對不上)——這份檔不能拿來判斷。"
+       elif [ -n "$bad" ]; then
+         now_state="failed|$today"
+         msg="每日治理 wrapper 最後一次跑完但這些步驟失敗:$bad(見 $HEALTH 的 steps 欄)。"
+       else
+         now_state="ok|$today"
+       fi
+@@ -320,14 +358,15 @@ print(int((datetime.datetime.now(datetime.timezone.utc)-d).total_seconds()))" "$
+   # `> "$STATE" 2>/dev/null || true`,狀態檔變成目錄或唯讀時 ①bash 會在套用 2>/dev/null
+   # 之前就把錯誤印到真的 stderr,吞不掉 ②邊緣觸發整個失效,故障期間每小時重複喊一次
+   # ——正好是這支自己設計要避免的那件事)。
+   local stmp="$STATE.tmp.$$"
+   if ! { printf '%s' "$now_state" > "$stmp"; } 2>/dev/null \
+      || ! mv -f "$stmp" "$STATE" 2>/dev/null \
+      || [ "$(cat "$STATE" 2>/dev/null || echo '')" != "$now_state" ]; then
+     rm -f "$stmp" 2>/dev/null || true
+     emit "state-unwritable" "看門狗自己的狀態檔寫不進去($STATE)——它會開始每小時重複喊同一件事,先把那個路徑清掉。"
+   fi
+-  return 0
++  if [ -n "$LIB_OK" ] && ! run_lock_verify; then lock_trouble "$RUN_LOCK_KIND" "$RUN_LOCK_WHY"; fi
++  return "$LOCK_RC"
+ }
+ 
+ main "$@"; exit

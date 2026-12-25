@@ -13,9 +13,8 @@ set -uo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HEALTH="$DIR/.daily-governance-health.json"
-LOCKDIR="$DIR/.daily-governance.lock"     # 被監看那支的鎖(拿來分辨「正在跑」和「死了」)
 STATE="$DIR/.wrapper-watchdog-state"      # 上次喊過什麼(邊緣觸發用;不進版控)
-WLOCK="$DIR/.wrapper-watchdog.lock"       # 這支自己的鎖
+LOCK_STATE="$DIR/.wrapper-watchdog-lock-state"   # 自己的鎖上次喊過什麼(不跟上面那格共用,免得互相蓋掉;不進版控)
 LOG="$DIR/logs/wrapper-watchdog.log"
 ts() { date '+%Y-%m-%d %H:%M:%S'; }
 
@@ -96,42 +95,78 @@ notify() {
 emit() {   # $1=kind  $2=一句話
   local kind="$1" msg="$2"
   echo "[$(ts)] $msg"
-  notify "$msg"
+  # 通知程式會常駐,不能讓它跟著握住這支的鎖。要在子殼裡真的關掉:寫成「notify … 7>&-」時
+  # bash 會先把 7 號備份到 10 號,通知程式照樣繼承到(t_run_lock_watchdog_own_lock 抓到過)
+  ( exec 7>&-; notify "$msg" )
   mkdir -p "$DIR/logs" 2>/dev/null || true
   printf '{"ts":"%s","kind":"%s","note":"%s"}\n' \
     "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$kind" "$msg" >> "$LOG" 2>/dev/null || true
 }
 
-# ★這支自己也要一把鎖★(代碼審 r1 併發席:被監看的有鎖、監看的自己沒有,是不對稱的疏漏。
-# 手動測試撞上排程那一次,兩份會各自判成「狀態改變」、重複寫帳)。
-# ★但故意不學 wrapper 那套 pid 身分驗證★:監看器被一把殘鎖永久關掉,比偶爾兩份同時跑嚴重
-# 得多,所以這裡一律用時間兜底、寧可搶——這支跑幾秒就結束,鎖超過 10 分鐘一定是殘的。
-wlock_release() { rm -rf "$WLOCK" 2>/dev/null || true; }
-take_wlock() {
-  mkdir "$WLOCK" 2>/dev/null && return 0
-  local age
-  age="$(python3 -c "import os,time;print(int(time.time()-os.path.getmtime('$WLOCK')))" 2>/dev/null || echo 99999)"
-  [ "$age" -lt 600 ] && return 1
-  mv "$WLOCK" "$WLOCK.dead.$$" 2>/dev/null || return 1
-  rm -rf "$WLOCK.dead.$$" 2>/dev/null || true
-  mkdir "$WLOCK" 2>/dev/null || return 1
-  return 0
+# ── 這支自己也要一把整跑鎖(不然手動測試撞上排程時,兩份會各自判成「狀態改變」、重複寫帳)──
+# 做法在 run-lock.sh,三支排程腳本共用。★自己的鎖壞掉時照樣把該看的看完★:監看器被一把鎖永久關掉,
+# 比偶爾兩份同時講話嚴重得多。所以鎖出問題只是多講一件事、離開碼改成 3,不提早離開。
+load_run_lock() {   # $1=共用上鎖程式;0=六個函式都在。三支腳本同一種寫法(t_run_lock_single_source 比對)
+  # macOS 內建的 bash 3.2 在 set -e 下載入壞掉的檔會直接以 0 結束,接在後面的處理不會跑:
+  # 所以先用同一個 bash 查語法,關掉 -e 才載入,載完還原成原本的樣子(有的腳本本來就沒開 -e)。
+  local had_e="" f
+  "$BASH" -n "$1" 2>/dev/null || return 1
+  case $- in *e*) had_e=1; set +e ;; esac
+  # shellcheck disable=SC1090
+  . "$1"
+  [ -z "$had_e" ] || set -e
+  for f in run_lock_path run_lock_take run_lock_holder run_lock_holder_state run_lock_verify run_lock_finish; do
+    declare -F "$f" >/dev/null || return 1
+  done
+}
+finalize() {   # 收尾只有這一個,裝在取鎖之前;共用程式沒載進來時沒有鎖可收
+  local rc=$?
+  declare -F run_lock_finish >/dev/null || return 0
+  run_lock_finish || [ "$rc" -ne 0 ] || exit 3
+}
+save_state() {   # $1=狀態檔 $2=內容(空的=清掉)。先寫暫存檔再改名,寫完讀回來對
+  # ★狀態檔寫不進去要喊,不能默默吞掉★(代碼審 r1 邊界席實測:第一版寫
+  # `> "$STATE" 2>/dev/null || true`,狀態檔變成目錄或唯讀時 ①bash 會在套用 2>/dev/null
+  # 之前就把錯誤印到真的 stderr,吞不掉 ②邊緣觸發整個失效,故障期間每小時重複喊一次
+  # ——正好是這支自己設計要避免的那件事)。位置是目錄時不改名:mv 會把檔搬進目錄裡、還回成功。
+  local stmp="$1.tmp.$$"
+  if [ ! -d "$1" ] && { printf '%s' "$2" > "$stmp"; } 2>/dev/null \
+     && mv -f "$stmp" "$1" 2>/dev/null && [ "$(cat "$1" 2>/dev/null || echo '?')" = "$2" ]; then
+    return 0
+  fi
+  rm -f "$stmp" 2>/dev/null || true
+  emit "state-unwritable" "看門狗自己的狀態檔寫不進去($1)——它會開始每小時重複喊同一件事,先把那個路徑清掉。"
+}
+lock_trouble() {   # $1=哪一種 $2=一句話。同一天同一句只通知一次:同一種裡換了原因,人要做的事也不同,要再講
+  local now; now="$1|$(date +%F)|$2"
+  LOCK_RC=3
+  if [ "$(cat "$LOCK_STATE" 2>/dev/null || true)" != "$now" ]; then
+    emit "watchdog-lock" "看門狗自己的鎖出問題:$2。每日治理照樣有判,但這段時間可能會重複通知。"
+    save_state "$LOCK_STATE" "$now"
+  fi
+}
+lock_fine() {
+  [ -n "$(cat "$LOCK_STATE" 2>/dev/null || true)" ] || return 0
+  emit "watchdog-lock-recovered" "看門狗自己的鎖恢復正常。"
+  save_state "$LOCK_STATE" ""
 }
 
-# 被監看那支現在是不是真的在跑(看它的鎖)。回傳 0=在跑,1=沒在跑。
-# ★不看鎖就會誤報★(代碼審 r1 併發席實測):自主迴圈那段可以跑三小時,只看
-# finished_at 的年齡,會在它正在跑的時候喊「超過 36 小時沒跑完、它不會自己喊」
-# ——而那句話還會誘使人去 kill 一個其實正常的行程,一 kill 就掉進殘鎖接管那條路。
+# 被監看那支現在是不是真的在跑:讀它鎖檔裡的名字。0=在跑(RUNNING_SEC 是跑了幾秒) 1=沒在跑 2=在跑但判不出多久 3=判不出是不是在跑
+# ★不看鎖就會誤報★(代碼審 r1 併發席實測):自主迴圈那段可以跑三小時,只看 finished_at 的年齡,會在它正在跑的時候喊
+# 「超過 36 小時沒跑完」——而那句話還會誘使人去 kill 一個其實正常的行程。
+# 鎖檔跑完也不刪,裡面平常就留著上一次的名字,所以程序在、指令對之外,還要對得上啟動時刻才算。
+# 不去試著上鎖:那一下會讓剛好要起跑的每日治理拿不到鎖。
+RUNNING_SEC=""
 wrapper_running() {
-  [ -d "$LOCKDIR" ] || return 1
-  local p; p="$(cat "$LOCKDIR/pid" 2>/dev/null || echo '')"
-  case "$p" in ''|*[!0-9]*) return 1 ;; esac
-  kill -0 "$p" 2>/dev/null || return 1
-  local cmd; cmd="$(ps -p "$p" -o command= 2>/dev/null || echo '')"
-  case "$cmd" in *daily-governance*) return 0 ;; *) return 1 ;; esac
-}
-lock_age() {
-  python3 -c "import os,time;print(int(time.time()-os.path.getmtime('$LOCKDIR')))" 2>/dev/null || echo ''
+  local f who p s now st=0
+  [ -n "$LIB_OK" ] && f="$(run_lock_path daily-governance "$DIR")" || return 3
+  who="$(run_lock_holder "$f")"; p="${who% *}"; s="${who#* }"
+  [ "$p" != - ] && kill -0 "$p" 2>/dev/null || return 1
+  case "$(ps -p "$p" -o command= 2>/dev/null || true)" in *daily-governance*) ;; *) return 1 ;; esac
+  run_lock_holder_state "$p" "$s" || st=$?
+  [ "$st" -eq 0 ] || return "$st"
+  now="$(date +%s)"
+  RUNNING_SEC=$(( now - s ))
 }
 
 # ★健康檔不在時,要去問第二個來源再開口★(2026-09-08 真的講錯話之後補的)。
@@ -223,8 +258,23 @@ PY
 }
 
 main() {
-  take_wlock || { echo "[$(ts)] 另一份看門狗正在跑,這次跳過"; return 0; }
-  trap wlock_release EXIT
+  local lk=0; LIB_OK=""; LOCK_RC=0
+  trap finalize EXIT
+  if load_run_lock "$DIR/run-lock.sh"; then
+    LIB_OK=1
+    run_lock_take 7 wrapper-watchdog "$DIR" "$DIR/.wrapper-watchdog.lock" || lk=$?
+    if [ "$lk" -eq 0 ]; then
+      lock_fine
+    elif [ "$lk" -eq 1 ]; then
+      # 這支平常幾秒就跑完。另一份跑超過 10 分鐘就是卡住了,不能安靜跳過
+      [ $(( $(date +%s) - RUN_LOCK_HOLDER_START )) -gt 600 ] || return 0
+      lock_trouble blocked "另一份看門狗(程序 $RUN_LOCK_HOLDER_PID)已經跑超過 10 分鐘,多半卡住了"
+    else
+      lock_trouble "${RUN_LOCK_KIND:-unknown}" "${RUN_LOCK_WHY:-拿鎖回了看不懂的離開碼 $lk}"
+    fi
+  else
+    lock_trouble library "共用上鎖程式載不進來($DIR/run-lock.sh 不見了、語法錯或少了函式)"
+  fi
 
   # ★邊緣觸發★(設計審 r2 外家席):照字面每小時寫一筆,故障持續期間一天寫 24 筆同樣的東西
   # ——而這一案自己正在處理帳本膨脹。只在「第一次發現 / 狀態改變 / 換日 / 恢復」時寫。
@@ -232,18 +282,18 @@ main() {
   local today; today="$(date +%F)"
   local now_state="" msg=""
 
-  if wrapper_running; then
-    local la; la="$(lock_age)"
-    if [ -z "$la" ]; then
-      # ★量不出鎖齡 ≠ 沒事★(外家席 f2,我實跑重現):舊寫法把空值一路帶到 else,
-      # 判成「正在跑,不喊」。造個現場:鎖在、pid 活著、指令名對得上、鎖齡 72 小時,
-      # 但 python3 壞掉(launchd 那種精簡環境真的會遇到)→ ★整支一聲不吭★。
-      # 「問不出來」要當成看得見的未知狀態,不能靜靜地當成健康。
-      now_state="lockage-unknown|$today"
-      msg="每日治理 wrapper 看起來正在跑,但這支算不出它跑多久了(鎖 $LOCKDIR 的時間讀不到,多半是 python3 出問題)——所以「卡住了沒」現在判不出來。"
-    elif [ "$la" -gt "$STALE_SEC" ]; then
+  local run=0 unsure=""
+  wrapper_running || run=$?
+  if [ "$run" -eq 3 ]; then unsure="(也判不出它是不是還在跑:$DIR/run-lock.sh 或 HOME 有問題。)"; fi
+  if [ -e "$DIR/.daily-governance.lock" ]; then unsure="${unsure}(舊版的鎖目錄還在,可能是舊版還在跑,先確認再動手。)"; fi
+  if [ "$run" -eq 2 ]; then
+    # ★量不出跑多久 ≠ 沒事★(外家席 f2 實跑重現過:卡了 72 小時一聲不吭)。問不出來要講成看得見的未知狀態。
+    now_state="lockage-unknown|$today"
+    msg="每日治理 wrapper 看起來正在跑,但這支算不出它跑多久了(鎖檔裡的開始時間讀不懂,或問不到它的已執行時間)——所以「卡住了沒」現在判不出來。"
+  elif [ "$run" -eq 0 ]; then
+    if [ "$RUNNING_SEC" -gt "$STALE_SEC" ]; then
       now_state="hung|$today"
-      msg="每日治理 wrapper 從 $(( la / 3600 )) 小時前就一直在跑、沒有結束——多半是卡住了。鎖在 $LOCKDIR。"
+      msg="每日治理 wrapper 從 $(( RUNNING_SEC / 3600 )) 小時前就一直在跑、沒有結束——多半是卡住了。"
     else
       now_state="running|$today"   # 正在跑,沒事,不喊
     fi
@@ -291,7 +341,7 @@ print(int((datetime.datetime.now(datetime.timezone.utc)-d).total_seconds()))" "$
           now_state="justwoke|$today"   # 剛醒來,排程還沒輪到——不喊(那 129 小時空窗的形態)
         else
           now_state="stale|$today"
-          msg="每日治理 wrapper 超過 36 小時沒跑完(最後一次 $fin)——第 3-5 步可能整批沒跑,而它不會自己喊。"
+          msg="每日治理 wrapper 超過 36 小時沒跑完(最後一次 $fin)——第 3-5 步可能整批沒跑,而它不會自己喊。$unsure"
         fi
       elif [ "$mismatch" = "1" ]; then
         now_state="inconsistent|$today"
@@ -316,18 +366,9 @@ print(int((datetime.datetime.now(datetime.timezone.utc)-d).total_seconds()))" "$
     emit "${now_state%%|*}" "$msg"
   fi
 
-  # ★狀態檔寫不進去要喊,不能默默吞掉★(代碼審 r1 邊界席實測:第一版寫
-  # `> "$STATE" 2>/dev/null || true`,狀態檔變成目錄或唯讀時 ①bash 會在套用 2>/dev/null
-  # 之前就把錯誤印到真的 stderr,吞不掉 ②邊緣觸發整個失效,故障期間每小時重複喊一次
-  # ——正好是這支自己設計要避免的那件事)。
-  local stmp="$STATE.tmp.$$"
-  if ! { printf '%s' "$now_state" > "$stmp"; } 2>/dev/null \
-     || ! mv -f "$stmp" "$STATE" 2>/dev/null \
-     || [ "$(cat "$STATE" 2>/dev/null || echo '')" != "$now_state" ]; then
-    rm -f "$stmp" 2>/dev/null || true
-    emit "state-unwritable" "看門狗自己的狀態檔寫不進去($STATE)——它會開始每小時重複喊同一件事,先把那個路徑清掉。"
-  fi
-  return 0
+  save_state "$STATE" "$now_state"
+  if [ -n "$LIB_OK" ] && ! run_lock_verify; then lock_trouble "$RUN_LOCK_KIND" "$RUN_LOCK_WHY"; fi
+  return "$LOCK_RC"
 }
 
 main "$@"; exit

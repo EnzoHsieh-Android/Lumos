@@ -690,7 +690,14 @@ def t_watchdog_tests_never_notify_the_desktop():
     import re as _re
     src = _suite_text()
     bad = []
-    for m in _re.finditer(r'_sp\.run\(\["bash", str\((wd|g / "wrapper-watchdog\.sh")\)\]', src):
+    # 共用上鎖那批測試的起動處(test_run_lock.py 的 _RunLockScene)用變數帶腳本與 shell,單獨看它的環境從哪來
+    i = src.index("class _RunLockScene:\n")      # 帶換行,才不會先對到這一行自己
+    scene = src[i:src.index("\ndef _rl_overlaps(", i)]
+    check("★共用上鎖那批測試的現場也帶安靜環境,而且起程序只有一處★",
+          "e = _watchdog_quiet_env(self.top)" in scene and scene.count("Popen(") == 1 and "env=self.env(role, **kw)" in scene, "")
+    calls = list(_re.finditer(r'_sp\.(?:run|Popen)\(\["(?:/bin/)?bash", str\((?:wd|(?:sc\.)?g / "wrapper-watchdog\.sh")\)', src))
+    check("★前置★ 找得到跑真看門狗的呼叫點", len(calls) >= 3, len(calls))
+    for m in calls:
         # ★窗口要前後都看★:設定安靜環境的那一行可能寫在呼叫的前面(env=… 先算好),
         # 第一版只往後看 400 字,漏掉那種寫法、報了一個假的紅。
         seg = src[max(0, m.start() - 400):m.start() + 400]
@@ -737,7 +744,22 @@ def _watchdog_quiet_env(root, base=None):
         _os.chmod(f, 0o755)
     env = dict(base or _os.environ)
     env["PATH"] = str(b) + ":" + env.get("PATH", "")
+    home = Path(root) / "_quiet_home"       # 看門狗的鎖檔放在家目錄底下,測試不准在真的家目錄留東西
+    home.mkdir(exist_ok=True)
+    env["HOME"] = str(home)
     return env
+
+
+def _daily_lock_file(root, g, text):
+    """在 _watchdog_quiet_env 給的假家目錄裡擺一份每日治理的鎖檔(只有名字,沒有人握著)。"""
+    import os as _os
+    st = _os.stat(g)
+    p = Path(root) / "_quiet_home/.local/state/lumos/run-locks" / ("daily-governance-%d-%d.lock" % (st.st_dev, st.st_ino))
+    p.parent.mkdir(parents=True, exist_ok=True)
+    for d in list(p.parents)[:4]:      # .local 以下四層:鎖不收別人也寫得進的資料夾,不能照機器的預設權限
+        d.chmod(0o700)
+    p.write_text(text, encoding="utf-8")
+    return p
 
 
 def t_wrapper_watchdog_unknown_is_not_healthy():
@@ -748,9 +770,9 @@ def t_wrapper_watchdog_unknown_is_not_healthy():
 
     ① **健康檔的完成時間在未來**(手動調時、時鐘錯、檔被竄改):算出來的年齡是負數,
        既不算逾期也不算讀不動,五步全 0 就直接落進「沒事」——★整支完全沒有輸出★。
-    ② **鎖齡量不出來**:鎖在、pid 活著、指令名對得上,但 python3 壞掉(launchd 那種
-       精簡環境真的會遇到)。舊寫法把空值帶到 else 判「正在跑,不喊」——
-       ★卡了 72 小時一聲不吭★。
+    ② **python3 壞掉**(launchd 那種精簡環境真的會遇到)、每日治理其實卡了 72 小時:
+       舊寫法量不出鎖齡就判「正在跑,不喊」★一聲不吭★。現在讀持有者不靠 python,要照樣講卡住了,
+       而且看門狗自己的鎖上不了也要講。「問不到跑多久」由 t_run_lock_watchdog_reads_holder 守。
     ③ **紀錄檔上的完成時間在未來**:不該被當成「剛剛才跑完」。
     """
     import shutil as _sh, subprocess as _sp, tempfile as _tf, datetime as _dt, os as _os, time as _time
@@ -762,6 +784,7 @@ def t_wrapper_watchdog_unknown_is_not_healthy():
         root = Path(_tf.mkdtemp(prefix="gctl-wdunk-"))
         g = root / "governance"; (g / "logs").mkdir(parents=True)
         (g / "wrapper-watchdog.sh").write_text(src, encoding="utf-8")
+        (g / "run-lock.sh").write_text((repo / "governance" / "run-lock.sh").read_text(encoding="utf-8"), encoding="utf-8")
         return root, g
 
     def _run(g, env=None):
@@ -783,7 +806,7 @@ def t_wrapper_watchdog_unknown_is_not_healthy():
     finally:
         _sh.rmtree(root, ignore_errors=True)
 
-    # ② 鎖齡量不出來(python3 壞掉),而 wrapper 其實卡了 72 小時
+    # ② python3 壞掉,而 wrapper 其實卡了 72 小時(假的 ps 回報已執行三天)
     root, g = _mk()
     proc = None
     try:
@@ -792,13 +815,14 @@ def t_wrapper_watchdog_unknown_is_not_healthy():
         h = g / "fake-daily-governance.sh"
         h.write_text("#!/bin/bash\nsleep 40\n", encoding="utf-8"); _os.chmod(h, 0o755)
         proc = _sp.Popen(["bash", str(h)], stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
-        lk = g / ".daily-governance.lock"; lk.mkdir()
-        (lk / "pid").write_text(str(proc.pid), encoding="utf-8")
-        _os.utime(lk, (0, _time.time() - 72 * 3600))
+        (b / "ps").write_text('#!/bin/sh\ncase "$*" in *etime=*) echo 3-00:00:00; exit 0 ;; esac\nexec %s "$@"\n' % (_sh.which("ps") or "/bin/ps"),
+                              encoding="utf-8")
+        _os.chmod(b / "ps", 0o755)
+        _daily_lock_file(root, g, "%d\n%d\n" % (proc.pid, _time.time() - 72 * 3600))
         env = dict(_os.environ); env["PATH"] = str(b) + ":" + env["PATH"]
         out = _run(g, env)
-        check("★算不出鎖齡 → 不准當成「正在跑、沒事」★", out != "", "整支沒有任何輸出")
-        check("★要講明是「判不出來」不是「沒事」★", "判不出來" in out or "讀不到" in out, out)
+        check("★python3 壞掉也不准當成「正在跑、沒事」:照樣講卡住了★", "72 小時" in out and "卡住" in out, out)
+        check("★而且講出看門狗自己的鎖也上不了★", "看門狗自己的鎖出問題" in out and "python3" in out, out)
     finally:
         if proc is not None:
             proc.kill(); proc.wait(timeout=10)
@@ -853,8 +877,8 @@ def t_wrapper_watchdog_states():
         g = root / "governance"
         g.mkdir()
         wd = g / "wrapper-watchdog.sh"
-        wd.write_text((repo / "governance" / "wrapper-watchdog.sh").read_text(encoding="utf-8"),
-                      encoding="utf-8")
+        for name in ("wrapper-watchdog.sh", "run-lock.sh"):
+            (g / name).write_text((repo / "governance" / name).read_text(encoding="utf-8"), encoding="utf-8")
         hp = g / ".daily-governance-health.json"
         st = g / ".wrapper-watchdog-state"
 
@@ -874,10 +898,9 @@ def t_wrapper_watchdog_states():
         holder.write_text("#!/bin/bash\nsleep 60\n", encoding="utf-8")
         _os.chmod(holder, 0o755)
         proc = _sp.Popen(["bash", str(holder)], stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
-        lock = g / ".daily-governance.lock"
+        lock = None
         try:
-            lock.mkdir()
-            (lock / "pid").write_text(str(proc.pid), encoding="utf-8")
+            lock = _daily_lock_file(root, g, "%d\n%d\n" % (proc.pid, __import__("time").time()))
             r = _run()
             check("★它正在跑的時候不准喊「超過 36 小時沒跑完」★",
                   "36 小時" not in r.stdout, r.stdout[-300:])
@@ -886,7 +909,8 @@ def t_wrapper_watchdog_states():
         finally:
             proc.kill()
             proc.wait(timeout=10)
-            _sh.rmtree(lock, ignore_errors=True)
+            if lock is not None:
+                lock.unlink()
 
         # ② 時間讀不動 + total=0 → 不准判成正常
         hp.write_text('{"finished_at":"not-a-time","steps":{"governance":0},"total":0}',
@@ -1184,49 +1208,6 @@ def t_directly_invoked_scripts_keep_exec_bit():
         check("★%s 在索引裡要是 100755★(丟了 +x,launchd/wrapper 直呼會 Permission denied)" % f,
               modes.get(f) == "100755", "索引模式=%s" % modes.get(f))
     print("  ✓ t_directly_invoked_scripts_keep_exec_bit")
-
-
-def t_daily_wrapper_lock_matches_source():
-    """★抄過來的鎖要跟來源保持一致★(2026-09-07 全 repo 審視 #18,設計審 r1 架構席)。
-
-    這個 repo 對「複製同一段邏輯」的既有立場是二選一:機械守衛防漂移,或至少留同源回指註解。
-    本案兩個都做——這條是機械那半。
-
-    盯的是這把鎖真正會改的四件事:建目錄取鎖、以「持鎖行程還活著嗎」為主要接管判準、
-    pid 空時用鎖齡兜底、量不出鎖齡要讓行。
-    ★不比對逐字★(兩支的變數名與訊息本來就不同),比對的是這四個行為都還在。
-    """
-    _need_src("governance/daily-governance.sh", "governance/autonomous-loop.sh")
-    root = Path(GRAPHCTL).resolve().parent.parent
-    dst = (root / "governance" / "daily-governance.sh").read_text(encoding="utf-8")
-    srcf = (root / "governance" / "autonomous-loop.sh").read_text(encoding="utf-8")
-    traits = {
-        "建目錄取鎖": "mkdir \"$LOCKDIR\"",
-        "看持鎖行程活著沒": "kill -0",
-        "pid 空時用鎖齡兜底": "getmtime",
-        "量不出鎖齡要讓行": "3600",
-        # ★以下五項是 2026-09-07 code-batch19 補的★(架構對齊席 F3:
-        # 原本四項只蓋到最基本的,而兩邊真正共用、最容易寫錯的是接管那一段)。
-        "身分用啟動時刻不用名字": "lstart",
-        "接管走接管權小鎖": ".steal",
-        "破接管權也用 mv 不用 rm": "$steal.dead.",
-        "接管把舊鎖原子搬走": "$LOCKDIR.dead.",
-        "收尾先搬走再確認是不是自己的": "$LOCKDIR.rel.",
-        # 2026-12-22:Linux 上的 lstart 會跟著校時飄,身分改讀核心原始值;兩邊格式不同不准當成「確定不是」
-        "Linux 身分讀核心原始值不讀換算過的時刻": "/proc/sys/kernel/random/boot_id",
-        "身分格式不同走兜底不當成死了": "[ \"$wk\" = \"$gk\" ] || return 2",
-    }
-    for name, needle in traits.items():
-        check("來源那把鎖有「%s」" % name, needle in srcf, needle)
-        check("★抄過來的也有「%s」★" % name, needle in dst, needle)
-    # ★回指要雙向★(架構對齊席 F2):血緣是雙向的——#18 先在 daily 上修好,
-    # code-batch19 再搬回 autonomous-loop.sh,而 batch19 的三席同時修了兩邊。
-    # 只有一邊留註解的話,從另一邊進來的人不會知道要一起改。
-    for label, text in (("抄過去那份", dst), ("來源那份", srcf)):
-        check("★%s要留同源回指註解★" % label,
-              ("autonomous-loop.sh" in text or "daily-governance.sh" in text) and "同源" in text,
-              "找不到指向另一邊的註解——改了一邊的人不會知道另一邊也要改")
-    print("  ✓ t_daily_wrapper_lock_matches_source")
 
 
 def t_doctor_advisory_sections_do_not_block():
