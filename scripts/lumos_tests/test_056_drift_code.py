@@ -1550,7 +1550,7 @@ def t_lumos_parses_under_old_grammar():
     # 在檔頭多 import 一個 3.11 才有的 tomllib,ruff 照綠、3.9 啟動卻在印出「需要 3.14」之前就炸(代碼審 r1)。
     # 要加新模組:確認 3.9 標準庫有它,再加進下面的清單。
     import ast as _ast
-    ok39 = {"__future__", "argparse", "bisect", "collections", "glob", "json", "os", "pathlib", "re", "shlex", "shutil", "subprocess",
+    ok39 = {"__future__", "argparse", "bisect", "collections", "functools", "glob", "itertools", "json", "os", "pathlib", "re", "shlex", "shutil", "subprocess",
             "sys", "time", "unicodedata", "uuid"}
     for rel, end in (("scripts/lumos", "# ── python-floor gate end ──"), ("scripts/merge-claude-settings.py", "    _py_floor_gate()")):
         text = (repo / rel).read_text(encoding="utf-8")
