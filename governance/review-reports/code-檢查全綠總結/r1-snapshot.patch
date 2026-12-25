@@ -1,0 +1,749 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 1fe53dd09..cd16e0a22 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -1,33 +1,33 @@
+ name: CI
+ # 獨立信任根(2026-07-29 Codex 外審 P0):本機 hooks 可繞(--no-verify;沒有 scripts/lumos 的 repo 降級放行),
+ # 這裡是 push 後必跑的後盾——pre-push 提示裡的「CI 仍會抓」由本 workflow 兌現。
+ on:
+   push:
+     branches: [main]
+-    # 2026-10-20 tag 推送也判安全證據(Projects/安全主張驗收閘_計劃〈四〉:推得出去的東西都判過);tag 只跑 security_tag 那一個工作
++    # 2026-10-20 tag 推送也判安全證據(Projects/安全主張驗收閘_計劃〈四〉:推得出去的東西都判過);tag 只跑 security_tag 與最後的總結
+     tags: ['*']
+   pull_request:
+ 
+ # 2026-10-06 拆成三個工作(Projects/CI加速_計劃):全套在 CI 一台機器切 4 片已跑到 32–38.5 分、逼近 45 分上限——
+ #   prep(編譯類檢查、決定範圍、純文件子集)→ shards(全套分給多台同時跑)與 gates(後盾)同時跑。
+-#   工作之間不共用機器:每個工作各自 checkout(完整歷史)、補本機 main、裝 Python。
++#   最後由 all-green 總結(2026-12-25)。工作之間不共用機器:每個工作各自 checkout(完整歷史)、補本機 main、裝 Python。
+ permissions:
+   contents: read
+ # 2026-10-14(Projects/推送與CI提速_計劃):同一個 PR 有新推送就取消舊的 CI;推到 main 每個提交各自一組。
+ # 群組鍵 PR 用編號(不用分支名,不同來源的同名分支才不會互相取消)、推送用提交編號——GitHub 會把同組「排隊中」的
+ # 舊 run 換成新的(cancel-in-progress 只管進行中的),主線若共用一組,連推時中間那個提交會一次 CI 都沒跑。
+ concurrency:
+   group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+ jobs:
+-  # tag 推送只跑這一個工作:其他工作的 code-loop gate 步驟的 BEFORE 在新 tag 是全零、語意沒驗過,所以 tag 不跑它們(if 在 prep,
++  # tag 推送除了最後的總結只跑這一個工作:其他工作的 code-loop gate 步驟的 BEFORE 在新 tag 是全零、語意沒驗過,所以 tag 不跑它們(if 在 prep,
+   # shards 與 gates 跟著 prep 略過)。判定跟 pre-push 非分支那條路同一個指令;任何非 0 都紅。
+   security_tag:
+     if: github.event_name == 'push' && github.ref_type == 'tag'
+     runs-on: ubuntu-latest
+     timeout-minutes: 10
+     steps:
+       - uses: actions/checkout@v4
+         with:
+           fetch-depth: 0   # 凍結比對要 merge-base 與主線 tip 的完整歷史
+       - uses: actions/setup-python@v5
+@@ -509,10 +509,29 @@ jobs:
+           fi
+           python scripts/lumos note-audit reread-check --diff "$BEFORE..$SHA" --push-remote origin --pushed-ref "$GITHUB_REF" --repo . || true
+       - name: Anchor verify (baseline 缺失必紅)
+         env:
+           BEFORE: ${{ github.event.before }}   # 推主線時頂端就是遠端主線,要靠推送前的舊頂端才比得出簽章有沒有消失;合併請求事件是空的
+         run: |
+           test -f governance/anchor-baseline.json || { echo "anchor baseline 缺失"; exit 1; }
+           # 強制推送後舊頂端可能不在這份複本裡,先試著抓一次;抓不到就由驗簽擋下並講是哪個提交
+           if [ -n "$BEFORE" ] && ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then git fetch -q --no-tags origin "$BEFORE" || true; fi
+           python scripts/lumos anchor verify ${BEFORE:+--base "$BEFORE"}
++  # 主線保護只認這一個工作的結果(Systems/檢查全綠總結):前面每個工作都是這次該有的結果才綠。新加工作要接進 needs,漏接它會紅。
++  # 名稱 all-green 不能改。標籤那趟另取名字:標籤可以打在合併請求的最新提交上,同名的綠燈可能蓋掉合併請求的紅燈。
++  all-green:
++    name: ${{ github.ref_type == 'tag' && 'all-green-tag' || 'all-green' }}
++    if: always()
++    needs: [security_tag, prep, shards, gates]
++    runs-on: ubuntu-latest
++    timeout-minutes: 5
++    steps:
++      - uses: actions/checkout@v4
++      - uses: actions/setup-python@v5
++        with:
++          python-version: "3.14"
++      - name: 每個工作都是該有的結果
++        env:
++          NEEDS: ${{ toJSON(needs) }}
++          EVENT: ${{ github.event_name }}
++          REF_TYPE: ${{ github.ref_type }}
++        run: python scripts/ci_all_green.py .github/workflows/ci.yml
+diff --git a/docs/.ledger/canary/20261225T070309607637Z-7f220f5a.jsonl b/docs/.ledger/canary/20261225T070309607637Z-7f220f5a.jsonl
+new file mode 100644
+index 000000000..d0e753f5a
+--- /dev/null
++++ b/docs/.ledger/canary/20261225T070309607637Z-7f220f5a.jsonl
+@@ -0,0 +1,5 @@
++{"ts": "2026-12-25T15:03:09+08:00", "kind": "spec-gate", "token": "SPEC-14213f4a", "loop": "檢查全綠總結", "plan": "Projects/檢查全綠總結_計劃.md", "plan_risk": "high", "door_rule": 18, "clause_sha": "7ea65a281665a90aaca181742ca521577bb8c9984517f570463d278681b7b6e2", "tests": ["t_ci_all_green_script_exit_code", "t_ci_all_green_truth_table", "t_ci_all_green_unreadable", "t_ci_all_green_unwired_job", "t_ci_all_green_wiring"], "n_clauses": 6, "n_red": 5, "n_keeps": 0, "n_manual": 1, "manual_only": false, "small_change_rule": null, "inputs_sha": "576a393171be2305e44f651c3c5838f941f7996feec2c25ea6c5ea4e89617632", "signals": [], "redbase_skipped": [{"name": "t_ci_all_green_script_exit_code", "reason": "不是 Kotlin 或 Java 的測試"}, {"name": "t_ci_all_green_truth_table", "reason": "不是 Kotlin 或 Java 的測試"}, {"name": "t_ci_all_green_unwired_job", "reason": "不是 Kotlin 或 Java 的測試"}, {"name": "t_ci_all_green_unreadable", "reason": "不是 Kotlin 或 Java 的測試"}, {"name": "t_ci_all_green_wiring", "reason": "不是 Kotlin 或 Java 的測試"}], "redbase_skipped_n": 5}
++{"ts": "2026-12-25T15:10:11+08:00", "kind": "none", "auditor": "邊界-sonnet", "token": "CANARY-b8ddef5a", "note": "", "loop": "檢查全綠總結", "round": "r1", "severity": "major", "findings": 6, "result_sha256": "07139c666bb79f7ce360ab1868691ca13d4a7ba0de17dca0e171543b414eeca4", "reviewed_sha256": "570991adb45f1f9f15432acac3b01d700c7aece7ed2888e49de6f5a1e09fd8fd", "spec_path": "docs/lumos-toolchain-knowledge/Projects/檢查全綠總結_計劃.md", "scope_lines": 108, "tier": "standard", "orchestrator": "claude", "reported": 6, "report_path": "governance/review-reports/檢查全綠總結/r1-邊界-sonnet.md", "report_sha256": "ae78c3c04f47eeacfaa90da789a1002d146a25d85263057f34a7be8c14f86f77", "snapshot_path": "governance/review-reports/檢查全綠總結/r1-snapshot.md", "snapshot_sha256": "570991adb45f1f9f15432acac3b01d700c7aece7ed2888e49de6f5a1e09fd8fd"}
++{"ts": "2026-12-25T15:10:15+08:00", "kind": "none", "auditor": "整合-sonnet", "token": "CANARY-978deb4d", "note": "", "loop": "檢查全綠總結", "round": "r1", "severity": "major", "findings": 7, "result_sha256": "07139c666bb79f7ce360ab1868691ca13d4a7ba0de17dca0e171543b414eeca4", "reviewed_sha256": "570991adb45f1f9f15432acac3b01d700c7aece7ed2888e49de6f5a1e09fd8fd", "spec_path": "docs/lumos-toolchain-knowledge/Projects/檢查全綠總結_計劃.md", "scope_lines": 108, "tier": "standard", "orchestrator": "claude", "reported": 7, "report_path": "governance/review-reports/檢查全綠總結/r1-整合-sonnet.md", "report_sha256": "d66c982b5e0b36819078dd304341acfc1bd5307a7dfd4c1f3b7597fcfde0fd3b", "snapshot_path": "governance/review-reports/檢查全綠總結/r1-snapshot.md", "snapshot_sha256": "570991adb45f1f9f15432acac3b01d700c7aece7ed2888e49de6f5a1e09fd8fd"}
++{"ts": "2026-12-25T15:10:18+08:00", "kind": "none", "auditor": "架構對齊-sonnet", "token": "CANARY-aa296eb2", "note": "", "loop": "檢查全綠總結", "round": "r1", "severity": "major", "findings": 2, "result_sha256": "07139c666bb79f7ce360ab1868691ca13d4a7ba0de17dca0e171543b414eeca4", "reviewed_sha256": "570991adb45f1f9f15432acac3b01d700c7aece7ed2888e49de6f5a1e09fd8fd", "spec_path": "docs/lumos-toolchain-knowledge/Projects/檢查全綠總結_計劃.md", "scope_lines": 108, "tier": "standard", "orchestrator": "claude", "reported": 2, "report_path": "governance/review-reports/檢查全綠總結/r1-架構對齊-sonnet.md", "report_sha256": "5f055df0fd61b363e652d79bf3fc8cf5b779bcb44ebf6a3cb0d0856277134dc0", "snapshot_path": "governance/review-reports/檢查全綠總結/r1-snapshot.md", "snapshot_sha256": "570991adb45f1f9f15432acac3b01d700c7aece7ed2888e49de6f5a1e09fd8fd"}
++{"ts": "2026-12-25T15:10:21+08:00", "kind": "none", "auditor": "正確性-sonnet", "token": "CANARY-9241c582", "note": "", "loop": "檢查全綠總結", "round": "r1", "severity": "major", "findings": 5, "result_sha256": "07139c666bb79f7ce360ab1868691ca13d4a7ba0de17dca0e171543b414eeca4", "reviewed_sha256": "570991adb45f1f9f15432acac3b01d700c7aece7ed2888e49de6f5a1e09fd8fd", "spec_path": "docs/lumos-toolchain-knowledge/Projects/檢查全綠總結_計劃.md", "scope_lines": 108, "tier": "standard", "orchestrator": "claude", "findings_set": ["c1", "c2", "c3", "c4", "c5", "b1", "b2", "b3", "b4", "b5", "b6", "i1", "i2", "i3", "i4", "i5", "i6", "i7", "a1", "a2"], "folded_set": ["c1", "c2", "c3", "c4", "c5", "b1", "b2", "b3", "b4", "b5", "b6", "i1", "i2", "i3", "i4", "i5", "i6", "i7", "a1", "a2"], "accepted_set": [], "refuted_set": [], "finding_kinds": {"c1": "spec", "c2": "spec", "c3": "spec", "c4": "spec", "c5": "spec", "b1": "spec", "b2": "spec", "b3": "spec", "b4": "spec", "b5": "spec", "b6": "spec", "i1": "spec", "i2": "spec", "i3": "spec", "i4": "spec", "i5": "spec", "i6": "spec", "i7": "spec", "a1": "spec", "a2": "spec"}, "reported": 5, "quote_rule": "legacy", "report_path": "governance/review-reports/檢查全綠總結/r1-正確性-sonnet.md", "report_sha256": "debe2d6daee7adb20b90f0b292212d36589f57ad68a2ef07741e5bcc96dcf55a", "snapshot_path": "governance/review-reports/檢查全綠總結/r1-snapshot.md", "snapshot_sha256": "570991adb45f1f9f15432acac3b01d700c7aece7ed2888e49de6f5a1e09fd8fd", "intake_path": "governance/review-reports/檢查全綠總結/r1-intake.md", "intake_sha256": "337f30ea8fd40b745091e9a2474a07a9d519cfd48473d9f2aaaabf04c975b729"}
+diff --git a/docs/.ledger/governance/20261225T063534789535Z-47fd8f99.jsonl b/docs/.ledger/governance/20261225T063534789535Z-47fd8f99.jsonl
+new file mode 100644
+index 000000000..9cdee9508
+--- /dev/null
++++ b/docs/.ledger/governance/20261225T063534789535Z-47fd8f99.jsonl
+@@ -0,0 +1 @@
++{"ts": "2026-12-25T14:35:34+08:00", "commit": "416a7f6d0", "gate": "bound-tests", "kind": "no-pins", "hard": false, "nodes": [], "note": "d120be4b2b83e782f856225681b6b2f2a8727621..416a7f6d0e8732a56c625a9d557a768f16c4b2a6"}
+diff --git a/docs/.ledger/governance/20261225T065905156594Z-a456c693.jsonl b/docs/.ledger/governance/20261225T065905156594Z-a456c693.jsonl
+new file mode 100644
+index 000000000..5a48d99e9
+--- /dev/null
++++ b/docs/.ledger/governance/20261225T065905156594Z-a456c693.jsonl
+@@ -0,0 +1,4 @@
++{"ts": "2026-12-25T14:59:05+08:00", "commit": "d120be4", "gate": "spec-gate", "kind": "sources-missing", "hard": true, "nodes": ["Projects/檢查全綠總結_計劃.md"], "note": "Projects/檢查全綠總結_計劃.md:第 76 行:跟流程檔比清單:出處欄沒有讀者查得到的出處(網址、repo 內存在的檔、存在的節點連結、「使用者 YYYY-MM-DD:「原話」」、「實測 YYYY-MM-DD:做了什麼」至少一種);只寫「本篇某一節」「見上」也不算,把那一節的實測、原話或網址寫進這一格", "detail": "Projects/檢查全綠總結_計劃.md:第 76 行:跟流程檔比清單:出處欄沒有讀者查得到的出處(網址、repo 內存在的檔、存在的節點連結、「使用者 YYYY-MM-DD:「原話」」、「實測 YYYY-MM-DD:做了什麼」至少一種);只寫「本篇某一節」「見上」也不算,把那一節的實測、原話或網址寫進這一格", "head_sha": "d120be4b2b83e782f856225681b6b2f2a8727621", "plan": "Projects/檢查全綠總結_計劃.md", "cells": "本篇測試", "fp": "535e6640036fe727909d7ac2aa9b17a30426372e97cdb2f04d4b32c398c317c9"}
++{"ts": "2026-12-25T15:03:09+08:00", "commit": "d120be4", "gate": "spec-gate", "kind": "spec-gate-record", "hard": false, "nodes": ["Projects/檢查全綠總結_計劃.md"], "note": "規格閘留痕 SPEC-14213f4a", "detail": "規格閘留痕 SPEC-14213f4a", "ref": "ci-all-green", "head_sha": "d120be4b2b83e782f856225681b6b2f2a8727621", "token": "SPEC-14213f4a", "loop": "檢查全綠總結", "plan": "Projects/檢查全綠總結_計劃.md", "plan_risk": "high", "door_rule": 18, "clause_sha": "7ea65a281665a90aaca181742ca521577bb8c9984517f570463d278681b7b6e2", "tests": ["t_ci_all_green_script_exit_code", "t_ci_all_green_truth_table", "t_ci_all_green_unreadable", "t_ci_all_green_unwired_job", "t_ci_all_green_wiring"], "n_clauses": 6, "n_red": 5, "n_keeps": 0, "n_manual": 1, "manual_only": false, "small_change_rule": null, "inputs_sha": "576a393171be2305e44f651c3c5838f941f7996feec2c25ea6c5ea4e89617632", "signals": [], "redbase_skipped": [{"name": "t_ci_all_green_script_exit_code", "reason": "不是 Kotlin 或 Java 的測試"}, {"name": "t_ci_all_green_truth_table", "reason": "不是 Kotlin 或 Java 的測試"}, {"name": "t_ci_all_green_unwired_job", "reason": "不是 Kotlin 或 Java 的測試"}, {"name": "t_ci_all_green_unreadable", "reason": "不是 Kotlin 或 Java 的測試"}, {"name": "t_ci_all_green_wiring", "reason": "不是 Kotlin 或 Java 的測試"}], "redbase_skipped_n": 5}
++{"ts": "2026-12-25T15:10:25+08:00", "commit": "d120be4b2", "gate": "design-loop", "kind": "converged", "hard": false, "nodes": ["檢查全綠總結"], "note": "disposal gate PASS"}
++{"ts": "2026-12-25T15:15:03+08:00", "commit": "d120be4b2", "gate": "anchor-approve", "kind": "approved", "hard": false, "nodes": ["scripts/ci_all_green.py", "scripts/lumos_tests/test_ci_all_green.py"], "note": "待複核(無人值守代簽,授權 2026-12-22):新增線上檢查總結的判定腳本與測試分檔,只新增檢查、沒有放鬆既有的"}
+diff --git a/docs/.ledger/governance/20261225T073250502851Z-7e4845d5.jsonl b/docs/.ledger/governance/20261225T073250502851Z-7e4845d5.jsonl
+new file mode 100644
+index 000000000..bf3664a46
+--- /dev/null
++++ b/docs/.ledger/governance/20261225T073250502851Z-7e4845d5.jsonl
+@@ -0,0 +1 @@
++{"ts": "2026-12-25T15:32:50+08:00", "commit": "2bff7a3fb", "gate": "anchor-approve", "kind": "approved", "hard": false, "nodes": ["scripts/ci_all_green.py"], "note": "待複核(無人值守代簽,授權 2026-12-22):總結腳本改寫一行寫法,判法沒變"}
+diff --git a/docs/lumos-toolchain-knowledge/Projects/檢查全綠總結_計劃.md b/docs/lumos-toolchain-knowledge/Projects/檢查全綠總結_計劃.md
+new file mode 100644
+index 000000000..adfdb8fa0
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Projects/檢查全綠總結_計劃.md
+@@ -0,0 +1,136 @@
++---
++type: project
++status: doing
++created: 2026-12-25
++updated: 2026-12-25
++tags:
++  - type/project
++  - status/doing
++  - scope/guards-gates
++lands_in:
++  - Systems/檢查全綠總結
++  - Systems/bound-tests-gate
++---
++# 檢查全綠總結_計劃
++
++> 白話:線上檢查有好幾個工作,主線保護若要逐個指名,分片數一改就對不上。最後加一個名字固定的總結工作,前面都照設計跑完、都過,它才過;被取消、失敗、不該略過卻略過、有新工作忘了接進來,它都紅。
++
++## 為什麼
++
++主線沒有保護,檢查沒跑完也能合。要開保護得先有一個不會變的檢查名稱。
++
++GitHub 把「被條件略過的工作」回報成成功;依賴的工作失敗時,下游工作預設被略過,也就可能擋不住合併(官方說明見〈依據來源〉)。所以總結工作一定要永遠執行、自己判每個結果。
++
++PRIOR-ART: re-actors/alls-green 是很多 Python 專案用的現成總結動作。借用它的形狀(永遠執行、讀每個依賴的結果、允許略過的要明列)。不直接用:它不檢查有沒有漏接新工作,也分不出「純文件推送所以略過」跟「意外略過」;零依賴的規矩也不引第三方動作。
++RETIRE-IF: GitHub 能直接把「整份工作流程都過」設成合併必要條件,而且意外略過會算紅,就拿掉這個工作與腳本。
++
++## 需求原話
++
++- [Q1] 使用者 2026-12-25
++  > 照你建議、試跑看看
++
++## 用自己的話重述
++
++- 目標:線上檢查給出一個名字固定的總結果,全部照設計跑完才算過,主線保護只要指名它。
++- 要解決的問題:現在檢查沒跑完也能合進主線,而逐個指名每份檢查又會在分片數改變時對不上。
++
++## 協調者的工作單
++
++不是使用者原話,是協調者照使用者同意的建議寫的(2026-12-25):
++
++- 「線上檢查最後加一個固定名稱的工作,前面全部成功才成功;被取消、失敗、意外略過都要紅,只有設計上該略過的(例如只改文件)才算過。這個名稱以後給主線保護用,分片數改變也不受影響。要有測試守住『新加的工作忘了接進總結』。」
++- 「總結工作的名稱定好就不要再改,主線保護會用到;它也要涵蓋只改文件、合併請求、推主線三種情況」
++
++## 範圍
++
++1. 新腳本判每個工作的結果對不對,連同漏接、讀不懂都判紅。
++2. 線上檢查流程檔最後加 `all-green` 工作叫它。
++3. 等線上結果的指令抓失敗輸出時略過總結工作。
++
++## 做法
++
++- 四個工作的代稱:安全判定是 `security_tag`、準備是 `prep`、全套分片是 `shards`、後盾是 `gates`。「範圍」是 `prep` 輸出的 `suite`,值是 `full`(全套)或 `docs`(只改文件)。推送事件只有推主線與推標籤會觸發這份流程。
++- 名稱:合併請求與推主線固定叫 `all-green`;推標籤那趟叫 `all-green-tag`。原因:標籤可以打在合併請求的最新提交上,那趟只跑安全判定,若也掛同名的綠燈,可能蓋掉合併請求的紅燈。讓總結在標籤時略過沒有用,略過的工作也回報成功。
++- 每個工作該是什麼結果依觸發情況選:
++  - 推標籤:安全判定要過,其他三個要略過,範圍一定是空的(準備沒跑,連這個鍵都沒有)。
++  - 推主線與合併請求:安全判定要略過,準備與後盾要過。範圍是全套時全套分片要過;推主線而且只改文件時全套分片要略過。範圍缺少、空的或其他值算紅。
++  - 合併請求出現只改文件的範圍算紅,因為合併請求一律跑全套。
++  - 事件或參照種類不是上面三種,一律紅。
++- 腳本自己讀流程檔的工作清單(扣掉 `all-green` 自己)跟收到的清單比。切工作用主程式既有的那段邏輯:從「哪些工作沒抓完整歷史」那支函式抽出來,兩邊共用,不另寫一份。空行、頂格註解不會結束工作區塊。
++- 其他工作的工作層 `continue-on-error` 會讓失敗回報成功,看到就紅;工作層指那個工作第一個子鍵的縮排。其他工作的步驟層不管(回頭重讀提醒刻意那樣設)。
++- 總結工作自己不准有任何吞掉紅燈的寫法:不准 `continue-on-error`、步驟不准帶條件、執行那一行要剛好是那道指令。由測試守。
++- 總結工作的步驟:取出專案、裝 Python 3.14、跑腳本;時限 5 分鐘。
++- 等線上結果的指令抓失敗輸出最後 40 行時,略過總結工作自己的輸出,不然真正失敗的那段會被擠掉。
++- 腳本登記進簽章清單:改它要重新簽章,跟其他自動跑的檢查一樣。
++- 測試在別的專案(工具會把測試包裝過去)沒有這支腳本時略過。
++- 流程檔與 [[Systems/bound-tests-gate]] 裡「推標籤只跑一個工作」「拆成三個工作」的說明一起更新。
++
++## 上線順序
++
++1. 先合進主線,S6 的三次都看到。
++2. 再由使用者那邊把 `all-green` 指名成必要檢查。
++3. 指名之後,直接推主線的新提交因為沒跑過這個檢查而被拒(管理者預設可以繞過);指名當時已經開著的合併請求,要有新推送才會出現這個檢查。
++
++## 不做
++
++- 改 repo 的保護設定:由使用者那邊開。
++- 改既有四個工作跑什麼(過期的註解要改)。
++- 管別支流程檔:總結只能等同一支流程檔的工作,這次只涵蓋線上檢查這一支。之後新增別支流程檔時,由那個功能的測試守住它不能放合併前必須過的檢查。
++
++## 預期值表
++
++| 條款 | 輸入 | 預期 | 來源 |
++|---|---|---|---|
++| S1 | 合併請求,安全判定略過、其他三個都過 | 過 | 工作單「前面全部成功才成功」 |
++| S1 | 同上但全套分片被取消、失敗或略過 | 紅,點名那個工作 | 工作單「被取消、失敗、意外略過都要紅」 |
++| S2 | 推主線全套,安全判定略過、其他三個過 | 過 | 工作單「前面全部成功才成功」 |
++| S2 | 推主線、只改文件,全套分片略過、準備與後盾過 | 過 | 工作單「只有設計上該略過的(例如只改文件)才算過」 |
++| S2 | 推標籤,安全判定過、其他三個略過、準備沒有任何輸出 | 過 | 流程檔:標籤只跑安全判定 |
++| S2 | 事件是手動觸發,或範圍是認不得的字 | 紅 | 底線「判不出來不當成通過」 |
++| S3 | 流程檔多一個工作、總結沒接 | 紅,點名那個工作 | 工作單「新加的工作忘了接進總結」 |
++| S3 | 新工作前面隔一個空行或頂格註解 | 紅,點名那個工作 | 工作單「新加的工作忘了接進總結」 |
++| S4 | 收到的清單是空字串或不是物件 | 紅,講原因 | 底線「判不出來不當成通過」 |
++| S5 | 真的流程檔裡總結工作列的清單 | 餵給腳本會過 | 工作單「固定名稱」 |
++| S5 | 總結工作的判定步驟加上「失敗也算過」或指令尾巴接上永遠成功 | 接線檢查紅 | 工作單「失敗都要紅」 |
++| S7 | 失敗輸出 60 行,最後 50 行是總結工作的 | 尾段是真正失敗那個工作的 10 行 | 設計審發現 |
++| S6 | 這個功能自己的合併請求、合進主線那次推送、之後一次純文件推送 | 三次都看得到 all-green 而且判過 | 工作單「涵蓋只改文件、合併請求、推主線三種情況」 |
++
++## 驗收條款
++
++- [S1] 當任何一個該過的工作失敗、被取消或被略過時,總結 應 紅並點名那個工作;全部照設計跑完時 應 過 [scope:1] [test:t_ci_all_green_script_exit_code]
++- [S2] 當四個工作的結果與觸發情況任意組合時,總結 應 只在合併請求全套、推主線全套、推主線只改文件、推標籤這四種照設計的結果判過 [scope:1] [test:t_ci_all_green_truth_table]
++- [S3] 當流程檔裡有工作沒接進總結、寫法認不得、或工作層設成失敗也算過時,總結 應 紅並點名 [scope:1] [test:t_ci_all_green_unwired_job]
++- [S4] 當收到的清單或流程檔讀不懂時,總結 應 紅並講原因 [scope:1] [test:t_ci_all_green_unreadable]
++- [S5] 當讀真的流程檔時,總結工作 應 在合併請求與推主線叫 all-green、推標籤叫別的名字、永遠執行、接了每個工作、沒有吞掉紅燈的寫法 [scope:2] [test:t_ci_all_green_wiring]
++- [S7] 當線上失敗輸出裡有總結工作自己的內容時,等結果的指令 應 略過它、留下真正失敗的那段 [scope:3] [test:t_ci_fail_log_skips_summary_job]
++- [S6] 當真的有合併請求、推主線全套、推主線只改文件時,總結 應 各在線上出現並判過 [scope:2] [manual:在線上各看一次執行結果,編號記進驗證紀錄;推標籤要發版才碰得到,只靠測試]
++
++## 依據來源
++
++| 機制 | 依據 | 出處 |
++|---|---|---|
++| 永遠執行、自己判結果 | 官方:被條件略過的工作回報成功;依賴失敗的下游要用 always() | https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks |
++| 讀每個依賴的結果、允許略過要明列 | 成熟工具的做法 | https://github.com/re-actors/alls-green |
++| 推標籤用另一個名字 | 官方:同名的工作會讓檢查結果不明確;兩個同名結果誰算數,文件沒寫 | https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches |
++| 名稱可以隨觸發情況變 | 官方:工作名稱可用事件資料算 | https://docs.github.com/en/actions/reference/workflows-and-actions/contexts |
++| 跟流程檔比清單 | 自建:現成工具沒有這道 | 實測 2026-12-25:離線原型把四個工作的結果組合全跑過,只有照設計的三種判過(原型沒分推送與合併請求;正式測試分開算是四種),少接一個工作會報出來 |
++
++## 實務隱患
++
++- 總結工作本身要一台機器,排在最後,不會讓同時佔用的台數變多;每趟多久沒量過,上線後看第一次執行。
++- 改這支腳本的合併請求可以把判定改鬆:要重新簽章,再加代碼審。流程檔沒有簽章,靠接線測試(測試分檔有簽章)與代碼審。
++- 推標籤那趟的名稱沒在線上看過(要發版才碰得到),只驗流程檔寫法。
++- 提交訊息帶 `[skip ci]` 時整份流程不跑,總結不會出現;合併請求會一直等這個必要檢查,仍然合不進去。
++- 被新推送取代的舊執行,總結會紅:那是舊提交,不影響新的。
++- 已排除:金流:只讀檢查結果。
++- 已排除:對外送出:不送資料。
++- 已排除:不可逆:還原提交就退回。
++- 守衛面沒有排除:它會成為主線保護指名的檢查,判鬆了等於放行紅燈;還原時也要有人先改保護設定。
++
++## 回退
++
++還原這次提交即可。主線保護若已經指名 `all-green`,要先拿掉那個設定再還原,不然所有合併請求會卡在等一個不存在的檢查。
++
++## 審計修正紀錄
++
++r1(2026-12-25,4 席):20 條/blocking 8/全部折入。同一個提交的標籤那趟會掛同名綠燈、推標籤的範圍規則自相矛盾、空行後的新工作會漏掉、總結自己的紅燈可能被吞掉、測試裝到別的專案會紅、切工作的邏輯重寫了一份。卷證:governance/review-reports/檢查全綠總結/
+diff --git a/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md b/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md
+index 010964b9a..67edf7dff 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md
++++ b/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md
+@@ -12,21 +12,21 @@ aliases:
+   - 合約測試閘
+ tags:
+   - type/system
+   - status/done
+   - scope/guards-gates
+ summary: |-
+   WHY:全套分片改照耗時分:執行器讀 `governance/test-durations.json`,權重由大到小丟給總耗時最少的一份(下限 0.05 秒、平手比支數);沒有表照名字輪流分,表格式不對每一份都擋;同一個 PR 有新推送就取消舊 CI,推到 main 每個提交各自一組不被取代 [出處:[[Projects/推送與CI提速_計劃]]] [因:照名字輪流分時 CI 各台 6.1–14.3 分不等,最慢那台決定整次時間] [不選:主線同一提交略過全套與快轉合併(設計審 r1 三席指出 PR 與主線環境對不齊、排隊中的主線 CI 會被取代,只省機器時間不省人的等待,使用者裁定拿掉);讀表失敗各份自行退回輪流分(各份可能混用兩種分法、聯集出錯)] [test:t_runner_shard_by_duration] [test:t_ci_yml_speed_shape]
+   WHY:耗時表的刷新做成 `lumos test-durations refresh` 子指令、不放進測試執行器的旗標,耗時表列進簿記檔清單 [出處:2026-10-14 [[Projects/推送與CI提速_計劃]]] [因:它改寫進版控的檔,屬於主程式的工作;表錯只影響分得平不平均、不影響跑了哪些,所以只改它的提交不讓代碼審留痕失效、推送判成文件改動] [不選:執行器跑完自動改表(每次推送都會帶一個表的改動)] [test:t_test_durations_refresh] [test:t_codeloop_pass_survives_bookkeeping_commits]
+   PITFALL:CI 分片那一步的子殼層繼承 Actions 預設的 bash -e,測試一紅子殼層就直接結束,紅的那份印不出耗時(離開碼照樣保留,判定不受影響) [出處:2026-10-14 推送與CI提速 代碼審 r1 通才席、合約圖譜席] [根因:errexit 會被子殼層繼承,rc=$? 與之後的 echo 沒機會跑] [修法:子殼層開頭 set +e] [test:t_ci_yml_speed_shape]
+   PITFALL:包子程序跑整檔的測試自己另設的超時比單支上限 180 秒緊很多時,同一台 CI 機器的另一份一變重就連續超時(本機與主線照綠) [出處:2026-10-21 安全證據閘合併請求 CI 連兩次紅] [根因:CI 一台同時跑兩份、互搶 CPU,t_test_quality_cli 在主線 CI 已要 40 秒卻只給 60 秒] [修法:內層超時放寬到 150 秒,仍在單支上限之內;2026-12-22 同一支長到 81–127 秒又連兩次紅,再拆成兩支各跑一段案例,見 [[Systems/test-quality-cli]]] [test:t_test_quality_cli]
+-  WHY:[2026-10-06 [[Projects/CI加速_計劃]]]分支與合併請求的 CI 拆成三個工作(推 tag 另有一個只跑安全證據判定的工作,見 [[Systems/安全證據閘]]):prep(編譯類檢查、決定範圍、純文件子集)→ shards(全套用 matrix 分給多台機器、每台背景跑自己那幾份 `--shard i/$SHARD_TOTAL`)與 gates(自主迴圈測試、健檢、代碼審留痕閘、筆記形狀閘、存量漂移檢查、回頭重讀提醒、錨點驗證)同時跑;每個工作各自抓完整歷史、補本機 main、裝 Python;後盾步驟的指令逐字照搬,刻意改過的(目前是驗簽那步,要帶推送前的舊頂端)在測試裡換新指紋並寫理由(`t_ci_yml_matrix_and_gates_shape` 用指紋守),全套跟後盾不再有先後——全套紅了後盾照跑 [出處:Enzo 2026-10-06「CI 好慢,拖慢整個開發速度」] [因:一台機器切 4 片已跑到 32–38.5 分、離 45 分上限只剩約 7 分] [不選:主線推送在同一棵檔案樹已於合併請求跑綠時不重跑全套(看提交歷史的測試在合併請求與主線結果會不同,見 [[Systems/測試假綠形態]] 鏡頭逾時暖快取那條;Enzo 改裁不做);本機全綠就不等 CI(要改全域規則)] [test:t_ci_yml_matrix_and_gates_shape]
++  WHY:[2026-10-06 [[Projects/CI加速_計劃]]]分支與合併請求的 CI 拆成三個工作(推 tag 另有一個只跑安全證據判定的工作,見 [[Systems/安全證據閘]];最後都有一個總結工作,見 [[Systems/檢查全綠總結]]):prep(編譯類檢查、決定範圍、純文件子集)→ shards(全套用 matrix 分給多台機器、每台背景跑自己那幾份 `--shard i/$SHARD_TOTAL`)與 gates(自主迴圈測試、健檢、代碼審留痕閘、筆記形狀閘、存量漂移檢查、回頭重讀提醒、錨點驗證)同時跑;每個工作各自抓完整歷史、補本機 main、裝 Python;後盾步驟的指令逐字照搬,刻意改過的(目前是驗簽那步,要帶推送前的舊頂端)在測試裡換新指紋並寫理由(`t_ci_yml_matrix_and_gates_shape` 用指紋守),全套跟後盾不再有先後——全套紅了後盾照跑 [出處:Enzo 2026-10-06「CI 好慢,拖慢整個開發速度」] [因:一台機器切 4 片已跑到 32–38.5 分、離 45 分上限只剩約 7 分] [不選:主線推送在同一棵檔案樹已於合併請求跑綠時不重跑全套(看提交歷史的測試在合併請求與主線結果會不同,見 [[Systems/測試假綠形態]] 鏡頭逾時暖快取那條;Enzo 改裁不做);本機全綠就不等 CI(要改全域規則)] [test:t_ci_yml_matrix_and_gates_shape]
+   WHY:CI 在 pull_request 事件多一步建出追蹤 origin/main 的本機 main(git branch --track main origin/main),讓 PR 跟推到 main 時是同一種環境 [出處:2026-10-03 第一個 PR(EnzoHsieh-Android/Lumos#1)CI 紅] [因:PR 取出的是不在分支上的合併提交、本機沒有 main,t_lens_timeout_keeps_warming_cache 與 t_codex_s1_lens_arm_claim 以 main@{upstream} 找主線而整支紅;容器重現:沒本機 main 紅、補上就綠] [不選:改兩支測試各自退回 origin/main(dispatch-lens 認主線的規則也要跟著改,範圍更大)]
+   WHY:_classify_test_refs 多一個呼叫者:note-shape 的筆記測試綁定第①道,名稱逐一重包成 `[test:名]` 再交(同修正關卡),判 real 才算指得到 [出處:2026-10-03 [[Projects/筆記測試綁定要存在_計劃]]] [因:判存在不另寫第二套] [test:t_note_shape_test_refs_touched_note]
+   WHY:[2026-10-02 Projects/代碼審修正關卡第0步_計劃]「`[test:]` → resolve_test_refs → 名稱規則(2026-10-15 起是 _test_name_ok,原本是白名單)→ real/fake/dangling/bad-name」抽成 `_classify_test_refs`(修正關卡第 3 項也用),判定不變;修正關卡在自己建的隔離工作樹裡呼叫 `_bound_tests_check`(帳與測試快取落在樹裡、跟著刪) [出處:Projects/代碼審修正關卡第0步_計劃] [因:推送前合約測試閘與修正關卡第 3 項要用同一套判法,分開寫會漂]
+   KEY:★INVARIANT★ code-loop check 對 impact 固定席上合約綁的測試逐支真跑,任一紅/懸空(dangling/fake)/方法名不合法/★證不出跑過(unfilterable)★ → blocked=True rc1;沒 run_cmd/diff 算不出/無固定席/沒綁 → 不擋但寫 gate=bound-tests 帳 [test:t_bound_tests_gate] [audit:sonnet/2026-08-22]
+   KEY:★閘不得把「指令回成功」當「測試跑過」★(2026-09-09 消費專案接入靜默失效 [F];r1 代碼審把判準整條換掉):主力證據是★逐支看測試工具自己的輸出有沒有說「執行了 N 支(N≥1)」★(_RAN_EVIDENCE,只填實測過「跑 1 支」與「跑 0 支」兩種輸出的 profile:swift-xctest/csharp-xunit/node-jest(node-vitest 共用同一條)/playwright/python;★C# 例外(2026-12-07)★:csharp-xunit 那列不再算證據,C# 改讀結果檔、照綁定名比對類別與方法,見下面〈C# 讀結果檔〉);沒有樣式可比的 profile 才退回過濾能力冒煙測試(拿不存在的測試名跑一次看回不回 0)。任一支證不出來 → 狀態 unfilterable、不報綠,擋的路徑上跟紅一樣擋 [test:t_bound_tests_unproven_blocks_push]
+   KEY:為什麼不是只用冒煙測試(同上,r1 實測推翻第一版):★大多數測試工具都分不出「測試不存在」與「測試通過」★——xcodebuild 三段 -only-testing 但方法名打錯回 0、dotnet test --filter 對不到回 0、jest -t 對不到回 0;只有 pytest(回 5)分得出來。只靠冒煙測試等於把最常見的幾種棧全判成不可信,不是擋錯人就是等於沒擋 [test:t_bound_tests_rejects_unfilterable_cmd]
+   KEY:★xcodebuild 帶 -quiet 時跑 1 支跟跑 0 支的輸出一模一樣★(2026-09-09 在 calc-ios 實測,逐字比對過兩份輸出):所以 swift 骨架指令刻意不帶 -quiet,unfilterable 的訊息也直接點名這件事;dotnet 原本的解法是尾巴加 `-- RunConfiguration.TreatNoTestsAsError=true`(實測對不到回 1、對到回 0),2026-12-07 翻案拿掉:多測試專案的方案帶它會假紅,改讀結果檔判,骨架指令不再帶(見本篇 decisions)
+   KEY:★「擋」跟「講」是兩個地方★(2026-09-09 代碼審 r2 blocker):判定在 _codeloop_guard_verdict、但印給人看的在 cmd_code_loop,後者原本只認 green/red——低風險推送因此在假綠上一個字都不印就放行,高風險擋下時也看不到逃生指令。動判定一定要回頭看列印分流 [test:t_code_loop_check_speaks_about_unproven]
+   KEY:證據行不得被輸出截斷砍掉(同上 r2):輸出超過 256KB 取頭尾各半時,符合證據樣式的行要從中段撈回來(_kill_cap 的 keep_re);★審查席舉的 jest 實例實測不成立(jest 29 摘要仍在最後一行),這是防禦性修法★——沒有它等於押注「所有測試工具都把摘要印在最後」;C# 例外(2026-12-07):C# 的判定不看輸出,keep_re 對 C# 只是把 dotnet 的摘要行留在尾巴裡給人看
+   KEY:整套跑(run_cmd 沒有 {method})那條路也驗證據(同上 r2):整套跑但一支都沒執行、退出碼仍為 0 的情況不得報綠;★天花板:整套跑只證得出「有測試跑過」,證不出「你綁的那一支跑過」★;C# 例外(2026-12-07):C# 整套跑也讀結果檔,綁的那支要在結果檔裡命中且通過才綠
+diff --git a/docs/lumos-toolchain-knowledge/Systems/檢查全綠總結.md b/docs/lumos-toolchain-knowledge/Systems/檢查全綠總結.md
+new file mode 100644
+index 000000000..bf03a6868
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Systems/檢查全綠總結.md
+@@ -0,0 +1,26 @@
++---
++type: system
++status: doing
++created: 2026-12-25
++updated: 2026-12-25
++responsibility: 負責線上檢查最後那個總結工作怎麼判:每個工作該是什麼結果、有沒有漏接、有沒有被改成失敗也算過;不負責各工作自己跑什麼(歸 bound-tests-gate),也不負責主線保護的設定
++aliases: []
++about_code:
++  - scripts/ci_all_green.py
++tags:
++  - type/system
++  - status/doing
++  - scope/guards-gates
++summary: |-
++  RULE:總結工作在合併請求與推主線的名稱固定叫 all-green,不能改,主線保護認這個名字 [依據:人] [since:2026-12-25] [retire:人裁] [until:2027-12-25] [confirmed:2026-12-25] [test:t_ci_all_green_wiring]
++  WHY:自己寫判定,不用現成的總結動作 [出處:[[Projects/檢查全綠總結_計劃]]] [因:現成的不查漏接新工作,也分不出純文件推送的略過與意外略過] [不選:re-actors/alls-green]
++  WHY:推標籤那趟的總結另取名字 all-green-tag [出處:[[Projects/檢查全綠總結_計劃]]] [因:標籤可以打在合併請求的最新提交上,那趟只跑安全判定,同名綠燈可能蓋掉紅燈;官方文件沒寫同名結果誰算數] [不選:標籤時略過總結(略過也回報成功)] [test:t_ci_all_green_wiring]
++  SEE:[[Systems/bound-tests-gate]]
++---
++# 檢查全綠總結
++
++線上檢查最後那個總結工作叫 `scripts/ci_all_green.py`,把前面每個工作的結果跟「這次觸發該有的結果」比,全部對上才綠。
++
++新加一個線上檢查工作時要做兩件事:在流程檔把它接進總結的依賴清單,在腳本的對照表寫它各種觸發下該是什麼結果。漏了任一件,總結會紅並點名那個工作。
++
++只涵蓋線上檢查那一支流程檔;放在別支流程檔的工作,這個總結看不到。
+diff --git a/governance/anchors/scripts/ci_all_green.py.json b/governance/anchors/scripts/ci_all_green.py.json
+new file mode 100644
+index 000000000..4eb852218
+--- /dev/null
++++ b/governance/anchors/scripts/ci_all_green.py.json
+@@ -0,0 +1,6 @@
++{
++  "file": "scripts/ci_all_green.py",
++  "sha256": "8a7e9e4bff6eb536e6c7306298bc46f7a892b1e2f1052c2da8dc009bbc9b82b9",
++  "approved_at": "2026-12-25T15:32:49+08:00",
++  "note": "待複核(無人值守代簽,授權 2026-12-22):總結腳本改寫一行寫法,判法沒變"
++}
+diff --git a/governance/anchors/scripts/lumos_tests/test_ci_all_green.py.json b/governance/anchors/scripts/lumos_tests/test_ci_all_green.py.json
+new file mode 100644
+index 000000000..b462d0f84
+--- /dev/null
++++ b/governance/anchors/scripts/lumos_tests/test_ci_all_green.py.json
+@@ -0,0 +1,6 @@
++{
++  "file": "scripts/lumos_tests/test_ci_all_green.py",
++  "sha256": "53184bf5b5002526d214b6a912b0c683206feda29e0753052953d28dc132f746",
++  "approved_at": "2026-12-25T15:15:03+08:00",
++  "note": "待複核(無人值守代簽,授權 2026-12-22):新增線上檢查總結的判定腳本與測試分檔,只新增檢查、沒有放鬆既有的"
++}
+diff --git a/scripts/ci_all_green.py b/scripts/ci_all_green.py
+new file mode 100644
+index 000000000..d68ad4492
+--- /dev/null
++++ b/scripts/ci_all_green.py
+@@ -0,0 +1,98 @@
++#!/usr/bin/env python3
++# SPDX-FileCopyrightText: 2026 Enzo Hsieh
++# SPDX-License-Identifier: MIT
++# MIT licensed. Full text: scripts/lumos header, or LICENSE at
++# https://github.com/EnzoHsieh-Android/Lumos
++"""ci_all_green.py — 線上檢查最後的總結工作(all-green)怎麼判。主線保護只認這一個結果。
++
++前面每個工作都要是這次觸發該有的結果才算過;失敗、取消、不該略過卻略過、有工作沒接進來、讀不懂,一律算沒過。
++輸入走環境變數:NEEDS(前面工作的結果,JSON)、EVENT(觸發事件)、REF_TYPE(分支或標籤);參數是流程檔路徑。
++家:Systems/檢查全綠總結。
++"""
++import json
++import os
++import re
++import sys
++from pathlib import Path
++
++SELF = "all-green"
++_MAIN = {"security_tag": "skipped", "prep": "success", "gates": "success"}
++_FULL = {**_MAIN, "shards": "success"}
++# (事件, 參照種類, 範圍) → 每個工作該有的結果。沒列到的情況一律不過;合併請求一律跑全套,所以沒有 docs 那一列。
++# 推標籤時準備那個工作沒跑,範圍一定是空的。
++EXPECTED = {
++    ("pull_request", "branch", "full"): _FULL,
++    ("push", "branch", "full"): _FULL,
++    ("push", "branch", "docs"): {**_MAIN, "shards": "skipped"},
++    ("push", "tag", ""): {"security_tag": "success", "prep": "skipped", "shards": "skipped", "gates": "skipped"},
++}
++
++
++def _load_lumos():
++    """載入隔壁的主程式:流程檔怎麼切成一個個工作、哪些算註解,都用它那一份,不另寫。"""
++    import importlib.machinery
++    import importlib.util
++    loader = importlib.machinery.SourceFileLoader("_lumos_for_ci", str(Path(__file__).resolve().parent / "lumos"))
++    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("_lumos_for_ci", loader))
++    loader.exec_module(mod)
++    return mod
++
++
++def read_jobs(path):
++    """流程檔 → {工作名: 那個工作的內容行};檔讀不到或沒有工作都是空的。"""
++    lumos = _load_lumos()
++    for _path, lines in lumos._ci_workflow_texts([Path(path)]):
++        return lumos._ci_split_jobs(lines)
++    return {}
++
++
++def _failure_counts_as_pass(body):
++    """工作層(第一個子鍵的縮排)有沒有 continue-on-error:有的話那個工作失敗也回報成功。步驟層的不算。"""
++    if not body:
++        return False
++    indent = re.match(r" *", body[0]).group()
++    return any(re.match(indent + r"[\"']?continue-on-error[\"']?\s*:", line) for line in body)
++
++
++def problems(jobs, needs, event, ref_type):
++    """沒有全綠的原因,一條一句;空清單才是過。"""
++    if not jobs:
++        return ["流程檔讀不到,或裡面找不到任何工作"]
++    if not isinstance(needs, dict) or not all(isinstance(v, dict) for v in needs.values()):
++        return ["收到的工作結果不是預期的格式"]
++    out = [f"{name}:沒有接進總結,它紅了也不會有人擋;把它加進 {SELF} 的 needs" for name in jobs if name != SELF and name not in needs]
++    out += [f"{name}:設了 continue-on-error,失敗也會回報成功" for name, body in jobs.items() if _failure_counts_as_pass(body)]
++    outputs = needs.get("prep", {}).get("outputs")
++    suite = (outputs.get("suite") if isinstance(outputs, dict) else None) or ""
++    want = EXPECTED.get((event, ref_type, suite))
++    if want is None:
++        got = "、".join(f"{name} {v.get('result')}" for name, v in needs.items())
++        out.append(f"沒見過這種情況,判不出該有什麼結果:事件 {event!r}、參照 {ref_type!r}、測試範圍 {suite!r}({got})")
++        return out
++    for name, v in needs.items():
++        if name not in want:
++            out.append(f"{name}:接進來了,但沒寫它該是什麼結果;補進 scripts/ci_all_green.py 的 EXPECTED")
++        elif v.get("result") != want[name]:
++            out.append(f"{name}:該是 {want[name]},實際是 {v.get('result')}")
++    return out + [f"{name}:沒收到結果" for name in want if name not in needs and name not in jobs]
++
++
++def main(argv=None):
++    args = sys.argv[1:] if argv is None else argv
++    if len(args) != 1:
++        print("沒有全綠:用法是 ci_all_green.py <流程檔>")
++        return 1
++    try:
++        needs = json.loads(os.environ.get("NEEDS", ""))
++    except ValueError:
++        needs = None
++    bad = problems(read_jobs(args[0]), needs, os.environ.get("EVENT", ""), os.environ.get("REF_TYPE", ""))
++    if bad:
++        print("沒有全綠:\n" + "\n".join("  " + line for line in bad))
++        return 1
++    print("全綠:每個工作都是這次該有的結果")
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/scripts/lumos b/scripts/lumos
+index 06191a968..78325304e 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -48006,20 +48006,22 @@ ANCHOR_FILES = [
+     # 漏登記的話 anchor verify 會直接擋推送(r1 架構對齊席當場重現),而那道★永遠不可跳★。
+     "scripts/hooks/claude/_hookevent.py",
+     # 2026-11-06 收工寫法檢查(Projects/Android寫法回合結束檢查與改檔前推列_計劃):新鉤子與它跟收工點名共用的模組,
+     # 一樣是「一打開資料夾就自動跑」的程式(要 anchor approve 把基準補上)
+     "scripts/hooks/claude/stop-lint-hook.py",
+     "scripts/hooks/claude/_hookshared.py",
+     # 2026-12-11 部署後驗收(Projects/部署後驗收_計劃):每次 Bash 之後與收工時自動跑(要 anchor approve 把基準補上)
+     "scripts/hooks/claude/deploy-verify-hook.py",
+     # 2026-12-23 推送排隊(Projects/推送排隊與挑測試修復_計劃):推送掛鉤與測試執行器會自動跑它(要 anchor approve 把基準補上)
+     "scripts/push_queue.py",
++    # 2026-12-25 線上檢查總結(Projects/檢查全綠總結_計劃):主線保護只認它判的結果(要 anchor approve 把基準補上)
++    "scripts/ci_all_green.py",
+ ]
+ _ANCHOR_BASELINE_REL = "governance/anchor-baseline.json"
+ 
+ 
+ def _anchor_files_for(repo_root):
+     """這個 repo 的錨點清單:工具鏈 repo 自己用整份 ANCHOR_FILES;消費專案只留會裝進去的檔(跟 _VENDORED_ALL 取交集),
+     工具鏈專用的驗證器(如 scripts/test_autonomous_loop.py)消費專案本來就不會有,不該被提醒「不存在」
+     (Issues/消費專案的錨點清單含工具鏈專用檔)。工具鏈 repo 的判法沿用 _is_toolchain_repo。"""
+     if _is_toolchain_repo(repo_root):
+         return list(ANCHOR_FILES)
+@@ -86418,48 +86420,53 @@ def _ci_workflow_texts(ymls):
+             raw = p.read_text(encoding="utf-8", errors="replace")
+         except OSError:
+             continue
+         if Path(p).name == "Jenkinsfile":
+             out.append((p, _strip_c_comments(raw, keep_newlines=True).split("\n")))
+             continue
+         out.append((p, [_ci_strip_comment(ln) for ln in raw.split("\n") if not ln.lstrip().startswith("#")]))
+     return out
+ 
+ 
++def _ci_split_jobs(lines):
++    """GitHub Actions 設定(已去註解的行,見 _ci_workflow_texts)→ {工作項目名: 內容行}。
++    工作項目=jobs: 底下第一層縮排的每一個鍵(名字可加引號、行尾可帶註解;代碼審 r3 兩席:原本只認不帶引號、
++    冒號後什麼都沒有的鍵,合法寫法就會漏)。空行不結束 jobs 區塊,頂格的鍵才會。scripts/ci_all_green.py 也用這一份。"""
++    jobs, cur, jind, in_jobs = {}, None, None, False
++    for ln in lines:
++        if not ln.strip():
++            continue
++        ind = len(ln) - len(ln.lstrip(" "))
++        if ind == 0:
++            in_jobs = bool(re.match(r"^jobs\s*:\s*$", ln))
++            jind, cur = None, None
++            continue
++        if not in_jobs:
++            continue
++        if jind is None:
++            jind = ind
++        if ind == jind:
++            m = re.match(r"^\s+([\"']?)(.+?)\1\s*:", ln)
++            cur = m.group(2) if m else ln.strip()
++            jobs.setdefault(cur, [])
++            continue
++        if cur is not None:
++            jobs[cur].append(ln)
++    return jobs
++
++
+ def _ci_jobs_calling_without_full_history(ymls, needle):
+     """GitHub Actions 設定裡,呼叫 needle 的工作項目中,沒設 fetch-depth: 0 的那些 → [(檔名, 工作項目名)]。
+-    照工作項目切,不看整份:別的工作項目設了完整歷史,不代表呼叫這道檢查的那個有(筆記內容審代碼審 r2 外家席)。
+-    工作項目=jobs: 底下第一層縮排的每一個鍵(名字可加引號、行尾可帶註解;代碼審 r3 兩席:原本只認不帶引號、
+-    冒號後什麼都沒有的鍵,合法寫法就會漏)。"""
++    照工作項目切,不看整份:別的工作項目設了完整歷史,不代表呼叫這道檢查的那個有(筆記內容審代碼審 r2 外家席)。"""
+     out = []
+     for p, lines in _ci_workflow_texts(ymls):
+-        jobs, cur, jind, in_jobs = {}, None, None, False
+-        for ln in lines:
+-            if not ln.strip():
+-                continue
+-            ind = len(ln) - len(ln.lstrip(" "))
+-            if ind == 0:
+-                in_jobs = bool(re.match(r"^jobs\s*:\s*$", ln))
+-                jind, cur = None, None
+-                continue
+-            if not in_jobs:
+-                continue
+-            if jind is None:
+-                jind = ind
+-            if ind == jind:
+-                m = re.match(r"^\s+([\"']?)(.+?)\1\s*:", ln)
+-                cur = m.group(2) if m else ln.strip()
+-                jobs.setdefault(cur, [])
+-                continue
+-            if cur is not None:
+-                jobs[cur].append(ln)
+-        for name, body in jobs.items():
++        for name, body in _ci_split_jobs(lines).items():
+             if needle in "\n".join(body) and not _ci_has_full_history(body):
+                 out.append((p.name, name))
+     return out
+ 
+ 
+ def _ci_has_full_history(body):
+     """工作項目裡有沒有 `fetch-depth: 0` 這個設定——只認設定行本身,多行腳本(`run: |`)裡剛好出現的字樣不算
+     (驗收輪外家席:腳本裡 echo 那串字就被當成抓了完整歷史)。"""
+     blk = None
+     for ln in body:
+@@ -91997,25 +92004,27 @@ def _ci_failed_step(repo_root, run_id):
+         return ""
+     hits = []
+     for j in jobs if isinstance(jobs, list) else []:
+         for st in (j.get("steps") or []):
+             if st.get("conclusion") == "failure":
+                 hits.append(f"{j.get('name', '?')}/{st.get('name', '?')}")
+     return ";".join(hits)
+ 
+ 
+ def _ci_fail_log(repo_root, run_id):
+-    """log 尾段:先取尾 40 行、再截 4000 字(兩上限依序)。"""
++    """log 尾段:先取尾 40 行、再截 4000 字(兩上限依序)。總結工作 all-green 別人紅它就跟著紅、又排在最後,
++    它的輸出會把真正失敗那段擠掉,所以先略過;只有它紅時照樣給(Systems/檢查全綠總結)。"""
+     rc, so, _err = _ci_gh(repo_root, ["run", "view", str(run_id), "--log-failed"])
+     if rc is None or not so:
+         return ""
+-    return "\n".join(so.splitlines()[-40:])[:4000]
++    lines = so.splitlines()
++    return "\n".join(([ln for ln in lines if not ln.startswith("all-green\t")] or lines)[-40:])[:4000]
+ 
+ 
+ def _ci_log_path(env):
+     return env.vault.parent / CI_LOG_NAME
+ 
+ 
+ def _ci_write(env, rec):
+     """寫帳(去重鍵 run_id:attempt:conclusion;helper 不 upsert 故應用層先掃)。回 rc。"""
+     import json
+     path = _ci_log_path(env)
+diff --git a/scripts/lumos_tests/test_ci_all_green.py b/scripts/lumos_tests/test_ci_all_green.py
+new file mode 100644
+index 000000000..84930e5c0
+--- /dev/null
++++ b/scripts/lumos_tests/test_ci_all_green.py
+@@ -0,0 +1,173 @@
++# ruff: noqa: F821
++"""線上檢查總結工作 all-green 的判定與接線(Projects/檢查全綠總結_計劃)。"""
++
++
++def _cag_repo():
++    return Path(GRAPHCTL).resolve().parent.parent
++
++
++def _cag_ci():
++    _need_src(".github/workflows/ci.yml", "scripts/ci_all_green.py")
++    return (_cag_repo() / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
++
++
++def _cag_run(needs, event="push", ref_type="branch", workflow=None):
++    """照線上那樣用環境變數餵,跑真的腳本 → (離開碼, 輸出)。needs 是字典或原文。workflow 給了就換掉流程檔內容。"""
++    import json as _j, os as _o, subprocess as _sp
++    d = Path(tempfile.mkdtemp(prefix="gctl-cag-"))
++    wf = d / "ci.yml"
++    wf.write_text(_cag_ci() if workflow is None else workflow, encoding="utf-8")
++    env = {**_o.environ, "NEEDS": needs if isinstance(needs, str) else _j.dumps(needs), "EVENT": event, "REF_TYPE": ref_type}
++    r = _sp.run([sys.executable, str(_cag_repo() / "scripts" / "ci_all_green.py"), str(wf)], capture_output=True, text=True, env=env, timeout=60)
++    return r.returncode, r.stdout + r.stderr
++
++
++def _cag_needs(security_tag="skipped", prep="success", shards="success", gates="success", suite="full"):
++    return {"security_tag": {"result": security_tag, "outputs": {}}, "prep": {"result": prep, "outputs": {} if suite is None else {"suite": suite}},
++            "shards": {"result": shards, "outputs": {}}, "gates": {"result": gates, "outputs": {}}}
++
++
++def _cag_load():
++    import importlib.util as _iu
++    spec = _iu.spec_from_file_location("_ci_all_green", _cag_repo() / "scripts" / "ci_all_green.py")
++    mod = _iu.module_from_spec(spec)
++    spec.loader.exec_module(mod)
++    return mod
++
++
++def t_ci_all_green_truth_table():
++    """[檢查全綠總結 S1][S2] 四個工作各四種結果、各種觸發與範圍,全部組合逐一判:只有事先寫死的四種算過,其餘都要紅
++    (推標籤時準備沒跑,範圍「沒有這個鍵」與「空的」是同一種,兩個寫法都餵)。認不得的事件、參照種類、範圍也在裡面,一律要紅。
++    判準來源:計劃預期值表(ci.yml 各工作的執行條件;合併請求一律跑全套)。翻紅釘:把取消或意外略過當成過 → 判綠的組合變多而紅。"""
++    import itertools
++    _cag_ci()
++    m = _cag_load()
++    jobs = m.read_jobs(_cag_repo() / ".github/workflows/ci.yml")
++    want = {("pull_request", "branch", "full", ("skipped", "success", "success", "success")),
++            ("push", "branch", "full", ("skipped", "success", "success", "success")),
++            ("push", "branch", "docs", ("skipped", "success", "skipped", "success")),
++            ("push", "tag", None, ("success", "skipped", "skipped", "skipped")),
++            ("push", "tag", "", ("success", "skipped", "skipped", "skipped"))}
++    got, n = set(), 0
++    for event, ref, suite in itertools.product(("pull_request", "push", "workflow_dispatch", ""), ("branch", "tag", ""), ("full", "docs", "FULL", "", None)):
++        for c in itertools.product(("success", "failure", "cancelled", "skipped"), repeat=4):
++            n += 1
++            if not m.problems(jobs, _cag_needs(*c, suite=suite), event, ref):
++                got.add((event, ref, suite, c))
++    check("★前置★ 真的把組合都跑過", n == 60 * 256, str(n))
++    check("只有設計上該過的四種判過", got == want, f"多判過:{sorted(map(str, got - want))[:5]} 少判過:{sorted(map(str, want - got))}")
++
++
++def t_ci_all_green_script_exit_code():
++    """[檢查全綠總結 S1] 照線上的餵法跑真的腳本:全過回 0;一個工作紅、取消、意外略過各回 1 而且點名是哪個工作。"""
++    rc, out = _cag_run(_cag_needs(), event="pull_request")
++    check("全過 → 0", rc == 0, out)
++    for bad in ("failure", "cancelled", "skipped"):
++        rc, out = _cag_run(_cag_needs(shards=bad), event="pull_request")
++        check(f"全套分片 {bad} → 1,點名 shards", rc == 1 and "shards" in out and bad in out, out)
++    rc, out = _cag_run(_cag_needs(shards="skipped", suite="docs"), event="pull_request")
++    check("合併請求只跑了文件子集 → 1(合併請求一律全套)", rc == 1 and "shards" in out, out)
++
++
++def t_ci_all_green_unwired_job():
++    """[檢查全綠總結 S3] 流程檔多一個工作卻沒接進總結 → 紅並點名;工作名寫法認不得時也紅,不准安靜漏看。
++    翻紅釘:拿掉「清單比流程檔」那道 → 新工作紅了總結照樣綠。"""
++    ci = _cag_ci()
++    rc, out = _cag_run(_cag_needs(), workflow=ci + "  new_check:\n    runs-on: ubuntu-latest\n    steps: []\n")
++    check("新工作沒接 → 1,點名 new_check", rc == 1 and "new_check" in out, out)
++    for label, gap in (("空行", "\n"), ("頂格註解", "# ---- 分隔\n"), ("別的頂層設定之前", "")):
++        tail = "env:\n  A: b\n" if label == "別的頂層設定之前" else ""
++        rc, out = _cag_run(_cag_needs(), workflow=ci + gap + "  new_check:\n    runs-on: ubuntu-latest\n" + tail)
++        check(f"新工作在{label}後面也抓得到,頂層設定不會被當成工作", rc == 1 and "new_check" in out and "A" not in out.replace("all-green", ""), out)
++    rc, out = _cag_run(_cag_needs(), workflow=ci + "  new_check:   # 帶行尾註解\n    runs-on: ubuntu-latest\n")
++    check("帶行尾註解的新工作也認得", rc == 1 and "new_check" in out, out)
++    rc, out = _cag_run(_cag_needs(), workflow=ci + "  \"quoted job\": {runs-on: ubuntu-latest}\n")
++    check("認不得的工作寫法 → 1", rc == 1 and "quoted job" in out, out)
++    for line in ("continue-on-error: true", '"continue-on-error": true', "continue-on-error : ${{ true }}"):
++        rc, out = _cag_run(_cag_needs(), workflow=ci.replace("\n  gates:\n", f"\n  gates:\n    {line}\n"))
++        check(f"工作設成失敗也算過({line}) → 1,點名 gates", rc == 1 and "gates" in out and "continue-on-error" in out, out)
++    check("★前置★ 真的流程檔有步驟層的 continue-on-error,而且不算問題", "\n        continue-on-error: true\n" in ci and _cag_run(_cag_needs())[0] == 0, "")
++    some = _cag_needs()
++    del some["gates"]
++    rc, out = _cag_run(some)
++    check("總結少接一個既有工作 → 1,點名 gates", rc == 1 and "gates" in out, out)
++    rc, out = _cag_run(some, workflow=ci.replace("\n  gates:\n", "\n  all-green:\n", 1))
++    check("既有工作連同接線一起被刪掉 → 1,點名 gates", rc == 1 and "gates:沒收到結果" in out, out)
++    extra = {**_cag_needs(), "ghost": {"result": "success", "outputs": {}}}
++    rc, out = _cag_run(extra, workflow=ci + "  ghost:\n    runs-on: ubuntu-latest\n")
++    check("接了、但腳本不知道它該是什麼結果 → 1,點名 ghost", rc == 1 and "ghost" in out, out)
++
++
++def t_ci_all_green_unreadable():
++    """[檢查全綠總結 S4] 輸入讀不懂、流程檔找不到工作清單 → 都回 1 講原因,不丟堆疊。"""
++    for label, needs, wf in (("空字串", "", None), ("不是 JSON", "{", None), ("不是物件", "[]", None),
++                             ("工作值不是物件", '{"prep": "success"}', None), ("流程檔沒有工作", _cag_needs(), "name: CI\n")):
++        rc, out = _cag_run(needs, workflow=wf)
++        check(f"{label} → 1、有講原因、沒有堆疊", rc == 1 and "沒有全綠" in out and "Traceback" not in out, f"{rc} {out}")
++    import os as _o, subprocess as _sp
++    env = {k: v for k, v in _o.environ.items() if k not in ("NEEDS", "EVENT", "REF_TYPE")}
++    for label, extra, wf in (("環境變數都沒給", {}, _cag_repo() / ".github/workflows/ci.yml"),
++                             ("流程檔不存在", {"NEEDS": "{}", "EVENT": "push", "REF_TYPE": "branch"}, _cag_repo() / "no-such.yml")):
++        r = _sp.run([sys.executable, str(_cag_repo() / "scripts/ci_all_green.py"), str(wf)], capture_output=True, text=True, env={**env, **extra}, timeout=60)
++        out = r.stdout + r.stderr
++        check(f"{label} → 1、有講原因、沒有堆疊", r.returncode == 1 and "沒有全綠" in out and "Traceback" not in out, f"{r.returncode} {out}")
++
++
++def _cag_wiring_bad(ci):
++    """流程檔裡 all-green 工作的接線問題清單(空=沒問題)。"""
++    import re as _re
++    parts = ci.split("\n  all-green:\n", 1)
++    if len(parts) != 2:
++        return ["沒有 all-green 工作"]
++    b = _re.split(r"(?m)^  \S", parts[1])[0]
++    want = {"名稱(標籤那趟不能同名,不然會蓋掉合併請求的紅燈)": "    name: ${{ github.ref_type == 'tag' && 'all-green-tag' || 'all-green' }}",
++            "永遠執行": "    if: always()", "時限": "    timeout-minutes: 5",
++            "取出專案": "      - uses: actions/checkout@v4", "Python 版本": '          python-version: "3.14"',
++            "收到的清單": "          NEEDS: ${{ toJSON(needs) }}", "事件": "          EVENT: ${{ github.event_name }}",
++            "參照種類": "          REF_TYPE: ${{ github.ref_type }}",
++            "執行那一行": "        run: python scripts/ci_all_green.py .github/workflows/ci.yml"}
++    lines = b.split("\n")
++    bad = [f"{k}:要剛好有一行 {v.strip()}" for k, v in want.items() if lines.count(v) != 1]
++    if "continue-on-error" in b:
++        bad.append("不准 continue-on-error")
++    if len(_re.findall(r"(?m)^[ -]*if\s*:", b)) != 1:
++        bad.append("除了工作的 always() 不准有別的 if")
++    if len(_re.findall(r"(?m)^[ -]*run\s*:", b)) != 1:
++        bad.append("只准有一個執行步驟")
++    m = _re.search(r"(?m)^    needs: \[(.*)\]$", b)
++    full = _cag_needs()
++    rc, out = _cag_run({n: full.get(n, {"result": "success", "outputs": {}}) for n in ([x.strip() for x in m.group(1).split(",")] if m else [])},
++                       event="pull_request", workflow=ci)
++    return bad + ([] if rc == 0 else [f"照它接的清單餵進去不會過:{out}"])
++
++
++def t_ci_all_green_wiring():
++    """[檢查全綠總結 S5] 真的流程檔:總結工作在合併請求與推主線叫 all-green(主線保護認這個名字,不准改)、永遠執行、接了每個工作、
++    自己沒有任何吞掉紅燈的寫法。每一種弄壞的寫法都要被這支抓到(不然主線保護會放行紅燈)。"""
++    ci = _cag_ci()
++    check("真的流程檔接線沒問題", _cag_wiring_bad(ci) == [], "\n".join(_cag_wiring_bad(ci)))
++    run = "        run: python scripts/ci_all_green.py .github/workflows/ci.yml"
++    head, sep, tail = ci.partition("\n  all-green:\n")
++    for label, a, b in (("步驟設成失敗也算過", run, "        continue-on-error: true\n" + run), ("指令尾巴永遠成功", run, run + " || true"),
++                        ("步驟帶條件", run, "        if: false\n" + run), ("工作設成失敗也算過", "    if: always()", "    if: always()\n    continue-on-error: true"),
++                        ("拿掉永遠執行", "    if: always()\n", ""), ("少接一個工作", "shards, ", ""),
++                        ("標籤那趟同名", "'all-green-tag'", "'all-green'"), ("改了名字", "|| 'all-green' }}", "|| 'summary' }}")):
++        broken = head + sep + tail.replace(a, b, 1)
++        check(f"弄壞接線會被抓到:{label}", broken != ci and _cag_wiring_bad(broken) != [], "")
++
++
++def t_ci_fail_log_skips_summary_job():
++    """[檢查全綠總結 S7] 抓失敗輸出的最後 40 行時略過總結工作自己的內容,留下真正失敗那段;只剩總結工作紅時照樣給它的輸出。"""
++    _need_src("scripts/ci_all_green.py")
++    m = _load_lumos_inproc()
++    real = [f"shards (1)\t跑測試\tFAIL {i}" for i in range(10)]
++    summary = [f"all-green\t判定\tNEEDS {i}" for i in range(50)]
++    old = m._ci_gh
++    try:
++        m._ci_gh = lambda root, args: (0, "\n".join(real + summary), "")
++        got = m._ci_fail_log(".", 1)
++        check("留下真正失敗的 10 行、沒有總結工作的", got == "\n".join(real), got)
++        m._ci_gh = lambda root, args: (0, "\n".join(summary), "")
++        check("只有總結工作紅 → 給它的最後 40 行", m._ci_fail_log(".", 1) == "\n".join(summary[-40:]), "")
++    finally:
++        m._ci_gh = old

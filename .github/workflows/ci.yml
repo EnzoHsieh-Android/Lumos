@@ -4,13 +4,13 @@ name: CI
 on:
   push:
     branches: [main]
-    # 2026-10-20 tag 推送也判安全證據(Projects/安全主張驗收閘_計劃〈四〉:推得出去的東西都判過);tag 只跑 security_tag 那一個工作
+    # 2026-10-20 tag 推送也判安全證據(Projects/安全主張驗收閘_計劃〈四〉:推得出去的東西都判過);tag 只跑 security_tag 與最後的總結
     tags: ['*']
   pull_request:
 
 # 2026-10-06 拆成三個工作(Projects/CI加速_計劃):全套在 CI 一台機器切 4 片已跑到 32–38.5 分、逼近 45 分上限——
 #   prep(編譯類檢查、決定範圍、純文件子集)→ shards(全套分給多台同時跑)與 gates(後盾)同時跑。
-#   工作之間不共用機器:每個工作各自 checkout(完整歷史)、補本機 main、裝 Python。
+#   最後由 all-green 總結(2026-12-25)。工作之間不共用機器:每個工作各自 checkout(完整歷史)、補本機 main、裝 Python。
 permissions:
   contents: read
 # 2026-10-14(Projects/推送與CI提速_計劃):同一個 PR 有新推送就取消舊的 CI;推到 main 每個提交各自一組。
@@ -20,7 +20,7 @@ concurrency:
   group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  # tag 推送只跑這一個工作:其他工作的 code-loop gate 步驟的 BEFORE 在新 tag 是全零、語意沒驗過,所以 tag 不跑它們(if 在 prep,
+  # tag 推送除了最後的總結只跑這一個工作:其他工作的 code-loop gate 步驟的 BEFORE 在新 tag 是全零、語意沒驗過,所以 tag 不跑它們(if 在 prep,
   # shards 與 gates 跟著 prep 略過)。判定跟 pre-push 非分支那條路同一個指令;任何非 0 都紅。
   security_tag:
     if: github.event_name == 'push' && github.ref_type == 'tag'
@@ -516,3 +516,22 @@ jobs:
           # 強制推送後舊頂端可能不在這份複本裡,先試著抓一次;抓不到就由驗簽擋下並講是哪個提交
           if [ -n "$BEFORE" ] && ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then git fetch -q --no-tags origin "$BEFORE" || true; fi
           python scripts/lumos anchor verify ${BEFORE:+--base "$BEFORE"}
+  # 主線保護只認這一個工作的結果(Systems/檢查全綠總結):前面每個工作都是這次該有的結果才綠。新加工作要接進 needs,漏接它會紅。
+  # 名稱 all-green 不能改。標籤那趟另取名字:標籤可以打在合併請求的最新提交上,同名的綠燈可能蓋掉合併請求的紅燈。
+  all-green:
+    name: ${{ github.ref_type == 'tag' && 'all-green-tag' || 'all-green' }}
+    if: always()
+    needs: [security_tag, prep, shards, gates]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: 每個工作都是該有的結果
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: python scripts/ci_all_green.py .github/workflows/ci.yml
