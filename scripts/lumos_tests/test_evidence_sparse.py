@@ -1066,8 +1066,11 @@ def t_evsp_written_loop_addable():
         _evsp_git(root, "config", "core.precomposeUnicode", "true")
         _evsp_lean(root)
         r = run_inproc("spec-freeze", "docs/x-knowledge/Projects/Z_計劃.md", "--out", f"{_EVSP_RR}/{nfd}/r1-snapshot.md", cwd=root)
-        a = _evsp_git(root, "add", f"{_EVSP_RR}/{unicodedata.normalize('NFC', nfd)}/r1-snapshot.md", ok=False)
-        check("S18 分解形的新迴圈名:寫成、加得進 git", (r.returncode, a.returncode) == (0, 0), r.stderr[-300:] + a.stderr.decode())
+        # 加整個資料夾再看 git 收了什麼:macOS 的 git 會把名字換成合成形,Linux 照分解形收,指名其中一種寫法在另一邊就找不到檔
+        a = _evsp_git(root, "add", _EVSP_RR, ok=False)
+        got = {unicodedata.normalize("NFC", _os_mod.fsdecode(x)) for x in _evsp_git(root, "diff", "--cached", "--name-only", "-z").stdout.split(b"\0")}
+        check("S18 分解形的新迴圈名:寫成、加得進 git", r.returncode == 0 and unicodedata.normalize("NFC", f"{_EVSP_RR}/{nfd}/r1-snapshot.md") in got,
+              r.stderr[-300:] + a.stderr.decode())
         _evsp_tree(root).fetch(globs=("*.md",))      # 排在後面:這樣一補,任何迴圈的 .md 都在範圍裡
         run_inproc("loop", "retro", "甲", "--check", "--repo", str(root), vault=root / "docs" / "x-knowledge", cwd=root)
         (root / _EVSP_RR / "甲" / "cap-retro.json").write_text("{}", encoding="utf-8")
