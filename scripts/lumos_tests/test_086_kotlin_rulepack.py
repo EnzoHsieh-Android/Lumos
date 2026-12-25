@@ -205,27 +205,34 @@ def t_kotlin_rulepack_samples():
     _r, cp = mf.check(str(wrap))
     check("★改壞★ 掃祖先目錄樣本失敗要報跑不起來", any("ancestor-named-test 跑不起來" in b for _a, b in cp), str(cp[:3]))
     # 掃描逾時:第一次逾時之後剩下的不再各等滿上限(代碼審 r2 邊界席)
-    import time as _time
+    # 判準是「卡住的工具被叫幾次」,不看用了幾秒:沒記住逾時的話每一次掃描都會再叫它一次
     mt = _ktpack(copy=True)
     mt.SCAN_TIMEOUT = 1
     slow = Path(tempfile.mkdtemp(prefix="gctl-ktsg-")) / "sg"
-    slow.write_text("#!/bin/sh\nsleep 5\n", encoding="utf-8")
+    slow.write_text("#!/bin/sh\necho x >> \"$0.calls\"\nexec sleep 5\n", encoding="utf-8")
     slow.chmod(0o755)
-    t0 = _time.monotonic()
-    _r, cp = mt.check(str(slow))
-    took = _time.monotonic() - t0
+    from unittest import mock as _mock86
+    real_popen, asked = subprocess.Popen, []
+
+    def count_popen(argv, *a, **k):
+        asked.append([str(x) for x in argv] if isinstance(argv, (list, tuple)) else [str(argv)])
+        return real_popen(argv, *a, **k)
+    with _mock86.patch.object(subprocess, "Popen", count_popen):
+        _r, cp = mt.check(str(slow))
+    n1 = sum(a[0] == str(slow) for a in asked)
     check("★改壞★ 掃描逾時要報跑不起來", any("跑不起來" in b for _a, b in cp), str(cp[:3]))
-    check("★改壞★ 載入條數那步逾時一次之後不再逐次等滿(整次在 2.5 秒內)", took < 2.5, f"{took:.1f}s")
+    check("★改壞★ 載入條數那步逾時一次之後不再逐次等滿(卡住的工具只被叫 1 次)", n1 == 1, f"叫了 {n1} 次")
     # 第二條路:讀載入條數立刻回、掃描才卡住 → 由掃描自己設旗標(代碼審 r3 正確性席)
     mt2 = _ktpack(copy=True)
     mt2.SCAN_TIMEOUT = 1
     slow2 = Path(tempfile.mkdtemp(prefix="gctl-ktsg-")) / "sg"
-    slow2.write_text("#!/bin/sh\ncase \"$*\" in *--inspect*) exit 0;; esac\nsleep 5\n", encoding="utf-8")
+    slow2.write_text("#!/bin/sh\ncase \"$*\" in *--inspect*) exit 0;; esac\nexec sleep 5\n", encoding="utf-8")
     slow2.chmod(0o755)
-    t0 = _time.monotonic()
-    _r, cp = mt2.check(str(slow2))
-    took = _time.monotonic() - t0
-    check("★改壞★ 掃描那步逾時一次之後不再逐次等滿(整次在 2.5 秒內)", took < 2.5, f"{took:.1f}s")
+    asked.clear()
+    with _mock86.patch.object(subprocess, "Popen", count_popen):
+        _r, cp = mt2.check(str(slow2))
+    n2 = sum(a[0] == str(slow2) and not any("--inspect" in x for x in a) for a in asked)
+    check("★改壞★ 掃描那步逾時一次之後不再逐次等滿(卡住的那種掃描只被叫 1 次)", n2 == 1, f"叫了 {n2} 次")
     check("讀不到載入條數要講原因,不印「載入 None 條」",
           any("讀不到載入條數" in b for _a, b in cp) and not any("None" in b for _a, b in cp), str(cp[:3]))
     # 下一次自我檢查要重設逾時旗標,不能沿用上一次的

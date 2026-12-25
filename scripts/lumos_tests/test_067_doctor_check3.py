@@ -558,7 +558,8 @@ def t_vault_stale_lock_fails_with_path():
                 except RuntimeError as exc:
                     permission_message = str(exc)
             check("過期鎖 S4:建鎖失敗立即回真錯誤", "無法建立" in permission_message
-                  and str(lock) in permission_message and _time.monotonic() - started < 2,
+                  # wall-ok 逾時 正常0 壞了60:建鎖失敗還繼續等的話會等滿 60 秒
+                  and str(lock) in permission_message and _time.monotonic() - started < 20,
                   permission_message)
         finally:
             if old_home is None:
@@ -1118,14 +1119,15 @@ def t_lens_spawn_failure_reports_error():
         started = _time.monotonic()
         with _mock.patch("subprocess.Popen", side_effect=OSError("SECRET spawn failure")) as spawn, \
                 _ctx.redirect_stdout(out):
-            rc = m._lens_wait_or_warm(root, cache, "a..b", root, True, .4)
+            rc = m._lens_wait_or_warm(root, cache, "a..b", root, True, 60)
         data = _json.loads(out.getvalue())
         check("啟動失敗前置:確實取得鎖且呼叫 Popen", spawn.call_count == 1 and not lock.exists() and rc in (2, 5),
               f"rc={rc} lock={lock.exists()}")
         check("啟動失敗 S1:立即獨立錯誤而非逾時",
               rc == 2 and data.get("spawn_error") is True and data.get("lock_path") == str(lock)
               and data.get("range") == "a..b" and not data.get("timed_out")
-              and _time.monotonic() - started < .35, f"rc={rc} data={data}")
+              # wall-ok 逾時 正常0 壞了60:沒有立刻分流會等滿給它的 60 秒
+              and _time.monotonic() - started < 20, f"rc={rc} data={data}")
         manual = _io.StringIO()
         with _mock.patch("subprocess.Popen", side_effect=OSError("SECRET spawn failure")), \
                 _ctx.redirect_stdout(manual):

@@ -1747,10 +1747,9 @@ def t_runner_shard_by_duration():
         check("耗時分片規則:%s" % label, _shard_by_duration(nm, tb, n) == want, _shard_by_duration(nm, tb, n))
     # ⑥ 份數遠多於測試數:只回傳測試數那麼多份(多出來的編號就是空片),不照份數配置
     #    (代碼審 r1 邊界輸入席:比較次數隨份數長;r2 四席:配置也隨份數長,1/100000000 要 7.7GB)
-    import time as _tm
-    t0 = _tm.time()
+    t0 = _cpu_now()
     huge = _shard_by_duration(names, table, 10 ** 7)
-    took = _tm.time() - t0
+    took = _cpu_now() - t0
     check("耗時分片:份數一千萬時只回傳測試數那麼多份、每支各一份", len(huge) == len(names) and sorted(n for b in huge for n in b) == sorted(names)
           and all(len(b) == 1 for b in huge), len(huge))
     check("耗時分片:份數一千萬也在 0.5 秒內算完(照份數配置要一秒多、近 1GB)", took < 0.5, took)

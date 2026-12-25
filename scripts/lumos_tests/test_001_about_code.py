@@ -1520,7 +1520,8 @@ def t_per_test_timeout():
     except TestTimeout:
         dt = time.time() - t0
         pass   # 這條分支在這台跑不到;不印綠(印綠等於宣稱驗過)
-        check("超時 helper: 真的在時限附近打斷(不是等它跑完)", dt < 5, f"實際等了 {dt:.1f}s")
+        # wall-ok 逾時 正常1 壞了30:要打斷的那支睡 30 秒
+        check("超時 helper: 真的在時限附近打斷(不是等它跑完)", dt < 15, f"實際等了 {dt:.1f}s")
     check("超時 helper: seconds<=0 = 不設限(平台退路)", run_with_timeout(lambda: 7, 0) == 7)
 
 

@@ -753,10 +753,11 @@ def t_deploy_verify_pass_writes_receipt():
         try:
             if sid:
                 os.environ["CLAUDE_CODE_SESSION_ID"] = sid
+            t0 = time.time()
             rc, out, _ = _dv_two_phase(lab, {"orders": dict(publish=10, ack=10)}, {"orders": dict(publish=15, ack=15)})
             rs = lab.receipts()
             ok = rc == 0 and len(rs) == 1 and rs[0]["result"] == "pass" and rs[0]["repo"] == str(lab.repo) \
-                and rs[0]["context"] == "kind-lab" and rs[0]["namespace"] == "dev" and abs(time.time() - 65 - rs[0]["start_ts"]) < 10 \
+                and rs[0]["context"] == "kind-lab" and rs[0]["namespace"] == "dev" and t0 - 1 <= rs[0]["start_ts"] + 65 <= time.time() + 1 \
                 and {"部署完成", "佇列有人接", "觀察期間有被處理"} <= set(rs[0]["checks"]) and rs[0].get("session") == sid
             check(f"S6 會談環境變數={sid} → 結束碼 0、收據欄位齊、start 時刻是基準的時刻", ok, f"rc={rc} {out} rs={rs}")
         finally:
@@ -1157,10 +1158,11 @@ def t_deploy_verify_error_classes():
     old = lab.m._DV_CALL_TIMEOUT
     try:
         lab.m._DV_CALL_TIMEOUT = 1.0
-        lab.scn["sleep_all"] = 5
+        lab.scn["sleep_all"] = 150
         t0 = time.time()
         rc, out = lab.run("start")
         check("S27 F 每個呼叫都睡到逾時 → 結束碼 2、kubectl 只被呼叫一次、整段不到 90 秒",
+              # wall-ok 逾時 正常3 壞了150:假 kubectl 睡 150 秒;只被呼叫一次才是主判準
               rc == 2 and len(lab.calls()) == 1 and time.time() - t0 < 90 and "逾時" in out, f"rc={rc} n={len(lab.calls())} {out}")
     finally:
         lab.m._DV_CALL_TIMEOUT = old
@@ -1568,12 +1570,13 @@ def t_deploy_hook_local_only_budget():
             lab.write(f"{d}/built.yaml", _dh_manifest(d))
         lab.write("x.yaml", _dh_manifest())
         # A:kustomize 每次都睡超過剩下的預算
-        lab.scn["sleep_kustomize"] = 6
+        lab.scn["sleep_kustomize"] = 60
         t0 = time.time()
-        rc, out, recs = lab.fire("kubectl apply -k a; kubectl apply -k b", budget=3, sid="b-a")
+        rc, out, recs = lab.fire("kubectl apply -k a; kubectl apply -k b", budget=12, sid="b-a")
         took = time.time() - t0
         check("S29 A 兩段都有寫入,而且至少一筆是未定", rc == 0 and len(recs) == 2 and any(r["scope"] == "unknown" for r in recs), f"{rc} {out!r} {recs}")
-        check("S29 A 整支在外層時限內結束(3 秒時限、睡 6 秒的子程序被砍)", took < 3.0, f"{took:.2f}s")
+        # wall-ok 逾時 正常8.5 壞了60:內層是外層 12 秒的七成;假 kustomize 睡 60 秒
+        check("S29 A 整支在外層時限內結束(12 秒時限、睡 60 秒的子程序被砍)", took < 12.0, f"{took:.2f}s")
         shapes = sorted({(c["exe"], tuple(c["argv"][:2] if c["argv"][0] == "config" else c["argv"][:1])) for c in lab.calls()})
         check("S29 A 開過的子程序只有 config view 與 kustomize", set(shapes) <= {("kubectl", ("config", "view")), ("kubectl", ("kustomize",))}
               and bool(shapes), str(shapes))

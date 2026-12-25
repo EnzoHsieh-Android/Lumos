@@ -104,13 +104,12 @@ def t_ref_path_spaced_dir_not_cut():
 def t_lint_excluded_line_many_spaces_fast():
     """[代碼審 r1 資1] 已排除行冒號後接幾千個空白、沒有第二個冒號:lint 照樣唸「冒號沒寫對」,而且不會因為正則回溯變慢
     (舊判法 1600 個空白要 7 秒、3000 個推算 50 秒)。"""
-    import time as _t
     m = _load_lumos_inproc()
     text = "---\ntype: project\n---\n# 甲\n\n## 實務隱患\n\n- 已排除：" + " " * 3000 + "x\n"
     n = type("N", (), {"fields": {"type": "project"}})()
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     out = m._lint_excluded_lines(n, text)
-    dt = _t.monotonic() - t0
+    dt = _cpu_now() - t0
     check("①照樣唸冒號沒寫對", len(out) == 1 and "冒號沒寫對" in out[0], str(out)[:200])
     check("②一秒內跑完", dt < 1.0, f"{dt:.2f}s")
 
@@ -267,12 +266,11 @@ def t_spec_gate_pick_same_second_keeps_local():
 
 def t_door_exclusions_many_spaces_fast():
     """[代碼審 r2 G8:資1、架3] 冒號前置檢查搬進 _excluded_line 本身:規格閘判門走的 _door_exclusions 也不會被長空白行卡住。"""
-    import time as _t
     m = _load_lumos_inproc()
     text = "# 甲\n\n## 實務隱患\n\n- 已排除：" + " " * 3000 + "x\n- 已排除:金流:這份計劃不碰收費流程\n"
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     found, _nos = m._door_exclusions(text)
-    dt = _t.monotonic() - t0
+    dt = _cpu_now() - t0
     check("①合格的那行照認", found.get("金流") == "這份計劃不碰收費流程", str(found))
     check("②一秒內跑完", dt < 1.0, f"{dt:.2f}s")
 
@@ -534,18 +532,17 @@ def t_prepush_spec_gate_status_only_for_live_done():
 
 def t_note_shape_negation_many_hits_fast():
     """[代碼審 r3 G9:資2] 一行 16000 個否定字眼:兩秒內判完(切段與條件判斷先算一次再查),判定跟少量時一樣。"""
-    import time as _t
     m = _load_lumos_inproc()
     line = "尚無," * 16000
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     hits = m._ns_negation_hits(line)[1]
-    dt = _t.monotonic() - t0
+    dt = _cpu_now() - t0
     check("①每個都判出來", len(hits) == 16000, str(len(hits)))
     check("②兩秒內", dt < 2.0, f"{dt:.2f}s")
     line2 = "只要尚無就好," * 4000
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     h2 = m._ns_negation_hits(line2)[1]
-    dt2 = _t.monotonic() - t0
+    dt2 = _cpu_now() - t0
     check("③配對條件句大量:不唸、兩秒內", h2 == [] and dt2 < 2.0, f"{len(h2)} {dt2:.2f}s")
 
 
@@ -832,17 +829,17 @@ def t_ran_evidence_jest_summary_kept():
 
 def t_ran_evidence_long_line_fast():
     """[S35]一行 `Tests:` 開頭接 8 萬個數字:3 秒內回沒跑過(最初的樣式中段不限長,8 萬字實測約 45 秒);逐行讀者 _kill_cap 同一條樣式也要快。"""
-    import re, time as _t
+    import re
     m = _load_lumos_inproc()
     big = "Tests: " + "9" * 80000 + "\n"   # 舊樣式在 8 萬字約 44 秒;門檻 3 秒跟負載無關(r1 fix-check)
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     ok, _h = m._ran_evidence_check("node-jest", big)
-    dt = _t.monotonic() - t0
+    dt = _cpu_now() - t0
     check("S35:8 萬字長行 3 秒內回沒跑過", ok is False and dt < 3.0, f"{ok} {dt:.2f}s")
-    t1 = _t.monotonic()
+    t1 = _cpu_now()
     for ln in big.splitlines():
         re.search(m._ran_evidence_re("node-jest"), ln)
-    dt2 = _t.monotonic() - t1
+    dt2 = _cpu_now() - t1
     check("S35:逐行套同一條樣式也在 3 秒內", dt2 < 3.0, f"{dt2:.2f}s")
 
 

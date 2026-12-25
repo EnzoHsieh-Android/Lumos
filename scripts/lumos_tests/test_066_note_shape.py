@@ -1348,19 +1348,17 @@ def t_doctor_s21_revisit_ref_excluded():
         got = m._doctor_revisit_ref_lines(m.Env.from_texts(vault, {"Projects/P_計劃.md": _S21_HEAD + src + "\n", tname: _S21_HEAD + body + "\n"}))
         check(f"{desc}:{'列' if want else '不列'}", bool(got) == want, str(got))
     # 代碼審 r1 正確性席 F3:同一行大量行內程式碼加大量引用,判「在不在程式碼裡」原本每次掃全部區段,成平方
-    import time as _t2
     e = m.Env.from_texts(vault, {"Projects/P_計劃.md": _S21_HEAD + "`a` [[Systems/X]] REVISIT 2026-11-08 " * 30000 + "\n", "Systems/X.md": _S21_HEAD + x + "\n"})
-    t0 = _t2.monotonic()
+    t0 = _cpu_now()
     m._doctor_revisit_ref_lines(e)
-    check("⑪同一行三萬組行內程式碼加引用(5 秒內)", _t2.monotonic() - t0 < 5, f"{_t2.monotonic() - t0:.1f}s")
+    check("⑪同一行三萬組行內程式碼加引用(5 秒內)", _cpu_now() - t0 < 5, f"{_cpu_now() - t0:.1f}s")
     # ⑦效能:一行兩萬個 [[ 原本回溯成平方(85KB 要 41 秒);連結內文不收 [ 之後是線性
-    import time as _t
     m = _load_lumos_inproc()
     e = m.Env.from_texts(_tr_repo()[0] / "docs" / "kg-knowledge",
                          {"Projects/P_計劃.md": _S21_HEAD + "[[" * 20000 + "REVISIT" + "]]" * 20000 + "\n", "Systems/X.md": _S21_HEAD})
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     m._doctor_revisit_ref_lines(e)
-    check("⑦一行兩萬個 [[ 不回溯成平方(5 秒內)", _t.monotonic() - t0 < 5, f"{_t.monotonic() - t0:.1f}s")
+    check("⑦一行兩萬個 [[ 不回溯成平方(5 秒內)", _cpu_now() - t0 < 5, f"{_cpu_now() - t0:.1f}s")
 
 
 def t_doctor_s20_prose_retire_manual():

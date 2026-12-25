@@ -829,7 +829,8 @@ def t_python_resolver_order_and_floor():
             path, tried = m._py_resolve()
         finally:
             m._PY_PROBE_TIMEOUT = orig
-        check("⑥卡住的候選逾時算不合格,接著試下一個", path is not None and "逾時" in tried[0][1] and _time.monotonic() - t0 < 10,
+        # wall-ok 逾時 正常2 壞了30:卡住的候選睡 30 秒
+        check("⑥卡住的候選逾時算不合格,接著試下一個", path is not None and "逾時" in tried[0][1] and _time.monotonic() - t0 < 15,
               f"{tried} {_time.monotonic() - t0:.1f}s")
     finally:
         _os.environ.clear()

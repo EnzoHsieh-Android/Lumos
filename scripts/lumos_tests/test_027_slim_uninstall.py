@@ -696,7 +696,8 @@ def t_ci_wait():
     r = _ci_run(root, v, env, "ci-wait", "--json", "--timeout", "60", "--grace", "1")
     d = _json.loads(r.stdout.strip().splitlines()[-1])
     check("no-run rc0 + verdict", r.returncode == 0 and d["verdict"] == "no-run", f"{r.returncode} {d}")
-    check("no-run 不白等(<20s)", _t.time() - t0 < 20, f"{_t.time()-t0:.0f}s")
+    # wall-ok 逾時 正常5 壞了60:沒走快速路徑會等滿 --timeout 60
+    check("no-run 不白等(<30s)", _t.time() - t0 < 30, f"{_t.time()-t0:.0f}s")
 
     # 逾時:恆 in_progress
     inprog = [{"databaseId": 3, "attempt": 1, "status": "in_progress", "conclusion": None,

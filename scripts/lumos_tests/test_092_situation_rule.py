@@ -776,7 +776,7 @@ def _srl_sig_once(sig):
     return p.returncode, out, err, pgid, gone
 
 
-def _srl_group_gone(pgid, wait=5.0):
+def _srl_group_gone(pgid, wait=20.0):
     """程序群組 pgid 在 wait 秒內有沒有收乾淨(killpg 0 號訊號查不到 → 收掉了)。"""
     import os, time as _t
     t0 = _t.time()
@@ -786,7 +786,7 @@ def _srl_group_gone(pgid, wait=5.0):
         except ProcessLookupError:
             return True
         except PermissionError:
-            return False
+            pass        # macOS:群組裡只剩還沒被系統收走的殘骸時回這個(自己開的群組,不會真的沒權限),下一輪就查不到了
         _t.sleep(0.05)
     return False
 

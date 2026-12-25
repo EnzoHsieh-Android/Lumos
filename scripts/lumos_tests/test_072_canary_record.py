@@ -86,7 +86,6 @@ def t_archive_protects_free_string_guard_name_cli():
 def t_ran_evidence_vitest_playwright():
     """[S52] 跑過的證據:vitest、playwright 兩筆樣式照 2026-10-15 實測的輸出判;對不到測試的輸出判沒跑過;
     vitest 那條在 256KB 單行、沒有 passed 的輸出上也在 1 秒內。應抓到的錯:樣式改成永遠對不到或永遠對到 → ①②紅。"""
-    import time as _t
     m = _load_lumos_inproc()
     def ok(prof, out):
         return m._ran_evidence_check(prof, out)[0]
@@ -101,9 +100,9 @@ def t_ran_evidence_vitest_playwright():
     res, _ = m._run_bound_tests(root, [("S1", "node-vitest", "結帳", "real")])
     check("③閘實跑:vitest 對不到測試(回 0)→ 證不出", res and res[0][3] == "unproven", repr(res))
     line = "Tests 1 " * 32768
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     ok("node-vitest", line)
-    check("④vitest 樣式在 256KB 單行上 < 1 秒", _t.monotonic() - t0 < 1.0, f"{_t.monotonic() - t0:.2f}s")
+    check("④vitest 樣式在 256KB 單行上 < 1 秒", _cpu_now() - t0 < 1.0, f"{_cpu_now() - t0:.2f}s")
 
 
 def t_test_ref_split_edges():
@@ -554,9 +553,9 @@ def t_comment_strip_big_string_memory():
     code = ("import importlib.machinery as M, importlib.util as U, resource, sys, time\n"
             "l = M.SourceFileLoader('lm', sys.argv[1]); s = U.spec_from_loader('lm', l); m = U.module_from_spec(s); l.exec_module(m)\n"
             "txt = \"it('x', () => {})\\nconst d = '\" + 'A' * (8 * 1024 * 1024) + \"'\\n\"\n"
-            "r0 = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss; t0 = time.monotonic()\n"
+            "r0 = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss; t0 = time.process_time()\n"
             "m._strip_test_comments(txt, sys.argv[2])\n"
-            "print(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - r0, time.monotonic() - t0)\n")
+            "print(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - r0, time.process_time() - t0)\n")
     r = subprocess.run([sys.executable, "-c", code, GRAPHCTL, "c-style"], capture_output=True, text=True, timeout=120)
     try:
         grow, secs = r.stdout.split()
@@ -806,12 +805,11 @@ def t_bind_name_problem_pass_and_fullwidth():
 def t_clause_visible_linear():
     """[S74] 條款行看得見的字:4 萬字、全是沒收尾的 [test:(或反引號包住的)也在 1 秒內(舊版平方級要 4.5 秒以上)。
     應抓到的錯:每個 [test: 各自掃到行尾 → ①紅。"""
-    import time as _t
     m = _load_lumos_inproc()
     for label, line in (("沒收尾", "[S1] " + "[test:x " * 5000), ("反引號", "[S1] " + "`[test:x` " * 4000)):
-        t0 = _t.monotonic()
+        t0 = _cpu_now()
         m._clause_visible(line)
-        secs = _t.monotonic() - t0
+        secs = _cpu_now() - t0
         check(f"①{label}:< 1 秒", secs < 1.0, f"{secs:.2f}s")
 
 
@@ -884,7 +882,6 @@ def t_name_collision_scales():
     """[S79] 撞名判定每個平台的標題預處理只做一次:1000 個綁定名走正式的快取路徑 _name_collision_reason(regex_tail、22000 個標題),
     標題索引只建 1 次、每種串接只算一次(之後每次拿回同一份);牆上時間 60 秒只當安全網(判綠紀錄限本分支 S3,原本量 15 秒在 CI 上時好時壞)。
     應抓到的錯:每個名字重建索引、或串接不快取每次重做 → 次數紅。抓不到:只慢不重做的退步(例如查詢退化成逐筆掃描),留給代碼審。"""
-    import time as _t
     m = _load_lumos_inproc()
     titles = [("test", f"case {i} shows result @smoke", f"case {i} shows result @smoke", f"f{i % 50}") for i in range(20000)]
     titles += [("group", f"group {i}", f"group {i}", f"f{i % 50}") for i in range(2000)]
@@ -908,10 +905,10 @@ def t_name_collision_scales():
     try:
         m._TitleIndex = Counting
         m._raw_test_titles = lambda *_a, **_k: titles
-        t0 = _t.monotonic()
+        t0 = _cpu_now()
         for i in range(1000):
             m._name_collision_reason(f"case {i} shows result", pentry, "/nonexistent", cache)
-        secs = _t.monotonic() - t0
+        secs = _cpu_now() - t0
     finally:
         m._TitleIndex, m._raw_test_titles = real_idx, real_titles
     check("★前置★ 有走到撞名判定(索引至少建了一次、串接過)", built and joined, (built, joined))
@@ -1005,9 +1002,9 @@ def t_comment_strip_multiline_memory():
         code = ("import importlib.machinery as M, importlib.util as U, resource, sys, time\n"
                 "l = M.SourceFileLoader('lm', sys.argv[1]); s = U.spec_from_loader('lm', l); m = U.module_from_spec(s); l.exec_module(m)\n"
                 f"txt = {expr}\n"
-                "r0 = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss; t0 = time.monotonic()\n"
+                "r0 = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss; t0 = time.process_time()\n"
                 "m._strip_test_comments(txt, 'c-style')\n"
-                "print(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - r0, time.monotonic() - t0)\n")
+                "print(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - r0, time.process_time() - t0)\n")
         r = subprocess.run([sys.executable, "-c", code, GRAPHCTL], capture_output=True, text=True, timeout=120)
         try:
             grow, secs = r.stdout.split()

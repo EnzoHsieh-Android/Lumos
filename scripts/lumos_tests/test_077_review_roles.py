@@ -417,14 +417,13 @@ def t_pitfalls_test_pat_js_conventions():
 def t_kt_build_android_regex_blank_lines_fast():
     """[r1 資1]建置檔裡一大段空行,判 Android 的樣式不能二次方回溯:6.5 萬個空行 0.5 秒內判完;縮排的 `android {` 照樣認。
     判準來源:資源席重現(舊樣式 ^\\s*android 搭多行旗標,6.5 萬空行 7.5 秒)。翻紅:樣式改回 ^\\s*android\\s*\\{。"""
-    import time as _t
     m = _load_lumos_inproc()
     m._KT_BUILD_VERDICT_CACHE.clear()
     # 門檻放到 3 秒、輸入放到 13 萬空行:舊樣式(二次方)在這個量是 30 秒以上,線性版本在高負載下也只要幾十毫秒(r1 fix-check:別讓門檻貼著機器快慢)
     big = 'plugins { kotlin("jvm") }\n' + "\n" * 131072 + "dependencies {}\n"
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     got = m._kt_flavor_at("a/A.kt", "package a\nclass A\n", {"build.gradle.kts": big}.get)
-    dt = _t.monotonic() - t0
+    dt = _cpu_now() - t0
     check("資1:13 萬空行 3 秒內判完(判不出)", got is None and dt < 3.0, f"{got} {dt:.2f}s")
     check("資1:縮排的 android { 照樣判 Android", m._kt_flavor_at("a/A.kt", "package a\n", {"build.gradle.kts": "plugins { }\n\n    android {\n    }\n"}.get) == "android", "")
 
@@ -691,12 +690,11 @@ def t_kt_strip_comments_strings_aware():
 
 def t_kt_strip_comments_linear_on_hostile_input():
     """[r2 邊1]剝註解的掃描器在 512KB 刁鑽輸入上不二次方:/* 重複、引號重複、未閉合字串,各 3 秒內。"""
-    import time as _t
     m = _load_lumos_inproc()
     for name, txt in (("/* 重複", "/*" * 262144), ('" 重複', '"a' * 262144), ("' 未閉合", "'" + "x" * 524288), ("// 重複", "//\n" * 174762)):
-        t0 = _t.monotonic()
+        t0 = _cpu_now()
         m._kt_strip_comments(txt)
-        dt = _t.monotonic() - t0
+        dt = _cpu_now() - t0
         check(f"A:{name} 3 秒內掃完", dt < 3.0, f"{dt:.2f}s")
 
 
@@ -712,14 +710,13 @@ def t_kt_build_verdict_cache_bounded():
 def t_role_import_regexes_blank_lines_fast():
     """[r2 資1/正4]角色與 Kotlin 判定用的匯入樣式(android 匯入、UI 匯入、UIKit)在 13 萬空行上 3 秒內:行首空白只收空格與 tab。
     判準來源:r2 資源席實測(舊樣式 13 萬空行 31 秒)。翻紅:任一條改回 ^\\s*。"""
-    import time as _t
     m = _load_lumos_inproc()
     pats = [m._ROLE_ANDROID_IMPORT, m._ROLE_UIKIT_IMPORT, *m._ROLE_UI_IMPORT.values()]
     blank = "\n" * 131072
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     for p in pats:
         p.search(blank)
-    dt = _t.monotonic() - t0
+    dt = _cpu_now() - t0
     check("C:全部匯入樣式在 13 萬空行上 3 秒內", dt < 3.0, f"{dt:.2f}s")
     check("C:縮排的 import 照樣認得", bool(m._ROLE_ANDROID_IMPORT.search("package a\n\n  import androidx.room.Dao\n")), "")
 
@@ -820,11 +817,10 @@ def t_ran_evidence_bounded_middle_fast():
     """[r2 通1]跑過證據樣式的中段 200 字上限要有測試守:一行 "Tests: 1 " 重複 1.5 萬次(沒有 passed),3 秒內回沒跑過。
     每個「Tests:」都是一個起點,中段不限長就是二次方(2026-10-15 實測拿掉上限 22 秒、有上限 0.07 秒;
     r2 通才席原本給的 "Tests 1 " 輸入在開頭錨回 Tests: 或行首之後只剩一個起點,分不出有沒有上限,所以換成帶冒號的)。翻紅:{0,200} 改成 *。"""
-    import time as _t
     m = _load_lumos_inproc()
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     ok, _h = m._ran_evidence_check("node-jest", "Tests: 1 " * 15000 + "\n")
-    dt = _t.monotonic() - t0
+    dt = _cpu_now() - t0
     check("E:1.5 萬次 Tests: 1 重複 3 秒內回沒跑過", ok is False and dt < 3.0, f"{ok} {dt:.2f}s")
 
 
@@ -865,17 +861,16 @@ def t_strip_c_comments_shared_and_linear():
     """[r3 G1]剝 C 式註解只有一支共用 helper(_strip_c_comments):測試檔剝註解與 Kotlin 建置檔剝註解都呼叫它;
     未閉合字串吃到行尾、跳脫引號重複等刁鑽輸入 512KB 內 3 秒完成。判準來源:r3 正確性、資源、通才三席重現
     (`"\\` 重複 6.4 萬字 13 秒、8 萬字 20 秒)。翻紅:字串分支改回 `"(?:\\\\.|[^"\\\\\\n])*"` → 時間斷言紅。"""
-    import time as _t
     m = _load_lumos_inproc()
     for name, txt in (('"\\ 重複', '"\\' * 262144), ("'\\ 重複", "'\\" * 262144), ('" 加 a\\" 重複', '"' + 'a\\"' * 174762),
                       ("/* 重複", "/*" * 262144), ('" 未閉合長行', '"' + "x" * 524288), ("// 重複", "//\n" * 174762)):
-        t0 = _t.monotonic()
+        t0 = _cpu_now()
         m._strip_c_comments(txt)
-        dt = _t.monotonic() - t0
+        dt = _cpu_now() - t0
         check(f"G1:{name} 512KB 3 秒內", dt < 3.0, f"{dt:.2f}s")
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     m._strip_test_comments('"\\' * 262144, "c-style+strings")
-    check("G1:測試檔剝註解走同一支,同一個刁鑽輸入也快", _t.monotonic() - t0 < 3.0, "")
+    check("G1:測試檔剝註解走同一支,同一個刁鑽輸入也快", _cpu_now() - t0 < 3.0, "")
     # 共用:兩邊對同一段文字剝出來的註解位置一致(字串裡的 // 與 /* 都不算註解)
     src = 'val u = "https://x/*y" // c\n/* b */ fun t() {}\n'
     check("G1:測試檔剝註解也認字串(字串裡的 // 與 /* 保留)", m._strip_test_comments(src, "c-style") == 'val u = "https://x/*y" \n fun t() {}\n',
@@ -895,12 +890,11 @@ def t_strip_test_comments_strings_mode_kept():
 def t_kt_spring_regex_whitespace_flood_fast():
     """[r3 G2]Spring 外掛樣式 `id` 後接一大段空白與換行,512KB 內 3 秒判完(舊寫法兩個 \\s* 夾可有可無的括號,4 萬換行 9 秒)。
     同族:apply 括號寫法同形狀。翻紅:改回 \\bid\\s*\\(?\\s*。"""
-    import time as _t
     m = _load_lumos_inproc()
     for name, txt in (("id 加換行", "val id" + "\n" * 524288 + "x"), ("id 加空格", '"id"' + " " * 524288), ("apply 加空白", "apply" + " \n" * 262144 + "x")):
-        t0 = _t.monotonic()
+        t0 = _cpu_now()
         m._KT_BUILD_SERVER.search(txt)
-        dt = _t.monotonic() - t0
+        dt = _cpu_now() - t0
         check(f"G2:{name} 3 秒內", dt < 3.0, f"{dt:.2f}s")
 
 
@@ -989,14 +983,14 @@ def t_ran_evidence_title_lines_rejected():
 
 def t_ran_evidence_prefix_regex_linear():
     """[r3 G4]新的前綴樣式在 512KB 刁鑽輸入上 3 秒內:滿是冒號字、方括號、色碼、空白的行。"""
-    import re, time as _t
+    import re
     m = _load_lumos_inproc()
     pat = m._ran_evidence_re("node-jest")
     for name, txt in (("冒號字", "a:" * 262144), ("方括號", "[x]" * 174762), ("色碼", "\x1b[1m" * 131072), ("每行 Tests 前綴", ("@a:b: Tests 1 x\n") * 30000),
                       ("空白", " " * 524288), ("pnpm 字加空白", ("p q " * 131072))):
-        t0 = _t.monotonic()
+        t0 = _cpu_now()
         re.search(pat, txt)
-        dt = _t.monotonic() - t0
+        dt = _cpu_now() - t0
         check(f"G4:{name} 3 秒內", dt < 3.0, f"{dt:.2f}s")
 
 

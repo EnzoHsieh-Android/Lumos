@@ -838,6 +838,7 @@ def t_choice_infect_halt():
               and len(runs) == 1 and runs[0].get("infect") == "interrupted", f"rc={rc} {runs}\n{err[-300:]}")
         root, rc, secs, err = go({"__mark__": {"names": one, "state": "1", "sleep": 60, "infect": True}}, _sig.SIGTERM)
         runs = _ck_gov(root, kind="run")
+        # wall-ok 逾時 正常3 壞了60:沒當場收掉會等觀測那支睡完 60 秒
         check("S9 觀測途中第一個訊號 → 當場收掉(不等 60 秒)、沒有 infect 事件、rc 2", secs < 30 and rc == 2 and not _ck_gov(root, kind="infect")
               and len(_ck_gov(root, kind="choice-kill")) == 2, f"{secs:.1f}s rc={rc}\n{err[-400:]}")
         check("S9 觀測途中中斷 → run 事件照寫、infect interrupted、interrupted 為真", len(runs) == 1 and runs[0].get("infect") == "interrupted"

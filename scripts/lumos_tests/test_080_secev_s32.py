@@ -898,7 +898,7 @@ def t_secev_s41_s43_limits_and_cache():
     beh = r.behavior_item()
     r.extra_fence_items = [dict(beh, control_id=f"M{i}") for i in range(1000)]
     r.commit()
-    import subprocess as _sp, time as _t
+    import subprocess as _sp
     calls = {"n": 0}
     real = _sp.run
     def counting(*a, **k):
@@ -906,9 +906,9 @@ def t_secev_s41_s43_limits_and_cache():
         return real(*a, **k)
     _sp.run = counting
     try:
-        t0 = _t.monotonic()
+        t0 = _cpu_now()
         rep = mod._secev_evaluate(r.root, "HEAD", today=_dt.date(2026, 10, 20))
-        dt = _t.monotonic() - t0
+        dt = _cpu_now() - t0
     finally:
         _sp.run = real
     check("S43 一千條護欄引用同一份 JUnit → 判定只解析一次(解析計數遠小於護欄數)", rep.get("parse_count", 9999) <= 10,

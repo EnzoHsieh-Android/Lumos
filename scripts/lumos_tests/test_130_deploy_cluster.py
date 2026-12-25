@@ -455,7 +455,7 @@ def t_deploy_observe_appinsights_unverifiable():
         return lambda: setattr(m, "_DV_CALL_TIMEOUT", old)
     try:
         t0 = time.time()
-        r = _dv_obs_case([_DV_AI], az={"child": str(pidfile), "sleep": 40}, setup=short)
+        r = _dv_obs_case([_DV_AI], az={"child": str(pidfile), "sleep": 60}, setup=short)
         took = time.time() - t0
         time.sleep(0.5)
         pids = [int(x) for x in pidfile.read_text().split()] if pidfile.exists() else []
@@ -467,6 +467,7 @@ def t_deploy_observe_appinsights_unverifiable():
             except OSError:
                 pass
         check("S6 ⑦az 連同它開的子程序都睡超過單次逾時 → 結束碼 2、說逾時、兩個程序都收掉",
+              # wall-ok 逾時 正常4 壞了60:az 與它的子程序睡 60 秒
               r["rc"] == 2 and not r["rcpts"] and "逾時" in r["out"] and len(pids) == 2 and not alive and took < 30,
               f"took={took:.1f} pids={pids} alive={alive} {r}")
         for pid in alive:
@@ -693,13 +694,14 @@ def t_deploy_observe_combined():
             self.deadline = time.monotonic() + 7
             return orig(self, args)
         m._DvRun.az = az
-        m._DV_CALL_TIMEOUT = 20.0
+        m._DV_CALL_TIMEOUT = 60.0
         return lambda: (setattr(m._DvRun, "az", orig), setattr(m, "_DV_CALL_TIMEOUT", old))
     t0 = time.time()
-    r = _dv_obs_case([_DV_AI], az={"sleep": 40}, setup=budget_az)
+    r = _dv_obs_case([_DV_AI], az={"sleep": 90}, setup=budget_az)
     took = time.time() - t0
-    check("S9 I az 卡住、呼叫前總時限只剩約 7 秒 → 照剩下的時間逾時(整個案例不到 15 秒),不是等滿單次上限 20 秒",
-          r["rc"] == 2 and "逾時" in r["out"] and took < 15, f"took={took:.1f} {r}")
+    check("S9 I az 卡住、呼叫前總時限只剩約 7 秒 → 照剩下的時間逾時(整個案例不到 30 秒),不是等滿單次上限 60 秒",
+          # wall-ok 逾時 正常9 壞了60:沒照剩下的時間會等滿單次上限 60 秒
+          r["rc"] == 2 and "逾時" in r["out"] and took < 30, f"took={took:.1f} {r}")
 
     def squeeze_pf(lab):
         m, fwd = lab.m, lab.m._DvRun.forward
@@ -742,7 +744,7 @@ def t_deploy_observe_http_total_deadline():
         def slow_head(h):
             try:
                 for b in b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok":
-                    h.wfile.write(bytes([b])); h.wfile.flush(); time.sleep(0.5)
+                    h.wfile.write(bytes([b])); h.wfile.flush(); time.sleep(1)
             except OSError:
                 pass
 
@@ -750,7 +752,7 @@ def t_deploy_observe_http_total_deadline():
             h.send_response(200); h.send_header("Content-Length", "100"); h.end_headers()
             try:
                 for _ in range(100):
-                    h.wfile.write(b"x"); h.wfile.flush(); time.sleep(0.5)
+                    h.wfile.write(b"x"); h.wfile.flush(); time.sleep(1)
             except OSError:
                 pass
 
@@ -762,17 +764,21 @@ def t_deploy_observe_http_total_deadline():
             except OSError:
                 pass
 
+        def later(h):
+            time.sleep(45)
+
         def redirect(h):
             h.send_response(302); h.send_header("Location", f"http://127.0.0.1:{lab.port}/t/steal"); h.end_headers()
-        lab.queues.update({"head": slow_head, "body": slow_body, "late": late, "redir": redirect, "missing": 404, "empty": 204,
+        lab.queues.update({"head": slow_head, "body": slow_body, "late": late, "later": later, "redir": redirect, "missing": 404, "empty": 204,
                            "big": b"HTTP/1.1 200 OK\r\nContent-Length: 2000\r\n\r\n" + b"x" * 2000})
         lab.stats("fine", publish=1, ack=1)
         lab.stats("steal", publish=1, ack=1)
-        for label, name in (("A 標頭每 0.5 秒送一個位元組", "head"), ("B 本文每 0.5 秒送一個位元組", "body")):
+        for label, name in (("A 標頭每 1 秒送一個位元組", "head"), ("B 本文每 1 秒送一個位元組", "body")):
             t0 = time.time()
             got = get(url(name), {}, 2, 4096, False)
             took = time.time() - t0
-            check(f"S10 {label}、整段上限 2 秒 → 3 秒內回來、分類失敗、說逾時", took < 3 and got[0] == "fail" and "逾時" in got[2], f"took={took:.1f} {got}")
+            # wall-ok 逾時 正常2 壞了40:每 1 秒一個位元組,送完標頭要 40 秒以上
+            check(f"S10 {label}、整段上限 2 秒 → 15 秒內回來、分類失敗、說逾時", took < 15 and got[0] == "fail" and "逾時" in got[2], f"took={took:.1f} {got}")
         got = get(url("big"), {}, 5, 1000, False)
         check("S10 C 本文 2000 位元組、上限 1000 → 分類失敗、說過大", got[0] == "fail" and "過大" in got[2], str(got))
         got = get(url("big"), {}, 5, 2000, False)
@@ -788,18 +794,20 @@ def t_deploy_observe_http_total_deadline():
         check("S10 F 指定照環境變數 → 請求經代理送出", got[0] == "ok" and seen == ["http://example.invalid/x"], f"{got} {seen}")
         os.environ.pop("HTTP_PROXY", None); os.environ.pop("http_proxy", None)
         t0 = time.time()
-        got = get(url("late"), {}, 1, 4096, False)
+        got = get(url("later"), {}, 1, 4096, False)
         took = time.time() - t0
-        check("S10 G 呼叫時傳整段上限 1 秒、對方 1.5 秒後才回 → 2 秒內回來、分類失敗、說逾時", took < 2 and got[0] == "fail" and "逾時" in got[2],
+        # wall-ok 逾時 正常1 壞了45:對方 45 秒都不回
+        check("S10 G 呼叫時傳整段上限 1 秒、對方 45 秒都不回 → 15 秒內回來、分類失敗、說逾時", took < 15 and got[0] == "fail" and "逾時" in got[2],
               f"took={took:.1f} {got}")
         err = io.StringIO()
         t0 = time.time()
         with contextlib.redirect_stderr(err):
-            got = get(f"http://127.0.0.1:{lab.port}/t/a b", {}, 5, 4096, False)
+            got = get(f"http://127.0.0.1:{lab.port}/t/a b", {}, 60, 4096, False)
             time.sleep(0.2)
         took = time.time() - t0
         check("S10 H 網址含空白(函式庫丟例外)→ 立刻回來、分類失敗、說例外類別名、不說逾時、錯誤輸出沒有例外追蹤",
-              took < 2 and got[0] == "fail" and "InvalidURL" in got[2] and "逾時" not in got[2] and "Traceback" not in err.getvalue(),
+              # wall-ok 逾時 正常0 壞了60:例外沒交回來會乾等滿整段上限 60 秒
+              took < 20 and got[0] == "fail" and "InvalidURL" in got[2] and "逾時" not in got[2] and "Traceback" not in err.getvalue(),
               f"took={took:.1f} {got} {err.getvalue()[:200]}")
         # 底層連線自己的逾時跟整段上限同時到點時,誰先到都要說逾時(兩個計時器搶先後,不能一下說逾時、一下說例外名)
         import urllib.request, urllib.error, socket
@@ -819,22 +827,24 @@ def t_deploy_observe_http_total_deadline():
             check(f"S10 K {label} → 分類失敗、{'說明以逾時開頭' if want_timeout else '說例外類別名、不說逾時'}", ok, str(got))
         # 對方慢、但在整段上限內回完:要等到它、收下(只有「比上限慢要逾時」的案例時,把等待改短照綠)
         t0 = time.time()
-        got = get(url("late"), {}, 4, 4096, False)
+        got = get(url("late"), {}, 60, 4096, False)
         took = time.time() - t0
-        check("S10 L 對方 1.5 秒後才回、整段上限 4 秒 → 等到它、分類成功、狀態 200、本文完整",
-              got == ("ok", 200, b"ok") and 1.4 <= took < 3, f"took={took:.1f} {got}")
+        check("S10 L 對方 1.5 秒後才回、整段上限 60 秒 → 等到它、分類成功、狀態 200、本文完整",
+              # wall-ok 逾時 正常2 壞了60:回了還繼續等的話會等滿整段上限 60 秒
+              got == ("ok", 200, b"ok") and 1.4 <= took < 20, f"took={took:.1f} {got}")
         # 讀取裡丟出不是一般例外的例外(結束程序那一類):立刻回失敗加「類別名:訊息」,不乾等到上限才說逾時
         def bye(self, *a, **k):
             raise SystemExit("bye-7")
         urllib.request.OpenerDirector.open = bye
         t0 = time.time()
         try:
-            got = get(url("fine"), {}, 3, 4096, False)
+            got = get(url("fine"), {}, 60, 4096, False)
         finally:
             urllib.request.OpenerDirector.open = open0
         took = time.time() - t0
-        check("S10 M 讀取裡丟出結束程序類的例外 → 1 秒內回來、分類失敗、說例外類別名、不說逾時",
-              took < 1 and got[0] == "fail" and got[2] == "SystemExit:bye-7", f"took={took:.1f} {got}")
+        check("S10 M 讀取裡丟出結束程序類的例外 → 20 秒內回來、分類失敗、說例外類別名、不說逾時",
+              # wall-ok 逾時 正常0 壞了60:例外沒交回來會乾等滿整段上限 60 秒
+              took < 20 and got[0] == "fail" and got[2] == "SystemExit:bye-7", f"took={took:.1f} {got}")
         # 處理一般例外那段自己又丟例外(例外轉成文字時出錯):外層照樣接住交回,不讓佇列空著乾等到上限
         class _Bad(Exception):
             def __str__(self):
@@ -845,12 +855,13 @@ def t_deploy_observe_http_total_deadline():
         urllib.request.OpenerDirector.open = bad
         t0 = time.time()
         try:
-            got = get(url("fine"), {}, 3, 4096, False)
+            got = get(url("fine"), {}, 60, 4096, False)
         finally:
             urllib.request.OpenerDirector.open = open0
         took = time.time() - t0
-        check("S10 N 例外轉成文字時自己又丟例外 → 1 秒內回來、分類失敗、說後來那個例外的類別名、不說逾時",
-              took < 1 and got[0] == "fail" and got[2].startswith("RuntimeError") and "逾時" not in got[2], f"took={took:.1f} {got}")
+        check("S10 N 例外轉成文字時自己又丟例外 → 20 秒內回來、分類失敗、說後來那個例外的類別名、不說逾時",
+              # wall-ok 逾時 正常0 壞了60:例外沒交回來會乾等滿整段上限 60 秒
+              took < 20 and got[0] == "fail" and got[2].startswith("RuntimeError") and "逾時" not in got[2], f"took={took:.1f} {got}")
         # 結束程序那一類例外本身轉文字就出錯:外層只交類別名,不讓這一步再丟例外、佇列空著
         class _BadExit(BaseException):
             def __str__(self):
@@ -861,12 +872,13 @@ def t_deploy_observe_http_total_deadline():
         urllib.request.OpenerDirector.open = bad_exit
         t0 = time.time()
         try:
-            got = get(url("fine"), {}, 3, 4096, False)
+            got = get(url("fine"), {}, 60, 4096, False)
         finally:
             urllib.request.OpenerDirector.open = open0
         took = time.time() - t0
-        check("S10 O 結束程序類例外轉文字時自己出錯 → 1 秒內回來、分類失敗、說明只有類別名",
-              took < 1 and got == ("fail", None, "_BadExit"), f"took={took:.1f} {got}")
+        check("S10 O 結束程序類例外轉文字時自己出錯 → 20 秒內回來、分類失敗、說明只有類別名",
+              # wall-ok 逾時 正常0 壞了60:例外沒交回來會乾等滿整段上限 60 秒
+              took < 20 and got == ("fail", None, "_BadExit"), f"took={took:.1f} {got}")
         got = get(url("missing"), {}, 5, 4096, False)
         check("S10 I 對方回 404 → 分類是非 200、狀態 404", got[:2] == ("status", 404), str(got))
         got = get(url("empty"), {}, 5, 4096, False)
@@ -1063,20 +1075,19 @@ def t_deploy_cluster_first_stop_baseline():
         lab.world("-bad", "n0", {"z": "1"})
         lab.world("c2", "m1", {"x": "1"})
         for i in range(1, 8):
-            lab.world("c1", f"n{i}", {"sleep": 0.8, "out": f"a{i}\t{_dc_uid(f'a{i}')}\t{i}\n"})
+            lab.world("c1", f"n{i}", {"sleep": 1.5, "out": f"a{i}\t{_dc_uid(f'a{i}')}\t{i}\n"})
         t0 = time.time()
-        rc, obj, raw = lab.stop("S", "p1")
-        took = time.time() - t0
+        rc, obj, raw = lab.stop("S", "p1", budget=25)     # 讀取時限 5 秒
         reads = lab.reads()
         check("S2 讀了 6 次,剛好是 c1 的 n1 到 n6(-bad 不合規則不讀、c2/m1 排在第 8 個不讀)",
               sorted((c, n) for c, n, _a in reads) == [("c1", f"n{i}") for i in range(1, 7)], str([(c, n) for c, n, _a in reads]))
         check("S2 每次讀都只帶叢集代號、namespace、3 秒請求逾時與三欄 jsonpath",
               bool(reads) and all(a == ["--context", c, "-n", n, "get", "deployment", "--request-timeout=3s", "-o", _DC_JSONPATH] for c, n, a in reads),
               str(reads[:1]))
-        check("S2 六個平行讀(每個睡 0.8 秒,整次收工不到 3 秒)", took < 3.0, f"{took:.2f}s")
         base = lab.base("S")
+        check("S2 六個平行讀(每個睡 1.5 秒,一個一個讀要 9 秒,5 秒的讀取時限內讀不完):六個都讀到了", isinstance(base, dict) and len(base) == 6, str(base)[:400])
         check("S2 叢集基準檔有 6 個目標,內容是讀到的 uid 與版本", isinstance(base, dict) and sorted(base) == sorted(f"c1\tn{i}" for i in range(1, 7))
-              and base["c1\tn3"]["deps"] == {"a3": [_dc_uid("a3"), "3"]} and abs(base["c1\tn3"]["ts"] - t0) < 5, str(base)[:400])
+              and base["c1\tn3"]["deps"] == {"a3": [_dc_uid("a3"), "3"]} and t0 - 1 <= base["c1\tn3"]["ts"] <= time.time() + 1, str(base)[:400])
         mode = lab.basefile("S").stat().st_mode & 0o777
         check("S2 叢集基準檔權限 0600", mode == 0o600, oct(mode))
         check("S2 第一次只寫基準:待驗收沒有新增、沒擋下", rc == 0 and obj is None and [r["id"] for r in lab.pending("S")] == ["b1"],
@@ -1242,13 +1253,14 @@ def t_deploy_cluster_fail_open():
             rc, obj, raw = lab.stop("D", "p1")
             check(f"S5 D 補:{label} → 整個目標讀不到、不補記", rc == 0 and obj is None and lab.pending("D") == [] and lab.base("D")["c1\tdev"]["ts"] == T0,
                   f"{rc} {raw!r}")
-        lab.world("c1", "dev", {"sleep": 30, "out": ""})
+        lab.world("c1", "dev", {"sleep": 60, "out": ""})
         t0 = time.time()
         rc, obj, raw = lab.stop("D", "p1", budget=12)
         took = time.time() - t0
         ev = lab.last_event()
         check("S5 E 讀叢集卡住:截止時刻就收掉、整次收工不超過時限、記成 timeout、基準不動",
-              rc == 0 and obj is None and took < 8 and ev.get("kind") == "timeout" and lab.base("D")["c1\tdev"]["ts"] == T0, f"{rc} {took:.1f}s {ev}")
+              # wall-ok 逾時 正常5 壞了60:假 kubectl 睡 60 秒;上限就是這次給的外層時限 12 秒
+              rc == 0 and obj is None and took < 12 and ev.get("kind") == "timeout" and lab.base("D")["c1\tdev"]["ts"] == T0, f"{rc} {took:.1f}s {ev}")
         lab.world("c1", "dev", {"sleep": 3.5, "out": f"a\t{_dc_uid('a')}\t3\n"})
         rc, obj, raw = lab.stop("D", "p2", budget=12)
         ev = lab.last_event()
@@ -1716,17 +1728,15 @@ def t_deploy_cluster_read_kills_children():
         pids = _dc_pids(pf)
         check("S5 訊號 B 前置:送訊號時鉤子還在讀叢集(假 kubectl 已開子程序、鉤子還沒結束)", pids is not None and p.poll() is None,
               f"pids={pids} poll={p.poll()}")
-        t_sig = time.monotonic()
         p.send_signal(_sig.SIGTERM)
         out, err = p.communicate(timeout=30)
-        took = time.monotonic() - t_sig
         alive = _dc_alive(pids)
         check("S5 訊號 B 收工讀叢集途中收到 SIGTERM:鉤子結束碼 0、沒有例外追蹤,kubectl 與它的子程序都不在",
               p.returncode == 0 and b"Traceback" not in err and pids is not None and not alive,
               f"rc={p.returncode} pids={pids} alive={alive} {(out + err)[-300:]!r}")
         # 代碼審 r2 整合席 i1:只看「最後沒孤兒」時,開程序狀態沒歸零(訊號只記下、不結束)也會等讀取截止後照綠;
-        # 判準照 vik、fallow-cli 的訊號測試:送訊號起限時結束。2 秒遠小於讀取截止(約 5 秒)。
-        check("S5 訊號 B 收到 SIGTERM 後 2 秒內結束(不等讀叢集截止)", took < 2, f"took={took:.2f}s")
+        # 等到讀取截止的話,收工會走完、在存活事件裡記「有 1 個目標沒讀到」;收到訊號就結束的話走不到那一步。看這個記號,不看用了幾秒。
+        check("S5 訊號 B 收到 SIGTERM 就結束(不等讀叢集截止:存活事件沒有「目標沒讀到」)", "目標沒讀到" not in lab.events_text(), lab.events_text()[-300:])
     finally:
         _dc_reap(pids)
         lab.close()

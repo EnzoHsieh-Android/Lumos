@@ -211,44 +211,43 @@ def t_scope_tag_linear_time():
     """[S16] 一行 '[scope:' 重複 40000 次(28 萬字元,沒收尾):剝除、讀回指、找疑似變體、整份範圍覆蓋各在 1 秒內做完。
     判準來源:計劃預期值表 S16。翻紅釘:值的形狀改成可跨方括號的 .*? 加回溯 → 逾時而紅。"""
     print("t_scope_tag_linear_time")
-    import time as _t
     m = _load_lumos_inproc()
     line = "[scope:" * 40000
     check("S16 前置:28 萬字元", len(line) == 280000, str(len(line)))
     text = _scp_plan(["1. 甲事 " + line], ["- [S1] 當 x,應 y [test:t_red] " + line])
     for label, fn in (("剝除", lambda: m._scope_marks_strip(line)), ("讀回指", lambda: m._scope_marks_read(line)),
                       ("找疑似變體", lambda: m._scope_mark_variants(line)), ("整份範圍覆蓋", lambda: m._scope_cover(text))):
-        t0 = _t.monotonic()
+        t0 = _cpu_now()
         fn()
-        dt = _t.monotonic() - t0
+        dt = _cpu_now() - t0
         check(f"S16 {label} 1 秒內做完", dt < 1.0, f"{dt:.2f}s")
 
     # 代碼審 r1 G1/E3/R1/C3/R2:另外三個形狀(反引號與標記交錯、標記後緊接字、8000 個 ## 做法 節)也要線性
     for label, ln in (("反引號與標記交錯", "`c` [scope:1] " * 20000), ("標記後緊接字", "a [scope:1]b" * 20000)):
         for what, fn in (("剝除", lambda: m._scope_marks_strip(ln)), ("讀回指", lambda: m._scope_marks_read(ln)), ("找疑似變體", lambda: m._scope_mark_variants(ln))):
-            t0 = _t.monotonic()
+            t0 = _cpu_now()
             fn()
-            dt = _t.monotonic() - t0
+            dt = _cpu_now() - t0
             check(f"S16 {label}:{what} 1 秒內做完", dt < 1.0, f"{dt:.2f}s")
     secs = []
     for i in range(8000):
         secs += ["## 做法", "", f"{i + 1}. 第 {i + 1} 項", ""]
     big = _scp_plan(None, [_scp_cl(1, 1)], after=secs)
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     cov = m._scope_cover(big)
-    dt = _t.monotonic() - t0
+    dt = _cpu_now() - t0
     check("S16 8000 個 ## 做法 節:整份範圍覆蓋 1 秒內做完、選第一節", dt < 1.0 and cov["section"] == "## 做法" and len(cov["items"]) == 1, f"{dt:.2f}s")
     kids = _scp_plan(["1. 甲事"] + ["   - 子項 [[Systems/X]]"] * 50000, [_scp_cl(1, 1)])
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     its = m._scope_items(kids)["items"]
-    dt = _t.monotonic() - t0
+    dt = _cpu_now() - t0
     check("S16 一項底下 5 萬個子項:讀範圍項 1 秒內做完、子項都收進那一項", dt < 1.0 and len(its) == 1 and its[0]["text"].count("[[Systems/X]]") == 50000, f"{dt:.2f}s")
 
     # 代碼審 r3 E2、R1:定義行有 [scope:1] 加大量不收尾的 [audit: ,讀回指也要線性
     ln = "- [S1] 當 x,應 y [scope:1] " + "[audit: " * 20000
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     got = m._scope_marks_read(ln)
-    dt = _t.monotonic() - t0
+    dt = _cpu_now() - t0
     check("S16 [scope:1] 加 2 萬個不收尾 [audit: :讀回指 1 秒內做完、照讀到 [1]", dt < 1.0 and got == ([1], []), f"{dt:.2f}s {got!r}")
 
 

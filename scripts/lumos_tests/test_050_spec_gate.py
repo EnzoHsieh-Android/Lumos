@@ -721,11 +721,10 @@ def t_infra_kill_variants():
 
 def t_infra_xargs_many_spaces_linear():
     """[前端知識與風險詞 S60] 「xargs」後面接兩萬個空白:infra 觸發比對一秒內跑完(代碼審 r2 資1:原寫法 3.7 秒,二次方)。"""
-    import time as _t
     ln = "xargs" + " " * 20000 + "x"
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     _infra_hits([ln])
-    dt = _t.monotonic() - t0
+    dt = _cpu_now() - t0
     check(f"① {dt:.2f}s < 1s", dt < 1.0, f"{dt:.2f}")
 
 
@@ -782,11 +781,10 @@ def t_test_infra_e2e_non_code_no_claims():
 
 def t_infra_xargs_option_chain_linear():
     """[前端知識與風險詞 S65] 一行「xargs -a 」重複四千次:infra 觸發比對一秒內跑完(代碼審 r3 資1 major:選項加參數的重複沒上限,三十多 KB 要二十幾秒)。"""
-    import time as _t
     ln = "xargs -a " * 4000 + "z"
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     _infra_hits([ln])
-    dt = _t.monotonic() - t0
+    dt = _cpu_now() - t0
     check(f"① {dt:.2f}s < 1s", dt < 1.0, f"{dt:.2f}")
 
 

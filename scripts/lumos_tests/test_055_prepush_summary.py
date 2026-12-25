@@ -448,7 +448,7 @@ def t_prepush_interrupt_stops_every_gate():
                   f"rc={rc} {lines[-3:]} {out[-300:]}")
         tmp = root.with_name(root.name + "-tmp")
         outf = tmp / "bg.out"
-        linger = 30.0   # 假全套送出訊號後睡這麼久:沒被收掉就是孤兒,遠長於下面等它消失的時限
+        linger = 60.0   # 假全套送出訊號後睡這麼久:沒被收掉就是孤兒,遠長於下面等它消失的時限
         _pids_seen = []
 
         def _alive(pid):
@@ -495,10 +495,11 @@ def t_prepush_interrupt_stops_every_gate():
         def _tmp_left():
             return sorted(x.name for x in tmp.glob("lumos-prepush*"))
         try:
-            # took 的上限是相對量:掛鉤要是等那一片跑完才結束,至少要 linger 秒;取一半當界線,負載下前面幾道閘慢幾秒也不會假紅
+            # took 的上限是相對量:掛鉤要是等那一片跑完才結束,至少要 linger 秒;取 1/3 當界線,負載下前面幾道閘慢幾秒也不會假紅
             rc, took, bg, pid, gone, kid_gone = _suite_run("1", False)
             check("⑤等全套測試時收到 TERM → 掛鉤立刻以 143 結束(不等背景那支跑完、不印測試結果)",
-                  rc == 143 and pid is not None and took < linger / 2 and "條斷言過" not in bg and "測試有紅" not in bg,
+                  # wall-ok 逾時 正常3 壞了60:掛鉤等背景那片跑完的話至少 linger 秒
+                  rc == 143 and pid is not None and took < linger / 3 and "條斷言過" not in bg and "測試有紅" not in bg,
                   f"rc={rc} took={took:.1f}s pid={pid} {bg[-300:]}")
             check("⑥被砍(TERM)之後,全套測試那一片也被收掉(掛鉤結束後 10 秒內那個 pid 就不在了)、TMPDIR 底下沒留 lumos-prepush 開頭的東西",
                   pid is not None and gone and not _tmp_left(), f"pid={pid} gone={gone} {_tmp_left()}")
@@ -510,19 +511,22 @@ def t_prepush_interrupt_stops_every_gate():
                   rc == 143 and pid is not None and kid_gone, f"rc={rc} pid={pid} kid_gone={kid_gone} {bg[-300:]}")
             rc, took, bg, pid, gone, kid_gone = _suite_run("INT", True)
             check("⑦等全套測試時按 Ctrl-C(整個行程群組收到 SIGINT)→ 掛鉤以 130 結束,全套那一片也被收掉、TMPDIR 底下沒留東西",
-                  rc == 130 and pid is not None and took < linger / 2 and gone and not _tmp_left(),
+                  # wall-ok 逾時 正常3 壞了60:掛鉤等背景那片跑完的話至少 linger 秒
+                  rc == 130 and pid is not None and took < linger / 3 and gone and not _tmp_left(),
                   f"rc={rc} took={took:.1f}s pid={pid} gone={gone} {_tmp_left()} {bg[-300:]}")
             check("⑩按 Ctrl-C 之後,那一片自己起的孫行程也跟著收掉", kid_gone, f"pid={pid} kid_gone={kid_gone}")
             rc, took, bg, pid, gone, kid_gone = _suite_run("HUP", False)
             check("⑨等全套測試時只對掛鉤送 SIGHUP(ssh、編輯器掛斷)→ 掛鉤以 129 結束,全套那一片也被收掉、TMPDIR 底下沒留東西",
-                  rc == 129 and pid is not None and took < linger / 2 and gone and not _tmp_left(),
+                  # wall-ok 逾時 正常3 壞了60:掛鉤等背景那片跑完的話至少 linger 秒
+                  rc == 129 and pid is not None and took < linger / 3 and gone and not _tmp_left(),
                   f"rc={rc} took={took:.1f}s pid={pid} gone={gone} {_tmp_left()} {bg[-300:]}")
             check("⑩掛斷之後,那一片自己起的孫行程也跟著收掉", kid_gone, f"pid={pid} kid_gone={kid_gone}")
             # 只對跑測試的子殼送 HUP(代碼審 r3 邊界席 2、合約席 3):主殼沒收到訊號,只能靠子殼自己的 HUP 陷阱收片;
             # 子殼結束碼非零,掛鉤當成測試沒過擋下(不能放行;擋下時照設計把測試 log 複製一份到 TMPDIR 給人看,所以不驗 TMPDIR 乾淨)
             rc, took, bg, pid, gone, kid_gone = _suite_run("SUBHUP", False)
             check("⑪跑測試的子殼自己收到 SIGHUP → 那一片與它的孫行程都收掉、掛鉤回 1 擋下(子殼 exit 129 → 當成測試沒過)",
-                  rc == 1 and pid is not None and took < linger / 2 and gone and kid_gone,
+                  # wall-ok 逾時 正常3 壞了60:掛鉤等背景那片跑完的話至少 linger 秒
+                  rc == 1 and pid is not None and took < linger / 3 and gone and kid_gone,
                   f"rc={rc} took={took:.1f}s pid={pid} gone={gone} kid_gone={kid_gone} {bg[-300:]}")
         finally:
             import os as _os, signal as _signal
