@@ -48103,6 +48103,8 @@ ANCHOR_FILES = [
     "scripts/hooks/claude/deploy-verify-hook.py",
     # 2026-12-23 推送排隊(Projects/推送排隊與挑測試修復_計劃):推送掛鉤與測試執行器會自動跑它(要 anchor approve 把基準補上)
     "scripts/push_queue.py",
+    # 2026-12-25 線上檢查總結(Projects/檢查全綠總結_計劃):主線保護只認它判的結果(要 anchor approve 把基準補上)
+    "scripts/ci_all_green.py",
 ]
 _ANCHOR_BASELINE_REL = "governance/anchor-baseline.json"
 
@@ -86515,34 +86517,39 @@ def _ci_workflow_texts(ymls):
     return out
 
 
+def _ci_split_jobs(lines):
+    """GitHub Actions 設定(已去註解的行,見 _ci_workflow_texts)→ {工作項目名: 內容行}。
+    工作項目=jobs: 底下第一層縮排的每一個鍵(名字可加引號、行尾可帶註解;代碼審 r3 兩席:原本只認不帶引號、
+    冒號後什麼都沒有的鍵,合法寫法就會漏)。空行不結束 jobs 區塊,頂格的鍵才會。scripts/ci_all_green.py 也用這一份。"""
+    jobs, cur, jind, in_jobs = {}, None, None, False
+    for ln in lines:
+        if not ln.strip():
+            continue
+        ind = len(ln) - len(ln.lstrip(" "))
+        if ind == 0:
+            in_jobs = bool(re.match(r"^jobs\s*:\s*$", ln))
+            jind, cur = None, None
+            continue
+        if not in_jobs:
+            continue
+        if jind is None:
+            jind = ind
+        if ind == jind:
+            m = re.match(r"^\s+([\"']?)(.+?)\1\s*:", ln)
+            cur = m.group(2) if m else ln.strip()
+            jobs.setdefault(cur, [])
+            continue
+        if cur is not None:
+            jobs[cur].append(ln)
+    return jobs
+
+
 def _ci_jobs_calling_without_full_history(ymls, needle):
     """GitHub Actions 設定裡,呼叫 needle 的工作項目中,沒設 fetch-depth: 0 的那些 → [(檔名, 工作項目名)]。
-    照工作項目切,不看整份:別的工作項目設了完整歷史,不代表呼叫這道檢查的那個有(筆記內容審代碼審 r2 外家席)。
-    工作項目=jobs: 底下第一層縮排的每一個鍵(名字可加引號、行尾可帶註解;代碼審 r3 兩席:原本只認不帶引號、
-    冒號後什麼都沒有的鍵,合法寫法就會漏)。"""
+    照工作項目切,不看整份:別的工作項目設了完整歷史,不代表呼叫這道檢查的那個有(筆記內容審代碼審 r2 外家席)。"""
     out = []
     for p, lines in _ci_workflow_texts(ymls):
-        jobs, cur, jind, in_jobs = {}, None, None, False
-        for ln in lines:
-            if not ln.strip():
-                continue
-            ind = len(ln) - len(ln.lstrip(" "))
-            if ind == 0:
-                in_jobs = bool(re.match(r"^jobs\s*:\s*$", ln))
-                jind, cur = None, None
-                continue
-            if not in_jobs:
-                continue
-            if jind is None:
-                jind = ind
-            if ind == jind:
-                m = re.match(r"^\s+([\"']?)(.+?)\1\s*:", ln)
-                cur = m.group(2) if m else ln.strip()
-                jobs.setdefault(cur, [])
-                continue
-            if cur is not None:
-                jobs[cur].append(ln)
-        for name, body in jobs.items():
+        for name, body in _ci_split_jobs(lines).items():
             if needle in "\n".join(body) and not _ci_has_full_history(body):
                 out.append((p.name, name))
     return out
@@ -92094,11 +92101,13 @@ def _ci_failed_step(repo_root, run_id):
 
 
 def _ci_fail_log(repo_root, run_id):
-    """log 尾段:先取尾 40 行、再截 4000 字(兩上限依序)。"""
+    """log 尾段:先取尾 40 行、再截 4000 字(兩上限依序)。總結工作 all-green 別人紅它就跟著紅、又排在最後,
+    它的輸出會把真正失敗那段擠掉,所以先略過;只有它紅時照樣給(Systems/檢查全綠總結)。"""
     rc, so, _err = _ci_gh(repo_root, ["run", "view", str(run_id), "--log-failed"])
     if rc is None or not so:
         return ""
-    return "\n".join(so.splitlines()[-40:])[:4000]
+    lines = so.splitlines()
+    return "\n".join(([ln for ln in lines if ln.split("\t", 1)[0] not in ("all-green", "all-green-tag")] or lines)[-40:])[:4000]
 
 
 def _ci_log_path(env):
