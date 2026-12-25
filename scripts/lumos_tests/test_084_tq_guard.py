@@ -567,7 +567,7 @@ def t_tq_guard_cs2_r1_name_lists():
 
 def t_tq_guard_cs2_r1_compared_toolarge():
     """[代碼審 r1 S18] 作弊比對只列太大、或因為檔名不像測試而直接略過的 .cs,誠實層不能把它算成比過(會讓派審的人以為查過了)。
-    守的錯:_tg_cs_compared 只排除讀不到的那一版、另一版有 [Fact] 就算比過。"""
+    守的錯:_tg_text_compared 只排除讀不到的那一版、另一版有 [Fact] 就算比過。"""
     import time as _t
     m = _tqg_module()
     p = "src/Foo.cs"
@@ -576,13 +576,13 @@ def t_tq_guard_cs2_r1_compared_toolarge():
     saved = m._TG_MAX_LINES
     m._TG_MAX_LINES = 20
     try:
-        got = m._tg_cs_compared(str(root), f"{b}..{h}", _t.monotonic() + 30, {})
+        got = m._tg_text_compared(str(root), f"{b}..{h}", _t.monotonic() + 30, {})
         cands = _tqg_cands(root, b, h)
     finally:
         m._TG_MAX_LINES = saved
     check("★前置★ 新版超過行數上限、檔名不像測試 → 比對沒有候選", not any(c["file"] == p for c in cands), cands)
     check("r1 那支不算比過(誠實層照列沒比過)", got is not None and p not in got, got)
-    got2 = m._tg_cs_compared(str(root), f"{b}..{h}", _t.monotonic() + 30, {})
+    got2 = m._tg_text_compared(str(root), f"{b}..{h}", _t.monotonic() + 30, {})
     check("r1 上限照常時那支算比過(對照組)", got2 is not None and p in got2, got2)
 
 

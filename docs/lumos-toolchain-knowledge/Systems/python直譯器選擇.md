@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-09-29
-updated: 2026-09-29
+updated: 2026-12-26
 responsibility: 負責找一支 Python 3.14 以上的直譯器:候選清單與順序、驗版本、lumos python-path、lumos 開頭的版本檢查與改用 3.14 重跑、找不到時的說明、LUMOS_PYTHON 與 LUMOS_PYTHON_SEARCH_DIRS;不負責 git 掛鉤與安裝腳本各自的業務邏輯(它們只內嵌一段找任何版本 python 的清單把 lumos 叫起來)
 aliases: []
 about_code:
@@ -25,6 +25,7 @@ summary: |-
   PITFALL:[2026-09-29 代碼審 r1 資安席]Windows 找指令會先看目前目錄,git 掛鉤的目前目錄是 repo 根:用裸指令名探直譯器,陌生 repo 放一支 python3.14.exe 就會被執行;一律先解析成絕對路徑、落在目前目錄本身的不收、PATH 相對路徑項找到的不收(r2:擋整棵子樹的話,目前目錄是家目錄或磁碟根時正常安裝也消失;r3:位置只解析所在目錄那一層,整條解析會讓 repo 根指進子目錄的符號連結逃過比對) [test:t_python_resolver_order_and_floor]
   PITFALL:[2026-09-29 推上主線後 CI 紅]經符號連結啟動的 Python 回報的 sys.executable,在 macOS(Homebrew)會解到真實路徑、在 Linux 就是連結本身;測試或程式要比「是不是同一支直譯器」,兩邊都先 realpath 再比,只在本機跑綠不代表 CI 綠 [test:t_python_resolver_order_and_floor]
   PITFALL:模組載入時就編的正規式用了 3.11 才有的佔有式量詞,3.9 載入 scripts/lumos 當場丟 re.error,開頭的版本檢查跑不到、印不出改用 3.14 的說明 [出處:2026-10-20 測試名收自由字串推送前全套紅] [根因:剝註解與撞名掃描的兩支正規式在模組層 re.compile] [修法:那種正規式寫成 pattern 字串、經 _lazy_re 第一次用到才編] [test:t_lumos_module_level_regex_loads_on_old_python]
+  PITFALL:主程式開頭(版本檢查之前)多 import 一個標準庫模組,本機關鍵字子集照綠,推上去全套才紅 [出處:2026-12-26 Swift 測試比對推送後線上檢查紅] [根因:那支測試的已確認清單沒登記新模組,而推送前的關鍵字子集有時間上限、把它略過了] [觸發:在 scripts/lumos 檔頭加 import] [修法:先用真的 3.9 載入那個模組、確認要用的函式也有,再登記進清單;推之前跑 -k t_lumos_parses_under_old_grammar] [不適用:3.9 沒有的模組不能登記,那是測試抓到真 bug,要改成用到時才 import] [test:t_lumos_parses_under_old_grammar]
   TEST:t_python_resolver_order_and_floor、t_lumos_module_level_regex_loads_on_old_python、t_lumos_old_python_reexec_or_explain、t_hooks_block_without_python314、t_installers_require_python314、t_hook_cmd_uses_running_python、t_ci_runs_python314_and_old_syntax_check、t_lumos_parses_under_old_grammar、t_test_run_cmd_uses_running_python、t_update_prints_python314_notice_and_slim_strips_floor、t_doctor_flags_stale_hook_python、t_python_launcher_blocks_agree
 related:
   - "[[Projects/最低Python版本改3.14_計劃]]"
