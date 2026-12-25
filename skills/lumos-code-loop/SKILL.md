@@ -22,7 +22,7 @@ description: '分支推送前的代碼審查迴圈。先用 lumos pitfalls --dif
 ## 遇到這些情況,加讀一章
 | 情況 | 讀 |
 |---|---|
-| 改到 `.kt`、`.cs` 正式碼(Kotlin 專案,或明寫 `csharp-xunit` 的 C# 專案) | [`choice-points.md`](choice-points.md),在 `code-loop pass` 之前做完 |
+| 改到 `.kt`、`.cs`、`.swift` 正式碼(Kotlin 專案,或明寫 `csharp-xunit`、`swift-xctest` 的 C#、Swift 專案) | [`choice-points.md`](choice-points.md),在 `code-loop pass` 之前做完 |
 | 表態裡有 `kt-situation` | [`android-blind-judge.md`](android-blind-judge.md) |
 | 合進主線再推、把主線合進功能分支再推;或本機算不出起點(沒有遠端、只在本機的 main,會從空樹把整段歷史都算進去)、跟推送前算的範圍不一樣 | [`merge-back.md`](merge-back.md) |
 | 處置閘過了,但最後一輪有重大問題而且修了東西(`code-loop pass` 會擋、`loop next` 會回派工) | [`record.md`](record.md)〈末輪修補複看〉 |
