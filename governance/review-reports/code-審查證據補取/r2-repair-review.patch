@@ -1,0 +1,1481 @@
+diff --git a/docs/lumos-toolchain-knowledge/Projects/審查證據不隨工作區取出_計劃.md b/docs/lumos-toolchain-knowledge/Projects/審查證據不隨工作區取出_計劃.md
+index 76fc54d6f48a1dce033fc93c788d51931db3a330..c6acf441d671c30dc430bc5aa120bb83f3bf387a 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/審查證據不隨工作區取出_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/審查證據不隨工作區取出_計劃.md
+@@ -69,41 +69,43 @@ REVISIT:2027-03-25 看補取在實際工作區裡被叫了幾次、失敗幾次,
+ - `python-path` 與 `hook-api` 永遠不擋:掛鉤第一步就叫它們,擋下會被說成「找不到 Python 3.14」。擋由後面的檢查做,訊息才對。
+ - 一支測試從推送前掛鉤的原文抽出所有叫到的子指令,逐一核對不是用 1、就是上面那兩支,而且斷言抽到的有 `doctor` 與 `python-path`(這兩支的叫法跟別支不同,最容易漏抽);掛鉤多叫一支而名單沒有就紅。
+ 
+ ## 範圍
+ 
+ 1. 新增獨立模組 `scripts/evidence_sparse.py`(新增),不匯入主程式。它負責:這個工作樹有沒有沒取出的證據、補取、某個路徑是不是「版本庫裡有、只是沒取出」。git 包裝、開鎖檔、讀審查帳都由主程式把既有的那一支傳進來,不另寫一份。
+    - 工作樹的 git 資料夾裡沒有稀疏取出的規則檔(現在全部都是)就直接回「沒有」,不開 git。規則檔在、但設定已經關掉的(開過又關)一樣當成沒開:檔都在磁碟上,也不能再加範圍。這兩種工作樹後面每一點都不做,包括範圍 4 的寫入前確認。
+    - 叫 git 時拿掉掛鉤留在環境裡、指到別的工作樹的變數;要拿掉哪些用主程式既有的那支函式問,不另列名單。
+    - 補取前用檔案鎖排隊,最多等 60 秒;鎖檔放那個工作樹自己的 git 資料夾,因為要排隊的就是同一個工作樹的補取。拿到鎖後重問一次還缺哪些,別的程序補好了就不再補。平台沒有檔案鎖(Windows)就不排隊,撞到 git 自己的鎖照補取失敗處理。
+    - 補取那次 git 不設時間上限:到時間強制終止會留下 git 的殘鎖,之後連提交都卡住。人按中斷時 git 自己會收掉鎖。別的原因留下的殘鎖,擋下訊息照印 git 的原話,手冊寫怎麼確認沒有 git 在跑再刪。
++   - 補之前在同一個 git 資料夾留一份「正在補哪幾份」的記錄,補完才刪。補取失敗時當場、記錄還在時由下一支指令復原:內容是版本庫那份開頭一段的檔,放回「沒取出」的記號後刪掉;別的檔不動。git 看到磁碟上有檔就清掉那個記號,不復原的話半截檔會被當成已經取出。
++   - 名字帶控制字元的證據擋下、不寫進取出規則:規則一行一條,帶換行的名字會變成另一條規則。
+    - 補完再問一次,還缺就是失敗。git 本身失敗(物件抓不到、磁碟滿、別的 git 程序占著)也是失敗。都不重試。
+    - 目錄模式收不了檔名樣式與單一散檔。遇到這兩種需求就擋下,印官方的轉換指令 `git sparse-checkout reapply --no-cone`(已經取出的檔不動);不改成補整個迴圈資料夾,那樣健檢跑一次就把 98% 的證據取回來。
+ 2. 主程式入口統一把關。解析完參數、執行任何子指令之前,照登記表算出這支指令需要哪些證據,有沒取出的就先補取,補不到就擋下。
+    - 看哪幾個工作樹:`--repo` 指的、`--vault` 所在的、目前目錄所在的、參數裡證據路徑所在的,全部都看;只有開了稀疏取出的才往下做。審查帳也是這幾處各自的都讀。寧可多補,不可看錯工作樹而安靜不補。
+    - 登記表放主程式、緊鄰既有的指令說明表,鍵一律是完整的指令路徑(說明表查不到會退回單名,這裡刻意不退,不然同名的末層指令共用一筆、沒登記也擋不到)。登記以解析器最末層的子指令為單位(例:`code-loop check` 與 `code-loop pass` 分開登記)。種類:指名的迴圈;出處字串裡的迴圈(發現規則登記用的 `<迴圈>/r<輪>/<席>#<編號>`);每個迴圈的某種檔;參數指到的檔內文提到的證據;只靠參數裡的證據路徑;不需要。沒登記的在稀疏工作樹裡擋下並叫人登記;完整工作樹不受影響。
+    - 掃每個迴圈的只有這幾支:健檢要 `*intake*.md` 與 `cap-retro.json`;回顧統計要 `cap-retro.json`;發現規則的統計與候選要 `*.md` 與 `r*-fix.json`。都只看迴圈資料夾第一層。
+    - 不管登記什麼,參數值本身是證據路徑(相對、絕對都算,散檔也算)就補那個迴圈或那份檔。
+-   - 內文只掃兩支指令的輸入:席位收貨檢查讀的席報告與派工單、回放用的凍結判定檔。計劃與筆記裡的引用不靠這條,見範圍 3 的引用核對。
++   - 內文只掃這幾種:席位收貨檢查讀的席報告與派工單、回放用的凍結判定檔、指名迴圈時那個迴圈的派工單(材料可能放在別的迴圈,記審查帳要數它的行數)。先補這些檔自己,再補它們提到的。內容從管線來的擋下、叫人存成檔。計劃與筆記裡的引用不靠這條,見範圍 3 的引用核對。
+    - 指名迴圈時,除了同名資料夾,也補審查帳上那個迴圈的列、以及它的凍結判定檔裡任何文字欄位提到的證據資料夾:有的迴圈證據放在別的迴圈資料夾。逐欄列名會漏掉以後新增的欄位,所以整列都看。
+    - 有補取就在標準錯誤印一行講補了幾份。標準輸出不多印,讀它的程式不受影響。
+-3. 只問「在不在」的改成認得沒取出:健檢列「筆記提到的路徑不存在」與數最近的迴圈資料夾、存量漂移列證據資料夾名、計劃出處欄核對檔案存在、有沒有卷證資料夾的判斷、回顧檔裡列的席報告在不在、接手視圖列檔。磁碟上有,或版本庫裡有只是沒取出,都算在,不為了這個去取出。
++3. 只問「在不在」的改成認得沒取出:健檢列「筆記提到的路徑不存在」與數最近的迴圈資料夾、存量漂移列證據資料夾名、計劃出處欄核對檔案存在、有沒有卷證資料夾的判斷、回顧檔裡列的席報告在不在、接手視圖列檔、回頭條件的路徑條件(字串條件讀版本庫那份)。磁碟上有,或版本庫裡有只是沒取出,都算在,不為了這個去取出。
+    - 引用核對(引用檢查指令、問閘的引用那一關、重建筆記的來源核對、反查哪些筆記提到某支檔,都走同一支函式):檔沒取出時,從 git 索引讀那一份來核對行號,答案跟完整工作樹一樣;讀不到就擋下。現有 121 個迴圈的計劃引用了別的迴圈的證據,逐指令去補會漏。
+    - 判斷引用的頂層資料夾在不在時,也要把沒取出的算進去,不然只有證據的 `governance/` 整個不在磁碟時,引用會被安靜濾掉。
+ 4. 寫證據的指令也在入口處理,包括全新的迴圈:凍結快照、證據包、回顧骨架、壓縮證據、記審查帳。
+    - 不論有沒有缺檔,都先確認那個迴圈資料夾在取出範圍裡,不在就加進去。問法是拿資料夾裡一個假想的檔去問 `git sparse-checkout check-rules`;直接拿資料夾名問,目錄模式會答錯。這支指令 git 2.41 才有,更舊的改看規則檔有沒有指名這個資料夾。只看「缺不缺」不夠:全新的迴圈、或只補過某種檔的迴圈都沒有缺,寫出來的檔卻加不進 git。
+    - 代理手寫的席報告也受惠:記審查帳是手寫之後、提交之前必經的一步,資料夾那時就在範圍裡了。
+    - 這一步在它們檢查「同名檔已經有不同內容」之前做,不然會把不同內容蓋到已經凍結的檔上。
+ 5. 守住以後的寫法:
+    - 一支測試在同一個小專案的完整版、稀疏版、補不到三種情況各跑每一支讀證據的指令。前兩種的標準輸出與離開碼要相同,標準錯誤扣掉補取那一行也相同;第三種要擋下。每一支都要有「真的跑到」的證明:完整版的輸出要含那支指令走到底才會印的字。
+    - 一支測試把參數解析器裡的子指令跟登記表逐一對照,少一個或多一個都紅。
+-   - 一支測試掃主程式原始碼:寫了證據資料夾字面、或讀帳上報告與快照路徑欄的函式,只准是名單上的,多一支就紅;名單每一支寫明它靠什麼不會漏(哪些指令叫它、怎麼登記,或只問在不在)。不用呼叫圖自動推哪支子指令要登記:好幾支子指令共用一個函式,推出來會把不讀證據的也算進去。
++   - 一支測試掃主程式原始碼:寫了證據資料夾字面、或讀帳上報告與快照路徑欄的函式,只准是名單上的,多一支就紅;名單每一支寫明它靠什麼不會漏(哪些指令叫它、怎麼登記,或只問在不在)。叫了回傳證據路徑那幾支函式的也算。另用呼叫關係往上找,會碰到證據的指令入口也只准是名單上的;它不自動推哪支子指令要登記(好幾支子指令共用一個入口,推出來會把不讀證據的也算進去),只逼人在加入口時去登記。
+ 6. 直接讀舊證據當樣本的測試(現在找到三支:兩支讀 C# 結果檔、一支讀 C# 資安範本),把真的用到的檔複製到 `scripts/test_fixtures/`(新增;不放 `scripts/lumos_tests/` 底下,那個資料夾的載入守衛只收測試分檔),原證據不動。另用一份沒有舊證據的工作樹跑一次相關子集,確認沒有第四支。
+ 7. 模組隨工具安裝到消費專案:進安裝與卸載共用的工具清單、防竄改簽章、提交前後兩支掛鉤的工具檔白名單、雲端的 3.9 語法檢查。載入走測試品質那組配套同一套「對過指紋才執行」的讀法,抽成共用;缺檔、版本不合、載入出錯同樣處理:主程式直接問 git 有沒有證據沒取出,沒有就照跑(完整工作樹、或開了稀疏取出但沒有證據的專案),有就擋下、叫人 `lumos update`,離開碼照〈離開碼〉那一節(從還沒有這個模組的舊版更新上來要跑兩次,訊息寫明)。更新、安裝、初始化、`python-path`、`hook-api` 不擋。
+ 8. 新開一篇 [[Systems/審查證據補取]](新增)當這個模組與入口這一段的家;手冊補「指令說證據補取失敗怎麼辦」。
+ 
+ ## 驗收條款
+ 
+ - [S1] 當工作樹沒開過稀疏取出,系統應不開任何 git 程序就判定沒有東西要補;開過又關掉的也判定沒有 [scope:1] [test:t_evsp_full_tree_no_git]
+ - [S2] 當指名的迴圈沒取出,系統應補取那個迴圈、內容與版本庫逐位元組相同、別的迴圈不動、git 狀態仍乾淨 [scope:1] [test:t_evsp_fetch_one_loop]
+ - [S3] 當四個程序同時補取不同迴圈,系統應四個都補到 [scope:1] [test:t_evsp_fetch_parallel]
+ - [S4] 當物件抓不到、git 的鎖被占著、排隊等不到,或目錄模式遇到檔名樣式,系統應回報失敗而且不當成已取出 [scope:1] [test:t_evsp_fetch_failure_reported]
+@@ -117,20 +119,21 @@ REVISIT:2027-03-25 看補取在實際工作區裡被叫了幾次、失敗幾次,
+ - [S12] 當在沒取出的舊迴圈裡寫新的凍結快照,或證據包、回顧骨架,系統應先補那個迴圈;同名不同內容照樣拒絕,寫完可以直接 git add [scope:4] [test:t_evsp_write_then_add]
+ - [S18] 當在全新的迴圈、或只補過某種檔的迴圈裡寫證據,系統應讓寫出的檔可以直接 git add [scope:4] [test:t_evsp_new_loop_addable]
+ - [S19] 當 `--repo`、`--vault` 或參數路徑指到別的稀疏工作樹,系統應補那一個工作樹;環境裡帶著別的工作樹的 GIT_DIR 也一樣 [scope:2] [test:t_evsp_right_worktree]
+ - [S20] 當資料夾名含樣式字元、空白或中文不同編碼,系統應補到剛好那一個 [scope:1] [test:t_evsp_names]
+ - [S21] 當計劃引用別的迴圈沒取出的證據與行號,系統應給出跟完整工作樹相同的核對結果,行號越界照樣抓到 [scope:3] [test:t_evsp_refs_checked_from_index]
+ - [S22] 當完整工作樹、或關掉稀疏取出的工作樹寫證據,系統應照原本行為寫成;git 沒有範圍查詢指令時,稀疏工作樹也寫得成 [scope:4] [test:t_evsp_write_other_trees]
+ - [S13] 當有人新增子指令沒登記、或把會讀證據的指令登記成不需要,系統應讓測試變紅 [scope:5] [test:t_evsp_registry_guard]
+ - [S14] 當工作樹沒有舊證據,系統應讓拿真實結果檔當樣本的測試仍然有跑、仍然綠 [scope:6] [test:t_evsp_samples_live_in_fixtures]
+ - [S15] 當模組檔不見了,系統應讓完整工作樹照跑、稀疏工作樹擋下並叫人更新 [scope:7] [test:t_evsp_module_missing]
+ - [S17] 當推送前掛鉤叫的檢查因為沒登記或模組缺了而擋下,系統應回掛鉤會擋的離開碼,推送不會照過 [scope:2] [test:t_evsp_push_gate_rc]
++- [S23] 當補取寫到一半失敗、或程序被終止而留下半截檔,系統應不把它當成已取出,下次重補到內容完整;使用者自己改過的檔不動 [scope:1] [test:t_evsp_half_written_undone]
+ - [S16] 當讀手冊,系統應找得到補取失敗時的處理步驟 [scope:8] [test:t_evsp_docs]
+ 
+ ## 預期值表
+ 
+ | 條款 | 輸入 | 預期 | 來源 |
+ |---|---|---|---|
+ | S1 | 完整工作樹,傳進去的 git 一被叫就報錯 | 沒取出的清單是空的、沒報錯 | 任務要求:現有工作區行為不變 |
+ | S1 | 開過稀疏取出再關掉 | 沒取出的清單是空的 | 前掃:關掉後規則檔還留著 |
+ | S2 | 兩個迴圈各 3 檔都沒取出,補第一個 | 第一個 3 檔在磁碟,第二個 0 檔,工作樹沒有任何改動 | 實測 2026-12-25:補一個迴圈 1.1 秒、內容逐檔相同 |
+ | S3 | 四個程序各補一個 | 四個都成功,四個資料夾都在 | 實測 2026-12-25:不排隊時四個裡三個撞鎖 |
+@@ -148,40 +151,44 @@ REVISIT:2027-03-25 看補取在實際工作區裡被叫了幾次、失敗幾次,
+ | S18 | 迴圈只補過 `*.md`,再寫一份 json | `git add` 離開碼 0 | 設計審兩席各自重現 |
+ | S19 | 人在完整工作樹,跑 `finding-rules stats --repo <稀疏工作樹>` | 跟對完整工作樹跑的標準輸出相同 | 設計審三席都點到 |
+ | S20 | 沒取出的資料夾 `x[1]` 與 `x1`,補 `x[1]` | `x[1]` 在磁碟、`x1` 不在 | 設計審實測:沒跳脫會補成 `x1` |
+ | S21 | 計劃引用另一個迴圈 2 行檔的第 2 行與第 9 行 | 第 2 行對得上、第 9 行超出長度,跟完整工作樹相同 | 設計審 r2 實測:現在引用會被整條濾掉 |
+ | S22 | 開過又關掉稀疏取出,全新迴圈凍結快照 | 離開碼 0 | 設計審 r2 實測:照上一版會擋下 |
+ | S22 | 假的 git 對 check-rules 回錯,目錄模式與非目錄模式各寫全新迴圈 | 補取成功 | 設計審 r2:git 2.41 以前沒有這支 |
+ | S20 | 目錄模式,補 `x[1]` | `x[1]` 在磁碟、`x1` 不在 | 設計審 r2 三席實測 |
+ | S13 | 登記表拿掉一個子指令 | 對照結果列出那個子指令名 | Jacob 裁示三(見〈協調者裁示〉) |
+ | S14 | 測試樣本資料夾 | 每份樣本的內容編號都跟版本庫裡原證據那份相同,兩支測試都有真的讀到 | 任務要求:不可悄悄略過 |
+ | S15 | 稀疏工作樹、模組改名,跑 `loop next` | 離開碼 2,訊息含 `lumos update` | 任務要求:明確擋下 |
++| S23 | 單檔寫入上限 64 KB,補一份幾百 KB 的證據;拿掉上限後再補一次 | 第一次擋下,第二次內容與版本庫相同 | 代碼審 r1 資源席實測:半截檔之後被當成已取出 |
++| S23 | 工作樹有「正在補」的記錄,一份是半截檔、一份是自己改過的檔 | 半截檔重補成完整的,改過的檔內容不變 | 任務要求:不刪別人的東西 |
+ | S16 | 手冊推送那份子檔 | 有「補取失敗」那一列與可照貼的指令 | 任務要求 |
+ | S17 | 稀疏工作樹、模組改名,跑 `secret-scan` | 離開碼 1 | 前掃:掛鉤把 2 當工具出錯而放行 |
+ 
+ ## 不做
+ 
+ - 不讓任何工作區自動變瘦、不加大小上限、不改雲端取檔:第二、三步另開計劃,這份進主線而且主線檢查綠才動工(Jacob 2026-12-25 裁)。
+ - 不壓縮、不搬動、不刪任何證據。
+ - 不攔人或代理直接用 `cat`、搜尋去翻證據;手冊寫怎麼補取。
+ - 補取之後不自動收回。第二步重算名單時一起處理。
+ 
+ ## 依據來源
+ 
+ | 機制 | 依據 | 出處 |
+ |---|---|---|
+ | 用索引記號分辨沒取出與誤刪 | git 的 skip-worktree 記號;`ls-files -t` 印 S | https://git-scm.com/docs/git-ls-files 、https://git-scm.com/docs/git-update-index |
+ | 用 `git sparse-checkout add` 補取 | 官方提供的「在現有範圍外再加」 | https://git-scm.com/docs/git-sparse-checkout |
+ | 補取要排隊 | 四個程序同時補取,三個撞 git 自己的鎖失敗 | 實測 2026-12-25:在稀疏複本裡同時起四個 git sparse-checkout add,只有一個離開碼 0 |
+ | 目錄模式擋下並印轉換指令 | 官方說明目錄模式的規則只限資料夾,reapply 可以換模式 | https://git-scm.com/docs/git-sparse-checkout |
+ | 寫之前先把資料夾加進取出範圍 | git 2.33 起不准加範圍外的檔,官方給的路是先加範圍 | https://lore.kernel.org/all/d4706e17cae03d68d5c9108b3570f7fd9d2500d7.1631453010.git.gitgitgadget@gmail.com/ |
+ | 補取不設時間上限 | 強制終止來不及收鎖,一般中斷會收;實測強制終止留下兩把殘鎖 | https://code.googlesource.com/git/+/179f122aea7074a21ea095337c96801695ba3729 |
++| 用「正在補」的記錄認半截檔 | 檔在磁碟上時,git 會在下一次操作開始時清掉不放到磁碟的記號,索引分不出半截檔與取出後被改過的檔 | https://git-scm.com/docs/sparse-checkout |
++| 新入口用呼叫關係守 | 架構測試工具用同一種做法檢查「哪些類別會碰到誰」 | https://www.archunit.org/userguide/html/000_Index.html |
+ | 對過指紋才載入模組 | 主程式與配套版本不一致時要講明,不能跑到一半才壞 | `scripts/test_quality.py` 的既有載入方式,在 `scripts/lumos` |
+ | 檔案鎖用 flock | 程序當掉時作業系統自動放掉,不留殘鎖;推送排隊同一種寫法 | `scripts/push_queue.py` |
+ | 推送前檢查擋下時用離開碼 1 | 掛鉤只有 1 才擋,2 記成略過 | `scripts/hooks/pre-push` |
+ | 完整版與稀疏版逐字比 | 58 組裡沒有一組相同,最嚴重的一組安靜放行 | 實測 2026-12-25:同一個提交開完整與稀疏兩個工作樹,各跑 58 組唯讀指令比輸出與離開碼 |
+ 
+ ## 實務隱患
+ 
+ - **守衛面(主風險)**:漏登記一支,該擋的會放行。防法:三種情況比對、登記表對照、原始碼掃描三道;沒登記的在稀疏工作樹直接擋。
+ - **帳太大**:指名迴圈要讀審查帳,約 0.2 秒,只在稀疏工作樹發生。
+ - **併發**:兩個會談同時補取會排隊;別的 git 程序占著時直接失敗並講明,不重試。
+@@ -196,10 +203,12 @@ REVISIT:2027-03-25 看補取在實際工作區裡被叫了幾次、失敗幾次,
+ - 已經自己開了稀疏取出的工作區,還原前先跑 `git sparse-checkout disable` 取回全部檔案。
+ 
+ ## 審計修正紀錄
+ 
+ - 動工前調研與反方審查(2026-12-25):反方 9 條,成立 8 條、部分接受 1 條;影響這份的是「寫入端要補」「比對要證明真的跑到」。
+ - 前掃(2026-12-25):改了離開碼(原本一律 2 會讓推送閘放行)、補寫入端的檢查順序、改成整列找證據路徑、補兩支掛鉤白名單與雲端語法檢查、補裁示原文。
+ - r1(2026-12-25,4 席):24 條、擋下級 14 條(含重複),全部折入。最大的一條是全新迴圈寫出的證據加不進 git。席報告與逐條處置在 `governance/review-reports/審查證據不隨工作區取出/`。
+   - 不加機制的最小解為什麼不夠:「確認資料夾在取出範圍」不能省,因為全新迴圈沒有任何缺檔可以觸發補取。
+ - r2(2026-12-25,4 席):14 條、擋下級 4 條,全部折入。最大的一條是問閘的引用核對會讀計劃引用的別的迴圈證據,改成從索引核對。
+   - 不加機制的最小解為什麼不夠:引用核對有四個入口共用一支函式,逐指令登記補取會漏掉反查筆記那個入口;在那一支函式讀索引只改一處。
++- 代碼審 r1(2026-12-25,7 席):合併重複後 18 條、major 11 條,全部折入。席報告與逐條處置在 `governance/review-reports/code-審查證據補取/`。
++  - 不加機制的最小解為什麼不夠:「正在補」的記錄不能省。補完再問一次缺不缺,認不出半截檔(git 已經把記號清掉);每支指令開頭把全部證據對一次內容編號,全部核對一次實測 10 秒(兩萬四千份)。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/codex-harness.md b/docs/lumos-toolchain-knowledge/Systems/codex-harness.md
+index a38724c47dc41d6e71077892476ccf34f6ca8afb..676a078610983542086f10c461a3af38d8a046b5 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/codex-harness.md
++++ b/docs/lumos-toolchain-knowledge/Systems/codex-harness.md
+@@ -187,20 +187,22 @@ PITFALL:同席的期限末注入證明：最後一次輪詢後、期限前快取
+ 
+ 
+ PITFALL:同一輪修復若只在快取讀取端拒絕外部連結，等待端卻仍沿該目錄建立暖機鎖，會在外部目標留下無法由背景工作清除的鎖，後續呼叫反覆逾時。整段審查 r2 正確性席已在無 `getuid` 故障注入重現首、次呼叫皆 rc5 且只啟動一次；來源 `governance/review-reports/code-過期鎖收斂修復/r2-single-reviewer.md`。防回歸 `t_lens_untrusted_cache_never_creates_external_lock` 驗拒絕外部路徑與零新背景程序，`t_lens_trusted_cache_still_spawns_warmer` 驗合法私有目錄仍能暖機；兩面要一起守。
+ 
+ ## 目標架構標記(2026-10-09,[[Projects/架構對齊可宣告目標架構_計劃]])
+ 
+ 派工掛鉤多認一行 LUMOS-ARCH-TARGET: on(代碼審與設計審兩條路都認),多傳 --arch-target;舊版 lumos 不認回 rc2 空輸出時,把 --role-cards 與 --arch-target 一起拿掉重叫,照附圖譜段。失敗分支照附的附加段從角色段擴成角色段加目標架構段(後來證據包段也照附、排最前,見下面證據包標記一節)。Codex 編排走 --arm/--claim,目前不附目標架構段(同角色卡)。
+ 
+ ## 證據包標記(2026-12-11,[[Projects/證據包產生與派工注入_計劃]])
+ 
++證據包在沒取出的審查證據裡、又補不到時(見 [[Systems/審查證據補取]]),lumos 整支擋下回 2、標準輸出空,長得跟「舊版不認旗標」一樣。掛鉤先看標準錯誤有沒有提到審查證據:有就改指一個不存在的檔重叫,派工詞會附「證據包沒附上」,圖譜段與角色卡照附。
++
+ 派工掛鉤多認一行 `LUMOS-EVIDENCE: <路徑>#<sha256>`(只在代碼審那條路;值取到行尾、去頭尾空白,路徑可含空白),轉成**一個**參數元素 `--evidence=<值>`,值不會被當成選項。值含 NUL 或孤立代理字元(子程序參數放不進)就不傳、派工照常。舊版 lumos 不認回 rc2 空輸出時,連同 --role-cards、--arch-target 一起拿掉那個元素重叫。失敗分支照附的附加段多了證據包段、排在角色段之前。掛鉤只取派工詞裡**第一條** `LUMOS-EVIDENCE:` 行,後面再有幾行都不看——跟 `LUMOS-IMPACT:`、`LUMOS-SPEC:` 同一個慣例;第一條是誰寫的掛鉤分不出來,所以 lumos 端讀成功之後仍要 sha256 跟標記行相同、檔頭的範圍跟這次派工範圍對得上才附(終點相同,起點相同或證據包的範圍落在派工範圍裡;判法在 [[Systems/證據包]]),對不上只附一行「證據包沒附上」。讀檔、核對與原因句全在 lumos 端([[Systems/證據包]]),掛鉤不另立句表。Codex 編排第一版不附(計劃的 REVISIT)。
+ 
+ ## 探針收完整回答與空指令序列題(2026-10-12,[[Projects/後端工程提問與證據擴充_計劃]])
+ 
+ 情境探針原本只為「有沒有先敲 lumos」這類題目設計:每題一定有要命中的指令序列、回答只留前 1500 字。情境出題對照實驗(預先登記在 governance/eval/qo-ablation-2026-10/)要的是「只收回答、不考指令序列」,而且要完整回答才能盲評,Codex 外家審查實測指出兩個擋路的洞,這次一起補:
+ 
+ - 指令序列清單是空的題目,判分時原本會拋例外、整批第一場就中止;現在空清單視同通過,「禁止先做的事」改對全部呼叫檢查。
+ - 新增保存上限旗標(預設仍是 1500 字,舊題行為不變),每場另記回答原始長度,讀結果的人分得出有沒有被截。
+ - 綁的測試:`test_judge_empty_expect_does_not_crash_and_checks_forbid_over_all_calls`、`test_answer_field_default_cap_and_raised_cap_keep_full_length`、`test_answer_max_flag_parses_and_rejects_nonpositive`;三處修正各自突變過,測試都會紅。
+ - 派工前的題目把關照舊擋「缺指令序列」的題(以前畸形題白燒過一場額度);只收回答的題要在題目明寫 `collect_only: true`(只認布林 true)才放行。綁的測試:`test_validate_scenario_collect_only_allows_empty_expect`,放寬成任何真值時會紅。這道把關是正式開跑前的冒煙測試抓到的,判分函式那處修正擋不到它。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/slim-gen-生成器.md b/docs/lumos-toolchain-knowledge/Systems/slim-gen-生成器.md
+index 7452ae6e32fb7712a01af9e914c6645f87e918d1..c11097ad0a43236c5e40420c2ca67cffada86df3 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/slim-gen-生成器.md
++++ b/docs/lumos-toolchain-knowledge/Systems/slim-gen-生成器.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: done
+ created: 2026-07-31
+-updated: 2026-12-16
++updated: 2026-12-25
+ self_audit: sonnet/2026-08-21
+ tags:
+   - type/system
+   - status/done
+   - scope/platform
+ summary: |-
+   FLOW:讀 `scripts/lumos` 原始碼 → AST parse → 算 root 集合(保留指令 dispatch 分支呼叫的函式 + module-level 語句/class body 呼叫的函式,★root 不可只算 dispatch,否則模組層賦值如 `_SKILLS = _skills_list()` 的 helper 會被誤砍★)→ 從 root 做可達性閉包(BFS)→ 補集=移除函式清單 → 收集刪除的行號範圍(整函式/dangling subparser 註冊/dispatch if 分支)+ 少量重排插入(混合保留移除的迴圈註冊,唯一允許重排的小塊)→ 對原始文字做行級刪除套用(不重建保留部分的任何字元)→ 自我 `ast.parse` 驗證產物語法完整
+   KEY:★正解是行級手術,不是 ast.unparse★——語法樹無註解,`ast.unparse` 實測把 686 行事故脈絡註解全剝光、格式全重排,直接違背〈公開精簡版計劃〉「接手者改得動」的核心價值主張;唯一允許重排的例外是混合保留/移除的迴圈註冊小塊(2-3 行)
+   KEY:移除謂詞=「保留指令 dispatch 的 AST 可達性閉包之補集」,不是 `cmd_` 前綴字面比對(lint-watch 實作叫 `_lint_watch_mode`、保留的 doctor 叫 `run_doctor`,前綴法會誤判)
+   KEY:removed_cmds 真值來源=掃全部 subparser 註冊(Assign/Expr/迴圈三種形態)得到的指令全集減 DEFAULT_KEEP(26 支 <!--lumos:count=26 re=\b[a-z][a-z-]*\b(?=[^\"]*\"\"\"\.split\(\)) in=scripts/slim-gen.py-->;★原記 24,2026-08-11 已改(2026-08-21 程式碼實證)★),不硬編移除清單
+@@ -17,20 +17,21 @@ summary: |-
+   KEY:★迴圈註冊刪除須 top_var receiver 限定★(2026-07-31 審查揪出、已修復,不是「超出範圍」)——`_is_registration_loop` 原本只看 for 迴圈 body 有沒有 `X.add_parser(迴圈變數,...)`,完全沒查 receiver `X` 是不是頂層 subparsers 變數(`top_var`)。後果:一個被保留的指令,若用迴圈註冊「自己的」巢狀子指令(如 `osub = p2.add_subparsers(...)` 後 `for n,h in (...): osub.add_parser(n,help=h)`,receiver 是 `osub` 不是 `top_var`),整段迴圈會被誤判成頂層指令迴圈、拿巢狀子指令名去跟頂層 keep 名單比對(當然比不中)、整段砍空——即使外層指令本身在保留清單裡。審查用合成 fixture(`otherkeep` 巢狀註冊 `removeme`/`x2`)實地示範重現;現行 `scripts/lumos` 沒被咬到純屬巧合(全檔唯二匹配的巢狀迴圈——`links`/`backlinks`兩者皆保留不觸發混合刪除、`code-loop` 底下的 `pass`/`skip`/`check` 因 `code-loop` 本身就是移除指令整塊本來就要砍——潛伏缺陷不是已發生的錯誤)。修法:`_is_registration_loop(n, top_var=...)` 加 receiver 檢查,`collect_edits()` 與 `main()` 印診斷用的 `allc` 掃描兩處呼叫點都傳入 `top_var`(★兩邊是同一段未防護邏輯,不是各自獨立的問題★);連帶修正 `collect_edits()` 的 main.body 區塊追蹤——nested for 迴圈(receiver≠top_var)不再被無條件剝離去單獨處理,而是併入所在區塊(隨區塊留/隨區塊砍),否則「巢狀迴圈屬於已移除群組指令(如 code-loop)」的情況會反向退化成漏刪、產出 NameError。
+   KEY:★交付包組包清單漏了 get.sh/uninstall.sh★(2026-07-31 修復,離職交接演練中發現)——`main()` 尾段「組交付包」只複製 `install.sh`/`README.md`/`skills`,`slim/get.sh`(curl|bash 入口)與 `slim/uninstall.sh`(卸載腳本)沒被複製進 `dist/`;實測 `dist/` 只剩 `install.sh`/`README.md`/`scripts/lumos`,接手者拿到的包裡沒有一行安裝入口、也沒有卸載腳本,等於那些功能不存在。修法:組包清單加 `get.sh`/`uninstall.sh`,三支 `.sh`(install/get/uninstall)都補 `chmod 0o755`(原本只對 install.sh 補執行位元)。
+   KEY:★2026-07-31 Task 9 同型缺口預防性修復★——Task 9 把 CLAUDE.md 注入內容從腳本內嵌 heredoc 改成外部靜態範本 `slim/claude-block.md`(見 [[Systems/slim-install-安裝器]]),吸取上一條「漏了 get.sh/uninstall.sh」的教訓,新增檔案當下就同步把 `claude-block.md` 加進組包清單(`for item in (..., "claude-block.md", "skills")`),不是事後才補——`t_slim_gen_dist_ships_entrypoints` 的 expected 清單同步加了這一項
+   DEP:scripts/lumos(唯一輸入源)｜scripts/test_lumos.py t_slim_gen/t_slim_gen_loop_registration/t_slim_gen_nested_loop_registration/t_slim_gen_keeps_comments/t_slim_gen_dist_ships_entrypoints
+   TEST:25 checks 全綠(`python3 scripts/test_lumos.py -k slim_gen`)——真檔生成(--help==保留24支/py_compile 0 SyntaxWarning/dangling handler=0)+合成fixture(驗迴圈註冊真的被砍,現行白名單下無真實對象故必須合成)+巢狀迴圈合成fixture(`t_slim_gen_nested_loop_registration`,驗保留指令自己的巢狀註冊迴圈不被誤砍、頂層迴圈砍法不退化)+註解密度守衛(★產物註解密度不得低於原檔90%★,抓 ast.unparse 迴歸;哨兵 test_lumos.py 260→94 事故註解,2026-07-31 收尾時把原 brief 的 W4/百分比門檻哨兵換掉,見下方 DECISION)+交付包完整性守衛(`t_slim_gen_dist_ships_entrypoints`,斷言 dist/ 內 get.sh/uninstall.sh/install.sh/README.md/scripts/lumos/skills/lumos-project-notes/SKILL.md 皆存在、三支 .sh 皆有可執行位元)
+   KEY:★2026-08-01 補追加 Task 13——組包清單再擴充,與 [[Systems/slim-install-安裝器]]/[[Systems/slim-uninstall-一行卸載]] 同批,吸取 Task 6/Task 9 兩次「新增檔案沒同步進組包清單」教訓的第三次預防性修復★:`slim/install.sh`/`slim/uninstall.sh` 的邏輯搬進新的 `slim/install.py`/`slim/uninstall.py`(★真正的邏輯所在★,`.sh` 只是薄殼),另新增 `slim/install.ps1`/`slim/uninstall.ps1`/`slim/get.ps1`(Windows 入口)——`main()` 尾段組包清單的 `for item in (...)` 迴圈當下就同步加入這 5 個新檔,不是事後才補;`.py`/`.ps1` 不進「補 chmod 0o755」的迴圈(★.py 一律經薄殼 `python <path>` 呼叫、.ps1 執行權限由 Windows PowerShell 執行原則管,Unix mode bit 對它們無意義★,只有 `.sh` 三支需要可執行位元)。`t_slim_gen_dist_ships_entrypoints` 的 expected 清單同步擴充到 12 項並更新 docstring [test:t_slim_gen_dist_ships_entrypoints]。詳見 [[Verification/2026-08-01_slim-python移植]],報告 `.superpowers/sdd/公開精簡版_實作計畫/task-13-report.md`
+   WHY:[2026-09-29 [[Projects/最低Python版本改3.14_計劃]]]完整版最低 Python 改成 3.14,主程式開頭多了「版本不夠就改用 3.14 重跑」;精簡版不拉下限,生成器(`scripts/slim-gen.py`)只剝掉用 python-floor gate begin/end 框起來的那三行呼叫,找 3.14 的函式留著(python-path 與 doctor 用得到,整段剝掉產物會在那些地方出錯)。只有開頭沒有結尾就拒絕出貨 [test:t_update_prints_python314_notice_and_slim_strips_floor]
+   PITFALL:保留指令裡的區域變數若跟別處的內部函式同名,產生器會把那支內部函式往下的整條呼叫路徑收進產物(2026-11-02 健康檢查的迴圈變數 _say 撞到代碼審的內部函式,產物多約 7800 行) [出處:2026-11-02 測試防竄改推送前全套測試] [根因:閉包用 ast.walk 收全部層級的函式、只按名字對,區域變數或內部函式同名都當成同一支] [test:t_slim_gen] [修法:改變數名;被收進來的路徑剛好帶進呼叫了卻沒定義的名字,才會被懸空檢查抓到]
+   WHY:閉包照舊把內層函式與區域變數的名字也算進去,不改成只認頂層函式 [出處:[[Projects/小缺口第二批_計劃]] 不做] [因:2026-12-24 實際換掉比過,少帶 314 支、檔案只小 3%;頂層與內層沒有同名,不會做錯事]
+   PITFALL:改 run_doctor 的參數會讓精簡版 doctor 反事實測試找不到竄改點而紅,功能分支推送前本機只跑關鍵字子集碰不到它,要到 PR 的 CI 全套才現形 [出處:2026-12-15 C# 輸出批 PR CI 紅] [根因:測試把 run_doctor 整行簽名寫死當竄改點] [test:t_slim_gate_doctor_nameerror_counterfactual] [修法:改簽名時同步改測試裡的竄改點字串;本機先跑 -k t_slim_gate]
++  WHY:完整版才有的段落用開始與結束標記框起來、生成時整段剝掉,清單在生成器的 _FULL_ONLY [出處:[[Projects/審查證據不隨工作區取出_計劃]]] [因:主程式入口的證據把關要靠另一支模組,精簡版沒帶它,留著會讓稀疏的工作樹每支指令都被擋] [不選:把補取模組帶進精簡版(精簡版沒有讀證據的指令)] [test:t_evsp_slim_product_no_gate]
+ verified_by:
+   - "[[Verification/2026-07-31_slim-gen生成器落地]]"
+   - "[[Verification/2026-07-31_公開精簡版交付]]"
+   - "[[Verification/2026-07-31_slim-claude-md第三次裁定取代與備份還原]]"
+   - "[[Verification/2026-08-01_slim-python移植]]"
+   - "[[Verification/2026-08-21_L4交叉審計30節點清帳]]"
+ decisions:
+   - content: t_slim_gen_keeps_comments 的斷言二次修正:原哨兵 W4 位於 _link_or_copy(scripts/lumos:7238),只被 _install_skills 呼叫、後者只從 cmd_install/cmd_uninstall 可達——兩支都在移除清單,W4 被砍是正當汰換,是 brief 挑錯哨兵,不是生成器漏砍。改用 test_lumos.py 260→94 那條事故註解(出現兩處:module-level TEST_PROFILES dict 字面值 + 保留指令閉包內的 discover_test_methods(),兩處都保證留在產物中)。門檻同時從「保住 N% 註解」(N=60→50,前手依實測 55% 下修過一次)改成「產物註解密度不得低於原檔的 90%」。
+     id: d1
+     context: 任意保留率門檻無意義(砍多砍少都會動它),真正該鎖的是密度沒有下降——那才是行級手術相對 ast.unparse 的實質保證
+diff --git a/docs/lumos-toolchain-knowledge/Systems/審查證據補取.md b/docs/lumos-toolchain-knowledge/Systems/審查證據補取.md
+index 91c4ebdb78f0b86bb0253f1e6b45f28dc9a7ff2b..6a2bce2ac564f9584de2ad44b84da8e84e2f9da5 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/審查證據補取.md
++++ b/docs/lumos-toolchain-knowledge/Systems/審查證據補取.md
+@@ -13,22 +13,28 @@ tags:
+   - status/doing
+   - scope/platform
+ summary: |-
+   WHY:補取放在主程式入口、照登記表做,不在每個讀取點各自補 [出處:[[Projects/審查證據不隨工作區取出_計劃]]] [因:讀證據的地方有三十幾處,各自處理一定會漏,漏的那處會安靜給出不同的答案] [不選:改用 Orca 內建的目錄模式(健檢跑一次就把約 98% 取回來)、改寫歷史、把證據搬出版本庫] [代價:每新增一支子指令都要登記] [test:t_evsp_registry_guard]
+   WHY:補不到就整支擋下、標準輸出不印任何字 [出處:[[Projects/審查證據不隨工作區取出_計劃]]] [因:掃全部迴圈的統計少一個迴圈,印出來的數字看起來仍然正常] [不選:補多少算多少、只印警告] [test:t_evsp_scan_all_or_nothing]
+   WHY:推送前掛鉤叫的指令擋下回 1,其他回 2 [出處:[[Projects/審查證據不隨工作區取出_計劃]]] [因:掛鉤有好幾道閘把 2 當工具出錯而放行] [test:t_evsp_push_gate_rc]
+   WHY:只問「在不在」的地方問 git 索引,不補取 [出處:[[Projects/審查證據不隨工作區取出_計劃]]] [因:健檢與漂移檢查只要知道路徑存不存在,為此取檔會把整包證據拉回來] [test:t_evsp_presence_uses_index]
+   WHY:補取那次 git 不設時間上限 [出處:[[Projects/審查證據不隨工作區取出_計劃]]] [因:強制終止會留下 git 的殘鎖,之後連提交都卡住] [test:t_evsp_fetch_failure_reported]
+   PITFALL:複製出來的工作樹做稀疏取出,檔案原封不動留在磁碟上 [出處:2026-12-25 寫比對測試時] [根因:檔案時間變了,git 當成有人改過就不敢拿掉] [觸發:用複製資料夾的方式造工作樹,接著量「變小了沒」或比對兩版輸出] [不適用:git worktree add 或 git clone 開出來的] [test:t_evsp_same_result_full_and_sparse]
+   PITFALL:人在別的目錄、參數寫相對 --repo 的路徑時,補取認不出要寫進哪個迴圈 [出處:2026-12-25 送審前自查] [根因:相對路徑只從目前目錄算,而有的指令是從 --repo 算] [觸發:帶 --repo 又給相對路徑] [不適用:參數是絕對路徑] [test:t_evsp_right_worktree]
++  PITFALL:補取寫到一半失敗,半截檔之後被當成已經取出,指令拿殘缺的證據去算 [出處:[[Projects/審查證據不隨工作區取出_計劃]] 代碼審第一輪] [根因:git 看到磁碟上有檔就清掉「沒取出」的記號] [觸發:補取途中磁碟滿、程序被終止] [不適用:證據是自己改過的;那種檔不刪,測試因此變紅時是真的有人改了內容] [修法:補之前在 git 資料夾留一份「正在補哪幾份」,沒清掉就先復原再補;復原要放回記號,只刪檔會變成被人刪掉的] [test:t_evsp_half_written_undone]
++  PITFALL:內文提到的證據要分兩次補:先補那份檔自己,再讀它提到誰 [出處:[[Projects/審查證據不隨工作區取出_計劃]] 代碼審第一輪] [根因:席報告或派工單自己沒取出時,讀內文那一步讀到空的] [觸發:登記表新增一種「看內文」的檔] [不適用:只看參數或迴圈編號的指令] [test:t_evsp_dispatch_materials_followed]
++  PITFALL:新指令透過既有的讀取函式讀證據,卻登記成不需要,守衛照綠 [出處:[[Projects/審查證據不隨工作區取出_計劃]] 代碼審第一輪] [根因:守衛只看函式自己有沒有寫到證據路徑,看不到它叫了誰] [觸發:重用讀回顧、席報告、迴圈資料夾的函式寫新指令] [不適用:只印路徑字串] [test:t_evsp_registry_guard]
+   SEE:[[Projects/審查證據不隨工作區取出_計劃]] [[Systems/lumos-refcheck]] [[Systems/推送排隊]]
+ ---
+ # 審查證據補取
+ 
+ 工作樹可以不把 `governance/review-reports/` 放到磁碟(git 的稀疏取出),其餘照舊。`scripts/evidence_sparse.py` 負責看缺了什麼、補回來;主程式 `scripts/lumos` 在執行任何子指令之前先叫它。
+ 
+ - 哪支指令要哪些證據:主程式的 EVIDENCE_NEEDS;完全不碰證據內容的在 EVIDENCE_FREE。兩張表都沒有的指令,在有證據沒取出的工作樹會被擋下。
+ - 新增子指令:登記到其中一張;要讀證據的,另外在 test_evidence_sparse 的比對清單加一列參數與「走到底才會印的字」。
+-- 主程式新寫一支碰證據路徑的函式:在同一支測試檔的函式名單寫明它靠什麼不會漏。
++- 比對兩版輸出時,主程式每個程序只印一次的提醒會讓先跑的那版多一行,看起來像兩版不同;這種行在比對夾具裡遮掉,不要去改被比的指令。
++- 主程式新寫一支碰證據路徑的函式:在同一支測試檔的函式名單寫明它靠什麼不會漏;會一路叫到它的指令入口另有一份名單,多一支也會紅。
+ - 測試要拿舊證據當樣本:複製到 test_fixtures 資料夾再讀,不要直接讀證據資料夾;不放進測試分檔的資料夾,那裡的載入守衛只收分檔。
+-- 完整的工作樹不會多開任何 git;開過稀疏取出的,git 問不到設定時算「不知道」而擋下,不當成沒開過。
++- 補到一半斷掉:下一支要用證據的指令會先把那次留下的半截檔復原再補,只刪內容是版本庫那份開頭一段的檔。復原本身做不完(git 索引改不了、版本庫讀不到)就擋下,記錄留著,下次再試。
++- 內容從管線來的席報告、派工單、判定檔,在有證據沒取出的工作樹會被擋下,要先存成檔:管線只能讀一次,先讀掉指令就拿到空的。
++- 完整的工作樹不會多開任何 git,連掛鉤裡也是;開過稀疏取出的,git 問不到設定時算「不知道」而擋下,不當成沒開過。
+ - 要整個退回:每個工作樹跑一次 `git sparse-checkout disable`,就跟沒有這個功能一樣。
+diff --git a/scripts/evidence_sparse.py b/scripts/evidence_sparse.py
+index 6dbae197044d3eec4aed73ae6e5b8f4404ea07b1..739926bbeacdf252327e002677adb78d6113f405 100644
+--- a/scripts/evidence_sparse.py
++++ b/scripts/evidence_sparse.py
+@@ -1,64 +1,69 @@
+ #!/usr/bin/env python3
+ # SPDX-FileCopyrightText: 2026 Enzo Hsieh
+ # SPDX-License-Identifier: MIT
+ # MIT licensed. Full text: scripts/lumos header, or LICENSE at
+ # https://github.com/EnzoHsieh-Android/Lumos
+ """審查證據補取:工作樹可以不把 governance/review-reports/ 放到磁碟(git 稀疏取出),要讀寫證據的指令在主程式入口先叫這裡補回來。
+ 
+ 為什麼在入口、不在每個讀取點:讀證據的地方有三十幾處,各自寫「缺了怎麼辦」一定會漏,漏的那處就安靜給錯答案
+ (Projects/審查證據不隨工作區取出_計劃)。這支不匯入主程式:跑 git 與開鎖檔都用主程式傳進來的那一份。
+ 哪支指令要哪些證據,登記在主程式的 EVIDENCE_NEEDS。"""
++import contextlib
+ import fnmatch
+ import json
+ import os
+ import time
+ import unicodedata
+ from pathlib import Path
+ 
+ ROOT = "governance/review-reports"
+ LOCK_NAME = "lumos-evidence.lock"
+ LOCK_WAIT = 60          # 等別的程序補完的上限(秒)
++PENDING_NAME = "lumos-evidence.pending"      # 正在補哪幾份;補完才刪。留著=上一次補到一半就斷了
+ 
+ 
+ class Unavailable(Exception):
+     """證據沒取出而且補不到。訊息直接給人看。"""
+ 
+ 
+ def _key(name):
+-    return unicodedata.normalize("NFC", name).casefold()
++    """比對鍵:不分大小寫、不分 Unicode 寫法。算法同主程式的 _canon_caseless(這支不匯入主程式)。"""
++    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold())
+ 
+ 
+ def find_root(path):
+     """path(可以不存在)往上第一個有 .git 的資料夾;沒有回 None。"""
+     p = Path(os.path.abspath(path))
+     return next((d for d in (p, *p.parents) if os.path.lexists(d / ".git")), None)
+ 
+ 
+ def _git_dir(root):
+     p = Path(root) / ".git"
+     if p.is_dir():
+         return p
+     try:
+-        line = p.read_text(encoding="utf-8", errors="surrogateescape").strip()
++        line = os.fsdecode(p.read_bytes())
+     except OSError:
+         return None
+-    return Path(root) / line[len("gitdir:"):].strip() if line.startswith("gitdir:") else None
++    # 自己讀、不問 git:沒瘦身的工作樹一次 git 都不開。去尾只去換行(git 讀這個檔也是);目錄名可以以空白結尾,同主程式 _git_line
++    return Path(root) / line[len("gitdir: "):].rstrip("\r\n") if line.startswith("gitdir: ") else None
+ 
+ 
+ class Tree:
+     """一個工作樹裡「版本庫有、磁碟上沒放」的證據。git(root, *args, timeout=, data=) 是主程式的 git 包裝
+     (輸出是位元組、掛鉤留下的環境變數已經拿掉),open_lock(path) 回檔案描述子或 None。"""
+ 
+     def __init__(self, root, git, open_lock):
+         self.root, self._git, self._open_lock = Path(root), git, open_lock
+         self._hidden = self._present = self._sparse = None
++        self._locked = False
+         self._git_dir = _git_dir(root)
+         self._rules = self._git_dir / "info" / "sparse-checkout" if self._git_dir else None
+ 
+     @property
+     def sparse(self):
+         """這棵工作樹開著稀疏取出嗎。規則檔在、設定卻關著的是開過又關掉:檔都在磁碟上,也不能再加範圍。"""
+         if self._sparse is None:
+             self._sparse = self._rules is not None and self._rules.is_file() and self._config("core.sparseCheckout")
+         return self._sparse
+ 
+@@ -68,20 +73,24 @@ class Tree:
+     def _config(self, name):
+         r = self._run("config", "--type=bool", name)
+         if r is None or r.returncode not in (0, 1):            # 1=沒有這個設定;其他是問不到,不能當成沒開
+             raise Unavailable(f"問不到 {self.root} 的 git 設定 {name},不知道有沒有證據沒取出。")
+         return r.stdout.strip() == b"true"
+ 
+     def hidden(self, fresh=False):
+         """沒取出的證據路徑(照索引裡的寫法)。沒開過稀疏取出就不開 git;被人刪掉的檔不算(索引沒有那個記號)。"""
+         if not self.sparse:
+             return frozenset()
++        if not self._locked and os.path.lexists(self._git_dir / PENDING_NAME):
++            with self._lock():
++                self._undo_half()
++            fresh = True
+         if self._hidden is None or fresh:
+             r = self._run("ls-files", "-t", "-z", "--", ROOT + "/", timeout=60)
+             if r is None or r.returncode != 0:
+                 raise Unavailable(f"問不到 {self.root} 有哪些證據沒取出(git ls-files 失敗)。")
+             names = (os.fsdecode(x[2:]) for x in r.stdout.split(b"\0") if x[:2] == b"S ")
+             self._hidden = frozenset(n for n in names if not os.path.lexists(self.root / n))
+             self._present = None
+         return self._hidden
+ 
+     def has(self, rel, file_only=False):
+@@ -124,94 +133,155 @@ class Tree:
+                     try:
+                         todo.append(json.loads(v))
+                         continue
+                     except (ValueError, RecursionError):
+                         pass
+                 for rest in _key(v).split(ROOT + "/")[1:]:
+                     loops |= _starts(rest, dirs)
+                     files |= _starts(rest, loose)
+         return loops, files
+ 
+-    def _missing(self, loops, files, globs):
++    @contextlib.contextmanager
++    def _lock(self):
++        with _Lock(self._git_dir / LOCK_NAME, self._open_lock):
++            self._locked = True
++            try:
++                yield
++            finally:
++                self._locked = False
++
++    def _undo_half(self):
++        """上一次(或剛才那次)補取沒做完:寫到一半的檔刪掉,讓它回到「沒取出」,不然會被當成已經取出、拿殘缺的內容去算。"""
++        note = self._git_dir / PENDING_NAME
++        try:
++            names = json.loads(note.read_text(encoding="utf-8"))
++        except FileNotFoundError:
++            return
++        except (OSError, ValueError):
++            names = None             # 記錄本身寫到一半:不知道是哪幾份,全部看一遍
++        half = self._half_written(names)
++        if half:
++            # git 寫到一半失敗會把那幾份的「沒取出」記號拿掉:只刪檔就變成「被人刪掉的」,以後不會再補。
++            # 先放回記號再刪;兩步之間斷了,記錄還在,下次重來
++            self._must(self._run("update-index", "--skip-worktree", "-z", "--stdin", data=b"\0".join(map(os.fsencode, half)) + b"\0"),
++                       f"有 {len(half)} 份只寫了一半,git 索引改不了,沒辦法重補")
++            for n in half:
++                (self.root / n).unlink()
++        note.unlink()
++
++    def _must(self, r, what):
++        """git 跑成功就回標準輸出,不然擋下。"""
++        if r is None or r.returncode != 0:
++            raise Unavailable(f"上一次補取證據沒做完:{self.root} {what}。")
++        return r.stdout
++
++    def _half_written(self, names):
++        """names(None=全部證據)裡內容是版本庫那一份的開頭一段的:磁碟滿、程序被終止留下的樣子,刪了什麼都不會少。別的不算。"""
++        rows = self._must(self._run("ls-files", "-s", "-z", "--", ROOT + "/", timeout=60), "問不到有哪些證據(git ls-files 失敗),分不出哪些檔只寫了一半")
++        ids = {os.fsdecode(n): meta.split()[1].decode() for meta, _, n in (x.partition(b"\t") for x in rows.split(b"\0") if x)}
++        here = [n for n in (ids if names is None else names) if n in ids and "\n" not in n and (self.root / n).is_file() and not (self.root / n).is_symlink()]
++        got = self._must(self._run("hash-object", "--stdin-paths", data=os.fsencode("".join(n + "\n" for n in here)), timeout=None),
++                         "核對不了哪些檔只寫了一半").decode().split()
++        changed = [n for n, h in zip(here, got) if h != ids[n]]
++        return [n for n in changed if self._must(self._run("cat-file", "blob", ids[n], timeout=None), f"從版本庫讀不到 {n},分不出它是不是只寫了一半")
++                .startswith((self.root / n).read_bytes())]
++
++    def _missing(self, loops, files, globs, fresh=True):
+         out = set()
+-        for p in self.hidden(fresh=True):
++        for p in self.hidden(fresh=fresh):
+             parts = p.split("/")
+             by_glob = len(parts) == 4 and any(fnmatch.fnmatchcase(parts[3], g) for g in globs)
+             if p in files or by_glob or (len(parts) > 3 and parts[2] in loops):
+                 out.add(p)
+         return out
+ 
+     def _outside(self, loops):
+         """loops 裡資料夾不在取出範圍的:全新的迴圈、只補過某種檔的迴圈都沒有缺檔,寫出來的檔卻加不進 git。"""
+         if not loops:
+             return set()
+         probe = {f"{ROOT}/{n}/r0-probe.bin": n for n in loops}
+         r = self._run("sparse-checkout", "check-rules", "-z", data=b"\0".join(map(os.fsencode, probe)) + b"\0")
+         if r is not None and r.returncode == 0:
+             inside = {os.fsdecode(x) for x in r.stdout.split(b"\0")}
+             return {n for p, n in probe.items() if p not in inside}
+-        # git 2.41 以前沒有 check-rules:看規則檔有沒有指名這個資料夾(沒指名就加,加了就會有)
++        # 舊版 git 沒有 check-rules:看規則檔有沒有指名這個資料夾(沒指名就加,加了就會有)。目錄模式指名上層就涵蓋下層,
++        # 再加也不會多寫一行;「!/上層/*/」那種是只取上層直屬的檔,不算涵蓋
+         have = {ln.rstrip("/") for ln in self._rules.read_text(encoding="utf-8", errors="surrogateescape").splitlines()}
++        if self._config("core.sparseCheckoutCone") and any(f"/{d}" in have and f"!/{d}/*" not in have for d in ("governance", ROOT)):
++            return set()
+         return {n for n in loops if f"/{ROOT}/{_escape(n)}" not in have}
+ 
+     def fetch(self, loops=(), files=(), globs=(), writes=()):
+         """補取,回補了幾份;補不齊丟 Unavailable。不重試。writes=要寫檔進去的迴圈(可以還不存在)。"""
+         if not self.sparse:
+             return 0
+-        loops, files, writes = set(loops), set(files), set(writes)
+-        if not (self._missing(loops, files, globs) or self._outside(writes)):
++        loops, files = set(loops), set(files)
++        # 手上的名字可能是分解形(macOS 檔案系統給的):git add 會換成合成形再對規則,兩種都要在範圍裡
++        writes = {x for n in writes for x in (n, unicodedata.normalize("NFC", n))}
++        if not (loops or files or globs or writes):
+             return 0
+-        with _Lock(self._git_dir / LOCK_NAME, self._open_lock):
++        odd = next((n for n in (*loops, *writes, *files) if any(unicodedata.category(c) == "Cc" for c in n)), None)
++        if odd is not None:      # 規則一行一條:名字帶換行會變成另一條規則,把別的檔從工作樹拿掉
++            raise Unavailable(f"證據的名字帶控制字元,寫不進取出規則:{odd!a}")
++        if not (self._missing(loops, files, globs, fresh=False) or self._outside(writes)):
++            return 0
++        with self._lock():
++            self._undo_half()
+             want, new = self._missing(loops, files, globs), self._outside(writes)     # 等鎖的時候別的程序可能補好了
+             if not (want or new):
+                 return 0
+-            err = self._add(loops | new, files, globs, want)
++            (self._git_dir / PENDING_NAME).write_text(json.dumps(sorted(want)), encoding="utf-8")
++            ok, err = self._add(loops | new, files, globs, want)
++            if ok:
++                (self._git_dir / PENDING_NAME).unlink()
++            else:
++                self._undo_half()
+             left, still = self._missing(loops, files, globs), self._outside(writes)
+-        if left or still:
++        if left or still or not ok:
+             raise Unavailable(_why(self.root, left, still, err))
+         return len(want)
+ 
+     def _add(self, loops, files, globs, want):
+         extra = []
+         if self._config("core.sparseCheckoutCone"):
+             if any(p in files or p.split("/")[2] not in loops for p in want):
+                 raise Unavailable(f"{self.root} 的稀疏取出是目錄模式,只能指名資料夾,補不了單一檔或某一種檔。\n"
+                                   f"  改成另一種模式(已經取出的檔不動)再跑一次:git -C {self.root} sparse-checkout reapply --no-cone")
+             rules = [f"{ROOT}/{n}" for n in sorted(loops)]      # 目錄模式自己會跳脫;名字像樣式的要明講不是打錯
+             extra = ["--skip-checks"] if any(_escape(n) != n for n in loops) else []
+         else:
+             rules = ([f"/{ROOT}/{_escape(n)}" for n in sorted(loops)] + ["/" + _escape(p) for p in sorted(files)]
+                      + [f"/{ROOT}/*/{g}" for g in globs])
+         # 不設時間上限:到時間強制終止會留下 git 的殘鎖,之後連提交都卡住
+         r = self._run("sparse-checkout", "add", *extra, "--stdin", data=os.fsencode("\n".join(rules) + "\n"), timeout=None)
+-        return "git 跑不起來" if r is None else r.stderr.decode("utf-8", errors="replace").strip()
++        return (False, "git 跑不起來") if r is None else (r.returncode == 0, r.stderr.decode("utf-8", errors="replace").strip())
+ 
+ 
+ def _starts(rest, names):
+     """rest 開頭是 names(比對鍵 → 原名集合)裡哪幾個:後面要接 / 或不像檔名的字。先試到下一個 / 為止的那一段,通常一次就中。"""
+     head = rest.partition("/")[0]
+     if head in names:
+         return names[head]
+     return {n for k, v in names.items() if rest.startswith(k) and not _name_char(rest[len(k):len(k) + 1]) for n in v}
+ 
+ 
+ def _name_char(c):
+-    return c.isalnum() or c in ("-", "_") if c else False
++    return bool(c) and (c.isalnum() or c in ("-", "_") or unicodedata.combining(c) > 0)
+ 
+ 
+ def _escape(name):
+     """放進稀疏規則:樣式字元照字面。"""
+     return "".join("\\" + c if c in "\\*?[" else c for c in name)
+ 
+ 
+ def _why(root, left, still, err):
+-    names = sorted({p.split("/")[2] for p in left} | still)
++    names = sorted({p.split("/")[2] for p in left} | still) or ["這次要的"]
+     show = "、".join(names[:3]) + (f" 等 {len(names)} 個" if len(names) > 3 else "")
+     return (f"{show} 的審查證據沒取出,補不到(還缺 {len(left)} 份)。" + (f"\n  git 說:{err[-400:]}" if err else "")
+             + f"\n  先排除上面的原因再跑一次;要全部取回:git -C {root} sparse-checkout disable")
+ 
+ 
+ class _Lock:
+     """補取排隊:git 撞到自己的索引鎖會直接失敗,所以外面先排好。程序沒了核心會放鎖;沒有檔案鎖的平台(Windows)不排。"""
+ 
+     def __init__(self, path, open_lock):
+         self.path, self.open_lock, self.fd = path, open_lock, None
+diff --git a/scripts/hooks/claude/dispatch-lens-hook.py b/scripts/hooks/claude/dispatch-lens-hook.py
+index 48fd5c4214be1c08d4f18420ccac2b113bfaad81..a3397f4faf01c42f12504b105d46478e9bdf8e63 100755
+--- a/scripts/hooks/claude/dispatch-lens-hook.py
++++ b/scripts/hooks/claude/dispatch-lens-hook.py
+@@ -31,20 +31,21 @@ from pathlib import Path
+ MARKER_RE = re.compile(r"^LUMOS-IMPACT:\s*(\S+)\s*$")
+ SPEC_RE = re.compile(r"^LUMOS-SPEC:\s*(\S+)\s*$")   # 設計審用:給計劃筆記路徑(2026-09-05 第二輪審視 d2)
+ # 代碼審角色鏡頭(Projects/代碼審前後端角色鏡頭_計劃):派工詞同時有這行才叫 lumos 附角色卡——
+ # 只有正確性席的範本放這行,架構對齊席、資安席不放(不然每席都拿同一份題,差異化被稀釋)。
+ ROLE_RE = re.compile(r"^LUMOS-ROLE-CARDS:\s*on\s*$")
+ # 目標架構(Projects/架構對齊可宣告目標架構_計劃):只有架構對齊席的範本放這行;代碼審與設計審都認。
+ ARCH_RE = re.compile(r"^LUMOS-ARCH-TARGET:\s*on\s*$")
+ # 證據包(Projects/證據包產生與派工注入_計劃):值取到行尾、去頭尾空白(路徑可含空白),原樣交給 lumos 判形狀
+ EVIDENCE_RE = re.compile(r"^LUMOS-EVIDENCE:(.*)$")
+ EVIDENCE_FLAG = "--evidence="
++EVIDENCE_NOT_FETCHED = "governance/review-reports/not-fetched.json#" + "0" * 64   # 一定不存在:讓 lumos 印「證據包沒附上」
+ # ★2026-09-07 改寫(全 repo 審視 #14)★:舊文字教人「派工前先手跑一次暖快取」——
+ # 那件事現在機器自己做了(超時不再殺子行程,它會繼續算完寫進快取)。
+ # ★刻意不寫「下一席大概率就有」★:那是機率宣稱,而這個專案的規矩是機率宣稱要附
+ # 回頭看的條件、要有量測。目前沒有量過「超時後下一席命中率」,所以只講機制事實
+ # (那支還在背景算),不講機率。
+ # REVISIT:2026-12-07 量一次「超時之後、同範圍下一席的快取命中率」;
+ #   命中率低就表示放手不殺沒買到東西,那時該改回殺掉或另找解法
+ # 讀這句的是審查席(子代理),不是編排者:快取怎麼運作、怎麼自己重算留在註解與治理帳,
+ # 不寫進派工詞——寫了審查席會當成要照做的指令去補算。
+ # ★帶值的說明行拆成兩半★(代碼審 code-派工鏡頭可指定目標repo r6 通才2):帶派工詞作者寫的計劃值或範圍值那一句(*_NOTE)放注入框裡,
+@@ -603,20 +604,29 @@ def main() -> int:
+     ev_at = None
+     if ev is not None and _evidence_arg_ok(ev):
+         ev_at = len(argv)
+         argv.append(EVIDENCE_FLAG + ev)   # 一個參數元素:值不會被當成選項
+     elif ev is not None:
+         _debug("LUMOS-EVIDENCE 的值含 NUL 或不能編碼的字元,不傳;派工照常")
+     try:
+         r = subprocess.run(argv, capture_output=True, text=True, timeout=_run_tmo)
+     except (subprocess.TimeoutExpired, OSError):
+         r = None
++    if r is not None and r.returncode == 2 and ev_at is not None and not (r.stdout or "").strip() and "審查證據" in (r.stderr or ""):
++        # 證據包沒取出、又補不到:lumos 整支擋下。改指一個不存在的檔重叫,它就照「讀不到證據包」附一行「證據包沒附上」,
++        # 圖譜段與角色卡照附;不能走下面「舊版不認旗標」那條,那條會不聲不響把整段拿掉
++        _debug(f"證據包補不到:{(r.stderr or '').strip()[:300]}")
++        argv[ev_at] = EVIDENCE_FLAG + EVIDENCE_NOT_FETCHED
++        try:
++            r = subprocess.run(argv, capture_output=True, text=True, timeout=_run_tmo)
++        except (subprocess.TimeoutExpired, OSError):
++            r = None
+     _opt_flags = ("--role-cards", "--arch-target")
+     if r is not None and r.returncode == 2 and not (r.stdout or "").strip() and (any(f in argv for f in _opt_flags) or ev_at is not None):
+         # 新掛鉤配舊 lumos:舊版不認 --role-cards / --arch-target / --evidence= 會回 rc2 空輸出,不重叫的話連圖譜段都丟(代碼審 r1 外家 F2)。
+         # 掛鉤是複製進使用者目錄的,兩邊版本錯開是常態;拿掉選配旗標與證據包那一個元素重叫一次,舊版照附圖譜段。
+         argv = [a for i, a in enumerate(argv) if a not in _opt_flags and i != ev_at]
+         _debug("lumos 不認選配旗標(rc2、沒輸出),多半是舊版;拿掉 --role-cards/--arch-target/--evidence= 重叫一次")
+         try:
+             r = subprocess.run(argv, capture_output=True, text=True, timeout=_run_tmo)
+         except (subprocess.TimeoutExpired, OSError):
+             r = None
+diff --git a/scripts/lumos b/scripts/lumos
+index 784047ed4c77c5fec6696fc60396541029055dd4..a6434f7225c3c3af9f4ffea7e97670776f85513f 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -51187,21 +51187,21 @@ def _validate_repo_ref(repo_root, token, line, at_sha=None):
+             return "line_out_of_range", ""   # r1 邊界席 f1:10-5 / 5-0 這種範圍以前會 IndexError 或負索引繞回
+         lo, hi = span
+         return "ok", (file_lines[lo - 1] if lo == hi else file_lines[lo - 1] + "\n…\n" + file_lines[hi - 1])
+     target = repo_root / token
+     absent = not target.exists()
+     if absent and not _evidence_absent(repo_root, token):
+         return "missing", ""
+     if target.is_dir() or not line or (absent and not _evidence_absent(repo_root, token, file_only=True)):
+         return "ok", ""
+     try:
+-        file_lines = source_lines(_evidence_index_text(repo_root, token) if absent
++        file_lines = source_lines(_evidence_index_bytes(repo_root, token).decode("utf-8-sig", errors="replace") if absent
+                                   else target.read_text(encoding="utf-8-sig", errors="replace"))
+     except OSError:
+         file_lines = None
+     span = _repo_ref_line_span(line, None if file_lines is None else len(file_lines))
+     if span is None:
+         return "line_out_of_range", ""
+     lo, hi = span
+     if lo == hi:
+         return "ok", file_lines[lo - 1]
+     return "ok", file_lines[lo - 1] + "\n…\n" + file_lines[hi - 1]
+@@ -81602,22 +81602,23 @@ def _drift_py_def_re(name, test):
+ 
+ def _drift_disk_list(root):
+     """工作目錄裡的路徑 → (一般檔集合, 所有路徑) 或 None:index 加上沒追蹤(沒被忽略)的,扣掉磁碟上已經不在的
+     (代碼審 r1 外家席:scan 預設看工作目錄,原本卻讀 index,沒追蹤的新檔判成不存在、刪了沒 stage 的判成還在)。"""
+     lst = _nodehome_list(root, "index")
+     raw = _nodehome_git(root, "ls-files", "--others", "--exclude-standard", "-z") if lst is not None else None
+     if raw is None:
+         return None
+     base = Path(root)
+     allp = sorted(set(lst[1]) | {nfc(os.fsdecode(p)) for p in raw.split(b"\0") if p})
+-    allp = [p for p in allp if os.path.lexists(base / p)]
+-    files = {p for p in allp if (base / p).is_file() and not (base / p).is_symlink()}
++    hidden = {p for p in allp if not os.path.lexists(base / p) and _evidence_absent(root, p, file_only=True)}     # 沒取出的審查證據:在,只是不在磁碟
++    allp = [p for p in allp if p in hidden or os.path.lexists(base / p)]
++    files = hidden | {p for p in allp if (base / p).is_file() and not (base / p).is_symlink()}
+     return files, allp
+ 
+ 
+ _DRIFT_LS_CACHE = {}
+ _DRIFT_LS_CACHE_MAX = 8     # 列樹快取最多記幾個提交(滿了整個清掉);寫下時就成立的上限由它算
+ _DRIFT_OID_CACHE = {}   # 跟 _DRIFT_LS_CACHE 同鍵同壽命:列檔那一次順便記的內容編號
+ 
+ 
+ def _drift_list(root, where):
+     """_nodehome_list 加記憶:同一個提交的樹一次 check 裡只列一次(代碼審 r1 併發席:終點列 2 次、起點列 3 次)。
+@@ -81764,33 +81765,41 @@ class _DriftProbeTree:
+         工作目錄模式也每支檔前看預算(代碼審 r2 併發席:原本只有讀 git 那條看,scan 預設走的這條不看)。"""
+         todo = [p for p in paths if p not in self._text]
+         if not todo:
+             return True
+         if self._over():
+             return False
+         if self.where == "disk":
+             for p in todo:
+                 if self._over():
+                     return False
+-                try:
+-                    self._text[p] = _drift_decode((Path(self.root) / p).read_bytes())
+-                except OSError:
+-                    self._text[p] = None
++                self._text[p] = None if (b := self._disk_bytes(p)) is None else _drift_decode(b)
+             return True
+         left = 60 if self.deadline is None else max(1, self.deadline - self._t.monotonic())
+         blobs = _drift_cat(self.root, self.where, todo, left)
+         if blobs is None:
+             return False
+         for p, b in zip(todo, blobs):
+             self._text[p] = None if b is None else _drift_decode(b)
+         return True
+ 
++    def _disk_bytes(self, path, cap=None):
++        """工作目錄那份的位元組;超過 cap 回 _DRIFT_RAW_TOO_BIG(先看大小,不讀進記憶體),讀不出回 None。沒取出的審查證據讀版本庫那份。"""
++        f = Path(self.root) / path
++        try:
++            return _DRIFT_RAW_TOO_BIG if cap is not None and f.stat().st_size > cap else f.read_bytes()
++        except OSError:
++            if not _evidence_absent(self.root, path, file_only=True):
++                return None
++        b = _evidence_index_bytes(self.root, path)
++        return _DRIFT_RAW_TOO_BIG if cap is not None and len(b) > cap else b
++
+     def prefetch(self, conds):
+         """帶路徑的 symbol/test 條件指到的檔,一個行程讀完;帶字串的 when-gone 讀原始位元組;讀不了不管,輪到那條時再判。
+         when-changed 記下每支檔被綁了哪些名稱(一支檔一版只算一次、當場把所有被綁名稱算好),原始位元組照語言的上限一批讀。"""
+         self.prefetch_paths({_drift_cond_split(v, k)[0] for k, v in conds if k in ("symbol", "test")} - {""})
+         raw = {_drift_cond_split(v, k)[0] for k, v in conds if k == "gone" and _drift_cond_split(v, k)[1]}
+         self._read_raw(sorted(p for p in raw if p in self.files))
+         by_cap = {}
+         for k, v in conds:
+             if k == "changed":
+                 path, name = _drift_cond_split(v, k)
+@@ -81818,26 +81827,21 @@ class _DriftProbeTree:
+         raw_cache = self._raws.setdefault(cap, {})
+         todo = [p for p in paths if p not in raw_cache]
+         if not todo:
+             return True
+         if self._over():
+             return False
+         if self.where == "disk":
+             for p in todo:
+                 if self._over():
+                     return False
+-                try:
+-                    f = Path(self.root) / p
+-                    # 先看大小:超過上限不讀進記憶體(只記「太大」)
+-                    raw_cache[p] = _DRIFT_RAW_TOO_BIG if f.stat().st_size > cap else f.read_bytes()
+-                except OSError:
+-                    raw_cache[p] = None
++                raw_cache[p] = self._disk_bytes(p, cap)
+             return True
+         left = 60 if self.deadline is None else max(1, self.deadline - self._t.monotonic())
+         # 帶上限的批次讀(先問大小、超過的不讀進記憶體;代碼審 r1 架構對齊席、正確性席:原本整份讀進來才判太大,
+         # 200 MB 的檔駐留約 1.1 GB);用列檔時記下的內容編號讀(同 _drift_cat 的理由)。超過上限與讀不出都回 None
+         specs = _drift_specs(self.root, self.where, todo)
+         blobs = _nodehome_cat_blobs_capped(self.root, specs, cap, timeout=left)
+         if blobs is None:
+             return False
+         # 帶上限的批次讀把「太大」與「讀不出」都回 None;只對這幾支再問一次大小,分開講(代碼審 r2 架構對齊席)
+         miss = [i for i, b in enumerate(blobs) if b is None]
+@@ -116994,21 +116998,21 @@ security approvals: payload verify
+ test-durations: refresh
+ test-quality: capabilities capture check scan
+ testmap: affected build""".splitlines()) for name in names.split())
+ 
+ # 推送前掛鉤叫的指令:擋下要回 1。掛鉤的多道閘把 2 當工具出錯而放行,回 2 等於沒擋;其他指令擋下回 2。
+ EVIDENCE_PUSH_HOOK = frozenset((
+     "anchor verify", "bound-tests", "code-loop check", "contract-diff", "doctor", "drift check", "home check", "impact", "loop escape",
+     "note-audit reread-check", "note-shape", "pitfalls", "push-range", "push-summary", "room-guard", "secret-scan", "spec-gate", "test-layers"))
+ # 永遠不擋:python-path 與 hook-api 是掛鉤的第一步,擋下會被說成找不到 Python;其他幾支是用來修好安裝的
+ EVIDENCE_NEVER_BLOCK = frozenset(("python-path", "hook-api", "update", "install", "uninstall", "teardown", "bootstrap", "init", "deinit"))
+-_EVIDENCE_DIGEST = "6219c249ce21143a2e0e1ae59e676b6a467e31e39c11c74468bd6fe0089d076c"      # evidence_sparse.py 的內容指紋(_vendored_digest);改那支就要改這行
++_EVIDENCE_DIGEST = "5fe63284b884eddbe3869e9e150f15cc277b2ce79eb26734d798fcb4a9165dc1"      # evidence_sparse.py 的內容指紋(_vendored_digest);改那支就要改這行
+ _EVIDENCE_TREES = {}      # 工作樹根 → 那棵樹沒取出的證據;每支指令開始時清掉
+ _EVIDENCE_RC = 2          # 這支指令擋下時的離開碼
+ 
+ 
+ class _EvidenceBlocked(Exception):
+     """要讀的審查證據沒取出、也補不到。訊息直接給人看;_cli 接住。"""
+ 
+ 
+ def _command_path(parser, args):
+     """這次敲的是哪支子指令 → 「loop status」這種完整路徑(照解析器一層一層走)。"""
+@@ -117016,38 +117020,45 @@ def _command_path(parser, args):
+     while parser is not None:
+         act = next((a for a in parser._actions if isinstance(a, argparse._SubParsersAction)), None)
+         name = getattr(args, act.dest, None) if act else None
+         if name:
+             out.append(name)
+         parser = act.choices.get(name) if act else None
+     return " ".join(out)
+ 
+ 
+ def _evidence_module():
+-    """載入補取模組;跟主程式配不起來丟 ValueError。"""
+-    import types
++    """載入補取模組;跟主程式配不起來丟 ValueError。載法同 _test_quality_load_bundle。"""
++    import importlib.util
+     mod = sys.modules.get("evidence_sparse")
+     if mod is None:
+         path = Path(__file__).resolve().parent / "evidence_sparse.py"
+-        mod = types.ModuleType("evidence_sparse")
+-        exec(compile(_bundle_read(path, _EVIDENCE_DIGEST), str(path), "exec"), mod.__dict__)   # 不走一般匯入:不在使用者的 scripts/ 留快取檔
++        raw = _bundle_read(path, _EVIDENCE_DIGEST)
++        mod = importlib.util.module_from_spec(importlib.util.spec_from_file_location("evidence_sparse", path))
++        exec(compile(raw, str(path), "exec"), mod.__dict__)   # 不走一般匯入:不在使用者的 scripts/ 留快取檔
+         sys.modules["evidence_sparse"] = mod
+     return mod
+ 
+ 
+ def _evidence_tree(root):
+     """root 這棵工作樹沒取出的證據(同一支指令裡共用一份)。"""
+     key = os.path.realpath(root)
+     if key not in _EVIDENCE_TREES:
+-        unset = _ledger_inherited(root)
++        unset = []        # 第一次真的要跑 git 才問:完整的工作樹一次 git 都不開
++
++        def git(r, *a, **kw):
++            if not unset:
++                unset.append(_ledger_inherited(root))
++            return _lens_git(r, *a, binary=True, unset=unset[0], **kw)
++
+         _EVIDENCE_TREES[key] = _evidence_module().Tree(
+-            root, lambda r, *a, **kw: _lens_git(r, *a, binary=True, unset=unset, **kw),
++            root, git,
+             lambda p: _regular_own_fd(p, os.O_RDWR | os.O_CREAT, 0o600))
+     return _EVIDENCE_TREES[key]
+ 
+ 
+ def _evidence_ask(root, ask, none):
+     """問這棵工作樹沒取出的證據:ask 收到 Tree。模組配不起來回 none——有證據沒取出的工作樹在入口就擋下了,走到這裡的都是沒有的。"""
+     try:
+         tree = _evidence_tree(root)
+     except ValueError:
+         return none
+@@ -117057,26 +117068,26 @@ def _evidence_ask(root, ask, none):
+         raise _EvidenceBlocked(str(e)) from None
+ 
+ 
+ def _evidence_absent(root, rel, file_only=False):
+     """rel(repo 根起算)是不是「版本庫裡有、只是這個工作樹沒取出」的證據。只問在不在的地方用:磁碟上沒有再問這支,不為了這個去補取。"""
+     if not nfc(os.path.normpath(str(rel))).startswith("governance"):
+         return False
+     return _evidence_ask(root, lambda t: t.has(rel, file_only), False)
+ 
+ 
+-def _evidence_index_text(root, rel):
+-    """沒取出的那份證據在 git 索引裡的內容(核對行號用);讀不到就擋下,不當成沒有。"""
++def _evidence_index_bytes(root, rel):
++    """沒取出的那份證據在 git 索引裡的內容(核對行號、判回頭條件用);讀不到就擋下,不當成沒有。"""
+     r = _lens_git(root, "show", f":./{rel}", binary=True, unset=_ledger_inherited(root))
+     if r is None or r.returncode != 0:
+         raise _EvidenceBlocked(f"{rel} 沒取出,從版本庫也讀不到:{(r.stderr if r else b'').decode('utf-8', 'replace').strip()[-300:]}")
+-    return r.stdout.decode("utf-8-sig", errors="replace")
++    return r.stdout
+ 
+ 
+ def _evidence_arg_strings(args):
+     """參數裡的每個字串 → [(參數名, 字串)];清單攤平。"""
+     out = []
+     for k, v in vars(args).items():
+         for x in v if isinstance(v, (list, tuple)) else (v,):
+             if isinstance(x, (str, Path)) and str(x):
+                 out.append((k, str(x)))
+     return out
+@@ -117103,38 +117114,51 @@ def _evidence_fetch(args, cmd, tree, strings):
+     need, base = EVIDENCE_NEEDS.get(cmd), tree.root / "governance" / "review-reports"
+     writes, says = set(), []
+     top = os.path.realpath(base)
+     for _k, v in strings:                                      # 參數值本身就是證據路徑:不管登記什麼都補。相對路徑有的指令從目前目錄算、有的從 --repo 算,兩種都認
+         for p in {v, os.path.join(tree.root, v)} if len(v) < 4096 and "\0" not in v else ():
+             rel = os.path.relpath(os.path.realpath(p), top)
+             if not rel.startswith(".."):
+                 says.append(f"governance/review-reports/{rel}")
+                 if os.sep in rel:
+                     writes.add(rel.split(os.sep)[0])
+-    if need is not None:
+-        says += [v for _k, v in strings]
+-        loop = getattr(args, need["loop"], None) if "loop" in need else None
+-        if loop:
+-            says += [f"governance/review-reports/{loop}/", _evidence_ledger_rows(args, tree.root, loop)]
+-            if "/" not in loop and (base / loop).is_dir():
+-                writes.add(loop)
+-        for ref in (getattr(args, need["refs"], None) or ()) if "refs" in need else ():
+-            says.append("governance/review-reports/" + ref.strip().replace("\uff0f", "/"))
+-        for dest in need.get("texts", ()):
+-            try:
+-                says.append(Path(getattr(args, dest)).read_text(encoding="utf-8", errors="replace"))
+-            except (OSError, TypeError, ValueError):           # 沒給、讀不到:指令自己會講
+-                pass
+-    else:
+-        writes = set()
+-    loops, files = tree.mentioned(says)
+-    return tree.fetch(loops, files, (need or {}).get("each", ()), writes)
++    if need is None:                                           # 不用證據的指令:參數沒寫到證據就到此為止,不去列缺了哪些
++        return tree.fetch(*tree.mentioned(says)) if says else 0
++    says += [v for _k, v in strings]
++    loop = getattr(args, need["loop"], None) if "loop" in need else None
++    if loop:
++        says += [f"governance/review-reports/{loop}/", _evidence_ledger_rows(args, tree.root, loop)]
++        if "/" not in loop and (base / loop).is_dir():
++            writes.add(loop)
++    for ref in (getattr(args, need["refs"], None) or ()) if "refs" in need else ():
++        says.append("governance/review-reports/" + ref.strip().replace("\uff0f", "/"))
++    n = tree.fetch(*tree.mentioned(says), need.get("each", ()), writes)
++    # 內文裡提到的要等那份檔自己補回來才讀得到,所以分兩次
++    says = _evidence_texts(args, need, base / loop if loop and "/" not in loop else None)
++    return n + (tree.fetch(*tree.mentioned(says)) if says else 0)
++
++
++def _evidence_texts(args, need, loop_dir):
++    """內文會指到別的證據的檔 → 內容清單:參數指到的席報告、派工單、判定檔,加上這個迴圈的派工單(材料可能放在別的迴圈)。"""
++    files = [Path(v) for v in (getattr(args, d, None) for d in need.get("texts", ())) if v]
++    piped = next((f for f in files if f.exists() and not f.is_file()), None)
++    if piped is not None:      # 管線只能讀一次,先讀掉指令就拿到空的
++        raise _evidence_module().Unavailable(f"{piped} 不是一般檔(管線之類),看不到裡面提到哪些沒取出的審查證據。先存成檔再跑一次。")
++    if loop_dir is not None and loop_dir.is_dir():
++        files += sorted(loop_dir.glob("*dispatch*.json"))
++    out = []
++    for f in files:
++        try:
++            out.append(f.read_text(encoding="utf-8", errors="replace"))
++        except (OSError, ValueError):                          # 讀不到:指令自己會講
++            pass
++    return out
+ 
+ 
+ def _evidence_gate(parser, args):
+     """任何子指令執行之前:它要用的審查證據沒取出就先補回來,補不到就擋下。回 None 放行,否則回離開碼。
+     看哪幾棵工作樹:--repo 指的、--vault 所在的、目前目錄所在的、參數裡證據路徑所在的,全部都看——看錯樹等於安靜不補。"""
+     global _EVIDENCE_RC
+     _EVIDENCE_TREES.clear()
+     cmd = _command_path(parser, args)
+     _EVIDENCE_RC = 1 if cmd in EVIDENCE_PUSH_HOOK else 2
+     if cmd in EVIDENCE_NEVER_BLOCK:
+@@ -118817,23 +118841,25 @@ def main():
+     bt.add_argument("--advisory", dest="bt_advisory", action="store_true",
+                     help="紅了照樣印、照樣記帳,但不擋(低風險推送用)")
+     bt.add_argument("--from-json", dest="bt_from_json", default=None,
+                     help="吃一份已經算好的波及結果,不自己再算一次(推送關卡一次推送只算一次)")
+     bt.add_argument("--skip", dest="bt_skip", action="store_true",
+                     help="這次不跑(要配 --note 理由;進治理帳被統計)")
+     bt.add_argument("--note", dest="bt_note", default="", help="--skip 的理由")
+ 
+     _fill_help_when(ap)
+     args = ap.parse_args()
++    # ── evidence gate begin(精簡版產生器把這一段剝掉:它沒帶補取模組,留著只會誤擋)
+     blocked = _evidence_gate(ap, args)
+     if blocked is not None:
+         return blocked
++    # ── evidence gate end ──
+ 
+     # install/uninstall/update/bootstrap 不需要 Env(vault),先處理
+     if args.cmd == "install":
+         return cmd_install(force=args.force)
+     if args.cmd == "uninstall":
+         return cmd_uninstall()
+     if args.cmd == "teardown":
+         return cmd_teardown(yes=args.yes, source=args.source)
+     if args.cmd == "update":
+         return cmd_update(source=args.source, no_pull=args.no_pull,
+diff --git a/scripts/lumos_tests/test_032_enforcement_vendored.py b/scripts/lumos_tests/test_032_enforcement_vendored.py
+index cda351678e5c71f72dc1a5b3ff3ce05e3329573d..cd892a9a08d87bb92c258aec606bbbdc2ffce180 100644
+--- a/scripts/lumos_tests/test_032_enforcement_vendored.py
++++ b/scripts/lumos_tests/test_032_enforcement_vendored.py
+@@ -828,23 +828,23 @@ def _git_path_strip_sites(src, label="src"):
+     out = []
+     scopes = [tree, *(n for n in _ast.walk(tree) if isinstance(n, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.Lambda)))]
+     for sc in scopes:
+         nodes = list(_gp_own(sc))
+         taint = _gp_binds(nodes)
+         out += [f"{label}:{n.lineno}: {_ast.get_source_segment(src, n)[:90]}" for n in nodes if _gp_hit(n, taint)]
+     return out
+ 
+ 
+ def _git_path_guard_files():
+-    """取 git 路徑結構守衛要掃的檔:scripts/lumos 與 scripts/hooks/claude/*.py(掛鉤是獨立複本,匯入不到 _git_line)。"""
++    """取 git 路徑結構守衛要掃的檔:scripts/lumos、補取證據的模組與 scripts/hooks/claude/*.py(後兩種匯入不到 _git_line)。"""
+     base = Path(GRAPHCTL).resolve().parent
+-    return [base / "lumos", *sorted((base / "hooks" / "claude").glob("*.py"))]
++    return [base / "lumos", base / "evidence_sparse.py", *sorted((base / "hooks" / "claude").glob("*.py"))]
+ 
+ 
+ def _git_path_strip_sites_in_repo():
+     """_git_path_strip_sites 掃 _git_path_guard_files 每支檔的結果(合起來一份清單)。"""
+     return [x for f in _git_path_guard_files() for x in _git_path_strip_sites(f.read_text(encoding="utf-8"), f.name)]
+ 
+ 
+ def t_git_path_strip_guard_cases():
+     """取 git 路徑結構守衛(_git_path_strip_sites)本身的紅綠案例(Issues/取git路徑去尾寫法剩餘不一致 第 3 項:
+     舊守衛只掃 scripts/lumos、只認雙引號字面、往後看 8 行、只認 strip/rstrip)。
+diff --git a/scripts/lumos_tests/test_evidence_sparse.py b/scripts/lumos_tests/test_evidence_sparse.py
+index 8471a9d2c39c602bb681c7be896cdb960dfab28d..13745a634a22ac5ea4b8918ea8354d84c5b55a59 100644
+--- a/scripts/lumos_tests/test_evidence_sparse.py
++++ b/scripts/lumos_tests/test_evidence_sparse.py
+@@ -82,20 +82,23 @@ def _evsp_world(root):
+     _evsp_git(src, "commit", "-qm", "work")
+     work = _evsp_git(src, "rev-parse", "HEAD").stdout.decode().strip()
+     r = subprocess.run([sys.executable, GRAPHCTL, "evidence-pack", f"{base}..HEAD", "--out", f"{_EVSP_RR}/code-z/r2-evidence.json"],
+                        cwd=src, capture_output=True, text=True, check=False)
+     assert r.returncode == 0, r.stderr
+     pack = r.stdout.strip().split(": ", 1)[1]
+     r = run(c["vault"], "loop", "replay", "code-z", "--freeze", "--spec", str(z / "r2-snapshot.patch"), "--repo", str(src))
+     assert r.returncode == 0, r.stdout + r.stderr
+     _evsp_git(src, "add", "-A")
+     _evsp_git(src, "commit", "-qm", "evidence")
++    # 三條回頭條件(還沒提交,lint 才會看):兩條還沒成立(資料夾在、那段字也在),一條寫下就成立
++    (c["vault"] / "Projects" / "R.md").write_text("---\ntype: project\nstatus: doing\n---\n# R\n" + "".join(
++        f"REVISIT:[when-gone:{_EVSP_RR}/{x}][by:2027-12-31] 改讀別處\n" for x in ("crx", "code-z/r1-loose.md::MAJOR", "crx/none.md")), encoding="utf-8")
+     src.rename(root)          # 上面起的 lumos 都已經結束
+     return base, work, pack
+ 
+ 
+ _EVSP_LOOPS = ("crx", "cry", "code-z")
+ # 每支讀寫證據的指令:參數(@=工作樹、BASE/WORK/PACK=那個小專案的提交與證據包標記行)與「走到底才會印」的字。
+ # 完整版的輸出沒有那些字,就是被參數錯誤之類的提早擋下,兩邊相同也不算數。登記在 EVIDENCE_NEEDS 的每一支都要有(t_evsp_registry_guard 對照)。
+ _EVSP_Z = f"@/{_EVSP_RR}/code-z"
+ _EVSP_READS = (
+     (("loop", "next", "crx", "--repo", "@"), "回顧已記"),
+@@ -126,20 +129,22 @@ _EVSP_READS = (
+     (("code-loop", "pass", "--note", "乾淨", "--loop", "code-z", "--repo", "@"), "code-loop passed"),
+     (("doctor",), "筆記"),
+ )
+ # 沒補時輸出也一樣的:這兩支只寫不讀,錯在寫出來加不進 git、或蓋掉同名檔(t_evsp_write_then_add、t_evsp_new_loop_addable 守)
+ _EVSP_WRITE_ONLY = ("evidence-pack", "spec-freeze")
+ # 只問「在不在」的:不補取,補不到時答案也要跟完整版相同
+ _EVSP_PRESENCE = (
+     (("drift", "fix", "Verification/V", "5", "--kind", "c4"), f"{_EVSP_RR}/crx(同提交)"),
+     (("handoff", "Projects/Z_計劃"), "r1-snapshot.patch"),
+     (("refcheck", "@/docs/w-knowledge/Projects/Z_計劃.md", "--repo", "@"), "crx/none.md"),
++    (("drift", "scan"), "[when-gone:governance/review-reports/crx/none.md]"),
++    (("lint", "Projects/R"), "寫下就已成立([when-gone:governance/review-reports/crx/none.md]"),
+ )
+ 
+ 
+ class _Evsp:
+     """小專案的三種工作樹:完整版、瘦身版、補不到。每次 run 都從乾淨的一份複製出來,固定放同一個路徑(輸出會印路徑,才比得起來)。"""
+ 
+     def __init__(self):
+         self.top = Path(tempfile.mkdtemp(prefix="gctl-evsp-")).resolve()
+         self.w = self.top / "w"
+         self.base, self.work, self.pack = _evsp_world(self.top / "full")
+@@ -157,20 +162,21 @@ class _Evsp:
+     def run(self, kind, argv):
+         self.fresh(kind)
+         return self.again(argv)
+ 
+     def again(self, argv):
+         subs = {"BASE..WORK": f"{self.base}..{self.work}", "PACK": self.pack}
+         r = run_inproc(*[subs.get(a, a).replace("@", str(self.w)) for a in argv], vault=self.w / "docs" / "w-knowledge", cwd=self.w)
+         for k in ("stdout", "stderr"):
+             out = re.sub(r"\b(CANARY|FR)-[0-9a-f]{8}", r"\1-<憑證>", getattr(r, k))      # 每次都不同的:隨機憑證、凍結快照那個提交(含當下時間)、耗時秒數
+             out = re.sub(r"\(\d+\.\d+s\)", "(<耗時>)", out)
++            out = re.sub(r"(?m)^\[lumos\] .*生效日被環境變數覆寫為.*\n", "", out)        # 測試總檔自己設的變數;同一個程序只提醒第一次,誰先跑誰多一行
+             setattr(r, k, re.sub(r"LUMOS-SPEC: [0-9a-f]{40}", "LUMOS-SPEC: <提交>", out))
+         return r
+ 
+     def close(self):
+         shutil.rmtree(self.top, ignore_errors=True)
+ 
+ 
+ def _evsp_lean(root, *extra, cone=False):
+     """把審查證據從工作樹拿掉;拿不乾淨就是夾具壞了,當場報。"""
+     _evsp_git(root, "status")
+@@ -415,25 +421,179 @@ def t_evsp_ledger_paths_followed():
+     golden = json.dumps({"rows": [json.dumps({"report_path": f"{_EVSP_RR}/乙/r1-a.md"})]})      # 判定檔把帳列原文存成字串,中文是跳脫寫法
+     root = _evsp_mini(["甲", "乙", "丙", "丁"], extra={"governance/replay/甲/verdict.json": golden, "docs/x-knowledge/MOC/i.md": "---\ntype: moc\n---\n"})
+     rep = Path(tempfile.mkdtemp(prefix="gctl-evsp-")) / "rep.md"
+     try:
+         _evsp_lean(root)
+         run_inproc("loop", "next", "甲", "--repo", str(root), cwd=root)
+         check("S9 凍結判定檔提到的迴圈也補", _evsp_on_disk(root) == {"甲", "乙"}, str(_evsp_on_disk(root)))
+         rep.write_text(f"severity: clean\n看過 `{_EVSP_RR}/丙/r1-a.md:1`。\n", encoding="utf-8")
+         run_inproc("seat-check", str(rep), "--dispatch", str(root / "keep/k.txt"), cwd=root)
+         check("S9 席報告內文提到的迴圈也補,沒提到的不動", _evsp_on_disk(root) == {"甲", "乙", "丙"}, str(_evsp_on_disk(root)))
++        r = run_inproc("seat-check", str(rep), "--dispatch", "/dev/null", cwd=root)
++        check("S9 內文從管線來、看不到提到誰:擋下叫人存成檔", r.returncode == 2 and r.stdout == "" and "先存成檔" in r.stderr, r.stderr[-300:])
+     finally:
+         shutil.rmtree(root, ignore_errors=True)
+         shutil.rmtree(rep.parent, ignore_errors=True)
+ 
+ 
++@_cap_real_cutoff
++def t_evsp_dispatch_materials_followed():
++    """[S9] 派工單自己沒取出、材料又列了別的迴圈:兩份都補,判定跟完整版相同。
++    翻紅釘:讀內文排在補取之前 → seat-check 那條紅;不看這個迴圈的派工單 → 記帳那條沒擋。"""
++    import json
++    disp = json.dumps({"round": "r1", "seats": [{"seat": "s1-sonnet", "auditor": "s1-sonnet", "materials": [f"{_EVSP_RR}/bb/r3-intake.md"]}]})
++    root = _evsp_mini(["cc"], extra={
++        f"{_EVSP_RR}/aa/r1-snapshot.patch": "x\n" * 3000, f"{_EVSP_RR}/aa/r1-dispatch.json": disp, f"{_EVSP_RR}/bb/r3-intake.md": "一行\n",
++        f"{_EVSP_RR}/aa/r1-s1-sonnet.md": f"severity: clean\n看過 `{_EVSP_RR}/bb/r3-intake.md:1`。\n", "docs/x-knowledge/MOC/i.md": "---\ntype: moc\n---\n"})
++    try:
++        for argv, deep in (
++                (("seat-check", f"{_EVSP_RR}/aa/r1-s1-sonnet.md", "--dispatch", f"{_EVSP_RR}/aa/r1-dispatch.json", "--json"), '"unreadable": []'),
++                (("canary", "record", "none", "--loop", "aa", "--round", "r1", "--auditor", "s1-sonnet", "--scope-lines", "3000"), "")):
++            _evsp_git(root, "sparse-checkout", "disable")
++            full = run_inproc(*argv, cwd=root)
++            check(f"S9 前置 {argv[0]}:完整版走到底", deep in full.stdout if deep else "整份審查材料的行數" in full.stderr, full.stdout + full.stderr)
++            _evsp_lean(root)
++            lean = run_inproc(*argv, cwd=root)
++            check(f"S9 {argv[0]}:瘦身版相同,沒提到的不動", (lean.returncode, lean.stdout, _evsp_strip(lean.stderr)) == (full.returncode, full.stdout, full.stderr)
++                  and _evsp_on_disk(root) == {"aa", "bb"}, f"{_evsp_on_disk(root)} {lean.stdout[-300:]}{lean.stderr[-300:]}")
++    finally:
++        shutil.rmtree(root, ignore_errors=True)
++
++
++def t_evsp_loose_file_followed():
++    """[S9] 內文提到直接放在證據資料夾第一層的散檔:只補那一份。翻紅釘:散檔那半不比 → 紅。"""
++    root = _evsp_mini(["甲"], extra={f"{_EVSP_RR}/散檔.md": "x\n", f"{_EVSP_RR}/別的.md": "y\n"})
++    try:
++        _evsp_lean(root)
++        t = _evsp_tree(root)
++        t.fetch(*t.mentioned([f"見 `{_EVSP_RR}/散檔.md:1`"]))
++        check("S9 散檔補到、別的不動", (root / _EVSP_RR / "散檔.md").is_file() and not (root / _EVSP_RR / "別的.md").exists() and _evsp_on_disk(root) == set())
++    finally:
++        shutil.rmtree(root, ignore_errors=True)
++
++
++@_cap_real_cutoff
++def t_evsp_half_written_undone():
++    """[S4] 補到一半失敗(磁碟滿、git 被終止)留下的半截檔不算取出:這次擋下、下次重補,內容完整;自己改過的檔不動。
++    翻紅釘:不看 git 的離開碼 → 第一條紅;失敗後不清 → 第二條紅;被終止後不核對 → 第四條紅;不分青紅皂白全刪 → 最後一條紅。"""
++    import json
++    big = "".join(f"第 {i} 行\n" for i in range(40000))
++    root = _evsp_mini(["甲"], extra={f"{_EVSP_RR}/甲/big.md": big})
++    m = _load_lumos_inproc()
++    p = root / _EVSP_RR / "甲" / "big.md"
++
++    def small_disk(r, *a, data=None, timeout=20):
++        """補取那次限制單檔 64 KB:git 寫到一半真的失敗。"""
++        if "add" not in a:
++            return m._lens_git(r, *a, binary=True, data=data, timeout=timeout)
++        return subprocess.run(["sh", "-c", "trap '' XFSZ; ulimit -f 128; exec git -C \"$@\"", "sh", str(r), *a], input=data, capture_output=True, check=False, restore_signals=False)
++
++    def tree(git):
++        return m._evidence_module().Tree(root, git, lambda q: _os_mod.open(q, _os_mod.O_RDWR | _os_mod.O_CREAT, 0o600))
++    try:
++        _evsp_lean(root)
++        why = _evsp_unavailable(lambda: tree(small_disk).fetch({"甲"}))
++        check("S4 寫到一半失敗:擋下,帶 git 的原話", why and "甲" in why and "git 說" in why, str(why))
++        check("S4 半截檔不留著", not p.exists() or p.read_text(encoding="utf-8") == big, str(p.exists() and p.stat().st_size))
++        check("S4 排除原因後再跑一次:補齊、內容完整", _evsp_tree(root).fetch({"甲"}) >= 1 and p.read_text(encoding="utf-8") == big)
++        _evsp_lean(root)
++        check("S4 補過又收起來:沒有留下補取記錄", not (root / ".git" / m._evidence_module().PENDING_NAME).exists())
++        note = root / ".git" / m._evidence_module().PENDING_NAME
++        note.write_text(json.dumps([f"{_EVSP_RR}/甲/big.md", f"{_EVSP_RR}/甲/r1-a.md"]), encoding="utf-8")
++        p.parent.mkdir(parents=True, exist_ok=True)
++        p.write_text(big[:500], encoding="utf-8")
++        (p.parent / "r1-a.md").write_text("自己改過的\n", encoding="utf-8")
++        for f in ("r1-intake.md", "r1-x.json"):           # 別的檔都在:只剩那份半截的,光看「還缺什麼」看不出來
++            (p.parent / f).write_text(f"甲/{f}\n", encoding="utf-8")
++        why = _evsp_unavailable(lambda: _evsp_tree(root).fetch(globs=("*.md",)))      # 健檢、統計那種「每個迴圈的某種檔」:不指名迴圈,只看缺不缺
++        check("S4 上次被終止留下的半截檔:下一支指令重補", why is None and p.read_text(encoding="utf-8") == big and not note.exists(), str(why))
++        check("S4 自己改過的檔不動", (p.parent / "r1-a.md").read_text(encoding="utf-8") == "自己改過的\n")
++    finally:
++        shutil.rmtree(root, ignore_errors=True)
++
++
++def t_evsp_odd_names_refused():
++    """[S20] 名字帶換行:不寫進取出規則(會變成另一條規則、把別的檔從工作樹拿掉),擋下。翻紅釘:拿掉控制字元那道 → 紅。"""
++    root = _evsp_mini(["甲"], extra={f"{_EVSP_RR}/x\n!keep/r1.md": "x\n"})
++    try:
++        _evsp_lean(root)
++        rules = (root / ".git/info/sparse-checkout").read_text(encoding="utf-8")
++        why = _evsp_unavailable(lambda: _evsp_tree(root).fetch({"x\n!keep"}))
++        check("S20 擋下、規則沒動、別的檔都在", why and "控制字元" in why and "\n" not in why and (root / "keep/k.txt").exists()
++              and (root / ".git/info/sparse-checkout").read_text(encoding="utf-8") == rules, str(why))
++    finally:
++        shutil.rmtree(root, ignore_errors=True)
++
++
++def t_evsp_git_dir_with_space():
++    """[S1] git 目錄名以空白結尾(獨立放的 git 目錄):照樣看得出有證據沒取出。翻紅釘:去尾連空白一起去 → 紅。"""
++    root = _evsp_mini(["甲"])
++    try:
++        (root / ".git").rename(root / "gd ")
++        (root / ".git").write_text(f"gitdir: {root}/gd \n", encoding="utf-8")
++        _evsp_git(root, "sparse-checkout", "set", "--no-cone", "/*", f"!/{_EVSP_RR}/*")
++        check("S1 三份都認得出沒取出", len(_evsp_tree(root).hidden()) == 3)
++    finally:
++        shutil.rmtree(root, ignore_errors=True)
++
++
++def t_evsp_entry_no_git_on_full_tree():
++    """[S1] 從指令入口走:完整工作樹一次 git 都不多開;瘦身的工作樹跑不用證據的指令,不去列缺了哪些。
++    翻紅釘:先算要拿掉的環境變數再看有沒有瘦身 → 第一條紅;不用證據也照列 → 第二條紅。"""
++    root = _evsp_mini(["甲"])
++    m = _load_lumos_inproc()
++    calls = []
++
++    def spy(name):
++        old = getattr(m, name)
++        return _evsp_patched(name, lambda *a, **kw: (calls.append((name, *a[1:3])), old(*a, **kw))[1])
++    try:
++        with spy("_lens_git"), spy("_git_foreign_env"):
++            run_inproc("prose-lint", str(root / "keep/k.txt"), cwd=root)
++            check("S1 完整工作樹從入口走:沒問 git", calls == [], str(calls))
++            _evsp_lean(root)
++            run_inproc("prose-lint", str(root / "keep/k.txt"), cwd=root)
++            check("S1 瘦身工作樹、不用證據的指令:只問設定", {c[1] for c in calls if c[0] == "_lens_git"} == {"config"}, str(calls))
++    finally:
++        shutil.rmtree(root, ignore_errors=True)
++
++
++@_cap_real_cutoff
++def t_evsp_hook_says_pack_missing():
++    """[S7] 派工掛鉤:證據包沒取出又補不到,派工詞要附「證據包沒附上」,圖譜段與角色卡照附。翻紅釘:當成舊版不認旗標 → 整段不見。"""
++    import io
++    import json
++    from unittest.mock import patch
++    hm = _load_hook_mod("dlens_evsp", "dispatch-lens-hook.py")
++    e = _Evsp()
++    try:
++        e.fresh("broken")
++        real, seen = hm.subprocess.run, []
++
++        def go(argv, **kw):
++            seen.append(argv)
++            return real(argv, **{**kw, "timeout": 170})
++        base, work = e.base, e.work
++        payload = {"hook_event_name": "PreToolUse", "tool_name": "Agent", "cwd": str(e.w), "tool_input": {
++            "prompt": f"審查。\nLUMOS-IMPACT: {base}..{work}\nLUMOS-EVIDENCE: {e.pack}\nLUMOS-ROLE-CARDS: on\n"}}
++        out = io.StringIO()
++        with patch.object(hm.subprocess, "run", go), patch.object(hm, "_find_lumos_script", lambda *a: GRAPHCTL), \
++             patch.object(hm.sys, "stdin", io.StringIO(json.dumps(payload))), patch.object(hm.sys, "stdout", out):
++            hm.main()
++        text = json.loads(out.getvalue() or "{}").get("hookSpecificOutput", {}).get("updatedInput", {}).get("prompt", "")
++        lens = [a for a in seen if "dispatch-lens" in a]
++        check("S7 派工詞講了證據包沒附上", "證據包沒附上" in text, text[-400:] + str(lens)[-300:])
++        check("S7 角色卡旗標照帶、只重叫一次", len(lens) == 2 and "--role-cards" in lens[1], str(lens)[-400:])
++    finally:
++        e.close()
++
++
+ @_cap_real_cutoff
+ def t_evsp_scan_all_or_nothing():
+     """[S10] 掃全部迴圈的統計:只有一個迴圈補不到也整支擋下,不印任何數字。翻紅釘:補多少算多少 → 紅。"""
+     e = _Evsp()
+     try:
+         for argv, only in ((("finding-rules", "stats", "--repo", "@"), "cry/"), (("finding-rules", "candidates", "--repo", "@"), "crx/r1-s1.md"),
+                            (("loop", "retro-stats", "--repo", "@"), "crx/cap-retro.json"), (("doctor",), "code-z/r1-intake.md")):
+             _evsp_break(e.fresh("lean"), only)
+             if only == "cry/":       # 這個迴圈的報告借放在別處,自己只剩快照
+                 check("S10 前置:cry 有一份 .md 補不到", any("/cry/" in p for p in _evsp_tree(e.w).hidden()))
+@@ -446,21 +606,21 @@ def t_evsp_scan_all_or_nothing():
+ 
+ @_cap_real_cutoff
+ def t_evsp_presence_uses_index():
+     """[S11] 只問在不在的地方:證據補不到時答案也跟完整版相同,而且不把檔取出來。
+     翻紅釘:每處改回只看磁碟 → 對照那條說明它本來會答錯。"""
+     e = _Evsp()
+     try:
+         for argv, deep in _EVSP_PRESENCE:
+             name = " ".join(argv[:2])
+             full = e.run("full", argv)
+-            blind = e.run("lean" if argv[0] == "refcheck" else "broken", argv)      # 引用核對要讀行號,補不到就擋(t_evsp_refs_checked_from_index)
++            blind = e.run("broken" if argv[1:2] == ("fix",) or argv[0] == "handoff" else "lean", argv)      # 其他幾支要讀內容(行號、那段字在不在),補不到就擋
+             check(f"S11 {name}:相同而且走到底", deep in full.stdout and (blind.returncode, blind.stdout, blind.stderr) == (full.returncode, full.stdout, full.stderr),
+                   f"{blind.stdout[-400:]}{blind.stderr[-300:]}")
+             check(f"S11 {name}:沒有把檔取出來", _evsp_on_disk(e.w) == set(), str(_evsp_on_disk(e.w)))
+         full = e.run("full", ("doctor",))
+         e.fresh("lean")
+         for only in ("r1-s1.md", "code-z/r1-snapshot.patch"):      # 健檢自己要讀的(intake、回顧)留著,筆記提到的那幾份補不到
+             _evsp_break(e.w, only)
+         blind = e.again(("doctor",))
+         check("S11 doctor:筆記提到的證據補不到也不列成不存在", (blind.returncode, blind.stdout) == (full.returncode, full.stdout)
+               and not (e.w / _EVSP_RR / "crx" / "r1-s1.md").exists(), blind.stdout[-600:] + blind.stderr[-300:])
+@@ -563,20 +723,55 @@ def t_evsp_names():
+         root = _evsp_mini(names)
+         try:
+             for ask, want in (("x[1]", "x[1]"), ("a*", "a*"), ("有 空白", "有 空白"), (nfd, unicodedata.normalize("NFC", nfd)), ("#井", "#井"), ("!驚", "!驚")):
+                 _evsp_lean(root, cone=cone)
+                 r = run_inproc("report-normalize", str(root / _EVSP_RR / ask / "r1-a.md"), cwd=root)
+                 check(f"S20 {'目錄' if cone else '一般'}模式 {ask}:只補到那一個", _evsp_on_disk(root) == {want}, f"{_evsp_on_disk(root)} {r.stderr[-300:]}")
+         finally:
+             shutil.rmtree(root, ignore_errors=True)
+ 
+ 
++def t_evsp_written_loop_addable():
++    """[S18] 兩種認「要寫進哪個迴圈」的方式各守一條:給的路徑是分解形的全新迴圈名;指令給迴圈編號(檔都補齊了、資料夾卻不在範圍)。
++    翻紅釘:不照迴圈編號認 → 第二條紅;只拿手上那種寫法去加範圍 → 第一條紅(git add 會把名字換成合成形)。"""
++    root = _evsp_mini(["甲"], files=("r1-a.md",), extra={"docs/x-knowledge/Projects/Z_計劃.md": "---\ntype: project\n---\n# Z\n"})
++    nfd = unicodedata.normalize("NFD", "é新")
++    try:
++        _evsp_git(root, "config", "core.precomposeUnicode", "true")
++        _evsp_lean(root)
++        r = run_inproc("spec-freeze", "docs/x-knowledge/Projects/Z_計劃.md", "--out", f"{_EVSP_RR}/{nfd}/r1-snapshot.md", cwd=root)
++        a = _evsp_git(root, "add", f"{_EVSP_RR}/{unicodedata.normalize('NFC', nfd)}/r1-snapshot.md", ok=False)
++        check("S18 分解形的新迴圈名:寫成、加得進 git", (r.returncode, a.returncode) == (0, 0), r.stderr[-300:] + a.stderr.decode())
++        _evsp_tree(root).fetch(globs=("*.md",))      # 排在後面:這樣一補,任何迴圈的 .md 都在範圍裡
++        run_inproc("loop", "retro", "甲", "--check", "--repo", str(root), vault=root / "docs" / "x-knowledge", cwd=root)
++        (root / _EVSP_RR / "甲" / "cap-retro.json").write_text("{}", encoding="utf-8")
++        a = _evsp_git(root, "add", f"{_EVSP_RR}/甲/cap-retro.json", ok=False)
++        check("S18 給迴圈編號:之後寫的檔加得進 git", a.returncode == 0, a.stderr.decode())
++    finally:
++        shutil.rmtree(root, ignore_errors=True)
++
++
++def t_evsp_slim_product_no_gate():
++    """[S1] 精簡版沒帶補取模組:入口不能留著把關,不然稀疏的工作樹每支指令都被擋。翻紅釘:產生器不剝那一段 → 紅。"""
++    _need_src("scripts/slim-gen.py")
++    root = _evsp_mini(["甲"], extra={"docs/x-knowledge/Systems/A.md": "---\ntype: system\n---\n# A\n獨特詞\n"})
++    out = root / "slim-lumos"
++    try:
++        r = subprocess.run([sys.executable, str(Path(GRAPHCTL).parent / "slim-gen.py"), "--outfile", str(out)], capture_output=True, text=True, check=False)
++        check("S1 精簡版產得出來", r.returncode == 0, r.stderr[-300:])
++        _evsp_lean(root)
++        r = subprocess.run([sys.executable, str(out), "search", "獨特詞"], cwd=root, capture_output=True, text=True, check=False)
++        check("S1 精簡版在稀疏工作樹照常跑", r.returncode == 0 and "Systems/A" in r.stdout, r.stdout[-300:] + r.stderr[-300:])
++    finally:
++        shutil.rmtree(root, ignore_errors=True)
++
++
+ @_cap_real_cutoff
+ def t_evsp_refs_checked_from_index():
+     """[S21] 計劃引用沒取出的證據與行號:核對結果跟完整工作樹相同,越界照樣抓到,檔不取出;讀不到就擋下。
+     翻紅釘:沒取出一律當對得上 → 越界那條紅;頂層資料夾沒算進沒取出的 → 引用整條被濾掉、第一條紅。"""
+     e = _Evsp()
+     try:
+         argv = ("refcheck", "@/docs/w-knowledge/Projects/Z_計劃.md", "--repo", "@")
+         full, lean = e.run("full", argv), e.run("lean", argv)
+         check("S21 對得上、越界、不存在各一條", all(x in full.stdout for x in ("r1-snapshot.patch:1", "line_out_of_range", "crx/none.md")), full.stdout)
+         check("S21 瘦身版逐字相同、沒有取出", (lean.returncode, lean.stdout, lean.stderr) == (full.returncode, full.stdout, full.stderr) and _evsp_on_disk(e.w) == set(), lean.stdout + lean.stderr)
+@@ -616,20 +811,29 @@ def t_evsp_write_other_trees():
+         try:
+             _evsp_lean(root, cone=cone)
+             t = m._evidence_module().Tree(root, old_git, lambda p: _os_mod.open(p, _os_mod.O_RDWR | _os_mod.O_CREAT, 0o600))
+             why = _evsp_unavailable(lambda t=t: t.fetch(writes={"新[1]"}))
+             (root / _EVSP_RR / "新[1]").mkdir(parents=True)
+             (root / _EVSP_RR / "新[1]" / "a.json").write_text("1", encoding="utf-8")
+             a = _evsp_git(root, "--literal-pathspecs", "add", f"{_EVSP_RR}/新[1]/a.json", ok=False)
+             check(f"S22 舊版 git、{'目錄' if cone else '一般'}模式:全新迴圈寫得成也加得進", why is None and a.returncode == 0, f"{why} {a.stderr.decode()}")
+         finally:
+             shutil.rmtree(root, ignore_errors=True)
++    for top in ("governance", _EVSP_RR):
++        root = _evsp_mini(["甲"], extra={"assets/a.txt": "a\n"})
++        try:
++            _evsp_git(root, "sparse-checkout", "set", "--cone", top)
++            t = m._evidence_module().Tree(root, old_git, lambda p: _os_mod.open(p, _os_mod.O_RDWR | _os_mod.O_CREAT, 0o600))
++            why = _evsp_unavailable(lambda t=t: t.fetch({"甲"}, writes={"甲"}))
++            check(f"S22 舊版 git、目錄模式已經取出 {top}:不誤擋", why is None and not (root / "assets").exists(), str(why))
++        finally:
++            shutil.rmtree(root, ignore_errors=True)
+ 
+ 
+ def _evsp_leaf_commands():
+     """參數解析器最末層的子指令 → {完整路徑: [參數名]}。解析器在 main 裡組,攔在解析那一步拿出來。"""
+     import argparse
+     m = _load_lumos_inproc()
+     got = {}
+ 
+     class _Stop(Exception):
+         pass
+@@ -666,68 +870,109 @@ def _evsp_registry_gaps(cmds, needs, free):
+         out += [f"{c} 沒有參數 {d}" for d in dests if d not in cmds.get(c, ())]
+     return out
+ 
+ 
+ # 主程式裡寫到證據資料夾、或讀帳上報告/快照/收貨紀錄路徑欄的函式 → 它靠什麼不會漏。多一支就紅:新寫的要嘛走入口登記,要嘛只問在不在。
+ _EVSP_BY_LOOP = "叫它的指令都用迴圈編號登記"
+ _EVSP_PURE = "只比對或印路徑字串,不碰檔"
+ _EVSP_READERS = {
+     **dict.fromkeys(("_replay_file_integrity", "_severity_check_row", "_review_basis_secrets", "_fix_record_path", "_fix_dispatch_base", "_retro_dir",
+                      "_retro_path_unsafe", "cmd_loop_retro", "cmd_loop_next", "_prov_read", "_disposal_security_step", "_report_reader", "_mr_read_decls",
+-                     "_loop_status_disposal", "_roster_observe", "_fr_resolve_review", "cmd_finding_rules_pending", "_fr_ledger_rounds"), _EVSP_BY_LOOP),
++                     "_loop_status_disposal", "_roster_observe", "_fr_resolve_review", "cmd_finding_rules_pending", "_fr_ledger_rounds",
++                     "_retro_path", "cmd_canary", "cmd_loop_fix_check", "_fix_check_template", "_fix_check_status", "_fix_item_repeat",
++                     "_scope_lines_dispatch_block", "_disposal_minor_release_step"), _EVSP_BY_LOOP),
++    **dict.fromkeys(("_retro_read_file", "_cap_retro_status", "_cap_retro_fix_cmd_body"), "回顧檔由 doctor、retro-stats 登記或用迴圈編號"),
++    **dict.fromkeys(("_fr_tags", "_fr_findings"), "統計與候選登記每個迴圈的 .md;登記與未登記清單用迴圈編號或出處"),
++    "_fr_ref_is_review": "登記發現時用出處;規則檢查那支問的是資料夾在不在",
++    "_retro_dossier_seen": "資料夾在不在問 _evidence_absent",
+     "_evidence_xz_scope": "loop evidence-xz 靠參數路徑",
+     "_evidence_xz_one": "loop evidence-xz 靠參數路徑",
+     "_intake_dir_status": "doctor 登記每個迴圈的 intake;問閘用迴圈編號",
+     "_fr_loop_dirs": "統計與候選登記每個迴圈的 .md;登記與未登記清單用迴圈編號或出處",
+     "_fr_fix_categories": "finding-rules stats 登記每個迴圈的 r*-fix.json",
+     "_retro_has_dossier": "資料夾與檔在不在問 _evidence_absent",
+     "_cap_retro_check": "回顧檔由 doctor、retro-stats 登記或用迴圈編號;席報告在不在問 _evidence_absent",
+     "run_doctor": "數資料夾問 _evidence_absent",
+     "_drift_c4_existing": "資料夾名問 _evidence_ask",
+     "_spec_freeze_check_out": "spec-freeze 靠參數路徑",
+     "_evidence_pack_out_check": "evidence-pack 靠參數路徑",
+     **dict.fromkeys(("_drift_c4_same_commit", "_drift_c4_print_dirs", "_stack_changed_ok", "_dispatch_lens_graph"), _EVSP_PURE),
+     **dict.fromkeys(("_evidence_fetch", "_evidence_gate", "_evidence_gate_no_module"), "入口本身"),
+     "main": "參數說明文字",
+ }
+ 
+ 
++# 回傳證據路徑或內容的函式:叫它們的等於自己在讀證據
++_EVSP_PATH_HELPERS = {"_retro_dir", "_retro_path", "_retro_read_file", "_fix_record_path", "_report_reader", "_fr_loop_dirs"}
++
++
+ def _evsp_reader_functions(src):
+-    """主程式原文裡哪些最外層函式寫到證據資料夾或那三個路徑欄(說明字串不算)。"""
++    """主程式原文裡哪些最外層函式碰得到證據:寫到證據資料夾或那三個路徑欄(說明字串不算),或叫了回傳證據路徑的函式。"""
+     import ast
+     out = set()
+     for top in ast.parse(src).body:
+         if not isinstance(top, (ast.FunctionDef, ast.ClassDef)):
+             continue
+         docs = {id(n.body[0].value) for n in ast.walk(top) if isinstance(n, (ast.FunctionDef, ast.ClassDef)) and isinstance(n.body[0], ast.Expr)}
+         if any(isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs
+                and ("review-reports" in n.value or n.value in ("report_path", "snapshot_path", "intake_path")) for n in ast.walk(top)):
+             out.add(top.name)
++        elif any(isinstance(n, ast.Name) and n.id in _EVSP_PATH_HELPERS for n in ast.walk(top)):
++            out.add(top.name)
+     return out
+ 
+ 
++def _evsp_reaching_handlers(src, seeds):
++    """指令入口(main 與 finding-rules 的分派直接叫的函式)裡,一路叫下去會叫到 seeds(碰證據的函式)的。只看名字,寧可多算。"""
++    import ast
++    funcs = {n.name: n for n in ast.parse(src).body if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
++    uses = {k: {x.id for x in ast.walk(v) if isinstance(x, ast.Name)} & set(funcs) for k, v in funcs.items()}
++    hit, grew = set(seeds), True
++    while grew:
++        more = {k for k, v in uses.items() if k not in ("main", "_fr_dispatch") and k not in hit and v & hit}
++        hit, grew = hit | more, bool(more)
++    return (uses["main"] | uses["_fr_dispatch"]) & hit
++
++
++# 會碰到證據的指令入口。多一支就紅:先把那支指令登記進 EVIDENCE_NEEDS(比對測試會跟著要求它兩版都跑),再加進來。
++# canary second(只寫帳)與 code-loop 除了 pass 以外的子指令(不讀凍結判定)登記成不需要。
++_EVSP_HANDLERS = {
++    "run_doctor", "cmd_canary", "cmd_code_loop", "cmd_evidence_pack", "cmd_severity_check", "cmd_spec_freeze",
++    "cmd_finding_rules_candidates", "cmd_finding_rules_note", "cmd_finding_rules_pending", "cmd_finding_rules_stats",
++    "cmd_loop_cap_decision", "cmd_loop_evidence_xz", "cmd_loop_fix_check", "cmd_loop_next", "cmd_loop_replay", "cmd_loop_retro",
++    "cmd_loop_retro_stats", "cmd_loop_status",
++}
++
++
+ def t_evsp_registry_guard():
+     """[S13] 每支子指令都登記過要不要證據;讀證據的都在比對清單裡;主程式新寫一支讀證據的函式要先寫明靠什麼不會漏。
+     翻紅釘:拿掉一支登記、把讀證據的改登記成不需要、多寫一支讀證據的函式 → 各自點名。"""
+     m = _load_lumos_inproc()
+     cmds, needs, free = _evsp_leaf_commands(), m.EVIDENCE_NEEDS, m.EVIDENCE_FREE
+     check("S13 前置:拿到的是真的解析器(抽三支看)", len(cmds) > 150 and {"doctor", "loop status", "security approvals payload"} <= set(cmds), str(len(cmds)))
+     check("S13 登記表跟解析器一致", _evsp_registry_gaps(cmds, needs, free) == [], str(_evsp_registry_gaps(cmds, needs, free))[:900])
+     check("S13 ★改壞★ 少登記一支 → 點名", _evsp_registry_gaps(cmds, needs, free - {"search"}) == ["沒登記:search"])
+     check("S13 ★改壞★ 登記的參數名打錯 → 點名", _evsp_registry_gaps(cmds, {**needs, "loop next": {"loop": "nope"}}, free) == ["loop next 沒有參數 nope"])
+     ran = {c for argv, _d in _EVSP_READS for c in needs if " ".join(argv).startswith(c + " ") or " ".join(argv) == c}
+     check("S13 登記要證據的每一支都有在兩版比對裡真的跑", ran == set(needs), str(set(needs) ^ ran))
+     check("S13 推送掛鉤名單與永不擋名單裡的都是真的指令", set(m.EVIDENCE_PUSH_HOOK) | set(m.EVIDENCE_NEVER_BLOCK) <= set(cmds),
+           str((set(m.EVIDENCE_PUSH_HOOK) | set(m.EVIDENCE_NEVER_BLOCK)) - set(cmds)))
+     src = Path(GRAPHCTL).read_text(encoding="utf-8")
+     got = _evsp_reader_functions(src)
+     check("S13 主程式裡碰證據路徑的函式都寫明了靠什麼不會漏", got == set(_EVSP_READERS), f"多的 {got - set(_EVSP_READERS)};已經沒有的 {set(_EVSP_READERS) - got}")
++    seeds = {k for k in got if _EVSP_READERS.get(k) not in (_EVSP_PURE, "入口本身", "參數說明文字")}
++    top = _evsp_reaching_handlers(src, seeds)
++    check("S13 會碰到證據的指令入口就是寫明的那幾支", top == _EVSP_HANDLERS, f"多的 {top - _EVSP_HANDLERS};已經沒有的 {_EVSP_HANDLERS - top}")
++    peek = src.replace("def main(", "def cmd_loop_peek(root):\n    return len(_fr_loop_dirs(root))\n\n\ndef main(", 1).replace("    blocked = _evidence_gate(ap, args)\n", "    cmd_loop_peek(1)\n    blocked = _evidence_gate(ap, args)\n", 1)
++    check("S13 ★改壞★ 新指令透過既有的讀取函式讀證據 → 入口名單點名", _evsp_reaching_handlers(peek, seeds) - top == {"cmd_loop_peek"})
++    more = _evsp_reader_functions(src + "\n\ndef cmd_new_reader(root):\n    return list(_retro_dir(root, 'x').iterdir())\n")
++    check("S13 ★改壞★ 多寫一支經由輔助函式讀的 → 抓到", more - got == {"cmd_new_reader"}, str(more - got))
+     more = _evsp_reader_functions(src + '\n\ndef cmd_new_reader(root):\n    return (root / "governance" / "review-reports").iterdir()\n')
+     check("S13 ★改壞★ 多寫一支直接讀的 → 抓到", more - got == {"cmd_new_reader"}, str(more - got))
+     root = _evsp_mini(["甲"])
+     try:
+         _evsp_lean(root)
+         with _evsp_patched("EVIDENCE_FREE", free - {"prose-lint"}):
+             r = run_inproc("prose-lint", str(root / "keep/k.txt"), cwd=root)
+             check("S13 沒登記的指令在稀疏工作樹:擋下、叫人登記", r.returncode == 2 and r.stdout == "" and "EVIDENCE_NEEDS" in r.stderr and "prose-lint" in r.stderr, r.stderr)
+             _evsp_git(root, "sparse-checkout", "disable")
+             r = run_inproc("prose-lint", str(root / "keep/k.txt"), cwd=root)
+@@ -818,13 +1063,14 @@ def t_evsp_push_gate_rc():
+         check("S17 沒登記:離開碼 1", r.returncode == 1 and r.stdout == "", f"rc={r.returncode} {r.stderr[-300:]}")
+         r = subprocess.run([sys.executable, str(_evsp_no_module(top)), "secret-scan", "--diff", "HEAD..HEAD"], cwd=root, capture_output=True, text=True, check=False)
+         check("S17 模組缺了:離開碼 1", r.returncode == 1 and "lumos update" in r.stderr, f"rc={r.returncode} {r.stderr[-300:]}")
+     finally:
+         shutil.rmtree(root, ignore_errors=True)
+         shutil.rmtree(top, ignore_errors=True)
+ 
+ 
+ def t_evsp_docs():
+     """[S16] 手冊推送那份子檔有「證據補取失敗」那一列,附可照貼的指令。翻紅釘:那一列拿掉或指令不全 → 紅。"""
++    _need_src("skills/lumos-project-notes/commands/06-代碼審與推送.md")
+     p = Path(GRAPHCTL).resolve().parents[1] / "skills" / "lumos-project-notes" / "commands" / "06-代碼審與推送.md"
+     row = next((ln for ln in p.read_text(encoding="utf-8").splitlines() if ln.startswith("| 「擋下:…審查證據沒取出")), "")
+     check("S16 有那一列,講原因、逐項處理、指令可照貼", all(x in row for x in ("git sparse-checkout disable", "index.lock", "reapply --no-cone", "lumos update")), row[:500])
+diff --git a/scripts/slim-gen.py b/scripts/slim-gen.py
+index d0d6fa8355304dc7a9f0d80b4940dc60436d2d71..fceff8c107cbfa7a43a22ff5840852510b6ce93b 100644
+--- a/scripts/slim-gen.py
++++ b/scripts/slim-gen.py
+@@ -292,49 +292,53 @@ def apply_edits(text, dels, inserts):
+         ins.setdefault(ln, []).append(txt)
+     out = []
+     for i, ln in enumerate(lines, 1):
+         for txt in ins.get(i, []):
+             out.append(txt + "\n")
+         if not kill[i]:
+             out.append(ln)
+     return "".join(out)
+ 
+ 
+-_FLOOR_GATE_BEGIN = "# ── python-floor gate begin"
+-_FLOOR_GATE_END = "# ── python-floor gate end ──"
+-
+-
+-def _strip_python_floor_gate(text):
+-    """剝掉完整版開頭「版本低於 3.14 就改用 3.14 重跑」那三行:精簡版不拉下限(Projects/最低Python版本改3.14_計劃〈範圍〉)。
+-    只有開頭沒有結尾就拒絕出貨,不猜要剝到哪。"""
+-    b = text.find(_FLOOR_GATE_BEGIN)
+-    if b < 0:
+-        return text
+-    e = text.find(_FLOOR_GATE_END, b)
+-    if e < 0:
+-        raise SystemExit("ERROR: python-floor gate 段只有開頭沒有結尾,拒絕出貨。")
+-    return text[:b] + text[text.index("\n", e) + 1:]
++# 完整版才有的段落(開頭標記, 結尾標記):
++#   python-floor  版本低於 3.14 就改用 3.14 重跑;精簡版不拉下限(Projects/最低Python版本改3.14_計劃〈範圍〉)
++#   evidence      執行前先補回沒取出的審查證據;精簡版沒帶補取模組,也沒有讀證據的指令
++_FULL_ONLY = (("# ── python-floor gate begin", "# ── python-floor gate end ──"),
++              ("# ── evidence gate begin", "# ── evidence gate end ──"))
++
++
++def _strip_full_only(text):
++    """剝掉 _FULL_ONLY 那幾段(整行)。只有開頭沒有結尾就拒絕出貨,不猜要剝到哪。"""
++    for begin, end in _FULL_ONLY:
++        b = text.find(begin)
++        if b < 0:
++            continue
++        e = text.find(end, b)
++        if e < 0:
++            raise SystemExit(f"ERROR: {begin[5:]} 段只有開頭沒有結尾,拒絕出貨。")
++        text = text[:text.rfind("\n", 0, b) + 1] + text[text.index("\n", e) + 1:]
++    return text
+ 
+ 
+ def main():
+     ap = argparse.ArgumentParser()
+     here = Path(__file__).resolve().parent
+     ap.add_argument("--src", default=str(here / "lumos"))
+     ap.add_argument("--outfile", default=str(here.parent / "dist" / "scripts" / "lumos"))
+     ap.add_argument("--keep", nargs="*", default=None, help="覆蓋預設保留清單(測試用)")
+     ap.add_argument("--emit-manifest", action="store_true")
+     ap.add_argument("--no-update-inject", action="store_true",
+                     help="跳過 update 指令拼接(合成 fixture 測試用;真實生成勿帶——拼接錨點缺失時 fail loud 是刻意保證)")
+     a = ap.parse_args()
+ 
+     keep = set(a.keep) if a.keep is not None else set(DEFAULT_KEEP)
+-    text = _strip_python_floor_gate(Path(a.src).read_text(encoding="utf-8"))
++    text = _strip_full_only(Path(a.src).read_text(encoding="utf-8"))
+     tree, funcs, seen, drop = build(text, keep)
+ 
+     # 移除清單真值:從『頂層』subparser 註冊掃出全部一級指令名,減去 keep(不硬編)。
+     # ★top_var 限定★:不然 guard/canary/... 底下巢狀子指令(list/check/...)
+     # 會被誤當一級指令收進來,見 _add_parser_name 的說明。
+     top_var = _top_subparsers_var(funcs["main"])
+     allc = set()
+     for n in ast.walk(tree):
+         nm = _add_parser_name(n, top_var=top_var) if isinstance(n, (ast.Assign, ast.Expr)) else None
+         if nm:

@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-31
-updated: 2026-12-16
+updated: 2026-12-25
 self_audit: sonnet/2026-08-21
 tags:
   - type/system
@@ -20,10 +20,11 @@ summary: |-
   DEP:scripts/lumos(唯一輸入源)｜scripts/test_lumos.py t_slim_gen/t_slim_gen_loop_registration/t_slim_gen_nested_loop_registration/t_slim_gen_keeps_comments/t_slim_gen_dist_ships_entrypoints
   TEST:25 checks 全綠(`python3 scripts/test_lumos.py -k slim_gen`)——真檔生成(--help==保留24支/py_compile 0 SyntaxWarning/dangling handler=0)+合成fixture(驗迴圈註冊真的被砍,現行白名單下無真實對象故必須合成)+巢狀迴圈合成fixture(`t_slim_gen_nested_loop_registration`,驗保留指令自己的巢狀註冊迴圈不被誤砍、頂層迴圈砍法不退化)+註解密度守衛(★產物註解密度不得低於原檔90%★,抓 ast.unparse 迴歸;哨兵 test_lumos.py 260→94 事故註解,2026-07-31 收尾時把原 brief 的 W4/百分比門檻哨兵換掉,見下方 DECISION)+交付包完整性守衛(`t_slim_gen_dist_ships_entrypoints`,斷言 dist/ 內 get.sh/uninstall.sh/install.sh/README.md/scripts/lumos/skills/lumos-project-notes/SKILL.md 皆存在、三支 .sh 皆有可執行位元)
   KEY:★2026-08-01 補追加 Task 13——組包清單再擴充,與 [[Systems/slim-install-安裝器]]/[[Systems/slim-uninstall-一行卸載]] 同批,吸取 Task 6/Task 9 兩次「新增檔案沒同步進組包清單」教訓的第三次預防性修復★:`slim/install.sh`/`slim/uninstall.sh` 的邏輯搬進新的 `slim/install.py`/`slim/uninstall.py`(★真正的邏輯所在★,`.sh` 只是薄殼),另新增 `slim/install.ps1`/`slim/uninstall.ps1`/`slim/get.ps1`(Windows 入口)——`main()` 尾段組包清單的 `for item in (...)` 迴圈當下就同步加入這 5 個新檔,不是事後才補;`.py`/`.ps1` 不進「補 chmod 0o755」的迴圈(★.py 一律經薄殼 `python <path>` 呼叫、.ps1 執行權限由 Windows PowerShell 執行原則管,Unix mode bit 對它們無意義★,只有 `.sh` 三支需要可執行位元)。`t_slim_gen_dist_ships_entrypoints` 的 expected 清單同步擴充到 12 項並更新 docstring [test:t_slim_gen_dist_ships_entrypoints]。詳見 [[Verification/2026-08-01_slim-python移植]],報告 `.superpowers/sdd/公開精簡版_實作計畫/task-13-report.md`
-  WHY:[2026-09-29 [[Projects/最低Python版本改3.14_計劃]]]完整版最低 Python 改成 3.14,主程式開頭多了「版本不夠就改用 3.14 重跑」;精簡版不拉下限,生成器(`scripts/slim-gen.py`)只剝掉用 python-floor gate begin/end 框起來的那三行呼叫,找 3.14 的函式留著(python-path 與 doctor 用得到,整段剝掉產物會在那些地方出錯)。只有開頭沒有結尾就拒絕出貨 [test:t_update_prints_python314_notice_and_slim_strips_floor]
+  WHY:[2026-09-29 [[Projects/最低Python版本改3.14_計劃]]]完整版最低 Python 改成 3.14,主程式開頭多了「版本不夠就改用 3.14 重跑」;精簡版不拉下限,生成器(`scripts/slim-gen.py`)只剝掉用 begin/end 記號框起來、完整版專用的那幾段呼叫(名單在 `_FULL_ONLY`),找 3.14 的函式留著(python-path 與 doctor 用得到,整段剝掉產物會在那些地方出錯)。只有開頭沒有結尾就拒絕出貨 [test:t_update_prints_python314_notice_and_slim_strips_floor]
   PITFALL:保留指令裡的區域變數若跟別處的內部函式同名,產生器會把那支內部函式往下的整條呼叫路徑收進產物(2026-11-02 健康檢查的迴圈變數 _say 撞到代碼審的內部函式,產物多約 7800 行) [出處:2026-11-02 測試防竄改推送前全套測試] [根因:閉包用 ast.walk 收全部層級的函式、只按名字對,區域變數或內部函式同名都當成同一支] [test:t_slim_gen] [修法:改變數名;被收進來的路徑剛好帶進呼叫了卻沒定義的名字,才會被懸空檢查抓到]
   WHY:閉包照舊把內層函式與區域變數的名字也算進去,不改成只認頂層函式 [出處:[[Projects/小缺口第二批_計劃]] 不做] [因:2026-12-24 實際換掉比過,少帶 314 支、檔案只小 3%;頂層與內層沒有同名,不會做錯事]
   PITFALL:改 run_doctor 的參數會讓精簡版 doctor 反事實測試找不到竄改點而紅,功能分支推送前本機只跑關鍵字子集碰不到它,要到 PR 的 CI 全套才現形 [出處:2026-12-15 C# 輸出批 PR CI 紅] [根因:測試把 run_doctor 整行簽名寫死當竄改點] [test:t_slim_gate_doctor_nameerror_counterfactual] [修法:改簽名時同步改測試裡的竄改點字串;本機先跑 -k t_slim_gate]
+  WHY:完整版才有的段落用開始與結束標記框起來、生成時整段剝掉,清單在生成器的 _FULL_ONLY [出處:[[Projects/審查證據不隨工作區取出_計劃]]] [因:主程式入口的證據把關要靠另一支模組,精簡版沒帶它,留著會讓稀疏的工作樹每支指令都被擋] [不選:把補取模組帶進精簡版(精簡版沒有讀證據的指令)] [test:t_evsp_slim_product_no_gate]
 verified_by:
   - "[[Verification/2026-07-31_slim-gen生成器落地]]"
   - "[[Verification/2026-07-31_公開精簡版交付]]"
