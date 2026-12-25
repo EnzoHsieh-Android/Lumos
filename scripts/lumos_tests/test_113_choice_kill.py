@@ -1747,7 +1747,8 @@ def t_choice_kill_parallel_audit_per_shard():
         aud = [e for e in _ck_gov(root, kind="cov-audit") if e.get("reach") == "none"]
         wrong = {e["fp"] for e in aud if e.get("wrong") is True}
         check("S20 兩份各抽 1 行 none:第 2 份那行判錯、第 1 份那行一致", len(_ck_gov(root, kind="run")) == 2 and len(aud) == 2 and len(wrong) == 1
-              and wrong <= {fps[2], fps[4]} and {e["fp"] for e in aud} - wrong <= {fps[1], fps[3], fps[5]}, f"{aud}\n{r.stdout[-600:]}{r.stderr[-300:]}")
+              and wrong <= {fps[2], fps[4]} and {e["fp"] for e in aud} - wrong <= {fps[1], fps[3], fps[5]},
+              f"{aud}\n{[ln for ln in r.stderr.splitlines() if '覆蓋' in ln]}\n{r.stdout[-600:]}{r.stderr[-300:]}")
         check("S20 只有第 2 份改跑全部(2、4 都 via run、殺掉)", all(evs.get(fps[i], {}).get("via") == "run" and evs[fps[i]].get("verdict") == "killed" for i in (2, 4)),
               repr({i: (evs.get(fps[i], {}).get("via"), evs.get(fps[i], {}).get("verdict")) for i in range(1, 7)}))
         check("S20 第 1 份照依覆蓋選:沒抽到的兩行 none 記 via cov", sum(1 for i in (1, 3, 5) if evs.get(fps[i], {}).get("via") == "cov") == 2,

@@ -964,6 +964,10 @@ if any(a.endswith("lumosCovAnalyze") for a in args):
             fh.write("\tbase\tanalyze\t" + os.getcwd() + "\n")
     mf = next((a.split("=", 1)[1] for a in args if a.startswith("-PlumosCovManifest=")), "")
     man = json.load(open(mf, encoding="utf-8"))
+    if os.environ.get("CK_DROP_COV"):   # 模擬平行的另一份在這份分析之前刪掉共用續跑快取裡的覆蓋資料檔
+        import glob
+        for p in glob.glob(os.path.join(os.environ["CK_DROP_COV"], ".lumos", "note-audit", "choice-cov", "*", "*.exec")):
+            os.unlink(p)
     if cov.get("analyze_fail"):
         print("FAILURE: analyze")
         sys.exit(1)
@@ -1755,6 +1759,184 @@ def t_choice_cov_parse_keys():
     c = m._choice_cov_parse('{"hits": {"0": [0]}, "nolines": [], "noclasses": false}', ["t"], {"g": 0})
     check("r2 b2 缺 nolines、缺 noclasses → 分析失敗;齊全 → t 經過 g", a[2] == "分析失敗" and b[2] == "分析失敗" and c == ({"t": {"g"}}, set(), ""),
           f"{a} {b} {c}")
+
+
+def t_choice_cov_analyze_own_copy():
+    """[選擇點平行抽查測試在CI偶發覆蓋分析失敗] 平行的兩份共用續跑快取:一份剛寫好覆蓋資料檔、還沒寫基準檔時,另一份查快取看到「有資料、沒基準」會把資料檔刪掉重量。
+    分析要讀自己暫存資料夾裡的那一份,快取被別份刪掉或清掉都不影響。判準來源:主線 CI run 51703062068 第 8 份那次紅,2026-12-25 只加延遲重現。
+    翻紅釘:分析直接讀快取路徑 → 三條都紅;存不進快取就丟掉手上的資料 → 「這次照用」那條紅。"""
+    import contextlib
+    import io
+    m = _load_lumos_inproc()
+    tmp = Path(tempfile.mkdtemp(prefix="gctl-ckc-"))
+    roots, orig = [], m._write_bytes_atomic
+    ns = {"_jx_struct": __import__("struct")}
+    exec(_CKC_JX, ns)
+    ns["_jx_write"](str(tmp / "src.exec"), "x", [("x/Vm", [True])])
+    data = (tmp / "src.exec").read_bytes()
+    (tmp / "cache").mkdir()
+
+    def part(k):
+        cb = _ckc_cb_stub(m, ["alpha", "bravo"], {"alpha": "alphaCase", "bravo": "bravoCase"})
+        (tmp / k).mkdir()
+        cb.c.scratch, cb.pkgs, cb.ep = str(tmp / k), {"x"}, str(tmp / "src.exec")
+        cb.prep._cache_path = lambda _g, n: str(tmp / "cache" / f"{n}.exec")
+        cb.wrapped, cb.prep.cached_n = {"alpha": True, "bravo": True}, 0
+        return cb
+    try:
+        a, b, gone = part("a"), part("b"), []
+
+        def write(path, raw):
+            orig(path, raw)
+            if Path(path) == tmp / "cache" / "alpha.exec" and not gone:   # a 剛寫好資料檔、還沒寫基準檔:b 這時查快取
+                gone.append(b.cached())
+                gone.append(not Path(path).exists())
+        m._write_bytes_atomic = write
+        a.after("alpha", (0, "ok", 1.0, False), 600.0)
+        m._write_bytes_atomic = orig
+        check("交錯成立:b 查快取時把 a 剛寫好的那份刪掉、兩支都要重量", gone == [["alpha", "bravo"], True], str(gone))
+        check("存進續跑快取的才算留得下來(沒量完時的提示看這個數)", a.kept == 1 and b.kept == 0, f"{a.kept} {b.kept}")
+        check("a 要分析的那份還在、內容沒變", Path(a.got["alpha"]).is_file() and Path(a.got["alpha"]).read_bytes() == data, str(a.got))
+        for n in ("alpha", "bravo"):
+            b.after(n, (0, "ok", 1.0, False), 600.0)
+        e = part("e")   # 只有基準存不進去(同名的資料夾佔著):下次續跑用不到,不算留得下來
+        e.prep._cache_path = lambda _g, n: str(tmp / "cache" / f"e-{n}.exec")
+        Path(m._choice_cov_base_path(str(tmp / "cache" / "e-alpha.exec"))).mkdir()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            e.after("alpha", (0, "ok", 1.0, False), 600.0)
+        check("基準存不進續跑快取 → 照用、不算留得下來、講一次", e.kept == 0 and "alpha" in e.got and err.getvalue().count("存不進續跑快取") == 1, f"{e.kept} {e.got} {err.getvalue()}")
+        c = part("c")
+        todo = c.cached()
+        shutil.rmtree(tmp / "cache")   # 別的呼叫清續跑快取
+        check("從快取沿用的也自己留一份:整個快取清掉後兩份都還在", todo == [] and sorted(c.got) == ["alpha", "bravo"] and len(set(c.got.values())) == 2
+              and all(Path(p).is_file() and Path(p).read_bytes() == data for p in c.got.values()), f"{todo} {c.got}")
+        d = part("d")   # 整個快取資料夾已經不在(上一步刪的),這次量到的存不進去:照用自己那一份,並講一次
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            for n in ("alpha", "bravo"):
+                d.after(n, (0, "ok", 1.0, False), 600.0)
+        check("存不進續跑快取 → 這次照用、不算沒產出,而且只講一次", d.why == {"alpha": "", "bravo": ""} and all(Path(p).read_bytes() == data for p in d.got.values())
+              and len(d.got) == 2 and err.getvalue().count("存不進續跑快取") == 1, f"{d.why} {d.got}\n{err.getvalue()}")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            d.c.baselines["alpha"] = (0, "t", 1.0, False, False)   # 這次量完一支、還差兩支
+            m._KillPrep._short_note(d.prep, d.c, d, ["alpha", "bravo", "charlie"], {n: n for n in ("alpha", "bravo", "charlie")}, lambda: True, 0)
+        check("存不進續跑快取又沒量完 → 不說再跑一次會接著量", "還差 2 支" in err.getvalue() and "接著量" not in err.getvalue(), err.getvalue())
+        d.c.scratch = str(tmp / "nope")
+        d.got.clear()
+        check("自己的暫存資料夾也寫不進去 → 記覆蓋資料沒產出", d.take("alpha", data) == (None, False) and d.why["alpha"] == "覆蓋資料沒產出" and not d.got, str(d.why))
+        root, fake = _ckc_repo(1, {"__cov__": {"pass": {"alphaCase": [1]}}})
+        roots += [root, fake]
+        r = _ckc_run(root, fake, CK_DROP_COV=str(root))
+        reach = _ckc_reach(root)
+        left = sorted(p.suffix for p in (Path(root) / ".lumos" / "note-audit" / "choice-cov").glob("*/*"))
+        check("整條跑的現場成立:快取真的有寫(基準檔兩份還在)、覆蓋資料檔真的被刪光", left == [".json", ".json"], str(left))
+        check("整條跑:分析開始前快取裡的覆蓋資料被刪光 → 照樣分得出 clause", len(reach) == 1 and reach[0].get("reach") == "clause", f"{reach}\n{r.stderr[-900:]}")
+    finally:
+        m._write_bytes_atomic = orig
+        _ck_cleanup(*roots, tmp)
+
+
+def t_choice_cov_analyze_fail_says_why():
+    """[選擇點平行抽查測試在CI偶發覆蓋分析失敗] 「分析失敗」的每個出口在標準錯誤講得出是哪一種;分析指令失敗或逾時另帶輸出摘錄,指令失敗帶回傳碼。
+    摘錄遮掉憑證、隔離工作樹與家目錄的路徑,跳脫控制字元,長度有上限;帳上的原因照舊只有「分析失敗」。
+    判準來源:問題單〈什麼條件算修好〉。翻紅釘:任一出口不印或印成別種 → 那一案紅;摘錄不遮 → 憑證那條紅。"""
+    import contextlib
+    import io
+    import json as _j
+    import types
+    m = _load_lumos_inproc()
+    orig = m._kill_run
+    tmp = Path(tempfile.mkdtemp(prefix="gctl-ckc-"))
+    good = {"hits": {"0": [0], "1": []}, "nolines": [], "noclasses": False}
+    num = [0]
+
+    def go(res=(0, "", 1.0, False), out=None, run_cmd=_CKM_CMD, block="", scratch=True):
+        num[0] += 1
+        sc = tmp / f"s{num[0]}"
+        sc.mkdir()
+        if block:
+            (sc / block).mkdir()
+        gk = ("kotlin-junit", None)
+        c = types.SimpleNamespace(gkey=gk, baselines={}, floor=3.0, scratch=str(sc) if scratch else None, run_cmd=run_cmd, run_dir=str(tmp),
+                                  wt=str(sc / "wt"), mstate={})
+        prep = m._KillPrep(m.time.monotonic() + 9999, {gk}, {"g": {"exc": "", "pkg": "x"}}, None)
+        ran = []
+
+        def fake(*_a, **_k):
+            ran.append(1)
+            if out is not None:
+                (sc / "lumos-cov-out.json").write_text(out, encoding="utf-8")
+            return res
+        m._kill_run = fake
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            got = prep._analyze(c, m._choice_merge_shape(_CKM_CMD), "debug", ["甲", "乙"], {"甲": "a.exec", "乙": "b.exec"}, ["g"])
+        return got, err.getvalue(), ran
+    try:
+        full = _j.dumps(good)
+        cases = [
+            ("初始化腳本的路徑算不出來", dict(scratch=False), "分析初始化腳本寫不進去", False),
+            ("初始化腳本寫不進去", dict(block=m._CHOICE_COV_ANALYZE_NAME), "分析初始化腳本寫不進去", False),
+            ("分析清單寫不進去", dict(block="lumos-cov-manifest.json"), "分析清單寫不進去", False),
+            ("上一次的分析輸出刪不掉", dict(block="lumos-cov-out.json"), "上一次的分析輸出刪不掉", False),
+            ("組不出分析指令", dict(run_cmd="make test"), "組不出分析指令", False),
+            ("分析指令回非 0", dict(res=(3, "開頭\n* What went wrong:\n讀不到 x.exec\n\n* Try:\n", 1.0, False), out=full), "分析指令回 3", True),
+            ("分析指令逾時", dict(res=(None, "卡在這裡", 60.0, True), out=full), "分析指令逾時", True),
+            ("沒有輸出檔", dict(), "分析輸出讀不到", True),
+            ("輸出不是 JSON", dict(out="{壞"), "分析輸出不是 JSON", True),
+            ("輸出缺欄位", dict(out='{"hits": {}}'), "分析輸出的形狀不對", True),
+            ("樹上沒有類別", dict(out=_j.dumps(dict(good, noclasses=True))), "樹上沒有編好的類別", True),
+        ]
+        for name, kw, want, runs in cases:
+            if name in ("初始化腳本的路徑算不出來",):   # 沒有暫存資料夾時整段都算不出路徑:只換掉算路徑那一支
+                keep, m._choice_merge_init_path = m._choice_merge_init_path, lambda *_a, **_k: None
+                try:
+                    got, err, ran = go()
+                finally:
+                    m._choice_merge_init_path = keep
+            else:
+                got, err, ran = go(**kw)
+            check(f"{name} → 分析失敗,標準錯誤一行講是這一種", got == ({}, set(), "分析失敗") and err.count("覆蓋分析失敗") == 1 and f"覆蓋分析失敗——{want}" in err
+                  and err.count("\n") == 1 and bool(ran) is runs, f"{got} {ran}\n{err}")
+            if name == "分析指令回非 0":
+                check("指令失敗帶輸出摘錄(Gradle 的 What went wrong 那段)", "讀不到 x.exec" in err, err)
+            if name == "分析指令逾時":
+                check("逾時帶上限秒數與輸出尾巴", "60 秒" in err and "卡在這裡" in err, err)
+        got, err, _r = go(out=_j.dumps(dict(good, hits={"0": [0]})))
+        check("輸出缺乙那一支 → 只有乙不放進結果、講缺幾支與名字", got[0] == {"甲": {"g"}} and got[2] == "" and "覆蓋分析失敗——分析輸出缺 1 支測試" in err and "乙" in err, f"{got}\n{err}")
+        got, err, _r = go(out=full)
+        check("對照:分析成功 → 不印", got == ({"甲": {"g"}, "乙": set()}, set(), "") and err == "", f"{got}\n{err}")
+        hide = ["hunter2", "s3cr3t", "ghp_" + "a" * 36, "abc.def.ghi", "u5er:pa55", "k3yp4ss", "MIIBfake"]
+        noisy = ("x" * 5000 + f"\nstorePassword={hide[0]}\nAPI_TOKEN: \"{hide[1]} 有空白\"\nclone {hide[2]}\nAuthorization: Bearer {hide[3]}\n"
+                 f"https://{hide[4]}@host/x\n-storepass {hide[5]}\n-----BEGIN PRIVATE KEY-----\n{hide[6]}\n-----END PRIVATE KEY-----\n\x1b[31m結尾")
+        for label, txt in (("尾巴", noisy), ("What went wrong 那段", "* What went wrong:\n" + noisy.split("\n", 1)[1])):
+            _g, err, _r = go(res=(1, txt, 1.0, False))
+            check(f"摘錄({label})不印憑證、跳脫控制字元、長度有上限、看得到結尾", not [h for h in hide if h in err] and "有空白" not in err and "\x1b" not in err
+                  and "結尾" in err and len(err) < 1200, err)
+        for line, gone in (("SIGNING_KEY=abc123XYZ", "abc123XYZ"), ("STORE_PWD=abc123XYZ", "abc123XYZ"), ("Authorization: token abc123XYZ", "abc123XYZ"),
+                           ("Proxy-Authorization: Digest username=u, response=abc123XYZ", "abc123XYZ"), ("password    =    abc123XYZ", "abc123XYZ"),
+                           ("https://u:p@ss123@host/x", "ss123"), ("signing.secret.value=abc123XYZ", "abc123XYZ"),
+                           ("storePassword 'abc123XYZ'", "abc123XYZ"), ('keyPassword "abc123XYZ"', "abc123XYZ"), ("password => abc123XYZ", "abc123XYZ"),
+                           ("password='abc def", "def"), ('password="ab\\"cdEFG123"', "cdEFG123"), ('{\\"password\\": \\"abc123XYZ\\"}', "abc123XYZ"),
+                           ("curl -u admin:abc123XYZ https://x", "abc123XYZ"), ("<password>abc123XYZ</password>", "abc123XYZ"),
+                           ("curl -uadmin:abc123XYZ https://x", "abc123XYZ"), ("curl -sSu 'admin:abc 123XYZ' https://x", "123XYZ"), ("curl --user=admin:abc123XYZ https://x", "abc123XYZ"),
+                           ('<string name="api_key">abc123XYZ</string>', "abc123XYZ"), ('<property name="password" value="abc123XYZ"/>', "abc123XYZ"),
+                           ('password.set("abc123XYZ")', "abc123XYZ"), ("token \x1b[1m= \x1b[32mabc123XYZ", "abc123XYZ")):
+            out = m._kill_mask_creds(line)
+            check(f"憑證寫法 {line!r} → 值遮掉、看得出是哪一種", gone not in out and "***" in out, out)
+        for line in ("docker run -u 1000:1000 img", "git push -u origin:main", "Unexpected token: }", "> Task :app:signingKey = null", "org.gradle.TokenException: /w/lumos-cov-0.exec", "e: file:///a/Token.kt:3:5 Unresolved reference", "basic configuration failed",
+                     "讀不到 /w/secret-store/lumos-cov-0.exec (No such file or directory)"):
+            check(f"不是憑證的診斷照印:{line[:40]!r}", m._kill_mask_creds(line) == line, m._kill_mask_creds(line))
+        cut = "password=" + "Q" * 900
+        _g, err, _r = go(res=(1, cut, 1.0, False))
+        check("憑證比摘錄還長 → 先遮再截,不會只剩後半段沒遮到", "password=" in err and "QQ" not in err, err)
+        _g, err, _r = go(res=(1, f"{tmp}/s{num[0] + 1}/wt/app/x.exec 不見", 1.0, False))
+        check("隔離工作樹的路徑換成 <worktree>", "<worktree>/app/x.exec 不見" in err, err)
+    finally:
+        m._kill_run = orig
+        _ck_cleanup(tmp)
 
 
 def t_choice_cov_prune_keep():
