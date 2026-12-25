@@ -150,26 +150,19 @@ def t_contract_diff_removed_fingerprint_fields():
 
 
 def t_contract_diff_ci_and_hook_wiring():
-    """[S52] CI 的 prep 與 shards 各有「裝釘版本的 oasdiff」一步,帶 token、五次重試、比對寫死的 sha256;_CI_TEST_TOOL_STEPS 有五支、真 ci.yml 用
-    gh release download 的步驟是 8 個;掛鉤「中斷就停」清單有 contract-diff 那一行。預期值表 S52。
-    應抓到的錯:CI 沒裝 oasdiff(真工具測試在 CI 記成跳過、跳過數超標判紅)、下載不驗雜湊、只裝在一個工作;掛鉤接了這道閘卻沒列進
+    """[S52] CI 的 prep 與 shards 裝工具的共用動作有「裝釘版本的 oasdiff」一步(兩個工作都用它由 t_ci_yml_test_tools_in_sync 守),帶 token、五次重試、比對寫死的 sha256;_CI_TEST_TOOL_STEPS 有五支;掛鉤「中斷就停」清單有 contract-diff 那一行。預期值表 S52。
+    應抓到的錯:CI 沒裝 oasdiff(真工具測試在 CI 記成跳過、跳過數超標判紅)、下載不驗雜湊;掛鉤接了這道閘卻沒列進
     「中斷就停」清單(t_prepush_interrupt_stops_every_gate 照清單逐支驗,漏列就驗不到它被中斷時有沒有停)。"""
     import re as _re
-    _need_src(".github/workflows/ci.yml")
-    _need_src("scripts/hooks/pre-push")
+    _need_src(".github/actions/test-tools/action.yml", "scripts/hooks/pre-push")
     hook = (Path(GRAPHCTL).resolve().parent / "hooks" / "pre-push").read_text(encoding="utf-8")
     check("S52 掛鉤「中斷就停」清單有 contract-diff 那一行", _re.search(r"^# 中斷就停:contract-diff\|介面契約差異\|", hook, flags=_re.MULTILINE) is not None, "")
-    ci = (Path(GRAPHCTL).resolve().parent.parent / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    jobs = _ci_job_steps(ci)
     name = "裝釘版本的 oasdiff"
-    for job in ("prep", "shards"):
-        blk = jobs.get(job, {}).get(name, "")
-        check(f"S52 {job} 有「{name}」、帶 GH_TOKEN 與五次重試、比對寫死的 64 碼 sha256、裝 1.43.0",
-              bool(blk) and "GH_TOKEN: ${{ github.token }}" in blk and "for i in 1 2 3 4 5; do" in blk and "sha256sum -c" in blk
-              and _re.search(r'OASDIFF_SHA256: "[0-9a-f]{64}"', blk) is not None and 'OASDIFF_VERSION: "1.43.0"' in blk, blk[:300])
+    blk = _ci_test_tools_steps()[1].get(name, "")
+    check(f"S52 共用動作有「{name}」、帶 GH_TOKEN 與五次重試、比對寫死的 64 碼 sha256、裝 1.43.0",
+          bool(blk) and "GH_TOKEN: ${{ github.token }}" in blk and "for i in 1 2 3 4 5; do" in blk and "sha256sum -c" in blk
+          and _re.search(r'OASDIFF_SHA256: "[0-9a-f]{64}"', blk) is not None and 'OASDIFF_VERSION: "1.43.0"' in blk, blk[:300])
     check("S52 _CI_TEST_TOOL_STEPS 有五支、含裝 oasdiff", len(_CI_TEST_TOOL_STEPS) == 5 and name in _CI_TEST_TOOL_STEPS, str(_CI_TEST_TOOL_STEPS))
-    n = sum("gh release download" in b for j, s in jobs.items() if not j.endswith("#order") for b in s.values())
-    check("S52 真 ci.yml 用 gh release download 的步驟是 8 個", n == 8, str(n))
 
 
 def _cd_ppc_calls(lines):
