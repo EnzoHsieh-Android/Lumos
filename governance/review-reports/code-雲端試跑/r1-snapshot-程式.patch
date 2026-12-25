@@ -1,0 +1,1239 @@
+diff --git a/.github/workflows/cloud-run.yml b/.github/workflows/cloud-run.yml
+new file mode 100644
+index 000000000..4ec55064b
+--- /dev/null
++++ b/.github/workflows/cloud-run.yml
+@@ -0,0 +1,74 @@
++# 雲端試跑(Systems/雲端試跑):把重的測試實驗搬到這裡跑。★不是放行證據★,只有手動觸發,由 scripts/cloud_run.py send 送。
++# 名字不能跟正式檢查一樣:lumos ci-wait 靠名字認正式檢查。
++name: cloud-run
++run-name: cloud-run ${{ fromJSON(inputs.request).id }}
++on:
++  workflow_dispatch:
++    inputs:
++      request:
++        description: 由 scripts/cloud_run.py 產生的請求;不要手打
++        required: true
++        type: string
++permissions:
++  contents: read
++# 一次只跑一趟;等待中的不會被新來的擠掉
++concurrency:
++  group: cloud-run
++  queue: max
++jobs:
++  prepare:
++    name: 驗請求(試跑,不是放行證據)
++    runs-on: ubuntu-latest
++    timeout-minutes: 5
++    outputs:
++      commit: ${{ steps.request.outputs.commit }}
++      machines: ${{ steps.request.outputs.machines }}
++    steps:
++      - uses: actions/checkout@v4
++        with:
++          persist-credentials: false
++      - uses: actions/setup-python@v5
++        with:
++          python-version: "3.14"
++      - id: request
++        env:
++          REQUEST: ${{ inputs.request }}
++        run: python scripts/cloud_run.py cloud
++  run:
++    name: 第 ${{ matrix.machine }} 台(試跑,不是放行證據)
++    needs: prepare
++    runs-on: ubuntu-latest
++    timeout-minutes: 45
++    strategy:
++      fail-fast: false
++      matrix:
++        machine: ${{ fromJSON(needs.prepare.outputs.machines) }}
++    steps:
++      - run: echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"   # 工具照這個時間算自己什麼時候該停手
++      # 工具用主線那一版,被測的提交放另一個資料夾
++      - uses: actions/checkout@v4
++        with:
++          path: tool
++          persist-credentials: false
++      - uses: actions/checkout@v4
++        with:
++          path: subject
++          ref: ${{ needs.prepare.outputs.commit }}
++          fetch-depth: 0
++          persist-credentials: false
++      - uses: actions/setup-python@v5
++        with:
++          python-version: "3.14"
++      - uses: ./subject/.github/actions/test-tools   # 被測提交自己那份,工具版本才跟正式檢查一樣
++      - name: 照請求跑
++        env:
++          REQUEST: ${{ inputs.request }}
++          MACHINE: ${{ matrix.machine }}
++        run: python tool/scripts/cloud_run.py cloud --machine "$MACHINE" --subject subject --out result.json
++      - uses: actions/upload-artifact@v4
++        if: always()
++        with:
++          name: result-${{ matrix.machine }}
++          path: result.json
++          if-no-files-found: error
++          retention-days: 14
+diff --git a/.gitignore b/.gitignore
+index 252a2ca26..ccbc8f6d8 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -31,16 +31,18 @@ governance/review-reports/**/*.stderr
+ # 卷證壓縮指令(lumos loop evidence-xz)被強制中斷時原子寫入留下的暫存檔、與回退腳本(解回原檔)的暫存檔;只限卷證資料夾,
+ # 筆記寫入中斷的 *.tmp-wlf 照舊在 git status 看得到(Projects/卷證壓縮存放與凍結排除卷證_計劃)
+ governance/review-reports/**/*.tmp-wlf
+ governance/review-reports/**/*.restore-tmp
+ # loop replay --freeze 的暫存檔:正常會被換上位或清掉,舊版擋下時會留下(2026-10-07 修)
+ governance/replay/*/.verdict*.tmp
+ 
+ # 測試 runner 的失敗快取(--ff 用;每輪重寫,不進版控)
+ .lumos/test-cache*.json
+ .lumos/test-durations-run*.json
++# 雲端試跑在本機留的請求與結果(Systems/雲端試跑);不是放行證據,不進版控
++.lumos/cloud-run/
+ governance/runtime/
+ # 推播漏網週跑的零命中查詢字串:agent 當下打的自由文字,只留本機、不進公開 repo(Projects/推播miss量測_計劃 S4)
+ governance/eval/lens-utilization/local/
+ 
+ # 新增告警閘解出來的兩份快照(每次隨機名、跑完即刪;強殺時會留殘骸,下次開跑會清超過一天的)
+ .lumos/lintbase-*/
+diff --git a/CLAUDE.md b/CLAUDE.md
+index 823429234..5a8f638e7 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -100,11 +100,13 @@
+ 改完程式先跑跟改動相關的子集,全套(約 8 分鐘、3700+ 案例)留給推送前的閘(推 main 時)與 PR 的 CI(推功能分支時):
+ 
+ ```
+ python3.14 scripts/test_lumos.py -k <關鍵字>
+ ```
+ 
+ 測試要用 Python 3.14 跑(系統內建的 `python3` 若是 3.9,測試總檔跑不起來;[[Projects/最低Python版本改3.14_計劃]])。關鍵字比對測試函式名(例:`-k stop_block`、`-k codex`);對照組 Codex 曾因在對話裡跑全套而超時([[Projects/Codex行為精修_計劃]] 基線)。
+ 
+ 真的要在本機跑全套,直接 `python3.14 scripts/test_lumos.py` 不帶參數:執行器自己切成 4 片(`LUMOS_TEST_SHARDS` 調)、各開子程序同時跑再彙總,約 4-5 分鐘(不含排隊:同一台機器有別的推送或整套測試在跑時會先等);要單一程序跑才加 `--serial`(約 8 分鐘,機器忙時會拖到好幾個小時)。在對話裡跑全套一律放背景。([[Projects/測試總檔預設切片_計劃]])
+ 
++同一支測試要重複跑很多次、要邊加負載邊跑、或要驗「改壞了會不會紅」時,送到 GitHub 的機器跑,不要拖慢本機:`python3.14 scripts/cloud_run.py send --test <測試名> --repeat 27 --machines 3`(加 `--diff` 連還沒推送的改動一起送,`--preview` 只看會公開什麼)。送出去的內容會公開;結果只給開發看,不能當放行證據,也不能拿來取代上面的子集與下面的檢查([[Systems/雲端試跑]])。
++
+ 推送前的閘會自己看這次改了什麼:只改 README / docs / assets 這類文件就只跑文件子集(`--suite docs`),改到程式但判成 light 的、或推的是功能分支(不是 main、master、遠端預設分支)的,跑文件子集加跟改動有關的測試(`--suite keys`:改到的測試本身、讀主程式原文的守衛、原始碼提到改到的名字的;有時間上限,略過幾支會印出來、由雲端跑),推 main 才在本機跑全套;功能分支的全套由 PR 的 CI 跑(PR 事件一律全套),合併一律走 PR、等 PR 最新頭提交的 `lumos ci-wait --sha <PR 頭提交>` 判定是 green 才合併(一般合併,不要 squash、rebase),合併後再對 main 的合併提交 `ci-wait` 一次([[Projects/推送只跑受影響測試_計劃]])。CI 對純文件推送也只跑文件子集。細節在 [[Systems/bound-tests-gate]]。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/guard-kill.md b/docs/lumos-toolchain-knowledge/Systems/guard-kill.md
+index 286d29274..bf1d1c61e 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/guard-kill.md
++++ b/docs/lumos-toolchain-knowledge/Systems/guard-kill.md
+@@ -117,20 +117,21 @@ summary: |-
+   WHY:選擇點流程、人裁與感染觀測借這支函式跑臨時配方時,跟筆記登記的配方一樣依模組分組、一樣看表的錯;配方自帶的 module 欄進來就丟掉,交回呼叫端的列與逐列回呼帶引擎分到的模組 [出處:[[Projects/選擇點與人裁依模組換指令_計劃]]〈組鍵〉;取代 [[Projects/多模組依模組選測試指令_計劃]] 當時「臨時配方不分」的暫時做法] [因:不分的話,有表的專案同一支表內模組的測試在合約測試閘與一般殺傷力驗證綠、在選擇點與人裁找不到;選擇點與人裁的事前檢查已改成看同一組的指令,不會事前看一條、實際跑另一條] [不選:信任呼叫端配方帶的 module 欄(兩邊各算一次分組,由選擇點逐列核對保底)] [代價:選擇點端與引擎各掃一次測試檔索引] [test:t_guard_kill_module_cmd] [test:t_choice_kill_module_cmd]
+   WHY:殺傷力驗證因模組指令表拒跑的三種錯誤說明(表有錯、同名都在表內、一半表內一半表外)都以固定標記「模組指令表:」開頭,同名那句的模組項數最多列五項 [出處:governance/review-reports/code-多模組依模組選測試指令/r1-intake.md 的 a4、r1] [因:跟合約測試閘、規格閘認同一個標記,讀結果的一個開頭就認得出這一列為什麼沒跑;同名測試遍佈幾百個模組時一列錯誤不會長到幾萬字] [test:t_guard_kill_module_cmd]
+   WHY:同一次殺傷力驗證裡,同一個平台、同一個起點提交的各組依序共用一棵隔離工作樹(_KillTrees),沿用前用既有的簿記判法驗樹乾淨,不乾淨或查不到就另開;樹留到那個平台的最後一個組才收,平台交錯時同時開著的樹數上限是平台數 [出處:[[Projects/選擇點與人裁依模組換指令_計劃]]〈共用工作樹〉與〈成本〉] [因:新樹沒有建置產物,每組各開一棵等於每組從頭建置,實驗專案量到一次 34 到 52 秒,三十組會吃掉選擇點總時限的一半以上] [不選:開 Gradle 建置快取(不想讓殺傷力判定依賴建置快取的正確性);設模組組數上限(沒有量過真實專案);把樹留到下一次呼叫給感染觀測用(收尾綁在一次呼叫裡,中斷清理靠這一點)] [代價:--keep-worktree 留下的不再是單一組的現場;樹佔的磁碟是各組建置產物的聯集;沒有版控又影響測試的殘留後面的組看得到] [test:t_guard_kill_shared_tree]
+   WHY:開跑前的未提交警告改用既有的簿記判法(_dirty_non_bookkeeping,連沒被追蹤的檔一起算),只有簿記檔沒提交時不印 [出處:[[Projects/選擇點與人裁依模組換指令_計劃]]〈問題單 13 點處置〉第 13 點] [因:選擇點每跑一行就寫治理帳、接著人裁再叫殺傷力驗證,原本自己讀 git status 原文的寫法每次都警告,而簿記檔沒提交不代表配方或測試沒提交] [不選:只扣治理帳一支(同一個症狀開第二套清單)] [代價:留痕資料夾裡有沒提交的檔時不再提醒;知識庫放在 repo 子資料夾的佈局路徑對不上清單,警告照印] [test:t_guard_kill_dirty_gov_only]
+   WHY:選擇點的 C# 跑法在同一份壞版配第二支以後的測試時,由工具在 dotnet test 後面加 --no-build 沿用上一次建置;只在工具確定上一次 dotnet 呼叫建置的就是同一份壞版時才加(那一次是壞法、沒逾時、有結果、沒有編譯錯誤行、寫檔後修改時間有錯開),基準與暖身一律清掉這個記號;沿用那一次逾時就不重跑、照逾時記;沒逾時而沒有結果才照原指令重跑一次、判定只看原指令那一次,重跑之前有人要求停下或總時限已用完就不重跑、那一處不記判定;LUMOS_SKIP_CHOICE_CS_REUSE=1 關掉 [出處:[[Projects/CSharp改壞檢查同一壞法只建置一次_計劃]];使用者 2026-12-18「甲、照建議」] [因:同一份壞版還原又寫回後內容沒變、只有修改時間變新,建置工具照修改時間又編一次;量到逐支各自建置 48 到 51 秒、沿用後 37 到 39 秒] [不選:合併快篩(要改判定來源,另開計劃)、指令旗標與帳欄(設計審第二輪拿掉:要動參數鏈與凍結的帳字面)] [代價:測試主機啟動與找測試的時間每支照付;建置時依篩選條件產碼的專案工具看不出來,靠環境變數關掉] [test:t_cs_choice_reuse_build]
+   WHY:壞法那次如果是 xcodebuild-test 自己說沒跑成,記錯誤、不找測試名歸因 [出處:[[Projects/iOS測試照名字自動對到完整名稱_計劃]] 設計審 r1] [因:壞法讓測試變成跳過時沒有抓到壞法,而 Xcode 印的「0 failures」含失敗字樣,會被當成強證據;Stryker 也把測試執行出錯列為無效、不算殺掉] [不選:一律照結束碼非 0 算抓到] [applies:Swift 平台] [test:t_xcodebuild_test_guard_kill_not_run]
+   WHY:測試指令的 {LUMOS} 換成跑這次檢查的 Python 加這支主程式,兩個各自加過引號的詞;指令叫到 swift test 時測試名照正規式跳脫 [出處:[[Projects/iOS測試照名字自動對到完整名稱_計劃]] 範圍 4、5] [因:全機安裝的 lumos 可能比跑檢查的這一份舊、沒有新指令;swift test 的篩選收正規式,名稱帶直線會跑到別支] [代價:這個佔位符不能寫在引號裡,健檢會點名] [test:t_run_cmd_lumos_token] [test:t_swift_test_filter_escapes_name]
+   WHY:有 Swift 壞法時選擇點一律只跑一份,不照 choice_kill.parallel [出處:[[Projects/iOS改動選擇點_計劃]]] [因:同一台模擬器上同一個 App 只有一份,後裝的會蓋掉先裝的] [不選:每份各開一台模擬器(記憶體與開機時間沒量過)] [代價:壞法多的時候比較久] [applies:Swift 平台] [test:t_sw_choice_timeout_and_single]
+   WHY:Swift 的壞法時限跟這棵隔離樹量過最久的基準取大,逾時時連子孫程序一起收 [出處:[[Projects/iOS改動選擇點_計劃]]] [因:只有第一支測試的基準含冷編譯,後面的很短、壞法重編很久;Xcode 的編譯程序各自另開群組,沒收掉會繼續寫同一個建置資料夾、弄壞下一個壞法] [不選:每個壞法開新的建置資料夾(每次都冷編譯)] [applies:Swift 平台] [test:t_sw_choice_timeout_and_single]
+   WHY:隔離工作樹裡跑 Swift 測試時,建置資料夾放在那棵樹旁邊、收尾一起刪;靠隔離樹登記表認,殺傷力驗證與修正關卡共用同一處 [出處:[[Projects/iOS改動選擇點_計劃]]] [因:不指定時 Xcode 照工作目錄在使用者資料夾留一個,每跑一次多一個] [不選:替執行合約測試的函式加參數(每個呼叫端都要記得傳)] [applies:Swift 平台] [test:t_sw_choice_derived_data]
++  WHY:雲端試跑的改壞測試驗證不走 guard kill,判得比這裡嚴(例外、逾時、編不過都不算抓到) [出處:[[Projects/雲端試跑_計劃]]] [因:那邊是臨時指定、在雲端重複多次,不寫配方也不記殺傷力帳本] [不選:共用歸因函式]
+ related:
+   - "[[Projects/guard殺傷力驗證_計劃]]"
+   - "[[Systems/check-t-sentinel]]"
+   - "[[Systems/test-profile-multiplatform]]"
+   - "[[Verification/2026-07-10_guard殺傷力驗證]]"
+   - "[[Projects/併發與效能表態要合約背書_計劃]]"
+   - "[[Projects/殺傷力配方失配提醒_計劃]]"
+ aliases:
+   - 殺傷力驗證
+ decisions:
+diff --git a/docs/lumos-toolchain-knowledge/Systems/secret-scan.md b/docs/lumos-toolchain-knowledge/Systems/secret-scan.md
+index 4a53266a9..0a8254c1d 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/secret-scan.md
++++ b/docs/lumos-toolchain-knowledge/Systems/secret-scan.md
+@@ -98,20 +98,22 @@ REVISIT:[when-status:Projects/秘密掃描與套件弱點接進推送前_計劃=
+ 補掃算「碰到的位置」那一支 git(`_ss_touched`)不走 `_lens_git`,也不整個交給 `_lint_spawn`:它的輸出可能上 GB(範圍裡每支改到的檔的 `-U0` 差異),共用的 `_lens_git` 整份捕獲、`_lint_spawn` 寫檔,記憶體或暫存都沒有上限,所以這裡邊讀邊算、每一行只留開頭。其餘照共用那一套:開程序前先擋中斷訊號(SIGTERM,加上處理器會丟例外的 SIGINT、SIGHUP)、登記完才解除(跟 `_lint_spawn` 共用 `_lint_spawn_mask`),讀完交給 `_lint_wait` 等,逾時與例外收整個程序群組(`_kill_proc_group`)。共用層沒有「邊讀邊限時」,所以讀的期間另開一個計時器,截止時間一到就收整個程序群組讓讀取結束;計時器收掉之後主程序才等那支程序。
+ 
+ REVISIT:2027-06-30 看共用層(`_lint_spawn`、`_lint_wait`、`_lens_git` 那一族)有沒有長出「邊讀邊限長、邊讀邊限時」的開程序函式:有就把 `_ss_touched` 換過去、刪掉它自己的計時器;沒有就把日期往後推半年,並記一句這段期間有沒有第二個呼叫端也需要它(有第二個就該抽成共用的)。
+ 
+ 暫存資料夾(系統暫存區、只有本人讀得到)裡有工具的報告與錯誤輸出,以及補掃寫的窗口——改動附近的明文片段,秘密就在裡面;正常結束、Ctrl-C、SIGTERM、SIGHUP 都會刪掉,SIGKILL 與斷電會留下。
+ 
+ ## --json 模式(證據包用)
+ 
+ `lumos secret-scan --diff A..B --json`:判定順序跟上面一樣,只是不印人讀的句子、不記任何一本治理帳、不寫狀態檔,標準輸出只有一行 `{"status": …, "hits": […], "waived_hits": […], "unseen": {…}}`,離開碼一律 0(範圍形狀不對這類用法錯照回 2、不印物件)。狀態八種:`scanned`、`nothing`、`off`、`skipped-env`、`not-installed`、`too-old`、`timeout`、`error`。`hits` 只在 `scanned` 時有內容,每個指紋一筆,只有規則、檔、行、提交前 8 碼與指紋(算不出指紋是 null),秘密原文與比對字串一律不帶。`waived_hits` 是放行檔蓋掉的命中,形狀跟 `hits` 一樣(每個指紋一筆),同樣只在 `scanned` 時有內容。`unseen` 是人讀模式「看不到」那幾行提醒的同一份資料,只放筆數:`utf16`、`nul`、`unread`(太大或讀不到沒看內容)是支數,`merges` 是沒掃的合併提交,`waived` 是放行檔蓋掉的命中(照指紋算,等於 `waived_hits` 的筆數);只在 `scanned`、`nothing` 有值,其他狀態各欄 0。`nothing` 有兩種:沒有要掃的提交,和範圍裡只有合併提交(`unseen.merges` 非零)。證據包怎麼用這個結果在 [[Systems/證據包]]。
+ 
++專案沒開這道閘時手動跑只會回「沒開」。加 `--even-if-off` 就當成擋人模式照掃,用在把還沒推送的內容送出去之前([[Systems/雲端試跑]] 就是這樣叫的);推送前模式帶它是用法錯,因為推送前要不要掃由專案設定決定。
++
+ 開檢查工具與算碰到位置的 git 時,子程序在 exec 之前先解除父程序為了登記空窗擋住的訊號(`_lint_spawn_preexec`),工具收得到 SIGTERM、SIGINT、SIGHUP;理由在 [[Systems/證據包]] 的摘要。
+ 
+ ## 掃不到什麼
+ 
+ 清單與每一條的實測在計劃的〈照實講的限制〉;這裡不抄,免得兩邊走樣。
+ 
+ 
+ ## 測試怎麼找
+ 
+ 這一道的測試在測試總檔裡名字帶 `secret_scan` 的那一組(另有三支:`t_lint_spawn_stderr_and_env_optional`、`t_lint_waive_ack_all_skips_secret`、`t_csharp_idioms_scan_reference_points_to_push_gate`);預期值來自計劃的〈預期值表〉,不是照實作抄。假工具是一支當場寫出來的腳本,照卷證裡真工具輸出的形狀吐(帶時間前綴);要真 gitleaks 的那幾支,機器上沒裝就自己略過。測試裡的假金鑰一律當場用亂數組,不把像真金鑰的字串寫進版控。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/雲端試跑.md b/docs/lumos-toolchain-knowledge/Systems/雲端試跑.md
+new file mode 100644
+index 000000000..6cff93ec3
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Systems/雲端試跑.md
+@@ -0,0 +1,49 @@
++---
++type: system
++status: doing
++created: 2026-12-25
++updated: 2026-12-25
++responsibility: 負責把重的測試實驗送到 GitHub 的機器跑:請求怎麼驗、什麼時候准送、帶改動時送之前的檢查、雲端怎麼照請求跑、結果怎麼判;不負責正式檢查跑什麼(歸 bound-tests-gate),它的結果也不給任何閘讀
++aliases: []
++about_code:
++  - scripts/cloud_run.py
++  - .github/workflows/cloud-run.yml
++tags:
++  - type/system
++  - status/doing
++  - scope/platform
++summary: |-
++  RULE:試跑結果不能當放行證據,推送前檢查與合併前的線上檢查一項都不能因此少 [依據:人] [since:2026-12-25] [retire:人裁] [until:2027-12-25] [confirmed:2026-12-25] [test:t_cloud_run_not_release_evidence]
++  RULE:沒推送的改動可以直接送雲端,但送之前要先掃秘密,掃不成或掃到就不送;二進位檔與未追蹤檔預設不送 [依據:人] [since:2026-12-25] [retire:人裁] [until:2027-12-25] [confirmed:2026-12-25] [test:t_cloud_run_scan_before_send]
++  WHY:要公開的文字用原檔名與中性檔名各掃一份 [出處:[[Projects/雲端試跑_計劃]]] [因:掃描工具內建略過鎖定檔、node_modules、svg 這些檔名,又有幾條規則只看特定檔名才生效,只掃一種都會漏] [不選:只掃原檔;只掃中性檔名] [test:t_cloud_run_scan_before_send]
++  WHY:改壞測試驗證比既有的殺傷力驗證嚴,例外、逾時、編不過都不算抓到 [出處:[[Projects/雲端試跑_計劃]]] [因:雲端機器慢也會逾時;很多測試另開程序跑主程式,語法錯會變成一般的斷言失敗] [不選:沿用殺傷力驗證的歸因] [test:t_cloud_run_break_verdict]
++  WHY:正式檢查有兩趟以上沒完就在本機等,不送 [出處:[[Projects/雲端試跑_計劃]]] [因:GitHub 沒有優先順序可設,帳號同時只能用 20 台] [代價:正式檢查在試跑送出之後才來時,仍可能多等一趟試跑] [test:t_cloud_run_waits_for_ci]
++  FACT:GitHub 收得下 65,000 字的請求、退回 66,000 字的;免費帳號同時最多 20 台 [來源:外部] [confirmed:2026-12-25]
++  SEE:[[Systems/bound-tests-gate]] [[Systems/檢查全綠總結]] [[Systems/secret-scan]] [[Systems/guard-kill]]
++  PITFALL:複製 git 索引來算差異時沒連檔案時間一起複製,剛改完、大小沒變的檔會被當成沒改而漏送 [出處:2026-12-25 測試偶發紅] [根因:git 靠檔案時間不早於索引時間認出同一秒內改過的檔,複製出來的索引時間比較新] [觸發:用暫時的索引檔跑 git add 或 write-tree] [不適用:索引是用 read-tree 重新產生的] [test:t_cloud_run_diff_files]
++---
++# 雲端試跑
++
++> 白話:同一支測試要重複跑幾十次、要邊加負載邊跑、或要驗「改壞了測試會不會紅」時,把它送到 GitHub 的機器跑,本機只等結果。結果有三種:過、紅、判不出。
++
++常用的幾行:
++
++```
++python3.14 scripts/cloud_run.py send --test t_某支測試 --repeat 27 --machines 3
++python3.14 scripts/cloud_run.py send --shard 3 --busy 8
++python3.14 scripts/cloud_run.py send --test t_某支測試 --diff --preview
++python3.14 scripts/cloud_run.py send --test t_某支測試 --break 檔 --old 原字串 --new 改壞的字串
++python3.14 scripts/cloud_run.py wait 編號
++```
++
++## 送上去的東西會公開
++
++這個專案是公開的,送出的請求、改動與輸出任何人都看得到,收不回來。送之前會印出要公開什麼;先看不送就加 `--preview`。被掃描規則漏掉的秘密擋不住。
++
++## 看不到的界線
++
++- 被測的程式跟回報結果的程式在同一台機器,刻意造假擋不住;這也是它不能放行的原因。
++- 流程檔在主線上的那一版才算數。改了流程檔或雲端那一半,合進主線之前只能在實驗分支上試。
++- 兩個人同時送時,兩邊都可能看到「沒有別的試跑」;GitHub 的同組排隊會讓後到的等。
++
++設計與預期值在 [[Projects/雲端試跑_計劃]]。
+diff --git a/scripts/cloud_run.py b/scripts/cloud_run.py
+new file mode 100755
+index 000000000..783d04887
+--- /dev/null
++++ b/scripts/cloud_run.py
+@@ -0,0 +1,816 @@
++#!/usr/bin/env python3
++# SPDX-FileCopyrightText: 2026 Enzo Hsieh
++# SPDX-License-Identifier: MIT
++# MIT licensed. Full text: scripts/lumos header, or LICENSE at
++# https://github.com/EnzoHsieh-Android/Lumos
++"""cloud_run.py — 把重的測試實驗送到 GitHub 的機器跑(只用標準函式庫;只給工具鏈本體用,不裝進消費專案)。
++
++★試跑不是放行證據★:推送前檢查與合併前的線上檢查一項都不能少,沒有任何閘讀這裡的結果。
++★送上去的內容會公開、收不回來★:送之前會印出要公開什麼;帶改動的先掃秘密,掃不成就不送。
++
++  send   送出並等結果(--preview 只看會公開什麼、不送)
++  wait   用編號接回一趟
++  cloud  只給 .github/workflows/cloud-run.yml 叫:驗請求、照請求跑、逐次記結果
++
++離開碼:0 過(改壞測試驗證是「抓得到」)、1 紅(「抓不到」)、2 判不出或沒送。家:Systems/雲端試跑。
++"""
++import argparse
++import base64
++import binascii
++import contextlib
++import difflib
++import json
++import os
++import re
++import secrets
++import shutil
++import signal
++import subprocess
++import sys
++import tempfile
++import time
++import zlib
++from pathlib import Path
++
++WORKFLOW = "cloud-run.yml"
++TOOL_BRANCH = "main"                  # 工具與流程檔都用這條分支的版本;別的分支跑出來的不認
++CI_FILE = ".github/workflows/ci.yml"
++DURATIONS = "governance/test-durations.json"
++TEST_TOOLS = ".github/actions/test-tools"   # 雲端用被測提交自己的這份動作裝工具,版本才跟正式檢查一樣
++STORE = Path(".lumos") / "cloud-run"  # 本機的請求與結果,不進版控
++NOT_EVIDENCE = "這是試跑,不是放行證據:推送前檢查與合併前的線上檢查一項都不能少"
++REQUEST_MAX = 65000                   # GitHub 收 65,000 字、退 66,000 字(實測 2026-12-25)
++PATCH_MAX = 5_000_000                 # 差異解壓後的上限
++RESULT_MAX = 20_000_000
++MACHINES_MAX, REPEAT_MAX, UNITS_MAX, BUSY_MAX, BREAK_LINES_MAX = 4, 100, 20, 16, 20
++CI_BUSY = 2                           # 正式檢查有幾趟沒完就先等:一趟最多 15 台、試跑最多 4 台、帳號上限 20 台
++QUEUE_WAIT, RUN_WAIT, POLL = 1800, 5400, 20
++CLOUD_BUDGET = 41 * 60                # 雲端每台從工作開始到自己停手的秒數;流程檔的上限是 45 分鐘
++TEST_BUDGET = 38 * 60                 # 送之前估一台要跑多久的上限(扣掉取出專案與裝工具)
++START_SECS = 10                       # 每次啟動測試執行器的估計秒數
++SHA = re.compile(r"[0-9a-f]{40}")
++TEST = re.compile(r"t_[A-Za-z0-9_]{1,150}")
++SHARDS = re.compile(r"[1-9][0-9]{0,2}( [1-9][0-9]{0,2}){0,3}")
++FIELDS = {"v": int, "id": str, "commit": str, "units": list, "of": int, "repeat": int, "machines": int, "busy": int,
++          "mode": str, "patch": str, "tree": str}
++PASS, RED, UNKNOWN = "過", "紅", "判不出"
++NOT_ASSERTION = ("逾時", "例外")       # 紅了但不是斷言失敗:改壞測試驗證不算抓到
++
++
++class Stop(Exception):
++    """不送或不跑的原因(一句人話)。"""
++    label = "擋下"
++
++
++class NoVerdict(Stop):
++    """已經送出去,但拿不到能判的結果。"""
++    label = "判不出"
++
++
++def _load_lumos():
++    """載入隔壁的主程式:叫 gh、清掉控制字元都用它那一份,不另寫。"""
++    import importlib.machinery
++    import importlib.util
++    loader = importlib.machinery.SourceFileLoader("_lumos_for_cloud_run", str(Path(__file__).resolve().parent / "lumos"))
++    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("_lumos_for_cloud_run", loader))
++    loader.exec_module(mod)
++    return mod
++
++
++def git(root, *args, data=None, env=None):
++    """跑一個 git 指令 → 輸出(bytes);失敗丟 Stop。"""
++    r = subprocess.run(["git", "-C", str(root), *args], input=data, capture_output=True, check=False, env={**os.environ, **(env or {})})
++    if r.returncode != 0:
++        raise Stop(f"git {args[0]} 失敗:{r.stderr.decode('utf-8', 'replace').strip()[:300]}")
++    return r.stdout
++
++
++def _line(raw):
++    return raw.decode("utf-8", "replace").removesuffix("\n")
++
++
++def _write_json(path, data):
++    """先寫暫存檔再換上去:寫到一半被砍,舊的那份還在。"""
++    path.parent.mkdir(parents=True, exist_ok=True)
++    tmp = path.with_name(path.name + ".tmp")
++    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
++    os.replace(tmp, path)
++
++
++# ---- 請求:送出端與雲端用同一份驗法與分派法 ----
++
++def pack(patch):
++    return base64.b64encode(zlib.compress(patch, 9)).decode("ascii")
++
++
++def unpack(text):
++    try:
++        d = zlib.decompressobj()
++        out = d.decompress(base64.b64decode(text, validate=True), PATCH_MAX)
++    except (binascii.Error, ValueError, zlib.error):
++        raise Stop("差異解不開") from None
++    if not d.eof or d.unused_data:
++        raise Stop(f"差異不完整,或解開後超過 {PATCH_MAX} 位元組")
++    return out
++
++
++def check_break(patch):
++    """改壞測試驗證的差異只准一個檔、增加加刪除 20 行內:這條路不能拿來送一般改動。"""
++    lines = patch.split(b"\n")
++    hunk = next((i for i, ln in enumerate(lines) if ln.startswith(b"@@ ")), None)
++    files = sum(ln.startswith(b"diff --git ") for ln in lines)
++    if files != 1 or hunk is None:
++        raise Stop("改壞測試驗證只收一個文字檔的改動")
++    changed = sum(ln[:1] in (b"+", b"-") for ln in lines[hunk:])
++    if changed > BREAK_LINES_MAX:
++        raise Stop(f"改壞測試驗證最多動 {BREAK_LINES_MAX} 行(增加加刪除),這次是 {changed} 行")
++
++
++def _need(ok, why):
++    if not ok:
++        raise Stop(f"請求不合規:{why}")
++
++
++def check_request(text):
++    """請求原文 → 驗過的請求;有一處不合就丟 Stop。多一個、少一個欄位都不收。"""
++    _need(len(text) <= REQUEST_MAX, f"超過 {REQUEST_MAX} 字")
++    try:
++        req = json.loads(text)
++    except ValueError:
++        req = None
++    _need(isinstance(req, dict) and set(req) == set(FIELDS), "不是預期的格式")
++    _need(all(type(req[k]) is t for k, t in FIELDS.items()), "欄位型別不對")
++    _need(req["v"] == 1, "版本不認得")
++    _need(re.fullmatch(r"[0-9a-f]{16}", req["id"]), "編號格式不對")
++    _need(SHA.fullmatch(req["commit"]), "提交要是完整的 40 字編號")
++    units = req["units"]
++    _need(1 <= len(units) <= UNITS_MAX and all(type(u) is str for u in units) and len(set(units)) == len(units),
++          f"要跑的單位要 1 到 {UNITS_MAX} 個、不能重複")
++    unit_form = TEST if req["of"] == 0 else SHARDS
++    _need(0 <= req["of"] <= 200 and all(unit_form.fullmatch(u) for u in units), "測試名或分片寫法不對")
++    _need(all(int(n) <= req["of"] for u in units for n in u.split()) if req["of"] else True, "分片編號超過總份數")
++    _need(1 <= req["repeat"] <= REPEAT_MAX, f"次數要 1 到 {REPEAT_MAX}")
++    _need(1 <= req["machines"] <= min(MACHINES_MAX, len(units) * req["repeat"]), f"台數要 1 到 {MACHINES_MAX},而且不能比要跑的次數多")
++    _need(0 <= req["busy"] <= BUSY_MAX, f"忙碌程序要 0 到 {BUSY_MAX} 個")
++    _need(req["mode"] in ("none", "diff", "break"), "模式不認得")
++    _need(req["mode"] != "break" or req["of"] == 0, "改壞測試驗證只收測試名,不收分片")
++    _need((req["mode"] == "none") == (req["patch"] == "") == (req["tree"] == ""), "差異、模式與檔案樹編號對不起來")
++    if req["mode"] != "none":
++        _need(SHA.fullmatch(req["tree"]), "檔案樹編號格式不對")
++        patch = unpack(req["patch"])
++        if req["mode"] == "break":
++            check_break(patch)
++    return req
++
++
++def plan(req):
++    """每一台要跑什麼:[[{stage, unit, round}, …], …]。改壞測試驗證是每台先跑完原樣、再跑改壞的。"""
++    out = [[] for _ in range(req["machines"])]
++    for stage in ("原樣", "改壞") if req["mode"] == "break" else ("照送",):
++        steps = [(u, k) for k in range(1, req["repeat"] + 1) for u in req["units"]]
++        for i, (unit, k) in enumerate(steps):
++            out[i % req["machines"]].append({"stage": stage, "unit": unit, "round": k})
++    return out
++
++
++# ---- 判定:雲端每台自己判一次,本機再對全部判一次 ----
++
++def _per_test(run):
++    """一次執行的逐支紀錄 {測試名: (過, 紅)};形狀不對當成沒有紀錄。"""
++    per = run.get("per_test") if isinstance(run, dict) else None
++    ok = isinstance(per, dict) and all(isinstance(v, list) and len(v) == 2 and all(type(n) is int and n >= 0 for n in v) for v in per.values())
++    return per if ok else None
++
++
++def judge_row(row, unit):
++    """一次執行 → (過|紅|判不出, 原因)。單支測試只看目標那一支;分片看整份。"""
++    runs = row.get("runs")
++    is_test = unit.startswith("t_")
++    if not isinstance(runs, list) or len(runs) != (1 if is_test else len(unit.split())):
++        return UNKNOWN, "沒有完整的執行紀錄"
++    unknown = None
++    for run in runs:
++        per, skipped = _per_test(run), run.get("skipped") if isinstance(run, dict) else None
++        if per is None or not isinstance(skipped, list):
++            unknown = "沒有逐支結果(沒跑完,或執行器中途死掉)"
++            continue
++        seen = {unit: per[unit]} if is_test and unit in per else {} if is_test else per
++        reds = [name for name, (_ok, bad) in seen.items() if bad]
++        if reds:
++            return RED, "、".join(reds[:10]) + (f"({run['how']})" if run.get("how") in NOT_ASSERTION else "")
++        if not seen:
++            unknown = "這支測試沒有跑到"
++        elif set(seen) & set(skipped):
++            unknown = "被跳過了,等於沒驗:" + "、".join(sorted(set(seen) & set(skipped))[:10])
++        elif not all(ok for ok, _bad in seen.values()):
++            unknown = "有測試一條斷言都沒過也沒紅"
++        elif not is_test and run.get("rc") != 0:
++            unknown = f"逐支都過,但執行器離開碼是 {run.get('rc')}"
++    return (UNKNOWN, unknown) if unknown else (PASS, "")
++
++
++def judge(req, steps, rows):
++    """該跑的每一步對上紀錄 → (整體判定, 原因, [(步, 判定, 原因, 紀錄)])。"""
++    out, whys = [], []
++    for step in steps:
++        hit = [r for r in rows if isinstance(r, dict) and all(r.get(k) == v for k, v in step.items())]
++        state, why = judge_row(hit[0], step["unit"]) if len(hit) == 1 else (UNKNOWN, "沒有紀錄" if not hit else "同一次有兩份紀錄")
++        out.append((step, state, why, hit[0] if len(hit) == 1 else {}))
++        if state == UNKNOWN:
++            whys.append(f"{step['stage']} {step['unit']} 第 {step['round']} 次:{why}")
++    def states(stage):
++        return {st for step, st, _w, _r in out if step["stage"] == stage}
++    if req["mode"] == "break":
++        if states("原樣") != {PASS}:
++            return UNKNOWN, ["沒改壞時就不是每次都過,看不出是不是改壞造成的", *whys], out
++        if PASS in states("改壞"):
++            return RED, ["改壞之後測試還是會過", *whys], out
++        odd = [f"改壞 {step['unit']} 第 {step['round']} 次:{why},不是斷言失敗" for step, st, why, row in out
++               if step["stage"] == "改壞" and st == RED and row["runs"][0].get("how") != "斷言"]
++        return (UNKNOWN, whys + odd, out) if whys or odd else (PASS, [], out)
++    if RED in states("照送"):
++        return RED, whys, out
++    return (UNKNOWN, whys, out) if whys else (PASS, [], out)
++
++
++def verdict(req, run, results):
++    """整趟的判定 → (判定, 原因, 逐步)。run 是 GitHub 說的那一趟,results 是 {第幾台: 結果檔內容}。"""
++    want = {"displayTitle": title(req["id"]), "event": "workflow_dispatch", "headBranch": TOOL_BRANCH, "attempt": 1}
++    odd = [f"{k} 是 {run.get(k)!r}、該是 {v!r}" for k, v in want.items() if run.get(k) != v]
++    if odd:
++        return UNKNOWN, ["這一趟不能認(有人按過重跑,或不是主線的流程):" + ";".join(odd)], []
++    whys, rows = [], []
++    for i in range(1, req["machines"] + 1):
++        r = results.get(i)
++        mine = {"id": req["id"], "commit": req["commit"], "tool_commit": run.get("headSha"), "machine": i, "attempt": "1"}
++        if not isinstance(r, dict):
++            whys.append(f"第 {i} 台沒有結果")
++        elif any(r.get(k) != v for k, v in mine.items()) or not isinstance(r.get("rows"), list):
++            whys.append(f"第 {i} 台的結果對不上這次的請求(編號、提交或工具版本不同)")
++        else:
++            rows += r["rows"]
++            if r.get("error"):
++                whys.append(f"第 {i} 台:{r['error']}")
++    state, why, steps = judge(req, [s for m in plan(req) for s in m], rows)
++    if run.get("status") != "completed" or run.get("conclusion") != "success":
++        whys.append(f"整趟的結論是 {run.get('conclusion') or run.get('status')}")
++    if state == PASS and whys:
++        state = UNKNOWN
++    return state, whys + why, steps
++
++
++# ---- 雲端那一半 ----
++
++def cloud_check():
++    """驗請求,把提交編號與台數交給後面的工作。"""
++    req = check_request(os.environ.get("REQUEST", ""))
++    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
++        f.write(f"commit={req['commit']}\nmachines={json.dumps(list(range(1, req['machines'] + 1)))}\n")
++    print(f"請求合規:{req['commit'][:12]},{len(req['units'])} 個單位各 {req['repeat']} 次,{req['machines']} 台")
++    return 0
++
++
++def _prepare_subject(subject, req):
++    """被測的那一份:提交要對、要在本專案某條分支上,並照正式檢查補一條本機主線。"""
++    if _line(git(subject, "rev-parse", "HEAD")) != req["commit"]:
++        raise Stop("取出來的不是請求的那個提交")
++    if not git(subject, "for-each-ref", "--count=1", "--contains", req["commit"], "refs/remotes/origin"):
++        raise Stop("這個提交不在本專案的任何分支上,不跑")
++    if subprocess.run(["git", "-C", str(subject), "show-ref", "-q", "--verify", f"refs/heads/{TOOL_BRANCH}"], check=False).returncode != 0:
++        git(subject, "branch", "--track", TOOL_BRANCH, f"origin/{TOOL_BRANCH}")
++
++
++def _compiles(path):
++    try:
++        compile(path.read_bytes(), str(path), "exec")
++    except (OSError, SyntaxError, ValueError, RecursionError):
++        return False
++    return True
++
++
++def _apply(subject, req):
++    """套上差異並核對檔案樹;不一樣就不跑。改壞的是 Python 檔時還要編得過:編不過會讓測試紅,但那不叫抓到。"""
++    touched = [subject / n for n in _names(git(subject, "apply", "--numstat", "-z", "-", data=unpack(req["patch"])).replace(b"\t", b"\0"))[2::3]]
++    python = [f for f in touched if req["mode"] == "break" and _compiles(f)]
++    git(subject, "apply", "--index", "--whitespace=nowarn", "-", data=unpack(req["patch"]))
++    if _line(git(subject, "write-tree")) != req["tree"]:
++        raise Stop("差異套上去之後跟送出時的內容不一樣")
++    if not all(_compiles(f) for f in python):
++        raise Stop("改壞之後的 Python 檔編不過,測試會紅也不算抓到;換一種改法")
++    git(subject, "-c", "user.name=cloud-run", "-c", "user.email=cloud-run@invalid", "commit", "-q", "-m", "cloud-run")
++
++
++def _tail(log):
++    """失敗輸出:先列紅的那幾行,再接最後 30 行。"""
++    lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
++    return "\n".join([ln[:500] for ln in lines if "✗" in ln][:20] + ["……"] + [ln[:500] for ln in lines[-30:]])[-6000:]
++
++
++def _how(log, unit):
++    """那支測試是怎麼紅的。照測試執行器印的那幾行認;機讀摘要只有條數,分不出來。"""
++    text = log.read_text(encoding="utf-8", errors="replace")
++    return "逾時" if f"✗ TIMEOUT {unit}:" in text else "例外" if f"✗ {unit} EXCEPTION:" in text else "斷言"
++
++
++def _run_step(subject, step, of, deadline):
++    """跑一次(分片是同一台同時跑那幾份)→ 紀錄。到時限就整組收掉。"""
++    tmp = Path(tempfile.mkdtemp(prefix="cloud-run-"))
++    env = {k: v for k, v in os.environ.items() if k != "REQUEST"} | {"TMPDIR": str(tmp / "t")}
++    (tmp / "t").mkdir()
++    picks = [["-k", step["unit"]]] if of == 0 else [["--shard", f"{n}/{of}"] for n in step["unit"].split()]
++    start, procs = time.monotonic(), []
++    try:
++        for i, pick in enumerate(picks):
++            with open(tmp / f"{i}.log", "wb") as log:
++                procs.append(subprocess.Popen([sys.executable, "scripts/test_lumos.py", *pick, "--json-summary", str(tmp / f"{i}.json")],
++                                              cwd=subject, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True))
++        stopped = False
++        for p in procs:
++            try:
++                p.wait(timeout=max(0.0, deadline - time.monotonic()))
++            except subprocess.TimeoutExpired:
++                stopped = True
++        runs = []
++        for i, p in enumerate(procs):
++            with contextlib.suppress(ProcessLookupError):
++                os.killpg(p.pid, signal.SIGKILL)
++            p.wait()
++            try:
++                s = json.loads((tmp / f"{i}.json").read_text(encoding="utf-8"))
++            except (OSError, ValueError):
++                s = None
++            s = s if isinstance(s, dict) else {}
++            runs.append({"rc": p.returncode, "per_test": s.get("per_test"), "skipped": s.get("skipped_names"),
++                         "how": _how(tmp / f"{i}.log", step["unit"]) if p.returncode else "",
++                         "tail": _tail(tmp / f"{i}.log") if p.returncode else ""})
++        return {**step, "secs": round(time.monotonic() - start, 1), "load": round(os.getloadavg()[0], 1), "runs": runs}, stopped
++    finally:
++        shutil.rmtree(tmp, ignore_errors=True)
++
++
++def cloud_run(machine, subject, out):
++    """照請求跑自己那一份,每跑完一次就寫一次結果檔。自己這份照要的樣子過了才回 0。"""
++    req = check_request(os.environ.get("REQUEST", ""))
++    steps = plan(req)[machine - 1]
++    result = {"note": NOT_EVIDENCE, "id": req["id"], "commit": req["commit"], "tool_commit": os.environ.get("GITHUB_SHA"),
++              "attempt": os.environ.get("GITHUB_RUN_ATTEMPT"), "machine": machine, "cpu": os.cpu_count(), "error": "", "rows": []}
++    started = os.environ.get("STARTED", "")
++    used = max(0.0, time.time() - int(started)) if started.isascii() and started.isdigit() else 0.0
++    deadline = time.monotonic() + CLOUD_BUDGET - used
++    # 忙碌程序自己帶壽命:就算這支工具被硬砍,也不會一直留著
++    spin = "import time\nend = time.monotonic() + 2700\nwhile time.monotonic() < end: pass"
++    busy = [subprocess.Popen([sys.executable, "-c", spin]) for _ in range(req["busy"])]
++    try:
++        _prepare_subject(subject, req)
++        for i, step in enumerate(steps):
++            if step["stage"] != "原樣" and req["mode"] != "none" and (i == 0 or steps[i - 1]["stage"] != step["stage"]):
++                _apply(subject, req)
++            row, stopped = _run_step(subject, step, req["of"], deadline)
++            result["rows"].append(row)
++            _write_json(out, result)
++            print(f"{step['stage']} {step['unit']} 第 {step['round']} 次:{judge_row(row, step['unit'])[0]},{row['secs']} 秒", flush=True)
++            if stopped or (time.monotonic() >= deadline and i + 1 < len(steps)):
++                raise Stop(f"到了時限(工作開始後 {CLOUD_BUDGET // 60} 分鐘),該跑 {len(steps)} 次、記到第 {i + 1} 次")
++    except Stop as e:
++        result["error"] = str(e)
++    finally:
++        for p in busy:
++            p.kill()
++            p.wait()
++    _write_json(out, result)
++    state, whys, _steps = judge(req, steps, result["rows"])
++    print("\n".join([f"這一台:{state if not result['error'] else UNKNOWN}", *filter(None, [result["error"]]), *whys[:20], NOT_EVIDENCE]))
++    return 0 if state == PASS and not result["error"] else 1
++
++
++# ---- 本機那一半:準備 ----
++
++def title(rid):
++    """流程檔用請求編號當這一趟的標題;送出後與接回時都靠它找。"""
++    return f"cloud-run {rid}"
++
++
++def pushed(root, commit):
++    return bool(git(root, "for-each-ref", "--count=1", "--contains", commit, "refs/remotes"))
++
++
++def resolve(root, rev):
++    try:
++        return _line(git(root, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{rev}^{{commit}}"))
++    except Stop:
++        raise Stop(f"找不到提交 {rev}") from None
++
++
++def known_tests(root, tree):
++    """那個檔案樹裡真的有的測試名。"""
++    r = subprocess.run(["git", "-C", str(root), "grep", "-hoE", r"^def t_[A-Za-z0-9_]+", tree, "--", "scripts/test_lumos.py", "scripts/lumos_tests"],
++                       capture_output=True, text=True, check=False)
++    return {ln.removeprefix("def ") for ln in r.stdout.splitlines()}
++
++
++def shard_groups(root, tree, wanted):
++    """正式檢查裡跟這幾份同一台的那幾組 → (組, 總份數)。照那個提交自己的流程檔。"""
++    text = git(root, "show", f"{tree}:{CI_FILE}").decode("utf-8", "replace")
++    row = re.search(r"^\s*shards: \[(.*)\]\s*$", text, re.MULTILINE)
++    total = re.search(r'^\s*SHARD_TOTAL: "(\d+)"\s*$', text, re.MULTILINE)
++    if not row or not total:
++        raise Stop(f"看不懂那個提交的 {CI_FILE} 怎麼分片")
++    groups = re.findall(r'"([\d ]+)"', row.group(1))
++    out = []
++    for n in wanted:
++        hit = next((g for g in groups if str(n) in g.split()), None)
++        if hit is None:
++            raise Stop(f"正式檢查沒有第 {n} 份(共 {total.group(1)} 份)")
++        if hit not in out:
++            out.append(hit)
++    return out, int(total.group(1))
++
++
++def too_long(root, req):
++    """照耗時表估每台要跑多久;跑不完就丟 Stop。沒在表上的測試回傳出來,由呼叫端講估不出來。"""
++    if req["of"]:
++        if len(req["units"]) * req["repeat"] > req["machines"]:
++            raise Stop("一台的時間只夠一個分片組跑一次(22 到 36 分鐘);次數乘組數不能超過台數")
++        return []
++    try:
++        table = json.loads((root / DURATIONS).read_bytes())["tests"]
++        secs = {u: float(table[u]) for u in req["units"] if u in table}
++    except (OSError, ValueError, KeyError, TypeError):
++        secs = {}
++    need = max(sum(secs.get(s["unit"], 0.0) + START_SECS for s in steps) for steps in plan(req))
++    if need > TEST_BUDGET:
++        raise Stop(f"一台估計要跑 {need / 60:.0f} 分鐘,超過 {TEST_BUDGET // 60} 分鐘;次數減少,或加台數(最多 {MACHINES_MAX} 台)")
++    return [u for u in req["units"] if u not in secs]
++
++
++def make_patch(root, base, tree):
++    return git(root, "diff-tree", "-r", "-p", "--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv", base, tree)
++
++
++@contextlib.contextmanager
++def _own_index(root):
++    """一份暫時的索引(從使用者那份複製):算差異用,使用者的暫存區不動。"""
++    with tempfile.TemporaryDirectory(prefix="cloud-run-") as d:
++        idx = Path(d) / "index"
++        real = root / _line(git(root, "rev-parse", "--git-path", "index"))
++        if real.exists():
++            shutil.copy2(real, idx)       # 連檔案時間一起:git 靠它認出「剛改完、大小沒變」的檔
++        yield {"GIT_INDEX_FILE": str(idx)}
++
++
++def break_tree(root, base, path, old, new):
++    """把那個提交裡一支檔的一段換掉 → 新的檔案樹。舊字串要剛好出現一次。"""
++    entry = git(root, "ls-tree", "-z", base, "--", path).split(b"\0")[0]
++    meta, _tab, name = entry.partition(b"\t")
++    if name.decode("utf-8", "surrogateescape") != path or meta.split()[1:2] != [b"blob"]:
++        raise Stop(f"那個提交裡沒有這支檔:{path}")
++    mode, _type, sha = meta.decode("ascii").split()
++    body = git(root, "cat-file", "blob", sha)
++    count = body.count(old.encode("utf-8")) if old else 0
++    if count != 1:
++        raise Stop(f"要換掉的字串在 {path} 裡出現 {count} 次,要剛好 1 次")
++    if old == new:
++        raise Stop("新舊字串一樣,沒有改到東西")
++    blob = _line(git(root, "hash-object", "-w", "--stdin", data=body.replace(old.encode("utf-8"), new.encode("utf-8"))))
++    with _own_index(root) as env:
++        git(root, "read-tree", base, env=env)
++        git(root, "update-index", "--cacheinfo", f"{mode},{blob},{path}", env=env)
++        return _line(git(root, "write-tree", env=env))
++
++
++def _names(raw):
++    return [n.decode("utf-8", "surrogateescape") for n in raw.split(b"\0") if n]
++
++
++def diff_tree(root, base, include):
++    """手上已追蹤檔的現況 → (檔案樹, 沒送的二進位檔, 沒送的未追蹤檔)。include 是明講要送的未追蹤檔。"""
++    with _own_index(root) as env:
++        if git(root, "ls-files", "-u", env=env):
++            raise Stop("有還沒解完的衝突,先解完再送")
++        git(root, "add", "-u", "--", ":/", env=env)
++        untracked = _names(git(root, "ls-files", "-z", "--others", "--exclude-standard", "--full-name", "--", ":/", env=env))
++        for path in include:
++            if path not in untracked or (root / path).is_symlink():
++                raise Stop(f"--include 只收一支未追蹤的一般檔、路徑從專案根寫起:{path} 不是")
++            git(root, "add", "--", f":(top,literal){path}", env=env)
++        stats = git(root, "diff-index", "--cached", "--numstat", "-z", "--no-renames", base, env=env).split(b"\0")
++        binary = [s.split(b"\t", 2)[2].decode("utf-8", "surrogateescape") for s in stats if s.startswith(b"-\t-\t")]
++        for path in binary:
++            if path in include:
++                raise Stop(f"--include {path} 是二進位檔,秘密掃描看不到內容,不送")
++            git(root, "reset", "-q", base, "--", f":(top,literal){path}", env=env)
++        return _line(git(root, "write-tree", env=env)), binary, [p for p in untracked if p not in include]
++
++
++def pushed_bases(root, head):
++    """往回遇到的第一批已經推上去的提交;合併過主線時會有好幾個。"""
++    marks = git(root, "rev-list", "--boundary", head, "--not", "--remotes").decode("ascii").split()
++    out = [m[1:] for m in marks if m.startswith("-")] if marks else [head]
++    if not out:
++        raise Stop("目前這條分支沒有任何提交推上去過")
++    return out
++
++
++def published_text(patch):
++    """差異裡真正會公開的文字,一支檔一份(順序跟差異一樣):檔名那幾行加上每一段的新版文字(新增的行與前後文,拿掉行首記號)。"""
++    out, inside = [], False
++    for ln in patch.split(b"\n"):
++        if ln.startswith(b"diff --git "):
++            out.append([])
++            inside = False
++        inside = inside or ln.startswith(b"@@ ")
++        if out and not (inside and ln.startswith(b"-")):
++            out[-1].append(ln[1:] if inside and ln[:1] in (b"+", b" ") else ln)
++    return [b"\n".join(f) + b"\n" for f in out]
++
++
++def _scan_commit(root, base, tree, patch):
++    """把要公開的文字做成一個沒掛在任何分支的提交(上一個是空的),每支檔兩份:原檔名一份,因為有些規則只看特定檔名;
++    中性檔名一份,因為掃描工具內建略過鎖定檔、node_modules 這些檔名。"""
++    names = _names(git(root, "diff-tree", "-r", "-z", "--name-only", "--no-renames", base, tree))
++    texts = published_text(patch)
++    if len(names) != len(texts):
++        raise Stop("要公開的檔跟差異對不起來,掃不了,不送")
++    me = ("-c", "user.name=cloud-run", "-c", "user.email=cloud-run@invalid", "commit-tree", "-m", "cloud-run")
++    rows = b""
++    for i, (name, text) in enumerate(zip(names, texts, strict=True)):
++        blob = git(root, "hash-object", "-w", "--stdin", data=text).strip()
++        rows += b"".join(b"100644 %s\t%s\0" % (blob, n) for n in (name.encode("utf-8", "surrogateescape"), b"cloud-run-%d.txt" % i))
++    with _own_index(root) as env:
++        git(root, "read-tree", "--empty", env=env)
++        empty = _line(git(root, *me, _line(git(root, "write-tree", env=env))))
++        git(root, "update-index", "-z", "--index-info", data=rows, env=env)
++        return _line(git(root, *me, "-p", empty, _line(git(root, "write-tree", env=env))))
++
++
++def judge_scan(text):
++    """秘密掃描的機讀結果:掃完、沒有命中、沒有看不到的內容才放行;其他都丟 Stop。被放行檔蓋掉的命中也算命中:那是准許留在專案裡,不是准許公開。"""
++    try:
++        got = json.loads(text)
++        status, hits, unseen = got["status"], got["hits"] + got["waived_hits"], sum(got["unseen"].values())
++        where = "、".join(f"{h['file']}:{h['line']}({h['rule']})" for h in hits[:10])
++    except (ValueError, KeyError, TypeError, AttributeError):
++        raise Stop("秘密掃描沒有給出讀得懂的結果,不送") from None
++    if hits:
++        raise Stop(f"掃到像秘密的內容,不送:{where}")
++    if status != "scanned" or unseen:
++        raise Stop(f"秘密掃描沒有掃完(狀態 {status}、看不到內容的 {unseen} 處),不送")
++
++
++def scan(root, base, tree, patch):
++    """送出前的檢查:本機路徑、email、秘密。掃到或掃不成都丟 Stop。"""
++    email = subprocess.run(["git", "-C", str(root), "config", "user.email"], capture_output=True, text=True, check=False).stdout.strip()
++    private = {"本機家目錄的路徑": str(Path.home()), "你的 git email": email}
++    now = "?"
++    for ln in patch.decode("utf-8", "replace").splitlines():
++        if ln.startswith("+++ "):
++            now = ln[6:]
++        elif ln.startswith("+"):
++            for what, text in private.items():
++                if text and text in ln:
++                    raise Stop(f"{now} 新增的內容裡有{what},不送")
++    commit = _scan_commit(root, base, tree, patch)
++    r = subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "lumos"), "secret-scan", "--diff", f"{commit}^..{commit}",
++                        "--json", "--even-if-off", "--repo", str(root)], capture_output=True, text=True, check=False)
++    judge_scan(r.stdout)
++
++
++# ---- 本機那一半:GitHub ----
++
++def _gh_json(lumos, root, *args):
++    rc, out, err = lumos._ci_gh(root, list(args))
++    try:
++        return json.loads(out) if rc == 0 else None, err
++    except ValueError:
++        return None, "gh 的輸出讀不懂"
++
++
++def _unfinished(lumos, root, workflow):
++    runs, err = _gh_json(lumos, root, "run", "list", "--workflow", workflow, "--limit", "50", "--json", "status")
++    if not isinstance(runs, list):
++        raise Stop(f"看不到 GitHub 上忙不忙({err}),不送")
++    return sum(r.get("status") != "completed" for r in runs)
++
++
++def wait_turn(lumos, root, limit=QUEUE_WAIT):
++    """正式檢查優先:有兩趟以上沒完、或有別的試跑沒完,就在本機等。等不到就不送。"""
++    end = time.monotonic() + limit
++    while True:
++        ci, mine = _unfinished(lumos, root, CI_FILE.rsplit("/", 1)[1]), _unfinished(lumos, root, WORKFLOW)
++        if ci < CI_BUSY and not mine:
++            return
++        if time.monotonic() >= end:
++            raise Stop(f"等了 {limit // 60} 分鐘還輪不到(正式檢查 {ci} 趟、別的試跑 {mine} 趟沒完),這次沒送")
++        print(f"先等:正式檢查 {ci} 趟、別的試跑 {mine} 趟還沒完", flush=True)
++        time.sleep(POLL)
++
++
++def find_run(lumos, root, rid):
++    runs, _err = _gh_json(lumos, root, "run", "list", "--workflow", WORKFLOW, "--limit", "100", "--json", "databaseId,displayTitle")
++    return next((r["databaseId"] for r in runs or [] if r.get("displayTitle") == title(rid)), None)
++
++
++def follow(lumos, root, rid, limit=RUN_WAIT):
++    """等那一趟結束、把結果抓回來 → (GitHub 說的那一趟, {第幾台: 結果})。"""
++    end, shown = time.monotonic() + limit, None
++    while True:
++        run_id = find_run(lumos, root, rid)
++        run, _err = _gh_json(lumos, root, "run", "view", str(run_id), "--json",
++                             "status,conclusion,attempt,headBranch,headSha,event,displayTitle,url") if run_id else (None, None)
++        now = run["status"] if isinstance(run, dict) else "GitHub 上還找不到這一趟"
++        if now != shown:
++            print(f"{now} {run['url'] if isinstance(run, dict) else ''}", flush=True)
++            shown = now
++        if now == "completed":
++            break
++        if time.monotonic() >= end:
++            raise NoVerdict(f"等了 {limit // 60} 分鐘還沒有結果({now});晚點用編號接回")
++        time.sleep(POLL)
++    results = {}
++    with tempfile.TemporaryDirectory(prefix="cloud-run-") as d:
++        lumos._ci_gh(root, ["run", "download", str(run_id), "-D", d], 300)
++        for i in range(1, MACHINES_MAX + 1):
++            f = Path(d) / f"result-{i}" / "result.json"
++            with contextlib.suppress(OSError, ValueError, RecursionError):
++                if f.stat().st_size <= RESULT_MAX:
++                    results[i] = json.loads(f.read_bytes())
++    return run, results
++
++
++def report(lumos, req, run, state, whys, steps):
++    """畫面上的結果:先講判定,再逐個單位的次數,最後紅的那幾次的輸出。"""
++    label = {PASS: "抓得到(原樣都過、改壞都紅)", RED: "抓不到"}.get(state, state) if req["mode"] == "break" else state
++    out = [f"結果:{label}", f"提交 {req['commit']},工具與流程檔版本 {run.get('headSha')}", str(run.get("url"))]
++    for stage, unit in dict.fromkeys((s["stage"], s["unit"]) for s, *_ in steps):
++        mine = [(st, r) for s, st, _w, r in steps if (s["stage"], s["unit"]) == (stage, unit)]
++        secs = [r["secs"] for _st, r in mine if isinstance(r.get("secs"), (int, float))]
++        n = {k: sum(st == k for st, _r in mine) for k in (PASS, RED, UNKNOWN)}
++        out.append(f"  {stage} {unit}:要求 {len(mine)} 次,過 {n[PASS]}、紅 {n[RED]}、判不出 {n[UNKNOWN]}"
++                   + (f";每次 {min(secs)} 到 {max(secs)} 秒" if secs else ""))
++    if state == PASS and req["mode"] != "break":
++        k = req["repeat"]
++        out.append(f"每支連過 {k} 次,失敗率上限約 {300 / k:.0f}%(95% 把握)" if k >= 3 else f"每支只跑 {k} 次,講不出失敗率上限")
++    out += [f"  原因:{w}" for w in whys[:20]]
++    for step, st, why, row in [s for s in steps if s[1] != PASS][:3]:
++        out.append(f"--- {step['stage']} {step['unit']} 第 {step['round']} 次:{st} {why}")
++        out += [str(r.get("tail")) for r in row.get("runs", []) if isinstance(r, dict) and r.get("tail")]
++    print("\n".join(lumos._out_clean(ln, 600) for ln in "\n".join([*out, NOT_EVIDENCE]).split("\n")))
++
++
++def finish(lumos, root, rid):
++    """接回一趟:等完、判定、寫結果檔、印出來。"""
++    store = root / STORE
++    try:
++        req = check_request((store / f"{rid}.json").read_text(encoding="utf-8"))
++    except OSError:
++        raise NoVerdict(f"這台機器沒有編號 {rid} 的請求紀錄,沒辦法核對結果") from None
++    try:
++        old = json.loads((store / f"{rid}-result.json").read_text(encoding="utf-8"))
++        run, results = old["run"], {int(k): v for k, v in old["results"].items()}
++    except (OSError, ValueError, KeyError, TypeError, AttributeError):
++        run, results = {}, {}
++    if verdict(req, run, results)[0] == UNKNOWN:      # 已經判出過或紅的直接用,GitHub 上的結果檔過期了也看得到
++        run, results = follow(lumos, root, rid)
++    state, whys, steps = verdict(req, run, results)
++    _write_json(store / f"{rid}-result.json", {"note": NOT_EVIDENCE, "verdict": state, "why": whys, "run": run, "results": results})
++    report(lumos, req, run, state, whys, steps)
++    return {PASS: 0, RED: 1}.get(state, 2)
++
++
++# ---- 指令 ----
++
++def check_tools(root, base, tree):
++    """雲端先照提交裡的動作裝工具、才套差異;提交沒有那份動作,或差異改到它,跑出來就跟正式檢查不同,不送。"""
++    if not git(root, "ls-tree", base, "--", TEST_TOOLS):
++        raise Stop(f"那個提交還沒有 {TEST_TOOLS}(裝測試工具的共用動作),雲端裝不了工具;換比較新的提交")
++    if tree and git(root, "diff-tree", "-r", "--name-only", base, tree, "--", TEST_TOOLS):
++        raise Stop(f"改動動到 {TEST_TOOLS}(裝測試工具的動作),雲端會照舊的裝;改成推分支再跑")
++
++
++def build(root, a):
++    """照參數組出請求 → (請求, 差異, 沒送的檔, 估不出耗時的測試)。"""
++    head = resolve(root, a.commit or "HEAD")
++    mode, base, tree, patch, left = "none", head, "", b"", []
++    if a.diff:
++        found = [(b, *diff_tree(root, b, a.include)) for b in pushed_bases(root, head)]
++        mode, (base, tree, binary, untracked) = "diff", min(found, key=lambda f: len(make_patch(root, f[0], f[1])))
++        left = [f"{p}(二進位)" for p in binary] + [f"{p}(未追蹤)" for p in untracked]
++    elif not pushed(root, head):
++        raise Stop(f"提交 {head[:12]} 還沒推上去,雲端拿不到;要送沒推的改動用 --diff")
++    if a.break_file:
++        mode, tree = "break", break_tree(root, base, a.break_file, a.old, a.new)
++    if mode != "none":
++        patch = make_patch(root, base, tree)
++        if not patch:
++            raise Stop("沒有任何改動可以送" + (";沒送的:" + "、".join(left) if left else ""))
++    check_tools(root, base, tree)
++    where = tree or base
++    if a.shard:
++        units, of = shard_groups(root, where, a.shard)
++    else:
++        units, of, known = list(dict.fromkeys(a.test)), 0, known_tests(root, where)
++        for name in units:
++            if name not in known:
++                near = difflib.get_close_matches(name, known, 3)
++                raise Stop(f"那個版本裡沒有測試 {name}" + (f";是不是 {'、'.join(near)}?" if near else ""))
++    req = {"v": 1, "id": secrets.token_hex(8), "commit": base, "units": units, "of": of, "repeat": a.repeat,
++           "machines": min(a.machines, len(units) * a.repeat), "busy": a.busy, "mode": mode, "patch": pack(patch) if patch else "", "tree": tree}
++    if len(json.dumps(req)) > REQUEST_MAX:
++        raise Stop(f"改動太大(壓縮後整份請求 {len(json.dumps(req))} 字,上限 {REQUEST_MAX});改成推分支再跑")
++    check_request(json.dumps(req))
++    return req, patch, left, too_long(root, req)
++
++
++def show(lumos, root, req, patch, left, unknown):
++    """送之前的說明。檔名是外來文字,印之前清掉控制字元。"""
++    def say(text):
++        print(lumos._out_clean(text, 4000))
++    print(f"要送到 GitHub 公開的執行紀錄,任何人都看得到、送出後收不回來:\n  提交 {req['commit']}\n"
++          f"  要跑 {'、'.join(req['units'])},各 {req['repeat']} 次,{req['machines']} 台,忙碌程序 {req['busy']} 個")
++    if patch:
++        print("  會公開這些檔的改動:")
++        for ln in _names(git(root, "diff-tree", "-r", "-z", "--name-only", "--no-renames", req["commit"], req["tree"])):
++            say(f"    {ln}")
++    if unknown:
++        print("  估不出要跑多久(耗時表沒有):" + "、".join(unknown))
++    if req["mode"] == "break":
++        for ln in patch.decode("utf-8", "replace").splitlines():
++            say(ln)
++    if left:
++        say("  這些沒送(文字檔要送就 --include 檔名):" + "、".join(left))
++    if req["mode"] != "diff" and (git(root, "status", "--porcelain", "-uno") or git(root, "rev-list", "-n1", "HEAD", "--not", "--remotes")):
++        print("  注意:手上還有沒推或沒提交的改動,那些不在這一趟裡")
++
++
++def cmd_send(root, a):
++    req, patch, left, unknown = build(root, a)
++    lumos = _load_lumos()
++    show(lumos, root, req, patch, left, unknown)
++    if patch:
++        scan(root, req["commit"], req["tree"], patch)
++        print("  已掃過秘密:沒有命中")
++    if a.preview:
++        print("只是預覽,沒有送")
++        return 0
++    wait_turn(lumos, root)
++    text = json.dumps(req)
++    _write_json(root / STORE / f"{req['id']}.json", req)
++    rc, _out, err = lumos._ci_gh(root, ["workflow", "run", WORKFLOW, "--ref", TOOL_BRANCH, "-f", f"request={text}"])
++    if rc is not None and rc != 0:
++        raise Stop(f"GitHub 沒收:{err}")
++    print(f"編號 {req['id']};中斷了用這行接回:\n  python3.14 scripts/cloud_run.py wait {req['id']}", flush=True)
++    return finish(lumos, root, req["id"])
++
++
++def parser():
++    p = argparse.ArgumentParser(description="把重的測試實驗送到 GitHub 的機器跑。" + NOT_EVIDENCE)
++    sub = p.add_subparsers(dest="cmd", required=True)
++    s = sub.add_parser("send", help="送出並等結果")
++    what = s.add_mutually_exclusive_group(required=True)
++    what.add_argument("--test", action="append", help="測試名,要完全一樣;可以給多次")
++    what.add_argument("--shard", action="append", type=int, help="正式檢查的第幾份;會連同一台的那一份一起跑")
++    s.add_argument("--repeat", type=int, default=1, help=f"每個跑幾次(最多 {REPEAT_MAX})")
++    s.add_argument("--machines", type=int, default=2, help=f"用幾台(最多 {MACHINES_MAX})")
++    s.add_argument("--busy", type=int, default=0, help=f"每台另外開幾個忙碌程序造負載(最多 {BUSY_MAX})")
++    s.add_argument("--commit", help="要測的提交或分支,要已經推上去;預設是目前的 HEAD")
++    s.add_argument("--diff", action="store_true", help="連同還沒推送的改動一起送(會公開)")
++    s.add_argument("--include", action="append", default=[], help="配 --diff:明講要送的一支未追蹤文字檔;可以給多次")
++    s.add_argument("--break", dest="break_file", help="改壞測試驗證:要改壞哪支檔(配 --old、--new)")
++    s.add_argument("--old", help="要換掉的字串,在那支檔裡要剛好出現一次")
++    s.add_argument("--new", help="換成什麼")
++    s.add_argument("--preview", action="store_true", help="只看會公開什麼,不送")
++    w = sub.add_parser("wait", help="用編號接回一趟")
++    w.add_argument("id")
++    c = sub.add_parser("cloud", help="只給流程檔叫")
++    c.add_argument("--machine", type=int, help="第幾台;不給就是只驗請求")
++    c.add_argument("--subject", type=Path)
++    c.add_argument("--out", type=Path)
++    return p
++
++
++def main(argv=None):
++    p = parser()
++    a = p.parse_args(argv)
++    if a.cmd == "send":
++        if len({x is None for x in (a.break_file, a.old, a.new)}) != 1:
++            p.error("--break、--old、--new 要一起給")
++        if a.diff and (a.break_file or a.commit):
++            p.error("--diff 不能跟 --break 或 --commit 一起用")
++        if a.include and not a.diff:
++            p.error("--include 只配 --diff 用")
++    try:
++        if a.cmd == "cloud":
++            return cloud_check() if a.machine is None else cloud_run(a.machine, a.subject, a.out)
++        root = Path(_line(git(Path.cwd(), "rev-parse", "--show-toplevel")))
++        if a.cmd == "send":
++            return cmd_send(root, a)
++        if not re.fullmatch(r"[0-9a-f]{16}", a.id):
++            p.error("編號是 16 個英數字")
++        return finish(_load_lumos(), root, a.id)
++    except Stop as e:
++        print(f"{e.label}:{e}", file=sys.stderr)
++        return 2
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/scripts/lumos b/scripts/lumos
+index f39dca449..219a8b62d 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -72302,50 +72302,54 @@ def _ss_not_scanned(repo_root, ctx, e):
+ 
+ def _ss_unchecked(repo_root, e):
+     """印「沒檢查」並記進本機帳 → 離開碼 3(掛鉤對映成沒檢查、放行)。"""
+     _ss_say(f"秘密掃描:沒檢查——{e.why}。這次沒有掃秘密,不擋。")
+     if e.install:
+         _ss_say(_SS_INSTALL_NOTE)
+     _ss_record_unchecked(repo_root, _out_clean(e.why, 200))
+     return 3
+ 
+ 
+-def cmd_secret_scan(repo=None, diff_range=None, push_remote=None, pushed_ref=None, push_state=None, as_json=False):
++def cmd_secret_scan(repo=None, diff_range=None, push_remote=None, pushed_ref=None, push_state=None, as_json=False, even_if_off=False):
+     """lumos secret-scan --diff A..B [--push-remote R --pushed-ref REF [--push-state 檔]](Projects/秘密掃描與套件弱點接進推送前_計劃)。
+     兩種模式:給了 --push-remote 是推送前模式(掛鉤用;A 是遠端舊值、只當設定的基準,不驗它存不存在),沒給是手動模式(只掃 B 走得到而 A 走不到的)。
+     離開碼:0 乾淨、沒有要掃的、關掉、只提醒模式、專案沒開;1 擋(命中或沒掃);3 沒檢查;2 用法錯;被訊號中止是 128 加訊號編號。
+     ★判定的順序是設計的一部分★:先知道閘有沒有開、有沒有被略過,才做任何會擋人的事(參數形狀 → 讀設定 → 環境變數 → 解提交 → 設定讀不懂 →
+     算範圍 → 時間用完 → 找工具與版本 → 叫工具 → 判讀)。lumos 自己丟例外時照同一個原則:設了略過就照略過;還不知道閘有沒有開 → 沒檢查、不擋;
+     已經算出閘開著 → 沒掃。不走「出錯就放行並記一筆」那種包法。
+     as_json(--json,Projects/證據包產生與派工注入_計劃 範圍 6):判定流程照舊,只換出口——標準輸出印一行 {"status", "hits", "waived_hits", "unseen"}、
+     離開碼 0,任何路徑都不寫治理帳與狀態檔、不印人讀的句子(_SS_QUIET);用法錯照舊印一行說明、回 2、不印物件。
+     status:scanned/nothing/off/skipped-env/not-installed/too-old/timeout/error。hits:還沒放行的命中,waived_hits:放行檔蓋掉的命中,
+     兩者每筆都只有 rule、file、line、commit(前 8 碼)、fingerprint,同一指紋一筆、秘密原文不帶。unseen:工具看不到或沒擋的範圍(只有筆數)——
+     utf16 是 UTF-16 編碼的檔、nul 是含 NUL 位元組的檔(二進位或沒帶記號的 UTF-16)、unread 是太大或讀不到沒看內容的檔、
+-    merges 是沒掃的合併提交、waived 是已放行的命中(等於 waived_hits 的筆數);沒有 scanned、nothing 以外的狀態各欄 0。"""
++    merges 是沒掃的合併提交、waived 是已放行的命中(等於 waived_hits 的筆數);沒有 scanned、nothing 以外的狀態各欄 0。
++    even_if_off(--even-if-off,只給手動模式):專案沒開也當成擋人模式掃,送沒推送的改動出去之前用(Projects/雲端試跑_計劃 範圍 6)。"""
+     if (push_remote is None) != (pushed_ref is None):
+         print("擋下:--push-remote 與 --pushed-ref 要一起給(掛鉤會兩個都帶;手動跑兩個都不給)", file=sys.stderr)
+         return 2
+     rng = _lens_range_ok(diff_range)
+     if rng is None:
+         print("擋下:--diff 要給 <起點>..<終點>——恰好兩個點、兩端都要有", file=sys.stderr)
+         return 2
+     if push_state is not None and push_remote is None:
+         print("擋下:--push-state 只給推送前模式用(要跟 --push-remote、--pushed-ref 一起給)", file=sys.stderr)
+         return 2
++    if even_if_off and push_remote is not None:
++        print("擋下:--even-if-off 只給手動模式用;推送前要不要掃由專案設定決定", file=sys.stderr)
++        return 2
+     repo_root = _anchor_repo_root(repo)
+     if repo_root is None:
+         print("✗ secret-scan: 從目前目錄往上找不到 git repo——帶 --repo <根> 指定,或到 repo 內執行", file=sys.stderr)
+         return 2
+     if as_json:
+-        return _ss_json_run(repo_root, rng, push_remote, pushed_ref, push_state)
+-    return _ss_guarded(repo_root, rng, push_remote, pushed_ref, push_state, {"mode": None})
++        return _ss_json_run(repo_root, rng, push_remote, pushed_ref, push_state, even_if_off)
++    return _ss_guarded(repo_root, rng, push_remote, pushed_ref, push_state, {"mode": None, "even_if_off": even_if_off})
+ 
+ 
+ def _ss_guarded(repo_root, rng, push_remote, pushed_ref, push_state, ctx):
+     """_ss_main 加最外層的例外分類(一般模式與 --json 共用;--json 從 ctx["status"] 讀結果)。"""
+     try:
+         return _ss_main(repo_root, rng, push_remote, pushed_ref, push_state, ctx)
+     except Exception as e:           # 最外層:照「判定的順序」末條分三種,不讓例外變成放行、也不讓沒開的專案被新功能的錯卡住
+         name = type(e).__name__
+         if os.environ.get(_SS_SKIP_ENV) == "1":
+             return _ss_say_skip_env(repo_root, f"LUMOS_SKIP_SECRET_SCAN(內部錯誤 {name})", ctx=ctx)
+@@ -72364,27 +72368,27 @@ def _ss_json_hits(groups):
+                     "line": g["start"] if isinstance(g["start"], int) and not isinstance(g["start"], bool) else 0,
+                     "commit": str(g["commits"][0])[:8] if g["commits"] else "", "fingerprint": g["key"]})
+     return out
+ 
+ 
+ def _ss_unseen(utf16=(), nul=(), unread=(), merges=0, waived=0):
+     """unseen 那一格:各欄筆數(檔名不放)。"""
+     return {"utf16": len(utf16), "nul": len(nul), "unread": len(unread), "merges": int(merges), "waived": int(waived)}
+ 
+ 
+-def _ss_json_run(repo_root, rng, push_remote, pushed_ref, push_state):
++def _ss_json_run(repo_root, rng, push_remote, pushed_ref, push_state, even_if_off=False):
+     """--json 模式:靜音跑一次判定 → 標準輸出一行 {"status", "hits", "waived_hits", "unseen"}、回 0;用法錯(_ss_main 回 2 而且沒有狀態)照回 2、
+     不印物件。進出都把 _SS_QUIET 設回原值(證據包在同一個程序裡叫)。hits、waived_hits 只在 scanned 有內容;unseen 只在 scanned、nothing
+     帶判定時記下的筆數,其他狀態各欄 0。"""
+     import json as _j
+     global _SS_QUIET
+-    ctx = {"mode": None, "status": None, "groups": [], "waived_groups": [], "unseen": None}
++    ctx = {"mode": None, "status": None, "groups": [], "waived_groups": [], "unseen": None, "even_if_off": even_if_off}
+     prev, _SS_QUIET = _SS_QUIET, True
+     try:
+         rc = _ss_guarded(repo_root, rng, push_remote, pushed_ref, push_state, ctx)
+     finally:
+         _SS_QUIET = prev
+     if ctx["status"] is None and rc == 2:
+         return 2
+     status = ctx["status"] if ctx["status"] in _SS_JSON_STATUSES else "error"
+     hits = _ss_json_hits(ctx["groups"]) if status == "scanned" else []
+     waived_hits = _ss_json_hits(ctx["waived_groups"]) if status == "scanned" else []
+@@ -72404,20 +72408,22 @@ def _ss_main(repo_root, rng, push_remote, pushed_ref, push_state, ctx):
+     else:
+         base = _lens_full_sha(repo_root, a)
+         if tip is None or base is None:
+             print(f"擋下:範圍 {_out_clean(a, 80)}..{_out_clean(b, 80)} 的{'終點' if tip is None else '起點'}在本機解不出提交——範圍寫錯了?", file=sys.stderr)
+             return 2
+     # 第 2 步:讀設定(三版取最嚴)
+     names = _lens_git(repo_root, "remote") if push else None
+     known = push and names is not None and names.returncode == 0 and push_remote in names.stdout.splitlines()
+     mainlines, ml_err = _push_mainlines(repo_root, push_remote if known else None, pushed_ref if push else None)
+     cfg = _ss_settings(repo_root, tip, base, mainlines, ml_err)
++    if cfg["mode"] == "off" and ctx.get("even_if_off"):
++        cfg["mode"] = "block"
+     mode = cfg["mode"] if cfg["mode"] != "off" else ("block" if cfg["pushed_bad"] else "off")
+     ctx.update(mode=None if mode == "off" else mode, tip=tip, budget=cfg["budget"])
+     if mode == "off":
+         for ln in cfg["notes"]:
+             _ss_say(ln)
+         if not push:
+             _ss_say(f"這個專案沒開秘密掃描({_SS_CFG_REL} 的 {_SS_CFG_KEY}.gate),這次沒掃")
+         ctx["mode"] = "off"
+         ctx["status"] = "off"
+         return 0
+@@ -118304,20 +118310,21 @@ def main():
+     rgp.add_argument("--push-remote", dest="rg_remote", default=None, metavar="遠端名", help="掛鉤用:跟 --pushed-ref 一起給,起點改由推送閘的共用算法算")
+     rgp.add_argument("--pushed-ref", dest="rg_ref", default=None, metavar="遠端 ref", help="掛鉤用:遠端那一側的 ref(refs/heads/X、refs/tags/Y)")
+     rgp.add_argument("--repo", dest="rg_repo", default=None, help="repo root(預設 cwd 所在的 git 專案)")
+ 
+     ssp = sub.add_parser("secret-scan", help="推送前掃秘密:用 gitleaks 掃這次第一次上這個遠端的提交(乾淨、沒有要掃的、沒開 rc0;命中或沒掃 rc1;工具沒裝或太舊 rc3;用法錯 rc2;被訊號中止 128 加訊號編號);spec=Projects/秘密掃描與套件弱點接進推送前_計劃")
+     ssp.add_argument("--diff", dest="ss_diff", required=True, metavar="A..B",
+                      help="手動跑:掃終點走得到而起點走不到的提交(兩端都要解得出提交)。掛鉤用(跟 --push-remote 一起給):遠端舊值..被推的那一筆,"
+                           "遠端舊值只當設定的基準、不驗它在本機存不存在(全零、本機沒有都可以)")
+     ssp.add_argument("--push-remote", dest="ss_remote", default=None, metavar="遠端名", help="掛鉤用:跟 --pushed-ref 一起給;給了就改掃「要推去的這個遠端還沒有的提交」")
+     ssp.add_argument("--pushed-ref", dest="ss_ref", default=None, metavar="遠端 ref", help="掛鉤用:遠端那一側的 ref(refs/heads/X、refs/tags/Y)")
++    ssp.add_argument("--even-if-off", dest="ss_even", action="store_true", help="專案沒開也照掃(只給手動模式用)")
+     ssp.add_argument("--push-state", dest="ss_state", default=None, metavar="檔",
+                      help="掛鉤用:只活在這一次推送的狀態檔(同一次推送的幾個 ref 之間傳掃完的頂端與用掉的秒數;時間上限是整次推送合計)")
+     ssp.add_argument("--repo", dest="ss_repo", default=None, help="repo root(預設 cwd 所在的 git 專案)")
+     ssp.add_argument("--json", dest="ss_json", action="store_true",
+                      help="證據包用:印一行 {\"status\", \"hits\", \"waived_hits\", \"unseen\"}(狀態 scanned/nothing/off/skipped-env/not-installed/"
+                           "too-old/timeout/error;hits 是還沒放行的命中、waived_hits 是放行檔蓋掉的命中,每筆只有規則、檔、行、提交前 8 碼與指紋;"
+                           "unseen 是看不到的範圍各有幾筆:utf16 UTF-16 檔、nul 含 NUL 的檔、unread 太大或讀不到的檔、merges 沒掃的合併提交、"
+                           "waived 已放行的命中),離開碼一律 0(用法錯照回 2),不寫治理帳與狀態檔")
+ 
+     cdp = sub.add_parser("contract-diff", help="推送前比介面契約:用 oasdiff 比 OpenAPI 3 文件兩版有沒有破壞相容的改動(乾淨、不比、沒開 rc0;有破壞或沒比到 rc1;工具沒裝或太舊 rc3;用法錯 rc2;被訊號中止 128 加訊號編號);spec=Projects/CSharp介面契約差異閘_計劃")
+@@ -118745,21 +118752,21 @@ def main():
+         if not args.ns_staged and args.ns_diff is None:     # 同 home check:沒帶範圍照 --staged
+             print("沒帶範圍,照 --staged 查這次要提交的內容", file=sys.stderr)
+             args.ns_staged = True
+         return cmd_note_shape(repo=args.ns_repo, staged=args.ns_staged, diff_range=args.ns_diff, slots_flag=args.ns_slots)
+     if args.cmd == "test-guard":
+         return cmd_test_guard(repo=args.tg_repo, diff_range=args.tg_diff, as_json=args.tg_json)
+     if args.cmd == "room-guard":
+         return cmd_room_guard(repo=args.rg_repo, diff_range=args.rg_diff, push_remote=args.rg_remote, pushed_ref=args.rg_ref)
+     if args.cmd == "secret-scan":
+         return cmd_secret_scan(repo=args.ss_repo, diff_range=args.ss_diff, push_remote=args.ss_remote, pushed_ref=args.ss_ref,
+-                               push_state=args.ss_state, as_json=args.ss_json)
++                               push_state=args.ss_state, as_json=args.ss_json, even_if_off=args.ss_even)
+     if args.cmd == "contract-diff":
+         return cmd_contract_diff(repo=args.cd_repo, diff_range=args.cd_diff, push_remote=args.cd_remote, pushed_ref=args.cd_ref,
+                                  push_state=args.cd_state)
+     if args.cmd == "delguard":
+         return cmd_delguard_check(repo=args.repo, as_json=args.json)
+     if args.cmd == "bound-tests":
+         if args.bt_skip and not (args.bt_note or "").strip():
+             print("擋下:--skip 要附一句理由(--note),不然帳上看不出為什麼跳過", file=sys.stderr)
+             return 2
+         if not args.bt_diff and not args.bt_from_json:
+diff --git a/skills/lumos-project-notes/commands/06-代碼審與推送.md b/skills/lumos-project-notes/commands/06-代碼審與推送.md
+index 75a853bc3..aedef7fd7 100644
+--- a/skills/lumos-project-notes/commands/06-代碼審與推送.md
++++ b/skills/lumos-project-notes/commands/06-代碼審與推送.md
+@@ -5,21 +5,21 @@
+ | 「這批改動風險多高?要不要過審?」 | `lumos pitfalls --diff <merge-base>..HEAD` | `tier: high` → 要過對抗代碼審(`lumos-code-loop` skill),其中必派一席資安席(templates.md §7.8,問閘會擋;工具鏈本 repo:資安席只看三類,見 templates.md §7.8〈工具鏈三類〉;消費專案照舊);standard 派一位審查員加架構對齊、每筆記帳帶 `--round`,light 只派架構對齊席(單源 `lumos-code-loop/tiers.md`),但**同一份輸出列出的「觸發到的效能檢核題」不看 tier,推送前每題要表態**(下一列)。輸出末段「[架構對齊]」列每支改動檔同層最像的既有檔當對照,逐問三件事(分層依賴 / 命名錯誤處理 / 有沒有第二種做法)——派審查員時一併附上 | pre-push 自己會算,high 沒留痕就擋 |
+ | 「這次改動觸發了幾題效能檢核,要先交代」(〈收尾順序〉第 4 步:放行、回頭重讀、改筆記、壓提交都做完才表態) | `lumos pitfalls --diff <範圍> --dispositions-template --carry > /tmp/disp.json`(填 status 留空的題:satisfied 附 evidence `path:line`/`test:<名>`(帶 test_evidence_only 的題只收 test:)、na 附 reason、todo 附 issue+reason、tension 附 chosen/existing/hazard/suggestion——這題的做法跟鄰居不同、兩席相反時用,不擋、check 印 ⚠ 交人裁;樣板帶 `hint` 的題就是候選)→ `lumos code-loop dispositions /tmp/disp.json [--branch <推送目的分支>]` | 未觸發的題工具已自動記「未觸發」;寫入綁當下版本,改碼後重跑樣板加 `--carry` 只答新題;審查席抓到未觸發題的問題 → `lumos code-loop recall-miss <id> --note` | `code-loop check` 擋(缺表態≠缺審查,訊息分開);`.lumos/config.json` 的 `stack_questions.gate` 可設 all/high-only/off |
+ | 「派代碼審查員前,把確定性工具的結果先交給審查員」(凍結材料那一步) | 背景跑 `lumos evidence-pack <base>..<head 完整提交編號> --out governance/review-reports/<編號>/rN-evidence.json`,把它印的 `LUMOS-EVIDENCE:` 那一行原樣貼進每一席的派工詞(分段審查時凍結 patch 與證據包都用分段範圍,起點可以是功能分支上的提交;`LUMOS-IMPACT` 寫分岔點起算的範圍,圖譜節點會比這一段多,是整條分支牽連到的;產證據包時印的「提醒:」那一行要看) | 證據包收新增告警閘、秘密掃描(secret-scan)與 pitfalls 的結果(每筆只有來源、規則、檔、行、編號;密鑰命中另帶提交前 8 碼與指紋,逐條必答);秘密掃描沒掃(沒開、沒裝、逾時等)那一列寫「資安沒掃到:<狀態>」,掃了但有看不到的(UTF-16、含 NUL、太大的檔、合併提交、已放行的命中)記部分沒檢查並列筆數;派工掛鉤把證據包段放在派工附加內容最前面,讀不到只附一行「證據包沒附上」、派工照常;Codex 編排第一版不附 | 審查員看不到工具已經報了什麼,自己重找或漏看 |
+ | 「審查反覆挑同一類問題,能不能做成規則、派審前先機械抓」 | 派審前 `lumos finding-rules check --diff <merge-base>..HEAD`;看反覆出現的類別 `lumos finding-rules stats`(`--classes` 只印類別表);收尾看哪些折入的發現還沒標 `lumos finding-rules pending --loop <編號>`;記下一個 `lumos finding-rules note <類別> --lang <語言> --ref <出處> --bad <壞例> --good <好例> --by <誰>`(不是審查發現加 `--from 糾正\|上線\|CI`),不值得的 `lumos finding-rules note --skip <原因> --ref <出處> --note <理由> --by <誰>`;挑規則候選 `lumos finding-rules candidates [--min-loops N] [--all] [--lang <語言>] [--also <別的專案根>]`;人確認後決定,都帶 `--note <理由> --by <誰>`:類別表候選 `lumos finding-rules decide <類別> --accept --rule <規則 id>` 或 `--reject`;登記候選一定帶 `--lang`(漏了會記到類別表那一組):`lumos finding-rules decide <類別> --lang <語言> --accept --layer <層> --rule <規則> --test <測試> --trial-on <專案> --trial-hits <命中> --trial-fp <誤報>` 或 `--reject`(合計才夠的再帶 `--also`) | check 只報不擋:有沒有命中都 rc 0;rc 2 只在沒講清楚要看什麼(沒給路徑也沒給 `--diff`、兩個同給、範圍認不得、路徑一支都讀不到),三條規則:共用函式、JSON 形狀、路徑前綴;候選只算代碼審迴圈、附出處與建議層;被拒的記進 `docs/.finding-rules-log.jsonl`、下次不再提;處置時在 rN-intake.md 寫 `機檢:<類別> <席名>#<編號>` 讓那條算進該類([[Projects/審查發現收成檢查規則_計劃]]) | 同一類問題每輪靠 AI 審查席重新挑,花一輪的錢抓 lint 就抓得到的東西 |
+ | 「記帳時讓工具核對每條發現有沒有寫依據」(代碼審迴圈、這輪有證據包時) | `lumos canary record … --evidence <路徑>#<sha256>`(值照 `LUMOS-EVIDENCE:` 那行冒號後面) | 逐條印「沒依據的 minor/沒依據的 major 以上/依據沒判」各一行與處理提示,載體另印密鑰命中沒去向的編號;結果記在那筆帳上,判誤報的紀錄看 `lumos gov --stats` 的誤報段;證據包上線前後比較看同一份報表的「每席 token 與折入數」段(只算代碼審的輪、不吃 --since;上線前=切點前 90 天、上線後=切點起有證據包的輪,各印每席 token 中位數與每輪折入數中位數和樣本數,乾淨輪折入算 0、tokens 照 `canary record --tokens` 自報;帶節點縮限時不印);只提示、不擋記帳、不改任何閘;整段關掉是 `.lumos/config.json` 的 `review_basis.gate: off`(會留事件) | 審查員拿自己的偏好當標準、沒有依據的發現跟有依據的混在一起,編排者分不出該先重現哪幾條 |
+ | 「卷證資料夾裡某輪快照太大(記帳時提醒大於 50 MiB),推不上去」 | `lumos loop evidence-xz <舊輪快照> [--repo <根>]`(順序照 lumos-code-loop 的 `old-snapshots.md`:多審一輪、判定輪就是那一輪時先暫時提交並帶 `--note` 重凍、壓、再壓提交) | 只收帳上記成快照、不在最新一輪、也不是現行判定檔判定輪的檔;壓成同資料夾 `<p>.xz`、解回指紋等於帳上才刪原檔;帳格式不變,處置閘與回放在原檔不在時解壓再驗;不收的一律 rc2、處理中出錯 rc1 | 新凍結指令排除整個 `governance/review-reports/`,快照不再一輪大一倍 |
+ | 「審完了/決定不審,要留痕才能推」 | 先 `lumos loop replay <編號> --freeze --spec <凍結 patch> --repo <根>`,再 `lumos code-loop pass --loop <編號> --note "<審了什麼>"`(有審查帳就必帶編號,工具驗判定;最後一輪修了重大問題而沒人看過那次修補時會擋,先開複看輪,見 lumos-code-loop〈末輪修補複看〉;改動判 high 時迴圈要是 `--tier high` 開的,不然拒絕;宣告了 Kotlin、C# 或 Swift 測試平台的專案記通過前會先做選擇點預判,不跑測試:缺紀錄先跑 `lumos choice-kill` 再 pass,存活先處置並提交);不審走 `lumos code-loop skip --note "<為什麼不審>"` | 留痕綁當下版本;之後再改 code(簿記檔除外)就失效,要重跑。合併請求合進主線時,主線的檢查也認合進來那一側的留痕——條件是分支合併前先跟上主線(合過主線、重記留痕)、合併提交本身不手改;不然主線那邊照擋,要補審或補記 | pre-push 與 CI 都擋 |
+ | 「我現在推得上去嗎?」 | `lumos code-loop check [--diff … --at-sha … --branch …]` | OK/BLOCKED + 原因,六個獨立判定:有資安登記時安全證據不合格(排最前、不看 tier;沒登記的專案不判;改動碰到登入、付款、個資、上傳下載、對外通知的寫法時,另印兩行「提醒:」講沒有判與怎麼登記,不擋)→ 有 e2e 段時 Android 端到端驗收沒過或沒紀錄(不看 tier)→ 受波及合約綁的測試紅(高風險擋;低風險 pre-push 帶 `--bound-tests-advisory` 只提醒)→ 有適用效能檢核題表態不完整(不看 tier)→ 這次改動帶進新的告警(不看 tier)→ high 無審查留痕。不帶旗標是序列早退(先中的先報);帶 `--keep-going` 每一道都判完、每道擋下各印各的,最後多一行 `LUMOS-BLOCKS: <種類,…>`(`--json` 多一個 `blocks` 清單) | pre-push 對每個分支 ref 都呼叫它(2026-09-09 起無條件;2026-10-14 起認得 `--keep-going` 的版本就帶上,一次看到這個 ref 的全部原因) |
+ | 「推送被『碰到的筆記裡有指不到真測試的綁定』擋下」 | 照它印的改法修那篇筆記(改成真的測試名;測試已刪寫 `[test-gone:名稱]`;作廢的條目把綁定移走)再推;擋不擋看 `.lumos/config.json` 的 `note_shape.test_refs`(沒設是 warn 只提醒、設 block 才擋),只關這組設 warn;誤擋單次 `LUMOS_SKIP_NOTE_SHAPE=1`(留帳) | 碰到的筆記整篇都要乾淨,舊行上的也算;簽出的不是推送終點、或測試檔與設定有沒提交的改動時只提醒、交給 CI | 指不到的 `[test:]` 是假的守衛,讀的人會以為有測試守著 |
+ | 「推送被 Room 守衛擋下(Android 專案改了 Room 資料庫或 DAO)」 | 照擋下訊息每一條補:升級路徑(`Migration`/`AutoMigration`)、這一版的結構檔(重新編譯後提交 `schemas/<類別>/<版本>.json`)、升級測試(`MigrationTestHelper`)、改到的 DAO 方法用真的 Room(記憶體資料庫)寫測試;手動跑 `lumos room-guard --diff <範圍>` | 升級那半跟主線分岔點比:只存在分支上的版本怎麼改都不擋;DAO 那半只看這次改到的方法,mock 那個 DAO 的測試不算;型別轉換、判不出的升級寫法、`exportSchema = false` 只提醒。只鬆 DAO 那半設 `.lumos/config.json` 的 `room_guard.dao: warn`、整道只提醒 `room_guard.gate: warn`、純快取資料庫列進 `room_guard.allow_destructive`;確定誤擋單次 `LUMOS_SKIP_ROOM_GUARD=1`(留帳) | 升級缺路徑在使用者手機上閃退或清空資料;DAO 只用 mock 測,SQL 寫錯也照綠 |
+-| 「推送被秘密掃描擋下(專案開了 `secret_scan.gate`)」 | 有命中:是真的鑰匙就把那筆提交從要推的歷史裡改寫掉、鑰匙換掉;是誤報就整行照貼擋下訊息那一筆底下的 `lumos lint-waive secret:<指紋> … --note "<理由>"` 逐筆放行。沒掃(逾時、工具的輸出讀不出掃了幾筆、筆數比 lumos 數的少):照訊息查原因。手動重看 `lumos secret-scan --diff <起點>..<終點>`(掃的就是這一段) | 五種結果:乾淨或沒有要掃的(放行)、命中(擋)、沒掃=工具在卻證明不了掃完(擋)、沒檢查=這台機器沒裝 gitleaks 或太舊(只講一句、不擋)、專案沒開(不印;只有設定鍵名打錯或有 `secret_scan` 段卻缺 `gate` 時印一行提醒)。這道閘不吃專案的 `.gitleaks.toml`、`.gitleaksignore` 與行內 `gitleaks:allow`,誤報只走 `lint-waive`;AI 放的秘密放行要逐筆 `lumos lint-waive <指紋> --ack`,`--ack --all` 不含它。單次整道略過 `LUMOS_SKIP_SECRET_SCAN=1 git push`(留帳);想先只提醒設 `.lumos/config.json` 的 `secret_scan.gate: warn`(放寬要等改動上了遠端主線才算數,救不了這一次);等不夠久調 `secret_scan.budget_sec`(一次推送合計的秒數) | 金鑰上了遠端收不回來,只能換;線上檢查不補掃這一道 |
++| 「推送被秘密掃描擋下(專案開了 `secret_scan.gate`)」 | 有命中:是真的鑰匙就把那筆提交從要推的歷史裡改寫掉、鑰匙換掉;是誤報就整行照貼擋下訊息那一筆底下的 `lumos lint-waive secret:<指紋> … --note "<理由>"` 逐筆放行。沒掃(逾時、工具的輸出讀不出掃了幾筆、筆數比 lumos 數的少):照訊息查原因。手動重看 `lumos secret-scan --diff <起點>..<終點>`(掃的就是這一段;專案沒開也要掃就加 `--even-if-off`) | 五種結果:乾淨或沒有要掃的(放行)、命中(擋)、沒掃=工具在卻證明不了掃完(擋)、沒檢查=這台機器沒裝 gitleaks 或太舊(只講一句、不擋)、專案沒開(不印;只有設定鍵名打錯或有 `secret_scan` 段卻缺 `gate` 時印一行提醒)。這道閘不吃專案的 `.gitleaks.toml`、`.gitleaksignore` 與行內 `gitleaks:allow`,誤報只走 `lint-waive`;AI 放的秘密放行要逐筆 `lumos lint-waive <指紋> --ack`,`--ack --all` 不含它。單次整道略過 `LUMOS_SKIP_SECRET_SCAN=1 git push`(留帳);想先只提醒設 `.lumos/config.json` 的 `secret_scan.gate: warn`(放寬要等改動上了遠端主線才算數,救不了這一次);等不夠久調 `secret_scan.budget_sec`(一次推送合計的秒數) | 金鑰上了遠端收不回來,只能換;線上檢查不補掃這一道 |
+ | 「推送被介面契約差異閘擋下(專案開了 `contract_diff.gate`)」 | 有破壞:改回來,或是刻意的就整行照貼擋下訊息那一筆底下的 `lumos lint-waive contract:<指紋> … --note "<理由>"` 逐筆放行。沒比到(外部參照、不是 OpenAPI 3、路徑打錯、符號連結、淺層 clone、逾時、工具輸出讀不懂):照訊息每一支的原因修。手動重看 `lumos contract-diff --diff <起點>..<終點>`(比那兩版) | 五種結果:乾淨或不比(已在主線上、沒有基準、沒有要比的,放行)、有破壞(擋;文件被刪也算)、沒比到(擋)、沒檢查=這台機器沒裝 oasdiff 1.43.0 以上(只講一句、不擋)、專案沒開(不印)。這道閘不吃專案的 `.oasdiff.*` 與 `OASDIFF_` 變數,刻意的破壞只走 `lint-waive`;AI 放的介面契約放行要逐筆 `lumos lint-waive <指紋> --ack`,`--ack --all` 不含它。單次整道略過 `LUMOS_SKIP_CONTRACT_DIFF=1 git push`(留帳);想先只提醒設 `.lumos/config.json` 的 `contract_diff.gate: warn`(放寬要等改動上了遠端主線才算數);時間不夠調 `contract_diff.budget_sec`(一次推送合計的秒數) | 破壞相容的改動一推上去,照舊版介面在呼叫的人就可能壞掉 |
+ | 「推送被『資安護欄的證據不合格』擋下,哪一條缺什麼?」 | `lumos security evidence [--commit <sha>] [--json]`(唯讀,跟 `code-loop check` 那一道同一支判定) | 逐條列必驗集合(active 資安護欄)的整體判定、最先要修的代碼與每份證據的判定;沒有資安登記就印「這一道不判」與怎麼登記 | 只看到擋下不知道是哪一份證據、哪一個欄位不合格 |
+ | 「資安護欄的例外、變弱或改成只提醒,要人核可才算數」 | 產生要簽的那一筆 `lumos security approvals payload <type> <target> --signer <principal> --expires-on YYYY-MM-DD --out <檔>`(釘金鑰另帶 `--key <principal>=<公鑰檔>`;例外、人審、修訂、考量、工具清單的內容從 HEAD 那個提交算,要先提交;target:例外 `<護欄 id>#<排序後的 covers_kinds>`、人審 `<護欄 id>#<種類>`、修訂 `<護欄 id>\|<decision_ref>`;考量另帶 `--outcome risk_accepted\|not_applicable`(到期上限照它分 30／180 天)、壓制另帶 `--reason`、內容不從提交算的可用 `--content-file <JSON 檔>`、`--commit <sha>` 改用別的提交算)→ 自己用 `ssh-keygen -Y sign -n lumos-security` 簽 → **在你自己的終端機** `lumos code-loop security-approval-add <檔>` 接進核可鏈(要照抄當場的確認碼);驗整條鏈 `lumos security approvals verify` | 追加前用同一支驗證函式驗過「整條鏈加這一筆」才寫入;非互動或只有一端是終端一律擋(只管這一支指令);鏈跟主線分岔、金鑰已撤或過期、核可日早於前面的筆都不算數 | 手改例外內容(雜湊對不上)閘門照樣不認;繞過這支指令直接把自己簽的一行寫進核可檔,閘門分不出來——依信賴原則屬範圍外(計劃 d19),不要這樣做;把 payload 輸出轉存成檔會多結尾換行、簽章對不上(用 `--out`) |
+ | 「資安護欄靠故障翻紅當證據,要寫背書」 | 先照 `guard kill` 那一列跑過殺傷力配方,再 `lumos code-loop security-backing <護欄 id> [--supersede]` 把這一版的背書寫進 `docs/.security-backing.jsonl` 並一起提交 | 背書綁程式版本;背書後再改程式就失效、要重跑 | 故障證據判 `backing_missing`,推不上去 |
+ | 「送審或記通過前,先看這次改動帶進哪些新告警」 | `lumos lint-new --diff <merge-base>..HEAD`(`--all` 列全部) | 跟推送前新增告警閘同一套判定、不寫治理帳;退出碼 1 擋、0 乾淨或刻意不查(狀態 no-config=專案沒宣告檢查工具,沒有任何類別被機器檢查,派審時照 3 在派工詞寫明,不套用「機械已查的類別席位不報」)、3 沒檢查到(不算乾淨;原因可能是工具沒裝,也可能是改到的檔沒被任何報告涵蓋——整專案宣告檔 `.lumos/lint-project.json` 的命令(例:C# 建置)交了涵蓋清單而那支檔不在裡面,輸出與 `--json` 的 `uncovered` 會點名);`--json` 另有 `suppressed_new`(這次新增、被程式內註記關掉的告警,只提醒不擋);`code-loop pass` 記通過前也會跑這道 | 送審或記通過之後才在推送前被新增告警閘擋下,改完要重審、重記通過 |
+ | 「表態裡有 Android 情境題(kt-situation),推送前說要盲判」 | `lumos code-loop blind-judge --template --missing > /tmp/<分支>-bj-1.json`(只印還缺第一盲判的段;超過 30 段分份,其餘份用 `lumos code-loop blind-judge --template --missing --part 2 > /tmp/<分支>-bj-2.json`…、每份各自的檔,先把每一份都印出來、全部收回才逐份寫回;作者與盲判對不上時改用 `lumos code-loop blind-judge --template --disagreements > /tmp/<分支>-bj-arb-1.json` 印仲裁材料,分份同樣先全部印出來、其餘份用 `lumos code-loop blind-judge --template --disagreements --part 2 > /tmp/<分支>-bj-arb-2.json`…,全部收回才逐份用 `--arbiter` 寫入) | 印不含任何表態的段材料給沒看過表態的代理判 `{applies, followed}`,材料頂層附這次對應計劃的驗收條款(`specs`),判適用的列依它填 `spec`、引不到留空;判完記回治理帳;推送前表態那一道會核盲判紀錄,作者答不適用而盲判引到存在的條款判適用就擋(依那條重答或段放行),兩邊出處不同只提醒 | 表態說照做、程式其實沒照做,只有作者自己說了算;答不適用就不用引規格變成捷徑 |
+ | 「情境題答適用卻引不到計劃條款,推送前擋下要人裁」 | 先在對話裡把要寫回的條款講給使用者,同意後 `lumos situation-rule --seg <段> --row D-<n> --plan Projects/<計劃名> --clause "<條款>" --test <測試> --file <檔> --old "<原文>" --new "<壞法>" --consent "<使用者原話>"`(擋下訊息印好骨架;殺傷力要真跑測試,放背景跑;換成兄弟寫法要多一行 import 才編譯得過就加 `--import "import <套件>.<名稱>"`(可重複,工具不猜套件);repo 算不出主線分岔點時加 `--diff <起點>..HEAD`;Android 的 `run_cmd` 要是 `./gradlew :<模組>:test<Variant>UnitTest --tests '*{method}'`,頂層 `test`、Android 模組的 `<模組>:test` 或 `YOUR_MODULE` 佔位會在跑之前被擋,原因句會講憑什麼判成 Android;事前認不出的模組,Gradle 回報任務不收 `--tests` 時說明會講該改成哪一種任務) | 把這一段換成同一列另一種寫法、綁的測試必須在斷言上紅(沒有弱證據)才把條款寫回計劃〈驗收條款〉並記治理帳;之後提交計劃、重答那一列引新條款、重跑表態(`--carry`)與代碼審留痕 | 規格沒寫的需求被 AI 用常識猜掉,人的決定沒進規格、也沒有會紅的測試守住 |
+ | 「Kotlin、C#、Swift 改動裡的選擇(換一種寫法照樣編得過、行為不同)有沒有需求守著?」 | `lumos choice-points [--diff <A..B>]`(唯讀;沒給範圍跟推送前那一道同一套) | 每一行改到的行最多挑一個壞法(論文 4.1;ast-grep 語法樹,乾節點如 log、斷言、時間不挑)與帳上狀態(沒跑、殺掉 by `<平台:測試>`、存活、存活(合併快篩判)、已放行、不唯一、跑不出結果、過期);rc 3 是 ast-grep 不在、或有檔算不出來(其他檔照列,stderr 說哪幾支沒檢查到);主線版 `.lumos/config.json` 的 `choice.skip_dirs`(`[{"dir": "<模組路徑>/src/<source set>", "why": "<理由,至少 10 實字>"}]`,只收 source set 資料夾、不收 main、以 Main 結尾的 KMP 正式 source set(commonMain、androidMain…)與測試 source set,有一項壞整個鍵不用、全挑、stderr 警告)列的只在除錯版的資料夾不挑(比對照 `<dir>/**`,`app/src/debug` 不吃 `app/src/debugger`;多模組專案每個模組的除錯版資料夾各列一項,例 `app/src/debug`、`feature/checkout/impl/src/debug`,路徑從 git 根寫起、不收萬用字元,沒有一項涵蓋所有模組的寫法),統計行多印「略過(只在除錯版的資料夾):N 支有改動的檔」,推送前那一道也印一行;設定讀範圍起點跟主線分叉點那一版,分支上才加的要先進主線才生效(新分支首推也是全挑);Swift 要明寫 `swift-xctest` 測試平台才列(列號 `SW-` 開頭,生效日看 `LUMOS_CHOICE_SINCE_SWIFT`,差異見 swift-idioms 的 `choice-points.md`);C# 要在 `.lumos/config.json` 明寫 `csharp-xunit` 測試平台才列(列號 `CS-` 開頭;自動產生的檔與不是 UTF-8 的檔不挑,各印一行;不做合批編譯、合併快篩與逐測試覆蓋,生效日看 `LUMOS_CHOICE_SINCE_CSHARP`;寫法見 csharp-idioms 的〈選擇點〉節,[[Projects/CSharp選擇點回指_計劃]]);測試平台宣告了選擇點不支援的程式語言(例如 Dart)時,範圍裡選擇點看不懂的檔在最前面印一行沒看提醒(「提醒:這次改到 N 支 .dart 正式碼,選擇點只看 Kotlin,沒看過它們」;專案宣告了 C# 或 Swift 平台、而且那個語言已經生效時,「只看」後面跟著多列它;還沒生效的不列),宣告了 C# 或 Swift 平台但還沒到生效日(含被環境變數推到未來)時,它的檔另印一行「選擇點對 <語言> 還沒生效(生效日 <日期>),沒看過它們」,rc 不變([[Projects/CSharp誠實層_沒檢查要講_計劃]]) | 推送前規格閘才發現一堆行沒處置,要回頭跑 choice-kill、再提交帳 |
+ | 「跑選擇點的壞法、記帳」 | `lumos choice-kill [--diff <A..HEAD>] [--only <檔>:<行> …] [--max-mutants N] [--max-seconds S] [--no-merge] [--no-cov] [--reach-only] [--no-compile-check] [--cov-audit N] [--no-infect]`(工作目錄除簿記檔外要乾淨;真跑測試,放背景跑) | 對還沒有有效處置的行,批次跑碰到的進行中計劃綁的測試(殺掉、編不過、逾時就停),逐筆記治理帳;`--only` 可給多次(補完一批測試就一次驗那幾行、驗出殺掉直接記帳:每行都不受「守的測試沒變不重跑」限制,同一行給兩次只跑一次;先全驗,有一行不是有選擇點的改到的行、是乾節點、沒有壞法或候選壞法用完、那支檔算不出或在 `choice.skip_dirs` 裡就全部列出並寫原因、rc 2、一個壞法都不跑;已放行的行印一行不重跑、其餘照跑;壞法數超過 `--max-mutants` 照截、stderr 印截掉幾個與要帶多大的 `--max-mutants`);平台設定 `coverage: true` 時先在同一棵隔離樹逐支掛 JaCoCo 量基準(只支援 `test<變體>UnitTest` 任務),每個壞法只跑經過那一行的條款測試、沒有條款經過的行不跑直接記存活(via cov),每行記一筆覆蓋分類(reach,choice-points 在存活後面印「<分類> 未判讀」或「未分類」);`--no-cov` 這次關掉、`--reach-only` 只對存活還沒有有效分類的行補分類(不跑壞法,不能跟 `--no-cov`、`--only`、`--max-mutants`、`--no-merge` 同給);覆蓋判「沒有條款經過」的行每次抽 `--cov-audit N` 行(預設 2,0 關;另抽 1 行經過條款的)照跑全部守的測試,抽到的被殺掉印「覆蓋判錯」、其餘照跑,那個版本之後不再依覆蓋判沒有條款經過;Android 平台(平台設定 `compile_check`,預設 Android 開)跑測試前先在同一棵樹編一次原樹與這批壞法(只花總時限四分之一),確認編不過的壞法記 invalid、換同一行下一個候選,候選用完的行印「沒有可用壞法」、不跑也不擋(檔改了從第一個候選重驗;choice-points、推送前、situation-rule --point 挑同一個候選),`--no-compile-check` 這次關掉;Swift 平台一次只跑一份,不照 `choice_kill.parallel`;Swift 與 C# 平台不支援合批編譯、合併快篩與逐測試覆蓋(平台設定寫 `compile_check: true`、`coverage: true` 各只提醒一行;壞法編不過不換候選,記跑不出結果、要人處置;`run_cmd` 另有開跑前檢查,不過就 rc 2 不跑——見 csharp-idioms 的〈選擇點〉節);run_cmd 是帶模組的 Gradle 單元測試任務(`./gradlew :app:testDebugUnitTest --tests '*{method}'`)時(一個壞法、`--only` 單點也算),預設先把單支基準綠的測試合成一次呼叫當「全部存活」的快篩(只判存活;有失敗時逐支先跑合併結果裡紅的那幾支,不乾淨就照原順序逐支跑;開跑先量齊單支基準與合併基準,時限不夠量齊就不合併);某個平台組這次不合併時標準錯誤會印一行原因(時限不夠會講要帶多大的 `--max-seconds`),`--no-merge` 或 `LUMOS_SKIP_CHOICE_MERGE=1` 關掉回到逐支;C# 沒有合併快篩,改成同一處壞法第一支測試建置過後、後面幾支由工具加 `--no-build` 沿用那次建置,`LUMOS_SKIP_CHOICE_CS_REUSE=1` 關掉;**驗合併判的存活**:`lumos choice-points` 找印「存活(合併快篩判)」的行,逐行 `lumos choice-kill --no-merge --only <檔>:<行>` 重判(已放行的行要先改 .lumos/lint-waivers.json 撤放行,`--only` 碰到會提醒),新紀錄以最新一筆為準;判完全部壞法之後預設對存活的運算子類壞法做**感染觀測**(另開一棵隔離樹,在那一點同時算原版與壞版的值、照原版往下走;只觀測推得出編譯與合併指令的平台組;時窗取總時限剩下的秒數、最多 600 秒,不到 60 秒不觀測——要觀測得帶大 `--max-seconds` 或用 `--only <檔>:<行>` 補),每個存活記一筆 infect 事件(沒求值到、求值到但相同、觸發了差異、沒有觀測附原因),choice-points 與存活清單在存活底下印「怎麼殺掉它:…」與「觀測:…」,`--no-infect` 或 `LUMOS_SKIP_CHOICE_INFECT=1` 只關這一次;收尾印〈待看〉:沒被測試驗到的行(不唯一、沒有可用壞法、條款全是人工驗、壞法編不過)全部逐行列出,不是已處理;碰到的計劃條款全是人工驗(沒有測試可守)時不跑壞法、照樣逐行列出,有沒放行的行 rc 1;rc 0 全處置、1 有存活或有沒測試守而沒放行的行、2 有跑不出結果、不唯一、沒跑完、有檔算不出選擇點(那幾支這次不跑)或跑之前的檢查不過(沒規格、run_cmd 沒 {method});之後**提交治理帳** | 推送前規格閘擋「缺紀錄」 |
+ | 「選擇點存活要分層:規格沒寫、正文寫了條款沒收、條款寫了測試沒驗到、還是等價」 | ①`lumos choice-layer --template [--diff <A..B>] [--redo <檔>:<行>]` 出判讀材料(stdout 第 1 份、stderr 清單編號與份數;其他份 `--part <n> --list <編號>`)②派**全新代理**,派工詞只放材料與作答格式(不放你的結論),拿不準一律歸第 1 層 ③結果存成 JSON 後 `lumos choice-layer <結果.json> --list <編號>`(合格的先記,退的只改那幾筆再交同一個指令;rc 1=有退件、2=一筆都沒收) ④看 `lumos choice-points` 的〈要人處理的〉:要問人的決定一次先問前 5 題,其餘標「還沒有人確認」、不是已處理,答完再問下一批;問了沒人回答,一般專案受影響的部分停下來等(無人值守也一樣,規則在 `SKILL.md`〈2. 動手前〉新需求第 5 點);計劃收過「沒講定的決定」清單時,那些題也排在這一份裡,指到同一行程式的併成一題;第 3 層照條款一條處置一次;〈要人處理的〉之後另印〈AI 草擬〉(只印不寫,每份標依據分類人說的/原本就這樣/AI 定的,每種最多 5 份):第 2 層一條可貼的子條款草稿(條款文字只引判讀引的那一句,不合句式只套「系統 應 符合〈段〉這一句:「…」」外殼;父條款候選照寫回指令那一套,可貼那一行與條款號就是寫回指令在同一份計劃上試插的結果,頂層時寫回指令帶 `--parent none`)加邊界測試骨架與寫回指令,第 3 層每條條款每種語言一支測試骨架(Kotlin JUnit、C# xUnit、Swift Testing,本體先紅);第 1、4 層、待複核、弱依據不產([[Projects/選擇點存活草擬補條款與補測試_計劃]]) ⑤提交治理帳與 `governance/choice-layers/`;判錯撤回 `lumos choice-layer --withdraw <檔>:<行> --reason "<至少 10 實字>"` | 材料含條款(標有綁測試或人工驗)、預期值表、分段正文、壞法前後與覆蓋分類,另附〈旁證〉:改到那支檔的家節點開頭欄位(合約行、決策可信度高,其他摘要行中)與範圍裡改到那支檔的提交說明(可信度低),每份 16KB、每份材料合計 48KB;不含已記的層與處置,也不收驗證紀錄;改到的檔沒有登記家節點時,改附內文整字寫到它檔名的系統筆記(標「不是登記的家」、可信度低,引它判第 2 層的會先問人),都沒有就印「找不到系統筆記旁證」;記錄逐筆驗(引句要逐字出自它標的條款或段,旁證要落在單一條目;第 3 層要引有綁測試或人工驗的條款、第 2 層的引句不能也在條款裡,旁證只准撐第 2 層),只退不合的那幾筆;問句逐字相同、涉及計劃也相同的才併成一題(同一個決定),同一條條款底下的不同決定要寫成不同的問句;依據變了標「⚠ 計劃改過、待複核」照樣顯示,一批處置完再重跑 --template 複核 | 判讀只改提示文字:擋不擋、回報上限、放行鍵都不看層;第 4 層建議等價照樣要人放行(放行前先反證,見下一列);第 4 層要附 `tried`(試過、改壞前後都分不出來的輸入,每項「輸入 → 改壞前 → 改壞後」),沒附的顯示「未決」、〈要人處理的〉另成一類、不建議放行,先 `--redo` 重判 |

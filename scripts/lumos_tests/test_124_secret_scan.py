@@ -2076,3 +2076,26 @@ def t_secret_scan_multiline_report_edges():
         check("檔名太長寫不出暫存 → 退成 0/blob、內容照寫、命中對得回原檔名", kind is None and got == [(long_name.decode(), 1, 3)], f"{kind} {e} {got}")
     finally:
         _sh.rmtree(tmp, ignore_errors=True)
+
+
+def t_secret_scan_even_if_off():
+    """[雲端試跑 S14] 專案沒開秘密掃描(沒有設定檔、明寫 off 兩種):手動帶 --even-if-off 照掃、有假金鑰就命中,設了略過變數照略過;
+    不帶照舊是沒開、工具一次都沒叫;推送前模式帶它是用法錯。判準來源:Projects/雲端試跑_計劃 預期值表 S14。翻紅釘:帶了旗標仍回沒開。"""
+    import json as _j
+    for what, cfg in (("沒有設定檔", None), ("明寫 off", "off")):
+        root, helper = _ss_repo(cfg=cfg), _ss_helper()
+        c, _tok = _ss_leak(root)
+        _ss_plan(helper, scanned=1, hits=[_ss_hit(c, "conf/app.env")])
+        args = ("--diff", "main..feat", "--json")
+        rc, out = _ss_run(root, *args, helper=helper)
+        check(f"{what}、不帶旗標 → 沒開、沒叫工具", rc == 0 and '"off"' in out and not _ss_calls(helper), out)
+        rc, out = _ss_run(root, *args, "--even-if-off", helper=helper)
+        got = _j.loads(out)
+        check(f"{what}、帶旗標 → 掃完、1 筆命中", rc == 0 and got["status"] == "scanned" and [h["file"] for h in got["hits"]] == ["conf/app.env"], out)
+        rc, out = _ss_run(root, *args, "--even-if-off", helper=helper, env={"LUMOS_SKIP_SECRET_SCAN": "1"})
+        check(f"{what}、帶旗標又設略過變數 → 照講是略過,不當成掃過", rc == 0 and _j.loads(out)["status"] == "skipped-env", out)
+        rc, out = _ss_run(root, *args[:2], "--even-if-off", helper=helper)
+        check(f"{what}、人讀模式帶旗標 → 有命中就回 1", rc == 1 and len(_ss_fps(out)) == 1, f"{rc} {out}")
+        _ss_plan(helper, scanned=1, hits=[_ss_hit(c, "conf/app.env")])
+        rc, out = _ss_run(root, *_ss_push(root), "--even-if-off", helper=helper)
+        check(f"{what}、推送前模式帶它 → 用法錯、沒叫工具", rc == 2 and "--even-if-off" in out and not _ss_calls(helper), f"{rc} {out}")
