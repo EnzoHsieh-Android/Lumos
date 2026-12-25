@@ -1,0 +1,678 @@
+diff --git a/.github/actions/test-tools/action.yml b/.github/actions/test-tools/action.yml
+new file mode 100644
+index 000000000..b643933d2
+--- /dev/null
++++ b/.github/actions/test-tools/action.yml
+@@ -0,0 +1,104 @@
++# 測試要用的五支外部工具:版本、雜湊、下載方式只寫這一份。線上檢查的準備與全套分片都用它,升版只改這裡。
++# 呼叫前要先裝好 Python(ast-grep 用 pip 裝)。
++name: 裝測試要用的外部工具
++description: 裝釘死版本的 ast-grep、detekt、compose-rules 外掛、gitleaks、oasdiff
++runs:
++  using: composite
++  steps:
++    # Kotlin 規則包的測試要真的 ast-grep;CI 上沒裝那幾支會判紅(本機沒裝才略過)。釘 0.51.1:規則包用到的語法以這版為準
++    # (Projects/Android協程與API寫法機械檢查標準_計劃 範圍 4、S1)
++    - name: 裝釘版本的 ast-grep
++      shell: bash
++      run: python -m pip install --quiet ast-grep-cli==0.51.1
++    # detekt 推送前真的擋的測試要真的 detekt;CI 上沒裝會判紅(本機沒裝才略過)。釘 1.23.8(Projects/Android的detekt推送前真的擋_計劃 範圍 6、S8)。
++    # ★CI 第一個非 pip 的工具下載,以後別的工具照這步抄★:下載 GitHub 發布檔 → 比對寫死的 sha256(不符整步失敗)→ 解開 → 放進 PATH。
++    # sha256 是 2026-11-06 本機下載同一個檔算的;官方發布頁沒公布這個檔的雜湊(GitHub 這個舊發布的資產沒有 digest 欄),
++    # 所以釘死它:發布檔被換掉這步就紅。升版時照同一個指令重下、重算、兩處(版本與雜湊)一起改。
++    # detekt-cli 要 Java:ubuntu-latest 預設裝了 Temurin 17,先印版本確認。
++    - name: 裝釘版本的 detekt
++      env:
++        DETEKT_VERSION: "1.23.8"
++        DETEKT_SHA256: "ff9f9258879ff2ec4349114740221498afec46a85cf6302c9f80b06eb4429501"
++        GH_TOKEN: ${{ github.token }}
++      shell: bash
++      run: |
++        set -eu
++        java -version
++        d="$RUNNER_TEMP/detekt"
++        mkdir -p "$d/bin"
++        # 帶 token 下載、最多 5 次逐次拉長間隔(共等 150 秒):未驗證身分的發布檔下載在 GitHub 故障時會 504(2026-11-08 主線連紅四次)
++        for i in 1 2 3 4 5; do
++          gh release download "v${DETEKT_VERSION}" -R detekt/detekt -p "detekt-cli-${DETEKT_VERSION}.zip" -O "$d/detekt-cli.zip" --clobber && break
++          [ "$i" = 5 ] && exit 1
++          sleep $((i * 15))
++        done
++        echo "${DETEKT_SHA256}  $d/detekt-cli.zip" | sha256sum -c -
++        unzip -q "$d/detekt-cli.zip" -d "$d"
++        ln -s "$d/detekt-cli-${DETEKT_VERSION}/bin/detekt-cli" "$d/bin/detekt"
++        echo "$d/bin" >> "$GITHUB_PATH"
++        "$d/bin/detekt" --version
++    # compose-rules 的 detekt 外掛(0.4.28 對 detekt 1.23.8;Projects/Android現成檢查接上CI與推送前_計劃 範圍 2、S3):照上一步同一個做法,
++    # 下載 → 比對寫死的 sha256(2026-11-06 本機算的,官方沒公布)→ 路徑放進 LUMOS_DETEKT_COMPOSE_JAR;測試在 CI 上找不到這支會判紅。
++    - name: 裝釘版本的 compose-rules detekt 外掛
++      env:
++        COMPOSE_RULES_VERSION: "0.4.28"
++        COMPOSE_RULES_SHA256: "b8c732880e9d26fac90f44733ecd9dab099e2abb1f597b76ceab29e676d4ddd6"
++        GH_TOKEN: ${{ github.token }}
++      shell: bash
++      run: |
++        set -eu
++        j="$RUNNER_TEMP/detekt/detekt-compose-${COMPOSE_RULES_VERSION}-all.jar"
++        # 同上一步:帶 token 下載、最多 5 次
++        for i in 1 2 3 4 5; do
++          gh release download "v${COMPOSE_RULES_VERSION}" -R mrmans0n/compose-rules -p "detekt-compose-${COMPOSE_RULES_VERSION}-all.jar" -O "$j" --clobber && break
++          [ "$i" = 5 ] && exit 1
++          sleep $((i * 15))
++        done
++        echo "${COMPOSE_RULES_SHA256}  $j" | sha256sum -c -
++        echo "LUMOS_DETEKT_COMPOSE_JAR=$j" >> "$GITHUB_ENV"
++    # 秘密掃描的測試有一批要真的 gitleaks(沒裝時那幾支算跳過,CI 規定跳過零支、會判紅;2026-12-11 第一次推就撞到)。釘 8.30.1:
++    # 照 detekt 那步同一個做法,下載 GitHub 發布檔 → 比對寫死的 sha256(跟官方發布頁的 checksums 檔同一個值,2026-12-11 核對)→ 放進 PATH。
++    - name: 裝釘版本的 gitleaks
++      env:
++        GITLEAKS_VERSION: "8.30.1"
++        GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
++        GH_TOKEN: ${{ github.token }}
++      shell: bash
++      run: |
++        set -eu
++        d="$RUNNER_TEMP/gitleaks"
++        mkdir -p "$d/bin"
++        f="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
++        # 同 detekt 那步:帶 token 下載、最多 5 次
++        for i in 1 2 3 4 5; do
++          gh release download "v${GITLEAKS_VERSION}" -R gitleaks/gitleaks -p "$f" -O "$d/$f" --clobber && break
++          [ "$i" = 5 ] && exit 1
++          sleep $((i * 15))
++        done
++        echo "${GITLEAKS_SHA256}  $d/$f" | sha256sum -c -
++        tar -xzf "$d/$f" -C "$d/bin" gitleaks
++        echo "$d/bin" >> "$GITHUB_PATH"
++        "$d/bin/gitleaks" version
++    # 介面契約差異閘的測試有一批要真的 oasdiff(沒裝時那幾支算跳過,CI 規定跳過零支、會判紅)。釘 1.43.0(計劃只實跑過這一版):
++    # 照 gitleaks 那步同一個做法,下載 GitHub 發布檔 → 比對寫死的 sha256(跟官方發布檔 checksums.txt 同一個值,2026-12-11 核對)→ 放進 PATH。
++    - name: 裝釘版本的 oasdiff
++      env:
++        OASDIFF_VERSION: "1.43.0"
++        OASDIFF_SHA256: "bbea2c3c731e5f68fca65d459a239cc8cd55b2e9a0b67322c001c0c2d1ffb4c5"
++        GH_TOKEN: ${{ github.token }}
++      shell: bash
++      run: |
++        set -eu
++        d="$RUNNER_TEMP/oasdiff"
++        mkdir -p "$d/bin"
++        f="oasdiff_${OASDIFF_VERSION}_linux_amd64.tar.gz"
++        # 同 detekt 那步:帶 token 下載、最多 5 次
++        for i in 1 2 3 4 5; do
++          gh release download "v${OASDIFF_VERSION}" -R oasdiff/oasdiff -p "$f" -O "$d/$f" --clobber && break
++          [ "$i" = 5 ] && exit 1
++          sleep $((i * 15))
++        done
++        echo "${OASDIFF_SHA256}  $d/$f" | sha256sum -c -
++        tar -xzf "$d/$f" -C "$d/bin" oasdiff
++        echo "$d/bin" >> "$GITHUB_PATH"
++        "$d/bin/oasdiff" --version
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index cd16e0a22..ce2bde5d6 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -93,111 +93,24 @@ jobs:
+           if [ "${{ github.event_name }}" = push ] && [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] \
+              && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+             out="$(python scripts/lumos pitfalls --diff "$BEFORE..$SHA" --no-lint --json --repo . 2>/dev/null || true)"
+             s="$(printf '%s' "$out" | python -c 'import json,sys; d=json.load(sys.stdin); print(d.get("suite","full")); print(d.get("suite_reason","")); print("graph" if d.get("suite_graph") else "")' 2>/dev/null || printf 'full\nlumos 算不出來\n')"
+             suite="$(printf '%s' "$s" | sed -n 1p)"; why="$(printf '%s' "$s" | sed -n 2p)"; graph="$(printf '%s' "$s" | sed -n 3p)"
+             [ "$suite" = docs ] || suite=full
+           fi
+           echo "suite=$suite" >> "$GITHUB_OUTPUT"
+           echo "graph=$graph" >> "$GITHUB_OUTPUT"
+           echo "測試範圍:$suite($why)"
+-      # 文件子集裡也有要外部工具的測試(例:t_detekt_compose_rules_shared_config),CI 上沒裝會判紅(2026-11-08 純文件推送第一次撞到,
+-      # Systems/bound-tests-gate)。下面五步(含 2026-12-11 加的 gitleaks 與 oasdiff)照 shards 工作的同名五步抄(工作之間不共用機器,每個工作都要自己裝),只多一行 if;
+-      # 兩處除了 if 逐字相同,升版時兩處一起改,t_ci_yml_test_tools_in_sync 守
+-      - name: 裝釘版本的 ast-grep
++      # 文件子集裡也有要外部工具的測試(例:t_detekt_compose_rules_shared_config),沒裝會判紅(2026-11-08 純文件推送第一次撞到)
++      - name: 裝測試要用的外部工具
+         if: steps.suite.outputs.suite == 'docs'
+-        run: python -m pip install --quiet ast-grep-cli==0.51.1
+-      - name: 裝釘版本的 detekt
+-        if: steps.suite.outputs.suite == 'docs'
+-        env:
+-          DETEKT_VERSION: "1.23.8"
+-          DETEKT_SHA256: "ff9f9258879ff2ec4349114740221498afec46a85cf6302c9f80b06eb4429501"
+-          GH_TOKEN: ${{ github.token }}
+-        run: |
+-          set -eu
+-          java -version
+-          d="$RUNNER_TEMP/detekt"
+-          mkdir -p "$d/bin"
+-          # 帶 token 下載、最多 5 次逐次拉長間隔(共等 150 秒):未驗證身分的發布檔下載在 GitHub 故障時會 504(2026-11-08 主線連紅四次)
+-          for i in 1 2 3 4 5; do
+-            gh release download "v${DETEKT_VERSION}" -R detekt/detekt -p "detekt-cli-${DETEKT_VERSION}.zip" -O "$d/detekt-cli.zip" --clobber && break
+-            [ "$i" = 5 ] && exit 1
+-            sleep $((i * 15))
+-          done
+-          echo "${DETEKT_SHA256}  $d/detekt-cli.zip" | sha256sum -c -
+-          unzip -q "$d/detekt-cli.zip" -d "$d"
+-          ln -s "$d/detekt-cli-${DETEKT_VERSION}/bin/detekt-cli" "$d/bin/detekt"
+-          echo "$d/bin" >> "$GITHUB_PATH"
+-          "$d/bin/detekt" --version
+-      - name: 裝釘版本的 compose-rules detekt 外掛
+-        if: steps.suite.outputs.suite == 'docs'
+-        env:
+-          COMPOSE_RULES_VERSION: "0.4.28"
+-          COMPOSE_RULES_SHA256: "b8c732880e9d26fac90f44733ecd9dab099e2abb1f597b76ceab29e676d4ddd6"
+-          GH_TOKEN: ${{ github.token }}
+-        run: |
+-          set -eu
+-          j="$RUNNER_TEMP/detekt/detekt-compose-${COMPOSE_RULES_VERSION}-all.jar"
+-          # 同上一步:帶 token 下載、最多 5 次
+-          for i in 1 2 3 4 5; do
+-            gh release download "v${COMPOSE_RULES_VERSION}" -R mrmans0n/compose-rules -p "detekt-compose-${COMPOSE_RULES_VERSION}-all.jar" -O "$j" --clobber && break
+-            [ "$i" = 5 ] && exit 1
+-            sleep $((i * 15))
+-          done
+-          echo "${COMPOSE_RULES_SHA256}  $j" | sha256sum -c -
+-          echo "LUMOS_DETEKT_COMPOSE_JAR=$j" >> "$GITHUB_ENV"
+-      # 秘密掃描的測試有一批要真的 gitleaks(沒裝時那幾支算跳過,CI 規定跳過零支、會判紅;2026-12-11 第一次推就撞到)。釘 8.30.1:
+-      # 照 detekt 那步同一個做法,下載 GitHub 發布檔 → 比對寫死的 sha256(跟官方發布頁的 checksums 檔同一個值,2026-12-11 核對)→ 放進 PATH。
+-      - name: 裝釘版本的 gitleaks
+-        if: steps.suite.outputs.suite == 'docs'
+-        env:
+-          GITLEAKS_VERSION: "8.30.1"
+-          GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+-          GH_TOKEN: ${{ github.token }}
+-        run: |
+-          set -eu
+-          d="$RUNNER_TEMP/gitleaks"
+-          mkdir -p "$d/bin"
+-          f="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+-          # 同 detekt 那步:帶 token 下載、最多 5 次
+-          for i in 1 2 3 4 5; do
+-            gh release download "v${GITLEAKS_VERSION}" -R gitleaks/gitleaks -p "$f" -O "$d/$f" --clobber && break
+-            [ "$i" = 5 ] && exit 1
+-            sleep $((i * 15))
+-          done
+-          echo "${GITLEAKS_SHA256}  $d/$f" | sha256sum -c -
+-          tar -xzf "$d/$f" -C "$d/bin" gitleaks
+-          echo "$d/bin" >> "$GITHUB_PATH"
+-          "$d/bin/gitleaks" version
+-      # 介面契約差異閘的測試有一批要真的 oasdiff(沒裝時那幾支算跳過,CI 規定跳過零支、會判紅)。釘 1.43.0(計劃只實跑過這一版):
+-      # 照 gitleaks 那步同一個做法,下載 GitHub 發布檔 → 比對寫死的 sha256(跟官方發布檔 checksums.txt 同一個值,2026-12-11 核對)→ 放進 PATH。
+-      - name: 裝釘版本的 oasdiff
+-        if: steps.suite.outputs.suite == 'docs'
+-        env:
+-          OASDIFF_VERSION: "1.43.0"
+-          OASDIFF_SHA256: "bbea2c3c731e5f68fca65d459a239cc8cd55b2e9a0b67322c001c0c2d1ffb4c5"
+-          GH_TOKEN: ${{ github.token }}
+-        run: |
+-          set -eu
+-          d="$RUNNER_TEMP/oasdiff"
+-          mkdir -p "$d/bin"
+-          f="oasdiff_${OASDIFF_VERSION}_linux_amd64.tar.gz"
+-          # 同 detekt 那步:帶 token 下載、最多 5 次
+-          for i in 1 2 3 4 5; do
+-            gh release download "v${OASDIFF_VERSION}" -R oasdiff/oasdiff -p "$f" -O "$d/$f" --clobber && break
+-            [ "$i" = 5 ] && exit 1
+-            sleep $((i * 15))
+-          done
+-          echo "${OASDIFF_SHA256}  $d/$f" | sha256sum -c -
+-          tar -xzf "$d/$f" -C "$d/bin" oasdiff
+-          echo "$d/bin" >> "$GITHUB_PATH"
+-          "$d/bin/oasdiff" --version
++        uses: ./.github/actions/test-tools
+       - name: 純文件推送的文件子集
+         if: steps.suite.outputs.suite == 'docs'
+         env:
+           GRAPH: ${{ steps.suite.outputs.graph }}
+         run: |
+           set -u
+           extra="--suite docs"; echo "純文件推送:只跑文件子集(--suite docs),不跑全套"
+           if [ "$GRAPH" = graph ]; then extra="$extra --graph"; echo "含圖譜筆記:加跑讀真圖譜的測試(--graph)"; fi
+           rc=0
+           # 同一台只同時跑兩份(同 shards 那段量出來的上限):2026-11-15 主線同時跑四份,t_slim_gate 逾時、dispatch-lens 預算內算不完 scripts/lumos,同一輪重跑照紅;同內容在分支走全套是綠的
+@@ -233,113 +146,23 @@ jobs:
+           fetch-depth: 0   # code-loop gate 要算 before..sha 的 diff(體檢 #5);全套與範圍判定也要歷史
+       # PR 事件取出的是不在任何分支上的合併提交,本機只有 origin/main、沒有 main;找主線的測試(main@{upstream})
+       # 會整支紅。補一個追蹤 origin/main 的本機 main,讓 PR 跟推到 main 時是同一種環境(2026-10-03 第一個 PR 實際踩到)。
+       # 工作之間不共用機器,每個工作都要自己補(Projects/CI加速_計劃)
+       - name: PR 事件補上本機 main
+         if: github.event_name == 'pull_request'
+         run: git branch --track main origin/main
+       - uses: actions/setup-python@v5
+         with:
+           python-version: "3.14"   # 2026-09-29 工具最低版本改 3.14(Projects/最低Python版本改3.14_計劃)
+-      # Kotlin 規則包的測試要真的 ast-grep;CI 上沒裝那幾支會判紅(本機沒裝才略過)。釘 0.51.1:規則包用到的語法以這版為準
+-      # (Projects/Android協程與API寫法機械檢查標準_計劃 範圍 4、S1)
+-      - name: 裝釘版本的 ast-grep
+-        run: python -m pip install --quiet ast-grep-cli==0.51.1
+-      # detekt 推送前真的擋的測試要真的 detekt;CI 上沒裝會判紅(本機沒裝才略過)。釘 1.23.8(Projects/Android的detekt推送前真的擋_計劃 範圍 6、S8)。
+-      # (這三步在 prep 工作的文件子集前抄了一份,升版兩處一起改,t_ci_yml_test_tools_in_sync 守)
+-      # ★CI 第一個非 pip 的工具下載,以後別的工具照這步抄★:下載 GitHub 發布檔 → 比對寫死的 sha256(不符整步失敗)→ 解開 → 放進 PATH。
+-      # sha256 是 2026-11-06 本機下載同一個檔算的;官方發布頁沒公布這個檔的雜湊(GitHub 這個舊發布的資產沒有 digest 欄),
+-      # 所以釘死它:發布檔被換掉這步就紅。升版時照同一個指令重下、重算、兩處(版本與雜湊)一起改。
+-      # detekt-cli 要 Java:ubuntu-latest 預設裝了 Temurin 17,先印版本確認。
+-      - name: 裝釘版本的 detekt
+-        env:
+-          DETEKT_VERSION: "1.23.8"
+-          DETEKT_SHA256: "ff9f9258879ff2ec4349114740221498afec46a85cf6302c9f80b06eb4429501"
+-          GH_TOKEN: ${{ github.token }}
+-        run: |
+-          set -eu
+-          java -version
+-          d="$RUNNER_TEMP/detekt"
+-          mkdir -p "$d/bin"
+-          # 帶 token 下載、最多 5 次逐次拉長間隔(共等 150 秒):未驗證身分的發布檔下載在 GitHub 故障時會 504(2026-11-08 主線連紅四次)
+-          for i in 1 2 3 4 5; do
+-            gh release download "v${DETEKT_VERSION}" -R detekt/detekt -p "detekt-cli-${DETEKT_VERSION}.zip" -O "$d/detekt-cli.zip" --clobber && break
+-            [ "$i" = 5 ] && exit 1
+-            sleep $((i * 15))
+-          done
+-          echo "${DETEKT_SHA256}  $d/detekt-cli.zip" | sha256sum -c -
+-          unzip -q "$d/detekt-cli.zip" -d "$d"
+-          ln -s "$d/detekt-cli-${DETEKT_VERSION}/bin/detekt-cli" "$d/bin/detekt"
+-          echo "$d/bin" >> "$GITHUB_PATH"
+-          "$d/bin/detekt" --version
+-      # compose-rules 的 detekt 外掛(0.4.28 對 detekt 1.23.8;Projects/Android現成檢查接上CI與推送前_計劃 範圍 2、S3):照上一步同一個做法,
+-      # 下載 → 比對寫死的 sha256(2026-11-06 本機算的,官方沒公布)→ 路徑放進 LUMOS_DETEKT_COMPOSE_JAR;測試在 CI 上找不到這支會判紅。
+-      - name: 裝釘版本的 compose-rules detekt 外掛
+-        env:
+-          COMPOSE_RULES_VERSION: "0.4.28"
+-          COMPOSE_RULES_SHA256: "b8c732880e9d26fac90f44733ecd9dab099e2abb1f597b76ceab29e676d4ddd6"
+-          GH_TOKEN: ${{ github.token }}
+-        run: |
+-          set -eu
+-          j="$RUNNER_TEMP/detekt/detekt-compose-${COMPOSE_RULES_VERSION}-all.jar"
+-          # 同上一步:帶 token 下載、最多 5 次
+-          for i in 1 2 3 4 5; do
+-            gh release download "v${COMPOSE_RULES_VERSION}" -R mrmans0n/compose-rules -p "detekt-compose-${COMPOSE_RULES_VERSION}-all.jar" -O "$j" --clobber && break
+-            [ "$i" = 5 ] && exit 1
+-            sleep $((i * 15))
+-          done
+-          echo "${COMPOSE_RULES_SHA256}  $j" | sha256sum -c -
+-          echo "LUMOS_DETEKT_COMPOSE_JAR=$j" >> "$GITHUB_ENV"
+-      # 秘密掃描的測試有一批要真的 gitleaks(沒裝時那幾支算跳過,CI 規定跳過零支、會判紅;2026-12-11 第一次推就撞到)。釘 8.30.1:
+-      # 照 detekt 那步同一個做法,下載 GitHub 發布檔 → 比對寫死的 sha256(跟官方發布頁的 checksums 檔同一個值,2026-12-11 核對)→ 放進 PATH。
+-      - name: 裝釘版本的 gitleaks
+-        env:
+-          GITLEAKS_VERSION: "8.30.1"
+-          GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+-          GH_TOKEN: ${{ github.token }}
+-        run: |
+-          set -eu
+-          d="$RUNNER_TEMP/gitleaks"
+-          mkdir -p "$d/bin"
+-          f="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+-          # 同 detekt 那步:帶 token 下載、最多 5 次
+-          for i in 1 2 3 4 5; do
+-            gh release download "v${GITLEAKS_VERSION}" -R gitleaks/gitleaks -p "$f" -O "$d/$f" --clobber && break
+-            [ "$i" = 5 ] && exit 1
+-            sleep $((i * 15))
+-          done
+-          echo "${GITLEAKS_SHA256}  $d/$f" | sha256sum -c -
+-          tar -xzf "$d/$f" -C "$d/bin" gitleaks
+-          echo "$d/bin" >> "$GITHUB_PATH"
+-          "$d/bin/gitleaks" version
+-      # 介面契約差異閘的測試有一批要真的 oasdiff(沒裝時那幾支算跳過,CI 規定跳過零支、會判紅)。釘 1.43.0(計劃只實跑過這一版):
+-      # 照 gitleaks 那步同一個做法,下載 GitHub 發布檔 → 比對寫死的 sha256(跟官方發布檔 checksums.txt 同一個值,2026-12-11 核對)→ 放進 PATH。
+-      - name: 裝釘版本的 oasdiff
+-        env:
+-          OASDIFF_VERSION: "1.43.0"
+-          OASDIFF_SHA256: "bbea2c3c731e5f68fca65d459a239cc8cd55b2e9a0b67322c001c0c2d1ffb4c5"
+-          GH_TOKEN: ${{ github.token }}
+-        run: |
+-          set -eu
+-          d="$RUNNER_TEMP/oasdiff"
+-          mkdir -p "$d/bin"
+-          f="oasdiff_${OASDIFF_VERSION}_linux_amd64.tar.gz"
+-          # 同 detekt 那步:帶 token 下載、最多 5 次
+-          for i in 1 2 3 4 5; do
+-            gh release download "v${OASDIFF_VERSION}" -R oasdiff/oasdiff -p "$f" -O "$d/$f" --clobber && break
+-            [ "$i" = 5 ] && exit 1
+-            sleep $((i * 15))
+-          done
+-          echo "${OASDIFF_SHA256}  $d/$f" | sha256sum -c -
+-          tar -xzf "$d/$f" -C "$d/bin" oasdiff
+-          echo "$d/bin" >> "$GITHUB_PATH"
+-          "$d/bin/oasdiff" --version
++      # 五支外部工具的版本、雜湊與安裝步驟只寫在共用動作一份;沒裝時要它們的測試在 CI 會判紅
++      - name: 裝測試要用的外部工具
++        uses: ./.github/actions/test-tools
+       - name: 全套的這幾份(${{ matrix.shards }} / 共 ${{ env.SHARD_TOTAL }} 份)
+         env:
+           MY_SHARDS: ${{ matrix.shards }}
+         run: |
+           set -u
+           rc=0
+           for i in $MY_SHARDS; do
+             # 每份印開始時間與「第 i 份耗時 N 秒」:看分片平不平均用;撤除條件量的是每台(兩份)的耗時,看這個工作的總時間(推送與CI提速 RETIRE-IF)
+             # 子殼層裡先 set +e:預設 bash -e 會在測試紅時直接結束子殼層,紅的那份就印不出耗時(代碼審 r1 通才、合約圖譜席)
+             ( set +e; s=$(date +%s); echo "第 $i 份開始 $(date -u +%H:%M:%S)"; python scripts/test_lumos.py --shard "$i/$SHARD_TOTAL" --now-file "/tmp/shard-now-$i.txt" --json-summary "/tmp/shard-sum-$i.json"; rc=$?; echo "第 $i 份耗時 $(( $(date +%s) - s )) 秒"; exit $rc ) > "/tmp/shard-$i.log" 2>&1 &
+diff --git a/docs/.ledger/governance/20261225T085703783191Z-45f9e91d.jsonl b/docs/.ledger/governance/20261225T085703783191Z-45f9e91d.jsonl
+new file mode 100644
+index 000000000..2f23a38c1
+--- /dev/null
++++ b/docs/.ledger/governance/20261225T085703783191Z-45f9e91d.jsonl
+@@ -0,0 +1 @@
++{"ts": "2026-12-25T16:57:03+08:00", "commit": "b44c4e6e6", "gate": "anchor-approve", "kind": "approved", "hard": false, "nodes": ["scripts/lumos_tests/test_056_drift_code.py", "scripts/lumos_tests/test_128_deploy_verify.py"], "note": "待複核(無人值守代簽,授權 2026-12-22):守兩份工具安裝逐字相同的測試,改成守兩個工作都用同一份共用動作"}
+diff --git a/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md b/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md
+index f73c6d67f..0c6ee094a 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md
++++ b/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md
+@@ -48,22 +48,23 @@ summary: |-
+   KEY:[2026-09-18]推送前與 CI 的全套測試,純文件改動只跑文件子集(Enzo 裁「像這種改動 CI 可以跳過吧」「判成 light 的也不用」):掛鉤每個 ref 讀 pitfalls 的 suite,全部 docs → 分片改帶 `--suite docs`(執行器挑「讀真 repo 根、而且讀 README/根目錄文件/assets/docs 底下非圖譜文件」的測試,連看它呼叫的本檔輔助函式一跳;2026-09-18 實推量到舊挑法 209 支四片跑 234 秒、跟全套一樣慢——假環境裡順手寫 CLAUDE.md 的重測試全被挑進來;收緊後 63/1021 支、四片 21 秒,測試釘 ≤10% 且不含 t_ci_wait/t_slim_gate;讀真圖譜的測試平常不算;★推送碰到圖譜筆記時★(pitfalls 的 suite_graph)加 `--graph` 把讀★真★圖譜(lumos 找到的那個目錄名,不是任何 -knowledge 字樣:假環境 x-knowledge 會把 34 支評測 fixture 帶回來)的 12 支加回——圖譜健檢只驗結構、驗不到檢索品質(代碼審 code-文件子集收緊 r1/r2 通才席),合計 75 支、四片 55 秒;掛鉤先讀檔探執行器認不認得 `--graph`,不認得退全套;先挑子集再切片);改到程式但 spec-gate --push-check 判 light ★且 pitfalls light_ok★ 的,文件子集之外再跑 `--suite keys --keys <affected_keys>`(原始碼整字提到關鍵字的測試;關鍵字怎麼抽以 `_affected_test_keys` 為準,挑測試的順序與時間上限見 [[Systems/測試執行器]]),兩組各自分片、真的同時跑(2026-09-18 實測前一版是一組跑完才跑下一組,註解卻寫平行);keys 每片都 rc3(沒對到)不擋、講明全套由 CI 跑(推 main 有主線 CI;功能分支要開 PR 才有 CI),有紅照擋;其餘全套。CI 只認 docs(push 事件用 before..sha 問 lumos;首推/force-push 對不到起點/pull_request 一律全套)。純文件推送的自主迴圈測試(整支 68 秒)兩邊都只跑讀真 CLAUDE.md 那一條(`-k real_claude_md`,接線測試真跑確認選得到 1 支);★light 推送前也一樣★,除非 pitfalls 的 `autoloop_full` 為真:只從程式檔抽的關鍵字(不是整份 affected_keys;2026-12-23 起分開算)有任一個整字出現在那支測試的原始碼裡(它測自主迴圈模組、主程式常數、兩支探針腳本),或抽不出任何關鍵字(不知道改了什麼就整支跑);整字比對只有 lumos `_keys_mentioned` 一份,執行器 `--suite keys` 也用它(代碼審 code-light自主迴圈 r1)——2026-09-18 在隔離工作樹造真 light 情境實測 108 秒 → 40 秒。CI 對 light 照跑全套(推 main 的 push 事件與 PR 事件;功能分支沒開 PR 前沒有 CI)。[2026-11-05 [[Projects/推送只跑受影響測試_計劃]]]推功能分支(pitfalls `--pushed-ref` 判出 `pushed_mainline` false 而且 `suite_computed` true)原本判全套的也降成 light 跑法,不受 light_ok 約束;判主線看的是推去的目的地(掛鉤每行的遠端 ref),不看本機分支名——`git push Lumos feat:main` 照全套(t_prepush_feature_branch_mixed_with_main 釘兩個不同名案例,代碼審 r2 通才席抓到原測試全同名);全套由 PR 的 CI 跑(PR 事件一律全套),推 main 照舊本機全套。執行器不認得 --suite(讀檔探旗標)就退全套。push-check 輸出用 tee 即時印(r1 併發席:先存檔再印人會以為卡住);暫存檔全收 _PP_TMP 掛 trap。★誠實界線★:文件子集是「原始碼字樣」挑的,不是真的追蹤誰讀了哪個檔——第一版單看字樣挑到 254 支跑 9 分半比全套分片還慢,現在 docs/、governance/ 要跟真 repo 根寫法同現才算
+   TEST:t_bound_tests_gate(綠/紅/懸空/逃生門/env/no-config/壞設定檔/新分支首推 12 斷言(2026-08-30 機械重數訂正,原記十));本 repo 實跑 42 支 29s
+   WHY:[2026-09-29 [[Projects/最低Python版本改3.14_計劃]]]測試指令用 {python} 佔位符,由 lumos 代入自己那支直譯器並加引號(Windows 用 list2cmdline;POSIX 照佔位符在樣板裡的引號狀態跳脫,2026-12-13 起);原本吃 PATH 上的 python3,3.14 只以 python3.14 存在的機器會把每一支綁定測試跑紅、被當成「證不出跑過」擋推送。三處代入點(guard kill、合約測試閘本體、過濾探針)都經同一支函式 [test:t_test_run_cmd_uses_running_python]
+   WHY:[2026-09-29 [[Projects/最低Python版本改3.14_計劃]]]pre-push 有 scripts/lumos 卻找不到 Python 3.14 就擋下,不再像以前「找不到 python 就放行、找到 3.9 就拿 3.9 跑」;沒有 scripts/lumos 的 repo 照舊放行 [test:t_hooks_block_without_python314]
+   WHY:[status:superseded] [被取代:[[Projects/拆掉推送掛鉤配舊版lumos的相容_計劃]]] pp_cl_reason 加第六種 android_e2e,逃生路文字補 Android 端到端驗收那條(跑驗收、提交紀錄、waive 放行、LUMOS_SKIP_ANDROID_E2E=1);ci.yml 的擋下說明不加這一種 [出處:[[Projects/Android端到端驗收_計劃]] 設計審 r3 整合席] [因:CI 不跑這道,列進 ci.yml 是永遠不會出現的死條目;種類名帶數字,兩支守衛測試抽種類名的樣式改成收數字] [test-gone:t_prepush_cl_reason_table_matches_lumos] [test-gone:t_prepush_cl_reason_sentences_match_plan]
+   WHY:[2026-10-30 Enzo 裁]推送被擋時掛鉤輸出的最後一行改成第一筆擋下那道閘實際跑的指令(`下一步:…`),全套測試紅與自主迴圈紅兩條不經彙總的路也各補一行重跑指令;重查會印該道修法,所以不把修法再抄一份;指令由各閘交給 `pp_record_block`,掛鉤自己印、不經 lumos,所以 push-summary 出錯時也有 [出處:2026-10-30 研究報告現況核對抽 5 道閘] [因:原本最後一行是散文或 git push --no-verify,而受控實驗顯示訊息指名下一個做得到的呼叫才恢復得好(2609.35381 v2,OpenAI 模型與無終端情境,套到 Claude 是推論)] [不選:lumos 依閘名查表再填一個共用範圍(各閘範圍不同,新分支首推與推標籤會重查到別的東西,2026-10-30 代碼審抓到);只調換各閘順序(全套前的閘最後印的是彙總,換了也看不到);印預演指令(預演沒落地)] [test:t_prepush_next_step_is_the_call_the_gate_ran] [test:t_prepush_blocked_last_line_is_next_step]
+   PITFALL:被擋時「最後一行是重查指令」只到掛鉤輸出為止,真的 git push 之後還會印自己的 error: failed to push some refs 那行 [出處:2026-10-30 代碼審實測] [根因:那行由 git 在掛鉤回非零後印,掛鉤管不到] [防回歸:量代理被擋後的行為時,要把這行算進它讀到的最後一句]
+   PITFALL:掛鉤多一行含閘門指令名的提示字串,掃掛鉤文字數呼叫的接線測試就把它算成第二個呼叫而變紅 [出處:2026-10-31 推送被全套測試擋下] [根因:測試用指令名子字串認呼叫,分不出真的呼叫與印給人看的字串] [修法:只認帶 "$GRAPHCTL" 前綴的呼叫行] [test:t_reread_block_hook_and_ci_wiring]
+   WHY:CI 裝 detekt 之後多下載 compose-rules detekt 外掛 0.4.28、比對寫死的 sha256,路徑放進 LUMOS_DETEKT_COMPOSE_JAR,CI 上找不到時外掛那支測試判紅 [出處:2026-11-06 Projects/Android現成檢查接上CI與推送前_計劃 範圍 2] [因:本機沒外掛時測試只能略過,CI 不真跑就等於沒驗] [test:t_detekt_compose_rules_shared_config]
+   WHY:pre-push 呼叫 spec-gate --push-check 回 1 時印通用的「推送前規格閘擋下,原因見上面列的每一條」(擋下記錄的理由同樣改通用),不再只講風險低計劃的條款測試 [出處:[[Projects/計劃依據來源必填_計劃]] 範圍 2] [因:push-check 擋的原因有條款測試、預期值表簽核、新計劃的〈依據來源〉、改動選擇點沒有有效處置幾種,固定文案會把缺〈依據來源〉講成測試沒綠] [test:t_psrc_hook_generic_message]
+-  PITFALL:純文件推送時 CI 只跑 prep 工作的文件子集,原本只裝 ruff;文件子集裡有要外部工具的測試(t_detekt_compose_rules_shared_config 等,CI 上找不到 ast-grep、detekt、compose-rules 外掛會判紅),#178 合併後主線紅 3 支,而且只印每片尾巴、查不出名字 [出處:2026-11-08 #178 主線 CI] [根因:三支工具只在全套的 shards 工作裝,prep 跑文件子集前沒裝] [修法:prep 在文件子集前照 shards 抄安裝步驟(當時三步,2026-12-11 加 gitleaks 成四步、2026-12-12 加 oasdiff 成五步)、只多一行 if suite == docs(照專案每個工作各自抄的做法,不另立複合動作;代碼審 r1 架構對齊),兩處除了 if 逐字相同由 t_ci_yml_test_tools_in_sync 守;文件子集紅時照全套那步先撈 ✗ 行] [repro:CI=1 不給 LUMOS_AST_GREP 跑 python3.14 scripts/test_lumos.py --shard 4/4 --suite docs --graph,t_detekt_compose_rules_shared_config 紅]
++  PITFALL:純文件推送時 CI 只跑 prep 工作的文件子集,原本只裝 ruff;文件子集裡有要外部工具的測試(t_detekt_compose_rules_shared_config 等,CI 上找不到 ast-grep、detekt、compose-rules 外掛會判紅),#178 合併後主線紅 3 支,而且只印每片尾巴、查不出名字 [出處:2026-11-08 #178 主線 CI] [根因:三支工具只在全套的 shards 工作裝,prep 跑文件子集前沒裝] [修法:prep 在文件子集前也裝同一組工具;文件子集紅時照全套那步先撈 ✗ 行] [repro:CI=1 不給 LUMOS_AST_GREP 跑 python3.14 scripts/test_lumos.py --shard 4/4 --suite docs --graph,t_detekt_compose_rules_shared_config 紅]
+   PITFALL:純文件推送的 CI 在 prep 同一台同時跑四份文件子集時,t_slim_gate 逾時 180 秒、t_dispatch_lens_spec_mode_core 在鏡頭預算內算不完 scripts/lumos 的牽連而把它放進略過清單,同一輪重跑照紅;同內容在分支走全套分片是綠的 [出處:2026-11-15 #208 主線 CI] [根因:一台跑四份搶資源,超過 shards 那段量出來「一台同時兩份不變慢」的上限] [修法:文件子集改成同時兩份(--shard i/2)] [防回歸:下一次純文件推上主線看 prep 那一步綠不綠]
++  WHY:五支測試工具的安裝只寫在一份共用動作,準備與全套分片都用它 [出處:2026-12-25 雲端試跑前置調研,協調者同意分三個合併請求做] [因:兩份各約 90 行靠逐字比對的測試守,雲端試跑會變成第三份] [不選:照 2026-11-08 代碼審的原裁定「每個工作各自抄、不另立共用動作」(當時只有三支工具、兩個用處);要退回就還原那次提交] [test:t_ci_yml_test_tools_in_sync]
+   PITFALL:CI 用 curl 未驗證身分下載 detekt 與 compose-rules 外掛的發布檔,GitHub 有「未驗證使用者逾時增加」事件時 504 或連線中斷,#182 合併後主線同一類下載連紅四次(curl --retry 3 預設只等約 7 秒) [出處:2026-11-08 githubstatus 事件 Increase in timeouts for some unauthenticated users] [根因:發布檔下載沒帶 token、重試時間短過下載站故障] [修法:改 gh release download 帶 github.token,包 5 次逐次拉長的重試(共等 150 秒),sha256 校驗照留] [test:t_ci_yml_release_downloads_authenticated]
+   PITFALL:CI 全套第 1、2 份同機跑合計接近 30 分鐘上限,shards 工作會被 GitHub 取消而不是紅 [出處:2026-11-13 主線 CI 兩次 cancelled(#201、#203 合併後)] [根因:分片按測試順序切,重的測試集中在前兩份(1570、1693 秒,最輕 876 秒)] [防回歸:ci.yml shards timeout-minutes 45] [修法:分片依實測耗時重新平衡]
+   REVISIT:2027-01-07 看 2026-12-17 多切幾台之後連續 20 趟的實測;最慢一台都在 25 分鐘內才考慮把時間上限調回 30 分
+   WHY:推送前掛鉤給 spec-gate --push-check 一律帶 --push-remote/--pushed-ref(2026-12-20 起不再 grep lumos 原文探 dest 字樣,lumos 太舊由推送一開始的握手整次擋下,[[Projects/拆掉推送掛鉤配舊版lumos的相容_計劃]])。選擇點那一道擋下的原因在 push-check 印 light 分級之前併入,有選擇點沒處置就不會印 light、掛鉤不會誤降測試範圍 [出處:[[Projects/改動選擇點都要有需求守住_計劃]] 範圍 4 接線;論文〈Practical Mutation Testing at Scale〉2.3 https://arxiv.org/pdf/2102.11378] [因:選擇點沒處置時不能讓掛鉤照 light 降測試範圍] [test:t_spec_gate_push_choice_range]
+   REVISIT:2026-12-15 文件子集現在挑進 t_slim_gate 這類重測試(上面 KEY 寫「不含 t_ci_wait/t_slim_gate」,2026-11-15 主線 CI 實際跑到),查子集挑法是不是放寬了、要不要收回 [closed:2026-12-22 現在列出的 122 支文件子集不含 t_slim_gate 與 t_ci_wait]
+   WHY:平行旋鈕的解析與同時跑的等待各抽一支共用:_parallel_knob(repo_root, block) 收區塊名(bound_tests 與 choice_kill 同一個 2–16 規則、提醒字面照區塊名組、去重鍵帶區塊名),_bound_tests_parallel(repo_root) 單參數入口照留;_bt_run_workers(工作清單, 工作者數, 做一件事, 出錯收尾) 是原本 _run_bound_tests 裡那段 daemon 工作執行緒取工作、逐條等 0.1 秒、出錯不再派新的,合約測試閘傳原本的 _settle_and_reap、choice-kill 平行傳刪 RUN 加等各份結束 [出處:[[Projects/選擇點變異平行_計劃]] 範圍 1、4] [因:計劃要求旋鈕與等待照合約測試閘那一套、不另寫第二份] [不選:choice-kill 另寫一套等待與解析] [代價:開執行緒那段也包進 try,開到一半出錯同樣先收尾再往外丟(合約測試閘多這一點保護)] [test:t_bound_tests_parallel_matches_sequential] [test:t_bound_tests_parallel_error_stops_fast] [test:t_choice_kill_parallel_config_values]
+   WHY:推送前掛鉤在跑讀工作目錄的那幾道(裁判簽名、全套測試)之前,推 refs/heads/* 的 ref 本地頂端不等於目前簽出的 HEAD 時印一句提醒(推標籤、刪除 ref 不比);只提醒不擋 [出處:Projects/代碼審收尾順序_計劃 範圍 8] [因:2026-12-03 實驗 T26 症狀 4:簽出 f 推 main,簽名與測試驗的是 f 不是被推的 main] [不選:直接擋(先量誤報,REVISIT 再判)] [test:t_prepush_warns_checkout_mismatch]
+   REVISIT:2027-01-15 看推送紀錄:簽出與被推版本不同的提醒出現幾次、幾次真的推錯版本;真推錯一次就改成擋下,零次而誤報多就撤掉這句提醒
+   WHY:推送前掛鉤放行轉印的過濾樣式抽成具名變數 _cl_ok_forward_re,由測試從掛鉤檔讀出來驗沒看提醒各種行都穿得過 [出處:[[Projects/CSharp誠實層_沒檢查要講_計劃]]] [因:新增告警閘「沒被檢查」那行曾被過濾吞掉,使用者推 C# 什麼都看不到] [test:t_honest_prepush_filter_passes_unchecked]
+   WHY:選擇點新增的兩句沒看提醒(對 C# 還沒生效、只看 Kotlin 與 C#)都維持「提醒:」開頭,句子裡的語言名由選擇點語言表衍生 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 7] [因:推送前掛鉤放行時靠這個開頭把提醒轉印給人看,換開頭會被過濾吞掉;語言名寫死的話,把 C# 那一列拿掉(回退)之後還會說看 C#] [test:t_cs_choice_honest_layer]
+@@ -73,21 +74,21 @@ summary: |-
+   PITFALL:C# 專案把 bound_tests.parallel 設成大於 1 時,同一個平台根底下會同時開兩個篩選不同的 dotnet test、一起寫同一份建置輸出,可能因檔案鎖結束碼非 0 而判紅 [出處:[[Projects/CSharp綁定測試讀結果檔_計劃]]〈實務隱患〉併發] [根因:去重鍵含方法名,同根不同篩選各開一個程序;帶的環境變數只關節點重用與編譯器伺服器,擋不住檔案鎖] [防回歸:C# 專案的 bound_tests.parallel 維持預設(循序);工具不擋這個設定]
+   WHY:自訂的 C# 測試指令把 TreatNoTestsAsError 設成 true 時,合約測試閘只提醒一行(回傳字典另開 hints 一欄,放行、紅、證不出三種狀態都帶;三個呼叫端各自印到標準輸出或併進備註),不擋、不替人改指令;舊設定的改法是從 test.run_cmd 拿掉那段尾巴 [出處:[[Projects/CSharp綁定測試讀結果檔_計劃]] 範圍 1] [因:結果檔已經判得出有沒有跑到,尾巴只剩多測試專案假紅的壞處] [不選:併進 not_run_reason(那欄講的是沒跑到的事實,只看它的呼叫端會把設定建議當成沒跑的原因);自動改寫指令] [test:t_bound_tests_cs_treat_no_tests_hint]
+   WHY:C# 綁定證不出或判紅時,治理帳 unfilterable 與 red-blocked、red-advisory 那一筆的頂層多帶 lang、cs_items、cs_reasons(整行超過 4096 位元組就從 cs_items 尾端丟、記 cs_items_truncated),不新造事件類別;平台根寫相對 repo 根的路徑,根在 repo 外寫設定裡的原字串 [出處:[[Projects/CSharp綁定測試讀結果檔_計劃]] 範圍 1〈事件原因〉] [因:撤除條件要逐筆判誤擋,判讀資料要在事件當下寫進帳,事後重建不出來;絕對路徑會把本機帳號路徑寫進版控帳] [不選:另帶頂層 root 欄;直接呼叫 _gate_event_fit(它自己組事件來量,量的跟寫的不是同一行)] [test:t_bound_tests_cs_unproven_reason]
+   WHY:C# 判沒證據時的說明固定「標記 結果檔:、修法、原因」這個順序;印訊息的兩個呼叫端只在有非 C# 的證不出或 C# 原因碼含 no-trx 時才印通用那句「設定檔在 test.run_cmd」(回傳字典多 cs_reason_codes、non_cs_unproven 兩欄給它們判) [出處:[[Projects/CSharp綁定測試讀結果檔_計劃]] 範圍 1] [因:修正關卡把原因截成 200 字,修法放後面會被截掉;其餘原因的修法已在說明裡,再印通用句會把人帶去改不相干的設定] [不選:原因在前、修法在後] [test:t_bound_tests_cs_unproven_reason]
+   WHY:每次跑 C# 綁定各建一個結果夾(系統暫存區、專用前綴),跑完、逾時、丟例外都刪;被強殺留下的由下一次有 C# 綁定要跑時清超過一天的同前綴夾;共用同一條指令的綁定只跑一次、結果檔只讀一次 [出處:[[Projects/CSharp綁定測試讀結果檔_計劃]] 範圍 1] [因:結果夾共用會讀到別次跑的結果檔;同時兩次推送只刪超過一天的才不會互刪] [不選:另裝訊號處理或登記進別的收尾登記;沒有 C# 綁定時也清] [test:t_bound_tests_cs_result_dir_per_run]
+   SEE:[[Systems/guard-kill]] [[Systems/規格閘]] [[Systems/代碼審修正關卡]] [[Systems/測試假綠形態]]
+   WHY:合約測試閘跑 C# 時帶語言表那一列六個環境變數裡的五個,不帶記憶體上限 DOTNET_GCHeapHardLimit(共用函式 _cs_trx_run 的 skip_env 參數;使用者自己環境裡設的照舊生效) [出處:代碼審 code-CSharp綁定測試讀結果檔 r1 c1;[[Projects/CSharp綁定測試讀結果檔_計劃]] 範圍 1〈跑法〉寫的也是五個] [因:約 4GB 的上限是替選擇點跑壞法設的(壞法可能讓測試一路吃記憶體);合約測試閘跑正常程式、整套跑上限 600 秒,帶它只會多一種假紅] [不選:照抄語言表六個] [test:t_bound_tests_cs_result_dir_per_run]
+   PITFALL:帶 C# 明細的治理帳事件在牽連節點很多時,明細丟光整行仍超過 4096 位元組(實跑 300 條明細配 100 個節點,整行 7026) [出處:代碼審 code-CSharp綁定測試讀結果檔 r1 c3] [根因:原本只截 cs_items、沒截 nodes] [修法:整行超過而節點多於 20 個時先把 nodes 截到 20、記 cs_items_truncated,再截明細;先截節點是為了留住到期重看要抽樣的明細;2026-12-19 起依模組分組的 modules 也照同一套截(記 modules_truncated),兩種清單都沒有的事件照舊不截] [test:t_bound_tests_cs_unproven_reason]
+   PITFALL:跑綁定測試那一支對結束碼非 0 一律回紅,分不出「測試失敗」與「測試指令自己沒跑起來」;合約測試閘兩種都擋所以沒差,但規格閘共用它時壞指令會被當成先紅 [出處:2026-12-08 eShopOnWeb 實跑] [根因:C# 結束碼非 0 不讀結果檔、其他格式不看有沒有支數] [修法:_run_bound_tests 加 noresult 旁路(掛在 tails 旁路字典 _BtTails 上,函式簽名不變),呼叫端帶了才填、才在結束碼非 0 時讀 C# 結果檔;判定與原因碼不變,合約測試閘不帶、行為照舊] [test:t_bound_tests_no_result_side_channel] [同族:t_run_no_result_judgement] [[Issues/測試指令跑不起來被規格閘當成紅]]
+   WHY:推送前掃秘密(lumos secret-scan)排在逐 ref 迴圈裡 Room 守衛之後、回頭重讀之前,分支與 tag 同一個呼叫;離開碼 1 記一筆擋下、128 以上整支停下、其他非零(3 是工具沒裝)講一句沒檢查後放行;掛鉤一律叫它,不再讀 lumos 原文判有沒有這支指令(2026-12-20 起,[[Projects/拆掉推送掛鉤配舊版lumos的相容_計劃]]) [出處:[[Projects/秘密掃描與套件弱點接進推送前_計劃]] 範圍 2] [因:接在分支與 tag 分岔之後才能兩條路共用;對映照 Room 守衛那一套,沒裝工具的機器才推得出去] [不選:塞進代碼審檢查當第七道(推 tag 那條路任何非 0 都擋)] [test:t_prepush_secret_scan_rc_mapping] [test:t_prepush_secret_scan_shares_state]
+-  WHY:推送前比介面契約(lumos contract-diff)排在逐 ref 迴圈裡秘密掃描之後、回頭重讀之前,分支與 tag 同一個呼叫、離開碼對映照秘密掃描那一段;CI 為了真工具的測試在 prep 與 shards 各裝一步釘版本的 oasdiff,線上檢查不跑這道閘 [出處:[[Projects/CSharp介面契約差異閘_計劃]] 範圍 6、9] [因:照抄秘密掃描那一段最少新東西;真工具的測試沒裝會記成跳過,全套的跳過數上限是 0,CI 不裝就紅] [不選:塞進代碼審檢查;CI 也跑這道閘(使用者對目標公司的 CI 沒有權限,計劃要人裁第 13 項)] [test:t_prepush_contract_diff_mapping] [test:t_contract_diff_ci_and_hook_wiring]
++  WHY:推送前比介面契約(lumos contract-diff)排在逐 ref 迴圈裡秘密掃描之後、回頭重讀之前,分支與 tag 同一個呼叫、離開碼對映照秘密掃描那一段;CI 為了真工具的測試在裝工具的共用動作裝釘版本的 oasdiff(準備與全套分片都用),線上檢查不跑這道閘 [出處:[[Projects/CSharp介面契約差異閘_計劃]] 範圍 6、9] [因:照抄秘密掃描那一段最少新東西;真工具的測試沒裝會記成跳過,全套的跳過數上限是 0,CI 不裝就紅] [不選:塞進代碼審檢查;CI 也跑這道閘(使用者對目標公司的 CI 沒有權限,計劃要人裁第 13 項)] [test:t_prepush_contract_diff_mapping] [test:t_contract_diff_ci_and_hook_wiring]
+   WHY:合約測試閘、專案層程式檢查、冒煙探針呼叫 _kill_run 時傳 nowatch=False,不關 Gradle 檔案監看 [出處:[[Projects/殺傷力驗證Gradle沿用舊編譯_計劃]]] [因:這幾處跑的是沒改壞的程式,監看沿用舊編譯不會讓結果誤判;關了只讓平常的增量建置變慢] [不選:全部一律關——改到跟殺傷力驗證無關的閘的速度與行為] [test:t_kill_nowatch_only_kill_sites]
+   PITFALL:改到的檔明明有筆記寫到、只是那篇沒帶合約,合約測試閘卻講「沒有任何節點引用」;2026-12-15 起拆成兩種:有正文直接寫到或確認過的家、但沒合約的是 no-contract,真的沒有引用才是 no-pins(事故與間接節點不算引用) [出處:[[Issues/波及計算不讀開頭欄位登記的檔而新開的家節點看不到]]] [根因:_bound_tests_for_diff 只看有沒有帶合約的必推項,沒合約跟沒引用落到同一個狀態] [test:t_bound_tests_no_contract_vs_no_pins]
+   WHY:推送前掛鉤跑 doctor --ci --capped(一律帶,2026-12-20 起不再讀工具檔找旗標,[[Projects/拆掉推送掛鉤配舊版lumos的相容_計劃]]):結束碼與落帳照 --ci,每段只列前幾條加「另 N 條」;CI 照舊 --ci 全列 [出處:[[Issues/推送輸出被健檢全列洗版]]] [因:--ci 原本等於全列,一次推送 555 行裡前 430 行是健檢,被擋的原因埋在後面] [不選:讓 --ci 不再全列、CI 改帶 --verbose(消費專案的 CI 範本與每日巡檢都靠 --ci 拿完整日誌,要全部跟著改)] [test:t_doctor_ci_capped_for_prepush]
+   WHY:同名測試落在多個表內的模組、指令不同時,每條指令都跑,合成一個判定取最差(紅、證不出、沒指令、綠),不設條數或整體時間上限;旁路(輸出尾巴、原因碼等)一支測試一格,填最差那一條的(2026-12-19 加的 module_runs 例外:每一項各記一筆,給合約測試閘講每個模組用哪條指令) [出處:[[Projects/多模組依模組選測試指令_計劃]]〈合約測試閘〉與設計審 r4 資源席] [因:每一條都是使用者自己列進表的模組的指令,少跑一條就是有一份沒人守] [不選:只跑其中一條;設條數上限] [代價:同名測試遍佈很多表內模組時跑很久,量隨使用者自己寫的表線性成長;設定開了同時跑時耗時相加會高於實際經過的時間] [test:t_bound_tests_module_cmd]
+   WHY:模組指令表有錯、或綁定測試一半在表內模組一半在表外時,那支測試不跑、判證不出而不判紅,說明以固定標記「模組指令表:」開頭,原因旁路帶 module-cmds;表有錯只影響那個平台,一半表內一半表外只影響那一支 [出處:[[Projects/多模組依模組選測試指令_計劃]] 設計審 r2] [因:紅在規格閘代表新行為還沒做、測試如預期失敗,設定寫錯不是這個意思,判紅會讓風險低計劃靠假的紅燈過關;當成沒有設定則整道閘只提醒不擋] [不選:判紅;沿用載入設定丟例外(整道閘當成沒有設定)] [test:t_bound_tests_module_cmd]
+   WHY:合約測試閘外層認模組指令表的證不出用原因旁路,而且拿到旁路之後第一步先把 module-cmds 分到另一本、從 C# 那本拿掉;這幾支用那句說明(2026-12-19 起原因最前面另加表的問題那一句,_bound_mc_unproven),不套「跑完回成功但看不到有跑過」,也不算進「有沒有其他種類的證不出」 [出處:[[Projects/多模組依模組選測試指令_計劃]] 設計審 r3] [因:C# 那本之後會被寫成治理帳上的 C# 專用欄位,不能混進別的語言;這一處既有的做法就是原因旁路,另用標記開頭比對會變成同一支函式裡兩種寫法;通用那句叫人去看 run_cmd,對設定有錯幫不上忙] [不選:外層比對說明開頭的標記] [test:t_bound_tests_module_cmd]
+   WHY:過濾探針、低風險推送的延後判斷看的是每支測試實際會用的每條指令(共用查法回的),不是平台的 run_cmd;共用查法回了錯誤時一律當成照跑,交給真跑那一步判證不出 [出處:[[Projects/多模組依模組選測試指令_計劃]]〈外面四處〉] [因:模組指令沒被探到就是假綠的入口;平台指令整套跑而模組指令鎖得到單支時,照平台指令判會把跑得了的測試延後] [不選:只看平台指令] [代價:表有幾條用得到的指令,探針第一次就多探幾次,每次是一次真的 Gradle 呼叫] [test:t_bound_prechecks_module_cmd]
+   WHY:同名測試在多個表內模組時合成的說明最多列五項、其餘寫「等 N 處」,超過五項時先列判定最差的 [出處:governance/review-reports/code-多模組依模組選測試指令/r1-intake.md 的 r1] [因:同名測試遍佈三百個模組時這句量到三萬多字,紅燈時又被印好幾次;被截掉的不能是讓整支判紅的那幾項] [不選:照模組資料夾順序截(紅的那一項可能被截掉)] [test:t_bound_tests_module_cmd]
+   WHY:真跑綁定測試的函式用呼叫端掛在旁路物件上的共用查法快取,不為它多開參數 [出處:governance/review-reports/code-多模組依模組選測試指令/r1-intake.md 的 g2] [因:這支函式已被太複雜的規則檢查點名並列在既有告警的基準裡,新增告警閘靠函式定義那一行的字面認告警,那一行一動就被當成新告警擋下] [不選:多收一個選填的 cache 參數] [test:t_bound_prechecks_module_cmd]
+   WHY:CI 全套多切幾台,目標是抽到最慢的機器也在 35 分鐘內,不追求最快 [出處:[[Issues/CI全套分片貼著45分鐘上限被取消]]] [因:CI 機器快慢差約 1.45 倍,抽到慢機器的那台要 42 到 45 分以上;先試切少一點,實測最慢 35.8 分沒到目標,再往上切之後照最慢的估約 31 分] [不選:一台跑三份以上(2026-11-15 一台四份就逾時);再往上切(免費方案全帳號同時最多 20 台,兩趟重疊時排隊變多);放寬上限(只是把撞牆往後延)] [test:t_ci_yml_matrix_and_gates_shape]
+diff --git a/docs/lumos-toolchain-knowledge/Systems/secret-scan.md b/docs/lumos-toolchain-knowledge/Systems/secret-scan.md
+index 1946f40c1..4a53266a9 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/secret-scan.md
++++ b/docs/lumos-toolchain-knowledge/Systems/secret-scan.md
+@@ -42,21 +42,21 @@ summary: |-
+   WHY:要另外排除的提交(同一次推送前面掃完的頂端與淺層邊界)最多拿 512 筆,超過時多印一行 [出處:代碼審 r2 甲組] [因:交給工具的 git log 參數是單一字串,Linux 單一參數上限 128KB,參數長度不能隨數量成長] [不選:全部排除(一次推很多 tag 時參數會無限長)] [代價:超過 512 筆時其餘重掃一次,只會多掃] [test:t_secret_scan_extra_exclusions_capped]
+   WHY:要掃的提交改到的一般檔有讀不到內容的(超過讀取上限、git 讀不出),照常判定、另印一行列出來 [出處:代碼審 r2 q1、g1、b3] [因:多行補掃、UTF-16 與 NUL 那幾步都要讀內容,讀不到時第 1 輪一個字都不印,無聲不掃席用真工具實測修前乾淨、沒有一行字] [不選:讀不到就擋(大檔每次推送都被擋,而工具的提交模式那一段已經掃過)] [test:t_secret_scan_unread_files_said]
+   WHY:設定頂層有跟 secret_scan 近名的鍵、有 secret_scan 段卻沒 gate、段裡有跟 gate 或 budget_sec 近名的鍵時,印一行提醒、不擋不記帳;近名=兩邊轉小寫、拿掉底線與連字號後相同、只差一個字(lint 開頭欄位鍵打錯那一支 _levenshtein_le1)、相鄰兩個字對調(_ss_swapped,只加在這一支;secert_scan、budegt_sec、gtae),或開頭比對(較短的一方至少 5 個字;頂層只在使用者的鍵比較長時算,段裡兩個方向都算) [出處:代碼審 r2 s2;代碼審 r3 a1、g3;代碼審 r4 q2、b2、q3;代碼審 r5 g2、b3;代碼審 r6 w1(git 的 levenshtein.c 把對調算一次編輯)] [因:打錯鍵時整道閘無聲沒開,ESLint、lint-staged 都對未知鍵給提示;第二輪自建的相似度判準是專案裡第三套、security_scan 也出聲;第三輪只認只差一個字,GitHub 的功能名 secret_scanning、少寫一截的 budget 又無聲] [不選:打錯就擋(沒開閘的專案也會被一個無關的鍵擋下);另開相似度判準] [代價:gates、secrets-scan 這種近名也會出聲;只共用四個字開頭的(gatekeeper)不出聲;頂層的 secret、secrets 不出聲(第四輪兩個方向都比時,專案拿來放別的東西的這兩個常見鍵每次推送都被唸)] [test:t_secret_scan_config_key_hint]
+   WHY:兩種上限分開:共用預算 budget_sec 只算要叫工具的 ref、從確定要叫工具那一刻起的秒數;叫工具之前(算範圍、數提交)的每一次 git 查詢各帶上限(20 秒與 budget_sec 取大的)、不吃共用預算 [出處:代碼審 r3 b1、c2、r5、g2;推翻代碼審 r2 r4 的「每個 ref 都記」;代碼審 r4 c1(固定 20 秒時大首推沒有出路)] [因:第 1 輪只記叫了工具的、擔心上百個 tag 沒有總上限;第 2 輪全記,沒東西要掃的 tag 推到第十來個(budget_sec 10)或約第五十五個(預設 60)就被判沒掃;ggshield 的推送前掛鉤也是限工作量、不把每個 ref 的牆鐘時間加總] [不選:每個 ref 都記牆鐘時間;沒東西要掃的只記一個小的固定值(推幾百個 tag 照樣擋)] [代價:叫工具之前那幾步沒有單一的總上限,是 ref 數乘上每次查詢的上限] [test:t_secret_scan_untooled_refs_free] [test:t_secret_scan_tool_refs_share_budget]
+   WHY:補掃交給工具的不是整份內容,是每個版本「碰到的位置」前後各 256 行(_SS_ML_CTX)的窗口、其餘行換成空行(行數不變);碰到的位置=新增的行加上只刪不增區塊在新檔裡相鄰的兩行,一次批次用 git diff-tree --stdin -p -U0 算、每一行只看開頭、只記補掃候選那幾對物件的區塊;窗口與事後判命中算不算這次的共用同一份;256 行照常見的最長私鑰區塊定(PEM 與 OpenPGP 外殼每行 64 字:8192 位元 RSA 約 100 行、4096 位元主鑰加副鑰的 PGP 私鑰一百多行) [出處:代碼審 r4 r1、g2、q1、s1;代碼審 r5 b1、s1、q2(64 行時 110 行本體的 PGP 私鑰只補 END 行判乾淨)、r1(非候選大檔的區塊也記、記憶體沒有上限)] [因:整份交給工具時檔裡既有的單行命中乘上版本數,三千行 api_key 改兩百次實測報告寫爆或記憶體超過 2GB、正常推送被判沒掃;暫存留整份專案檔;只刪不增的區塊不算碰到時,刪掉鍵與值中間一行湊成的跨行秘密說乾淨;GitLab 推送保護整檔掃會報範圍外的秘密、keyhog 只看 + 行會漏跨行,採中間] [不選:整份交給工具;只給新增的行;外層字面預篩(第三輪已排除);看 BEGIN/END 字樣延伸窗口(又是外層字面判斷);逐對開 git diff(五千筆提交、每筆二十支檔要十萬個程序)] [代價:區塊比 257 行長而只改一端、或比 513 行長而只改中段會漏;窗口裡既有的單行命中工具照報、版本很多時報告仍會變大;git 對非候選大檔照樣算差異(時間,回頭條件在計劃〈照實講的限制〉末尾補掃暫存那一條)] [test:t_secret_scan_multiline_window_real] [test:t_secret_scan_multiline_delete_only_real] [test:t_secret_scan_multiline_pem_edges_real] [test:t_secret_scan_touched_window_edges] [test:t_secret_scan_multiline_long_block_real] [test:t_secret_scan_touched_only_wanted_pairs] [test:t_secret_scan_touched_chunk_seams]
+   WHY:推的是分支、遠端舊值不是全零,而本機同名追蹤分支不存在或不等於舊值時,不信追蹤分支、只排除遠端舊值走得到的,訊息講先 git fetch 再推 [出處:代碼審 r5 q1;git-push 文件 --force-with-lease 一節] [因:隊友改寫分支清掉秘密提交後強推、我沒抓取就在它上面再推,過期的追蹤分支還指著那筆秘密提交,原寫法只在舊值全零時才比、把它當成遠端已有而排除,畫面說乾淨、秘密回到遠端(兩版實推同結果);遠端舊值是遠端當下說的,比本機記的新] [不選:另寫一套範圍算法(走既有不信追蹤分支那條路)] [代價:別人推過而本機沒抓取時那一次多掃(舊值本機沒有時掃整段歷史);別條追蹤分支過期時(新分支、tag、既有分支合進被清掉的提交)本機沒有訊號,仍是限制,只在畫面照實講(見下一條)] [test:t_secret_scan_stale_tracking_ref_real]
+   WHY:信遠端追蹤分支而掃完乾淨時,這次排除的提交裡有只靠本機其他追蹤分支才排除掉的(遠端舊值全零時排除了任何一筆;不是全零時只用遠端舊值排除會多出提交;那一次 rev-list 帶每次 git 查詢的上限,失敗或逾時算有),「乾淨」那一行接上過期提醒 _SS_STALE_NOTE;只講、不擋,範圍算法不變 [出處:代碼審 r6 q1、s1;git 內附的 pre-push 掛鉤範例與 prek 2026-05 的範圍修正(見計劃〈依據來源〉)] [因:別條追蹤分支過期、還指著遠端已清掉的秘密提交時,切新分支、推 tag、既有分支合進那一筆都被當成遠端已有而排除,畫面只說乾淨、一個字都沒講(兩版實跑同結果);本機看不出來,同類工具也沒有一個在不連線下偵測得到] [不選:既有分支只用遠端舊值排除(大合併重掃主線會撞時間上限,新分支那一種仍漏);掛鉤裡另開連線問遠端(新機制與新的審查面,列計劃〈要人裁〉)] [代價:秘密照樣上遠端;正常的新分支首推每次都印這一句;一般增量推送不印] [test:t_secret_scan_stale_other_tracking_clean_note]
+   WHY:算碰到的位置那一支 git 的開法與收尾走共用那一套——先擋 SIGTERM(加上處理器是 Python 函式的 SIGINT、SIGHUP)、開程序、登記、解除(_lint_spawn_mask,跟 _lint_spawn 共用),讀完交給 _lint_wait;刻意不同的只有一處:邊讀邊算、每行只留開頭,讀的期間另用一個計時器在截止時間以 _kill_proc_group 收整個程序群組 [出處:代碼審 r5 a1] [因:共用函式 _lens_git 整份捕獲、_lint_spawn 把輸出寫檔,記憶體或暫存沒有上限(代碼審 r4 g2 要邊讀邊限長);第四輪自己 Popen、逾時只殺那一支 git,它開出來的程序留著] [不選:改走 _lens_git 整份捕獲(1.8GB 的輸出整份進記憶體);再抄一份擋訊號的程式] [代價:計時器是共用層沒有的第二種限時做法;計時器收掉之後才等程序,程序編號不會在等之前被重用] [test:t_secret_scan_touched_spawn_and_kill]
+   PITFALL:要真 gitleaks 的測試在沒裝工具時印一句就 return,等於零斷言也算過,推送前被別份計劃綁的守衛測試擋下 [出處:2026-12-11 推送被擋] [根因:七支跨行補掃測試沒照同檔慣例丟「沒驗到」例外] [修法:沒裝工具一律 raise _SrcOnly] [test:t_no_zero_assertion_return_paths]
+   PITFALL:秘密掃描向 git 問路徑(淺層邊界檔、git 目錄)後用 strip 去尾,目錄名結尾的換行或空白會被一起吃掉,推送前被主線的取路徑守衛擋下 [出處:2026-12-11 推送被擋] [根因:寫的時候主線還沒有這條守衛,接主線後沒重跑它] [修法:一律走只去一個換行的 _git_line] [test:t_git_toplevel_keeps_dir_name_trailing_newline]
+-  PITFALL:CI 沒裝 gitleaks 時要真工具的測試全算跳過、CI 規定跳過零支所以整批紅 [出處:2026-12-11 PR 299 首次 CI] [根因:只在裝了工具的本機驗過] [修法:ci.yml 兩個工作各加一步裝釘版本的 gitleaks] [防回歸:t_ci_yml_release_downloads_authenticated]
++  PITFALL:CI 沒裝 gitleaks 時要真工具的測試全算跳過、CI 規定跳過零支所以整批紅 [出處:2026-12-11 PR 299 首次 CI] [根因:只在裝了工具的本機驗過] [修法:裝工具的共用動作加一步裝釘版本的 gitleaks,準備與全套分片都用] [防回歸:t_ci_yml_release_downloads_authenticated]
+   PITFALL:測試用 git remote add 建互為前綴的兩個遠端,新版 git 直接拒絕、前置狀態沒建起來 [出處:2026-12-11 PR 299 首次 CI] [根因:git 2.56.1 的 remote add 擋 superset/subset 名稱,本機 2.39 不擋] [修法:測試改用 git config 直接寫遠端設定] [test:t_secret_scan_remote_name_with_slash]
+   WHY:--json 模式判定流程照舊,只換出口:印一行 {status, hits, waived_hits, unseen}、離開碼一律 0(用法錯照回 2)、任何路徑都不寫治理帳與狀態檔也不印人讀的句子,由模組層開關 _SS_QUIET 在寫帳與印字的出口各看一次 [出處:[[Projects/證據包產生與派工注入_計劃]] 範圍 6] [因:證據包在同一個程序裡叫它,狀態是資料不是失敗;比照新增告警閘判定函式「檢查本身不寫帳」;出口集中才不會漏掉某條路徑] [不選:每個呼叫端各自判兩種模式;另寫一份 JSON 版判定] [test:t_secret_scan_json_no_ledger]
+   WHY:--json 的八種狀態從既有分類對映:沒裝 not-installed;版本低於最低或不認得旗標 too-old;問版本連兩次逾時與叫工具逾時、時間用完都是 timeout;版本讀不出、其他沒掃、內部例外都是 error;沒有要掃的提交與只有合併提交都算 nothing(後者在 unseen.merges 記筆數);沒掃類的狀態在例外建構時就定(_SsUnchecked、_SsNotScanned 都帶 kind) [出處:[[Projects/證據包產生與派工注入_計劃]] 範圍 6 落地時定] [因:證據包對 scanned、nothing 以外一律記沒檢查(scanned、nothing 另看 unseen,有非零欄記部分沒檢查),細分只為給人看原因] [不選:版本讀不出算 too-old(讀不出不代表舊)] [test:t_secret_scan_json_no_ledger] [test:t_evidence_pack_secret_source_states]
+   WHY:--json 多帶 unseen 只放筆數(utf16、nul、unread、merges、waived),是人讀模式「看不到」那幾行提醒的同一份資料 [出處:代碼審 code-秘密掃描JSON與證據包修補 r1 S1、C1、G2、S2] [因:JSON 原本只剩狀態,UTF-16 檔裡的金鑰真 gitleaks 看不到也報 scanned、零命中,證據包記成乾淨;已放行的命中連筆數都沒有] [不選:列出看不到的檔名(證據包會提交進卷證);把有看不到的改報成別的狀態(狀態是工具有沒有跑,看不到是另一件事)] [test:t_secret_scan_json_unseen]
+   WHY:--json 另帶 waived_hits:放行檔蓋掉的命中,形狀同 hits 五欄(每個指紋一筆,不帶原文),unseen.waived 就是它的筆數;放行與還沒放行的用同一支分組(_ss_group 的 waived 參數) [出處:代碼審 code-秘密掃描JSON與證據包修補 r2 S1] [因:證據包只拿到筆數,審查席看不到放行的是哪一筆] [不選:放行的混進 hits 加旗標(hits 是要擋的,消費端會當成要逐條回答);另寫一支放行計數(兩份算法會漂)] [test:t_secret_scan_json_unseen] [test:t_evidence_pack_secret_waived_listed]
+   PITFALL:測試斷言「工具程序已被收掉」在機器忙時偶發紅,程序其實已死 [出處:2026-12-13 證據包修補合主線後跑證據包子集] [根因:測試自己開的子程序在 Popen 物件被丟掉之後才被殺,沒人回收成了殭屍,kill(pid, 0) 照樣成功] [修法:判斷消失的輔助函式每輪先 waitpid(WNOHANG) 收自己的殭屍] [test:t_ss_pid_gone_reaps_zombie]
+ verified_by:
+   - "[[Verification/秘密掃描卷證重現_實作後重跑]]"
+ ---
+ # secret-scan
+diff --git a/governance/anchors/scripts/lumos_tests/test_056_drift_code.py.json b/governance/anchors/scripts/lumos_tests/test_056_drift_code.py.json
+index a4e600614..05ca7f0dc 100644
+--- a/governance/anchors/scripts/lumos_tests/test_056_drift_code.py.json
++++ b/governance/anchors/scripts/lumos_tests/test_056_drift_code.py.json
+@@ -1,6 +1,6 @@
+ {
+   "file": "scripts/lumos_tests/test_056_drift_code.py",
+-  "sha256": "39d7250c9e571010214cfa109a6969f1a9dde9a2a5e93055b947eff52f79d9e6",
+-  "approved_at": "2026-12-25T08:07:01+08:00",
+-  "note": "主人 2026-12-22 授權代簽(待複核):測試總檔用程式機械搬移成分檔,逐單位比對內容相同"
++  "sha256": "ae86cbe9fd937caeb09ce6dbb43846ae935ccf4c7fb0260472e3c2ae1a325fae",
++  "approved_at": "2026-12-25T16:57:02+08:00",
++  "note": "待複核(無人值守代簽,授權 2026-12-22):守兩份工具安裝逐字相同的測試,改成守兩個工作都用同一份共用動作"
+ }
+diff --git a/governance/anchors/scripts/lumos_tests/test_128_deploy_verify.py.json b/governance/anchors/scripts/lumos_tests/test_128_deploy_verify.py.json
+index c4f257a68..8d11effd0 100644
+--- a/governance/anchors/scripts/lumos_tests/test_128_deploy_verify.py.json
++++ b/governance/anchors/scripts/lumos_tests/test_128_deploy_verify.py.json
+@@ -1,6 +1,6 @@
+ {
+   "file": "scripts/lumos_tests/test_128_deploy_verify.py",
+-  "sha256": "112f7047f3a8918f778636cf691252facfc10c82d105e40e78fd60c029f57ce4",
+-  "approved_at": "2026-12-25T08:07:01+08:00",
+-  "note": "主人 2026-12-22 授權代簽(待複核):測試總檔用程式機械搬移成分檔,逐單位比對內容相同"
++  "sha256": "e14b7b404b595ee8dbf440d15b8242876c0ff9b3d2d6ae7ea31b0b9fdf280c80",
++  "approved_at": "2026-12-25T16:57:02+08:00",
++  "note": "待複核(無人值守代簽,授權 2026-12-22):守兩份工具安裝逐字相同的測試,改成守兩個工作都用同一份共用動作"
+ }
+diff --git a/scripts/lumos_tests/test_056_drift_code.py b/scripts/lumos_tests/test_056_drift_code.py
+index fe7c8e4d2..d08ebed23 100644
+--- a/scripts/lumos_tests/test_056_drift_code.py
++++ b/scripts/lumos_tests/test_056_drift_code.py
+@@ -1344,30 +1344,78 @@ def _ci_job_steps(ci):
+         for blk in _re.split(r"\n(?=      - )", parts[k + 1]):
+             m = _re.match(r"      - name: (.+)", blk)
+             if m:
+                 name = m.group(1).strip()
+                 order.append(name)
+                 steps[name] = "\n".join(ln for ln in blk.splitlines() if not ln.lstrip().startswith("#")).rstrip()
+         out[parts[k]], out[parts[k] + "#order"] = steps, order
+     return out
+ 
+ 
++def _ci_test_tools_steps():
++    """裝測試工具的共用動作(.github/actions/test-tools)→ (原文, {步驟名: 步驟原文}, [步驟名…]);切法跟 ci.yml 的工作步驟同一支。"""
++    text = (Path(GRAPHCTL).resolve().parent.parent / ".github" / "actions" / "test-tools" / "action.yml").read_text(encoding="utf-8")
++    return text, *_ci_split_action(text)
++
++
++def _ci_split_action(text):
++    body = "\n".join("  " + ln if ln.strip() else ln for ln in text[text.index("\n  steps:\n") + len("\n  steps:\n"):].split("\n"))
++    jobs = _ci_job_steps("\njobs:\n  tools:\n" + body)
++    return jobs["tools"], jobs["tools#order"]
++
++
++def _ci_test_tools_problems(ci, action):
++    """prep、shards 都用同一份共用動作裝五支工具、沒有誰自己另抄一份 → 問題清單(空=全過)。"""
++    out, name, use = [], "裝測試要用的外部工具", "        uses: ./.github/actions/test-tools"
++    jobs = _ci_job_steps(ci)
++    want = {"prep": (f"      - name: {name}\n        if: steps.suite.outputs.suite == 'docs'\n{use}", "純文件推送的文件子集"),
++            "shards": (f"      - name: {name}\n{use}", "全套的這幾份(${{ matrix.shards }} / 共 ${{ env.SHARD_TOTAL }} 份)")}
++    for job, (step, runs) in want.items():
++        order = jobs[job + "#order"]
++        if jobs[job].get(name) != step:
++            out.append(f"{job} 沒有用共用動作裝工具,或條件不對:{jobs[job].get(name)}")
++        elif runs not in order or order.index(name) > order.index(runs):
++            out.append(f"{job} 的工具沒裝在跑測試之前")
++    if "gh release download" in ci or "ast-grep-cli" in ci:
++        out.append("ci.yml 又自己抄了一份工具安裝")
++    steps, order = _ci_split_action(action)
++    if order != list(_CI_TEST_TOOL_STEPS):
++        out.append(f"共用動作的步驟不是那五支:{order}")
++    out += [f"{n} 沒寫 shell: bash(共用動作規定要寫)" for n, b in steps.items() if "        shell: bash" not in b.split("\n")]
++    return out
++
++
+ def t_ci_yml_test_tools_in_sync():
+-    """[[Systems/bound-tests-gate]] 2026-11-08:純文件推送時 CI 只在 prep 工作跑文件子集,文件子集裡有要外部工具的測試;
+-    prep 照 shards 抄了工具的安裝步驟(原三支,2026-12-11 加 gitleaks 成四支、再加 oasdiff 成五支)。守:prep 五步都在、都帶 if suite == docs、排在「純文件推送的文件子集」之前;
+-    除了那一行 if,跟 shards 的同名步驟逐字相同(版本與雜湊兩處一起改)。判準來源:這次事故(#178 合併後 prep 沒裝、主線紅 3 支)
+-    與專案「每個工作各自抄」的既有做法(代碼審 code-ci文件子集裝工具 r1 架構對齊、審查兩席)。
+-    翻紅釘:prep 刪掉任一步、拿掉或改錯 if、搬到文件子集之後、只改一邊的版本或雜湊 → 紅。"""
++    """[[Systems/bound-tests-gate]] 純文件推送時 CI 只在 prep 工作跑文件子集,裡面有要外部工具的測試;prep 沒裝就紅(2026-11-08 #178 合併後主線紅 3 支)。
++    2026-12-25 起五支工具的安裝只寫在共用動作一份,守:prep(只在 docs 時)與 shards 都用它、都排在跑測試之前、ci.yml 沒有另抄一份、動作裡五支都在。
++    翻紅釘:prep 或 shards 不用它、prep 改錯 if、搬到跑測試之後、又在 ci.yml 抄一份、動作少一支或少寫 shell → 紅。"""
+     print("t_ci_yml_test_tools_in_sync")
+-    _need_src(".github/workflows/ci.yml")
++    _need_src(".github/workflows/ci.yml", ".github/actions/test-tools/action.yml")
+     ci = (Path(GRAPHCTL).resolve().parent.parent / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+-    _ci_test_tools_problems_check(_ci_job_steps(ci))
++    action, _steps, _order = _ci_test_tools_steps()
++    probs = _ci_test_tools_problems(ci, action)
++    check("真的檔沒問題", not probs, "\n".join(probs))
++    use = "        uses: ./.github/actions/test-tools\n"
++    a, b, c = ci.split(use)
++    step = "      - name: 裝測試要用的外部工具\n        if: steps.suite.outputs.suite == 'docs'\n" + use
++    cut = action.index("    - name: 裝釘版本的 oasdiff")
++    for label, bad_ci, bad_action in (
++        ("prep 不用共用動作", a + "        run: true\n" + b + use + c, action),
++        ("shards 不用共用動作", a + use + b + "        run: true\n" + c, action),
++        ("prep 的 if 改錯", ci.replace(step, step.replace("'docs'", "'full'")), action),
++        ("prep 裝在跑測試之後", ci.replace(step, "").replace("  shards:\n    needs: prep", step + "  shards:\n    needs: prep"), action),
++        ("ci.yml 又抄一份", ci.replace(step, step + "      - name: 裝釘版本的 ast-grep\n        run: python -m pip install --quiet ast-grep-cli==0.51.1\n"), action),
++        ("動作少一支", ci, action[:cut]),
++        ("動作少寫 shell", ci, action.replace("      shell: bash\n", "", 1)),
++    ):
++        check(f"★前置★ 改壞「{label}」有套上", (bad_ci, bad_action) != (ci, action), "")
++        check(f"★改壞★ {label} 要抓到", bool(_ci_test_tools_problems(bad_ci, bad_action)), label)
+     print("  ✓ t_ci_yml_test_tools_in_sync")
+ 
+ 
+ def _ci_release_download_problems(jobs):
+     """ci.yml 的工作步驟 → 問題清單(空=全過):發布檔不准用未驗證身分的網址直接抓,用 gh release download 的步驟要帶 GH_TOKEN、要有重試。"""
+     out = []
+     for job, steps in jobs.items():
+         if job.endswith("#order"):
+             continue
+         for name, blk in steps.items():
+@@ -1376,61 +1424,45 @@ def _ci_release_download_problems(jobs):
+             if "gh release download" in blk:
+                 if "GH_TOKEN: ${{ github.token }}" not in blk:
+                     out.append(f"{job}/{name}:gh release download 沒在同一步驟帶 GH_TOKEN")
+                 if "for i in 1 2 3 4 5; do" not in blk:
+                     out.append(f"{job}/{name}:gh release download 沒包重試")
+     return out
+ 
+ 
+ def t_ci_yml_release_downloads_authenticated():
+     """[[Systems/bound-tests-gate]] 2026-11-08:#182 合併後主線連紅四次,都是 CI 用 curl 未驗證身分抓 detekt 與 compose-rules 外掛的發布檔,
+-    碰上 GitHub「未驗證使用者逾時增加」事件 504 或斷線。守:ci.yml 沒有直接抓 releases/download 的網址;用 gh release download 的步驟
+-    同一步驟帶 GH_TOKEN、包 5 次重試;真 ci.yml 有 8 個這樣的步驟(prep、shards 各四支:detekt、compose-rules 外掛、gitleaks、oasdiff)。判準來源:這次事故與 githubstatus 事件說明。
++    碰上 GitHub「未驗證使用者逾時增加」事件 504 或斷線。守:ci.yml 與裝工具的共用動作沒有直接抓 releases/download 的網址;用 gh release download 的步驟
++    同一步驟帶 GH_TOKEN、包 5 次重試;共用動作有 4 個這樣的步驟(detekt、compose-rules 外掛、gitleaks、oasdiff)。判準來源:這次事故與 githubstatus 事件說明。
+     翻紅釘:任一步改回 curl 網址、拿掉 GH_TOKEN、拿掉重試迴圈 → 紅。"""
+     print("t_ci_yml_release_downloads_authenticated")
+-    _need_src(".github/workflows/ci.yml")
++    _need_src(".github/workflows/ci.yml", ".github/actions/test-tools/action.yml")
+     ci = (Path(GRAPHCTL).resolve().parent.parent / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+-    jobs = _ci_job_steps(ci)
+-    n = sum("gh release download" in b for j, s in jobs.items() if not j.endswith("#order") for b in s.values())
+-    check("★前置★ 真 ci.yml 有 8 個用 gh release download 的步驟", n == 8, str(n))
+-    probs = _ci_release_download_problems(jobs)
++    action, steps, _order = _ci_test_tools_steps()
++    n = sum("gh release download" in b for b in steps.values())
++    check("★前置★ 共用動作有 4 個用 gh release download 的步驟", n == 4, str(n))
++    probs = _ci_release_download_problems({**_ci_job_steps(ci), "test-tools": steps})
+     check("① 發布檔都帶 token 下載、有重試", not probs, "\n".join(probs))
+-    step = "      - name: 裝釘版本的 detekt"
++    step = "    - name: 裝釘版本的 detekt"
+     for label, a, b in (
+         ("改回 curl 網址", 'gh release download "v${DETEKT_VERSION}"', 'curl -sSfL -o x "https://github.com/detekt/detekt/releases/download/v${DETEKT_VERSION}/x.zip"; gh release download "v${DETEKT_VERSION}"'),
+-        ("拿掉 GH_TOKEN", "          GH_TOKEN: ${{ github.token }}\n", ""),
++        ("拿掉 GH_TOKEN", "        GH_TOKEN: ${{ github.token }}\n", ""),
+         ("拿掉重試", "for i in 1 2 3 4 5; do", "for i in 1; do"),
+     ):
+-        i = ci.index(step)
+-        j = ci.index(a, i)
+-        mut = ci[:j] + b + ci[j + len(a):]
+-        check(f"★前置★ 改壞「{label}」有套上", mut != ci, "")
+-        check(f"★改壞★ {label} 要抓到", bool(_ci_release_download_problems(_ci_job_steps(mut))), label)
++        i = action.index(step)
++        j = action.index(a, i)
++        mut = action[:j] + b + action[j + len(a):]
++        check(f"★前置★ 改壞「{label}」有套上", mut != action, "")
++        check(f"★改壞★ {label} 要抓到", bool(_ci_release_download_problems({"test-tools": _ci_split_action(mut)[0]})), label)
+     print("  ✓ t_ci_yml_release_downloads_authenticated")
+ 
+ 
+-def _ci_test_tools_problems_check(jobs):
+-    prep, shards, order = jobs.get("prep", {}), jobs.get("shards", {}), jobs.get("prep#order", [])
+-    cond = "        if: steps.suite.outputs.suite == 'docs'"
+-    docs_at = order.index("純文件推送的文件子集") if "純文件推送的文件子集" in order else -1
+-    check("★前置★ prep 有「純文件推送的文件子集」、shards 有五支工具的安裝步驟",
+-          docs_at >= 0 and all(n in shards for n in _CI_TEST_TOOL_STEPS), str(order))
+-    for n in _CI_TEST_TOOL_STEPS:
+-        p = prep.get(n)
+-        check(f"①prep 有「{n}」且排在文件子集之前", p is not None and order.index(n) < docs_at, str(order))
+-        if p is None:
+-            continue
+-        check(f"②prep 的「{n}」帶 if suite == docs", cond in p.splitlines(), p[:200])
+-        check(f"③prep 的「{n}」除了 if 跟 shards 逐字相同",
+-              "\n".join(ln for ln in p.splitlines() if ln != cond) == shards.get(n, ""), p[:200])
+-
+-
+ def t_ci_yml_matrix_and_gates_shape():
+     """[CI加速 S1] CI 拆成 prep/shards/gates:全套在 matrix 工作、份數編號 1..N 各一次、fail-fast 關、只在 suite=full 跑;
+     後盾七步全在 gates、指令與環境變數跟拆分前逐字相同、順序相同;三個工作都抓完整歷史、都有逾時上限。
+     翻紅釘:漏搬一道後盾、改了後盾指令或環境變數、漏一份或重複一份、拿掉 fetch-depth 或 timeout → 紅。"""
+     print("t_ci_yml_matrix_and_gates_shape")
+     import re as _re
+     _need_src(".github/workflows/ci.yml")
+     ci = (Path(GRAPHCTL).resolve().parent.parent / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+     body = ci[ci.index("\njobs:\n") + len("\njobs:\n"):]
+     parts = _re.split(r"(?m)^  ([A-Za-z0-9_-]+):\s*$", body)
+diff --git a/scripts/lumos_tests/test_128_deploy_verify.py b/scripts/lumos_tests/test_128_deploy_verify.py
+index 7cd8aee32..b359b0584 100644
+--- a/scripts/lumos_tests/test_128_deploy_verify.py
++++ b/scripts/lumos_tests/test_128_deploy_verify.py
+@@ -143,40 +143,33 @@ def t_contract_diff_removed_fingerprint_fields():
+     want = _cd_fp_expect("lumos-document-removed", "-", "-", _CD_SPEC, "document removed")
+     check("S51 刪 api/openapi.json → 印出的指紋等於五欄定義算出的", rc == 1 and _cd_fps(out) == [want], f"{_cd_fps(out)} 要 {want}")
+     root = _cd_repo(_cd_cfg(specs=(_CD_SPEC, "api/other.json")), files={_CD_SPEC: _cd_oas("v1"), "api/other.json": _cd_oas("o1")})
+     _ss_commit(root, {}, "rm other doc", rm=("api/other.json",))
+     rc, out = _cd_run(root, *_ss_push(root))
+     other = _cd_fp_expect("lumos-document-removed", "-", "-", "api/other.json", "document removed")
+     check("S51 ★對照★ 刪 api/other.json → 指紋不同(等於它自己的五欄)", rc == 1 and _cd_fps(out) == [other] and other != want, f"{_cd_fps(out)}")
+ 
+ 
+ def t_contract_diff_ci_and_hook_wiring():
+-    """[S52] CI 的 prep 與 shards 各有「裝釘版本的 oasdiff」一步,帶 token、五次重試、比對寫死的 sha256;_CI_TEST_TOOL_STEPS 有五支、真 ci.yml 用
+-    gh release download 的步驟是 8 個;掛鉤「中斷就停」清單有 contract-diff 那一行。預期值表 S52。
+-    應抓到的錯:CI 沒裝 oasdiff(真工具測試在 CI 記成跳過、跳過數超標判紅)、下載不驗雜湊、只裝在一個工作;掛鉤接了這道閘卻沒列進
++    """[S52] CI 的 prep 與 shards 裝工具的共用動作有「裝釘版本的 oasdiff」一步(兩個工作都用它由 t_ci_yml_test_tools_in_sync 守),帶 token、五次重試、比對寫死的 sha256;_CI_TEST_TOOL_STEPS 有五支;掛鉤「中斷就停」清單有 contract-diff 那一行。預期值表 S52。
++    應抓到的錯:CI 沒裝 oasdiff(真工具測試在 CI 記成跳過、跳過數超標判紅)、下載不驗雜湊;掛鉤接了這道閘卻沒列進
+     「中斷就停」清單(t_prepush_interrupt_stops_every_gate 照清單逐支驗,漏列就驗不到它被中斷時有沒有停)。"""
+     import re as _re
+-    _need_src(".github/workflows/ci.yml")
+-    _need_src("scripts/hooks/pre-push")
++    _need_src(".github/actions/test-tools/action.yml", "scripts/hooks/pre-push")
+     hook = (Path(GRAPHCTL).resolve().parent / "hooks" / "pre-push").read_text(encoding="utf-8")
+     check("S52 掛鉤「中斷就停」清單有 contract-diff 那一行", _re.search(r"^# 中斷就停:contract-diff\|介面契約差異\|", hook, flags=_re.MULTILINE) is not None, "")
+-    ci = (Path(GRAPHCTL).resolve().parent.parent / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+-    jobs = _ci_job_steps(ci)
+     name = "裝釘版本的 oasdiff"
+-    for job in ("prep", "shards"):
+-        blk = jobs.get(job, {}).get(name, "")
+-        check(f"S52 {job} 有「{name}」、帶 GH_TOKEN 與五次重試、比對寫死的 64 碼 sha256、裝 1.43.0",
+-              bool(blk) and "GH_TOKEN: ${{ github.token }}" in blk and "for i in 1 2 3 4 5; do" in blk and "sha256sum -c" in blk
+-              and _re.search(r'OASDIFF_SHA256: "[0-9a-f]{64}"', blk) is not None and 'OASDIFF_VERSION: "1.43.0"' in blk, blk[:300])
++    blk = _ci_test_tools_steps()[1].get(name, "")
++    check(f"S52 共用動作有「{name}」、帶 GH_TOKEN 與五次重試、比對寫死的 64 碼 sha256、裝 1.43.0",
++          bool(blk) and "GH_TOKEN: ${{ github.token }}" in blk and "for i in 1 2 3 4 5; do" in blk and "sha256sum -c" in blk
++          and _re.search(r'OASDIFF_SHA256: "[0-9a-f]{64}"', blk) is not None and 'OASDIFF_VERSION: "1.43.0"' in blk, blk[:300])
+     check("S52 _CI_TEST_TOOL_STEPS 有五支、含裝 oasdiff", len(_CI_TEST_TOOL_STEPS) == 5 and name in _CI_TEST_TOOL_STEPS, str(_CI_TEST_TOOL_STEPS))
+-    n = sum("gh release download" in b for j, s in jobs.items() if not j.endswith("#order") for b in s.values())
+-    check("S52 真 ci.yml 用 gh release download 的步驟是 8 個", n == 8, str(n))
+ 
+ 
+ def _cd_ppc_calls(lines):
+     return [ln for ln in lines if ln.startswith("contract-diff")]
+ 
+ 
+ def t_prepush_contract_diff_mapping():
+     """[S26] 掛鉤叫介面契約差異閘:回 1 → 擋、彙總有一筆 contract-diff、逃生段有 LUMOS_SKIP_CONTRACT_DIFF=1 git push 與 contract_diff.gate、
+     沒有 --no-verify、後面的閘照樣跑;回 3 或 2 → 印一行「介面契約差異這次沒檢查」、放行、彙總沒有它的擋下;回 130 → 掛鉤以 130 停下、後面的閘不跑;
+     掛鉤一律叫它(舊 lumos 的探針與提醒已拆,Projects/拆掉推送掛鉤配舊版lumos的相容_計劃);叫它時帶 --push-state,值在這次推送的暫存資料夾裡、

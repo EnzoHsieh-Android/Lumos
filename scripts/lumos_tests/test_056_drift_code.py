@@ -1351,16 +1351,64 @@ def _ci_job_steps(ci):
     return out
 
 
+def _ci_test_tools_steps():
+    """裝測試工具的共用動作(.github/actions/test-tools)→ (原文, {步驟名: 步驟原文}, [步驟名…]);切法跟 ci.yml 的工作步驟同一支。"""
+    text = (Path(GRAPHCTL).resolve().parent.parent / ".github" / "actions" / "test-tools" / "action.yml").read_text(encoding="utf-8")
+    return text, *_ci_split_action(text)
+
+
+def _ci_split_action(text):
+    body = "\n".join("  " + ln if ln.strip() else ln for ln in text[text.index("\n  steps:\n") + len("\n  steps:\n"):].split("\n"))
+    jobs = _ci_job_steps("\njobs:\n  tools:\n" + body)
+    return jobs["tools"], jobs["tools#order"]
+
+
+def _ci_test_tools_problems(ci, action):
+    """prep、shards 都用同一份共用動作裝五支工具、沒有誰自己另抄一份 → 問題清單(空=全過)。"""
+    out, name, use = [], "裝測試要用的外部工具", "        uses: ./.github/actions/test-tools"
+    jobs = _ci_job_steps(ci)
+    want = {"prep": (f"      - name: {name}\n        if: steps.suite.outputs.suite == 'docs'\n{use}", "純文件推送的文件子集"),
+            "shards": (f"      - name: {name}\n{use}", "全套的這幾份(${{ matrix.shards }} / 共 ${{ env.SHARD_TOTAL }} 份)")}
+    for job, (step, runs) in want.items():
+        order = jobs[job + "#order"]
+        if jobs[job].get(name) != step:
+            out.append(f"{job} 沒有用共用動作裝工具,或條件不對:{jobs[job].get(name)}")
+        elif runs not in order or order.index(name) > order.index(runs):
+            out.append(f"{job} 的工具沒裝在跑測試之前")
+    if "gh release download" in ci or "ast-grep-cli" in ci:
+        out.append("ci.yml 又自己抄了一份工具安裝")
+    steps, order = _ci_split_action(action)
+    if order != list(_CI_TEST_TOOL_STEPS):
+        out.append(f"共用動作的步驟不是那五支:{order}")
+    out += [f"{n} 沒寫 shell: bash(共用動作規定要寫)" for n, b in steps.items() if "        shell: bash" not in b.split("\n")]
+    return out
+
+
 def t_ci_yml_test_tools_in_sync():
-    """[[Systems/bound-tests-gate]] 2026-11-08:純文件推送時 CI 只在 prep 工作跑文件子集,文件子集裡有要外部工具的測試;
-    prep 照 shards 抄了工具的安裝步驟(原三支,2026-12-11 加 gitleaks 成四支、再加 oasdiff 成五支)。守:prep 五步都在、都帶 if suite == docs、排在「純文件推送的文件子集」之前;
-    除了那一行 if,跟 shards 的同名步驟逐字相同(版本與雜湊兩處一起改)。判準來源:這次事故(#178 合併後 prep 沒裝、主線紅 3 支)
-    與專案「每個工作各自抄」的既有做法(代碼審 code-ci文件子集裝工具 r1 架構對齊、審查兩席)。
-    翻紅釘:prep 刪掉任一步、拿掉或改錯 if、搬到文件子集之後、只改一邊的版本或雜湊 → 紅。"""
+    """[[Systems/bound-tests-gate]] 純文件推送時 CI 只在 prep 工作跑文件子集,裡面有要外部工具的測試;prep 沒裝就紅(2026-11-08 #178 合併後主線紅 3 支)。
+    2026-12-25 起五支工具的安裝只寫在共用動作一份,守:prep(只在 docs 時)與 shards 都用它、都排在跑測試之前、ci.yml 沒有另抄一份、動作裡五支都在。
+    翻紅釘:prep 或 shards 不用它、prep 改錯 if、搬到跑測試之後、又在 ci.yml 抄一份、動作少一支或少寫 shell → 紅。"""
     print("t_ci_yml_test_tools_in_sync")
-    _need_src(".github/workflows/ci.yml")
+    _need_src(".github/workflows/ci.yml", ".github/actions/test-tools/action.yml")
     ci = (Path(GRAPHCTL).resolve().parent.parent / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    _ci_test_tools_problems_check(_ci_job_steps(ci))
+    action, _steps, _order = _ci_test_tools_steps()
+    probs = _ci_test_tools_problems(ci, action)
+    check("真的檔沒問題", not probs, "\n".join(probs))
+    use = "        uses: ./.github/actions/test-tools\n"
+    a, b, c = ci.split(use)
+    step = "      - name: 裝測試要用的外部工具\n        if: steps.suite.outputs.suite == 'docs'\n" + use
+    cut = action.index("    - name: 裝釘版本的 oasdiff")
+    for label, bad_ci, bad_action in (
+        ("prep 不用共用動作", a + "        run: true\n" + b + use + c, action),
+        ("shards 不用共用動作", a + use + b + "        run: true\n" + c, action),
+        ("prep 的 if 改錯", ci.replace(step, step.replace("'docs'", "'full'")), action),
+        ("prep 裝在跑測試之後", ci.replace(step, "").replace("  shards:\n    needs: prep", step + "  shards:\n    needs: prep"), action),
+        ("ci.yml 又抄一份", ci.replace(step, step + "      - name: 裝釘版本的 ast-grep\n        run: python -m pip install --quiet ast-grep-cli==0.51.1\n"), action),
+        ("動作少一支", ci, action[:cut]),
+        ("動作少寫 shell", ci, action.replace("      shell: bash\n", "", 1)),
+    ):
+        check(f"★前置★ 改壞「{label}」有套上", (bad_ci, bad_action) != (ci, action), "")
+        check(f"★改壞★ {label} 要抓到", bool(_ci_test_tools_problems(bad_ci, bad_action)), label)
     print("  ✓ t_ci_yml_test_tools_in_sync")
 
 
@@ -1383,45 +1431,29 @@ def _ci_release_download_problems(jobs):
 
 def t_ci_yml_release_downloads_authenticated():
     """[[Systems/bound-tests-gate]] 2026-11-08:#182 合併後主線連紅四次,都是 CI 用 curl 未驗證身分抓 detekt 與 compose-rules 外掛的發布檔,
-    碰上 GitHub「未驗證使用者逾時增加」事件 504 或斷線。守:ci.yml 沒有直接抓 releases/download 的網址;用 gh release download 的步驟
-    同一步驟帶 GH_TOKEN、包 5 次重試;真 ci.yml 有 8 個這樣的步驟(prep、shards 各四支:detekt、compose-rules 外掛、gitleaks、oasdiff)。判準來源:這次事故與 githubstatus 事件說明。
+    碰上 GitHub「未驗證使用者逾時增加」事件 504 或斷線。守:ci.yml 與裝工具的共用動作沒有直接抓 releases/download 的網址;用 gh release download 的步驟
+    同一步驟帶 GH_TOKEN、包 5 次重試;共用動作有 4 個這樣的步驟(detekt、compose-rules 外掛、gitleaks、oasdiff)。判準來源:這次事故與 githubstatus 事件說明。
     翻紅釘:任一步改回 curl 網址、拿掉 GH_TOKEN、拿掉重試迴圈 → 紅。"""
     print("t_ci_yml_release_downloads_authenticated")
-    _need_src(".github/workflows/ci.yml")
+    _need_src(".github/workflows/ci.yml", ".github/actions/test-tools/action.yml")
     ci = (Path(GRAPHCTL).resolve().parent.parent / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    jobs = _ci_job_steps(ci)
-    n = sum("gh release download" in b for j, s in jobs.items() if not j.endswith("#order") for b in s.values())
-    check("★前置★ 真 ci.yml 有 8 個用 gh release download 的步驟", n == 8, str(n))
-    probs = _ci_release_download_problems(jobs)
+    action, steps, _order = _ci_test_tools_steps()
+    n = sum("gh release download" in b for b in steps.values())
+    check("★前置★ 共用動作有 4 個用 gh release download 的步驟", n == 4, str(n))
+    probs = _ci_release_download_problems({**_ci_job_steps(ci), "test-tools": steps})
     check("① 發布檔都帶 token 下載、有重試", not probs, "\n".join(probs))
-    step = "      - name: 裝釘版本的 detekt"
+    step = "    - name: 裝釘版本的 detekt"
     for label, a, b in (
         ("改回 curl 網址", 'gh release download "v${DETEKT_VERSION}"', 'curl -sSfL -o x "https://github.com/detekt/detekt/releases/download/v${DETEKT_VERSION}/x.zip"; gh release download "v${DETEKT_VERSION}"'),
-        ("拿掉 GH_TOKEN", "          GH_TOKEN: ${{ github.token }}\n", ""),
+        ("拿掉 GH_TOKEN", "        GH_TOKEN: ${{ github.token }}\n", ""),
         ("拿掉重試", "for i in 1 2 3 4 5; do", "for i in 1; do"),
     ):
-        i = ci.index(step)
-        j = ci.index(a, i)
-        mut = ci[:j] + b + ci[j + len(a):]
-        check(f"★前置★ 改壞「{label}」有套上", mut != ci, "")
-        check(f"★改壞★ {label} 要抓到", bool(_ci_release_download_problems(_ci_job_steps(mut))), label)
+        i = action.index(step)
+        j = action.index(a, i)
+        mut = action[:j] + b + action[j + len(a):]
+        check(f"★前置★ 改壞「{label}」有套上", mut != action, "")
+        check(f"★改壞★ {label} 要抓到", bool(_ci_release_download_problems({"test-tools": _ci_split_action(mut)[0]})), label)
     print("  ✓ t_ci_yml_release_downloads_authenticated")
-
-
-def _ci_test_tools_problems_check(jobs):
-    prep, shards, order = jobs.get("prep", {}), jobs.get("shards", {}), jobs.get("prep#order", [])
-    cond = "        if: steps.suite.outputs.suite == 'docs'"
-    docs_at = order.index("純文件推送的文件子集") if "純文件推送的文件子集" in order else -1
-    check("★前置★ prep 有「純文件推送的文件子集」、shards 有五支工具的安裝步驟",
-          docs_at >= 0 and all(n in shards for n in _CI_TEST_TOOL_STEPS), str(order))
-    for n in _CI_TEST_TOOL_STEPS:
-        p = prep.get(n)
-        check(f"①prep 有「{n}」且排在文件子集之前", p is not None and order.index(n) < docs_at, str(order))
-        if p is None:
-            continue
-        check(f"②prep 的「{n}」帶 if suite == docs", cond in p.splitlines(), p[:200])
-        check(f"③prep 的「{n}」除了 if 跟 shards 逐字相同",
-              "\n".join(ln for ln in p.splitlines() if ln != cond) == shards.get(n, ""), p[:200])
 
 
 def t_ci_yml_matrix_and_gates_shape():

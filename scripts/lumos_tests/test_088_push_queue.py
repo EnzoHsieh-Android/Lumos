@@ -278,7 +278,7 @@ def _detekt_compose_jar():
     if Path(p).is_file():
         return p
     if _os.environ.get("CI"):
-        check("CI 上一定要有 compose-rules 外掛(ci.yml 下載釘版本,路徑放 LUMOS_DETEKT_COMPOSE_JAR)", False, p)
+        check("CI 上一定要有 compose-rules 外掛(.github/actions/test-tools/action.yml 下載釘版本,路徑放 LUMOS_DETEKT_COMPOSE_JAR)", False, p)
     return None
 
 
@@ -1029,14 +1029,14 @@ def _detekt_real_bin():
             ver = ""
     if ver != "1.23.8":
         if _os.environ.get("CI"):
-            check("CI 上一定要有 detekt 1.23.8(ci.yml 下載釘版本)", False, f"找到 {det!r} 版本 {ver!r}")
+            check("CI 上一定要有 detekt 1.23.8(.github/actions/test-tools/action.yml 下載釘版本)", False, f"找到 {det!r} 版本 {ver!r}")
         return None
     return det
 
 
 def t_lint_new_detekt_real_two_files():
     """[S8] 真的 detekt 1.23.8 與共用 Android 設定、不給型別參數:一次改兩支 kt 檔(其中一支新增一處 GlobalScope 裸用),
-    新增告警閘擋下那一條。本機沒裝印略過;CI 照 ci.yml 一定有裝。"""
+    新增告警閘擋下那一條。本機沒裝印略過;CI 用共用動作一定有裝。"""
     import shlex as _shlex
     det = _detekt_real_bin()
     cfg = Path(GRAPHCTL).resolve().parents[1] / "configs" / "detekt" / "android.yml"
