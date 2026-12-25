@@ -83,11 +83,10 @@ def t_test_regex_scan_bounded():
     1MB 的檔要 43 秒;而這支掃描每次健檢、每次推送前都會跑,卡住就等於閘不存在。
     Kotlin 那條 [^{]*? 在「整檔沒有大括號」時同病(席位實測 47 秒),一起釘。
     翻紅釘:把任一條的中段換回無界寫法 → 對應那條超時翻紅。"""
-    import time as _t
     m = _load_lumos()
     for name, re_obj, marker in (("java", m.JAVA_TEST_RE, "@Test\n"), ("kotlin", m.KOTLIN_TEST_RE, "@Test\n")):
         src = marker * 20000 + ("class X { }\n" if name == "java" else "class X\n")
-        t0 = _t.time(); re_obj.findall(src); spent = _t.time() - t0
+        t0 = _cpu_now(); re_obj.findall(src); spent = _cpu_now() - t0
         check(f"{name} 兩萬個註解都配不到目標時,掃描要在 2 秒內結束(量到 {spent:.2f}s)",
               spent < 2.0, f"{spent:.3f}s")
 
@@ -1369,7 +1368,6 @@ def t_quote_full_span_unclosed_and_trailing_note():
     """[引句錨定整段比對 S3]沒有配對閉引號只讓那一條判 kind=unclosed,後面的標籤照常;忘了閉合又被後面的落單收尾引號
     補閉合 → 整段錨不到(仍擋)、被包進去的標籤不另成一條;落單收尾引號只算給前面最近那一條;引句後接註記照常;
     兩型引號各自配對;5000 個未閉合標籤 1 秒內抽完(逐標籤往後掃的寫法是二次方,r3 實測)。"""
-    import time as _t
     m = _load_lumos_inproc()
     rpt = "引句:「規則「甲」其實存在,規則乙也在。\n說明\n引句:「合法前綴文字至少十個字,後面接的是別的東西。」\n"
     r1 = _qfs_rows(m, rpt, _QFS_V1)
@@ -1391,9 +1389,9 @@ def t_quote_full_span_unclosed_and_trailing_note():
     r4 = _qfs_rows(m, "引句:「合法前綴文字至少十個字,後面接的是別的東西。」另見『甲」\n", _QFS_V1)
     check("引句整段 S3:尾段『未閉合又多一個落單」→ 兩型各自配對,判 stray", len(r4) == 1 and r4[0].get("kind") == "stray", r4)
     big = "引句:「甲甲甲甲甲甲甲甲甲甲\n" + "引句:「\n" * 5000
-    t0 = _t.perf_counter()
+    t0 = _cpu_now()
     rb = _qfs_rows(m, big, _QFS_V1)
-    dt = _t.perf_counter() - t0
+    dt = _cpu_now() - t0
     check("引句整段 S3:5000 個未閉合標籤 1 秒內抽完,每條 kind=unclosed",
           dt < 1.0 and len(rb) == 5001 and all(r.get("kind") == "unclosed" for r in rb), (round(dt, 3), len(rb)))
     print("  ✓ t_quote_full_span_unclosed_and_trailing_note")

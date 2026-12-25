@@ -383,12 +383,11 @@ def t_dispatch_lens_spec_backtick_paths_linear():
     """[代碼審 r7 資源1] 設計審目標架構段找計劃裡反引號包住的程式檔:4 萬段沒收尾的 `a/a/a… 在 1 秒內(舊正規式實測 13 秒);
     形狀照舊(X/Y.副檔名,斜線前後都有字、副檔名是 ASCII 英數字),期望值照規則手寫;計劃超過 _ARCH_TARGET_SPEC_SCAN_MAX 字只掃前面、
     段裡講明只掃了前多少字。判準來源:資源席實測 2 萬段 2.6 秒、4 萬段 10.3 秒,擋在 5 秒預算之前。"""
-    import time as _time
     m = _load_lumos_inproc()
     text = "`" + "a/" * 40000 + "a"
-    t0 = _time.perf_counter()
+    t0 = _cpu_now()
     got = m._arch_target_spec_bt_paths(text)
-    dt = _time.perf_counter() - t0
+    dt = _cpu_now() - t0
     check("4 萬段沒收尾的反引號路徑:1 秒內掃完、沒有候選", dt < 1.0 and got == [], f"{dt:.2f}s {got[:3]}")
     sample = "動 `app/a/b.py`、`lib/x.tar.gz`、`/abs.py`、`a/.py`、`ab.py`、`a/b.c-d`、`c d/e.py`、`src/甲/乙.kt`。"
     want = ["app/a/b.py", "lib/x.tar.gz", "src/甲/乙.kt"]
@@ -399,9 +398,9 @@ def t_dispatch_lens_spec_backtick_paths_linear():
     late = "x" * m._ARCH_TARGET_SPEC_SCAN_MAX + " `app/Domain/Order/ZZLR7Late.py`"
     at = m._dispatch_lens_spec_arch_text(d, "docs/t-knowledge/", late)
     check("超過掃描上限:後面的不算、段裡講明只掃了前多少字", "ZZLR7Late" not in at and f"只掃了前 {m._ARCH_TARGET_SPEC_SCAN_MAX} 字" in at, at[:500])
-    t0 = _time.perf_counter()
+    t0 = _cpu_now()
     at2 = m._dispatch_lens_spec_arch_text(d, "docs/t-knowledge/", "`" + "a/" * 90000 + "a `app/Domain/Order/ZZLR7Hit.py`")
-    dt2 = _time.perf_counter() - t0
+    dt2 = _cpu_now() - t0
     check("設計審那條整段:9 萬段(18 萬字,在掃描上限內)的計劃 2 秒內、後面的路徑照樣命中", dt2 < 2.0 and "ZZLR7Hit" in at2, f"{dt2:.2f}s {at2[:300]}")
 
 
@@ -489,14 +488,13 @@ def t_arch_target_rule_show_many_fields_linear():
     """[代碼審 r8 正2/併1/邊2] 一條規則尾端接 20 萬個 [since:…] 欄位(約 4MB):_arch_target_rule_show 是線性的——20 萬個在 1 秒內,
     或(機器忙時)20 萬個的耗時不到 5 萬個的 8 倍(線性約 4 倍、二次方約 16 倍);兩個條件都不成立才算紅。結果是核心句。
     判準來源:正確性席實測舊剝法 20 萬個 7.27 秒(每剝一個複製整串)。"""
-    import time as _time
     m = _load_lumos_inproc()
 
     def run(n):
         raw = "RULE:核心句" + " [since:2026-10-09]" * n
-        t0 = _time.perf_counter()
+        t0 = _cpu_now()
         got = m._arch_target_rule_show(raw)
-        return _time.perf_counter() - t0, got
+        return _cpu_now() - t0, got
     t50, g50 = run(50000)
     t200, g200 = run(200000)
     check("結果是核心句", g50 == g200 == "‹RULE:核心句›", f"{g50[:80]!r} {g200[:80]!r}")
@@ -1377,11 +1375,24 @@ def t_probe_repair_per_question_cli():
         check("probe repair C3 壞例: 全被排除仍列題目並標數量", rc == 1 and "每題通過次數: q 0/0 (不算分 2)" in empty and "不能下結論" in empty, empty)
 
 
-def _source_probe_fixture(root):
-    """真正隔離 Git repo；內容取實際 lumos，所有模型呼叫由各測試 stub。"""
-    import subprocess
+def _source_probe_fixture(root, excerpt=False):
+    """真正隔離 Git repo；內容取實際 lumos，所有模型呼叫由各測試 stub。
+    excerpt=True 只放目標常數那一個敘述(從實際 lumos 原文切出來):注入前後要各剖析整份原文兩次,十一萬行一次就要二十幾秒,
+    給要注入很多次、又不看原文大小的測試用;整份原文的注入由 t_probe_source_probe_setup 驗。"""
+    import ast, subprocess
     (root / "scripts").mkdir(parents=True)
-    (root / "scripts/lumos").write_bytes((Path(GRAPHCTL)).read_bytes())
+    body = Path(GRAPHCTL).read_bytes()
+    if excerpt:
+        rows = body.decode("utf-8").split("\n")
+        at = next(i for i, ln in enumerate(rows) if ln.startswith("_BOOKKEEPING_FILES ="))
+        for end in range(at + 1, at + 60):
+            try:
+                ast.parse("\n".join(rows[at:end]))
+                break
+            except SyntaxError:
+                continue
+        body = ("\n".join(rows[at:end]) + "\n").encode("utf-8")
+    (root / "scripts/lumos").write_bytes(body)
     (root / "README.md").write_text("scripts/lumos ledger\n", encoding="utf-8")
     for args in [("init", "-q"), ("add", "-A"), ("-c", "user.name=test", "-c", "user.email=t@t", "commit", "-qm", "fixture")]:
         subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True,
@@ -1501,7 +1512,7 @@ def t_probe_source_probe_main():
     from unittest.mock import patch
     mod = _load_probe_module("sp_source_main")
     with tempfile.TemporaryDirectory(prefix="probe-source-main-") as td:
-        root = Path(td); sc = _source_probe_fixture(root / "src")
+        root = Path(td); sc = _source_probe_fixture(root / "src", excerpt=True)
         q = root / "q.jsonl"; q.write_text(json.dumps(sc) + "\n")
         for harness in ["claude", "codex"]:
             for fatal in [False, True]:

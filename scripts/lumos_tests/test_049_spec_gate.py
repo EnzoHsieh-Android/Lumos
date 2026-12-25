@@ -911,12 +911,11 @@ def t_qfm_range_end():
 def t_qfm_linear_cost():
     """[待決問題改存開頭欄位 代碼審 r1 平方級] 拼錯欄位名的偵測對長行是線性;判「結了」時同一篇的決策只解析一次。
     翻紅釘:改回沒錨定的 re.sub → ① 翻紅;每題重解析決策 → ② 翻紅。"""
-    import time
     lm = _load_lumos_inproc()
     fm = ["type: project", "x" + " " * 60000 + "y"]
-    t0 = time.perf_counter()
+    t0 = _cpu_now()
     lm.pq_parse(fm)
-    dt = time.perf_counter() - t0
+    dt = _cpu_now() - t0
     check("① 頂格一行夾六萬個空白:嚴格讀法 0.5 秒內跑完", dt < 0.5, f"{dt:.2f}s")
     pq = "pending_questions:\n" + "".join(_qfm_q(f"Q{i}", status="已決", decision='"#d1"', blocking="true") for i in range(1, 61))
     text = "---\ntype: project\n" + _QO_DEC + pq + "---\n# p\n"
@@ -1170,11 +1169,10 @@ def t_qfm_r4_folds():
     for mid in ("reason: 等人回覆", "status: 延後", "class: 需求"):
         _p, qs, errs = lm.pq_parse(_qfm_fm(head + mid + "\n" + _qfm_q("Q2", stage="架構", status="待查", blocking="true")))
         check(f"① 反例:單行值的頂格 {mid!r} 後面又有題 → 讀不懂", bool(errs), (errs, [q['id'] for q in qs]))
-    import time as _t
     long_flag = "\U0001f3f4" + "\U000e0067" * 20000 + "\U000e007f"
-    t0 = _t.perf_counter()
+    t0 = _cpu_now()
     got = lm._pq_bad_char(long_flag)
-    dt = _t.perf_counter() - t0
+    dt = _cpu_now() - t0
     check("② 兩萬個標籤字接在旗幟後:一串只檢查一次(1 秒內,平方級要一分鐘以上);r5 起不是真旗幟形狀、照擋", got is not None and dt < 1.0, f"{dt:.2f}s")
     d, kg = _mk_spec_gate_repo(mkvault().parent.parent / "qfmr4")
     _qfm_plan(kg, "f", None, decisions="")
@@ -1816,12 +1814,11 @@ def t_qfm_r8_outside_key_rule():
     two = q1 + "# 備註: 下一題\n" + _qfm_q().replace("Q1", "Q2")
     _p, qs, errs = lm.pq_parse(two.split("\n"))
     check("⑦ 清單中間的頂格註解不切斷清單,兩題都讀到", not errs and [q["id"] for q in qs] == ["Q1", "Q2"], (errs, qs))
-    import time as _t
     cost = []
     for n in (20000, 80000):
-        t0 = _t.perf_counter()
+        t0 = _cpu_now()
         lm.pq_parse((q1 + "x:\n  " + "- " * n + "a\n").split("\n"))
-        cost.append(_t.perf_counter() - t0)
+        cost.append(_cpu_now() - t0)
     check("⑧ 連串 `- ` 的單行是線性耗時(資料量四倍,時間不到八倍)", cost[1] < max(cost[0], 0.01) * 8, cost)
     for owner in ("reason:\n", "lands_in:\n  - Systems/x\n", "aliases:\n  - 別名\n", "decisions:\n"):
         for field in ("text: 漏題\n", "class: 需求\n", "stage: 架構\n", "blocking: true\n",

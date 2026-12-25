@@ -1325,7 +1325,8 @@ def t_lens_timeout_keeps_warming_cache():
                  "--json", "--deadline", "0.05"], capture_output=True, text=True, timeout=90)
     took = _t.monotonic() - t0
     check("★逾時★: 期限內回來,而且回的是「還在算」不是失敗",
-          r.returncode == 5 and took < 10, f"rc={r.returncode} 耗時 {took:.1f}s")
+          # wall-ok 逾時 正常3 壞了90:期限沒生效時會等到子程序的 90 秒上限;先回 rc 5 才是主判準
+          r.returncode == 5 and took < 30, f"rc={r.returncode} 耗時 {took:.1f}s")
     check("逾時: 輸出講明還在暖快取", '"still_warming": true' in r.stdout, r.stdout[:200])
     # ★「有人在算」的證據是鎖,不是行程還在★:鎖檔裡記的是**搶到鎖的那支**的行程編號
     # (也就是剛剛回 rc5 就結束的那支),不是背景在算的那支——拿它去問「還活著嗎」

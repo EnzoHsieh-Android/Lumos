@@ -291,6 +291,21 @@ def run_inproc(*args, vault=None, cwd=None, expect_rc=None):
     return r
 
 
+def _cpu_now():
+    """到目前為止用掉的 CPU 秒數:這個程序,加上它已經收掉的子程序(含子程序自己收掉的孫程序)。
+    ★判「程式算得快不快」一律用這個,不用牆鐘★:機器忙的時候牆鐘會把排隊等 CPU 的時間也算進去,程式沒變慢也會紅
+    (t_wall_clock_guard 會擋新寫的牆鐘門檻)。還在跑、沒收掉的子程序不算;要量它就先等它結束。
+    只量自己這個程序裡的一小段計算、又不想混進剛好在這時收掉的子程序,可以直接用 time.process_time()。
+    沒有 resource 模組的平台(Windows)退回只算自己的 CPU 時間。"""
+    try:
+        import resource as _rs
+    except ImportError:
+        import time as _tm
+        return _tm.process_time()
+    a, b = _rs.getrusage(_rs.RUSAGE_SELF), _rs.getrusage(_rs.RUSAGE_CHILDREN)
+    return a.ru_utime + a.ru_stime + b.ru_utime + b.ru_stime
+
+
 def check(name, cond, detail=""):
     global PASS, FAIL
     if cond:

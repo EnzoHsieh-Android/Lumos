@@ -1340,6 +1340,7 @@ def t_nodehome_side_deadline_reread():
     reread-check 把截止時間傳進去,git 慢時不會把頂端整份圖譜讀完才發現逾時。"""
     print("t_nodehome_side_deadline_reread")
     import contextlib, io, time as _t
+    from unittest import mock as _mock
     m = _load_lumos_inproc()
     root, base = _rr_repo()
     for i in range(15):
@@ -1355,7 +1356,7 @@ def t_nodehome_side_deadline_reread():
     check("②截止時間已過 → None", m._nodehome_side(root, tip, _NA_VAULT, deadline=_t.monotonic() - 1) is None, "")
     g = m.cmd_note_audit_reread_check.__globals__
     real = g["_nodehome_reader"]
-    reads = []
+    reads, clock = [], [1000.0]
 
     def slow_reader(r, where):
         inner = real(r, where)
@@ -1363,22 +1364,20 @@ def t_nodehome_side_deadline_reread():
         def rd(p):
             if "/Systems/" in p:
                 reads.append(p)
-                _t.sleep(0.2)
+                clock[0] += 0.2        # 假時鐘:讀一篇就當作過了 0.2 秒,跟機器快慢無關
             return inner(p)
         return rd
     saved = {k: g[k] for k in ("_nodehome_reader", "_NOTE_REREAD_BUDGET_SEC")}
     so = io.StringIO()
     try:
         g.update({"_nodehome_reader": slow_reader, "_NOTE_REREAD_BUDGET_SEC": 0.5})
-        t0 = _t.monotonic()
-        with contextlib.redirect_stdout(so), contextlib.redirect_stderr(io.StringIO()):
+        with _mock.patch.object(_t, "monotonic", lambda: clock[0]), contextlib.redirect_stdout(so), contextlib.redirect_stderr(io.StringIO()):
             rc = m.cmd_note_audit_reread_check(repo=str(root), diff_range=f"{base}..{tip}")
-        spent = _t.monotonic() - t0
     finally:
         g.update(saved)
     check("③每篇讀 0.2 秒、上限 0.5 秒:印逾時、回 0,讀到上限就停(沒把 18 篇讀完)",
-          rc == 0 and "逾時" in so.getvalue() and len(reads) < 10 and spent < 3.0,
-          f"rc={rc} 讀了 {len(reads)} 篇、花 {spent:.1f} 秒\n{so.getvalue()}")
+          rc == 0 and "逾時" in so.getvalue() and len(reads) == 3,
+          f"rc={rc} 讀了 {len(reads)} 篇\n{so.getvalue()}")
 
 
 def t_note_audit_reread_non_utf8_path_logs():

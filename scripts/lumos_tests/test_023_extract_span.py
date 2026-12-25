@@ -1674,14 +1674,13 @@ diff --git a/docs/lumos-toolchain-knowledge/Systems/pay.md b/docs/lumos-toolchai
     # 一併連 _delguard_confidence 計時,合計仍要 <1s——單看 vault_scan 會漏掉 git grep 那段成本)
     # [code-loop r1 K]git grep 也改對**真 repo** 的 staged index 跑:原本打在 3 檔玩具 repo 上,
     # 量級與現場差幾個數量級,等於沒量到 confidence 這段成本
-    import time as _t
     toks = [f"zzNoSuchTok{i}" for i in range(40)]
     real_root = str(Path(GRAPHCTL).parent.parent)
     real_gr = str(Path(GRAPHCTL).parent.parent / "docs" / "lumos-toolchain-knowledge")
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     mod._delguard_confidence(toks, real_root, "docs/lumos-toolchain-knowledge")
     mod._delguard_vault_scan(toks, {}, real_gr)
-    check("delguard benchmark(confidence+vault 掃)<1s", _t.monotonic() - t0 < 1.0, f"{_t.monotonic()-t0:.2f}s")
+    check("delguard benchmark(confidence+vault 掃)<1s", _cpu_now() - t0 < 1.0, f"{_cpu_now()-t0:.2f}s")
 
     # [終審 fix I1]subprocess timeout 契約:_delguard_confidence 傳極小 timeout 應拋例外(fail-open 前提)
     ok = False

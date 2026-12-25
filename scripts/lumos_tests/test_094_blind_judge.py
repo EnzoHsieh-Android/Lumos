@@ -1130,18 +1130,18 @@ def t_lint_new_budget_flag():
             import io as _io
             with _cl.redirect_stdout(_io.StringIO()), _cl.redirect_stderr(_io.StringIO()):
                 t_call = _t.monotonic()
-                m.cmd_lint_new(diff_range="main..HEAD", repo=str(root), budget="7")
+                m.cmd_lint_new(diff_range="main..HEAD", repo=str(root), budget="700")
                 d_left = seen.get("left")
-                m.cmd_lint_new(worktree=True, since=str(since), repo=str(root), budget="4")
+                m.cmd_lint_new(worktree=True, since=str(since), repo=str(root), budget="400")
                 w_left = seen.get("left")
                 m.cmd_lint_new(diff_range="main..HEAD", repo=str(root))
                 n_left = seen.get("left")
         finally:
             m._lint_new_verdict = old
-        check("S13 --diff 模式 --budget 覆寫 budget_sec", d_left is not None and 5 < d_left <= 7, str(d_left))
-        check("S13 --worktree 模式 --budget 覆寫 budget_sec", w_left is not None and 2 < w_left <= 4, str(w_left))
-        check("S13 不給 --budget 照設定檔(預設 300)", n_left is not None and 290 < n_left <= 300, str(n_left))
-        check("S13 預算從指令一開始起算(不是從判定函式開始)", d_left is not None and d_left <= 7 - 0 and t_call > 0, str(d_left))
+        check("S13 --diff 模式 --budget 覆寫 budget_sec", d_left is not None and 600 < d_left <= 700, str(d_left))
+        check("S13 --worktree 模式 --budget 覆寫 budget_sec", w_left is not None and 300 < w_left <= 400, str(w_left))
+        check("S13 不給 --budget 照設定檔(預設 300)", n_left is not None and 200 < n_left <= 300, str(n_left))
+        check("S13 預算從指令一開始起算(不是從判定函式開始)", d_left is not None and d_left <= 700 and t_call > 0, str(d_left))
         # --diff 模式保底照舊 30 秒:預算 5 秒時那條命令沒跑到
         git("checkout", "-q", "-b", "feat")
         git("add", "-A")
@@ -1609,6 +1609,7 @@ def t_stop_lint_hook_timeout():
         leftovers += [h.get("tool"), h.get("lint")]
         check("★前置★ S7①假 lint-new 開了工具", bool(h), "")
         check("S7①lint-new 與工具群組都被收掉", h and not alive(h["tool"]) and not alive(h["lint"]), str(h))
+        # wall-ok 逾時 正常5 壞了60:沒收掉的話要等工具睡完 60 秒
         check("S7①不擋、在 30 秒上限內", _slh_block(r) is None and took < 30, f"{took:.1f}s {r.stdout[-200:]}")
         check("S7①登記檔刪掉", not list((home / ".cache" / "lumos" / "stop-turn").glob("*.pgids")), "")
         # ② lint-new 收到 SIGTERM 自己結束(故意把工具留著)→ 鉤子不再送別的:工具還活著

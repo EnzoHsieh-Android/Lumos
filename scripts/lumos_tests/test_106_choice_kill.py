@@ -187,6 +187,7 @@ def t_choice_kill_merge_signal_race():
             secs = _ckm_time.time() - t0
             rows = _ck_log(log)
             # 當場收掉時假 Gradle 常常連 start 都來不及寫;判準是這次呼叫沒等那 60 秒、合併那次沒有跑完(沒有 end)
+            # wall-ok 逾時 正常3 壞了60:登記後不再看旗標會等合併程序掛滿 60 秒的逾時下限
             check(f"r1 正確性 #2 {label}:訊號在看旗標之後、登記之前 → 登記後當場收掉(不等 60 秒、沒有 end)", secs < 30
                   and [one, state, "end"] not in rows, f"{secs:.1f}s {rows}\n{err[-300:]}")
     finally:
@@ -766,9 +767,9 @@ def t_choice_kill_merge_events_order():
     check("S2 解析:行首有空白的不算事件行", got == {"failed": [], "hung": [], "passed": [], "started": False}, str(got))
     got = m._choice_merge_events(ev((c, "STARTED")) + "\n...[truncated 100 bytes]...\n" + ev((b, "FAILED")), names)
     check("S2 解析:有截斷標記 → 開始了沒看到結束的不進掛住層", got["hung"] == [] and got["failed"] == [b], str(got))
-    t0 = _ckm_time.monotonic()
+    t0 = _cpu_now()
     got = m._choice_merge_events("a > " * 60000 + "x\n" + "b > " * 60000 + "FAILED", names)
-    check("S2 解析:含六萬個 ` > ` 的長行一秒內解完(不回溯)", _ckm_time.monotonic() - t0 < 1.0 and got["failed"] == [], f"{_ckm_time.monotonic() - t0:.2f}s {got}")
+    check("S2 解析:含六萬個 ` > ` 的長行一秒內解完(不回溯)", (took := _cpu_now() - t0) < 1.0 and got["failed"] == [], f"{took:.2f}s {got}")
     got = m._choice_merge_events(ev((a, "STARTED"), (a, "SKIPPED")), names)
     check("S2 解析:STARTED 接 SKIPPED → 通過層、不是掛住層", got["passed"] == [a] and got["hung"] == [], str(got))
     got = m._choice_merge_events("x.VmTest > " + b + " FAILED\r", names)

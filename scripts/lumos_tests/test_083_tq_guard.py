@@ -196,7 +196,6 @@ def t_tq_config_sdk_not_skip():
     (範圍可能算出來是空的、一個版本都不排)。判法兩步:先找 @Config( 再往後找整字 minSdk/maxSdk 接等號,單行很長也是線性時間。
     預期值照計劃〈預期值表〉S6 各列;守的錯:sdk 被當跳過(實驗 T14/T26 誤報)、minSdk/maxSdk 漏報、巢狀括號後的 minSdk 漏報、
     minSdkCheck 這種名字誤報、一條貪婪正則在 32000 個 @Config( 的長行上平方時間。"""
-    import time
     T = _TQG_T
     plain = "    @Test\n    fun a() {\n        assertEquals(1, f())\n    }\n"
     root, base, commit = _tqg_repo({T: _tqg_kt(plain)})
@@ -210,18 +209,18 @@ def t_tq_config_sdk_not_skip():
         check(f"S6 新增 {line.strip()} → {'要列' if want else '不列'}", got is want, _tqg_rules(root, base, h))
     long_line = "    " + "@Config(" * 32000
     h = commit({T: _tqg_kt(long_line + "\n" + plain)})
-    t0 = time.monotonic()
+    t0 = _cpu_now()
     rules = _tqg_rules(root, base, h)
-    dt = time.monotonic() - t0
+    dt = _cpu_now() - t0
     check("S6 32000 個 @Config( 接成的一行 1 秒內判完", dt < 1.0, f"{dt:.2f}s")
     check("S6 32000 個 @Config( 沒有 minSdk/maxSdk → 不列", ("tq/skip-added", T) not in rules, rules)
     # 上面那行超過 _TG_MAX_LINE_CHARS(2 萬字)會整行抹掉、括號也配不平(整檔判 tq/unparsable),量不到判斷本身;
     # 另造 40 行各 1900 個 `@Config() `(19000 字,在上限內、括號配平,真的逐行比;一條貪婪正則在這裡約 6 秒)
     many = "\n".join("    " + "@Config() " * 1900 for _ in range(40))
     h = commit({T: _tqg_kt(many + "\n" + plain)})
-    t0 = time.monotonic()
+    t0 = _cpu_now()
     rules = _tqg_rules(root, base, h)
-    dt = time.monotonic() - t0
+    dt = _cpu_now() - t0
     check("★前置★ 這支檔判得了(沒有太長的行、括號配平)", not any(r[0] in ("tq/too-large", "tq/unparsable") for r in rules), rules)
     check("S6 40 行各 1900 個 @Config()(每行在 2 萬字上限內、真的逐行比)1 秒內判完", dt < 1.0, f"{dt:.2f}s")
     check("S6 同上不列跳過候選", ("tq/skip-added", T) not in rules, rules)
@@ -1065,12 +1064,11 @@ _TQN_OLD_STATEMENTS = 'def _tg_statements(fn):\n    """一支函式 → 斷言�
 
 
 def _tqn_time(fn, *a):
-    import time
     best = None
     for _ in range(3):
-        t0 = time.perf_counter()
+        t0 = _cpu_now()
         fn(*a)
-        d = time.perf_counter() - t0
+        d = _cpu_now() - t0
         best = d if best is None or d < best else best
     return best
 
@@ -1700,51 +1698,51 @@ def t_tq_guard_cli_contract():
     lines.append("}")
     b6 = commit({T: "\n".join(lines) + "\n", O: None, big: None})
     h6 = commit({T: "\n".join(ln.replace("assertEquals(", "assertEquals(1 + ") if k % 30 == 5 else ln for k, ln in enumerate(lines)) + "\n"})
-    t0 = _time.monotonic()
+    t0 = _cpu_now()
     got = _tqg_cands(root, b6, h6)
-    check("S11 接近 6 萬行、改約兩千處的測試檔 30 秒內", _time.monotonic() - t0 < 30 and len(got) > 1000, (_time.monotonic() - t0, len(got)))
+    check("S11 接近 6 萬行、改約兩千處的測試檔 30 秒內", _cpu_now() - t0 < 30 and len(got) > 1000, (_cpu_now() - t0, len(got)))
     b7 = commit({T: _tqg_kt("    @Test fun a() { assertEquals(1, f()) }\n")})
     h7 = commit({T: _tqg_kt("    @Test fun a() { assertEquals(1, f()) }\n" + "    @A\n    val x = 1\n" * 50000)})
-    t0 = _time.monotonic()
+    t0 = _cpu_now()
     _tqg_cands(root, b7, h7)
-    check("S11 「@A 換行 val x = 1」重複 5 萬次 30 秒內", _time.monotonic() - t0 < 30, _time.monotonic() - t0)
+    check("S11 「@A 換行 val x = 1」重複 5 萬次 30 秒內", _cpu_now() - t0 < 30, _cpu_now() - t0)
     deep = _tqg_kt("    @Test fun a() { assertTrue(" + "f(" * 3000 + "x" + ")" * 3000 + ") }\n")
     b8 = commit({T: deep})
     h8 = commit({T: deep.replace("assertTrue(f(", "assertFalse(f(", 1)})
-    t0 = _time.monotonic()
+    t0 = _cpu_now()
     _tqg_cands(root, b8, h8)
-    check("S11 3000 層巢狀的斷言 30 秒內", _time.monotonic() - t0 < 30, _time.monotonic() - t0)
+    check("S11 3000 層巢狀的斷言 30 秒內", _cpu_now() - t0 < 30, _cpu_now() - t0)
     files = {f"app/src/test/java/x/F{i}Test.kt": "package x\nclass F%dTest {\n    @Test fun a() { assertEquals(%d, f()) }\n}\n" % (i, i) for i in range(300)}
     b9 = commit(files)
     h9 = commit({k: v.replace("assertEquals(", "assertEquals(1 + ") for k, v in files.items()})
-    t0 = _time.monotonic()
+    t0 = _cpu_now()
     got = _tqg_cands(root, b9, h9)
-    check("S11 一次改 300 支檔 30 秒內", _time.monotonic() - t0 < 30 and len(got) == 300, (_time.monotonic() - t0, len(got)))
+    check("S11 一次改 300 支檔 30 秒內", _cpu_now() - t0 < 30 and len(got) == 300, (_cpu_now() - t0, len(got)))
 
     # 代碼審 r1:大量跳過標記、單行大量中綴斷言、重複斷言交錯改、大量 CI 放寬鍵都要在時限內;截止時間在規則階段也生效
     ign = "".join(f"    @Ignore(\"r{i}\")\n    @Test fun t{i}() {{ assertEquals({i}, f()) }}\n" if i % 2 else f"    @Test fun t{i}() {{ assertEquals({i}, f()) }}\n"
                   for i in range(3000))
     b10 = commit({T: _tqg_kt("".join(f"    @Test fun t{i}() {{ assertEquals({i}, f()) }}\n" for i in range(3000)))})
     h10 = commit({T: _tqg_kt(ign)})
-    t0 = _time.monotonic()
+    t0 = _cpu_now()
     got = _tqg_cands(root, b10, h10)
-    check("S11 r1 一支檔新增 1500 個跳過標記 30 秒內", _time.monotonic() - t0 < 30 and len(got) == 1500, (_time.monotonic() - t0, len(got)))
+    check("S11 r1 一支檔新增 1500 個跳過標記 30 秒內", _cpu_now() - t0 < 30 and len(got) == 1500, (_cpu_now() - t0, len(got)))
     # 每行約 1.9 萬字(在單行上限之內)、五行共 4500 個中綴斷言:真的走到斷言切分,不被單行上限擋在外面
     line = "\n".join("; ".join(f"a{k}_{i} shouldBe {i}" for i in range(900)) for k in range(5))
     b11 = commit({T: _tqg_kt("    @Test fun a() {\n" + line + "\n    }\n")})
     h11 = commit({T: _tqg_kt("    @Test fun a() {\n" + line + "; z shouldBe 1\n    }\n")})
-    t0 = _time.monotonic()
+    t0 = _cpu_now()
     got11 = _tqg_cands(root, b11, h11)
     check("★前置★ 中綴樣本每行都在單行上限內、沒被列成太大", max(len(x) for x in line.split("\n")) < m._TG_MAX_LINE_CHARS
           and not any(c["rule"] == "tq/too-large" for c in got11), [c["rule"] for c in got11])
-    check("S11 r1 五行共 4500 個中綴斷言 30 秒內", _time.monotonic() - t0 < 30, _time.monotonic() - t0)
+    check("S11 r1 五行共 4500 個中綴斷言 30 秒內", _cpu_now() - t0 < 30, _cpu_now() - t0)
     many = lambda vals: _tqg_kt("    @Test fun a() {\n" + "".join(f"        assertEquals({v}, f())\n" for v in vals) + "    }\n")  # noqa: E731
     b12 = commit({T: many([1] * 1999)})
     h12 = commit({T: many([2 if i % 2 else 1 for i in range(1999)])})
-    t0 = _time.monotonic()
+    t0 = _cpu_now()
     got = _tqg_cands(root, b12, h12)
-    check("S11 r1 1999 條相同斷言隔一條改一條 30 秒內、每條都列", _time.monotonic() - t0 < 30 and
-          sum(1 for c in got if c["rule"] == "tq/expected-changed") == 999, (_time.monotonic() - t0, len(got)))
+    check("S11 r1 1999 條相同斷言隔一條改一條 30 秒內、每條都列", _cpu_now() - t0 < 30 and
+          sum(1 for c in got if c["rule"] == "tq/expected-changed") == 999, (_cpu_now() - t0, len(got)))
     real_fn = m._tg_fn_cands
     m._tg_fn_cands = lambda *a, **k: (_time.sleep(0.3), real_fn(*a, **k))[1]
     try:
@@ -1764,15 +1762,15 @@ def t_tq_guard_cli_contract():
     huge = _tqg_kt("    @Test fun a() { " + "; ".join(f"x{i % 7} shouldBe {i}" for i in range(100000)) + " }\n")
     b20 = commit({T: _tqg_kt("    @Test fun a() { x shouldBe 1 }\n")})
     h20 = commit({T: huge})
-    t0 = _time.monotonic()
+    t0 = _cpu_now()
     got = _tqg_rules(root, b20, h20)
-    check("S11 r2 單行超長(10 萬個中綴)列成 tq/too-large、5 秒內", ("tq/too-large", T) in got and _time.monotonic() - t0 < 5, (got, _time.monotonic() - t0))
+    check("S11 r2 單行超長(10 萬個中綴)列成 tq/too-large、5 秒內", ("tq/too-large", T) in got and _cpu_now() - t0 < 5, (got, _cpu_now() - t0))
     b21 = commit({T: _tqg_kt("    @Test fun a() { assertEquals(1, f()) }\n")})
     h21 = commit({T: _tqg_kt("    @Test fun a() {\n" + "        assumeTrue(ok)\n" * 80000 + "        assertEquals(1, f())\n    }\n")})
-    t0 = _time.monotonic()
+    t0 = _cpu_now()
     got = _tqg_cands(root, b21, h21)
-    check("S11 r2 同一支函式 8 萬個 assume 30 秒內", _time.monotonic() - t0 < 30 and sum(1 for c in got if c["rule"] == "tq/skip-added") == 80000,
-          (_time.monotonic() - t0, len(got)))
+    check("S11 r2 同一支函式 8 萬個 assume 30 秒內", _cpu_now() - t0 < 30 and sum(1 for c in got if c["rule"] == "tq/skip-added") == 80000,
+          (_cpu_now() - t0, len(got)))
     Kf = "app/build.gradle.kts"
     # 代碼審 r4 縮範圍:建置檔與 CI 這一批不比(移到計劃〈第二批〉),改它們不出候選、也不跑那兩類的判讀
     Wf = ".github/workflows/ci.yml"
@@ -1787,11 +1785,11 @@ def t_tq_guard_cli_contract():
     nest = _tqg_kt("    @Test fun a() {\n" + "try {\n" * 5000 + "x()\n" + "} catch (e: Exception) { log() }\n" * 5000 + "    }\n")
     b25 = commit({Kf: None, Wf: None, T: _tqg_kt("    @Test fun a() { x() }\n")})
     h25 = commit({T: nest})
-    t0 = _time.monotonic()
+    t0 = _cpu_now()
     got25 = _tqg_cands(root, b25, h25)
     check("★前置★ 巢狀 try 樣本沒被列成太大、函式有被解析(沒斷言那條列得出來,同一支函式也跑過 catch 判讀)",
           not any(c["rule"] == "tq/too-large" for c in got25) and any(c["rule"] == "tq/no-assertion" for c in got25), [c["rule"] for c in got25])
-    check("S11 r2 5000 層巢狀 try 30 秒內", _time.monotonic() - t0 < 30, _time.monotonic() - t0)
+    check("S11 r2 5000 層巢狀 try 30 秒內", _cpu_now() - t0 < 30, _cpu_now() - t0)
     # 本機 main 比遠端主線多出、還沒推的提交不算已在主線
     r9, b9, c9 = _tqg_repo({T: _tqg_kt("    @Test fun a() { assertEquals(1, f()) }\n")})
     g9 = lambda *a: _sp9.run(["git", "-C", str(r9), "-c", "user.email=t@t", "-c", "user.name=t", *a], capture_output=True, text=True)  # noqa: E731
@@ -1821,19 +1819,19 @@ def t_tq_guard_cli_contract():
     small = _tqg_kt("    @Test fun a() { assertEquals(1, f()) }\n")
     b40 = commit({T: small})
     h40 = commit({T: small + ("class A<" * 2487 + "\n") * 30})
-    t0 = _time.monotonic()
+    t0 = _cpu_now()
     got40 = _tqg_cands(root, b40, h40)
-    check("S11 r3 30 行沒收尾的泛型 10 秒內、沒被列成太大", _time.monotonic() - t0 < 10 and not any(c["rule"] == "tq/too-large" for c in got40),
-          (_time.monotonic() - t0, [c["rule"] for c in got40]))
+    check("S11 r3 30 行沒收尾的泛型 10 秒內、沒被列成太大", _cpu_now() - t0 < 10 and not any(c["rule"] == "tq/too-large" for c in got40),
+          (_cpu_now() - t0, [c["rule"] for c in got40]))
     big_gen = m._strip_c_comments(small + ("class A<" * 2487 + "\n") * 250, blank_strings=True, keep_newlines=True)   # 約 5 MB,單檔上限內
-    t0 = _time.monotonic()
+    t0 = _cpu_now()
     m._tg_class_at(big_gen)
-    check("S11 r3 250 行沒收尾的泛型(約 5 MB)算類別路徑 5 秒內", _time.monotonic() - t0 < 5, _time.monotonic() - t0)
+    check("S11 r3 250 行沒收尾的泛型(約 5 MB)算類別路徑 5 秒內", _cpu_now() - t0 < 5, _cpu_now() - t0)
     deep = "package x\n" + "".join(f"class C{i} {{\n" for i in range(20000)) + "    @Test fun t() { assertEquals(1, f()) }\n" + "}\n" * 20000
-    t0 = _time.monotonic()
+    t0 = _cpu_now()
     keys = list(m._tg_functions(deep, False)[0])
-    check("S11 r3 2 萬層巢狀類別 5 秒內、類別路徑照樣算得出", _time.monotonic() - t0 < 5 and keys and keys[0].endswith("C19999.t"),
-          (_time.monotonic() - t0, keys[:1]))
+    check("S11 r3 2 萬層巢狀類別 5 秒內、類別路徑照樣算得出", _cpu_now() - t0 < 5 and keys and keys[0].endswith("C19999.t"),
+          (_cpu_now() - t0, keys[:1]))
     import tracemalloc as _tm
     _tm.start()
     m._tg_functions(deep, False)
@@ -1856,15 +1854,15 @@ def t_tq_guard_cli_contract():
     # 代碼審 r4:每層都有一支測試的深巢狀類別,函式鍵總長不跟深度平方成長
     each = "package x\n" + "".join(f"class C{i} {{\n    @Test fun t{i}() {{ assertEquals(1, f()) }}\n" for i in range(20000)) + "}\n" * 20000
     import tracemalloc as _tm2
-    t0 = _time.monotonic()
+    t0 = _cpu_now()
     _tm2.start()
     fns_each = m._tg_functions(each, False)[0]
     _peak2 = _tm2.get_traced_memory()[1]
     _tm2.stop()
     check("★前置★ 每層的測試都切得出來", len(fns_each) == 20000, len(fns_each))
     check("S11 r4 2 萬層每層一支測試:10 秒內、記憶體峰值 300 MB 內、每把函式鍵都不超過 400 字",
-          _time.monotonic() - t0 < 10 and _peak2 < 300 * 2**20 and max(len(k) for k in fns_each) <= 400,
-          (_time.monotonic() - t0, _peak2 // 2**20, max(len(k) for k in fns_each)))
+          _cpu_now() - t0 < 10 and _peak2 < 300 * 2**20 and max(len(k) for k in fns_each) <= 400,
+          (_cpu_now() - t0, _peak2 // 2**20, max(len(k) for k in fns_each)))
     import re as _re4
     _bad_tail = [k for k in fns_each if not _re4.search(r"(?:^|[.…])C(\d+)\.t\1$", k)]
     check("S11 r4 每一把函式鍵的結尾都是自己那一層的類別名(換成摘要的那幾層也一樣)", not _bad_tail, _bad_tail[:2])
@@ -1872,20 +1870,20 @@ def t_tq_guard_cli_contract():
     # 代碼審 r5:catch 的括號一直沒收尾、類別名後面接大段空白、fun 後面的角括號沒收尾——三種形狀都要跟長度成正比
     many = "{\n" + "try{}catch(a\n" * 16000 + ")\n" * 16000 + "}\n"
     check("★前置★ 病態 catch 真的有 try 給它看", many.count("try{}") == 16000, many.count("try{}"))
-    t0 = _time.monotonic()
+    t0 = _cpu_now()
     m._tg_catch_no_fail({"mbody": many})
-    check("S11 r5 1 萬 6 千個 catch( 括號擠在最後:3 秒內", _time.monotonic() - t0 < 3, _time.monotonic() - t0)
+    check("S11 r5 1 萬 6 千個 catch( 括號擠在最後:3 秒內", _cpu_now() - t0 < 3, _cpu_now() - t0)
     ws = "package x\n" + " ".join(f"class A{i}" for i in range(1800)) + "\n" + (" " * 19999 + "\n") * 120 + "{\n    @Test fun t() { assertEquals(1, f()) }\n}\n"
-    t0 = _time.monotonic()
+    t0 = _cpu_now()
     keys_ws = list(m._tg_functions(ws, False)[0])
     check("★前置★ 大段空白之後的類別本體與測試都切得出來", keys_ws == ["A1799.t"], keys_ws)
-    check("S11 r5 1800 個類別宣告後接 240 萬字空白:3 秒內", _time.monotonic() - t0 < 3, _time.monotonic() - t0)
+    check("S11 r5 1800 個類別宣告後接 240 萬字空白:3 秒內", _cpu_now() - t0 < 3, _cpu_now() - t0)
     # 宣告找不到名字(`fun <T>()`)時每一行都會再找一次名字;每行都在單行上限內,不會被抹行擋在外面
     gen = "package x\nclass A {\n    @Test fun <T>() {\n" + ("        " + "fun <" * 3990 + "\n") * 40 + "        assertEquals(1, f())\n    }\n}\n"
     check("★前置★ 每行都在單行上限內", max(map(len, gen.split("\n"))) <= m._TG_MAX_LINE_CHARS, max(map(len, gen.split("\n"))))
-    t0 = _time.monotonic()
+    t0 = _cpu_now()
     m._tg_functions(gen, False)
-    check("S11 r5 40 行各 3990 個沒收尾的 fun <:3 秒內", _time.monotonic() - t0 < 3, _time.monotonic() - t0)
+    check("S11 r5 40 行各 3990 個沒收尾的 fun <:3 秒內", _cpu_now() - t0 < 3, _cpu_now() - t0)
     # 代碼審 r5:路徑摘要裡的雜湊真的在分辨——兩個頂層類別底下各有一條最內層 100 字相同的深鏈,函式鍵不同、也不靠 #2 排序
     chain = "".join(f"class Inner{i}x{'y' * 20} {{\n" for i in range(12))
     two = "package x\nclass P {\n" + chain + "    @Test fun t() { assertEquals(1, f()) }\n" + "}\n" * 12 + "}\nclass Q {\n" + chain + \
@@ -1904,9 +1902,9 @@ def t_tq_guard_cli_contract():
     # 代碼審 r6:catch 型別括號裡一層層再包 try/catch,判型別時只查自己那一段的位置表,不重掃內層
     nest = "{\n" + "try{}catch(\n" * 12000 + "x\n" + "){p()}\n" * 12000 + " assertEquals(1,2)}\n"
     check("★前置★ 巢狀 catch 括號配得起來", nest.count("(") == nest.count(")") == 2 * 12000 + 1, (nest.count("("), nest.count(")")))
-    t0 = _time.monotonic()
+    t0 = _cpu_now()
     m._tg_catch_no_fail({"mbody": nest})
-    check("S11 r6 1 萬 2 千層巢狀 catch 型別括號:3 秒內", _time.monotonic() - t0 < 3, _time.monotonic() - t0)
+    check("S11 r6 1 萬 2 千層巢狀 catch 型別括號:3 秒內", _cpu_now() - t0 < 3, _cpu_now() - t0)
     # 代碼審 r6:skill 參考頁的子命令全覽不再說會比對建置檔或 CI
     import pathlib as _pl
     ref = (_pl.Path(GRAPHCTL).parent.parent / "skills/lumos-project-notes/reference.md").read_text(encoding="utf-8")

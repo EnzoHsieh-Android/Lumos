@@ -593,7 +593,6 @@ def t_kill_gradle_tests_hint():
     import os
     import shutil
     import subprocess as sp
-    import time
     import types
     m = _load_lumos_inproc()
     h = m._kill_gradle_tests_hint
@@ -645,9 +644,9 @@ def t_kill_gradle_tests_hint():
     size = 256 * 1024
     for label, out in (("每一行都是前一行的開頭、沒有結尾", ("Problem configuring task " * 8 + "\n") * (size // 201)),
                        ("只有一行", "Problem configuring task " * (size // 25))):
-        t0 = time.monotonic()
+        t0 = _cpu_now()
         got = h(out)
-        el = time.monotonic() - t0
+        el = _cpu_now() - t0
         check(f"S4 256KB 病態輸入({label})→ 空字串、2 秒內", got == "" and el < 2.0, f"{got[:80]!r} {el:.2f}s")
     # ── S5:兩欄怎麼接(兩處共用的那一支)──
     hint = as_test(t1)

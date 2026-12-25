@@ -1289,14 +1289,13 @@ def t_revisit_misplaced_linear():
     """句中判定整行只掃一遍引號(代碼審前效能檢查:原本每一處都從行首重數,一行四萬處要 40 秒):十倍長的行耗時不到 30 倍,
     取三次最快的壓掉機器抖動;前提:每一處都真的被判成句中。"""
     print("t_revisit_misplaced_linear")
-    import time
     m = _load_lumos_inproc()
 
     def timed(n):
         line = "文字「x」 REVISIT:2026-10-05 a " * n
-        t0 = time.perf_counter()
+        t0 = _cpu_now()
         r = m._revisit_misplaced(line)
-        return time.perf_counter() - t0, len(r)
+        return _cpu_now() - t0, len(r)
     small, n1 = min(timed(2000) for _ in range(3))
     big, n2 = min(timed(20000) for _ in range(3))
     check("①前提:每一處都判成句中", n1 == 2000 and n2 == 20000, (n1, n2))

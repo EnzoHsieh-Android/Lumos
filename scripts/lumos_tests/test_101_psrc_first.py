@@ -1308,14 +1308,13 @@ def t_psrc_inline_linear_time():
     2 萬個那條修前也在 1 秒內,單行的平方退化靠 8 萬個那條抓)。
     翻紅釘:沒閉合後同一行還繼續找 `-->` 或往後面幾行找 → 平方時間 → 紅。"""
     print("t_psrc_inline_linear_time")
-    import time
     m = _load_lumos_inproc()
     for label, text in (("8000 行每行一個沒閉合的 <!--", "\n".join(f"- item {i} <!-- note" for i in range(8000))),
                         ("單行 2 萬個 <!--", "x " + "<!--" * 20000),
                         ("單行 8 萬個 <!--(2 萬個在平方時間下也只要 0.6 秒,抓不到退化)", "x " + "<!--" * 80000)):
-        t0 = time.perf_counter()
+        t0 = _cpu_now()
         got = m._plan_sources_uncomment(text)
-        dt = time.perf_counter() - t0
+        dt = _cpu_now() - t0
         print(f"    {label}: {dt:.3f} 秒")
         check(f"{label} → 1 秒內", dt < 1.0, f"{dt:.2f}s")
         check(f"{label} → 沒閉合照原樣留著", got == text, repr(got[:80]))

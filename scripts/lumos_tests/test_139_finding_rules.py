@@ -1241,7 +1241,6 @@ def t_finding_rules_large_and_bad_input():
     """[S12] 大卷證 30 秒內跑完;超過 2MB 只讀前 2MB;非 UTF-8 照讀;極長運算式與深巢狀不丟例外。
     判準:計劃預期值表 S12。翻紅釘:整份讀進來 → 截掉那條被收;不接 SyntaxError → 深巢狀那條紅(3.14 的剖析器對 400 層括號丟 SyntaxError)。"""
     import shutil
-    import time
     import json as _j
     m = _fr_mod()
     root = _fr_repo()
@@ -1256,10 +1255,10 @@ def t_finding_rules_large_and_bad_input():
         (root / "governance" / "review-reports" / "code-latin" / "r1-邊界-sonnet.md").parent.mkdir(parents=True, exist_ok=True)
         (root / "governance" / "review-reports" / "code-latin" / "r1-邊界-sonnet.md").write_bytes(
             b"severity: major\n\n## F1 \xff\xfe path startswith \xe9\n\nseverity: major\n")
-        t0 = time.monotonic()
+        t0 = _cpu_now()
         rc1, out1, err1 = _fr_call(m.cmd_finding_rules_stats, repo=str(root), as_json=True)
         rc2, out2, err2 = _fr_call(m.cmd_finding_rules_candidates, repo=str(root), as_json=True)
-        dt = time.monotonic() - t0
+        dt = _cpu_now() - t0
         check("S12 stats 與 candidates 在 30 秒內跑完", rc1 == 0 and rc2 == 0 and dt < 30, f"{rc1} {rc2} {dt:.1f}s {err1[:200]} {err2[:200]}")
         fs = m._fr_findings(root)
         huge = [f["id"] for f in fs if f["loop"] == "code-huge"]

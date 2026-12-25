@@ -272,7 +272,6 @@ def t_secret_scan_group_many_commits():
     """[S124] 同一個指紋出現在很多筆提交時,合併命中的判重是常數時間、輸出照第一次出現的順序:2000 筆時比相等的次數不超過 4000;
     4 萬筆時 2 秒內合完,列出的提交照出現順序、同一筆只列一次。預期值表 S124。
     應抓到的錯:判重用清單逐一比(平方級:4 萬筆 12.9 秒、8 萬筆 51.8 秒,而且在工具跑完之後、不看時間上限;代碼審 r3 r2)。"""
-    import time as _t
     m = _ss_mut_mod()
     k = "secret:" + "a" * 16
     n = 2000
@@ -284,9 +283,9 @@ def t_secret_scan_group_many_commits():
     n = 40000
     shas = [f"{i:040x}" for i in range(n)]
     hits = [{"key": k, "rule": "r", "file": "f", "start": 1, "end": 1, "no_key": None, "commit": c} for c in shas + shas[:5]]
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     g = m._ss_group(hits, {})
-    took = _t.monotonic() - t0
+    took = _cpu_now() - t0
     check("S124 4 萬筆同指紋(其中 5 筆重複出現)→ 2 秒內合完", took < 2.0, f"{took:.2f}s")
     check("S124 列出的提交照第一次出現的順序、同一筆只列一次", len(g) == 1 and g[0]["commits"] == shas, str(len(g[0]["commits"]) if g else None))
 
@@ -353,10 +352,9 @@ def _ss_wrap_rows(log):
 
 def t_secret_scan_multiline_window_real():
     """[S127] 真 gitleaks:一支 3000 行、每行一個既有 api_key 的檔(範圍之前就提交了),範圍內 200 筆提交各把其中一行改成不是秘密的一行 →
-    補掃交給工具的只有每個版本「碰到的位置」前後各 _SS_ML_CTX 行(其餘換成空行),乾淨、離開碼 0、50 秒內跑完;補掃只叫一次、寫 200 份。
+    補掃交給工具的只有每個版本「碰到的位置」前後各 _SS_ML_CTX 行(其餘換成空行),乾淨、離開碼 0、CPU 時間 150 秒內;補掃只叫一次、寫 200 份。
     預期值表 S127。應抓到的錯:補掃把改到的檔整份交給工具,檔裡既有的單行命中乘上版本數,報告寫爆或記憶體超過上限、正常推送被判沒掃
     (代碼審 r4 r1、g2);暫存裡留整份專案檔的明文(代碼審 r4 s1)。"""
-    import time as _t
     if not _ss_real():
         raise _SrcOnly(_SS_NO_REAL)
     k = getattr(_load_lumos_module(), "_SS_ML_CTX", 64)
@@ -371,16 +369,17 @@ def t_secret_scan_multiline_window_real():
     _ss_fast_import(root, text)
     _nh_git(root, "reset", "-q", "--hard", "feat")
     env, log = _ss_real_wrap()
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     rc, out = _ss_run(root, *_ss_push(root), real=True, env=env)
-    wall = _t.monotonic() - t0
+    cpu = _cpu_now() - t0
     got = _ss_wrap_rows(log)
     check("★前置★ S127 範圍是 200 筆提交、每筆都改了 fx.txt、補掃被叫了一次、寫了 200 份", _ss_n(out) == 200 and len(got) == 1 and got[0]["files"] == 200,
           f"{_ss_n(out)} {got} {out[:300]}")
     check("S127 乾淨、離開碼 0(檔裡既有的單行命中不重報、也不把工具撐爆)", rc == 0 and "秘密掃描:乾淨" in out, f"rc={rc} {out[:400]}")
     check(f"S127 交給工具的非空行數不超過 200 ×(2×{k}+1)(只有改動附近;整份是 60 萬行)", bool(got) and got[0]["nonblank"] <= 200 * (2 * k + 1),
           str(got))
-    check("S127 50 秒內跑完", wall < 50, f"{wall:.1f}s")
+    # 真 gitleaks 用好幾顆核心:正常約 26 秒 CPU(牆鐘約 7 秒);上限取約 6 倍,跟原本牆鐘 50 秒的倍數相當。交給工具多少行由上一條直接數
+    check("S127 用掉的 CPU 時間在 150 秒內(工具加上自己;多核心合計)", cpu < 150, f"{cpu:.1f}s")
 
 
 def t_secret_scan_multiline_delete_only_real():
@@ -682,7 +681,8 @@ def t_secret_scan_touched_spawn_and_kill():
     after = signal.SIGTERM in signal.pthread_sigmask(signal.SIG_BLOCK, [])
     check("★前置★ S133 工作樹模式下照常算出碰到的位置", got == {(old, new): [(2, 2)]}, str(got))
     check("S133 登記的那一刻 SIGTERM 是擋住的、之後解除、收尾有取消登記", seen == [("reg", True), ("unreg", None)] and not after, f"{seen} {after}")
-    check("S133 正常結束時不等到截止時間(計時器收掉了;截止時間是 60 秒後)", wall0 < 10, f"{wall0:.1f}s")
+    # wall-ok 逾時 正常1 壞了60:計時器沒收掉會等到 60 秒後的截止時間
+    check("S133 正常結束時不等到截止時間(計時器收掉了;截止時間是 60 秒後)", wall0 < 20, f"{wall0:.1f}s")
     hup = []
     m._LINT_WT_REG = {"procs": {}, "hup_prev": (signal.SIG_DFL,)}      # 形狀照 _lint_wt_begin:一元組(SIG_DFL 本身是 0)
     m._lint_wt_register = lambda p: hup.append(signal.SIGHUP in signal.pthread_sigmask(signal.SIG_BLOCK, []))
@@ -739,7 +739,8 @@ def t_secret_scan_touched_spawn_and_kill():
         _os.environ["PATH"] = saved
     wall2 = _t.monotonic() - t1
     check("S133 git 關掉輸出之後還要一秒才結束(離開碼 0)→ 讀完照等到它結束、不當成失敗或逾時", kind2 is None and wall2 >= 1, f"{kind2} {e2} {wall2:.1f}s")
-    check("S133 逾時 → 沒掃、標逾時、沒有等到孫程序自己結束", kind == "_SsNotScanned" and e.timed_out and wall < 10, f"{kind} {e} {wall:.1f}s")
+    # wall-ok 逾時 正常2 壞了30:孫程序睡 30 秒
+    check("S133 逾時 → 沒掃、標逾時、沒有等到孫程序自己結束", kind == "_SsNotScanned" and e.timed_out and wall < 15, f"{kind} {e} {wall:.1f}s")
     check("S133 逾時之後假 git 與它開出來的孫程序都不在了(收的是整個程序群組)", left == [], str(left))
     import shutil as _sh
     _sh.rmtree(tmp, ignore_errors=True)

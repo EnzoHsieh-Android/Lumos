@@ -383,7 +383,8 @@ def t_choice_scan_mem_cap():
         top, alive = used()
         check("① 會一直長記憶體的那支 → 算不出來、原因講記憶體", sorted(bad) == ["Hog.kt"] and "記憶體" in bad.get("Hog.kt", ""), f"bad={bad}")
         check("① 正常那支照列(整批被收掉後退回逐檔)", len(scan.get("Good.kt", {}).get("choice", [])) == 1, f"{scan}"[:300])
-        check(f"① 時限 20 秒用完前就回來({secs:.1f} 秒 < 12)", secs < 12, f"{secs:.1f}")
+        # wall-ok 逾時 正常3 壞了20:沒看記憶體的話會等到 20 秒的時限
+        check(f"① 時限 20 秒用完前就回來({secs:.1f} 秒 < 13)", secs < 13, f"{secs:.1f}")
         check(f"① 假 ast-grep 佔到 {top}MB 就被收掉(上限 96MB;它自己要到 320MB 才停)、沒有留下活著的程序", 0 < top <= 240 and not alive, f"top={top} alive={alive}")
         for f in logs.glob("hog-*.log"):
             f.unlink()
@@ -413,6 +414,7 @@ def t_choice_scan_mem_cap():
         scan, _v, bad = m._choice_scan(rr, {"Chain.kt": chain, "Good.kt": good}, 120)
         secs = _t.monotonic() - t0
         check(f"③ 真 ast-grep:3000 行長鏈、上限 48MB → 那支算不出來且原因講記憶體、60 秒內({secs:.1f} 秒)",
+              # wall-ok 逾時 正常5 壞了120:沒看記憶體的話會等到 120 秒的時限;講得出記憶體才是主判準
               sorted(bad) == ["Chain.kt"] and "記憶體" in bad.get("Chain.kt", "") and secs < 60, f"bad={bad} {secs:.1f}")
         check("③ 真 ast-grep:同一批的正常檔照列", len(scan.get("Good.kt", {}).get("choice", [])) >= 1, f"{scan.get('Good.kt')}"[:200])
     finally:
@@ -1051,11 +1053,13 @@ def t_choice_kill_merge_interrupt():
     try:
         root, rc, secs, rows, err = go({"__mark__": {"names": one, "state": "1", "sleep": 60}}, _sig.SIGTERM)
         runs = _ck_gov(root, kind="run")
+        # wall-ok 逾時 正常2 壞了60:沒當場收掉會等那支測試睡完 60 秒
         check("S9 合併快篩中送 SIGTERM → 當場收掉(不等 60 秒)、那個壞法無帳", secs < 30 and [one, "1", "end"] not in rows
               and not _ck_gov(root, kind="choice-kill"), f"{secs:.1f}s {rows}\n{err[-300:]}")
         check("S9 快篩那案:run interrupted、rc 2", rc == 2 and len(runs) == 1 and runs[0].get("interrupted") is True, f"rc={rc} {runs}")
         root, rc, secs, rows, err = go({"__mark__": {"names": one, "state": "base", "sleep": 60}}, _sig.SIGHUP)
         runs = _ck_gov(root, kind="run")
+        # wall-ok 逾時 正常2 壞了60:沒當場收掉會等基準睡完 60 秒
         check("S9 合併基準中送 SIGHUP → 當場收掉、不合併(沒有壞法呼叫)、run interrupted、rc 2", secs < 30 and not [x for x in rows if x[1] != "base" and x[2:3] != ["compile"]]   # 合批編譯的編譯紀錄不是壞法呼叫(選擇點存活回指第二段)
               and rc == 2 and len(runs) == 1 and runs[0].get("interrupted") is True, f"{secs:.1f}s rc={rc} {rows} {runs}\n{err[-300:]}")
         check("代碼審 code-選擇點變異加速第二段 r1 c1 合併基準被中斷 → run 的 merge_off {kotlin-junit: 中斷}、不印「這次不合併」",
@@ -1065,6 +1069,7 @@ def t_choice_kill_merge_interrupt():
         check("S9 逐支流程中送 SIGINT → 那一支跑完(有 end)才停、下一支沒跑、run interrupted", ("alphaCase", "1", "end") in calls
               and ("bravoCase", "1", "start") not in calls and rc == 2, f"rc={rc} {calls}\n{err[-300:]}")
         root, rc, secs, rows, err = go({"bravoCase": {"kill": [1]}, "__mfail__": {"1": ["alphaCase", "bravoCase"]}, "__mark__": {"names": "alphaCase", "state": "1", "sleep": 60}}, _sig.SIGINT, twice=True)
+        # wall-ok 逾時 正常2 壞了60:沒強制結束會等那支測試睡完 60 秒
         check("S9 連送兩次 → 強制結束(不等那一支)、rc 2", secs < 30 and rc == 2 and "強制結束" in err, f"{secs:.1f}s rc={rc}\n{err[-300:]}")
     finally:
         _ck_cleanup(*roots)

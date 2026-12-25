@@ -434,7 +434,6 @@ def t_basis_budget_and_cache():
         _rbj_dispatch(ctx, lid, "r1")
         ev, _doc = _rbj_pack(m, ctx, f"governance/review-reports/{lid}/r1-evidence.json")
         calls, late, made, judging = [], [], [], [False]
-        t0 = [_t.monotonic()]
 
         def judge(*a, **k):   # 只數判讀期間的 git:判讀結束後印提示讀證據包開關(_evidence_pack_config)不吃判讀預算
             judging[0] = True
@@ -449,9 +448,9 @@ def t_basis_budget_and_cache():
                 made.append(self)
 
         def slow(*a, **k):
-            if _t.monotonic() - t0[0] > 30:
-                raise RuntimeError("沒有預算:判讀跑超過 30 秒")
-            if judging[0] and made and _t.monotonic() > made[-1].deadline + 1:   # 截止時間過了一秒以上才開始的 git(寬限一秒:算完剩餘時間到真的叫 git 之間被排程搶走的時間)
+            if len(calls) > 600:       # 每次至少 0.1 秒、預算 3 秒,正常最多幾十次
+                raise RuntimeError("沒有預算:判讀叫了超過 600 次 git")
+            if judging[0] and made and _t.monotonic() > made[-1].deadline + 5:   # 截止時間過了五秒以上才開始的 git(寬限五秒:算完剩餘時間到真的叫 git 之間被排程搶走的時間)
                 late.append(a[1:])
             calls.append(a[1:])
             _t.sleep(0.1)
@@ -464,7 +463,6 @@ def t_basis_budget_and_cache():
         n0 = _mr_ledger_n(ctx["root"])
         try:   # 換掉的三樣不論成敗都還原(代碼審 r3 邊界席:原本只在正常路徑還原)
             with _rbj_since(_RBJ_ON):
-                t0[0] = _t.monotonic()
                 rc, _o, err = _rbj_inproc(m, ctx, lid, text, "minor", ev=ev, auditor="慢-sonnet")
         finally:
             m._ReviewBasisCtx, m._REVIEW_BASIS_ITEMS_MAX, m._review_basis_judge = real_ctx, real_max, real_judge
@@ -1495,10 +1493,10 @@ def t_test_tools_project_scan():
         multi = _TIH_CSPROJ_BARE.replace('<PackageReference Include="xunit"', '<!--\n    <PackageReference Include="Testcontainers.MsSql" Version="4.17.0" />\n    -->\n    <PackageReference Include="xunit"')
         _r, off2 = brief({"src/Svc.cs": _TIH_CS_SVC, "tests/T/T.csproj": multi}, ("src/Svc.cs", 5))
         check("S4 專案檔裡跨好幾行的 <!-- --> 包住那個相依 → 不算已經有、照印", db["label"] in off2, off2[:300])
-        t0 = time.monotonic()
+        t0 = _cpu_now()
         cleaned = m._test_tools_build_clean("A.csproj", "<!--" * 64000 + "Testcontainers.MsSql")
         check("S6 專案檔裡一大串沒收尾的 <!-- → 剝註解不會平方級變慢(256 KB 在 5 秒內)、沒收尾的當註解到檔尾",
-              time.monotonic() - t0 < 5 and "testcontainers" not in cleaned, f"{time.monotonic() - t0:.1f}s")
+              _cpu_now() - t0 < 5 and "testcontainers" not in cleaned, f"{_cpu_now() - t0:.1f}s")
         many = {f"a{i:03d}/src/build.gradle.kts": _TIH_GRADLE_BARE for i in range(200)}   # 照字母排在 gradle/ 前面:只照路徑排會把版本目錄檔擠出上限
         many["gradle/libs.versions.toml"] = '[libraries]\nrobolectric = { module = "org.robolectric:robolectric", version = "4.18.1" }\n'
         many["app/Setting.kt"] = _TIH_SCREEN

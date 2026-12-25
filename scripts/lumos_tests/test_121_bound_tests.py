@@ -1302,21 +1302,22 @@ def _bcs_parallel_reap_case():
         cmd = "{python} run.py {method}"
         _bt_parallel_fixture(d, 2, {"default_platform": "good", "platforms": {
             "good": {"profile": "csharp-xunit", "root": ".", "run_cmd": cmd},
-            "bad": {"profile": "csharp-xunit", "root": "no-such-dir", "run_cmd": cmd}}})
+            "bad": {"profile": "csharp-xunit", "root": "no-such-dir", "run_cmd": cmd}}}, slow=60)
         sp = d / "spawned"
         sp.mkdir()
         items = [["A", "good", "t_slow0", "real"], ["A", "bad", "t_g0", "real"], ["A", "good", "t_slow1", "real"]]
         t0 = _t.time()
         r = subprocess.run([sys.executable, "-c", _bt_spawn_probe(), str(Path(GRAPHCTL).resolve()), str(d), _j.dumps(items), str(sp), _j.dumps({"t_g0": [0.3, 0]})],
-                           capture_output=True, text=True, timeout=60)
+                           capture_output=True, text=True, timeout=120)
         took = _t.time() - t0
         check("S6 同時跑(parallel 2)兩條 C# 綁定、其中一支開程序就丟例外 → 例外照樣往外丟", "RAISED" in r.stdout, r.stdout[-300:] + r.stderr[-300:])
         check("S6 同上前置:出錯前確實有慢的那支開出程序", len(list(sp.iterdir())) >= 1, sorted(x.name for x in sp.iterdir()))
         deadline = _t.time() + 2
         while (_bt_alive_pids(d) or _bt_groups_alive(sp)) and _t.time() < deadline:
             _t.sleep(0.1)
-        check(f"S6 同上:另一支的程序群組被收掉、不留孤兒(整個程式 5 秒內結束,實際 {took:.1f} 秒;慢的那支要 12 秒)",
-              took < 5 and not _bt_alive_pids(d) and not _bt_groups_alive(sp), (took, _bt_alive_pids(d), _bt_groups_alive(sp)))
+        check(f"S6 同上:另一支的程序群組被收掉、不留孤兒(整個程式 25 秒內結束,實際 {took:.1f} 秒;慢的那支要 60 秒)",
+              # wall-ok 逾時 正常10 壞了60:沒有編譯快取時光載入主程式就要九秒多(有快取不到 1 秒);慢的那支睡 60 秒
+              took < 25 and not _bt_alive_pids(d) and not _bt_groups_alive(sp), (took, _bt_alive_pids(d), _bt_groups_alive(sp)))
     finally:
         _bt_kill_pids(d)
         if (d / "spawned").is_dir():

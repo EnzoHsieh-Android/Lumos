@@ -1741,15 +1741,14 @@ def t_ns_append_r1_minor_folds():
     """代碼審 r1 原本放行、後來照「有 major 的輪不准放行」折掉的三條:①讀法是線性的(單一改動段十萬行對一萬行不到 30 倍);
     ②讀被刪摘要行改走共用讀法,內容是 -- x 的被刪行照讀、續行照接;③同一次推送(同一個推送編號)重跑照記(r3 改成不去重)。"""
     print("t_ns_append_r1_minor_folds")
-    import time
     m = _load_lumos_inproc()
     n = 100000
     def timed(k):
         r = ("diff --git a/d/n.md b/d/n.md\n--- a/d/n.md\n+++ b/d/n.md\n" + f"@@ -1,{k} +1,{k} @@\n"
              + "".join(f"-舊的一行內容 {i}\n" for i in range(k)) + "".join(f"+新的一行內容 {i}(更正)\n" for i in range(k))).encode()
-        t0 = time.perf_counter()
+        t0 = _cpu_now()
         g = m._notelines_parse_added(r)
-        return time.perf_counter() - t0, g
+        return _cpu_now() - t0, g
     small, _g = min(timed(n // 10) for _ in range(3))
     big, got = min(timed(n) for _ in range(3))
     # 比相對倍數、不比秒數(代碼審 r2 通才席):十倍的輸入線性約十倍,平方會到百倍;取三次最快的壓掉機器抖動

@@ -1944,9 +1944,9 @@ def t_secev_r2_snapshot_symlinks_within_budget():
             super().__init__(args, *a, **k)
     subprocess.Popen = _CountPopen
     try:
-        t0 = _t.monotonic()
+        t0 = _cpu_now()
         snap = mod._secinv_snapshot_tree(r.root, sha, "docs/sg-knowledge", deadline=_t.monotonic() + 60)
-        dt = _t.monotonic() - t0
+        dt = _cpu_now() - t0
     finally:
         subprocess.Popen = real_popen
     n = sum(1 for e in snap["errors"] if e["kind"] == "symlink_rejected")
@@ -2102,7 +2102,8 @@ def t_secev_r2_pty_run_timeout():
     t0 = _t.monotonic()
     rc, _out = _sg_pty_run(["/bin/sleep", "30"], lambda c: c, timeout=2)
     dt = _t.monotonic() - t0
-    check(f"偽終端 child 不結束 → 期限到殺掉、回 124(實際 {dt:.1f} 秒)", rc == 124 and dt < 10, f"{rc} {dt:.1f}")
+    # wall-ok 逾時 正常2 壞了30:child 睡 30 秒
+    check(f"偽終端 child 不結束 → 期限到殺掉、回 124(實際 {dt:.1f} 秒)", rc == 124 and dt < 15, f"{rc} {dt:.1f}")
     rc, _out = _sg_pty_run(["/nonexistent/lumos-no-such-binary"], lambda c: c, timeout=20)
     check("偽終端 execv 失敗 → 127", rc == 127, str(rc))
 

@@ -80,15 +80,14 @@ def t_dispatch_lens_spec_commit_many_misses_fast():
     paths = " ".join(f"`scripts/x{i}.py`" for i in range(1500))
     lands = "".join(f"  - Systems/l{i}\n" for i in range(300))
     full = _lr_commit(wt, {_LR_PLAN: f"---\ntype: project\nstatus: doing\nlands_in:\n{lands}---\n# 甲\n\n{links}\n\n{paths}\n[[Systems/已有節點]]\n"})
-    import time as _time
-    t0 = _time.monotonic()
+    t0 = _cpu_now()
     try:
         r = subprocess.run([sys.executable, GRAPHCTL, "dispatch-lens", "--spec", f"{full}:{_LR_PLAN}", "--repo", str(root), "--json"],
-                           capture_output=True, text=True, cwd=str(root), check=False, timeout=10)
+                           capture_output=True, text=True, cwd=str(root), check=False, timeout=120)
     except subprocess.TimeoutExpired:
-        check("大量找不到的候選:10 秒內跑完", False, "超過 10 秒")
+        check("大量找不到的候選:10 秒內跑完", False, "超過 120 秒(卡住保險)")
         return
-    secs = _time.monotonic() - t0
+    secs = _cpu_now() - t0
     import json as _j
     d = _j.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {}
     t = d.get("text", "")

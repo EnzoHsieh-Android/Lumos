@@ -926,8 +926,8 @@ def t_csharp_rulepack_alert_read_oserror():
     """[S19] 共用自檢 --alert-pack 讀檔失敗不噴 traceback:
     型錄檔或技能文件存在但讀取時丟 PermissionError → 以 1 結束、印一行「<catalog>:」或「<skill>:」開頭含「讀不到」與例外類別名的問題、
     不印 Traceback、不印通過,--json 時 compared 那一格是 false;--catalog 指到資料夾 → 「是資料夾」(不說「不在」);指到不存在的路徑(含壞掉的
-    符號連結)照舊「不在」;指到具名管道 → 5 秒內以 1 結束、「不是一般檔」。規則檔讀取丟 PermissionError 或不是 UTF-8 → 以 1 結束、印一行以
-    「級別目錄/檔名」開頭含「讀不到規則檔」或「規則檔不是 UTF-8」的問題、其他規則照常讀到;規則檔是具名管道或資料夾 → 5 秒內以 1 結束、
+    符號連結)照舊「不在」;指到具名管道 → 15 秒內以 1 結束、「不是一般檔」。規則檔讀取丟 PermissionError 或不是 UTF-8 → 以 1 結束、印一行以
+    「級別目錄/檔名」開頭含「讀不到規則檔」或「規則檔不是 UTF-8」的問題、其他規則照常讀到;規則檔是具名管道或資料夾 → 15 秒內以 1 結束、
     「規則檔不是一般檔」;_load_rule_dirs 沒收到 errors 時例外照舊往上丟(Kotlin 整套那條路不變)。
     預期值:計劃預期值表 S19 的訊息原文。讀不了用替身造(不靠權限),不是 UTF-8、資料夾、具名管道用真的檔造;具名管道的案例自己設逾時。
     翻紅釘:_alert_read 不接 OSError → 前四條紅;不先看是不是一般檔 → 具名管道那幾條卡到逾時;_load_rule_dirs 一律吞例外 → 「照舊往上丟」那三條紅。"""
@@ -971,8 +971,9 @@ def t_csharp_rulepack_alert_read_oserror():
             (root / rel).unlink()
             _os.mkfifo(root / rel)
             code, out, sec = _cspack_cli_timed(root, sg)
-            check(f"S19 {what}是具名管道 → 5 秒內 rc1、「{tag}: {what}不是一般檔(具名管道、裝置這類不讀):<路徑>」",
-                  code == 1 and sec < 5 and f"{tag}: {what}不是一般檔(具名管道、裝置這類不讀):{root / rel}" in out.splitlines(), f"rc={code} {sec:.1f}s {out[-300:]}")
+            check(f"S19 {what}是具名管道 → 15 秒內 rc1、「{tag}: {what}不是一般檔(具名管道、裝置這類不讀):<路徑>」",
+                  # wall-ok 逾時 正常2 壞了30:讀具名管道會一直卡到 30 秒的上限
+                  code == 1 and sec < 15 and f"{tag}: {what}不是一般檔(具名管道、裝置這類不讀):{root / rel}" in out.splitlines(), f"rc={code} {sec:.1f}s {out[-300:]}")
         code, out = _cspack_inproc(m, rf, sg, deny=rf / _CSPACK_REL / flag_rel)
         check("S19 規則檔讀取丟 PermissionError → rc1、一行「rules-unwired/cs-auth-config-flag-false.yml: 讀不到規則檔(PermissionError:Permission denied)」",
               code == 1 and f"{flag_rel}: 讀不到規則檔(PermissionError:Permission denied)" in out.splitlines(), f"rc={code} {out[-400:]}")
@@ -1018,8 +1019,9 @@ def t_csharp_rulepack_alert_read_oserror():
         for root, lvl in ((rh, "rules-unwired"), (ri, "rules")):
             _os.mkfifo(root / _CSPACK_REL / lvl / "cs-zz-fifo.yml")
             code, out, sec = _cspack_cli_timed(root, sg)
-            check(f"S19 {lvl}/ 裡有一支具名管道 → 5 秒內 rc1、「{lvl}/cs-zz-fifo.yml: 規則檔不是一般檔(具名管道、裝置、資料夾這類不讀)」、共問題 1 個、沒有 Traceback",
-                  code == 1 and sec < 5 and out.splitlines() == [f"{lvl}/cs-zz-fifo.yml: 規則檔不是一般檔(具名管道、裝置、資料夾這類不讀)", "問題 1 個"],
+            check(f"S19 {lvl}/ 裡有一支具名管道 → 15 秒內 rc1、「{lvl}/cs-zz-fifo.yml: 規則檔不是一般檔(具名管道、裝置、資料夾這類不讀)」、共問題 1 個、沒有 Traceback",
+                  # wall-ok 逾時 正常2 壞了30:讀具名管道會一直卡到 30 秒的上限
+                  code == 1 and sec < 15 and out.splitlines() == [f"{lvl}/cs-zz-fifo.yml: 規則檔不是一般檔(具名管道、裝置、資料夾這類不讀)", "問題 1 個"],
                   f"rc={code} {sec:.1f}s {out[-300:]}")
         _os.unlink(rh / _CSPACK_REL / "rules-unwired" / "cs-zz-fifo.yml")
         (rh / _CSPACK_REL / "rules-unwired" / "cs-zz-dir.yml").mkdir()
@@ -1160,13 +1162,20 @@ def t_csharp_rulepack_loaded_rules_match():
                               f'exec "{real}" "$@"\n')
         m2 = _ktpack()
         m2.SCAN_TIMEOUT = 3
-        import time as _time
-        t0 = _time.monotonic()
-        got = m2._alert_loaded_problems(hang, _cspack_repo() / _CSPACK_REL, m2.alert_load_rules(_cspack_repo() / _CSPACK_REL))
-        took = _time.monotonic() - t0
+        real_popen, asked = subprocess.Popen, []
+
+        def count_popen(argv, *a, **k):     # 數卡住的那種問法開了幾次程序(每多問一份就多等滿一次上限),不看用了幾秒
+            asked.append(list(argv))
+            return real_popen(argv, *a, **k)
+        subprocess.Popen = count_popen
+        try:
+            got = m2._alert_loaded_problems(hang, _cspack_repo() / _CSPACK_REL, m2.alert_load_rules(_cspack_repo() / _CSPACK_REL))
+        finally:
+            subprocess.Popen = real_popen
+        n_hang = sum(str(a[0]) == str(hang) and "entity" in a for a in asked)
         whys = [b.split("(", 1)[1].split(";", 1)[0] for _a, b in got]
-        check("S23 只有 --inspect entity 卡住(逾時臨時設 3 秒,函式層)→ 第一份「掃描逾時(3 秒)」、後兩份「前面的掃描已經逾時,這一份沒再問」、總共不到 10 秒",
-              whys == ["掃描逾時(3 秒)", "前面的掃描已經逾時,這一份沒再問", "前面的掃描已經逾時,這一份沒再問"] and took < 10, f"{took:.1f}s {got}")
+        check("S23 只有 --inspect entity 卡住(逾時臨時設 3 秒,函式層)→ 第一份「掃描逾時(3 秒)」、後兩份「前面的掃描已經逾時,這一份沒再問」、卡住的那種問法只開 1 次程序",
+              whys == ["掃描逾時(3 秒)", "前面的掃描已經逾時,這一份沒再問", "前面的掃描已經逾時,這一份沒再問"] and n_hang == 1, f"{n_hang} 次 {got}")
         no_entity = _cssec_fake_sg(root, 'prev=""; for a in "$@"; do if [ "$prev" = "--inspect" ] && [ "$a" = "entity" ]; then '
                                    f'echo "error: no entity" >&2; exit 2; fi; prev="$a"; done\nexec "{real}" "$@"\n')
         chk = str(_cspack_repo() / _KTPACK_REL / "check.py")

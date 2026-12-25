@@ -121,7 +121,7 @@ _run = subprocess.run
 def slow_run(args, *a, **kw):   # 收工作樹那一步卡住(git 掛住、大 build 目錄),第二個訊號落在收尾當中
     if isinstance(args, list) and "remove" in args:
         open(os.path.join(d, "cleanup"), "w").close()
-        time.sleep(20)
+        time.sleep(90)
     return _run(args, *a, **kw)
 subprocess.run = slow_run
 def fake(env, node, recipes_override=None, result_out=None, **kw):
@@ -168,7 +168,7 @@ def _srl_send_and_wait(p, sig, limit):
 
 def _srl_sig_twice(first, second, mode="stuck"):
     """t_situation_rule_double_signal 與 t_situation_rule_force_kills_live_group 的一次。
-    mode="stuck":子程序在隔離工作樹裡跑一支一直睡的測試;等測試把群組編號寫進檔送 first,等收尾開始(收工作樹那一步卡 20 秒)再隔 0.05 秒送 second。
+    mode="stuck":子程序在隔離工作樹裡跑一支一直睡的測試;等測試把群組編號寫進檔送 first,等收尾開始(收工作樹那一步卡 90 秒)再隔 0.05 秒送 second。
     mode="live":子程序自己先吃掉第一個訊號(模擬落在測試開跑前),測試開跑後(群組編號寫進檔)才送 second——第二個訊號落在測試還活著時。
     → (rc, stdout, stderr, 工作樹的暫存資料夾名單, git 還登記著幾棵工作樹, 群組收掉了沒, 送出 second 到子程序結束的秒數)。
     子程序最多等 8 秒(舊版第二個訊號只記下、會卡滿收尾或一直睡):超過就收掉子程序、秒數記成 None。
@@ -192,7 +192,7 @@ def _srl_sig_twice(first, second, mode="stuck"):
             pgid = int((d / "pgid").read_text().strip())
         if mode == "stuck":
             _srl_first_then_cleanup(p, first, d)
-        out, err, took = _srl_send_and_wait(p, second, 8)
+        out, err, took = _srl_send_and_wait(p, second, 45)
         gone = _srl_group_gone(pgid)
         left = [x.name for x in base.glob(prefix + "*")]
         wl = subprocess.run(["git", "-C", str(repo), "worktree", "list", "--porcelain"], capture_output=True, text=True).stdout
@@ -216,8 +216,8 @@ def _srl_sig_twice(first, second, mode="stuck"):
 
 def t_situation_rule_double_signal():
     """[代碼審 r3 z1、z2、b1、t3:業界兩段式] 殺傷力期間連收兩個終止訊號(關終端時核心與 shell 各送一次 SIGHUP、對話工具逾時補送 SIGTERM、
-    連按兩次 Ctrl-C):第一個轉成中斷、走收尾,同時在標準錯誤印「再按一次…強制結束」;收尾卡住時(工作樹移除那一步卡 20 秒)第二個訊號
-    → 程序 3 秒內結束、rc2、講強制結束與殘骸留給清殘骸、工作樹的暫存資料夾留著(殘骸)、測試的程序群組收掉。
+    連按兩次 Ctrl-C):第一個轉成中斷、走收尾,同時在標準錯誤印「再按一次…強制結束」;收尾卡住時(工作樹移除那一步卡 90 秒)第二個訊號
+    → 程序 20 秒內結束、rc2、講強制結束與殘骸留給清殘骸、工作樹的暫存資料夾留著(殘骸)、測試的程序群組收掉。
     組合:SIGTERM×2、SIGTERM→SIGHUP、SIGINT×2。
     ★防遞迴★:子程序只跑上面那段固定程式(不載測試檔);子程序環境帶 LUMOS_SRL_SIG_CHILD=1,在那種環境裡這支測試不再開子程序。
     判準來源:r3-intake 分組 1(撤回 r2 的「第二個以後只記下」);應抓到的錯:收尾期間第二個訊號只記下(收尾卡住時停不下來)。"""
@@ -230,7 +230,8 @@ def t_situation_rule_double_signal():
         rc, out, err, left, nwt, gone, took = _srl_sig_twice(a, b)
         name = f"{_sig.Signals(a).name}→{_sig.Signals(b).name}"
         check(f"z1 {name} → 第一個訊號印「再按一次…強制結束」", "再按一次" in err and "強制結束" in err, err[-400:])
-        check(f"z1 {name} → 收尾卡住時第二個訊號讓程序 3 秒內結束、rc2、講強制結束", took is not None and took < 3 and rc == 2
+        # wall-ok 逾時 正常1 壞了45:收尾那一步卡 90 秒,等 45 秒沒結束就記成沒結束
+        check(f"z1 {name} → 收尾卡住時第二個訊號讓程序 20 秒內結束、rc2、講強制結束", took is not None and took < 20 and rc == 2
               and "強制結束(第二個終止訊號)" in err, f"took={took} rc={rc} {err[-400:]}")
         check(f"z1 {name} → 強制結束不等收尾:工作樹的暫存資料夾留著(殘骸交給清殘骸)", bool(left), f"left={left} nwt={nwt}")
         check(f"z1 {name} → 測試的程序群組收掉", gone, out[-200:])
@@ -324,7 +325,7 @@ def _srl_sig_write_phase(mode):
                     p.send_signal(_sig.SIGTERM)
             took = None
             try:
-                out, err = p.communicate(timeout=8 if mode == "wait" else 60)
+                out, err = p.communicate(timeout=45 if mode == "wait" else 60)
                 took = _t.time() - t1
             except subprocess.TimeoutExpired:
                 p.kill()
@@ -347,7 +348,7 @@ def _srl_sig_write_phase(mode):
 
 def t_situation_rule_write_phase_signals():
     """[代碼審 r3 z2、b1、t3、z1:寫回段兩段式] 延後只從拿到寫入鎖之後開始:
-    ①等寫入鎖時(父程序拿著鎖)收到 SIGTERM → 3 秒內結束、rc2、講等寫入鎖時被中斷、計劃與帳都沒寫、別人的鎖檔不動;
+    ①等寫入鎖時(父程序拿著鎖)收到 SIGTERM → 20 秒內結束、rc2、講等寫入鎖時被中斷、計劃與帳都沒寫、別人的鎖檔不動;
     ②拿到鎖、重讀計劃時連收兩個 → 強制結束:rc2、講強制結束、後面不再執行、計劃與帳都沒寫、自己的鎖檔刪掉(不留殘鎖卡下一次 60 秒);
     ③計劃寫完、記帳前連收兩個 → 強制結束前印補記事件(條款 S8):rc1、計劃有 S8、帳沒有、鎖檔刪掉;
     ④記帳當中連收兩個 → 強制結束:rc1、講不確定帳記進去沒有、印補記事件。
@@ -366,8 +367,9 @@ def t_situation_rule_write_phase_signals():
         except ValueError:
             return {}
     rc, _out, err, took, (b0, b1), ngov, after, lk = _srl_sig_write_phase("wait")
-    check("b1 ①等寫入鎖時 SIGTERM → 3 秒內結束、rc2、講等寫入鎖時被中斷、計劃與帳都沒寫、別人的鎖檔不動",
-          took is not None and took < 3 and rc == 2 and "寫入鎖" in err and "中斷" in err and b0 == b1 and ngov == 0 and lk == "parent",
+    check("b1 ①等寫入鎖時 SIGTERM → 20 秒內結束、rc2、講等寫入鎖時被中斷、計劃與帳都沒寫、別人的鎖檔不動",
+          # wall-ok 逾時 正常1 壞了45:訊號被延後的話要等鎖 60 秒,等 45 秒沒結束就記成沒結束
+          took is not None and took < 20 and rc == 2 and "寫入鎖" in err and "中斷" in err and b0 == b1 and ngov == 0 and lk == "parent",
           f"took={took} rc={rc} lock={lk} {err[-400:]}")
     rc, _out, err, took, (b0, b1), ngov, after, lk = _srl_sig_write_phase("reread")
     check("z1 ②拿到鎖後重讀時連收兩個 → 強制結束 rc2、後面不再執行、計劃與帳都沒寫、自己的鎖檔刪掉",
@@ -433,7 +435,7 @@ def t_situation_rule_force_helpers():
 
 def t_situation_rule_force_kills_live_group():
     """[代碼審 r3 z1:兩段式] 第二個訊號落在測試還在跑的時候(第一個訊號在測試開跑前就被接走)→ 強制結束前收掉測試的整個程序群組、
-    程序 3 秒內結束、rc2;不留孤兒在背景跑。★防遞迴★ 同 t_situation_rule_double_signal。
+    程序 20 秒內結束、rc2;不留孤兒在背景跑。★防遞迴★ 同 t_situation_rule_double_signal。
     判準來源:r3 派工「第二個訊號強制結束:收掉測試程序群組(若還在)後立刻 os._exit」;應抓到的錯:強制結束直接 os._exit、不收測試群組。"""
     import os, signal as _sig
     if os.environ.get("LUMOS_SRL_SIG_CHILD"):
@@ -441,7 +443,8 @@ def t_situation_rule_force_kills_live_group():
     if not hasattr(os, "killpg"):
         raise _SrcOnly("非 POSIX(沒有 killpg),這段沒驗到")
     rc, out, err, _left, _nwt, gone, took = _srl_sig_twice(_sig.SIGTERM, _sig.SIGTERM, mode="live")
-    check("z1 測試還活著時第二個訊號 → 3 秒內結束、rc2、講強制結束", took is not None and took < 3 and rc == 2 and "強制結束(第二個終止訊號)" in err,
+    # wall-ok 逾時 正常1 壞了45:測試睡 600 秒,等 45 秒沒結束就記成沒結束
+    check("z1 測試還活著時第二個訊號 → 20 秒內結束、rc2、講強制結束", took is not None and took < 20 and rc == 2 and "強制結束(第二個終止訊號)" in err,
           f"took={took} rc={rc} {err[-400:]}")
     check("z1 測試還活著時第二個訊號 → 測試的整個程序群組收掉", gone, f"{out[-200:]} {err[-300:]}")
 

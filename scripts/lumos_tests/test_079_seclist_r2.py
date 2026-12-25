@@ -152,16 +152,16 @@ def t_seclist_r2_unknown_status_refs():
 
 def t_seclist_r2_error_cap():
     """R4:錯誤清單每個節點最多 50 筆,超出併成一筆「另有 M 筆」;畸形圍欄同理。輸出大小與時間都要有界。"""
-    import json as _j, time as _t
+    import json as _j
     v = _seclist_vault()
     n = 200_000
     (v / "Systems" / "SlEmpties.md").write_text("---\ntype: system\n---\n```lumos-security-v1\n"
                                                 + _j.dumps({"schema_version": 1, "controls": [{}] * n}) + "\n```\n", encoding="utf-8")
     m = 20_000
     (v / "Systems" / "SlFences.md").write_text("---\ntype: system\n---\n" + "> ```lumos-security-v1\n" * m, encoding="utf-8")
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     r = subprocess.run([sys.executable, GRAPHCTL, "--vault", str(v), "security", "list", "--json"], capture_output=True, text=True)
-    dt = _t.monotonic() - t0
+    dt = _cpu_now() - t0
     doc = _j.loads(r.stdout) if r.stdout.strip() else {}
     per = {}
     for e in doc.get("errors", []):
@@ -178,15 +178,14 @@ def t_seclist_r2_error_cap():
 
 def t_seclist_r2_inventory_dup_scale():
     """R4:inventory 的 assets/surfaces 重複檢查不是二次方:5.5 萬個 asset 在 8 秒內。"""
-    import time as _t
     v = _seclist_vault(inventory=False)
     inv = _seclist_inventory()
     inv["assets"] = [{"id": f"A{i}", "description": "d"} for i in range(55000)] + [{"id": "A1", "description": "d"}]
     write(v, "Systems/SlInv.md", "type: system\nstatus: done", body="# inv\n```lumos-security-v1\n"
           + __import__("json").dumps({"schema_version": 1, "controls": [], "inventory": inv}) + "\n```\n")
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     rc, doc, _e = _seclist_inproc(v)
-    dt = _t.monotonic() - t0
+    dt = _cpu_now() - t0
     check(f"R4 5.5 萬個 asset 在 8 秒內(實測 {dt:.1f}s)", dt < 8, f"{dt:.1f}")
     check("R4 重複的 asset id 照樣抓到", rc == 2 and any("重複" in e.get("detail", "") for e in _seclist_err(doc, "inventory_error")),
           str((doc or {}).get("errors"))[:300])
@@ -194,7 +193,6 @@ def t_seclist_r2_inventory_dup_scale():
 
 def t_seclist_r2_decision_cache_scale():
     """R4:決策解析同一次盤點只做一次:3000 條決策 × 3000 條控制項在 12 秒內。"""
-    import time as _t
     v = _seclist_vault()
     decs = "".join(f"  - content: 決策 {i}\n    id: d{i}\n    decided: 2026-10-01\n    valid: true\n" for i in range(1, 3001))
     write(v, "Systems/SlDecs.md", "type: system\nstatus: done\ndecisions:\n" + decs.rstrip("\n"))
@@ -202,9 +200,9 @@ def t_seclist_r2_decision_cache_scale():
                                                                "decision_ref": f"Systems/SlDecs#d{i % 3000 + 1}"}) for i in range(3000)]
     for part in range(3):
         write(v, f"Systems/SlDecRefs{part}.md", "type: system\nstatus: done", body="# r\n" + _seclist_block(ctrls[part::3]))
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     rc, doc, _e = _seclist_inproc(v)
-    dt = _t.monotonic() - t0
+    dt = _cpu_now() - t0
     check(f"R4 3000 決策 × 3000 控制項在 12 秒內(實測 {dt:.1f}s)", dt < 12 and rc == 0 and len((doc or {}).get("records", [])) == 3000,
           f"rc={rc} {dt:.1f} {str((doc or {}).get('errors'))[:200]}")
 
@@ -358,14 +356,14 @@ def t_seclist_r3_tag_formats():
 def t_seclist_r3_global_error_cap():
     """T2:除了每篇 50 筆,全庫錯誤總量也有上限(2000 筆),超出併成一筆全庫 errors_truncated 帶各種類計數;
     6000 篇各 60 個空物件(36 萬筆錯誤)的 JSON 與文字輸出都要小於 1MB、各在 60 秒內。"""
-    import json as _j, time as _t
+    import json as _j
     v = mkvault()
     blk = "---\ntype: system\n---\n```lumos-security-v1\n" + _j.dumps({"schema_version": 1, "controls": [{}] * 60}) + "\n```\n"
     for i in range(6000):
         (v / "Systems" / f"N{i:04d}.md").write_text(blk, encoding="utf-8")
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     r = subprocess.run([sys.executable, GRAPHCTL, "--vault", str(v), "security", "list", "--json"], capture_output=True, text=True)
-    dj = _t.monotonic() - t0
+    dj = _cpu_now() - t0
     doc = _j.loads(r.stdout) if r.stdout.strip() else {}
     errs = doc.get("errors", [])
     glob = [e for e in errs if e.get("kind") == "errors_truncated" and e.get("node") is None]
@@ -375,9 +373,9 @@ def t_seclist_r3_global_error_cap():
     check("T2 全庫彙總一筆、各種類計數加起來對得上 36 萬筆", len(glob) == 1 and listed + omitted == 360000,
           f"{len(glob)} {listed} {omitted}")
     check(f"T2 JSON 輸出小於 1MB、60 秒內(實測 {len(r.stdout)} 字、{dj:.1f}s)", r.returncode == 2 and len(r.stdout) < 1_000_000 and dj < 60)
-    t1 = _t.monotonic()
+    t1 = _cpu_now()
     rt = run(v, "security", "list")
-    dt = _t.monotonic() - t1
+    dt = _cpu_now() - t1
     check(f"T2 文字輸出小於 1MB、60 秒內(實測 {len(rt.stdout)} 字、{dt:.1f}s)", len(rt.stdout) < 1_000_000 and dt < 60)
 
 

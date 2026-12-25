@@ -226,11 +226,10 @@ def t_secgap_diff_quiet():
         check(f"S3 {kind} 不該中的都不中", not any(rx.search(s) for s in no), str([s for s in no if rx.search(s)]))
     check("S3 PHP 的 #[…] 是屬性不是註解;# 開頭的註解照樣不看",
           (mod._secgap_lines_hit(["#[IsGranted('X')] function login($u) {"]), mod._secgap_lines_hit(["# login(u) 之後再說"])) == ({"登入或權限"}, set()), "")
-    import time as _t
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     for s in ("a" * 2000, "refund" * 333, "stripe" * 333, "send_" * 400, "[a" * 1000, "signInWith" * 200, "sendMail " * 222):
         mod._secgap_lines_hit([s] * 20)
-    check("S3 上限長度的行 100 行 3 秒內比完(沒有平方時間)", _t.monotonic() - t0 < 3, str(_t.monotonic() - t0))
+    check("S3 上限長度的行 100 行 3 秒內比完(沒有平方時間)", _cpu_now() - t0 < 3, str(_cpu_now() - t0))
 
 
 def t_secgap_plan():
