@@ -16684,15 +16684,23 @@ def _spec_gate_keeps_rows(text, clauses):
 
 
 def _plan_first_commit(rr, plan_repo_rel, timeout=None):
-    """計劃檔第一次進 git 歷史的提交(r4:frontmatter 的 created 用 lumos set 就能改,不可信);沒進歷史回 None。
-    timeout 給了就是秒數,逾時當查不到(drift fix --kind c4 列證據用;存量漂移改法 第 5 節)。"""
-    try:
-        r = subprocess.run(["git", "-C", str(rr), "-c", "core.quotePath=false", "log", "--diff-filter=A", "--format=%H", "--", plan_repo_rel],
-                           capture_output=True, text=True, errors="replace", timeout=timeout)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    shas = r.stdout.split() if r.returncode == 0 else []
-    return shas[-1] if shas else None
+    """計劃檔第一次進 git 歷史的提交(r4:frontmatter 的 created 用 lumos set 就能改,不可信);沒進歷史、git 失敗或逾時都回 None
+    (要分得開用 _plan_first_commit_ex)。timeout 給了就是秒數(drift fix --kind c4 列證據用;存量漂移改法 第 5 節)。"""
+    return _plan_first_commit_ex(rr, plan_repo_rel, timeout)[1]
+
+
+def _plan_first_commit_ex(rr, plan_repo_rel, timeout=None):
+    """→ (代碼, 提交或 None):found、notfound(沒進歷史)、nohead(一個提交都沒有)、error(git 失敗或逾時)。
+    帶 -m:git log 預設不列合併提交的差異,在合併提交裡才加入的計劃會查不到(Projects/既有行為測試比兩版清單_計劃 範圍 2)。"""
+    r = _lens_git(rr, "log", "-m", "--diff-filter=A", "--format=%H", "--", plan_repo_rel, quote=True, timeout=timeout)
+    if r is not None and r.returncode == 0:
+        shas = r.stdout.split()
+        return ("found", shas[-1]) if shas else ("notfound", None)
+    if r is not None:
+        h = _lens_git(rr, "rev-parse", "-q", "--verify", "HEAD", timeout=timeout)
+        if h is not None and h.returncode == 1:   # 還沒有任何提交時 git log 也是失敗
+            return "nohead", None
+    return "error", None
 
 
 # ── 預期值表與簽核(Projects/高風險測試證據加嚴_計劃 做法 1 到 5)──
@@ -17786,25 +17794,128 @@ def _spec_gate_sources_part(env, rel, text):
     return 1
 
 
-def _test_exists_before(rr, commit, name):
-    """計劃建立前的樹(那個提交的上一個)裡整字找得到這個測試名;沒有上一個提交=樹是空的=不存在。"""
-    return _test_name_in_rev(rr, commit + "^", name)
+# ── 標成既有行為([keeps])的測試是不是計劃建立前就有(Projects/既有行為測試比兩版清單_計劃 範圍 2、3)──
+# 每支測試一個判定:old 早就有、unchecked 驗不了(使用者做什麼都一樣)、failed 這次沒驗成(重跑或補抓歷史就好)、new 當時沒有。
+_KEEPS_FETCH_HINT = "git fetch --unshallow"
 
 
-def _test_name_in_rev(rr, rev, name):
-    """rev 那一版的提交樹裡整字找得到這個測試名;rev 不存在(例:還沒有任何提交的 HEAD)=不存在。"""
-    try:
-        r = subprocess.run(["git", "-C", str(rr), "rev-parse", "-q", "--verify", rev], capture_output=True, text=True, errors="replace")
-        if r.returncode != 0:
-            return False
-        g = subprocess.run(["git", "-C", str(rr), "grep", "-q", "-w", "-e", name, r.stdout.strip(), "--"], capture_output=True, text=True, errors="replace")
-        return g.returncode == 0
-    except OSError:
-        return False
+def _keeps_find(rr, revs, p, name, st):
+    """到每一個舊版本的平台根底下找 → (_test_in_tree 的代碼, 原因)。C#「類別.方法」只找方法段(整字比對時整串找得到、方法段一定也找得到),
+    其他平台找整個名字(dotted=False,同規格閘認測試的取法:Jest 的 cart.total 不能只找 total)。
+    逾時一次,st["out"] 記下原因,之後的都不再問。"""
+    err, nm = st["out"], _test_ref_method(name, p.get("profile_name"), dotted=False)
+    for rev in [] if err else revs:
+        try:
+            oc, detail = _test_in_tree(rr, rev, p["root"], p["profile"], nm, _NS_TR_GREP_CAP)
+        except subprocess.TimeoutExpired:
+            st["out"] = f"到舊版本找測試的 git 超過 {_NS_TR_GREP_CAP:g} 秒"
+            return "error", st["out"]
+        if oc == "found":
+            return oc, ""
+        if oc == "error":
+            err = f"到舊版本找測試的 git 失敗({detail})"
+    return ("error", err) if err else ("notfound", "")
 
 
-def _spec_gate_twoway_static(text, clauses, names, rr, plan_repo_rel, ruled=frozenset()):
-    """風險低的靜態條件(跑測試之前):至少一條沒標 keeps;標 keeps 的測試在計劃建立前就存在(計劃沒進歷史=驗不了,擋)。回 (要印的行, 擋不擋)。
+def _keeps_uncheckable(rr, base, plat_root, st):
+    """這個平台根驗不驗得了 → (驗不了的原因或 "", 這次沒查成的原因或 "")。base:列子模組看哪一版的樹。"""
+    root, top = Path(plat_root).resolve(), Path(rr).resolve()
+    if top != root and top not in root.parents:
+        return "平台根在這個 repo 外面", ""
+    while root != top:
+        if (root / ".git").exists():
+            return "平台根在另一個 repo 裡", ""
+        root = root.parent
+    if st["links"] is None:
+        st["links"] = _tree_gitlinks(rr, base, _NS_TR_GREP_CAP)
+    if st["links"][0] is None:
+        return "", "列子模組的 git 失敗或逾時"
+    return ("平台根跟子模組有關" if _root_on_gitlink(rr, plat_root, st["links"][0]) else ""), ""
+
+
+def _keeps_judge(rr, base, revs, unsure, pairs, plats):
+    """pairs [(條款號, 平台, 測試名)…] → [(條款號, 測試名, 判定, 原因)…]。revs:要找的舊版本;unsure:找不到時不能說當時沒有的原因(歷史沒抓全),
+    沒有就空字串。先中先算:早就有 → 驗不了 → 這次沒驗成 → 當時沒有。"""
+    st, out = {"out": "", "links": None}, []
+    for cid, plat, name in pairs:
+        p = plats[plat]
+        oc, err = _keeps_find(rr, revs, p, name, st)
+        if oc == "found":
+            out.append((cid, name, "old", ""))
+            continue
+        no, bad = _keeps_uncheckable(rr, base, p["root"], st)
+        err = err or bad or unsure
+        out.append((cid, name, "unchecked", no) if no else (cid, name, "failed", err) if err else (cid, name, "new", ""))
+    return out
+
+
+def _keeps_existed(rr, plan_repo_rel, pairs, plats):
+    """標了 [keeps] 的測試在計劃第一次進 git 之前有沒有 → (計劃進歷史了沒, _keeps_judge 的列)。
+    計劃還沒進歷史時改拿目前已提交的版本比:現在就沒有的,提交計劃之後一樣沒有;一個提交都沒有時全部是當時沒有。"""
+    code, first = _plan_first_commit_ex(rr, plan_repo_rel, timeout=20)
+    if code == "error":
+        return True, [(c, n, "failed", "找這份計劃第一次提交的 git 失敗或逾時") for c, _p, n in pairs]
+    if code == "nohead":
+        return False, [(c, n, "new", "") for c, _p, n in pairs]
+    if code == "notfound":
+        return False, _keeps_judge(rr, "HEAD", ["HEAD"], "", pairs, plats)
+    r = _lens_git(rr, "rev-list", "--parents", "-n1", first)
+    if r is None or r.returncode != 0 or not r.stdout.split():
+        return True, _keeps_judge(rr, first, [], "列上一版的 git 失敗或逾時", pairs, plats)
+    _root, head, shallow = _plan_head(rr)
+    unsure = ("問不出這份 repo 的歷史抓全了沒" if head is None else
+              f"這份 repo 只抓了一部分歷史,先補抓:{_KEEPS_FETCH_HINT}" if shallow else "")
+    # 合併提交裡才加入的計劃,測試可能在被併進來的那一側:每一個上一版都找
+    return True, _keeps_judge(rr, first, r.stdout.split()[1:], unsure, pairs, plats)
+
+
+def _keeps_names(rows, want):
+    """判定是 want 的那幾列 → 「S1 名字(原因)、…」;沒有就空字串。"""
+    return "、".join(f"{c} {_kill_esc(n)}" + (f"({_kill_esc(why)})" if why else "") for c, n, v, why in rows if v == want)
+
+
+def _keeps_low_lines(rr, plan_repo_rel, pairs, plats):
+    """風險低 → (要印的行, 擋不擋)。"""
+    P = "[spec-gate] 風險低:"
+    known, rows = _keeps_existed(rr, plan_repo_rel, pairs, plats)
+    new, failed, unchecked = (_keeps_names(rows, w) for w in ("new", "failed", "unchecked"))
+    if not known:
+        out = [f"{P} ✗ — 標了 [keeps] 的條款要驗「測試在計劃建立前就存在」,但這份計劃還沒進 git 歷史,驗不了;先提交計劃再跑"]
+        # 第二條規則一起講(C# 實驗小修第二批 27):現在已提交的樹裡沒有,提交計劃之後一樣會擋
+        if new:
+            out.append(f"{P} 另外這幾條標了 [keeps] 的測試在目前已提交的樹裡沒有:{new}——keeps 只給計劃建立前就存在的綠測試,"
+                       "新測試就別標(提交計劃之後一樣會擋)")
+        return out, True
+    out = [f"{P} ⚠ 沒驗「測試在計劃建立前就有」,照舊往下走:{unchecked}"] if unchecked else []
+    if failed:
+        out.append(f"{P} ✗ — 標了 [keeps] 的測試是不是計劃建立前就有,這次沒驗成:{failed};處理好之後重跑規格閘")
+    if new:
+        out.append(f"{P} ✗ — 這幾條標了 [keeps] 但測試在計劃建立前的提交樹裡不存在:{new}(keeps 只給既有的綠測試)。三條出路:")
+        out.append("    • 是新測試:就別標 [keeps]")
+        out.append("    • 測試早就有,只是後來改過名或搬過平台根:計劃開頭欄位改成 plan_risk: high(要補〈回退〉與〈預期值表〉、走設計審、推送前簽核)")
+        out.append("    • 改成靠人驗:把 [test:] 換成 [manual:怎麼驗]")
+    return out, bool(failed or new)
+
+
+def _keeps_high_lines(rr, plan_repo_rel, pairs, plats):
+    """風險高 → 要印的提醒;不擋、離開碼不變。"""
+    P = "[spec-gate] ⚠ 標了 [keeps] 的測試"
+    known, rows = _keeps_existed(rr, plan_repo_rel, pairs, plats)
+    if not known:
+        cids = "、".join(dict.fromkeys(c for c, _p, _n in pairs))
+        return [f"{P}是不是計劃建立前就有還驗不了({cids}):這份計劃還沒進 git 歷史,先提交計劃再跑(只提醒)"]
+    out = []
+    for want, head, tail in (("new", "在計劃建立前的提交樹裡不存在", ";真的是新行為就拿掉 [keeps]、在〈預期值表〉補那一列"),
+                             ("failed", "是不是計劃建立前就有,這次沒驗成", ";處理好之後重跑規格閘"), ("unchecked", "是不是計劃建立前就有,驗不了", "")):
+        names = _keeps_names(rows, want)
+        if names:
+            out.append(f"{P}{head}:{names}{tail}(只提醒)")
+    return out
+
+
+def _spec_gate_twoway_static(text, clauses, refs, plats, rr, plan_repo_rel, ruled=frozenset()):
+    """風險低的靜態條件(跑測試之前):至少一條沒標 keeps;標 keeps 的測試在計劃建立前就存在
+    (計劃沒進歷史、這次沒驗成都擋;平台根的關係驗不了的只印一行,見 _keeps_judge)。refs {條款號: [(平台, 測試名)…]}。回 (要印的行, 擋不擋)。
     ruled=人裁寫回而且沒改過字的條款(_spec_gate_ruled_ids):同 keeps 的待遇(不算新行為),但不要求「測試在計劃建立前就存在」——
     人裁的測試是寫回當下才綁上的,殺傷力驗證已證過它咬得住(情境題引出處計劃範圍 5)。"""
     P = "[spec-gate] 風險低:"
@@ -17817,23 +17928,18 @@ def _spec_gate_twoway_static(text, clauses, names, rr, plan_repo_rel, ruled=froz
     if not [b for b in clauses if b["id"] not in keeps and b["id"] not in ruled]:
         out.append(f"{P} ✗ — 全部條款都標 [keeps],至少一條要是新行為(沒標 keeps 的測試現在是紅的、或靠人驗的 [manual:]);全標 keeps 等於什麼都沒驗")
         return out, True
-    if not names or all(not names.get(b["id"]) for b in clauses):
+    if not refs or all(not refs.get(b["id"]) for b in clauses):
         out.append(f"{P} 全部條款都靠人驗(一支測試都沒有):放行後推送時走小改動閘——碰 ≤{_SMALL_CHANGE['max_files']} 檔/≤{_SMALL_CHANGE['max_dirs']} 目錄且都在計劃落點內、每檔改動 ≤{int(_SMALL_CHANGE['max_rel_churn'] * 100)}% 或 ≤{_SMALL_CHANGE['max_abs_lines']} 行、落點沒風險標籤也不是裁判檔、近 {_SMALL_CHANGE['escape_days']} 天沒逃逸、不是修 bug")
-    if keeps:
-        first = _plan_first_commit(rr, plan_repo_rel)
-        if first is None:
-            out.append(f"{P} ✗ — 標了 [keeps] 的條款要驗「測試在計劃建立前就存在」,但這份計劃還沒進 git 歷史,驗不了;先提交計劃再跑")
-            # 第二條規則一起講(C# 實驗小修第二批 27):計劃之後才提交,keeps 的測試現在已提交的樹裡沒有,提交計劃之後一樣會擋
-            late = [f"{b['id']} {nm}" for b in clauses if b["id"] in keeps for nm in names.get(b["id"], []) if not _test_name_in_rev(rr, "HEAD", nm)]
-            if late:
-                out.append(f"{P} 另外這幾條標了 [keeps] 的測試在目前已提交的樹裡沒有:{'、'.join(late)}——keeps 只給計劃建立前就存在的綠測試,"
-                           "新測試就別標(提交計劃之後一樣會擋)")
-            return out, True
-        bad = [f"{b['id']} {nm}" for b in clauses if b["id"] in keeps for nm in names.get(b["id"], []) if not _test_exists_before(rr, first, nm)]
-        if bad:
-            out.append(f"{P} ✗ — 這幾條標了 [keeps] 但測試在計劃建立前的提交樹裡不存在:{'、'.join(bad)}(keeps 只給既有的綠測試;新測試就別標)")
-            return out, True
+    pairs = _keeps_pairs(clauses, keeps, refs)
+    if pairs:
+        lines, block = _keeps_low_lines(rr, plan_repo_rel, pairs, plats)
+        return out + lines, block
     return out, False
+
+
+def _keeps_pairs(clauses, keeps, refs):
+    """標了 [keeps] 的條款綁的每一支測試 → [(條款號, 平台, 測試名)…],照條款順序。"""
+    return [(b["id"], pl, nm) for b in clauses if b["id"] in keeps for pl, nm in refs.get(b["id"], [])]
 
 
 def _spec_gate_twoway_run_verdict(clauses, keeps, verdicts):
@@ -18947,9 +19053,13 @@ def _spec_gate_front(env, node, no_run):
     prep = _spec_gate_prepare(rr, text, clauses)
     if prep is None:
         return 1 if door == "low" else 0
-    keeps = _spec_gate_twoway_gate(p, rr, text, clauses, prep[4], rel=rel) if door == "low" else set()
+    keeps = _spec_gate_twoway_gate(p, rr, text, clauses, prep, rel=rel) if door == "low" else set()
     if keeps is None:
         return 1
+    if door != "low":
+        pairs = _keeps_pairs(clauses, _spec_gate_keeps_rows(text, clauses)[0], prep[6])
+        for ln in _keeps_high_lines(rr, _spec_gate_plan_rel(p, rr), pairs, prep[3]) if pairs else []:
+            print(ln)
     if no_run:
         if door == "low":
             print("[spec-gate] 跑: —(--no-run;風險低要跑過測試才放行、才留痕)")
@@ -19015,15 +19125,20 @@ def _spec_gate_prepare(rr, text, clauses):
     return split, default, methods_for, plats, names, loose_for, refs
 
 
-def _spec_gate_twoway_gate(p, rr, text, clauses, names, rel=None):
-    """風險低的靜態條件(跑之前):印結果;過了回 keeps 集合(含人裁寫回而且沒改過字的條款,rel=計劃在圖譜內的路徑),擋下回 None。"""
+def _spec_gate_plan_rel(p, rr):
+    """計劃檔在 repo 裡的路徑;在 repo 外就照原樣。"""
     try:
-        prel = str(p.resolve().relative_to(rr.resolve())).replace(os.sep, "/")
+        return str(p.resolve().relative_to(rr.resolve())).replace(os.sep, "/")
     except ValueError:
-        prel = str(p)
+        return str(p)
+
+
+def _spec_gate_twoway_gate(p, rr, text, clauses, prep, rel=None):
+    """風險低的靜態條件(跑之前):印結果;過了回 keeps 集合(含人裁寫回而且沒改過字的條款,rel=計劃在圖譜內的路徑),擋下回 None。
+    prep 是 _spec_gate_prepare 的回傳(用平台設定與帶平台的綁定)。"""
     ai = {}
     ruled = _spec_gate_ruled_ids(rr, rel, text, clauses, ai_out=ai) if rel else set()
-    tw_lines, tw_block = _spec_gate_twoway_static(text, clauses, names, rr, prel, ruled=ruled)
+    tw_lines, tw_block = _spec_gate_twoway_static(text, clauses, prep[6], prep[3], rr, _spec_gate_plan_rel(p, rr), ruled=ruled)
     for ln in tw_lines + _spec_gate_ruled_ai_lines(ai):
         print(ln)
     if tw_block:
@@ -19124,8 +19239,8 @@ def _spec_gate_low_not_red(env, rel, text, rows_b, judged, clauses, keeps, verdi
 
 def cmd_spec_gate(env, node, no_run=False):
     """規格閘:⓪門(單向/雙向,機械判)①句式 ②綁定+回退節 ③把綁的測試真跑一次 ④相依回歸(全綠才過)⑤匯總+留痕。
-    風險高(半套語意):紅綠只印不擋,接著走 lumos loop next。風險低(雙向門放行_計劃):至少一條新行為、每條沒標 keeps 的各自紅、
-    keeps 的既存且綠、弱證據不算 → PASS(風險低):直接實作、不派審;留痕 kind=spec-gate 進審查帳(推送閘讀它)。
+    風險高(半套語意):紅綠只印不擋、keeps 的測試不是既存也只提醒,接著走 lumos loop next。風險低(雙向門放行_計劃):至少一條新行為、每條沒標 keeps 的各自紅、
+    keeps 的既存且綠(既存=計劃第一次提交的上一版就有)、弱證據不算 → PASS(風險低):直接實作、不派審;留痕 kind=spec-gate 進審查帳(推送閘讀它)。
     判定走跟處置閘第五步同一支 _clause_check;句式與回退節只對首筆帳晚於 _SPEC_GATE_SINCE 的迴圈驗。rc:擋下 1;其餘 0。"""
     if _ledger_gate_blocked(env.vault.parent):
         return 2
@@ -70036,27 +70151,37 @@ class _NsTrJudge:
         return ("no", "推送的版本裡找不到,測試還沒提交?")
 
     def _submodule_hit(self, plat_root):
-        """終點的樹裡,平台根落在某個子模組底下(含等於它)、或平台根底下有子模組。子模組清單一次推送查一次;
+        """終點的樹裡,平台根跟子模組有沒有關係(_root_on_gitlink)。子模組清單一次推送查一次;
         列不出來(git 失敗或逾時)回 None,呼叫端判不了——不能當成沒有子模組(代碼審 r1 通才席 F5)。"""
         if self.st["gitlinks"] is None:
             left = self.left()
-            r = _lens_git(self.root, "ls-tree", "-r", "-z", self.tip,
-                          timeout=_NS_TR_GREP_CAP if left is None else max(0.1, min(_NS_TR_GREP_CAP, left)))
-            if r is None:        # 逾時(或叫不起 git):同第②道逾時,剩下的名稱這次不查(代碼審 r2 架構對齊席 F1)
+            links, late = _tree_gitlinks(self.root, self.tip, _NS_TR_GREP_CAP if left is None else max(0.1, min(_NS_TR_GREP_CAP, left)))
+            if late:        # 逾時(或叫不起 git):同第②道逾時,剩下的名稱這次不查(代碼審 r2 架構對齊席 F1)
                 self.st["out"] = True
                 self.st["notes"].append("列推送版本子模組清單的 git 逾時或叫不起來,剩下的名稱這次不查")
-            if r is None or r.returncode != 0:
-                self.st["gitlinks"] = False
-            else:
-                self.st["gitlinks"] = [x.split("\t", 1)[1] for x in r.stdout.split("\0") if x.startswith("160000 ") and "\t" in x]
+            self.st["gitlinks"] = False if links is None else links
         if self.st["gitlinks"] is False:
             return None
-        try:
-            rel = Path(plat_root).resolve().relative_to(Path(self.root).resolve()).as_posix()
-        except ValueError:
-            return False
-        rel = "" if rel == "." else rel
-        return any(not rel or rel == g or rel.startswith(g + "/") or g.startswith(rel + "/") for g in self.st["gitlinks"])
+        return _root_on_gitlink(self.root, plat_root, self.st["gitlinks"])
+
+
+def _tree_gitlinks(repo_root, rev, timeout):
+    """rev 那一版的樹裡登記的子模組路徑 → (清單, False);列不出來 → (None, 是不是逾時或叫不起 git)。
+    筆記測試綁定那一道與規格閘判既有測試共用。"""
+    r = _lens_git(repo_root, "ls-tree", "-r", "-z", rev, timeout=timeout)
+    if r is None or r.returncode != 0:
+        return None, r is None
+    return [x.split("\t", 1)[1] for x in r.stdout.split("\0") if x.startswith("160000 ") and "\t" in x], False
+
+
+def _root_on_gitlink(repo_root, plat_root, links):
+    """平台根落在某個子模組底下(含等於它)、或平台根底下有子模組;平台根在 repo 外回 False。"""
+    try:
+        rel = Path(plat_root).resolve().relative_to(Path(repo_root).resolve()).as_posix()
+    except ValueError:
+        return False
+    rel = "" if rel == "." else rel
+    return any(not rel or rel == g or rel.startswith(g + "/") or g.startswith(rel + "/") for g in links)
 
 
 def _ns_tr_judge(repo_root, tip, pidx, budget=_NS_TR_BUDGET):
@@ -102348,7 +102473,9 @@ def _test_in_tree(repo_root, at_sha, plat_root, profile, name, timeout):
     _prof = profile   # load_platforms 給的可能是 profile 名或已展開的 dict
     _exts = sorted((_prof.get("exts") if isinstance(_prof, dict) else TEST_PROFILES.get(_prof, {}).get("exts")) or [])
     _base = "" if str(rel) == "." else str(rel).rstrip("/") + "/"
-    _spec = [f":(glob){_base}**/*{e}" for e in _exts] if _exts else [str(rel) if str(rel) != "." else "."]
+    # 資料夾名裡的 [ * ? 要跳脫:不跳脫的話 a[b] 會連隔壁的 ab 一起找、自己反而找不到
+    _base = re.sub(r"([\\\[*?])", r"\\\1", _base)
+    _spec = [f":(glob){_base}**/*{e}" for e in _exts] if _exts else [f":(literal){rel}" if str(rel) != "." else "."]
     _spec += [":(exclude)docs/**", ":(exclude)governance/**"]
     # 字串標題型的名稱是還原跳脫後的字(don't),原始碼裡可能寫成跳脫過的 don\'t:每種引號的跳脫寫法各找一次
     # (代碼審 code-測試名收自由字串 r1 正確性席)。識別字名沒有這些字元,照舊只找一次。
@@ -106880,7 +107007,8 @@ def _choice_draft_clause(key, rows, ctx, okc, hints, infect, names):
         notes = [f"AI 草擬:守條款 {show(_choice_plan_short(plan))}#{cid}「{show(b.get('quote'))}」"]
         for x, st in xs:
             notes.append(f"存活 {show(x['file'])}:{x['line']}:輸入 {_choice_draft_input(x, st, hints, infect)};{_choice_draft_expect(x, st)}")
-        out.append(f"    寫好後綁到這條條款:在 {cid} 那一行加上 [test:{name}]" + ("(這條現在只標人工驗,綁上自動測試就不用整條放行)" if kind == "manual" else ""))
+        out.append(f"    {_CHOICE_KEEPS_FIX}:[test:{name}]" if kind == "keeps" else
+                   f"    寫好後綁到這條條款:在 {cid} 那一行加上 [test:{name}]" + ("(這條現在只標人工驗,綁上自動測試就不用整條放行)" if kind == "manual" else ""))
         out.append(f"    測試骨架({_CHOICE_LANGS[lang]['label'] if lang else '語言不明,照 Kotlin 寫'}):")
         out += [_CHOICE_DRAFT_PAD + ln for ln in _choice_draft_skel(lang, name, notes)]
     return out + _choice_draft_verify([x for x, _st in rows])
@@ -107584,7 +107712,8 @@ def _choice_spec_calc(rr, rng, at_sha, deadline=None, cache=None):
 def _choice_guard(rr, rng, at_sha, deadline=None, cache=None, langs=("kotlin",)):
     """碰到的進行中計劃與守的測試(〈用詞〉碰到的計劃、進行中計劃、守的測試)→ (dict, None) 或 (None, 原因)。
     碰到的計劃:在被讀版本的樹上建記憶體圖譜、用改到的行的範圍交 _spec_gate_push_candidates(同 _kt_sit_spec_names_calc,不另寫);
-    進行中照 _plan_live。守的測試:那些計劃〈驗收條款〉裡綁到真測試(clause_bindings 判 bound)的 [test:],扣掉 [manual:] 與 [keeps];
+    進行中照 _plan_live。守的測試:那些計劃〈驗收條款〉裡綁到真測試(clause_bindings 判 bound)的 [test:],[manual:] 沒有綁測試不算;
+    標 [keeps] 的照算:標錯也躲不掉(Projects/既有行為測試比兩版清單_計劃 範圍 1);
     平台照 _split_test_ref_ex 取,只留 profile 屬於 langs 那幾個語言的(語言表;預設只有 Kotlin 的 kotlin-junit)。
     dict:tenv、vrel、live(進行中計劃,圖譜內路徑)、tests([{"plat", "name", "ref", "clauses": [計劃#S<n>…], "plans", "keys": [(計劃, 條款號)…]}])、
     pdata、split、default、bound(所有計劃綁的測試,_choice_bound_names)。cache 見 _choice_spec_calc。"""
@@ -107603,9 +107732,8 @@ def _choice_guard(rr, rng, at_sha, deadline=None, cache=None, langs=("kotlin",))
     for prel in live:
         text = env_text(tenv, prel) or ""
         rows = [r for r in clause_bindings(text, split, default, methods_for, hay_for, profile_of=_platform_profile_of(pdata)) if r.get("defined")]
-        keeps, _variant = _spec_gate_keeps_rows(text, rows)
         for r in rows:
-            if r.get("state") != "bound" or r["id"] in keeps:
+            if r.get("state") != "bound":
                 continue
             for ref in r.get("refs") or []:
                 try:
@@ -108118,12 +108246,12 @@ def _choice_kill_guard(rr, rng, at_sha, res=None):
                                                   for y in (res or {}).get("lines") or [])]
     if not guard["tests"]:
         profs = "、".join(_CHOICE_LANGS[x]["profile"] for x in (todo_langs or [y for y in _CHOICE_LANGS if y in langs]))
-        print(f"⚠ 碰到的計劃沒有可守的測試條款(條款都是 [manual:]、[keeps],或綁的測試不在 {profs} 平台)——這次的選擇點只能人驗,一個壞法都不跑;"
+        print(f"⚠ 碰到的計劃沒有可守的測試條款(條款都是 [manual:],或綁的測試不在 {profs} 平台)——這次的選擇點只能人驗,一個壞法都不跑;"
               "要看的行列在最後的〈待看〉", file=sys.stderr)
         return guard
     for lang in [x for x in todo_langs if not _choice_lang_tests(guard, x)]:
         n = sum(1 for y in res["lines"] if _choice_lang_of(y["file"]) == lang and y["status"] in ("mutant", "not_unique"))   # 只數要處置的行(乾節點不算)
-        print(f"⚠ 跳過 {n} 行 {_CHOICE_LANGS[lang]['label']} 的選擇點:沒有測試守,只能人驗(碰到的計劃條款都是 [manual:]、[keeps],"
+        print(f"⚠ 跳過 {n} 行 {_CHOICE_LANGS[lang]['label']} 的選擇點:沒有測試守,只能人驗(碰到的計劃條款都是 [manual:],"
               f"或綁的測試不在 {_CHOICE_LANGS[lang]['profile']} 平台)", file=sys.stderr)
         res["lines"] = [y for y in res["lines"] if _choice_lang_of(y["file"]) != lang]
     plats = guard["pdata"]["platforms"]
@@ -109455,7 +109583,8 @@ def _choice_fm_end(lines):
 
 
 def _choice_plan_view(text, tidx):
-    """一份計劃 → 判讀用的視圖:clauses {條款號: 定義行原文}、bound(有綁測試的條款號:綁了 [test:] 而且不是 [keeps];[manual:] 不算)、
+    """一份計劃 → 判讀用的視圖:clauses {條款號: 定義行原文}、bound(有綁測試的條款號,標 [keeps] 的照算;[manual:] 不算)、
+    keeps(標了 [keeps] 的條款號:存活的處置要另開一條,不能把新測試綁到它)、
     manual(人工驗條款的條款號,第 3 層也認)、refs {條款號: [測試引用…]}、expected(預期值表那一節的原文)、sections(_choice_plan_sections)、block(條款原文接預期值表,第 2 層的「仍不在條款裡」)、
     all(條款全文接正文,第 1、4 層的依據)、scope {條款號: 範圍回指}(選擇點範圍提示路一用,不進判讀依據)。tidx 是 _platform_test_index 的結果(clause_bindings 認測試用)。
     條款原文剝掉看得見的 [scope:]/[noclause:](_scope_marks_strip;條款回指範圍_計劃 範圍 1):補標不讓判讀變成待複核。"""
@@ -109464,7 +109593,7 @@ def _choice_plan_view(text, tidx):
     rows = [r for r in clause_bindings(text, split, default, methods_for, hay_for) if r.get("defined")]
     keeps, _variant = _spec_gate_keeps_rows(text, rows)
     clauses = {r["id"]: _scope_marks_strip(lines[r["line"] - 1]) if 0 < r["line"] <= len(lines) else "" for r in rows}   # 補 [scope:] 不動判讀依據(條款回指範圍_計劃 範圍 1)
-    bound = {r["id"] for r in rows if r.get("refs") and r["id"] not in keeps}
+    bound = {r["id"] for r in rows if r.get("refs")}
     # 人工驗條款(Projects/選擇點判讀誤報修補_計劃〈用詞〉):state=manual、不是 [keeps]、[manual:] 不是全部以「已撤除」起頭(同 _ns_tr_manual_clauses 的撤除判法)
     manual = {r["id"] for r in rows if r.get("state") == "manual" and r["id"] not in keeps
               and not all(str(m).startswith("已撤除") for m in r.get("manual") or [])}
@@ -109472,7 +109601,7 @@ def _choice_plan_view(text, tidx):
     secs = _choice_plan_sections(text, {r["line"] for r in rows})
     ids = sorted(clauses, key=lambda c: int(c[1:]))
     cl = "\n".join(f"{c}\t{clauses[c]}" for c in ids)
-    return {"clauses": clauses, "bound": bound, "manual": manual, "refs": {r["id"]: list(r.get("refs") or []) for r in rows}, "expected": exp, "sections": secs,
+    return {"clauses": clauses, "bound": bound, "keeps": keeps, "manual": manual, "refs": {r["id"]: list(r.get("refs") or []) for r in rows}, "expected": exp, "sections": secs,
             "block": cl + "\n" + exp, "all": cl + "\n" + "\n".join(f"{n}\t{t}" for n, t in secs),
             "scope": {r["id"]: list(r.get("scope") or []) for r in rows}}
 
@@ -110575,7 +110704,7 @@ def _choice_layer_cite(layer, ok, plans, ctx):
 
 
 def _choice_layer_rule_errs(layer, it, ok, plans, ctx):
-    """各層的出處要求(〈範圍〉9):第 3 層至少一項是有綁測試或人工驗的條款(不是 [keeps];Projects/選擇點判讀誤報修補_計劃〈範圍〉1);第 2 層至少一項是段名、引句不在任何條款原文與預期值表裡;
+    """各層的出處要求(〈範圍〉9):第 3 層至少一項是有綁測試或人工驗的條款(同時標 [manual:] 與 [keeps] 的不算;Projects/選擇點判讀誤報修補_計劃〈範圍〉1);第 2 層至少一項是段名、引句不在任何條款原文與預期值表裡;
     第 1 層問題含「當」「要」「還是」「現在」;第 4 層理由至少 10 實字。旁證項(是條款記 None)只准出現在第 2 層(Projects/選擇點判讀誤報修補_計劃〈範圍〉4)。"""
     if "tried" in it and layer != 4:
         return ["tried 只給第 4 層(列試過哪些輸入都分不出改壞前後)"]
@@ -110584,7 +110713,7 @@ def _choice_layer_rule_errs(layer, it, ok, plans, ctx):
     if layer != 2 and any(is_cl is None for _j, _b, is_cl, _s in ok):
         return [f"第 {layer} 層的 basis 不能引旁證(旁證只撐第 2 層;第 3 層要引計劃的條款)"]
     if layer == 3 and _choice_layer_cite(3, ok, plans, ctx) is None:
-        return ["第 3 層要至少一項 where 是那份計劃有綁測試或人工驗的條款號(不是 [keeps]、不是已撤除的人工驗),引句出自那條條款"]
+        return ["第 3 層要至少一項 where 是那份計劃有綁測試或人工驗的條款號(同時標 [manual:] 與 [keeps] 的、已撤除的人工驗都不算),引句出自那條條款"]
     if layer == 2 and not any(not is_cl for _j, _b, is_cl, _s in ok):
         return ["第 2 層要至少一項 where 是計劃正文的段名或旁證的段名,引句出自那一段"]
     if layer == 2 and _choice_layer_cite(2, ok, plans, ctx) is None:
@@ -112115,6 +112244,7 @@ _CHOICE_PUSH_FIX = {
     "存活·第2層": "判讀:正文寫了、條款沒收 → 照判讀引的那一句(計劃正文或旁證)補一條條款與邊界測試;依據裡有提交說明或內文提到這支檔的筆記(可信度低)的先問人:lumos situation-rule --point <檔>:<行> --plan <計劃> "
                  "--clause \"<新條款文字>\" --test <測試名>(父條款唯一時由工具自動帶(Kotlin 照經過的條款、C# 與 Swift 照計劃範圍),多條或沒有候選來源時擋下列出候選,用 --parent S<n> 指定、要寫成頂層明講 --parent none)",
     "存活·第3層": "判讀:條款寫了、測試沒驗到 → 在條款 <計劃#SN> 補一支驗到這個邊界的測試,綁到那一條的 [test:],補完重跑 lumos choice-kill;"
+                 "條款標了既有行為([keeps])的:新測試不能綁上去,另開一條不標的條款綁新測試;"
                  "條款只標人工驗的:補一支自動測試綁上去,寫不出來就人確認後整條放行(底下每個存活各記一筆)lumos lint-waive choice-clause:Projects/<計劃名>#S<n> "
                  "--note \"不適用:<為什麼寫不出自動測試>\",要逐行就 lumos lint-waive choice:<檔>:<行> --note \"不適用:人工驗條款 <計劃#SN>,<為什麼寫不出自動測試>\"",
     "存活·第4層": "判讀建議等價:列了試過的輸入的,人照那幾組確認後 lumos lint-waive choice:<檔>:<行> --note \"等價:<理由>\";"
@@ -112430,7 +112560,7 @@ def _choice_push_drop_unguarded(res, guard, langs, need_xs):
     """沒有同語言的測試守(逐語言判):那個語言的行只能人驗——不擋、印一行提醒、從要判的行拿掉(〈待看〉照列);別的語言照判。"""
     for lang in [x for x in _CHOICE_LANGS if x in langs]:
         if not _choice_lang_tests(guard, lang) and (len(langs) == 1 or any(_choice_lang_of(x["file"]) == lang for x in need_xs)):
-            print(f"[spec-gate 推送前] 選擇點:這次的選擇點沒有測試守,只能人驗(碰到的計劃條款都是 [manual:]、[keeps],或綁的測試不在 {_CHOICE_LANGS[lang]['profile']} 平台)")
+            print(f"[spec-gate 推送前] 選擇點:這次的選擇點沒有測試守,只能人驗(碰到的計劃條款都是 [manual:],或綁的測試不在 {_CHOICE_LANGS[lang]['profile']} 平台)")
             res = dict(res, lines=[x for x in res["lines"] if _choice_lang_of(x["file"]) != lang])
     return res
 
@@ -112702,7 +112832,7 @@ _CHOICE_VERDICT_ZH = {"waived": "已放行", "killed": "殺掉", "stale": "過�
 
 
 def _choice_lang_unguarded(guard, rel):
-    """這支檔的語言有沒有同語言的測試守(碰到的計劃條款全是人工驗或 [keeps],或綁的測試不在那個語言的平台)→ 沒有時 True。"""
+    """這支檔的語言有沒有同語言的測試守(碰到的計劃條款全是人工驗,或綁的測試不在那個語言的平台)→ 沒有時 True。"""
     return not _choice_lang_tests(guard, _choice_lang_of(rel))
 
 
@@ -112838,14 +112968,21 @@ def _choice_clause_name(key):
 
 
 def _choice_clause_kind(key, ctx):
-    """條款現在的樣子 → "manual" 人工驗、"bound" 有綁測試、"gone" 條款已不在、"other"(標了 [keeps]、已撤除、沒綁到測試)。"""
+    """條款現在的樣子 → "manual" 人工驗、"bound" 有綁測試、"keeps" 標了既有行為又有綁測試、"gone" 條款已不在、
+    "other"(已撤除、沒綁到測試、同時標人工驗與既有行為)。"""
     v = ctx.view(key[0]) if ctx is not None else None
     if v is None or key[1] not in v["clauses"]:
         return "gone"
-    return "bound" if key[1] in v["bound"] else "manual" if key[1] in v["manual"] else "other"
+    if key[1] in v["bound"]:
+        return "keeps" if key[1] in v.get("keeps", ()) else "bound"
+    return "manual" if key[1] in v["manual"] else "other"
 
 
-_CHOICE_CLAUSE_KIND_ZH = {"manual": "人工驗", "bound": "有綁測試", "gone": "條款已不在", "other": "不是人工驗也沒綁測試"}
+_CHOICE_CLAUSE_KIND_ZH = {"manual": "人工驗", "bound": "有綁測試", "keeps": "既有行為", "gone": "條款已不在", "other": "不是人工驗也沒綁測試"}
+
+
+# 標 [keeps] 的條款只收計劃建立前就有的測試,新測試綁上去規格閘會擋(Projects/既有行為測試比兩版清單_計劃 範圍 1)
+_CHOICE_KEEPS_FIX = "這一條標了既有行為([keeps]),新測試不能綁上去:另開一條不標 [keeps] 的條款,寫清楚這個邊界要怎樣,把新測試綁到新的那一條"
 
 
 def _choice_rerun_only(xs):
@@ -112862,8 +112999,10 @@ def _choice_clause_fix(key, rows, kind):
                    f"{_kill_esc(_sh_quote(_CHOICE_CLAUSE_PREFIX + _choice_clause_name(key)))} --note \"不適用:<為什麼寫不出自動測試>\"")
     elif good and kind == "bound":
         out.append(f"補一支測試驗到這個邊界、綁到這一條的 [test:],再重跑:{_kill_esc(_choice_rerun_only(good))}")
+    elif good and kind == "keeps":
+        out.append(f"{_CHOICE_KEEPS_FIX},再重跑:{_kill_esc(_choice_rerun_only(good))};壞法本身不適用就 lumos lint-waive choice:<檔>:<行> --note \"<等價|不是需求|不適用>:<理由>\"")
     elif good:
-        out.append("條款改過或不在了,重跑 lumos choice-layer --template 重判" if kind == "gone" else "這一條標了維持既有行為、已撤除或綁的測試不在,先補測試或重判")
+        out.append("條款改過或不在了,重跑 lumos choice-layer --template 重判" if kind == "gone" else "這一條已撤除、綁的測試不在,或同時標了人工驗與既有行為,先補測試或重判")
     if pend:
         out.append(f"{len(pend)} 個待複核:重跑 lumos choice-layer --template 重判,判完再處置")
     return out
@@ -113177,8 +113316,11 @@ def _lint_waive_clause_stop(rr, key, ctx, rows):
     if kind == "bound":
         return 2, (f"擋下:{name} 有綁測試,存活代表那支測試沒驗到這個邊界——補一支測試、綁到這一條的 [test:],不整條放行"
                    + (f"。底下 {len(xs)} 個存活:{_choice_locs(xs)}。補完重跑:\n  {_kill_esc(_choice_rerun_only(xs))}" if xs else ""))
+    if kind == "keeps":
+        return 2, (f"擋下:{name} 有綁測試,不整條放行。{_CHOICE_KEEPS_FIX};壞法本身不適用就一行一行放行:lumos lint-waive choice:<檔>:<行>"
+                   + (f"。底下 {len(xs)} 個存活:{_choice_locs(xs)}" if xs else ""))
     if kind == "other":
-        return 2, f"擋下:{name} 不是人工驗條款(標了維持既有行為、已撤除,或綁的測試不在);沒有放行任何一行"
+        return 2, f"擋下:{name} 不是人工驗條款(已撤除、綁的測試不在,或同時標了既有行為);沒有放行任何一行"
     if not rows:
         waivers, _err = _lint_waivers_load(rr)
         n = sum(1 for w in waivers.values() if w.get("clause") == _choice_clause_name(key))
@@ -113312,7 +113454,7 @@ def _situation_rule_point_done(rr, head, pn, prel, text, ident):
 
 def _situation_rule_point_seg(rr, head, x, branch, diff):
     """這一行在帳上的判讀與覆蓋回指(需求缺口那一道與父條款候選共用一份)→ {"ent": 帳上這一行最新的 layer、reach 事件(讀不到是空的),
-    "seg": (判讀狀態或 None, 最新 reach 或 None, reach 有效) 或 None, "why": 算不出來的原因或 None}。範圍自己再算一次(不改 _situation_rule_point_target
+    "seg": (判讀狀態或 None, 最新 reach 或 None, reach 有效) 或 None, "why": 算不出來的原因或 None, 判讀引的條款標了既有行為時另有 "cite_keeps": True}。範圍自己再算一次(不改 _situation_rule_point_target
     的回傳形狀);守的測試、帳、_choice_seg_fill 照 choice-points 那一套;_choice_seg_fill 逾時不丟例外,所以算完自己比時鐘。"""
     key, out = (x["file"], x["fp"]), {"ent": {}, "seg": None, "why": None}
     deadline = time.monotonic() + _CHOICE_CLI_SCAN_TIMEOUT
@@ -113339,6 +113481,9 @@ def _situation_rule_point_seg(rr, head, x, branch, diff):
         out["why"] = "守的測試算不出來:逾時"
         return out
     out["seg"] = seg
+    cite = _choice_clause_of(seg[0]["doc"]) if seg and seg[0] else None
+    if cite and _choice_clause_kind(cite, sc["ctx"]) == "keeps":
+        out["cite_keeps"] = True
     r = out["ent"].get("reach")
     if r is not None and not (seg and seg[2]):   # 回指無效時才多判一次(有效的用不到;Projects/選擇點寫回實跑問題修補_計劃〈範圍〉1)
         out["src_same"] = _situation_rule_src_same(rr, head, x, r)
@@ -113392,8 +113537,8 @@ def _situation_rule_point_gap(info, gap):
     if layer == 3:
         man = ("條款只標人工驗條款(沒有自動測試):補一支自動測試綁上去,寫不出來就人確認後整條放行 lint-waive choice-clause:Projects/<計劃名>#S<n> --note \"不適用:<為什麼>\",或逐行 lint-waive choice:<檔>:<行>;"
                if (st.get("doc") or {}).get("cite_manual") is True else "")
-        return _situation_rule_say("判讀是第 3 層(條款寫了、測試沒驗到):需求已經有,在那條條款補一支驗到這個邊界的測試、綁到它的 [test:]、"
-                                   f"重跑 lumos choice-kill;{man}{tail}")
+        how = f"{_CHOICE_KEEPS_FIX}、" if info.get("cite_keeps") else "在那條條款補一支驗到這個邊界的測試、綁到它的 [test:]、"
+        return _situation_rule_say(f"判讀是第 3 層(條款寫了、測試沒驗到):需求已經有,{how}重跑 lumos choice-kill;{man}{tail}")
     if layer == 4 and _choice_layer_tried(st.get("doc")) is None:
         return _situation_rule_say("判讀是未決(說等價但沒列試過哪些輸入,不建議放行):先 lumos choice-layer --template --redo <檔:行> 重判,"
                                    f"要它列出試過哪些輸入都分不出改壞前後;{tail}")
@@ -117359,7 +117504,7 @@ def main():
     p.add_argument("--gap", dest="sr_gap", help="只跟 --point 用:人裁定這個存活是哪一種需求缺口,spec-missing(規格沒寫)或 body-only(計劃正文寫了、條款沒收);"
                    "人裁定之後才帶。"
                    "〈需求缺口〉選擇點存活(--point)只有「需求確實漏掉」才寫回成條款:帳上判讀是第 1 層(規格沒寫)或第 2 層(計劃正文或旁證寫了、條款沒收;依據有提交說明時確認畫面多印一行可信度低,先跟人確認)時直接寫;"
-                   "判讀是第 3 層(條款寫了、測試沒驗到)就在那條條款補測試(條款只標人工驗的補自動測試,寫不出來人確認後放行),第 4 層(建議等價)或不是需求就放行,都不寫條款;還沒判讀先跑 lumos choice-layer。"
+                   "判讀是第 3 層(條款寫了、測試沒驗到)就在那條條款補測試(條款標了 [keeps] 的另開一條不標的綁新測試;條款只標人工驗的補自動測試,寫不出來人確認後放行),第 4 層(建議等價)或不是需求就放行,都不寫條款;還沒判讀先跑 lumos choice-layer。"
                    "判讀跟人的裁定不同、或還沒判讀而人已經裁定這是需求缺口時,才帶 --gap spec-missing 或 --gap body-only——它代表人的裁定,不是補上就能過的開關;"
                    "AI 代跑帶它寫回的筆數會在 lumos gov --stats 單獨統計。"
                    "行為改變(2026-12):--point 不帶 --parent 時不再一律寫成最後一條:有唯一候選就寫成它的子條款,解不出唯一就擋下請人用 --parent S<n> 指定,"

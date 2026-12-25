@@ -942,7 +942,7 @@ def t_cs_choice_guard_same_lang_judge():
         roots += list(ktlone)
         r = _ckp_push(ktlone[0], ktlone[1])
         check("S5 講 Kotlin 的字樣跟改動前逐字相同(只有 Kotlin 平台、條款都是人驗)",
-              "選擇點:這次的選擇點沒有測試守,只能人驗(碰到的計劃條款都是 [manual:]、[keeps],或綁的測試不在 kotlin-junit 平台)" in r.stdout, r.stdout[-500:])
+              "選擇點:這次的選擇點沒有測試守,只能人驗(碰到的計劃條款都是 [manual:],或綁的測試不在 kotlin-junit 平台)" in r.stdout, r.stdout[-500:])
         # ── 條款綁 類別.方法:C# 平台取方法段判存在(真的測試索引);Kotlin 平台照舊整串比 ──
         dot = _cs_repo({_CS_MAIN: cs_src}, config=_CS_BOTH,
                        clauses=("- [S1] 當使用者開啟頁面,系統 應 顯示輸入框 [test:api:VmTests.bravoCase]\n"
