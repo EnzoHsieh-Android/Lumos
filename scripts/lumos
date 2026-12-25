@@ -34749,6 +34749,43 @@ def _kill_mask_paths(text, wt, home=None):
     return text
 
 
+# 印給人看的輸出摘錄裡要遮掉的憑證:私鑰區塊、認證標頭(不分種類,整行的值)、Bearer 權杖、網址裡的帳密、常見權杖的固定開頭,
+# 「名稱含密碼類字樣」後面接值的寫法(= : => 、-選項 值、Gradle 的 名稱 '值' 與 名稱.set("值")、XML 的標籤與 name/value 屬性),
+# 與 curl 的 -u 帳:密(只認 curl:docker、git 的 -u 甲:乙 不是憑證)。
+# 名稱後面接例外類別(TokenException)或程式檔副檔名(Token.kt:3:5)的不是憑證,照印,不然看不出是哪個檔;名稱前面不吃字元(只換值,前面原樣留著),長行不會來回重掃。
+# 值:引號裡的跳脫引號不算結尾,沒關的引號遮到行尾;一兩個標點(Unexpected token: })與 null、true、false 不是憑證,照印。
+# 「expected token: <abc>」這種字面分不出是不是權杖,寧可多遮
+_KILL_CRED_QUOTED = r"""(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')"""
+_KILL_CRED_VALUE = (r"""(?![^\w\s"'\\]{1,2}(?:\s|\Z)|(?:null|true|false)(?:[\s,;)}\]]|\Z))"""
+                    r"(?:" + _KILL_CRED_QUOTED + r"""|\\["'][^\n]*?\\["']|\\?["'][^\n]*|\S+)""")
+_KILL_CRED_NAME = (r"(?:passw(?:or)?d|passphrase|pwd|storepass|keypass|secret|token|credential|(?:api|private|access|signing|encryption|deploy|ssh)[_-]?key)"
+                   r"(?![\w.]{0,40}(?:Exception|Error)\b|[\w.]{0,40}\.(?:kt|kts|java|cs|swift|py|gradle|groovy)\b)[\w.\-]{0,40}")
+_KILL_CRED_RES = (
+    (re.compile(r"-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----.*?(?:-----END [A-Z ]{0,30}PRIVATE KEY-----|\Z)", re.S), "***"),
+    (re.compile(r"""(?i)(authorization["']?[ \t]{0,20}[:=][ \t]{0,20})[^\n]+"""), r"\1***"),
+    (re.compile(r"(?i)\b(bearer)\s+[\w.~+/=\-]{6,}"), r"\1 ***"),
+    (re.compile(r"://[^\s/]{1,300}@"), "://***@"),
+    (re.compile(r"\b(?:gh[pousr]_|github_pat_|glpat-|xox[abprs]-|sk-|AKIA|AIza|eyJ)[\w.\-]{12,}"), "***"),
+    (re.compile(r"""(\bcurl\b[^\n]{0,300}?\s(?:-[A-Za-z]{0,10}u|--user)[ \t=]{0,20})(?:"[^"\n:]*:[^"\n]*"|'[^'\n:]*:[^'\n]*'|[^\s:"']{1,200}:\S+)"""), r"\1***"),
+    (re.compile(r"(?i)(<[^<>\n]{0,100}?" + _KILL_CRED_NAME + r"[^<>\n]{0,100}>)[^<]{1,2000}(?=</)"), r"\1***"),
+    (re.compile(r"(?i)(" + _KILL_CRED_NAME + r"""["'][ \t]{1,20}value[ \t]{0,20}=[ \t]{0,20})""" + _KILL_CRED_QUOTED), r"\1***"),
+    (re.compile(r"(?i)(" + _KILL_CRED_NAME + r"""\\?["']?\s{0,20}(?:=>|[:=])\s{0,20})""" + _KILL_CRED_VALUE), r"\1***"),
+    (re.compile(r"(?i)((?<!\S)--?[\w.\-]{0,40}?" + _KILL_CRED_NAME + r"[ \t]{1,20})" + _KILL_CRED_VALUE), r"\1***"),
+    # 單獨一個 token、secret 後面接引號多半是語法錯誤訊息(Unexpected token 'x'),不算;storePassword 'x'、authToken 'x' 才算
+    (re.compile(r"(?i)((?!(?<!\w)(?:secret|token|credential))" + _KILL_CRED_NAME + r"[ \t]{1,20})" + _KILL_CRED_QUOTED), r"\1***"),
+    (re.compile(r"(?i)(" + _KILL_CRED_NAME + r"[ \t]{0,20}\([ \t]{0,20})" + _KILL_CRED_QUOTED), r"\1***"),
+)
+
+
+def _kill_mask_creds(text):
+    """測試或建置工具的輸出印給人看之前遮憑證(_KILL_CRED_RES);先剝終端控制序列,免得夾在名稱與值中間認不得。
+    認不得的寫法遮不到,所以呼叫端另有長度上限、不整份照印。目前只有覆蓋分析失敗那條路用([[Issues/殺傷力驗證印的建置輸出沒遮憑證]])。"""
+    text = _SS_ANSI_RE.sub("", text)
+    for rx, to in _KILL_CRED_RES:
+        text = rx.sub(to, text)
+    return text
+
+
 def _kill_fail_excerpt(out, wt, home=None):
     """一次執行的輸出(_kill_run 回的全文)→ 失敗摘錄:先遮路徑(_kill_mask_paths)再挑錯誤行——以 _KILL_EXCERPT_HEADS 開頭、以 ` FAILED` 結尾,
     或 `* What went wrong:` 那一行到下一個空行之前;每行截 _KILL_EXCERPT_LINE 字、依原順序接起來取前 _KILL_EXCERPT_MAX 字;
@@ -37633,9 +37670,9 @@ class _KillPrep:
         # 量不完也繼續量(Projects/選擇點寫回實跑問題修補_計劃〈範圍〉4):只在多量的存得進續跑快取時才開(資料夾拿得到、至少一支算得出快取路徑)
         keep = self.cache is not None and any(self._cache_path(c.gkey, n) for n in todo)
         partial = _choice_cov_partial(self.remaining) if keep else None
-        had, got0 = sum(1 for n in todo if cmd_of[n] in c.baselines), len(cb.got)
+        had = sum(1 for n in todo if cmd_of[n] in c.baselines)
         if not _kill_measure_singles(c, todo, cmd_of, self.remaining, wrap=cb.wrap, after=cb.after, partial=partial):
-            self._short_note(c, cb, todo, cmd_of, partial, had, got0)
+            self._short_note(c, cb, todo, cmd_of, partial, had)
         cand = cb.settle()
         if not cand:
             return cb.why, {}, set()
@@ -37645,19 +37682,19 @@ class _KillPrep:
                 cb.why[n] = bad or "分析失敗"
         return cb.why, hits, nolines
 
-    def _short_note(self, c, cb, todo, cmd_of, partial, had, got0):
-        """量基準沒量完時印一行(〈範圍〉4):只看這個平台這次要量的清單——新記進基準幾支、新增幾份覆蓋資料、還差幾支。只報支數,不估秒數與還要跑幾次;
+    def _short_note(self, c, cb, todo, cmd_of, partial, had):
+        """量基準沒量完時印一行(〈範圍〉4):只看這個平台這次要量的清單——新記進基準幾支、留進續跑快取幾份、還差幾支。只報支數,不估秒數與還要跑幾次;
         只有「多量的真的留在續跑快取」那一種才說再跑一次會接著量。"""
         left = sum(1 for n in todo if cmd_of[n] not in c.baselines)
         if not left:
             return
-        new, kept = len(todo) - left - had, len(cb.got) - got0
+        new, kept = len(todo) - left - had, cb.kept
         if partial is None:
             msg = f"這次新量 {new} 支、還差 {left} 支,調大 --max-seconds 再跑"
         elif new <= 0:
             msg = "這個時限連一支都量不完(第一支含編譯),調大 --max-seconds 再跑"
         elif kept <= 0 or cb.tripped:
-            msg = f"這次量了 {new} 支,但沒有留下可以沿用的覆蓋資料(基準不綠、覆蓋沒產出或覆蓋斷路)、還差 {left} 支"
+            msg = f"這次量了 {new} 支,但沒有留下可以沿用的覆蓋資料(基準不綠、覆蓋沒產出、覆蓋斷路或存不進續跑快取)、還差 {left} 支"
         else:
             msg = (f"這次新量 {new} 支、還差 {left} 支;已量的留在續跑快取(24 小時內有效),再跑一次會接著量,"
                    "要少跑幾次就帶大一點的 --max-seconds")
@@ -37666,7 +37703,8 @@ class _KillPrep:
     def _analyze(self, c, shape, variant, cand, got, groups, cold=False):
         """④ 一次 Gradle 呼叫在 Gradle 程序裡用 JaCoCo 分析 API 讀 cand 的覆蓋資料檔 → ({名: 經過的 group 集合}(輸出缺那支或型別不對就不放), 沒有指令紀錄的 group 集合,
         失敗原因或空字串)。逾時照 _choice_cov_analyze_cap(cold:這次全部命中快取、沒有逐支單跑把樹編好,再加一次完整編譯上限);剩下的時間不夠「逾時加一個壞法的預估(已量基準的平均)」就不做(時間不夠;代碼審 r1 F6);
-        樹上沒有類別(分析腳本回 noclasses)記分析失敗(暫時性;r1 F4);帶當場收的標記。"""
+        樹上沒有類別(分析腳本回 noclasses)記分析失敗(暫時性;r1 F4);帶當場收的標記。
+        每個「分析失敗」的出口都在標準錯誤講是哪一種(_analyze_fail);帳上的原因照舊只記「分析失敗」。"""
         import json
         import math
         cap = _choice_cov_analyze_cap(len(cand), cold=cold, floor=c.floor)
@@ -37680,24 +37718,48 @@ class _KillPrep:
         out = os.path.join(c.scratch, "lumos-cov-out.json")
         man = os.path.join(c.scratch, "lumos-cov-manifest.json")
         ainit = _choice_merge_init_path(c, _CHOICE_COV_ANALYZE_NAME)
+        if ainit is None or not _choice_init_file_write(ainit, _CHOICE_COV_ANALYZE):
+            return self._analyze_fail(c, "分析初始化腳本寫不進去")
+        step = "分析清單寫不進去"
         try:
-            if ainit is None or not _choice_init_file_write(ainit, _CHOICE_COV_ANALYZE):
-                raise OSError("分析初始化腳本寫不進去")
             with open(man, "w", encoding="utf-8") as fh:
                 json.dump({"variant": variant, "out": out, "execs": [[k, got[n]] for k, n in enumerate(cand)],
                            "mutants": [{k2: v for k2, v in dict(self.req[g], i=idx[g]).items() if k2 != "exc"} for g in groups]}, fh)
+            step = "上一次的分析輸出刪不掉"
             if os.path.exists(out):
                 os.unlink(out)
-        except OSError:
-            return {}, set(), "分析失敗"
+        except OSError as e:
+            return self._analyze_fail(c, f"{step}({type(e).__name__})")
         acmd = _choice_cov_analyze_cmd(c.run_cmd, shape, ainit, man)
         if acmd is None:
-            return {}, set(), "分析失敗"
-        rc, _tail, _el, to = _kill_run(acmd, c.run_dir, cap, merge=self)
+            return self._analyze_fail(c, "組不出分析指令(run_cmd 裡 --tests 之前找不到單元測試任務)")
+        rc, tail, _el, to = _kill_run(acmd, c.run_dir, cap, merge=self)
         c.mstate["r"] = int(time.time())
         if self.interrupted:
             raise _KillHalt()
-        return _choice_cov_parse(_choice_cov_read(out) if rc == 0 and not to else None, cand, idx)
+        if to:
+            return self._analyze_fail(c, f"分析指令逾時(上限 {cap:.0f} 秒)", tail)
+        if rc != 0:
+            return self._analyze_fail(c, f"分析指令回 {rc}", tail)
+        return self._analyze_read(c, out, cand, idx, tail)
+
+    def _analyze_read(self, c, out, cand, idx, tail):
+        """分析指令跑成功之後讀它的輸出檔 → _analyze 的回傳值;讀不到、形狀不對、樹上沒有類別、缺某幾支測試都各講一種。"""
+        raw = _choice_cov_read(out)
+        hits, nolines, bad = _choice_cov_parse(raw, cand, idx)
+        if bad:
+            return self._analyze_fail(c, _choice_cov_doc(raw)[1], tail)
+        lost = [n for n in cand if n not in hits]
+        if lost:   # 只有這幾支不明(_measure 記),其他照用
+            self._analyze_fail(c, f"分析輸出缺 {len(lost)} 支測試或型別不對(例:{str(lost[0])[:80]}),只有這幾支算不明")
+        return hits, nolines, ""
+
+    def _analyze_fail(self, c, why, out=None):
+        """分析失敗的一個出口:在標準錯誤印一行講是哪一種(平行時照份別加前綴)→ _analyze 的失敗回傳值。out 給了就接輸出摘錄,
+        照跑測試失敗的統一組法(_kill_fail_why_line:單行、有上限、一定看得到結尾);★先遮憑證再摘★,摘錄切在值中間時才不會剩半段沒遮到。"""
+        ex = "" if out is None else f";輸出:{_kill_fail_why_line(_kill_mask_creds(out), c.wt)}"
+        print(f"⚠ {_kill_esc(_kill_gkey_label(c.gkey))}:覆蓋分析失敗——{_kill_esc(why)}{ex}", file=sys.stderr)
+        return {}, set(), "分析失敗"
 
 
 class _KillPrepAbort(Exception):
@@ -38440,7 +38502,7 @@ class _KillCovBase:
         self.meth = {n: _kill_method_name(n, c.pdata) for n in names}
         self.why, self.got, self.seen, self.wrapped, self.any_proj = {n: "" for n in names}, {}, [], {}, False
         self.tripped, self.trip_why, self.red_streak, self.full = False, "", 0, max(600.0, c.floor)
-        self._cmd = {}
+        self._cmd, self.store_said, self.kept = {}, False, 0   # kept:這次量的、覆蓋資料與基準都留進續跑快取的支數
 
     @classmethod
     def start(cls, prep, c, names, pkgs):
@@ -38475,19 +38537,31 @@ class _KillCovBase:
         if not self.tripped and self.seen and len(self.seen) >= need and not any(self.seen[:need]):
             self.trip("覆蓋接不起來", f"前 {need} 支 Robolectric 測試的覆蓋資料裡專案類別有紀錄數都是 0(覆蓋設定沒生效)")
 
-    def take(self, n, data, dst):
-        """一份覆蓋資料檔已經在 dst(或 dst 是 None:存不下來):記 got、數專案類別、看是不是 Robolectric(_choice_cov_exec_robo:建 Android 環境的類別有執行紀錄);
+    def take(self, n, data):
+        """一份覆蓋資料(原文;讀不出來是 None)→ 自己留一份(own)、記 got、數專案類別、看是不是 Robolectric(_choice_cov_exec_robo:建 Android 環境的類別有執行紀錄);
         Robolectric 的 0 是設定沒生效,不是沒碰專案類別(非 Robolectric 的 0 是真的)→ (專案類別有紀錄數或 None, 是不是 Robolectric)。"""
         cnt = _choice_cov_proj_hits(data, self.pkgs) if data is not None else None
         robo = bool(_choice_cov_exec_robo(data)) if cnt is not None else False
-        if dst is None or cnt is None:
+        own = self.own(data) if cnt is not None else None
+        if own is None:
             self.why[n] = "覆蓋資料沒產出"
             return None, False
-        self.got[n] = dst
+        self.got[n] = own
         self.any_proj = self.any_proj or cnt > 0
         if cnt == 0 and robo:
             self.why[n] = "覆蓋接不起來"
         return cnt, robo
+
+    def own(self, data):
+        """分析要讀的那一份:放在自己的暫存資料夾 → 路徑或 None(寫不下)。續跑快取是平行的各份、別的 choice-kill 共用的,
+        別份查快取看到「有資料、沒基準」(這一份正寫到一半)會刪掉重量,清舊快取也會整個刪;分析直接讀快取路徑,檔案就可能在量完到分析之間不見
+        ([[Issues/選擇點平行抽查測試在CI偶發覆蓋分析失敗]])。"""
+        mine = os.path.join(self.c.scratch, f"lumos-cov-{len(self.got)}.exec")
+        try:
+            _write_bytes_atomic(Path(mine), data)
+        except OSError:
+            return None
+        return mine
 
     def cached(self):
         """名稱檢查(_test_name_ok、撞名,同合併道;不合的那支覆蓋算不明、基準照現在逐支流程)與續跑快取:同一個程式內容指紋、同一支測試與所在檔、
@@ -38505,7 +38579,7 @@ class _KillCovBase:
             if data is not None and base is not None and _choice_cov_exec_classes(data) is not None and not self.robo_zero(data):
                 # 連那支的基準一起取用:不然合併快篩會把取快取的每支再逐支重量一次,快取白存(第一段放行後實測:169 支 689 秒)
                 self.c.baselines.setdefault(_run_cmd_expand(self.c.run_cmd, self.meth[n], name_filter=self.nf), base)
-                self.breaker(*self.take(n, data, cp))
+                self.breaker(*self.take(n, data))
                 self.prep.cached_n += 1
                 continue
             for x in (cp, _choice_cov_base_path(cp)) if cp else ():
@@ -38545,7 +38619,8 @@ class _KillCovBase:
         if data is None:
             self.why[n] = "覆蓋資料沒產出"
             return (*res, res[2], False)
-        self.breaker(*self.take(n, data, self.store(n, data, keep=not self.robo_zero(data), base=res)))
+        self.store(n, data, keep=not self.robo_zero(data), base=res)
+        self.breaker(*self.take(n, data))
         return (*res, res[2], False)
 
     def robo_zero(self, data):
@@ -38553,20 +38628,25 @@ class _KillCovBase:
         return _choice_cov_proj_hits(data, self.pkgs) == 0 and bool(_choice_cov_exec_robo(data))
 
     def store(self, n, data, keep=True, base=None):
-        """覆蓋資料檔存進續跑快取(沒有快取、或 keep 為假就放 scratch;原子寫入走 _write_bytes_atomic,代碼審 r2 架構對齊 a2)→ 路徑或 None。
+        """覆蓋資料存進續跑快取(原子寫入走 _write_bytes_atomic,代碼審 r2 架構對齊 a2),連這支的綠基準一起存,續跑取用時不必再量(_choice_cov_base_read)
+        → 快取路徑;沒有快取、keep 為假或寫不進去是 None。兩個檔都存好才算進 kept。存不進去只是下次要重量,這次照用自己那一份(own),第一次存不進去印一行。
         keep 為假:Robolectric 的專案類別有紀錄數 0(設定沒生效)不進快取,免得下次續跑讀回同一份壞資料、重補永遠補不回來(r2 邊界 b4)。"""
-        dst = (self.prep._cache_path(self.c.gkey, n) if keep else None) or os.path.join(self.c.scratch, f"lumos-cov-{len(self.got)}.exec")
+        dst = self.prep._cache_path(self.c.gkey, n) if keep else None
+        if dst is None:
+            return None
+        saved = None
         try:
             _write_bytes_atomic(Path(dst), data)
-        except OSError:
-            return None
-        if keep and base is not None and dst.endswith(".exec"):   # 連這支的綠基準一起存,續跑取用時不必再量(_choice_cov_base_read)
-            try:   # 基準存不下只是下次續跑要重量,這次的覆蓋資料照用(補修代碼審 r1 邊界 b3)
+            saved = dst
+            if base is not None:   # 基準存不下,這次的覆蓋資料照用(補修代碼審 r1 邊界 b3)
                 _write_bytes_atomic(Path(_choice_cov_base_path(dst)), json.dumps(
                     {"rc": base[0], "tail": base[1][-_CHOICE_COV_BASE_TAIL:], "el": base[2], "to": bool(base[3])}).encode("utf-8"))
-            except OSError:
-                pass
-        return dst
+                self.kept += 1
+        except OSError as e:
+            if not self.store_said:
+                self.store_said = True
+                print(f"⚠ {_kill_esc(_kill_gkey_label(self.c.gkey))}:覆蓋資料存不進續跑快取({type(e).__name__}),這次照用、下次要重量", file=sys.stderr)
+        return saved
 
     def red_rerun(self, n, res, cap):
         """掛覆蓋紅:被剩下時限截斷就記時間不夠、照回;否則不掛再跑一次(帶當場收的標記、上限照剩下的總時限重算),綠就用這次當基準、覆蓋算不明(掛覆蓋才紅),
@@ -38605,16 +38685,26 @@ class _KillCovBase:
         return [n for n in self.names if not self.why[n]]
 
 
+def _choice_cov_doc(raw):
+    """分析輸出的原文 → (內容, 空字串) 或 (None, 哪裡不對)。_choice_cov_parse 照它判失敗,_analyze 拿原因印給人看(同一份判準)。"""
+    import json
+    if raw is None:
+        return None, "分析輸出讀不到(沒產出、不是一般檔或超過大小上限)"
+    try:
+        doc = json.loads(raw)
+    except ValueError:
+        return None, "分析輸出不是 JSON"
+    if (not isinstance(doc, dict) or not isinstance(doc.get("hits"), dict) or not isinstance(doc.get("nolines"), list)
+            or type(doc.get("noclasses")) is not bool):   # 缺 nolines 或 noclasses 也算失敗,不當成「沒經過」(代碼審 r2 邊界 b2)
+        return None, "分析輸出的形狀不對(要有 hits、nolines、noclasses 三個欄位)"
+    return (None, "樹上沒有編好的類別") if doc["noclasses"] else (doc, "")
+
+
 def _choice_cov_parse(raw, cand, idx):
     """分析輸出 → ({名: 經過的 group 集合}, 沒有指令紀錄的 group 集合, 失敗原因或空字串)。讀不到、不是 JSON、hits 不是物件 → 整次分析失敗;
     樹上沒有類別(noclasses 為真)、缺 nolines 或 noclasses → 分析失敗(暫時性,代碼審 r1 F4、r2 b2);hits 缺某支的序號或型別不對 → 那支不放進結果(呼叫端記不明,r1 F5)。"""
-    import json
-    try:
-        doc = json.loads(raw) if raw is not None else None
-    except ValueError:
-        doc = None
-    if (not isinstance(doc, dict) or not isinstance(doc.get("hits"), dict) or not isinstance(doc.get("nolines"), list)
-            or type(doc.get("noclasses")) is not bool or doc["noclasses"]):   # 缺 nolines 或 noclasses 也算失敗,不當成「沒經過」(代碼審 r2 邊界 b2)
+    doc, bad = _choice_cov_doc(raw)
+    if bad:
         return {}, set(), "分析失敗"
     back = {k: g for g, k in idx.items()}
     hits = {}
