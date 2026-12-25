@@ -59,7 +59,7 @@ def t_choice_cov_partial_resume():
 
     def run(cache, nb, ng, settle=(), deadline=600.0, sig="abc123", sigs=None, tripped=False):
         seen = []
-        cb = types.SimpleNamespace(got={}, why={n: "" for n in names}, tripped=tripped, shape=None, variant="Debug", wrap=None, after=None)
+        cb = types.SimpleNamespace(got={}, kept=0, why={n: "" for n in names}, tripped=tripped, shape=None, variant="Debug", wrap=None, after=None)
         cb.cached = lambda: list(names)
         cb.cmd_of = lambda todo: {n: f"run {n}" for n in todo}
         cb.settle = lambda: list(settle)
@@ -71,6 +71,7 @@ def t_choice_cov_partial_resume():
                 c_.baselines[cmd_of[n]] = (0, "", 1.0, False, False)
             for n in todo[:ng]:
                 cb.got[n] = "x.exec"
+                cb.kept += 1
             return False
         m._KillCovBase.start = classmethod(lambda cls, prep, c_, ns, pkgs: cb)
         m._kill_measure_singles = fake
