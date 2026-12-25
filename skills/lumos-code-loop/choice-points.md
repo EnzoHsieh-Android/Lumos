@@ -1,8 +1,8 @@
 # 改動選擇點怎麼做(lumos-code-loop 的附檔)
 
-Kotlin 專案、或明寫 `csharp-xunit` 測試平台的 C# 專案,改到 `.kt`、`.cs` 正式碼時,`code-loop pass` 之前照這份做完;入口是 `SKILL.md`。
+Kotlin 專案、或明寫 `csharp-xunit`、`swift-xctest` 測試平台的 C#、Swift 專案,改到 `.kt`、`.cs`、`.swift` 正式碼時,`code-loop pass` 之前照這份做完;入口是 `SKILL.md`。
 
-**改動選擇點**(支援 Kotlin 與 C#;Kotlin 專案照舊,C# 要在 `.lumos/config.json` 明寫 `csharp-xunit` 測試平台才做,差異見這份最後;宣告了其他程式語言時,選擇點看不懂的檔由 `choice-points` 與推送判定的放行小結印沒看提醒,只提醒不擋,[[Projects/CSharp誠實層_沒檢查要講_計劃]];[[Projects/改動選擇點都要有需求守住_計劃]];照 Google 論文〈Practical Mutation Testing at Scale〉https://arxiv.org/pdf/2102.11378 的差異式變異測試):
+**改動選擇點**(支援 Kotlin、C#、Swift;Kotlin 專案照舊,C# 與 Swift 要在 `.lumos/config.json` 明寫 `csharp-xunit`、`swift-xctest` 測試平台才做,差異見這份最後;宣告了其他程式語言時,選擇點看不懂的檔由 `choice-points` 與推送判定的放行小結印沒看提醒,只提醒不擋,[[Projects/CSharp誠實層_沒檢查要講_計劃]];[[Projects/改動選擇點都要有需求守住_計劃]];照 Google 論文〈Practical Mutation Testing at Scale〉https://arxiv.org/pdf/2102.11378 的差異式變異測試):
 
 推送前規格閘(`spec-gate --push-check`)另起一圈,改到的 `.kt`、`.cs` 正式碼每行用 ast-grep 語法樹挑一個壞法(論文 4.1),**沒有有效處置的行會擋**——缺紀錄、過期、不唯一、跑不出結果、回報上限抽中的存活(上限是有增行的檔數 × 7,論文 2.3)。
 
@@ -20,7 +20,7 @@ Kotlin 專案、或明寫 `csharp-xunit` 測試平台的 C# 專案,改到 `.kt`�
 
 判錯 `--withdraw` 撤回、`--redo` 重判;處置完一批後重跑 --template 複核待複核的。
 
-④之後存活要人處置:需求缺口(判讀第 1 層規格沒寫、第 2 層正文寫了條款沒收)→ 在對話裡講給使用者、同意後 `lumos situation-rule --point <檔>:<行> --plan … --clause … --test … [--parent S<n>|none] --consent "<原話>"`(**會改計劃**,所以排在代碼審通過之前;新條款寫成經過那一行的條款底下的子條款,父條款唯一時由工具自動帶——Kotlin 照覆蓋回指、C# 照計劃範圍——多條、沒有候選來源、或覆蓋回指是補測試之前量的都會擋下並列出候選(照跟條款文字的相似度排),請人帶 `--parent S<n>`,要寫成頂層條款明講 `--parent none`;判讀是第 3、4 層或還沒判讀時不寫條款,人另外裁定是需求缺口才帶 `--gap`,細節見 `lumos situation-rule --help` 的〈需求缺口〉);
+④之後存活要人處置:需求缺口(判讀第 1 層規格沒寫、第 2 層正文寫了條款沒收)→ 在對話裡講給使用者、同意後 `lumos situation-rule --point <檔>:<行> --plan … --clause … --test … [--parent S<n>|none] --consent "<原話>"`(**會改計劃**,所以排在代碼審通過之前;新條款寫成經過那一行的條款底下的子條款,父條款唯一時由工具自動帶——Kotlin 照覆蓋回指、C# 與 Swift 照計劃範圍——多條、沒有候選來源、或覆蓋回指是補測試之前量的都會擋下並列出候選(照跟條款文字的相似度排),請人帶 `--parent S<n>`,要寫成頂層條款明講 `--parent none`;判讀是第 3、4 層或還沒判讀時不寫條款,人另外裁定是需求缺口才帶 `--gap`,細節見 `lumos situation-rule --help` 的〈需求缺口〉);
 
 測試太弱 → 補測試後重跑 choice-kill;
 
@@ -39,3 +39,5 @@ Kotlin 專案、或明寫 `csharp-xunit` 測試平台的 C# 專案,改到 `.kt`�
 **C# 的差異**([[Projects/CSharp選擇點回指_計劃]]):不做合批編譯(壞法編不過不換候選,記跑不出結果、要人處置)、不做合併快篩與逐測試覆蓋;同一處壞法第一支測試建置過之後,後面幾支由工具加 `--no-build` 沿用那次建置,懷疑時設 `LUMOS_SKIP_CHOICE_CS_REUSE=1` 關掉重跑([[Projects/CSharp改壞檢查同一壞法只建置一次_計劃]]);
 
 同樣要裝 ast-grep;生效日另有自己的環境變數 `LUMOS_CHOICE_SINCE_CSHARP`;`run_cmd` 有開跑前檢查、綁定的測試名建議寫 `類別.方法`。寫法與出口見 `../csharp-idioms/choice-points.md`。
+
+**Swift 的差異**([[Projects/iOS改動選擇點_計劃]]):一次只跑一份(同一台模擬器裝不下兩份同名 App);不做合批編譯、合併快篩與逐測試覆蓋,壞法編不過要人處置;生效日的環境變數是 `LUMOS_CHOICE_SINCE_SWIFT`;測試指令用 `xcodebuild-test`。寫法與出口見 `../swift-idioms/choice-points.md`。

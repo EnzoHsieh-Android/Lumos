@@ -179,7 +179,7 @@ var body: some View { List(vm.sortedItems) { Text(Self.f.string(from: $0.date)) 
 
 ## 兩道檢查怎麼接、擋下怎麼改
 
-接線、擋下訊息怎麼改、已知抓不到什麼，都在同資料夾的 [gates.md](gates.md)。要接檢查、或被擋下時才開：
+接線、擋下訊息怎麼改、已知抓不到什麼，都在同資料夾的 [gates.md](gates.md)。改到 `.swift` 要跑選擇點時看 [choice-points.md](choice-points.md)。要接檢查、或被擋下時才開：
 
 | 你碰到的 | 看那一頁的 |
 |---|---|

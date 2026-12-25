@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-10
-updated: 2026-12-24
+updated: 2026-12-25
 self_audit: gpt-5.6-sol/2026-10-07
 about_code_stamp: batch-2026-08-23/2026-08-23/2faf3eec082c
 responsibility: guard kill 殺傷力驗證:合約配方(kill-add/kill-rm)、隔離工作樹裡套宣告式壞法跑綁定測試的八態判定、殺傷力帳本與背書讀者;也是人裁(situation-rule)與改動選擇點(choice-kill)臨時配方的唯一判法(它們只用選用參數接上);choice-kill 準備物件在每個平台組建樹後、跑配方前的呼叫點(prep、prep_only)與它在那棵樹裡做的合批編譯檢查(原樹對照、批次套上與還原、單獨確認、編譯預算)與合併快篩共用的量齊單支基準(_kill_measure_singles);逐支流程、合併快篩、合批編譯與感染觀測四處共用的寫檔圍欄(_kill_target)與還原步驟(_kill_revert)。不負責:挑哪些行產生壞法(規格閘的選擇點那段)、治理帳的判定紀錄
@@ -22,7 +22,7 @@ summary: |-
   KEY:★INVARIANT★ guard kill rc 優先序:survived→rc1、drifted/abort/error→rc2、弱證據(unattributed/timeout)不放行執行錯誤 [test:t_guard_kill_rc_precedence] [audit:sonnet/2026-07-29]
   KEY:★INVARIANT★ guard kill --json 模式**成功跑完時(rc 0/1)** stdout 恰一行合法 JSON(所有診斷走 stderr;rc2 早退路徑不印 JSON=範圍外,明文收窄) [test:t_guard_kill_json_purity] [audit:sonnet/2026-07-29]
   KEY:宣告式壞法(人寫,從業務行為推導非實作反轉;繞開等價變異不可判定)｜run_cmd由config宣告(platforms.X.run_cmd/legacy test.run_cmd,{method}佔位+shlex.quote+killpg;平台寫了模組指令表 module_cmds 時,筆記登記的配方與臨時配方都照綁定測試所在的模組換成表裡那條,表的寫法見 [[Systems/test-profile-multiplatform]])｜**八態**(2026-07-29 oracle品質包升級,取代舊六態):killed(強證據,歸因到綁定測試)/killed_unattributed(紅了但歸不到該測試)/timed_out_weak(**不再計為 killed**,舊版歸 killed 是假強殺)/survived(稻草人rc1)/drifted/abort/error/skipped(2026-11-14 改動選擇點起:只在傳了 stop_group_on 時出現,同一組已有決定性結果就略過,不算進 rc)
-  KEY:baseline前置(cargo-mutants)防假殺;timeout=baseline×5下限20s(LUMOS_KILL_TIMEOUT_FLOOR可覆寫);worktree只隔離原始碼不隔離DB(hermetic警語);HEAD基準(dirty大聲警告)
+  KEY:baseline前置(cargo-mutants)防假殺;timeout=baseline×5下限20s(LUMOS_KILL_TIMEOUT_FLOOR可覆寫;C# 與 Swift 另跟同一棵樹量過最久的基準取大、有總時限時壓到剩下的秒數);worktree只隔離原始碼不隔離DB(hermetic警語);HEAD基準(dirty大聲警告)
   KEY:★DEBT★ hydration(未提交帶入)與lockfile v1砍(否決位裁);E2E maestro {method}不適用;冷build成本;submodule不init
   KEY:★誠實界線[2026-07-23 日報吸收]★——殺傷率有天花板:「殺得掉」≠「殺得準」。研究(arXiv 2606.10417)實測突變殺傷率 7-9 成的測試仍漏一大片未真正驗到的行為,且很多「殺掉」是程式碰巧崩(rc≠0)、非斷言真的檢查了被改壞的行為。(更正 2026-10-12：原文數字是殺傷率超過九成、甚至百分之百的方法仍有一半以上漏驗行為,7–9 成那兩桶只占 5.6%;「很多殺掉是碰巧崩」原文找不到,原文反而以「殺掉要靠斷言偵測」為前提。「killed 只證翻紅、不證斷言指到被改的欄位」是 Lumos 自己的推論)**對 lumos 兩重意義**:①guard-kill 判 killed 只證「綁定測試對這個壞法翻紅」,不證斷言指到被改的業務欄位——高風險合約可加一句「準殺」檢查(失敗測試斷言須提及被弄壞的欄位/行為,非只看 rc)②**打臉 2026-07-22 日報 inspiration「把 Check K 健康指標從『數測試』換成『殺傷率』」**(該 inspiration 未落地)——別把可鑽的『數量』換成另一個可鑽的『殺傷率』;真要換,健康指標得是『準殺』(斷言驗到規則),不是裸殺傷率。載重合約留「這條到底驗了哪些行為」比留一個殺傷率數字誠實
   DEP:[[Systems/check-t-sentinel]][[Systems/test-profile-multiplatform]]
@@ -88,7 +88,7 @@ summary: |-
   PITFALL:套觀測式那一次因時窗餘額不到 60 秒沒跑時,存活原本被記成「平台組沒進準備」 [出處:代碼審 code-選擇點存活分得開的輸入 r1 資源 R1、通才 G2] [根因:apply_compile 沒跑回 (None, {}, …),_apply 先看空的 ranges 就回傳、沒回報,落到 _infect_run 結尾的補記] [修法:每次 apply_compile 回來先判 None、還沒定案的記時間不夠] [test:t_choice_infect_apply_out_of_time]
   PITFALL:感染觀測與合批編譯讀寫目標檔時若保留原換行(newline=""),CRLF 檔上以 \n 相接的多行身分 old 會對不上、被記成跟其他觀測重疊;單獨 \r(舊 Mac 換行)的檔照文字模式讀會被轉成 \n、而身分 old 仍帶 \r,屬已知不支援、記套不上 [出處:代碼審 code-選擇點存活分得開的輸入 r1 邊界 B1(誤判)、r2 正確性 C1 與邊界 B1、B2、r3 測試合約 T1 T5] [根因:_kt_sit_read_many 只把 \r\n 正規化成 \n 再算身分,目標檔要用同樣的文字模式讀才對得上] [修法:_KillCompileCore 讀寫、還原與 _choice_file_text 照 _kill_merge_apply 用文字模式] [防回歸:無 已作廢;換行改由本篇「套壞法寫回檔案時保留原檔的換行」那條 WHY 管,t_choice_infect_crlf_apply 移到那條] [status:superseded] [被取代:[[Projects/CSharp選擇點回指_計劃]]]
   WHY:_situation_rule_signals 多一個選用參數 debounce(秒,預設 0 行為不變):給了時跟上一個記下的訊號同號、在 debounce 秒內(monotonic)到的不記進 st.got、不叫回呼;choice-kill 平行的主程序給 2.0 [出處:[[Projects/選擇點變異平行_計劃]] 範圍 5;GNU coreutils timeout.c] [因:timeout 到期先送被監看的程序再送整個群組,主程序幾毫秒內收到兩個同號 SIGTERM,不該當成使用者再按一次而強制離開] [不選:主程序一律忽略第二個訊號(使用者真的再按一次時要能強制離開)] [代價:2 秒內真的連按兩次同一個訊號只算一次] [test:t_choice_kill_parallel_interrupt]
-  WHY:[2026-12-05 [[Projects/選擇點變異回報修補_計劃]]]壞法那一次逾時的結果列多帶 timeout_s(逾時上限 max(基準秒數×5, LUMOS_KILL_TIMEOUT_FLOOR) 無條件進位的整數秒,下限帶小數如 4.2 也進位成 5)、detail 以「逾時:壞版測試跑超過時限 N 秒」開頭;這一欄進三處白名單(on_row 交的列、result_out 的列、殺傷力帳本那筆,共用 _kill_timeout_field,沒逾時不帶);是不是 Gradle 不進這層的列(只有 choice-kill 的提示用得到,由它自己判)。還沒標成合約行的不變式:逾時仍是弱證據——verdict 照舊 timed_out_weak、choice-kill 記 no_result 不算殺掉、rc 2,訊息與 reason 字樣怎麼改都不動 verdict 與 rc [出處:2026-12-03 新 Android 小專案實驗 T14;設計審 design-選擇點變異回報修補 r1 架構對齊席] [因:原本只記 timed_out_weak,看不出是逾時、上限幾秒] [不選:把 gradle 欄放進共用層(只有一個讀者);逾時算殺掉(PIT、Stryker 算偵測到,但整條命令逾時可能是環境,選擇點變異加速第四段計劃也否決過)] [test:t_guard_kill_timeout_detail_secs]
+  WHY:[2026-12-05 [[Projects/選擇點變異回報修補_計劃]]]壞法那一次逾時的結果列多帶 timeout_s(實際用的逾時上限,一般是 max(基準秒數×5, LUMOS_KILL_TIMEOUT_FLOOR),無條件進位的整數秒,下限帶小數如 4.2 也進位成 5)、detail 以「逾時:壞版測試跑超過時限 N 秒」開頭;這一欄進三處白名單(on_row 交的列、result_out 的列、殺傷力帳本那筆,共用 _kill_timeout_field,沒逾時不帶);是不是 Gradle 不進這層的列(只有 choice-kill 的提示用得到,由它自己判)。還沒標成合約行的不變式:逾時仍是弱證據——verdict 照舊 timed_out_weak、choice-kill 記 no_result 不算殺掉、rc 2,訊息與 reason 字樣怎麼改都不動 verdict 與 rc [出處:2026-12-03 新 Android 小專案實驗 T14;設計審 design-選擇點變異回報修補 r1 架構對齊席] [因:原本只記 timed_out_weak,看不出是逾時、上限幾秒] [不選:把 gradle 欄放進共用層(只有一個讀者);逾時算殺掉(PIT、Stryker 算偵測到,但整條命令逾時可能是環境,選擇點變異加速第四段計劃也否決過)] [test:t_guard_kill_timeout_detail_secs]
   PITFALL:程式裡把選項名寫成帶引號的 diff 字樣(例如選項表的鍵)會被「取差異內容要帶防護旗標」的掃描測試當成 git 差異呼叫 [出處:2026-12-05 PR 260 CI 第 15–16 份紅;同型 2026-12-04 PR 253] [根因:掃描只看該行與後 3 行有沒有帶引號的 diff 字樣] [修法:選項鍵改名 diff_range] [防回歸:無 已作廢] [status:superseded] [被取代:[[Issues/防護掃描把字典鍵diff當成git取差異呼叫]]]
   WHY:共用的隔離工作樹在建樹途中被打斷時多補一次強制移除與 prune(新增告警閘的整專案命令也用這個工作樹,靠原本就有的目錄前綴與清掃對象參數分開自己的殘骸) [出處:Projects/CSharp檢查閘真的擋_計劃] [因:git 建樹到一半被砍會留下登記但不完整的工作樹,下一次同名建樹會失敗] [test:t_cs_gate_project_interrupt_cleanup]
   WHY:scripts/lumos 每一處 git diff 都帶 --no-ext-diff(完整一個參數、直接寫在同一份清單或呼叫的位置參數、排在 diff 之後、在 -- 與 --end-of-options 之前、後面沒有 --ext-diff),只取檔名/統計的也不例外;掃描測試用語法樹找 diff,只排除字典鍵、下標、get/pop/setdefault 參數、比較式(含 in 右邊的清單),範圍取最內層那份清單或那次呼叫的位置參數 [出處:[[Issues/防護掃描把字典鍵diff當成git取差異呼叫]] 2026-12-05 三輪審查] [因:只取檔名的豁免靠列舉會輸出完整差異的旗標,實測 --stat -p、--unified=3、--binary、-pw 都會跑外部驅動器,連兩輪被繞;旗標對只取檔名的呼叫沒有副作用] [不選:補完整的危險旗標清單(同類第二次被打穿)] [代價:39 處呼叫多一個參數] [test:t_lumos_content_diffs_all_disable_external_drivers]
@@ -99,7 +99,7 @@ summary: |-
   PITFALL:結果檔裡全是被跳過的測試(例如連線字串沒設定時的 SkippableFact)會被當成「有結果、沒有紅」而判存活 [出處:2026-12-06 實作階段對真實專案的盤點,190 支測試有 163 支是可跳過的] [根因:被跳過的結果也是一筆結果列,而且結果檔的計數欄把它寫成 0,不能信] [修法:被跳過的不算有結果,筆數自己數結果列;全部被跳過記跑不出結果並在原因列出筆數] [test:t_cs_choice_trx_corpus]
   WHY:套壞法寫回檔案時保留原檔的換行(整檔 CRLF 的檔寫回仍是 CRLF),這是共用寫檔的改動,對一般的破壞測試指令也生效 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 5] [因:Windows 上寫的 C# 檔多半是 CRLF,寫回變 LF 會讓整支檔在差異裡每行都變、也讓編譯警告與行號對照失準] [不選:只在 C# 路徑保留、加開關讓一般破壞測試指令照舊寫 LF(換行保留跟語言無關,哪個語言的 CRLF 檔寫回變 LF 都一樣是錯)] [test:t_cs_choice_newlines,t_cs_choice_r1fix_crlf_shared_write,t_choice_infect_crlf_apply]
   PITFALL:選擇點的 C# 跑法一個配方要跑暖身、基準、壞法三次 dotnet,停止檢查原本只在配方之間,按一次中斷後要等三次各自的上限才停 [出處:代碼審 code-CSharp選擇點回指 r1 資源席] [根因:暖身與基準在 _ChoiceCsRun.baseline 裡連著跑、基準之後直接套壞法,中間沒有問 should_stop] [修法:_choice_cs_stop_check 在暖身與基準之間、基準之後套壞法之前各問一次,回真就丟 _KillHalt 走既有停在配方之間的路;第二個訊號照舊由 choice-kill 的處理器強制結束] [test:t_cs_choice_r1fix_stop_between_runs]
-  PITFALL:不是 UTF-8 的 C# 原始檔(Big5、UTF-16)在套壞法時讀檔會丟例外讓整批中斷 [出處:[[Projects/CSharp選擇點回指_計劃]] 條款 S16 與 2026-12-06 實作回歸] [根因:C# 編譯器吃得下這些編碼,掃描之後才被換掉編碼的檔會走到讀檔] [修法:只對 C# 檔接住、記成對不上並說明編碼不是 UTF-8;其他語言的檔照舊往外丟,既有行為不變] [test:t_cs_choice_scan_scope]
+  PITFALL:不是 UTF-8 的 C# 原始檔(Big5、UTF-16)在套壞法時讀檔會丟例外讓整批中斷 [出處:[[Projects/CSharp選擇點回指_計劃]] 條款 S16 與 2026-12-06 實作回歸] [根因:C# 編譯器吃得下這些編碼,掃描之後才被換掉編碼的檔會走到讀檔] [修法:只對語言表標嚴格 UTF-8 的語言(C#、Swift)接住、記成對不上並說明編碼不是 UTF-8;其他語言的檔照舊往外丟] [test:t_cs_choice_scan_scope]
   PITFALL:開跑前檢查用列舉符號當選項名的邊界時,選項後面緊接右括號、分號、直線、&& 就放行(例 (dotnet test --no-build)、--blame-crash; true) [出處:2026-12-06 實作後第二次獨立找錯] [根因:邊界只列了空白、引號、等號、冒號] [修法:前後一個字不是英文字母、數字、底線、連字號就算邊界,前面是 ~ 例外;掛住傾印的值只要有一個不是 none 就擋] [test:t_cs_choice_fix2_cmd_boundaries]
   PITFALL:綁定的測試被跳過、同一次有別支測試通過時,選擇點的 C# 跑法判成存活,實際是那支測試根本沒執行 [出處:2026-12-06 實作後第二次獨立找錯,真 .NET 9 專案重現] [根因:只在整次全部被跳過時才算沒有結果] [修法:看綁定的那一支有沒有一筆非跳過的結果;沒有時,離開碼不是 0 且有別支失敗照舊是弱證據,其餘記跑不出結果] [test:t_cs_choice_fix2_bound_skipped]
   PITFALL:綁定名對到兩個以上類別的同名測試時,一個被跳過、另一個通過,選擇點的 C# 跑法判成存活 [出處:2026-12-06 另一個會談的最小 .NET 專案重現] [根因:看綁定那支有沒有被執行時,只要對到的任一筆跑過就算,同名的另一個類別替被跳過的那支頂了] [修法:對到兩個以上類別時要全部執行過才算;有一筆被跳過記跑不出結果並建議改綁 類別.方法] [test:t_cs_choice_fix3_same_name_skipped]
@@ -121,6 +121,9 @@ summary: |-
   WHY:選擇點的 C# 跑法在同一份壞版配第二支以後的測試時,由工具在 dotnet test 後面加 --no-build 沿用上一次建置;只在工具確定上一次 dotnet 呼叫建置的就是同一份壞版時才加(那一次是壞法、沒逾時、有結果、沒有編譯錯誤行、寫檔後修改時間有錯開),基準與暖身一律清掉這個記號;沿用那一次逾時就不重跑、照逾時記;沒逾時而沒有結果才照原指令重跑一次、判定只看原指令那一次,重跑之前有人要求停下或總時限已用完就不重跑、那一處不記判定;LUMOS_SKIP_CHOICE_CS_REUSE=1 關掉 [出處:[[Projects/CSharp改壞檢查同一壞法只建置一次_計劃]];使用者 2026-12-18「甲、照建議」] [因:同一份壞版還原又寫回後內容沒變、只有修改時間變新,建置工具照修改時間又編一次;量到逐支各自建置 48 到 51 秒、沿用後 37 到 39 秒] [不選:合併快篩(要改判定來源,另開計劃)、指令旗標與帳欄(設計審第二輪拿掉:要動參數鏈與凍結的帳字面)] [代價:測試主機啟動與找測試的時間每支照付;建置時依篩選條件產碼的專案工具看不出來,靠環境變數關掉] [test:t_cs_choice_reuse_build]
   WHY:壞法那次如果是 xcodebuild-test 自己說沒跑成,記錯誤、不找測試名歸因 [出處:[[Projects/iOS測試照名字自動對到完整名稱_計劃]] 設計審 r1] [因:壞法讓測試變成跳過時沒有抓到壞法,而 Xcode 印的「0 failures」含失敗字樣,會被當成強證據;Stryker 也把測試執行出錯列為無效、不算殺掉] [不選:一律照結束碼非 0 算抓到] [applies:Swift 平台] [test:t_xcodebuild_test_guard_kill_not_run]
   WHY:測試指令的 {LUMOS} 換成跑這次檢查的 Python 加這支主程式,兩個各自加過引號的詞;指令叫到 swift test 時測試名照正規式跳脫 [出處:[[Projects/iOS測試照名字自動對到完整名稱_計劃]] 範圍 4、5] [因:全機安裝的 lumos 可能比跑檢查的這一份舊、沒有新指令;swift test 的篩選收正規式,名稱帶直線會跑到別支] [代價:這個佔位符不能寫在引號裡,健檢會點名] [test:t_run_cmd_lumos_token] [test:t_swift_test_filter_escapes_name]
+  WHY:有 Swift 壞法時選擇點一律只跑一份,不照 choice_kill.parallel [出處:[[Projects/iOS改動選擇點_計劃]]] [因:同一台模擬器上同一個 App 只有一份,後裝的會蓋掉先裝的] [不選:每份各開一台模擬器(記憶體與開機時間沒量過)] [代價:壞法多的時候比較久] [applies:Swift 平台] [test:t_sw_choice_timeout_and_single]
+  WHY:Swift 的壞法時限跟這棵隔離樹量過最久的基準取大,逾時時連子孫程序一起收 [出處:[[Projects/iOS改動選擇點_計劃]]] [因:只有第一支測試的基準含冷編譯,後面的很短、壞法重編很久;Xcode 的編譯程序各自另開群組,沒收掉會繼續寫同一個建置資料夾、弄壞下一個壞法] [不選:每個壞法開新的建置資料夾(每次都冷編譯)] [applies:Swift 平台] [test:t_sw_choice_timeout_and_single]
+  WHY:隔離工作樹裡跑 Swift 測試時,建置資料夾放在那棵樹旁邊、收尾一起刪;靠隔離樹登記表認,殺傷力驗證與修正關卡共用同一處 [出處:[[Projects/iOS改動選擇點_計劃]]] [因:不指定時 Xcode 照工作目錄在使用者資料夾留一個,每跑一次多一個] [不選:替執行合約測試的函式加參數(每個呼叫端都要記得傳)] [applies:Swift 平台] [test:t_sw_choice_derived_data]
 related:
   - "[[Projects/guard殺傷力驗證_計劃]]"
   - "[[Systems/check-t-sentinel]]"
@@ -162,6 +165,7 @@ verified_by:
   - "[[Verification/2026-12-19_模組種類旁證與任務不收篩選實驗專案實跑]]"
   - "[[Verification/Gradle檔案監看漏判根因重現_2026-12-22]]"
   - "[[Verification/2026-12-24_iOS測試照名字對到完整名稱實跑]]"
+  - "[[Verification/Swift選擇點在開源套件實跑_2026-12-24]]"
 about_code:
   - scripts/lumos
 ---
@@ -195,7 +199,7 @@ about_code:
 |---|---|---|
 | ok | 套上壞法、還原得回去,照常判殺得掉或沒殺掉 | 原文恰好一次 |
 | hits | drifted「old 命中 N 次」 | 原文 0 次或好幾次 |
-| undecodable | 讀檔時程式出錯、回傳碼 1;目標是語言表標嚴格 UTF-8 的語言(C# 的 `.cs`)時改記 drifted「編碼不是 UTF-8」([[Projects/CSharp選擇點回指_計劃]]) | 讀不成 UTF-8 |
+| undecodable | 讀檔時程式出錯、回傳碼 1;目標是語言表標嚴格 UTF-8 的語言(C# 的 `.cs`、Swift 的 `.swift`)時改記 drifted「編碼不是 UTF-8」([[Projects/CSharp選擇點回指_計劃]]) | 讀不成 UTF-8 |
 | malformed | error「test 名不合法」或程式出錯 | 不是物件、platform 是清單或物件、test 轉成字串後過不了名稱規則(`_test_name_ok`;2026-10-15 前是白名單)、file 不是字串或含 NUL(平台與 test 都過了才判);old 不是字串(讀得到檔時)、old 或 new 沒寫、new 不是字串或含寫不成 UTF-8 的替身字元(原文恰好一次時) |
 | path | 不預測 | 不是提交裡的正式路徑 |
 
@@ -274,7 +278,7 @@ REVISIT:[when-test:t_choice_kill_module_cmd][by:2027-01-31] 第一批後半(選�
 - **什麼時候沿用:** 這個平台已有開著的樹、樹建成了、起點提交跟這一組取到的相同、而且樹是乾淨的。任一項不成立就收掉舊樹、另開一棵。平台之間不共用。
 - **乾淨怎麼判:** 重用既有的簿記判法(`_dirty_non_bookkeeping`,家在 [[Systems/代碼審修正關卡]]),對樹的路徑問、不算沒被追蹤的檔。回空清單才算乾淨;回非空、或查不到,都另開新樹——只多付一次建置,不會判錯。樹裡的簿記檔被測試改過仍算乾淨:它們不是建置的輸入,樹跑完就丟;例外是簽章檔(`governance/anchors/`),工具鏈自己的驗簽測試會讀,但只有核可指令會寫它。
 - **為什麼敢共用:** 每條配方套完壞法都還原那支檔,還原失敗時那一組剩下的配方作廢;所以一組正常跑完時,樹裡有版控的檔跟起點相同,多出來的只有建置產物。乾淨檢查只看有版控的檔:Kotlin Gradle 外掛自己的增量編譯快取也在樹的建置資料夾裡、沒有版控,沿用前不驗它;沒查到「改壞又還原」會讓它出錯的公開案例,回頭條件(共用樹與全新樹的判定有一筆不同就回頭)在 [[Projects/選擇點與人裁依模組換指令_計劃]]〈實務隱患〉。
-- **哪些跟著樹、哪些不跟:** 「還原後修改時間沒錯開」的紀錄講的是樹裡的檔,跟著樹走、各組共用一本;基準快取以展開後的完整指令為鍵,照舊每組一本、不跨組。樹上層的暫存資料夾也各組共用,放進去的檔都要是用之前重寫(2026-12-16 逐檔看過);之後新增放進去的檔要守同一條,不然後一組會讀到前一組留下的。
+- **哪些跟著樹、哪些不跟:** 「還原後修改時間沒錯開」的紀錄講的是樹裡的檔,跟著樹走、各組共用一本;基準快取以展開後的完整指令為鍵,照舊每組一本、不跨組。樹上層的暫存資料夾也各組共用,放進去的檔都要是用之前重寫(2026-12-16 逐檔看過);之後新增放進去的檔要守同一條,不然後一組會讀到前一組留下的。例外是 Swift 的建置資料夾:刻意各組沿用,省掉重編。
 - **收樹的時機:** 一組跑完,它是這個平台的最後一個組就收,不是就留給下一組。只記錯誤列、沒用到樹的組照樣算一組:輪到下一組之前,會把「最後一個組已經過去」的平台的樹收掉。走訪結束、丟例外、被中斷時,外層把還開著的全部收掉。
 - **同時開著幾棵:** 走訪順序是配方第一次出現的順序(不改,改了沒寫表的多平台專案順序會跟著變),平台會交錯;前一個平台的樹要留到它的最後一個組,所以同時開著的樹數上限是平台數。沒寫表的專案一個平台只有一組,開一棵、用完收掉、再開下一棵,跟以前相同。
 - **為什麼用 `ExitStack`:** 平台交錯時一棵樹的壽命會跨過別的平台的組,套不進巢狀的 `with`;所以每棵樹各用一個 `contextlib.ExitStack` 包住。這是工具主程式裡唯一一處這種寫法。
@@ -301,7 +305,7 @@ REVISIT:[when-test:t_choice_kill_module_cmd][by:2027-01-31] 第一批後半(選�
 
 共用工作樹之後,`--keep-worktree` 留下的是每個平台一棵,不再是每組一棵;中途因為樹不乾淨或起點提交變了而換樹時,被換掉的那一棵也留。「現場保留」那一行每棵樹印一次。
 
-留下的樹不是單一組的現場:裡面混著這個平台各組的建置產物,有版控的檔是最後一組跑完還原後的狀態。要看單一組的現場,只跑那一組(`guard kill --id …`,選擇點用 `choice-kill --only …`)。
+留下的樹不是單一組的現場:裡面混著這個平台各組的建置產物(Swift 的放在樹旁邊的暫存資料夾,不在樹裡,清的時候要連那一層一起刪),有版控的檔是最後一組跑完還原後的狀態。要看單一組的現場,只跑那一組(`guard kill --id …`,選擇點用 `choice-kill --only …`)。
 
 每棵是整個專案的一份加編譯產出,而且各在主倉庫多一筆工作樹登記。工具不為它加上限或提醒。清法:
 
@@ -310,7 +314,7 @@ git worktree list
 git worktree remove --force <路徑>
 ```
 
-逐棵清。不帶 `--keep-worktree` 時,樹留到那個平台的最後一個組跑完才拆;平台交錯時同時存在的樹不只一棵(上限是平台數)。被強殺或當機時留下的那一棵,裝的是這個平台到當時為止各組的建置產物,比以前單一組的大;清殘骸的時機不變(只有帶臨時配方的呼叫在建樹前清超過一天的,一般 `guard kill` 不清)。
+逐棵清。不帶 `--keep-worktree` 時,樹留到那個平台的最後一個組跑完才拆;平台交錯時同時存在的樹不只一棵(上限是平台數)。被強殺或當機時留下的那一棵,裝的是這個平台到當時為止各組的建置產物(Swift 的在樹旁邊),比以前單一組的大;清殘骸的時機不變(只有帶臨時配方的呼叫在建樹前清超過一天的,一般 `guard kill` 不清)。
 
 ### 讀哪一棵樹
 

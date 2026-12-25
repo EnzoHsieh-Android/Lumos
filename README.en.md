@@ -349,7 +349,7 @@ For the first two approaches, about half of the first five questions were false 
 
 For where this came from and what was decided, see [the plan](docs/lumos-toolchain-knowledge/Projects/標明細節是誰說的_計劃.md); for the full results of the person's answers, see [the verification record](docs/lumos-toolchain-knowledge/Verification/真人回答沒講定的決定_2026-12-17.md) (both in Chinese).
 
-## Kotlin and C#: every coding choice you change must be backed by a requirement (choice points)
+## Kotlin, C# and Swift: every coding choice you change must be backed by a requirement (choice points)
 
 Many spots in a change can be written another way that still compiles but behaves differently, such as `<` versus `<=`, or `flatMapLatest` versus `flatMapConcat`. These are "choice points": the author made a decision there, and a requirement should stand behind it. Before a push, Lumos swaps each changed choice point for an alternative and runs the tests bound to the plan. If a test fails, a test bound to a plan clause is guarding that choice; that does not mean a person asked for it, because the AI may have added the clause itself. If the tests still pass, a person decides whether the spec is missing, the test is too weak, or the swap is genuinely equivalent.
 
@@ -361,7 +361,7 @@ Static scans and AI review look for mistakes in how the code is written; a decis
   </a>
 </p>
 
-This currently supports Kotlin (Android) and C# (.NET, xUnit) projects, and it adds test-running time before a push. C# support is a first version added in 2026-12: it only runs when `.lumos/config.json` explicitly declares a C# test platform, and a few features still exist only for Kotlin (see Current status below).
+This currently supports Kotlin (Android), C# (.NET, xUnit) and Swift (iOS, Xcode) projects, and it adds test-running time before a push. C# support is a first version added in 2026-12: it only runs when `.lumos/config.json` explicitly declares a C# test platform, and a few features still exist only for Kotlin (see Current status below). Swift works the same way and needs an explicit `swift-xctest` platform; see [Swift choice points](skills/swift-idioms/choice-points.md).
 
 <p align="center">
   <a href="assets/choice-points-en.svg">
@@ -380,7 +380,7 @@ This currently supports Kotlin (Android) and C# (.NET, xUnit) projects, and it a
 
 **How it works**
 
-- **Follows Google's diff-based mutation testing paper** ([Practical Mutation Testing at Scale](https://arxiv.org/abs/2102.11378)): ast-grep reads the Kotlin or C# syntax tree, only changed lines are considered, and each line gets one alternative. Spots that do not affect behavior, such as logging and assertions, are skipped.
+- **Follows Google's diff-based mutation testing paper** ([Practical Mutation Testing at Scale](https://arxiv.org/abs/2102.11378)): ast-grep reads the Kotlin, C# or Swift syntax tree, only changed lines are considered, and each line gets one alternative. Spots that do not affect behavior, such as logging and assertions, are skipped.
 - **`lumos choice-points`**: read-only; lists the choice points on changed lines, the alternative each will be swapped for, and their current status.
 - **`lumos choice-kill`**: swaps in the alternatives in an isolated copy, runs the tests, and writes the results to the governance log. When the platform has coverage turned on, it first measures per-test coverage (JaCoCo), so each alternative only runs the clause tests that execute that line; a line no clause test executes is, as a rule, known to be unguarded without running anything (a few such lines are still sampled and run against all tests each time, and lines the coverage cannot map are run too).
 - **Pointing a survivor back to the requirement**: when the tests still pass, the output lists which clauses' tests run through that line. `lumos choice-layer` then produces review material for a fresh AI that has not seen the work, which sorts the survivor into one of four layers: the spec does not say (ask a person, phrased as a business question "when ..., should it be A or B"), the plan text or side evidence (the home notes' front fields or the commit messages for the changed file) says it but no acceptance clause covers it (ask a person first when the evidence is a commit message), a clause says it but the test does not check it (including clauses marked for manual checking only), or suggested equivalent (still needs a person to approve). `lumos choice-points` then turns the survivors into a to-do list for people: choices the AI made on its own come first, survivors are merged into one question only when they are the same decision, five questions are asked at a time, and the rest stay listed as "not confirmed by anyone yet"; a clause whose test does not check it is handled once per clause. For plans that use scope trace, the survivor also gets a hint line: which scope item it probably belongs to, and which clauses that item has now.

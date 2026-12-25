@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-04
-updated: 2026-12-23
+updated: 2026-12-24
 self_audit: gpt-5.6-sol/2026-10-03
 about_code_stamp: batch-2026-08-23/2026-08-23/a57f70871fa9
 tags:
@@ -147,6 +147,7 @@ summary: |-
   WHY:兩支迴圈技能的停用流程與入口頁舊文只放各自的 history.md,參考檔與派工範本不留第二份(現行規則旁的短例子不算) [出處:[[Projects/技能檔矛盾清理與拆檔_計劃]]] [因:舊制夾在現行步驟裡,有幾處跟程式行為相反,照做會做錯] [不選:直接刪掉(舊迴圈的帳還要能回放判讀)] [test:t_loop_skill_reference_no_stopped_flow]
   WHY:代碼審的凍結指令只在入口頁寫一處,參考檔用指路 [出處:[[Projects/技能檔矛盾清理與拆檔_計劃]]] [因:參考檔原本另寫一份、還叫人產工作副本,兩份走散後引句錨不到、指紋對不上] [不選:兩邊都寫再靠守衛比對] [test:t_code_loop_freeze_cmd_excludes_evidence_dir]
   WHY:`lumos code-loop pass` 與 `skip` 先寫治理帳再寫本機記號,治理帳寫不進去就回 2、不說已留痕(不管有沒有啟用分段帳);記號寫不進去只提醒,沒有治理帳的專案才擋 [出處:[[Projects/帳本拆成分段檔_計劃]] 2026-12-23 代碼審第二、三輪] [因:線上檢查只看治理帳,說了已留痕卻沒寫進去,推上去才發現找不到] [不選:照舊回 0 只多印一句警告] [test:t_lsplit_second_look]
+  SEE:[[Projects/iOS改動選擇點_計劃]] [[Systems/swift規則包]]
 decisions:
   - content: 共用層(手動 pipeline + 自主 loop 都吃);checklist=通用3問+類專屬追問;載體=lumos 新指令;--check 機械擋;code-loop 風險分級觸發;醒著訊號=reviewer bug-canary+mutation 冒煙
     id: d1
@@ -410,7 +411,7 @@ WHY:`pitfalls` 的人可讀輸出在 `tier:` 那行下面多印「這級仍要�
 WHY:`code-loop pass` 在新增告警與表態兩道之後、留痕驗證之前,多一道選擇點預判(`_codeloop_pass_choice`),只讀帳與掃語法樹、不跑測試 [出處:[[Projects/代碼審通過前自動跑選擇點_計劃]];使用者 2026-11-21 裁「pass 只預判不跑測試」] [因:選擇點的處置會改非簿記檔,必須在記通過之前做;受波及合約測試那條方針「跑測試的閘掛 check 不掛 pass」照守] [不選:pass 內自動跑 choice-kill(最壞 20 分鐘以上、違反方針)] [test:t_codeloop_pass_choice_blocks] [test:t_codeloop_pass_choice_skips]
 
 - 呼叫關係:`_codeloop_pass_choice` 跟推送前的 `_spec_gate_push_check` 一樣直接呼叫 `_choice_push_round`(多傳 `site="pass"`),不經 `_codeloop_guard_verdict`;那一圈本來就是推送前規格閘的一段,`site` 參數就是為這個呼叫端加的(代碼審 r1 架構對齊席標 ⚠,判為不是跨層直呼)。
-- 分支名用共用的 `_redbase_branch_name`。範圍照推送前掛鉤的輸入模擬一次推送:遠端舊值=本機追蹤的 `refs/remotes/<遠端>/<分支>`(沒有就全零),交給推送前那一圈 `_choice_push_round(..., site="pass")`;專案沒宣告語言表裡任何語言(Kotlin 或 C#)的平台就直接放行不印字,detached HEAD、沒有遠端,或有多個遠端卻沒有 origin、分支也沒設上游(判不出要比對哪個遠端,訊息教 `git config branch.<分支>.remote`),都印一行、留給推送前判。
+- 分支名用共用的 `_redbase_branch_name`。範圍照推送前掛鉤的輸入模擬一次推送:遠端舊值=本機追蹤的 `refs/remotes/<遠端>/<分支>`(沒有就全零),交給推送前那一圈 `_choice_push_round(..., site="pass")`;專案沒宣告語言表裡任何語言的平台就直接放行不印字,detached HEAD、沒有遠端,或有多個遠端卻沒有 origin、分支也沒設上游(判不出要比對哪個遠端,訊息教 `git config branch.<分支>.remote`),都印一行、留給推送前判。
 - 擋下:照推送前原文印原因,再印 `_CHOICE_PASS_TAIL` 那句出口(同新增告警與表態兩道的做法),記 `code-loop-pass` 擋下(`blocks` 帶 `choice`);判定本身見 [[Systems/規格閘]]〈選擇點的 pass 預判〉。
 
 ## 高風險改動要高風險審查留痕(2026-12-11,[[Projects/高風險改動要高風險審查留痕_計劃]])
