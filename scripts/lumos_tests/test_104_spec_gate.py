@@ -843,7 +843,6 @@ def t_choice_scan_per_file():
     用排序區間判(大檔不是平方時間)。判準來源:資源席與邊界席的輸入(1500 條呼叫、4000 行 ERROR)與席位寫的預期(只有那一支檔略過)。
     翻紅釘:整批一次掃 → 「好的那支照列」與推送「照擋」紅;C-18 改回 inside statements → 真 ast-grep 1500 條那條紅;區間判法寫錯 → 對照暴力法那條紅。"""
     import random as _rnd
-    import time as _t
     m, tables = _choice_tables_ip()
     good_src = _choice_wrap("        if (count > limit) save(count)\n")
     good_hits = [_choice_hit(good_src, "C-1", "count > limit", mv={"A": "count", "B": "limit"})]
@@ -897,9 +896,9 @@ def t_choice_scan_per_file():
                      "mv": {"A": (pos, pos + len(f"é{i}".encode()), f"é{i}"), "B": (pos + len(node) - len("上限".encode()), pos + len(node), "上限")}})
         err.append((pos + len(f"é{i} ".encode()), pos + len(node)))
         pos += len(node)
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     got = m._choice_file_points(_CHOICE_MAIN, src, [5, 6], {"choice": hits, "arid": [(0, 1)] * 2000, "error": err}, tables)
-    secs = _t.monotonic() - t0
+    secs = _cpu_now() - t0
     check(f"G5 4000 行每行一個 ERROR、改 2 行 → 只看改到的兩行、5 秒內({secs:.2f} 秒;席位量到修補前 21 秒)", secs < 5 and got == [], f"{secs:.2f} {got}"[:200])
     sg = _ktpack_sg()
     if not sg:

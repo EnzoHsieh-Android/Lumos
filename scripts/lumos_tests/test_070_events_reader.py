@@ -666,14 +666,15 @@ def t_enforcement_ledger_row_git_hang():
     real_git = __import__("shutil").which("git")
     fakebin = Path(tempfile.mkdtemp(prefix="gctl-slow-git-"))
     (fakebin / "git").write_text(
-        "#!/bin/sh\ncase \"$*\" in *git-common-dir*) sleep 15;; esac\nexec " + real_git + " \"$@\"\n", encoding="utf-8")
+        "#!/bin/sh\ncase \"$*\" in *git-common-dir*) exec sleep 60;; esac\nexec " + real_git + " \"$@\"\n", encoding="utf-8")
     (fakebin / "git").chmod(0o755)
     with mock.patch.dict(os.environ, {"PATH": str(fakebin) + os.pathsep + os.environ.get("PATH", "")}):
         t0 = _t.time()
         rows = m.enforcement_status(root=root, home=Path(tempfile.mkdtemp()))
         took = _t.time() - t0
     row = [r for r in rows if r["layer"] == "claude-event-ledger"]
-    check("git 卡住時 enforcement 在 6 秒內回來", took < 6, f"{took:.1f}s")
+    # wall-ok 逾時 正常5 壞了60:假 git 睡 60 秒
+    check("git 卡住時 enforcement 在 20 秒內回來", took < 20, f"{took:.1f}s")
     check("那一列照樣有值(退回原根判斷)", len(row) == 1 and row[0]["status"] in ("unknown", "stale", "active"), str(row))
 
 
@@ -883,8 +884,9 @@ def t_events_r3_honest_messages():
         _t.sleep(0.5)
         return False
     t0 = _t.time()
-    m._lumos_plugin_wait(slow, tries=10, pause=0.05, budget=1.0)
-    check("r3 _lumos_plugin_wait 有總預算:查得慢時提早收手", n["c"] <= 3 and _t.time() - t0 < 2.5, f"{n['c']} 次")
+    m._lumos_plugin_wait(slow, tries=100, pause=0.05, budget=1.0)
+    # wall-ok 逾時 正常1 壞了55:沒有總預算會查滿 100 次、每次至少 0.55 秒
+    check("r3 _lumos_plugin_wait 有總預算:查得慢時提早收手", n["c"] <= 3 and _t.time() - t0 < 15, f"{n['c']} 次")
     # add 逾時(可能已寫入):照樣稍等再查
     def run(env, fn, **kw):
         out, err = io.StringIO(), io.StringIO()

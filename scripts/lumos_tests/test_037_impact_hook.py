@@ -42,7 +42,6 @@ def _mk_lens_extcode_repo(hit=True, pinned=True):
 def t_extcode_shapes():
     """[外部回應碼 S1]共用形狀:A 比較(要名稱片段)、B 分支、C 集合、D 整數各有命中樣本;
     沒名稱片段的引號數字、非數字碼、HTTP 風格、1~2 位碼、註解都不命中;8 萬字長行 0.5 秒內處理完。"""
-    import time as _t
     m = _load_lumos_inproc()
     hits = ['if (code == "2000" || code == "0000") return Success',
             'if repo.pnqrStatus(ctx) == "0000":',
@@ -64,7 +63,7 @@ def t_extcode_shapes():
     check("S1 命中樣本全部命中(A/B/C/D 四組)", not bad_hit, str(bad_hit))
     check("S1 不命中樣本全部不命中(無名稱片段、非數字碼、HTTP 風格、1~2 位碼、註解)", not bad_miss, str(bad_miss))
     long = "a" * 80000 + ' code == "2000"'
-    t0 = _t.monotonic(); r = m._extcode_hit(long); dt = _t.monotonic() - t0
+    t0 = _cpu_now(); r = m._extcode_hit(long); dt = _cpu_now() - t0
     check("S1 8 萬字長行 0.5 秒內處理完,且超過 2000 字的行不比對", dt < 0.5 and r is False, f"dt={dt:.3f} r={r}")
     check("S1 改到的碼只取增行命中處的數字", m._extcode_codes(['if (code == "2000") timeout = 30000', 'if (resultCode != 1005) x()']) == {"2000", "1005"},
           str(m._extcode_codes(['if (code == "2000") timeout = 30000', 'if (resultCode != 1005) x()'])))
@@ -1554,15 +1553,16 @@ def t_bypass_ask_fallbacks_and_budget():
         fake = Path(_tf.mkdtemp(prefix="gctl-bypass-fakegit-"))
         dirs = [Path(_tf.mkdtemp(prefix="gctl-bypass-slow-")) for _ in range(5)]
         try:
-            (fake / "git").write_text("#!/bin/sh\nsleep 30\n", encoding="utf-8")
+            (fake / "git").write_text("#!/bin/sh\nsleep 60\n", encoding="utf-8")
             (fake / "git").chmod(0o755)
             cmd = "; ".join("git -C %s commit -n -m x" % d for d in dirs)
             env = dict(_os.environ, PATH=str(fake) + ":" + _os.environ.get("PATH", ""))
             t0 = _t.perf_counter()
-            rs = _sp.run([_sys.executable, hook, "--budget", "5"], input=_j.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(dirs[0])}),
-                         capture_output=True, text=True, timeout=60, cwd=str(dirs[0]), env=env)
+            rs = _sp.run([_sys.executable, hook, "--budget", "12"], input=_j.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(dirs[0])}),
+                         capture_output=True, text=True, timeout=90, cwd=str(dirs[0]), env=env)
             dt = _t.perf_counter() - t0
-            check("繞閘問人 S4:git 卡住時整支在 5 秒外層預算內結束且照問", dt < 4.8 and '"ask"' in rs.stdout, (round(dt, 2), rs.stdout[:200], rs.stderr[-200:]))
+            # wall-ok 逾時 正常8.5 壞了60:內層是外層 12 秒的七成;假 git 每次睡 60 秒
+            check("繞閘問人 S4:git 卡住時整支在 12 秒外層預算內結束且照問", dt < 12 and '"ask"' in rs.stdout, (round(dt, 2), rs.stdout[:200], rs.stderr[-200:]))
         finally:
             for d in [fake, *dirs]:
                 _sh.rmtree(d, ignore_errors=True)
@@ -1608,9 +1608,9 @@ def t_bypass_ask_fallbacks_and_budget():
     many_dirs = [Path(tempfile.mkdtemp(prefix="gctl-bypass-cap-")) for _ in range(12)]
     try:
         cmd = ";".join("git -C %s commit --no-verify -m x" % many_dirs[k % 12] for k in range(300))
-        t0 = _t.perf_counter()
+        t0 = _cpu_now()
         asked, out = _bypass_asks(m, cmd[:19000])
-        dt = _t.perf_counter() - t0
+        dt = _cpu_now() - t0
         check("繞閘問人 S4:幾百段都要查 git 的指令 → 子程序有上限、1 秒內判完且照問", dt < 1.0 and asked, (round(dt, 3), out))
     finally:
         for d in many_dirs:
@@ -1626,22 +1626,22 @@ def t_bypass_ask_fallbacks_and_budget():
                        ("大量相鄰反引號", "`" * 19900 + " git push --no-verify"),
                        ("三千層巢狀指令替換", "$(" * 3300 + "git push --no-verify" + ")" * 3300),
                        ("三千層巢狀程序替換", "<(" * 3300 + "git push --no-verify" + ")" * 3300)):
-        t0 = _t.perf_counter()
+        t0 = _cpu_now()
         asked, out = _bypass_asks(m, big)
-        dt = _t.perf_counter() - t0
+        dt = _cpu_now() - t0
         check("繞閘問人 S4:%s 0.5 秒內判完且照問" % label, dt < 0.5 and asked, (label, round(dt, 3), out))
     # 預篩對超長指令不跑前處理(r4 併發資源席:ANSI 跳脫逐個切片是平方時間,1.4MB 撐破 5 秒預算)
     # 6MB:超長還照跑前處理要 1.5 秒以上(就算前處理是線性),不跑只要約 0.25 秒
     for label, big in (("超長 $'\\n' 串", "git commit -n -m x; echo $'" + "\\n" * 3000000 + "'"),
                        ("超長 $'\\x41' 串", "echo $'" + "\\x41" * 1500000 + "'; git push --no-verify")):
-        t0 = _t.perf_counter()
+        t0 = _cpu_now()
         hit = m.prefilter(_j.dumps({"tool_input": {"command": big}}))
-        dt = _t.perf_counter() - t0
+        dt = _cpu_now() - t0
         check("繞閘問人 S4:預篩 %s 0.8 秒內判完且照過" % label, dt < 0.8 and hit, (label, round(dt, 3)))
     # 30 萬個跳脫:線性約 0.15 秒;逐個切片(平方時間)約 2 秒
-    t0 = _t.perf_counter()
+    t0 = _cpu_now()
     m._Normalizer("echo $'" + "\\n" * 300000 + "'").run()
-    check("繞閘問人 S4:ANSI 解碼是線性時間(30 萬個跳脫 0.8 秒內)", _t.perf_counter() - t0 < 0.8, round(_t.perf_counter() - t0, 3))
+    check("繞閘問人 S4:ANSI 解碼是線性時間(30 萬個跳脫 0.8 秒內)", _cpu_now() - t0 < 0.8, round(_cpu_now() - t0, 3))
     # 預算用到下限就不再跑 git(r4 併發資源席:找 repo 根那 3 秒算在預算外,下限 1 秒讓每次 git 都還能等滿)
     from unittest.mock import patch as _patch2
     calls = []

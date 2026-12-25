@@ -1194,9 +1194,9 @@ def t_skill_health_flag_values():
             got = list(m._skill_flag_mentions(f))
             check(f"S4 {name}", got == want, str(got))
         f.write_text("lumos aa " + "<" * 200000 + ">" * 200000 + "\n", encoding="utf-8")
-        t0 = time.monotonic()
+        t0 = _cpu_now()
         list(m._skill_flag_mentions(f))
-        check("S4 二十萬層的壞括號在五秒內掃完", time.monotonic() - t0 < 5, f"{time.monotonic() - t0:.1f}")
+        check("S4 二十萬層的壞括號在五秒內掃完", _cpu_now() - t0 < 5, f"{_cpu_now() - t0:.1f}")
     finally:
         __import__("shutil").rmtree(d, ignore_errors=True)
     d = _sh_skills({
@@ -1784,7 +1784,6 @@ def t_gov_stats_finding_seat():
         return {"ts": when, "kind": "none", "auditor": "載體-sonnet", "token": f"CANARY-{loop}-{rnd}", "loop": loop, "round": rnd,
                 "severity": "minor", "findings": len(fs), "findings_set": fs, "folded_set": fo, "accepted_set": ac,
                 "refuted_set": rf, "finding_seats": seats}
-    import time as _t
     v = mkvault()
     rows = [
         row("code-s", "r1", ts(4), ["c1"], [], ["c1"], [], {"c1": ["舊載體-sonnet"]}),   # 同輪較早那筆:只取最後一筆,不算
@@ -1802,9 +1801,9 @@ def t_gov_stats_finding_seat():
         row("code-y", "r1", ts(1), ["y9"], ["y9"], [], [], {"y9": ["長" + "1" * 100000 + "_-x"]}),
     ]
     (v.parent / ".canary-log.jsonl").write_text("".join(_j.dumps(x, ensure_ascii=False) + "\n" for x in rows), encoding="utf-8")
-    t0 = _t.time()
+    t0 = _cpu_now()
     r = run(v, "gov", "--stats", "--since", "9999")
-    took = _t.time() - t0
+    took = _cpu_now() - t0
     out = r.stdout
     check("S8 帶十萬字元席名的統計 10 秒內跑完(代碼審 r2 資源 1:去尾數字要線性)", took < 10, f"{took:.1f}s")
     check("S9 壞型別不噴例外", r.returncode == 0 and "Traceback" not in r.stderr, r.stderr[-300:])

@@ -472,7 +472,8 @@ def t_concurrent_append_same_note():
     with m._vault_write_lock(v):
         with m._vault_write_lock(v):
             pass
-    check("③巢狀拿同一把鎖不卡住", _time.monotonic() - t0 < 5, f"{_time.monotonic() - t0:.1f}s")
+    # wall-ok 逾時 正常0 壞了60:自己卡自己時會等滿鎖的 60 秒上限
+    check("③巢狀拿同一把鎖不卡住", _time.monotonic() - t0 < 20, f"{_time.monotonic() - t0:.1f}s")
     # ④ 鎖的資料夾建不起來:照寫,但要講一聲(第四輪併發資源席:原本默默不上鎖)
     fake_home = v.parent / "home-is-a-file"
     fake_home.write_text("x", encoding="utf-8")

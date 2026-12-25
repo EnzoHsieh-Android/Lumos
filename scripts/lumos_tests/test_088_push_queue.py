@@ -1462,7 +1462,8 @@ def t_push_queue_waits_and_names_holder():
               all(x in line for x in ("在等", str(a.pid), "推送檢查", "已等 0 秒", "最多等 50 分鐘")) and b.poll() is None, line)
         a.terminate()
         got, secs = _pq_line(b)
-        check("S1 甲結束後乙拿到", got == "got" and secs < 5, (got, secs))
+        # wall-ok 逾時 正常1 壞了3000:沒接到鎖會等滿 50 分鐘的上限
+        check("S1 甲結束後乙拿到", got == "got" and secs < 20, (got, secs))
         check("S1 鎖檔只有自己讀得到", (home / ".cache/lumos/push-queue.lock").stat().st_mode & 0o777 == 0o600, "")
     finally:
         _pq_stop(*ps)
@@ -1474,7 +1475,7 @@ def t_push_queue_waits_and_names_holder():
 
 
 def t_push_queue_released_on_kill():
-    """[S2] 拿著鎖的程序被強制結束(收不到任何通知),下一個 5 秒內拿到。"""
+    """[S2] 拿著鎖的程序被強制結束(收不到任何通知),下一個 20 秒內拿到(正常約 1 秒;鎖沒放掉會等 50 分鐘)。"""
     print("t_push_queue_released_on_kill")
     _pq_need()
     home, ps = _pq_home("pq-kill"), []
@@ -1487,7 +1488,8 @@ def t_push_queue_released_on_kill():
         b.stderr.readline()
         a.kill()
         got, secs = _pq_line(b)
-        check("S2 強制結束後 5 秒內換乙拿到", got == "got" and secs < 5, (got, secs))
+        # wall-ok 逾時 正常1 壞了3000:沒接到鎖會等滿 50 分鐘的上限
+        check("S2 強制結束後 20 秒內換乙拿到", got == "got" and secs < 20, (got, secs))
     finally:
         _pq_stop(*ps)
 
@@ -1507,7 +1509,8 @@ def t_push_queue_limit_and_unavailable():
         got, secs = _pq_line(b)
         b.kill()
         err = b.communicate()[1]
-        check("S3 上限 2 秒:沒拿到就不等了,印「照常跑」", got == "none" and secs < 10 and "等到上限(2 秒)" in err and "照常跑" in err, (got, secs, err))
+        # wall-ok 逾時 正常2 壞了3000:上限沒生效會照預設等 50 分鐘
+        check("S3 上限 2 秒:沒拿到就不等了,印「照常跑」", got == "none" and secs < 20 and "等到上限(2 秒)" in err and "照常跑" in err, (got, secs, err))
     finally:
         _pq_stop(*ps)
     m, said = _load_push_queue(), []
@@ -1752,7 +1755,7 @@ def t_prepush_queue_released_when_hook_killed():
         pids = [int(x.split()[0]) for x in log.read_text().splitlines()]
         check("★前置★ 測試跑到一半、鎖握著", pids and not _pq_free(home), log.read_text())
         p.kill()
-        check("S7 強制結束掛鉤後 5 秒內鎖放掉", _pq_free(home, 5), "")
+        check("S7 強制結束掛鉤後 20 秒內鎖放掉", _pq_free(home, 20), "")
     finally:
         _fan_reap(pids)
         _pq_stop(p)
@@ -1767,7 +1770,8 @@ def t_prepush_queue_released_when_hook_killed():
         q.kill()
         t0 = _tm.time()
         q.stderr.read()      # 小程序還活著就會一直握著這條輸出,讀不到結尾
-        check("S7 排隊途中掛鉤被強制結束:小程序跟著結束", _tm.time() - t0 < 10, _tm.time() - t0)
+        # wall-ok 逾時 正常1 壞了600:小程序沒跟著結束會排到 600 秒上限
+        check("S7 排隊途中掛鉤被強制結束:小程序跟著結束", _tm.time() - t0 < 20, _tm.time() - t0)
     finally:
         _pq_stop(a)
         q.stdout.close()

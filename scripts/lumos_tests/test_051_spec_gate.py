@@ -646,14 +646,13 @@ def t_ledger_physical_lines_long_line_linear():
     ★不靠牆鐘門檻★(r10 邊4):之前寫死「1 秒內」,舊版在這台約 1.6 秒,換到快一點的機器舊實作也會低於 1 秒而假綠;比兩個尺寸的倍數,機器快慢會消掉。
     判準:讀出的位元組數與內容、兩個尺寸的耗時倍數。"""
     import io
-    import time
     m = _load_lumos_module()
 
     def once(n):
         data = b"x" * n + b"\n{}"
-        t0 = time.perf_counter()
+        t0 = _cpu_now()
         got = [(k, len(r), r[:1]) for k, r, _o in m._ledger_physical_lines(io.BytesIO(data))]
-        return time.perf_counter() - t0, got
+        return _cpu_now() - t0, got
     old = m._LEDGER_READ_BLOCK
     try:
         m._LEDGER_READ_BLOCK = 1024

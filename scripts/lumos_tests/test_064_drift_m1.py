@@ -91,7 +91,7 @@ def t_drift_m1_review_r1_scan_budget():
     翻紅釘:拿掉單行上限 → ①紅(時間爆掉或沒計數);逐行候選漏掉某類名稱 → ②紅;預先計算的切句位置偏一格 → ③紅。
     """
     print("t_drift_m1_review_r1_scan_budget")
-    import random, time as _t
+    import random
     m = _load_lumos_inproc()
     root = _nh_repo()
     names = [f"gen_func_{i:06d}" for i in range(30000)]
@@ -105,9 +105,9 @@ def t_drift_m1_review_r1_scan_budget():
     _m1_note(root, "Systems/A.md", "\n".join(body), about=["src/gen.py"])
     tip = _m1_commit(root, "del")
     check("①前置:dense 那行在上限內、另兩行超過", len(dense) <= m._DRIFT_M1_LINE_MAX < len(body[1]), str(len(dense)))
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     _rc, out = _m1_run(root, f"{base}..{tip}")
-    dt = _t.monotonic() - t0
+    dt = _cpu_now() - t0
     e = (_m1_events(root) or [{}])[-1]
     check("①3 萬個名稱加超長行:在 m1 的時間上限內結束、判完", dt < m._DRIFT_M1_BUDGET_SEC and e.get("state") == "done"
           and e.get("candidates") == 30002, f"{dt:.1f}s {str(e)[:300]}")

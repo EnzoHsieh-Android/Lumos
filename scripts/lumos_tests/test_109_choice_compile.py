@@ -306,6 +306,7 @@ def t_choice_compile_restore():
             roots += [root, fake]
             log, mark = tmp / "c.log", tmp / "mark"
             rc, secs, err = _ckc_signal_run(root, fake, log, mark, _sig.SIGINT)
+            # wall-ok 逾時 正常3 壞了60:沒當場收掉會等編譯掛滿 60 秒
             check("S24 合批編譯中途送 SIGINT → 當場收掉(不等 60 秒)、沒有 reach 事件、沒有壞法事件、rc 2", secs < 30 and rc == 2 and not _ckc_reach(root)
                   and not _ck_gov(root, kind="choice-kill") and mark.exists(), f"{secs:.1f}s rc={rc}\n{err[-400:]}")
     finally:

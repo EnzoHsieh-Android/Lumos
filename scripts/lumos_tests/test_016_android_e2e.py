@@ -1629,9 +1629,9 @@ def t_android_e2e_ai_count_copies_agree():
         (recs / ("8" * 64 + ".json")).write_text(rec("8" * 64, [dict(ai, acked=True), ai]), encoding="utf-8")
         ns = {}
         exec(compile(hookp.read_text(encoding="utf-8"), str(hookp), "exec"), ns)
-        t0 = __import__("time").monotonic()
+        t0 = _cpu_now()
         line = ns["_e2e_ai_line"](root)
-        took = __import__("time").monotonic() - t0
+        took = _cpu_now() - t0
         lumos_n = sum(n for _fp, n in m._e2e_ai_pending_all(root)[0])
         check("e2e copies:掛鉤沒被捷徑或大檔卡住", took < 5, str(took))
         check("e2e copies:掛鉤與 lumos 算出一樣的筆數(合格的 3 筆;壞的、對不上的、太大的、捷徑都跳過)",
@@ -2200,7 +2200,6 @@ def t_android_e2e_owner_index():
     """S37:改到的檔歸到哪些功能。判準來源是計劃〈推送前怎麼按功能判〉第 2 步「paths 包住它(整段路徑比對)或情境的 flows 列了它」:
     上層目錄包住→算、名字只是前綴相同(app/src2 對 app/src)→不算、一支檔同屬兩個功能→兩個都列、flow 檔→算、
     寫法不同的同一條路徑(./、結尾斜線)→算;而且十萬支檔對上萬條功能路徑在幾秒內算完(代碼審 code-e2e-gate r2 資源席:逐條比要一分多鐘)。"""
-    import time
     m = _load_lumos()
     feats = {"a": {"paths": ["app/src"], "cases": {"x": {"flows": [".maestro/a.yaml"]}}},
              "b": {"paths": ["./app/src/main/B.kt", "lib/"], "cases": {"y": {}}},
@@ -2213,9 +2212,9 @@ def t_android_e2e_owner_index():
     big = {f"f{i}": {"paths": [f"app/src/main/java/com/x/f{i}/p{j}" for j in range(30)], "cases": {}} for i in range(400)}
     files = [f"app/src/main/java/com/x/f{i % 400}/p{i % 30}/deep/File{i}.kt" for i in range(100000)]
     idx = m._e2e_owner_index(big)
-    t0 = time.monotonic()
+    t0 = _cpu_now()
     n = sum(1 for f in files if m._e2e_owners(f, big, idx))
-    took = time.monotonic() - t0
+    took = _cpu_now() - t0
     check("e2e owners:十萬支檔對一萬兩千條路徑幾秒內算完、每支都歸得到", n == len(files) and took < 5, f"{n} {took:.1f}s")
     print("  ✓ t_android_e2e_owner_index")
 
@@ -2296,25 +2295,24 @@ def t_android_e2e_waive_all_records():
 def t_android_e2e_scope_perf():
     """S45:範圍與歸屬判斷不因極端輸入變成平方工作量(判準:整道 60 秒預算裡,正常專案的判斷要在幾秒內做完;
     代碼審 code-e2e-gate r3 資源、通才、正確性席):路徑深一萬層的檔、上萬條 flows、--changed 的每支檔都只建一次查表。"""
-    import time
     m = _load_lumos()
     feats = {"a": {"paths": ["app/src/main"], "cases": {"x": {"flows": [".maestro/a.yaml"]}}}}
     idx = m._e2e_owner_index(feats)
     deep = ["app/src/main/" + "/".join(["d"] * 10000) + f"/F{i}.kt" for i in range(150)]
-    t0 = time.monotonic()
+    t0 = _cpu_now()
     ok = all(m._e2e_owners(f, feats, idx) == ["a"] for f in deep)
-    check("e2e perf:路徑深一萬層的 150 支檔歸屬在 2 秒內", ok and time.monotonic() - t0 < 2, f"{time.monotonic() - t0:.1f}s")
+    check("e2e perf:路徑深一萬層的 150 支檔歸屬在 2 秒內", ok and _cpu_now() - t0 < 2, f"{_cpu_now() - t0:.1f}s")
     e2e = {"app_dirs": ["app"], "flows": [f".maestro/f{i}.yaml" for i in range(10000)]}
     dirs = m._e2e_scope_dirs(e2e)
     files = [f"docs/n{i}.md" for i in range(20000)] + [".maestro/f9999.yaml", "app/src/main/A.kt"]
-    t0 = time.monotonic()
+    t0 = _cpu_now()
     hit = [f for f in files if m._e2e_scope_hit(f, e2e, dirs)[1]]
     check("e2e perf:兩萬支範圍外的檔對一萬條 flows 的範圍判斷在 2 秒內、結果對", hit == [".maestro/f9999.yaml", "app/src/main/A.kt"]
-          and time.monotonic() - t0 < 2, f"{hit} {time.monotonic() - t0:.1f}s")
+          and _cpu_now() - t0 < 2, f"{hit} {_cpu_now() - t0:.1f}s")
     big = {"app_dirs": ["app"], "flows": [f".maestro/f{i}.yaml" for i in range(30000)], "apk": "app/a.apk"}
-    t0 = time.monotonic()
+    t0 = _cpu_now()
     err = m._e2e_paths_err(big)
-    check("e2e perf:三萬條 flows 的重複檢查在 2 秒內", err is None and time.monotonic() - t0 < 2, f"{err} {time.monotonic() - t0:.1f}s")
+    check("e2e perf:三萬條 flows 的重複檢查在 2 秒內", err is None and _cpu_now() - t0 < 2, f"{err} {_cpu_now() - t0:.1f}s")
     calls = []
     real = m._e2e_owner_index
     m._e2e_owner_index = lambda f: calls.append(1) or real(f)

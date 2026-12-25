@@ -405,6 +405,7 @@ def t_contract_diff_timeout_not_compared():
     t0 = _t.monotonic()
     rc, out = _cd_inproc(m, root, helper=helper, **_cd_pkw(root))
     took = _t.monotonic() - t0
+    # wall-ok 逾時 正常3 壞了30:假工具睡 30 秒
     check("S5 睡 30 秒、上限 1 秒 → 沒比到、離開碼 1、訊息有「逾時」、不等到工具自己結束", rc == 1 and "逾時" in out and "沒比到" in out and took < 15,
           f"rc={rc} {took:.1f}s {out[-400:]}")
     check("S5 假工具的程序已不在", all(_ss_pid_reaped_gone(c["pid"]) for c in _cd_calls(helper)), str(_cd_calls(helper)))
@@ -1485,7 +1486,8 @@ def t_contract_diff_tool_memory_cap():
     check("★前置★ 假工具被叫了 1 次", len(calls) == 1, str(len(calls)))
     check("記憶體上限 1 位元組 → 沒比到、離開碼 1、訊息含「記憶體超過」、沒有「乾淨」",
           rc == 1 and "沒比到" in out and "記憶體超過" in out and "乾淨" not in out, f"rc={rc} {out[-500:]}")
-    check("沒等到每支上限(20 秒)", took < 15, f"{took:.1f}s")
+    # wall-ok 逾時 正常3 壞了20:每支上限 20 秒
+    check("沒等到每支上限(20 秒)", took < 13, f"{took:.1f}s")
     check("假工具的程序已不在", bool(calls) and all(_ss_pid_reaped_gone(c["pid"]) for c in calls), str([c["pid"] for c in calls]))
     check("暫存資料夾沒留下", _cd_tmp_dirs() - before == set() and bool(calls) and not _os.path.exists(_cd_tmp_of(calls[0])),
           str(_cd_tmp_dirs() - before))
@@ -1522,25 +1524,26 @@ def t_contract_diff_inproc_runner_restores_state():
 
 
 def t_contract_diff_inproc_runner_keeps_test_timeout():
-    """程序內跑時,執行器的逾時例外不准被 lumos 的「內部錯誤」接住吞掉:假工具卡 12 秒、外面套 2 秒上限 → 要拋 TestTimeout,
+    """程序內跑時,執行器的逾時例外不准被 lumos 的「內部錯誤」接住吞掉:假工具卡 60 秒、外面套 5 秒上限 → 要拋 TestTimeout,
     假工具的程序要被收掉。應抓到的錯:TestTimeout 繼承 Exception,contract-diff 最外層的 except Exception 把它當成沒比到回 1,
     鬧鐘用掉了、之後真卡住就沒有上限(代碼審 code-介面比對測試程序內跑 r1 正確性席第 3 條)。"""
     import time as _t
     root = _cd_repo()
     _ss_commit(root, {_CD_SPEC: _cd_oas("v2", props=("amount",))}, "drop currency")
     helper = _cd_helper()
-    _cd_plan(helper, rc=1, out=[_cd_item()], sleep=12)
+    _cd_plan(helper, rc=1, out=[_cd_item()], sleep=60)
     t0 = _t.monotonic()
     got = None
     try:
-        run_with_timeout(lambda: _cd_run(root, "--diff", "main..feat", helper=helper), 2)
+        run_with_timeout(lambda: _cd_run(root, "--diff", "main..feat", helper=helper), 5)
     except TestTimeout as e:
         got = e
     took = _t.monotonic() - t0
     calls = _cd_calls(helper)
     check("★前置★ 假工具被叫了 1 次", len(calls) == 1, str(len(calls)))
     check("卡住的程序內跑法照樣拋 TestTimeout,沒被當成沒比到吞掉", isinstance(got, TestTimeout), repr(got))
-    check("沒等到假工具睡完(12 秒)", took < 10, f"{took:.1f}s")
+    # wall-ok 逾時 正常6 壞了60:假工具沒被收掉會睡滿 60 秒;鬧鐘被吞掉、改由每支 20 秒的上限收掉時,看的是上一條的例外型別
+    check("沒等到假工具睡完(60 秒)", took < 25, f"{took:.1f}s")
     check("假工具的程序已收掉", bool(calls) and all(_ss_pid_reaped_gone(c["pid"]) for c in calls), str([c["pid"] for c in calls]))
 
 
@@ -1648,22 +1651,27 @@ def t_contract_diff_push_budget_shared():
     rc, out = _cd_inproc(m, root3, helper=helper, **_cd_pkw(root3, state=st))
     check("S43 同上(程序內)→ 比對只開 1 次程序(第二支在截止時間之後,連開都不開)、離開碼 1",
           rc == 1 and spawned.count("breaking") == 1, f"rc={rc} {spawned} {out[-300:]}")
-    root4 = _cd_repo(_cd_cfg(budget_sec=4))
+    root4 = _cd_repo(_cd_cfg(budget_sec=100))
     _cd_change(root4)
     _nh_git(root4, "tag", "t1")
     st.unlink()
-    _cd_plan(helper, sleep=3, rc=0, out=[])
+    _cd_plan(helper, sleep=5, rc=0, out=[])
     rc1, out1 = _cd_run(root4, *_ss_push(root4, state=st), helper=helper)
     stv = _j.loads(st.read_text(encoding="utf-8")) if st.is_file() else {}
-    check("S43 第一個 ref:睡 3 秒、回 0 → 離開碼 0、狀態檔 used 約 3、tips 是 []、timed_out 是 false",
-          rc1 == 0 and 2.5 <= float(stv.get("used", -1)) <= 4.5 and stv.get("tips") == [] and stv.get("timed_out") is False, f"rc={rc1} {stv} {out1[-300:]}")
+    check("S43 第一個 ref:睡 5 秒、回 0 → 離開碼 0、狀態檔 used 至少 5 又不超過總預算 100、tips 是 []、timed_out 是 false",
+          rc1 == 0 and 4.5 <= float(stv.get("used", -1)) <= 100 and stv.get("tips") == [] and stv.get("timed_out") is False, f"rc={rc1} {stv} {out1[-300:]}")
     import time as _t
+    # 把第一個 ref 寫下的秒數推到只剩 5 秒:沒扣掉已用秒數的話,先到的會是每支文件自己的 20 秒上限,
+    # 那種逾時不算預算用完、timed_out 是 false——分得出來的是這個值,不是等了多久
+    st.write_text(_j.dumps(dict(stv, used=max(95.0, float(stv.get("used", 0.0))))), encoding="utf-8")
+    _cd_plan(helper, sleep=100, rc=0, out=[])
     t0 = _t.monotonic()
     rc2, out2 = _cd_run(root4, *_ss_push(root4, ref="refs/tags/t1", old="0" * 40, tip="t1", state=st), helper=helper)
     took = _t.monotonic() - t0
     stv = _j.loads(st.read_text(encoding="utf-8")) if st.is_file() else {}
-    check("S43 第二個 ref:讀到第一個用掉的秒數、約 1 秒內逾時 → 離開碼 1、timed_out 是 true",
-          rc2 == 1 and stv.get("timed_out") is True and took < 5.5, f"rc={rc2} {took:.1f}s {stv} {out2[-300:]}")
+    check("S43 第二個 ref:讀到前面用掉 95 秒、剩下的 5 秒用完就逾時(總預算 100 秒、工具睡 100 秒)→ 離開碼 1、timed_out 是 true",
+          # wall-ok 逾時 正常7 壞了100:工具沒被收掉會睡滿 100 秒;有沒有扣掉已用秒數看 timed_out
+          rc2 == 1 and stv.get("timed_out") is True and took < 60, f"rc={rc2} {took:.1f}s {stv} {out2[-300:]}")
     check("S43 狀態檔不是秘密掃描那一支(呼叫端給什麼檔就寫什麼檔)", st.name == "contract-diff-state.json" and not (sd / "secret-scan-state.json").exists(), "")
 
 

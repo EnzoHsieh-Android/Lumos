@@ -549,12 +549,11 @@ def t_spec_decisions_choice_points():
 
 def t_spec_decisions_units_cover_large():
     """[直接列 S9] 5 MB 的檔、200 句引句對行號:整份檔只整理一次,3 秒內做完。翻紅釘:每一句都重新整理整份檔 → 紅(實測約 6 秒)。"""
-    import time as _t
     m = _load_lumos_inproc()
     f = {"new": [(i, f"    val item{i} = compute(\"{'x' * 25}\", {i})") for i in range(1, 100_001)]}
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     got = [m._sd_cover(f, f"val item{i} = compute") for i in range(500, 100_000, 500)]
-    dt = _t.monotonic() - t0
+    dt = _cpu_now() - t0
     check("直接列 S9 每一句都對到自己那一行", got == [{i} for i in range(500, 100_000, 500)])
     check("直接列 S9 199 句在 3 秒內", dt < 3, f"{dt:.1f}s")
 

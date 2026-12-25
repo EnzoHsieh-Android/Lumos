@@ -158,7 +158,6 @@ def t_cs_choice_fix_decl_long_class():
     (C# 只認型別宣告,真實的類別常超過 120 行);巢狀型別取最內層還包著它的那一個;Kotlin 照舊(超過 120 行沒有外層宣告)。整支檔只掃一次,
     大檔不是平方時間。判準來源:計劃 S3 與找錯報告 M3 的重現(126 行與 506 行的類別外層宣告是空的)。
     翻紅釘:沿用 Kotlin 的 120 行上限(改之前)→ 長類別兩條紅;每一行各自往上掃到類別開頭 → 倍率那條紅。"""
-    import time as _t
     m = _load_lumos_inproc()
     tabs = _cs_tables(m)
 
@@ -209,9 +208,9 @@ def t_cs_choice_fix_decl_long_class():
                        "mv": {"A": (s, s + len(a_txt), a_txt), "B": (e - len(b_txt), e, b_txt)}})
         best, out = None, None
         for _ in range(3):
-            t0 = _t.perf_counter()
+            t0 = _cpu_now()
             out = decls("src/App/Big.cs", big, lines, bh)
-            dt = _t.perf_counter() - t0
+            dt = _cpu_now() - t0
             best = dt if best is None else min(best, dt)
         return best, out
     t1, o1 = secs(500)
@@ -293,7 +292,6 @@ def t_cs_choice_fix_unseen_lines_linear():
     """誠實層列「對 C# 還沒生效」那一行不是平方時間:沒看的 .cs 支數變 4 倍,耗時不到 9 倍(線性約 4 倍;逐支在清單裡找約 16 倍)。
     判準來源:找錯報告 m2 的量測(2000 到 32000 支,每倍增約四倍)。翻紅釘:`files = [f for f in files if f not in mine]`(改之前)→ 倍率那條紅。"""
     import json as _j
-    import time as _t
     m = _load_lumos_inproc()
     d = Path(tempfile.mkdtemp(prefix="gctl-cfg-"))
     o_env = dict(_os_mod.environ)
@@ -307,9 +305,9 @@ def t_cs_choice_fix_unseen_lines_linear():
                    "error": None, "skip_dirs": []}
             best, lines = None, None
             for _ in range(3):
-                t0 = _t.perf_counter()
+                t0 = _cpu_now()
                 lines = m._unseen_choice_lines(res, d)
-                dt = _t.perf_counter() - t0
+                dt = _cpu_now() - t0
                 best = dt if best is None else min(best, dt)
             return best, lines
         t1, l1 = run(4000)
@@ -448,7 +446,6 @@ def t_cs_choice_fix_wording():
     前綴的列號:訊息講明是規則包回了型錄沒有的列號、要修的是規則包。④C# 編不過的錯誤行樣式遇到大量空白行不回溯過久。
     判準來源:找錯報告 m6 兩句、〈作者三處行為改變〉(b) 的小瑕疵、〈懷疑但沒重現〉第二與第三項(這裡重現到了)。
     翻紅釘:各自改之前的寫法 → 對應那一條紅。"""
-    import time as _t
     m = _load_lumos_inproc()
     roots = []
     try:
@@ -512,9 +509,9 @@ def t_cs_choice_fix_wording():
             text = "\n" * n + "x\n"
             best = None
             for _ in range(3):
-                t0 = _t.perf_counter()
+                t0 = _cpu_now()
                 rx.search(text)
-                dt = _t.perf_counter() - t0
+                dt = _cpu_now() - t0
                 best = dt if best is None else min(best, dt)
             return best
         t1, t4 = cost(2000), cost(8000)
@@ -816,9 +813,9 @@ def t_cs_choice_r1fix_strip_linear():
     import random
     m = _load_lumos_inproc()
     for ch in "@$":
-        t0 = _time_slow.monotonic()
+        t0 = _cpu_now()
         m._cs_strip_spans(ch * 60000)
-        el = _time_slow.monotonic() - t0
+        el = _cpu_now() - t0
         check(f"r1fix e1 {ch!r} 連續 6 萬個 → 1 秒內剝完(線性)", el < 1.0, f"{el:.2f}s")
     rnd = random.Random(20261206)
     corpus = ['$"a{b}"', '@"x""y"', '$@"q"', '@$"q"', '$$"""r{x}"""', "x = '\"';", '"a\\"b"', "$$$", '@@"z"', 'a$@"s"', '// c\n$"x"', '/* $ */"y"',
@@ -1494,11 +1491,11 @@ def t_cs_choice_fix2_compile_re_long_line():
         """一次搜尋的耗時(三輪取最好;每輪重複到湊滿 5 毫秒再平均,免得量到計時器的雜訊)。"""
         best = None
         for _ in range(3):
-            n, t0 = 0, _t.perf_counter()
+            n, t0 = 0, _t.process_time()
             while True:
                 rx.search(text)
                 n += 1
-                dt = _t.perf_counter() - t0
+                dt = _t.process_time() - t0
                 if dt >= 0.005:
                     break
             best = dt / n if best is None else min(best, dt / n)

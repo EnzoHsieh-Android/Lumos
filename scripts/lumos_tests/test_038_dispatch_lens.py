@@ -778,7 +778,6 @@ def t_review_role_zero_budget_no_git():
 
 def t_review_role_file_cap_and_budget():
     """[S11] 超過讀取上限:後面的只看副檔名並印說明;時間預算用完:不讀內容、照樣回。"""
-    import time as _t
     m = _load_lumos()   # 獨立載入,改上限不影響其他測試
     d, g, w, c = _role_git_repo()
     w("keep.txt", "x\n"); base = c("base")
@@ -790,9 +789,9 @@ def t_review_role_file_cap_and_budget():
     res = m._review_roles(d, base, head, budget=30)
     check("S11: 超過上限 → capped=1、多出的那支判不出、說明行在", res["capped"] == 1 and res["counts"]["frontend"] == 2
           and "超過上限" in m._review_role_text(res), str(res))
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     res = m._review_roles(d, base, head, budget=0.0)
-    check("S11: 預算 0 秒 → 不讀內容、標超時、立即回", res["timed_out"] and res["counts"]["frontend"] == 0 and _t.monotonic() - t0 < 3.0, str(res))
+    check("S11: 預算 0 秒 → 不讀內容、標超時、立即回", res["timed_out"] and res["counts"]["frontend"] == 0 and _cpu_now() - t0 < 3.0, str(res))
 
 
 def _role_cards_missing(cards, tpl, skill):

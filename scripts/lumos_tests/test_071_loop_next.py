@@ -929,17 +929,16 @@ def t_js_comment_strip_keeps_strings():
 def t_js_comment_strip_linear():
     """[S30] 8000 行各帶一個字串外、沒有結尾的 /*(舊的兩段式剝法是二次方,這個量要十秒以上)→ 1 秒內;
     另 8000 行標題裡帶 /* 的也一樣。應抓到的錯:剝法改回 /\\*.*?\\*/ → ①紅。"""
-    import time as _t
     m = _load_lumos_inproc()
     mode = m.TEST_PROFILES["node-jest"].get("comment_strip", "c-style")   # 正式設定用的那種剝法
     bare = "".join(f"it('t{i}', () => {{}}) /* 沒結尾\n" for i in range(8000))
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     m._strip_test_comments(bare, mode)
-    d1 = _t.monotonic() - t0
+    d1 = _cpu_now() - t0
     inlit = "".join(f"it('GET /api/v{i}/* x', () => {{}})\n" for i in range(8000))
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     out = m._strip_test_comments(inlit, mode)
-    d2 = _t.monotonic() - t0
+    d2 = _cpu_now() - t0
     check("①字串外沒結尾的 /* × 8000 行 < 1 秒", d1 < 1.0, f"{d1:.2f}s")
     check("②標題裡的 /* × 8000 行 < 1 秒且原樣留下", d2 < 1.0 and out == inlit, f"{d2:.2f}s")
 
