@@ -97,7 +97,7 @@
 
 ## 本 repo 的測試子集怎麼跑(紀律區塊鐵則三說的「看專案自己的說明」就是這裡)
 
-改完程式先跑跟改動相關的子集,全套(約 8 分鐘、3700+ 案例)留給推送前的閘(推 main 時)與 PR 的 CI(推功能分支時):
+改完程式先跑跟改動相關的子集,全套(約 8 分鐘、3700+ 案例)留給 PR 的 CI:
 
 ```
 python3.14 scripts/test_lumos.py -k <關鍵字>
@@ -107,4 +107,4 @@ python3.14 scripts/test_lumos.py -k <關鍵字>
 
 真的要在本機跑全套,直接 `python3.14 scripts/test_lumos.py` 不帶參數:執行器自己切成 4 片(`LUMOS_TEST_SHARDS` 調)、各開子程序同時跑再彙總,約 4-5 分鐘(不含排隊:同一台機器有別的推送或整套測試在跑時會先等);要單一程序跑才加 `--serial`(約 8 分鐘,機器忙時會拖到好幾個小時)。在對話裡跑全套一律放背景。([[Projects/測試總檔預設切片_計劃]])
 
-推送前的閘會自己看這次改了什麼:只改 README / docs / assets 這類文件就只跑文件子集(`--suite docs`),改到程式但判成 light 的、或推的是功能分支(不是 main、master、遠端預設分支)的,跑文件子集加跟改動有關的測試(`--suite keys`:改到的測試本身、讀主程式原文的守衛、原始碼提到改到的名字的;有時間上限,略過幾支會印出來、由雲端跑),推 main 才在本機跑全套;功能分支的全套由 PR 的 CI 跑(PR 事件一律全套),合併一律走 PR、等 PR 最新頭提交的 `lumos ci-wait --sha <PR 頭提交>` 判定是 green 才合併(一般合併,不要 squash、rebase),合併後再對 main 的合併提交 `ci-wait` 一次([[Projects/推送只跑受影響測試_計劃]])。CI 對純文件推送也只跑文件子集。細節在 [[Systems/bound-tests-gate]]。
+推送前的閘會自己看這次改了什麼:只改 README / docs / assets 這類文件就只跑文件子集(`--suite docs`),改到程式但判成 light 的、或推的是功能分支(不是 main、master、遠端預設分支)的,跑文件子集加跟改動有關的測試(`--suite keys`:改到的測試本身、讀主程式原文的守衛、原始碼提到改到的名字的;有時間上限,略過幾支會印出來、由雲端跑),全套由 PR 的 CI 跑(PR 事件一律全套)。main 有保護:直接推會被拒,只改文件也要走 PR,而且 `all-green` 沒過就合不了;等 PR 最新頭提交的 `lumos ci-wait --sha <PR 頭提交>` 判定是 green 才合併(一般合併,不要 squash、rebase),合併後再對 main 的合併提交 `ci-wait` 一次([[Projects/推送只跑受影響測試_計劃]])。CI 對合併後那次只改文件的推送也只跑文件子集。細節在 [[Systems/bound-tests-gate]]。
