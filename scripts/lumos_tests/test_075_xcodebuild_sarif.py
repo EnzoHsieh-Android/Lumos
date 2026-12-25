@@ -801,9 +801,9 @@ def t_swift_test_re_forms():
                       ("很長的泛型", "@Test func a<" + "T, " * 60000), ("很多個井字", "@Test(" + "#" * 200000), ("很多修飾詞", "@Test " + "public " * 50000),
                       ("沒關的原始字串重複兩萬次", '@Test(#"a ' * 20000), ("沒關的泛型重複兩萬次", "func testA<T, " * 20000), ("沒關的多行原始字串重複兩萬次", '@Test(#"""a\n' * 20000), ("沒關的標記夾別的字重複六萬次", "@Test(x, " * 60000), ("標記後面很多空白", "@Test" + " " * 200000),
                       ("很長的名字後面沒有括號", "func test" + "a" * 200000), ("名字後面很多空白", "func testA" + " " * 200000)):
-        t0 = time.time()
+        t0 = _cpu_now()
         list(rx.finditer(src))
-        check(f"S8 大輸入兩秒內:{what}", time.time() - t0 < 2, round(time.time() - t0, 2))
+        check(f"S8 大輸入兩秒內:{what}", _cpu_now() - t0 < 2, round(_cpu_now() - t0, 2))
 
 
 def t_xcodebuild_test_guard_kill_not_run():

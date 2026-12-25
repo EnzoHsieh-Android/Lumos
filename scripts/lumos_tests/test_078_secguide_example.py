@@ -1304,7 +1304,6 @@ def _seclist_g4_vault_checks(mod):
 def t_seclist_g7_scale():
     """G7:大量登記(12000 條、4000 個入口)與大量 Invariant 來源(2000 條)都在時間內完成;
     列舉的總項目數(含非 .md 與目錄)有上限,超過記 enumeration_failed。"""
-    import time as _t
     MiB = 1024 * 1024
     v = _seclist_vault(inventory=False)
     n_s, per = 4000, 3
@@ -1320,9 +1319,9 @@ def t_seclist_g7_scale():
             k += 1
         write(v, f"Systems/SlBulk{part}.md", "type: system\nstatus: done", body="# b\n" + _seclist_block(ctrls))
     check("G7 前置:每篇不超過單檔上限", all((v / "Systems" / f"SlBulk{p}.md").stat().st_size < 2 * MiB for p in range(8)))
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     rc, doc, _err = _seclist_inproc(v)
-    dt = _t.monotonic() - t0
+    dt = _cpu_now() - t0
     check(f"G7 12000 條、4000 入口在 12 秒內(實測 {dt:.1f}s)", dt < 12 and rc == 0 and len((doc or {}).get("records", [])) == k,
           f"rc={rc} {_err[:200]}")
     # 3000 條 Invariant,每條各被一個控制項引用(分三篇放,每篇不超過單檔上限)
@@ -1334,9 +1333,9 @@ def t_seclist_g7_scale():
             _seclist_ctrl(f"I{i}", evidence_refs=[], source={"kind": "invariant", "node": "Systems/SlBigInv", "exact_claim": c,
                                                          "decision_ref": "Systems/SlPay#d1"})
             for i, c in enumerate(claims) if i % 3 == part]))
-    t1 = _t.monotonic()
+    t1 = _cpu_now()
     rc2, d2, _e2 = _seclist_inproc(v2)
-    dt2 = _t.monotonic() - t1
+    dt2 = _cpu_now() - t1
     check(f"G7 3000 條 Invariant 來源在 6 秒內(實測 {dt2:.1f}s)", dt2 < 6 and rc2 == 0 and len((d2 or {}).get("records", [])) == 3000,
           f"rc={rc2} {str((d2 or {}).get('errors'))[:200]}")
     # 總項目數上限

@@ -727,13 +727,12 @@ def t_choice_layer_no_note_reminder():
 def t_choice_user_said_long_line():
     """[選擇點減輕人工負擔 範圍 1] 找「使用者 日期:「原話」」:一般的認得、不到 4 個實字與未來日期不認;16 萬字沒收尾的引號 5 秒內回來(不限字數時實測 17 秒、平方級)。
     判準來源:計劃〈用詞〉「人確認過的紀錄」①。翻紅釘:拿掉 _CHOICE_SAID_MAX → 長行那條紅。"""
-    import time
     m = _load_lumos_inproc()
     check("原話認得、太短與未來日期不認", m._choice_user_said("依據:使用者 2026-12-01:「標題要一直看得到」") and not m._choice_user_said("使用者 2026-12-01:「好」")
           and not m._choice_user_said("使用者 2999-12-01:「標題要一直看得到」"))
-    t0 = time.monotonic()
+    t0 = _cpu_now()
     got = m._choice_user_said("使用者 2026-12-01:「" * 8000)
-    check("16 萬字沒收尾的引號 5 秒內回來", not got and time.monotonic() - t0 < 5, f"{time.monotonic() - t0:.1f}s")
+    check("16 萬字沒收尾的引號 5 秒內回來", not got and _cpu_now() - t0 < 5, f"{_cpu_now() - t0:.1f}s")
     check("日期後面夾「裁」的不認(分不出原話還是轉述),怎麼補那一句有講", not m._choice_user_said("使用者 2026-12-01 裁「標題要一直看得到」") and "中間夾「裁」" in m._CHOICE_CLAUSE_HOW_OK)
 
 
@@ -1059,13 +1058,13 @@ def t_spec_origin_unchecked_files():
 def t_spec_origin_large_input():
     """[S8] 2 萬支測試的檔、巢狀 2 萬層的斷言、一大段中文與符號:各在 20 秒內做完、不丟例外。判準來源:計劃預期值表 S8。
     翻紅釘:逐值重掃整份舊檔(拿掉集合查找)或配括號改成逐個往後掃 → 逾時那幾條紅。"""
-    import shutil, time as _t
+    import shutil
     roots = []
     m = _load_lumos_inproc()
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     bad = m._so_quotes("## 需求原話\n- [Q1] a" + " " * 100000 + "b\n  > 甲乙\n- [Q2] " + "a 2026-12-01 " * 10000 + "\n  > 甲乙\n")
     none = [m._so_basis_parse(x) for x in ("Q1「" + "」 " * 100000, "Q1「a」" + " " * 100000 + "x")]
-    check("S8 原話行與依據格夾很長的空白或重複 → 列成不算,不會越比越慢", len(bad[2]) == 2 and none == [None, None] and _t.monotonic() - t0 < 20, f"{_t.monotonic() - t0:.1f}s")
+    check("S8 原話行與依據格夾很長的空白或重複 → 列成不算,不會越比越慢", len(bad[2]) == 2 and none == [None, None] and _cpu_now() - t0 < 20, f"{_cpu_now() - t0:.1f}s")
     many = "import org.junit.Test\nclass A {\n" + "".join(f'  @Test fun t{i}() {{ assertEquals("E{i}x", f({i + 10})) }}\n' for i in range(20000)) + "}\n"
     cs_many = "using Xunit;\npublic class A {\n" + "".join(f'  [Fact] public void T{i}() {{ Assert.Equal("E{i}x", F({i + 10})); }}\n' for i in range(20000)) + "}\n"
     deep = "(" * 20000 + '"E9"' + ")" * 20000
@@ -1078,9 +1077,9 @@ def t_spec_origin_large_input():
             old = {_SO_KT_MAIN: "".join(f'val a{i} = "舊 {i * 7} x{i}"\n' for i in range(20000))}
             d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C), base=old, new={rel: text, _SO_KT_MAIN: "val a = 1\n"})
             roots.append(d)
-            t0 = _t.monotonic()
+            t0 = _cpu_now()
             j = _so_json(v)
-            dt = _t.monotonic() - t0
+            dt = _cpu_now() - t0
             check(f"S8 {nm}:20 秒內做完", dt < 20, f"{dt:.1f}s")
             check(f"S8 {nm}:真的查了", want in _so_vals(j["ask"]) + _so_vals(j["rest"]), str(j["unchecked"])[:300] + str(j["ask"])[:300])
     finally:
@@ -1518,9 +1517,9 @@ def t_spec_origin_time_budget():
         for nm, (plan, new, want) in cases.items():
             d, v = _so_repo(_so_plan_text(**{"quotes": _SO_Q, "clauses": _SO_C, **plan}), base=old, new=new)
             roots.append(d)
-            t0 = _t.monotonic()
+            t0 = _cpu_now()
             j = _so_json(v)
-            dt = _t.monotonic() - t0
+            dt = _cpu_now() - t0
             check(f"S8 {nm}:20 秒內做完", dt < 20, f"{dt:.1f}s")
             check(f"S8 {nm}:真的查了", want in _so_vals(j["ask"] + j["rest"]), str(j["unchecked"])[:300])
             if plan.get("claims"):

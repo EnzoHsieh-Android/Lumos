@@ -607,11 +607,11 @@ def t_bound_tests_multiplatform_missing_cmd():
     _sh.rmtree(d, ignore_errors=True)
 
 
-def _bt_parallel_fixture(d, parallel=None, extra_cfg=None, wait=2.0):
+def _bt_parallel_fixture(d, parallel=None, extra_cfg=None, wait=2.0, slow=12):
     """合約測試閘並行執行的假專案:run.py 依方法名決定行為。判「有沒有同時跑」不靠計時重疊:
     每支開工時在 running/ 放一個標記,最多等 wait 秒看有沒有別支的標記同時在,把看到與否寫進 log/<方法>,收工時拿掉標記
     (循序時永遠看不到別支;同時跑時兩支幾乎同時開工,很快就看得到)。每支開工就把自己的 pid 寫進 pids/,收尾照它殺。
-    t_g*=綠、t_red*=紅、t_noev*=回成功但不印跑過證據、t_slow*=睡 12 秒(配逾時 6 秒)。"""
+    t_g*=綠、t_red*=紅、t_noev*=回成功但不印跑過證據、t_slow*=睡 slow 秒(預設 12,配逾時 6 秒)。"""
     import json as _j
     d = Path(d)
     for sub in ("log", "running", "pids"):
@@ -629,13 +629,13 @@ def _bt_parallel_fixture(d, parallel=None, extra_cfg=None, wait=2.0):
         "        saw = 1\n        break\n"
         "    time.sleep(0.05)\n"
         "open(os.path.join(here, 'log', m), 'w').write(str(saw))\n"
-        "if m.startswith('t_slow'):\n    time.sleep(12)\n"
+        "if m.startswith('t_slow'):\n    time.sleep(%r)\n"
         "else:\n    time.sleep(0.3)\n"
         "os.remove(mk)\n"
         "print('ran', m)\n"
         "if m.startswith('t_noev'):\n    sys.exit(0)\n"
         "print('1 passed in 0.01s')\n"
-        "sys.exit(1 if m.startswith('t_red') else 0)\n" % float(wait), encoding="utf-8")
+        "sys.exit(1 if m.startswith('t_red') else 0)\n" % (float(wait), slow), encoding="utf-8")
     (d / ".lumos").mkdir(exist_ok=True)
     cfg = {"test_profile": "python", "test": {"run_cmd": "{python} run.py {method}"}}
     if parallel is not None:
@@ -772,7 +772,7 @@ def t_bound_tests_parallel_error_stops_fast():
         cmd = "{python} run.py {method}"
         _bt_parallel_fixture(d, 2, {"default_platform": "good", "platforms": {
             "good": {"profile": "python", "root": ".", "run_cmd": cmd},
-            "bad": {"profile": "python", "root": "no-such-dir", "run_cmd": cmd}}})
+            "bad": {"profile": "python", "root": "no-such-dir", "run_cmd": cmd}}}, slow=60)
         bad = ["A", "bad", "t_g0", "real"]
         slows = [["A", "good", "t_slow%d" % i, "real"] for i in range(3)]
         sp = d / "spawned"
@@ -785,11 +785,12 @@ def t_bound_tests_parallel_error_stops_fast():
             # 出錯那支(t_g0)晚 0.3 秒才出錯,讓另一條工作執行緒先開出慢測試:不然清單是空的,「不留孤兒」照綠(r3 正確性席);
             # 延遲鍵比對的是展開後的指令字串,要用方法名,不能用 cwd 的 no-such-dir(收尾修正代碼審 r1 正確性席)
             r = _sp.run([sys.executable, "-c", _bt_spawn_probe(), str(Path(GRAPHCTL).resolve()), str(d), _j.dumps(items),
-                         str(sp), _j.dumps({"t_g0": [0.3, 0]})], capture_output=True, text=True, timeout=60)
+                         str(sp), _j.dumps({"t_g0": [0.3, 0]})], capture_output=True, text=True, timeout=120)
             took = _time.time() - t0
             check("並行 S5(%s):例外照樣往外丟" % name, "RAISED" in r.stdout, r.stdout[-300:] + r.stderr[-300:])
             check("並行 S5(%s)前置:出錯前確實有慢測試開出程序" % name, len(list(sp.iterdir())) >= 1, sorted(x.name for x in sp.iterdir()))
-            check("並行 S5(%s):整個程式 5 秒內結束,不等慢測試(實際 %.1f 秒;慢測試要 12 秒)" % (name, took), took < 5, took)
+            # wall-ok 逾時 正常10 壞了60:沒有編譯快取時光載入主程式就要九秒多(有快取不到 1 秒);慢測試睡 60 秒
+            check("並行 S5(%s):整個程式 25 秒內結束,不等慢測試(實際 %.1f 秒;慢測試要 60 秒)" % (name, took), took < 25, took)
             deadline = _time.time() + 2
             while _bt_alive_pids(d) and _time.time() < deadline:
                 _time.sleep(0.1)
@@ -979,14 +980,15 @@ def t_bound_tests_parallel_slow_spawn_reaped():
 def t_bound_tests_reap_deadline_not_reset():
     """[合約測試閘並行執行 收尾上限]收尾等「正在開」的程序最多等一次上限,重叫 reap(收尾中途再按 Ctrl-C 會重試)
     不能每次重算期限——不然連按 Ctrl-C 反而永遠停不下來(收尾修正代碼審 r1 正確性席實測)。
-    一支 popen 卡 3 秒才交回,第一次 reap(wait=1) 約 1 秒返回,第二次要立刻返回,最後那支開完當下被收掉。"""
+    一支 popen 卡到測試放行才交回,第一次 reap(wait=1) 約 1 秒返回;第二次給 45 秒,沒重算期限就立刻返回,最後那支開完當下被收掉。"""
     import threading as _th, time as _time, subprocess as _sp
     m = _load_lumos_inproc()
     procs = m._BtProcs()
     got = {}
+    go = _th.Event()
 
     def slow_popen():
-        _time.sleep(3)
+        go.wait(120)
         return _sp.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
 
     t = _th.Thread(target=lambda: got.update(p=procs.launch(slow_popen)), daemon=True)
@@ -996,12 +998,15 @@ def t_bound_tests_reap_deadline_not_reset():
     procs.reap(wait=1.0)
     first = _time.monotonic() - t0
     t1 = _time.monotonic()
-    procs.reap(wait=1.0)
+    procs.reap(wait=45.0)
     second = _time.monotonic() - t1
-    t.join(10)
+    go.set()
+    t.join(30)
     try:
-        check("收尾上限 前置:第一次 reap 等到上限才返回(實際 %.2f 秒)" % first, 0.8 <= first < 2.5, first)
-        check("收尾上限:第二次 reap 不重算期限、立刻返回(實際 %.2f 秒)" % second, second < 0.3, second)
+        # wall-ok 逾時 正常1 壞了120:沒有上限會等到 popen 交回(最多 120 秒)
+        check("收尾上限 前置:第一次 reap 等到上限才返回(實際 %.2f 秒)" % first, 0.8 <= first < 30, first)
+        # wall-ok 逾時 正常0 壞了45:重算期限的話會再等滿 45 秒
+        check("收尾上限:第二次 reap 不重算期限、立刻返回(實際 %.2f 秒)" % second, second < 15, second)
         p = got.get("p")
         deadline = _time.time() + 3
         while p is not None and p.poll() is None and _time.time() < deadline:

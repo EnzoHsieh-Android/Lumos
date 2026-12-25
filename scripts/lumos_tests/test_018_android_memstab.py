@@ -87,7 +87,7 @@ def _ms_prepare(td, *, exit_before, exit_after, pids=("100", "100", "100"), unre
                                  f"echo '{driver_out}'\nexit {driver_rc}\n", encoding="utf-8")
     (fake / "driver").chmod(0o755)
     # 驅動底下的子程序:自己睡、不另開 sleep,命令列一直帶假工具目錄,孤兒查得到(代碼審 r4 測試資安席)
-    (fake / "sleeper").write_text("#!/usr/bin/env python3\nimport time\ntime.sleep(30)\n", encoding="utf-8")
+    (fake / "sleeper").write_text("#!/usr/bin/env python3\nimport time\ntime.sleep(60)\n", encoding="utf-8")
     (fake / "sleeper").chmod(0o755)
     (fake / "exitinfo.0").write_text(exit_before, encoding="utf-8")
     (fake / "exitinfo.1").write_text(exit_after, encoding="utf-8")
@@ -692,6 +692,7 @@ def t_android_memstab_collect_cleanup():
         time.sleep(0.5)
         left = _ms_orphans(fake, "driver|sleeper")
         check("驅動逾時時整組殺掉,驅動底下的程序沒有變成孤兒", not left, str(left))
+        # wall-ok 逾時 正常5 壞了60:只殺最外層時會等底下睡 60 秒的程序
         check("驅動逾時後不等底下的程序自己跑完(它們握著輸出管線,只殺最外層會卡到它們結束)", took < 20, f"{took:.1f} 秒")
 
 
@@ -749,7 +750,8 @@ def t_android_memstab_collect_heap_timeout():
         out = root / ".lumos" / "artifacts" / "android" / "run4" / "stability.json"
         heap = json.loads(out.read_text(encoding="utf-8")).get("heap", {}) if out.is_file() else {}
         check("前置:快照工具真的逾時了(heap failed 並說逾時)", heap.get("status") == "failed" and "逾時" in str(heap), r.stderr + str(heap))
-        check("快照工具逾時時整組殺,不等它底下握著管線的程序(兩次快照各卡 30 秒就會超過)", took < 20, f"{took:.1f} 秒")
+        # wall-ok 逾時 正常7 壞了60:底下握著管線的程序睡 60 秒
+        check("快照工具逾時時整組殺,不等它底下握著管線的程序(兩次快照各卡 60 秒就會超過)", took < 25, f"{took:.1f} 秒")
         left = _ms_orphans(fake, "sleeper")
         check("快照工具逾時時底下的程序沒有變成孤兒", not left, str(left))
 

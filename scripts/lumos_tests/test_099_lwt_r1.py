@@ -10,19 +10,18 @@
 # 白話:工作樹模式不再把命令字串交給 shell、放行指令照抄得動、靜默失效的路徑都留下訊號、只讀要用的內容、
 # 鉤子共用邏輯照 Systems/hook信任邊界 分流。每支開頭的★前置★斷言確認現場成立;在修正前的版本上各自翻紅(r1-fix.json 記)。
 
-def _r1_tool_dead(pid, wait=3.0):
+def _r1_tool_dead(pid, wait=20.0):
     """pid 那支程序是不是已經不在(或只剩等人收的殭屍):ps 查不到或狀態是 Z 就算不在。"""
     import subprocess as _sp
     import time as _t
     t0 = _t.monotonic()
-    while True:
+    while _t.monotonic() - t0 <= wait:
         r = _sp.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
         st = r.stdout.strip()
         if not st or st.startswith("Z"):
             return True
-        if _t.monotonic() - t0 > wait:
-            return False
         _t.sleep(0.1)
+    return False
 
 
 def t_lwt_r1_shellfree_argv():
@@ -380,7 +379,7 @@ def t_lwt_r1_term_int_cleanup():
             tmpd.mkdir()
             log = helper / f"sg-{label}.jsonl"
             e = dict(_os.environ, PATH=str(helper / "bin") + _os.pathsep + _os.environ.get("PATH", ""),
-                     FAKE_SG_SLEEP="30", FAKE_SG_LOG=str(log), TMPDIR=str(tmpd))
+                     FAKE_SG_SLEEP="120", FAKE_SG_LOG=str(log), TMPDIR=str(tmpd))
             e.pop("LUMOS_SKIP_LINT_NEW", None)
             # 子程序的 SIGINT 先裝回預設(_ppc_sigint_default):GitHub 的 Ubuntu 26 執行機以忽略 SIGINT 的狀態啟動測試,
             # Python 繼承忽略就不轉 KeyboardInterrupt,lint-new 照規矩不理會(同 nohup 照舊忽略 HUP)
@@ -426,8 +425,8 @@ def t_lwt_r1_exception_kills_tool():
     tmp = Path(tempfile.mkdtemp(prefix="gctl-r1ex-"))
     pids = []
     try:
-        for label, call in (("參數清單", 'm._lint_run_and_parse("x {LINT_SARIF_OUT}", ".", argv=["sleep", "30"])'),
-                            ("shell 字串", 'm._lint_run_and_parse("sleep 30 > {LINT_SARIF_OUT}", ".")')):
+        for label, call in (("參數清單", 'm._lint_run_and_parse("x {LINT_SARIF_OUT}", ".", argv=["sleep", "120"])'),
+                            ("shell 字串", 'm._lint_run_and_parse("sleep 120 > {LINT_SARIF_OUT}", ".")')):
             out_f = tmp / f"{label}.json"
             child = f'''
 import sys, os, json, subprocess
@@ -509,7 +508,8 @@ sys.exit(hm.main())
         check("r1乙 空窗裡收到的 SIGTERM 登記完才處理、lint-new 照樣被收掉", pid is not None and _r1_tool_dead(pid), f"rc={r.returncode} pid={pid}")
         # 代碼審 r2 合約席 F1:只看「最後死了」分不出補跑有沒有發生——沒補跑時鉤子一路等到內層時限(--budget 30 → 約 21 秒)才收,
         # 也會死。補跑了就在收到訊號後約 0.5 秒寬限內結束,所以要求遠小於內層時限,而且是處理器收的(rc0,不是逾時那條)
-        check("r2丁 空窗裡的 SIGTERM 當場補跑:鉤子遠小於內層時限就結束(< 8 秒)、rc0", took < 8 and r.returncode == 0,
+        # wall-ok 逾時 正常2 壞了21:沒補跑會等到內層時限(--budget 30 的七成)
+        check("r2丁 空窗裡的 SIGTERM 當場補跑:鉤子遠小於內層時限就結束(< 12 秒)、rc0", took < 12 and r.returncode == 0,
               f"耗時 {took:.1f} 秒 rc={r.returncode}")
         # 對照:lint-new 自己收 SIGTERM 的路徑沒被擋掉(鉤子不准用會被子程序繼承的訊號遮罩)
         (base / "hang.json").unlink(missing_ok=True)

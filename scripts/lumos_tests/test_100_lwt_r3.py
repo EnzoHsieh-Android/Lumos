@@ -348,6 +348,7 @@ def t_lwt_r3_tool_fsize_limit():
         claims, ok = m._lint_run_and_parse("x {LINT_FILES}", str(tmp / "r"), argv=[str(tool)], timeout=60) if (tmp / "r").mkdir() is None else (None, None)
         took = _t.monotonic() - t0
         wrote = int(log.read_text() or 0) if log.exists() else 0
+        # wall-ok 逾時 正常2 壞了60:工具沒停會等到這次給的 60 秒上限;寫了多少位元組才是主判準
         check("r3己 工作樹模式:工具寫到上限就停、這條當跑不出結果", not ok and wrote <= 3000 and took < 30, f"ok={ok} wrote={wrote} took={took:.1f}")
     finally:
         m._LINT_SARIF_MAX_BYTES, m._LINT_WT_FSIZE_SLACK = saved
@@ -756,7 +757,6 @@ def t_r4imp_counter_speed():
     行數不同的那幾行照樣出現在查詢文字裡。"""
     print("t_r4imp_counter_speed")
     import shutil as _sh
-    import time as _t
     m = _lng_module()
     root = _r3_impact_repo()
     try:
@@ -764,9 +764,9 @@ def t_r4imp_counter_speed():
         (root / "scripts" / "gen.py").write_text("\n".join("l%d" % (i % 150) for i in range(n)) + "\n", encoding="utf-8")
         _r4imp_commit(root, "gen")
         (root / "scripts" / "gen.py").write_text("\n".join("l%d" % ((i * 7) % 150) for i in range(n)) + "\nDANGER_NEW = 1\n", encoding="utf-8")
-        t0 = _t.monotonic()
+        t0 = _cpu_now()
         got = m._impact_wt_nofilter(root)
-        dt = _t.monotonic() - t0
+        dt = _cpu_now() - t0
         print(f"    2 萬行重複行檔:{dt:.3f} 秒")
         check("r4乙 2 萬行重複行很多的檔 1 秒內算完", dt < 1.0, f"{dt:.2f} 秒")
         check("r4乙 查詢文字照算(不退回只用路徑)、新加的那行在裡面", got is not None and "scripts/gen.py" not in got[3]

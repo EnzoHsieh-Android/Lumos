@@ -385,13 +385,13 @@ def t_reread_block_hook_and_ci_wiring():
 
 def t_nodehome_side_deadline_reread_base_side():
     """代碼審 r2 通才席 F2:reread-check 的截止時間也傳給起點那一側的 _nodehome_side(起點那側只讀範圍裡有變動的筆記,
-    變動的篇數一多照樣會慢)。起點每篇讀 0.2 秒、範圍裡改了 16 篇;上限=先實測「走到起點那側第一次讀」花的時間 + 0.5 秒
-    (原本寫死 0.5 秒,假設頂端那側幾乎不花時間;2026-10-02 這台機器光走到起點就要 1 秒,起點一篇都沒讀到、每次紅,
-    見 [[Issues/起點時限測試寫死半秒隨機器快慢紅]])。
+    變動的篇數一多照樣會慢)。起點每篇讀 0.2 秒、範圍裡改了 16 篇;上限 0.5 秒,時間走假時鐘(只有讀起點的筆記才往前走),
+    跟機器快慢無關(原本看真的時間,機器慢時起點一篇都沒讀到就紅,見 [[Issues/起點時限測試寫死半秒隨機器快慢紅]])。
 
     翻紅釘:起點那行拿掉 deadline → 起點 16 篇全讀完才逾時 → 紅。"""
     print("t_nodehome_side_deadline_reread_base_side")
     import contextlib, io, time as _t
+    from unittest import mock as _mock
     m = _load_lumos_inproc()
     root, _b0 = _rr_repo()
     for i in range(15):
@@ -407,26 +407,7 @@ def t_nodehome_side_deadline_reread_base_side():
     tip = _na_head(root)
     g = m.cmd_note_audit_reread_check.__globals__
     real = g["_nodehome_reader"]
-    reads = []
-    first = []
-
-    def probe_reader(r, where):
-        inner = real(r, where)
-
-        def rd(p):
-            if where == base and "/Systems/" in p and not first:
-                first.append(_t.monotonic() - t0)
-            return inner(p)
-        return rd
-    saved = {k: g[k] for k in ("_nodehome_reader", "_NOTE_REREAD_BUDGET_SEC")}
-    try:        # 先量這台機器走到起點那側第一次讀要多久(不慢讀、上限放寬)
-        g.update({"_nodehome_reader": probe_reader, "_NOTE_REREAD_BUDGET_SEC": 60})
-        t0 = _t.monotonic()
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            m.cmd_note_audit_reread_check(repo=str(root), diff_range=f"{base}..{tip}")
-    finally:
-        g.update(saved)
-    budget = (first[0] if first else 0.0) + 0.5
+    reads, clock = [], [1000.0]
 
     def slow_reader(r, where):
         inner = real(r, where)
@@ -434,22 +415,20 @@ def t_nodehome_side_deadline_reread_base_side():
         def rd(p):
             if where == base and "/Systems/" in p:
                 reads.append(p)
-                _t.sleep(0.2)
+                clock[0] += 0.2
             return inner(p)
         return rd
     saved = {k: g[k] for k in ("_nodehome_reader", "_NOTE_REREAD_BUDGET_SEC")}
     so = io.StringIO()
     try:
-        g.update({"_nodehome_reader": slow_reader, "_NOTE_REREAD_BUDGET_SEC": budget})
-        t0 = _t.monotonic()
-        with contextlib.redirect_stdout(so), contextlib.redirect_stderr(io.StringIO()):
+        g.update({"_nodehome_reader": slow_reader, "_NOTE_REREAD_BUDGET_SEC": 0.5})
+        with _mock.patch.object(_t, "monotonic", lambda: clock[0]), contextlib.redirect_stdout(so), contextlib.redirect_stderr(io.StringIO()):
             rc = m.cmd_note_audit_reread_check(repo=str(root), diff_range=f"{base}..{tip}")
-        spent = _t.monotonic() - t0
     finally:
         g.update(saved)
-    check("起點那側每篇讀 0.2 秒、上限=走到起點的實測時間+0.5 秒:印逾時、回 0,起點讀到上限就停(沒把 16 篇讀完)",
-          rc == 0 and "逾時" in so.getvalue() and 0 < len(reads) < 10 and spent < budget + 2.0,
-          f"rc={rc} 起點讀了 {len(reads)} 篇、花 {spent:.1f} 秒、上限 {budget:.1f} 秒\n{so.getvalue()}")
+    check("起點那側每篇讀 0.2 秒、上限 0.5 秒:印逾時、回 0,起點讀到上限就停(沒把 16 篇讀完)",
+          rc == 0 and "逾時" in so.getvalue() and len(reads) == 3,
+          f"rc={rc} 起點讀了 {len(reads)} 篇\n{so.getvalue()}")
 
 
 def t_discipline_block_stamp_matches_version():
@@ -874,7 +853,7 @@ def t_drift_code_review_yi_r3_regressions():
     副檔名規則改回字母數字 → E2 紅;候選判不了不記 → F1 紅;語料有讀不出的檔當成不成立 → F2 紅。
     """
     print("t_drift_code_review_yi_r3_regressions")
-    import subprocess as sp, time as _time
+    import subprocess as sp
     m = _load_lumos_inproc()
     V = "docs/kg-knowledge"
     by = "[by:2099-12-31]"
@@ -917,9 +896,9 @@ def t_drift_code_review_yi_r3_regressions():
     check("B1 預算用完:每一行都記成超過預算,不再往下篩(併發 F1)",
           todo == [] and len(unk) == 5 and all("超過預算" in u for u in unk), str(unk))
     names = m._DriftNames(["x_1 " * 1500000])
-    t0 = _time.monotonic()
+    t0 = _cpu_now()
     hits = [m._drift_probe_cond_candidate("symbol", f"missing_{i}", ch, V + "/", None, lambda _t: names) for i in range(300)]
-    el = _time.monotonic() - t0
+    el = _cpu_now() - t0
     check("B2 名稱查識別字集合:300 條不在 6MB 全文裡的名稱 1 秒內判完(併發 F1)", el < 1 and not any(hits), f"{el:.2f}s")
     E = type("E", (), {"resolve": lambda s, x: "Projects/P.md"})
     ch2 = {"touched": {"x.txt"}, "code_shape": False, "code_touched": ["bad.py"]}
@@ -1059,7 +1038,7 @@ def t_drift_code_review_yi_r5_regressions():
     翻紅釘:names_in 不分類 → A1 紅;點名不分類 → A2 紅;帶標點的名稱不先查字詞 → B1 紅;空樹寫死 SHA-1 → C1 紅;
     印出不消毒 → D1 紅。"""
     print("t_drift_code_review_yi_r5_regressions")
-    import io as _io, pathlib as _pl, subprocess as sp, tempfile as _tf, time as _time, types as _types
+    import io as _io, pathlib as _pl, subprocess as sp, tempfile as _tf, types as _types
     m = _load_lumos_inproc()
     # ── A 程式檔與測試檔分開算 ──
     f = {"src/good.py", "tests/test_bad.py"}
@@ -1085,9 +1064,9 @@ def t_drift_code_review_yi_r5_regressions():
           and "tests/t0.py" in by.get("Systems/A.md", ""), str(by))
     # ── B 帶標點的名稱 ──
     names = m._DriftNames(["x_1 " * 1500000])
-    t0 = _time.monotonic()
+    t0 = _cpu_now()
     hits = [names.has(f"missing-{i}") for i in range(850)]
-    el = _time.monotonic() - t0
+    el = _cpu_now() - t0
     check("B1 帶標點的名稱先查字詞:850 條不在 6MB 全文裡的名稱 1 秒內判完(外家 F2)", el < 1 and not any(hits), f"{el:.2f}s")
     check("B1 字詞都在時照樣對全文確認(整字)", m._DriftNames(["call foo-bar(x)"]).has("foo-bar")
           and not m._DriftNames(["foo bar"]).has("foo-bar"), "")

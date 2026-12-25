@@ -125,25 +125,24 @@ def t_finding_rules_unread_explained():
             check(f"S2 {label} → 整份不抽、算沒讀 1 份", fs == [] and n == 1, f"{[(f['id'], f['sev']) for f in fs]} {st}")
         finally:
             shutil.rmtree(root, ignore_errors=True)
-    import time
-    t0 = time.perf_counter()
+    t0 = _cpu_now()
     for body in (" " * 1900 + "x", " — " + " " * 1900 + "x", "(major," * 270, "—*" * 900, " " * 200000 + "x"):
         for _ in range(20):
             m._fr_legacy_text("# 報告\n\n### F1 甲" + body + "\nseverity: major\n")
-    cost = time.perf_counter() - t0
+    cost = _cpu_now() - t0
     check("S2 標題裡的長空白與重複記號不會平方級變慢(100 份 3 秒內)", cost < 3, f"{cost:.1f}s")
     gap = " " * 40000
     for label, line in (("Finding 後面", "### Finding" + gap + "x"), ("發現後面", "### 發現" + gap + "x"), ("編號前面", "###" + gap + "F2 x"),
                         ("沒編號的標題", "## 甲" + gap + "x"), ("列表", "- " + gap + "severity x")):
         for std in (False, True):
-            t0 = time.perf_counter()
+            t0 = _cpu_now()
             text = ("severity: major" if std else "# 報告") + "\n\n### F1 甲\nseverity: major\n\n" + line + "\n內文\n"
             m._fr_report_findings(text, False) if std else m._fr_legacy_text(text)
-            cost = time.perf_counter() - t0
+            cost = _cpu_now() - t0
             check(f"S2 {label}四萬個空白 2 秒內({'標準' if std else '舊'}格式)", cost < 2, f"{cost:.1f}s")
-    t0 = time.perf_counter()
+    t0 = _cpu_now()
     m._fr_legacy_text("# 報告\n\n" + ("## F1 " + (" " * 19 + "—") * 99 + "x\n") * 200)
-    cost = time.perf_counter() - t0
+    cost = _cpu_now() - t0
     check("S2 標題裡一段段 19 個空白加破折號也不會重複重掃(200 行 2 秒內)", cost < 2, f"{cost:.2f}s")
     for gap in ("  ", "\t"):
         text, _why = m._fr_legacy_text(f"# 報告\n\n## F1 [major] 這裡 exit{gap}code 有錯\n\n內文\n")
@@ -1029,16 +1028,15 @@ def t_finding_rules_check_large_source():
     """[S12] 一個函式裡幾千組 json.loads 指派與取值、幾千個 startswith(名字),check 在 20 秒內跑完(作用域只建一次索引)。
     判準:計劃預期值表 S12;代碼審 r1 邊界、資源席(每處各自重掃整個作用域,8000 組要 90 秒)。
     翻紅釘:改回每處掃 nodes_in → 這條紅(實測舊寫法 4000 組就 22 秒)。"""
-    import time
     m = _fr_mod()
     n = 6000
     body = ["import json", "", "def f(xs, root):"]
     for i in range(n):
         body += [f"    d{i} = json.loads(xs[{i}])", f"    v{i} = d{i}['k']", f"    p{i} = str(root)", f"    s{i} = xs[0].startswith(p{i})"]
     src = "\n".join(body) + "\n"
-    t0 = time.monotonic()
+    t0 = _cpu_now()
     hits, skipped = m._fr_check_source(src, "big.py", [])
-    dt = time.monotonic() - t0
+    dt = _cpu_now() - t0
     check("S12 大函式 20 秒內跑完", dt < 20 and not skipped, f"{dt:.1f}s {skipped[:2]}")
     check("S12 大函式命中數照算(每組一條 JSON)", sum(1 for h in hits if h["rule"] == "fr/json-shape-unchecked") == n, str(len(hits)))
 
@@ -1250,9 +1248,9 @@ def t_finding_rules_dup_assign_linear():
     n = 30000   # 8000 組時平方寫法只差幾秒,分不出來;30000 組平方要 30 秒以上、線性約 3 秒
     body = ["import json", "", "def f(s):"] + [f"    d = json.loads(s)\n    d.get('k{i}')" for i in range(n)]
     src = "\n".join(body) + "\n"
-    t0 = time.monotonic()
+    t0 = _cpu_now()
     hits, skipped = m._fr_check_source(src, "dup.py", [])
-    dt = time.monotonic() - t0
+    dt = _cpu_now() - t0
     got = sum(1 for h in hits if h["rule"] == "fr/json-shape-unchecked")
     check("S18 同名重複指派 30000 組 15 秒內跑完", dt < 15 and not skipped, f"{dt:.1f}s {skipped[:2]}")
     check("S18 同名重複指派每組各報一次、只指到自己那段的讀取", got == n and all(len(h["lines"]) == 2 for h in hits), f"{got}")
@@ -1262,9 +1260,9 @@ def t_finding_rules_dup_assign_linear():
     check("S18 except 裡改設成別的值不算停點,後面的取值照報", [h["line"] for h in h3 if h["rule"] == "fr/json-shape-unchecked"] == [5],
           str(h3))
     body = ["import os", "", "def g(a, root):"] + [f"    base = root + 'x{i}'\n    a.startswith(base)" for i in range(n)]
-    t0 = time.monotonic()
+    t0 = _cpu_now()
     hits, skipped = m._fr_check_source("\n".join(body) + "\n", "dup2.py", [])
-    dt = time.monotonic() - t0
+    dt = _cpu_now() - t0
     check("S18 同名重複指派 30000 組的路徑前綴 15 秒內跑完、每組各報一次",
           dt < 15 and not skipped and sum(1 for h in hits if h["rule"] == "fr/path-prefix-startswith") == n, f"{dt:.1f}s {len(hits)}")
 
@@ -1326,7 +1324,6 @@ def t_finding_rules_json_branch_both_loads():
     直接再讀的前一次照報(寧可多報)。
     翻紅釘:那段沒有取值時不往後找 → 前三條與「蓋不掉」那幾條紅;每次讀取從頭掃整串陳述 → 連續 32000 行那條逾時;停點或起點改回只比行號 → 同一行 20000 組那條逾時(各段在同一行裡重疊)。"""
     import shutil
-    import time as _t
     m = _fr_mod()
     cases = (("if/else", "import json\ndef f(c, a, b):\n    if c:\n        d = json.loads(a)\n    else:\n        d = json.loads(b)\n    return d['k']\n", [4, 6]),
              ("try/except", "import json\ndef f(a, b):\n    try:\n        d = json.loads(a)\n    except ValueError:\n        d = json.loads(b)\n    return d['k']\n", [4, 6]),
@@ -1350,9 +1347,9 @@ def t_finding_rules_json_branch_both_loads():
     rows = [sorted(h["lines"]) for h in m._fr_check_source(two, "t.py", [])[0]]
     check("S8 連讀兩次、後面兩個取值:前一次只借第一個取值,不把後面全部算成自己的", rows == [[3, 5], [4, 5, 6]], str(rows))
     many = "import json\ndef f(a):\n" + "    d = json.loads(a)\n" * 32000 + "    return d['k']\n"
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     n_hits = len(m._fr_check_source(many, "t.py", [])[0])
-    dt = _t.monotonic() - t0
+    dt = _cpu_now() - t0
     check("S8 連續 32000 行讀 json、中間沒取值,15 秒內跑完", dt < 15 and n_hits == 32000, f"{dt:.1f}s {n_hits}")
     root, git = _fr_git_repo("gctl-fr-jbr-")
     try:
@@ -1367,14 +1364,14 @@ def t_finding_rules_json_branch_both_loads():
     finally:
         shutil.rmtree(root, ignore_errors=True)
     line = "import json\ndef f(d):\n    " + "d = json.loads(d); " * 8000 + "return d['k']\n"
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     hits, _sk = m._fr_check_source(line, "t.py", [])
-    dt = _t.monotonic() - t0
+    dt = _cpu_now() - t0
     check("S8 同一行重複 8000 次 json 指派 15 秒內跑完", dt < 15 and hits, f"{dt:.1f}s {len(hits)}")
     line2 = "import json\ndef f(d):\n    " + "d = json.loads(d); d['k']; " * 20000 + "\n"
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     hits2, _sk = m._fr_check_source(line2, "t.py", [])
-    dt2 = _t.monotonic() - t0
+    dt2 = _cpu_now() - t0
     check("S8 同一行 20000 組「讀 json、取值」15 秒內跑完、每組各報一次", dt2 < 15 and len(hits2) == 20000, f"{dt2:.1f}s {len(hits2)}")
     sizes, orig_hit = [], m._fr_hit
 
@@ -1442,11 +1439,10 @@ def t_finding_rules_diff_only_python():
 def t_finding_rules_head_re_linear():
     """[S1] 席報告標題比對式遇到 `## ` 後面一長串空白不會平方。判準:代碼審 r3 資源席(16000 個空白 3.5 秒、2MB 一行要幾小時)。
     翻紅釘:改回 `\\s*(?:\\*\\*)?\\s*` → 這條逾時。"""
-    import time as _t
     m = _fr_mod()
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     r = m._FR_HEAD_RE.match("## " + " " * 200000 + "x")
-    dt = _t.monotonic() - t0
+    dt = _cpu_now() - t0
     check("S1 標題後 20 萬個空白 2 秒內比完", dt < 2 and r is None, f"{dt:.2f}s")
 
 
@@ -1738,13 +1734,12 @@ def t_finding_rules_sarif_skipped_and_fields():
 def t_finding_rules_try_exempt_linear():
     """[S8] try 豁免判斷每個節點只算一次:一長串 d['a']+d['a']+… 不平方。判準:代碼審 r4 資源席(16000 項 23 秒)。
     翻紅釘:每次取值都往上走完整條父節點鏈 → 逾時;內層 try 的結果蓋掉外層 → 巢狀那條紅。"""
-    import time as _t
     m = _fr_mod()
     n = 16000
     src = "import json\ndef f(s):\n    d = json.loads(s)\n    y = (" + "+\n".join(["d['a']"] * n) + ")\n"
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     hits, _sk = m._fr_check_source(src, "x.py", [])
-    dt = _t.monotonic() - t0
+    dt = _cpu_now() - t0
     check("S8 16000 項取值 6 秒內判完、報一處", dt < 6 and len(hits) == 1, f"{dt:.1f}s {len(hits)}")
     nested = ("import json\ndef f(s):\n    try:\n        try:\n            return json.loads(s)['a']\n"
               "        except ValueError:\n            return None\n    except KeyError:\n        return None\n")

@@ -1523,7 +1523,6 @@ def t_strip_c_comments_kotlin():
     """[Android寫法語意情境表態與盲判〈用詞〉_kotlin_strip] _strip_c_comments(kotlin=True):區塊註解可巢狀、字串樣板 ${…} 裡是程式碼
     (裡面的字串照剝)、三引號字串沒有跳脫且尾端多的引號算內容、字元常值、不認三個單引號與 @ 開頭字串;keep_length 長度與換行不變;
     巢狀很深或很長的輸入不爆、線性。預期輸出是照 Kotlin 語法手寫的;kotlin=False 的舊行為不變。"""
-    import time as _t
     m = _load_lumos_inproc()
     def f(t):
         return m._strip_c_comments(t, blank_strings=True, keep_length=True, kotlin=True)
@@ -1550,7 +1549,7 @@ def t_strip_c_comments_kotlin():
     check("★對照★ kotlin=False 的舊行為不變(巢狀註解收在第一個 */)", old == "a  z */ b", repr(old))
     for name, txt in (("字串樣板巢狀 10 萬層", '"${' * 100000), ("區塊註解巢狀 10 萬層", "/*" * 100000),
                       ("跳脫引號重複", '"\\' * 262144), ("未閉合三引號長行", '"""' + "x" * 524288)):
-        t0 = _t.monotonic()
+        t0 = _cpu_now()
         out = f(txt)
-        dt = _t.monotonic() - t0
+        dt = _cpu_now() - t0
         check(f"Kotlin 剝法:{name} 不爆、3 秒內、長度不變", dt < 3.0 and len(out) == len(txt), f"{dt:.2f}s")

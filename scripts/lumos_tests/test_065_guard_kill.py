@@ -1301,17 +1301,16 @@ def t_kill_recipe_check_fs_and_git():
         check("提交讀不了也記住:同一個 repo 只問一次 git", a[0] is None and b == a and len(seen) == 1, f"{a} {len(seen)}")
     finally:
         real_sp.run = real_run
-    import time
     root, v = _mk_kill_env()
     for i in range(5000):
         (root / f"f{i}.py").write_text("x\n", encoding="utf-8")
     _kr_commit(root, "many")
     ctx = m._kill_check_ctx(root)
     m._kill_tree(ctx, root)            # 讀提交清單(git)不算在計時裡
-    t0 = time.monotonic()
+    t0 = _cpu_now()
     got = m._kill_recipe_judge(ctx, _kr_recipe("z/../" * 5000 + "prod.py"))
-    check("路徑段數極多 → 2 秒內判完(不是正式路徑)", time.monotonic() - t0 < 2 and got["status"] == "path",
-          f"{time.monotonic() - t0:.1f}s {got}")
+    check("路徑段數極多 → 2 秒內判完(不是正式路徑)", _cpu_now() - t0 < 2 and got["status"] == "path",
+          f"{_cpu_now() - t0:.1f}s {got}")
     # kill-add 驗原文(要跑 git)在寫入鎖外面
     held = []
     orig = m._kill_recipe_judge

@@ -481,15 +481,14 @@ def t_cs_choice_b3_exclusion_arms():
 
 
 def _csc_sg_cost(sg, cfg, flt, target):
-    """用真的語法樹工具掃 target、只跑 id 符合 flt 的規則 → (兩次裡較短的秒數, 輸出位元組數);輸出寫檔不進記憶體。"""
-    import time as _time
+    """用真的語法樹工具掃 target、只跑 id 符合 flt 的規則 → (兩次裡較短的 CPU 秒數, 輸出位元組數);輸出寫檔不進記憶體。"""
     best, size = None, 0
     for _ in range(2):
         with tempfile.TemporaryFile() as out:
-            t0 = _time.monotonic()
+            t0 = _cpu_now()
             subprocess.run([sg, "scan", "--config", str(cfg), "--filter", flt, "--json=stream", str(target)], stdout=out, stderr=subprocess.DEVNULL,
                            check=False, timeout=600)
-            el = _time.monotonic() - t0
+            el = _cpu_now() - t0
             size = out.tell()
         best = el if best is None or el < best else best
     return best, size
@@ -1542,15 +1541,17 @@ def t_cs_choice_run_env():
         rc, out, err = _csr_ck(root1, fake1, b, no_merge=True, max_seconds=4.0)
         took = _time_slow.monotonic() - t0
         check("S17 期限只剩幾秒、暖身要跑 60 秒(帶 --no-merge)→ 暖身在期限被截斷(沒等 60 秒);記成沒跑:沒有新事件、回報算進還沒跑、帳上沒有基準不綠",
+              # wall-ok 逾時 正常8 壞了60:暖身沒照期限截斷會睡滿 60 秒
               took < 30 and len(_ck_gov(root1, kind="choice-kill")) == n0 and "還有 1 個沒跑" in out and "這次跑 0 個" in out and "基準不綠" not in out and rc == 2,
               f"rc={rc} took={took:.1f}\n{out[-500:]}\n{err[-300:]}")
         check("S17 同上:被截斷的那一次是暖身(測試指令只被叫 1 次)", len(b.log()) == 1, str(b.log())[:300])
-        b = box({"alphaCase": {"mut": {"1": {"sleep": 60}, "2": {"sleep": 60}}}})
+        b = box({"alphaCase": {"mut": {"1": {"sleep": 90}, "2": {"sleep": 90}}}})
         t0 = _time_slow.monotonic()
-        rc, out, err = _csr_ck(root1, fake1, b, max_seconds=5.0, env={"LUMOS_KILL_TIMEOUT_FLOOR": "20"})
+        rc, out, err = _csr_ck(root1, fake1, b, max_seconds=5.0, env={"LUMOS_KILL_TIMEOUT_FLOOR": "60"})
         took = _time_slow.monotonic() - t0
-        check("S17 暖身已過、期限只剩幾秒、某個壞法掛住(逾時下限 20 秒)→ 那個壞法在期限被截斷(沒等 20 秒);記成沒跑(不記逾時、沒有壞法事件),算進還沒跑",
-              took < 18 and len(_ck_gov(root1, kind="choice-kill")) == n0 and "還有 1 個沒跑" in out and "這次跑 0 個" in out and "逾時" not in out,
+        check("S17 暖身已過、期限只剩幾秒、某個壞法掛住(逾時下限 60 秒)→ 那個壞法在期限被截斷(沒等 60 秒);記成沒跑(不記逾時、沒有壞法事件),算進還沒跑",
+              # wall-ok 逾時 正常8 壞了60:沒照期限截斷會等到逾時下限 60 秒(壞法睡 90 秒)
+              took < 30 and len(_ck_gov(root1, kind="choice-kill")) == n0 and "還有 1 個沒跑" in out and "這次跑 0 個" in out and "逾時" not in out,
               f"rc={rc} took={took:.1f}\n{out[-500:]}\n{err[-300:]}")
         # ── 開關沒開:一般的破壞測試指令、沒有設定檔、Kotlin 平台、合約測試閘 ──
         b = box({"alphaCase": {"mut": {"1": {"rc": 1, "out": "alphaCase FAILED: 結果不對"}}}})

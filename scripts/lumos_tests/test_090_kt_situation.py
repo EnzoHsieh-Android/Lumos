@@ -461,7 +461,6 @@ def t_kt_situation_r3_ledger():
     同一份提醒重記 3 次帳上筆數不變;2000 條提醒只逐筆記 _KT_SIT_LEDGER_CAP 筆加一筆總數、耗時有上限,總數那筆收的(段,列)
     下次也不重記;判定函式只回傳不記帳(帳由 code-loop check 那一層寫)。"""
     import json as _j
-    import time as _t
     m = _load_lumos_inproc()
     root = _sit_repo({"README2.md": "x\n"}, {"app/Screen.kt": _SIT_S2_KT})
     sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True).stdout.strip()
@@ -475,9 +474,9 @@ def t_kt_situation_r3_ledger():
     m._kt_sit_reminder_log(str(root), "f" * 40, rem[:1])
     check("r3 ★對照★ 換一個版本 → 照記", len(warned()) == 4, str(len(warned())))
     big = [{"seg": f"b{i:04d}", "file": "app/A.kt", "row": "D-1", "variant": "main", "text": "x"} for i in range(2000)]
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     n = m._kt_sit_reminder_log(str(root), sha, big)
-    dt = _t.monotonic() - t0
+    dt = _cpu_now() - t0
     check(f"r3 2000 條提醒只記 {m._KT_SIT_LEDGER_CAP} 筆加一筆總數、5 秒內({dt:.2f}s)", n == m._KT_SIT_LEDGER_CAP + 1 and dt < 5.0, f"{n} {dt:.2f}")
     m._kt_sit_reminder_log(str(root), sha, big)
     check("r3 同一份 2000 條再記一次 → 一筆都不多(總數那筆收的也去重)", len(warned()) == 4 + m._KT_SIT_LEDGER_CAP + 1, str(len(warned())))
