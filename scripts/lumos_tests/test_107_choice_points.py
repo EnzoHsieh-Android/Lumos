@@ -11,7 +11,7 @@
 # 列是合成的(不讀真型錄、不讀真規則,撤列不會讓它們紅),ast-grep 照真的跑、輸出交給 lumos 剖(輸入形狀是真的);規則本身該不該命中由 S6
 # 讀真規則與真樣本核對。本機沒裝 ast-grep 時要 ast-grep 的那半印一行跳過,CI 裝了照跑。
 
-_CB2_CATS = ["AOR", "LCR", "ROR", "UOI", "SBR", "API", "NUL"]
+_CB2_CATS = ["AOR", "LCR", "ROR", "UOI", "SBR", "API", "NUL", "RET"]
 _CB2_RULES = {
     "elvis": "id: C-32\nlanguage: kotlin\nrule:\n  pattern: '$A ?: $B'\n",
     "safecall": "id: C-33\nlanguage: kotlin\nrule:\n  kind: navigation_suffix\n  regex: '^\\?\\.'\n  inside: {kind: navigation_expression}\n",
@@ -292,6 +292,14 @@ def _cb2_util_block(text, rid, name):
     return None
 
 
+_CB4_IDS = {f"C-{i}" for i in range(72, 92)}   # 第四批上線的列號(計劃範圍 1 的順序;比第五批晚上線,所以接在 C-71 後面)
+
+
+def _cb4_without(tables):
+    """濾掉第四批列的表(第二、三、五批的 S7 釘值是第四批加入前的結果)。跟第四批的列號常數一起放在最早用到的這支檔:第四批的測試檔刪了也不會讓舊批次紅。"""
+    return _choice_only(tables, ids={r["id"] for r in tables["choice"]} - _CB4_IDS)
+
+
 _CB2_IDS = {f"C-{i}" for i in range(32, 38)}   # 第二批實際上線的列號(第三批計劃範圍 4:第三批的缺口不紅在第二批的測試裡)
 
 
@@ -425,6 +433,7 @@ def t_choice_points_batch2_stable():
                 got.append((n, ent["line"], ent["status"], mu.get("row"), mu.get("template"), (mu.get("identity") or {}).get("new_sha")))
         return got
     # 釘值是加入那一批之前的挑法、沒有比較運算邊界優先;優先候選(選擇點變異回報修補計劃)另驗:只准 C-1 到 C-4 的行換成邊界候選
+    tables = _cb4_without(tables)   # 釘值是加入這一批時的結果,第四批的列濾掉再挑(那一批自己的 S7 驗帶第四批列的挑法)
     got, got_now = collect(dict(tables, first=None)), collect(tables)
     diff = [x for x in got if x not in _CB2_S7_PIN] + [x for x in _CB2_S7_PIN if x not in got]
     check(f"S7 只含第一版語法的既有樣本行 {len(_CB2_S7_PIN)} 行:挑法跟加入前釘下的相同", not diff and len(got) == len(_CB2_S7_PIN), str(diff)[:500])
@@ -840,6 +849,7 @@ def t_choice_points_batch3_stable():
                 got.append((n, ent["line"], ent["status"], mu.get("row"), mu.get("template"), (mu.get("identity") or {}).get("new_sha")))
         return got
     # 釘值是加入那一批之前的挑法、沒有比較運算邊界優先;優先候選(選擇點變異回報修補計劃)另驗:只准 C-1 到 C-4 的行換成邊界候選
+    tables = _cb4_without(tables)   # 釘值是加入這一批時的結果,第四批的列濾掉再挑(那一批自己的 S7 驗帶第四批列的挑法)
     got, got_now = collect(dict(tables, first=None)), collect(tables)
     diff = [x for x in got if x not in _CB3_S7_PIN] + [x for x in _CB3_S7_PIN if x not in got]
     check(f"S7 第一版樣本裡不含第二、三批語法的 {len(_CB3_S7_PIN)} 行:挑法跟第三批加入前釘下的相同", not diff and len(got) == len(_CB3_S7_PIN),
@@ -906,7 +916,7 @@ def t_choice_pick_tier_api_first():
     不然這條斷言分不出新舊挑法。走 _choice_file_points 那半另驗 partial 有把 tables 的 tiers 傳下去。
     翻紅釘:等級表不分級(全當同一級)→ 十個裡有 ROR 紅;_choice_file_points 不傳 tiers → 走檔案那半紅。"""
     m, tables = _choice_tables_ip()
-    check("S1 前置:型錄讀出的表帶等級表 tiers", tables.get("tiers") == {"API": 1, "NUL": 2, "SBR": 2, "AOR": 3, "ROR": 3, "LCR": 3, "UOI": 3},
+    check("S1 前置:型錄讀出的表帶等級表 tiers", tables.get("tiers") == {"API": 1, "NUL": 2, "SBR": 2, "RET": 2, "AOR": 3, "ROR": 3, "LCR": 3, "UOI": 3},
           str(tables.get("tiers")))
     old = [_ct_key(_ct_pick(m, tables, _CT_S1, _CT_S1_HITS, fp, tiers=None)) for fp in _CT_FPS]
     check("S1 前置:改之前的挑法在這十個行指紋裡至少一次挑 ROR(C-1)", any(k and k[0] == "C-1" for k in old), str(old))

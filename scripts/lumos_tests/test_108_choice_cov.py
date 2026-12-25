@@ -220,9 +220,11 @@ def t_choice_scope_rule_output():
 
 def _cb3_rule_shape(doc):
     """規則文件 → (要不要包雙重否定, `rule:` 頂層有沒有包, 別處有沒有雙重否定)。要包:去掉註解行後用到 has 或 precedes(往下找),
-    或 inside 巢狀超過兩層(往上超過兩層);照 Systems/kotlin規則包 那條雙重否定形狀的 WHY。"""
+    或 inside 巢狀超過兩層、一路往上找(往上超過兩層);`rule:` 頂層單層 `not: {has: …}` 只當排除條件,不進次要標記,不算往下找。
+    照 Systems/kotlin規則包 那條雙重否定形狀的 WHY。"""
     code = [ln for ln in doc.split("\n") if ln.strip() and not ln.lstrip().startswith("#")]
-    down = any(_re_mod.search(r"\b(has|precedes):", ln) for ln in code)
+    down = any(_re_mod.search(r"\b(has|precedes):", ln) for ln in code if not ln.startswith("  not: {has:"))
+    far = any(_re_mod.search(r"\bstopBy: end\b", ln) for ln in code if "inside:" in ln or not ln.startswith("  not: {has:"))
     depth, stack = 0, []
     for ln in code:
         ind, body = len(ln) - len(ln.lstrip()), ln.strip()
@@ -237,7 +239,7 @@ def _cb3_rule_shape(doc):
     nested = [i for i in range(len(code) - 1) if code[i].strip() in ("not:", "- not:")
               and code[i + 1].strip() == "not:" and len(code[i + 1]) - len(code[i + 1].lstrip()) > len(code[i]) - len(code[i].lstrip())]
     other = any(_re_mod.search(r"not:\s*\{\s*not:", ln) for ln in code) or any(not (code[i] == "  not:" and "rule:" in code[:i]) for i in nested)
-    return down or depth > 2, top, other
+    return down or far or depth > 2, top, other
 
 
 def t_choice_rule_shape_batch3():
@@ -628,6 +630,7 @@ def t_choice_points_batch5_stable():
                 got.append((n, ent["line"], ent["status"], mu.get("row"), mu.get("template"), (mu.get("identity") or {}).get("new_sha"), bool(mu.get("also"))))
         return got
     # 釘值是加入那一批之前的挑法、沒有比較運算邊界優先;優先候選(選擇點變異回報修補計劃)另驗:只准 C-1 到 C-4 的行換成邊界候選
+    tables = _cb4_without(tables)   # 釘值是加入這一批時的結果,第四批的列濾掉再挑(那一批自己的 S7 驗帶第四批列的挑法)
     got, got_now = collect(dict(tables, first=None)), collect(tables)
     diff = [x for x in got if x not in _CB5_S7_PIN] + [x for x in _CB5_S7_PIN if x not in got]
     check(f"S7 第一版六支樣本的 {len(_CB5_S7_PIN)} 行:挑法跟 第五批加入前釘下的相同", not diff and len(got) == len(_CB5_S7_PIN), str(diff)[:500])

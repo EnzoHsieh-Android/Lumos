@@ -54,7 +54,7 @@
 
 語法樹會剖錯而漏挑的形狀(`rules-syntax/error.yml` 命中,範圍內的選擇點略過;都是少檢查、不會挑錯):`F(a < b, c > d)`(兩個比較被當成泛型引數,`c >= d`、`c > -d` 的變體也是)、`(a) - b`、`(a) + b`、`(a) * b`、`(a) & b`(被當成轉型接一元式;真的轉型 `(int)-b` 也整段不挑)。
 
-同一行多類可挑時照三級先後挑(1 兄弟寫法 API、2 空值處理與刪掉陳述 NUL 與 SBR、3 運算子 AOR、ROR、LCR、UOI),等級表在 check.py 的 CHOICE_TIERS,兩個語言共用。
+同一行多類可挑時照三級先後挑(1 兄弟寫法 API、2 空值處理與刪掉陳述 NUL 與 SBR、3 運算子 AOR、ROR、LCR、UOI),等級表在 check.py 的 CHOICE_TIERS,兩個語言共用(表裡的 RET 類也是第 2 級,目前只有 Kotlin 型錄有列)。
 
 CS-1 到 CS-4 挑到時邊界互換排第一(`>` 換 `>=`、`<` 換 `<=`、`>=` 換 `>`、`<=` 換 `<`,照 PIT 的 conditionals boundary);對照表以列號為鍵、放在 `scripts/lumos` 的語言表(Kotlin 那張對照表的鍵是 Kotlin 的列號,對這張表不生效),自檢會擋「比較列在對照表裡沒有項目」。
 

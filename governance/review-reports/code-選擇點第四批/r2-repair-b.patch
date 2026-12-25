@@ -1,0 +1,355 @@
+diff --git a/scripts/lumos_tests/test_107_choice_points.py b/scripts/lumos_tests/test_107_choice_points.py
+index 48cd33e793854b2056d8d1af6c4c56be26332a69..6e756dbc8f05706b17e92bd40757b5ae1fabb724 100644
+--- a/scripts/lumos_tests/test_107_choice_points.py
++++ b/scripts/lumos_tests/test_107_choice_points.py
+@@ -285,20 +285,28 @@ _CB2_S6_MISS = (("C-33", "// 取使用者"), ("C-33", "/* 註 */ ?.name"), ("C-3
+ def _cb2_util_block(text, rid, name):
+     """規則檔裡 id 是 rid 那一份文件的 utils 底下 name 那一段(到下一個同層鍵為止)的原文;找不到回 None。"""
+     import re as _re
+     for doc in _re.split(r"^---\s*$", text, flags=_re.M):
+         if _re.search(rf"^id:\s*{_re.escape(rid)}\s*$", doc, _re.M):
+             m = _re.search(rf"^  {_re.escape(name)}:\n(?:(?:    .*|)\n)*", doc, _re.M)
+             return m.group(0).rstrip() if m else None
+     return None
+ 
+ 
++_CB4_IDS = {f"C-{i}" for i in range(72, 92)}   # 第四批上線的列號(計劃範圍 1 的順序;比第五批晚上線,所以接在 C-71 後面)
++
++
++def _cb4_without(tables):
++    """濾掉第四批列的表(第二、三、五批的 S7 釘值是第四批加入前的結果)。跟第四批的列號常數一起放在最早用到的這支檔:第四批的測試檔刪了也不會讓舊批次紅。"""
++    return _choice_only(tables, ids={r["id"] for r in tables["choice"]} - _CB4_IDS)
++
++
+ _CB2_IDS = {f"C-{i}" for i in range(32, 38)}   # 第二批實際上線的列號(第三批計劃範圍 4:第三批的缺口不紅在第二批的測試裡)
+ 
+ 
+ def _cb2_s6_filter(probs, have):
+     """樣本核對的問題 → 只留第二批的:出在 choice-batch2.kt 的,或列號是表裡還在的 C-32 到 C-37。"""
+     return [x for x in probs if "choice-batch2.kt" in x[1] or x[0] in have & _CB2_IDS]
+ 
+ 
+ def t_choice_samples_batch2():
+     """[第二批 S6] 真規則對第二批樣本檔:每條第二批規則命中該命中的、不命中不該命中的;不命中包含註解前的 `?.`、單獨成陳述的 `.let`、
+diff --git a/scripts/lumos_tests/test_108_choice_cov.py b/scripts/lumos_tests/test_108_choice_cov.py
+index 9885dafc4f655121a1673aeda11f219c3c2e7cfe..fc17c52f20433fa37be58b376e02e5d6058ea11b 100644
+--- a/scripts/lumos_tests/test_108_choice_cov.py
++++ b/scripts/lumos_tests/test_108_choice_cov.py
+@@ -213,38 +213,40 @@ def t_choice_scope_rule_output():
+                       str(res["neg"][:2]))
+                 check(f"S9 {lab} {label}:命中 {n_hit} 處、跟拿掉雙重否定時相同", len(hits) == n_hit and hits == res["pos"][2],
+                       f"{len(hits)} vs {len(res['pos'][2])}")
+                 if grows:
+                     check(f"S9 {lab} {label}:拿掉雙重否定的輸出至少是 10 倍(雙重否定確實在壓輸出量)", res["pos"][1] >= 10 * max(size, 1),
+                           f"{res['pos'][1]} vs {size}")
+ 
+ 
+ def _cb3_rule_shape(doc):
+     """規則文件 → (要不要包雙重否定, `rule:` 頂層有沒有包, 別處有沒有雙重否定)。要包:去掉註解行後用到 has 或 precedes(往下找),
+-    或 inside 巢狀超過兩層(往上超過兩層);照 Systems/kotlin規則包 那條雙重否定形狀的 WHY。"""
++    或 inside 巢狀超過兩層、一路往上找(往上超過兩層);`rule:` 頂層單層 `not: {has: …}` 只當排除條件,不進次要標記,不算往下找。
++    照 Systems/kotlin規則包 那條雙重否定形狀的 WHY。"""
+     code = [ln for ln in doc.split("\n") if ln.strip() and not ln.lstrip().startswith("#")]
+-    down = any(_re_mod.search(r"\b(has|precedes):", ln) for ln in code)
++    down = any(_re_mod.search(r"\b(has|precedes):", ln) for ln in code if not ln.startswith("  not: {has:"))
++    far = any(_re_mod.search(r"inside:\s*\{\s*stopBy: end\b", ln) for ln in code)
+     depth, stack = 0, []
+     for ln in code:
+         ind, body = len(ln) - len(ln.lstrip()), ln.strip()
+         while body.startswith("- "):
+             ind, body = ind + 2, body[2:].lstrip()
+         while stack and stack[-1][0] >= ind:
+             stack.pop()
+         depth = max(depth, sum(c for _i, c in stack) + body.count("inside:"))
+         if body.endswith(":"):
+             stack.append((ind, 1 if body == "inside:" else 0))
+     top = any(code[i] == "  not:" and code[i + 1] == "    not:" and "rule:" in code[:i] for i in range(len(code) - 1))
+     nested = [i for i in range(len(code) - 1) if code[i].strip() in ("not:", "- not:")
+               and code[i + 1].strip() == "not:" and len(code[i + 1]) - len(code[i + 1].lstrip()) > len(code[i]) - len(code[i].lstrip())]
+     other = any(_re_mod.search(r"not:\s*\{\s*not:", ln) for ln in code) or any(not (code[i] == "  not:" and "rule:" in code[:i]) for i in nested)
+-    return down or depth > 2, top, other
++    return down or far or depth > 2, top, other
+ 
+ 
+ def t_choice_rule_shape_batch3():
+     """[第三批 S11] 真 api.yml 的第三批每一條規則:用到往下找(has/precedes)或 inside 往上超過兩層的,`rule:` 頂層必須是 not: {not: …};
+     其餘不准包雙重否定(照第一版 C-19~C-31 正面寫)。表裡已沒有、規則檔裡也沒有的列號跳過;一條第三批規則都沒有時整段跳過(撤列)。
+     判準來源:計劃 S11 條款與預期值表 S11 兩列(代碼審 code-選擇點第三批 r2 a2:兩種形狀的適用條件要有測試守,不靠筆記文字)。
+     翻紅釘:C-40 改回包雙重否定 → C-40 那條紅;C-38 拿掉雙重否定 → C-38 那條紅。"""
+     kp = _ktpack()
+     api = (kp.CHOICE / "rules-choice" / "api.yml").read_text(encoding="utf-8")
+     docs = {}
+diff --git a/scripts/lumos_tests/test_choice_batch4.py b/scripts/lumos_tests/test_choice_batch4.py
+index 2db20277eab3dca73eaac831082ccc4398226efb..c7773d114a412680b630a2730224f4951e37edbb 100644
+--- a/scripts/lumos_tests/test_choice_batch4.py
++++ b/scripts/lumos_tests/test_choice_batch4.py
+@@ -2,21 +2,20 @@
+ # SPDX-License-Identifier: MIT
+ # test_choice_batch4:測試總檔的分檔,由 scripts/test_lumos.py 在它自己的命名空間裡載入,不單獨執行。
+ # 改完要跑 lumos anchor approve;新功能的測試另開 test_<主題>.py(不帶編號)。
+ # ruff: noqa: F821
+ 
+ 
+ # ═══ 選擇點表第四批(Projects/選擇點表第四批常用語法_計劃)═══
+ # 判準來源:計劃〈預期值表〉S1–S7、S9、S10 各列(輸入照抄、預期照抄)。做法同第二、三、五批:S1–S4 測 lumos 這一側(錨點、編輯、選行),
+ # 規則文字寫在測試裡、列是合成的(不讀真型錄、不讀真規則,撤列不會讓它們紅);真規則該不該命中由 S5 讀真規則與真樣本核對。
+ _CB4_SKIP = "本機沒有 ast-grep,真掃描那半跳過;CI 裝了 0.51.1 會跑預期值表逐列"
+-_CB4_IDS = {f"C-{i}" for i in range(72, 92)}   # 第四批上線的列號(計劃範圍 1 的順序;比第五批晚上線,所以接在 C-71 後面)
+ _CB4_KINDS = ("additive_expression as_expression bin_literal boolean_literal call_expression character_literal check_expression comparison_expression "
+               "conjunction_expression disjunction_expression elvis_expression equality_expression hex_literal if_expression indexing_expression "
+               "infix_expression integer_literal long_literal multiplicative_expression navigation_expression null_literal parenthesized_expression "
+               "postfix_expression prefix_expression range_expression real_literal simple_identifier string_literal this_expression try_expression "
+               "unsigned_literal when_expression").split()
+ _CB4_FN_STOP = "{any: [{kind: function_declaration}, {kind: anonymous_function}, {kind: getter}, {kind: setter}]}"
+ 
+ 
+ def _cb4_ret_rule(rid, kind, ty, lit):
+     """回傳值換成預設值那六列的測試用規則:kind、ty 是宣告的回傳型別節點與樣式,lit 是不收的預設值本身。"""
+@@ -32,42 +31,45 @@ def _cb4_jump_rule(rid, brace):
+     def at(what):
+         up = f"inside: {{kind: control_structure_body, inside: {{matches: {what}}}}}"
+         return f"inside: {{kind: statements, {up}}}" if brace else up
+     loops = "{any: [{kind: for_statement}, {kind: while_statement}, {kind: do_while_statement}]}"
+     return (f"id: {rid}\nlanguage: kotlin\nutils:\n  code: {{not: {{any: [{{kind: line_comment}}, {{kind: multiline_comment}}]}}}}\n"
+             "  early:\n    kind: if_expression\n    inside: {kind: statements}\n    not:\n      any:\n        - has: {regex: '^else$'}\n"
+             "        - has: {field: condition, regex: '\\bnull\\b|!|\\bisNullOr(Empty|Blank)\\b'}\n"
+             "  last: {all: [{matches: early}, {nthChild: {position: 1, reverse: true, ofRule: {matches: code}}}]}\n"
+             f"  loop: {{all: [{{matches: last}}, {{inside: {{kind: statements, inside: {{kind: control_structure_body, inside: {loops}}}}}}}]}}\n"
+             "  fun: {all: [{matches: last}, {inside: {kind: statements, inside: {kind: function_body}}}]}\n"
+-            "  lam: {all: [{matches: last}, {inside: {kind: statements, inside: {kind: lambda_literal}}}]}\n"
++            "  own: {kind: lambda_literal, inside: {kind: annotated_lambda, not: {has: {kind: label}}, inside: {kind: call_suffix, inside: {kind: call_expression,\n"
++            "    any: [{has: {kind: simple_identifier, pattern: $L}},\n"
++            "      {has: {kind: navigation_expression, has: {kind: navigation_suffix, has: {kind: simple_identifier, pattern: $L}}}}]}}}}\n"
++            "  lam: {all: [{matches: last}, {inside: {kind: statements, inside: {matches: own}}}]}\n"
+             f"rule:\n  kind: jump_expression\n  all:\n    - not: {{regex: '^throw'}}\n    - {at('early')}\n"
+             f"    - not: {{all: [{{regex: '^continue$'}}, {{{at('loop')}}}]}}\n    - not: {{all: [{{regex: '^return$'}}, {{{at('fun')}}}]}}\n"
+-            f"    - not: {{all: [{{regex: '^return@\\w+$'}}, {{{at('lam')}}}]}}\n")
++            f"    - not: {{all: [{{regex: '^return@\\w+$'}}, {{has: {{kind: label, pattern: $L}}}}, {{{at('lam')}}}]}}\n")
+ 
+ 
+ def _cb4_pat(rid, pat, extra=""):
+     return f"id: {rid}\nlanguage: kotlin\nrule:\n  pattern: {{context: '{pat}', strictness: cst}}\n{extra}"
+ 
+ 
+ def _cb4_call(rid, name, empty):
+     tail = ", has: {kind: call_suffix, regex: '^\\(\\s*\\)$'}" if empty else ""
+     return (f"id: {rid}\nlanguage: kotlin\nrule:\n  kind: navigation_suffix\n  regex: '^(\\?\\.|\\.)\\s*{name}$'\n"
+             f"  inside: {{kind: navigation_expression, inside: {{kind: call_expression{tail}}}}}\n")
+ 
+ 
+ _CB4_RULES = {
+     "bool": _cb4_ret_rule("C-72", "user_type", "^Boolean$", "^(true|false)$"),
+     "int": _cb4_ret_rule("C-73", "user_type", "^(Int|Long)$", "^-?0([xXbB]0+)?L?$"),
+-    "list": _cb4_ret_rule("C-74", "user_type", "^List\\s*<", "^(emptyList|listOf)\\s*(<.*>)?\\s*\\(\\s*\\)$"),
+-    "set": _cb4_ret_rule("C-75", "user_type", "^Set\\s*<", "^(emptySet|setOf)\\s*(<.*>)?\\s*\\(\\s*\\)$"),
+-    "map": _cb4_ret_rule("C-76", "user_type", "^Map\\s*<", "^(emptyMap|mapOf)\\s*(<.*>)?\\s*\\(\\s*\\)$"),
++    "list": _cb4_ret_rule("C-74", "user_type", "^List\\s*<", "^(emptyList|listOf|mutableListOf|arrayListOf)\\s*(<.*>)?\\s*\\(\\s*\\)$"),
++    "set": _cb4_ret_rule("C-75", "user_type", "^Set\\s*<", "^(emptySet|setOf|mutableSetOf|hashSetOf|linkedSetOf)\\s*(<.*>)?\\s*\\(\\s*\\)$"),
++    "map": _cb4_ret_rule("C-76", "user_type", "^Map\\s*<", "^(emptyMap|mapOf|mutableMapOf|hashMapOf|linkedMapOf)\\s*(<.*>)?\\s*\\(\\s*\\)$"),
+     "nullable": _cb4_ret_rule("C-77", "nullable_type", "\\?$", "^null$"),
+     "jump": _cb4_jump_rule("C-78", True),
+     "jump1": _cb4_jump_rule("C-79", False),
+     "assign": ("id: C-80\nlanguage: kotlin\nrule:\n  kind: assignment\n  all:\n    - inside: {kind: statements}\n"
+                "    - not: {inside: {stopBy: end, any: [{kind: anonymous_initializer}, {kind: secondary_constructor}]}}\n"),
+     "to": _cb4_pat("C-81", "$A..$B", "  not: {has: {any: [{kind: real_literal}, {kind: prefix_expression, has: {kind: real_literal}}]}}\n"),
+     "less": _cb4_pat("C-82", "$A..<$B"),
+     "until": _cb4_pat("C-83", "$A until $B", "  not: {has: {any: [{kind: infix_expression}, {kind: lambda_literal}]}}\n"),
+     "in": _cb4_pat("C-84", "$A in $B"),
+     "notin": _cb4_pat("C-85", "$A !in $B"),
+@@ -101,25 +103,20 @@ _CB4_ROWS = {
+     "sorted": _cb2_row("C-91", "API", "方法名", special="drop_call"),
+ }
+ _CB4_RET_KEYS = ("bool", "int", "list", "set", "map", "nullable")
+ 
+ 
+ def _cb4_ids(rows):
+     """表裡還在的第四批列號(_CB4_IDS 跟表取交集)。"""
+     return {r["id"] for r in rows} & _CB4_IDS
+ 
+ 
+-def _cb4_without(tables):
+-    """濾掉第四批列的表(第二、三、五批的 S7 釘值是第四批加入前的結果)。"""
+-    return dict(tables, choice=[r for r in tables["choice"] if r["id"] not in _CB4_IDS])
+-
+-
+ def _cb4_muts(src, keys):
+     """用 keys 那幾條測試規則掃 src 的每一行 → {行號: (列號, 換掉後那一行去頭尾空白)}。"""
+     n = len(src.split("\n"))
+     out = {}
+     for p in _cb_points(_CB4_RULES, src, list(range(1, n + 1)), [_CB4_ROWS[k] for k in keys], list(keys), skip=_CB4_SKIP):
+         mu = p["mutant"] or {}
+         if mu:
+             out[p["line"]] = (mu["row"], (mu.get("identity") or {}).get("new", "").strip())
+     return out
+ 
+@@ -158,57 +155,65 @@ def t_choice_points_batch4_return():
+         ("fun Boolean.toBit(): Int { return if (this) 1 else 0 }", "fun Boolean.toBit(): Int { return 0 }"),
+         ("fun f() = 1", None),
+         ("fun ids(xs: List<Int>): Set<Int> { return xs.toSet() }", "fun ids(xs: List<Int>): Set<Int> { return emptySet() }"),
+         ("fun idx(xs: List<Int>): Map<Int, Int> { return xs.associateWith { it } }", "fun idx(xs: List<Int>): Map<Int, Int> { return emptyMap() }"),
+         ("fun big(): Long { return 5L }", "fun big(): Long { return 0 }"), ("fun zero(): Long { return 0L }", None),
+         ("fun at(m: Map<Int, Int>): Int { return m[1]!! }", "fun at(m: Map<Int, Int>): Int { return 0 }"),
+         ("fun hex(): Int { return 0xFF }", "fun hex(): Int { return 0 }"),
+         ("fun flag(): Boolean? { return false }", "fun flag(): Boolean? { return null }"),
+         ("fun rate(): Double? { return 1.5 }", "fun rate(): Double? { return null }"),
+         ("fun mark(): Char? { return 'x' }", "fun mark(): Char? { return null }"),
+-        ("fun none(): List<Int> { return emptyList<Int>() }", None), ("fun z(): Int { return 0x0 }", None),
++        ("fun none(): List<Int> { return emptyList<Int>() }", None), ("fun none2(): List<Int> { return mutableListOf() }", None),
++        ("fun none3(): Set<Int> { return mutableSetOf() }", None), ("fun none4(): Map<Int, Int> { return mutableMapOf() }", None),
++        ("fun one(): List<Int> { return mutableListOf(1) }", "fun one(): List<Int> { return emptyList() }"),
++        ("fun z(): Int { return 0x0 }", None),
+         ("fun outer(): Int { val o = object { val s: String get() = \"a\" }; return 1 }",
+          "fun outer(): Int { val o = object { val s: String get() = \"a\" }; return 0 }"),
+         ("fun boom(): Boolean { throw IllegalStateException() }", None),
+     ])
+     src = ("fun h(xs: List<Int>): Boolean {\n    val g = fun(): Boolean { return xs.isEmpty() }\n    xs.forEach { return@forEach }\n"
+            "    val k = xs.map { return@map it > 1 }\n    return check(g, k)\n}\n")
+     got = _cb4_muts(src, _CB4_RET_KEYS)
+     check("S1 回傳 Boolean 的函式裡:匿名函式的 return、帶標籤的 return 不產生,只有最後那個 return 產生",
+           set(got) == {5} and got[5][1] in ("return true", "return false"), str(got))
+ 
+ 
+ def t_choice_points_batch4_jump():
+     """[第四批 S2] 早退 if 裡的 break、continue、return、return@標籤、return 值:大括號裡刪掉、不帶大括號換成 Unit;條件有 null、`!` 開頭記號、
+     isNullOrEmpty/isNullOrBlank、有 else、`?: return`、catch 與 when 分支裡的、throw、「跳了等於沒跳」的都不產生。
+     判準來源:計劃預期值表 S2 各列。翻紅釘:拿掉條件排除 → `x == null` 那幾條紅;拿掉「跳了等於沒跳」 → save 與迴圈尾 continue 紅;
+-    數最後一個陳述時把註解算進去 → `// 收工` 那條紅;條件排除改看整個 if 的字 → `return null` 那條紅。"""
++    數最後一個陳述時把註解算進去 → `// 收工` 那條紅;條件排除改看整個 if 的字 → `return null` 那條紅;不比標籤是不是指這一層 → `return@launch` 那兩條紅。"""
+     keys = ("jump", "jump1")
+     pre, post = "fun t(xs: List<Int>, c: Boolean, n: Int, x: Int?, s: String?): Int? {\n", "    log()\n    return n\n}\n"
+     _cb4_table("S2", keys, [
+         ("    for (x in xs) { count++; if (x > 10) break }", "for (x in xs) { count++; if (x > 10) Unit }"),
+         ("    for (x in xs) { if (x < 0) { count--; break } }", "for (x in xs) { if (x < 0) { count--;  } }"),
+         ("    if (c) { log(); return }", "if (c) { log();  }"),
+         ("    if (n > 100) return 100", "if (n > 100) Unit"), ("    if (n > 100) return null", "if (n > 100) Unit"),
+         ("    if (n < 0) { log(); return 0 }", "if (n < 0) { log();  }"),
+         ("    for (x in xs) { if (x == null) continue; log() }", None), ("    if (s.isNullOrEmpty()) return", None),
+         ("    if (s.isNullOrBlank()) return", None), ("    if (s == null) { log(); return }", None),
+         ("    for (x in xs) { if (x != null) { use(x); continue }; log() }", None), ("    if (x !is Int) return", None), ("    if (!c) return", None),
+         ("    if (x == 3) return else count = 1", None), ("    val v = s ?: return", None),
+         ("    while (c) { step(); continue }", None), ("    s.let { log(); return@let }", None),
+         ("    val d = try { load() } catch (e: Exception) { log(); return }", None), ("    when { x > 3 -> { log(); return } }", None),
+         ("    if (n < 0) throw IllegalStateException()", None), ("    if (n < 0) { log(); throw IllegalStateException() }", None),
+         ("    for (x in xs) { if (x > 0) { n++; continue } }", None), ("    for (x in xs) { n++; if (x > 0) continue }", None),
+         ("    for (x in xs) { if (x > 0) { n++; continue }; log() }", "for (x in xs) { if (x > 0) { n++;  }; log() }"),
+         ("    for (x in xs) { n++; if (x > 9) return }", "for (x in xs) { n++; if (x > 9) Unit }"),
+         ("    xs.forEach { if (it == 1) { log(); return@forEach }; log() }", "xs.forEach { if (it == 1) { log();  }; log() }"),
+         ("    xs.forEach { log(); if (it == 1) return@forEach }", None),
++        ("    for (x in xs) { if (x > 3) continue; log() }", "for (x in xs) { if (x > 3) Unit; log() }"),
++        ("    xs.forEach { if (it == 2) return@forEach; log() }", "xs.forEach { if (it == 2) Unit; log() }"),
++        ("    scope.launch { xs.forEach { if (it == 3) return@launch }; log() }", "scope.launch { xs.forEach { if (it == 3) Unit }; log() }"),
++        ("    scope.launch { xs.forEach { if (it == 3) { log(); return@launch } }; log() }", "scope.launch { xs.forEach { if (it == 3) { log();  } }; log() }"),
++        ("    scope.launch(ctx) { if (n == 5) return@launch }", None),
+     ], pre, post)
+     _cb4_table("S2", keys, [
+         ("fun save(bad: Boolean) { write(); if (bad) { log(); return } }", None),
+         ("fun hasAny(xs: List<Int>): Boolean { return xs.isNotEmpty() }", None), ("fun last() { log(); return }", None),
+     ])
+     got = _cb4_muts("fun save(bad: Boolean) {\n    write()\n    if (bad) return // 收工\n    // 收工\n}\n", keys)
+     check("S2 函式最後的 `if (bad) return // 收工`(後面只有註解)→ 不產生", got == {}, str(got))
+ 
+ 
+ def t_choice_points_batch4_range_in():
+@@ -246,57 +251,72 @@ def t_choice_points_batch4_assign_api():
+     ], "class K {\n", "}\n")
+     _cb4_table("S4", ("takeIf", "takeUnless", "trim"), [
+         ("    val t = s.takeIf { it.isNotBlank() }", "val t = s.takeUnless { it.isNotBlank() }"),
+         ("    val t2 = s.takeUnless { it.isBlank() }", "val t2 = s.takeIf { it.isBlank() }"),
+         ("    val v = s.trim()", "val v = s"), ("    val w = s.trim { it == 'x' }", None), ("    val w2 = s?.trim()", "val w2 = s"),
+     ], pre, post)
+     for key, want in (("distinct", "val u = xs.sorted()"), ("sorted", "val u = xs.distinct()")):
+         _cb4_table(f"S4 {key}", (key,), [("    val u = xs.distinct().sorted()", want)], pre, post)
+ 
+ 
++def _cb4_s5_filter(probs, have):
++    """樣本核對的問題 → 只留這批的:出在 choice-batch4.kt 的、列號是表裡還在的這批列,或整份掃描跑不起來(<choice-samples>,不准被篩掉)。"""
++    return [x for x in probs if "choice-batch4.kt" in x[1] or x[0] in have or x[0] == "<choice-samples>"]
++
++
+ def t_choice_samples_batch4():
+     """[第四批 S5] 真規則對第四批樣本檔:表裡還在的每條這批規則命中該命中的、不命中不該命中的,每列至少一個 HIT;預期值表 S1–S4 的寫法都要在樣本裡。
+     表裡已沒有的列號跳過、樣本檔不存在整個跳過;整份掃描失敗照樣算紅。判準來源:計劃 S5 條款與預期值表 S5。
+     翻紅釘:跳出兩列拿掉「跳了等於沒跳」、賦值拿掉 init 排除、in 那一列拿掉 cst、RET-2 拿掉 0x0 排除 → 各自那條 MISS 紅。"""
+     kp = _ktpack()
+     smp = kp.CHOICE / "samples" / "choice-batch4.kt"
++    fake = [("C-56", "樣本沒有這一列的 HIT"), ("C-72", "樣本沒有這一列的 HIT"), ("C-1", "樣本 choice-batch4.kt 第 3 行標 HIT,規則沒有節點從這一行開始"),
++            ("<choice-samples>", "選擇點規則掃樣本跑不起來")]
++    check("S5 篩法:別批的問題不算這批的;這批自己的、整份掃描失敗照算", _cb4_s5_filter(fake, {"C-72"}) == fake[1:], str(_cb4_s5_filter(fake, {"C-72"})))
+     if not smp.is_file():
+         raise _SrcOnly("第四批樣本檔不在(整批撤掉了),這段跳過")
+     tables, probs = kp.choice_tables(_choice_real_cat().read_text(encoding="utf-8"))
+     check("S5 真型錄讀得懂", not probs, str(probs)[:300])
+     have = _cb4_ids(tables["choice"])
+     marks = {}
+     for ln in smp.read_text(encoding="utf-8").split("\n"):
+         m = _re_mod.search(r"^\s*(.*?)\s*// (HIT|MISS) ([C\-\d ]+)", ln)
+         for rid in m.group(3).split() if m else ():
+             marks.setdefault((m.group(2), rid), []).append(m.group(1))
+     for kind, rid, snip in _CB4_S5_MARKS:
+         if rid in have:
+             check(f"S5 樣本有 {rid} 的{'命中' if kind == 'HIT' else '不命中'}寫法 {snip!r}", any(snip in x for x in marks.get((kind, rid), [])))
+     sg = _ktpack_sg()
+     if not sg:
+         raise _SrcOnly("本機沒有 ast-grep,樣本只核了標記;CI 裝了 0.51.1 會跑真規則")
+-    bad = [x for x in kp.choice_sample_problems(sg, tables) if "choice-batch4.kt" in x[1] or x[0] in have or x[0] == "<choice-samples>"]
++    bad = _cb4_s5_filter(kp.choice_sample_problems(sg, tables), have)
+     check("S5 第四批樣本:每個 HIT 都中、每個 MISS 都沒中,表裡還在的這批每列都有 HIT", bad == [], str(bad)[:400])
+ 
+ 
+ # S5 的命中與不命中:(HIT/MISS, 列號, 樣本裡要有的片段)。只核表裡還在的列;撤列時樣本標記一起拿掉、這裡跳過
+ _CB4_S5_MARKS = (
+     ("HIT", "C-72", "= xs.isNotEmpty()"), ("MISS", "C-72", "return true"), ("MISS", "C-72", "fun(): Boolean { return xs.isEmpty() }"),
+     ("MISS", "C-72", "return@forEach"), ("MISS", "C-72", "fun Boolean.toBit(): Int"), ("MISS", "C-72", "throw IllegalStateException()"),
+     ("HIT", "C-73", "xs.sum()"), ("HIT", "C-73", "m[1]!!"), ("HIT", "C-73", "0xFF"), ("HIT", "C-73", "5L"), ("MISS", "C-73", "0L"), ("MISS", "C-73", "0x0"),
+-    ("MISS", "C-73", "fun f() = 1"), ("MISS", "C-73", "get() = \"a\""), ("HIT", "C-74", "xs.map { it.trim() }"), ("MISS", "C-74", "emptyList<Int>()"),
++    ("MISS", "C-73", "fun f() = 1"), ("MISS", "C-73", "get() = \"a\""), ("HIT", "C-74", "xs.map { it.trim() }"), ("MISS", "C-74", "emptyList<Int>()"), ("MISS", "C-74", "mutableListOf()"),
++    ("MISS", "C-74", "arrayListOf<Int>()"), ("HIT", "C-74", "mutableListOf(1)"), ("MISS", "C-75", "mutableSetOf()"), ("MISS", "C-75", "hashSetOf()"),
++    ("MISS", "C-75", "linkedSetOf()"), ("MISS", "C-76", "mutableMapOf()"), ("MISS", "C-76", "hashMapOf()"), ("MISS", "C-76", "linkedMapOf()"),
+     ("HIT", "C-75", "xs.toSet()"), ("MISS", "C-75", "setOf()"), ("HIT", "C-76", "xs.associateWith { it }"), ("MISS", "C-76", "emptyMap()"),
+     ("HIT", "C-77", "s?.trim()"), ("HIT", "C-77", "return false"), ("HIT", "C-77", "1.5"), ("HIT", "C-77", "'x'"), ("MISS", "C-77", "return null"),
+     ("HIT", "C-78", "{ count--; break }"), ("HIT", "C-78", "{ log(); return }"), ("HIT", "C-78", "{ log(); return 0 }"),
+     ("HIT", "C-78", "{ log(); return@forEach }; log()"), ("MISS", "C-78", "if (s == null) { log(); return }"), ("MISS", "C-78", "catch (e: Exception)"),
+     ("MISS", "C-78", "n > 3 -> { log(); return }"), ("MISS", "C-78", "if (bad) { log(); return }"), ("MISS", "C-78", "{ count++; continue } }"),
++    ("HIT", "C-78", "{ count++; continue }; log()"), ("HIT", "C-78", "{ log(); return@launch } }; log()"),
++    ("HIT", "C-79", "if (y > 3) continue; log()"), ("HIT", "C-79", "if (it == 2) return@forEach; log()"), ("HIT", "C-79", "if (c) return"),
++    ("HIT", "C-79", "if (it == 3) return@launch }; log()"), ("HIT", "C-79", "return@me"), ("MISS", "C-79", "if (n == 5) return@launch"), ("MISS", "C-79", "return@let"),
++    ("MISS", "C-79", "return@coroutineScope"), ("MISS", "C-78", "return@coroutineScope"), ("HIT", "C-79", "if (it == 8) return@forEach"),
++    ("HIT", "C-78", "if (it == 8) { log(); return@forEach }"),
+     ("HIT", "C-79", "if (y > 10) break"), ("HIT", "C-79", "if (n > 100) return 100"), ("HIT", "C-79", "if (n > 100) return null"),
+     ("MISS", "C-79", "if (x == null) continue"), ("MISS", "C-79", "s.isNullOrEmpty()"), ("MISS", "C-79", "return else count = 1"), ("MISS", "C-79", "s ?: return"),
+     ("MISS", "C-79", "throw IllegalStateException()"), ("MISS", "C-79", "if (bad) return"), ("MISS", "C-79", "if (n > 0) continue }"),
+     ("HIT", "C-80", "this.count = 3"), ("HIT", "C-80", "count += 2"), ("HIT", "C-80", "_state.value = v"), ("MISS", "C-80", "init { name = \"a\" }"),
+     ("MISS", "C-80", "constructor(x: Int)"), ("MISS", "C-80", "if (n > 0) count = 0"),
+     ("HIT", "C-81", "0..n"), ("MISS", "C-81", "0.0..1.0"), ("MISS", "C-81", "-1.0..-0.5"), ("HIT", "C-82", "0..<n"), ("HIT", "C-83", "0 until n"),
+     ("MISS", "C-83", "size shr 1 until size"), ("MISS", "C-83", "await until { ready }"), ("HIT", "C-84", "3 in 1..n"), ("MISS", "C-84", "3 !in xs"),
+     ("MISS", "C-84", "for (x in xs)"), ("HIT", "C-85", "3 !in xs"), ("MISS", "C-85", "for (x in xs)"), ("HIT", "C-86", "in 1..3 ->"), ("MISS", "C-86", "!in 5..6 ->"),
+     ("HIT", "C-87", "s.takeIf {"), ("HIT", "C-88", "s.takeUnless {"), ("HIT", "C-89", "s.trim()"), ("MISS", "C-89", "s.trim { it == 'x' }"),
+     ("HIT", "C-90", "xs.distinct().sorted()"), ("HIT", "C-91", "xs.distinct().sorted()"),
+@@ -499,20 +519,23 @@ def t_choice_batch4_rule_output():
+             check(f"S9 {rid} {label}:拿掉雙重否定的輸出至少是 10 倍", res["pos"][1] >= 10 * max(size, 1), f"{res['pos'][1]} vs {size}")
+ 
+ 
+ def t_choice_rule_shape_batch4():
+     """[第四批 S10] 真規則檔的第四批規則:RET 六列、跳出兩列、賦值、拿掉呼叫三列在 `rule:` 頂層包 not: {not: …}、別處沒有;ROR 六列與 takeIf、
+     takeUnless 不包。跳出兩列的 utils 要一字不差(ast-grep 的 utils 只在同一份規則文件裡有效,只能各抄一份)。整批都沒有時跳過。
+     判準來源:計劃 S10 條款與預期值表 S10。翻紅釘:任一條拿掉或多包雙重否定 → 那一條紅;只改一份 utils 或種類清單 → 最後兩條紅。"""
+     docs = _cb4_docs()
+     if not docs:
+         raise _SrcOnly("規則檔裡沒有第四批規則(整批撤掉了),這段跳過")
+-    wrap = {f"C-{i}" for i in (*range(72, 81), 89, 90, 91)}
+     for rid in sorted(docs, key=lambda r: int(r[2:])):
+-        _need, top, other = _cb3_rule_shape(docs[rid])
+-        check(f"S10 {rid} {'包' if rid in wrap else '不包'}雙重否定、別處沒有", top is (rid in wrap) and not other, docs[rid][-300:])
++        need, top, other = _cb3_rule_shape(docs[rid])
++        check(f"S10 {rid} {'包' if need else '不包'}雙重否定、別處沒有", top is need and not other, docs[rid][-300:])
++    if len(docs) == len(_CB4_IDS):
++        check("S10 判準本身:RET 六列、跳出兩列、賦值、拿掉呼叫三列判成要包,其餘不用", {r for r in docs if _cb3_rule_shape(docs[r])[0]}
++              == {f"C-{i}" for i in (*range(72, 81), 89, 90, 91)}, str(sorted(r for r in docs if _cb3_rule_shape(docs[r])[0])))
+     if {"C-78", "C-79"} <= set(docs):
+         a, b = (docs[r].split("\nutils:\n", 1)[1].split("\nrule:\n", 1)[0] for r in ("C-78", "C-79"))
+         check("S10 跳出兩列的 utils 一字不差", a == b)
+-    kinds = {r: docs[r].split("  value:\n", 1)[1].split("  typed-fn:", 1)[0] for r in docs if "\n  value:\n" in docs[r]}
++    kinds = {r: v for r, v in ((r, _cb2_util_block(docs[r], r, "value")) for r in docs) if v}
++    check("S10 前置:回傳值那幾列都取得到運算式種類清單", set(kinds) == {f"C-{i}" for i in range(72, 78)} & set(docs), str(sorted(kinds)))
+     check("S10 回傳值那幾列的運算式種類清單一字不差、共 32 種(計劃範圍 2)", len(set(kinds.values())) <= 1 and all(v.count("- kind: ") == 32 for v in kinds.values()),
+           str({r: v.count("- kind: ") for r, v in kinds.items()}))
