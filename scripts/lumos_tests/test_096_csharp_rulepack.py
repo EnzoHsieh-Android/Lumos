@@ -860,7 +860,7 @@ def t_csharp_test_templates_sections():
     got = _cssec_template_problems(tpl, cat)
     check("S24 真範本檔與型錄 0 個問題", got == [], str(got)[:600])
     check("S24 T1 的標題是「## T1 端點授權」", "\n## T1 端點授權\n" in tpl, "")
-    ev = repo / "governance" / "review-reports" / "CSharp資安靜態檢查" / "evidence" / "realrun" / "T1範本全文_補using.cs.txt"
+    ev = repo / "scripts" / "test_fixtures" / "csharp-T1-template.cs.txt"      # 卷證那一份的複本,內容相同由 t_evsp_samples_live_in_fixtures 守
     code = ev.read_text(encoding="utf-8").strip() if ev.is_file() else None
     check("S24 範本程式碼跟卷證裡實跑過的那一份逐字相同(類別 EndpointAuthConventionTests)", code is not None and "class EndpointAuthConventionTests" in code
           and ("```csharp\n" + code + "\n```") in tpl, "卷證檔不在" if code is None else "範本檔的 csharp 圍欄跟卷證全文不同")

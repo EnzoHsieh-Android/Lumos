@@ -925,7 +925,10 @@ def t_tsplit_single_file_mode_unchanged():
     import json as _json
     import re as _re
     outs = []
-    for tool in (Path(GRAPHCTL), _ts_old_lumos()):
+    old = _ts_old_lumos()
+    src = old.read_text(encoding="utf-8") if old else ""
+    later = [x for x in _load_lumos_inproc().ANCHOR_FILES if old and f'"{x}"' not in src]      # 那一版之後才加進該簽名單的檔:只扣掉提醒裡的這幾個檔名,其他逐字比
+    for tool in (Path(GRAPHCTL), old):
         if tool is None:
             continue
         root, vault = _mk_git_vault()
@@ -937,7 +940,10 @@ def t_tsplit_single_file_mode_unchanged():
                 _ts_put(root, "scripts/hooks/pre-push", "y\n")
                 continue
             r = subprocess.run([sys.executable, str(tool), "--vault", str(vault), "anchor", *a, "--repo", str(root)], capture_output=True, text=True)
-            got.append((r.returncode, (r.stdout + r.stderr).replace(str(root), "ROOT")))
+            out = (r.stdout + r.stderr).replace(str(root), "ROOT")
+            for x in later:
+                out = out.replace(f", {x}", "")
+            got.append((r.returncode, out))
         text = (root / "governance/anchor-baseline.json").read_text(encoding="utf-8")
         got.append(_re.sub(r'"approved_at": "[^"]*"', "", text))
         outs.append(got)

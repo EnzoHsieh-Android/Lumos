@@ -491,8 +491,9 @@ def t_skelpush_manual_waive_not_no_plan():
 
 # ── C# 綁定測試改讀結果檔(Projects/CSharp綁定測試讀結果檔_計劃 S1–S11)──
 # 判準來源:計劃〈預期值表〉各列(輸入照抄、預期照抄)。測試指令是假的 dotnet(_BCS_RUNNER:照行為檔回離開碼、印主控台文字、
-# 往 VSTestResultsDirectory 寫結果檔、記下每次被叫時的環境);標「實測」的列另拿卷證裡工作十七的真實結果檔(_BCS_E17)跑。
-_BCS_E17 = Path(__file__).resolve().parents[1] / "governance" / "review-reports" / "CSharp測試守衛" / "evidence" / "w17" / "files" / "lib"
+# 往 VSTestResultsDirectory 寫結果檔、記下每次被叫時的環境);標「實測」的列另拿真實結果檔(_BCS_E17)跑:從工作十七的卷證複製出來的樣本,
+# 工作樹可以不帶舊卷證(Projects/審查證據不隨工作區取出_計劃 範圍 6;內容跟原證據相同由 t_evsp_samples_live_in_fixtures 守)。
+_BCS_E17 = Path(GRAPHCTL).parent / "test_fixtures" / "csharp-trx"
 _BCS_P, _BCS_N, _BCS_F = "Passed", "NotExecuted", "Failed"
 _BCS_GENERIC = "設定檔在 .lumos/config.json 的 test.run_cmd"   # unfilterable 時通用的那句修法(只在非 C# 證不出或 C# 的 no-trx 時印)
 _BCS_BRACKET = "NUnit 參數化測試改綁同一個類別裡不帶參數的測試,泛型類別或參數化夾具改綁只有方法名(這幾種的名字帶括號,目前比不中)"

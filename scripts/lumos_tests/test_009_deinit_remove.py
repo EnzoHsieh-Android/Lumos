@@ -816,6 +816,7 @@ def t_deinit_vendored_toolkit_constant():
     spec.loader.exec_module(m)  # __main__ guard → import 不跑 main
     expected = ("scripts/lumos", "scripts/test_lumos.py",
                 "scripts/test_quality.py", "scripts/test_quality_scan.py", "scripts/test_quality_semgrep.py",
+                "scripts/evidence_sparse.py",
                 "scripts/merge-claude-settings.py", "scripts/graph-rename.sh",
                 "scripts/fetch-notesmd.sh")
     check("deinit: 品質工具在精確部署與移除清單內且帶 scripts/ 前綴",

@@ -38,6 +38,10 @@ ARCH_RE = re.compile(r"^LUMOS-ARCH-TARGET:\s*on\s*$")
 # 證據包(Projects/證據包產生與派工注入_計劃):值取到行尾、去頭尾空白(路徑可含空白),原樣交給 lumos 判形狀
 EVIDENCE_RE = re.compile(r"^LUMOS-EVIDENCE:(.*)$")
 EVIDENCE_FLAG = "--evidence="
+EVIDENCE_BLOCKED = "擋下:[證據補取]"      # lumos 補不到審查證據時那行的固定開頭(主程式的 _EVIDENCE_BLOCK)
+EVIDENCE_LOST_NOTE = "[證據包] 證據包沒附上:它沒取出到工作目錄,也補不回來。照派工詞審查即可。"
+LENS_BLOCKED_NOTE = ("LUMOS-LENS:這次沒附固定席節點與角色卡(工作目錄的審查證據補不回來,lumos 擋下了所有指令)。照派工詞審查即可。"
+                     "編排者:在專案根跑一次 lumos doctor 看原因,排除後再派。")
 # ★2026-09-07 改寫(全 repo 審視 #14)★:舊文字教人「派工前先手跑一次暖快取」——
 # 那件事現在機器自己做了(超時不再殺子行程,它會繼續算完寫進快取)。
 # ★刻意不寫「下一席大概率就有」★:那是機率宣稱,而這個專案的規矩是機率宣稱要附
@@ -393,9 +397,16 @@ def _spec_fail_note(r, spec, repo) -> str:
                         SPEC_FAIL_TAIL.format(hint=hint))
 
 
+def _evidence_blocked(r) -> bool:
+    return r is not None and r.returncode == 2 and any(ln.startswith(EVIDENCE_BLOCKED) for ln in (r.stderr or "").splitlines())
+
+
 def _fail_note(r, rng, repo, spec=None) -> str:
     """範圍算不出來(lumos 印了認得的 lens_fail)→ 回一行固定說明並記一筆掛鉤事件;設計審讀不到計劃走計劃版(_spec_fail_note);
     其他情況回空字串。"""
+    if _evidence_blocked(r):
+        _mark_event("error", "lumos dispatch-lens 補不到審查證據而擋下,附了說明行")
+        return LENS_BLOCKED_NOTE
     if not rng:
         return _spec_fail_note(r, spec, repo) if spec else ""
     why = _lens_fail_why(r)
@@ -523,6 +534,10 @@ def _claim_codex_seat(payload: dict) -> int:
         _debug("lumos dispatch-lens --claim 超時,已附超時說明(這條路沒有背景暖快取)")
         return 0
 
+    if _evidence_blocked(r):
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": _frame_injected(LENS_BLOCKED_NOTE)}}, ensure_ascii=False))
+        _mark_event("error", "lumos dispatch-lens --claim 補不到審查證據而擋下,附了說明")
+        return 0
     if r.returncode != 0:
         _debug(f"lumos dispatch-lens --claim rc={r.returncode}:{r.stderr.strip()[:200]},放行")
         return 0
@@ -610,8 +625,19 @@ def main() -> int:
         r = subprocess.run(argv, capture_output=True, text=True, timeout=_run_tmo)
     except (subprocess.TimeoutExpired, OSError):
         r = None
+    lost = ev_at is not None and _evidence_blocked(r)
+    if lost:
+        # 證據包沒取出、又補不到:拿掉它重叫,圖譜段與角色卡照附,派工詞講明證據包沒附上(上次沒做完又補不完整時重叫也會被擋,由 _fail_note 講明)。
+        # 不能走下面「舊版不認旗標」那條,那條會不聲不響把整段拿掉
+        _debug(f"證據包補不到:{(r.stderr or '').strip()[:300]}")
+        argv.pop(ev_at)
+        ev_at, prompt = None, prompt.rstrip("\n") + "\n\n" + EVIDENCE_LOST_NOTE
+        try:
+            r = subprocess.run(argv, capture_output=True, text=True, timeout=_run_tmo)
+        except (subprocess.TimeoutExpired, OSError):
+            r = None
     _opt_flags = ("--role-cards", "--arch-target")
-    if r is not None and r.returncode == 2 and not (r.stdout or "").strip() and (any(f in argv for f in _opt_flags) or ev_at is not None):
+    if r is not None and r.returncode == 2 and not _evidence_blocked(r) and not (r.stdout or "").strip() and (any(f in argv for f in _opt_flags) or ev_at is not None):
         # 新掛鉤配舊 lumos:舊版不認 --role-cards / --arch-target / --evidence= 會回 rc2 空輸出,不重叫的話連圖譜段都丟(代碼審 r1 外家 F2)。
         # 掛鉤是複製進使用者目錄的,兩邊版本錯開是常態;拿掉選配旗標與證據包那一個元素重叫一次,舊版照附圖譜段。
         argv = [a for i, a in enumerate(argv) if a not in _opt_flags and i != ev_at]
@@ -665,7 +691,7 @@ def main() -> int:
     if r.returncode != 0:
         _extra = _extra_text(r)
         _note = _fail_note(r, rng, repo, spec)   # 範圍算不出來或計劃讀不到才有;說明在前、角色卡在後
-        if _note or _extra:   # 圖譜那段失敗,角色卡照附(角色不需要圖譜)
+        if _note or _extra or lost:   # 圖譜那段失敗,角色卡照附(角色不需要圖譜)
             _emit_updated(tool_input, prompt, "\n\n".join(x for x in (_note, _extra) if x))
         _debug(f"lumos dispatch-lens rc={r.returncode}:{r.stderr.strip()[:200]},附了 {bool(_note) + bool(_extra)} 段(說明/角色卡;0=放行)")
         return 0
@@ -673,10 +699,14 @@ def main() -> int:
         data = json.loads(r.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
         _debug("回傳讀不懂,放行")
+        if lost:
+            _emit_updated(tool_input, prompt, "")
         return 0
     text = data.get("text") if isinstance(data, dict) else None
     if not text:
         _debug(f"固定席 0 篇(pinned={data.get('pinned') if isinstance(data, dict) else '?'}),不注入")
+        if lost:
+            _emit_updated(tool_input, prompt, "")
         return 0
     _emit_updated(tool_input, prompt, text)
     _debug(f"已附 {data.get('shown')} 篇(固定席 {data.get('pinned')},主線 {data.get('mainline', data.get('mode'))})")

@@ -835,9 +835,9 @@ def _git_path_strip_sites(src, label="src"):
 
 
 def _git_path_guard_files():
-    """取 git 路徑結構守衛要掃的檔:scripts/lumos 與 scripts/hooks/claude/*.py(掛鉤是獨立複本,匯入不到 _git_line)。"""
+    """取 git 路徑結構守衛要掃的檔:scripts/lumos、補取證據的模組與 scripts/hooks/claude/*.py(後兩種匯入不到 _git_line)。"""
     base = Path(GRAPHCTL).resolve().parent
-    return [base / "lumos", *sorted((base / "hooks" / "claude").glob("*.py"))]
+    return [base / "lumos", base / "evidence_sparse.py", *sorted((base / "hooks" / "claude").glob("*.py"))]
 
 
 def _git_path_strip_sites_in_repo():

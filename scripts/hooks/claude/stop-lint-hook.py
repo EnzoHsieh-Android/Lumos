@@ -29,6 +29,7 @@ from pathlib import Path
 
 HEAD = "LUMOS-STOP-LINT:這一回合改的程式有新增的寫法告警"
 MAX_BATCHES = 3
+EVIDENCE_BLOCKED = "擋下:[證據補取]"      # lumos 補不到審查證據時那行的固定開頭(主程式的 _EVIDENCE_BLOCK)
 _HERE = str(Path(__file__).resolve().parent)
 # 收到 SIGTERM 時要收的那支 lint-new 與它的登記檔;spawning/pending:開程序到登記之間收到的 SIGTERM 先記下、登記完才處理
 _STATE = {"proc": None, "pgid_file": None, "spawning": False, "pending": False}
@@ -477,6 +478,10 @@ def _on_stop(payload, root):
             pass
     rc = proc.returncode
     so = so.decode("utf-8", "replace") if isinstance(so, bytes) else (so or "")
+    if rc == 2 and any(ln.startswith(EVIDENCE_BLOCKED) for ln in (se.decode("utf-8", "replace") if isinstance(se, bytes) else (se or "")).splitlines()):
+        _mark_event("error", "lint-new 補不到審查證據而擋下")
+        print("lumos 收工寫法檢查:這回合沒檢查到(工作目錄的審查證據補不回來,lumos 擋下了),在專案根跑 lumos doctor 看原因", file=sys.stderr)
+        return 0
     if rc == 2:
         _mark_event("error", "lint-new 不認得工作樹旗標(rc2)")
         print("lumos 收工寫法檢查:這支 lumos 不認得 lint-new 的工作樹旗標,重跑安裝(lumos install)", file=sys.stderr)
