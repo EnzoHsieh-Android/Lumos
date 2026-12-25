@@ -939,7 +939,7 @@ def t_secret_scan_tool_memory_cap():
     m = _load_lumos_module()
     root, helper = _ss_repo({"secret_scan": {"gate": "block", "budget_sec": 60}}), _ss_helper()
     _ss_commit(root, {"a.txt": "a\n"}, "a")
-    _ss_plan(helper, scanned=1, sleep=20)
+    _ss_plan(helper, scanned=1, sleep=45)
     m._SS_RSS_MAX = 1
     args = _ss_push(root)
     t0 = _t.monotonic()
@@ -947,7 +947,8 @@ def t_secret_scan_tool_memory_cap():
     took = _t.monotonic() - t0
     pids = [c["pid"] for c in _ss_calls(helper)]
     check("S105 記憶體上限 1 位元組 → 沒掃、離開碼 1、訊息含「記憶體」", rc == 1 and "沒掃" in out and "記憶體" in out, f"rc={rc} {out[:400]}")
-    check("S105 沒等到工具睡完(20 秒)", took < 15, f"{took:.1f}s")
+    # wall-ok 逾時 正常3 壞了45:工具睡 45 秒
+    check("S105 沒等到工具睡完(45 秒)", took < 25, f"{took:.1f}s")
     check("S105 工具的程序已不在", bool(pids) and all(_ss_pid_reaped_gone(p) for p in pids), str(pids))
     # 補掃那一次:只對資料夾模式的程序量記憶體(提交模式那一次照常跑完),上限 1 位元組
     m = _load_lumos_module()
@@ -955,7 +956,7 @@ def t_secret_scan_tool_memory_cap():
     _ss_commit(root, {"id_rsa": "-----BEGIN RSA PRIVATE KEY-----\nPLACEHOLDER\n-----END RSA PRIVATE KEY-----\n"}, "placeholder")
     _nh_git(root, "push", "-q", "origin", "feat")
     _ss_commit(root, {"id_rsa": _ss_pem(20)}, "swap body")
-    _ss_plan(helper, scanned=1, dir={"sleep": 20})
+    _ss_plan(helper, scanned=1, dir={"sleep": 45})
     m._SS_RSS_MAX = 1
     real_over = m._ss_rss_over
     m._ss_rss_over = lambda proc: list(proc.args)[1:2] == ["dir"] and real_over(proc)
@@ -966,7 +967,8 @@ def t_secret_scan_tool_memory_cap():
     dpids = [c["pid"] for c in _ss_calls(helper, "dir")]
     check("★前置★ S105 補掃:提交模式那一次跑完了、補掃被叫了一次", len(_ss_calls(helper)) == 1 and len(dpids) == 1, str(_ss_calls(helper, None)))
     check("S105 補掃那一次記憶體超過 → 沒掃、離開碼 1、訊息含「補掃」與「記憶體」、沒等到它睡完",
-          rc == 1 and "沒掃" in out and "補掃" in out and "記憶體" in out and took < 15, f"rc={rc} {took:.1f}s {out[:400]}")
+          # wall-ok 逾時 正常5 壞了45:補掃那一次工具睡 45 秒
+          rc == 1 and "沒掃" in out and "補掃" in out and "記憶體" in out and took < 25, f"rc={rc} {took:.1f}s {out[:400]}")
     check("S105 補掃的程序已不在", bool(dpids) and all(_ss_pid_reaped_gone(p) for p in dpids), str(dpids))
 
 
@@ -1691,7 +1693,7 @@ def t_secret_scan_count_git_fail():
     """_ss_count(lumos 自己數要掃幾筆)的上限與 git 失敗分支,換掉 git 呼叫直接餵。
     應抓到的錯:交給 git 的逾時秒數不是交給它的上限(沒有上限,或吃共用預算剩下的秒數);git 列提交或列改動失敗時當成 0 筆(整段沒掃卻放行);
     沒有要掃的提交時還去叫第二道 git;git 回的改動行欄位不夠時崩掉而不是講讀不懂。"""
-    import time, types
+    import types
     m = _ss_mut_mod()
     ns = types.SimpleNamespace
     calls, ans = [], {}
@@ -1725,7 +1727,7 @@ def t_secret_scan_report_parse_edges():
     """讀工具報告、算指紋的雜湊、讀工具錯誤輸出、讀 git 改動清單的邊界,直接餵函式。
     應抓到的錯:報告超過上限照讀、剛好等於上限卻說太大;報告不是 JSON 時崩掉;規則名或檔名是空字串時照收;行號 -1、行號是布林時照收;
     指紋各欄之間不加分隔(「ab」加「c」跟「a」加「bc」同一個指紋);工具輸出結尾的空白行蓋掉最後一行;git 改動清單被截斷時崩掉。"""
-    import json as _j, tempfile, shutil as _sh, time
+    import json as _j, tempfile, shutil as _sh
     m = _ss_mut_mod()
     tmp = Path(tempfile.mkdtemp(prefix="ss-mut2-"))
     try:
@@ -1868,7 +1870,7 @@ def t_secret_scan_module_constants_edges():
     時間上限與排除上限(計劃條款寫死的數字)。應抓到的錯:一位數小時或下午的時間戳沒剝掉、色碼沒剝掉,錯誤行認不出來(工具出錯卻判乾淨);
     行中間出現 ERR 字樣被當成錯誤行;FTL 沒當成錯誤;「1 commit scanned」讀不出筆數、別的數字被當成掃了幾筆;
     補掃候選又加回只認 PEM 字樣的預篩;小寫標籤被當成私鑰開頭;新增空檔被算成有內容;可執行檔不補掃;上限數字跟計劃不一樣。"""
-    import time, types
+    import types
     m = _ss_mut_mod()
     for label, line in (("一位數小時、下午", "9:05PM ERR boom"), ("上午", "10:05AM FTL dead"), ("有色碼", "\x1b[31mERR\x1b[0m boom")):
         sc, errs, last = m._ss_tool_lines(line + "\n")

@@ -44,6 +44,21 @@ def _disp_run(args, cwd=None):
     return _sp.run([sys.executable, GRAPHCTL, *args], capture_output=True, text=True, cwd=cwd)
 
 
+def _disp_run_inproc(args):
+    """同 _disp_run,但在測試程序裡跑:每開一次 lumos 程序,光編譯十一萬行主程式就要好幾秒,而 code-loop check 自己還會再開兩次 lumos pitfalls,
+    那兩次也導到程序內跑。給一支裡要跑二十幾次的測試用;真的開程序的那條路由 t_codeloop_check_dispositions_gate 的第一個案例與另一支的最後一個案例驗。"""
+    from unittest import mock as _mock
+    real = subprocess.run
+    me = Path(GRAPHCTL).resolve()
+
+    def run(argv, *a, **kw):
+        if isinstance(argv, list) and argv[:1] == [sys.executable] and argv[2:3] == ["pitfalls"] and Path(argv[1]).resolve() == me:
+            return run_inproc(*argv[2:], cwd=kw.get("cwd"))
+        return real(argv, *a, **kw)
+    with _mock.patch.object(subprocess, "run", run):
+        return run_inproc(*args)
+
+
 def t_stack_questions_kotlin_spring_triggers():
     """[後端工程提問與證據擴充 S4] Kotlin 寫 Spring 後端時,交易/資料存取與外呼的寫法要觸發 kt 的後端題;
     只出現 Android 寫法(Room 的 @Entity/@Query("SELECT…")、Retrofit、Compose)不觸發新加的兩題。翻紅釘:拿掉這兩題 → ①② 翻紅。"""
@@ -426,54 +441,75 @@ def t_codeloop_dispositions_r1_folds():
     check("⑫.on(\"error\") → node-external;LIKE '% → sql-sargable;相對匯入不算 vue-bundle、外部匯入算", "node-external" in ids(m1, "node") and "sql-sargable" in ids(m2, "sql") and "vue-bundle" not in ids(m3, "vue") and "vue-bundle" in ids(m4, "vue"), f"{ids(m1,'node')} {ids(m2,'sql')} {ids(m3,'vue')} {ids(m4,'vue')}")
 
 
-def t_codeloop_check_dispositions_gate():
-    """[表態閘 S5]有適用題(tier standard)不看 tier:缺表態/auto na/證據壞/todo 壞 → BLOCKED 列出;合法 → 放行;
-    gate=off 不擋、high-only 只在 high 擋;skip 留痕一樣要表態;工作樹有 WIP 不影響。翻紅釘:拔掉 3.5 步 → ①翻紅。"""
+def _disp_write(d, doc):
+    """把一份表態寫成檔、記進去。"""
     import json as _j
+    f = Path(d) / "disp.json"
+    f.write_text(_j.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    return _disp_run_inproc(["code-loop", "dispositions", str(f), "--repo", d])
+
+
+def t_codeloop_check_dispositions_gate():
+    """[表態閘 S5]有適用題(tier standard)不看 tier:缺表態/auto na/證據壞/todo 壞 → BLOCKED 列出;合法 → 放行;工作樹有 WIP 不影響。
+    測試名當證據、待辦的 Issue、gate=off、high-only、skip 留痕在 t_codeloop_check_dispositions_evidence_and_modes(一支跑完要一分多鐘,照案例分界拆開)。翻紅釘:拔掉 3.5 步 → ①翻紅。"""
+    import json as _j
+    import re as _re
     q = "x"
-    def write_disp(d, doc):
-        f = Path(d) / "disp.json"; f.write_text(_j.dumps(doc, ensure_ascii=False), encoding="utf-8")
-        return _disp_run(["code-loop", "dispositions", str(f), "--repo", d])
+    write_disp = _disp_write
     with tempfile.TemporaryDirectory() as d:
         sha = _disp_repo(d)
-        r = _disp_run(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", sha, "--branch", "feat/disp", "--json", "--repo", d])
+        one = ["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", sha, "--branch", "feat/disp", "--json", "--repo", d]
+        r = _disp_run(one)          # 這一次真的開程序跑,其餘在測試程序裡跑(見 _disp_run_inproc)
+        ri = _disp_run_inproc(one)
+        same = lambda x: (x.returncode, _re.sub(r'("\w*secs": )[0-9.]+', r"\1N", x.stdout), x.stderr)     # noqa: E731 — 每次都不同的耗時欄位不比
+        check("★前置★ 開程序跑與程序內跑:離開碼、輸出、錯誤輸出都一樣", same(r) == same(ri),
+              f"{r.returncode} {r.stdout[-300:]!r} {r.stderr[-300:]!r}\n{ri.returncode} {ri.stdout[-300:]!r} {ri.stderr[-300:]!r}")
         v = _j.loads(r.stdout.strip().splitlines()[-1])
         check("①tier standard 但有適用題且無表態 → BLOCKED(reason_kind=dispositions)", r.returncode == 1 and v.get("reason_kind") == "dispositions" and v["tier"] == "standard", r.stdout[-300:])
-        rh = _disp_run(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", sha, "--branch", "feat/disp", "--repo", d])
+        rh = _disp_run_inproc(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", sha, "--branch", "feat/disp", "--repo", d])
         check("①人讀訊息三段式含指令", "表態不完整" in rh.stderr and "--dispositions-template" in rh.stderr and "代碼審" not in rh.stderr, rh.stderr[-500:])
         (Path(d) / "wip.txt").write_text("未提交的東西\n", encoding="utf-8")   # 工作樹髒
         write_disp(d, {"kt-coroutines": {"status": "na", "question": q, "auto": True, "reason": "未觸發:x"}})
-        r = _disp_run(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", sha, "--branch", "feat/disp", "--json", "--repo", d])
+        r = _disp_run_inproc(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", sha, "--branch", "feat/disp", "--json", "--repo", d])
         check("②適用題卻 auto na → BLOCKED", r.returncode == 1 and "自動填" in _j.loads(r.stdout.strip().splitlines()[-1])["dispositions"]["problems"][0], r.stdout[-300:])
         write_disp(d, {"kt-coroutines": {"status": "satisfied", "question": q, "evidence": "app/Nope.kt:1"}})
-        r = _disp_run(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", sha, "--branch", "feat/disp", "--json", "--repo", d])
+        r = _disp_run_inproc(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", sha, "--branch", "feat/disp", "--json", "--repo", d])
         check("③satisfied 引不存在的檔 → BLOCKED", r.returncode == 1 and "證據對不上" in r.stdout, r.stdout[-300:])
         write_disp(d, {"kt-coroutines": {"status": "satisfied", "question": q, "evidence": "app/Screen.kt:99"}})
-        r = _disp_run(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", sha, "--branch", "feat/disp", "--json", "--repo", d])
+        r = _disp_run_inproc(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", sha, "--branch", "feat/disp", "--json", "--repo", d])
         check("③行號超出 → BLOCKED", r.returncode == 1 and "行號" in r.stdout, r.stdout[-300:])
         write_disp(d, {"kt-coroutines": {"status": "satisfied", "question": q, "evidence": "app/Screen.kt:3"}})
-        r = _disp_run(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", sha, "--branch", "feat/disp", "--json", "--repo", d])
+        r = _disp_run_inproc(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", sha, "--branch", "feat/disp", "--json", "--repo", d])
         check("④合法 path:line → 放行(工作樹有 WIP 不影響)", r.returncode == 0, r.stdout[-300:] + r.stderr[-300:])
+
+
+def t_codeloop_check_dispositions_evidence_and_modes():
+    """[表態閘 S5 續]測試名當證據要樹裡真的有;待辦要連到還開著的 Issue;gate=off 不擋、high-only 只在 high 擋;skip 留痕一樣要表態。"""
+    import json as _j
+    q = "x"
+    write_disp = _disp_write
+    with tempfile.TemporaryDirectory() as d:
+        sha = _disp_repo(d)
         (Path(d) / "tests" / "test_new.py").write_text("def test_untracked():\n    pass\n", encoding="utf-8")   # 未追蹤測試
         write_disp(d, {"kt-coroutines": {"status": "satisfied", "question": q, "evidence": "test:test_untracked"}})
-        r = _disp_run(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", sha, "--branch", "feat/disp", "--json", "--repo", d])
+        r = _disp_run_inproc(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", sha, "--branch", "feat/disp", "--json", "--repo", d])
         check("⑤未追蹤的測試當證據 → BLOCKED(樹裡 grep 不到)", r.returncode == 1 and "grep 不到" in r.stdout, r.stdout[-300:])
         write_disp(d, {"kt-coroutines": {"status": "satisfied", "question": q, "evidence": "test:test_scope_cancel"}})
-        r = _disp_run(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", sha, "--branch", "feat/disp", "--json", "--repo", d])
+        r = _disp_run_inproc(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", sha, "--branch", "feat/disp", "--json", "--repo", d])
         check("⑤已提交的測試名 → 放行", r.returncode == 0, r.stdout[-300:])
         write_disp(d, {"kt-coroutines": {"status": "todo", "question": q, "issue": "Issues/已結案", "reason": "之後另開一題把 scope 生命週期補齊"}})
-        r = _disp_run(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", sha, "--branch", "feat/disp", "--json", "--repo", d])
+        r = _disp_run_inproc(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", sha, "--branch", "feat/disp", "--json", "--repo", d])
         check("⑥todo 連到 resolved 的 Issue → BLOCKED", r.returncode == 1 and "open/doing" in r.stdout, r.stdout[-300:])
         write_disp(d, {"kt-coroutines": {"status": "todo", "question": q, "issue": "Issues/待補協程scope", "reason": "之後另開一題把 scope 生命週期補齊"}})
-        r = _disp_run(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", sha, "--branch", "feat/disp", "--json", "--repo", d])
+        r = _disp_run_inproc(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", sha, "--branch", "feat/disp", "--json", "--repo", d])
         check("⑥todo 連到 open 的 Issue(樹裡 glob 解析 slug) → 放行", r.returncode == 0, r.stdout[-300:])
     with tempfile.TemporaryDirectory() as d:
         sha = _disp_repo(d, config={"stack_questions": {"gate": "off"}})
-        r = _disp_run(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", sha, "--branch", "feat/disp", "--repo", d])
+        r = _disp_run_inproc(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", sha, "--branch", "feat/disp", "--repo", d])
         check("⑦gate=off 不擋", r.returncode == 0, r.stderr[-200:])
     with tempfile.TemporaryDirectory() as d:
         sha = _disp_repo(d, config={"stack_questions": {"gate": "high-only"}})
-        r = _disp_run(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", sha, "--branch", "feat/disp", "--repo", d])
+        r = _disp_run_inproc(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", sha, "--branch", "feat/disp", "--repo", d])
         check("⑧high-only 在 standard 不擋", r.returncode == 0, r.stderr[-200:])
     with tempfile.TemporaryDirectory() as d:
         # tier high(python requests.post)+ kt 適用題:skip 留痕仍要表態
@@ -482,7 +518,7 @@ def t_codeloop_check_dispositions_gate():
         (Path(d) / "app" / "svc.py").write_text("import requests\ndef f():\n    requests.post('http://x')\n", encoding="utf-8")
         _sp.run(["git", "add", "-A"], cwd=d); _sp.run(["git", "commit", "-qm", "high"], cwd=d)
         sha2 = _sp.run(["git", "rev-parse", "HEAD"], cwd=d, capture_output=True, text=True).stdout.strip()
-        _disp_run(["code-loop", "skip", "--note", "刻意不審", "--repo", d])
+        _disp_run_inproc(["code-loop", "skip", "--note", "刻意不審", "--repo", d])
         r = _disp_run(["code-loop", "check", "--diff", "HEAD~2..HEAD", "--at-sha", sha2, "--branch", "feat/disp", "--json", "--repo", d])
         check("⑨tier high + skip 留痕但沒表態 → 仍 BLOCKED(reason_kind=dispositions)", r.returncode == 1 and _j.loads(r.stdout.strip().splitlines()[-1]).get("reason_kind") == "dispositions", r.stdout[-300:])
 

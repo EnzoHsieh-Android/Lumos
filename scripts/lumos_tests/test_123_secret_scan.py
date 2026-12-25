@@ -646,6 +646,7 @@ def t_secret_scan_timeout_blocks():
     t0 = _t.monotonic()
     rc, out = _ss_run(root, *_ss_push(root), helper=helper)
     took = _t.monotonic() - t0
+    # wall-ok 逾時 正常3 壞了30:工具睡 30 秒
     check("S36 逾時 → 沒掃、離開碼 1、不等到工具自己結束", rc == 1 and "沒掃" in out and took < 20, f"rc={rc} {took:.1f}s {out[-400:]}")
     for need in ("逾時", "LUMOS_SKIP_SECRET_SCAN=1 git push", "budget_sec"):
         check(f"S36 訊息有「{need}」", need in out, out[-500:])
@@ -1940,7 +1941,7 @@ def t_secret_scan_push_state_shared():
         return r, t1, sd
     root, t1, sd = repo(10)
     st = sd / "ss-state.json"
-    _ss_plan(helper, scanned=4, sleep=2)
+    _ss_plan(helper, scanned=4, sleep=5)
     rc, out = _ss_run(root, *_ss_push(root, ref="refs/heads/t1", tip="t1", state=st), helper=helper)
     check("★前置★ S74 第一個 ref:要掃 4 筆、乾淨、狀態檔寫出來了", rc == 0 and _ss_n(out) == 4 and st.is_file(), f"rc={rc} {out[-300:]}")
     if st.is_file():
@@ -1950,17 +1951,18 @@ def t_secret_scan_push_state_shared():
     lo = _ss_arg((_ss_calls(helper) or [{"argv": []}])[0], "--log-opts") or ""
     check("S74 第二個 ref:數到要掃 1 筆、乾淨", rc == 0 and _ss_n(out) == 1 and "秘密掃描:乾淨" in out, f"rc={rc} {out[-300:]}")
     check("S74 第二次的 log 參數在 --not 之後帶著第一個 ref 掃完的那一筆", " --not " in lo and t1 in lo.split(" --not ", 1)[1], lo)
-    _ss_plan(helper, scanned=1, sleep=30)
+    _ss_plan(helper, scanned=1, sleep=60)
     t0 = _t.monotonic()
     rc, out = _ss_run(root, *_ss_push(root, ref="refs/heads/t2", tip="t2", state=sd / "copy.json"), helper=helper)
     took = _t.monotonic() - t0
     lim = re.search(r"上限 (\d+(?:\.\d+)?) 秒", out)
-    check("S74 第二次讓工具睡 30 秒 → 逾時、訊息印出這一次能用的上限", rc == 1 and "逾時" in out and lim is not None, f"rc={rc} {out[:400]}")
+    check("S74 第二次讓工具睡 60 秒 → 逾時、訊息印出這一次能用的上限", rc == 1 and "逾時" in out and lim is not None, f"rc={rc} {out[:400]}")
     used = re.search(r"叫工具這一段用了 (\d+(?:\.\d+)?) 秒", out)
     # 截止時間從確定要叫工具那一刻起算(叫工具之前的 git 查詢不吃預算、各有固定上限),所以比的是叫工具這一段用掉的秒數,不是整支程序的牆鐘
     # (機器忙時開程序、算範圍就要好幾秒,牆鐘會超過 10 秒而截止時間照樣對;代碼審 r3 乙組)
-    check("S74 第二次能用的時間不超過 8 秒(總上限 10 減掉第一次用掉的 2 秒多)、叫工具這一段也沒有等滿 10 秒",
-          lim is not None and used is not None and 0 < float(lim.group(1)) <= 8 and float(used.group(1)) < 9.8 and took < 30,
+    check("S74 第二次能用的時間不超過 5 秒(總上限 10 減掉第一次用掉的 5 秒多)、叫工具這一段也沒有等滿 10 秒",
+          # wall-ok 逾時 正常8 壞了60:工具睡 60 秒;叫工具那一段另外比它自己印的秒數
+          lim is not None and used is not None and 0 < float(lim.group(1)) <= 5 and float(used.group(1)) < 9.8 and took < 30,
           f"{lim and lim.group(1)} {used and used.group(1)} {took:.1f}s")
 
     root, t1, sd = repo(1)

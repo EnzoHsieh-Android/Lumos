@@ -707,7 +707,6 @@ def t_rg_methods_expression_body_and_backtick():
     """[S16] 擴充過的 Room 守衛切法:運算式本體配到右大括號、反引號名找得到並從原文取名、5 萬個註記行 5 秒內;
     Room 的 DAO 擷取只有 withTransaction 那種運算式本體變成整個區塊;_rg_split_args 預設把 <> 當括號;_strip_c_comments 既有輸出不變。
     翻紅釘:_rg_expr_end 改回只到行尾、宣告比對不限長、反引號宣告拿掉、angle 預設改 False → 紅。"""
-    import time as _time
     m = _tqg_module()
     kt = ("class T {\n"
           "    @Test fun a() = runTest(UnconfinedTestDispatcher()) {\n        assertEquals(1, f())\n    }\n"
@@ -723,9 +722,9 @@ def t_rg_methods_expression_body_and_backtick():
     fns, _ok = m._tg_functions(kt, False)
     check("S16 反引號名從原文取得完整名稱", any("回傳 (3) 個" in k for k in fns), list(fns))
     s = "class A {\n" + "@A\nval x = 1\n" * 50000 + "}\n"
-    t0 = _time.monotonic()
+    t0 = _cpu_now()
     m._rg_methods(m._rg_strip(s), False, kinds=frozenset(("Test",)))
-    check("S16 「@A 換行 val x = 1」重複 5 萬次 5 秒內切完", _time.monotonic() - t0 < 5, _time.monotonic() - t0)
+    check("S16 「@A 換行 val x = 1」重複 5 萬次 5 秒內切完", _cpu_now() - t0 < 5, _cpu_now() - t0)
     room = ('@Dao\ninterface D {\n    @Query("SELECT 1")\n    fun get(a: Int): List<T>\n    @Transaction\n'
             '    open fun x() = db.withTransaction {\n        put(1)\n    }\n    @Insert\n    suspend fun put(t: T)\n}')
     check("S16 Room DAO 擷取:只有 withTransaction 運算式本體變成整個區塊",

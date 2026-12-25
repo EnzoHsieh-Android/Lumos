@@ -1606,16 +1606,16 @@ def t_perf_assume_correlation_scale_and_cap():
     """[S4][S45] 相關宣告的最壞形狀:同一個名字重複很多次只報一則、清單兩邊都很長不會是平方級、欄位名很長不會每一項重掃一次;
     跟自己相關算沒成對。發現超過上限時只列前面的,最後一則講還有幾則沒列,有格式錯沒列出時結束碼照樣是 2。"""
     print("t_perf_assume_correlation_scale_and_cap")
-    import datetime as _dt, json, tempfile, time
+    import datetime as _dt, tempfile
     mod = _load_lumos_inproc()
     col = lambda corr: {"correlated_with": corr, "source": "measured", "confirmed": _pa_day()}
 
     def run(cols):
         a = _pa_sample()
         a["tables"]["public.orders"]["columns"] = cols
-        t0 = time.monotonic()
+        t0 = _cpu_now()
         F = mod._pa_validate(a, _dt.date.today())
-        return F, time.monotonic() - t0
+        return F, _cpu_now() - t0
 
     F, _ = run({"a": col(["x"] * 1000)})
     check("S4 同一個不存在的欄位名重複一千次 → 只報一則", [x["code"] for x in F] == ["correlation-unpaired"], str(len(F)))
@@ -1695,16 +1695,16 @@ def t_perf_assume_r2_linear_shapes():
     """[S45][S4] 代碼審第二輪補的最壞形狀:一個欄位列出幾萬個對象(各自回指它)、很多欄位指向同一個清單很長的欄位,
     都不會是平方級;回指照樣要對得上。對上限那一支的發現也套同一個則數上限,超過時先留提醒、再留說明。"""
     print("t_perf_assume_r2_linear_shapes")
-    import datetime as _dt, json, tempfile, time
+    import datetime as _dt, tempfile
     mod = _load_lumos_inproc()
     col = lambda corr: {"correlated_with": corr, "source": "measured", "confirmed": _pa_day()}
 
     def run(cols):
         a = _pa_sample()
         a["tables"]["public.orders"]["columns"] = cols
-        t0 = time.monotonic()
+        t0 = _cpu_now()
         F = mod._pa_validate(a, _dt.date.today())
-        return F, time.monotonic() - t0
+        return F, _cpu_now() - t0
 
     n = 40000
     cols = {"x": col([f"c{i}" for i in range(n)])}
@@ -1758,7 +1758,7 @@ def t_perf_assume_r2_small_edges():
     假設檔所在的目錄進不去算讀不了、不算沒有;時間窗不收前面補零;年份太極端的確認日期訊息講明;用不到的旗標走解析器的統一訊息;
     名字寫成「依假設成立」不會讓提醒少掉前綴;技能檔講明過期提醒只對假設與估算。"""
     print("t_perf_assume_r2_small_edges")
-    import json, os, tempfile, time
+    import json, os, tempfile
     today = _pa_day()
 
     def skew(tops):
@@ -1770,9 +1770,9 @@ def t_perf_assume_r2_small_edges():
                          ("0.2,0.4,0.07,0.33", True), ("0.5, 0.4999999999999999999999999999999999", True), ("0.5, 1e-400", True),
                          ("0.5, 1e-999999999", False), ("0.5, 0.5", True)):
             assert '[%s]' % tops in skew(tops)
-            t0 = time.monotonic()
+            t0 = _cpu_now()
             rc, f, out = _pa_check(td, skew(tops))
-            dt = time.monotonic() - t0
+            dt = _cpu_now() - t0
             check(f"S1 偏斜比例 [{tops}] → {'放行' if ok else '格式錯'}(10 秒內)",
                   dt < 10 and ((rc == 0 and f == []) if ok else (rc == 2 and _pa_codes(f) == ["value-invalid"])), f"{rc} {dt:.1f}s {out[:300]}")
         _pa_write(td, _pa_sample())

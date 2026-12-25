@@ -124,14 +124,13 @@ def t_rank_score_many_query_words():
     """[Projects/拆測試總檔_計劃 推送前不能明顯變慢] 查詢上千詞、筆記十萬詞時計分照樣很快,命中的詞與分數不受大小影響。
     出身:2026-12-25 推送前的波及計算,改動大時逐詞在清單裡從頭找,一次改 8 支檔就要多花半分鐘以上。
     翻紅釘:「詞在不在查詢裡」改回拿清單找 → 時間那條紅(十億次比較,本機約 8 秒;用集合不到 1 秒)。"""
-    import time as _t
     m = _load_lumos_inproc()
     env, _repo = make_fixture_vault({"Systems/A.md": "---\ntype: system\nstatus: done\n---\n" + " ".join(f"zz{chr(97 + i % 26)}{'x' * (i % 7)}q" for i in range(100000)) + " needle\n",
                                      "Systems/B.md": "---\ntype: system\nstatus: done\n---\nneedle needle\n"})
     query = " ".join(f"w{'abcdefghij'[i % 10]}{'klmnopqrst'[i // 10 % 10]}{'uvwxyzabcd'[i // 100 % 10]}{'efghijklmn'[i // 1000]}" for i in range(10000)) + " needle"
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     got = m._rank_score_candidates(env, query, ["Systems/A.md", "Systems/B.md"])
-    took = _t.monotonic() - t0
+    took = _cpu_now() - t0
     check("大查詢計分:兩篇都只命中 needle,短的那篇分數高", [(r, h) for r, _s, h in got] == [("Systems/B.md", ["needle"]), ("Systems/A.md", ["needle"])], str(got))
     check("大查詢計分:四秒內算完", took < 4, f"{took:.1f} 秒")
 

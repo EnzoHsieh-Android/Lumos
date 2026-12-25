@@ -637,7 +637,8 @@ def t_memory_sweep_core():
     t25 = ms.time.monotonic()
     with _cl.redirect_stdout(buf25):
         ms._watchdog(True, Path("."), 0.8, cmd=[_sys25.executable, "-c", "import time; time.sleep(30)"])
-    check("㉕ 子行程卡住 → 時間到就回來(不等它)", ms.time.monotonic() - t25 < 5, str(ms.time.monotonic() - t25))
+    # wall-ok 逾時 正常1 壞了30:子行程睡 30 秒
+    check("㉕ 子行程卡住 → 時間到就回來(不等它)", ms.time.monotonic() - t25 < 15, str(ms.time.monotonic() - t25))
     check("㉕ 而且外層自己喊「超時沒跑完」、有框", "還沒跑完" in buf25.getvalue() and "參考資料結束" in buf25.getvalue(),
           buf25.getvalue()[:300])
     buf25b = _io.StringIO()
@@ -700,9 +701,9 @@ def t_memory_sweep_core():
         check("㉚ 看門停掉子行程時,它開的孫行程也一起停了", pidf.exists() and gone, str(pidf.exists()))
 
     # ㉖ ★找連結的比對不能平方級變慢★(r10 資安席 major):一整串沒收尾的 [[
-    t26 = ms.time.monotonic()
+    t26 = _cpu_now()
     ms._LINKED_REF.findall("[[" * 16000)
-    check("㉖ 三萬兩千個字元的 [[ 一秒內比完(原本約六秒)", ms.time.monotonic() - t26 < 1.0, str(ms.time.monotonic() - t26))
+    check("㉖ 三萬兩千個字元的 [[ 一秒內比完(原本約六秒)", _cpu_now() - t26 < 1.0, str(_cpu_now() - t26))
     check("㉖ 正常的連結照樣抓得到", ms._LINKED_REF.findall("見 [[Systems/記憶過期清掃]] 與 [[Projects/甲_計劃]]") == ["Systems/記憶過期清掃", "Projects/甲_計劃"],
           str(ms._LINKED_REF.findall("見 [[Systems/記憶過期清掃]] 與 [[Projects/甲_計劃]]")))
 

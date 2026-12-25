@@ -1251,7 +1251,7 @@ def t_choice_kill_parallel_interrupt():
             check(f"S7 {name}:每份不再開始新的壞法(帳上判定數 = 開跑過的壞法數)", len({i for i, *_r in muts}) == len(evs), f"{sorted(i for i, *_r in muts)} {len(evs)}")
             check(f"S7 {name}:主程序 rc 2、印「中斷:」不印「再跑一次」", rc == 2 and "中斷:判定完整的壞法已記帳" in err and "再跑一次" not in out, f"rc={rc}\n{err[-300:]}")
             check(f"S7 {name}:沒有工作樹與測試程序留下", not _ckp_wts(root) and not _ckp_alive(_ckp_pids(log)), repr(_ckp_wts(root)))
-        # S8 一:群組兩個 SIGINT 間隔 3 秒 → 每份強制結束;主程序 15 秒內離開
+        # S8 一:群組兩個 SIGINT 間隔 3 秒 → 每份強制結束;主程序不等各份、直接離開
         hang = {"alphaCase": {"kill": [1, 2, 3, 4, 5, 6], "hang": [1, 2, 3, 4, 5, 6]}}
 
         def do2(p, log, tmp):
@@ -1260,7 +1260,7 @@ def t_choice_kill_parallel_interrupt():
             _os_mod.killpg(p.pid, _sig.SIGINT)
         rc, out, err, root, log, secs, _pid = _ckp_sig_case(hang, do2, floor="60")
         _ckp_wait(lambda: not _ckp_alive(_ckp_pids(log)), 20)
-        check("S8 群組兩個 SIGINT → 主程序 15 秒內強制離開、印 git worktree list 那句", secs < 18 and "git worktree list" in err and rc == 2, f"{secs:.1f}s rc={rc}\n{err[-400:]}")
+        check("S8 群組兩個 SIGINT → 主程序強制離開(沒等各份結束:沒印合計那行)、印 git worktree list 那句", "份合計)" not in out and "git worktree list" in err and rc == 2, f"{secs:.1f}s rc={rc}\n{err[-400:]}")
         check("S8 群組兩個 SIGINT → 每份強制結束(沒有 run 那筆)、不留測試程序", not _ck_gov(root, kind="run") and not _ckp_alive(_ckp_pids(log)),
               f"{_ck_gov(root, kind='run')} {_ckp_alive(_ckp_pids(log))}")
         # S8 二:群組一個 SIGINT、3 秒後只對主程序一個 SIGTERM
@@ -1273,7 +1273,7 @@ def t_choice_kill_parallel_interrupt():
         rc, out, err, root, log, secs, _pid = _ckp_sig_case(slow5, do3, floor="30")
         _ckp_wait(lambda: len(_ck_gov(root, kind="run")) >= 2, 60)
         runs = _ck_gov(root, kind="run")
-        check("S8 SIGINT 後再只對主程序 SIGTERM → 主程序強制離開、印那句", "git worktree list" in err and rc == 2 and secs < 18, f"{secs:.1f}s rc={rc}\n{err[-300:]}")
+        check("S8 SIGINT 後再只對主程序 SIGTERM → 主程序強制離開(沒等各份結束:沒印合計那行)、印那句", "git worktree list" in err and rc == 2 and "份合計)" not in out, f"{secs:.1f}s rc={rc}\n{err[-300:]}")
         check("S8 每份只收一個、不強制結束、記 interrupted 的 run", len(runs) == 2 and all(x.get("interrupted") is True for x in runs)
               and _ckp_hint(_ckp_shard_out(out, 1)) <= 1 and _ckp_hint(_ckp_shard_out(out, 2)) <= 1, repr(runs))
         _ckp_wait(lambda: not _ckp_alive(_ckp_pids(log)), 20)
@@ -1314,7 +1314,6 @@ def t_choice_kill_parallel_shard_crash():
     第 2 份已記的帳留著、沒判完的沒有任何紀錄、rc 2;另案第 2 份記完一個壞法後丟未處理的例外(假子程序:寫一筆判定後 raise)→ 一樣印異常、帳只有那一筆、rc 2。
     判準來源:計劃預期值表 S9 列(〈範圍〉6;協調者 r3 裁定其他份照常跑完)。翻紅釘:異常那份連帶停掉其他份 → 第 1 份跑完那條紅;只看 rc 不看結果檔 → 例外那案(rc 1)不印異常而紅。"""
     import signal as _sig
-    import time as _time
     if _os_mod.name == "nt":
         raise _SrcOnly("非 POSIX,這段沒驗到")
     try:
@@ -1892,7 +1891,6 @@ def _choice_kill_parallel_no_spawn_after_signal_body():
     翻紅釘:開每份前不看停止 → 第 2 份開了而紅;run 進來不看旗標 → 跑了配方而紅。"""
     import json as _j
     import signal as _sig
-    import time as _time
     if _os_mod.name == "nt":
         raise _SrcOnly("非 POSIX,這段沒驗到")
     m = _load_lumos_inproc()
@@ -2009,6 +2007,7 @@ def t_choice_kill_parallel_stop_file_only_parent():
         o1, o2 = _ckp_shard_out(out, 1), _ckp_shard_out(out, 2)
         check("S35 只對主程序 SIGTERM → 各份沒收到訊號(沒有中斷提示)、由監看停下(各印一次監看那行)", _ckp_hint(o1) == 0 and _ckp_hint(o2) == 0
               and _ckp_watch_line(o1) == 1 and _ckp_watch_line(o2) == 1, out[-1200:])
+        # wall-ok 逾時 正常3 壞了60:監看只設旗標、不當場收的話會等合併呼叫睡滿 60 秒
         check("S35 合併呼叫當場收(遠早於 60 秒)、各份 run interrupted、合併停止原因「中斷」、rc 2", secs < 30 and p.returncode == 2 and len(runs) == 2
               and all(x.get("interrupted") is True and x.get("merge_off") == {"kotlin-junit": "中斷"} for x in runs), f"{secs:.1f}s rc={p.returncode} {runs}")
         # 兩個 SIGTERM 間隔 3 秒:主程序強制離開,各份跑完手上那條才停
@@ -2146,7 +2145,7 @@ def t_choice_kill_parallel_unrun_count():
 
 
 def t_choice_kill_parallel_stop_during_prep():
-    """[選擇點變異平行 S38] 子程序還在準備階段(覆蓋基準那次 Gradle 呼叫在跑、睡 60 秒)時 RUN 被刪 → 那支帶合併標記的程序當場被收掉(判準:整份 20 秒內結束,遠早於它自己的 60 秒)、
+    """[選擇點變異平行 S38] 子程序還在準備階段(覆蓋基準那次 Gradle 呼叫在跑、睡 60 秒)時 RUN 被刪 → 那支帶合併標記的程序當場被收掉(判準:整份 25 秒內結束,遠早於它自己的 60 秒)、
     一條配方都不跑、記一筆 interrupted 為真的 run。判準來源:計劃預期值表 S38 列(設計審 r4 C2、R1)。翻紅釘:停止只在配方之間看 → 睡滿 60 秒而紅。"""
     import time as _time
     if _os_mod.name == "nt":
@@ -2166,7 +2165,8 @@ def t_choice_kill_parallel_stop_during_prep():
         _out, err = p.communicate(timeout=120)
         secs = _time.time() - t1
         runs = _ck_gov(root, kind="run")
-        check("S38 準備階段刪 RUN → 帶合併標記的程序當場收(遠早於 60 秒)", secs < 20, f"{secs:.1f}s\n{err[-300:]}")
+        # wall-ok 逾時 正常3 壞了60:停止只在配方之間看的話會睡滿 60 秒
+        check("S38 準備階段刪 RUN → 帶合併標記的程序當場收(遠早於 60 秒)", secs < 25, f"{secs:.1f}s\n{err[-300:]}")
         check("S38 一條配方都不跑、interrupted 為真的 run", not _ck_gov(root, kind="choice-kill") and len(runs) == 1 and runs[0].get("interrupted") is True
               and p.returncode == 2, f"rc={p.returncode} {runs}")
     finally:
@@ -2280,7 +2280,7 @@ def t_choice_kill_parallel_default_off():
         for cfg in (_CK_CFG, _ckp_cfg(4, share=64)):
             root, fake = _ck_repo(3, {"alphaCase": {"kill": [1]}}, config=cfg)
             mark = tmp / f"m{len(got)}"
-            sg = _ckp_slow_sg(fake, mark, 20)
+            sg = _ckp_slow_sg(fake, mark, 60)
             roots.extend([root, fake, sg])
             env = _ck_env(fake)
             env.update(_ckp_run_path(fake, sg))
@@ -2289,9 +2289,10 @@ def t_choice_kill_parallel_default_off():
             _ckp_wait(lambda: mark.exists() or p.poll() is not None, 60)
             t1 = _time.time()
             p.send_signal(_sig.SIGINT)
-            p.communicate(timeout=60)
+            p.communicate(timeout=120)
             got.append((p.returncode, _time.time() - t1, len(_ck_gov(root, kind="run"))))
-        check("S13 掃描中 SIGINT:設定 4 與沒有區塊一樣當場中斷(沒有 run、rc 相同、不等 20 秒的掃描)", got[0][0] == got[1][0] and got[0][2] == got[1][2] == 0
-              and got[0][1] < 10 and got[1][1] < 10, repr(got))
+        check("S13 掃描中 SIGINT:設定 4 與沒有區塊一樣當場中斷(沒有 run、rc 相同、不等 60 秒的掃描)", got[0][0] == got[1][0] and got[0][2] == got[1][2] == 0
+              # wall-ok 逾時 正常2 壞了60:沒當場中斷會等假掃描睡完 60 秒
+              and got[0][1] < 20 and got[1][1] < 20, repr(got))
     finally:
         _ck_cleanup(*roots)

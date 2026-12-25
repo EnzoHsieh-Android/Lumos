@@ -544,7 +544,6 @@ def t_evidence_pack_cut_keeps_most():
     「容得下多少」用另一種量法估:1000 筆與 0 筆整份大小相減算每筆的位元組。另驗 60000 筆同樣成立。
     應抓到的錯:照單筆獨立序列化的長度估每筆(少算陣列裡的縮排,刪過頭、十幾倍時整組刪光)。"""
     import json as _j
-    import time as _t
     m = _lng_module()
     base, head = "a" * 40, "b" * 40
     rows = [{"source": "lint:*", "state": "checked", "detail": "跑了 1 條命令"}]
@@ -555,9 +554,9 @@ def t_evidence_pack_cut_keeps_most():
     per = (len(m._evidence_pack_build(base, head, rows, raw(1000), cap=big)) - len(m._evidence_pack_build(base, head, rows, raw(0), cap=big))) / 1000
     hdr = len(m._evidence_pack_build(base, head, rows, raw(0), cap=big))
     for n in (60000, 100000):
-        t0 = _t.monotonic()
+        t0 = _cpu_now()
         data = m._evidence_pack_build(base, head, rows, raw(n))
-        took = _t.monotonic() - t0
+        took = _cpu_now() - t0
         doc = _j.loads(data.decode("utf-8"))
         kept, om = len(doc["items"]), _evp_rows(doc)["lint:*"]["omitted"]
         fit = (m._EVIDENCE_PACK_MAX_BYTES - hdr) / per

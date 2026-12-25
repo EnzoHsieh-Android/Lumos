@@ -358,11 +358,11 @@ def t_evidence_xz_blob_is_xz_timeout():
         fake = Path(td) / "git"
         pidf = Path(td) / "pid"
         try:
-            m._KILL_GIT_TIMEOUT = 2.0                      # 留給替身 shell 起來寫 pid 的時間(機器忙時 0.5 秒會來不及)
             os.environ["PATH"] = f"{td}{os.pathsep}{old_path}"
-            for body in ('echo $$ > "$PIDF"; exec sleep 15',
-                         'echo $$ > "$PIDF"; printf \'\\375\\067zXZ\\000\'; exec sleep 15',
-                         'echo $$ > "$PIDF"; exit 0'):
+            # 第二欄是逾時:①要真的等到逾時,留幾秒給替身 shell 起來寫 pid;②③不該用到逾時,給很長,等到它就看得出來
+            for body, m._KILL_GIT_TIMEOUT in (('echo $$ > "$PIDF"; exec sleep 60', 3.0),
+                                              ('echo $$ > "$PIDF"; printf \'\\375\\067zXZ\\000\'; exec sleep 60', 45.0),
+                                              ('echo $$ > "$PIDF"; exit 0', 45.0)):
                 fake.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
                 fake.chmod(0o755)
                 if pidf.exists():
@@ -388,10 +388,13 @@ def t_evidence_xz_blob_is_xz_timeout():
             m._KILL_GIT_TIMEOUT = old_to
     check("前置:三種替身都叫到了(寫下 pid)", len(res) == 3 and all(r[2] for r in res), str(res))
     check("①git 卡住不吐東西:逾時當不是、幾秒內回來、子程序砍掉收掉",
-          res[0][0] is False and res[0][1] < 8 and res[0][3] is False, str(res[0]))
+          # wall-ok 逾時 正常3 壞了60:替身睡 60 秒
+          res[0][0] is False and res[0][1] < 20 and res[0][3] is False, str(res[0]))
     check("②吐出檔頭後卡住:讀夠就回是、不等它結束、子程序砍掉收掉",
-          res[1][0] is True and res[1][1] < 8 and res[1][3] is False, str(res[1]))
-    check("③什麼都沒吐就結束:不是、不等到逾時才回", res[2][0] is False and res[2][1] < 1.5 and res[2][3] is False, str(res[2]))
+          # wall-ok 逾時 正常0 壞了45:沒有讀夠就回會等到 45 秒的逾時
+          res[1][0] is True and res[1][1] < 20 and res[1][3] is False, str(res[1]))
+    # wall-ok 逾時 正常0 壞了45:讀到檔尾不停會等到 45 秒的逾時
+    check("③什麼都沒吐就結束:不是、不等到逾時才回", res[2][0] is False and res[2][1] < 20 and res[2][3] is False, str(res[2]))
 
 
 def t_evidence_xz_golden_rows_parse_shared():

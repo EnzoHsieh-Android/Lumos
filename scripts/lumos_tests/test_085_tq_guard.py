@@ -412,7 +412,6 @@ def t_tq_guard_redbase_absent_unchanged():
     起點是空樹 → 不用紅燈版;治理帳兩版各約 20 MB、行差約 1.5 萬行時讀取與行差 3 秒內、峰值 400 MB 內。
     翻紅釘:沒動也讀帳、分岔點那一版的留痕也採計、空樹起點照用 → 紅。"""
     import json as _j
-    import time as _t
     import tracemalloc
     m = _tqg_module()
     red = _tqg_kt(_RB_OTHER, _rb_fn("        assertEquals(900, checkout(1000))"))
@@ -449,9 +448,9 @@ def t_tq_guard_redbase_absent_unchanged():
     root, mb, commit = _rb_repo({"docs/.governance-log.jsonl": "\n".join(base_lines) + "\n"})
     h = commit({"docs/.governance-log.jsonl": "\n".join(head_lines) + "\n"})
     tracemalloc.start()
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     recs, err = m._tg_redbase_records(root, mb, h)
-    dt = _t.monotonic() - t0
+    dt = _cpu_now() - t0
     peak = tracemalloc.get_traced_memory()[1]
     tracemalloc.stop()
     check("★前置★ 讀得出、沒有紅燈版紀錄", err is None and recs == [], (err, len(recs or [])))
@@ -467,9 +466,9 @@ def t_tq_guard_redbase_absent_unchanged():
                       "redbase": {"path": relm, "sha256": hashlib.sha256(data).hexdigest()}}, ensure_ascii=False)
     root, mb, commit = _rb_repo()
     h = commit({_TQG_T: many, relm: data, "docs/.governance-log.jsonl": _RB_LEDGER0 + "\n" + linem + "\n"})
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     cs = _tqg_cands(root, mb, h)
-    dt = _t.monotonic() - t0
+    dt = _cpu_now() - t0
     check("★前置★ 800 支都比了、沒有候選", _rb_only(cs) == [], cs[:3])
     check("S7 單檔 800 支紅燈測試:比對 5 秒內", dt < 5.0, f"{dt:.2f}s")
 
@@ -1103,13 +1102,12 @@ def _rb_writer_edges(m, d):
     check("S1 r1 JSON 跳脫後超過 5 MB:那一支不存、其他照存", field is not None and [n for n, r_ in sk if "5 MB" in r_] == ["q"], (field, sk))
     big.unlink()
     # 同一支檔 800 支紅的測試:只讀、只切一次
-    import time as _t
     many = d / "app" / "src" / "test" / "java" / "x" / "ManyTest.kt"
     many.write_text(_tqg_kt(*[_rb_fn(f"        assertEquals({i}, f{i}())", name=f"m{i}") for i in range(800)]).replace("CalcTest", "ManyTest"),
                     encoding="utf-8")
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     mc, _msk, _mg = m._redbase_collect(d, [("S1", plat, f"m{i}", "red", "", "") for i in range(800)], m.load_platforms(d)["platforms"])
-    dt = _t.monotonic() - t0
+    dt = _cpu_now() - t0
     check("S1 r1 同一支檔 800 支紅的測試:3 秒內收完", len(mc) == 800 and dt < 3.0, (len(mc), f"{dt:.2f}s"))
     # r2:上一份紅燈版有 800 支時,寫入端讀它也只切一次
     pdoc = _j.dumps({"version": 1, "tests": [{"name": c_["name"], "clauses": ["S1"], "path": c_["path"], "key": c_["key"]} for c_ in mc],
@@ -1117,9 +1115,9 @@ def _rb_writer_edges(m, d):
     prel = "governance/redbase/甲/SPEC-w0000099.json"
     (d / prel).parent.mkdir(parents=True, exist_ok=True)
     (d / prel).write_bytes(pdoc)
-    t0 = _t.monotonic()
+    t0 = _cpu_now()
     _g2, prev = m._redbase_branch_state(d, "甲", [{"loop": "甲", "kind": "spec-gate-record", "redbase": {"path": prel, "sha256": hashlib.sha256(pdoc).hexdigest()}}])
-    dt = _t.monotonic() - t0
+    dt = _cpu_now() - t0
     check("S1 r2 寫入端讀 800 支的上一份紅燈版:3 秒內", len(prev) == 800 and dt < 3.0, (len(prev), f"{dt:.2f}s"))
     (d / prel).unlink()
     many.unlink()
@@ -1345,7 +1343,6 @@ def t_redbase_branch_rows_fallback_keeps():
     import io
     import json as _j
     import subprocess as _sp
-    import time as _t
     m = _tqg_module()
     d, kg, main, git = _gb_repo("gbf")
     git("checkout", "-q", "-b", "featA")

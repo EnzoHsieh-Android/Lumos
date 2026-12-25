@@ -387,6 +387,7 @@ def t_honest_unseen_prep_deadline_and_trusted_skip():
     翻紅釘:工具副本不傳截止時間 → ①上限與次數兩條紅;算完不看截止時間 → ①逾時那條紅;改動清單那支 git 不看剩餘秒數 → ①不呼叫那條紅;skip_dirs 改回讀工作目錄 → ②紅;
     讀可信版本那條鏈任一層不傳截止時間 → ②上限那兩條紅。"""
     import time as _time
+    from unittest import mock as _mock
     m = _load_lumos_inproc()
     root, commit, mb = _honest_gate()
     check("★前置★ 暫存專案不是工具鏈本體、scripts/lumos 是工具檔名", not m._is_toolchain_repo(root) and "scripts/lumos" in m._VENDORED_ALL, "")
@@ -399,14 +400,16 @@ def t_honest_unseen_prep_deadline_and_trusted_skip():
         if a[:1] == ("show",):   # 工具檔與指紋清單都記;只有工具檔變慢
             seen.append(k.get("timeout", 20))
             if len(a) > 1 and str(a[1]).split(":", 1)[-1] in vend:
-                _time.sleep(0.3)
+                clock[0] += 0.3        # 假時鐘:每讀一支工具檔就當作過了 0.3 秒,跟機器快慢無關
         return real(rr, *a, **k)
     budget = 1.5
+    clock = [1000.0]
     m._lens_git = slow
     try:
-        t0 = _time.monotonic()
-        got = m._unseen_prep(root, f"{mb}..{h}", t0 + budget, m._unseen_decl(root))
-        took = _time.monotonic() - t0
+        t0 = clock[0]
+        with _mock.patch.object(_time, "monotonic", lambda: clock[0]):
+            got = m._unseen_prep(root, f"{mb}..{h}", t0 + budget, m._unseen_decl(root))
+        took = clock[0] - t0
     finally:
         m._lens_git = real
     check("★前置★ 有讀到工具副本(慢 git 替身真的被叫到)", len(seen) >= 1, seen)

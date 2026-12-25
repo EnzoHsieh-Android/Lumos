@@ -1319,6 +1319,7 @@ def t_choice_cov_interrupt():
         roots += [root, fake]
         rc, secs, err = _ckc_signal_run(root, fake, log, mark, _sig.SIGINT)
         runs = _ck_gov(root, kind="run")
+        # wall-ok 逾時 正常3 壞了60:沒當場收掉會等那支測試睡完 60 秒
         check("S7 第二支掛覆蓋跑到一半收到 SIGINT → 當場收掉(不等 60 秒)", secs < 30, f"{secs:.1f}s\n{err[-400:]}")
         check("S7 沒有 reach 事件、沒有壞法事件、rc 2、run interrupted", not _ckc_reach(root) and not _ck_gov(root, kind="choice-kill") and rc == 2
               and len(runs) == 1 and runs[0].get("interrupted") is True, f"rc={rc} {runs}\n{err[-400:]}")
