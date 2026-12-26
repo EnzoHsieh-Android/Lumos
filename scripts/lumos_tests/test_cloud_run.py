@@ -916,8 +916,11 @@ def t_cloud_run_workflow_shape():
                  ("          MACHINE:", "          TOKEN: ${{ secrets.X }}\n          MACHINE:"), ("    needs: prepare\n", "    needs: prepare\n    permissions: write-all\n")):
         check(f"改成 {b.strip()[:40]!r} → 抓得到", text.count(a) >= 1 and bad(text.replace(a, b, 1)) != [], a)
     shards = len(re.search(r"^        shards: \[(.*)\]$", ci, re.M).group(1).split(","))
-    check("試跑最多台數 + 正式檢查一趟(分片加後盾)≤ 20", m.MACHINES_MAX + shards + 1 <= 20, f"{m.MACHINES_MAX}+{shards}+1")
-    check("兩趟正式檢查就超過,所以兩趟起要等", 2 * (shards + 1) + m.MACHINES_MAX > 20 and m.CI_BUSY == 2)
+    account = 40   # GitHub Pro 帳號同時最多幾台(https://docs.github.com/en/actions/reference/limits)
+    check("兩趟正式檢查(分片加後盾)同時跑也不超過帳號上限", 2 * (shards + 1) <= account, f"2*({shards}+1)")
+    check("試跑最多台數 + 正式檢查一趟 ≤ 帳號上限", m.MACHINES_MAX + shards + 1 <= account, f"{m.MACHINES_MAX}+{shards}+1")
+    check("兩趟正式檢查就超過,所以兩趟起要等", 2 * (shards + 1) + m.MACHINES_MAX > account and m.CI_BUSY == 2,
+          f"2*({shards}+1)+{m.MACHINES_MAX} 對上限 {account},CI_BUSY={m.CI_BUSY};台數變少、兩趟加試跑裝得下時,一起重想幾趟才等")
     check("本機的請求與結果不進版控", ".lumos/cloud-run/" in (repo / ".gitignore").read_text(encoding="utf-8").splitlines())
 
 
