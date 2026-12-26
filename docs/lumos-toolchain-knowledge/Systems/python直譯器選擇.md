@@ -36,11 +36,11 @@ related:
 ---
 # python直譯器選擇
 
-白話:工具需要 Python 3.14 以上。這篇管「在一台機器上找到那支 3.14」這件事:lumos 被舊版 Python 叫起來時,自己找 3.14 重跑一次;git 掛鉤先問 lumos 要 3.14 的路徑,找不到就擋下並說明怎麼裝,不會拿舊版硬跑。設計與取捨全在 [[Projects/最低Python版本改3.14_計劃]],這裡只記程式碼看不出來的部分。
+白話:工具需要 Python 3.14 以上。這篇管「在一台機器上找到那支 3.14」這件事:lumos 被舊版 Python 叫起來時,自己找 3.14 重跑一次;提交前與推送前的掛鉤先問 lumos 要 3.14 的路徑,找不到就擋下並說明怎麼裝,不會拿舊版硬跑;開工作區的掛鉤(post-checkout)不能擋,找不到只印提醒。設計與取捨全在 [[Projects/最低Python版本改3.14_計劃]],這裡只記程式碼看不出來的部分。
 
 ## 幾個入口怎麼分工
 
 - lumos 本體:唯一一份「找 3.14」的清單與驗法,對外是 `lumos python-path`。
-- git 掛鉤與安裝腳本:各自內嵌同一段「找任何版本的 python」,只負責把 lumos 叫起來;版本判斷交給 lumos。這段在七支腳本裡逐字一致,由測試守著。掛鉤的家見 [[Systems/每支檔有家]](pre-commit)與 [[Systems/bound-tests-gate]](pre-push),安裝腳本的家見 [[Systems/lumos-cli-lifecycle]]。
+- git 掛鉤與安裝腳本:各自內嵌同一段「找任何版本的 python」,只負責把 lumos 叫起來;版本判斷交給 lumos。這段在八支腳本裡逐字一致,由測試守著。掛鉤的家見 [[Systems/每支檔有家]](pre-commit)與 [[Systems/bound-tests-gate]](pre-push),安裝腳本的家見 [[Systems/lumos-cli-lifecycle]]。
 - Claude/Codex 掛鉤的註冊:寫進設定檔的是跑註冊那支程式的直譯器,見 [[Systems/codex-harness]]。
 - 精簡版:不拉下限。它的產物由生成器從主程式衍生,生成器會剝掉開頭呼叫版本檢查那三行。

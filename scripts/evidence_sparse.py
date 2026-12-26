@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: MIT
 # MIT licensed. Full text: scripts/lumos header, or LICENSE at
 # https://github.com/EnzoHsieh-Android/Lumos
-"""審查證據補取:工作樹可以不把 governance/review-reports/ 放到磁碟(git 稀疏取出),要讀寫證據的指令在主程式入口先叫這裡補回來。
+"""審查證據補取與瘦身:工作樹可以不把 governance/review-reports/ 放到磁碟(git 稀疏取出),要讀寫證據的指令在主程式入口先叫這裡補回來。
+瘦身(把證據收起來)、開瘦的審查複本、量證據多大也在這裡(Projects/新工作區自動瘦身與證據上限_計劃)。
 
 為什麼在入口、不在每個讀取點:讀證據的地方有三十幾處,各自寫「缺了怎麼辦」一定會漏,漏的那處就安靜給錯答案
 (Projects/審查證據不隨工作區取出_計劃)。這支不匯入主程式:跑 git 與開鎖檔都用主程式傳進來的那一份。
@@ -22,10 +23,16 @@ ROOT = "governance/review-reports"
 LOCK_NAME = "lumos-evidence.lock"
 LOCK_WAIT = 60          # 等別的程序補完的上限(秒)
 PENDING_NAME = "lumos-evidence.pending"      # 正在補哪幾份;補完才刪。留著=上一次補到一半就斷了
+SLIMMING_NAME = "lumos-evidence.slimming"    # 正在瘦身;做完才刪
+READING_NAME = "lumos-evidence.reading"      # 讀證據的指令持共享鎖,瘦身要拿到獨占鎖才動手
+MODULE = "scripts/evidence_sparse.py"        # 沒有這支檔的提交(舊提交),它的主程式不會自己補證據
+HOOK_MARK = "# lumos-evidence-hook"          # 我們的 post-checkout 才有這一行
+SLIM_RULES = ("/*", f"!/{ROOT}/*/")          # 都放,但迴圈資料夾一個都不放;不列名,之後併進來的新迴圈也不會放
+FILE_MAX, TOTAL_MAX, TREE_MAX = 5_000_000, 20_000_000, 250_000_000      # 單檔、整條分支新增的證據合計、證據以外的檔合計(位元組)
 
 
 class Unavailable(Exception):
-    """證據沒取出而且補不到。訊息直接給人看。"""
+    """證據補不到、收不了、或量不出來。訊息直接給人看。"""
 
 
 def _key(name):
@@ -64,26 +71,33 @@ class Tree:
 
     @property
     def sparse(self):
-        """這棵工作樹開著稀疏取出嗎。規則檔在、設定卻關著的是開過又關掉:檔都在磁碟上,也不能再加範圍。"""
+        """這棵工作樹開著稀疏取出嗎。規則檔在、設定卻關著的是開過又關掉:檔都在磁碟上,也不能再加範圍。
+        設定關著、檔卻真的缺著,是個別設定讀不到了(共用設定那一行被拿掉):當成沒開過會安靜用缺的證據去算,所以擋下。"""
         if self._sparse is None:
-            self._sparse = self._rules is not None and self._rules.is_file() and self._config("core.sparseCheckout")
+            has = self._rules is not None and self._rules.is_file()
+            on = has and self._config("core.sparseCheckout")
+            if has and not on and self._absent():
+                raise Unavailable(f"{self.root} 有證據沒取出,git 卻讀不到這個工作區的稀疏取出設定(多半是共用設定的 extensions.worktreeConfig 被拿掉了)。\n"
+                                  f"  放回那一行再跑一次:git -C {shlex.quote(str(self.root))} config extensions.worktreeConfig true")
+            self._sparse = on
         return self._sparse
 
     def _run(self, *args, **kw):
         return self._git(self.root, *args, **kw)
 
-    def _config(self, name):
-        r = self._run("config", "--type=bool", name)
+    def _config(self, name, *where):
+        r = self._run("config", *where, "--type=bool", name)
         if r is None or r.returncode not in (0, 1):            # 1=沒有這個設定;其他是問不到,不能當成沒開
             raise Unavailable(f"問不到 {self.root} 的 git 設定 {name},不知道有沒有證據沒取出。")
         return r.stdout.strip() == b"true"
 
     def recover(self):
-        """上一次補取沒做完(記錄還在)就先補寫完整;做不到丟 Unavailable。每支指令一開始都要叫:半截檔在磁碟上,之後哪一段讀到都不會自己發現。
+        """上一次補取或瘦身沒做完(記錄還在)就先補完整;做不到丟 Unavailable。每支指令一開始都要叫:半截檔在磁碟上,之後哪一段讀到都不會自己發現。
         補到一半斷掉之後可能有人關掉稀疏取出,所以不看 sparse。"""
-        if self._git_dir is not None and not self._locked and os.path.lexists(self._git_dir / PENDING_NAME):
+        if self._git_dir is not None and not self._locked and any(os.path.lexists(self._git_dir / n) for n in (PENDING_NAME, SLIMMING_NAME)):
             with self._lock():
                 self._finish_half()
+                self._finish_slim()
 
     def hidden(self, fresh=False):
         """沒取出的證據路徑(照索引裡的寫法)。沒開過稀疏取出就不開 git;被人刪掉的檔不算(索引沒有那個記號)。"""
@@ -91,13 +105,17 @@ class Tree:
         if not self.sparse:
             return frozenset()
         if self._hidden is None or fresh:
-            r = self._run("ls-files", "-t", "-z", "--", ROOT + "/", timeout=60)
-            if r is None or r.returncode != 0:
-                raise Unavailable(f"問不到 {self.root} 有哪些證據沒取出(git ls-files 失敗)。")
-            names = (os.fsdecode(x[2:]) for x in r.stdout.split(b"\0") if x[:2] == b"S ")
-            self._hidden = frozenset(n for n in names if not os.path.lexists(self.root / n))
+            self._hidden = self._absent()
             self._present = None
         return self._hidden
+
+    def _absent(self, tag=b"S "):
+        """索引裡有、磁碟上沒有的證據。tag 是 git 的記號:S=標成沒取出;H=沒標(看起來像被刪掉)。"""
+        r = self._run("ls-files", "-t", "-z", "--", ROOT + "/", timeout=60)
+        if r is None or r.returncode != 0:
+            raise Unavailable(f"問不到 {self.root} 有哪些證據沒取出(git ls-files 失敗)。" + _git_said(r))
+        names = (os.fsdecode(x[2:]) for x in r.stdout.split(b"\0") if x[:2] == tag)
+        return frozenset(n for n in names if not os.path.lexists(self.root / n))
 
     def has(self, rel, file_only=False):
         """rel(repo 根起算)是不是「版本庫裡有、只是沒取出」的檔,或(file_only 假時)底下有這種檔的資料夾。不補取。"""
@@ -146,6 +164,10 @@ class Tree:
             loops |= _starts(rest, dirs)
             files |= _starts(rest, loose)
         return loops, files
+
+    def reading(self):
+        """讀證據期間要持著的共享鎖(呼叫端進出),瘦身看到有人持著就不收。"""
+        return _Lock((self._git_dir or self.root / ".git") / READING_NAME, self._open_lock, shared=True, busy=f"等別的程序瘦身等了 {LOCK_WAIT} 秒還沒好,先不讀證據。")
 
     @contextlib.contextmanager
     def _lock(self):
@@ -256,7 +278,7 @@ class Tree:
             want, new = self._missing(loops, files, globs), self._outside(writes)     # 等鎖的時候別的程序可能補好了
             if not (want or new):
                 return 0
-            self._note(want)
+            self._put(self._git_dir / PENDING_NAME, json.dumps(sorted(want)), "還沒開始補,補取證據的記錄")
             ok, said = self._add(loops | new, files, globs, want)
             if ok:
                 (self._git_dir / PENDING_NAME).unlink()
@@ -267,15 +289,192 @@ class Tree:
             raise Unavailable(_why(self.root, left, still, said))
         return len(want)
 
-    def _note(self, want):
-        """記下正在補哪幾份。先寫旁邊再換上去:寫到一半斷掉的只會是旁邊那份。"""
-        note = self._git_dir / PENDING_NAME
-        side = note.with_name(PENDING_NAME + ".new")
+    def _put(self, path, text, what):
+        """先寫旁邊再換上去:寫到一半斷掉的只會是旁邊那份。"""
+        side = path.with_name(path.name + ".new")
         try:
-            side.write_text(json.dumps(sorted(want)), encoding="utf-8")
-            side.replace(note)
+            side.write_text(text, encoding="utf-8")
+            side.replace(path)
         except OSError as e:
-            raise Unavailable(f"補取證據的記錄寫不進去({e}),還沒開始補。") from None
+            raise Unavailable(f"{what}寫不進去({e})。") from None
+
+    # ── 瘦身 ──
+
+    def own_rules(self):
+        """稀疏取出的規則檔裡不是工具寫的行(使用者自己設的)。只看內容,不看開著還是關著。"""
+        if self._rules is None or not self._rules.is_file():
+            return []
+        lines = self._rules.read_text(encoding="utf-8", errors="surrogateescape").splitlines()
+        return [ln for ln in lines if ln and ln not in SLIM_RULES and not ln.startswith(f"/{ROOT}/")]
+
+    def slim(self):
+        """把這個工作樹重設成只有基本規則:迴圈資料夾都不在磁碟上。回收了幾份;不能收就丟 Unavailable、什麼都不動。
+        順序固定:規則寫好、先標成沒取出,才從磁碟拿掉。不管斷在哪一步,git commit -a 都不會把證據刪出版本庫;
+        剩下的由記錄叫下一支指令補標(_finish_slim)。"""
+        if self._git_dir is None:
+            raise Unavailable(f"沒有瘦身:{self.root} 不是 git 工作區。")
+        with (_Lock(self._git_dir / READING_NAME, self._open_lock, wait=0, busy="沒有瘦身:有別的 lumos 指令正在讀證據,等它跑完再試。"),
+              self._lock()):
+            self._finish_half()
+            self._finish_slim()
+            self._may_slim()
+            loops = [n for n in self._indexed() if n.count("/") > 2]
+            had = sum(os.path.lexists(self.root / n) for n in loops)
+            self._put(self._git_dir / SLIMMING_NAME, "", "瘦身的記錄")
+            if not self.sparse:            # 已經開著就跳過:重設成全部都放會把 2 GB 寫回來
+                self._step("sparse-checkout", "set", "--no-cone", "--stdin", data=b"/*\n")
+            self._put(self._rules, "\n".join(SLIM_RULES) + "\n", "稀疏取出的規則")
+            self._mark(loops)
+            self._step("sparse-checkout", "reapply", "--no-cone")
+            self._sparse = self._hidden = None
+            left = [n for n in loops if os.path.lexists(self.root / n)]
+            if left:
+                raise Unavailable(f"瘦身做完還有 {len(left)} 份證據在磁碟上,git 不肯拿掉:\n    " + "\n    ".join(map(_show, left[:10])))
+            (self._git_dir / SLIMMING_NAME).unlink()
+        return had
+
+    def _may_slim(self):
+        """不能收的情況丟 Unavailable。只管收;放回來(git sparse-checkout disable)沒有條件。"""
+        def no(why):
+            raise Unavailable("沒有瘦身:" + why)
+        if not self._out("ls-files", "-z", "--", MODULE):
+            no(f"這個提交沒有 {MODULE},它的 lumos 不會自己把證據取回來。換到有它的提交再收。")
+        own = self.own_rules()
+        if own:
+            no(f"稀疏取出有你自己設的規則(例如「{_show(own[0])}」),收了會蓋掉。")
+        dirty = self._out("--no-optional-locks", "status", "--porcelain", "-z", "--untracked-files=all", "--", ROOT)
+        if dirty:
+            no("審查證據有還沒提交的改動或還沒加進 git 的檔,先提交:\n    " + "\n    ".join(_show(os.fsdecode(x)) for x in dirty.split(b"\0")[:10] if x))
+        self._hook_ready(no)
+        if self._config("extensions.worktreeConfig", "--local"):
+            return
+        r = self._run("config", "--local", "--get", "core.worktree")
+        if r is None or r.returncode not in (0, 1):
+            raise Unavailable("沒有瘦身:問不到 git 的共用設定。" + _git_said(r))
+        bad = "core.bare" if self._config("core.bare", "--local") else "core.worktree" if r.returncode == 0 else ""
+        if bad:
+            no(f"共用設定裡有 {bad},開始用個別設定之前要先把它搬到主目錄自己的設定。搬法見 https://git-scm.com/docs/git-worktree 的 CONFIGURATION FILE 一節。")
+
+    def _hook_ready(self, no):
+        """切到舊提交時會把證據放回來的那支掛鉤要真的在、是我們的、而且不會隨切換提交不見。"""
+        # 只去 git 自己加的那一個換行:目錄名可以以換行結尾,同主程式 _git_line
+        common = Path(os.path.realpath(self.root / os.fsdecode(self._out("rev-parse", "--git-common-dir").removesuffix(b"\n"))))
+        # 主程式的 git 包裝用命令列把掛鉤路徑蓋成空的,所以問每一層設定、去掉命令列那一層,不問 git 目前生效的
+        r = self._run("config", "--show-scope", "-z", "--type=path", "--get-all", "core.hooksPath")
+        if r is None or r.returncode not in (0, 1):
+            raise Unavailable("沒有瘦身:問不到 git 的掛鉤路徑。" + _git_said(r))
+        parts = r.stdout.split(b"\0")
+        layer, path = ([(k, os.fsdecode(v)) for k, v in zip(parts[::2], parts[1::2]) if k != b"command"] or [(b"", common / "hooks")])[-1]
+        at = Path(os.path.realpath(self.root / path))
+        hook = at / "post-checkout"
+        if at.is_relative_to(os.path.realpath(self.root)) and not at.is_relative_to(common):
+            no(f"git 掛鉤用的是這個工作區自己的檔({at}),切到舊提交時 post-checkout 會跟著不見,證據就不會放回來。\n"
+               "  把掛鉤路徑設成主目錄那份的絕對路徑,另開的工作區就收得了;主目錄自己收不了,留著完整的:\n"
+               f"    git config {'--worktree ' if layer == b'worktree' else ''}core.hooksPath \"<主目錄>/scripts/hooks\"")
+        if not (_our_hook(hook) and os.access(hook, os.X_OK)):
+            no(f"{hook} 不是 lumos 的那支掛鉤(或不存在、不能執行),切到舊提交時沒有人把證據放回來。")
+
+    def _finish_slim(self):
+        """上一次瘦身斷在半路:檔已經從磁碟拿掉、「沒取出」的記號卻沒留住的,補上記號。只改索引,不取出也不拿掉任何檔
+        (取出會執行打開的目錄自帶的內容轉換程式)。稀疏取出已經關掉的是人自己還原了,只刪記錄。"""
+        note = self._git_dir / SLIMMING_NAME
+        if not os.path.lexists(note):
+            return
+        self._sparse = self._hidden = None
+        if self.sparse:
+            self._mark([n for n in self._absent(b"H ") if n.count("/") > 2])
+        try:
+            note.unlink()
+        except OSError as e:
+            raise Unavailable(f"上一次瘦身的記錄刪不掉:{e}") from None
+
+    def _mark(self, names):
+        if names:
+            self._step("update-index", "-z", "--skip-worktree", "--stdin", data=b"\0".join(map(os.fsencode, names)) + b"\0")
+
+    def _step(self, *args, **kw):
+        """瘦身裡會改東西的一步。不設時間上限:到時間強制終止會留下 git 的殘鎖。"""
+        r = self._run(*args, timeout=None, **kw)
+        if _failed(r):
+            raise Unavailable("瘦身沒做完,證據一份都沒少;排除下面的原因再跑一次 lumos evidence slim。" + _git_said(r))
+
+    def _out(self, *args, **kw):
+        r = self._run(*args, timeout=60, **kw)
+        if _failed(r):
+            raise Unavailable(f"問不到 {self.root} 的狀態(git {args[0]} 失敗)。" + _git_said(r))
+        return r.stdout
+
+    def _indexed(self):
+        return [os.fsdecode(x) for x in self._out("ls-files", "-z", "--", ROOT + "/").split(b"\0") if x]
+
+    def known_loops(self, names):
+        """names 照版本庫(沒有就磁碟)的寫法 → 迴圈資料夾名集合;有一個找不到就丟 Unavailable。不分 Unicode 寫法,分大小寫。"""
+        have = {}
+        base = self.root / ROOT
+        for n in [p.name for p in base.iterdir() if p.is_dir()] if base.is_dir() else ():
+            have[unicodedata.normalize("NFC", n)] = {n}
+        for p in self._indexed():
+            if p.count("/") > 2:
+                have.setdefault(unicodedata.normalize("NFC", p.split("/")[2]), set()).add(p.split("/")[2])
+        odd = [n for n in names if unicodedata.normalize("NFC", n) not in have]
+        if odd:
+            raise Unavailable(f"{ROOT}/ 底下沒有這個迴圈資料夾,一個都沒取:" + "、".join(map(_show, odd)))
+        return set().union(*(have[unicodedata.normalize("NFC", n)] for n in names))
+
+    def clone(self, dest, at, hook):
+        """在 dest 開一份停在 at 的複本,跟這個版本庫共用物件。回 (完整編號, 是不是瘦的)。條件不合就不建任何資料夾。"""
+        dest = Path(os.path.abspath(dest))
+        if not _our_hook(hook):
+            raise Unavailable(f"沒有開複本:這份 lumos 旁邊沒有 {hook},複本切到舊提交時沒有人把證據放回來。用 Lumos 自己的工作區裡那一份 lumos。")
+        if os.path.lexists(dest):
+            raise Unavailable(f"沒有開複本:{dest} 已經存在。")
+        inside = find_root(os.path.realpath(dest))
+        if inside:
+            raise Unavailable(f"沒有開複本:{dest} 在另一個 git 工作區({inside})裡面,換一個外面的位置。")
+        r = self._run("rev-parse", "--verify", "-q", "--end-of-options", at + "^{commit}")
+        if _failed(r):
+            raise Unavailable(f"沒有開複本:找不到提交 {_show(at)}。" + _git_said(r))
+        sha = r.stdout.decode().strip()
+        slim = bool(self._out("ls-tree", "--name-only", sha, "--", MODULE))
+
+        def step(root, *args, **kw):
+            r = self._git(root, *args, timeout=None, **kw)
+            if _failed(r):
+                raise Unavailable("複本沒開完" + (f",半套留在 {dest},看過再自己刪。" if os.path.lexists(dest) else "。") + _git_said(r))
+        # 不套使用者的 git 範本:裡面的捷徑(檔或整個資料夾)會讓後面寫的東西落到複本外面。資料夾由我們新建,已經有了就是範本還是套進來,停下
+        step(self.root, "clone", "-q", "--shared", "--no-checkout", "--template=", "--", str(self.root), str(dest))
+        try:
+            hooks = dest / ".git" / "hooks"
+            hooks.mkdir()
+            (hooks / hook.name).write_bytes(hook.read_bytes())
+            (hooks / hook.name).chmod(0o755)
+        except OSError as e:
+            raise Unavailable(f"複本沒開完,半套留在 {dest},看過再自己刪:{e}") from None
+        step(dest, "config", "core.hooksPath", str(hooks))      # 明確指到複本自己的:使用者全域可能另設了掛鉤路徑
+        if slim:                                                # 取檔之前先設好規則,證據從頭就不寫到磁碟
+            step(dest, "sparse-checkout", "set", "--no-cone", "--stdin", data=("\n".join(SLIM_RULES) + "\n").encode())
+        step(dest, "checkout", "-q", "--detach", sha)
+        return sha, slim
+
+    # ── 量大小 ──
+
+    def grown(self, tip, known):
+        """tip 的歷史裡有、known 那幾個提交都沒有的證據內容 → [(位元組, 路徑)],大的在前。看歷史不看最後的樣子:先加再刪的也在版本庫裡。"""
+        # --full-history:不帶的話,旁支上加了又刪、再併回來的那一段會被 git 的歷史簡化掉
+        rows = self._out("rev-list", "--objects", "--full-history", tip, "--not", *known, "--", ROOT).splitlines()
+        paths = {ln[:n].decode(): os.fsdecode(ln[n + 1:]) for ln in rows if (n := ln.find(b" ")) > 0}
+        if not paths:
+            return []
+        got = [x.split() for x in self._out("cat-file", "--batch-check=%(objecttype) %(objectsize) %(objectname)", data="\n".join(paths).encode() + b"\n").decode().splitlines()]
+        if len(got) != len(paths) or any(len(x) != 3 for x in got):
+            raise Unavailable("問不到新證據有多大:git cat-file 少回了幾份。")
+        return sorted(((int(size), paths[oid]) for kind, size, oid in got if kind == "blob"), reverse=True)
+
+    def rest(self, tip):
+        """tip 那一版證據以外的檔加起來多大(位元組)。"""
+        rows = (x.partition(b"\t") for x in self._out("ls-tree", "-r", "-l", "-z", tip).split(b"\0") if x)
+        sizes = (meta.split()[3] for meta, _, name in rows if not name.startswith(ROOT.encode() + b"/"))
+        return sum(int(n) for n in sizes if n != b"-")            # 「-」是子模組
 
     def _add(self, loops, files, globs, want):
         extra = []
@@ -315,6 +514,19 @@ def _show(name):
     return "".join(c if c.isprintable() else ascii(c)[1:-1] for c in name)
 
 
+def _our_hook(hook):
+    """這支掛鉤是不是我們的:識別註解要自成一行,別人的掛鉤只是提到它不算。"""
+    try:
+        return HOOK_MARK in hook.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return False
+
+
+def _failed(r):
+    """git 沒跑成:叫不起來、逾時(None),或離開碼不是 0。"""
+    return r is None or r.returncode != 0
+
+
 def _git_said(r):
     said = "git 跑不起來" if r is None else r.stderr.decode("utf-8", errors="replace").strip()
     return f"\n  git 說:{said[-400:]}" if said else ""
@@ -328,10 +540,13 @@ def _why(root, left, still, said):
 
 
 class _Lock:
-    """補取排隊:git 撞到自己的索引鎖會直接失敗,所以外面先排好。程序沒了核心會放鎖;沒有檔案鎖的平台(Windows)不排。"""
+    """補取排隊:git 撞到自己的索引鎖會直接失敗,所以外面先排好。程序沒了核心會放鎖;沒有檔案鎖的平台(Windows)不排。
+    shared=讀的那一方:彼此不互等,鎖檔開不了(git 資料夾唯讀)就不持鎖——那種環境也瘦不了。"""
 
-    def __init__(self, path, open_lock):
-        self.path, self.open_lock, self.fd = path, open_lock, None
+    def __init__(self, path, open_lock, shared=False, wait=None, busy=None):
+        self.path, self.open_lock, self.fd, self.shared = path, open_lock, None, shared
+        self.wait = LOCK_WAIT if wait is None else wait
+        self.busy = busy or f"等別的程序補取證據等了 {LOCK_WAIT} 秒還沒輪到,沒取出的證據還沒補。"
 
     def __enter__(self):
         try:
@@ -340,16 +555,18 @@ class _Lock:
             return self
         self.fd = self.open_lock(self.path)
         if self.fd is None:
+            if self.shared:
+                return self
             raise Unavailable(f"補取證據的鎖檔開不了:{self.path}")
-        end = time.monotonic() + LOCK_WAIT
+        end = time.monotonic() + self.wait
         while True:
             try:
-                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(self.fd, (fcntl.LOCK_SH if self.shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
                 return self
             except BlockingIOError:
                 if time.monotonic() >= end:
                     self.__exit__()
-                    raise Unavailable(f"等別的程序補取證據等了 {LOCK_WAIT} 秒還沒輪到,沒取出的證據還沒補。") from None
+                    raise Unavailable(self.busy) from None
                 time.sleep(0.1)
 
     def __exit__(self, *exc):

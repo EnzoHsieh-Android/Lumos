@@ -18,7 +18,7 @@
 
 set -u
 
-# ── path-clean begin(三支 git 掛鉤同一段,t_r6sh_path_verbatim 逐字守一致;要排在任何裸名指令之前)──
+# ── path-clean begin(四支 git 掛鉤同一段,t_r6sh_path_verbatim 逐字守一致;要排在任何裸名指令之前)──
 # PATH 的空項、. 與相對項等於從目前目錄找(POSIX),掛鉤的目前目錄就是 repo 根;先濾成只剩絕對項,空了退回 /usr/bin:/bin,
 # 之後的 git、python 才不會解到 repo 裡的同名檔(回合結束檢查代碼審 r6 資安席 F1;Python 入口同一件事是 _clean_path_env,
 # 見 Systems/hook信任邊界)。第一行的 env bash 在這段之前就被解析,那是環境層,這段管不到。
@@ -46,6 +46,27 @@ _PP_LINES=()
 while IFS= read -r _line; do
   [[ -n "$_line" ]] && _PP_LINES+=("$_line")
 done
+
+# ── evidence-old begin(pre-commit、pre-push、post-checkout 逐字同一段,t_evslim_old_program_blocked 守)──
+# 瘦的工作區:稀疏取出開著,而且規則檔有「迴圈資料夾都不放」那一行(Systems/審查證據補取)
+_lumos_ev_slim() {
+  [ "$(git config --type=bool core.sparseCheckout 2>/dev/null)" = "true" ] &&
+    grep -qxF '!/governance/review-reports/*/' "$(git rev-parse --git-path info/sparse-checkout)" 2>/dev/null
+}
+# 瘦的,而目前的提交沒有補取模組:它的 lumos 不會自己把證據取回來,會安靜用缺的證據去算。看索引不看 HEAD(合併到一半時 HEAD 還是舊的)
+_lumos_ev_old() {
+  _lumos_ev_slim && [ -z "$(git ls-files -- scripts/evidence_sparse.py)" ]
+}
+# ── evidence-old end ──
+# git reset、變基停下來時不會叫 post-checkout,工作區會停在「缺證據、程式又不會自己補」的狀態;這裡擋下。列不出來也擋,不當成沒缺。
+if _lumos_ev_old; then
+  _ev_ls="$(git ls-files -t -- governance/review-reports 2>&1)"; _ev_rc=$?
+  if [ "$_ev_rc" -ne 0 ] || printf '%s\n' "$_ev_ls" | grep '^S ' >/dev/null; then
+    { echo "擋下:這個工作區沒放審查證據,而目前這個提交的 lumos 不會自己取回,檢查會安靜少算。先全部放回來再推送:"
+      echo "    git sparse-checkout disable"; } >&2
+    exit 1
+  fi
+fi
 
 _ZERO="0000000000000000000000000000000000000000"
 _sec_done=""     # 這次推送已判過安全證據的提交:「 sha=回傳碼」一串(bash 3.2 沒有關聯陣列;多個 tag 指同一個提交只判一次)
@@ -87,7 +108,7 @@ pp_block_range_for() {
 # 回傳碼 128 以上是被訊號殺掉(多半是 Ctrl-C)——那不是工具錯誤,不能當成放行或擋下往下跑:整支掛鉤以那個回傳碼停下
 # (推送閘接漂移檢查代碼審 r2 架構對齊席:原本只有漂移那道會停)。$1=回傳碼 $2=閘名。
 # ── 判斷點之前要接 pp_stop_if_signaled 的呼叫(列舉,不逐行;t_prepush_interrupt_stops_every_gate 照這份逐支驗)──
-# 格式:中斷就停:<假 lumos 認的子命令>|<被中斷時印的閘名>|<哪一支呼叫>。握手一支、12 道閘裡的 11 支 lumos 呼叫(簽名檔沒提交那道是 git)、
+# 格式:中斷就停:<假 lumos 認的子命令>|<被中斷時印的閘名>|<哪一支呼叫>。握手一支、13 道閘裡的 12 支 lumos 呼叫(簽名檔沒提交那道是 git)、
 # 推送範圍起點兩處、判斷點的彙總一支。閘的中文名跟 scripts/lumos 的 _PUSH_GATES 一字不差(t_push_gates_table_matches_hook 守)。
 # 中斷就停:hook-api|掛鉤介面版本(hook-api)|推送一開始的握手 hook-api
 # 中斷就停:anchor|裁判簽名|裁判簽名 anchor verify
@@ -103,6 +124,7 @@ pp_block_range_for() {
 # 中斷就停:room-guard|Room 守衛|Room 守衛 room-guard
 # 中斷就停:secret-scan|秘密掃描|推送前掃秘密 secret-scan
 # 中斷就停:contract-diff|介面契約差異|推送前比介面契約 contract-diff
+# 中斷就停:evidence|證據大小|審查證據大小上限 evidence check
 # 中斷就停:note-audit|回頭重讀|回頭重讀(帶 --gate 的那一支)
 # 中斷就停:push-summary|推送彙總(push-summary)|判斷點的彙總 push-summary(不擋時印完會往下跑全套,所以被中斷要停)
 # 刻意不接的(被中斷時它們本來就走放行,不會把擋下變成放行;中斷照樣由下一支清單上的呼叫或下面 INT/TERM 的陷阱接住):
@@ -117,7 +139,7 @@ pp_stop_if_signaled() {
   fi
 }
 
-# ★擋下改成記下★(Projects/推送前一次列出全部擋下原因_計劃〈做法〉1):全套測試之前的 12 道閘擋下時不再 exit 1,改叫這一支、
+# ★擋下改成記下★(Projects/推送前一次列出全部擋下原因_計劃〈做法〉1):全套測試之前的 13 道閘擋下時不再 exit 1,改叫這一支、
 # 照原樣印完該道的說明後繼續下一道;全部跑完在判斷點統一 exit 1(承襲 pre-commit 的 Gate L 寫法)。
 # ★擋不擋只看記憶體裡的兩個純量★:先設旗標與筆數,才追加暫存檔;追加失敗(磁碟滿、暫存目錄被刪)不影響擋下,
 # 暫存檔只拿來印彙總。純量不用陣列:bash 3.2 搭 set -u 展開空陣列會出錯。$1=閘名 $2=ref 或空 $3=一句原因
@@ -129,8 +151,8 @@ pp_stop_if_signaled() {
 _PP_BLOCKED=0
 _PP_NBLK=0
 _PP_FIRST_NEXT=""   # 第一筆擋下那道閘的重查指令,全部閘判完印成掛鉤輸出的最後一行(之後 git 還會印自己的 failed to push 那行,那行改不了)
-# 逐 ref 跑的九道閘(12 道扣掉迴圈外的裁判簽名、簽名檔沒提交、圖譜健檢);某個 ref 整段沒跑時一次各記一筆 skipped
-_PP_REF_GATES="home note-shape spec-gate code-loop drift room-guard secret-scan contract-diff reread"
+# 逐 ref 跑的十道閘(13 道扣掉迴圈外的裁判簽名、簽名檔沒提交、圖譜健檢);某個 ref 整段沒跑時一次各記一筆 skipped
+_PP_REF_GATES="home note-shape spec-gate code-loop drift room-guard secret-scan contract-diff evidence-size reread"
 pp_record_block() {
   _PP_BLOCKED=1
   _PP_NBLK=$((_PP_NBLK + 1))
@@ -148,7 +170,7 @@ pp_record_gate() {
   [[ -n "$_r" ]] || _r="-"
   { printf '%s\t%s\t%s\t%s\n' "$3" "$_g" "$_r" "$_w" >> "$_PP_TMP/blocks"; } 2>/dev/null || true
 }
-# 某個 ref 的九道閘一次各記一筆 skipped:$1=ref $2=一句(為什麼沒跑)
+# 某個 ref 的十道閘一次各記一筆 skipped:$1=ref $2=一句(為什麼沒跑)
 pp_record_ref_gates_skipped() {
   local _g
   for _g in $_PP_REF_GATES; do pp_record_gate "$_g" "$1" skipped "$2"; done
@@ -200,7 +222,7 @@ GRAPHCTL="$REPO_ROOT/scripts/lumos"
 # 天花板(代碼審 r4 資安席):推送行程的環境帶一個放了 sitecustomize 的 PYTHONPATH,就能讓下面每個 "$PY" 閘(含全套測試的換群組那段)
 # 一啟動就回 0。要先能控制推送行程的環境才做得到,屬刻意設定環境的手法,在工具鏈的資安範圍外,不加機制(Systems/bound-tests-gate)。
 PY=""
-# ── python-launcher begin(三支 git 掛鉤與四支安裝腳本內嵌同一段,t_python_launcher_blocks_agree 逐字守一致)──
+# ── python-launcher begin(四支 git 掛鉤與四支安裝腳本內嵌同一段,t_python_launcher_blocks_agree 逐字守一致)──
 # 只負責找一支任何版本的 python 把 lumos 叫起來;版本判斷全交給 lumos(Systems/python直譯器選擇)。
 # 固定位置排在 python3 前面:圖形用戶端的 PATH 很短,先執行 /usr/bin/python3 會在沒裝開發工具的 Mac 跳安裝對話框。
 # LUMOS_PYTHON_SEARCH_DIRS(冒號分隔)有設就換掉固定位置——測試接縫,跟 lumos 內部那份同一個。
@@ -384,7 +406,7 @@ fi
 # 不逐道判參數錯(舊 lumos 對不認得的旗標回 2,各閘會把 2 當成「這次沒檢查、放行」)。判法只看回傳碼與標準輸出第一行,不比錯誤字樣。
 # ★版本號要跟著改★:掛鉤要求 lumos 多認得一個旗標、多一支子指令、或擋下檔格式變了,同一個提交把這個數與 lumos 的 _HOOK_API_VERSION
 # 一起加一(t_prepush_hook_api_mismatch_blocks 驗兩個數相等;t_prepush_hook_api_flags_pinned 在掛鉤帶的旗標變了、版本沒變時紅)。
-_PP_HOOK_API_MIN=1
+_PP_HOOK_API_MIN=2
 ha_rc=0
 _ha_out="$("$PY" "$GRAPHCTL" hook-api 2>/dev/null)" || ha_rc=$?
 pp_stop_if_signaled "$ha_rc" "掛鉤介面版本(hook-api)"
@@ -606,7 +628,7 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
   # 推導檢查範圍(同一套推導另一個使用者是上面的圖譜健康那一段,所以抽成函式——
   # 兩處各寫一份的話,哪天保守兜底改了只改一邊,擋的範圍就會兩邊不一致)
   _range="$(pp_range_for "$_rsha" "$_lsha")"
-  # 連空樹都算不出=git 環境壞,advisory 放行;這個 ref 的九道各記一筆這次沒檢查(彙總才不會標成沒留下結果)
+  # 連空樹都算不出=git 環境壞,advisory 放行;這個 ref 的十道各記一筆這次沒檢查(彙總才不會標成沒留下結果)
   if [[ -z "$_EMPTY_TREE" ]]; then
     pp_record_ref_gates_skipped "$_rref" "算不出空樹"
     continue
@@ -951,6 +973,21 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
   else
     pp_record_gate contract-diff "$_rref" passed "離開碼 0"
   fi
+  # 證據大小上限(Projects/新工作區自動瘦身與證據上限_計劃〈範圍〉8;家 Systems/審查證據補取):專案開了 review_evidence.gate 時,看這條分支
+  # 新帶進來的審查證據(單檔、整條分支合計)與證據以外的總量有沒有超過。寫法照上面介面契約那一段,雲端也跑同一支。沒有單次略過。
+  # 回傳碼:1 → 擋(超過,或開著卻判不出);128 以上 → 整支掛鉤停下;其他非零(2 是用法錯)→ 講一句「這次沒檢查」再放行。
+  es_rc=0
+  "$PY" "$GRAPHCTL" evidence check --diff "$_rsha..$_lsha" --push-remote "$_PP_REMOTE" --pushed-ref "$_rref" \
+    --repo "$REPO_ROOT" || es_rc=$?
+  pp_stop_if_signaled "$es_rc" "證據大小"
+  if [[ "$es_rc" -eq 1 ]]; then
+    pp_record_block evidence-size "$_rref" "新帶進來的審查證據(或證據以外的檔)超過大小上限,或判不出有多大" "lumos evidence check --diff $_rsha..$_lsha $_push_args"
+  elif [[ "$es_rc" -ne 0 ]]; then
+    echo "證據大小這次沒檢查(離開碼 $es_rc),放行。" >&2
+    pp_record_gate evidence-size "$_rref" skipped "離開碼 $es_rc"
+  else
+    pp_record_gate evidence-size "$_rref" passed "離開碼 0"
+  fi
   # 回頭重讀守檔筆記(Projects/守檔筆記對照改動_計劃〈做法〉第 4 節;轉擋見 Projects/舊句兩道轉擋_計劃〈掛鉤與 CI〉):這次改到的程式檔的家、
   # 而且這次也被改過的筆記,沒對照過這一版程式的(第一層),或判定點出的規則類條目還在又沒表態的(第二層)。★這一段帶 --gate★:
   # 只有帶了,lumos 才照 .lumos/config.json 的 note_reread.gate(沒寫=block)擋;CI 那一步不帶,維持只提醒。
@@ -992,8 +1029,8 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
   impact_done
 done
 
-# 整次推送沒有任何非刪除的推送行(只推刪除、或手動跑掛鉤沒有標準輸入):逐 ref 的九道各記一筆這次沒檢查,ref 寫 -
-# (不然彙總會把九道標成「沒留下結果」)。刪除遠端分支的推送行照舊跳過、不記(那不是一次檢查)。
+# 整次推送沒有任何非刪除的推送行(只推刪除、或手動跑掛鉤沒有標準輸入):逐 ref 的十道各記一筆這次沒檢查,ref 寫 -
+# (不然彙總會把十道標成「沒留下結果」)。刪除遠端分支的推送行照舊跳過、不記(那不是一次檢查)。
 [[ "$_PP_NREFS" -gt 0 ]] || pp_record_ref_gates_skipped "" "沒有要檢查的推送行"
 
 # ══ 全套測試之前統一判(計劃〈做法〉3)══ 放在建兩個 log 檔之前(兩個 log 現在都在 $_PP_TMP 裡,擋下時 EXIT 陷阱一起清)。

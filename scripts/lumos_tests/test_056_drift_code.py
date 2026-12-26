@@ -1104,22 +1104,22 @@ def t_hooks_block_without_python314():
 
 
 def t_python_launcher_blocks_agree():
-    """三支 git 掛鉤與四支安裝腳本內嵌的「找任何 python」段逐字一致;pre-commit 與 pre-push 的「問 lumos 要 3.14」段一致;
+    """四支 git 掛鉤與四支安裝腳本內嵌的「找任何 python」段逐字一致;pre-commit 與 pre-push 的「問 lumos 要 3.14」段一致;
     shell 那份的版本號名稱、預設固定目錄、最後兩個名字,跟 lumos 內部清單(_py_candidates、_py_fixed_candidates)逐項相同
     (Projects/最低Python版本改3.14_計劃 做法第 1、3、5 點)。
     翻紅釘:改 lumos 的版本號名稱順序或固定目錄 → ⑧紅(代碼審 r1:第一版只互比 shell 七份,沒讀 lumos 那份)。"""
     print("t_python_launcher_blocks_agree")
     repo = Path(GRAPHCTL).resolve().parent.parent
-    files = ["scripts/hooks/pre-commit", "scripts/hooks/pre-push", "scripts/hooks/post-commit", "install.sh", "get.sh",
+    files = ["scripts/hooks/pre-commit", "scripts/hooks/pre-push", "scripts/hooks/post-commit", "scripts/hooks/post-checkout", "install.sh", "get.sh",
              "scripts/install-hooks.sh", "scripts/install-graph-toolchain.sh"]
 
     def block(rel, begin, end):
         s = (repo / rel).read_text(encoding="utf-8")
         return s[s.index(begin):s.index(end)] if begin in s and end in s else None
     blks = {f: block(f, "# ── python-launcher begin", "# ── python-launcher end ──") for f in files}
-    check("七支腳本都有內嵌段", all(v is not None for v in blks.values()), str([f for f, v in blks.items() if v is None]))
+    check("八支腳本都有內嵌段", all(v is not None for v in blks.values()), str([f for f, v in blks.items() if v is None]))
     ref = blks["scripts/hooks/pre-commit"]
-    check("七份內嵌段逐字一致", all(v == ref for v in blks.values() if v is not None),
+    check("八份內嵌段逐字一致", all(v == ref for v in blks.values() if v is not None),
           str([f for f, v in blks.items() if v is not None and v != ref]))
     r1 = block("scripts/hooks/pre-commit", "# ── python-314 begin", "# ── python-314 end ──")
     r2 = block("scripts/hooks/pre-push", "# ── python-314 begin", "# ── python-314 end ──")

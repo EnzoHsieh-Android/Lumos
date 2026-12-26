@@ -1,0 +1,1488 @@
+diff --git a/scripts/lumos_tests/test_010_arch_target.py b/scripts/lumos_tests/test_010_arch_target.py
+index d400a387c..27b477fdb 100644
+--- a/scripts/lumos_tests/test_010_arch_target.py
++++ b/scripts/lumos_tests/test_010_arch_target.py
+@@ -1530,23 +1530,23 @@ def t_vendored_file_list_matches_what_install_ships():
+     翻紅釘:在 scripts/hooks 底下多加一支受版控的檔卻不登記 → 翻紅。"""
+     import subprocess as sp
+     # 比的是工具鏈 repo 自己受版控的檔——在消費專案裡跑沒有意義,而且專案自己在 scripts/hooks 放檔就會假紅
+     # (第三輪外家找洞席;同類事故 [[Issues/vendored自測3紅_來源repo專用測試漏標skip]])
+     _need_src("skills/lumos-project-notes/SKILL.md")
+     m = _load_lumos_inproc()
+     repo = Path(GRAPHCTL).resolve().parent.parent
+     tracked = sp.run(["git", "ls-files", *m._VENDORED_TREE_DIRS], cwd=repo,
+                      capture_output=True, text=True).stdout.split()
+     tracked = {t for t in tracked if "__pycache__" not in t}
+-    check("跳過清單 = 工具鏈 repo 裡那兩個目錄底下受版控的每一支檔",
+-          set(m._VENDORED_TREE_FILES) == tracked,
+-          f"少登記:{sorted(tracked - set(m._VENDORED_TREE_FILES))} 多登記:{sorted(set(m._VENDORED_TREE_FILES) - tracked)}")
++    check("跳過清單 = 工具鏈 repo 裡那兩個目錄底下受版控的每一支檔,扣掉寫明只留在來源的",
++          set(m._VENDORED_TREE_FILES) == tracked - set(m._SOURCE_ONLY_HOOKS) and set(m._SOURCE_ONLY_HOOKS) <= tracked,
++          f"少登記:{sorted(tracked - set(m._VENDORED_TREE_FILES) - set(m._SOURCE_ONLY_HOOKS))} 多登記:{sorted(set(m._VENDORED_TREE_FILES) - tracked)}")
+     check("工具鏈根目錄那幾支也在清單裡", set(m._VENDORED_TOOLKIT) <= m._VENDORED_ALL, "")
+     # 路徑正規化:./ 開頭、反斜線都要認得;★只比對整條路徑★,不是字首
+     iv = lambda x: m._posix_norm(x) in m._VENDORED_ALL
+     check("./ 開頭、反斜線寫法都認得", iv("./scripts/hooks/pre-push") and iv("scripts\\hooks\\pre-push"), "")
+     check("目錄本身、同目錄的其他檔都不算", not iv("scripts/hooks") and not iv("scripts/hooks/my_own.py")
+           and not iv(".scripts/hooks/pre-push"), "")
+     # 指紋:換行統一後再算(Windows 換行轉換不該讓指紋對不上)
+     check("指紋不受 CRLF/LF 影響", m._vendored_digest(b"a\r\nb\n") == m._vendored_digest(b"a\nb\n"), "")
+ 
+ 
+diff --git a/scripts/lumos_tests/test_054_guard_settle.py b/scripts/lumos_tests/test_054_guard_settle.py
+index 5c45ffe55..df2939bea 100644
+--- a/scripts/lumos_tests/test_054_guard_settle.py
++++ b/scripts/lumos_tests/test_054_guard_settle.py
+@@ -376,24 +376,24 @@ def t_drift_check_default_gate_blocks():
+ # broken → 回 1、什麼都不印(lumos 跑壞);int → 被 SIGINT 殺掉(回 130);其他值 → 原樣印那個值(可帶 \r)、回 0。
+ _HOOK_API_FAKE = (
+     "import os as _ha_os, sys as _ha_sys, signal as _ha_sig\n"
+     "if _ha_sys.argv[1:2] == ['hook-api']:\n"
+     "    _ha = _ha_os.environ.get('FAKE_HOOK_API', '')\n"
+     "    if _ha == 'old':\n"
+     "        print('擋下:沒有「hook-api」這個指令。', file=_ha_sys.stderr); _ha_sys.exit(2)\n"
+     "    if _ha == 'broken':\n"
+     "        _ha_sys.exit(1)\n"
+     "    if _ha == 'okrc1':\n"
+-    "        print('LUMOS-HOOK-API: 1'); _ha_sys.exit(1)\n"
++    "        print('LUMOS-HOOK-API: 2'); _ha_sys.exit(1)\n"
+     "    if _ha == 'int':\n"
+     "        _ha_sig.signal(_ha_sig.SIGINT, _ha_sig.SIG_DFL); _ha_os.kill(_ha_os.getpid(), _ha_sig.SIGINT)\n"
+-    "    _ha_sys.stdout.write((_ha or 'LUMOS-HOOK-API: 1') + '\\n'); _ha_sys.exit(0)\n"
++    "    _ha_sys.stdout.write((_ha or 'LUMOS-HOOK-API: 2') + '\\n'); _ha_sys.exit(0)\n"
+ )
+ 
+ 
+ def _dr_hook_fakes(root):
+     """推送前掛鉤的測試現場:假 lumos(記下每次被叫的參數;drift 子命令轉給真的 lumos)、假全套測試(跑了記一筆 SUITE)。
+     放在工作目錄、不提交——drift check 讀的是被推送頂端提交的樹,跟它們無關;所以要在最後一個提交之後才放。
+     FAKE_DRIFT_RC=<n>:drift 不轉給真的,印舊版工具那句「擋下:沒有 drift 這個指令」回 n;FAKE_DRIFT_SIG=1:drift 被 SIGTERM 殺掉;
+     FAKE_SIG_CMD=<子命令>:那個子命令(home、note-shape、spec-gate、code-loop…)被 SIGTERM 殺掉;
+     FAKE_INT_CMD=<子命令>:那個子命令被 SIGINT 殺掉(等同 Ctrl-C,回傳碼 130);
+     FAKE_RC_CMD=<子命令>:<n>:那個子命令在標準錯誤印一句擋下原因、回 n(回頭重讀擋下回 1、舊版工具不認得 --gate 回 2)。"""
+@@ -1059,29 +1059,29 @@ def t_prepush_hook_api_mismatch_blocks():
+     lumos 跑壞(其他非零)→ 擋下但講「lumos 跑不起來」;被訊號殺掉 → 以那個碼停下;版本夠(含 Windows 的 \\r)→ 照常跑。預期值表 S5 各列。
+     另驗掛鉤寫死的最低版本等於 lumos hook-api 印的值(改了一邊沒改另一邊就紅)。
+     翻紅釘:回 2 當放行 → ①紅;只認回傳碼不看格式 → ③紅;版本比較用字串或拿掉 → ②紅;不去 \\r → ⑥紅;跑壞也講版本對不上 → ⑦紅;只看第一行格式不看離開碼 → ⑦b紅;
+     拿掉只看第一行 → ⑪紅;不去控制字元或不截長度 → ⑫紅;版本號不限位數 → ⑬紅;
+     握手不接 pp_stop_if_signaled → ⑤紅;hook-api 印的值改了沒改掛鉤 → ⑧紅。"""
+     print("t_prepush_hook_api_mismatch_blocks")
+     import re
+     import subprocess as sp
+     _need_src("scripts/hooks/pre-push")
+     r = sp.run([sys.executable, GRAPHCTL, "hook-api"], capture_output=True, text=True)
+-    check("⑨實跑 lumos hook-api → 標準輸出恰好一行 LUMOS-HOOK-API: 1、回 0", r.returncode == 0 and r.stdout == "LUMOS-HOOK-API: 1\n",
++    check("⑨實跑 lumos hook-api → 標準輸出恰好一行 LUMOS-HOOK-API: 2、回 0", r.returncode == 0 and r.stdout == "LUMOS-HOOK-API: 2\n",
+           repr(r.stdout) + r.stderr[-200:])
+     txt = (Path(GRAPHCTL).resolve().parent / "hooks" / "pre-push").read_text(encoding="utf-8")
+     mm = re.search(r"^_PP_HOOK_API_MIN=(\d+)$", txt, flags=re.M)
+     check("⑧掛鉤寫死的最低版本等於 lumos hook-api 印的值", mm is not None and r.stdout.strip() == f"LUMOS-HOOK-API: {mm.group(1)}",
+           f"{mm and mm.group(1)} {r.stdout!r}")
+     root, base, head = _ppc_repo()
+     gates = ("anchor", "doctor", "home", "note-shape", "spec-gate", "code-loop", "drift", "room-guard", "secret-scan", "contract-diff",
+-             "note-audit", "push-summary")
++             "evidence", "note-audit", "push-summary")
+ 
+     def no_gate(lines):
+         return set(lines) <= {"python-path", "hook-api"} and not any(ln.split(" ")[0] in gates for ln in lines)
+     try:
+         stdin = f"refs/heads/main {head} refs/heads/main {base}\n"
+         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="old")
+         check("①舊 lumos(標準輸出空、回 2)→ 掛鉤回 1、講版本對不上、離開碼 2、沒有輸出、合上最新主線、lumos update",
+               rc == 1 and all(w in out for w in ("版本對不上", "離開碼 2", "沒有輸出", "合上最新主線", "lumos update")), f"rc={rc} {out[-500:]}")
+         check("①沒有任何閘被叫、沒叫 push-summary、全套沒跑", no_gate(lines) and "SUITE" not in lines and "hook-api" in lines, str(lines))
+         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 0")
+@@ -1095,29 +1095,29 @@ def t_prepush_hook_api_mismatch_blocks():
+               f"rc={rc} {lines} {out[-400:]}")
+         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 2")
+         check("④印 LUMOS-HOOK-API: 2(比最低版本大)→ 照常往下跑各道閘、全套照跑",
+               rc == 0 and any(ln.startswith("anchor verify") for ln in lines) and "SUITE" in lines and "版本對不上" not in out, f"rc={rc} {out[-300:]}")
+         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="int")
+         check("⑤hook-api 被訊號殺掉(130)→ 掛鉤以 130 停下、印「被中斷」、沒有閘被叫",
+               rc == 130 and "被中斷" in out and no_gate(lines), f"rc={rc} {lines} {out[-300:]}")
+         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 08")
+         check("⑥b印 LUMOS-HOOK-API: 08(前面補零、八進位會算錯的數)→ 照十進位 8 比、夠新 → 照常往下跑", rc == 0 and "SUITE" in lines and "版本對不上" not in out,
+               f"rc={rc} {out[-300:]}")
+-        rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 1\r")
+-        check("⑥印 LUMOS-HOOK-API: 1\\r(Windows 換行)→ 照常往下跑", rc == 0 and "SUITE" in lines and "版本對不上" not in out, f"rc={rc} {out[-300:]}")
++        rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 2\r")
++        check("⑥印 LUMOS-HOOK-API: 2\\r(Windows 換行)→ 照常往下跑", rc == 0 and "SUITE" in lines and "版本對不上" not in out, f"rc={rc} {out[-300:]}")
+         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="broken")
+         check("⑦hook-api 回 1、標準輸出空(lumos 跑壞)→ 掛鉤回 1、講 lumos 跑不起來與離開碼 1、不講版本對不上、沒有閘被叫",
+               rc == 1 and "lumos 跑不起來" in out and "離開碼 1" in out and "版本對不上" not in out and no_gate(lines), f"rc={rc} {lines} {out[-300:]}")
+         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="okrc1")
+-        check("⑦b hook-api 印出合格的 LUMOS-HOOK-API: 1、卻回 1 → 不算握手過:掛鉤回 1、講 lumos 跑不起來、沒有閘被叫(判握手要同時看離開碼)",
++        check("⑦b hook-api 印出合格的 LUMOS-HOOK-API: 2、卻回 1 → 不算握手過:掛鉤回 1、講 lumos 跑不起來、沒有閘被叫(判握手要同時看離開碼)",
+               rc == 1 and "lumos 跑不起來" in out and no_gate(lines), f"rc={rc} {lines} {out[-300:]}")
+-        rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 1\nextra")
++        rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 2\nextra")
+         check("⑪版本行後面多一行 → 只看第一行、照常往下跑", rc == 0 and "SUITE" in lines and "版本對不上" not in out, f"rc={rc} {out[-300:]}")
+         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="\x1b[31m" + "x" * 200)
+         check("⑫輸出帶控制字元又很長 → 擋下,印出來的去掉控制字元、截到 120 字",
+               rc == 1 and f"輸出:[31m{'x' * 116})" in out and "\x1b" not in out and no_gate(lines), f"rc={rc} {out[-500:]!r}")
+         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 9999999999")
+         check("⑬版本號十位數(超過樣式收的九位)→ 當成格式不對,擋下、沒有閘被叫", rc == 1 and "版本對不上" in out and no_gate(lines),
+               f"rc={rc} {lines} {out[-300:]}")
+         rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="secret-scan:3")
+         check("⑩握手過、secret-scan 回 3 → 不擋、秘密掃描標這次沒檢查",
+               rc == 0 and "SUITE" in lines and any(x.startswith("全套測試之前") and "秘密掃描" in x for x in out.splitlines()), f"rc={rc} {out[-300:]}")
+@@ -1167,21 +1167,21 @@ def _hook_lumos_fingerprint(txt):
+     return hashlib.sha256("\n".join(_hook_lumos_calls(txt)).encode("utf-8")).hexdigest()[:16]
+ 
+ 
+ def _hook_api_pin_ok(ver, txt, pin):
+     """(介面版本, 掛鉤原文算出的指紋)跟釘的一不一樣。"""
+     return (ver, _hook_lumos_fingerprint(txt)) == pin
+ 
+ 
+ # (掛鉤介面版本, 掛鉤叫 lumos 的子指令與旗標的指紋)。掛鉤多帶或少帶一個旗標、多叫一支子指令時指紋會變:
+ # 同一個提交把 lumos 的 _HOOK_API_VERSION 與掛鉤的 _PP_HOOK_API_MIN 加一,再把這裡兩個值一起改(Projects/拆掉推送掛鉤配舊版lumos的相容_計劃〈範圍〉5)
+-_HOOK_API_PIN = (1, "0de668a4ef2244cd")
++_HOOK_API_PIN = (2, "988e72e092750fd5")
+ 
+ 
+ def t_prepush_hook_api_flags_pinned():
+     """[S10] 掛鉤叫 lumos 時帶的子指令與旗標有增減、而掛鉤介面版本沒加一 → 紅(兩邊都忘了加正是會讓擋下變放行的唯一路徑)。
+     做法:從掛鉤原文抽出每支呼叫的子指令與旗標,排序後算指紋,跟 _HOOK_API_PIN 釘的(介面版本, 指紋)比;介面版本取自實跑 lumos hook-api。
+     預期值表 S10 兩列:掛鉤叫 drift check 多帶 --new-flag、版本沒改 → 紅(③前置);版本與釘的指紋一起改 → 綠(④)。
+     翻紅釘:掛鉤任何一支 lumos 呼叫多一個或少一個旗標 → ①紅;抽取只看第一行不接續行 → ②前置紅;
+     lumos 把掛鉤在用的旗標改名或拿掉(例:doctor 不再認 --capped)→ ⑤紅。"""
+     print("t_prepush_hook_api_flags_pinned")
+     import re
+@@ -1541,21 +1541,21 @@ def t_prepush_next_step_is_the_call_the_gate_ran():
+     ②新分支首推(三套範圍互不相同);③帶 shell 特殊字元與中文的分支名、遠端名,整行貼進 shell 參數不走樣;④推標籤的安全證據;
+     ⑤代碼審沒給 LUMOS-BLOCKS 行;⑥push-summary 回 2(只印一行推送彙總沒印出來)也有下一步;⑦每條印出來的 lumos 指令交給真的 lumos 解析一次。
+     翻紅釘:任一道改用共用範圍或別道的範圍 → ②紅;拿掉分支名、ref 名或遠端名的引號 → ③紅;推標籤那道漏 --security-only → ④紅;
+     push-summary 失敗那條路不印 → ⑥紅;某閘的旗標打錯 → ⑦紅。真的 git push 在掛鉤之後還會印自己的 failed to push,那行這裡驗不到也改不了。"""
+     print("t_prepush_next_step_is_the_call_the_gate_ran")
+     _need_src("scripts/hooks/pre-push")
+     import shlex
+     import subprocess as sp
+     root, base, head = _ss_ppc_repo()
+     gates = (*_PPC_GATES, ("room-guard", {"FAKE_RCS": "room-guard:1"}), ("secret-scan", {"FAKE_RCS": "secret-scan:1"}),
+-             ("contract-diff", {"FAKE_RCS": "contract-diff:1"}))
++             ("contract-diff", {"FAKE_RCS": "contract-diff:1"}), ("evidence-size", {"FAKE_RCS": "evidence:1"}))
+     printed = {}
+     pbin = root.with_name(root.name + "-tmp") / "bin"
+     pbin.mkdir(parents=True)
+     got = pbin / "argv.txt"
+     (pbin / "lumos").write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > {shlex.quote(str(got))}\n', encoding="utf-8")
+     (pbin / "lumos").chmod(0o755)
+ 
+     def pasted(last):
+         """把最後一行冒號後整段貼進真的 shell 跑,回 lumos 收到的參數(Python 斷詞不會在分號斷開,要真的跑才驗得到引號)。"""
+         got.unlink(missing_ok=True)
+diff --git a/scripts/lumos_tests/test_055_prepush_summary.py b/scripts/lumos_tests/test_055_prepush_summary.py
+index c5a7b567f..157b1ba09 100644
+--- a/scripts/lumos_tests/test_055_prepush_summary.py
++++ b/scripts/lumos_tests/test_055_prepush_summary.py
+@@ -24,73 +24,74 @@ def _ppc_others(out):
+ def _ps_direct(d, content, count, refs=1):
+     """直接跑真的 lumos push-summary(擋下檔內容由測試寫死)→ (rc, 標準錯誤)。d 是一個 git 專案(帳寫得進去)。"""
+     import subprocess as sp
+     bf = d / "blocks-in"
+     bf.write_text(content, encoding="utf-8")
+     r = sp.run([sys.executable, GRAPHCTL, "push-summary", "--blocks-file", str(bf), "--count", str(count), "--refs", str(refs),
+                 "--repo", str(d)], capture_output=True, text=True)
+     return r.returncode, r.stderr
+ 
+ 
+-# 推送前全套測試之前的 12 道閘:短名 → 中文名。照計劃 Projects/拆掉推送掛鉤配舊版lumos的相容_計劃〈用詞〉寫死(不讀 lumos 的 _PUSH_GATES)
++# 推送前全套測試之前的 13 道閘:短名 → 中文名。照計劃 Projects/拆掉推送掛鉤配舊版lumos的相容_計劃〈用詞〉寫死(不讀 lumos 的 _PUSH_GATES)
+ _PPC_GATE_NAMES = {"anchor": "裁判簽名", "anchor-baseline": "簽名檔沒提交", "doctor": "圖譜健檢", "home": "每支檔有家",
+                    "note-shape": "筆記形狀", "spec-gate": "規格閘", "code-loop": "代碼審判定", "drift": "存量漂移",
+-                   "room-guard": "Room 守衛", "secret-scan": "秘密掃描", "contract-diff": "介面契約差異", "reread": "回頭重讀"}
+-_PPC_REF_GATES = ("home", "note-shape", "spec-gate", "code-loop", "drift", "room-guard", "secret-scan", "contract-diff", "reread")
++                   "room-guard": "Room 守衛", "secret-scan": "秘密掃描", "contract-diff": "介面契約差異",
++                   "evidence-size": "證據大小", "reread": "回頭重讀"}
++_PPC_REF_GATES = ("home", "note-shape", "spec-gate", "code-loop", "drift", "room-guard", "secret-scan", "contract-diff", "evidence-size", "reread")
+ 
+ 
+ def t_prepush_summary_lists_every_gate():
+     """[S1] 全套測試之前的閘有擋下時,彙總在逐筆擋下之後接「其他閘」一段,表上每一道沒擋下的閘一行:沒擋、這次沒檢查(帶原因)、沒留下結果。
+     預期值表 S1 各列(真跑掛鉤的用假 lumos;擋下檔形狀的直接餵真的 lumos push-summary)。
+     翻紅釘:其他閘那段拿掉 → ①紅;沒擋的閘不記 passed → ①每支檔有家那行紅;取最重改成取第一筆 → ③紅;表上沒有的閘名丟掉 → ④紅;
+-    裁判簽名提示改看任何狀態的 anchor → ⑤紅;靜默放行的四道不補印 → ⑥紅;只推刪除時九道不記 → ⑦紅;三欄行不收或照查種類表 → ⑧⑨紅;
++    裁判簽名提示改看任何狀態的 anchor → ⑤紅;靜默放行的四道不補印 → ⑥紅;只推刪除時十道不記 → ⑦紅;三欄行不收或照查種類表 → ⑧⑨紅;
+     N 用檔案總行數算 → ⑩紅;空樹算不出時不記 → ⑪紅;沒有知識庫照叫規格閘 → ⑫紅;沒有簽名檔不記 → ⑬紅。"""
+     print("t_prepush_summary_lists_every_gate")
+     import shutil
+     _need_src("scripts/hooks/pre-push")
+     N = _PPC_GATE_NAMES
+     root, base, head = _ppc_repo()
+     try:
+         stdin = f"refs/heads/main {head} refs/heads/main {base}\n"
+         rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="code-loop:1,secret-scan:3")
+         rows, oth = _ppc_rows_full(out), _ppc_others(out) or {}
+         check("①代碼審擋、秘密掃描回 3 → 1 筆擋下,逐筆那行是「高風險改動沒有有效的代碼審留痕」",
+               rc == 1 and _ppc_header(out) == (1, 1) and rows == [("code-loop", "", "高風險改動沒有有效的代碼審留痕")], f"rc={rc} {rows} {out[-600:]}")
+         check("①其他閘:秘密掃描那行含「這次沒檢查」與「離開碼 3」、每支檔有家那行是沒擋",
+               "這次沒檢查" in oth.get(N["secret-scan"], "") and "離開碼 3" in oth.get(N["secret-scan"], "")
+               and oth.get(N["home"]) == "沒擋", str(oth))
+-        check("①其他閘列了表上另外 11 道(擋下那道不重列)、沒有「沒留下結果」",
++        check("①其他閘列了表上另外 12 道(擋下那道不重列)、沒有「沒留下結果」",
+               set(oth) == {v for k, v in N.items() if k != "code-loop"} and "沒留下結果" not in out, str(oth))
+         rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="home:1")
+         check("⑤裁判簽名那道沒擋(擋下檔有 passed anchor)、另一道擋 → 沒有「裁判檔沒簽名」提示、閘數 1",
+               rc == 1 and "裁判檔沒簽名" not in out and _ppc_header(out) == (1, 1) and (_ppc_others(out) or {}).get(N["anchor"]) == "沒擋",
+               out[-600:])
+         rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="home:2,drift:1")
+         check("⑥每支檔有家回 2(握手已過)→ 標準錯誤有「每支檔有家這次沒檢查(離開碼 2),放行。」、彙總標這次沒檢查",
+               rc == 1 and "每支檔有家這次沒檢查(離開碼 2),放行。" in out and "這次沒檢查" in (_ppc_others(out) or {}).get(N["home"], ""),
+               out[-600:])
+         z = "0" * 40
+         rc, lines, out = _ppc_run(root, f"(delete) {z} refs/heads/old {base}\n", FAKE_RCS="anchor:1")
+         oth = _ppc_others(out) or {}
+         check("⑦只推刪除、裁判簽名擋 → 照樣印彙總、有「裁判檔沒簽名」提示",
+               rc == 1 and _ppc_header(out) == (1, 1) and "裁判檔沒簽名" in out, f"rc={rc} {out[-600:]}")
+-        check("⑦逐 ref 的九道各標「這次沒檢查(沒有要檢查的推送行)」、沒有「沒留下結果」",
++        check("⑦逐 ref 的十道各標「這次沒檢查(沒有要檢查的推送行)」、沒有「沒留下結果」",
+               all(oth.get(N[g]) == "這次沒檢查(沒有要檢查的推送行)" for g in _PPC_REF_GATES) and "沒留下結果" not in out, str(oth))
+         # 空樹編號算不出來:掛鉤複本把那一行換成空字串
+         hook_txt = (Path(GRAPHCTL).resolve().parent / "hooks" / "pre-push").read_text(encoding="utf-8")
+         et = root.with_name(root.name + "-tmp") / "pre-push-noempty"
+         et.write_text(hook_txt.replace('_EMPTY_TREE="$(git hash-object -t tree /dev/null 2>/dev/null || true)"', '_EMPTY_TREE=""'),
+                       encoding="utf-8")
+         check("★前置★ ⑪掛鉤複本真的拿掉了空樹編號", et.read_text(encoding="utf-8") != hook_txt, "")
+         rc, lines, out = _ppc_run(root, stdin, hook=et, FAKE_RCS="anchor:1")
+         oth = _ppc_others(out) or {}
+-        check("⑪空樹編號算不出來、另一道擋 → 逐 ref 的九道各標這次沒檢查(算不出空樹)",
++        check("⑪空樹編號算不出來、另一道擋 → 逐 ref 的十道各標這次沒檢查(算不出空樹)",
+               rc == 1 and all(oth.get(N[g]) == "這次沒檢查(算不出空樹)" for g in _PPC_REF_GATES), f"{oth} {out[-400:]}")
+         # 沒有知識庫的專案(工作目錄裡的知識庫資料夾改名):規格閘不叫、記這次沒檢查
+         vault = root / _DR_VAULT
+         moved = root / "docs" / "kg-moved"
+         vault.rename(moved)
+         try:
+             rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="home:1")
+             oth = _ppc_others(out) or {}
+             check("⑫沒有知識庫、另一道擋 → 規格閘標這次沒檢查(沒有知識庫)、沒叫 spec-gate、沒印「規格閘這次沒檢查(離開碼 2)」",
+                   rc == 1 and oth.get(N["spec-gate"]) == "這次沒檢查(沒有知識庫)" and "規格閘這次沒檢查(離開碼 2)" not in out
+@@ -125,23 +126,23 @@ def t_prepush_summary_lists_every_gate():
+         check("④表上沒有的閘名 brand-new-gate 照列、排在表上的閘之後、顯示短名",
+               rc == 0 and rows == [("home", "", "沒家"), ("brand-new-gate", "", "新的一道")], f"{rows} {err[-500:]}")
+         rc, err = _ps_direct(d, "secret-scan\trefs/heads/x\t有秘密\n", 1)
+         rows = _ppc_rows_full(err)
+         check("⑧三欄舊檔(沒有任何四欄行)→ 照列成擋下、句子原樣;沒有「其他閘」、沒有「沒留下結果」",
+               rc == 0 and rows == [("secret-scan", "", "有秘密")] and "其他閘" not in err and "沒留下結果" not in err, err[-500:])
+         rc, err = _ps_direct(d, "code-loop\trefs/heads/x\t受波及合約的測試沒過(或證不出跑過)\n", 1)
+         rows = _ppc_rows_full(err)
+         check("⑨三欄的代碼審那一筆句子原樣印,不換成通用句",
+               rc == 0 and rows == [("code-loop", "", "受波及合約的測試沒過(或證不出跑過)")] and "代碼審判定擋下(細節在上面)" not in err, err[-500:])
+-        eleven = "".join(f"passed\t{g}\t-\t離開碼 0\n" for g in N if g != "home")
+-        rc, err = _ps_direct(d, "blocked\thome\t-\t沒家\n" + eleven, 1)
+-        check("⑩1 行 blocked、11 行 passed → 共有 1 筆擋下(1 道閘)、沒有「沒寫進暫存檔」",
++        twelve = "".join(f"passed\t{g}\t-\t離開碼 0\n" for g in N if g != "home")
++        rc, err = _ps_direct(d, "blocked\thome\t-\t沒家\n" + twelve, 1)
++        check("⑩1 行 blocked、12 行 passed → 共有 1 筆擋下(1 道閘)、沒有「沒寫進暫存檔」",
+               rc == 0 and _ppc_header(err) == (1, 1) and "沒寫進暫存檔" not in err, err[-500:])
+     finally:
+         shutil.rmtree(d, ignore_errors=True)
+ 
+ 
+ def t_prepush_standalone_vault_runs_gates():
+     """[S1] 根目錄就是知識庫(有 MOC/ 加 Systems/、沒有 docs/*-knowledge)的專案推一個分支:圖譜健檢與規格閘都有叫、彙總標沒擋,
+     其他閘那段沒有「沒有知識庫」。判法跟 lumos 的 _vault_in 同一套(根目錄 MOC/ 加 Verification/ 或 Systems/);完全沒有知識庫、或根目錄只有
+     MOC/ 的專案照舊兩道都記這次沒檢查(沒有知識庫)。預期值照計劃〈預期值表〉S1。
+     翻紅釘:掛鉤的 have_vault 只認 docs/*-knowledge 與 docs/knowledge → ①紅(兩道整個被跳過);判法放寬成只要有 MOC/ 就算 → ③紅;
+@@ -194,45 +195,45 @@ def t_prepush_standalone_vault_runs_gates():
+         (root / "docs" / "kg-moved").rename(root / "docs" / "knowledge")
+         rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="home:1")
+         check("⑦docs/knowledge(舊命名)→ 兩道都有叫、沒有「沒有知識庫」",
+               any(ln.startswith("doctor --ci") for ln in lines) and any(ln.startswith("spec-gate --push-check") for ln in lines)
+               and "沒有知識庫" not in out, f"{lines} {out[-400:]}")
+     finally:
+         _ppc_cleanup(root)
+ 
+ 
+ def t_prepush_each_gate_skipped_line():
+-    """[S1] 逐 ref 的九道閘(每支檔有家、筆記形狀、規格閘、代碼審判定、存量漂移、Room 守衛、秘密掃描、介面契約差異、回頭重讀)逐道各讓假 lumos
++    """[S1] 逐 ref 的十道閘(每支檔有家、筆記形狀、規格閘、代碼審判定、存量漂移、Room 守衛、秘密掃描、介面契約差異、證據大小、回頭重讀)逐道各讓假 lumos
+     回 2(工具錯誤):標準錯誤有那一道「<中文名>這次沒檢查(離開碼 2」的提示句,彙總的其他閘把那一道標成這次沒檢查(離開碼 2…)、沒標成沒擋;
+-    其餘八道照常標沒擋。中文名從 lumos 的 _PUSH_GATES 取。
++    其餘九道照常標沒擋。中文名從 lumos 的 _PUSH_GATES 取。
+     翻紅釘(每道各一):刪掉那一道的 echo → 該列提示句紅;那一道的 pp_record_gate skipped 改成 passed → 該列彙總紅。"""
+     print("t_prepush_each_gate_skipped_line")
+     _need_src("scripts/hooks/pre-push")
+     names = dict(_load_lumos_module()._PUSH_GATES)
+-    cmd_of = {"reread": "note-audit"}
++    cmd_of = {"reread": "note-audit", "evidence-size": "evidence"}
+     root, base, head = _ppc_repo()
+     try:
+         stdin = f"refs/heads/main {head} refs/heads/main {base}\n"
+         for gate in _PPC_REF_GATES:
+             name = names[gate]
+             rc, lines, out = _ppc_run(root, stdin, FAKE_RCS=f"anchor:1,{cmd_of.get(gate, gate)}:2")
+             oth = _ppc_others(out) or {}
+             check(f"①{gate}:標準錯誤有「{name}這次沒檢查(離開碼 2」", f"{name}這次沒檢查(離開碼 2" in out, out[-600:])
+             check(f"①{gate}:彙總把它標成這次沒檢查(離開碼 2)、不是沒擋", oth.get(name, "").startswith("這次沒檢查(離開碼 2"), str(oth))
+             others = [v for k, v in oth.items() if k != name and k != names["anchor"]]
+-            check(f"①{gate}:其他閘那段只有它一道標這次沒檢查", all(v == "沒擋" for v in others) and len(others) == 10, str(oth))
++            check(f"①{gate}:其他閘那段只有它一道標這次沒檢查", all(v == "沒擋" for v in others) and len(others) == 11, str(oth))
+     finally:
+         _ppc_cleanup(root)
+ 
+ 
+ def t_push_summary_no_rows_says_no_result():
+-    """[S2] 擋下檔讀不到、是空的、或裡面一行四欄都沒有,而且 --count 是 0 → 不准印「12 道閘沒有擋下」那種把沒結果講成沒擋的話;
++    """[S2] 擋下檔讀不到、是空的、或裡面一行四欄都沒有,而且 --count 是 0 → 不准印「13 道閘沒有擋下」那種把沒結果講成沒擋的話;
+     改印一句講清楚沒有閘留下結果。回 0、不記治理帳。四欄行都在(沒擋下)時照舊印那一行。
+     只有部分閘留下結果時,沒留下結果的另外數並列名;四欄行寫到一半只剩三欄時不當成擋下。
+     翻紅釘:沒結果的算進沒擋、或不印沒留下結果那段 → ④紅;三欄行不看第一欄是不是狀態詞 → ⑤紅;status 空時照印 quiet 那一行 → ①②③紅;新那一句改成還印「沒有擋下」→ 不准印那句的斷言紅;沒擋下時也記帳 → 記帳那條紅。"""
+     print("t_push_summary_no_rows_says_no_result")
+     import shutil
+     import subprocess as sp
+     d = _clkg_repo()
+     try:
+         led = d / "docs" / ".governance-log.jsonl"
+ 
+@@ -243,34 +244,34 @@ def t_push_summary_no_rows_says_no_result():
+             rc, err = _ps_direct(d, content, 0)
+             check(f"①{label}、--count 0 → 回 0、講沒有閘留下結果、不印「道閘沒有擋下」、不記帳",
+                   rc == 0 and "沒有閘留下結果" in err and "道閘沒有擋下" not in err and ledger() == before, f"rc={rc} {err[-300:]}")
+         before = ledger()
+         r = sp.run([sys.executable, GRAPHCTL, "push-summary", "--blocks-file", str(d / "nonexistent-blocks"), "--count", "0", "--refs", "1",
+                     "--repo", str(d)], capture_output=True, text=True)
+         check("②擋下檔不存在、--count 0 → 回 0、講沒有閘留下結果、不印「道閘沒有擋下」、不記帳",
+               r.returncode == 0 and "沒有閘留下結果" in r.stderr and "道閘沒有擋下" not in r.stderr and ledger() == before, f"{r.returncode} {r.stderr[-300:]}")
+         full = "".join(f"passed\t{g}\t-\t離開碼 0\n" for g in _PPC_GATE_NAMES)
+         rc, err = _ps_direct(d, full, 0)
+-        check("③四欄行都在、都沒擋 → 照舊印「全套測試之前 12 道閘沒有擋下(沒擋 12)」、沒有「沒有閘留下結果」",
+-              rc == 0 and "全套測試之前 12 道閘沒有擋下(沒擋 12)" in err and "沒有閘留下結果" not in err, err[-300:])
++        check("③四欄行都在、都沒擋 → 照舊印「全套測試之前 13 道閘沒有擋下(沒擋 13)」、沒有「沒有閘留下結果」",
++              rc == 0 and "全套測試之前 13 道閘沒有擋下(沒擋 13)" in err and "沒有閘留下結果" not in err, err[-300:])
+         # ④只有部分閘留下結果:沒留下結果的要另外數、逐道列名,不准算進沒擋(代碼審 r4 通才席:原本改壞成算進沒擋、或整段不印,測試照綠)
+         gone = "、".join(v for g, v in _PPC_GATE_NAMES.items() if g not in ("home", "secret-scan"))
+-        want = f"全套測試之前 12 道閘沒有擋下(沒擋 1、這次沒檢查 1:秘密掃描、沒留下結果 10:{gone})"
++        want = f"全套測試之前 13 道閘沒有擋下(沒擋 1、這次沒檢查 1:秘密掃描、沒留下結果 11:{gone})"
+         rc, err = _ps_direct(d, "passed\thome\t-\t離開碼 0\nskipped\tsecret-scan\t-\t離開碼 3\n", 0)
+-        check("④只有每支檔有家沒擋、秘密掃描沒檢查,其他十道沒有任何一行 → 整行照字面:沒擋 1、這次沒檢查 1、沒留下結果 10 並逐道列名",
++        check("④只有每支檔有家沒擋、秘密掃描沒檢查,其他十一道沒有任何一行 → 整行照字面:沒擋 1、這次沒檢查 1、沒留下結果 11 並逐道列名",
+               rc == 0 and want in err.splitlines(), err[-400:])
+         # ⑤四欄行寫到一半只剩三欄(第一欄是狀態詞):不是舊掛鉤的三欄行,不准當成擋下(代碼審 r4 正確性席、世界鏡頭席)
+         for st in ("passed", "skipped", "blocked"):
+             before = ledger()
+             rc, err = _ps_direct(d, f"passed\thome\t-\t離開碼 0\n{st}\tdoctor\t-", 0)
+             check(f"⑤最後一行是截斷的「{st} doctor -」、--count 0 → 不印「筆擋下」、圖譜健檢算沒留下結果、不記帳",
+-                  rc == 0 and "筆擋下" not in err and "沒擋 1、沒留下結果 11:" in err and "圖譜健檢" in err and ledger() == before, f"rc={rc} {err[-400:]}")
++                  rc == 0 and "筆擋下" not in err and "沒擋 1、沒留下結果 12:" in err and "圖譜健檢" in err and ledger() == before, f"rc={rc} {err[-400:]}")
+         rc, err = _ps_direct(d, "blocked\tdoctor\t-", 1)
+         check("⑤截斷的擋下行、--count 1 → 照樣說共有 1 筆擋下、講有 1 筆原因沒寫進暫存檔,不把狀態詞當閘名",
+               rc == 0 and "共有 1 筆擋下" in err and "沒寫進暫存檔" in err and "blocked" not in err, f"rc={rc} {err[-400:]}")
+     finally:
+         shutil.rmtree(d, ignore_errors=True)
+ 
+ 
+ def t_push_summary_mixed_rows_literal():
+     """[S1] 一份混了四欄、三欄、壞行、表上沒有的閘的擋下檔 → 整段彙總照字面比、治理帳逐欄比(代碼審 r4:逐處改壞時多處照綠)。
+     翻紅釘:ref 的「-」照印、認不得的狀態詞照收、三欄空閘名照收、同一句原因不去重、空原因照接、三欄代碼審查種類表、
+@@ -289,21 +290,21 @@ def t_push_summary_mixed_rows_literal():
+                 "maybe\tdrift\trefs/heads/a\t離開碼 9\n"      # 認不得的狀態詞:丟掉
+                 "blocked\tspec-gate\trefs/heads/a\t離開碼 1\n"
+                 "skipped\tsecret-scan\trefs/heads/a\t離開碼 3\n"
+                 "skipped\tsecret-scan\trefs/heads/b\t離開碼 3\n"
+                 "skipped\tsecret-scan\trefs/heads/c\t\n"
+                 "skipped\treread\trefs/heads/a\t\n"
+                 "skipped\tnew-gate\t-\t離開碼 3\n"              # 表上沒有、這次沒檢查:也要列出來
+                 "passed\tnote-shape\trefs/heads/a\t離開碼 0\n")
+         others = ["其他閘:", "  ? 裁判簽名:沒留下結果", "  ? 簽名檔沒提交:沒留下結果", "  ✓ 筆記形狀:沒擋", "  ? 存量漂移:沒留下結果",
+                   "  ? Room 守衛:沒留下結果", "  \u2013 秘密掃描:這次沒檢查(離開碼 3)", "  ? 介面契約差異:沒留下結果",
+-                  "  \u2013 回頭重讀:這次沒檢查", "  \u2013 new-gate:這次沒檢查(離開碼 3)", tail]
++                  "  ? 證據大小:沒留下結果", "  \u2013 回頭重讀:這次沒檢查", "  \u2013 new-gate:這次沒檢查(離開碼 3)", tail]
+         rc, err = _ps_direct(d, rows, 6, refs=2)
+         want = ["", "══ 這次推送共有 6 筆擋下(5 道閘)══", "  1. doctor:離開碼 1", "  2. home:舊掛鉤的句子",
+                 "  3. code-loop [refs/heads/a]:bound_tests", "  4. spec-gate [refs/heads/a]:離開碼 1", "  5. mystery:離開碼 7",
+                 "  共 6 筆擋下,其中有 1 筆的原因沒寫進暫存檔,細節看上面各段。"] + others
+         check("①混合內容、--count 6、推兩個 ref → 整段照字面", rc == 0 and err.splitlines() == want, f"rc={rc} {err}")
+         ev = json.loads(led.read_text(encoding="utf-8").splitlines()[-1])
+         got = {k: ev.get(k) for k in ("blocks", "gates_n", "gates", "refs", "skipped", "lost")}
+         check("①治理帳:6 筆、5 道、閘名照印出來的順序、這次沒檢查三道、遺失 1",
+               got == {"blocks": 6, "gates_n": 5, "gates": ["doctor", "home", "code-loop", "spec-gate", "mystery"], "refs": 2,
+                       "skipped": ["secret-scan", "reread", "new-gate"], "lost": 1}, str(got))
+@@ -322,22 +323,22 @@ def t_prepush_summary_no_block_one_line():
+     翻紅釘:沒擋時不叫 push-summary → ①紅;沒擋時也記帳 → ①紅;沒擋時 exit 1 → ①紅;這次沒檢查的名字不列 → ②紅;只推刪除也叫 → ③紅。"""
+     print("t_prepush_summary_no_block_one_line")
+     _need_src("scripts/hooks/pre-push")
+     root, base, head = _ppc_repo()
+     try:
+         stdin = f"refs/heads/main {head} refs/heads/main {base}\n"
+         led = root / "docs" / ".governance-log.jsonl"
+         before = led.read_text(encoding="utf-8") if led.exists() else ""
+         rc, lines, out = _ppc_run(root, stdin)
+         after = led.read_text(encoding="utf-8") if led.exists() else ""
+-        check("①全部回 0 → 一行「全套測試之前 12 道閘沒有擋下(沒擋 12)」、照常跑全套、rc0",
+-              rc == 0 and "全套測試之前 12 道閘沒有擋下(沒擋 12)" in out and "SUITE" in lines, f"rc={rc} {out[-500:]}")
++        check("①全部回 0 → 一行「全套測試之前 13 道閘沒有擋下(沒擋 13)」、照常跑全套、rc0",
++              rc == 0 and "全套測試之前 13 道閘沒有擋下(沒擋 13)" in out and "SUITE" in lines, f"rc={rc} {out[-500:]}")
+         check("①沒有新的 prepush-summary 帳", "prepush-summary" not in after[len(before):], after[len(before):][-400:])
+         rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="secret-scan:3,contract-diff:3")
+         ln = [x for x in out.splitlines() if x.startswith("全套測試之前")]
+         check("②秘密掃描與介面契約差異回 3 → 那一行含「這次沒檢查 2」與兩道的中文名、照常跑全套",
+               rc == 0 and len(ln) == 1 and "這次沒檢查 2" in ln[0] and "秘密掃描" in ln[0] and "介面契約差異" in ln[0] and "SUITE" in lines,
+               f"rc={rc} {ln} {out[-400:]}")
+         z = "0" * 40
+         rc, lines, out = _ppc_run(root, f"(delete) {z} refs/heads/old {base}\n")
+         check("③只推刪除、沒有閘擋 → 不叫 push-summary、沒有「全套測試之前」那一行",
+               rc == 0 and not any(x.startswith("push-summary") for x in lines) and "全套測試之前" not in out, f"rc={rc} {lines} {out[-300:]}")
+@@ -953,43 +954,43 @@ def _push_gates_mismatch(hook_txt, gates):
+     code = [ln for ln in hook_txt.splitlines() if not ln.lstrip().startswith("#")]
+     used = set()
+     for ln in code:
+         used.update(re.findall(r"\bpp_record_(?:block|gate) ([a-z][a-z0-9-]*)\b", ln))
+         mm = re.match(r'^_PP_REF_GATES="([^"]*)"', ln)
+         if mm:
+             used.update(mm.group(1).split())
+     out = []
+     if used != set(gates):
+         out.append(f"①閘名:掛鉤多 {sorted(used - set(gates))}、少 {sorted(set(gates) - used)}")
+-    alias = {"note-audit": "reread"}
++    alias = {"note-audit": "reread", "evidence": "evidence-size"}
+     for cmd, name in re.findall(r"^# 中斷就停:([a-z-]+)\|([^|\n]+)\|", hook_txt, flags=re.M):
+         g = cmd if cmd in gates else alias.get(cmd)
+         if g in gates and name != gates[g]:
+             out.append(f"②中斷清單 {cmd}:{name} ≠ {gates[g]}")
+     nn = re.findall(r'echo "([^"$]*?)這次沒檢查', "\n".join(code))
+     for name in nn:
+         if name not in gates.values():
+             out.append(f"③「{name}這次沒檢查」的中文名不在表上")
+-    if len(nn) < 9:
+-        out.append(f"③「這次沒檢查」那句只找到 {len(nn)} 句(九道逐 ref 的閘各一句)")
++    if len(nn) < 10:
++        out.append(f"③「這次沒檢查」那句只找到 {len(nn)} 句(十道逐 ref 的閘各一句)")
+     return out
+ 
+ 
+ def t_push_gates_table_matches_hook():
+     """[S8] 掛鉤記擋下與記結果用到的閘名集合、「中斷就停」清單與「<中文名>這次沒檢查」那句的中文名,跟 lumos 的 _PUSH_GATES 一致;
+     任一邊多一個、少一個或中文名不同都紅。表的鍵與中文名另對計劃〈用詞〉寫死的 _PPC_GATE_NAMES(不拿被測的表當預期值)。
+     預期值表 S8 三列:掛鉤多記一道表上沒有的 brand-new-gate → 紅;中斷清單把每支檔有家改成「每支檔有家檢查」→ 紅;表拿掉 reread → 紅(②前置)。"""
+     print("t_push_gates_table_matches_hook")
+     _need_src("scripts/hooks/pre-push")
+     hook = (Path(GRAPHCTL).resolve().parent / "hooks" / "pre-push").read_text(encoding="utf-8")
+     gates = dict(_load_lumos_module()._PUSH_GATES)
+-    check("①lumos 的 _PUSH_GATES 照計劃〈用詞〉的 12 道、順序與中文名一字不差", list(gates.items()) == list(_PPC_GATE_NAMES.items()), str(gates))
++    check("①lumos 的 _PUSH_GATES 照計劃〈用詞〉的 13 道、順序與中文名一字不差", list(gates.items()) == list(_PPC_GATE_NAMES.items()), str(gates))
+     probs = _push_gates_mismatch(hook, gates)
+     check("①掛鉤跟 _PUSH_GATES 對得上(閘名、中斷清單、這次沒檢查那句)", not probs, "\n".join(probs))
+     bad1 = hook + '\n  pp_record_gate brand-new-gate "$ref" passed ok\n'
+     bad2 = hook.replace("# 中斷就停:home|每支檔有家|", "# 中斷就停:home|每支檔有家檢查|", 1)
+     bad3 = {k: v for k, v in gates.items() if k != "reread"}
+     check("②前置:掛鉤多記一道 brand-new-gate → 抓得到", bool(_push_gates_mismatch(bad1, gates)), "")
+     check("②前置:中斷清單把每支檔有家改成「每支檔有家檢查」→ 抓得到", bad2 != hook and bool(_push_gates_mismatch(bad2, gates)), "")
+     check("②前置:表拿掉 reread → 抓得到", bool(_push_gates_mismatch(hook, bad3)), "")
+ 
+ 
+diff --git a/scripts/lumos_tests/test_056_drift_code.py b/scripts/lumos_tests/test_056_drift_code.py
+index 76cc9eeb5..2e2e10700 100644
+--- a/scripts/lumos_tests/test_056_drift_code.py
++++ b/scripts/lumos_tests/test_056_drift_code.py
+@@ -1097,36 +1097,36 @@ def t_hooks_block_without_python314():
+     for bad, why in (("/usr/bin/true", "不是 python"), ("scripts/lumos", "不是絕對路徑")):
+         r = _sp.run(["/bin/bash", "-c", "set -euo pipefail\n" + blk
+                      + '\nif _lumos_any_python; then echo "EXE=$_LUMOS_ANY_EXE"; else printf "%s\\n" "$_LUMOS_NO_PY_MSG"; fi'],
+                     capture_output=True, text=True, env=dict(base, PATH=str(nopy), LUMOS_PYTHON=bad))
+         check(f"⑦b LUMOS_PYTHON={bad}({why}):不收,找不到時的說明講出它被略過的原因",
+               "EXE=" not in r.stdout and f"LUMOS_PYTHON={bad}" in r.stdout and "找不到任何 python" in r.stdout,
+               r.stdout + r.stderr[-200:])
+ 
+ 
+ def t_python_launcher_blocks_agree():
+-    """三支 git 掛鉤與四支安裝腳本內嵌的「找任何 python」段逐字一致;pre-commit 與 pre-push 的「問 lumos 要 3.14」段一致;
++    """四支 git 掛鉤與四支安裝腳本內嵌的「找任何 python」段逐字一致;pre-commit 與 pre-push 的「問 lumos 要 3.14」段一致;
+     shell 那份的版本號名稱、預設固定目錄、最後兩個名字,跟 lumos 內部清單(_py_candidates、_py_fixed_candidates)逐項相同
+     (Projects/最低Python版本改3.14_計劃 做法第 1、3、5 點)。
+     翻紅釘:改 lumos 的版本號名稱順序或固定目錄 → ⑧紅(代碼審 r1:第一版只互比 shell 七份,沒讀 lumos 那份)。"""
+     print("t_python_launcher_blocks_agree")
+     repo = Path(GRAPHCTL).resolve().parent.parent
+-    files = ["scripts/hooks/pre-commit", "scripts/hooks/pre-push", "scripts/hooks/post-commit", "install.sh", "get.sh",
++    files = ["scripts/hooks/pre-commit", "scripts/hooks/pre-push", "scripts/hooks/post-commit", "scripts/hooks/post-checkout", "install.sh", "get.sh",
+              "scripts/install-hooks.sh", "scripts/install-graph-toolchain.sh"]
+ 
+     def block(rel, begin, end):
+         s = (repo / rel).read_text(encoding="utf-8")
+         return s[s.index(begin):s.index(end)] if begin in s and end in s else None
+     blks = {f: block(f, "# ── python-launcher begin", "# ── python-launcher end ──") for f in files}
+-    check("七支腳本都有內嵌段", all(v is not None for v in blks.values()), str([f for f, v in blks.items() if v is None]))
++    check("八支腳本都有內嵌段", all(v is not None for v in blks.values()), str([f for f, v in blks.items() if v is None]))
+     ref = blks["scripts/hooks/pre-commit"]
+-    check("七份內嵌段逐字一致", all(v == ref for v in blks.values() if v is not None),
++    check("八份內嵌段逐字一致", all(v == ref for v in blks.values() if v is not None),
+           str([f for f, v in blks.items() if v is not None and v != ref]))
+     r1 = block("scripts/hooks/pre-commit", "# ── python-314 begin", "# ── python-314 end ──")
+     r2 = block("scripts/hooks/pre-push", "# ── python-314 begin", "# ── python-314 end ──")
+     check("pre-commit 與 pre-push 的「問 lumos 要 3.14」段一致", r1 is not None and r1 == r2, "")
+     ref = ref or ""
+     order = [ref.find(t) for t in ("python3.14 python3.15 python3.16", "/opt/homebrew/bin", "python3 python", "command -v py ")]
+     check("內嵌段的順序:版本號名稱 → 固定位置 → python3、python → py", all(x >= 0 for x in order) and order == sorted(order),
+           str(order))
+     import os as _os, re as _re
+     m = _load_lumos_inproc()
+diff --git a/scripts/lumos_tests/test_100_lwt_r3.py b/scripts/lumos_tests/test_100_lwt_r3.py
+index 6fd1bc7fa..f9e05df2d 100644
+--- a/scripts/lumos_tests/test_100_lwt_r3.py
++++ b/scripts/lumos_tests/test_100_lwt_r3.py
+@@ -1339,30 +1339,30 @@ def t_r6del_status_entries_scope():
+         got = hm._git_status_entries(sub) or []
+         paths = sorted(r for _c, r in got)
+         check("r6M1 子目錄專案:只回專案內的條目與一端在專案內的改名", paths == ["other/tool", "sub/scripts/in.py", "sub/scripts/keep.py"], str(got))
+         whole = sorted(r for _c, r in (hm._git_status_entries(mono) or []))
+         check("r6M1 對照:專案根就是 repo 根時全部照回", {"other/b.py", "other/m.py", "other/n.py", "other/r2.py"} <= set(whole), str(whole))
+     finally:
+         _sh.rmtree(mono, ignore_errors=True)
+ 
+ 
+ 
+-_R6SH_HOOKS = ("scripts/hooks/pre-push", "scripts/hooks/pre-commit", "scripts/hooks/post-commit")
++_R6SH_HOOKS = ("scripts/hooks/pre-push", "scripts/hooks/pre-commit", "scripts/hooks/post-commit", "scripts/hooks/post-checkout")
+ 
+ 
+ def _r6sh_block(rel, begin, end):
+     s = (Path(GRAPHCTL).resolve().parent.parent / rel).read_text(encoding="utf-8")
+     return s[s.index(begin):s.index(end) + len(end)] if begin in s and end in s else None
+ 
+ 
+ def t_r6sh_path_attack():
+-    """[r6 M2] 三支 shell 掛鉤(pre-push、pre-commit、post-commit)在 PATH 有空項時不執行 repo 根的同名檔(代碼審 r6 資安席 F1:
++    """[r6 M2] 四支 shell 掛鉤(pre-push、pre-commit、post-commit、post-checkout)在 PATH 有空項時不執行 repo 根的同名檔(代碼審 r6 資安席 F1:
+     找 python 用 command -v,空項等於目前目錄、也就是 repo 根,實測執行了 repo 根的 python3.14;Python 入口 r5 已洗 PATH)。
+     PATH=":/usr/bin:/bin",repo 根放可執行的 python3.14 與 git(都寫記號;git 記完轉給真的 git),用 /bin/bash 直接跑腳本
+     (繞過第一行的 env bash:那一行在任何程式碼之前就被解析,屬環境層,見計劃天花板)。三支都要走到找 python 那一步。"""
+     print("t_r6sh_path_attack")
+     import os as _os
+     import shutil as _sh
+     import subprocess as _sp
+     src = Path(GRAPHCTL).resolve().parent.parent
+     real_git = _sh.which("git")
+     tmp = Path(tempfile.mkdtemp(prefix="gctl-r6sh-"))
+@@ -1388,21 +1388,21 @@ def t_r6sh_path_attack():
+         (root / "git").write_text(f"#!/bin/sh\necho \"git $*\" >> '{mark}'\nexec '{real_git}' \"$@\"\n", encoding="utf-8")
+         for nm in ("python3.14", "git"):
+             _os.chmod(root / nm, 0o755)
+         env = {k: v for k, v in _os.environ.items() if not k.startswith(("LUMOS_", "GIT_"))}
+         env.update(PATH=":/usr/bin:/bin", HOME=str(tmp), LUMOS_PYTHON_SEARCH_DIRS=str(Path(sys.executable).resolve().parent))
+         head = _sp.run([real_git, "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+         stdin = {"pre-push": f"refs/heads/main {head} refs/heads/main {'0' * 40}\n"}
+         for rel in _R6SH_HOOKS:
+             nm = rel.rsplit("/", 1)[1]
+             mark.unlink(missing_ok=True)
+-            r = _sp.run(["/bin/bash", rel, *(["origin", "url"] if nm == "pre-push" else [])], input=stdin.get(nm, ""), cwd=str(root),
++            r = _sp.run(["/bin/bash", rel, *{"pre-push": ["origin", "url"], "post-checkout": ["0" * 40, head, "1"]}.get(nm, [])], input=stdin.get(nm, ""), cwd=str(root),
+                         env=env, capture_output=True, text=True, timeout=120)
+             got = mark.read_text(encoding="utf-8") if mark.exists() else ""
+             check(f"r6M2 {nm}:PATH 有空項時不執行 repo 根的 python3.14 與 git", got == "", got[:300] + (r.stdout + r.stderr)[-200:])
+     finally:
+         _sh.rmtree(tmp, ignore_errors=True)
+ 
+ 
+ def t_r6sh_path_rules():
+     """[r6 M2] shell 掛鉤洗 PATH 那段的規則(跟主程式 _clean_path_env 同一條):空項、.、相對項拿掉,絕對項照順序留(含空白的目錄照留);
+     全被拿掉或沒設時退回 /usr/bin:/bin(空字串的 PATH 一樣等於目前目錄)。直接拿 pre-commit 裡那段跑。"""
+@@ -1419,21 +1419,21 @@ def t_r6sh_path_rules():
+             env["PATH"] = given
+         r = _sp.run(["/bin/bash", "-c", (blk or "") + '\nprintf "%s" "$PATH"'], env=env, capture_output=True, text=True, timeout=30)
+         if want is None:   # 沒設 PATH 時 bash 自己補一份預設(macOS 的 /bin/bash 補的那份結尾帶 .),洗完只剩絕對項、不是空的
+             ok = bool(r.stdout) and all(d.startswith("/") for d in r.stdout.split(":"))
+         else:
+             ok = r.stdout == want
+         check(f"r6M2 PATH={given!r} → {want or '只剩絕對項'!r}", ok, repr(r.stdout) + r.stderr[-200:])
+ 
+ 
+ def t_r6sh_path_verbatim():
+-    """[r6 M2] 三支 shell 掛鉤的洗 PATH 段一字不差,而且是 set -u 之後第一段可執行的東西(在找 python、第一個裸名 git 之前)。"""
++    """[r6 M2] 四支 shell 掛鉤的洗 PATH 段一字不差,而且是 set -u 之後第一段可執行的東西(在找 python、第一個裸名 git 之前)。"""
+     print("t_r6sh_path_verbatim")
+     blks = {}
+     for rel in _R6SH_HOOKS:
+         s = (Path(GRAPHCTL).resolve().parent.parent / rel).read_text(encoding="utf-8")
+         blks[rel] = _r6sh_block(rel, "# ── path-clean begin", "# ── path-clean end ──")
+         i = s.find("# ── path-clean begin")
+         before = [ln for ln in s[:max(i, 0)].splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+         check(f"r6M2 {rel}:洗 PATH 段在 set -u 之後第一段", i > 0 and before == ["set -u"], str(before[-3:]))
+         check(f"r6M2 {rel}:在找 python 與第一個 git 之前", 0 < i < s.find("# ── python-launcher begin") and i < s.find("$(git "), "")
+     check("r6M2 三份一字不差", None not in blks.values() and len(set(blks.values())) == 1, str([k for k, v in blks.items() if v is None]))
+diff --git a/scripts/lumos_tests/test_124_secret_scan.py b/scripts/lumos_tests/test_124_secret_scan.py
+index 843b08228..7636c703f 100644
+--- a/scripts/lumos_tests/test_124_secret_scan.py
++++ b/scripts/lumos_tests/test_124_secret_scan.py
+@@ -1608,21 +1608,21 @@ def t_secret_scan_helpers_edges():
+     out, notes = m._ss_extra(many, [])
+     check(f"★對照★ {cap + 1} 筆 → 只收前 {cap} 筆、印一行提醒", out == many[:cap] and len(notes) == 1 and str(cap + 1) in notes[0], f"{len(out)} {notes}")
+ 
+ 
+ def t_secret_scan_settings_merge_edges():
+     """三版設定(被推的、遠端舊值、遠端主線)合併時的提醒內容、放寬判斷與時間上限,直接餵 _ss_settings 各版讀到的結果。
+     應抓到的錯:讀不懂的提醒印錯欄位(印出 None、印成提醒而不是原因);主線候選查詢失敗沒提醒;設定讀得懂也印「被推那一版讀不懂」;
+     放寬的前後值取錯欄位;被推那一版另外有鍵名提醒時把它寫的時間上限丟掉。"""
+     m = _ss_mut_mod()
+     cfg = {}
+-    m._ss_cfg_at = lambda root, sha: cfg[sha]
++    m._ss_cfg_at = lambda root, sha, *_: cfg[sha]
+     ok = ("block", None, None, None)
+     cfg.update(tip=ok, base=(None, None, "BASEWHY", "BASEHINT"), m1=(None, None, "MAINWHY", "MAINHINT"))
+     r = m._ss_settings("/nonexistent", "tip", "base", [("origin/main", "m1")], None)
+     joined = "\n".join(r["notes"])
+     check("遠端舊值那一版讀不懂 → 提醒寫出原因", "BASEWHY" in joined and "BASEHINT" not in joined, joined)
+     check("遠端主線那一版讀不懂 → 提醒寫出主線名與原因", "origin/main" in joined and "MAINWHY" in joined and "MAINHINT" not in joined, joined)
+     check("★前置★ 這兩版讀不懂不影響判定:照被推那一版 block", r["mode"] == "block" and r["pushed_bad"] is None, str(r))
+     cfg.update(base=ok)
+     r = m._ss_settings("/nonexistent", "tip", "base", [], "MLERR")
+     check("找主線候選時 git 失敗 → 一行提醒帶原因", len(r["notes"]) == 1 and "MLERR" in r["notes"][0], str(r["notes"]))
+diff --git a/scripts/lumos_tests/test_evidence_slim.py b/scripts/lumos_tests/test_evidence_slim.py
+new file mode 100644
+index 000000000..315f43eb3
+--- /dev/null
++++ b/scripts/lumos_tests/test_evidence_slim.py
+@@ -0,0 +1,853 @@
++# SPDX-FileCopyrightText: 2026 Enzo Hsieh
++# SPDX-License-Identifier: MIT
++# test_evidence_slim:新工作區自動瘦身與證據大小上限(Projects/新工作區自動瘦身與證據上限_計劃)。
++# 由 scripts/test_lumos.py 在它自己的命名空間裡載入,不單獨執行;改完要跑 lumos anchor approve。
++# 名詞:瘦=審查證據的迴圈資料夾沒放到磁碟;舊提交=裡面沒有補取模組的提交,它的 lumos 不會自己補。
++# ruff: noqa: F821
++import json
++import re
++import shutil
++
++_EVSL_SCRIPTS = Path(GRAPHCTL).resolve().parent
++_EVSL_RR = "governance/review-reports"
++_EVSL_BASE = ["/*", f"!/{_EVSL_RR}/*/"]
++_EVSL_LOOPS = {"甲", "乙", "丙"}
++
++
++class _Evsl:
++    """主目錄(完整,main 分支有一個舊提交加一個有補取模組的提交)、它的遠端 up、掛鉤指到這份 lumos 旁邊那個資料夾。"""
++
++    def __init__(self, names=("甲", "乙", "丙"), files=("r1-a.md", "r1-intake.md"), hooks=True):
++        self.top = Path(tempfile.mkdtemp(prefix="gctl-evsl-")).resolve()
++        self.main = self.top / "main"
++        self.main.mkdir()
++        self.git(self.main, "init", "-q", "-b", "main")
++        for k, v in (("user.email", "t@t"), ("user.name", "t"), ("core.quotePath", "true")):
++            self.git(self.main, "config", k, v)
++        self.write(self.main, {"keep/k.txt": "k\n", f"{_EVSL_RR}/loose.md": "散檔\n", **{f"{_EVSL_RR}/{n}/{f}": f"{n}/{f}\n" for n in names for f in files}})
++        self.old = self.commit(self.main, "old")
++        self.write(self.main, {"scripts/evidence_sparse.py": "# 有這支檔=這個提交的 lumos 會自己補\n"})
++        self.new = self.commit(self.main, "new")
++        if hooks:
++            self.git(self.main, "config", "core.hooksPath", str(_EVSL_SCRIPTS / "hooks"))
++
++    def git(self, root, *a, ok=True, **kw):
++        return _evsp_git(root, *a, ok=ok, **kw)
++
++    def out(self, root, *a):
++        return self.git(root, *a).stdout.decode("utf-8", "replace").strip()
++
++    def write(self, root, files):
++        for rel, body in files.items():
++            (root / rel).parent.mkdir(parents=True, exist_ok=True)
++            (root / rel).write_bytes(body if isinstance(body, bytes) else body.encode())
++
++    def commit(self, root, msg="x"):
++        self.git(root, "add", "-A")
++        self.git(root, "commit", "-qm", msg)
++        return self.out(root, "rev-parse", "HEAD")
++
++    def tree(self, name, frm=None, at="main", ok=True):
++        """git worktree add,回 (資料夾, 執行結果)。"""
++        w = self.top / name
++        return w, self.git(frm or self.main, "worktree", "add", "-q", "-b", f"b-{name}", str(w), at, ok=ok)
++
++    def rules(self, w):
++        p = Path(self.out(w, "rev-parse", "--path-format=absolute", "--git-path", "info/sparse-checkout"))
++        return p.read_text(encoding="utf-8").splitlines() if p.is_file() else None
++
++    def dirty(self, w):
++        return self.out(w, "status", "--porcelain")
++
++    def close(self):
++        shutil.rmtree(self.top, ignore_errors=True)
++
++
++def _evsl_on(w):
++    """磁碟上有檔的迴圈資料夾名(合成寫法)。"""
++    return _evsp_on_disk(w)
++
++
++def _evsl_slim(w, *a):
++    return run_inproc("evidence", "slim", *a, cwd=w)
++
++
++def _evsl_case(fn, **kw):
++    e = _Evsl(**kw)
++    try:
++        fn(e)
++    finally:
++        e.close()
++
++
++def t_evslim_new_worktree():
++    """[S1] 從完整的、瘦的、還原過的工作區各開一個新的,都是瘦的。翻紅釘:掛鉤不叫 auto → 全紅;從瘦的再開不重設 → 規則那條紅。"""
++    def go(e):
++        w, r = e.tree("w1")
++        check("S1 從完整的主目錄開:迴圈都不在磁碟,散檔與程式在", _evsl_on(w) == set() and (w / _EVSL_RR / "loose.md").is_file() and (w / "keep/k.txt").is_file(), str(_evsl_on(w)) + str(r.stderr))
++        check("S1 git status 乾淨、規則剛好兩行", e.dirty(w) == "" and e.rules(w) == _EVSL_BASE, f"{e.dirty(w)} {e.rules(w)}")
++        check("S1 主目錄三個都在、沒有稀疏取出", _evsl_on(e.main) == _EVSL_LOOPS and e.rules(e.main) is None, str(_evsl_on(e.main)))
++        r = run_inproc("evidence", "fetch", "甲", cwd=w)
++        check("S1 前置:補取過一個", _evsl_on(w) == {"甲"}, r.stdout + r.stderr)
++        w2, _ = e.tree("w2", frm=w)
++        check("S1 從瘦的、補取過的再開:三個都不在、規則重設成兩行", _evsl_on(w2) == set() and e.rules(w2) == _EVSL_BASE and e.dirty(w2) == "", f"{_evsl_on(w2)} {e.rules(w2)}")
++        check("S1 原來那個不變", _evsl_on(w) == {"甲"}, str(_evsl_on(w)))
++        e.git(w, "sparse-checkout", "disable")
++        w3, _ = e.tree("w3", frm=w)
++        check("S1 從還原過的再開:一樣是瘦的", _evsl_on(w3) == set() and e.dirty(w3) == "", str(_evsl_on(w3)))
++    _evsl_case(go)
++
++
++def t_evslim_refuses_dirty():
++    """[S2] 證據有沒提交的改動或沒追蹤的檔就不收,一個檔都不動。翻紅釘:拿掉那道檢查 → 三種都紅。"""
++    def go(e):
++        for kind in ("沒暫存", "已暫存", "未追蹤"):
++            w, _ = e.tree({"沒暫存": "a", "已暫存": "b", "未追蹤": "c"}[kind])
++            e.git(w, "sparse-checkout", "disable")
++            f = w / _EVSL_RR / "乙" / ("new.md" if kind == "未追蹤" else "r1-a.md")
++            f.write_text("改過\n", encoding="utf-8")
++            if kind == "已暫存":
++                e.git(w, "add", "-A")
++            rules = e.rules(w)
++            r = _evsl_slim(w)
++            check(f"S2 {kind}:擋下、改動還在、規則不變、三個都在", r.returncode == 2 and f.read_text(encoding="utf-8") == "改過\n" and e.rules(w) == rules and _evsl_on(w) == _EVSL_LOOPS, r.stdout + r.stderr)
++        w, _ = e.tree("d")
++        e.git(w, "sparse-checkout", "disable")
++        ex = Path(e.out(w, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"))
++        ex.parent.mkdir(exist_ok=True)
++        ex.write_text("*.log\n", encoding="utf-8")
++        (w / _EVSL_RR / "乙" / "x.log").write_text("log", encoding="utf-8")
++        r = _evsl_slim(w)
++        check("S2 只有被忽略的檔:照收,那個檔還在", r.returncode == 0 and (w / _EVSL_RR / "乙" / "x.log").is_file() and not (w / _EVSL_RR / "乙" / "r1-a.md").exists(), r.stdout + r.stderr)
++    _evsl_case(go)
++
++
++def t_evslim_stays_small():
++    """[S3] 併主線、變基帶進的新迴圈不會寫到磁碟;健檢放進範圍的檔種例外。翻紅釘:規則改成逐一列名 → 前兩條紅。"""
++    def go(e):
++        w, _ = e.tree("w1")
++        e.write(w, {"mine.txt": "m\n"})
++        e.commit(w, "mine")
++        e.write(e.main, {f"{_EVSL_RR}/新一/r1-a.md": "n\n"})
++        e.commit(e.main, "new loop")
++        e.git(w, "merge", "-q", "--no-edit", "main")
++        check("S3 併主線:新迴圈在版本庫、不在磁碟、狀態乾淨", "新一" in e.git(w, "ls-files", "-z").stdout.decode() and _evsl_on(w) == set() and e.dirty(w) == "", str(_evsl_on(w)))
++        w2, _ = e.tree("w2", at="main~1")
++        e.write(w2, {"mine2.txt": "m\n"})
++        e.commit(w2, "mine2")
++        e.git(w2, "rebase", "-q", "main")
++        check("S3 變基:一樣", "新一" in e.git(w2, "ls-files", "-z").stdout.decode() and _evsl_on(w2) == set() and e.dirty(w2) == "", str(_evsl_on(w2)))
++        _evsp_tree(w).fetch(globs=("*intake*.md",))          # 健檢入口補取的寫法
++        e.write(e.main, {f"{_EVSL_RR}/新二/r1-a.md": "n\n", f"{_EVSL_RR}/新二/r1-intake.md": "n\n"})
++        e.commit(e.main, "new loop 2")
++        e.git(w, "merge", "-q", "--no-edit", "main")
++        d = w / _EVSL_RR / "新二"
++        check("S3 健檢跑過之後併主線:收貨紀錄在、席報告不在", (d / "r1-intake.md").is_file() and not (d / "r1-a.md").exists() and e.dirty(w) == "", str(sorted(p.name for p in d.glob("*"))))
++    _evsl_case(go)
++
++
++class _EvslKilled(BaseException):
++    pass
++
++
++def _evsl_files(w):
++    return sum(p.is_file() for p in (w / _EVSL_RR).rglob("*"))
++
++
++def _evsl_cut(e, w, at, disturb=False, kill=None):
++    """瘦身走到第 at 次會改東西的 git 之前就斷掉(行程被終止);kill 給了就在最後一步、磁碟上少了 kill 個檔時殺掉那支 git(不靠秒數:機器忙閒不同會斷不到途中)。
++    disturb=最後一步之前有別的程式寫了索引。"""
++    m = _load_lumos_inproc()
++    m._EVIDENCE_TREES.clear()
++    t = m._evidence_tree(w)
++    real, n, full = t._git, [0], _evsl_files(w)
++
++    def git(root, *a, **kw):
++        i = next((k for k, x in enumerate(a) if x in ("sparse-checkout", "update-index")), None)
++        if i is not None and "check-rules" not in a:
++            last = "reapply" in a
++            if last and disturb:
++                os.utime(w / "keep/k.txt")
++                e.git(w, "status")
++            if n[0] == at or (last and kill is not None):
++                if kill is not None:
++                    p = subprocess.Popen(["git", "-C", str(w), *a], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
++                    while p.poll() is None and full - _evsl_files(w) < kill:
++                        pass
++                    p.kill()
++                    p.wait()
++                raise _EvslKilled
++            n[0] += 1
++        return real(root, *a, **kw)
++    t._git = git
++    try:
++        t.slim()
++    except _EvslKilled:
++        return True
++    finally:
++        m._EVIDENCE_TREES.clear()
++    return False
++
++
++def _evsl_unlock(e, w):
++    p = Path(e.out(w, "rev-parse", "--path-format=absolute", "--git-path", "index.lock"))
++    if p.exists():
++        p.unlink()
++
++
++def _evsl_note(e, w):
++    return Path(e.out(w, "rev-parse", "--path-format=absolute", "--git-path", "lumos-evidence.slimming"))
++
++
++def t_evslim_interrupted():
++    """[S4] 瘦身在任何一步斷掉、途中有別的程式寫索引、索引鎖被占:沒有證據會被提交成刪除,下一支指令之後狀態乾淨,再跑 slim 收完。
++    翻紅釘:不先標記就從磁碟拿掉 → 途中終止那條紅;入口不認「瘦身中」記錄 → 被別人寫過索引那條紅。"""
++    def go(e):
++        total = len(e.out(e.main, "ls-files").splitlines())
++        w, _ = e.tree("w")
++        steps = 0
++        for at in range(8):
++            e.git(w, "sparse-checkout", "disable")
++            if not _evsl_cut(e, w, at):
++                break
++            steps += 1
++            check(f"S4 第 {at} 個間隙斷掉:沒有檔像被刪除", " D" not in e.dirty(w), e.dirty(w)[:200])
++            r = run_inproc("prose-lint", "keep/k.txt", cwd=w)
++            check(f"S4 第 {at} 個間隙:下一支指令照常、狀態乾淨、記錄不在", r.returncode == 0 and e.dirty(w) == "" and not _evsl_note(e, w).exists(), r.stderr + e.dirty(w)[:200])
++            r = _evsl_slim(w)
++            check(f"S4 第 {at} 個間隙:再跑 slim 收完", r.returncode == 0 and _evsl_on(w) == set() and e.rules(w) == _EVSL_BASE, r.stderr)
++        check("S4 前置:真的斷在三個以上不同的地方", steps >= 3, str(steps))
++        half = 0
++        for i in range(6):
++            e.git(w, "sparse-checkout", "disable")
++            _evsl_cut(e, w, 99, disturb=True, kill=1 + 350 * i)
++            _evsl_unlock(e, w)
++            left = _evsl_files(w)
++            half += 1 < left < total - 2
++            e.write(w, {"keep/k.txt": f"k{i}\n"})
++            r = e.git(w, "commit", "-qam", f"c{i}", "--no-verify", ok=False)
++            check(f"S4 途中終止 {i}(磁碟剩 {left}):全部提交之後版本庫一個檔都沒少", len(e.out(w, "ls-tree", "-r", "--name-only", "HEAD").splitlines()) == total, r.stderr.decode())
++            r = run_inproc("prose-lint", "keep/k.txt", cwd=w)
++            check(f"S4 途中終止 {i}:下一支指令之後狀態乾淨", r.returncode == 0 and e.dirty(w) == "", r.stderr + e.dirty(w)[:200])
++        check("S4 前置:至少三次真的斷在途中", half >= 3, str(half))
++        half = 0
++        for i in range(5):
++            e.git(w, "sparse-checkout", "disable")
++            _evsl_cut(e, w, 99, kill=1 + 350 * i)
++            _evsl_unlock(e, w)
++            half += 1 < _evsl_files(w) < total - 2
++            check(f"S4 沒有別的程式干擾、途中終止 {i}:還沒跑任何指令,狀態就是乾淨的", e.dirty(w) == "", e.dirty(w)[:200])
++        check("S4 前置:這一組也至少三次真的斷在途中", half >= 3, str(half))
++        r = _evsl_slim(w)
++        check("S4 最後再跑 slim 收完", r.returncode == 0 and _evsl_on(w) == set() and e.dirty(w) == "", r.stderr)
++        # 斷掉之後人自己還原:不會被收回去
++        _evsl_cut(e, w, 99, kill=300) if e.git(w, "sparse-checkout", "disable") else None
++        _evsl_unlock(e, w)
++        e.git(w, "sparse-checkout", "disable")
++        r = run_inproc("prose-lint", "keep/k.txt", cwd=w)
++        n = _evsl_files(w)
++        check("S4 記錄還在時人自己還原:證據都在、記錄不在、指令照常", r.returncode == 0 and n == total - 2 and not _evsl_note(e, w).exists(), f"{n} {r.stderr}")
++        e.git(w, "sparse-checkout", "disable")
++        _evsl_note(e, w).write_text("", encoding="utf-8")
++        (w / _EVSL_RR / "l0/r0.md").unlink()
++        run_inproc("prose-lint", "keep/k.txt", cwd=w)
++        check("S4 記錄還在、人還原之後自己刪了一份:刪除照樣看得到,不會被標成沒取出", e.dirty(w).startswith("D ") and "l0/r0.md" in e.dirty(w) and not _evsl_note(e, w).exists(), e.dirty(w)[:200])
++        # 索引鎖被占:開工作區照樣成功
++        lock = e.top / "hold.sh"
++        lock.write_text(f"#!/bin/sh\n# lumos-evidence-hook\n: > \"$(git rev-parse --git-path index.lock)\"\nexec '{_EVSL_SCRIPTS}/hooks/post-checkout' \"$@\"\n", encoding="utf-8")
++        hd = e.top / "hk"
++        hd.mkdir()
++        shutil.copy(lock, hd / "post-checkout")
++        (hd / "post-checkout").chmod(0o755)
++        e.git(e.main, "config", "core.hooksPath", str(hd))
++        w2, r = e.tree("w2", ok=False)
++        _evsl_unlock(e, w2)
++        check("S4 索引鎖被占:開工作區離開碼 0、有講原因、檔都在", r.returncode == 0 and "index.lock" in r.stderr.decode("utf-8", "replace") and e.dirty(w2) == ""
++              and _evsl_files(w2) == total - 2, r.stderr.decode("utf-8", "replace"))
++    _evsl_case(go, names=tuple(f"l{i}" for i in range(250)), files=tuple(f"r{j}.md" for j in range(8)))
++
++
++def t_evslim_old_commit_full():
++    """[S5] 切到舊提交、或從瘦的開舊提交的工作區:證據全放回來;切回來不自動收,跑 slim 才收。翻紅釘:掛鉤拿掉還原那段 → 前兩條紅。"""
++    def go(e):
++        w, _ = e.tree("w")
++        r = e.git(w, "checkout", "-q", "--detach", e.old)
++        said = r.stderr.decode("utf-8", "replace")
++        check("S5 切到舊提交:三個都在、講了怎麼再變小", _evsl_on(w) == _EVSL_LOOPS and e.dirty(w) == "" and "evidence slim" in said, said)
++        e.git(w, "checkout", "-q", "b-w")
++        check("S5 切回來:還是都在", _evsl_on(w) == _EVSL_LOOPS, str(_evsl_on(w)))
++        r = _evsl_slim(w)
++        check("S5 自己跑 slim:收", r.returncode == 0 and _evsl_on(w) == set() and e.dirty(w) == "", r.stdout + r.stderr)
++        w2, r = e.tree("w2", frm=w, at=e.old)
++        check("S5 從瘦的開舊提交:三個都在", _evsl_on(w2) == _EVSL_LOOPS and e.dirty(w2) == "", r.stderr.decode("utf-8", "replace"))
++        r = _evsl_slim(w2)
++        check("S5 在舊提交上跑 slim:擋下、什麼都不動", r.returncode == 2 and _evsl_on(w2) == _EVSL_LOOPS and "evidence_sparse.py" in r.stderr, r.stderr)
++    _evsl_case(go)
++
++
++def t_evslim_respects_user():
++    """[S6] 使用者自己的稀疏設定都不動;關掉的只有自己跑 slim 才再收。翻紅釘:不看規則檔有沒有別的行 → 前四條紅。"""
++    def go(e):
++        e.git(e.main, "sparse-checkout", "set", "--cone", "keep")
++        before = e.rules(e.main)
++        w, r = e.tree("w")
++        check("S6 從使用者設過的主目錄再開:規則跟它一樣、什麼都不說", e.rules(w) == before and r.stderr == b"", str(e.rules(w)) + r.stderr.decode("utf-8", "replace"))
++        e.git(w, "checkout", "-q", "-b", "other")
++        check("S6 切分支:規則沒變", e.rules(w) == before, str(e.rules(w)))
++        r = _evsl_slim(w)
++        check("S6 slim:擋下、規則沒變", r.returncode == 2 and e.rules(w) == before, r.stderr)
++        e.git(e.main, "sparse-checkout", "disable")
++        w2, _ = e.tree("w2")
++        e.git(w2, "sparse-checkout", "add", "/docs")
++        r = _evsl_slim(w2)
++        check("S6 瘦的工作區自己加了一行:slim 擋下、講是哪一行、那行還在", r.returncode == 2 and "/docs" in r.stderr and "/docs" in e.rules(w2), r.stderr)
++        w3, _ = e.tree("w3")
++        e.git(w3, "sparse-checkout", "disable")
++        e.git(w3, "checkout", "-q", "-b", "o3")
++        e.write(e.main, {"z.txt": "z\n"})
++        e.commit(e.main, "z")
++        e.git(w3, "merge", "-q", "main")
++        check("S6 關掉之後切分支、併主線:三個都在", _evsl_on(w3) == _EVSL_LOOPS, str(_evsl_on(w3)))
++        r = _evsl_slim(w3)
++        check("S6 關掉之後自己跑 slim:收", r.returncode == 0 and _evsl_on(w3) == set(), r.stderr)
++    _evsl_case(go)
++
++
++def t_evslim_shared_config_guard():
++    """[S7] 共用設定有 core.worktree 或 core.bare 是 true:什麼設定都不動。翻紅釘:拿掉那道檢查 → 紅。"""
++    for key, val in (("core.bare", "true"), ("core.worktree", "MAIN")):
++        def go(e, key=key, val=val):
++            w, _ = e.tree("w", at=e.old)          # 舊提交:掛鉤不收,共用設定還沒被動過
++            e.git(w, "checkout", "-q", e.new)
++            e.git(e.main, "config", key, str(e.main) if val == "MAIN" else val)
++            cfg = (e.main / ".git" / "config").read_bytes()
++            r = _evsl_slim(w)
++            check(f"S7 {key}:擋下、點名、共用設定逐位元組不變、證據都在", r.returncode == 2 and key in r.stderr and (e.main / ".git" / "config").read_bytes() == cfg and _evsl_on(w) == _EVSL_LOOPS, r.stderr)
++            w2, r = e.tree("w2", frm=w)
++            check(f"S7 {key}:開新工作區照樣成功、是完整的", r.returncode == 0 and _evsl_on(w2) == _EVSL_LOOPS, r.stderr.decode("utf-8", "replace"))
++        _evsl_case(go)
++
++
++def t_evslim_off_is_untouched():
++    """[S8] 平常切分支、取單一檔、完整的工作區:掛鉤不啟動 Python、不動共用設定。翻紅釘:掛鉤先找 Python 再判斷 → 紅。"""
++    def go(e):
++        fake = e.top / "bin"
++        fake.mkdir()
++        for n in ("python3.14", "python3.15", "python3.16", "python3", "python", "py"):
++            (fake / n).write_text(f"#!/bin/sh\necho ran >> '{e.top}/ran'\nexit 1\n", encoding="utf-8")
++            (fake / n).chmod(0o755)
++        env = {**os.environ, "PATH": f"{fake}:{os.environ['PATH']}"}
++        env.pop("LUMOS_PYTHON", None)
++        w, _ = e.tree("w", at=e.old)
++        e.git(w, "checkout", "-q", e.new)
++        cfg = (e.main / ".git" / "config").read_bytes()
++        e.git(w, "checkout", "-q", "-b", "other", env=env)
++        e.git(w, "checkout", "-q", "HEAD~1", "--", "keep/k.txt", env=env)
++        e.git(w, "checkout", "-q", e.old, env=env)
++        check("S8 完整的工作區切分支、取單一檔、切舊提交:沒啟動 Python、共用設定不變、三個都在",
++              not (e.top / "ran").exists() and (e.main / ".git" / "config").read_bytes() == cfg and _evsl_on(w) == _EVSL_LOOPS)
++        w2, _ = e.tree("w2")
++        e.git(w2, "checkout", "-q", "-b", "o2", env=env)
++        e.git(w2, "checkout", "-q", "HEAD", "--", "keep/k.txt", env=env)
++        check("S8 瘦的工作區切分支、取單一檔:沒啟動 Python、還是瘦的", not (e.top / "ran").exists() and _evsl_on(w2) == set())
++        (fake / "git").write_text(f"#!/bin/sh\necho git >> '{e.top}/asked'\nexit 1\n", encoding="utf-8")
++        (fake / "git").chmod(0o755)
++        hook = str(_EVSL_SCRIPTS / "hooks/post-checkout")
++        r = subprocess.run([hook, e.new, e.new, "0"], cwd=w2, env=env, capture_output=True, check=False)
++        check("S8 只取單一檔:連 git 都不問就結束", r.returncode == 0 and not (e.top / "asked").exists())
++        subprocess.run([hook, e.new, e.new, "1"], cwd=w2, env=env, capture_output=True, check=False)
++        check("S8 ★對照★ 切分支會問(證明上一條的記號抓得到)", (e.top / "asked").exists())
++        (fake / "git").unlink()
++        e.git(e.main, "worktree", "add", "-q", "--detach", str(e.top / "w3"), "main", env=env)
++        check("S8 ★對照★ 開新工作區會啟動 Python(證明上面的記號抓得到)", (e.top / "ran").exists())
++    _evsl_case(go)
++
++
++def t_evslim_clone():
++    """[S9] 審查複本:瘦的、停在指定提交;切到舊提交證據會回來;不合的都不留半套。翻紅釘:複本不放掛鉤 → 切舊提交那條紅。"""
++    def go(e):
++        up = e.top / "up.git"
++        e.git(e.top, "init", "-q", "--bare", str(up))
++        e.git(e.main, "remote", "add", "up", str(up))
++        w, _ = e.tree("w")
++        e.write(w, {"feat.txt": "f\n"})
++        tip = e.commit(w, "feat")
++        e.git(w, "push", "-q", "up", "HEAD:refs/heads/main")
++        e.git(w, "fetch", "-q", "up")
++        c = e.top / "c 本"
++        r = run_inproc("evidence", "clone", str(c), "--at", "up/main", cwd=w)
++        check("S9 停在來源的 up/main、迴圈不在磁碟、狀態乾淨", r.returncode == 0 and e.out(c, "rev-parse", "HEAD") == tip and _evsl_on(c) == set() and e.dirty(c) == "", r.stdout + r.stderr)
++        r = run_inproc("evidence", "fetch", "甲", cwd=c)
++        check("S9 複本裡補取得到", r.returncode == 0 and _evsl_on(c) == {"甲"}, r.stderr)
++        r = e.git(c, "worktree", "add", "-q", "--detach", str(e.top / "cw"))
++        said = r.stderr.decode("utf-8", "replace")
++        check("S9 從複本再開工作區:跟複本一樣只有甲、狀態乾淨、不說證據都在", _evsl_on(e.top / "cw") == {"甲"} and e.dirty(e.top / "cw") == "" and "跟開它的那個工作區一樣" in said, said)
++        gl = e.top / "gitconfig"
++        gl.write_text(f"[core]\n\thooksPath = {e.top}/none\n", encoding="utf-8")
++        e.git(c, "checkout", "-q", e.old, env={**os.environ, "GIT_CONFIG_GLOBAL": str(gl)})
++        check("S9 切到舊提交(全域另設了掛鉤路徑):三個都在", _evsl_on(c) == _EVSL_LOOPS, str(_evsl_on(c)))
++        d = e.top / "d"
++        r = run_inproc("evidence", "clone", str(d), "--at", e.old, cwd=w)
++        check("S9 指定舊提交:給完整的並講明", r.returncode == 0 and _evsl_on(d) == _EVSL_LOOPS and "完整" in r.stdout + r.stderr, r.stdout + r.stderr)
++        for label, dest, extra in (("提交不存在", e.top / "n1", ("--at", "nope")), ("目的地在工作區裡", w / "sub", ()), ("目的地在 .git 裡", e.main / ".git" / "x", ())):
++            r = run_inproc("evidence", "clone", str(dest), *extra, cwd=w)
++            check(f"S9 {label}:擋下、不建資料夾", r.returncode == 2 and not dest.exists(), r.stderr)
++        r = run_inproc("evidence", "clone", str(d), cwd=w)
++        check("S9 目的地已存在:擋下、內容不動", r.returncode == 2 and e.out(d, "rev-parse", "HEAD") == e.old, r.stderr)
++        r = run_inproc("evidence", "clone", "rel", cwd=e.top / "c 本")
++        check("S9 相對路徑以目前目錄算(在複本裡面 → 擋)", r.returncode == 2 and not (c / "rel").exists() and not (e.main / "rel").exists(), r.stderr)
++        alone = e.top / "alone"
++        alone.mkdir()
++        for n in ("lumos", "evidence_sparse.py"):
++            shutil.copy(_EVSL_SCRIPTS / n, alone / n)
++        r = subprocess.run([sys.executable, str(alone / "lumos"), "evidence", "clone", str(e.top / "n2")], cwd=w, capture_output=True, text=True, check=False)
++        check("S9 旁邊沒有這支掛鉤的 lumos:擋下、不建資料夾", r.returncode == 2 and not (e.top / "n2").exists() and "post-checkout" in r.stderr, r.stderr)
++    _evsl_case(go)
++
++
++def t_evslim_fetch_cmd():
++    """[S10] 指名取回;有一個找不到就一個都不取。翻紅釘:先取再報錯 → 紅。"""
++    def go(e):
++        w, _ = e.tree("w")
++        for bad in ("沒有", "..", "*", "甲/r1-a.md"):
++            r = run_inproc("evidence", "fetch", "甲", bad, cwd=w)
++            check(f"S10 夾一個 {bad}:擋下、點名、一個都沒取", r.returncode == 2 and bad in r.stderr and _evsl_on(w) == set(), r.stderr)
++        r = run_inproc("evidence", "fetch", cwd=w)
++        check("S10 一個都沒給:用法錯", r.returncode == 2 and _evsl_on(w) == set(), r.stderr)
++        r = run_inproc("evidence", "fetch", "甲", "乙", cwd=w)
++        check("S10 取兩個:都在、狀態乾淨", r.returncode == 0 and _evsl_on(w) == {"甲", "乙"} and e.dirty(w) == "", r.stderr)
++        r = run_inproc("evidence", "fetch", "甲", cwd=e.main)
++        check("S10 完整的工作區:照常、什麼都不用做", r.returncode == 0 and e.rules(e.main) is None, r.stderr)
++    _evsl_case(go)
++
++
++def t_evslim_precommit_unaddable():
++    """[S11] 證據資料夾有加不進 git 的檔就擋提交;照印的做就過;已放進範圍、只是不想提交的不擋。
++    翻紅釘:整個資料夾一起試加 → 改既有那條紅;列檔不帶 -z → 中文對照那條紅。"""
++    def go(e):
++        w, _ = e.tree("w")
++        rep = w / _EVSL_RR / "甲" / "r1-a.md"
++        rep.parent.mkdir(parents=True)
++        rep.write_text("改寫沒取出的\n", encoding="utf-8")
++        e.write(w, {"keep/k.txt": "k2\n"})
++        r = e.git(w, "commit", "-qam", "x", ok=False)
++        said = r.stderr.decode("utf-8", "replace")
++        check("S11 改寫沒取出的既有報告:擋下、點名", r.returncode == 1 and "甲/r1-a.md" in said and "evidence fetch" in said, said)
++        r = run_inproc("evidence", "fetch", "甲", cwd=w)
++        check("S11 放進範圍不會蓋掉改動", r.returncode == 0 and rep.read_text(encoding="utf-8") == "改寫沒取出的\n", r.stderr)
++        r = e.git(w, "commit", "-qm", "只提交別的", "keep/k.txt", ok=False)
++        check("S11 已放進範圍、中文名、只是不想提交:不擋", r.returncode == 0, r.stderr.decode("utf-8", "replace"))
++        e.git(w, "checkout", "-q", "--", _EVSL_RR + "/甲")
++        e.write(w, {f"{_EVSL_RR}/全新 一/r1.md": "手寫\n", "keep/k.txt": "k3\n"})
++        r = e.git(w, "commit", "-qam", "y", ok=False)
++        said = r.stderr.decode("utf-8", "replace")
++        check("S11 手寫新迴圈:擋下", r.returncode == 1 and "全新 一" in said, said)
++        cmds = re.findall(r"^ {4}(lumos evidence fetch .*|git add .*)$", said, re.M)
++        check("S11 印了兩行指令", len(cmds) == 2, said)
++        for c in cmds:
++            line = c.replace("lumos ", f"'{sys.executable}' '{GRAPHCTL}' ", 1) if c.startswith("lumos ") else c
++            r = subprocess.run(["bash", "-c", line], cwd=w, capture_output=True, text=True, check=False)
++            check(f"S11 照印的跑:{c[:20]}", r.returncode == 0, r.stderr)
++        r = e.git(w, "commit", "-qam", "y", ok=False)
++        check("S11 照做之後提交得過、報告在提交裡", r.returncode == 0 and "全新 一/r1.md" in e.git(w, "ls-tree", "-r", "-z", "--name-only", "HEAD").stdout.decode(), r.stderr.decode("utf-8", "replace"))
++        e.write(e.main, {f"{_EVSL_RR}/甲/r9.md": "x\n", "keep/k.txt": "m\n"})
++        r = e.git(e.main, "commit", "-qam", "m", ok=False)
++        check("S11 ★對照★ 完整的工作區有沒追蹤的證據:不擋", r.returncode == 0, r.stderr.decode("utf-8", "replace"))
++    _evsl_case(go)
++
++    def star(e):
++        w, _ = e.tree("w")
++        run_inproc("evidence", "fetch", "中a文", cwd=w)
++        e.write(w, {f"{_EVSL_RR}/中*文/r1-a.md": "改寫\n", "keep/k.txt": "k2\n"})
++        r = e.git(w, "commit", "-qam", "x", ok=False)
++        check("S11 名字帶 *、另一個已放進範圍的迴圈剛好符合那個樣式:照樣擋", r.returncode == 1 and "中*文" in r.stderr.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace"))
++    _evsl_case(star, names=("中*文", "中a文"))
++
++
++# ── 大小上限 ──
++
++class _EvslPush(_Evsl):
++    """加一個遠端 origin(main 已推)。設定檔開著;上限縮小成好測的數字(真的數字另外驗)。"""
++
++    def __init__(self, gate='{"review_evidence": {"gate": "block"}}', remote_head=True, branch="main"):
++        super().__init__(names=("甲",), hooks=False)
++        self.write(self.main, {".lumos/config.json": gate})
++        self.new = self.commit(self.main, "cfg")
++        if branch != "main":
++            self.git(self.main, "branch", "-m", branch)
++        self.up = self.top / "o.git"
++        self.git(self.top, "init", "-q", "--bare", "-b", branch, str(self.up))
++        self.git(self.main, "remote", "add", "origin", str(self.up))
++        self.git(self.main, "push", "-q", "-u", "origin", branch)
++        if remote_head:
++            self.git(self.main, "remote", "set-head", "origin", branch)
++
++    def blob(self, n, seed=0):
++        return (b"%d\n" % seed).ljust(n, b"x")
++
++    def size(self, tip="HEAD", old="0" * 40, ref="refs/heads/f", limits=(1000, 4000, 50_000)):
++        mod = _load_lumos_inproc()._evidence_module()
++        keep = mod.FILE_MAX, mod.TOTAL_MAX, mod.TREE_MAX
++        if limits:
++            mod.FILE_MAX, mod.TOTAL_MAX, mod.TREE_MAX = limits
++        try:
++            return run_inproc("evidence", "check", "--diff", f"{self.out(self.main, 'rev-parse', old) if old != '0' * 40 else old}..{self.out(self.main, 'rev-parse', tip)}",
++                              "--push-remote", "origin", "--pushed-ref", ref, "--repo", str(self.main), cwd=self.main)
++        finally:
++            mod.FILE_MAX, mod.TOTAL_MAX, mod.TREE_MAX = keep
++
++
++def _evsl_push(fn, **kw):
++    e = _EvslPush(**kw)
++    try:
++        fn(e)
++    finally:
++        e.close()
++
++
++def t_evslim_size_file_and_total():
++    """[S12] 單檔與整條分支合計的上限;先加再刪、旁支上加了又刪的照樣算。翻紅釘:只看頂端那一版 → 兩條「先加再刪」紅;拿掉完整歷史參數 → 旁支那條紅。"""
++    mod = _load_lumos_inproc()._evidence_module()
++    check("S12 上限的數字", (mod.FILE_MAX, mod.TOTAL_MAX, mod.TREE_MAX) == (5_000_000, 20_000_000, 250_000_000))
++
++    def go(e):
++        m, g = e.main, e.git
++        g(m, "checkout", "-q", "-b", "f")
++        e.write(m, {f"{_EVSL_RR}/n/a.md": e.blob(1000)})
++        e.commit(m)
++        r = e.size()
++        check("S12 剛好等於單檔上限:放行", r.returncode == 0, r.stderr)
++        e.write(m, {f"{_EVSL_RR}/n/中 b.md": e.blob(1001)})
++        e.commit(m)
++        r = e.size()
++        check("S12 多一個位元組:擋、點名那個檔、講怎麼壓、講不要刪", r.returncode == 1 and "中 b.md" in r.stderr and "evidence-xz" in r.stderr and "不要用刪證據" in r.stderr, r.stderr)
++        g(m, "rm", "-q", f"{_EVSL_RR}/n/中 b.md")
++        e.commit(m)
++        check("S12 先加再刪:照樣擋", e.size().returncode == 1)
++        g(m, "checkout", "-q", "-B", "f", "main")
++        e.write(m, {f"{_EVSL_RR}/n/{i}.md": e.blob(820, i) for i in range(5)})
++        e.commit(m)
++        r = e.size()
++        check("S12 五份各 820、合計 4100:擋、印合計", r.returncode == 1 and "合計" in r.stderr, r.stderr)
++        g(m, "checkout", "-q", "-B", "f", "main")
++        e.write(m, {f"{_EVSL_RR}/n/{i}.md": e.blob(820) for i in range(5)})
++        e.commit(m)
++        check("S12 五份內容一樣:版本庫只多一份,放行", e.size().returncode == 0)
++        g(m, "checkout", "-q", "-B", "side", "main")
++        e.write(m, {f"{_EVSL_RR}/n/big.md": e.blob(1500)})
++        e.commit(m)
++        g(m, "rm", "-q", f"{_EVSL_RR}/n/big.md")
++        e.commit(m)
++        g(m, "checkout", "-q", "-B", "f", "main")
++        e.write(m, {"q.txt": "q\n"})
++        e.commit(m)
++        g(m, "merge", "-q", "--no-ff", "--no-edit", "side")
++        check("S12 旁支上加了又刪、再併回來:擋", e.size().returncode == 1)
++        g(m, "checkout", "-q", "-B", "f", "main")
++        e.write(m, {f"{_EVSL_RR}/n/real.bin": e.blob(5_000_000)})
++        e.commit(m)
++        check("S12 真的數字 5,000,000:放行", e.size(limits=None).returncode == 0)
++        e.write(m, {f"{_EVSL_RR}/n/real.bin": e.blob(5_000_001)})
++        e.commit(m)
++        check("S12 真的數字 5,000,001:擋", e.size(limits=None).returncode == 1)
++    _evsl_push(go)
++
++
++def t_evslim_size_tree():
++    """[S13] 證據以外的總量:變大而且超過才擋;起點是整條分支的分岔點;推主線用舊頂端。
++    翻紅釘:起點改用遠端舊值 → 第二次推那條與 develop 那條紅;超過就擋不比起點 → 變小、不變兩條紅。"""
++    def go(e):
++        m, g = e.main, e.git
++        g(m, "checkout", "-q", "-b", "f")
++        e.write(m, {"big.bin": e.blob(49_000)})
++        first = e.commit(m)
++        check("S13 沒超過:放行", e.size().returncode == 0)
++        e.write(m, {"big.bin": e.blob(51_000)})
++        e.commit(m)
++        r = e.size(old=first)
++        check("S13 第二次推超過:擋、講是證據以外", r.returncode == 1 and "證據以外" in r.stderr, r.stderr)
++        g(m, "checkout", "-q", "main")
++        e.write(m, {"big.bin": e.blob(60_000)})
++        e.commit(m)
++        g(m, "push", "-q", "origin", "main")
++        g(m, "checkout", "-q", "-B", "f")
++        e.write(m, {"s.txt": ""})
++        e.commit(m)
++        check("S13 主線本來就超過、分支不變:放行", e.size().returncode == 0)
++        e.write(m, {"big.bin": e.blob(55_000)})
++        e.commit(m)
++        check("S13 主線本來就超過、分支變小:放行", e.size().returncode == 0)
++        g(m, "checkout", "-q", "main")
++        prev = e.out(m, "rev-parse", "HEAD")
++        g(m, "push", "-q", "origin", "HEAD~1:refs/heads/master")
++        g(m, "fetch", "-q", "origin")
++        e.write(m, {f"{_EVSL_RR}/n/a.md": e.blob(900), "t.txt": ""})
++        e.commit(m)
++        r = e.size(old=prev, ref="refs/heads/main")
++        check("S13 直接推 main、另有過期的 master:用 main 的舊頂端當起點,放行", r.returncode == 0, r.stderr)
++    _evsl_push(go)
++
++    def dev(e):
++        m, g = e.main, e.git
++        g(m, "checkout", "-q", "-b", "f")
++        e.write(m, {f"{_EVSL_RR}/n/{i}.md": e.blob(800, i) for i in range(3)})
++        first = e.commit(m)
++        e.write(m, {f"{_EVSL_RR}/n/{i}.md": e.blob(800, i) for i in range(3, 6)})
++        e.commit(m)
++        r = e.size(old=first)
++        check("S13 主線叫 develop 又沒設遠端預設分支:拆兩批也擋得到、講明是找不到主線才從頭算", r.returncode == 1 and "合計" in r.stderr and "找不到主線" in r.stderr, r.stderr)
++    _evsl_push(dev, remote_head=False, branch="develop")
++
++
++def t_evslim_size_ignores_mainline():
++    """[S14] 從主線併進來的、主線既有內容搬位置的不算。翻紅釘:排除清單拿掉主線 → 紅。"""
++    def go(e):
++        m, g = e.main, e.git
++        g(m, "checkout", "-q", "-b", "f")
++        e.write(m, {"q.txt": "q\n"})
++        e.commit(m)
++        g(m, "checkout", "-q", "main")
++        e.write(m, {f"{_EVSL_RR}/n/big.md": e.blob(2000)})
++        e.commit(m)
++        g(m, "push", "-q", "origin", "main")
++        g(m, "checkout", "-q", "f")
++        g(m, "merge", "-q", "--no-edit", "main")
++        check("S14 併主線帶進大檔:放行", e.size().returncode == 0)
++        g(m, "mv", f"{_EVSL_RR}/n", f"{_EVSL_RR}/n2")
++        e.commit(m)
++        check("S14 只是搬位置:放行", e.size().returncode == 0)
++        check("S14 頂端已在主線上:放行", e.size(tip="main", ref="refs/tags/v1").returncode == 0)
++    _evsl_push(go)
++
++
++def t_evslim_size_no_escape():
++    """[S15] 自己關開關、設定檔換編碼、git 查不到:照樣擋;修壞掉的設定檔推得過。翻紅釘:只讀被推的那一版 → 前三條紅。"""
++    big = {f"{_EVSL_RR}/n/big.md": b"y" * 2000}
++
++    def go(e):
++        m, g = e.main, e.git
++        g(m, "checkout", "-q", "-b", "f")
++        e.write(m, {**big, ".lumos/config.json": '{"review_evidence": {"gate": "off"}}'})
++        e.commit(m)
++        check("S15 分支自己關掉:擋", e.size().returncode == 1)
++        g(m, "checkout", "-q", "main")
++        prev = e.out(m, "rev-parse", "HEAD")
++        g(m, "merge", "-q", "f")
++        check("S15 直接推主線時順手關掉:擋", e.size(old=prev, ref="refs/heads/main").returncode == 1)
++        g(m, "reset", "-q", "--hard", prev)
++        g(m, "checkout", "-q", "-B", "f")
++        e.write(m, {**big, ".lumos/config.json": '{"review_evidence": {"gate": "block"}}'.encode("utf-16")})
++        e.commit(m)
++        check("S15 設定檔存成 UTF-16:擋", e.size().returncode == 1)
++        g(m, "checkout", "-q", "-B", "f", "main")
++        e.write(m, {"q.txt": "q\n", f"{_EVSL_RR}/n/s.md": "小\n"})
++        e.commit(m)
++        mod = _load_lumos_inproc()
++        real = mod._lens_git
++        for word in ("rev-list", "ls-tree", "merge-base", "cat-file"):
++            with _evsp_patched("_lens_git", lambda *a, word=word, **kw: None if word in a and "--batch" not in a and "blob" not in a else real(*a, **kw)):
++                r = e.size()
++            check(f"S15 git {word} 逾時:擋、講判不出", r.returncode == 1 and "判不出" in r.stderr, r.stderr)
++        check("S15 ★對照★ 同一個提交正常時放行", e.size().returncode == 0)
++    _evsl_push(go)
++
++    def broken(e):
++        m, g = e.main, e.git
++        g(m, "checkout", "-q", "-b", "f")
++        e.write(m, {".lumos/config.json": '{"review_evidence": {"gate": "block"}}'})
++        e.commit(m)
++        r = e.size()
++        check("S15 主線的設定檔是壞的、分支修好:放行", r.returncode == 0, r.stderr)
++    _evsl_push(broken, gate='{"review_evidence": {"gate": "block"')
++
++    def off(e):
++        m, g = e.main, e.git
++        g(m, "checkout", "-q", "-b", "f")
++        e.write(m, big)
++        e.commit(m)
++        r = e.size()
++        check("S15 ★對照★ 專案沒開:不查、不出聲", r.returncode == 0 and r.stderr == "" and r.stdout == "", r.stderr + r.stdout)
++        e.write(m, {".lumos/config.json": '{"review_evidence": {"gate": "warn"}}'})
++        e.commit(m)
++        r = e.size()
++        check("S15 只提醒模式:印、離開碼 0", r.returncode == 0 and "big.md" in r.stderr, r.stderr)
++    _evsl_push(off, gate="{}")
++
++
++def t_evslim_gate_wired():
++    """[S16] 推送前掛鉤(分支與標籤)與雲端都真的叫到、擋下時真的擋。掛鉤那半用假 lumos 實跑;雲端看流程檔。"""
++    _need_src("skills/lumos-project-notes/SKILL.md")
++    root, base, head = _ppc_repo()
++    stdin = f"refs/heads/f {head} refs/heads/f {base}\n"
++    try:
++        rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="evidence:1")
++        check("S16 推分支:證據大小回 1 → 擋下、彙總有它", rc == 1 and any(ln.startswith("evidence check") for ln in lines)
++              and any(g == "evidence-size" for g, _r in (_ppc_rows(out) or [])), out[-600:])
++        rc, lines, out = _ppc_run(root, stdin.replace("refs/heads/", "refs/tags/"), FAKE_RCS="evidence:1")
++        check("S16 推標籤:一樣擋", rc == 1 and any(ln.startswith("evidence check") for ln in lines), out[-600:])
++        rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="evidence:2")
++        check("S16 工具出錯(2):講這次沒檢查、不擋", rc == 0 and "證據大小這次沒檢查" in out, out[-600:])
++        rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="evidence:130")
++        check("S16 被中斷:整支停下", rc == 130, out[-300:])
++    finally:
++        _ppc_cleanup(root)
++    text = (_EVSL_SCRIPTS.parent / ".github/workflows/ci.yml").read_text(encoding="utf-8")
++    gates = text[text.index("\n  gates:"):text.index("\n  all-green:") if "\n  all-green:" in text else len(text)]
++    steps = [s for s in re.split(r"\n      - (?=name:|uses:)", gates) if "lumos evidence check" in s]
++    check("S16 雲端那一步在、沒有只在某個事件才跑的條件、失敗不會被吞", len(steps) == 1 and "\n        if:" not in steps[0]
++          and "continue-on-error" not in steps[0] and "|| true" not in steps[0].split("lumos evidence check")[1], str(steps))
++    body = steps[0].split("run: |")[1] if steps else ""
++    check("S16 分支名從環境變數來,不直接拼進指令", "${{" not in body, body)
++    cfg = json.loads((_EVSL_SCRIPTS.parent / ".lumos/config.json").read_text(encoding="utf-8"))
++    check("S16 這個 repo 開著", cfg.get("review_evidence") == {"gate": "block"}, str(cfg.get("review_evidence")))
++
++
++def t_evslim_conflict_and_names():
++    """[S17] 瘦的工作區解合併衝突;中文兩種寫法、樣式字元、只差大小寫的名字只取回指名的那一個。"""
++    def go(e):
++        w, _ = e.tree("w")
++        run_inproc("evidence", "fetch", "甲", cwd=w)
++        e.write(w, {f"{_EVSL_RR}/甲/r1-a.md": "分支\n"})
++        e.commit(w, "w")
++        check("S17 前置:收回去", _evsl_slim(w).returncode == 0 and _evsl_on(w) == set())
++        e.write(e.main, {f"{_EVSL_RR}/甲/r1-a.md": "主線\n"})
++        e.commit(e.main, "m")
++        r = e.git(w, "merge", "--no-edit", "main", ok=False)
++        f = w / _EVSL_RR / "甲" / "r1-a.md"
++        check("S17 衝突檔在磁碟、有衝突記號", r.returncode == 1 and "<<<<<<<" in f.read_text(encoding="utf-8"), str(r.stdout))
++        r = run_inproc("evidence", "fetch", "甲", cwd=w)
++        f.write_text("解完\n", encoding="utf-8")
++        e.git(w, "add", _EVSL_RR + "/甲")
++        c = e.git(w, "commit", "-q", "--no-edit", ok=False)
++        check("S17 放進範圍、解完、提交得過", r.returncode == 0 and c.returncode == 0 and e.dirty(w) == "", r.stderr + c.stderr.decode("utf-8", "replace"))
++    _evsl_case(go)
++    nfd = unicodedata.normalize("NFD", "é")
++
++    def names(e):
++        w, _ = e.tree("w")
++        for n in (nfd, "中*文", "中a文"):
++            r = run_inproc("evidence", "fetch", n, cwd=w)
++            check(f"S17 取回 {n!a}:只有它回來", r.returncode == 0 and _evsl_on(w) == {unicodedata.normalize("NFC", n)} and e.dirty(w) == "", f"{_evsl_on(w)} {r.stderr}")
++            _evsl_slim(w)
++        r = run_inproc("evidence", "fetch", "loop", cwd=w)
++        check("S17 只差大小寫的名字(版本庫是 Loop):擋下、不猜", r.returncode == 2 and _evsl_on(w) == set(), r.stderr)
++    _evsl_case(names, names=(nfd, "中*文", "中a文", "Loop"))
++
++
++def t_evslim_docs():
++    """[S18] 手冊找得到瘦身、還原、退回;派工範本用固定指令開複本。"""
++    _need_src("skills/lumos-project-notes/SKILL.md")
++    root = _EVSL_SCRIPTS.parent / "skills"
++    man = (root / "lumos-project-notes/commands/06-代碼審與推送.md").read_text(encoding="utf-8")
++    for w in ("lumos evidence slim", "git sparse-checkout disable", "extensions.worktreeConfig", "lumos evidence fetch"):
++        check(f"S18 推送手冊有 {w}", w in man)
++    tpl = (root / "lumos-design-loop/templates.md").read_text(encoding="utf-8")
++    check("S18 派工範本用固定指令開複本、換版本用 checkout", "lumos evidence clone" in tpl and "git checkout" in tpl)
++
++
++def t_evslim_old_program_blocked():
++    """[S19] reset 到舊提交(掛鉤不會被叫)而證據還沒取出:提交與推送都擋,照印的還原之後就過。翻紅釘:拿掉任一支掛鉤那段 → 對應那條紅。"""
++    def go(e):
++        w, _ = e.tree("w")
++        up = e.top / "o.git"
++        e.git(e.top, "init", "-q", "--bare", str(up))
++        e.git(w, "remote", "add", "origin", str(up))
++        e.git(w, "reset", "-q", "--hard", e.old)
++        check("S19 前置:真的停在缺證據的舊提交", _evsl_on(w) == set())
++        e.write(w, {"docs/only.md": "只改文件\n"})
++        e.git(w, "add", "docs")
++        r = e.git(w, "commit", "-qm", "x", ok=False)
++        check("S19 提交:擋下、印還原指令", r.returncode == 1 and "git sparse-checkout disable" in r.stderr.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace"))
++        r = e.git(w, "push", "-q", "origin", "HEAD:refs/heads/x", ok=False)
++        said = r.stderr.decode("utf-8", "replace")
++        check("S19 推送:擋下、印還原指令、不是先被版本握手擋", r.returncode != 0 and "git sparse-checkout disable" in said and "版本對不上" not in said, said)
++        e.git(w, "sparse-checkout", "disable")
++        check("S19 還原之後:提交與推送都過", e.git(w, "commit", "-qm", "x", ok=False).returncode == 0 and e.git(w, "push", "-q", "origin", "HEAD:refs/heads/x", ok=False).returncode == 0)
++    _evsl_case(go)
++    texts = [(_EVSL_SCRIPTS / "hooks" / h).read_text(encoding="utf-8") for h in ("pre-commit", "pre-push", "post-checkout")]
++    blocks = {t[t.index("# ── evidence-old begin"):t.index("# ── evidence-old end")] for t in texts if "# ── evidence-old begin" in t}
++    check("S19 三支掛鉤的判斷逐字相同", len(blocks) == 1 and all("# ── evidence-old begin" in t for t in texts), str(len(blocks)))
++
++
++def t_evslim_worktree_config_removed():
++    """[S20] 個別設定被拿掉、工作區還瘦著:要用證據的指令擋下。翻紅釘:只看稀疏設定開著沒 → 紅。"""
++    def go(e):
++        w, _ = e.tree("w")
++        e.git(e.main, "config", "--unset", "extensions.worktreeConfig")
++        r = run_inproc("quote-check", str(w / _EVSL_RR / "甲/r1-a.md"), "--spec", str(w / "keep/k.txt"), cwd=w)
++        check("S20 擋下、標準輸出空、講是哪個設定", r.returncode == 2 and r.stdout == "" and "extensions.worktreeConfig" in r.stderr, r.stdout + r.stderr)
++        w2, _ = e.tree("w2", at=e.old)
++        r = run_inproc("prose-lint", "keep/k.txt", cwd=w2)
++        check("S20 ★對照★ 完整的工作區照常", r.returncode == 0, r.stderr)
++    _evsl_case(go)
++
++
++def t_evslim_refuses_without_hook():
++    """[S21] 掛鉤在受版控的樹裡、沒有、或同名的是別人的:不收。翻紅釘:只看檔在不在 → 別人的那條紅。"""
++    def go(e):
++        w, _ = e.tree("w", at=e.old)
++        e.git(w, "checkout", "-q", e.new)
++        hd = e.top / "hk"
++        hd.mkdir()
++        for label, val in (("相對路徑、指到樹裡", "scripts/hooks"), ("資料夾裡沒有", str(hd)), ("別人的同名掛鉤", str(hd))):
++            if val == "scripts/hooks":
++                (w / "scripts/hooks").mkdir()
++                shutil.copy(_EVSL_SCRIPTS / "hooks/post-checkout", w / "scripts/hooks/post-checkout")
++            if label.startswith("別人"):
++                (hd / "post-checkout").write_text("#!/bin/sh\ncommand -v git-lfs >/dev/null 2>&1\n", encoding="utf-8")
++            e.git(e.main, "config", "core.hooksPath", val)
++            r = _evsl_slim(w)
++            check(f"S21 {label}:擋下、講原因、證據都在", r.returncode == 2 and "post-checkout" in r.stderr and _evsl_on(w) == _EVSL_LOOPS, r.stderr)
++            shutil.rmtree(w / "scripts/hooks", ignore_errors=True)
++        r = run_inproc("evidence", "auto", cwd=w)
++        check("S21 掛鉤叫的那支也一樣不收", r.returncode != 0 and _evsl_on(w) == _EVSL_LOOPS, r.stderr)
++        e.git(e.main, "config", "core.hooksPath", str(_EVSL_SCRIPTS / "hooks"))
++        check("S21 ★對照★ 換回自己的掛鉤就收", _evsl_slim(w).returncode == 0 and _evsl_on(w) == set())
++    _evsl_case(go)
++
++
++def t_evslim_hook_not_vendored():
++    """[S22] 裝到、更新、從別的專案卸載,都不帶這支掛鉤、不動專案自己的同名掛鉤。翻紅釘:卸載照來源資料夾逐檔刪 → 紅。"""
++    m = _load_lumos_inproc()
++    src = _EVSL_SCRIPTS.parent
++    check("S22 只留在來源的名單有它、安裝清單沒有它", m._SOURCE_ONLY_HOOKS == ("scripts/hooks/post-checkout",) and "scripts/hooks/post-checkout" not in m._VENDORED_ALL)
++    top = Path(tempfile.mkdtemp(prefix="gctl-evsl-"))
++    try:
++        for own in (True, False):
++            p = top / f"p{own}"
++            (p / "scripts/hooks").mkdir(parents=True)
++            _evsp_git(p, "init", "-q")
++            mine = p / "scripts/hooks/post-checkout"
++            if own:
++                mine.write_text("#!/bin/sh\n# 專案自己的\n", encoding="utf-8")
++            for step in ("安裝", "更新"):
++                m._vendor_toolchain(src, p, "p", no_pull=True, allow_stale=True)
++                check(f"S22 {step}(專案{'有' if own else '沒有'}同名掛鉤)", (mine.read_text(encoding="utf-8") == "#!/bin/sh\n# 專案自己的\n") if own else not mine.exists())
++            check("S22 前置:真的裝了", (p / "scripts/hooks/pre-push").is_file())
++            m._deinit_remove_vendored(p, src)
++            check(f"S22 卸載(專案{'有' if own else '沒有'}同名掛鉤)", not (p / "scripts/hooks/pre-push").exists() and ((mine.read_text(encoding="utf-8") == "#!/bin/sh\n# 專案自己的\n") if own else not mine.exists()))
++    finally:
++        shutil.rmtree(top, ignore_errors=True)
++
++
++def t_evslim_reader_lock():
++    """[S23] 別的指令正在讀證據時不收;讀完就收。翻紅釘:入口不持鎖 → 第一條紅。"""
++    def go(e):
++        w, _ = e.tree("w")
++        got = {}
++
++        def busy(*a, **kw):
++            got["r"] = subprocess.run([sys.executable, GRAPHCTL, "evidence", "slim"], cwd=w, capture_output=True, text=True, check=False)
++            got["on"] = _evsl_on(w)
++            got["other"] = subprocess.run([sys.executable, GRAPHCTL, "evidence", "fetch", "乙"], cwd=w, capture_output=True, text=True, check=False)
++            got["peer"] = subprocess.run([sys.executable, GRAPHCTL, "quote-check", str(w / _EVSL_RR / "乙/r1-a.md"), "--spec", str(w / "keep/k.txt")], cwd=w, capture_output=True, text=True, check=False)
++            return 0
++        with _evsp_patched("cmd_quote_check", busy):
++            run_inproc("quote-check", str(w / _EVSL_RR / "甲/r1-a.md"), "--spec", str(w / "keep/k.txt"), cwd=w)
++        check("S23 前置:讀的那支補取了甲", got.get("on") == {"甲"}, str(got.get("on")))
++        check("S23 正在讀:擋下、講原因", got["r"].returncode == 2 and "正在讀" in got["r"].stderr, got["r"].stderr)
++        check("S23 正在讀的時候別人照樣補取", got["other"].returncode == 0 and _evsl_on(w) == {"甲", "乙"}, got["other"].stderr)
++        check("S23 兩支讀的指令同時跑:不互等、不擋", "擋下:[證據補取]" not in got["peer"].stderr and "這份審查報告裡" in got["peer"].stderr, got["peer"].stdout + got["peer"].stderr)
++        r = _evsl_slim(w)
++        check("S23 讀完再跑:收", r.returncode == 0 and _evsl_on(w) == set(), r.stderr)
++    _evsl_case(go)

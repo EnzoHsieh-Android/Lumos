@@ -491,7 +491,7 @@ def t_newproj_push_summary_is_read():
           "reread": {"gate": "note-reread", "kind": "covered", "undecided": 0}, "secret-scan": {"gate": "secret-scan", "kind": "passed", "undecided": 0, "content_commits": 1},
           "contract-diff": {"gate": "contract-diff", "kind": "passed", "undecided": 0, "compared": 1}, "room-guard": {"gate": "room-guard", "kind": "passed", "undecided": 0, "databases": 1}}      # 這一道總表不看,下面拿掉
     check("S4 ★前置★ 每一道有閘名的檢查這裡都有樣本", hooks == sorted(ok), f"{hooks}")
-    fine = [f"passed\t{g}\tr\t離開碼 0" for g in (*ok, "anchor", "anchor-baseline")]
+    fine = [f"passed\t{g}\tr\t離開碼 0" for g in (*ok, "anchor", "anchor-baseline", "evidence-size")]      # 後三道總表不看,彙總照帶
     del ok["room-guard"]
 
     def go(b):
@@ -541,7 +541,7 @@ def t_newproj_push_summary_is_read():
                     return e | {"book": f.name}
             return None
         e = push(fine, events=ok.values())
-        check("S4 沒擋下的推送也記一筆彙總,帶每道的結果,而且記在本機帳", e and e["kind"] == "passed" and set(e["states"].values()) == {"passed"} and len(e["states"]) == 12
+        check("S4 沒擋下的推送也記一筆彙總,帶每道的結果,而且記在本機帳", e and e["kind"] == "passed" and set(e["states"].values()) == {"passed"} and len(e["states"]) == 13
               and e["book"] == ".governance-local.jsonl", str(e))
         t = states()
         check("S4 ★前置★ 每道檢查都查完、彙總也說沒擋 → 全部說放行", all(t[row_of[g]] == "ran" for g in ok), str({g: t[row_of[g]] for g in ok}))

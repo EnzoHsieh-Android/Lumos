@@ -1538,9 +1538,9 @@ def t_vendored_file_list_matches_what_install_ships():
     tracked = sp.run(["git", "ls-files", *m._VENDORED_TREE_DIRS], cwd=repo,
                      capture_output=True, text=True).stdout.split()
     tracked = {t for t in tracked if "__pycache__" not in t}
-    check("跳過清單 = 工具鏈 repo 裡那兩個目錄底下受版控的每一支檔",
-          set(m._VENDORED_TREE_FILES) == tracked,
-          f"少登記:{sorted(tracked - set(m._VENDORED_TREE_FILES))} 多登記:{sorted(set(m._VENDORED_TREE_FILES) - tracked)}")
+    check("跳過清單 = 工具鏈 repo 裡那兩個目錄底下受版控的每一支檔,扣掉寫明只留在來源的",
+          set(m._VENDORED_TREE_FILES) == tracked - set(m._SOURCE_ONLY_HOOKS) and set(m._SOURCE_ONLY_HOOKS) <= tracked,
+          f"少登記:{sorted(tracked - set(m._VENDORED_TREE_FILES) - set(m._SOURCE_ONLY_HOOKS))} 多登記:{sorted(set(m._VENDORED_TREE_FILES) - tracked)}")
     check("工具鏈根目錄那幾支也在清單裡", set(m._VENDORED_TOOLKIT) <= m._VENDORED_ALL, "")
     # 路徑正規化:./ 開頭、反斜線都要認得;★只比對整條路徑★,不是字首
     iv = lambda x: m._posix_norm(x) in m._VENDORED_ALL

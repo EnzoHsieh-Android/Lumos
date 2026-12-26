@@ -21,7 +21,7 @@
 
 set -u
 
-# ── path-clean begin(三支 git 掛鉤同一段,t_r6sh_path_verbatim 逐字守一致;要排在任何裸名指令之前)──
+# ── path-clean begin(四支 git 掛鉤同一段,t_r6sh_path_verbatim 逐字守一致;要排在任何裸名指令之前)──
 # PATH 的空項、. 與相對項等於從目前目錄找(POSIX),掛鉤的目前目錄就是 repo 根;先濾成只剩絕對項,空了退回 /usr/bin:/bin,
 # 之後的 git、python 才不會解到 repo 裡的同名檔(回合結束檢查代碼審 r6 資安席 F1;Python 入口同一件事是 _clean_path_env,
 # 見 Systems/hook信任邊界)。第一行的 env bash 在這段之前就被解析,那是環境層,這段管不到。
@@ -37,6 +37,49 @@ unset _lumos_r _lumos_p _lumos_d
 # 找專案 root (避免在 submodule / worktree 出錯)
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT" || exit 0
+
+# ── evidence-old begin(pre-commit、pre-push、post-checkout 逐字同一段,t_evslim_old_program_blocked 守)──
+# 瘦的工作區:稀疏取出開著,而且規則檔有「迴圈資料夾都不放」那一行(Systems/審查證據補取)
+_lumos_ev_slim() {
+  [ "$(git config --type=bool core.sparseCheckout 2>/dev/null)" = "true" ] &&
+    grep -qxF '!/governance/review-reports/*/' "$(git rev-parse --git-path info/sparse-checkout)" 2>/dev/null
+}
+# 瘦的,而目前的提交沒有補取模組:它的 lumos 不會自己把證據取回來,會安靜用缺的證據去算。看索引不看 HEAD(合併到一半時 HEAD 還是舊的)
+_lumos_ev_old() {
+  _lumos_ev_slim && [ -z "$(git ls-files -- scripts/evidence_sparse.py)" ]
+}
+# ── evidence-old end ──
+# git reset、變基停下來時不會叫 post-checkout,工作區會停在「缺證據、程式又不會自己補」的狀態;這裡擋下。列不出來也擋,不當成沒缺。
+if _lumos_ev_old; then
+  _ev_ls="$(git ls-files -t -- governance/review-reports 2>&1)"; _ev_rc=$?
+  if [ "$_ev_rc" -ne 0 ] || printf '%s\n' "$_ev_ls" | grep '^S ' >/dev/null; then
+    { echo "擋下:這個工作區沒放審查證據,而目前這個提交的 lumos 不會自己取回,檢查會安靜少算。先全部放回來再提交:"
+      echo "    git sparse-checkout disable"; } >&2
+    exit 1
+  fi
+fi
+# 瘦的工作區裡,不在取出範圍的證據 git 不肯加(git commit -a 會安靜漏掉),所以有就擋。會寫證據的 lumos 指令自己會先放進範圍,
+# 走到這裡的是手寫的。逐檔試加:整個資料夾一起試會漏掉「改寫沒取出的既有檔」。排在所有提早結束的地方之前。
+if _lumos_ev_slim; then
+  _ev_bad=""; _ev_loops=""; _ev_nl=$'\n'
+  while IFS= read -r -d '' _ev_f; do
+    # 列檔失敗時送一個空名字進來,跟「一個都沒有」分得開
+    if [ -z "$_ev_f" ]; then echo "擋下:問不到審查證據有哪些改動(git ls-files 失敗)。" >&2; exit 1; fi
+    [ -e "$_ev_f" ] || [ -L "$_ev_f" ] || continue
+    git --literal-pathspecs add -n -- "$_ev_f" >/dev/null 2>&1 && continue
+    _ev_bad="$_ev_bad    $_ev_f$_ev_nl"
+    _ev_l="${_ev_f#governance/review-reports/}"; _ev_l="'$(printf '%s' "${_ev_l%%/*}" | sed "s/'/'\\\\''/g")'"
+    case " $_ev_loops " in *" $_ev_l "*) ;; *) _ev_loops="${_ev_loops:+$_ev_loops }$_ev_l" ;; esac
+  done < <(git ls-files -z -m -o --exclude-standard -- governance/review-reports || printf '\0')
+  if [ -n "$_ev_bad" ]; then
+    { echo "擋下:這幾份審查證據不在這個工作區的取出範圍,git 加不進去,提交會安靜少掉它們:"
+      printf '%s' "$_ev_bad"
+      echo "把那幾個迴圈放進範圍再加進來(不想要的就移走):"
+      echo "    lumos evidence fetch $_ev_loops"
+      echo "    git add -- governance/review-reports"; } >&2
+    exit 1
+  fi
+fi
 
 # 找圖譜目錄 (docs/{slug}-knowledge/)
 GRAPH_ROOT=""
@@ -60,7 +103,7 @@ STAGED="$(git -c core.quotePath=off diff --cached --name-only)"
 # 必須在 Gate 1 之前:後面每條路徑都顯式 exit,「末段」是不可達死碼;
 # docs-only commit 在 Gate 2 就 exit 0,唯有這裡能覆蓋主場景(改文件漏同步夥伴)。
 # 警告走 stdout(2>/dev/null 只吞診斷,含版本偏斜時舊 vendored lumos 的 argparse 錯)。
-# ── python-launcher begin(三支 git 掛鉤與四支安裝腳本內嵌同一段,t_python_launcher_blocks_agree 逐字守一致)──
+# ── python-launcher begin(四支 git 掛鉤與四支安裝腳本內嵌同一段,t_python_launcher_blocks_agree 逐字守一致)──
 # 只負責找一支任何版本的 python 把 lumos 叫起來;版本判斷全交給 lumos(Systems/python直譯器選擇)。
 # 固定位置排在 python3 前面:圖形用戶端的 PATH 很短,先執行 /usr/bin/python3 會在沒裝開發工具的 Mac 跳安裝對話框。
 # LUMOS_PYTHON_SEARCH_DIRS(冒號分隔)有設就換掉固定位置——測試接縫,跟 lumos 內部那份同一個。

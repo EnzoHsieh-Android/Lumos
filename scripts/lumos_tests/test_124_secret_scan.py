@@ -1615,7 +1615,7 @@ def t_secret_scan_settings_merge_edges():
     放寬的前後值取錯欄位;被推那一版另外有鍵名提醒時把它寫的時間上限丟掉。"""
     m = _ss_mut_mod()
     cfg = {}
-    m._ss_cfg_at = lambda root, sha: cfg[sha]
+    m._ss_cfg_at = lambda root, sha, *_: cfg[sha]
     ok = ("block", None, None, None)
     cfg.update(tip=ok, base=(None, None, "BASEWHY", "BASEHINT"), m1=(None, None, "MAINWHY", "MAINHINT"))
     r = m._ss_settings("/nonexistent", "tip", "base", [("origin/main", "m1")], None)

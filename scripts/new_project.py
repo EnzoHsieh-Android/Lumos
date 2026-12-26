@@ -641,6 +641,7 @@ NOT_LISTED = {
         "known:note-audit", "known:escape-auto"),
     "工具自己的內務或只提醒不擋": ("known:delguard", "known:ledger", "known:ledger-growth", "known:daily-wrapper", "known:prepush-summary"),
     "調整既有檢查的細項,關掉它不會少一道檢查": ("file:impact.json", "file:test-layers.json", "key:review_basis", "key:note_audit"),
+    "只管審查證據佔多少空間,跟程式對不對無關;預設不開": ("gate:evidence-size", "known:evidence-size", "key:review_evidence"),
 }
 
 

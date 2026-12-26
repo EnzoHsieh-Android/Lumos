@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Enzo Hsieh
+# SPDX-License-Identifier: MIT
+# MIT licensed. Full text: scripts/lumos header, or LICENSE at
+# https://github.com/EnzoHsieh-Android/Lumos
+# lumos-evidence-hook
+# Git post-checkout hook — 新工作區不放舊審查證據;瘦的工作區切到舊提交時把證據放回來
+# (Projects/新工作區自動瘦身與證據上限_計劃 範圍 2;家 Systems/審查證據補取)
+#
+# 上面單獨那一行是識別註解:lumos evidence slim 靠它認得這支是我們的,別改寫也別刪。
+# 只在工具鏈本 repo 用,不隨工具裝到別的專案。審查複本(lumos evidence clone)的 .git/hooks 也放一份,旁邊沒有 lumos,只做放回來那一半。
+# 平常切分支只問幾次 git 就結束,不啟動 Python。離開碼恆為 0:收不收得成都不影響切分支與開工作區。
+
+set -u
+
+# ── path-clean begin(四支 git 掛鉤同一段,t_r6sh_path_verbatim 逐字守一致;要排在任何裸名指令之前)──
+# PATH 的空項、. 與相對項等於從目前目錄找(POSIX),掛鉤的目前目錄就是 repo 根;先濾成只剩絕對項,空了退回 /usr/bin:/bin,
+# 之後的 git、python 才不會解到 repo 裡的同名檔(回合結束檢查代碼審 r6 資安席 F1;Python 入口同一件事是 _clean_path_env,
+# 見 Systems/hook信任邊界)。第一行的 env bash 在這段之前就被解析,那是環境層,這段管不到。
+_lumos_r="${PATH:-}:"; _lumos_p=""
+while [ -n "$_lumos_r" ]; do
+  _lumos_d="${_lumos_r%%:*}"; _lumos_r="${_lumos_r#*:}"
+  case "$_lumos_d" in /*) _lumos_p="${_lumos_p:+$_lumos_p:}$_lumos_d" ;; esac
+done
+PATH="${_lumos_p:-/usr/bin:/bin}"; export PATH
+unset _lumos_r _lumos_p _lumos_d
+# ── path-clean end ──
+
+# git 給的三個參數:前一個提交、現在的提交、1=切分支或開工作區(0=只取單一檔)
+[ "${3:-}" = "1" ] || exit 0
+
+# ── evidence-old begin(pre-commit、pre-push、post-checkout 逐字同一段,t_evslim_old_program_blocked 守)──
+# 瘦的工作區:稀疏取出開著,而且規則檔有「迴圈資料夾都不放」那一行(Systems/審查證據補取)
+_lumos_ev_slim() {
+  [ "$(git config --type=bool core.sparseCheckout 2>/dev/null)" = "true" ] &&
+    grep -qxF '!/governance/review-reports/*/' "$(git rev-parse --git-path info/sparse-checkout)" 2>/dev/null
+}
+# 瘦的,而目前的提交沒有補取模組:它的 lumos 不會自己把證據取回來,會安靜用缺的證據去算。看索引不看 HEAD(合併到一半時 HEAD 還是舊的)
+_lumos_ev_old() {
+  _lumos_ev_slim && [ -z "$(git ls-files -- scripts/evidence_sparse.py)" ]
+}
+# ── evidence-old end ──
+if _lumos_ev_old; then
+  if git sparse-checkout disable; then
+    echo "這個提交的 lumos 不會自己取回審查證據,已經全部放回來;之後切回來要再變小就跑 lumos evidence slim。" >&2
+  else
+    { echo "提醒:這個工作區缺審查證據,而現在這個提交的 lumos 不會自己取回,檢查會安靜少算。剛才放不回來,先排除上面的原因再跑:"
+      echo "    git sparse-checkout disable"; } >&2
+  fi
+  exit 0
+fi
+
+# 剩下只有「git worktree add 剛開好、而且有補取模組」要做事:前一個提交全是 0,而且有自己的 git 資料夾
+case "${1:-}" in *[!0]*|"") exit 0 ;; esac
+[ "$(git rev-parse --absolute-git-dir)" != "$(git rev-parse --path-format=absolute --git-common-dir)" ] || exit 0
+[ -n "$(git ls-files -- scripts/evidence_sparse.py)" ] || exit 0
+_ev_lumos="$(dirname "$0")/../lumos"
+if [ ! -f "$_ev_lumos" ]; then
+  echo "這個新工作區沒有重新瘦身:掛鉤旁邊沒有 lumos(從審查複本開的就是這樣)。它帶的審查證據跟開它的那個工作區一樣。" >&2
+  exit 0
+fi
+# ── python-launcher begin(四支 git 掛鉤與四支安裝腳本內嵌同一段,t_python_launcher_blocks_agree 逐字守一致)──
+# 只負責找一支任何版本的 python 把 lumos 叫起來;版本判斷全交給 lumos(Systems/python直譯器選擇)。
+# 固定位置排在 python3 前面:圖形用戶端的 PATH 很短,先執行 /usr/bin/python3 會在沒裝開發工具的 Mac 跳安裝對話框。
+# LUMOS_PYTHON_SEARCH_DIRS(冒號分隔)有設就換掉固定位置——測試接縫,跟 lumos 內部那份同一個。
+# LUMOS_PYTHON 有設就先試它:找不到時的說明叫人設它,第一步就不能不認。只收絕對路徑、而且真的是 python
+# (post-commit 直接把程式交給它跑,不經 lumos 驗;設成 /usr/bin/true 會假成功、漏寫跳過帳);不合格就記下原因往下找,
+# 版本夠不夠仍由 lumos 判。LUMOS_PYTHON 被略過、改用別支時當場印原因與後果:lumos 自己只認 LUMOS_PYTHON,
+# 之後的檢查會因同一個值擋下(代碼審 r3、r4;印在這段裡,七個呼叫端不必各寫一份)。
+_lumos_any_python() {
+  if _lumos_any_python_find; then
+    # 取到的不是絕對路徑就當找不到(PATH 有空項或相對項時 command -v 會回 ./python3.14 這種,解到目前目錄的檔;代碼審 r6 資安席 F1)
+    case "$_LUMOS_ANY_EXE" in
+      /*|[A-Za-z]:[\\/]*) ;;
+      *) _LUMOS_NO_PY_MSG="找到的 python 是相對路徑 $_LUMOS_ANY_EXE(PATH 有空項或相對項,會解到目前目錄的檔),不用。
+$_LUMOS_ANY_NOTE$_LUMOS_NO_PY_BASE"; _LUMOS_ANY_EXE=""; _LUMOS_ANY_ARG=""; return 1 ;;
+    esac
+    if [ -n "$_LUMOS_ANY_NOTE" ]; then
+      printf '%s改用 %s;但 lumos 只認 LUMOS_PYTHON,之後提交與推送前的檢查會因這個值擋下——修正它或 unset LUMOS_PYTHON。\n' \
+        "$_LUMOS_ANY_NOTE" "$_LUMOS_ANY_EXE${_LUMOS_ANY_ARG:+ $_LUMOS_ANY_ARG}" >&2
+    fi
+    return 0
+  fi
+  _LUMOS_NO_PY_MSG="$_LUMOS_ANY_NOTE$_LUMOS_NO_PY_BASE"
+  return 1
+}
+_lumos_any_python_find() {
+  _LUMOS_ANY_EXE=""; _LUMOS_ANY_ARG=""; _LUMOS_ANY_NOTE=""
+  if [ -n "${LUMOS_PYTHON:-}" ]; then
+    case "$LUMOS_PYTHON" in
+      /*|[A-Za-z]:[\\/]*)
+        if [ -x "$LUMOS_PYTHON" ] && [ "$("$LUMOS_PYTHON" -c 'print("LUMOS_PY_OK")' 2>/dev/null | tr -d '\r')" = "LUMOS_PY_OK" ]; then
+          _LUMOS_ANY_EXE="$LUMOS_PYTHON"; return 0
+        fi
+        _LUMOS_ANY_NOTE="LUMOS_PYTHON=$LUMOS_PYTHON 不存在、不能執行或不是 python,略過。
+" ;;
+      *) _LUMOS_ANY_NOTE="LUMOS_PYTHON=$LUMOS_PYTHON 不是絕對路徑,略過(相對路徑會隨目前目錄解析到別的檔)。
+" ;;
+    esac
+  fi
+  for _c in python3.14 python3.15 python3.16; do
+    if command -v "$_c" >/dev/null 2>&1; then _LUMOS_ANY_EXE="$(command -v "$_c")"; return 0; fi
+  done
+  if [ -n "${LUMOS_PYTHON_SEARCH_DIRS+x}" ]; then
+    _dirs="$LUMOS_PYTHON_SEARCH_DIRS"
+  else
+    _dirs="/opt/homebrew/bin:/usr/local/bin:${HOME:-/nonexistent}/.local/bin"
+  fi
+  _ifs="$IFS"; IFS=":"
+  for _d in $_dirs; do
+    if [ -n "$_d" ] && [ -x "$_d/python3.14" ]; then IFS="$_ifs"; _LUMOS_ANY_EXE="$_d/python3.14"; return 0; fi
+  done
+  IFS="$_ifs"
+  for _c in python3 python; do
+    if command -v "$_c" >/dev/null 2>&1; then _LUMOS_ANY_EXE="$(command -v "$_c")"; return 0; fi
+  done
+  if command -v py >/dev/null 2>&1; then _LUMOS_ANY_EXE="$(command -v py)"; _LUMOS_ANY_ARG="-3"; return 0; fi
+  return 1
+}
+_LUMOS_NO_PY_BASE="找不到任何 python(試過 python3.14、python3.15、python3.16、固定位置、python3、python、py)。
+安裝 3.14:macOS 用 brew install python@3.14 或 uv python install 3.14;Linux 用發行版的 python3.14 套件或 uv;
+Windows 用 python.org 的安裝器或 winget install Python.Python.3.14。裝在別處就設 LUMOS_PYTHON=<那支 3.14 的絕對路徑>。"
+_LUMOS_NO_PY_MSG="$_LUMOS_NO_PY_BASE"
+# ── python-launcher end ──
+if _lumos_any_python; then
+  "$_LUMOS_ANY_EXE" ${_LUMOS_ANY_ARG:+"$_LUMOS_ANY_ARG"} "$_ev_lumos" evidence auto ||
+    echo "這個新工作區沒有瘦身(原因在上面),審查證據都在,照常可用。" >&2
+else
+  printf '這個新工作區沒有瘦身,審查證據都在:%s\n' "$_LUMOS_NO_PY_MSG" >&2
+fi
+exit 0
