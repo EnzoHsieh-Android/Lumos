@@ -816,16 +816,22 @@ def t_prepush_graph_note_runs_docs_graph():
     check("執行器不認得 --graph:退全套(不帶任何 --suite)、放行、訊息說全部測試", rg_.returncode == 0 and len(calls_g) == 2 and all("--suite" not in c and "--graph" not in c for c in calls_g) and "推送前先跑全部測試" in rg_.stderr, f"rc={rg_.returncode}\n{calls_g}\n{rg_.stderr[-300:]}")
 
 
-def t_prepush_docs_and_light_run_subset():
-    """推送前掛鉤真跑(純文件與只改圖譜的推送另有兩支):改到程式但 push-check 判 light 且 pitfalls 說 light_ok 的,
-    文件子集與 --suite keys 各自分片平行跑;keys 每片 rc3(沒對到)不擋、講明 CI 會跑全套;keys 有紅(rc1)擋(r1 合約席:這條路原本沒測試走到);
-    範圍裡夾了測試檔(既非文件也非程式)→ light_ok 假 → 全套(r1 資安席);一般程式改動照跑全套。執行器換成把參數記到檔裡的假貨。"""
-    d, kg, push, g, alog = _ppds_harness("prepush-suite")
+def _ppds_light(name):
+    """_ppds_harness 加一份風險低計劃與落點內的小改動 → (場景五樣, 主程式檔, Home 節點, 改之前的提交)。"""
+    d, kg, push, g, alog = _ppds_harness(name)
     # light:風險低計劃(全靠人驗)落點內的小改動 → push-check 印 light、pitfalls light_ok → 文件子集 + keys 各兩片
     (d / "app").mkdir(); mp = d / "app" / "main.py"; mp.write_text("x = 1\n")
     hm = kg / "Systems" / "Home.md"; hm.write_text(hm.read_text(encoding="utf-8").replace("  - tests/test_x.py\n", "  - tests/test_x.py\n  - app/main.py\n"), encoding="utf-8")
     _sg_commit(d, "add code"); base = g("rev-parse", "HEAD")
     mp.write_text("x = 1\ny = 2\n"); _sg_commit(d, "small code")
+    return (d, kg, push, g, alog), mp, hm, base
+
+
+def t_prepush_docs_and_light_run_subset():
+    """推送前掛鉤真跑(純文件、只改圖譜、改到要跑全套的推送另有三支):改到程式但 push-check 判 light 且 pitfalls 說 light_ok 的,
+    文件子集與 --suite keys 各自分片平行跑;keys 每片 rc3(沒對到)不擋、講明 CI 會跑全套;keys 有紅(rc1)擋(r1 合約席:這條路原本沒測試走到)。
+    執行器換成把參數記到檔裡的假貨。"""
+    (d, _kg, push, g, alog), _mp, _hm, base = _ppds_light("prepush-suite")
     r, calls = push(base, g("rev-parse", "HEAD"))
     ks = [c for c in calls if "--suite keys --keys" in c]; ds = [c for c in calls if "--suite docs" in c]
     check("light:放行、docs 兩片 + keys 兩片(關鍵字含檔名 main)", r.returncode == 0 and len(ds) == 2 and len(ks) == 2 and all("main" in c and "--shard" in c for c in ks), f"rc={r.returncode}\n{calls}\n{r.stderr[-600:]}")
@@ -839,6 +845,12 @@ def t_prepush_docs_and_light_run_subset():
     check("light:改到的檔名(main)有出現在自主迴圈測試裡 → 整支跑(不帶 -k)", r2.returncode == 0 and alog.read_text().strip() == "", repr(alog.read_text()))
     r, calls = push(base, g("rev-parse", "HEAD"), FAKE_KEYS_RC="1")
     check("light:keys 那趟有紅(rc1)→ 擋(r1 合約席:這條路要有測試走到)", r.returncode == 1 and any("--suite keys" in c for c in calls) and "有測試沒過" in r.stderr, f"rc={r.returncode}\n{r.stderr[-400:]}")
+
+
+def t_prepush_code_runs_full_suite():
+    """推送前掛鉤真跑:範圍裡夾了測試檔(既非文件也非程式)→ light_ok 假 → 全套(r1 資安席);一般程式改動照跑全套;片數給非數字、暫存目錄
+    建不出來各照規則走。從 t_prepush_docs_and_light_run_subset 拆出(原本一支推七次,雲端常要 210–330 秒,2026-12-26 超過上限 360 秒)。"""
+    (d, kg, push, g, alog), mp, hm, _base = _ppds_light("prepush-full")
     # 夾一支測試檔:小改動閘照過(擴散只算程式檔)、但 pitfalls light_ok 假 → 全套
     base = g("rev-parse", "HEAD")
     mp.write_text("x = 1\ny = 2\nz = 3\n"); tx = d / "tests" / "test_x.py"; tx.write_text(tx.read_text() + "\n# 一行\n"); _sg_commit(d, "code + test file")
