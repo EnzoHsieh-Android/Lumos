@@ -280,35 +280,58 @@ def _sit_gov_events(root):
     return evs
 
 
-def t_kt_situation_waive():
-    """[代碼審 r1 D2、r2 換形狀] 證據樣式對不上不擋:推送前印提醒(哪一段、哪一列、哪條樣式),每條記一筆治理帳
-    (閘 code-loop、kind warned、scope kt-situation、pending blind-judge),提醒後面附照抄就能用的段放行指令;
-    照抄放行(沒有互動終端 → 記成 AI 放的、要人 ack)後那段不再提醒、印 ⚠;缺段照擋而且不給段放行出口(r2 通才 F4),
-    放行過的段缺答也照擋;放行檔壞掉 → 當沒有放行、印一行提醒、不擋(r3 通才 F7)。"""
-    import json as _j
-    import re as _re
-    import shlex as _shlex
+def _sit_waive_data():
+    """段放行那幾支共用的資料:一個有兩段情境題的專案,加一份第一段第一列證據樣式對不上的答案(只造資料,不寫表態、不跑 check);
+    回 (root, cat, sha, tpl, segs, 表態答案)。"""
     cat = _sit_catalog()
     root, tpl, sha = _sit_s2_setup(cat)
     segs = [{"seg": s["seg"], "rows": list(s["rows"])} for s in (tpl.get("kt-situation") or {}).get("segments") or []]
     wrong = {"applies": True, "variant": "main", "evidence": "app/Screen.kt:11"}      # 第 11 行沒有 async {:證據樣式對不上
     main19 = {"applies": True, "variant": "main", "evidence": "app/Screen.kt:19"}
-    _w, rc, _out = _sit_s2_try(root, cat, sha, tpl, _sit_ans(segs, wrong, main19))
-    check("r2 證據樣式對不上 → 不擋(rc 0)", rc == 0, _out[-500:])
-    c0 = _sit_run(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", sha, "--branch", "feat/sit", "--repo", str(root)], cat)
-    out = c0.stdout + c0.stderr           # 人讀輸出(JSON 會把引號跳脫,照抄不了)
+    return root, cat, sha, tpl, segs, _sit_ans(segs, wrong, main19)
+
+
+def _sit_waive_box():
+    """`_sit_waive_data` 之後寫好表態與跟作者同票的第一盲判,再跑一次 code-loop check;多回最後一項:check 的結果。"""
+    root, cat, sha, tpl, segs, ans = _sit_waive_data()
+    _sit_s2_put(root, cat, tpl, ans)
+    return root, cat, sha, tpl, segs, ans, _sit_waive_check(root, cat, sha)
+
+
+def _sit_waive_check(root, cat, sha):
+    """跑一次人讀輸出的 code-loop check(JSON 會把引號跳脫,照抄不了指令)。"""
+    return _sit_run(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", sha, "--branch", "feat/sit", "--repo", str(root)], cat)
+
+
+def t_kt_situation_evidence_hint():
+    """[代碼審 r1 D2、r2 換形狀] 證據樣式對不上不擋:推送前印提醒(哪一段、哪一列、哪條樣式),每條記一筆治理帳
+    (閘 code-loop、kind warned、scope kt-situation、pending blind-judge),同一版本重跑不多記。
+    從 t_kt_situation_waive 拆出來:一次 check 要十幾秒,全擠在一支會超過單支時限。"""
+    root, cat, sha, _tpl, segs, _ans, c0 = _sit_waive_box()
+    out = c0.stdout + c0.stderr
+    check("r2 證據樣式對不上 → 不擋(rc 0)", c0.returncode == 0, out[-500:])
     check("r2 提醒講出哪一段、哪一列、哪條樣式", segs and "證據樣式提醒" in out and segs[0]["seg"] in out and "D-1" in out and "不在 evidence 那一行" in out, out[-600:])
     check("盲判上線後:那一格第一盲判已判照做 → 提醒照印但講明盲判已判照做(多半是樣式誤報)", "盲判已判照做" in out and "待盲判" not in out, out[-600:])
     evs = [e for e in _sit_gov_events(root) if e.get("gate") == "code-loop" and e.get("kind") == "warned"]
     check("r2 每條提醒記一筆帳(scope kt-situation、待盲判、帶段與列)",
           any(e.get("scope") == "kt-situation" and e.get("pending") == "blind-judge" and e.get("row") == "D-1" and e.get("seg") == segs[0]["seg"] for e in evs),
           str(evs[-2:])[:500])
-    m = _re.search(r"`(lumos lint-waive kt-situation:[0-9a-f]{16}[^`]*)`", out)
     n_before = len([e for e in _sit_gov_events(root) if e.get("kind") == "warned"])
     for _ in range(2):
-        _sit_run(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", sha, "--branch", "feat/sit", "--repo", str(root)], cat)
+        _sit_waive_check(root, cat, sha)
     check("r3 同一版本重跑兩次 check → 提醒帳筆數不變(以(版本,段,列)去重)",
           len([e for e in _sit_gov_events(root) if e.get("kind") == "warned"]) == n_before, str(n_before))
+
+
+def t_kt_situation_waive():
+    """[代碼審 r1 D2、r2 換形狀] 證據樣式提醒後面附照抄就能用的段放行指令;照抄放行(沒有互動終端 → 記成 AI 放的、要人 ack)後
+    那段不再提醒、印 ⚠;缺段照擋而且不給段放行出口(r2 通才 F4),放行過的段缺答也照擋。"""
+    import json as _j
+    import re as _re
+    import shlex as _shlex
+    root, cat, sha, tpl, segs, ans, c0 = _sit_waive_box()
+    out = c0.stdout + c0.stderr
+    m = _re.search(r"`(lumos lint-waive kt-situation:[0-9a-f]{16}[^`]*)`", out)
     check("D2 提醒後面印好段放行指令(指紋 kt-situation:<段身分>)", m is not None and segs and segs[0]["seg"] in (m.group(1) if m else ""), out[-600:])
     cmd = (m.group(1) if m else "").replace('"<為什麼放行>"', '"第十一行的寫法是照型錄寫的,證據樣式誤報這一段"')
     wv = _sit_run(_shlex.split(cmd)[1:] + ["--repo", str(root)], cat)
@@ -316,17 +339,23 @@ def t_kt_situation_waive():
     rec = _j.loads((root / ".lumos" / "lint-waivers.json").read_text(encoding="utf-8")) if (root / ".lumos" / "lint-waivers.json").is_file() else {}
     it = next((x for x in rec.get("waivers", []) if str(x.get("key", "")).startswith("kt-situation:")), {})
     check("D2 放行紀錄有理由、origin=ai、還沒 ack(會被 doctor 數到)", it.get("origin") == "ai" and it.get("acked") is False and len(it.get("reason", "")) >= 10, str(it))
-    c = _sit_run(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", sha, "--branch", "feat/sit", "--repo", str(root)], cat)
+    c = _sit_waive_check(root, cat, sha)
     o = c.stdout + c.stderr
     check("D2 有段放行 → 那段不再提醒、放行並印 ⚠", c.returncode == 0 and "段放行" in o and "證據樣式提醒" not in o, o[-500:])
-    only2 = {"status": "satisfied", "question": "x", "segments": [_sit_ans(segs, wrong, main19)["segments"][1]]}
-    _w, rc, o = _sit_s2_try(root, cat, sha, tpl, only2)
-    check("r2 放行過的段缺答 → 照擋(段放行只管證據提醒)", rc == 1 and "缺段" in o and segs[0]["seg"] in o, o[-500:])
-    c = _sit_run(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", sha, "--branch", "feat/sit", "--repo", str(root)], cat)
+    only2 = {"status": "satisfied", "question": "x", "segments": [ans["segments"][1]]}
+    _sit_s2_put(root, cat, tpl, only2)
+    c = _sit_waive_check(root, cat, sha)
     o = c.stdout + c.stderr
+    check("r2 放行過的段缺答 → 照擋(段放行只管證據提醒)", c.returncode == 1 and "缺段" in o and segs[0]["seg"] in o, o[-500:])
     check("r2 缺段的擋下不附段放行出口(通才 F4)", c.returncode == 1 and "缺段" in o and "lint-waive kt-situation:" not in o, o[-500:])
+
+
+def t_kt_situation_waive_unreadable():
+    """[代碼審 r3 通才 F7] 放行檔壞掉 → 當沒有放行、印一行提醒、不擋。"""
+    root, cat, sha, tpl, _segs, ans = _sit_waive_data()
+    (root / ".lumos").mkdir(exist_ok=True)
     (root / ".lumos" / "lint-waivers.json").write_text("{壞掉", encoding="utf-8")
-    _w, rc, o = _sit_s2_try(root, cat, sha, tpl, _sit_ans(segs, wrong, main19))
+    _w, rc, o = _sit_s2_try(root, cat, sha, tpl, ans)
     check("r3 放行檔讀不了 → 當沒有放行:不擋、證據提醒照印、多一行講放行檔讀不了(通才 F7)",
           rc == 0 and "證據樣式提醒" in o and "當沒有放行" in o, o[-500:])
 
