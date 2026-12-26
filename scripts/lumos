@@ -2005,7 +2005,8 @@ _GOV_LOCAL_PAIRS = frozenset(
      # 秘密掃描:沒檢查(工具沒裝或太舊)與乾淨、沒有要掃的。沒裝工具的機器每推一個 ref 都會記一筆,進版控帳會一直弄髒追蹤中的檔
      ("secret-scan", "skipped"), ("secret-scan", "passed"),
      # 介面契約差異閘:沒檢查(oasdiff 沒裝或太舊)與乾淨、三種不比(已在主線上、沒有基準、沒有要比的);理由同秘密掃描
-     ("contract-diff", "skipped"), ("contract-diff", "passed")]
+     ("contract-diff", "skipped"), ("contract-diff", "passed"),
+     ("evidence-size", "passed")]
     + [("daily-wrapper", k) for k in ("unreadable", "stale", "step-failed", "watchdog-absent", "watchdog-stale")]
     + [("note-reread", k) for k in ("reminded", "covered", "none")]
     # doctor 各段真的會寫 warned 的 check-* 閘(照 run_doctor 的寫入點逐一列,不用前綴比對;
@@ -23435,6 +23436,8 @@ _KNOWN_GATES = ("L2", "anchor-approve", "canary", "check-cascade", "check-revisi
                 "secret-scan",
                 # 2026-12-11 推送前比介面契約:擋下、沒比到、只提醒、沒檢查、乾淨與不比、略過、放寬延後(Projects/CSharp介面契約差異閘_計劃)
                 "contract-diff",
+                # 2026-12-26 證據大小上限:擋下(超過或判不出)、只提醒、沒超過(Projects/新工作區自動瘦身與證據上限_計劃)
+                "evidence-size",
                 "daily-wrapper", "ledger-growth",
                 # 2026-12-23 分段帳:推送範圍裡有分段被刪改(Projects/帳本拆成分段檔_計劃 範圍 7)
                 "ledger",
@@ -45401,7 +45404,7 @@ def _deinit_remove_vendored(root: Path, src=None) -> list:
                   "(手動清理,或 deinit/teardown 加 --source 指向 Lumos 來源)", file=sys.stderr)
             continue
         for f in src_d.rglob("*"):                # 對稱安裝:src_d 下的檔即 lumos-owned,逐檔刪
-            if f.is_file():
+            if f.is_file() and f.relative_to(src).as_posix() not in _SOURCE_ONLY_HOOKS:
                 rel_f = f.relative_to(src_d)
                 t = tgt / rel_f
                 if t.exists():
@@ -45562,6 +45565,9 @@ _VENDORED_TREE_FILES = (
     "scripts/templates/android-e2e-run.sh",  # Android 端到端驗收:依序建 APK、裝上、跑四塊、寫 steps.json 再交給 judge
     "scripts/templates/test-tools.md",  # 寫不出會紅的測試時的工具建議表(lumos test-tools、choice-kill 結尾與 situation-rule 殺傷力沒過時讀它)
 )
+# 只給工具鏈本 repo 用、不裝到別的專案:會蓋掉專案自己的同名掛鉤(Git LFS 就用 post-checkout)。安裝與更新照上面那張表,本來就不會帶;
+# 卸載照來源資料夾逐檔刪,要靠這份跳過
+_SOURCE_ONLY_HOOKS = ("scripts/hooks/post-checkout",)
 _VENDORED_ALL = frozenset(_VENDORED_TOOLKIT + _VENDORED_TREE_FILES)
 
 
@@ -48219,6 +48225,8 @@ ANCHOR_FILES = [
     "scripts/hooks/pre-commit",
     "scripts/hooks/pre-push",
     "scripts/hooks/post-commit",
+    # 2026-12-26 新工作區自動瘦身(Projects/新工作區自動瘦身與證據上限_計劃):開工作區與切分支時自動跑(要 anchor approve 把基準補上)
+    "scripts/hooks/post-checkout",
     "scripts/hooks/claude/dispatch-lens-hook.py",   # 2026-09-03 派工鏡頭注入:會改寫子代理派工詞的 hook,硬約束進錨點
     # ★2026-09-06 全 repo 審視 #6:其餘四支 hook 補進來★
     # 它們跟上面那支一樣是「你一打開資料夾就自動跑」的程式,以前完全沒有東西盯著:
@@ -71499,7 +71507,7 @@ def _ss_swapped(a, b):
     return len(diff) == 2 and diff[1] == diff[0] + 1 and a[diff[0]] == b[diff[1]] and a[diff[1]] == b[diff[0]]
 
 
-def _ss_cfg_hint(d):
+def _ss_cfg_hint(d, key=_SS_CFG_KEY, name="秘密掃描"):
     """讀得懂的設定物件 → 一行提醒或 None(只提醒、不擋,比照 ESLint、lint-staged 對未知設定的做法):頂層沒有 secret_scan 卻有近名的鍵;
     有 secret_scan 段卻沒有 gate;段裡有跟 gate、budget_sec 近名的鍵。★近名:兩邊先轉小寫、拿掉底線與連字號,再判「相同、只差一個字、
     相鄰兩個字對調(_ss_swapped;代碼審 r6 w1)、或開頭比對(較短的一方至少 5 個字)」;開頭比對分位置:頂層只在使用者寫的鍵比較長時算(secret_scanning、secretscanner),
@@ -71512,24 +71520,24 @@ def _ss_cfg_hint(d):
     near_to = lambda k, want, both: (flat(k) == flat(want) or _levenshtein_le1(flat(k), flat(want)) or _ss_swapped(flat(k), flat(want))   # noqa: E731
                                      or (min(len(flat(k)), len(flat(want))) >= 5
                                          and (flat(k).startswith(flat(want)) or (both and flat(want).startswith(flat(k))))))
-    if _SS_CFG_KEY not in d:
-        near = sorted(k for k in d if near_to(k, _SS_CFG_KEY, False))   # 這裡 d 沒有 secret_scan 本名;頂層只認使用者的鍵比較長
+    if key not in d:
+        near = sorted(k for k in d if near_to(k, key, False))   # 這裡 d 沒有 secret_scan 本名;頂層只認使用者的鍵比較長
         if near:
-            return (f"提醒:{_SS_CFG_REL} 有一個鍵叫 {_out_clean(near[0], 80)},是不是要寫 {_SS_CFG_KEY}?寫錯的鍵不算數,"
-                    "秘密掃描照沒開判")
+            return (f"提醒:{_SS_CFG_REL} 有一個鍵叫 {_out_clean(near[0], 80)},是不是要寫 {key}?寫錯的鍵不算數,"
+                    f"{name}照沒開判")
         return None
-    blk = d[_SS_CFG_KEY]
+    blk = d[key]
     near = sorted(f"{_out_clean(k, 80)}(是不是要寫 {want}?)" for k in blk for want in ("gate", "budget_sec")
                   if k != want and near_to(k, want, True))
     if "gate" not in blk:
-        return (f"提醒:{_SS_CFG_REL} 的 {_SS_CFG_KEY} 段裡沒有 gate(要寫 block、warn 或 off),秘密掃描照沒開判"
+        return (f"提醒:{_SS_CFG_REL} 的 {key} 段裡沒有 gate(要寫 block、warn 或 off),{name}照沒開判"
                 + (f";段裡有 {near[0]}" if near else ""))
     if near:
-        return f"提醒:{_SS_CFG_REL} 的 {_SS_CFG_KEY} 段裡有 {near[0]};寫錯的鍵不算數"
+        return f"提醒:{_SS_CFG_REL} 的 {key} 段裡有 {near[0]};寫錯的鍵不算數"
     return None
 
 
-def _ss_cfg_parse(raw):
+def _ss_cfg_parse(raw, key=_SS_CFG_KEY, name="秘密掃描"):
     """某一版 .lumos/config.json 的位元組 → (值, 時間上限或 None, None, 提醒或 None) 或 (None, None, 讀不懂的原因, None)。值是 block、warn、off。
     提醒見 _ss_cfg_hint(鍵名打錯、有段沒有 gate)。
     ★解碼只有一種口徑:嚴格的 UTF-8(容許開頭的位元組順序記號)再解 JSON★,不照 Room 守衛那種把壞位元組換成替代字的寬鬆解——
@@ -71543,23 +71551,23 @@ def _ss_cfg_parse(raw):
         return None, None, "不是合法的 UTF-8 JSON 物件", None
     if not isinstance(d, dict):
         return None, None, "不是合法的 UTF-8 JSON 物件(最外層不是物件)", None
-    if _SS_CFG_KEY not in d:
-        return "off", None, None, _ss_cfg_hint(d)
-    blk = d[_SS_CFG_KEY]
+    if key not in d:
+        return "off", None, None, _ss_cfg_hint(d, key, name)
+    blk = d[key]
     if not isinstance(blk, dict):
-        return None, None, f"{_SS_CFG_KEY} 不是物件", None
+        return None, None, f"{key} 不是物件", None
     budget = blk.get("budget_sec")
     if "budget_sec" in blk and (type(budget) is not int or not 1 <= budget <= _SS_BUDGET_MAX):
-        return None, None, f"{_SS_CFG_KEY}.budget_sec 要是 1 到 {_SS_BUDGET_MAX} 之間的整數(秒)", None
+        return None, None, f"{key}.budget_sec 要是 1 到 {_SS_BUDGET_MAX} 之間的整數(秒)", None
     if "gate" not in blk:
-        return "off", budget, None, _ss_cfg_hint(d)
+        return "off", budget, None, _ss_cfg_hint(d, key, name)
     mode = blk["gate"]
     if not isinstance(mode, str) or mode not in _LINT_NEW_MODE_RANK:
-        return None, None, f"{_SS_CFG_KEY}.gate 的值不是 block、warn、off 之一(大小寫要一樣)", None
-    return mode, budget, None, _ss_cfg_hint(d)
+        return None, None, f"{key}.gate 的值不是 block、warn、off 之一(大小寫要一樣)", None
+    return mode, budget, None, _ss_cfg_hint(d, key, name)
 
 
-def _ss_cfg_at(repo_root, sha):
+def _ss_cfg_at(repo_root, sha, key=_SS_CFG_KEY, name="秘密掃描"):
     """某一筆提交那一版的設定 → 同 _ss_cfg_parse。只讀 git 物件(_residual_blob_at:分得出「那一版沒有這支檔」與「git 讀不出」;
     不看磁碟——被推的那一筆剛好是目前簽出的版本時,工作目錄裡沒提交的設定檔不可以算數)。"""
     st, raw = _residual_blob_at(repo_root, sha, _SS_CFG_REL, timeout=20)
@@ -71567,39 +71575,39 @@ def _ss_cfg_at(repo_root, sha):
         return "off", None, None, None
     if st != "ok":
         return None, None, "讀不到(git 讀不出那一版的這支檔)", None
-    return _ss_cfg_parse(raw)
+    return _ss_cfg_parse(raw, key, name)
 
 
-def _ss_settings(repo_root, tip, base, mainlines, ml_err):
+def _ss_settings(repo_root, tip, base, mainlines, ml_err, key=_SS_CFG_KEY, name="秘密掃描"):
     """三版設定取最嚴 → {"mode": 這次照哪個值判, "pushed_bad": 被推那一版讀不懂的原因或 None, "notes": 要印的提醒行,
     "relax": (改之前, 改之後) 或 None, "by_main": 只有主線那一版比較嚴, "budget": 時間上限秒數}。
     tip:被推那一筆提交(None=被推的不是提交,沒有這一版);base:基準那一筆提交(None=全零或本機找不到,沒有這一版);
-    mainlines:_push_mainlines 回的候選;ml_err:找主線候選時 git 失敗的說明(第三版算讀不懂)。
+    mainlines:_push_mainlines 回的候選;key、name:哪一段設定、訊息裡叫它什麼(證據大小上限也用這支);ml_err:找主線候選時 git 失敗的說明(第三版算讀不懂)。
     讀不懂的規則:被推那一版讀不懂 → 其餘讀得懂的有開就照最嚴的判,都沒開由呼叫端判沒掃(pushed_bad);基準或主線那一版讀不懂 → 略過那一版、
     印一行提醒,不當成擋下的理由(那兩版是遠端上已經在的東西,推的人這一推改不到)。"""
     rank = _LINT_NEW_MODE_RANK
     notes, others = [], []
-    pushed = _ss_cfg_at(repo_root, tip) if tip else None
-    based = _ss_cfg_at(repo_root, base) if base else None
+    pushed = _ss_cfg_at(repo_root, tip, key, name) if tip else None
+    based = _ss_cfg_at(repo_root, base, key, name) if base else None
     if pushed is not None and pushed[3]:
         notes.append(pushed[3])               # 只提醒被推那一版:推的人改得到的只有它
     if based is not None:
         if based[2]:
-            notes.append(f"提醒:遠端舊值那一版的 {_SS_CFG_REL} 讀不懂({based[2]}),這次沒把它算進秘密掃描的設定")
+            notes.append(f"提醒:遠端舊值那一版的 {_SS_CFG_REL} 讀不懂({based[2]}),這次沒把它算進{name}的設定")
         else:
             others.append(based[0])
     main_modes, seen = [], {tip, base}
-    for name, sha in mainlines:
+    for cand, sha in mainlines:
         if sha in seen:              # 同一筆提交只讀一次(主線的兩個候選常常指到同一筆;跟被推那一版或基準同一筆的已經算過)
             continue
         seen.add(sha)
-        got = _ss_cfg_at(repo_root, sha)
+        got = _ss_cfg_at(repo_root, sha, key, name)
         if got[2]:
-            notes.append(f"提醒:遠端主線 {_out_clean(name, 120)} 那一版的 {_SS_CFG_REL} 讀不懂({got[2]}),這次沒把它算進秘密掃描的設定")
+            notes.append(f"提醒:遠端主線 {_out_clean(cand, 120)} 那一版的 {_SS_CFG_REL} 讀不懂({got[2]}),這次沒把它算進{name}的設定")
         else:
             main_modes.append(got[0])
     if ml_err:
-        notes.append(f"提醒:遠端主線那一版的設定讀不懂({_out_clean(ml_err, 200)}),這次沒把它算進秘密掃描的設定")
+        notes.append(f"提醒:遠端主線那一版的設定讀不懂({_out_clean(ml_err, 200)}),這次沒把它算進{name}的設定")
     own = list(others) + ([pushed[0]] if pushed is not None and not pushed[2] else [])
     readable = own + main_modes
     mode = max(readable, key=lambda v: rank[v]) if readable else "off"
@@ -73123,6 +73131,141 @@ def _cd_parse_report(text, rc):
     if rc == 0 and errs:
         raise _SsNotScanned("工具的離開碼 0(沒有破壞)跟輸出對不上:輸出裡有 ERR 等級的")
     return errs, warns
+
+
+_ES_CFG_KEY, _ES_NAME = "review_evidence", "證據大小上限"
+
+
+def _es_mb(n):
+    return f"{n / 1e6:,.1f} MB({n:,} 位元組)"
+
+
+def _es_measure(repo_root, tip, known, start):
+    """這次多帶進來的證據與證據以外的總量,哪幾項超過 → 說明行清單(空=都沒超過)。量不出來丟 Unavailable。"""
+    mod, tree = _evidence_module(), _evidence_tree(repo_root)
+    out, new = [], tree.grown(tip, known)
+    big = [x for x in new if x[0] > mod.FILE_MAX]
+    if big:
+        out.append(f"單檔超過 {_es_mb(mod.FILE_MAX)} 的證據有 {len(big)} 份:")
+        out += [f"    {_es_mb(n)}  {_out_clean(p, 300)}" for n, p in big[:20]]
+    total = sum(n for n, _p in new)
+    if total > mod.TOTAL_MAX:
+        out.append(f"還沒進主線的新證據合計 {_es_mb(total)}、{len(new)} 份,上限 {_es_mb(mod.TOTAL_MAX)}。最大的幾份:")
+        out += [f"    {_es_mb(n)}  {_out_clean(p, 300)}" for n, p in new[:10]]
+    rest = tree.rest(tip)
+    if rest > mod.TREE_MAX:
+        before = 0 if start == _EMPTY_TREE_SHA else tree.rest(start)
+        if rest > before:
+            out.append(f"證據以外的檔合計 {_es_mb(rest)},上限 {_es_mb(mod.TREE_MAX)},這次之前是 {_es_mb(before)}。每個工作區都會帶著它。")
+    return out
+
+
+_ES_HOWTO = """怎麼變小(不要用刪證據來過關):
+  1. 記過帳的舊輪快照:lumos loop evidence-xz <迴圈> 壓成 .xz。
+  2. 那支不收的(最新一輪、席報告、還沒記帳的):記帳之前重新凍結,排除不該進材料的內容;原始輸出先壓成 .xz 再放進來。
+  3. 還沒推的提交要併成一個:先加再壓的話,沒壓的那份還留在歷史裡,照樣算。"""
+
+
+def _es_judge(root, a, tip, remote, pushed_ref, mainlines):
+    """(判不出的原因, 超過的說明行);兩個都空=沒超過。
+    推的不是主線:要的是整條分支的分岔點,遠端舊值不算數(拆成小批推也繞不過,雲端看的也是整條分支)。"""
+    trunk = pushed_ref in {f"refs/heads/{n}" for n in _note_reread_mainline_names(root, tip)}
+    if trunk and not _ZERO_SHA_RE.fullmatch(a) and _lens_full_sha(root, a) is None:
+        return f"遠端這條主線原本的版本 {_out_clean(a, 12)} 在本機找不到,不知道這次多帶了什麼;先 git fetch 再試", []
+    start, said = _push_range_start(root, a if trunk else "0" * 40, tip, remote, pushed_ref)
+    if start == _PUSH_START_UNKNOWN:
+        return said, []
+    if start is None:
+        return "", []
+    if start == _EMPTY_TREE_SHA:
+        print(f"{_ES_NAME}:{_out_clean(said, 300)}", file=sys.stderr)
+    known = [x for x in dict.fromkeys((start, *(s_ for _n, s_ in mainlines))) if x != _EMPTY_TREE_SHA]
+    try:
+        return "", _es_measure(root, tip, known, start)
+    except ValueError as e:              # 模組跟主程式配不起來:下一行要用到模組,所以分兩段接
+        return str(e), []
+    except _evidence_module().Unavailable as e:
+        return str(e), []
+
+
+def _es_settings(root, tip, old, mainlines, ml_err):
+    """(三版設定的結果, 這次照哪個值判);該提醒的在這裡印,放寬延後在這裡記帳。被推那版讀不懂、其他版都沒開 → 照 block,由呼叫端講判不出。"""
+    cfg = _ss_settings(root, tip, old, mainlines, ml_err, _ES_CFG_KEY, _ES_NAME)
+    for ln in cfg["notes"]:
+        print(ln, file=sys.stderr)
+    if cfg["relax"]:
+        said = f"{cfg['relax'][0]} → {cfg['relax'][1]},照改之前的判"
+        print(f"提醒:這次推送放寬了{_ES_NAME}({said});要等改動上了遠端主線才算數。", file=sys.stderr)
+        _gate_event_or_warn(root, "evidence-size", "relax-deferred", said, head_sha=tip)
+    return cfg, "block" if cfg["mode"] == "off" and cfg["pushed_bad"] else cfg["mode"]
+
+
+def cmd_evidence_check(repo, diff_range, push_remote, pushed_ref):
+    """lumos evidence check --diff A..B --push-remote R --pushed-ref REF:這條分支新帶進來的審查證據、與證據以外的總量有沒有超過上限
+    (Projects/新工作區自動瘦身與證據上限_計劃 範圍 8)。推送前掛鉤與雲端都叫這支。A 是遠端舊值,只當設定的一版與推主線時的起點。
+    離開碼:0 沒超過、沒開、只提醒;1 擋(超過,或開著卻判不出);2 用法錯。沒有單次略過:要更大就改上限、走審查。"""
+    rng = _lens_range_ok(diff_range)
+    if rng is None:
+        print("擋下:--diff 要給 <起點>..<終點>——恰好兩個點、兩端都要有", file=sys.stderr)
+        return 2
+    root = _anchor_repo_root(repo)
+    if root is None:
+        return 2
+    a, b = rng
+    tip = _lens_full_sha(root, b)
+    old = None if _ZERO_SHA_RE.fullmatch(a) else _lens_full_sha(root, a)
+    names = _lens_git(root, "remote")
+    remote = push_remote if names is not None and names.returncode == 0 and push_remote in names.stdout.splitlines() else None
+    mainlines, ml_err = _push_mainlines(root, remote, pushed_ref)
+    cfg, mode = _es_settings(root, tip, old, mainlines, ml_err)
+    if mode == "off":
+        return 0
+    if tip is None:
+        why, found = f"被推的 {_out_clean(b, 80)} 不是提交,或 git 讀不出來", []
+    elif cfg["mode"] == "off":
+        why, found = f"被推那一版的 {_SS_CFG_REL} 讀不懂({cfg['pushed_bad']}),修好再推", []
+    else:
+        why, found = _es_judge(root, a, tip, remote, pushed_ref, mainlines)
+    if not (why or found):
+        _gate_event_or_warn(root, "evidence-size", "passed", "沒超過", head_sha=tip)
+        return 0
+    hard = mode == "block"
+    print(f"{'擋下' if hard else '提醒(只提醒模式,不擋)'}:{_ES_NAME}——" + (f"判不出:{why}" if why else "超過了:"), file=sys.stderr)
+    if cfg["by_main"]:
+        print(f"  這條分支自己的設定沒開(或比較鬆),這次照遠端主線的設定({mode})判。", file=sys.stderr)
+    if found:
+        print("\n".join(["  " + ln for ln in found] + [_ES_HOWTO]), file=sys.stderr)
+    _gate_event_or_warn(root, "evidence-size", "blocked" if hard else "warned", _out_clean(f"判不出:{why}" if why else found[0], 200), hard=hard, head_sha=tip)
+    return 1 if hard else 0
+
+
+def cmd_evidence(args):
+    """lumos evidence slim|fetch|clone|auto:讓這個工作區不放舊審查證據、指名取回、開瘦的審查複本(Systems/審查證據補取)。"""
+    mod = _evidence_module()
+    root = mod.find_root(os.getcwd())
+    if root is None:
+        print("擋下:目前目錄不在 git 工作區裡", file=sys.stderr)
+        return 2
+    tree = _evidence_tree(root)
+    try:
+        if args.ev_cmd == "auto":                # 掛鉤叫的:新開的工作區。使用者自己設過規則的安靜不動
+            if not tree.own_rules():
+                tree.slim()
+                print("[證據瘦身] 這個新工作區不放舊的審查證據;指令要用時會自己取回。全部放回來:git sparse-checkout disable", file=sys.stderr)
+        elif args.ev_cmd == "slim":
+            print(f"收了 {tree.slim()} 份審查證據(都還在版本庫裡),指令要用時會自己取回。\n  全部放回來:git sparse-checkout disable")
+        elif args.ev_cmd == "fetch":
+            loops = tree.known_loops(args.ev_loops)
+            n = tree.fetch(loops, writes=loops)
+            print(f"取回 {n} 份;" + "、".join(sorted(_out_clean(x, 200) for x in loops)) + " 的證據都在磁碟上,也加得進 git")
+        else:
+            sha, slim = tree.clone(args.ev_dest, args.ev_at, Path(__file__).resolve().parent / "hooks" / "post-checkout")
+            print(f"複本開在 {args.ev_dest},停在 {sha}," + ("不放審查證據(要用時 lumos 會自己取回)" if slim else
+                  "是完整的(這個提交的 lumos 不會自己取回證據)") + "。換版本一律用 git checkout,不要用 git reset")
+    except mod.Unavailable as e:
+        print(f"擋下:{e}", file=sys.stderr)
+        return 2
+    return 0
 
 
 def _cd_fp(rule, method, api, doc, text):
@@ -96337,7 +96480,7 @@ _PUSH_SUMMARY_ANCHOR_NOTE = "裁判檔沒簽名:代碼審與雙向門放行這�
 # t_prepush_hook_api_flags_pinned 在掛鉤帶的旗標變了、版本沒變時紅)。
 # ★跟 LUMOS_VERSION 管的不是同一件事★:LUMOS_VERSION 是 release 手動 bump 的發布標籤(給人看、不比大小);這個數是「掛鉤與 lumos 之間的
 # 介面版本」,只在介面變了時加一,由上面兩支測試把關,不隨發布走。
-_HOOK_API_VERSION = 1
+_HOOK_API_VERSION = 2
 
 
 def cmd_hook_api():
@@ -96346,7 +96489,7 @@ def cmd_hook_api():
     return 0
 
 
-# 推送前全套測試之前的 12 道閘:短名(掛鉤記擋下檔用的名字)→ 彙總顯示的中文名;順序就是彙總列的順序。
+# 推送前全套測試之前的 13 道閘:短名(掛鉤記擋下檔用的名字)→ 彙總顯示的中文名;順序就是彙總列的順序。
 # ★閘名與中文名只在這一張表★:掛鉤記擋下與記結果用到的閘名、「中斷就停」清單與「<中文名>這次沒檢查」那句的中文名,
 # 由 t_push_gates_table_matches_hook 雙向核對這張表。
 _PUSH_GATES = {
@@ -96361,6 +96504,7 @@ _PUSH_GATES = {
     "room-guard": "Room 守衛",
     "secret-scan": "秘密掃描",
     "contract-diff": "介面契約差異",
+    "evidence-size": "證據大小",
     "reread": "回頭重讀",
 }
 _PUSH_GATE_STATES = ("blocked", "passed", "skipped")   # 擋下檔第一欄只認這三個詞(治理帳既有的詞)
@@ -96483,7 +96627,7 @@ def cmd_push_summary(repo, blocks_file, count, refs):
     n = max(count, len(blocked))
     if n == 0:
         if not any4:
-            # 擋下檔讀不到、是空的、或一行四欄都沒有:沒有任何一道閘留下結果,不能講成「12 道閘沒有擋下」(那會把沒結果講成沒擋)
+            # 擋下檔讀不到、是空的、或一行四欄都沒有:沒有任何一道閘留下結果,不能講成「13 道閘沒有擋下」(那會把沒結果講成沒擋)
             print("全套測試之前沒有閘留下結果(擋下暫存檔讀不到,或裡面沒有一行認得的結果)", file=sys.stderr)
             return 0
         print(_push_summary_quiet_line(status), file=sys.stderr)
@@ -118681,6 +118825,12 @@ HELP_WHEN = {
                    "工具沒裝只講一句不擋。手動跑給 --diff 起點..終點 就掃那一段;誤報用 lumos lint-waive 逐筆放行。",
     "contract-diff": "推送前比介面契約:專案開了 contract_diff.gate 時,用 oasdiff 比 specs 列的 OpenAPI 3 文件在基準那一版與被推那一版之間有沒有破壞相容的改動;"
                      "有破壞或閘開著卻沒比到就擋,工具沒裝只講一句不擋。手動跑給 --diff 起點..終點 就比那兩版;刻意的破壞用 lumos lint-waive 逐筆放行。",
+    "evidence": "工作區被 2 GB 的舊審查證據佔滿、要指名取回某個迴圈、要開一份瘦的審查複本、或想知道新證據有沒有超過大小上限。",
+    "evidence slim": "把目前這個工作區的舊審查證據收起來(都還在版本庫裡,指令要用時會自己取回);有還沒提交的證據、停在舊提交、或你自己設過稀疏取出就不收。全部放回來:git sparse-checkout disable。",
+    "evidence fetch": "想直接翻某個迴圈的檔、或手寫了新報告要加進 git:把指名的迴圈放回磁碟。",
+    "evidence clone": "審查員要改檔時開一份瘦的複本,跟原版本庫共用物件;--at 指定停在哪個提交。",
+    "evidence check": "推送前掛鉤與雲端呼叫:新證據單檔、整條分支合計、證據以外的總量有沒有超過上限(專案開了 review_evidence.gate 才查)。",
+    "evidence auto": "只給開工作區的掛鉤叫;自己要收用 evidence slim。",
     "drift": "已經寫進去的句子因為別處狀態變了而過期:check 推送時擋、scan 健檢全圖譜、fix 用工具改掉一筆、ack 表態照留、exam 拿考卷考。",
     "drift check": "推之前查這段推送讓哪些筆記跟狀態對不上(轉正了還留著預告句就擋,其他只列出);同一次也跑舊句檢查 m1:"
                    "這次刪掉或改名的程式名稱,筆記還在講的句子——開關另一個 drift_check.old_sentence(沒寫就照總開關 drift_check.gate:預設擋,gate 寫 warn 只提醒、寫 off 不跑;明寫的值不受 gate 影響)。",
@@ -118771,6 +118921,7 @@ cochange: check rules
 code-loop: blind-judge check dispositions recall-miss security-approval-add security-backing skip
 decision-refs: add-ai backlog candidates list promote prune
 drift: ack check exam fix scan
+evidence: auto check clone fetch slim
 finding-rules: check decide
 guard: abandon audit bind kill kill-add kill-rm list plan required residual residual-ask scaffold settle trace
 home: check
@@ -118786,13 +118937,14 @@ testmap: affected build""".splitlines()) for name in names.split())
 
 # 推送前掛鉤叫的指令:擋下要回 1。掛鉤的多道閘把 2 當工具出錯而放行,回 2 等於沒擋;其他指令擋下回 2。
 EVIDENCE_PUSH_HOOK = frozenset((
-    "anchor verify", "bound-tests", "code-loop check", "contract-diff", "doctor", "drift check", "home check", "impact", "loop escape",
+    "anchor verify", "bound-tests", "code-loop check", "contract-diff", "doctor", "drift check", "evidence check", "home check", "impact", "loop escape",
     "note-audit reread-check", "note-shape", "pitfalls", "push-range", "push-summary", "room-guard", "secret-scan", "spec-gate", "test-layers"))
 # 永遠不擋:python-path 與 hook-api 是掛鉤的第一步,擋下會被說成找不到 Python;其他幾支是用來修好安裝的
 EVIDENCE_NEVER_BLOCK = frozenset(("python-path", "hook-api", "update", "install", "uninstall", "teardown", "bootstrap", "init", "deinit"))
-_EVIDENCE_DIGEST = "099fe18aca80bf91b5006017f0edf89518db34a41bb4cb4fd3841b44a7168e1c"      # evidence_sparse.py 的內容指紋(_vendored_digest);改那支就要改這行
+_EVIDENCE_DIGEST = "0be1e485e11223d92742d29c4d408e847f10055e0f23eca7833fdfe09c496775"      # evidence_sparse.py 的內容指紋(_vendored_digest);改那支就要改這行
 _EVIDENCE_BLOCK = "擋下:[證據補取] "      # 補不到而擋下的固定開頭:派工與收工寫法檢查兩支掛鉤靠它分辨「補不到」與「舊版不認旗標」(各自的 EVIDENCE_BLOCKED)
 _EVIDENCE_TREES = {}      # 工作樹根 → 那棵樹沒取出的證據;每支指令開始時清掉
+_EVIDENCE_HELD = []       # 這支指令持著的讀取鎖:讀證據期間不准別人瘦身
 _EVIDENCE_RC = 2          # 這支指令擋下時的離開碼
 
 
@@ -118940,16 +119092,23 @@ def _evidence_texts(args, need, loop_dir):
     return out
 
 
+def _evidence_release():
+    while _EVIDENCE_HELD:
+        _EVIDENCE_HELD.pop().__exit__()
+
+
 def _evidence_gate(parser, args):
     """任何子指令執行之前:它要用的審查證據沒取出就先補回來,補不到就擋下。回 None 放行,否則回離開碼。
     看哪幾棵工作樹:--repo 指的、--vault 所在的、目前目錄所在的、參數裡證據路徑所在的,全部都看——看錯樹等於安靜不補。"""
     global _EVIDENCE_RC
     _EVIDENCE_TREES.clear()
+    _evidence_release()
     cmd = _command_path(parser, args)
     _EVIDENCE_RC = 1 if cmd in EVIDENCE_PUSH_HOOK else 2
     if cmd in EVIDENCE_NEVER_BLOCK:
         return None
     strings = _evidence_arg_strings(args)
+    reads = cmd in EVIDENCE_NEEDS or any("review-reports" in v for _k, v in strings)
     places = [os.getcwd(), *(v for k, v in strings if k == "vault" or k.endswith("repo") or ("review-reports" in v and "\0" not in v))]
     try:
         mod = _evidence_module()
@@ -118958,6 +119117,8 @@ def _evidence_gate(parser, args):
     try:
         for root in dict.fromkeys(filter(None, map(mod.find_root, places))):
             tree = _evidence_tree(root)
+            if reads:
+                _EVIDENCE_HELD.append(tree.reading().__enter__())
             tree.recover()
             if not tree.sparse:
                 continue
@@ -120488,6 +120649,21 @@ def main():
                      help="掛鉤用:只活在這一次推送的狀態檔(同一次推送的幾個 ref 之間傳用掉的秒數;時間上限是整次推送合計)")
     cdp.add_argument("--repo", dest="cd_repo", default=None, help="repo root(預設 cwd 所在的 git 專案)")
 
+    evp = sub.add_parser("evidence", help="審查證據佔磁碟:收起來、指名取回、開瘦的審查複本、量有沒有超過大小上限;spec=Projects/新工作區自動瘦身與證據上限_計劃")
+    evsub = evp.add_subparsers(dest="ev_cmd", required=True)
+    evsub.add_parser("slim", help="把目前這個工作區的舊審查證據收起來(rc0 收好、rc2 不能收並講原因)")
+    evsub.add_parser("auto", help="開工作區的掛鉤叫的")
+    evf = evsub.add_parser("fetch", help="把指名的迴圈放回磁碟;有一個找不到就一個都不取")
+    evf.add_argument("ev_loops", nargs="+", metavar="迴圈")
+    evc = evsub.add_parser("clone", help="開一份瘦的審查複本(目的地不能已經存在、不能在別的工作區裡面)")
+    evc.add_argument("ev_dest", metavar="目的地")
+    evc.add_argument("--at", dest="ev_at", default="HEAD", metavar="提交", help="停在哪個提交(在來源這邊解;預設是來源現在的提交)")
+    evk = evsub.add_parser("check", help="新證據與證據以外的總量有沒有超過上限(沒超過或沒開 rc0、超過或判不出 rc1、用法錯 rc2)")
+    evk.add_argument("--diff", dest="ev_diff", required=True, metavar="A..B", help="遠端舊值..被推的那一筆;新分支的遠端舊值是全零")
+    evk.add_argument("--push-remote", dest="ev_remote", required=True, metavar="遠端名")
+    evk.add_argument("--pushed-ref", dest="ev_ref", required=True, metavar="遠端 ref", help="遠端那一側的 ref(refs/heads/X、refs/tags/Y)")
+    evk.add_argument("--repo", dest="ev_repo", default=None, help="repo root(預設 cwd 所在的 git 專案)")
+
     tgp = sub.add_parser("test-guard", help="測試防竄改比對:一段範圍裡加了跳過標記、刪了測試、斷言變弱、預期值被改、新測試沒斷言或敷衍(斷言沒接判斷、比自己、mock 回聲、不會被執行、斷言全在條件或回呼裡)、截圖基準圖有變;Kotlin/Java、有測試屬性的 C# 與有 @Test 或 XCTest 測試的 Swift 檔,另比 Xcode 測試計劃檔(有候選 rc1、沒有 rc0、範圍錯 rc2);新寫的測試只檢查有值另列「只提醒、不擋」、不算進離開碼(--json 的 hints);推送前由新增告警閘呼叫;抓不到的會印在輸出最後、--json 的 limitations;spec=Projects/Android測試防竄改檢查_計劃")
     tgp.add_argument("--diff", dest="tg_diff", required=True, metavar="A..B", help="範圍:起點..終點(跟主線的分岔點找得到就從那裡起算)")
     tgp.add_argument("--repo", dest="tg_repo", default=None, help="repo root(預設 cwd 所在的 git 專案)")
@@ -120919,6 +121095,10 @@ def main():
     if args.cmd == "contract-diff":
         return cmd_contract_diff(repo=args.cd_repo, diff_range=args.cd_diff, push_remote=args.cd_remote, pushed_ref=args.cd_ref,
                                  push_state=args.cd_state)
+    if args.cmd == "evidence":
+        if args.ev_cmd == "check":
+            return cmd_evidence_check(args.ev_repo, args.ev_diff, args.ev_remote, args.ev_ref)
+        return cmd_evidence(args)
     if args.cmd == "delguard":
         return cmd_delguard_check(repo=args.repo, as_json=args.json)
     if args.cmd == "bound-tests":
@@ -121463,6 +121643,8 @@ def _cli():
     except _EvidenceBlocked as exc:
         print(f"{_EVIDENCE_BLOCK}{exc}", file=sys.stderr)
         return _EVIDENCE_RC
+    finally:
+        _evidence_release()
 
 
 if __name__ == "__main__":

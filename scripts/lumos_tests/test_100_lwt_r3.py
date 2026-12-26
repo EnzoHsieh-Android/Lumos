@@ -1346,7 +1346,7 @@ def t_r6del_status_entries_scope():
 
 
 
-_R6SH_HOOKS = ("scripts/hooks/pre-push", "scripts/hooks/pre-commit", "scripts/hooks/post-commit")
+_R6SH_HOOKS = ("scripts/hooks/pre-push", "scripts/hooks/pre-commit", "scripts/hooks/post-commit", "scripts/hooks/post-checkout")
 
 
 def _r6sh_block(rel, begin, end):
@@ -1355,7 +1355,7 @@ def _r6sh_block(rel, begin, end):
 
 
 def t_r6sh_path_attack():
-    """[r6 M2] 三支 shell 掛鉤(pre-push、pre-commit、post-commit)在 PATH 有空項時不執行 repo 根的同名檔(代碼審 r6 資安席 F1:
+    """[r6 M2] 四支 shell 掛鉤(pre-push、pre-commit、post-commit、post-checkout)在 PATH 有空項時不執行 repo 根的同名檔(代碼審 r6 資安席 F1:
     找 python 用 command -v,空項等於目前目錄、也就是 repo 根,實測執行了 repo 根的 python3.14;Python 入口 r5 已洗 PATH)。
     PATH=":/usr/bin:/bin",repo 根放可執行的 python3.14 與 git(都寫記號;git 記完轉給真的 git),用 /bin/bash 直接跑腳本
     (繞過第一行的 env bash:那一行在任何程式碼之前就被解析,屬環境層,見計劃天花板)。三支都要走到找 python 那一步。"""
@@ -1395,7 +1395,7 @@ def t_r6sh_path_attack():
         for rel in _R6SH_HOOKS:
             nm = rel.rsplit("/", 1)[1]
             mark.unlink(missing_ok=True)
-            r = _sp.run(["/bin/bash", rel, *(["origin", "url"] if nm == "pre-push" else [])], input=stdin.get(nm, ""), cwd=str(root),
+            r = _sp.run(["/bin/bash", rel, *{"pre-push": ["origin", "url"], "post-checkout": ["0" * 40, head, "1"]}.get(nm, [])], input=stdin.get(nm, ""), cwd=str(root),
                         env=env, capture_output=True, text=True, timeout=120)
             got = mark.read_text(encoding="utf-8") if mark.exists() else ""
             check(f"r6M2 {nm}:PATH 有空項時不執行 repo 根的 python3.14 與 git", got == "", got[:300] + (r.stdout + r.stderr)[-200:])
@@ -1426,7 +1426,7 @@ def t_r6sh_path_rules():
 
 
 def t_r6sh_path_verbatim():
-    """[r6 M2] 三支 shell 掛鉤的洗 PATH 段一字不差,而且是 set -u 之後第一段可執行的東西(在找 python、第一個裸名 git 之前)。"""
+    """[r6 M2] 四支 shell 掛鉤的洗 PATH 段一字不差,而且是 set -u 之後第一段可執行的東西(在找 python、第一個裸名 git 之前)。"""
     print("t_r6sh_path_verbatim")
     blks = {}
     for rel in _R6SH_HOOKS:

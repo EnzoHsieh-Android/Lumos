@@ -383,10 +383,10 @@ _HOOK_API_FAKE = (
     "    if _ha == 'broken':\n"
     "        _ha_sys.exit(1)\n"
     "    if _ha == 'okrc1':\n"
-    "        print('LUMOS-HOOK-API: 1'); _ha_sys.exit(1)\n"
+    "        print('LUMOS-HOOK-API: 2'); _ha_sys.exit(1)\n"
     "    if _ha == 'int':\n"
     "        _ha_sig.signal(_ha_sig.SIGINT, _ha_sig.SIG_DFL); _ha_os.kill(_ha_os.getpid(), _ha_sig.SIGINT)\n"
-    "    _ha_sys.stdout.write((_ha or 'LUMOS-HOOK-API: 1') + '\\n'); _ha_sys.exit(0)\n"
+    "    _ha_sys.stdout.write((_ha or 'LUMOS-HOOK-API: 2') + '\\n'); _ha_sys.exit(0)\n"
 )
 
 
@@ -1066,7 +1066,7 @@ def t_prepush_hook_api_mismatch_blocks():
     import subprocess as sp
     _need_src("scripts/hooks/pre-push")
     r = sp.run([sys.executable, GRAPHCTL, "hook-api"], capture_output=True, text=True)
-    check("⑨實跑 lumos hook-api → 標準輸出恰好一行 LUMOS-HOOK-API: 1、回 0", r.returncode == 0 and r.stdout == "LUMOS-HOOK-API: 1\n",
+    check("⑨實跑 lumos hook-api → 標準輸出恰好一行 LUMOS-HOOK-API: 2、回 0", r.returncode == 0 and r.stdout == "LUMOS-HOOK-API: 2\n",
           repr(r.stdout) + r.stderr[-200:])
     txt = (Path(GRAPHCTL).resolve().parent / "hooks" / "pre-push").read_text(encoding="utf-8")
     mm = re.search(r"^_PP_HOOK_API_MIN=(\d+)$", txt, flags=re.M)
@@ -1074,7 +1074,7 @@ def t_prepush_hook_api_mismatch_blocks():
           f"{mm and mm.group(1)} {r.stdout!r}")
     root, base, head = _ppc_repo()
     gates = ("anchor", "doctor", "home", "note-shape", "spec-gate", "code-loop", "drift", "room-guard", "secret-scan", "contract-diff",
-             "note-audit", "push-summary")
+             "evidence", "note-audit", "push-summary")
 
     def no_gate(lines):
         return set(lines) <= {"python-path", "hook-api"} and not any(ln.split(" ")[0] in gates for ln in lines)
@@ -1102,15 +1102,15 @@ def t_prepush_hook_api_mismatch_blocks():
         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 08")
         check("⑥b印 LUMOS-HOOK-API: 08(前面補零、八進位會算錯的數)→ 照十進位 8 比、夠新 → 照常往下跑", rc == 0 and "SUITE" in lines and "版本對不上" not in out,
               f"rc={rc} {out[-300:]}")
-        rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 1\r")
-        check("⑥印 LUMOS-HOOK-API: 1\\r(Windows 換行)→ 照常往下跑", rc == 0 and "SUITE" in lines and "版本對不上" not in out, f"rc={rc} {out[-300:]}")
+        rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 2\r")
+        check("⑥印 LUMOS-HOOK-API: 2\\r(Windows 換行)→ 照常往下跑", rc == 0 and "SUITE" in lines and "版本對不上" not in out, f"rc={rc} {out[-300:]}")
         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="broken")
         check("⑦hook-api 回 1、標準輸出空(lumos 跑壞)→ 掛鉤回 1、講 lumos 跑不起來與離開碼 1、不講版本對不上、沒有閘被叫",
               rc == 1 and "lumos 跑不起來" in out and "離開碼 1" in out and "版本對不上" not in out and no_gate(lines), f"rc={rc} {lines} {out[-300:]}")
         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="okrc1")
-        check("⑦b hook-api 印出合格的 LUMOS-HOOK-API: 1、卻回 1 → 不算握手過:掛鉤回 1、講 lumos 跑不起來、沒有閘被叫(判握手要同時看離開碼)",
+        check("⑦b hook-api 印出合格的 LUMOS-HOOK-API: 2、卻回 1 → 不算握手過:掛鉤回 1、講 lumos 跑不起來、沒有閘被叫(判握手要同時看離開碼)",
               rc == 1 and "lumos 跑不起來" in out and no_gate(lines), f"rc={rc} {lines} {out[-300:]}")
-        rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 1\nextra")
+        rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 2\nextra")
         check("⑪版本行後面多一行 → 只看第一行、照常往下跑", rc == 0 and "SUITE" in lines and "版本對不上" not in out, f"rc={rc} {out[-300:]}")
         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="\x1b[31m" + "x" * 200)
         check("⑫輸出帶控制字元又很長 → 擋下,印出來的去掉控制字元、截到 120 字",
@@ -1174,7 +1174,7 @@ def _hook_api_pin_ok(ver, txt, pin):
 
 # (掛鉤介面版本, 掛鉤叫 lumos 的子指令與旗標的指紋)。掛鉤多帶或少帶一個旗標、多叫一支子指令時指紋會變:
 # 同一個提交把 lumos 的 _HOOK_API_VERSION 與掛鉤的 _PP_HOOK_API_MIN 加一,再把這裡兩個值一起改(Projects/拆掉推送掛鉤配舊版lumos的相容_計劃〈範圍〉5)
-_HOOK_API_PIN = (1, "0de668a4ef2244cd")
+_HOOK_API_PIN = (2, "988e72e092750fd5")
 
 
 def t_prepush_hook_api_flags_pinned():
@@ -1548,7 +1548,7 @@ def t_prepush_next_step_is_the_call_the_gate_ran():
     import subprocess as sp
     root, base, head = _ss_ppc_repo()
     gates = (*_PPC_GATES, ("room-guard", {"FAKE_RCS": "room-guard:1"}), ("secret-scan", {"FAKE_RCS": "secret-scan:1"}),
-             ("contract-diff", {"FAKE_RCS": "contract-diff:1"}))
+             ("contract-diff", {"FAKE_RCS": "contract-diff:1"}), ("evidence-size", {"FAKE_RCS": "evidence:1"}))
     printed = {}
     pbin = root.with_name(root.name + "-tmp") / "bin"
     pbin.mkdir(parents=True)

@@ -31,18 +31,19 @@ def _ps_direct(d, content, count, refs=1):
     return r.returncode, r.stderr
 
 
-# 推送前全套測試之前的 12 道閘:短名 → 中文名。照計劃 Projects/拆掉推送掛鉤配舊版lumos的相容_計劃〈用詞〉寫死(不讀 lumos 的 _PUSH_GATES)
+# 推送前全套測試之前的 13 道閘:短名 → 中文名。照計劃 Projects/拆掉推送掛鉤配舊版lumos的相容_計劃〈用詞〉寫死(不讀 lumos 的 _PUSH_GATES)
 _PPC_GATE_NAMES = {"anchor": "裁判簽名", "anchor-baseline": "簽名檔沒提交", "doctor": "圖譜健檢", "home": "每支檔有家",
                    "note-shape": "筆記形狀", "spec-gate": "規格閘", "code-loop": "代碼審判定", "drift": "存量漂移",
-                   "room-guard": "Room 守衛", "secret-scan": "秘密掃描", "contract-diff": "介面契約差異", "reread": "回頭重讀"}
-_PPC_REF_GATES = ("home", "note-shape", "spec-gate", "code-loop", "drift", "room-guard", "secret-scan", "contract-diff", "reread")
+                   "room-guard": "Room 守衛", "secret-scan": "秘密掃描", "contract-diff": "介面契約差異",
+                   "evidence-size": "證據大小", "reread": "回頭重讀"}
+_PPC_REF_GATES = ("home", "note-shape", "spec-gate", "code-loop", "drift", "room-guard", "secret-scan", "contract-diff", "evidence-size", "reread")
 
 
 def t_prepush_summary_lists_every_gate():
     """[S1] 全套測試之前的閘有擋下時,彙總在逐筆擋下之後接「其他閘」一段,表上每一道沒擋下的閘一行:沒擋、這次沒檢查(帶原因)、沒留下結果。
     預期值表 S1 各列(真跑掛鉤的用假 lumos;擋下檔形狀的直接餵真的 lumos push-summary)。
     翻紅釘:其他閘那段拿掉 → ①紅;沒擋的閘不記 passed → ①每支檔有家那行紅;取最重改成取第一筆 → ③紅;表上沒有的閘名丟掉 → ④紅;
-    裁判簽名提示改看任何狀態的 anchor → ⑤紅;靜默放行的四道不補印 → ⑥紅;只推刪除時九道不記 → ⑦紅;三欄行不收或照查種類表 → ⑧⑨紅;
+    裁判簽名提示改看任何狀態的 anchor → ⑤紅;靜默放行的四道不補印 → ⑥紅;只推刪除時十道不記 → ⑦紅;三欄行不收或照查種類表 → ⑧⑨紅;
     N 用檔案總行數算 → ⑩紅;空樹算不出時不記 → ⑪紅;沒有知識庫照叫規格閘 → ⑫紅;沒有簽名檔不記 → ⑬紅。"""
     print("t_prepush_summary_lists_every_gate")
     import shutil
@@ -58,7 +59,7 @@ def t_prepush_summary_lists_every_gate():
         check("①其他閘:秘密掃描那行含「這次沒檢查」與「離開碼 3」、每支檔有家那行是沒擋",
               "這次沒檢查" in oth.get(N["secret-scan"], "") and "離開碼 3" in oth.get(N["secret-scan"], "")
               and oth.get(N["home"]) == "沒擋", str(oth))
-        check("①其他閘列了表上另外 11 道(擋下那道不重列)、沒有「沒留下結果」",
+        check("①其他閘列了表上另外 12 道(擋下那道不重列)、沒有「沒留下結果」",
               set(oth) == {v for k, v in N.items() if k != "code-loop"} and "沒留下結果" not in out, str(oth))
         rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="home:1")
         check("⑤裁判簽名那道沒擋(擋下檔有 passed anchor)、另一道擋 → 沒有「裁判檔沒簽名」提示、閘數 1",
@@ -73,7 +74,7 @@ def t_prepush_summary_lists_every_gate():
         oth = _ppc_others(out) or {}
         check("⑦只推刪除、裁判簽名擋 → 照樣印彙總、有「裁判檔沒簽名」提示",
               rc == 1 and _ppc_header(out) == (1, 1) and "裁判檔沒簽名" in out, f"rc={rc} {out[-600:]}")
-        check("⑦逐 ref 的九道各標「這次沒檢查(沒有要檢查的推送行)」、沒有「沒留下結果」",
+        check("⑦逐 ref 的十道各標「這次沒檢查(沒有要檢查的推送行)」、沒有「沒留下結果」",
               all(oth.get(N[g]) == "這次沒檢查(沒有要檢查的推送行)" for g in _PPC_REF_GATES) and "沒留下結果" not in out, str(oth))
         # 空樹編號算不出來:掛鉤複本把那一行換成空字串
         hook_txt = (Path(GRAPHCTL).resolve().parent / "hooks" / "pre-push").read_text(encoding="utf-8")
@@ -83,7 +84,7 @@ def t_prepush_summary_lists_every_gate():
         check("★前置★ ⑪掛鉤複本真的拿掉了空樹編號", et.read_text(encoding="utf-8") != hook_txt, "")
         rc, lines, out = _ppc_run(root, stdin, hook=et, FAKE_RCS="anchor:1")
         oth = _ppc_others(out) or {}
-        check("⑪空樹編號算不出來、另一道擋 → 逐 ref 的九道各標這次沒檢查(算不出空樹)",
+        check("⑪空樹編號算不出來、另一道擋 → 逐 ref 的十道各標這次沒檢查(算不出空樹)",
               rc == 1 and all(oth.get(N[g]) == "這次沒檢查(算不出空樹)" for g in _PPC_REF_GATES), f"{oth} {out[-400:]}")
         # 沒有知識庫的專案(工作目錄裡的知識庫資料夾改名):規格閘不叫、記這次沒檢查
         vault = root / _DR_VAULT
@@ -132,9 +133,9 @@ def t_prepush_summary_lists_every_gate():
         rows = _ppc_rows_full(err)
         check("⑨三欄的代碼審那一筆句子原樣印,不換成通用句",
               rc == 0 and rows == [("code-loop", "", "受波及合約的測試沒過(或證不出跑過)")] and "代碼審判定擋下(細節在上面)" not in err, err[-500:])
-        eleven = "".join(f"passed\t{g}\t-\t離開碼 0\n" for g in N if g != "home")
-        rc, err = _ps_direct(d, "blocked\thome\t-\t沒家\n" + eleven, 1)
-        check("⑩1 行 blocked、11 行 passed → 共有 1 筆擋下(1 道閘)、沒有「沒寫進暫存檔」",
+        twelve = "".join(f"passed\t{g}\t-\t離開碼 0\n" for g in N if g != "home")
+        rc, err = _ps_direct(d, "blocked\thome\t-\t沒家\n" + twelve, 1)
+        check("⑩1 行 blocked、12 行 passed → 共有 1 筆擋下(1 道閘)、沒有「沒寫進暫存檔」",
               rc == 0 and _ppc_header(err) == (1, 1) and "沒寫進暫存檔" not in err, err[-500:])
     finally:
         shutil.rmtree(d, ignore_errors=True)
@@ -201,14 +202,14 @@ def t_prepush_standalone_vault_runs_gates():
 
 
 def t_prepush_each_gate_skipped_line():
-    """[S1] 逐 ref 的九道閘(每支檔有家、筆記形狀、規格閘、代碼審判定、存量漂移、Room 守衛、秘密掃描、介面契約差異、回頭重讀)逐道各讓假 lumos
+    """[S1] 逐 ref 的十道閘(每支檔有家、筆記形狀、規格閘、代碼審判定、存量漂移、Room 守衛、秘密掃描、介面契約差異、證據大小、回頭重讀)逐道各讓假 lumos
     回 2(工具錯誤):標準錯誤有那一道「<中文名>這次沒檢查(離開碼 2」的提示句,彙總的其他閘把那一道標成這次沒檢查(離開碼 2…)、沒標成沒擋;
-    其餘八道照常標沒擋。中文名從 lumos 的 _PUSH_GATES 取。
+    其餘九道照常標沒擋。中文名從 lumos 的 _PUSH_GATES 取。
     翻紅釘(每道各一):刪掉那一道的 echo → 該列提示句紅;那一道的 pp_record_gate skipped 改成 passed → 該列彙總紅。"""
     print("t_prepush_each_gate_skipped_line")
     _need_src("scripts/hooks/pre-push")
     names = dict(_load_lumos_module()._PUSH_GATES)
-    cmd_of = {"reread": "note-audit"}
+    cmd_of = {"reread": "note-audit", "evidence-size": "evidence"}
     root, base, head = _ppc_repo()
     try:
         stdin = f"refs/heads/main {head} refs/heads/main {base}\n"
@@ -219,13 +220,13 @@ def t_prepush_each_gate_skipped_line():
             check(f"①{gate}:標準錯誤有「{name}這次沒檢查(離開碼 2」", f"{name}這次沒檢查(離開碼 2" in out, out[-600:])
             check(f"①{gate}:彙總把它標成這次沒檢查(離開碼 2)、不是沒擋", oth.get(name, "").startswith("這次沒檢查(離開碼 2"), str(oth))
             others = [v for k, v in oth.items() if k != name and k != names["anchor"]]
-            check(f"①{gate}:其他閘那段只有它一道標這次沒檢查", all(v == "沒擋" for v in others) and len(others) == 10, str(oth))
+            check(f"①{gate}:其他閘那段只有它一道標這次沒檢查", all(v == "沒擋" for v in others) and len(others) == 11, str(oth))
     finally:
         _ppc_cleanup(root)
 
 
 def t_push_summary_no_rows_says_no_result():
-    """[S2] 擋下檔讀不到、是空的、或裡面一行四欄都沒有,而且 --count 是 0 → 不准印「12 道閘沒有擋下」那種把沒結果講成沒擋的話;
+    """[S2] 擋下檔讀不到、是空的、或裡面一行四欄都沒有,而且 --count 是 0 → 不准印「13 道閘沒有擋下」那種把沒結果講成沒擋的話;
     改印一句講清楚沒有閘留下結果。回 0、不記治理帳。四欄行都在(沒擋下)時照舊印那一行。
     只有部分閘留下結果時,沒留下結果的另外數並列名;四欄行寫到一半只剩三欄時不當成擋下。
     翻紅釘:沒結果的算進沒擋、或不印沒留下結果那段 → ④紅;三欄行不看第一欄是不是狀態詞 → ⑤紅;status 空時照印 quiet 那一行 → ①②③紅;新那一句改成還印「沒有擋下」→ 不准印那句的斷言紅;沒擋下時也記帳 → 記帳那條紅。"""
@@ -250,20 +251,20 @@ def t_push_summary_no_rows_says_no_result():
               r.returncode == 0 and "沒有閘留下結果" in r.stderr and "道閘沒有擋下" not in r.stderr and ledger() == before, f"{r.returncode} {r.stderr[-300:]}")
         full = "".join(f"passed\t{g}\t-\t離開碼 0\n" for g in _PPC_GATE_NAMES)
         rc, err = _ps_direct(d, full, 0)
-        check("③四欄行都在、都沒擋 → 照舊印「全套測試之前 12 道閘沒有擋下(沒擋 12)」、沒有「沒有閘留下結果」",
-              rc == 0 and "全套測試之前 12 道閘沒有擋下(沒擋 12)" in err and "沒有閘留下結果" not in err, err[-300:])
+        check("③四欄行都在、都沒擋 → 照舊印「全套測試之前 13 道閘沒有擋下(沒擋 13)」、沒有「沒有閘留下結果」",
+              rc == 0 and "全套測試之前 13 道閘沒有擋下(沒擋 13)" in err and "沒有閘留下結果" not in err, err[-300:])
         # ④只有部分閘留下結果:沒留下結果的要另外數、逐道列名,不准算進沒擋(代碼審 r4 通才席:原本改壞成算進沒擋、或整段不印,測試照綠)
         gone = "、".join(v for g, v in _PPC_GATE_NAMES.items() if g not in ("home", "secret-scan"))
-        want = f"全套測試之前 12 道閘沒有擋下(沒擋 1、這次沒檢查 1:秘密掃描、沒留下結果 10:{gone})"
+        want = f"全套測試之前 13 道閘沒有擋下(沒擋 1、這次沒檢查 1:秘密掃描、沒留下結果 11:{gone})"
         rc, err = _ps_direct(d, "passed\thome\t-\t離開碼 0\nskipped\tsecret-scan\t-\t離開碼 3\n", 0)
-        check("④只有每支檔有家沒擋、秘密掃描沒檢查,其他十道沒有任何一行 → 整行照字面:沒擋 1、這次沒檢查 1、沒留下結果 10 並逐道列名",
+        check("④只有每支檔有家沒擋、秘密掃描沒檢查,其他十一道沒有任何一行 → 整行照字面:沒擋 1、這次沒檢查 1、沒留下結果 11 並逐道列名",
               rc == 0 and want in err.splitlines(), err[-400:])
         # ⑤四欄行寫到一半只剩三欄(第一欄是狀態詞):不是舊掛鉤的三欄行,不准當成擋下(代碼審 r4 正確性席、世界鏡頭席)
         for st in ("passed", "skipped", "blocked"):
             before = ledger()
             rc, err = _ps_direct(d, f"passed\thome\t-\t離開碼 0\n{st}\tdoctor\t-", 0)
             check(f"⑤最後一行是截斷的「{st} doctor -」、--count 0 → 不印「筆擋下」、圖譜健檢算沒留下結果、不記帳",
-                  rc == 0 and "筆擋下" not in err and "沒擋 1、沒留下結果 11:" in err and "圖譜健檢" in err and ledger() == before, f"rc={rc} {err[-400:]}")
+                  rc == 0 and "筆擋下" not in err and "沒擋 1、沒留下結果 12:" in err and "圖譜健檢" in err and ledger() == before, f"rc={rc} {err[-400:]}")
         rc, err = _ps_direct(d, "blocked\tdoctor\t-", 1)
         check("⑤截斷的擋下行、--count 1 → 照樣說共有 1 筆擋下、講有 1 筆原因沒寫進暫存檔,不把狀態詞當閘名",
               rc == 0 and "共有 1 筆擋下" in err and "沒寫進暫存檔" in err and "blocked" not in err, f"rc={rc} {err[-400:]}")
@@ -296,7 +297,7 @@ def t_push_summary_mixed_rows_literal():
                 "passed\tnote-shape\trefs/heads/a\t離開碼 0\n")
         others = ["其他閘:", "  ? 裁判簽名:沒留下結果", "  ? 簽名檔沒提交:沒留下結果", "  ✓ 筆記形狀:沒擋", "  ? 存量漂移:沒留下結果",
                   "  ? Room 守衛:沒留下結果", "  \u2013 秘密掃描:這次沒檢查(離開碼 3)", "  ? 介面契約差異:沒留下結果",
-                  "  \u2013 回頭重讀:這次沒檢查", "  \u2013 new-gate:這次沒檢查(離開碼 3)", tail]
+                  "  ? 證據大小:沒留下結果", "  \u2013 回頭重讀:這次沒檢查", "  \u2013 new-gate:這次沒檢查(離開碼 3)", tail]
         rc, err = _ps_direct(d, rows, 6, refs=2)
         want = ["", "══ 這次推送共有 6 筆擋下(5 道閘)══", "  1. doctor:離開碼 1", "  2. home:舊掛鉤的句子",
                 "  3. code-loop [refs/heads/a]:bound_tests", "  4. spec-gate [refs/heads/a]:離開碼 1", "  5. mystery:離開碼 7",
@@ -329,8 +330,8 @@ def t_prepush_summary_no_block_one_line():
         before = led.read_text(encoding="utf-8") if led.exists() else ""
         rc, lines, out = _ppc_run(root, stdin)
         after = led.read_text(encoding="utf-8") if led.exists() else ""
-        check("①全部回 0 → 一行「全套測試之前 12 道閘沒有擋下(沒擋 12)」、照常跑全套、rc0",
-              rc == 0 and "全套測試之前 12 道閘沒有擋下(沒擋 12)" in out and "SUITE" in lines, f"rc={rc} {out[-500:]}")
+        check("①全部回 0 → 一行「全套測試之前 13 道閘沒有擋下(沒擋 13)」、照常跑全套、rc0",
+              rc == 0 and "全套測試之前 13 道閘沒有擋下(沒擋 13)" in out and "SUITE" in lines, f"rc={rc} {out[-500:]}")
         check("①沒有新的 prepush-summary 帳", "prepush-summary" not in after[len(before):], after[len(before):][-400:])
         rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="secret-scan:3,contract-diff:3")
         ln = [x for x in out.splitlines() if x.startswith("全套測試之前")]
@@ -960,7 +961,7 @@ def _push_gates_mismatch(hook_txt, gates):
     out = []
     if used != set(gates):
         out.append(f"①閘名:掛鉤多 {sorted(used - set(gates))}、少 {sorted(set(gates) - used)}")
-    alias = {"note-audit": "reread"}
+    alias = {"note-audit": "reread", "evidence": "evidence-size"}
     for cmd, name in re.findall(r"^# 中斷就停:([a-z-]+)\|([^|\n]+)\|", hook_txt, flags=re.M):
         g = cmd if cmd in gates else alias.get(cmd)
         if g in gates and name != gates[g]:
@@ -969,8 +970,8 @@ def _push_gates_mismatch(hook_txt, gates):
     for name in nn:
         if name not in gates.values():
             out.append(f"③「{name}這次沒檢查」的中文名不在表上")
-    if len(nn) < 9:
-        out.append(f"③「這次沒檢查」那句只找到 {len(nn)} 句(九道逐 ref 的閘各一句)")
+    if len(nn) < 10:
+        out.append(f"③「這次沒檢查」那句只找到 {len(nn)} 句(十道逐 ref 的閘各一句)")
     return out
 
 
@@ -982,7 +983,7 @@ def t_push_gates_table_matches_hook():
     _need_src("scripts/hooks/pre-push")
     hook = (Path(GRAPHCTL).resolve().parent / "hooks" / "pre-push").read_text(encoding="utf-8")
     gates = dict(_load_lumos_module()._PUSH_GATES)
-    check("①lumos 的 _PUSH_GATES 照計劃〈用詞〉的 12 道、順序與中文名一字不差", list(gates.items()) == list(_PPC_GATE_NAMES.items()), str(gates))
+    check("①lumos 的 _PUSH_GATES 照計劃〈用詞〉的 13 道、順序與中文名一字不差", list(gates.items()) == list(_PPC_GATE_NAMES.items()), str(gates))
     probs = _push_gates_mismatch(hook, gates)
     check("①掛鉤跟 _PUSH_GATES 對得上(閘名、中斷清單、這次沒檢查那句)", not probs, "\n".join(probs))
     bad1 = hook + '\n  pp_record_gate brand-new-gate "$ref" passed ok\n'
