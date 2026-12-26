@@ -1,0 +1,223 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 3df64ed9f..d2165ca13 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -143,7 +143,13 @@ jobs:
+     steps:
+       - uses: actions/checkout@v4
+         with:
+-          fetch-depth: 0   # code-loop gate 要算 before..sha 的 diff(體檢 #5);全套與範圍判定也要歷史
++          fetch-depth: 0   # 全部提交都在,但檔案內容用到才抓(取檔工具看到下面的清單就這樣做)
++          # 審查證據佔下載量近九成,跑測試用不到。lumos 的指令讀到時會自己補取、補不到就擋;測試直接讀磁碟的不會,要掃證據資料夾的測試得連版控清單一起看。規則跟 evidence_sparse.py 的 SLIM_RULES 同一份,
++          # t_evslim_ci_shards_fetch 守。只有這個工作這樣取;prep 與 gates 要查歷史差異與證據大小,照舊抓完整
++          sparse-checkout: |
++            /*
++            !/governance/review-reports/*/
++          sparse-checkout-cone-mode: false
+       # PR 事件取出的是不在任何分支上的合併提交,本機只有 origin/main、沒有 main;找主線的測試(main@{upstream})
+       # 會整支紅。補一個追蹤 origin/main 的本機 main,讓 PR 跟推到 main 時是同一種環境(2026-10-03 第一個 PR 實際踩到)。
+       # 工作之間不共用機器,每個工作都要自己補(Projects/CI加速_計劃)
+diff --git a/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md b/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md
+index 9cff61d90..f2144fc55 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md
++++ b/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md
+@@ -19,7 +19,7 @@ summary: |-
+   WHY:耗時表的刷新做成 `lumos test-durations refresh` 子指令、不放進測試執行器的旗標,耗時表列進簿記檔清單 [出處:2026-10-14 [[Projects/推送與CI提速_計劃]]] [因:它改寫進版控的檔,屬於主程式的工作;表錯只影響分得平不平均、不影響跑了哪些,所以只改它的提交不讓代碼審留痕失效、推送判成文件改動] [不選:執行器跑完自動改表(每次推送都會帶一個表的改動)] [test:t_test_durations_refresh] [test:t_codeloop_pass_survives_bookkeeping_commits]
+   PITFALL:CI 分片那一步的子殼層繼承 Actions 預設的 bash -e,測試一紅子殼層就直接結束,紅的那份印不出耗時(離開碼照樣保留,判定不受影響) [出處:2026-10-14 推送與CI提速 代碼審 r1 通才席、合約圖譜席] [根因:errexit 會被子殼層繼承,rc=$? 與之後的 echo 沒機會跑] [修法:子殼層開頭 set +e] [test:t_ci_yml_speed_shape]
+   PITFALL:包子程序跑整檔的測試自己另設的超時比單支上限 180 秒緊很多時,同一台 CI 機器的另一份一變重就連續超時(本機與主線照綠) [出處:2026-10-21 安全證據閘合併請求 CI 連兩次紅] [根因:CI 一台同時跑兩份、互搶 CPU,t_test_quality_cli 在主線 CI 已要 40 秒卻只給 60 秒] [修法:內層超時放寬到 150 秒,仍在單支上限之內;2026-12-22 同一支長到 81–127 秒又連兩次紅,再拆成兩支各跑一段案例,見 [[Systems/test-quality-cli]]] [test:t_test_quality_cli]
+-  WHY:[2026-10-06 [[Projects/CI加速_計劃]]]分支與合併請求的 CI 拆成三個工作(推 tag 另有一個只跑安全證據判定的工作,見 [[Systems/安全證據閘]];最後都有一個總結工作,見 [[Systems/檢查全綠總結]]):prep(編譯類檢查、決定範圍、純文件子集)→ shards(全套用 matrix 分給多台機器、每台背景跑自己那幾份 `--shard i/$SHARD_TOTAL`)與 gates(自主迴圈測試、健檢、證據大小上限、代碼審留痕閘、筆記形狀閘、存量漂移檢查、回頭重讀提醒、錨點驗證)同時跑;這三個工作各自抓完整歷史、補本機 main、裝 Python(總結工作只讀流程檔,不用);後盾步驟的指令逐字照搬,刻意改過的(驗簽那步要帶推送前的舊頂端;代碼審留痕、筆記形狀、漂移、回頭重讀四步改成合併請求也跑)在測試裡換新指紋並寫理由(`t_ci_yml_matrix_and_gates_shape` 用指紋守),全套跟後盾不再有先後——全套紅了後盾照跑 [出處:Enzo 2026-10-06「CI 好慢,拖慢整個開發速度」] [因:一台機器切 4 片已跑到 32–38.5 分、離 45 分上限只剩約 7 分] [不選:主線推送在同一棵檔案樹已於合併請求跑綠時不重跑全套(看提交歷史的測試在合併請求與主線結果會不同,見 [[Systems/測試假綠形態]] 鏡頭逾時暖快取那條;Enzo 改裁不做);本機全綠就不等 CI(要改全域規則)] [test:t_ci_yml_matrix_and_gates_shape]
++  WHY:[2026-10-06 [[Projects/CI加速_計劃]]]分支與合併請求的 CI 拆成三個工作(推 tag 另有一個只跑安全證據判定的工作,見 [[Systems/安全證據閘]];最後都有一個總結工作,見 [[Systems/檢查全綠總結]]):prep(編譯類檢查、決定範圍、純文件子集)→ shards(全套用 matrix 分給多台機器、每台背景跑自己那幾份 `--shard i/$SHARD_TOTAL`)與 gates(自主迴圈測試、健檢、證據大小上限、代碼審留痕閘、筆記形狀閘、存量漂移檢查、回頭重讀提醒、錨點驗證)同時跑;這三個工作各自抓全部提交(shards 不下載審查證據、檔案內容用到才抓,見 [[Systems/審查證據補取]];另外兩個抓完整)、補本機 main、裝 Python(總結工作只讀流程檔,不用);後盾步驟的指令逐字照搬,刻意改過的(驗簽那步要帶推送前的舊頂端;代碼審留痕、筆記形狀、漂移、回頭重讀四步改成合併請求也跑)在測試裡換新指紋並寫理由(`t_ci_yml_matrix_and_gates_shape` 用指紋守),全套跟後盾不再有先後——全套紅了後盾照跑 [出處:Enzo 2026-10-06「CI 好慢,拖慢整個開發速度」] [因:一台機器切 4 片已跑到 32–38.5 分、離 45 分上限只剩約 7 分] [不選:主線推送在同一棵檔案樹已於合併請求跑綠時不重跑全套(看提交歷史的測試在合併請求與主線結果會不同,見 [[Systems/測試假綠形態]] 鏡頭逾時暖快取那條;Enzo 改裁不做);本機全綠就不等 CI(要改全域規則)] [test:t_ci_yml_matrix_and_gates_shape]
+   WHY:CI 在 pull_request 事件多一步建出追蹤 origin/main 的本機 main(git branch --track main origin/main),讓 PR 跟推到 main 時是同一種環境 [出處:2026-10-03 第一個 PR(EnzoHsieh-Android/Lumos#1)CI 紅] [因:PR 取出的是不在分支上的合併提交、本機沒有 main,t_lens_timeout_keeps_warming_cache 與 t_codex_s1_lens_arm_claim 以 main@{upstream} 找主線而整支紅;容器重現:沒本機 main 紅、補上就綠] [不選:改兩支測試各自退回 origin/main(dispatch-lens 認主線的規則也要跟著改,範圍更大)]
+   WHY:_classify_test_refs 多一個呼叫者:note-shape 的筆記測試綁定第①道,名稱逐一重包成 `[test:名]` 再交(同修正關卡),判 real 才算指得到 [出處:2026-10-03 [[Projects/筆記測試綁定要存在_計劃]]] [因:判存在不另寫第二套] [test:t_note_shape_test_refs_touched_note]
+   WHY:[2026-10-02 Projects/代碼審修正關卡第0步_計劃]「`[test:]` → resolve_test_refs → 名稱規則(2026-10-15 起是 _test_name_ok,原本是白名單)→ real/fake/dangling/bad-name」抽成 `_classify_test_refs`(修正關卡第 3 項也用),判定不變;修正關卡在自己建的隔離工作樹裡呼叫 `_bound_tests_check`(帳與測試快取落在樹裡、跟著刪) [出處:Projects/代碼審修正關卡第0步_計劃] [因:推送前合約測試閘與修正關卡第 3 項要用同一套判法,分開寫會漂]
+diff --git a/docs/lumos-toolchain-knowledge/Systems/審查證據補取.md b/docs/lumos-toolchain-knowledge/Systems/審查證據補取.md
+index 7ec71083f..52892381c 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/審查證據補取.md
++++ b/docs/lumos-toolchain-knowledge/Systems/審查證據補取.md
+@@ -39,6 +39,7 @@ summary: |-
+   PITFALL:查 git 目前生效的掛鉤路徑,永遠查到空的 [出處:[[Projects/新工作區自動瘦身與證據上限_計劃]]] [根因:主程式叫 git 時固定用命令列把掛鉤路徑蓋掉] [觸發:用 _git_untrusted_c 那組參數問 git 設定] [不適用:直接叫 git 的掛鉤腳本] [修法:列出每一層設定、去掉命令列那一層] [test:t_evslim_refuses_without_hook]
+   PITFALL:整個證據資料夾一起試 git add -n,漏掉「改寫沒取出的既有檔」 [出處:[[Projects/新工作區自動瘦身與證據上限_計劃]]] [根因:一起試時 git 跳過範圍外的檔、不報錯] [觸發:想知道哪些檔加不進 git] [不適用:已經逐檔指名] [test:t_evslim_precommit_unaddable]
+   PITFALL:掛鉤在自己樹裡的擋下訊息依情況分句,連兩輪都漏一種情況、教人做沒用的事 [出處:2026-12-26 代碼審第二、三輪] [根因:主目錄或另開的工作區、相對或絕對路徑、設在哪一層設定交叉出好幾種情況,分句只顧到其中幾種] [觸發:要改這句訊息,或替某一種情況另寫一句] [不適用:測試抓到指令照做沒用的真 bug,那要改訊息或程式] [修法:只留一句每種情況都成立的話加整句指令,指令改哪一層照 git 回報的來源;測試照字面代入帶空白的路徑、執行那句指令再驗] [test:t_evslim_refuses_without_hook]
++  WHY:雲端只有跑全套測試的那些機器不下載審查證據,用取檔工具內建的稀疏清單,不另寫取檔步驟 [出處:2026-12-26 本機量測與雲端紀錄:每台取檔 57 到 100 秒裡 51 到 87 秒在下載、寫到磁碟只要 6 到 7 秒,而歷史的壓縮量 544 MB 裡 476 MB 是證據] [因:只做「不寫到磁碟」省不到時間,要少下載才有用;會讀真專案舊版本的測試只有少數幾支] [不選:只擋大檔(門檻要跟著檔案變大改,而且只省三成多);先補抓證據以外的全部歷史(一次抓也要 41 秒,把省下的吃回去);後盾與準備那兩台也瘦(要查歷史差異與證據大小,缺了要一筆一筆補)] [代價:讀真專案舊版本的測試要跑到時才連網抓,抓不到就紅;直接掃磁碟的測試看不到沒取出的證據,要連版控清單一起看] [test:t_evslim_ci_shards_fetch]
+ ---
+ # 審查證據補取
+ 
+diff --git a/scripts/lumos_tests/test_038_dispatch_lens.py b/scripts/lumos_tests/test_038_dispatch_lens.py
+index c3e737c87..967c74d0d 100644
+--- a/scripts/lumos_tests/test_038_dispatch_lens.py
++++ b/scripts/lumos_tests/test_038_dispatch_lens.py
+@@ -1679,6 +1679,38 @@ def _lr_new_lumos_rows():
+     return out
+ 
+ 
++def _old_version_bytes(repo, commit, path):
++    """repo 在某個舊提交的那支檔;沒有那個提交(淺層複本)回 None。提交在、內容卻拿不到(雲端是用到才下載)不算
++    「沒有歷史」:記一條紅,不讓呼叫的測試安靜略過或改走替代路。"""
++    git = ["git", "-C", str(repo)]
++    if subprocess.run([*git, "cat-file", "-e", commit + "^{commit}"], capture_output=True, check=False).returncode != 0:
++        return None
++    r = subprocess.run([*git, "show", f"{commit}:{path}"], capture_output=True, check=False)
++    check(f"提交在,就拿得到舊版的 {path}", r.returncode == 0, r.stderr.decode("utf-8", "replace")[-300:])
++    return r.stdout if r.returncode == 0 else None
++
++
++def t_old_version_bytes_missing_is_red():
++    """提交在、內容的物件不見了 → 記紅;沒有那個提交 → 不記紅、回 None;都在 → 回內容。翻紅釘:拿掉那條 check → 第三格紅。"""
++    from unittest.mock import patch
++    root = Path(tempfile.mkdtemp(prefix="gctl-oldver-"))
++    (root / "a.txt").write_text("舊\n", encoding="utf-8")
++    for a in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]):
++        subprocess.run(["git", "-C", str(root), *a], check=True, capture_output=True)
++    def out(*a):
++        return subprocess.run(["git", "-C", str(root), *a], check=True, capture_output=True, text=True).stdout.strip()
++    tip, blob = out("rev-parse", "HEAD"), out("rev-parse", "HEAD:a.txt")
++    check("內容在就回內容", _old_version_bytes(root, tip, "a.txt") == "舊\n".encode(), "")
++    check("沒有那個提交:回 None", _old_version_bytes(root, "1" * 40, "a.txt") is None, "")
++    obj = root / ".git" / "objects" / blob[:2] / blob[2:]
++    obj.chmod(0o644)
++    obj.unlink()
++    seen = []
++    with patch.dict(globals(), {"check": lambda name, ok, *a: seen.append(ok)}):
++        got = _old_version_bytes(root, tip, "a.txt")
++    check("內容不見了:記一條紅、回 None", got is None and seen == [False], str(seen))
++
++
+ def t_dispatch_lens_hook_old_with_new_lumos():
+     """[S19] 本計劃實作前的掛鉤收新 lumos 的提交寫法成功列與每一種計劃類失敗列:rc0、成功列照附、失敗列不附說明行、不丟例外。"""
+     import importlib.util
+@@ -1688,12 +1720,11 @@ def t_dispatch_lens_hook_old_with_new_lumos():
+     from importlib.machinery import SourceFileLoader
+     from unittest.mock import patch
+     root = Path(GRAPHCTL).resolve().parent.parent
+-    g = subprocess.run(["git", "-C", str(root), "show", f"{_LR_PRE_IMPL_HOOK_COMMIT}:scripts/hooks/claude/dispatch-lens-hook.py"],
+-                       capture_output=True, check=False)
+-    if g.returncode != 0:
++    body = _old_version_bytes(root, _LR_PRE_IMPL_HOOK_COMMIT, "scripts/hooks/claude/dispatch-lens-hook.py")
++    if body is None:
+         raise _SrcOnly("需要來源 repo 的歷史才拿得到實作前的掛鉤")
+     tmp = Path(tempfile.mkdtemp(prefix="gctl-lr-oldhook-")) / "dispatch-lens-hook.py"
+-    tmp.write_bytes(g.stdout)
++    tmp.write_bytes(body)
+     loader = SourceFileLoader("dlens_old_hook", str(tmp))
+     spec = importlib.util.spec_from_loader("dlens_old_hook", loader)
+     old = importlib.util.module_from_spec(spec)
+diff --git a/scripts/lumos_tests/test_042_update_dry.py b/scripts/lumos_tests/test_042_update_dry.py
+index cf058fc55..ed64179bc 100644
+--- a/scripts/lumos_tests/test_042_update_dry.py
++++ b/scripts/lumos_tests/test_042_update_dry.py
+@@ -694,6 +694,34 @@ def t_prepush_runs_both_test_files():
+     check("pre-push: 兩支都紅了就擋(各自有 exit 1)", hook.count("exit 1") >= 2, str(hook.count("exit 1")))
+ 
+ 
++def _review_report_scripts(root):
++    """卷證目錄裡的腳本:磁碟上有的(含還沒 add 的)加上版控裡有、但這個工作樹沒取出的(瘦的工作區、雲端跑全套的機器)。"""
++    base = "governance/review-reports"
++    rr = root / base
++    names = {q.relative_to(root).as_posix() for q in (rr.rglob("*") if rr.is_dir() else []) if q.is_file()}
++    if (root / ".git").exists():
++        out = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--", base], capture_output=True, check=True).stdout
++        names |= {os.fsdecode(n) for n in out.split(b"\0") if n}
++    return sorted(n for n in names if Path(n).suffix.lower() in (".py", ".sh", ".js", ".rb", ".pl") and "__pycache__" not in Path(n).parts)
++
++
++def t_no_adhoc_normalizer_sees_absent_files():
++    """卷證沒取出的工作樹也抓得到已提交的腳本;還沒 add 的照抓。翻紅釘:只掃磁碟 → 第一條紅;只看版控 → 第二條紅。"""
++    root = Path(tempfile.mkdtemp(prefix="gctl-rrscripts-"))
++    rel = "governance/review-reports/code-甲/normalize.py"
++    (root / rel).parent.mkdir(parents=True)
++    (root / rel).write_text("x = 1\n", encoding="utf-8")
++    (root / "keep.txt").write_text("k\n", encoding="utf-8")
++    for a in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"],
++              ["sparse-checkout", "set", "--no-cone", "/*", "!/governance/review-reports/*/"]):
++        subprocess.run(["git", "-C", str(root), *a], check=True, capture_output=True)
++    check("沒取出的腳本抓得到(前置:磁碟上真的沒有)", not (root / rel).exists() and _review_report_scripts(root) == [rel], str(_review_report_scripts(root)))
++    loose = root / "governance/review-reports/code-乙/run.sh"
++    loose.parent.mkdir(parents=True)
++    loose.write_text("echo\n", encoding="utf-8")
++    check("還沒 add 的照抓", loose.relative_to(root).as_posix() in _review_report_scripts(root), str(_review_report_scripts(root)))
++
++
+ def t_no_adhoc_normalizer_in_review_reports():
+     """審查卷證目錄裡不得再出現臨場正規化腳本(2026-09-06 收貨線指令化案停案後的根因修法)。
+ 
+@@ -712,10 +740,7 @@ def t_no_adhoc_normalizer_in_review_reports():
+     # ★不靠檔名關鍵字★(r1 外家席:改叫 clean.py / convert.py 就繞過,而 normalize_measurements.py
+     # 這種正當名字又被誤傷)。改成「卷證目錄裡不該有任何可執行腳本」——卷證是證據不是程式,
+     # 要跑的東西應該在 scripts/ 底下受測試與審查管;這條同時把命名繞法整個關掉。
+-    rr = root / "governance" / "review-reports"
+-    exts = (".py", ".sh", ".js", ".rb", ".pl")
+-    bad = [str(q.relative_to(root)) for q in (rr.rglob("*") if rr.is_dir() else [])
+-           if q.is_file() and q.suffix.lower() in exts and "__pycache__" not in q.parts]
++    bad = _review_report_scripts(root)
+     check("卷證目錄不得有任何腳本(卷證是證據不是程式;派工詞照範本寫就不需要臨場正規化)", not bad, str(bad))
+     # 同時釘住:code-loop skill 必須指向格式的單一來源,不要自己再寫一份
+     sk = _skill_doc_text(root, "skills/lumos-code-loop/SKILL.md")
+diff --git a/scripts/lumos_tests/test_142_secgap_diff.py b/scripts/lumos_tests/test_142_secgap_diff.py
+index 110069399..43c031da5 100644
+--- a/scripts/lumos_tests/test_142_secgap_diff.py
++++ b/scripts/lumos_tests/test_142_secgap_diff.py
+@@ -894,12 +894,13 @@ def t_tsplit_approve_touches_only_changed():
+ 
+ 
+ def _ts_old_lumos():
+-    """改簽章格式之前那一版的 lumos(主線上的固定提交);這份複本沒有那段歷史就回 None。"""
+-    r = subprocess.run(["git", "-C", str(Path(GRAPHCTL).resolve().parents[1]), "show", "9cab01e4fc506cab7ec7e9d9f426da37cac10803:scripts/lumos"], capture_output=True)
+-    if r.returncode != 0:
++    """改簽章格式之前那一版的 lumos(主線上的固定提交);這份複本沒有那段歷史就回 None。
++    內容抓不到由 _old_version_bytes 判紅。"""
++    body = _old_version_bytes(Path(GRAPHCTL).resolve().parents[1], "9cab01e4fc506cab7ec7e9d9f426da37cac10803", "scripts/lumos")
++    if body is None:
+         return None
+     p = Path(tempfile.mkdtemp(prefix="gctl-oldlumos-")) / "lumos"
+-    p.write_bytes(r.stdout)
++    p.write_bytes(body)
+     return p
+ 
+ 
+diff --git a/scripts/lumos_tests/test_evidence_slim.py b/scripts/lumos_tests/test_evidence_slim.py
+index 8051abc01..b57b42631 100644
+--- a/scripts/lumos_tests/test_evidence_slim.py
++++ b/scripts/lumos_tests/test_evidence_slim.py
+@@ -1128,3 +1128,42 @@ def t_evslim_reader_lock():
+             run_inproc("prose-lint", str(w / _EVSL_RR / "甲/r1-a.md"), cwd=w)
+         check("S23 不必用證據的指令、但參數指到證據檔:一樣持著鎖", got["r"].returncode == 2 and "正在讀" in got["r"].stderr, got["r"].stderr)
+     _evsl_case(go)
++
++
++def _evsl_ci_fetch_problems(ci, rules):
++    """流程檔裡跑全套的那些機器有沒有照瘦身規則取檔、其他工作有沒有維持完整取檔;回問題清單,空的=合格。"""
++    parts = re.split(r"(?m)^  ([A-Za-z0-9_-]+):\s*$", ci[ci.index("\njobs:\n"):])
++    out = []
++    for name, body in zip(parts[1::2], parts[2::2], strict=True):
++        steps = [s for s in re.split(r"\n(?=      - )", body) if "uses: actions/checkout@" in s]
++        for s in steps:
++            block = re.search(r"(?m)^          sparse-checkout: \|\n((?:(?:            .*| *)\n)+)", s + "\n")    # 空行之後的縮排行仍屬於這一段
++            got = tuple(x.strip() for x in block.group(1).splitlines() if x.strip()) if block else ()
++            if name != "shards":
++                out += [f"{name} 不該少取"] if "sparse-checkout" in s or "filter:" in s else []
++                continue
++            out += [] if got == rules else [f"shards 的規則是 {got}"]
++            out += [] if re.search(r"(?m)^          sparse-checkout-cone-mode: false\b", s) else ["shards 沒關掉只認資料夾的模式"]
++            out += [] if re.search(r"(?m)^          fetch-depth: 0\b", s) else ["shards 沒抓全部提交"]
++            out += ["shards 另設了 filter,會蓋掉「用到才抓」"] if re.search(r"(?m)^          filter:", s) else []
++        out += [] if steps or name != "shards" else ["shards 沒有取檔步驟"]
++    return out
++
++
++def t_evslim_ci_shards_fetch():
++    """跑全套的機器不下載審查證據:規則跟工具自己的瘦身規則同一份;後盾與其他工作照舊抓完整。
++    翻紅釘:流程檔拿掉稀疏取檔、規則少一行、改成只認資料夾的模式、只抓最近提交、後盾也變瘦 → 紅。"""
++    _need_src(".github/workflows/ci.yml")
++    ci = (_EVSL_SCRIPTS.parent / ".github/workflows/ci.yml").read_text(encoding="utf-8")
++    rules = tuple(_load_lumos_inproc()._evidence_module().SLIM_RULES)
++    check("雲端跑全套的機器照瘦身規則取檔,其他工作抓完整", _evsl_ci_fetch_problems(ci, rules) == [], str(_evsl_ci_fetch_problems(ci, rules)))
++    at = ci.index("\n  shards:\n")
++    end = ci.index("\n  gates:\n")
++    for label, a, b in (("規則少一行", f"            {rules[1]}\n", ""), ("只認資料夾", "cone-mode: false", "cone-mode: true"),
++                        ("空行後多排除一塊", f"            {rules[1]}\n", f"            {rules[1]}\n\n            !/docs/\n"),
++                        ("只抓最近", "fetch-depth: 0", "fetch-depth: 1"), ("整段拿掉", "sparse-checkout: |", "x: |"),
++                        ("另設過濾", "          fetch-depth: 0", "          filter: tree:0\n          fetch-depth: 0")):
++        bad = ci[:at] + ci[at:end].replace(a, b, 1) + ci[end:]
++        check(f"改壞「{label}」要抓到", bad != ci and _evsl_ci_fetch_problems(bad, rules) != [], label)
++    bad = ci[:end] + ci[end:].replace("          fetch-depth: 0", "          sparse-checkout: |\n            /*\n          fetch-depth: 0", 1)
++    check("改壞「後盾也變瘦」要抓到", bad != ci and _evsl_ci_fetch_problems(bad, rules) == ["gates 不該少取"], str(_evsl_ci_fetch_problems(bad, rules)))
