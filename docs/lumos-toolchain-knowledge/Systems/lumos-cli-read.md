@@ -309,7 +309,7 @@ WHY:`lumos enforcement` 在附加工作樹裡認得「core.hooksPath 指向同�
 - 護欄的 `assets`、`surfaces` 放行保留字面值 `@repo`(整個部署單位);其他 `@` 開頭照舊 reference_error。
 - coverage 多三區:`cells`(入口 × 資產 × 類別,三類再乘角色;類別表在 [[Systems/資安威脅類別表]])、`cell_errors`(格子層錯誤,不進 errors、不改退出碼)、`applicability_pending_cells`。security list 不驗章(維持不執行程序):有 considerations 的格子標 `considered_unverified:<outcome>`;算不算數由 [[Systems/安全證據閘]] 驗核可鏈後判。讀取不完整或沒有有效 inventory 時 cells 整區 unknown;格子數超過 100000 只給計數。
 - 文字輸出預設只印各狀態格子數與 open 格,`--all` 逐格;`--questions [--plan <計劃>] [--limit N]` 依 open 格輸出候選題(帶 `[cell:<id>]`、尾端附安全失敗附問;`--plan` 已有同一個 cell id 的不再輸出),只輸出不寫檔。
-- 共用讀法:`_secinv_report(vault)`(security list 與 spec-gate 共用);`_secinv_blocks` 的圍欄標記參數化(證據圍欄 `lumos-evidence-v1` 同一支邊界判定);待決問題連結的節點解析抽成 `_pq_node_target`(決策連結與護欄的 question_refs 共用)。綁的測試在 `t_seccell_*` 與 `t_secev_s46_v1_v2_mixed`。
+- 共用讀法:`_secinv_report(vault)`(security list、spec-gate 與專案檢查總表數護欄條數時共用);`_secinv_blocks` 的圍欄標記參數化(證據圍欄 `lumos-evidence-v1` 同一支邊界判定);待決問題連結的節點解析抽成 `_pq_node_target`(決策連結與護欄的 question_refs 共用)。綁的測試在 `t_seccell_*` 與 `t_secev_s46_v1_v2_mixed`。
 
 ## 接手視圖認得的路徑開頭(2026-12-17,[[Projects/路徑開頭與測試對應跟著模組走_計劃]])
 
