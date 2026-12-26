@@ -6,13 +6,16 @@
 """ci_all_green.py — 線上檢查最後的總結工作(all-green)怎麼判。主線保護只認這一個結果。
 
 前面每個工作都要是這次觸發該有的結果才算過;失敗、取消、不該略過卻略過、有工作沒接進來、讀不懂,一律算沒過。
-輸入走環境變數:NEEDS(前面工作的結果,JSON)、EVENT(觸發事件)、REF_TYPE(分支或標籤);參數是流程檔路徑。
+這次該跑全套時,另外拿「自己列的全部測試名單」跟每一份的結果摘要逐支比:每支恰好跑一次才算過。
+輸入走環境變數:NEEDS(前面工作的結果,JSON)、EVENT(觸發事件)、REF_TYPE(分支或標籤)、SUMMARIES(放各份摘要的資料夾)、
+ALL_TESTS(全部測試名單,一行一支);參數是流程檔路徑。
 家:Systems/檢查全綠總結。
 """
 import json
 import os
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 
 SELF = "all-green"
@@ -77,6 +80,55 @@ def problems(jobs, needs, event, ref_type):
     return out + [f"{name}:沒收到結果" for name in want if name not in needs and name not in jobs]
 
 
+def _read_summary(path, name):
+    """一份摘要 → (第幾份, 共幾份, 跑過的測試, 略過幾支);讀不懂丟 ValueError 講哪裡不對。"""
+    try:
+        d = json.loads(path.read_text(encoding="utf-8"))
+        part = re.fullmatch(r"([1-9]\d*)/([1-9]\d*)", d["shard"])
+        if part is None or type(d["failed"]) is not int or type(d["per_test"]) is not dict or type(d["skipped_names"]) is not list:
+            raise TypeError
+    except (OSError, ValueError, KeyError, TypeError, RecursionError) as e:
+        raise ValueError(f"{name}:摘要讀不懂({type(e).__name__})") from e
+    if d["failed"]:
+        raise ValueError(f"{name}:這份工作回報成功,摘要卻寫有 {d['failed']} 條紅的")
+    return int(part[1]), int(part[2]), d["per_test"], len(d["skipped_names"])
+
+
+def _some(names):
+    names = sorted(names)
+    return "、".join(names[:10]) + (f"…共 {len(names)} 支" if len(names) > 10 else "")
+
+
+def once_problems(folder, listing):
+    """全套是不是每支測試恰好跑一次 → (原因清單, 一句統計);原因是空的才是過。"""
+    try:
+        names = Path(listing).read_text(encoding="utf-8").split()
+    except (OSError, ValueError) as e:
+        return [f"全部測試的名單讀不到({type(e).__name__})"], ""
+    if not names or len(set(names)) != len(names):
+        return ["全部測試的名單是空的,或有重複的名字"], ""
+    out, parts, totals, ran, skipped = [], Counter(), set(), Counter(), 0
+    for path in sorted(Path(folder).glob("**/shard-sum-*.json")):
+        try:
+            i, n, tests, skip = _read_summary(path, path.relative_to(folder).as_posix())
+        except ValueError as e:
+            out.append(str(e))
+            continue
+        parts[i] += 1
+        totals.add(n)
+        ran.update(tests.keys())
+        skipped += skip
+    if len(totals) != 1:
+        return [*out, f"各份寫的總份數不一樣:{sorted(totals)}" if totals else "一份結果摘要都沒收到"], ""
+    want = range(1, totals.pop() + 1)
+    out += [f"第 {i} 份的摘要沒收到" for i in want if not parts[i]]
+    out += [f"第 {i} 份的摘要" + ("重複" if i in want else "不該有") for i in sorted(parts) if parts[i] > 1 or i not in want]
+    for label, bad in (("沒跑到", set(names) - set(ran)), ("跑了不只一次", {k for k, c in ran.items() if c > 1}), ("不在名單上卻跑了", set(ran) - set(names))):
+        if bad:
+            out.append(f"測試{label}:{_some(bad)}")
+    return out, f"{len(names)} 支測試分在 {len(want)} 份,每支恰好一次" + (f";其中略過 {skipped} 支" if skipped else "")
+
+
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
     if len(args) != 1:
@@ -87,10 +139,13 @@ def main(argv=None):
     except ValueError:
         needs = None
     bad = problems(read_jobs(args[0]), needs, os.environ.get("EVENT", ""), os.environ.get("REF_TYPE", ""))
+    note = ""
+    if not bad and needs["shards"]["result"] == "success":     # 上面已經判過「這次該不該跑全套」
+        bad, note = once_problems(os.environ.get("SUMMARIES", ""), os.environ.get("ALL_TESTS", ""))
     if bad:
         print("沒有全綠:\n" + "\n".join("  " + line for line in bad))
         return 1
-    print("全綠:每個工作都是這次該有的結果")
+    print("全綠:每個工作都是這次該有的結果" + (f";{note}" if note else ""))
     return 0
 
 
