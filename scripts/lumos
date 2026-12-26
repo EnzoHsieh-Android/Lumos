@@ -1954,6 +1954,17 @@ def cmd_loop_rewrite(env, loop_id, successor, note):
     return 0
 
 
+def _push_mark(cwd):
+    """推送前掛鉤叫的那一次才有的兩個欄位:推送編號與當下的完整提交編號;不是掛鉤叫的回空的。"""
+    att = _push_attempt()
+    return {"attempt_id": att, "head_sha": _sp_run_text(["git", "-C", str(cwd), "rev-parse", "HEAD"])} if att else {}
+
+
+def _push_attempt():
+    """推送前掛鉤給這次推送的編號;不是掛鉤叫的回空字串。"""
+    return os.environ.get("LUMOS_PUSH_ATTEMPT", "").strip()[:64]
+
+
 def _gate_event_build(repo_root, gate, kind, note, *, hard=False, head_sha=None,
                       ref=None, nodes=None, extra=None):
     """_gate_event 要寫的那一筆事件(不寫檔)。舊句檢查先用它組好、照 _ledger_append 的量法量長度再交給 _gate_event 寫
@@ -1969,9 +1980,9 @@ def _gate_event_build(repo_root, gate, kind, note, *, hard=False, head_sha=None,
         # ——同一個 gate="code-loop" 的歷史紀錄要認兩套欄名才查得全。兩邊都寫。
         "detail": note,
     }
-    att = os.environ.get("LUMOS_PUSH_ATTEMPT", "").strip()
+    att = _push_attempt()
     if att:
-        ev["attempt_id"] = att[:64]
+        ev["attempt_id"] = att
     if ref:
         # ★這裡刻意不寫 branch★:架構對齊席指出「新事件讀不到」時說了一句
         # 「目前不算功能性錯誤——新事件本來就不該被當成 marker」。
@@ -2001,11 +2012,13 @@ _GOV_LOCAL_PAIRS = frozenset(
     [("doctor-run", "ran"), ("ledger-growth", "fast"),
      ("nodehome-check", "passed"), ("drift-check", "passed"),
      ("note-shape", "hinted"), ("delguard", "ok"), ("spec-gate", "spec-gate-run"), ("room-guard", "passed"),
-     ("lint-new", "passed"),
+     ("lint-new", "passed"), ("note-shape", "passed"), ("spec-gate", "passed"), ("code-loop-check", "passed"),
      # 秘密掃描:沒檢查(工具沒裝或太舊)與乾淨、沒有要掃的。沒裝工具的機器每推一個 ref 都會記一筆,進版控帳會一直弄髒追蹤中的檔
      ("secret-scan", "skipped"), ("secret-scan", "passed"),
      # 介面契約差異閘:沒檢查(oasdiff 沒裝或太舊)與乾淨、三種不比(已在主線上、沒有基準、沒有要比的);理由同秘密掃描
-     ("contract-diff", "skipped"), ("contract-diff", "passed")]
+     ("contract-diff", "skipped"), ("contract-diff", "passed"),
+     # 推送彙總:沒有閘擋下的那次(每次推送一筆,給專案總表看每道閘最近一次的結果)
+     ("prepush-summary", "passed")]
     + [("daily-wrapper", k) for k in ("unreadable", "stale", "step-failed", "watchdog-absent", "watchdog-stale")]
     + [("note-reread", k) for k in ("reminded", "covered", "none")]
     # doctor 各段真的會寫 warned 的 check-* 閘(照 run_doctor 的寫入點逐一列,不用前綴比對;
@@ -2216,8 +2229,8 @@ class _LedgerBook:
     """一本帳(舊帳加分段)的把手,用法照 Path 的讀法:exists、is_file、read_bytes、read_text、open("rb")。
     ★刻意不給 __fspath__★:誰把它當路徑拿去 open() 會直接壞掉,不會安靜地只讀到舊帳。寫入先問 target() 拿真正的檔。"""
 
-    def __init__(self, docs, name):
-        self.docs, self.name = Path(docs), name
+    def __init__(self, docs, name, ask_git=True):
+        self.docs, self.name, self.ask_git = Path(docs), name, ask_git
         self.root = self.docs.parent
         self.legacy = self.docs / _LEDGER_FILES[name]
         self.base = self.docs / _LEDGER_SEG_NAME
@@ -2279,7 +2292,10 @@ class _LedgerBook:
         return sorted(out, key=lambda x: x[0])
 
     def _index_names(self, fresh=False):
-        """git 索引裡這本帳的分段檔名集合 | "nogit" | None。"""
+        """git 索引裡這本帳的分段檔名集合 | "nogit" | None。ask_git=False(只給專案檢查總表):只讀磁碟上的,不問 git——
+        列檔會讓 git 執行那個資料夾自己設定的指令;代價是少了分段看不出來,後來被擋下的那次可能沒列到,所以總表每一句都限定在現有紀錄,表頭也講這個後果。"""
+        if not self.ask_git:
+            return "nogit"
         got = _ledger_index(self.root, self.base_rel, fresh=fresh)
         if not isinstance(got, set):
             return got
@@ -3210,6 +3226,16 @@ def _gate_event_or_warn(repo_root, gate, kind, note, **kw):
         print(f"  ⚠ telemetry-write-failed:{gate} 這一筆帳寫不進去(判定不受影響,照原樣執行)",
               file=sys.stderr)
     return ok
+
+
+_UNDONE = [0]      # 這個程序到目前為止講了幾項「這次沒查到」
+
+
+def _undone(line, n=1):
+    """規格閘推送前講「這次沒查到某樣東西」時包一層:計數,原句還回去給呼叫端印。查完放行那筆紀錄的 undecided 讀這個數,
+    不另外手寫。用的是規格閘;專案總表拿那個數講「有幾項沒查到」。"""
+    _UNDONE[0] += n
+    return line
 
 
 def _skip_env_note(ok, done="已記進治理帳"):
@@ -5608,7 +5634,7 @@ def run_doctor(env: Env, strict: bool, color: bool, suggest=False, ci=False, ver
             _bits = []
             if _auto:
                 _bits.append(f"最近 30 天自動放行 {_auto} 次(工具沒裝/逾時/拉不到規則都算)")
-            for _k, _what in (("skipped", "設定關掉時作弊比對沒判(有候選或比對出錯)"), ("skipped-env", "環境變數跳過時作弊比對沒判(有候選或比對出錯)"),
+            for _k, _what in (("skipped", "設定關掉時作弊比對沒判(有候選或比對出錯)"), ("skipped-env", "用環境變數整道跳過"),
                              ("warned", "只報不擋時作弊比對有候選"), ("relax-deferred", "推送本身放寬閘、照放寬前判"),
                              ("no-baseline", "找不到主線、作弊候選只印不擋")):
                 if _kc.get(_k):
@@ -5652,7 +5678,7 @@ def run_doctor(env: Env, strict: bool, color: bool, suggest=False, ci=False, ver
         # nodes 恆空、不進 issues、不改 rc;gov 預設畫面隱藏(見 cmd_gov),--full/--stats 照列。
         _gates_hit = len({e.get("gate") for e in gov_events if str(e.get("gate", "")).startswith("check-")})
         gov_events.append({"gate": "doctor-run", "kind": "ran", "hard": False, "nodes": [],
-                           "note": f"issues={issues} gates={_gates_hit} soft={_soft['segs']}"})
+                           "note": f"issues={issues} gates={_gates_hit} soft={_soft['segs']}", "issues": issues, "checked": len(notes), **_push_mark(env.vault)})
         _append_governance_log(env.vault, gov_events)
 
     # 「還有幾段提醒」——子句從各段自己的標題取,不手寫第二份文字(會漂)
@@ -16912,7 +16938,7 @@ def _plan_first_days(rr, head=None, scope="plan"):
                             "--name-status", "--format=%x01%cs"],
                            capture_output=True, text=True, errors="replace", timeout=_PLAN_FIRST_DAYS_TIMEOUT)
     except subprocess.TimeoutExpired:
-        print(f"[lumos] 計劃首次進 git 的日期讀不到(git log 超過 {_PLAN_FIRST_DAYS_TIMEOUT} 秒),這次新舊判斷只看 created", file=sys.stderr)
+        print(_undone(f"[lumos] 計劃首次進 git 的日期讀不到(git log 超過 {_PLAN_FIRST_DAYS_TIMEOUT} 秒),這次新舊判斷只看 created"), file=sys.stderr)
         r = None
     except OSError:
         r = None
@@ -19109,7 +19135,7 @@ def _pq_push_remind(env, rr, vrel, touched, git_range):
     if not base:
         print(f"{P} 提醒:範圍 {git_range!r} 算不出起點(要 a..b 或 a...b),待決問題的提醒跳過")
         return
-    if _lens_full_sha(rr, base) is None or _lens_full_sha(rr, head) is None:   # 兩端都要是 git 認得的提交;共用函式帶 --end-of-options(r3、r4 架構席)
+    if (base != _EMPTY_TREE_SHA and _lens_full_sha(rr, base) is None) or _lens_full_sha(rr, head) is None:   # 兩端都要是 git 認得的提交(第一次推送的起點是空樹,認得);共用函式帶 --end-of-options(r3、r4 架構席)
         print(f"{P} 提醒:範圍 {git_range!r} 的版本 git 認不得,待決問題的提醒跳過")
         return
     paths = [p for p in touched if p.startswith(vrel + "/") and p.endswith("_計劃.md")]
@@ -19890,7 +19916,7 @@ def _spec_gate_push_one(env, rr, prel, n, rec, idx, ctx=None, done=False):
         notes.append(f"留痕裡的測試找不到({'、'.join(gone[:5])}——改名或刪了?)")
         items = [x for x in items if x[3] != "dangling"]
     if done and notes and not items:
-        return None, f"{P} 提醒:{Path(prel).stem} 已完成," + ";".join(notes) + ",沒有找得到的條款測試可跑、不擋"
+        return None, _undone(f"{P} 提醒:{Path(prel).stem} 已完成," + ";".join(notes) + ",沒有找得到的條款測試可跑、不擋", len(notes))
     rows, rerr = _spec_gate_judge_items(rr, items, lambda pl: (plats.get(pl) or {}).get("profile_name"), loose_for)
     if rows is None:
         return f"{prel}:留痕裡的測試跑不起來({rerr})", None
@@ -19914,7 +19940,7 @@ def _spec_gate_push_one(env, rr, prel, n, rec, idx, ctx=None, done=False):
             _escape_auto_failed(env, loop_id, "push-gate", str(_ex))
         return f"{prel}:留痕裡的測試沒全綠——" + "、".join(reds), None
     if notes:
-        return None, f"{P} 提醒:{Path(prel).stem} 已完成," + ";".join(notes) + f",其餘找得到的 {len(items)} 支條款測試全綠、不擋"
+        return None, _undone(f"{P} 提醒:{Path(prel).stem} 已完成," + ";".join(notes) + f",其餘找得到的 {len(items)} 支條款測試全綠、不擋", len(notes))
     return None, f"{P} ✓ {Path(prel).stem}:留痕裡的 {len(tests)} 支測試全綠({'、'.join(tests)})"
 
 
@@ -19949,7 +19975,7 @@ def _spec_gate_push_no_record(env, prel, n):
     except (OSError, UnicodeDecodeError):
         return
     if _door_judge(env, n, text)["door"] == "low":
-        print(f"[spec-gate 推送前] 提醒:{Path(prel).stem} 找不到規格閘留痕(本機帳不在、或從沒跑過規格閘?),這份的條款測試這次沒跑;跑一次就會留痕:")
+        print(_undone(f"[spec-gate 推送前] 提醒:{Path(prel).stem} 找不到規格閘留痕(本機帳不在、或從沒跑過規格閘?),這份的條款測試這次沒跑;跑一次就會留痕:"))
         print(f"    lumos spec-gate {_sh_quote(Path(prel).stem)}")
 
 
@@ -20158,6 +20184,15 @@ def _spec_gate_push_bad_tail(bad):
         print(f"    〈依據來源〉每個機制一列,出處寫網址、repo 內存在的檔、節點連結、使用者原話或實測;範例:{_PLAN_SOURCES_EXAMPLE}{_PLAN_SOURCES_EXAMPLE_NOTE}")
 
 
+def _spec_gate_push_record(rr, scanned, n, git_range, undone):
+    """沒擋下時留一筆:查完了記通過(查過幾份計劃、undone=這次講了幾項沒查到);測試跑不了而放行的不算查完,記出錯放行。"""
+    if not scanned:
+        _gate_failopen(rr, "spec-gate", "平台設定讀不動,留痕裡的測試沒有跑")
+        return
+    _gate_event_or_warn(rr, "spec-gate", "passed", f"查過 {n} 份計劃", head_sha=_lens_full_sha(rr, _diff_range_ends(rr, git_range)[1]),
+                        extra={"checked": n, "undecided": undone})
+
+
 def _spec_gate_push_check(env, git_range, repo=None, push=None):
     """推送前(雙向門放行_計劃 S11-S14/S21/S23/S25):範圍碰到的計劃檔、加上連到「被碰到的 Systems 節點或被改程式檔的家」的 doing 計劃,
     有風險低留痕的 → 先把門整個重判(不再雙向擋)、條款指紋對得上才算留痕有效、留痕裡的測試全綠才准推(_spec_gate_push_scan)。風險低不派審,這裡是它唯一的閘。
@@ -20166,25 +20201,27 @@ def _spec_gate_push_check(env, git_range, repo=None, push=None):
     Projects/改動選擇點都要有需求守住_計劃 範圍 4);選擇點的原因在印 light 分級之前併入 bad(不然掛鉤會誤降測試範圍)。"""
     P = "[spec-gate 推送前]"
     rr = Path(repo).resolve() if repo else _vault_repo_root(env)
-    if git_range.startswith("-"):   # 範圍原樣進 git:以 - 開頭會被當成選項(例:--output= 寫任意檔;代碼審 待決問題改存開頭欄位 r3 資安、邊界席)
-        print(f"{P} 範圍 {git_range!r} 以 - 開頭,不是版本範圍,放行")
+    before = _UNDONE[0]
+
+    def failopen(why):
+        print(f"{P} {why},放行")
+        _gate_failopen(rr, "spec-gate", why)      # 記一筆:專案總表才知道這次沒查成
         return 0
+    if git_range.startswith("-"):   # 範圍原樣進 git:以 - 開頭會被當成選項(例:--output= 寫任意檔;代碼審 待決問題改存開頭欄位 r3 資安、邊界席)
+        return failopen(f"範圍 {git_range!r} 以 - 開頭,不是版本範圍")
     if _ledger_gate_blocked(env.vault.parent):      # 風險低的留痕記在審查帳:少讀一塊會當成沒有留痕、整份計劃的條款測試不跑
         return 1
     try:
         r = subprocess.run(["git", "-C", str(rr), "-c", "core.quotePath=false", "diff", "--no-ext-diff", "--name-only", git_range, "--"],
                            capture_output=True, text=True, errors="replace")
     except OSError as e:
-        print(f"{P} 算不出範圍({e}),放行")
-        return 0
+        return failopen(f"算不出範圍({e})")
     if r.returncode != 0:
-        print(f"{P} 範圍 {git_range} 算不出來,放行")
-        return 0
+        return failopen(f"範圍 {git_range} 算不出來")
     try:
         vrel = str(env.vault.resolve().relative_to(rr)).replace(os.sep, "/")
     except ValueError:
-        print(f"{P} 圖譜不在這個 repo 底下,放行")
-        return 0
+        return failopen("圖譜不在這個 repo 底下")
     touched = [nfc(ln.strip()) for ln in r.stdout.splitlines() if ln.strip()]
     _pq_push_remind(env, rr, vrel, touched, git_range)   # 只提醒、不改回傳碼(待決問題改存開頭欄位_計劃 S1)
     src_bad = _spec_gate_push_sources(env, rr, vrel, touched)   # 〈依據來源〉另開一圈:範圍裡被改到的新計劃,不看狀態(計劃依據來源必填_計劃 範圍 2)
@@ -20192,6 +20229,7 @@ def _spec_gate_push_check(env, git_range, repo=None, push=None):
     plans = _spec_gate_push_candidates(env, rr, vrel, touched)
     bad, oks = _spec_gate_push_scan(env, rr, plans, git_range, _spec_gate_touched_plans(vrel, touched)) if plans else ([], [])
     _sd_push_remind(env, rr, vrel, touched, plans, git_range)   # 沒講定的決定:只提醒、不改回傳碼(列出沒講定的決定_計劃)
+    scanned = bad is not None
     if bad is None:   # 測試跑不了、別的也沒擋:那一圈放行;〈依據來源〉照擋
         bad, oks = [], []
     bad = src_bad + bad + _choice_push_round(env, rr, git_range, push)   # 選擇點另起一圈(沒有候選計劃也跑),在 light 分級之前併入
@@ -20201,6 +20239,7 @@ def _spec_gate_push_check(env, git_range, repo=None, push=None):
         print(f"{P} ✗ — {_spec_gate_push_bad_head(bad)}")
         _spec_gate_push_bad_tail(bad)
         return 1
+    _spec_gate_push_record(rr, scanned, len(set(plans) | _spec_gate_touched_plans(vrel, touched)), git_range, _UNDONE[0] - before)
     return 0
 
 
@@ -23452,6 +23491,9 @@ _KNOWN_GATES = ("L2", "anchor-approve", "canary", "check-cascade", "check-revisi
                 "deploy-verify", "deploy-stop",
                 # 2026-11-06 代碼審記通過前先跑新增告警與表態兩道,被擋下的那一次(Projects/Android寫法寫完當下自動檢查_計劃 範圍 2)
                 "code-loop-pass",
+                # 2026-12-25 代碼審判定真的跑完並放行(只進本機帳,給專案總表看;Projects/開新專案一次帶齊檢查_計劃)。
+                # 另取一個閘名:code-loop 那個名字的紀錄會被當成審查留痕讀,不准進本機帳
+                "code-loop-check",
                 # 2026-09-12 推筆記認家:健檢新段(重建出來卻不管檔的節點 / 管了卻連檔名都沒提到的配對)
                 "check-s11",
                 # 2026-09-27 筆記形狀擋:擋下與跳過(Projects/筆記形狀擋_計劃)
@@ -44831,6 +44873,14 @@ def cmd_teardown(yes=False, source=None):
     return 0
 
 
+def _deinit_say_ci(root):
+    """拆掉專案裡的 lumos 之後,還在叫它的雲端檢查檔每次推送都會紅:點名請人處理,不代刪(那支檔歸專案)。"""
+    hit = [_risk_paths_show(rel.rsplit("/", 1)[-1]) for rel, _name, text in _new_project_ci_texts(root) if "scripts/lumos" in text]
+    if hit:
+        print(f"  ⚠ 雲端檢查檔還在叫專案裡的 lumos:.github/workflows/ 的 {'、'.join(hit)}。lumos 拆掉後那幾步會失敗、每次推送都紅;"
+              "刪掉那幾步或整支檔再推(這支檔歸專案,這裡不代刪)")
+
+
 def cmd_deinit(keep_graph=False, dry_run=False, yes=False, source=None):
     """專案層反安裝(對稱 cmd_init):拆本 repo 的 pre-commit 閘 / vendored 工具組 /
     CLAUDE.md 注入區塊 /(預設)圖譜 vault。不碰機器共用項(~/.claude)。不自動 commit。"""
@@ -44888,6 +44938,7 @@ def cmd_deinit(keep_graph=False, dry_run=False, yes=False, source=None):
         elif vault is not None:
             print(f"  保留圖譜 vault: {vault}")
         print(f"  移除 vendored 工具組(白名單:{len(_VENDORED_TOOLKIT)} 檔 + hooks/templates 兩夾)")
+        _deinit_say_ci(root)
         return 0
     if will_delete_vault and not yes:
         if not sys.stdin.isatty():
@@ -44918,6 +44969,7 @@ def cmd_deinit(keep_graph=False, dry_run=False, yes=False, source=None):
         import shutil
         shutil.rmtree(vault)
     _deinit_remove_vendored(root, src)       # step 4 最後移 vendored(可能含自己);src 供逐檔白名單(F9)
+    _deinit_say_ci(root)
     print("✓ deinit 完成(專案層已移除)。檢視 `git diff` 後自行 commit。")
     return 0
 
@@ -45967,7 +46019,8 @@ def _vendored_pending(src, root):
         if not s.exists():
             continue
         if rel == _SUITE_ENTRY_REL:
-            if not t.exists() or t.read_bytes() != _suite_bundle(src):
+            # 有就更新、沒有就不補(Projects/開新專案一次帶齊檢查_計劃 範圍 4):使用者專案從不跑它,卻佔首推掃描量的三分之二
+            if t.exists() and t.read_bytes() != _suite_bundle(src):
                 out.append(rel)
         elif (not t.exists()) or not filecmp.cmp(s, t, shallow=False):
             out.append(rel)
@@ -47819,8 +47872,11 @@ def _teardown_global_hooks(src_repo: Path, harness: str):
 def _set_hooks_path(root: Path):
     """① git config core.hooksPath(專案本地)。★跟全域同步拆開★——見 _sync_global_from_project。"""
     import subprocess
-    subprocess.run(["git", "-C", str(root), "config", "core.hooksPath", "scripts/hooks"])
-    print("  ✓ hooks:core.hooksPath 已設")
+    r = subprocess.run(["git", "-C", str(root), "config", "core.hooksPath", "scripts/hooks"], capture_output=True, text=True, errors="replace")
+    if r.returncode == 0:
+        print("  ✓ hooks:core.hooksPath 已設")
+    else:
+        print(f"  ⚠ hooks:core.hooksPath 沒設成({_esc_clean(r.stderr.strip(), 200) or 'git 沒說原因'})")
 
 
 def _sync_global_from_project(root: Path):
@@ -48089,7 +48145,49 @@ def _slugify_vault(name: str):
     return s or "project"
 
 
-def cmd_init(name=None, force=False, with_hooks=True, no_pull=False, allow_stale=False):
+def _init_slug(root, existing, name):
+    """init 的圖譜名 → slug;既有圖譜的資料夾名認不出來時印原因、回 None。"""
+    # slug 決定順序:① --name 顯式 ② 既有 vault 的 slug ③ repo basename。
+    # ②必須先於③:否則既有 vault 上跑 --force 會用 repo basename 當 slug,
+    # 建錯一個空 vault + 把 CLAUDE.md {{KG}} 路徑寫錯(現場事故:basename landmarkmember
+    # vs 既有 vault landmark-knowledge)。既有 vault 的資料夾名即權威 slug,不重新 slugify。
+    # 舊名 docs/knowledge 也算既有 vault:slug 取空字串,_vault_rel 拼回 docs/knowledge(Issues/舊名圖譜佈局docs-knowledge該移除支援或修init:
+    # 原本只認 -knowledge 結尾,舊名專案照提示跑 init --force 會另建 docs/<repo 目錄名>-knowledge,之後所有指令指向空圖譜)。
+    # 獨立圖譜 repo(根目錄本身就是圖譜)不在這裡取名,照舊走 repo 目錄名。
+    if name:
+        return _slugify_vault(name)
+    if existing is not None and existing != root:
+        slug = _slug_of_vault(existing)
+        if slug is None:
+            print("擋下:" + _VAULT_SLUG_UNKNOWN.format(vault=existing), file=sys.stderr)
+        return slug
+    return _slugify_vault(root.name)
+
+
+def _init_vendor_step(root, slug, existing, force, with_hooks, no_pull, allow_stale):
+    """init 裝工具檔與掛鉤那一步 → 建圖譜骨架那步跑過沒(跑過了後面就不再叫,免得同一個圖譜先印建好、又印「已存在,跳過」)。"""
+    # ── Step 1: reinject CLAUDE.md(依路徑輕/重分流)─────────────────────
+    # 既有 vault 非 force:只 reinject(輕量);不 pull、不重裝 hooks。
+    # 新 vault 或 --force:完整 _vendor_toolchain(pull + copy2 + hooks + reinject)。
+    # no_hooks 路徑:一律只 reinject(讀本機已 vendor 範本,無則靜默)。
+    src = _lumos_src()
+    at_source = with_hooks and root.resolve() == src.resolve()
+    if at_source:
+        print("\n  (當前就是 Lumos 來源本身,跳過 vendor/hooks;CLAUDE.md 紀律區塊照刷)")
+    if at_source or not with_hooks or (existing is not None and not force):
+        _reinject_all(root, slug)     # CLAUDE.md + Codex 指示檔(d1),印人話;來源 repo 也要刷(2026-08-05 修:原本一起跳過,永不刷新)
+        return False
+    print(f"lumos init — 在 {root} 建圖譜 vault: {_vault_rel(slug)}/")
+    print("\n裝 hooks:vendor 工具組 + 啟用 pre-commit/pre-push 閘…")
+    # _vendor_toolchain 已呼叫 _install_hooks_py + _reinject_claude_block;不重複
+    # 回 None 的兩條路(來源無效、拉取中止)都在建骨架之前就退場,所以「不是 None」就等於建骨架那步跑過了
+    if _vendor_toolchain(src, root, slug, no_pull=no_pull, allow_stale=allow_stale) is None:
+        print("  ⚠ 來源不可用,略過 hooks(圖譜已建好)。日後補裝:lumos update")
+        return False
+    return True
+
+
+def cmd_init(name=None, force=False, with_hooks=True, no_pull=False, allow_stale=False, stacks=None, new_project=False):
     """在當前 repo 初始化知識圖譜:建 docs/<slug>-knowledge/{6 個資料夾} + .gitignore,
     預設並 vendor 工具組 + 裝 pre-commit/pre-push 閘(--no-hooks 只建圖譜輕量版)。
     像 `openspec init`:一行開好就能 `lumos new`。
@@ -48106,62 +48204,29 @@ def cmd_init(name=None, force=False, with_hooks=True, no_pull=False, allow_stale
     except Exception:
         root = Path.cwd()
     existing = _vault_in(root)
-    # slug 決定順序:① --name 顯式 ② 既有 vault 的 slug ③ repo basename。
-    # ②必須先於③:否則既有 vault 上跑 --force 會用 repo basename 當 slug,
-    # 建錯一個空 vault + 把 CLAUDE.md {{KG}} 路徑寫錯(現場事故:basename landmarkmember
-    # vs 既有 vault landmark-knowledge)。既有 vault 的資料夾名即權威 slug,不重新 slugify。
-    # 舊名 docs/knowledge 也算既有 vault:slug 取空字串,_vault_rel 拼回 docs/knowledge(Issues/舊名圖譜佈局docs-knowledge該移除支援或修init:
-    # 原本只認 -knowledge 結尾,舊名專案照提示跑 init --force 會另建 docs/<repo 目錄名>-knowledge,之後所有指令指向空圖譜)。
-    # 獨立圖譜 repo(根目錄本身就是圖譜)不在這裡取名,照舊走 repo 目錄名。
-    if name:
-        slug = _slugify_vault(name)
-    elif existing is not None and existing != root:
-        slug = _slug_of_vault(existing)
-        if slug is None:
-            print("擋下:" + _VAULT_SLUG_UNKNOWN.format(vault=existing), file=sys.stderr)
-            return 2
-    else:
-        slug = _slugify_vault(root.name)
+    slug = _init_slug(root, existing, name)
+    if slug is None:
+        return 2
 
-    # ── Step 1: reinject CLAUDE.md(依路徑輕/重分流)─────────────────────
-    # 既有 vault 非 force:只 reinject(輕量);不 pull、不重裝 hooks。
-    # 新 vault 或 --force:完整 _vendor_toolchain(pull + copy2 + hooks + reinject)。
-    # no_hooks 路徑:一律只 reinject(讀本機已 vendor 範本,無則靜默)。
-    def _do_reinject():
-        _reinject_all(root, slug)     # CLAUDE.md + Codex 指示檔(d1),印人話
+    # ── Step 0: 新專案的檢查設定(Projects/開新專案一次帶齊檢查_計劃)──要在裝工具檔之前:那時才分得出專案自己有沒有程式,
+    # 而且先寫好設定,後面「只加不覆寫」的骨架與沒接規則的提醒就不會再印
+    starter = _init_new_project(root, stacks, new_project)
+    if starter is None:
+        return 2
 
-    scaffolded = False   # _vendor_toolchain 跑到建骨架那步了沒(跑到了第 4 步就不再叫,免得同一個圖譜先印建好、又印「已存在,跳過」)
-    if with_hooks:
-        src = _lumos_src()
-        if root.resolve() == src.resolve():
-            print("\n  (當前就是 Lumos 來源本身,跳過 vendor/hooks;CLAUDE.md 紀律區塊照刷)")
-            _do_reinject()   # 2026-08-05 修:原本連 reinject 一起跳過,範本更新後來源 repo 自己永不刷新
-        elif existing is not None and not force:
-            # 既有 vault 非 force:輕量路徑,只刷新 CLAUDE.md 紀律區塊
-            _do_reinject()
-        else:
-            # 新 vault 或 --force:完整 vendor(pull + copy2 + hooks + reinject)
-            print(f"lumos init — 在 {root} 建圖譜 vault: {_vault_rel(slug)}/")
-            print("\n裝 hooks:vendor 工具組 + 啟用 pre-commit/pre-push 閘…")
-            rc = _vendor_toolchain(src, root, slug, no_pull=no_pull, allow_stale=allow_stale)
-            # _vendor_toolchain 已呼叫 _install_hooks_py + _reinject_claude_block;不重複
-            # 回 None 的兩條路(來源無效、拉取中止)都在建骨架之前就退場,所以「不是 None」就等於建骨架那步跑過了
-            scaffolded = rc is not None
-            if rc is None:
-                print("  ⚠ 來源不可用,略過 hooks(圖譜已建好)。日後補裝:lumos update")
-    else:
-        # no_hooks:讀本機 vendored 範本執行 reinject(無範本 → no_template → 靜默)
-        _do_reinject()
+    scaffolded = _init_vendor_step(root, slug, existing, force, with_hooks, no_pull, allow_stale)
 
     # ── Step 2: 只加不覆寫的設定(★新舊專案都要,不受下面的早退影響★)──────
     # r1 架構對齊席 f2:這兩樣本來被關在「保護既有 vault」的兩層早退後面,
     # 於是最需要它們的既有消費專案永遠拿不到。它們自己就是「檔案不存在才寫」。
-    _init_additive_setup(root)
+    if not scaffolded:   # vendor 那步已跑過就不再叫:寫檔不會重複,但同一段提醒會印兩次
+        _init_additive_setup(root)
 
     # ── Step 3: existing/force 判定 ───────────────────────────────────
     if existing is not None and not force:
         print(f"✓ 此 repo 已有 vault: {existing.relative_to(root)}")
         print("  (要另建用 --name <slug>;要在既有 vault 上重裝/更新 hooks 與工具組用 --force,vault 內容不動)")
+        _init_project_table(root, starter)
         return 0
 
     # ── Step 4: scaffold 圖譜資料(新 vault;既有 vault 內部 kg.exists() guard 保護) ──
@@ -48175,8 +48240,192 @@ def cmd_init(name=None, force=False, with_hooks=True, no_pull=False, allow_stale
     print("    lumos new system <模組名>     # 建第一個系統節點")
     print("    lumos doctor                  # 健檢")
     if with_hooks:
-        print("  (已裝 pre-commit/pre-push 閘:改 code 沒更新圖譜會被擋)")
+        _init_say_hooks(root)
+    _init_project_table(root, starter)
     return 0
+
+
+def _init_say_hooks(root):
+    """初始化結尾講掛鉤裝了沒:先查再說(原本不看結果一律印已裝;Projects/開新專案一次帶齊檢查_計劃 範圍 7)。"""
+    layers = _project_layers(root)
+    if all(layers.get(k) == "active" for k in ("git-pre-commit", "git-pre-push")):
+        print("  (已裝 pre-commit/pre-push 閘:改 code 沒更新圖譜會被擋)")
+        return
+    if _is_git_worktree(root) is False:
+        why, cmd = "這個資料夾還不是 git 專案", "git init && lumos init --force"
+    elif not _toolchain_src_ok(_lumos_src()):
+        why, cmd = f"找不到工具來源 {_lumos_src()},先把 lumos-toolchain 裝到那裡", "lumos init --force"
+    else:
+        why, cmd = "git 設定的掛鉤路徑沒指到這個專案的 scripts/hooks,或那裡少了掛鉤檔", "lumos init --force"
+    print(f"  ⚠ 提交前與推送前的檢查★沒裝成★,現在提交、推送都不會被檢查。原因:{why}。補救:\n    {cmd}")
+
+
+# ── 新專案登記表的接線(Projects/開新專案一次帶齊檢查_計劃)── 判斷與資料都在 scripts/new_project.py(只在工具庫裡,不裝進專案)。
+_PUSH_EVENTS_TAIL = 4 * 1024 * 1024   # 總表只看兩本治理帳最後各這麼多:要的是最近幾次推送,整本讀會越來越慢
+
+
+def _new_project_module():
+    """載入工具庫裡的 scripts/new_project.py → (模組, 沒有的原因)。這支 lumos 是專案內附的那份時旁邊沒有它。"""
+    p = Path(__file__).resolve().parent / "new_project.py"
+    if not p.is_file():
+        return None, "這份 lumos 是專案內附的,沒有總表資料;改用全域的 lumos enforcement 看"
+    return _load_hook_file(p, "lumos_new_project", required=("rows", "table", "write_files"), label="新專案登記表")
+
+
+def _push_events(root):
+    """推送時寫下的事件(帶推送編號的),舊到新。本機帳與版控帳都讀:放行多半記在本機帳,擋下與略過記在版控帳,只讀一本會看漏後來的壞消息。"""
+    docs, out = Path(root) / "docs", []
+    for book in (_docs_ledger_path(docs, GOV_LOCAL_LOG_NAME), _LedgerBook(docs, "governance", ask_git=False)):
+        if book.exists():
+            out += [d for d in _drift_jsonl_iter(_gov_tail_bytes(book, _PUSH_EVENTS_TAIL)[0]) if d.get("attempt_id")]
+    return sorted((d for d in out if _gov_ts(d.get("ts"))), key=lambda d: _gov_ts(d["ts"]))
+
+
+def _toolkit_problems(root):
+    """專案裡的工具檔跟安裝時的指紋比 → [少了或改過的檔…];工具庫本身或沒有安裝紀錄回 None。"""
+    import json as _j
+    root = Path(root)
+    if _is_toolchain_repo(root) or not (root / _VENDORED_MANIFEST).is_file():
+        return None
+    try:
+        files = _j.loads((root / _VENDORED_MANIFEST).read_text(encoding="utf-8"))["files"]
+        want = {k: v for k, v in files.items() if k in _VENDORED_ALL}
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        return [f"{_VENDORED_MANIFEST} 讀不懂"]
+    bad = []
+    for rel, fp in sorted(want.items()):
+        try:
+            if _vendored_digest((root / rel).read_bytes()) != fp:
+                bad.append(f"{rel}(被改過)")
+        except OSError:
+            bad.append(f"{rel}(不見了)")
+    bad += [f"{rel}(安裝紀錄裡沒有)" for rel in sorted(_VENDORED_ALL) if rel not in want and rel != _SUITE_ENTRY_REL]
+    return bad
+
+
+def _new_project_questions(root):
+    """圖譜 Projects 底下所有計劃的待決問題 → [{id, text, status, note}…]。"""
+    vault = _vault_in(Path(root))
+    out = []
+    for p in sorted((vault / "Projects").glob("*.md")) if vault else ():
+        lines = p.read_text(encoding="utf-8", errors="replace").split("\n")
+        _present, qs, _err = pq_parse(_fm_of(lines))
+        out += [{**q, "note": p.stem} for q in qs]
+    return out
+
+
+def _new_project_ci_runs(root):
+    """本機的 CI 帳 → 每個提交一筆 (提交編號, 時間, 真的跑成功的工作流名稱, 沒有一筆不綠),最近的在前。
+    「略過」「中性」的工作流不算不綠,但也不列進跑成功的名稱:整支沒跑不能拿來證明檢查有在跑。"""
+    return [(str(same[-1].get("sha") or ""), str(same[-1].get("ts", ""))[:16], {str(r.get("workflow") or "") for r in same if r.get("conclusion") == "success"},
+             all((r.get("conclusion") or "") in _CI_GREEN for r in same)) for same in _ci_log_runs(Path(root) / "docs" / CI_LOG_NAME)]
+
+
+def _new_project_ci_texts(root):
+    """GitHub 雲端檢查檔 → [(相對路徑, 工作流名稱, 去掉註解的內容)]。沒寫名稱的,GitHub 拿路徑當名稱。"""
+    out = []
+    for p, lines in _ci_workflow_texts(_ci_config_paths(root, github_only=True)):
+        rel, text = p.relative_to(root).as_posix(), "\n".join(lines)
+        name = re.search(r"^name\s*:\s*(.+?)\s*$", text, re.MULTILINE)
+        out.append((rel, name[1].strip("\"'") if name else rel, text))
+    return out
+
+
+def _new_project_core():
+    """交給登記表用的既有函式。它要什麼都從這裡拿,不自己重寫一份。"""
+    import types
+    return types.SimpleNamespace(
+        write_lf=_write_lf, lint_pack_cmd=_lint_pack_cmd, kt_lint_template=_kt_lint_template, ext_counts=_stack_ext_counts,
+        resolve_tool=_lint_wt_resolve_tool, push_events=_push_events, git=lambda root, *a, **k: _lens_git(root, *_git_untrusted_c(), *a, **k), show=_risk_paths_show, ci_texts=_new_project_ci_texts, risk_paths=lambda root: _risk_paths_at(root, None),
+        questions=_new_project_questions, toolkit_problems=_toolkit_problems, ci_runs=_new_project_ci_runs,
+        security_count=_new_project_security_count)
+
+
+def _has_commit(root):
+    """有沒有提交過。只問編號、不讀那個提交(物件不齊時去讀,git 會自己補抓)。"""
+    r = _lens_git(root, "rev-parse", "--verify", "-q", "HEAD")
+    return r is not None and r.returncode == 0
+
+
+def _init_new_project(root, stacks, new_project):
+    """init 帶 --stack 時照登記表寫檢查設定 → 寫了的技術棧(沒帶或沒寫是空的);參數不對回 None。
+    專案已經有程式檔而沒帶 --new:一支都不寫(接手的專案只看總表)。"""
+    if not stacks:
+        if new_project:
+            print("擋下:--new 要跟 --stack 一起給,例:lumos init --new --stack csharp", file=sys.stderr)
+            return None
+        return ()
+    mod, why = _new_project_module()
+    if mod is None:
+        print(f"擋下:--stack 要用全域的 lumos 跑:{why}", file=sys.stderr)
+        return None
+    want = tuple(s for s in mod.STACKS if s in {x.strip() for x in stacks.split(",")})
+    bad = [x for x in stacks.split(",") if x.strip() not in mod.STACKS]
+    if bad or not want:
+        print(f"擋下:--stack 只收 {'、'.join(mod.STACKS)}(可用逗號並列),不認得:{'、'.join(bad)}", file=sys.stderr)
+        return None
+    n = sum(_stack_ext_counts(root).values())
+    if n and not new_project:
+        print(f"這個專案已經有 {n} 支程式檔,當成既有專案:沒有寫任何檢查設定,只在最後印總表。\n"
+              f"  確定要補(只補不存在的檔,不蓋任何東西):lumos init --new --stack {','.join(want)}")
+        return ()
+    print(f"\n新專案的檢查設定({'、'.join(mod.STACKS[s] for s in want)}):")
+    had = os.path.lexists(root / mod.RISK_FILE)
+    mod.write_files(_new_project_core(), root, want)
+    if not had and (root / mod.RISK_FILE).is_file() and _has_commit(root):
+        print("  這個資料夾已經有提交:這次新增了敏感路徑清單,照既有規則第一次推送會被判成最高級,要先過代碼審")
+    return want
+
+
+def _project_layers(root):
+    """各層防護的狀態 → {名稱: 狀態}(同 lumos enforcement 的那幾列)。"""
+    return {row["layer"]: row["status"] for row in enforcement_status(root=root)}
+
+
+def _new_project_security_count(root):
+    """登記了幾條資安護欄;沒有圖譜或算不出來回 None。"""
+    vault = _vault_in(Path(root))
+    if vault is None:
+        return None
+    try:
+        rep, _inv = _secinv_report(vault)
+    except (OSError, ValueError, KeyError):
+        return None
+    return len(rep.get("rows") or ())
+
+
+def _init_first_plan(mod, root, vault, stacks):
+    """第一份計劃:既有骨架+測試從哪裡抄+一題等人答的敏感路徑。失敗只講,不影響初始化。"""
+    import datetime
+    env = Env(vault)
+    rel = f"Projects/{mod.PLAN_NAME}.md"
+    bad = mod.parent_problem(root, vault / rel)
+    if bad:
+        print(f"  ⚠ 第一份計劃沒寫:{bad}")
+        return
+    if cmd_new(env, "project", mod.PLAN_NAME, datetime.datetime.now().astimezone().date().isoformat()) != 0:
+        print(f"  ⚠ 第一份計劃沒建成,自己跑:lumos new project {mod.PLAN_NAME}")
+        return
+    p = vault / rel
+    _write_lf(p, mod.fill_plan(p.read_text(encoding="utf-8"), stacks))
+    try:
+        cmd_question_add(Env(vault), rel, mod.RISK_QUESTION, "資安", "需求", status="待人", blocking=True)
+    except (OSError, ValueError) as e:
+        print(f"  ⚠ 敏感路徑那一題沒加成({e});總表會照清單有沒有命中來判,不會列成等人決定")
+
+
+def _init_project_table(root, starter):
+    """init 的結尾:新專案開第一份計劃,然後印總表。"""
+    mod, _why = _new_project_module()
+    if mod is None:
+        return
+    vault = _vault_in(root)
+    if starter and vault is not None and not (vault / "Projects" / f"{mod.PLAN_NAME}.md").exists():
+        _init_first_plan(mod, root, vault, starter)
+    rs, cx = mod.rows(_new_project_core(), root, stacks=starter, layers=_project_layers(root))
+    print("\n" + mod.table(rs, cx.stacks))
+    if not starter and not sum(cx.exts.values()):
+        print(f"還沒有程式檔:要一次寫好檢查設定,跑 lumos init --stack {','.join(mod.STACKS)}(只留你要的)")
 
 
 def _vault_in(d: Path, all_candidates=False):
@@ -50921,9 +51170,9 @@ def enforcement_status(root=None, home=None):
 
     # ⑧ CI workflow
     try:
-        ci = list((root / ".github" / "workflows").glob("*.yml")) if (root / ".github" / "workflows").exists() else []
+        ci = _ci_config_paths(root, github_only=True)
         add("ci-workflow", "active" if ci else "inactive",
-            ", ".join(p.name for p in ci) or "無 .github/workflows/*.yml")
+            ", ".join(_risk_paths_show(p.name) for p in ci) or "無 .github/workflows/*.yml")
     except Exception as e:
         add("ci-workflow", "unknown", str(e))
 
@@ -51012,17 +51261,25 @@ def enforcement_summary(rows):
     return active, total, unknown
 
 
-def cmd_enforcement(repo=None, as_json=False):
+def cmd_enforcement(repo=None, as_json=False, project=False):
     """印各層防護現在有沒有生效。純唯讀。rc0 恆(唯讀查詢不判成敗;要判用各層自己的閘)。"""
     import json as _json
     if repo is not None and not Path(repo).is_dir():   # r1 審:typo'd --repo 別靜默印全 inactive
         print(f"擋下:--repo 指的不是目錄: {repo}", file=sys.stderr)
         return 2
     rows = enforcement_status(root=repo)
+    # 專案那一段只在印給人看、或明講要(--project)時才算:開場掛鉤每次開場都跑 --json、只給 7 秒,而且只讀 rows
+    (mod, why), proj = _new_project_module() if project or not as_json else (None, ""), None
+    if mod is not None and not _is_toolchain_repo(_enforcement_root(repo)):
+        proj, cx = mod.rows(_new_project_core(), _enforcement_root(repo), layers={r["layer"]: r["status"] for r in rows})
     if as_json:
         active, total, unknown = enforcement_summary(rows)
-        print(_json.dumps({"rows": rows, "active": active, "total": total, "unknown": unknown}, ensure_ascii=False))
+        print(_json.dumps({"rows": rows, "active": active, "total": total, "unknown": unknown, **({"project": proj} if project else {})}, ensure_ascii=False))
         return 0
+    if proj is not None:
+        print(mod.table(proj, cx.stacks))
+    elif mod is None:
+        print(f"專案檢查總表:{why}\n")
     mark = {"active": "✅", "inactive": "❌", "degraded": "⚠️", "unknown": "❔",
             "registered-trust-unknown": "🔒", "stale": "🕰"}   # 新增值域要同步加圖示,不然落到 '?'(r1 架構席)
     print("Lumos 防護生效狀態(這查的是「有沒有裝上/接上」,不是「判得對不對」)\n")
@@ -51226,9 +51483,6 @@ def cmd_anchor_approve(repo=None, note=None, vault=None, per_file=False, base=No
         print("這個專案是單檔清單,用不到 --base,略過", file=sys.stderr)
     names = _anchor_files_for(repo_root)
     anchors = {rel: hashlib.sha256((repo_root / rel).read_bytes()).hexdigest() for rel in names if (repo_root / rel).is_file()}
-    absent = [rel for rel in names if rel not in anchors]
-    if absent:
-        print(f"提醒:這些驗證器檔案不存在,沒列進基準線: {', '.join(absent)}")
     bp = repo_root / _ANCHOR_BASELINE_REL
     prev = {}
     if bp.exists():
@@ -51236,6 +51490,10 @@ def cmd_anchor_approve(repo=None, note=None, vault=None, per_file=False, base=No
             prev = json.loads(bp.read_text(encoding="utf-8")).get("anchors", {})
         except (OSError, ValueError):
             prev = {}
+    # 測試總檔全新安裝不放(Projects/開新專案一次帶齊檢查_計劃 範圍 4):使用者專案沒有它是正常的;簽過又不見了才講
+    absent = [rel for rel in names if rel not in anchors and (rel != _SUITE_ENTRY_REL or rel in prev or _is_toolchain_repo(repo_root))]
+    if absent:
+        print(f"提醒:這些驗證器檔案不存在,沒列進基準線: {', '.join(absent)}")
     changed = sorted({k for k in anchors if anchors[k] != prev.get(k)} | (set(prev) - set(anchors)))
     bp.parent.mkdir(parents=True, exist_ok=True)
     payload = {"version": 1, "anchors": anchors,
@@ -60433,6 +60691,7 @@ def _lint_new_out(range_):
     也不印這行提醒。要在工作樹模式用這一欄,先在那條路補呼叫。"""
     return {"status": "clean", "blocked": False, "mode": "block", "new": [], "waived": 0,
             "weak": 0, "oversize": [], "oversize_waived": [], "undone": [], "autopass": False, "autopass_reason": "", "ran": [],
+            "planned": [],      # 這次改到的檔輪得到的命令(不管最後有沒有跑成);總表靠它分「這次跟這個語言無關」與「輪到了卻沒跑成」
             "report_only": [], "report_only_files": [], "report_only_modules": [], "reason": "", "warnings": [], "guard": None, "events": [], "tools_ran": False,
             "waiver_err": None, "range": range_, "sep_emptied": [],
             # 整專案命令(Projects/CSharp檢查閘真的擋_計劃):uncovered=改到卻沒被任何報告涵蓋的檔 [{file, why}];
@@ -60508,14 +60767,30 @@ def _lint_new_verdict(repo_root, diff_range, deadline=None, worktree=False, sinc
     if out["waiver_err"]:
         out["autopass"] = False     # 有候選卻放不掉:擋下,不記自動放行
     _lint_new_classify(out, cfg)
-    if out["status"] == "warn" and guard_new:
-        out["events"].append(("warned", f"作弊比對 {len(guard_new)} 條候選只報不擋"))
     return out
+
+
+def _lint_new_ledger_row(lv):
+    """判定結果 → 要記的那一筆 (種類, 一句, 幾項沒檢查到) 或 None。★跑了就要留一筆★:乾淨記通過,只報不擋、或照設計沒跑成的記提醒,
+    都寫明幾項沒檢查到——專案總表靠它分得出「有發現」跟「沒查完」。人放行過的超大檔一樣沒被檢查,也算。
+    擋下、出錯放行、用環境變數略過各有自己的紀錄,設定關掉、沒宣告、沒有要查的檔不算跑過。"""
+    undone = [u for u in lv.get("undone") or () if u["kind"] != "env"]
+    n = sum(len(lv.get(k) or ()) for k in ("oversize", "oversize_waived", "uncovered", "sep_emptied")) + len(undone) + bool(lv.get("waiver_err"))
+    n += sum(1 for c in lv.get("new") or () if c.get("rule") in ("tq/unparsable", "tq/too-large"))     # 作弊比對看不懂、太大沒比的也列成候選
+    if lv.get("status") == "clean":
+        return "passed", "沒有新增的告警", n
+    if lv.get("status") == "not-checked":
+        return "warned", lv.get("reason") or "沒有被檢查", max(n, 1)
+    if lv.get("status") == "warn":
+        tq = sum(1 for c in lv["new"] if str(c.get("rule") or "").startswith("tq/"))
+        return "warned", (f"作弊比對 {tq} 條候選只報不擋" if tq else "、".join(_lint_new_block_bits(lv, undone)) + "(只報不擋)"), n
+    return None
 
 
 def _lint_new_off(repo_root, start, tip, skip_env, out, deadline):
     """閘關掉(設定 off 或 LUMOS_SKIP_LINT_NEW)時的判定:比對照樣在背後跑(只讀、不擋),有候選、或比對自己出錯,
-    都記一筆帳(關閘留帳;比對壞了被擋、改用環境變數繞過的那一次也留得下痕跡)→ out(status=off)。"""
+    都記一筆帳(關閘留帳;比對壞了被擋、改用環境變數繞過的那一次也留得下痕跡)→ out(status=off)。
+    ★用環境變數略過的一律留一筆★:什麼都不記的話,專案總表會沿用上一次的通過。設定關掉的不用:總表自己讀得到設定。"""
     if tip and start:
         g = _lint_new_guard(repo_root, start, tip, deadline)
         kind = "skipped-env" if skip_env else "skipped"
@@ -60523,6 +60798,8 @@ def _lint_new_off(repo_root, start, tip, skip_env, out, deadline):
             out["events"].append((kind, f"關閘時作弊比對沒跑完:{g['error']}"))
         elif g["cands"]:
             out["events"].append((kind, f"關閘時作弊比對有 {len(g['cands'])} 條候選沒判"))
+    if skip_env and not any(k == "skipped-env" for k, _n in out["events"]):
+        out["events"].append(("skipped-env", "LUMOS_SKIP_LINT_NEW"))
     out["status"] = "off"
     out["reason"] = "環境變數 LUMOS_SKIP_LINT_NEW 有設,整道閘關掉" if skip_env else "設定檔把這道閘設成 off"
     return out
@@ -60646,6 +60923,7 @@ def _lint_new_tools(repo_root, diff_range, base_ref, head_ref, cfg, out, waivers
         out["status"], out["reason"] = "no-files", "這次改動的副檔名沒有對應的檢查工具宣告"
         return False
 
+    out["planned"] = list(dict.fromkeys([c for c, _fs in cmd_targets] + [c for _ext, cs, _fs in proj_run for c in cs]))
     if werr:
         _lint_new_autopass(out, werr)
         return False
@@ -61100,7 +61378,8 @@ _LINT_NEW_COUNTED_KINDS = ("fail-open", "skipped", "skipped-env", "warned", "rel
 
 def _lint_new_kind_counts(repo_root, days=30):
     """最近 N 天新增告警閘各種帳的筆數 → {種類: 筆數}(只數 _LINT_NEW_COUNTED_KINDS)。關閘跳過、只報不擋、
-    放寬延後、沒有比對起點這幾種都是「這道閘有東西沒判」,健檢各自數出來(Projects/Android測試防竄改檢查_計劃〈二〉關閘留帳)。"""
+    放寬延後、沒有比對起點這幾種都是「這道閘有東西沒判」,健檢各自數出來(Projects/Android測試防竄改檢查_計劃〈二〉關閘留帳)。
+    只報不擋那種只數作弊比對有候選的:帶 undecided 的新帳也記「工具告警只提醒」與「一條都沒跑」,靠那一句的開頭分;舊帳沒有那一欄,全是候選。"""
     import json
     import time as _time
     out = {}
@@ -61118,6 +61397,8 @@ def _lint_new_kind_counts(repo_root, days=30):
             except Exception:
                 continue
             if ev.get("gate") != "lint-new" or ev.get("kind") not in _LINT_NEW_COUNTED_KINDS:
+                continue
+            if ev["kind"] == "warned" and "undecided" in ev and not str(ev.get("note") or "").startswith("作弊比對"):
                 continue
             ts = str(ev.get("ts") or "")
             try:
@@ -66311,6 +66592,13 @@ class _NodehomeSide:
     __slots__ = ("files", "all_paths", "notes", "where", "_reader", "shebang", "share", "changed")
 
 
+def _changed_code_count(root, paths, skip=None):
+    """改到的路徑裡有幾支是專案自己的程式檔(說明檔、設定、筆記、lumos 裝進來沒改過的工具檔都不算)。
+    給「真的看過東西才算跑過」的紀錄用:只改說明檔的推送沒有查到任何程式。"""
+    skip = skip if skip is not None else frozenset() if _is_toolchain_repo(root) else _vendored_state(root)[0]
+    return sum(_nodehome_code_kind(p) == "ext" and p not in skip for p in paths)
+
+
 def _nodehome_git(repo_root, *args, timeout=20):
     """跑 git、輸出照位元組回(路徑要無損解碼,不能先被文字模式換成替代字元);跑不起來回 None。timeout 給剩餘預算用。"""
     r = _lens_git(repo_root, *args, binary=True, timeout=timeout)
@@ -67046,19 +67334,26 @@ def _nodehome_golive(repo_root, tip, mark=None, hook=_NOTELINES_PRECOMMIT):
     return first if _LENS_SHA_RE.match(first) else None
 
 
-def _nodehome_clamp_base(repo_root, base, tip, mark=None, hook=_NOTELINES_PRECOMMIT):
-    """推送前的範圍起點若早於上線點,改從上線點算:上線前進來的東西是舊帳,不是這次推送的新違規
-    (新接上的遠端、或整段歷史被當成新改動時,不會把舊帳誤擋成新違規)。mark 見 _nodehome_golive。"""
+def _nodehome_clamp_base(repo_root, base, tip, mark=None, hook=_NOTELINES_PRECOMMIT, golive_too=True):
+    """推送前的範圍起點若早於上線點,改從「上線那個提交的前一版」算:更早進來的東西是舊帳,不是這次推送的新違規
+    (新接上的遠端、或整段歷史被當成新改動時,不會把舊帳誤擋成新違規)。上線那個提交自己要查:原本從它算起、它不在範圍裡,
+    新專案把東西跟掛鉤放在同一個提交時整批沒查(Projects/開新專案一次帶齊檢查_計劃 範圍 5)。沒有前一版就從空樹算。
+    golive_too=False:照舊從上線點算、那個提交自己不查。給拿前後兩版相比的兩道用(回頭重讀、存量漂移):它們要一個真的前一版,
+    起點變成空樹時漂移會當成沒有前一版可比,後來新寫就成立的句子反而放行。
+    mark 見 _nodehome_golive。"""
     gl = _nodehome_golive(repo_root, tip, mark, hook)
     if gl is None:
         return base
     r = _lens_git(repo_root, "merge-base", "--is-ancestor", gl, tip)
     if r is None or r.returncode != 0:
         return base                                    # 上線點不在這條歷史上
+    start = _lens_full_sha(repo_root, gl + "^") if golive_too else gl
+    if start is None:    # 沒有前一版:真的是第一個提交;淺層複本的邊界看起來也一樣,那時分不出舊帳,照舊從上線點算
+        start = gl if _git_is_shallow(repo_root) else _EMPTY_TREE_SHA
     if base in (None, _EMPTY_TREE_SHA):
-        return gl
+        return start
     r = _lens_git(repo_root, "merge-base", "--is-ancestor", base, gl)
-    return gl if (r is not None and r.returncode == 0 and base != gl) else base
+    return start if (r is not None and r.returncode == 0 and base != gl) else base
 
 
 def _nodehome_evaluate(repo_root, B, N, changes, cfg, vendored_skip, vault_rel, groups=None, tag_judge=None, staged_route_tests=frozenset(),
@@ -67541,6 +67836,14 @@ def _nodehome_worktree_homes(root, vault_rel, side):
     return _home_map_from_notes((rel, ty, st, ab) for rel, (ty, st, ab) in notes.items())[0]
 
 
+def _nodehome_failopen(root, staged, why):
+    """git 出錯而放行:說一句、回 0;推送與 CI 的那種另記一筆,專案總表才知道這次沒查成(提交前的不記,照這道閘其他結果的慣例)。"""
+    print(f"每支檔有家:{why},跳過(fail-open)", file=sys.stderr)
+    if not staged:
+        _gate_failopen(root, "nodehome-check", why)
+    return 0
+
+
 def cmd_home_check(repo=None, staged=False, diff_range=None):
     """lumos home check --staged | --diff A..B [S24]:有新違規 rc1,沒有 rc0;沒有圖譜/合併中/開關 off 說一句跳過、rc0。
     git 跑不起來=fail-open(說一句、rc0):這道閘只擋「確定是新違規」的,不因為環境壞了擋人。
@@ -67592,12 +67895,10 @@ def cmd_home_check(repo=None, staged=False, diff_range=None):
         tip_where, mode_word = tip, "這次推送"
         changes = _nodehome_changes(root, base_where, tip)
     if changes is None:
-        print("每支檔有家:git 算不出這次的改動,跳過(fail-open)", file=sys.stderr)
-        return 0
+        return _nodehome_failopen(root, staged, "git 算不出這次的改動")
     lst = _nodehome_list(root, tip_where)
     if lst is None:
-        print("每支檔有家:git 讀不到檔案清單,跳過(fail-open)", file=sys.stderr)
-        return 0
+        return _nodehome_failopen(root, staged, "git 讀不到檔案清單")
     # 圖譜位置:被檢查的那個版本裡的 docs/*-knowledge(推送一個不是目前 checkout 的分支,工作目錄那份可能不一樣)
     vaults = sorted({_vault_slug_of(p) for p in lst[1]} - {None})
     wv = _vault_in(root)
@@ -67624,8 +67925,7 @@ def cmd_home_check(repo=None, staged=False, diff_range=None):
     changed_paths = {p for _c, o, n in changes for p in (o, n) if p}
     B = _nodehome_side(root, base_where, vault_rel, share=N, changed=changed_paths)
     if B is None or N is None:
-        print("每支檔有家:git 讀不到檔案清單,跳過(fail-open)", file=sys.stderr)
-        return 0
+        return _nodehome_failopen(root, staged, "git 讀不到檔案清單")
     skip = frozenset() if _is_toolchain_repo(root) else _vendored_state(root, "" if staged else tip_where)[0]
     _tj = []
 
@@ -67666,14 +67966,16 @@ def cmd_home_check(repo=None, staged=False, diff_range=None):
         else:
             notes_.add(it[0])
     kind = "blocked" if blocked and cfg["mode"] == "on" else ("warned" if blocked else "passed")
-    extra = {}
+    # 看了幾樣:改到的程式檔;只改筆記也查得出違規(例如把檔從管它的那篇拿掉),至少算有違規的那幾樣,不寫成 0
+    seen = _changed_code_count(root, [n for _c, _o, n in changes if n], skip)
+    extra = {} if staged else {"checked": max(seen, len(files | notes_)), "undecided": 0}
     if res["pairs"]:
         extra["pairs"] = [list(x) for x in res["pairs"][:100]]
     if notes_:
         extra["notes"] = sorted(notes_)[:50]
     _gate_event_or_warn(root, "nodehome-check", kind,
                         f"{mode_word}:新違規 {len(res['blocks'])} 條" + ("(warn 模式不擋)" if blocked and cfg["mode"] == "warn" else ""),
-                        hard=(kind == "blocked"), nodes=sorted(files)[:50], extra=extra or None)
+                        hard=(kind == "blocked"), nodes=sorted(files)[:50], extra=extra or None, head_sha=None if staged else tip)
     return 1 if kind == "blocked" else 0
 
 
@@ -69481,9 +69783,9 @@ _NS_SLOT_PUNCT_RE = re.compile("(?:" + _NS_PTR_PUNCT + ")+")      # 文字鍵去
 _NS_CJK = "\u3000-\u303f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uff00-\uffef"
 
 
-def _ns_slots_prepare(root, staged, slots_flag, gate_mode, cfg_text, tip_where):
+def _ns_slots_prepare(root, staged, slots_flag, gate_mode, cfg_text, tip_where, undone):
     """這次要不要跑格子 → (有效模式, 容器或 None)。提交時看掛鉤有沒有帶 --slots;推送與 CI 看終點的掛鉤歷史裡有沒有
-    格子記號(找不到=不跑)。設定提醒只在要跑時印。"""
+    格子記號(找不到=不跑)。設定提醒只在要跑時印。沒跑成的加進 undone(記帳用)。"""
     try:
         smode, warns = _ns_slots_mode(gate_mode, cfg_text)
         if smode == "off":
@@ -69501,20 +69803,24 @@ def _ns_slots_prepare(root, staged, slots_flag, gate_mode, cfg_text, tip_where):
         return smode, box
     except Exception as e:
         print(f"提醒:筆記格子這次沒跑({e.__class__.__name__}),不影響其他檢查", file=sys.stderr)
+        undone.append("筆記格子")
         return "off", None
 
 
-def _ns_slots_collected(root, staged, base_where, tip_where, vault_rel, slots):
-    """eval 之後算格子違規;git 算不出或出錯 → 印一句、當作沒有(fail-open,同這道檢查其他 git 失敗)。"""
+def _ns_slots_collected(root, staged, base_where, tip_where, vault_rel, slots, undone=None):
+    """eval 之後算格子違規;git 算不出或出錯 → 印一句、當作沒有(fail-open,同這道檢查其他 git 失敗),給了 undone 就加一筆(記帳用)。"""
+    undone = [] if undone is None else undone
     if slots is None:
         return []
     try:
         sv = _ns_slots_violations(root, staged, base_where, tip_where, vault_rel, slots)
     except Exception as e:
         print(f"提醒:筆記格子這次沒跑完({e.__class__.__name__}),不影響其他檢查", file=sys.stderr)
+        undone.append("筆記格子")
         return []
     if sv is None:
         print("筆記格子:git 算不出上一版,這次跳過(fail-open)", file=sys.stderr)
+        undone.append("筆記格子")
         return []
     return sv
 
@@ -70484,9 +70790,11 @@ def _ns_tr_collect(touched, judge):
     return viol, new
 
 
-def _ns_test_refs_collected(root, staged, tip, cfg_text, gate_mode, notes, quiet=False):
+def _ns_test_refs_collected(root, staged, tip, cfg_text, gate_mode, notes, quiet=False, undone=None):
     """eval 之後跑這組 → (有效模式, 違規, 資訊 {"new": {(路徑, 行號, 名稱): 名稱所在的行在不在新寫行上}})。
-    任何一步丟例外 → 印一句、當作沒有(fail-open,同這道檢查其他失敗)。"""
+    任何一步丟例外 → 印一句、當作沒有(fail-open,同這道檢查其他失敗)。沒查成、判不了的每一句都加進 undone(給了的話;記帳用)。"""
+    undone = [] if undone is None else undone
+
     def say(s):
         if not quiet:
             print(s, file=sys.stderr)
@@ -70503,13 +70811,16 @@ def _ns_test_refs_collected(root, staged, tip, cfg_text, gate_mode, notes, quiet
         if why:
             say(f"提醒:筆記測試綁定這次只提醒不擋——{why};工作目錄的測試索引跟被推的版本對不上,交給 CI(CI 的工作目錄就是終點)")
             trmode = "warn"
+            undone.append(why)
         judge, st = _ns_tr_judge(root, None if staged else tip, pidx)
         viol, new = _ns_tr_collect(touched, judge)
+        undone += st["notes"]
         for s in st["notes"]:
             say(f"筆記測試綁定:{s}")
         return trmode, viol, {"new": new}
     except Exception as e:
         say(f"提醒:筆記測試綁定這次沒查({e.__class__.__name__}),不影響其他檢查")
+        undone.append("筆記測試綁定")
         return "off", [], None
 
 
@@ -70921,16 +71232,22 @@ def _rg_const_value(root, tip, read, name):
     return (vals.pop() if len(vals) == 1 else None), tuple(files)
 
 
+def _rg_undecided(out, msg):
+    """這一處判不了:照樣只提醒,另外計數寫進帳,專案總表才不會把這次當成查完。"""
+    out["warns"].append(msg)
+    out["undecided"] += 1
+
+
 def _rg_check_sources(db_src, tip_s, changed, allow, out):
     """原始碼那邊的兩條:這一版的結構檔沒提交([S5])、沒匯出結構檔只提醒([S17])。只判這次碰到的資料庫(它的原始碼、
     版本常數的定義檔或結構檔目錄有改);整個 repo 一個結構檔都沒有 = 沒設匯出位置,只提醒一次怎麼開、不擋——
     這時「把 N.json 加進提交」做不到(代碼審 r1 正確性席)。"""
     for fq, d in db_src.items():
         if d["export_false"] and d["path"] in changed:
-            out["warns"].append(f"{fq} 寫了 exportSchema = false,沒匯出結構檔,這道判不了它的升級")
+            _rg_undecided(out, f"{fq} 寫了 exportSchema = false,沒匯出結構檔,這道判不了它的升級")
     if db_src and not tip_s:
         if any(not d["export_false"] for d in db_src.values()):
-            out["warns"].append("整個專案找不到任何 Room 結構檔(schemas/<類別完整名稱>/<版本>.json),多半沒設匯出位置,這道判不了升級——"
+            _rg_undecided(out, "整個專案找不到任何 Room 結構檔(schemas/<類別完整名稱>/<版本>.json),多半沒設匯出位置,這道判不了升級——"
                                 "在 build.gradle 加 room { schemaDirectory(\"$projectDir/schemas\") }(Room 3 寫 room3 { schemaDirectory(\"$projectDir/schemas\") };"
                                 "或 KSP 參數 room.schemaLocation),"
                                 "編譯一次把 schemas 加進提交")
@@ -70979,7 +71296,7 @@ def _rg_check_path(tq, a, b, fvs, ctx, out):
     if tip_m[2]:
         msg += ";現在的寫法(fallbackToDestructiveMigration)會在使用者手機上清空這個資料庫"
     if tip_m[1]:
-        out["warns"].append(msg + f"。另有 {tip_m[1]} 處升級路徑寫法判不出(參數不是整數字面),只提醒")
+        _rg_undecided(out, msg + f"。另有 {tip_m[1]} 處升級路徑寫法判不出(參數不是整數字面),只提醒")
     else:
         out["problems"].append(("migration", msg))
 
@@ -71014,7 +71331,7 @@ def _rg_migration_half(root, fork, tip, fork_found, changed, cfg, out):
     fork_s = _rg_schemas(root, fork, None)
     tip_m, fork_m = _rg_mig_state(root, tip), _rg_mig_state(root, fork)
     if tip_s is None or fork_s is None or tip_m is None or fork_m is None:
-        out["warns"].append("git 讀不到結構檔或升級物件,升級那半這次沒檢查")
+        _rg_undecided(out, "git 讀不到結構檔或升級物件,升級那半這次沒檢查")
         return 0
     _rg_check_sources(_rg_db_sources(root, tip), tip_s, changed, allow, out)
     ctx = {"root": root, "tip": tip, "tip_s": tip_s, "fork_found": fork_found, "allow": allow, "tip_m": tip_m,
@@ -71243,7 +71560,7 @@ def _rg_dao_half(root, start, tip, out):
     """DAO 與型別轉換那半([S22] 到 [S29]):problems/warns 寫進 out["dao"]/out["warns"];回判了幾個方法。"""
     hk = _rg_hunks(root, start, tip)
     if hk is None:
-        out["warns"].append("git 算不出這次的差異,DAO 那半這次沒檢查")
+        _rg_undecided(out, "git 算不出這次的差異,DAO 那半這次沒檢查")
         return 0
     need, convs = _rg_dao_changes(root, start, tip, *hk)
     read = _nodehome_reader(root, tip)
@@ -71351,10 +71668,12 @@ def _rg_report(root, tip, cfg, out, counts):
                             head_sha=tip, extra={"kinds": sorted({k for k, _m in blocks})})
         return 1
     if gate == "warn" and warns:
-        _gate_event_or_warn(root, "room-guard", "warned", f"{len(warns)} 處提醒", head_sha=tip)
+        _gate_event_or_warn(root, "room-guard", "warned", f"{len(warns)} 處提醒", head_sha=tip,
+                            extra={"databases": counts[0], "dao_methods": counts[1], "undecided": out["undecided"]})
     else:
-        _gate_event_or_warn(root, "room-guard", "passed", "有碰到 Room、全部通過", head_sha=tip,
-                            extra={"databases": counts[0], "dao_methods": counts[1]})
+        und = out["undecided"]
+        _gate_event_or_warn(root, "room-guard", "passed", f"有碰到 Room、有 {und} 處判不了(只提醒)" if und else "有碰到 Room、全部通過", head_sha=tip,
+                            extra={"databases": counts[0], "dao_methods": counts[1], "undecided": und})
     return 0
 
 
@@ -71389,7 +71708,7 @@ def cmd_room_guard(repo=None, diff_range=None, push_remote=None, pushed_ref=None
     for w in cfg[3]:
         print(f"提醒:{w}", file=sys.stderr)
     fork = _rg_fork_point(root, tip, push)
-    out = {"problems": [], "dao": [], "warns": []}
+    out = {"problems": [], "dao": [], "warns": [], "undecided": 0}
     n_db = _rg_migration_half(root, fork or start, tip, fork is not None, trig[1], cfg, out)
     n_m = _rg_dao_half(root, start, tip, out) if cfg[1] != "off" else 0
     return _rg_report(root, tip, cfg, out, (n_db, n_m))
@@ -71745,6 +72064,8 @@ def _ss_scope(repo_root, tip, manual_base=None, remote=None, pushed_ref=None, ol
     ★這裡的每一次 git 查詢各帶上限 each 秒(_ss_git_each:20 秒與 budget_sec 取大的)、不吃共用預算★(代碼審 r3 乙組:沒東西要掃的 ref
     只走到這裡與數提交,它們的時間記進共用預算時,一次推幾十個指到遠端已有提交的 tag 後段就被判沒掃;第 1 輪擔心的「上百個 tag 沒有總上限」
     改由每一次查詢的上限約束;代碼審 r4 c1:上限要調得動)。"""
+    if manual_base == _EMPTY_TREE_SHA:
+        return {"args": [tip], "desc": "起點是空樹,掃整段歷史", "notes": []}
     if manual_base is not None:
         return {"args": [tip, "--not", manual_base], "desc": "", "notes": []}
     names = _lens_git(repo_root, "remote", timeout=each)
@@ -72536,7 +72857,7 @@ def _ss_not_scanned(repo_root, ctx, e):
     _ss_say_exits(False, ctx.get("budget"), slow=e.timed_out or e.slow)
     if e.record:
         _ss_record(repo_root, "not-scanned" if mode == "block" else "warned", _out_clean(e.why, 200), tip=ctx.get("tip"), hard=mode == "block",
-                   extra={"reason": "timeout" if e.timed_out else "not-scanned"})
+                   extra={"reason": "timeout" if e.timed_out else "not-scanned", "undecided": None})
     return 1 if mode == "block" else 0
 
 
@@ -72646,7 +72967,7 @@ def _ss_main(repo_root, rng, push_remote, pushed_ref, push_state, ctx):
     if push:
         base = None if _ZERO_SHA_RE.fullmatch(a) else _lens_full_sha(repo_root, a)
     else:
-        base = _lens_full_sha(repo_root, a)
+        base = _EMPTY_TREE_SHA if a == _EMPTY_TREE_SHA else _lens_full_sha(repo_root, a)   # 空樹=掃整段歷史(雲端檢查第一次推送沒有上一版)
         if tip is None or base is None:
             print(f"擋下:範圍 {_out_clean(a, 80)}..{_out_clean(b, 80)} 的{'終點' if tip is None else '起點'}在本機解不出提交——範圍寫錯了?", file=sys.stderr)
             return 2
@@ -72782,7 +73103,7 @@ def _ss_scan(repo_root, ctx, cfg, tip, old, base, push, push_remote, pushed_ref,
         for ln in notes:
             _ss_say(ln)
         _ss_say(f"秘密掃描:沒有要掃的——{what}(有內容的 {n_content} 筆" + (f";{desc}" if desc else "") + ")。" + (_SS_STALE_NOTE if push else ""))
-        _ss_record_passed(repo_root, "沒有要掃的", tip, {"commits": n, "content_commits": 0})
+        _ss_record_passed(repo_root, "沒有要掃的", tip, {"commits": n, "content_commits": 0, "undecided": 0})
         ctx["status"] = "nothing"
         return 0
     if n_content == 0:               # 只有合併提交:不說「沒有要掃的」,工具也沒有東西可看
@@ -72791,7 +73112,7 @@ def _ss_scan(repo_root, ctx, cfg, tip, old, base, push, push_remote, pushed_ref,
         _ss_say(f"秘密掃描:只有合併提交——{what}(有內容的 0 筆、合併提交 {merges} 筆" + (f";{desc}" if desc else "") + "),這次沒有叫工具。"
                 + (_SS_STALE_NOTE if push else ""))
         _ss_say(merge_line)
-        _ss_record_passed(repo_root, "只有合併提交", tip, {"commits": n, "content_commits": 0, "merges": merges})
+        _ss_record_passed(repo_root, "只有合併提交", tip, {"commits": n, "content_commits": 0, "merges": merges, "undecided": merges})
         ctx["status"], ctx["unseen"] = "nothing", _ss_unseen(merges=merges)   # 工具沒東西可看;合併解衝突的內容沒掃,--json 記在 unseen.merges
         return 0
     # 要叫工具了:從這裡起才吃共用預算。有狀態檔時 budget_sec 是整次推送「叫工具」的合計上限
@@ -72840,6 +73161,7 @@ def _ss_scan(repo_root, ctx, cfg, tip, old, base, push, push_remote, pushed_ref,
     ctx["status"], ctx["groups"] = "scanned", groups
     ctx["waived_groups"] = _ss_group(hits, {} if wv_err else waivers, waived=True)   # 被放行檔蓋掉的(同一指紋跨多筆提交算一筆)
     ctx["unseen"] = _ss_unseen(u16, nul, unread, merges, len(ctx["waived_groups"]))   # 跟下面 tails 那幾行提醒同一份資料(--json 只帶筆數)
+    unseen = len(u16) + len(nul) + len(unread) + merges      # 記進帳的「幾項沒看到內容」:跟下面 tails 那幾行印的同一份,不另外判哪些可以不算
     counts = f"有內容的 {n_content} 筆、工具說掃了 {'(讀不到)' if scanned is None else scanned} 筆"
     tails = [ln for ln in (merge_line, _ss_files_line(u16, "是 UTF-16 編碼"), _ss_files_line(nul, "含 NUL 位元組(二進位檔,或不帶記號的 UTF-16)"),
                            _ss_files_line(unread, "太大(或讀不到)沒看內容", _SS_UNREAD_TAIL)) if ln]
@@ -72851,7 +73173,7 @@ def _ss_scan(repo_root, ctx, cfg, tip, old, base, push, push_remote, pushed_ref,
         for ln in tails:
             _ss_say(ln)
         _ss_record_passed(repo_root, "乾淨", tip, {"commits": n, "content_commits": n_content, "tool_commits": scanned,
-                                                  "waived": len(hits), "merges": merges})
+                                                  "waived": len(hits), "merges": merges, "undecided": unseen})
         return 0
     _ss_say_head(mode, f"秘密掃描——{what}裡有 {len(groups)} 筆命中還沒放行({counts}" + (f";{desc}" if desc else "") + ")")
     for ln in notes:
@@ -72864,7 +73186,7 @@ def _ss_scan(repo_root, ctx, cfg, tip, old, base, push, push_remote, pushed_ref,
     for ln in tails:
         _ss_say(ln)
     _ss_record(repo_root, "blocked" if mode == "block" else "warned", f"{len(groups)} 筆命中還沒放行", tip=tip, hard=mode == "block",
-               extra={"hits": len(groups), "rules": sorted({g["rule"] for g in groups})[:20], "commits": n, "merges": merges})
+               extra={"hits": len(groups), "rules": sorted({g["rule"] for g in groups})[:20], "commits": n, "content_commits": n_content, "merges": merges, "undecided": unseen})
     return 1 if mode == "block" else 0
 
 
@@ -73200,7 +73522,7 @@ def _cd_not_compared(repo_root, ctx, why, slow=False, record=True):
     if record:
         _cd_record(repo_root, "not-scanned" if mode == "block" else "warned", _out_clean(why, 200), tip=ctx.get("tip"), hard=mode == "block",
                    extra={"breaking": 0, "warnings": 0, "documents": ctx.get("documents", 0), "compared": 0,
-                          "not_compared": ctx.get("documents", 0)})
+                          "not_compared": ctx.get("documents", 0), "undecided": None})
     return 1 if mode == "block" else 0
 
 
@@ -73340,7 +73662,7 @@ def _cd_run(repo_root, ctx, cfg, tip, a, old, push, remote, pushed_ref, state):
         for ln in notes:
             _ss_say(ln)
         _ss_say(f"介面契約差異閘:不比——{got[2]}。")
-        _cd_record_passed(repo_root, got[2], tip, {"breaking": 0, "warnings": 0, "documents": 0, "compared": 0, "not_compared": 0, "why": got[1]})
+        _cd_record_passed(repo_root, got[2], tip, {"breaking": 0, "warnings": 0, "documents": 0, "compared": 0, "not_compared": 0, "undecided": 0, "why": got[1]})
         return 0
     base = got[1]
     # ⑧要比的文件:自己的清單 = 被推那一版 聯集 基準那一版;別版的清單只在兩版都有時才比
@@ -73593,7 +73915,7 @@ def _cd_finish(repo_root, ctx, res, tip):
     groups = _cd_group(res["breaking"], {} if wv_err else waivers)
     nc, unchecked = res["nc"], res["unchecked"]
     extra = {"breaking": len(groups), "warnings": len(res["warns"]), "documents": res["documents"], "compared": res["compared"],
-             "not_compared": len(nc)}
+             "not_compared": len(nc), "undecided": len(nc) + (len(unchecked[1]) if unchecked else 0)}
     tails = []
     if unchecked:
         tails.append(f"沒檢查:{'、'.join(_out_clean(p, 200) for p in unchecked[1])}({unchecked[0].why});這幾支這次沒比。")
@@ -78758,6 +79080,14 @@ def cmd_test_guard(repo=None, diff_range=None, as_json=False):
     return 1 if cands else 0
 
 
+def _note_shape_failopen(root, staged, why):
+    """git 出錯而放行:說一句、回 0;推送與 CI 的那種另記一筆(同 _nodehome_failopen)。"""
+    print(f"筆記形狀擋:{why},跳過(fail-open)", file=sys.stderr)
+    if not staged:
+        _gate_failopen(root, "note-shape", why)
+    return 0
+
+
 def cmd_note_shape(repo=None, staged=False, diff_range=None, slots_flag=False):
     """lumos note-shape --staged | --diff A..B(Projects/筆記形狀擋_計劃):有新違規 rc1,沒有 rc0;參數錯 rc2。
     不是 git、git 算不出來、淺層 clone、合併中、開關 off → 說一句、rc0(fail-open;推送前與 CI 會再跑)。
@@ -78822,8 +79152,7 @@ def cmd_note_shape(repo=None, staged=False, diff_range=None, slots_flag=False):
         tip_where, mode_word = tip, "這次推送"
     lst = _nodehome_list(root, tip_where)
     if lst is None:
-        print("筆記形狀擋:git 讀不到檔案清單,跳過(fail-open)", file=sys.stderr)
-        return 0
+        return _note_shape_failopen(root, staged, "git 讀不到檔案清單")
     vault_rel = _ns_vault_rel(root, lst)
     if vault_rel is None:
         print("筆記形狀擋:這個專案沒有圖譜,跳過")
@@ -78841,20 +79170,21 @@ def cmd_note_shape(repo=None, staged=False, diff_range=None, slots_flag=False):
     tags, tag_warns, tag_fail = _ns_tag_hints_prepare(cfg_text) if staged else (None, [], None)
     lbox, ls_warns, ls_fail = _ns_lesson_hints_prepare(cfg_text) if staged else (None, [], None)
     wbox, wd_warns, wd_fail = _ns_wording_prepare(cfg_text) if staged else (None, [], None)
-    smode, slots = _ns_slots_prepare(root, staged, slots_flag, mode, cfg_text, tip_where)
+    undone = []    # 這次沒查成、判不了的每一件;不擋,但記進帳,專案總表才不會說這道查完了
+    smode, slots = _ns_slots_prepare(root, staged, slots_flag, mode, cfg_text, tip_where, undone)
     box = slots if slots is not None else {}   # 測試綁定要碰到的筆記:一律帶容器;不帶 mark2 時格子不跑(格子另由 slots 判)
     relaxed = None if staged else {}
     res = _note_shape_eval(root, staged, base_where, tip_where, vault_rel, hints=hints, tags=tags, slots=box,
                            relaxed=relaxed, wording=wbox, lessons=lbox)
     if res is None:
-        print("筆記形狀擋:git 算不出這次的改動,跳過(fail-open)", file=sys.stderr)
-        return 0
+        return _note_shape_failopen(root, staged, "git 算不出這次的改動")
     viol, errs = res
-    sviol = _ns_slots_collected(root, staged, base_where, tip_where, vault_rel, slots)
+    sviol = _ns_slots_collected(root, staged, base_where, tip_where, vault_rel, slots, undone)
     trmode, trviol, trinfo = _ns_test_refs_collected(root, staged, None if staged else tip_where, cfg_text, mode,
-                                                     box.get("notes") or [])
+                                                     box.get("notes") or [], undone=undone)
     neg_items, neg_fail = _ns_negation_collected(hints, neg_warns, neg_fail)
-    rc = (_note_shape_report(root, mode, mode_word, viol, errs, slot=(smode, sviol), tr=(trmode, trviol, trinfo))
+    rc = (_note_shape_report(root, mode, mode_word, viol, errs, slot=(smode, sviol), tr=(trmode, trviol, trinfo), undone=len(undone),
+                             checked=len(box.get("notes") or ()))
           if (viol or errs or sviol or trviol) else 0)
     _ns_relaxed_record(root, base_where, tip_where, relaxed)
     if neg_items or neg_fail:
@@ -78866,6 +79196,9 @@ def cmd_note_shape(repo=None, staged=False, diff_range=None, slots_flag=False):
     wd_items, wd_capped, wd_fail = _ns_wording_collected(wbox, wd_warns, wd_fail)
     _ns_wording_emit(root, wd_items, wd_capped, wd_fail)
     _ns_close_summary_emit(root, *_ns_close_summary_collect(root, staged, base_where, vault_rel, cfg_text))
+    if not staged and not (viol or errs or sviol or trviol):   # 真的查完而且沒違規:本機帳留一筆,跟「跳過、出錯放行」分得開
+        n = len(box.get("notes") or ())
+        _gate_event_or_warn(root, "note-shape", "passed", f"查過 {n} 篇筆記", head_sha=tip, extra={"checked": n, "undecided": len(undone)})
     return rc
 
 
@@ -79029,12 +79362,13 @@ def _note_shape_negation_emit(root, items, mode, fail):
         print(f"提醒:否定現況句提醒這次沒跑完({e.__class__.__name__}),不影響這道檢查的判定", file=sys.stderr)
 
 
-def _note_shape_report(root, mode, mode_word, viol, errs, slot=None, tr=None):
+def _note_shape_report(root, mode, mode_word, viol, errs, slot=None, tr=None, undone=0, checked=0):
     """有違規時印違規段、記 blocked 或 warned 帳 → rc(block 1、warn 0)。從 cmd_note_shape 拆出來,讓否定現況句
     提醒段接在它後面印(違規段 → 尾句與帳 → 提醒段 → hinted 帳)。
     slot=(格子的有效模式, 格子違規):有格子違規就另印「筆記格子缺漏」一段;兩種都有時同一筆帳兩種都記,
     extra 帶 slots_lines/slots_missing(Projects/筆記格子寫法與過期檢查_計劃〈擋〉治理帳)。
-    tr=(測試綁定的有效模式, 違規, 資訊):另印一段,extra 多 test_refs(Projects/筆記測試綁定要存在_計劃〈做法〉7、8)。"""
+    tr=(測試綁定的有效模式, 違規, 資訊):另印一段,extra 多 test_refs(Projects/筆記測試綁定要存在_計劃〈做法〉7、8)。
+    undone=這次沒查成、判不了的有幾件,checked=看過幾篇(只提醒時記進帳)。"""
     smode, sviol = slot or ("off", [])
     trmode, trviol, trinfo = tr or ("off", [], None)
     if viol or errs:
@@ -79071,7 +79405,7 @@ def _note_shape_report(root, mode, mode_word, viol, errs, slot=None, tr=None):
         return 1
     # warn 模式有違規也記一筆(照鄰居的 warned;沒違規的放行才不寫——代碼審 r1 架構對齊席)
     _gate_event_or_warn(root, "note-shape", "warned", f"{mode_word}:{count}(warn 模式不擋)",
-                        nodes=sorted({v[0] for v in viol} | {x[0] for x in sviol} | trnodes)[:50], **kw)
+                        nodes=sorted({v[0] for v in viol} | {x[0] for x in sviol} | trnodes)[:50], extra=dict(ex, checked=checked, undecided=len(errs) + undone))
     return 0
 
 
@@ -79590,11 +79924,15 @@ def _note_audit_resolve(root, diff_range, gate_word, gate="note-audit", mark=Non
         # 起點算不出來(git 查詢失敗):不截上線點、不查;回 (判不了, 說明) 給呼叫端照「判不了」處理(推送閘接漂移檢查代碼審 r3)
         base = (_PUSH_START_UNKNOWN, why)
     else:
-        base = _nodehome_clamp_base(root, base, tip, mark or _NOTE_AUDIT_GOLIVE_MARK, _NOTELINES_PREPUSH)
+        base = _nodehome_clamp_base(root, base, tip, mark or _NOTE_AUDIT_GOLIVE_MARK, _NOTELINES_PREPUSH,
+                                    golive_too=mark not in (_NOTE_REREAD_GOLIVE_MARK, _DRIFT_GOLIVE_MARK))
     lst = _nodehome_list(root, tip)
     if lst is None:
         if quiet:
             reasons.append(("undecidable", "讀不到頂端提交的檔案清單(git 失敗)"))
+        else:
+            print(f"{gate_word}:git 讀不到這次要推的檔案清單,跳過(fail-open)", file=sys.stderr)
+            _gate_failopen(root, gate, "讀不到頂端提交的檔案清單")
         return None, 0, None
     vaults = sorted({_vault_slug_of(p) for p in lst[1]} - {None})
     if not vaults:
@@ -82108,7 +82446,8 @@ def _note_reread_ledger(root, res, hard):
     elif st == "none":
         _note_reread_ledger_fit(root, "none", res["why"], _note_reread_fp_extra(res), tip)
     elif not res["left"] and not res["layer2"]["must"]:
-        _note_reread_ledger_fit(root, "covered", f"{len(res['fps'])} 篇都對照過", _note_reread_fp_extra(res), tip)
+        _note_reread_ledger_fit(root, "covered", f"{len(res['fps'])} 篇都對照過",
+                                {"undecided": len(res.get("late") or ()), **_note_reread_fp_extra(res)}, tip)
     else:
         _note_reread_ledger_found(root, res, hard)
 
@@ -82158,7 +82497,7 @@ def _note_reread_ledger_found(root, res, hard):
              "verdicts": sorted(f["verdicts"])} for f in must[:50]]
     infos = res["scan"].get("fpinfo") or {}
     late = set(res.get("late") or ())
-    extra = {"layer1": len(left), "rejudge": len(left), "late": len(late), "layer2_notes": len({f["path"] for f in must}),
+    extra = {"layer1": len(left), "rejudge": len(left), "late": len(late), "undecided": len(late), "layer2_notes": len({f["path"] for f in must}),
              "layer2_rows": len(must), "rows": rows,
              "layer1_fps": [{"path": _note_reread_show(pre + r), "fp": fps[r], "ver": (infos.get(r) or {}).get("ver", "v1"),
                              **({"late": True} if r in late else {})} for r in left[:50]], **_note_reread_fp_extra(res)}
@@ -82737,6 +83076,15 @@ def _drift_range_events(root, base, tip, vault_rel, reader, tenv, deadline=None)
             "closed": {nfc(p)[len(pre):] for p in closed if p.startswith(pre)}}
 
 
+class _DriftNotRun(str):
+    """判不了的原因裡「整段沒判成」的那種(逾時、git 讀不出、起點算不出來);一篇或一條判不了的照舊是一般字串。"""
+
+
+def _drift_undecided(unknown):
+    """帳上的「幾項沒判完」:有一段整段沒判成就記 null(沒判,不是判完有幾項不確定),其他記幾項。"""
+    return None if any(isinstance(u, _DriftNotRun) for u in unknown) else len(unknown)
+
+
 def _drift_check_core(root, base, tip, vault_rel, override=None, deadline=None, override_base=None):
     """drift check 的判定本體(計劃〈做法〉第 1 節第 5 點)→ (要處理, 只列出, 判不了的原因)。不印、不寫帳——
     推送閘與考試共用。要處理:範圍裡轉正的守衛紀錄還留著預告句(c1);只列出:c2 到 c5 在範圍裡有對應事件的。
@@ -82747,16 +83095,16 @@ def _drift_check_core(root, base, tip, vault_rel, override=None, deadline=None, 
 
     def _left():
         return _DRIFT_BUDGET_SEC if deadline is None else deadline - _t.monotonic()
-    over = f"超過 {_DRIFT_BUDGET_SEC} 秒預算"
+    over = _DriftNotRun(f"超過 {_DRIFT_BUDGET_SEC} 秒預算")
     tenv = _drift_tree_env(root, tip, vault_rel, override, deadline=deadline)
     if tenv is None:
-        return [], [], [over if _left() <= 0 else "git 讀不出被推送頂端的筆記"]
+        return [], [], [over if _left() <= 0 else _DriftNotRun("git 讀不出被推送頂端的筆記")]
     if _left() <= 0:
         return [], [], [over]
     reader = _nodehome_reader(root, tip)
     ev = _drift_range_events(root, base, tip, vault_rel, reader, tenv, deadline=deadline)
     if ev is None:
-        return [], [], [over if _left() <= 0 else "git 算不出這次推送改了哪些筆記"]
+        return [], [], [over if _left() <= 0 else _DriftNotRun("git 算不出這次推送改了哪些筆記")]
     unknown = [f"{p} 讀不出來(不是 UTF-8),狀態查不到" for p, n in sorted(tenv.notes.items())
                if _note_unreadable(n) and p in ev["touched"]]
     must, listed = [], []
@@ -84093,7 +84441,7 @@ def _drift_probe_check(root, base, tip, vault_rel, tenv, deadline=None, override
     if err:
         # 其他行照既有回判不了;全部是 when-changed 行時只列出(這條出口只在有條件行時才走得到,照擋等於新鍵引進新的擋)
         why = over if _out() else err
-        return [], _drift_changed_unknown_all(chg, why), ([why] if lines else [])
+        return [], _drift_changed_unknown_all(chg, why), ([_DriftNotRun(why)] if lines else [])
     trees = {}
 
     def _tree(where):
@@ -86470,7 +86818,7 @@ def _drift_retire_guarded(root, mode, base, tip, vault_rel, deadline):
     try:
         tenv = _drift_tree_env(root, tip, vault_rel, deadline=deadline)
         if tenv is None:
-            must, unknown = [], ["git 讀不出被推送頂端的筆記(撤除條件)"]
+            must, unknown = [], [_DriftNotRun("git 讀不出被推送頂端的筆記(撤除條件)")]
         else:
             must, _l, unknown = _drift_probe_check(root, base, tip, vault_rel, tenv, deadline=deadline,
                                                    extract=_retire_lines, kind="retire")
@@ -86480,7 +86828,7 @@ def _drift_retire_guarded(root, mode, base, tip, vault_rel, deadline):
         print(f"存量漂移檢查:RULE 撤除條件這次沒跑完({type(ex).__name__}),不擋", file=sys.stderr)
         try:        # 沒跑完也留一筆(同 m1 的兜底);條數記 null 表示沒判(同 m1 判不了時),不是判完零筆
             _drift_retire_ledger(root, "warned", f"RULE 撤除條件沒跑完({type(ex).__name__}),不擋", False, base, tip, [],
-                                 {"handle": None, "listed": None, "error": type(ex).__name__})
+                                 {"handle": None, "listed": None, "undecided": None, "error": type(ex).__name__})
         except Exception:
             pass
         return 0
@@ -86509,7 +86857,7 @@ def _drift_retire_report(root, mode, base, tip, must, unknown, acks):
                                  f"RULE 撤除條件成立 {len(must)} 條、判不了 {len(unknown)} 項(只列出)"
                                  + ("(warn 模式不擋)" if must and mode != "block" else ""),
                                  bool(must) and mode == "block", base, tip, sorted({f["path"][:-3] for f in must})[:20],
-                                 {"handle": len(must), "listed": len(unknown)})
+                                 {"handle": len(must), "listed": len(unknown), "undecided": _drift_undecided(unknown)})
         except Exception as ex:
             print(f"存量漂移檢查:RULE 撤除條件這一筆帳沒寫進去({type(ex).__name__}),判定照舊", file=sys.stderr)
     return rc
@@ -86545,7 +86893,7 @@ def _drift_check_c(root, mode, os_mode, base, tip, vault_rel):
               "存量漂移檢查:這個專案把這道檢查關掉了(drift_check.gate=off),跳過", file=sys.stderr)
         return 0
     if isinstance(base, tuple):       # 推送起點算不出來:判不了,算要處理(block 擋、warn 印)
-        must, listed, unknown = [], [], [f"推送範圍的起點算不出來({base[1]})"]
+        must, listed, unknown = [], [], [_DriftNotRun(f"推送範圍的起點算不出來({base[1]})")]
     else:
         must, listed, unknown = _drift_check_core(root, base, tip, vault_rel,
                                                   deadline=_t.monotonic() + _DRIFT_BUDGET_SEC)
@@ -86586,7 +86934,7 @@ def _drift_report_must(root, mode, must, unknown, acks, alive=None):
         _gate_event_or_warn(root, "drift-check", "blocked", note, hard=True,
                             nodes=sorted({f["path"][:-3] for f in must})[:50])
         return 1
-    _gate_event_or_warn(root, "drift-check", "warned", note + "(warn 模式不擋)")
+    _gate_event_or_warn(root, "drift-check", "warned", note + "(warn 模式不擋)", extra={"handle": len(must), "undecided": _drift_undecided(unknown)})
     return 0
 
 
@@ -87404,7 +87752,7 @@ def _drift_m1_ledger(root, mode, base, tip, res, found, note):
     # 「被跳過」——那一行講的是有人略過閘,這裡是沒起點可比(代碼審 r1 併發回滾席)
     kind = "range-unavailable" if st == "no-base" else ("passed" if not busy else ("blocked" if mode == "block" else "warned"))
     hard = kind == "blocked"
-    extra = {"check": "old-sentence", "state": st, "base_sha": base if isinstance(base, str) else "",
+    extra = {"check": "old-sentence", "state": st, "undecided": (res.get("long_lines") or 0) + res["bad_notes"] + res["too_long"] + len(res["unparsable"]) if judged else 1, "base_sha": base if isinstance(base, str) else "",
              "code_files": res["code_files"], "candidates": res["candidates"],
              "handle": len(handle) if judged else None, "listed": len(listed) if judged else None,
              "unparsable": len(res["unparsable"]), "text_defs": len(res["text_defs"]),
@@ -94022,6 +94370,19 @@ def _ci_red_escape(env, sha, concl, workflow):
         return 0
 
 
+def _ci_log_runs(path):
+    """CI 帳裡每個提交的全部結果(同一個執行只留最後一次嘗試),最近有紀錄的提交在前;沒有帳回空清單。
+    「最後一筆」不等於「最新結論」:同一個提交多支 workflow 各記一筆,檔尾那筆可能正好是綠的、把紅的蓋掉。"""
+    try:
+        rows = list(_drift_jsonl_iter(Path(path).read_bytes()))
+    except OSError:
+        return []
+    by = {}
+    for r in reversed(rows):
+        by.setdefault(str(r.get("sha")), []).append(r)
+    return [_ci_latest_attempts(same[::-1]) for same in by.values()]
+
+
 def _ci_latest_attempts(rows):
     """同一個 CI 執行(run_id)重跑過的,只留最後一次嘗試;沒有 run_id 的原樣保留。
 
@@ -94067,29 +94428,10 @@ def cmd_ci_status(env, repo_dir=None, as_json=False):
         else:
             print("(未宣告 ci 區塊,CI 回流功能關閉)")
         return 0
-    rows = []
-    try:
-        with open(_ci_log_path(env), encoding="utf-8", errors="replace") as f:
-            for line in f:
-                if not line.strip():
-                    continue
-                try:
-                    d = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(d, dict):
-                    rows.append(d)
-    except OSError:
-        rows = []
-    # 「最後一筆」不等於「最新結論」:同一 sha 多支 workflow 各記一筆,檔尾那筆可能正好是綠的、
-    # 把紅的蓋掉(2026-07-29 沿 SessionStart hook 同型修法)。取最新 sha 的**全部**筆、報最壞的。
-    last = None
-    if rows:
-        newest_sha = rows[-1].get("sha")
-        same = _ci_latest_attempts([r for r in rows if r.get("sha") == newest_sha] or [rows[-1]])
-        last = (next((r for r in same if (r.get("conclusion") or "") in _CI_RED), None)
-                or next((r for r in same if (r.get("conclusion") or "") not in _CI_GREEN), None)
-                or same[-1])
+    same = next(iter(_ci_log_runs(_ci_log_path(env))), [])     # 最新那個提交,報最壞的
+    last = (next((r for r in same if (r.get("conclusion") or "") in _CI_RED), None)
+            or next((r for r in same if (r.get("conclusion") or "") not in _CI_GREEN), None)
+            or (same[-1] if same else None))
     if last is None:
         if as_json:
             print(json.dumps({"verdict": "no-data"}, ensure_ascii=False))
@@ -96400,6 +96742,19 @@ def _push_summary_gate_status(rows):
     return [(g, tuple(got[g]) if g in got else (None, [])) for g in names]
 
 
+# 掛鉤替「這次沒檢查」寫的理由裡,本來就沒東西可查的那幾句;其他的(離開碼 N、算不出空樹、以後新加的)一律當沒查成
+_PUSH_NOTHING_TO_CHECK = ("範圍是空的", "沒有知識庫", "沒有簽名檔", "沒有要檢查的推送行")
+
+
+def _push_summary_states(rows, status):
+    """每道閘這次推送的結果 → {閘名: blocked、failed(沒查成)、skipped(沒東西可查)、passed}。
+    表上有、卻沒留下結果的也是 failed。同一道多個 ref 時 blocked 最重,再來是 failed。
+    ★例外★:代碼審的擋下行沒有種類=它沒講為什麼擋(多半是當掉,離開碼剛好也是 1),任何一個 ref 這樣就是 failed,不被別的 ref 的正常擋下蓋過。"""
+    failed = {g for st, g, _r, w, _four in rows if st == "skipped" and w not in _PUSH_NOTHING_TO_CHECK}
+    crashed = {g for st, g, _r, w, four in rows if st == "blocked" and g == "code-loop" and four and not w}
+    return {g: "failed" if st is None or g in crashed or (g in failed and st != "blocked") else st for g, (st, _ws) in status}
+
+
 def _push_gate_name(g):
     return _PUSH_GATES.get(g) or _esc_clean(g, 40)
 
@@ -96457,10 +96812,12 @@ def cmd_push_summary(repo, blocks_file, count, refs):
     ★它不決定擋不擋★:掛鉤只看自己記在記憶體裡的筆數;這裡只負責讓人一眼看到每一道閘的結果、讓撤除條件數得到。
     只收掛鉤寫的那一種檔(四欄,或舊掛鉤的三欄,見 _push_summary_rows),不是一個任意寫帳的入口。
     - 有擋下(N > 0):印「這次推送共有 N 筆擋下(M 道閘)」、逐筆一行,再接「其他閘」一段(表上每一道沒擋下的閘一行:沒擋、
-      這次沒檢查帶原因、沒留下結果),記一筆 prepush-summary 治理帳。N 以 --count 與檔裡 blocked 行數取大;N、M、遺失筆數、
+      這次沒檢查帶原因、沒留下結果),記一筆 prepush-summary 治理帳(blocked)。N 以 --count 與檔裡 blocked 行數取大;N、M、遺失筆數、
       帳的閘名清單都只數 blocked。檔裡一行四欄都沒有(全是舊掛鉤寫的)時不印「其他閘」——舊掛鉤不記沒擋的閘。
-    - 沒擋下(N = 0):只印一行「全套測試之前 K 道閘沒有擋下(…)」,不記帳;檔讀不到、是空的、或一行四欄都沒有時改印一句
+    - 沒擋下(N = 0):只印一行「全套測試之前 K 道閘沒有擋下(…)」,在本機帳記一筆 prepush-summary(passed);檔讀不到、是空的、或一行四欄都沒有時改印一句
       「全套測試之前沒有閘留下結果」(不能把沒結果講成沒擋下)。
+    - 兩種帳都帶 states(每道閘這次的結果,見 _push_summary_states):專案總表靠它知道一道檢查後來有沒有被擋下或沒查成,
+      檢查自己出錯、來不及記帳時也看得到(Projects/開新專案一次帶齊檢查_計劃)。
     代碼審那一道的四欄擋下行,一句是擋下種類,照 _CL_KIND_SAY 換成句子(空字串、? 或表上沒有的換通用句);三欄行的句子原樣印。
     回 0;參數不合法、或沒帶 --repo 又不在 git 專案裡回 2(找 repo 根跟 push-range 同一支 _note_audit_root)。"""
     if count < 0 or refs < 0:
@@ -96481,7 +96838,9 @@ def cmd_push_summary(repo, blocks_file, count, refs):
     blocked.sort(key=lambda r: 0 if r[1] in _PUSH_GATES else 1)
     status = _push_summary_gate_status(rows) if any4 else []
     n = max(count, len(blocked))
+    states = _push_summary_states(rows, status or _push_summary_gate_status([]))
     if n == 0:
+        _gate_event_or_warn(root, "prepush-summary", "passed", "推送前沒有閘擋下", extra={"refs": refs, "states": states})
         if not any4:
             # 擋下檔讀不到、是空的、或一行四欄都沒有:沒有任何一道閘留下結果,不能講成「12 道閘沒有擋下」(那會把沒結果講成沒擋)
             print("全套測試之前沒有閘留下結果(擋下暫存檔讀不到,或裡面沒有一行認得的結果)", file=sys.stderr)
@@ -96496,7 +96855,7 @@ def cmd_push_summary(repo, blocks_file, count, refs):
     say.append("每一道怎麼處理看上面那一段;全套測試這次沒跑(便宜的閘先擋下了),修好之後重推會再從頭跑一次。")
     print("\n".join(say), file=sys.stderr)
     skipped_gates = [g for g, st, _ws in others if st == "skipped"]
-    extra = {"blocks": n, "gates_n": len(gates), "gates": gates, "refs": refs, "skipped": skipped_gates}
+    extra = {"blocks": n, "gates_n": len(gates), "gates": gates, "refs": refs, "skipped": skipped_gates, "states": states}
     if lost > 0:
         extra["lost"] = lost
     _gate_event_or_warn(root, "prepush-summary", "blocked", f"推送前擋下 {n} 筆({len(gates)} 道閘)", hard=True, extra=extra)
@@ -101064,7 +101423,7 @@ def _codeloop_tier_deferred_event(repo_root, head_sha, branch):
     """生效日被環境變數推遲而放行的那一筆事件(推送檢查認紀錄與記通過共用這一處;不去重,每次放行各一筆)。"""
     _gate_event_or_warn(repo_root, "code-loop", "warned",
                         f"tier-match-since-overridden branch={_esc_clean(str(branch), 80)} sha={str(head_sha)[:8]} id={uuid.uuid4().hex[:8]}",
-                        head_sha=head_sha, ref=branch)
+                        head_sha=head_sha, ref=branch, extra={"undecided": 0})
 
 
 def _codeloop_tier_env_warn():
@@ -103003,9 +103362,11 @@ def _bound_tests_check(repo_root, diff_range, skip=False, skip_note="", payload=
     # 舊寫法是「只要有一個平台可以過濾,就整批照跑」——結果那些★不可過濾★的平台
     # 照樣被 _run_bound_tests 跑整套(單套逾時 600 秒),低風險推送當場卡住。
     # 正確的隔離是:可過濾的照跑,不可過濾的那幾支個別 deferred。
+    _undone_n = 0      # 這次沒跑到、或證不出真的跑過的支數
     _mc_cache = _ModuleCmdCache()   # 共用查法的快取:下面的延後判斷、_run_bound_tests(掛在原因旁路上帶進去)與過濾探針共用這一份
     if advisory:
         _keep, _defer = _bound_tests_split_by_filterable(repo_root, items, _mc_cache)
+        _undone_n += len(_defer)
         if _defer:
             _bound_tests_log(repo_root, "whole-suite-deferred", sorted({i[0] for i in _defer}),
                              "測試指令不可過濾(沒有 {method}),低風險這次不跑這幾支")
@@ -103033,6 +103394,7 @@ def _bound_tests_check(repo_root, diff_range, skip=False, skip_note="", payload=
     unproven = [(n, p, m, d) for n, p, m, v, d, _ in results if v == "unproven"]
     _nocmd = [(n, p, m) for n, p, m, v, d, _ in results if v == "no-cmd"]
     _not_run = [f"{n} [{p}:{m}]" for n, p, m in _nocmd]
+    _undone_n += len(_nocmd)
     _nc_note = _nr_reason = ""
     if _nocmd:
         try:
@@ -103051,12 +103413,15 @@ def _bound_tests_check(repo_root, diff_range, skip=False, skip_note="", payload=
     _mods = _mr_out.get("modules")
     _ex = {**(_cs_extra or {}), **({"modules": _mods} if _mods else {})} or None
     if red:
+        # 逾時的、程式裡找不到的也算紅,但它們沒跑到結果:記進「幾項沒查到」,專案總表才不會說成都查過
+        _dead = {(n, p, m) for n, p, m, st in items if st != "real"}
+        _undone_n += sum((n, p, m) in _dead or str(d).startswith("超時") for n, p, m, d in red)
         # ★advisory 與擋要分帳★(設計 [S6]):兩者的後果完全不同,混成一個 kind
         # 就回答不了「只提醒到底夠不夠」——而那正是人裁時掛的回頭條件要問的事。
         kind = "red-advisory" if advisory else "red-blocked"
         _bound_tests_log(repo_root, kind, sorted({r[0] for r in red}),
                          f"{len(red)} 紅/{len(results)}", secs=secs, calc_secs=_calc, extra=_ex)
-        return {"status": "red", "ran": ran, "red": red, "secs": secs, "calc_secs": _calc,
+        return {"status": "red", "ran": ran, "red": red, "secs": secs, "calc_secs": _calc, "undone": _undone_n + len(unproven),
                 "advisory": advisory, "not_run": _not_run, "not_run_reason": _nr_reason, "hints": _hints, **_mr_out,
                 "reason": "受波及合約的測試沒過:" + ";".join(f"{n} [{m}] {d}" for n, p, m, d in red[:6]) + _nc_note}
     # ★報綠之前先確認那個綠是真的★(消費專案接入靜默失效 [F]/[S7])。
@@ -103096,6 +103461,7 @@ def _bound_tests_check(repo_root, diff_range, skip=False, skip_note="", payload=
                 _non_cs = True
     except Exception as _e:   # 冒煙測試自己壞掉不能反過來擋人:記帳、照原判定走
         _gate_failopen(repo_root, "bound-tests", f"過濾能力冒煙測試例外:{str(_e)[:100]}")
+        _undone_n += 1
     # 模組指令表造成的證不出依平台、種類數支數(範圍 6):整個平台的表讀不了或寫錯(platform)與只影響個別測試(tests)說法不同
     _mc_count, _mc_lead = _bound_mc_unproven(repo_root, [(n, p, m) for n, p, m, _d in unproven if (n, p, m) in _mc_why])
     if _mc_lead:
@@ -103115,7 +103481,7 @@ def _bound_tests_check(repo_root, diff_range, skip=False, skip_note="", payload=
     # 回頭條件量不到;而且那個秒數只算跑測試那段,不含前面算波及的時間。分開存。
     _bound_tests_log(repo_root, "green", sorted({r[0] for r in results}),
                      f"{ran} 綠", secs=secs, calc_secs=_calc, extra=_ex)
-    return {"status": "green", "ran": ran, "red": [], "secs": secs, "calc_secs": _calc,
+    return {"status": "green", "ran": ran, "red": [], "secs": secs, "calc_secs": _calc, "undone": _undone_n,
             "advisory": advisory, "not_run": _not_run, "not_run_reason": _nr_reason, "hints": _hints, **_mr_out,
             "reason": f"受波及合約測試 {ran} 支全綠(跑 {secs}s、算 {_calc}s)" + _nc_note}
 
@@ -103276,6 +103642,16 @@ _BOUND_ZERO_REASONS = {
 }
 
 
+_BOUND_NOTHING = ("no-pins", "no-contract", "no-bound")      # 這次真的沒有合約測試要跑
+
+
+def _bound_undone(bt):
+    """合約測試這次有幾項沒跑到(代碼審判定的通過紀錄用)。★只有認得的狀態才算查完★:跑了的照它自己數的幾支沒跑,
+    真的沒有要跑的是 0,其餘(略過、算不出範圍、沒有測試指令、以後新加的)一律算一項。"""
+    st = (bt or {}).get("status")
+    return bt.get("undone", 0) if st in ("green", "red") else int(st not in _BOUND_NOTHING)
+
+
 def cmd_bound_tests(diff_range, repo=None, as_json=False, advisory=False, from_json=None,
                     skip=False, skip_note=""):
     """跑「這次改動波及到的硬合約」綁的那些測試。
@@ -103385,7 +103761,7 @@ def _bound_unfilterable_generic(bt):
     return bool(bt.get("non_cs_unproven", True)) or "no-trx" in (bt.get("cs_reason_codes") or [])
 
 
-def _gate_failopen(repo_root, gate, why):
+def _gate_failopen(repo_root, gate, why, extra=None):
     """fail-open 放行了——把「放行的事實與原因」落一筆帳(#19 S2)。
 
     ★世界解就是這樣要求的★:K8s 的准入檢查允許「檢查掛掉就放行」,
@@ -103395,7 +103771,7 @@ def _gate_failopen(repo_root, gate, why):
 
     hard=False:這是放行不是硬擋,但它必須看得見。
     """
-    _gate_event_or_warn(repo_root, gate, "fail-open", why, hard=False)
+    _gate_event_or_warn(repo_root, gate, "fail-open", why, hard=False, extra=extra)
 
 
 # ── 棧別提問表態閘:表態記錄的寫/讀/驗(Projects/棧別提問表態閘_計劃,2026-09-09)──────────────
@@ -104682,12 +105058,12 @@ def _kt_sit_reminder_log(repo_root, head_sha, reminders):
         new.append(r)
     for r in new[:_KT_SIT_LEDGER_CAP]:
         _gate_event_or_warn(repo_root, "code-loop", "warned", r["text"][:120], hard=False, head_sha=head_sha,
-                            extra={"scope": _KT_SIT_QID, "seg": r["seg"], "row": r["row"], "variant": r["variant"],
+                            extra={"scope": _KT_SIT_QID, "undecided": 0, "seg": r["seg"], "row": r["row"], "variant": r["variant"],
                                    **({"verdict": r["verdict"]} if r.get("verdict") else {"pending": "blind-judge"})})
     rest = new[_KT_SIT_LEDGER_CAP:]
     if rest:
         _gate_event_or_warn(repo_root, "code-loop", "warned", f"另有 {len(rest)} 條證據樣式提醒沒逐筆記", hard=False, head_sha=head_sha,
-                            extra={"scope": _KT_SIT_QID, "seg": "*", "row": "*", "count": len(rest), "pending": "blind-judge",
+                            extra={"scope": _KT_SIT_QID, "undecided": 0, "seg": "*", "row": "*", "count": len(rest), "pending": "blind-judge",
                                    "keys": [_kt_sit_key_enc(r["seg"], r["row"], r.get("verdict") or "evidence") for r in rest]})
     return min(len(new), _KT_SIT_LEDGER_CAP) + (1 if rest else 0)
 
@@ -114333,7 +114709,7 @@ def _choice_push_unverified(rr, at_sha, why, hint="", part=False, site="push"):
     part=True:只有幾支檔算不出來(那幾支只提醒,其他檔照判)。"""
     what = "選擇點有檔算不出來" if part else "選擇點這一圈算不出來"
     tail = "那幾支檔只提醒不擋,其他檔照判" if part else "只提醒不擋"
-    print(f"[spec-gate 推送前] {what}({_kill_esc(why)[:200]}),{tail}" + (f";{hint}" if hint else ""))
+    print(_undone(f"[spec-gate 推送前] {what}({_kill_esc(why)[:200]}),{tail}" + (f";{hint}" if hint else "")))
     _choice_push_event(rr, at_sha, "unverified", [(why[:80], 0)], f"選擇點推送前算不出來:{why}", site=site)
     return []
 
@@ -114382,7 +114758,7 @@ def _choice_push_switch(rr):
     on = since <= today
     said = False   # 印過「被環境變數關掉」沒;整圈不跑又沒印過時最後補一行(Projects/測試沒跑或跑壞時輸出講原因_計劃 範圍 7)
     if not on and os.environ.get("LUMOS_CHOICE_SINCE", "").strip() == since and _choice_push_has_kotlin(rr):
-        print(f"{P} 選擇點那一道被環境變數關掉(LUMOS_CHOICE_SINCE={since})")
+        print(_undone(f"{P} 選擇點那一道被環境變數關掉(LUMOS_CHOICE_SINCE={since})"))
         said = True
     for lang, row in _CHOICE_LANGS.items():
         if row["declared_by"] != "config" or not _platform_declares(rr, row["profile"]):
@@ -114393,7 +114769,7 @@ def _choice_push_switch(rr):
         s = _choice_lang_since(lang)
         name = next((n for n in (row["since_env"], "LUMOS_CHOICE_SINCE") if _choice_env_day(n) == s), None)
         if name:
-            print(f"{P} 選擇點那一道對 {row['label']} 被環境變數關掉({name}={s})")
+            print(_undone(f"{P} 選擇點那一道對 {row['label']} 被環境變數關掉({name}={s})"))
             said = True
     if not on and not said:
         print(f"{P} 選擇點:還沒到生效日({since}),這一圈不跑")
@@ -114434,7 +114810,7 @@ def _choice_push_scan(rr, at_sha, rng, site="push"):
         return "unverified", _choice_push_unverified(rr, at_sha, f"語法樹掃描或讀檔:{e or e.__class__.__name__}", site=site)
     t_missing, t_bad, some = _choice_tables_state(res)
     for _lang, why in t_missing:
-        print(f"{P} 提醒:{why},選擇點這次不檢查(工具鏈安裝不完整?)")
+        print(_undone(f"{P} 提醒:{why},選擇點這次不檢查(工具鏈安裝不完整?)"))
     if t_bad:   # 任何一個被要求的語言表壞:照原本「表壞」那條路擋下(訊息帶語言名、指到那個語言的型錄與規則包)
         _choice_push_event(rr, at_sha, "blocked", [("表壞", 0)], "選擇點推送前擋下:型錄表壞", site=site)
         return "bad", [_choice_bad(_choice_table_bad_text(lang, why, push=True), 0) for lang, why in t_bad]
@@ -114455,7 +114831,7 @@ def _choice_push_drop_unguarded(res, guard, langs, need_xs):
     """沒有同語言的測試守(逐語言判):那個語言的行只能人驗——不擋、印一行提醒、從要判的行拿掉(〈待看〉照列);別的語言照判。"""
     for lang in [x for x in _CHOICE_LANGS if x in langs]:
         if not _choice_lang_tests(guard, lang) and (len(langs) == 1 or any(_choice_lang_of(x["file"]) == lang for x in need_xs)):
-            print(f"[spec-gate 推送前] 選擇點:這次的選擇點沒有測試守,只能人驗(碰到的計劃條款都是 [manual:],或綁的測試不在 {_CHOICE_LANGS[lang]['profile']} 平台)")
+            print(_undone(f"[spec-gate 推送前] 選擇點:這次的選擇點沒有測試守,只能人驗(碰到的計劃條款都是 [manual:],或綁的測試不在 {_CHOICE_LANGS[lang]['profile']} 平台)"))
             res = dict(res, lines=[x for x in res["lines"] if _choice_lang_of(x["file"]) != lang])
     return res
 
@@ -114472,7 +114848,7 @@ def _choice_push_judge_round(rr, git_range, push, site, box):
         return []
     rng, at_sha, how = _choice_push_range(rr, git_range, push)
     if rng is None:
-        print(f"{P} 選擇點:{how},這一圈放行")
+        print(_undone(f"{P} 選擇點:{how},這一圈放行"))
         return []
     state, got = _choice_push_scan(rr, at_sha, rng, site=site)
     if state != "ok":
@@ -116638,20 +117014,27 @@ def _codeloop_lint_new_step(repo_root, diff_range, tier):
         for _kind, _note in lv.get("events") or []:     # 判定函式只回傳,帳由這一層寫(Projects/Android測試防竄改檢查_計劃〈二〉)
             _at = [f"{h['file']}:{h['line']}" for h in (lv.get("guard_hints") or [])[:_LINT_NEW_HINT_AT_MAX]] if _kind == "guard-hint" else None
             _gate_event_or_warn(repo_root, _LINT_NEW_GATE_NAME, _kind, str(_note)[:120], hard=False, **({"extra": {"at": _at}} if _at else {}))
+        did = {k: list(lv.get(k) or ()) for k in ("ran", "planned")}      # 總表靠這兩個分「真的跑過」「輪到了卻沒跑成」「這次跟它無關」
         lv["ai_pending"] = _lint_waivers_ai_pending(repo_root)
         lv["ai_pending_situation"] = _lint_waivers_ai_pending(repo_root, situation=True)
         lv["ai_pending_choice"] = _lint_waivers_ai_pending(repo_root, choice=True)
         if lv.get("autopass"):
-            _gate_failopen(repo_root, "lint-new", lv.get("autopass_reason") or "有檢查命令跑不動")
+            _gate_failopen(repo_root, "lint-new", lv.get("autopass_reason") or "有檢查命令跑不動", extra=did)
         if lv.get("blocked"):
             return {"blocked": True, "reason_kind": "lint_new",
                     "reason": lv.get("reason") or "有新增的告警",
                     "tier": tier, "lint_new": lv}
-        if lv.get("status") == "clean":
+        row = _lint_new_ledger_row(lv)
+        head = _lens_full_sha(repo_root, _diff_range_ends(repo_root, diff_range)[1]) if row else None
+        if row and row[0] == "warned":
+            _gate_event_or_warn(repo_root, "lint-new", "warned", row[1][:120], hard=False, head_sha=head,
+                                extra={**did, "undecided": row[2]})
+        elif row:
             # 乾淨通過也留一筆(本機帳,_GOV_LOCAL_PAIRS 分流、不進版控帳),看帳才分得出「跑過、乾淨」與「沒跑」
             # (2026-12-10 C# 實驗:帳裡 lint-new 只有放行那筆,手跑才證明其實每次推送都有跑)
             # 閘名寫成字面:治理帳分流守衛(t_gov_split_pairs_drift)照字面找 _GOV_LOCAL_PAIRS 每一組的寫入點,常數名它認不得
-            _gate_event_or_warn(repo_root, "lint-new", "passed", "沒有新增的告警", hard=False)
+            _gate_event_or_warn(repo_root, "lint-new", "passed", row[1], hard=False, head_sha=head,
+                                extra={**did, "undecided": row[2]})
     return None
 
 
@@ -116709,6 +117092,7 @@ def _codeloop_guard_verdict(repo_root, diff_range=None, at_sha=None, branch=None
     _codeloop_guard_verdict.last_secgap = None
     _codeloop_guard_verdict.last_unseen = None
     _codeloop_guard_verdict.last_tier_deferred = None
+    _codeloop_guard_verdict.last_files = 0      # 分級真的看過幾支檔;提早放行的路都停在 0
     marker_sha = at_sha or _codeloop_git_head(repo_root)
     marker_branch = branch or _codeloop_git_branch(repo_root)
     raw_range = diff_range        # 改寫全零起點之前的原值:合併提交認合進來那一側要拿它比第一個母
@@ -116803,6 +117187,8 @@ def _codeloop_guard_verdict(repo_root, diff_range=None, at_sha=None, branch=None
         kg.lint_on_pf_fail(lambda: _codeloop_lint_new_step(repo_root, diff_range, "unknown"))
         return _fin(pf_fail)
     kg.tier = tier
+    _names = _lens_git(repo_root, "diff", "--no-ext-diff", "--name-only", "-z", diff_range, "--", binary=True)
+    _codeloop_guard_verdict.last_files = _changed_code_count(repo_root, _nodehome_split_z(_names.stdout)) if _names is not None and _names.returncode == 0 else 0
 
     # advisory 只准用在低風險(r1 外家 finder f4/否決 f3):pre-push 那邊 pitfalls 暫時失敗會空著 tier 而帶旗標,
     # 這裡自己算出 high 就不認旗標——紅測試重跑一次硬的,紅了照擋。
@@ -117585,10 +117971,16 @@ def cmd_code_loop(subcmd, note=None, repo=None, as_json=False, diff_range=None, 
             _ex = {"tier": tier}
             if keep_going:
                 _ex["blocks"] = _kinds   # 一次判定照舊一筆(統計的筆數意義不變),多放這次記下的種類
+            if _codeloop_guard_verdict.last_lint_new:   # 總表:別的語言的告警擋下時,不說這個語言被擋
+                _ex["planned"] = list(_codeloop_guard_verdict.last_lint_new.get("planned") or ())
             _gate_event_or_warn(repo_root, "code-loop", "blocked",
                                 f"tier={tier}:{reason}", hard=True,
                                 head_sha=at_sha or head_sha, ref=marker_branch,
                                 extra=_ex)
+        elif _codeloop_guard_verdict.last_files and not (dv or {}).get("error") and not (dv or {}).get("over_budget"):
+            # 分級與表態都真的判完才留(本機帳);出錯放行、沒有新東西的那幾條路不留
+            _gate_event_or_warn(repo_root, "code-loop-check", "passed", f"tier={tier}:{reason}", head_sha=at_sha or head_sha,
+                                extra={"checked": _codeloop_guard_verdict.last_files, "undecided": _bound_undone(bt)})
         if keep_going and not as_json:
             print("LUMOS-BLOCKS: " + ",".join(_kinds))
         return 1 if blocked else 0
@@ -119923,6 +120315,8 @@ def main():
     p.add_argument("--no-pull", action="store_true", help="vendor 工具時不 git pull 來源")
     p.add_argument("--allow-stale", action="store_true",
                    help="來源拉不到最新時仍沿用現有(預設中止,防靜默降版)")
+    p.add_argument("--stack", metavar="csharp,kotlin", help="新專案:照技術棧一次寫好檢查設定、雲端檢查檔與第一份計劃(可逗號並列;已存在的檔不動)")
+    p.add_argument("--new", dest="new_project", action="store_true", help="配 --stack:專案已經有程式檔也照寫(只補不存在的檔)")
     p = sub.add_parser("deinit", help="專案層反安裝(對稱 init):拆本 repo 的 hooks/工具組/CLAUDE.md 注入/圖譜")
     p.add_argument("--keep-graph", action="store_true", help="保留圖譜 vault,其餘照拆")
     p.add_argument("--dry-run", action="store_true", help="只印會動到什麼,不實際改動")
@@ -120274,6 +120668,7 @@ def main():
     p = sub.add_parser("enforcement", help="各層防護現在有沒有生效(唯讀匯總:hooks/pre-commit/pre-push/CI/anchor/版本)")
     p.add_argument("--repo", dest="enf_repo", help="repo root(預設 cwd 逐層向上找 .git)")
     p.add_argument("--json", dest="enf_json", action="store_true", help="輸出 JSON")
+    p.add_argument("--project", dest="enf_project", action="store_true", help="配 --json:多一個 project 欄位放專案檢查總表")
 
     p = sub.add_parser("quote-check", help="[T2 錨定檢查] 報告引句逐條對回凍結快照(vault-free;rc0 全 ok/rc1 有 miss/rc2 IO或零引句)")
     p.add_argument("qc_report", nargs="?", default=None, metavar="報告.md")
@@ -120658,7 +121053,7 @@ def main():
     if args.cmd == "init":
         return cmd_init(name=args.name, force=args.force,
                         with_hooks=not args.no_hooks, no_pull=args.no_pull,
-                        allow_stale=args.allow_stale)
+                        allow_stale=args.allow_stale, stacks=args.stack, new_project=args.new_project)
     if args.cmd == "deinit":
         return cmd_deinit(keep_graph=args.keep_graph, dry_run=args.dry_run,
                           yes=args.yes, source=args.source)
@@ -120838,7 +121233,7 @@ def main():
         return cmd_events(repo=args.ev_repo, session=args.ev_session, as_json=args.ev_json,
                           prune=args.ev_prune, days=args.ev_days)
     if args.cmd == "enforcement":
-        return cmd_enforcement(repo=args.enf_repo, as_json=args.enf_json)
+        return cmd_enforcement(repo=args.enf_repo, as_json=args.enf_json, project=args.enf_project)
     if args.cmd == "lint-watch":
         return _lint_watch_mode(args.lint_watch_repo, args.as_json)
     if args.cmd == "compose-metrics":

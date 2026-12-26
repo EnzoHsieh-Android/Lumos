@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-12-09
-updated: 2026-12-20
+updated: 2026-12-26
 responsibility: 負責 lumos secret-scan 推送前掃秘密這一道:怎麼叫 gitleaks、要掃哪些提交、結果怎麼分成命中、沒掃、沒檢查、指紋與放行比對、它的設定與治理帳事件,以及推送前掛鉤裡呼叫它的那一段;不負責資安證據閘認不認 gitleaks 的報告(安全證據閘)、放行檔的讀寫與 lint-waive 指令本體(pitfalls-lint-adapter)、其他閘在掛鉤裡的順序(bound-tests-gate)、回合結束那一道與套件弱點提醒(各自的計劃)
 aliases: []
 about_code:
@@ -56,6 +56,8 @@ summary: |-
   WHY:--json 多帶 unseen 只放筆數(utf16、nul、unread、merges、waived),是人讀模式「看不到」那幾行提醒的同一份資料 [出處:代碼審 code-秘密掃描JSON與證據包修補 r1 S1、C1、G2、S2] [因:JSON 原本只剩狀態,UTF-16 檔裡的金鑰真 gitleaks 看不到也報 scanned、零命中,證據包記成乾淨;已放行的命中連筆數都沒有] [不選:列出看不到的檔名(證據包會提交進卷證);把有看不到的改報成別的狀態(狀態是工具有沒有跑,看不到是另一件事)] [test:t_secret_scan_json_unseen]
   WHY:--json 另帶 waived_hits:放行檔蓋掉的命中,形狀同 hits 五欄(每個指紋一筆,不帶原文),unseen.waived 就是它的筆數;放行與還沒放行的用同一支分組(_ss_group 的 waived 參數) [出處:代碼審 code-秘密掃描JSON與證據包修補 r2 S1] [因:證據包只拿到筆數,審查席看不到放行的是哪一筆] [不選:放行的混進 hits 加旗標(hits 是要擋的,消費端會當成要逐條回答);另寫一支放行計數(兩份算法會漂)] [test:t_secret_scan_json_unseen] [test:t_evidence_pack_secret_waived_listed]
   PITFALL:測試斷言「工具程序已被收掉」在機器忙時偶發紅,程序其實已死 [出處:2026-12-13 證據包修補合主線後跑證據包子集] [根因:測試自己開的子程序在 Popen 物件被丟掉之後才被殺,沒人回收成了殭屍,kill(pid, 0) 照樣成功] [修法:判斷消失的輔助函式每輪先 waitpid(WNOHANG) 收自己的殭屍] [test:t_ss_pid_gone_reaps_zombie]
+  WHY:手動帶範圍時,起點可以給空樹,意思是掃整段歷史 [出處:[[Projects/開新專案一次帶齊檢查_計劃]] 範圍 5] [因:雲端檢查第一次推送沒有上一版,原本只能不掃] [不選:首推只掃頂端(秘密在第一個提交就漏掉)] [test:t_newproj_ci_first_push_catches]
+  PITFALL:掃描工具照檔名整支略過一批檔,裡面有金鑰也放行,帳上照記零項沒查到 [出處:2026-12-26 開新專案代碼審第 6 輪] [根因:略過清單在工具自己的預設設定裡,它不回報略過了哪些] [觸發:金鑰放在圖片、PDF、Office、執行檔、套件鎖定檔這類檔名底下,內容是純文字也一樣] [不適用:測試抓到真 bug 時別改預期值] [影響:照實寫在總表的「抓不到」與手冊,不改成掃得到] [test:t_newproj_secret_scan_skips_by_name]
 verified_by:
   - "[[Verification/秘密掃描卷證重現_實作後重跑]]"
 ---
@@ -113,7 +115,9 @@ REVISIT:2027-06-30 看共用層(`_lint_spawn`、`_lint_wait`、`_lens_git` 那�
 
 清單與每一條的實測在計劃的〈照實講的限制〉;這裡不抄,免得兩邊走樣。
 
+另外一種 2026-12-26 才看到、那份計劃沒寫的:掃描工具自己的預設設定有一份照檔名略過的清單(https://raw.githubusercontent.com/gitleaks/gitleaks/v8.30.1/config/gitleaks.toml ),圖片、PDF、Office 文件、`.bin` 與執行檔、套件鎖定檔、`node_modules`、`gradlew` 都整支不看,不管內容是不是純文字。工具不說略過了哪些,所以畫面照印乾淨、紀錄照寫零項沒查到。[[Systems/專案檢查總表]] 的「抓不到」有寫。
+
 
 ## 測試怎麼找
 
-這一道的測試在測試總檔裡名字帶 `secret_scan` 的那一組(另有三支:`t_lint_spawn_stderr_and_env_optional`、`t_lint_waive_ack_all_skips_secret`、`t_csharp_idioms_scan_reference_points_to_push_gate`);預期值來自計劃的〈預期值表〉,不是照實作抄。假工具是一支當場寫出來的腳本,照卷證裡真工具輸出的形狀吐(帶時間前綴);要真 gitleaks 的那幾支,機器上沒裝就自己略過。測試裡的假金鑰一律當場用亂數組,不把像真金鑰的字串寫進版控。
+這一道的測試在測試總檔裡名字帶 `secret_scan` 的那一組(名字不帶這個字的另有幾支:`t_lint_spawn_stderr_and_env_optional`、`t_lint_waive_ack_all_skips_secret`、`t_csharp_idioms_scan_reference_points_to_push_gate`、`t_newproj_ci_first_push_catches`);預期值來自計劃的〈預期值表〉,不是照實作抄。假工具是一支當場寫出來的腳本,照卷證裡真工具輸出的形狀吐(帶時間前綴);要真 gitleaks 的那幾支,機器上沒裝就自己略過。測試裡的假金鑰當場用亂數組,或把固定字串拆成幾段相接;不把完整的、像真金鑰的字串寫進版控。

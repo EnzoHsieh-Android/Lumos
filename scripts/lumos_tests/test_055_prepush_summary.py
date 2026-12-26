@@ -226,9 +226,9 @@ def t_prepush_each_gate_skipped_line():
 
 def t_push_summary_no_rows_says_no_result():
     """[S2] 擋下檔讀不到、是空的、或裡面一行四欄都沒有,而且 --count 是 0 → 不准印「12 道閘沒有擋下」那種把沒結果講成沒擋的話;
-    改印一句講清楚沒有閘留下結果。回 0、不記治理帳。四欄行都在(沒擋下)時照舊印那一行。
+    改印一句講清楚沒有閘留下結果。回 0、不寫版控帳(只在本機帳留一筆)。四欄行都在(沒擋下)時照舊印那一行。
     只有部分閘留下結果時,沒留下結果的另外數並列名;四欄行寫到一半只剩三欄時不當成擋下。
-    翻紅釘:沒結果的算進沒擋、或不印沒留下結果那段 → ④紅;三欄行不看第一欄是不是狀態詞 → ⑤紅;status 空時照印 quiet 那一行 → ①②③紅;新那一句改成還印「沒有擋下」→ 不准印那句的斷言紅;沒擋下時也記帳 → 記帳那條紅。"""
+    翻紅釘:沒結果的算進沒擋、或不印沒留下結果那段 → ④紅;三欄行不看第一欄是不是狀態詞 → ⑤紅;status 空時照印 quiet 那一行 → ①②③紅;新那一句改成還印「沒有擋下」→ 不准印那句的斷言紅;沒擋下時寫進版控帳 → 記帳那條紅。"""
     print("t_push_summary_no_rows_says_no_result")
     import shutil
     import subprocess as sp
@@ -318,8 +318,8 @@ def t_push_summary_mixed_rows_literal():
 
 
 def t_prepush_summary_no_block_one_line():
-    """[S2] 全套測試之前的閘都沒擋下時,印一行講幾道沒擋、哪幾道這次沒檢查,不記治理帳,照常往下跑;只推刪除時不叫彙總。預期值表 S2 三列。
-    翻紅釘:沒擋時不叫 push-summary → ①紅;沒擋時也記帳 → ①紅;沒擋時 exit 1 → ①紅;這次沒檢查的名字不列 → ②紅;只推刪除也叫 → ③紅。"""
+    """[S2] 全套測試之前的閘都沒擋下時,印一行講幾道沒擋、哪幾道這次沒檢查,不寫版控帳(只在本機帳留一筆),照常往下跑;只推刪除時不叫彙總。預期值表 S2 三列。
+    翻紅釘:沒擋時不叫 push-summary → ①紅;沒擋時寫進版控帳 → ①紅;沒擋時 exit 1 → ①紅;這次沒檢查的名字不列 → ②紅;只推刪除也叫 → ③紅。"""
     print("t_prepush_summary_no_block_one_line")
     _need_src("scripts/hooks/pre-push")
     root, base, head = _ppc_repo()

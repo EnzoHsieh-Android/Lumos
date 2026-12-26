@@ -714,6 +714,9 @@ def t_tsplit_vendor_bundle():
         _ts_put(src, _TS_A, _TS_STUB + "\n\ndef t_zz_1():\n    check('1', True, '')")      # 結尾故意沒換行:下一檔的第一行不能黏上來
         _ts_put(src, _TS_B, "def t_zz_2():\n    check('2', True, '')\n")
         check("S6 前置:安裝成功", _run_vendor(src, root) == 0, "")
+        check("S6 全新安裝不放測試檔(Projects/開新專案一次帶齊檢查_計劃 S7)", not list(root.rglob("*test*.py")), "")
+        _ts_put(root, "scripts/test_lumos.py", "# 舊版\n")      # 舊專案本來就有的:照樣換成單檔包
+        check("S6 前置:有舊版的更新成功", _run_vendor(src, root) == 0, "")
         have = sorted(p.relative_to(root).as_posix() for p in root.rglob("*test*.py") if ".git/" not in p.as_posix())
         check("S6 專案裡只有一個測試檔", have == ["scripts/test_lumos.py"], str(have))
         import shutil as _sh

@@ -19,7 +19,7 @@ def t_contract_diff_mixed_results():
     rc, out = _cd_run(root, *_ss_push(root), helper=helper)
     bl = _cd_gov(root, "blocked", "repo")
     check("S47 甲有破壞、乙回 102 → 離開碼 1、一筆 blocked、not_compared 是 1、沒有 not-scanned、兩支都叫了工具",
-          rc == 1 and [e.get("not_compared") for _b, e in bl] == [1] and not _cd_gov(root, "not-scanned") and len(_cd_calls(helper)) == 2,
+          rc == 1 and [(e.get("not_compared"), e.get("undecided")) for _b, e in bl] == [(1, 1)] and not _cd_gov(root, "not-scanned") and len(_cd_calls(helper)) == 2,
           f"rc={rc} {bl} {out[-400:]}")
     check("S47 訊息另列乙沒比到", any("api/b.json" in ln and "102" in ln for ln in out.splitlines()), out[-500:])
     head = next((ln for ln in out.splitlines() if ln.strip()), "")
@@ -29,7 +29,7 @@ def t_contract_diff_mixed_results():
     _ss_commit(root, {"api/b.json": _cd_oas("b2")}, "rm a, change b", rm=("api/a.json",))
     rc, out = _cd_run(root, *_ss_push(root))
     check("S47 甲被刪、乙有改動、沒裝 oasdiff → 離開碼 1、一筆 blocked、訊息另講乙沒檢查",
-          rc == 1 and len(_cd_gov(root, "blocked", "repo")) == 1 and "lumos-document-removed" in out
+          rc == 1 and [e.get("undecided") for _b, e in _cd_gov(root, "blocked", "repo")] == [1] and "lumos-document-removed" in out
           and any("api/b.json" in ln and "沒檢查" in ln for ln in out.splitlines()), f"rc={rc} {out[-500:]}")
     root = _cd_repo(_cd_cfg(specs=("api/a.json", "api/b.json")), files=files)
     (root / "api/a.json").unlink()

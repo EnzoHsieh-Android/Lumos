@@ -442,7 +442,7 @@ def t_codeloop_tier_match_env_disables_all():
                 check(f"{val}:stderr 一行提醒、以「提醒:」開頭、掛鉤會轉印、不含掛鉤記逃逸帳的字", len(say) == 1 and say[0].startswith("提醒:")
                       and fwd is not None and fwd.search(say[0]) and "tier=high 且" not in say[0], err[-400:])
                 check(f"{val}:治理帳多一筆代碼審、種類 warned、內文以 tier-match-since-overridden 開頭",
-                      len(ev) == 1 and str(ev[0].get("note") or ev[0].get("detail") or "").startswith("tier-match-since-overridden"), str(ev)[:300])
+                      len(ev) == 1 and str(ev[0].get("note") or ev[0].get("detail") or "").startswith("tier-match-since-overridden") and ev[0].get("undecided") == 0, str(ev)[:300])
         with _tm_since("2099-01-01"):
             r = subprocess.run([sys.executable, GRAPHCTL, "code-loop", "check", "--json", "--repo", d], capture_output=True, text=True)
             try:

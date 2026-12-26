@@ -2,7 +2,7 @@
 type: issue
 status: resolved
 created: 2026-08-02
-updated: 2026-08-02
+updated: 2026-12-25
 related:
   - "[[Systems/lumos-cli-lifecycle]]"
   - "[[Systems/測試假綠形態]]"
@@ -15,7 +15,7 @@ tags:
   - scope/platform
 summary: |-
   FLAG:TECHNICAL
-  DECISION:不停止 vendoring 測試套件(消費端仍需要「更新後 CLI 有沒有壞」這個能力),改讓★來源 repo 專用★的測試在消費端乾淨 skip;判定★狀態驅動★(`_need_src()` 只看那個產物是不是真的不在),來源端零行為改變
+  DECISION:[2026-12-25 部分翻案,見 [[Systems/lumos-cli-lifecycle]]:全新安裝不放測試總檔,已經有的照舊更新]當時的決定=不停止 vendoring 測試套件(消費端仍需要「更新後 CLI 有沒有壞」這個能力),改讓★來源 repo 專用★的測試在消費端乾淨 skip;判定★狀態驅動★(`_need_src()` 只看那個產物是不是真的不在),來源端零行為改變
   KEY:★實測數字(Landmark clone)★:`lumos update` 前 8 紅 → 更新後 ★91 紅★(本次精簡版工作讓它變 10 倍);修法後 ★0 紅 / 61 skip★,而來源 repo 仍是 2071 passed / 0 failed / ★0 skip★(守衛在來源端完全不生效)
   KEY:★目前沒有實害但一定會有★——pre-push 的測試閘要求 `skills/lumos-project-notes/` 存在,消費端沒有故整個閘跳過,那 91 紅是死的;但★一個會給假紅的套件,下一次就會被人用「反正它本來就紅」帶過★,那正是本專案這兩天一直在修的同一個病(閘給假紅 → 被 waive → 等於閘不存在)
   KEY:★覆蓋機制用「單一處的自動規則」不用逐支簿記★:`t_slim_*` 整族在 runner 一處以前綴涵蓋(新增的自動繼承),其餘 8 支個別加 `_need_src()`;往 40 個函式各插一行才是會漏的分支簿記
@@ -23,6 +23,8 @@ summary: |-
   DEP:scripts/test_lumos.py(`_SrcOnly`/`_need_src`/runner 前綴規則/元守衛)｜scripts/lumos `_VENDORED_TOOLKIT`｜scripts/hooks/pre-push(測試閘的 `skills/lumos-project-notes` 條件)
 ---
 # vendored 測試套件在消費端假紅
+
+> 已結案。下面「不停止 vendoring」那個決定 2026-12-25 部分翻案:全新安裝不再放測試總檔,已經有的照舊更新(理由與怎麼退回見 [[Projects/開新專案一次帶齊檢查_計劃]] 與 [[Systems/lumos-cli-lifecycle]])。以下是當時的排查紀錄,不是現況。
 
 ## 怎麼發現的
 

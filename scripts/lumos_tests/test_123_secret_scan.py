@@ -942,6 +942,7 @@ def t_secret_scan_warn_mode_prints_not_blocks():
     check("S48 只提醒:離開碼 0、第一行以「提醒:」開頭", rc == 0 and first.startswith("提醒:") and "擋下:" not in out, f"rc={rc} {out[:300]}")
     check("S48 訊息列出檔名與指紋", "conf/app.env" in out and len(_ss_fps(out)) == 1, out[-400:])
     check("S48 治理帳一筆 warned、沒有 blocked", len(_ss_gov(root, "warned", "repo")) == 1 and not _ss_gov(root, "blocked"), str(_ss_gov(root)))
+    check("S48 有命中、但整段掃完:紀錄寫明沒有判不了的", [e.get("undecided", "沒寫") for _b, e in _ss_gov(root, "warned", "repo")] == [0], str(_ss_gov(root)))
     _ss_plan(helper, stderr=["12:07PM INF 0 commits scanned."])
     rc, out = _ss_run(root, *_ss_push(root), helper=helper)
     check("S48 只提醒模式下的沒掃也不擋(離開碼 0、照印)", rc == 0 and "沒掃" in out and len(_ss_gov(root, "warned", "repo")) == 2, f"rc={rc} {out[:300]}")
