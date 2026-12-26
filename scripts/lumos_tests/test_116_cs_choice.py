@@ -1569,8 +1569,8 @@ def t_cs_choice_biz_no_new_vocab():
     check("S5 自檢程式的錨點詞表跟改動前相同", mod.CHOICE_ANCHORS == ("運算子", "運算元起始", "陳述起始", "方法名", "安全呼叫符", "引數", "整個呼叫")
           and mod.CHOICE_ANCHORS_MORE == ("條件存取符",), str((mod.CHOICE_ANCHORS, mod.CHOICE_ANCHORS_MORE)))
     check("S5 自檢程式的特殊動作表跟改動前相同", mod.CHOICE_SPECIALS == {"(刪掉)": "delete", "(拿掉呼叫)": "drop_call"}, str(mod.CHOICE_SPECIALS))
-    check("S5 自檢程式的類別詞表與等級表跟改動前相同", mod.CHOICE_CATEGORIES == ("AOR", "LCR", "ROR", "UOI", "SBR", "API", "NUL")
-          and mod.CHOICE_TIERS == {"API": 1, "NUL": 2, "SBR": 2, "AOR": 3, "ROR": 3, "LCR": 3, "UOI": 3}, str((mod.CHOICE_CATEGORIES, mod.CHOICE_TIERS)))
+    check("S5 自檢程式的類別詞表與等級表只有 Kotlin 第四批加的 RET 跟改動前不同", mod.CHOICE_CATEGORIES == ("AOR", "LCR", "ROR", "UOI", "SBR", "API", "NUL", "RET")
+          and mod.CHOICE_TIERS == {"API": 1, "NUL": 2, "SBR": 2, "RET": 2, "AOR": 3, "ROR": 3, "LCR": 3, "UOI": 3}, str((mod.CHOICE_CATEGORIES, mod.CHOICE_TIERS)))
     text = cat.read_text(encoding="utf-8")
     got_rows = {}
     for ln in text.split("\n"):

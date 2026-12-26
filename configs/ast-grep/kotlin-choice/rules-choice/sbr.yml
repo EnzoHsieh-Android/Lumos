@@ -69,3 +69,125 @@ rule:
                   all:
                     - matches: override-fn
                     - has: {kind: simple_identifier, regex: '^onCreate$'}
+---
+# 第四批([[Projects/選擇點表第四批常用語法_計劃]] 範圍 2):刪掉早退 if 裡的跳出(兩列)與刪掉賦值。只收早退 if:原本就走得到 if 後面,
+# 拿掉不會讓函式少一條回傳路徑;catch、when 分支、else、`?: return` 裡的跳出多半撐著型別推斷或智慧轉型,不收。早退 if 的 utils 兩列各抄一份
+# (ast-grep 的 utils 只在同一份規則文件裡有效),兩份要一字不差(t_choice_rule_shape_batch4 比對)。
+id: C-78
+language: kotlin
+severity: hint
+message: 刪掉早退 if 大括號裡的跳出(論文表 1 SBR)
+utils:
+  code:
+    # 註解也是具名節點:數第幾個陳述時不算它
+    not:
+      any:
+        - kind: line_comment
+        - kind: multiline_comment
+  early:
+    # 早退 if:沒有 else、當陳述用、條件不含會帶來智慧轉型的寫法(null、`!` 開頭的記號、isNullOrEmpty/isNullOrBlank;拿掉跳出後面會編不過)
+    kind: if_expression
+    inside: {kind: statements}
+    not:
+      any:
+        - has: {regex: '^else$'}
+        - has: {field: condition, regex: '\bnull\b|!|\bisNullOr(Empty|Blank)\b'}
+  last-early:
+    # 而且是所在本體的最後一個陳述
+    all:
+      - matches: early
+      - nthChild: {position: 1, reverse: true, ofRule: {matches: code}}
+  loop-tail: {all: [{matches: last-early}, {inside: {kind: statements, inside: {kind: control_structure_body, inside: {any: [{kind: for_statement}, {kind: while_statement}, {kind: do_while_statement}]}}}}]}
+  fn-tail: {all: [{matches: last-early}, {inside: {kind: statements, inside: {kind: function_body}}}]}
+  # return@標籤 只有標籤指到「這一層」lambda 才算跳了等於沒跳:標籤要等於接這個 lambda 的函式名($L 跟下面規則裡的標籤同一個),
+  # 而且 lambda 沒有自己寫標籤;指到外層的(return@launch 寫在 forEach 裡)拿掉會多做事
+  own-lambda:
+    kind: lambda_literal
+    inside:
+      kind: annotated_lambda
+      not: {has: {kind: label}}
+      inside:
+        kind: call_suffix
+        inside:
+          kind: call_expression
+          any:
+            - has: {kind: simple_identifier, pattern: $L}
+            - has: {kind: navigation_expression, has: {kind: navigation_suffix, has: {kind: simple_identifier, pattern: $L}}}
+  lambda-tail: {all: [{matches: last-early}, {inside: {kind: statements, inside: {matches: own-lambda}}}]}
+rule:
+  kind: jump_expression
+  not:
+    not:
+      all:
+        - not: {regex: '^throw\b'}
+        - inside: {kind: statements, inside: {kind: control_structure_body, inside: {matches: early}}}
+        # 跳了等於沒跳(拿掉一定等價):本體走完本來就會到同一個地方
+        - not: {all: [{regex: '^continue$'}, {inside: {kind: statements, inside: {kind: control_structure_body, inside: {matches: loop-tail}}}}]}
+        - not: {all: [{regex: '^return$'}, {inside: {kind: statements, inside: {kind: control_structure_body, inside: {matches: fn-tail}}}}]}
+        - not: {all: [{regex: '^return@\w+$'}, {has: {kind: label, pattern: $L}}, {inside: {kind: statements, inside: {kind: control_structure_body, inside: {matches: lambda-tail}}}}]}
+---
+id: C-79
+language: kotlin
+severity: hint
+message: 不帶大括號的早退 if 的跳出(換成 Unit)
+utils:
+  code:
+    # 註解也是具名節點:數第幾個陳述時不算它
+    not:
+      any:
+        - kind: line_comment
+        - kind: multiline_comment
+  early:
+    # 早退 if:沒有 else、當陳述用、條件不含會帶來智慧轉型的寫法(null、`!` 開頭的記號、isNullOrEmpty/isNullOrBlank;拿掉跳出後面會編不過)
+    kind: if_expression
+    inside: {kind: statements}
+    not:
+      any:
+        - has: {regex: '^else$'}
+        - has: {field: condition, regex: '\bnull\b|!|\bisNullOr(Empty|Blank)\b'}
+  last-early:
+    # 而且是所在本體的最後一個陳述
+    all:
+      - matches: early
+      - nthChild: {position: 1, reverse: true, ofRule: {matches: code}}
+  loop-tail: {all: [{matches: last-early}, {inside: {kind: statements, inside: {kind: control_structure_body, inside: {any: [{kind: for_statement}, {kind: while_statement}, {kind: do_while_statement}]}}}}]}
+  fn-tail: {all: [{matches: last-early}, {inside: {kind: statements, inside: {kind: function_body}}}]}
+  # return@標籤 只有標籤指到「這一層」lambda 才算跳了等於沒跳:標籤要等於接這個 lambda 的函式名($L 跟下面規則裡的標籤同一個),
+  # 而且 lambda 沒有自己寫標籤;指到外層的(return@launch 寫在 forEach 裡)拿掉會多做事
+  own-lambda:
+    kind: lambda_literal
+    inside:
+      kind: annotated_lambda
+      not: {has: {kind: label}}
+      inside:
+        kind: call_suffix
+        inside:
+          kind: call_expression
+          any:
+            - has: {kind: simple_identifier, pattern: $L}
+            - has: {kind: navigation_expression, has: {kind: navigation_suffix, has: {kind: simple_identifier, pattern: $L}}}
+  lambda-tail: {all: [{matches: last-early}, {inside: {kind: statements, inside: {matches: own-lambda}}}]}
+rule:
+  kind: jump_expression
+  not:
+    not:
+      all:
+        - not: {regex: '^throw\b'}
+        - inside: {kind: control_structure_body, inside: {matches: early}}
+        # 跳了等於沒跳(拿掉一定等價):本體走完本來就會到同一個地方
+        - not: {all: [{regex: '^continue$'}, {inside: {kind: control_structure_body, inside: {matches: loop-tail}}}]}
+        - not: {all: [{regex: '^return$'}, {inside: {kind: control_structure_body, inside: {matches: fn-tail}}}]}
+        - not: {all: [{regex: '^return@\w+$'}, {has: {kind: label, pattern: $L}}, {inside: {kind: control_structure_body, inside: {matches: lambda-tail}}}]}
+---
+# init 與次建構子裡可能是 val 的初始化,刪了編不過;不帶大括號的 `if (c) x = 0` 刪了會剩下沒有本體的 if,父節點不是陳述清單就不收
+id: C-80
+language: kotlin
+severity: hint
+message: 刪掉賦值陳述(論文表 1 SBR)
+rule:
+  kind: assignment
+  not:
+    not:
+      all:
+        - inside: {kind: statements}
+        - not: {inside: {stopBy: end, any: [{kind: anonymous_initializer}, {kind: secondary_constructor}]}}

@@ -1,0 +1,279 @@
+diff --git a/configs/ast-grep/kotlin-choice/rules-choice/ret.yml b/configs/ast-grep/kotlin-choice/rules-choice/ret.yml
+index 51c2b3e9cd861c1300d77cbbaf372008d43b7552..21c82824351b8cc6f93f6b14fa440abf9601d8ab 100644
+--- a/configs/ast-grep/kotlin-choice/rules-choice/ret.yml
++++ b/configs/ast-grep/kotlin-choice/rules-choice/ret.yml
+@@ -158,21 +158,21 @@ utils:
+       - kind: unsigned_literal
+       - kind: when_expression
+   typed-fn:
+     kind: function_declaration
+     has: {kind: user_type, regex: '^List\s*<'}
+ rule:
+   matches: value
+   not:
+     not:
+       all:
+-        - not: {regex: '^(emptyList|listOf)\s*(<.*>)?\s*\(\s*\)$'}
++        - not: {regex: '^(emptyList|listOf|mutableListOf|arrayListOf)\s*(<.*>)?\s*\(\s*\)$'}
+         - any:
+             - inside:
+                 kind: jump_expression
+                 regex: '^return[^@\w]'
+                 inside:
+                   stopBy: {any: [{kind: function_declaration}, {kind: anonymous_function}, {kind: getter}, {kind: setter}]}
+                   matches: typed-fn
+             - inside: {kind: function_body, inside: {matches: typed-fn}}
+ ---
+ id: C-75
+@@ -215,21 +215,21 @@ utils:
+       - kind: unsigned_literal
+       - kind: when_expression
+   typed-fn:
+     kind: function_declaration
+     has: {kind: user_type, regex: '^Set\s*<'}
+ rule:
+   matches: value
+   not:
+     not:
+       all:
+-        - not: {regex: '^(emptySet|setOf)\s*(<.*>)?\s*\(\s*\)$'}
++        - not: {regex: '^(emptySet|setOf|mutableSetOf|hashSetOf|linkedSetOf)\s*(<.*>)?\s*\(\s*\)$'}
+         - any:
+             - inside:
+                 kind: jump_expression
+                 regex: '^return[^@\w]'
+                 inside:
+                   stopBy: {any: [{kind: function_declaration}, {kind: anonymous_function}, {kind: getter}, {kind: setter}]}
+                   matches: typed-fn
+             - inside: {kind: function_body, inside: {matches: typed-fn}}
+ ---
+ id: C-76
+@@ -272,21 +272,21 @@ utils:
+       - kind: unsigned_literal
+       - kind: when_expression
+   typed-fn:
+     kind: function_declaration
+     has: {kind: user_type, regex: '^Map\s*<'}
+ rule:
+   matches: value
+   not:
+     not:
+       all:
+-        - not: {regex: '^(emptyMap|mapOf)\s*(<.*>)?\s*\(\s*\)$'}
++        - not: {regex: '^(emptyMap|mapOf|mutableMapOf|hashMapOf|linkedMapOf)\s*(<.*>)?\s*\(\s*\)$'}
+         - any:
+             - inside:
+                 kind: jump_expression
+                 regex: '^return[^@\w]'
+                 inside:
+                   stopBy: {any: [{kind: function_declaration}, {kind: anonymous_function}, {kind: getter}, {kind: setter}]}
+                   matches: typed-fn
+             - inside: {kind: function_body, inside: {matches: typed-fn}}
+ ---
+ id: C-77
+diff --git a/configs/ast-grep/kotlin-choice/rules-choice/sbr.yml b/configs/ast-grep/kotlin-choice/rules-choice/sbr.yml
+index aeed31010ee4067dbf57a65cf4b8be7130f700d7..62a4afcb97649c3d8c4320c1898fbcd92b73dce6 100644
+--- a/configs/ast-grep/kotlin-choice/rules-choice/sbr.yml
++++ b/configs/ast-grep/kotlin-choice/rules-choice/sbr.yml
+@@ -92,32 +92,46 @@ utils:
+       any:
+         - has: {regex: '^else$'}
+         - has: {field: condition, regex: '\bnull\b|!|\bisNullOr(Empty|Blank)\b'}
+   last-early:
+     # 而且是所在本體的最後一個陳述
+     all:
+       - matches: early
+       - nthChild: {position: 1, reverse: true, ofRule: {matches: code}}
+   loop-tail: {all: [{matches: last-early}, {inside: {kind: statements, inside: {kind: control_structure_body, inside: {any: [{kind: for_statement}, {kind: while_statement}, {kind: do_while_statement}]}}}}]}
+   fn-tail: {all: [{matches: last-early}, {inside: {kind: statements, inside: {kind: function_body}}}]}
+-  lambda-tail: {all: [{matches: last-early}, {inside: {kind: statements, inside: {kind: lambda_literal}}}]}
++  # return@標籤 只有標籤指到「這一層」lambda 才算跳了等於沒跳:標籤要等於接這個 lambda 的函式名($L 跟下面規則裡的標籤同一個),
++  # 而且 lambda 沒有自己寫標籤;指到外層的(return@launch 寫在 forEach 裡)拿掉會多做事
++  own-lambda:
++    kind: lambda_literal
++    inside:
++      kind: annotated_lambda
++      not: {has: {kind: label}}
++      inside:
++        kind: call_suffix
++        inside:
++          kind: call_expression
++          any:
++            - has: {kind: simple_identifier, pattern: $L}
++            - has: {kind: navigation_expression, has: {kind: navigation_suffix, has: {kind: simple_identifier, pattern: $L}}}
++  lambda-tail: {all: [{matches: last-early}, {inside: {kind: statements, inside: {matches: own-lambda}}}]}
+ rule:
+   kind: jump_expression
+   not:
+     not:
+       all:
+         - not: {regex: '^throw\b'}
+         - inside: {kind: statements, inside: {kind: control_structure_body, inside: {matches: early}}}
+         # 跳了等於沒跳(拿掉一定等價):本體走完本來就會到同一個地方
+         - not: {all: [{regex: '^continue$'}, {inside: {kind: statements, inside: {kind: control_structure_body, inside: {matches: loop-tail}}}}]}
+         - not: {all: [{regex: '^return$'}, {inside: {kind: statements, inside: {kind: control_structure_body, inside: {matches: fn-tail}}}}]}
+-        - not: {all: [{regex: '^return@\w+$'}, {inside: {kind: statements, inside: {kind: control_structure_body, inside: {matches: lambda-tail}}}}]}
++        - not: {all: [{regex: '^return@\w+$'}, {has: {kind: label, pattern: $L}}, {inside: {kind: statements, inside: {kind: control_structure_body, inside: {matches: lambda-tail}}}}]}
+ ---
+ id: C-79
+ language: kotlin
+ severity: hint
+ message: 不帶大括號的早退 if 的跳出(換成 Unit)
+ utils:
+   code:
+     # 註解也是具名節點:數第幾個陳述時不算它
+     not:
+       any:
+@@ -131,32 +145,46 @@ utils:
+       any:
+         - has: {regex: '^else$'}
+         - has: {field: condition, regex: '\bnull\b|!|\bisNullOr(Empty|Blank)\b'}
+   last-early:
+     # 而且是所在本體的最後一個陳述
+     all:
+       - matches: early
+       - nthChild: {position: 1, reverse: true, ofRule: {matches: code}}
+   loop-tail: {all: [{matches: last-early}, {inside: {kind: statements, inside: {kind: control_structure_body, inside: {any: [{kind: for_statement}, {kind: while_statement}, {kind: do_while_statement}]}}}}]}
+   fn-tail: {all: [{matches: last-early}, {inside: {kind: statements, inside: {kind: function_body}}}]}
+-  lambda-tail: {all: [{matches: last-early}, {inside: {kind: statements, inside: {kind: lambda_literal}}}]}
++  # return@標籤 只有標籤指到「這一層」lambda 才算跳了等於沒跳:標籤要等於接這個 lambda 的函式名($L 跟下面規則裡的標籤同一個),
++  # 而且 lambda 沒有自己寫標籤;指到外層的(return@launch 寫在 forEach 裡)拿掉會多做事
++  own-lambda:
++    kind: lambda_literal
++    inside:
++      kind: annotated_lambda
++      not: {has: {kind: label}}
++      inside:
++        kind: call_suffix
++        inside:
++          kind: call_expression
++          any:
++            - has: {kind: simple_identifier, pattern: $L}
++            - has: {kind: navigation_expression, has: {kind: navigation_suffix, has: {kind: simple_identifier, pattern: $L}}}
++  lambda-tail: {all: [{matches: last-early}, {inside: {kind: statements, inside: {matches: own-lambda}}}]}
+ rule:
+   kind: jump_expression
+   not:
+     not:
+       all:
+         - not: {regex: '^throw\b'}
+         - inside: {kind: control_structure_body, inside: {matches: early}}
+         # 跳了等於沒跳(拿掉一定等價):本體走完本來就會到同一個地方
+         - not: {all: [{regex: '^continue$'}, {inside: {kind: control_structure_body, inside: {matches: loop-tail}}}]}
+         - not: {all: [{regex: '^return$'}, {inside: {kind: control_structure_body, inside: {matches: fn-tail}}}]}
+-        - not: {all: [{regex: '^return@\w+$'}, {inside: {kind: control_structure_body, inside: {matches: lambda-tail}}}]}
++        - not: {all: [{regex: '^return@\w+$'}, {has: {kind: label, pattern: $L}}, {inside: {kind: control_structure_body, inside: {matches: lambda-tail}}}]}
+ ---
+ # init 與次建構子裡可能是 val 的初始化,刪了編不過;不帶大括號的 `if (c) x = 0` 刪了會剩下沒有本體的 if,父節點不是陳述清單就不收
+ id: C-80
+ language: kotlin
+ severity: hint
+ message: 刪掉賦值陳述(論文表 1 SBR)
+ rule:
+   kind: assignment
+   not:
+     not:
+diff --git a/configs/ast-grep/kotlin-choice/samples/choice-batch4.kt b/configs/ast-grep/kotlin-choice/samples/choice-batch4.kt
+index 70796032b3b03b50b4e3600e029e739c4aa8a47c..76efef121ebd19543d850d9e6aa7bd573110d4e5 100644
+--- a/configs/ast-grep/kotlin-choice/samples/choice-batch4.kt
++++ b/configs/ast-grep/kotlin-choice/samples/choice-batch4.kt
+@@ -11,20 +11,29 @@ fun total(xs: List<Int>): Int { return xs.sum() } // HIT C-73
+ fun big(): Long { return 5L } // HIT C-73
+ fun zero(): Long { return 0L } // MISS C-73
+ fun z(): Int { return 0x0 } // MISS C-73
+ fun zn(): Int { return -0 } // MISS C-73
+ fun zb(): Int = 0b0 // MISS C-73
+ fun ten(): Int { return 10 } // HIT C-73
+ fun at(m: Map<Int, Int>): Int { return m[1]!! } // HIT C-73
+ fun hex(): Int { return 0xFF } // HIT C-73
+ fun names(xs: List<String>): List<String> { return xs.map { it.trim() } } // HIT C-74 C-89
+ fun none(): List<Int> { return emptyList<Int>() } // MISS C-74
++fun empty1(): List<Int> { return mutableListOf() } // MISS C-74
++fun empty2(): List<Int> { return arrayListOf<Int>() } // MISS C-74
++fun empty3(): Set<Int> { return mutableSetOf() } // MISS C-75
++fun empty4(): Set<Int> { return hashSetOf() } // MISS C-75
++fun empty5(): Set<Int> { return linkedSetOf() } // MISS C-75
++fun empty6(): Map<Int, Int> { return mutableMapOf() } // MISS C-76
++fun empty7(): Map<Int, Int> { return hashMapOf() } // MISS C-76
++fun empty8(): Map<Int, Int> { return linkedMapOf() } // MISS C-76
++fun full1(): List<Int> { return mutableListOf(1) } // HIT C-74
+ fun none2(): List<Int> = listOf() // MISS C-74
+ fun one(): List<Int> = listOf(1) // HIT C-74
+ fun mine(): ListLike<Int> = make() // MISS C-74
+ fun ids(xs: List<Int>): Set<Int> { return xs.toSet() } // HIT C-75
+ fun noIds(): Set<Int> = emptySet<Int>() // MISS C-75
+ fun noIds2(): Set<Int> { return setOf() } // MISS C-75
+ fun idx(xs: List<Int>): Map<Int, Int> { return xs.associateWith { it } } // HIT C-76
+ fun noIdx(): Map<Int, Int> = emptyMap() // MISS C-76
+ fun noIdx2(): Map<Int, Int> { return mapOf<Int, Int>() } // MISS C-76
+ fun d(s: String?): String? { return s?.trim() } // HIT C-77 C-89
+@@ -99,21 +108,35 @@ fun jumps(xs: List<Int>, c: Boolean, n: Int, x: Int?, s: String?) {
+     for (y in xs) { if (x != null) { use(x); continue }; log() } // MISS C-78
+     if (n == 3) return else count = 1 // MISS C-79
+     if (n == 3) { log(); return } else { count = 1 } // MISS C-78
+     val v = s ?: return // MISS C-78 C-79
+     val w = try { load() } catch (e: Exception) { log(); return } // MISS C-78 C-79
+     when { n > 3 -> { log(); return } } // MISS C-78 C-79
+     when { n > 3 -> return } // MISS C-78 C-79
+     if (n < 0) throw IllegalStateException() // MISS C-79
+     if (n < 0) { log(); throw IllegalStateException() } // MISS C-78
+     xs.forEach { if (it == 1) { log(); return@forEach }; log() } // HIT C-78
++    for (y in xs) { if (y > 3) continue; log() } // HIT C-79
++    xs.forEach { if (it == 2) return@forEach; log() } // HIT C-79
++    // 標籤指到外層:拿掉會多做事,照樣收
++    scope.launch { xs.forEach { if (it == 3) return@launch }; log() } // HIT C-79
++    scope.launch { xs.forEach { if (it == 3) { log(); return@launch } }; log() } // HIT C-78
++    // 內層自己寫了標籤:return@forEach 指的是外層那個 forEach
++    rows.forEach { row -> row.forEach me@{ if (it == 8) return@forEach }; log() } // HIT C-79
++    rows.forEach { row -> row.forEach me@{ if (it == 8) { log(); return@forEach } }; log() } // HIT C-78
++    // 自己寫的標籤、放在括號裡的 lambda 認不出是不是這一層,照收(多問不漏)
++    xs.forEach me@{ if (it == 4) return@me } // HIT C-79
+     // 跳了等於沒跳:拿掉後走到同一個地方
++    scope.launch(ctx) { if (n == 5) return@launch } // MISS C-79
++    x?.let { if (it == 6) return@let } // MISS C-79
++    coroutineScope { if (n == 7) return@coroutineScope } // MISS C-79
++    coroutineScope { if (n == 7) { log(); return@coroutineScope } } // MISS C-78
+     xs.forEach { log(); if (it == 1) return@forEach } // MISS C-79
+     xs.forEach { log(); if (it == 1) { log(); return@forEach } } // MISS C-78
+     for (y in xs) { if (y > 0) { count++; continue } } // MISS C-78
+     for (y in xs) { if (y > 0) { count++; continue }; log() } // HIT C-78
+     while (c) { step(); if (n > 0) continue } // MISS C-79
+     do { step(); if (n > 0) continue } while (c) // MISS C-79
+     while (c) { step(); continue } // MISS C-78 C-79
+     s.let { log(); return@let } // MISS C-78 C-79
+     log()
+     return // MISS C-78 C-79
+diff --git a/skills/kotlin-idioms/checks-catalog.md b/skills/kotlin-idioms/checks-catalog.md
+index 75cbf99294503c272f307c82626de7cebded5f71..f40daab5d170da1c31416dac2eca62b228af0d4c 100644
+--- a/skills/kotlin-idioms/checks-catalog.md
++++ b/skills/kotlin-idioms/checks-catalog.md
+@@ -1761,25 +1761,25 @@ C-1 到 C-4 挑到時邊界互換排第一(`>` 換 `>=`、`<` 換 `<=`、`>=` 
+ | C-64 | API | `api.yml` `ExistingWorkPolicy.KEEP` 的 `.KEEP` 那一段 | 方法名 | `REPLACE` | (無) | (無) | D-12 | 問「同一件工作還在排隊或還在跑時又被觸發,要沿用舊的、取消舊的重來,還是排在後面?」:同名工作還在時從沿用舊的(新的丟掉)變成取消舊的、改跑新的 | WorkManager ExistingWorkPolicy API 文件 https://developer.android.com/reference/kotlin/androidx/work/ExistingWorkPolicy;第五批調研 2026-12-01 Robolectric 實測 |
+ | C-65 | API | `api.yml` `ExistingWorkPolicy.REPLACE` 的 `.REPLACE` 那一段 | 方法名 | `KEEP` | (無) | (無) | D-12 | 問「同一件工作還在排隊或還在跑時又被觸發,要沿用舊的、取消舊的重來,還是排在後面?」:同名工作還在時從取消舊的、改跑新的變成沿用舊的。打斷進行中的工作照 DATA-30 判 | WorkManager ExistingWorkPolicy API 文件 https://developer.android.com/reference/kotlin/androidx/work/ExistingWorkPolicy;第五批調研 2026-12-01 Robolectric 實測 |
+ | C-66 | API | `api.yml` `ExistingWorkPolicy.APPEND_OR_REPLACE` 的 `.APPEND_OR_REPLACE` 那一段 | 方法名 | `KEEP` | (無) | (無) | D-12 | 問「同一件工作還在排隊或還在跑時又被觸發,要沿用舊的、取消舊的重來,還是排在後面?」:同名工作還在時從排在舊的後面接著做變成沿用舊的(新的丟掉) | WorkManager ExistingWorkPolicy API 文件 https://developer.android.com/reference/kotlin/androidx/work/ExistingWorkPolicy;第五批調研 2026-12-01 Robolectric 實測 |
+ | C-67 | API | `api.yml` `ExistingPeriodicWorkPolicy.KEEP` 的 `.KEEP` 那一段 | 方法名 | `UPDATE` | (無) | (無) | — | 問「同一件工作還在排隊或還在跑時又被觸發,要沿用舊的、取消舊的重來,還是排在後面?」:同名週期工作還在時從沿用舊的排程設定變成套用新的設定(要 WorkManager 2.8 以上) | WorkManager ExistingPeriodicWorkPolicy API 文件 https://developer.android.com/reference/kotlin/androidx/work/ExistingPeriodicWorkPolicy ;UPDATE、CANCEL_AND_REENQUEUE 在 2.8.0-alpha03 加入 https://developer.android.com/jetpack/androidx/releases/work;第五批調研 2026-12-01 Robolectric 實測 |
+ | C-68 | API | `api.yml` `ExistingPeriodicWorkPolicy.UPDATE` 的 `.UPDATE` 那一段 | 方法名 | `KEEP` | (無) | (無) | — | 問「同一件工作還在排隊或還在跑時又被觸發,要沿用舊的、取消舊的重來,還是排在後面?」:同名週期工作還在時從套用新的設定變成沿用舊的 | WorkManager ExistingPeriodicWorkPolicy API 文件 https://developer.android.com/reference/kotlin/androidx/work/ExistingPeriodicWorkPolicy ;UPDATE、CANCEL_AND_REENQUEUE 在 2.8.0-alpha03 加入 https://developer.android.com/jetpack/androidx/releases/work;第五批調研 2026-12-01 Robolectric 實測 |
+ | C-69 | API | `api.yml` `ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE` 的 `.CANCEL_AND_REENQUEUE` 那一段 | 方法名 | `UPDATE` | (無) | (無) | — | 問「同一件工作還在排隊或還在跑時又被觸發,要沿用舊的、取消舊的重來,還是排在後面?」:同名週期工作還在時從取消舊的重新排程(下一次執行時間重算)變成就地更新設定(要 WorkManager 2.8 以上) | WorkManager ExistingPeriodicWorkPolicy API 文件 https://developer.android.com/reference/kotlin/androidx/work/ExistingPeriodicWorkPolicy ;UPDATE、CANCEL_AND_REENQUEUE 在 2.8.0-alpha03 加入 https://developer.android.com/jetpack/androidx/releases/work;第五批調研 2026-12-01 Robolectric 實測 |
+ | C-70 | API | `api.yml` `Result.retry()` 的 `.retry` 那一段,接收者是 `Result` 識別字、往上第一個函式是 `doWork`(區域函式、`startWork`/`createWork`、完整限定的 `ListenableWorker.Result` 不收) | 方法名 | `failure` | (無) | (無) | D-11 | 問「這個錯是暫時的還是永久的?」:Worker 失敗時從照退避策略稍後重試變成直接放棄。永久錯誤照 DATA-36 判 | WorkManager ListenableWorker.Result API 文件 https://developer.android.com/reference/kotlin/androidx/work/ListenableWorker.Result;第五批調研 2026-12-01 Robolectric 實測 |
+ | C-71 | API | `api.yml` 不帶引數的 `Result.failure()` 的 `.failure` 那一段,接收者與函式限定同 C-70(帶引數的 `Result.failure(data)` 不收:`retry()` 不收引數) | 方法名 | `retry` | (無) | (無) | D-11 | 問「這個錯是暫時的還是永久的?」:Worker 失敗時從直接放棄變成照退避策略稍後重試 | WorkManager ListenableWorker.Result API 文件 https://developer.android.com/reference/kotlin/androidx/work/ListenableWorker.Result;第五批調研 2026-12-01 Robolectric 實測 |
+ | C-72 | RET | `ret.yml` 宣告回傳 `Boolean` 的函式裡 `return 運算式` 或運算式本體的那個運算式(本身就是 `true`、`false` 字面值 的不收;`return@標籤`、匿名函式與 getter 裡的不收) | 運算元起始 | `true`、`false` | (無) | (無) | — | 問「這個函式算出來的結果,有哪條需求在檢查?」:不管輸入是什麼都回同一個答案 | PIT 預設壞法 return values https://pitest.org/quickstart/mutators/ |
+ | C-73 | RET | `ret.yml` 宣告回傳 `Int` 或 `Long` 的函式裡 `return 運算式` 或運算式本體的那個運算式(本身就是 值為 0 的整數字面值 的不收;`return@標籤`、匿名函式與 getter 裡的不收) | 運算元起始 | `0` | (無) | (無) | — | 問「這個函式算出來的結果,有哪條需求在檢查?」:不管輸入是什麼都回 0 | PIT 預設壞法 return values https://pitest.org/quickstart/mutators/ |
+-| C-74 | RET | `ret.yml` 宣告回傳 `List<…>` 的函式裡 `return 運算式` 或運算式本體的那個運算式(本身就是 `emptyList()`、`listOf()` 的不收;`return@標籤`、匿名函式與 getter 裡的不收) | 運算元起始 | `emptyList()` | (無) | (無) | — | 問「這個函式算出來的結果,有哪條需求在檢查?」:從算出來的清單變成空清單 | PIT 預設壞法 return values https://pitest.org/quickstart/mutators/ |
+-| C-75 | RET | `ret.yml` 宣告回傳 `Set<…>` 的函式裡 `return 運算式` 或運算式本體的那個運算式(本身就是 `emptySet()`、`setOf()` 的不收;`return@標籤`、匿名函式與 getter 裡的不收) | 運算元起始 | `emptySet()` | (無) | (無) | — | 問「這個函式算出來的結果,有哪條需求在檢查?」:從算出來的集合變成空集合 | PIT 預設壞法 return values https://pitest.org/quickstart/mutators/ |
+-| C-76 | RET | `ret.yml` 宣告回傳 `Map<…>` 的函式裡 `return 運算式` 或運算式本體的那個運算式(本身就是 `emptyMap()`、`mapOf()` 的不收;`return@標籤`、匿名函式與 getter 裡的不收) | 運算元起始 | `emptyMap()` | (無) | (無) | — | 問「這個函式算出來的結果,有哪條需求在檢查?」:從算出來的對照表變成空的 | PIT 預設壞法 return values https://pitest.org/quickstart/mutators/ |
++| C-74 | RET | `ret.yml` 宣告回傳 `List<…>` 的函式裡 `return 運算式` 或運算式本體的那個運算式(本身就是 `emptyList()`、`listOf()`、`mutableListOf()`、`arrayListOf()` 的不收;`return@標籤`、匿名函式與 getter 裡的不收) | 運算元起始 | `emptyList()` | (無) | (無) | — | 問「這個函式算出來的結果,有哪條需求在檢查?」:從算出來的清單變成空清單 | PIT 預設壞法 return values https://pitest.org/quickstart/mutators/ |
++| C-75 | RET | `ret.yml` 宣告回傳 `Set<…>` 的函式裡 `return 運算式` 或運算式本體的那個運算式(本身就是 `emptySet()`、`setOf()`、`mutableSetOf()`、`hashSetOf()`、`linkedSetOf()` 的不收;`return@標籤`、匿名函式與 getter 裡的不收) | 運算元起始 | `emptySet()` | (無) | (無) | — | 問「這個函式算出來的結果,有哪條需求在檢查?」:從算出來的集合變成空集合 | PIT 預設壞法 return values https://pitest.org/quickstart/mutators/ |
++| C-76 | RET | `ret.yml` 宣告回傳 `Map<…>` 的函式裡 `return 運算式` 或運算式本體的那個運算式(本身就是 `emptyMap()`、`mapOf()`、`mutableMapOf()`、`hashMapOf()`、`linkedMapOf()` 的不收;`return@標籤`、匿名函式與 getter 裡的不收) | 運算元起始 | `emptyMap()` | (無) | (無) | — | 問「這個函式算出來的結果,有哪條需求在檢查?」:從算出來的對照表變成空的 | PIT 預設壞法 return values https://pitest.org/quickstart/mutators/ |
+ | C-77 | RET | `ret.yml` 宣告回傳 可空型別 的函式裡 `return 運算式` 或運算式本體的那個運算式(本身就是 `null` 的不收;`return@標籤`、匿名函式與 getter 裡的不收) | 運算元起始 | `null` | (無) | (無) | — | 問「這個函式算出來的結果,有哪條需求在檢查?」:從有值變成沒有值 | PIT 預設壞法 return values https://pitest.org/quickstart/mutators/ |
+-| C-78 | SBR | `sbr.yml` 早退 if(沒有 else、當陳述用、條件沒有 null、`!` 開頭記號、`isNullOrEmpty`/`isNullOrBlank`)大括號裡的 `break`、`continue`、`return`、`return@標籤`、`return 值`(`throw` 與拿掉後結果一樣的不收) | 陳述起始 | (刪掉) | (無) | (無) | — | 問「遇到這個條件時,要不要就此停下或跳過?」:從提早離開變成繼續往下做 | Just 2014 刪 return/break 對得上的真 bug https://cs.ubc.ca/~rtholmes/papers/fse_2014_just.pdf ;論文表 1 SBR |
++| C-78 | SBR | `sbr.yml` 早退 if(沒有 else、當陳述用、條件沒有 null、`!` 開頭記號、`isNullOrEmpty`/`isNullOrBlank`)大括號裡的 `break`、`continue`、`return`、`return@標籤`、`return 值`(`throw` 與拿掉後結果一樣的不收;標籤指到外層 lambda 的照收) | 陳述起始 | (刪掉) | (無) | (無) | — | 問「遇到這個條件時,要不要就此停下或跳過?」:從提早離開變成繼續往下做 | Just 2014 刪 return/break 對得上的真 bug https://cs.ubc.ca/~rtholmes/papers/fse_2014_just.pdf ;論文表 1 SBR |
+ | C-79 | SBR | `sbr.yml` 不帶大括號的早退 if(沒有 else、當陳述用、條件沒有 null、`!` 開頭記號、`isNullOrEmpty`/`isNullOrBlank`)的跳出(同上一列的五種;`throw` 與拿掉後結果一樣的不收) | 陳述起始 | `Unit` | (無) | (無) | — | 問「遇到這個條件時,要不要就此停下或跳過?」:從提早離開變成繼續往下做(刪掉會剩下沒有本體的 if,所以換成 `Unit`) | Just 2014 刪 return/break 對得上的真 bug https://cs.ubc.ca/~rtholmes/papers/fse_2014_just.pdf ;論文表 1 SBR |
+ | C-80 | SBR | `sbr.yml` 陳述清單裡的賦值 `x = …`、`a.b = …`、`x += …`(`init`、次建構子裡的與不帶大括號的 if 本體不收) | 陳述起始 | (刪掉) | (無) | (無) | — | 問「這一步要不要更新這個狀態?」:狀態停在舊的值 | Arcmutate 擴充壞法 https://docs.arcmutate.com/docs/extended-operators |
+ | C-81 | ROR | `ror.yml` `$A..$B`(任一邊是浮點字面值的不收) | 運算元起始 | `$A..<$B` | (無) | (無) | — | 問「上限那個值本身算不算在內?」:從算在內變成不算 | Kotlin 官方 Ranges and progressions https://kotlinlang.org/docs/ranges.html |
+ | C-82 | ROR | `ror.yml` `$A..<$B` | 運算元起始 | `$A..$B` | (無) | (無) | — | 問「上限那個值本身算不算在內?」:從不算變成算在內 | Kotlin 官方 Ranges and progressions https://kotlinlang.org/docs/ranges.html |
+ | C-83 | ROR | `ror.yml` `$A until $B`(任一邊還有中綴函式、右邊是 lambda 的不收) | 運算元起始 | `$A..$B` | (無) | (無) | — | 問「上限那個值本身算不算在內?」:從不算變成算在內 | Kotlin 官方 Ranges and progressions https://kotlinlang.org/docs/ranges.html |
+ | C-84 | ROR | `ror.yml` `$A in $B`(for 迴圈的 in 不算) | 運算元起始 | `$A !in $B` | (無) | (無) | — | 問「條件是『在裡面』還是『不在裡面』?」:兩邊對調 | Kotlin 官方 Ranges and progressions https://kotlinlang.org/docs/ranges.html |
+ | C-85 | ROR | `ror.yml` `$A !in $B` | 運算元起始 | `$A in $B` | (無) | (無) | — | 問「條件是『在裡面』還是『不在裡面』?」:兩邊對調 | Kotlin 官方 Ranges and progressions https://kotlinlang.org/docs/ranges.html |
+ | C-86 | ROR | `ror.yml` `when` 分支的 `in …` | 運算元起始 | `!$X` | (無) | (無) | — | 問「條件是『在裡面』還是『不在裡面』?」:這個分支接到的變成不在裡面的 | Kotlin 官方 Ranges and progressions https://kotlinlang.org/docs/ranges.html |
+ | C-87 | API | `api.yml` `$R.takeIf` 後接呼叫 | 方法名 | `takeUnless` | (無) | (無) | — | 問「條件成立時留下還是丟掉?」:從留下變成丟掉(得到 null) | Kotlin 官方範圍函式 https://kotlinlang.org/docs/scope-functions.html |
+ | C-88 | API | `api.yml` `$R.takeUnless` 後接呼叫 | 方法名 | `takeIf` | (無) | (無) | — | 問「條件成立時留下還是丟掉?」:從丟掉(得到 null)變成留下 | Kotlin 官方範圍函式 https://kotlinlang.org/docs/scope-functions.html |

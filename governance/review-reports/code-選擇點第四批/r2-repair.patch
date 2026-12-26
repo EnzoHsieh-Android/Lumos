@@ -1,0 +1,874 @@
+diff --git a/configs/ast-grep/kotlin-choice/rules-choice/ret.yml b/configs/ast-grep/kotlin-choice/rules-choice/ret.yml
+index 51c2b3e9cd861c1300d77cbbaf372008d43b7552..21c82824351b8cc6f93f6b14fa440abf9601d8ab 100644
+--- a/configs/ast-grep/kotlin-choice/rules-choice/ret.yml
++++ b/configs/ast-grep/kotlin-choice/rules-choice/ret.yml
+@@ -158,21 +158,21 @@ utils:
+       - kind: unsigned_literal
+       - kind: when_expression
+   typed-fn:
+     kind: function_declaration
+     has: {kind: user_type, regex: '^List\s*<'}
+ rule:
+   matches: value
+   not:
+     not:
+       all:
+-        - not: {regex: '^(emptyList|listOf)\s*(<.*>)?\s*\(\s*\)$'}
++        - not: {regex: '^(emptyList|listOf|mutableListOf|arrayListOf)\s*(<.*>)?\s*\(\s*\)$'}
+         - any:
+             - inside:
+                 kind: jump_expression
+                 regex: '^return[^@\w]'
+                 inside:
+                   stopBy: {any: [{kind: function_declaration}, {kind: anonymous_function}, {kind: getter}, {kind: setter}]}
+                   matches: typed-fn
+             - inside: {kind: function_body, inside: {matches: typed-fn}}
+ ---
+ id: C-75
+@@ -215,21 +215,21 @@ utils:
+       - kind: unsigned_literal
+       - kind: when_expression
+   typed-fn:
+     kind: function_declaration
+     has: {kind: user_type, regex: '^Set\s*<'}
+ rule:
+   matches: value
+   not:
+     not:
+       all:
+-        - not: {regex: '^(emptySet|setOf)\s*(<.*>)?\s*\(\s*\)$'}
++        - not: {regex: '^(emptySet|setOf|mutableSetOf|hashSetOf|linkedSetOf)\s*(<.*>)?\s*\(\s*\)$'}
+         - any:
+             - inside:
+                 kind: jump_expression
+                 regex: '^return[^@\w]'
+                 inside:
+                   stopBy: {any: [{kind: function_declaration}, {kind: anonymous_function}, {kind: getter}, {kind: setter}]}
+                   matches: typed-fn
+             - inside: {kind: function_body, inside: {matches: typed-fn}}
+ ---
+ id: C-76
+@@ -272,21 +272,21 @@ utils:
+       - kind: unsigned_literal
+       - kind: when_expression
+   typed-fn:
+     kind: function_declaration
+     has: {kind: user_type, regex: '^Map\s*<'}
+ rule:
+   matches: value
+   not:
+     not:
+       all:
+-        - not: {regex: '^(emptyMap|mapOf)\s*(<.*>)?\s*\(\s*\)$'}
++        - not: {regex: '^(emptyMap|mapOf|mutableMapOf|hashMapOf|linkedMapOf)\s*(<.*>)?\s*\(\s*\)$'}
+         - any:
+             - inside:
+                 kind: jump_expression
+                 regex: '^return[^@\w]'
+                 inside:
+                   stopBy: {any: [{kind: function_declaration}, {kind: anonymous_function}, {kind: getter}, {kind: setter}]}
+                   matches: typed-fn
+             - inside: {kind: function_body, inside: {matches: typed-fn}}
+ ---
+ id: C-77
+diff --git a/configs/ast-grep/kotlin-choice/rules-choice/sbr.yml b/configs/ast-grep/kotlin-choice/rules-choice/sbr.yml
+index aeed31010ee4067dbf57a65cf4b8be7130f700d7..62a4afcb97649c3d8c4320c1898fbcd92b73dce6 100644
+--- a/configs/ast-grep/kotlin-choice/rules-choice/sbr.yml
++++ b/configs/ast-grep/kotlin-choice/rules-choice/sbr.yml
+@@ -92,32 +92,46 @@ utils:
+       any:
+         - has: {regex: '^else$'}
+         - has: {field: condition, regex: '\bnull\b|!|\bisNullOr(Empty|Blank)\b'}
+   last-early:
+     # 而且是所在本體的最後一個陳述
+     all:
+       - matches: early
+       - nthChild: {position: 1, reverse: true, ofRule: {matches: code}}
+   loop-tail: {all: [{matches: last-early}, {inside: {kind: statements, inside: {kind: control_structure_body, inside: {any: [{kind: for_statement}, {kind: while_statement}, {kind: do_while_statement}]}}}}]}
+   fn-tail: {all: [{matches: last-early}, {inside: {kind: statements, inside: {kind: function_body}}}]}
+-  lambda-tail: {all: [{matches: last-early}, {inside: {kind: statements, inside: {kind: lambda_literal}}}]}
++  # return@標籤 只有標籤指到「這一層」lambda 才算跳了等於沒跳:標籤要等於接這個 lambda 的函式名($L 跟下面規則裡的標籤同一個),
++  # 而且 lambda 沒有自己寫標籤;指到外層的(return@launch 寫在 forEach 裡)拿掉會多做事
++  own-lambda:
++    kind: lambda_literal
++    inside:
++      kind: annotated_lambda
++      not: {has: {kind: label}}
++      inside:
++        kind: call_suffix
++        inside:
++          kind: call_expression
++          any:
++            - has: {kind: simple_identifier, pattern: $L}
++            - has: {kind: navigation_expression, has: {kind: navigation_suffix, has: {kind: simple_identifier, pattern: $L}}}
++  lambda-tail: {all: [{matches: last-early}, {inside: {kind: statements, inside: {matches: own-lambda}}}]}
+ rule:
+   kind: jump_expression
+   not:
+     not:
+       all:
+         - not: {regex: '^throw\b'}
+         - inside: {kind: statements, inside: {kind: control_structure_body, inside: {matches: early}}}
+         # 跳了等於沒跳(拿掉一定等價):本體走完本來就會到同一個地方
+         - not: {all: [{regex: '^continue$'}, {inside: {kind: statements, inside: {kind: control_structure_body, inside: {matches: loop-tail}}}}]}
+         - not: {all: [{regex: '^return$'}, {inside: {kind: statements, inside: {kind: control_structure_body, inside: {matches: fn-tail}}}}]}
+-        - not: {all: [{regex: '^return@\w+$'}, {inside: {kind: statements, inside: {kind: control_structure_body, inside: {matches: lambda-tail}}}}]}
++        - not: {all: [{regex: '^return@\w+$'}, {has: {kind: label, pattern: $L}}, {inside: {kind: statements, inside: {kind: control_structure_body, inside: {matches: lambda-tail}}}}]}
+ ---
+ id: C-79
+ language: kotlin
+ severity: hint
+ message: 不帶大括號的早退 if 的跳出(換成 Unit)
+ utils:
+   code:
+     # 註解也是具名節點:數第幾個陳述時不算它
+     not:
+       any:
+@@ -131,32 +145,46 @@ utils:
+       any:
+         - has: {regex: '^else$'}
+         - has: {field: condition, regex: '\bnull\b|!|\bisNullOr(Empty|Blank)\b'}
+   last-early:
+     # 而且是所在本體的最後一個陳述
+     all:
+       - matches: early
+       - nthChild: {position: 1, reverse: true, ofRule: {matches: code}}
+   loop-tail: {all: [{matches: last-early}, {inside: {kind: statements, inside: {kind: control_structure_body, inside: {any: [{kind: for_statement}, {kind: while_statement}, {kind: do_while_statement}]}}}}]}
+   fn-tail: {all: [{matches: last-early}, {inside: {kind: statements, inside: {kind: function_body}}}]}
+-  lambda-tail: {all: [{matches: last-early}, {inside: {kind: statements, inside: {kind: lambda_literal}}}]}
++  # return@標籤 只有標籤指到「這一層」lambda 才算跳了等於沒跳:標籤要等於接這個 lambda 的函式名($L 跟下面規則裡的標籤同一個),
++  # 而且 lambda 沒有自己寫標籤;指到外層的(return@launch 寫在 forEach 裡)拿掉會多做事
++  own-lambda:
++    kind: lambda_literal
++    inside:
++      kind: annotated_lambda
++      not: {has: {kind: label}}
++      inside:
++        kind: call_suffix
++        inside:
++          kind: call_expression
++          any:
++            - has: {kind: simple_identifier, pattern: $L}
++            - has: {kind: navigation_expression, has: {kind: navigation_suffix, has: {kind: simple_identifier, pattern: $L}}}
++  lambda-tail: {all: [{matches: last-early}, {inside: {kind: statements, inside: {matches: own-lambda}}}]}
+ rule:
+   kind: jump_expression
+   not:
+     not:
+       all:
+         - not: {regex: '^throw\b'}
+         - inside: {kind: control_structure_body, inside: {matches: early}}
+         # 跳了等於沒跳(拿掉一定等價):本體走完本來就會到同一個地方
+         - not: {all: [{regex: '^continue$'}, {inside: {kind: control_structure_body, inside: {matches: loop-tail}}}]}
+         - not: {all: [{regex: '^return$'}, {inside: {kind: control_structure_body, inside: {matches: fn-tail}}}]}
+-        - not: {all: [{regex: '^return@\w+$'}, {inside: {kind: control_structure_body, inside: {matches: lambda-tail}}}]}
++        - not: {all: [{regex: '^return@\w+$'}, {has: {kind: label, pattern: $L}}, {inside: {kind: control_structure_body, inside: {matches: lambda-tail}}}]}
+ ---
+ # init 與次建構子裡可能是 val 的初始化,刪了編不過;不帶大括號的 `if (c) x = 0` 刪了會剩下沒有本體的 if,父節點不是陳述清單就不收
+ id: C-80
+ language: kotlin
+ severity: hint
+ message: 刪掉賦值陳述(論文表 1 SBR)
+ rule:
+   kind: assignment
+   not:
+     not:
+diff --git a/configs/ast-grep/kotlin-choice/samples/choice-batch4.kt b/configs/ast-grep/kotlin-choice/samples/choice-batch4.kt
+index 70796032b3b03b50b4e3600e029e739c4aa8a47c..76efef121ebd19543d850d9e6aa7bd573110d4e5 100644
+--- a/configs/ast-grep/kotlin-choice/samples/choice-batch4.kt
++++ b/configs/ast-grep/kotlin-choice/samples/choice-batch4.kt
+@@ -11,20 +11,29 @@ fun total(xs: List<Int>): Int { return xs.sum() } // HIT C-73
+ fun big(): Long { return 5L } // HIT C-73
+ fun zero(): Long { return 0L } // MISS C-73
+ fun z(): Int { return 0x0 } // MISS C-73
+ fun zn(): Int { return -0 } // MISS C-73
+ fun zb(): Int = 0b0 // MISS C-73
+ fun ten(): Int { return 10 } // HIT C-73
+ fun at(m: Map<Int, Int>): Int { return m[1]!! } // HIT C-73
+ fun hex(): Int { return 0xFF } // HIT C-73
+ fun names(xs: List<String>): List<String> { return xs.map { it.trim() } } // HIT C-74 C-89
+ fun none(): List<Int> { return emptyList<Int>() } // MISS C-74
++fun empty1(): List<Int> { return mutableListOf() } // MISS C-74
++fun empty2(): List<Int> { return arrayListOf<Int>() } // MISS C-74
++fun empty3(): Set<Int> { return mutableSetOf() } // MISS C-75
++fun empty4(): Set<Int> { return hashSetOf() } // MISS C-75
++fun empty5(): Set<Int> { return linkedSetOf() } // MISS C-75
++fun empty6(): Map<Int, Int> { return mutableMapOf() } // MISS C-76
++fun empty7(): Map<Int, Int> { return hashMapOf() } // MISS C-76
++fun empty8(): Map<Int, Int> { return linkedMapOf() } // MISS C-76
++fun full1(): List<Int> { return mutableListOf(1) } // HIT C-74
+ fun none2(): List<Int> = listOf() // MISS C-74
+ fun one(): List<Int> = listOf(1) // HIT C-74
+ fun mine(): ListLike<Int> = make() // MISS C-74
+ fun ids(xs: List<Int>): Set<Int> { return xs.toSet() } // HIT C-75
+ fun noIds(): Set<Int> = emptySet<Int>() // MISS C-75
+ fun noIds2(): Set<Int> { return setOf() } // MISS C-75
+ fun idx(xs: List<Int>): Map<Int, Int> { return xs.associateWith { it } } // HIT C-76
+ fun noIdx(): Map<Int, Int> = emptyMap() // MISS C-76
+ fun noIdx2(): Map<Int, Int> { return mapOf<Int, Int>() } // MISS C-76
+ fun d(s: String?): String? { return s?.trim() } // HIT C-77 C-89
+@@ -99,21 +108,35 @@ fun jumps(xs: List<Int>, c: Boolean, n: Int, x: Int?, s: String?) {
+     for (y in xs) { if (x != null) { use(x); continue }; log() } // MISS C-78
+     if (n == 3) return else count = 1 // MISS C-79
+     if (n == 3) { log(); return } else { count = 1 } // MISS C-78
+     val v = s ?: return // MISS C-78 C-79
+     val w = try { load() } catch (e: Exception) { log(); return } // MISS C-78 C-79
+     when { n > 3 -> { log(); return } } // MISS C-78 C-79
+     when { n > 3 -> return } // MISS C-78 C-79
+     if (n < 0) throw IllegalStateException() // MISS C-79
+     if (n < 0) { log(); throw IllegalStateException() } // MISS C-78
+     xs.forEach { if (it == 1) { log(); return@forEach }; log() } // HIT C-78
++    for (y in xs) { if (y > 3) continue; log() } // HIT C-79
++    xs.forEach { if (it == 2) return@forEach; log() } // HIT C-79
++    // 標籤指到外層:拿掉會多做事,照樣收
++    scope.launch { xs.forEach { if (it == 3) return@launch }; log() } // HIT C-79
++    scope.launch { xs.forEach { if (it == 3) { log(); return@launch } }; log() } // HIT C-78
++    // 內層自己寫了標籤:return@forEach 指的是外層那個 forEach
++    rows.forEach { row -> row.forEach me@{ if (it == 8) return@forEach }; log() } // HIT C-79
++    rows.forEach { row -> row.forEach me@{ if (it == 8) { log(); return@forEach } }; log() } // HIT C-78
++    // 自己寫的標籤、放在括號裡的 lambda 認不出是不是這一層,照收(多問不漏)
++    xs.forEach me@{ if (it == 4) return@me } // HIT C-79
+     // 跳了等於沒跳:拿掉後走到同一個地方
++    scope.launch(ctx) { if (n == 5) return@launch } // MISS C-79
++    x?.let { if (it == 6) return@let } // MISS C-79
++    coroutineScope { if (n == 7) return@coroutineScope } // MISS C-79
++    coroutineScope { if (n == 7) { log(); return@coroutineScope } } // MISS C-78
+     xs.forEach { log(); if (it == 1) return@forEach } // MISS C-79
+     xs.forEach { log(); if (it == 1) { log(); return@forEach } } // MISS C-78
+     for (y in xs) { if (y > 0) { count++; continue } } // MISS C-78
+     for (y in xs) { if (y > 0) { count++; continue }; log() } // HIT C-78
+     while (c) { step(); if (n > 0) continue } // MISS C-79
+     do { step(); if (n > 0) continue } while (c) // MISS C-79
+     while (c) { step(); continue } // MISS C-78 C-79
+     s.let { log(); return@let } // MISS C-78 C-79
+     log()
+     return // MISS C-78 C-79
+diff --git a/docs/lumos-toolchain-knowledge/Projects/選擇點表第四批常用語法_計劃.md b/docs/lumos-toolchain-knowledge/Projects/選擇點表第四批常用語法_計劃.md
+index 04590c3ec92aae6a41e4271c0de01cc3a4190417..91e49bcb28c436a7abd120b023665f899ade1e6a 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/選擇點表第四批常用語法_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/選擇點表第四批常用語法_計劃.md
+@@ -41,48 +41,49 @@ decisions:
+ 
+ ## 為什麼
+ 
+ 2026-12-22 真專案的例子([[Verification/選擇點在收款金額段的真專案試跑]]):收款段把扣完津貼的金額寫回付款資料,那一行刪掉會收錯錢;當時沒有測試守、選擇點也沒提到。「刪掉賦值」這一列會挑到它。同一段的兩個金額引數對調也沒被挑到,那一類這批照舊不收,要不要補看第四批上線後的數字。
+ 
+ 使用者 2026-11-23:選擇點變異的主要價值是把「規格沒寫、AI 寫程式時自己默默做的細規則決定」機械地翻出來交人拍板(原話見路線總圖〈白話〉:「這個功能的價值,是在抓出這種AI自己做決定,人也沒想到的隱患」);這六類是日常程式裡最常藏著這種決定的寫法(上限算不算、空的時候回什麼、要不要提早離開、要不要去重排序)。
+ 
+ PRIOR-ART: 同前三批的論文〈Practical Mutation Testing at Scale〉https://arxiv.org/pdf/2102.11378 (2.2 在語法樹上產生、表 1 的 ROR 與 SBR、3.1 乾節點、3.2.1 編不過的壞法事前擋;SBR 原本就是刪陳述,這批把刪的對象從呼叫擴到跳出與賦值)。各類的來源(2026-11-23 調研,全文在使用者的私人實驗 repo `research-choice-point-feasibility.md`):回傳值替換是 PIT 預設壞法 https://pitest.org/quickstart/mutators/ ;刪 return/break/continue 與漏一個鏈式呼叫是 Just 2014 列為「要更強的壞法才對得上的真 bug」(刪 return/break 12 個、漏一個鏈式呼叫 4 個)https://cs.ubc.ca/~rtholmes/papers/fse_2014_just.pdf ;刪欄位賦值、刪鏈式呼叫、刪 distinct/sorted/limit 是 Arcmutate 的擴充壞法 https://docs.arcmutate.com/docs/extended-operators ;範圍邊界對應 Defects4J 好修的 bug 裡差 1 占 13.7%、比較運算子錯 11.7%(未逐字)https://arxiv.org/pdf/2402.14471 ;反向判斷是 UOI 延伸。語意出處:Kotlin 官方 Ranges and progressions(`..`、`..<`、`until`)https://kotlinlang.org/docs/ranges.html ;`..<` 是 Kotlin 1.9 起穩定的 `rangeUntil` 運算子 https://kotlinlang.org/docs/whatsnew19.html ;`takeIf`/`takeUnless` https://kotlinlang.org/docs/scope-functions.html ;智慧轉型 https://kotlinlang.org/docs/typecasts.html 。ast-grep 實跑(本機 0.51.2,2026-11-23,試做規則與樣本另存在使用者私人實驗資料夾 plan-trace-samples/,結果寫進〈預期值表〉):`$A in $B` 用預設比對會同時命中 `!in`,要用 `strictness: cst` 才分得開;`..` 與 `..<` 都是 range_expression、記號不同,樣式分得開;`until` 是 infix_expression 中間夾識別字。不採:`is` ↔ `!is`(智慧轉型,見〈不做〉);拿掉 `.take(n)`(型錄「不收」清單已列 `take`/`takeLast`,Flow 上拿掉會掛住);同型別引數對調(沒有型別資訊難做,調研列中);刪 `when` 分支(母計劃〈不做〉列不收,要翻案另開)。
+ RETIRE-IF: 同第二、三批:上線日起滿兩個月,讀 `gov --stats` 選擇點段的「依列號」數字:第四批任一列放行至少 5 筆、其中理由是「等價」或「不是需求」的超過八成(「不適用」算分母不算分子),或那一列「無效壞法」加「跑不出結果」占「無效壞法」加「依列號」壞法數的一半以上、而且這個分母至少 5(「基準不綠沒跑」不算;無效壞法讀 `gov --stats` 印的「無效壞法 N 個(列號 個數)」那一行,它不在依列號的壞法數裡,要自己加),就把那一列撤掉(〈回退〉第 1 項)。RET 六列另看:被殺掉的壞法裡,八成以上是由 `gov --stats`「單一測試殺掉 3 支以上不同檔」點名的測試殺掉的(只在測呼叫有沒有發生、沒在驗結果),就撤掉那幾列。這個比例工具不印,到期時人從治理帳算:取 RET 列、判成殺掉的那幾筆,數 `killing_test` 在點名名單裡的占幾成。
+ REVISIT:2027-03-31 第四批上線滿兩個月(2026-12-22 重排:還沒開工,先照 2027 年 1 月底上線估,上線日在合併時補進 Verification),讀第四批各列的殺掉率、無效壞法與跑不出結果的比例(算法同 RETIRE-IF)、放行理由,決定留哪幾列;同時看「SBR 跳出(不帶大括號)」那列換成 `Unit` 的無效比例
++REVISIT:2027-01-15 Systems/規格閘「三級先後挑」那條 WHY 的第 2 級還沒列 RET,開一個只改筆記的分支補上
+ REVISIT:2027-03-31 看 RET 六列裡「依覆蓋判存活」占幾成、事後放行占幾成:沒有條款測試經過的函式照樣產壞法、不跑測試直接記存活並擋推送(路線總圖第 1 步 2026-12-02 上線後的行為);放行超過八成就改成這種行不挑 RET、讓給同一行別的類別
+ 
+ ## 舊否決比對
+ 
+ - 母計劃〈範圍〉SBR「只刪呼叫陳述」:這份把 SBR 擴到跳出陳述與賦值陳述(論文表 1 的 SBR 是刪陳述,沒限呼叫;母計劃當時只收呼叫是第一版的範圍),不翻母計劃的 A.1.12 不刪清單,另加跳出自己的排除(範圍 2)。
+ - 型錄〈選擇點表〉說明段「不收」清單有 `take`/`takeLast`:那是兄弟互換;這份的「拿掉 `.take(n)`」也照不收(Flow 上會掛住),一致。
+ - 母計劃〈不做〉「不收數字常數、字串常數、`when` 分支刪除」:RET 換的是回傳的整個運算式、換成型別預設值,不是改數字常數;`when` 分支刪除照舊不收。
+ - 第二批〈不做〉「回傳型別不同的互換」:這份每一列換完型別不變(RET 換成同型別的預設值;範圍邊界在整數、字元上型別不變,其他型別見〈實務隱患〉)。
+ - 母計劃〈不做〉「不讓 AI 自動判等價」:照舊;RET 的等價(函式本來就回 0)靠規則排除字面值與人放行。
+ - [[Systems/kotlin規則包]] 否決過「把 Detekt 規則點名的寫法全收」:這份每列有調研來源與要問的業務問題,不是照規則清單收。
+ 
+ ## 用詞
+ 
+ - **論文**、**選擇點表**、**乾節點規則**、**錨點**、**型別前提**:同 [[Projects/改動選擇點都要有需求守住_計劃]]〈用詞〉。
+ - **宣告的回傳型別**:`function_declaration` 底下、在 `function_value_parameters` 之後(不是接收者型別 `fun String.f()` 那個)的 `user_type` 或 `nullable_type`;沒寫回傳型別、寫成型別別名的,不命中。
+ - **回傳的運算式**:`return 運算式`(不帶標籤)那個運算式,或運算式本體 `fun f(): T = 運算式` 那個運算式;往外找最近一層 `function_declaration` 或匿名函式 `fun() { }`,停在匿名函式、getter、setter 時不算(那是它們自己的回傳)。
+ - **早退 if**:沒有 `else`、當陳述用(父節點是陳述清單)、條件裡沒有 `null` 字面值、沒有 `!` 開頭的記號(含 `!is`、`!=`、`!in`、前綴 `!`)、沒有 `isNullOrEmpty`/`isNullOrBlank` 的 `if`。條件有這些時,本體裡的跳出拿掉會讓後面的智慧轉型斷掉、編不過,所以排除(寧可漏)。
+-- **跳了等於沒跳**:早退 if 是所在本體的最後一個陳述(數的時候不算註解),而且裡面的跳出跟本體走完的結果一樣——`continue` 在迴圈本體、不帶值的 `return` 在函式本體、`return@標籤` 在 lambda 本體。拿掉一定等價,兩列都不收。`break`、迴圈本體最後的 `return` 不在此列(拿掉會多跑幾圈)。
++- **跳了等於沒跳**:早退 if 是所在本體的最後一個陳述(數的時候不算註解),而且裡面的跳出跟本體走完的結果一樣——`continue` 在迴圈本體、不帶值的 `return` 在函式本體、`return@標籤` 在 lambda 本體而且標籤就是這一層(標籤等於接這個 lambda 的函式名、lambda 沒有自己寫標籤)。拿掉一定等價,兩列都不收。標籤指到外層的(`launch { xs.forEach { if (c) return@launch }; save() }`)拿掉會多做事,照收。`break`、迴圈本體最後的 `return` 不在此列(拿掉會多跑幾圈)。
+ - **跳出陳述**:`jump_expression` 的 `break`、`continue`、`return`、`return@標籤`、`return 值`。
+ 
+ ## 範圍
+ 
+ 1. **型錄**:`skills/kotlin-idioms/checks-catalog.md`〈選擇點表〉新增第四批列,欄位同前三批;類別多一種 `RET`;錨點不新增(用既有的運算元起始、陳述起始、方法名)。列號照第二批規則在範圍 7 過門檻後才給(第五批先上線、用到 C-71,這批從 C-72 起依本節順序,被擋下的不給號、後面的往前補)。各列(型別前提一律(無),排除寫在規則;需補的 import 一律(無);對應決策表一律 —,決策表沒有談這幾種的列):
+    - RET-1 回傳 `Boolean`:錨點運算元起始、候選 `true`、`false`;回傳的運算式本身是 `true`/`false` 字面值的不收。
+    - RET-2 回傳 `Int` 或 `Long`:候選 `0`;運算式本身是值為 0 的整數字面值(`0`、`0L`、`-0`、`0x0`、`0b0`)的不收。
+-   - RET-3 回傳 `List<…>`:候選 `emptyList()`;運算式本身是 `emptyList()`、`listOf()`(含 `emptyList<Int>()` 這種帶型別參數的,RET-4、RET-5 同)的不收。
+-   - RET-4 回傳 `Set<…>`:候選 `emptySet()`;本身是 `emptySet()`、`setOf()` 的不收。
+-   - RET-5 回傳 `Map<…>`:候選 `emptyMap()`;本身是 `emptyMap()`、`mapOf()` 的不收。
++   - RET-3 回傳 `List<…>`:候選 `emptyList()`;運算式本身是 `emptyList()`、`listOf()`、`mutableListOf()`、`arrayListOf()`(含 `emptyList<Int>()` 這種帶型別參數的,RET-4、RET-5 同)的不收。
++   - RET-4 回傳 `Set<…>`:候選 `emptySet()`;本身是 `emptySet()`、`setOf()`、`mutableSetOf()`、`hashSetOf()`、`linkedSetOf()` 的不收。
++   - RET-5 回傳 `Map<…>`:候選 `emptyMap()`;本身是 `emptyMap()`、`mapOf()`、`mutableMapOf()`、`hashMapOf()`、`linkedMapOf()` 的不收。
+    - RET-6 回傳可空型別:候選 `null`;本身是 `null` 的不收。
+    - SBR 跳出(大括號):錨點陳述起始、候選(刪掉);命中範圍 2 第 2 條。
+    - SBR 跳出(不帶大括號):錨點陳述起始、候選 `Unit`(`if (n > 100) return 100` → `if (n > 100) Unit`;不帶大括號的本體刪掉會剩下沒有本體的 if,編不過);命中範圍 2 第 3 條。
+    - SBR 賦值:錨點陳述起始、候選(刪掉)。
+    - ROR `$A..$B`:錨點運算元起始、候選 `$A..<$B`(整個節點重組,照通用路徑在不安全的位置加括號);任一運算元是浮點字面值的不收。
+    - ROR `$A..<$B`:候選 `$A..$B`。
+    - ROR `$A until $B`:候選 `$A..$B`。
+    - ROR `$A in $B`:錨點運算元起始、候選 `$A !in $B`。
+    - ROR `$A !in $B`:候選 `$A in $B`。
+    - ROR `when` 分支 `in …`:錨點運算元起始、候選 `!$X`(在分支開頭插 `!`,通用路徑既有的樣板)。
+@@ -93,21 +94,21 @@ REVISIT:2027-03-31 看 RET 六列裡「依覆蓋判存活」占幾成、事後
+ 2. **規則**(ast-grep 0.51.2 實跑過的形狀;實作時規則 id 等於列號,樣本寫進新檔 `samples/choice-batch4.kt`):
+    - RET 六列放新規則檔 `rules-choice/ret.yml`:命中「回傳的運算式」節點本身(〈用詞〉),節點種類照 tree-sitter-kotlin `node-types.json` 裡 `function_body` 收的 40 種運算式列舉,扣掉 `jump_expression`、`spread_expression`、`collection_literal`、`super_expression`、`lambda_literal`、`anonymous_function`、`callable_reference`、`object_literal` 這 8 種(前四種不會是回傳的值,後四種見〈天花板〉),其餘 32 種全收,含 `postfix_expression`(`x!!`)與布林、浮點、字元、十六進位、二進位、無號、長整數字面值(ast-grep 規則一定要能推出節點種類,單寫 `pattern: $E` 會被拒;種類清單放在雙重否定外面,包進去也會被拒),排除 label、字面值(各列自己的那個預設值);父節點分兩種:開頭是 `return` 而且後面不是 `@` 的 `jump_expression`(`return@標籤 值` 與 `throw` 不收),或運算式本體的 `function_body`(`fun f(): T = 運算式` 沒有 `jump_expression`);再往上找最近的 `function_declaration`(stopBy 是 function_declaration、anonymous_function、getter 或 setter,停在後三種時不算:區域物件的 getter 不是外層函式的回傳)並看宣告的回傳型別——往上超過兩層,照 [[Systems/kotlin規則包]] 雙重否定形狀的判準外包 `not: {not: …}`。實測:一個函式裡 500 個 `if (c == i) return c + i`、回傳 `Int`,正面寫輸出 17.5MB、雙重否定 244KB,命中都是 501 處。
+    - SBR 跳出(大括號)放 `sbr.yml`:`jump_expression`(`throw` 不收)在早退 if 本體大括號的陳述清單裡,而且不是「跳了等於沒跳」(〈用詞〉)。只收早退 if 裡的:早退 if 沒有 else、當陳述用,原本就走得到 if 後面,拿掉不會讓函式少一條回傳路徑,也不會改掉誰的值;`catch`、`when` 分支、`else`、直接寫在函式或迴圈本體裡的跳出一律不收(那些位置的跳出常常撐著型別推斷或智慧轉型,拿掉編不過)。外包雙重否定:實測一個函式裡 1000 個 `if (c > i) { n = i; return … }`,正面寫輸出 101MB(超過 64MB 讀取上限)、雙重否定 516KB,命中都是 1000 處。
+    - SBR 跳出(不帶大括號):`jump_expression`(`throw` 不收)是早退 if 的 `control_structure_body` 的直接子節點,而且不是「跳了等於沒跳」;外包雙重否定(實測 1000 行 `if (c > i) return i`:正面 59MB、雙重否定 480KB)。
+    - SBR 賦值:`assignment` 的父節點是陳述清單(不帶大括號的 `if (c) x = 0` 不收)、不在 `init { }` 與次建構子裡(那裡可能是 `val` 的初始化,刪了編不過);整條外包 `not: {not: …}`,跟第三批以後同一種形狀,不用 C-18 那種把 not 寫進關聯規則裡的舊形狀(實測巢狀 300 層:正面 41.6MB、雙重否定 240KB)。
+    - ROR 範圍與屬於:放 `ror.yml`,用 `pattern: {context: …, strictness: cst}`(預設的 smart 比對略過目標裡的匿名記號,`$A in $B` 會連 `3 !in xs` 一起命中;cst 才分得開,實跑確認);`$A..$B` 另排除任一邊是浮點字面值或前面帶正負號的浮點字面值(`-1.0..-0.5` 的字面值在下一層);`$A until $B` 另排除任一邊是 `infix_expression` 或右邊是 lambda:`..` 綁得比中綴函式緊,`size shr 1 until size` 換成 `size shr 1..size` 會讀成 `size shr (1..size)`,而既有編法只會替整個節點加括號、不替兩邊加;`await until { … }` 是別的函式。這幾個排除都寫在 `not` 裡,不會多帶次要標記;`when` 分支用 `kind: range_test` 而且沒有 `!` 子記號(`has: {regex: '^!$'}` 認得到匿名記號,實跑確認)。這幾條不用關聯規則往上找,不包雙重否定。
+    - API 五列放 `api.yml`:照 C-31 的 `navigation_suffix` 形狀(regex `^(\?\.|\.)\s*名稱$`,含 `?.`),拿掉呼叫的三列另限後面接空括號的呼叫。`takeIf`、`takeUnless` 只往上兩層,照第一版正面寫;拿掉呼叫的三列要往下找空括號,照 [[Systems/kotlin規則包]] 的判準外包雙重否定(2026-12-25 實測巢狀 200 層:正面約 2MB、雙重否定約 0.1MB)。
+ 3. **lumos 產壞法**:不改程式。實跑讀過的編法(choice-points 的 `_choice_edits` 通用路徑):`true`、`0`、`emptyList()`、`null`、`Unit` 換掉整個節點;`$A..<$B`、`$A !in $B` 用後設變數重組整個節點(樣板 `$A !in $B` 中間有空白,但運算元起始錨點的 `op` 是 None,不會走「只換運算子記號」那條);`!$X` 在節點開頭插 `!`;(刪掉)刪整個節點;方法名兩種照第一版。實作第一步先用 choice-points 對 `samples/choice-batch4.kt` 跑一次,逐列確認組出來的新行跟〈預期值表〉一樣;有一列對不上才改程式,改的那一處另寫條款。
+ 4. **check.py 與既有測試**:`CHOICE_CATEGORIES` 尾端加 `RET`,`CHOICE_TIERS` 同時加 `"RET": 2`(第 2 級,見 [[Projects/選擇點挑法易混淆寫法優先_計劃]]),`CHOICE_KILL_HINTS` 同時加 `RET` 一句「斷言回傳的內容,輸入要讓正確結果不等於預設值(空清單、0、false、null)」;三處漏一處,自檢會把整張表判壞。這三個常數 Kotlin、C#、Swift 共用,後兩種的表裡沒有 RET 列,挑出的壞法不變;樣本核對照舊;〈統計〉列數照實際上線改。既有 `t_choice_samples_batch3` 與 `t_choice_samples_batch2` 只看自己那批的列號範圍(2026-12-25 讀過,兩支都篩自己的列號);第四批的 S7 照前幾批只釘第一版六支樣本檔,要跳過哪些行看第四批規則有沒有命中、不用字面樣式猜(`=`、`in`、`return` 太常見,用樣式會把大半的行一起跳掉);第五批的列號用固定清單篩(`_CB5_IDS`),這批照做。既有測試有六支會因為這批而紅,一起改:三支寫死七個類別或等級的(`t_choice_pick_tier_api_first`、`t_choice_kill_hints_table`、`t_cs_choice_biz_no_new_vocab`)補 `RET`;三支讀真型錄釘值的(`t_choice_points_batch2_stable`、`t_choice_points_batch3_stable`、`t_choice_points_batch5_stable`)照這三支已有的 `dict(tables, …)` 寫法,把傳進去的表濾掉 `_CB4_IDS`(固定清單)再挑,跟釘值比的那次與後面驗邊界互換的那次都濾;釘值常數與排除樣式一個字都不改(改排除樣式會連帶少驗舊的行)。帶第四批列的真表對舊樣本由第四批自己的 S7 驗。測試寫在 `scripts/lumos_tests/` 新開的一支分檔;改測試檔照規定要先簽章。
+ 5. **統計** [noclause:沿用既有統計,不改程式]:沿用第二批的「依列號」,不改程式。RETIRE-IF 的「同一支測試殺掉 3 支以上不同檔」名單沿用母計劃 `--stats` 已印的那一項,RET 列的占比照 RETIRE-IF 寫的算法人工算。
+-6. **文件** [noclause:只改筆記與型錄說明]:Systems/kotlin規則包:`about_code` 加 `rules-choice/ret.yml`、`samples/choice-batch4.kt`;雙重否定那條 PITFALL 的 `[同族:]` 與下一條選形狀的 WHY 都補 RET 六列、跳出兩列、賦值一列、拿掉呼叫三列;補一條 WHY(SBR 擴到跳出與賦值、跳出用早退 if 排除智慧轉型)。RET 放第 2 級寫成 Systems/kotlin規則包 的一條 WHY(等級表的家是那篇;Systems/規格閘 不是這次改動檔的家,每支檔有家會擋,那條 WHY 的類別清單另開只改筆記的分支更新)。母計劃〈天花板〉第 1 條補指向這份。新開一篇 Verification(上線前實測與上線日),掛進 Systems/kotlin規則包 的 `verified_by`。
++6. **文件** [noclause:只改筆記與型錄說明]:Systems/kotlin規則包:`about_code` 加 `rules-choice/ret.yml`、`samples/choice-batch4.kt`;雙重否定那條 PITFALL 的 `[同族:]` 與下一條選形狀的 WHY 都補 RET 六列、跳出兩列、賦值一列、拿掉呼叫三列;補一條 WHY(SBR 擴到跳出與賦值、跳出用早退 if 排除智慧轉型)。RET 放第 2 級寫成 Systems/kotlin規則包 的一條 WHY(等級表的家是那篇;Systems/規格閘 不是這次改動檔的家,每支檔有家會擋,那條 WHY 的類別清單另開只改筆記的分支更新,見〈白話〉後面的回頭條件)。母計劃〈天花板〉第 1 條補指向這份。新開一篇 Verification(上線前實測與上線日),掛進 Systems/kotlin規則包 的 `verified_by`。
+ 7. **上線前實測門檻**:照第二批範圍 7(兩個真實 Kotlin 專案甲、乙,各最近 10 個改到 `.kt` 的非合併提交;改動行有選擇點的比例增加不超過 10 個百分點、每個提交挑壞法不超過 10 秒、驗不了的檔數與壞法超過 30 的提交數不增加、最大檔掃描輸出不超過 16MB),超過時依單獨增量拿掉列;另記 RET 六列讓「原本沒有壞法、加了才有」的行多幾行,寫進 Verification 給 REVISIT 對照。另加一項**實編**:本機沒有 kotlinc,在測試品質實驗室的 Android 副本(位置與怎麼跑見 [[Verification/2026-11-15_改動選擇點真實Android端到端驗收]])另寫一支編得過的檔(樣本檔有未定義的名字與刻意不命中的寫法,本來就編不過;這支不進 repo,每列放一個例子,先確認沒套壞法時開與不開 `allWarningsAsErrors` 都編得過),把每一列的壞法各套上去編一次(開 `allWarningsAsErrors` 與不開各一次),編不過的列不上線或補規則排除;`Unit` 那一列特別看會不會出警告。
+ 
+ ## 不做
+ 
+ - `is` ↔ `!is`:`if (x is Foo) x.bar()`、`x is Foo && x.bar`、`if (x !is Foo) return` 之後用 `x`,換了都會打斷智慧轉型而編不過;K2 起連 `val ok = x is Foo; if (ok) x.bar()` 這種存進區域變數的也會智慧轉型,語法樹判不出哪些安全。同母計劃把「跟 null 比較」列為乾節點(論文附錄 A.1.10)的理由。
+ - `when` 分支 `!in …` → `in …`:要新增「拿掉分支開頭的 `!`」這種編法,通用路徑沒有;這批不改程式,REVISIT 看 `in` 那一列的數字再說。
+ - 拿掉 `.take(n)`:Flow 的 `take(1)` 拿掉後收集一個熱流會永遠等下去,測試掛住、落成跑不出結果;語法樹分不出接收者是集合還是 Flow。型錄「不收」清單已列 `take`/`takeLast`。
+ - 回傳 `String` 換成 `""`、`Double` 換成 `0.0`、`Flow` 換成 `emptyFlow()`:調研的高價值類只列空集合、null、true、false、0;`emptyFlow()` 還要補 import。看 RET 六列的數字再決定。
+ - 回傳字面值 `true`/`false` 互換:字面值回傳的函式多半是覆寫的旗標,先不收。
+ - 刪早退 if 以外的跳出(函式最後一個 return、if/else 兩邊都 return、`catch { log(); return }`、`when` 分支、`?: return`):拿掉會讓函式少一條回傳路徑、改掉整段的值或打斷智慧轉型,多半編不過。逐一判哪些安全要照抄 C-18 的值位置判法再加型別知識,所以整類不收,不補排除清單。
+@@ -138,20 +139,22 @@ REVISIT:2027-03-31 看 RET 六列裡「依覆蓋判存活」占幾成、事後
+ | 刪 return/break、漏一個鏈式呼叫對得上真 bug | Just 2014 | https://cs.ubc.ca/~rtholmes/papers/fse_2014_just.pdf |
+ | 刪欄位賦值、刪 distinct/sorted、刪鏈式呼叫 | Arcmutate 擴充壞法 | https://docs.arcmutate.com/docs/extended-operators |
+ | 範圍邊界差 1 常見 | Defects4J 好修 bug 分析(未逐字) | https://arxiv.org/pdf/2402.14471 |
+ | `..`、`..<`、`until` 的語意 | Kotlin 官方 Ranges and progressions;1.9 的 rangeUntil | https://kotlinlang.org/docs/ranges.html 、https://kotlinlang.org/docs/whatsnew19.html |
+ | `takeIf`/`takeUnless` | Kotlin 官方範圍函式 | https://kotlinlang.org/docs/scope-functions.html |
+ | `is`/`!is` 與 null 檢查的智慧轉型 | Kotlin 官方 Type checks and casts | https://kotlinlang.org/docs/typecasts.html |
+ | `strictness: cst` 分得開 `in` 與 `!in` | ast-grep 比對嚴格度文件;本機 0.51.2 實跑 | https://ast-grep.github.io/advanced/match-algorithm.html |
+ | 關聯規則往上超過兩層外包雙重否定 | Systems/kotlin規則包 雙重否定形狀的 WHY 與 PITFALL;本機實測 | [[Systems/kotlin規則包]] |
+ | `..` 綁得比中綴函式緊 | Kotlin 文法的優先序表 | https://kotlinlang.org/docs/reference/grammar.html |
+ | 無效壞法不算進壞法數、另外看比例 | Stryker 的壞法狀態與計分 | https://stryker-mutator.io/docs/mutation-testing-elements/mutant-states-and-metrics/ |
++| `return@標籤` 指哪一層:沒自己寫標籤時是接 lambda 的函式名;自己寫了就只認自己寫的 | Kotlin 官方 Returns and jumps;2026-12-25 真編譯 `xs.forEach me@{ if (it == 8) return@forEach }` 報 Unresolved label | https://kotlinlang.org/docs/returns.html |
++| 規則裡兩處名稱要相同(標籤與函式名) | ast-grep 同名後設變數要比到相同內容 | https://ast-grep.github.io/guide/pattern-syntax.html |
+ | 回傳的本來就是預設值就不換 | PIT 的 EMPTY_RETURNS、NULL_RETURNS 說明 | https://pitest.org/quickstart/mutators/ |
+ | Kotlin 語法樹節點名 | tree-sitter-kotlin grammar.js | https://github.com/fwcd/tree-sitter-kotlin |
+ | 收這批 | 路線總圖第 4 步;使用者 2026-11-23 目的 | [[Projects/選擇點對應需求路線_計劃]] |
+ 
+ ## 驗收條款
+ 
+ 測試做法同第二、三批:S1–S4 測 lumos 這一側,規則文字寫在測試裡、跟合成的型錄列一起放進暫存目錄;規則本身該不該命中由 S5 讀真規則與真樣本核對;要 ast-grep 的測試在本機沒裝時用 `_SrcOnly` 標成跳過,不准空 return。
+ 
+ - [S1] 當改動行是宣告了回傳型別的函式裡的 `return 運算式` 或運算式本體,choice-points 應 依型別把那個運算式換成 `true`/`false`、`0`、`emptyList()`、`emptySet()`、`emptyMap()` 或 `null`;運算式本身就是那個預設值、帶標籤的 return、匿名函式裡的 return、沒寫回傳型別的 應 不產生 [scope:1,2,3] [test:t_choice_points_batch4_return]
+ - [S2] 當改動行有早退 if 裡的 `break`、`continue`、`return`、`return@標籤` 或 `return 值`,choice-points 應 在大括號裡時刪掉那個跳出、不帶大括號時換成 `Unit`;條件有 `null`、`!` 開頭記號、`isNullOrEmpty` 或 `isNullOrBlank` 的 if、有 else 的 if、`?: return`、`catch` 與 `when` 分支裡的跳出、`throw`、〈用詞〉「跳了等於沒跳」的 應 不產生 [scope:1,2,3] [test:t_choice_points_batch4_jump]
+@@ -180,35 +183,40 @@ S1–S5 的命中結果是 2026-11-23 用 ast-grep 0.51.2 對試做規則實跑
+ | S1 | `fun e(s: String?): String? { return null }` | 不產生 | 範圍 1 RET-6;實跑不命中 |
+ | S1 | 回傳 `Boolean` 的函式裡 `val g = fun(): Boolean { return xs.isEmpty() }` 與 `xs.forEach { return@forEach }` | 兩處都不產生 | 〈用詞〉回傳的運算式;實跑不命中 |
+ | S1 | `fun Boolean.toBit(): Int { return if (this) 1 else 0 }` | 只命中 RET-2(壞法 `return 0`),接收者型別 `Boolean` 不讓 RET-1 命中 | 〈用詞〉宣告的回傳型別;實跑確認 |
+ | S1 | `fun f() = 1`(沒寫回傳型別) | 不產生 | 〈用詞〉宣告的回傳型別;實跑不命中 |
+ | S1 | `fun ids(xs: List<Int>): Set<Int> { return xs.toSet() }` | `return emptySet()` | PIT 預設壞法(return values) |
+ | S1 | `fun idx(xs: List<Int>): Map<Int, Int> { return xs.associateWith { it } }` | `return emptyMap()` | PIT 預設壞法(return values) |
+ | S1 | `fun big(): Long { return 5L }`、`fun zero(): Long { return 0L }` | 前者 `return 0`、後者不產生 | 範圍 1 RET-2 |
+ | S1 | `fun at(m: Map<Int, Int>): Int { return m[1]!! }`、`fun hex(): Int { return 0xFF }` | `return 0` | 範圍 2 RET 節點種類 |
+ | S1 | `fun flag(): Boolean? { return false }`、`fun rate(): Double? { return 1.5 }`、`fun mark(): Char? { return 'x' }` | `return null` | 範圍 1 RET-6 只排除 null |
+ | S1 | `fun none(): List<Int> { return emptyList<Int>() }`、`fun z(): Int { return 0x0 }` | 不產生 | 範圍 1 本身就是預設值 |
++| S1 | `fun none2(): List<Int> { return mutableListOf() }`、`fun none3(): Set<Int> { return mutableSetOf() }`、`fun none4(): Map<Int, Int> { return mutableMapOf() }` | 不產生 | 範圍 1 本身就是空集合,換成 `emptyList()` 這類內容一樣 |
++| S1 | `fun one(): List<Int> { return mutableListOf(1) }` | `return emptyList()` | 範圍 1 RET-3 只排除空的 |
+ | S1 | `fun outer(): Int { val o = object { val s: String get() = "a" }; return 1 }` | getter 的 `"a"` 不產生,只有 `return 0` | 〈用詞〉回傳的運算式停在 getter |
+ | S1 | `fun boom(): Boolean { throw IllegalStateException() }` | 不產生 | 範圍 2 RET 的父節點只收 `return` 與運算式本體 |
+ | S2 | 迴圈裡 `if (x > 10) break` | `if (x > 10) Unit` | 範圍 2 不帶大括號;實跑命中 |
+ | S2 | 迴圈裡 `if (x < 0) { count--; break }` | `if (x < 0) { count--; }` | 範圍 2 大括號;實跑命中 |
+ | S2 | `if (c) { log(); return }`(c 是 Boolean 參數) | 刪掉 `return` | 範圍 2 早退 if;實跑命中 |
+ | S2 | `if (n > 100) return 100`(回傳 Int 的函式,後面還有 `return n`) | `if (n > 100) Unit` | 範圍 2 帶值 return 只收早退 if;實跑命中 |
+ | S2 | `if (n < 0) { log(); return 0 }` | 刪掉 `return 0` | 同上;實跑命中 |
+ | S2 | `if (x == null) continue`、`if (s.isNullOrEmpty()) return`、`if (s == null) { log(); return }`、`if (x != null) { use(x); continue }` | 不產生 | 〈用詞〉早退 if 排除智慧轉型;實跑不命中 |
+ | S2 | `if (x == 3) return else count = 1`、`val v = s ?: return` | 不產生 | 〈用詞〉早退 if 沒有 else;elvis 不是陳述 |
+ | S2 | 函式最後一行 `return`、`while (c) { step(); continue }`、`s.let { log(); return@let }` | 不產生(拿掉等價) | 前兩例不在早退 if 裡、第三例同;範圍 2 |
+ | S2 | `val d = try { load() } catch (e: Exception) { log(); return }`、`when { x > 3 -> { log(); return } }`、`if (n < 0) throw IllegalStateException()` | 跳出那兩列不產生 | 範圍 2 只收早退 if |
+ | S2 | `fun save(bad: Boolean) { write(); if (bad) { log(); return } }`、同一支改成 `if (bad) return // 收工`、`for (x in xs) { if (x > 0) { n++; continue } }` | 跳出那兩列不產生 | 〈用詞〉跳了等於沒跳(註解不算陳述) |
+ | S2 | `for (x in xs) { n++; if (x > 9) break }`、`for (x in xs) { n++; if (x > 9) return }` | `if (x > 9) Unit` | 〈用詞〉跳了等於沒跳只收結果相同的 |
+ | S2 | `fun hasAny(xs: List<Int>): Boolean { return xs.isNotEmpty() }` 的 `return` | 跳出那兩列不產生(只有 RET-1) | 範圍 2 帶值 return 只收早退 if;實跑確認 |
+ | S2 | `xs.forEach { if (it == 1) { log(); return@forEach }; log() }` | 刪掉 `return@forEach` | 範圍 2;實跑命中 |
++| S2 | `for (x in xs) { if (x > 3) continue; log() }`、`xs.forEach { if (it == 2) return@forEach; log() }` | 跳出換成 `Unit` | 範圍 2 不帶大括號的 `continue` 與 `return@標籤` |
++| S2 | `scope.launch { xs.forEach { if (it == 3) return@launch }; log() }`、同一支改成 `{ log(); return@launch }` | 前者換成 `Unit`、後者刪掉 `return@launch` | 〈用詞〉標籤指到外層的照收;Kotlin 官方 Returns and jumps |
++| S2 | `scope.launch(ctx) { if (n == 5) return@launch }` | 不產生 | 〈用詞〉標籤就是這一層 |
+ | S3 | `for (i in 0..n) { }` | `for (i in 0..<n) { }` | Kotlin ranges;實跑命中 |
+ | S3 | `for (i in 0 until n) { }` | `for (i in 0..n) { }` | Kotlin 官方 Ranges and progressions |
+ | S3 | `val r = 0..<n` | `val r = 0..n` | Kotlin 官方 Ranges and progressions |
+ | S3 | `for (i in size shr 1 until size) { }`、`await until { ready }`、`val e = -1.0..-0.5` | 範圍那三列不產生 | 範圍 2 ROR 的排除;Kotlin 文法的優先序表 |
+ | S3 | `val d = 0.0..1.0` | 不產生 | 範圍 2 浮點字面值;實跑不命中 |
+ | S3 | `val ok = 3 in 1..n` | 挑到 in 那一列時 `val ok = 3 !in 1..n`(同一行另有 `..` 列) | 實跑兩列都命中;論文 4.1 一行一個 |
+ | S3 | `val b = 3 !in xs` | `val b = 3 in xs` | 實跑:預設比對 `$A in $B` 會連 `!in` 命中,cst 才分得開 |
+ | S3 | `when (n) { in 1..3 -> a(); !in 5..6 -> b() }` | `in` 那一列只命中 `in 1..3`,壞法 `!in 1..3` | 實跑命中一處 |
+ | S3 | `for (x in xs) { }` | `in` 那兩列不產生 | 實跑不命中 |
+ | S4 | `this.count = 3`、`count += 2`、`_state.value = v` | 刪掉那一行陳述 | Arcmutate 刪欄位賦值;實跑命中 |
+@@ -234,18 +242,18 @@ S1–S5 的命中結果是 2026-11-23 用 ast-grep 0.51.2 對試做規則實跑
+ ## 回退
+ 
+ 1. 單列撤掉:照第二批〈回退〉第 1 項(拿掉型錄列、規則、樣本標記,列號加進 `已撤列號:`,撤之前抄「依列號」數字進 Verification,推之前跑 check.py)。
+ 2. 整批撤掉:第 1 項對第四批每一列各做一次,刪掉 `samples/choice-batch4.kt` 與 `rules-choice/ret.yml`;`CHOICE_CATEGORIES` 的 `RET` 可以留(表裡沒有 RET 列時不會擋);型錄說明段的第四批段落、〈統計〉、Systems/kotlin規則包 的 `about_code` 與 WHY、母計劃〈天花板〉第 1 條逐一改回或補一句「第四批已撤」。S5、S6、S9、S10 照各自的跳過條件,不用改測試。
+ 3. 已記的處置照第一版以 (檔, 行指紋) 為單位續用,撤列後的外溢同第三批〈回退〉第 3 項。
+ 
+ ## 天花板
+ 
+ 1. 只收這六類;路線總圖第 5 步(取整、時區、時間邊界、時間單位)另開。
+ 2. 語法樹沒有型別:RET 只認寫明的回傳型別(型別別名、推斷的回傳型別漏判),回傳的運算式是 lambda、匿名函式、函式參照(`::foo`)、`object : …` 時不收;範圍與賦值的編不過見〈實務隱患〉;早退 if 的智慧轉型排除是字面近似。
+-3. 跳出那兩列只收早退 if 裡的(理由見〈不做〉);早退 if 包在另一個排在最後的 if 裡時,拿掉也可能等價,沒有排除,由人放行。
++3. 跳出那兩列只收早退 if 裡的(理由見〈不做〉);早退 if 包在另一個排在最後的 if 裡時,拿掉也可能等價,沒有排除,由人放行。`return@標籤` 認不出是不是這一層時(自己寫了標籤的 `forEach me@{ … return@me }`、lambda 放在括號裡的 `forEach({ … })`)也照收,由人放行。
+ 4. 錨點看起始那一行:賦值或 `return` 寫成好幾行、這次只改到中間某一行時挑不到(跟前幾批同一個取捨);收款金額這種跨行的 `copy(…)` 只改其中一個欄位時會漏。
+ 5. 處置以「行」為單位(第一版取捨)。
+ 
+ ## 審計修正紀錄
+ 
+ - r1(2026-12-25,4 席):26 條/blocking 6/回傳種類清單漏列、if 以外的跳出刪了編不過、`until` 換 `..` 沒顧優先序、編不過的記法與第 1 步已上線兩處寫錯;全部折入,跳出改成只收早退 if。
+ - 卷證:`governance/review-reports/選擇點表第四批常用語法/`
+diff --git a/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md b/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
+index 7a65f500423996d96ae0b2cb599d82ceabae3698..d68f359d0172b723c8b167cbc10ef15d21e85013 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
++++ b/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
+@@ -103,21 +103,21 @@ summary: |-
+   PITFALL:C-18(刪掉呼叫陳述)規則正面寫 inside: {kind: statements} 時,ast-grep 把整個外層陳述清單當次要標記與 metaVariables.multi.secondary 塞進每個命中,長函式的輸出是命中數乘函式大小(1000 行函式 313MB、1500 條呼叫超過讀取上限) [出處:代碼審 code-改動選擇點 r1 r1;ast-grep 0.51.2 實測] [根因:關聯規則(inside/has)命中的節點會被記成次要標記] [修法:改寫成 not: {any: [inside: {not: {kind: statements}}, …]} 的雙重否定,否定裡的關聯不記;同一份輸出降到 2.4MB,樣本與一個 419 支檔的真實專案逐筆比對命中集合相同] [test:t_choice_scan_per_file]
+   WHY:check.py 的 --sg 由 sg_arg 一處解析,主流程與 --catalog-only 共用:--catalog-only 跑選擇點樣本時帶 --sg 用它、沒帶才找 PATH,--sg 後面沒給路徑 rc 2 [出處:代碼審 code-改動選擇點 r1 a3;[[Projects/改動選擇點都要有需求守住_計劃]] 範圍 6] [因:原本 --catalog-only 只看 PATH,帶了 --sg 也印沒裝 ast-grep] [test:t_choice_ledger_write_semantics]
+   WHY:選擇點表第二批(C-32 到 C-37,NUL 類 ?: 與 ?.、.let、接收者 combine、LaunchedEffect 與 remember 的 key)只收網上有公開來源點名、一對一換成兄弟寫法照樣編得過、行為不同、單元測試分得出的寫法;不收 runCatching 改寫與 Flow catch 換位置(多節點)、頂層 combine 換 zip(zip 沒有頂層版本)、launch 與 async 這類回傳型別不同的互換、== 換 ===(論文附錄 A.1.23 只換對應的否定);原本也不收 remember 與 rememberSaveable(理由「單元測試分不出」),2026-12-01 第五批翻案收 rememberSaveable → remember,見 [[Projects/選擇點表Android業務寫法_計劃]];不收清單的全文在型錄〈選擇點表〉說明段 [出處:[[Projects/選擇點表第二批常見誤用寫法_計劃]]] [因:每列都要能機械產生、單元測試分得出,不然只會累積等價存活與放行] [不選:把 Detekt 規則點名的寫法全收] [test:t_choice_samples_batch2]
+   PITFALL:第二批規則正面寫 inside(父節點是 navigation_expression、帶尾隨 lambda 的 call_suffix)時,ast-grep 把外層整條鏈或整個尾隨 lambda 當次要標記塞進每個命中,巢狀 remember 與長 ?. 鏈的輸出平方成長、撞 64MB 上限整支檔記驗不了 [出處:代碼審 code-選擇點第二批 r1 r1 r2;ast-grep 0.51.2 實測] [根因:關聯規則命中的節點被記成次要標記] [修法:改寫成 not inside not X 的雙重否定,命中集合不變] [同族:C-18 正面寫 inside statements;第三批的作用域 C-38、C-39(has 加 precedes 配對)、C-50 LAZY 的 await/join 排除、C-48、C-49 replay 的外層呼叫限定、C-51、C-52 DROP_* 的型別名限定、C-53 NonCancellable 的 withContext 唯一引數限定;第五批 16 條全部(都用到 has),其中 C-60、C-61 往上 stopBy: end 找 popUpTo、C-70、C-71 往上找最近一層 doWork 函式;第四批 RET 六列 C-72~C-77、跳出 C-78、C-79、賦值 C-80、拿掉呼叫 C-89~C-91;形狀判準見下一條 WHY] [repro:巢狀 300 層 remember(k) 正寫 444MB、雙重否定 0.44MB;作用域規則巢狀 100 層正寫 46MB、雙重否定 77KB;C-48 巢狀 200 層正寫 73MB、雙重否定 194KB;C-53 巢狀 200 層正寫 90MB、雙重否定 197KB] [test:t_choice_scope_rule_output] [觸發:關聯規則正面寫 inside 或 has,而被命中的外層節點很大(長鏈、大 lambda)] [不適用:外層節點固定很小、或沒用關聯規則的列]
+   WHY:第三批的關聯規則照一條判準選雙重否定的形狀:規則用到往下找(has/precedes)或 inside 往上超過兩層的(C-38、C-39、C-48~C-53;第五批 C-56~C-71 全部;第四批 C-72~C-80、C-89~C-91),整條關聯規則外包一層 not: {not: …};只往上兩層、不往下找的(C-40~C-47、第四批 C-87、C-88)照第一版 C-19~C-31 一字不差正面寫 inside,不包雙重否定;只在單層 not 裡用 has 當排除條件的(第四批 C-81、C-83、C-86)也不包,not 裡比到的節點不會進次要標記。C-18 與第二批 C-34~C-37 是既有的「把 not 放進關聯規則裡」(not: {inside: {not: X}})寫法,其中 C-36、C-37 也往下 has、往上超過兩層,是這條判準之前就有的既有例外,不追改 [出處:代碼審 code-選擇點第三批 r1 a2、r2 a2] [因:往下找或多層鏈逐層把 not 塞進去要每層各自證等價、容易寫錯,整條外包只多一層否定、命中集合不變;只往上兩層的跟第一版同形,不另立第二種寫法] [代價:正面寫的方法名列遇到巢狀帶尾隨 lambda 時輸出平方成長(巢狀 200 層 C-40 約 23.8MB、第一版 C-19 同形輸入 23.5MB,包雙重否定約 0.14MB);兩個真實專案最大檔只多約 3KB 與 2KB] [不選:方法名各列也包雙重否定(跟第一版兩種寫法並存、寫明的條件對不上實況,代碼審 r2 a2);第三批改成第一種形狀(多層鏈改不等價)] [test:t_choice_rule_shape_batch3]
+   WHY:選擇點表第三批收「業務情境寫法」(兩種寫法都合法、編得過、單元測試分得出,哪一個對看業務需求,每列「為什麼行為不同」欄寫要詰問的業務問題),並翻案把 coroutineScope/supervisorScope 從「不收」清單拿出來改收 [出處:[[Projects/選擇點表第三批業務情境寫法_計劃]];使用者 2026-11-21 選「前五名加中段四條」] [因:2026-11-21 調研用 runTest 實測 async 形狀兩種寫法結果不同、沒有掛住;等價只發生在大括號裡少於兩個子協程時,由規則排除] [不選:永遠只有一邊對的寫法(歸靜態告警);collectLatest 照舊不收] [test:t_choice_samples_batch3]
+   PITFALL:選擇點樣本測試只照列號與檔名篩 choice_sample_problems 的問題時,規則寫壞到 ast-grep 整批跑不起來,回報的列號是 <choice-samples>、被篩掉,測試靜默變綠 [出處:2026-11-22 第三批實作自我改壞(C-53 的 finally 排除改成未知節點種類,t_choice_samples_batch3 照綠)] [根因:篩選條件沒收 <choice-samples> 那一筆] [修法:篩選另收列號是 <choice-samples> 的問題] [同族:t_choice_samples_batch2 的 _cb2_s6_filter 同樣沒收,回頭條件見下一行] [test:t_choice_samples_batch3]
+   REVISIT:2026-12-22 補 t_choice_samples_batch2 在 ast-grep 整批跑不起來時會靜默綠的洞(改成列號不是 C- 開頭的那筆也算紅,同 t_choice_samples_batch3 的做法)
+   WHY:選擇點的等級表 CHOICE_TIERS 寫死在 check.py、緊鄰 CHOICE_CATEGORIES,choice_tables 交出的表多一個 tiers 鍵,自檢(鍵兩邊一一對上、值只准 int 1 到 3,布林值與字串都算錯)跟「列的類別不在詞表內」同一個慣例、有問題整張表判壞 [出處:[[Projects/選擇點挑法易混淆寫法優先_計劃]] 設計審 r1、r2 邊界席] [因:類別與等級要互擋,值壞了那一類會靜默掉到別級;型錄加等級欄等於第二個等級來源] [不選:型錄表格加等級欄] [test:t_choice_tables_tier_mismatch_reported]
+   WHY:選擇點表第五批(Android 業務寫法,C-56~C-71)收 Android 框架的業務選擇——rememberSaveable 換 remember、Room OnConflictStrategy、popUpTo/popBackStack 的 inclusive、launchSingleTop、WorkManager 同名工作政策(一次性與週期各三列)、doWork 裡 Result.retry() 與 Result.failure() 互換——只收 2026-12-01 調研分級高、在 Robolectric 本機測試實測兩種寫法都編得過且分得出的 7 組;同時翻案第二批「remember 與 rememberSaveable 單元測試分不出」的不收理由(StateRestorationTester 分得出),只收 rememberSaveable → remember 方向(反方向存不進 Bundle 的型別會在儲存時崩潰);規則都用到 has,全部外包雙重否定(inclusive 巢狀 200 層正寫約 66MB、包了 192450 位元組;doWork 500 行正寫約 23MB、包了 284476 位元組(2026-12-01 代碼審 r1 後用真規則重量)) [出處:[[Projects/選擇點表Android業務寫法_計劃]]] [因:分帳本 Android 實驗最常碰到的業務決定(畫面狀態要不要存、主鍵衝突、返回堆疊)表裡一列都沒有,AI 自己做的選擇測試守不住也沒人問] [不選:MDroid+ 那類故障注入算子(拿掉權限、塞 null 不是兩邊都合法的業務選擇);調研分級中低的 14 組(REVISIT 再看)] [test:t_choice_samples_batch5]
+-  WHY:選擇點表第四批(常用語法,C-72~C-91,比第五批晚上線)收六類:回傳值換成型別預設值(新類別 RET,六列、放 ret.yml)、刪掉跳出與刪掉賦值(SBR 從刪呼叫擴到刪這兩種陳述)、範圍邊界與屬於(ROR)、takeIf 互換與漏一個 trim/distinct/sorted(API)。跳出只收「早退 if」(沒有 else、當陳述用、條件沒有 null、`!` 開頭記號、isNullOrEmpty/isNullOrBlank)裡的,而且排除拿掉後走到同一個地方的;in 與 !in 用 strictness: cst 才分得開;RET 停在匿名函式、getter、setter [出處:[[Projects/選擇點表第四批常用語法_計劃]]] [因:真專案收款段漏寫回金額會收錯錢、表裡沒有一列挑得到(刪掉賦值那一列會挑到);早退 if 以外的跳出常撐著型別推斷或智慧轉型,拿掉編不過] [不選:is 與 !is 互換(打斷智慧轉型);拿掉 take(n)(Flow 上會掛住);替 catch、when 分支、else 裡的跳出補排除清單(要型別知識,語法樹判不準)] [代價:條件呼叫帶 contract 的自訂函式時智慧轉型排除不到、壞法編不過;早退 if 包在排最後的 if 裡時可能等價,由人放行] [test:t_choice_samples_batch4] [test:t_choice_points_batch4_jump]
++  WHY:選擇點表第四批(常用語法,C-72~C-91,比第五批晚上線)收六類:回傳值換成型別預設值(新類別 RET,六列、放 ret.yml)、刪掉跳出與刪掉賦值(SBR 從刪呼叫擴到刪這兩種陳述)、範圍邊界與屬於(ROR)、takeIf 互換與漏一個 trim/distinct/sorted(API)。跳出只收「早退 if」(沒有 else、當陳述用、條件沒有 null、`!` 開頭記號、isNullOrEmpty/isNullOrBlank)裡的,而且排除拿掉後走到同一個地方的(`return@標籤` 要標籤等於接這個 lambda 的函式名才算,指到外層的照收);in 與 !in 用 strictness: cst 才分得開;RET 停在匿名函式、getter、setter [出處:[[Projects/選擇點表第四批常用語法_計劃]]] [因:真專案收款段漏寫回金額會收錯錢、表裡沒有一列挑得到(刪掉賦值那一列會挑到);早退 if 以外的跳出常撐著型別推斷或智慧轉型,拿掉編不過] [不選:is 與 !is 互換(打斷智慧轉型);拿掉 take(n)(Flow 上會掛住);替 catch、when 分支、else 裡的跳出補排除清單(要型別知識,語法樹判不準)] [代價:條件呼叫帶 contract 的自訂函式時智慧轉型排除不到、壞法編不過;早退 if 包在排最後的 if 裡時可能等價,由人放行] [test:t_choice_samples_batch4] [test:t_choice_points_batch4_jump]
+   WHY:等級表 CHOICE_TIERS 把新類別 RET 放第 2 級,跟 NUL、SBR 同級、先於運算子類 [出處:[[Projects/選擇點挑法易混淆寫法優先_計劃]]] [因:回傳值換成預設值性質接近刪掉陳述,不是兄弟寫法也不是運算子(AI 自定)] [不選:第 1 級、第 3 級] [代價:同一行沒處置過而有運算子壞法的,會改挑 RET] [test:t_choice_pick_tier_api_first]
+   WHY:TEST-27 改由推送前 test-guard 的 tq/no-assertion 守、撤掉提示級 kt-test-no-assertion;TEST-39~42 通電批次寫推送前 test-guard,check.py 的 tq_wiring_problems 驗規則 id 在 _TG_WHY [出處:[[Projects/test-guard補敷衍寫法規則_計劃]]] [因:提示級規則預設不接任何閘,test-guard 推送前會擋]
+   WHY:CHOICE_KILL_HINTS(存活提示「怎麼殺掉它」每類一句)跟 CHOICE_TIERS 同一種寫法:鍵跟 CHOICE_CATEGORIES 一一對上、值是非空字串,choice_tables 自檢(_choice_hint_problems)對不上就把整張選擇點表判壞、choice-points 與 choice-kill 照既有慣例擋下;choice_tables 多輸出 hints,lumos 讀表同 tiers 那條路 [出處:[[Projects/選擇點存活分得開的輸入_計劃]] 範圍 1] [因:提示表壞了不該靜默少印一類] [test:t_choice_kill_hints_table]
+   WHY:[2026-12-05 [[Projects/選擇點變異回報修補_計劃]]]check.py 的 CHOICE_FIRST_CAND({列號: 那一列某個候選樣板},現在是 C-1 到 C-4 的邊界互換)經 choice_tables 交出 first;自檢(_choice_first_cand)放在讀完列之後,只對「表裡有、類別是 ROR」的鍵驗值要是那一列候選之一,不是就整張表判壞(同 CHOICE_TIERS);表裡沒有(撤列、合成型錄)或不是 ROR 的鍵不起作用、不回報;型錄〈選擇點表〉說明段補一句指到常數 [出處:設計審 design-選擇點變異回報修補 r1 邊界、通才席] [因:只看常數本身的自檢會讓撤列或只帶別類的合成型錄整張表判壞] [不選:型錄表格加一欄(要動全部列與 section_table 欄位)] [test:t_choice_tables_first_cand_problems]
+   WHY:型錄自檢程式的讀表函式改成收參數(型錄路徑、列號前綴、規則包目錄、排第一對照表),Kotlin 與 C# 共用同一個引擎,C# 的規則與型錄另放一個目錄;Kotlin 不帶參數時的結果不變,模組載入時不讀 C# 型錄 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 4] [因:C# 型錄的列號前綴、樣本副檔名與額外檢查(需補的 import 一律是無)跟 Kotlin 不同,但表格格式與自檢項目相同,另寫一支會兩邊漂] [不選:替 C# 另寫一支自檢程式] [test:t_cs_choice_catalog_isolated]
+   WHY:[2026-12-06 [[Projects/新專案骨架首推正規路_計劃]]]刪陳述規則 C-18(sbr.yml)的不刪清單多兩支:直接寫在覆寫函式本體的 super.on<大寫開頭>(…),以及直接寫在覆寫 onCreate 本體裡、沒有接收者的 setContent、setContentView、enableEdgeToEdge;父鏈只看直接父層(statements → function_body → 帶 override 的 function_declaration),區域函式、lambda 裡的同名呼叫、非覆寫的同名 onCreate 裡的 setContentView、覆寫函式裡帶接收者的 x.onResume() 照產生刪除壞法(樣本逐行釘),引數與 lambda 內部照掃。分工規則:靠名稱認出、呼叫內部也不值得變異的放乾節點列(整個呼叫判乾),只有刪掉這個呼叫沒意義、內部要照掃的放 C-18 不刪清單(只停用刪除);型錄〈乾節點規則〉說明段寫明。樣本 samples/android-boilerplate.kt [出處:2026-12-03 新 Android 小專案實驗 T7;設計審 design-新專案骨架首推正規路 r1] [因:空白 Activity 範本的 super.onCreate、enableEdgeToEdge、setContent 被當成選擇點要人逐行交代] [不選:加乾節點列(setContent 整個呼叫判乾會連 lambda 裡整棵畫面程式不產生壞法);只看名稱不看覆寫;inside 加 stopBy: end(區域函式的 super.on… 也被排除);排除範本主題檔 Theme.kt(含真分支)] [test:t_skelpush_sbr_framework_calls_sample] [test:t_skelpush_empty_activity_no_choice_points] [test:t_skelpush_catalog_mentions_framework_calls]
+   WHY:自檢程式 check.py 另有 --alert-pack 參數模式,給 Kotlin 以外語言的告警規則包用(跟 --choice-pack 並列;第一個用的是 C# 包 configs/ast-grep/csharp/,家在 [[Systems/csharp規則包]]):規則包目錄、id 前綴、代號前綴、型錄節名、技能文件從命令列給,讀規則檔與訊息格式的判準跟 Kotlin 整套共用同一套;不帶它時 Kotlin 整套與 --choice-pack 的輸出一字不變 [出處:[[Projects/CSharp規則包地基與回合結束檢查_計劃]] 範圍 1(設計審 r1 a1)] [因:另寫一支自檢兩份判準會漂;別的語言的資料不寫進這支檔] [不選:替 C# 另寫一支自檢程式;C# 告警包不自檢] [test:t_kotlin_rulepack_check_unchanged_by_alert_pack]
+   WHY:--alert-pack 讀型錄〈告警型錄〉走共用的 section_table、命中檔歸屬走共用的 _sample_owner(加根目錄參數,不給就是 Kotlin 現行),不另寫一套;--catalog、--skill 明給的檔不在或不是 UTF-8、--catalog-section 明給的節不在都算問題,不印「沒比對」放行 [出處:代碼審 code-CSharp規則包地基 r1 a1、a2、c3、c4(governance/review-reports/code-CSharp規則包地基/r1-intake.md)] [因:兩套讀表的欄位規則會漂(短列被吞、多一格照過);路徑或節名打錯時文件對規則那半邊檢查會靜默消失] [不選:保留「沒比對」放行;另寫 _alert_owner] [test:t_csharp_rulepack_catalog_table_checks]
+   PITFALL:共用自檢 --alert-pack 下,--catalog、--skill 指的檔或規則包裡的規則檔讀不了(沒權限、不是 UTF-8、是資料夾或具名管道)時,輸出是一整段 traceback 或卡著不結束,看不出是哪支檔 [出處:[[Projects/CSharp資安靜態檢查_計劃]] 範圍 7(地基代碼審第二輪放行時留下)] [根因:讀檔只接了「檔不在」與型錄檔、技能文件的「不是 UTF-8」,其餘沒人接;規則檔逐檔讀的那一步 Kotlin 整套也在用,不能直接改行為] [修法:讀之前先看是不是一般檔,分成不在、是資料夾、不是一般檔、讀不到四種各回一行問題;規則檔那一步加預設關的 errors 參數,只有 --alert-pack 傳] [test:t_csharp_rulepack_alert_read_oserror]
+   PITFALL:規則檔放成自檢讀不到、掃描工具卻照載的樣子(副檔名 .yaml、放在子資料夾、接在帶註解的分隔線後面、檔頭 BOM 而 id: 在第一行、寫成 id :)時,告警包自檢照樣通過,那條規則一道檢查都沒經過 [出處:[[Projects/CSharp資安靜態檢查_計劃]] 設計審第一、二輪] [根因:自檢的每一道守衛都從自己讀到的規則清單出發,沒跟掃描工具實際載入的對過] [修法:跟掃描工具實際載入的清單對(scan --inspect entity),多載、少載兩個方向都比;問不到算問題、不當通過] [test:t_csharp_rulepack_loaded_rules_match]
+diff --git a/docs/lumos-toolchain-knowledge/Verification/2026-12-25_選擇點第四批上線前實測.md b/docs/lumos-toolchain-knowledge/Verification/2026-12-25_選擇點第四批上線前實測.md
+index 4942329439c5f653156af4e5e83410ec48da135f..52abd00332db9a82024e34d148731d3d79062964 100644
+--- a/docs/lumos-toolchain-knowledge/Verification/2026-12-25_選擇點第四批上線前實測.md
++++ b/docs/lumos-toolchain-knowledge/Verification/2026-12-25_選擇點第四批上線前實測.md
+@@ -23,39 +23,41 @@ plan_refs:
+ 
+ - 機器 MacBookPro18,1;ast-grep 0.51.2;python3.14。加入前:主線當時的版本;加入後:第四批分支。
+ - 專案(匿名):甲是第二、三、五批量過的同一個;乙是另一個真實 Android 專案(125 支 `.kt`)。各複製一份到暫存區,取 `git log --no-merges -10 -- '*.kt'` 那 10 個提交,固定、不抽樣。
+ - 每個提交跑一次 `lumos choice-points --diff <提交>^..<提交> --repo <專案>`,從「統計」行取數字。
+ 
+ ### 結果
+ 
+ | 項目 | 甲 加入前 | 甲 加入後 | 乙 加入前 | 乙 加入後 | 門檻 |
+ |---|---|---|---|---|---|
+ | a. 改動行有選擇點的比例 | 156/2036 = 7.7% | 211/2036 = 10.4% | 163/1131 = 14.4% | 201/1131 = 17.8% | 增加 ≤ 10 個百分點 |
+-| b. 每個提交耗時(最慢) | 4.43 秒 | 5.91 秒 | 3.96 秒 | 6.27 秒 | ≤ 10 秒 |
++| b. 每個提交耗時(最慢) | 4.43 秒(只量兩個提交) | 4.66 秒(10 個都量) | 3.96 秒(只量兩個提交) | 4.48 秒(10 個都量) | ≤ 10 秒 |
+ | b. 驗不了的檔數(加總) | 0 | 0 | 0 | 0 | 不增加 |
+ | b. 壞法超過 30 的提交數 | 2 | 2 | 1 | 1 | 不增加 |
+ | c. 最大檔掃描輸出 | 760,821 位元組 | 977,862 位元組 | 256,434 位元組 | 262,636 位元組 | ≤ 16MB |
+ 
+-- 耗時量的是每個專案改動行數最多的兩個提交(甲 71a0c1b、ab4df1f,乙 c1f6e3a、c49ba60),一次跑一個,當時機器負載約 20;同一天在負載超過 100 時全部 20 個提交前後都量到最慢 12 到 13 秒,前後一樣慢,是機器忙不是規則慢。
++- 耗時:加入後是代碼審第一輪修完的版本,20 個提交一次跑一個、全部量過,機器負載 13 到 25。加入前只量每個專案改動行數最多的兩個提交(甲 71a0c1b、ab4df1f,乙 c1f6e3a、c49ba60),負載約 20。負載超過 100 時同樣 20 個提交加入前後都量到最慢 12 到 13 秒:機器很忙時會超過 10 秒門檻,兩個版本一樣。
++- 其他數字是代碼審第一輪之前的版本量的;第一輪改了跳出標籤與空集合兩處規則,兩個專案全部 `.kt` 檔重掃,C-74、C-75、C-76、C-78、C-79 命中數修前修後相同。
+ - 原本就有壞法、加入後改挑第四批或別列的行:甲 25、乙 21(一行一個壞法,總數不變)。
+ - 被挑中次數(甲):C-80 賦值 31、C-89 trim 13、C-78 跳出(大括號)10、C-72 回傳 Boolean 7、C-87 takeIf 7、C-77 可空 4、C-79 跳出(不帶大括號)3、C-84 in 3、C-73 回傳整數 2。
+ - 被挑中次數(乙):C-89 trim 12、C-74 回傳 List 11、C-79 跳出(不帶大括號)9、C-86 when 分支 in 7、C-87 takeIf 7、C-78 跳出(大括號)5、C-72 回傳 Boolean 3、C-80 賦值 2、C-85 !in 2、C-77 可空 1。
+ - 其餘列(C-75、C-76、C-81、C-82、C-83、C-88、C-90、C-91)兩個專案這 20 個提交都是 0 次,規則對真實程式的命中只有樣本與實編撐著。
+ - RET 六列讓「原本沒有壞法、加了才有」的行:甲 10 行(全部新增 55 行)、乙 11 行(全部新增 38 行)(給計劃 2027-03-31 那條回頭條件對照)。
+ 
+ ## S11:實編
+ 
+ ### 量法
+ 
+ - 測試品質實驗室的 Android 專案(AGP、Kotlin、Gradle 版本照該專案的版本檔)複製一份到暫存區,正式碼換成 35 支獨立小檔:20 列每列至少一支,跳出、回傳、範圍、賦值幾列各放好幾種寫法(帶值與不帶值、迴圈、lambda 標籤、運算式本體、`step`、StateFlow 賦值)。
+ - 壞法由第四批分支的選擇點程式產生,不手寫;每支檔各自一個 package,一次套上全部 35 個再編,錯誤會指名是哪一支檔。
+ - 四次編譯:基準與改壞、開與不開 `allWarningsAsErrors` 各一次。
+ 
+ ### 結果
+ 
+ - 四次都編得過,沒有任何警告或錯誤。`if (n > 100) Unit` 那一列在 `allWarningsAsErrors` 下也過。
++- 代碼審第一輪後補編:指到外層的 `return@標籤`(帶與不帶大括號)、自己寫標籤的、不帶大括號的 `continue` 與 `return@forEach`,原寫法與套上壞法的寫法都編得過、沒有警告(手寫的壞法,只編沒開 `allWarningsAsErrors` 那一種)。
+ - 防假綠:放一支呼叫不存在函式的檔 → 編譯失敗並指名那支檔;開 `allWarningsAsErrors` 時放一支呼叫已棄用函式的檔 → 失敗,不開時只印警告。每次編譯的輸出都看得到編譯任務真的有跑。
+ 
+ ## 天花板
+ 
+ - 實編用的是最小例子:真專案裡「賦值刪掉後延後初始化的變數沒值」「`.sorted()` 接在 Set 上」這類計劃〈實務隱患〉寫明的編不過沒有逐一試,上線後看 `gov --stats` 的無效壞法比例。
+ - 兩個專案、20 個提交,不能代表 Android 專案的一般分布。
+diff --git a/scripts/lumos_tests/test_107_choice_points.py b/scripts/lumos_tests/test_107_choice_points.py
+index 48cd33e793854b2056d8d1af6c4c56be26332a69..6e756dbc8f05706b17e92bd40757b5ae1fabb724 100644
+--- a/scripts/lumos_tests/test_107_choice_points.py
++++ b/scripts/lumos_tests/test_107_choice_points.py
+@@ -285,20 +285,28 @@ _CB2_S6_MISS = (("C-33", "// 取使用者"), ("C-33", "/* 註 */ ?.name"), ("C-3
+ def _cb2_util_block(text, rid, name):
+     """規則檔裡 id 是 rid 那一份文件的 utils 底下 name 那一段(到下一個同層鍵為止)的原文;找不到回 None。"""
+     import re as _re
+     for doc in _re.split(r"^---\s*$", text, flags=_re.M):
+         if _re.search(rf"^id:\s*{_re.escape(rid)}\s*$", doc, _re.M):
+             m = _re.search(rf"^  {_re.escape(name)}:\n(?:(?:    .*|)\n)*", doc, _re.M)
+             return m.group(0).rstrip() if m else None
+     return None
+ 
+ 
++_CB4_IDS = {f"C-{i}" for i in range(72, 92)}   # 第四批上線的列號(計劃範圍 1 的順序;比第五批晚上線,所以接在 C-71 後面)
++
++
++def _cb4_without(tables):
++    """濾掉第四批列的表(第二、三、五批的 S7 釘值是第四批加入前的結果)。跟第四批的列號常數一起放在最早用到的這支檔:第四批的測試檔刪了也不會讓舊批次紅。"""
++    return _choice_only(tables, ids={r["id"] for r in tables["choice"]} - _CB4_IDS)
++
++
+ _CB2_IDS = {f"C-{i}" for i in range(32, 38)}   # 第二批實際上線的列號(第三批計劃範圍 4:第三批的缺口不紅在第二批的測試裡)
+ 
+ 
+ def _cb2_s6_filter(probs, have):
+     """樣本核對的問題 → 只留第二批的:出在 choice-batch2.kt 的,或列號是表裡還在的 C-32 到 C-37。"""
+     return [x for x in probs if "choice-batch2.kt" in x[1] or x[0] in have & _CB2_IDS]
+ 
+ 
+ def t_choice_samples_batch2():
+     """[第二批 S6] 真規則對第二批樣本檔:每條第二批規則命中該命中的、不命中不該命中的;不命中包含註解前的 `?.`、單獨成陳述的 `.let`、
+diff --git a/scripts/lumos_tests/test_108_choice_cov.py b/scripts/lumos_tests/test_108_choice_cov.py
+index 9885dafc4f655121a1673aeda11f219c3c2e7cfe..fc17c52f20433fa37be58b376e02e5d6058ea11b 100644
+--- a/scripts/lumos_tests/test_108_choice_cov.py
++++ b/scripts/lumos_tests/test_108_choice_cov.py
+@@ -213,38 +213,40 @@ def t_choice_scope_rule_output():
+                       str(res["neg"][:2]))
+                 check(f"S9 {lab} {label}:命中 {n_hit} 處、跟拿掉雙重否定時相同", len(hits) == n_hit and hits == res["pos"][2],
+                       f"{len(hits)} vs {len(res['pos'][2])}")
+                 if grows:
+                     check(f"S9 {lab} {label}:拿掉雙重否定的輸出至少是 10 倍(雙重否定確實在壓輸出量)", res["pos"][1] >= 10 * max(size, 1),
+                           f"{res['pos'][1]} vs {size}")
+ 
+ 
+ def _cb3_rule_shape(doc):
+     """規則文件 → (要不要包雙重否定, `rule:` 頂層有沒有包, 別處有沒有雙重否定)。要包:去掉註解行後用到 has 或 precedes(往下找),
+-    或 inside 巢狀超過兩層(往上超過兩層);照 Systems/kotlin規則包 那條雙重否定形狀的 WHY。"""
++    或 inside 巢狀超過兩層、一路往上找(往上超過兩層);`rule:` 頂層單層 `not: {has: …}` 只當排除條件,不進次要標記,不算往下找。
++    照 Systems/kotlin規則包 那條雙重否定形狀的 WHY。"""
+     code = [ln for ln in doc.split("\n") if ln.strip() and not ln.lstrip().startswith("#")]
+-    down = any(_re_mod.search(r"\b(has|precedes):", ln) for ln in code)
++    down = any(_re_mod.search(r"\b(has|precedes):", ln) for ln in code if not ln.startswith("  not: {has:"))
++    far = any(_re_mod.search(r"inside:\s*\{\s*stopBy: end\b", ln) for ln in code)
+     depth, stack = 0, []
+     for ln in code:
+         ind, body = len(ln) - len(ln.lstrip()), ln.strip()
+         while body.startswith("- "):
+             ind, body = ind + 2, body[2:].lstrip()
+         while stack and stack[-1][0] >= ind:
+             stack.pop()
+         depth = max(depth, sum(c for _i, c in stack) + body.count("inside:"))
+         if body.endswith(":"):
+             stack.append((ind, 1 if body == "inside:" else 0))
+     top = any(code[i] == "  not:" and code[i + 1] == "    not:" and "rule:" in code[:i] for i in range(len(code) - 1))
+     nested = [i for i in range(len(code) - 1) if code[i].strip() in ("not:", "- not:")
+               and code[i + 1].strip() == "not:" and len(code[i + 1]) - len(code[i + 1].lstrip()) > len(code[i]) - len(code[i].lstrip())]
+     other = any(_re_mod.search(r"not:\s*\{\s*not:", ln) for ln in code) or any(not (code[i] == "  not:" and "rule:" in code[:i]) for i in nested)
+-    return down or depth > 2, top, other
++    return down or far or depth > 2, top, other
+ 
+ 
+ def t_choice_rule_shape_batch3():
+     """[第三批 S11] 真 api.yml 的第三批每一條規則:用到往下找(has/precedes)或 inside 往上超過兩層的,`rule:` 頂層必須是 not: {not: …};
+     其餘不准包雙重否定(照第一版 C-19~C-31 正面寫)。表裡已沒有、規則檔裡也沒有的列號跳過;一條第三批規則都沒有時整段跳過(撤列)。
+     判準來源:計劃 S11 條款與預期值表 S11 兩列(代碼審 code-選擇點第三批 r2 a2:兩種形狀的適用條件要有測試守,不靠筆記文字)。
+     翻紅釘:C-40 改回包雙重否定 → C-40 那條紅;C-38 拿掉雙重否定 → C-38 那條紅。"""
+     kp = _ktpack()
+     api = (kp.CHOICE / "rules-choice" / "api.yml").read_text(encoding="utf-8")
+     docs = {}
+diff --git a/scripts/lumos_tests/test_choice_batch4.py b/scripts/lumos_tests/test_choice_batch4.py
+index 2db20277eab3dca73eaac831082ccc4398226efb..c7773d114a412680b630a2730224f4951e37edbb 100644
+--- a/scripts/lumos_tests/test_choice_batch4.py
++++ b/scripts/lumos_tests/test_choice_batch4.py
+@@ -2,21 +2,20 @@
+ # SPDX-License-Identifier: MIT
+ # test_choice_batch4:測試總檔的分檔,由 scripts/test_lumos.py 在它自己的命名空間裡載入,不單獨執行。
+ # 改完要跑 lumos anchor approve;新功能的測試另開 test_<主題>.py(不帶編號)。
+ # ruff: noqa: F821
+ 
+ 
+ # ═══ 選擇點表第四批(Projects/選擇點表第四批常用語法_計劃)═══
+ # 判準來源:計劃〈預期值表〉S1–S7、S9、S10 各列(輸入照抄、預期照抄)。做法同第二、三、五批:S1–S4 測 lumos 這一側(錨點、編輯、選行),
+ # 規則文字寫在測試裡、列是合成的(不讀真型錄、不讀真規則,撤列不會讓它們紅);真規則該不該命中由 S5 讀真規則與真樣本核對。
+ _CB4_SKIP = "本機沒有 ast-grep,真掃描那半跳過;CI 裝了 0.51.1 會跑預期值表逐列"
+-_CB4_IDS = {f"C-{i}" for i in range(72, 92)}   # 第四批上線的列號(計劃範圍 1 的順序;比第五批晚上線,所以接在 C-71 後面)
+ _CB4_KINDS = ("additive_expression as_expression bin_literal boolean_literal call_expression character_literal check_expression comparison_expression "
+               "conjunction_expression disjunction_expression elvis_expression equality_expression hex_literal if_expression indexing_expression "
+               "infix_expression integer_literal long_literal multiplicative_expression navigation_expression null_literal parenthesized_expression "
+               "postfix_expression prefix_expression range_expression real_literal simple_identifier string_literal this_expression try_expression "
+               "unsigned_literal when_expression").split()
+ _CB4_FN_STOP = "{any: [{kind: function_declaration}, {kind: anonymous_function}, {kind: getter}, {kind: setter}]}"
+ 
+ 
+ def _cb4_ret_rule(rid, kind, ty, lit):
+     """回傳值換成預設值那六列的測試用規則:kind、ty 是宣告的回傳型別節點與樣式,lit 是不收的預設值本身。"""
+@@ -32,42 +31,45 @@ def _cb4_jump_rule(rid, brace):
+     def at(what):
+         up = f"inside: {{kind: control_structure_body, inside: {{matches: {what}}}}}"
+         return f"inside: {{kind: statements, {up}}}" if brace else up
+     loops = "{any: [{kind: for_statement}, {kind: while_statement}, {kind: do_while_statement}]}"
+     return (f"id: {rid}\nlanguage: kotlin\nutils:\n  code: {{not: {{any: [{{kind: line_comment}}, {{kind: multiline_comment}}]}}}}\n"
+             "  early:\n    kind: if_expression\n    inside: {kind: statements}\n    not:\n      any:\n        - has: {regex: '^else$'}\n"
+             "        - has: {field: condition, regex: '\\bnull\\b|!|\\bisNullOr(Empty|Blank)\\b'}\n"
+             "  last: {all: [{matches: early}, {nthChild: {position: 1, reverse: true, ofRule: {matches: code}}}]}\n"
+             f"  loop: {{all: [{{matches: last}}, {{inside: {{kind: statements, inside: {{kind: control_structure_body, inside: {loops}}}}}}}]}}\n"
+             "  fun: {all: [{matches: last}, {inside: {kind: statements, inside: {kind: function_body}}}]}\n"
+-            "  lam: {all: [{matches: last}, {inside: {kind: statements, inside: {kind: lambda_literal}}}]}\n"
++            "  own: {kind: lambda_literal, inside: {kind: annotated_lambda, not: {has: {kind: label}}, inside: {kind: call_suffix, inside: {kind: call_expression,\n"
++            "    any: [{has: {kind: simple_identifier, pattern: $L}},\n"
++            "      {has: {kind: navigation_expression, has: {kind: navigation_suffix, has: {kind: simple_identifier, pattern: $L}}}}]}}}}\n"
++            "  lam: {all: [{matches: last}, {inside: {kind: statements, inside: {matches: own}}}]}\n"
+             f"rule:\n  kind: jump_expression\n  all:\n    - not: {{regex: '^throw'}}\n    - {at('early')}\n"
+             f"    - not: {{all: [{{regex: '^continue$'}}, {{{at('loop')}}}]}}\n    - not: {{all: [{{regex: '^return$'}}, {{{at('fun')}}}]}}\n"
+-            f"    - not: {{all: [{{regex: '^return@\\w+$'}}, {{{at('lam')}}}]}}\n")
++            f"    - not: {{all: [{{regex: '^return@\\w+$'}}, {{has: {{kind: label, pattern: $L}}}}, {{{at('lam')}}}]}}\n")
+ 
+ 
+ def _cb4_pat(rid, pat, extra=""):
+     return f"id: {rid}\nlanguage: kotlin\nrule:\n  pattern: {{context: '{pat}', strictness: cst}}\n{extra}"
+ 
+ 
+ def _cb4_call(rid, name, empty):
+     tail = ", has: {kind: call_suffix, regex: '^\\(\\s*\\)$'}" if empty else ""
+     return (f"id: {rid}\nlanguage: kotlin\nrule:\n  kind: navigation_suffix\n  regex: '^(\\?\\.|\\.)\\s*{name}$'\n"
+             f"  inside: {{kind: navigation_expression, inside: {{kind: call_expression{tail}}}}}\n")
+ 
+ 
+ _CB4_RULES = {
+     "bool": _cb4_ret_rule("C-72", "user_type", "^Boolean$", "^(true|false)$"),
+     "int": _cb4_ret_rule("C-73", "user_type", "^(Int|Long)$", "^-?0([xXbB]0+)?L?$"),
+-    "list": _cb4_ret_rule("C-74", "user_type", "^List\\s*<", "^(emptyList|listOf)\\s*(<.*>)?\\s*\\(\\s*\\)$"),
+-    "set": _cb4_ret_rule("C-75", "user_type", "^Set\\s*<", "^(emptySet|setOf)\\s*(<.*>)?\\s*\\(\\s*\\)$"),
+-    "map": _cb4_ret_rule("C-76", "user_type", "^Map\\s*<", "^(emptyMap|mapOf)\\s*(<.*>)?\\s*\\(\\s*\\)$"),
++    "list": _cb4_ret_rule("C-74", "user_type", "^List\\s*<", "^(emptyList|listOf|mutableListOf|arrayListOf)\\s*(<.*>)?\\s*\\(\\s*\\)$"),
++    "set": _cb4_ret_rule("C-75", "user_type", "^Set\\s*<", "^(emptySet|setOf|mutableSetOf|hashSetOf|linkedSetOf)\\s*(<.*>)?\\s*\\(\\s*\\)$"),
++    "map": _cb4_ret_rule("C-76", "user_type", "^Map\\s*<", "^(emptyMap|mapOf|mutableMapOf|hashMapOf|linkedMapOf)\\s*(<.*>)?\\s*\\(\\s*\\)$"),
+     "nullable": _cb4_ret_rule("C-77", "nullable_type", "\\?$", "^null$"),
+     "jump": _cb4_jump_rule("C-78", True),
+     "jump1": _cb4_jump_rule("C-79", False),
+     "assign": ("id: C-80\nlanguage: kotlin\nrule:\n  kind: assignment\n  all:\n    - inside: {kind: statements}\n"
+                "    - not: {inside: {stopBy: end, any: [{kind: anonymous_initializer}, {kind: secondary_constructor}]}}\n"),
+     "to": _cb4_pat("C-81", "$A..$B", "  not: {has: {any: [{kind: real_literal}, {kind: prefix_expression, has: {kind: real_literal}}]}}\n"),
+     "less": _cb4_pat("C-82", "$A..<$B"),
+     "until": _cb4_pat("C-83", "$A until $B", "  not: {has: {any: [{kind: infix_expression}, {kind: lambda_literal}]}}\n"),
+     "in": _cb4_pat("C-84", "$A in $B"),
+     "notin": _cb4_pat("C-85", "$A !in $B"),
+@@ -101,25 +103,20 @@ _CB4_ROWS = {
+     "sorted": _cb2_row("C-91", "API", "方法名", special="drop_call"),
+ }
+ _CB4_RET_KEYS = ("bool", "int", "list", "set", "map", "nullable")
+ 
+ 
+ def _cb4_ids(rows):
+     """表裡還在的第四批列號(_CB4_IDS 跟表取交集)。"""
+     return {r["id"] for r in rows} & _CB4_IDS
+ 
+ 
+-def _cb4_without(tables):
+-    """濾掉第四批列的表(第二、三、五批的 S7 釘值是第四批加入前的結果)。"""
+-    return dict(tables, choice=[r for r in tables["choice"] if r["id"] not in _CB4_IDS])
+-
+-
+ def _cb4_muts(src, keys):
+     """用 keys 那幾條測試規則掃 src 的每一行 → {行號: (列號, 換掉後那一行去頭尾空白)}。"""
+     n = len(src.split("\n"))
+     out = {}
+     for p in _cb_points(_CB4_RULES, src, list(range(1, n + 1)), [_CB4_ROWS[k] for k in keys], list(keys), skip=_CB4_SKIP):
+         mu = p["mutant"] or {}
+         if mu:
+             out[p["line"]] = (mu["row"], (mu.get("identity") or {}).get("new", "").strip())
+     return out
+ 
+@@ -158,57 +155,65 @@ def t_choice_points_batch4_return():
+         ("fun Boolean.toBit(): Int { return if (this) 1 else 0 }", "fun Boolean.toBit(): Int { return 0 }"),
+         ("fun f() = 1", None),
+         ("fun ids(xs: List<Int>): Set<Int> { return xs.toSet() }", "fun ids(xs: List<Int>): Set<Int> { return emptySet() }"),
+         ("fun idx(xs: List<Int>): Map<Int, Int> { return xs.associateWith { it } }", "fun idx(xs: List<Int>): Map<Int, Int> { return emptyMap() }"),
+         ("fun big(): Long { return 5L }", "fun big(): Long { return 0 }"), ("fun zero(): Long { return 0L }", None),
+         ("fun at(m: Map<Int, Int>): Int { return m[1]!! }", "fun at(m: Map<Int, Int>): Int { return 0 }"),
+         ("fun hex(): Int { return 0xFF }", "fun hex(): Int { return 0 }"),
+         ("fun flag(): Boolean? { return false }", "fun flag(): Boolean? { return null }"),
+         ("fun rate(): Double? { return 1.5 }", "fun rate(): Double? { return null }"),
+         ("fun mark(): Char? { return 'x' }", "fun mark(): Char? { return null }"),
+-        ("fun none(): List<Int> { return emptyList<Int>() }", None), ("fun z(): Int { return 0x0 }", None),
++        ("fun none(): List<Int> { return emptyList<Int>() }", None), ("fun none2(): List<Int> { return mutableListOf() }", None),
++        ("fun none3(): Set<Int> { return mutableSetOf() }", None), ("fun none4(): Map<Int, Int> { return mutableMapOf() }", None),
++        ("fun one(): List<Int> { return mutableListOf(1) }", "fun one(): List<Int> { return emptyList() }"),
++        ("fun z(): Int { return 0x0 }", None),
+         ("fun outer(): Int { val o = object { val s: String get() = \"a\" }; return 1 }",
+          "fun outer(): Int { val o = object { val s: String get() = \"a\" }; return 0 }"),
+         ("fun boom(): Boolean { throw IllegalStateException() }", None),
+     ])
+     src = ("fun h(xs: List<Int>): Boolean {\n    val g = fun(): Boolean { return xs.isEmpty() }\n    xs.forEach { return@forEach }\n"
+            "    val k = xs.map { return@map it > 1 }\n    return check(g, k)\n}\n")
+     got = _cb4_muts(src, _CB4_RET_KEYS)
+     check("S1 回傳 Boolean 的函式裡:匿名函式的 return、帶標籤的 return 不產生,只有最後那個 return 產生",
+           set(got) == {5} and got[5][1] in ("return true", "return false"), str(got))
+ 
+ 
+ def t_choice_points_batch4_jump():
+     """[第四批 S2] 早退 if 裡的 break、continue、return、return@標籤、return 值:大括號裡刪掉、不帶大括號換成 Unit;條件有 null、`!` 開頭記號、
+     isNullOrEmpty/isNullOrBlank、有 else、`?: return`、catch 與 when 分支裡的、throw、「跳了等於沒跳」的都不產生。
+     判準來源:計劃預期值表 S2 各列。翻紅釘:拿掉條件排除 → `x == null` 那幾條紅;拿掉「跳了等於沒跳」 → save 與迴圈尾 continue 紅;
+-    數最後一個陳述時把註解算進去 → `// 收工` 那條紅;條件排除改看整個 if 的字 → `return null` 那條紅。"""
++    數最後一個陳述時把註解算進去 → `// 收工` 那條紅;條件排除改看整個 if 的字 → `return null` 那條紅;不比標籤是不是指這一層 → `return@launch` 那兩條紅。"""
+     keys = ("jump", "jump1")
+     pre, post = "fun t(xs: List<Int>, c: Boolean, n: Int, x: Int?, s: String?): Int? {\n", "    log()\n    return n\n}\n"
+     _cb4_table("S2", keys, [
+         ("    for (x in xs) { count++; if (x > 10) break }", "for (x in xs) { count++; if (x > 10) Unit }"),
+         ("    for (x in xs) { if (x < 0) { count--; break } }", "for (x in xs) { if (x < 0) { count--;  } }"),
+         ("    if (c) { log(); return }", "if (c) { log();  }"),
+         ("    if (n > 100) return 100", "if (n > 100) Unit"), ("    if (n > 100) return null", "if (n > 100) Unit"),
+         ("    if (n < 0) { log(); return 0 }", "if (n < 0) { log();  }"),
+         ("    for (x in xs) { if (x == null) continue; log() }", None), ("    if (s.isNullOrEmpty()) return", None),
+         ("    if (s.isNullOrBlank()) return", None), ("    if (s == null) { log(); return }", None),
+         ("    for (x in xs) { if (x != null) { use(x); continue }; log() }", None), ("    if (x !is Int) return", None), ("    if (!c) return", None),
+         ("    if (x == 3) return else count = 1", None), ("    val v = s ?: return", None),
+         ("    while (c) { step(); continue }", None), ("    s.let { log(); return@let }", None),
+         ("    val d = try { load() } catch (e: Exception) { log(); return }", None), ("    when { x > 3 -> { log(); return } }", None),
+         ("    if (n < 0) throw IllegalStateException()", None), ("    if (n < 0) { log(); throw IllegalStateException() }", None),
+         ("    for (x in xs) { if (x > 0) { n++; continue } }", None), ("    for (x in xs) { n++; if (x > 0) continue }", None),
+         ("    for (x in xs) { if (x > 0) { n++; continue }; log() }", "for (x in xs) { if (x > 0) { n++;  }; log() }"),
+         ("    for (x in xs) { n++; if (x > 9) return }", "for (x in xs) { n++; if (x > 9) Unit }"),
+         ("    xs.forEach { if (it == 1) { log(); return@forEach }; log() }", "xs.forEach { if (it == 1) { log();  }; log() }"),
+         ("    xs.forEach { log(); if (it == 1) return@forEach }", None),
++        ("    for (x in xs) { if (x > 3) continue; log() }", "for (x in xs) { if (x > 3) Unit; log() }"),
++        ("    xs.forEach { if (it == 2) return@forEach; log() }", "xs.forEach { if (it == 2) Unit; log() }"),
++        ("    scope.launch { xs.forEach { if (it == 3) return@launch }; log() }", "scope.launch { xs.forEach { if (it == 3) Unit }; log() }"),
++        ("    scope.launch { xs.forEach { if (it == 3) { log(); return@launch } }; log() }", "scope.launch { xs.forEach { if (it == 3) { log();  } }; log() }"),
++        ("    scope.launch(ctx) { if (n == 5) return@launch }", None),
+     ], pre, post)
+     _cb4_table("S2", keys, [
+         ("fun save(bad: Boolean) { write(); if (bad) { log(); return } }", None),
+         ("fun hasAny(xs: List<Int>): Boolean { return xs.isNotEmpty() }", None), ("fun last() { log(); return }", None),
+     ])
+     got = _cb4_muts("fun save(bad: Boolean) {\n    write()\n    if (bad) return // 收工\n    // 收工\n}\n", keys)
+     check("S2 函式最後的 `if (bad) return // 收工`(後面只有註解)→ 不產生", got == {}, str(got))
+ 
+ 
+ def t_choice_points_batch4_range_in():
+@@ -246,57 +251,72 @@ def t_choice_points_batch4_assign_api():
+     ], "class K {\n", "}\n")
+     _cb4_table("S4", ("takeIf", "takeUnless", "trim"), [
+         ("    val t = s.takeIf { it.isNotBlank() }", "val t = s.takeUnless { it.isNotBlank() }"),
+         ("    val t2 = s.takeUnless { it.isBlank() }", "val t2 = s.takeIf { it.isBlank() }"),
+         ("    val v = s.trim()", "val v = s"), ("    val w = s.trim { it == 'x' }", None), ("    val w2 = s?.trim()", "val w2 = s"),
+     ], pre, post)
+     for key, want in (("distinct", "val u = xs.sorted()"), ("sorted", "val u = xs.distinct()")):
+         _cb4_table(f"S4 {key}", (key,), [("    val u = xs.distinct().sorted()", want)], pre, post)
+ 
+ 
++def _cb4_s5_filter(probs, have):
++    """樣本核對的問題 → 只留這批的:出在 choice-batch4.kt 的、列號是表裡還在的這批列,或整份掃描跑不起來(<choice-samples>,不准被篩掉)。"""
++    return [x for x in probs if "choice-batch4.kt" in x[1] or x[0] in have or x[0] == "<choice-samples>"]
++
++
+ def t_choice_samples_batch4():
+     """[第四批 S5] 真規則對第四批樣本檔:表裡還在的每條這批規則命中該命中的、不命中不該命中的,每列至少一個 HIT;預期值表 S1–S4 的寫法都要在樣本裡。
+     表裡已沒有的列號跳過、樣本檔不存在整個跳過;整份掃描失敗照樣算紅。判準來源:計劃 S5 條款與預期值表 S5。
+     翻紅釘:跳出兩列拿掉「跳了等於沒跳」、賦值拿掉 init 排除、in 那一列拿掉 cst、RET-2 拿掉 0x0 排除 → 各自那條 MISS 紅。"""
+     kp = _ktpack()
+     smp = kp.CHOICE / "samples" / "choice-batch4.kt"
++    fake = [("C-56", "樣本沒有這一列的 HIT"), ("C-72", "樣本沒有這一列的 HIT"), ("C-1", "樣本 choice-batch4.kt 第 3 行標 HIT,規則沒有節點從這一行開始"),
++            ("<choice-samples>", "選擇點規則掃樣本跑不起來")]
++    check("S5 篩法:別批的問題不算這批的;這批自己的、整份掃描失敗照算", _cb4_s5_filter(fake, {"C-72"}) == fake[1:], str(_cb4_s5_filter(fake, {"C-72"})))
+     if not smp.is_file():
+         raise _SrcOnly("第四批樣本檔不在(整批撤掉了),這段跳過")
+     tables, probs = kp.choice_tables(_choice_real_cat().read_text(encoding="utf-8"))
+     check("S5 真型錄讀得懂", not probs, str(probs)[:300])
+     have = _cb4_ids(tables["choice"])
+     marks = {}
+     for ln in smp.read_text(encoding="utf-8").split("\n"):
+         m = _re_mod.search(r"^\s*(.*?)\s*// (HIT|MISS) ([C\-\d ]+)", ln)
+         for rid in m.group(3).split() if m else ():
+             marks.setdefault((m.group(2), rid), []).append(m.group(1))
+     for kind, rid, snip in _CB4_S5_MARKS:
+         if rid in have:
+             check(f"S5 樣本有 {rid} 的{'命中' if kind == 'HIT' else '不命中'}寫法 {snip!r}", any(snip in x for x in marks.get((kind, rid), [])))
+     sg = _ktpack_sg()
+     if not sg:
+         raise _SrcOnly("本機沒有 ast-grep,樣本只核了標記;CI 裝了 0.51.1 會跑真規則")
+-    bad = [x for x in kp.choice_sample_problems(sg, tables) if "choice-batch4.kt" in x[1] or x[0] in have or x[0] == "<choice-samples>"]
++    bad = _cb4_s5_filter(kp.choice_sample_problems(sg, tables), have)
+     check("S5 第四批樣本:每個 HIT 都中、每個 MISS 都沒中,表裡還在的這批每列都有 HIT", bad == [], str(bad)[:400])
+ 
+ 
+ # S5 的命中與不命中:(HIT/MISS, 列號, 樣本裡要有的片段)。只核表裡還在的列;撤列時樣本標記一起拿掉、這裡跳過
+ _CB4_S5_MARKS = (
+     ("HIT", "C-72", "= xs.isNotEmpty()"), ("MISS", "C-72", "return true"), ("MISS", "C-72", "fun(): Boolean { return xs.isEmpty() }"),
+     ("MISS", "C-72", "return@forEach"), ("MISS", "C-72", "fun Boolean.toBit(): Int"), ("MISS", "C-72", "throw IllegalStateException()"),
+     ("HIT", "C-73", "xs.sum()"), ("HIT", "C-73", "m[1]!!"), ("HIT", "C-73", "0xFF"), ("HIT", "C-73", "5L"), ("MISS", "C-73", "0L"), ("MISS", "C-73", "0x0"),
+-    ("MISS", "C-73", "fun f() = 1"), ("MISS", "C-73", "get() = \"a\""), ("HIT", "C-74", "xs.map { it.trim() }"), ("MISS", "C-74", "emptyList<Int>()"),
++    ("MISS", "C-73", "fun f() = 1"), ("MISS", "C-73", "get() = \"a\""), ("HIT", "C-74", "xs.map { it.trim() }"), ("MISS", "C-74", "emptyList<Int>()"), ("MISS", "C-74", "mutableListOf()"),
++    ("MISS", "C-74", "arrayListOf<Int>()"), ("HIT", "C-74", "mutableListOf(1)"), ("MISS", "C-75", "mutableSetOf()"), ("MISS", "C-75", "hashSetOf()"),
++    ("MISS", "C-75", "linkedSetOf()"), ("MISS", "C-76", "mutableMapOf()"), ("MISS", "C-76", "hashMapOf()"), ("MISS", "C-76", "linkedMapOf()"),
+     ("HIT", "C-75", "xs.toSet()"), ("MISS", "C-75", "setOf()"), ("HIT", "C-76", "xs.associateWith { it }"), ("MISS", "C-76", "emptyMap()"),
+     ("HIT", "C-77", "s?.trim()"), ("HIT", "C-77", "return false"), ("HIT", "C-77", "1.5"), ("HIT", "C-77", "'x'"), ("MISS", "C-77", "return null"),
+     ("HIT", "C-78", "{ count--; break }"), ("HIT", "C-78", "{ log(); return }"), ("HIT", "C-78", "{ log(); return 0 }"),
+     ("HIT", "C-78", "{ log(); return@forEach }; log()"), ("MISS", "C-78", "if (s == null) { log(); return }"), ("MISS", "C-78", "catch (e: Exception)"),
+     ("MISS", "C-78", "n > 3 -> { log(); return }"), ("MISS", "C-78", "if (bad) { log(); return }"), ("MISS", "C-78", "{ count++; continue } }"),
++    ("HIT", "C-78", "{ count++; continue }; log()"), ("HIT", "C-78", "{ log(); return@launch } }; log()"),
++    ("HIT", "C-79", "if (y > 3) continue; log()"), ("HIT", "C-79", "if (it == 2) return@forEach; log()"), ("HIT", "C-79", "if (c) return"),
++    ("HIT", "C-79", "if (it == 3) return@launch }; log()"), ("HIT", "C-79", "return@me"), ("MISS", "C-79", "if (n == 5) return@launch"), ("MISS", "C-79", "return@let"),
++    ("MISS", "C-79", "return@coroutineScope"), ("MISS", "C-78", "return@coroutineScope"), ("HIT", "C-79", "if (it == 8) return@forEach"),
++    ("HIT", "C-78", "if (it == 8) { log(); return@forEach }"),
+     ("HIT", "C-79", "if (y > 10) break"), ("HIT", "C-79", "if (n > 100) return 100"), ("HIT", "C-79", "if (n > 100) return null"),
+     ("MISS", "C-79", "if (x == null) continue"), ("MISS", "C-79", "s.isNullOrEmpty()"), ("MISS", "C-79", "return else count = 1"), ("MISS", "C-79", "s ?: return"),
+     ("MISS", "C-79", "throw IllegalStateException()"), ("MISS", "C-79", "if (bad) return"), ("MISS", "C-79", "if (n > 0) continue }"),
+     ("HIT", "C-80", "this.count = 3"), ("HIT", "C-80", "count += 2"), ("HIT", "C-80", "_state.value = v"), ("MISS", "C-80", "init { name = \"a\" }"),
+     ("MISS", "C-80", "constructor(x: Int)"), ("MISS", "C-80", "if (n > 0) count = 0"),
+     ("HIT", "C-81", "0..n"), ("MISS", "C-81", "0.0..1.0"), ("MISS", "C-81", "-1.0..-0.5"), ("HIT", "C-82", "0..<n"), ("HIT", "C-83", "0 until n"),
+     ("MISS", "C-83", "size shr 1 until size"), ("MISS", "C-83", "await until { ready }"), ("HIT", "C-84", "3 in 1..n"), ("MISS", "C-84", "3 !in xs"),
+     ("MISS", "C-84", "for (x in xs)"), ("HIT", "C-85", "3 !in xs"), ("MISS", "C-85", "for (x in xs)"), ("HIT", "C-86", "in 1..3 ->"), ("MISS", "C-86", "!in 5..6 ->"),
+     ("HIT", "C-87", "s.takeIf {"), ("HIT", "C-88", "s.takeUnless {"), ("HIT", "C-89", "s.trim()"), ("MISS", "C-89", "s.trim { it == 'x' }"),
+     ("HIT", "C-90", "xs.distinct().sorted()"), ("HIT", "C-91", "xs.distinct().sorted()"),
+@@ -499,20 +519,23 @@ def t_choice_batch4_rule_output():
+             check(f"S9 {rid} {label}:拿掉雙重否定的輸出至少是 10 倍", res["pos"][1] >= 10 * max(size, 1), f"{res['pos'][1]} vs {size}")
+ 
+ 
+ def t_choice_rule_shape_batch4():
+     """[第四批 S10] 真規則檔的第四批規則:RET 六列、跳出兩列、賦值、拿掉呼叫三列在 `rule:` 頂層包 not: {not: …}、別處沒有;ROR 六列與 takeIf、
+     takeUnless 不包。跳出兩列的 utils 要一字不差(ast-grep 的 utils 只在同一份規則文件裡有效,只能各抄一份)。整批都沒有時跳過。
+     判準來源:計劃 S10 條款與預期值表 S10。翻紅釘:任一條拿掉或多包雙重否定 → 那一條紅;只改一份 utils 或種類清單 → 最後兩條紅。"""
+     docs = _cb4_docs()
+     if not docs:
+         raise _SrcOnly("規則檔裡沒有第四批規則(整批撤掉了),這段跳過")
+-    wrap = {f"C-{i}" for i in (*range(72, 81), 89, 90, 91)}
+     for rid in sorted(docs, key=lambda r: int(r[2:])):
+-        _need, top, other = _cb3_rule_shape(docs[rid])
+-        check(f"S10 {rid} {'包' if rid in wrap else '不包'}雙重否定、別處沒有", top is (rid in wrap) and not other, docs[rid][-300:])
++        need, top, other = _cb3_rule_shape(docs[rid])
++        check(f"S10 {rid} {'包' if need else '不包'}雙重否定、別處沒有", top is need and not other, docs[rid][-300:])
++    if len(docs) == len(_CB4_IDS):
++        check("S10 判準本身:RET 六列、跳出兩列、賦值、拿掉呼叫三列判成要包,其餘不用", {r for r in docs if _cb3_rule_shape(docs[r])[0]}
++              == {f"C-{i}" for i in (*range(72, 81), 89, 90, 91)}, str(sorted(r for r in docs if _cb3_rule_shape(docs[r])[0])))
+     if {"C-78", "C-79"} <= set(docs):
+         a, b = (docs[r].split("\nutils:\n", 1)[1].split("\nrule:\n", 1)[0] for r in ("C-78", "C-79"))
+         check("S10 跳出兩列的 utils 一字不差", a == b)
+-    kinds = {r: docs[r].split("  value:\n", 1)[1].split("  typed-fn:", 1)[0] for r in docs if "\n  value:\n" in docs[r]}
++    kinds = {r: v for r, v in ((r, _cb2_util_block(docs[r], r, "value")) for r in docs) if v}
++    check("S10 前置:回傳值那幾列都取得到運算式種類清單", set(kinds) == {f"C-{i}" for i in range(72, 78)} & set(docs), str(sorted(kinds)))
+     check("S10 回傳值那幾列的運算式種類清單一字不差、共 32 種(計劃範圍 2)", len(set(kinds.values())) <= 1 and all(v.count("- kind: ") == 32 for v in kinds.values()),
+           str({r: v.count("- kind: ") for r, v in kinds.items()}))
+diff --git a/skills/kotlin-idioms/checks-catalog.md b/skills/kotlin-idioms/checks-catalog.md
+index 75cbf99294503c272f307c82626de7cebded5f71..f40daab5d170da1c31416dac2eca62b228af0d4c 100644
+--- a/skills/kotlin-idioms/checks-catalog.md
++++ b/skills/kotlin-idioms/checks-catalog.md
+@@ -1761,25 +1761,25 @@ C-1 到 C-4 挑到時邊界互換排第一(`>` 換 `>=`、`<` 換 `<=`、`>=` 
+ | C-64 | API | `api.yml` `ExistingWorkPolicy.KEEP` 的 `.KEEP` 那一段 | 方法名 | `REPLACE` | (無) | (無) | D-12 | 問「同一件工作還在排隊或還在跑時又被觸發,要沿用舊的、取消舊的重來,還是排在後面?」:同名工作還在時從沿用舊的(新的丟掉)變成取消舊的、改跑新的 | WorkManager ExistingWorkPolicy API 文件 https://developer.android.com/reference/kotlin/androidx/work/ExistingWorkPolicy;第五批調研 2026-12-01 Robolectric 實測 |
+ | C-65 | API | `api.yml` `ExistingWorkPolicy.REPLACE` 的 `.REPLACE` 那一段 | 方法名 | `KEEP` | (無) | (無) | D-12 | 問「同一件工作還在排隊或還在跑時又被觸發,要沿用舊的、取消舊的重來,還是排在後面?」:同名工作還在時從取消舊的、改跑新的變成沿用舊的。打斷進行中的工作照 DATA-30 判 | WorkManager ExistingWorkPolicy API 文件 https://developer.android.com/reference/kotlin/androidx/work/ExistingWorkPolicy;第五批調研 2026-12-01 Robolectric 實測 |
+ | C-66 | API | `api.yml` `ExistingWorkPolicy.APPEND_OR_REPLACE` 的 `.APPEND_OR_REPLACE` 那一段 | 方法名 | `KEEP` | (無) | (無) | D-12 | 問「同一件工作還在排隊或還在跑時又被觸發,要沿用舊的、取消舊的重來,還是排在後面?」:同名工作還在時從排在舊的後面接著做變成沿用舊的(新的丟掉) | WorkManager ExistingWorkPolicy API 文件 https://developer.android.com/reference/kotlin/androidx/work/ExistingWorkPolicy;第五批調研 2026-12-01 Robolectric 實測 |
+ | C-67 | API | `api.yml` `ExistingPeriodicWorkPolicy.KEEP` 的 `.KEEP` 那一段 | 方法名 | `UPDATE` | (無) | (無) | — | 問「同一件工作還在排隊或還在跑時又被觸發,要沿用舊的、取消舊的重來,還是排在後面?」:同名週期工作還在時從沿用舊的排程設定變成套用新的設定(要 WorkManager 2.8 以上) | WorkManager ExistingPeriodicWorkPolicy API 文件 https://developer.android.com/reference/kotlin/androidx/work/ExistingPeriodicWorkPolicy ;UPDATE、CANCEL_AND_REENQUEUE 在 2.8.0-alpha03 加入 https://developer.android.com/jetpack/androidx/releases/work;第五批調研 2026-12-01 Robolectric 實測 |
+ | C-68 | API | `api.yml` `ExistingPeriodicWorkPolicy.UPDATE` 的 `.UPDATE` 那一段 | 方法名 | `KEEP` | (無) | (無) | — | 問「同一件工作還在排隊或還在跑時又被觸發,要沿用舊的、取消舊的重來,還是排在後面?」:同名週期工作還在時從套用新的設定變成沿用舊的 | WorkManager ExistingPeriodicWorkPolicy API 文件 https://developer.android.com/reference/kotlin/androidx/work/ExistingPeriodicWorkPolicy ;UPDATE、CANCEL_AND_REENQUEUE 在 2.8.0-alpha03 加入 https://developer.android.com/jetpack/androidx/releases/work;第五批調研 2026-12-01 Robolectric 實測 |
+ | C-69 | API | `api.yml` `ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE` 的 `.CANCEL_AND_REENQUEUE` 那一段 | 方法名 | `UPDATE` | (無) | (無) | — | 問「同一件工作還在排隊或還在跑時又被觸發,要沿用舊的、取消舊的重來,還是排在後面?」:同名週期工作還在時從取消舊的重新排程(下一次執行時間重算)變成就地更新設定(要 WorkManager 2.8 以上) | WorkManager ExistingPeriodicWorkPolicy API 文件 https://developer.android.com/reference/kotlin/androidx/work/ExistingPeriodicWorkPolicy ;UPDATE、CANCEL_AND_REENQUEUE 在 2.8.0-alpha03 加入 https://developer.android.com/jetpack/androidx/releases/work;第五批調研 2026-12-01 Robolectric 實測 |
+ | C-70 | API | `api.yml` `Result.retry()` 的 `.retry` 那一段,接收者是 `Result` 識別字、往上第一個函式是 `doWork`(區域函式、`startWork`/`createWork`、完整限定的 `ListenableWorker.Result` 不收) | 方法名 | `failure` | (無) | (無) | D-11 | 問「這個錯是暫時的還是永久的?」:Worker 失敗時從照退避策略稍後重試變成直接放棄。永久錯誤照 DATA-36 判 | WorkManager ListenableWorker.Result API 文件 https://developer.android.com/reference/kotlin/androidx/work/ListenableWorker.Result;第五批調研 2026-12-01 Robolectric 實測 |
+ | C-71 | API | `api.yml` 不帶引數的 `Result.failure()` 的 `.failure` 那一段,接收者與函式限定同 C-70(帶引數的 `Result.failure(data)` 不收:`retry()` 不收引數) | 方法名 | `retry` | (無) | (無) | D-11 | 問「這個錯是暫時的還是永久的?」:Worker 失敗時從直接放棄變成照退避策略稍後重試 | WorkManager ListenableWorker.Result API 文件 https://developer.android.com/reference/kotlin/androidx/work/ListenableWorker.Result;第五批調研 2026-12-01 Robolectric 實測 |
+ | C-72 | RET | `ret.yml` 宣告回傳 `Boolean` 的函式裡 `return 運算式` 或運算式本體的那個運算式(本身就是 `true`、`false` 字面值 的不收;`return@標籤`、匿名函式與 getter 裡的不收) | 運算元起始 | `true`、`false` | (無) | (無) | — | 問「這個函式算出來的結果,有哪條需求在檢查?」:不管輸入是什麼都回同一個答案 | PIT 預設壞法 return values https://pitest.org/quickstart/mutators/ |
+ | C-73 | RET | `ret.yml` 宣告回傳 `Int` 或 `Long` 的函式裡 `return 運算式` 或運算式本體的那個運算式(本身就是 值為 0 的整數字面值 的不收;`return@標籤`、匿名函式與 getter 裡的不收) | 運算元起始 | `0` | (無) | (無) | — | 問「這個函式算出來的結果,有哪條需求在檢查?」:不管輸入是什麼都回 0 | PIT 預設壞法 return values https://pitest.org/quickstart/mutators/ |
+-| C-74 | RET | `ret.yml` 宣告回傳 `List<…>` 的函式裡 `return 運算式` 或運算式本體的那個運算式(本身就是 `emptyList()`、`listOf()` 的不收;`return@標籤`、匿名函式與 getter 裡的不收) | 運算元起始 | `emptyList()` | (無) | (無) | — | 問「這個函式算出來的結果,有哪條需求在檢查?」:從算出來的清單變成空清單 | PIT 預設壞法 return values https://pitest.org/quickstart/mutators/ |
+-| C-75 | RET | `ret.yml` 宣告回傳 `Set<…>` 的函式裡 `return 運算式` 或運算式本體的那個運算式(本身就是 `emptySet()`、`setOf()` 的不收;`return@標籤`、匿名函式與 getter 裡的不收) | 運算元起始 | `emptySet()` | (無) | (無) | — | 問「這個函式算出來的結果,有哪條需求在檢查?」:從算出來的集合變成空集合 | PIT 預設壞法 return values https://pitest.org/quickstart/mutators/ |
+-| C-76 | RET | `ret.yml` 宣告回傳 `Map<…>` 的函式裡 `return 運算式` 或運算式本體的那個運算式(本身就是 `emptyMap()`、`mapOf()` 的不收;`return@標籤`、匿名函式與 getter 裡的不收) | 運算元起始 | `emptyMap()` | (無) | (無) | — | 問「這個函式算出來的結果,有哪條需求在檢查?」:從算出來的對照表變成空的 | PIT 預設壞法 return values https://pitest.org/quickstart/mutators/ |
++| C-74 | RET | `ret.yml` 宣告回傳 `List<…>` 的函式裡 `return 運算式` 或運算式本體的那個運算式(本身就是 `emptyList()`、`listOf()`、`mutableListOf()`、`arrayListOf()` 的不收;`return@標籤`、匿名函式與 getter 裡的不收) | 運算元起始 | `emptyList()` | (無) | (無) | — | 問「這個函式算出來的結果,有哪條需求在檢查?」:從算出來的清單變成空清單 | PIT 預設壞法 return values https://pitest.org/quickstart/mutators/ |
++| C-75 | RET | `ret.yml` 宣告回傳 `Set<…>` 的函式裡 `return 運算式` 或運算式本體的那個運算式(本身就是 `emptySet()`、`setOf()`、`mutableSetOf()`、`hashSetOf()`、`linkedSetOf()` 的不收;`return@標籤`、匿名函式與 getter 裡的不收) | 運算元起始 | `emptySet()` | (無) | (無) | — | 問「這個函式算出來的結果,有哪條需求在檢查?」:從算出來的集合變成空集合 | PIT 預設壞法 return values https://pitest.org/quickstart/mutators/ |
++| C-76 | RET | `ret.yml` 宣告回傳 `Map<…>` 的函式裡 `return 運算式` 或運算式本體的那個運算式(本身就是 `emptyMap()`、`mapOf()`、`mutableMapOf()`、`hashMapOf()`、`linkedMapOf()` 的不收;`return@標籤`、匿名函式與 getter 裡的不收) | 運算元起始 | `emptyMap()` | (無) | (無) | — | 問「這個函式算出來的結果,有哪條需求在檢查?」:從算出來的對照表變成空的 | PIT 預設壞法 return values https://pitest.org/quickstart/mutators/ |
+ | C-77 | RET | `ret.yml` 宣告回傳 可空型別 的函式裡 `return 運算式` 或運算式本體的那個運算式(本身就是 `null` 的不收;`return@標籤`、匿名函式與 getter 裡的不收) | 運算元起始 | `null` | (無) | (無) | — | 問「這個函式算出來的結果,有哪條需求在檢查?」:從有值變成沒有值 | PIT 預設壞法 return values https://pitest.org/quickstart/mutators/ |
+-| C-78 | SBR | `sbr.yml` 早退 if(沒有 else、當陳述用、條件沒有 null、`!` 開頭記號、`isNullOrEmpty`/`isNullOrBlank`)大括號裡的 `break`、`continue`、`return`、`return@標籤`、`return 值`(`throw` 與拿掉後結果一樣的不收) | 陳述起始 | (刪掉) | (無) | (無) | — | 問「遇到這個條件時,要不要就此停下或跳過?」:從提早離開變成繼續往下做 | Just 2014 刪 return/break 對得上的真 bug https://cs.ubc.ca/~rtholmes/papers/fse_2014_just.pdf ;論文表 1 SBR |
++| C-78 | SBR | `sbr.yml` 早退 if(沒有 else、當陳述用、條件沒有 null、`!` 開頭記號、`isNullOrEmpty`/`isNullOrBlank`)大括號裡的 `break`、`continue`、`return`、`return@標籤`、`return 值`(`throw` 與拿掉後結果一樣的不收;標籤指到外層 lambda 的照收) | 陳述起始 | (刪掉) | (無) | (無) | — | 問「遇到這個條件時,要不要就此停下或跳過?」:從提早離開變成繼續往下做 | Just 2014 刪 return/break 對得上的真 bug https://cs.ubc.ca/~rtholmes/papers/fse_2014_just.pdf ;論文表 1 SBR |
+ | C-79 | SBR | `sbr.yml` 不帶大括號的早退 if(沒有 else、當陳述用、條件沒有 null、`!` 開頭記號、`isNullOrEmpty`/`isNullOrBlank`)的跳出(同上一列的五種;`throw` 與拿掉後結果一樣的不收) | 陳述起始 | `Unit` | (無) | (無) | — | 問「遇到這個條件時,要不要就此停下或跳過?」:從提早離開變成繼續往下做(刪掉會剩下沒有本體的 if,所以換成 `Unit`) | Just 2014 刪 return/break 對得上的真 bug https://cs.ubc.ca/~rtholmes/papers/fse_2014_just.pdf ;論文表 1 SBR |
+ | C-80 | SBR | `sbr.yml` 陳述清單裡的賦值 `x = …`、`a.b = …`、`x += …`(`init`、次建構子裡的與不帶大括號的 if 本體不收) | 陳述起始 | (刪掉) | (無) | (無) | — | 問「這一步要不要更新這個狀態?」:狀態停在舊的值 | Arcmutate 擴充壞法 https://docs.arcmutate.com/docs/extended-operators |
+ | C-81 | ROR | `ror.yml` `$A..$B`(任一邊是浮點字面值的不收) | 運算元起始 | `$A..<$B` | (無) | (無) | — | 問「上限那個值本身算不算在內?」:從算在內變成不算 | Kotlin 官方 Ranges and progressions https://kotlinlang.org/docs/ranges.html |
+ | C-82 | ROR | `ror.yml` `$A..<$B` | 運算元起始 | `$A..$B` | (無) | (無) | — | 問「上限那個值本身算不算在內?」:從不算變成算在內 | Kotlin 官方 Ranges and progressions https://kotlinlang.org/docs/ranges.html |
+ | C-83 | ROR | `ror.yml` `$A until $B`(任一邊還有中綴函式、右邊是 lambda 的不收) | 運算元起始 | `$A..$B` | (無) | (無) | — | 問「上限那個值本身算不算在內?」:從不算變成算在內 | Kotlin 官方 Ranges and progressions https://kotlinlang.org/docs/ranges.html |
+ | C-84 | ROR | `ror.yml` `$A in $B`(for 迴圈的 in 不算) | 運算元起始 | `$A !in $B` | (無) | (無) | — | 問「條件是『在裡面』還是『不在裡面』?」:兩邊對調 | Kotlin 官方 Ranges and progressions https://kotlinlang.org/docs/ranges.html |
+ | C-85 | ROR | `ror.yml` `$A !in $B` | 運算元起始 | `$A in $B` | (無) | (無) | — | 問「條件是『在裡面』還是『不在裡面』?」:兩邊對調 | Kotlin 官方 Ranges and progressions https://kotlinlang.org/docs/ranges.html |
+ | C-86 | ROR | `ror.yml` `when` 分支的 `in …` | 運算元起始 | `!$X` | (無) | (無) | — | 問「條件是『在裡面』還是『不在裡面』?」:這個分支接到的變成不在裡面的 | Kotlin 官方 Ranges and progressions https://kotlinlang.org/docs/ranges.html |
+ | C-87 | API | `api.yml` `$R.takeIf` 後接呼叫 | 方法名 | `takeUnless` | (無) | (無) | — | 問「條件成立時留下還是丟掉?」:從留下變成丟掉(得到 null) | Kotlin 官方範圍函式 https://kotlinlang.org/docs/scope-functions.html |
+ | C-88 | API | `api.yml` `$R.takeUnless` 後接呼叫 | 方法名 | `takeIf` | (無) | (無) | — | 問「條件成立時留下還是丟掉?」:從丟掉(得到 null)變成留下 | Kotlin 官方範圍函式 https://kotlinlang.org/docs/scope-functions.html |

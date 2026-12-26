@@ -10,15 +10,15 @@
 # ── 選擇點存活分得開的輸入(Projects/選擇點存活分得開的輸入_計劃):類別提示與感染觀測 ──
 def t_choice_kill_hints_table():
     """[分得開 S1] check.py 的 CHOICE_KILL_HINTS 少一類(NUL)、多一類(XYZ)、值是空字串(ROR)→ choice_tables 回報問題、lumos 讀表整張判壞;
-    七類齊全 → 表帶 hints 七個鍵、值跟 CHOICE_KILL_HINTS 相同。判準來源:預期值表 S1 四列(〈用詞〉類別提示)。
+    八類齊全 → 表帶 hints 八個鍵、值跟 CHOICE_KILL_HINTS 相同。判準來源:預期值表 S1 四列(〈用詞〉類別提示)。
     翻紅釘:拿掉鍵比對 → 少 NUL、多 XYZ 兩條紅;拿掉非空檢查 → 空字串那條紅;choice_tables 不輸出 hints → 對照那條紅。"""
     m = _load_lumos_inproc()
     kp = _ktpack()
     text = _choice_real_cat().read_text(encoding="utf-8")
     good = dict(kp.CHOICE_KILL_HINTS)
     tables, probs = kp.choice_tables(text)
-    check("S1 ★對照★ 七類齊全 → 沒有問題、hints 七個鍵", probs == [] and sorted(tables.get("hints") or {}) == sorted(kp.CHOICE_CATEGORIES)
-          and len(tables["hints"]) == 7 and tables["hints"] == good, str(probs)[:300])
+    check("S1 ★對照★ 八類齊全 → 沒有問題、hints 八個鍵", probs == [] and sorted(tables.get("hints") or {}) == sorted(kp.CHOICE_CATEGORIES)
+          and len(tables["hints"]) == 8 and tables["hints"] == good, str(probs)[:300])
     check("S1 ROR 的提示是計劃表那一句", good.get("ROR") == "用比較的邊界值附近當輸入(門檻 100 就測 100 與它兩側),不只測遠離門檻的值", str(good.get("ROR")))
     real = m._kt_pack_check
     m._kt_pack_check = lambda: (kp, None)
