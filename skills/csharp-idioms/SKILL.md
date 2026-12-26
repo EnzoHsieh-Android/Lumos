@@ -28,7 +28,7 @@ description: 寫或審 C#/.NET（ASP.NET Core Web API）代碼前必讀——通
 2. **在專案 CLAUDE.md 末尾加〈架構參考 Skills〉一節**，寫一行「寫或審 C# 前先讀 csharp-idioms」；init 不會替你產這一節。
 3. **接分析器**：照 [`analyzer-recipe.md`](analyzer-recipe.md) 抄那三支檔；不升級嚴重度等於沒裝（見〈機檢接線〉）。
 4. **接檢查閘與資安掃描**：見〈檢查閘接法〉與 [`security-scans.md`](security-scans.md)。
-5. **第一個功能先開計劃再動 `.cs` 正式碼**：`lumos new project <主題>_計劃`，並寫 `lands_in` 指到被改檔的家；不然推送前選擇點會擋「無規格」（見〈選擇點〉）。
+5. **第一個功能先開計劃再動 `.cs` 正式碼**：第 1 步附的〈第一個功能〉計劃是待辦、不算規格，先寫驗收條款再改成進行中（照它開頭那段做）；沒有那份就 `lumos new project <主題>_計劃`，並寫 `lands_in` 指到被改檔的家；不然推送前選擇點會擋「無規格」（見〈選擇點〉）。
 
 ## 一、並行與 async 紀律
 
