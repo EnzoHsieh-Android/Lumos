@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-08-22
-updated: 2026-12-26
+updated: 2026-12-27
 about_code_stamp: batch-2026-08-23/2026-08-23/5461ed371d06
 self_audit: sonnet/2026-08-30
 responsibility: 負責推送前與 CI 跑哪些測試:合約測試閘(綁了 [test:] 的測試當場跑)、推送前掛鉤的閘順序與一次列出全部擋下原因、CI 的範圍判定與測試要的外部工具安裝;不負責各道閘自己的判定(歸各閘的家)
@@ -91,7 +91,7 @@ summary: |-
   WHY:過濾探針、低風險推送的延後判斷看的是每支測試實際會用的每條指令(共用查法回的),不是平台的 run_cmd;共用查法回了錯誤時一律當成照跑,交給真跑那一步判證不出 [出處:[[Projects/多模組依模組選測試指令_計劃]]〈外面四處〉] [因:模組指令沒被探到就是假綠的入口;平台指令整套跑而模組指令鎖得到單支時,照平台指令判會把跑得了的測試延後] [不選:只看平台指令] [代價:表有幾條用得到的指令,探針第一次就多探幾次,每次是一次真的 Gradle 呼叫] [test:t_bound_prechecks_module_cmd]
   WHY:同名測試在多個表內模組時合成的說明最多列五項、其餘寫「等 N 處」,超過五項時先列判定最差的 [出處:governance/review-reports/code-多模組依模組選測試指令/r1-intake.md 的 r1] [因:同名測試遍佈三百個模組時這句量到三萬多字,紅燈時又被印好幾次;被截掉的不能是讓整支判紅的那幾項] [不選:照模組資料夾順序截(紅的那一項可能被截掉)] [test:t_bound_tests_module_cmd]
   WHY:真跑綁定測試的函式用呼叫端掛在旁路物件上的共用查法快取,不為它多開參數 [出處:governance/review-reports/code-多模組依模組選測試指令/r1-intake.md 的 g2] [因:這支函式已被太複雜的規則檢查點名並列在既有告警的基準裡,新增告警閘靠函式定義那一行的字面認告警,那一行一動就被當成新告警擋下] [不選:多收一個選填的 cache 參數] [test:t_bound_prechecks_module_cmd]
-  WHY:CI 全套多切幾台,目標是抽到最慢的機器也在 35 分鐘內,不追求最快 [出處:[[Issues/CI全套分片貼著45分鐘上限被取消]]] [因:CI 機器快慢差約 1.45 倍,抽到慢機器的那台要 42 到 45 分以上;先試切少一點,實測最慢 35.8 分沒到目標,再往上切之後照最慢的估約 31 分] [不選:一台跑三份以上(2026-11-15 一台四份就逾時);再往上切(免費方案全帳號同時最多 20 台,兩趟重疊時排隊變多);放寬上限(只是把撞牆往後延)] [test:t_ci_yml_matrix_and_gates_shape]
+  WHY:CI 全套多切幾台,目標是抽到最慢的機器也在 35 分鐘內,不追求最快 [出處:[[Issues/CI全套分片貼著45分鐘上限被取消]]] [因:CI 機器快慢差約 1.45 倍,抽到慢機器的那台要 42 到 45 分以上;先試切少一點,實測最慢 35.8 分沒到目標,再往上切之後照最慢的估約 31 分;2026-12-27 為了縮短整趟時間加到 18 台,模擬約 29 分] [不選:一台跑三份以上(2026-11-15 一台四份就逾時);再往上切(帳號 Pro 同時最多 40 台,18 台加後盾兩趟用掉 38 台,切到 20 台兩趟就互相排隊);放寬上限(只是把撞牆往後延)] [test:t_ci_yml_matrix_and_gates_shape]
   WHY:被時間上限砍掉的那一台也要留得下線索,讓人知道最後卡在哪一支 [出處:[[Issues/CI全套分片貼著45分鐘上限被取消]]] [因:2026-12-12 到 16 日好幾次被砍之後,都查不出當時卡在哪一支] [test:t_ci_yml_speed_shape]
   PITFALL:只用 Swift Testing 的測試真的跑了卻被判成沒證據(XCTest 那行固定印 Executed 0 tests) [出處:2026-12-18 IceCubesApp 複本實跑,16 支都跑了] [根因:Swift 的證據樣式只認 XCTest 的總結行] [修法:一條樣式吃兩種總結行(_RAN_EVIDENCE_SWIFT_RE);Swift Testing 那行錨行首、行首只收色碼與符號與空白、最多 12 個] [test:t_swift_ran_evidence_two_frameworks] [[Projects/iOS跑過才算跑過_計劃]]
   RULE:測試指令直接寫 xcodebuild 或 swift test 時,Swift 總結行的支數把停用、跳過、取消的也算進去,不能單獨當成綁的那支跑過的證據;要另看它自己那一行逐支結果。`swift test --parallel` 對 XCTest 連那一行都不印,只能判證不出 [不適用:走 lumos xcodebuild-test 的,它讀結果檔] [依據:外部] [since:2026-12-18] [confirmed:2026-12-26] [retire:when-gone:scripts/lumos::_swift_lines_why] [test:t_swift_bound_skipped_unproven] [[Projects/iOS綁到停用測試要擋_計劃]]
