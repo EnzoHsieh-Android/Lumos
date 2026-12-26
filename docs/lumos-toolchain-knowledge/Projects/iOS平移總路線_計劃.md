@@ -2,7 +2,7 @@
 type: project
 status: doing
 created: 2026-12-18
-updated: 2026-12-24
+updated: 2026-12-26
 tags:
   - type/project
   - status/doing
@@ -17,6 +17,8 @@ related:
   - "[[Projects/Android多模組支援總路線_計劃]]"
   - "[[Projects/iOS與Node後端補棧_計劃]]"
   - "[[Projects/iOS改動選擇點_計劃]]"
+  - "[[Projects/iOS端到端驗收工具_調研]]"
+  - "[[Projects/iOS效能檢查工具_調研]]"
 ---
 # iOS平移總路線_計劃
 
@@ -89,7 +91,7 @@ RETIRE-IF: 使用者的工作確定不碰 iOS,或某一層在真的 iOS 專案�
 
 REVISIT:2027-01-18 第 1 層最後一塊(就地關告警的提醒)開一份計劃 [closed:2026-12-23 開成 iOS就地關告警要提醒_計劃]
 
-第 6 層的做法(使用者 2026-12-26 指示,原話「比照Android的E2E流程，排在後面做，調研適合的工具」「還有效能檢查那一段」):端到端驗收與效能檢查兩段都比照 Android 那套流程([[Projects/Android端到端驗收_計劃]]、[[Projects/Android逐層診斷_計劃]]),排在後面;開計劃前先調研適合的工具,各寫一篇調研。
+第 6 層的做法(使用者 2026-12-26 指示,原話「比照Android的E2E流程，排在後面做，調研適合的工具」「還有效能檢查那一段」):端到端驗收與效能檢查兩段都比照 Android 那套流程([[Projects/Android端到端驗收_計劃]]、[[Projects/Android逐層診斷_計劃]]),排在後面;開計劃前先調研適合的工具。兩篇調研 2026-12-26 寫好:[[Projects/iOS端到端驗收工具_調研]](建議 Maestro、只做模擬器)、[[Projects/iOS效能檢查工具_調研]](建議全用 Apple 自帶工具);定案條件是各篇列的最小實驗。
 
 第 7 層分塊開計劃:①每個 Swift 套件各設一條測試指令([[Projects/iOS多模組依模組選測試指令_計劃]]);②自動填 Xcode 的「測試模組/類別/方法」完整名稱,連同補認漏掉的 Swift Testing 寫法([[Issues/Swift測試有兩成多認不出來]],計劃在 [[Projects/iOS測試照名字自動對到完整名稱_計劃]],2026-12-24 實作完成)。兩塊做完後回第 2 到第 6 層。
 
@@ -119,7 +121,7 @@ REVISIT:2027-01-18 第 1 層最後一塊(就地關告警的提醒)開一份計�
 | 同步資料夾的歸屬判法 | Xcode 16 起資料夾不再逐檔列在專案檔裡;例外檔的語意來自社群文章,Apple 沒有正式文件 | https://developer.apple.com/documentation/xcode/managing-files-and-folders-in-your-xcode-project ; https://community.tuist.dev/t/buildable-folders-support/354 |
 | 不支援 CocoaPods | 官方公告套件來源已改唯讀 | https://blog.cocoapods.org/CocoaPods-Specs-Repo/ |
 | 資安借 Semgrep、osv-scanner、gitleaks | Semgrep 正式支援 Swift;osv-scanner 讀得了套件鎖定檔 | https://docs.semgrep.dev/supported-languages ; https://github.com/google/osv-scalibr/blob/main/docs/supported_inventory_types.md |
-| 端到端驗收只做模擬器 | Maestro 的 iOS 支援只到模擬器 | https://docs.maestro.dev/get-started/supported-platform/ios.md |
+| 端到端驗收只做模擬器 | Maestro 還不支援實體 iPhone;要等 Maestro 3 | https://github.com/mobile-dev-inc/Maestro/blob/main/CHANGELOG.md ; https://github.com/mobile-dev-inc/Maestro/issues/3855 |
 | 效能第一層 | XCTest 內建啟動時間量測 | https://developer.apple.com/documentation/xctest/xctapplicationlaunchmetric |
 
 ## 實務隱患
