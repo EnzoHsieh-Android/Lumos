@@ -1,0 +1,70 @@
+package shop.app.order
+
+import shop.app.data.CartDao
+import shop.app.data.CartLine
+import shop.app.data.CartPrice
+import shop.app.data.OrderDao
+import shop.app.data.OrderEntity
+import shop.app.net.OrderRequest
+import shop.app.net.OrderStatus
+import shop.app.net.SendResult
+import shop.app.net.ShopApi
+import java.time.Clock
+import java.util.UUID
+
+class OrderRepository(
+    private val cart: CartDao,
+    private val orders: OrderDao,
+    private val api: ShopApi,
+    private val signedIn: () -> String?,
+    private val clock: Clock = Clock.systemUTC(),
+    private val newKey: () -> String = { UUID.randomUUID().toString() },
+) {
+    /** 先存在手機再送;沒收到回應的單留著,之後用同一個識別碼補送。 */
+    suspend fun place(userId: String, coupon: Coupon?, wantedPoints: Long, note: String): Boolean {
+        val lines = cart.lines(userId)
+        if (lines.isEmpty()) return false
+        val percent = coupon?.takeIf { it.usable(clock) }?.percentOff ?: 0
+        val amount = Price.discounted(Price.subtotal(lines), percent)
+        val points = Price.usablePoints(wantedPoints, amount)
+        val order = OrderEntity(
+            userId = userId,
+            requestKey = newKey(),
+            lines = lines.joinToString(";") { "${it.productId}x${it.quantity}" },
+            totalCents = amount - points * Price.CENTS_PER_POINT,
+            points = points,
+            note = note,
+            status = OrderStatus.SENDING,
+            createdAt = clock.millis(),
+        )
+        send(order.copy(id = orders.placeFromCart(order, lines)))
+        return true
+    }
+
+    suspend fun resend(userId: String) {
+        orders.unsent(userId).forEach { send(it) }
+    }
+
+    /** 購物車放久了,結帳前把名稱與價格換成最新的;連不上就丟 IOException,手上的價格不動。 */
+    suspend fun refreshPrices(userId: String) {
+        val lines = cart.lines(userId)
+        if (lines.isEmpty()) return
+        val latest = api.products(lines.map(CartLine::productId)).associateBy { it.id }
+        orders.reprice(lines.mapNotNull { line -> latest[line.productId]?.let { CartPrice(userId, it.id, it.name, it.priceCents) } })
+    }
+
+    private suspend fun send(order: OrderEntity) {
+        if (signedIn() != order.userId) return // 換人登入了,留著等本人回來再送
+        when (val result = api.submit(order.toRequest(), order.requestKey)) {
+            is SendResult.Answered -> orders.setStatus(order.id, result.status)
+            SendResult.Unknown -> Unit
+        }
+    }
+
+    private fun OrderEntity.toRequest() = OrderRequest(
+        lines = lines.split(";").map { it.split("x").let { (id, count) -> OrderRequest.Line(id.toLong(), count.toInt()) } },
+        totalCents = totalCents,
+        points = points,
+        note = note,
+    )
+}

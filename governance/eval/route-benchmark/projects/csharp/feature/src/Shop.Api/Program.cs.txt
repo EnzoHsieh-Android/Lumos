@@ -1,0 +1,32 @@
+using Shop.Api.Auth;
+using Shop.Api.Data;
+using Shop.Api.Orders;
+using Shop.Api.Payments;
+
+var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton(new Db(builder.Configuration["Db"] ?? "Data Source=shop.db"));
+builder.Services.AddAuthentication(CustomerAuth.Scheme)
+    .AddScheme<CustomerAuthOptions, CustomerAuth>(CustomerAuth.Scheme, null);
+builder.Services.AddAuthorization();
+builder.Services.AddSingleton<OrderRepository>();
+builder.Services.AddSingleton<PriceBook>();
+builder.Services.AddSingleton<ReceiptQueue>();
+builder.Services.AddSingleton<IReceiptSender, LogReceiptSender>();
+builder.Services.AddHostedService<ReceiptWorker>();
+builder.Services.AddScoped<OrderService>();
+builder.Services.AddHttpClient<IPaymentGateway, HttpPaymentGateway>(client =>
+{
+    client.BaseAddress = new Uri(builder.Configuration["Payment:BaseUrl"] ?? "https://payments.example.invalid/");
+    client.Timeout = TimeSpan.FromSeconds(10);
+});
+
+var app = builder.Build();
+await Migrator.RunAsync(app.Services.GetRequiredService<Db>());
+app.UseAuthentication();
+app.UseAuthorization();
+app.MapGet("/health", () => "ok");
+app.MapOrders();
+await app.RunAsync();
+
+public partial class Program;

@@ -1,0 +1,65 @@
+using System.Net;
+using System.Net.Http.Json;
+
+namespace Shop.Api.Payments;
+
+public enum PaymentOutcome
+{
+    Accepted,
+    Declined,
+    Unknown,
+}
+
+public interface IPaymentGateway
+{
+    Task<PaymentOutcome> ChargeAsync(long orderId, long amountCents, CancellationToken ct);
+
+    Task RefundAsync(long orderId, long amountCents, CancellationToken ct);
+}
+
+public sealed class HttpPaymentGateway(HttpClient http, IConfiguration configuration) : IPaymentGateway
+{
+    private const int MaxAttempts = 3;
+
+    public async Task<PaymentOutcome> ChargeAsync(long orderId, long amountCents, CancellationToken ct)
+    {
+        var key = $"charge-{orderId}";
+        for (var attempt = 1; attempt <= MaxAttempts; attempt++)
+        {
+            try
+            {
+                using var response = await SendAsync("charges", key, orderId, amountCents, ct);
+                if (response.IsSuccessStatusCode)
+                {
+                    return PaymentOutcome.Accepted;
+                }
+
+                if (response.StatusCode is HttpStatusCode.PaymentRequired)
+                {
+                    return PaymentOutcome.Declined;
+                }
+            }
+            catch (Exception e) when (e is HttpRequestException || (e is TaskCanceledException && !ct.IsCancellationRequested))
+            {
+                // 沒收到回應不代表沒扣款;用同一個識別碼再試一次。
+            }
+        }
+
+        return PaymentOutcome.Unknown;
+    }
+
+    public async Task RefundAsync(long orderId, long amountCents, CancellationToken ct)
+    {
+        using var response = await SendAsync("refunds", $"refund-{orderId}", orderId, amountCents, ct);
+        response.EnsureSuccessStatusCode();
+    }
+
+    private async Task<HttpResponseMessage> SendAsync(string path, string key, long orderId, long amountCents, CancellationToken ct)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Post, path);
+        message.Headers.Add("Idempotency-Key", key);
+        message.Headers.Add("X-Api-Key", configuration["Payment:ApiKey"]);
+        message.Content = JsonContent.Create(new { orderId, amountCents });
+        return await http.SendAsync(message, ct);
+    }
+}

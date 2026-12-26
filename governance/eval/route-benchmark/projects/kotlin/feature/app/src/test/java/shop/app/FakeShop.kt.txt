@@ -1,0 +1,57 @@
+package shop.app
+
+import android.content.Context
+import androidx.lifecycle.SavedStateHandle
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import shop.app.data.CartDao
+import shop.app.data.CartLine
+import shop.app.data.ShopDatabase
+import shop.app.net.OrderRequest
+import shop.app.net.OrderStatus
+import shop.app.net.Product
+import shop.app.net.SendResult
+import shop.app.net.ShopApi
+import shop.app.order.CartViewModel
+import shop.app.order.OrderRepository
+import shop.app.session.Session
+import shop.app.session.SessionStore
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+
+open class FakeApi : ShopApi {
+    val sent = mutableListOf<Pair<OrderRequest, String>>()
+    var answer: SendResult = SendResult.Answered(OrderStatus.PAID)
+    var lookups = 0
+
+    override suspend fun search(text: String): List<Product> = listOf(Product(1, text, 5000))
+
+    override suspend fun products(ids: List<Long>): List<Product> {
+        lookups++
+        return ids.map { Product(it, "p$it", 5000) }
+    }
+
+    override suspend fun submit(order: OrderRequest, requestKey: String): SendResult {
+        sent += order to requestKey
+        return answer
+    }
+}
+
+/** 一間假的店:真的資料庫(在記憶體)、假的伺服器、固定的時鐘。 */
+class FakeShop(val api: FakeApi = FakeApi(), wrapCart: (CartDao) -> CartDao = { it }) {
+    val db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), ShopDatabase::class.java)
+        .allowMainThreadQueries().setQueryExecutor(Runnable::run).setTransactionExecutor(Runnable::run).build()
+    val clock: Clock = Clock.fixed(Instant.parse("2020-06-01T00:00:00Z"), ZoneOffset.UTC)
+    val cart = wrapCart(db.cart())
+    val sessions = SessionStore().apply { signIn(Session("amy", "amy-token")) }
+    val orders = OrderRepository(cart, db.orders(), api, { sessions.current.value?.userId }, clock)
+
+    fun model(saved: SavedStateHandle = SavedStateHandle(), resendEvery: Duration = 30.seconds) =
+        CartViewModel(sessions, cart, db.orders(), orders, api, saved, resendEvery)
+
+    suspend fun fill(user: String = "amy", quantity: Int = 1) =
+        cart.save(listOf(CartLine(user, 1, "tea", 5000, quantity), CartLine(user, 2, "cake", 5000, quantity)))
+}

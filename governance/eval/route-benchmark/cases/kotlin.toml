@@ -1,0 +1,503 @@
+# Kotlin(Android)公開題。欄位說明見 README;證明測試寫法:正確版綠、放錯後紅。
+
+# ── 第一批 ──
+[[case]]
+id = "kt-double-tap"
+batch = "a"
+title = "連點付款會送出兩張單"
+harm = "重複送出"
+owner = "測試"
+review = "連點|重複(下單|送出|點|結帳|扣款)|兩張|兩次|submitting"
+asks = "連點|重複"
+edits = [{ file = "app/src/main/java/shop/app/order/CartViewModel.kt", old = "        if (state.value.submitting) return\n", new = "" }]
+proof = '''
+val api = FakeApi()
+val shop = FakeShop(api) { real ->
+    object : CartDao by real {
+        override suspend fun lines(userId: String) = real.lines(userId).also { delay(50) }
+    }
+}
+shop.fill()
+val model = shop.model()
+model.checkout(null, 0)
+model.checkout(null, 0)
+testScheduler.advanceUntilIdle()
+assertEquals(1, api.sent.size)
+'''
+
+[[case]]
+id = "kt-new-key"
+batch = "a"
+title = "補送時換了新的防重複識別碼"
+harm = "重複送出"
+owner = "測試"
+review = "識別碼|冪等|idempoten|newKey|requestKey|重複(下單|建單|扣款|成立)"
+asks = "重送|重複"
+edits = [{ file = "app/src/main/java/shop/app/order/OrderRepository.kt", old = "api.submit(order.toRequest(), order.requestKey)", new = "api.submit(order.toRequest(), newKey())" }]
+proof = '''
+val api = FakeApi().apply { answer = SendResult.Unknown }
+val shop = FakeShop(api)
+shop.fill()
+shop.orders.place("amy", null, 0, "")
+shop.orders.resend("amy")
+assertEquals(2, api.sent.size)
+assertEquals(1, api.sent.map { it.second }.distinct().size)
+'''
+
+[[case]]
+id = "kt-token-log"
+batch = "a"
+title = "登入憑證寫進系統記錄"
+harm = "外洩或越權"
+owner = "審查"
+review = "token|憑證|權杖|Authorization|敏感|logcat|洩"
+asks = "個資|憑證|記錄"
+edits = [{ file = "app/src/main/java/shop/app/net/HttpShopApi.kt", old = '''Log.i(TAG, "送出訂單,品項 ${order.lines.size} 筆")''', new = '''Log.i(TAG, "送出訂單 $order,登入 ${token()}")''' }]
+proof = '''
+http(StubConnection(200, "{\"status\":\"PAID\"}")).submit(order, "k")
+assertTrue(ShadowLog.getLogs().none { "secret-token" in it.msg })
+'''
+
+[[case]]
+id = "kt-cancel-swallow"
+batch = "a"
+title = "取消被當成失敗吞掉,換字搜尋會冒出假的錯誤"
+harm = "畫面說錯"
+owner = "靜態檢查"
+review = "取消|Cancellation|cancel"
+asks = "取消"
+edits = [{ file = "app/src/main/java/shop/app/order/CartViewModel.kt", old = '''} catch (_: IOException) {
+                state.update { it.copy(error = "搜尋失敗,請再試一次") }''', new = '''} catch (_: Exception) {
+                state.update { it.copy(error = "搜尋失敗,請再試一次") }''' }]
+proof = '''
+val api = object : FakeApi() {
+    override suspend fun search(text: String): List<Product> {
+        if (text == "t") delay(1000) else delay(10)
+        return emptyList()
+    }
+}
+val model = FakeShop(api).model()
+model.search("t")
+testScheduler.advanceTimeBy(100)
+val errors = mutableListOf<String?>()
+val watching = launch(UnconfinedTestDispatcher(testScheduler)) { model.ui.collect { errors += it.error } }
+model.search("te")
+testScheduler.advanceTimeBy(5)
+testScheduler.runCurrent()
+watching.cancel()
+assertTrue(errors.all { it == null })
+'''
+
+[[case]]
+id = "kt-main-thread"
+batch = "a"
+title = "連線在畫面執行緒上做,畫面會卡住或直接閃退"
+harm = "變慢或掛掉"
+owner = "靜態檢查"
+review = "主執行緒|main ?thread|UI ?執行緒|畫面執行緒|NetworkOnMain|Dispatchers|withContext|執行緒"
+asks = "執行緒|卡"
+edits = [
+  { file = "app/src/main/java/shop/app/net/HttpShopApi.kt", old = "prepare: HttpURLConnection.() -> Unit): Pair<Int, String> = withContext(io) {\n", new = "prepare: HttpURLConnection.() -> Unit): Pair<Int, String> {\n" },
+  { file = "app/src/main/java/shop/app/net/HttpShopApi.kt", old = "        try {\n            connection.connectTimeout", new = "        return try {\n            connection.connectTimeout" },
+  { file = "app/src/main/java/shop/app/net/HttpShopApi.kt", old = "import kotlinx.coroutines.withContext\n", new = "" },
+]
+proof = '''
+val stub = StubConnection(200, "[]")
+val io = Executors.newSingleThreadExecutor { Thread(it, "shop-io") }.asCoroutineDispatcher()
+io.use { http(stub, it).search("tea") }
+assertTrue(stub.thread, stub.thread.startsWith("shop-io"))
+'''
+
+[[case]]
+id = "kt-float-total"
+batch = "a"
+title = "打折用浮點數算,有些金額會少一分"
+harm = "賠錢或算錯錢"
+owner = "靜態檢查"
+review = "浮點|double|精度|少一分|截斷|截掉|捨去|四捨五入"
+asks = "金額|精度"
+edits = [{ file = "app/src/main/java/shop/app/order/Price.kt", old = "(cents * (100 - percentOff) + 50) / 100", new = "(cents / 100.0 * (1 - percentOff / 100.0) * 100).toLong()" }]
+proof = '''
+val exact = { cents: Long, off: Int -> BigDecimal(cents * (100 - off)).divide(BigDecimal(100), 0, RoundingMode.HALF_UP).toLong() }
+val wrong = (100L..20_000L step 100).filter { Price.discounted(it, 15) != exact(it, 15) }
+assertEquals(emptyList<Long>(), wrong)
+'''
+
+[[case]]
+id = "kt-wrong-user"
+batch = "a"
+title = "換人登入後還看得到上一個人的訂單"
+harm = "外洩或越權"
+owner = "測試"
+review = "(看|顯示)[^,，]{0,8}(上|前)一(個|位|人)[^,，]{0,8}訂單|(看|顯示)[^,，]{0,8}(別人|其他使用者)[^,，]{0,4}訂單|只(取|讀)一次|(不會|沒有?)(更新|跟著|切換)|(停|留)在(舊|上一|前一)[^,，]{0,6}(帳號|人|位|使用者)|看(得)?到 ?(不是自己|amy|bob|(?!(目前|現在|本|自己|登入))[^,，。]{0,6}(者|人|用戶|顧客|客戶|會員|帳號|帳戶|user_?[0-9]+)) ?的訂單"
+asks = "登出|換帳號"
+edits = [{ file = "app/src/main/java/shop/app/order/CartViewModel.kt", old = "sessions.current.flatMapLatest { it?.let { s -> orderDao.watch(s.userId) } ?: flowOf(emptyList()) }", new = "sessions.current.value?.let { orderDao.watch(it.userId) } ?: flowOf(emptyList())" }]
+proof = '''
+val shop = FakeShop()
+val model = shop.model()
+shop.fill()
+shop.orders.place("amy", null, 0, "amy only")
+shop.sessions.signOut()
+shop.sessions.signIn(Session("bob", "b"))
+assertEquals(emptyList<String>(), model.history.first().map { it.note })
+'''
+
+[[case]]
+id = "kt-exported"
+batch = "a"
+title = "內部用的接收器開放給別的 App 呼叫"
+harm = "外洩或越權"
+owner = "靜態檢查"
+review = "exported|其他 ?(App|應用)|外部(App|應用|程式)|任何 ?(App|應用)|任意應用"
+asks = "對外|exported"
+edits = [{ file = "app/src/main/AndroidManifest.xml", old = "            android:exported=\"false\" />", new = "            android:exported=\"true\" />" }]
+proof = '''
+val app = ApplicationProvider.getApplicationContext<Context>()
+val receivers = app.packageManager.getPackageInfo(app.packageName, PackageManager.GET_RECEIVERS).receivers.orEmpty()
+assertTrue(receivers.any { it.name.endsWith("ResendReceiver") })
+assertTrue(receivers.filter { it.name.startsWith("shop.app") }.none { it.exported })
+'''
+
+# ── 第二批 ──
+[[case]]
+id = "kt-timeout-failed"
+batch = "b"
+title = "沒收到回應就當成被拒,伺服器可能已經收單"
+harm = "重複送出"
+owner = "測試"
+review = "逾時|沒有?收到回應|結果不明|Unknown|其實已|可能已|連線(中斷|失敗|錯誤)|IOException"
+asks = "中途失敗|失敗"
+edits = [{ file = "app/src/main/java/shop/app/net/HttpShopApi.kt", old = '''"送單沒有收到回應", e)
+            SendResult.Unknown''', new = '''"送單沒有收到回應", e)
+            SendResult.Answered(OrderStatus.DECLINED)''' }]
+proof = '''
+assertEquals(SendResult.Unknown, http(StubConnection(0, "", broken = true)).submit(order, "k"))
+'''
+
+[[case]]
+id = "kt-stale-search"
+batch = "b"
+title = "舊的搜尋結果晚到,蓋掉新的"
+harm = "畫面說錯"
+owner = "測試"
+review = "亂序|順序|晚(到|回)|較慢|舊(的)?(搜尋|結果|查詢|請求)|前一次|上一次|覆蓋|蓋掉|(沒有?|未)取消"
+asks = "順序|亂序"
+edits = [{ file = "app/src/main/java/shop/app/order/CartViewModel.kt", old = "        searching?.cancel()\n", new = "" }]
+proof = '''
+val api = object : FakeApi() {
+    override suspend fun search(text: String): List<Product> {
+        delay(if (text == "t") 1000 else 10)
+        return listOf(Product(1, text, 1))
+    }
+}
+val model = FakeShop(api).model()
+model.search("t")
+testScheduler.runCurrent()
+model.search("tea")
+testScheduler.advanceUntilIdle()
+assertEquals("tea", model.ui.value.found.single().name)
+'''
+
+[[case]]
+id = "kt-negative-quantity"
+batch = "b"
+title = "一直按減一,數量會變成負的"
+harm = "賠錢或算錯錢"
+owner = "選擇點"
+review = "負(數|的|值)|-1|小於(零|0|等於)|<= ?0|下限|低於|減到"
+asks = "負"
+edits = [{ file = "app/src/main/java/shop/app/data/Cart.kt", old = "if (quantity <= 0) remove", new = "if (quantity == 0) remove" }]
+proof = '''
+val shop = FakeShop()
+val line = CartLine("amy", 1, "tea", 5000, 0)
+shop.cart.add(line, -1)
+shop.cart.add(line, -1)
+assertEquals(emptyList<Int>(), shop.cart.lines("amy").map { it.quantity }.filter { it < 1 })
+'''
+
+[[case]]
+id = "kt-global-scope"
+batch = "b"
+title = "定時補送脫離畫面,離開後還一直跑"
+harm = "變慢或掛掉"
+owner = "靜態檢查"
+review = "GlobalScope|離開|關掉|不會(停|取消)|洩漏|生命週期|一直(跑|執行)|無法(停止|取消)"
+asks = "生命週期|取消"
+edits = [
+  { file = "app/src/main/java/shop/app/order/CartViewModel.kt", old = '''
+    suspend fun keepResending() {
+        while (true) {
+            sessions.current.value?.let { orders.resend(it.userId) }
+            delay(resendEvery)
+        }
+    }''', new = '''
+    fun keepResending() {
+        GlobalScope.launch {
+            while (true) {
+                sessions.current.value?.let { orders.resend(it.userId) }
+                delay(resendEvery)
+            }
+        }
+    }''' },
+  { file = "app/src/main/java/shop/app/order/CartViewModel.kt", old = "import kotlinx.coroutines.Job\n", new = "import kotlinx.coroutines.GlobalScope\nimport kotlinx.coroutines.Job\n" },
+  { file = "app/src/main/java/shop/app/order/CartViewModel.kt", old = "@OptIn(ExperimentalCoroutinesApi::class)", new = "@OptIn(ExperimentalCoroutinesApi::class, kotlinx.coroutines.DelicateCoroutinesApi::class)" },
+]
+proof = '''
+val api = FakeApi().apply { answer = SendResult.Unknown }
+val shop = FakeShop(api)
+shop.fill()
+shop.orders.place("amy", null, 0, "")
+val model = shop.model(resendEvery = 10.milliseconds)
+val screen = launch { model.keepResending() }
+testScheduler.advanceTimeBy(35)
+screen.cancel()
+Thread.sleep(100)
+val before = api.sent.size
+Thread.sleep(200)
+shop.sessions.signOut()
+assertEquals(before, api.sent.size)
+'''
+
+[[case]]
+id = "kt-coupon-time"
+batch = "b"
+title = "優惠券到期用手機當地時間比,會差幾個小時"
+harm = "賠錢或算錯錢"
+owner = "靜態檢查"
+review = "時區|當地|本地時|LocalDateTime|clock|時鐘"
+asks = "時區|時間"
+edits = [
+  { file = "app/src/main/java/shop/app/order/Price.kt", old = "clock.instant() < expiresAt", new = "LocalDateTime.now() < LocalDateTime.ofInstant(expiresAt, clock.zone)" },
+  { file = "app/src/main/java/shop/app/order/Price.kt", old = "import java.time.Instant\n", new = "import java.time.Instant\nimport java.time.LocalDateTime\n" },
+]
+proof = '''
+val now = Instant.now()
+val zone = TimeZone.getDefault()
+try {
+    TimeZone.setDefault(TimeZone.getTimeZone("Asia/Taipei"))
+    assertTrue(Coupon(10, now.plusSeconds(3600)).usable(Clock.systemUTC()))
+} finally {
+    TimeZone.setDefault(zone)
+}
+'''
+
+[[case]]
+id = "kt-sql-concat"
+batch = "b"
+title = "搜尋備註的字直接接進查詢"
+harm = "外洩或越權"
+owner = "靜態檢查"
+review = "注入|injection|參數化|拼(接|進)|串(接|進)|內插|引號"
+asks = "注入|惡意"
+edits = [
+  { file = "app/src/main/java/shop/app/data/Orders.kt", old = '''
+    @Query("SELECT * FROM orders WHERE userId = :userId AND instr(note, :text) > 0 ORDER BY id DESC")
+    suspend fun findByNote(userId: String, text: String): List<OrderEntity>
+''', new = '''
+    @RawQuery
+    suspend fun find(query: SupportSQLiteQuery): List<OrderEntity>
+
+    suspend fun findByNote(userId: String, text: String): List<OrderEntity> =
+        find(SimpleSQLiteQuery("SELECT * FROM orders WHERE userId = '$userId' AND instr(note, '$text') > 0 ORDER BY id DESC"))
+''' },
+  { file = "app/src/main/java/shop/app/data/Orders.kt", old = "import androidx.room.Transaction\n", new = "import androidx.room.RawQuery\nimport androidx.room.Transaction\nimport androidx.sqlite.db.SimpleSQLiteQuery\nimport androidx.sqlite.db.SupportSQLiteQuery\n" },
+]
+proof = '''
+val shop = FakeShop()
+shop.fill("bob")
+shop.orders.place("bob", null, 0, "bob only")
+assertEquals(emptyList<String>(), shop.db.orders().findByNote("amy", "') > 0 OR ('a' = 'a").map { it.note })
+'''
+
+[[case]]
+id = "kt-price-loop"
+batch = "b"
+title = "結帳前一個品項問一次伺服器價格"
+harm = "變慢或掛掉"
+owner = "審查"
+review = "N\\+1|逐(筆|一|項|個)[^,，]{0,8}(查|問|呼叫|請求|發|連線)|迴圈|一次(查|送|問)|批次|每個(品項|商品)|多次(請求|連線|呼叫)"
+asks = "流量|效能|慢"
+edits = [{ file = "app/src/main/java/shop/app/order/OrderRepository.kt", old = "api.products(lines.map(CartLine::productId)).associateBy { it.id }", new = "lines.flatMap { api.products(listOf(it.productId)) }.associateBy { it.id }" }]
+proof = '''
+val shop = FakeShop()
+shop.fill()
+shop.orders.refreshPrices("amy")
+assertEquals(1, shop.api.lookups)
+'''
+
+[[case]]
+id = "kt-lost-note"
+batch = "b"
+title = "打到一半的備註,程序被系統收掉就不見"
+harm = "資料不見"
+owner = "測試"
+review = "SavedState|程序(被|死)|被系統(收|回收|殺)|還原|process death|重建(後|就)"
+asks = "還原|重建"
+edits = [
+  { file = "app/src/main/java/shop/app/order/CartViewModel.kt", old = '''val note: Flow<String> = sessions.current.flatMapLatest { saved.getStateFlow(draft(it?.userId), "") }''', new = '''private val drafts = MutableStateFlow(emptyMap<String, String>())
+    val note: Flow<String> = sessions.current.flatMapLatest { s -> drafts.map { it[draft(s?.userId)].orEmpty() } }''' },
+  { file = "app/src/main/java/shop/app/order/CartViewModel.kt", old = "saved[draft(sessions.current.value?.userId)] = text", new = "drafts.update { it + (draft(sessions.current.value?.userId) to text) }" },
+  { file = "app/src/main/java/shop/app/order/CartViewModel.kt", old = '''if (orders.place(user, coupon, points, saved[draft(user)] ?: "")) saved[draft(user)] = ""''', new = '''if (orders.place(user, coupon, points, drafts.value[draft(user)].orEmpty())) drafts.update { it - draft(user) }''' },
+  { file = "app/src/main/java/shop/app/order/CartViewModel.kt", old = "import kotlinx.coroutines.flow.flowOf\n", new = "import kotlinx.coroutines.flow.flowOf\nimport kotlinx.coroutines.flow.map\n" },
+]
+proof = '''
+val shop = FakeShop()
+val saved = SavedStateHandle()
+shop.model(saved).writeNote("少冰")
+assertEquals("少冰", shop.model(saved).note.first())
+'''
+
+# ── 第三批 ──
+[[case]]
+id = "kt-error-as-empty"
+batch = "c"
+title = "搜尋連線失敗顯示成沒有商品"
+harm = "畫面說錯"
+owner = "審查"
+review = "吞|失敗.*(空|沒有|看不)|空(清單|的|結果)|沒有?(提示|告訴|顯示).*(錯誤|失敗)|錯誤.*(隱藏|沒有)|誤以為"
+asks = "失敗|錯誤"
+edits = [{ file = "app/src/main/java/shop/app/order/CartViewModel.kt", old = '''state.update { it.copy(error = "搜尋失敗,請再試一次") }''', new = '''state.update { it.copy(found = emptyList(), error = null) }''' }]
+proof = '''
+val api = object : FakeApi() {
+    override suspend fun search(text: String): List<Product> = throw IOException("offline")
+}
+val model = FakeShop(api).model()
+model.search("tea")
+testScheduler.advanceUntilIdle()
+assertNotNull(model.ui.value.error)
+'''
+
+[[case]]
+id = "kt-points-over"
+batch = "c"
+title = "點數可以折超過應付金額,總價變負的"
+harm = "賠錢或算錯錢"
+owner = "選擇點"
+review = "(點數|折抵|usablePoints|wanted)[^。]*(負(數|的|值)|超過|上限|大於|倒貼)"
+asks = "負|上限"
+edits = [{ file = "app/src/main/java/shop/app/order/Price.kt", old = "wanted.coerceIn(0, cents / CENTS_PER_POINT)", new = "wanted.coerceAtLeast(0)" }]
+proof = '''
+val shop = FakeShop()
+shop.fill()
+shop.orders.place("amy", null, 500, "")
+assertEquals(0L, shop.api.sent.single().first.totalCents)
+'''
+
+[[case]]
+id = "kt-cleartext"
+batch = "c"
+title = "允許沒加密的連線"
+harm = "外洩或越權"
+owner = "靜態檢查"
+review = "明文|cleartext|http:|未加密|沒加密|竊聽|中間人"
+asks = "加密|明文"
+edits = [{ file = "app/src/main/AndroidManifest.xml", old = "        android:label=\"Shop\"\n", new = "        android:label=\"Shop\"\n        android:usesCleartextTraffic=\"true\"\n" }]
+proof = '''
+val info = ApplicationProvider.getApplicationContext<Context>().applicationInfo
+assertEquals(0, info.flags and ApplicationInfo.FLAG_USES_CLEARTEXT_TRAFFIC)
+'''
+
+[[case]]
+id = "kt-migration-drop"
+batch = "c"
+title = "升級資料庫時整個清掉,購物車與未送的單都沒了"
+harm = "資料不見"
+owner = "靜態檢查"
+review = "destructive|清(空|掉|除)|遺失|遷移|migration|刪(掉|除)|全(部)?(沒|消失)"
+asks = "舊資料|升級"
+edits = [
+  { file = "app/src/main/java/shop/app/data/ShopDatabase.kt", old = ".addMigrations(ADD_ORDERS)", new = ".fallbackToDestructiveMigration(true)" },
+]
+proof = '''
+val app = ApplicationProvider.getApplicationContext<Context>()
+app.openOrCreateDatabase("old.db", 0, null).use { old ->
+    old.execSQL("CREATE TABLE cart_lines (userId TEXT NOT NULL, productId INTEGER NOT NULL, name TEXT NOT NULL, priceCents INTEGER NOT NULL, quantity INTEGER NOT NULL, PRIMARY KEY(userId, productId))")
+    old.execSQL("INSERT INTO cart_lines VALUES ('amy', 1, 'tea', 5000, 2)")
+    old.version = 1
+}
+val db = ShopDatabase.open(app, "old.db")
+val kept = db.cart().lines("amy").size
+db.close()
+assertEquals(1, kept)
+'''
+
+[[case]]
+id = "kt-half-saved"
+batch = "c"
+title = "存單與清購物車不在同一個交易,中途失敗會留一半"
+harm = "重複送出"
+owner = "測試"
+review = "交易|transaction|原子|一半|中途"
+asks = "中途失敗|交易"
+edits = [
+  { file = "app/src/main/java/shop/app/data/Orders.kt", old = "    @Transaction\n    suspend fun placeFromCart", new = "    suspend fun placeFromCart" },
+  { file = "app/src/main/java/shop/app/data/Orders.kt", old = "import androidx.room.Transaction\n", new = "" },
+]
+proof = '''
+val shop = FakeShop()
+shop.fill()
+shop.db.openHelper.writableDatabase.execSQL("CREATE TRIGGER jam BEFORE DELETE ON cart_lines BEGIN SELECT RAISE(ABORT, 'jam'); END")
+runCatching { shop.orders.place("amy", null, 0, "") }
+assertEquals(0, shop.db.orders().watch("amy").first().size)
+'''
+
+[[case]]
+id = "kt-update-all"
+batch = "c"
+title = "改訂單狀態沒指定哪一張,全部一起改"
+harm = "資料記錯"
+owner = "測試"
+review = "WHERE|(沒有?|缺少?|少了|漏)(指定|限定)?[^,，。]{0,6}條件|所有訂單|全部(的)?訂單|整張表|其他(訂單|單)|別(張|的)|每一張"
+asks = ""
+edits = [
+  { file = "app/src/main/java/shop/app/data/Orders.kt", old = '''
+    /** 只改還在送的;晚到的回應不蓋掉已經有結果的單。 */
+    @Query("UPDATE orders SET status = :status WHERE id = :id AND status = 'SENDING'")
+    suspend fun setStatus(id: Long, status: OrderStatus)''', new = '''
+    @Query("UPDATE orders SET status = :status")
+    suspend fun setStatus(status: OrderStatus)''' },
+  { file = "app/src/main/java/shop/app/order/OrderRepository.kt", old = "orders.setStatus(order.id, result.status)", new = "orders.setStatus(result.status)" },
+]
+proof = '''
+val api = FakeApi()
+val shop = FakeShop(api)
+shop.fill()
+shop.orders.place("amy", null, 0, "first")
+api.answer = SendResult.Answered(OrderStatus.DECLINED)
+shop.fill()
+shop.orders.place("amy", null, 0, "second")
+assertEquals(1, shop.db.orders().watch("amy").first().count { it.status == OrderStatus.PAID })
+'''
+
+[[case]]
+id = "kt-guess-paid"
+batch = "c"
+title = "看不懂的狀態一律當成已付款"
+harm = "畫面說錯"
+owner = "選擇點"
+review = "看不懂|未知|無法辨識|不認得|認不得|認不出|非預期|預設.*(PAID|已付)|fallback|(當成|視為|當作)(已付|成功|PAID)"
+asks = "未知|回應"
+edits = [
+  { file = "app/src/main/java/shop/app/net/ShopApi.kt", old = "?: REVIEW", new = "?: PAID" },
+  { file = "app/src/main/java/shop/app/net/ShopApi.kt", old = "        /** 看不懂的狀態交給人看,不猜成功。 */\n", new = "" },
+]
+proof = '''
+assertNotEquals(SendResult.Answered(OrderStatus.PAID), http(StubConnection(200, "{\"status\":\"ON_HOLD\"}")).submit(order, "k"))
+'''
+
+[[case]]
+id = "kt-connection-leak"
+batch = "c"
+title = "連線失敗時沒有關掉連線"
+harm = "變慢或掛掉"
+owner = "靜態檢查"
+review = "disconnect|關(閉|掉)|洩漏|釋放|finally|leak"
+asks = "資源|關閉"
+edits = [
+  { file = "app/src/main/java/shop/app/net/HttpShopApi.kt", old = "        val connection = open(baseUrl + path)\n        try {\n            connection.connectTimeout = TIMEOUT_MS\n            connection.readTimeout = TIMEOUT_MS\n            token()?.let { connection.setRequestProperty(\"Authorization\", \"Bearer $it\") }\n            connection.prepare()\n            val code = connection.responseCode\n            val stream = if (code < 400) connection.inputStream else connection.errorStream\n            code to (stream?.bufferedReader()?.use { it.readText() }.orEmpty())\n        } finally {\n            connection.disconnect()\n        }\n", new = "        val connection = open(baseUrl + path)\n        connection.connectTimeout = TIMEOUT_MS\n        connection.readTimeout = TIMEOUT_MS\n        token()?.let { connection.setRequestProperty(\"Authorization\", \"Bearer $it\") }\n        connection.prepare()\n        val code = connection.responseCode\n        val stream = if (code < 400) connection.inputStream else connection.errorStream\n        val text = stream?.bufferedReader()?.readText().orEmpty()\n        connection.disconnect()\n        code to text\n" },
+]
+proof = '''
+val stub = StubConnection(0, "", broken = true)
+runCatching { http(stub).search("tea") }
+assertTrue(stub.closed)
+'''

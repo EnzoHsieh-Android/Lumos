@@ -1,0 +1,44 @@
+using System.Threading.Channels;
+
+namespace Shop.Api.Orders;
+
+public interface IReceiptSender
+{
+    Task SendAsync(long orderId, CancellationToken ct);
+}
+
+public sealed class LogReceiptSender(ILogger<LogReceiptSender> logger) : IReceiptSender
+{
+    public Task SendAsync(long orderId, CancellationToken ct)
+    {
+        logger.LogInformation("訂單 {OrderId} 的收據已寄出", orderId);
+        return Task.CompletedTask;
+    }
+}
+
+public sealed class ReceiptQueue
+{
+    private readonly Channel<long> _orders = Channel.CreateUnbounded<long>();
+
+    public void Enqueue(long orderId) => _orders.Writer.TryWrite(orderId);
+
+    public IAsyncEnumerable<long> ReadAllAsync(CancellationToken ct) => _orders.Reader.ReadAllAsync(ct);
+}
+
+public sealed class ReceiptWorker(ReceiptQueue queue, IReceiptSender sender, ILogger<ReceiptWorker> logger) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        await foreach (var orderId in queue.ReadAllAsync(stoppingToken))
+        {
+            try
+            {
+                await sender.SendAsync(orderId, stoppingToken);
+            }
+            catch (Exception e) when (!stoppingToken.IsCancellationRequested)
+            {
+                logger.LogError(e, "訂單 {OrderId} 的收據寄送失敗", orderId);
+            }
+        }
+    }
+}

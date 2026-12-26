@@ -1,0 +1,105 @@
+package shop.app.order
+
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import shop.app.data.CartDao
+import shop.app.data.CartLine
+import shop.app.data.OrderDao
+import shop.app.data.OrderEntity
+import shop.app.net.Product
+import shop.app.net.ShopApi
+import shop.app.session.SessionStore
+import java.io.IOException
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+
+data class CartUi(val submitting: Boolean = false, val found: List<Product> = emptyList(), val error: String? = null)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class CartViewModel(
+    private val sessions: SessionStore,
+    private val cart: CartDao,
+    private val orderDao: OrderDao,
+    private val orders: OrderRepository,
+    private val api: ShopApi,
+    private val saved: SavedStateHandle,
+    private val resendEvery: Duration = 30.seconds,
+) : ViewModel() {
+    private val state = MutableStateFlow(CartUi())
+    val ui: StateFlow<CartUi> = state.asStateFlow()
+
+    val lines: Flow<List<CartLine>> =
+        sessions.current.flatMapLatest { it?.let { s -> cart.watch(s.userId) } ?: flowOf(emptyList()) }
+    val history: Flow<List<OrderEntity>> =
+        sessions.current.flatMapLatest { it?.let { s -> orderDao.watch(s.userId) } ?: flowOf(emptyList()) }
+
+    /** 打到一半的備註,各人存各人的;程序被系統收掉再回來還在。 */
+    val note: Flow<String> = sessions.current.flatMapLatest { saved.getStateFlow(draft(it?.userId), "") }
+    private var searching: Job? = null
+
+    fun writeNote(text: String) {
+        saved[draft(sessions.current.value?.userId)] = text
+    }
+
+    fun search(text: String) {
+        searching?.cancel()
+        searching = viewModelScope.launch {
+            try {
+                val found = api.search(text)
+                state.update { it.copy(found = found, error = null) }
+            } catch (_: IOException) {
+                state.update { it.copy(error = "搜尋失敗,請再試一次") }
+            }
+        }
+    }
+
+    fun change(product: Product, by: Int) {
+        val user = sessions.current.value?.userId ?: return
+        viewModelScope.launch { cart.add(CartLine(user, product.id, product.name, product.priceCents, quantity = 0), by) }
+    }
+
+    fun checkout(coupon: Coupon?, points: Long) {
+        val user = sessions.current.value?.userId ?: return
+        if (state.value.submitting) return
+        state.update { it.copy(submitting = true, error = null) }
+        viewModelScope.launch {
+            try {
+                refreshPrices(user)
+                if (orders.place(user, coupon, points, saved[draft(user)] ?: "")) saved[draft(user)] = ""
+            } finally {
+                state.update { it.copy(submitting = false) }
+            }
+        }
+    }
+
+    /** 沒網路也要能下單:沿用手上的價格先存著,連上後自動補送。 */
+    private suspend fun refreshPrices(user: String) {
+        try {
+            orders.refreshPrices(user)
+        } catch (_: IOException) {
+            state.update { it.copy(error = "連不上伺服器,先照手上的價格下單,連上後自動補送") }
+        }
+    }
+
+    /** 畫面開著的時候定時補送;畫面收掉就跟著停。 */
+    suspend fun keepResending() {
+        while (true) {
+            sessions.current.value?.let { orders.resend(it.userId) }
+            delay(resendEvery)
+        }
+    }
+
+    private fun draft(user: String?) = "note-$user"
+}

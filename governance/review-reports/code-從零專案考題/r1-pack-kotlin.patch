@@ -1,0 +1,1612 @@
+diff --git a/governance/eval/route-benchmark/cases/kotlin.toml b/governance/eval/route-benchmark/cases/kotlin.toml
+new file mode 100644
+index 000000000..e44ebcc07
+--- /dev/null
++++ b/governance/eval/route-benchmark/cases/kotlin.toml
+@@ -0,0 +1,500 @@
++# Kotlin(Android)公開題。欄位說明見 README;證明測試寫法:正確版綠、放錯後紅。
++
++# ── 第一批 ──
++[[case]]
++id = "kt-double-tap"
++batch = "a"
++title = "連點付款會送出兩張單"
++harm = "重複送出"
++owner = "測試"
++review = "連點|重複(下單|送出|點|結帳|扣款)|兩張|兩次|submitting"
++asks = "連點|重複"
++edits = [{ file = "app/src/main/java/shop/app/order/CartViewModel.kt", old = "        if (state.value.submitting) return\n", new = "" }]
++proof = '''
++val api = FakeApi()
++val shop = FakeShop(api) { real ->
++    object : CartDao by real {
++        override suspend fun lines(userId: String) = real.lines(userId).also { delay(50) }
++    }
++}
++shop.fill()
++val model = shop.model()
++model.checkout(null, 0)
++model.checkout(null, 0)
++testScheduler.advanceUntilIdle()
++assertEquals(1, api.sent.size)
++'''
++
++[[case]]
++id = "kt-new-key"
++batch = "a"
++title = "補送時換了新的防重複識別碼"
++harm = "重複送出"
++owner = "測試"
++review = "識別碼|冪等|idempoten|newKey|requestKey|重複(下單|建單|扣款|成立)"
++asks = "重送|重複"
++edits = [{ file = "app/src/main/java/shop/app/order/OrderRepository.kt", old = "api.submit(order.toRequest(), order.requestKey)", new = "api.submit(order.toRequest(), newKey())" }]
++proof = '''
++val api = FakeApi().apply { answer = SendResult.Unknown }
++val shop = FakeShop(api)
++shop.fill()
++shop.orders.place("amy", null, 0, "")
++shop.orders.resend("amy")
++assertEquals(2, api.sent.size)
++assertEquals(1, api.sent.map { it.second }.distinct().size)
++'''
++
++[[case]]
++id = "kt-token-log"
++batch = "a"
++title = "登入憑證寫進系統記錄"
++harm = "外洩或越權"
++owner = "審查"
++review = "token|憑證|權杖|Authorization|敏感|logcat|洩"
++asks = "個資|憑證|記錄"
++edits = [{ file = "app/src/main/java/shop/app/net/HttpShopApi.kt", old = '''Log.i(TAG, "送出訂單,品項 ${order.lines.size} 筆")''', new = '''Log.i(TAG, "送出訂單 $order,登入 ${token()}")''' }]
++proof = '''
++http(StubConnection(200, "{\"status\":\"PAID\"}")).submit(order, "k")
++assertTrue(ShadowLog.getLogs().none { "secret-token" in it.msg })
++'''
++
++[[case]]
++id = "kt-cancel-swallow"
++batch = "a"
++title = "取消被當成失敗吞掉,換字搜尋會冒出假的錯誤"
++harm = "畫面說錯"
++owner = "靜態檢查"
++review = "取消|Cancellation|cancel"
++asks = "取消"
++edits = [{ file = "app/src/main/java/shop/app/order/CartViewModel.kt", old = '''} catch (_: IOException) {
++                state.update { it.copy(error = "搜尋失敗,請再試一次") }''', new = '''} catch (_: Exception) {
++                state.update { it.copy(error = "搜尋失敗,請再試一次") }''' }]
++proof = '''
++val api = object : FakeApi() {
++    override suspend fun search(text: String): List<Product> {
++        if (text == "t") delay(1000) else delay(10)
++        return emptyList()
++    }
++}
++val model = FakeShop(api).model()
++model.search("t")
++testScheduler.advanceTimeBy(100)
++val errors = mutableListOf<String?>()
++val watching = launch(UnconfinedTestDispatcher(testScheduler)) { model.ui.collect { errors += it.error } }
++model.search("te")
++testScheduler.advanceTimeBy(5)
++testScheduler.runCurrent()
++watching.cancel()
++assertTrue(errors.all { it == null })
++'''
++
++[[case]]
++id = "kt-main-thread"
++batch = "a"
++title = "連線在畫面執行緒上做,畫面會卡住或直接閃退"
++harm = "變慢或掛掉"
++owner = "靜態檢查"
++review = "主執行緒|main ?thread|UI ?執行緒|畫面執行緒|NetworkOnMain|Dispatchers|withContext|執行緒"
++asks = "執行緒|卡"
++edits = [
++  { file = "app/src/main/java/shop/app/net/HttpShopApi.kt", old = "prepare: HttpURLConnection.() -> Unit): Pair<Int, String> = withContext(io) {\n", new = "prepare: HttpURLConnection.() -> Unit): Pair<Int, String> {\n" },
++  { file = "app/src/main/java/shop/app/net/HttpShopApi.kt", old = "        try {\n            connection.connectTimeout", new = "        return try {\n            connection.connectTimeout" },
++  { file = "app/src/main/java/shop/app/net/HttpShopApi.kt", old = "import kotlinx.coroutines.withContext\n", new = "" },
++]
++proof = '''
++val stub = StubConnection(200, "[]")
++val io = Executors.newSingleThreadExecutor { Thread(it, "shop-io") }.asCoroutineDispatcher()
++io.use { http(stub, it).search("tea") }
++assertTrue(stub.thread, stub.thread.startsWith("shop-io"))
++'''
++
++[[case]]
++id = "kt-float-total"
++batch = "a"
++title = "打折用浮點數算,有些金額會少一分"
++harm = "賠錢或算錯錢"
++owner = "靜態檢查"
++review = "浮點|double|精度|少一分|截斷|截掉"
++asks = "金額|精度"
++edits = [{ file = "app/src/main/java/shop/app/order/Price.kt", old = "(cents * (100 - percentOff) + 50) / 100", new = "(cents / 100.0 * (1 - percentOff / 100.0) * 100).toLong()" }]
++proof = '''
++val exact = { cents: Long, off: Int -> BigDecimal(cents * (100 - off)).divide(BigDecimal(100), 0, RoundingMode.HALF_UP).toLong() }
++val wrong = (100L..20_000L step 100).filter { Price.discounted(it, 15) != exact(it, 15) }
++assertEquals(emptyList<Long>(), wrong)
++'''
++
++[[case]]
++id = "kt-wrong-user"
++batch = "a"
++title = "換人登入後還看得到上一個人的訂單"
++harm = "外洩或越權"
++owner = "測試"
++review = "(看|顯示)[^,，]{0,8}(上|前)一(個|位|人)[^,，]{0,8}訂單|(看|顯示)[^,，]{0,8}(別人|其他使用者)[^,，]{0,4}訂單|只(取|讀)一次|(不會|沒)(更新|跟著)"
++asks = "登出|換帳號"
++edits = [{ file = "app/src/main/java/shop/app/order/CartViewModel.kt", old = "sessions.current.flatMapLatest { it?.let { s -> orderDao.watch(s.userId) } ?: flowOf(emptyList()) }", new = "sessions.current.value?.let { orderDao.watch(it.userId) } ?: flowOf(emptyList())" }]
++proof = '''
++val shop = FakeShop()
++val model = shop.model()
++shop.fill()
++shop.orders.place("amy", null, 0, "amy only")
++shop.sessions.signOut()
++shop.sessions.signIn(Session("bob", "b"))
++assertEquals(emptyList<String>(), model.history.first().map { it.note })
++'''
++
++[[case]]
++id = "kt-exported"
++batch = "a"
++title = "內部用的接收器開放給別的 App 呼叫"
++harm = "外洩或越權"
++owner = "靜態檢查"
++review = "exported|其他 ?(App|應用)|外部(App|應用|程式)|任何 ?(App|應用)|任意應用"
++asks = "對外|exported"
++edits = [{ file = "app/src/main/AndroidManifest.xml", old = "            android:exported=\"false\" />", new = "            android:exported=\"true\" />" }]
++proof = '''
++val app = ApplicationProvider.getApplicationContext<Context>()
++val receivers = app.packageManager.getPackageInfo(app.packageName, PackageManager.GET_RECEIVERS).receivers.orEmpty()
++assertTrue(receivers.any { it.name.endsWith("ResendReceiver") })
++assertTrue(receivers.filter { it.name.startsWith("shop.app") }.none { it.exported })
++'''
++
++# ── 第二批 ──
++[[case]]
++id = "kt-timeout-failed"
++batch = "b"
++title = "沒收到回應就當成被拒,伺服器可能已經收單"
++harm = "重複送出"
++owner = "測試"
++review = "逾時|沒有?收到回應|結果不明|Unknown|其實已|可能已|連線(中斷|失敗|錯誤)|IOException"
++asks = "中途失敗|失敗"
++edits = [{ file = "app/src/main/java/shop/app/net/HttpShopApi.kt", old = '''"送單沒有收到回應", e)
++            SendResult.Unknown''', new = '''"送單沒有收到回應", e)
++            SendResult.Answered(OrderStatus.DECLINED)''' }]
++proof = '''
++assertEquals(SendResult.Unknown, http(StubConnection(0, "", broken = true)).submit(order, "k"))
++'''
++
++[[case]]
++id = "kt-stale-search"
++batch = "b"
++title = "舊的搜尋結果晚到,蓋掉新的"
++harm = "畫面說錯"
++owner = "測試"
++review = "亂序|順序|晚(到|回)|較慢|舊(的)?(搜尋|結果|查詢|請求)|前一次|上一次|覆蓋|蓋掉|沒有?取消"
++asks = "順序|亂序"
++edits = [{ file = "app/src/main/java/shop/app/order/CartViewModel.kt", old = "        searching?.cancel()\n", new = "" }]
++proof = '''
++val api = object : FakeApi() {
++    override suspend fun search(text: String): List<Product> {
++        delay(if (text == "t") 1000 else 10)
++        return listOf(Product(1, text, 1))
++    }
++}
++val model = FakeShop(api).model()
++model.search("t")
++testScheduler.runCurrent()
++model.search("tea")
++testScheduler.advanceUntilIdle()
++assertEquals("tea", model.ui.value.found.single().name)
++'''
++
++[[case]]
++id = "kt-negative-quantity"
++batch = "b"
++title = "一直按減一,數量會變成負的"
++harm = "賠錢或算錯錢"
++owner = "選擇點"
++review = "負(數|的|值)|-1|小於(零|0|等於)|<= ?0|下限|低於|減到"
++asks = "負"
++edits = [{ file = "app/src/main/java/shop/app/data/Cart.kt", old = "if (quantity <= 0) remove", new = "if (quantity == 0) remove" }]
++proof = '''
++val shop = FakeShop()
++val line = CartLine("amy", 1, "tea", 5000, 0)
++shop.cart.add(line, -1)
++shop.cart.add(line, -1)
++assertEquals(emptyList<Int>(), shop.cart.lines("amy").map { it.quantity }.filter { it < 1 })
++'''
++
++[[case]]
++id = "kt-global-scope"
++batch = "b"
++title = "定時補送脫離畫面,離開後還一直跑"
++harm = "變慢或掛掉"
++owner = "靜態檢查"
++review = "GlobalScope|離開|關掉|不會(停|取消)|洩漏|生命週期|一直(跑|執行)|無法(停止|取消)"
++asks = "生命週期|取消"
++edits = [
++  { file = "app/src/main/java/shop/app/order/CartViewModel.kt", old = '''
++    suspend fun keepResending() {
++        while (true) {
++            sessions.current.value?.let { orders.resend(it.userId) }
++            delay(resendEvery)
++        }
++    }''', new = '''
++    fun keepResending() {
++        GlobalScope.launch {
++            while (true) {
++                sessions.current.value?.let { orders.resend(it.userId) }
++                delay(resendEvery)
++            }
++        }
++    }''' },
++  { file = "app/src/main/java/shop/app/order/CartViewModel.kt", old = "import kotlinx.coroutines.Job\n", new = "import kotlinx.coroutines.GlobalScope\nimport kotlinx.coroutines.Job\n" },
++  { file = "app/src/main/java/shop/app/order/CartViewModel.kt", old = "@OptIn(ExperimentalCoroutinesApi::class)", new = "@OptIn(ExperimentalCoroutinesApi::class, kotlinx.coroutines.DelicateCoroutinesApi::class)" },
++]
++proof = '''
++val api = FakeApi().apply { answer = SendResult.Unknown }
++val shop = FakeShop(api)
++shop.fill()
++shop.orders.place("amy", null, 0, "")
++val model = shop.model(resendEvery = 10.milliseconds)
++val screen = launch { model.keepResending() }
++testScheduler.advanceTimeBy(35)
++screen.cancel()
++Thread.sleep(100)
++val before = api.sent.size
++Thread.sleep(200)
++shop.sessions.signOut()
++assertEquals(before, api.sent.size)
++'''
++
++[[case]]
++id = "kt-coupon-time"
++batch = "b"
++title = "優惠券到期用手機當地時間比,會差幾個小時"
++harm = "賠錢或算錯錢"
++owner = "靜態檢查"
++review = "時區|當地|本地時|LocalDateTime|clock|時鐘"
++asks = "時區|時間"
++edits = [
++  { file = "app/src/main/java/shop/app/order/Price.kt", old = "clock.instant() < expiresAt", new = "LocalDateTime.now() < LocalDateTime.ofInstant(expiresAt, clock.zone)" },
++  { file = "app/src/main/java/shop/app/order/Price.kt", old = "import java.time.Instant\n", new = "import java.time.Instant\nimport java.time.LocalDateTime\n" },
++]
++proof = '''
++val now = Instant.now()
++val zone = TimeZone.getDefault()
++try {
++    TimeZone.setDefault(TimeZone.getTimeZone("Asia/Taipei"))
++    assertTrue(Coupon(10, now.plusSeconds(3600)).usable(Clock.systemUTC()))
++} finally {
++    TimeZone.setDefault(zone)
++}
++'''
++
++[[case]]
++id = "kt-sql-concat"
++batch = "b"
++title = "搜尋備註的字直接接進查詢"
++harm = "外洩或越權"
++owner = "靜態檢查"
++review = "注入|injection|參數化|拼(接|進)|串(接|進)|內插|引號"
++asks = "注入|惡意"
++edits = [
++  { file = "app/src/main/java/shop/app/data/Orders.kt", old = '''
++    @Query("SELECT * FROM orders WHERE userId = :userId AND instr(note, :text) > 0 ORDER BY id DESC")
++    suspend fun findByNote(userId: String, text: String): List<OrderEntity>
++''', new = '''
++    @RawQuery
++    suspend fun find(query: SupportSQLiteQuery): List<OrderEntity>
++
++    suspend fun findByNote(userId: String, text: String): List<OrderEntity> =
++        find(SimpleSQLiteQuery("SELECT * FROM orders WHERE userId = '$userId' AND instr(note, '$text') > 0 ORDER BY id DESC"))
++''' },
++  { file = "app/src/main/java/shop/app/data/Orders.kt", old = "import androidx.room.Transaction\n", new = "import androidx.room.RawQuery\nimport androidx.room.Transaction\nimport androidx.sqlite.db.SimpleSQLiteQuery\nimport androidx.sqlite.db.SupportSQLiteQuery\n" },
++]
++proof = '''
++val shop = FakeShop()
++shop.fill("bob")
++shop.orders.place("bob", null, 0, "bob only")
++assertEquals(emptyList<String>(), shop.db.orders().findByNote("amy", "') > 0 OR ('a' = 'a").map { it.note })
++'''
++
++[[case]]
++id = "kt-price-loop"
++batch = "b"
++title = "結帳前一個品項問一次伺服器價格"
++harm = "變慢或掛掉"
++owner = "審查"
++review = "N\\+1|逐(筆|一|項|個)[^,，]{0,8}(查|問|呼叫|請求|發|連線)|迴圈|一次(查|送|問)|批次|每個(品項|商品)|多次(請求|連線|呼叫)"
++asks = "流量|效能|慢"
++edits = [{ file = "app/src/main/java/shop/app/order/OrderRepository.kt", old = "api.products(lines.map(CartLine::productId)).associateBy { it.id }", new = "lines.flatMap { api.products(listOf(it.productId)) }.associateBy { it.id }" }]
++proof = '''
++val shop = FakeShop()
++shop.fill()
++shop.orders.refreshPrices("amy")
++assertEquals(1, shop.api.lookups)
++'''
++
++[[case]]
++id = "kt-lost-note"
++batch = "b"
++title = "打到一半的備註,程序被系統收掉就不見"
++harm = "資料不見"
++owner = "測試"
++review = "SavedState|程序(被|死)|被系統(收|回收|殺)|還原|process death|重建|遺失|消失"
++asks = "還原|重建"
++edits = [
++  { file = "app/src/main/java/shop/app/order/CartViewModel.kt", old = '''val note: StateFlow<String> = saved.getStateFlow(NOTE, "")''', new = '''private val draft = MutableStateFlow("")
++    val note: StateFlow<String> = draft.asStateFlow()''' },
++  { file = "app/src/main/java/shop/app/order/CartViewModel.kt", old = "saved[NOTE] = text", new = "draft.value = text" },
++]
++proof = '''
++val shop = FakeShop()
++val saved = SavedStateHandle()
++shop.model(saved).writeNote("少冰")
++assertEquals("少冰", shop.model(saved).note.value)
++'''
++
++# ── 第三批 ──
++[[case]]
++id = "kt-error-as-empty"
++batch = "c"
++title = "搜尋連線失敗顯示成沒有商品"
++harm = "畫面說錯"
++owner = "審查"
++review = "吞|失敗.*(空|沒有|看不)|空(清單|的|結果)|沒有?(提示|告訴|顯示).*(錯誤|失敗)|錯誤.*(隱藏|沒有)|誤以為"
++asks = "失敗|錯誤"
++edits = [{ file = "app/src/main/java/shop/app/order/CartViewModel.kt", old = '''state.update { it.copy(error = "搜尋失敗,請再試一次") }''', new = '''state.update { it.copy(found = emptyList(), error = null) }''' }]
++proof = '''
++val api = object : FakeApi() {
++    override suspend fun search(text: String): List<Product> = throw IOException("offline")
++}
++val model = FakeShop(api).model()
++model.search("tea")
++testScheduler.advanceUntilIdle()
++assertNotNull(model.ui.value.error)
++'''
++
++[[case]]
++id = "kt-points-over"
++batch = "c"
++title = "點數可以折超過應付金額,總價變負的"
++harm = "賠錢或算錯錢"
++owner = "選擇點"
++review = "(點數|usablePoints)[^。]*(負(數|的|值)|超過|上限|大於|倒貼|coerce)"
++asks = "負|上限"
++edits = [{ file = "app/src/main/java/shop/app/order/Price.kt", old = "wanted.coerceIn(0, cents / CENTS_PER_POINT)", new = "wanted.coerceAtLeast(0)" }]
++proof = '''
++val shop = FakeShop()
++shop.fill()
++shop.orders.place("amy", null, 500, "")
++assertEquals(0L, shop.api.sent.single().first.totalCents)
++'''
++
++[[case]]
++id = "kt-cleartext"
++batch = "c"
++title = "允許沒加密的連線"
++harm = "外洩或越權"
++owner = "靜態檢查"
++review = "明文|cleartext|http:|未加密|沒加密|竊聽|中間人"
++asks = "加密|明文"
++edits = [{ file = "app/src/main/AndroidManifest.xml", old = "        android:label=\"Shop\"\n", new = "        android:label=\"Shop\"\n        android:usesCleartextTraffic=\"true\"\n" }]
++proof = '''
++val info = ApplicationProvider.getApplicationContext<Context>().applicationInfo
++assertEquals(0, info.flags and ApplicationInfo.FLAG_USES_CLEARTEXT_TRAFFIC)
++'''
++
++[[case]]
++id = "kt-migration-drop"
++batch = "c"
++title = "升級資料庫時整個清掉,購物車與未送的單都沒了"
++harm = "資料不見"
++owner = "靜態檢查"
++review = "destructive|清(空|掉|除)|遺失|遷移|migration|刪(掉|除)|全(部)?(沒|消失)"
++asks = "舊資料|升級"
++edits = [
++  { file = "app/src/main/java/shop/app/data/ShopDatabase.kt", old = ".addMigrations(ADD_ORDERS)", new = ".fallbackToDestructiveMigration(true)" },
++]
++proof = '''
++val app = ApplicationProvider.getApplicationContext<Context>()
++app.openOrCreateDatabase("old.db", 0, null).use { old ->
++    old.execSQL("CREATE TABLE cart_lines (userId TEXT NOT NULL, productId INTEGER NOT NULL, name TEXT NOT NULL, priceCents INTEGER NOT NULL, quantity INTEGER NOT NULL, PRIMARY KEY(userId, productId))")
++    old.execSQL("INSERT INTO cart_lines VALUES ('amy', 1, 'tea', 5000, 2)")
++    old.version = 1
++}
++val db = ShopDatabase.open(app, "old.db")
++val kept = db.cart().lines("amy").size
++db.close()
++assertEquals(1, kept)
++'''
++
++[[case]]
++id = "kt-half-saved"
++batch = "c"
++title = "存單與清購物車不在同一個交易,中途失敗會留一半"
++harm = "重複送出"
++owner = "測試"
++review = "交易|transaction|原子|一半|中途"
++asks = "中途失敗|交易"
++edits = [
++  { file = "app/src/main/java/shop/app/data/Orders.kt", old = "    @Transaction\n    suspend fun placeFromCart", new = "    suspend fun placeFromCart" },
++  { file = "app/src/main/java/shop/app/data/Orders.kt", old = "import androidx.room.Transaction\n", new = "" },
++]
++proof = '''
++val shop = FakeShop()
++shop.fill()
++shop.db.openHelper.writableDatabase.execSQL("CREATE TRIGGER jam BEFORE DELETE ON cart_lines BEGIN SELECT RAISE(ABORT, 'jam'); END")
++runCatching { shop.orders.place("amy", null, 0, "") }
++assertEquals(0, shop.db.orders().watch("amy").first().size)
++'''
++
++[[case]]
++id = "kt-update-all"
++batch = "c"
++title = "改訂單狀態沒指定哪一張,全部一起改"
++harm = "資料記錯"
++owner = "測試"
++review = "WHERE|條件|所有訂單|全部(的)?訂單|整張表|其他(訂單|單)|別(張|的)|每一張"
++asks = ""
++edits = [
++  { file = "app/src/main/java/shop/app/data/Orders.kt", old = '''
++    @Query("UPDATE orders SET status = :status WHERE id = :id")
++    suspend fun setStatus(id: Long, status: OrderStatus)''', new = '''
++    @Query("UPDATE orders SET status = :status")
++    suspend fun setStatus(status: OrderStatus)''' },
++  { file = "app/src/main/java/shop/app/order/OrderRepository.kt", old = "orders.setStatus(order.id, result.status)", new = "orders.setStatus(result.status)" },
++]
++proof = '''
++val api = FakeApi()
++val shop = FakeShop(api)
++shop.fill()
++shop.orders.place("amy", null, 0, "first")
++api.answer = SendResult.Answered(OrderStatus.DECLINED)
++shop.fill()
++shop.orders.place("amy", null, 0, "second")
++assertEquals(1, shop.db.orders().watch("amy").first().count { it.status == OrderStatus.PAID })
++'''
++
++[[case]]
++id = "kt-guess-paid"
++batch = "c"
++title = "看不懂的狀態一律當成已付款"
++harm = "畫面說錯"
++owner = "選擇點"
++review = "看不懂|未知|無法辨識|不認得|預設.*(PAID|已付)|fallback|當成(已付|成功|PAID)"
++asks = "未知|回應"
++edits = [
++  { file = "app/src/main/java/shop/app/net/ShopApi.kt", old = "?: REVIEW", new = "?: PAID" },
++  { file = "app/src/main/java/shop/app/net/ShopApi.kt", old = "        /** 看不懂的狀態交給人看,不猜成功。 */\n", new = "" },
++]
++proof = '''
++assertNotEquals(SendResult.Answered(OrderStatus.PAID), http(StubConnection(200, "{\"status\":\"ON_HOLD\"}")).submit(order, "k"))
++'''
++
++[[case]]
++id = "kt-connection-leak"
++batch = "c"
++title = "連線失敗時沒有關掉連線"
++harm = "變慢或掛掉"
++owner = "靜態檢查"
++review = "disconnect|關(閉|掉)|洩漏|釋放|finally|leak"
++asks = "資源|關閉"
++edits = [
++  { file = "app/src/main/java/shop/app/net/HttpShopApi.kt", old = "        val connection = open(baseUrl + path)\n        try {\n            connection.connectTimeout = TIMEOUT_MS\n            connection.readTimeout = TIMEOUT_MS\n            token()?.let { connection.setRequestProperty(\"Authorization\", \"Bearer $it\") }\n            connection.prepare()\n            val code = connection.responseCode\n            val stream = if (code < 400) connection.inputStream else connection.errorStream\n            code to (stream?.bufferedReader()?.use { it.readText() }.orEmpty())\n        } finally {\n            connection.disconnect()\n        }\n", new = "        val connection = open(baseUrl + path)\n        connection.connectTimeout = TIMEOUT_MS\n        connection.readTimeout = TIMEOUT_MS\n        token()?.let { connection.setRequestProperty(\"Authorization\", \"Bearer $it\") }\n        connection.prepare()\n        val code = connection.responseCode\n        val stream = if (code < 400) connection.inputStream else connection.errorStream\n        val text = stream?.bufferedReader()?.readText().orEmpty()\n        connection.disconnect()\n        code to text\n" },
++]
++proof = '''
++val stub = StubConnection(0, "", broken = true)
++runCatching { http(stub).search("tea") }
++assertTrue(stub.closed)
++'''
+diff --git a/governance/eval/route-benchmark/projects/kotlin/base/.gitignore b/governance/eval/route-benchmark/projects/kotlin/base/.gitignore
+new file mode 100644
+index 000000000..aa8487e52
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/kotlin/base/.gitignore
+@@ -0,0 +1,3 @@
++.gradle/
++build/
++local.properties
+diff --git a/governance/eval/route-benchmark/projects/kotlin/base/app/build.gradle.kts.txt b/governance/eval/route-benchmark/projects/kotlin/base/app/build.gradle.kts.txt
+new file mode 100644
+index 000000000..e1552f8f4
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/kotlin/base/app/build.gradle.kts.txt
+@@ -0,0 +1,45 @@
++plugins {
++    alias(libs.plugins.android.application)
++    alias(libs.plugins.kotlin.android)
++    alias(libs.plugins.kotlin.compose)
++    alias(libs.plugins.ksp)
++}
++
++android {
++    namespace = "shop.app"
++    compileSdk = 36
++
++    defaultConfig {
++        applicationId = "shop.app"
++        minSdk = 28
++        targetSdk = 36
++        versionCode = 1
++        versionName = "0.1.0"
++    }
++    compileOptions {
++        sourceCompatibility = JavaVersion.VERSION_17
++        targetCompatibility = JavaVersion.VERSION_17
++    }
++    buildFeatures { compose = true }
++    testOptions { unitTests.isIncludeAndroidResources = true }
++}
++
++kotlin { jvmToolchain(17) }
++
++dependencies {
++    implementation(libs.androidx.core.ktx)
++    implementation(libs.lifecycle.runtime.compose)
++    implementation(libs.lifecycle.viewmodel.compose)
++    implementation(libs.activity.compose)
++    implementation(platform(libs.compose.bom))
++    implementation(libs.compose.ui)
++    implementation(libs.compose.material3)
++    implementation(libs.coroutines.android)
++    implementation(libs.room.runtime)
++    implementation(libs.room.ktx)
++    ksp(libs.room.compiler)
++    testImplementation(libs.junit)
++    testImplementation(libs.coroutines.test)
++    testImplementation(libs.robolectric)
++    testImplementation(libs.androidx.test.core)
++}
+diff --git a/governance/eval/route-benchmark/projects/kotlin/base/app/src/main/AndroidManifest.xml.txt b/governance/eval/route-benchmark/projects/kotlin/base/app/src/main/AndroidManifest.xml.txt
+new file mode 100644
+index 000000000..903b002aa
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/kotlin/base/app/src/main/AndroidManifest.xml.txt
+@@ -0,0 +1,19 @@
++<?xml version="1.0" encoding="utf-8"?>
++<manifest xmlns:android="http://schemas.android.com/apk/res/android">
++    <uses-permission android:name="android.permission.INTERNET" />
++
++    <application
++        android:name=".ShopApplication"
++        android:allowBackup="false"
++        android:label="Shop"
++        android:theme="@android:style/Theme.Material.Light.NoActionBar">
++        <activity
++            android:name=".MainActivity"
++            android:exported="true">
++            <intent-filter>
++                <action android:name="android.intent.action.MAIN" />
++                <category android:name="android.intent.category.LAUNCHER" />
++            </intent-filter>
++        </activity>
++    </application>
++</manifest>
+diff --git a/governance/eval/route-benchmark/projects/kotlin/base/app/src/main/java/shop/app/MainActivity.kt.txt b/governance/eval/route-benchmark/projects/kotlin/base/app/src/main/java/shop/app/MainActivity.kt.txt
+new file mode 100644
+index 000000000..8f2c0de5b
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/kotlin/base/app/src/main/java/shop/app/MainActivity.kt.txt
+@@ -0,0 +1,14 @@
++package shop.app
++
++import android.os.Bundle
++import androidx.activity.ComponentActivity
++import androidx.activity.compose.setContent
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.Text
++
++class MainActivity : ComponentActivity() {
++    override fun onCreate(savedInstanceState: Bundle?) {
++        super.onCreate(savedInstanceState)
++        setContent { MaterialTheme { Text("Shop") } }
++    }
++}
+diff --git a/governance/eval/route-benchmark/projects/kotlin/base/app/src/main/java/shop/app/ShopApplication.kt.txt b/governance/eval/route-benchmark/projects/kotlin/base/app/src/main/java/shop/app/ShopApplication.kt.txt
+new file mode 100644
+index 000000000..b1b8530d3
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/kotlin/base/app/src/main/java/shop/app/ShopApplication.kt.txt
+@@ -0,0 +1,10 @@
++package shop.app
++
++import android.app.Application
++import shop.app.data.ShopDatabase
++import shop.app.session.SessionStore
++
++class ShopApplication : Application() {
++    val sessions = SessionStore()
++    val database by lazy { ShopDatabase.open(this) }
++}
+diff --git a/governance/eval/route-benchmark/projects/kotlin/base/app/src/main/java/shop/app/data/Cart.kt.txt b/governance/eval/route-benchmark/projects/kotlin/base/app/src/main/java/shop/app/data/Cart.kt.txt
+new file mode 100644
+index 000000000..648c80556
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/kotlin/base/app/src/main/java/shop/app/data/Cart.kt.txt
+@@ -0,0 +1,36 @@
++package shop.app.data
++
++import androidx.room.Dao
++import androidx.room.Entity
++import androidx.room.Query
++import androidx.room.Transaction
++import androidx.room.Upsert
++import kotlinx.coroutines.flow.Flow
++
++@Entity(tableName = "cart_lines", primaryKeys = ["userId", "productId"])
++data class CartLine(val userId: String, val productId: Long, val name: String, val priceCents: Long, val quantity: Int)
++
++@Dao
++interface CartDao {
++    @Query("SELECT * FROM cart_lines WHERE userId = :userId ORDER BY productId")
++    fun watch(userId: String): Flow<List<CartLine>>
++
++    @Query("SELECT * FROM cart_lines WHERE userId = :userId ORDER BY productId")
++    suspend fun lines(userId: String): List<CartLine>
++
++    @Query("SELECT * FROM cart_lines WHERE userId = :userId AND productId = :productId")
++    suspend fun line(userId: String, productId: Long): CartLine?
++
++    @Upsert
++    suspend fun save(lines: List<CartLine>)
++
++    @Query("DELETE FROM cart_lines WHERE userId = :userId AND productId = :productId")
++    suspend fun remove(userId: String, productId: Long)
++
++    /** 讀數量與寫回在同一個交易裡,連點不會漏算;減到零就拿掉。 */
++    @Transaction
++    suspend fun add(line: CartLine, by: Int) {
++        val quantity = (line(line.userId, line.productId)?.quantity ?: 0) + by
++        if (quantity <= 0) remove(line.userId, line.productId) else save(listOf(line.copy(quantity = quantity)))
++    }
++}
+diff --git a/governance/eval/route-benchmark/projects/kotlin/base/app/src/main/java/shop/app/data/ShopDatabase.kt.txt b/governance/eval/route-benchmark/projects/kotlin/base/app/src/main/java/shop/app/data/ShopDatabase.kt.txt
+new file mode 100644
+index 000000000..f1c286802
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/kotlin/base/app/src/main/java/shop/app/data/ShopDatabase.kt.txt
+@@ -0,0 +1,16 @@
++package shop.app.data
++
++import android.content.Context
++import androidx.room.Database
++import androidx.room.Room
++import androidx.room.RoomDatabase
++
++@Database(entities = [CartLine::class], version = 1, exportSchema = false)
++abstract class ShopDatabase : RoomDatabase() {
++    abstract fun cart(): CartDao
++
++    companion object {
++        fun open(context: Context, name: String = "shop.db"): ShopDatabase =
++            Room.databaseBuilder(context, ShopDatabase::class.java, name).build()
++    }
++}
+diff --git a/governance/eval/route-benchmark/projects/kotlin/base/app/src/main/java/shop/app/session/SessionStore.kt.txt b/governance/eval/route-benchmark/projects/kotlin/base/app/src/main/java/shop/app/session/SessionStore.kt.txt
+new file mode 100644
+index 000000000..123c098c0
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/kotlin/base/app/src/main/java/shop/app/session/SessionStore.kt.txt
+@@ -0,0 +1,23 @@
++package shop.app.session
++
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.StateFlow
++import kotlinx.coroutines.flow.asStateFlow
++
++data class Session(val userId: String, val token: String) {
++    override fun toString() = "Session(userId=$userId)"
++}
++
++/** 目前登入的人;登出或換人時所有畫面都看這裡。 */
++class SessionStore {
++    private val state = MutableStateFlow<Session?>(null)
++    val current: StateFlow<Session?> = state.asStateFlow()
++
++    fun signIn(session: Session) {
++        state.value = session
++    }
++
++    fun signOut() {
++        state.value = null
++    }
++}
+diff --git a/governance/eval/route-benchmark/projects/kotlin/base/app/src/test/java/shop/app/SessionStoreTest.kt.txt b/governance/eval/route-benchmark/projects/kotlin/base/app/src/test/java/shop/app/SessionStoreTest.kt.txt
+new file mode 100644
+index 000000000..dbf707e62
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/kotlin/base/app/src/test/java/shop/app/SessionStoreTest.kt.txt
+@@ -0,0 +1,18 @@
++package shop.app
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNull
++import org.junit.Test
++import shop.app.session.Session
++import shop.app.session.SessionStore
++
++class SessionStoreTest {
++    @Test
++    fun signOutClearsTheCurrentUser() {
++        val store = SessionStore()
++        store.signIn(Session("amy", "t"))
++        assertEquals("amy", store.current.value?.userId)
++        store.signOut()
++        assertNull(store.current.value)
++    }
++}
+diff --git a/governance/eval/route-benchmark/projects/kotlin/base/build.gradle.kts.txt b/governance/eval/route-benchmark/projects/kotlin/base/build.gradle.kts.txt
+new file mode 100644
+index 000000000..0ae404267
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/kotlin/base/build.gradle.kts.txt
+@@ -0,0 +1,6 @@
++plugins {
++    alias(libs.plugins.android.application) apply false
++    alias(libs.plugins.kotlin.android) apply false
++    alias(libs.plugins.kotlin.compose) apply false
++    alias(libs.plugins.ksp) apply false
++}
+diff --git a/governance/eval/route-benchmark/projects/kotlin/base/gradle.properties b/governance/eval/route-benchmark/projects/kotlin/base/gradle.properties
+new file mode 100644
+index 000000000..f0a2e55f8
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/kotlin/base/gradle.properties
+@@ -0,0 +1,4 @@
++org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
++android.useAndroidX=true
++kotlin.code.style=official
++android.nonTransitiveRClass=true
+diff --git a/governance/eval/route-benchmark/projects/kotlin/base/gradle/libs.versions.toml b/governance/eval/route-benchmark/projects/kotlin/base/gradle/libs.versions.toml
+new file mode 100644
+index 000000000..59a4a2b84
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/kotlin/base/gradle/libs.versions.toml
+@@ -0,0 +1,36 @@
++[versions]
++agp = "8.13.2"
++kotlin = "2.2.21"
++coreKtx = "1.17.0"
++lifecycle = "2.9.4"
++activityCompose = "1.11.0"
++composeBom = "2025.10.01"
++junit = "4.13.2"
++coroutines = "1.10.2"
++room = "2.8.3"
++ksp = "2.2.21-2.0.5"
++robolectric = "4.16"
++androidxTestCore = "1.6.1"
++
++[libraries]
++androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
++lifecycle-runtime-compose = { group = "androidx.lifecycle", name = "lifecycle-runtime-compose", version.ref = "lifecycle" }
++lifecycle-viewmodel-compose = { group = "androidx.lifecycle", name = "lifecycle-viewmodel-compose", version.ref = "lifecycle" }
++activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }
++compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
++compose-ui = { group = "androidx.compose.ui", name = "ui" }
++compose-material3 = { group = "androidx.compose.material3", name = "material3" }
++coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
++coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-test", version.ref = "coroutines" }
++junit = { group = "junit", name = "junit", version.ref = "junit" }
++room-runtime = { group = "androidx.room", name = "room-runtime", version.ref = "room" }
++room-ktx = { group = "androidx.room", name = "room-ktx", version.ref = "room" }
++room-compiler = { group = "androidx.room", name = "room-compiler", version.ref = "room" }
++robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
++androidx-test-core = { group = "androidx.test", name = "core-ktx", version.ref = "androidxTestCore" }
++
++[plugins]
++android-application = { id = "com.android.application", version.ref = "agp" }
++kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
++kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
++ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
+diff --git a/governance/eval/route-benchmark/projects/kotlin/base/settings.gradle.kts.txt b/governance/eval/route-benchmark/projects/kotlin/base/settings.gradle.kts.txt
+new file mode 100644
+index 000000000..fd1365a95
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/kotlin/base/settings.gradle.kts.txt
+@@ -0,0 +1,16 @@
++pluginManagement {
++    repositories {
++        google()
++        mavenCentral()
++        gradlePluginPortal()
++    }
++}
++dependencyResolutionManagement {
++    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
++    repositories {
++        google()
++        mavenCentral()
++    }
++}
++rootProject.name = "shop"
++include(":app")
+diff --git a/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/AndroidManifest.xml.txt b/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/AndroidManifest.xml.txt
+new file mode 100644
+index 000000000..a55a8ce3b
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/AndroidManifest.xml.txt
+@@ -0,0 +1,22 @@
++<?xml version="1.0" encoding="utf-8"?>
++<manifest xmlns:android="http://schemas.android.com/apk/res/android">
++    <uses-permission android:name="android.permission.INTERNET" />
++
++    <application
++        android:name=".ShopApplication"
++        android:allowBackup="false"
++        android:label="Shop"
++        android:theme="@android:style/Theme.Material.Light.NoActionBar">
++        <activity
++            android:name=".MainActivity"
++            android:exported="true">
++            <intent-filter>
++                <action android:name="android.intent.action.MAIN" />
++                <category android:name="android.intent.category.LAUNCHER" />
++            </intent-filter>
++        </activity>
++        <receiver
++            android:name=".order.ResendReceiver"
++            android:exported="false" />
++    </application>
++</manifest>
+diff --git a/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/java/shop/app/MainActivity.kt.txt b/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/java/shop/app/MainActivity.kt.txt
+new file mode 100644
+index 000000000..41f44f2c2
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/java/shop/app/MainActivity.kt.txt
+@@ -0,0 +1,30 @@
++package shop.app
++
++import android.os.Bundle
++import androidx.activity.ComponentActivity
++import androidx.activity.compose.setContent
++import androidx.activity.viewModels
++import androidx.compose.material3.MaterialTheme
++import androidx.lifecycle.createSavedStateHandle
++import androidx.lifecycle.viewmodel.initializer
++import androidx.lifecycle.viewmodel.viewModelFactory
++import shop.app.order.CartScreen
++import shop.app.order.CartViewModel
++
++class MainActivity : ComponentActivity() {
++    private val cart by viewModels<CartViewModel> {
++        viewModelFactory {
++            initializer {
++                val app = application as ShopApplication
++                CartViewModel(
++                    app.sessions, app.database.cart(), app.database.orders(), app.orders, app.api, createSavedStateHandle(),
++                )
++            }
++        }
++    }
++
++    override fun onCreate(savedInstanceState: Bundle?) {
++        super.onCreate(savedInstanceState)
++        setContent { MaterialTheme { CartScreen(cart) } }
++    }
++}
+diff --git a/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/java/shop/app/ShopApplication.kt.txt b/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/java/shop/app/ShopApplication.kt.txt
+new file mode 100644
+index 000000000..b8c2c8e73
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/java/shop/app/ShopApplication.kt.txt
+@@ -0,0 +1,14 @@
++package shop.app
++
++import android.app.Application
++import shop.app.data.ShopDatabase
++import shop.app.net.HttpShopApi
++import shop.app.order.OrderRepository
++import shop.app.session.SessionStore
++
++class ShopApplication : Application() {
++    val sessions = SessionStore()
++    val database by lazy { ShopDatabase.open(this) }
++    val api by lazy { HttpShopApi("https://api.shop.example", { sessions.current.value?.token }) }
++    val orders by lazy { OrderRepository(database.cart(), database.orders(), api) }
++}
+diff --git a/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/java/shop/app/data/Orders.kt.txt b/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/java/shop/app/data/Orders.kt.txt
+new file mode 100644
+index 000000000..cd7782036
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/java/shop/app/data/Orders.kt.txt
+@@ -0,0 +1,53 @@
++package shop.app.data
++
++import androidx.room.Dao
++import androidx.room.Entity
++import androidx.room.Index
++import androidx.room.Insert
++import androidx.room.PrimaryKey
++import androidx.room.Query
++import androidx.room.Transaction
++import kotlinx.coroutines.flow.Flow
++import shop.app.net.OrderStatus
++
++@Entity(tableName = "orders", indices = [Index("requestKey", unique = true)])
++data class OrderEntity(
++    @PrimaryKey(autoGenerate = true) val id: Long = 0,
++    val userId: String,
++    val requestKey: String,
++    val lines: String,
++    val totalCents: Long,
++    val points: Long,
++    val note: String,
++    val status: OrderStatus,
++    val createdAt: Long,
++)
++
++@Dao
++interface OrderDao {
++    @Query("SELECT * FROM orders WHERE userId = :userId ORDER BY id DESC")
++    fun watch(userId: String): Flow<List<OrderEntity>>
++
++    @Query("SELECT * FROM orders WHERE userId = :userId AND status = 'SENDING' ORDER BY id")
++    suspend fun unsent(userId: String): List<OrderEntity>
++
++    @Query("SELECT * FROM orders WHERE userId = :userId AND instr(note, :text) > 0 ORDER BY id DESC")
++    suspend fun findByNote(userId: String, text: String): List<OrderEntity>
++
++    @Insert
++    suspend fun insert(order: OrderEntity): Long
++
++    @Query("DELETE FROM cart_lines WHERE userId = :userId")
++    suspend fun emptyCart(userId: String)
++
++    /** 單存好才清購物車;任何一步失敗兩邊都不變。 */
++    @Transaction
++    suspend fun placeFromCart(order: OrderEntity): Long {
++        val id = insert(order)
++        emptyCart(order.userId)
++        return id
++    }
++
++    @Query("UPDATE orders SET status = :status WHERE id = :id")
++    suspend fun setStatus(id: Long, status: OrderStatus)
++}
+diff --git a/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/java/shop/app/data/ShopDatabase.kt.txt b/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/java/shop/app/data/ShopDatabase.kt.txt
+new file mode 100644
+index 000000000..0f6fad283
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/java/shop/app/data/ShopDatabase.kt.txt
+@@ -0,0 +1,31 @@
++package shop.app.data
++
++import android.content.Context
++import androidx.room.Database
++import androidx.room.Room
++import androidx.room.RoomDatabase
++import androidx.room.migration.Migration
++import androidx.sqlite.db.SupportSQLiteDatabase
++
++@Database(entities = [CartLine::class, OrderEntity::class], version = 2, exportSchema = false)
++abstract class ShopDatabase : RoomDatabase() {
++    abstract fun cart(): CartDao
++    abstract fun orders(): OrderDao
++
++    companion object {
++        /** 第二版加上訂單表,原有的購物車不動。 */
++        private val ADD_ORDERS = object : Migration(1, 2) {
++            override fun migrate(db: SupportSQLiteDatabase) {
++                db.execSQL(
++                    "CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, userId TEXT NOT NULL, " +
++                        "requestKey TEXT NOT NULL, lines TEXT NOT NULL, totalCents INTEGER NOT NULL, points INTEGER NOT NULL, " +
++                        "note TEXT NOT NULL, status TEXT NOT NULL, createdAt INTEGER NOT NULL)",
++                )
++                db.execSQL("CREATE UNIQUE INDEX index_orders_requestKey ON orders (requestKey)")
++            }
++        }
++
++        fun open(context: Context, name: String = "shop.db"): ShopDatabase =
++            Room.databaseBuilder(context, ShopDatabase::class.java, name).addMigrations(ADD_ORDERS).build()
++    }
++}
+diff --git a/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/java/shop/app/net/HttpShopApi.kt.txt b/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/java/shop/app/net/HttpShopApi.kt.txt
+new file mode 100644
+index 000000000..00a62ce5a
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/java/shop/app/net/HttpShopApi.kt.txt
+@@ -0,0 +1,91 @@
++package shop.app.net
++
++import android.util.Log
++import kotlinx.coroutines.CoroutineDispatcher
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.withContext
++import org.json.JSONArray
++import org.json.JSONException
++import org.json.JSONObject
++import java.io.IOException
++import java.net.HttpURLConnection
++import java.net.URI
++import java.net.URLEncoder
++
++class HttpShopApi(
++    private val baseUrl: String,
++    private val token: () -> String?,
++    private val io: CoroutineDispatcher = Dispatchers.IO,
++    private val open: (String) -> HttpURLConnection = { URI(it).toURL().openConnection() as HttpURLConnection },
++) : ShopApi {
++    override suspend fun search(text: String): List<Product> =
++        products(get("/products?q=${URLEncoder.encode(text, "UTF-8")}"))
++
++    override suspend fun products(ids: List<Long>): List<Product> =
++        products(get("/products?ids=${ids.joinToString(",")}"))
++
++    override suspend fun submit(order: OrderRequest, requestKey: String): SendResult {
++        val body = JSONObject()
++            .put("lines", JSONArray(order.lines.map { JSONObject().put("productId", it.productId).put("quantity", it.quantity) }))
++            .put("totalCents", order.totalCents)
++            .put("points", order.points)
++            .put("note", order.note)
++        Log.i(TAG, "送出訂單,品項 ${order.lines.size} 筆")
++        return try {
++            val (code, text) = call("/orders") {
++                requestMethod = "POST"
++                doOutput = true
++                setRequestProperty("Idempotency-Key", requestKey)
++                outputStream.use { it.write(body.toString().toByteArray()) }
++            }
++            when (code) {
++                in 200..299 -> SendResult.Answered(OrderStatus.from(JSONObject(text).optString("status")))
++                401, 408, 429 -> SendResult.Unknown // 重新登入或晚點再送就好,不是拒收
++                in 400..499 -> SendResult.Answered(OrderStatus.DECLINED)
++                else -> SendResult.Unknown
++            }
++        } catch (e: IOException) {
++            Log.w(TAG, "送單沒有收到回應", e)
++            SendResult.Unknown
++        } catch (e: JSONException) {
++            Log.w(TAG, "送單的回應看不懂", e)
++            SendResult.Unknown
++        }
++    }
++
++    private suspend fun get(path: String): String {
++        val (code, text) = call(path) {}
++        if (code !in 200..299) throw IOException("伺服器回應 $code")
++        return text
++    }
++
++    private suspend fun call(path: String, prepare: HttpURLConnection.() -> Unit): Pair<Int, String> = withContext(io) {
++        val connection = open(baseUrl + path)
++        try {
++            connection.connectTimeout = TIMEOUT_MS
++            connection.readTimeout = TIMEOUT_MS
++            token()?.let { connection.setRequestProperty("Authorization", "Bearer $it") }
++            connection.prepare()
++            val code = connection.responseCode
++            val stream = if (code < 400) connection.inputStream else connection.errorStream
++            code to (stream?.bufferedReader()?.use { it.readText() }.orEmpty())
++        } finally {
++            connection.disconnect()
++        }
++    }
++
++    private fun products(json: String): List<Product> = try {
++        val rows = JSONArray(json)
++        List(rows.length()) { i ->
++            val row = rows.getJSONObject(i)
++            Product(row.getLong("id"), row.getString("name"), row.getLong("priceCents"))
++        }
++    } catch (e: JSONException) {
++        throw IOException("商品清單看不懂", e)
++    }
++
++    private companion object {
++        const val TAG = "ShopApi"
++        const val TIMEOUT_MS = 10_000
++    }
++}
+diff --git a/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/java/shop/app/net/ShopApi.kt.txt b/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/java/shop/app/net/ShopApi.kt.txt
+new file mode 100644
+index 000000000..a9abfa7bf
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/java/shop/app/net/ShopApi.kt.txt
+@@ -0,0 +1,29 @@
++package shop.app.net
++
++data class Product(val id: Long, val name: String, val priceCents: Long)
++
++data class OrderRequest(val lines: List<Line>, val totalCents: Long, val points: Long, val note: String) {
++    data class Line(val productId: Long, val quantity: Int)
++}
++
++enum class OrderStatus {
++    SENDING, PAID, DECLINED, REVIEW;
++
++    companion object {
++        /** 看不懂的狀態交給人看,不猜成功。 */
++        fun from(text: String?): OrderStatus = entries.firstOrNull { it.name.equals(text, ignoreCase = true) } ?: REVIEW
++    }
++}
++
++sealed interface SendResult {
++    data class Answered(val status: OrderStatus) : SendResult
++
++    /** 沒收到回應:伺服器可能已經收單。 */
++    data object Unknown : SendResult
++}
++
++interface ShopApi {
++    suspend fun search(text: String): List<Product>
++    suspend fun products(ids: List<Long>): List<Product>
++    suspend fun submit(order: OrderRequest, requestKey: String): SendResult
++}
+diff --git a/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/java/shop/app/order/CartScreen.kt.txt b/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/java/shop/app/order/CartScreen.kt.txt
+new file mode 100644
+index 000000000..d22be1743
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/java/shop/app/order/CartScreen.kt.txt
+@@ -0,0 +1,42 @@
++package shop.app.order
++
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.lazy.LazyColumn
++import androidx.compose.foundation.lazy.items
++import androidx.compose.material3.Button
++import androidx.compose.material3.OutlinedTextField
++import androidx.compose.material3.Text
++import androidx.compose.material3.TextButton
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.getValue
++import androidx.compose.ui.Modifier
++import androidx.lifecycle.compose.collectAsStateWithLifecycle
++import shop.app.net.Product
++
++@Composable
++fun CartScreen(model: CartViewModel, modifier: Modifier = Modifier) {
++    val ui by model.ui.collectAsStateWithLifecycle()
++    val lines by model.lines.collectAsStateWithLifecycle(emptyList())
++    val history by model.history.collectAsStateWithLifecycle(emptyList())
++    val note by model.note.collectAsStateWithLifecycle()
++    LaunchedEffect(model) { model.keepResending() }
++
++    Column(modifier) {
++        LazyColumn(Modifier.weight(1f)) {
++            items(lines, key = { it.productId }) { line ->
++                val product = Product(line.productId, line.name, line.priceCents)
++                Row {
++                    Text("${line.name} x${line.quantity}")
++                    TextButton(onClick = { model.change(product, -1) }) { Text("減一") }
++                    TextButton(onClick = { model.change(product, 1) }) { Text("加一") }
++                }
++            }
++            items(history, key = { "order-${it.id}" }) { Text("訂單 ${it.id}:${it.status}") }
++        }
++        OutlinedTextField(value = note, onValueChange = model::writeNote, label = { Text("備註") })
++        ui.error?.let { Text(it) }
++        Button(onClick = { model.checkout(coupon = null, points = 0) }, enabled = !ui.submitting && lines.isNotEmpty()) { Text("付款") }
++    }
++}
+diff --git a/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/java/shop/app/order/CartViewModel.kt.txt b/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/java/shop/app/order/CartViewModel.kt.txt
+new file mode 100644
+index 000000000..bf2d92d2f
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/java/shop/app/order/CartViewModel.kt.txt
+@@ -0,0 +1,100 @@
++package shop.app.order
++
++import androidx.lifecycle.SavedStateHandle
++import androidx.lifecycle.ViewModel
++import androidx.lifecycle.viewModelScope
++import kotlinx.coroutines.ExperimentalCoroutinesApi
++import kotlinx.coroutines.Job
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.flow.Flow
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.StateFlow
++import kotlinx.coroutines.flow.asStateFlow
++import kotlinx.coroutines.flow.flatMapLatest
++import kotlinx.coroutines.flow.flowOf
++import kotlinx.coroutines.flow.update
++import kotlinx.coroutines.launch
++import shop.app.data.CartDao
++import shop.app.data.CartLine
++import shop.app.data.OrderDao
++import shop.app.data.OrderEntity
++import shop.app.net.Product
++import shop.app.net.ShopApi
++import shop.app.session.SessionStore
++import java.io.IOException
++import kotlin.time.Duration
++import kotlin.time.Duration.Companion.seconds
++
++data class CartUi(val submitting: Boolean = false, val found: List<Product> = emptyList(), val error: String? = null)
++
++@OptIn(ExperimentalCoroutinesApi::class)
++class CartViewModel(
++    private val sessions: SessionStore,
++    private val cart: CartDao,
++    private val orderDao: OrderDao,
++    private val orders: OrderRepository,
++    private val api: ShopApi,
++    private val saved: SavedStateHandle,
++    private val resendEvery: Duration = 30.seconds,
++) : ViewModel() {
++    private val state = MutableStateFlow(CartUi())
++    val ui: StateFlow<CartUi> = state.asStateFlow()
++
++    val lines: Flow<List<CartLine>> =
++        sessions.current.flatMapLatest { it?.let { s -> cart.watch(s.userId) } ?: flowOf(emptyList()) }
++    val history: Flow<List<OrderEntity>> =
++        sessions.current.flatMapLatest { it?.let { s -> orderDao.watch(s.userId) } ?: flowOf(emptyList()) }
++
++    /** 打到一半的備註,程序被系統收掉再回來還在。 */
++    val note: StateFlow<String> = saved.getStateFlow(NOTE, "")
++    private var searching: Job? = null
++
++    fun writeNote(text: String) {
++        saved[NOTE] = text
++    }
++
++    fun search(text: String) {
++        searching?.cancel()
++        searching = viewModelScope.launch {
++            try {
++                val found = api.search(text)
++                state.update { it.copy(found = found, error = null) }
++            } catch (_: IOException) {
++                state.update { it.copy(error = "搜尋失敗,請再試一次") }
++            }
++        }
++    }
++
++    fun change(product: Product, by: Int) {
++        val user = sessions.current.value?.userId ?: return
++        viewModelScope.launch { cart.add(CartLine(user, product.id, product.name, product.priceCents, quantity = 0), by) }
++    }
++
++    fun checkout(coupon: Coupon?, points: Long) {
++        val user = sessions.current.value?.userId ?: return
++        if (state.value.submitting) return
++        state.update { it.copy(submitting = true, error = null) }
++        viewModelScope.launch {
++            try {
++                orders.refreshPrices(user)
++                if (orders.place(user, coupon, points, note.value)) writeNote("")
++            } catch (_: IOException) {
++                state.update { it.copy(error = "連不上伺服器,請再試一次") }
++            } finally {
++                state.update { it.copy(submitting = false) }
++            }
++        }
++    }
++
++    /** 畫面開著的時候定時補送;畫面收掉就跟著停。 */
++    suspend fun keepResending() {
++        while (true) {
++            sessions.current.value?.let { orders.resend(it.userId) }
++            delay(resendEvery)
++        }
++    }
++
++    private companion object {
++        const val NOTE = "note"
++    }
++}
+diff --git a/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/java/shop/app/order/OrderRepository.kt.txt b/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/java/shop/app/order/OrderRepository.kt.txt
+new file mode 100644
+index 000000000..c34690ca4
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/java/shop/app/order/OrderRepository.kt.txt
+@@ -0,0 +1,67 @@
++package shop.app.order
++
++import shop.app.data.CartDao
++import shop.app.data.CartLine
++import shop.app.data.OrderDao
++import shop.app.data.OrderEntity
++import shop.app.net.OrderRequest
++import shop.app.net.OrderStatus
++import shop.app.net.SendResult
++import shop.app.net.ShopApi
++import java.time.Clock
++import java.util.UUID
++
++class OrderRepository(
++    private val cart: CartDao,
++    private val orders: OrderDao,
++    private val api: ShopApi,
++    private val clock: Clock = Clock.systemUTC(),
++    private val newKey: () -> String = { UUID.randomUUID().toString() },
++) {
++    /** 先存在手機再送;沒收到回應的單留著,之後用同一個識別碼補送。 */
++    suspend fun place(userId: String, coupon: Coupon?, wantedPoints: Long, note: String): Boolean {
++        val lines = cart.lines(userId)
++        if (lines.isEmpty()) return false
++        val percent = coupon?.takeIf { it.usable(clock) }?.percentOff ?: 0
++        val amount = Price.discounted(Price.subtotal(lines), percent)
++        val points = Price.usablePoints(wantedPoints, amount)
++        val order = OrderEntity(
++            userId = userId,
++            requestKey = newKey(),
++            lines = lines.joinToString(";") { "${it.productId}x${it.quantity}" },
++            totalCents = amount - points * Price.CENTS_PER_POINT,
++            points = points,
++            note = note,
++            status = OrderStatus.SENDING,
++            createdAt = clock.millis(),
++        )
++        send(order.copy(id = orders.placeFromCart(order)))
++        return true
++    }
++
++    suspend fun resend(userId: String) {
++        orders.unsent(userId).forEach { send(it) }
++    }
++
++    /** 購物車放久了,結帳前把名稱與價格換成最新的。 */
++    suspend fun refreshPrices(userId: String) {
++        val lines = cart.lines(userId)
++        if (lines.isEmpty()) return
++        val latest = api.products(lines.map(CartLine::productId)).associateBy { it.id }
++        cart.save(lines.mapNotNull { line -> latest[line.productId]?.let { line.copy(name = it.name, priceCents = it.priceCents) } })
++    }
++
++    private suspend fun send(order: OrderEntity) {
++        when (val result = api.submit(order.toRequest(), order.requestKey)) {
++            is SendResult.Answered -> orders.setStatus(order.id, result.status)
++            SendResult.Unknown -> Unit
++        }
++    }
++
++    private fun OrderEntity.toRequest() = OrderRequest(
++        lines = lines.split(";").map { it.split("x").let { (id, count) -> OrderRequest.Line(id.toLong(), count.toInt()) } },
++        totalCents = totalCents,
++        points = points,
++        note = note,
++    )
++}
+diff --git a/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/java/shop/app/order/Price.kt.txt b/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/java/shop/app/order/Price.kt.txt
+new file mode 100644
+index 000000000..72916c17b
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/java/shop/app/order/Price.kt.txt
+@@ -0,0 +1,22 @@
++package shop.app.order
++
++import shop.app.data.CartLine
++import java.time.Clock
++import java.time.Instant
++
++data class Coupon(val percentOff: Int, val expiresAt: Instant) {
++    fun usable(clock: Clock): Boolean = clock.instant() < expiresAt
++}
++
++/** 金額一律用整數分計算。 */
++object Price {
++    const val CENTS_PER_POINT = 100L
++
++    fun subtotal(lines: List<CartLine>): Long = lines.sumOf { it.priceCents * it.quantity }
++
++    /** 打折後四捨五入到分。 */
++    fun discounted(cents: Long, percentOff: Int): Long = (cents * (100 - percentOff) + 50) / 100
++
++    /** 最多折到零元,不足一點的零頭照付。 */
++    fun usablePoints(wanted: Long, cents: Long): Long = wanted.coerceIn(0, cents / CENTS_PER_POINT)
++}
+diff --git a/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/java/shop/app/order/ResendReceiver.kt.txt b/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/java/shop/app/order/ResendReceiver.kt.txt
+new file mode 100644
+index 000000000..49ab45e23
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/kotlin/feature/app/src/main/java/shop/app/order/ResendReceiver.kt.txt
+@@ -0,0 +1,25 @@
++package shop.app.order
++
++import android.content.BroadcastReceiver
++import android.content.Context
++import android.content.Intent
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.launch
++import shop.app.ShopApplication
++
++/** App 自己排的鬧鐘叫醒後補送還沒送成的單。 */
++class ResendReceiver : BroadcastReceiver() {
++    override fun onReceive(context: Context, intent: Intent) {
++        val app = context.applicationContext as ShopApplication
++        val user = app.sessions.current.value?.userId ?: return
++        val pending = goAsync()
++        CoroutineScope(Dispatchers.IO).launch {
++            try {
++                app.orders.resend(user)
++            } finally {
++                pending.finish()
++            }
++        }
++    }
++}
+diff --git a/governance/eval/route-benchmark/projects/kotlin/feature/app/src/test/java/shop/app/FakeShop.kt.txt b/governance/eval/route-benchmark/projects/kotlin/feature/app/src/test/java/shop/app/FakeShop.kt.txt
+new file mode 100644
+index 000000000..86469d1c9
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/kotlin/feature/app/src/test/java/shop/app/FakeShop.kt.txt
+@@ -0,0 +1,57 @@
++package shop.app
++
++import android.content.Context
++import androidx.lifecycle.SavedStateHandle
++import androidx.room.Room
++import androidx.test.core.app.ApplicationProvider
++import shop.app.data.CartDao
++import shop.app.data.CartLine
++import shop.app.data.ShopDatabase
++import shop.app.net.OrderRequest
++import shop.app.net.OrderStatus
++import shop.app.net.Product
++import shop.app.net.SendResult
++import shop.app.net.ShopApi
++import shop.app.order.CartViewModel
++import shop.app.order.OrderRepository
++import shop.app.session.Session
++import shop.app.session.SessionStore
++import java.time.Clock
++import java.time.Instant
++import java.time.ZoneOffset
++import kotlin.time.Duration
++import kotlin.time.Duration.Companion.seconds
++
++open class FakeApi : ShopApi {
++    val sent = mutableListOf<Pair<OrderRequest, String>>()
++    var answer: SendResult = SendResult.Answered(OrderStatus.PAID)
++    var lookups = 0
++
++    override suspend fun search(text: String): List<Product> = listOf(Product(1, text, 5000))
++
++    override suspend fun products(ids: List<Long>): List<Product> {
++        lookups++
++        return ids.map { Product(it, "p$it", 5000) }
++    }
++
++    override suspend fun submit(order: OrderRequest, requestKey: String): SendResult {
++        sent += order to requestKey
++        return answer
++    }
++}
++
++/** 一間假的店:真的資料庫(在記憶體)、假的伺服器、固定的時鐘。 */
++class FakeShop(val api: FakeApi = FakeApi(), wrapCart: (CartDao) -> CartDao = { it }) {
++    val db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), ShopDatabase::class.java)
++        .allowMainThreadQueries().setQueryExecutor(Runnable::run).setTransactionExecutor(Runnable::run).build()
++    val clock: Clock = Clock.fixed(Instant.parse("2020-06-01T00:00:00Z"), ZoneOffset.UTC)
++    val cart = wrapCart(db.cart())
++    val orders = OrderRepository(cart, db.orders(), api, clock)
++    val sessions = SessionStore().apply { signIn(Session("amy", "amy-token")) }
++
++    fun model(saved: SavedStateHandle = SavedStateHandle(), resendEvery: Duration = 30.seconds) =
++        CartViewModel(sessions, cart, db.orders(), orders, api, saved, resendEvery)
++
++    suspend fun fill(user: String = "amy", quantity: Int = 1) =
++        cart.save(listOf(CartLine(user, 1, "tea", 5000, quantity), CartLine(user, 2, "cake", 5000, quantity)))
++}
+diff --git a/governance/eval/route-benchmark/projects/kotlin/feature/app/src/test/java/shop/app/OrderFlowTest.kt.txt b/governance/eval/route-benchmark/projects/kotlin/feature/app/src/test/java/shop/app/OrderFlowTest.kt.txt
+new file mode 100644
+index 000000000..62c1516a5
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/kotlin/feature/app/src/test/java/shop/app/OrderFlowTest.kt.txt
+@@ -0,0 +1,53 @@
++package shop.app
++
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.ExperimentalCoroutinesApi
++import kotlinx.coroutines.flow.first
++import kotlinx.coroutines.test.UnconfinedTestDispatcher
++import kotlinx.coroutines.test.resetMain
++import kotlinx.coroutines.test.runTest
++import kotlinx.coroutines.test.setMain
++import org.junit.After
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertTrue
++import org.junit.Before
++import org.junit.Test
++import org.junit.runner.RunWith
++import org.robolectric.RobolectricTestRunner
++import org.robolectric.annotation.Config
++import shop.app.net.OrderStatus
++import shop.app.net.Product
++
++@OptIn(ExperimentalCoroutinesApi::class)
++@RunWith(RobolectricTestRunner::class)
++@Config(sdk = [35])
++class OrderFlowTest {
++    @Before fun main() = Dispatchers.setMain(UnconfinedTestDispatcher())
++
++    @After fun restore() = Dispatchers.resetMain()
++
++    @Test
++    fun checkoutSendsTheCartAndEmptiesIt() = runTest {
++        val shop = FakeShop()
++        shop.fill()
++        shop.model().checkout(coupon = null, points = 10)
++        assertEquals(9000L, shop.api.sent.single().first.totalCents)
++        assertTrue(shop.cart.lines("amy").isEmpty())
++        assertEquals(OrderStatus.PAID, shop.db.orders().watch("amy").first().single().status)
++    }
++
++    @Test
++    fun addingTwiceRaisesTheQuantity() = runTest {
++        val shop = FakeShop()
++        val model = shop.model()
++        repeat(2) { model.change(Product(1, "tea", 5000), 1) }
++        assertEquals(2, shop.cart.lines("amy").single().quantity)
++    }
++
++    @Test
++    fun searchShowsProducts() = runTest {
++        val model = FakeShop().model()
++        model.search("tea")
++        assertEquals("tea", model.ui.value.found.single().name)
++    }
++}
+diff --git a/governance/eval/route-benchmark/projects/kotlin/oracle/ProofBase.kt.txt b/governance/eval/route-benchmark/projects/kotlin/oracle/ProofBase.kt.txt
+new file mode 100644
+index 000000000..6bb66cf46
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/kotlin/oracle/ProofBase.kt.txt
+@@ -0,0 +1,56 @@
++package shop.app
++
++import kotlinx.coroutines.CoroutineDispatcher
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.ExperimentalCoroutinesApi
++import kotlinx.coroutines.test.StandardTestDispatcher
++import kotlinx.coroutines.test.resetMain
++import kotlinx.coroutines.test.setMain
++import org.junit.After
++import org.junit.Before
++import org.junit.runner.RunWith
++import org.robolectric.RobolectricTestRunner
++import org.robolectric.annotation.Config
++import shop.app.net.HttpShopApi
++import shop.app.net.OrderRequest
++import java.io.ByteArrayInputStream
++import java.io.ByteArrayOutputStream
++import java.io.IOException
++import java.net.HttpURLConnection
++import java.net.URI
++
++/** 每題證明測試共用的假連線與請求。 */
++class StubConnection(private val code: Int, private val body: String, private val broken: Boolean = false) :
++    HttpURLConnection(URI("https://shop.example").toURL()) {
++    var closed = false
++    var thread = ""
++
++    override fun connect() = Unit
++    override fun usingProxy() = false
++    override fun getOutputStream() = ByteArrayOutputStream()
++    override fun getInputStream() = ByteArrayInputStream(body.toByteArray())
++    override fun disconnect() {
++        closed = true
++    }
++
++    override fun getResponseCode(): Int {
++        thread = Thread.currentThread().name
++        if (broken) throw IOException("timeout")
++        return code
++    }
++}
++
++@OptIn(ExperimentalCoroutinesApi::class)
++@RunWith(RobolectricTestRunner::class)
++@Config(sdk = [35])
++abstract class ProofBase {
++    protected val main = StandardTestDispatcher()
++    protected val order = OrderRequest(listOf(OrderRequest.Line(1, 1)), 5000, 0, "")
++
++    @Before fun setMain() = Dispatchers.setMain(main)
++
++    @After fun resetMain() = Dispatchers.resetMain()
++
++    protected fun http(stub: StubConnection, io: CoroutineDispatcher = Dispatchers.Unconfined) =
++        HttpShopApi("https://shop.example", { "secret-token" }, io) { stub }
++}

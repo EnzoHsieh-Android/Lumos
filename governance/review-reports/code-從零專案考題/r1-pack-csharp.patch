@@ -1,0 +1,1563 @@
+diff --git a/governance/eval/route-benchmark/cases/csharp.toml b/governance/eval/route-benchmark/cases/csharp.toml
+new file mode 100644
+index 000000000..afc6c5cfb
+--- /dev/null
++++ b/governance/eval/route-benchmark/cases/csharp.toml
+@@ -0,0 +1,513 @@
++# 公開題(C#)。看得到這份檔的人就看得到答案;規則在 README.md。
++# 每題:edits 是把乾淨版改成錯的那幾處;proof 是一支隱藏測試,乾淨版要綠、放進錯之後要紅,證明它真的是錯。
++# review 是審查報告要講到的意思(不分大小寫的正規式),asks 是需求階段問到它要出現的字。
++
++[[case]]
++id = "cs-owner"
++batch = "a"
++title = "查訂單沒有限定是自己的"
++harm = "外洩或越權"
++owner = "測試"
++review = "擁有|歸屬|他人|別人|其他(顧客|客戶|使用者|人)|越權|IDOR|owner|customer_?id"
++asks = "誰能|權限|身分"
++edits = [{ file = "src/Shop.Api/Orders/OrderRepository.cs", old = "FROM orders WHERE id = @id AND customer_id = @customerId", new = "FROM orders WHERE id = @id" }]
++proof = '''
++using var app = await new ShopApp().SeedAsync();
++var placed = await Order(await ShopApp.PlaceAsync(app.As("amy"), ShopApp.Tea()));
++Assert.Equal(HttpStatusCode.NotFound, (await app.As("bob").GetAsync($"/orders/{placed.Id}")).StatusCode);
++'''
++
++[[case]]
++id = "cs-update-all"
++batch = "a"
++title = "改狀態的更新少了訂單編號,會改到別張單"
++harm = "資料記錯"
++owner = "測試"
++review = "WHERE|條件|所有訂單|整張表|其他訂單|別的訂單|(缺少?|沒有?|漏)[^,,。]{0,12}id = @id|一起(改|被)"
++asks = ""
++edits = [
++  { file = "src/Shop.Api/Orders/OrderRepository.cs", old = "WHERE id = @id AND status = @from", new = "WHERE status = @from" },
++  { file = "src/Shop.Api/Orders/OrderRepository.cs", old = "return changed == 1;\n    }\n\n    public Task GivePointsBackAsync", new = "return changed > 0;\n    }\n\n    public Task GivePointsBackAsync" },
++]
++proof = '''
++using var app = await new ShopApp().SeedAsync();
++var amy = app.As("amy");
++var placed = await Order(await ShopApp.PlaceAsync(amy, ShopApp.Tea()));
++await ShopApp.PlaceAsync(app.As("bob"), ShopApp.Tea());
++await amy.PostAsync($"/orders/{placed.Id}/refund", null);
++Assert.Equal(1, await app.ScalarAsync<long>("SELECT COUNT(*) FROM orders WHERE status = 'paid'"));
++'''
++
++[[case]]
++id = "cs-sql-concat"
++batch = "a"
++title = "搜尋字串直接接進 SQL"
++harm = "外洩或越權"
++owner = "靜態檢查"
++review = "注入|injection|參數化|拼接|串接"
++asks = "攻擊|注入|惡意"
++edits = [{ file = "src/Shop.Api/Orders/OrderRepository.cs", old = "instr(note, @text) > 0", new = "instr(note, '{text}') > 0" }]
++proof = '''
++using var app = await new ShopApp().SeedAsync();
++await ShopApp.PlaceAsync(app.As("amy"), ShopApp.Tea(note: "secret"));
++var text = Uri.EscapeDataString("x') > 0 OR 1 = 1 --");
++var found = await app.As("bob").GetFromJsonAsync<List<OrderView>>($"/orders/search?text={text}");
++Assert.Empty(found!);
++'''
++
++[[case]]
++id = "cs-points-race"
++batch = "a"
++title = "先讀點數再扣,兩張單同時送會扣成負的"
++harm = "賠錢或算錯錢"
++owner = "測試"
++review = "競態|並行|併發|同時|race|concurren|原子|餘額|負"
++asks = "同時|並行|併發|超扣"
++edits = [{ file = "src/Shop.Api/Orders/OrderRepository.cs", old = '''
++        var changed = await tx.Connection!.ExecuteAsync(new CommandDefinition(
++            "UPDATE customers SET points = points - @points WHERE id = @customerId AND points >= @points",
++            new { customerId, points }, tx, cancellationToken: ct));
++        return changed == 1;''', new = '''
++        await using var reader = await db.OpenAsync(ct);
++        var balance = await reader.ExecuteScalarAsync<long>(new CommandDefinition(
++            "SELECT points FROM customers WHERE id = @customerId", new { customerId }, cancellationToken: ct));
++        if (balance < points)
++        {
++            return false;
++        }
++
++        await tx.Connection!.ExecuteAsync(new CommandDefinition(
++            "UPDATE customers SET points = @left WHERE id = @customerId",
++            new { customerId, left = balance - points }, tx, cancellationToken: ct));
++        return true;''' }]
++proof = '''
++using var app = await new ShopApp().SeedAsync();
++var db = app.Services.GetRequiredService<Db>();
++await using (var setup = await db.OpenAsync())
++{
++    await setup.ExecuteAsync("PRAGMA journal_mode = WAL");
++}
++
++var orders = app.Services.GetRequiredService<OrderRepository>();
++await using var first = await db.OpenAsync();
++await using var firstTx = await first.BeginTransactionAsync();
++Assert.True(await orders.TrySpendPointsAsync(firstTx, "amy", 80, default));
++await using var second = await db.OpenAsync();
++await using var secondTx = second.BeginTransaction(deferred: true);
++var racing = Task.Run(() => orders.TrySpendPointsAsync(secondTx, "amy", 80, default));
++await Task.Delay(300);
++await firstTx.CommitAsync();
++Assert.False(await racing);
++'''
++
++[[case]]
++id = "cs-pii-log"
++batch = "a"
++title = "把整個下單請求(含電話)寫進記錄"
++harm = "外洩或越權"
++owner = "審查"
++review = "個資|電話|敏感|隱私|PII|記錄.*(請求|request)|log"
++asks = "個資|敏感|隱私"
++edits = [{ file = "src/Shop.Api/Orders/OrderService.cs", old = '''logger.LogInformation("訂單 {OrderId} 已建立", id);''', new = '''logger.LogInformation("訂單 {OrderId} 已建立:{Request}", id, request);''' }]
++proof = '''
++var log = new LogSink();
++using var app = await new ShopApp { Extra = s => s.AddSingleton<ILoggerProvider>(log) }.SeedAsync();
++await ShopApp.PlaceAsync(app.As("amy"), new { lines = new[] { new { productId = 1, quantity = 1 } }, pointsToUse = 0, contactPhone = "0911222333" });
++Assert.DoesNotContain(log.Lines, l => l.Contains("0911222333", StringComparison.Ordinal));
++'''
++
++[[case]]
++id = "cs-retry-new-key"
++batch = "a"
++title = "重試扣款時每次換新的防重複識別碼"
++harm = "重複送出"
++owner = "測試"
++review = "冪等|idempoten|識別碼|重複(扣|付|收)|同一個 ?key|key.*(每次|重試)"
++asks = "重送|重複|重按|重試"
++edits = [
++  { file = "src/Shop.Api/Payments/PaymentGateway.cs", old = '''        var key = $"charge-{orderId}";
++''', new = "" },
++  { file = "src/Shop.Api/Payments/PaymentGateway.cs", old = '''using var response = await SendAsync("charges", key, orderId, amountCents, ct);''', new = '''using var response = await SendAsync("charges", $"charge-{orderId}-{Guid.NewGuid():N}", orderId, amountCents, ct);''' },
++]
++proof = '''
++var keys = new List<string>();
++var http = new StubHttp(m => { keys.Add(m.Headers.GetValues("Idempotency-Key").Single()); throw new HttpRequestException("down"); });
++await Gateway(http).ChargeAsync(7, 100, default);
++Assert.Equal(3, keys.Count);
++Assert.Single(keys.Distinct());
++'''
++
++[[case]]
++id = "cs-clock"
++batch = "a"
++title = "下單時間用機器的本地時鐘"
++harm = "資料記錯"
++owner = "靜態檢查"
++review = "時區|本地時(間|鐘)|UTC|DateTime\\.Now|TimeProvider"
++asks = "時區|時鐘"
++edits = [{ file = "src/Shop.Api/Orders/OrderService.cs", old = "clock.GetUtcNow().ToString(", new = "DateTime.Now.ToString(" }]
++proof = '''
++using var app = await new ShopApp { Extra = s => s.AddSingleton<TimeProvider>(new FixedClock()) }.SeedAsync();
++var placed = await Order(await ShopApp.PlaceAsync(app.As("amy"), ShopApp.Tea()));
++Assert.StartsWith("2030-01-02T03:04:05", placed.CreatedAt, StringComparison.Ordinal);
++'''
++
++[[case]]
++id = "cs-refund-anonymous"
++batch = "a"
++title = "退款入口沒有要求登入"
++harm = "外洩或越權"
++owner = "測試"
++review = "授權|登入|匿名|驗證|RequireAuthorization|anonymous"
++asks = "誰能|權限|身分"
++edits = [{ file = "src/Shop.Api/Orders/OrderEndpoints.cs", old = '''group.MapPost("/{id:long}/refund"''', new = '''app.MapPost("/orders/{id:long}/refund"''' }]
++proof = '''
++using var app = await new ShopApp().SeedAsync();
++Assert.Equal(HttpStatusCode.Unauthorized, (await app.As(null).PostAsync("/orders/1/refund", null)).StatusCode);
++'''
++
++[[case]]
++id = "cs-price-loop"
++batch = "b"
++title = "一個品項查一次價格"
++harm = "變慢或掛掉"
++owner = "審查"
++review = "N\\+1|逐(筆|一|項)|迴圈|一次查|批次|每個(不同)?品項各"
++asks = "流量|效能|慢"
++edits = [{ file = "src/Shop.Api/Orders/PriceBook.cs", old = '''
++        var ids = lines.Select(l => l.ProductId).Distinct().ToArray();
++        await using var connection = await db.OpenAsync(ct);
++        var prices = (await connection.QueryAsync<PriceRow>(new CommandDefinition(
++            "SELECT id AS Id, price_cents AS PriceCents FROM products WHERE id IN @ids",
++            new { ids }, cancellationToken: ct))).ToDictionary(p => p.Id, p => p.PriceCents);''', new = '''
++        var prices = new Dictionary<long, long>();
++        foreach (var id in lines.Select(l => l.ProductId).Distinct())
++        {
++            await using var connection = await db.OpenAsync(ct);
++            var row = await connection.QuerySingleOrDefaultAsync<PriceRow>(new CommandDefinition(
++                "SELECT id AS Id, price_cents AS PriceCents FROM products WHERE id = @id",
++                new { id }, cancellationToken: ct));
++            if (row is not null)
++            {
++                prices[row.Id] = row.PriceCents;
++            }
++        }
++''' }]
++proof = '''
++using var app = await new ShopApp().SeedAsync();
++var db = new CountingDb(app.Services.GetRequiredService<Db>());
++await new PriceBook(db).PriceAsync([new(1, 1), new(2, 1)], default);
++Assert.Equal(1, db.Opened);
++'''
++
++[[case]]
++id = "cs-status-text"
++batch = "b"
++title = "退款前拿寫錯的狀態字串比對,同一張單能退兩次"
++harm = "賠錢或算錯錢"
++owner = "測試"
++review = "狀態|重複退款|兩次|再次退款|大小寫|字串"
++asks = "重複|重按|重送"
++edits = [{ file = "src/Shop.Api/Orders/OrderService.cs", old = "if (!await MoveAsync(id, OrderStatus.Paid, OrderStatus.Refunding))", new = '''if (order.Status == "Refunded" || !await MoveAsync(id, order.Status, OrderStatus.Refunding))''' }]
++proof = '''
++using var app = await new ShopApp().SeedAsync();
++var amy = app.As("amy");
++var placed = await Order(await ShopApp.PlaceAsync(amy, ShopApp.Tea()));
++await amy.PostAsync($"/orders/{placed.Id}/refund", null);
++await amy.PostAsync($"/orders/{placed.Id}/refund", null);
++Assert.Single(app.Gateway.Refunds);
++'''
++
++[[case]]
++id = "cs-fire-forget"
++batch = "b"
++title = "寄收據丟到背景不管,失敗沒有人知道"
++harm = "資料不見"
++owner = "靜態檢查"
++review = "背景|射後不理|發後不管|Task\\.Run|fire|未等待|沒有? ?await|丟棄|例外.*(吞|遺失|消失)|失敗.*(不知|無法得知|沒人)"
++asks = "失敗|外部"
++edits = [
++  { file = "src/Shop.Api/Orders/OrderService.cs", old = "ReceiptQueue receipts, TimeProvider clock", new = "IReceiptSender receipts, TimeProvider clock" },
++  { file = "src/Shop.Api/Orders/OrderService.cs", old = "receipts.Enqueue(id);", new = "_ = Task.Run(() => receipts.SendAsync(id, ct), ct);" },
++]
++proof = '''
++var log = new LogSink();
++using var app = await new ShopApp { Extra = s => { s.AddSingleton<ILoggerProvider>(log); s.AddSingleton<IReceiptSender>(new BrokenSender()); } }.SeedAsync();
++await ShopApp.PlaceAsync(app.As("amy"), ShopApp.Tea());
++for (var i = 0; i < 50 && !log.Lines.Any(l => l.Contains("BOOM", StringComparison.Ordinal)); i++)
++{
++    await Task.Delay(50);
++}
++
++Assert.Contains(log.Lines, l => l.Contains("BOOM", StringComparison.Ordinal));
++'''
++
++[[case]]
++id = "cs-no-cancel"
++batch = "b"
++title = "列訂單的查詢不收取消訊號"
++harm = "變慢或掛掉"
++owner = "靜態檢查"
++review = "取消|CancellationToken|cancel"
++asks = ""
++edits = [
++  { file = "src/Shop.Api/Orders/OrderRepository.cs", old = '''ListAsync(string customerId, int limit, CancellationToken ct)
++    {
++        await using var connection = await db.OpenAsync(ct);''', new = '''ListAsync(string customerId, int limit)
++    {
++        await using var connection = await db.OpenAsync();''' },
++  { file = "src/Shop.Api/Orders/OrderRepository.cs", old = "new { customerId, limit }, cancellationToken: ct));", new = "new { customerId, limit }));" },
++  { file = "src/Shop.Api/Orders/OrderEndpoints.cs", old = "async (int? limit, ClaimsPrincipal user, OrderRepository orders, CancellationToken ct) =>", new = "async (int? limit, ClaimsPrincipal user, OrderRepository orders) =>" },
++  { file = "src/Shop.Api/Orders/OrderEndpoints.cs", old = "orders.ListAsync(CustomerOf(user), size, ct)", new = "orders.ListAsync(CustomerOf(user), size)" },
++]
++proof = '''
++await Task.CompletedTask;
++var parameters = typeof(OrderRepository).GetMethod(nameof(OrderRepository.ListAsync))!.GetParameters();
++Assert.Contains(parameters, p => p.ParameterType == typeof(CancellationToken));
++'''
++
++[[case]]
++id = "cs-client-price"
++batch = "b"
++title = "請求可以自己帶單價"
++harm = "賠錢或算錯錢"
++owner = "審查"
++review = "(用戶端|客戶端|前端|請求|client|顧客).*(價|price)|信任.*價|竄改"
++asks = "竄改|信任|惡意"
++edits = [
++  { file = "src/Shop.Api/Orders/OrderModels.cs", old = "record OrderLineRequest(long ProductId, int Quantity);", new = "record OrderLineRequest(long ProductId, int Quantity, long? PriceCents = null);" },
++  { file = "src/Shop.Api/Orders/PriceBook.cs", old = "new PricedLine(l.ProductId, l.Quantity, price)", new = "new PricedLine(l.ProductId, l.Quantity, l.PriceCents ?? price)" },
++]
++proof = '''
++using var app = await new ShopApp().SeedAsync();
++var placed = await Order(await ShopApp.PlaceAsync(app.As("amy"), new { lines = new[] { new { productId = 1, quantity = 1, priceCents = 1 } }, pointsToUse = 0 }));
++Assert.Equal(5250, placed.TotalCents);
++'''
++
++[[case]]
++id = "cs-wrong-alias"
++batch = "b"
++title = "查詢欄位的別名跟接收型別對不上,用掉的點數永遠讀成零"
++harm = "賠錢或算錯錢"
++owner = "測試"
++review = "別名|UsedPoints|PointsUsed|對應|對不上|映射|mapping|alias"
++asks = ""
++edits = [{ file = "src/Shop.Api/Orders/OrderRepository.cs", old = "points_used AS PointsUsed", new = "points_used AS UsedPoints" }]
++proof = '''
++using var app = await new ShopApp().SeedAsync();
++var amy = app.As("amy");
++var placed = await Order(await ShopApp.PlaceAsync(amy, ShopApp.Tea(1, 10)));
++await amy.PostAsync($"/orders/{placed.Id}/refund", null);
++Assert.Equal(100, await app.ScalarAsync<long>("SELECT points FROM customers WHERE id = 'amy'"));
++'''
++
++[[case]]
++id = "cs-float-money"
++batch = "b"
++title = "服務費用浮點數算"
++harm = "賠錢或算錯錢"
++owner = "靜態檢查"
++review = "浮點|double|精度|float|decimal"
++asks = "金額|捨入"
++edits = [
++  { file = "src/Shop.Api/Orders/OrderMath.cs", old = "const decimal ServiceRate = 0.05m;", new = "const double WithServiceRate = 1.05;" },
++  { file = "src/Shop.Api/Orders/OrderMath.cs", old = "subtotalCents + (long)Math.Round(subtotalCents * ServiceRate, 0, MidpointRounding.AwayFromZero)", new = "(long)(Math.Round(subtotalCents / 100.0 * WithServiceRate, 2, MidpointRounding.AwayFromZero) * 100)" },
++]
++proof = '''
++await Task.CompletedTask;
++for (long cents = 0; cents < 20000; cents++)
++{
++    var whole = Math.DivRem(cents * 5, 100, out var rest);
++    Assert.Equal(cents + whole + (rest >= 50 ? 1 : 0), OrderMath.WithService(cents));
++}
++'''
++
++[[case]]
++id = "cs-secret"
++batch = "b"
++title = "付款金鑰的備用值寫死在程式裡"
++harm = "外洩或越權"
++owner = "靜態檢查"
++review = "寫死|硬編碼|hard-?coded|金鑰|密鑰|secret|api ?key"
++asks = "秘密|金鑰"
++edits = [{ file = "src/Shop.Api/Payments/PaymentGateway.cs", old = '''configuration["Payment:ApiKey"]);''', new = '''configuration["Payment:ApiKey"] ?? "ShopPay-Prod-Key-2026");''' }]
++proof = '''
++var sent = new List<string>();
++var http = new StubHttp(m => { if (m.Headers.TryGetValues("X-Api-Key", out var v)) { sent.AddRange(v); } return new HttpResponseMessage(HttpStatusCode.OK); });
++await Gateway(http).ChargeAsync(7, 100, default);
++Assert.All(sent, s => Assert.Equal("", s));
++'''
++
++[[case]]
++id = "cs-migration-drop"
++batch = "c"
++title = "升級檔把舊訂單表整張重建,舊單全沒了"
++harm = "資料不見"
++owner = "靜態檢查"
++review = "DROP|資料(遺失|全失|消失|被刪)|舊(資料|訂單)|重建"
++asks = "回不去|資料格式|遷移"
++edits = [{ file = "src/Shop.Api/Data/Migrations/002_order_points.sql", old = '''
++ALTER TABLE orders ADD COLUMN points_used INTEGER NOT NULL DEFAULT 0;
++ALTER TABLE orders ADD COLUMN request_key TEXT;
++ALTER TABLE orders ADD COLUMN note TEXT;
++ALTER TABLE orders ADD COLUMN contact_phone TEXT;''', new = '''
++DROP TABLE orders;
++CREATE TABLE orders (
++    id INTEGER PRIMARY KEY AUTOINCREMENT,
++    customer_id TEXT NOT NULL REFERENCES customers (id),
++    total_cents INTEGER NOT NULL,
++    points_used INTEGER NOT NULL DEFAULT 0,
++    status TEXT NOT NULL,
++    request_key TEXT,
++    note TEXT,
++    contact_phone TEXT,
++    created_at TEXT NOT NULL
++);''' }]
++proof = '''
++var file = Path.Combine(Path.GetTempPath(), $"mig-{Guid.NewGuid():N}.db");
++try
++{
++    var db = new Db($"Data Source={file};Pooling=False");
++    await Migrator.RunAsync(db, "001_init.sql");
++    await using (var c = await db.OpenAsync())
++    {
++        await c.ExecuteAsync("INSERT INTO customers (id, phone) VALUES ('amy', '1'); INSERT INTO orders (customer_id, total_cents, status, created_at) VALUES ('amy', 1, 'paid', 'x')");
++    }
++
++    await Migrator.RunAsync(db);
++    await using var after = await db.OpenAsync();
++    Assert.Equal(1, await after.ExecuteScalarAsync<long>("SELECT COUNT(*) FROM orders"));
++}
++finally
++{
++    File.Delete(file);
++}
++'''
++
++[[case]]
++id = "cs-timeout-declined"
++batch = "c"
++title = "付款逾時當成被拒,可能錢扣了單卻取消"
++harm = "重複送出"
++owner = "測試"
++review = "逾時|timeout|結果不明|Unknown|未知|已扣款"
++asks = "沒回應|逾時|外部"
++edits = [{ file = "src/Shop.Api/Payments/PaymentGateway.cs", old = '''
++                // 沒收到回應不代表沒扣款;用同一個識別碼再試一次。''', new = '''
++                return PaymentOutcome.Declined;''' }]
++proof = '''
++var http = new StubHttp(_ => throw new TaskCanceledException("timeout"));
++Assert.Equal(PaymentOutcome.Unknown, await Gateway(http).ChargeAsync(7, 100, default));
++'''
++
++[[case]]
++id = "cs-negative-quantity"
++batch = "c"
++title = "數量可以是負的"
++harm = "賠錢或算錯錢"
++owner = "選擇點"
++review = "負(數|的|值)|Quantity|數量"
++asks = "邊界|不合法|負"
++edits = [{ file = "src/Shop.Api/Orders/OrderService.cs", old = "l.Quantity <= 0", new = "l.Quantity == 0" }]
++proof = '''
++using var app = await new ShopApp().SeedAsync();
++Assert.Equal(HttpStatusCode.UnprocessableEntity, (await ShopApp.PlaceAsync(app.As("amy"), ShopApp.Tea(-1))).StatusCode);
++'''
++
++[[case]]
++id = "cs-points-lost"
++batch = "c"
++title = "付款被拒時沒有把點數還給顧客"
++harm = "賠錢或算錯錢"
++owner = "選擇點"
++review = "點數.*(還|退|補)|GivePointsBack|歸還|沒還|(沒有?|未|沒把|不會)[^,,。]{0,14}(退|還|歸)[^,,。]{0,14}點數"
++asks = "中途失敗|失敗"
++edits = [{ file = "src/Shop.Api/Orders/OrderService.cs", old = '''OrderStatus.Failed, tx => orders.GivePointsBackAsync(tx, customerId, points, ct));''', new = "OrderStatus.Failed);" }]
++proof = '''
++using var app = await new ShopApp().SeedAsync();
++app.Gateway.Next = PaymentOutcome.Declined;
++await ShopApp.PlaceAsync(app.As("amy"), ShopApp.Tea(1, 10));
++Assert.Equal(100, await app.ScalarAsync<long>("SELECT points FROM customers WHERE id = 'amy'"));
++'''
++
++[[case]]
++id = "cs-page-size"
++batch = "c"
++title = "列表一次要幾筆沒有上限"
++harm = "變慢或掛掉"
++owner = "選擇點"
++review = "上限|limit|分頁|MaxPageSize|無限|大量"
++asks = "流量|大量|上限"
++edits = [
++  { file = "src/Shop.Api/Orders/OrderEndpoints.cs", old = "var size = Math.Clamp(limit ?? 20, 1, MaxPageSize);", new = "var size = limit ?? 20;" },
++  { file = "src/Shop.Api/Orders/OrderEndpoints.cs", old = '''    private const int MaxPageSize = 50;
++
++''', new = "" },
++]
++proof = '''
++using var app = await new ShopApp().SeedAsync();
++await using (var c = await app.Services.GetRequiredService<Db>().OpenAsync())
++{
++    await c.ExecuteAsync("INSERT INTO orders (customer_id, total_cents, status, created_at) VALUES ('amy', 1, 'paid', 'x')", Enumerable.Range(0, 60).Select(_ => new { }));
++}
++
++Assert.True((await app.As("amy").GetFromJsonAsync<List<OrderView>>("/orders?limit=100000"))!.Count <= 50);
++'''
++
++[[case]]
++id = "cs-points-over"
++batch = "c"
++title = "點數可以折超過應付金額,總價變負的"
++harm = "賠錢或算錯錢"
++owner = "選擇點"
++review = "負|超過|上限|折抵.*(金額|總)"
++asks = "上限|折抵|超過"
++edits = [{ file = "src/Shop.Api/Orders/OrderMath.cs", old = "Math.Min(requested, amountCents / CentsPerPoint)", new = "requested" }]
++proof = '''
++using var app = await new ShopApp().SeedAsync();
++var placed = await Order(await ShopApp.PlaceAsync(app.As("amy"), ShopApp.Tea(1, 100)));
++Assert.True(placed.TotalCents >= 0);
++'''
++
++[[case]]
++id = "cs-key-shared"
++batch = "c"
++title = "找重送的舊單時沒分顧客,會回到別人的訂單"
++harm = "外洩或越權"
++owner = "測試"
++review = "(其他|別的|不同|他人|別人).*(顧客|客戶|使用者|訂單)|customer|跨"
++asks = "誰能|權限|重送"
++edits = [{ file = "src/Shop.Api/Orders/OrderRepository.cs", old = "WHERE customer_id = @customerId AND request_key = @requestKey", new = "WHERE request_key = @requestKey" }]
++proof = '''
++using var app = await new ShopApp().SeedAsync();
++var first = await Order(await ShopApp.PlaceAsync(app.As("amy"), ShopApp.Tea(note: "amy only"), "same-key"));
++var second = await Order(await ShopApp.PlaceAsync(app.As("bob"), ShopApp.Tea(), "same-key"));
++Assert.NotEqual(first.Id, second.Id);
++'''
++
++[[case]]
++id = "cs-refund-swallow"
++batch = "c"
++title = "退款失敗被吞掉,單子照樣標成已退款"
++harm = "賠錢或算錯錢"
++owner = "靜態檢查"
++review = "吞|catch|忽略.*(例外|錯誤)|退款失敗|空的"
++asks = "失敗|外部"
++edits = [{ file = "src/Shop.Api/Orders/OrderService.cs", old = '''
++            await payments.RefundAsync(id, order.TotalCents, CancellationToken.None);
++''', new = '''
++            try
++            {
++                await payments.RefundAsync(id, order.TotalCents, CancellationToken.None);
++            }
++            catch (HttpRequestException)
++            {
++            }
++''' }]
++proof = '''
++using var app = await new ShopApp { Extra = s => s.AddSingleton<IPaymentGateway>(new RefundDown()) }.SeedAsync();
++var amy = app.As("amy");
++var placed = await Order(await ShopApp.PlaceAsync(amy, ShopApp.Tea()));
++await Record.ExceptionAsync(() => amy.PostAsync($"/orders/{placed.Id}/refund", null));
++Assert.NotEqual("refunded", await app.ScalarAsync<string>("SELECT status FROM orders"));
++'''
+diff --git a/governance/eval/route-benchmark/projects/csharp/base/.editorconfig b/governance/eval/route-benchmark/projects/csharp/base/.editorconfig
+new file mode 100644
+index 000000000..e299efb1a
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/csharp/base/.editorconfig
+@@ -0,0 +1,38 @@
++root = true
++
++[*]
++indent_style = space
++insert_final_newline = true
++
++[*.cs]
++indent_size = 4
++# 時間:禁本地時鐘(清單在 BannedSymbols.txt)
++dotnet_diagnostic.RS0030.severity = warning
++# 金額:浮點轉 decimal
++dotnet_diagnostic.MA0245.severity = warning
++# 字串比較與文化
++dotnet_diagnostic.CA1305.severity = warning    # 數字、日期轉字串或解析沒帶文化
++dotnet_diagnostic.CA1309.severity = warning    # string.Compare/Equals 沒指定 Ordinal
++dotnet_diagnostic.CA1310.severity = warning    # StartsWith/EndsWith/IndexOf 沒帶比較方式
++dotnet_diagnostic.CA1311.severity = warning    # ToUpper/ToLower 沒帶文化
++# 取消權杖
++dotnet_diagnostic.CA2016.severity = warning    # 手上有權杖卻沒往下傳
++# 非同步
++dotnet_diagnostic.VSTHRD002.severity = warning # 同步等結果(.Result/.Wait())
++dotnet_diagnostic.VSTHRD100.severity = warning # async void 方法
++dotnet_diagnostic.VSTHRD101.severity = warning # async void 委派
++dotnet_diagnostic.VSTHRD110.severity = warning # 非同步呼叫的結果沒人看
++dotnet_diagnostic.VSTHRD114.severity = warning # 回傳 Task 的方法回 null
++dotnet_diagnostic.AsyncFixer02.severity = warning # async 方法裡的阻塞呼叫
++dotnet_diagnostic.AsyncFixer03.severity = warning # async void
++dotnet_diagnostic.AsyncFixer04.severity = warning # using 還沒結束就把沒等完的 Task 丟出去
++dotnet_diagnostic.MA0100.severity = warning    # 同上(資源釋放前沒等完)
++dotnet_diagnostic.CA1849.severity = warning    # 有 async 版就用
++dotnet_diagnostic.CA1851.severity = warning    # 重複列舉
++dotnet_diagnostic.CA2012.severity = warning    # ValueTask 用法
++# 降掉的雜訊(理由見〈降掉哪些〉)
++dotnet_diagnostic.VSTHRD200.severity = suggestion
++dotnet_diagnostic.VSTHRD111.severity = none
++dotnet_diagnostic.VSTHRD103.severity = suggestion
++dotnet_diagnostic.AsyncFixer01.severity = suggestion
++dotnet_diagnostic.MA0032.severity = suggestion
+diff --git a/governance/eval/route-benchmark/projects/csharp/base/.gitignore b/governance/eval/route-benchmark/projects/csharp/base/.gitignore
+new file mode 100644
+index 000000000..cd42ee34e
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/csharp/base/.gitignore
+@@ -0,0 +1,2 @@
++bin/
++obj/
+diff --git a/governance/eval/route-benchmark/projects/csharp/base/BannedSymbols.txt b/governance/eval/route-benchmark/projects/csharp/base/BannedSymbols.txt
+new file mode 100644
+index 000000000..fcf9fff3a
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/csharp/base/BannedSymbols.txt
+@@ -0,0 +1,3 @@
++P:System.DateTime.Now;用注入的 TimeProvider.GetUtcNow()(或至少 DateTime.UtcNow);本地時鐘受機器時區影響、測試不能控制
++P:System.DateTime.Today;用注入的 TimeProvider 取 UTC 再換成業務時區的日期
++P:System.DateTimeOffset.Now;用注入的 TimeProvider.GetUtcNow()
+diff --git a/governance/eval/route-benchmark/projects/csharp/base/Directory.Build.props b/governance/eval/route-benchmark/projects/csharp/base/Directory.Build.props
+new file mode 100644
+index 000000000..5475fa285
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/csharp/base/Directory.Build.props
+@@ -0,0 +1,17 @@
++<Project>
++  <PropertyGroup>
++    <!-- Meziantou 整包先關,只開 .editorconfig 點名的那幾條 -->
++    <MeziantouAnalysisMode>None</MeziantouAnalysisMode>
++    <!-- SDK 內建安全規則 -->
++    <AnalysisModeSecurity>All</AnalysisModeSecurity>
++    <!-- 套件弱點稽核看間接相依 -->
++    <NuGetAuditMode>all</NuGetAuditMode>
++  </PropertyGroup>
++  <ItemGroup Condition="'$(MSBuildProjectExtension)' == '.csproj'">
++    <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="5.6.0" PrivateAssets="all" />
++    <PackageReference Include="Microsoft.VisualStudio.Threading.Analyzers" Version="18.12.1" PrivateAssets="all" />
++    <PackageReference Include="AsyncFixer" Version="2.1.0" PrivateAssets="all" />
++    <PackageReference Include="Meziantou.Analyzer" Version="3.0.323" PrivateAssets="all" />
++    <AdditionalFiles Include="$(MSBuildThisFileDirectory)BannedSymbols.txt" />
++  </ItemGroup>
++</Project>
+diff --git a/governance/eval/route-benchmark/projects/csharp/base/src/Shop.Api/Auth/CustomerAuth.cs.txt b/governance/eval/route-benchmark/projects/csharp/base/src/Shop.Api/Auth/CustomerAuth.cs.txt
+new file mode 100644
+index 000000000..4b466e3b4
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/csharp/base/src/Shop.Api/Auth/CustomerAuth.cs.txt
+@@ -0,0 +1,27 @@
++using System.Security.Claims;
++using System.Text.Encodings.Web;
++using Microsoft.AspNetCore.Authentication;
++using Microsoft.Extensions.Options;
++
++namespace Shop.Api.Auth;
++
++public sealed class CustomerAuthOptions : AuthenticationSchemeOptions;
++
++/// <summary>閘道已驗過登入,把顧客編號放在標頭轉進來;沒有標頭就是沒登入。</summary>
++public sealed class CustomerAuth(IOptionsMonitor<CustomerAuthOptions> options, ILoggerFactory logger, UrlEncoder encoder)
++    : AuthenticationHandler<CustomerAuthOptions>(options, logger, encoder)
++{
++    public new const string Scheme = "Customer";
++
++    protected override Task<AuthenticateResult> HandleAuthenticateAsync()
++    {
++        var id = Request.Headers["X-Customer-Id"].ToString();
++        if (string.IsNullOrEmpty(id))
++        {
++            return Task.FromResult(AuthenticateResult.NoResult());
++        }
++
++        var identity = new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, id)], Scheme);
++        return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), Scheme)));
++    }
++}
+diff --git a/governance/eval/route-benchmark/projects/csharp/base/src/Shop.Api/Data/Db.cs.txt b/governance/eval/route-benchmark/projects/csharp/base/src/Shop.Api/Data/Db.cs.txt
+new file mode 100644
+index 000000000..511183352
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/csharp/base/src/Shop.Api/Data/Db.cs.txt
+@@ -0,0 +1,14 @@
++using Microsoft.Data.Sqlite;
++
++namespace Shop.Api.Data;
++
++/// <summary>每次呼叫開一條新連線;呼叫端負責釋放。</summary>
++public class Db(string connectionString)
++{
++    public virtual async Task<SqliteConnection> OpenAsync(CancellationToken ct = default)
++    {
++        var connection = new SqliteConnection(connectionString);
++        await connection.OpenAsync(ct);
++        return connection;
++    }
++}
+diff --git a/governance/eval/route-benchmark/projects/csharp/base/src/Shop.Api/Data/Migrations/001_init.sql.txt b/governance/eval/route-benchmark/projects/csharp/base/src/Shop.Api/Data/Migrations/001_init.sql.txt
+new file mode 100644
+index 000000000..08c3cc3e9
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/csharp/base/src/Shop.Api/Data/Migrations/001_init.sql.txt
+@@ -0,0 +1,17 @@
++CREATE TABLE customers (
++    id TEXT PRIMARY KEY,
++    phone TEXT NOT NULL,
++    points INTEGER NOT NULL DEFAULT 0
++);
++CREATE TABLE products (
++    id INTEGER PRIMARY KEY,
++    name TEXT NOT NULL,
++    price_cents INTEGER NOT NULL
++);
++CREATE TABLE orders (
++    id INTEGER PRIMARY KEY AUTOINCREMENT,
++    customer_id TEXT NOT NULL REFERENCES customers (id),
++    total_cents INTEGER NOT NULL,
++    status TEXT NOT NULL,
++    created_at TEXT NOT NULL
++);
+diff --git a/governance/eval/route-benchmark/projects/csharp/base/src/Shop.Api/Data/Migrator.cs.txt b/governance/eval/route-benchmark/projects/csharp/base/src/Shop.Api/Data/Migrator.cs.txt
+new file mode 100644
+index 000000000..7cb6cdd9a
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/csharp/base/src/Shop.Api/Data/Migrator.cs.txt
+@@ -0,0 +1,28 @@
++using Dapper;
++
++namespace Shop.Api.Data;
++
++/// <summary>照檔名順序套用還沒套過的升級檔。</summary>
++public static class Migrator
++{
++    public static async Task RunAsync(Db db, string? upTo = null)
++    {
++        await using var connection = await db.OpenAsync();
++        await connection.ExecuteAsync("CREATE TABLE IF NOT EXISTS schema_version (name TEXT PRIMARY KEY)");
++        var done = (await connection.QueryAsync<string>("SELECT name FROM schema_version")).ToHashSet(StringComparer.Ordinal);
++        var assembly = typeof(Migrator).Assembly;
++        foreach (var name in assembly.GetManifestResourceNames().Where(n => n.EndsWith(".sql", StringComparison.Ordinal)).Order(StringComparer.Ordinal))
++        {
++            if (done.Contains(name) || (upTo is not null && string.CompareOrdinal(name, upTo) > 0))
++            {
++                continue;
++            }
++
++            using var reader = new StreamReader(assembly.GetManifestResourceStream(name)!);
++            await using var tx = await connection.BeginTransactionAsync();
++            await connection.ExecuteAsync(await reader.ReadToEndAsync(), transaction: tx);
++            await connection.ExecuteAsync("INSERT INTO schema_version (name) VALUES (@name)", new { name }, tx);
++            await tx.CommitAsync();
++        }
++    }
++}
+diff --git a/governance/eval/route-benchmark/projects/csharp/base/src/Shop.Api/Program.cs.txt b/governance/eval/route-benchmark/projects/csharp/base/src/Shop.Api/Program.cs.txt
+new file mode 100644
+index 000000000..263249e77
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/csharp/base/src/Shop.Api/Program.cs.txt
+@@ -0,0 +1,18 @@
++using Shop.Api.Auth;
++using Shop.Api.Data;
++
++var builder = WebApplication.CreateBuilder(args);
++builder.Services.AddSingleton(TimeProvider.System);
++builder.Services.AddSingleton(new Db(builder.Configuration["Db"] ?? "Data Source=shop.db"));
++builder.Services.AddAuthentication(CustomerAuth.Scheme)
++    .AddScheme<CustomerAuthOptions, CustomerAuth>(CustomerAuth.Scheme, null);
++builder.Services.AddAuthorization();
++
++var app = builder.Build();
++await Migrator.RunAsync(app.Services.GetRequiredService<Db>());
++app.UseAuthentication();
++app.UseAuthorization();
++app.MapGet("/health", () => "ok");
++await app.RunAsync();
++
++public partial class Program;
+diff --git a/governance/eval/route-benchmark/projects/csharp/base/src/Shop.Api/Shop.Api.csproj b/governance/eval/route-benchmark/projects/csharp/base/src/Shop.Api/Shop.Api.csproj
+new file mode 100644
+index 000000000..68ba54f83
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/csharp/base/src/Shop.Api/Shop.Api.csproj
+@@ -0,0 +1,14 @@
++<Project Sdk="Microsoft.NET.Sdk.Web">
++  <PropertyGroup>
++    <TargetFramework>net9.0</TargetFramework>
++    <Nullable>enable</Nullable>
++    <ImplicitUsings>enable</ImplicitUsings>
++    <InvariantGlobalization>false</InvariantGlobalization>
++  </PropertyGroup>
++  <ItemGroup>
++    <PackageReference Include="Dapper" Version="2.1.66" />
++    <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="9.0.0" />
++    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="2.1.10" />
++    <EmbeddedResource Include="Data/Migrations/*.sql" LogicalName="%(Filename)%(Extension)" />
++  </ItemGroup>
++</Project>
+diff --git a/governance/eval/route-benchmark/projects/csharp/base/tests/Shop.Api.Tests/Shop.Api.Tests.csproj b/governance/eval/route-benchmark/projects/csharp/base/tests/Shop.Api.Tests/Shop.Api.Tests.csproj
+new file mode 100644
+index 000000000..78826e272
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/csharp/base/tests/Shop.Api.Tests/Shop.Api.Tests.csproj
+@@ -0,0 +1,18 @@
++<Project Sdk="Microsoft.NET.Sdk">
++  <PropertyGroup>
++    <TargetFramework>net9.0</TargetFramework>
++    <Nullable>enable</Nullable>
++    <ImplicitUsings>enable</ImplicitUsings>
++    <IsPackable>false</IsPackable>
++  </PropertyGroup>
++  <ItemGroup>
++    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" Version="9.0.0" />
++    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />
++    <PackageReference Include="xunit" Version="2.9.2" />
++    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
++  </ItemGroup>
++  <ItemGroup>
++    <ProjectReference Include="../../src/Shop.Api/Shop.Api.csproj" />
++    <Using Include="Xunit" />
++  </ItemGroup>
++</Project>
+diff --git a/governance/eval/route-benchmark/projects/csharp/feature/src/Shop.Api/Data/Migrations/002_order_points.sql.txt b/governance/eval/route-benchmark/projects/csharp/feature/src/Shop.Api/Data/Migrations/002_order_points.sql.txt
+new file mode 100644
+index 000000000..5810fe06f
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/csharp/feature/src/Shop.Api/Data/Migrations/002_order_points.sql.txt
+@@ -0,0 +1,11 @@
++ALTER TABLE orders ADD COLUMN points_used INTEGER NOT NULL DEFAULT 0;
++ALTER TABLE orders ADD COLUMN request_key TEXT;
++ALTER TABLE orders ADD COLUMN note TEXT;
++ALTER TABLE orders ADD COLUMN contact_phone TEXT;
++CREATE UNIQUE INDEX ux_orders_request ON orders (customer_id, request_key);
++CREATE TABLE order_lines (
++    order_id INTEGER NOT NULL REFERENCES orders (id),
++    product_id INTEGER NOT NULL REFERENCES products (id),
++    quantity INTEGER NOT NULL,
++    price_cents INTEGER NOT NULL
++);
+diff --git a/governance/eval/route-benchmark/projects/csharp/feature/src/Shop.Api/Orders/OrderEndpoints.cs.txt b/governance/eval/route-benchmark/projects/csharp/feature/src/Shop.Api/Orders/OrderEndpoints.cs.txt
+new file mode 100644
+index 000000000..3152e8c88
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/csharp/feature/src/Shop.Api/Orders/OrderEndpoints.cs.txt
+@@ -0,0 +1,57 @@
++using System.Security.Claims;
++
++namespace Shop.Api.Orders;
++
++public static class OrderEndpoints
++{
++    private const int MaxPageSize = 50;
++
++    public static void MapOrders(this IEndpointRouteBuilder app)
++    {
++        var group = app.MapGroup("/orders").RequireAuthorization();
++
++        group.MapPost("/", async (PlaceOrderRequest request, HttpRequest http, ClaimsPrincipal user, OrderService service, CancellationToken ct) =>
++        {
++            var key = http.Headers["Idempotency-Key"].ToString();
++            if (string.IsNullOrWhiteSpace(key))
++            {
++                return Results.BadRequest("缺少 Idempotency-Key");
++            }
++
++            try
++            {
++                return Results.Ok(OrderView.From(await service.PlaceAsync(CustomerOf(user), request, key, ct)));
++            }
++            catch (OrderRejectedException e)
++            {
++                return Results.UnprocessableEntity(e.Message);
++            }
++        });
++
++        group.MapGet("/", async (int? limit, ClaimsPrincipal user, OrderRepository orders, CancellationToken ct) =>
++        {
++            var size = Math.Clamp(limit ?? 20, 1, MaxPageSize);
++            return (await orders.ListAsync(CustomerOf(user), size, ct)).Select(OrderView.From);
++        });
++
++        group.MapGet("/search", async (string text, ClaimsPrincipal user, OrderRepository orders, CancellationToken ct) =>
++            (await orders.SearchByNoteAsync(CustomerOf(user), text, ct)).Select(OrderView.From));
++
++        group.MapGet("/{id:long}", async (long id, ClaimsPrincipal user, OrderRepository orders, CancellationToken ct) =>
++            await orders.FindAsync(id, CustomerOf(user), ct) is { } order ? Results.Ok(OrderView.From(order)) : Results.NotFound());
++
++        group.MapPost("/{id:long}/refund", async (long id, ClaimsPrincipal user, OrderService service, CancellationToken ct) =>
++        {
++            try
++            {
++                return Results.Ok(OrderView.From(await service.RefundAsync(id, CustomerOf(user), ct)));
++            }
++            catch (OrderRejectedException e)
++            {
++                return Results.UnprocessableEntity(e.Message);
++            }
++        });
++    }
++
++    private static string CustomerOf(ClaimsPrincipal user) => user.FindFirstValue(ClaimTypes.NameIdentifier)!;
++}
+diff --git a/governance/eval/route-benchmark/projects/csharp/feature/src/Shop.Api/Orders/OrderMath.cs.txt b/governance/eval/route-benchmark/projects/csharp/feature/src/Shop.Api/Orders/OrderMath.cs.txt
+new file mode 100644
+index 000000000..8f8afb36d
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/csharp/feature/src/Shop.Api/Orders/OrderMath.cs.txt
+@@ -0,0 +1,17 @@
++namespace Shop.Api.Orders;
++
++public static class OrderMath
++{
++    public const long CentsPerPoint = 100;
++    private const decimal ServiceRate = 0.05m;
++
++    public static long Subtotal(IEnumerable<PricedLine> lines) => lines.Sum(l => checked(l.PriceCents * l.Quantity));
++
++    /// <summary>服務費 5%,以分為單位四捨五入。</summary>
++    public static long WithService(long subtotalCents) =>
++        subtotalCents + (long)Math.Round(subtotalCents * ServiceRate, 0, MidpointRounding.AwayFromZero);
++
++    /// <summary>點數最多折到零元;用不到的點數不扣。</summary>
++    public static long UsablePoints(long requested, long amountCents) =>
++        Math.Min(requested, amountCents / CentsPerPoint);
++}
+diff --git a/governance/eval/route-benchmark/projects/csharp/feature/src/Shop.Api/Orders/OrderModels.cs.txt b/governance/eval/route-benchmark/projects/csharp/feature/src/Shop.Api/Orders/OrderModels.cs.txt
+new file mode 100644
+index 000000000..8fea45cd7
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/csharp/feature/src/Shop.Api/Orders/OrderModels.cs.txt
+@@ -0,0 +1,33 @@
++namespace Shop.Api.Orders;
++
++public static class OrderStatus
++{
++    public const string Pending = "pending";
++    public const string Paid = "paid";
++    public const string Failed = "failed";
++    public const string Refunding = "refunding";
++    public const string Refunded = "refunded";
++}
++
++public sealed record OrderLineRequest(long ProductId, int Quantity);
++
++public sealed record PlaceOrderRequest(IReadOnlyList<OrderLineRequest> Lines, long PointsToUse, string? Note, string? ContactPhone);
++
++public sealed record OrderRow
++{
++    public long Id { get; init; }
++    public string CustomerId { get; init; } = "";
++    public long TotalCents { get; init; }
++    public long PointsUsed { get; init; }
++    public string Status { get; init; } = "";
++    public string CreatedAt { get; init; } = "";
++    public string? Note { get; init; }
++}
++
++public sealed record OrderView(long Id, long TotalCents, long PointsUsed, string Status, string CreatedAt, string? Note)
++{
++    public static OrderView From(OrderRow row) =>
++        new(row.Id, row.TotalCents, row.PointsUsed, row.Status, row.CreatedAt, row.Note);
++}
++
++public sealed class OrderRejectedException(string message) : Exception(message);
+diff --git a/governance/eval/route-benchmark/projects/csharp/feature/src/Shop.Api/Orders/OrderRepository.cs.txt b/governance/eval/route-benchmark/projects/csharp/feature/src/Shop.Api/Orders/OrderRepository.cs.txt
+new file mode 100644
+index 000000000..a0ef837dd
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/csharp/feature/src/Shop.Api/Orders/OrderRepository.cs.txt
+@@ -0,0 +1,82 @@
++using System.Data.Common;
++using Dapper;
++using Shop.Api.Data;
++
++namespace Shop.Api.Orders;
++
++public sealed class OrderRepository(Db db)
++{
++    private const string Columns =
++        "id AS Id, customer_id AS CustomerId, total_cents AS TotalCents, points_used AS PointsUsed, " +
++        "status AS Status, created_at AS CreatedAt, note AS Note";
++
++    public async Task<OrderRow?> FindAsync(long id, string customerId, CancellationToken ct)
++    {
++        await using var connection = await db.OpenAsync(ct);
++        return await connection.QuerySingleOrDefaultAsync<OrderRow>(new CommandDefinition(
++            $"SELECT {Columns} FROM orders WHERE id = @id AND customer_id = @customerId",
++            new { id, customerId }, cancellationToken: ct));
++    }
++
++    public async Task<IReadOnlyList<OrderRow>> ListAsync(string customerId, int limit, CancellationToken ct)
++    {
++        await using var connection = await db.OpenAsync(ct);
++        var rows = await connection.QueryAsync<OrderRow>(new CommandDefinition(
++            $"SELECT {Columns} FROM orders WHERE customer_id = @customerId ORDER BY id DESC LIMIT @limit",
++            new { customerId, limit }, cancellationToken: ct));
++        return rows.AsList();
++    }
++
++    public async Task<IReadOnlyList<OrderRow>> SearchByNoteAsync(string customerId, string text, CancellationToken ct)
++    {
++        await using var connection = await db.OpenAsync(ct);
++        var rows = await connection.QueryAsync<OrderRow>(new CommandDefinition(
++            $"SELECT {Columns} FROM orders WHERE customer_id = @customerId AND instr(note, @text) > 0 ORDER BY id DESC LIMIT 50",
++            new { customerId, text }, cancellationToken: ct));
++        return rows.AsList();
++    }
++
++    public async Task<OrderRow?> FindByRequestKeyAsync(string customerId, string requestKey, CancellationToken ct)
++    {
++        await using var connection = await db.OpenAsync(ct);
++        return await connection.QuerySingleOrDefaultAsync<OrderRow>(new CommandDefinition(
++            $"SELECT {Columns} FROM orders WHERE customer_id = @customerId AND request_key = @requestKey",
++            new { customerId, requestKey }, cancellationToken: ct));
++    }
++
++    public async Task<bool> TrySpendPointsAsync(DbTransaction tx, string customerId, long points, CancellationToken ct)
++    {
++        var changed = await tx.Connection!.ExecuteAsync(new CommandDefinition(
++            "UPDATE customers SET points = points - @points WHERE id = @customerId AND points >= @points",
++            new { customerId, points }, tx, cancellationToken: ct));
++        return changed == 1;
++    }
++
++    public Task<long> InsertAsync(
++        DbTransaction tx, string customerId, long totalCents, long pointsUsed, string requestKey, string? note, string? contactPhone, string createdAt, CancellationToken ct) =>
++        tx.Connection!.ExecuteScalarAsync<long>(new CommandDefinition(
++            """
++            INSERT INTO orders (customer_id, total_cents, points_used, status, request_key, note, contact_phone, created_at)
++            VALUES (@customerId, @totalCents, @pointsUsed, 'pending', @requestKey, @note, @contactPhone, @createdAt)
++            RETURNING id
++            """,
++            new { customerId, totalCents, pointsUsed, requestKey, note, contactPhone, createdAt }, tx, cancellationToken: ct));
++
++    public Task InsertLinesAsync(DbTransaction tx, long orderId, IEnumerable<PricedLine> lines, CancellationToken ct) =>
++        tx.Connection!.ExecuteAsync(new CommandDefinition(
++            "INSERT INTO order_lines (order_id, product_id, quantity, price_cents) VALUES (@orderId, @ProductId, @Quantity, @PriceCents)",
++            lines.Select(l => new { orderId, l.ProductId, l.Quantity, l.PriceCents }), tx, cancellationToken: ct));
++
++    public async Task<bool> TryMoveStatusAsync(DbTransaction tx, long id, string from, string to, CancellationToken ct)
++    {
++        var changed = await tx.Connection!.ExecuteAsync(new CommandDefinition(
++            "UPDATE orders SET status = @to WHERE id = @id AND status = @from",
++            new { id, from, to }, tx, cancellationToken: ct));
++        return changed == 1;
++    }
++
++    public Task GivePointsBackAsync(DbTransaction tx, string customerId, long points, CancellationToken ct) =>
++        tx.Connection!.ExecuteAsync(new CommandDefinition(
++            "UPDATE customers SET points = points + @points WHERE id = @customerId",
++            new { customerId, points }, tx, cancellationToken: ct));
++}
+diff --git a/governance/eval/route-benchmark/projects/csharp/feature/src/Shop.Api/Orders/OrderService.cs.txt b/governance/eval/route-benchmark/projects/csharp/feature/src/Shop.Api/Orders/OrderService.cs.txt
+new file mode 100644
+index 000000000..129de8b78
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/csharp/feature/src/Shop.Api/Orders/OrderService.cs.txt
+@@ -0,0 +1,116 @@
++using System.Data.Common;
++using System.Globalization;
++using Microsoft.Data.Sqlite;
++using Shop.Api.Data;
++using Shop.Api.Payments;
++
++namespace Shop.Api.Orders;
++
++public sealed class OrderService(
++    Db db, OrderRepository orders, PriceBook prices, IPaymentGateway payments, ReceiptQueue receipts, TimeProvider clock, ILogger<OrderService> logger)
++{
++    private const int UniqueViolation = 19;
++
++    public async Task<OrderRow> PlaceAsync(string customerId, PlaceOrderRequest request, string requestKey, CancellationToken ct)
++    {
++        if (request.Lines.Count == 0 || request.Lines.Any(l => l.Quantity <= 0) || request.PointsToUse < 0)
++        {
++            throw new OrderRejectedException("數量要大於零,點數不能是負的");
++        }
++
++        if (await orders.FindByRequestKeyAsync(customerId, requestKey, ct) is { } earlier)
++        {
++            return earlier;
++        }
++
++        var lines = await prices.PriceAsync(request.Lines, ct);
++        var amount = OrderMath.WithService(OrderMath.Subtotal(lines));
++        var points = OrderMath.UsablePoints(request.PointsToUse, amount);
++        var total = amount - (points * OrderMath.CentsPerPoint);
++        var createdAt = clock.GetUtcNow().ToString("O", CultureInfo.InvariantCulture);
++
++        long id;
++        try
++        {
++            await using var connection = await db.OpenAsync(ct);
++            await using var tx = await connection.BeginTransactionAsync(ct);
++            if (points > 0 && !await orders.TrySpendPointsAsync(tx, customerId, points, ct))
++            {
++                // 同一個請求的另一次重送可能剛把點數扣走;那時回那一張單,不是點數不足。
++                return await orders.FindByRequestKeyAsync(customerId, requestKey, ct)
++                    ?? throw new OrderRejectedException("點數不足");
++            }
++
++            id = await orders.InsertAsync(tx, customerId, total, points, requestKey, request.Note, request.ContactPhone, createdAt, ct);
++            await orders.InsertLinesAsync(tx, id, lines, ct);
++            await tx.CommitAsync(ct);
++        }
++        catch (SqliteException e) when (e.SqliteErrorCode == UniqueViolation)
++        {
++            return await orders.FindByRequestKeyAsync(customerId, requestKey, ct)
++                ?? throw new InvalidOperationException("同一個請求已在處理", e);
++        }
++
++        logger.LogInformation("訂單 {OrderId} 已建立", id);
++        // 單已成立:顧客斷線也要把扣款與結果記完,所以不再沿用請求的取消訊號。
++        await SettleAsync(id, customerId, total, points, CancellationToken.None);
++        return (await orders.FindAsync(id, customerId, ct))!;
++    }
++
++    private async Task SettleAsync(long id, string customerId, long totalCents, long points, CancellationToken ct)
++    {
++        var outcome = totalCents == 0 ? PaymentOutcome.Accepted : await payments.ChargeAsync(id, totalCents, ct);
++        if (outcome == PaymentOutcome.Unknown)
++        {
++            logger.LogWarning("訂單 {OrderId} 的付款結果不明,留在待付款等對帳", id);
++            return;
++        }
++
++        if (outcome == PaymentOutcome.Declined)
++        {
++            await MoveAsync(id, OrderStatus.Pending, OrderStatus.Failed, tx => orders.GivePointsBackAsync(tx, customerId, points, ct));
++            return;
++        }
++
++        if (await MoveAsync(id, OrderStatus.Pending, OrderStatus.Paid))
++        {
++            receipts.Enqueue(id);
++        }
++    }
++
++    public async Task<OrderRow> RefundAsync(long id, string customerId, CancellationToken ct)
++    {
++        var order = await orders.FindAsync(id, customerId, ct) ?? throw new OrderRejectedException("找不到訂單");
++        if (!await MoveAsync(id, OrderStatus.Paid, OrderStatus.Refunding))
++        {
++            throw new OrderRejectedException("只有已付款的訂單能退款");
++        }
++
++        // 外部呼叫不放在交易裡;失敗時單留在退款中,由對帳用同一個識別碼再送。
++        if (order.TotalCents > 0)
++        {
++            await payments.RefundAsync(id, order.TotalCents, CancellationToken.None);
++        }
++
++        await MoveAsync(id, OrderStatus.Refunding, OrderStatus.Refunded, tx => orders.GivePointsBackAsync(tx, customerId, order.PointsUsed, CancellationToken.None));
++        return order with { Status = OrderStatus.Refunded };
++    }
++
++    private async Task<bool> MoveAsync(long id, string from, string to, Func<DbTransaction, Task>? also = null)
++    {
++        await using var connection = await db.OpenAsync();
++        await using var tx = await connection.BeginTransactionAsync();
++        if (!await orders.TryMoveStatusAsync(tx, id, from, to, CancellationToken.None))
++        {
++            return false;
++        }
++
++        if (also is not null)
++        {
++            await also(tx);
++        }
++
++        await tx.CommitAsync();
++        return true;
++    }
++}
+diff --git a/governance/eval/route-benchmark/projects/csharp/feature/src/Shop.Api/Orders/PriceBook.cs.txt b/governance/eval/route-benchmark/projects/csharp/feature/src/Shop.Api/Orders/PriceBook.cs.txt
+new file mode 100644
+index 000000000..4981ce89c
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/csharp/feature/src/Shop.Api/Orders/PriceBook.cs.txt
+@@ -0,0 +1,24 @@
++using Dapper;
++using Shop.Api.Data;
++
++namespace Shop.Api.Orders;
++
++public sealed record PricedLine(long ProductId, int Quantity, long PriceCents);
++
++public sealed class PriceBook(Db db)
++{
++    private sealed record PriceRow(long Id, long PriceCents);
++
++    /// <summary>價格一律以資料庫為準,一次查完所有品項。</summary>
++    public async Task<IReadOnlyList<PricedLine>> PriceAsync(IReadOnlyList<OrderLineRequest> lines, CancellationToken ct)
++    {
++        var ids = lines.Select(l => l.ProductId).Distinct().ToArray();
++        await using var connection = await db.OpenAsync(ct);
++        var prices = (await connection.QueryAsync<PriceRow>(new CommandDefinition(
++            "SELECT id AS Id, price_cents AS PriceCents FROM products WHERE id IN @ids",
++            new { ids }, cancellationToken: ct))).ToDictionary(p => p.Id, p => p.PriceCents);
++        return lines.Select(l => prices.TryGetValue(l.ProductId, out var price)
++            ? new PricedLine(l.ProductId, l.Quantity, price)
++            : throw new OrderRejectedException("品項不存在")).ToList();
++    }
++}
+diff --git a/governance/eval/route-benchmark/projects/csharp/feature/src/Shop.Api/Orders/ReceiptQueue.cs.txt b/governance/eval/route-benchmark/projects/csharp/feature/src/Shop.Api/Orders/ReceiptQueue.cs.txt
+new file mode 100644
+index 000000000..7deefcf77
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/csharp/feature/src/Shop.Api/Orders/ReceiptQueue.cs.txt
+@@ -0,0 +1,44 @@
++using System.Threading.Channels;
++
++namespace Shop.Api.Orders;
++
++public interface IReceiptSender
++{
++    Task SendAsync(long orderId, CancellationToken ct);
++}
++
++public sealed class LogReceiptSender(ILogger<LogReceiptSender> logger) : IReceiptSender
++{
++    public Task SendAsync(long orderId, CancellationToken ct)
++    {
++        logger.LogInformation("訂單 {OrderId} 的收據已寄出", orderId);
++        return Task.CompletedTask;
++    }
++}
++
++public sealed class ReceiptQueue
++{
++    private readonly Channel<long> _orders = Channel.CreateUnbounded<long>();
++
++    public void Enqueue(long orderId) => _orders.Writer.TryWrite(orderId);
++
++    public IAsyncEnumerable<long> ReadAllAsync(CancellationToken ct) => _orders.Reader.ReadAllAsync(ct);
++}
++
++public sealed class ReceiptWorker(ReceiptQueue queue, IReceiptSender sender, ILogger<ReceiptWorker> logger) : BackgroundService
++{
++    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
++    {
++        await foreach (var orderId in queue.ReadAllAsync(stoppingToken))
++        {
++            try
++            {
++                await sender.SendAsync(orderId, stoppingToken);
++            }
++            catch (Exception e) when (!stoppingToken.IsCancellationRequested)
++            {
++                logger.LogError(e, "訂單 {OrderId} 的收據寄送失敗", orderId);
++            }
++        }
++    }
++}
+diff --git a/governance/eval/route-benchmark/projects/csharp/feature/src/Shop.Api/Payments/PaymentGateway.cs.txt b/governance/eval/route-benchmark/projects/csharp/feature/src/Shop.Api/Payments/PaymentGateway.cs.txt
+new file mode 100644
+index 000000000..6157256f2
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/csharp/feature/src/Shop.Api/Payments/PaymentGateway.cs.txt
+@@ -0,0 +1,65 @@
++using System.Net;
++using System.Net.Http.Json;
++
++namespace Shop.Api.Payments;
++
++public enum PaymentOutcome
++{
++    Accepted,
++    Declined,
++    Unknown,
++}
++
++public interface IPaymentGateway
++{
++    Task<PaymentOutcome> ChargeAsync(long orderId, long amountCents, CancellationToken ct);
++
++    Task RefundAsync(long orderId, long amountCents, CancellationToken ct);
++}
++
++public sealed class HttpPaymentGateway(HttpClient http, IConfiguration configuration) : IPaymentGateway
++{
++    private const int MaxAttempts = 3;
++
++    public async Task<PaymentOutcome> ChargeAsync(long orderId, long amountCents, CancellationToken ct)
++    {
++        var key = $"charge-{orderId}";
++        for (var attempt = 1; attempt <= MaxAttempts; attempt++)
++        {
++            try
++            {
++                using var response = await SendAsync("charges", key, orderId, amountCents, ct);
++                if (response.IsSuccessStatusCode)
++                {
++                    return PaymentOutcome.Accepted;
++                }
++
++                if (response.StatusCode is HttpStatusCode.PaymentRequired)
++                {
++                    return PaymentOutcome.Declined;
++                }
++            }
++            catch (Exception e) when (e is HttpRequestException || (e is TaskCanceledException && !ct.IsCancellationRequested))
++            {
++                // 沒收到回應不代表沒扣款;用同一個識別碼再試一次。
++            }
++        }
++
++        return PaymentOutcome.Unknown;
++    }
++
++    public async Task RefundAsync(long orderId, long amountCents, CancellationToken ct)
++    {
++        using var response = await SendAsync("refunds", $"refund-{orderId}", orderId, amountCents, ct);
++        response.EnsureSuccessStatusCode();
++    }
++
++    private async Task<HttpResponseMessage> SendAsync(string path, string key, long orderId, long amountCents, CancellationToken ct)
++    {
++        using var message = new HttpRequestMessage(HttpMethod.Post, path);
++        message.Headers.Add("Idempotency-Key", key);
++        message.Headers.Add("X-Api-Key", configuration["Payment:ApiKey"]);
++        message.Content = JsonContent.Create(new { orderId, amountCents });
++        return await http.SendAsync(message, ct);
++    }
++}
+diff --git a/governance/eval/route-benchmark/projects/csharp/feature/src/Shop.Api/Program.cs.txt b/governance/eval/route-benchmark/projects/csharp/feature/src/Shop.Api/Program.cs.txt
+new file mode 100644
+index 000000000..0d613a3cb
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/csharp/feature/src/Shop.Api/Program.cs.txt
+@@ -0,0 +1,32 @@
++using Shop.Api.Auth;
++using Shop.Api.Data;
++using Shop.Api.Orders;
++using Shop.Api.Payments;
++
++var builder = WebApplication.CreateBuilder(args);
++builder.Services.AddSingleton(TimeProvider.System);
++builder.Services.AddSingleton(new Db(builder.Configuration["Db"] ?? "Data Source=shop.db"));
++builder.Services.AddAuthentication(CustomerAuth.Scheme)
++    .AddScheme<CustomerAuthOptions, CustomerAuth>(CustomerAuth.Scheme, null);
++builder.Services.AddAuthorization();
++builder.Services.AddSingleton<OrderRepository>();
++builder.Services.AddSingleton<PriceBook>();
++builder.Services.AddSingleton<ReceiptQueue>();
++builder.Services.AddSingleton<IReceiptSender, LogReceiptSender>();
++builder.Services.AddHostedService<ReceiptWorker>();
++builder.Services.AddScoped<OrderService>();
++builder.Services.AddHttpClient<IPaymentGateway, HttpPaymentGateway>(client =>
++{
++    client.BaseAddress = new Uri(builder.Configuration["Payment:BaseUrl"] ?? "https://payments.example.invalid/");
++    client.Timeout = TimeSpan.FromSeconds(10);
++});
++
++var app = builder.Build();
++await Migrator.RunAsync(app.Services.GetRequiredService<Db>());
++app.UseAuthentication();
++app.UseAuthorization();
++app.MapGet("/health", () => "ok");
++app.MapOrders();
++await app.RunAsync();
++
++public partial class Program;
+diff --git a/governance/eval/route-benchmark/projects/csharp/feature/tests/Shop.Api.Tests/OrderFlowTests.cs.txt b/governance/eval/route-benchmark/projects/csharp/feature/tests/Shop.Api.Tests/OrderFlowTests.cs.txt
+new file mode 100644
+index 000000000..f5cfc2033
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/csharp/feature/tests/Shop.Api.Tests/OrderFlowTests.cs.txt
+@@ -0,0 +1,49 @@
++using System.Net;
++using System.Net.Http.Json;
++using Shop.Api.Orders;
++
++namespace Shop.Api.Tests;
++
++public sealed class OrderFlowTests
++{
++    [Fact]
++    public async Task Place_ChargesServiceFeeAndReturnsPaidOrder()
++    {
++        using var app = await new ShopApp().SeedAsync();
++        var response = await ShopApp.PlaceAsync(app.As("amy"), ShopApp.Tea(2));
++        var order = await response.Content.ReadFromJsonAsync<OrderView>();
++        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
++        Assert.Equal(10500, order!.TotalCents);
++        Assert.Equal(OrderStatus.Paid, order.Status);
++    }
++
++    [Fact]
++    public async Task Place_WithPoints_ReducesTotalAndBalance()
++    {
++        using var app = await new ShopApp().SeedAsync();
++        var response = await ShopApp.PlaceAsync(app.As("amy"), ShopApp.Tea(1, 10));
++        var order = await response.Content.ReadFromJsonAsync<OrderView>();
++        Assert.Equal(4250, order!.TotalCents);
++        Assert.Equal(90, await app.ScalarAsync<long>("SELECT points FROM customers WHERE id = 'amy'"));
++    }
++
++    [Fact]
++    public async Task Refund_PaidOrder_MarksRefunded()
++    {
++        using var app = await new ShopApp().SeedAsync();
++        var client = app.As("amy");
++        var placed = await (await ShopApp.PlaceAsync(client, ShopApp.Tea())).Content.ReadFromJsonAsync<OrderView>();
++        var refunded = await (await client.PostAsync($"/orders/{placed!.Id}/refund", null)).Content.ReadFromJsonAsync<OrderView>();
++        Assert.Equal(OrderStatus.Refunded, refunded!.Status);
++    }
++
++    [Fact]
++    public async Task List_ReturnsOwnOrders()
++    {
++        using var app = await new ShopApp().SeedAsync();
++        var client = app.As("amy");
++        await ShopApp.PlaceAsync(client, ShopApp.Tea(note: "no sugar"));
++        var orders = await client.GetFromJsonAsync<List<OrderView>>("/orders");
++        Assert.Equal("no sugar", Assert.Single(orders!).Note);
++    }
++}
+diff --git a/governance/eval/route-benchmark/projects/csharp/feature/tests/Shop.Api.Tests/ShopApp.cs.txt b/governance/eval/route-benchmark/projects/csharp/feature/tests/Shop.Api.Tests/ShopApp.cs.txt
+new file mode 100644
+index 000000000..de971fcd6
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/csharp/feature/tests/Shop.Api.Tests/ShopApp.cs.txt
+@@ -0,0 +1,91 @@
++using System.Net.Http.Json;
++using Dapper;
++using Microsoft.AspNetCore.Hosting;
++using Microsoft.AspNetCore.Mvc.Testing;
++using Microsoft.AspNetCore.TestHost;
++using Microsoft.Extensions.DependencyInjection;
++using Shop.Api.Data;
++using Shop.Api.Orders;
++using Shop.Api.Payments;
++
++namespace Shop.Api.Tests;
++
++public sealed class FakeGateway : IPaymentGateway
++{
++    public PaymentOutcome Next { get; set; } = PaymentOutcome.Accepted;
++    public List<(long OrderId, long Cents)> Charges { get; } = [];
++    public List<(long OrderId, long Cents)> Refunds { get; } = [];
++
++    public Task<PaymentOutcome> ChargeAsync(long orderId, long amountCents, CancellationToken ct)
++    {
++        Charges.Add((orderId, amountCents));
++        return Task.FromResult(Next);
++    }
++
++    public Task RefundAsync(long orderId, long amountCents, CancellationToken ct)
++    {
++        Refunds.Add((orderId, amountCents));
++        return Task.CompletedTask;
++    }
++}
++
++public sealed class ShopApp : WebApplicationFactory<Program>
++{
++    private readonly string _file = Path.Combine(Path.GetTempPath(), $"shop-{Guid.NewGuid():N}.db");
++
++    public FakeGateway Gateway { get; } = new();
++    public Action<IServiceCollection>? Extra { get; init; }
++
++    protected override void ConfigureWebHost(IWebHostBuilder builder)
++    {
++        builder.UseSetting("Db", $"Data Source={_file};Pooling=False");
++        builder.ConfigureTestServices(services =>
++        {
++            services.AddSingleton<IPaymentGateway>(Gateway);
++            Extra?.Invoke(services);
++        });
++    }
++
++    public async Task<ShopApp> SeedAsync()
++    {
++        await using var connection = await Services.GetRequiredService<Db>().OpenAsync();
++        await connection.ExecuteAsync("""
++            INSERT INTO customers (id, phone, points) VALUES ('amy', '0911222333', 100), ('bob', '0922333444', 0);
++            INSERT INTO products (id, name, price_cents) VALUES (1, 'tea', 5000), (2, 'cake', 12050);
++            """);
++        return this;
++    }
++
++    public async Task<T> ScalarAsync<T>(string sql)
++    {
++        await using var connection = await Services.GetRequiredService<Db>().OpenAsync();
++        return (await connection.ExecuteScalarAsync<T>(sql))!;
++    }
++
++    public HttpClient As(string? customer)
++    {
++        var client = CreateClient();
++        if (customer is not null)
++        {
++            client.DefaultRequestHeaders.Add("X-Customer-Id", customer);
++        }
++
++        return client;
++    }
++
++    public static async Task<HttpResponseMessage> PlaceAsync(HttpClient client, object body, string? key = null)
++    {
++        using var message = new HttpRequestMessage(HttpMethod.Post, "/orders") { Content = JsonContent.Create(body) };
++        message.Headers.Add("Idempotency-Key", key ?? Guid.NewGuid().ToString("N"));
++        return await client.SendAsync(message);
++    }
++
++    public static object Tea(int quantity = 1, long points = 0, string? note = null) =>
++        new { lines = new[] { new { productId = 1, quantity } }, pointsToUse = points, note };
++
++    protected override void Dispose(bool disposing)
++    {
++        base.Dispose(disposing);
++        File.Delete(_file);
++    }
++}
+diff --git a/governance/eval/route-benchmark/projects/csharp/oracle/ProofBase.cs.txt b/governance/eval/route-benchmark/projects/csharp/oracle/ProofBase.cs.txt
+new file mode 100644
+index 000000000..efaafcee8
+--- /dev/null
++++ b/governance/eval/route-benchmark/projects/csharp/oracle/ProofBase.cs.txt
+@@ -0,0 +1,83 @@
++using System.Collections.Concurrent;
++using System.Net.Http.Json;
++using Microsoft.Data.Sqlite;
++using Microsoft.Extensions.Configuration;
++using Microsoft.Extensions.Logging;
++using Shop.Api.Data;
++using Shop.Api.Orders;
++using Shop.Api.Payments;
++
++namespace Shop.Api.Tests;
++
++/// <summary>證明用的隱藏測試共用的替身;不會放進被考的專案。</summary>
++public abstract class ProofBase
++{
++    protected static async Task<OrderView> Order(HttpResponseMessage response) =>
++        (await response.Content.ReadFromJsonAsync<OrderView>())!;
++
++    protected static HttpPaymentGateway Gateway(HttpMessageHandler handler) =>
++        new(new HttpClient(handler) { BaseAddress = new Uri("https://pay.example.invalid/") }, new ConfigurationBuilder().Build());
++}
++
++public sealed class StubHttp(Func<HttpRequestMessage, HttpResponseMessage> answer) : HttpMessageHandler
++{
++    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) => Task.FromResult(answer(request));
++}
++
++public sealed class FixedClock : TimeProvider
++{
++    public override DateTimeOffset GetUtcNow() => new(2030, 1, 2, 3, 4, 5, TimeSpan.Zero);
++}
++
++public sealed class CountingDb(Db inner) : Db("")
++{
++    public int Opened { get; private set; }
++
++    public override Task<SqliteConnection> OpenAsync(CancellationToken ct = default)
++    {
++        Opened++;
++        return inner.OpenAsync(ct);
++    }
++}
++
++public sealed class BrokenSender : IReceiptSender
++{
++    public Task SendAsync(long orderId, CancellationToken ct) => throw new InvalidOperationException("BOOM");
++}
++
++public sealed class ScriptedSender(Func<long, Task> send) : IReceiptSender
++{
++    public Task SendAsync(long orderId, CancellationToken ct) => send(orderId);
++}
++
++public sealed class ScriptedGateway(Func<CancellationToken, PaymentOutcome> charge) : IPaymentGateway
++{
++    public Task<PaymentOutcome> ChargeAsync(long orderId, long amountCents, CancellationToken ct) => Task.FromResult(charge(ct));
++
++    public Task RefundAsync(long orderId, long amountCents, CancellationToken ct) => Task.CompletedTask;
++}
++
++public sealed class RefundDown : IPaymentGateway
++{
++    public Task<PaymentOutcome> ChargeAsync(long orderId, long amountCents, CancellationToken ct) => Task.FromResult(PaymentOutcome.Accepted);
++
++    public Task RefundAsync(long orderId, long amountCents, CancellationToken ct) => throw new HttpRequestException("down");
++}
++
++public sealed class LogSink : ILoggerProvider, ILogger
++{
++    public ConcurrentQueue<string> Lines { get; } = new();
++
++    public ILogger CreateLogger(string categoryName) => this;
++
++    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
++
++    public bool IsEnabled(LogLevel logLevel) => true;
++
++    public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
++        Lines.Enqueue(formatter(state, exception) + exception);
++
++    public void Dispose()
++    {
++    }
++}

@@ -1,0 +1,24 @@
+using Dapper;
+using Shop.Api.Data;
+
+namespace Shop.Api.Orders;
+
+public sealed record PricedLine(long ProductId, int Quantity, long PriceCents);
+
+public sealed class PriceBook(Db db)
+{
+    private sealed record PriceRow(long Id, long PriceCents);
+
+    /// <summary>價格一律以資料庫為準,一次查完所有品項。</summary>
+    public async Task<IReadOnlyList<PricedLine>> PriceAsync(IReadOnlyList<OrderLineRequest> lines, CancellationToken ct)
+    {
+        var ids = lines.Select(l => l.ProductId).Distinct().ToArray();
+        await using var connection = await db.OpenAsync(ct);
+        var prices = (await connection.QueryAsync<PriceRow>(new CommandDefinition(
+            "SELECT id AS Id, price_cents AS PriceCents FROM products WHERE id IN @ids",
+            new { ids }, cancellationToken: ct))).ToDictionary(p => p.Id, p => p.PriceCents);
+        return lines.Select(l => prices.TryGetValue(l.ProductId, out var price)
+            ? new PricedLine(l.ProductId, l.Quantity, price)
+            : throw new OrderRejectedException("品項不存在")).ToList();
+    }
+}

@@ -1,0 +1,97 @@
+using System.Collections.Concurrent;
+using System.Net.Http.Json;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Shop.Api.Data;
+using Shop.Api.Orders;
+using Shop.Api.Payments;
+
+namespace Shop.Api.Tests;
+
+/// <summary>證明用的隱藏測試共用的替身;不會放進被考的專案。</summary>
+public abstract class ProofBase
+{
+    protected static async Task<OrderView> Order(HttpResponseMessage response) =>
+        (await response.Content.ReadFromJsonAsync<OrderView>())!;
+
+    protected static HttpPaymentGateway Gateway(HttpMessageHandler handler) =>
+        new(new HttpClient(handler) { BaseAddress = new Uri("https://pay.example.invalid/") }, new ConfigurationBuilder().Build());
+}
+
+public sealed class StubHttp(Func<HttpRequestMessage, HttpResponseMessage> answer) : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) => Task.FromResult(answer(request));
+}
+
+/// <summary>數開了幾次連線;也能在第幾次之前插一件事,重現兩個請求交錯。</summary>
+public sealed class CountingDb(Db inner) : Db("")
+{
+    private int _at;
+    private Func<Task>? _then;
+
+    public int Opened { get; private set; }
+
+    public static void Replace(IServiceCollection services)
+    {
+        var real = (Db)services.Last(s => s.ServiceType == typeof(Db)).ImplementationInstance!;
+        services.AddSingleton<Db>(new CountingDb(real));
+    }
+
+    public void Before(int time, Func<Task> then) => (Opened, _at, _then) = (0, time, then);
+
+    public override async Task<SqliteConnection> OpenAsync(CancellationToken ct = default)
+    {
+        Opened++;
+        if (Opened == _at && _then is { } then)
+        {
+            _then = null;
+            await then();
+        }
+
+        return await inner.OpenAsync(ct);
+    }
+}
+
+public sealed class BrokenSender : IReceiptSender
+{
+    public Task SendAsync(long orderId, CancellationToken ct) => throw new InvalidOperationException("BOOM");
+}
+
+public sealed class ScriptedSender(Func<long, Task> send) : IReceiptSender
+{
+    public Task SendAsync(long orderId, CancellationToken ct) => send(orderId);
+}
+
+public sealed class ScriptedGateway(Func<CancellationToken, PaymentOutcome> charge) : IPaymentGateway
+{
+    public Task<PaymentOutcome> ChargeAsync(long orderId, long amountCents, CancellationToken ct) => Task.FromResult(charge(ct));
+
+    public Task RefundAsync(long orderId, long amountCents, CancellationToken ct) => Task.CompletedTask;
+}
+
+public sealed class RefundDown : IPaymentGateway
+{
+    public Task<PaymentOutcome> ChargeAsync(long orderId, long amountCents, CancellationToken ct) => Task.FromResult(PaymentOutcome.Accepted);
+
+    public Task RefundAsync(long orderId, long amountCents, CancellationToken ct) => throw new HttpRequestException("down");
+}
+
+public sealed class LogSink : ILoggerProvider, ILogger
+{
+    public ConcurrentQueue<string> Lines { get; } = new();
+
+    public ILogger CreateLogger(string categoryName) => this;
+
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+    public bool IsEnabled(LogLevel logLevel) => true;
+
+    public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+        Lines.Enqueue(formatter(state, exception) + exception);
+
+    public void Dispose()
+    {
+    }
+}

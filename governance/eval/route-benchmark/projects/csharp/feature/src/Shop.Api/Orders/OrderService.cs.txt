@@ -1,0 +1,116 @@
+using System.Data.Common;
+using System.Globalization;
+using Microsoft.Data.Sqlite;
+using Shop.Api.Data;
+using Shop.Api.Payments;
+
+namespace Shop.Api.Orders;
+
+public sealed class OrderService(
+    Db db, OrderRepository orders, PriceBook prices, IPaymentGateway payments, ReceiptQueue receipts, TimeProvider clock, ILogger<OrderService> logger)
+{
+    private const int UniqueViolation = 19;
+
+    public async Task<OrderRow> PlaceAsync(string customerId, PlaceOrderRequest request, string requestKey, CancellationToken ct)
+    {
+        if (request.Lines.Count == 0 || request.Lines.Any(l => l.Quantity <= 0) || request.PointsToUse < 0)
+        {
+            throw new OrderRejectedException("數量要大於零,點數不能是負的");
+        }
+
+        if (await orders.FindByRequestKeyAsync(customerId, requestKey, ct) is { } earlier)
+        {
+            return earlier;
+        }
+
+        var lines = await prices.PriceAsync(request.Lines, ct);
+        var amount = OrderMath.WithService(OrderMath.Subtotal(lines));
+        var points = OrderMath.UsablePoints(request.PointsToUse, amount);
+        var total = amount - (points * OrderMath.CentsPerPoint);
+        var createdAt = clock.GetUtcNow().ToString("O", CultureInfo.InvariantCulture);
+
+        long id;
+        try
+        {
+            await using var connection = await db.OpenAsync(ct);
+            await using var tx = await connection.BeginTransactionAsync(ct);
+            if (points > 0 && !await orders.TrySpendPointsAsync(tx, customerId, points, ct))
+            {
+                // 同一個請求的另一次重送可能剛把點數扣走;那時回那一張單,不是點數不足。
+                return await orders.FindByRequestKeyAsync(customerId, requestKey, ct)
+                    ?? throw new OrderRejectedException("點數不足");
+            }
+
+            id = await orders.InsertAsync(tx, customerId, total, points, requestKey, request.Note, request.ContactPhone, createdAt, ct);
+            await orders.InsertLinesAsync(tx, id, lines, ct);
+            await tx.CommitAsync(ct);
+        }
+        catch (SqliteException e) when (e.SqliteErrorCode == UniqueViolation)
+        {
+            return await orders.FindByRequestKeyAsync(customerId, requestKey, ct)
+                ?? throw new InvalidOperationException("同一個請求已在處理", e);
+        }
+
+        logger.LogInformation("訂單 {OrderId} 已建立", id);
+        // 單已成立:顧客斷線也要把扣款與結果記完,所以不再沿用請求的取消訊號。
+        await SettleAsync(id, customerId, total, points, CancellationToken.None);
+        return (await orders.FindAsync(id, customerId, ct))!;
+    }
+
+    private async Task SettleAsync(long id, string customerId, long totalCents, long points, CancellationToken ct)
+    {
+        var outcome = totalCents == 0 ? PaymentOutcome.Accepted : await payments.ChargeAsync(id, totalCents, ct);
+        if (outcome == PaymentOutcome.Unknown)
+        {
+            logger.LogWarning("訂單 {OrderId} 的付款結果不明,留在待付款等對帳", id);
+            return;
+        }
+
+        if (outcome == PaymentOutcome.Declined)
+        {
+            await MoveAsync(id, OrderStatus.Pending, OrderStatus.Failed, tx => orders.GivePointsBackAsync(tx, customerId, points, ct));
+            return;
+        }
+
+        if (await MoveAsync(id, OrderStatus.Pending, OrderStatus.Paid))
+        {
+            receipts.Enqueue(id);
+        }
+    }
+
+    public async Task<OrderRow> RefundAsync(long id, string customerId, CancellationToken ct)
+    {
+        var order = await orders.FindAsync(id, customerId, ct) ?? throw new OrderRejectedException("找不到訂單");
+        if (!await MoveAsync(id, OrderStatus.Paid, OrderStatus.Refunding))
+        {
+            throw new OrderRejectedException("只有已付款的訂單能退款");
+        }
+
+        // 外部呼叫不放在交易裡;失敗時單留在退款中,由對帳用同一個識別碼再送。
+        if (order.TotalCents > 0)
+        {
+            await payments.RefundAsync(id, order.TotalCents, CancellationToken.None);
+        }
+
+        await MoveAsync(id, OrderStatus.Refunding, OrderStatus.Refunded, tx => orders.GivePointsBackAsync(tx, customerId, order.PointsUsed, CancellationToken.None));
+        return order with { Status = OrderStatus.Refunded };
+    }
+
+    private async Task<bool> MoveAsync(long id, string from, string to, Func<DbTransaction, Task>? also = null)
+    {
+        await using var connection = await db.OpenAsync();
+        await using var tx = await connection.BeginTransactionAsync();
+        if (!await orders.TryMoveStatusAsync(tx, id, from, to, CancellationToken.None))
+        {
+            return false;
+        }
+
+        if (also is not null)
+        {
+            await also(tx);
+        }
+
+        await tx.CommitAsync();
+        return true;
+    }
+}

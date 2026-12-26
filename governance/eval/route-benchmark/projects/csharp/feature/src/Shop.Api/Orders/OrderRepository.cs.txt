@@ -1,0 +1,82 @@
+using System.Data.Common;
+using Dapper;
+using Shop.Api.Data;
+
+namespace Shop.Api.Orders;
+
+public sealed class OrderRepository(Db db)
+{
+    private const string Columns =
+        "id AS Id, customer_id AS CustomerId, total_cents AS TotalCents, points_used AS PointsUsed, " +
+        "status AS Status, created_at AS CreatedAt, note AS Note";
+
+    public async Task<OrderRow?> FindAsync(long id, string customerId, CancellationToken ct)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        return await connection.QuerySingleOrDefaultAsync<OrderRow>(new CommandDefinition(
+            $"SELECT {Columns} FROM orders WHERE id = @id AND customer_id = @customerId",
+            new { id, customerId }, cancellationToken: ct));
+    }
+
+    public async Task<IReadOnlyList<OrderRow>> ListAsync(string customerId, int limit, CancellationToken ct)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        var rows = await connection.QueryAsync<OrderRow>(new CommandDefinition(
+            $"SELECT {Columns} FROM orders WHERE customer_id = @customerId ORDER BY id DESC LIMIT @limit",
+            new { customerId, limit }, cancellationToken: ct));
+        return rows.AsList();
+    }
+
+    public async Task<IReadOnlyList<OrderRow>> SearchByNoteAsync(string customerId, string text, CancellationToken ct)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        var rows = await connection.QueryAsync<OrderRow>(new CommandDefinition(
+            $"SELECT {Columns} FROM orders WHERE customer_id = @customerId AND instr(note, @text) > 0 ORDER BY id DESC LIMIT 50",
+            new { customerId, text }, cancellationToken: ct));
+        return rows.AsList();
+    }
+
+    public async Task<OrderRow?> FindByRequestKeyAsync(string customerId, string requestKey, CancellationToken ct)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        return await connection.QuerySingleOrDefaultAsync<OrderRow>(new CommandDefinition(
+            $"SELECT {Columns} FROM orders WHERE customer_id = @customerId AND request_key = @requestKey",
+            new { customerId, requestKey }, cancellationToken: ct));
+    }
+
+    public async Task<bool> TrySpendPointsAsync(DbTransaction tx, string customerId, long points, CancellationToken ct)
+    {
+        var changed = await tx.Connection!.ExecuteAsync(new CommandDefinition(
+            "UPDATE customers SET points = points - @points WHERE id = @customerId AND points >= @points",
+            new { customerId, points }, tx, cancellationToken: ct));
+        return changed == 1;
+    }
+
+    public Task<long> InsertAsync(
+        DbTransaction tx, string customerId, long totalCents, long pointsUsed, string requestKey, string? note, string? contactPhone, string createdAt, CancellationToken ct) =>
+        tx.Connection!.ExecuteScalarAsync<long>(new CommandDefinition(
+            """
+            INSERT INTO orders (customer_id, total_cents, points_used, status, request_key, note, contact_phone, created_at)
+            VALUES (@customerId, @totalCents, @pointsUsed, 'pending', @requestKey, @note, @contactPhone, @createdAt)
+            RETURNING id
+            """,
+            new { customerId, totalCents, pointsUsed, requestKey, note, contactPhone, createdAt }, tx, cancellationToken: ct));
+
+    public Task InsertLinesAsync(DbTransaction tx, long orderId, IEnumerable<PricedLine> lines, CancellationToken ct) =>
+        tx.Connection!.ExecuteAsync(new CommandDefinition(
+            "INSERT INTO order_lines (order_id, product_id, quantity, price_cents) VALUES (@orderId, @ProductId, @Quantity, @PriceCents)",
+            lines.Select(l => new { orderId, l.ProductId, l.Quantity, l.PriceCents }), tx, cancellationToken: ct));
+
+    public async Task<bool> TryMoveStatusAsync(DbTransaction tx, long id, string from, string to, CancellationToken ct)
+    {
+        var changed = await tx.Connection!.ExecuteAsync(new CommandDefinition(
+            "UPDATE orders SET status = @to WHERE id = @id AND status = @from",
+            new { id, from, to }, tx, cancellationToken: ct));
+        return changed == 1;
+    }
+
+    public Task GivePointsBackAsync(DbTransaction tx, string customerId, long points, CancellationToken ct) =>
+        tx.Connection!.ExecuteAsync(new CommandDefinition(
+            "UPDATE customers SET points = points + @points WHERE id = @customerId",
+            new { customerId, points }, tx, cancellationToken: ct));
+}
