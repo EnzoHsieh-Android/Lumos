@@ -1365,7 +1365,7 @@ def main():
                 Path(_args.json_summary).write_text(_jsum.dumps(
                     {"passed": PASS, "failed": FAIL, "skipped": SKIP,
                      "failed_names": _failed_names, "skipped_names": SKIPPED_NAMES,
-                     "shard": _args.shard, "per_test": _PER_TEST}, ensure_ascii=False), encoding="utf-8")
+                     "shard": _args.shard, "per_test": _PER_TEST, "secs": _DURATIONS}, ensure_ascii=False), encoding="utf-8")
             except OSError as _e:
                 print(f"  (寫不出機讀摘要:{_e})", file=sys.stderr)
         tail = f", {SKIP} skipped(來源 repo 專用)" if SKIP else ""
