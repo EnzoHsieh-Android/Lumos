@@ -194,6 +194,15 @@ jobs:
             echo "每支結果 $(cat "/tmp/shard-sum-$i.json" 2>/dev/null)"   # 一行:兩次執行之間逐支比對用(Projects/拆測試總檔_計劃 S19)
           done
           exit $rc
+      # 總結工作拿這些摘要跟全部名單逐支比(Systems/檢查全綠總結)。只重跑這一台時要蓋掉上一次的,不然同名會上傳失敗
+      - name: 交出這台的結果摘要
+        uses: actions/upload-artifact@v4
+        with:
+          name: shard-sum-${{ strategy.job-index }}
+          path: /tmp/shard-sum-*.json
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 30   # 一趟最多 30 天內能重跑;留得比這短,隔久了只重跑失敗那台會湊不齊
       # 跑滿時間上限(或被新推送擠掉)時,上一步整個被砍、日誌還在暫存檔裡沒印出來;取消後 if 成立的步驟照樣會跑(最多 5 分鐘),
       # 在這裡印每份最後在跑哪一支、已經紅的斷言。只印不判,不改變這個工作的結論
       - name: 被取消時印出最後在跑哪一支
@@ -378,8 +387,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"
-      - name: 每個工作都是該有的結果
+      # 每台各放一個資料夾:倒在一起的話,兩台跑到同一份時同名檔會蓋掉,看不出重複
+      - name: 收各份的結果摘要
+        if: needs.shards.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: shard-sum-*
+          path: ${{ runner.temp }}/shard-sums
+      # 名單自己列,不從摘要拼:某一份沒收到時才看得出少了哪些
+      - name: 自己列一次全部測試的名單
+        if: needs.shards.result == 'success'
+        run: python scripts/test_lumos.py --list > "$RUNNER_TEMP/all-tests.txt"
+      - name: 每個工作都是該有的結果,全套每支測試恰好跑一次
         env:
+          SUMMARIES: ${{ runner.temp }}/shard-sums
+          ALL_TESTS: ${{ runner.temp }}/all-tests.txt
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
           REF_TYPE: ${{ github.ref_type }}
