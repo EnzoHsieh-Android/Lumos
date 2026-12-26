@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-17
-updated: 2026-12-23
+updated: 2026-12-25
 self_audit: sonnet/2026-07-27
 about_code_stamp: batch-2026-08-23/2026-08-23/4921126118e5
 tags:
@@ -44,6 +44,7 @@ summary: |-
   WHY:SwiftLint 的範本帶降級參數,讓 SwiftLint 的 error 級都變成 warning [出處:2026-12-22 編排者實測,[[Projects/iOS新增告警接SwiftLint_計劃]]〈實測〉] [因:整專案宣告把落在沒改到的檔上的 error 當成連帶的編譯錯誤擋下,SwiftLint 的 error 只是嚴重度;規則一調嚴,整個專案的舊違規會一起擋] [不選:替閘加「這個工具的 error 不算編譯錯誤」的設定(工具自己的參數就做得到)] [test:t_lint_new_swiftlint_real_rule_tightened]
   WHY:Android 現成檢查提醒掃建置檔時層數從最近的建置根(直接放著設定檔的資料夾)起算、認每個建置根底下的版本目錄,另加離專案根六層的總上限;選指令擋 test 任務那一處維持從給的資料夾起算三層;lumos init 挑骨架那一處 2026-12-19 起改成從平台根起算三層(Gradle 專案在子資料夾時平台根會指過去,見 [[Projects/初始化列出模組與多模組設定寫法_計劃]]) [出處:[[Projects/子資料夾裡的Gradle根_計劃]] 設計審 r1] [因:Gradle 專案放子資料夾(android/、apps/mobile/android/)時原本讀不到版本目錄、放深一點整個專案不被認成 Android、提醒漏印;選指令問的是平台根自己的建置,跟著別的建置根會把隔壁的 Android 專案算進來、誤擋純 JVM 專案的 test] [不選:讓掃描讀宣告的平台根——宣告可能沒寫或是 .] [代價:設定檔在專案根往下第四層以後的 Gradle 專案照舊掃不到] [test:t_android_build_texts_build_root]
   PITFALL:改動檔的路徑剛好含佔位符字樣時,檢查命令被當成沒換好而不跑,新增告警閘再當環境問題自動放行 [出處:[[Issues/detekt逗號佔位符代碼審放行的小問題]];[[Projects/小缺口第一批_計劃]] 範圍 1] [根因:對換好檔名的成品命令判有沒有佔位符] [觸發:先換檔名再交給執行入口判] [不適用:工作樹模式走參數清單、不看命令字面] [修法:只對宣告的命令加檔清單判,報告路徑先換、檔名最後換] [test:t_lint_run_path_looks_like_placeholder] [test:t_lint_run_declared_placeholder_without_files]
+  WHY:只有明講技術棧開新專案時,初始化才替人寫檢查宣告;沒明講的照舊只提醒,已有程式的要再加 --new 才寫(只補不存在的檔) [出處:[[Projects/開新專案一次帶齊檢查_計劃]] 範圍 1] [因:新專案沒有舊告警要處理,人手貼宣告檔是最常漏的一步;工具沒裝時健檢與總表會明講] [不選:認到程式檔就自動寫(會動到既有專案)] [test:t_newproj_writes_all_for_stack] [test:t_newproj_existing_only_table]
 aliases:
   - lint 宣告健康檢查
 about_code:
@@ -105,4 +106,4 @@ lumos 三個宣告檔都吃「宣告了不存在/跑不動的東西沒人知道�
 
 ## 沒宣告但專案有 eslint 設定時(2026-10-15,[[Projects/前端框架從vue分出_計劃]] W7)
 
-健檢 [F] 段在兩支宣告檔(`.lumos/lint.json` 與整專案的 lint-project.json)都不存在時先看 repo 根有沒有 eslint 設定(`eslint.config.{js,mjs,cjs,ts,mts,cts}`、`.eslintrc` 與 `.eslintrc.{js,cjs,json,yml,yaml}`,只看根目錄);有就不再說「沒有接 linter」,改說看到哪幾個檔、印一份可貼的 lint.json 範本(`npx eslint -f @microsoft/sarif -o {LINT_SARIF_OUT} {LINT_FILES}`,鍵 ts/tsx/js/jsx)與接法三步。根 package.json 的 `eslintConfig` 值是物件時也算舊式設定(null、字串、陣列不算,r2 折入,測試 t_eslint_config_key_must_be_object;代碼審 r1 折入,測試 t_eslint_package_json_eslintconfig;兩份 eslint 檔名清單由 t_eslint_config_names_in_lint_globs 釘住一致)。只有舊式設定時範本指令前面加 `ESLINT_USE_FLAT_CONFIG=false`(eslint 9 不設就不讀舊式設定)。仍是提醒、不計 issues。init 收尾在 lint.json 不存在時印同一件事的一行提醒,指令另起一行;**不替使用者寫 lint.json**(宣告了跑不動的 linter 會讓這段一直唸、讓新增告警閘拿到壞宣告)。偵測表 `_LINTER_CONFIG_MARKERS` 目前只有 eslint;新增告警閘搬設定檔進快照的 `_LINT_CONFIG_GLOBS` 用途不同、不合併,但 eslint 檔名兩邊都要認得(這次補了 mts/cts)。測試 t_doctor_lint_detects_eslint_flat_config、t_doctor_lint_detects_eslintrc、t_doctor_lint_eslintrc_template_legacy_flag、t_doctor_lint_no_config_message_kept、t_init_mentions_eslint_without_writing_lint_json、t_init_eslint_hint_skipped_when_declared。
+健檢 [F] 段在兩支宣告檔(`.lumos/lint.json` 與整專案的 lint-project.json)都不存在時先看 repo 根有沒有 eslint 設定(`eslint.config.{js,mjs,cjs,ts,mts,cts}`、`.eslintrc` 與 `.eslintrc.{js,cjs,json,yml,yaml}`,只看根目錄);有就不再說「沒有接 linter」,改說看到哪幾個檔、印一份可貼的 lint.json 範本(`npx eslint -f @microsoft/sarif -o {LINT_SARIF_OUT} {LINT_FILES}`,鍵 ts/tsx/js/jsx)與接法三步。根 package.json 的 `eslintConfig` 值是物件時也算舊式設定(null、字串、陣列不算,r2 折入,測試 t_eslint_config_key_must_be_object;代碼審 r1 折入,測試 t_eslint_package_json_eslintconfig;兩份 eslint 檔名清單由 t_eslint_config_names_in_lint_globs 釘住一致)。只有舊式設定時範本指令前面加 `ESLINT_USE_FLAT_CONFIG=false`(eslint 9 不設就不讀舊式設定)。仍是提醒、不計 issues。init 收尾在 lint.json 不存在時印同一件事的一行提醒,指令另起一行;**這個提醒不替使用者寫 lint.json**(開新專案時明講技術棧才會寫,見上面那條 WHY;宣告了跑不動的 linter 會讓這段一直唸、讓新增告警閘拿到壞宣告)。偵測表 `_LINTER_CONFIG_MARKERS` 目前只有 eslint;新增告警閘搬設定檔進快照的 `_LINT_CONFIG_GLOBS` 用途不同、不合併,但 eslint 檔名兩邊都要認得(這次補了 mts/cts)。測試 t_doctor_lint_detects_eslint_flat_config、t_doctor_lint_detects_eslintrc、t_doctor_lint_eslintrc_template_legacy_flag、t_doctor_lint_no_config_message_kept、t_init_mentions_eslint_without_writing_lint_json、t_init_eslint_hint_skipped_when_declared。

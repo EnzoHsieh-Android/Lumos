@@ -13,27 +13,13 @@
 
 ## 配方
 
+**空專案不用自己貼**:`lumos init --stack csharp` 會把這三支檔與檢查宣告一起放好;已經有程式的專案加 `--new`,只補不存在的檔。用中央套件管理的專案要照下面第二種寫法自己改。
+
 ### 一、套件
 
 版本要釘死,不寫浮動版本(`*`)。沒用中央套件管理的專案,放進離專案最近的那一份 `Directory.Build.props`(通常就是根目錄那一份;MSBuild 從專案資料夾往上找,找到第一份就停、不會再往上讀,子資料夾另有一份時要放進那一份,或讓那一份匯入上層的;`Directory.Packages.props` 同理):
 
-```xml
-<Project>
-  <PropertyGroup>
-    <!-- Meziantou 整包先關,只開 .editorconfig 點名的那幾條(它預設開一百多條,多數是風格) -->
-    <MeziantouAnalysisMode>None</MeziantouAnalysisMode>
-  </PropertyGroup>
-  <!-- 條件:只套 C# 專案;方案裡的 docker-compose.dcproj 這類專案吃到套件參照會還原失敗 -->
-  <ItemGroup Condition="'$(MSBuildProjectExtension)' == '.csproj'">
-    <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="5.6.0" PrivateAssets="all" />
-    <PackageReference Include="Microsoft.VisualStudio.Threading.Analyzers" Version="18.12.1" PrivateAssets="all" />
-    <PackageReference Include="AsyncFixer" Version="2.1.0" PrivateAssets="all" />
-    <!-- SDK 9 以下最高只能 3.0.323,見〈為什麼這樣配〉的版本那一條 -->
-    <PackageReference Include="Meziantou.Analyzer" Version="3.0.323" PrivateAssets="all" />
-    <AdditionalFiles Include="$(MSBuildThisFileDirectory)BannedSymbols.txt" />
-  </ItemGroup>
-</Project>
-```
+全文在 lumos-toolchain 裡的 [`configs/new-project/csharp/Directory.Build.props`](../../configs/new-project/csharp/Directory.Build.props),整支照抄(這裡不放第二份)。
 
 用中央套件管理的專案(根目錄有 `Directory.Packages.props`):`Directory.Build.props` 只留整包先關與接禁用清單那一行,四個套件改寫進 `Directory.Packages.props`(一樣只讀離專案最近的那一份:子資料夾另有一份時,套件版本要寫進那一份)。`Directory.Build.props`:
 
@@ -63,49 +49,13 @@
 
 根目錄新增 `BannedSymbols.txt`(一行一個,分號後面是告警時印出來的話):
 
-```text
-P:System.DateTime.Now;用注入的 TimeProvider.GetUtcNow()(或至少 DateTime.UtcNow);本地時鐘受機器時區影響、測試不能控制
-P:System.DateTime.Today;用注入的 TimeProvider 取 UTC 再換成業務時區的日期
-P:System.DateTimeOffset.Now;用注入的 TimeProvider.GetUtcNow()
-```
+全文在 lumos-toolchain 裡的 [`configs/new-project/csharp/BannedSymbols.txt`](../../configs/new-project/csharp/BannedSymbols.txt),整支照抄(這裡不放第二份)。
 
 ### 三、嚴重度
 
 接在專案 `.editorconfig` 最後面:
 
-```ini
-[*.cs]
-# 時間:禁本地時鐘(清單在 BannedSymbols.txt)
-dotnet_diagnostic.RS0030.severity = warning
-# 金額:浮點轉 decimal
-dotnet_diagnostic.MA0245.severity = warning
-# 字串比較與文化
-dotnet_diagnostic.CA1305.severity = warning    # 數字、日期轉字串或解析沒帶文化
-dotnet_diagnostic.CA1309.severity = warning    # string.Compare/Equals 沒指定 Ordinal
-dotnet_diagnostic.CA1310.severity = warning    # StartsWith/EndsWith/IndexOf 沒帶比較方式
-dotnet_diagnostic.CA1311.severity = warning    # ToUpper/ToLower 沒帶文化
-# 取消權杖
-dotnet_diagnostic.CA2016.severity = warning    # 手上有權杖卻沒往下傳
-# 非同步
-dotnet_diagnostic.VSTHRD002.severity = warning # 同步等結果(.Result/.Wait())
-dotnet_diagnostic.VSTHRD100.severity = warning # async void 方法
-dotnet_diagnostic.VSTHRD101.severity = warning # async void 委派
-dotnet_diagnostic.VSTHRD110.severity = warning # 非同步呼叫的結果沒人看
-dotnet_diagnostic.VSTHRD114.severity = warning # 回傳 Task 的方法回 null
-dotnet_diagnostic.AsyncFixer02.severity = warning # async 方法裡的阻塞呼叫
-dotnet_diagnostic.AsyncFixer03.severity = warning # async void
-dotnet_diagnostic.AsyncFixer04.severity = warning # using 還沒結束就把沒等完的 Task 丟出去
-dotnet_diagnostic.MA0100.severity = warning    # 同上(資源釋放前沒等完)
-dotnet_diagnostic.CA1849.severity = warning    # 有 async 版就用
-dotnet_diagnostic.CA1851.severity = warning    # 重複列舉
-dotnet_diagnostic.CA2012.severity = warning    # ValueTask 用法
-# 降掉的雜訊(理由見〈降掉哪些〉)
-dotnet_diagnostic.VSTHRD200.severity = suggestion
-dotnet_diagnostic.VSTHRD111.severity = none
-dotnet_diagnostic.VSTHRD103.severity = suggestion
-dotnet_diagnostic.AsyncFixer01.severity = suggestion
-dotnet_diagnostic.MA0032.severity = suggestion
-```
+全文在 lumos-toolchain 裡的 [`configs/new-project/csharp/analyzers.editorconfig`](../../configs/new-project/csharp/analyzers.editorconfig),整支照抄(這裡不放第二份)。
 
 ### 接完自己驗一次
 

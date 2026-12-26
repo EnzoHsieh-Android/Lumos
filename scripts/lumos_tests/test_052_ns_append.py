@@ -1917,6 +1917,9 @@ def t_note_lines_merge_commit_new_lines_only():
     """[S5] 提交前正在合併要跳過;推送前合併提交只查合併結果裡每個上一版都沒有的行;已在遠端追蹤分支上的提交不重查。"""
     print("t_note_lines_merge_commit_new_lines_only")
     root = _ns_repo()
+    # 真的專案初始化時就忽略本機帳;不忽略的話,推送時放行記的那一筆會被下面的 add -A 收進提交,後面切不了分支
+    _nh_file(root, ".gitignore", "docs/.governance-local.jsonl\n")
+    _nh_commit(root, "ignore")
     m0 = _nh_git(root, "rev-parse", "HEAD").stdout.strip()
     _nh_git(root, "checkout", "-qb", "side")
     _ns_note(root, body="side 帶進來的 `src/a.py:4`")
@@ -1950,6 +1953,7 @@ def t_note_lines_merge_commit_new_lines_only():
     _nh_git(root, "checkout", "-q", "side")
     _nh_git(root, "checkout", "-q", "-b", "tmp", m0)
     _nh_git(root, "merge", "-q", "--no-commit", "--no-ff", "side")
+    check("④前置:現場真的正在合併", _nh_git(root, "rev-parse", "-q", "--verify", "MERGE_HEAD").returncode == 0)
     rc, out = _ns(root)
     check("④提交前正在合併:跳過並說一句", rc == 0 and "合併" in out, out[-300:])
 

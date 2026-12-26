@@ -1184,6 +1184,9 @@ def t_blind_judge_majority():
     check("S4 同一(段,列)的證據提醒與多數決提醒各記一筆(去重分種類)、重記不加",
           len(w) == 2 and {e.get("verdict") for e in w} == {None, "majority-against-author"}
           and [e.get("pending") for e in w if not e.get("verdict")] == ["blind-judge"], str(w)[:400])
+    m._kt_sit_reminder_log(str(root), sha, [{"seg": f"t{i}", "file": "app/A.kt", "row": "D-1", "variant": "main", "text": "x"} for i in range(m._KT_SIT_LEDGER_CAP + 2)])
+    w = [e for e in _sit_gov_events(root) if e.get("kind") == "warned"]
+    check("S4 這些提醒是「有發現」、不是判不了:逐筆與總數那筆都寫明 0 項沒判完", any("count" in e for e in w) and {e.get("undecided", "沒寫") for e in w} == {0}, str(w)[-400:])
     _bj_majority_e2e()
 
 

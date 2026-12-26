@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-06-26
-updated: 2026-12-23
+updated: 2026-12-25
 self_audit: claude-fable/2026-08-24
 about_code_stamp: claude/2026-08-30/d8883b1b5f71
 tags:
@@ -83,6 +83,7 @@ summary: |-
   WHY:體檢 S24 從手冊抽「指令、旗標、說明」用一條比對式從左到右掃一次,反引號當硬界線,兩邊有空白的直線後面接旗標、角括號或方括號時當擇一、接別的字才當管線,說明後面只認緊接的英數、連接符號與別的角括號(列允許的,不列要停的),引號裡的自由文字不抓,續行中間的整行註解略過(標題與單獨的井號行照抓) [出處:代碼審 code-技能檔機械檢查 r1 到 r3、code-技能檔機械檢查折入 r1] [因:先遮字再找結尾、列出要停的符號這兩種寫法,都是每審一輪就又漏幾種] [不選:加條件補漏] [不選:引入 shell 語法解析器(不加依賴,手冊裡是帶角括號的範本)] [代價:節點名直接寫成英文會被當子指令、說明裡再放反引號會被切開、只差在中文後綴或角括號外直線後面的看不出來,三種都漏報] [test:t_skill_health_flag_values]
   RULE:估 token 的兩個係數與各技能的上限數字跟著模型走,換主力模型時要重新實量再改 [依據:外部] [since:2026-12-23] [retire:when-gone:scripts/lumos::_SKILL_TOKEN_CJK] [confirmed:2026-12-23]
   PITFALL:列審查迴圈要十幾二十秒 [出處:[[Issues/列迴圈指令因正則快取爆掉變慢]];[[Projects/小缺口第一批_計劃]] 範圍 2] [根因:說明文字要逐個編號比對,編號多過正則快取上限後每次重編] [觸發:審查帳的迴圈編號超過 512 個] [不適用:事件自己帶編號的列] [修法:先看字串有沒有包含,有才比字界;結果不變] [test:t_loop_close_stamps_many_ids]
+  SEE:[[Systems/專案檢查總表]]
 related:
   - "[[Systems/lumos-cli-write]]"
   - "[[Systems/lumos-cli-lifecycle]]"
@@ -308,7 +309,7 @@ WHY:`lumos enforcement` 在附加工作樹裡認得「core.hooksPath 指向同�
 - 護欄的 `assets`、`surfaces` 放行保留字面值 `@repo`(整個部署單位);其他 `@` 開頭照舊 reference_error。
 - coverage 多三區:`cells`(入口 × 資產 × 類別,三類再乘角色;類別表在 [[Systems/資安威脅類別表]])、`cell_errors`(格子層錯誤,不進 errors、不改退出碼)、`applicability_pending_cells`。security list 不驗章(維持不執行程序):有 considerations 的格子標 `considered_unverified:<outcome>`;算不算數由 [[Systems/安全證據閘]] 驗核可鏈後判。讀取不完整或沒有有效 inventory 時 cells 整區 unknown;格子數超過 100000 只給計數。
 - 文字輸出預設只印各狀態格子數與 open 格,`--all` 逐格;`--questions [--plan <計劃>] [--limit N]` 依 open 格輸出候選題(帶 `[cell:<id>]`、尾端附安全失敗附問;`--plan` 已有同一個 cell id 的不再輸出),只輸出不寫檔。
-- 共用讀法:`_secinv_report(vault)`(security list 與 spec-gate 共用);`_secinv_blocks` 的圍欄標記參數化(證據圍欄 `lumos-evidence-v1` 同一支邊界判定);待決問題連結的節點解析抽成 `_pq_node_target`(決策連結與護欄的 question_refs 共用)。綁的測試在 `t_seccell_*` 與 `t_secev_s46_v1_v2_mixed`。
+- 共用讀法:`_secinv_report(vault)`(security list、spec-gate 與專案檢查總表數護欄條數時共用);`_secinv_blocks` 的圍欄標記參數化(證據圍欄 `lumos-evidence-v1` 同一支邊界判定);待決問題連結的節點解析抽成 `_pq_node_target`(決策連結與護欄的 question_refs 共用)。綁的測試在 `t_seccell_*` 與 `t_secev_s46_v1_v2_mixed`。
 
 ## 接手視圖認得的路徑開頭(2026-12-17,[[Projects/路徑開頭與測試對應跟著模組走_計劃]])
 

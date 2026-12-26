@@ -1084,7 +1084,21 @@ _CSAR_PROBE_ROWS = (   # (哪一列, 那一列的開頭, 那一列要有的字�
 def _csar_texts():
     """(本體〈機檢接線〉一節裡第一個小節之前的那一段, 參考檔全文);讀檔與取節走效能證據那幾支共用的函式,不在的回空字串。
     只取到第一個小節之前:同一節底下的〈回合結束檢查〉是另一件事(它有自己的 json 圍欄與測試)。"""
-    return _csperf_skill_section("## 機檢接線（不設等於沒裝）").split("\n### ", 1)[0], _csperf_skill_text(_CSAR_NAME)
+    return _csperf_skill_section("## 機檢接線（不設等於沒裝）").split("\n### ", 1)[0], _csar_expand(_csperf_skill_text(_CSAR_NAME))
+
+
+_CSAR_FILES = {"xml": "Directory.Build.props", "text": "BannedSymbols.txt", "ini": "analyzers.editorconfig"}
+
+
+def _csar_expand(ref):
+    """參考檔裡「全文在 configs/new-project/csharp/<檔>」那三行 → 換成那支檔的內容:配方只有一份(lumos init --stack csharp 也放這一份),
+    底下的檢查看的就是真的會裝進專案的那三支(Projects/開新專案一次帶齊檢查_計劃 範圍 6)。"""
+    d = Path(GRAPHCTL).parent.parent / "configs" / "new-project" / "csharp"
+    for lang, name in _CSAR_FILES.items():
+        lines = [ln for ln in ref.split("\n") if ln.startswith("全文在 ") and f"(../../configs/new-project/csharp/{name})" in ln]
+        if len(lines) == 1:
+            ref = ref.replace(lines[0], f"```{lang}\n{(d / name).read_text(encoding='utf-8').rstrip()}\n```")
+    return ref
 
 
 def _csar_package_problems(body_sec, ref):

@@ -24,7 +24,7 @@ description: 寫或審 C#/.NET（ASP.NET Core Web API）代碼前必讀——通
 
 新的 C# 專案接 lumos 照這個順序走；每一步的做法在後面各節或參考檔，這裡只指路。
 
-1. **跑 `lumos init`，打開 `.lumos/config.json` 確認**：`test_profile` 是 `csharp-xunit`、`run_cmd` 指得到你的方案檔（根目錄有好幾支方案檔時 init 會留佔位要你填）。寫了 `test_profile` 就算宣告 C# 平台，選擇點從此生效。
+1. **空專案跑 `lumos init --stack csharp`**：分析器、檢查宣告、秘密掃描、雲端檢查檔與第一份計劃一次放好，結尾那張表會列還差什麼；下面第 3 步只剩裝工具與確認，第 4 步的套件弱點稽核（`NuGetAuditMode`）與 CodeQL 它沒有設，照那一步自己接。已經有程式的專案跑 `lumos init`（要補設定檔再加 `--stack csharp --new`）。都打開 `.lumos/config.json` 確認：`test_profile` 是 `csharp-xunit`、`run_cmd` 指得到你的方案檔（根目錄有好幾支方案檔時 init 會留佔位要你填）。寫了 `test_profile` 就算宣告 C# 平台，選擇點從此生效。
 2. **在專案 CLAUDE.md 末尾加〈架構參考 Skills〉一節**，寫一行「寫或審 C# 前先讀 csharp-idioms」；init 不會替你產這一節。
 3. **接分析器**：照 [`analyzer-recipe.md`](analyzer-recipe.md) 抄那三支檔；不升級嚴重度等於沒裝（見〈機檢接線〉）。
 4. **接檢查閘與資安掃描**：見〈檢查閘接法〉與 [`security-scans.md`](security-scans.md)。
