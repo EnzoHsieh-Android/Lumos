@@ -249,16 +249,30 @@ jobs:
           fi
           REF="$GITHUB_REF"; [ -z "$HEAD_BRANCH" ] || REF="refs/heads/$HEAD_BRANCH"
           python scripts/lumos evidence check --diff "${OLD:-0000000000000000000000000000000000000000}..$TIP" --push-remote origin --pushed-ref "$REF" --repo .
+      - name: 後盾要查的範圍(合併請求=合進主線會長的樣子)
+        # 合併請求那趟取出的是 GitHub 產生的合併提交,拿「主線那趟的參數」去查它,合併前就看得到合進去會不會紅
+        # (Projects/合併前查審查留痕_計劃)。核對的邏輯只在 ci-range 一處;對不上就紅、不退回別的範圍,下面四步也就不跑。
+        id: range
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          SHA: ${{ github.sha }}
+          BEFORE: ${{ github.event.before }}
+          REF_NAME: ${{ github.ref_name }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.base_ref }}
+          MAINLINE: ${{ github.event.repository.default_branch }}
+        run: |
+          python scripts/lumos ci-range --event "$EVENT" --ref-type "$REF_TYPE" --sha "$SHA" --before "$BEFORE" --branch "$REF_NAME" --pr-head "$PR_HEAD" --base-ref "$BASE_REF" --mainline "$MAINLINE" --repo . >> "$GITHUB_OUTPUT"
       - name: code-loop gate (push 後盾;體檢 #5)
         # `git push --no-verify` 會整個跳過 pre-push——測試/doctor/anchor 這裡都已重跑,唯獨 tier=high
-        # 的對抗審查閘與表態閘(2026-09-09)沒人補查,繞過零留痕。本步在 push 事件重算 pitfalls tier/適用題並比對留痕:
-        # rc1=高風險 diff 無 pass/skip 留痕 → CI 紅(可見的痕跡;ci-wait/ci-log 會收到)。
-        if: github.event_name == 'push'
+        # 的對抗審查閘與表態閘(2026-09-09)沒人補查,繞過零留痕。本步在合併請求與推主線兩種事件重算 pitfalls tier/適用題並比對留痕:
+        # rc1=高風險 diff 無 pass/skip 留痕 → CI 紅(可見的痕跡;ci-wait/ci-log 會收到)。--strict:判不出就擋(本機掛鉤不帶)。
         env:
           LUMOS_SKIP_BOUND_TESTS: "1"   # 受波及合約測試在本機 pre-push 真跑;CI 的全套在 shards 工作同時跑當後盾,這裡不重跑
-          BEFORE: ${{ github.event.before }}
-          SHA: ${{ github.sha }}
-          BRANCH: ${{ github.ref_name }}
+          BEFORE: ${{ steps.range.outputs.before }}
+          SHA: ${{ steps.range.outputs.sha }}
+          BRANCH: ${{ steps.range.outputs.branch }}
         run: |
           # 前一版原樣交給 lumos(40 個 0 或本機找不到時它自己判起點,跟 note-shape 那步同一支判法;找不到主線時代碼審這道照舊用空樹、不截上線點)
           # 先補本機 main:推功能分支時取出來只有 origin/main,沒有本機 main 的話敏感路徑清單讀的是範圍起點、跟本機推送前讀的分岔點那一版不同
@@ -266,10 +280,10 @@ jobs:
           git show-ref -q --verify refs/heads/main || git branch --track main origin/main || true
           [ -n "$BEFORE" ] || BEFORE=0000000000000000000000000000000000000000
           echo "range: $BEFORE..$SHA branch=$BRANCH"
-          python scripts/lumos code-loop check --diff "$BEFORE..$SHA" --at-sha "$SHA" --branch "$BRANCH" --repo . || {
+          python scripts/lumos code-loop check --strict --diff "$BEFORE..$SHA" --at-sha "$SHA" --branch "$BRANCH" --repo . || {
             rc=$?
             if [ "$rc" -eq 1 ]; then
-              echo "::error::code-loop check 擋下(原因在上面:合約測試紅 / 效能檢核題沒表態 / 高風險代碼無審查留痕 / 安全證據不合格)——本機 pre-push 被繞過(--no-verify)或留痕失效;照上面 check 印的指令補留痕(dispositions / pass --loop <編號> --note / skip --note)後重推"
+              echo "::error::code-loop check 擋下,原因與下一步在上面"
               exit 1
             fi
             exit "$rc"
@@ -277,13 +291,12 @@ jobs:
       - name: note-shape gate (筆記形狀擋;--no-verify 後盾)
         # 筆記新寫的程式行號引用、沒寫來源的 FACT/FLOW/DEP(Projects/筆記形狀擋_計劃)。note-shape 不重查「已經在主線上」
         # 的提交,主線=本地 main 的 upstream;推 main 時 origin/main 就是這次的頂端,lumos 看到頂端已在主線裡就不拿它排除。
-        # 本 workflow 只在推 main 時跑這步;建本地 main 那行是給 PR / 其他分支觸發的專案照抄用的(doctor 給的也是這步)。
+        # 合併請求那趟頂端是合併提交、不在主線上,已在主線上的照樣不重查。建本地 main 那行是給其他專案照抄用的(doctor 給的也是這步)。
         # 前一版原樣交給 lumos:40 個 0(新分支首推)或本機找不到(force-push 後的舊頂端)時,它自己判——頂端落後或等於主線頂端就不查,
         # 其他從跟主線的分岔點算(2026-09-28 漏網 ESC-61fc2d87;繞過本機掛鉤又 force-push 改寫主線屬存心繞過,不在範圍)。
-        if: github.event_name == 'push'
         env:
-          BEFORE: ${{ github.event.before }}
-          SHA: ${{ github.sha }}
+          BEFORE: ${{ steps.range.outputs.before }}
+          SHA: ${{ steps.range.outputs.sha }}
         run: |
           git fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
           git show-ref -q --verify refs/heads/main || git branch --track main origin/main || true
@@ -309,10 +322,9 @@ jobs:
         # (推送前掛鉤對其他非零是放行並講一句「這次沒檢查」——128 以上是被訊號中斷,停下不放行;兩邊刻意不同:CI 是最後一道後盾)。
         # 排在 code-loop gate 之後;2026-10-06 起全套測試在另一個工作(shards)同時跑、沒有先後(Projects/CI加速_計劃),
         # 跟防線計劃 [S18]「全套在前」字面不同,理由寫在 Systems/bound-tests-gate 的 CI 拆工作那行 WHY。
-        if: github.event_name == 'push'
         env:
-          BEFORE: ${{ github.event.before }}
-          SHA: ${{ github.sha }}
+          BEFORE: ${{ steps.range.outputs.before }}
+          SHA: ${{ steps.range.outputs.sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           [ -n "$BEFORE" ] || BEFORE=0000000000000000000000000000000000000000
@@ -333,11 +345,10 @@ jobs:
         # 起點由 lumos 的 _push_range_start 算。★只提醒★:工具自己任何情況都回 0;這步另加 continue-on-error 與指令尾巴的 || true——
         # 被 OOM 或逾時砍掉也吞掉,提醒不值得讓 CI 紅(刻意的)。這一步的指令與註解都不准出現筆記內容審的上線字串(它的閘名接一個空白再接檢查子指令),
         # 筆記內容審與 doctor 靠那串判它接線了沒。
-        if: github.event_name == 'push'
         continue-on-error: true
         env:
-          BEFORE: ${{ github.event.before }}
-          SHA: ${{ github.sha }}
+          BEFORE: ${{ steps.range.outputs.before }}
+          SHA: ${{ steps.range.outputs.sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           [ -n "$BEFORE" ] || BEFORE=0000000000000000000000000000000000000000

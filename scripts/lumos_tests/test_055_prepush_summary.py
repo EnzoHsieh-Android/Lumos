@@ -1078,14 +1078,14 @@ def t_prepush_and_ci_wire_drift_check():
     hook_txt = hook.read_text(encoding="utf-8")
     check("⑥掛鉤裡有上線標記那一行(lumos 從它第一次出現的提交截範圍起點)", "\n# lumos drift check\n" in hook_txt, "")
 
-    # CI:push 事件、before..sha;回 1 印擋下原因並紅,其他非零照原碼紅
+    # CI:合併請求與推主線都跑、範圍從算範圍那步拿(Projects/合併前查審查留痕_計劃);回 1 印擋下原因並紅,其他非零照原碼紅
     ci = (Path(GRAPHCTL).resolve().parent.parent / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    cl_at, dr_at = ci.find("code-loop check --diff"), ci.find("drift check --diff")
+    cl_at, dr_at = ci.find("code-loop check --strict --diff"), ci.find("drift check --diff")
     steps = re.split(r"\n(?=      - )", ci)
     step = next((s for s in steps if "drift check --diff" in s), "")
-    check("⑦CI 有 drift check 那一步,排在 code-loop gate 之後,只在 push 事件跑、範圍 before..sha",
-          0 <= cl_at < dr_at and "if: github.event_name == 'push'" in step and 'drift check --diff "$BEFORE..$SHA"' in step
-          and "BEFORE: ${{ github.event.before }}" in step and "SHA: ${{ github.sha }}" in step, step[:600])
+    check("⑦CI 有 drift check 那一步,排在 code-loop gate 之後,不看事件都跑、範圍從算範圍那步拿",
+          0 <= cl_at < dr_at and "\n        if: " not in step and 'drift check --diff "$BEFORE..$SHA"' in step
+          and "BEFORE: ${{ steps.range.outputs.before }}" in step and "SHA: ${{ steps.range.outputs.sha }}" in step, step[:600])
     m = re.search(r"\n        run: \|\n((?:          .*\n?|\s*\n)+)", step)
     body = _tw.dedent(m.group(1)) if m else ""
     # 在一個真的 git 專案裡跑那一步(起點補法要問 git),python 換成假的:記下參數、回指定的碼

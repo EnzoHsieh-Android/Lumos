@@ -1063,9 +1063,9 @@ def t_risk_paths_ci_gate_has_local_main():
     line = "git show-ref -q --verify refs/heads/main || git branch --track main origin/main || true"
     start = txt.index("- name: code-loop gate")
     step = txt[start:txt.index("\n      - name:", start + 1)]
-    check("S44 前置:那一步真的叫 code-loop check", "lumos code-loop check --diff" in step, step[-400:])
+    check("S44 前置:那一步真的叫 code-loop check", "lumos code-loop check --strict --diff" in step, step[-400:])
     check("S44: 那一步有「本機沒有 main 才建一條追蹤遠端 main」那一句", line in step, step[:600])
-    check("S44: 那一句在叫 code-loop check 之前", line in step and step.index(line) < step.index("lumos code-loop check --diff"), "")
+    check("S44: 那一句在叫 code-loop check 之前", line in step and step.index(line) < step.index("lumos code-loop check --strict --diff"), "")
     check("S44: 用的是同檔已有的寫法(別的步驟也有同一句)", txt.count(line) >= 2, str(txt.count(line)))
     print("  ✓ t_risk_paths_ci_gate_has_local_main")
 

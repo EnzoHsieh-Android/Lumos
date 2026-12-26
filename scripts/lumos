@@ -3333,6 +3333,12 @@ def run_doctor(env: Env, strict: bool, color: bool, suggest=False, ci=False, ver
     except Exception as _e:
         print(f"  (存量漂移檢查的健檢提醒算不出來:{_e.__class__.__name__})")
     try:
+        for _ln in _codeloop_ci_doctor_lines(_vault_repo_root(env)):
+            _top_soft.append("線上審查留痕")
+            print(f"  {C['Y']}⚠{C['X']} {_ln}")
+    except Exception as _e:
+        print(f"  (線上審查留痕的健檢提醒算不出來:{_e.__class__.__name__})")
+    try:
         for _ln in _secev_doctor_lines(_vault_repo_root(env), env):
             _top_soft.append("安全證據閘")
             print(f"  {C['Y']}⚠{C['X']} {_ln}")
@@ -54144,7 +54150,7 @@ def _lint_new_cli_worktree(repo_root, since, deadline, as_json, pgid_file, show_
     elif rc == 3:
         print(f"沒檢查到:{lv.get('autopass_reason') or lv.get('reason')}(狀態 {st})", file=err)
         for u in lv.get("undone") or []:
-            miss = _lint_new_cli_missing(str(u.get("cmd") or "")) if u.get("kind") == "env" else None
+            miss = u.get("absent")
             print(f"  - 沒跑:{u.get('cmd')}——" + (f"沒裝 {miss}(找不到這個執行檔)" if miss else str(u.get("detail") or "原因不明")), file=err)
     elif st == "warn":
         print(f"新增告警閘設定成只報告(.lumos/config.json 的 lint_new.gate=warn),這次不擋(狀態 warn):{lv.get('reason')}", file=err)
@@ -54226,16 +54232,42 @@ def _lint_new_cli_extra(lv, stream):
             print(f"  …另 {len(gh) - _LINT_PROJECT_SHOW} 支(全部看:加 --json)", file=stream)
 
 
+_LINT_ADAPTER_TOOLS = {"dotnet-sarif": "dotnet", "xcodebuild-sarif": "xcodebuild"}    # 整專案轉接指令 → 它要叫的工具
+
+
+_LINT_CMD_TAILS = ([], ["true"], [":"], ["exit", "0"])     # 檢查命令結尾只是把離開碼蓋掉的寫法
+
+
 def _lint_new_cli_missing(cmd):
-    """命令的第一個詞(跳過 KEY=VAL 這種環境變數設定)找不到執行檔 → 那個詞;找得到或切不出來 → None。"""
+    """宣告的檢查命令(完整的,不是截斷過的)是不是因為工具沒裝才跑不起來 → 那支程式的名字;不能確定是沒裝 → None。
+    只認一種形狀:(幾個環境變數)一支工具(可接管線),結尾最多接 `|| true` 這種收尾。第一個詞是那支工具,{LUMOS} 開頭的整專案命令看它轉接哪支;
+    用跑命令的同一個殼層問。其他形狀一律不能確定:前面改了 PATH(找工具的地方不同)、第一段只是準備(`cd web && …`、
+    `source … && …`:真正的工具在後面)、帶路徑或括號(檔在而沒有執行權限也問不到)。
+    不看離開碼 127:命令結尾常是 `|| true` 或接管線,離開碼會被蓋掉。"""
     import shlex
-    import shutil
+    import subprocess
+    lex = shlex.shlex(cmd.strip(), posix=True, punctuation_chars=True)
+    lex.whitespace_split, lex.commenters = True, ""
     try:
-        words = shlex.split(cmd)
-    except ValueError:      # 截斷過的命令引號可能配不平,退回照空白切
-        words = cmd.split()
-    first = next((w for w in words if "=" not in w), None)
-    return first if first and shutil.which(first) is None else None
+        words = list(lex)
+    except ValueError:
+        return None
+    end = next((i for i, w in enumerate(words) if w in ("&&", "||", ";", "&")), len(words))
+    if "\n" in cmd.strip() or words[end + 1:] not in _LINT_CMD_TAILS:
+        return None
+    words = words[:end]
+    while words and (m := re.match(r"([A-Za-z_][A-Za-z0-9_]*)=", words[0])) and m[1] != "PATH":
+        words.pop(0)
+    first = words[0] if words else ""
+    if first == _LINT_PROJECT_LUMOS_TOKEN:
+        first = _LINT_ADAPTER_TOOLS.get(words[1] if len(words) > 1 else "", "")
+    if not re.fullmatch(r"[A-Za-z0-9_.+-]+", first):
+        return None
+    try:
+        r = subprocess.run(["/bin/sh", "-c", 'command -v "$1" >/dev/null 2>&1', "sh", first], capture_output=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return first if r.returncode != 0 else None
 
 
 def _lint_new_cli_unchecked(lv, diff_range, head_ref):
@@ -54246,8 +54278,7 @@ def _lint_new_cli_unchecked(lv, diff_range, head_ref):
         print(f"  --diff {diff_range} 只有一個版本:要給兩端,例 --diff main..HEAD(終點不給時是工作目錄,算不出「現在」那一版)")
     for u in lv.get("undone") or []:
         if u.get("kind") == "env":
-            # 整專案命令的 detail 自己帶原因(逾時、沒報告、輸出最後一行);它的第一個詞常是 {LUMOS} 佔位,不拿去猜「沒裝哪個執行檔」
-            miss = None if u.get("project") else _lint_new_cli_missing(str(u.get("cmd") or ""))
+            miss = u.get("absent")      # 記錄當下就判好(那裡有完整的命令,這裡的截成 80 字)
             print(f"  - 沒跑:{u.get('cmd')}——" + (f"沒裝 {miss}(找不到這個執行檔)" if miss else str(u.get("detail") or "原因不明")))
     for cmd in lv.get("report_only") or []:
         print(f"  - 沒跑:{cmd}——沒有檔案清單佔位({{LINT_FILES}} 或 {{LINT_FILES_CSV}});要整個專案一起編的工具改寫進 .lumos/lint-project.json")
@@ -59998,10 +60029,11 @@ def _lint_new_config(repo_root, text=None, from_snapshot=False):
         return cfg
     try:
         raw = (text.decode("utf-8-sig", errors="replace") if isinstance(text, (bytes, bytearray)) else str(text)) \
-            if from_snapshot else p.read_text(encoding="utf-8")
+            if from_snapshot else p.read_text(encoding="utf-8-sig")
         data = json.loads(raw)
     except Exception as e:
-        cfg["warnings"].append(f".lumos/config.json 讀不了({e.__class__.__name__}),新增告警閘用預設值")
+        cfg["unreadable"] = f".lumos/config.json 讀不了({e.__class__.__name__}),新增告警閘用預設值"
+        cfg["warnings"].append(cfg["unreadable"])
         return cfg
     sec = data.get("lint_new") if isinstance(data, dict) else None
     if not isinstance(sec, dict):
@@ -60723,7 +60755,8 @@ def _lint_project_fail(job, out, kind, detail):
     """一條整專案命令到此為止:記一筆沒跑到(env=自動放行、budget=擋),之後另一邊不再跑它、也不再替它記別的
     (跟檔案命令「一邊失敗就整條記環境類」相同;否則第一邊逾時用光預算,第二邊會被判成 budget 而擋下)。"""
     job["dead"] = True
-    out["undone"].append({"kind": kind, "cmd": job["cmd"][:80], "detail": f"{_LINT_PROJECT_ENV_HEAD}:{detail}", "project": True})
+    out["undone"].append({"kind": kind, "cmd": job["cmd"][:80], "detail": f"{_LINT_PROJECT_ENV_HEAD}:{detail}", "project": True,
+                          "absent": _lint_new_cli_missing(job["cmd"]) if kind == "env" else None})
 
 
 def _lint_project_tail(text):
@@ -61035,7 +61068,7 @@ def _lint_new_run_cmds(repo_root, cmd_targets, sides, cfg, out, budget_end):
                                   "detail": "這條命令換完檔名後太長,開程序時被系統拒絕(參數太長),沒跑到"})
             continue
         if fail:
-            out["undone"].append({"kind": "env", "cmd": cmd[:80],
+            out["undone"].append({"kind": "env", "cmd": cmd[:80], "absent": _lint_new_cli_missing(cmd),
                                   "detail": "這條命令跑不出可解析的結果(工具沒裝/逾時/拉不到規則)"})
             continue
         out["ran"].append(cmd)
@@ -87878,6 +87911,53 @@ _DRIFT_CI_STEP = """
     # 這一步要在 Python 3.14 上跑:actions/setup-python 的 python-version 設 "3.14";lumos 的最低版本是 3.14,舊版會回 2 並說明。"""
 
 
+# doctor 給消費專案貼的審查留痕步驟(Projects/合併前查審查留痕_計劃〈健檢〉):合併請求與推預設分支都查。叫 ci-range 與 code-loop check 那兩行
+# 跟工具鏈自己 .github/workflows/ci.yml 逐字相同,只差直譯器名(t_doctor_ci_review_step_hint 比對並真的跑一次)。
+_REVIEW_CI_STEP = """
+    - name: 要查的範圍
+      id: range
+      if: (github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch) || (github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch)
+      env:
+        EVENT: ${{ github.event_name }}
+        REF_TYPE: ${{ github.ref_type }}
+        SHA: ${{ github.sha }}
+        BEFORE: ${{ github.event.before }}
+        REF_NAME: ${{ github.ref_name }}
+        PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        BASE_REF: ${{ github.base_ref }}
+        MAINLINE: ${{ github.event.repository.default_branch }}
+      run: |
+        git show-ref -q --verify "refs/heads/$MAINLINE" || git branch --track "$MAINLINE" "origin/$MAINLINE" || true
+        python3 scripts/lumos ci-range --event "$EVENT" --ref-type "$REF_TYPE" --sha "$SHA" --before "$BEFORE" --branch "$REF_NAME" --pr-head "$PR_HEAD" --base-ref "$BASE_REF" --mainline "$MAINLINE" --repo . >> "$GITHUB_OUTPUT"
+    - name: 審查留痕
+      if: (github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch) || (github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch)
+      env:
+        LUMOS_SKIP_BOUND_TESTS: "1"
+        BEFORE: ${{ steps.range.outputs.before }}
+        SHA: ${{ steps.range.outputs.sha }}
+        BRANCH: ${{ steps.range.outputs.branch }}
+      run: |
+        python3 scripts/lumos code-loop check --strict --diff "$BEFORE..$SHA" --at-sha "$SHA" --branch "$BRANCH" --repo .
+    # 流程檔的 on 要有 pull_request 與 push(預設分支);checkout 要設 fetch-depth: 0。
+    # 這兩步要在 Python 3.14 上跑:actions/setup-python 的 python-version 設 "3.14"。專案裡的 lumos 太舊會因為不認得指令而紅,先 lumos update。
+    # 只適用一般合併:壓縮合併與變基合併在主線上只有一個母,認不到分支那側的紀錄,合併請求綠了主線照樣會紅。
+    # 目標不是預設分支的合併請求會略過;之後才把目標改成預設分支的話,關掉再重開才會查。
+    # 預設分支不叫 main 或 master 時,第一次推它或強制推送它會從頭算起,可能誤紅。
+    # 合約測試這裡不重跑(LUMOS_SKIP_BOUND_TESTS):專案自己的測試工作要跑全套。"""
+
+
+def _codeloop_ci_doctor_lines(repo_root):
+    """專案有流程檔、卻沒有任何一步叫 code-loop check --diff → 印要貼的步驟;只提醒。有接、只在推送跑的不唸:分不出是不是故意的。"""
+    wf = Path(repo_root) / ".github" / "workflows" if repo_root is not None else None
+    ymls = sorted([*wf.glob("*.yml"), *wf.glob("*.yaml")]) if wf is not None and wf.is_dir() else []
+    if not ymls:
+        return []
+    body = "\n".join(ln for _p, ls in _ci_workflow_texts(ymls) for ln in ls)
+    if re.search(r"code-loop check\b[^\n]*--diff", re.sub(r"\\[ \t]*\n", " ", body)):     # 反斜線換行接的算同一行
+        return []
+    return ["專案 CI 沒呼叫 `lumos code-loop check --diff`,繞過本機掛鉤的高風險改動合併前沒人擋——CI 貼這兩步:" + _REVIEW_CI_STEP]
+
+
 # doctor 給有資安登記的消費專案貼的 CI 步驟(Projects/安全主張驗收閘_計劃〈四〉;先例是 _DRIFT_CI_STEP):tag 推送也判安全證據。
 # 指令跟工具鏈自己 .github/workflows/ci.yml 的 security_tag 工作同一個;只差直譯器名(python3)。
 _SECEV_CI_STEP = """
@@ -96849,6 +96929,74 @@ def cmd_push_range(repo, diff_range, push_remote, pushed_ref):
     return 0
 
 
+def _on_remote_mainline(root, sha, mainline):
+    """這個提交在不在遠端主線的歷史裡(任何一個遠端都算)→ True/False;git 出錯、又沒有哪個遠端說在 → None。"""
+    r = _lens_git(root, "for-each-ref", "--format=%(objectname)", f"refs/remotes/*/{mainline}")
+    if r is None or r.returncode != 0:
+        return None
+    res = [_lens_git(root, "merge-base", "--is-ancestor", sha, tip) for tip in r.stdout.split()]
+    if any(x is not None and x.returncode == 0 for x in res):
+        return True
+    return False if all(x is not None and x.returncode == 1 for x in res) else None
+
+
+def _ci_range_pr(root, sha, pr_head, base_ref, mainline):
+    """合併請求那趟:核對取出的提交就是 GitHub 替這個合併請求建的合併提交 → (第一個母, None) 或 (None, 哪一條不成立)。"""
+    if base_ref != mainline:
+        return None, (f"這個合併請求的目標是 {_kill_esc(base_ref)},不是主線 {_kill_esc(mainline)}:只查得到自己那一小段,父分支沒審過的不在裡面。"
+                      "目標改成主線之後,把合併請求關掉再重開才會重查(只按重跑沒有用)")
+    head = _lens_full_sha(root, "HEAD")
+    if head is None or head != sha:
+        return None, f"現在取出的提交 {str(head)[:12]} 不是這次事件講的 {_kill_esc(sha)[:12]}"
+    deadline = time.monotonic() + _DISP_BUDGET
+    parents, why = _merge_side_parents(root, sha, deadline)
+    if parents is None:
+        return None, why
+    if len(parents) != 2:
+        return None, f"取出的提交有 {len(parents)} 個母,不是合併提交該有的兩個母"
+    if parents[1] != pr_head:
+        return None, f"合併提交的第二個母 {parents[1][:12]} 不是這個合併請求的頂端 {_kill_esc(pr_head)[:12]}"
+    if _on_remote_mainline(root, parents[0], mainline):
+        return parents[0], None
+    return None, f"合併提交的第一個母 {parents[0][:12]} 不在遠端主線 {_kill_esc(mainline)} 的歷史裡(或讀不到遠端主線)"
+
+
+def cmd_ci_range(repo, *, event, ref_type, sha, before, branch, pr_head, base_ref, mainline):
+    """lumos ci-range:線上後盾那幾道要查的範圍(Projects/合併前查審查留痕_計劃〈算範圍的指令〉)。合併請求那趟把 GitHub 建的合併提交
+    當成「合進主線會長的樣子」,核對過才印;推主線那趟照事件給的。過了印 before=、sha=、branch= 三行(流程檔接進 $GITHUB_OUTPUT),說明印 stderr。
+    任何一條不成立 → 1、標準輸出空白,不退回別的範圍;參數錯 → 2。唯讀、不寫治理帳。"""
+    root = _note_audit_root(repo)
+    if root is None:
+        print("擋下:這裡不是 git 專案", file=sys.stderr)
+        return 2
+    given = {"sha": sha, "branch": branch, "pr_head": pr_head, "base_ref": base_ref, "mainline": mainline}
+    pr = event == "pull_request"
+    need = ("sha", "pr_head", "base_ref", "mainline") if pr else ("sha", "branch", "mainline") if event == "push" else ()
+    lack = [k for k in need if not given[k]]
+    if lack:
+        print("擋下:少了 " + "、".join("--" + k.replace("_", "-") for k in lack), file=sys.stderr)
+        return 2
+    start, why = None, None
+    if not need:
+        why = f"不認得的觸發事件 {_kill_esc(event)}:只查合併請求與推主線"
+    elif _git_is_shallow(root):
+        why = "這份複本的歷史不完整(checkout 要設 fetch-depth: 0),判不出改了什麼"
+    elif pr:
+        start, why = _ci_range_pr(root, sha, pr_head, base_ref, mainline)
+    elif ref_type != "branch":
+        why = "推的是標籤,不是分支"
+    elif branch != mainline:
+        why = f"推的分支 {_kill_esc(branch)} 不是主線 {_kill_esc(mainline)}"
+    else:
+        start = before or "0" * 40
+    if why:
+        print(f"擋下:算不出要查的範圍——{why}。", file=sys.stderr)
+        return 1
+    print(f"範圍——{'合併請求:查合進主線會長的樣子' if pr else '推主線'},{start[:12]}..{sha[:12]}", file=sys.stderr)
+    print(f"before={start}\nsha={sha}\nbranch={mainline}")
+    return 0
+
+
 def _push_no_mainline(repo_root, why, old_sha, zero, tip):
     """找不到可用的主線:舊值找得到用舊值;全 0 從空樹算;舊值找不到退到頂端的第一個父提交(沒有父提交從空樹)。"""
     if old_sha:
@@ -104119,14 +104267,14 @@ def _merge_side_parents(repo_root, marker_sha, deadline):
 
 
 def _merge_side_caught_up(repo_root, p1, p2, deadline):
-    """第一個母是不是第二個母的祖先(合進來那一側合併前跟上主線)→ 是回 None,否則回為什麼。"""
+    """第一個母是不是第二個母的祖先(合進來那一側合併前跟上主線)→ (跟上了嗎, 為什麼, 判不了),形狀照 _codeloop_record_valid_ex。"""
     left = _merge_side_left(deadline)
     r = _lens_git(repo_root, "merge-base", "--is-ancestor", p1, p2, timeout=left) if left else None
     if r is None or r.returncode not in (0, 1):
-        return "判不了合進來那一側有沒有跟上主線(git 出錯或時間不夠判不完)"
+        return False, "判不了合進來那一側有沒有跟上主線(git 出錯或時間不夠判不完)", True
     if r.returncode != 0:
-        return f"合進來那一側 {p2[:8]} 合併前沒跟上主線 {p1[:8]}——先在分支合主線、重記留痕再合"
-    return None
+        return False, f"合進來那一側 {p2[:8]} 合併前沒跟上主線 {p1[:8]}——先在分支合主線、重記留痕再合", False
+    return True, None, False
 
 
 def _codeloop_merge_side(repo_root, marker_sha, raw_range, deadline):
@@ -104153,8 +104301,8 @@ def _codeloop_merge_side(repo_root, marker_sha, raw_range, deadline):
         return None, f"合併提交的第一個母 {p1[:8]} 不是推送範圍起點 {start[:8]}(主線那側不是推送前的現況),不認合進來那一側"
     if _git_is_shallow(repo_root, timeout=_merge_side_left(deadline) or 0.01):
         return None, "這份 repo 是淺 clone,歷史不全,判不了合進來那一側"
-    why = _merge_side_caught_up(repo_root, p1, p2, deadline)
-    if why:
+    ok, why, _unsure = _merge_side_caught_up(repo_root, p1, p2, deadline)
+    if not ok:
         return None, why
     left = _merge_side_left(deadline)
     if left is None:
@@ -104174,6 +104322,7 @@ def _merge_side_ledger(repo_root, p2, deadline, cache):
         return cache["ledger"], None
     left = _merge_side_left(deadline)
     st, raw = _ledger_at(repo_root, p2, "governance", timeout=left) if left else ("unreadable", None)
+    cache["ledger_missing"] = st == "missing"      # 確定沒有帳跟讀不到分開記:紅燈訊息前者講找不到紀錄、後者講判不清
     if st != "ok":
         return None, "合進來那一側沒有治理帳(或讀不到、時間不夠判不完)"
     cache["ledger"] = raw
@@ -104227,13 +104376,9 @@ def _codeloop_merge_side_tier_pick(ev, tier, tier_bad):
     return None, tier_bad if tier_bad is not None else (ev, twhy)
 
 
-def _codeloop_merge_side_record(repo_root, p1, p2, kinds, deadline, cache=None, tier=None):
-    """在第二個母那棵樹的治理帳裡,找 head_sha 落在第二個母往回第一母鏈 _MERGE_SIDE_WINDOW 個提交內、紀錄那個提交
-    包含第一個母、而且對第二個母有效的事件(不看分支名)。回 (事件, None) 或 (None, 為什麼找不到)。
-    tier 只有認通過紀錄的呼叫端傳(表態不傳,行為不變):分級 high 時有效的候選還要過 _codeloop_record_tier_ok,不算數就繼續試較舊的;
-    都不算數但有「版本有效、只差分級」的候選時,那一側自己的提交上有較早的 high 審查就認最新那筆有效的(補足規則,事件帶 _tier_supplement);
-    沒有就回最新那筆的分級原因句。靠環境變數推遲才算數的事件帶 _tier_deferred。"""
-    cache = {} if cache is None else cache
+def _codeloop_merge_side_cands(repo_root, p2, kinds, deadline, cache):
+    """第二個母那棵樹的治理帳裡,head_sha 落在它往回第一母鏈 _MERGE_SIDE_WINDOW 個提交內的事件 → ([事件…](舊到新), None) 或 (None, 為什麼)。
+    判定與紅燈訊息共用這一份。"""
     left = _merge_side_left(deadline)
     r = _lens_git(repo_root, "rev-list", "--first-parent", "-n", str(_MERGE_SIDE_WINDOW), p2, timeout=left) if left else None
     if r is None or r.returncode != 0:
@@ -104242,7 +104387,19 @@ def _codeloop_merge_side_record(repo_root, p1, p2, kinds, deadline, cache=None, 
     text, why = _merge_side_ledger(repo_root, p2, deadline, cache)
     if text is None:
         return None, why
-    cands = [ev for ev in _codeloop_ledger_events(text, kinds) if ev["head_sha"] in window]
+    return [ev for ev in _codeloop_ledger_events(text, kinds) if ev["head_sha"] in window], None
+
+
+def _codeloop_merge_side_record(repo_root, p1, p2, kinds, deadline, cache=None, tier=None):
+    """在第二個母那棵樹的治理帳裡,找 head_sha 落在第二個母往回第一母鏈 _MERGE_SIDE_WINDOW 個提交內、紀錄那個提交
+    包含第一個母、而且對第二個母有效的事件(不看分支名)。回 (事件, None) 或 (None, 為什麼找不到)。
+    tier 只有認通過紀錄的呼叫端傳(表態不傳,行為不變):分級 high 時有效的候選還要過 _codeloop_record_tier_ok,不算數就繼續試較舊的;
+    都不算數但有「版本有效、只差分級」的候選時,那一側自己的提交上有較早的 high 審查就認最新那筆有效的(補足規則,事件帶 _tier_supplement);
+    沒有就回最新那筆的分級原因句。靠環境變數推遲才算數的事件帶 _tier_deferred。"""
+    cache = {} if cache is None else cache
+    cands, why = _codeloop_merge_side_cands(repo_root, p2, kinds, deadline, cache)
+    if cands is None:
+        return None, why
     tier_bad = None
     for ev in reversed(cands):
         valid = _codeloop_merge_side_cand_valid(repo_root, p1, ev["head_sha"], p2, deadline)
@@ -104292,6 +104449,134 @@ def _codeloop_merge_side_pass(repo_root, marker_sha, raw_range, cache, tier):
     return {"blocked": False, "tier": tier,
             "reason": (f"有效留痕(合併提交:合進來那一側的留痕({_esc_clean(ev['kind'], 20)}@{ev['head_sha'][:8]},"
                        f"分支 {_esc_clean(ev.get('branch'), 80)}){more})")}, None
+
+# ── 合併提交被擋時講清楚是哪一種(Projects/合併前查審查留痕_計劃〈紅燈訊息〉)──
+# 只有線上帶 --strict 時用:判定照舊,這裡只決定怎麼講。原本拿主線名下的舊紀錄講,會印「之後動了幾千支檔」這種跟這次無關的話。
+_CL_CASE_NO_REMERGE = "old-git"
+
+
+class _CodeloopCaseUnsure(Exception):
+    """判不出擋下的是哪一種;由 _codeloop_merge_case 收成「判不清」。"""
+
+
+def _codeloop_own_changes(repo_root, rec_sha, p1, p2, deadline):
+    """紀錄那版之後、分支自己改了哪些非簿記檔 → ([檔…], None) 或 (None, 為什麼;git 不認得 --remerge-diff、或有三個母以上的合併時是 _CL_CASE_NO_REMERGE)。
+    問 git 各提交改了什麼,不拿內容比主線:兩邊改同一支檔、退回主線版、只改權限時,比內容都會講錯。合併提交只算跟自動合併結果不同的檔(手動改的)。"""
+    left = _merge_side_left(deadline)
+    r = _lens_git(repo_root, "log", "--format=", "-z", "--no-renames", "--remerge-diff", "--name-only", f"{rec_sha}..{p2}", "--not", p1,
+                  binary=True, timeout=left) if left else None
+    if r is None:
+        return None, "列不出紀錄之後改了哪些檔(git 跑不起來或時間不夠)"
+    if r.returncode != 0:
+        return None, _CL_CASE_NO_REMERGE if b"remerge" in (r.stderr or b"") else "列不出紀錄之後改了哪些檔(git 出錯)"
+    many = _lens_git(repo_root, "rev-list", "-n", "1", "--min-parents=3", f"{rec_sha}..{p2}", "--not", p1)
+    if many is None or many.returncode != 0:
+        return None, "列不出紀錄之後改了哪些檔(git 出錯)"
+    if many.stdout.strip():
+        return None, _CL_CASE_NO_REMERGE     # git 不替三個母以上的合併重算,只在標準輸出印一句警告
+    names = {os.fsdecode(x) for x in r.stdout.split(b"\0") if x.strip()}
+    return sorted(f for f in names if not (f in _BOOKKEEPING_FILES or f.startswith(_BOOKKEEPING_DIRS))), None
+
+
+def _codeloop_case_is_ancestor(repo_root, a, b, deadline):
+    """a 是不是 b 的祖先(或同一個)→ True/False;git 出錯或時間不夠丟 _CodeloopCaseUnsure。"""
+    left = _merge_side_left(deadline)
+    r = _lens_git(repo_root, "merge-base", "--is-ancestor", a, b, timeout=left) if left else None
+    if r is None or r.returncode not in (0, 1):
+        raise _CodeloopCaseUnsure("git 出錯或時間不夠,判不了兩個提交的先後")
+    return r.returncode == 0
+
+
+def _codeloop_case_cands(repo_root, p1, p2, kinds, deadline, cache):
+    """這個分支自己的候選紀錄(舊到新):往回 20 個提交會伸進主線,紀錄那版已經在主線歷史裡的是別的合併請求的,濾掉。"""
+    cands, why = _codeloop_merge_side_cands(repo_root, p2, kinds, deadline, cache)
+    if cands is None:
+        if cache.get("ledger_missing"):
+            return []
+        raise _CodeloopCaseUnsure(why)
+    return [ev for ev in cands if not _codeloop_case_is_ancestor(repo_root, ev["head_sha"], p1, deadline)]
+
+
+def _codeloop_case_pick(repo_root, p1, p2, kind, deadline):
+    """照〈紅燈訊息〉那張表的順序挑第一個成立的 → {case, …};都不是回 {"case": "other"}。"""
+    cache = {}
+    ok, why, unsure = _merge_side_caught_up(repo_root, p1, p2, deadline)
+    if unsure:
+        raise _CodeloopCaseUnsure(why)
+    marks = _codeloop_case_cands(repo_root, p1, p2, _CODELOOP_MARK_KINDS, deadline, cache)
+    disps = _codeloop_case_cands(repo_root, p1, p2, ("dispositions",), deadline, cache)
+    last = _codeloop_mark_from_event(marks[-1]) if marks else {}
+    out = {"loop": last.get("loop"), "skipped": last.get("status") == "skipped"}
+    if not ok:
+        return dict(out, case="behind", missing=p1, had_record=bool(marks or disps))
+    cands = disps if kind == "dispositions" else marks
+    if not cands:
+        return dict(out, case="missing")
+    rec = cands[-1]["head_sha"]
+    files, why = _codeloop_own_changes(repo_root, rec, p1, p2, deadline)
+    if files is None and why != _CL_CASE_NO_REMERGE:
+        raise _CodeloopCaseUnsure(why)
+    if files is None:
+        return dict(out, case="changed_unknown")
+    if files:
+        return dict(out, case="changed", files=files)
+    if not _codeloop_case_is_ancestor(repo_root, p1, rec, deadline):
+        return dict(out, case="mainline_only")
+    if kind == "dispositions":      # 表態那一道先擋,留痕還沒輪到查:這裡先看它還算不算數,步驟才能一次講完
+        head = marks[-1]["head_sha"] if marks else None
+        out["review_ok"] = bool(head) and _codeloop_case_is_ancestor(repo_root, p1, head, deadline) and _codeloop_own_changes(repo_root, head, p1, p2, deadline)[0] == []
+    return dict(out, case="other")
+
+
+def _codeloop_merge_case(repo_root, marker_sha, raw_range, mainline, verdict):
+    """擋下的是合併提交(第一個母=範圍起點)→ 哪一種原因與印訊息要的資料;不是那種形狀時回 None(照印原本的訊息)。
+    判不清也算一種:只影響怎麼講,擋下不變。"""
+    kind = verdict.get("reason_kind")
+    if kind not in ("dispositions", "review"):
+        return None
+    deadline = time.monotonic() + _DISP_BUDGET
+    start, _why = _merge_side_start(repo_root, marker_sha, raw_range)
+    parents = (_merge_side_parents(repo_root, marker_sha, deadline)[0] or []) if start else []
+    if len(parents) != 2 or parents[0] != start:
+        return None
+    try:
+        case = _codeloop_case_pick(repo_root, parents[0], parents[1], kind, deadline)
+        case["landed"] = _on_remote_mainline(repo_root, marker_sha, mainline)
+        if case["landed"] is None:
+            raise _CodeloopCaseUnsure("git 出錯,判不了這個提交是不是已經在主線上")
+    except Exception as ex:
+        case = {"case": "undecided", "why": str(ex) if isinstance(ex, _CodeloopCaseUnsure) else ex.__class__.__name__, "landed": False}
+    dv = getattr(_codeloop_guard_verdict, "last_dispositions", None) or {}
+    if case["case"] == "other":
+        case.update(why=verdict.get("reason"), problems=(dv.get("problems") or []) if kind == "dispositions" else [])
+    return dict(case, mainline=mainline, ledger=_gov_ledger_paths(repo_root), need_disp=bool(dv.get("applicable")), need_review=verdict.get("tier") == "high" and not case.get("review_ok"))
+
+
+def _codeloop_strict_range_bad(repo_root, diff_range, at_sha):
+    """--strict 先核對範圍與版本 → 判不清的原因或 None。40 個 0 與找不到的完整舊頂端不算:判定式照既有規則換成真的起點。"""
+    if at_sha and _lens_full_sha(repo_root, at_sha) is None:
+        return f"要查的版本 {_kill_esc(at_sha)[:60]} 不在這份複本裡"
+    if diff_range is None:
+        return None
+    rg = _lens_range_ok(diff_range)
+    if rg is None:
+        return f"範圍 {_kill_esc(diff_range)[:80]} 讀不懂(要寫成 <起點>..<終點>)"
+    if _lens_full_sha(repo_root, rg[1]) is None:
+        return f"範圍的終點 {_kill_esc(rg[1])[:60]} 不是這份複本裡的提交"
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", rg[0]) and _range_start_sha(repo_root, rg[0]) is None:
+        return f"範圍的起點 {_kill_esc(rg[0])[:60]} 不是提交"
+    return None
+
+
+def _codeloop_check_verdict(repo_root, diff_range, at_sha, mainline, strict, **kw):
+    """code-loop check 的判定。--strict:判不出就擋;擋下的是合併提交時多帶一份原因分類(verdict["merge_case"])。"""
+    if not strict:
+        return _codeloop_guard_verdict(repo_root, diff_range=diff_range, at_sha=at_sha, branch=mainline, **kw)
+    bad = _codeloop_strict_range_bad(repo_root, diff_range, at_sha)
+    v = _codeloop_not_judged(bad) if bad else _codeloop_guard_verdict(repo_root, diff_range=diff_range, at_sha=at_sha, branch=mainline, strict=True, **kw)
+    case = _codeloop_merge_case(repo_root, at_sha or _codeloop_git_head(repo_root), diff_range, mainline, v)
+    return dict(v, merge_case=case) if case else v
+
 
 def _codeloop_record_valid(repo_root, rec_sha, marker_sha):
     """留痕座標有效性(pass/skip 與表態共用同一套):同 sha;或 rec_sha 是 marker_sha 的祖先且中間只動簿記檔
@@ -116421,6 +116706,7 @@ def _codeloop_no_remote(repo_root):
 # 這裡產生的 reason_kind 一律寫字面字串,t_cl_kind_say_covers_reason_kinds 雙向核對:每個會產生的種類都在表上、表上每個種類都有程式產生。
 _CL_KIND_SAY = {
     "ledger": "紀錄檔讀不完整,判不了過不過",
+    "not_judged": "有一道判不清(線上嚴格模式:判不出就擋)",
     "bound_tests": "受波及合約的測試沒過(或證不出跑過)",
     "dispositions": "棧別檢核題表態不完整",
     "lint_new": "這次改動帶進了新的告警",
@@ -116706,8 +116992,9 @@ class _CodeloopKg:
     fin 是唯一的收尾;hit 是「這一道擋下」——不帶 keep_going 時回收尾後的結果(呼叫端直接回傳),帶的話記進清單、回 None(繼續下一道)。
     從判定函式抽出來,讓它的分支數回到改動前的量(代碼審 r1 通才席:新增告警閘把複雜度 35→40 當成新告警擋下)。"""
 
-    def __init__(self, keep_going):
+    def __init__(self, keep_going, strict=False):
         self.keep_going = keep_going
+        self.strict = strict    # code-loop check --strict:判不出就擋,不放行
         self.blocks = []        # 記下的擋下(每筆是原本會直接回傳的那個擋下 dict)
         self.tier = "unknown"   # keep_going 回傳時的 tier 一律是算出來的分級(pitfalls 沒算出來是 unknown)
         self.on_ok = None       # 收尾掛勾:判定函式建好之後設上;fin 收尾時呼叫一次,放行與擋下都叫(Projects/CSharp誠實層_沒檢查要講_計劃 範圍 4;
@@ -116739,10 +117026,25 @@ class _CodeloopKg:
         self.blocks.append(dict(v, reason_kind=reason_kind) if reason_kind else v)
         return None
 
+    def unjudged(self, v):
+        """v 是「判不出、照舊放行」的結果:不嚴格時原樣交回,嚴格時換成擋下。收尾照舊由呼叫端的 _fin 做。"""
+        return _codeloop_not_judged(v["reason"], v.get("tier")) if self.strict else v
+
     def lint_on_pf_fail(self, step):
         """pitfalls 失敗時:收集模式下新增告警閘只看範圍、照跑(比不帶旗標時嚴,計劃〈做法〉5);不帶旗標照舊整個 fail-open。"""
         if self.keep_going:
             self.hit(step())
+
+
+def _codeloop_not_judged(why, tier=None):
+    """判不出來而擋下的那個 dict(只有 --strict 會產生)。"""
+    return {"blocked": True, "reason": f"判不清:{_out_clean(str(why).replace('(fail-open)', ''))}", "tier": tier or "unknown", "reason_kind": "not_judged"}
+
+
+def _codeloop_failopen(repo_root, strict, gate, why):
+    """判不出而放行時記一筆;--strict 不放行(擋下時另記一筆擋下),所以不記。"""
+    if not strict:
+        _gate_failopen(repo_root, gate, why)
 
 
 def _codeloop_kg_finish(v, blocks, keep_going, tier):
@@ -116766,16 +117068,57 @@ def _codeloop_kg_finish(v, blocks, keep_going, tier):
     return out
 
 
-def _codeloop_lint_new_step(repo_root, diff_range, tier):
-    """3.6 新增告警閘(Projects/新增告警閘_計劃,2026-09-13):只看改動範圍、不需要 pitfalls 的資料。回這一道的擋下 dict 或 None(放行)。"""
-    lv = None
+def _lint_decl_broken(repo_root):
+    """檢查宣告檔與設定檔有哪一支在、但讀不懂 → 原因或 None(只給 --strict 用)。用各檔既有的驗證;
+    lint.json 壞掉時 _lint_load_config 回 None、跟沒宣告分不出來,所以要另外問一次。
+    lint-project.json 不用問:讀不懂時那道閘只要有改動就自己記成沒跑完。"""
+    lj = _lint_load_and_validate(repo_root)
+    if lj["parse_error"]:
+        return ".lumos/lint.json 不是合法 JSON"
+    if lj["problems"]:
+        return f".lumos/lint.json 格式不對({_kill_esc(str(lj['problems'][0].get('issue')))[:120]})"
+    return _lint_deps_load(repo_root)[1] or _lint_new_config(repo_root).get("unreadable")
+
+
+def _lint_new_unjudged(lv):
+    """新增告警那道跑完、沒擋下時,有沒有「沒能檢查」的 → 原因或 None(只給 --strict 用、那道設成會擋時)。直接看原始紀錄:彙總的 unchecked_kind
+    在有命令沒跑完時不會寫,沒裝的那條會把別條的建置失敗蓋掉。工具確定沒裝(紀錄帶 absent)不算,那是這道閘的既有規則。"""
+    if lv.get("blocked"):
+        return None
+    undone = lv.get("undone") or []
+    left = [u for u in undone if not u.get("absent")]
+    if left:
+        return f"新增告警檢查有 {len(left)} 條命令沒跑完:{_kill_esc(str(left[0].get('cmd')))[:80]}——{left[0].get('detail')}(工具其實沒裝也會落在這裡,只要命令是用別的程式包著叫的(npx、python3 -m)或前面還有別的步驟:在這台機器裝好它,或改成直接叫那支工具)"
+    failed = [u for u in lv.get("uncovered") or [] if u.get("build_failed")]
+    if failed:
+        return f"有 {len(failed)} 支改到的檔因為建置失敗沒被檢查:" + "、".join(_kill_esc(str(u.get("file"))) for u in failed[:5])
+    return (lv.get("autopass_reason") or "新增告警檢查沒跑起來") if lv.get("autopass") and not undone else None
+
+
+def _codeloop_lint_new_run(repo_root, diff_range, budget, strict):
+    """跑新增告警判定 → (結果或 None, --strict 時沒能檢查的原因或 None)。出例外:不嚴格時記一筆放行,嚴格時交回原因。
+    嚴格只管設成會擋的;擋不擋看判定結果裡的模式,不看設定檔:同一批改動把它放寬時,判定照放寬前的算。
+    出例外時拿不到那個模式,分不出這批有沒有放寬,所以不管現在設成什麼都算判不清。宣告檔壞掉也算沒能檢查,不管這次改了什麼。"""
     try:
         import time as _time2
-        lv = _lint_new_verdict_or_exit(repo_root, diff_range, _time2.monotonic() + _lint_new_config(repo_root)["budget_sec"])
+        lv = _lint_new_verdict_or_exit(repo_root, diff_range, _time2.monotonic() + budget)
     except Exception as e:
+        if strict:
+            return None, f"新增告警檢查出例外({e.__class__.__name__}:{str(e)[:120]})"
         _gate_failopen(repo_root, "lint-new", f"新增告警閘出例外,這次放行:{str(e)[:120]}")
-        lv = None
+        return None, None
+    if not strict or not lv or lv["mode"] != "block":
+        return lv, None
+    return lv, _lint_decl_broken(repo_root) or _lint_new_unjudged(lv)
+
+
+def _codeloop_lint_new_step(repo_root, diff_range, tier, strict=False):
+    """3.6 新增告警閘(Projects/新增告警閘_計劃,2026-09-13):只看改動範圍、不需要 pitfalls 的資料。回這一道的擋下 dict 或 None(放行)。
+    strict:設成會擋、卻沒能檢查時也擋。"""
+    lv, unjudged = _codeloop_lint_new_run(repo_root, diff_range, _lint_new_config(repo_root)["budget_sec"], strict)
     _codeloop_guard_verdict.last_lint_new = lv
+    if unjudged:
+        return _codeloop_not_judged(unjudged, tier)
     if lv:
         for _w in lv.get("warnings") or []:
             print(f"提醒:{_w}", file=sys.stderr)
@@ -116799,9 +117142,9 @@ def _codeloop_lint_new_step(repo_root, diff_range, tier):
     return None
 
 
-def _codeloop_pitfalls_tier(repo_root, diff_range):
+def _codeloop_pitfalls_tier(repo_root, diff_range, strict=False):
     """code-loop check 判定的第 3 步:跑 pitfalls --diff <range> --no-lint --json 取分級 → (pitfalls 的資料, tier, pf_fail)。
-    pf_fail 不是 None 表示 pitfalls 失敗(回非零、沒有 JSON、例外),內容是 fail-open 的那個放行 dict,並已記一筆 fail-open 帳。"""
+    pf_fail 不是 None 表示 pitfalls 失敗(回非零、沒有 JSON、例外),內容是 fail-open 的那個放行 dict,並已記一筆 fail-open 帳(strict 時不記:呼叫端會換成擋下)。"""
     import json as _json
     import subprocess as _sp
     import sys as _sys
@@ -116811,21 +117154,52 @@ def _codeloop_pitfalls_tier(repo_root, diff_range):
                      "--repo", str(repo_root)],
                     capture_output=True, text=True, cwd=str(repo_root))
         if r.returncode != 0:
-            _gate_failopen(repo_root, "pitfalls", f"pitfalls 回非零:{r.stderr.strip()[:120]}")
+            _codeloop_failopen(repo_root, strict, "pitfalls", f"pitfalls 回非零:{r.stderr.strip()[:120]}")
             return None, "unknown", {"blocked": False, "reason": f"pitfalls 失敗(fail-open): {r.stderr.strip()[:120]}", "tier": "unknown"}
         lines = [ln for ln in r.stdout.splitlines() if ln.strip().startswith("{")]
         if not lines:
-            _gate_failopen(repo_root, "pitfalls", "pitfalls 沒有 JSON 輸出")
+            _codeloop_failopen(repo_root, strict, "pitfalls", "pitfalls 沒有 JSON 輸出")
             return None, "unknown", {"blocked": False, "reason": "pitfalls 無 JSON 輸出(fail-open)", "tier": "unknown"}
         data = _json.loads(lines[0])
         return data, data.get("tier", "standard"), None
     except Exception as e:
-        _gate_failopen(repo_root, "pitfalls", f"pitfalls 例外:{str(e)[:120]}")
+        _codeloop_failopen(repo_root, strict, "pitfalls", f"pitfalls 例外:{str(e)[:120]}")
         return None, "unknown", {"blocked": False, "reason": f"pitfalls 例外(fail-open): {e}", "tier": "unknown"}
 
 
+def _codeloop_disp_data(repo_root, marker_branch, marker_sha, diff_range, data):
+    """表態適用題的資料與範圍 → (pitfalls 資料, 範圍或 None, 判不清的原因或 None)。範圍跟推送範圍不同時重跑一次分級;
+    重跑失敗照舊退回推送範圍那一份,原因交給呼叫端(--strict 時擋)。"""
+    import json as _json
+    import subprocess as _sp
+    try:
+        _tip_on_ml, _nr = _codeloop_disp_range(repo_root, marker_branch, marker_sha, diff_range)   # 盲判也用這一支(代碼審 r1 架構對齊 F1)
+        if _tip_on_ml:
+            # 分支 tip 已在主線上:沒有本分支自己的改動,沒有題要答
+            return {"stack_questions_applicable": {}, "stack_questions_meta": {}}, None, None
+        if _nr == diff_range:
+            return data, diff_range, None
+        _r2 = _sp.run([sys.executable, str(Path(__file__).resolve()), "pitfalls", "--diff", _nr, "--no-lint", "--json", "--repo", str(repo_root)],
+                      capture_output=True, text=True, cwd=str(repo_root))
+        _l2 = [ln for ln in _r2.stdout.splitlines() if ln.strip().startswith("{")]
+        if _r2.returncode == 0 and _l2:
+            return _json.loads(_l2[0]), _nr, None
+        return data, diff_range, "算效能檢核題的範圍時分級工具失敗"
+    except Exception as e:
+        return data, diff_range, f"算效能檢核題的範圍時出例外({e.__class__.__name__})"
+
+
+def _codeloop_disp_unjudged(strict, dv, data_why, tier):
+    """表態那道沒擋下、但其實沒判完 → --strict 時的擋下 dict,否則 None。"""
+    if not strict or dv.get("blocked"):
+        return None
+    why = data_why or (f"表態核對超過 {_DISP_BUDGET:.0f} 秒還沒判完" if dv.get("over_budget") else None) or (
+        f"表態核對出例外:{dv['error']}" if dv.get("error") else None)
+    return _codeloop_not_judged(why, tier) if why else None
+
+
 def _codeloop_guard_verdict(repo_root, diff_range=None, at_sha=None, branch=None, skip_bound=False, skip_note="", payload=None, bound_advisory=False,
-                            keep_going=False, mech_only=False, push_old=None):
+                            keep_going=False, mech_only=False, push_old=None, strict=False):
     """判定式:tier=high(pitfalls --diff <range> --no-lint --json)
     AND 無有效 pass/skip 留痕 → blocked=True。
     keep_going(code-loop check --keep-going,Projects/推送前一次列出全部擋下原因_計劃〈做法〉5):六道判定(安全證據、Android 端到端驗收、合約測試、表態、新增告警、
@@ -116838,10 +117212,9 @@ def _codeloop_guard_verdict(repo_root, diff_range=None, at_sha=None, branch=None
     local_sha 與 remote_ref 分支),否則讀當前 checkout HEAD/branch(向後相容)。
     diff_range 給了則跳 merge-base 推導直接算 tier;否則沿 merge-base..HEAD 現行為。
     fail-open:pitfalls 出錯 / 非 git / 無 merge-base → tier 視作非 high(不 blocked)。
+    strict(code-loop check --strict,線上用;Projects/合併前查審查留痕_計劃〈嚴格旗標〉):上面每一個判不出就放行的出口改成擋下,種類 not_judged、不記 fail-open。
     回傳 dict{blocked:bool, reason:str, tier:str}。
     """
-    import json as _json
-    import subprocess as _sp
 
     # 留痕比對座標:優先用傳入的(hook 綁被推送 ref),否則讀 checkout
     _codeloop_guard_verdict.last_bound = None   # 每次呼叫先清,提早 fail-open 的分支不會拿到上一輪的殘留
@@ -116858,7 +117231,7 @@ def _codeloop_guard_verdict(repo_root, diff_range=None, at_sha=None, branch=None
     raw_range = diff_range        # 改寫全零起點之前的原值:合併提交認合進來那一側要拿它比第一個母
     merge_range = _codeloop_merge_range(repo_root, raw_range, push_old)   # 認合進來那一側用的那一份(--push-old 給了換成遠端舊值起算)
     merge_cache = {}
-    kg = _CodeloopKg(keep_going or mech_only)  # 收集模式的分流(記下的擋下、算出來的分級);只跑兩道時一律收集
+    kg = _CodeloopKg(keep_going or mech_only, strict)  # 收集模式的分流(記下的擋下、算出來的分級);只跑兩道時一律收集
     _fin = kg.fin                 # 唯一的收尾:所有 return 都經過它(本體在 _codeloop_kg_finish)
     # 放行時才算沒看的檔(誠實層);diff_range 取收尾當下的值(新分支首推換成真起點之後就用換過的);只跑兩道時不算、不印
     if not mech_only:   # diff_range 在呼叫當下才讀(閉包),新分支首推換過起點也會用換過的
@@ -116879,8 +117252,8 @@ def _codeloop_guard_verdict(repo_root, diff_range=None, at_sha=None, branch=None
         return _e2e_stop
 
     if not marker_sha:
-        _gate_failopen(repo_root, "code-loop", "無法取得 HEAD sha")
-        return _fin({"blocked": False, "reason": "無法取得 HEAD sha(fail-open)", "tier": "unknown"})
+        _codeloop_failopen(repo_root, strict, "code-loop", "無法取得 HEAD sha")
+        return _fin(kg.unjudged({"blocked": False, "reason": "無法取得 HEAD sha(fail-open)", "tier": "unknown"}))
 
     if diff_range is None:
         # 現行為:merge-base..HEAD 推導(向後相容)
@@ -116890,14 +117263,14 @@ def _codeloop_guard_verdict(repo_root, diff_range=None, at_sha=None, branch=None
             # 一個遠端都沒有、起點會是空樹:不判、記 fail-open(範圍 1,2026-12-06 修訂);排在「merge-base == HEAD」之前,
             # 範圍是 None,不取消沒看提醒會多印一行「git 讀不到」(同那條);not_judged 給 code-loop pass 認
             kg.disarm_unseen()
-            _gate_failopen(repo_root, "code-loop", _dnote)
-            return _fin({"blocked": False, "reason": _dnote, "tier": "unknown", "not_judged": True})
+            _codeloop_failopen(repo_root, strict, "code-loop", _dnote)
+            return _fin(kg.unjudged({"blocked": False, "reason": _dnote, "tier": "unknown", "not_judged": True}))
         if mb and mb == head_sha:
             kg.disarm_unseen()   # 沒有本分支自己的改動:沒有檔要講沒看,不算(範圍是 None,算下去會被當成算不出來;代碼審 r1 邊界席)
             return _fin({"blocked": False, "reason": _dnote or "merge-base == HEAD(無 branch diff)", "tier": "standard"})
         if not mb:
-            _gate_failopen(repo_root, "code-loop", "算不出 merge-base")
-            return _fin({"blocked": False, "reason": "無 merge-base(fail-open)", "tier": "unknown"})
+            _codeloop_failopen(repo_root, strict, "code-loop", "算不出 merge-base")
+            return _fin(kg.unjudged({"blocked": False, "reason": "無 merge-base(fail-open)", "tier": "unknown"}))
         diff_range = _dr
     else:
         # 起點是 40 個 0(新分支首推)或本機找不到(force-push 後)時,照筆記形狀擋與每支檔有家共用的判法換成真的起點;
@@ -116939,13 +117312,11 @@ def _codeloop_guard_verdict(repo_root, diff_range=None, at_sha=None, branch=None
 
     # 3. 跑 pitfalls --diff <range> --no-lint --json 取 tier(本體在 _codeloop_pitfalls_tier)
     # keep_going 下 pitfalls 失敗:表態要它的資料、代碼審留痕要 tier,照現在 fail-open 不判;新增告警閘只看範圍,照跑;前面記下的擋下照算
-    import sys as _sys
-    graphctl = Path(__file__).resolve()
-    data, tier, pf_fail = _codeloop_pitfalls_tier(repo_root, diff_range)
+    data, tier, pf_fail = _codeloop_pitfalls_tier(repo_root, diff_range, strict)
     _codeloop_guard_verdict.last_secgap = _secgap_unless_judged((data or {}).get("security_gap"), _codeloop_guard_verdict.last_security)
     if pf_fail is not None:
-        kg.lint_on_pf_fail(lambda: _codeloop_lint_new_step(repo_root, diff_range, "unknown"))
-        return _fin(pf_fail)
+        kg.lint_on_pf_fail(lambda: _codeloop_lint_new_step(repo_root, diff_range, "unknown", strict))
+        return _fin(kg.unjudged(pf_fail))
     kg.tier = tier
 
     # advisory 只准用在低風險(r1 外家 finder f4/否決 f3):pre-push 那邊 pitfalls 暫時失敗會空著 tier 而帶旗標,
@@ -116965,20 +117336,7 @@ def _codeloop_guard_verdict(repo_root, diff_range=None, at_sha=None, branch=None
     dv = {"blocked": False, "gate_mode": "?", "applicable": 0, "checked": 0, "problems": []}
     # 適用範圍(r3 邊界席 B1):算「哪些題適用」用 merge-base(主線, at_sha)..at_sha——把主線合進分支再推分支,
     # 推送範圍(remote..local)會把主線帶進來的碼算成本次要表態;推主線本身、或算不出主線/merge-base 才用推送範圍。tier 照舊用推送範圍。
-    disp_data, disp_range = data, diff_range
-    try:
-        _tip_on_ml, _nr = _codeloop_disp_range(repo_root, marker_branch, marker_sha, diff_range)   # 盲判也用這一支(代碼審 r1 架構對齊 F1)
-        if _tip_on_ml:
-            # 分支 tip 已在主線上:沒有本分支自己的改動,沒有題要答
-            disp_data, disp_range = {"stack_questions_applicable": {}, "stack_questions_meta": {}}, None
-        elif _nr != diff_range:
-            _r2 = _sp.run([_sys.executable, str(graphctl), "pitfalls", "--diff", _nr, "--no-lint", "--json", "--repo", str(repo_root)],
-                          capture_output=True, text=True, cwd=str(repo_root))
-            _l2 = [l for l in _r2.stdout.splitlines() if l.strip().startswith("{")]
-            if _r2.returncode == 0 and _l2:
-                disp_data, disp_range = _json.loads(_l2[0]), _nr
-    except Exception:
-        disp_data, disp_range = data, diff_range
+    disp_data, disp_range, disp_why = _codeloop_disp_data(repo_root, marker_branch, marker_sha, diff_range, data)
     # 目標架構基準(Projects/架構對齊可宣告目標架構_計劃):只印、不改判定;範圍跟表態同一個(主線合進分支不算別人的檔)
     try:
         _codeloop_guard_verdict.last_arch = _arch_target_check_lines(repo_root, disp_data, disp_range)
@@ -116995,9 +117353,9 @@ def _codeloop_guard_verdict(repo_root, diff_range=None, at_sha=None, branch=None
         dv["range"] = disp_range
         _kt_sit_reminder_log(repo_root, marker_sha, dv.get("sit_reminders") or [])   # 情境題證據提醒記帳(去重、封頂)
         if dv.get("over_budget") and not dv.get("blocked"):
-            _gate_failopen(repo_root, "code-loop", f"表態核對超過 {_DISP_BUDGET:.0f} 秒預算且尚未查出問題,這次放行")
+            _codeloop_failopen(repo_root, strict, "code-loop", f"表態核對超過 {_DISP_BUDGET:.0f} 秒預算且尚未查出問題,這次放行")
     except Exception as e:
-        _gate_failopen(repo_root, "code-loop", f"表態核對例外:{str(e)[:120]}")
+        _codeloop_failopen(repo_root, strict, "code-loop", f"表態核對例外:{str(e)[:120]}")
         dv = {"blocked": False, "gate_mode": "?", "applicable": 0, "checked": 0, "problems": [], "error": str(e)[:120]}
     _codeloop_guard_verdict.last_dispositions = dv
     if dv["blocked"]:
@@ -117007,10 +117365,14 @@ def _codeloop_guard_verdict(repo_root, diff_range=None, at_sha=None, branch=None
         if _stop:
             return _stop
 
+    _stop = kg.hit(_codeloop_disp_unjudged(strict, dv, disp_why, tier))
+    if _stop:
+        return _stop
+
     # 3.6 新增告警閘:這次改動有沒有帶進新的告警(本體在 _codeloop_lint_new_step)。
     # ★跟表態一樣不看 tier★——願景是「覆蓋每一次提交」,只在高風險跑就不成立;
     # 既有的 tier 計算維持原樣(照舊 --no-lint 快算),這是獨立的一條路。
-    _stop = kg.hit(_codeloop_lint_new_step(repo_root, diff_range, tier))
+    _stop = kg.hit(_codeloop_lint_new_step(repo_root, diff_range, tier, strict))
     if _stop:
         return _stop
 
@@ -117280,11 +117642,8 @@ def _codeloop_marker_skipped(repo_root, reason, head_sha):
 
     ★所以這個環境變數只能跳到這裡★:第 2.5 步已經跑完了,合約測試閘不受影響。
 
-    ★誠實邊界★:這一道的 CI 後盾只在「直推主線」這個前提下成立
-    ——CI 的 code-loop 那一步掛 `if: github.event_name == 'push'`,PR 不跑;
-    而 CI 又只在推主線與開 PR 時觸發,feature 分支推上去根本不跑。
-    2026-09-08 實查:本 repo 主線沒有分支保護、零 PR,所以現況安全。
-    REVISIT:2026-12-08 或這個 repo 開始用 PR / 加上分支保護時,重新判這一道能不能跳。
+    ★只跳得過本機★:線上在合併請求與推主線兩種事件都帶 --strict 查(Projects/合併前查審查留痕_計劃),
+    那裡設了 `LUMOS_SKIP_BOUND_TESTS`,照上一段這個變數不生效——本機跳過的,合併前照樣會紅。
     """
     import os as _os
     if _os.environ.get("LUMOS_SKIP_CODE_LOOP") != "1":
@@ -117565,7 +117924,7 @@ def _cmd_codeloop_recall_miss(repo_root, branch, head_sha, ts, qid, note):
 
 
 def cmd_code_loop(subcmd, note=None, repo=None, as_json=False, diff_range=None, at_sha=None, marker_branch=None, skip_bound=False, from_json=None, disp_file=None, qid=None, bound_advisory=False,
-                  keep_going=False, loop=None, push_old=None, bj_file=None, bj_template=False, bj_mode=None, bj_arbiter=False, bj_part=1):
+                  keep_going=False, strict=False, loop=None, push_old=None, bj_file=None, bj_template=False, bj_mode=None, bj_arbiter=False, bj_part=1):
     """code-loop 留痕讀寫。
     pass  → status=passed(綁 HEAD sha);有審查帳時要帶 --loop,寫入前驗凍結判定(_codeloop_pass_verify),沒過回 rc2;
     skip  → status=skipped(綁 HEAD sha,留逃生痕);
@@ -117574,6 +117933,7 @@ def cmd_code_loop(subcmd, note=None, repo=None, as_json=False, diff_range=None, 
     blind-judge [<結果檔>] → Android 情境題盲判(bj_file、bj_template、bj_mode、bj_arbiter、bj_part);--branch、--at-sha 跟 dispositions 同一套解析;
     check → 跑判定式回報 verdict(blocked=合約測試紅 ∨ 有適用題表態不完整 ∨ tier=high∧無有效留痕);--json 輸出 verdict dict。
     check --keep-going(推送前掛鉤用)→ 六道判定(安全證據、Android 端到端驗收、合約測試、表態、新增告警、代碼審留痕)都跑完、每道擋下各印各的訊息,最後多印一行 LUMOS-BLOCKS:<種類,…>(掛鉤唯一的機讀通道)。
+    check --strict(線上用)→ 判不出就擋;--branch 必填,意思是主線的名字。
     rc: 0=OK / 1=check:blocked / 2=參數錯或 pass 被擋。
     """
     # resolve repo root
@@ -117664,6 +118024,9 @@ def cmd_code_loop(subcmd, note=None, repo=None, as_json=False, diff_range=None, 
         if skip_bound and not (note or "").strip():
             print("擋下:--skip-bound-tests 要帶 --note 寫為什麼不跑受波及合約的測試(會進治理帳被統計)", file=sys.stderr)
             return 2
+        if strict and not (marker_branch or "").strip():
+            print("擋下:--strict 要帶 --branch <主線的名字>(查的是合進主線會長的樣子)", file=sys.stderr)
+            return 2
         if _ledger_gate_blocked(Path(repo_root) / "docs"):
             # ★回 1 不回 2★:推送前掛鉤只把 1 當擋下,2 會被當成工具異常而放行
             if as_json:
@@ -117672,8 +118035,7 @@ def cmd_code_loop(subcmd, note=None, repo=None, as_json=False, diff_range=None, 
                 print("LUMOS-BLOCKS: ledger")
             return 1
         _ledger_tamper_report(repo_root, diff_range, at_sha or head_sha)
-        verdict = _codeloop_guard_verdict(repo_root, diff_range=diff_range,
-                                          at_sha=at_sha, branch=marker_branch,
+        verdict = _codeloop_check_verdict(repo_root, diff_range, at_sha, marker_branch, strict,
                                           skip_bound=skip_bound, skip_note=note or "",
                                           payload=_impact_payload_read(from_json) if from_json else None,
                                           bound_advisory=bound_advisory, keep_going=keep_going, push_old=push_old)
@@ -117743,7 +118105,11 @@ def cmd_code_loop(subcmd, note=None, repo=None, as_json=False, diff_range=None, 
 
 def _cl_say_block(kind, reason, verdict, dv, branch, head_sha, diff_range, marker_branch, at_sha):
     """code-loop check 印一道擋下的訊息(從 cmd_code_loop 搬出來、內容不變;--keep-going 時每道各叫一次)。"""
-    if kind == "dispositions":
+    if kind == "not_judged":
+        _cl_say_unjudged_block(reason, branch, head_sha)
+    elif verdict.get("merge_case") and kind in ("dispositions", "review"):
+        _cl_say_merge_case(verdict["merge_case"])
+    elif kind == "dispositions":
         _cl_say_disp_block(dv, branch, head_sha, diff_range, marker_branch, at_sha)
     elif kind == "lint_new":
         _cl_say_lint_block(reason, verdict, branch, head_sha)
@@ -117754,6 +118120,83 @@ def _cl_say_block(kind, reason, verdict, dv, branch, head_sha, diff_range, marke
     else:
         print(f"⚠ code-loop check: BLOCKED——這次高風險改動還不能推(分支 {branch},版本 {head_sha[:8]}):{reason}",
               file=sys.stderr)
+
+
+def _cl_say_unjudged_block(reason, branch, head_sha):
+    """--strict 判不出而擋下的訊息。"""
+    print(f"擋下:{reason}——分支 {branch},版本 {head_sha[:8]}。", file=sys.stderr)
+    print("在意的原因:這是合進主線前的最後一道,沒查成不能當成通過。", file=sys.stderr)
+    print("接下來:照上面講的那一樣修好(設定檔、檢查工具、完整歷史)再推;看不出哪裡壞就先重跑一次,還是一樣就把上面這行交給人查。", file=sys.stderr)
+
+
+_CL_CASE_FILES_SHOW = 10     # 點名自己改的檔最多幾支
+
+
+def _cl_case_head(c):
+    """合併提交被擋的那一句:種類與是什麼。"""
+    kind = c["case"]
+    if kind == "behind":
+        tail = ";接完之後舊的紀錄一定失效,要重做" if c.get("had_record") and not c.get("landed") else ""
+        return f"沒跟上主線:這個分支缺主線的提交 {c['missing'][:12]}{tail}"
+    if kind == "missing":
+        return ("找不到紀錄:分支上沒有這一道要的紀錄。照可能性:①記了,但帳本沒提交或沒推;②沒記過;③記完之後改寫過歷史(壓提交、變基);"
+                f"④記完之後又有 {_MERGE_SIDE_WINDOW} 個以上的提交")
+    if kind == "changed":
+        more = f"…等 {len(c['files'])} 支" if len(c["files"]) > _CL_CASE_FILES_SHOW else ""
+        return "審過後程式又改:紀錄之後這個分支自己又改了 " + "、".join(_kill_esc(f) for f in c["files"][:_CL_CASE_FILES_SHOW]) + more
+    if kind == "changed_unknown":
+        return "記完之後有改動,git 分不出是自己改的還是主線帶來的(這台機器的 git 太舊,或其中有一次合了兩個以上的分支)"
+    if kind == "mainline_only":
+        return "記完後只接了主線:自己的程式沒再改,但接進來的主線改動跟這次改動合起來還沒人看過"
+    if kind == "other":
+        return f"紀錄在,但這一道沒過:{_out_clean(c.get('why'))}"
+    return f"判不清是哪一種:{c.get('why')}"
+
+
+def _cl_case_record_steps(c):
+    """重做表態、留痕、提交帳本那幾步 → [(說明, [指令…])…]。標準級只要表態;沒有題就沒有表態那一步。"""
+    rng = f"<遠端>/{c['mainline']}..HEAD"
+    out = []
+    if c.get("need_disp"):
+        out.append(("做表態(舊答案會帶進來,逐題看過)", [f"lumos pitfalls --diff {rng} --dispositions-template --carry > /tmp/disp.json   # 填完:",
+                                                 "lumos code-loop dispositions /tmp/disp.json"]))
+    if c.get("need_review"):
+        loop = _rf_qloop(_out_clean(c["loop"])) if c.get("loop") else "<編號>"
+        say = {"missing": "走審查迴圈(技能 lumos-code-loop),過了再記通過", "mainline_only": "重看接進來的主線改動跟這次改動合不合,再重記留痕",
+               "changed": "重審改動的部分,再重記留痕", "changed_unknown": "重審改動的部分,再重記留痕", "other": "照上面的原因補好,再重記留痕" if c.get("review_ok") is None else "審查留痕也沒有或已經過時:走審查迴圈(技能 lumos-code-loop),過了再記通過"}.get(
+                   c["case"], "重看一次接進來的改動,再重記留痕" if c.get("had_record") else "走審查迴圈(技能 lumos-code-loop),過了再記通過")
+        cmd = 'lumos code-loop skip --note "<理由>"' if c.get("skipped") else f'lumos code-loop pass --loop {loop} --note "<審了什麼>"'
+        out.append((say, [cmd]))
+    out.append(("提交帳本再推(只看分支上的帳,沒提交等於沒記)",
+                [f"git add {c['ledger']}", 'git commit -m "chore(lumos): 記錄代碼審通過" && git push']))
+    return out
+
+
+def _cl_say_merge_case(c):
+    """合併提交被擋:一句是哪一種,接著一次列完要做的事(線上機器不知道使用者那邊的遠端叫什麼,寫成佔位)。"""
+    print(f"擋下:{_cl_case_head(c)}。", file=sys.stderr)
+    for x in (c.get("problems") or [])[:10]:
+        print(f"  - {_out_clean(x)}", file=sys.stderr)
+    if len(c.get("problems") or []) > 10:
+        print(f"  …另有 {len(c['problems']) - 10} 處,改完再查一次會列出來", file=sys.stderr)
+    if c.get("landed"):
+        print("在意的原因:它已經合進主線,回原分支補紀錄沒有用,這一趟也不會變綠。", file=sys.stderr)
+        print("接下來:把那個合併請求的改動補審一遍;有問題另開合併請求修。", file=sys.stderr)
+        return
+    print(f"在意的原因:合進 {c['mainline']} 之後同一道檢查會用同一套規則再判一次,現在不補,到時紅的就是主線。", file=sys.stderr)
+    if c["case"] == "undecided":
+        print("接下來:先重跑一次;還是一樣就把上面這行交給人查。", file=sys.stderr)
+        return
+    steps = _cl_case_record_steps(c)
+    if c["case"] == "behind":
+        steps.insert(0, ("接最新主線", [f"git fetch <遠端> && git merge <遠端>/{c['mainline']}"]))
+    print("接下來(在自己的分支上照順序做;<遠端> 用 git remote -v 查):", file=sys.stderr)
+    if c["case"] == "missing":
+        print(f"  先看 git status:帳本({c['ledger']})有沒提交的,直接跳到最後一步,不用重審。", file=sys.stderr)
+    for n, (say, cmds) in enumerate(steps, 1):
+        print(f"  {n}. {say}:", file=sys.stderr)
+        for cmd in cmds:
+            print(f"      {cmd}", file=sys.stderr)
 
 
 def _cl_say_e2e_block(verdict):
@@ -118741,6 +119184,7 @@ HELP_WHEN = {
     "ci-wait": "push 後等 CI 結論,綠 rc0 紅 rc1;結果進治理帳。別用 gh run list。",
     "push-summary": "推送前掛鉤在全套測試之前叫(有擋下,或沒擋下而且有非刪除的推送行時):有擋下時印這次推送全部擋下原因的彙總(幾筆、幾道閘、逐筆一行、其他閘的結果)並記一筆治理帳;沒擋下時只印一行幾道閘沒有擋下、不記帳;擋下檔讀不到或沒有任何四欄行時印一句沒有閘留下結果;手動不用叫。",
     "test-durations": "CI 各份測試又不平均時、或每月一次:把測試執行器記下的實測秒數合進耗時表(分片照耗時分的依據)。",
+    "ci-range": "線上流程用:核對取出的提交,印後盾那幾道要查的起點、版本與主線名;核對不過就紅。",
     "push-range": "推送前掛鉤在新分支首推時用:印跟主線的分岔點..頂端(頂端已在主線印頂端..頂端,判不了印空樹..頂端),會擋的閘照這個範圍查。",
     "summary-add": "摘要加一行(要有 WHY:/RULE: 這類前綴;預設接在最後,--after 片段插在那一條之後);寫前跑提交時那套筆記形狀與格子檢查,過不了就不寫。",
     "summary-line": "改摘要裡的一行:給舊片段與新片段,換掉唯一對上的那一處(對到好幾處會列出來,用 --nth 指定);新片段給空字串就是刪掉那段。",
@@ -118906,7 +119350,7 @@ EVIDENCE_NEEDS = {
 }
 # 不讀也不寫證據內容的指令(只問「在不在」的也算,那靠 _evidence_absent)。一行一組,冒號前是父指令。
 EVIDENCE_FREE = frozenset(f"{head.strip()} {name}".strip() for head, _, names in (ln.partition(":") for ln in """
-: append arch-template archive backlinks bootstrap bound-tests choice-kill choice-layer choice-points ci-status ci-wait compose-metrics context
+: append arch-template archive backlinks bootstrap bound-tests choice-kill choice-layer choice-points ci-range ci-status ci-wait compose-metrics context
 : contract-diff contracts dart-sarif decision-add decision-amend decision-reindex decision-supersede decisions deinit delguard deploy-verify
 : dotnet-sarif drift-history enforcement events export fold-check gov handoff hook-api impact init install link-candidates links lint lint-check
 : lint-new lint-waive lint-watch macrobench map new note-shape pitfalls prose-lint push-range push-summary python-path query question-add question-set
@@ -120235,6 +120679,10 @@ def main():
     prg.add_argument("--push-remote", dest="prg_remote", default=None, metavar="遠端名")
     prg.add_argument("--pushed-ref", dest="prg_ref", default=None, metavar="遠端ref")
     prg.add_argument("--repo", dest="prg_repo", default=None)
+    cir = sub.add_parser("ci-range", help="線上流程用:核對取出的提交,印後盾要查的 before、sha、branch 三行")
+    for _f in ("event", "ref-type", "sha", "before", "branch", "pr-head", "base-ref", "mainline"):
+        cir.add_argument(f"--{_f}", dest=f"cir_{_f.replace('-', '_')}", default="", metavar="值")
+    cir.add_argument("--repo", dest="cir_repo", default=None)
     cs = sub.add_parser("ci-status", help="[CI回流閉環] 唯讀查最後一次 CI 結果(不打網路)")
     cs.add_argument("--repo-dir", dest="cs_repo", default=None)
     cs.add_argument("--json", dest="cs_json", action="store_true")
@@ -120791,6 +121239,8 @@ def main():
                               help="受波及合約測試紅了只提醒不擋(pre-push 對低風險推送用;高風險不帶,照擋)")
             _clp.add_argument("--keep-going", dest="cl_keep_going", action="store_true",
                               help="六道判定(安全證據、Android 端到端驗收、合約測試、表態、新增告警、代碼審留痕)都跑完、每道擋下各印各的,最後多印一行 LUMOS-BLOCKS:(推送前掛鉤用;不帶時第一道擋下就停)")
+            _clp.add_argument("--strict", dest="cl_strict", action="store_true",
+                              help="線上用:判不出來就擋(不帶時照舊放行、記一筆);--branch 必填,意思是主線的名字")
             _clp.add_argument("--security-only", dest="cl_security_only", action="store_true",
                               help="只跑安全證據那一道(tag 與其他非分支 ref 用;配 --at-sha)")
         _clp.add_argument("--repo", dest="cl_repo", default=None,
@@ -121065,6 +121515,8 @@ def main():
         return cmd_push_summary(repo=args.psm_repo, blocks_file=args.psm_file, count=args.psm_count, refs=args.psm_refs)
     if args.cmd == "test-durations" and args.tducmd == "refresh":
         return cmd_test_durations_refresh(repo=args.tdu_repo)
+    if args.cmd == "ci-range":
+        return cmd_ci_range(args.cir_repo, **{k: getattr(args, f"cir_{k}") for k in ("event", "ref_type", "sha", "before", "branch", "pr_head", "base_ref", "mainline")})
     if args.cmd == "push-range":
         return cmd_push_range(repo=args.prg_repo, diff_range=args.prg_diff, push_remote=args.prg_remote,
                               pushed_ref=args.prg_ref)
@@ -121131,6 +121583,7 @@ def main():
                              from_json=getattr(args, "cl_from_json", None),
                              bound_advisory=getattr(args, "cl_bound_advisory", False),
                              keep_going=getattr(args, "cl_keep_going", False),
+                             strict=getattr(args, "cl_strict", False),
                              push_old=getattr(args, "cl_push_old", None),
                              loop=getattr(args, "cl_loop", None),
                              bj_file=getattr(args, "cl_bj_file", None),

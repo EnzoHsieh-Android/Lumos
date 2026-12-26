@@ -1293,10 +1293,11 @@ _DR_CI_GATE_STEP_FP = {
     # 2026-10-20 紅燈訊息補「安全證據不合格」(Projects/安全主張驗收閘_計劃〈四〉要跟著改的地方),指令本身沒改
     # 2026-11-02 錯誤提示改成 pass --loop <編號>(Projects/留痕驗過審查_計劃);2026-12-19 叫 code-loop check 前先補本機 main,
     # 敏感路徑清單才讀得到跟本機推送前同一版(Projects/人工指定高風險路徑_計劃〈做法〉2,S44 守那一句)
-    "code-loop gate (push 後盾;體檢 #5)": "c7710f9051ea6084",
-    "note-shape gate (筆記形狀擋;--no-verify 後盾)": "6e82ad401c1f6fa6",
-    "drift check (存量漂移檢查;--no-verify 後盾)": "f6f6bc3db304d1e7",
-    "note reread reminder (回頭重讀守檔筆記;只提醒、不擋)": "e72639490ed32108",
+    # 2026-12-26 四道後盾拿掉「只在推送跑」、範圍改從算範圍那步拿,這道加 --strict、紅燈那句只指回上面(Projects/合併前查審查留痕_計劃)
+    "code-loop gate (push 後盾;體檢 #5)": "c311f6c5bcf0c188",
+    "note-shape gate (筆記形狀擋;--no-verify 後盾)": "84f090909428cc45",
+    "drift check (存量漂移檢查;--no-verify 後盾)": "67105c7720b99ce9",
+    "note reread reminder (回頭重讀守檔筆記;只提醒、不擋)": "1873b1097c1556ac",
     # 2026-12-24 驗簽帶推送前的舊頂端(--base),簽章連檔一起刪、又隔了提交才推時才比得出來(Projects/拆測試總檔_計劃 範圍 5)
     "Anchor verify (baseline 缺失必紅)": "b138fb104e3c0129",
 }
