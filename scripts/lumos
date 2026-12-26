@@ -18892,8 +18892,8 @@ def _spec_gate_verdict(n, skipped, verdict, detail, declared=None):
         return "weak", f"篩選匹配到 {n} 支,測試名要唯一(換更長、不互為子字串的名字){_extra}"
     if n == 1 and skipped:
         return "weak", "弱證據:那一支被跳過(skipped/xfail)"
-    # 撞名、C# 判定表、模組指令表給的說明(以固定標記開頭)原樣回:原因與修法都在那段說明裡,不蓋成下面的固定句
-    if verdict == "unproven" and str(detail or "").startswith((_NAME_COLLISION_TAG, _BOUND_CS_TAG, _MODULE_CMDS_TAG)):
+    # 撞名、C# 判定表、模組指令表、Swift 逐支結果行給的說明(以固定標記開頭)原樣回:原因與修法都在那段說明裡,不蓋成下面的固定句
+    if verdict == "unproven" and (str(detail or "").startswith((_NAME_COLLISION_TAG, _BOUND_CS_TAG, _MODULE_CMDS_TAG)) or _swift_lines_kind(detail)):
         return "weak", str(detail)
     if verdict in ("no-cmd", "unproven") or n == 0:
         return "weak", "弱證據:一支都沒跑到(匯入錯、檔名錯、環境缺?)"
@@ -19902,7 +19902,8 @@ def _spec_gate_push_one(env, rr, prel, n, rec, idx, ctx=None, done=False):
             # 表有錯是設定檔打錯字、同名測試一半表內一半表外是表沒列齊,都不是審查漏掉的洞。
             # 不併進 _ENV_MISSING_WHYS:那份排除名單只收不帶變數的整句常數,這句帶平台名與訊息、放不進去,
             # 所以用開頭比對(同 _spec_gate_verdict 認標記的寫法)。
-            real = real or (why not in _ENV_MISSING_WHYS and not str(why).startswith(_MODULE_CMDS_TAG))
+            # Swift「看不到綁的那支」(平行跑、篩選連到別支)同理是指令的事;看得到它被停用、跳過的照舊記。
+            real = real or (why not in _ENV_MISSING_WHYS and not str(why).startswith(_MODULE_CMDS_TAG) and _swift_lines_kind(why) != "unseen")
     if reds and not real:   # 沒過的全是環境沒跑起來(沒接裝置):照擋,不記逃逸——那不是下游抓到的洞(做法 3)
         return f"{prel}:留痕裡的測試沒全綠——" + "、".join(reds), None
     if reds:
@@ -36289,7 +36290,9 @@ def _kill_cap(txt, keep_re=None, keep_max=20):
     ★審查席舉的 jest 例子實測不成立★(jest 29 把覆蓋率表印在摘要之前,摘要仍是最後一行),
     所以這是防禦性修法而不是修一個已發生的 bug——但沒有它,這道閘等於押注
     「所有測試工具都把摘要印在最後」,而那是沒人驗過的假設。最多留 keep_max 行(預設 20),免得反噬成新的爆量;
-    符合的行比 keep_max 多時多留一行 _KILL_CAP_KEPT_CUT(讀者看得出「留下的不是全部」;合批編譯靠它判錯誤是不是都看得到,議題第 13 條)。"""
+    符合的行比 keep_max 多時多留一行 _KILL_CAP_KEPT_CUT(讀者看得出「留下的不是全部」;合批編譯靠它判錯誤是不是都看得到,議題第 13 條)。
+    keep_re 也可以給一組(tuple):每一條各有自己的 keep_max 行名額、留下的行照原順序(Projects/iOS綁到停用測試要擋_計劃:XCTest 每個類別都印一行
+    「Executed N tests」,跟綁的那支的跳過行共用名額時會把它擠掉)。"""
     if len(txt) <= _KILL_OUT_CAP:
         return txt
     half = _KILL_OUT_CAP // 2
@@ -36299,9 +36302,13 @@ def _kill_cap(txt, keep_re=None, keep_max=20):
     kept = ""
     if keep_re is not None:
         middle = txt[len(head):len(txt) - len(tail)]
-        hits = [ln for ln in middle.splitlines() if re.search(keep_re, ln)]
-        if hits:
-            kept = "...[kept from truncated middle]...\n" + "\n".join(hits[:keep_max]) + "\n" + (_KILL_CAP_KEPT_CUT + "\n" if len(hits) > keep_max else "")
+        lines, keep, cut = middle.splitlines(), set(), False
+        for rx in keep_re if isinstance(keep_re, tuple) else (keep_re,):
+            hits = [i for i, ln in enumerate(lines) if re.search(rx, ln)]
+            keep.update(hits[:keep_max])
+            cut = cut or len(hits) > keep_max
+        if keep:
+            kept = "...[kept from truncated middle]...\n" + "\n".join(lines[i] for i in sorted(keep)) + "\n" + (_KILL_CAP_KEPT_CUT + "\n" if cut else "")
     dropped = len(txt) - len(head) - len(tail)
     return head + f"...[truncated {dropped} bytes]...\n" + kept + tail
 
@@ -102031,6 +102038,105 @@ def _ran_evidence_check(profile, out):
     return False, spec["fix_hint"]
 
 
+# ── Swift 的逐支結果行(Projects/iOS綁到停用測試要擋_計劃)──
+# 總結行的支數把跳過的也算進去,證不出綁的那支真的跑過;每支測試各自印的那一行才分得出跳過、取消、已知問題。樣本是 2026-12-26 Xcode 27.3、Swift 6.4.4 實跑的輸出。
+_SWIFT_LINES_TAG = "逐支結果:"                              # 說明一律以它開頭;規格閘只拿得到說明文字,靠它認(_swift_lines_kind;同 _MODULE_CMDS_TAG 的寫法)
+_SWIFT_LINES_UNSEEN = _SWIFT_LINES_TAG + "看不到綁的那支"      # 其中「看不到」那一類(平行跑、跑到別支):指令或工具的事,推送前規格閘照擋、不記漏網
+_SWIFT_LINES_REASON = "swift-lines"                       # 同一件事在 _run_bound_tests 原因旁路(reasons)裡的碼
+_SWIFT_CASES = r"(?: with \d{1,9} test cases?)?"           # 參數化測試的行多這一段
+_SWIFT_KNOWN = r"passed after [\d.]{1,20} seconds with (?:\d{1,9} warnings? and )?\d{1,9} known issues?"   # 同時有警告時警告印在前面
+_SWIFT_LINE_HEAD = r"^(?:[^\w\s]|[^\S\n]){0,12}"           # 認別支用的行首:符號與空白(先去色碼),個數上限同 _RAN_EVIDENCE_SWIFT_RE
+_SWIFT_OTHER_RE = re.compile(   # 認得出函式名的任何一支的結果行
+    _SWIFT_LINE_HEAD + r"(?:Test Case '(?:-\[[^\]\n]{1,600}\]|[^\s']{1,600})' (?:passed|skipped|failed) \("   # 後一種是 Linux 印的「類別.方法」
+    r"|Test case '[^\n]{1,600}?' (?:passed|skipped|failed|recorded an expected failure) on '"
+    r"|Test [^\s\"(]{1,300}\([^()\n]{0,300}\)" + _SWIFT_CASES + r" (?:skipped|was cancelled after|passed after|failed after)"
+    r"|Test \"[^\n]{0,600}?\" \(aka '[^\n]{1,600}?'\)" + _SWIFT_CASES + r" (?:skipped|was cancelled after|passed after|failed after))")
+_SWIFT_SHOWN_RE = re.compile(_SWIFT_LINE_HEAD + r'Test "')
+_SWIFT_SHOWN_OK_RE = re.compile(r'"' + _SWIFT_CASES + r" passed after [\d.]{1,20} seconds(?: with \d{1,9} warnings?)?\.\s*$")   # 從行尾認:顯示名稱裡的引號不跳脫;只帶警告仍是通過
+_SWIFT_SHOWN_END_RE = re.compile(r'"' + _SWIFT_CASES + r" (?:skipped|was cancelled after|passed after|failed after)")
+_SWIFT_CUT_RE = re.compile(r"(?m)^\.\.\.\[truncated \d+ bytes\]\.\.\.$")   # _kill_cap 截斷的記號
+
+
+def _swift_bound_res(names):
+    """綁的那幾支 → 三條樣式 {bad: 跳過、取消、已知問題、預期失敗的行, start: `swift test --parallel` 的開跑行, ok: 通過的行}。
+    ★不要求在行首★:測試自己印字沒換行時,結果行會黏在後面。每一段都限長度,刁鑽的長輸出不會回溯。_kill_cap 逐行比時用同一份(不去色碼;色碼只在符號上,碰不到這裡認的字)。"""
+    n = "(?:" + "|".join(re.escape(x) for x in sorted(names)) + ")"
+    call = r"\([^()\n]{0,300}\)"   # 參數標籤那一對括號
+    xct = r"Test Case '(?:-\[[^\]\s]{1,300} " + n + r"\]|[^\s']{1,300}\." + n + ")' "   # Mac 印 -[模組.類別 方法],Linux 印 類別.方法(swift-corelibs-xctest 的 PrintObserver)
+    # 下面從完整名稱切出函式名的規則同 _xct_method;截斷留行(_kill_cap)只吃樣式、叫不到函式,判定與留行又要同一份,所以寫成樣式
+    par = r"Test case '(?:[^\n]{0,300}?[./])?(?:`" + n + "`|" + n + ")" + call + "' "
+    st = (r"(?:(?<!\w)Test (?:" + n + call + '|"' + n + r"\"(?: \(aka '[^\n]{0,300}?'\))?)|\" \(aka '(?:[^\n']{0,300}[./])?(?:`" + n + "`|" + n + ")" + call + r"'\))"
+          + _SWIFT_CASES + " ")
+    return {"bad": (xct + r"skipped \(|" + par + r"(?:skipped|recorded an expected failure) on '|Expected failure in -\[[^\]\s]{1,300} " + n + r"\]:|"
+                    + st + "(?:skipped|was cancelled after|" + _SWIFT_KNOWN + ")"),
+            "start": r"(?m:^)\[\d{1,9}/\d{1,9}\] Testing [^\s/]{1,300}/" + n + r"(?m:$)",
+            "ok": xct + r"passed \(|" + par + r"passed on '|" + st + "passed after"}
+
+
+def _swift_bound_keep_re(names):
+    """輸出要截斷時,綁的那幾支要留下來的行(_kill_cap 的第二條樣式)。★不併進「跑過的證據」那條★:那樣跳過的行會被當成跑過。"""
+    rx = _swift_bound_res(names)
+    return rx["bad"] + "|" + rx["start"]
+
+
+def _swift_lines_other(txt):
+    """不是綁的那支的逐支結果行 → (認得出函式名的第一行, 有顯示名稱而沒通過的第一行),沒有的是空字串。
+    有顯示名稱的行印不出函式名;「started.」那一行與後面沒接結果的行不算。"""
+    named = shown_bad = ""
+    for ln in txt.splitlines():
+        if "Test " not in ln:
+            continue
+        if _SWIFT_SHOWN_RE.search(ln) and " (aka '" not in ln:
+            if not (shown_bad or _SWIFT_SHOWN_OK_RE.search(ln) or ln.rstrip().endswith(" started.")) and _SWIFT_SHOWN_END_RE.search(ln):
+                shown_bad = ln
+        elif not named and _SWIFT_OTHER_RE.search(ln):
+            named = ln
+    return named, shown_bad
+
+
+def _swift_lines_why(profile, out, method, whole):
+    """Swift 平台、結束碼 0 時看逐支結果行:綁的那支沒有真的守著就回原因(以 _SWIFT_LINES_TAG 開頭,修法在前),沒有意見回空字串(照舊看總結行)。
+    判法照計劃的表、先中的為準:①綁的那支有跳過、取消、已知問題(同名一支通過也一樣)②只看得到它的開跑行 ③有通過 ④輸出截斷過 ⑤沒有任何逐支結果行
+    ⑥跑到的全是有顯示名稱的、都通過 ⑦其餘:單支跑是跑到別支;整套跑照舊。"""
+    if profile != "swift-xctest" or not method:
+        return ""
+    txt = _ANSI_RE.sub("", str(out or ""))
+    rx = _swift_bound_res([method])
+    hit = re.search(rx["bad"], txt)
+    if hit:
+        end = txt.find("\n", hit.start())
+        return (f"{_SWIFT_LINES_TAG}綁的那支被停用、跳過、取消或標成已知問題,沒有真的守著——把停用或跳過拿掉,或改綁一支會跑的;"
+                f"有同名的測試就改名或刪掉停用的那支。那一行:{_out_clean(txt[hit.start():end if end >= 0 else None], 200)}")
+    if re.search(rx["start"], txt):
+        return (f"{_SWIFT_LINES_UNSEEN}的結果——`swift test --parallel` 對 XCTest 只印開跑、不印通過或跳過;"
+                "指令拿掉 `--parallel`,或改用 `lumos xcodebuild-test`")
+    if whole or re.search(rx["ok"], txt) or _SWIFT_CUT_RE.search(txt):
+        return ""
+    named, shown_bad = _swift_lines_other(txt)
+    if not named and not shown_bad:   # ⑤ 一行都沒有,或 ⑥ 只有顯示名稱而且都通過
+        return ""
+    return (f"{_SWIFT_LINES_UNSEEN},跑到的是別支——核對綁的名字有沒有被編進這個測試目標、有沒有被停用;`swift test` 的篩選會連到名字相近的測試;"
+            f"分不出來就改用 `lumos xcodebuild-test`。看到的是:{_out_clean((shown_bad or named).strip(), 200)}")
+
+
+def _bt_text_judge(profile, out, method, whole):
+    """結束碼 0、不是 C#:照測試工具自己印的字判 → ((判定, 說明), 旁路)。旁路只有一種:Swift 逐支結果行造成的證不出帶原因碼。"""
+    lines = _swift_lines_why(profile, out, method, whole)   # Swift:總結行把跳過的也算進去,先看綁的那支自己那一行
+    if lines:
+        return ("unproven", lines), {"code": _SWIFT_LINES_REASON}
+    ran, fix = _ran_evidence_check(profile, out)
+    return (("unproven", fix) if ran is False else ("green", "whole-suite" if whole else "")), {}
+
+
+def _swift_lines_kind(detail):
+    """證不出的說明是不是逐支結果行造成的 → 不是回空字串;"seen"=看得到它被停用或跳過;"unseen"=看不到它的結果。
+    同名多模組的說明外面包了一層(_bt_multi_detail),裡面有一個模組是 seen 就算 seen。"""
+    d = str(detail or "")
+    if not (d.startswith(_SWIFT_LINES_TAG) or (d.startswith(_BT_MULTI_HEAD) and _SWIFT_LINES_TAG in d)):
+        return ""
+    return "unseen" if d.count(_SWIFT_LINES_TAG) == d.count(_SWIFT_LINES_UNSEEN) else "seen"
+
+
 def _bound_tests_filter_probe(root, run_cmd, timeout=600):
     """★測試指令有沒有過濾能力★(消費專案接入靜默失效 [F]/[S7])——**備援用**。
 
@@ -102319,17 +102425,21 @@ def _module_cmds_some(vals, sep="、", show=_module_cmds_show):
 _BT_VERDICT_ZH = {"green": "綠", "red": "紅", "unproven": "證不出", "no-cmd": "沒指令"}
 
 
+_BT_MULTI_HEAD = "同名測試在 "    # _bt_multi_detail 的固定開頭;_swift_lines_kind 靠它認「包了一層的說明」
+
+
 def _bt_multi_detail(judged):
     """一支測試對到多條指令(同名測試在多個表內的模組)時合約測試閘的說明:每一項的模組資料夾、測試檔路徑與各自的結果,讓人看得出為什麼被當成多支。
     judged 每項的前五格是 (模組資料夾或 None, 在不在表裡, 測試檔路徑, 判定, 那一項的說明)。
     ★項數有上限★(_MODULE_CMDS_LIST_MAX,超過的寫「等 N 處」;代碼審 r1 資源席:三百個模組各有一支同名測試時這句量到三萬七千字,
-    紅燈時一次印六支)。超過上限時先列判定最差的(同樣差的照原順序):被截掉的不能是讓整支判紅的那幾項。沒超過時照原順序。"""
+    紅燈時一次印六支)。超過上限時先列判定最差的(同樣差的照原順序):被截掉的不能是讓整支判紅的那幾項。沒超過時照原順序。
+    都是證不出時,看得到被停用或跳過的排在看不到結果的前面:規格閘從這段說明認要不要記漏網(_swift_lines_kind),被截掉就認錯。"""
     rows = judged
     if len(judged) > _MODULE_CMDS_LIST_MAX:
-        rows = sorted(judged, key=lambda j: -_BT_VERDICT_RANK.get(j[3], 0))   # sorted 是穩定的:同樣差的維持原順序
+        rows = sorted(judged, key=lambda j: (-_BT_VERDICT_RANK.get(j[3], 0), _swift_lines_kind(j[4]) != "seen"))   # sorted 是穩定的:同樣差的維持原順序
     parts = [f"模組 {_module_cmds_show(j[0]) if j[0] is not None else '平台根'}(檔 {_module_cmds_some(list(j[2]))})"
              f"{_BT_VERDICT_ZH.get(j[3], j[3])}" + (f"——{j[4]}" if j[4] else "") for j in rows]
-    return f"同名測試在 {len(judged)} 個表內的模組,各用自己的指令跑、取最差:" + _module_cmds_some(parts, sep=";", show=str)
+    return f"{_BT_MULTI_HEAD}{len(judged)} 個表內的模組,各用自己的指令跑、取最差:" + _module_cmds_some(parts, sep=";", show=str)
 
 
 def _module_cmd_index(p, ik, cache):
@@ -102426,9 +102536,9 @@ def _run_bound_tests(repo_root, items, tails=None, reasons=None):
     """逐 (platform, method) 真跑;去重鍵=解析後完整指令。回 results[(node, plat, method, verdict, detail, secs)]。
     tails 給一個 dict 就順便填 (node, plat, method) → 輸出尾巴(規格閘拿去讀「篩到幾支」;不給不填,回傳形狀不變)。
     reasons 是 _BtReasons 時另填它的 module_runs(表內模組每一項的模組、指令、判定;同名多模組各一項)。
-    reasons 給一個 dict 就順便填原因碼 (node, plat, method) → 碼,現在收兩種:C# 綁定證不出與判紅的碼(證不出的是判定表那六個;
+    reasons 給一個 dict 就順便填原因碼 (node, plat, method) → 碼,現在收三種:Swift 逐支結果行造成的證不出 swift-lines(_SWIFT_LINES_REASON);C# 綁定證不出與判紅的碼(證不出的是判定表那六個;
     紅的是 failed、timeout、exit-code),與模組指令表讓這支測試證不出的 module-cmds(_MODULE_CMDS_REASON;表有錯、同名測試一半表內一半表外共用);
-    同 tails 走旁路、不改結果元組。★讀這本的人要先把 module-cmds 分出去才能當成 C# 的碼用★(_bound_tests_check 就是這樣)。
+    同 tails 走旁路、不改結果元組。★讀這本的人要先把 module-cmds 與 swift-lines 分出去才能當成 C# 的碼用★(_bound_tests_check 就是這樣)。
     共用查法的快取(_ModuleCmdCache)也走旁路:呼叫端建旁路字典時把自己那一份當參數給(_BtTails(快取) 或 _BtReasons(快取),選哪一本見 _BtReasons),這裡就用它、不另建
     (_bt_mc_cache;代碼審 r1 通才席建議多開一個 cache 參數,沒照做——理由就是下面那句「簽名一動,既有的告警會被當成新的」,所以照 noresult 的先例掛在旁路上)。
     用哪條指令跑由共用查法 _module_cmd_targets 決定(平台有 module_cmds 時依測試所在的模組換指令;沒有表時就是平台的 run_cmd,不讀任何檔)。
@@ -102459,6 +102569,7 @@ def _run_bound_tests(repo_root, items, tails=None, reasons=None):
     # ——同時跑只改排程,判紅綠、逾時、跑過證據與去重全部照舊([[Projects/合約測試閘並行執行_計劃]])。
     # plan 每筆的第四格是「這支測試的每一項」清單,每項 (模組資料夾或 None, 在不在表裡, 測試檔路徑, 怎麼判);
     # 怎麼判是兩格(不用跑,判定與說明已定)或三格(去重鍵, 是不是整套跑, 用哪份平台資料)。
+    bound_names = {}   # 去重鍵 → 這條指令綁的那幾支(Swift 截斷輸出時要留它們的逐支結果行)
     plan, jobs, coll_cache, mc_cache = [], {}, {}, _bt_mc_cache(tails, reasons)   # mc_cache:共用查法的快取(呼叫端掛在旁路上的那份,沒給才自己建;不在逐支迴圈裡建)
     for node, plat, method, status in items:
         if status != "real":
@@ -102503,6 +102614,7 @@ def _run_bound_tests(repo_root, items, tails=None, reasons=None):
                 timeout = max(_BOUND_TESTS_WHOLE_SUITE_TIMEOUT, per_test or 0) if whole else per_test   # 每條指令各自一個上限,不共用
                 _prof = pentry.get("profile_name")
                 jobs[key] = (timeout, _ran_evidence_re(_prof), _cs_lang_row(_prof), _prof)
+            bound_names.setdefault(key, set()).add(method)
             parts.append((mod, in_table, tfiles, (key, whole, pentry)))
         plan.append((node, plat, method, parts))
 
@@ -102524,6 +102636,8 @@ def _run_bound_tests(repo_root, items, tails=None, reasons=None):
             return key, _cs_trx_run(key[1], key[0], limit, keep, row, _BOUND_CS_RESULT_PREFIX, None,
                                     started=procs, read=reader_ok, read_nonzero=noresult is not None, skip_env=_BOUND_CS_SKIP_ENV, nowatch=False)
         lkw = {k: v for k, v in _kill_lang_kw(prof, key[0]).items() if k != "keep_re"}   # 這條路要留的是「跑了幾支」那一行
+        if prof == "swift-xctest":
+            keep = (keep, _swift_bound_keep_re(bound_names[key]))   # 另留綁的那幾支的跳過類行,各有各的名額
         return key, (*_kill_run(key[1], key[0], limit, keep_re=keep, started=procs, nowatch=False, **lkw), None)
 
     seen, workers = {}, _bound_tests_parallel(repo_root)
@@ -102584,8 +102698,8 @@ def _run_bound_tests(repo_root, items, tails=None, reasons=None):
             # ——審查席用一支「印 SKIPPED 然後 exit 0」的假執行器實測到現制照樣報綠。
             # ★誠實邊界★:整套跑時這一層只證得出「有測試跑過」,證不出「你綁的那一支跑過」
             # (輸出裡的 N 支可能全是別的測試)。那是整套跑這種形態自帶的天花板,不是這裡的實作缺陷。
-            ran, fix = _ran_evidence_check(pentry.get("profile_name"), tail)
-            out = ("unproven", fix) if ran is False else ("green", "whole-suite" if whole else "")
+            out, side_code = _bt_text_judge(_prof, tail, method, whole)
+            side.update(side_code)
         if _cs and _code:
             side["code"] = _code
         if _cs and getattr(tails, "cs_ran", None) is not None:
@@ -102903,11 +103017,12 @@ def _bound_tests_check(repo_root, diff_range, skip=False, skip_note="", payload=
     _t_run = _time.monotonic()   # 單調時鐘:跑測試期間系統校時往回調也不會量出負數
     _cs_why = _BtReasons(_mc_cache)   # C# 綁定證不出與判紅的原因碼(旁路字典,_run_bound_tests 填);順便把共用查法的快取帶進去
     results, err = _run_bound_tests(repo_root, items, reasons=_cs_why)
-    # ★拿到旁路之後第一步先分流,之後才准讀 _cs_why★:旁路現在收兩種碼(C# 的與模組指令表的 module-cmds)。
+    # ★拿到旁路之後第一步先分流,之後才准讀 _cs_why★:旁路現在收三種碼(C# 的、模組指令表的 module-cmds、Swift 逐支結果行的 swift-lines)。
     # _cs_why 之後會被寫成帳上的 C# 專用欄位(_bound_cs_event_extra)、也拿來組 cs_reason_codes,不能混進別的語言;
-    # 新增的讀者一律讀分流之後的這兩本。
+    # 新增的讀者一律讀分流之後的這三本。
     _mc_why = {k for k, c in _cs_why.items() if c == _MODULE_CMDS_REASON}
-    for _k in _mc_why:
+    _sw_why = {k for k, c in _cs_why.items() if c == _SWIFT_LINES_REASON}
+    for _k in _mc_why | _sw_why:
         del _cs_why[_k]
     _wall = round(_time.monotonic() - _t_run, 1)
     if results is None:
@@ -102952,11 +103067,12 @@ def _bound_tests_check(repo_root, diff_range, skip=False, skip_note="", payload=
     #      這層只答得出「這個指令認不認得出完全不存在的名字」,精準度證不了。
     # C# 那幾條用判定表給的說明(標記、修法在前、原因在後)再接(節點 [方法]):修正關卡把 reason 截成 200 字,修法在前才看得到
     # 模組指令表那幾條(_mc_why)同樣原樣用那句說明:它們根本沒跑,不套「跑完回成功但看不到有跑過」那句
-    _bad = [f"{d}({n} [{m}])" if ((n, p, m) in _cs_why or (n, p, m) in _mc_why)
+    # Swift 逐支結果行那幾條(_sw_why)也一樣:測試是有跑,只是綁的那支沒有真的守著
+    _bad = [f"{d}({n} [{m}])" if ((n, p, m) in _cs_why or (n, p, m) in _mc_why | _sw_why)
             else f"這一支跑完回成功,但它自己的輸出裡看不到有跑過任何測試({n} [{m}])。{d or ''}"
             for n, p, m, d in unproven[:3]]
-    # 有沒有「其他種類」的證不出(下面過濾探針沒過也算):C# 的與模組指令表的都不算——後者的原因是設定有錯,通用那句「設定檔在 run_cmd」幫不上忙
-    _non_cs = any((n, p, m) not in _cs_why and (n, p, m) not in _mc_why for n, p, m, _d in unproven)
+    # 有沒有「其他種類」的證不出(下面過濾探針沒過也算):C# 的、模組指令表的、Swift 逐支結果行的都不算——後兩種的修法在說明裡,通用那句「設定檔在 run_cmd」幫不上忙
+    _non_cs = any((n, p, m) not in _cs_why and (n, p, m) not in _mc_why | _sw_why for n, p, m, _d in unproven)
     try:
         _pd = load_platforms(repo_root)
         _pairs = {}   # (平台根, 指令) → 這條指令是不是來自模組指令表
@@ -102993,6 +103109,7 @@ def _bound_tests_check(repo_root, diff_range, skip=False, skip_note="", payload=
                 "cs_reason_codes": sorted({_cs_why[(n, p, m)] for n, p, m, _d in unproven if (n, p, m) in _cs_why}),
                 "non_cs_unproven": _non_cs, **_mr_out,
                 **({"module_cmds_unproven": _mc_count} if _mc_count else {}),
+                **({"swift_lines_unproven": len({(p, m) for _n, p, m in _sw_why})} if _sw_why else {}),   # 同一支被幾篇綁只算一次
                 "reason": "無法確認測試真的跑過:" + (_bad[0] + ";" + _bad[1] if _mc_lead and len(_bad) > 1 else _bad[0]) + _nc_note}
     # ★耗時存成獨立欄位★(設計 [S6]):以前塞在自由文字的備註裡(「46 綠 41.8s」),
     # 回頭條件量不到;而且那個秒數只算跑測試那段,不含前面算波及的時間。分開存。
@@ -103242,13 +103359,15 @@ def cmd_bound_tests(diff_range, repo=None, as_json=False, advisory=False, from_j
         head = "提醒(不擋)" if advisory else "擋下"
         if v.get("module_cmds_unproven"):   # 表有錯的測試根本沒跑,不套「跑完回成功」那句(範圍 6)
             print(f"{head}:受波及合約的測試有幾支因為模組指令表的問題沒跑,★證不出它們跑過★。", file=sys.stderr)
+        elif v.get("swift_lines_unproven"):
+            print(f"{head}:受波及合約的測試指令跑完回成功,但有 {v['swift_lines_unproven']} 支★綁的測試沒有真的守著★。", file=sys.stderr)
         else:
             print(f"{head}:受波及合約的測試指令跑完回成功,但★證不出它真的跑過任何一支測試★。", file=sys.stderr)
         print(f"    {v['reason']}", file=sys.stderr)
         if _bound_modules_line(v):
             print(f"    {_bound_modules_line(v)}", file=sys.stderr)
         print("", file=sys.stderr)
-        print("  為什麼要擋:這種情況下閘會報「全綠」,而實際上一支都沒跑——", file=sys.stderr)
+        print("  為什麼要擋:這種情況下閘會報「全綠」,而實際上" + ("綁的那支沒驗到東西" if v.get("swift_lines_unproven") else "一支都沒跑") + "——", file=sys.stderr)
         print("  你會以為合約被測試守著,其實沒有。那比測試紅掉更危險,因為它不出聲。", file=sys.stderr)
         if _bound_unfilterable_generic(v):
             print("  設定檔在 .lumos/config.json 的 test.run_cmd(多平台在 platforms.<平台>.run_cmd)。", file=sys.stderr)
@@ -117941,10 +118060,12 @@ def _cl_say_bound(bt, verdict, bt_blocked):
         # 決定擋不擋跟決定講什麼,是兩個地方;改了前者一定要回頭看後者。
         print(f"  受波及合約測試:{bt.get('reason')}", file=sys.stderr)
         _cl_say_bound_mods(bt, sys.stderr)   # 依模組分組那一行,在說明那一行之後(Projects/測試沒跑或跑壞時輸出講原因_計劃 範圍 5)
+        _sw = bt.get("swift_lines_unproven")   # 有幾支綁的測試沒有真的守著(Swift 逐支結果行);修法在上面那行說明裡
         if not bt_blocked:
-            print("  (低風險推送只提醒不擋——比照紅測試的 2026-09-07 人裁;證不出跑過的還是去修測試指令)", file=sys.stderr)
+            print("  (低風險推送只提醒不擋——比照紅測試的 2026-09-07 人裁;"
+                  + (f"有 {_sw} 支綁的測試沒有真的守著,還是去修)" if _sw else "證不出跑過的還是去修測試指令)"), file=sys.stderr)
         else:
-            print("  這代表閘會報「全綠」而其實一支都沒跑——你會以為合約被守著,其實沒有。", file=sys.stderr)
+            print("  這代表閘會報「全綠」而其實" + (f"有 {_sw} 支綁的測試沒有真的守著" if _sw else "一支都沒跑") + "——你會以為合約被守著,其實沒有。", file=sys.stderr)
             if _bound_unfilterable_generic(bt):
                 print("  設定檔在 .lumos/config.json 的 test.run_cmd(多平台在 platforms.<平台>.run_cmd)。", file=sys.stderr)
             print("  真的修不動、這次要先過(會留痕):\n    lumos code-loop check --diff <範圍> --skip-bound-tests --note \"<為什麼>\"", file=sys.stderr)
