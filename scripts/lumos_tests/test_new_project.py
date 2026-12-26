@@ -1975,6 +1975,86 @@ def t_newproj_risk_paths_waits_for_human():
     _npj(go)
 
 
+def t_newproj_first_plan_is_not_a_spec():
+    """[新專案 S16] 附的第一份計劃還沒寫條款,不能替程式頂替規格:原樣第一次推送過;帶著有條件判斷的程式推就擋「無規格」,跟手接一樣。
+    計劃開頭講下一步,照著打的指令真的能改成進行中。判準來源:協調者 2026-12-27 裁定、計劃預期值表 S16 列。
+    應抓到的錯:附的計劃一開始就標進行中,每個新專案的第一次推送都少擋這一道。"""
+    sg = _ktpack_sg()
+    for stack, rel, code in (("csharp", "src/Price.cs", "namespace Shop;\npublic class Price\n{\n    public int Total(int qty, int unit)\n    {\n"
+                              "        if (qty > 10)\n        {\n            return qty * unit - 3;\n        }\n        return qty * unit;\n    }\n}\n"),
+                             ("kotlin", "src/main/kotlin/Price.kt", "package shop\n\nfun total(qty: Int, unit: Int): Int {\n    if (qty > 10) {\n"
+                              "        return qty * unit - 3\n    }\n    return qty * unit\n}\n")):
+        b = _NpjBox(tools=("ast-grep",))
+        try:
+            b.init("--name", "p", "--stack", stack)
+            plan = b.p / "docs/p-knowledge/Projects/第一個功能_計劃.md"
+            top = plan.read_text(encoding="utf-8").split("## 為什麼")[0]
+            check(f"S16 {stack} 附的計劃是待辦,標籤一致", "\nstatus: todo\n" in top and "- status/todo\n" in top and "doing\n" not in top, top)
+            tell = top.split("# 第一個功能_計劃")[-1]
+            check(f"S16 {stack} 計劃開頭講下一步:先寫條款、再改成進行中、再跑規格閘",
+                  0 < tell.find("〈驗收條款〉") < tell.find("lumos set 第一個功能_計劃 status doing") < tell.find("lumos spec-gate 第一個功能_計劃"), tell)
+            push = lambda: b.lumos("spec-gate", "--push-check", f"{_NPJ_TREE}..{b.commit()}")
+            check(f"S16 {stack} 開頭講明:沒寫條款就改成進行中會少擋、有題要請人答", "一條都沒寫就改成進行中" in tell and "請人回答" in tell, tell)
+            b.git("add", "-A")
+            r = b.lumos("note-shape", "--staged", "--repo", ".")
+            check(f"S16 {stack} 附的計劃不會被自己的筆記形狀檢查唸", r.returncode == 0 and "第一個功能_計劃" not in r.stdout + r.stderr, r.stdout[-500:] + r.stderr[-300:])
+            r = push()
+            check(f"S16 {stack} 一行都沒寫的原樣:第一次推送這道會過", r.returncode == 0 and "無規格" not in r.stdout, r.stdout[-600:] + r.stderr[-300:])
+            if sg:
+                b.write(rel, code)
+                r = push()
+                check(f"S16 {stack} 帶著有條件判斷的程式第一次推:擋無規格", r.returncode == 1 and "無規格" in r.stdout, f"rc={r.returncode} {r.stdout[-600:]}{r.stderr[-300:]}")
+            fresh = rel.replace("Price", "Fresh")      # 前面沒提交過的檔:「每支檔有家」只擋新檔
+            b.write(fresh, code)
+            told = [c.replace("<名稱>", "價格").replace("<檔>", fresh).replace("<負責什麼、不負責什麼>", "負責算價錢,不負責畫面")
+                    for c in re.findall(r"`lumos ([^`]+)`", tell.split("> 骨架:")[0])]
+            check(f"S16 {stack} ★前置★ 開頭寫了四條指令,沒有漏換的佔位", [c.split()[0] for c in told] == ["set", "new", "append", "spec-gate"] and not re.search(r"[<>]", "".join(told)), str(told))
+            for c in told[:-1]:
+                r = b.lumos(*shlex.split(c))
+                check(f"S16 {stack} 照打 lumos {c.split()[0]}:成功", r.returncode == 0, r.stdout + r.stderr)
+            top = plan.read_text(encoding="utf-8").split("## 為什麼")[0]
+            check(f"S16 {stack} 打完變進行中、標籤一致、落點是那篇真的筆記", "\nstatus: doing\n" in top and "- status/doing\n" in top and "- Systems/價格\n" in top
+                  and (b.p / "docs/p-knowledge/Systems/價格.md").is_file(), top)
+            b.git("add", "-A")
+            r = b.lumos("home", "check", "--staged", "--repo", ".")
+            check(f"S16 {stack} 打完之後提交,「每支檔有家」不擋", r.returncode == 0, r.stdout[-500:] + r.stderr[-500:])
+            r = b.lumos(*shlex.split(told[-1]))
+            check(f"S16 {stack} 最後那條規格閘會跑、說得出缺什麼", r.returncode == 1 and "第一個功能_計劃" in r.stdout + r.stderr and "Traceback" not in r.stderr, r.stdout[-400:] + r.stderr[-300:])
+        finally:
+            b.close()
+    if not sg:
+        raise _SrcOnly("沒驗到:本機沒裝 ast-grep,S16 擋無規格那半略過")
+
+
+def t_newproj_plan_status_write_failure_is_said():
+    """[新專案 S16] 附的計劃改不成待辦(鎖被占住、磁碟寫不進去):初始化照做完、講明沒改成並印指令,敏感路徑那一題照加。
+    判準來源:第 2 輪複看的重現(同樣的殘留鎖,修前做得完、修後停在半路)。應抓到的錯:例外讓初始化停住,或安靜留在進行中。"""
+    import contextlib
+    import io
+    m = _load_lumos()
+    for label, bad in (("鎖被占住", m.WriteBlocked("占住了")), ("寫不進去", OSError("磁碟滿")), ("回非零", 1)):
+        def go(b, bad=bad, label=label):
+            b.init("--name", "p")
+            out, real = io.StringIO(), m.cmd_set
+
+            def fail(*_a, **_k):
+                if isinstance(bad, Exception):
+                    raise bad
+                return bad
+            m.cmd_set = fail
+            try:
+                with contextlib.redirect_stdout(out):
+                    m._init_first_plan(_npj_mod(), b.p, b.p / "docs/p-knowledge", ["csharp"])
+            except Exception as e:  # noqa: BLE001 丟出來就是這支要抓的錯
+                out.write(f"丟出 {type(e).__name__}")
+            finally:
+                m.cmd_set = real
+            text = (b.p / "docs/p-knowledge/Projects/第一個功能_計劃.md").read_text(encoding="utf-8")
+            check(f"S16 {label}:講明沒改成待辦、印得出指令", "lumos set 第一個功能_計劃 status todo" in out.getvalue() and "丟出" not in out.getvalue(), out.getvalue()[-500:])
+            check(f"S16 {label}:敏感路徑那一題照加", "id: Q1" in text, text[:400])
+        _npj(go)
+
+
 def t_init_says_when_hooks_not_installed():
     """[新專案 S12] 掛鉤沒裝成就說沒裝成、印怎麼補;裝成了才說已裝。判準來源:計劃預期值表 S12 列。
     應抓到的錯:不看結果一律印「已裝」(工具來源找不到、資料夾還不是 git 專案時都印過)。"""
