@@ -15,6 +15,18 @@ from pathlib import Path
 STACKS = {"csharp": "C#", "kotlin": "Kotlin"}
 TEMPLATES = Path(__file__).resolve().parent.parent / "configs" / "new-project"
 PLAN_NAME = "第一個功能_計劃"
+PLAN_NEXT = f"""
+> **這份現在是「待辦」,還不算規格。** 開始做第一個功能前,照順序做:
+>
+> 1. 先在〈驗收條款〉寫至少一條。一條都沒寫就改成進行中,推送前的檢查會把它當成有規格而少擋一道,等於沒人把關。
+> 2. 請人回答開頭欄位裡的待決問題。
+> 3. 改成進行中:`lumos set {PLAN_NAME} status doing`
+> 4. 程式檔建好後開一篇它的筆記:`lumos new system "<名稱>" --code "<檔>" --responsibility "<負責什麼、不負責什麼>"`
+> 5. 讓計劃指到那篇筆記:`lumos append {PLAN_NAME} lands_in "Systems/<名稱>"`
+> 6. 跑 `lumos spec-gate {PLAN_NAME}`,它說還缺什麼就補什麼(例如預期值表)。沒補的話,推送會換成被這一道擋。
+>
+> 推送被擋「無規格」,就是程式裡有條件判斷這類選擇、但上面有步驟漏了。全部做完,這一段就刪掉。
+"""
 RISK_FILE = ".lumos/risk-paths.json"
 RISK_QUESTION = f"敏感路徑清單({RISK_FILE})列的資料夾,是不是這個專案的登入、權限、付款與個資會放的地方?"
 CONFIG, LINT, LINT_PROJECT = ".lumos/config.json", ".lumos/lint.json", ".lumos/lint-project.json"
@@ -701,10 +713,11 @@ def write_files(core, root, stacks, say=print):
 
 def fill_plan(text, stacks):
     """既有的計劃骨架 → 第一份計劃:〈依據來源〉先記下初始化替人選的那一個機制(空表會被規格閘擋下第一次推送),
-    結尾加一節測試從哪裡抄。"""
+    開頭講下一步,結尾加一節測試從哪裡抄。"""
     head = "| 機制 | 依據 | 出處 |\n|---|---|---|\n"
     row = f"| 敏感路徑起始清單 | 初始化照技術棧常見的資料夾名給的起始版,對不對由 Q1 請人答 | `{RISK_FILE}` |\n"
     where = {"csharp": "csharp-idioms", "kotlin": "kotlin-idioms"}
     lines = "\n".join(f"- {STACKS[s]}:技能 {where[s]} 的 test-templates.md" for s in stacks)
-    return (text.replace(head, head + row, 1).rstrip("\n")
+    title = f"# {PLAN_NAME}\n"
+    return (text.replace(title, title + PLAN_NEXT, 1).replace(head, head + row, 1).rstrip("\n")
             + "\n\n## 測試範本\n\n先寫會紅的測試再寫程式。照抄用的範本在:\n\n" + lines + "\n")
