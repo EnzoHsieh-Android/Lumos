@@ -779,15 +779,18 @@ def t_codeloop_strict_lint_undecided():
     import shutil as _sh
     with tempfile.TemporaryDirectory() as d:
         _prg_plain_repo(d, proj, "lint-project.json")
-        nodot = ":".join(p for p in _os_mod.environ["PATH"].split(":") if not (Path(p) / "dotnet").exists())
-        rc, out, _l = _prg_strict(d, env={"PATH": nodot})
+        bare = tempfile.mkdtemp(prefix="gctl-prgate-bare-")      # 只放用得到的工具:有的機器 dotnet 跟 git 同一個資料夾,不能整個資料夾拿掉
+        for tool in ("git", "sh", "bash", "env", "cat"):
+            (Path(bare) / tool).symlink_to(_sh.which(tool))
+        rc, out, _l = _prg_strict(d, env={"PATH": bare})
         check("⑧整專案命令轉接的工具沒裝 → 不因此紅", rc == 0, f"{rc} {out[-900:]}")
         fake = tempfile.mkdtemp(prefix="gctl-prgate-dn-")
         (Path(fake) / "dotnet").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         (Path(fake) / "dotnet").chmod(0o755)
-        rc, out, _l = _prg_strict(d, env={"PATH": f"{fake}:{nodot}"})
+        rc, out, _l = _prg_strict(d, env={"PATH": f"{fake}:{bare}"})
         check("⑨工具在、卻沒有報告 → 判不清", rc == 1 and "判不清" in out, f"{rc} {out[-900:]}")
         _sh.rmtree(fake, ignore_errors=True)
+        _sh.rmtree(bare, ignore_errors=True)
     with tempfile.TemporaryDirectory() as d:
         _prg_plain_repo(d, {"py": [build]}, "lint-project.json")
         _mp_git(d, "checkout", "-q", "main")
