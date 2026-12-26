@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-02
-updated: 2026-12-24
+updated: 2026-12-25
 self_audit: sonnet/2026-08-21
 about_code_stamp: batch-2026-08-23/2026-08-23/be1575ecbbcb
 tags:
@@ -26,7 +26,7 @@ summary: |-
   DEP:[[lumos-refcheck]](vault-free 同型)｜_append_governance_log(寫者宣稱已改:doctor --ci + anchor approve)
   TEST:t_anchor 14 checks(無 baseline 警示/approve 建檔+留痕/gov 顯示 note/改檔+缺檔 rc1/--json/重簽容缺/repo 解析 rc2)
   VERIFY:[[2026-07-02_anchor-integrity]]
-  WHY:anchor approve 的錨點清單分兩種:工具鏈 repo(有 skills/lumos-project-notes/SKILL.md)用整份 ANCHOR_FILES,消費專案只留會裝進去的檔(跟 _VENDORED_ALL 取交集),工具鏈專用驗證器不再被提醒不存在 [出處:[[Issues/消費專案的錨點清單含工具鏈專用檔]]] [因:消費專案第一次 approve 就被提醒 scripts/test_autonomous_loop.py 不存在,那支本來就不會裝進去,提醒變噪音] [不選:只拿掉提醒、清單照舊(消費專案若剛好有同名自家檔會被當錨點)] [test:t_anchor_consumer_skips_toolchain_only_files]
+  WHY:anchor approve 的錨點清單分兩種:工具鏈 repo(有 skills/lumos-project-notes/SKILL.md)用整份 ANCHOR_FILES,消費專案只留安裝表列的檔(跟 _VENDORED_ALL 取交集),工具鏈專用驗證器不再被提醒不存在;測試總檔在安裝表裡但全新專案不放,它不存在也不提醒,是核可指令另加的例外 [出處:[[Issues/消費專案的錨點清單含工具鏈專用檔]]] [因:消費專案第一次 approve 就被提醒 scripts/test_autonomous_loop.py 不存在,那支本來就不會裝進去,提醒變噪音] [不選:只拿掉提醒、清單照舊(消費專案若剛好有同名自家檔會被當錨點)] [test:t_anchor_consumer_skips_toolchain_only_files]
   WHY:lumos 自己的 repo 改成一支檔一份簽章(governance/anchors/),清單檔變成內容固定的指路檔;消費專案照舊單檔 [出處:[[Projects/拆測試總檔_計劃]] 範圍 4] [因:近一個月 116 次接主線,拆帳本後仍有 88 次衝突,51 次只撞簽章清單] [不選:一行一筆(相鄰兩行同時改仍會撞);git 自訂合併程式(網頁合併不跑)] [代價:多一批小檔] [test:t_tsplit_two_branches_merge_clean]
   WHY:刪掉或撤下的檔留一份指紋是空值的墓碑,不直接刪簽章 [出處:[[Projects/拆測試總檔_計劃]] 範圍 5] [因:不留的話,分檔連簽章一起刪、再多一個提交,驗簽就分不出是核可過還是不小心] [test:t_tsplit_retired_file_has_exit] [test:t_tsplit_tamper_each_blocked]
   WHY:線上檢查推主線時用 --base 帶推送前的舊頂端,讀不到就擋;核可也收同一個 --base [出處:[[Projects/拆測試總檔_計劃]] 設計審 r1、r2] [因:推主線時分岔點就是頂端自己,一次推多個提交時簽章在中間消失比不出來;核可不收的話擋下之後補不出墓碑] [test:t_tsplit_vanished_needs_base]
@@ -37,6 +37,7 @@ summary: |-
   PITFALL:推送掛鉤把 git 印在標準錯誤的警告當成「簽章有改動」,內容乾淨也擋下;查不出來時又接著記了一筆通過 [出處:2026-12-24 代碼審 r2 五席] [根因:為了印失敗原因把兩種輸出混在一起收,再拿有沒有字當判準] [觸發:用輸出是不是空的來判有沒有改動] [不適用:只看離開碼的檢查] [test:t_tsplit_prepush_unsaved_signature]
   PITFALL:有登記的掛鉤簽章壞掉或不見時,驗簽說它「沒登記」 [出處:2026-12-24 代碼審 r2 五席] [根因:拿「簽過的」當名單去比,該比的是「該簽的加上簽過的」] [觸發:接上只認單檔清單的舊檢查] [不適用:真的沒寫進名單的掛鉤] [test:t_tsplit_known_hook_message]
   REVISIT:2027-02-15 簽章資料夾整個算簿記檔、只看路徑,消費專案剛好有同名資料夾時裡面的程式改動不進分級;看有沒有真的發生,有就改成只認 .json(代碼審 r2 資安席,原有做法、附理由放行)
+  WHY:簽章時專案本來就沒有測試總檔、也沒簽過它,就不提醒不存在;簽過之後不見照樣提醒 [出處:[[Projects/開新專案一次帶齊檢查_計劃]] 範圍 4] [因:全新安裝不再放那支檔,每次簽都唸會變噪音] [不選:從防竄改名單拿掉(已經有它的專案就沒人守)] [test:t_newproj_suite_not_shipped_fresh]
 decisions:
   - content: 方案 A baseline hash+顯式 approve;否決 RHB 環境硬化(方案 B)與純 diff 標記送審(方案 C)
     id: d1

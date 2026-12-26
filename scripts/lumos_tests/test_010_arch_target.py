@@ -354,7 +354,7 @@ def _mk_anchor_repo():
 def t_anchor_consumer_skips_toolchain_only_files():
     """消費專案的錨點清單只含會裝進去的檔(Issues/消費專案的錨點清單含工具鏈專用檔)。
     輸入:①消費專案(沒有 skills/lumos-project-notes),只放了 pre-commit 一支錨點檔 ②工具鏈 repo(有那份 SKILL.md),同樣只放 pre-commit。
-    預期:①approve 不提 scripts/test_autonomous_loop.py(那支只在工具鏈 repo),但會裝進去的 scripts/test_lumos.py 缺了照樣提醒;
+    預期:①approve 不提 scripts/test_autonomous_loop.py(那支只在工具鏈 repo),也不提全新安裝本來就不放的 scripts/test_lumos.py(開新專案一次帶齊檢查 S7);
     ②工具鏈 repo 照舊連 test_autonomous_loop.py 缺了也提醒。判準來源:Issue〈什麼條件算修好〉。"""
     outs = {}
     for tag in ("consumer", "toolchain"):
@@ -370,7 +370,8 @@ def t_anchor_consumer_skips_toolchain_only_files():
     reminder = lambda o: next((ln for ln in o.splitlines() if "不存在" in ln), "")
     check("消費專案:不提醒工具鏈專用的 test_autonomous_loop.py 不存在",
           "test_autonomous_loop.py" not in outs["consumer"], outs["consumer"])
-    check("消費專案:會裝進去的 test_lumos.py 缺了照樣提醒", "scripts/test_lumos.py" in reminder(outs["consumer"]), outs["consumer"])
+    check("消費專案:會裝進去的別支缺了照樣提醒,測試總檔不提", "scripts/hooks/pre-push" in reminder(outs["consumer"])
+          and "scripts/test_lumos.py" not in reminder(outs["consumer"]), outs["consumer"])
     check("工具鏈 repo:照舊提醒 test_autonomous_loop.py 不存在",
           "scripts/test_autonomous_loop.py" in reminder(outs["toolchain"]), outs["toolchain"])
 

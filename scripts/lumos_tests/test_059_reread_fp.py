@@ -1303,7 +1303,7 @@ def t_reread_fp_respects_budget():
     fpcalls = [a for a in calls if any(x in a for x in ("--raw", "--full-index", "--points-at"))]
     check("①剩不到 3 秒:指紋這一步不跑 git", calls and not fpcalls, str(fpcalls[:3]))
     check("②候選用 v1、事件記「逾時」、照樣判完(reminded)",
-          rc == 0 and e.get("kind") == "reminded" and (e.get("fp_counts") or {}).get("v1_why", {}).get("逾時") == 1,
+          rc == 0 and e.get("kind") == "reminded" and (e.get("fp_counts") or {}).get("v1_why", {}).get("逾時") == 1 and e.get("undecided") == e.get("late"),
           f"{so.getvalue()[-400:]}\n{e}")
 
 

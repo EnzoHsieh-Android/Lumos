@@ -1,0 +1,1730 @@
+diff --git a/configs/new-project/ci/csharp.yml b/configs/new-project/ci/csharp.yml
+new file mode 100644
+index 000000000..b0f48a7fa
+--- /dev/null
++++ b/configs/new-project/ci/csharp.yml
+@@ -0,0 +1,12 @@
++      - uses: actions/setup-dotnet@v4
++        with:
++          dotnet-version: |
++            9.0.x
++            10.0.x
++      - name: C# 建置與測試
++        run: |
++          if [ -z "$(git ls-files '*.sln' '*.slnx' '*.csproj')" ]; then
++            echo "::warning::還沒有 C# 方案檔,這次沒有建置、沒有跑測試"
++            exit 0
++          fi
++          dotnet test
+diff --git a/configs/new-project/ci/head.yml b/configs/new-project/ci/head.yml
+new file mode 100644
+index 000000000..98d9b2c84
+--- /dev/null
++++ b/configs/new-project/ci/head.yml
+@@ -0,0 +1,54 @@
++# lumos init 產的雲端檢查。這支檔之後歸專案,lumos 不會再改它。
++# 它是本機推送檢查的後盾:用 --no-verify 跳過掛鉤推上來的東西,在這裡會被抓到。
++# 抓不到的:ast-grep 與 detekt 的規則只在本機跑;沒有建置檔時只會警告,不會假裝建置過。
++name: ci
++on:
++  push:
++permissions:
++  contents: read
++jobs:
++  check:
++    runs-on: ubuntu-latest
++    timeout-minutes: 30
++    steps:
++      - uses: actions/checkout@v4
++        with:
++          fetch-depth: 0   # 檢查要比對這次推送前後,需要完整歷史
++      - uses: actions/setup-python@v5
++        with:
++          python-version: "3.14"
++      - name: 裝釘版本的 gitleaks
++        env:
++          GITLEAKS_VERSION: "8.30.1"
++          GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
++          GH_TOKEN: ${{ github.token }}
++        run: |
++          set -eu
++          d="$RUNNER_TEMP/gitleaks"
++          mkdir -p "$d/bin"
++          f="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
++          for i in 1 2 3 4 5; do
++            gh release download "v${GITLEAKS_VERSION}" -R gitleaks/gitleaks -p "$f" -O "$d/$f" --clobber && break
++            [ "$i" = 5 ] && exit 1
++            sleep $((i * 15))
++          done
++          echo "${GITLEAKS_SHA256}  $d/$f" | sha256sum -c -
++          tar -xzf "$d/$f" -C "$d/bin" gitleaks
++          echo "$d/bin" >> "$GITHUB_PATH"
++      - name: 決定從哪一版比起
++        env:
++          BEFORE: ${{ github.event.before }}
++          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
++        run: |
++          set -eu
++          empty=$(git hash-object -t tree /dev/null)
++          git show-ref -q --verify "refs/heads/$DEFAULT_BRANCH" || git branch --track "$DEFAULT_BRANCH" "origin/$DEFAULT_BRANCH" || true
++          if git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
++            from=$BEFORE
++          elif [ "$GITHUB_REF_NAME" = "$DEFAULT_BRANCH" ]; then
++            from=$empty   # 主線第一次推送(或主線被強制推送、上一版找不到):從頭算,寧可多查
++          else
++            from=$(git merge-base "origin/$DEFAULT_BRANCH" "$GITHUB_SHA" || echo "$empty")   # 新分支:從跟主線的分岔點算
++          fi
++          echo "從 $from 比起"
++          echo "FROM=$from" >> "$GITHUB_ENV"
+diff --git a/configs/new-project/ci/kotlin.yml b/configs/new-project/ci/kotlin.yml
+new file mode 100644
+index 000000000..ae5c5d1ae
+--- /dev/null
++++ b/configs/new-project/ci/kotlin.yml
+@@ -0,0 +1,11 @@
++      - uses: actions/setup-java@v4
++        with:
++          distribution: temurin
++          java-version: "17"
++      - name: Kotlin 建置與測試
++        run: |
++          if [ -z "$(git ls-files gradlew)" ]; then
++            echo "::warning::還沒有 gradlew,這次沒有建置、沒有跑測試"
++            exit 0
++          fi
++          bash ./gradlew test
+diff --git a/configs/new-project/ci/tail.yml b/configs/new-project/ci/tail.yml
+new file mode 100644
+index 000000000..abb507b16
+--- /dev/null
++++ b/configs/new-project/ci/tail.yml
+@@ -0,0 +1,15 @@
++      - name: 圖譜健檢
++        if: always()
++        run: python scripts/lumos doctor --ci
++      - name: 秘密掃描
++        if: always()
++        run: python scripts/lumos secret-scan --diff "$FROM..$GITHUB_SHA"
++      - name: 筆記形狀
++        if: always()
++        run: python scripts/lumos note-shape --diff "$FROM..$GITHUB_SHA" --repo .
++      - name: 存量漂移
++        if: always()
++        run: python scripts/lumos drift check --diff "$FROM..$GITHUB_SHA" --push-remote origin --pushed-ref "$GITHUB_REF" --repo .
++      - name: 代碼審判定
++        if: always()
++        run: python scripts/lumos code-loop check --diff "$FROM..$GITHUB_SHA" --at-sha "$GITHUB_SHA" --branch "$GITHUB_REF_NAME" --repo .
+diff --git a/configs/new-project/csharp/BannedSymbols.txt b/configs/new-project/csharp/BannedSymbols.txt
+new file mode 100644
+index 000000000..fcf9fff3a
+--- /dev/null
++++ b/configs/new-project/csharp/BannedSymbols.txt
+@@ -0,0 +1,3 @@
++P:System.DateTime.Now;用注入的 TimeProvider.GetUtcNow()(或至少 DateTime.UtcNow);本地時鐘受機器時區影響、測試不能控制
++P:System.DateTime.Today;用注入的 TimeProvider 取 UTC 再換成業務時區的日期
++P:System.DateTimeOffset.Now;用注入的 TimeProvider.GetUtcNow()
+diff --git a/configs/new-project/csharp/Directory.Build.props b/configs/new-project/csharp/Directory.Build.props
+new file mode 100644
+index 000000000..7ba6b91d9
+--- /dev/null
++++ b/configs/new-project/csharp/Directory.Build.props
+@@ -0,0 +1,15 @@
++<Project>
++  <PropertyGroup>
++    <!-- Meziantou 整包先關,只開 .editorconfig 點名的那幾條(它預設開一百多條,多數是風格) -->
++    <MeziantouAnalysisMode>None</MeziantouAnalysisMode>
++  </PropertyGroup>
++  <!-- 條件:只套 C# 專案;方案裡的 docker-compose.dcproj 這類專案吃到套件參照會還原失敗 -->
++  <ItemGroup Condition="'$(MSBuildProjectExtension)' == '.csproj'">
++    <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="5.6.0" PrivateAssets="all" />
++    <PackageReference Include="Microsoft.VisualStudio.Threading.Analyzers" Version="18.12.1" PrivateAssets="all" />
++    <PackageReference Include="AsyncFixer" Version="2.1.0" PrivateAssets="all" />
++    <!-- SDK 9 以下最高只能 3.0.323,見〈為什麼這樣配〉的版本那一條 -->
++    <PackageReference Include="Meziantou.Analyzer" Version="3.0.323" PrivateAssets="all" />
++    <AdditionalFiles Include="$(MSBuildThisFileDirectory)BannedSymbols.txt" />
++  </ItemGroup>
++</Project>
+diff --git a/configs/new-project/csharp/analyzers.editorconfig b/configs/new-project/csharp/analyzers.editorconfig
+new file mode 100644
+index 000000000..86610b44d
+--- /dev/null
++++ b/configs/new-project/csharp/analyzers.editorconfig
+@@ -0,0 +1,31 @@
++[*.cs]
++# 時間:禁本地時鐘(清單在 BannedSymbols.txt)
++dotnet_diagnostic.RS0030.severity = warning
++# 金額:浮點轉 decimal
++dotnet_diagnostic.MA0245.severity = warning
++# 字串比較與文化
++dotnet_diagnostic.CA1305.severity = warning    # 數字、日期轉字串或解析沒帶文化
++dotnet_diagnostic.CA1309.severity = warning    # string.Compare/Equals 沒指定 Ordinal
++dotnet_diagnostic.CA1310.severity = warning    # StartsWith/EndsWith/IndexOf 沒帶比較方式
++dotnet_diagnostic.CA1311.severity = warning    # ToUpper/ToLower 沒帶文化
++# 取消權杖
++dotnet_diagnostic.CA2016.severity = warning    # 手上有權杖卻沒往下傳
++# 非同步
++dotnet_diagnostic.VSTHRD002.severity = warning # 同步等結果(.Result/.Wait())
++dotnet_diagnostic.VSTHRD100.severity = warning # async void 方法
++dotnet_diagnostic.VSTHRD101.severity = warning # async void 委派
++dotnet_diagnostic.VSTHRD110.severity = warning # 非同步呼叫的結果沒人看
++dotnet_diagnostic.VSTHRD114.severity = warning # 回傳 Task 的方法回 null
++dotnet_diagnostic.AsyncFixer02.severity = warning # async 方法裡的阻塞呼叫
++dotnet_diagnostic.AsyncFixer03.severity = warning # async void
++dotnet_diagnostic.AsyncFixer04.severity = warning # using 還沒結束就把沒等完的 Task 丟出去
++dotnet_diagnostic.MA0100.severity = warning    # 同上(資源釋放前沒等完)
++dotnet_diagnostic.CA1849.severity = warning    # 有 async 版就用
++dotnet_diagnostic.CA1851.severity = warning    # 重複列舉
++dotnet_diagnostic.CA2012.severity = warning    # ValueTask 用法
++# 降掉的雜訊(理由見〈降掉哪些〉)
++dotnet_diagnostic.VSTHRD200.severity = suggestion
++dotnet_diagnostic.VSTHRD111.severity = none
++dotnet_diagnostic.VSTHRD103.severity = suggestion
++dotnet_diagnostic.AsyncFixer01.severity = suggestion
++dotnet_diagnostic.MA0032.severity = suggestion
+diff --git a/scripts/lumos b/scripts/lumos
+index 06191a968..f99ef07e5 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -1945,20 +1945,26 @@ def cmd_loop_rewrite(env, loop_id, successor, note):
+     _loop_gov_mark(env, loop_id.strip(), "rewrite", lineage)
+     print(f"✓ 迴圈 {loop_id} 以「人裁整份重寫」收尾,入治理帳;新版由 {successor} 接手審。")
+     print("  在意的原因:重寫不重置攤人義務——這筆帳讓「gov --stats」的放行率統計不失真,也讓血緣可查。")
+     if chain_prev:
+         print(f"  ★這已是連續第二次判重寫(上一段血緣:{chain_prev} → {loop_id})——強制攤人,不得三開★")
+     print("  之後查血緣:")
+     print("    lumos gov --stats")
+     return 0
+ 
+ 
++def _push_mark(cwd):
++    """推送前掛鉤叫的那一次才有的兩個欄位:推送編號與當下的完整提交編號;不是掛鉤叫的回空的。"""
++    att = os.environ.get("LUMOS_PUSH_ATTEMPT", "").strip()[:64]
++    return {"attempt_id": att, "head_sha": _sp_run_text(["git", "-C", str(cwd), "rev-parse", "HEAD"])} if att else {}
++
++
+ def _gate_event_build(repo_root, gate, kind, note, *, hard=False, head_sha=None,
+                       ref=None, nodes=None, extra=None):
+     """_gate_event 要寫的那一筆事件(不寫檔)。舊句檢查先用它組好、照 _ledger_append 的量法量長度再交給 _gate_event 寫
+     (Projects/舊句檢查_計劃〈做法〉3);欄位與 _gate_event 自己組的逐字相同。"""
+     import datetime as _dt
+     ev = {
+         "ts": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+         "commit": (head_sha or "")[:7],
+         "gate": gate, "kind": kind, "hard": bool(hard),
+         "nodes": list(nodes or []), "note": note,
+@@ -1992,21 +1998,21 @@ def _gate_event_build(repo_root, gate, kind, note, *, hard=False, head_sha=None,
+ # ★code-loop、fix-check、design-loop 永遠不准出現在這裡★:判定類讀者只讀版控帳,讀不到就擋推或判錯迴圈狀態。
+ GOV_LOG_NAME = ".governance-log.jsonl"          # 版控帳(新碼用;舊碼的字面值照留)
+ GOV_LOG_REL = "docs/" + GOV_LOG_NAME            # 版控帳的 repo 相對路徑:要拼「repo 根 + 版控帳」的一律用它(代碼審 code-審查收斂規則 r3 G6、r4 G5)
+ GOV_LOCAL_LOG_NAME = ".governance-local.jsonl"
+ USAGE_LOCAL_LOG_NAME = ".usage-local.jsonl"
+ _LOCAL_LOG_IGNORE_LINES = (GOV_LOCAL_LOG_NAME, USAGE_LOCAL_LOG_NAME)
+ _GOV_LOCAL_PAIRS = frozenset(
+     [("doctor-run", "ran"), ("ledger-growth", "fast"),
+      ("nodehome-check", "passed"), ("drift-check", "passed"),
+      ("note-shape", "hinted"), ("delguard", "ok"), ("spec-gate", "spec-gate-run"), ("room-guard", "passed"),
+-     ("lint-new", "passed"),
++     ("lint-new", "passed"), ("note-shape", "passed"), ("spec-gate", "passed"), ("code-loop-check", "passed"),
+      # 秘密掃描:沒檢查(工具沒裝或太舊)與乾淨、沒有要掃的。沒裝工具的機器每推一個 ref 都會記一筆,進版控帳會一直弄髒追蹤中的檔
+      ("secret-scan", "skipped"), ("secret-scan", "passed"),
+      # 介面契約差異閘:沒檢查(oasdiff 沒裝或太舊)與乾淨、三種不比(已在主線上、沒有基準、沒有要比的);理由同秘密掃描
+      ("contract-diff", "skipped"), ("contract-diff", "passed")]
+     + [("daily-wrapper", k) for k in ("unreadable", "stale", "step-failed", "watchdog-absent", "watchdog-stale")]
+     + [("note-reread", k) for k in ("reminded", "covered", "none")]
+     # doctor 各段真的會寫 warned 的 check-* 閘(照 run_doctor 的寫入點逐一列,不用前綴比對;
+     # check-j 只寫 shallow-skip 與擋人,不列)
+     + [(g, "warned") for g in ("check-cascade", "check-e1", "check-e2", "check-e3", "check-k",
+                               "check-lint-decl", "check-p2", "check-p2s", "check-p2t", "check-r", "check-revisit",
+@@ -5642,21 +5648,21 @@ def run_doctor(env: Env, strict: bool, color: bool, suggest=False, ci=False, ver
+         else:
+             ok("沒有還沒人看過的 AI 放行")
+         print()
+ 
+     if ci:
+         # ★run 標記(2026-08-21,doctor-run事件_計劃)★:乾淨 run 也要留痕——帳本只記警告時,
+         # 分不出「修好了」與「還在」(「已清」=該 run 有標記但無該節點的 check-* 事件)。
+         # nodes 恆空、不進 issues、不改 rc;gov 預設畫面隱藏(見 cmd_gov),--full/--stats 照列。
+         _gates_hit = len({e.get("gate") for e in gov_events if str(e.get("gate", "")).startswith("check-")})
+         gov_events.append({"gate": "doctor-run", "kind": "ran", "hard": False, "nodes": [],
+-                           "note": f"issues={issues} gates={_gates_hit} soft={_soft['segs']}"})
++                           "note": f"issues={issues} gates={_gates_hit} soft={_soft['segs']}", "issues": issues, "checked": len(notes), **_push_mark(env.vault)})
+         _append_governance_log(env.vault, gov_events)
+ 
+     # 「還有幾段提醒」——子句從各段自己的標題取,不手寫第二份文字(會漂)
+     def _soft_tail():
+         # ★不要把各段標題截斷拼成一句★:那些標題是完整句子,截到十幾個字會變成讀不懂的碎片
+         # (2026-09-06 試過兩版都難讀)。這裡只給數字——結論行的任務是「別比正文樂觀」,
+         # 細節上面每一段都印過了,要全文一個指令就有。
+         if not _soft["segs"]:
+             return ""
+         # 排版照該檔既有慣例:提醒行用 ⚠、指令獨立一行(跟 warn/warn_soft 的 advice 同款)
+@@ -18973,21 +18979,21 @@ def _pq_push_remind(env, rr, vrel, touched, git_range):
+     """推送前:這次改到的計劃有阻塞沒結的題、題號不見了、題目文字變了 → 各印一行提醒;不擋、不改回傳碼。
+     比對的兩版:兩點範圍 a..b 是 a 與 b;三點範圍 a...b 是 a、b 的合併基準與 b。整份計劃被刪掉的不比(不是刪題)。"""
+     P = "[spec-gate 推送前]"
+     if git_range.startswith(".."):   # 左端空著照 git 的意思是 HEAD(代碼審 r2 邊界席)
+         git_range = "HEAD" + git_range
+     base = _range_base(rr, git_range)   # 共用的範圍起點:a..b 是 a、a...b 是合併基準(代碼審 r2 架構席)
+     head = (git_range.split("..", 1)[1].lstrip(".") if ".." in git_range else "") or "HEAD"
+     if not base:
+         print(f"{P} 提醒:範圍 {git_range!r} 算不出起點(要 a..b 或 a...b),待決問題的提醒跳過")
+         return
+-    if _lens_full_sha(rr, base) is None or _lens_full_sha(rr, head) is None:   # 兩端都要是 git 認得的提交;共用函式帶 --end-of-options(r3、r4 架構席)
++    if (base != _EMPTY_TREE_SHA and _lens_full_sha(rr, base) is None) or _lens_full_sha(rr, head) is None:   # 兩端都要是 git 認得的提交(第一次推送的起點是空樹,認得);共用函式帶 --end-of-options(r3、r4 架構席)
+         print(f"{P} 提醒:範圍 {git_range!r} 的版本 git 認不得,待決問題的提醒跳過")
+         return
+     paths = [p for p in touched if p.startswith(vrel + "/") and p.endswith("_計劃.md")]
+     renamed = _pq_renames(rr, base, head)
+     specs = [f"{rev}:{p}" for p in paths for rev in (head, base)] + [f"{base}:{renamed[p]}" for p in paths if p in renamed]
+     blobs = _nodehome_cat_blobs(rr, specs)   # 共用的批次讀取:一個 git 行程、有逾時、路徑含換行整批判不了
+     if blobs is None:
+         print(f"{P} 提醒:讀不到這次推送的計劃內容(git cat-file 失敗、逾時或路徑含換行),待決問題的提醒跳過")
+         return
+     got = {sp: (b.decode("utf-8", "replace") if b is not None else None) for sp, b in zip(specs, blobs)}
+@@ -20055,29 +20061,34 @@ def _spec_gate_push_check(env, git_range, repo=None, push=None):
+     except ValueError:
+         print(f"{P} 圖譜不在這個 repo 底下,放行")
+         return 0
+     touched = [nfc(ln.strip()) for ln in r.stdout.splitlines() if ln.strip()]
+     _pq_push_remind(env, rr, vrel, touched, git_range)   # 只提醒、不改回傳碼(待決問題改存開頭欄位_計劃 S1)
+     src_bad = _spec_gate_push_sources(env, rr, vrel, touched)   # 〈依據來源〉另開一圈:範圍裡被改到的新計劃,不看狀態(計劃依據來源必填_計劃 範圍 2)
+     src_bad += _spec_gate_push_scope(env, rr, vrel, touched)    # 範圍覆蓋同一個選法,跟〈依據來源〉一起在 light 分級之前併入(條款回指範圍_計劃 範圍 3)
+     plans = _spec_gate_push_candidates(env, rr, vrel, touched)
+     bad, oks = _spec_gate_push_scan(env, rr, plans, git_range, _spec_gate_touched_plans(vrel, touched)) if plans else ([], [])
+     _sd_push_remind(env, rr, vrel, touched, plans, git_range)   # 沒講定的決定:只提醒、不改回傳碼(列出沒講定的決定_計劃)
++    scanned = bad is not None
+     if bad is None:   # 測試跑不了、別的也沒擋:那一圈放行;〈依據來源〉照擋
+         bad, oks = [], []
+     bad = src_bad + bad + _choice_push_round(env, rr, git_range, push)   # 選擇點另起一圈(沒有候選計劃也跑),在 light 分級之前併入
+     if not bad and oks and all(mo for _p, mo in oks):   # 計劃風險低+全靠人驗+小改動閘過 → 改動風險分級 light(2026-09-18 Enzo 裁;pitfalls/code-loop 都是 vault-free,只有這裡有圖譜)
+         print(f"{P} 改動風險分級:light(計劃風險低且全靠人驗,小改動閘通過:{'、'.join(Path(p).stem for p, _m in oks)})——代碼審只派架構對齊席;lumos loop next <編號> --tier light")
+     if bad:
+         print(f"{P} ✗ — {_spec_gate_push_bad_head(bad)}")
+         _spec_gate_push_bad_tail(bad)
+         return 1
++    if scanned:   # 測試跑不了而放行的不算查完
++        n = len(set(plans) | _spec_gate_touched_plans(vrel, touched))
++        _gate_event_or_warn(rr, "spec-gate", "passed", f"查過 {n} 份計劃", head_sha=_lens_full_sha(rr, _diff_range_ends(rr, git_range)[1]),
++                            extra={"checked": n})
+     return 0
+ 
+ 
+ # ── 細節出處:哪些是人說的、哪些是 AI 補的(Projects/標明細節是誰說的_計劃;家 Systems/細節出處檢查)────────────────
+ # 只標示、不擋:讀計劃的〈需求原話〉與〈出處舉證〉,逐字逐值核對;再看這條分支改到的 Kotlin 與 C# 測試,把測試寫死而找不到出處的值列出來問人。
+ # 全部是字面比對:對得上不代表意思對,所以「人說的」旁邊一律印出引句。
+ 
+ _SO_SINCE = "2026-12-16"      # 這天起建立的計劃沒放需求原話時,規格閘提醒一行;更早的計劃輸出不變
+ _SO_BUDGET = 15.0             # 整趟的時間上限(秒);用完就停,沒看完的檔列進「沒查」
+ _SO_GRACE = 3.0               # 超過時間上限幾秒還沒停就整段中斷(_so_hard_limit)
+@@ -23315,20 +23326,23 @@ _KNOWN_GATES = ("L2", "anchor-approve", "canary", "check-cascade", "check-revisi
+                 # 2026-09-11 每支檔有家:提交前/推送前的檢查、健檢三段(沒家的檔/寫了別人的檔名/管太多沒寫負責範圍)
+                 "nodehome-check", "check-s8", "check-s9", "check-s10",
+                 # 2026-09-13 新增告警閘:環境不可用自動放行、擋下新增告警,兩種事件都用這個閘名
+                 "lint-new",
+                 # 2026-11-06 回合結束寫法檢查:收工鉤子真的擋下後呼叫 lint-new --record-stop-block 記的(Projects/Android寫法回合結束檢查與改檔前推列_計劃 範圍 1 第 9 條)
+                 "stop-lint",
+                 # 2026-12-11 部署後驗收(Projects/部署後驗收_計劃):放棄驗收記在 deploy-verify,收工鉤子擋下記在 deploy-stop(比照 lint-new 與 stop-lint 分開記)
+                 "deploy-verify", "deploy-stop",
+                 # 2026-11-06 代碼審記通過前先跑新增告警與表態兩道,被擋下的那一次(Projects/Android寫法寫完當下自動檢查_計劃 範圍 2)
+                 "code-loop-pass",
++                # 2026-12-25 代碼審判定真的跑完並放行(只進本機帳,給專案總表看;Projects/開新專案一次帶齊檢查_計劃)。
++                # 另取一個閘名:code-loop 那個名字的紀錄會被當成審查留痕讀,不准進本機帳
++                "code-loop-check",
+                 # 2026-09-12 推筆記認家:健檢新段(重建出來卻不管檔的節點 / 管了卻連檔名都沒提到的配對)
+                 "check-s11",
+                 # 2026-09-27 筆記形狀擋:擋下與跳過(Projects/筆記形狀擋_計劃)
+                 "note-shape",
+                 # 2026-09-28 筆記內容審:派出、記錄、略過、擋下(Projects/筆記內容審_計劃)
+                 "note-audit",
+                 # 2026-09-28 存量漂移守衛:擋下、提醒、跳過、判不了、表態(Projects/存量漂移防線_計劃)
+                 "drift-check",
+                 # 2026-10-01 回頭重讀守檔筆記:提醒、沒候選、全對照過、跳過、記錄(Projects/守檔筆記對照改動_計劃);2026-10-09 起本機帶 --gate 時擋下記 blocked(Projects/舊句兩道轉擋_計劃)
+                 "note-reread",
+@@ -44597,20 +44611,29 @@ def cmd_teardown(yes=False, source=None):
+     _teardown_global_hooks(Path(__file__).resolve().parent.parent, "codex")
+     print("② 拆專案層(deinit,保留圖譜)…")
+     rc_deinit = cmd_deinit(keep_graph=True, yes=True, source=source)
+     print("③ 拆機器 CLI/skills(uninstall)…")
+     rc_uninstall = cmd_uninstall(source=source)
+     print(f"✓ teardown 完成(deinit rc={rc_deinit} / uninstall rc={rc_uninstall};圖譜保留)。"
+           "  重裝:bootstrap 或 install + init。")
+     return 0
+ 
+ 
++def _deinit_say_ci(root):
++    """拆掉專案裡的 lumos 之後,還在叫它的雲端檢查檔每次推送都會紅:點名請人處理,不代刪(那支檔歸專案)。"""
++    d = root / ".github" / "workflows"
++    hit = [p.name for p in sorted(d.glob("*.y*ml")) if p.is_file() and b"scripts/lumos" in p.read_bytes()] if d.is_dir() else []
++    if hit:
++        print(f"  ⚠ 雲端檢查檔還在叫專案裡的 lumos:.github/workflows/ 的 {'、'.join(hit)}。lumos 拆掉後那幾步會失敗、每次推送都紅;"
++              "刪掉那幾步或整支檔再推(這支檔歸專案,這裡不代刪)")
++
++
+ def cmd_deinit(keep_graph=False, dry_run=False, yes=False, source=None):
+     """專案層反安裝(對稱 cmd_init):拆本 repo 的 pre-commit 閘 / vendored 工具組 /
+     CLAUDE.md 注入區塊 /(預設)圖譜 vault。不碰機器共用項(~/.claude)。不自動 commit。"""
+     import subprocess
+     # root 走 git toplevel;非 git 目錄中止(不 fallback cwd——deinit 會刪檔)
+     # ★嚴格解碼,不換字元★(2026-09-11 代碼審第三輪外家席):路徑的位元組不是 UTF-8 時,
+     # 換成替代字元的路徑可能剛好是旁邊另一個已安裝的專案,後面就會刪掉★它的★圖譜。解不了就擋。
+     try:
+         root = Path(_git_line(subprocess.check_output(
+             ["git", "rev-parse", "--show-toplevel"], text=True, errors="strict",
+@@ -44654,20 +44677,21 @@ def cmd_deinit(keep_graph=False, dry_run=False, yes=False, source=None):
+         print("  拆閘: git config --unset core.hooksPath" if installed
+               else "  拆閘: (core.hooksPath 未設,略)")
+         if has_claude:
+             print("  剝 CLAUDE.md graph-discipline 區塊")
+         if will_delete_vault:
+             n = len([f for f in vault.rglob("*") if f.is_file()])
+             print(f"  刪圖譜 vault: {vault}({n} 檔)")
+         elif vault is not None:
+             print(f"  保留圖譜 vault: {vault}")
+         print(f"  移除 vendored 工具組(白名單:{len(_VENDORED_TOOLKIT)} 檔 + hooks/templates 兩夾)")
++        _deinit_say_ci(root)
+         return 0
+     if will_delete_vault and not yes:
+         if not sys.stdin.isatty():
+             print("擋下:這不是互動式終端、沒辦法問你確認,又沒加 --yes,不刪圖譜。確定要刪就加 --yes",
+                   file=sys.stderr)
+             return 2
+         files = [f for f in vault.rglob("*") if f.is_file()]
+         dirty = subprocess.run(["git", "-C", str(root), "status", "--porcelain", str(vault)],
+                                capture_output=True, text=True, errors="replace").stdout
+         n_dirty = len([ln for ln in dirty.splitlines() if ln.strip()])
+@@ -44684,20 +44708,21 @@ def cmd_deinit(keep_graph=False, dry_run=False, yes=False, source=None):
+         if ans != "y":
+             print("已取消。")
+             return 1
+     # ── 固定順序執行(pre-flight 已過)──
+     _deinit_unbar_gate(root)                 # step 1 先拆閘
+     _deinit_strip_claude(root)               # step 2 剝 CLAUDE.md 區塊
+     if will_delete_vault:                    # step 3 刪圖譜(pre-flight + 安全網已過)
+         import shutil
+         shutil.rmtree(vault)
+     _deinit_remove_vendored(root, src)       # step 4 最後移 vendored(可能含自己);src 供逐檔白名單(F9)
++    _deinit_say_ci(root)
+     print("✓ deinit 完成(專案層已移除)。檢視 `git diff` 後自行 commit。")
+     return 0
+ 
+ 
+ _HOOK_LIVENESS_WINDOW_DAYS = 7
+ 
+ 
+ def _hook_recent_ok(repo_root, hook_name, hook_path):
+     """這支 hook 最近有沒有「成功跑完」過(#19 S4)。
+ 
+@@ -45732,21 +45757,22 @@ def _vendored_pending(src, root):
+     """工具清單上「來源有、專案沒有或內容不同(逐位元組)」的檔 → 相對路徑清單。
+     套用時的結尾自癒與 update --dry-run 共用這一支(Projects/update預覽規範檔變更_計劃〈做法〉4;設計審 r1 架構對齊席)。
+     測試總檔比的是單檔包(來源拆成很多分檔,專案只裝一個檔;Projects/拆測試總檔_計劃 範圍 3);組不出來丟 SuitePartsError。"""
+     import filecmp
+     out = []
+     for rel in list(_VENDORED_TOOLKIT) + list(_VENDORED_TREE_FILES):
+         s, t = src / rel, root / rel
+         if not s.exists():
+             continue
+         if rel == _SUITE_ENTRY_REL:
+-            if not t.exists() or t.read_bytes() != _suite_bundle(src):
++            # 有就更新、沒有就不補(Projects/開新專案一次帶齊檢查_計劃 範圍 4):使用者專案從不跑它,卻佔首推掃描量的三分之二
++            if t.exists() and t.read_bytes() != _suite_bundle(src):
+                 out.append(rel)
+         elif (not t.exists()) or not filecmp.cmp(s, t, shallow=False):
+             out.append(rel)
+     return out
+ 
+ 
+ def _update_rule_plan(src, root, slug):
+     """update 會怎麼改每個紀律區塊目標檔 → {target: _reinject_compute 的結果}(不寫檔)。
+     範本取法照套用時的順序:來源有範本就用來源的(套用時會先複製進專案),來源沒有就用專案裡那份(套用時跳過不複製)。
+     讀不了的目標檔:status=unreadable、reason=原因。"""
+@@ -47584,22 +47610,25 @@ def _teardown_global_hooks(src_repo: Path, harness: str):
+             pass
+     name = "Claude" if harness == "claude" else "Codex"
+     print(f"  ✓ 全域 {name} hook 清理:移除 {len(removed)} 檔 + 剪懸空我方註冊" if removed
+           else f"  ✓ 全域 {name} hook:無我方殘留")
+     return True
+ 
+ 
+ def _set_hooks_path(root: Path):
+     """① git config core.hooksPath(專案本地)。★跟全域同步拆開★——見 _sync_global_from_project。"""
+     import subprocess
+-    subprocess.run(["git", "-C", str(root), "config", "core.hooksPath", "scripts/hooks"])
+-    print("  ✓ hooks:core.hooksPath 已設")
++    r = subprocess.run(["git", "-C", str(root), "config", "core.hooksPath", "scripts/hooks"], capture_output=True, text=True, errors="replace")
++    if r.returncode == 0:
++        print("  ✓ hooks:core.hooksPath 已設")
++    else:
++        print(f"  ⚠ hooks:core.hooksPath 沒設成({_esc_clean(r.stderr.strip(), 200) or 'git 沒說原因'})")
+ 
+ 
+ def _sync_global_from_project(root: Path):
+     """②③ 全域 hooks/settings 同步,來源=專案 vendored copy。
+ 
+     ★呼叫時機很要緊:必須在 vendored 檔案已經被更新之後★(2026-09-06 全 repo 審視 #5)。
+     原本這兩件跟 core.hooksPath 綁在同一支 _install_hooks_py,而它在 _vendor_toolchain 裡
+     排在 filecmp 自癒迴圈★之前★——於是 `lumos update` 會拿「更新前」的舊副本去覆蓋全域
+     ~/.claude/hooks,把整台機器最核心的收工 hook 靜默換成六月版(實測 30912B → 15303B),
+     訊息還印綠燈;舊版的 settings merger 甚至會把已撤除的 hook 註冊加回去。
+@@ -47854,110 +47883,309 @@ def cmd_bootstrap(lumos_url=None, lumos_home=None, pull=False, init=False, allow
+ 
+ 
+ def _slugify_vault(name: str):
+     """repo basename → vault slug:小寫、非英數轉 -、收斂連續 -、去頭尾 -、去既有 -knowledge 尾。"""
+     s = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+     if s.endswith("-knowledge"):
+         s = s[:-len("-knowledge")]
+     return s or "project"
+ 
+ 
+-def cmd_init(name=None, force=False, with_hooks=True, no_pull=False, allow_stale=False):
++def _init_slug(root, existing, name):
++    """init 的圖譜名 → slug;既有圖譜的資料夾名認不出來時印原因、回 None。"""
++    # slug 決定順序:① --name 顯式 ② 既有 vault 的 slug ③ repo basename。
++    # ②必須先於③:否則既有 vault 上跑 --force 會用 repo basename 當 slug,
++    # 建錯一個空 vault + 把 CLAUDE.md {{KG}} 路徑寫錯(現場事故:basename landmarkmember
++    # vs 既有 vault landmark-knowledge)。既有 vault 的資料夾名即權威 slug,不重新 slugify。
++    # 舊名 docs/knowledge 也算既有 vault:slug 取空字串,_vault_rel 拼回 docs/knowledge(Issues/舊名圖譜佈局docs-knowledge該移除支援或修init:
++    # 原本只認 -knowledge 結尾,舊名專案照提示跑 init --force 會另建 docs/<repo 目錄名>-knowledge,之後所有指令指向空圖譜)。
++    # 獨立圖譜 repo(根目錄本身就是圖譜)不在這裡取名,照舊走 repo 目錄名。
++    if name:
++        return _slugify_vault(name)
++    if existing is not None and existing != root:
++        slug = _slug_of_vault(existing)
++        if slug is None:
++            print("擋下:" + _VAULT_SLUG_UNKNOWN.format(vault=existing), file=sys.stderr)
++        return slug
++    return _slugify_vault(root.name)
++
++
++def _init_vendor_step(root, slug, existing, force, with_hooks, no_pull, allow_stale):
++    """init 裝工具檔與掛鉤那一步 → 建圖譜骨架那步跑過沒(跑過了後面就不再叫,免得同一個圖譜先印建好、又印「已存在,跳過」)。"""
++    # ── Step 1: reinject CLAUDE.md(依路徑輕/重分流)─────────────────────
++    # 既有 vault 非 force:只 reinject(輕量);不 pull、不重裝 hooks。
++    # 新 vault 或 --force:完整 _vendor_toolchain(pull + copy2 + hooks + reinject)。
++    # no_hooks 路徑:一律只 reinject(讀本機已 vendor 範本,無則靜默)。
++    src = _lumos_src()
++    at_source = with_hooks and root.resolve() == src.resolve()
++    if at_source:
++        print("\n  (當前就是 Lumos 來源本身,跳過 vendor/hooks;CLAUDE.md 紀律區塊照刷)")
++    if at_source or not with_hooks or (existing is not None and not force):
++        _reinject_all(root, slug)     # CLAUDE.md + Codex 指示檔(d1),印人話;來源 repo 也要刷(2026-08-05 修:原本一起跳過,永不刷新)
++        return False
++    print(f"lumos init — 在 {root} 建圖譜 vault: {_vault_rel(slug)}/")
++    print("\n裝 hooks:vendor 工具組 + 啟用 pre-commit/pre-push 閘…")
++    # _vendor_toolchain 已呼叫 _install_hooks_py + _reinject_claude_block;不重複
++    # 回 None 的兩條路(來源無效、拉取中止)都在建骨架之前就退場,所以「不是 None」就等於建骨架那步跑過了
++    if _vendor_toolchain(src, root, slug, no_pull=no_pull, allow_stale=allow_stale) is None:
++        print("  ⚠ 來源不可用,略過 hooks(圖譜已建好)。日後補裝:lumos update")
++        return False
++    return True
++
++
++def cmd_init(name=None, force=False, with_hooks=True, no_pull=False, allow_stale=False, stacks=None, new_project=False):
+     """在當前 repo 初始化知識圖譜:建 docs/<slug>-knowledge/{6 個資料夾} + .gitignore,
+     預設並 vendor 工具組 + 裝 pre-commit/pre-push 閘(--no-hooks 只建圖譜輕量版)。
+     像 `openspec init`:一行開好就能 `lumos new`。
+     分工:init = 專案層(圖譜 + 該 repo 的 hooks);bootstrap = 機器層(clone Lumos/skills/全域 lumos),一輩子一次。
+     序列(既有 vault 非 force):_reinject_claude_block(讀本機已 vendor 範本,不 pull、不重裝 hooks)
+       → _init_additive_setup(只加不覆寫:設定骨架 + 本機留痕的忽略設定)→ early-return。
+     序列(新 vault 或 --force):_vendor_toolchain(pull + scaffold + copy2 + hooks + reinject) → 完成(vendor 沒跑到建骨架時才在第 4 步補建)。
+     no_hooks 路徑(不分新/既有):只 _reinject_claude_block(讀本機已 vendor 範本,無則靜默)。"""
+     import subprocess
+     try:
+         # 嚴格解碼:這個路徑要拿去寫檔,換成替代字元會在不存在的路徑上建出一整棵資料夾;解不了就照原本的退路用目前目錄
+         root = Path(_git_line(subprocess.check_output(
+             ["git", "rev-parse", "--show-toplevel"], text=True, errors="strict", stderr=subprocess.DEVNULL)))
+     except Exception:
+         root = Path.cwd()
+     existing = _vault_in(root)
+-    # slug 決定順序:① --name 顯式 ② 既有 vault 的 slug ③ repo basename。
+-    # ②必須先於③:否則既有 vault 上跑 --force 會用 repo basename 當 slug,
+-    # 建錯一個空 vault + 把 CLAUDE.md {{KG}} 路徑寫錯(現場事故:basename landmarkmember
+-    # vs 既有 vault landmark-knowledge)。既有 vault 的資料夾名即權威 slug,不重新 slugify。
+-    # 舊名 docs/knowledge 也算既有 vault:slug 取空字串,_vault_rel 拼回 docs/knowledge(Issues/舊名圖譜佈局docs-knowledge該移除支援或修init:
+-    # 原本只認 -knowledge 結尾,舊名專案照提示跑 init --force 會另建 docs/<repo 目錄名>-knowledge,之後所有指令指向空圖譜)。
+-    # 獨立圖譜 repo(根目錄本身就是圖譜)不在這裡取名,照舊走 repo 目錄名。
+-    if name:
+-        slug = _slugify_vault(name)
+-    elif existing is not None and existing != root:
+-        slug = _slug_of_vault(existing)
+-        if slug is None:
+-            print("擋下:" + _VAULT_SLUG_UNKNOWN.format(vault=existing), file=sys.stderr)
+-            return 2
+-    else:
+-        slug = _slugify_vault(root.name)
++    slug = _init_slug(root, existing, name)
++    if slug is None:
++        return 2
+ 
+-    # ── Step 1: reinject CLAUDE.md(依路徑輕/重分流)─────────────────────
+-    # 既有 vault 非 force:只 reinject(輕量);不 pull、不重裝 hooks。
+-    # 新 vault 或 --force:完整 _vendor_toolchain(pull + copy2 + hooks + reinject)。
+-    # no_hooks 路徑:一律只 reinject(讀本機已 vendor 範本,無則靜默)。
+-    def _do_reinject():
+-        _reinject_all(root, slug)     # CLAUDE.md + Codex 指示檔(d1),印人話
++    # ── Step 0: 新專案的檢查設定(Projects/開新專案一次帶齊檢查_計劃)──要在裝工具檔之前:那時才分得出專案自己有沒有程式,
++    # 而且先寫好設定,後面「只加不覆寫」的骨架與沒接規則的提醒就不會再印
++    starter = _init_new_project(root, stacks, new_project)
++    if starter is None:
++        return 2
+ 
+-    scaffolded = False   # _vendor_toolchain 跑到建骨架那步了沒(跑到了第 4 步就不再叫,免得同一個圖譜先印建好、又印「已存在,跳過」)
+-    if with_hooks:
+-        src = _lumos_src()
+-        if root.resolve() == src.resolve():
+-            print("\n  (當前就是 Lumos 來源本身,跳過 vendor/hooks;CLAUDE.md 紀律區塊照刷)")
+-            _do_reinject()   # 2026-08-05 修:原本連 reinject 一起跳過,範本更新後來源 repo 自己永不刷新
+-        elif existing is not None and not force:
+-            # 既有 vault 非 force:輕量路徑,只刷新 CLAUDE.md 紀律區塊
+-            _do_reinject()
+-        else:
+-            # 新 vault 或 --force:完整 vendor(pull + copy2 + hooks + reinject)
+-            print(f"lumos init — 在 {root} 建圖譜 vault: {_vault_rel(slug)}/")
+-            print("\n裝 hooks:vendor 工具組 + 啟用 pre-commit/pre-push 閘…")
+-            rc = _vendor_toolchain(src, root, slug, no_pull=no_pull, allow_stale=allow_stale)
+-            # _vendor_toolchain 已呼叫 _install_hooks_py + _reinject_claude_block;不重複
+-            # 回 None 的兩條路(來源無效、拉取中止)都在建骨架之前就退場,所以「不是 None」就等於建骨架那步跑過了
+-            scaffolded = rc is not None
+-            if rc is None:
+-                print("  ⚠ 來源不可用,略過 hooks(圖譜已建好)。日後補裝:lumos update")
+-    else:
+-        # no_hooks:讀本機 vendored 範本執行 reinject(無範本 → no_template → 靜默)
+-        _do_reinject()
++    scaffolded = _init_vendor_step(root, slug, existing, force, with_hooks, no_pull, allow_stale)
+ 
+     # ── Step 2: 只加不覆寫的設定(★新舊專案都要,不受下面的早退影響★)──────
+     # r1 架構對齊席 f2:這兩樣本來被關在「保護既有 vault」的兩層早退後面,
+     # 於是最需要它們的既有消費專案永遠拿不到。它們自己就是「檔案不存在才寫」。
+-    _init_additive_setup(root)
++    if not scaffolded:   # vendor 那步已跑過就不再叫:寫檔不會重複,但同一段提醒會印兩次
++        _init_additive_setup(root)
+ 
+     # ── Step 3: existing/force 判定 ───────────────────────────────────
+     if existing is not None and not force:
+         print(f"✓ 此 repo 已有 vault: {existing.relative_to(root)}")
+         print("  (要另建用 --name <slug>;要在既有 vault 上重裝/更新 hooks 與工具組用 --force,vault 內容不動)")
++        _init_project_table(root, starter)
+         return 0
+ 
+     # ── Step 4: scaffold 圖譜資料(新 vault;既有 vault 內部 kg.exists() guard 保護) ──
+     if not with_hooks:
+         print(f"lumos init — 在 {root} 建圖譜 vault: {_vault_rel(slug)}/")
+     if not scaffolded:   # vendor 那步已建過就不再叫(Issues/CSharp實跑查到的三個小毛病 第 2 項:原本同一個圖譜先印建好、又印「已存在,跳過」)
+         _scaffold_project(root, slug)  # 6 夾 + .gitignore + MOC/index.md;既有 vault 自動 skip 保護資料
+ 
+     print("\n✓ init 完成。開始用:")
+     print(f"    cd {root}")
+     print("    lumos new system <模組名>     # 建第一個系統節點")
+     print("    lumos doctor                  # 健檢")
+     if with_hooks:
+-        print("  (已裝 pre-commit/pre-push 閘:改 code 沒更新圖譜會被擋)")
++        _init_say_hooks(root)
++    _init_project_table(root, starter)
+     return 0
+ 
+ 
++def _init_say_hooks(root):
++    """初始化結尾講掛鉤裝了沒:先查再說(原本不看結果一律印已裝;Projects/開新專案一次帶齊檢查_計劃 範圍 7)。"""
++    layers = _project_layers(root)
++    if all(layers.get(k) == "active" for k in ("git-pre-commit", "git-pre-push")):
++        print("  (已裝 pre-commit/pre-push 閘:改 code 沒更新圖譜會被擋)")
++        return
++    if _is_git_worktree(root) is False:
++        why, cmd = "這個資料夾還不是 git 專案", "git init && lumos init --force"
++    elif not _toolchain_src_ok(_lumos_src()):
++        why, cmd = f"找不到工具來源 {_lumos_src()},先把 lumos-toolchain 裝到那裡", "lumos init --force"
++    else:
++        why, cmd = "git 設定的掛鉤路徑沒指到這個專案的 scripts/hooks,或那裡少了掛鉤檔", "lumos init --force"
++    print(f"  ⚠ 提交前與推送前的檢查★沒裝成★,現在提交、推送都不會被檢查。原因:{why}。補救:\n    {cmd}")
++
++
++# ── 新專案登記表的接線(Projects/開新專案一次帶齊檢查_計劃)── 判斷與資料都在 scripts/new_project.py(只在工具庫裡,不裝進專案)。
++_LOCAL_EVENTS_TAIL = 4 * 1024 * 1024   # 總表只看本機帳最後這麼多:要的是最近一次,整本讀會拖慢開場掛鉤
++
++
++def _new_project_module():
++    """載入工具庫裡的 scripts/new_project.py;這支 lumos 是專案內附的那份時旁邊沒有它 → None(呼叫端講明改用全域的)。"""
++    import importlib.util
++    p = Path(__file__).resolve().parent / "new_project.py"
++    if not p.is_file():
++        return None
++    spec = importlib.util.spec_from_file_location("lumos_new_project", p)
++    mod = importlib.util.module_from_spec(spec)
++    spec.loader.exec_module(mod)
++    return mod
++
++
++def _local_events_tail(root):
++    """本機治理帳最後一段的事件(舊到新);沒有帳回空清單。"""
++    import json as _j
++    p = _docs_ledger_path(Path(root) / "docs", GOV_LOCAL_LOG_NAME)
++    try:
++        with open(p, "rb") as f:
++            size = f.seek(0, os.SEEK_END)
++            f.seek(max(0, size - _LOCAL_EVENTS_TAIL))
++            raw = f.read()
++    except OSError:
++        return []
++    out = []
++    for ln in raw.split(b"\n"):
++        try:
++            d = _j.loads(ln)
++        except ValueError:      # 切到一半的第一行、壞行
++            continue
++        if isinstance(d, dict):
++            out.append(d)
++    return out
++
++
++def _toolkit_problems(root):
++    """專案裡的工具檔跟安裝時的指紋比 → [少了或改過的檔…];工具庫本身或沒有安裝紀錄回 None。"""
++    import json as _j
++    root = Path(root)
++    if _is_toolchain_repo(root) or not (root / _VENDORED_MANIFEST).is_file():
++        return None
++    try:
++        files = _j.loads((root / _VENDORED_MANIFEST).read_text(encoding="utf-8"))
++        want = {k: v for k, v in (files.get("files") or files).items() if k in _VENDORED_ALL}
++    except (OSError, ValueError, AttributeError):
++        return [f"{_VENDORED_MANIFEST} 讀不懂"]
++    bad = []
++    for rel, fp in sorted(want.items()):
++        try:
++            if _vendored_digest((root / rel).read_bytes()) != fp:
++                bad.append(f"{rel}(被改過)")
++        except OSError:
++            bad.append(f"{rel}(不見了)")
++    bad += [f"{rel}(安裝紀錄裡沒有)" for rel in sorted(_VENDORED_ALL) if rel not in want and rel != _SUITE_ENTRY_REL]
++    return bad
++
++
++def _new_project_questions(root):
++    """圖譜 Projects 底下所有計劃的待決問題 → [{id, text, status, note}…]。"""
++    vault = _vault_in(Path(root))
++    out = []
++    for p in sorted((vault / "Projects").glob("*.md")) if vault else ():
++        lines = p.read_text(encoding="utf-8", errors="replace").split("\n")
++        _present, qs, _err = pq_parse(_fm_of(lines))
++        out += [{**q, "note": p.stem} for q in qs]
++    return out
++
++
++def _new_project_ci_green(root):
++    """本機的 CI 帳最後一筆是綠的 → (提交編號, 時間);沒有帳或最後不是綠的回 None。"""
++    import json as _j
++    p = Path(root) / "docs" / CI_LOG_NAME
++    try:
++        last = _j.loads(p.read_text(encoding="utf-8", errors="replace").strip().split("\n")[-1])
++    except (OSError, ValueError):
++        return None
++    return (str(last.get("sha") or ""), str(last.get("ts", ""))[:16]) if isinstance(last, dict) and last.get("conclusion") == "success" else None
++
++
++def _new_project_core():
++    """交給登記表用的既有函式。它要什麼都從這裡拿,不自己重寫一份。"""
++    import types
++    return types.SimpleNamespace(
++        write_lf=_write_lf, lint_pack_cmd=_lint_pack_cmd, kt_lint_template=_kt_lint_template, ext_counts=_stack_ext_counts,
++        resolve_tool=_lint_wt_resolve_tool, local_events=_local_events_tail, risk_paths=lambda root: _risk_paths_at(root, None),
++        questions=_new_project_questions, toolkit_problems=_toolkit_problems, ci_green=_new_project_ci_green,
++        security_count=_new_project_security_count, uses_room=_new_project_uses_room)
++
++
++def _init_new_project(root, stacks, new_project):
++    """init 帶 --stack 時照登記表寫檢查設定 → 寫了的技術棧(沒帶或沒寫是空的);參數不對回 None。
++    專案已經有程式檔而沒帶 --new:一支都不寫(接手的專案只看總表)。"""
++    if not stacks:
++        if new_project:
++            print("擋下:--new 要跟 --stack 一起給,例:lumos init --new --stack csharp", file=sys.stderr)
++            return None
++        return ()
++    mod = _new_project_module()
++    if mod is None:
++        print("擋下:--stack 要用全域的 lumos 跑(專案內附的這份沒有新專案的範本)", file=sys.stderr)
++        return None
++    want = tuple(s for s in mod.STACKS if s in {x.strip() for x in stacks.split(",")})
++    bad = [x for x in stacks.split(",") if x.strip() not in mod.STACKS]
++    if bad or not want:
++        print(f"擋下:--stack 只收 {'、'.join(mod.STACKS)}(可用逗號並列),不認得:{'、'.join(bad)}", file=sys.stderr)
++        return None
++    n = sum(_stack_ext_counts(root).values())
++    if n and not new_project:
++        print(f"這個專案已經有 {n} 支程式檔,當成既有專案:沒有寫任何檢查設定,只在最後印總表。\n"
++              f"  確定要補(只補不存在的檔,不蓋任何東西):lumos init --new --stack {','.join(want)}")
++        return ()
++    print(f"\n新專案的檢查設定({'、'.join(mod.STACKS[s] for s in want)}):")
++    mod.write_files(_new_project_core(), root, want)
++    if _lens_full_sha(root, "HEAD"):
++        print("  這個資料夾已經有提交:這次新增了敏感路徑清單,照既有規則第一次推送會被判成最高級,要先過代碼審")
++    return want
++
++
++def _project_layers(root):
++    """各層防護的狀態 → {名稱: 狀態}(同 lumos enforcement 的那幾列)。"""
++    return {row["layer"]: row["status"] for row in enforcement_status(root=root)}
++
++
++def _new_project_security_count(root):
++    """登記了幾條資安護欄;沒有圖譜或算不出來回 None。"""
++    vault = _vault_in(Path(root))
++    if vault is None:
++        return None
++    try:
++        rep, _inv = _secinv_report(vault)
++    except (OSError, ValueError, KeyError):
++        return None
++    return len(rep.get("rows") or ())
++
++
++def _new_project_uses_room(root):
++    """最新提交裡有沒有 Room 資料庫(跟 Room 守衛用同一組字樣);還沒有提交時算沒有。"""
++    tip = _lens_full_sha(root, "HEAD")
++    return bool(tip and _rg_grep(root, tip, "@Database", "@Dao", "@androidx.room"))
++
++
++def _init_first_plan(mod, vault, stacks):
++    """第一份計劃:既有骨架+測試從哪裡抄+一題等人答的敏感路徑。失敗只講,不影響初始化。"""
++    import datetime
++    env = Env(vault)
++    rel = f"Projects/{mod.PLAN_NAME}.md"
++    if cmd_new(env, "project", mod.PLAN_NAME, datetime.datetime.now().astimezone().date().isoformat()) != 0:
++        print(f"  ⚠ 第一份計劃沒建成,自己跑:lumos new project {mod.PLAN_NAME}")
++        return
++    p = vault / rel
++    _write_lf(p, mod.fill_plan(p.read_text(encoding="utf-8"), stacks))
++    try:
++        cmd_question_add(Env(vault), rel, mod.RISK_QUESTION, "資安", "需求", status="待人", blocking=True)
++    except (OSError, ValueError) as e:
++        print(f"  ⚠ 敏感路徑那一題沒加成({e});總表會照清單有沒有命中來判,不會列成等人決定")
++
++
++def _init_project_table(root, starter):
++    """init 的結尾:新專案開第一份計劃,然後印總表。"""
++    mod = _new_project_module()
++    if mod is None:
++        return
++    vault = _vault_in(root)
++    if starter and vault is not None and not (vault / "Projects" / f"{mod.PLAN_NAME}.md").exists():
++        _init_first_plan(mod, vault, starter)
++    rs, cx = mod.rows(_new_project_core(), root, stacks=starter, layers=_project_layers(root))
++    print("\n" + mod.table(rs, cx.stacks))
++    if not starter and not sum(cx.exts.values()):
++        print(f"還沒有程式檔:要一次寫好檢查設定,跑 lumos init --stack {','.join(mod.STACKS)}(只留你要的)")
++
++
+ def _vault_in(d: Path, all_candidates=False):
+     """d 之下是否有 vault: docs/*-knowledge 或 docs/knowledge(專案佈局),
+     或 d 本身就是 vault root(standalone,如核心 repo:有 MOC/ + Verification|Systems)。
+     預設回第一個符合的(照上面的順序);all_candidates=True 回全部符合的清單(同一順序,可能為空)——
+     security list 要「同層不只一個就報錯、不猜」(代碼審 r1 架構對齊席)。
+     同一組候選規則另有兩處照抄:find_vaults(往下找多個 vault)與推送前掛鉤的 have_vault(bash,不為了共用多開一次 python);
+     改這裡要一起改,掛鉤那份由 t_prepush_standalone_vault_runs_gates 逐個候選實跑守著。"""
+     cands = []
+     docs = d / "docs"
+     if docs.is_dir():
+@@ -50780,24 +51008,32 @@ def enforcement_summary(rows):
+     return active, total, unknown
+ 
+ 
+ def cmd_enforcement(repo=None, as_json=False):
+     """印各層防護現在有沒有生效。純唯讀。rc0 恆(唯讀查詢不判成敗;要判用各層自己的閘)。"""
+     import json as _json
+     if repo is not None and not Path(repo).is_dir():   # r1 審:typo'd --repo 別靜默印全 inactive
+         print(f"擋下:--repo 指的不是目錄: {repo}", file=sys.stderr)
+         return 2
+     rows = enforcement_status(root=repo)
++    mod, proj = _new_project_module(), None
++    if mod is not None and not _is_toolchain_repo(_enforcement_root(repo)):
++        proj, cx = mod.rows(_new_project_core(), _enforcement_root(repo), layers={r["layer"]: r["status"] for r in rows})
+     if as_json:
+         active, total, unknown = enforcement_summary(rows)
+-        print(_json.dumps({"rows": rows, "active": active, "total": total, "unknown": unknown}, ensure_ascii=False))
++        # 專案那一段另放一個欄位、不進 rows:開場掛鉤逐列唸 rows,混進去每次開場都會唸一長串
++        print(_json.dumps({"rows": rows, "active": active, "total": total, "unknown": unknown, "project": proj}, ensure_ascii=False))
+         return 0
++    if proj is not None:
++        print(mod.table(proj, cx.stacks))
++    elif mod is None:
++        print("專案檢查總表:這份 lumos 是專案內附的,沒有總表資料;改用全域的 lumos enforcement 看\n")
+     mark = {"active": "✅", "inactive": "❌", "degraded": "⚠️", "unknown": "❔",
+             "registered-trust-unknown": "🔒", "stale": "🕰"}   # 新增值域要同步加圖示,不然落到 '?'(r1 架構席)
+     print("Lumos 防護生效狀態(這查的是「有沒有裝上/接上」,不是「判得對不對」)\n")
+     for r in rows:
+         print(f"  {mark.get(r['status'], '?')} {r['layer']:26s} {r['status']:24s} {r['detail']}")
+     active, total, unknown = enforcement_summary(rows)
+     trust = sum(1 for r in rows if r["status"] == "registered-trust-unknown")
+     print(f"\n有效防護:{active}/{total} 層生效" + (f"(另 {unknown - trust} 層本機測不到或不適用,列 unknown)" if unknown - trust else "")
+           + (f"(另 {trust} 層 Codex hook 已註冊;有沒有按過信任本機測不到,沒按過就不會跑)" if trust else ""))
+     if active < total:
+@@ -50987,30 +51223,31 @@ def cmd_anchor_approve(repo=None, note=None, vault=None, per_file=False, base=No
+         return 2
+     if per_file and not _is_toolchain_repo(repo_root):
+         print("擋下:一檔一份簽章只給 lumos 自己的 repo 用;這個專案只簽幾支檔,單檔清單就夠", file=sys.stderr)
+         return 2
+     if per_file or _anchor_is_split(repo_root):
+         return _anchor_approve_split_cmd(repo_root, note, vault, base)
+     if base:
+         print("這個專案是單檔清單,用不到 --base,略過", file=sys.stderr)
+     names = _anchor_files_for(repo_root)
+     anchors = {rel: hashlib.sha256((repo_root / rel).read_bytes()).hexdigest() for rel in names if (repo_root / rel).is_file()}
+-    absent = [rel for rel in names if rel not in anchors]
+-    if absent:
+-        print(f"提醒:這些驗證器檔案不存在,沒列進基準線: {', '.join(absent)}")
+     bp = repo_root / _ANCHOR_BASELINE_REL
+     prev = {}
+     if bp.exists():
+         try:
+             prev = json.loads(bp.read_text(encoding="utf-8")).get("anchors", {})
+         except (OSError, ValueError):
+             prev = {}
++    # 測試總檔全新安裝不放(Projects/開新專案一次帶齊檢查_計劃 範圍 4):使用者專案沒有它是正常的;簽過又不見了才講
++    absent = [rel for rel in names if rel not in anchors and (rel != _SUITE_ENTRY_REL or rel in prev or _is_toolchain_repo(repo_root))]
++    if absent:
++        print(f"提醒:這些驗證器檔案不存在,沒列進基準線: {', '.join(absent)}")
+     changed = sorted({k for k in anchors if anchors[k] != prev.get(k)} | (set(prev) - set(anchors)))
+     bp.parent.mkdir(parents=True, exist_ok=True)
+     payload = {"version": 1, "anchors": anchors,
+                "approved_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+                "note": note}
+     bp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+     _anchor_log_approve(vault, changed, note)
+     print(f"✓ anchor approve — {len(anchors)} 個錨點寫入 baseline({len(changed)} 個變更)")
+     return 0
+ 
+@@ -66797,33 +67034,40 @@ def _nodehome_golive(repo_root, tip, mark=None, hook=_NOTELINES_PRECOMMIT):
+     """[S39] 這個 repo 裡「提交前掛鉤第一次包含這道檢查」的那個提交(tip 的歷史裡最早那一個);沒有回 None。
+     mark=要找的標記字串,預設是每支檔有家自己的;筆記形狀擋傳它自己的(Projects/筆記形狀擋_計劃 [S4])。"""
+     raw = _nodehome_git(repo_root, "log", "--reverse", "--format=%H", f"-S{mark or _NODEHOME_GOLIVE_MARK}",
+                         tip or "HEAD", "--", hook)
+     if not raw:
+         return None
+     first = raw.split(b"\n", 1)[0].strip().decode("ascii", errors="replace")
+     return first if _LENS_SHA_RE.match(first) else None
+ 
+ 
+-def _nodehome_clamp_base(repo_root, base, tip, mark=None, hook=_NOTELINES_PRECOMMIT):
+-    """推送前的範圍起點若早於上線點,改從上線點算:上線前進來的東西是舊帳,不是這次推送的新違規
+-    (新接上的遠端、或整段歷史被當成新改動時,不會把舊帳誤擋成新違規)。mark 見 _nodehome_golive。"""
++def _nodehome_clamp_base(repo_root, base, tip, mark=None, hook=_NOTELINES_PRECOMMIT, golive_too=True):
++    """推送前的範圍起點若早於上線點,改從「上線那個提交的前一版」算:更早進來的東西是舊帳,不是這次推送的新違規
++    (新接上的遠端、或整段歷史被當成新改動時,不會把舊帳誤擋成新違規)。上線那個提交自己要查:原本從它算起、它不在範圍裡,
++    新專案把東西跟掛鉤放在同一個提交時整批沒查(Projects/開新專案一次帶齊檢查_計劃 範圍 5)。沒有前一版就從空樹算。
++    golive_too=False:照舊從上線點算、那個提交自己不查。給拿前後兩版相比的兩道用(回頭重讀、存量漂移):它們要一個真的前一版,
++    起點變成空樹時漂移會當成沒有前一版可比,後來新寫就成立的句子反而放行。
++    mark 見 _nodehome_golive。"""
+     gl = _nodehome_golive(repo_root, tip, mark, hook)
+     if gl is None:
+         return base
+     r = _lens_git(repo_root, "merge-base", "--is-ancestor", gl, tip)
+     if r is None or r.returncode != 0:
+         return base                                    # 上線點不在這條歷史上
++    start = _lens_full_sha(repo_root, gl + "^") if golive_too else gl
++    if start is None:    # 沒有前一版:真的是第一個提交;淺層複本的邊界看起來也一樣,那時分不出舊帳,照舊從上線點算
++        start = gl if _git_is_shallow(repo_root) else _EMPTY_TREE_SHA
+     if base in (None, _EMPTY_TREE_SHA):
+-        return gl
++        return start
+     r = _lens_git(repo_root, "merge-base", "--is-ancestor", base, gl)
+-    return gl if (r is not None and r.returncode == 0 and base != gl) else base
++    return start if (r is not None and r.returncode == 0 and base != gl) else base
+ 
+ 
+ def _nodehome_evaluate(repo_root, B, N, changes, cfg, vendored_skip, vault_rel, groups=None, tag_judge=None, staged_route_tests=frozenset(),
+                        srcset_decl=()):
+     """規則一到四的判定。回 dict:blocks=[(類別, 項目)]、reminders=[(類別, 項目)]、pairs=[(檔, 節點)]。
+     B=之前、N=之後;changes=_nodehome_changes 的結果。groups=範圍裡每個提交各自改了哪些路徑(推送前用;
+     規則三只看「同一個提交裡也改了程式」的節點——純整理節點的提交跟改程式的提交一起推,不會被混在一起誤擋)。
+     None=整批當成一個提交(提交前或讀取失敗退路);staged_route_tests只由真正提交前的讀取入口提供。"""
+     reqN, bad_names = _nodehome_required(repo_root, N, cfg, vendored_skip, srcset_decl=srcset_decl)
+     reqB, _ = _nodehome_required(repo_root, B, cfg, vendored_skip, srcset_decl=srcset_decl)
+@@ -67417,28 +67661,28 @@ def cmd_home_check(repo=None, staged=False, diff_range=None):
+             files.add(it)
+         elif kind == "home-removed":
+             files.add(it[0])
+         elif kind in ("foreign", "foreign-awakened"):
+             files.add(it[1]); notes_.add(it[0])
+         elif kind == "route":
+             files.update(it[1]); notes_.add(it[0])
+         else:
+             notes_.add(it[0])
+     kind = "blocked" if blocked and cfg["mode"] == "on" else ("warned" if blocked else "passed")
+-    extra = {}
++    extra = {} if staged else {"checked": len(changes)}
+     if res["pairs"]:
+         extra["pairs"] = [list(x) for x in res["pairs"][:100]]
+     if notes_:
+         extra["notes"] = sorted(notes_)[:50]
+     _gate_event_or_warn(root, "nodehome-check", kind,
+                         f"{mode_word}:新違規 {len(res['blocks'])} 條" + ("(warn 模式不擋)" if blocked and cfg["mode"] == "warn" else ""),
+-                        hard=(kind == "blocked"), nodes=sorted(files)[:50], extra=extra or None)
++                        hard=(kind == "blocked"), nodes=sorted(files)[:50], extra=extra or None, head_sha=None if staged else tip)
+     return 1 if kind == "blocked" else 0
+ 
+ 
+ # ── 筆記形狀擋(Projects/筆記形狀擋_計劃,2026-09-27;Issue 筆記把程式現況寫進脈絡而漂移_rtb實測回饋 d1-d6、d8)──
+ # 筆記不留存程式碼推得出來的東西。這一層只擋形狀固定、機械判得準的兩種(看意思的交給第二層審查員):
+ # ①新寫的程式行號引用(行號一改碼就錯位) ②新寫的 FACT/FLOW/DEP 摘要行沒寫出程式碼答不了的來源。
+ # 只看這次新增或改動的行(d2:舊筆記不回頭清);範圍、上線點、合併照每支檔有家的算法。
+ _NOTE_SHAPE_GOLIVE_MARK = "note-shape --staged"     # 提交前掛鉤裡有這串=這道檢查上線了(上線點截斷用)
+ _NOTE_SHAPE_GATE_VALUES = ("block", "warn", "off")
+ _NS_DOCTOR_SCAN_CAP = 200                            # doctor 事後掃描最多看幾個提交(每個約 20 ms)
+@@ -71496,20 +71740,22 @@ def _ss_scope(repo_root, tip, manual_base=None, remote=None, pushed_ref=None, ol
+     Issues/推送前其他閘的範圍在合過主線時會多算)。
+     - 手動模式(manual_base 給了):<終點> --not <起點>,不排除遠端已有的、不排除淺層邊界、不讀狀態檔。
+     - 推送前模式、遠端名是設定過的遠端:<被推的那一筆> --not --remotes=<遠端名>(常數長度,跟追蹤分支有幾條無關;代碼審 r2 r1:
+       第 1 輪改成逐條列追蹤分支的編號,三萬條時參數超過系統上限、每次推送都被擋);不信它的追蹤分支時(_ss_remote_trust,含遠端名互為前綴、
+       --remotes 樣式會吃到另一個遠端的那兩種:名稱互為前綴、名稱含萬用字元)改成只排除遠端舊值走得到的。
+     - 推送前模式、遠端名不是設定過的遠端(直接給網址):沒有東西可排除,整段走得到的歷史。
+     推送前模式另外排除:同一次推送裡前面的 ref 已經掃完的頂端(done_tips)、淺層版本庫的邊界提交(_ss_extra:最多 _SS_EXCL_MAX 筆)。
+     ★這裡的每一次 git 查詢各帶上限 each 秒(_ss_git_each:20 秒與 budget_sec 取大的)、不吃共用預算★(代碼審 r3 乙組:沒東西要掃的 ref
+     只走到這裡與數提交,它們的時間記進共用預算時,一次推幾十個指到遠端已有提交的 tag 後段就被判沒掃;第 1 輪擔心的「上百個 tag 沒有總上限」
+     改由每一次查詢的上限約束;代碼審 r4 c1:上限要調得動)。"""
++    if manual_base == _EMPTY_TREE_SHA:
++        return {"args": [tip], "desc": "起點是空樹,掃整段歷史", "notes": []}
+     if manual_base is not None:
+         return {"args": [tip, "--not", manual_base], "desc": "", "notes": []}
+     names = _lens_git(repo_root, "remote", timeout=each)
+     if names is None or names.returncode != 0:
+         raise _SsNotScanned("git 列不出設定過的遠端,算不出要掃哪些提交")
+     shown_remote = _out_clean(remote, 120)
+     extra, notes = _ss_extra(_ss_shallow_tips(repo_root, each), done_tips)
+     listed = names.stdout.splitlines()
+     if remote not in listed:
+         return {"args": [tip, *(["--not", *extra] if extra else [])], "desc": "這個遠端沒有追蹤分支可比,掃了整段歷史", "notes": notes}
+@@ -72393,21 +72639,21 @@ def _ss_json_run(repo_root, rng, push_remote, pushed_ref, push_state):
+ 
+ def _ss_main(repo_root, rng, push_remote, pushed_ref, push_state, ctx):
+     """cmd_secret_scan 的本體(外層接例外;ctx["mode"] 一算出來就寫進去,外層靠它分「還不知道閘有沒有開」與「已經知道開著」)。"""
+     a, b = rng
+     push = push_remote is not None
+     # 第 1 步(續):手動模式的起點或終點解不出提交才是用法錯;推送前模式不驗遠端舊值、這一步也不看被推的那一筆是不是提交
+     tip = _lens_full_sha(repo_root, b)
+     if push:
+         base = None if _ZERO_SHA_RE.fullmatch(a) else _lens_full_sha(repo_root, a)
+     else:
+-        base = _lens_full_sha(repo_root, a)
++        base = _EMPTY_TREE_SHA if a == _EMPTY_TREE_SHA else _lens_full_sha(repo_root, a)   # 空樹=掃整段歷史(雲端檢查第一次推送沒有上一版)
+         if tip is None or base is None:
+             print(f"擋下:範圍 {_out_clean(a, 80)}..{_out_clean(b, 80)} 的{'終點' if tip is None else '起點'}在本機解不出提交——範圍寫錯了?", file=sys.stderr)
+             return 2
+     # 第 2 步:讀設定(三版取最嚴)
+     names = _lens_git(repo_root, "remote") if push else None
+     known = push and names is not None and names.returncode == 0 and push_remote in names.stdout.splitlines()
+     mainlines, ml_err = _push_mainlines(repo_root, push_remote if known else None, pushed_ref if push else None)
+     cfg = _ss_settings(repo_root, tip, base, mainlines, ml_err)
+     mode = cfg["mode"] if cfg["mode"] != "off" else ("block" if cfg["pushed_bad"] else "off")
+     ctx.update(mode=None if mode == "off" else mode, tip=tip, budget=cfg["budget"])
+@@ -77087,20 +77333,23 @@ def cmd_note_shape(repo=None, staged=False, diff_range=None, slots_flag=False):
+     _ns_relaxed_record(root, base_where, tip_where, relaxed)
+     if neg_items or neg_fail:
+         _note_shape_negation_emit(root, neg_items, neg_mode, neg_fail)
+     tag_items, tag_fail = _ns_tag_hints_collected(tags, tag_warns, tag_fail)
+     _ns_tag_hints_emit(root, tag_items, tag_fail)
+     ls_items, ls_fail = _ns_lesson_hints_collected(lbox, ls_warns, ls_fail)
+     _ns_lesson_hints_emit(root, ls_items, ls_fail)
+     wd_items, wd_capped, wd_fail = _ns_wording_collected(wbox, wd_warns, wd_fail)
+     _ns_wording_emit(root, wd_items, wd_capped, wd_fail)
+     _ns_close_summary_emit(root, *_ns_close_summary_collect(root, staged, base_where, vault_rel, cfg_text))
++    if not staged and not (viol or errs or sviol or trviol):   # 真的查完而且沒違規:本機帳留一筆,跟「跳過、出錯放行」分得開
++        n = len(box.get("notes") or ())
++        _gate_event_or_warn(root, "note-shape", "passed", f"查過 {n} 篇筆記", head_sha=tip, extra={"checked": n})
+     return rc
+ 
+ 
+ _NS_CLOSE_SUMMARY_CAP = 5           # 一篇最多列幾行摘要
+ _NS_CLOSE_SUMMARY_MAX_NOTES = 50    # 一次提交最多看幾篇(狀態行有動的才看;超過的不看、講一句)
+ 
+ 
+ def _ns_close_summary_candidates(root, vault_rel):
+     """這次暫存、狀態那一行有動的筆記 → [(上一版路徑, 這一版路徑)](修改與改名;新建的不算);git 失敗回 None。"""
+     r = _lens_git(root, "diff", "--no-ext-diff", "--cached", "--name-status", "-z", "-M", "--diff-filter=MR", "-G", "^status:",
+@@ -77811,21 +78060,22 @@ def _note_audit_resolve(root, diff_range, gate_word, gate="note-audit", mark=Non
+     if base is None:
+         if quiet:
+             reasons.append(("none", why))
+         else:
+             _gate_event_or_warn(root, gate, "skipped", why)
+         return None, 0, None
+     if base == _PUSH_START_UNKNOWN:
+         # 起點算不出來(git 查詢失敗):不截上線點、不查;回 (判不了, 說明) 給呼叫端照「判不了」處理(推送閘接漂移檢查代碼審 r3)
+         base = (_PUSH_START_UNKNOWN, why)
+     else:
+-        base = _nodehome_clamp_base(root, base, tip, mark or _NOTE_AUDIT_GOLIVE_MARK, _NOTELINES_PREPUSH)
++        base = _nodehome_clamp_base(root, base, tip, mark or _NOTE_AUDIT_GOLIVE_MARK, _NOTELINES_PREPUSH,
++                                    golive_too=mark not in (_NOTE_REREAD_GOLIVE_MARK, _DRIFT_GOLIVE_MARK))
+     lst = _nodehome_list(root, tip)
+     if lst is None:
+         if quiet:
+             reasons.append(("undecidable", "讀不到頂端提交的檔案清單(git 失敗)"))
+         return None, 0, None
+     vaults = sorted({_vault_slug_of(p) for p in lst[1]} - {None})
+     if not vaults:
+         if quiet:
+             reasons.append(("skipped", "這個專案沒有圖譜"))
+         else:
+@@ -114743,21 +114993,23 @@ def _codeloop_lint_new_step(repo_root, diff_range, tier):
+         if lv.get("autopass"):
+             _gate_failopen(repo_root, "lint-new", lv.get("autopass_reason") or "有檢查命令跑不動")
+         if lv.get("blocked"):
+             return {"blocked": True, "reason_kind": "lint_new",
+                     "reason": lv.get("reason") or "有新增的告警",
+                     "tier": tier, "lint_new": lv}
+         if lv.get("status") == "clean":
+             # 乾淨通過也留一筆(本機帳,_GOV_LOCAL_PAIRS 分流、不進版控帳),看帳才分得出「跑過、乾淨」與「沒跑」
+             # (2026-12-10 C# 實驗:帳裡 lint-new 只有放行那筆,手跑才證明其實每次推送都有跑)
+             # 閘名寫成字面:治理帳分流守衛(t_gov_split_pairs_drift)照字面找 _GOV_LOCAL_PAIRS 每一組的寫入點,常數名它認不得
+-            _gate_event_or_warn(repo_root, "lint-new", "passed", "沒有新增的告警", hard=False)
++            _gate_event_or_warn(repo_root, "lint-new", "passed", "沒有新增的告警", hard=False,
++                                head_sha=_lens_full_sha(repo_root, _diff_range_ends(repo_root, diff_range)[1]),
++                                extra={"ran": list(lv.get("ran") or ())})   # 總表靠它分「這幾條命令真的跑過」
+     return None
+ 
+ 
+ def _codeloop_pitfalls_tier(repo_root, diff_range):
+     """code-loop check 判定的第 3 步:跑 pitfalls --diff <range> --no-lint --json 取分級 → (pitfalls 的資料, tier, pf_fail)。
+     pf_fail 不是 None 表示 pitfalls 失敗(回非零、沒有 JSON、例外),內容是 fail-open 的那個放行 dict,並已記一筆 fail-open 帳。"""
+     import json as _json
+     import subprocess as _sp
+     import sys as _sys
+     try:
+@@ -114801,20 +115053,21 @@ def _codeloop_guard_verdict(repo_root, diff_range=None, at_sha=None, branch=None
+     # 留痕比對座標:優先用傳入的(hook 綁被推送 ref),否則讀 checkout
+     _codeloop_guard_verdict.last_bound = None   # 每次呼叫先清,提早 fail-open 的分支不會拿到上一輪的殘留
+     _codeloop_guard_verdict.last_dispositions = None
+     _codeloop_guard_verdict.last_lint_new = None
+     _codeloop_guard_verdict.last_arch = None
+     _codeloop_guard_verdict.last_security = None
+     _codeloop_guard_verdict.last_e2e = None
+     _codeloop_guard_verdict.last_secgap = None
+     _codeloop_guard_verdict.last_unseen = None
+     _codeloop_guard_verdict.last_tier_deferred = None
++    _codeloop_guard_verdict.last_files = 0      # 分級真的看過幾支檔;提早放行的路都停在 0
+     marker_sha = at_sha or _codeloop_git_head(repo_root)
+     marker_branch = branch or _codeloop_git_branch(repo_root)
+     raw_range = diff_range        # 改寫全零起點之前的原值:合併提交認合進來那一側要拿它比第一個母
+     merge_range = _codeloop_merge_range(repo_root, raw_range, push_old)   # 認合進來那一側用的那一份(--push-old 給了換成遠端舊值起算)
+     merge_cache = {}
+     kg = _CodeloopKg(keep_going or mech_only)  # 收集模式的分流(記下的擋下、算出來的分級);只跑兩道時一律收集
+     _fin = kg.fin                 # 唯一的收尾:所有 return 都經過它(本體在 _codeloop_kg_finish)
+     # 放行時才算沒看的檔(誠實層);diff_range 取收尾當下的值(新分支首推換成真起點之後就用換過的);只跑兩道時不算、不印
+     if not mech_only:   # diff_range 在呼叫當下才讀(閉包),新分支首推換過起點也會用換過的
+         kg.arm_unseen(lambda: setattr(_codeloop_guard_verdict, "last_unseen",
+@@ -114895,20 +115148,22 @@ def _codeloop_guard_verdict(repo_root, diff_range=None, at_sha=None, branch=None
+     # 3. 跑 pitfalls --diff <range> --no-lint --json 取 tier(本體在 _codeloop_pitfalls_tier)
+     # keep_going 下 pitfalls 失敗:表態要它的資料、代碼審留痕要 tier,照現在 fail-open 不判;新增告警閘只看範圍,照跑;前面記下的擋下照算
+     import sys as _sys
+     graphctl = Path(__file__).resolve()
+     data, tier, pf_fail = _codeloop_pitfalls_tier(repo_root, diff_range)
+     _codeloop_guard_verdict.last_secgap = _secgap_unless_judged((data or {}).get("security_gap"), _codeloop_guard_verdict.last_security)
+     if pf_fail is not None:
+         kg.lint_on_pf_fail(lambda: _codeloop_lint_new_step(repo_root, diff_range, "unknown"))
+         return _fin(pf_fail)
+     kg.tier = tier
++    _names = _lens_git(repo_root, "diff", "--no-ext-diff", "--name-only", "-z", diff_range, "--", binary=True)
++    _codeloop_guard_verdict.last_files = _names.stdout.count(b"\0") if _names is not None and _names.returncode == 0 else 0
+ 
+     # advisory 只准用在低風險(r1 外家 finder f4/否決 f3):pre-push 那邊 pitfalls 暫時失敗會空著 tier 而帶旗標,
+     # 這裡自己算出 high 就不認旗標——紅測試重跑一次硬的,紅了照擋。
+     if bound_advisory and tier == "high":
+         bt = _bound_tests_check(repo_root, diff_range, skip=skip_bound, skip_note=skip_note, payload=payload, advisory=False)
+         _codeloop_guard_verdict.last_bound = bt
+         if bt["status"] in ("red", "unfilterable"):
+             _stop = kg.hit({"blocked": True, "reason": bt["reason"] + "(tier=high,--bound-tests-advisory 不適用)", "tier": tier,
+                             "bound_tests": bt}, reason_kind="bound_tests")
+             if _stop:
+@@ -115681,20 +115936,24 @@ def cmd_code_loop(subcmd, note=None, repo=None, as_json=False, diff_range=None,
+             # #19 S1:擋人的那一刻落一筆 hard 帳,由做判定的這一方寫,不是 hook 寫。
+             # #19 S6:逐 ref 的事件要帶那一行真正的 sha(at_sha),不是盲取 HEAD
+             # ——pre-push 是逐 ref 迴圈,同次推多個 ref 時 HEAD 會歸錯。
+             _ex = {"tier": tier}
+             if keep_going:
+                 _ex["blocks"] = _kinds   # 一次判定照舊一筆(統計的筆數意義不變),多放這次記下的種類
+             _gate_event_or_warn(repo_root, "code-loop", "blocked",
+                                 f"tier={tier}:{reason}", hard=True,
+                                 head_sha=at_sha or head_sha, ref=marker_branch,
+                                 extra=_ex)
++        elif _codeloop_guard_verdict.last_files and not (dv or {}).get("error") and not (dv or {}).get("over_budget"):
++            # 分級與表態都真的判完才留(本機帳);出錯放行、沒有新東西的那幾條路不留
++            _gate_event_or_warn(repo_root, "code-loop-check", "passed", f"tier={tier}:{reason}", head_sha=at_sha or head_sha,
++                                extra={"checked": _codeloop_guard_verdict.last_files})
+         if keep_going and not as_json:
+             print("LUMOS-BLOCKS: " + ",".join(_kinds))
+         return 1 if blocked else 0
+ 
+     print(f"擋下:沒有 {subcmd!r} 這個子命令", file=sys.stderr)
+     return 2
+ 
+ 
+ def _cl_say_block(kind, reason, verdict, dv, branch, head_sha, diff_range, marker_branch, at_sha):
+     """code-loop check 印一道擋下的訊息(從 cmd_code_loop 搬出來、內容不變;--keep-going 時每道各叫一次)。"""
+@@ -117750,20 +118009,22 @@ def main():
+     p.add_argument("--pull", action="store_true", help="既有 Lumos clone 也 git pull 拉最新(預設沿用)")
+     p.add_argument("--allow-stale", action="store_true",
+                    help="--pull 拉不到最新時仍沿用現有 clone(預設中止,防靜默降版)")
+     p = sub.add_parser("init", help="在當前 repo 初始化圖譜(建資料夾+.gitignore,預設並裝 pre-commit/pre-push 閘)")
+     p.add_argument("--name", help="vault slug(預設 = repo 資料夾名小寫)")
+     p.add_argument("--force", action="store_true", help="既有 vault 也重裝/更新 hooks 與工具組(vault 內容不動)")
+     p.add_argument("--no-hooks", action="store_true", help="只建圖譜,不 vendor 工具/不裝 hooks(輕量版)")
+     p.add_argument("--no-pull", action="store_true", help="vendor 工具時不 git pull 來源")
+     p.add_argument("--allow-stale", action="store_true",
+                    help="來源拉不到最新時仍沿用現有(預設中止,防靜默降版)")
++    p.add_argument("--stack", metavar="csharp,kotlin", help="新專案:照技術棧一次寫好檢查設定、雲端檢查檔與第一份計劃(可逗號並列;已存在的檔不動)")
++    p.add_argument("--new", dest="new_project", action="store_true", help="配 --stack:專案已經有程式檔也照寫(只補不存在的檔)")
+     p = sub.add_parser("deinit", help="專案層反安裝(對稱 init):拆本 repo 的 hooks/工具組/CLAUDE.md 注入/圖譜")
+     p.add_argument("--keep-graph", action="store_true", help="保留圖譜 vault,其餘照拆")
+     p.add_argument("--dry-run", action="store_true", help="只印會動到什麼,不實際改動")
+     p.add_argument("-y", "--yes", action="store_true", help="跳過互動確認(CI/非互動用)")
+     p.add_argument("--source", help="Lumos 來源 repo 路徑(僅供自我保護比對)")
+ 
+     p = sub.add_parser("teardown", help="一鍵拆機:當前 repo 專案層 + 機器全域(CLI/skills/hooks),保留圖譜")
+     p.add_argument("-y", "--yes", action="store_true", help="跳過互動確認(非互動環境必須)")
+     p.add_argument("--source", help="Lumos 來源 repo 路徑(僅供自我保護比對)")
+ 
+@@ -118479,21 +118740,21 @@ def main():
+         return cmd_teardown(yes=args.yes, source=args.source)
+     if args.cmd == "update":
+         return cmd_update(source=args.source, no_pull=args.no_pull,
+                           allow_stale=args.allow_stale, dry_run=args.dry_run)
+     if args.cmd == "bootstrap":
+         return cmd_bootstrap(lumos_url=args.lumos_url, lumos_home=args.lumos_home, pull=args.pull,
+                              init=args.auto_init, allow_stale=args.allow_stale)
+     if args.cmd == "init":
+         return cmd_init(name=args.name, force=args.force,
+                         with_hooks=not args.no_hooks, no_pull=args.no_pull,
+-                        allow_stale=args.allow_stale)
++                        allow_stale=args.allow_stale, stacks=args.stack, new_project=args.new_project)
+     if args.cmd == "deinit":
+         return cmd_deinit(keep_graph=args.keep_graph, dry_run=args.dry_run,
+                           yes=args.yes, source=args.source)
+     if args.cmd == "prose-lint":
+         return cmd_prose_lint(args.path)
+     if args.cmd == "test-quality":
+         if quality_deployment_error:
+             print(json.dumps({"verdict": "not_assessed", "complete": False,
+                               "reason": quality_deployment_error}, ensure_ascii=False))
+             return 2
+diff --git a/scripts/new_project.py b/scripts/new_project.py
+new file mode 100644
+index 000000000..2677bf533
+--- /dev/null
++++ b/scripts/new_project.py
+@@ -0,0 +1,518 @@
++# SPDX-FileCopyrightText: 2026 Enzo Hsieh
++# SPDX-License-Identifier: MIT
++"""新專案登記表:一列是新專案的一樣東西——要放哪些檔、總表上印什麼、怎麼判斷它真的在跑。
++
++`lumos init --stack` 照它寫檔,`lumos enforcement` 照它印總表。只在工具庫裡用,不裝進使用者專案。
++加一樣東西:在 ITEMS 加一列、範本放 configs/new-project/、把它涵蓋的閘與設定寫進 covers;
++漏了 covers,t_newproj_table_covers_everything 會紅。新的推送閘仍要自己接推送掛鉤與閘名登記,這裡只管放檔與印表。
++主程式用 core 把既有函式交進來(見 scripts/lumos 的 _new_project_core),這支不自己重寫一份。
++"""
++import json
++import os
++import subprocess
++from pathlib import Path
++
++STACKS = {"csharp": "C#", "kotlin": "Kotlin"}
++TEMPLATES = Path(__file__).resolve().parent.parent / "configs" / "new-project"
++PLAN_NAME = "第一個功能_計劃"
++RISK_FILE = ".lumos/risk-paths.json"
++RISK_QUESTION = f"敏感路徑清單({RISK_FILE})列的資料夾,是不是這個專案的登入、權限、付款與個資會放的地方?"
++CONFIG, LINT, LINT_PROJECT = ".lumos/config.json", ".lumos/lint.json", ".lumos/lint-project.json"
++CI_FILE = ".github/workflows/ci.yml"
++VENDORED = ".lumos/vendored.json"      # 工具檔的指紋清單:工具換版就要重新驗到才算
++
++# 狀態 → (圖示, 說法)。順序就是印的順序。前四種沿用防護總表既有的值與圖示,後三種是專案檢查才有的
++STATES = {
++    "degraded": ("⚠️ ", "設定了但跑不了"),
++    "needs-human": ("🙋", "等人決定"),
++    "inactive": ("❌", "沒開"),
++    "unknown": ("❔", "判不出"),
++    "unverified": ("🕒", "設定好了,還沒有真的檢查過的紀錄(推送時有東西可查才會有;第一次推送常沒有上一版可比)"),
++    "active": ("✅", "已生效(真的查過東西,而且放行)"),
++    "not-applicable": ("⬜", "這個專案用不到"),
++}
++
++_RISK_PATHS = {"csharp": ["**/Auth/**", "**/Payments/**", "**/Migrations/**"],
++               "kotlin": ["**/auth/**", "**/payment/**"]}
++_RUN_CMD = {"csharp": "dotnet test --filter FullyQualifiedName~{method} --blame-hang-timeout 120s --blame-hang-dump-type none",
++            "kotlin": "./gradlew :app:testDebugUnitTest --tests '*{method}*'"}
++_PROFILE = {"csharp": "csharp-xunit", "kotlin": "kotlin-junit"}
++_EXT = {"csharp": (".cs",), "kotlin": (".kt",)}
++_LINT_KEY = {"csharp": "cs", "kotlin": "kt"}
++
++
++# ── 寫檔:只有兩種動作(整支新檔、併進 JSON),都不蓋既有的值 ──────────────────────────
++
++def _leaves(root, p):
++    """p 的上層有捷徑指到專案外面:寫下去會寫到別的地方。"""
++    return not p.parent.resolve().is_relative_to(root.resolve())
++
++
++def _put(core, root, rel, text, say):
++    p = root / rel
++    if _leaves(root, p):
++        say(f"  ⚠ {rel} 的上層資料夾是捷徑,指到專案外面,沒寫;要的話自己放")
++        return
++    if os.path.lexists(p):      # 斷掉的捷徑也算已經有了
++        say(f"  · {rel} 已經有了,沒動")
++        return
++    p.parent.mkdir(parents=True, exist_ok=True)
++    core.write_lf(p, text)
++    say(f"  ✓ {rel}")
++
++
++def _merged(old, new):
++    """把 new 缺的鍵補進 old。值是空字串或 null 的也算缺(初始化的設定骨架認不出技術棧時就寫空字串);其他既有的值不動。"""
++    out = dict(old)
++    for k, v in new.items():
++        if out.get(k) in (None, ""):
++            out[k] = v
++        elif isinstance(out[k], dict) and isinstance(v, dict):
++            out[k] = _merged(out[k], v)
++    return out
++
++
++def _put_json(core, root, rel, data, say):
++    p = root / rel
++    if not os.path.lexists(p) or _leaves(root, p):
++        _put(core, root, rel, json.dumps(data, ensure_ascii=False, indent=2) + "\n", say)
++        return
++    try:
++        old = json.loads(p.read_text(encoding="utf-8-sig"))
++    except (OSError, ValueError, RecursionError):
++        old = None
++    if not isinstance(old, dict) or p.is_symlink():
++        say(f"  ⚠ {rel} 讀不懂(不是 JSON 物件)或是捷徑,沒動;修好再跑一次")
++        return
++    new = _merged(old, data)
++    if new == old:
++        say(f"  · {rel} 已經齊了,沒動")
++        return
++    core.write_lf(p, json.dumps(new, ensure_ascii=False, indent=2) + "\n")
++    say(f"  ✓ {rel}(補上缺的,原本的值沒動)")
++
++
++def _tpl(*parts):
++    return TEMPLATES.joinpath(*parts).read_text(encoding="utf-8")
++
++
++def _write_config(cx, say):
++    if len(cx.stacks) == 1:
++        st = cx.stacks[0]
++        base = {"test_profile": _PROFILE[st], "symbol_profile": st, "test": {"run_cmd": _RUN_CMD[st]}}
++    else:   # 兩個技術棧:既有的多平台寫法,root 先都指專案根,之後照實際資料夾改
++        base = {"default_platform": cx.stacks[0], "symbol_profile": cx.stacks[0],
++                "platforms": {st: {"profile": _PROFILE[st], "root": ".", "run_cmd": _RUN_CMD[st]} for st in cx.stacks}}
++    _put_json(cx.core, cx.root, CONFIG, {**base, "secret_scan": {"gate": "block"}}, say)
++
++
++def _write_lint(cx, say):
++    cmds = {"csharp": lambda: {"cs": [cx.core.lint_pack_cmd("csharp")]}, "kotlin": lambda: json.loads(cx.core.kt_lint_template())}
++    data = {}
++    for st in cx.stacks:
++        data.update(cmds[st]())
++    _put_json(cx.core, cx.root, LINT, data, say)
++
++
++def _write_analyzers(cx, say):
++    _put(cx.core, cx.root, "Directory.Build.props", _tpl("csharp", "Directory.Build.props"), say)
++    _put(cx.core, cx.root, "BannedSymbols.txt", _tpl("csharp", "BannedSymbols.txt"), say)
++    _put(cx.core, cx.root, ".editorconfig", "root = true\n\n" + _tpl("csharp", "analyzers.editorconfig"), say)
++    _put_json(cx.core, cx.root, LINT_PROJECT, {"cs": ["{LUMOS} dotnet-sarif --project . --out-dir {LINT_SARIF_DIR}"]}, say)
++
++
++def _write_risk_paths(cx, say):
++    _put(cx.core, cx.root, RISK_FILE,
++         json.dumps({"paths": [p for st in cx.stacks for p in _RISK_PATHS[st]]}, ensure_ascii=False, indent=2) + "\n", say)
++
++
++def ci_text(stacks):
++    return "".join(_tpl("ci", f"{part}.yml") for part in ("head", *stacks, "tail"))
++
++
++_CI_BUILD = {"csharp": "dotnet test", "kotlin": "gradlew test"}
++
++
++def _write_ci(cx, say):
++    p = cx.root / CI_FILE
++    miss = [STACKS[st] for st in cx.stacks if p.is_file() and _CI_BUILD[st] not in p.read_text(encoding="utf-8", errors="replace")]
++    _put(cx.core, cx.root, CI_FILE, ci_text(cx.stacks), say)
++    if miss:
++        say(f"  ⚠ {CI_FILE} 裡沒有 {'、'.join(miss)} 的建置與測試,雲端不會跑它;照 configs/new-project/ci/ 的範本自己加那一步")
++
++
++# ── 狀態判斷:唯讀,不執行專案宣告的命令 ─────────────────────────────────────────
++
++class Context:
++    """判狀態要用的東西,每種只讀一次。core 是主程式交進來的既有函式。"""
++
++    def __init__(self, core, root, stacks=None, layers=None):
++        self.core, self.root = core, Path(root)
++        self.exts = core.ext_counts(self.root)
++        self.config, self.config_bad = self._json(CONFIG)
++        self.lint, self.lint_bad = self._json(LINT)
++        self.lint_project, self.lint_project_bad = self._json(LINT_PROJECT)
++        self.stacks = tuple(stacks) if stacks else self._guess_stacks()
++        self.layers = layers or {}
++        self._events, self._same = None, {}
++
++    def _json(self, rel):
++        p = self.root / rel
++        if not p.exists():
++            return {}, None
++        try:
++            d = json.loads(p.read_text(encoding="utf-8-sig"))
++        except (OSError, ValueError, RecursionError) as e:
++            return {}, f"{rel} 讀不懂({e.__class__.__name__})"
++        return (d, None) if isinstance(d, dict) else ({}, f"{rel} 最外層不是物件")
++
++    def _guess_stacks(self):
++        plats = self.config.get("platforms")
++        names = [self.config.get("test_profile")] + [v.get("profile") for v in (plats.values() if isinstance(plats, dict) else ()) if isinstance(v, dict)]
++        return tuple(st for st in STACKS if any(self.exts.get(e) for e in _EXT[st]) or _PROFILE[st] in names or _LINT_KEY[st] in self.lint)
++
++    def has_code(self, stack=None):
++        return any(self.exts.get(e) for st in ([stack] if stack else self.stacks) for e in _EXT[st])
++
++    def gate_mode(self, section):
++        """設定裡 <section>.gate 的值;沒寫回 None,寫的不是字串回 "?"。"""
++        sec = self.config.get(section)
++        if sec is None:
++            return None
++        v = sec.get("gate") if isinstance(sec, dict) else "?"
++        return v if v is None or isinstance(v, str) else "?"
++
++    def tool(self, name):
++        return self.core.resolve_tool(name, self.root)[0] is not None
++
++    def events(self):
++        if self._events is None:
++            self._events = self.core.local_events(self.root)
++        return self._events
++
++    def blobs_same(self, sha, files):
++        """files 在 sha 那一版與現在的內容指紋是不是一樣。git 算不出來回 None。"""
++        key = (sha, tuple(files))
++        if key not in self._same:
++            self._same[key] = self._blobs_now(sha, files)
++        return self._same[key]
++
++    def _blobs_now(self, sha, files):
++        def git(*a):
++            return subprocess.run(["git", "-C", str(self.root), *a], capture_output=True, text=True, errors="replace", timeout=5, check=False)
++        try:
++            tree = git("ls-tree", "-r", sha, "--", *files)
++            here = [f for f in files if (self.root / f).is_file()]
++            now = git("hash-object", "--", *here) if here else None
++        except (OSError, subprocess.SubprocessError):
++            return None
++        if tree.returncode or (now and now.returncode):
++            return None
++        then = {ln.split("\t", 1)[1]: ln.split()[2] for ln in tree.stdout.splitlines()}
++        return then == dict(zip(here, now.stdout.split() if now else [], strict=False))
++
++    def hooked(self):
++        return self.layers.get("git-pre-push") == "active"
++
++    def evidence(self, match, files):
++        """最近一次推送時跑完並放行的紀錄(match 挑事件),而且那一版的 files 與工具檔清單跟現在一樣 → (狀態, 一句)。
++        只認帶推送編號的:手動跑一次不代表推送時會跑。"""
++        got = [e for e in self.events() if e.get("attempt_id") and match(e)]
++        if not got:
++            return "unverified", ""
++        last = got[-1]
++        when = str(last.get("ts", ""))[:16].replace("T", " ")
++        same = self.blobs_same(last.get("head_sha") or "", (*files, VENDORED))
++        if same is None:
++            return "unknown", f"有一筆 {when} 的紀錄,但 git 算不出那之後設定有沒有改過"
++        return ("active", f"最近一次 {when}") if same else ("unverified", f"最近一次是 {when},之後設定或工具改過、還沒重跑")
++
++
++_NO_HOOK = "推送前掛鉤沒接上,在專案根跑 lumos init --force"
++
++def _saw(gate, work, kinds=("passed",), **same):
++    """這道檢查「真的查完、放行、而且真的看過東西」的那種紀錄。work:記看了幾樣的欄位,0 不算;same:另外要相等的欄位。"""
++    return lambda e: (e.get("gate") == gate and e.get("kind") in kinds and (work is None or (e.get(work) or 0) > 0)
++                      and all(e.get(k) == v for k, v in same.items()))
++
++
++def _push_gate(match, section=None, files=(CONFIG,)):
++    """推送前每次都跑的那種:掛鉤接著、沒被設成關,而且本機帳有它自己寫的查完紀錄。"""
++    def state(cx):
++        if not cx.hooked():
++            return "degraded", _NO_HOOK
++        mode = cx.gate_mode(section) if section else None
++        if cx.config_bad:
++            return "degraded", cx.config_bad
++        if mode == "off":
++            return "inactive", f"{CONFIG} 的 {section}.gate 設成 off"
++        st, why = cx.evidence(match, files)
++        return st, ";".join(x for x in (why, "設成只提醒,不會擋" if mode == "warn" else "") if x)
++    return state
++
++
++def _tool_gate(section, gate, tool, install, work):
++    """要專案打開、又要外部工具的那種。work:通過紀錄裡「真的看了幾筆」的欄位,0 筆不算跑過。"""
++    def state(cx):
++        mode = cx.gate_mode(section)
++        if cx.config_bad:
++            return "degraded", cx.config_bad
++        if mode in (None, "off"):
++            return "inactive", ""
++        if mode not in ("block", "warn"):
++            return "degraded", f"{CONFIG} 的 {section}.gate 寫的不是 block、warn、off"
++        if not cx.tool(tool):
++            return "degraded", f"這台沒裝 {tool},所以沒在檢查。lumos 不會代裝,要裝的話:{install}"
++        if not cx.hooked():
++            return "degraded", _NO_HOOK
++        st, why = cx.evidence(_saw(gate, work), (CONFIG,))
++        return st, ";".join(x for x in (why, "設成只提醒,不會擋" if mode == "warn" else "") if x)
++    return state
++
++
++def _lint_state(stack, tools, which):
++    """靜態檢查:有宣告、工具在、最近一次通過的那次真的跑過這幾條命令。"""
++    def state(cx):
++        rel = LINT if which == "lint" else LINT_PROJECT
++        bad = cx.lint_bad if which == "lint" else cx.lint_project_bad
++        if bad:
++            return "degraded", bad
++        cmds = (cx.lint if which == "lint" else cx.lint_project).get(_LINT_KEY[stack])
++        if not cmds:
++            return "inactive", f"{rel} 沒有 {_LINT_KEY[stack]} 這一鍵"
++        text = " ".join(map(str, cmds))
++        missing = [f"{t}({how})" for t, how in tools.items() if t in text and not cx.tool("dotnet" if t == "dotnet-sarif" else t)]
++        if missing:
++            return "degraded", "這台沒裝 " + "、".join(missing) + ",所以沒在檢查。lumos 不會代裝"
++        if cx.gate_mode("lint_new") == "off":
++            return "inactive", f"{CONFIG} 的 lint_new.gate 設成 off"
++        if not cx.hooked():
++            return "degraded", _NO_HOOK
++        if not cx.has_code(stack):
++            return "unverified", f"還沒有 {STACKS[stack]} 程式可查;加了程式、推送一次就驗得到"
++        st, why = cx.evidence(lambda e: e.get("gate") == "lint-new" and e.get("kind") == "passed"
++                           and set(map(str, cmds)) <= set(e.get("ran") or ()), (CONFIG, rel, "Directory.Build.props", "BannedSymbols.txt", ".editorconfig"))
++        return st, why
++    return state
++
++
++_CODE_LOOP, _DOCTOR = _saw("code-loop-check", "checked"), _saw("doctor-run", "checked", ("ran",), issues=0)
++
++
++def _risk_state(cx):
++    paths, state, why = cx.core.risk_paths(cx.root)
++    if state == "missing":
++        return "inactive", ""
++    if state != "ok":
++        return "degraded", f"{RISK_FILE} 讀不懂:{why}"
++    q = next((q for q in cx.core.questions(cx.root) if q.get("text", "").startswith("敏感路徑清單")), None)
++    if q and q.get("status") not in ("已決", "已驗"):
++        return "needs-human", f"清單現在是 {'、'.join(p for p in paths if p.endswith('/**')) or '空的'},對不對要人答。題目在 {q['note']} 的 {q['id']}"
++    return _push_gate(_CODE_LOOP, files=(RISK_FILE,))(cx)
++
++
++def _tests_state(cx):
++    cfg, plats = cx.config, cx.config.get("platforms")
++    if cx.config_bad:
++        return "degraded", cx.config_bad
++    cmds = [v.get("run_cmd") for v in plats.values() if isinstance(v, dict)] if isinstance(plats, dict) else [(cfg.get("test") or {}).get("run_cmd")]
++    if not cmds or not all(cmds):
++        return "inactive", "沒寫跑單一測試的指令"
++    return "unverified", "指令寫好了;總表不執行它,要驗就挑一支測試照指令跑一次"
++
++
++def _ci_state(cx):
++    d = cx.root / ".github" / "workflows"
++    names = sorted(p.name for p in d.glob("*.y*ml")) if d.is_dir() else []
++    if not names:
++        return "inactive", ""
++    green = cx.core.ci_green(cx.root)      # (提交編號, 時間);那之後檢查檔改過就不算
++    if green and cx.blobs_same(green[0], tuple(f".github/workflows/{n}" for n in names)):
++        return "active", f"{'、'.join(names)};最近一次綠燈 {green[1]}"
++    return ("unknown", f"有 {'、'.join(names)};雲端跑得怎樣這裡看不到,推上去後到 GitHub 看,或跑 lumos ci-wait")
++
++
++def _toolkit_state(cx):
++    bad = cx.core.toolkit_problems(cx.root)
++    if bad is None:
++        return "not-applicable", "這是工具庫本身,或沒有安裝紀錄"
++    if bad:
++        return "degraded", "跟安裝時不一樣:" + "、".join(bad)
++    if not cx.hooked():
++        return "degraded", "每支都跟安裝時一樣,但" + _NO_HOOK
++    st, why = cx.evidence(_DOCTOR, ())
++    return st, "每支都跟安裝時一樣;" + (why.replace("最近一次", "專案內附的 lumos 最近一次跑完健檢") or "推送一次就會用內附的 lumos 真的跑一次健檢")
++
++
++def _commit_state(cx):
++    if cx.layers.get("git-pre-commit") != "active":
++        return "degraded", "提交前掛鉤沒接上,在專案根跑 lumos init --force"
++    return "unverified", "每次提交都會跑,但它不留紀錄,這張表驗不到"
++
++
++def _anchor_state(cx):
++    if not cx.hooked():
++        return "degraded", _NO_HOOK
++    st = cx.layers.get("anchor-baseline")
++    return {"active": ("active", "剛剛比過一次,簽章都對得上"), "degraded": ("degraded", "有檔跟簽章不符,跑 lumos anchor verify 看是哪一支")}.get(st, ("inactive", ""))
++
++
++def _security_state(cx):
++    n = cx.core.security_count(cx.root)
++    if n is None:
++        return "unknown", "圖譜讀不到"
++    return ("unverified", f"登記了 {n} 條;證據齊不齊看 lumos security list") if n else ("inactive", "還沒登記任何一條")
++
++
++def _file_opt(rel, need_ext=None):
++    def state(cx):
++        if (cx.root / rel).is_file():
++            return "unverified", f"有 {rel};這張表不判它跑得如何"
++        return "inactive", ""
++    return state
++
++
++def _config_opt(key):
++    def state(cx):
++        return ("unverified", f"{CONFIG} 有 {key};這張表不判它跑得如何") if cx.config.get(key) else ("inactive", "")
++    return state
++
++
++def _room_state(cx):
++    if not cx.core.uses_room(cx.root):
++        return "not-applicable", "沒看到 Room 資料庫"
++    return _push_gate(_saw("room-guard", "databases"), "room_guard")(cx)
++
++
++def _i(name, catches, misses, how, state, covers, stacks=None, write=None):
++    return {"name": name, "catches": catches, "misses": misses, "how": how, "state": state,
++            "covers": covers, "stacks": stacks, "write": write}
++
++
++# ── 登記表 ───────────────────────────────────────────────────────────────
++# covers 的寫法:gate:<推送掛鉤的閘名>、file:<.lumos 底下的檔>、key:<設定段>、known:<治理帳閘名>
++ITEMS = (
++    _i("單一測試怎麼跑", "合約與條款綁的測試,推送前真的跑", "測試本身寫得好不好", f"在 {CONFIG} 寫 test.run_cmd",
++       _tests_state, ("file:config.json", "known:bound-tests"), write=_write_config),
++    _i("秘密掃描", "推上去的提交裡的金鑰、權杖、連線字串", "自己拼湊的密碼、放在圖片或太大的檔裡的", f'在 {CONFIG} 寫 "secret_scan": {{"gate": "block"}}',
++       _tool_gate("secret_scan", "secret-scan", "gitleaks", "brew install gitleaks", "content_commits"), ("gate:secret-scan", "key:secret_scan", "known:secret-scan")),
++    _i("C# 規則包", "空的例外處理這類看一支檔就知道的寫法", "要看型別或整個專案才知道的", "手冊:csharp-idioms 的〈檢查閘接法〉",
++       _lint_state("csharp", {"ast-grep": "brew install ast-grep"}, "lint"),
++       ("file:lint.json", "file:lint-waivers.json", "key:lint_new", "known:lint-new", "known:stop-lint"), ("csharp",), _write_lint),
++    _i("C# 分析器", "本地時鐘、浮點轉金額、同步等非同步、async void、沒帶文化的轉字串",
++       "欄位直接宣告成浮點、端點忘了收取消權杖;第一次建置會連網下載分析器套件", "手冊:csharp-idioms 的〈檢查閘接法〉",
++       _lint_state("csharp", {"dotnet-sarif": "裝 .NET SDK"}, "project"), ("file:lint-project.json",), ("csharp",), _write_analyzers),
++    _i("Kotlin 規則包與 detekt", "全域協程、卡住執行緒的等待、空的例外處理、對外公開可改的狀態",
++       "本地時鐘、浮點算金額、權杖寫進記錄、強制解空值、收集狀態沒跟生命週期(2026-12-25 的 9 個壞寫法只抓到 4 個,這 5 個都漏)",
++       "跑 lumos doctor,照印出來的範本貼", _lint_state("kotlin", {"ast-grep": "brew install ast-grep", "detekt": "brew install detekt"}, "lint"),
++       ("file:lint.json", "file:lint-deps.json", "file:lint-watch.json"), ("kotlin",), _write_lint),
++    _i("敏感路徑", "改到登入、付款這些資料夾時,一定要走最高級的代碼審", "清單沒列到的地方;檔案放錯資料夾", f'寫 {RISK_FILE}:{{"paths": ["**/Payments/**"]}}',
++       _risk_state, ("file:risk-paths.json",), write=_write_risk_paths),
++    _i("雲端檢查", "跳過本機掛鉤推上來的東西;別台機器建不起來的", "規則包與 detekt 只在本機跑", "照手冊〈安裝維運〉的雲端檢查範本放一份",
++       _ci_state, ("known:ci",), write=_write_ci),
++    _i("提交前檢查", "改了程式卻沒更新筆記就提交", "筆記寫得對不對", "跑 lumos init --force 接回掛鉤", _commit_state, ()),
++    _i("代碼審判定", "高風險改動沒審過、題目沒回答、改到的判斷沒有測試守", "審的人沒看出來的", "跑 lumos init --force 接回掛鉤",
++       _push_gate(_CODE_LOOP), ("gate:code-loop", "known:code-loop", "known:code-loop-check", "known:code-loop-pass", "known:pitfalls", "known:choice-kill", "known:situation-rule", "key:stack_questions", "key:evidence_pack")),
++    _i("規格閘", "計劃的條款沒綁測試、風險高沒簽預期值", "條款本身寫錯需求", "跑 lumos init --force 接回掛鉤",
++       _push_gate(_saw("spec-gate", "checked")), ("gate:spec-gate", "known:spec-gate", "known:signoff")),
++    _i("圖譜健檢", "斷掉的連結、沒有測試的合約", "筆記內容寫錯", "跑 lumos init --force 接回掛鉤",
++       _push_gate(_DOCTOR), ("gate:doctor", "known:doctor-run")),
++    _i("每支檔有家", "新程式檔沒有一篇管它的筆記", "筆記寫得對不對", "跑 lumos init --force 接回掛鉤",
++       _push_gate(_saw("nodehome-check", "checked"), "node_home"), ("gate:home", "key:node_home", "known:nodehome-check")),
++    _i("筆記形狀", "沒寫來源的現況句、會過期的行號", "有來源但寫錯的句子", "跑 lumos init --force 接回掛鉤",
++       _push_gate(_saw("note-shape", "checked"), "note_shape"), ("gate:note-shape", "key:note_shape", "known:note-shape", "key:note_lint")),
++    _i("存量漂移", "狀態改了、舊句子沒跟著改", "跟狀態無關的過期句子", "跑 lumos init --force 接回掛鉤",
++       _push_gate(_saw("drift-check", "code_files", state="done"), "drift_check"), ("gate:drift", "key:drift_check", "known:drift-check")),
++    _i("回頭重讀", "改了程式,管它的筆記沒人對照過", "對照的人看漏的", "跑 lumos init --force 接回掛鉤",
++       _push_gate(_saw("note-reread", None, ("covered", "reminded")), "note_reread"), ("gate:reread", "key:note_reread", "known:note-reread")),
++    _i("工具檔完整", "專案裡的 lumos 工具檔少了或被改過", "安裝來源本身就壞掉", "跑 lumos update", _toolkit_state, ("file:vendored.json",)),
++    _i("裁判檔防竄改", "掛鉤與判定程式被偷改", "簽的人自己放行的", '跑 lumos anchor approve --note "理由"', _anchor_state,
++       ("gate:anchor", "gate:anchor-baseline", "known:anchor", "known:anchor-approve")),
++    _i("資安護欄", "登入、權限、付款、個資的功能缺證據", "沒登記的功能整個不判", "手冊:lumos-project-notes 的〈資安護欄〉", _security_state,
++       ("key:security_evidence", "file:security-approvals.jsonl", "file:security-tools.json", "known:security-evidence")),
++    _i("介面契約比對", "對外介面刪欄位、改型別這種會弄壞呼叫端的改動", "行為變了但介面長一樣", "手冊:lumos-project-notes 的〈代碼審與推送〉contract_diff",
++       _tool_gate("contract_diff", "contract-diff", "oasdiff", "brew install oasdiff", "compared"), ("gate:contract-diff", "key:contract_diff", "known:contract-diff"), ("csharp",)),
++    _i("Room 升級守衛", "改了資料表卻沒有升級測試", "升級測試本身寫錯", "有 Room 就自動查", _room_state, ("gate:room-guard", "key:room_guard", "known:room-guard"), ("kotlin",)),
++    _i("手機端到端驗收", "改了畫面卻沒在實機上走過", "沒寫流程的畫面", "手冊:lumos-android-evidence 的〈端到端驗收〉", _file_opt(".lumos/macrobench.json"),
++       ("file:macrobench.json", "file:macrobench-thresholds.json", "file:macrobench-baseline.json", "known:android-e2e"), ("kotlin",)),
++    _i("部署後驗收", "部署完沒人看正式環境好不好", "沒列進清單的服務", "手冊:lumos-project-notes 的〈安裝維運〉部署後驗收", _file_opt(".lumos/deploy-checks.json"),
++       ("file:deploy-checks.json", "known:deploy-verify", "known:deploy-stop")),
++    _i("目標架構", "新程式沒照講好的分層寫", "範圍外的舊程式", "跑 lumos arch-template csharp 或 android", _config_opt("arch_targets"), ("file:arch-legacy.json",)),
++)
++
++# 刻意不上表的:每一組一個理由。新的閘或設定檔要嘛進某一列的 covers,要嘛進這裡
++NOT_LISTED = {
++    "工具自己產的資料或快取,不是要人開的檢查": ("file:cochange.json", "file:testmap.json", "file:compose-metrics.json", "file:compose-baseline.json"),
++    "效能假設檔只提醒、不擋,要用時由計劃帶出來": ("file:perf-assumptions.json",),
++    "圖譜健檢裡的一段,整道看「圖譜健檢」那一列": (
++        "known:L2", "known:check-cascade", "known:check-revisit", "known:check-e1", "known:check-e2", "known:check-e3", "known:check-lint-decl",
++        "known:check-j", "known:check-k", "known:check-p2", "known:check-p2s", "known:check-p2t", "known:check-r", "known:check-s", "known:check-s2",
++        "known:check-s3", "known:check-s4", "known:check-s5", "known:check-s6", "known:check-s7", "known:check-s8", "known:check-s9",
++        "known:check-s10", "known:check-s11", "known:check-s16"),
++    "審查過程自己的記帳,結果看「代碼審判定」與「規格閘」兩列": (
++        "known:canary", "known:design-loop", "known:fix-check", "known:loop-retro", "known:residual-ask", "known:guard-audit", "known:kill",
++        "known:note-audit", "known:escape-auto"),
++    "工具自己的內務或只提醒不擋": ("known:delguard", "known:ledger", "known:ledger-growth", "known:daily-wrapper", "known:prepush-summary"),
++    "調整既有檢查的細項,關掉它不會少一道檢查": ("file:impact.json", "file:test-layers.json", "key:review_basis", "key:note_audit"),
++}
++
++
++def rows(core, root, stacks=None, layers=None):
++    """總表的每一列 → [{name, state, evidence, catches, misses, how}]。一列判不出來不拖垮整張。"""
++    cx = Context(core, root, stacks, layers)
++    out = []
++    for it in ITEMS:
++        if it["stacks"] and not set(it["stacks"]) & set(cx.stacks):
++            st, why = "not-applicable", f"沒有 {'、'.join(STACKS[s] for s in it['stacks'])} 程式"
++        else:
++            try:
++                st, why = it["state"](cx)
++            except (OSError, ValueError, LookupError, TypeError, AttributeError, subprocess.SubprocessError, RecursionError) as e:   # 判不出來要照實講,不當成通過
++                st, why = "unknown", f"判斷時出錯:{e.__class__.__name__}"
++        out.append({k: it[k] for k in ("name", "catches", "misses", "how")} | {"state": st, "evidence": why})
++    return out, cx
++
++
++def table(rs, stacks):
++    """總表的文字。"""
++    who = "、".join(STACKS[s] for s in stacks) or "還認不出技術棧"
++    n = sum(r["state"] == "active" for r in rs)
++    used = [r for r in rs if r["state"] != "not-applicable"]
++    out = [f"專案檢查總表({who}):{len(used)} 項裡有 {n} 項在這台真的跑過並通過", ""]
++    for st, (mark, label) in STATES.items():
++        group = [r for r in rs if r["state"] == st]
++        if not group:
++            continue
++        if st == "not-applicable":
++            out.append(f"{mark} {label}:" + "、".join(r["name"] for r in group))
++            continue
++        out.append(f"{mark} {label}")
++        for r in group:
++            out.append(f"   {r['name']}" + (f" — {r['evidence']}" if r["evidence"] else ""))
++            out.append(f"      抓:{r['catches']}。抓不到:{r['misses']}")
++            if st == "inactive":
++                out.append(f"      怎麼開:{r['how']}")
++        out.append("")
++    return "\n".join(out).rstrip() + "\n"
++
++
++def write_files(core, root, stacks, say=print):
++    """照登記表寫檔(圖譜裡的第一份計劃不在這裡,要等圖譜建好)。"""
++    cx = Context(core, root, stacks)
++    done = set()
++    for it in ITEMS:
++        w = it["write"]
++        if w and w not in done and (not it["stacks"] or set(it["stacks"]) & set(stacks)):
++            done.add(w)
++            w(cx, say)
++
++
++def fill_plan(text, stacks):
++    """既有的計劃骨架 → 第一份計劃:〈依據來源〉先記下初始化替人選的那一個機制(空表會被規格閘擋下第一次推送),
++    結尾加一節測試從哪裡抄。"""
++    head = "| 機制 | 依據 | 出處 |\n|---|---|---|\n"
++    row = f"| 敏感路徑起始清單 | 初始化照技術棧常見的資料夾名給的起始版,對不對由 Q1 請人答 | `{RISK_FILE}` |\n"
++    where = {"csharp": "csharp-idioms", "kotlin": "kotlin-idioms"}
++    lines = "\n".join(f"- {STACKS[s]}:技能 {where[s]} 的 test-templates.md" for s in stacks)
++    return (text.replace(head, head + row, 1).rstrip("\n")
++            + "\n\n## 測試範本\n\n先寫會紅的測試再寫程式。照抄用的範本在:\n\n" + lines + "\n")

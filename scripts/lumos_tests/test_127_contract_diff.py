@@ -756,12 +756,12 @@ def t_contract_diff_base_selection():
     rc, out = _cd_run(root, *_ss_push(root, old="0" * 40), helper=helper)
     ev = _cd_gov(root, "passed", "local")
     check("S16 推功能分支、頂端就在遠端主線上 → 離開碼 0、一行含「已在主線上」、工具執行 0 次、本機帳 why 是 on-mainline",
-          rc == 0 and "已在主線上" in out and _cd_calls(helper, None) == [] and [e.get("why") for _b, e in ev] == ["on-mainline"], f"rc={rc} {out} {ev}")
+          rc == 0 and "已在主線上" in out and _cd_calls(helper, None) == [] and [(e.get("why"), e.get("undecided")) for _b, e in ev] == [("on-mainline", 0)], f"rc={rc} {out} {ev}")
     root = _cd_repo(push_main=False, branch=None)
     rc, out = _cd_run(root, *_ss_push(root, ref="refs/heads/main"), helper=helper)
     ev = _cd_gov(root, "passed", "local")
     check("S16 沒有任何遠端主線、遠端舊值全零、不是淺層 → 離開碼 0、一行含「沒有基準」、工具執行 0 次、why 是 no-base",
-          rc == 0 and "沒有基準" in out and _cd_calls(helper, None) == [] and [e.get("why") for _b, e in ev] == ["no-base"], f"rc={rc} {out} {ev}")
+          rc == 0 and "沒有基準" in out and _cd_calls(helper, None) == [] and [(e.get("why"), e.get("undecided")) for _b, e in ev] == [("no-base", 0)], f"rc={rc} {out} {ev}")
     m = _load_lumos_module()
     root = _cd_repo()
     _cd_change(root)
@@ -950,6 +950,7 @@ def t_contract_diff_warn_mode():
     check("S22 只提醒:離開碼 0、第一行以「提醒:」開頭、沒有「擋下:」", rc == 0 and first.startswith("提醒:") and "擋下:" not in out, f"rc={rc} {out[:300]}")
     check("S22 訊息列出那一筆(規則代號與端點)", "response-required-property-removed" in out and "/orders/{id}" in out, out[-400:])
     check("S22 版控帳一筆 warned、沒有 blocked", len(_cd_gov(root, "warned", "repo")) == 1 and not _cd_gov(root, "blocked"), str(_cd_gov(root)))
+    check("S22 有破壞、但每一支都比完:紀錄寫明沒有判不了的", [e.get("undecided", "沒寫") for _b, e in _cd_gov(root, "warned", "repo")] == [0], str(_cd_gov(root)))
 
 
 
