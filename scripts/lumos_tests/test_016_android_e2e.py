@@ -2067,7 +2067,11 @@ def t_android_e2e_record_scan():
             r = _e2eg_run(root, "android-e2e", "waive", *args)
             check(f"e2e scan ①:waive {' '.join(args)} 遇到遞迴爆掉的紀錄不崩", "Traceback" not in r.stderr and r.returncode in (0, 1, 2),
                   r.stderr[-300:])
-    with tempfile.TemporaryDirectory() as td:   # ②
+    # ② 驗的是份數上限:兩邊的時間上限先放寬,不然電腦忙時掛鉤那邊(整支共用一份額度,前一段已經用掉)先到時間、兩邊讀到的份數不同;
+    # 時間上限由 ③ 專門驗
+    from unittest import mock as _mock
+    wide = {"_E2E_RECORD_SCAN_SEC": 600.0, "_inner_budget": lambda *_a, **_k: 600.0}
+    with _mock.patch.object(m, "E2E_RECORD_SCAN_SEC", 600.0), _mock.patch.dict(ns, wide), tempfile.TemporaryDirectory() as td:   # ②
         root = _e2eg_proj(td, vault=True)
         recs = root / ".lumos" / "e2e-records"
         recs.mkdir(parents=True)
