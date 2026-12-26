@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-08-22
-updated: 2026-12-25
+updated: 2026-12-26
 about_code_stamp: batch-2026-08-23/2026-08-23/5461ed371d06
 self_audit: sonnet/2026-08-30
 responsibility: 負責推送前與 CI 跑哪些測試:合約測試閘(綁了 [test:] 的測試當場跑)、推送前掛鉤的閘順序與一次列出全部擋下原因、CI 的範圍判定與測試要的外部工具安裝;不負責各道閘自己的判定(歸各閘的家)
@@ -24,13 +24,13 @@ summary: |-
   WHY:_classify_test_refs 多一個呼叫者:note-shape 的筆記測試綁定第①道,名稱逐一重包成 `[test:名]` 再交(同修正關卡),判 real 才算指得到 [出處:2026-10-03 [[Projects/筆記測試綁定要存在_計劃]]] [因:判存在不另寫第二套] [test:t_note_shape_test_refs_touched_note]
   WHY:[2026-10-02 Projects/代碼審修正關卡第0步_計劃]「`[test:]` → resolve_test_refs → 名稱規則(2026-10-15 起是 _test_name_ok,原本是白名單)→ real/fake/dangling/bad-name」抽成 `_classify_test_refs`(修正關卡第 3 項也用),判定不變;修正關卡在自己建的隔離工作樹裡呼叫 `_bound_tests_check`(帳與測試快取落在樹裡、跟著刪) [出處:Projects/代碼審修正關卡第0步_計劃] [因:推送前合約測試閘與修正關卡第 3 項要用同一套判法,分開寫會漂]
   KEY:★INVARIANT★ code-loop check 對 impact 固定席上合約綁的測試逐支真跑,任一紅/懸空(dangling/fake)/方法名不合法/★證不出跑過(unfilterable)★ → blocked=True rc1;沒 run_cmd/diff 算不出/無固定席/沒綁 → 不擋但寫 gate=bound-tests 帳 [test:t_bound_tests_gate] [audit:sonnet/2026-08-22]
-  KEY:★閘不得把「指令回成功」當「測試跑過」★(2026-09-09 消費專案接入靜默失效 [F];r1 代碼審把判準整條換掉):主力證據是★逐支看測試工具自己的輸出有沒有說「執行了 N 支(N≥1)」★(_RAN_EVIDENCE,只填實測過「跑 1 支」與「跑 0 支」兩種輸出的 profile:swift-xctest/csharp-xunit/node-jest(node-vitest 共用同一條)/playwright/python;★C# 例外(2026-12-07)★:csharp-xunit 那列不再算證據,C# 改讀結果檔、照綁定名比對類別與方法,見下面〈C# 讀結果檔〉);沒有樣式可比的 profile 才退回過濾能力冒煙測試(拿不存在的測試名跑一次看回不回 0)。任一支證不出來 → 狀態 unfilterable、不報綠,擋的路徑上跟紅一樣擋 [test:t_bound_tests_unproven_blocks_push]
+  KEY:★閘不得把「指令回成功」當「測試跑過」★(2026-09-09 消費專案接入靜默失效 [F];r1 代碼審把判準整條換掉):主力證據是★逐支看測試工具自己的輸出有沒有說「執行了 N 支(N≥1)」★(_RAN_EVIDENCE,只填實測過「跑 1 支」與「跑 0 支」兩種輸出的 profile:swift-xctest/csharp-xunit/node-jest(node-vitest 共用同一條)/playwright/python;★C# 例外(2026-12-07)★:csharp-xunit 那列不再算證據,C# 改讀結果檔、照綁定名比對類別與方法,見下面〈C# 讀結果檔〉;★Swift 另加一道(2026-12-26)★:有支數還要看綁的那支自己的逐支結果行,見講 Swift 逐支結果行的那條 WHY);沒有樣式可比的 profile 才退回過濾能力冒煙測試(拿不存在的測試名跑一次看回不回 0)。任一支證不出來 → 狀態 unfilterable、不報綠,擋的路徑上跟紅一樣擋 [test:t_bound_tests_unproven_blocks_push]
   KEY:為什麼不是只用冒煙測試(同上,r1 實測推翻第一版):★大多數測試工具都分不出「測試不存在」與「測試通過」★——xcodebuild 三段 -only-testing 但方法名打錯回 0、dotnet test --filter 對不到回 0、jest -t 對不到回 0;只有 pytest(回 5)分得出來。只靠冒煙測試等於把最常見的幾種棧全判成不可信,不是擋錯人就是等於沒擋 [test:t_bound_tests_rejects_unfilterable_cmd]
   KEY:★xcodebuild 帶 -quiet 時跑 1 支跟跑 0 支的輸出一模一樣★(2026-09-09 在 calc-ios 實測,逐字比對過兩份輸出):所以 swift 骨架指令刻意不帶 -quiet,unfilterable 的訊息也直接點名這件事;dotnet 原本的解法是尾巴加 `-- RunConfiguration.TreatNoTestsAsError=true`(實測對不到回 1、對到回 0),2026-12-07 翻案拿掉:多測試專案的方案帶它會假紅,改讀結果檔判,骨架指令不再帶(見本篇 decisions)
   KEY:★「擋」跟「講」是兩個地方★(2026-09-09 代碼審 r2 blocker):判定在 _codeloop_guard_verdict、但印給人看的在 cmd_code_loop,後者原本只認 green/red——低風險推送因此在假綠上一個字都不印就放行,高風險擋下時也看不到逃生指令。動判定一定要回頭看列印分流 [test:t_code_loop_check_speaks_about_unproven]
   KEY:證據行不得被輸出截斷砍掉(同上 r2):輸出超過 256KB 取頭尾各半時,符合證據樣式的行要從中段撈回來(_kill_cap 的 keep_re);★審查席舉的 jest 實例實測不成立(jest 29 摘要仍在最後一行),這是防禦性修法★——沒有它等於押注「所有測試工具都把摘要印在最後」;C# 例外(2026-12-07):C# 的判定不看輸出,keep_re 對 C# 只是把 dotnet 的摘要行留在尾巴裡給人看
   KEY:整套跑(run_cmd 沒有 {method})那條路也驗證據(同上 r2):整套跑但一支都沒執行、退出碼仍為 0 的情況不得報綠;★天花板:整套跑只證得出「有測試跑過」,證不出「你綁的那一支跑過」★;C# 例外(2026-12-07):C# 整套跑也讀結果檔,綁的那支要在結果檔裡命中且通過才綠
-  KEY:★這一層不驗「跑的是不是正確那一支」★(同上 r2 訂正):它只數輸出裡有沒有「N passed」,不比對測試名(C# 例外,2026-12-07:C# 讀結果檔、照綁定名比對方法名與類別,見〈C# 讀結果檔〉)。「合約綁的名字對到別支測試」是更早的存在性靜態檢查(resolve_test_refs 判 real/dangling/fake)擋下的,別把既有防線的功勞算到新機制頭上
+  KEY:★這一層不驗「跑的是不是正確那一支」★(同上 r2 訂正):它只數輸出裡有沒有「N passed」,不比對測試名(C# 例外,2026-12-07:C# 讀結果檔、照綁定名比對方法名與類別,見〈C# 讀結果檔〉;Swift 也例外,2026-12-26:另看綁的那支自己那一行逐支結果,見講 Swift 停用測試的那條 RULE)。「合約綁的名字對到別支測試」是更早的存在性靜態檢查(resolve_test_refs 判 real/dangling/fake)擋下的,別把既有防線的功勞算到新機制頭上
   KEY:零覆蓋不再靜默(同上 [E]):五種來源各自出聲(找不到知識庫/沒節點引用/有節點引用但沒帶合約/沒綁測試/算不出範圍),訊息帶「受波及合約測試」關鍵字以通過 pre-push 對 check 輸出的 grep 過濾 [test:t_bound_tests_explains_no_pins]
   KEY:(2026-09-09 表態閘起)pre-push 對每個分支 ref 都叫 check,低風險那一路帶 `--bound-tests-advisory`:紅了只印、寫帳、不擋(2026-09-07 人裁「低風險只提醒」搬進 check 內部執行,不再另呼叫 bound-tests --advisory);高風險不帶旗標,上面那條合約照擋;tag 推送仍走獨立的 bound-tests --advisory [test:t_prepush_computes_impact_once]
   KEY:合約測試真跑掛在 check(擋的路徑)不掛 pass——design-loop bound-tests-gate-c r1 架構席抓到的,測試結果隨提交變;判定檔這種一次性事實掛在 pass 另見 [[Projects/留痕驗過審查_計劃]];去重鍵=平台根加解析後完整指令(同 kill);用哪條指令由依模組選測試指令的共用查法決定——平台有模組指令表時照測試所在的模組換指令,同一支測試可能對到幾條,見 [[Systems/test-profile-multiplatform]];超時用 runner 同名 LUMOS_TEST_TIMEOUT,whole-suite 600s(同 kill)
@@ -74,7 +74,7 @@ summary: |-
   PITFALL:C# 專案把 bound_tests.parallel 設成大於 1 時,同一個平台根底下會同時開兩個篩選不同的 dotnet test、一起寫同一份建置輸出,可能因檔案鎖結束碼非 0 而判紅 [出處:[[Projects/CSharp綁定測試讀結果檔_計劃]]〈實務隱患〉併發] [根因:去重鍵含方法名,同根不同篩選各開一個程序;帶的環境變數只關節點重用與編譯器伺服器,擋不住檔案鎖] [防回歸:C# 專案的 bound_tests.parallel 維持預設(循序);工具不擋這個設定]
   WHY:自訂的 C# 測試指令把 TreatNoTestsAsError 設成 true 時,合約測試閘只提醒一行(回傳字典另開 hints 一欄,放行、紅、證不出三種狀態都帶;三個呼叫端各自印到標準輸出或併進備註),不擋、不替人改指令;舊設定的改法是從 test.run_cmd 拿掉那段尾巴 [出處:[[Projects/CSharp綁定測試讀結果檔_計劃]] 範圍 1] [因:結果檔已經判得出有沒有跑到,尾巴只剩多測試專案假紅的壞處] [不選:併進 not_run_reason(那欄講的是沒跑到的事實,只看它的呼叫端會把設定建議當成沒跑的原因);自動改寫指令] [test:t_bound_tests_cs_treat_no_tests_hint]
   WHY:C# 綁定證不出或判紅時,治理帳 unfilterable 與 red-blocked、red-advisory 那一筆的頂層多帶 lang、cs_items、cs_reasons(整行超過 4096 位元組就從 cs_items 尾端丟、記 cs_items_truncated),不新造事件類別;平台根寫相對 repo 根的路徑,根在 repo 外寫設定裡的原字串 [出處:[[Projects/CSharp綁定測試讀結果檔_計劃]] 範圍 1〈事件原因〉] [因:撤除條件要逐筆判誤擋,判讀資料要在事件當下寫進帳,事後重建不出來;絕對路徑會把本機帳號路徑寫進版控帳] [不選:另帶頂層 root 欄;直接呼叫 _gate_event_fit(它自己組事件來量,量的跟寫的不是同一行)] [test:t_bound_tests_cs_unproven_reason]
-  WHY:C# 判沒證據時的說明固定「標記 結果檔:、修法、原因」這個順序;印訊息的兩個呼叫端只在有非 C# 的證不出或 C# 原因碼含 no-trx 時才印通用那句「設定檔在 test.run_cmd」(回傳字典多 cs_reason_codes、non_cs_unproven 兩欄給它們判) [出處:[[Projects/CSharp綁定測試讀結果檔_計劃]] 範圍 1] [因:修正關卡把原因截成 200 字,修法放後面會被截掉;其餘原因的修法已在說明裡,再印通用句會把人帶去改不相干的設定] [不選:原因在前、修法在後] [test:t_bound_tests_cs_unproven_reason]
+  WHY:C# 判沒證據時的說明固定「標記 結果檔:、修法、原因」這個順序;印訊息的兩個呼叫端只在有非 C# 的證不出(模組指令表與 Swift 逐支結果行造成的不算)或 C# 原因碼含 no-trx 時才印通用那句「設定檔在 test.run_cmd」(回傳字典多 cs_reason_codes、non_cs_unproven 兩欄給它們判) [出處:[[Projects/CSharp綁定測試讀結果檔_計劃]] 範圍 1] [因:修正關卡把原因截成 200 字,修法放後面會被截掉;其餘原因的修法已在說明裡,再印通用句會把人帶去改不相干的設定] [不選:原因在前、修法在後] [test:t_bound_tests_cs_unproven_reason]
   WHY:每次跑 C# 綁定各建一個結果夾(系統暫存區、專用前綴),跑完、逾時、丟例外都刪;被強殺留下的由下一次有 C# 綁定要跑時清超過一天的同前綴夾;共用同一條指令的綁定只跑一次、結果檔只讀一次 [出處:[[Projects/CSharp綁定測試讀結果檔_計劃]] 範圍 1] [因:結果夾共用會讀到別次跑的結果檔;同時兩次推送只刪超過一天的才不會互刪] [不選:另裝訊號處理或登記進別的收尾登記;沒有 C# 綁定時也清] [test:t_bound_tests_cs_result_dir_per_run]
   SEE:[[Systems/guard-kill]] [[Systems/規格閘]] [[Systems/代碼審修正關卡]] [[Systems/測試假綠形態]]
   WHY:合約測試閘跑 C# 時帶語言表那一列六個環境變數裡的五個,不帶記憶體上限 DOTNET_GCHeapHardLimit(共用函式 _cs_trx_run 的 skip_env 參數;使用者自己環境裡設的照舊生效) [出處:代碼審 code-CSharp綁定測試讀結果檔 r1 c1;[[Projects/CSharp綁定測試讀結果檔_計劃]] 範圍 1〈跑法〉寫的也是五個] [因:約 4GB 的上限是替選擇點跑壞法設的(壞法可能讓測試一路吃記憶體);合約測試閘跑正常程式、整套跑上限 600 秒,帶它只會多一種假紅] [不選:照抄語言表六個] [test:t_bound_tests_cs_result_dir_per_run]
@@ -94,16 +94,18 @@ summary: |-
   WHY:CI 全套多切幾台,目標是抽到最慢的機器也在 35 分鐘內,不追求最快 [出處:[[Issues/CI全套分片貼著45分鐘上限被取消]]] [因:CI 機器快慢差約 1.45 倍,抽到慢機器的那台要 42 到 45 分以上;先試切少一點,實測最慢 35.8 分沒到目標,再往上切之後照最慢的估約 31 分] [不選:一台跑三份以上(2026-11-15 一台四份就逾時);再往上切(免費方案全帳號同時最多 20 台,兩趟重疊時排隊變多);放寬上限(只是把撞牆往後延)] [test:t_ci_yml_matrix_and_gates_shape]
   WHY:被時間上限砍掉的那一台也要留得下線索,讓人知道最後卡在哪一支 [出處:[[Issues/CI全套分片貼著45分鐘上限被取消]]] [因:2026-12-12 到 16 日好幾次被砍之後,都查不出當時卡在哪一支] [test:t_ci_yml_speed_shape]
   PITFALL:只用 Swift Testing 的測試真的跑了卻被判成沒證據(XCTest 那行固定印 Executed 0 tests) [出處:2026-12-18 IceCubesApp 複本實跑,16 支都跑了] [根因:Swift 的證據樣式只認 XCTest 的總結行] [修法:一條樣式吃兩種總結行(_RAN_EVIDENCE_SWIFT_RE);Swift Testing 那行錨行首、行首只收色碼與符號與空白、最多 12 個] [test:t_swift_ran_evidence_two_frameworks] [[Projects/iOS跑過才算跑過_計劃]]
-  RULE:測試指令直接寫 xcodebuild 或 swift test 時,被停用或條件不成立而跳過的 Swift 測試也算進總結行的支數,綁到它會被判成有跑過;這是輸出樣式判法的天花板,要逐支判就改用讀結果檔的 lumos xcodebuild-test [不適用:走 lumos xcodebuild-test 的,它讀結果檔,有跳過就算沒跑成] [依據:審計] [since:2026-12-18] [confirmed:2026-12-18] [retire:when-status:Projects/iOS平移總路線_計劃=done] [[Projects/iOS跑過才算跑過_計劃]]
+  RULE:測試指令直接寫 xcodebuild 或 swift test 時,Swift 總結行的支數把停用、跳過、取消的也算進去,不能單獨當成綁的那支跑過的證據;要另看它自己那一行逐支結果。`swift test --parallel` 對 XCTest 連那一行都不印,只能判證不出 [不適用:走 lumos xcodebuild-test 的,它讀結果檔] [依據:外部] [since:2026-12-18] [confirmed:2026-12-26] [retire:when-gone:scripts/lumos::_swift_lines_why] [test:t_swift_bound_skipped_unproven] [[Projects/iOS綁到停用測試要擋_計劃]]
   WHY:靠專案宣告的敏感路徑升 high 的推送,合約測試照高風險那條路硬擋,不替它另開一條只提醒的路 [出處:[[Projects/人工指定高風險路徑_計劃]]〈不做〉與〈實務隱患〉] [因:這道閘只認分級結果、不看是哪個來源升的;計劃明寫不改 high 之後的編制與下游閘] [代價:清單寫太寬時,原本只提醒的紅測試全部變成擋推送]
   PITFALL:過了代碼審的功能分支推送前幾乎沒跑到相關測試,只印抽不出關鍵字 [出處:2026-12-23 重放 14 次推送,關鍵字全部是空的] [根因:帶留痕檔時判全套提早回傳、沒交出檔清單,降成子集後沒有字可用] [觸發:推送同時改到守衛檔與程式檔] [不適用:只改守衛檔或純文件,本來就沒有程式可抽] [test:t_affected_keys_survive_guard_files]
-  WHY:iOS 的合約測試建議走 xcodebuild-test,閘本身不改:沒跑成回非 0 照舊判紅擋下、印原因 [出處:[[Projects/iOS測試照名字自動對到完整名稱_計劃]]〈做法〉] [因:直接寫 xcodebuild 時停用的測試印「跑了 1 支」、結束碼 0,會被當成跑過;結果檔只有轉接指令讀得到] [不選:像 C# 那樣由閘自己加結果檔參數再讀(要先列測試才知道跑哪些)] [test:t_xcodebuild_test_not_run]
+  WHY:iOS 的合約測試建議走 xcodebuild-test,閘不加結果檔參數、不讀結果檔(2026-12-26 起會另看逐支結果行):沒跑成回非 0 照舊判紅擋下、印原因 [出處:[[Projects/iOS測試照名字自動對到完整名稱_計劃]]〈做法〉] [因:參數化測試的部分輸入被取消、整套跑時有顯示名稱的停用測試,逐支結果行看不出來;結果檔只有轉接指令讀得到] [不選:像 C# 那樣由閘自己加結果檔參數再讀(要先列測試才知道跑哪些)] [test:t_xcodebuild_test_not_run]
+  WHY:Swift 綁定測試結束碼 0 時另看逐支結果行:綁的那支有跳過、取消、已知問題,或只看得到平行跑的開跑行,判證不出;單支跑卻只看到別支也判證不出;輸出截斷過、一行都沒有、只有顯示名稱而且都通過時照舊看總結行 [出處:[[Projects/iOS綁到停用測試要擋_計劃]]] [因:總結行的支數是「開始或跳過的測試數」;同名有一支停用也擋,因為合約只寫名字] [不選:讀 swift test 的結果檔(不平行時沒有 XCTest 那份、跳過沒記號);從原始碼反查顯示名稱] [代價:用 --parallel 跑 XCTest 的專案,通過的也會被擋,要拿掉它或改用 xcodebuild-test] [test:t_swift_bound_other_test_unproven] [test:t_swift_bound_parallel_no_result] [test:t_swift_bound_pass_stays_green]
   WHY:推送前挑測試時,改到任何一個測試分檔都算改到測試總檔,讀整套原文(_suite_text)的守衛要挑進來 [出處:[[Projects/拆測試總檔_計劃]] 範圍 2] [因:拆檔後改到的檔名不再是 test_lumos,照舊判法會安靜漏掉這類守衛] [test:t_tsplit_keys_suite_part_changed]
   PITFALL:測試搬進分檔後,改測試查不到任何筆記,必看筆記與推送前合約測試一起變成 0,沒有東西紅 [出處:2026-12-25 代碼審 code-機械搬移測試總檔 r1 正確性席] [根因:筆記的 about_code 與正文只寫入口的路徑,各道檢查拿改到的檔的路徑去比] [觸發:把一支檔拆成多支、筆記還寫舊路徑] [修法:拿改到的檔去比筆記的地方,分檔都連入口一起比(_suite_home_keys、_suite_with_entry);不用比的列在測試的例外表並寫理由] [不適用:一般原始檔拆檔——那要把新檔登記進家的 about_code;測試抓到真 bug 時也不適用,那要修程式] [test:t_suite_part_homes_follow_entry]
   PITFALL:改了測試分檔、照規矩把教訓寫進測試總檔的家,提交與推送都被「每支檔有家」擋下,救法還教人把分檔逐支登記 [出處:2026-12-25 代碼審 code-機械搬移測試總檔 r3 正確性席] [根因:寫回落點拿改到的測試檔跟那篇管的檔取交集,分檔不在裡面] [觸發:測試寫在分檔、筆記只列入口] [不適用:名字相近的別的資料夾照擋] [test:t_suite_part_note_route]
   WHY:用一支總盤點測試守「每處都認得測試分檔」:主程式每支碰到筆記管哪支檔的函式,都登記碰到幾處、走分檔對應幾處,處數一變就紅、要人回來看那一處 [出處:2026-12-25 代碼審 code-機械搬移測試總檔 r3、r4] [因:連三輪各找到一處漏掉的,逐處補永遠差一處;第一版只比文字、例外整支放行,平常寫法就繞得過,才改成看語法樹加記處數] [不選:把分檔逐支登記進筆記(一百多支,新開的又會漏);例外整支放行(同一支後來多一處比對看不到)] [代價:改到這些函式要順手更新處數;欄位名是拼出來的、包成還沒列名的函式再比的、同一支裡一加一減剛好抵銷的看不到] [test:t_suite_part_lookup_inventory]
   PITFALL:主線多一支測試分檔,別條分支什麼都沒改,做完的回頭重讀紀錄也作廢 [出處:2026-12-25 代碼審 code-機械搬移測試總檔 r2 邊界席、資源席] [根因:家列了測試入口時把樹裡全部分檔都寫進對照指紋,沒改的也佔一行] [觸發:用一份會隨別人新增檔案而變的清單算指紋] [修法:指紋只留這條分支改過的分檔(_note_reread_fp_walk_keys)] [不適用:退回看頂端內容的舊算法時,本來就跟著主線變] [test:t_reread_fp_suite_parts_only_own_changes]
   WHY:每篇筆記提到哪些檔,同一次執行只掃一次 [出處:2026-12-25 搬移那次推送前的波及計算] [因:原本改幾支檔就把全部筆記掃幾遍,改 143 支超過 15 分鐘還沒算完;連同計分時的查詢詞改用集合查,改 8 支從 49 秒降到 14 秒,輸出一字不差] [不選:只對這次搬移放寬時限] [test:t_impact_reverse_lookup_scans_notes_once] [test:t_rank_score_many_query_words]
+  PITFALL:長輸出截斷時留下的行共用名額,綁的那支的跳過行被別種行擠掉、照樣判綠 [出處:2026-12-26 設計審] [根因:中段只留前 20 行,XCTest 每個類別都印一行總結] [觸發:類別超過 20 個、輸出超過 256KB] [不適用:只留一種行的呼叫端] [修法:_kill_cap 收一組樣式、各有名額,第二條只收這條指令綁的那幾支] [test:t_swift_bound_truncated_output]
 verified_by:
   - "[[Verification/2026-09-09_接入靜默失效七項落地]]"
   - "[[Verification/2026-09-11_多平台缺指令逐平台處理]]"
@@ -175,6 +177,8 @@ decisions:
 - 30 天後 `gov --stats` 若 bound-tests 只有 no-config/no-pins/no-contract、零 green/red → 入口 hook 加「本專案沒設 run_cmd,合約測試閘沒開」提醒;再 30 天仍零 → 列入只退場不痛的機制檢討。
 - 三次 check 超過 3 分鐘 → 加只跑 direct 相依的縮圈選項。(2026-10-13 補:只算帶 `secs_kind: wall` 的帳;本 repo 打開同時跑後實測約 1 分鐘)
 - gov --stats 出現 red 且原因是外部資源 → 加單支白名單跳過。
+
+REVISIT:2027-03-31 Swift 逐支結果行還看不到三種:參數化測試有輸入被取消(平行的 Xcode 以外)、整套跑時有顯示名稱的停用測試、單支跑時只連到有顯示名稱的別支。查 swift test 能不能寫出帶跳過與取消的結果檔,能就改讀它
 
 REVISIT:2027-03-25 查有沒有再出現一次改一百支以上測試分檔的推送(2026-12-25 搬移那次的波及計算約五分鐘,時間多花在每問一支檔就把候選筆記重新切詞);有就把每篇切好的詞記下來只切一次
 
@@ -269,7 +273,7 @@ WHY:推送行程的環境帶一個放了 sitecustomize 的 PYTHONPATH,就能讓�
 白話:平台寫了「哪個模組用哪條指令」的表之後,這道閘跑每支綁定測試前先問一句「這支該用哪幾條指令」,其餘判紅綠、逾時、跑過證據的規則都不變。表怎麼寫、同名測試怎麼歸、表寫錯怎麼檢查,主說明在 [[Systems/test-profile-multiplatform]];這裡只記這道閘自己的處理。設計在 [[Projects/多模組依模組選測試指令_計劃]]。
 
 - **一支測試只對到一條模組指令:** 用那條跑,結果的平台欄照舊是原平台名,說明多一句「模組 <資料夾>」。
-- **同名測試在幾個表內的模組、指令不同:** 每條都跑,合成一個判定,取最差的:紅 > 證不出 > 沒指令 > 綠。說明列出每一項的模組資料夾、測試檔路徑與各自的結果,讓人看得出為什麼被當成多支。每條指令各自一個逾時上限,不共用。說明最多列五項,其餘寫「等 N 處」;超過五項時先列判定最差的(同樣差的照原順序),沒超過時照原順序。設上限的理由:同名測試遍佈三百個模組時這句會長到幾萬字,紅燈時又會被印好幾次;先列最差的理由:被截掉的不能是讓整支判紅的那幾項,不然使用者看到「紅」卻在說明裡找不到紅的那一項。
+- **同名測試在幾個表內的模組、指令不同:** 每條都跑,合成一個判定,取最差的:紅 > 證不出 > 沒指令 > 綠。說明列出每一項的模組資料夾、測試檔路徑與各自的結果,讓人看得出為什麼被當成多支。每條指令各自一個逾時上限,不共用。說明最多列五項,其餘寫「等 N 處」;超過五項時先列判定最差的(都是證不出時,看得到被停用或跳過的 Swift 測試排前面;其餘同樣差的照原順序),沒超過時照原順序。設上限的理由:同名測試遍佈三百個模組時這句會長到幾萬字,紅燈時又會被印好幾次;先列最差的理由:被截掉的不能是讓整支判紅的那幾項,不然使用者看到「紅」卻在說明裡找不到紅的那一項。
 - **表有錯,或這支測試一半在表內模組、一半在表外:** 不跑,判證不出。跟撞名一樣是開跑前靜態查出的;判證不出而不判紅的理由見摘要。
 - **沒有表的平台:** 判定、輸出、帳本列都跟沒有這個功能時相同,也不多讀任何檔。
 
@@ -282,7 +286,7 @@ WHY:推送行程的環境帶一個放了 sitecustomize 的 PYTHONPATH,就能讓�
 | 推送前重跑規格閘留痕 | 同一個固定標記 | 照擋、不記漏網,見 [[Systems/規格閘]] |
 | 修正關卡 | 經規格閘同一支逐支判定 | 記「不是綠」的失敗,見 [[Systems/代碼審修正關卡]] |
 
-- 外層讀原因旁路的規矩:拿到之後先把 `module-cmds` 分出去,之後才能把剩下的當成 C# 的碼用。之後在外層新增讀旁路的程式也要讀分流後的那兩本。
+- 外層讀原因旁路的規矩:拿到之後先把 `module-cmds` 與 `swift-lines` 分出去,剩下的才能當成 C# 的碼用。之後在外層新增讀旁路的程式也要讀分流後的那幾本。
 - 撞名的固定標記在外層沒有人認,所以外層這一處不是「比照撞名」。
 
 開跑前後的兩處判斷(外加共用查法回錯誤時的處理)跟著改看「這支測試實際會用的每條指令」:

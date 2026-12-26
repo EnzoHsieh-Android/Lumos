@@ -34,4 +34,4 @@ verified_by:
 
 - 寫在 `.lumos/config.json` 的測試指令裡;設定例與限制見 lumos-project-notes 的 reference〈多模組專案依模組選測試指令〉。
 - 「沒跑成」的那一行有固定開頭、自成一行、在標準錯誤最後。規格閘與殺傷力驗證靠它分辨「測試失敗」和「根本沒跑到」,改字面要連同那兩邊一起看。
-- 直接寫 `xcodebuild` 的舊設定照舊能用,但停用的測試仍會被當成跑過,見 [[Issues/停用的Swift測試會被當成跑過]]。
+- 直接寫 `xcodebuild` 或 `swift test` 的設定照舊能用;2026-12-26 起合約測試閘會看逐支結果行,綁到停用、跳過的測試也擋得下來([[Projects/iOS綁到停用測試要擋_計劃]]),但有幾種看不出來。兩種設定會從綠變成被擋:`swift test --parallel` 綁 XCTest(通過的也擋,因為它不印結果),與單支跑卻只跑到別支。看不出來的寫在 [[Systems/bound-tests-gate]] 的回頭條件。
