@@ -12,13 +12,21 @@ _NPJ_STARTER = (".lumos/config.json", ".lumos/lint.json", ".lumos/lint-project.j
                 "BannedSymbols.txt", ".editorconfig", ".github/workflows/ci.yml", "docs/p-knowledge/Projects/第一個功能_計劃.md")
 
 
-# 放進 PYTHONPATH,每個 Python 程序啟動時自己載入:有人啟動外部程式就記下完整參數
-_NPJ_SPY = '''import json, os, sys
+# 放進 PYTHONPATH,每個 Python 程序啟動時自己載入:有人啟動外部程式就記下完整參數。
+# subprocess 可能改用 posix_spawn,同一次啟動會緊接著再發一個通知(同一條執行緒、同一支程式、同樣參數):只略過緊接的那一個,其他照記
+_NPJ_SPY = '''import json, os, sys, threading
+
+_last = threading.local()
 
 
 def _see(event, args):
+    if event in ("subprocess.Popen", "os.posix_spawn"):
+        same, _last.start = getattr(_last, "start", None), None
+        start = (args[0], [args[1]] if isinstance(args[1], (str, bytes)) else list(args[1]))
+        if event == "os.posix_spawn" and start == same:
+            return
     if event == "subprocess.Popen":
-        argv = [args[1]] if isinstance(args[1], (str, bytes)) else list(args[1])
+        _last.start, argv = start, start[1]
     elif event in ("os.system", "os.exec", "os.posix_spawn", "os.spawn", "os.fork", "os.forkpty", "pty.spawn"):
         argv = [event, *map(str, args[:2])]
     else:
@@ -877,6 +885,33 @@ def t_newproj_table_and_init_run_nothing_of_theirs():
         b.git("status", ok=False)
         b.git("cat-file", "-p", "HEAD", ok=False)
         check("S4 ★對照★ 同一個資料夾直接看狀態、讀提交就會執行", fetched.exists(), f"補抓={fetched.exists()} 過濾器={filtered.exists()}")
+    _npj(go)
+
+
+def t_newproj_spy_counts_each_start_once():
+    """[新專案 S4] 名單那支測試用的記錄器:一次啟動記一筆。帶完整路徑時 Python 可能改用 posix_spawn,同一次啟動會先後發兩個通知
+    (Linux 平常就這樣;Mac 要 close_fds=False 才走得到)。判準來源:標準庫 subprocess 的 _execute_child;2026-12-26 雲端第一趟紅。
+    應抓到的錯:同一次記兩筆(名單比對誤紅),或把後面真的另一次啟動也吃掉(漏記)。"""
+    print("t_newproj_spy_counts_each_start_once")
+
+    def go(b):
+        spy, log = b.base / "spy", b.base / "spawn.jsonl"
+        spy.mkdir()
+        (spy / "sitecustomize.py").write_text(_NPJ_SPY, encoding="utf-8")
+
+        def seen(code):
+            log.unlink(missing_ok=True)
+            r = subprocess.run([sys.executable, "-c", "import os, subprocess\n" + code], capture_output=True, text=True, timeout=60,
+                               env={**b.env, "PYTHONPATH": str(spy), "NPJ_SPAWN": str(log)})
+            return r.returncode, [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
+        once = "subprocess.run(['/bin/echo', 'a'], close_fds=False)\n"
+        raw = "os.waitpid(os.posix_spawn('/bin/echo', ['/bin/echo', 'a'], os.environ), 0)\n"
+        rc, got = seen(once)
+        check("S4 記錄器:一次啟動只記一筆", rc == 0 and got == [["/bin/echo", "a"]], f"rc={rc} {got}")
+        rc, got = seen(once + raw)
+        check("S4 記錄器:後面真的再啟動一次同樣的程式,照記", rc == 0 and len(got) == 2 and got[1][0] == "os.posix_spawn", f"rc={rc} {got}")
+        rc, got = seen(once.replace("'a'", "'b'") + raw)
+        check("S4 記錄器:參數不同的另一次啟動,照記", rc == 0 and len(got) == 2 and got[1][0] == "os.posix_spawn", f"rc={rc} {got}")
     _npj(go)
 
 
