@@ -100,6 +100,10 @@ class _NpjBox:
         with open(self.p / "docs" / book, "a", encoding="utf-8") as f:
             f.write(json.dumps({"ts": f"2026-12-25T{10 + self.clock // 60:02d}:{self.clock % 60:02d}:00+08:00", "hard": False, **kw}, ensure_ascii=False) + "\n")
 
+    def ledger(self):
+        """docs 底下所有帳本的每一行(舊單檔與分段都算)。"""
+        return [ln for f in sorted((self.p / "docs").rglob("*.jsonl")) for ln in f.read_text(encoding="utf-8").splitlines() if ln.startswith("{")]
+
     def spawned(self, *a):
         """跑一次 lumos,回(結果, 它與它底下所有 Python 子程序啟動過的外部程式, git 自己又啟動的程式)。
         前者掛在 Python 真正啟動程式的那一刻(稽核掛鉤),不靠程式自己記;後者讀 git 的事件紀錄。專案根換成 <專案>。"""
@@ -885,6 +889,38 @@ def t_newproj_table_and_init_run_nothing_of_theirs():
         b.git("status", ok=False)
         b.git("cat-file", "-p", "HEAD", ok=False)
         check("S4 ★對照★ 同一個資料夾直接看狀態、讀提交就會執行", fetched.exists(), f"補抓={fetched.exists()} 過濾器={filtered.exists()}")
+    _npj(go)
+
+
+def t_newproj_unjudged_check_not_said_as_passed():
+    """[新專案 S4] 線上嚴格模式很早就擋下(要查的版本不存在,還沒走到新增告警那道):畫面講判不清什麼、照樣擋下、帳上有一筆擋下;
+    總表上代碼審判定與規則包都說後來沒放行,不說沒問題或查完了。跑真的指令、讀它真的寫下的帳。
+    判準來源:協調者 2026-12-26 第七次改裁。應抓到的錯:記帳前當掉(畫面剩程式錯誤、帳上沒有);擋下被讀成放行。"""
+    print("t_newproj_unjudged_check_not_said_as_passed")
+
+    def go(b):
+        b.init("--name", "p", "--stack", "csharp")
+        for t in ("ast-grep", "dotnet"):
+            b.fake_tool(t)
+        b.write("a.cs", "class A {}\n")
+        sha, gone = b.commit(), "de" * 20
+        cmds = json.loads((b.p / ".lumos/lint.json").read_text(encoding="utf-8"))["cs"]
+        b.event(gate="code-loop-check", kind="passed", undecided=0, checked=1, attempt_id="A1", head_sha=sha)
+        b.event(gate="lint-new", kind="passed", undecided=0, planned=cmds, ran=cmds, attempt_id="A1", head_sha=sha)
+        names = ("代碼審判定", "C# 規則包")
+        t = b.table()
+        check("S4 前置:擋下之前這兩列都說放行過", [t[n][0] for n in names] == ["ran", "ran"], str([t[n] for n in names]))
+        old = set(b.ledger())
+        r = b.lumos("code-loop", "check", "--strict", "--diff", f"{sha}..HEAD", "--at-sha", gone, "--branch", "main", env={"LUMOS_PUSH_ATTEMPT": "A2"})
+        out = r.stdout + r.stderr
+        check("S4 版本不存在:擋下,畫面講判不清的是要查的版本,不是程式錯誤", r.returncode == 1 and "判不清:要查的版本" in out and "Traceback" not in out, f"rc={r.returncode} {out[-900:]}")
+        new = [json.loads(x) for x in b.ledger() if x not in old]
+        new = [e for e in new if e.get("gate") in ("code-loop", "code-loop-check", "pitfalls", "lint-new")]
+        check("S4 版本不存在:帳上剛好一筆擋下,寫了判不清、哪次推送、哪個版本", len(new) == 1 and (new[0]["gate"], new[0]["kind"], new[0]["attempt_id"], new[0]["head_sha"]) == ("code-loop", "blocked", "A2", gone)
+              and "判不清" in json.dumps(new[0], ensure_ascii=False), str(new))
+        t = b.table()
+        for n in names:
+            check(f"S4 版本不存在之後,{n}那列說後來沒放行,不說沒問題", t[n][0] == "failed" and "後來沒放行或沒查成" in t[n][1] and "之後沒看到沒放行" not in t[n][1], str(t[n]))
     _npj(go)
 
 

@@ -149,6 +149,7 @@ summary: |-
   WHY:代碼審的凍結指令只在入口頁寫一處,參考檔用指路 [出處:[[Projects/技能檔矛盾清理與拆檔_計劃]]] [因:參考檔原本另寫一份、還叫人產工作副本,兩份走散後引句錨不到、指紋對不上] [不選:兩邊都寫再靠守衛比對] [test:t_code_loop_freeze_cmd_excludes_evidence_dir]
   WHY:`lumos code-loop pass` 與 `skip` 先寫治理帳再寫本機記號,治理帳寫不進去就回 2、不說已留痕(不管有沒有啟用分段帳);記號寫不進去只提醒,沒有治理帳的專案才擋 [出處:[[Projects/帳本拆成分段檔_計劃]] 2026-12-23 代碼審第二、三輪] [因:線上檢查只看治理帳,說了已留痕卻沒寫進去,推上去才發現找不到] [不選:照舊回 0 只多印一句警告] [test:t_lsplit_second_look]
   SEE:[[Projects/iOS改動選擇點_計劃]] [[Systems/swift規則包]]
+  PITFALL:代碼審擋下時在寫帳那一步當掉,帳上沒有這次,總表照更早那次說後來沒看到沒放行的 [出處:2026-12-26 接上合併前查審查留痕] [根因:寫帳時直接讀判定後段才設的一格,更早就擋下時還沒有] [觸發:判定多一條提早結束的路] [不適用:測試抓到真 bug 時別改預期值] [修法:那一格沒有就當空的] [test:t_newproj_unjudged_check_not_said_as_passed]
 decisions:
   - content: 共用層(手動 pipeline + 自主 loop 都吃);checklist=通用3問+類專屬追問;載體=lumos 新指令;--check 機械擋;code-loop 風險分級觸發;醒著訊號=reviewer bug-canary+mutation 冒煙
     id: d1
