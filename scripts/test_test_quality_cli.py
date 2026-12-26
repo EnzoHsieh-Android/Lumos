@@ -430,7 +430,7 @@ class QualityCLI(unittest.TestCase):
         shutil.copy2(TOOL, alone)
         r = subprocess.run(
             [sys.executable, str(alone), "--help"],
-            capture_output=True,
+            cwd=self.root, capture_output=True,
             text=True,
             timeout=60,
         )
@@ -478,7 +478,7 @@ class QualityCLI(unittest.TestCase):
                         str(TOOL),
                         "--json",
                     ],
-                    capture_output=True,
+                    cwd=self.root, capture_output=True,
                     text=True,
                     timeout=60,
                 )
@@ -491,7 +491,7 @@ class QualityCLI(unittest.TestCase):
         shutil.copy2(TOOL, alone)
         run = subprocess.run(
             [sys.executable, str(alone), "test-quality", "scan", "tests.py", "--json"],
-            capture_output=True,
+            cwd=self.root, capture_output=True,
             text=True,
             timeout=60,
         )
@@ -884,7 +884,7 @@ class QualityCLI(unittest.TestCase):
         )
         run = subprocess.run(
             [sys.executable, str(target / "lumos"), "--help"],
-            capture_output=True,
+            cwd=self.root, capture_output=True,
             text=True,
             timeout=20,
         )
@@ -992,10 +992,10 @@ class QualityCLI(unittest.TestCase):
         os.mkfifo(sidecar)
         self.assertTrue(stat.S_ISFIFO(sidecar.stat().st_mode), "sidecar really replaced by a FIFO")
         version = subprocess.run([sys.executable, str(target / "lumos"), "--version"],
-                                 capture_output=True, text=True, timeout=60)
+                                 cwd=self.root, capture_output=True, text=True, timeout=60)
         self.assertEqual(version.returncode, 0, version.stderr)
         quality = subprocess.run([sys.executable, str(target / "lumos"), "test-quality", "capabilities"],
-                                 capture_output=True, text=True, timeout=60)
+                                 cwd=self.root, capture_output=True, text=True, timeout=60)
         self.assertEqual(quality.returncode, 2)
         self.assertFalse(json.loads(quality.stdout)["complete"])
 
@@ -1050,7 +1050,7 @@ class QualityCLI(unittest.TestCase):
         target = self.copied_bundle()
         (target / "test_quality_semgrep.py").unlink()
         run = subprocess.run([sys.executable, str(target / "lumos"), "test-quality", "-h"],
-                             capture_output=True, text=True, timeout=60)
+                             cwd=self.root, capture_output=True, text=True, timeout=60)
         self.assertEqual(run.returncode, 2, run.stderr)
         report = json.loads(run.stdout)
         self.assertFalse(report["complete"])
@@ -1067,10 +1067,10 @@ class QualityCLI(unittest.TestCase):
         new_digest = hashlib.sha256(broken.replace(b"\r\n", b"\n")).hexdigest()
         lumos.write_text(text.replace(old_digest, new_digest), encoding="utf-8")
         version = subprocess.run([sys.executable, str(lumos), "--version"],
-                                 capture_output=True, text=True, timeout=60)
+                                 cwd=self.root, capture_output=True, text=True, timeout=60)
         self.assertEqual(version.returncode, 0, version.stderr)
         quality = subprocess.run([sys.executable, str(lumos), "test-quality", "capabilities"],
-                                 capture_output=True, text=True, timeout=60)
+                                 cwd=self.root, capture_output=True, text=True, timeout=60)
         self.assertEqual(quality.returncode, 2)
         self.assertIn("sidecar import failure", json.loads(quality.stdout)["reason"])
 

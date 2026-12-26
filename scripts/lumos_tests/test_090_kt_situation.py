@@ -21,7 +21,7 @@ def _sit_env(**over):
 def _sit_pf_with(root, script, env):
     import json as _j
     r = subprocess.run([sys.executable, str(script), "pitfalls", "--diff", "HEAD~1..HEAD", "--json", "--repo", str(root)],
-                       capture_output=True, text=True, env=env)
+                       capture_output=True, text=True, env=env, cwd=root)      # 不站在真專案裡:那裡可能沒取出證據,單獨複製出來的 lumos 會被擋
     lines = [ln for ln in r.stdout.splitlines() if ln.startswith("{")]
     return (_j.loads(lines[0]) if lines else {}), r
 

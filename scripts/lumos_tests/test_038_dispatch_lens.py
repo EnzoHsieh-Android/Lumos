@@ -1712,8 +1712,8 @@ def t_old_version_bytes_missing_is_red():
 
 
 def _real_root_git_shows(src):
-    """測試原始碼裡,對真專案根直接用 git 讀檔案內容(show、cat-file blob)的 (函式, 行號)。該走 _old_version_bytes:它分得出
-    「沒有歷史」與「內容抓不到」。看語法樹:跨行、先組好的指令清單、包成區域函式、模組常數都認得;拼成一整串的 shell 指令認不得。"""
+    """測試原始碼裡,對真專案根直接用 git 讀檔案內容(show、cat-file blob、cat-file -p)的 (函式, 行號)。該走 _old_version_bytes:它分得出
+    「沒有歷史」與「內容抓不到」。看語法樹:跨行、先組好的指令清單、包成區域函式、模組常數、根的別名與子目錄都認得;拼成一整串的 shell 指令認不得。"""
     import ast
     import re
     up = r"(GRAPHCTL|__file__)\)?(\.resolve\(\))?(\.parent\.parent|\.parents\[[12]\])|_repo_root_for_discipline\(\)"
@@ -1725,6 +1725,17 @@ def _real_root_git_shows(src):
     def words(node):
         return {x.value for x in ast.walk(node) if isinstance(x, ast.Constant) and isinstance(x.value, str)}
 
+    def reads(ws):
+        return bool(ws & {"show", "blob"}) or {"cat-file", "-p"} <= ws
+
+    def from_root(node, known):
+        """這個值就是真專案根,或從它換寫法、往下接子目錄來的。"""
+        if only_root.fullmatch(ast.unparse(node)) or (isinstance(node, ast.Name) and node.id in known):
+            return True
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            return from_root(node.left, known)
+        return isinstance(node, ast.Call) and ast.unparse(node.func) in ("str", "Path") and len(node.args) > 0 and from_root(node.args[0], known)
+
     def learn(nodes, known, cmds):
         """known=裝著真專案根的名字;cmds=對真專案根叫 git 的清單或函式的名字。"""
         for n in nodes:
@@ -1733,7 +1744,7 @@ def _real_root_git_shows(src):
                 if isinstance(n.value, (ast.List, ast.Tuple)):
                     if "git" in words(n.value) and touches(n.value, known):
                         cmds.update(names)
-                elif only_root.fullmatch(ast.unparse(n.value)):
+                elif from_root(n.value, known):
                     known.update(names)
             elif isinstance(n, ast.FunctionDef) and any(isinstance(c, ast.Call) and "git" in words(c) and touches(c, known) for c in ast.walk(n)):
                 if n.args.vararg:
@@ -1746,7 +1757,7 @@ def _real_root_git_shows(src):
         known, cmds = set(top_known), set(top_cmds)
         learn(sorted((n for n in ast.walk(fn) if n is not fn and hasattr(n, "lineno")), key=lambda n: n.lineno), known, cmds)
         for c in ast.walk(fn):
-            if not isinstance(c, ast.Call) or not words(c) & {"show", "blob"} or any(isinstance(a, ast.Call) and words(a) & {"show", "blob"} for a in ast.walk(c) if a is not c):
+            if not isinstance(c, ast.Call) or not reads(words(c)) or any(isinstance(a, ast.Call) and reads(words(a)) for a in ast.walk(c) if a is not c):
                 continue
             git = "git" in words(c) or "git" in ast.unparse(c.func)
             if (git and touches(c, known)) or any(isinstance(x, ast.Name) and x.id in cmds for x in ast.walk(c)):
@@ -1770,7 +1781,10 @@ def t_old_versions_read_through_one_door():
                         ("從 __file__ 取根", 'r = Path(__file__).resolve().parent.parent\n    run(["git", "show", "HEAD:a"], cwd=r)'),
                         ("先組清單", f'g = ["git", "-C", str({root})]\n    run([*g, "show", "HEAD:a"])'),
                         ("包成函式", f'r = {root}\n    def g(*a):\n        return run(["git", "-C", str(r), *a])\n    g("show", "HEAD:a")'),
-                        ("cat-file", f'r = {root}\n    run(["git", "-C", str(r), "cat-file", "blob", "HEAD:a"])')):
+                        ("cat-file", f'r = {root}\n    run(["git", "-C", str(r), "cat-file", "blob", "HEAD:a"])'),
+                        ("cat-file -p", f'r = {root}\n    run(["git", "-C", str(r), "cat-file", "-p", "HEAD:a"])'),
+                        ("根的別名", f'r = {root}\n    s = str(r)\n    run(["git", "-C", s, "show", "HEAD:a"])'),
+                        ("根底下的子目錄", f'r = {root}\n    d = r / "docs"\n    run(["git", "-C", str(d), "show", "HEAD:a"])')):
         check(f"繞過的寫法抓得到:{label}", len(_real_root_git_shows(f"def t_x():\n    {body}\n")) == 1, body)
     check("模組常數當根抓得到", len(_real_root_git_shows(f'R = {root}\ndef t_x():\n    run(["git", "-C", str(R), "show", "HEAD:a"])\n')) == 1, "")
     for label, body in (("暫存專案", 'r = Path(tempfile.mkdtemp())\n    run(["git", "-C", str(r), "show", "HEAD:a"])'),
