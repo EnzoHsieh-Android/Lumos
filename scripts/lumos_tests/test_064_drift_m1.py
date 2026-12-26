@@ -1233,13 +1233,7 @@ def t_graph_discipline_negation_revisit():
     check("①前置:範本裡恰好一條鐵則 4", len(rule4) == 1, str(rule4))
     check("②鐵則 4 逐字(標點全半形不計)、不含緊鄰原句", bool(rule4) and rule4[0].translate(half) == want
           and "緊鄰原句" not in tpl, rule4[0] if rule4 else "")
-    old = subprocess.run(["git", "-C", str(root), "show", "e6213559:scripts/lumos"], capture_output=True, text=True)
-    if old.returncode == 0:
-        import re as _re
-        ov = _re.search(r'^LUMOS_VERSION = "([^"]+)"', old.stdout, _re.M)
-        check("③LUMOS_VERSION 跟改之前不同", ov is not None and ov.group(1) != m.LUMOS_VERSION, m.LUMOS_VERSION)
-    else:
-        check("③LUMOS_VERSION 跟改之前不同(拿不到改之前那版,只釘不是 v1.0)", m.LUMOS_VERSION != "v1.0", m.LUMOS_VERSION)
+    check("③LUMOS_VERSION 跟改之前不同(改之前是 v1.0)", m.LUMOS_VERSION != "v1.0", m.LUMOS_VERSION)
 
 
 def t_graph_discipline_negation_revisit_source():

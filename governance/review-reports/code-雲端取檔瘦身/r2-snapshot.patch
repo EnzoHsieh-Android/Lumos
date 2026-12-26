@@ -1,0 +1,120 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 945a84043..d2165ca13 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -144,7 +144,7 @@ jobs:
+       - uses: actions/checkout@v4
+         with:
+           fetch-depth: 0   # 全部提交都在,但檔案內容用到才抓(取檔工具看到下面的清單就這樣做)
+-          # 審查證據佔下載量近九成,跑測試用不到;真的讀到時 lumos 會自己補取,補不到就擋。規則跟 evidence_sparse.py 的 SLIM_RULES 同一份,
++          # 審查證據佔下載量近九成,跑測試用不到。lumos 的指令讀到時會自己補取、補不到就擋;測試直接讀磁碟的不會,要掃證據資料夾的測試得連版控清單一起看。規則跟 evidence_sparse.py 的 SLIM_RULES 同一份,
+           # t_evslim_ci_shards_fetch 守。只有這個工作這樣取;prep 與 gates 要查歷史差異與證據大小,照舊抓完整
+           sparse-checkout: |
+             /*
+diff --git a/docs/lumos-toolchain-knowledge/Systems/審查證據補取.md b/docs/lumos-toolchain-knowledge/Systems/審查證據補取.md
+index dabc872ee..1681e7e73 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/審查證據補取.md
++++ b/docs/lumos-toolchain-knowledge/Systems/審查證據補取.md
+@@ -39,7 +39,7 @@ summary: |-
+   PITFALL:查 git 目前生效的掛鉤路徑,永遠查到空的 [出處:[[Projects/新工作區自動瘦身與證據上限_計劃]]] [根因:主程式叫 git 時固定用命令列把掛鉤路徑蓋掉] [觸發:用 _git_untrusted_c 那組參數問 git 設定] [不適用:直接叫 git 的掛鉤腳本] [修法:列出每一層設定、去掉命令列那一層] [test:t_evslim_refuses_without_hook]
+   PITFALL:整個證據資料夾一起試 git add -n,漏掉「改寫沒取出的既有檔」 [出處:[[Projects/新工作區自動瘦身與證據上限_計劃]]] [根因:一起試時 git 跳過範圍外的檔、不報錯] [觸發:想知道哪些檔加不進 git] [不適用:已經逐檔指名] [test:t_evslim_precommit_unaddable]
+   PITFALL:掛鉤在自己樹裡的擋下訊息依情況分句,連兩輪都漏一種情況、教人做沒用的事 [出處:2026-12-26 代碼審第二、三輪] [根因:主目錄或另開的工作區、相對或絕對路徑、設在哪一層設定交叉出好幾種情況,分句只顧到其中幾種] [觸發:要改這句訊息,或替某一種情況另寫一句] [不適用:測試抓到指令照做沒用的真 bug,那要改訊息或程式] [修法:只留一句每種情況都成立的話加整句指令,指令改哪一層照 git 回報的來源;測試照字面代入帶空白的路徑、執行那句指令再驗] [test:t_evslim_refuses_without_hook]
+-  WHY:雲端只有跑全套測試的那些機器不下載審查證據,用取檔工具內建的稀疏清單,不另寫取檔步驟 [出處:2026-12-26 本機量測與雲端紀錄:每台取檔 57 到 100 秒裡 51 到 87 秒在下載、寫到磁碟只要 6 到 7 秒,而歷史的壓縮量 544 MB 裡 476 MB 是證據] [因:只做「不寫到磁碟」省不到時間,要少下載才有用;測試幾乎不讀真專案的舊歷史] [不選:只擋大檔(門檻要跟著檔案變大改,而且只省三成多);先補抓證據以外的全部歷史(一次抓也要 41 秒,把省下的吃回去);後盾與準備那兩台也瘦(要查歷史差異與證據大小,缺了要一筆一筆補)] [代價:測試若開始讀真專案的舊版本,會在跑到時才連網抓,斷線就紅] [test:t_evslim_ci_shards_fetch]
++  WHY:雲端只有跑全套測試的那些機器不下載審查證據,用取檔工具內建的稀疏清單,不另寫取檔步驟 [出處:2026-12-26 本機量測與雲端紀錄:每台取檔 57 到 100 秒裡 51 到 87 秒在下載、寫到磁碟只要 6 到 7 秒,而歷史的壓縮量 544 MB 裡 476 MB 是證據] [因:只做「不寫到磁碟」省不到時間,要少下載才有用;會讀真專案舊版本的測試只查到三支] [不選:只擋大檔(門檻要跟著檔案變大改,而且只省三成多);先補抓證據以外的全部歷史(一次抓也要 41 秒,把省下的吃回去);後盾與準備那兩台也瘦(要查歷史差異與證據大小,缺了要一筆一筆補)] [代價:讀真專案舊版本的測試要跑到時才連網抓,抓不到就紅;直接掃磁碟的測試看不到沒取出的證據,要連版控清單一起看] [test:t_evslim_ci_shards_fetch]
+ ---
+ # 審查證據補取
+ 
+diff --git a/scripts/lumos_tests/test_042_update_dry.py b/scripts/lumos_tests/test_042_update_dry.py
+index cf058fc55..ed64179bc 100644
+--- a/scripts/lumos_tests/test_042_update_dry.py
++++ b/scripts/lumos_tests/test_042_update_dry.py
+@@ -694,6 +694,34 @@ def t_prepush_runs_both_test_files():
+     check("pre-push: 兩支都紅了就擋(各自有 exit 1)", hook.count("exit 1") >= 2, str(hook.count("exit 1")))
+ 
+ 
++def _review_report_scripts(root):
++    """卷證目錄裡的腳本:磁碟上有的(含還沒 add 的)加上版控裡有、但這個工作樹沒取出的(瘦的工作區、雲端跑全套的機器)。"""
++    base = "governance/review-reports"
++    rr = root / base
++    names = {q.relative_to(root).as_posix() for q in (rr.rglob("*") if rr.is_dir() else []) if q.is_file()}
++    if (root / ".git").exists():
++        out = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--", base], capture_output=True, check=True).stdout
++        names |= {os.fsdecode(n) for n in out.split(b"\0") if n}
++    return sorted(n for n in names if Path(n).suffix.lower() in (".py", ".sh", ".js", ".rb", ".pl") and "__pycache__" not in Path(n).parts)
++
++
++def t_no_adhoc_normalizer_sees_absent_files():
++    """卷證沒取出的工作樹也抓得到已提交的腳本;還沒 add 的照抓。翻紅釘:只掃磁碟 → 第一條紅;只看版控 → 第二條紅。"""
++    root = Path(tempfile.mkdtemp(prefix="gctl-rrscripts-"))
++    rel = "governance/review-reports/code-甲/normalize.py"
++    (root / rel).parent.mkdir(parents=True)
++    (root / rel).write_text("x = 1\n", encoding="utf-8")
++    (root / "keep.txt").write_text("k\n", encoding="utf-8")
++    for a in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"],
++              ["sparse-checkout", "set", "--no-cone", "/*", "!/governance/review-reports/*/"]):
++        subprocess.run(["git", "-C", str(root), *a], check=True, capture_output=True)
++    check("沒取出的腳本抓得到(前置:磁碟上真的沒有)", not (root / rel).exists() and _review_report_scripts(root) == [rel], str(_review_report_scripts(root)))
++    loose = root / "governance/review-reports/code-乙/run.sh"
++    loose.parent.mkdir(parents=True)
++    loose.write_text("echo\n", encoding="utf-8")
++    check("還沒 add 的照抓", loose.relative_to(root).as_posix() in _review_report_scripts(root), str(_review_report_scripts(root)))
++
++
+ def t_no_adhoc_normalizer_in_review_reports():
+     """審查卷證目錄裡不得再出現臨場正規化腳本(2026-09-06 收貨線指令化案停案後的根因修法)。
+ 
+@@ -712,10 +740,7 @@ def t_no_adhoc_normalizer_in_review_reports():
+     # ★不靠檔名關鍵字★(r1 外家席:改叫 clean.py / convert.py 就繞過,而 normalize_measurements.py
+     # 這種正當名字又被誤傷)。改成「卷證目錄裡不該有任何可執行腳本」——卷證是證據不是程式,
+     # 要跑的東西應該在 scripts/ 底下受測試與審查管;這條同時把命名繞法整個關掉。
+-    rr = root / "governance" / "review-reports"
+-    exts = (".py", ".sh", ".js", ".rb", ".pl")
+-    bad = [str(q.relative_to(root)) for q in (rr.rglob("*") if rr.is_dir() else [])
+-           if q.is_file() and q.suffix.lower() in exts and "__pycache__" not in q.parts]
++    bad = _review_report_scripts(root)
+     check("卷證目錄不得有任何腳本(卷證是證據不是程式;派工詞照範本寫就不需要臨場正規化)", not bad, str(bad))
+     # 同時釘住:code-loop skill 必須指向格式的單一來源,不要自己再寫一份
+     sk = _skill_doc_text(root, "skills/lumos-code-loop/SKILL.md")
+diff --git a/scripts/lumos_tests/test_142_secgap_diff.py b/scripts/lumos_tests/test_142_secgap_diff.py
+index f64991b96..5590e5aa0 100644
+--- a/scripts/lumos_tests/test_142_secgap_diff.py
++++ b/scripts/lumos_tests/test_142_secgap_diff.py
+@@ -891,8 +891,13 @@ def t_tsplit_approve_touches_only_changed():
+ 
+ 
+ def _ts_old_lumos():
+-    """改簽章格式之前那一版的 lumos(主線上的固定提交);這份複本沒有那段歷史就回 None。"""
+-    r = subprocess.run(["git", "-C", str(Path(GRAPHCTL).resolve().parents[1]), "show", "9cab01e4fc506cab7ec7e9d9f426da37cac10803:scripts/lumos"], capture_output=True)
++    """改簽章格式之前那一版的 lumos(主線上的固定提交);這份複本沒有那段歷史就回 None。
++    提交在、內容卻拿不到(雲端是用到才下載)不算「沒有歷史」:判紅,不安靜改走替代路。"""
++    git, commit = ["git", "-C", str(Path(GRAPHCTL).resolve().parents[1])], "9cab01e4fc506cab7ec7e9d9f426da37cac10803"
++    if subprocess.run([*git, "cat-file", "-e", commit + "^{commit}"], capture_output=True).returncode != 0:
++        return None
++    r = subprocess.run([*git, "show", commit + ":scripts/lumos"], capture_output=True)
++    check("舊版提交在,就拿得到舊版主程式", r.returncode == 0, r.stderr.decode("utf-8", "replace")[-300:])
+     if r.returncode != 0:
+         return None
+     p = Path(tempfile.mkdtemp(prefix="gctl-oldlumos-")) / "lumos"
+diff --git a/scripts/lumos_tests/test_evidence_slim.py b/scripts/lumos_tests/test_evidence_slim.py
+index f695f5cc4..b57b42631 100644
+--- a/scripts/lumos_tests/test_evidence_slim.py
++++ b/scripts/lumos_tests/test_evidence_slim.py
+@@ -1137,8 +1137,8 @@ def _evsl_ci_fetch_problems(ci, rules):
+     for name, body in zip(parts[1::2], parts[2::2], strict=True):
+         steps = [s for s in re.split(r"\n(?=      - )", body) if "uses: actions/checkout@" in s]
+         for s in steps:
+-            block = re.search(r"(?m)^          sparse-checkout: \|\n((?:            .*\n)+)", s + "\n")
+-            got = tuple(x.strip() for x in block.group(1).splitlines()) if block else ()
++            block = re.search(r"(?m)^          sparse-checkout: \|\n((?:(?:            .*| *)\n)+)", s + "\n")    # 空行之後的縮排行仍屬於這一段
++            got = tuple(x.strip() for x in block.group(1).splitlines() if x.strip()) if block else ()
+             if name != "shards":
+                 out += [f"{name} 不該少取"] if "sparse-checkout" in s or "filter:" in s else []
+                 continue
+@@ -1160,6 +1160,7 @@ def t_evslim_ci_shards_fetch():
+     at = ci.index("\n  shards:\n")
+     end = ci.index("\n  gates:\n")
+     for label, a, b in (("規則少一行", f"            {rules[1]}\n", ""), ("只認資料夾", "cone-mode: false", "cone-mode: true"),
++                        ("空行後多排除一塊", f"            {rules[1]}\n", f"            {rules[1]}\n\n            !/docs/\n"),
+                         ("只抓最近", "fetch-depth: 0", "fetch-depth: 1"), ("整段拿掉", "sparse-checkout: |", "x: |"),
+                         ("另設過濾", "          fetch-depth: 0", "          filter: tree:0\n          fetch-depth: 0")):
+         bad = ci[:at] + ci[at:end].replace(a, b, 1) + ci[end:]

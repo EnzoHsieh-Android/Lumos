@@ -1679,6 +1679,109 @@ def _lr_new_lumos_rows():
     return out
 
 
+def _old_version_bytes(repo, commit, path):
+    """repo 在某個舊提交的那支檔;沒有那個提交(淺層複本)回 None。提交在、內容卻拿不到(雲端是用到才下載)不算
+    「沒有歷史」:記一條紅,不讓呼叫的測試安靜略過或改走替代路。"""
+    git = ["git", "-C", str(repo)]
+    if subprocess.run([*git, "cat-file", "-e", commit + "^{commit}"], capture_output=True, check=False).returncode != 0:
+        return None
+    r = subprocess.run([*git, "show", f"{commit}:{path}"], capture_output=True, check=False)
+    check(f"提交在,就拿得到舊版的 {path}", r.returncode == 0, r.stderr.decode("utf-8", "replace")[-300:])
+    return r.stdout if r.returncode == 0 else None
+
+
+def t_old_version_bytes_missing_is_red():
+    """提交在、內容的物件不見了 → 記紅;沒有那個提交 → 不記紅、回 None;都在 → 回內容。翻紅釘:拿掉那條 check → 第三格紅。"""
+    from unittest.mock import patch
+    root = Path(tempfile.mkdtemp(prefix="gctl-oldver-"))
+    (root / "a.txt").write_text("舊\n", encoding="utf-8")
+    for a in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]):
+        subprocess.run(["git", "-C", str(root), *a], check=True, capture_output=True)
+    def out(*a):
+        return subprocess.run(["git", "-C", str(root), *a], check=True, capture_output=True, text=True).stdout.strip()
+    tip, blob = out("rev-parse", "HEAD"), out("rev-parse", "HEAD:a.txt")
+    check("內容在就回內容", _old_version_bytes(root, tip, "a.txt") == "舊\n".encode(), "")
+    check("沒有那個提交:回 None", _old_version_bytes(root, "1" * 40, "a.txt") is None, "")
+    obj = root / ".git" / "objects" / blob[:2] / blob[2:]
+    obj.chmod(0o644)
+    obj.unlink()
+    seen = []
+    with patch.dict(globals(), {"check": lambda name, ok, *a: seen.append(ok)}):
+        got = _old_version_bytes(root, tip, "a.txt")
+    check("內容不見了:記一條紅、回 None", got is None and seen == [False], str(seen))
+
+
+def _real_root_git_shows(src):
+    """測試原始碼裡,對真專案根直接用 git 讀檔案內容(show、cat-file blob)的 (函式, 行號)。該走 _old_version_bytes:它分得出
+    「沒有歷史」與「內容抓不到」。看語法樹:跨行、先組好的指令清單、包成區域函式、模組常數都認得;拼成一整串的 shell 指令認不得。"""
+    import ast
+    import re
+    up = r"(GRAPHCTL|__file__)\)?(\.resolve\(\))?(\.parent\.parent|\.parents\[[12]\])|_repo_root_for_discipline\(\)"
+    is_root, only_root = re.compile(up), re.compile(rf"(str\()?(\w+\()?({up})(\.parent|\.resolve\(\))*\)?")
+
+    def touches(node, known):
+        return bool(is_root.search(ast.unparse(node))) or any(isinstance(x, ast.Name) and x.id in known for x in ast.walk(node))
+
+    def words(node):
+        return {x.value for x in ast.walk(node) if isinstance(x, ast.Constant) and isinstance(x.value, str)}
+
+    def learn(nodes, known, cmds):
+        """known=裝著真專案根的名字;cmds=對真專案根叫 git 的清單或函式的名字。"""
+        for n in nodes:
+            if isinstance(n, (ast.Assign, ast.AnnAssign)) and n.value is not None:
+                names = [t.id for t in (n.targets if isinstance(n, ast.Assign) else [n.target]) if isinstance(t, ast.Name)]
+                if isinstance(n.value, (ast.List, ast.Tuple)):
+                    if "git" in words(n.value) and touches(n.value, known):
+                        cmds.update(names)
+                elif only_root.fullmatch(ast.unparse(n.value)):
+                    known.update(names)
+            elif isinstance(n, ast.FunctionDef) and any(isinstance(c, ast.Call) and "git" in words(c) and touches(c, known) for c in ast.walk(n)):
+                if n.args.vararg:
+                    cmds.add(n.name)
+
+    tree, out = ast.parse(src), []
+    top_known, top_cmds = set(), set()
+    learn([n for n in tree.body if not isinstance(n, ast.FunctionDef)], top_known, top_cmds)
+    for fn in (n for n in tree.body if isinstance(n, ast.FunctionDef)):
+        known, cmds = set(top_known), set(top_cmds)
+        learn(sorted((n for n in ast.walk(fn) if n is not fn and hasattr(n, "lineno")), key=lambda n: n.lineno), known, cmds)
+        for c in ast.walk(fn):
+            if not isinstance(c, ast.Call) or not words(c) & {"show", "blob"} or any(isinstance(a, ast.Call) and words(a) & {"show", "blob"} for a in ast.walk(c) if a is not c):
+                continue
+            git = "git" in words(c) or "git" in ast.unparse(c.func)
+            if (git and touches(c, known)) or any(isinstance(x, ast.Name) and x.id in cmds for x in ast.walk(c)):
+                out.append((fn.name, c.lineno))
+    return sorted(set(out))
+
+
+def t_old_versions_read_through_one_door():
+    """讀真專案舊版本的測試都走 _old_version_bytes;掃證據腳本的檢查真的用了連版控一起看的那支。
+    翻紅釘:任何一支改回直接 git show、或把掃描改回只看磁碟 → 紅。"""
+    import ast
+    import inspect
+    here = Path(__file__).resolve().parent
+    files = sorted(here.glob("lumos_tests/test_*.py")) or sorted(here.glob("test_*.py"))
+    hits = {f.name: h for f in files if (h := _real_root_git_shows(f.read_text(encoding="utf-8")))}
+    check("★前置★ 讀到全部測試分檔", len(files) > 100, str(len(files)))
+    check("沒有測試繞過共用的取舊版函式", not hits, str(hits))
+    root = "Path(GRAPHCTL).resolve().parent.parent"
+    for label, body in (("一行", f'r = {root}\n    run(["git", "-C", str(r), "show", "HEAD:a"])'),
+                        ("跨行", f'r = {root}\n    run(["git", "-C", str(r),\n         "show", "HEAD:a"])'),
+                        ("從 __file__ 取根", 'r = Path(__file__).resolve().parent.parent\n    run(["git", "show", "HEAD:a"], cwd=r)'),
+                        ("先組清單", f'g = ["git", "-C", str({root})]\n    run([*g, "show", "HEAD:a"])'),
+                        ("包成函式", f'r = {root}\n    def g(*a):\n        return run(["git", "-C", str(r), *a])\n    g("show", "HEAD:a")'),
+                        ("cat-file", f'r = {root}\n    run(["git", "-C", str(r), "cat-file", "blob", "HEAD:a"])')):
+        check(f"繞過的寫法抓得到:{label}", len(_real_root_git_shows(f"def t_x():\n    {body}\n")) == 1, body)
+    check("模組常數當根抓得到", len(_real_root_git_shows(f'R = {root}\ndef t_x():\n    run(["git", "-C", str(R), "show", "HEAD:a"])\n')) == 1, "")
+    for label, body in (("暫存專案", 'r = Path(tempfile.mkdtemp())\n    run(["git", "-C", str(r), "show", "HEAD:a"])'),
+                        ("真專案但不是讀內容", f'r = {root}\n    run(["git", "-C", str(r), "rev-parse", "HEAD"])'),
+                        ("不是 git", f'r = {root}\n    run_lumos(v, "show", "節點", cwd=r)')):
+        check(f"不誤抓:{label}", _real_root_git_shows(f"def t_x():\n    {body}\n") == [], body)
+    fn = ast.parse(inspect.getsource(t_no_adhoc_normalizer_in_review_reports))
+    got = [ast.unparse(n.value) for n in ast.walk(fn) if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "bad" for t in n.targets)]
+    check("掃證據腳本的檢查用的是連版控一起看的那支", got == ["_review_report_scripts(root)"], str(got))
+
+
 def t_dispatch_lens_hook_old_with_new_lumos():
     """[S19] 本計劃實作前的掛鉤收新 lumos 的提交寫法成功列與每一種計劃類失敗列:rc0、成功列照附、失敗列不附說明行、不丟例外。"""
     import importlib.util
@@ -1688,12 +1791,11 @@ def t_dispatch_lens_hook_old_with_new_lumos():
     from importlib.machinery import SourceFileLoader
     from unittest.mock import patch
     root = Path(GRAPHCTL).resolve().parent.parent
-    g = subprocess.run(["git", "-C", str(root), "show", f"{_LR_PRE_IMPL_HOOK_COMMIT}:scripts/hooks/claude/dispatch-lens-hook.py"],
-                       capture_output=True, check=False)
-    if g.returncode != 0:
+    body = _old_version_bytes(root, _LR_PRE_IMPL_HOOK_COMMIT, "scripts/hooks/claude/dispatch-lens-hook.py")
+    if body is None:
         raise _SrcOnly("需要來源 repo 的歷史才拿得到實作前的掛鉤")
     tmp = Path(tempfile.mkdtemp(prefix="gctl-lr-oldhook-")) / "dispatch-lens-hook.py"
-    tmp.write_bytes(g.stdout)
+    tmp.write_bytes(body)
     loader = SourceFileLoader("dlens_old_hook", str(tmp))
     spec = importlib.util.spec_from_loader("dlens_old_hook", loader)
     old = importlib.util.module_from_spec(spec)
