@@ -2,7 +2,7 @@
 type: project
 status: doing
 created: 2026-12-18
-updated: 2026-12-24
+updated: 2026-12-26
 tags:
   - type/project
   - status/doing
@@ -17,6 +17,8 @@ related:
   - "[[Projects/Android多模組支援總路線_計劃]]"
   - "[[Projects/iOS與Node後端補棧_計劃]]"
   - "[[Projects/iOS改動選擇點_計劃]]"
+  - "[[Projects/iOS端到端驗收工具_調研]]"
+  - "[[Projects/iOS效能檢查工具_調研]]"
 ---
 # iOS平移總路線_計劃
 
@@ -80,7 +82,7 @@ RETIRE-IF: 使用者的工作確定不碰 iOS,或某一層在真的 iOS 專案�
 | 3 測試防竄改(第一塊 2026-12-25 實作完成,[[Projects/iOS測試防竄改_計劃]];第二塊綁到停用測試要擋 2026-12-26 實作完成,[[Projects/iOS綁到停用測試要擋_計劃]]) | 測試比對認 Swift:兩種測試框架各自的「看起來在、其實沒在擋」寫法(跳過、停用、預期失敗、已知問題、測試計劃裡的略過清單、方法名不是 test 開頭) | C# 第一版([[Projects/CSharp測試比對_計劃]])另開新機制,審了四輪收不了而作廢;第二版([[Projects/CSharp測試比對第二版_計劃]])沿用現成的比對流程、只換讀原文的前端才上線。這一層照第二版的形狀做:流程、放行與新增告警閘都不動,只多一個切 Swift 原文的前端 |
 | 4 型錄與盲判 | Swift 寫法慣例技能補〈情境決策表〉與檢查型錄,接情境題表態與盲判 | 要有真專案的業務寫法當語料,排在引擎之後 |
 | 5 資安與架構 | Swift 的資安靜態規則、相依套件弱點掃描、秘密掃描、隱私清單缺漏檢查;架構範本加 Swift 一棧 | 沿用 C# 第 4 層已抽好的資安證據介面 |
-| 6 端到端驗收與效能 | 模擬器上的端到端驗收(功能對照表、查證紀錄沿用 Android 的形狀);效能逐層:啟動與卡頓量測→xctrace 錄製匯出 | 最重、最依賴真 App,排最後 |
+| 6 端到端驗收與效能 | 模擬器上的端到端驗收(功能對照表、查證紀錄沿用 Android 的形狀);效能逐層:啟動與卡頓量測(要實機,先不做)→xctrace 錄製匯出 | 最重、最依賴真 App,排最後 |
 | 7 多模組 | 先支援 Swift 套件拆模組(單一套件多模組、多個本地套件兩種),再支援單一 Xcode 專案檔(含 Xcode 16 起的同步資料夾);列模組、檔案歸模組與正式碼或測試碼、依模組換測試指令 | 使用者指示等 Android 多模組收尾再借鑑;那邊 2026-12 已定案「模組資料夾對測試指令」的表,這一層直接沿用 |
 
 第 1 層切成四塊、各開一份計劃(2026-12-18 編排者排的順序):①SwiftLint 接新增告警閘的提醒與範本([[Projects/iOS新增告警接SwiftLint_計劃]]);②Swift 的 ast-grep 規則包接回合結束檢查([[Projects/iOS規則包接回合結束檢查_計劃]]);③編譯器告警轉成報告([[Projects/iOS編譯器告警進新增告警閘_計劃]]);④就地關告警沒寫理由就擋([[Projects/iOS就地關告警要提醒_計劃]])。
@@ -89,7 +91,7 @@ RETIRE-IF: 使用者的工作確定不碰 iOS,或某一層在真的 iOS 專案�
 
 REVISIT:2027-01-18 第 1 層最後一塊(就地關告警的提醒)開一份計劃 [closed:2026-12-23 開成 iOS就地關告警要提醒_計劃]
 
-第 6 層的做法(使用者 2026-12-26 指示,原話「比照Android的E2E流程，排在後面做，調研適合的工具」「還有效能檢查那一段」):端到端驗收與效能檢查兩段都比照 Android 那套流程([[Projects/Android端到端驗收_計劃]]、[[Projects/Android逐層診斷_計劃]]),排在後面;開計劃前先調研適合的工具,各寫一篇調研。
+第 6 層的做法(使用者 2026-12-26 指示,原話「比照Android的E2E流程，排在後面做，調研適合的工具」「還有效能檢查那一段」):端到端驗收與效能檢查兩段都比照 Android 那套流程([[Projects/Android端到端驗收_計劃]]、[[Projects/Android逐層診斷_計劃]]),排在後面;開計劃前先調研適合的工具。兩篇調研 2026-12-26 寫好:[[Projects/iOS端到端驗收工具_調研]](Maestro、只在模擬器跑操作流程與截圖)、[[Projects/iOS效能檢查工具_調研]](全用 Apple 自帶工具)。承重的最小實驗同一天跑過、工具定案。使用者同一天說沒有實體 iPhone,所以記憶體與「有沒有變慢」兩塊先不做;操作流程與截圖改在模擬器驗是跟 Android 不同的例外,使用者 2026-12-26 同意。
 
 第 7 層分塊開計劃:①每個 Swift 套件各設一條測試指令([[Projects/iOS多模組依模組選測試指令_計劃]]);②自動填 Xcode 的「測試模組/類別/方法」完整名稱,連同補認漏掉的 Swift Testing 寫法([[Issues/Swift測試有兩成多認不出來]],計劃在 [[Projects/iOS測試照名字自動對到完整名稱_計劃]],2026-12-24 實作完成)。兩塊做完後回第 2 到第 6 層。
 
@@ -119,7 +121,7 @@ REVISIT:2027-01-18 第 1 層最後一塊(就地關告警的提醒)開一份計�
 | 同步資料夾的歸屬判法 | Xcode 16 起資料夾不再逐檔列在專案檔裡;例外檔的語意來自社群文章,Apple 沒有正式文件 | https://developer.apple.com/documentation/xcode/managing-files-and-folders-in-your-xcode-project ; https://community.tuist.dev/t/buildable-folders-support/354 |
 | 不支援 CocoaPods | 官方公告套件來源已改唯讀 | https://blog.cocoapods.org/CocoaPods-Specs-Repo/ |
 | 資安借 Semgrep、osv-scanner、gitleaks | Semgrep 正式支援 Swift;osv-scanner 讀得了套件鎖定檔 | https://docs.semgrep.dev/supported-languages ; https://github.com/google/osv-scalibr/blob/main/docs/supported_inventory_types.md |
-| 端到端驗收只做模擬器 | Maestro 的 iOS 支援只到模擬器 | https://docs.maestro.dev/get-started/supported-platform/ios.md |
+| 端到端驗收只做模擬器 | Maestro 還不支援實體 iPhone;要等 Maestro 3 | https://github.com/mobile-dev-inc/Maestro/blob/main/CHANGELOG.md ; https://github.com/mobile-dev-inc/Maestro/issues/3855 |
 | 效能第一層 | XCTest 內建啟動時間量測 | https://developer.apple.com/documentation/xctest/xctapplicationlaunchmetric |
 
 ## 實務隱患
