@@ -1405,8 +1405,9 @@ def t_gov_situation_counts_paired_arbiter():
 
 
 def t_prepush_warns_checkout_mismatch():
-    """[代碼審收尾順序 S15] 推 refs/heads 的 ref 本地頂端不等於目前簽出的 HEAD → 推送前掛鉤印簽出與被推版本不同的提醒;推的就是簽出的、
-    推標籤、刪除 ref → 不印。判準來源:計劃預期值表 S15 兩列。翻紅釘:不比(改之前)→ ①紅;標籤也比 → ③紅。"""
+    """[代碼審收尾順序 S15] 推 refs/heads 的 ref 本地頂端不等於目前簽出的 HEAD → 推送前掛鉤印簽出與被推版本不同的提醒;推的就是簽出的
+    → 不印。判準來源:計劃預期值表 S15 兩列。翻紅釘:不比(改之前)→ ①紅。
+    2026-12-27 原本一支真跑掛鉤四趟,在 CI 上超過 180 秒被砍,③④ 搬到 t_prepush_checkout_mismatch_not_branch(判準不變)。"""
     print("t_prepush_warns_checkout_mismatch")
     zero = "0" * 40
     d, g = _fp_repo()
@@ -1418,11 +1419,26 @@ def t_prepush_warns_checkout_mismatch():
     check("①簽出 f、推 main:印簽出與被推版本不同", "驗的不是被推的版本" in out and main_tip[:8] in out and f[:8] in out, out[-600:])
     rc, out = _fp_hook(d, f"refs/heads/f {f} refs/heads/f {zero}\n")
     check("②簽出 f、推 f:不印", "驗的不是被推的版本" not in out, out[-400:])
+    print("  ✓ t_prepush_warns_checkout_mismatch")
+
+
+def t_prepush_checkout_mismatch_not_branch():
+    """[代碼審收尾順序 S15] 簽出的跟被推的不同,但推的是標籤、或在刪除遠端分支 → 不印那句提醒。
+    判準來源:計劃預期值表 S15 兩列。翻紅釘:標籤也比 → ③紅;刪除也比 → ④紅;掛鉤沒走到那一段 → ③④的前置紅。
+    前置看裁判簽名那句:它緊接在提醒那段後面印,沒有它就分不出「沒印」與「根本沒跑到」。"""
+    print("t_prepush_checkout_mismatch_not_branch")
+    zero = "0" * 40
+    d, g = _fp_repo()
+    main_tip = _fo_rev(g)
+    g("checkout", "-qb", "f")
+    (d / "notes.md").write_text("docs\n"); g("add", "notes.md"); g("commit", "-qm", "docs")
     rc, out = _fp_hook(d, f"refs/tags/v1 {main_tip} refs/tags/v1 {zero}\n")
+    check("③前置:掛鉤走過提醒那段", rc == 0 and "驗證器防竄改檢查" in out, out[-400:])
     check("③推標籤:不印", "驗的不是被推的版本" not in out, out[-400:])
     rc, out = _fp_hook(d, f"(delete) {zero} refs/heads/old {main_tip}\n")
+    check("④前置:掛鉤走過提醒那段", rc == 0 and "驗證器防竄改檢查" in out, out[-400:])
     check("④刪除遠端分支:不印", "驗的不是被推的版本" not in out, out[-400:])
-    print("  ✓ t_prepush_warns_checkout_mismatch")
+    print("  ✓ t_prepush_checkout_mismatch_not_branch")
 
 
 def _fo_rr_branch(near=False):
