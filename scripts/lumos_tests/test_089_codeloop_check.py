@@ -1356,9 +1356,8 @@ def _sit_s2_setup(cat, kt=_SIT_S2_KT):
     return root, _sit_fill_others(tpl), sha
 
 
-def _sit_s2_try(root, cat, sha, tpl, sit, bj=True):
-    """寫一份表態(kt-situation 換成 sit)再跑 code-loop check;回 (寫入結果, check rc, check 輸出)。
-    bj=True 時順手寫一份跟作者同票的第一盲判(盲判上線後缺盲判會擋;這幾支測的是表態對程式,不是盲判)。"""
+def _sit_s2_put(root, cat, tpl, sit, bj=True):
+    """只寫表態(kt-situation 換成 sit)與跟作者同票的第一盲判,不跑 check;回寫表態那次的結果。"""
     import json as _j
     doc = dict(tpl)
     doc["kt-situation"] = sit
@@ -1367,6 +1366,13 @@ def _sit_s2_try(root, cat, sha, tpl, sit, bj=True):
     w = _sit_run(["code-loop", "dispositions", str(f), "--repo", str(root)], cat)
     if bj and w.returncode == 0:
         _sit_bj_agree(root, cat, sit)
+    return w
+
+
+def _sit_s2_try(root, cat, sha, tpl, sit, bj=True):
+    """寫一份表態(kt-situation 換成 sit)再跑 code-loop check;回 (寫入結果, check rc, check 輸出)。
+    bj=True 時順手寫一份跟作者同票的第一盲判(盲判上線後缺盲判會擋;這幾支測的是表態對程式,不是盲判)。"""
+    w = _sit_s2_put(root, cat, tpl, sit, bj)
     c = _sit_run(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", sha, "--branch", "feat/sit", "--json", "--repo", str(root)], cat)
     return w, c.returncode, c.stdout + c.stderr
 

@@ -1,0 +1,182 @@
+diff --git a/docs/lumos-toolchain-knowledge/Projects/iOS效能檢查工具_調研.md b/docs/lumos-toolchain-knowledge/Projects/iOS效能檢查工具_調研.md
+index 7eeb263be..ee9559e6f 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/iOS效能檢查工具_調研.md
++++ b/docs/lumos-toolchain-knowledge/Projects/iOS效能檢查工具_調研.md
+@@ -9,85 +9,87 @@ aliases:
+   - XCTest 效能量測
+ related:
+   - "[[Projects/iOS平移總路線_計劃]]"
+   - "[[Projects/Android逐層診斷_計劃]]"
+   - "[[Projects/Android端到端驗收_計劃]]"
+   - "[[Projects/Macrobenchmark驗收門檻_計劃]]"
+   - "[[Projects/Macrobenchmark退步提醒_計劃]]"
+ tags:
+   - type/project
+   - status/doing
+-  - scope/platform
++  - scope/stack-knowledge
+ summary: |-
+   FLAG:TECHNICAL
+-  WHY:建議 iOS 效能檢查全用 Apple 自帶工具(XCUITest 效能測試、xctrace、leaks 與 heap) [出處:2026-12-26 本篇調研] [因:四層都有對應的命令列工具,不用加依賴] [不選:轉給 Perfetto 看、ETTrace、Tracy、MetricKit 進閘] [代價:效能基準沒有查到命令列做法,前後版比對要自己做]
++  WHY:建議 iOS 效能檢查全用 Apple 自帶工具(XCUITest 效能測試、xctrace、leaks 與 heap) [出處:2026-12-26 本篇調研] [因:四層都有對應的命令列工具,不用加依賴] [不選:轉給 Perfetto 看、ETTrace、Tracy、MetricKit 進閘] [代價:效能基準沒有查到命令列做法,要另外把數字轉給 lumos macrobench 比]
+   FACT:模擬器不發記憶體警告、也不會因記憶體被系統砍掉,在模擬器上看起來安全不代表實機安全 [來源:外部] [confirmed:2026-12-26] [recheck:12月] [查:Apple 文件 Gathering information about memory use]
+   SEE:[[Projects/iOS平移總路線_計劃]] [[Projects/iOS端到端驗收工具_調研]]
++  PRIOR-ART:Apple 的 XCUITest 效能測試、xctrace、leaks、heap 全借用;前後版比對沿用 lumos macrobench 的判法,不另寫比對器
++  RETIRE-IF:〈定案前要做的最小實驗〉第 2 項指不到埋的那一行,就重選「在算還是在等」與「哪一行」兩層的工具
+   REVISIT:2027-02-28 看〈定案前要做的最小實驗〉前三項跑了沒,跑了就把建議改成定案並開計劃
+   REVISIT:2027-03-31 看有沒有實體 iPhone 可用;有就重做第 1、2 個實驗並補滑動卡頓
+ ---
+ 
+ # iOS效能檢查工具_調研
+ 
+ ## 白話
+ 
+ Android 查效能分四層,每層問什麼、什麼條件才往下一層,以 [[Projects/Android逐層診斷_計劃]]〈四層與往下的條件〉為準,這裡不重抄。這篇只看 iOS 每一層用什麼工具。寫這篇時只看了工具說明與官方文件;定案要等〈定案前要做的最小實驗〉跑完。
+ 
+ **建議:全部用 Apple 自帶的工具,不加新依賴。沒有實體 iPhone 就不能宣稱任何「效能通過」**,模擬器只能拿來練流程、找洩漏和找熱點候選。
+ 
+ ## 需求原話
+ 
+ 使用者 2026-12-26:「還有效能檢查那一段」(接在端到端驗收那句之後)。
+ 
+ ## 每一層用什麼
+ 
+ | 層 | Android | iOS 第一選擇 | 備援 |
+ |---|---|---|---|
+-| 有沒有變慢 | Macrobenchmark | Release 組建的 XCUITest 效能測試,用 `xcresulttool get test-results metrics` 讀逐輪數字,自己比對前後版,也比對人裁的門檻 | 自己記啟動時間 |
+-| 在算還是在等 | Perfetto Trace | `xctrace record`(Time Profiler 加 Hangs),再 `xctrace triage` | System Trace 看在等什麼 |
+-| 哪一行 | simpleperf | 同一份錄製檔,`xctrace show --calltree … --include-source-info` 與 `--source` | `atos` 加符號檔 |
++| 有沒有變慢 | Macrobenchmark | Release 組建的 XCUITest 效能測試,用 `xcresulttool get test-results metrics` 讀逐輪數字,轉成 `lumos macrobench` 讀得懂的格式,退步、門檻、輪數不足都用它既有的判法 | 自己記啟動時間 |
++| 在算還是在等 | Perfetto Trace | 錄 System Trace 看主執行緒在跑還是在等,用 `xctrace show` 讀;有卡住(超過 250 毫秒)才用 `xctrace triage` 當捷徑 | Time Profiler 比前後兩版的呼叫樹 |
++| 哪一行 | simpleperf | 錄 Time Profiler,`xctrace show --calltree … --include-source-info` 與 `--source` | `atos` 加符號檔 |
+ | 記憶體快照 | heapprofd、java_hprof | `leaks --outputGraph` 兩份、`heap -diffFrom` 比 | Allocations 範本 |
+ 
+-跟 Android 不同的地方:「在算還是在等」與「哪一行」可以用同一份錄製檔,不用重錄。
++`xctrace triage` 只列出卡住,慢了幾十毫秒的退步它一筆都不會列,所以不能當「沒有主嫌」的依據。「在算還是在等」怎麼從 System Trace 讀出來還是候選做法,由實驗 2 驗。
+ 
+ ## 查到的(2026-12-26)
+ 
+ | 說法 | 出處 | 查核 |
+ |---|---|---|
+ | `xctrace show` 能印檔名與行號、能輸出 JSON | 本機 Xcode 27.3 的說明 | 是,只看說明、沒實跑 |
+-| `xctrace triage` 只分析卡住,錄製檔要同時有 Hangs 與 Time Profiler | 本機 Xcode 27.3 的說明 | 是;不能拿來看滑動掉幀 |
++| `xctrace triage` 只分析卡住,錄製檔要同時有 Hangs 與 Time Profiler | 本機 Xcode 27.3 的說明 | 是;啟動慢一點、滑動掉幀都看不到。錄製時卡住的門檻預設 250 毫秒 |
+ | `xcodebuild -enablePerformanceTestsDiagnostics` 會順帶收記憶體快照 | 本機說明;https://developer.apple.com/videos/play/wwdc2021/10180/ | 選項在;實機上收不收得到沒試 |
+-| 建立效能基準的官方步驟只有圖形介面 | https://developer.apple.com/documentation/xcode/writing-and-running-performance-tests.md | 是,那一頁只寫了 Xcode 畫面上的步驟;所以比對自己做 |
++| 建立效能基準的官方步驟只有圖形介面 | https://developer.apple.com/documentation/xcode/writing-and-running-performance-tests.md | 是,那一頁只寫了 Xcode 畫面上的步驟;所以前後版比對走 `lumos macrobench` |
+ | 模擬器拒錄滑動卡頓範本 | https://github.com/auto-mobile-oss/auto-mobile/pull/19441 | 有人回報,沒重現 |
+ | 模擬器不發記憶體警告、也不會因記憶體被砍 | https://developer.apple.com/documentation/xcode/gathering-information-about-memory-use.md | 是;所以模擬器上記憶體顯示安全不代表實機安全 |
+ | 模擬器上錄製可能整批卡死 | https://github.com/auto-mobile-oss/auto-mobile/issues/14102 | 舊版 Xcode 的回報;一律加外層逾時 |
+ 
+ ## 沒有實體 iPhone 時
+ 
+ - **做得到**:測試與比對的管線、收據、指到哪一行的流程、模擬器上的洩漏與物件成長。
+ - **不能宣稱**:啟動或滑動達標、沒有卡頓、記憶體在上限內、不會被系統砍掉、耗電與發熱正常。
+-- 2026-12-26 查核:這台 Mac 只列得出兩台關著的模擬器,沒有實體 iPhone。
++- 2026-12-26 查核:這台 Mac 只列得出模擬器,沒有實體 iPhone。
+ 
+ ## 定案前要做的最小實驗
+ 
+-1. 同一版跑兩次效能測試:每個指標都有逐輪數字、兩次中位數差多少、哪些指標在模擬器缺席。
+-2. 埋一個已知的慢函式,錄一次:指令不卡死、輸出指得到埋的那一行。
++1. 同一版跑兩次效能測試:每個指標都有逐輪數字、兩次中位數差多少、哪些指標在模擬器缺席;數字轉過去之後 `lumos macrobench` 判得出來。
++2. 各埋一次「多算 50 毫秒」與「等鎖 50 毫秒」(都短於卡住的門檻):指令不卡死、分得出在算還是在等,多算的那次指得到埋的那一行。
+ 3. 埋一個循環引用、一個被單例抓住的畫面,反覆開關 N 次:前者 `leaks` 抓得到,後者數量隨 N 成長。
+ 4. 有實機之後重做前兩項,再加滑動卡頓。
+ 
+ ## 毫秒類數字擋不擋推送
+ 
+ 跟著 [[Projects/Android端到端驗收_計劃]]:現在只提醒;那邊改成擋的條件成立時,iOS 要有實機、而且同一套統計判法也接上了才跟著改。
+ 
+ ## 記憶體快照怎麼保存
+ 
+ 照 [[Projects/Android記憶體與穩定性驗收_計劃]] 已經裁過的規則:專案宣告用測試資料才錄,只放本機、留 7 天,不進版控、不上傳。沒有宣告就停在前一層。
+ 
+ ## 不值得做
+ 
+ - 把錄製檔轉給 Perfetto 看:Apple 自己的指令已經印得出來。
+ - ETTrace、Tracy:要改 App 或靠外部介面。
+-- MetricKit、Xcode Organizer 進閘:總路線已排除。
++- MetricKit 進閘:總路線已排除。Xcode Organizer 同理,它看的也是上線後的回傳資料。
+ 
+ ## 要人決定
+ 
+ - 有沒有可用的實體 iPhone。這決定「有沒有變慢」那層的數字能不能信。
+diff --git a/docs/lumos-toolchain-knowledge/Projects/iOS端到端驗收工具_調研.md b/docs/lumos-toolchain-knowledge/Projects/iOS端到端驗收工具_調研.md
+index 3bba00f67..2fc398a51 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/iOS端到端驗收工具_調研.md
++++ b/docs/lumos-toolchain-knowledge/Projects/iOS端到端驗收工具_調研.md
+@@ -8,26 +8,28 @@ aliases:
+   - Maestro iOS
+   - XCUITest 備援
+ related:
+   - "[[Projects/iOS平移總路線_計劃]]"
+   - "[[Projects/Android端到端驗收_計劃]]"
+   - "[[Projects/E2E紅燈現場與不穩帳_計劃]]"
+   - "[[Projects/Maestro截圖基準比對_調研]]"
+ tags:
+   - type/project
+   - status/doing
+-  - scope/platform
++  - scope/stack-knowledge
+ summary: |-
+   FLAG:TECHNICAL
+   WHY:建議 iOS 端到端驗收用 Maestro、只在模擬器跑,備援是 XCUITest [出處:2026-12-26 本篇調研] [因:Android 已經用 Maestro,flow、不穩帳與推送前那一道都能沿用] [不選:XCUITest 當第一選擇(流程要用 Swift 另寫一份)、Appium、Detox] [代價:實體 iPhone 驗不了]
+   FACT:Maestro 到 2.14.0 還不支援實體 iPhone,2.12.0 起才能在 Xcode 27 啟動模擬器 [來源:外部] [confirmed:2026-12-26] [recheck:3月] [查:Maestro 的 CHANGELOG 與第 3855 號問題單]
+   SEE:[[Projects/iOS平移總路線_計劃]] [[Projects/iOS效能檢查工具_調研]]
++  PRIOR-ART:Maestro、XCUITest、Appium、idb、AXe、Detox、EarlGrey 逐一比過;借用 Maestro 與 Android 既有的驗收流程,不自建操作工具
++  RETIRE-IF:〈定案前要做的最小實驗〉前兩項不過就改走 XCUITest;Maestro 停止維護 iOS 也一樣
+   REVISIT:2027-02-28 看〈定案前要做的最小實驗〉跑了沒,跑了就把建議改成定案並開計劃
+   REVISIT:2027-03-31 查 Maestro 3 出了沒、支不支援實體 iPhone;支援就重看「只做模擬器」
+ ---
+ 
+ # iOS端到端驗收工具_調研
+ 
+ ## 白話
+ 
+ Android 推送前的端到端驗收(UI 流程、截圖比對、記憶體與穩定性、毫秒類效能四塊)要平移到 iOS。這篇只選工具;定案要等〈定案前要做的最小實驗〉跑完。
+ 
+@@ -69,34 +71,39 @@ Android 一次驗收跑四塊,每塊怎麼跑、怎麼判、沒過時擋不擋,
+ | UI 流程 | Maestro 跑 flow;重跑一次與不穩帳沿用 | 要做實驗 1 到 3、6 |
+ | 截圖比對 | Maestro 的截圖比對,接法照現有的截圖工具包 | 工具包在 iOS 要跟著驗(實驗 5) |
+ | 記憶體與穩定性 | 見下一張表 | 候選,一項都沒試 |
+ | 毫秒類效能 | [[Projects/iOS效能檢查工具_調研]] 的第一層 | 沒有實體 iPhone 時數字不能信 |
+ 
+ 記憶體與穩定性的檢查項以 [[Projects/Android記憶體與穩定性驗收_計劃]] 為準。在模擬器上,App 是這台 Mac 的一般程序,候選工具都是 macOS 自帶的:
+ 
+ | Android 的檢查項 | iOS 候選 |
+ |---|---|
+ | 沒人指著的記憶體變多(native_unreachable) | `leaks` 前後各一次,比總量 |
+-| 物件越開越多、宣告類別的實例上限(java_growth、instances) | 兩份記憶體快照,`heap -diffFrom` 比 |
+-| 記憶體尖峰(peak_vitals) | `footprint`;模擬器沒有裝置的上限可比,這項在模擬器上判不了 |
+-| 異常退出(exits) | 這台 Mac 的 DiagnosticReports,只收這次之後、那個 App 的;加上前後比程序編號有沒有變 |
++| 物件越開越多(java_growth) | 前後兩份記憶體快照,`heap -diffFrom` 比增加量 |
++| 宣告類別的實例上限(instances) | 只看後面那份快照,用 `heap` 數那個類別總共幾個;不能用差集,會漏掉一開始就在的 |
++| 記憶體尖峰(peak_vitals) | `footprint` 只能記數字;模擬器沒有裝置的上限可比,判不了 |
++| 異常退出(exits) | 這台 Mac 的 DiagnosticReports,只收這次之後、那個 App 的;加上前後比程序編號有沒有變。只看得到崩潰類:因記憶體被砍在模擬器上不會發生,卡死但沒退出也看不到 |
+ | 畫面凍結(frozen;Android 只提醒) | `xctrace` 的 Hangs;在模擬器上量到的不代表實機 |
+ | 違規寫法(strictmode) | 沒找到直接對應;Xcode 的主執行緒檢查器只蓋到一部分 |
+ 
++Android 對要求了卻沒判到的檢查項一律擋。所以記憶體尖峰與違規寫法這兩項,在模擬器上不能列進要求的清單,不然每次推送都會被擋;第一版不要求,但每次都要印「沒檢查」,不能當成通過。
++
+ 記憶體快照的保存照 Android 已經裁過的規則:專案宣告用測試資料才錄,只放本機、留 7 天,不進版控、不上傳。
+ 
+ ## 其他要換的零件
+ 
+-設定段、按功能挑著跑、查證紀錄、放行、推送前擋都沿用同一套,查證紀錄的指紋也照同一種算法。要換的:
++設定段、按功能挑著跑、查證紀錄、放行、推送前擋的規則都沿用同一套,查證紀錄的指紋也照同一種算法。已知要換或要改的(開計劃時還要再盤點一次):
+ 
+ | 零件 | iOS 用什麼 |
+ |---|---|
++| 執行腳本 | 要另寫一支:Android 那支從安裝到讀雜湊都靠 adb |
++| 指紋預設不算哪些檔 | 現在只認 Android 的測試資料夾名;iOS 的測試資料夾要另外認,不然只改測試也要重跑驗收 |
+ | 驗的是不是這一版 | 建出的、裝上的、記憶體那塊後再讀的三份雜湊要一樣,不一樣就算沒跑成;`.app` 是目錄,要把裡面所有檔排序後一起算 |
+ | 失敗現場 | 截圖、逐步記錄、畫面結構,加上那段時間的閃退紀錄;不錄影([[Projects/E2E紅燈現場與不穩帳_計劃]]) |
+ | 清資料、權限 | `simctl uninstall`、`erase`、`privacy` |
+ | 固定狀態列 | `simctl status_bar override`(只改狀態列,App 內的時間要 App 自己配合) |
+ | 紀錄裡的裝置欄 | 機型、系統組建號、Xcode 版本 |
+ 
+ ## 定案前要做的最小實驗
+ 
+ 1. 升級 Maestro 後,在 Xcode 27.3 的模擬器讀得到 App 畫面。
+ 2. 一支全過、一支中間故意錯:過、錯、沒跑到三種分得出來。

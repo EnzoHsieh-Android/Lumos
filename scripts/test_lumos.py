@@ -423,7 +423,9 @@ def _load_lumos_inproc():
 
 
 def _suite_text():
-    """整套測試的原文(入口加全部分檔,組成一份)。要掃「測試總檔」自己原文的守衛、要把執行器複製進沙盒的測試都用它;
+    """整套測試的原文(入口加全部分檔,組成一份)。要掃「測試總檔」自己原文的守衛、沙盒裡要跑到真測試的才用它;
+    沙盒只跑假測試的只抄入口(`_ts_entry`,做法見 `_fan_box`):整份約 17 MB,每開一個程序都要重編一次,電腦忙時會超過單支時限。
+    
     直接讀 __file__ 只看得到入口,拆檔之後會安靜變成少看一大半(Projects/拆測試總檔_計劃 範圍 2,由 t_tsplit_suite_text_sees_all 守)。"""
     return _load_lumos_inproc()._suite_bundle(Path(GRAPHCTL).resolve().parents[1]).decode("utf-8")
 

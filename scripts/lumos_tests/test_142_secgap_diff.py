@@ -465,7 +465,6 @@ def t_csharp_signing_docs_correct():
 
 # ═══ 測試總檔拆成分檔、簽章一檔一份(Projects/拆測試總檔_計劃)═══
 _TS_ENTRY_TEXT = None
-_TS_STUB = '_SIT_FROZEN_CATALOG = ""\n'
 
 
 def _ts_split_mod():

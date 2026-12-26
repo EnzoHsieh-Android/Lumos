@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-10-25
-updated: 2026-12-19
+updated: 2026-12-26
 responsibility: 負責 Android 端到端驗收:範本腳本在主機端依序建 APK、裝上、跑 Maestro flow、截圖比對、記憶體與穩定性、效能並寫 steps.json,lumos android-e2e judge 判四塊、算內容指紋、寫 .lumos/e2e-records/ 的查證紀錄,macrobench.json 的 e2e 段格式,以及 code-loop check 的 Android E2E 那一道(推送前判定、按功能放行)、android-e2e waive 放行與 AI 放行待看的通知。不負責記憶體收集本身(Systems/android-stability-collector)、效能判定與 --results-dir 以外的 macrobench 行為(Systems/macrobenchmark-adapter)、截圖比對的實作(使用者的 maestro-visual-toolkit)、pre-push 的擋下原因表(Systems/bound-tests-gate)
 aliases: []
 about_code:
@@ -100,6 +100,7 @@ summary: |-
   WHY:沒寫 exclude 時的預設排除從 src/test、src/androidTest 兩個資料夾放寬成「src 底下 test、androidTest 開頭接變體名的測試原始碼集」整個資料夾(testDebug、androidTestDemo、testFixtures 這類;不限副檔名、不要求語言資料夾;以 Test 結尾的 commonTest、androidUnitTest 不排除,因為沒有官方保證它不是產品風味的正式碼;規則見 [[Systems/gradle模組認法]]),排除範圍算在指紋裡,所以範圍裡本來就有這類資料夾的專案,工具升級後第一次推送指紋會變一次、要重跑一次實機,訊息是既有的「找不到這一版的通過紀錄」;已完成的 [[Projects/Android端到端驗收_計劃]] 與 [[Projects/多模組設定漏列模組要講_計劃]] 正文寫的「預設排除 src/test 與 src/androidTest」是當時的規格,範圍已由這一行放寬 [出處:[[Projects/原始碼集分類統一判測試_計劃]]] [因:改變體或跨平台測試資料夾裡的測試碼不會改到 App 畫面,卻被要求重跑實機;漏列模組檢查也把這些檔算成改到模組] [不選:要專案自己把每個測試原始碼集列進 exclude(那個鍵一寫預設排除就整個不用,而且只有前綴比對)] [代價:跨平台的 commonTest、androidUnitTest 這類測試資料夾照舊在驗收範圍,改測試也要重跑實機;專案宣告(source_sets)也不涵蓋實機驗收;不想因為改測試重跑實機,用 e2e.exclude] [test:t_srcset_callers]
   SEE:[[Systems/gradle模組認法]]
   WHY:實機驗收的設定、素材與紀錄一律以 git 根為準,六個子指令站在子資料夾跑而設定在 git 根時擋下並印 git 根,不自動換資料夾;同一支判法 lumos macrobench 也借用(訊息換成講效能設定與門檻檔) [出處:[[Projects/子資料夾裡的Gradle根_計劃]]] [因:Gradle 專案放 android/ 的版型下,站在子資料夾跑 check 會安靜回沒有要驗的,同一個提交在 git 根是另一個答案] [不選:替 .maestro 加可改位置的設定鍵——Maestro 自己的預設也是 repo 根;放進分派那支——這一帶各指令函式自己驗前提] [代價:code-loop 的 --repo 指到子資料夾不經這一道,改由 code-loop 自己的入口擋下並點名 git 根] [test:t_e2e_wrong_root]
+  PITFALL:Maestro 2.12 以上截圖比對沒過時收不到差異圖,訊息指到不存在的檔;判定本身不受影響 [出處:2026-12-26 本機 Maestro 2.10.0 與 2.14.0 對照實跑] [根因:新版把差異圖寫進該次產物目錄的 assert-screenshot/,專案裡 visual-check.sh 還在基準圖旁找] [觸發:本機升級 Maestro 而專案的截圖工具包複本是舊的] [不適用:測試抓到真 bug——相符率不到門檻照樣是沒過] [修法:只把 maestro-visual-toolkit 的 lib/visual-check.sh 複製過去;不要跑它的 install.sh,那會蓋掉專案改過的 visual-env.sh。工具包要含提交 5782228] [repro:用 2.12 以上跑舊版 visual-check.sh、讓畫面跟基準圖不同,證據目錄少 _diff.png]
 verified_by:
   - "[[Verification/2026-10-25_端到端驗收實機初跑]]"
   - "[[Verification/2026-10-25_端到端驗收四塊實跑與情境實驗]]"

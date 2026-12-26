@@ -1015,9 +1015,12 @@ def t_runner_shard_partitions_completely():
 # ── 測試總檔預設切片(Projects/測試總檔預設切片_計劃)──
 # 判準來源:計劃〈做法〉1 到 6 與條款 S1 到 S10。沙盒裡放一份執行器,把真測試從清單拿掉、只留幾支假測試;
 # 假測試把自己的程序編號與收到的參數寫進檔案,開了幾個子程序、各收到什麼,從這些檔案判,不從畫面上的字判。
+# 執行器起步時會寫這份小表;它住在測試分檔裡,沒帶真分檔的沙盒給空的就好(拆測試總檔那幾支也用)
+_TS_STUB = '_SIT_FROZEN_CATALOG = ""\n'
 _FAN_EXTRA = (
     '\n\nfor _zk in [k for k in list(globals()) if k.startswith("t_") and not k.startswith("t_zzfan_")]:\n'
     '    del globals()[_zk]\n'
+    '\n\n' + _TS_STUB +
     '\n\ndef _zzfan_mark(name):\n'
     '    import json as _zj, os as _zo, subprocess as _zs\n'
     '    d = _zo.environ.get("ZZFAN_DIR")\n'
@@ -1047,7 +1050,10 @@ def _fan_box():
     box = Path(tempfile.mkdtemp(prefix="gctl-fanout-"))
     (box / "scripts").mkdir()
     _sh.copy(GRAPHCTL, box / "scripts" / "lumos")
-    src = _suite_text()
+    # 只抄執行器本體,不抄全部測試分檔:假測試自己帶,抄整份(約 17 MB)每個程序都要重編一次,
+    # 中斷那支要編九次,電腦忙時會超過單支時限而紅([[Systems/測試執行器]])
+    src = _ts_entry()
+    check("★前置★ 沙盒:只抄了執行器本體(不到 1 MB),沒把全部測試分檔帶進去", len(src.encode("utf-8")) < 1_000_000, len(src))
     tail = '\n\nif __name__ == "__main__":'
     check("★前置★ 沙盒:執行器檔尾的進入點只有一處", src.count(tail) == 1, src.count(tail))
     (box / "scripts" / "test_lumos.py").write_text(src.replace(tail, _FAN_EXTRA + tail), encoding="utf-8")
@@ -1430,7 +1436,7 @@ def _fan_interrupt_case(sig, want_rc):
         p = _sp.Popen([sys.executable, str(runner)], stdout=_sp.PIPE, stderr=_sp.PIPE, text=True, env=env,
                       preexec_fn=_ppc_sigint_default)
         end = _tm.time() + 120
-        while _tm.time() < end and len(list(marks.glob("*.json"))) < 2:
+        while _tm.time() < end and len(list(marks.glob("*.json"))) < 2 and p.poll() is None:   # 母程序先死了就不空等
             _tm.sleep(0.2)
         _tm.sleep(0.5)
         mk = _fan_marks(marks)
