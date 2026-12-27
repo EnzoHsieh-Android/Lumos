@@ -15,7 +15,7 @@ _RB_GROUPS = {
                  "t_measure_compares_like_with_like", "t_interrupted_review_stops_paying",
                  "t_closing_the_terminal_stops_everything", "t_stopping_catches_late_starters"),
     "證明過期就不給分": ("t_stale_proof_is_refused", "t_bad_case_files_are_refused", "t_proof_catches_fake_cases", "t_public_run_is_guarded", "t_proving_leaves_no_daemon"),
-    "保留題不外流": ("t_holdout_stays_out_of_the_repo", "t_holdout_run_leaks_nothing_and_leaves_a_record", "t_holdout_trouble_never_shows_the_cause", "t_reviewer_leaves_no_transcript"),
+    "保留題不外流": ("t_holdout_stays_out_of_the_repo", "t_holdout_run_leaks_nothing_and_leaves_a_record", "t_holdout_trouble_never_shows_the_cause", "t_sealing_never_loses_the_old_set", "t_sealing_knows_the_repo_by_folder", "t_sealing_write_trouble_keeps_the_old_set", "t_reviewer_leaves_no_transcript"),
     "差一點點寫分不出": ("t_small_gaps_are_called_a_tie",),
 }
 

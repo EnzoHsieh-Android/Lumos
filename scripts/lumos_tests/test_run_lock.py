@@ -102,10 +102,19 @@ class _RunLockScene:
     def lock(self, kind=None):
         """照計劃的檔名規則自己算一次,不叫被測程式算。"""
         st = os.stat(self.g)
-        return self.home / ".local/state/lumos/run-locks" / ("%s-%d-%d.lock" % (_RL_NAMES[kind or self.kind], st.st_dev, st.st_ino))
+        return self.home / _RL_STATE / ("%s-%d-%d.lock" % (_RL_NAMES[kind or self.kind], st.st_dev, st.st_ino))
 
-    def name_lock(self, text, kind=None):
-        p = self.lock(kind)
+    def old_lock(self, kind=None):
+        """2026-12-28 以前的版本放鎖檔的位置。"""
+        return self.home / _RL_OLD_STATE / self.lock(kind).name
+
+    def health(self):
+        import json as _j
+        p = self.g / ".daily-governance-health.json"
+        return _j.loads(p.read_text(encoding="utf-8")) if p.is_file() else None
+
+    def name_lock(self, text, kind=None, at=None):
+        p = at or self.lock(kind)
         for d in reversed(p.relative_to(self.home).parents[:-1]):
             (self.home / d).mkdir(mode=0o700, exist_ok=True)
         p.write_text(text, encoding="utf-8")
@@ -496,7 +505,8 @@ def t_run_lock_ignores_modules_in_cwd():
             sc.out(a)
 
 
-_RL_STATE = Path(".local/state/lumos/run-locks")
+_RL_STATE = Path(".lumos-run-locks")
+_RL_OLD_STATE = Path(".local/state/lumos/run-locks")
 
 
 def _rl_as_dir(sc):
@@ -511,13 +521,18 @@ def _rl_dangling(sc):
 
 def _rl_link_dir(sc):
     (sc.top / "other").mkdir()
-    (sc.home / _RL_STATE.parent).mkdir(parents=True)
     (sc.home / _RL_STATE).symlink_to(sc.top / "other")
 
 
-def _rl_link_parent(sc):
-    (sc.top / "other").mkdir()
-    (sc.home / ".local/state").symlink_to(sc.top / "other")
+def _rl_linked_local(sc):
+    """設定檔工具的常見擺法:整個 .local 是一條捷徑。"""
+    (sc.home / ".local").rename(sc.home / "dotfiles")
+    (sc.home / ".local").symlink_to(sc.home / "dotfiles")
+
+
+def _rl_shared_local(sc):
+    """預設權限 002 的機器:.local 同組可寫。"""
+    (sc.home / ".local").chmod(0o775)
 
 
 def _rl_writable(sc):
@@ -526,14 +541,14 @@ def _rl_writable(sc):
 
 
 def _rl_is_file(sc):
-    (sc.home / ".local/state").write_text("", encoding="utf-8")
+    (sc.home / _RL_STATE).write_text("", encoding="utf-8")
 
 
 def _rl_open_file(sc):
     sc.name_lock("").chmod(0o666)
 
 _RL_BAD_PLACES = (("鎖檔位置是資料夾", _rl_as_dir), ("鎖檔位置是懸空捷徑", _rl_dangling), ("資料夾是捷徑", _rl_link_dir),
-                  ("上層是捷徑", _rl_link_parent), ("別人也寫得進資料夾", _rl_writable), ("上層是檔案", _rl_is_file),
+                  ("別人也寫得進資料夾", _rl_writable), ("資料夾的位置是檔案", _rl_is_file),
                   ("別人也寫得進鎖檔", _rl_open_file))
 
 
@@ -544,7 +559,7 @@ def t_run_lock_unusable_is_failure():
             with _RunLockScene(kind) as sc:
                 prep(sc)
                 out, rc = sc.run("a", hold="0")
-                check("★%s,%s → 離開碼 3、不進場、講原因★" % (kind, name), rc == 3 and sc.got() == 0 and "★" in out and ".local/state" in out,
+                check("★%s,%s → 離開碼 3、不進場、講原因★" % (kind, name), rc == 3 and sc.got() == 0 and "★" in out and str(_RL_STATE) in out,
                       "rc=%s\n%s" % (rc, out[-400:]))
                 check("%s,%s:捷徑指的地方沒有被建出東西" % (kind, name),
                       not (sc.top / "elsewhere").exists() and not ((sc.top / "other").exists() and any((sc.top / "other").iterdir())), "")
@@ -562,6 +577,284 @@ def t_run_lock_unusable_is_failure():
             finally:
                 os.umask(old)
             check("%s:寫不進名字的那份有放掉鎖,下一份拿得到" % kind, rc == 0 and sc.got() == 1, "rc=%s\n%s" % (rc, out[-400:]))
+
+
+def _rl_fix_line(out):
+    """訊息裡縮排兩格、單獨一行的修法指令。"""
+    import re as _re
+    m = _re.search(r"^  ((?:mv|chmod|rm) .+)$", out, _re.M)
+    return m[1] if m else ""
+
+
+def t_run_lock_unusable_says_how_to_fix():
+    """[S2] 照貼訊息裡那一行就修好,下一次照常跑;捷徑原本指到的東西還在。"""
+    import subprocess as _sp
+    for name, prep in (("資料夾是捷徑", _rl_link_dir), ("別人也寫得進資料夾", _rl_writable), ("資料夾的位置是檔案", _rl_is_file)):
+        with _RunLockScene("auto") as sc:
+            prep(sc)
+            out, rc = sc.run("a", hold="0")
+            fix = _rl_fix_line(out)
+            check("★%s:有一行照貼的修法★" % name, rc == 3 and str(sc.home / _RL_STATE) in fix, out[-500:])
+            r = _sp.run(["/bin/bash", "-c", fix or "false"], capture_output=True, text=True)
+            out, rc = sc.run("b", hold="0")
+            check("★%s:照貼之後就跑得起來★" % name, r.returncode == 0 and rc == 0 and sc.got() == 1, "%s\n%s" % (r.stderr, out[-400:]))
+            check("%s:捷徑原本指到的資料夾沒被動" % name, name != "資料夾是捷徑" or (sc.top / "other").is_dir(), "")
+    for name, prep in (("資料夾是捷徑", _rl_link_dir), ("資料夾的位置是檔案", _rl_is_file)):
+        with _RunLockScene("auto") as sc:
+            prep(sc)
+            olds = [sc.home / (str(_RL_STATE) + ".old"), sc.home / (str(_RL_STATE) + ".old2")]
+            olds[0].write_text("上次移開的", encoding="utf-8")
+            olds[1].symlink_to(sc.top / "nowhere")
+            out, _rc = sc.run("a", hold="0")
+            r = _sp.run(["/bin/bash", "-c", _rl_fix_line(out) or "false"], capture_output=True, text=True)
+            out, rc = sc.run("b", hold="0")
+            check("★%s:以前移開過的東西還在,照貼不會蓋掉★" % name, r.returncode == 0 and rc == 0 and olds[0].read_text(encoding="utf-8") == "上次移開的"
+                  and olds[1].is_symlink(), "rc=%s %s\n%s" % (rc, r.stderr, out[-400:]))
+    for mode in (0, 0o200, 0o300, 0o500, 0o600, 0o077) if os.getuid() else ():      # root 不受權限限制,造不出這個現場
+        with _RunLockScene("auto") as sc:
+            (sc.home / _RL_STATE).mkdir()
+            (sc.home / _RL_STATE).chmod(mode)
+            out, rc = sc.run("a", hold="0")
+            check("★資料夾權限 %03o:說自己讀寫不了,不賴給別人★" % mode, rc == 3 and "你自己" in out, out[-500:])
+            r = _sp.run(["/bin/bash", "-c", _rl_fix_line(out) or "false"], capture_output=True, text=True)
+            out, rc = sc.run("b", hold="0")
+            check("★資料夾權限 %03o:照貼一次就跑得起來★" % mode, r.returncode == 0 and rc == 0 and sc.got() == 1, "%s\n%s" % (r.stderr, out[-400:]))
+
+
+def t_run_lock_ignores_python_noise():
+    """python 自己往錯誤輸出印字(包裝、站台套件):不准當成「判不出上一版」,真的有問題時也不混進原因裡。"""
+    noise = "import sys\nsys.stderr.write('noisy shim\\n')\nsys.stderr.flush()\n"
+    with _RunLockScene("daily") as sc:
+        out, rc = sc.run("a", hold="0", RL_PY_PRE=noise)
+        check("★沒有舊鎖檔,python 多印一行 → 照常跑、不多講★", rc == 0 and sc.got() == 1 and "判不出" not in out, "rc=%s\n%s" % (rc, out[-400:]))
+    with _RunLockScene("auto") as sc:
+        sc.name_lock("").chmod(0o666)
+        out, rc = sc.run("a", hold="0", RL_PY_PRE=noise)
+        check("★鎖檔有問題:原因還在、不夾雜那一行★", rc == 3 and "別人也寫得進去" in out and "noisy" not in out, "rc=%s\n%s" % (rc, out[-400:]))
+
+
+def t_run_lock_survives_odd_local():
+    """[S1] .local 是捷徑或同組可寫:三支照常跑,鎖照樣擋得住第二份;途中照指示修好權限也不會兩份同時跑。"""
+    for kind in _RL_SCRIPTS:
+        for name, prep in (("捷徑", _rl_linked_local), ("同組可寫", _rl_shared_local)):
+            with _RunLockScene(kind) as sc:
+                prep(sc)
+                if kind == "watchdog":
+                    _rl_health(sc, 37)
+                a = sc.start("a", hold="go")
+                check("★%s:.local 是%s,照常進場★" % (kind, name), sc.wait(a)[0] == "in", "")
+                check("%s:.local 是%s,鎖檔在專用資料夾" % (kind, name), sc.lock().is_file() and not (sc.home / ".local/state").exists(), "")
+                if name == "同組可寫":
+                    (sc.home / ".local").chmod(0o755)
+                out, rc = sc.run("b", hold="0")
+                check("★%s:.local 是%s,第二份正常讓行★" % (kind, name), rc == 0 and "正在跑" in out and sc.got() == 1, "rc=%s\n%s" % (rc, out[-400:]))
+                sc.leave(a)
+                out = sc.out(a)
+                check("%s:.local 是%s,第一份收尾正常" % (kind, name), a.returncode == 0 and "★" not in out, "rc=%s\n%s" % (a.returncode, out[-400:]))
+
+
+def t_run_lock_handover_from_old_place():
+    """[S3] 上一版的鎖在舊位置:還被握著(含 .local 是捷徑、同組可寫)就不進場、講是誰;放掉之後照常;
+    讀不到或判不出就講出來並照常進場,照貼那一行之後就不再講;沒有舊檔、或舊檔沒人握著,一句都不多講。"""
+    import fcntl as _f
+    import subprocess as _sp
+
+    def pasted(sc, out, name):
+        r = _sp.run(["/bin/bash", "-c", _rl_fix_line(out) or "false"], capture_output=True, text=True)
+        out, rc = sc.run("z", hold="0")
+        check("★%s:照貼之後就不再講★" % name, r.returncode == 0 and rc == 0 and "判不出" not in out, "%s\n%s" % (r.stderr, out[-400:]))
+    for kind in _RL_SCRIPTS:
+        for name, prep in (("正常", None), ("捷徑", _rl_linked_local), ("同組可寫", _rl_shared_local)):
+            with _RunLockScene(kind) as sc:
+                p = sc.name_lock("%d\n%d\n" % (os.getpid(), time.time()), at=sc.old_lock())
+                if prep:
+                    prep(sc)
+                with open(p, "r+") as f:
+                    _f.flock(f, _f.LOCK_EX)
+                    out, rc = sc.run("a", hold="0")
+                    check("★%s:舊位置(%s)的鎖被握著 → 離開碼 3、不進場、講是誰★" % (kind, name),
+                          rc == 3 and "舊位置" in out and str(os.getpid()) in out and (kind == "watchdog" or sc.got() == 0), "rc=%s\n%s" % (rc, out[-500:]))
+                    check("%s:沒動舊鎖檔的內容(%s)" % (kind, name), p.read_text().startswith(str(os.getpid())), "")
+                out, rc = sc.run("b", hold="0")
+                check("★%s:舊鎖放掉後照常進場(%s)★" % (kind, name), rc == 0, "rc=%s\n%s" % (rc, out[-500:]))
+                check("%s:別人寫得進的舊位置才多講一句判不出(%s)" % (kind, name), ("判不出" in out) == (name == "同組可寫"), out[-500:])
+                if name == "同組可寫":
+                    pasted(sc, out, "%s:舊位置別人寫得進" % kind)
+
+    def unreadable(p):
+        p.chmod(0)
+
+    def pipe(p):
+        p.unlink()
+        os.mkfifo(p)
+
+    def link(p):
+        p.unlink()
+        p.symlink_to(p.parent / "elsewhere")
+
+    def folder(p):
+        p.unlink()
+        p.mkdir()
+    for name, hurt in (("沒有讀的權限", unreadable), ("是管線", pipe), ("是捷徑", link), ("是資料夾", folder)):
+        if name == "沒有讀的權限" and os.getuid() == 0:
+            continue                       # root 讀得到任何檔,造不出這個現場
+        with _RunLockScene("daily") as sc:
+            p = sc.name_lock("1\n1\n", at=sc.old_lock())
+            hurt(p)
+            out, rc = sc.run("a", hold="0")
+            check("★舊鎖檔%s → 講判不出並附路徑,照常進場★" % name, rc == 0 and sc.got() == 1 and "判不出" in out and str(p) in out, "rc=%s\n%s" % (rc, out[-500:]))
+            check("舊鎖檔%s:沒有順著捷徑建出東西" % name, not (p.parent / "elsewhere").exists(), "")
+            pasted(sc, out, "舊鎖檔" + name)
+    with _RunLockScene("daily") as sc:
+        out, rc = sc.run("a", hold="0")
+        check("沒有舊鎖檔:不多講", rc == 0 and "判不出" not in out and "舊位置" not in out, out[-400:])
+
+
+def t_daily_partial_run_is_not_a_full_run():
+    """[S4][S5] 放鎖的資料夾用不了或上鎖程式載不進來:只跑健檢、離開碼 3、健康紀錄寫明只跑一部分;
+    看門狗與健檢都不准把它算成當天跑完;原因可能還有別份在跑時不寫紀錄。"""
+    import json as _j
+    full = "2026-01-02T03:04:05Z"
+    for name, prep in (("資料夾是捷徑", _rl_link_dir), ("別人也寫得進資料夾", _rl_writable), ("上鎖程式不見了", lambda sc: sc.lib.unlink())):
+        with _RunLockScene("daily") as sc:
+            sc.put(sc.repo / "scripts/lumos", "import sys\nopen(%r, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n" % str(sc.sync / "lumos-calls"))
+            for n in ("ai-governance-research.sh", "autonomous-loop.sh", "lint-watch-check.sh"):
+                sc.put(sc.g / n, '#!/bin/sh\necho %s >> "%s/steps"\n' % (n, sc.sync))
+            (sc.g / ".daily-governance-health.json").write_text(_j.dumps({"finished_at": full, "steps": {"governance": 0}, "total": 0}))
+            prep(sc)
+            for i in range(2):
+                out, rc = sc.run("a%d" % i)
+                h = sc.health()
+                check("★%s(第 %d 次)→ 離開碼 3、不印完成★" % (name, i + 1), rc == 3 and "wrapper 完成" not in out, "rc=%s\n%s" % (rc, out[-500:]))
+                check("★%s:健康紀錄寫明只跑一部分、原因、沒跑的步驟★" % name, h.get("mode") == "partial" and h["total"] == 1 and h["steps"] == {"doctor": 0, "lock": 3}
+                      and h["skipped"] == ["governance", "autonomous", "lint_watch", "testmap"] and h["why"] and h["fix"], h)
+                check("★%s:上次完整跑完的時間留著,連續兩次也不蓋掉★" % name, h["last_full"] == full and h["finished_at"] > full, h)
+            calls = (sc.sync / "lumos-calls").read_text().splitlines()
+            check("★%s:只叫健檢,其他步驟一個都沒跑★" % name, calls == ["doctor --ci"] * 2 and not (sc.sync / "steps").exists(), calls)
+    with _RunLockScene("daily") as sc:
+        sc.put(sc.repo / "scripts/lumos", "import sys\nsys.exit(5)\n")
+        _rl_writable(sc)
+        out, rc = sc.run("a")
+        check("只跑健檢時健檢自己失敗也記得住", rc == 3 and sc.health()["steps"] == {"doctor": 5, "lock": 3} and sc.health()["last_full"] == "", sc.health())
+        (sc.g / ".daily-governance-health.json").unlink()
+        (sc.g / ".daily-governance-health.json").mkdir()
+        out, rc = sc.run("b")
+        check("健康紀錄寫不進去要講出來", rc == 3 and "寫不進去" in out, out[-500:])
+    with _RunLockScene("daily") as sc:
+        sc.legacy.mkdir()
+        out, rc = sc.run("a")
+        check("★可能還有別份在跑(舊鎖目錄)→ 不寫健康紀錄★", rc == 3 and sc.health() is None, sc.health())
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    partial = {"mode": "partial", "finished_at": now, "why": "放鎖檔的資料夾用不了(/x 是捷徑)", "fix": "mv '/x' '/x.old'", "last_full": full,
+               "skipped": ["governance"], "steps": {"doctor": 0, "lock": 3}, "total": 1}
+    with _RunLockScene("watchdog") as sc:
+        _rl_health(sc, 1)
+        hp = sc.g / ".daily-governance-health.json"
+        hp.write_text(_j.dumps({"finished_at": now, "steps": {"governance": 1}, "total": 1}))
+        _rl_watch(sc, "failed")
+        hp.write_text(_j.dumps(partial))
+        out, rc, st = _rl_watch(sc, "p")
+        said = sc.notes()[-1]
+        check("★看門狗:同一天已喊過步驟失敗,變成只跑一部分要再喊★", st.startswith("partial|") and len(sc.notes()) == 2, "%s %s" % (st, sc.notes()))
+        check("★看門狗:講原因、修法、上次完整跑完★", all(w in said for w in ("只跑了健檢", "是捷徑", "mv '/x'", full)), said)
+        _rl_watch(sc, "p2")
+        check("看門狗:同一天同一件事不重複", len(sc.notes()) == 2, sc.notes())
+        partial["why"] = "換了原因"
+        hp.write_text(_j.dumps(partial))
+        _rl_watch(sc, "p3")
+        check("★看門狗:換了原因要再喊★", len(sc.notes()) == 3 and "換了原因" in sc.notes()[-1], sc.notes())
+        hp.write_text(_j.dumps(dict(partial, why='有 "引號" 與 \\ 和\n換行')))
+        _rl_watch(sc, "p4")
+        rows = (sc.g / "logs/wrapper-watchdog.log").read_text(encoding="utf-8").splitlines()
+        check("看門狗:原因帶引號、反斜線、換行,自己的紀錄仍是一行一筆讀得懂", all(_j.loads(x) for x in rows) and "引號" in rows[-1], rows[-1:])
+        cmd = "mv '/tmp/a  b/o'\\''neil/x' '/tmp/a  b/o'\\''neil/x.old'"
+        hp.write_text(_j.dumps(dict(partial, fix="把它移開:\n  " + cmd)))
+        _rl_watch(sc, "path")
+        row = (sc.g / "logs/wrapper-watchdog.log").read_text(encoding="utf-8").splitlines()[-1]
+        check("★看門狗:修法指令一字不改(單引號、反斜線、連續空白),通知與紀錄都是★", cmd in sc.notes()[-1] and cmd in _j.loads(row)["note"], (sc.notes()[-1], row))
+        hp.write_text(_j.dumps(dict(partial, steps={"doctor": 5, "lock": 3})))
+        _rl_watch(sc, "doc")
+        check("★看門狗:唯一跑了的健檢自己也失敗,要講★", "健檢自己也失敗" in sc.notes()[-1] and "健檢自己也失敗" not in said, sc.notes()[-1])
+        old = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 40 * 3600))
+        hp.write_text(_j.dumps(dict(partial, finished_at=old)))
+        _o, _rc, st = _rl_watch(sc, "late")
+        check("★看門狗:那次只跑健檢、之後又停了 → 講逾期,也講那次沒跑完、原因與真正的上次完整跑完★",
+              st.startswith("stale|") and all(w in sc.notes()[-1] for w in ("36 小時", "只跑了健檢", "換了原因", full)), (st, sc.notes()[-1]))
+        hp.write_text(_j.dumps(dict(partial, last_full="", total=0)))
+        _o, _rc, st = _rl_watch(sc, "p5")
+        check("★看門狗:只跑一部分但加總寫 0,不准當成沒事★", not st.startswith("ok|"), st)
+        hp.write_text(_j.dumps({"finished_at": now, "steps": {"governance": 0}, "total": 0}))
+        _o, _rc, st = _rl_watch(sc, "ok")
+        check("完整跑完之後講一次恢復", st.startswith("ok|") and "恢復" in sc.notes()[-1], sc.notes()[-1])
+
+
+def t_doctor_ledger_concurrent_writers():
+    """[S6] 幾個程序同時走健檢的寫帳,另一個同時寫擋人事件:一筆不少、沒有壞行、沒有空行;帳尾本來缺換行也不黏行。
+    對照組:把寫入換成分兩段寫,同一個量法要量得到壞行。另外驗它真的會等鎖:光靠同時寫,macOS 上不等鎖也量不出差別。"""
+    import fcntl as _f
+    import json as _j
+    import subprocess as _sp
+    code = (
+        "import importlib.machinery as m, importlib.util as u, os, sys, time\n"
+        "l = m.SourceFileLoader('lx', sys.argv[1]); s = u.spec_from_loader('lx', l); x = u.module_from_spec(s); l.exec_module(x)\n"
+        "root, who, torn, sync = sys.argv[2], sys.argv[3], sys.argv[4] == '1', sys.argv[5]\n"
+        "if torn:\n"
+        "    def split(path, data, flags, mode=0o666, opener=None, heal=False):\n"
+        "        for part in (data[:len(data) // 2], data[len(data) // 2:]):\n"
+        "            with open(path, 'ab', 0) as f: f.write(part)\n"
+        "            time.sleep(0.02)\n"
+        "        return True, ''\n"
+        "    x._ledger_write_once = split\n"
+        "open(sync + '/ready' + who, 'w').close()\n"
+        "end = time.time() + 150\n"
+        "while not os.path.exists(sync + '/go'):\n"
+        "    if time.time() > end: sys.exit(9)\n"
+        "    time.sleep(0.005)\n"
+        "for r in range(8):\n"
+        "    if who == '3': assert x._gate_event(root, 'canary', 'blocked', '%s-%d-0' % (who, r), hard=True) is True\n"
+        "    else: x._append_governance_log(__import__('pathlib').Path(root) / 'docs/k', [{'gate': 'check-3', 'kind': 'blocked', 'hard': True, 'nodes': ['筆記' * 20],"
+        " 'note': '%s-%d-%d' % (who, r, i)} for i in range(300)])\n")
+    for torn in (0, 1):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "r"
+            (root / "docs/k").mkdir(parents=True)
+            (root / "docs/k/a.md").write_text("x")
+            for a in (["init", "-q", "-b", "t"], ["add", "."], ["-c", "user.name=x", "-c", "user.email=x@x", "commit", "-qm", "x"]):
+                _sp.run(["git", "-C", str(root), *a], check=True, capture_output=True)
+            led = root / "docs/.governance-log.jsonl"
+            led.write_text('{"note": "前一筆沒寫換行"}')
+            ps = [_sp.Popen([sys.executable, "-B", "-c", code, GRAPHCTL, str(root), str(w), str(torn), d], stderr=_sp.PIPE) for w in range(4)]
+            try:
+                end = time.time() + 120
+                while sum((Path(d) / ("ready%d" % w)).exists() for w in range(4)) < 4 and time.time() < end:
+                    time.sleep(0.02)
+                if torn:
+                    (Path(d) / "go").touch()
+                else:
+                    with open(led, "rb") as held:
+                        _f.flock(held, _f.LOCK_EX)
+                        size = led.stat().st_size
+                        (Path(d) / "go").touch()
+                        time.sleep(2)
+                        check("★帳檔被別人鎖著時,四份都在等、一個字都沒寫★", led.stat().st_size == size and all(p.poll() is None for p in ps),
+                              (size, led.stat().st_size, [p.poll() for p in ps]))
+                errs = [p.communicate(timeout=120)[1][-300:] for p in ps]
+            finally:
+                for p in ps:
+                    p.kill()
+                    p.wait(timeout=20)
+            lines = led.read_bytes().split(b"\n")
+            seen, bad = set(), 0
+            for ln in lines[:-1]:
+                try:
+                    seen.add(_j.loads(ln)["note"])
+                except (ValueError, KeyError, TypeError):
+                    bad += 1
+            if torn:
+                check("★對照組:分兩段寫時量得到壞行★", bad > 0, bad)
+            else:
+                check("★同時寫:一筆不少、沒有壞行也沒有空行★", all(p.returncode == 0 for p in ps) and bad == 0 and lines[-1] == b"" and len(seen) == 3 * 8 * 300 + 8 + 1,
+                      (bad, len(seen), errs))
 
 
 def t_run_lock_replaced_midrun_is_failure():
@@ -807,6 +1100,12 @@ def t_run_lock_watchdog_reads_holder():
             check("★%s → %s★" % (name, state), st.startswith(state) and rc == 0, "rc=%s 狀態=%s\n%s" % (rc, st, out[-400:]))
             check("%s:話講對了" % name, (say is None or say in out) and (never is None or never not in out), out[-400:])
         sc.lock("daily").unlink()
+        for name, start, state in (("1 小時前", now - 3600, "running|"), ("37 小時前", now - 37 * 3600, "hung|")):
+            (sc.g / ".wrapper-watchdog-state").unlink()
+            sc.name_lock("%s\n%s\n" % (live.pid, start), at=sc.old_lock("daily"))
+            out, rc, st = _rl_watch(sc, "old" + state[:-1], RL_ETIME="%s=%s" % (live.pid, "60:00" if state == "running|" else "1-13:00:00"))
+            check("★更新前起跑的那份還握著舊位置的鎖(%s開始)→ %s★" % (name, state), st.startswith(state) and rc == 0, "rc=%s 狀態=%s\n%s" % (rc, st, out[-400:]))
+        sc.old_lock("daily").unlink()
         (sc.g / ".wrapper-watchdog-state").unlink()
         (sc.g / _RL_LEGACY["daily"]).mkdir()
         out, _rc, st = _rl_watch(sc, "legacy")
@@ -943,13 +1242,13 @@ def t_run_lock_library_missing():
 def t_run_lock_trust_matches_lumos():
     """[S19] 同一批資料夾現場,上鎖程式跟主程式的信任檢查要判得一樣(兩份寫法,避免漂移)。"""
     import subprocess as _sp
-    seg = [".local", "state", "lumos", "run-locks"]
+    seg = list(_RL_STATE.parts)
     code = ("import importlib.machinery as m, importlib.util as u, os, sys\n"
             "l = m.SourceFileLoader('lumos_rl', sys.argv[1]); s = u.spec_from_loader('lumos_rl', l); x = u.module_from_spec(s); l.exec_module(x)\n"
             "for h in sys.argv[2:]:\n    os.environ['HOME'] = h\n    print(int(x._mkdir_trusted_under_home(*%r)))\n" % seg)
     with _RunLockScene("daily") as sc:
         homes = []
-        for name, want in (("全新", 1), ("已經在", 1), ("中間一層是捷徑", 0), ("最後一層是捷徑", 0), ("別人寫得進", 0), ("同組寫得進", 0), ("不是資料夾", 0), ("家目錄自己是捷徑", 1)):
+        for name, want in (("全新", 1), ("已經在", 1), ("放鎖的資料夾是捷徑", 0), ("別人寫得進", 0), ("同組寫得進", 0), ("不是資料夾", 0), ("家目錄自己是捷徑", 1)):
             pair = []
             for who in "ab":
                 h = sc.top / ("h%d%s" % (len(homes), who))
@@ -958,15 +1257,11 @@ def t_run_lock_trust_matches_lumos():
                 if name in ("已經在", "別人寫得進", "同組寫得進"):
                     d.mkdir(parents=True)
                     d.chmod({"別人寫得進": 0o707, "同組寫得進": 0o770}.get(name, 0o755))
-                elif name == "中間一層是捷徑":
-                    (h / "real").mkdir()
-                    (h / ".local").symlink_to(h / "real")
-                elif name == "最後一層是捷徑":
-                    d.parent.mkdir(parents=True)
+                elif name == "放鎖的資料夾是捷徑":
                     (h / "real").mkdir()
                     d.symlink_to(h / "real")
                 elif name == "不是資料夾":
-                    (h / ".local").write_text("", encoding="utf-8")
+                    d.write_text("", encoding="utf-8")
                 elif name == "家目錄自己是捷徑":
                     (sc.top / ("lnk" + who)).symlink_to(h)
                     h = sc.top / ("lnk" + who)

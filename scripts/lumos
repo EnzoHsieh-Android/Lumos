@@ -2021,7 +2021,7 @@ _GOV_LOCAL_PAIRS = frozenset(
      ("evidence-size", "passed"),
      # 推送彙總:沒有閘擋下的那次(每次推送一筆,給專案總表看每道閘最近一次的結果)
      ("prepush-summary", "passed")]
-    + [("daily-wrapper", k) for k in ("unreadable", "stale", "step-failed", "watchdog-absent", "watchdog-stale")]
+    + [("daily-wrapper", k) for k in ("unreadable", "stale", "partial", "step-failed", "watchdog-absent", "watchdog-stale")]
     + [("note-reread", k) for k in ("reminded", "covered", "none")]
     # doctor 各段真的會寫 warned 的 check-* 閘(照 run_doctor 的寫入點逐一列,不用前綴比對;
     # check-j 只寫 shallow-skip 與擋人,不列)
@@ -3158,7 +3158,7 @@ def _gate_event(repo_root, gate, kind, note, *, hard=False, head_sha=None,
 
 def _ledger_tail_needs_newline(path):
     """帳檔非空而且最後一個位元組不是換行(上一次寫一半)→ True。追加前先補一個換行,新事件才不會黏在半行後面、整行被讀側丟掉
-    (代碼審 code-審查跑滿回顧 r1 併發席)。★鎖外的帳尾檢查只有這一支★(_gate_event 2026-12-04 改走 _ledger_write_once(heal=True) 在鎖裡判,見 _ledger_heal_locked):_append_governance_log 與 _drift_ledger_append 呼叫它(r2 架構對齊席);code-loop 的 _codeloop_gov_log(pass/skip)與 _codeloop_gov_append(表態、盲判)2026-11-07 接上(代碼審 code-android情境題盲判 r3 通才 F1);審查帳的 _jsonl_append_verified 2026-10-15 接上(記帳與迴圈工具小修 代碼審 r2 邊界 4)。
+    (代碼審 code-審查跑滿回顧 r1 併發席)。★鎖外的帳尾檢查只有這一支★(_gate_event 2026-12-04 改走 _ledger_write_once(heal=True) 在鎖裡判,見 _ledger_heal_locked;_append_governance_log 2026-12-28 跟進):_drift_ledger_append 呼叫它(r2 架構對齊席);code-loop 的 _codeloop_gov_log(pass/skip)與 _codeloop_gov_append(表態、盲判)2026-11-07 接上(代碼審 code-android情境題盲判 r3 通才 F1);審查帳的 _jsonl_append_verified 2026-10-15 接上(記帳與迴圈工具小修 代碼審 r2 邊界 4)。
     開檔走 _regular_own_fd(一次開檔、管線不卡住、開檔後才判一般檔;不先 stat 再 open,r2 併發席);不是一般檔或讀不到 → False(不碰)。
     ★跟隨捷徑(follow=True)★:版控治理帳的寫入器跟隨捷徑追加,帳尾要看同一個檔,不然捷徑帳缺換行時新事件照樣黏行(r3 合約、邊界席);
     不跟隨捷徑的寫入器(_local_ledger_append 開檔就擋捷徑、_drift_ledger_append 先過 _drift_ledger_path_err)遇到捷徑本來就不寫,跟不跟隨不影響它們。
@@ -3296,18 +3296,12 @@ def _append_governance_log(vault, events):
                   file=sys.stderr)
         if not lines:
             continue
+        # 帳尾補換行在寫入那一步的鎖裡判、整批一次寫完(跟 _gate_event 同一支):健檢會跟別份同時跑,鎖外先看帳尾會讀到寫到一半的行
         text = "".join(lines)
-        if _ledger_tail_needs_newline(path):
-            text = "\n" + text
         if batch is local:
-            ok = _local_ledger_append(path, text)
+            ok = _local_ledger_append(path, text, heal=True)
         else:
-            try:
-                with open(path, "a", encoding="utf-8") as f:
-                    f.write(text)
-                ok = True
-            except OSError:
-                ok = False
+            ok = _ledger_write_once(path, text.encode("utf-8"), os.O_WRONLY | os.O_APPEND | os.O_CREAT, heal=True)[0]
         if not ok:
             print(f"  ⚠ telemetry-write-failed:{len(lines)} 筆治理帳事件寫不進 {path.name}(判定不受影響,照原樣執行)", file=sys.stderr)
 
@@ -4115,6 +4109,13 @@ def run_doctor(env: Env, strict: bool, color: bool, suggest=False, ci=False, ver
             except (ValueError, TypeError, AttributeError):
                 pass
             _bad_steps = [k for k, v in (_hd.get("steps") or {}).items() if v not in (0, "0")]
+            _part = []
+            if _hd.get("mode") == "partial":
+                _wl = [_out_clean(str(_hd.get(k) or ""), 300) for k in ("why", "fix", "last_full")]
+                # 只排兩條:平常與推送前每段只印前三條(_SOFT_CAP),逾期那段前面還有一條,多排的會被收掉
+                _part = [f"上次完整跑完:{_wl[2] or '還沒有完整跑完過'};最後那次只跑了健檢"
+                         + (",健檢自己也失敗(看 governance/logs/doctor-daily.log)" if "doctor" in _bad_steps else "") + f",原因:{_wl[0]}",
+                         f"怎麼修(紀錄檔裡寫的,照做前先看過):{_wl[1]}"]
             if _age is None:
                 warn_soft([f"健康紀錄的時間讀不動:{_fin!r}"],
                           "那支每天跑的治理腳本,健康紀錄格式不對:",
@@ -4122,11 +4123,17 @@ def run_doctor(env: Env, strict: bool, color: bool, suggest=False, ci=False, ver
                 gov_events.append({"gate": "daily-wrapper", "kind": "unreadable", "hard": False,
                                    "nodes": [], "detail": f"finished_at 讀不動:{_fin!r}"})
             elif _age > 36 * 3600:
-                warn_soft([f"最後一次跑完 {_fin}(約 {int(_age/3600)} 小時前)"],
+                warn_soft([f"最後一次跑完 {_fin}(約 {int(_age/3600)} 小時前)", *_part],
                           "★那支每天跑的治理腳本超過 36 小時沒跑完★——它不會自己喊:",
                           "看 governance/logs/daily-wrapper.log;排程是 launchd com.enzo.lumos.daily-governance")
                 gov_events.append({"gate": "daily-wrapper", "kind": "stale", "hard": False,
                                    "nodes": [], "detail": f"最後一次跑完 {_fin}"})
+            elif _part:
+                warn_soft(_part,
+                          "★那支每天跑的治理腳本最後一次只跑了健檢,其他步驟都沒跑★——不算跑完:",
+                          "修好之後手動跑一次 governance/daily-governance.sh,或等明天的排程")
+                gov_events.append({"gate": "daily-wrapper", "kind": "partial", "hard": False,
+                                   "nodes": [], "detail": f"只跑了健檢:{_wl[0]}"})
             elif _bad_steps:
                 warn_soft([f"失敗的步驟:{', '.join(sorted(_bad_steps))}"],
                           "那支每天跑的治理腳本最後一次跑完,但有步驟失敗:",
@@ -12064,8 +12071,10 @@ _SECEV_KILL_CODES = {"killed_unattributed": "kill_unattributed", "timed_out_weak
 
 
 def _secev_gk_backing(ctx, ctrl, it=None):
-    """提交樹裡這條護欄的背書 → (那一筆, None) 或 (None, 代碼)。取 control_id 相符、head_sha 是要推的提交或它的祖先、
-    沒被更正的最新一筆;中間只動簿記檔才有效。只有型別不對的列 → report_malformed,講出哪一行哪一欄。"""
+    """提交樹裡這條護欄的背書 → (最新的那幾筆, None) 或 (None, 代碼)。取 control_id 相符、head_sha 是要推的提交或它的祖先、
+    沒被更正的最新一筆;中間只動簿記檔才有效。只有型別不對的列 → report_malformed,講出哪一行哪一欄。
+    深度與時間都相同時全部回傳、由呼叫端把問題合起來判(取最差):同一個提交要寫第二筆一定得更正、前一筆會剔除,所以平手主要來自
+    兩條分支合併,檔案先後不代表誰後寫。"""
     raw, _why = ctx.read(_SECEV_BACKING_REL)
     if raw is None:
         return None, "backing_missing"
@@ -12082,10 +12091,13 @@ def _secev_gk_backing(ctx, ctrl, it=None):
     cand = [r for r in mine if ctx.ancestor(r["head_sha"])]
     if not cand:
         return None, "binding_changed"
-    best = max(cand, key=lambda r: (ctx.depth(r["head_sha"]), str(r.get("ts") or "")))
-    if not ctx.bookkeeping_only(best["head_sha"])[0]:
+    def key(r):
+        return ctx.depth(r["head_sha"]), str(r.get("ts") or "")
+    top = max(map(key, cand))
+    ties = [r for r in cand if key(r) == top]
+    if not all(ctx.bookkeeping_only(r["head_sha"])[0] for r in ties):
         return None, "binding_changed"
-    return best, None
+    return ties, None
 
 
 def _secev_gk_group(g, bound):
@@ -12107,14 +12119,15 @@ def _secev_judge_guard_kill(it, ctx, ctrl):
     rids = it["targets"].get("recipe_ids") or []
     if not rids:
         return ["targets_empty"]
-    best, code = _secev_gk_backing(ctx, ctrl, it)
+    ties, code = _secev_gk_backing(ctx, ctrl, it)
     if code:
         return [code]
     bound = {b["path"] for b in it["bindings"]}
-    by = {g["recipe_id"]: g for g in best["groups"]}
     probs = []
-    for rid in rids:
-        probs += _secev_gk_group(by[rid], bound) if rid in by else ["backing_missing"]
+    for row in ties:
+        by = {g["recipe_id"]: g for g in row["groups"]}
+        for rid in rids:
+            probs += _secev_gk_group(by[rid], bound) if rid in by else ["backing_missing"]
     return probs
 
 

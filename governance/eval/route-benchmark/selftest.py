@@ -614,6 +614,7 @@ def t_holdout_run_leaks_nothing_and_leaves_a_record():
         check("t_holdout_run 開跑前與跑完各一筆", len(rows()) == 2 and rows()[0] == "開跑" and "1/24" in rows()[1], rows())
         code, text = _main(*me, measure=boom)
         check("t_holdout_run 出錯不講是哪一題", code == 2 and called and "祕密" not in text and rows()[-1].startswith("沒量成"), (text, rows()))
+        check("t_holdout_run 叫人重封時講全:換掉舊題要加 --replace", "--replace" in text, text)
         (box / "csharp.sealed").write_bytes(casefile.seal(raw.replace(b'owner = "', b'owner = "\xe7\xa5\x95\xe5\xaf\x86', 1)))
         before = len(rows())
         code, text = _main(*me, measure=boom)
@@ -627,6 +628,146 @@ def t_holdout_run_leaks_nothing_and_leaves_a_record():
         seal(False)
         code, text = _main(*me, measure=boom)
         check("t_holdout_run 證明過期就不跑", code == 2 and not called, (code, text))
+
+
+@contextlib.contextmanager
+def _sealing():
+    """封存用的假現場:假草稿、放保留題的資料夾、索引;證明那一步換成記一筆。"""
+    head, *parts = (casefile.HERE / "cases/csharp.toml").read_text().split("[[case]]")
+
+    def body(n):
+        return head + "".join("[[case]]" + x for x in parts[:n])
+    with tempfile.TemporaryDirectory() as d, patched(run, HOLDOUT_INDEX=Path(d) / "i.json"):
+        top, box, proved = Path(d), Path(d) / "box", []
+        box.mkdir()
+        draft, target = top / "d.toml", box / "csharp.sealed"
+
+        def seal(n, *more, folder=box, prove=lambda *a: proved.append(1) or [], finish=stacks.finish):
+            draft.write_text(body(n))
+            proved.clear()
+            return _main("--lang", "csharp", "--seal", draft, "--holdout", folder, *more, prove=prove, finish=finish)
+
+        def held():
+            return {x.name: x.read_bytes() for x in box.iterdir()}, run.HOLDOUT_INDEX.read_bytes() if run.HOLDOUT_INDEX.exists() else None
+
+        def refused(name, word, before, got):
+            check(f"t_sealing {name} → 證明之前就停、什麼都沒動", got[0] == 2 and got[1].startswith("封存沒做完:") and word in got[1] and not proved and held() == before, got)
+        yield top, box, draft, target, proved, body, seal, held, refused
+
+
+def t_sealing_never_loses_the_old_set():
+    """重封之前先查:資料夾、題數、舊題對不上都在跑證明之前停下,不動任何檔;說明要換掉時留備份,封的是證明過的那份。"""
+    with _sealing() as (top, box, draft, target, proved, body, seal, held, refused):
+        before = held()
+        refused("資料夾打錯", "沒有這個資料夾", before, seal(9, folder=top / "nope"))
+        refused("資料夾是檔案", "沒有這個資料夾", before, seal(9, folder=draft))
+        refused("題數太少", "7 題", before, seal(7))
+        slow = top / "bin/git"
+        slow.parent.mkdir()
+        slow.write_text("#!/bin/sh\nsleep 30\n")
+        slow.chmod(0o755)
+        real = stacks.finish
+        refused("查工作樹逾時", "還沒結束", before, seal(9, finish=lambda cmd, limit=9, **kw: real([str(slow), *cmd[1:]], limit=0.3, **kw)))
+        refused("git 說沒有任何工作樹", "判不出", before, seal(9, finish=lambda *a, **kw: _ran("")))
+        refused("沒有舊題卻說要換掉", "沒有舊題", before, seal(9, "--replace", 9))
+        code, text = seal(9)
+        check("t_sealing 第一次封:照常", code == 0 and proved and set(held()[0]) == {"csharp.sealed"} and json.loads(run.HOLDOUT_INDEX.read_text())["csharp"]["題數"] == 9, text)
+        before, old = held(), target.read_bytes()
+        refused("已有舊題", "--replace", before, seal(8))
+        refused("換掉時題數寫錯", "8 題", before, seal(8, "--replace", 9))
+        (top / "other").mkdir()
+        refused("索引有舊題、資料夾裡沒有", "打錯", before, seal(9, "--replace", 9, folder=top / "other"))
+
+        def edits(*_):
+            draft.write_text(body(10))
+            return []
+        code, text = seal(8, "--replace", 8, prove=edits)
+        check("t_sealing 證明途中草稿被改 → 不封", code == 2 and "草稿" in text and held() == before, text)
+
+        def swaps(*_):
+            target.unlink()
+            return []
+        code, text = seal(8, "--replace", 8, prove=swaps)
+        check("t_sealing 寫入之前再查一次", code == 2 and "打錯" in text and not held()[0], text)
+        target.write_bytes(old)
+        target.chmod(0o600)
+        code, text = seal(8, "--replace", 8)
+        check("t_sealing 新題與備份的權限都跟原本一樣", {x.stat().st_mode & 0o777 for x in box.iterdir()} == {0o600}, [(x.name, oct(x.stat().st_mode)) for x in box.iterdir()])
+        files = held()[0]
+        kept = [n for n in files if n != "csharp.sealed"]
+        check("t_sealing 換掉舊題:舊檔有備份、內容一樣、講得出檔名", code == 0 and len(kept) == 1 and files[kept[0]] == old and kept[0] in text, (sorted(files), text))
+        check("t_sealing 新檔是新的那份、索引跟著換", len(casefile.load(target)[0]) == 8 and len(casefile.load(box / kept[0])[0]) == 9
+              and json.loads(run.HOLDOUT_INDEX.read_text())["csharp"]["題數"] == 8, text)
+        (box / kept[0]).chmod(0o644)  # 上次備份寫好、權限還沒收緊就被中斷
+        code, text = seal(9, "--replace", 9)
+        code2, text2 = seal(8, "--replace", 8)
+        check("t_sealing 沿用既有的備份 → 權限也收回跟原本一樣", (box / kept[0]).stat().st_mode & 0o777 == 0o600, oct((box / kept[0]).stat().st_mode))
+        check("t_sealing 換回來再換一次:每一份舊題都還在", code == code2 == 0 and len(held()[0]) == 3 and files[kept[0]] == held()[0][kept[0]], (text, text2, sorted(held()[0])))
+        now = target.read_bytes()
+        (box / kept[0]).write_bytes(b"x")
+        target.write_bytes(old)
+        code, text = seal(9, "--replace", 9)
+        check("t_sealing 備份的位置被別的內容占著 → 停,不蓋", code == 2 and "備份" in text and target.read_bytes() == old and (box / kept[0]).read_bytes() == b"x", text)
+        check("t_sealing 備份的位置被占著 → 講出是哪個檔、要先移開", str(box / kept[0]) in text and "移" in text, text)
+        target.write_bytes(now)
+        with patched(run, HOLDOUT_INDEX=top / "gone" / "i.json"):
+            code, text = seal(9, "--replace", 9)
+        spare = [n for n, b in held()[0].items() if n != "csharp.sealed" and b == now]
+        check("t_sealing 索引寫不進去 → 講出來,舊題還在備份", code == 2 and "索引" in text and spare and spare[0] in text, text)
+
+
+def t_sealing_knows_the_repo_by_folder():
+    """放保留題的資料夾在不在這個 repo 裡:經捷徑、別的工作樹、換個大小寫都認得出;問不出來就不封。"""
+    with _sealing() as (top, _box, _draft, target, _proved, _body, seal, held, refused):
+        before = held()
+        repo = top / "repo"
+        for args in (["init", "-q", repo], ["-C", repo, "-c", "user.name=x", "-c", "user.email=x@x", "commit", "-q", "--allow-empty", "-m", "x"],
+                     ["-C", repo, "worktree", "add", "-q", "--detach", top / "tree2"]):
+            subprocess.run(["git", *map(str, args)], check=True, capture_output=True)
+        (repo / "in").mkdir()
+        (top / "link").symlink_to(repo / "in")
+        with patched(stacks, REPO=repo):
+            for name, folder in (("放進這個 repo", repo / "in"), ("經捷徑放進這個 repo", top / "link"), ("放進別的工作樹", top / "tree2")):
+                refused(name, "這個 repo", before, seal(9, folder=folder))
+            if (top / "REPO").exists():  # 不分大小寫的磁碟才造得出來
+                refused("換個大小寫放進這個 repo", "這個 repo", before, seal(9, folder=top / "REPO/in"))
+        with patched(stacks, REPO=top):
+            refused("問不出工作樹在哪", "判不出", before, seal(9))
+        shutil.rmtree(top / "tree2")
+        with patched(stacks, REPO=repo):  # 有工作樹被直接刪掉、git 還記著,不影響封存
+            code, text = seal(9)
+        check("t_sealing 放在 repo 外、有工作樹被直接刪掉:照封", code == 0 and target.exists(), text)
+
+
+def t_sealing_write_trouble_keeps_the_old_set():
+    """寫檔出錯(寫不進資料夾、草稿不見、磁碟滿):講成「封存沒做完」,舊題與索引都沒動。"""
+    with _sealing() as (_top, box, draft, target, _proved, _body, seal, held, refused):
+        before = held()
+        if os.getuid():  # root 不受權限限制
+            box.chmod(0o500)
+            refused("資料夾寫不進去", "寫不進", before, seal(9))
+            box.chmod(0o700)
+        seal(9)
+        before, old = held(), target.read_bytes()
+
+        def drops(*_):
+            draft.unlink()
+            return []
+        code, text = seal(8, "--replace", 8, prove=drops)
+        check("t_sealing 證明途中草稿不見 → 講出來,不噴堆疊", code == 2 and text.startswith("封存沒做完:") and held() == before, text)
+        write = run._atomic_write_bytes
+        for nth, what in ((1, "備份"), (2, "題目")):
+            left = [nth]
+
+            def full(path, data, left=left):
+                left[0] -= 1
+                if not left[0]:
+                    raise OSError(28, "No space left on device")
+                write(path, data)
+            with patched(run, _atomic_write_bytes=full):
+                code, text = seal(8, "--replace", 8)
+            check(f"t_sealing 寫{what}時磁碟滿 → 講出來,舊題沒動", code == 2 and text.startswith("封存沒做完:") and "No space" in text and "沒有換掉" in text
+                  and target.read_bytes() == old and held()[1] == before[1], text)
 
 
 def t_holdout_trouble_never_shows_the_cause():

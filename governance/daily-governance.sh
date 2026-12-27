@@ -57,34 +57,71 @@ main() {
   # 最後那一次回讀是代碼審 r1 邊界席逼出來的:$HEALTH 這個路徑如果意外變成一個「目錄」
   # (中斷殘留、備份工具建了同名資料夾),mv 會把暫存檔**搬進那個目錄**而不是回報失敗
   # ——於是 wrapper 天天印成功、健檢說「沒事」、看門狗說「從沒跑過」,三層同時失明且零訊號。
-  write_health() {   # $1..$5 = 五步的 rc;$6 = 鎖檔中途被換掉過(1=是);$7 = 加總
+  write_health() {   # $1=產生內容的函式,其餘是它的參數
     if [ -e "$HEALTH" ] && [ ! -f "$HEALTH" ]; then
       echo "[$(ts)] ★健康檔的位置不是一個普通檔案($HEALTH)★——先把它清掉才寫得進去" >&2
       return 1
     fi
     local tmp="$HEALTH.tmp.$$"
-    printf '{"started_at":"%s","finished_at":"%s","run_id":"%s","steps":{"governance":%s,"autonomous":%s,"lint_watch":%s,"doctor":%s,"testmap":%s,"lock":%s},"total":%s}\n' \
-      "$STARTED_AT" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$RUN_ID" "$1" "$2" "$3" "$4" "$5" "$6" "$7" \
-      > "$tmp" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 1; }
+    "$@" > "$tmp" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 1; }
     python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
     mv -f "$tmp" "$HEALTH" 2>/dev/null || { rm -f "$tmp"; return 1; }
     python3 -c "import json,sys;sys.exit(0 if json.load(open(sys.argv[1])).get('run_id')==sys.argv[2] else 1)" \
       "$HEALTH" "$RUN_ID" 2>/dev/null || return 1
     return 0
   }
+  full_health() {   # $1..$5 = 五步的 rc;$6 = 鎖檔中途被換掉過(1=是);$7 = 加總
+    printf '{"started_at":"%s","finished_at":"%s","run_id":"%s","steps":{"governance":%s,"autonomous":%s,"lint_watch":%s,"doctor":%s,"testmap":%s,"lock":%s},"total":%s}\n' \
+      "$STARTED_AT" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$RUN_ID" "$1" "$2" "$3" "$4" "$5" "$6" "$7"
+  }
+  partial_health() {   # $1=健檢的 rc $2=原因 $3=怎麼修。只跑一部分的那種;上次完整跑完的時間從現在這份接過來
+    python3 -I -c '
+import json, sys
+path, started, finished, run, rc, why, fix = sys.argv[1:]
+try:
+    old = json.load(open(path))
+    last = old.get("last_full" if old.get("mode") == "partial" else "finished_at")
+except (OSError, ValueError, AttributeError):
+    last = ""
+print(json.dumps({"mode": "partial", "started_at": started, "finished_at": finished, "run_id": run, "why": why, "fix": fix,
+                  "last_full": last if isinstance(last, str) else "", "skipped": ["governance", "autonomous", "lint_watch", "testmap"],
+                  "steps": {"doctor": int(rc), "lock": 3}, "total": 1}))' \
+      "$HEALTH" "$STARTED_AT" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$RUN_ID" "$1" "$2" "$3"
+  }
+  begin() {
+    STARTED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    RUN_ID="$(date '+%Y%m%d-%H%M%S')-$$"
+  }
+  run_doctor() {
+    ( cd "$DIR/.." && python3 scripts/lumos doctor --ci ) >> "$DIR/logs/doctor-daily.log" 2>&1  # --ci=治理事件入帳(回訪掃描 v3 接電條款:無此則 nags 14 天升級鏈斷路)
+  }
+  # 沒有鎖就不能保證只有一份在跑,所以只做跟別份並跑也安全的那一步:健檢(推送前本來就會跟別份同時跑,寫帳有鎖)。
+  # 日報、自主迴圈、版本掃描會重複花錢、通知或寫帳;測試地圖兩份同時寫會互蓋暫存檔。離開碼一律 3:這不算跑完。
+  run_partial() {   # $1=原因 $2=怎麼修
+    local rc=0
+    begin
+    echo "[$(ts)] ★沒有鎖,這次只跑健檢★(run $RUN_ID);沒跑:治理日報、自主迴圈、版本掃描、測試地圖" >&2
+    run_doctor || rc=$?
+    echo "[$(ts)] doctor 段結束 rc=$rc"
+    write_health partial_health "$rc" "$1" "$2" \
+      || echo "[$(ts)] ★健康狀態檔寫不進去($HEALTH)★——看門狗會看不到這次的結果" >&2
+    return 3
+  }
 
   if ! load_run_lock "$DIR/run-lock.sh"; then
-    echo "[$(ts)] ★共用上鎖程式載不進來($DIR/run-lock.sh 不見了、語法錯或少了函式)★——這次五步都沒跑,要人來看" >&2
-    return 3
+    echo "[$(ts)] ★共用上鎖程式載不進來($DIR/run-lock.sh 不見了、語法錯或少了函式)★——要人來看" >&2
+    run_partial "共用上鎖程式載不進來($DIR/run-lock.sh)" "把那支檔還原成版控裡的樣子"
+    return
   fi
   trap finalize EXIT
   # ★只認 0(拿到)與 1(別人正常在跑)★:其他一律當成有問題,不准偽裝成成功
   local lk=0
   run_lock_take 9 daily-governance "$DIR" "$DIR/.daily-governance.lock" || lk=$?
   [ "$lk" -eq 1 ] && return 0
+  # 只有「鎖用不了」才退成只跑健檢;其他幾種可能還有別份在跑,寫健康檔會蓋掉那一份的結果
+  if [ "$lk" -ne 0 ] && [ "$RUN_LOCK_KIND" = unusable ]; then run_partial "$RUN_LOCK_WHY" "$RUN_LOCK_FIX"; return; fi
   [ "$lk" -ne 0 ] && return 3
-  STARTED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-  RUN_ID="$(date '+%Y%m%d-%H%M%S')-$$"
+  begin
   echo "[$(ts)] daily-governance wrapper 開始(run $RUN_ID)"
 
   # ★每一步的結果要存進「自己的」變數,而且指令與賦值同一行★
@@ -113,7 +150,7 @@ main() {
   # 4) doctor 每日跑(fail-open;log → doctor-daily.log)
   # intake守衛 T4 排程線(2026-08-30 d1,外家 r3 唯一補件):T4 的滾動窗計數器住在 doctor 的
   # [I] 段;此前 doctor 只在 push/CI 跑——「doctor 每天跑」曾是未查證的假宣稱,這行讓它成真。
-  ( cd "$DIR/.." && python3 scripts/lumos doctor --ci ) >> "$DIR/logs/doctor-daily.log" 2>&1; rc4=$?  # --ci=治理事件入帳(回訪掃描 v3 接電條款:無此則 nags 14 天升級鏈斷路)
+  run_doctor; rc4=$?
   echo "[$(ts)] doctor 段結束 rc=$rc4"
 
   # 5) testmap 每日重建(2026-09-05 第二輪審視 d5:建過一次後落後 614 個 commit 沒人重建;0.6 秒)
@@ -134,7 +171,7 @@ main() {
   # total 不動,五步全成功時整支照樣回 0——排程端看到「成功」,而看門狗那邊要等 36 小時
   # 才會從舊時間戳發現不對。既然這一批的核心賣點就是「死了要有人知道」,不能在自己的
   # 收尾這一步製造一個「回 0 但其實沒留下任何紀錄」的洞)。
-  if ! write_health "$rc1" "$rc2" "$rc3" "$rc4" "$rc5" "$rcl" "$total"; then
+  if ! write_health full_health "$rc1" "$rc2" "$rc3" "$rc4" "$rc5" "$rcl" "$total"; then
     echo "[$(ts)] ★健康狀態檔寫不進去($HEALTH)★——看門狗會把這次當成沒跑完,所以這一次整支算失敗" >&2
     total=1
   fi

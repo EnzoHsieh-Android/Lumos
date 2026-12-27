@@ -8,6 +8,7 @@
 import argparse
 import collections
 import datetime
+import hashlib
 import json
 import os
 import shutil
@@ -22,12 +23,13 @@ import reviewer
 import route
 import score
 import stacks
-from scenario_probe import _git_env  # git 環境怎麼洗只留探針那一份
+from scenario_probe import _atomic_write_bytes, _git_env  # 換檔與 git 環境怎麼洗,只留探針那一份
 
 CLEAN = "正確版"
 MODEL = "claude-sonnet-5-6"
 PROOFS = casefile.HERE / "proofs"
 HOLDOUT_INDEX = casefile.HERE / "holdout.json"  # 只有題數與指紋;題目在 repo 外
+MIN_HOLDOUT = 8  # 保留題每種語言至少幾題(README〈題目給誰看〉)
 WAIT_LIMIT, POLL = 7200, 10  # 機器一直忙,最多等幾秒;每幾秒看一次
 MACHINE_SLACK, REVIEW_SLACK = 1, 3  # 告警行號準,人話的行號會偏
 
@@ -131,12 +133,74 @@ def sealed_file(folder, lang):
     return folder / f"{lang}.sealed"
 
 
-def seal_holdout(folder, lang, draft, cases, mark):
-    """證明過的保留題封存到 repo 外,repo 只記題數與指紋。"""
-    sealed_file(folder, lang).write_bytes(casefile.seal(draft.read_bytes()))
-    index = json.loads(HOLDOUT_INDEX.read_text()) if HOLDOUT_INDEX.exists() else {}
-    index[lang] = {"題數": len(cases), "指紋": mark, "封存日期": today()}
-    HOLDOUT_INDEX.write_text(json.dumps(index, ensure_ascii=False, indent=1) + "\n")
+def holdout_index():
+    return json.loads(HOLDOUT_INDEX.read_text()) if HOLDOUT_INDEX.exists() else {}
+
+
+def worktrees():
+    """這個 repo 的每一個工作樹(含主目錄)在哪。"""
+    r = stacks.finish(["git", "-C", str(stacks.REPO), "worktree", "list", "--porcelain", "-z"], limit=60, env=_git_env())
+    trees = [Path(x[len("worktree "):]).resolve() for x in r.stdout.split("\0") if x.startswith("worktree ")]
+    if r.returncode or not trees:  # 問得出來的話至少有一個
+        raise casefile.CaseError("判不出要封存的資料夾是不是在這個 repo 裡(git 問不出有哪些工作樹),先不封")
+    return trees
+
+
+def check_seal(folder, lang, count, replace):
+    """封存之前先查,有一項不對就停;證明要跑很久,所以跑之前查一次,寫入之前再查一次。"""
+    if not folder.is_dir():
+        raise casefile.CaseError(f"沒有這個資料夾:{folder}")
+    real = folder.resolve()  # 比是不是同一個資料夾,不比字面:不分大小寫的磁碟上,換個寫法字面就對不上
+    if any(t.exists() and p.samefile(t) for t in worktrees() for p in (real, *real.parents)):
+        raise casefile.CaseError(f"{folder} 在這個 repo 裡,保留題不能放這裡")
+    if not os.access(folder, os.R_OK | os.W_OK | os.X_OK):
+        raise casefile.CaseError(f"{folder} 寫不進去,先修好權限")
+    if count < MIN_HOLDOUT:
+        raise casefile.CaseError(f"草稿只有 {count} 題,保留題至少要 {MIN_HOLDOUT} 題")
+    known, there = holdout_index().get(lang), sealed_file(folder, lang).exists()
+    if known and not there:
+        raise casefile.CaseError(f"紀錄上封過 {known['題數']} 題,但 {folder} 裡沒有那份,多半是資料夾打錯;"
+                                 f"真的遺失了,先刪掉 {HOLDOUT_INDEX.name} 裡 {lang} 那一段再封")
+    if there and replace is None:
+        raise casefile.CaseError(f"這裡已經有一份舊題(紀錄上 {known['題數'] if known else '沒寫幾'} 題,{known['封存日期'] if known else '日期不明'});"
+                                 "確定要換掉,就加 --replace 和新的題數,舊的會先備份")
+    if replace is not None and not there:
+        raise casefile.CaseError("這裡沒有舊題可以換掉,第一次封不要加 --replace")
+    if replace is not None and replace != count:
+        raise casefile.CaseError(f"--replace 寫 {replace} 題,草稿卻是 {count} 題,對不上")
+
+
+def keep_old(target, lang):
+    """舊題另存一份,檔名帶內容指紋,權限照原本;不蓋任何既有的檔。回傳備份在哪。"""
+    old = target.read_bytes()
+    spare = target.with_name(f"{lang}-舊題-{hashlib.sha256(old).hexdigest()[:12]}.sealed")
+    if not os.path.lexists(spare):
+        _atomic_write_bytes(spare, old)
+    if spare.read_bytes() != old:
+        raise casefile.CaseError(f"舊題備份不成,{spare} 已經有別的內容;先把那個檔移到別處再重封。沒有換掉舊題")
+    spare.chmod(target.stat().st_mode & 0o777)  # 每次都收一次:上次可能寫好備份、還沒收緊就被中斷
+    return spare
+
+
+def seal_holdout(a, cases, sha, mark):
+    """證明過的保留題封存到 repo 外,repo 只記題數與指紋。回傳舊題備份在哪(沒有舊題是 None)。"""
+    target = sealed_file(a.holdout, a.lang)
+    try:
+        raw = a.seal.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != sha:
+            raise casefile.CaseError("證明的途中草稿被改過,沒有封存;確定內容後重跑一次")
+        check_seal(a.holdout, a.lang, len(cases), a.replace)
+        spare = keep_old(target, a.lang) if a.replace is not None else None
+        _atomic_write_bytes(target, casefile.seal(raw))
+    except OSError as e:
+        raise casefile.CaseError(f"讀寫檔案失敗({e}),新題沒有封進去" + (",沒有換掉舊題" if a.replace is not None else "") + ";修好後重跑一次") from None
+    try:
+        entry = {"題數": len(cases), "指紋": mark, "封存日期": today()}
+        _atomic_write_bytes(HOLDOUT_INDEX, (json.dumps(holdout_index() | {a.lang: entry}, ensure_ascii=False, indent=1) + "\n").encode())
+    except OSError as e:
+        raise casefile.CaseError(f"題目換上了,但索引 {HOLDOUT_INDEX} 沒寫成({e.strerror or e}),現在量不出分數;修好後重封一次"
+                                 + (f",或把 {spare.name} 改名回 {target.name}" if spare else "")) from None
+    return spare
 
 
 def holdout_report(result):
@@ -224,15 +288,18 @@ def score_holdout(a, stack, work):
         broke = type(e).__name__
     if broke:  # 離開上面那段才記帳:在裡面再出錯,Python 會把原本的錯誤一起印出來
         log_use(a.holdout, a, version, f"沒量成({broke})")
-        print("保留題沒量成。原因可能帶出題目,這裡不印;先用公開題確認這台機器跑得起來;題目或參考版改過就要先用 --seal 重封。", file=sys.stderr)
+        print("保留題沒量成。原因可能帶出題目,這裡不印;先用公開題確認這台機器跑得起來;題目或參考版改過就要先用 --seal 加 --replace 新題數重封。", file=sys.stderr)
         return 2
     log_use(a.holdout, a, version, text)
     print(text)
     return 0
 
 
-def prove_cases(a, stack, cases, mark, work):
+def prove_cases(a, stack, cases, sha, work):
     """逐題證明是真的錯;公開題記下指紋,保留題草稿封存。"""
+    mark, spare = stacks.fingerprint(a.lang, sha), None
+    if a.seal:
+        check_seal(a.holdout, a.lang, len(cases), a.replace)
     wait_for_quiet(a.max_load)
     try:
         bad = stacks.prove(stack, cases, work, True, say)
@@ -242,17 +309,17 @@ def prove_cases(a, stack, cases, mark, work):
     if bad:
         raise casefile.CaseError("這些題不能用:\n  " + "\n  ".join(bad))
     if a.seal:
-        seal_holdout(a.holdout, a.lang, a.seal, cases, mark)
+        spare = seal_holdout(a, cases, sha, mark)
     else:
         (PROOFS / f"{a.lang}.json").write_text(json.dumps({"指紋": mark, "日期": today(), "題數": len(cases)}, ensure_ascii=False, indent=1) + "\n")
-    say(f"{len(cases)} 題都證明是真的錯" + (",已封存" if a.seal else ""))
+    say(f"{len(cases)} 題都證明是真的錯" + (",已封存" if a.seal else "") + (f";舊題備份在 {spare}" if spare else ""))
     return 0
 
 
 def proved_mark(a):
     """上次證明時的指紋;沒證明過是 None。"""
     if a.holdout:
-        return json.loads(HOLDOUT_INDEX.read_text()).get(a.lang, {}).get("指紋")
+        return holdout_index().get(a.lang, {}).get("指紋")
     proof = PROOFS / f"{a.lang}.json"
     return json.loads(proof.read_text())["指紋"] if proof.exists() else None
 
@@ -266,10 +333,9 @@ def act(a, work):
     if a.holdout and not a.seal:
         return score_holdout(a, stack, work)
     cases, sha = casefile.load(a.seal or casefile.HERE / "cases" / f"{a.lang}.toml")
-    mark = stacks.fingerprint(a.lang, sha)
     if proving:
-        return prove_cases(a, stack, cases, mark, work)
-    if proved_mark(a) != mark:
+        return prove_cases(a, stack, cases, sha, work)
+    if proved_mark(a) != stacks.fingerprint(a.lang, sha):
         raise casefile.CaseError("題目或參考版改過,還沒重新證明;" + f"先跑 --lang {a.lang} --prove")
     result = measure(a, stack, cases, sha, work)
     print(report(result))
@@ -312,9 +378,12 @@ def main():
     ap.add_argument("--who", help="誰用保留題")
     ap.add_argument("--why", help="為什麼要用")
     ap.add_argument("--seal", type=Path, help="把這份保留題草稿逐題證明後封存到 --holdout")
+    ap.add_argument("--replace", type=int, metavar="新題數", help="封存的地方已有舊題、確定要換掉時才加;數字要跟草稿的題數一樣,舊題會先備份")
     a = ap.parse_args()
     if a.holdout and not a.seal and (a.out or a.prove or not (a.who and a.why)):
         ap.error("跑保留題要給 --who 與 --why,而且不給 --out 與 --prove(只能看總分)")
+    if a.replace is not None and not a.seal:
+        ap.error("--replace 只跟 --seal 一起用")
     if a.seal and not a.holdout:
         ap.error("--seal 要一起給 --holdout")
     if a.out and not a.out.parent.is_dir():
@@ -327,7 +396,7 @@ def main():
     try:
         return act(a, work)
     except (casefile.CaseError, stacks.StackError) as e:
-        print(f"量不出來:{e}", file=sys.stderr)
+        print(f"{'封存沒做完' if a.seal else '量不出來'}:{e}", file=sys.stderr)
         return 2
     finally:
         shutil.rmtree(work, ignore_errors=True)

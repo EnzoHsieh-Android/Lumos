@@ -479,6 +479,34 @@ def _sg_gk_item(r, **over):
     return it
 
 
+def t_secev_same_second_takes_the_worse():
+    """[S8] 兩條分支各寫一筆、同一秒:合併後不論哪筆排前面,只要有一筆沒咬住就擋;重跑一次(時間較新)就採用新的。
+    兩筆都沒問題照樣合格;時間不同時照舊採用新的那筆,不看好壞。"""
+    def mk(*rows):
+        r = _SgRepo()
+        r.items[1] = _sg_gk_item(r)
+        r.commit()
+        head = _sg_git(r.root, "rev-parse", "HEAD")
+        lines = [_sg_backing_line(r, head, [{"recipe_id": "rcp1", "files": ["src/app.py"], "verdicts": [{"verdict": v, "weak": False, "head_sha": head}]}],
+                                  ts="2026-10-01T00:00:%02d+00:00" % sec, control_revision=rev) for v, sec, rev in rows]
+        r.files["docs/.security-backing.jsonl"] = ("\n".join(lines) + "\n").encode()
+        saved = r.fence_items()
+        r.fence_items = lambda: saved
+        r.commit("背書")
+        k = _sg_kind(_sg_eval(r), "fault_sensitivity")
+        return k.get("verdict"), k.get("codes")
+    good, bad = "killed", "survived"
+    for other in ("killed_unattributed", "abort"):
+        a, b = mk((other, 0, "r1"), (bad, 0, "r1")), mk((bad, 0, "r1"), (other, 0, "r1"))
+        check("★同一秒兩筆都有問題(沒咬住、%s):判定跟先後無關,講最嚴重的那個★" % other, a == b and a[0] == "failed" and "failed:survived" in a[1], (a, b))
+    for name, rows, ok in (("先咬住後沒咬住", ((good, 0, "r1"), (bad, 0, "r1")), False), ("先沒咬住後咬住", ((bad, 0, "r1"), (good, 0, "r1")), False),
+                           ("三筆、壞的夾中間", ((good, 0, "r1"), (bad, 0, "r1"), (good, 0, "r2")), False),
+                           ("兩筆都咬住", ((good, 0, "r1"), (good, 0, "r2")), True), ("平手之後重跑一次", ((good, 0, "r1"), (bad, 0, "r1"), (good, 1, "r1")), True),
+                           ("新的那筆沒咬住", ((good, 0, "r1"), (bad, 1, "r1")), False), ("舊的那筆沒咬住", ((bad, 0, "r1"), (good, 1, "r1")), True)):
+        v, detail = mk(*rows)
+        check("★同一秒的背書:%s → %s★" % (name, "合格" if ok else "擋下"), (v == "qualified") == ok, detail)
+
+
 def t_secev_s37_guard_kill_backing():
     """S37:guard kill 的配方改到的檔不在 bindings → kill_recipe_unbound;提交樹裡沒有背書(含寫了沒提交)→ missing:backing_missing;
     背書之後改程式 → stale;被截斷的行 → invalid:backing_truncated;只有 killed_unattributed → invalid:kill_unattributed;正常對照 qualified。"""
