@@ -894,12 +894,13 @@ def t_tsplit_approve_touches_only_changed():
 
 
 def _ts_old_lumos():
-    """改簽章格式之前那一版的 lumos(主線上的固定提交);這份複本沒有那段歷史就回 None。"""
-    r = subprocess.run(["git", "-C", str(Path(GRAPHCTL).resolve().parents[1]), "show", "9cab01e4fc506cab7ec7e9d9f426da37cac10803:scripts/lumos"], capture_output=True)
-    if r.returncode != 0:
+    """改簽章格式之前那一版的 lumos(主線上的固定提交);這份複本沒有那段歷史就回 None。
+    內容抓不到由 _old_version_bytes 判紅。"""
+    body = _old_version_bytes(Path(GRAPHCTL).resolve().parents[1], "9cab01e4fc506cab7ec7e9d9f426da37cac10803", "scripts/lumos")
+    if body is None:
         return None
     p = Path(tempfile.mkdtemp(prefix="gctl-oldlumos-")) / "lumos"
-    p.write_bytes(r.stdout)
+    p.write_bytes(body)
     return p
 
 

@@ -2218,7 +2218,7 @@ def t_secev_r2_golden_capture_reproduces():
     """golden 的擷取程式有人守(代碼審 r2 通才席 T6):對產出 golden 的那一版(_SG_GOLDEN_SOURCE)跑 _sg_golden_capture 與
     _sg_golden_capture_s8,結果逐字等於存好的 golden(S1、S59、S8)。
     ★CI 必跑★(代碼審 r3 通才席 G5:原本淺 clone 就靜默略過,唯一的驗證在 CI 失效也沒人知道):.github/workflows/ci.yml 每個跑測試的
-    工作都 checkout fetch-depth: 0,一定拿得到那一版;在 CI(GITHUB_ACTIONS=true)拿不到算紅。本機的淺 clone 才略過,並在略過訊息講原因與補法。"""
+    工作都 checkout fetch-depth: 0,那一版的提交一定在(跑全套的機器,舊版本的檔案內容用到才連網抓,抓不到由 _old_version_bytes 判紅);在 CI(GITHUB_ACTIONS=true)拿不到算紅。本機的淺 clone 才略過,並在略過訊息講原因與補法。"""
     import os as _o, tempfile
     repo = Path(GRAPHCTL).resolve().parent.parent
     _need_src(_SG_GOLDEN_REL)
@@ -2231,9 +2231,10 @@ def t_secev_r2_golden_capture_reproduces():
     d = Path(tempfile.mkdtemp(prefix="gctl-sggc-")) / "scripts"
     d.mkdir()
     for name in ("lumos", "test_quality.py", "test_quality_scan.py", "test_quality_semgrep.py"):
-        b = subprocess.run(["git", "-C", str(repo), "show", f"{_SG_GOLDEN_SOURCE}:scripts/{name}"], capture_output=True)
-        if b.returncode == 0:
-            (d / name).write_bytes(b.stdout)
+        body = _old_version_bytes(repo, _SG_GOLDEN_SOURCE, f"scripts/{name}")
+        if body is None:
+            return
+        (d / name).write_bytes(body)
     g = _sg_golden()
     got = _sg_golden_capture(d / "lumos")
     check("golden 重產 S1 與 S59 逐字等於存好的", (got["s1"], got["s59"], got["s59_ok"]) == (g["s1"], g["s59"], g["s59_ok"]),

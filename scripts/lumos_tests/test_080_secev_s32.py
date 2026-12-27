@@ -1046,7 +1046,8 @@ def t_secev_s47_toolchain_incomplete():
     shutil.copy2(GRAPHCTL, d / "lumos")
     for f in ("test_quality_scan.py", "test_quality_semgrep.py"):
         shutil.copy2(Path(GRAPHCTL).with_name(f), d / f)
-    p = subprocess.run([sys.executable, str(d / "lumos"), "security", "evidence", "--json", "--repo", str(r.root)], capture_output=True, text=True)
+    p = subprocess.run([sys.executable, str(d / "lumos"), "security", "evidence", "--json", "--repo", str(r.root)], capture_output=True, text=True,
+                       cwd=r.root)      # 不站在真專案裡:那裡可能沒取出證據,少了補取模組會先被那一道擋下
     try:
         rep = _j.loads(p.stdout)
     except ValueError:

@@ -694,6 +694,41 @@ def t_prepush_runs_both_test_files():
     check("pre-push: 兩支都紅了就擋(各自有 exit 1)", hook.count("exit 1") >= 2, str(hook.count("exit 1")))
 
 
+def _review_report_scripts(root):
+    """卷證目錄裡的腳本:磁碟上有的(含還沒 add 的)加上版控裡有、但這個工作樹沒取出的(瘦的工作區、雲端跑全套的機器)。"""
+    base = "governance/review-reports"
+    rr = root / base
+    names = {q.relative_to(root).as_posix() for q in (rr.rglob("*") if rr.is_dir() else []) if q.is_file()}
+    if (root / ".git").exists():
+        out = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--", base], capture_output=True, check=True).stdout
+        names |= {os.fsdecode(n) for n in out.split(b"\0") if n}
+    return sorted(n for n in names if Path(n).suffix.lower() in (".py", ".sh", ".js", ".rb", ".pl") and "__pycache__" not in Path(n).parts)
+
+
+def t_no_adhoc_normalizer_sees_absent_files():
+    """卷證沒取出的工作樹也抓得到已提交的腳本;還沒 add 的照抓。翻紅釘:只掃磁碟 → 第一條紅;只看版控 → 第二條紅。"""
+    root = Path(tempfile.mkdtemp(prefix="gctl-rrscripts-"))
+    rel = "governance/review-reports/code-甲/normalize.py"
+    (root / rel).parent.mkdir(parents=True)
+    (root / rel).write_text("x = 1\n", encoding="utf-8")
+    (root / "keep.txt").write_text("k\n", encoding="utf-8")
+    for a in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"],
+              ["sparse-checkout", "set", "--no-cone", "/*", "!/governance/review-reports/*/"]):
+        subprocess.run(["git", "-C", str(root), *a], check=True, capture_output=True)
+    check("沒取出的腳本抓得到(前置:磁碟上真的沒有)", not (root / rel).exists() and _review_report_scripts(root) == [rel], str(_review_report_scripts(root)))
+    loose = root / "governance/review-reports/code-乙/run.sh"
+    loose.parent.mkdir(parents=True)
+    loose.write_text("echo\n", encoding="utf-8")
+    broken = Path(tempfile.mkdtemp(prefix="gctl-rrscripts-"))
+    (broken / ".git").write_text("gitdir: /nonexistent\n", encoding="utf-8")
+    try:
+        got = _review_report_scripts(broken)
+    except subprocess.CalledProcessError:
+        got = "講出來了"
+    check("git 查不到清單:丟出來,不當成沒有腳本", got == "講出來了", str(got))
+    check("還沒 add 的照抓", loose.relative_to(root).as_posix() in _review_report_scripts(root), str(_review_report_scripts(root)))
+
+
 def t_no_adhoc_normalizer_in_review_reports():
     """審查卷證目錄裡不得再出現臨場正規化腳本(2026-09-06 收貨線指令化案停案後的根因修法)。
 
@@ -712,10 +747,7 @@ def t_no_adhoc_normalizer_in_review_reports():
     # ★不靠檔名關鍵字★(r1 外家席:改叫 clean.py / convert.py 就繞過,而 normalize_measurements.py
     # 這種正當名字又被誤傷)。改成「卷證目錄裡不該有任何可執行腳本」——卷證是證據不是程式,
     # 要跑的東西應該在 scripts/ 底下受測試與審查管;這條同時把命名繞法整個關掉。
-    rr = root / "governance" / "review-reports"
-    exts = (".py", ".sh", ".js", ".rb", ".pl")
-    bad = [str(q.relative_to(root)) for q in (rr.rglob("*") if rr.is_dir() else [])
-           if q.is_file() and q.suffix.lower() in exts and "__pycache__" not in q.parts]
+    bad = _review_report_scripts(root)
     check("卷證目錄不得有任何腳本(卷證是證據不是程式;派工詞照範本寫就不需要臨場正規化)", not bad, str(bad))
     # 同時釘住:code-loop skill 必須指向格式的單一來源,不要自己再寫一份
     sk = _skill_doc_text(root, "skills/lumos-code-loop/SKILL.md")
