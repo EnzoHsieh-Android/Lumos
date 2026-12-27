@@ -1,0 +1,511 @@
+diff --git a/scripts/lumos b/scripts/lumos
+index be3daaeff6edb9322c887571ac4c762f3d2ab23b..aacebc3927ca055eae0612216420d42420491be5 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -18918,32 +18918,38 @@ _SG_NO_COUNT_WHY = "這棧還讀不出支數,只印有沒有跑過"
+ 
+ 
+ def _spec_gate_verdict(n, skipped, verdict, detail, declared=None):
+     """一支測試的規格閘判定:回 (red|green|weak, 為什麼)。支數 N 先於退出碼看。"""
+     # declared == 1:只宣告了一支、卻收集到好幾個案例 → 同一支測試的多組輸入,一起跑全綠才算過
+     if n is not None and n >= 2 and declared != 1:
+         _extra = "" if declared is None else f"(程式裡有 {declared} 支名字對得上)"
+         return "weak", f"篩選匹配到 {n} 支,測試名要唯一(換更長、不互為子字串的名字){_extra}"
+     if n == 1 and skipped:
+         return "weak", "弱證據:那一支被跳過(skipped/xfail)"
+-    # 撞名、C# 判定表、模組指令表、Swift 逐支結果行給的說明(以固定標記開頭)原樣回:原因與修法都在那段說明裡,不蓋成下面的固定句
+-    if verdict == "unproven" and (str(detail or "").startswith((_NAME_COLLISION_TAG, _BOUND_CS_TAG, _MODULE_CMDS_TAG)) or _swift_lines_kind(detail)):
++    # 撞名、C# 判定表、模組指令表、排隊中專案被改、Swift 逐支結果行給的說明(以固定標記開頭)原樣回:原因與修法都在那段說明裡,不蓋成下面的固定句
++    if verdict == "unproven" and (str(detail or "").startswith((_NAME_COLLISION_TAG, _BOUND_CS_TAG, _MODULE_CMDS_TAG, _SLOT_MOVED_TAG)) or _swift_lines_kind(detail)):
+         return "weak", str(detail)
+     if verdict in ("no-cmd", "unproven") or n == 0:
+         return "weak", "弱證據:一支都沒跑到(匯入錯、檔名錯、環境缺?)"
+     if n is None:
+         return ("red" if verdict == "red" else "green"), _SG_NO_COUNT_WHY
+     if verdict == "red":
+         return "red", detail
+     return "green", ""
+ 
+ 
++def _sg_env_reason(why):
++    """推送前規格閘沒過的原因是不是「沒跑成」(環境、設定、排隊中專案被改),不是下游抓到的洞:是就照擋、不記漏網。"""
++    return (why in _ENV_MISSING_WHYS or str(why).startswith((_MODULE_CMDS_TAG, _SLOT_MOVED_TAG))
++            or _swift_lines_kind(why) == "unseen")
++
++
+ def _spec_gate_items(text, clauses, split, default):
+     """綁了測試的條款 → _run_bound_tests 的 items[(條款 id, 平台, 方法, real)]。"""
+     lines_all = _note_lines(text)
+     items = []
+     for b in clauses:
+         if b["state"] != "bound":
+             continue
+         seg = lines_all[b["line"] - 1] if 0 < b["line"] <= len(lines_all) else ""
+         # 只取看得見的字(反引號裡的範例不算),跟 clause_bindings 判狀態用同一份(_strip_inline_markup)
+         items += [(b["id"], plat, method, "real") for plat, method in resolve_test_refs(_clause_visible(seg)[0], split, default)]
+@@ -19945,21 +19951,22 @@ def _spec_gate_push_one(env, rr, prel, n, rec, idx, ctx=None, done=False):
+         return f"{prel}:留痕裡的測試跑不起來({rerr})", None
+     reds, real = [], False
+     for _nid, _pl, m, v, why, _detail in rows:
+         if v != "green":
+             reds.append(f"{m}:{'紅' if v == 'red' else why}")
+             # ★模組指令表的證不出照擋、但不記漏網★:留痕之後才冒出撞名或結果檔問題,是程式或測試變了,那些照舊會記;
+             # 表有錯是設定檔打錯字、同名測試一半表內一半表外是表沒列齊,都不是審查漏掉的洞。
+             # 不併進 _ENV_MISSING_WHYS:那份排除名單只收不帶變數的整句常數,這句帶平台名與訊息、放不進去,
+             # 所以用開頭比對(同 _spec_gate_verdict 認標記的寫法)。
+             # Swift「看不到綁的那支」(平行跑、篩選連到別支)同理是指令的事;看得到它被停用、跳過的照舊記。
+-            real = real or (why not in _ENV_MISSING_WHYS and not str(why).startswith(_MODULE_CMDS_TAG) and _swift_lines_kind(why) != "unseen")
++            # 排隊期間專案被改、這次沒跑的也一樣:重跑就好。
++            real = real or not _sg_env_reason(why)
+     if reds and not real:   # 沒過的全是環境沒跑起來(沒接裝置):照擋,不記逃逸——那不是下游抓到的洞(做法 3)
+         return f"{prel}:留痕裡的測試沒全綠——" + "、".join(reds), None
+     if reds:
+         try:   # 逃逸自動記:風險低計劃沒人審,推送閘擋下就是下游抓到的洞(fail-open,記不成不影響擋)
+             _auto_escape(env, "push-gate", "major", f"推送閘擋下:風險低計劃 {Path(prel).stem} 的條款測試沒全綠({reds[0][:60]})",
+                          [(loop_id, prel)], _git_head(rr), source="spec-gate-push")
+         except Exception as _ex:
+             _escape_auto_failed(env, loop_id, "push-gate", str(_ex))
+         return f"{prel}:留痕裡的測試沒全綠——" + "、".join(reds), None
+     if notes:
+@@ -37033,22 +37040,23 @@ def cmd_guard_kill(env, node, invariant_substr=None, platform_override=None,
+         if _gwhy:
+             same_why[id(r)] = _gwhy
+         groups.setdefault((_gp, _gm), []).append(r)
+     last_of = {_gp: _gi for _gi, (_gp, _gm) in enumerate(groups)}   # 每個平台「最後一個組」在走訪順序裡的位置(走訪順序本身不改)
+     trees = _KillTrees()   # 同一個平台的各組共用一棵隔離工作樹
+     dirty_seen = set()   # 查過「有沒有未提交變更」的(平台, 平台根):同一個平台分成多組後只查一次、提醒只印一次
+     hk = _KillHooks(stop_group_on, on_row, should_stop, results, marks, node_dirty)
+     cr_decl = {}   # 選擇點的 C# 跑法:專案有沒有宣告那個平台 profile,一趟只判一次
+     slot = _TestSlot(repo_root, "殺傷力驗證")   # 基準與壞法的逾時都在這之後才算
+     try:
+-      # 排隊前讀的只有設定,與從筆記讀的壞法;程式與測試在隔離樹裡,那時才從提交取
+-      moved = slot.moved([Path(repo_root) / ".lumos" / "config.json", *([path] if recipes_override is None else [])])
++      # 排隊前讀的是設定,加上壞法:從筆記讀的看筆記;呼叫端給的(選擇點)是照當時的提交算的,看提交。程式與測試在隔離樹裡,那時才從提交取
++      given = recipes_override is not None
++      moved = slot.moved([Path(repo_root) / ".lumos" / "config.json", *([] if given else [path])], head=given)
+       if moved:
+           print(f"擋下:排隊期間 {moved} 被改了,照排隊前讀到的跑會驗錯東西,這次沒跑;請重跑一次。", file=sys.stderr)
+           return 2
+       for gi, ((plat, gmod), plist) in enumerate(groups.items()):   # plat 照舊是原平台名(結果列的平台欄、判容易不穩都用它)
+         trees.close_done(last_of, gi)   # 上一個平台的最後一個組已經過去:先收它的樹,再交出上一條的列(收樹在前、交列在後,順序同每組一棵的時候)
+         hk.between()   # choice-kill 的選用參數:交出上一條的列、要停就丟 _KillHalt(都不傳時什麼都不做)
+         gmod_dir = None if gmod is _KILL_SAME_NAME else gmod   # 這一組的模組資料夾(同名多模組那一組記 None)
+         marks.append({"start": len(results), "head": "", "ws": False, "flaky": False, "module": gmod_dir})
+         # 這一組的平台資料:模組那一組拿模組平台資料(指令換成表裡那條、合批編譯旗標照那條重算),後面讀指令、讀旗標都從這份取
+         pentry = _platform_module_entry(pdata, plat, gmod_dir)
+@@ -103224,67 +103232,88 @@ def _module_cmd_targets(pdata, plat, method, cache):
+ def _test_cmds(pdata, plat, method, cache):
+     """這支測試實際會用的指令清單 → (指令清單, 錯誤);_module_cmd_targets 的第二格。過濾探針、規格閘開跑前、修正關卡、低風險推送的延後判斷四處共用。
+     回了錯誤時那四處一律當成「照跑」(不延後、不略過、不先記失敗),交給 _run_bound_tests 判證不出並講原因。"""
+     items, err = _module_cmd_items(pdata, plat, method, cache)
+     return [x[1] for x in items], err
+ 
+ 
+ _PUSH_QUEUE_HELD_ENV = "LUMOS_PUSH_QUEUE_HELD"   # 跟 scripts/push_queue.py 的 HELD_ENV 同一個(消費專案沒有那支檔,不能從它拿;測試比對兩邊一致)
+ 
+ 
++_SLOT_MOVED_TAG = "排隊期間專案被改了"   # 排隊中專案被改、這次沒跑的說明一律以它開頭;規格閘與合約測試閘認它(同 _MODULE_CMDS_TAG 的寫法)
++
++
+ class _TestSlot:
+     """主程式自己要開測試之前先領名額(Projects/本機測試共用名額_計劃)。n 是可以同時跑幾支。
+     ★要在任何逾時開始算之前領★;領到之後環境帶「上層領過」,開出去的測試不再排,所以排隊不會變成逾時、弱證據或紅。
+     只在工具鏈本體做(測的是工具鏈自己,而且這份主程式旁邊有排隊程式);別的專案、雲端、上層領過的,n 就是 want,跟沒有這一步一樣。
+     ★領到之後先問 moved()★:要跑哪些、設定,都是排隊前讀的,排隊可以排到 50 分鐘;這段時間被改了就不能照舊的跑完說綠。"""
+ 
+     def __init__(self, repo_root, what, want=1):
+-        self.n, self.waited, self._grant, self._held = want, 0.0, None, False
++        self.n, self.waited, self._grant, self._held, self._before, self._was = want, 0.0, None, False, None, None
+         self._root, self._began, self._head = repo_root, time.time(), None
+         root, prog = Path(repo_root), Path(__file__).resolve().parent / "push_queue.py"
+         if not want or os.environ.get(_PUSH_QUEUE_HELD_ENV) or not (
+                 prog.is_file() and _is_toolchain_repo(root) and (root / "scripts" / "test_lumos.py").is_file()):
+             return
+         import types as _ty
+         self._head = self._commit()
++        self._list_before()
+         began = time.monotonic()
+         q, why = _load_hook_file(prog, "push_queue", ("queue",), "排隊程式")
+         if q is not None:
+             try:
+                 self._grant = q.queue(what, q.LONG, want, load_lumos=lambda: _ty.SimpleNamespace(**globals()))
+             except Exception as e:   # 排隊壞掉不能擋檢查,也不能讓檢查當掉
+                 why = f"排隊程式跑不起來({type(e).__name__}: {e})"
+         if why:
+             print(f"排隊:{why};不排隊,照常跑完全部檢查。", file=sys.stderr)
+         elif self._grant is None:   # 雲端
+             return
+         else:
+             self.n = max(1, len(self._grant.fds))   # 沒領到就一次跑一支:照樣全部跑完
+         self.waited = time.monotonic() - began
+         os.environ[_PUSH_QUEUE_HELD_ENV], self._held = "1", True   # 沒領到也標:底下的再排,就會算進它們的逾時
+ 
+     def _commit(self):
+         return (_nodehome_git(self._root, "rev-parse", "HEAD") or b"").decode("ascii", "replace").strip()
+ 
+-    def moved(self, paths=None):
+-        """排隊期間被改掉的第一樣東西(一句給人看的話);沒真的等過、沒人改回空字串。paths 給了就只看那幾支,不給就看整個專案:
+-        目前的提交,加上每支檔的狀態時間(工具自己一直在寫的帳本與寫到一半的暫存檔不算)。刪掉的檔看它原本那層資料夾有沒有動過。"""
++    def _files(self):
++        """磁碟上專案有哪些檔(追蹤中的,加上沒追蹤、沒被忽略的;清單裡有、磁碟上沒有的不算),扣掉工具自己一直在寫的帳本與寫到一半的暫存檔;問不到回 None。"""
++        raw = _nodehome_git(self._root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
++        return None if raw is None else [n for n in os.fsdecode(raw).split("\0") if n and n not in _BOOKKEEPING_FILES
++                                         and not n.startswith(_BOOKKEEPING_DIRS) and not n.endswith(".lumos-tmp")
++                                         and os.path.lexists(os.path.join(self._root, n))]
++
++    def _list_before(self):
++        """排隊前有哪些檔,另開執行緒列:大專案列一次要四分之一秒,馬上輪到的人不必等它。"""
++        import threading as _th
++        self._before = _th.Thread(target=lambda: setattr(self, "_was", self._files()), daemon=True)
++        self._before.start()
++
++    def moved(self, paths=None, head=False):
++        """排隊期間被改掉的第一樣東西(一句給人看的話);沒真的等過、沒人改回空字串。
++        paths 給了就只看那幾支(head=True 時加看目前的提交);不給就看整個專案:目前的提交、有沒有檔不見了、每支檔的狀態時間。
++        指定的檔不在磁碟上時,看它那層資料夾有沒有動過。"""
+         if self.waited < 1:
+             return ""
++        if (paths is None or head) and self._commit() != self._head:
++            return "目前的提交"
+         if paths is None:
+-            if self._commit() != self._head:
+-                return "目前的提交"
+-            raw = _nodehome_git(self._root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+-            if raw is None:
++            self._before.join()
++            names = self._files()
++            if names is None or self._was is None:
+                 return "問不到專案裡有哪些檔"
+-            names = [n for n in os.fsdecode(raw).split("\0") if n]
+-            paths = [Path(self._root) / n for n in names if n not in _BOOKKEEPING_FILES and not n.startswith(_BOOKKEEPING_DIRS) and not n.endswith(".lumos-tmp")]
++            gone = sorted(set(self._was) - set(names))
++            if gone:
++                return Path(gone[0]).name
++            paths = [Path(self._root) / n for n in names]
+         for p in map(Path, paths):
+             for at in (p, p.parent):
+                 try:
+                     if at.lstat().st_ctime >= self._began:
+                         return p.name
+                     break
+                 except OSError:   # 檔不在了:看那層資料夾;資料夾也不在就再往下一支
+                     continue
+         return ""
+ 
+@@ -103405,21 +103434,21 @@ def _run_bound_tests(repo_root, items, tails=None, reasons=None):
+         return key, (*_kill_run(key[1], key[0], limit, keep_re=keep, started=procs, nowatch=False, **lkw), None)
+ 
+     seen, workers = {}, _bound_tests_parallel(repo_root)
+     slot = _TestSlot(repo_root, f"綁定測試 {len(jobs)} 支", min(workers, len(jobs)))
+     workers = min(workers, max(1, slot.n))
+     if isinstance(reasons, _BtReasons):
+         reasons.queued = slot.waited
+     try:
+         moved = slot.moved()
+         if moved:
+-            why = f"排隊期間專案被改了({moved}),要跑哪些是排隊前算的,這次沒跑;請重跑一次"
++            why = f"{_SLOT_MOVED_TAG}({moved}),要跑哪些是排隊前算的,這次沒跑;請重跑一次"
+             return [(node, plat, method, "unproven", why, 0.0) for node, plat, method, _status in items], None
+         if workers > 1 and len(jobs) > 1:
+             # ★不用 ThreadPoolExecutor★(代碼審 r2):它的工作者不是 daemon,程式結束時會 join,出錯或 Ctrl-C 也得等
+             # 已開跑的測試跑完;而 map 依提交順序取結果,出錯那支排在後面時例外要等前面的跑完才浮上來。
+             # 這裡用 daemon 執行緒自己取工作:任一支丟例外就停止派新的,主流程每 0.1 秒看一次、看到就往外丟;
+             # 往外丟之前先把同批已開跑的子程序整個程序群組收掉(_BtProcs.reap),不留孤兒。
+             def _settle_and_reap():
+                 # 收尾中途再按一次 Ctrl-C 也要收完再走:不然收到一半程式就結束,還沒收的子程序成孤兒(高風險代碼審 r3 併發席)。
+                 # 期限在第一次 reap 定下、重叫沿用,所以連按 Ctrl-C 也最多等 30 秒(收尾修正代碼審 r1 正確性席)
+                 while True:
+@@ -103799,20 +103828,25 @@ def _bound_tests_check(repo_root, diff_range, skip=False, skip_note="", payload=
+     # 新增的讀者一律讀分流之後的這三本。
+     _mc_why = {k for k, c in _cs_why.items() if c == _MODULE_CMDS_REASON}
+     _sw_why = {k for k, c in _cs_why.items() if c == _SWIFT_LINES_REASON}
+     for _k in _mc_why | _sw_why:
+         del _cs_why[_k]
+     _wall = round(_time.monotonic() - _t_run - _cs_why.queued, 1)
+     if results is None:
+         _bound_tests_log(repo_root, "no-config", sorted({i[0] for i in items}), err)
+         return {"status": "no-config", "ran": 0, "red": [], "secs": 0.0, "calc_secs": _calc,
+                 "reason": err, "advisory": advisory}
++    _moved = next((d for *_x, d, _s in results if str(d).startswith(_SLOT_MOVED_TAG)), "")
++    if _moved:   # 整批都沒跑、重跑就好:照擋,但不套「跑完回成功卻證不出」那套說明(兩處印訊息的靠 moved 這一欄分)
++        _bound_tests_log(repo_root, "unfilterable", sorted({r[0] for r in results}), _moved, calc_secs=_calc, hard=not advisory)
++        return {"status": "unfilterable", "ran": 0, "red": [], "secs": 0.0, "calc_secs": _calc, "undone": _undone_n + len(results),
++                "advisory": advisory, "moved": True, "reason": _moved}
+     red = [(n, p, m, d) for n, p, m, v, d, _ in results if v == "red"]
+     unproven = [(n, p, m, d) for n, p, m, v, d, _ in results if v == "unproven"]
+     _nocmd = [(n, p, m) for n, p, m, v, d, _ in results if v == "no-cmd"]
+     _not_run = [f"{n} [{p}:{m}]" for n, p, m in _nocmd]
+     _undone_n += len(_nocmd)
+     _nc_note = _nr_reason = ""
+     if _nocmd:
+         try:
+             _mp = load_platforms(repo_root).get("multiplatform")
+         except Exception:
+@@ -104139,20 +104173,23 @@ def cmd_bound_tests(diff_range, repo=None, as_json=False, advisory=False, from_j
+     elif st == "no-config":
+         # 原本這個狀態一個字都不印(只有 code-loop check 那條路印一句寫死的話,多平台時還講錯)
+         print(f"提醒:{v['reason']}")   # 原因字串本身就講了「沒有跑」,前面再加一次就講兩遍(代碼審 r3 編排者自找)
+     elif st == "whole-suite-deferred":
+         print(f"提醒:{v['reason']}")
+     elif st in _BOUND_ZERO_REASONS:
+         # ★零覆蓋不再靜默★(消費專案接入靜默失效 [E]/[S4]):原本這三種狀態直接 return 0 不印一行,
+         # 使用者分不出「閘跑過而且沒東西要跑」跟「閘根本沒作用」。訊息刻意帶「受波及合約測試」
+         # 這個既有關鍵字——pre-push 對 code-loop check 的非阻擋輸出會先 grep 過濾一次(r1 邊界席 f2)。
+         print(f"提醒:受波及合約測試這次沒有可跑的——{_BOUND_ZERO_REASONS[st]}")
++    elif v.get("moved"):
++        print(f"{'提醒(不擋)' if advisory else '擋下'}:受波及合約測試:{v['reason']}", file=sys.stderr)
++        return 0 if advisory else 1
+     elif st == "unfilterable":
+         print("", file=sys.stderr)
+         head = "提醒(不擋)" if advisory else "擋下"
+         if v.get("module_cmds_unproven"):   # 表有錯的測試根本沒跑,不套「跑完回成功」那句(範圍 6)
+             print(f"{head}:受波及合約的測試有幾支因為模組指令表的問題沒跑,★證不出它們跑過★。", file=sys.stderr)
+         elif v.get("swift_lines_unproven"):
+             print(f"{head}:受波及合約的測試指令跑完回成功,但有 {v['swift_lines_unproven']} 支★綁的測試沒有真的守著★。", file=sys.stderr)
+         else:
+             print(f"{head}:受波及合約的測試指令跑完回成功,但★證不出它真的跑過任何一支測試★。", file=sys.stderr)
+         print(f"    {v['reason']}", file=sys.stderr)
+@@ -119145,41 +119182,48 @@ def _cl_say_bound_quiet(bt):
+     """合約測試閘沒真的跑的那幾種狀態一句話(範圍 7;原本一個字都不印,推送彙總看不出這道有沒有作用):跳過、範圍算不出、整批延後接閘回傳的原因
+     (_BOUND_QUIET_REASONS),零覆蓋那幾種沿用 _BOUND_ZERO_REASONS;「受波及合約測試」開頭穿得過推送前掛鉤的放行轉印。其他狀態不印。"""
+     st = bt.get("status")
+     if st in _BOUND_QUIET_REASONS:
+         why = str(bt.get("reason") or "").strip()
+         print(f"  受波及合約測試:{_BOUND_QUIET_REASONS[st]}" + (f"({why})" if why else ""))
+     elif st in _BOUND_ZERO_REASONS:
+         print(f"  受波及合約測試:這次沒有可跑的——{_BOUND_ZERO_REASONS[st]}")
+ 
+ 
++def _cl_say_unfilterable(bt, bt_blocked):
++    """_cl_say_bound 裡「證不出真的跑過」那幾句(_cl_say_bound 拆出,行為不變)。"""
++    # ★這一段是 2026-09-09 代碼審 r2 的 blocker★:判定那邊已經把「證不出跑過」
++    # 併進擋的條件,但真正把訊息印給人看的是這裡,而這裡只認 green/red
++    # ——低風險推送因此在假綠上★一個字都不印★就放行,高風險擋下時也看不到逃生指令。
++    # 決定擋不擋跟決定講什麼,是兩個地方;改了前者一定要回頭看後者。
++    print(f"  受波及合約測試:{bt.get('reason')}", file=sys.stderr)
++    if bt.get("moved"):   # 排隊中專案被改、這次沒跑:上面那句已經講完,下面都是「跑了卻證不出」的說明
++        return
++    _cl_say_bound_mods(bt, sys.stderr)   # 依模組分組那一行,在說明那一行之後(Projects/測試沒跑或跑壞時輸出講原因_計劃 範圍 5)
++    _sw = bt.get("swift_lines_unproven")   # 有幾支綁的測試沒有真的守著(Swift 逐支結果行);修法在上面那行說明裡
++    if not bt_blocked:
++        print("  (低風險推送只提醒不擋——比照紅測試的 2026-09-07 人裁;"
++              + (f"有 {_sw} 支綁的測試沒有真的守著,還是去修)" if _sw else "證不出跑過的還是去修測試指令)"), file=sys.stderr)
++    else:
++        print("  這代表閘會報「全綠」而其實" + (f"有 {_sw} 支綁的測試沒有真的守著" if _sw else "一支都沒跑") + "——你會以為合約被守著,其實沒有。", file=sys.stderr)
++        if _bound_unfilterable_generic(bt):
++            print("  設定檔在 .lumos/config.json 的 test.run_cmd(多平台在 platforms.<平台>.run_cmd)。", file=sys.stderr)
++        print("  真的修不動、這次要先過(會留痕):\n    lumos code-loop check --diff <範圍> --skip-bound-tests --note \"<為什麼>\"", file=sys.stderr)
++
++
+ def _cl_say_bound(bt, verdict, bt_blocked):
+     """受波及合約測試狀態那幾句。"""
+     _st = bt.get("status")
+     for _h in bt.get("hints") or []:   # 設定寫法的提醒:各狀態都印標準輸出(推送前掛鉤放行時靠「提醒」這個詞轉印)
+         print(f"  {_h}")
+     if _st == "unfilterable":
+-        # ★這一段是 2026-09-09 代碼審 r2 的 blocker★:判定那邊已經把「證不出跑過」
+-        # 併進擋的條件,但真正把訊息印給人看的是這裡,而這裡只認 green/red
+-        # ——低風險推送因此在假綠上★一個字都不印★就放行,高風險擋下時也看不到逃生指令。
+-        # 決定擋不擋跟決定講什麼,是兩個地方;改了前者一定要回頭看後者。
+-        print(f"  受波及合約測試:{bt.get('reason')}", file=sys.stderr)
+-        _cl_say_bound_mods(bt, sys.stderr)   # 依模組分組那一行,在說明那一行之後(Projects/測試沒跑或跑壞時輸出講原因_計劃 範圍 5)
+-        _sw = bt.get("swift_lines_unproven")   # 有幾支綁的測試沒有真的守著(Swift 逐支結果行);修法在上面那行說明裡
+-        if not bt_blocked:
+-            print("  (低風險推送只提醒不擋——比照紅測試的 2026-09-07 人裁;"
+-                  + (f"有 {_sw} 支綁的測試沒有真的守著,還是去修)" if _sw else "證不出跑過的還是去修測試指令)"), file=sys.stderr)
+-        else:
+-            print("  這代表閘會報「全綠」而其實" + (f"有 {_sw} 支綁的測試沒有真的守著" if _sw else "一支都沒跑") + "——你會以為合約被守著,其實沒有。", file=sys.stderr)
+-            if _bound_unfilterable_generic(bt):
+-                print("  設定檔在 .lumos/config.json 的 test.run_cmd(多平台在 platforms.<平台>.run_cmd)。", file=sys.stderr)
+-            print("  真的修不動、這次要先過(會留痕):\n    lumos code-loop check --diff <範圍> --skip-bound-tests --note \"<為什麼>\"", file=sys.stderr)
++        _cl_say_unfilterable(bt, bt_blocked)
+     elif _st in ("green", "red"):
+         print(f"  受波及合約測試:{bt.get('reason')}", file=sys.stderr if _st == "red" else sys.stdout)
+         # 依模組分組那一行(範圍 5);部分延後的「另有 N 支沒跑」不另印——上一句的 reason 已經接了(代碼審 r1 正確性席 F2)
+         _cl_say_bound_mods(bt, sys.stderr if _st == "red" else sys.stdout)
+         if _st == "red" and not bt_blocked:
+             print("  (低風險推送的合約測試只提醒不擋——2026-09-07 人裁;紅的還是去修)", file=sys.stderr)
+         elif _st == "red" and verdict.get("reason_kind") == "dispositions":
+             print("  (合約測試也紅了——低風險只提醒不擋;這次擋的是表態,先補表態,紅的測試還是去修)", file=sys.stderr)
+         elif _st == "red":
+             print("  真的跑不了(外部 DB 不在、環境缺)→ 留痕跳過:\n    lumos code-loop check --diff <範圍> --skip-bound-tests --note \"<為什麼>\"", file=sys.stderr)
+diff --git a/scripts/lumos_tests/test_test_slots.py b/scripts/lumos_tests/test_test_slots.py
+index 23775a87852b78636ed28c3503415a1b63f035b2..5b094e06c01e36d3eb00c3bc3f8400e7e5d5e2ec 100644
+--- a/scripts/lumos_tests/test_test_slots.py
++++ b/scripts/lumos_tests/test_test_slots.py
+@@ -638,47 +638,112 @@ def t_slots_changed_while_waiting():
+         r = go(kill, lambda: cfg.write_text(cfg.read_text(encoding="utf-8") + "\n", encoding="utf-8"))
+         check("殺傷力驗證:排隊中改了設定,擋下、叫人重跑", r.returncode == 2 and "重跑" in r.stderr and "config.json" in r.stderr, (r.returncode, r.stdout[-300:], r.stderr[-300:]))
+         r = go(kill, lambda: _os_mod.utime(v / "Systems" / "Limit.md"))
+         check("殺傷力驗證:排隊中動了那篇筆記,也擋下", r.returncode == 2 and "Limit.md" in r.stderr, (r.returncode, r.stderr[-300:]))
+         # 「改了沒有」的判法(同一個程序內)
+         m = _load_lumos_inproc()
+         git = lambda *a: _sp.run(["git", "-C", str(root), *a], capture_output=True, text=True, check=True).stdout.strip()
+         git("add", "-A")
+         git("commit", "-qm", "clean")
+ 
+-        def moved(change, waited=5.0):
++        def moved(change, waited=5.0, **k):
+             s = m._TestSlot(root, "x", 0)
+             s.waited, s._began, s._head = waited, __import__("time").time(), git("rev-parse", "HEAD")
++            s._list_before()
++            s._before.join()
+             __import__("time").sleep(0.02)
+             change()
+-            return s.moved()
++            return s.moved(**k)
+         check("還沒有任何提交的專案:問得到、不當掉", m._TestSlot(tempfile.mkdtemp(prefix="gctl-slot-nogit-"), "x", 0)._commit() == "", "")
+         check("沒改:空的", moved(lambda: None) == "", "")
+         check("沒真的等過就不看", moved(lambda: (root / "prod.py").touch(), waited=0.9) == "", "")
+         check("剛好等一秒就要看", moved(lambda: (root / "prod.py").touch(), waited=1.0) == "prod.py", "")
+         real = m._nodehome_git
+         with __import__("unittest.mock").mock.patch.object(m, "_nodehome_git", lambda rr, *a: None if a[0] == "ls-files" else real(rr, *a)):
+             check("問不到有哪些檔:當成被改了,不當掉也不放行", "問不到" in moved(lambda: None), "")
++        for when, bad in (("排隊前", 1), ("領到後", 2)):
++            asked = []
++            with __import__("unittest.mock").mock.patch.object(m, "_nodehome_git", lambda rr, *a, n=bad, seen=asked: None if a[0] == "ls-files" and (seen.append(1) or len(seen) == n) else real(rr, *a)):
++                check(f"只有{when}那次問不到:一樣不放行", "問不到" in moved(lambda: None) and len(asked) == 2, asked)
++        s, files = m._TestSlot(root, "x", 0), m._TestSlot._files
++        with __import__("unittest.mock").mock.patch.object(m._TestSlot, "_files", lambda self, n=[1.5, 0]: (__import__("time").sleep(n.pop(0)), files(self))[1]):
++            s._list_before()
++            s.waited, s._began, s._head = 5.0, __import__("time").time(), git("rev-parse", "HEAD")
++            check("排隊前的清單還沒列完就問:等它列完再判", s.moved() == "", "")
+         check("改了追蹤中的檔", moved(lambda: (root / "prod.py").touch()) == "prod.py", "")
+         check("只有工具自己的帳本變了:不算", moved(lambda: ((root / "docs/.ledger/governance").mkdir(parents=True, exist_ok=True), (root / "docs/.ledger/governance/a.jsonl").write_text("{}\n"))) == "", "")
+         one = root / sorted(m._BOOKKEEPING_FILES)[0]
+         one.parent.mkdir(parents=True, exist_ok=True)
+         check("單獨一支的帳本檔也不算", moved(lambda: one.write_text("{}\n")) == "" and one.exists(), one)
+         check("同時在跑的測試寫到一半的暫存檔:不算", moved(lambda: (root / "a.json.1-2.lumos-tmp").write_text("x")) == "", "")
+         (root / "a.json.1-2.lumos-tmp").unlink()
+         check("多了一個提交", "提交" in moved(lambda: git("commit", "-q", "--allow-empty", "-m", "n")), "")
+         check("刪了檔", moved(lambda: (root / "prod.py").unlink()) == "prod.py", "")
+         check("排隊前就刪掉的不算", moved(lambda: None) == "", "")
++        check("刪了檔而且已暫存(清單裡已經沒有它)", moved(lambda: git("rm", "-q", "fake_runner.py")) == "fake_runner.py", "")
++        (root / "loose.py").write_text("x\n", encoding="utf-8")
++        check("刪了沒追蹤的檔", moved(lambda: (root / "loose.py").unlink()) == "loose.py", "")
++        (root / "a.json.1-2.lumos-tmp").write_text("x")
++        check("寫到一半的暫存檔收掉了:不算", moved(lambda: (root / "a.json.1-2.lumos-tmp").unlink()) == "", "")
++        commit = lambda: git("commit", "-q", "--allow-empty", "-m", "n")
++        check("只看指定的幾支:多了提交不算,除非講明也要看提交", (moved(commit, paths=[]), moved(commit, paths=[], head=True)) == ("", "目前的提交"), "")
+     finally:
+         _pq_stop(*ps)
+ 
+ 
++def t_slots_changed_reason_shown():
++    """[S9] 排隊中專案被改了:合約測試閘、推送前、規格閘都原樣講「被改了、這次沒跑、請重跑」,照擋;
++    不說「跑完回成功」、不叫人去查測試指令、不給跳過的指令,也不算審查漏掉的洞。選擇點的壞法是照提交算的,提交變了要擋。"""
++    print("t_slots_changed_reason_shown")
++    import contextlib as _ctx
++    import io as _io
++    from unittest import mock as _mock
++    root, v = _slot_kill_env()
++    m, items = _load_lumos_inproc(), [("S", "python", "TestLimitFive", "real")]
++    wrong = ("跑完回成功", "run_cmd", "一支都沒跑到", "跳過", "--skip")
++
++    def said(call):
++        err = _io.StringIO()
++        with _ctx.redirect_stderr(err), _ctx.redirect_stdout(_io.StringIO()):
++            rc = call()
++        return rc, err.getvalue()
++
++    def right(text):
++        return "a.py" in text and "重跑" in text and not any(w in text for w in wrong)
++    with _mock.patch.dict(_os_mod.environ, {"LUMOS_PUSH_QUEUE_HELD": "1"}), _mock.patch.object(m._TestSlot, "moved", lambda *a, **k: "a.py"), \
++            _mock.patch.object(m, "_bound_tests_for_diff", lambda *a, **k: (items, "")):
++        bt = said(lambda: m._bound_tests_check(root, "HEAD~1..HEAD"))[0]
++        check("合約測試閘:照擋、原因講對", bt["status"] == "unfilterable" and bt["ran"] == 0 and right(bt["reason"]), str(bt))
++        rows = [json.loads(ln) for f in (root / "docs").rglob("*.jsonl") for ln in f.read_text(encoding="utf-8").splitlines()]
++        last = [x for x in rows if x.get("gate") == "bound-tests"][-1:]
++        check("帳本:記成擋下,理由也講對", bool(last) and "被改了" in json.dumps(last, ensure_ascii=False) and "證不出" not in json.dumps(last, ensure_ascii=False), str(last))
++        rc, err = said(lambda: m.cmd_bound_tests("HEAD~1..HEAD", repo=str(root)))
++        check("手動指令:擋下、話講對", rc == 1 and right(err), (rc, err))
++        rc, err = said(lambda: m.cmd_bound_tests("HEAD~1..HEAD", repo=str(root), advisory=True))
++        check("手動指令,只提醒的:不擋、講明不擋、話講對", rc == 0 and right(err) and "提醒(不擋)" in err, (rc, err))
++        for blocked in (True, False):
++            err = said(lambda b=blocked: m._cl_say_bound(bt, {}, b))[1]
++            check(f"推送前({'擋下' if blocked else '低風險只提醒'}):話講對", right(err), err)
++        rows, _err = m._spec_gate_judge_items(root, items, lambda pl: "python", lambda pl: None)
++        check("規格閘:弱證據、原樣講", rows[0][3] == "weak" and right(rows[0][4]), str(rows))
++        check("規格閘:不算審查漏掉的洞", m._sg_env_reason(rows[0][4]) and not m._sg_env_reason("弱證據:那一支被跳過(skipped/xfail)"), "")
++        check("規格閘:沒接裝置那類照舊不算漏洞", all(m._sg_env_reason(w) for w in m._ENV_MISSING_WHYS) and m._ENV_MISSING_WHYS, "")
++    seen = []
++    with _mock.patch.dict(_os_mod.environ, {"LUMOS_PUSH_QUEUE_HELD": "1"}), \
++            _mock.patch.object(m._TestSlot, "moved", lambda self, paths=None, head=False: (seen.append(head), "目前的提交" if head else "")[1]):
++        recipe = {"file": "prod.py", "old": "LIMIT = 5", "new": "LIMIT = 99", "test": "TestLimitFive"}
++        rc, err = said(lambda: m.cmd_guard_kill(m.Env(v), "Systems/Limit", recipes_override=[recipe]))
++        check("選擇點:提交變了就擋、叫人重跑", rc == 2 and "提交" in err and "重跑" in err, (rc, err))
++        said(lambda: m.cmd_guard_kill(m.Env(v), "Systems/Limit"))
++        check("筆記登記的壞法:不看提交(開跑時才從提交取)", seen == [True, False], seen)
++
++
+ _SLOT_BOUND = '''import importlib.machinery, importlib.util, pathlib
+ l = importlib.machinery.SourceFileLoader("lm", %r); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("lm", l)); l.exec_module(m)
+ r, e = m._run_bound_tests(pathlib.Path(%r), [("S", "python", "TestLimitFive", "real")])
+ print([x[3] for x in r], [x[4] for x in r], e)
+ '''
+ 
+ 
+ _SLOT_OVERLAP = '''import os, pathlib, sys, time
+ d = pathlib.Path(os.environ["SLOT_MARKS"])
+ me = d / f"on-{os.getpid()}"
+@@ -749,20 +814,31 @@ def t_slots_callers_give_back():
+                     left = _os_mod.environ.get("LUMOS_PUSH_QUEUE_HELD")
+                 again = _slot_go(home, "long", "再領", want=full)
+                 ps.append(again)
+                 got = _slot_got(again)
+                 _pq_stop(again)
+                 check(f"S3 {name}{how}:跑的時候領著、之後標記清掉、別的程序馬上領得滿", seen and set(seen) == {"1"} and left is None and got == f"got {full}", (seen, left, got))
+     finally:
+         _pq_stop(*ps)
+ 
+ 
++def t_slots_queue_leaves_no_early_lumos():
++    """排隊與估時間會先載入主程式,那時測試環境還沒隔離:隔離之後要丟掉重載,不然整輪測試拿著真環境的設定跑。
++    用情境題的型錄看:隔離時換成一份不會中的小表,主程式載入那一刻讀到的就是哪一份。"""
++    print("t_slots_queue_leaves_no_early_lumos")
++    m = _load_lumos_inproc()
++    real = m._kt_decision_table(Path(GRAPHCTL).resolve().parent.parent / m._KT_CATALOG_REL)[0]
++    small = m._kt_decision_table(_os_mod.environ["LUMOS_KT_CATALOG"])[0]
++    check("★前置★ 真型錄讀得到,而且跟隔離用的小表不同", bool(real) and real != small, (len(real), len(small)))
++    check("測試裡用的主程式是隔離之後才載入的", m._KT_DT_ROWS == small, len(m._KT_DT_ROWS))
++
++
+ def t_slots_broken_queue_never_blocks():
+     """排隊程式壞掉(語法錯、少了函式、跑到一半丟例外):主程式照常把測試跑完、講一聲,不當掉;上層領過時根本不載入它。"""
+     print("t_slots_broken_queue_never_blocks")
+     import contextlib as _ctx
+     import io as _io
+     from unittest import mock as _mock
+     _pq_need()
+     root, _v = _slot_kill_env()
+     m, home, box = _load_lumos_inproc(), _pq_home("slot-brk"), Path(tempfile.mkdtemp(prefix="gctl-slot-broken-"))
+     key = "LUMOS_PUSH_QUEUE_HELD"
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index c1f1c2041cad946074df729b64722d369d441d1f..6d379b0feafa14f2bae40b282f32a005a5579f74 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -683,20 +683,24 @@ def _isolate_environment():
+     #   在那邊 repo 根就是消費專案自己,於是「vendored 的工具是不是最新版」這條檢查會
+     #   **拿自己跟自己比,永遠判最新**——過期的工具在消費端會被說成沒問題,是假綠。
+     #   所以只有確認自己就是來源 repo 時才指向自己;不是的話讓它保持找不到,
+     #   那條路本來就該走跳過通道(誠實的「沒驗到」勝過假的「驗過了」)。
+     repo_root = Path(GRAPHCTL).resolve().parent.parent
+     if (repo_root / "skills" / "lumos-project-notes").is_dir():
+         os.environ["LUMOS_HOME"] = str(repo_root)
+     else:
+         os.environ.pop("LUMOS_HOME", None)
+ 
++    # ★排隊、估時間會在隔離之前先載入主程式★(載入當下就讀了環境與型錄):丟掉,第一支用到的測試再照隔離後的環境重載
++    global _LUMOS_INPROC
++    _LUMOS_INPROC = None
++
+     # ③ 修剪舊殘骸:只碰「已標記結束」或「超過一天沒動」的本輪型根目錄。
+     #    ★不按數量硬刪★——hook 會平行起 runner,刪掉別人正在用的根就是製造假紅。
+     try:
+         cutoff = time.time() - 86400
+         pruned = 0
+         with os.scandir(real_tmp) as it:
+             for e in it:
+                 if not e.name.startswith("gctl-run-") or not e.is_dir(follow_symlinks=False):
+                     continue
+                 p = Path(e.path)
