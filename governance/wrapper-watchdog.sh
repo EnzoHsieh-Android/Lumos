@@ -93,14 +93,16 @@ notify() {
   end run' "$1" >/dev/null 2>&1 || true
 }
 emit() {   # $1=kind  $2=一句話
-  local kind="$1" msg="$2"
+  local kind="$1" msg="$2" note
   echo "[$(ts)] $msg"
   # 通知程式會常駐,不能讓它跟著握住這支的鎖。要在子殼裡真的關掉:寫成「notify … 7>&-」時
   # bash 會先把 7 號備份到 10 號,通知程式照樣繼承到(t_run_lock_watchdog_own_lock 抓到過)
   ( exec 7>&-; notify "$msg" )
   mkdir -p "$DIR/logs" 2>/dev/null || true
+  # 訊息裡有照貼用的指令,引號與反斜線要照 JSON 的寫法跳脫,不能拿掉。不靠 python:它壞掉時這筆也要留得下來
+  note="$(printf '%s' "$msg" | LC_ALL=C tr '\000-\037' ' ' | LC_ALL=C sed 's/[\\"]/\\&/g')"
   printf '{"ts":"%s","kind":"%s","note":"%s"}\n' \
-    "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$kind" "$msg" >> "$LOG" 2>/dev/null || true
+    "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$kind" "$note" >> "$LOG" 2>/dev/null || true
 }
 
 # ── 這支自己也要一把整跑鎖(不然手動測試撞上排程時,兩份會各自判成「狀態改變」、重複寫帳)──
@@ -158,9 +160,15 @@ lock_fine() {
 # 不去試著上鎖:那一下會讓剛好要起跑的每日治理拿不到鎖。
 RUNNING_SEC=""
 wrapper_running() {
-  local f who p s now st=0
+  local f st=0
   [ -n "$LIB_OK" ] && f="$(run_lock_path daily-governance "$DIR")" || return 3
-  who="$(run_lock_holder "$f")"; p="${who% *}"; s="${who#* }"
+  holder_running "$f" || st=$?
+  [ "$st" -eq 1 ] || return "$st"
+  holder_running "$(run_lock_path daily-governance "$DIR" old)"      # 更新前起跑的那份,名字在舊位置
+}
+holder_running() {   # $1=鎖檔;離開碼同上
+  local who p s now st=0
+  who="$(run_lock_holder "$1")"; p="${who% *}"; s="${who#* }"
   [ "$p" != - ] && kill -0 "$p" 2>/dev/null || return 1
   case "$(ps -p "$p" -o command= 2>/dev/null || true)" in *daily-governance*) ;; *) return 1 ;; esac
   run_lock_holder_state "$p" "$s" || st=$?
@@ -234,7 +242,8 @@ n=int((datetime.datetime.now(datetime.timezone.utc)-d).total_seconds())
 print(n if n >= 0 else '')" "$1" 2>/dev/null || echo ''
 }
 
-# 健康檔一次讀出四件事,四行:finished_at / 哪些步驟非零 / total 跟 steps 對不對得上 / steps 讀不讀得到。
+# 健康檔一次讀出五件事,五行:finished_at / 哪些步驟非零 / total 跟 steps 對不對得上 / steps 讀不讀得到 /
+# 只跑了一部分時的說明(原因、怎麼修、上次完整跑完;完整跑完的那種是空行)。說明接成一行,字照原樣:裡面有照貼用的指令。
 # ★不能只讀 total★(代碼審 r1 邊界席):健檢的 [A1] 段讀的是 steps,這支第一版讀 total,
 # 餵一份「五步全 0、只有 total 壞掉」的檔,兩邊會講出完全相反的結論——而我在健檢那段
 # 的註解裡還寫了「兩條讀同一份健康檔,所以不會各說各話」,那句話當場被打臉。
@@ -253,7 +262,13 @@ if isinstance(steps, dict):
     readable = "1"
 else:
     bad, mismatch, readable = "", "0", "0"
-print(fin); print(bad); print(mismatch); print(readable)
+note = ""
+if d.get("mode") == "partial":
+    note = "原因:%s。怎麼修:%s。上次完整跑完:%s。" % (d.get("why"), d.get("fix"), d.get("last_full") or "還沒有完整跑完過")
+    if isinstance(steps, dict) and steps.get("doctor"):
+        note += "那次健檢自己也失敗。"
+    note = " ".join(x.strip() for x in note.splitlines())
+print(fin); print(bad); print(mismatch); print(readable); print(note)
 PY
 }
 
@@ -311,7 +326,7 @@ main() {
       msg="這台機器上的每日治理 wrapper 從來沒跑完過(沒有健康狀態檔,它自己的紀錄檔裡也找不到最近跑完的紀錄)。第一次跑過就會有。"
     fi
   else
-    local hr fin bad mismatch readable age
+    local hr fin bad mismatch readable partial age
     if ! hr="$(read_health)"; then
       now_state="unreadable|$today"
       msg="每日治理 wrapper 的健康狀態檔讀不動($HEALTH)——看不出它跑了沒。"
@@ -320,6 +335,7 @@ main() {
       bad="$(printf '%s\n' "$hr" | sed -n 2p)"
       mismatch="$(printf '%s\n' "$hr" | sed -n 3p)"
       readable="$(printf '%s\n' "$hr" | sed -n 4p)"
+      partial="$(printf '%s\n' "$hr" | sed -n 5p)"
       age=""
       [ -n "$fin" ] && age="$(python3 -c "
 import datetime,sys
@@ -341,8 +357,12 @@ print(int((datetime.datetime.now(datetime.timezone.utc)-d).total_seconds()))" "$
           now_state="justwoke|$today"   # 剛醒來,排程還沒輪到——不喊(那 129 小時空窗的形態)
         else
           now_state="stale|$today"
-          msg="每日治理 wrapper 超過 36 小時沒跑完(最後一次 $fin)——第 3-5 步可能整批沒跑,而它不會自己喊。$unsure"
+          msg="每日治理 wrapper 超過 36 小時沒跑完(最後一次 $fin${partial:+,那次也只跑了健檢})——第 3-5 步可能整批沒跑,而它不會自己喊。$unsure$partial"
         fi
+      elif [ -n "$partial" ]; then
+        # 原因放進狀態裡:同一天換了原因要再講一次
+        now_state="partial|$today|$partial"
+        msg="每日治理 wrapper 最後一次只跑了健檢,其他步驟都沒跑,不算跑完。$partial"
       elif [ "$mismatch" = "1" ]; then
         now_state="inconsistent|$today"
         msg="每日治理 wrapper 的健康狀態檔自相矛盾($HEALTH 的 total 跟 steps 對不上)——這份檔不能拿來判斷。"

@@ -1,0 +1,1624 @@
+diff --git a/governance/daily-governance.sh b/governance/daily-governance.sh
+index 3fda93c7a..35b125c48 100755
+--- a/governance/daily-governance.sh
++++ b/governance/daily-governance.sh
+@@ -50,48 +50,85 @@ main() {
+   finalize() {   # 收尾只有這一個,裝在取鎖之前;沒拿到鎖時收鎖是空操作
+     local rc=$?
+     run_lock_finish || [ "$rc" -ne 0 ] || exit 1   # 只在要改成失敗時才 exit:被訊號結束的那種照原樣結束
+   }
+ 
+   # ★原子寫入健康檔★:寫暫存 → 自驗讀得回來 → 換上 → ★再回頭確認真的落在那個路徑★。
+   # 暫存檔跟目的檔★同一層★(跨檔案系統改名會失敗;這也是 scripts/lumos 既有寫檔的做法)。
+   # 最後那一次回讀是代碼審 r1 邊界席逼出來的:$HEALTH 這個路徑如果意外變成一個「目錄」
+   # (中斷殘留、備份工具建了同名資料夾),mv 會把暫存檔**搬進那個目錄**而不是回報失敗
+   # ——於是 wrapper 天天印成功、健檢說「沒事」、看門狗說「從沒跑過」,三層同時失明且零訊號。
+-  write_health() {   # $1..$5 = 五步的 rc;$6 = 鎖檔中途被換掉過(1=是);$7 = 加總
++  write_health() {   # $1=產生內容的函式,其餘是它的參數
+     if [ -e "$HEALTH" ] && [ ! -f "$HEALTH" ]; then
+       echo "[$(ts)] ★健康檔的位置不是一個普通檔案($HEALTH)★——先把它清掉才寫得進去" >&2
+       return 1
+     fi
+     local tmp="$HEALTH.tmp.$$"
+-    printf '{"started_at":"%s","finished_at":"%s","run_id":"%s","steps":{"governance":%s,"autonomous":%s,"lint_watch":%s,"doctor":%s,"testmap":%s,"lock":%s},"total":%s}\n' \
+-      "$STARTED_AT" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$RUN_ID" "$1" "$2" "$3" "$4" "$5" "$6" "$7" \
+-      > "$tmp" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 1; }
++    "$@" > "$tmp" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 1; }
+     python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+     mv -f "$tmp" "$HEALTH" 2>/dev/null || { rm -f "$tmp"; return 1; }
+     python3 -c "import json,sys;sys.exit(0 if json.load(open(sys.argv[1])).get('run_id')==sys.argv[2] else 1)" \
+       "$HEALTH" "$RUN_ID" 2>/dev/null || return 1
+     return 0
+   }
++  full_health() {   # $1..$5 = 五步的 rc;$6 = 鎖檔中途被換掉過(1=是);$7 = 加總
++    printf '{"started_at":"%s","finished_at":"%s","run_id":"%s","steps":{"governance":%s,"autonomous":%s,"lint_watch":%s,"doctor":%s,"testmap":%s,"lock":%s},"total":%s}\n' \
++      "$STARTED_AT" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$RUN_ID" "$1" "$2" "$3" "$4" "$5" "$6" "$7"
++  }
++  partial_health() {   # $1=健檢的 rc $2=原因 $3=怎麼修。只跑一部分的那種;上次完整跑完的時間從現在這份接過來
++    python3 -I -c '
++import json, sys
++path, started, finished, run, rc, why, fix = sys.argv[1:]
++try:
++    old = json.load(open(path))
++    last = old.get("last_full" if old.get("mode") == "partial" else "finished_at")
++except (OSError, ValueError, AttributeError):
++    last = ""
++print(json.dumps({"mode": "partial", "started_at": started, "finished_at": finished, "run_id": run, "why": why, "fix": fix,
++                  "last_full": last if isinstance(last, str) else "", "skipped": ["governance", "autonomous", "lint_watch", "testmap"],
++                  "steps": {"doctor": int(rc), "lock": 3}, "total": 1}))' \
++      "$HEALTH" "$STARTED_AT" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$RUN_ID" "$1" "$2" "$3"
++  }
++  begin() {
++    STARTED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
++    RUN_ID="$(date '+%Y%m%d-%H%M%S')-$$"
++  }
++  run_doctor() {
++    ( cd "$DIR/.." && python3 scripts/lumos doctor --ci ) >> "$DIR/logs/doctor-daily.log" 2>&1  # --ci=治理事件入帳(回訪掃描 v3 接電條款:無此則 nags 14 天升級鏈斷路)
++  }
++  # 沒有鎖就不能保證只有一份在跑,所以只做跟別份並跑也安全的那一步:健檢(推送前本來就會跟別份同時跑,寫帳有鎖)。
++  # 日報、自主迴圈、版本掃描會重複花錢、通知或寫帳;測試地圖兩份同時寫會互蓋暫存檔。離開碼一律 3:這不算跑完。
++  run_partial() {   # $1=原因 $2=怎麼修
++    local rc=0
++    begin
++    echo "[$(ts)] ★沒有鎖,這次只跑健檢★(run $RUN_ID);沒跑:治理日報、自主迴圈、版本掃描、測試地圖" >&2
++    run_doctor || rc=$?
++    echo "[$(ts)] doctor 段結束 rc=$rc"
++    write_health partial_health "$rc" "$1" "$2" \
++      || echo "[$(ts)] ★健康狀態檔寫不進去($HEALTH)★——看門狗會看不到這次的結果" >&2
++    return 3
++  }
+ 
+   if ! load_run_lock "$DIR/run-lock.sh"; then
+-    echo "[$(ts)] ★共用上鎖程式載不進來($DIR/run-lock.sh 不見了、語法錯或少了函式)★——這次五步都沒跑,要人來看" >&2
+-    return 3
++    echo "[$(ts)] ★共用上鎖程式載不進來($DIR/run-lock.sh 不見了、語法錯或少了函式)★——要人來看" >&2
++    run_partial "共用上鎖程式載不進來($DIR/run-lock.sh)" "把那支檔還原成版控裡的樣子"
++    return
+   fi
+   trap finalize EXIT
+   # ★只認 0(拿到)與 1(別人正常在跑)★:其他一律當成有問題,不准偽裝成成功
+   local lk=0
+   run_lock_take 9 daily-governance "$DIR" "$DIR/.daily-governance.lock" || lk=$?
+   [ "$lk" -eq 1 ] && return 0
++  # 只有「鎖用不了」才退成只跑健檢;其他幾種可能還有別份在跑,寫健康檔會蓋掉那一份的結果
++  if [ "$lk" -ne 0 ] && [ "$RUN_LOCK_KIND" = unusable ]; then run_partial "$RUN_LOCK_WHY" "$RUN_LOCK_FIX"; return; fi
+   [ "$lk" -ne 0 ] && return 3
+-  STARTED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+-  RUN_ID="$(date '+%Y%m%d-%H%M%S')-$$"
++  begin
+   echo "[$(ts)] daily-governance wrapper 開始(run $RUN_ID)"
+ 
+   # ★每一步的結果要存進「自己的」變數,而且指令與賦值同一行★
+   # (2026-09-07 全 repo 審視 #18,設計審 r1 通才席實測):
+   # 原本第 1、2 步寫成 `cmd` 然後 `echo "... rc=$?"`——那個 $? 抓到的是 echo 裡
+   # $(ts) 這個指令替換自己的結束碼(幾乎恆為 0),不是前面那支腳本的。
+   # 實測:`bash -c 'false; echo "[$(date +%s)] rc=$?"'` 印出 rc=0。
+   # 而且原本第 3-5 步共用同一個變數名 rc,互相覆蓋,只有最後一步留得下來。
+ 
+   # 1) 治理日報(自設 PATH/token;log → governance.log)
+@@ -106,42 +143,42 @@ main() {
+   "$DIR/autonomous-loop.sh" --dry-run 6 >> "$DIR/logs/autonomous.log" 2>&1; rc2=$?
+   echo "[$(ts)] 週期觀測+自主 loop 段結束 rc=$rc2"
+ 
+   # 3) lint-watch 版本掃描(fail-open;log → lint-watch.log)
+   "$DIR/lint-watch-check.sh" >> "$DIR/logs/lint-watch.log" 2>&1; rc3=$?
+   echo "[$(ts)] lint-watch 段結束 rc=$rc3"
+ 
+   # 4) doctor 每日跑(fail-open;log → doctor-daily.log)
+   # intake守衛 T4 排程線(2026-08-30 d1,外家 r3 唯一補件):T4 的滾動窗計數器住在 doctor 的
+   # [I] 段;此前 doctor 只在 push/CI 跑——「doctor 每天跑」曾是未查證的假宣稱,這行讓它成真。
+-  ( cd "$DIR/.." && python3 scripts/lumos doctor --ci ) >> "$DIR/logs/doctor-daily.log" 2>&1; rc4=$?  # --ci=治理事件入帳(回訪掃描 v3 接電條款:無此則 nags 14 天升級鏈斷路)
++  run_doctor; rc4=$?
+   echo "[$(ts)] doctor 段結束 rc=$rc4"
+ 
+   # 5) testmap 每日重建(2026-09-05 第二輪審視 d5:建過一次後落後 614 個 commit 沒人重建;0.6 秒)
+   ( cd "$DIR/.." && python3 scripts/lumos testmap build ) >> "$DIR/logs/testmap.log" 2>&1; rc5=$?
+   echo "[$(ts)] testmap 重建 rc=$rc5"
+ 
+   # ★「加總」是邏輯聚合,不是算術相加★(設計審 r2 通才席實測):
+   # 退出碼只吃 0-255。兩步各回 128(被訊號中止的慣例編碼)算術相加是 256,取模變 0
+   # ——兩個真實失敗會被壓成「全部成功」,跟原本「恆回 0」是同一種靜默失敗。
+   # 鎖檔中途被刪或被換,這段時間可能有另一份同時跑:寫健康檔之前(鎖還在手上)先比對,跟著五步一起記下來
+   local total=0 rcl=0
+   run_lock_verify || rcl=1
+   for _r in "$rc1" "$rc2" "$rc3" "$rc4" "$rc5" "$rcl"; do
+     [ "$_r" -ne 0 ] && total=1
+   done
+ 
+   # ★寫不進健康檔 = 這一次算失敗★(代碼審 r1 外家 finder 實測:第一版只印一句提醒、
+   # total 不動,五步全成功時整支照樣回 0——排程端看到「成功」,而看門狗那邊要等 36 小時
+   # 才會從舊時間戳發現不對。既然這一批的核心賣點就是「死了要有人知道」,不能在自己的
+   # 收尾這一步製造一個「回 0 但其實沒留下任何紀錄」的洞)。
+-  if ! write_health "$rc1" "$rc2" "$rc3" "$rc4" "$rc5" "$rcl" "$total"; then
++  if ! write_health full_health "$rc1" "$rc2" "$rc3" "$rc4" "$rc5" "$rcl" "$total"; then
+     echo "[$(ts)] ★健康狀態檔寫不進去($HEALTH)★——看門狗會把這次當成沒跑完,所以這一次整支算失敗" >&2
+     total=1
+   fi
+ 
+   echo "[$(ts)] 五步 rc=$rc1/$rc2/$rc3/$rc4/$rc5,鎖 $rcl,加總 $total"
+   echo "[$(ts)] daily-governance wrapper 完成"
+   # ★函式最後一行要是真正的加總★:原本最後一條是無條件的收尾 echo,
+   # 所以這支不管發生什麼都回 0(不是我原本以為的「回最後一步的結果」)。
+   return "$total"
+ }
+diff --git a/governance/eval/route-benchmark/README.md b/governance/eval/route-benchmark/README.md
+index 0701f2d1a..6a5dc2400 100644
+--- a/governance/eval/route-benchmark/README.md
++++ b/governance/eval/route-benchmark/README.md
+@@ -45,19 +45,20 @@ rm -rf <上面印出來的完整路徑>
+ - 公開題在 `cases/`。大家都看得到,所以只用來看**退步**。不要對著題目加規則;改善要對著真實專案的問題做。
+ - 保留題不在這個 repo,在 `~/harness/lumos-route-holdout/`,每種語言至少 8 題,比公開題難,一半由沒看過 lumos 規則的模型出。`holdout.json` 只記題數與指紋。
+ - **保留題只有主人與 Jacob 能看、能跑。** 後續做工具的人不看、不跑、不搜尋。這是規矩不是鎖,同一台機器上擋不住有心要讀的人。
+ - 跑保留題一定留紀錄(誰、哪一版、為什麼、總分),開跑前就先寫一筆;只印總分,出錯也只講一句固定的話:
+ 
+ ```
+ python3.14 governance/eval/route-benchmark/run.py --lang csharp --holdout ~/harness/lumos-route-holdout --who 名字 --why 原因
+ ```
+ 
+ - 比進步時,新舊兩版 lumos 跑同一組保留題,只比那一對。看過分數又拿它改了東西,那一組就退役,換新的用 `--seal 草稿.toml` 封存。
++- 封存的地方已有舊題時會停下;確定要換掉,就加 `--replace 新題數`。舊題先備份在同一個資料夾,檔名有「舊題」和內容指紋,要救回來就改名蓋回去,並還原 `holdout.json`。
+ - 題目內容不寫進圖譜筆記、提交訊息或回報。
+ 
+ ## 加一題
+ 
+ `cases/<語言>.toml` 一題一段:`edits` 是把正確版的哪段原文換成什麼(原文要剛好出現一次),`proof` 是證明測試(正確版綠、放錯後紅;要走產品真的會走的路,不能用產品不用的設定硬造出錯),`review` 是「意見有沒有講到這件事」的正規式,`asks` 是相關提問的字句,`harm` 是產品後果,`owner` 是理論上最早該攔下它的那一段。
+ 
+ 放錯後專案自己的測試必須還是全過,不然那個錯一般流程就抓到了。`proof` 只透過專案的公開介面與替身運作,之後要改成「讓 AI 從一句話真的寫一遍再驗」時可以接上。
+ 
+ 範本檔名多一個 `.txt`,是為了不讓這個 repo 自己的檢查把考題當成產品程式。`judged.toml` 是人工判讀過的句子,改判分字句後要照樣判對。
+diff --git a/governance/eval/route-benchmark/run.py b/governance/eval/route-benchmark/run.py
+index 2cee4fccb..c916a3f49 100755
+--- a/governance/eval/route-benchmark/run.py
++++ b/governance/eval/route-benchmark/run.py
+@@ -1,40 +1,42 @@
+ #!/usr/bin/env python3
+ """從零專案考題:同一個小型訂單專案,正確版與埋錯版各走一遍 lumos 路線,看哪一段抓到。
+ 
+   python3.14 governance/eval/route-benchmark/run.py --lang csharp            跑公開題
+   python3.14 governance/eval/route-benchmark/run.py --lang kotlin --prove     題目或參考版改過之後,逐題重新證明
+ 規則、誰能看保留題、分數怎麼讀:見同資料夾的 README.md。
+ """
+ import argparse
+ import collections
+ import datetime
++import hashlib
+ import json
+ import os
+ import shutil
+ import signal
+ import sys
+ import tempfile
+ import time
+ from pathlib import Path
+ 
+ import casefile
+ import reviewer
+ import route
+ import score
+ import stacks
+ from scenario_probe import _git_env  # git 環境怎麼洗只留探針那一份
+ 
+ CLEAN = "正確版"
+ MODEL = "claude-sonnet-5-6"
+ PROOFS = casefile.HERE / "proofs"
+ HOLDOUT_INDEX = casefile.HERE / "holdout.json"  # 只有題數與指紋;題目在 repo 外
++MIN_HOLDOUT = 8  # 保留題每種語言至少幾題(README〈題目給誰看〉)
+ WAIT_LIMIT, POLL = 7200, 10  # 機器一直忙,最多等幾秒;每幾秒看一次
+ MACHINE_SLACK, REVIEW_SLACK = 1, 3  # 告警行號準,人話的行號會偏
+ 
+ 
+ def wait_for_quiet(limit):
+     """建置前先等機器閒下來;量到的時間才有意義,也不跟別人搶。回傳等了幾秒。"""
+     began, told = time.time(), False
+     while os.getloadavg()[0] >= limit:
+         if time.time() - began >= WAIT_LIMIT:
+             raise stacks.StackError(f"機器負載 {os.getloadavg()[0]:.0f},等了 {WAIT_LIMIT} 秒還沒低於 {limit},晚點再跑")
+@@ -124,26 +126,93 @@ def verdict(bare, helped):
+ def gaps(cases, rows):
+     """機械段沒抓到的題,只列類別:哪種後果、理論上該哪一段先攔。"""
+     table = collections.Counter((c.harm, c.owner) for c in cases if score.CAUGHT not in rows[c.id]["機械"].values())
+     return [{"產品後果": h, "理論上該攔的段": o, "題數": n} for (h, o), n in sorted(table.items())]
+ 
+ 
+ def sealed_file(folder, lang):
+     return folder / f"{lang}.sealed"
+ 
+ 
+-def seal_holdout(folder, lang, draft, cases, mark):
+-    """證明過的保留題封存到 repo 外,repo 只記題數與指紋。"""
+-    sealed_file(folder, lang).write_bytes(casefile.seal(draft.read_bytes()))
+-    index = json.loads(HOLDOUT_INDEX.read_text()) if HOLDOUT_INDEX.exists() else {}
+-    index[lang] = {"題數": len(cases), "指紋": mark, "封存日期": today()}
+-    HOLDOUT_INDEX.write_text(json.dumps(index, ensure_ascii=False, indent=1) + "\n")
++def holdout_index():
++    return json.loads(HOLDOUT_INDEX.read_text()) if HOLDOUT_INDEX.exists() else {}
++
++
++def worktrees():
++    """這個 repo 的每一個工作樹(含主目錄)在哪。"""
++    r = stacks.finish(["git", "-C", str(stacks.REPO), "worktree", "list", "--porcelain", "-z"], limit=60, env=_git_env())
++    trees = [Path(x[len("worktree "):]).resolve() for x in r.stdout.split("\0") if x.startswith("worktree ")]
++    if r.returncode or not trees:  # 問得出來的話至少有一個
++        raise casefile.CaseError("判不出要封存的資料夾是不是在這個 repo 裡(git 問不出有哪些工作樹),先不封")
++    return trees
++
++
++def check_seal(folder, lang, count, replace):
++    """封存之前先查,有一項不對就停;證明要跑很久,所以跑之前查一次,寫入之前再查一次。"""
++    if not folder.is_dir():
++        raise casefile.CaseError(f"沒有這個資料夾:{folder}")
++    if any(folder.resolve().is_relative_to(t) for t in worktrees()):
++        raise casefile.CaseError(f"{folder} 在這個 repo 裡,保留題不能放這裡")
++    if count < MIN_HOLDOUT:
++        raise casefile.CaseError(f"草稿只有 {count} 題,保留題至少要 {MIN_HOLDOUT} 題")
++    known, there = holdout_index().get(lang), sealed_file(folder, lang).exists()
++    if known and not there:
++        raise casefile.CaseError(f"紀錄上封過 {known['題數']} 題,但 {folder} 裡沒有那份,多半是資料夾打錯;"
++                                 f"真的遺失了,先刪掉 {HOLDOUT_INDEX.name} 裡 {lang} 那一段再封")
++    if there and replace is None:
++        raise casefile.CaseError(f"這裡已經有一份舊題(紀錄上 {known['題數'] if known else '沒寫幾'} 題,{known['封存日期'] if known else '日期不明'});"
++                                 "確定要換掉,就加 --replace 和新的題數,舊的會先備份")
++    if replace is not None and not there:
++        raise casefile.CaseError("這裡沒有舊題可以換掉,第一次封不要加 --replace")
++    if replace is not None and replace != count:
++        raise casefile.CaseError(f"--replace 寫 {replace} 題,草稿卻是 {count} 題,對不上")
++
++
++def keep_old(target, lang):
++    """舊題另存一份,檔名帶內容指紋;不蓋任何既有的檔。回傳備份在哪。"""
++    old = target.read_bytes()
++    spare = target.with_name(f"{lang}-舊題-{hashlib.sha256(old).hexdigest()[:12]}.sealed")
++    try:
++        with spare.open("xb") as f:
++            f.write(old)
++    except FileExistsError:
++        pass
++    if spare.read_bytes() != old:
++        raise casefile.CaseError(f"舊題備份不成,{spare.name} 的內容對不上;沒有換掉舊題")
++    return spare
++
++
++def replace_file(path, data):
++    """先寫旁邊的暫存檔、讀回來對過,再換上去:中途斷掉時原本那份還在。"""
++    tmp = path.with_name(path.name + ".tmp")
++    tmp.write_bytes(data)
++    if tmp.read_bytes() != data:
++        raise OSError(f"{tmp.name} 寫進去的內容對不上")
++    os.replace(tmp, path)
++
++
++def seal_holdout(a, cases, sha, mark):
++    """證明過的保留題封存到 repo 外,repo 只記題數與指紋。回傳舊題備份在哪(沒有舊題是 None)。"""
++    raw = a.seal.read_bytes()
++    if hashlib.sha256(raw).hexdigest() != sha:
++        raise casefile.CaseError("證明的途中草稿被改過,沒有封存;確定內容後重跑一次")
++    check_seal(a.holdout, a.lang, len(cases), a.replace)
++    target = sealed_file(a.holdout, a.lang)
++    spare = keep_old(target, a.lang) if a.replace is not None else None
++    replace_file(target, casefile.seal(raw))
++    try:
++        entry = {"題數": len(cases), "指紋": mark, "封存日期": today()}
++        replace_file(HOLDOUT_INDEX, (json.dumps(holdout_index() | {a.lang: entry}, ensure_ascii=False, indent=1) + "\n").encode())
++    except OSError as e:
++        raise casefile.CaseError(f"題目換上了,但索引 {HOLDOUT_INDEX} 沒寫成({e.strerror or e}),現在量不出分數;修好後重封一次"
++                                 + (f",或把 {spare.name} 改名回 {target.name}" if spare else "")) from None
++    return spare
+ 
+ 
+ def holdout_report(result):
+     """保留題只給總分:不說哪一題、哪一類、哪一段。"""
+     t, n = result["總分"], result["總分"]["題數"]
+     lines = [f"保留題({result['語言']}){n} 題:機械檢查抓到 {t['機械合計抓到']}/{n}"]
+     lines += [f"審查席({arm}){len(v['每輪抓到'])} 輪各抓到 {'、'.join(map(str, v['每輪抓到']))}/{n} 題;判不出 {v['每輪判不出']}" for arm, v in t["審查席"].items()]
+     return "\n".join(lines)
+ 
+ 
+@@ -224,59 +293,61 @@ def score_holdout(a, stack, work):
+         broke = type(e).__name__
+     if broke:  # 離開上面那段才記帳:在裡面再出錯,Python 會把原本的錯誤一起印出來
+         log_use(a.holdout, a, version, f"沒量成({broke})")
+         print("保留題沒量成。原因可能帶出題目,這裡不印;先用公開題確認這台機器跑得起來;題目或參考版改過就要先用 --seal 重封。", file=sys.stderr)
+         return 2
+     log_use(a.holdout, a, version, text)
+     print(text)
+     return 0
+ 
+ 
+-def prove_cases(a, stack, cases, mark, work):
++def prove_cases(a, stack, cases, sha, work):
+     """逐題證明是真的錯;公開題記下指紋,保留題草稿封存。"""
++    mark, spare = stacks.fingerprint(a.lang, sha), None
++    if a.seal:
++        check_seal(a.holdout, a.lang, len(cases), a.replace)
+     wait_for_quiet(a.max_load)
+     try:
+         bad = stacks.prove(stack, cases, work, True, say)
+     finally:
+         if stack.stop:
+             stacks.finish(stack.stop, cwd=work, env=stacks.env(work))
+     if bad:
+         raise casefile.CaseError("這些題不能用:\n  " + "\n  ".join(bad))
+     if a.seal:
+-        seal_holdout(a.holdout, a.lang, a.seal, cases, mark)
++        spare = seal_holdout(a, cases, sha, mark)
+     else:
+         (PROOFS / f"{a.lang}.json").write_text(json.dumps({"指紋": mark, "日期": today(), "題數": len(cases)}, ensure_ascii=False, indent=1) + "\n")
+-    say(f"{len(cases)} 題都證明是真的錯" + (",已封存" if a.seal else ""))
++    say(f"{len(cases)} 題都證明是真的錯" + (",已封存" if a.seal else "") + (f";舊題備份在 {spare}" if spare else ""))
+     return 0
+ 
+ 
+ def proved_mark(a):
+     """上次證明時的指紋;沒證明過是 None。"""
+     if a.holdout:
+-        return json.loads(HOLDOUT_INDEX.read_text()).get(a.lang, {}).get("指紋")
++        return holdout_index().get(a.lang, {}).get("指紋")
+     proof = PROOFS / f"{a.lang}.json"
+     return json.loads(proof.read_text())["指紋"] if proof.exists() else None
+ 
+ 
+ def act(a, work):
+     """讀題、確認證明還算數,再照旗標證明或量分數。"""
+     stack, proving = stacks.STACKS[a.lang], a.prove or a.seal
+     lacking = stacks.missing_tools(stack, a.rounds and not proving)
+     if lacking:
+         raise stacks.StackError("這台機器沒有 " + "、".join(lacking))
+     if a.holdout and not a.seal:
+         return score_holdout(a, stack, work)
+     cases, sha = casefile.load(a.seal or casefile.HERE / "cases" / f"{a.lang}.toml")
+-    mark = stacks.fingerprint(a.lang, sha)
+     if proving:
+-        return prove_cases(a, stack, cases, mark, work)
+-    if proved_mark(a) != mark:
++        return prove_cases(a, stack, cases, sha, work)
++    if proved_mark(a) != stacks.fingerprint(a.lang, sha):
+         raise casefile.CaseError("題目或參考版改過,還沒重新證明;" + f"先跑 --lang {a.lang} --prove")
+     result = measure(a, stack, cases, sha, work)
+     print(report(result))
+     if a.out:
+         a.out.write_text(json.dumps(result, ensure_ascii=False) + "\n")
+     return 0
+ 
+ 
+ STOPS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+ 
+@@ -305,33 +376,36 @@ def main():
+     ap.add_argument("--bare", action="store_true", help="只做預設安裝,不照手冊接檢查")
+     ap.add_argument("--no-push", action="store_true", help="不跑推送那一段")
+     ap.add_argument("--rounds", type=int, default=3, help="審查席跑幾輪;0 不跑")
+     ap.add_argument("--model", default=MODEL)
+     ap.add_argument("--max-load", type=float, default=20)
+     ap.add_argument("--out", type=Path, help="完整結果寫到哪(保留題不給)")
+     ap.add_argument("--holdout", type=Path, help="改跑保留題;放題目的資料夾。只印總分,要一起給 --who 與 --why")
+     ap.add_argument("--who", help="誰用保留題")
+     ap.add_argument("--why", help="為什麼要用")
+     ap.add_argument("--seal", type=Path, help="把這份保留題草稿逐題證明後封存到 --holdout")
++    ap.add_argument("--replace", type=int, metavar="新題數", help="封存的地方已有舊題、確定要換掉時才加;數字要跟草稿的題數一樣,舊題會先備份")
+     a = ap.parse_args()
+     if a.holdout and not a.seal and (a.out or a.prove or not (a.who and a.why)):
+         ap.error("跑保留題要給 --who 與 --why,而且不給 --out 與 --prove(只能看總分)")
++    if a.replace is not None and not a.seal:
++        ap.error("--replace 只跟 --seal 一起用")
+     if a.seal and not a.holdout:
+         ap.error("--seal 要一起給 --holdout")
+     if a.out and not a.out.parent.is_dir():
+         ap.error(f"結果寫不進去,沒有這個資料夾:{a.out.parent}")
+     if a.seal and a.seal.suffix == ".sealed":
+         ap.error("--seal 要給草稿,不是已經封好的檔")
+     a.tool = a.tool.resolve()
+     stop_cleanly()
+     work = Path(tempfile.mkdtemp(prefix="shop-"))
+     try:
+         return act(a, work)
+     except (casefile.CaseError, stacks.StackError) as e:
+-        print(f"量不出來:{e}", file=sys.stderr)
++        print(f"{'封存沒做完' if a.seal else '量不出來'}:{e}", file=sys.stderr)
+         return 2
+     finally:
+         shutil.rmtree(work, ignore_errors=True)
+ 
+ 
+ if __name__ == "__main__":
+     sys.exit(main())
+diff --git a/governance/eval/route-benchmark/selftest.py b/governance/eval/route-benchmark/selftest.py
+index 3e8a5930b..bff533383 100755
+--- a/governance/eval/route-benchmark/selftest.py
++++ b/governance/eval/route-benchmark/selftest.py
+@@ -622,20 +622,105 @@ def t_holdout_run_leaks_nothing_and_leaves_a_record():
+         code, text = _main("--lang", "csharp", "--holdout", d, "--seal", box / "csharp.sealed", prove=boom)
+         check("t_holdout_run 封過的不再封一層", code == 2 and "草稿" in text, (code, text))
+         code, text = _main(*me, measure=lambda *a: {}["祕密"])
+         check("t_holdout_run 程式自己壞掉也不講", code == 2 and "祕密" not in text, text)
+         called.clear()
+         seal(False)
+         code, text = _main(*me, measure=boom)
+         check("t_holdout_run 證明過期就不跑", code == 2 and not called, (code, text))
+ 
+ 
++def t_sealing_never_loses_the_old_set():
++    """重封之前先查:資料夾、題數、舊題對不上都在跑證明之前停下,不動任何檔;說明要換掉時留備份,封的是證明過的那份。"""
++    head, *parts = (casefile.HERE / "cases/csharp.toml").read_text().split("[[case]]")
++
++    def body(n):
++        return head + "".join("[[case]]" + x for x in parts[:n])
++    with tempfile.TemporaryDirectory() as d, patched(run, HOLDOUT_INDEX=Path(d) / "i.json"):
++        top, box, proved = Path(d), Path(d) / "box", []
++        box.mkdir()
++        draft, target = top / "d.toml", box / "csharp.sealed"
++
++        def seal(n, *more, folder=box, prove=lambda *a: proved.append(1) or [], finish=stacks.finish):
++            draft.write_text(body(n))
++            proved.clear()
++            return _main("--lang", "csharp", "--seal", draft, "--holdout", folder, *more, prove=prove, finish=finish)
++
++        def held():
++            return {x.name: x.read_bytes() for x in box.iterdir()}, run.HOLDOUT_INDEX.read_bytes() if run.HOLDOUT_INDEX.exists() else None
++
++        def refused(name, word, before, got):
++            check(f"t_sealing {name} → 證明之前就停、什麼都沒動", got[0] == 2 and got[1].startswith("封存沒做完:") and word in got[1] and not proved and held() == before, got)
++        before = held()
++        refused("資料夾打錯", "沒有這個資料夾", before, seal(9, folder=top / "nope"))
++        refused("資料夾是檔案", "沒有這個資料夾", before, seal(9, folder=draft))
++        refused("題數太少", "7 題", before, seal(7))
++        repo = top / "repo"
++        for args in (["init", "-q", repo], ["-C", repo, "-c", "user.name=x", "-c", "user.email=x@x", "commit", "-q", "--allow-empty", "-m", "x"],
++                     ["-C", repo, "worktree", "add", "-q", "--detach", top / "tree2"]):
++            subprocess.run(["git", *map(str, args)], check=True, capture_output=True)
++        (repo / "in").mkdir()
++        (top / "link").symlink_to(repo / "in")
++        with patched(stacks, REPO=repo):
++            for name, folder in (("放進這個 repo", repo / "in"), ("經捷徑放進這個 repo", top / "link"), ("放進別的工作樹", top / "tree2")):
++                refused(name, "這個 repo", before, seal(9, folder=folder))
++        with patched(stacks, REPO=top):
++            refused("問不出工作樹在哪", "判不出", before, seal(9))
++        slow = top / "bin/git"
++        slow.parent.mkdir()
++        slow.write_text("#!/bin/sh\nsleep 30\n")
++        slow.chmod(0o755)
++        real = stacks.finish
++        refused("查工作樹逾時", "還沒結束", before, seal(9, finish=lambda cmd, limit=9, **kw: real([str(slow), *cmd[1:]], limit=0.3, **kw)))
++        refused("git 說沒有任何工作樹", "判不出", before, seal(9, finish=lambda *a, **kw: _ran("")))
++        refused("沒有舊題卻說要換掉", "沒有舊題", before, seal(9, "--replace", 9))
++        code, text = seal(9)
++        check("t_sealing 第一次封:照常", code == 0 and proved and set(held()[0]) == {"csharp.sealed"} and json.loads(run.HOLDOUT_INDEX.read_text())["csharp"]["題數"] == 9, text)
++        before, old = held(), target.read_bytes()
++        refused("已有舊題", "--replace", before, seal(8))
++        refused("換掉時題數寫錯", "8 題", before, seal(8, "--replace", 9))
++        (top / "other").mkdir()
++        refused("索引有舊題、資料夾裡沒有", "打錯", before, seal(9, "--replace", 9, folder=top / "other"))
++
++        def edits(*_):
++            draft.write_text(body(10))
++            return []
++        code, text = seal(8, "--replace", 8, prove=edits)
++        check("t_sealing 證明途中草稿被改 → 不封", code == 2 and "草稿" in text and held() == before, text)
++
++        def swaps(*_):
++            target.unlink()
++            return []
++        code, text = seal(8, "--replace", 8, prove=swaps)
++        check("t_sealing 寫入之前再查一次", code == 2 and "打錯" in text and not held()[0], text)
++        target.write_bytes(old)
++        code, text = seal(8, "--replace", 8)
++        files = held()[0]
++        kept = [n for n in files if n != "csharp.sealed"]
++        check("t_sealing 換掉舊題:舊檔有備份、內容一樣、講得出檔名", code == 0 and len(kept) == 1 and files[kept[0]] == old and kept[0] in text, (sorted(files), text))
++        check("t_sealing 新檔是新的那份、索引跟著換", len(casefile.load(target)[0]) == 8 and len(casefile.load(box / kept[0])[0]) == 9
++              and json.loads(run.HOLDOUT_INDEX.read_text())["csharp"]["題數"] == 8, text)
++        code, text = seal(9, "--replace", 9)
++        code2, text2 = seal(8, "--replace", 8)
++        check("t_sealing 換回來再換一次:每一份舊題都還在", code == code2 == 0 and len(held()[0]) == 3 and files[kept[0]] == held()[0][kept[0]], (text, text2, sorted(held()[0])))
++        now = target.read_bytes()
++        (box / kept[0]).write_bytes(b"x")
++        target.write_bytes(old)
++        code, text = seal(9, "--replace", 9)
++        check("t_sealing 備份的位置被別的內容占著 → 停,不蓋", code == 2 and "備份" in text and target.read_bytes() == old and (box / kept[0]).read_bytes() == b"x", text)
++        target.write_bytes(now)
++        with patched(run, HOLDOUT_INDEX=top / "gone" / "i.json"):
++            code, text = seal(9, "--replace", 9)
++        spare = [n for n, b in held()[0].items() if n != "csharp.sealed" and b == now]
++        check("t_sealing 索引寫不進去 → 講出來,舊題還在備份", code == 2 and "索引" in text and spare and spare[0] in text, text)
++
++
+ def t_holdout_trouble_never_shows_the_cause():
+     """量到一半出錯,又碰上記不了帳或按停:原本的錯誤還是不印,紀錄照樣寫得出版本。"""
+     with tempfile.TemporaryDirectory() as d, patched(run, HOLDOUT_INDEX=Path(d) / "holdout.json"):
+         box, used = Path(d), Path(d) / "使用紀錄.jsonl"
+         me = ("--lang", "csharp", "--holdout", d, "--who", "甲", "--why", "乙")
+         (box / "csharp.sealed").write_bytes(casefile.seal((casefile.HERE / "cases/csharp.toml").read_bytes()))
+         run.HOLDOUT_INDEX.write_text(json.dumps({"csharp": {"指紋": stacks.fingerprint("csharp", casefile.load(box / "csharp.sealed")[1])}}))
+ 
+         def boom(*_):
+             raise stacks.StackError("祕密題號 在 祕密檔.cs:3")
+diff --git a/governance/run-lock.sh b/governance/run-lock.sh
+index ba63c1849..f4f9de841 100644
+--- a/governance/run-lock.sh
++++ b/governance/run-lock.sh
+@@ -6,26 +6,26 @@
+ #
+ # 做法:shell 開一個描述子指到鎖檔,對它上作業系統的檔案鎖(macOS 沒有 flock 指令,借 python 的 fcntl)。
+ # 鎖跟著「開著的描述子」走,不跟著檔案在不在走:主程序死了系統就放,不必判過期、不必搶;
+ # 但它生的子程序會跟著拿著這個描述子,子程序還在做事時鎖就還在——這是刻意的,那時候放下一份進場會兩份同時寫。
+ #
+ # 給人叫的六個:run_lock_path、run_lock_take、run_lock_holder、run_lock_holder_state、run_lock_verify、run_lock_finish。
+ # 底線開頭的是內部用。載入的腳本有的開 set -e、有的只開 set -u,也要能在 macOS 內建的 bash 3.2 上跑。
+ 
+ RUN_LOCK_FD=""; RUN_LOCK_FILE=""; RUN_LOCK_NAME=""; RUN_LOCK_DIR=""   # 手上這把;沒拿到時都是空的
+ RUN_LOCK_HOLDER_PID=""; RUN_LOCK_HOLDER_START=""                      # 讓行時:是誰、幾點開始(秒數)
+-RUN_LOCK_KIND=""; RUN_LOCK_WHY=""                                     # 出問題時:哪一種、一句話原因
++RUN_LOCK_KIND=""; RUN_LOCK_WHY=""; RUN_LOCK_FIX=""                    # 出問題時:哪一種、一句話原因、人要做什麼
+ RUN_LOCK_SAID=""                                                      # 「鎖檔被換掉」講過了沒
+ 
+ _run_lock_say() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1"; }
+ _run_lock_problem() {   # $1=哪一種 $2=原因 $3=人要做什麼
+-  RUN_LOCK_KIND="$1"; RUN_LOCK_WHY="$2"
++  RUN_LOCK_KIND="$1"; RUN_LOCK_WHY="$2"; RUN_LOCK_FIX="$3"
+   _run_lock_say "★${2}★——${3}" >&2
+ }
+ _run_lock_num() {   # 是不是 1 以上、合理長度的十進位數
+   case "$1" in ''|0*|*[!0-9]*) return 1 ;; esac
+   [ "${#1}" -le 12 ]
+ }
+ _run_lock_when() {   # 秒數 → 看得懂的時間(先 macOS 的寫法,再 GNU 的)
+   date -r "$1" '+%F %H:%M:%S' 2>/dev/null || date -d "@$1" '+%F %H:%M:%S' 2>/dev/null || echo "$1"
+ }
+ _run_lock_quote() {   # 單引號包起來,貼回 shell 指到同一條路徑;bash 3.2 的 printf %q 會把中文弄成壞掉的位元組
+@@ -41,71 +41,104 @@ _run_lock_etime() {   # ps 的「[[天-]時:]分:秒」→ 秒。補零要明講
+   echo $(( 10#$d * 86400 + 10#$h * 3600 + 10#$m * 60 + 10#$s ))
+ }
+ 
+ run_lock_path() {   # $1=腳本名 $2=治理資料夾;印出鎖檔路徑,算不出來回 1
+   # 用資料夾自己的裝置編號加檔案編號,不用路徑字串:捷徑、大小寫不同的寫法都要算到同一把。
+   # -L 不能省:治理資料夾自己是捷徑時,不加會問到捷徑的編號。不靠 python:python 壞掉時看門狗還讀得到持有者。
+   local id
+   case "${HOME:-}" in /*) ;; *) return 1 ;; esac
+   id="$(stat -L -c '%d-%i' "$2" 2>/dev/null || stat -L -f '%d-%i' "$2" 2>/dev/null || true)"
+   case "$id" in ''|-*|*-|*-*-*|*[!0-9-]*) return 1 ;; esac
+-  echo "${HOME%/}/.local/state/lumos/run-locks/$1-$id.lock"
++  # 直接放家目錄底下、自己專用的一層:.local 常被設定檔工具做成捷徑,或照預設權限同組可寫,放在那底下會每天都不能跑。
++  # 只能有這一個位置:「壞了才退到備用」會在使用者修好權限的那一刻讓兩份各拿一把(實測過)。
++  echo "${HOME%/}/.lumos-run-locks/$1-$id.lock"
+ }
+ 
+-_run_lock_mkdirs() {   # 家目錄以下逐層建、逐層查:真的資料夾、自己的、別人不可寫;不過就印哪一層、為什麼
++_run_lock_mkdir() {   # $1=放鎖檔的資料夾。要是真的資料夾、自己的、別人不可寫;不過就印兩段:第一行為什麼,其餘怎麼修
+   # 判準跟 scripts/lumos 的 _mkdir_trusted_under_home 相同,另寫是因為看門狗的排程用系統內建的 python 3.9,載不起主程式;
+-  # 兩邊判得一不一樣由 t_run_lock_trust_matches_lumos 比對。先查完才建下一層,不在別人的地方留東西。
+-  local cur="${HOME%/}" seg
+-  for seg in .local state lumos run-locks; do
+-    cur="$cur/$seg"
+-    [ -e "$cur" ] || [ -L "$cur" ] || mkdir -m 700 "$cur" 2>/dev/null || true
+-    if [ -L "$cur" ]; then echo "$cur 是捷徑"; return 1; fi
+-    if [ ! -d "$cur" ]; then echo "$cur 建不出來或不是資料夾"; return 1; fi
+-    if [ ! -O "$cur" ]; then echo "$cur 不是你的"; return 1; fi
+-    if [ -n "$(find "$cur" -prune \( -perm -020 -o -perm -002 \) 2>/dev/null || echo '?')" ]; then
+-      echo "$cur 別人也寫得進去"; return 1
+-    fi
+-  done
++  # 兩邊判得一不一樣由 t_run_lock_trust_matches_lumos 比對。
++  local q; q="$(_run_lock_quote "$1")"
++  local away="看過裡面沒有要留的東西,就把它移開,下次會自己重建:
++  mv $q $(_run_lock_quote "$1.old")"
++  [ -e "$1" ] || [ -L "$1" ] || mkdir -m 700 "$1" 2>/dev/null || true
++  if [ -L "$1" ]; then printf '%s\n' "$1 是捷徑" "$away"; return 1; fi
++  if [ ! -e "$1" ]; then printf '%s\n' "$1 建不出來" "看家目錄能不能寫、磁碟滿了沒:
++  ls -ld $(_run_lock_quote "$HOME")"; return 1; fi
++  if [ ! -d "$1" ]; then printf '%s\n' "$1 不是資料夾" "$away"; return 1; fi
++  if [ ! -O "$1" ]; then printf '%s\n' "$1 不是你的" "$away"; return 1; fi
++  if [ -n "$(find "$1" -prune \( -perm -020 -o -perm -002 \) 2>/dev/null || echo '?')" ]; then
++    printf '%s\n' "$1 別人也寫得進去" "把別人的寫入權限拿掉:
++  chmod go-w $q"; return 1
++  fi
+ }
+ 
+-# 上鎖那一步。離開碼:0=拿到而且名字寫好了 11=別人握著 12=路徑上的檔已經不是手上這個 13=舊版鎖目錄冒出來了 14=有問題(印原因)。
++# 上鎖那一步。離開碼:0=拿到而且名字寫好了(有印字=舊位置判不出的原因) 11=別人握著 12=路徑上的檔已經不是手上這個
++# 13=舊版鎖目錄冒出來了 14=有問題(印原因) 15=上一版還握著舊位置的鎖。
++# 舊位置只問「有沒有人握著」,只讀、不建、不順著捷徑開。舊版自己在別人寫得進的資料夾上會拒絕起跑,所以判不出時照常進場、但要講。
+ # 三處 python 都帶 -I:不從目前目錄與環境變數找模組。不然那裡有一支同名的 fcntl.py,上鎖就變成空操作。
+ # 名字原地寫進手上的檔,不走本 repo 共用檔「寫暫存檔再改名」的慣例:改名會讓路徑指到一個沒上鎖的新檔。
+ _RUN_LOCK_TAKE_PY='
+ import fcntl, os, stat, sys, time
+-fd, path, legacy, pid = int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
+-def bad(why):
++fd, path, legacy, pid, old = int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6]
++def tell(why):
+     sys.stdout.buffer.write(why.encode("utf-8", "surrogateescape"))
++def bad(why):
++    tell(why)
+     sys.exit(14)
++def old_unsure():
++    try:
++        o = os.open(old, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
++    except (FileNotFoundError, NotADirectoryError):
++        return ""
++    except OSError as e:
++        return "打不開:%s" % e.strerror
++    try:
++        if not stat.S_ISREG(os.fstat(o).st_mode):
++            return "那個位置不是一般檔"
++        fcntl.flock(o, fcntl.LOCK_EX | fcntl.LOCK_NB)
++        d = old
++        for _ in range(4):
++            d = os.path.dirname(d)
++            if os.stat(d).st_mode & 0o022:
++                return "%s 別人也寫得進去,看到的不一定是原本那把" % d
++    except BlockingIOError:
++        sys.exit(15)
++    except OSError as e:
++        return "問不到:%s" % e.strerror
++    finally:
++        os.close(o)
++    return ""
+ st = os.fstat(fd)
+ if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o022:
+     bad("鎖檔不是自己的一般檔,或別人也寫得進去")
+ try:
+     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+ except BlockingIOError:
+     sys.exit(11)
+ except OSError as e:
+     bad("這個檔案系統上不了鎖:%s" % e)
+ try:
+     now = os.lstat(path)
+ except OSError:
+     sys.exit(12)
+ if (now.st_dev, now.st_ino) != (st.st_dev, st.st_ino):
+     sys.exit(12)
+ if os.path.lexists(legacy):
+     sys.exit(13)
++unsure = old_unsure()
+ try:
+     os.ftruncate(fd, 0)
+     os.lseek(fd, 0, os.SEEK_SET)
+     os.write(fd, ("%s\n%d\n" % (pid, time.time())).encode())
+ except OSError as e:
+     bad("鎖上了但名字寫不進去:%s" % e)
++tell(unsure)
+ '
+ _RUN_LOCK_SAME_PY='
+ import os, sys
+ a = os.fstat(int(sys.argv[2]))
+ try:
+     b = os.lstat(sys.argv[3])
+ except OSError:
+     sys.exit(21)
+ sys.exit(0 if (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino) else 21)
+ '
+@@ -179,66 +212,73 @@ run_lock_holder_state() {   # $1=程序編號 $2=開始秒數;0=還在 1=不在(
+   fi
+   # 60 秒是校時與取整的誤差。寫下的時刻比現在還晚,是時鐘往回調過或內容壞掉,拿來比沒有意義
+   now="$(date +%s)"
+   [ "$2" -le $(( now + 60 )) ] || return 2
+   # 啟動得比「寫下名字的時刻」還晚,就是同一個編號的別人
+   [ $(( now - up )) -le $(( $2 + 60 )) ] || return 1
+ }
+ 
+ run_lock_take() {   # $1=描述子 $2=腳本名 $3=治理資料夾 $4=舊版鎖目錄;0=拿到 1=別人正常在跑 2=有問題要人看
+   # 分類只決定「讓行」還是「有問題」,兩種都不進場;判錯不會雙開。
+-  local fd="$1" name="$2" dir="$3" legacy="$4" file why rc st i=0
+-  RUN_LOCK_HOLDER_PID=""; RUN_LOCK_HOLDER_START=""; RUN_LOCK_KIND=""; RUN_LOCK_WHY=""
++  local fd="$1" name="$2" dir="$3" legacy="$4" file old why rc st i=0
++  RUN_LOCK_HOLDER_PID=""; RUN_LOCK_HOLDER_START=""; RUN_LOCK_KIND=""; RUN_LOCK_WHY=""; RUN_LOCK_FIX=""
+   if [ -e "$legacy" ] || [ -L "$legacy" ]; then _run_lock_legacy "$legacy"; return 2; fi
+   if ! file="$(run_lock_path "$name" "$dir")"; then
+-    _run_lock_problem unusable "算不出鎖檔要放哪,這次不跑" "家目錄變數 HOME 要是絕對路徑(現在是「${HOME:-}」),而且要問得到 $dir 的檔案編號"
++    _run_lock_problem unusable "算不出鎖檔要放哪,拿不到鎖" "家目錄變數 HOME 要是絕對路徑(現在是「${HOME:-}」),而且要問得到 $dir 的檔案編號"
+     return 2
+   fi
+-  if ! why="$(_run_lock_mkdirs)"; then
+-    _run_lock_problem unusable "放鎖檔的資料夾用不了($why),這次不跑" "家目錄以下每一層都要是真的資料夾、是自己的、別人不可寫"
++  if ! why="$(_run_lock_mkdir "${file%/*}")"; then
++    _run_lock_problem unusable "放鎖檔的資料夾用不了(${why%%$'\n'*}),拿不到鎖" "${why#*$'\n'}"
+     return 2
+   fi
++  old="${HOME%/}/.local/state/lumos/run-locks/${file##*/}"      # 2026-12-28 以前的位置
+   while :; do
+     if ! _run_lock_open "$fd" "$file"; then
+-      _run_lock_problem unusable "鎖檔打不開,或那個位置不是一般檔($file),這次不跑" "看那個位置是什麼,清掉或修好權限"
++      _run_lock_problem unusable "鎖檔打不開,或那個位置不是一般檔($file),拿不到鎖" "看那個位置是什麼,清掉或修好權限"
+       return 2
+     fi
+     rc=0
+-    why="$(python3 -I -c "$_RUN_LOCK_TAKE_PY" run-lock-take "$fd" "$file" "$legacy" "$$" 2>&1)" || rc=$?
++    why="$(python3 -I -c "$_RUN_LOCK_TAKE_PY" run-lock-take "$fd" "$file" "$legacy" "$$" "$old" 2>&1)" || rc=$?
+     if [ "$rc" -eq 0 ]; then
++      [ -z "$why" ] || _run_lock_say "★判不出上一版的 $name 是不是還在跑($old:$why),這次照常跑★——確認沒有舊版在跑之後,把那個檔刪掉就不會再講:
++  rm $(_run_lock_quote "$old")" >&2
+       RUN_LOCK_FD="$fd"; RUN_LOCK_FILE="$file"; RUN_LOCK_NAME="$name"; RUN_LOCK_DIR="$dir"; RUN_LOCK_SAID=""
+       return 0
+     fi
+     eval "exec $fd>&-"
+     case "$rc" in
+       11)
+         why="$(run_lock_holder "$file")"
+         RUN_LOCK_HOLDER_PID="${why% *}"; RUN_LOCK_HOLDER_START="${why#* }"
+         st=0; run_lock_holder_state "$RUN_LOCK_HOLDER_PID" "$RUN_LOCK_HOLDER_START" || st=$?
+         if [ "$st" -eq 0 ]; then
+           _run_lock_say "另一份 $name 正在跑(程序 $RUN_LOCK_HOLDER_PID,$(_run_lock_when "$RUN_LOCK_HOLDER_START") 開始),本次退出——不搶寫紀錄"
+           return 1
+         fi ;;
+       12) ;;     # 開檔到上鎖之間檔被刪掉或換掉:重開一次
+       13) _run_lock_legacy "$legacy"; return 2 ;;
++      15)
++        why="$(run_lock_holder "$old")"
++        _run_lock_problem handover "上一版的 $name 還握著舊位置的鎖($old,程序 ${why% *}),這次不跑" "$(_run_lock_ask "$old")"
++        return 2 ;;
+       14)
+-        _run_lock_problem unusable "$why($file),這次不跑" "看那個檔的權限、磁碟空間與檔案系統"
++        _run_lock_problem unusable "$why($file),拿不到鎖" "看那個檔的權限、磁碟空間與檔案系統"
+         return 2 ;;
+       *)
+-        _run_lock_problem unusable "上鎖用的 python3 跑不起來(離開碼 $rc),這次不跑($file)" "看 python3 能不能用:${why:-沒有訊息}"
++        _run_lock_problem unusable "上鎖用的 python3 跑不起來(離開碼 $rc),拿不到鎖($file)" "看 python3 能不能用:${why:-沒有訊息}"
+         return 2 ;;
+     esac
+     # 剛拿到鎖的那份還沒寫下名字也會走到這裡,等它一下(最多 2 秒)再下結論
+     i=$((i + 1))
+     if [ "$i" -gt 20 ]; then
+       if [ "$rc" -eq 12 ]; then
+-        _run_lock_problem unusable "鎖檔一直被換掉($file),這次不跑" "查是誰在刪那個資料夾裡的檔"
++        _run_lock_problem unusable "鎖檔一直被換掉($file),拿不到鎖" "查是誰在刪那個資料夾裡的檔"
+       else
+         _run_lock_held "$file" "$st"
+       fi
+       return 2
+     fi
+     sleep 0.1
+   done
+ }
+ 
+ run_lock_verify() {   # 手上的鎖還是不是大家會去搶的那一把:0=是(或手上沒鎖) 1=不是或判不出。可重複叫,只講一次
+diff --git a/governance/wrapper-watchdog.sh b/governance/wrapper-watchdog.sh
+index b4b767c50..8d3f2180f 100755
+--- a/governance/wrapper-watchdog.sh
++++ b/governance/wrapper-watchdog.sh
+@@ -227,40 +227,45 @@ secs_since_local() {   # $1="YYYY-MM-DD HH:MM:SS"(本地);印出距今幾秒,算
+   # naive 的 strptime + datetime.now(),其他一路都是 fromisoformat + now(timezone.utc))。
+   # 紀錄檔上的時間戳確實是本地字串,但 astimezone() 就能接回既有那一套,
+   # 不需要在同一個檔案裡養第二種時間比較法。
+   python3 -c "
+ import datetime,sys
+ d=datetime.datetime.strptime(sys.argv[1], '%Y-%m-%d %H:%M:%S').astimezone()
+ n=int((datetime.datetime.now(datetime.timezone.utc)-d).total_seconds())
+ print(n if n >= 0 else '')" "$1" 2>/dev/null || echo ''
+ }
+ 
+-# 健康檔一次讀出四件事,四行:finished_at / 哪些步驟非零 / total 跟 steps 對不對得上 / steps 讀不讀得到。
++# 健康檔一次讀出五件事,五行:finished_at / 哪些步驟非零 / total 跟 steps 對不對得上 / steps 讀不讀得到 /
++# 只跑了一部分時的說明(原因、怎麼修、上次完整跑完;完整跑完的那種是空行)。說明壓成一行、拿掉引號與反斜線:它會進這支的 JSON 紀錄。
+ # ★不能只讀 total★(代碼審 r1 邊界席):健檢的 [A1] 段讀的是 steps,這支第一版讀 total,
+ # 餵一份「五步全 0、只有 total 壞掉」的檔,兩邊會講出完全相反的結論——而我在健檢那段
+ # 的註解裡還寫了「兩條讀同一份健康檔,所以不會各說各話」,那句話當場被打臉。
+ # 現在兩邊都以 steps 為準,total 只當交叉檢查:對不上就是這份檔壞了,單獨喊一種狀態。
+ read_health() {
+   python3 - "$HEALTH" <<'PY' 2>/dev/null || return 1
+ import json, sys
+ d = json.load(open(sys.argv[1]))
+ fin = d.get("finished_at")
+ fin = fin if isinstance(fin, str) else ""
+ steps = d.get("steps")
+ if isinstance(steps, dict):
+     bad = ",".join(str(k) for k, v in steps.items() if v != 0)
+     agg = 1 if bad else 0
+     mismatch = "1" if d.get("total") != agg else "0"
+     readable = "1"
+ else:
+     bad, mismatch, readable = "", "0", "0"
+-print(fin); print(bad); print(mismatch); print(readable)
++note = ""
++if d.get("mode") == "partial":
++    note = "原因:%s。怎麼修:%s。上次完整跑完:%s。" % (d.get("why"), d.get("fix"), d.get("last_full") or "還沒有完整跑完過")
++    note = " ".join(note.replace('"', "").replace("\\", "").split())
++print(fin); print(bad); print(mismatch); print(readable); print(note)
+ PY
+ }
+ 
+ main() {
+   local lk=0; LIB_OK=""; LOCK_RC=0
+   trap finalize EXIT
+   if load_run_lock "$DIR/run-lock.sh"; then
+     LIB_OK=1
+     run_lock_take 7 wrapper-watchdog "$DIR" "$DIR/.wrapper-watchdog.lock" || lk=$?
+     if [ "$lk" -eq 0 ]; then
+@@ -304,29 +309,30 @@ main() {
+     local lf ls_
+     lf="$(wrapper_log_last_finish)"; ls_="$(secs_since_local "$lf")"
+     if [ -n "$ls_" ] && [ "$ls_" -le "$STALE_SEC" ]; then
+       now_state="nohealth|$today"
+       msg="每日治理 wrapper 有在跑(它自己的紀錄檔:最後一次完成 $lf),但沒有留下健康狀態檔——這支看門狗因此看不到它的結果。多半是排程跑的還是舊版本,或者那個檔被清掉了。"
+     else
+       now_state="never|$today"
+       msg="這台機器上的每日治理 wrapper 從來沒跑完過(沒有健康狀態檔,它自己的紀錄檔裡也找不到最近跑完的紀錄)。第一次跑過就會有。"
+     fi
+   else
+-    local hr fin bad mismatch readable age
++    local hr fin bad mismatch readable partial age
+     if ! hr="$(read_health)"; then
+       now_state="unreadable|$today"
+       msg="每日治理 wrapper 的健康狀態檔讀不動($HEALTH)——看不出它跑了沒。"
+     else
+       fin="$(printf '%s\n' "$hr" | sed -n 1p)"
+       bad="$(printf '%s\n' "$hr" | sed -n 2p)"
+       mismatch="$(printf '%s\n' "$hr" | sed -n 3p)"
+       readable="$(printf '%s\n' "$hr" | sed -n 4p)"
++      partial="$(printf '%s\n' "$hr" | sed -n 5p)"
+       age=""
+       [ -n "$fin" ] && age="$(python3 -c "
+ import datetime,sys
+ d=datetime.datetime.fromisoformat(sys.argv[1].replace('Z','+00:00'))
+ print(int((datetime.datetime.now(datetime.timezone.utc)-d).total_seconds()))" "$fin" 2>/dev/null || echo '')"
+       # ★未來的完成時間要當成「這份檔不能用」★(外家席 f1,我實跑重現:
+       # 餵一份 finished_at 在五小時後的健康檔、五步全 0 → 監看器★完全沒有輸出★。
+       # 手動調時、時鐘錯、檔被竄改都會走到這裡,而它是「該喊沒喊」那個方向)。
+       [ -n "$age" ] && [ "$age" -lt 0 ] && age=""
+       if [ -z "$age" ] || [ "$readable" != "1" ]; then
+@@ -336,20 +342,24 @@ print(int((datetime.datetime.now(datetime.timezone.utc)-d).total_seconds()))" "$
+         now_state="unreadable|$today"
+         msg="每日治理 wrapper 的健康狀態檔內容不對($HEALTH:時間或 steps 欄讀不動)——看不出它跑了沒。"
+       elif [ "$age" -gt "$STALE_SEC" ]; then
+         local aw; aw="$(awake_sec || echo '')"
+         if [ -n "$aw" ] && [ "$aw" -lt "$AWAKE_MIN_SEC" ]; then
+           now_state="justwoke|$today"   # 剛醒來,排程還沒輪到——不喊(那 129 小時空窗的形態)
+         else
+           now_state="stale|$today"
+           msg="每日治理 wrapper 超過 36 小時沒跑完(最後一次 $fin)——第 3-5 步可能整批沒跑,而它不會自己喊。$unsure"
+         fi
++      elif [ -n "$partial" ]; then
++        # 原因放進狀態裡:同一天換了原因要再講一次
++        now_state="partial|$today|$partial"
++        msg="每日治理 wrapper 最後一次只跑了健檢,其他步驟都沒跑,不算跑完。$partial"
+       elif [ "$mismatch" = "1" ]; then
+         now_state="inconsistent|$today"
+         msg="每日治理 wrapper 的健康狀態檔自相矛盾($HEALTH 的 total 跟 steps 對不上)——這份檔不能拿來判斷。"
+       elif [ -n "$bad" ]; then
+         now_state="failed|$today"
+         msg="每日治理 wrapper 最後一次跑完但這些步驟失敗:$bad(見 $HEALTH 的 steps 欄)。"
+       else
+         now_state="ok|$today"
+       fi
+     fi
+diff --git a/scripts/lumos b/scripts/lumos
+index d3b3eb7d9..02cd6a9b9 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -2014,21 +2014,21 @@ _GOV_LOCAL_PAIRS = frozenset(
+      ("nodehome-check", "passed"), ("drift-check", "passed"),
+      ("note-shape", "hinted"), ("delguard", "ok"), ("spec-gate", "spec-gate-run"), ("room-guard", "passed"),
+      ("lint-new", "passed"), ("note-shape", "passed"), ("spec-gate", "passed"), ("code-loop-check", "passed"),
+      # 秘密掃描:沒檢查(工具沒裝或太舊)與乾淨、沒有要掃的。沒裝工具的機器每推一個 ref 都會記一筆,進版控帳會一直弄髒追蹤中的檔
+      ("secret-scan", "skipped"), ("secret-scan", "passed"),
+      # 介面契約差異閘:沒檢查(oasdiff 沒裝或太舊)與乾淨、三種不比(已在主線上、沒有基準、沒有要比的);理由同秘密掃描
+      ("contract-diff", "skipped"), ("contract-diff", "passed"),
+      ("evidence-size", "passed"),
+      # 推送彙總:沒有閘擋下的那次(每次推送一筆,給專案總表看每道閘最近一次的結果)
+      ("prepush-summary", "passed")]
+-    + [("daily-wrapper", k) for k in ("unreadable", "stale", "step-failed", "watchdog-absent", "watchdog-stale")]
++    + [("daily-wrapper", k) for k in ("unreadable", "stale", "partial", "step-failed", "watchdog-absent", "watchdog-stale")]
+     + [("note-reread", k) for k in ("reminded", "covered", "none")]
+     # doctor 各段真的會寫 warned 的 check-* 閘(照 run_doctor 的寫入點逐一列,不用前綴比對;
+     # check-j 只寫 shallow-skip 與擋人,不列)
+     + [(g, "warned") for g in ("check-cascade", "check-e1", "check-e2", "check-e3", "check-k",
+                               "check-lint-decl", "check-p2", "check-p2s", "check-p2t", "check-r", "check-revisit",
+                               "check-s", "check-s2", "check-s3", "check-s4", "check-s5", "check-s6",
+                               "check-s7", "check-s8", "check-s9", "check-s10", "check-s11", "check-s16")])
+ 
+ 
+ def _docs_ledger_path(docs_dir, name):
+@@ -3151,21 +3151,21 @@ def _gate_event(repo_root, gate, kind, note, *, hard=False, head_sha=None,
+     # 文字模式的緩衝層可能把一行拆成幾次 write);帶不能編碼的字串(孤立代理字元)也算寫不進去,不丟堆疊(r2 併發、邊界席)
+     try:
+         data = line.encode("utf-8")
+     except UnicodeEncodeError:
+         return False
+     return _ledger_write_once(path, data, os.O_WRONLY | os.O_APPEND | os.O_CREAT, heal=True)[0]
+ 
+ 
+ def _ledger_tail_needs_newline(path):
+     """帳檔非空而且最後一個位元組不是換行(上一次寫一半)→ True。追加前先補一個換行,新事件才不會黏在半行後面、整行被讀側丟掉
+-    (代碼審 code-審查跑滿回顧 r1 併發席)。★鎖外的帳尾檢查只有這一支★(_gate_event 2026-12-04 改走 _ledger_write_once(heal=True) 在鎖裡判,見 _ledger_heal_locked):_append_governance_log 與 _drift_ledger_append 呼叫它(r2 架構對齊席);code-loop 的 _codeloop_gov_log(pass/skip)與 _codeloop_gov_append(表態、盲判)2026-11-07 接上(代碼審 code-android情境題盲判 r3 通才 F1);審查帳的 _jsonl_append_verified 2026-10-15 接上(記帳與迴圈工具小修 代碼審 r2 邊界 4)。
++    (代碼審 code-審查跑滿回顧 r1 併發席)。★鎖外的帳尾檢查只有這一支★(_gate_event 2026-12-04 改走 _ledger_write_once(heal=True) 在鎖裡判,見 _ledger_heal_locked;_append_governance_log 2026-12-28 跟進):_drift_ledger_append 呼叫它(r2 架構對齊席);code-loop 的 _codeloop_gov_log(pass/skip)與 _codeloop_gov_append(表態、盲判)2026-11-07 接上(代碼審 code-android情境題盲判 r3 通才 F1);審查帳的 _jsonl_append_verified 2026-10-15 接上(記帳與迴圈工具小修 代碼審 r2 邊界 4)。
+     開檔走 _regular_own_fd(一次開檔、管線不卡住、開檔後才判一般檔;不先 stat 再 open,r2 併發席);不是一般檔或讀不到 → False(不碰)。
+     ★跟隨捷徑(follow=True)★:版控治理帳的寫入器跟隨捷徑追加,帳尾要看同一個檔,不然捷徑帳缺換行時新事件照樣黏行(r3 合約、邊界席);
+     不跟隨捷徑的寫入器(_local_ledger_append 開檔就擋捷徑、_drift_ledger_append 先過 _drift_ledger_path_err)遇到捷徑本來就不寫,跟不跟隨不影響它們。
+     讀最後一個位元組用 os.lseek + os.read(os.pread 只有 Unix 有,r3 邊界席)。"""
+     fd = _regular_own_fd(path, os.O_RDONLY, require_owner=False, follow=True)
+     if fd is None:
+         return False
+     try:
+         size = os.fstat(fd).st_size
+         if size <= 0:
+@@ -3289,32 +3289,26 @@ def _append_governance_log(vault, events):
+                 ln.encode("utf-8")
+             except UnicodeEncodeError:
+                 skipped += 1
+                 continue
+             lines.append(ln)
+         if skipped:
+             print(f"  ⚠ telemetry-write-failed:有 {skipped} 筆治理帳事件帶不能編碼的字元,略過那幾筆;同一批其他 {len(lines)} 筆照寫",
+                   file=sys.stderr)
+         if not lines:
+             continue
++        # 帳尾補換行在寫入那一步的鎖裡判、整批一次寫完(跟 _gate_event 同一支):健檢會跟別份同時跑,鎖外先看帳尾會讀到寫到一半的行
+         text = "".join(lines)
+-        if _ledger_tail_needs_newline(path):
+-            text = "\n" + text
+         if batch is local:
+-            ok = _local_ledger_append(path, text)
++            ok = _local_ledger_append(path, text, heal=True)
+         else:
+-            try:
+-                with open(path, "a", encoding="utf-8") as f:
+-                    f.write(text)
+-                ok = True
+-            except OSError:
+-                ok = False
++            ok = _ledger_write_once(path, text.encode("utf-8"), os.O_WRONLY | os.O_APPEND | os.O_CREAT, heal=True)[0]
+         if not ok:
+             print(f"  ⚠ telemetry-write-failed:{len(lines)} 筆治理帳事件寫不進 {path.name}(判定不受影響,照原樣執行)", file=sys.stderr)
+ 
+ 
+ def _read_touched_list(path):
+     """讀「這次推送改到哪些檔」的清單(一行一個)。沒給=None(代表不收窄、照舊全擋)。
+ 
+     ★讀不到也回 None,不是回空集合★:空集合的意思是「這次什麼都沒碰到」,會讓整段靜音;
+     檔案打不開是我們自己的問題,不該因此少擋一條(必要合約清單_計劃〈擋的範圍〉)。
+     """
+@@ -4120,20 +4114,27 @@ def run_doctor(env: Env, strict: bool, color: bool, suggest=False, ci=False, ver
+                           "那支每天跑的治理腳本,健康紀錄格式不對:",
+                           "看 governance/.daily-governance-health.json")
+                 gov_events.append({"gate": "daily-wrapper", "kind": "unreadable", "hard": False,
+                                    "nodes": [], "detail": f"finished_at 讀不動:{_fin!r}"})
+             elif _age > 36 * 3600:
+                 warn_soft([f"最後一次跑完 {_fin}(約 {int(_age/3600)} 小時前)"],
+                           "★那支每天跑的治理腳本超過 36 小時沒跑完★——它不會自己喊:",
+                           "看 governance/logs/daily-wrapper.log;排程是 launchd com.enzo.lumos.daily-governance")
+                 gov_events.append({"gate": "daily-wrapper", "kind": "stale", "hard": False,
+                                    "nodes": [], "detail": f"最後一次跑完 {_fin}"})
++            elif _hd.get("mode") == "partial":
++                _wl = [_out_clean(str(_hd.get(k) or ""), 300) for k in ("why", "fix", "last_full")]
++                warn_soft([f"原因:{_wl[0]}", f"怎麼修:{_wl[1]}", f"上次完整跑完:{_wl[2] or '還沒有完整跑完過'}"],
++                          "★那支每天跑的治理腳本最後一次只跑了健檢,其他步驟都沒跑★——不算跑完:",
++                          "修好之後手動跑一次 governance/daily-governance.sh,或等明天的排程")
++                gov_events.append({"gate": "daily-wrapper", "kind": "partial", "hard": False,
++                                   "nodes": [], "detail": f"只跑了健檢:{_wl[0]}"})
+             elif _bad_steps:
+                 warn_soft([f"失敗的步驟:{', '.join(sorted(_bad_steps))}"],
+                           "那支每天跑的治理腳本最後一次跑完,但有步驟失敗:",
+                           "看 governance/logs/ 底下對應那一步的 log")
+                 gov_events.append({"gate": "daily-wrapper", "kind": "step-failed", "hard": False,
+                                    "nodes": [], "detail": "失敗的步驟:" + ", ".join(sorted(_bad_steps))})
+             else:
+                 ok(f"那支每天跑的治理腳本 {int((_age or 0)/3600)} 小時前跑完,五步都是 0")
+ 
+             # ★誰看看門狗★(2026-09-07 代碼審 r1 外家否決席判 blocker 的根):
+@@ -12057,42 +12058,47 @@ def _secev_backing_rows(raw):
+             superseded.add(r["supersedes"])
+         rows.append(r)
+     return [r for r in rows if r["_sha256"] not in superseded], bad, malformed
+ 
+ 
+ _SECEV_KILL_CODES = {"killed_unattributed": "kill_unattributed", "timed_out_weak": "kill_timed_out_weak",
+                      "drifted": "kill_drifted", "abort": "kill_abort", "error": "kill_error"}
+ 
+ 
+ def _secev_gk_backing(ctx, ctrl, it=None):
+-    """提交樹裡這條護欄的背書 → (那一筆, None) 或 (None, 代碼)。取 control_id 相符、head_sha 是要推的提交或它的祖先、
+-    沒被更正的最新一筆;中間只動簿記檔才有效。只有型別不對的列 → report_malformed,講出哪一行哪一欄。"""
++    """提交樹裡這條護欄的背書 → (最新的那幾筆, None) 或 (None, 代碼)。取 control_id 相符、head_sha 是要推的提交或它的祖先、
++    沒被更正的最新一筆;中間只動簿記檔才有效。只有型別不對的列 → report_malformed,講出哪一行哪一欄。
++    深度與時間都相同時全部回傳、由呼叫端採用最差的:同一個提交要寫第二筆一定得更正、前一筆會剔除,所以平手主要來自
++    兩條分支合併,檔案先後不代表誰後寫。"""
+     raw, _why = ctx.read(_SECEV_BACKING_REL)
+     if raw is None:
+         return None, "backing_missing"
+     rows, bad, malformed = ctx.cached(("backing",), lambda: _secev_backing_rows(raw))
+     mine = [r for r in rows if r.get("control_id") == ctrl["id"] and r.get("kind") == "fault_sensitivity"
+             and _FULL_SHA_RE.match(r["head_sha"])]
+     if not mine:
+         mal = [m for m in malformed if m[1] in (None, ctrl["id"])]
+         if mal:
+             if it is not None:
+                 ctx.note(it, "detail", f"{_SECEV_BACKING_REL} 第 {mal[0][0]} 行的 {mal[0][2]} 型別不對")
+             return None, "report_malformed"
+         return None, ("backing_truncated" if bad else "backing_missing")
+     cand = [r for r in mine if ctx.ancestor(r["head_sha"])]
+     if not cand:
+         return None, "binding_changed"
+-    best = max(cand, key=lambda r: (ctx.depth(r["head_sha"]), str(r.get("ts") or "")))
+-    if not ctx.bookkeeping_only(best["head_sha"])[0]:
++    def key(r):
++        return ctx.depth(r["head_sha"]), str(r.get("ts") or "")
++    top = max(map(key, cand))
++    ties = [r for r in cand if key(r) == top]
++    if not all(ctx.bookkeeping_only(r["head_sha"])[0] for r in ties):
+         return None, "binding_changed"
+-    return best, None
++    return ties, None
+ 
+ 
+ def _secev_gk_group(g, bound):
+     """一個配方組 → 問題代碼清單:配方改到的檔沒綁 → kill_recipe_unbound;有 survived → survived;沒有非弱的 killed →
+     照最後一筆 verdict 對映(killed_unattributed、timed_out_weak、drifted、abort、error;其他 kill_weak_only)。"""
+     probs = ["kill_recipe_unbound"] if any(f not in bound for f in (g.get("files") or [])) else []
+     vs = [v for v in (g.get("verdicts") or []) if isinstance(v, dict)]
+     if any(v.get("verdict") == "survived" for v in vs):
+         return [*probs, "survived"]
+     if not any(v.get("verdict") == "killed" and v.get("weak") is False for v in vs):
+@@ -12100,29 +12106,30 @@ def _secev_gk_group(g, bound):
+         probs.append(_SECEV_KILL_CODES.get(last.get("verdict"), "kill_weak_only"))
+     return probs
+ 
+ 
+ def _secev_judge_guard_kill(it, ctx, ctrl):
+     """guard kill 背書:只從要推的提交樹讀 docs/.security-backing.jsonl(本機的 kill-log 不進版控、CI 讀不到)。
+     配方要列在圍欄的 recipe_ids、配方改到的每支檔都要在 bindings(擋拿一個不相干的配方冒充)。"""
+     rids = it["targets"].get("recipe_ids") or []
+     if not rids:
+         return ["targets_empty"]
+-    best, code = _secev_gk_backing(ctx, ctrl, it)
++    ties, code = _secev_gk_backing(ctx, ctrl, it)
+     if code:
+         return [code]
+     bound = {b["path"] for b in it["bindings"]}
+-    by = {g["recipe_id"]: g for g in best["groups"]}
+-    probs = []
+-    for rid in rids:
+-        probs += _secev_gk_group(by[rid], bound) if rid in by else ["backing_missing"]
+-    return probs
++    worst = []
++    for row in ties:
++        by = {g["recipe_id"]: g for g in row["groups"]}
++        probs = [p for rid in rids for p in (_secev_gk_group(by[rid], bound) if rid in by else ["backing_missing"])]
++        worst = max(worst, probs, key=len)
++    return worst
+ 
+ 
+ def _secev_canon(obj):
+     """規範化 JSON 的 UTF-8 位元組:鍵排序、無空白;雜湊與簽章都對這一份(計劃〈核可鏈〉)。"""
+     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+ 
+ 
+ _SECAPR_NS = "lumos-security"
+ _SECAPR_KEYS = ("seq", "prev_sha256", "project_id", "type", "target", "content_sha256", "approved_on", "expires_on",
+                 "signer", "signature")
+diff --git a/scripts/lumos_tests/test_043_hook_event.py b/scripts/lumos_tests/test_043_hook_event.py
+index f26791b16..92ab56014 100644
+--- a/scripts/lumos_tests/test_043_hook_event.py
++++ b/scripts/lumos_tests/test_043_hook_event.py
+@@ -747,24 +747,23 @@ def _watchdog_quiet_env(root, base=None):
+     home = Path(root) / "_quiet_home"       # 看門狗的鎖檔放在家目錄底下,測試不准在真的家目錄留東西
+     home.mkdir(exist_ok=True)
+     env["HOME"] = str(home)
+     return env
+ 
+ 
+ def _daily_lock_file(root, g, text):
+     """在 _watchdog_quiet_env 給的假家目錄裡擺一份每日治理的鎖檔(只有名字,沒有人握著)。"""
+     import os as _os
+     st = _os.stat(g)
+-    p = Path(root) / "_quiet_home/.local/state/lumos/run-locks" / ("daily-governance-%d-%d.lock" % (st.st_dev, st.st_ino))
++    p = Path(root) / "_quiet_home/.lumos-run-locks" / ("daily-governance-%d-%d.lock" % (st.st_dev, st.st_ino))
+     p.parent.mkdir(parents=True, exist_ok=True)
+-    for d in list(p.parents)[:4]:      # .local 以下四層:鎖不收別人也寫得進的資料夾,不能照機器的預設權限
+-        d.chmod(0o700)
++    p.parent.chmod(0o700)      # 鎖不收別人也寫得進的資料夾,不能照機器的預設權限
+     p.write_text(text, encoding="utf-8")
+     return p
+ 
+ 
+ def t_wrapper_watchdog_unknown_is_not_healthy():
+     """★「問不出來」不准靜靜地變成「沒事」★(2026-09-08 code-batch20,三個現場都實跑重現過)。
+ 
+     這支的存在理由是「死了要有人知道」,所以★該喊沒喊★比多喊一次嚴重得多。
+     外家否決席挑出三個會讓它一聲不吭的洞,每一個我都自己造現場跑過:
+ 
+@@ -1005,20 +1004,28 @@ def t_doctor_wrapper_sections_behave():
+         out = _doctor()
+         check("★超過 36 小時沒跑完要喊★", "36 小時沒跑完" in out, out[-600:])
+ 
+         # A1:有步驟失敗 → 要喊,而且要點名是哪一步
+         (gov / ".daily-governance-health.json").write_text(
+             _j.dumps({"finished_at": _ago(2), "steps": {"governance": 0, "testmap": 9}, "total": 1}),
+             encoding="utf-8")
+         out = _doctor()
+         check("★有步驟失敗要點名是哪一步★", "testmap" in out and "有步驟失敗" in out, out[-600:])
+ 
++        # A1:只跑了健檢 → 不准算成跑完,要講原因、修法、上次完整跑完
++        (gov / ".daily-governance-health.json").write_text(
++            _j.dumps({"mode": "partial", "finished_at": _ago(1), "why": "放鎖檔的資料夾用不了", "fix": "chmod go-w /x", "last_full": "",
++                      "skipped": ["governance"], "steps": {"doctor": 0, "lock": 0}, "total": 0}), encoding="utf-8")
++        out = _doctor()
++        check("★只跑了一部分要喊,不准說五步都是 0★", all(w in out for w in ("只跑了健檢", "放鎖檔的資料夾用不了", "chmod go-w /x", "沒有完整跑完過"))
++              and "五步都是 0" not in out, out[-600:])
++
+         # A1:finished_at 型別不對 → 黃色警告,不准退化成綠色「跳過」
+         (gov / ".daily-governance-health.json").write_text(
+             _j.dumps({"finished_at": 1234567, "steps": {"governance": 0}, "total": 0}),
+             encoding="utf-8")
+         out = _doctor()
+         check("★時間欄位型別不對也要走黃色警告★(第一版拋 AttributeError 被外層吃成綠勾)",
+               "健康紀錄的時間讀不動" in out, out[-600:])
+         check("不准退化成 fail-open 的那句「跳過」",
+               "治理腳本健康觀測跳過" not in out, out[-600:])
+ 
+diff --git a/scripts/lumos_tests/test_080_secev_s32.py b/scripts/lumos_tests/test_080_secev_s32.py
+index 1f2265952..e5f43ccac 100644
+--- a/scripts/lumos_tests/test_080_secev_s32.py
++++ b/scripts/lumos_tests/test_080_secev_s32.py
+@@ -472,20 +472,45 @@ def _sg_backing_line(r, head, groups, **over):
+     return _j.dumps(d, ensure_ascii=False, sort_keys=True)
+ 
+ 
+ def _sg_gk_item(r, **over):
+     it = r.tq_item(format="guard_kill", targets={"recipe_ids": ["rcp1"]})
+     it.pop("path")
+     it.update(over)
+     return it
+ 
+ 
++def t_secev_same_second_takes_the_worse():
++    """[S8] 兩條分支各寫一筆、同一秒:合併後不論哪筆排前面,只要有一筆沒咬住就擋;重跑一次(時間較新)就採用新的。
++    兩筆都沒問題照樣合格;時間不同時照舊採用新的那筆,不看好壞。"""
++    def mk(*rows):
++        r = _SgRepo()
++        r.items[1] = _sg_gk_item(r)
++        r.commit()
++        head = _sg_git(r.root, "rev-parse", "HEAD")
++        lines = [_sg_backing_line(r, head, [{"recipe_id": "rcp1", "files": ["src/app.py"], "verdicts": [{"verdict": v, "weak": False, "head_sha": head}]}],
++                                  ts="2026-10-01T00:00:%02d+00:00" % sec, control_revision=rev) for v, sec, rev in rows]
++        r.files["docs/.security-backing.jsonl"] = ("\n".join(lines) + "\n").encode()
++        saved = r.fence_items()
++        r.fence_items = lambda: saved
++        r.commit("背書")
++        k = _sg_kind(_sg_eval(r), "fault_sensitivity")
++        return k.get("verdict"), str(k)
++    good, bad = "killed", "survived"
++    for name, rows, ok in (("先咬住後沒咬住", ((good, 0, "r1"), (bad, 0, "r1")), False), ("先沒咬住後咬住", ((bad, 0, "r1"), (good, 0, "r1")), False),
++                           ("三筆、壞的夾中間", ((good, 0, "r1"), (bad, 0, "r1"), (good, 0, "r2")), False),
++                           ("兩筆都咬住", ((good, 0, "r1"), (good, 0, "r2")), True), ("平手之後重跑一次", ((good, 0, "r1"), (bad, 0, "r1"), (good, 1, "r1")), True),
++                           ("新的那筆沒咬住", ((good, 0, "r1"), (bad, 1, "r1")), False), ("舊的那筆沒咬住", ((bad, 0, "r1"), (good, 1, "r1")), True)):
++        v, detail = mk(*rows)
++        check("★同一秒的背書:%s → %s★" % (name, "合格" if ok else "擋下"), (v == "qualified") == ok, detail[-500:])
++
++
+ def t_secev_s37_guard_kill_backing():
+     """S37:guard kill 的配方改到的檔不在 bindings → kill_recipe_unbound;提交樹裡沒有背書(含寫了沒提交)→ missing:backing_missing;
+     背書之後改程式 → stale;被截斷的行 → invalid:backing_truncated;只有 killed_unattributed → invalid:kill_unattributed;正常對照 qualified。"""
+     def mk(groups=None, write=True, files_over=None, mutate_after=False, raw_line=None):
+         r = _SgRepo()
+         r.items[1] = _sg_gk_item(r)
+         r.commit()
+         head = _sg_git(r.root, "rev-parse", "HEAD")
+         g = groups if groups is not None else [{"recipe_id": "rcp1", "files": ["src/app.py"],
+                                                "verdicts": [{"verdict": "killed", "weak": False, "head_sha": head}]}]
+diff --git a/scripts/lumos_tests/test_route_benchmark.py b/scripts/lumos_tests/test_route_benchmark.py
+index f01840b2b..46694c3d9 100644
+--- a/scripts/lumos_tests/test_route_benchmark.py
++++ b/scripts/lumos_tests/test_route_benchmark.py
+@@ -8,21 +8,21 @@
+ # ═══ 從零專案考題(Systems/從零專案考題)═══
+ _RB_GROUPS = {
+     "亂報的工具零分": ("t_cases_load_and_spread", "t_every_case_has_its_own_spot", "t_close_neighbours_do_not_claim_each_other",
+                 "t_shouting_tools_get_zero", "t_grade_needs_place_reason_and_silence_on_clean", "t_changed_lines",
+                 "t_judged_sentences_stay_judged"),
+     "沒跑成不當成乾淨": ("t_segment_readers", "t_push_summary", "t_reviewer_never_counts_a_broken_answer_as_silence", "t_totals_always_carry_the_count",
+                  "t_nothing_waits_forever", "t_two_unlike_runs_are_named", "t_only_asked_is_not_caught", "t_report_says_what_is_missing",
+                  "t_measure_compares_like_with_like", "t_interrupted_review_stops_paying",
+                  "t_closing_the_terminal_stops_everything", "t_stopping_catches_late_starters"),
+     "證明過期就不給分": ("t_stale_proof_is_refused", "t_bad_case_files_are_refused", "t_proof_catches_fake_cases", "t_public_run_is_guarded", "t_proving_leaves_no_daemon"),
+-    "保留題不外流": ("t_holdout_stays_out_of_the_repo", "t_holdout_run_leaks_nothing_and_leaves_a_record", "t_holdout_trouble_never_shows_the_cause", "t_reviewer_leaves_no_transcript"),
++    "保留題不外流": ("t_holdout_stays_out_of_the_repo", "t_holdout_run_leaks_nothing_and_leaves_a_record", "t_holdout_trouble_never_shows_the_cause", "t_sealing_never_loses_the_old_set", "t_reviewer_leaves_no_transcript"),
+     "差一點點寫分不出": ("t_small_gaps_are_called_a_tie",),
+ }
+ 
+ 
+ def _rb_run(*names):
+     _need_src("governance/eval/route-benchmark/selftest.py")
+     return subprocess.run([sys.executable, "-B", "governance/eval/route-benchmark/selftest.py", *names],
+                           cwd=Path(GRAPHCTL).resolve().parent.parent, capture_output=True, text=True, timeout=120, check=False)
+ 
+ 
+diff --git a/scripts/lumos_tests/test_run_lock.py b/scripts/lumos_tests/test_run_lock.py
+index 5415ccefe..7e52e30f0 100644
+--- a/scripts/lumos_tests/test_run_lock.py
++++ b/scripts/lumos_tests/test_run_lock.py
+@@ -95,21 +95,30 @@ class _RunLockScene:
+         self.legacy = self.g / _RL_LEGACY[kind]
+ 
+     @staticmethod
+     def put(p, text):
+         p.write_text(text, encoding="utf-8")
+         p.chmod(0o755)
+ 
+     def lock(self, kind=None):
+         """照計劃的檔名規則自己算一次,不叫被測程式算。"""
+         st = os.stat(self.g)
+-        return self.home / ".local/state/lumos/run-locks" / ("%s-%d-%d.lock" % (_RL_NAMES[kind or self.kind], st.st_dev, st.st_ino))
++        return self.home / _RL_STATE / ("%s-%d-%d.lock" % (_RL_NAMES[kind or self.kind], st.st_dev, st.st_ino))
++
++    def old_lock(self):
++        """2026-12-28 以前的版本放鎖檔的位置。"""
++        return self.home / _RL_OLD_STATE / self.lock().name
++
++    def health(self):
++        import json as _j
++        p = self.g / ".daily-governance-health.json"
++        return _j.loads(p.read_text(encoding="utf-8")) if p.is_file() else None
+ 
+     def name_lock(self, text, kind=None):
+         p = self.lock(kind)
+         for d in reversed(p.relative_to(self.home).parents[:-1]):
+             (self.home / d).mkdir(mode=0o700, exist_ok=True)
+         p.write_text(text, encoding="utf-8")
+         p.chmod(0o600)
+         return p
+ 
+     def env(self, role, hold=None, pauses=(), **extra):
+@@ -489,88 +498,309 @@ def t_run_lock_ignores_modules_in_cwd():
+                 (d / "fcntl.py").write_text("LOCK_EX = LOCK_NB = 0\ndef flock(*a):\n    pass\n", encoding="utf-8")
+             a = sc.start("a", hold="go", cwd=sc.g)
+             check("★前置★ 第一份拿到鎖(%s)" % kind, sc.wait(a)[0] == "in", "")
+             out, rc = sc.run("b", hold="0", cwd=sc.g)
+             check("★%s:目前目錄有同名模組,第二份照樣讓行★" % kind, rc == 0 and sc.got() == 1,
+                   "rc=%s 拿到 %d 份\n%s" % (rc, sc.got(), out[-400:]))
+             sc.leave(a)
+             sc.out(a)
+ 
+ 
+-_RL_STATE = Path(".local/state/lumos/run-locks")
++_RL_STATE = Path(".lumos-run-locks")
++_RL_OLD_STATE = Path(".local/state/lumos/run-locks")
+ 
+ 
+ def _rl_as_dir(sc):
+     sc.lock().mkdir(parents=True)
+ 
+ 
+ def _rl_dangling(sc):
+     sc.name_lock("")
+     sc.lock().unlink()
+     sc.lock().symlink_to(sc.top / "elsewhere")
+ 
+ 
+ def _rl_link_dir(sc):
+     (sc.top / "other").mkdir()
+-    (sc.home / _RL_STATE.parent).mkdir(parents=True)
+     (sc.home / _RL_STATE).symlink_to(sc.top / "other")
+ 
+ 
+-def _rl_link_parent(sc):
+-    (sc.top / "other").mkdir()
+-    (sc.home / ".local/state").symlink_to(sc.top / "other")
++def _rl_linked_local(sc):
++    """設定檔工具的常見擺法:整個 .local 是一條捷徑。"""
++    (sc.home / ".local").rename(sc.home / "dotfiles")
++    (sc.home / ".local").symlink_to(sc.home / "dotfiles")
++
++
++def _rl_shared_local(sc):
++    """預設權限 002 的機器:.local 同組可寫。"""
++    (sc.home / ".local").chmod(0o775)
+ 
+ 
+ def _rl_writable(sc):
+     (sc.home / _RL_STATE).mkdir(parents=True)
+     (sc.home / _RL_STATE).chmod(0o775)
+ 
+ 
+ def _rl_is_file(sc):
+-    (sc.home / ".local/state").write_text("", encoding="utf-8")
++    (sc.home / _RL_STATE).write_text("", encoding="utf-8")
+ 
+ 
+ def _rl_open_file(sc):
+     sc.name_lock("").chmod(0o666)
+ 
+ _RL_BAD_PLACES = (("鎖檔位置是資料夾", _rl_as_dir), ("鎖檔位置是懸空捷徑", _rl_dangling), ("資料夾是捷徑", _rl_link_dir),
+-                  ("上層是捷徑", _rl_link_parent), ("別人也寫得進資料夾", _rl_writable), ("上層是檔案", _rl_is_file),
++                  ("別人也寫得進資料夾", _rl_writable), ("資料夾的位置是檔案", _rl_is_file),
+                   ("別人也寫得進鎖檔", _rl_open_file))
+ 
+ 
+ def t_run_lock_unusable_is_failure():
+     """[S7] 鎖檔開不了、上不了、名字寫不進去:離開碼 3、講原因、不進場;捷徑指的地方不准被建出東西。"""
+     for kind in ("daily", "auto"):
+         for name, prep in _RL_BAD_PLACES:
+             with _RunLockScene(kind) as sc:
+                 prep(sc)
+                 out, rc = sc.run("a", hold="0")
+-                check("★%s,%s → 離開碼 3、不進場、講原因★" % (kind, name), rc == 3 and sc.got() == 0 and "★" in out and ".local/state" in out,
++                check("★%s,%s → 離開碼 3、不進場、講原因★" % (kind, name), rc == 3 and sc.got() == 0 and "★" in out and str(_RL_STATE) in out,
+                       "rc=%s\n%s" % (rc, out[-400:]))
+                 check("%s,%s:捷徑指的地方沒有被建出東西" % (kind, name),
+                       not (sc.top / "elsewhere").exists() and not ((sc.top / "other").exists() and any((sc.top / "other").iterdir())), "")
+         for home in (None, "", "relative/home"):
+             with _RunLockScene(kind) as sc:
+                 out, rc = sc.run("a", hold="0", HOME=home)
+                 check("%s:家目錄變數是 %r → 離開碼 3 並說明" % (kind, home), rc == 3 and "HOME" in out and "★" in out, "rc=%s\n%s" % (rc, out[-400:]))
+         with _RunLockScene(kind) as sc:
+             broken = "import os\ndef _w(*a):\n    raise OSError(28, 'No space left')\nos.write = _w\n"
+             out, rc = sc.run("a", hold="0", RL_PY_PRE=broken)
+             check("★%s:鎖上了但名字寫不進去,不准報拿到★" % kind, rc == 3 and sc.got() == 0 and "★" in out, "rc=%s\n%s" % (rc, out[-400:]))
+             old = os.umask(0)            # 使用者的預設權限很寬時,自己建的鎖檔不准寬到連自己都不認
+             try:
+                 out, rc = sc.run("b", hold="0")
+             finally:
+                 os.umask(old)
+             check("%s:寫不進名字的那份有放掉鎖,下一份拿得到" % kind, rc == 0 and sc.got() == 1, "rc=%s\n%s" % (rc, out[-400:]))
+ 
+ 
++def _rl_fix_line(out):
++    """訊息裡縮排兩格、單獨一行的修法指令。"""
++    import re as _re
++    m = _re.search(r"^  ((?:mv|chmod) .+)$", out, _re.M)
++    return m[1] if m else ""
++
++
++def t_run_lock_unusable_says_how_to_fix():
++    """[S2] 照貼訊息裡那一行就修好,下一次照常跑;捷徑原本指到的東西還在。"""
++    import subprocess as _sp
++    for name, prep in (("資料夾是捷徑", _rl_link_dir), ("別人也寫得進資料夾", _rl_writable), ("資料夾的位置是檔案", _rl_is_file)):
++        with _RunLockScene("auto") as sc:
++            prep(sc)
++            out, rc = sc.run("a", hold="0")
++            fix = _rl_fix_line(out)
++            check("★%s:有一行照貼的修法★" % name, rc == 3 and str(sc.home / _RL_STATE) in fix, out[-500:])
++            r = _sp.run(["/bin/bash", "-c", fix or "false"], capture_output=True, text=True)
++            out, rc = sc.run("b", hold="0")
++            check("★%s:照貼之後就跑得起來★" % name, r.returncode == 0 and rc == 0 and sc.got() == 1, "%s\n%s" % (r.stderr, out[-400:]))
++            check("%s:捷徑原本指到的資料夾沒被動" % name, name != "資料夾是捷徑" or (sc.top / "other").is_dir(), "")
++
++
++def t_run_lock_survives_odd_local():
++    """[S1] .local 是捷徑或同組可寫:三支照常跑,鎖照樣擋得住第二份;途中照指示修好權限也不會兩份同時跑。"""
++    for kind in _RL_SCRIPTS:
++        for name, prep in (("捷徑", _rl_linked_local), ("同組可寫", _rl_shared_local)):
++            with _RunLockScene(kind) as sc:
++                prep(sc)
++                if kind == "watchdog":
++                    _rl_health(sc, 37)
++                a = sc.start("a", hold="go")
++                check("★%s:.local 是%s,照常進場★" % (kind, name), sc.wait(a)[0] == "in", "")
++                check("%s:.local 是%s,鎖檔在專用資料夾" % (kind, name), sc.lock().is_file() and not (sc.home / ".local/state").exists(), "")
++                if name == "同組可寫":
++                    (sc.home / ".local").chmod(0o755)
++                out, rc = sc.run("b", hold="0")
++                check("★%s:.local 是%s,第二份正常讓行★" % (kind, name), rc == 0 and "正在跑" in out and sc.got() == 1, "rc=%s\n%s" % (rc, out[-400:]))
++                sc.leave(a)
++                out = sc.out(a)
++                check("%s:.local 是%s,第一份收尾正常" % (kind, name), a.returncode == 0 and "★" not in out, "rc=%s\n%s" % (a.returncode, out[-400:]))
++
++
++def _rl_old_place(sc, text="1\n1\n"):
++    p = sc.old_lock()
++    for d in reversed(p.relative_to(sc.home).parents[:-1]):
++        (sc.home / d).mkdir(mode=0o700, exist_ok=True)
++    p.write_text(text, encoding="utf-8")
++    p.chmod(0o600)
++    return p
++
++
++def t_run_lock_handover_from_old_place():
++    """[S3] 上一版的鎖在舊位置:還被握著(含 .local 是捷徑、同組可寫)就不進場、講是誰;放掉之後照常;
++    讀不到或判不出就講出來並照常進場;沒有舊檔、或舊檔沒人握著,一句都不多講。"""
++    import fcntl as _f
++    for kind in _RL_SCRIPTS:
++        for name, prep in (("正常", None), ("捷徑", _rl_linked_local), ("同組可寫", _rl_shared_local)):
++            with _RunLockScene(kind) as sc:
++                p = _rl_old_place(sc, "%d\n%d\n" % (os.getpid(), time.time()))
++                if prep:
++                    prep(sc)
++                with open(p, "r+") as f:
++                    _f.flock(f, _f.LOCK_EX)
++                    out, rc = sc.run("a", hold="0")
++                    check("★%s:舊位置(%s)的鎖被握著 → 離開碼 3、不進場、講是誰★" % (kind, name),
++                          rc == 3 and "舊位置" in out and str(os.getpid()) in out and (kind == "watchdog" or sc.got() == 0), "rc=%s\n%s" % (rc, out[-500:]))
++                    check("%s:沒動舊鎖檔的內容(%s)" % (kind, name), p.read_text().startswith(str(os.getpid())), "")
++                out, rc = sc.run("b", hold="0")
++                check("★%s:舊鎖放掉後照常進場(%s)★" % (kind, name), rc == 0, "rc=%s\n%s" % (rc, out[-500:]))
++                check("%s:別人寫得進的舊位置才多講一句判不出(%s)" % (kind, name), ("判不出" in out) == (name == "同組可寫"), out[-500:])
++
++    def unreadable(p):
++        p.chmod(0)
++
++    def pipe(p):
++        p.unlink()
++        os.mkfifo(p)
++
++    def link(p):
++        p.unlink()
++        p.symlink_to(p.parent / "elsewhere")
++
++    def folder(p):
++        p.unlink()
++        p.mkdir()
++    for name, hurt in (("沒有讀的權限", unreadable), ("是管線", pipe), ("是捷徑", link), ("是資料夾", folder)):
++        if name == "沒有讀的權限" and os.getuid() == 0:
++            continue                       # root 讀得到任何檔,造不出這個現場
++        with _RunLockScene("daily") as sc:
++            p = _rl_old_place(sc)
++            hurt(p)
++            out, rc = sc.run("a", hold="0")
++            check("★舊鎖檔%s → 講判不出並附路徑,照常進場★" % name, rc == 0 and sc.got() == 1 and "判不出" in out and str(p) in out, "rc=%s\n%s" % (rc, out[-500:]))
++            check("舊鎖檔%s:沒有順著捷徑建出東西" % name, not (p.parent / "elsewhere").exists(), "")
++    with _RunLockScene("daily") as sc:
++        out, rc = sc.run("a", hold="0")
++        check("沒有舊鎖檔:不多講", rc == 0 and "判不出" not in out and "舊位置" not in out, out[-400:])
++
++
++def t_daily_partial_run_is_not_a_full_run():
++    """[S4][S5] 放鎖的資料夾用不了或上鎖程式載不進來:只跑健檢、離開碼 3、健康紀錄寫明只跑一部分;
++    看門狗與健檢都不准把它算成當天跑完;原因可能還有別份在跑時不寫紀錄。"""
++    import json as _j
++    full = "2026-01-02T03:04:05Z"
++    for name, prep in (("資料夾是捷徑", _rl_link_dir), ("別人也寫得進資料夾", _rl_writable), ("上鎖程式不見了", lambda sc: sc.lib.unlink())):
++        with _RunLockScene("daily") as sc:
++            sc.put(sc.repo / "scripts/lumos", "import sys\nopen(%r, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n" % str(sc.sync / "lumos-calls"))
++            for n in ("ai-governance-research.sh", "autonomous-loop.sh", "lint-watch-check.sh"):
++                sc.put(sc.g / n, '#!/bin/sh\necho %s >> "%s/steps"\n' % (n, sc.sync))
++            (sc.g / ".daily-governance-health.json").write_text(_j.dumps({"finished_at": full, "steps": {"governance": 0}, "total": 0}))
++            prep(sc)
++            for i in range(2):
++                out, rc = sc.run("a%d" % i)
++                h = sc.health()
++                check("★%s(第 %d 次)→ 離開碼 3、不印完成★" % (name, i + 1), rc == 3 and "wrapper 完成" not in out, "rc=%s\n%s" % (rc, out[-500:]))
++                check("★%s:健康紀錄寫明只跑一部分、原因、沒跑的步驟★" % name, h.get("mode") == "partial" and h["total"] == 1 and h["steps"] == {"doctor": 0, "lock": 3}
++                      and h["skipped"] == ["governance", "autonomous", "lint_watch", "testmap"] and h["why"] and h["fix"], h)
++                check("★%s:上次完整跑完的時間留著,連續兩次也不蓋掉★" % name, h["last_full"] == full and h["finished_at"] > full, h)
++            calls = (sc.sync / "lumos-calls").read_text().splitlines()
++            check("★%s:只叫健檢,其他步驟一個都沒跑★" % name, calls == ["doctor --ci"] * 2 and not (sc.sync / "steps").exists(), calls)
++    with _RunLockScene("daily") as sc:
++        sc.put(sc.repo / "scripts/lumos", "import sys\nsys.exit(5)\n")
++        _rl_writable(sc)
++        out, rc = sc.run("a")
++        check("只跑健檢時健檢自己失敗也記得住", rc == 3 and sc.health()["steps"] == {"doctor": 5, "lock": 3} and sc.health()["last_full"] == "", sc.health())
++        (sc.g / ".daily-governance-health.json").unlink()
++        (sc.g / ".daily-governance-health.json").mkdir()
++        out, rc = sc.run("b")
++        check("健康紀錄寫不進去要講出來", rc == 3 and "寫不進去" in out, out[-500:])
++    with _RunLockScene("daily") as sc:
++        sc.legacy.mkdir()
++        out, rc = sc.run("a")
++        check("★可能還有別份在跑(舊鎖目錄)→ 不寫健康紀錄★", rc == 3 and sc.health() is None, sc.health())
++    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
++    partial = {"mode": "partial", "finished_at": now, "why": "放鎖檔的資料夾用不了(/x 是捷徑)", "fix": "mv '/x' '/x.old'", "last_full": full,
++               "skipped": ["governance"], "steps": {"doctor": 0, "lock": 3}, "total": 1}
++    with _RunLockScene("watchdog") as sc:
++        _rl_health(sc, 1)
++        hp = sc.g / ".daily-governance-health.json"
++        hp.write_text(_j.dumps({"finished_at": now, "steps": {"governance": 1}, "total": 1}))
++        _rl_watch(sc, "failed")
++        hp.write_text(_j.dumps(partial))
++        out, rc, st = _rl_watch(sc, "p")
++        said = sc.notes()[-1]
++        check("★看門狗:同一天已喊過步驟失敗,變成只跑一部分要再喊★", st.startswith("partial|") and len(sc.notes()) == 2, "%s %s" % (st, sc.notes()))
++        check("★看門狗:講原因、修法、上次完整跑完★", all(w in said for w in ("只跑了健檢", "是捷徑", "mv '/x'", full)), said)
++        _rl_watch(sc, "p2")
++        check("看門狗:同一天同一件事不重複", len(sc.notes()) == 2, sc.notes())
++        partial["why"] = "換了原因"
++        hp.write_text(_j.dumps(partial))
++        _rl_watch(sc, "p3")
++        check("★看門狗:換了原因要再喊★", len(sc.notes()) == 3 and "換了原因" in sc.notes()[-1], sc.notes())
++        hp.write_text(_j.dumps(dict(partial, why='有 "引號" 與 \\ 和\n換行')))
++        _rl_watch(sc, "p4")
++        rows = (sc.g / "logs/wrapper-watchdog.log").read_text(encoding="utf-8").splitlines()
++        check("看門狗:原因帶引號、反斜線、換行,自己的紀錄仍是一行一筆讀得懂", all(_j.loads(x) for x in rows) and "引號" in rows[-1], rows[-1:])
++        hp.write_text(_j.dumps(dict(partial, last_full="", total=0)))
++        _o, _rc, st = _rl_watch(sc, "p5")
++        check("★看門狗:只跑一部分但加總寫 0,不准當成沒事★", not st.startswith("ok|"), st)
++        hp.write_text(_j.dumps({"finished_at": now, "steps": {"governance": 0}, "total": 0}))
++        _o, _rc, st = _rl_watch(sc, "ok")
++        check("完整跑完之後講一次恢復", st.startswith("ok|") and "恢復" in sc.notes()[-1], sc.notes()[-1])
++
++
++def t_doctor_ledger_concurrent_writers():
++    """[S6] 幾個程序同時走健檢的寫帳,另一個同時寫擋人事件:一筆不少、沒有壞行、沒有空行;帳尾本來缺換行也不黏行。
++    對照組:把寫入換成分兩段寫,同一個量法要量得到壞行。"""
++    import json as _j
++    import subprocess as _sp
++    code = (
++        "import importlib.machinery as m, importlib.util as u, os, sys, time\n"
++        "l = m.SourceFileLoader('lx', sys.argv[1]); s = u.spec_from_loader('lx', l); x = u.module_from_spec(s); l.exec_module(x)\n"
++        "root, who, torn, sync = sys.argv[2], sys.argv[3], sys.argv[4] == '1', sys.argv[5]\n"
++        "if torn:\n"
++        "    def split(path, data, flags, mode=0o666, opener=None, heal=False):\n"
++        "        for part in (data[:len(data) // 2], data[len(data) // 2:]):\n"
++        "            with open(path, 'ab', 0) as f: f.write(part)\n"
++        "            time.sleep(0.02)\n"
++        "        return True, ''\n"
++        "    x._ledger_write_once = split\n"
++        "open(sync + '/ready' + who, 'w').close()\n"
++        "while not os.path.exists(sync + '/go'): time.sleep(0.005)\n"
++        "for r in range(8):\n"
++        "    if who == '3': assert x._gate_event(root, 'canary', 'blocked', '%s-%d-0' % (who, r), hard=True) is True\n"
++        "    else: x._append_governance_log(__import__('pathlib').Path(root) / 'docs/k', [{'gate': 'check-3', 'kind': 'blocked', 'hard': True, 'nodes': ['筆記' * 20],"
++        " 'note': '%s-%d-%d' % (who, r, i)} for i in range(300)])\n")
++    for torn in (0, 1):
++        with tempfile.TemporaryDirectory() as d:
++            root = Path(d) / "r"
++            (root / "docs/k").mkdir(parents=True)
++            (root / "docs/k/a.md").write_text("x")
++            for a in (["init", "-q", "-b", "t"], ["add", "."], ["-c", "user.name=x", "-c", "user.email=x@x", "commit", "-qm", "x"]):
++                _sp.run(["git", "-C", str(root), *a], check=True, capture_output=True)
++            led = root / "docs/.governance-log.jsonl"
++            led.write_text('{"note": "前一筆沒寫換行"}')
++            ps = [_sp.Popen([sys.executable, "-B", "-c", code, GRAPHCTL, str(root), str(w), str(torn), d], stderr=_sp.PIPE) for w in range(4)]
++            end = time.time() + 120
++            while sum((Path(d) / ("ready%d" % w)).exists() for w in range(4)) < 4 and time.time() < end:
++                time.sleep(0.02)
++            (Path(d) / "go").touch()
++            errs = [p.communicate(timeout=120)[1][-300:] for p in ps]
++            lines = led.read_bytes().split(b"\n")
++            seen, bad = set(), 0
++            for ln in lines[:-1]:
++                try:
++                    seen.add(_j.loads(ln)["note"])
++                except (ValueError, KeyError, TypeError):
++                    bad += 1
++            if torn:
++                check("★對照組:分兩段寫時量得到壞行★", bad > 0, bad)
++            else:
++                check("★同時寫:一筆不少、沒有壞行也沒有空行★", all(p.returncode == 0 for p in ps) and bad == 0 and lines[-1] == b"" and len(seen) == 3 * 8 * 300 + 8 + 1,
++                      (bad, len(seen), errs))
++
++
+ def t_run_lock_replaced_midrun_is_failure():
+     """[S8] 執行中鎖檔被刪或被換:持有者收尾時講出可能有另一份同時跑、離開碼是失敗;每日治理記進健康檔、同一句只講一次。"""
+     import json as _j
+     for kind, want in (("daily", 1), ("auto", 3)):
+         for how in ("刪掉", "換掉"):
+             with _RunLockScene(kind) as sc:
+                 a = sc.start("a", hold="go")
+                 sc.wait(a)
+                 if sc.lock().exists():
+                     sc.lock().unlink()
+@@ -936,44 +1166,40 @@ def t_run_lock_library_missing():
+             sc.put(sc.g / "autonomous-loop.sh", "#!/bin/sh\nexit 7\n")
+             out, rc = sc.run("a", shell=sh, hold="0")
+             h = sc.g / ".daily-governance-health.json"
+             check("★載入共用程式後,某一步失敗不擋後面的步驟(%s)★" % sh,
+                   rc == 1 and sc.lib.exists() and h.exists() and '"autonomous":7' in h.read_text(encoding="utf-8") and "testmap 重建 rc=0" in out, "rc=%s\n%s" % (rc, out[-400:]))
+ 
+ 
+ def t_run_lock_trust_matches_lumos():
+     """[S19] 同一批資料夾現場,上鎖程式跟主程式的信任檢查要判得一樣(兩份寫法,避免漂移)。"""
+     import subprocess as _sp
+-    seg = [".local", "state", "lumos", "run-locks"]
++    seg = list(_RL_STATE.parts)
+     code = ("import importlib.machinery as m, importlib.util as u, os, sys\n"
+             "l = m.SourceFileLoader('lumos_rl', sys.argv[1]); s = u.spec_from_loader('lumos_rl', l); x = u.module_from_spec(s); l.exec_module(x)\n"
+             "for h in sys.argv[2:]:\n    os.environ['HOME'] = h\n    print(int(x._mkdir_trusted_under_home(*%r)))\n" % seg)
+     with _RunLockScene("daily") as sc:
+         homes = []
+-        for name, want in (("全新", 1), ("已經在", 1), ("中間一層是捷徑", 0), ("最後一層是捷徑", 0), ("別人寫得進", 0), ("同組寫得進", 0), ("不是資料夾", 0), ("家目錄自己是捷徑", 1)):
++        for name, want in (("全新", 1), ("已經在", 1), ("放鎖的資料夾是捷徑", 0), ("別人寫得進", 0), ("同組寫得進", 0), ("不是資料夾", 0), ("家目錄自己是捷徑", 1)):
+             pair = []
+             for who in "ab":
+                 h = sc.top / ("h%d%s" % (len(homes), who))
+                 h.mkdir()
+                 d = h.joinpath(*seg)
+                 if name in ("已經在", "別人寫得進", "同組寫得進"):
+                     d.mkdir(parents=True)
+                     d.chmod({"別人寫得進": 0o707, "同組寫得進": 0o770}.get(name, 0o755))
+-                elif name == "中間一層是捷徑":
+-                    (h / "real").mkdir()
+-                    (h / ".local").symlink_to(h / "real")
+-                elif name == "最後一層是捷徑":
+-                    d.parent.mkdir(parents=True)
++                elif name == "放鎖的資料夾是捷徑":
+                     (h / "real").mkdir()
+                     d.symlink_to(h / "real")
+                 elif name == "不是資料夾":
+-                    (h / ".local").write_text("", encoding="utf-8")
++                    d.write_text("", encoding="utf-8")
+                 elif name == "家目錄自己是捷徑":
+                     (sc.top / ("lnk" + who)).symlink_to(h)
+                     h = sc.top / ("lnk" + who)
+                 pair.append(h)
+             homes.append((name, want, pair))
+         r = _sp.run([sys.executable, "-c", code, GRAPHCTL] + [str(p[0]) for _n, _w, p in homes], capture_output=True, text=True, timeout=120)
+         theirs = [int(x) for x in r.stdout.split()]
+         check("★前置★ 主程式那支跑得起來", len(theirs) == len(homes), r.stderr[-300:])
+         for i, (name, want, p) in enumerate(homes):
+             out, rc = _rl_lib(sc, 'run_lock_take 9 probe "%s" "%s"; exit $?' % (sc.g, sc.top / "none"), role="t%d" % i, HOME=str(p[1]))

@@ -754,10 +754,9 @@ def _daily_lock_file(root, g, text):
     """在 _watchdog_quiet_env 給的假家目錄裡擺一份每日治理的鎖檔(只有名字,沒有人握著)。"""
     import os as _os
     st = _os.stat(g)
-    p = Path(root) / "_quiet_home/.local/state/lumos/run-locks" / ("daily-governance-%d-%d.lock" % (st.st_dev, st.st_ino))
+    p = Path(root) / "_quiet_home/.lumos-run-locks" / ("daily-governance-%d-%d.lock" % (st.st_dev, st.st_ino))
     p.parent.mkdir(parents=True, exist_ok=True)
-    for d in list(p.parents)[:4]:      # .local 以下四層:鎖不收別人也寫得進的資料夾,不能照機器的預設權限
-        d.chmod(0o700)
+    p.parent.chmod(0o700)      # 鎖不收別人也寫得進的資料夾,不能照機器的預設權限
     p.write_text(text, encoding="utf-8")
     return p
 
@@ -990,8 +989,8 @@ def t_doctor_wrapper_sections_behave():
         _fake_waketime(0)
         env = dict(_os.environ, PATH=str(fakebin) + _os.pathsep + _os.environ.get("PATH", ""))
 
-        def _doctor():
-            return _sp.run([sys.executable, GRAPHCTL, "doctor", "--ci"], cwd=str(root),
+        def _doctor(*more):
+            return _sp.run([sys.executable, GRAPHCTL, "doctor", "--ci", *more], cwd=str(root),
                            capture_output=True, text=True, timeout=180, env=env).stdout
 
         def _ago(h):
@@ -1011,6 +1010,25 @@ def t_doctor_wrapper_sections_behave():
             encoding="utf-8")
         out = _doctor()
         check("★有步驟失敗要點名是哪一步★", "testmap" in out and "有步驟失敗" in out, out[-600:])
+
+        # A1:只跑了健檢 → 不准算成跑完,要講原因、修法、上次完整跑完
+        (gov / ".daily-governance-health.json").write_text(
+            _j.dumps({"mode": "partial", "finished_at": _ago(1), "why": "放鎖檔的資料夾用不了", "fix": "chmod go-w /x", "last_full": "",
+                      "skipped": ["governance"], "steps": {"doctor": 0, "lock": 0}, "total": 0}), encoding="utf-8")
+        out = _doctor()
+        check("★只跑了一部分要喊,不准說五步都是 0★", all(w in out for w in ("只跑了健檢", "放鎖檔的資料夾用不了", "chmod go-w /x", "沒有完整跑完過"))
+              and "五步都是 0" not in out and "紀錄檔裡寫的" in out and "健檢自己也失敗" not in out, out[-600:])
+        # A1:那次連健檢都失敗要講;之後又停了超過 36 小時,逾期那段也要講真正的上次完整跑完
+        (gov / ".daily-governance-health.json").write_text(
+            _j.dumps({"mode": "partial", "finished_at": _ago(40), "why": "放鎖檔的資料夾用不了", "fix": "chmod go-w /x", "last_full": "2026-01-02T03:04:05Z",
+                      "skipped": ["governance"], "steps": {"doctor": 5, "lock": 3}, "total": 1}), encoding="utf-8")
+        out = _doctor()
+        check("★只跑健檢之後又停了 → 講逾期、原因、健檢失敗、真正的上次完整跑完★",
+              all(w in out for w in ("超過 36 小時", "只跑了健檢", "放鎖檔的資料夾用不了", "健檢自己也失敗", "2026-01-02T03:04:05Z")), out[-900:])
+        # 平常與推送前的健檢每段只印前三條(--capped 就是那個印法),該講的不准被收進「另 N 條」
+        out = _doctor("--capped")
+        check("★每段只印三條時,逾期、原因、修法、健檢失敗、真正的上次完整跑完一樣都看得到★",
+              all(w in out for w in ("超過 36 小時", "放鎖檔的資料夾用不了", "chmod go-w /x", "健檢自己也失敗", "2026-01-02T03:04:05Z")), out[-900:])
 
         # A1:finished_at 型別不對 → 黃色警告,不准退化成綠色「跳過」
         (gov / ".daily-governance-health.json").write_text(

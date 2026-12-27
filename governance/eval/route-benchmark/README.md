@@ -52,6 +52,7 @@ python3.14 governance/eval/route-benchmark/run.py --lang csharp --holdout ~/harn
 ```
 
 - 比進步時,新舊兩版 lumos 跑同一組保留題,只比那一對。看過分數又拿它改了東西,那一組就退役,換新的用 `--seal 草稿.toml` 封存。
+- 封存的地方已有舊題時會停下;確定要換掉,就加 `--replace 新題數`。舊題先備份在同一個資料夾,檔名有「舊題」和內容指紋,要救回來就改名蓋回去,並還原 `holdout.json`。
 - 題目內容不寫進圖譜筆記、提交訊息或回報。
 
 ## 加一題
