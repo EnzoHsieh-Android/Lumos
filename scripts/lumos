@@ -15433,8 +15433,9 @@ def _nl_rule_lands_in(rel, n):
 # 〈待決問題〉不再讀正文,改存開頭欄位([[Projects/待決問題改存開頭欄位_計劃]];正文解析三輪代碼審都在同一處換形狀)。
 PQ_STAGES = ("需求", "架構", "實作", "驗證", "效能", "交付")
 # 公開的(不帶底線):別處或測試會用的——階段、狀態、讀法入口 pq_parse(同 parse_decisions 的慣例);其餘是這一區內部用的。
-PQ_STATUSES = ("待查", "自答", "待人", "延後", "已決", "已驗")
-_PQ_KEYS = ("id", "text", "class", "stage", "status", "blocking", "irreversible", "decision", "source", "reason", "tests")
+_PQ_HANDED = "交給AI"      # 人說「你先弄」的題(Projects/交給AI決定的回答_計劃);不是同意,也不算結了
+PQ_STATUSES = ("待查", "自答", "待人", _PQ_HANDED, "延後", "已決", "已驗")
+_PQ_KEYS = ("id", "text", "class", "stage", "status", "blocking", "irreversible", "decision", "source", "reason", "tests", "undo")
 _PQ_REQUIRED = ("id", "text", "class", "stage", "status")
 _PQ_BOOL_KEYS = ("blocking", "irreversible")
 _PQ_ID_RE = re.compile(r"Q[1-9][0-9]{0,5}")   # 只收 ASCII 數字、最多 6 位(\d 會吃全形與阿拉伯數字;位數不設限 int() 會丟例外,代碼審 r1 邊界席)
@@ -16221,8 +16222,88 @@ def _pq_settled(env, rel, q, self_fm=None, cache=None):
             and _pq_decision_state(env, rel, q["decision"], self_fm, cache) == "ok")
 
 
-def _pq_rule_problems(env, rel, q, self_fm=None, cache=None):
-    """一題寫成這樣之後違反哪幾條(寫入規則=lint 的必附與「結了」那幾條);回原因清單。"""
+# ── 人把題目交給 AI 決定(Projects/交給AI決定的回答_計劃;家 Systems/lumos-cli-write)──
+# 只收說得出之後換掉什麼的三種,其餘一律當改不回來。不列舉「改不回來」的說法:兩輪設計審都有新說法漏過。
+_PQ_UNDO = ("畫面", "設定值", "程式規則")
+# 切在最後一個「;沒選 」、沒選後面要空格:做法裡自己有「;沒選的刪掉」時,那半句還是要先做的,要掃到
+_PQ_SOURCE_RE = re.compile(r"先照(.*)[;\uff1b]\s*沒選\s+(.*)")
+# 金流、對外送出、不可逆那三類之外的補充字;自己一條,不併進風險分類表(併進去會改到判門)
+_PQ_STOP_PAT = (r"刪|清空|清掉|清除|銷毀|抹除|移除|覆蓋|丟掉|寄信|發信|推播|公開"
+                r"|(?<![A-Za-z0-9])(?:delete|purge|truncate|drop)(?![A-Za-z0-9])")
+_PQ_HANDED_REFUSED = "寫法不對的照上面改好再登記;改不回來、卡住、那句話沒講到這一題的,留 待人,附建議答案再問一次"
+
+
+def _pq_stop_words(text):
+    """這段字裡代表「可能改不回來」的字(去重,照出現的先後):金流、對外送出、不可逆,加上補充字。"""
+    more = [m for ln in _note_lines(text) for sc in _door_line_scans(ln) for m in _lazy_re(_PQ_STOP_PAT, re.I).findall(sc)]
+    return list(dict.fromkeys([*(w for _k, w in _door_one_way_hits(text)), *more]))
+
+
+def _pq_same_text(a, b):
+    """問的那一行跟現在的題目是不是同一句:去掉空白、方括號這類字換成全形之後整段相等。"""
+    a, b = (_so_flat(nfc(x).translate(_SD_FULL)) for x in (a, b))
+    return a == b
+
+
+def _pq_handed_quote(q, handed):
+    """把這一題交給 AI 的那筆原話 → (那一筆, None) 或 (那一筆或 None, 為什麼不算)。handed 是 _so_handed 的結果;有好幾筆看最後一筆。"""
+    hit = next((x for x in reversed(handed) if q["id"] in x["handed"]), None)
+    if hit is None:
+        return None, f"沒有一筆算數的原話在標頭寫著把 {q['id']} 交給 AI(寫法:- [Q9] 誰 YYYY-MM-DD {_PQ_HANDED} {q['id']},下一行 > 原話)"
+    asked = [t for i, t in hit["asks"] if i == q["id"]]
+    if not asked:
+        return hit, f"原話 {hit['id']} 下面沒有寫當時問的是什麼(寫法:{_SD_ASKED}{q['id']} <題目逐字>))"
+    if not _pq_same_text(asked[-1], q["text"]):
+        return hit, f"原話 {hit['id']} 下面 {q['id']} 那一行「問的是」跟現在的題目不是同一句"
+    return hit, None
+
+
+def _pq_handed_problems(q, handed):
+    """交給 AI 的一題違反哪幾條(寫入、健檢、規格閘、推送前共用)。判不出改不改得回來就算改不回來。"""
+    out, src = [], _PQ_SOURCE_RE.fullmatch(q.get("source") or "")
+    if not q.get("undo"):
+        out.append(f"狀態是{_PQ_HANDED}卻沒有 undo(之後要換掉時動的是哪一種:{'、'.join(_PQ_UNDO)})")
+    elif q["undo"] not in _PQ_UNDO:
+        out.append(f"undo 只收 {'、'.join(_PQ_UNDO)},寫的是 {q['undo']!r};說不出是哪一種,就當改不回來")
+    if not src or not all(_real_chars(x) for x in src.groups()):
+        out.append("source 要寫成「先照 <做法>;沒選 <另一個>」(「沒選」後面空一格)")
+    if q.get("irreversible"):
+        out.append("標了不可逆的題不能交給 AI,要人決定")
+    if q.get("blocking"):
+        out.append("標了阻塞的題不能交給 AI,要人決定")
+    words = _pq_stop_words(q["text"] + ("\n" + src.group(1) if src else ""))
+    if words:
+        out.append(f"題目或要先照的做法有「{'」「'.join(words)}」,可能改不回來")
+    why = _pq_handed_quote(q, handed)[1]
+    if why:
+        out.append(why)
+    return out
+
+
+def _pq_handed(env, rel, text, self_fm=None, qs=None):
+    """計劃裡交給 AI 決定的題 → [{q, quote, bad: [違反哪幾條]}](清單讀不懂時由呼叫端先擋)。"""
+    qs = pq_parse(*_pq_fm_of_text(text))[1] if qs is None else qs
+    mine, cache = [q for q in qs if q["status"] == _PQ_HANDED], {}
+    said = _so_handed(text) if mine else []
+    return [{"q": q, "quote": _pq_handed_quote(q, said)[0], "bad": _pq_rule_problems(env, rel, q, self_fm, cache, said)} for q in mine]
+
+
+def _pq_handed_lines(hand):
+    """規格閘、spec-origin、推送前共用的那幾行:每一題都印、不設上限;沒有這種題回空的。"""
+    def cut(s, n, close=""):
+        return _so_show(s, n) + close + (f"…(共 {len(s)} 字,看計劃)" if len(s) > n else "")
+
+    def one(h):
+        q, b = h["q"], h["quote"]
+        said = f"(原話 {b['id']}「{cut(' '.join(b['text'].split()), 200, '」')})" if b else ""
+        return (("✗ " if h["bad"] else "") + f"{q['id']} {cut(q['text'], 400)} — {cut(q.get('source') or '沒寫先照什麼', 400)};之後要換:改{_so_show(q.get('undo') or '(沒寫)', 40)}{said}"
+                + (f" — {_so_show(';'.join(h['bad']), 600)};{_PQ_HANDED_REFUSED}" if h["bad"] else ""))
+    return [f"人交給 AI 決定 {len(hand)} 題(不是同意,隨時可以改口):", *map(one, hand)] if hand else []
+
+
+def _pq_rule_problems(env, rel, q, self_fm=None, cache=None, handed=()):
+    """一題寫成這樣之後違反哪幾條(寫入規則=lint 的必附與「結了」那幾條);回原因清單。
+    handed:把題目交給 AI 的原話(_so_handed),交給 AI 的題才用到;沒給就會判成對不到原話。"""
     out, st = [], q.get("status")
     need = {"已決": ("decision",), "已驗": ("decision", "tests"), "自答": ("source",), "延後": ("reason",)}.get(st, ())
     for k in need:
@@ -16240,6 +16321,8 @@ def _pq_rule_problems(env, rel, q, self_fm=None, cache=None):
             out.append(f"決策連結 {q['decision']!r} 指到不存在的決策")
         elif ds == "superseded":
             out.append(f"決策連結 {q['decision']!r} 指到已作廢的決策")
+    if st == _PQ_HANDED:
+        out += _pq_handed_problems(q, handed)
     return out
 
 
@@ -16284,8 +16367,9 @@ def _nl_rule_pending_questions(env, rel, n):
         plats, default, perr = _pq_platforms(env)   # 一篇讀一次設定,不在迴圈裡重讀
         if perr:
             out.append(f"待決問題:平台設定讀不動({perr}),已驗的測試名先照單一平台比")
+    said = _so_handed(env_text(env, rel) or "") if any(q.get("status") == _PQ_HANDED for q in qs) else ()
     for q in qs:
-        for why in _pq_rule_problems(env, rel, q, cache=cache):
+        for why in _pq_rule_problems(env, rel, q, cache=cache, handed=said):
             out.append(f"待決問題 {q['id']}(第 {q['_line']} 行):{why}——用 lumos question-set 改")
         if q.get("status") == "已驗" and q.get("tests"):
             if ctests is None:
@@ -16765,6 +16849,13 @@ _DOOR_HAN_GAP_RE = re.compile(rf"(?<=[{_CJK_HAN_RANGE}]) (?=[{_CJK_HAN_RANGE}])"
 # REVISIT:2026-12-31 數 Projects 計劃裡「一行以漢字結尾、下一行同一段以漢字開頭」的硬換行段落有幾份;超過 5 份就開計劃讓門掃描把同一段相鄰兩行接起來再比(代碼審 r10 資2)
 
 
+def _door_line_scans(ln):
+    """一行要拿去比的幾份寫法(折過之後、去重):含看不見字的行三份都比(換 9 個空白類、刪掉、看不見的全換空格;補審 規格閘第十一輪修補 資安 F5),一樣的只比一次。
+    比危險詞的都從這裡拿(門、交給 AI 的題),不各自組。"""
+    return ((_door_scan_text(ln),) if _strip_zero_width(ln) == ln
+            else tuple(dict.fromkeys((_door_scan_text(ln), _door_scan_text(ln, ""), _door_scan_text(ln, None)))))
+
+
 def _door_keyword_hits(text, skip=()):
     """門判定訊號 ① 的掃描(唯一一份):行號不在 skip(合格已排除行)的行,每一行每一類取第一個命中。回 [(行號, 類中文名, 命中的詞, 那一行原文)]。
     ★每一行都掃、看原文★(2026-10-14 起;版本 4 起含程式碼圍欄裡的行,版本 5 起連圍欄標記行本身、成對反引號裡的字、落單反引號之後的字都算):
@@ -16776,9 +16867,7 @@ def _door_keyword_hits(text, skip=()):
     for no, ln in enumerate(_note_lines(text), 1):
         if no in skip:
             continue
-        # 含看不見字的行三份都比(換 9 個空白類、刪掉、看不見的全換空格;補審 規格閘第十一輪修補 資安 F5),一樣的只比一次
-        scans = ((_door_scan_text(ln),) if _strip_zero_width(ln) == ln
-                 else tuple(dict.fromkeys((_door_scan_text(ln), _door_scan_text(ln, ""), _door_scan_text(ln, None)))))
+        scans = _door_line_scans(ln)
         for cls, pats in _PITFALL_COMPILED.items():
             m = next((mm for rx in pats for sc in scans if (mm := rx.search(sc))), None)
             if m:
@@ -19121,6 +19210,19 @@ def _pq_unregistered_hint(env, rr, rel, text):
     print(f"    lumos question-add {_sh_quote(Path(rel).stem)} \"<問題>\" --class <類> --stage <階段> --status 待人")
 
 
+def _spec_gate_handed(env, rel, text, qs):
+    """規格閘列人交給 AI 決定的題 → 不合規則的題號(手改出來的、原話後來被刪的)。"""
+    hand = _pq_handed(env, rel, text, qs=qs)
+    broken = [h["q"]["id"] for h in hand if h["bad"]]
+    for i, ln in enumerate(_pq_handed_lines(hand)):
+        print(f"    {ln}" if i else f"[spec-gate] {ln}")
+    if broken:
+        print(f"[spec-gate] 待決問題: ✗ — {'、'.join(broken)} 不能算交給 AI 決定,不能進實作(原因在上面);改回去:")
+        for qid in broken:
+            print(f"    lumos question-set {_sh_quote(rel)} {qid} status=待人")
+    return broken
+
+
 def _spec_gate_pending(env, rr, rel, text):
     """規格閘的待決問題那一道(進實作前,風險高低都一樣):清單讀不懂、或有阻塞的需求/架構題沒結 → 回 1;沒事回 None。"""
     present, qs, errs = pq_parse(*_pq_fm_of_text(text))
@@ -19131,10 +19233,12 @@ def _spec_gate_pending(env, rr, rel, text):
     if errs:
         print(f"[spec-gate] 待決問題: ✗ — 開頭欄位 pending_questions 清單無法判定({len(errs)} 處讀不懂;第一處 第 {errs[0][0]} 行:{errs[0][1]})")
         print("    逐處看哪裡讀不懂:")
-        print(f"    lumos lint {rel}")
+        print(f"    lumos lint {_sh_quote(rel)}")
         return 1
-    bad = _pq_blocking_open(env, rel, qs)
+    broken, bad = _spec_gate_handed(env, rel, text, qs), _pq_blocking_open(env, rel, qs)
     if not bad:
+        if broken:
+            return 1
         if qs:
             print(f"[spec-gate] 待決問題: ✓ — {len(qs)} 題,沒有擋進實作的")
         return None
@@ -19142,7 +19246,7 @@ def _spec_gate_pending(env, rr, rel, text):
     for q in bad:
         print(f"    • {q['id']} [{q['stage']}/{q['status']}] {q['text']}")
     print("    決定之後:")
-    print(f"    lumos question-set {rel} Q<n> status=已決 decision=<節點>#dN")
+    print(f"    lumos question-set {_sh_quote(rel)} Q<n> status=已決 decision=<節點>#dN")
     return 1
 
 
@@ -19188,6 +19292,8 @@ def _pq_push_remind(env, rr, vrel, touched, git_range):
             continue
         for q in _pq_blocking_open(env, rel, nq, self_fm=nfm):
             print(f"{P} 提醒:{shown} {q['id']} 標阻塞、還沒結:{q['text']}(進實作前 lumos spec-gate 會擋)")
+        for ln in _pq_handed_lines(_pq_handed(env, rel, new, self_fm=nfm, qs=nq)):
+            print(f"{P} 提醒:{shown} {ln}")
         old = got.get(f"{base}:{path}")
         if old is None and path in renamed:   # 改名過來的:跟舊路徑那一版比(代碼審 r2 邊界席)
             old = got.get(f"{base}:{renamed[path]}")
@@ -20448,7 +20554,8 @@ def _so_who_is_ai(who):
 
 
 # 空白段與名字都有上限:不設的話,一行夾一大段空白就會越比越慢
-_SO_QHEAD_PAT = r"^- \[(Q[1-9]\d{0,5})\]\s{1,8}(\S(?:.{0,58}\S)?)\s{1,8}(\d{4}-\d{2}-\d{2})(?:\s{1,8}答\s{1,8}([vdg]-[0-9a-f]{8})\s{1,8}(照這樣|另有說法)\s{0,8}((?:「[^「」]*」)*+)|\s{1,8}同意\s{1,8}(P[1-9]\d{0,5}(?:[、,\uff0c\s]{1,4}P[1-9]\d{0,5}){0,20}))?$"
+_SO_HANDED_PAT = r"|\s{1,8}交給AI\s{1,8}(Q[1-9]\d{0,5}(?:[、,\uff0c\s]{1,4}Q[1-9]\d{0,5}){0,19})"      # 這句話把哪幾題待決問題交給 AI 決定
+_SO_QHEAD_PAT = r"^- \[(Q[1-9]\d{0,5})\]\s{1,8}(\S(?:.{0,58}\S)?)\s{1,8}(\d{4}-\d{2}-\d{2})(?:\s{1,8}答\s{1,8}([vdg]-[0-9a-f]{8})\s{1,8}(照這樣|另有說法)\s{0,8}((?:「[^「」]*」)*+)|\s{1,8}同意\s{1,8}(P[1-9]\d{0,5}(?:[、,\uff0c\s]{1,4}P[1-9]\d{0,5}){0,20})" + _SO_HANDED_PAT + r")?$"
 _SO_PHEAD_PAT = r"^- \[(P[1-9]\d{0,5})\]\s{1,8}(\S(?:.{0,58}\S)?)\s{1,8}(\d{4}-\d{2}-\d{2})$"      # 〈AI 提案〉的一份
 
 
@@ -20456,12 +20563,14 @@ def _so_quote_head(ln, no, kind):
     """一筆原話或提案的標頭 → (那一筆, None) 或 (None, 讀不懂的那一列)。"""
     m = _lazy_re(_SO_QHEAD_PAT if kind == "Q" else _SO_PHEAD_PAT).match(ln.rstrip())
     if m is None:
-        return None, {"id": ln[3:ln.find("]")] if "]" in ln[:12] else "?", "line": no, "why": f"格式看不懂,要寫成 - [{kind}1] 誰 YYYY-MM-DD" + (";是同意提案的,日期後面空一格寫 同意 P1、P2" if "同意" in ln else "")}
+        return None, {"id": ln[3:ln.find("]")] if "]" in ln[:12] else "?", "line": no, "why": f"格式看不懂,要寫成 - [{kind}1] 誰 YYYY-MM-DD" + (";是同意提案的,日期後面空一格寫 同意 P1、P2" if "同意" in ln else f";把題目交給 AI 的,日期後面空一格寫 {_PQ_HANDED} Q3、Q5(待決問題的題號,最多 20 題)" if "交給" in ln else "")}
     cur = {"id": m.group(1), "who": m.group(2), "day": m.group(3), "line": no, "body": [], "long": False, "answer": None, "agree": []}
     if kind == "Q" and m.group(4):
         cur["answer"] = {"item": m.group(4), "as_is": m.group(5) == "照這樣", "values": re.findall(r"「([^「」]*)」", m.group(6) or "")}
     if kind == "Q" and m.group(7):
         cur["agree"] = list(dict.fromkeys(re.findall(r"P\d+", m.group(7))))
+    if kind == "Q" and m.group(8):
+        cur.update(handed=list(dict.fromkeys(re.findall(r"Q\d+", m.group(8)))), asks=[])
     return cur, None
 
 
@@ -20481,6 +20590,11 @@ def _so_quote_rows(sec, kind="Q"):
             gap = False
         elif not ln.strip():
             gap = True
+            opts = was if was and was.get("handed") else None      # 交給 AI 的每一題各一行,中間空一行也算同一筆
+        elif (hand := next((x for x in (cur, was) if x and x.get("handed")), None)) and ln.startswith(_SD_ASKED):
+            qid, _sp, what = ln[len(_SD_ASKED):].rstrip().removesuffix(")").partition(" ")
+            hand["asks"].append((qid, what))      # 交給 AI 的每一題各一行:當時問的是什麼;不算原話
+            cur, opts = None, hand
         elif cur is not None and cur["answer"] and ln.startswith(_SD_ASKED):
             cur["asked"] = ln[len(_SD_ASKED):].rstrip().removesuffix(")")      # --answer 在原話下面寫的「當時問的是什麼」;不算原話
             cur, opts = None, cur
@@ -20550,6 +20664,7 @@ def _so_no_consent(text):
 def _so_quotes(text):
     """計劃裡的原話 → (有沒有〈需求原話〉, 算數的原話, 不算數的 [{id, line, why}])。寫了「同意 P1」而且算數的,agree 換成那幾份提案的全文。"""
     has, quotes, bad = _so_quote_section(text, _SO_QUOTE_H2_RE, "Q")
+    quotes = [q for q in quotes if not q.get("handed")]      # 把決定交給 AI 的那幾筆整筆不算人說過的話(裡面的數字也不算),要用的去問 _so_handed
     _has, props, lost = _so_quote_section(text, _SO_PROP_H2_RE, "P")
     by_id = {p["id"]: p for p in props}
     for q in quotes:
@@ -20570,6 +20685,11 @@ def _so_quotes(text):
         elif q.get("pick") and last[q["answer"]["item"]] is q:      # 同一題後來又答過,前一次選的就不算同意
             q["agree"].append({"id": q["id"] + _SA_PICK, "who": "AI", "day": q["day"], "line": q["line"], "text": q["pick"]["options"][q["pick"]["key"]]})
     return has, quotes, sorted([*bad, *lost], key=lambda x: x["line"])
+
+
+def _so_handed(text):
+    """標頭寫著把題目交給 AI 的原話 → [{id, who, day, line, text, handed: [題號], asks: [(題號, 當時的題目)]}…];格式不合、像 AI、沒引文的已經不在裡面。"""
+    return [q for q in _so_quote_section(nfc(text), _SO_QUOTE_H2_RE, "Q")[1] if q.get("handed")]
 
 
 def _so_answer_atoms(q):
@@ -20671,6 +20791,8 @@ def _so_basis_atoms(want, qid, path, quote, quotes, read_old, cache):
     if _real_chars(quote) < 2:
         return None, "引句不到 2 個實字"
     q = quotes.get(qid)
+    if q and q.get("handed"):
+        return None, f"{qid} 那一句是把決定交給 AI,不算人自己說的"
     if qid or path not in cache:
         text, err = ((q["text"], None) if q else (None, f"{qid} 不存在、不算原話,或還沒有人同意")) if qid else read_old(path)
         if (qid or path) not in cache:
@@ -20799,7 +20921,7 @@ def _so_claims(text, quotes, read_old, deadline):
         problems.append({"line": data[0][0] if data else 0, "why": "〈出處舉證〉表頭要是「對象 | 誰說的 | 依據」,整張不算數"})
         data = []
     picked, of, cache, said = {}, {}, {}, (_so_human_source(quotes), _so_agreed_source(quotes))
-    by_id = {**{p["id"]: {**p, "by": q} for q in quotes for p in q["agree"]}, **{q["id"]: q for q in quotes}}
+    by_id = {**{p["id"]: {**p, "by": q} for q in quotes for p in q["agree"]}, **{q["id"]: q for q in [*_so_handed(text), *quotes]}}
     for r in rows:
         of.setdefault(r["clause"], []).append(r)
     for no, c in data:
@@ -21602,7 +21724,7 @@ def _so_claims_report(rr, text, deadline, base=None, base_known=False):
     if not base_known and "原本就這樣" in text:
         base = _lens_default_base(rr, deadline=deadline)
     rep = _so_claims(text, quotes, _so_old_reader(rr, base, deadline), deadline)
-    return {"has": has_q or _h2_section_lines(text, _SO_CLAIM_H2_RE) is not None, "has_q": has_q, "quotes": quotes, "bad_quotes": bad, "base": base, **rep}
+    return {"has": has_q or _h2_section_lines(text, _SO_CLAIM_H2_RE) is not None, "has_q": has_q, "quotes": quotes, "n_handed": len(_so_handed(text)), "bad_quotes": bad, "base": base, **rep}
 
 
 def _so_confirmed_clauses(text):
@@ -21695,14 +21817,35 @@ def _so_report(env, rel, text, base_arg=None, tip=None):
     items = j["items"]
     if scan and j["skipped"]:
         scan["unchecked"].append({"file": rel, "why": f"時間用完,還有 {j['skipped']} 處寫死的值沒查出處"})
+    hand, hand_err = _so_handed_view(env, rel, text)
     fresh = [x for x in items if not x["degraded"]]
-    out = {**rep, "plan": rel, "base": base, "ask": fresh[:_CHOICE_ASK_TOP], "rest": fresh[_CHOICE_ASK_TOP:], "degraded": [x for x in items if x["degraded"]],
+    out = {**rep, "handed": hand, "handed_error": hand_err, "plan": rel, "base": base, "ask": fresh[:_CHOICE_ASK_TOP], "rest": fresh[_CHOICE_ASK_TOP:], "degraded": [x for x in items if x["degraded"]],
             "from_agreed": j["from_agreed"], "from_input": j["from_input"], "from_old": j["from_old"], "from_step": j["from_step"], "trivial": j["trivial"], "unchecked": scan["unchecked"] if scan else [],
             "values_error": f"檔案太大或太多,{_SO_BUDGET + _SO_GRACE:.0f} 秒內算不完,測試寫死的值這次沒查" if got is None else None if scan and scan["touched"] else "跟改動前那一版比,程式與測試都還沒有改動,沒有測試寫死的值可查" if scan else ("起點算不出來(找不到主線),測試寫死的值這次沒查" if not base else "git 讀不到這條分支改到的檔,測試寫死的值這次沒查"),
             "provisional": _so_provisional(claims, by_test, tests, j["bad"])}
     out["decisions"], out["decision_problems"] = _sd_view(rr, rel, out, vault_rel, deadline, tip)
     out["restate"] = _sd_restate(text, rep["quotes"])
     return out
+
+
+def _so_handed_view(env, rel, text):
+    """計劃裡交給 AI 決定的題 → (題目, 清單讀不懂的一句或 None)。讀不懂只在有這種原話時才講。"""
+    _p, qs, errs = pq_parse(*_pq_fm_of_text(text))
+    err = f"待決問題清單讀不懂(第 {errs[0][0]} 行:{errs[0][1]}),交給 AI 決定的題列不出來;逐處看 lumos lint {_sh_quote(rel)}" if errs and _so_handed(text) else None
+    return [] if errs else _pq_handed(env, rel, text, qs=qs), err
+
+
+def _so_print_handed(rep, stem):
+    """人讀版:人交給 AI 決定的題,接在工具清單後面。兩份不互相對:同一件事也在工具清單上的,那邊照舊列。"""
+    if rep["handed_error"]:
+        print(f"⚠ {_so_show(rep['handed_error'], 300)}")
+    head, *lines = _pq_handed_lines(rep["handed"]) or [None]
+    if head is None:
+        return
+    print(head)
+    for ln in lines:
+        print(f"  {ln}")
+    print(f"     人改口:那句話照平常登記成原話,記一條決策,再 lumos question-set {_sh_quote(stem)} {rep['handed'][0]['q']['id']} status=已決 decision=#d<編號>")
 
 
 def _so_provisional(claims, by_test, tests, bad):
@@ -21770,7 +21913,7 @@ def _so_print(rep, stem, show_all=False):
     """人讀版。所有來自計劃與測試的字都過 _so_show。"""
     print(f"[spec-origin] {_so_show(rep['plan'])}" + (f",改動前那一版是 {rep['base'][:12]}" if rep["base"] else ""))
     bad = any(b["id"][:1] == "Q" for b in rep["bad_quotes"])
-    why = ("" if rep["quotes"] else "(## 需求原話 裡沒有照格式寫的原話:把人說過的話逐字放進去)" if rep["has_q"] and not bad else
+    why = (f";另有 {rep['n_handed']} 筆是把決定交給 AI,不算人說過的話" if rep["n_handed"] else "" if rep["quotes"] else "(## 需求原話 裡沒有照格式寫的原話:把人說過的話逐字放進去)" if rep["has_q"] and not bad else
            "" if rep["has"] else "(## 需求原話 這一節寫在 HTML 註解裡)" if bad else "(計劃還沒有 ## 需求原話 這一節:把人說過的話逐字放進去)")
     print(f"需求原話:{len(rep['quotes'])} 筆算數{why}")
     for b in rep["bad_quotes"]:
@@ -21780,6 +21923,7 @@ def _so_print(rep, stem, show_all=False):
         print(f"提醒:{rep['values_error']};可以用 --base <提交> 指定改動前是哪一版")
     _sd_print_restate(rep, stem)
     _so_print_items(rep, stem, show_all)
+    _so_print_handed(rep, stem)
     if rep["from_agreed"]:
         print(f"只在人同意過的 AI 提案找到({len(rep['from_agreed'])} 個):不再問,但那是 AI 提的、人點頭的,不是人自己說的:" + "、".join(_so_show(v, 40) for v in rep["from_agreed"][:60]) + ("…(全部看 --json)" if len(rep["from_agreed"]) > 60 else ""))
     for nm, key in (("只在測試輸入(或同列的輸入欄)找到", "from_input"), ("只在改動前的程式找到", "from_old"), ("兩個測試輸入加減剛好等於", "from_step")):
@@ -21861,7 +22005,8 @@ def _so_jsonable(rep):
             "claims": {k: claim(c) for k, c in rep["claims"].items()}, "rows": [{"clause": r["clause"], **claim(r)} for r in rep["rows"]], "claim_problems": rep["problems"],
             **{k: [item(x) for x in rep[k]] for k in ("ask", "rest", "degraded")},
             **{k: rep[k] for k in ("from_agreed", "from_input", "from_old", "from_step", "trivial", "provisional", "unchecked", "values_error")},
-            **({"decisions": _sd_jsonable(rep["decisions"])} if rep["decisions"] else {}), **({"restate": {k: v for k, v in rep["restate"].items() if k != "has"}} if rep.get("restate") else {}), **({"decision_problems": rep["decision_problems"]} if rep["decision_problems"] else {})}
+            **({"decisions": _sd_jsonable(rep["decisions"])} if rep["decisions"] else {}), **({"restate": {k: v for k, v in rep["restate"].items() if k != "has"}} if rep.get("restate") else {}), **({"decision_problems": rep["decision_problems"]} if rep["decision_problems"] else {}), **({"handed_error": rep["handed_error"]} if rep["handed_error"] else {}),
+            **({"handed": [{**{k: h["q"].get(k) for k in ("id", "text", "source", "undo")}, "quote": h["quote"] and {k: h["quote"][k] for k in ("id", "text")}, "problems": h["bad"]} for h in rep["handed"]]} if rep["handed"] else {})}
 
 
 def _so_put_quote(text, entry):
@@ -23096,8 +23241,8 @@ def _so_gate_line(env, rel, text, rr):
             return
         rep = _so_report(env, rel, text)
         # 骨架自帶空的一節,只看標題會讓「還沒放原話」的提醒消失;這時條款統計每條都是 AI 補的、沒有資訊,換成提醒(舊計劃與有〈出處舉證〉的照舊)
-        _has, ok, bad = _so_quote_section(text, _SO_QUOTE_H2_RE, "Q")
-        bare = not ok and _h2_section_lines(text, _SO_CLAIM_H2_RE) is None and _plan_sources_is_new(env, rr, rel, since=_so_since())
+        bad = _so_quote_section(text, _SO_QUOTE_H2_RE, "Q")[2]      # 只數原話那一節的;rep["bad_quotes"] 還含 AI 提案那一節
+        bare = not rep["quotes"] and _h2_section_lines(text, _SO_CLAIM_H2_RE) is None and _plan_sources_is_new(env, rr, rel, since=_so_since())
         counts = "## 需求原話 裡還沒有算數的原話" + (f"(另有 {len(bad)} 筆不算數)" if bad else "") if bare else f"條款 {_so_claim_counts(rep)}"
         n, lost = len(rep["ask"]) + len(rep["rest"]) + len(rep["degraded"]), len(rep["unchecked"])
         print(f"{head}{counts};" + (f"{rep['values_error']};預期值表裡{_CHOICE_OPEN}的值 {n} 題" if rep["values_error"] else f"{_CHOICE_OPEN}的值 {n} 題") + (f",另有 {lost} 項沒查" if lost else "")
@@ -43256,7 +43401,7 @@ def _cmd_decision_add_locked(env, rel, content, decided, context=None, why=None)
     return 0, f"{rel}#{new_id}"
 
 
-_PQ_LABEL = {"text": "題目文字", "class": "類", "source": "出處", "reason": "理由", "decision": "決策連結", "tests": "測試名"}
+_PQ_LABEL = {"text": "題目文字", "class": "類", "source": "出處", "reason": "理由", "decision": "決策連結", "tests": "測試名", "undo": "之後換掉時動的是哪一種"}
 
 
 def _pq_fmt(k, v):
@@ -43299,9 +43444,9 @@ def _pq_commit(env, rel, path, lines, e_fm, new_fm, want):
         raise ValueError(f"寫完會讀不懂(第 {errs[0][0]} 行:{errs[0][1]}),檔案沒動")
     got = next((q for q in qs if q["id"] == want["id"]), None)
     if got is not None:
-        probs = _pq_rule_problems(env, rel, got, self_fm=new_fm)
+        probs = _pq_rule_problems(env, rel, got, self_fm=new_fm, handed=_so_handed("\n".join(lines[:1] + new_fm + lines[e_fm:])) if got["status"] == _PQ_HANDED else ())
         if probs:
-            raise ValueError(f"{want['id']}:" + ";".join(probs) + ",檔案沒動")
+            raise ValueError(f"{want['id']}:" + ";".join(probs) + (f";{_PQ_HANDED_REFUSED}" if got["status"] == _PQ_HANDED else "") + ",檔案沒動")
     exp = dict(want)
     if isinstance(exp.get("tests"), str):
         exp["tests"] = [t.strip() for t in exp["tests"].split(",") if t.strip()]
@@ -43320,7 +43465,7 @@ def _pq_commit(env, rel, path, lines, e_fm, new_fm, want):
 
 
 def cmd_question_add(env, rel, text, cls, stage, status="待查", blocking=False, irreversible=False,
-                     decision=None, tests=None, source=None, reason=None):
+                     decision=None, tests=None, source=None, reason=None, undo=None):
     """新增一題待決問題到開頭欄位 pending_questions(待決問題改存開頭欄位_計劃)。讀—改—寫整段上鎖;
     編號 = 現有題號數字的最大值加 1;回 (rc, 全域編號 <rel>#Q<n>)。"""
     with _vault_write_lock(env.vault):
@@ -43334,7 +43479,7 @@ def cmd_question_add(env, rel, text, cls, stage, status="待查", blocking=False
             want["blocking"] = True
         if irreversible:
             want["irreversible"] = True
-        for k, v in (("decision", decision), ("source", source), ("reason", reason), ("tests", tests)):
+        for k, v in (("decision", decision), ("source", source), ("reason", reason), ("tests", tests), ("undo", undo)):
             if v is not None:
                 want[k] = v
         _pq_check_values(want)
@@ -94341,7 +94486,7 @@ def _pitfalls_stage(md, stage, as_json, diff=None):
     facets = [f for f in _REQUIREMENT_FACETS if f["stage"] == stage and _facet_triggered(f, text)]
     _present, qs, errs = pq_parse(*_pq_fm_of_text(text))   # 開頭欄位的待決問題;不需要筆記庫
     err = f"待決問題清單無法判定(第 {errs[0][0]} 行:{errs[0][1]});逐處看 lumos lint <計劃>" if errs else None
-    open_qs = [] if errs else sorted((q for q in qs if q["stage"] == stage and q["status"] in ("待查", "待人")), key=_pq_stage_sort_key)
+    open_qs = [] if errs else sorted((q for q in qs if q["stage"] == stage and q["status"] in ("待查", "待人", _PQ_HANDED)), key=_pq_stage_sort_key)
     gap = _secgap_plan_file(md, text) if stage in ("需求", "驗證") else None
     if as_json:
         out = {"stage": stage, "facets": facets, **({"security_gap": gap} if gap else {})}
@@ -121724,13 +121869,14 @@ def main():
     p.add_argument("text", help="問題本身(單行)")
     p.add_argument("--class", dest="q_class", required=True, help="自由分類(非空單行),例:需求、資料、權限")
     p.add_argument("--stage", dest="q_stage", required=True, help="需求/架構/實作/驗證/效能/交付")
-    p.add_argument("--status", dest="q_status", default="待查", help="待查/自答/待人/延後/已決/已驗(預設待查)")
+    p.add_argument("--status", dest="q_status", default="待查", help="待查/自答/待人/交給AI/延後/已決/已驗(預設待查);交給AI=人說你先弄,要一起給 --undo 與 --source,原話先寫進〈需求原話〉")
     p.add_argument("--blocking", dest="q_blocking", action="store_true", help="阻塞:需求或架構階段沒結,規格閘不放進實作")
     p.add_argument("--irreversible", dest="q_irrev", action="store_true", help="不可逆:不能自答,要人決定")
     p.add_argument("--decision", dest="q_decision", help='決策連結,寫成 "<節點>#dN"(decision-add 印的全域編號);本篇可寫 "#dN"——要加引號,shell 會把單獨的 #… 當註解')
     p.add_argument("--tests", dest="q_tests", help="已驗時的測試名,半形逗號分隔(要在本篇驗收條款的 [test:] 裡)")
-    p.add_argument("--source", dest="q_source", help="自答時的出處")
+    p.add_argument("--source", dest="q_source", help="自答時的出處;交給AI 時寫「先照 <做法>;沒選 <另一個>」")
     p.add_argument("--reason", dest="q_reason", help="延後時的理由")
+    p.add_argument("--undo", dest="q_undo", help="交給AI 時之後要換掉的是哪一種:畫面、設定值、程式規則(說不出是哪一種就是改不回來,留 待人)")
 
     p = sub.add_parser("question-set", help="改一題待決問題的幾個鍵:lumos question-set <計劃> Q<n> 鍵=值 [鍵=值 …]")
     p.add_argument("note")
@@ -123241,7 +123387,7 @@ def main():
                 return cmd_question_set(env, rel, args.qid, args.pairs)
             return cmd_question_add(env, rel, args.text, args.q_class, args.q_stage, status=args.q_status,
                                     blocking=args.q_blocking, irreversible=args.q_irrev, decision=args.q_decision,
-                                    tests=args.q_tests, source=args.q_source, reason=args.q_reason)[0]
+                                    tests=args.q_tests, source=args.q_source, reason=args.q_reason, undo=args.q_undo)[0]
         except (ValueError, RuntimeError, OSError) as e:
             print(f"擋下:{e}", file=sys.stderr)
             return 2

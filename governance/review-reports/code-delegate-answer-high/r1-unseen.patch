@@ -1,0 +1,51 @@
+diff --git a/docs/lumos-toolchain-knowledge/Projects/交給AI決定的回答_計劃.md b/docs/lumos-toolchain-knowledge/Projects/交給AI決定的回答_計劃.md
+index aa94e028d..cc8d4b1e0 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/交給AI決定的回答_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/交給AI決定的回答_計劃.md
+@@ -248,7 +248,7 @@ lumos question-set <計劃> Q3 status=交給AI undo=設定值 "source=先照 A:
+ 
+ ## 已知限制
+ 
+-- 同一件事同時在工具清單上時,那邊會照常再列一次、佔一個先問的名額,也不會寫已經交給 AI;要靠寫計劃的 AI 照手冊不再拿去問人,回報時講清楚。
++- 同一件事同時在工具清單上時,那邊會照常再列一次、佔一個先問的名額,也不會寫已經交給 AI;要靠寫計劃的 AI 照手冊不再拿去問人,回報時講清楚。先問的五題剛好都已交給 AI 時,要加 `--all` 才看得到還沒問的題;手冊有寫。
+ - `undo` 選哪一種是 AI 自己說的。工具只擋得掉選不出來的,驗不出選錯;所以每次都印給人看。
+ - 題目漏標不可逆、題目與要先做的那一段又沒有上面那些字、AI 又硬選了一種時,擋不住。「取消要不要收手續費」就是一個例子,只靠手冊那句留 `待人`。
+ - 原話標頭與「問的是」那幾行是 AI 寫的,工具只核對題號與題目一樣,核對不了當時真的有沒有給人看。忘了在標頭寫交給 AI 的那句話,照普通原話抽值(改狀態時會被第 5 條擋下、講出來)。
+diff --git a/scripts/lumos_tests/test_handed_to_ai.py b/scripts/lumos_tests/test_handed_to_ai.py
+index bdab3eb06..d70bec0c0 100644
+--- a/scripts/lumos_tests/test_handed_to_ai.py
++++ b/scripts/lumos_tests/test_handed_to_ai.py
+@@ -212,7 +212,7 @@ def t_handed_stays_visible():
+ 
+ def t_handed_tool_list_untouched():
+     """[交給 AI S6] 把題目交給 AI 不會動到工具清單:出處報告的每一份清單、題數、先後,跟同一題還是待人時一個字都不差;交給 AI 那一段另外印。
+-    翻紅釘:交給 AI 的題從工具清單拿掉任何一題、或改了先問的五題 → 紅。"""
++    翻紅釘:交給 AI 的題從工具清單拿掉任何一題、改了先問的五題、或人讀版有這種題就不印清單 → 紅。"""
+     import json as _j
+     cl, tb = _hd_values("41", "42", "43", "44", "45", "46", "3000")
+     q = _SO_Q.strip("\n") + "\n" + _hd_quote()
+@@ -228,8 +228,9 @@ def t_handed_tool_list_untouched():
+         check("S6 登記成功、那一段有列出來", done.returncode == 0 and seen[0][0] is None and [h["id"] for h in seen[1][0]] == ["Q3"], done.stderr + str(seen[1][0]))
+         check("S6 工具清單兩份都有題可比", len(seen[0][1]["decisions"]["ask"]) == 5 and len(seen[0][1]["decisions"]["rest"]) == 8, str(seen[0][1]["decisions"])[:900])
+         check("S6 機讀版其他欄位一個字都不差", seen[0][1] == seen[1][1], str(seen[1][1])[:900])
+-        extra = [ln for ln in seen[1][2].splitlines() if ln not in seen[0][2].splitlines()]
+-        check("S6 人讀版只多交給 AI 那一段", len(extra) == 3 and "交給 AI 決定 1 題" in extra[0] and "人改口" in extra[2], str(extra))
++        old, new = (s[2].splitlines() for s in seen)
++        at = next((i for i, ln in enumerate(new) if "交給 AI 決定 1 題" in ln), len(new))
++        check("S6 人讀版拿掉交給 AI 那三行,跟原本一行不差", new[:at] + new[at + 3:] == old and len(new) == len(old) + 3 and "人改口" in new[at + 2], "\n".join(new)[:900])
+ 
+ 
+ def t_handed_only_quote_is_counted():
+diff --git a/skills/lumos-project-notes/commands/05-設計審查迴圈.md b/skills/lumos-project-notes/commands/05-設計審查迴圈.md
+index 7c413a0f7..e6d2cd764 100644
+--- a/skills/lumos-project-notes/commands/05-設計審查迴圈.md
++++ b/skills/lumos-project-notes/commands/05-設計審查迴圈.md
+@@ -74,7 +74,7 @@
+    - **`now` 怎麼填**:`spec-origin` 清單上的題照舊寫那份清單的題號(`v-`、`d-`、`g-` 開頭)與現在的做法。現在的做法不在選項裡就寫空字串。你自己想到的新題(包括 `pending_questions` 裡的 Q1、Q2)還沒有現在的做法,不寫 `id`,`now` 寫你建議的那個代號(計劃就是照建議寫的);跟建議不同就會記成「另有說法」,要改計劃。兩種題混在同一份時,各照各的填。
+    - **超過 20 題**:同一則訊息裡分成幾批給人看,每批最多 20 題、各自從第 1 題編號,請人一批回一行。一批一份題目檔,登記那一批的那一行;不要替人拆開或改號。人還是混在一行回,就整句手寫成一筆,請他照批再回一次。
+    - **只同意一部分**(「前三題照建議,其他再想想」):整句手寫成一筆原話:`- [Q5] 使用者 2026-12-27`(編號取下一個沒用過的;誰跟日期中間是空白,不是逗號),下一行 `  > <整句原話>`,再下一行 `  (問的是:第 1 批第 1 到 3 題,<每題的題目與建議答案>)`。那三題改 `已決`,其餘不動。工具不把這種話算成同意,之後可能再問到同一個值;不要為了讓它算數改寫或截短原話。
+-   - **「不知道,你先弄」**:整句手寫成一筆原話,標頭日期後面寫 `交給AI Q3`(幾題就列幾個待決問題的題號,用頓號隔開),下面每一題一行 `  (問的是:Q3 <題目逐字>)`。只列那句話明說交給你決定、而且當時真的給人看過的題;只說不知道的留 `待人`。再每一題各跑一次 `lumos question-set <計劃> Q3 status=交給AI undo=<種類> "source=先照 <做法>;沒選 <另一個>"`。種類是之後要換掉時動的東西,三選一:`畫面`(只換文字、顏色、排版、顯示順序)、`設定值`(只換一個數字或開關,已經發生的不用重算)、`程式規則`(只換之後怎麼處理,不動存下的資料、不對外送東西、不碰錢)。三種都不是,就是改不回來。題目是工具清單上的(`v-`、`d-`),先用 `question-add` 記成一題再改;工具不對這兩份,清單還是會列它,先不用再拿去問人,回報時講這一題已經交給 AI 先做。
++   - **「不知道,你先弄」**:整句手寫成一筆原話,標頭日期後面寫 `交給AI Q3`(幾題就列幾個待決問題的題號,用頓號隔開),下面每一題一行 `  (問的是:Q3 <題目逐字>)`。只列那句話明說交給你決定、而且當時真的給人看過的題;只說不知道的留 `待人`。再每一題各跑一次 `lumos question-set <計劃> Q3 status=交給AI undo=<種類> "source=先照 <做法>;沒選 <另一個>"`。種類是之後要換掉時動的東西,三選一:`畫面`(只換文字、顏色、排版、顯示順序)、`設定值`(只換一個數字或開關,已經發生的不用重算)、`程式規則`(只換之後怎麼處理,不動存下的資料、不對外送東西、不碰錢)。三種都不是,就是改不回來。題目是工具清單上的(`v-`、`d-`),先用 `question-add` 記成一題再改;工具不對這兩份,清單還是會列它,先不用再拿去問人,回報時講這一題已經交給 AI 先做;先問的五題扣掉它就沒題可問時,加 `--all`,從其餘的題接著問。
+      - 這一筆裡的字與數字都不算人說過的。同一句裡還選了代號(「1A 2B,第三題你先弄」),代號那半句照上面用 `--asked` 登記;還講了別的需求,那半句逐字另外手寫一筆普通原話。整句留在交給 AI 的那一筆。
+      - 被擋就是改不回來、卡住、或那句話沒講到這一題:留 `待人`,附建議答案再問;原話那一筆留著不動。
+      - 人改口:原話照舊登記(標頭不寫 `交給AI`),記一條決策,那一題改 `已決`;已經照舊做法寫的程式跟著改。

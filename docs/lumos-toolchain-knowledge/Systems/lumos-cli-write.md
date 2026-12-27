@@ -162,11 +162,15 @@ about_code:
 
 ## 待決問題的兩支寫入指令(2026-10-12,[[Projects/待決問題改存開頭欄位_計劃]])
 
-- `question-add <計劃> "<問題>" --class --stage [--status][--blocking][--irreversible][--decision][--tests][--source][--reason]` 加一題到開頭欄位 `pending_questions`,`question-set <計劃> Q<n> 鍵=值 …` 改一題的幾個鍵;兩支都走 `atomic_write_verify`,寫前先用嚴格讀法 `pq_parse` 驗整份清單、驗這一題跟要寫的一致、驗寫入規則(必附、阻塞不得延後、不可逆不得自答、決策要存在且有效),沒過不寫、回 2。[test:t_qfm_commands_write_and_verify]
+- `question-add <計劃> "<問題>" --class --stage [--status][--blocking][--irreversible][--decision][--tests][--source][--reason][--undo]` 加一題到開頭欄位 `pending_questions`,`question-set <計劃> Q<n> 鍵=值 …` 改一題的幾個鍵;兩支都走 `atomic_write_verify`,寫前先用嚴格讀法 `pq_parse` 驗整份清單、驗這一題跟要寫的一致、驗寫入規則(必附、阻塞不得延後、不可逆不得自答、決策要存在且有效),沒過不寫、回 2。[test:t_qfm_commands_write_and_verify]
 - WHY:兩支指令整段讀—改—寫都包 `_vault_write_lock`(decision-add 當時沒鎖;2026-10-12 起所有讀改寫開頭欄位的入口都先拿同一把寫入鎖,見下一行) [出處:設計審 待決問題改存開頭欄位 r1 四席] [因:decision-add 同時起跑 8 個實測只留下 6 條;題號是「最大號加 1」,沒鎖會重號,重號在嚴格讀法下整份讀不懂、規格閘整份擋] [不選:照抄 decision-add] [test:t_qfm_commands_write_and_verify]
 - WHY:讀改寫開頭欄位的入口一律先拿寫入鎖(照鄰居「`cmd_*` 拿鎖再叫 `_*_locked`」的寫法;r2 曾用裝飾器,r3 架構席指出是第二種寫法而改回),`atomic_write_verify` 沒拿這個筆記庫的鎖就不寫 [出處:代碼審 code-待決問題改存開頭欄位 r1、r2 併發、正確性、合約圖譜、通才四席] [因:第一輪只補決策三支,第二輪又漏了 reindex --all、amend、決策引用、守衛綁定,逐支補會一直漏;改成寫入函式本身檢查,漏包的在測試裡就紅] [不選:逐支加鎖、保留後寫蓋先寫] [代價:鎖殘留時這些指令會等 60 秒才回「擋下」rc2(守衛子指令在分派層統一接,讀寫失敗也一併回擋下 rc2,只有解碼錯誤照舊 rc1);decision-amend 只鎖讀改寫那段,git fetch 與遠端比對在鎖外;讀取符號連結照常，直到真正寫入才由共用原語拒絕符號連結與硬連結(原子換名會把連結換成一般檔,一篇悄悄分成兩份;代碼審 r5、r7 G1/C6),判在不在庫裡只解析它所在的資料夾] [test:t_qfm_frontmatter_writers_take_lock,t_qfm_r8_signoff_and_write_refusal]
 - WHY:`blocking`/`irreversible` 照字面寫 true/false,不經 `_yaml_plain_ok`/`_yaml_quote` [出處:設計審 r1 正確性與整合兩席] [因:格式化函式會把 true 加成 "true",嚴格讀法只收不加引號的布林,自己寫的會自己擋] [不選:讀法放寬收 "true"(標準 YAML 讀成字串)] [test:t_qfm_commands_write_and_verify]
 - WHY:`question-set` 用位置參數 `鍵=值`,不用 `--field/--text` 或一次一鍵 [出處:設計審 r1 架構對齊席] [因:「改成已決要附決策」這類跨鍵規則要一次改完才驗得過;`decision=#d3` 的 # 在字中間,shell 不會當註解] [不選:一次一鍵(中間態必附不齊會被擋)] [test:t_qfm_commands_write_and_verify]
+- WHY:人說「你先弄」的題記成狀態「交給AI」,只收說得出之後換掉什麼的三種(畫面、設定值、程式規則),說不出就當改不回來、不收 [出處:[[Projects/交給AI決定的回答_計劃]] 三輪設計審、主人 2026-12-27 裁定「改得回來的先做,改不回來的停」(協調者轉達)] [因:列舉「改不回來」的說法,兩輪都有新說法漏過,又擋掉正當的改法] [不選:讓 AI 自由寫怎麼改回來再用樣式抓] [代價:選哪一種是 AI 自己說的,驗不出選錯;所以每次都印給人看] [test:t_handed_records] [test:t_handed_refuses]
+- WHY:題目與要先照的做法另外掃金流、對外送出、不可逆的字,加一條自己的補充字(刪、清空、寄信、推播等);`source` 裡最後一個「;沒選 」之後不掃,題目整段都掃,選項寫在題目裡的話沒選的那個也算 [出處:實測 2026-12-27 `governance/eval/delegate-answer-2026-12/words.md`] [因:量 118 個該由人定的決定擋到 31 個、87 個可以先定的誤擋 14 個] [不選:寬詞表(擋到 86 個、誤擋 24 個,要多養一份詞);併進風險分類表(會改到判門)] [不適用:沒擋到不代表改得回來] [test:t_handed_refuses]
+- WHY:交給 AI 的題不跟工具清單對,那份清單一題都不動 [出處:代碼審 code-delegate-answer 第 2 到 5 輪、[[Projects/交給AI決定的回答_計劃]]〈改掉的裁定〉] [因:移出要靠比對文字猜安不安全,連三輪有漏法;留在原位但不占名額,「問過哪幾題」就算錯,補上來問的那一題會消失] [不選:移出;就地標註] [代價:同一件事會再列一次,靠手冊寫明先不用再問] [test:t_handed_tool_list_untouched]
+- WHY:那一題要對得到原話:標頭寫著把這個題號交給 AI,下面逐字寫當時問的題目 [出處:[[Projects/交給AI決定的回答_計劃]]] [因:「都交給你」只能算到當時真的列給人看過的題] [不選:整句概括授權都不收] [代價:題目改了字就對不上,要重問或改回去] [test:t_handed_refuses]
 - 兩支指令跟其他寫入原語一樣拒寫 CRLF/BOM 的檔(`load_raw_for_edit`);讀法照樣讀得懂那種檔,所以規格閘看得到、指令寫不進去,訊息會講怎麼轉。
 - 在 `pending_questions: []` 上加題會先把那行改成區塊起頭(decision-add 在 `decisions: []` 上會寫壞而被擋,沒照抄);定位項目沿用 `decisions_items`(加了欄位名參數);嚴格讀法是這個欄位專用的 `_pq_scan`(決策清單收多行值與子清單,文法不同,不硬掛在 `parse_decisions` 底下)。
 
