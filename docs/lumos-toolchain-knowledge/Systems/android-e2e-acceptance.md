@@ -2,8 +2,8 @@
 type: system
 status: doing
 created: 2026-10-25
-updated: 2026-12-26
-responsibility: 負責 Android 端到端驗收:範本腳本在主機端依序建 APK、裝上、跑 Maestro flow、截圖比對、記憶體與穩定性、效能並寫 steps.json,lumos android-e2e judge 判四塊、算內容指紋、寫 .lumos/e2e-records/ 的查證紀錄,macrobench.json 的 e2e 段格式,以及 code-loop check 的 Android E2E 那一道(推送前判定、按功能放行)、android-e2e waive 放行與 AI 放行待看的通知。不負責記憶體收集本身(Systems/android-stability-collector)、效能判定與 --results-dir 以外的 macrobench 行為(Systems/macrobenchmark-adapter)、截圖比對的實作(使用者的 maestro-visual-toolkit)、pre-push 的擋下原因表(Systems/bound-tests-gate)
+updated: 2026-12-27
+responsibility: 負責 Android 端到端驗收:範本腳本在主機端依序建 APK、裝上、跑 Maestro flow、截圖比對、記憶體與穩定性、效能並寫 steps.json,lumos android-e2e judge 判四塊、算內容指紋、寫 .lumos/e2e-records/ 的查證紀錄,macrobench.json 的 e2e 段格式,code-loop check 的端到端驗收那一道(推送前判定、按功能放行)、android-e2e waive 放行與 AI 放行待看的通知。其中判定、紀錄、設定格式、放行與推送前那一道是 Android 與 iOS 共用的,照 e2e 段的 platform 分。不負責 iOS 的執行腳本(Systems/ios-e2e-acceptance)、記憶體收集本身(Systems/android-stability-collector)、效能判定與 --results-dir 以外的 macrobench 行為(Systems/macrobenchmark-adapter)、截圖比對的實作(使用者的 maestro-visual-toolkit)、pre-push 的擋下原因表(Systems/bound-tests-gate)
 aliases: []
 about_code:
   - scripts/lumos
@@ -34,7 +34,7 @@ summary: |-
   PITFALL:新加頂層子指令只寫了 add_parser,推送前全套測試另有兩支會紅:說明沒有「什麼時候用」、架構說明與手冊參考檔寫的指令總數沒跟著加 [出處:2026-10-25 第四次推送被擋] [根因:「什麼時候用」集中寫在 HELP_WHEN 表、指令總數散在兩份文件,加指令時不會被提醒] [修法:android-e2e 與 android-e2e judge 補進 HELP_WHEN,總數改 95] [test:t_every_subcommand_has_when]
   WHY:這次真的要收記憶體時(整套跑看 e2e 段開了沒;按功能跑看挑到的情境有沒有列記憶體、沒帶 --no-memory;都不看最外層給單獨 macrobench --stability 用的那段),範本腳本的開跑前檢查先查 trace_processor,宣告了測試資料再查 java_heap_dump,跟收集腳本同兩個環境變數、讀 test_data 的那一行逐字相同(測試各抽出那一行比相等) [出處:2026-10-25 實驗室四塊實跑] [因:收集腳本自己也查,但輪到它時建置、安裝、UI、截圖都已跑完,實驗室兩次都白跑一趟才記成沒判完] [不選:只靠收集腳本自己查(慢)] [test:t_android_e2e_preflight_stability_tools]
   WHY:範本腳本 --changed、--feature、--case 按 e2e.features 對照表只跑挑到的情境,交給 judge --no-record 判;開跑時與判讀時工作目錄都乾淨、HEAD 沒換時把每個情境的結果寫進這一版查證紀錄的 feature_runs(略過效能或記憶體、或沒有會判的項目時標 complete=false),不碰整套的 runs;judge 沒帶 --no-record 卻讀到 steps.json 有 selection 欄就拒寫、回 2 [出處:2026-10-26 Enzo 要按功能與使用情境跑,並說「只針對功能開發寫正式檢驗紀錄也算合理」(開發是按功能分派的)] [因:整套的 runs 代表「這一版整套驗過」,按功能的結果另存一欄,推送前檢查(下一批)才分得出改動碰到的功能各有沒有驗過] [不選:按大類挑的 --only(粒度不對,同日改掉);按功能跑只記總表(開發按功能分派,每次逼整套跑不實際)] [test:t_android_e2e_by_feature]
-  WHY:每次跑(整套或按功能)都由 judge --history 在 .lumos/artifacts/android/history.jsonl 加一行,有沒有沒提交的改動照開跑前檢查同一套規則判 [出處:同上,Enzo 要完善的檢測紀錄] [因:按功能跑不寫整套的紀錄、開跑時有改動就什麼紀錄都不寫,開發中的檢測歷史要另有地方查;簿記檔不算改動,不然整套跑後沒提交的紀錄檔會讓下一筆都記成有改動] [test:t_android_e2e_history]
+  WHY:每次跑(整套或按功能)都由 judge --history 在本機總表加一行(設定是 iOS 的專案放 .lumos/artifacts/ios/,其餘放 .lumos/artifacts/android/,檔名都是 history.jsonl),有沒有沒提交的改動照開跑前檢查同一套規則判 [出處:同上,Enzo 要完善的檢測紀錄] [因:按功能跑不寫整套的紀錄、開跑時有改動就什麼紀錄都不寫,開發中的檢測歷史要另有地方查;簿記檔不算改動,不然整套跑後沒提交的紀錄檔會讓下一筆都記成有改動] [test:t_android_e2e_history]
   WHY:--changed 的分岔點照安全證據那套挑主線(_secev_mainline),挑不到只看工作目錄的改動並說明;一個功能都對不到回 2,不靜默放過 [出處:同上] [因:主線挑法只該有一份;對不到時什麼都不跑卻回通過,會被當成驗過] [test:t_android_e2e_by_feature]
   PITFALL:按功能跑開跑時工作目錄有改動、跑到一半收掉,判讀時乾淨、HEAD 沒換,結果被記成這一版驗過,但建出來的 App 含那些改動 [出處:2026-10-26 代碼審 code-e2e-by-feature r1 資安、通才席] [根因:寫 feature_runs 只看判讀當下的工作目錄,開跑時記下的 dirty 沒拿來擋] [修法:steps 的 dirty 不是 false 就只記總表] [test:t_android_e2e_feature_record_trust]
   PITFALL:--changed 漏挑:整個沒追蹤的新目錄被 git status 收成一筆「目錄/」,對不到寫在更深一層的 paths;只改 flow 檔時對不到任何功能 [出處:2026-10-26 代碼審 code-e2e-by-feature r1 邊界席] [根因:沒追蹤的檔沒逐檔展開;只用程式路徑對功能] [修法:沒追蹤的檔用 ls-files --others 逐檔列;改到某情境列的 flow 也算那個功能] [test:t_android_e2e_changed_pick]
@@ -101,6 +101,11 @@ summary: |-
   SEE:[[Systems/gradle模組認法]]
   WHY:實機驗收的設定、素材與紀錄一律以 git 根為準,六個子指令站在子資料夾跑而設定在 git 根時擋下並印 git 根,不自動換資料夾;同一支判法 lumos macrobench 也借用(訊息換成講效能設定與門檻檔) [出處:[[Projects/子資料夾裡的Gradle根_計劃]]] [因:Gradle 專案放 android/ 的版型下,站在子資料夾跑 check 會安靜回沒有要驗的,同一個提交在 git 根是另一個答案] [不選:替 .maestro 加可改位置的設定鍵——Maestro 自己的預設也是 repo 根;放進分派那支——這一帶各指令函式自己驗前提] [代價:code-loop 的 --repo 指到子資料夾不經這一道,改由 code-loop 自己的入口擋下並點名 git 根] [test:t_e2e_wrong_root]
   PITFALL:Maestro 2.12 以上截圖比對沒過時收不到差異圖,訊息指到不存在的檔;判定本身不受影響 [出處:2026-12-26 本機 Maestro 2.10.0 與 2.14.0 對照實跑] [根因:新版把差異圖寫進該次產物目錄的 assert-screenshot/,專案裡 visual-check.sh 還在基準圖旁找] [觸發:本機升級 Maestro 而專案的截圖工具包複本是舊的] [不適用:測試抓到真 bug——相符率不到門檻照樣是沒過] [修法:只把 maestro-visual-toolkit 的 lib/visual-check.sh 複製過去;不要跑它的 install.sh,那會蓋掉專案改過的 visual-env.sh。工具包要含提交 5782228] [repro:用 2.12 以上跑舊版 visual-check.sh、讓畫面跟基準圖不同,證據目錄少 _diff.png]
+  WHY:iOS 沿用同一套判定、紀錄、指令名與關閉開關,只在 e2e 段寫 platform 分開;沒寫就是 Android,設定檢查與指紋跟加平台之前一樣 [出處:[[Projects/iOS端到端驗收_計劃]]] [因:另開一套要把每個子指令與推送前判法多維護一份] [不選:另開 ios-e2e 指令] [代價:指令名與環境變數名留著 android 字樣;一個 repo 只能驗一個平台] [test:t_ios_e2e_android_unchanged]
+  WHY:iOS 改到的檔不在 app_dirs 也不在 non_app_dirs 就擋,不猜它進不進 App;點開頭的與 Markdown 除外 [出處:[[Projects/iOS端到端驗收_計劃]] 設計審 r1 三席] [因:照副檔名猜會漏掉字型、專案設定、其他語言編進 App 的程式] [不選:列出會進 App 的副檔名] [代價:每個專案第一次要把根層各項歸類一次] [test:t_ios_e2e_gate_uncovered_blocks]
+  WHY:iOS 不套用 src 底下測試資料夾的預設排除,只在設定檢查時提醒 [出處:2026-12-26 量 20 個開源 iOS 專案] [因:那是 Android 建置工具才有的保證;有專案把 App 自己的程式放在叫 UITests 的資料夾] [test:t_ios_e2e_no_default_exclude]
+  WHY:這一版跟主線分岔點的 platform 不同就擋,那一次用環境變數關掉 [出處:[[Projects/iOS端到端驗收_計劃]] 設計審 r1] [因:主線的實機流程與記憶體要求,iOS 怎麼跑都補不齊,一般訊息還會叫人改回去] [test:t_ios_e2e_platform_switch]
+  SEE:[[Systems/ios-e2e-acceptance]]
 verified_by:
   - "[[Verification/2026-10-25_端到端驗收實機初跑]]"
   - "[[Verification/2026-10-25_端到端驗收四塊實跑與情境實驗]]"
