@@ -45,7 +45,7 @@ about_code:
 ## 實作位置
 
 - 挖掘/命令：`scripts/lumos` 的 `_cochange_*` 函式群 + `cmd_cochange_rules`/`cmd_cochange_check`。
-- hook：`scripts/hooks/pre-commit` Gate CC 段。
+- hook：`scripts/hooks/pre-commit` 檢查表的第一道；平常跟其他檢查併成一次啟動，見 [[Systems/提交檢查併跑]]。
 - 測試：`scripts/test_lumos.py` 的 `t_cochange`（30 斷言）。
 
 ## 相關模組

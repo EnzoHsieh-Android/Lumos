@@ -302,8 +302,10 @@ def apply_edits(text, dels, inserts):
 # 完整版才有的段落(開頭標記, 結尾標記):
 #   python-floor  版本低於 3.14 就改用 3.14 重跑;精簡版不拉下限(Projects/最低Python版本改3.14_計劃〈範圍〉)
 #   evidence      執行前先補回沒取出的審查證據;精簡版沒帶補取模組,也沒有讀證據的指令
+#   commit-checks 提交前掛鉤把檢查併成一次啟動的入口;精簡版的提交前掛鉤是純 shell,不叫主程式
 _FULL_ONLY = (("# ── python-floor gate begin", "# ── python-floor gate end ──"),
-              ("# ── evidence gate begin", "# ── evidence gate end ──"))
+              ("# ── evidence gate begin", "# ── evidence gate end ──"),
+              ("# ── commit-checks begin", "# ── commit-checks end ──"))
 
 
 def _strip_full_only(text):

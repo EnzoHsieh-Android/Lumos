@@ -1751,6 +1751,8 @@ def t_precommit_runs_home_check():
     hook_txt = (Path(GRAPHCTL).resolve().parent / "hooks" / "pre-commit").read_text(encoding="utf-8")
     i_l, i_h, i_3 = hook_txt.find("# Gate L:"), hook_txt.find("home check --staged"), hook_txt.find("# Gate 3:")
     check("①位置:逐篇格式檢查之後、改程式沒動圖譜那道之前", 0 <= i_l < i_h < i_3, f"{i_l} {i_h} {i_3}")
+    runs = [hook_txt.find(s) for s in ('"$REPO_ROOT/scripts/lumos" commit-checks', "_lumos_checks_block _lumos_check_run")]
+    check("①檢查表併跑與一道一道跑,兩個叫它的地方都在「改程式沒動圖譜」那道之前", all(i_h < i < i_3 for i in runs), f"{i_h} {runs} {i_3}")
     calls = [l for l in hook_txt.splitlines() if "--sync-only" in l and not l.lstrip().startswith("#")]
     check("②舊的反引號點名(impact --sync-only)不再被呼叫,改由 home check 照家算", not calls, str(calls))
     root = _nh_hook_repo()

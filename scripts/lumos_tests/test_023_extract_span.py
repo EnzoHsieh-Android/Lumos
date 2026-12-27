@@ -1733,16 +1733,13 @@ diff --git a/docs/lumos-toolchain-knowledge/Systems/pay.md b/docs/lumos-toolchai
     # [delguard Task 7]pre-commit Gate DG 掛載＋排除域對齊斷言
     hook = Path(GRAPHCTL).parent / "hooks" / "pre-commit"
     ht = hook.read_text(encoding="utf-8")
-    cond = "delguard --staged" in ht and "|| true" in ht.split("delguard --staged")[1][:40]
-    check("delguard Gate DG 已掛 pre-commit", cond, "gate missing")
+    # 只提醒、不擋:檢查表那一行的種類是 remind;每種種類擋不擋由 t_commit_batch_kinds_same 實跑
+    check("delguard Gate DG 已掛 pre-commit", ht.count('"$1" remind "刪除傳播" delguard --staged\n') == 1, "gate missing")
     # 排除域對齊:python 排除清單每一項都出現在 should_exclude 的 case 行裡
     case_line = [l for l in ht.splitlines() if "node_modules" in l and "case" not in l][0]
     for d in mod._DELGUARD_EXCLUDE_DIRS:
         check(f"delguard 排除域對齊 pre-commit({d})", d.rstrip("/") in case_line, case_line)
-    # [code-loop r1 M]Gate DG 條件必須連 scripts/lumos 存在也檢(未 vendored 的 repo 只有 python 也會跑)
-    dg_block = ht.split("Gate DG")[1][:400]
-    check("delguard Gate DG 條件含 -f scripts/lumos",
-          '-f "$REPO_ROOT/scripts/lumos"' in dg_block, dg_block[:200])
+    # 沒有 scripts/lumos 的 repo 不叫主程式:t_commit_batch_without_lumos_calls_nothing
 
     # ── [code-loop r1 修復波]釘測 ──────────────────────────────────────────
     # [r1 A]排除域是路徑段比對,不是子字串:src/robin/ 不得被 bin/ 誤殺

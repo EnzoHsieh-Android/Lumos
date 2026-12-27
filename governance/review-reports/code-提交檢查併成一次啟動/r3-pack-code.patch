@@ -1,0 +1,1147 @@
+diff --git a/scripts/hooks/pre-commit b/scripts/hooks/pre-commit
+index bd096c7e5..1d8fed41d 100755
+--- a/scripts/hooks/pre-commit
++++ b/scripts/hooks/pre-commit
+@@ -190,114 +190,162 @@ _lumos_py314() {
+ (叫 lumos 用的是 $_LUMOS_ANY_EXE${_LUMOS_ANY_ARG:+ $_LUMOS_ANY_ARG};它一執行就失敗的話,可能是 Windows 商店替身)"
+   return 1
+ }
+ _lumos_block_no_py314() {
+   { echo ""; echo "擋下:這一道檢查要用 Python 3.14 跑 lumos,但找不到。"
+     printf '%s\n' "$_LUMOS_PY_ERR" | sed 's/^/   /'
+     echo "出口:裝 3.14,或設 LUMOS_PYTHON=<3.14 的絕對路徑>;真的要先過只能加 --no-verify(提交會記進跳過帳),不會改用舊版 Python 跑檢查。"
+     echo ""; } >&2
+ }
+ # ── python-314 end ──
+-# CC_PY = 一支 3.14 的絕對路徑;有 scripts/lumos 卻找不到 3.14 時留空,只提醒的閘跳過、會擋的閘在 Gate PY 擋下
+-CC_PY=""
+-if [ -f "$REPO_ROOT/scripts/lumos" ] && _lumos_py314; then CC_PY="$LUMOS_PY"; fi
+-if [ -n "$CC_PY" ]; then
+-  "$CC_PY" "$REPO_ROOT/scripts/lumos" cochange check --staged 2>/dev/null || true
+-else
+-  echo "提醒:這台機器找不到 Python 3.14 或 scripts/lumos,所以「漏改夥伴檔」的提醒這次沒跑。" >&2
+-fi
+-
+-# Gate DG: code 側刪除傳播守衛 (advisory;spec=Projects/code側刪除傳播守衛_計劃)
+-# 警告走 stdout(2>/dev/null 只吞診斷);|| true 只兜 crash,hang 由 lumos 內部 deadline 兜(fail-open)
+-# -f 必檢:沒有 scripts/lumos 的 repo(未 vendored)只有 CC_PY 也會跑,python 報「can't open file」
+-if [[ -n "${CC_PY:-}" && -f "$REPO_ROOT/scripts/lumos" ]]; then
+-  "$CC_PY" "$REPO_ROOT/scripts/lumos" delguard --staged 2>/dev/null || true
+-fi
++# ── 檢查表:呼叫 lumos 的每一道檢查只寫在下面這兩個函式(Systems/提交檢查併跑;t_commit_batch_single_check_list 守)──
++# 加一道、改參數、改種類、加條件都只改這裡,併跑與一道一道跑會一起變。每行:種類、顯示名稱、指令與參數;"$1" 是處理方式。
++# 種類:remind 只提醒,標準錯誤丟掉、不擋;lint 離開碼不是 0 就擋,全部篇數跑完才擋;gate 只有離開碼 1 擋(lumos 自己出錯放行,環境壞了不擋人)。
++_lumos_checks_remind() {
++  # Gate CC:漏改夥伴檔。Gate DG:code 側刪除傳播(spec=Projects/code側刪除傳播守衛_計劃;卡住由 lumos 內部的期限兜)。警告走標準輸出。
++  # 排在最前面:後面每條路都會提早離開,只有這裡涵蓋「改文件漏同步夥伴」。
++  "$1" remind "漏改夥伴檔" cochange check --staged
++  "$1" remind "刪除傳播" delguard --staged
++}
++_lumos_checks_block() {
++  # Gate L: 這次提交的圖譜筆記逐篇跑格式檢查(2026-08-21 體檢 #6:沒接線的話每條鐵則全靠人記得跑)。不跑全圖譜。
++  # ★傳圖譜相對路徑、去 .md★:lumos lint 的精確比對鍵是「Systems/foo」;丟 repo 相對路徑會落到檔名查找,
++  # 同檔名不同資料夾時查到別篇、壞的放行(code-loop r1 s1)。
++  local f rel
++  while IFS= read -r f; do
++    [[ -z "$f" ]] && continue
++    [[ -f "$f" ]] || continue          # 刪除的檔不查
++    rel="${f#$GRAPH_ROOT/}"; rel="${rel%.md}"
++    "$1" lint "$f" lint "$rel"
++  done < <(echo "$STAGED" | grep -E "^${GRAPH_ROOT}/.*\.md$" || true)
++  # Gate H: 每支檔有家(2026-09-11,Projects/每支檔有家_計劃 [S25]):每支程式檔要有一篇管它的節點、
++  # 節點只准寫自己家的檔、寫回要落在改動檔的家——新違規擋,舊帳交給健檢提醒。判定全在 lumos 裡。
++  # ★要放在「改程式沒動圖譜」那道之前★:那道只要有圖譜筆記加進索引就提早放行離開,放後面等於只在最不需要的時候才跑。
++  # 合併提交由 lumos 自己判斷跳過(推送前會把合併的結果整段查一次);「該動哪篇」的點名也由它照家算。
++  "$1" gate "每支檔有家" home check --staged --repo "$REPO_ROOT"
++  # Gate NS: 筆記形狀擋(2026-09-27,Projects/筆記形狀擋_計劃):筆記新寫的程式行號引用、沒寫來源的 FACT/FLOW/DEP 擋下。
++  # ★上面與下面這兩行的「指令 --staged」是上線點標記,要連著寫、不加引號、不拆行★:lumos 用 git log -S 找它第一次出現的提交,
++  # 那之前的筆記算舊帳。之後加格子旗標要緊接在 --staged 後面。
++  "$1" gate "筆記形狀" note-shape --staged --repo "$REPO_ROOT"
++}
++_lumos_check_emit() {     # 處理方式一:印成清單。全部用空位元組隔開,路徑裡有什麼字都不會切錯
++  local kind="$1" label="$2"; shift 2
++  printf '%s\0' "$kind" "$label" "$#" "$@"
++}
++_lumos_checks_list() {    # 最後一筆是結束記號:中途停掉的前半份格式也是對的,沒有它會把沒列到的檢查當成不存在
++  _lumos_checks_remind _lumos_check_emit
++  [[ -n "$polluted" ]] || _lumos_checks_block _lumos_check_emit
++  printf 'end\0'
++}
++_lumos_lint_fail=0
++_lumos_lint_stop() {      # 格式檢查有沒過的 → 印總說明、擋下
++  [[ "$_lumos_lint_fail" == 1 ]] || return 0
++  { echo ""; echo "格式錯的筆記進了版控,之後的工具會讀錯(合約標記消失、連結變鬼節點)。照上面的提示修好再 commit。"; echo "真的要先進去 → git commit --no-verify,並在訊息裡留一句為什麼。"; echo ""; } >&2
++  exit 1
++}
++_lumos_check_run() {      # 處理方式二:當場跑這一道
++  local kind="$1" label="$2" out rc=0; shift 2
++  [[ "$kind" == lint ]] || _lumos_lint_stop
++  case "$kind" in
++    remind) "$CC_PY" "$REPO_ROOT/scripts/lumos" "$@" 2>/dev/null || true ;;
++    lint)
++      if ! out="$("$CC_PY" "$REPO_ROOT/scripts/lumos" "$@" 2>&1)"; then
++        _lumos_lint_fail=1
++        { echo ""; echo "擋下:這篇筆記的格式檢查沒過——$label"; echo "$out" | sed 's/^/   /'; } >&2
++      fi ;;
++    gate) "$CC_PY" "$REPO_ROOT/scripts/lumos" "$@" || rc=$?; [[ "$rc" -eq 1 ]] && exit 1 ;;
++    *) echo "擋下:檢查表寫了不認得的種類「${kind}」,「${label}」這道檢查跑不了。" >&2; exit 1 ;;
++  esac
++  return 0
++}
+ 
+ # Gate 1: 圖譜污染指紋 (2026-06-13 對抗審計 P0)
+ # 攔 notesmd-cli `frontmatter --edit` 的副作用: 日期欄位加引號 (Obsidian property
+ # 型別 date→text 靜默損傷,且通常伴隨整篇 frontmatter 鍵序重排)。
+ # 必須放在 Gate 2 之前 — 污染 commit 是 docs-only,Gate 2 的 code 判定對它直接放行。
++# 先在這裡算好(併跑的清單要知道後面幾道要不要列),訊息留到兩道提醒之後才印。
++polluted=""
+ if echo "$STAGED" | grep -qE "^${GRAPH_ROOT}/.*\.md$"; then
+   polluted="$(git -c core.quotePath=off diff --cached -- "$GRAPH_ROOT" \
+     | grep -E '^\+[[:space:]]*(date|created|updated|decided|ended):[[:space:]]*"[0-9]{4}-[0-9]{2}-[0-9]{2}"' || true)"
+-  if [[ -n "$polluted" ]]; then
+-    {
+-      echo ""
+-      echo "擋下:有筆記的日期欄位被加上了引號(例如 created: \"2026-08-21\")。"
+-      echo "這幾乎都是某個編輯工具順手改的,不是人打的;它會讓日期欄位變成純文字,而且通常整篇欄位順序都被重排——這種 diff 沒辦法審。"
+-      echo ""
+-      echo "被改到的行:"
+-      echo "$polluted" | head -5 | sed 's/^/   /'
+-      echo ""
+-      echo "看完整改動:"
+-      echo "   git diff --cached -- ${GRAPH_ROOT}"
+-      echo "還原那個檔:"
+-      echo "   git checkout -- <檔案>"
+-      echo "真的是刻意要這樣(非常少見)→ git commit --no-verify"
+-      echo ""
+-    } >&2
+-    exit 1
+-  fi
+ fi
+-
+-# Gate PY: 下面 L/H/NS 三道會擋的檢查要用 3.14 跑 lumos;有 scripts/lumos 卻找不到 3.14 就在這裡擋下,
+-# 不退回舊版 Python、也不像以前那樣整段跳過(Projects/最低Python版本改3.14_計劃 做法第 3 點)。
+-if [[ -f "$REPO_ROOT/scripts/lumos" && -z "$CC_PY" ]]; then
+-  _lumos_block_no_py314
++_lumos_polluted_stop() {
++  [[ -n "$polluted" ]] || return 0
++  {
++    echo ""
++    echo "擋下:有筆記的日期欄位被加上了引號(例如 created: \"2026-08-21\")。"
++    echo "這幾乎都是某個編輯工具順手改的,不是人打的;它會讓日期欄位變成純文字,而且通常整篇欄位順序都被重排——這種 diff 沒辦法審。"
++    echo ""
++    echo "被改到的行:"
++    echo "$polluted" | head -5 | sed 's/^/   /'
++    echo ""
++    echo "看完整改動:"
++    echo "   git diff --cached -- ${GRAPH_ROOT}"
++    echo "還原那個檔:"
++    echo "   git checkout -- <檔案>"
++    echo "真的是刻意要這樣(非常少見)→ git commit --no-verify"
++    echo ""
++  } >&2
+   exit 1
+-fi
++}
+ 
+-# Gate L: staged 圖譜 .md 逐檔 lumos lint (2026-08-21 體檢 #6)
+-# 為什麼:lint 自 2026-06 起沒有任何 hook/CI 呼叫,它的每條鐵則(YAML list/白名單/枚舉/frontmatter
+-# 閉合)全靠人記得跑——「有機制,沒接線」。硬擋:lint rc≠0 即擋,訊息原樣轉出。
+-# 只跑 staged 的圖譜檔(每檔 <1s),不跑全 vault。找不到 python/lumos → 跳過(與 Gate CC 同語意)。
+-if [[ -n "${CC_PY:-}" && -f "$REPO_ROOT/scripts/lumos" ]]; then
+-  lint_fail=0
+-  while IFS= read -r f; do
+-    [[ -z "$f" ]] && continue
+-    [[ -f "$f" ]] || continue          # 刪除的檔不 lint
+-    # ★傳 vault 相對路徑、去 .md★——lumos lint 的精確比對鍵是 vault 相對的「Systems/foo」;
+-    # 丟 repo 相對路徑會落到 stem 查找,同檔名不同資料夾時 lint 到別的節點、壞的放行(code-loop r1 s1)。
+-    rel="${f#$GRAPH_ROOT/}"; rel="${rel%.md}"
+-    if ! out="$("$CC_PY" "$REPO_ROOT/scripts/lumos" lint "$rel" 2>&1)"; then
+-      lint_fail=1
+-      { echo ""; echo "擋下:這篇筆記的格式檢查沒過——$f"; echo "$out" | sed 's/^/   /'; } >&2
+-    fi
+-  done < <(echo "$STAGED" | grep -E "^${GRAPH_ROOT}/.*\.md$" || true)
+-  if [[ "$lint_fail" == 1 ]]; then
+-    { echo ""; echo "格式錯的筆記進了版控,之後的工具會讀錯(合約標記消失、連結變鬼節點)。照上面的提示修好再 commit。"; echo "真的要先進去 → git commit --no-verify,並在訊息裡留一句為什麼。"; echo ""; } >&2
+-    exit 1
++# ── 併跑:主程式只啟動一次,每道檢查由它各開一個子程序跑,輸出、擋不擋、先後跟一道一道跑相同(Projects/提交檢查併成一次啟動_計劃)──
++# 要排在 _lumos_py314 被呼叫之前,不然主程式會被啟動兩次。Windows 沒有 fork;LUMOS_PYTHON 不能用時有話要講,由下面一道一道跑那段講。
++_batch=""
++if [[ -f "$REPO_ROOT/scripts/lumos" ]]; then
++  if [[ -n "${LUMOS_COMMIT_SEQUENTIAL:-}" ]]; then
++    echo "照 LUMOS_COMMIT_SEQUENTIAL 的設定,這次一道一道跑,檢查一道都不少" >&2
++  else
++    case "${OSTYPE:-}" in
++      msys*|cygwin*|win32*) ;;
++      *) _lumos_any_python 2>/dev/null && [[ -z "$_LUMOS_ANY_NOTE" ]] && _batch=1 ;;
++    esac
+   fi
+ fi
+-
+-
+-# Gate H: 每支檔有家(2026-09-11,Projects/每支檔有家_計劃 [S25]):每支程式檔要有一篇管它的節點、
+-# 節點只准寫自己家的檔、寫回要落在改動檔的家——新違規擋,舊帳交給健檢提醒。判定全在 lumos 裡,這裡只呼叫。
+-# ★要放在「改程式沒動圖譜」那道之前★:那道只要有圖譜筆記加進索引就提早放行離開,放後面等於只在最不需要的時候才跑。
+-# 合併提交由 lumos 自己判斷跳過(推送前會把合併的結果整段查一次)。
+-# 「該動哪篇」的點名(原本在這裡呼叫 impact --sync-only,以反引號為種子)也改由它照家算——
+-# 反引號那一套會把人推回寫了一堆別人檔名的大雜燴節點(計劃「為什麼」第 3 條)。
+-# rc1=新違規擋;其他非零(lumos 自己出錯)=放行,這道不因為環境壞了擋人。
+-if [[ -n "${CC_PY:-}" && -f "$REPO_ROOT/scripts/lumos" ]]; then
+-  nh_rc=0
+-  "$CC_PY" "$REPO_ROOT/scripts/lumos" home check --staged --repo "$REPO_ROOT" || nh_rc=$?
+-  [[ "$nh_rc" -eq 1 ]] && exit 1
++if [[ -n "$_batch" ]]; then
++  # 3 回條、4 掛鉤的標準輸出(只用來轉接,不傳進去)、5 檢查清單、6 掛鉤的標準錯誤(主程式確定要開跑才接回去,所以沒啟動時的訊息不會印)
++  exec 4>&1 6>&2
++  _said="$("$_LUMOS_ANY_EXE" ${_LUMOS_ANY_ARG:+"$_LUMOS_ANY_ARG"} "$REPO_ROOT/scripts/lumos" commit-checks 3>&1 1>&4 4>&- 2>/dev/null 5< <(_lumos_checks_list))"; _rc=$?
++  exec 4>&- 6>&-
++  case "$_rc|$_said" in
++    "0|start"$'\n'"pass") _lumos_polluted_stop ;;
++    "1|start"$'\n'"block") exit 1 ;;
++    *"|start"*)     # 已經開始跑才出錯:擋下,不自動改成一道一道跑,那會把紅燈蓋掉
++      { echo ""; echo "擋下:提交前的檢查程式自己沒跑完(離開碼 $_rc),所以不知道這次提交有沒有問題。"
++        echo "改成一道一道跑再提交一次,檢查一道都不少,只是比較慢:"
++        echo "    LUMOS_COMMIT_SEQUENTIAL=1 git commit …"; echo ""; } >&2
++      exit 1 ;;
++    *) echo "併跑沒有啟動(離開碼 $_rc),這次改成一道一道跑,檢查一道都不少" >&2; _batch="" ;;
++  esac
+ fi
+ 
+-# Gate NS: 筆記形狀擋(2026-09-27,Projects/筆記形狀擋_計劃):筆記新寫的程式行號引用、沒寫來源的 FACT/FLOW/DEP 擋下。
+-# 判定全在 lumos 裡,這裡只呼叫;rc1=擋,其他非零放行(環境壞了不擋人)。
+-# ★下一行的「note-shape --staged」字樣是上線點標記★:lumos 用 git log -S 找這串第一次出現的提交,那之前的筆記算舊帳。
+-if [[ -n "${CC_PY:-}" && -f "$REPO_ROOT/scripts/lumos" ]]; then
+-  ns_rc=0
+-  "$CC_PY" "$REPO_ROOT/scripts/lumos" note-shape --staged --repo "$REPO_ROOT" || ns_rc=$?
+-  [[ "$ns_rc" -eq 1 ]] && exit 1
++# ── 一道一道跑:每道各啟動一次主程式 ──
++if [[ -z "$_batch" ]]; then
++  # CC_PY = 一支 3.14 的絕對路徑;有 scripts/lumos 卻找不到 3.14 時留空,只提醒的跳過、會擋的在 Gate PY 擋下
++  CC_PY=""
++  if [ -f "$REPO_ROOT/scripts/lumos" ] && _lumos_py314; then CC_PY="$LUMOS_PY"; fi
++  if [ -n "$CC_PY" ]; then
++    _lumos_checks_remind _lumos_check_run
++  else
++    echo "提醒:這台機器找不到 Python 3.14 或 scripts/lumos,所以「漏改夥伴檔」的提醒這次沒跑。" >&2
++  fi
++  _lumos_polluted_stop
++  # Gate PY: 會擋的檢查要用 3.14 跑 lumos;有 scripts/lumos 卻找不到 3.14 就在這裡擋下,
++  # 不退回舊版 Python、也不像以前那樣整段跳過(Projects/最低Python版本改3.14_計劃 做法第 3 點)。
++  if [[ -f "$REPO_ROOT/scripts/lumos" && -z "$CC_PY" ]]; then
++    _lumos_block_no_py314
++    exit 1
++  fi
++  if [ -n "$CC_PY" ]; then
++    _lumos_checks_block _lumos_check_run
++    _lumos_lint_stop
++  fi
+ fi
+ 
+ # Gate 2: code 副檔名 (對齊 check-graph-sync.py CODE_EXTS)
+ CODE_EXTS_RE='\.(cs|vue|js|ts|tsx|jsx|mjs|cjs|mts|cts|php|sql|py|kt|kts|java|swift|go|rs|c|cc|cpp|h|hpp|sh|ps1)$'  # sh/ps1 2026-08-21 補(體檢 #7);各份清單由 t_code_exts_lists_agree 釘
+ 
+ # 排除路徑
+ is_shebang_code() {   # 沒副檔名的檔:看 staged 內容首行是不是 #!(2026-09-05 README 審視 d1:scripts/lumos 這種主程式五月起 26 次漏過)
+   local path="$1" base
+   # git 對含 " \ 或控制字元的檔名會印成 C 式引號("a\"b");拿去 git show 會找不到 → 先解引號(r2 delta major)
+   if [[ "$path" == \"*\" && ${#path} -ge 2 ]]; then   # 長度守衛:單一個引號的假輸入不做子字串(r3 delta minor,set -u 下會吐錯)
+diff --git a/scripts/lumos b/scripts/lumos
+index d3b3eb7d9..75846004c 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -120746,20 +120746,22 @@ HELP_WHEN = {
+     "stylelint-sarif": "把 stylelint 的 JSON 輸出轉成 SARIF,接進 lint 適配器。",
+     "dart-sarif": "把 dart analyze 的 JSON 輸出轉成 SARIF,接進 lint 適配器;讀不懂就失敗、不吐空結果。",
+     "dotnet-sarif": "C# 專案接進推送前的新增告警閘:寫在 .lumos/lint-project.json 的整專案命令裡(範本 {LUMOS} dotnet-sarif --project <方案檔> --out-dir {LINT_SARIF_DIR}),"
+                     "整個方案建置一次、每個專案各交一份報告與涵蓋清單。",
+     "xcodebuild-test": "iOS、macOS 專案的合約測試只寫方法名、不想把測試模組與類別寫死在指令裡:寫在 .lumos/config.json 的測試指令"
+                        "(範本 {LUMOS} xcodebuild-test --scheme <方案> --destination <目的地> --test {method});同名的測試全部要通過,被跳過或關掉的不算通過",
+     "xcodebuild-sarif": "iOS、macOS 專案把 Swift 編譯器的告警接進推送前的新增告警閘:寫在 .lumos/lint-project.json 的整專案命令裡(範本 {LUMOS} xcodebuild-sarif --scheme <方案> --out-dir {LINT_SARIF_DIR}),"
+                         "乾淨建置一次、交一份報告與涵蓋清單;要調大 lint_new.budget_sec,寫法見 swift-idioms 的 gates.md〈檢查閘接法〉。",
+     "anchor": "測試 / hook 檔有沒有被動過:verify 比對,approve 核可並留痕。",
+     "python-path": "git 掛鉤用來挑直譯器:印一支 Python 3.14 以上的絕對路徑;有設 LUMOS_PYTHON 就只認它,不合格回 2 並說明。",
++    "commit-checks": "提交前掛鉤自己叫:主程式只啟動一次,漏改夥伴檔、刪除傳播、逐篇格式、每支檔有家、筆記形狀各開一個子程序照順序跑,結果跟一道一道叫相同;"
++                     "手動不用叫。它自己壞掉時提交會擋下,用 LUMOS_COMMIT_SEQUENTIAL=1 git commit … 改成一道一道跑,檢查一道都不少。Windows 不併跑。",
+     "hook-api": "推送前掛鉤一開始自己叫:印一行 LUMOS-HOOK-API: <版本>,掛鉤拿它判這個工作樹的 lumos 跟掛鉤對不對得上(不夠新整次推送擋下);手動不用叫,推送被「版本對不上」擋下時可以單獨跑看它印什麼。",
+     "enforcement": "各層防護現在到底有沒有生效(唯讀):hooks 註冊了嗎、pre-commit/pre-push 接了嗎、CI/anchor 在不在。",
+     "test-tools": "選擇點寫回要附一支會紅的測試、但畫面、ViewModel、資料庫、對外呼叫那幾層寫不出來時:`lumos test-tools --file <卡住的那支檔>` 照技術棧與情境列可以用的測試工具(解什麼、成本、坑、什麼時候不該用、官方文件),並標專案已經有還是還沒有;`--stack <kotlin|csharp> [--situation <情境>]` 直接看某一類,不帶參數看整個專案。只讀:不安裝、不改專案。choice-kill 結尾有存活、situation-rule 綁的測試沒紅時也會自己印短版。",
+     "arch-template": "Android 專案要採用目標架構(MVVM 加 DDD)時:先照技能文件 target-arch-android-template.md 問人六個開關,再敲 `lumos arch-template android --root <根套件> --scope <目錄> --modules … --legacy … --usecase … --ddd … --interfaces … --ui-state …` 看預覽,用 `--print node|targets|legacy|test` 取單段原文存檔。只讀,不寫任何檔。C# 後端(分層加 DDD)用 `lumos arch-template csharp --root <根命名空間> --scope <各層專案目錄> --modules … --legacy … --ddd … --events …`,架構測試那一段是 ArchUnitNET 測試專案的多支檔。",
+     "spec-freeze": "設計審派工前凍結計劃:計劃在會談目錄時敲 `lumos spec-freeze <計劃> --out governance/review-reports/<編號>/rN-snapshot.md`;計劃在別的工作樹時,先在那裡敲 `lumos spec-freeze <計劃>`(不帶 --out,只建不掛分支的提交、印那一行),再回會談目錄敲 `lumos spec-freeze <完整提交編號>:<路徑> --out governance/review-reports/<編號>/rN-snapshot.md`。印的那行 `LUMOS-SPEC: <完整提交編號>:<路徑>` 貼進派工詞(只對 Claude 編排有效)。不動分支、ref 與 index;--out 只收執行所在 repo 的 governance/review-reports/ 底下,已存在而且內容不同就拒絕。",
+     "evidence-pack": "代碼審派工前(凍結材料那一步,放背景跑):`lumos evidence-pack <base>..<head> --out governance/review-reports/<編號>/rN-evidence.json`,範圍跟那一輪凍結 patch 相同(分段審查時兩者都用分段範圍:起點可以是功能分支上的提交,只要跟主線找得到分岔點;寫完會多印一行提醒,派工詞的 LUMOS-IMPACT 寫分岔點起算的範圍)。把三個來源——新增告警閘、pitfalls、秘密掃描(secret-scan)——的結果收成證據包(只有來源、規則、檔、行與編號,密鑰命中另帶指紋,不附程式片段與工具訊息;專案沒開秘密掃描時會有一列「資安沒掃到:off」,是照實講不是錯),印的那行 `LUMOS-EVIDENCE: <路徑>#<sha256>` 貼進派工詞(只對 Claude 編排有效),派工鏡頭把證據包段放在最前面。--out 已存在而且內容不同就拒絕。",
+     "dispatch-lens": "代碼審派工詞的固定席鏡頭:Claude 側 hook 自動叫;Codex 編排時派工前一刻敲 `--arm <base>..<head> --seats N`(子代理開場各領一席,10 分 TTL),派完 `--disarm`。手動看內容給 <base>..<head>(從 base 讀,合約行原文附上、隱藏字元轉成看得見的寫法;base 不在主線→rc4 放行)。",
+     "verify": "比對驗證器檔案指紋與基準線,不符 rc1。",
+     "approve": "刻意改了驗證器,重算指紋寫回基準線並留理由。",
+     "quote-check": "審查報告的引句是不是真的在凍結快照裡;錨不到的不採信。",
+@@ -122408,20 +122410,21 @@ def main():
+     av.add_argument("--repo", dest="anchor_repo", help="repo root(預設 cwd 逐層向上找 .git)")
+     av.add_argument("--json", dest="as_json", action="store_true", help="輸出 JSON")
+     av.add_argument("--base", metavar="提交", help="一檔一份簽章時,另外拿這個舊版本比簽章有沒有消失(線上檢查推主線時給推送前的舊頂端)")
+     aa = asub.add_parser("approve", help="重算錨點 hash 寫回 baseline + governance-log 留痕(改錨點的合法路徑)")
+     aa.add_argument("--repo", dest="anchor_repo", help="repo root(預設 cwd 逐層向上找 .git)")
+     aa.add_argument("--note", required=True, help="一句話理由(必填,進留痕)")
+     aa.add_argument("--base", metavar="提交", help="一檔一份簽章時,另外拿這個舊版本找出不見的簽章來補墓碑(線上檢查擋下時它會印出要帶哪個)")
+     aa.add_argument("--per-file", dest="per_file", action="store_true", help="把單檔清單換成一檔一份簽章(governance/anchors/;只給 lumos 自己的 repo)")
+ 
+     sub.add_parser("python-path", help="印一支 Python 3.14 以上的絕對路徑(git 掛鉤用;LUMOS_PYTHON 有設就只認它)")
++    sub.add_parser("commit-checks", help="提交前掛鉤自己叫:主程式啟動一次、每道檢查各開一個子程序跑(手動不用叫)")
+     sub.add_parser("hook-api", help="印這份 lumos 支援的掛鉤介面版本(推送前掛鉤一開始握手用;不讀設定、不碰 git)")
+ 
+     p = sub.add_parser("enforcement", help="各層防護現在有沒有生效(唯讀匯總:hooks/pre-commit/pre-push/CI/anchor/版本)")
+     p.add_argument("--repo", dest="enf_repo", help="repo root(預設 cwd 逐層向上找 .git)")
+     p.add_argument("--json", dest="enf_json", action="store_true", help="輸出 JSON")
+     p.add_argument("--project", dest="enf_project", action="store_true", help="配 --json:多一個 project 欄位放專案檢查總表")
+ 
+     p = sub.add_parser("quote-check", help="[T2 錨定檢查] 報告引句逐條對回凍結快照(vault-free;rc0 全 ok/rc1 有 miss/rc2 IO或零引句)")
+     p.add_argument("qc_report", nargs="?", default=None, metavar="報告.md")
+     p.add_argument("--spec", dest="qc_spec", default=None, metavar="凍結快照.md", help="一般模式必填(手動檢查,缺了擋下 rc2)")
+@@ -122992,20 +122995,23 @@ def main():
+         return cmd_severity_check(args.sv_loop, args.sv_round, args.sv_auditor, repo=args.sv_repo)
+     if args.cmd == "link-candidates":
+         return cmd_link_candidates(code_file=args.lc_file, goldset=args.lc_goldset,
+                                    repo=args.lc_repo, as_json=args.lc_json)
+     if args.cmd == "anchor":
+         if args.anchor_cmd == "verify":
+             return cmd_anchor_verify(repo=args.anchor_repo, as_json=args.as_json, base=args.base)
+         return cmd_anchor_approve(repo=args.anchor_repo, note=args.note, vault=args.vault, per_file=args.per_file, base=args.base)
+     if args.cmd == "python-path":
+         return cmd_python_path()
++    if args.cmd == "commit-checks":     # 掛鉤叫的那種寫法在 _cli 就接走了,走到這裡的是別種寫法(例如前面帶了 --vault)
++        print("擋下:commit-checks 只給提交前掛鉤用;要單獨跑哪一道檢查就直接叫它(例:lumos home check --staged)。", file=sys.stderr)
++        return 2
+     if args.cmd == "hook-api":
+         return cmd_hook_api()
+     if args.cmd == "events":
+         return cmd_events(repo=args.ev_repo, session=args.ev_session, as_json=args.ev_json,
+                           prune=args.ev_prune, days=args.ev_days)
+     if args.cmd == "enforcement":
+         return cmd_enforcement(repo=args.enf_repo, as_json=args.enf_json, project=args.enf_project)
+     if args.cmd == "lint-watch":
+         return _lint_watch_mode(args.lint_watch_repo, args.as_json)
+     if args.cmd == "compose-metrics":
+@@ -123619,23 +123625,160 @@ def _guard_dispatch(env, args):
+     if args.gcmd == "kill":
+         return cmd_guard_kill(env, args.node, invariant_substr=args.invariant,
+                               platform_override=args.gk_platform,
+                               as_json=args.gk_json, keep_worktree=args.keep_worktree,
+                               id_prefixes=args.gk_id)
+     if args.gcmd == "trace":
+         return cmd_guard_trace(env, args.node)
+     return 2
+ 
+ 
++def _commit_checks_child(kind, args, was, ready, seen):
++    """併跑的子程序:把環境擺成跟掛鉤單獨叫這一道檢查時一樣,再從 _cli 往下走。擺不好就把原因寫進 ready 那條管道後結束——
++    母程序只認「剛好收到 1」,離開碼分不出「檢查回 3」與「檢查根本沒跑」。"""
++    import signal
++    try:
++        os.close(3)
++        if kind == "remind":
++            null = os.open(os.devnull, os.O_WRONLY)
++            os.dup2(null, 2)
++            os.close(null)
++        if seen:
++            os.dup2(seen[1], 1)
++            os.dup2(seen[1], 2)
++            os.close(seen[0])
++            os.close(seen[1])
++            sys.stdout.reconfigure(line_buffering=False)        # 在終端機提交時是逐行送;單獨跑時它接的是管道,不是逐行
++        sys.argv = [sys.argv[0], *args]
++        signal.signal(signal.SIGINT, was)
++        os.write(ready, b"1")
++        os.close(ready)
++    except BaseException as e:
++        try:
++            os.write(ready, f"{type(e).__name__}: {e}".encode("utf-8", "replace")[:4000])
++        finally:
++            os._exit(3)
++
++
++def _commit_checks_start():
++    """讀掛鉤遞來的檢查清單、確認能開子程序、回條寫「start」→ [(種類, 名稱, 參數), …]。做不到就丟例外,這時一道都還沒跑。"""
++    with open(5, "rb") as f:
++        parts = f.read().split(b"\0")
++    if parts[-2:] != [b"end", b""]:       # 產生清單的那一支中途停了;前半份的格式也是對的,不能當成後面沒有檢查
++        raise ValueError("檢查清單沒有收到結尾")
++    jobs, i = [], 0
++    while i < len(parts) - 2:
++        kind, label, n = parts[i].decode(), parts[i + 1], int(parts[i + 2])
++        args = [os.fsdecode(a) for a in parts[i + 3:i + 3 + n]]
++        i += 3 + n
++        if kind not in ("remind", "lint", "gate"):
++            raise ValueError(f"不認得的種類 {kind}")
++        jobs.append((kind, label, args))
++    if len(sys._current_frames()) != 1:
++        raise RuntimeError("已經有別的執行緒,開子程序不安全")
++    if not hasattr(os, "fork"):
++        raise RuntimeError("這個系統不能開子程序")
++    os.dup2(6, 2)
++    os.close(6)
++    os.write(3, b"start\n")
++    return jobs
++
++
++def _commit_checks_say(*pieces):
++    """併跑的母程序印字都走這裡。直接寫位元組、寫完就送出:檔名可能不是 UTF-8,沒送出的字會被下一個子程序帶走。"""
++    sys.stderr.buffer.write(b"".join(p if isinstance(p, bytes) else p.encode() for p in pieces))
++    sys.stderr.buffer.flush()
++
++
++def _commit_checks_one(kind, args, was):
++    """開一個子程序跑一道檢查 → (離開碼, 收下來的輸出;只有 lint 收)。子程序自己拿到 None,要一路返回。"""
++    told, ready = os.pipe()
++    seen = os.pipe() if kind == "lint" else None
++    pid = os.fork()
++    if pid == 0:
++        os.close(told)
++        _commit_checks_child(kind, args, was, ready, seen)
++        return None
++    os.close(ready)
++    with open(told, "rb") as f:
++        state = f.read()
++    text = b""
++    if seen:
++        os.close(seen[1])
++        with open(seen[0], "rb") as f:      # 讀到結尾才收子程序,不然輸出一大兩邊互等
++            text = f.read()
++    rc = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
++    if state != b"1":
++        raise RuntimeError("開好的子程序沒準備好:" + (state.decode("utf-8", "replace") or "沒說原因就結束了"))
++    return rc, text
++
++
++def _commit_checks_judge(kind, label, rc, text):
++    """一道檢查跑完:該講的講出來 → 這一道擋不擋。"""
++    import signal
++    if kind == "lint":
++        if rc:
++            lines = text.replace(b"\0", b"").rstrip(b"\n").split(b"\n")
++            _commit_checks_say("\n擋下:這篇筆記的格式檢查沒過——", label, b"\n", *(b"   " + ln + b"\n" for ln in lines))
++        return rc != 0
++    if rc < 0 and -rc not in (signal.SIGINT, signal.SIGPIPE):       # 單獨跑時 bash 會講;它對這兩個訊號不講
++        _commit_checks_say("這一道檢查沒跑完:「", label, f"」被訊號 {-rc} 結束\n")
++    return kind == "gate" and rc == 1
++
++
++def _commit_checks_fork():
++    """提交前的檢查併成一次啟動(家 Systems/提交檢查併跑):主程式載入一次,每道檢查各開一個子程序跑。只給提交前掛鉤用。
++    子程序會從這裡返回,sys.argv 已換成那道檢查的參數;母程序跑完就地結束,不會返回。
++    描述子由掛鉤接好:3 回條、5 檢查清單、6 掛鉤原本的標準錯誤。寫「start」之前失敗=一道都還沒跑,掛鉤會改成一道一道跑;
++    寫了之後自己出錯就不寫結論、離開碼 3,掛鉤一律擋下。"""
++    import signal
++    was = signal.getsignal(signal.SIGINT)       # 子程序要還原的
++    if was is not signal.SIG_IGN:
++        signal.signal(signal.SIGINT, signal.SIG_DFL)      # 按 Ctrl-C 時當場被訊號結束,掛鉤才會跟著停
++    try:
++        jobs = _commit_checks_start()
++        signal.signal(signal.SIGCHLD, signal.SIG_DFL)      # 被忽略的話系統會自己收走子程序:母程序等不到;檢查叫 git 失敗也會讀成成功,所以子程序不還原
++    except Exception as e:
++        print(f"commit-checks 只給提交前掛鉤用,這次沒有啟動:{type(e).__name__}: {e}", file=sys.stderr)       # 掛鉤那邊這時還接著空裝置
++        os._exit(2)
++
++    bad_notes, bad_gate, label = False, False, b""
++    try:
++        for kind, label, args in jobs:
++            if bad_gate or (bad_notes and kind != "lint"):
++                break
++            done = _commit_checks_one(kind, args, was)
++            if done is None:
++                return
++            bad = _commit_checks_judge(kind, label, *done)
++            bad_notes, bad_gate = bad_notes or (bad and kind == "lint"), bad and kind != "lint"
++        if bad_notes:       # 這段字與格式檢查沒過那一句,跟掛鉤一道一道跑時印的逐字相同(t_commit_batch_same_when_blocked 守)
++            _commit_checks_say("\n格式錯的筆記進了版控,之後的工具會讀錯(合約標記消失、連結變鬼節點)。照上面的提示修好再 commit。\n"
++                               "真的要先進去 → git commit --no-verify,並在訊息裡留一句為什麼。\n\n")
++        blocked = bad_notes or bad_gate
++        os.write(3, b"block\n" if blocked else b"pass\n")
++        os._exit(1 if blocked else 0)
++    except Exception as e:
++        try:
++            _commit_checks_say("提交前的檢查跑到「", label, f"」時出錯:{type(e).__name__}: {e}\n".encode("utf-8", "replace"))
++        finally:
++            os._exit(3)
++
++
+ def _cli():
+     """命令列入口:寫入被拒、紀錄檔讀不完整的信號若沒有被分派段接住,在這裡印「擋下」回 2,不讓它變成 traceback。
+-    不用裝飾器、也不讓各分派重新拋出(代碼審 r8 架構席:那是第二、三種接法);分派函式維持叫 main,精簡版產生器靠這個形狀刪指令。"""
++    不用裝飾器、也不讓各分派重新拋出(代碼審 r8 架構席:那是第二、三種接法);分派函式維持叫 main,精簡版產生器靠這個形狀刪指令。
++    例外是 commit-checks:要在 main() 清理環境之前就分出子程序,每道檢查才跟單獨叫時一樣(連當掉時印的層數)。"""
++    # ── commit-checks begin(精簡版產生器把這一段剝掉:它不帶提交前掛鉤要的這個指令)
++    if sys.argv[1:2] == ["commit-checks"]:
++        _commit_checks_fork()       # 只有子程序會回來
++    # ── commit-checks end ──
+     try:
+         return main()
+     except (WriteBlocked, _LedgerDamaged) as exc:      # 四本帳讀不完整:沒有自己接的指令統一在這裡講,不逐個指令包
+         print(f"擋下:{exc}", file=sys.stderr)
+         return 2
+     except _EvidenceBlocked as exc:
+         print(f"{_EVIDENCE_BLOCK}{exc}", file=sys.stderr)
+         return _EVIDENCE_RC
+     finally:
+         _evidence_release()
+diff --git a/scripts/lumos_tests/test_023_extract_span.py b/scripts/lumos_tests/test_023_extract_span.py
+index afa216a19..1a454f4b3 100644
+--- a/scripts/lumos_tests/test_023_extract_span.py
++++ b/scripts/lumos_tests/test_023_extract_span.py
+@@ -1726,30 +1726,27 @@ diff --git a/docs/lumos-toolchain-knowledge/Systems/pay.md b/docs/lumos-toolchai
+     # [delguard fix r1] 標頭行計數=實際命中的 distinct 符號數,不是被刪符號總數
+     root_hc, _gr_hc = _mk_delguard_headcount_repo()
+     r = sp.run([sys.executable, GRAPHCTL, "delguard", "--staged"],
+                capture_output=True, text=True, cwd=str(root_hc))
+     check("delguard 標頭計數=命中符號數(1個,非刪除總數2個)",
+           "1 個被刪符號" in r.stdout and "2 個被刪符號" not in r.stdout, r.stdout[:300])
+ 
+     # [delguard Task 7]pre-commit Gate DG 掛載＋排除域對齊斷言
+     hook = Path(GRAPHCTL).parent / "hooks" / "pre-commit"
+     ht = hook.read_text(encoding="utf-8")
+-    cond = "delguard --staged" in ht and "|| true" in ht.split("delguard --staged")[1][:40]
+-    check("delguard Gate DG 已掛 pre-commit", cond, "gate missing")
++    # 只提醒、不擋:檢查表那一行的種類是 remind;每種種類擋不擋由 t_commit_batch_kinds_same 實跑
++    check("delguard Gate DG 已掛 pre-commit", ht.count('"$1" remind "刪除傳播" delguard --staged\n') == 1, "gate missing")
+     # 排除域對齊:python 排除清單每一項都出現在 should_exclude 的 case 行裡
+     case_line = [l for l in ht.splitlines() if "node_modules" in l and "case" not in l][0]
+     for d in mod._DELGUARD_EXCLUDE_DIRS:
+         check(f"delguard 排除域對齊 pre-commit({d})", d.rstrip("/") in case_line, case_line)
+-    # [code-loop r1 M]Gate DG 條件必須連 scripts/lumos 存在也檢(未 vendored 的 repo 只有 python 也會跑)
+-    dg_block = ht.split("Gate DG")[1][:400]
+-    check("delguard Gate DG 條件含 -f scripts/lumos",
+-          '-f "$REPO_ROOT/scripts/lumos"' in dg_block, dg_block[:200])
++    # 沒有 scripts/lumos 的 repo 不叫主程式:t_commit_batch_without_lumos_calls_nothing
+ 
+     # ── [code-loop r1 修復波]釘測 ──────────────────────────────────────────
+     # [r1 A]排除域是路徑段比對,不是子字串:src/robin/ 不得被 bin/ 誤殺
+     DIFF_EXCL = """diff --git a/src/robin/Handler.kt b/src/robin/Handler.kt
+ --- a/src/robin/Handler.kt
+ +++ b/src/robin/Handler.kt
+ @@ -1,2 +1,1 @@
+ -    robinOnlySymbol()
+ diff --git a/node_modules/x/a.js b/node_modules/x/a.js
+ --- a/node_modules/x/a.js
+diff --git a/scripts/lumos_tests/test_027_slim_uninstall.py b/scripts/lumos_tests/test_027_slim_uninstall.py
+index 8ce74d8f1..c8e11f172 100644
+--- a/scripts/lumos_tests/test_027_slim_uninstall.py
++++ b/scripts/lumos_tests/test_027_slim_uninstall.py
+@@ -1698,20 +1698,22 @@ def t_slim_gen():
+     import tempfile as _tf
+     import re as _re
+     from pathlib import Path as _P
+     root = _P(_tf.mkdtemp(prefix="gctl-slimgen-"))
+     gen = str(_P(GRAPHCTL).parent / "slim-gen.py")
+     out = root / "lumos"
+ 
+     r = subprocess.run([sys.executable, gen, "--outfile", str(out)],
+                        capture_output=True, text=True)
+     check("slim-gen 真檔 rc0", r.returncode == 0, r.stdout + r.stderr)
++    check("產物沒有提交前併跑檢查的入口與函式(原檔有)", all(w in _P(GRAPHCTL).read_text(encoding="utf-8") and w not in out.read_text(encoding="utf-8")
++                                                               for w in ('== ["commit-checks"]', "def _commit_checks_fork")))
+ 
+     h = subprocess.run([sys.executable, str(out), "--help"], capture_output=True, text=True)
+     m = _re.search(r"\{([a-z0-9,\-]+)\}", h.stdout)
+     got = set(m.group(1).split(",")) if m else set()
+     keep = set("""append archive backlinks context contracts decision-add decision-reindex
+ decision-supersede decisions delguard doctor export guard links lint map new query recent
+ rel-cascade search set show stale stats sync-verified-by""".split())
+     check("產物 --help == 保留 26 支", got == keep, f"多={sorted(got-keep)} 少={sorted(keep-got)}")
+ 
+     c = subprocess.run([sys.executable, "-W", "error::SyntaxWarning",
+diff --git a/scripts/lumos_tests/test_046_impact_home.py b/scripts/lumos_tests/test_046_impact_home.py
+index b1c2b9aa2..ba69bd947 100644
+--- a/scripts/lumos_tests/test_046_impact_home.py
++++ b/scripts/lumos_tests/test_046_impact_home.py
+@@ -1744,20 +1744,22 @@ def _nh_run_hook(root, hook, stdin=None):
+                input=stdin, capture_output=True, text=True, env=env, timeout=180)
+     return r.returncode, r.stdout + r.stderr
+ 
+ 
+ def t_precommit_runs_home_check():
+     """[S25] 提交前掛鉤在逐篇格式檢查之後、「改程式沒動圖譜」之前呼叫 home check --staged;擋下就不提交;合併提交跳過。"""
+     print("t_precommit_runs_home_check")
+     hook_txt = (Path(GRAPHCTL).resolve().parent / "hooks" / "pre-commit").read_text(encoding="utf-8")
+     i_l, i_h, i_3 = hook_txt.find("# Gate L:"), hook_txt.find("home check --staged"), hook_txt.find("# Gate 3:")
+     check("①位置:逐篇格式檢查之後、改程式沒動圖譜那道之前", 0 <= i_l < i_h < i_3, f"{i_l} {i_h} {i_3}")
++    runs = [hook_txt.find(s) for s in ('"$REPO_ROOT/scripts/lumos" commit-checks', "_lumos_checks_block _lumos_check_run")]
++    check("①檢查表併跑與一道一道跑,兩個叫它的地方都在「改程式沒動圖譜」那道之前", all(i_h < i < i_3 for i in runs), f"{i_h} {runs} {i_3}")
+     calls = [l for l in hook_txt.splitlines() if "--sync-only" in l and not l.lstrip().startswith("#")]
+     check("②舊的反引號點名(impact --sync-only)不再被呼叫,改由 home check 照家算", not calls, str(calls))
+     root = _nh_hook_repo()
+     _nh_base(root)
+     _nh_file(root, "src/c.py")
+     (root / "docs" / "kg-knowledge" / "Verification" / "v.md").write_text(
+         "---\ntype: verification\nstatus: pass\ndate: 2026-09-11\nvalid_under: x\nrevalidate_when: x\ntags:\n  - type/verification\n  - status/pass\n---\n# v\n", encoding="utf-8")
+     _nh_git(root, "add", "-A")
+     rc, out = _nh_run_hook(root, "pre-commit")
+     check("③新增沒家的檔、同時有圖譜筆記加進索引 → 仍然擋(不會被改程式沒動圖譜那道提早放行)", rc == 1 and "c.py" in out, out[-600:])
+diff --git a/scripts/lumos_tests/test_commit_batch.py b/scripts/lumos_tests/test_commit_batch.py
+new file mode 100644
+index 000000000..3869faad8
+--- /dev/null
++++ b/scripts/lumos_tests/test_commit_batch.py
+@@ -0,0 +1,538 @@
++# SPDX-FileCopyrightText: 2026 Enzo Hsieh
++# SPDX-License-Identifier: MIT
++# test_commit_batch:提交前的檢查併成一次啟動(scripts/hooks/pre-commit 的檢查表與主程式的 commit-checks)。由 scripts/test_lumos.py 在它自己的命名空間裡載入,不單獨執行。
++# 條款與預期值在圖譜 Projects/提交檢查併成一次啟動_計劃。多數測試用假的主程式:把真的那幾個函式原文搬進去、檢查換成會照指示做事的假檢查;
++# 名字帶 real 的輔助函式才開真的主程式。「逐次」=設 LUMOS_COMMIT_SEQUENTIAL,「併跑」=不設。
++# ruff: noqa: F821
++import json as _cb_json
++import os as _cb_os
++import re as _cb_re
++import signal as _cb_signal
++import subprocess as _cb_sp
++import time as _cb_time
++
++_CB_SEQ = "照 LUMOS_COMMIT_SEQUENTIAL 的設定,這次一道一道跑,檢查一道都不少\n"
++_CB_FELL = _cb_re.compile(r"^併跑沒有啟動\(離開碼 \d+\),這次改成一道一道跑,檢查一道都不少\n", _cb_re.M)
++_CB_OWN = "擋下:提交前的檢查程式自己沒跑完"
++_CB_FIVE = ("cochange", "delguard", "lint", "home", "note-shape")
++_CB_KIND = dict(zip(_CB_FIVE, ("remind", "remind", "lint", "gate", "gate")))
++
++_CB_HEAD = '''import json, os, signal, subprocess, sys, time
++class WriteBlocked(Exception): pass
++class _LedgerDamaged(Exception): pass
++class _EvidenceBlocked(Exception): pass
++_EVIDENCE_BLOCK, _EVIDENCE_RC = "", 2
++STATE = "clean"
++def _evidence_release(): pass
++def _boom(*a): raise OSError("故意的")
++def log(**kw):
++    fd = os.open(os.environ["CB_LOG"], os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
++    os.write(fd, (json.dumps(kw) + "\\n").encode())
++    os.close(fd)
++log(load=sys.argv[1:2])
++def main():
++    global STATE
++    a = sys.argv[1:]
++    if a == ["python-path"]:
++        print(sys.executable)
++        return 0
++    if a[0] not in ("cochange", "delguard", "lint", "home", "note-shape"):
++        print("不認得", a[0], file=sys.stderr)
++        return 2
++    log(args=a)
++    print("第一行", a[0])
++    print("講一句", a[0], file=sys.stderr)
++    print("第二行", a[0])
++    what, _, n = json.loads(os.environ.get("CB_ACT", "{}")).get(a[0], "rc:0").partition(":")
++    if what == "rc": return int(n)
++    if what == "raise": raise {"RuntimeError": RuntimeError, "WriteBlocked": WriteBlocked}[n]("故意的")
++    if what == "exit": os._exit(int(n))
++    if what == "kill":
++        if n != "9": signal.signal(int(n), signal.SIG_DFL)
++        os.kill(os.getpid(), int(n)); time.sleep(5)
++    if what == "big": print("字" * int(n)); return 1
++    if what == "blank": print("\\n\\n  中間\\0有空位元組\\n\\n"); return 1
++    if what == "sleep": time.sleep(float(n))
++    if what == "call": log(call=subprocess.run(["sh", "-c", "exit " + n]).returncode)
++    if what == "background" and not os.fork():
++        null = os.open(os.devnull, os.O_RDWR)
++        for fd in (0, 1, 2): os.dup2(null, fd)
++        log(pid=os.getpid())
++        time.sleep(float(n))
++        os._exit(0)
++    if what == "dirty":
++        os.environ["CB_DIRTY"] = os.environ["TMPDIR"] = "/"
++        os.umask(0)
++        signal.signal(signal.SIGTERM, signal.SIG_IGN)
++        STATE = "dirty"
++        os.chdir("/")
++    if what == "look":
++        mask = os.umask(0)
++        log(look=[os.environ.get("CB_DIRTY"), os.environ.get("TMPDIR"), os.getcwd(), mask, str(signal.getsignal(signal.SIGTERM)), str(signal.getsignal(signal.SIGINT)), STATE])
++    return 0
++''' + _HOOK_API_FAKE
++
++
++def _cb_hook_text():
++    return (Path(GRAPHCTL).resolve().parent / "hooks" / "pre-commit").read_text(encoding="utf-8")
++
++
++def _cb_swap(text, old, new):
++    """換掉剛好出現一次的那段;沒換到就當場紅,不然「改壞了也沒事」會是假的。"""
++    if text.count(old) != 1:
++        raise AssertionError(f"要換的那段出現 {text.count(old)} 次:{old}")
++    return text.replace(old, new)
++
++
++def _cb_prog():
++    """假的主程式:真的 _cli 與併跑那幾個函式的原文,加上照 CB_ACT 做事的假檢查。"""
++    src = Path(GRAPHCTL).read_text(encoding="utf-8")
++    parts = [_CB_HEAD]
++    for name in (*_cb_re.findall(r"^def (_commit_checks_\w+)", src, _cb_re.M), "_cli"):
++        at = src.index(f"\ndef {name}(") + 1
++        parts.append(src[at:_cb_re.compile(r"\n(?=[^\s#)])").search(src, at).start()] + "\n")
++    return "\n\n".join(parts) + '\n\nif __name__ == "__main__":\n    sys.exit(_cli())\n'
++
++
++def _cb_guard():
++    if sys.platform == "win32":
++        raise _SrcOnly("Windows 沒有 fork,不併跑,這段沒驗到")
++
++
++class _CbBox:
++    """一個測試專案:有一篇筆記、一支程式檔等著提交,scripts/lumos 是假的主程式。hook 給字串就用那份掛鉤。"""
++
++    def __init__(self, notes=("Systems/甲",), prog=None, hook=None, root=None):
++        self.root = root or Path(tempfile.mkdtemp(prefix="gctl-commitbatch-"))
++        self.box = Path(tempfile.mkdtemp(prefix="gctl-commitbatch-"))
++        self.hook, self.log, self.root_env = self.box / "hook", self.box / "log", {}
++        self.hook.write_text(hook or _cb_hook_text(), encoding="utf-8")
++        _nh_git(self.root, "init", "-q")
++        if prog != "real":
++            _nh_file(self.root, "scripts/lumos", prog or _cb_prog())
++            (self.root / "docs" / "kg-knowledge").mkdir(parents=True)
++            for n in notes:
++                _nh_file(self.root, f"docs/kg-knowledge/{n}.md", "x\n")
++            _nh_file(self.root, "src/a.py")
++            _nh_git(self.root, "add", "-A")
++
++    def env(self, seq=False, act=None, **more):
++        e = {k: v for k, v in _cb_os.environ.items() if not k.startswith(("LUMOS_", "CB_"))}
++        e.update(LUMOS_PYTHON=sys.executable, CB_LOG=str(self.log), CB_ACT=_cb_json.dumps(act or {}))
++        e.update({"LUMOS_COMMIT_SEQUENTIAL": "1"} if seq else {})
++        e.update(more)
++        return {k: v for k, v in e.items() if v is not None}
++
++    def start(self, seq=False, act=None, merged=False, ignore=None, **more):
++        self.log.unlink(missing_ok=True)
++
++        def signals():      # 測試自己可能是在背景跑的,那時 SIGINT 一開始就被忽略
++            for s in (_cb_signal.SIGINT, _cb_signal.SIGHUP, _cb_signal.SIGTERM):
++                _cb_signal.signal(s, _cb_signal.SIG_IGN if s == ignore else _cb_signal.SIG_DFL)
++        return _cb_sp.Popen(["bash", str(self.hook)], cwd=self.root, env=self.env(seq, act, **more), stdin=_cb_sp.DEVNULL, stdout=_cb_sp.PIPE,
++                            stderr=_cb_sp.STDOUT if merged else _cb_sp.PIPE, start_new_session=True, preexec_fn=signals)
++
++    def run(self, seq=False, act=None, merged=False, timeout=170, **more):
++        """→ (離開碼, 標準輸出, 標準錯誤);merged 時兩種輸出都在第二格。"""
++        p = self.start(seq, act, merged, **more)
++        try:
++            out, err = p.communicate(timeout=timeout)
++        except _cb_sp.TimeoutExpired:
++            _cb_os.killpg(p.pid, _cb_signal.SIGKILL)
++            raise
++        return p.returncode, out.decode("utf-8", "surrogateescape"), (err or b"").decode("utf-8", "surrogateescape")
++
++    def logged(self, key):
++        lines = self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
++        return [d[key] for d in map(_cb_json.loads, lines) if key in d]
++
++    def ran(self):
++        """依序跑了哪幾道(參數整份)。"""
++        return self.logged("args")
++
++    def both(self, label, act=None, tidy=lambda text: text, mix=True, **more):
++        """逐次與併跑各跑一次分開收、一次併成一條收,離開碼、輸出、跑到哪幾道都要相同 → 併跑分開收那次的結果。"""
++        got = {}
++        for seq in (True, False):
++            rc, out, err = self.run(seq, act, **more)
++            ran = self.ran()
++            rc2, mixed, _ = self.run(seq, act, merged=True, **more) if mix else (rc, _CB_SEQ * seq, "")
++            if seq:
++                check(f"{label}:用了開關剛好講一句", err.count(_CB_SEQ) == 1 and mixed.count(_CB_SEQ) == 1, err[-600:])
++                err, mixed = err.replace(_CB_SEQ, ""), mixed.replace(_CB_SEQ, "")
++            else:
++                check(f"{label}:真的是併跑", self.logged("load") in ([], [["commit-checks"]]) and not _CB_FELL.search(err), f"{self.logged('load')} {err[-600:]}")
++            got[seq] = (rc, out, tidy(err), rc2, tidy(mixed), ran)
++        check(f"{label}:離開碼、兩種輸出、先後、跑到哪幾道都跟逐次相同", got[True] == got[False], f"逐次 {got[True]}\n併跑 {got[False]}"[-3000:])
++        return got[False]
++
++
++def _cb_real():
++    """真的主程式、一支有家的檔,已提交過一次。"""
++    root = _nh_hook_repo()
++    _nh_base(root)
++    return _CbBox(prog="real", root=root)
++
++
++def t_commit_batch_same_when_pass():
++    """[S1] 全部通過(含刪除傳播有話要說)時,併跑跟逐次的離開碼、標準輸出、標準錯誤、合併後的先後逐字相同;終端機與不緩衝時也是。"""
++    print("t_commit_batch_same_when_pass")
++    _cb_guard()
++    real = _cb_real()
++    _nh_file(real.root, "src/a.py", "def refreshPaywayCredentials():\n    return 1\n")
++    _nh_node(real.root, "A", about=["src/a.py"], body="實作在 `src/a.py`,refreshPaywayCredentials 撈一次憑證。")
++    _nh_commit(real.root, "有函式")
++    _nh_file(real.root, "src/a.py", "x = 2\n")
++    _nh_node(real.root, "A", about=["src/a.py"], body="實作在 `src/a.py`,refreshPaywayCredentials 撈一次憑證。改一句。")
++    _nh_git(real.root, "add", "-A")
++    rc, out, err_, *_ = real.both("①真的主程式")
++    check("①提交成立,而且刪除傳播真的有話說", rc == 0 and "refreshPaywayCredentials" in out, f"{rc} {out[-600:]} {err_[-900:]}")
++    box = _CbBox()
++    box.both("②假的主程式,走管道")
++    box.both("③不緩衝", PYTHONUNBUFFERED="1")
++    import pty
++    seen = []
++    for seq in (True, False):
++        top, end = pty.openpty()
++        p = _cb_sp.Popen(["bash", str(box.hook)], cwd=box.root, env=box.env(seq, {"lint": "rc:1"}), stdin=_cb_sp.DEVNULL, stdout=end, stderr=end, start_new_session=True)
++        _cb_os.close(end)
++        got = b""
++        while True:
++            try:
++                piece = _cb_os.read(top, 65536)
++            except OSError:     # Linux 上另一頭全關了是用錯誤講的
++                break
++            if not piece:
++                break
++            got += piece
++        _cb_os.close(top)
++        seen.append((p.wait(), got.decode("utf-8").replace("\r\n", "\n").replace(_CB_SEQ, "")))
++    check("④假終端機裡也逐字相同", seen[0] == seen[1] and seen[0][0] == 1 and "第二行 lint" in seen[0][1], str(seen)[-2000:])
++
++
++def t_commit_batch_launches_once():
++    """[S2] 一次提交 0、1、3 篇筆記,主程式都只啟動一次;逐次是 5、6、8 次。"""
++    print("t_commit_batch_launches_once")
++    _cb_guard()
++    for notes, want in (((), 5), (("Systems/甲",), 6), (("Systems/甲", "Systems/乙", "Issues/甲"), 8)):
++        box = _CbBox(notes)
++        # 沒有筆記的提交會被最後那道純 shell 的檢查擋下(改程式沒動筆記),兩條路一樣
++        rcs = box.run()[0], len(box.logged("load")), box.run(seq=True)[0], len(box.logged("load"))
++        check(f"{len(notes)} 篇筆記:併跑 1 次、逐次 {want} 次", rcs == (int(not notes), 1, int(not notes), want), str(rcs))
++
++
++def t_commit_batch_same_when_blocked():
++    """[S3] 日期加引號、格式、每支檔有家、筆記形狀各擋一次:離開碼與輸出跟逐次相同,後面的檢查一道都沒跑。"""
++    print("t_commit_batch_same_when_blocked")
++    _cb_guard()
++    a = ("docs/kg-knowledge/Systems/A.md", "實作在")
++    for label, edit, want in (
++            ("日期加引號", lambda r: _nh_file(r, a[0], (r / a[0]).read_text(encoding="utf-8").replace("created: 2026-09-11", 'created: "2026-09-11"')), "日期欄位被加上了引號"),
++            ("格式", lambda r: _nh_file(r, a[0], (r / a[0]).read_text(encoding="utf-8").replace("type: system", "type: 沒這種")), "擋下:這篇筆記的格式檢查沒過——" + a[0]),
++            ("每支檔有家", lambda r: _nh_file(r, "src/c.py"), "c.py"),
++            ("筆記形狀", lambda r: _nh_file(r, a[0], (r / a[0]).read_text(encoding="utf-8") + "\n新寫 `src/a.py:1`\n"), "程式行號引用")):
++        real = _cb_real()
++        edit(real.root)
++        _nh_git(real.root, "add", "-A")
++        rc, out, err, *_ = real.both(label, mix=False)
++        check(f"{label}:真的擋了", rc == 1 and want in out + err, f"{rc} {(out + err)[-800:]}")
++    box = _CbBox()
++    _nh_file(box.root, "docs/kg-knowledge/Systems/甲.md", 'created: "2026-09-11"\n')
++    _nh_git(box.root, "add", "-A")
++    for name, act, last in (("日期加引號", {}, 2), ("格式", {"lint": "rc:1"}, 3), ("每支檔有家", {"home": "rc:1"}, 4), ("筆記形狀", {"note-shape": "rc:1"}, 5)):
++        if last == 3:
++            _nh_file(box.root, "docs/kg-knowledge/Systems/甲.md", "x\n")
++            _nh_git(box.root, "add", "-A")
++        rc, *_, ran = box.both(name + "(假的主程式)", act)
++        check(f"{name}:擋下之後的檢查一道都沒跑", rc == 1 and [x[0] for x in ran] == list(_CB_FIVE[:last]), str(ran))
++
++
++def t_commit_batch_same_when_many_block():
++    """[S4] 好幾道同時要擋:只印逐次會印的那一道;兩篇格式都錯時兩篇都印。"""
++    print("t_commit_batch_same_when_many_block")
++    _cb_guard()
++    real = _cb_real()
++    for n in "AB":
++        p = f"docs/kg-knowledge/Systems/{n}.md"
++        _nh_file(real.root, p, (real.root / p).read_text(encoding="utf-8").replace("type: system", "type: 沒這種") + "\n新寫 `src/a.py:1`\n")
++    _nh_file(real.root, "src/c.py")
++    _nh_git(real.root, "add", "-A")
++    rc, out, err, *_ = real.both("兩篇格式錯、有沒家的檔、有行號引用", mix=False)
++    check("兩篇都印,後兩道沒開口", rc == 1 and err.count("格式檢查沒過——") == 2 and "c.py" not in out + err and "程式行號引用" not in out + err, (out + err)[-1500:])
++
++
++def t_commit_batch_same_when_check_crashes():
++    """[S5] 某一道丟例外、用別的離開碼結束、被訊號結束:離開碼與後續跟逐次相同;被訊號結束時講是哪一道(SIGINT 不多印,跟 bash 一樣)。"""
++    print("t_commit_batch_same_when_check_crashes")
++    _cb_guard()
++    box = _CbBox()
++    ours, bashs = _cb_re.compile(r"^這一道檢查沒跑完:「(.+)」被訊號 (\d+) 結束\n", _cb_re.M), _cb_re.compile(r"^.*line \d+: +\d+ Killed.*\n", _cb_re.M)
++    for name in _CB_FIVE:
++        for how in ("raise:RuntimeError", "raise:WriteBlocked", "exit:7", "kill:9", "kill:2"):
++            stops = _CB_KIND[name] == "lint" or (_CB_KIND[name] == "gate" and how == "raise:RuntimeError")
++            rc, out, err, *_, ran = box.both(f"{name} {how}", {name: how}, tidy=lambda s: bashs.sub("", ours.sub("", s)))
++            check(f"{name} {how}:{'擋' if stops else '往下走'}", rc == int(stops) and ran[-1][0] == (name if stops else "note-shape"), f"{rc} {ran}")
++        _, _, err = box.run(act={name: "kill:9"})
++        check(f"{name} 被強制結束:{'照舊不講' if name == 'lint' else '講是哪一道'}", [m[1] for m in ours.findall(err)] == ([] if name == "lint" else ["9"]), err[-600:])
++        _, _, err = box.run(act={name: "kill:2"})
++        check(f"{name} 被 SIGINT 結束:不多印", not ours.search(err), err[-600:])
++    rc, _, err, *_ = box.both("home kill:13", {"home": "kill:13"})
++    check("被 SIGPIPE 結束:也不多印", rc == 0 and not ours.search(err), err[-600:])
++
++
++def t_commit_batch_same_when_deadline():
++    """[S6] 刪除傳播提醒超過自己的期限:跟逐次一樣印降級的提醒、後面照跑。那一句有兩種寫法(看 git 來不來得及回),收任一種。"""
++    print("t_commit_batch_same_when_deadline")
++    _cb_guard()
++    real = _cb_real()
++    _nh_file(real.root, "src/a.py", "y = 2\n")
++    _nh_git(real.root, "add", "-A")
++    got = [real.run(seq, LUMOS_DELGUARD_DEADLINE="0") for seq in (True, False)]
++    # 這次沒動筆記,最後由純 shell 那道擋下,證明前面都放行了
++    check("兩條路都印降級的提醒、走到最後一道", all(rc == 1 and "降級" in out and "知識筆記一個字都沒動" in err for rc, out, err in got), str(got)[-2500:])
++    check("併跑沒有退回逐次", not _CB_FELL.search(got[1][2]), got[1][2][-600:])
++
++
++def t_commit_batch_interrupt_stops():
++    """[S7] 檢查跑到一半或還在讀清單時收到中斷:掛鉤以同一個訊號結束、後面不跑、不留程序;訊號原本被忽略時照樣跑完。"""
++    print("t_commit_batch_interrupt_stops")
++    _cb_guard()
++    slow = _cb_swap(_cb_prog(), 'with open(5, "rb") as f:', 'time.sleep(30)\n    with open(5, "rb") as f:')
++    INT, TERM, HUP = _cb_signal.SIGINT, _cb_signal.SIGTERM, _cb_signal.SIGHUP
++    for label, sig, ignore, prog, naps in (("Ctrl-C", INT, None, None, 30), ("SIGTERM", TERM, None, None, 30), ("讀清單時 Ctrl-C", INT, None, slow, 30),
++                                           ("SIGHUP 被忽略", HUP, HUP, None, 3), ("SIGINT 被忽略", INT, INT, None, 3)):
++        box = _CbBox(prog=prog)
++        p = box.start(act={"home": f"sleep:{naps}"}, merged=True, ignore=ignore)
++        until = _cb_time.monotonic() + 60
++        while _cb_time.monotonic() < until and not (box.logged("load") if prog else "home" in [x[0] for x in box.ran()]):
++            _cb_time.sleep(0.05)
++        _cb_time.sleep(0.5)
++        _cb_os.killpg(p.pid, sig)
++        t0 = _cb_time.monotonic()
++        out = p.communicate(timeout=60)[0].decode()
++        took, ran = _cb_time.monotonic() - t0, [x[0] for x in box.ran()]
++        if ignore:
++            check(f"{label}:全部跑完、放行", p.returncode == 0 and ran == list(_CB_FIVE), f"{p.returncode} {ran} {out[-600:]}")
++            continue
++        check(f"{label}:掛鉤被同一個訊號結束", p.returncode == -sig, f"{p.returncode} {out[-600:]}")
++        # wall-ok 逾時 正常1 壞了30:假檢查睡 30 秒,沒被訊號停住就會等到它睡醒
++        check(f"{label}:後面的檢查沒跑、沒改走逐次", ran == ([] if prog else list(_CB_FIVE[:4])) and not _CB_FELL.search(out) and took < 20, f"{ran} {took} {out[-600:]}")
++        check(f"{label}:不多印併跑自己的錯誤堆疊", "_commit_checks_fork" not in out, out[-900:])
++        left = "?"
++        for _ in range(40):
++            left = _cb_sp.run(["pgrep", "-g", str(p.pid)], capture_output=True, text=True).stdout.split()
++            if not left:
++                break
++            _cb_time.sleep(0.1)
++        check(f"{label}:沒有留下程序", not left, str(left))
++
++
++def t_commit_batch_no_carry_over():
++    """[S8] 前一道改了環境變數、目前目錄、暫存位置、檔案權限遮罩、訊號處理方式、模組裡的變數,下一道看不到;看到的跟逐次相同。"""
++    print("t_commit_batch_no_carry_over")
++    _cb_guard()
++    box, seen = _CbBox(), []
++    for seq in (True, False):
++        check("提交成立", box.run(seq, {"cochange": "dirty", "note-shape": "look"})[0] == 0)
++        seen += box.logged("look")
++    check("最後一道看到的跟逐次相同,而且是乾淨的", len(seen) == 2 and seen[0] == seen[1] and seen[1][0] is None and seen[1][-1] == "clean", str(seen))
++    # 「子程序結束」的訊號被忽略時,系統會自己收走子程序:母程序等不到;檢查再叫別的程式,失敗也會讀成成功
++    head = "def main():\n    global STATE"
++    box = _CbBox(prog=_cb_swap(_cb_prog(), head, "signal.signal(signal.SIGCHLD, signal.SIG_IGN)\n" + head))
++    rc, *_ = box.both("子程序結束的訊號原本被忽略", {"note-shape": "call:7"}, mix=False, timeout=60)
++    check("子程序結束的訊號原本被忽略:照樣放行,檢查叫別的程式失敗時讀得到失敗", rc == 0 and box.logged("call") == [7], str(box.logged("call")))
++
++
++def t_commit_batch_own_failure_blocks():
++    """[S9] 寫了「開始」之後併跑自己出錯(開不了子程序、子程序準備失敗、母程序被強制結束、離開碼跟回條對不上):一律擋下、講是檢查程式自己沒跑完,
++    並印出一道不少的跑法;照著跑就能提交。"""
++    print("t_commit_batch_own_failure_blocks")
++    _cb_guard()
++    prog = _cb_prog()
++    start, end, ready = 'os.write(3, b"start\\n")', 'os.write(3, b"block\\n" if blocked else b"pass\\n")', "signal.signal(signal.SIGINT, was)"
++    bad = [("開不了子程序", _cb_swap(prog, "pid = os.fork()", "pid = _boom()"), {}, "漏改夥伴檔"),
++           ("母程序被強制結束", _cb_swap(prog, start, start + "; os.kill(os.getpid(), 9)"), {}, None),
++           ("離開碼 0 但沒寫結論", _cb_swap(prog, end, "pass"), {}, None),
++           ("離開碼 0 但結論是擋下", _cb_swap(prog, end, 'os.write(3, b"block\\n")'), {}, None)]
++    setup = _cb_swap(prog, ready, f'_boom() if args[0] == os.environ.get("CB_BAD") else {ready}')
++    bad += [(f"{n} 的子程序準備失敗", setup, {"CB_BAD": n}, w) for n, w in zip(_CB_FIVE, ("漏改夥伴檔", "刪除傳播", "docs/kg-knowledge/Systems/甲.md", "每支檔有家", "筆記形狀"))]
++    for label, text, env, named in bad:
++        box = _CbBox(prog=text)
++        rc, out, err = box.run(**env)
++        check(f"{label}:擋下、講是自己沒跑完、印跑法", rc == 1 and err.count(_CB_OWN) == 1 and "LUMOS_COMMIT_SEQUENTIAL=1 git commit" in err and not _CB_FELL.search(err), f"{rc} {err[-900:]}")
++        if named:
++            check(f"{label}:講是哪一道與原因", f"「{named}」" in err and "故意的" in err, err[-900:])
++        rc, _, err = box.run(seq=True, **env)
++        check(f"{label}:照印的跑法再跑一次就過", rc == 0 and [x[0] for x in box.ran()] == list(_CB_FIVE), f"{rc} {err[-600:]}")
++
++
++def t_commit_batch_background_child_no_hang():
++    """[S10] 檢查留下一個還在跑、沒握著掛鉤輸出的背景程序:掛鉤照常結束,用管道收輸出的程式也讀得到結尾。"""
++    print("t_commit_batch_background_child_no_hang")
++    _cb_guard()
++    box = _CbBox()
++    t0 = _cb_time.monotonic()
++    rc, _, err = box.run(act={"cochange": "background:50"}, timeout=60)
++    took = _cb_time.monotonic() - t0
++    for pid in box.logged("pid"):
++        _cb_os.kill(pid, _cb_signal.SIGKILL)
++    # wall-ok 逾時 正常3 壞了50:背景程序睡 50 秒,描述子被它握住的話會一直等到它結束
++    check("沒等背景程序", rc == 0 and took < 25 and len(box.logged("pid")) == 1 and not _CB_FELL.search(err), f"{rc} {took} {err[-600:]}")
++
++
++def t_commit_batch_fallback_sequential():
++    """[S11] 不能併跑時走逐次、離開碼相同:Windows、LUMOS_PYTHON 不能用時一字不差;試過沒啟動的只多一句;清單不完整不會被當成沒有那道檢查。"""
++    print("t_commit_batch_fallback_sequential")
++    _cb_guard()
++    prog, hook, act = _cb_prog(), _cb_hook_text(), {"note-shape": "rc:1"}
++
++    def once(label, box, said, want_rc, **env):
++        rc, out, err = box.run(act=act, **env)
++        ran = box.ran()
++        if not said:
++            check(f"{label}:沒有試併跑", box.logged("load")[:1] == [["python-path"]], str(box.logged("load")))
++        rc2, out2, err2 = box.run(seq=True, act=act, **env)
++        check(f"{label}:{'多一句' if said else '不多話'}", len(_CB_FELL.findall(err)) == said, err[-600:])
++        check(f"{label}:其餘跟逐次相同、離開碼 {want_rc}", (rc, out, _CB_FELL.sub("", err), ran) == (rc2, out2, err2.replace(_CB_SEQ, ""), box.ran()) and rc == want_rc,
++              f"{rc} {err[-800:]}\n逐次 {rc2} {err2[-800:]}")
++        return ran
++
++    once("Windows", _CbBox(), 0, 1, OSTYPE="msys")
++    once("LUMOS_PYTHON 不存在", _CbBox(), 0, 1, LUMOS_PYTHON="/nonexistent/python3.14")
++    once("主程式沒有這個指令", _CbBox(prog=_cb_swap(prog, '["commit-checks"]', '["別的"]')), 1, 1)
++    check("主程式有語法錯:沒跑任何一道", once("主程式有語法錯", _CbBox(prog=prog + "def (\n"), 1, 1) == [])
++    box = _CbBox()
++    old = box.box / "python3"
++    old.write_text(f'#!/bin/sh\n[ "$1" = -c ] && exec "{sys.executable}" "$@"\necho "版本太舊" >&2\nexit 2\n', encoding="utf-8")
++    old.chmod(0o755)
++    check("只有舊版 Python:沒跑任何一道", once("只有舊版 Python", box, 1, 1, LUMOS_PYTHON=str(old)) == [])
++    cut = _cb_swap(hook, "printf 'end\\0'", ":")
++    check("清單少了結尾:最後一道有跑到", once("清單少了結尾", _CbBox(hook=cut), 1, 1)[-1][0] == "note-shape")
++    check("清單是空的:最後一道有跑到", once("清單是空的", _CbBox(hook=_cb_swap(hook, "5< <(_lumos_checks_list)", "5</dev/null")), 1, 1)[-1][0] == "note-shape")
++    head = "def main():\n    global STATE"
++    once("已經有別的執行緒", _CbBox(prog=_cb_swap(prog, head, "import threading\nif sys.argv[1:2] == ['commit-checks']: threading.Thread(target=time.sleep, args=(3,), daemon=True).start()\n" + head)), 1, 1)
++    once("這個系統不能開子程序", _CbBox(prog=_cb_swap(prog, head, "del os.fork\n" + head)), 1, 1)
++    rc, _, err = box.run(act=act)
++    check("對照:條件都好時併跑", rc == 1 and box.logged("load") == [["commit-checks"]], err[-600:])
++    # 主程式開頭發現版本太舊時會換 3.14 把自己重跑一次(execv);清單與回條要接得過去
++    again = _cb_swap(prog, "log(load=sys.argv[1:2])\n", "if os.environ.get('CB_AGAIN') != '1':\n    os.environ['CB_AGAIN'] = '1'\n    os.execv(sys.executable, [sys.executable, *sys.argv])\nlog(load=sys.argv[1:2])\n")
++    check("換 Python 重跑自己之後照樣併跑", _CbBox(prog=again).both("換 Python 重跑自己", act, mix=False)[0] == 1)
++
++
++def t_commit_batch_note_list():
++    """[S12] 幾千篇筆記,檔名、專案路徑有特別的字,同名筆記、兩個圖譜資料夾:併跑查到的篇目與印出的路徑跟逐次相同。"""
++    print("t_commit_batch_note_list")
++    _cb_guard()
++    odd = ["Systems/有 空白", "Systems/甲", "Issues/甲", "Systems/a\u2028b", "Systems/back\\slash", 'Systems/quo"te', "Systems/-n", "Systems/$(x) `y` *"]
++    box = _CbBox(odd, root=Path(tempfile.mkdtemp(prefix="gctl-commit batch 有空白-")))
++    _nh_file(box.root, "docs/zz-knowledge/Systems/別的圖譜.md", "x\n")
++    try:
++        with open(_cb_os.fsencode(str(box.root / "docs" / "kg-knowledge" / "Systems")) + b"/\xff.md", "wb") as f:
++            f.write(b"x\n")
++    except OSError:
++        pass        # macOS 不收不是 UTF-8 的檔名
++    _nh_git(box.root, "add", "-A")
++    rc, _, err, *_, ran = box.both("特別的檔名", {"lint": "rc:1"})
++    names = [x[1] for x in ran if x[0] == "lint"]
++    check("特別的檔名都查到,帶雙引號與反斜線的照舊不查", rc == 1 and {"Systems/有 空白", "Systems/甲", "Issues/甲", "Systems/a\u2028b", "Systems/-n"} <= set(names)
++          and not any('"' in n or "\\" in n or "別的圖譜" in n for n in names), str(names))
++    check("同名的兩篇印得出是哪一篇", all(f"格式檢查沒過——docs/kg-knowledge/{n}/甲.md\n" in err for n in ("Systems", "Issues")), err[-1500:])
++    want = [f"Systems/筆記{i:04d}" for i in range(3000)]
++    many = _CbBox(want)
++    rc, _, err = many.run()
++    check("3000 篇一篇不差", rc == 0 and [x[1] for x in many.ran() if x[0] == "lint"] == want and many.logged("load") == [["commit-checks"]], f"{rc} {len(many.ran())} {err[-600:]}")
++
++
++def _cb_table_problems(hook):
++    """掛鉤的檢查表有沒有走樣:每道檢查只能寫在表裡,上線點字樣要連著出現在不是註解的行。回問題清單。"""
++    m = _load_lumos_inproc()
++    code = [ln for ln in hook.splitlines() if not ln.lstrip().startswith("#")]
++    bad = [f"表外直接叫主程式:{ln.strip()}" for ln in code if (hit := _cb_re.search(r'scripts/lumos"\s+(\S+)', ln)) and hit[1] not in ("python-path", "commit-checks", '"$@"', "&&", "]", "]];")]
++    bad += [f"{mark} 出現 {n} 次" for mark in (m._NODEHOME_GOLIVE_MARK, m._NOTE_SHAPE_GOLIVE_MARK) if (n := sum(mark in ln for ln in code)) != 1]
++    return bad + [f"--slots 沒緊接著:{ln.strip()}" for ln in code if "--slots" in ln and m._SLOTS_GOLIVE_MARK not in ln]
++
++
++def t_commit_batch_single_check_list():
++    """[S14] 檢查表只有一份:加一道、改參數、改種類,兩條路一起變;在表外直接呼叫、上線點字樣斷開、格子旗標沒緊接,守衛要抓到。"""
++    print("t_commit_batch_single_check_list")
++    _cb_guard()
++    hook = _cb_hook_text()
++    home, shape = '"$1" gate "每支檔有家" home check --staged --repo "$REPO_ROOT"', '"$1" gate "筆記形狀" note-shape --staged --repo "$REPO_ROOT"'
++    check("現在的表沒走樣", _cb_table_problems(hook) == [], str(_cb_table_problems(hook)))
++    n = len(_CbBox().both("沒改")[-1])
++    check("加一道:兩條路都多一道", len(_CbBox(hook=_cb_swap(hook, home, home + '\n  "$1" gate "多一道" home 多的')).both("加一道")[-1]) == n + 1)
++    check("加旗標:兩條路都帶到", _CbBox(hook=_cb_swap(hook, home, home + " --多的")).both("加旗標")[-1][-2][-1] == "--多的")
++    act = {"home": "rc:1"}
++    check("改種類之前會擋", _CbBox().both("改種類之前", act)[0] == 1)
++    rc, *_, ran = _CbBox(hook=_cb_swap(hook, home, home.replace("gate", "remind"))).both("改成只提醒", act)
++    check("改成只提醒:都不擋、跑到最後一道", rc == 0 and ran[-1][0] == "note-shape", f"{rc} {ran}")
++    only = _CbBox(hook=_cb_swap(_cb_swap(hook, home, ":"), shape, ":"))
++    check("格式檢查排在表的最後面:照擋、總說明照印", only.both("只剩格式檢查", {"lint": "rc:1"})[0] == 1)
++    typo = _CbBox(hook=_cb_swap(hook, home, home.replace("gate", "gat")))
++    rc, _, err = typo.run()
++    check("種類打錯字:擋下,不會安靜略過那道檢查", rc == 1 and "不認得的種類「gat」" in err and "每支檔有家" in err, f"{rc} {err[-600:]}")
++    for label, broken in (("表外直接呼叫一道", hook + '\n"$CC_PY" "$REPO_ROOT/scripts/lumos" home check\n'),
++                          ("字樣逐個加引號", _cb_swap(hook, shape, shape.replace("note-shape --staged", '"note-shape" "--staged"'))),
++                          ("格子旗標加在行尾", _cb_swap(hook, shape, shape + " --slots"))):
++        check(f"守衛抓得到:{label}", len(_cb_table_problems(broken)) == 1, str(_cb_table_problems(broken)))
++
++
++def t_commit_batch_without_lumos_calls_nothing():
++    """沒有 scripts/lumos 的 repo(還沒裝主程式):一道都不叫,而且講檢查沒跑。只提醒的檢查標準錯誤會丟掉,看輸出看不出有沒有叫,所以用會記參數的 python 看。"""
++    print("t_commit_batch_without_lumos_calls_nothing")
++    _cb_guard()
++    box = _CbBox()
++    spy, calls = box.box / "python3", box.box / "calls"
++    spy.write_text(f'#!/bin/sh\necho "$@" >> "{calls}"\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
++    spy.chmod(0o755)
++    box.run(LUMOS_PYTHON=str(spy))
++    check("前置:有主程式時,記參數的 python 看得到它被叫", "scripts/lumos" in calls.read_text(encoding="utf-8"), calls.read_text(encoding="utf-8"))
++    calls.unlink()
++    (box.root / "scripts" / "lumos").unlink()
++    _, out, err = box.run(LUMOS_PYTHON=str(spy))
++    called = calls.read_text(encoding="utf-8") if calls.exists() else ""
++    check("沒有主程式:不去叫它,而且講檢查沒跑", "scripts/lumos" not in called and "漏改夥伴檔" in err, called + out + err)
++
++
++def t_commit_batch_large_lint_output():
++    """[S15] 格式檢查印超過 3 MB:內容跟逐次相同,不會卡住;夾空位元組、前後空行的也一樣。"""
++    print("t_commit_batch_large_lint_output")
++    _cb_guard()
++    box = _CbBox()
++    rc, _, err, *_ = box.both("3 MB", {"lint": "big:1048576"}, timeout=60)
++    check("真的印了 3 MB", rc == 1 and len(err.encode()) > 3 * 1024 * 1024, f"{rc} {len(err)}")
++    box.both("空位元組與空行", {"lint": "blank"}, tidy=lambda s: _cb_re.sub(r"^.*ignored null byte.*\n", "", s, flags=_cb_re.M))
++
++
++def t_commit_batch_kinds_same():
++    """[S16] 五道檢查各以 0、1、2、3 結束:併跑與逐次做出一樣的擋或不擋。只提醒的不擋;格式檢查非 0 都擋;另外兩道只有 1 擋。"""
++    print("t_commit_batch_kinds_same")
++    _cb_guard()
++    box = _CbBox()
++    for name in _CB_FIVE:
++        for n in range(4):
++            stops = {"remind": False, "lint": n != 0, "gate": n == 1}[_CB_KIND[name]]
++            rc, *_, ran = box.both(f"{name} 回 {n}", {name: f"rc:{n}"})
++            check(f"{name} 回 {n}:{'擋' if stops else '不擋'}", rc == int(stops) and ran[-1][0] == (name if stops else "note-shape"), f"{rc} {ran}")
++
++
++def t_commit_batch_sequential_exit():
++    """[S17] 設了 LUMOS_COMMIT_SEQUENTIAL:每一道都跑、參數跟併跑相同、只多一句;併跑壞掉時靠它,沒問題的過、有問題的照擋。"""
++    print("t_commit_batch_sequential_exit")
++    _cb_guard()
++    prog = _cb_prog()
++    broken = _cb_swap(prog, "pid = os.fork()", "pid = _boom()")
++    for label, text in (("好的", prog), ("併跑壞掉的", broken)):
++        box = _CbBox(prog=text)
++        _nh_file(box.root, "scripts/lumos", prog)
++        box.run()
++        want = box.ran()
++        _nh_file(box.root, "scripts/lumos", text)
++        rc, _, err = box.run(seq=True)
++        check(f"{label}:沒問題的提交成立、五道都跑、剛好講一句", rc == 0 and box.ran() == want and [x[0] for x in want] == list(_CB_FIVE) and err.count(_CB_SEQ) == 1, f"{rc} {box.ran()} {err[-600:]}")
++        rc, _, err = box.run(seq=True, act={"lint": "rc:1"})
++        check(f"{label}:格式錯照擋", rc == 1 and "格式檢查沒過——" in err, f"{rc} {err[-600:]}")
++    # 開關要是少跑一道,上面那條比參數的要抓得到
++    box.hook.write_text(_cb_swap(_cb_hook_text(), "_lumos_checks_remind _lumos_check_run", ":"), encoding="utf-8")
++    box.run(seq=True)
++    check("對照:開關少跑時看得出來", box.ran() and box.ran() != want, str(box.ran()))
+diff --git a/scripts/slim-gen.py b/scripts/slim-gen.py
+index fceff8c10..77d2354ff 100644
+--- a/scripts/slim-gen.py
++++ b/scripts/slim-gen.py
+@@ -295,22 +295,24 @@ def apply_edits(text, dels, inserts):
+         for txt in ins.get(i, []):
+             out.append(txt + "\n")
+         if not kill[i]:
+             out.append(ln)
+     return "".join(out)
+ 
+ 
+ # 完整版才有的段落(開頭標記, 結尾標記):
+ #   python-floor  版本低於 3.14 就改用 3.14 重跑;精簡版不拉下限(Projects/最低Python版本改3.14_計劃〈範圍〉)
+ #   evidence      執行前先補回沒取出的審查證據;精簡版沒帶補取模組,也沒有讀證據的指令
++#   commit-checks 提交前掛鉤把檢查併成一次啟動的入口;精簡版的提交前掛鉤是純 shell,不叫主程式
+ _FULL_ONLY = (("# ── python-floor gate begin", "# ── python-floor gate end ──"),
+-              ("# ── evidence gate begin", "# ── evidence gate end ──"))
++              ("# ── evidence gate begin", "# ── evidence gate end ──"),
++              ("# ── commit-checks begin", "# ── commit-checks end ──"))
+ 
+ 
+ def _strip_full_only(text):
+     """剝掉 _FULL_ONLY 那幾段(整行)。只有開頭沒有結尾就拒絕出貨,不猜要剝到哪。"""
+     for begin, end in _FULL_ONLY:
+         b = text.find(begin)
+         if b < 0:
+             continue
+         e = text.find(end, b)
+         if e < 0:
