@@ -1,0 +1,571 @@
+diff --git a/docs/lumos-toolchain-knowledge/Projects/測試共用編好的主程式_計劃.md b/docs/lumos-toolchain-knowledge/Projects/測試共用編好的主程式_計劃.md
+index 97be9c1524033c5526ac24a17f841eed6ed49c6e..b1c5444acf31169105add7d5185b2b05de8d08a5 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/測試共用編好的主程式_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/測試共用編好的主程式_計劃.md
+@@ -70,28 +70,32 @@ Q1 回的是協調者問的「清單上這幾件要不要都開工」,「啟動
+ 一支檔兩種身分,只用標準函式庫,只給工具鏈本體用、不裝進別的專案。
+ 
+ - 執行器開跑時呼叫 `start(這一輪的暫存, 主程式)`:開一支子程序去讀原始檔、編譯、寫成共用檔,把自己複製成 `usercustomize.py`;成功後才把環境變數 `PYTHONUSERBASE` 指到那個資料夾。回「有沒有共用」與一句說明;執行器印那句,彙總端只看前面那個值,不靠字面判斷。
+ - 用子程序編,是因為編譯一次會吃約 600 MB,在執行器裡編的話約 0.5 GB 整輪都不會還。
+ - 編完由那支子程序照之後每支 Python 的讀法讀一次,讀不回來就不算做成。`start` 看這一輪暫存裡多出哪個資料夾來找共用檔,不讀子程序印的字,因為有的 Python 啟動或結束時自己會印東西。
+ - `start` 從頭到尾任何一步失敗(含 Python 內部介面改名)都回「不共用」加原因,環境變數維持原樣。
+ - 之後開的 Python 啟動時,標準函式庫的 `site` 會自動載入那份 `usercustomize.py`(官方文件寫明的機制)。帶 `-I`、`-s`、`-S`、`-E`、設了 `PYTHONNOUSERSITE`,或在不含系統套件的虛擬環境裡的 Python 不會載入,照平常。編譯的那支子程序發現自己不會載入時,`start` 回「不共用」加原因,不能說共用了卻沒有人用到。載入後它掛兩個地方,然後讓路:
+ 
+ | 主程式怎麼被用 | 掛在哪裡 | 做什麼 |
+ |---|---|---|
+-| 直接執行 | `sys.path_hooks` 最前面 | Python 執行一個檔之前,會先問這個路徑能不能匯入 `__main__`(目錄與 zip 就是這樣直接執行的)。內容相同就答能,把編好的交出去。`runpy.run_path` 也會問同一句,那時上面已經有 Python 程式在跑,一律答不能、照平常 |
++| 直接執行 | `sys.path_hooks` 最前面 | Python 執行一個檔之前,會先問這個路徑能不能匯入 `__main__`(目錄與 zip 就是這樣直接執行的)。內容相同就答能。Python 接著會去叫 `runpy` 跑 `__main__`,這時先放一個自己的替身給它叫,由替身跑編好的那份,真的 `runpy` 不會被載入。`runpy.run_path` 也會問同一句,那時上面已經有 Python 程式在跑,一律答不能、照平常 |
+ | 用檔案載入器匯入 | `SourceLoader.source_to_code` | Python 自己的快取沒命中、要編譯時,內容相同就直接回編好的;呼叫端指定了別的最佳化等級就不管它 |
+ 
++- 啟動後的狀態也要跟平常一樣,不只輸出一樣。推送前檢查有一支監看「匯入時不准碰別的資料夾」的測試變紅,才發現少做了這幾件:
++  - 載入後把其他資料夾也找過一遍。Python 先找 `sitecustomize`、再找 `usercustomize`,沒找到就把每個套件資料夾列過並記住;Homebrew 自己帶前一支、很早就找到,後一支又被共用提早找到,剩下的就變成程式自己匯入時才去列。
++  - 不多載入模組。啟動檔只用 Python 啟動時本來就在的內部名稱,`runpy` 用替身。多載入的會蓋掉主程式漏寫的匯入:測試過、使用者那邊當掉。試過讓真的 `runpy` 載入再收掉,收不乾淨:子模組還掛在先載入過的父套件上。
++  - 匯入有語法錯的檔時,錯誤訊息的呼叫堆疊跟平常逐字相同。
+ - 執行器自己的程序只掛第二個地方,不掛第一個。
+ - 內容比對:每次都把要跑的那支檔讀進來算 sha256,連同 Python 完整版本、最佳化等級、要不要留欄位位置一起比。欄位位置有參數與環境變數兩種關法,所以不查設定,直接編一小段看結果有沒有。先比大小,不同就不必讀。不看修改時間。
+ - 匯入時 Python 會先看自己的 `__pycache__`,那裡命中就不會問到這裡。所以「原地改、大小與時間都一樣、又已經匯入過」會拿到舊的,這是 Python 本來的行為,共用不改善也不變糟;直接執行沒有這個問題。
+ - 共用檔自己的指紋寫在資料夾名字(也就是環境變數)裡,不寫在共用檔旁邊。共用檔被截斷、改掉、整份換掉都對不上,照平常。
+-- 擺成跟直接執行一樣再開跑:`sys.path[0]`、`__spec__`、`__package__`、`__loader__`、程式物件裡的檔名,還有把自己從 `sys.path_hooks` 拿掉。不另開程序,所以程序編號、收到的訊號、命令列都不變。
++- 擺成跟直接執行一樣再開跑:`sys.path[0]`、`__file__`、`__loader__`、程式物件裡的檔名,還有把自己從 `sys.path_hooks` 拿掉。不另開程序,所以程序編號、收到的訊號、命令列都不變。
+ - 編譯時主程式有任何警告就不共用:直接執行時那些警告每次都會印出來,共用的話測試會看不到。
+ - 啟動時載入的那一段,任何意外都吞掉、照平常;不印任何東西,不然每支子程序的輸出都會多一段。版本低於 3.14 的 Python 什麼都不做。
+ 
+ ### 執行器 `scripts/test_lumos.py`
+ 
+ - 挑完測試、分完片、確定這一片真的要跑之後,呼叫 `start`。下面幾種不叫,測試照平常跑:
+   - 帶關鍵字,或挑出來不到 10 支:編一次要 5 到 14 秒運算時間,啟動一次省約 1.2 秒,跑幾支划不來。10 支是粗估,每支平均啟動一次以上就回本。
+   - 只列名字。
+   - 不是工具鏈本體,或 `scripts/shared_build.py` 不在:判法跟旁邊排隊那段(`_full_suite_queue`)一樣,載入也包在同一種接住意外的寫法裡。別的專案與只抄執行器的沙盒都落在這裡。
+   - Windows。
+@@ -112,86 +116,111 @@ Q1 回的是協調者問的「清單上這幾件要不要都開工」,「啟動
+ ### 怎麼量(S7、S8)
+ 
+ 雲端試跑沒有「共用或不共用」的選項,一台也只收一個分片組跑一次。所以對照寫在送出去的暫時差異裡,不進主線:
+ 
+ - 併發測試另外量抓錯能力:`t_qfm_commands_write_and_verify` 靠多個程序搶寫才驗得到鎖,啟動變快後搶到的機會可能變。用雲端試跑送一份暫時差異:把鎖拿掉,執行器裡「帶關鍵字、不到 10 支就不共用」的條件也拿掉,用開關切換兩種各跑 20 次,比翻紅次數;共用那邊的輸出要真的有「開跑時編好一份主程式給這一輪共用」才算數。S8 另外量的那一支也用這種差異(不拿掉鎖)。共用時明顯較少就要處理,不能只看條數相同。
+ - 流程檔的分片改成 56 份,一台才塞得下兩種跑法。
+ - 執行器的進入點包一層:同一份先後各跑一次共用與不共用;同台的兩份等對方跑完一種才一起跑下一種;每種開跑前先刪掉主程式旁邊的 `__pycache__`。單號台先跑不共用,雙號台先跑共用。
+ - 逐支的條數、略過數、牆鐘與運算時間都加上種類前綴放進機讀摘要,用雲端試跑的結果檔拿回來比。
+ - 差異、比對腳本與兩次結果檔跟著功能放進本案卷證。
+ 
++### 跟直接執行的差別
++
++主程式開始跑的那一刻(S10 逐項比):
++
++| 狀態 | 一樣嗎 | 不一樣為什麼沒關係 |
++|---|---|---|
++| 已載入的模組 | 多一個 `usercustomize` | 沒有程式會匯入這個名字;別的都不多,漏寫的匯入照樣當掉(S11) |
++| 全域變數、內建名稱 | 一樣 | |
++| 環境變數 | 多 `PYTHONUSERBASE` | 這就是傳下去的方法;主程式與掛鉤都不讀它(S6 掃原文) |
++| 工作目錄、參數、旗標、檔案權限遮罩、語系 | 一樣 | |
++| 搜尋路徑、找過的資料夾 | 使用者套件資料夾換成共用的,順序與其他不變 | 主程式只用標準函式庫;那個資料夾裡只有啟動檔 |
++| 訊號、輸出設定、例外鉤子、警告過濾 | 一樣 | |
++| 匯入尋找器、路徑鉤子、執行緒、記憶體回收、追蹤、遞迴上限 | 一樣 | |
++| 呼叫堆疊 | 多一層 | 可用的遞迴深度少 1(上限 1000);沒接住的例外最前面多一段 |
++
++另外,`SourceLoader.source_to_code` 被換成會先比內容的那支:同一份主程式才用編好的,別的檔照原本那支。跑完之後才看得到的差別列在〈實務隱患〉。
++
+ ## 不做
+ 
+ - 提交、推送、線上檢查直接跑的主程式讀共用檔:會決定放不放行的檢查一律不讀快取。測試分片的紅綠也會決定放不放行,但協調者的門檻(「測試分片少 20% 以上」)就是要測試分片用共用檔;那裡靠「這一輪當場編、內容不符就不用」保證正確。協調者 2026-12-27 確認這個讀法。
+ - 帶關鍵字或只有幾支時也共用:多付一次編譯;要做得先有便宜的編法。
+ - 防有人在私有暫存裡動手腳:啟動檔被截斷時每支 Python 會多印錯誤,共用檔換成具名管道會卡到逾時。兩種都是紅,不會跑錯程式還說過。
+ - 測試分檔本身的重複編譯:一份只編一次、約 3 秒,省不多。
+ - 改測試斷言、逾時上限、略過清單。
+ - 改成測試程序內呼叫主程式:要逐支改測試,而且驗不到真的啟動。
+ 
+ ## 驗收條款
+ 
+ - [S1] 當主程式沒被改過,用共用檔跑應跟直接執行的離開碼、標準輸出、標準錯誤相同,包含相對路徑、連結檔、`-u -B`、`-P`、讀標準輸入、被 SIGINT 與 SIGTERM 結束,而且直接執行與匯入都真的用到了共用檔;用 `runpy.run_path` 間接執行時照平常、輸出也相同。沒接住的例外只有呼叫堆疊前面多幾行,最後一行與離開碼相同。[test:t_shared_build_same_as_direct] [scope:1]
+ - [S2] 當主程式被改過任何一個字,不論大小與修改時間是否相同,直接執行複本、原地改的或整支換掉的、匯入複本,都應跑到改過的那份。[test:t_shared_build_changed_program_wins] [test:t_shared_build_real_program_same_both_ways] [scope:2]
+ - [S3] 如果共用檔被截斷、改掉、換成別的程式、讀不到、不見(只少那支檔或整個資料夾中途消失),或 Python 版本、最佳化等級、要不要留欄位位置跟編的時候不同,啟動應照平常編譯、輸出相同、不多印字。[test:t_shared_build_bad_copy_ignored] [scope:3]
+ - [S4] 如果共用檔做不出來、編譯時有警告、Python 內部介面不見,或這種 Python 不會載入使用者的啟動檔,執行器應照平常跑完、離開碼不變,結尾講不共用與原因。[test:t_shared_build_start_failure_is_harmless] [scope:3]
+ - [S5] 當跑分片、`--suite` 子集或單一程序的整套,執行器應開啟共用並在結尾講;預設切片時有哪一片沒共用,彙總應講是哪一片與原因;帶關鍵字、不到 10 支、只列名字、沒有那支檔、不是工具鏈本體、設了 `LUMOS_TEST_SHARED_BUILD=0` 時不開,測試照跑;全綠時共用檔跟著這一輪的暫存刪掉。[test:t_shared_build_runner_wiring] [test:t_shared_build_runner_stays_off] [scope:1]
+ - [S6] 當提交、推送掛鉤或線上流程檔直接跑主程式,應沒有任何一處設定 `PYTHONUSERBASE` 或載入這支檔;外面繼承來、指向別輪共用檔的 `PYTHONUSERBASE`,開啟共用時應換成這一輪的,不開時應拿掉。[test:t_shared_build_only_inside_run] [scope:4]
+ - [S7] 當同一份分片用共用與不共用各跑一次,每支測試的過、紅條數與略過名單應完全相同,靠搶寫驗鎖的那支抓錯能力不變弱。[manual:雲端同一台先後跑兩種、兩種先後都有,照〈怎麼量〉逐支比;合併請求的正式檢查再逐支跟主線最近一次比,條數不同的逐支解釋;拿掉鎖後兩種跑法各 20 次比翻紅次數] [scope:5]
+ - [S8] 共用的測試分片應比不共用至少少 20%(中位數),兩種先後順序的每一份都變快;沒到就不合。[manual:雲端同機對照取每份牆鐘時間,中位數至少少 20%;合併請求再比全部份數加起來的機器分鐘;另量平常約 140 秒的 t_codeloop_check_tension_warns 改前改後] [scope:1]
+ - [S9] 當不用共用、從原始檔啟動真的主程式,查筆記、檢查筆記、改狀態與打錯指令都應照常;同一個指令用共用跑,離開碼與輸出應逐字相同。整套測試開共用之後,其他測試開的主程式幾乎都走共用,這幾支守住使用者實際走的那條路。[test:t_shared_build_real_program_reads_from_source] [test:t_shared_build_real_program_writes_from_source] [test:t_shared_build_real_program_same_both_ways] [scope:4]
++- [S10] 當主程式開始跑的那一刻,Python 的狀態應跟直接執行一樣,不同的只有〈跟直接執行的差別〉列明的五項,而且只差列明的內容。[test:t_shared_build_startup_state] [scope:5]
++- [S11] 如果主程式漏寫匯入,開不開共用都應當掉,而且錯在同一行、同一句話。[test:t_shared_build_missing_import_still_fails] [scope:5]
+ 
+ ## 預期值表
+ 
+ | 條款 | 輸入 | 預期 | 來源 |
+ |---|---|---|---|
+ | S1 | 一支印出 `__file__`、參數、`sys.path` 前兩個、`__spec__`、全域名稱的小程式,用條款列的每種叫法跑 | 兩邊逐字相同;小程式數自己的呼叫堆疊層數,共用時大於 2;用 `runpy.run_path` 時兩邊相同,執行器自己的程序裡呼叫也不出錯 | Python 直接執行一個檔的現有行為 |
+ | S1 | 丟 `RuntimeError("boom")` | 兩邊離開碼 1、最後一行都是 `RuntimeError: boom` | Python 直接執行一個檔的現有行為 |
++| S1 | 啟動後匯入一個不存在的模組,用稽核事件記下這時才列的資料夾;放一支空的 `sitecustomize` 讓每種 Python 都驗得到 | 兩邊相同,都沒有套件資料夾 | Python 找不到使用者啟動檔時的現有行為 |
++| S1 | 直接執行與 `-c` 各列一次已載入的模組;匯入一支有語法錯的檔 | 扣掉啟動檔自己,兩邊的模組相同,啟動時就載入過 `importlib` 的環境裡它底下掛的子模組也相同;錯誤訊息逐字相同 | Python 直接執行一個檔的現有行為 |
+ | S2 | 把 `G = 1` 改成 `G = 2` 的複本、原地改成 `G = 3`、用改名整支換成 `G = 4`,修改時間設回原值;直接執行與匯入各一次;真的主程式改一個字、大小不變的複本放在別的資料夾 | 印出 2、3、4;匯入複本讀到 2;真的那份印出改過的字 | 協調者工作單「一定要跑到改過的版本」 |
+ | S1 | 匯入沒改過的小程式,開著 Python 的編譯稽核事件 | 不共用時看得到重新編譯,共用時看不到,內容與檔名相同 | 本計劃〈範圍〉第 1 項 |
+ | S3 | 共用檔少 9 個位元組、空的、翻一個位元、換成會印「假程式」的合法編譯結果、刪掉、整個資料夾搬走、權限改成 0;帶 `-O`、帶 `-I`;編與跑只有一邊設 `PYTHONNODEBUGRANGES` 或 `-X no_debug_ranges`;拿別的版本字串算出來的鍵直接問比對那一步 | 每次都印原本的輸出、離開碼 0、標準錯誤是空的;別的版本字串回「不是同一份」 | 協調者工作單「快取壞掉、被換掉、寫不進去時照樣正確」 |
+ | S4 | 暫存指到不能寫的地方;主程式不存在;主程式多一行會讓編譯器警告的字串;虛擬環境的 Python;把 `SourceLoader` 從內部模組拿掉;讀共用檔要用的內部函式改名 | 都回一句「不共用主程式」加原因;環境變數沒被改;沙盒執行器照樣全過、離開碼 0 | 協調者工作單「快取壞掉、被換掉、寫不進去時照樣正確」 |
+ | S4 | 編譯的那支 Python 啟動時多印一行、多印字不換行、結束時多印一行 | 說共用,而且之後開的程序真的用到 | 本計劃〈新檔〉一節 |
+ | S5 | 沙盒執行器(帶這支檔)用 `--shard 1/2`、`--serial`、`--suite keys`、不帶條件、`-k`、`--list`、只挑到 9 支、剛好 10 支、`LUMOS_TEST_SHARED_BUILD=0` 各跑一次,另外讓其中一片做不出共用檔、讓那支檔載入就壞、切片時設開關、切到每片不到 10 支各一次;另一個沙盒不帶這支檔;再一個不是工具鏈本體 | 前四種與剛好 10 支的假測試裡開的主程式用到共用檔,結尾 25 行內有共用那一句;有哪一片沒共用時彙總講第幾片與原因;其他幾種的假測試都沒用到共用檔、過的支數不變,設開關與不到 10 支的結尾講原因;外層設了開關時這支測試照樣過;全部跑完後找不到共用檔的資料夾 | 本計劃〈執行器〉一節 |
+ | S6 | 掃 `scripts/hooks/` 全部掛鉤、流程檔、主程式的原文;帶一個指向別輪共用檔的 `PYTHONUSERBASE` 跑沙盒執行器,一次開共用、一次帶 `-k` | 原文裡沒有 `PYTHONUSERBASE`、`usercustomize`、`shared_build`(簽章清單那一行除外);開共用時假測試看到的是這一輪暫存底下的路徑,帶 `-k` 時看不到這個變數 | 協調者工作單「會決定放不放行的檢查一律不讀快取」 |
+ | S7 | 56 份裡的 8 份,共用與不共用各跑一次 | 逐支的過、紅條數與略過名單完全相同,不同的支數是 0 | 協調者工作單「任何一支測試結果不同(變紅、略過變多、條數變少)就不合」 |
+ | S7 | 拿掉鎖的 `t_qfm_commands_write_and_verify`,共用與不共用各跑 20 次 | 共用時翻紅次數沒有明顯較少(少 5 次以上就要處理) | 本計劃〈怎麼量〉一節 |
+ | S8 | 同一次對照的每份牆鐘時間,四台裡兩台先跑共用、兩台後跑 | 每一份都變快,中位數少 20% 以上 | 協調者工作單「測試分片少 20% 以上」 |
+ | S9 | 拿掉 `PYTHONUSERBASE`,用真的主程式對臨時圖譜查一個詞、檢查一篇沒有摘要的、把狀態改成 done、打一個不存在的指令 | 查到、離開碼 0;離開碼 1 且講出沒有摘要;只改狀態那一欄、內文不動;離開碼 2 且講出那個指令;問 Python 這次有沒有載入共用,都答沒有 | 協調者第三輪前的要求「至少留幾支測試不用共用、直接從原始檔啟動」 |
+ | S9 | 替真的主程式編一份共用檔,同樣五個指令兩種跑法各一次 | 離開碼、標準輸出、標準錯誤逐字相同;問 Python 有沒有載入共用,共用那邊答有 | 協調者第三輪前的要求 |
++| S10 | 一支印出約 20 項啟動狀態的小程式,兩種跑法各一次 | 不同的剛好是已載入的模組(多啟動檔自己)、環境變數(多 `PYTHONUSERBASE`)、搜尋路徑與找過的資料夾(使用者套件資料夾換成共用的)、呼叫堆疊(多一層) | 協調者 2026-12-27 加開審查的要求 |
++| S11 | 只寫 `import importlib` 就用 `importlib.util`;從已載入的模組拿 `hashlib`、拿 `runpy`;整行漏掉 `import json`;真的主程式拿掉 `import re` 那一行 | 兩邊離開碼都是 1,錯誤訊息從主程式那一行起逐字相同,而且共用那邊真的走共用 | 協調者 2026-12-27 加開審查的要求 |
+ 
+ ## 依據來源
+ 
+ | 機制 | 依據 | 出處 |
+ |---|---|---|
+ | 啟動時自動載入一小段程式 | `site` 會在加完使用者套件目錄後匯入 `usercustomize`;`PYTHONUSERBASE` 決定那個目錄在哪 | https://docs.python.org/3.14/library/site.html |
+ | 不用 `sitecustomize` 加 `PYTHONPATH` | 本機 Homebrew 的 Python 自己帶一份 `sitecustomize.py`,會被蓋掉;好幾支測試自己設 `PYTHONPATH` | 實測 2026-12-26:查本機檔案與測試原文 |
+ | 直接執行時先問能不能匯入 `__main__` | 命令列給的路徑能當成匯入位置時,Python 會去那裡執行 `__main__` | https://docs.python.org/3.14/using/cmdline.html |
++| 用替身給 Python 叫 | 路徑能直接執行時,Python 會匯入 `runpy` 並呼叫 `_run_module_as_main`;`sys.modules` 裡已經有的名字不會重新載入 | https://github.com/python/cpython/blob/3.14/Modules/main.c |
+ | 路徑鉤子 | `sys.path_hooks` 每一個收到路徑,不處理就丟 `ImportError` | https://docs.python.org/3.14/library/sys.html |
+ | 比內容、不比時間 | Python 的預設快取看時間與大小,同一秒內改出同大小的檔會沿用舊的 | https://peps.python.org/pep-0552/ |
+ | 指紋綁 Python 版本 | 程式物件的存檔格式跨版本不相容 | https://docs.python.org/3.14/library/marshal.html |
+ | 哪些 Python 不會載入 | 使用者目錄停用時 `site` 不匯入 `usercustomize` | 實測 2026-12-27:讀本機 `site.py` 加跑 `-s`、`-S`、虛擬環境 |
+ | 省的時間 | 8 份分片牆鐘合計 5934 秒對 2070 秒 | 實測 2026-12-26:GitHub 執行編號 51970927088 |
+ | 結果不變 | 第二次對照 786 支逐支過、紅、略過全部相同;牆鐘合計 6481 秒對 2090 秒,最少的一份少 55% | 實測 2026-12-27:GitHub 執行編號 51976084714(量的是原型,編譯還在執行器程序內) |
+ | 靠搶寫驗鎖的測試沒變弱 | 拿掉鎖後各跑 20 次:不共用紅 16 次、共用紅 20 次 | 實測 2026-12-27:GitHub 執行編號 51980516440(正式實作) |
+ | 用子程序編 | 執行器常駐記憶體 15 MB 前後不變,子程序高點 612 MB | 實測 2026-12-27:開一支子程序編主程式,前後各量一次執行器的常駐記憶體,再讀子程序的用量高點;量測程式與輸出在 `governance/review-reports/測試共用編好的主程式/r1-記憶體.py.txt` 與同資料夾的 `r1-intake.md` |
++| 載入後把其他資料夾找完 | 匯入系統會把列過的資料夾記在 `sys.path_importer_cache`,之後不重列;沒開共用時列過 0 次,修前開共用多列套件資料夾一次 | https://docs.python.org/3.14/reference/import.html |
+ | 欄位位置看編出來的結果 | `-X no_debug_ranges` 與 `PYTHONNODEBUGRANGES` 都會讓程式物件少掉欄位表 | https://docs.python.org/3.14/using/cmdline.html |
+ | 測試確認有沒有重新編譯 | 每次真的編譯都會發 `compile` 稽核事件,帶原始碼與檔名 | https://docs.python.org/3.14/library/audit_events.html |
+ | 虛擬環境裡改用原本的 Python | `sys._base_executable` 是建立虛擬環境的那支;CPython 自己的 venv 測試也用它 | https://github.com/python/cpython/blob/main/Lib/test/test_venv.py |
+ | 關掉共用的開關 | 建置快取給一個關掉的開關,用來對照 | https://docs.gradle.org/current/userguide/build_cache.html |
+ | 攔截後跟直接執行相同、壞掉時照平常 | S1 到 S4 列的情況都照預期 | 實測 2026-12-27:本機原型 |
+ 
+ ## 實務隱患
+ 
+ - 一直沒共用而沒人發現:該共用的那幾種跑法,執行器結尾每次都講;線上與彙總端都看得到(推送前的掛鉤全綠時看不到);S5 看假測試真的用到。Python 升版改了直接執行的內部流程時,S1 會紅。
+ - 測試看到的環境多一個 `PYTHONUSERBASE`、`sys.path` 尾端多一個資料夾:測試自己清掉環境變數或帶 `-I` 時就照平常,只是沒變快。使用者自己設過 `PYTHONUSERBASE` 的,測試期間看不到那裡的套件;家目錄本來就換成假的,原則相同。
+-- 沒接住的例外,呼叫堆疊前面會多幾行;可用的遞迴深度也少 4 層(上限 1000)。另外兩個差別主程式目前碰不到:程式跑完後,結束時才跑的回呼還看得到 `__file__` 與 `__cached__`(直接執行時 Python 會先拿掉);警告指定的層數超過程式最外層時,標的位置不同。逐支比對條數時若有測試因此不同,那就是不合。
++- 沒接住的例外,呼叫堆疊前面會多一段;可用的遞迴深度也少 1 層(上限 1000)。用 `importlib.import_module` 匯入有語法錯的檔時,堆疊多一行,掛的是 Python 內部檔名、行號其實是這支檔的(直接寫 `import` 的不會)。另外兩個差別主程式目前碰不到:程式跑完後才跑的東西(結束時的回呼、`-i`、還沒停的執行緒)還看得到 `__file__` 與 `__cached__`(直接執行時 Python 會先拿掉);警告指定的層數超過程式最外層時,標的位置不同。再兩個只在少見的叫法出現:`python -x`(略過第一行)共用時不會略過;啟動時別的東西先載入過 `runpy` 的,主程式要用時會重新載入。逐支比對條數時若有測試因此不同,那就是不合。
+ - 第一次對照有三支測試不同,都是沙盒只抄執行器、沒有新檔而當掉;正式做法以「檔不在就不叫」處理,正式版要再逐支比一次:合併請求的正式檢查跑完,拿機讀摘要逐支跟主線最近一次比,結果寫進代碼審卷證,條數不同的逐支解釋完才合併。
+ - 紅了要查是不是共用造成的:同一個 `--shard` 加 `LUMOS_TEST_SHARED_BUILD=0` 再跑一次,兩邊結果不同就是共用的問題。帶關鍵字單獨跑不算,因為測試的組合與順序也變了。這一句寫進 [[Systems/測試執行器]]。
+ - 被強制結束(TERM、KILL,含切片中斷時收掉的各片)時暫存會留著,共用檔也在裡面;沿用執行器既有的修剪,超過一天的下次開跑時收掉。別輪留下的不會被用到,因為路徑只由這一輪設。
+ - 記憶體與磁碟:每一份分片多一個約 10 MB 的檔,跑完就刪。開跑時編譯的子程序高點約 600 MB,結束就還;切 4 片時四支同時編,約 2.4 GB、十幾秒。執行器自己不增加。推送前文件與關鍵字兩組同時跑、各 4 片時最多八支同時編,約 4.8 GB;不到 10 支的片不編,實際會少。片數手動開到上限 16 時,開跑那十幾秒約多 10 GB(推算);那是自己調的,上限旁邊有註明。
+ - 併發:分片各有自己的資料夾,寫完才設環境變數,沒有人會讀到寫一半的。
+ - 資安:共用檔放在這一輪的私有暫存(只有自己能進)。能改這個環境變數的人,本來就能讓測試跑任何程式;跟 [[Systems/bound-tests-gate]] 記的 `sitecustomize` 那條同一類,不加機制。
+ - 時間門檻的測試:用運算時間判的只會變少,不會誤紅;靠「啟動要一陣子」來卡時機的測試可能變快而露出空窗,S7 逐支比條數只抓得到穩定變紅的;靠搶寫驗鎖的那支另外比翻紅次數,其他偶發的要靠線上日常執行才看得到。
+ - 已排除:守衛面:只加快測試怎麼啟動主程式,不改任何閘的判準;會跑錯程式的風險由 S2、S3、S7 守
+ - 已排除:金流:不碰付款
+ - 已排除:對外送出:正式程式不連網路;量測用既有的雲端試跑
+@@ -207,10 +236,11 @@ Q1 回的是協調者問的「清單上這幾件要不要都開工」,「啟動
+ 
+ 改了就會讓測試說謊的兩條,實作後由代碼審驗有沒有守住,要不要蓋章另外判:
+ 
+ - 內容有任何不同就不用共用檔(S2):壞了的話,故意改壞主程式的測試會跑到好的那份,殺傷力驗證全部失真。
+ - 共用只活在一輪測試裡(S6):提交、推送、線上檢查直接跑的主程式永遠讀原始檔。
+ 
+ ## 審計修正紀錄
+ 
+ r1(2026-12-27,6 席):21 條/blocking 8/攔截點會誤接間接執行、執行器自己編會佔住記憶體、失敗沒接完整、退回要改檔;19 條折入、2 條放行。
+ 報告與重現在 `governance/review-reports/測試共用編好的主程式/`(r1 開頭的檔)。
++- 通過後加開(2026-12-27):推送前檢查抓到一支只在開共用時變紅的測試,查出啟動後的狀態跟平常不同,接手主程式的方式因此換掉。先由三位沒參與的審查員各看一次,共兩條根因(多載入模組、資料夾少列),都折了。協調者依無人值守授權代裁(待主人複核):接手邏輯改過就不能沿用改動前的審查紀錄,要走一輪正式加開的代碼審,含資安席,並補 S10、S11 兩支測試;報告在 `governance/review-reports/code-測試共用編好的主程式/`。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/測試共用主程式.md b/docs/lumos-toolchain-knowledge/Systems/測試共用主程式.md
+index c6fac9eb8258bd35728957d5c88c421bf454d515..f2bd62dbf8d388518b70aa0b759ab9a17bc0a19d 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/測試共用主程式.md
++++ b/docs/lumos-toolchain-knowledge/Systems/測試共用主程式.md
+@@ -13,21 +13,23 @@ tags:
+   - scope/platform
+ summary: |-
+   WHY:每次都重讀要跑的那支檔、比內容才算數;大小只用來先排除不同的,修改時間不看 [出處:[[Projects/測試共用編好的主程式_計劃]]] [因:測試會故意改壞主程式,拿到舊的就等於沒驗;[[Projects/殺傷力驗證編譯快取誤判_計劃]] 踩過] [不選:Python 自己的編譯快取(只看時間與大小)] [test:t_shared_build_changed_program_wins]
+   WHY:編好那份的指紋寫在資料夾名字(環境變數)裡,不寫在檔案旁邊 [出處:[[Projects/測試共用編好的主程式_計劃]]] [因:寫在旁邊的話,連檔帶指紋一起換掉就會被採用] [test:t_shared_build_bad_copy_ignored]
+   WHY:用使用者啟動檔 usercustomize 加環境變數,不用 sitecustomize 加 PYTHONPATH [出處:[[Projects/測試共用編好的主程式_計劃]]] [因:Homebrew 的 Python 自己帶一份 sitecustomize 會被蓋掉,好幾支測試也自己設 PYTHONPATH] [代價:虛擬環境與帶 -I、-s 的 Python 不會載入,那裡照平常] [test:t_shared_build_same_as_direct]
+   WHY:編譯放在用完就結束的子程序 [出處:[[Projects/測試共用編好的主程式_計劃]]] [因:編一次吃約 600 MB,在執行器裡編的話約 0.5 GB 整輪不還,會讓防記憶體吃光的片數上限失準] [代價:切 4 片時開頭四支同時編,約 2.4 GB、十幾秒]
+   WHY:任何一步失敗都照平常跑、只講原因,環境變數最後才設;編完先照之後的讀法讀回來一次,讀得回來才說有共用 [出處:[[Projects/測試共用編好的主程式_計劃]]] [因:靠 Python 的內部介面攔,升版改名時不能讓整套測試一起紅] [test:t_shared_build_start_failure_is_harmless]
+   WHY:留一個關掉的開關 LUMOS_TEST_SHARED_BUILD=0 [出處:[[Projects/測試共用編好的主程式_計劃]]] [因:出事時改執行器會被簽章擋,止不了血;查紅燈要能用同一組測試比兩種跑法] [test:t_shared_build_runner_stays_off]
+   PITFALL:接手直接執行的那個攔截點,runpy.run_path 也會問到,沒分清楚就會走錯路 [出處:2026-12-27 設計審三席獨立重現] [根因:Python 對「能不能當 __main__ 的來源」只有一組路徑鉤子] [觸發:測試用 runpy.run_path 跑主程式,或動到那個攔截點] [不適用:直接執行,或用檔案載入器匯入] [修法:上面還有 Python 程式在跑時一律答不能] [test:t_shared_build_same_as_direct]
+   PITFALL:測試在測試程序裡直接呼叫會丟 SystemExit 的函式,整個執行器當場結束,後面的測試全部沒跑 [出處:2026-12-27 代碼審三席獨立重現] [根因:執行器只接一般例外,SystemExit 不算] [觸發:用虛擬環境的 Python 或停用使用者目錄跑這幾支測試] [不適用:在子程序裡結束程式] [修法:做事的函式丟一般例外,只有命令列入口決定離開碼;測試開子程序跑] [repro:用 python3.14 -m venv 建虛擬環境,拿它的 Python 跑 -k t_shared_build]
++  PITFALL:監看「匯入時碰了哪些資料夾」的測試,只在開共用時變紅;帶關鍵字單獨重跑又是綠的 [出處:2026-12-27 推送前檢查擋下] [根因:Python 找到 sitecustomize 與使用者啟動檔就停,後面的套件資料夾沒列過,改成程式自己匯入時才列;沒有 sitecustomize 的 Python 看不到症狀] [觸發:測試用稽核事件或計次看啟動之後的動作] [不適用:測試抓到被測程式自己去列資料夾] [修法:載入後把其他資料夾找完] [test:t_shared_build_same_as_direct]
++  PITFALL:啟動檔多載入的模組會蓋掉主程式漏寫的匯入,測試過、使用者那邊當掉 [出處:2026-12-27 啟動修補的補看] [根因:啟動檔與 Python 的直接執行流程會先載入 importlib、hashlib、runpy 等] [觸發:改 shared_build.py 的匯入,或改接手的方式] [不適用:主程式自己寫了匯入] [修法:只用啟動時本來就在的內部名稱,runpy 放替身;載入後再從 sys.modules 收掉不夠,子模組還掛在父套件上] [test:t_shared_build_same_as_direct]
+   REVISIT:2027-03-27 用開關兩種各跑一次重量省多少,並數「共用讓測試結果不對」的問題筆記,照計劃的撤除條件判要不要拿掉
+   SEE:[[Systems/測試執行器]] [[Systems/bound-tests-gate]] [[Projects/測試共用編好的主程式_計劃]]
+ ---
+ # 測試共用主程式
+ 
+ `scripts/shared_build.py` 一支檔兩種身分:測試執行器開跑時叫它編一份主程式;之後開的每支 Python 啟動時載入它的複本,遇到一字不差的主程式就用編好的。
+ 
+ - 紅了想知道是不是共用造成的:同一個 `--shard` 前面加 `LUMOS_TEST_SHARED_BUILD=0` 再跑一次。兩次結果不同就是共用的問題。帶關鍵字單獨跑不算,那時測試的組合與順序也變了。
+ - 要止血:本機設那個變數;線上在流程檔跑測試的兩步都加。測試一支不少,不用重新簽章。
+ - 完整退回的順序在 [[Projects/測試共用編好的主程式_計劃]] 的〈回退〉,耗時表要一起還原。
+-- 已知跟直接執行不同的地方:沒接住的例外,呼叫堆疊前面多幾行;可用的遞迴深度少 4 層;結束時才跑的回呼還看得到 `__file__`;警告層數超過程式最外層時標的位置不同。
++- 已知跟直接執行不同的地方:已載入的模組多一個 `usercustomize`;沒接住的例外,呼叫堆疊前面多一段;可用的遞迴深度少 1 層;用 `importlib.import_module` 匯入有語法錯的檔時堆疊多一行、行號是這支檔的;程式跑完後才跑的東西(結束時的回呼、`-i`)還看得到 `__file__`;`python -x` 不會略過第一行;警告層數超過程式最外層時標的位置不同。
+diff --git a/scripts/lumos_tests/test_shared_build.py b/scripts/lumos_tests/test_shared_build.py
+index 9df70ca46d0685d071c7f8ff8c03a51b8cde3d19..f0873b1342a2e0ed9238a55668f878bc0e78f354 100644
+--- a/scripts/lumos_tests/test_shared_build.py
++++ b/scripts/lumos_tests/test_shared_build.py
+@@ -18,20 +18,21 @@ def kept():
+     try:
+         assert 0
+     except AssertionError:
+         return True
+     return False
+ if __name__ == "__main__":
+     a = sys.argv[1:]
+     if a[:1] == ["how"]: print("shared" if frames() > 2 else "direct")
+     if a[:1] == ["env"]: print(__file__, sys.argv, sys.path[:2], __spec__, __package__, __name__, type(__loader__).__name__, sorted(globals()), frames.__code__.co_filename, sys.path_importer_cache.get(sys.argv[0], "none"))
+     if a[:1] == ["hooks"]: print(sys.path_hooks)
++    if a[:1] == ["mods"]: print(sorted(set(sys.modules) - {"usercustomize"}), sorted(vars(sys.modules.get("importlib", object))))
+     if a[:1] == ["exit"]: sys.exit(int(a[1]))
+     if a[:1] == ["msg"]: sys.exit("bye")
+     if a[:1] == ["cat"]: print(sys.stdin.read()[::-1])
+     if a[:1] == ["boom"]: raise RuntimeError("boom")
+     if a[:1] == ["sleep"]: print("up", flush=True); time.sleep(60)
+     print("G", G)
+ '''
+ 
+ 
+ # 用虛擬環境的 Python 跑測試時,改用它背後那支:虛擬環境不載入使用者的啟動檔,拿它跑等於什麼都沒驗
+@@ -88,54 +89,140 @@ class _SbBox:
+         box = box or tempfile.mkdtemp(dir=self.dir)
+         code = (f"import os, subprocess, sys\nsys.path.insert(0, {str(where or Path(self.mod.__file__).parent)!r})\nimport shared_build as s\n{before}\n"
+                 f"print(*s.start({str(box)!r}, {str(prog)!r}), sep='\\n')\nprint('PYTHONUSERBASE' in os.environ)\n"
+                 f"print(subprocess.run([sys.executable, {str(self.prog)!r}, 'how'], capture_output=True, text=True, env={{**os.environ, {quiet}}}).stdout.split()[0])")
+         r = _sb_sp.run([str(python or _SB_PY), "-c", code], capture_output=True, text=True, env=dict(self.off, **env), timeout=120, check=False)
+         return tuple(r.stdout.splitlines()[-4:]) or r.stderr[-500:]
+ 
+ 
+ def t_shared_build_same_as_direct():
+     """[S1] 用共用檔跑跟直接執行的離開碼、輸出、錯誤輸出都相同,而且真的用到共用檔。
+-    翻紅釘:sys.path[0] 沒擺回去、__spec__ 沒清、檔名沒換 → env 那幾條紅;不分是誰在問就接手 → run_path 那兩條紅。"""
++    翻紅釘:sys.path[0] 沒擺回去、檔名沒換 → env 那幾條紅;不分是誰在問就接手 → run_path 那兩條紅;載入後沒把其他資料夾找完 → 列過的資料夾那條紅。"""
+     import shutil as _sh
+     b = _SbBox()
+     try:
+         p = b.prog
+         (b.dir / "link").symlink_to(p)
+         check("★前置★ 不共用時是直接執行", b.run(b.off, p, "how") == (0, "direct\nG 1\n", ""), b.run(b.off, p, "how"))
+         check("S1 共用時真的用到共用檔", b.run(b.on, p, "how") == (0, "shared\nG 1\n", ""), b.run(b.on, p, "how"))
+         run_path = f"import runpy, sys; sys.argv = ['x', 'env']; runpy.run_path({str(p)!r}, run_name='__main__'); print(sys.path[:2])"
+         for name, args in (("絕對路徑", [p, "env"]), ("相對路徑", ["d/prog", "env"]), ("連結檔", [b.dir / "link", "env"]), ("-P", ["-P", p, "env"]),
+                            ("-u -B", ["-u", "-B", p, "env"]), ("離開碼", [p, "exit", "7"]), ("帶話結束", [p, "msg"]), ("讀標準輸入", [p, "cat"]),
+                            ("runpy.run_path", ["-c", run_path])):
+             x, y = b.run(b.off, *args, inp="abc"), b.run(b.on, *args, inp="abc")
+             check(f"S1 {name}:兩邊逐字相同", x == y, (x, y))
++        # 多載入的模組會蓋掉主程式漏寫的匯入:測試過、使用者那邊當掉
++        x, y = b.run(b.off, p, "mods"), b.run(b.on, p, "mods")
++        check("S1 直接執行時已載入的模組:兩邊相同", x == y and x[0] == 0, set(re.findall(r"'([^']+)'", y[1])) ^ set(re.findall(r"'([^']+)'", x[1])))
++        # Python 啟動時找過的資料夾會記住;啟動檔提早被找到的話,後面的沒列過,會變成程式自己匯入時才去列。
++        # 放一支 sitecustomize 讓它也提早被找到:沒有那支的 Python 在找它的時候就全部列過了,驗不到
++        early = b.dir / "early"
++        early.mkdir()
++        (early / "sitecustomize.py").write_text("import importlib\n", encoding="utf-8")
++        (early / "broken_here.py").write_text("def (:\n", encoding="utf-8")
++        off, on = dict(b.off, PYTHONPATH=str(early)), dict(b.on, PYTHONPATH=str(early))
++        listed = ("import sys\nprint(sorted(set(sys.modules) - {'usercustomize'}))\nseen = []\n"
++                  "sys.addaudithook(lambda event, args: seen.append(args[0]) if event == 'os.listdir' else None)\n"
++                  "try: import no_such_module_here\nexcept ImportError: pass\nprint(seen)")
++        x, y = b.run(off, "-B", "-c", listed), b.run(on, "-B", "-c", listed)
++        check("S1 啟動後已載入的模組、第一次匯入失敗時才列的資料夾:兩邊相同,沒有套件資料夾", x == y and x[0] == 0 and "site-packages" not in x[1], (x, y))
++        x, y = b.run(off, "-B", p, "mods"), b.run(on, "-B", p, "mods")
++        check("S1 啟動時就載入過 importlib 的環境:它底下掛的子模組兩邊相同", x == y and x[0] == 0 and "import_module" in x[1], (x, y))
++        x, y = b.run(off, "-B", "-c", "import broken_here"), b.run(on, "-B", "-c", "import broken_here")
++        check("S1 匯入有語法錯的檔:呼叫堆疊逐字相同", x == y and x[0] == 1 and "SyntaxError" in x[2], (x, y))
+         x, y = b.run(b.off, p, "hooks"), b.run(b.on, p, "hooks")
+         check("S1 接手之後把自己從 sys.path_hooks 拿掉", x[0] == y[0] == 0 and x[1].count("<") == y[1].count("<") and "main_hook" not in y[1], (x, y))
+         x, y = b.run(b.off, p, "boom"), b.run(b.on, p, "boom")
+         check("S1 沒接住的例外:離開碼與最後一行相同", x[0] == y[0] == 1 and x[2].splitlines()[-1] == y[2].splitlines()[-1] == "RuntimeError: boom", (x, y))
+         for sig in (_sb_signal.SIGINT, _sb_signal.SIGTERM):
+             got = []
+             for env in (b.off, b.on):
+                 q = _sb_sp.Popen([_SB_PY, str(p), "sleep"], env=env, stdout=_sb_sp.PIPE, stderr=_sb_sp.PIPE, text=True, preexec_fn=_ppc_sigint_default)
+                 q.stdout.readline()
+                 q.send_signal(sig)
+                 got.append((q.communicate(timeout=60)[1].splitlines()[-1:], q.returncode))
+             check(f"S1 被 {sig.name} 結束:兩邊相同", got[0] == got[1] and got[0][1] == -sig, got)
+         me = b.run(b.off, "-B", "-c", _SB_WATCH + f"sys.path.insert(0, {str(Path(b.mod.__file__).parent)!r}); import shared_build as s, runpy; "
+                                 f"print(s.start({tempfile.mkdtemp(dir=b.dir)!r}, {str(p)!r})[1]); "
+                                 f"x = s.sys.modules['importlib.machinery'].SourceFileLoader('zz', {str(p)!r}).get_code('zz'); print(how({str(p)!r})); print(runpy.run_path({str(p)!r}, run_name='__main__')['G'])")
+         check("S1 執行器自己的程序:匯入用共用檔,run_path 也正常", me == (0, "開跑時編好一份主程式給這一輪共用\nreused\nG 1\n1\n", ""), me)
+     finally:
+         _sh.rmtree(b.dir, ignore_errors=True)
+ 
+ 
++# 印出啟動後的狀態;前兩行先記,後面的匯入才不會混進來
++_SB_STATE = """import sys
++mods, names = sorted(sys.modules), {k: v if isinstance(v, str) else type(v).__name__ for k, v in globals().items()}
++import builtins, gc, json, locale, os, signal, threading, warnings
++def depth():
++    f, n = sys._getframe(1), 0
++    while f: f, n = f.f_back, n + 1
++    return n
++print(json.dumps({"已載入的模組": mods, "全域變數": names, "環境變數": dict(os.environ), "工作目錄": os.getcwd(), "搜尋路徑": sys.path,
++    "訊號": [repr(signal.getsignal(i)) for i in sorted(signal.valid_signals())], "遮住的訊號": repr(signal.pthread_sigmask(signal.SIG_BLOCK, [])),
++    "輸出設定": [[f.encoding, f.errors, f.line_buffering, f.write_through, f.newlines] for f in (sys.stdin, sys.stdout, sys.stderr)],
++    "參數": [sys.argv, sys.orig_argv, sys.executable, sys.prefix], "旗標": [repr(sys.flags), sys._xoptions, sys.warnoptions, sys.dont_write_bytecode],
++    "警告過濾": repr(warnings.filters), "匯入尋找器": repr(sys.meta_path), "路徑鉤子": [h.__name__ for h in sys.path_hooks],
++    "找過的資料夾": sorted(sys.path_importer_cache), "遞迴上限": sys.getrecursionlimit(), "堆疊層數": depth(),
++    "執行緒": [t.name for t in threading.enumerate()], "例外鉤子": [sys.excepthook is sys.__excepthook__, sys.unraisablehook is sys.__unraisablehook__],
++    "記憶體回收": [gc.isenabled(), gc.get_threshold()], "語系": locale.setlocale(locale.LC_ALL), "檔案權限遮罩": os.umask(0o22),
++    "內建名稱": sorted(vars(builtins)), "追蹤": [repr(sys.gettrace()), repr(sys.getprofile())]}))
++"""
++
++
++def t_shared_build_startup_state():
++    """[S10] 主程式開始跑的那一刻,Python 的狀態除了列明的五項都跟直接執行一樣;那五項也只差列明的內容。
++    翻紅釘:多載入模組、改了訊號、輸出設定、搜尋路徑的其他部分 → 紅。"""
++    import json as _j
++    import shutil as _sh
++    b = _SbBox()
++    try:
++        b.prog.write_text(_SB_STATE, encoding="utf-8")
++        where = str(b.build(b.off))
++        x, y = b.run(b.off, b.prog, "a"), b.run(dict(b.off, PYTHONUSERBASE=where), b.prog, "a")
++        check("★前置★ 兩邊都印得出狀態", x[0] == y[0] == 0 and not x[2] and not y[2], (x, y))
++        x, y = _j.loads(x[1]), _j.loads(y[1])
++        check("S10 不同的只有列明的五項", {k for k in x if x[k] != y[k]} == {"已載入的模組", "環境變數", "搜尋路徑", "找過的資料夾", "堆疊層數"},
++              {k: (x[k], y[k]) for k in x if x[k] != y[k]})
++        check("S10 模組只多啟動檔自己", set(y["已載入的模組"]) ^ set(x["已載入的模組"]) == {"usercustomize"}, "")
++        check("S10 環境變數只多指到共用檔的那個", y["環境變數"] == {**x["環境變數"], "PYTHONUSERBASE": where}, y["環境變數"])
++        usual = b.run(b.off, "-c", "import site; print(site.getusersitepackages())")[1].strip()
++        for k in ("搜尋路徑", "找過的資料夾"):      # 使用者自己的套件資料夾換成共用的那個;原本那個不一定存在
++            mine = [d for d in y[k] if d.startswith(where)]
++            check(f"S10 {k}只有使用者套件資料夾換掉,順序不變", len(mine) == 1 and [d for d in y[k] if d not in mine] == [d for d in x[k] if d != usual], (x[k], y[k]))
++        check("S10 呼叫堆疊只多一層", y["堆疊層數"] == x["堆疊層數"] + 1, (x["堆疊層數"], y["堆疊層數"]))
++    finally:
++        _sh.rmtree(b.dir, ignore_errors=True)
++
++
++def t_shared_build_missing_import_still_fails():
++    """[S11] 主程式漏寫匯入時,開不開共用都要當掉,而且錯在同一行、同一句話。
++    翻紅釘:啟動檔或接手的方式多載入了那個模組 → 共用那邊不當掉。"""
++    import shutil as _sh
++    b = _SbBox()
++    try:
++        cases = {"只匯入上層套件": "import importlib\nprint(importlib.util.find_spec('os'))\n", "從已載入的模組拿": "import sys\nprint(sys.modules['hashlib'].sha256)\n",
++                 "啟動流程會用到的": "import sys\nprint(sys.modules['runpy'].run_path)\n", "整行漏掉": "print(json.dumps({}))\n"}
++        real = Path(GRAPHCTL).read_text(encoding="utf-8")
++        check("★前置★ 真的主程式有這一行可以拿掉", real.count("\nimport re\n") >= 1, "")
++        cases["真的主程式漏掉一行"] = real.replace("\nimport re\n", "\n#mport re\n", 1)
++        for name, text in cases.items():
++            b.prog.write_text(text, encoding="utf-8")
++            on = dict(b.off, PYTHONUSERBASE=str(b.build(b.off)))
++            x, y = b.run(b.off, b.prog, "hook-api"), b.run(on, b.prog, "hook-api")
++            tail = x[2][x[2].find(f'  File "{b.prog}"'):]
++            check(f"S11 {name}:兩邊都當掉,錯在同一行、同一句話", x[0] == y[0] == 1 and x[1] == y[1] and "Error" in tail and y[2].endswith(tail), (x[2][-500:], y[2][-700:]))
++            check(f"★前置★ {name}:共用那邊真的走共用", "_run_module_as_main" in y[2], y[2][-500:])
++    finally:
++        _sh.rmtree(b.dir, ignore_errors=True)
++
++
+ def t_shared_build_changed_program_wins():
+     """[S2] 主程式被改過任何一個字,一定跑到改過的那份,大小與修改時間相同也一樣。
+     翻紅釘:只比大小、或改看修改時間 → 全部紅;匯入那一半沒掛上 → 「匯入沒改過的」紅。殺傷力驗證靠這條才有意義。"""
+     import shutil as _sh
+     b = _SbBox()
+     try:
+         st = b.prog.stat()
+ 
+         def write(path, g):
+             path.write_text(_SB_PROG.replace("G = 1", f"G = {g}"), encoding="utf-8")
+@@ -243,24 +330,24 @@ def t_shared_build_start_failure_is_harmless():
+         try:
+             r, seen = _sb_runner_run(runner, marks, "--serial")
+             check("S4 執行器遇到做不出來 → 全過、離開碼 0、結尾講原因", r.returncode == 0 and "24 passed, 0 failed" in r.stdout
+                   and "不共用主程式:編譯時有警告" in "\n".join(r.stdout.splitlines()[-25:]) and set(seen) == {"direct"}, (r.returncode, seen, r.stdout[-600:], r.stderr[-300:]))
+         finally:
+             _sh.rmtree(box, ignore_errors=True)
+     finally:
+         _sh.rmtree(b.dir, ignore_errors=True)
+ 
+ 
+-# 執行器分片與挑關鍵字子集時,會跟主程式要這四個名字
++# 執行器分片與挑關鍵字子集時,會跟主程式要這四個名字(讀表規則那個不寫成 def:有測試守著整套測試的原文裡不准有第二份)
+ _SB_FOR_RUNNER = '''
+ _TEST_DURATIONS_REL = "none"
+-def _read_durations_table(path): return None, None
++_read_durations_table = lambda path: (None, None)
+ def _suite_part_rels(root): return []
+ def _keys_mentioned(text, keys): return [k for k in keys if k in text]
+ '''
+ _SB_NAMES = [f"t_zzsb_{i:02d}" for i in range(24)]
+ _SB_FAKES = '\n\n' + _TS_STUB + '''
+ 
+ 
+ def _zzsb_mark(name):
+     import os, subprocess
+     r = subprocess.run([sys.executable, GRAPHCTL, "how"], capture_output=True, text=True)
+@@ -387,24 +474,39 @@ def t_shared_build_only_inside_run():
+         check("S6 使用者自己設的不動", used[1] == "/zz/mine", used)
+         _sh.rmtree(stale.parent, ignore_errors=True)
+     finally:
+         _sh.rmtree(box, ignore_errors=True)
+         _sh.rmtree(b.dir, ignore_errors=True)
+ 
+ 
+ # ── 真的主程式 ──
+ # 整套測試開共用之後,各支測試開的主程式幾乎都走共用那條路。下面幾支把環境清掉、從原始檔啟動,守住使用者實際走的那條。
+ 
++_SB_CALLER = """import sys
++callers = []
++def note(event, args):
++    if event == "exec" and args[0].co_filename in sys.orig_argv:
++        try: callers.append(sys._getframe(1).f_code.co_name)
++        except ValueError: callers.append("python")
++sys.addaudithook(note)
++"""
++
++
+ def _sb_real(env, *args, vault=None, prog=None, probe=False):
+-    """跑真的主程式 → (離開碼, 標準輸出, 標準錯誤);probe 改回 (這次有沒有走共用, 標準輸出):-i 讓 Python 跑完主程式再回答一句。"""
++    """跑真的主程式 → (離開碼, 標準輸出, 標準錯誤);probe 改回 (這次有沒有走共用, 標準輸出):-i 讓 Python 跑完主程式再回答一句。
++    看主程式開始跑的那一刻是誰叫的:直接執行時上面沒有 Python 程式,共用時是替身。"""
++    if probe:
++        watch = Path(tempfile.mkdtemp(prefix="gctl-sbwatch-"))
++        (watch / "sitecustomize.py").write_text(_SB_CALLER, encoding="utf-8")
++        env = dict(env, PYTHONPATH=str(watch))
+     cmd = [_SB_PY, *(["-i"] if probe else []), str(prog or GRAPHCTL), *(["--vault", str(vault)] if vault else []), *args]
+-    ask = "import sys; print('USED', hasattr(sys.modules.get('usercustomize'), '_ready'))\n"
++    ask = "import sitecustomize; print('USED', sitecustomize.callers == ['_run_module_as_main'])\n"
+     r = _sb_sp.run(cmd, capture_output=True, text=True, env=env, input=ask if probe else "", timeout=120, check=False)
+     return ("USED True" in r.stdout, r.stdout) if probe else (r.returncode, r.stdout, r.stderr)
+ 
+ 
+ def t_shared_build_real_program_reads_from_source():
+     """[S9] 不用共用、從原始檔啟動真的主程式:查得到筆記、檢查筆記講得出缺什麼、打錯指令照樣擋。
+     翻紅釘:環境沒清掉共用 → 前置紅;主程式直接啟動就壞 → 全部紅。"""
+     _sb_guard()
+     v, env = mkvault(), _sb_env()
+     write(v, "Systems/甲.md", "type: system\nstatus: doing\nsummary: |-\n  KEY:zzsource 找得到這句\ntags:\n  - type/system")
+diff --git a/scripts/shared_build.py b/scripts/shared_build.py
+index 5d4483e5538eebdf0f87024c2a92821cc87aca3e..0235447fa4b6a3920ac242b212531dbf977139f4 100755
+--- a/scripts/shared_build.py
++++ b/scripts/shared_build.py
+@@ -8,25 +8,27 @@
+ 直接執行的 Python 檔每次都重新編譯;一次整套測試會把主程式啟動上萬次。測試執行器開跑時叫 start():編一次、放進這一輪的暫存,
+ 並把 PYTHONUSERBASE 指過去。之後這一輪開出去的每支 Python 啟動時,會自己載入這支檔的複本(usercustomize,Python 的官方機制),
+ 遇到內容一字不差的主程式就拿編好的那份。
+ 
+ ★只認內容★:每次都重讀要跑的那支檔、算指紋,不同就讓 Python 照平常自己編——測試改壞的複本一定跑到改壞的那份。
+ 編好的那份也有指紋,寫在資料夾名字(環境變數)裡,不寫在檔案旁邊:連檔帶指紋一起換掉也不會被採用。
+ 沒有這個環境變數的地方(提交、推送、線上檢查直接跑的主程式)完全不受影響。家:Systems/測試共用主程式。
+ """
+ import sys
+ 
++# 這支檔會先於測試開的每支 Python 載入,多載入的模組會蓋掉被測程式漏寫的匯入(測試過、使用者那邊當掉):
++# 內部模組一律用啟動時本來就在的名字,不匯入 importlib、hashlib
+ HOOK = "usercustomize"
+ 
+ 
+ def _digest(data):
+-    from hashlib import sha256
++    from _sha2 import sha256
+     return sha256(data).hexdigest()
+ 
+ 
+ def _key(data):
+     """原始碼加上會改變編譯結果的東西:Python 版本、最佳化等級、要不要留欄位位置。
+     最後那個有參數與環境變數兩種關法,所以不查設定,直接編一小段看結果有沒有欄位。"""
+     column = list(compile("a", "<shared_build>", "eval").co_positions())[-1][2]
+     how = (sys.version, sys.flags.optimize, column is None)
+     return _digest(data + repr(how).encode())
+ 
+@@ -41,84 +43,80 @@ def _pick(where, data, path):
+         return None
+     with open(os.path.join(where, "code"), "rb") as f:
+         blob = f.read()
+     if _digest(blob) != blob_digest:
+         return None
+     code = marshal.loads(blob)
+     _fix_co_filename(code, path)
+     return code
+ 
+ 
+-class _MainFinder:
+-    """Python 啟動時會先問「這個路徑能不能匯入 __main__」(目錄與 zip 就是這樣直接執行的);能的話就來這裡拿程式。"""
++class _Runpy:
++    """直接執行目錄或 zip 時,Python 會匯入 runpy、叫它的 _run_module_as_main 去跑 __main__。接手時放這個替身進 sys.modules 給它叫:
++    真的 runpy 會多載入一批模組,蓋掉主程式漏寫的匯入(測試過、使用者那邊當掉)。"""
+ 
+     def __init__(self, code, path):
+         self.code, self.path = code, path
+ 
+-    def find_spec(self, name, target=None):
+-        if name != "__main__":      # 先看名字再匯入:下面那行匯入自己也會問到這裡
+-            return None
+-        from importlib.machinery import ModuleSpec
+-        return ModuleSpec(name, self, origin=self.path)
+-
+-    def get_code(self, name):
+-        sys.modules[HOOK]._ready = self
+-        return compile(f"__import__({HOOK!r})._run_main(globals())", "<shared_build>", "exec")
+-
+-
+-def _run_main(g):
+-    """把環境擺成跟直接執行一樣,再跑主程式。"""
+-    import os
+-    from importlib.machinery import SourceFileLoader
+-    me = sys.modules[HOOK]._ready
+-    sys.path_importer_cache[me.path] = None
+-    if sys.flags.safe_path:
+-        del sys.path[0]
+-    else:
+-        sys.path[0] = os.path.dirname(os.path.realpath(me.path))
+-    g.update(__spec__=None, __package__=None, __cached__=None, __loader__=SourceFileLoader("__main__", me.path))
+-    exec(me.code, g)
++    def _run_module_as_main(self, *_):
++        """把環境擺成跟直接執行一樣,再跑主程式。"""
++        import os
++        from _frozen_importlib_external import SourceFileLoader
++        for name in ("runpy", "_sha2"):     # 替身與算指紋用的,不留給主程式
++            sys.modules.pop(name, None)
++        sys.path_importer_cache[self.path] = None
++        if sys.flags.safe_path:
++            del sys.path[0]
++        else:
++            sys.path[0] = os.path.dirname(os.path.realpath(self.path))
++        g = vars(sys.modules["__main__"])
++        g.update(__file__=self.path, __cached__=None, __loader__=SourceFileLoader("__main__", self.path))
++        exec(self.code, g)
+ 
+ 
+ def install(where, starting):
+     """這支 Python 之後遇到同一份主程式就用編好的:用檔案匯入;starting(Python 正要開始)時再加上直接執行。任何意外都當成沒有這回事。"""
+     import os
+-    from importlib._bootstrap_external import SourceLoader
++    from _frozen_importlib_external import PathFinder, SourceLoader
+     size = int(os.path.basename(where).split("-")[1])
+     compile_it = SourceLoader.source_to_code
+ 
+     def main_hook(path):
+         try:
+             sys._getframe(1)        # 上面還有 Python 程式在跑:是 runpy.run_path 或匯入在問,不是 Python 要直接執行這個檔
+             raise ImportError(path)
+         except ValueError:
+             pass
+         try:
+             if os.path.getsize(path) == size and os.path.isfile(path):
+                 with open(path, "rb") as f:
+                     code = _pick(where, f.read(), path)
+                 if code is not None:
+                     sys.path_hooks.remove(main_hook)
+-                    return _MainFinder(code, path)
++                    sys.modules["runpy"] = _Runpy(code, path)
++                    return sys.modules["runpy"]     # 回什麼都行,不是 None 就代表「這個路徑能直接執行」
+         except Exception:
+             pass
+         raise ImportError(path)
+ 
+     def source_to_code(self, data, path, *rest, **kw):
+         try:
+             mine = len(data) == size and kw.get("_optimize", -1) == -1
+             code = _pick(where, bytes(data), os.fspath(path)) if mine else None
+         except Exception:
+             code = None
+         return compile_it(self, data, path, *rest, **kw) if code is None else code
+ 
++    # 檔名寫成跟原本那支一樣,Python 印錯誤時才會照平常把匯入系統的那幾行藏起來
++    source_to_code.__code__ = source_to_code.__code__.replace(co_filename=compile_it.__code__.co_filename)
+     if starting:
++        PathFinder.find_spec(HOOK + "_")      # 平常找不到啟動檔時會把每個資料夾找過一遍並記住;照做,不然程式自己匯入時才去列
+         sys.path_hooks.insert(0, main_hook)
+     SourceLoader.source_to_code = source_to_code
+ 
+ 
+ def _build(box, main):
+     """編一份,放進 box 底下名字是 shared- 開頭的資料夾。在自己的程序裡跑:編譯吃掉的幾百 MB 要等程序結束才還得掉。"""
+     import marshal
+     import os
+     import shutil
+     import site

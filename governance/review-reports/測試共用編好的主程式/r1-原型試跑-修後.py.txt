@@ -1,0 +1,61 @@
+import os,sys,subprocess,shutil,signal,time,tempfile
+from pathlib import Path
+L=Path(__file__).parent; sys.path.insert(0,str(L))
+W=Path(tempfile.mkdtemp(prefix="sb2-")); m=W/"d"/"prog"; m.parent.mkdir()
+SRC='''#!/usr/bin/env python3
+import sys, os, time
+G = 1
+def frames():
+    f, n = sys._getframe(), 0
+    while f: f, n = f.f_back, n + 1
+    return n
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    if a[:1] == ["how"]: print("shared" if frames() > 2 else "direct")
+    elif a[:1] == ["env"]: print(__file__, sys.argv, sys.path[:2], __spec__, __package__, __name__, type(__loader__).__name__, sorted(k for k in globals()), sys.flags.safe_path, frames.__code__.co_filename, len(sys.path_hooks), __doc__)
+    elif a[:1] == ["exit"]: sys.exit(int(a[1]))
+    elif a[:1] == ["msg"]: sys.exit("bye")
+    elif a[:1] == ["cat"]: print(sys.stdin.read()[::-1])
+    elif a[:1] == ["boom"]: raise RuntimeError("boom")
+    elif a[:1] == ["sleep"]: print("up", flush=True); time.sleep(20)
+    elif a[:1] == ["fork"]:
+        import subprocess; print(subprocess.run([sys.executable, __file__, "how"], capture_output=True, text=True).stdout)
+    print("版本", G)
+'''
+m.write_text(SRC); (W/"link").symlink_to(m)
+off={k:v for k,v in os.environ.items() if k!="PYTHONUSERBASE"}
+import shared_build as sb
+box=W/"box"; box.mkdir(); print(sb.start(str(box),str(m))); on=dict(os.environ); ub=on["PYTHONUSERBASE"]
+def go(env,*a,cwd=W,inp=""):
+    r=subprocess.run([sys.executable,*map(str,a)],capture_output=True,text=True,env=env,cwd=cwd,input=inp); return r.returncode,r.stdout,r.stderr
+def how(env=on,p=m): return go(env,p,"how")[1].split()[0]
+print(go(on,m,"how"),go(off,m,"how"));print("用到共用:",how(), "關:",how(off))
+for a in ([m,"env"],["d/prog","env"],[W/"link","env"],["-P",m,"env"],["-u","-B",m,"env"],[m,"exit","7"],[m,"msg"],[m,"cat"],[m,"fork"],["-c",f"import runpy,sys;sys.argv=['x','env'];runpy.run_path({str(m)!r},run_name='__main__');print(sys.path[:2])"],["-c",f"import runpy;print(sorted(runpy.run_path({str(m)!r},run_name='zz')))"],["-c","import sys;print(len(sys.path_hooks) and 1)"],["-I",m,"env"],["-X","no_debug_ranges",m,"how"],["-O",m,"how"]):
+    x,y=go(off,*a,inp="abc"),go(on,*a,inp="abc"); print([str(q)[-12:] for q in a],"同" if x==y else ("不同",x,y))
+x,y=go(off,m,"boom"),go(on,m,"boom"); print("例外",x[0]==y[0],x[2].splitlines()[-1]==y[2].splitlines()[-1]);print(y[2])
+for env in (off,on):
+    for s in (signal.SIGINT,signal.SIGTERM):
+        p=subprocess.Popen([sys.executable,str(m),"sleep"],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True);p.stdout.readline();p.send_signal(s);o,e=p.communicate();print("訊號",p.returncode,e.splitlines()[-1:])
+# 改壞:同大小同時間
+st=m.stat(); bad=W/"bad"; bad.write_text(SRC.replace("G = 1","G = 2")); os.utime(bad,ns=(st.st_atime_ns,st.st_mtime_ns)); print("改壞複本",how(on,bad),go(on,bad)[1])
+m.write_text(SRC.replace("G = 1","G = 3")); os.utime(m,ns=(st.st_atime_ns,st.st_mtime_ns)); print("原地改壞",how(),go(on,m)[1]); m.write_text(SRC)
+code=Path(ub)/"code"; good=code.read_bytes()
+import marshal
+evil=marshal.dumps(compile("print('假程式')","x","exec"))
+for n,b in (("截斷",good[:-9]),("空",b""),("翻一位",good[:50]+bytes([good[50]^1])+good[51:]),("換假程式",evil),("好的",good)):
+    code.write_bytes(b); r=go(on,m); print(n,how(),r)
+code.unlink(); print("不見",how(),go(on,m)); code.write_bytes(good); code.chmod(0); print("讀不到",how()); code.chmod(0o600)
+print("舊Python",[subprocess.run([p,str(m)],capture_output=True,text=True,env=on) for p in ("/usr/bin/python3",)])
+w=W/"warn"; w.write_text(SRC+'\nx = "\\d"\n'); print(sb.start(str(box),str(w))); print(sb.start("/nonexistent",str(m))); print(sb.start(str(box),str(W/"none")))
+import importlib.machinery as im,importlib.util as iu
+def load(p):
+    l=im.SourceFileLoader("zz",str(p));mod=iu.module_from_spec(iu.spec_from_loader("zz",l));l.exec_module(mod);return mod
+print("匯入",load(m).G,load(m).frames.__code__.co_filename,load(bad).G)
+import runpy; sys.argv=["x","how"]; print("執行器自己 run_path"); g=runpy.run_path(str(m),run_name="__main__"); print(g["G"])
+import site
+o=subprocess.run([sys.executable,"-s","-c",f"import sys;sys.path.insert(0,{str(L)!r});import shared_build as s;print(s.start({str(box)!r},{str(m)!r}))"],capture_output=True,text=True,env=off); print("-s 起的執行器",o)
+subprocess.run([sys.executable,"-m","venv","--without-pip",str(W/"v")]); o=subprocess.run([str(W/"v/bin/python"),"-c",f"import sys;sys.path.insert(0,{str(L)!r});import shared_build as s;print(s.start({str(box)!r},{str(m)!r}))"],capture_output=True,text=True,env=off); print("虛擬環境",o.stdout,o.stderr)
+real=L.parents[0]
+import importlib._bootstrap_external as be
+sv=be.SourceLoader; del be.SourceLoader; before=os.environ.get("PYTHONUSERBASE"); print("內部介面不見",sb.start(str(box),str(m)),os.environ.get("PYTHONUSERBASE")==before); be.SourceLoader=sv
+shutil.rmtree(W)

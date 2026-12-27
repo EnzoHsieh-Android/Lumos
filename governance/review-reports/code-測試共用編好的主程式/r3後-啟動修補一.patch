@@ -1,0 +1,38 @@
+diff --git a/scripts/lumos_tests/test_shared_build.py b/scripts/lumos_tests/test_shared_build.py
+index 9df70ca46..e99d8e8ec 100644
+--- a/scripts/lumos_tests/test_shared_build.py
++++ b/scripts/lumos_tests/test_shared_build.py
+@@ -95,7 +95,7 @@ class _SbBox:
+ 
+ def t_shared_build_same_as_direct():
+     """[S1] 用共用檔跑跟直接執行的離開碼、輸出、錯誤輸出都相同,而且真的用到共用檔。
+-    翻紅釘:sys.path[0] 沒擺回去、__spec__ 沒清、檔名沒換 → env 那幾條紅;不分是誰在問就接手 → run_path 那兩條紅。"""
++    翻紅釘:sys.path[0] 沒擺回去、__spec__ 沒清、檔名沒換 → env 那幾條紅;不分是誰在問就接手 → run_path 那兩條紅;載入後沒把其他資料夾找完 → 列過的資料夾那條紅。"""
+     import shutil as _sh
+     b = _SbBox()
+     try:
+@@ -109,6 +109,11 @@ def t_shared_build_same_as_direct():
+                            ("runpy.run_path", ["-c", run_path])):
+             x, y = b.run(b.off, *args, inp="abc"), b.run(b.on, *args, inp="abc")
+             check(f"S1 {name}:兩邊逐字相同", x == y, (x, y))
++        # Python 啟動時找過的資料夾會記住;啟動檔提早被找到的話,後面的沒列過,會變成程式自己匯入時才去列
++        listed = ("import sys\nseen = []\nsys.addaudithook(lambda event, args: seen.append(args[0]) if event == 'os.listdir' else None)\n"
++                  "try: import no_such_module_here\nexcept ImportError: pass\nprint(seen)")
++        x, y = b.run(b.off, "-c", listed), b.run(b.on, "-c", listed)
++        check("S1 啟動後第一次匯入失敗時列過的資料夾:兩邊相同,沒有套件資料夾", x == y and x[0] == 0 and "site-packages" not in x[1], (x, y))
+         x, y = b.run(b.off, p, "hooks"), b.run(b.on, p, "hooks")
+         check("S1 接手之後把自己從 sys.path_hooks 拿掉", x[0] == y[0] == 0 and x[1].count("<") == y[1].count("<") and "main_hook" not in y[1], (x, y))
+         x, y = b.run(b.off, p, "boom"), b.run(b.on, p, "boom")
+diff --git a/scripts/shared_build.py b/scripts/shared_build.py
+index 5d4483e55..07d0c6601 100755
+--- a/scripts/shared_build.py
++++ b/scripts/shared_build.py
+@@ -173,6 +173,8 @@ if __name__ == HOOK:
+     try:
+         import os
+         if sys.version_info >= (3, 14):
++            from importlib._bootstrap_external import PathFinder
++            PathFinder.find_spec(HOOK + "_")      # 平常找不到啟動檔時會把每個資料夾找過一遍並記住;照做,不然程式自己匯入時才去列
+             install(os.environ["PYTHONUSERBASE"], starting=True)
+     except Exception:
+         pass

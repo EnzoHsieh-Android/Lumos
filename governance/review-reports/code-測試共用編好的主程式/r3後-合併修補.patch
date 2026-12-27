@@ -1,0 +1,249 @@
+diff --git a/scripts/lumos_tests/test_shared_build.py b/scripts/lumos_tests/test_shared_build.py
+index 9df70ca46..97dd8c176 100644
+--- a/scripts/lumos_tests/test_shared_build.py
++++ b/scripts/lumos_tests/test_shared_build.py
+@@ -25,6 +25,7 @@ if __name__ == "__main__":
+     if a[:1] == ["how"]: print("shared" if frames() > 2 else "direct")
+     if a[:1] == ["env"]: print(__file__, sys.argv, sys.path[:2], __spec__, __package__, __name__, type(__loader__).__name__, sorted(globals()), frames.__code__.co_filename, sys.path_importer_cache.get(sys.argv[0], "none"))
+     if a[:1] == ["hooks"]: print(sys.path_hooks)
++    if a[:1] == ["mods"]: print(sorted(set(sys.modules) - {"usercustomize"}), sorted(vars(sys.modules.get("importlib", object))))
+     if a[:1] == ["exit"]: sys.exit(int(a[1]))
+     if a[:1] == ["msg"]: sys.exit("bye")
+     if a[:1] == ["cat"]: print(sys.stdin.read()[::-1])
+@@ -95,7 +96,7 @@ class _SbBox:
+ 
+ def t_shared_build_same_as_direct():
+     """[S1] 用共用檔跑跟直接執行的離開碼、輸出、錯誤輸出都相同,而且真的用到共用檔。
+-    翻紅釘:sys.path[0] 沒擺回去、__spec__ 沒清、檔名沒換 → env 那幾條紅;不分是誰在問就接手 → run_path 那兩條紅。"""
++    翻紅釘:sys.path[0] 沒擺回去、檔名沒換 → env 那幾條紅;不分是誰在問就接手 → run_path 那兩條紅;載入後沒把其他資料夾找完 → 列過的資料夾那條紅。"""
+     import shutil as _sh
+     b = _SbBox()
+     try:
+@@ -109,6 +110,25 @@ def t_shared_build_same_as_direct():
+                            ("runpy.run_path", ["-c", run_path])):
+             x, y = b.run(b.off, *args, inp="abc"), b.run(b.on, *args, inp="abc")
+             check(f"S1 {name}:兩邊逐字相同", x == y, (x, y))
++        # 多載入的模組會蓋掉主程式漏寫的匯入:測試過、使用者那邊當掉
++        x, y = b.run(b.off, p, "mods"), b.run(b.on, p, "mods")
++        check("S1 直接執行時已載入的模組:兩邊相同", x == y and x[0] == 0, set(re.findall(r"'([^']+)'", y[1])) ^ set(re.findall(r"'([^']+)'", x[1])))
++        # Python 啟動時找過的資料夾會記住;啟動檔提早被找到的話,後面的沒列過,會變成程式自己匯入時才去列。
++        # 放一支 sitecustomize 讓它也提早被找到:沒有那支的 Python 在找它的時候就全部列過了,驗不到
++        early = b.dir / "early"
++        early.mkdir()
++        (early / "sitecustomize.py").write_text("import importlib\n", encoding="utf-8")
++        (early / "broken_here.py").write_text("def (:\n", encoding="utf-8")
++        off, on = dict(b.off, PYTHONPATH=str(early)), dict(b.on, PYTHONPATH=str(early))
++        listed = ("import sys\nprint(sorted(set(sys.modules) - {'usercustomize'}))\nseen = []\n"
++                  "sys.addaudithook(lambda event, args: seen.append(args[0]) if event == 'os.listdir' else None)\n"
++                  "try: import no_such_module_here\nexcept ImportError: pass\nprint(seen)")
++        x, y = b.run(off, "-B", "-c", listed), b.run(on, "-B", "-c", listed)
++        check("S1 啟動後已載入的模組、第一次匯入失敗時才列的資料夾:兩邊相同,沒有套件資料夾", x == y and x[0] == 0 and "site-packages" not in x[1], (x, y))
++        x, y = b.run(off, "-B", p, "mods"), b.run(on, "-B", p, "mods")
++        check("S1 啟動時就載入過 importlib 的環境:它底下掛的子模組兩邊相同", x == y and x[0] == 0 and "import_module" in x[1], (x, y))
++        x, y = b.run(off, "-B", "-c", "import broken_here"), b.run(on, "-B", "-c", "import broken_here")
++        check("S1 匯入有語法錯的檔:呼叫堆疊逐字相同", x == y and x[0] == 1 and "SyntaxError" in x[2], (x, y))
+         x, y = b.run(b.off, p, "hooks"), b.run(b.on, p, "hooks")
+         check("S1 接手之後把自己從 sys.path_hooks 拿掉", x[0] == y[0] == 0 and x[1].count("<") == y[1].count("<") and "main_hook" not in y[1], (x, y))
+         x, y = b.run(b.off, p, "boom"), b.run(b.on, p, "boom")
+@@ -129,6 +149,73 @@ def t_shared_build_same_as_direct():
+         _sh.rmtree(b.dir, ignore_errors=True)
+ 
+ 
++# 印出啟動後的狀態;前兩行先記,後面的匯入才不會混進來
++_SB_STATE = """import sys
++mods, names = sorted(sys.modules), {k: v if isinstance(v, str) else type(v).__name__ for k, v in globals().items()}
++import builtins, gc, json, locale, os, signal, threading, warnings
++def depth():
++    f, n = sys._getframe(1), 0
++    while f: f, n = f.f_back, n + 1
++    return n
++print(json.dumps({"已載入的模組": mods, "全域變數": names, "環境變數": dict(os.environ), "工作目錄": os.getcwd(), "搜尋路徑": sys.path,
++    "訊號": [repr(signal.getsignal(i)) for i in sorted(signal.valid_signals())], "遮住的訊號": repr(signal.pthread_sigmask(signal.SIG_BLOCK, [])),
++    "輸出設定": [[f.encoding, f.errors, f.line_buffering, f.write_through, f.newlines] for f in (sys.stdin, sys.stdout, sys.stderr)],
++    "參數": [sys.argv, sys.orig_argv, sys.executable, sys.prefix], "旗標": [repr(sys.flags), sys._xoptions, sys.warnoptions, sys.dont_write_bytecode],
++    "警告過濾": repr(warnings.filters), "匯入尋找器": repr(sys.meta_path), "路徑鉤子": [h.__name__ for h in sys.path_hooks],
++    "找過的資料夾": sorted(sys.path_importer_cache), "遞迴上限": sys.getrecursionlimit(), "堆疊層數": depth(),
++    "執行緒": [t.name for t in threading.enumerate()], "例外鉤子": [sys.excepthook is sys.__excepthook__, sys.unraisablehook is sys.__unraisablehook__],
++    "記憶體回收": [gc.isenabled(), gc.get_threshold()], "語系": locale.setlocale(locale.LC_ALL), "檔案權限遮罩": os.umask(0o22),
++    "內建名稱": sorted(vars(builtins)), "追蹤": [repr(sys.gettrace()), repr(sys.getprofile())]}))
++"""
++
++
++def t_shared_build_startup_state():
++    """[S10] 主程式開始跑的那一刻,Python 的狀態除了列明的五項都跟直接執行一樣;那五項也只差列明的內容。
++    翻紅釘:多載入模組、改了訊號、輸出設定、搜尋路徑的其他部分 → 紅。"""
++    import json as _j
++    import shutil as _sh
++    b = _SbBox()
++    try:
++        b.prog.write_text(_SB_STATE, encoding="utf-8")
++        where = str(b.build(b.off))
++        x, y = b.run(b.off, b.prog, "a"), b.run(dict(b.off, PYTHONUSERBASE=where), b.prog, "a")
++        check("★前置★ 兩邊都印得出狀態", x[0] == y[0] == 0 and not x[2] and not y[2], (x, y))
++        x, y = _j.loads(x[1]), _j.loads(y[1])
++        check("S10 不同的只有列明的五項", {k for k in x if x[k] != y[k]} == {"已載入的模組", "環境變數", "搜尋路徑", "找過的資料夾", "堆疊層數"},
++              {k: (x[k], y[k]) for k in x if x[k] != y[k]})
++        check("S10 模組只多啟動檔自己", set(y["已載入的模組"]) ^ set(x["已載入的模組"]) == {"usercustomize"}, "")
++        check("S10 環境變數只多指到共用檔的那個", y["環境變數"] == {**x["環境變數"], "PYTHONUSERBASE": where}, y["環境變數"])
++        usual = b.run(b.off, "-c", "import site; print(site.getusersitepackages())")[1].strip()
++        for k in ("搜尋路徑", "找過的資料夾"):      # 使用者自己的套件資料夾換成共用的那個;原本那個不一定存在
++            mine = [d for d in y[k] if d.startswith(where)]
++            check(f"S10 {k}只有使用者套件資料夾換掉,順序不變", len(mine) == 1 and [d for d in y[k] if d not in mine] == [d for d in x[k] if d != usual], (x[k], y[k]))
++        check("S10 呼叫堆疊只多一層", y["堆疊層數"] == x["堆疊層數"] + 1, (x["堆疊層數"], y["堆疊層數"]))
++    finally:
++        _sh.rmtree(b.dir, ignore_errors=True)
++
++
++def t_shared_build_missing_import_still_fails():
++    """[S11] 主程式漏寫匯入時,開不開共用都要當掉,而且錯在同一行、同一句話。
++    翻紅釘:啟動檔或接手的方式多載入了那個模組 → 共用那邊不當掉。"""
++    import shutil as _sh
++    b = _SbBox()
++    try:
++        cases = {"只匯入上層套件": "import importlib\nprint(importlib.util.find_spec('os'))\n", "從已載入的模組拿": "import sys\nprint(sys.modules['hashlib'].sha256)\n",
++                 "啟動流程會用到的": "import sys\nprint(sys.modules['runpy'].run_path)\n", "整行漏掉": "print(json.dumps({}))\n"}
++        real = Path(GRAPHCTL).read_text(encoding="utf-8")
++        check("★前置★ 真的主程式有這一行可以拿掉", real.count("\nimport re\n") >= 1, "")
++        cases["真的主程式漏掉一行"] = real.replace("\nimport re\n", "\n#mport re\n", 1)
++        for name, text in cases.items():
++            b.prog.write_text(text, encoding="utf-8")
++            on = dict(b.off, PYTHONUSERBASE=str(b.build(b.off)))
++            x, y = b.run(b.off, b.prog, "hook-api"), b.run(on, b.prog, "hook-api")
++            tail = x[2][x[2].find(f'  File "{b.prog}"'):]
++            check(f"S11 {name}:兩邊都當掉,錯在同一行、同一句話", x[0] == y[0] == 1 and x[1] == y[1] and "Error" in tail and y[2].endswith(tail), (x[2][-500:], y[2][-700:]))
++            check(f"★前置★ {name}:共用那邊真的走共用", "_run_module_as_main" in y[2], y[2][-500:])
++    finally:
++        _sh.rmtree(b.dir, ignore_errors=True)
++
++
+ def t_shared_build_changed_program_wins():
+     """[S2] 主程式被改過任何一個字,一定跑到改過的那份,大小與修改時間相同也一樣。
+     翻紅釘:只比大小、或改看修改時間 → 全部紅;匯入那一半沒掛上 → 「匯入沒改過的」紅。殺傷力驗證靠這條才有意義。"""
+@@ -394,10 +481,25 @@ def t_shared_build_only_inside_run():
+ # ── 真的主程式 ──
+ # 整套測試開共用之後,各支測試開的主程式幾乎都走共用那條路。下面幾支把環境清掉、從原始檔啟動,守住使用者實際走的那條。
+ 
++_SB_CALLER = """import sys
++callers = []
++def note(event, args):
++    if event == "exec" and args[0].co_filename in sys.orig_argv:
++        try: callers.append(sys._getframe(1).f_code.co_name)
++        except ValueError: callers.append("python")
++sys.addaudithook(note)
++"""
++
++
+ def _sb_real(env, *args, vault=None, prog=None, probe=False):
+-    """跑真的主程式 → (離開碼, 標準輸出, 標準錯誤);probe 改回 (這次有沒有走共用, 標準輸出):-i 讓 Python 跑完主程式再回答一句。"""
++    """跑真的主程式 → (離開碼, 標準輸出, 標準錯誤);probe 改回 (這次有沒有走共用, 標準輸出):-i 讓 Python 跑完主程式再回答一句。
++    看主程式開始跑的那一刻是誰叫的:直接執行時上面沒有 Python 程式,共用時是替身。"""
++    if probe:
++        watch = Path(tempfile.mkdtemp(prefix="gctl-sbwatch-"))
++        (watch / "sitecustomize.py").write_text(_SB_CALLER, encoding="utf-8")
++        env = dict(env, PYTHONPATH=str(watch))
+     cmd = [_SB_PY, *(["-i"] if probe else []), str(prog or GRAPHCTL), *(["--vault", str(vault)] if vault else []), *args]
+-    ask = "import sys; print('USED', hasattr(sys.modules.get('usercustomize'), '_ready'))\n"
++    ask = "import sitecustomize; print('USED', sitecustomize.callers == ['_run_module_as_main'])\n"
+     r = _sb_sp.run(cmd, capture_output=True, text=True, env=env, input=ask if probe else "", timeout=120, check=False)
+     return ("USED True" in r.stdout, r.stdout) if probe else (r.returncode, r.stdout, r.stderr)
+ 
+diff --git a/scripts/shared_build.py b/scripts/shared_build.py
+index 5d4483e55..0235447fa 100755
+--- a/scripts/shared_build.py
++++ b/scripts/shared_build.py
+@@ -15,11 +15,13 @@
+ """
+ import sys
+ 
++# 這支檔會先於測試開的每支 Python 載入,多載入的模組會蓋掉被測程式漏寫的匯入(測試過、使用者那邊當掉):
++# 內部模組一律用啟動時本來就在的名字,不匯入 importlib、hashlib
+ HOOK = "usercustomize"
+ 
+ 
+ def _digest(data):
+-    from hashlib import sha256
++    from _sha2 import sha256
+     return sha256(data).hexdigest()
+ 
+ 
+@@ -48,41 +50,33 @@ def _pick(where, data, path):
+     return code
+ 
+ 
+-class _MainFinder:
+-    """Python 啟動時會先問「這個路徑能不能匯入 __main__」(目錄與 zip 就是這樣直接執行的);能的話就來這裡拿程式。"""
++class _Runpy:
++    """直接執行目錄或 zip 時,Python 會匯入 runpy、叫它的 _run_module_as_main 去跑 __main__。接手時放這個替身進 sys.modules 給它叫:
++    真的 runpy 會多載入一批模組,蓋掉主程式漏寫的匯入(測試過、使用者那邊當掉)。"""
+ 
+     def __init__(self, code, path):
+         self.code, self.path = code, path
+ 
+-    def find_spec(self, name, target=None):
+-        if name != "__main__":      # 先看名字再匯入:下面那行匯入自己也會問到這裡
+-            return None
+-        from importlib.machinery import ModuleSpec
+-        return ModuleSpec(name, self, origin=self.path)
+-
+-    def get_code(self, name):
+-        sys.modules[HOOK]._ready = self
+-        return compile(f"__import__({HOOK!r})._run_main(globals())", "<shared_build>", "exec")
+-
+-
+-def _run_main(g):
+-    """把環境擺成跟直接執行一樣,再跑主程式。"""
+-    import os
+-    from importlib.machinery import SourceFileLoader
+-    me = sys.modules[HOOK]._ready
+-    sys.path_importer_cache[me.path] = None
+-    if sys.flags.safe_path:
+-        del sys.path[0]
+-    else:
+-        sys.path[0] = os.path.dirname(os.path.realpath(me.path))
+-    g.update(__spec__=None, __package__=None, __cached__=None, __loader__=SourceFileLoader("__main__", me.path))
+-    exec(me.code, g)
++    def _run_module_as_main(self, *_):
++        """把環境擺成跟直接執行一樣,再跑主程式。"""
++        import os
++        from _frozen_importlib_external import SourceFileLoader
++        for name in ("runpy", "_sha2"):     # 替身與算指紋用的,不留給主程式
++            sys.modules.pop(name, None)
++        sys.path_importer_cache[self.path] = None
++        if sys.flags.safe_path:
++            del sys.path[0]
++        else:
++            sys.path[0] = os.path.dirname(os.path.realpath(self.path))
++        g = vars(sys.modules["__main__"])
++        g.update(__file__=self.path, __cached__=None, __loader__=SourceFileLoader("__main__", self.path))
++        exec(self.code, g)
+ 
+ 
+ def install(where, starting):
+     """這支 Python 之後遇到同一份主程式就用編好的:用檔案匯入;starting(Python 正要開始)時再加上直接執行。任何意外都當成沒有這回事。"""
+     import os
+-    from importlib._bootstrap_external import SourceLoader
++    from _frozen_importlib_external import PathFinder, SourceLoader
+     size = int(os.path.basename(where).split("-")[1])
+     compile_it = SourceLoader.source_to_code
+ 
+@@ -98,7 +92,8 @@ def install(where, starting):
+                     code = _pick(where, f.read(), path)
+                 if code is not None:
+                     sys.path_hooks.remove(main_hook)
+-                    return _MainFinder(code, path)
++                    sys.modules["runpy"] = _Runpy(code, path)
++                    return sys.modules["runpy"]     # 回什麼都行,不是 None 就代表「這個路徑能直接執行」
+         except Exception:
+             pass
+         raise ImportError(path)
+@@ -111,7 +106,10 @@ def install(where, starting):
+             code = None
+         return compile_it(self, data, path, *rest, **kw) if code is None else code
+ 
++    # 檔名寫成跟原本那支一樣,Python 印錯誤時才會照平常把匯入系統的那幾行藏起來
++    source_to_code.__code__ = source_to_code.__code__.replace(co_filename=compile_it.__code__.co_filename)
+     if starting:
++        PathFinder.find_spec(HOOK + "_")      # 平常找不到啟動檔時會把每個資料夾找過一遍並記住;照做,不然程式自己匯入時才去列
+         sys.path_hooks.insert(0, main_hook)
+     SourceLoader.source_to_code = source_to_code
+ 
