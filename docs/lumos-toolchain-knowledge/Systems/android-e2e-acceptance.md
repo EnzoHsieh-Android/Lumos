@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-10-25
-updated: 2026-12-27
+updated: 2026-12-28
 responsibility: 負責 Android 端到端驗收:範本腳本在主機端依序建 APK、裝上、跑 Maestro flow、截圖比對、記憶體與穩定性、效能並寫 steps.json,lumos android-e2e judge 判四塊、算內容指紋、寫 .lumos/e2e-records/ 的查證紀錄,macrobench.json 的 e2e 段格式,code-loop check 的端到端驗收那一道(推送前判定、按功能放行)、android-e2e waive 放行與 AI 放行待看的通知。其中判定、紀錄、設定格式、放行與推送前那一道是 Android 與 iOS 共用的,照 e2e 段的 platform 分。不負責 iOS 的執行腳本(Systems/ios-e2e-acceptance)、記憶體收集本身(Systems/android-stability-collector)、效能判定與 --results-dir 以外的 macrobench 行為(Systems/macrobenchmark-adapter)、截圖比對的實作(使用者的 maestro-visual-toolkit)、pre-push 的擋下原因表(Systems/bound-tests-gate)
 aliases: []
 about_code:
@@ -43,13 +43,13 @@ summary: |-
   PITFALL:陌生專案提交一個捷徑 .lumos/e2e-records 指向專案外,寫查證紀錄時就跟過去把檔寫到外面 [出處:2026-10-26 代碼審 code-e2e-by-feature r3 資安席] [根因:寫紀錄前沒檢查路徑上有沒有捷徑] [修法:_e2e_record_update 與 _e2e_history_append 寫之前過共用的 _repo_path_unsafe(逐層擋捷徑、解析後要在專案裡),擋下訊息用 _repo_path_unsafe_why] [test:t_android_e2e_run_edges]
   PITFALL:路徑規則合成一支之後,功能 paths 寫 ./. 又收得進來:根本身的判斷看的是只去掉頭尾空白與結尾斜線的字串,沒先去掉開頭的 ./ [出處:2026-10-26 代碼審 code-e2e-by-feature r4 通才、邊界席(上一輪修補帶進來的)] [根因:合併時兩道檢查用了不同的正規化] [修法:_e2e_relpath_err 根本身也看 _e2e_norm 之後的值] [test:t_android_e2e_r4_edges]
   PITFALL:直接在 main 上開發時,--changed 看不到已提交沒推的改動:本機 main 本身也是主線候選、等於 HEAD,分岔點變成 HEAD 自己 [出處:2026-10-26 代碼審 code-e2e-by-feature r4 邊界席] [根因:主線候選把現在所在的分支也算進去] [修法:分岔點等於 HEAD 而且在 main/master 上時,改拿這條分支的 upstream(沒設就 origin/<分支>)當起點] [test:t_android_e2e_r4_edges]
-  PITFALL:「完整的結果不被不完整的蓋掉」條件只看完不完整,同一版先完整通過、再略過效能跑出真失敗時,失敗被丟掉、紀錄仍寫通過,跟總表矛盾 [出處:2026-10-26 代碼審 code-e2e-by-feature r2 通才席(上一輪修補帶進來的)] [根因:保留規則沒先排除這次沒過] [修法:_e2e_keep_old:這次沒過一律蓋掉;只有沒判完、或不完整但通過才留舊的;既有那筆更晚結束也留] [test:t_android_e2e_feature_record_rules]
+  PITFALL:「完整的結果不被不完整的蓋掉」條件只看完不完整,同一版先完整通過、再略過效能跑出真失敗時,失敗被丟掉、紀錄仍寫通過,跟總表矛盾 [出處:2026-10-26 代碼審 code-e2e-by-feature r2 通才席(上一輪修補帶進來的)] [根因:保留規則沒先排除這次沒過] [修法:_e2e_keep_old:這次看過紅一律蓋掉;只有沒看到紅就被中斷、或不完整的通過對上完整的才留舊的;事後補判只寫沒過的] [test:t_android_e2e_feature_record_rules]
   WHY:整套跑的記憶體收 stability 段本身加 stability_scenarios 每個情境、各判一次;多個效能方法每跑完一個就收進自己的子目錄 [出處:2026-10-26 代碼審 code-e2e-by-feature r1 正確性、通才席] [因:整套代表「這一版全部驗過」,只跑 stability 段本身會讓按功能列的記憶體情境從沒在整套裡判過;Macrobenchmark 結果檔名常固定,一起收會只剩最後一個] [test:t_android_e2e_memory_by_case] [test:t_android_e2e_perf_per_method]
   WHY:本機總表追加走 _local_ledger_append、帳尾缺換行先補,讀取走 _canary_ledger_rows 只留最後 N 筆;judge 擋下沒寫紀錄的那次也記一行、附原因 [出處:2026-10-26 代碼審 code-e2e-by-feature r1 架構對齊、正確性席] [因:本機帳的追加與讀法專案已有一套(擋捷徑、短寫、半行黏行、U+2028 劈行);擋下的那次正是最需要回頭查的] [不選:裸 open 追加、splitlines 讀全檔] [test:t_android_e2e_history_edges]
   WHY:推送前判定(code-loop check 的 Android E2E 那一道)跟安全證據一樣排在所有放行早退之前、不看分級、判不清就擋,整道 60 秒預算、每次 git 拿剩下的時間 [出處:[[Projects/Android端到端驗收_計劃]] 設計審 r2 整合席、r3 資源席] [因:出錯時默默放行等於整道關掉;推送前掛鉤沒有外層逾時] [不選:照新增告警閘出錯就放行(那類閘本來就不擋)] [test:t_android_e2e_gate_unclear_blocks] [test:t_android_e2e_gate_budget]
   WHY:推送前判定先看被推送提交與主線候選有沒有 e2e 段,都沒有就不跑、一字不印;讀不到不算沒有:先用 ls-tree 看路徑在不在樹裡,在卻讀不出就擋 [出處:[[Projects/Android端到端驗收_計劃]] 設計審 r3 邊界席、資源席] [因:這道接進每個專案共用的 code-loop check,沒用 E2E 的專案不能因為主線找不到被擋;物件缺時當成沒有會默默放行] [test:t_android_e2e_gate_unclear_blocks]
   WHY:沒有可用的整套結果時按功能判:改到的檔都歸屬到功能、每個要驗的情境有通過的 feature_runs 就放行;碰到 shared_paths、對不到功能、驗收設定或記憶體設定改了要整套 [出處:2026-10-26 Enzo 裁「只針對功能開發寫正式檢驗紀錄也算合理」;[[Projects/Android端到端驗收_計劃]]〈推送前怎麼按功能判〉] [因:開發按功能分派,每次逼整套跑不實際] [不選:只認整套] [代價:沒標成共用、其實別的功能也在用的程式改壞別的功能時擋不住,回頭條件在計劃〈實務隱患〉] [test:t_android_e2e_gate_by_feature] [test:t_android_e2e_gate_needs_full]
-  WHY:整套 pass 之後,只有結束時間不早於它的 fail(同一秒算較新)才推翻;沒判完、略過效能的開發中途跑不算 [出處:[[Projects/Android端到端驗收_計劃]] 設計審 r3 正確性席] [因:中途跑的沒判完不是「沒過」,拿它推翻完整的整套通過會擋下而且解不開] [test:t_android_e2e_gate_newest_wins]
+  WHY:整套 pass 之後,只有比它晚的 fail、或看過紅而沒判完的那次才推翻(先後照紀錄歷史的順序;效能以外的任何一步沒回 0 都算看過紅,含建置與安裝失敗);沒看到紅的沒判完、略過效能的開發中途跑不算 [出處:[[Projects/Android端到端驗收_計劃]] 設計審 r3 正確性席] [因:中途跑的沒判完不是「沒過」,拿它推翻完整的整套通過會擋下而且解不開] [test:t_android_e2e_gate_newest_wins]
   WHY:查證紀錄的讀改寫鎖照用 _vault_write_lock(照 lint-waive),殘留鎖不自動接手,搶不到時說出鎖檔位置與人工清鎖的前提 [出處:代碼審 code-e2e-gate r1 架構對齊席,推翻設計審 r3 資源席的「程序不在就接手」] [因:靠鎖裡的程序編號接手有競態,專案的 _excl_lock_try 明文不這樣做;另寫一把鎖是第二種做法;推送本身不拿這把鎖,出口 LUMOS_SKIP_ANDROID_E2E=1 照樣有效] [不選:自寫會接手的鎖] [test:t_android_e2e_record_lock_blocked]
   WHY:放行先在鎖外問終端、問完才拿鎖重讀寫回;waive 與 --ack 用 _confirm_tty 的 stdin_timeout,標準輸入是終端時也等 LUMOS_TTY_TIMEOUT 秒 [出處:[[Projects/Android端到端驗收_計劃]] 設計審 r3 資源席、整合席] [因:持鎖等人會讓另一個寫入逾時;掛著虛擬終端、沒有人在的流程原本會永遠等] [不選:改 _confirm_tty 的全部呼叫端(init 的互動行為會跟著變)] [test:t_android_e2e_waive]
   WHY:還沒人看過的 AI 放行列在推送那一行、doctor 的 AE 段與開場提示,不進 lumos enforcement [出處:[[Projects/Android端到端驗收_計劃]] 設計審 r3 整合席] [因:enforcement 查的是防護有沒有裝上、沒生效時叫人重裝;待看的放行是資料狀態] [test:t_android_e2e_ai_waiver_notice]
@@ -106,6 +106,14 @@ summary: |-
   WHY:iOS 不套用 src 底下測試資料夾的預設排除,只在設定檢查時提醒 [出處:2026-12-26 量 20 個開源 iOS 專案] [因:那是 Android 建置工具才有的保證;有專案把 App 自己的程式放在叫 UITests 的資料夾] [test:t_ios_e2e_no_default_exclude]
   WHY:這一版跟主線分岔點的 platform 不同就擋,那一次用環境變數關掉 [出處:[[Projects/iOS端到端驗收_計劃]] 設計審 r1] [因:主線的實機流程與記憶體要求,iOS 怎麼跑都補不齊,一般訊息還會叫人改回去] [test:t_ios_e2e_platform_switch]
   SEE:[[Systems/ios-e2e-acceptance]]
+  WHY:建置前先把設定的 APK 移到這次的產物資料夾,建成了才刪;建不出來就不安裝、不跑流程 [出處:[[Issues/Android端到端驗收建置沒成也可能拿舊APK驗過]]] [因:指令回 0 不代表建出來了;移開而不直接刪,是設定指到手放的檔、這次又建不出來時還救得回來;iOS 的產物是整個資料夾,照舊直接刪] [不選:比建置前後的時間與內容(真的 Gradle 量過,沒改動的重建跟失敗被管線吃掉一模一樣);替建置指令開 pipefail(產物換位置抓不到,dash 不支援)] [代價:App 模組在子模組裡、或產物資料夾是捷徑的專案不能用] [test:t_android_e2e_stale_apk] [test:t_android_e2e_build_cut] [test:t_android_e2e_apk_path_guard]
+  WHY:一次驗收裡看過任何一次紅,腳本當下就叫 judge 把同一版先前的通過作廢,不等收尾;只有還沒看到紅就被中斷才留 [出處:[[Projects/Android端到端驗收_計劃]] 決策 d2] [因:等收尾才寫的話,看到紅再強制結束就能保住先前的通過] [代價:每看到一次紅多跑一次判定,約 1 到 2 秒;流程剛紅到寫好紀錄之間被強制結束仍來不及;Maestro 回 0 而報告寫沒過的,要到收尾才作廢] [test:t_android_e2e_red_voids_pass] [test:t_ios_e2e_red_voids_pass] [test:t_android_e2e_red_crosses_modes]
+  PITFALL:同一版重跑沒過、但沒提交更新過的紀錄時,推送檢查照提交裡舊的通過放行 [出處:2026-12-27 修舊 APK 問題時實跑發現] [根因:推送檢查只讀被推送提交裡的紀錄;拿結束時間比新舊也不行,別台機器的時鐘可能比較快] [觸發:先前的通過已經提交,之後在同一版跑紅了] [不適用:測試抓到真 bug——紅了就是要修,不是去動紀錄;工作目錄那份被刪掉時仍照提交的判] [修法:提交的紀錄放得過時,工作目錄那份若多出提交的沒有的驗收,也要放得過] [test:t_android_e2e_gate_worktree_record]
+  PITFALL:建置指令自己把 App 複製到設定的位置時,編譯失敗會複製到上次那份,驗收照樣拿它去驗 [出處:2026-12-27 真的 Gradle 專案實跑] [根因:檔案真的重新出現了,內容跟沒改動的重建一樣,分不出來] [觸發:build 寫成「建置接管線;cp 產出 別處」] [不適用:用 && 串而且不接管線,前一步失敗就不會複製] [repro:上次建成後把程式改到編不過,build 用 ; 接 cp,驗收印通過] [修法:apk 直接指到 Gradle 產出的位置]
+  WHY:同一份紀錄裡誰先誰後照歷史的順序判,不比結束時間;歷史只往後加,同一次判過兩次以上時,沒過的取最後的位置、通過的取最前的 [出處:2026-12-28 代碼審 code-android-stale-apk r1–r4 正確性席] [因:兩筆可能來自時鐘不同的機器,比時間或插回中間,每次都另有一種排列放掉沒過] [不選:照結束時間插回原位(連三輪被打穿)] [test:t_android_e2e_order_all]
+  WHY:事後補判舊的一次、而這一版已有別次驗收時,只寫沒過的,通過與沒看到紅的都不寫 [出處:2026-12-28 代碼審 code-android-stale-apk r1–r4 正確性席] [因:排不出它在別次的前面還是後面,固定偏向多擋] [代價:補判的通過要重跑一次才算;補判舊的沒過會讓比較新的通過作廢,也要重跑;訊息會說原因與重跑哪一行] [test:t_android_e2e_keep_rule]
+  WHY:結束不到 5 分鐘、之後也沒有別次結束的,當成剛跑完,不算補判 [出處:2026-12-28 代碼審 code-android-stale-apk r1–r4 正確性席] [因:剛跑完的通過要能蓋掉時鐘快的機器記下的沒過,不然一直解不開] [代價:這 5 分鐘內另一台電腦剛好也驗同一版、而且時鐘不準時,仍可能排錯;紀錄裡沒有是哪台電腦跑的,要加欄位才分得出來] [test:t_android_e2e_record_order]
+  WHY:工作目錄的紀錄只要有提交裡沒有的驗收就照它判,兩份各有對方沒有的也一樣,完全不比時間 [出處:2026-12-28 代碼審 code-android-stale-apk r1–r3 正確性席] [因:紀錄裡不同情境的先後拿一個時間比不出來,比錯會放掉本機的沒過] [代價:推的不是現在簽出的分支時可能多擋,到那條分支重跑一次就解開(訊息會說)] [test:t_android_e2e_gate_worktree_record]
 verified_by:
   - "[[Verification/2026-10-25_端到端驗收實機初跑]]"
   - "[[Verification/2026-10-25_端到端驗收四塊實跑與情境實驗]]"
@@ -116,6 +124,7 @@ verified_by:
   - "[[Verification/2026-12-04_Perfetto分析端v58.3離線重驗]]"
   - "[[Verification/2026-12-04_AndroidCLI錄製與現有腳本實機比對]]"
   - "[[Verification/2026-12-18_子資料夾Gradle根_實機實跑]]"
+  - "[[Verification/Android驗收不拿舊App充數_2026-12-27]]"
 ---
 # android-e2e-acceptance
 
@@ -144,9 +153,9 @@ sh scripts/templates/android-e2e-run.sh
 
 以下是整套跑;按功能跑是 0=挑到的都過、1=有沒過或沒判完(一個會判的項目都沒有也算)、2=挑不到、設定不合格、steps.json 讀不懂或被中斷,寫沒寫進紀錄看終端最後那行。
 
-- 0:寫了紀錄,而且這次通過。
-- 1:寫了紀錄,但沒通過(某塊沒過,或環境沒跑成而沒判完)。
-- 2:開跑前檢查沒過、版本中途換了、工作目錄有改動、設定不合格、站在子資料夾而設定在 git 根(這幾種都不寫紀錄);或這次被中斷(judge 照樣寫紀錄:中斷前已有一塊沒過就是「沒過」,否則是「沒判完」,腳本回 2 讓呼叫的人知道沒跑完)。
+- 0:這次通過。通常寫了紀錄;事後補判舊的一次而這一版已有別次驗收時不寫,要重跑一次才算數。
+- 1:沒通過(某塊沒過,或環境沒跑成而沒判完)。通常寫了紀錄;事後補判的一次沒判完、又沒看過紅時不寫。
+- 2:開跑前檢查沒過、版本中途換了、工作目錄有改動、設定不合格、站在子資料夾而設定在 git 根(這幾種在收尾時不寫紀錄;流程看到紅的當下已經先記的那筆會留著);或這次被中斷(中斷前已有一塊沒過就是「沒過」,否則是「沒判完」;還沒看到紅就中斷、而這一版先前已有判完的結果時,留著先前的不寫;腳本回 2 讓呼叫的人知道沒跑完)。寫沒寫進去,終端會講。
 
 ## 推送前檢查
 
@@ -156,7 +165,7 @@ sh scripts/templates/android-e2e-run.sh
 lumos android-e2e check
 ```
 
-印成 JSON,不寫任何東西;回 0 不擋(包括沒用 E2E 的專案)、1 會擋。判定順序與按功能那段的規則在 [[Projects/Android端到端驗收_計劃]]〈資料怎麼流〉第 4 步與〈推送前怎麼按功能判〉,這裡不複述。紀錄從被推送提交的樹讀,不讀工作目錄:跑完驗收要先提交紀錄再推。
+印成 JSON,不寫任何東西;回 0 不擋(包括沒用 E2E 的專案)、1 會擋。判定順序與按功能那段的規則在 [[Projects/Android端到端驗收_計劃]]〈資料怎麼流〉第 4 步與〈推送前怎麼按功能判〉,這裡不複述。紀錄從被推送提交的樹讀;那份放得過時,再看工作目錄同一版的紀錄:裡面有提交裡沒有的驗收,就也要放得過,讀不懂也擋。跑完驗收要先提交紀錄再推。
 
 擋下時訊息照實際需要給指令:要整套的印整套跑,只要按功能的印 `--case <功能.情境>`,紀錄沒提交的印提交指令,被推送提交沒有 e2e 段(分岔點也沒有)、或主線的驗收要求比這一版新的叫人先合主線,這次拿掉了 e2e 段(分岔點還有)的只給環境變數那條路(合主線補不回被刪的段),新情境或新流程不合格的逐條印處方(「改設定或流程再跑整套」,讀不到執行紀錄的照成因表印),不印整套重跑那一行;能放行時另印一行帶完整指紋與 `--commit` 的放行指令,但同一次有內容類的新規則擋下時不印(先把內容改好)。
 

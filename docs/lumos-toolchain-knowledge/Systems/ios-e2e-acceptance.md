@@ -24,6 +24,7 @@ summary: |-
   SEE:[[Systems/android-e2e-acceptance]]
   SEE:[[Projects/iOS端到端驗收_計劃]]
   PITFALL:驗收判定的測試本機綠、線上紅 [出處:2026-12-27 合併請求的線上檢查] [根因:環境裡有 CI 標記時,判定回「只在本機推送時判」就結束,測試直接呼叫判定函式、沒先拿掉標記] [觸發:測試在行程內直接呼叫驗收的判定函式] [不適用:測的就是線上環境該怎麼回] [修法:走共用的 _ie_eval,它會先拿掉標記;要判別的提交就給它提交編號] [test:t_ios_e2e_gate_no_record]
+  WHY:看過紅就把同一版先前的通過作廢,規則與理由跟 Android 同一條 [出處:[[Projects/Android端到端驗收_計劃]] 決策 d2] [因:兩邊各寫一條會走樣] [test:t_ios_e2e_red_voids_pass]
 verified_by:
   - "[[Verification/2026-12-27_iOS端到端驗收在模擬器上實跑]]"
 ---

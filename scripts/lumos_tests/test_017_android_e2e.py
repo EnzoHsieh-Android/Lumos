@@ -332,7 +332,7 @@ def _e2e_rejudge_copy(root, src, dst, mutate):
 
 def t_android_e2e_feature_record_rules():
     """S27:feature_runs 的覆蓋規則與寫入前提——判讀時工作目錄髒了或 HEAD 換了不寫;這次沒過一律蓋掉先前的通過(重跑的失敗是真訊號);
-    這次沒判完(建置沒過、flow 沒跑到)不蓋掉完整的結果;重判比既有那筆更早的那次不蓋掉;紀錄的 feature_runs 讀不懂就不寫。
+    還沒看到紅就被中斷時不蓋掉完整的結果,建置沒過就不留(2026-12-27 裁);重判比既有那筆更早的那次不蓋掉;紀錄的 feature_runs 讀不懂就不寫。
     判準來源是計劃〈按功能與使用情境跑〉與〈指紋〉「重跑出現的失敗就是真訊號」(代碼審 code-e2e-by-feature r2 正確性 F3、通才 F2)。"""
     import json, tempfile
 
@@ -365,12 +365,12 @@ def t_android_e2e_feature_record_rules():
         _e2e_set_cfg(root, lambda c: c["e2e"]["features"]["login"]["cases"]["ok"].__setitem__("macrobench", ["Bench#one"]), commit="perf map")
         _e2e_script(root, script, env, "--case", "login.ok", "run-k1")
         check("★前置★ 先有一筆完整的通過", fr(root).get("result") == "pass" and fr(root).get("complete") is True, str(fr(root)))
-        rd = _e2e_rejudge_copy(root, "run-k1", "run-u1", lambda st: st.update(steps=[x for x in st["steps"] if x["block"] != "ui"]))
+        rd = _e2e_rejudge_copy(root, "run-k1", "run-u1", lambda st: st.update(steps=[x for x in st["steps"] if x["block"] != "ui"], interrupted=True))
         r = rejudge(root, rd, env)
-        check("e2e:這次 flow 沒跑到(沒判完)不蓋掉完整的通過", fr(root).get("run_id") == "run-k1" and "沒蓋掉" in r.stdout, str((fr(root), r.stdout[-300:])))
+        check("e2e:這次還沒看到紅就被中斷,不蓋掉完整的通過", fr(root).get("run_id") == "run-k1" and "沒蓋掉" in r.stdout, str((fr(root), r.stdout[-300:])))
         rd = _e2e_rejudge_copy(root, "run-k1", "run-b1", lambda st: [x.update(rc=1) for x in st["steps"] if x["block"] == "build"])
         r = rejudge(root, rd, env)
-        check("e2e:建置沒過時情境記成沒判完、不蓋掉完整的通過", fr(root).get("run_id") == "run-k1" and "情境 login.ok:沒判完" in r.stdout,
+        check("e2e:建置沒過時情境記成沒判完、先前的通過不留", fr(root).get("run_id") == "run-b1" and "情境 login.ok:沒判完" in r.stdout,
               str((fr(root), r.stdout[-400:])))
         (fake / "maestro.n").unlink(missing_ok=True)
         (fake / "rcs").write_text("1 1 1 1")
@@ -386,16 +386,21 @@ def t_android_e2e_feature_record_rules():
         r = rejudge(root, root / ".lumos/artifacts/android/run-u1", env)
         check("e2e:紀錄的 feature_runs 讀不懂時不寫、說原因", json.loads(p.read_text())["feature_runs"] == ["壞的"] and "feature_runs" in r.stderr,
               str((p.read_text()[-200:], r.stderr[-300:])))
-    m = _load_lumos_inproc()   # 保留規則逐格:既有那筆要完整、判完才護住它;這次沒過一律蓋掉;既有那筆更晚結束就留
+    m = _load_lumos_inproc()   # 保留規則逐格:既有那筆要完整、判完才護住它;這次看過紅一律蓋掉;事後補判舊的一次(ended 是 t1 的那格)沒過才蓋
     t0, t1 = "2026-10-26T10:00:00+08:00", "2026-10-26T11:00:00+08:00"
     for desc, old, new, want in (
             ("既有不完整的通過、這次沒判完 → 蓋掉", {"result": "pass", "complete": False, "ended": t0}, {"result": "unjudged", "complete": False}, False),
             ("既有不完整的通過、這次不完整的通過 → 蓋掉", {"result": "pass", "complete": False, "ended": t0}, {"result": "pass", "complete": False}, False),
             ("既有沒判完、這次不完整的通過 → 蓋掉", {"result": "unjudged", "complete": True, "ended": t0}, {"result": "pass", "complete": False}, False),
-            ("既有完整的通過、這次沒判完 → 留", {"result": "pass", "complete": True, "ended": t0}, {"result": "unjudged", "complete": False}, True),
+            ("既有完整的通過、這次沒看到紅就被中斷 → 留", {"result": "pass", "complete": True, "ended": t0}, {"result": "unjudged", "complete": False, "cut": True}, True),
+            ("既有完整的通過、這次沒判完但不是被中斷 → 蓋掉", {"result": "pass", "complete": True, "ended": t0}, {"result": "unjudged", "complete": False}, False),
+            ("既有完整的通過、這次不完整的通過 → 留", {"result": "pass", "complete": True, "ended": t0}, {"result": "pass", "complete": False}, True),
+            ("既有完整的通過、這次看過紅才通過但不完整 → 蓋掉", {"result": "pass", "complete": True, "ended": t0}, {"result": "pass", "complete": False, "red": True}, False),
+            ("既有的時間在未來(寫它的機器時鐘快)、這次沒過 → 蓋掉", {"result": "pass", "complete": True, "ended": "2999-01-01T00:00:00+08:00"}, {"result": "fail", "complete": True}, False),
             ("既有完整的通過、這次沒過 → 蓋掉", {"result": "pass", "complete": True, "ended": t0}, {"result": "fail", "complete": False}, False),
             ("既有更晚結束 → 留", {"result": "fail", "complete": False, "ended": t1}, {"result": "pass", "complete": True}, True)):
-        check("e2e:feature_runs 保留規則", m._e2e_keep_old(old, new, t0 if old["ended"] == t1 else t1) is want, desc)
+        check("e2e:feature_runs 保留規則", m._e2e_keep_old(old, new, old["ended"] == t1, {"interrupted": new.get("cut", False), "ended": "x"},
+                                                                    new.get("red", new["result"] == "fail")) is want, desc)
     print("  ✓ t_android_e2e_feature_record_rules")
 
 
@@ -1052,7 +1057,12 @@ def t_android_e2e_record_checks_type():
         p.write_text(json.dumps(old_rec, ensure_ascii=False), encoding="utf-8")
         _e2e_tgit(root, "add", "-A")
         _e2e_tgit(root, "commit", "-qm", "old record")
-        r, rec, ui = _e2ea_judge(root, [{"cmds": _E2EA_GOOD}], run_id="r2")
+        rd = _e2ea_steps(root, [{"cmds": _E2EA_GOOD}], run_id="r2")
+        st = json.loads((rd / "steps.json").read_text(encoding="utf-8"))
+        st["ended"] = _load_lumos()._e2e_now()   # 剛跑完的才會蓋掉先前那筆(很久以前結束的通過算事後補判,不寫)
+        (rd / "steps.json").write_text(json.dumps(st), encoding="utf-8")
+        r, rec = _e2e_judge(root, rd)
+        ui = rec["runs"]["blocks"]["ui"][0]
         check("S4:judge 更新版本 1 的紀錄→版本寫成 2", r.returncode == 0 and rec["schema"] == 2 and len(rec["history"]) == 2
               and ui.get("checks") == {"count": 2, "labels": [_E2EA_LAB]}, str((r.stderr[-300:], str(rec)[:300])))
     print("  ✓ t_android_e2e_record_checks_type")
