@@ -97854,7 +97854,7 @@ def _read_durations_table(path):
     return d["tests"], hashlib.sha256(raw).hexdigest()[:8]
 
 
-def cmd_test_durations_refresh(repo):
+def cmd_test_durations_refresh(repo, ci_runs=None):
     """lumos test-durations refresh:把測試執行器寫在 .lumos/test-durations-run*.json 的各支實測秒數合進
     governance/test-durations.json(分片照耗時分的依據,Projects/推送與CI提速_計劃 S3)。同一支取檔案時間最新的那筆
     (存到小數三位),沒跑到的保留舊值,寫完刪掉那些 run 檔(讀完之後又被改寫的留給下次);run 檔讀不懂的略過(照樣刪),
@@ -97862,12 +97862,19 @@ def cmd_test_durations_refresh(repo):
     不能把表拉小;代碼審 r3 通才席)。舊表照執行器同一支 _read_durations_table 讀,讀不懂 → rc2、不覆蓋(要重建就先刪掉它)。
     run 檔是執行器寫在它自己所在 repo 的 .lumos/,這裡讀的是 git 根(或 --repo)的 .lumos/,兩者在來源 repo 是同一個地方。
     同一時間只准一個刷新(.lumos/ 裡的獨佔鎖檔;兩個同時跑,後寫的會蓋掉先寫的那份合併結果)。
-    沒有 run 檔、另一個刷新正在跑、沒給 --repo 又不在 git 專案 → rc2;寫不進去 → rc1。耗時表在簿記檔清單裡,刷新它不會讓代碼審留痕失效。"""
+    沒有 run 檔、另一個刷新正在跑、沒給 --repo 又不在 git 專案 → rc2;寫不進去 → rc1。耗時表在簿記檔清單裡,刷新它不會讓代碼審留痕失效。
+    帶 --ci N:不讀本機的 run 檔,改拿主線最近 N 趟線上檢查的秒數整份重做(_test_durations_from_ci)。"""
     root = _note_audit_root(repo)
     if root is None:
         print("擋下:這裡不是 git 專案", file=sys.stderr)
         return 2
-    if not (Path(root) / ".lumos").is_dir():   # 先看有沒有東西可刷,不為了拿鎖平白建出 .lumos/
+    if ci_runs is not None:
+        try:
+            (Path(root) / ".lumos").mkdir(exist_ok=True)
+        except OSError as e:
+            print(f"擋下:建不了 .lumos/:{e}", file=sys.stderr)
+            return 2
+    elif not (Path(root) / ".lumos").is_dir():   # 先看有沒有東西可刷,不為了拿鎖平白建出 .lumos/
         print("擋下:.lumos/ 裡沒有測試執行器留下的實測秒數(test-durations-run*.json);先跑一次測試", file=sys.stderr)
         return 2
     lock = Path(root) / ".lumos" / "test-durations-refresh.lock"
@@ -97881,7 +97888,7 @@ def cmd_test_durations_refresh(repo):
         print(f"擋下:另一個刷新正在跑(鎖檔 {lock});等它跑完再刷新。確定沒有在跑(例如上次被中斷)就刪掉那個鎖檔", file=sys.stderr)
         return 2
     try:
-        return _test_durations_refresh_locked(root)
+        return _test_durations_refresh_locked(root) if ci_runs is None else _test_durations_from_ci(root, ci_runs)
     finally:
         try:
             if ident and _excl_lock_is_mine(lock, ident[0]):
@@ -97958,6 +97965,130 @@ def _durations_delete_runs(runs, seen):
     return kept, removed, stuck
 
 
+def _durations_write_table(path, table):
+    """寫耗時表(原子寫入);寫不進去說明原因、回 False。"""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write_lf(path, json.dumps({"version": 1, "tests": dict(sorted(table.items()))}, ensure_ascii=False, indent=1) + "\n")
+    except OSError as e:
+        print(f"擋下:寫不進耗時表:{e}", file=sys.stderr)
+        return False
+    return True
+
+
+_DURATIONS_CI_LOOK = 30   # 往前最多看幾趟主線檢查(只改文件的那些沒有秒數,要跳過);也是 --ci 收的上限
+
+
+def _durations_ci_count(text):
+    """--ci 的趟數:2 到 _DURATIONS_CI_LOOK。一趟只反映那次抽到的機器快慢,不收 1。"""
+    import argparse
+    if not re.fullmatch(r"[0-9]{1,3}", text) or not 2 <= int(text) <= _DURATIONS_CI_LOOK:
+        raise argparse.ArgumentTypeError(f"要 2 到 {_DURATIONS_CI_LOOK} 的整數")
+    return int(text)
+
+
+def _durations_ci_one(folder, once_problems):
+    """一趟線上檢查各台交出的結果摘要(shard-sum-*.json)→ {測試: 秒數}。份數齊不齊、有沒有重複或紅的,交給總結工作
+    那支 once_problems 判(scripts/ci_all_green.py);這裡自己讀逐支名字與秒數,看跑過的每一支都有合法的秒數。不對就丟 ValueError:
+    少掉的測試會變成照中位數估,表看起來是新的、其實缺一塊。"""
+    folder = Path(folder)
+    ran, names, secs = set(), set(), {}
+    for p in folder.glob("**/shard-sum-*.json"):
+        try:
+            d = json.loads(p.read_bytes())
+            names |= set(d["per_test"])
+            ran |= set(d["per_test"]) - set(d["skipped_names"])
+            secs.update(d["secs"])
+        except (OSError, ValueError, KeyError, TypeError, RecursionError) as e:
+            raise ValueError(f"{p.name} 讀不懂({type(e).__name__})") from e
+    if not names:
+        raise ValueError("沒有結果摘要,或摘要裡一支測試都沒有")
+    listing = folder / "names.txt"
+    listing.write_text("\n".join(map(str, names)), encoding="utf-8")
+    bad = once_problems(folder, listing)[0]
+    if bad:
+        raise ValueError(";".join(bad[:5]))
+    lack = sorted(n for n in ran if not _duration_ok(secs.get(n)))
+    if lack:
+        raise ValueError(f"跑過卻沒有合法秒數:{'、'.join(lack[:5])}(共 {len(lack)} 支)")
+    return {n: float(secs[n]) for n in ran}
+
+
+def _durations_ci_ids(root):
+    """主線最近幾趟全綠檢查的編號,新到舊 → (編號清單, None) 或 (None, 原因)。"""
+    rc, so, err = _ci_gh(root, ["run", "list", "--workflow", "ci.yml", "--branch", "main", "--event", "push", "--status", "success",
+                                "--limit", str(_DURATIONS_CI_LOOK), "--json", "databaseId"])
+    try:
+        return ([str(int(x["databaseId"])) for x in json.loads(so)], None) if rc == 0 else (None, err or "gh 沒說原因")
+    except (ValueError, KeyError, TypeError):
+        return None, "gh 的輸出讀不懂"
+
+
+def _durations_ci_collect(root, want, ids, once_problems):
+    """從新到舊下載,湊滿 want 趟就停 → ({測試: [各趟秒數]}, [用到的編號])。只改文件的那趟沒有摘要,跳過往前找;
+    取不齊、趟數不夠都丟 ValueError,訊息就是原因。"""
+    import shutil
+    import tempfile
+    seen, used = {}, []
+    tmp = Path(tempfile.mkdtemp(prefix="lumos-durations-"))
+    try:
+        for run in ids:
+            if len(used) == want:
+                break
+            rc, _so, err = _ci_gh(root, ["run", "download", run, "-p", "shard-sum-*", "-D", str(tmp / run)], timeout=300)
+            if rc != 0 and re.search(r"no valid artifacts found|no artifact matches", err or ""):
+                print(f"  略過 {run}:沒有結果摘要(只改文件的那趟不跑全套,或超過保留天數)", file=sys.stderr)
+                continue
+            try:
+                if rc != 0:
+                    raise ValueError(err or "gh 沒說原因")
+                one = _durations_ci_one(tmp / run, once_problems)
+            except ValueError as e:
+                raise ValueError(f"線上檢查 {run} 的秒數取不齊:{e}") from e
+            used.append(run)
+            for name, v in one.items():
+                seen.setdefault(name, []).append(v)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if len(used) < want:
+        raise ValueError(f"要 {want} 趟,主線最近 {len(ids)} 趟裡帶逐支秒數的只有 {len(used)} 趟")
+    return seen, used
+
+
+def _test_durations_from_ci(root, want):
+    """拿主線最近 want 趟全綠檢查(推送觸發的 ci.yml)重做耗時表:每支取中位數,整份換掉、不留舊表的列。
+    機器快慢每趟不同,取中位數才不會被一台慢機器帶歪;不讀合併請求的,那裡可能有還沒合的測試。
+    任何取不到、湊不齊 → rc2,舊表不動。只在工具鏈本體用:別的專案的線上檢查不交這種摘要。"""
+    import statistics
+    if not _is_toolchain_repo(root):
+        print("擋下:--ci 只給 lumos 工具鏈本體這個 repo 用(別的專案的線上檢查不會交逐支秒數)", file=sys.stderr)
+        return 2
+    judge, why = _load_hook_file(Path(__file__).resolve().parent / "ci_all_green.py", "lumos_ci_all_green", required=("once_problems",), label="線上檢查總結程式")
+    if judge is None:
+        print(f"擋下:{why};耗時表沒動", file=sys.stderr)
+        return 2
+    ids, why = _durations_ci_ids(root)
+    if ids is None:
+        print(f"擋下:列不出主線最近的線上檢查({why}),耗時表沒動", file=sys.stderr)
+        return 2
+    try:
+        seen, used = _durations_ci_collect(root, want, ids, judge.once_problems)
+    except ValueError as e:
+        print(f"擋下:{e};耗時表沒動", file=sys.stderr)
+        return 2
+    table_path = Path(root) / _TEST_DURATIONS_REL
+    try:
+        gone = sorted(set(_read_durations_table(table_path)[0] or ()) - set(seen))
+    except ValueError:
+        gone = []   # 這條路整份重做,舊表壞了正好換掉
+    if not _durations_write_table(table_path, {k: round(statistics.median(v), 3) for k, v in seen.items()}):
+        return 1
+    print(f"✓ 耗時表整份重做:{_TEST_DURATIONS_REL}(現在 {len(seen)} 支;每支取主線 {len(used)} 趟線上檢查的中位數:{'、'.join(used)})")
+    if gone:
+        print(f"  拿掉 {len(gone)} 支這幾趟沒跑到的(多半已刪;還沒進主線的新測試要再登記一次):{'、'.join(gone[:5])}")
+    return 0
+
+
 def _test_durations_refresh_locked(root):
     runs = _durations_list_runs(root)
     if not runs:
@@ -97976,11 +98107,7 @@ def _test_durations_refresh_locked(root):
     if not table:
         print("擋下:run 檔裡一筆可用的秒數都沒有", file=sys.stderr)
         return 2
-    try:
-        table_path.parent.mkdir(parents=True, exist_ok=True)
-        _write_lf(table_path, json.dumps({"version": 1, "tests": dict(sorted(table.items()))}, ensure_ascii=False, indent=1) + "\n")
-    except OSError as e:
-        print(f"擋下:寫不進耗時表:{e}", file=sys.stderr)
+    if not _durations_write_table(table_path, table):
         return 1
     kept, removed, stuck = _durations_delete_runs(runs, seen)
     if kept:
@@ -120438,7 +120565,7 @@ HELP_WHEN = {
     "pitfalls": "這份 spec 或這段改動有什麼實務隱患、風險分級多高(tier: high 要過代碼審);--stage <階段> 只列計劃那一階段的需求風險面(計劃提到前端字樣時多列前端面)。",
     "ci-wait": "push 後等 CI 結論,綠 rc0 紅 rc1;結果進治理帳。別用 gh run list。",
     "push-summary": "推送前掛鉤在全套測試之前叫(有擋下,或沒擋下而且有非刪除的推送行時):有擋下時印這次推送全部擋下原因的彙總(幾筆、幾道閘、逐筆一行、其他閘的結果)並記一筆治理帳;沒擋下時只印一行幾道閘沒有擋下、不記帳;擋下檔讀不到或沒有任何四欄行時印一句沒有閘留下結果;手動不用叫。",
-    "test-durations": "CI 各份測試又不平均時、或每月一次:把測試執行器記下的實測秒數合進耗時表(分片照耗時分的依據)。",
+    "test-durations": "工具鏈本體專用。CI 各份測試又不平均時、或每月一次:拿主線線上檢查的秒數重做耗時表(refresh --ci;分片照耗時分的依據)。",
     "ci-range": "線上流程用:核對取出的提交,印後盾那幾道要查的起點、版本與主線名;核對不過就紅。",
     "push-range": "推送前掛鉤在新分支首推時用:印跟主線的分岔點..頂端(頂端已在主線印頂端..頂端,判不了印空樹..頂端),會擋的閘照這個範圍查。",
     "summary-add": "摘要加一行(要有 WHY:/RULE: 這類前綴;預設接在最後,--after 片段插在那一條之後);寫前跑提交時那套筆記形狀與格子檢查,過不了就不寫。",
@@ -120514,7 +120641,7 @@ HELP_WHEN = {
     "note-audit record": "判定者交回報告後:照信任方向逐行收進判定檔(重的照收、輕的要來源對、上下文沒變才收)。",
     "note-audit check": "推之前自己先查一次:這段推送新寫的筆記行是不是都被已提交的判定涵蓋了(沒有就 rc1)。",
     "note-audit skip": "真的來不及審時:把從沒被判過的行記成略過(要理由、會留帳;判過推得出的不能略過)。",
-    "test-durations refresh": "CI 各份測試又不平均時、或每月一次:把 .lumos/test-durations-run*.json 的實測秒數合進 governance/test-durations.json,讀完刪掉。",
+    "test-durations refresh": "工具鏈本體專用。CI 各份測試又不平均時、或每月一次:帶 --ci 拿主線最近幾趟線上檢查的秒數整份重做 governance/test-durations.json;不帶就把本機 .lumos/test-durations-run*.json 的合進去(新增重測試還沒進主線時用),讀完刪掉。",
     "note-audit reread-prepare": "推送前回頭重讀守檔筆記:這次改到的程式檔的家、而且這次也改過的筆記,每篇出一份項目檔給判定者問「哪幾行被這次改動弄得不成立了」。",
     "note-audit reread-record": "判定者交回報告後:把點出的行記成對照紀錄(governance/reread-verdicts/,提交才算)。",
     "note-audit reread-check": "推送前掛鉤與 CI 呼叫:還沒對照過這一版程式的守檔筆記、判定點出又沒處理的規則類條目;帶 --gate(掛鉤)時照 note_reread.gate 擋,不帶(CI、手動)只印、回 0。",
@@ -121932,9 +122059,11 @@ def main():
     psm.add_argument("--count", dest="psm_count", type=int, required=True, metavar="筆數")
     psm.add_argument("--refs", dest="psm_refs", type=int, default=1, metavar="推送行數")
     psm.add_argument("--repo", dest="psm_repo", default=None)
-    tdu = sub.add_parser("test-durations", help="測試耗時表:refresh 把執行器記下的各支實測秒數合進 governance/test-durations.json(分片照耗時分)")
+    tdu = sub.add_parser("test-durations", help="測試耗時表(分片照耗時分):refresh 拿線上檢查的秒數重做,或把本機記下的合進 governance/test-durations.json")
     tdusub = tdu.add_subparsers(dest="tducmd", required=True)
-    tdur = tdusub.add_parser("refresh", help="合併 .lumos/test-durations-run*.json 進耗時表,讀完刪掉")
+    tdur = tdusub.add_parser("refresh", help="合併 .lumos/test-durations-run*.json 進耗時表,讀完刪掉;--ci 改拿主線線上檢查的秒數整份重做")
+    tdur.add_argument("--ci", dest="tdu_ci", nargs="?", const=5, default=None, type=_durations_ci_count, metavar="趟數",
+                      help="只在工具鏈本體用:改拿主線最近幾趟全綠線上檢查的秒數,每支取中位數、整份重做(不寫趟數是 5;剛大幅變快或變慢過就寫小一點,別混進舊的)")
     tdur.add_argument("--repo", dest="tdu_repo", default=None)
     prg = sub.add_parser("push-range", help="推送前掛鉤用:印這次推送真正的新改動範圍(跟主線的分岔點..頂端)")
     prg.add_argument("--diff", dest="prg_diff", required=True, metavar="舊值..頂端")
@@ -122780,7 +122909,7 @@ def main():
     if args.cmd == "push-summary":
         return cmd_push_summary(repo=args.psm_repo, blocks_file=args.psm_file, count=args.psm_count, refs=args.psm_refs)
     if args.cmd == "test-durations" and args.tducmd == "refresh":
-        return cmd_test_durations_refresh(repo=args.tdu_repo)
+        return cmd_test_durations_refresh(repo=args.tdu_repo, ci_runs=args.tdu_ci)
     if args.cmd == "ci-range":
         return cmd_ci_range(args.cir_repo, **{k: getattr(args, f"cir_{k}") for k in ("event", "ref_type", "sha", "before", "branch", "pr_head", "base_ref", "mainline")})
     if args.cmd == "push-range":
