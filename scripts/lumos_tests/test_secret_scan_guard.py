@@ -133,7 +133,8 @@ def t_secret_scan_id_prefix_single_source():
     應抓到的錯:新的寫入點自己拼格式(窄規則認不得、又開始誤報),或放行表偷偷比實際用到的多。"""
     src = Path(GRAPHCTL).read_text(encoding="utf-8")
     m, g = _load_lumos_module(), _ssg_mod()
-    check("S4 沒有不走 _event_id 的寫入點", _ssg_token_writers(src) == [], str(_ssg_token_writers(src)))
+    found = _ssg_token_writers(src)     # 解析整支主程式很貴,只做這一次
+    check("S4 沒有不走 _event_id 的寫入點", found == [], str(found))
     check("S4 兩張前綴表完全相同(含順序),而且就是登記的那八個", m._EVENT_ID_PREFIXES == g.ID_PREFIXES == _SSG_PREFIXES, f"{m._EVENT_ID_PREFIXES} {g.ID_PREFIXES}")
     for p in _SSG_PREFIXES:
         check(f"S4 _event_id({p}) 的格式", re.fullmatch(p + "-[0-9a-f]{8}", m._event_id(p)) is not None, "")
@@ -141,7 +142,8 @@ def t_secret_scan_id_prefix_single_source():
     check("S4 沒登記的前綴 → 丟例外,不產生編號", kind == "ValueError", str(kind))
     for what, bad in (("直接拼", 'x = {"token": f"NEW-{secrets.token_hex(4)}"}\n'), ("拿亂數當編號", 'token = secrets.token_hex(16)\n'),
                       ("沒登記的前綴", 'x = {"token": _event_id("NEW")}\n')):
-        check(f"★改壞★ S4 多一處{what} → 抓得到", len(_ssg_token_writers(src + "\n" + bad)) == 1, what)
+        # 逐個語法節點看、跟前後文無關,而且上面整支是 0 筆:接在主程式後面掃跟單獨掃這一段結果相同
+        check(f"★改壞★ S4 多一處{what} → 抓得到", len(_ssg_token_writers(bad)) == 1, what)
 
 
 def t_record_id_new_format():
@@ -747,7 +749,8 @@ _SSG_MUTANTS = (      # (說明, 哪一支檔, 原文, 改成)——每一項都
 
 
 def _ssg_contract(where, helper):
-    """where 底下那份 lumos 與模組守不守得住「沒掃就擋、放行面夠窄」→ 沒守住的清單(空=健康)。模組內容改了、主程式的指紋沒跟著改時,本來就該擋。"""
+    """where 底下那份 lumos 與模組守不守得住「沒掃就擋、放行面夠窄」→ 逐項產出沒守住的(一項都沒有=健康)。
+    是產生器:每一項要啟動主程式一次、很貴,改壞的版本取到第一項就能停。模組內容改了、主程式的指紋沒跟著改時,本來就該擋。"""
     import subprocess as sp
     root = _ss_repo(_ssg_cfg())
     _ss_commit(root, {"a.txt": "a\n"}, "a")
@@ -756,24 +759,22 @@ def _ssg_contract(where, helper):
         r = sp.run([sys.executable, str(where / "lumos"), "secret-scan", *args, "--repo", str(root)], capture_output=True, text=True, errors="replace",
                    env=_ss_env(helper if tool else None, env), cwd=str(root), timeout=300)
         return r.returncode, r.stdout + r.stderr
-    bad = []
     _ss_plan(helper, scanned=1)
     rc, out = go(*_ss_push(root))
     if rc != 0 or "乾淨" not in out:
-        bad.append(f"正常的推送過不了:{out[-200:]}")
+        yield f"正常的推送過不了:{out[-200:]}"
     want = ('regexes = [' + "'''" + '^token"[ \\t]*:[ \\t]*"(?:' + "|".join(_SSG_PREFIXES) + ')-[0-9a-f]{8}"$' + "'''" + "]")
     if any(want not in (c["rules"] or "") for c in _ss_calls(helper) + _ss_calls(helper, "dir")):
-        bad.append("工具拿到的窄規則不是說好的那一條")
+        yield "工具拿到的窄規則不是說好的那一條"
     for miss in ("control", "near"):
         _ss_plan(helper, scanned=1, dir={"probe_miss": [miss]})
         if go(*_ss_push(root))[0] != 1:
-            bad.append(f"工具漏抓 {miss} 探針也放行")
+            yield f"工具漏抓 {miss} 探針也放行"
     if go(*_ss_push(root), tool=False)[0] != 1:
-        bad.append("工具不在也放行")
+        yield "工具不在也放行"
     head = _ss_sha(root)
     if go("--ci", "--diff", f"{head}..{head}")[0] != 1:
-        bad.append("雲端空範圍也放行")
-    return bad
+        yield "雲端空範圍也放行"
 
 
 def t_secret_scan_guard_mutations():
@@ -797,7 +798,9 @@ def t_secret_scan_guard_mutations():
         d = Path(tempfile.mkdtemp(prefix="gctl-ssg-mut-"))
         (d / "lumos").write_text(a, encoding="utf-8")
         (d / "leak_scan_guard.py").write_text(b, encoding="utf-8")
-        return what, (a, b) != (lumos, guard), _ssg_contract(d, _ss_helper())
+        broken = _ssg_contract(d, _ss_helper())
+        # 沒改的要整組都守住;改壞的有一項沒守住就算抓到,不必把剩下的跑完
+        return what, (a, b) != (lumos, guard), [x for x in (next(broken, None),) if x] if which else list(broken)
     with ThreadPoolExecutor(3) as ex:
         rows = list(ex.map(one, (("沒改", "", "", ""), *_SSG_MUTANTS)))
     check("S29 沒改的 → 全過", rows[0][2] == [], str(rows[0][2]))
