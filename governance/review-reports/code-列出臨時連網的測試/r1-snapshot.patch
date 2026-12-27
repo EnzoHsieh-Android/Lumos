@@ -1,0 +1,345 @@
+diff --git a/docs/lumos-toolchain-knowledge/Issues/體檢在部分複製裡逐篇連網抓舊筆記.md b/docs/lumos-toolchain-knowledge/Issues/體檢在部分複製裡逐篇連網抓舊筆記.md
+new file mode 100644
+index 000000000..76c417844
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Issues/體檢在部分複製裡逐篇連網抓舊筆記.md
+@@ -0,0 +1,54 @@
++---
++type: issue
++status: open
++created: 2026-12-27
++updated: 2026-12-27
++aliases: []
++about_code:
++  - scripts/lumos
++tags:
++  - type/issue
++  - status/open
++  - scope/platform
++summary: |-
++  FLAG:TECHNICAL
++  PITFALL:在部分複製(只抓最新一版檔案內容,舊版用到才連網)裡第一次跑整套體檢,要逐篇連網抓舊筆記,本機量到 180 秒 [出處:2026-12-27 本機實測,連網 171 次;第二次 78 秒、34 次] [根因:體檢查筆記歷史時一次只問一篇,git 缺哪個舊版就當場連網抓一次] [觸發:專案用 git clone --filter=blob:none,或雲端取檔帶稀疏清單] [不適用:完整複製,舊版都在本機] [repro:git clone --filter=blob:none 這個 repo 後跑兩次 lumos doctor,數 .git/objects/pack 裡 .promisor 檔多了幾個]
++related:
++  - "[[Systems/測試執行器]]"
++  - "[[Systems/審查證據補取]]"
++---
++# 體檢在部分複製裡逐篇連網抓舊筆記
++
++## 症狀
++
++2026-12-27 在本機做一份跟雲端同樣取法的複本(只抓最新一版、審查證據不取出),連跑兩次 `lumos doctor`:
++
++| 第幾次 | 秒數 | 連網次數 |
++|---|---|---|
++| 第一次 | 180 | 171 |
++| 第二次 | 78 | 34 |
++
++- 限制:各只量一次,當時電腦上還有別的工作;沒有跟同一台機器的完整複製比過,所以講不出多花幾秒。
++- 雲端跑全套時,每台第一支跑整套體檢的測試會付這個成本:合併請求 439 第一趟量到 t_doctor_summary_admits_soft_reminders 期間連網 148 次、76 秒,沒有超時。
++
++另一處同類:查守衛紀錄「第一次變成通過」是哪一天(`scripts/lumos` 的 `_guard_pass_commit_date`),一篇有 22 次提交的筆記連網 21 次、約 11 秒。它查不到時會明講並叫人用 `--date` 指定,不會當成通過。
++
++## 根因
++
++第一次體檢的 171 次裡,最多的是逐篇查提交歷史(52)、比對提交改了哪些檔(34)、讀單一舊版筆記(28)。每一次 git 發現本機沒有那個舊版,就連網抓一次。
++
++## 沒查的
++
++2026-12-27 雲端改成部分複製後,另有九支測試變慢約 7 到 30 秒,離超時還遠。查過三支:一支是連網抓舊版,兩支是證據沒取出時 lumos 每次啟動要多問幾次 git。這六支沒查出原因:
++
++- 量過、沒看到連網:t_canary_record_finding_seat、t_disposal_code_minor_release、t_skills_no_regression_selftest(清掉環境變數的測試會漏記,不能當成確定沒連網)。
++- 沒查:t_canary_record_finding_source、t_codex_s1_r1_fixes、t_secret_hits_without_disposition_listed。
++
++## 現在怎麼繞
++
++跑第二次就快很多;或用完整複製。
++
++## 什麼條件算修好
++
++候選做法:體檢開跑前先列出要用到的舊筆記、一次抓齊(查生效常數歷史的測試已經這樣做,見 `scripts/lumos_tests/test_068_cap_retro.py` 的 `_cap_fetch_history`)。修好的樣子:部分複製裡第一次體檢的連網次數是個位數,連不上網時明講哪一項沒查到。
++要不要做由主人挑(Oreo 2026-12-27:先記下來、不動工)。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/測試執行器.md b/docs/lumos-toolchain-knowledge/Systems/測試執行器.md
+index f4618af92..c384ab65f 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/測試執行器.md
++++ b/docs/lumos-toolchain-knowledge/Systems/測試執行器.md
+@@ -43,20 +43,22 @@ summary: |-
+   RULE:要讀整套測試原文的測試一律走 _suite_text(),不准讀 __file__ [依據:審計] [since:2026-12-24] [retire:when-gone:scripts/lumos::def _suite_bundle] [confirmed:2026-12-24] [test:t_tsplit_suite_text_sees_all]
+   WHY:入口一支測試都沒有時離開碼 2 並叫人再跑一次 lumos update [出處:[[Projects/拆測試總檔_計劃]] 範圍 3] [因:舊版 lumos 對新來源更新只抄得到入口,印「0 支」就算過等於安靜漏跑] [test:t_tsplit_entry_without_parts]
+   PITFALL:測試把假專案的根算高一層,在整個暫存夾最上層建了 git,同片的別支測試以為自己在 git 專案裡而紅 [出處:2026-12-24 主線 CI 紅,t_spec_freeze_rejects_bad_path] [根因:mkvault() 回的圖譜上一層就是它自己的私有資料夾,再上一層是共用的暫存夾] [觸發:測試拿 mkvault() 的上兩層當專案根] [修法:專案根用上一層;要自訂資料夾名時在上兩層底下另開一個] [不適用:上兩層後面還接自己的資料夾名] [影響:本機切片不同時不一定會紅,只在兩支排進同一個暫存夾、而且順序剛好時才紅] [repro:TMPDIR 指到空資料夾,在同一個 python 程序裡載入測試總檔、依序呼叫 t_run_cmd_lumos_token 與 t_spec_freeze_rejects_bad_path;分兩次跑 -k 重現不出來,因為每個程序各開自己的暫存根]
+   WHY:量程式快不快的測試用 CPU 時間、不用牆鐘:預設用 _cpu_now()(自己加子程序),只量自己程序裡一小段計算時可以直接用 time.process_time();拿牆鐘時間當門檻的寫法由守衛擋下;測逾時機制的要在比較式同一行或上一行寫 # wall-ok 註解(正常幾秒、壞了幾秒、理由),門檻離兩邊不夠遠也擋 [出處:[[Verification/2026-12-25_測試牆鐘門檻盤點]]] [因:牆鐘含排隊等 CPU 的時間,機器一忙就誤報;盤點有 245 處,高負載下改前每輪都紅、改後不紅;業界做法是比操作次數(Blackfire 測試指南)與換假時鐘(Go synctest),沒找到現成規則抓這種寫法] [不選:放寬門檻(抓變慢的能力跟著變差);失敗重跑;中央豁免名單(每處要帶自己的兩個秒數,放在比較式旁邊才會跟著改;代裁,待複核)] [代價:守衛每次掃整套約 13 秒;程式因多睡或多等而變慢時 CPU 時間量不到,要另外數次數] [test:t_wall_clock_guard] [test:t_wall_clock_guard_cases] [test:t_cpu_now_counts_work_not_waiting]
+   REVISIT:2027-03-25 數牆鐘門檻守衛三個月來擋下幾次、其中幾次是誤抓;誤抓多過真的壞寫法,或整段期間沒擋過任何一次,就撤掉守衛只留寫法說明
+   PITFALL:開很多子程序的切片測試在忙碌的電腦上偶爾逾時變紅,斷言其實沒錯 [出處:2026-12-26 重驗反覆擋推送的幾支測試] [根因:沙盒抄了整份測試分檔(約 17 MB),中斷那支要重編九次] [修法:沙盒只抄執行器本體] [觸發:電腦忙、負載高時跑推送前檢查] [不適用:測試抓到真 bug,或單獨在閒的電腦上跑也紅] [test:t_runner_default_fanout_interrupt]
+   PITFALL:一支測試同時驗份數上限與時間上限、或反覆呼叫十幾秒的指令,電腦忙時會先撞到時間而變紅 [出處:2026-12-26 重驗反覆擋推送的幾支測試] [根因:紀錄掃描那支驗份數時,掛鉤那邊共用的時間額度先用完;情境題放行那支一支裡跑約八次代碼審檢查] [修法:驗份數那段先把時間上限放寬,時間上限另有一段驗;呼叫慢指令的測試照主題拆開] [觸發:電腦忙、負載高時跑推送前檢查] [不適用:測試抓到真 bug,或單獨在閒的電腦上跑也紅] [防回歸:沒有測試守,改回去在閒的電腦上照樣綠]
+   REVISIT:2027-03-31 看推送前檢查有沒有又因為單支時限變紅;有就考慮讓執行器標出耗時超過上限一半的測試
+   WHY:機讀摘要帶每支測試的實際秒數 [出處:Oreo 2026-12-27 裁定(待主人複核)] [因:耗時表目前是本機量的,雲端機器快慢不同,要重排分法得先有雲端逐支的秒數] [test:t_ci_shard_summary_upload]
+   PITFALL:雲端跑全套時,翻主程式整段歷史的測試從 5 秒變成 150 秒、隨機超時變紅;連網失敗時反而當成通過 [出處:2026-12-27 合併請求 432 之後,t_high_risk_since_fresh 與 t_cap_world_since_parseable_and_fresh] [根因:取檔改成只抓現在這一版的內容,git 查舊版時一個提交連一次網;查失敗回空值,被當成還沒提交而略過] [修法:查之前先用 _cap_fetch_history 把缺的版本一次抓齊,抓不到就丟例外] [不選:取檔步驟先抓(每台都付,只有兩支要用);改成只看少數幾版(分支晚合併時會判錯)] [觸發:測試在這個 repo 自己身上跑 git log -G、git log -p、git show 舊提交] [不適用:自己開的沙盒 repo;測試抓到真 bug] [test:t_cap_since_partial_clone_fetches_once]
++  WHY:執行器數每支測試期間多了幾次臨時連網抓檔,結尾與機讀摘要列出名字與次數,只列不判紅 [出處:Oreo 2026-12-27 裁定(待主人複核)] [因:逐版連網平常只是慢,網路一慢才超時,紅的時候看不出是連網害的] [不選:一支到 100 次就判紅(跑整套體檢的測試一次就 148 次,見 [[Issues/體檢在部分複製裡逐篇連網抓舊筆記]]);設 GIT_NO_LAZY_FETCH 讓臨時連網直接失敗(工具自己補取審查證據也靠它);用 git 追蹤記錄(清掉環境變數的測試會漏)] [代價:同一台同時跑兩份、共用一個 repo,同時在跑的那支會一起被列;git 在期間合併物件包會少算] [test:t_runner_names_test_that_fetches_history]
++  REVISIT:[when-status:Issues/體檢在部分複製裡逐篇連網抓舊筆記=done][by:2027-06-30] 體檢改好後,決定臨時連網次數要不要開始判紅、門檻多少
+ verified_by:
+   - "[[Verification/推送排隊與挑測試修復_2026-12-23]]"
+   - "[[Verification/2026-12-25_測試牆鐘門檻盤點]]"
+ ---
+ # 測試執行器
+ 
+ 測試總檔支援拆成分檔(2026-12-24):入口檔尾把分檔資料夾裡的 `test_*.py` 照檔名載進來,沒有那個資料夾就照舊。切檔與舊分支搬移見 [[Systems/測試分檔工具]],簽章見 [[Systems/anchor-integrity]]。
+ 
+ 管 `scripts/test_lumos.py` 的執行入口那一段(`main()` 與它前面的參數解析、子集挑選、分片、預設切片、彙總與暫存收尾),不管檔裡各支測試的內容;個別測試的判準歸各功能的家。
+ 
+diff --git a/scripts/lumos_tests/test_022_runner_default.py b/scripts/lumos_tests/test_022_runner_default.py
+index 8459beb41..3f71c3402 100644
+--- a/scripts/lumos_tests/test_022_runner_default.py
++++ b/scripts/lumos_tests/test_022_runner_default.py
+@@ -1029,20 +1029,23 @@ _FAN_EXTRA = (
+     '    if mode == "sleep":\n'
+     '        gpid = _zs.Popen([sys.executable, "-c", "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"]).pid\n'
+     '    if d:\n'
+     '        Path(d, name + ".json").write_text(_zj.dumps({"pid": _zo.getpid(), "gpid": gpid, "argv": sys.argv[1:], "child": _zo.environ.get("LUMOS_FANOUT_CHILD")}), encoding="utf-8")\n'
+     '    if mode == "red" and name == "t_zzfan_b":\n'
+     '        check("假的紅", False, "")\n'
+     '    elif mode == "crash" and name == "t_zzfan_c":\n'
+     '        _zo._exit(9)\n'
+     '    elif mode == "skip":\n'
+     '        raise _SrcOnly("假的跳過")\n'
++    '    elif mode.startswith("fetch") and name == "t_zzfan_b":\n'
++    '        for _zi in range(int(mode[5:])):\n'
++    '            Path(__file__).resolve().parent.parent.joinpath(".git/objects/pack", f"{_zi}.promisor").touch()\n'
+     '    elif mode == "sleep":\n'
+     '        import time as _zt\n'
+     '        _zt.sleep(60)\n'
+     '    check("假的過 " + name, True, "")\n'
+     + "".join(f'\n\ndef t_zzfan_{c}():\n    _zzfan_mark("t_zzfan_{c}")\n' for c in "abcd")
+ )
+ 
+ 
+ def _fan_box():
+     """沙盒:repo 根放 scripts/lumos 與只剩四支假測試的執行器,另開一個收標記的資料夾;回 (box, 執行器路徑, 標記資料夾)。"""
+@@ -1123,20 +1126,41 @@ def t_runner_now_file():
+         check("①檔案裡是當時在跑的那一支與進度", "t_zzfan_c" in got and "第 3 支(共 4 支)" in got, got)
+         check("②前面跑完的輸出已經在日誌裡", "假的過 t_zzfan_b" in r.stdout, r.stdout[-300:])
+         r = _fan_run(runner, marks, "--shard", "1/1", "--now-file", str(now))
+         check("③正常跑完 → 寫都跑完了", r.returncode == 0 and "都跑完了" in now.read_text(encoding="utf-8"), (r.returncode, now.read_text(encoding="utf-8")))
+         r = _fan_run(runner, marks, "--shard", "1/1", "--now-file", str(runner / "now.txt"))   # 上層是檔案、不是資料夾
+         check("④檔案寫不進去 → 照跑、照綠", r.returncode == 0 and "4 passed, 0 failed" in r.stdout, (r.returncode, r.stderr[-300:]))
+     finally:
+         _sh.rmtree(box, ignore_errors=True)
+ 
+ 
++def t_runner_names_test_that_fetches_history():
++    """雲端跑全套的機器只抓最新一版的檔,查舊版會臨時連網(每抓一次 git 留一個 .promisor):結尾與機讀摘要列出哪一支、幾次,講明只列不判紅、
++    同時跑兩份會多列;單一份與預設切片都印得出來。一次都沒抓的不印。翻紅釘:不減前值 → ①紅;彙總不收或不印 → ②紅;沒抓也印 → ③紅。"""
++    import json as _j, shutil as _sh, subprocess as _sp
++    for label, count, how in (("①一份", 100, ("--shard", "1/1")), ("②切片", 3, ()), ("③沒抓", 0, ("--shard", "1/1"))):
++        box, runner, marks = _fan_box()
++        try:
++            _sp.run(["git", "init", "-q", str(box)], capture_output=True)
++            r = _fan_run(runner, marks, *how, "--json-summary", str(box / "s.json"), mode=f"fetch{count}", env_extra={"LUMOS_TEST_SHARDS": "2"})
++            check(f"{label}:不影響過不過", r.returncode == 0 and "4 passed, 0 failed" in r.stdout, r.stdout[-600:] + r.stderr[-300:])
++            d = _j.loads((box / "s.json").read_text(encoding="utf-8"))["fetches"]
++            line = "".join(ln for ln in r.stdout.splitlines() if "臨時連網抓過檔案" in ln)
++            if not count:
++                check(f"{label}:不印、摘要是空的", line == "" and d == {}, (line, d))
++                continue
++            check(f"{label}:列得出是哪一支、幾次", f"t_zzfan_b {count} 次" in line and d.get("t_zzfan_b") == count and (how == () or len(d) == 1), (line, d))
++            check(f"{label}:講明不判紅、同時跑兩份會多列", "不判紅" in line and "同時跑兩份" in line, line)
++        finally:
++            _sh.rmtree(box, ignore_errors=True)
++
++
+ def t_runner_default_fanout_red():
+     """[S2] 預設切片時有一片紅 → rc1、印紅的測試名與留著的記錄檔路徑(路徑真的存在)。"""
+     import re as _re, shutil as _sh
+     box, runner, marks = _fan_box()
+     try:
+         r = _fan_run(runner, marks, mode="red", env_extra={"LUMOS_TEST_SHARDS": "2"})   # 2 片就驗得到,記憶體減半
+         check("★前置★ 是預設切片跑的(兩個子程序)", len({m["pid"] for m in _fan_marks(marks).values()}) == 2, r.stdout[-300:])
+         check("S2 有紅 → rc1、點名 t_zzfan_b", r.returncode == 1 and "t_zzfan_b" in r.stdout, r.stdout[-600:])
+         logs = [Path(x) for x in _re.findall(r"(/\S+\.log)", r.stdout)]
+         check("S2 印出留著的記錄檔路徑,檔案真的在", logs and all(x.is_file() for x in logs), (logs, r.stdout[-400:]))
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 00bba0e99..bbdddc421 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -508,20 +508,43 @@ def _write_text_atomic(path, text):
+             fh.write(text.encode("utf-8"))
+         _ow.replace(tmp, path)
+     except BaseException:
+         try:
+             _ow.unlink(tmp)
+         except OSError:
+             pass
+         raise
+ 
+ 
++_FETCHES = {}            # 這一輪哪支測試期間多了幾次臨時抓檔(0 次的不記),寫進機讀摘要
++
++
++def _fetch_pack_dir():
++    """這個 repo 放 git 物件包的資料夾;不在 git 專案裡回 None。"""
++    r = subprocess.run(["git", "-C", str(Path(__file__).resolve().parent), "rev-parse", "--path-format=absolute", "--git-path", "objects/pack"],
++                       capture_output=True, text=True)
++    return Path(r.stdout.removesuffix("\n")) if r.returncode == 0 else None
++
++
++def _fetch_count(folder):
++    """到目前為止從遠端補抓過幾次:部分複製每連網抓一次,git 就留一個 .promisor 檔。完整複製一個都沒有。"""
++    return sum(1 for _ in folder.glob("*.promisor")) if folder else 0
++
++
++def _print_fetches(counts):
++    """結尾列出抓過的測試,多的在前;一支都沒有就不印。只列不判紅。單一程序與預設切片共用。"""
++    if counts:
++        top = sorted(counts.items(), key=lambda x: -x[1])
++        print("跑的期間臨時連網抓過檔案的測試(只列出來,不判紅;同一台同時跑兩份、共用一個 repo 時,另一份那時在跑的測試也會被列進來):"
++              + "、".join(f"{k} {n} 次" for k, n in top[:10]) + (f"…共 {len(top)} 支" if len(top) > 10 else ""))
++
++
+ def _write_now_file(path, line):
+     """--now-file:先把目前為止的輸出沖進日誌,再把這一行寫進 path;沒給檔就什麼都不做。寫不進去不影響測試,只少這個線索。"""
+     if path is None:
+         return
+     sys.stdout.flush()   # 日誌導到檔案時有緩衝,不沖的話被砍掉時最後幾支的輸出(含紅的)看不到
+     try:
+         _write_text_atomic(path, line + "\n")   # 原子換名:剛好在寫的當下被砍,檔案裡仍是上一支,不會是空的
+     except OSError:
+         pass
+ 
+@@ -853,33 +876,35 @@ def _fanout_wait(procs, work, n):
+                 print(f"  第 {i} 片:沒寫出結果摘要就結束了(離開碼 {p.returncode}),當成紅", flush=True)
+             else:
+                 print(f"  第 {i} 片:{d.get('passed', 0)} 過、{d.get('failed', 0)} 紅、跳過 {d.get('skipped', 0)}"
+                       f"(離開碼 {p.returncode},{time.time() - t0:.0f} 秒)", flush=True)
+         time.sleep(0.2)
+     return res
+ 
+ 
+ def _fanout_total(res, n):
+     """各片摘要加總;回 (加總 dict, 沒過的片號清單)。離開碼不是 0 或沒有摘要的片算沒過;數字欄只收整數(布林不算)。"""
+-    tot = {"passed": 0, "failed": 0, "skipped": 0, "failed_names": [], "skipped_names": []}
++    tot = {"passed": 0, "failed": 0, "skipped": 0, "failed_names": [], "skipped_names": [], "fetches": {}}
+     bad = []
+     for i in range(1, n + 1):
+         rc, d = res[i]
+         if d is None or rc != 0:
+             bad.append(i)
+         d = d or {}
+         for k in ("passed", "failed", "skipped"):
+             v = d.get(k, 0)
+             tot[k] += v if isinstance(v, int) and not isinstance(v, bool) else 0
+         for k in ("failed_names", "skipped_names"):
+             v = d.get(k)
+             tot[k] += [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
++        v = d.get("fetches")
++        tot["fetches"].update({k: x for k, x in v.items() if type(x) is int} if isinstance(v, dict) else {})
+     return tot, bad
+ 
+ 
+ def _fanout_main(args):
+     """全套切成 N 片、各開子程序跑 --shard i/N(加上使用者給的 --seed、--keep-tmp、--ff),各寫一份機讀摘要;
+     每片結束印一行,全部結束印總數與紅的測試名;沒寫出摘要的片算紅;各片跳過加總照單一程序的上限判。
+     子程序各自一個行程群組;中斷(Ctrl-C、TERM、HUP)或開片、等片途中出任何例外,都先把已開的整組收掉。
+     回 0 全綠、1 有紅、被訊號中斷回 128+訊號編號(Ctrl-C 130、TERM 143、HUP 129,同推送前閘)。"""
+     n = _fanout_shards()
+     work = Path(tempfile.mkdtemp(prefix="gctl-run-fanout-"))   # gctl-run- 前綴:紅了留下的超過一天由 _isolate_environment 的修剪收掉(代碼審 std r1)
+@@ -974,20 +999,21 @@ def _fanout_spawn(procs, n, work, extra):
+ 
+ 
+ def _fanout_report(args, res, n, work):
+     """各片都結束後:加總、判跳過上限、印總數、寫合併摘要;有紅印紅的測試名與沒過的片的輸出路徑回 1,全綠刪工作目錄(沒帶 --keep-tmp)回 0。"""
+     import json as _j, shutil as _sh
+     tot, bad = _fanout_total(res, n)
+     if _skip_baseline_applies() and tot["skipped"] > EXPECTED_SKIP_MAX:
+         print(f"  ✗ 各片跳過加總 {tot['skipped']} 支,比預期上限 {EXPECTED_SKIP_MAX} 支多(單一程序跑時同一個判法):"
+               f"{', '.join(tot['skipped_names'][:20])}")
+         bad.append(0)
++    _print_fetches(tot["fetches"])
+     tail = f", {tot['skipped']} skipped(來源 repo 專用)" if tot["skipped"] else ""
+     print(f"\n{'─' * 40}\n{tot['passed']} passed, {tot['failed']} failed{tail}")
+     if args.json_summary:
+         try:
+             Path(args.json_summary).write_text(_j.dumps({**tot, "shard": None, "bad_shards": [x for x in bad if x], "skip_over": 0 in bad},
+                                                         ensure_ascii=False), encoding="utf-8")
+         except OSError as e:
+             print(f"  (寫不出機讀摘要:{e})", file=sys.stderr)
+     if bad:
+         if tot["failed_names"]:
+@@ -1260,23 +1286,25 @@ def main():
+             return 0
+         if _args.keyword and not tests:
+             # 假綠洞修補:-k 選中 0 案例 ≠ 全綠——「跑了個寂寞」必須紅,
+             # 否則消費 rc 的一方(hook/CI 等機制)會把「沒驗」當「驗過」。
+             # ★這條只管「要真的跑」的路★:上面 --list 是查詢,不適用。
+             print(f"✗ -k '{_args.keyword}' 選中 0 個測試(t_ 名單無此子字串)——視為失敗", file=sys.stderr)
+             return 1
+         print(f"lumos 測試({len(tests)} 案例)")
+         global FAIL, SKIP
+         _failed_names = []
++        _pack_dir = _fetch_pack_dir()
+         for _nth, t in enumerate(tests, 1):
+             _write_now_file(_now_file, f"{_time_slow.strftime('%H:%M:%S')} 開始跑第 {_nth} 支(共 {len(tests)} 支):{t.__name__}")
+             _round_fail_before, _round_pass_before = FAIL, PASS
++            _fetch_before = _fetch_count(_pack_dir)
+             _dur_start = _time_slow.time()
+             try:
+                 # ★單一處的自動規則,不往每支測試塞一行★:`t_slim_*` 整族驗的是「交付包」
+                 # (slim/ 底下的產物 + slim-gen/slim-scan),那是來源 repo 專用。用前綴在
+                 # 這裡一次涵蓋,★新增的 t_slim_* 自動繼承★——往 40 個函式各插一行才是
+                 # 會漏的分支簿記(本專案 2026-08-01 剛因同型簿記漏一條被代碼審抓到)。
+                 # 判定仍是狀態驅動:`slim/` 真的在(來源 repo)就照跑,零行為改變。
+                 if t.__name__.startswith("t_slim_"):
+                     _need_src("slim")
+                 _fail_before, _pass_before = FAIL, PASS
+@@ -1300,20 +1328,23 @@ def main():
+                 SKIPPED_NAMES.append(t.__name__)   # r1:只記總數的話,「換了一支跳過」量不到
+                 print(f"  - skip {t.__name__}: {e}")
+             except TestTimeout as e:
+                 # ★判紅不判 skip★:沒跑完 = 沒驗過。名字印出來,才知道要去修哪一支。
+                 FAIL += 1
+                 print(f"  ✗ TIMEOUT {t.__name__}: {e}"
+                       f"(調整:LUMOS_TEST_TIMEOUT=<秒>,0=不設限)")
+             except Exception as e:
+                 FAIL += 1
+                 print(f"  ✗ {t.__name__} EXCEPTION: {e}")
++            _fetched = _fetch_count(_pack_dir) - _fetch_before
++            if _fetched > 0:
++                _FETCHES[t.__name__] = _fetched
+             _PER_TEST[t.__name__] = [PASS - _round_pass_before, FAIL - _round_fail_before]
+             if t.__name__ not in SKIPPED_NAMES:
+                 _DURATIONS[t.__name__] = round(_time_slow.time() - _dur_start, 3)
+             # 這一支有沒有紅,決定要不要進「上次紅過」的快取,以及 -x 要不要停在這裡
+             if FAIL > _round_fail_before:
+                 _failed_names.append(t.__name__)
+                 if _args.exitfirst:
+                     print(f"  停在第一支紅的({t.__name__});"
+                           f"修完用 --ff -x 重跑,它會先跑這幾支")
+                     if _args.seed is not None:
+@@ -1351,28 +1382,29 @@ def main():
+                     pass
+         if SLOWEST:
+             top = sorted(SLOWEST, reverse=True)[:5]
+             print(f"\n最慢 5 支(超時上限 {TEST_TIMEOUT_SEC}s;餘裕 = 上限 / 最慢):")
+             for sec, name in top:
+                 lim = TIMEOUT_OVERRIDE.get(name, TEST_TIMEOUT_SEC)
+                 ratio = (lim / sec) if sec > 0 else float("inf")
+                 flag = "  ⚠ 餘裕不足 3 倍" if ratio < 3 else ""
+                 lim_note = f"/上限 {lim}s" if name in TIMEOUT_OVERRIDE else ""
+                 print(f"  {sec:6.1f}s  {name}{lim_note}  (餘裕 {ratio:.0f}x){flag}")
++        _print_fetches(_FETCHES)
+         if _args.json_summary:
+             # 機讀摘要:分片時給彙總的人讀(每片各寫一份)
+             import json as _jsum
+             try:
+                 Path(_args.json_summary).write_text(_jsum.dumps(
+                     {"passed": PASS, "failed": FAIL, "skipped": SKIP,
+                      "failed_names": _failed_names, "skipped_names": SKIPPED_NAMES,
+-                     "shard": _args.shard, "per_test": _PER_TEST, "secs": _DURATIONS}, ensure_ascii=False), encoding="utf-8")
++                     "shard": _args.shard, "per_test": _PER_TEST, "secs": _DURATIONS, "fetches": _FETCHES}, ensure_ascii=False), encoding="utf-8")
+             except OSError as _e:
+                 print(f"  (寫不出機讀摘要:{_e})", file=sys.stderr)
+         tail = f", {SKIP} skipped(來源 repo 專用)" if SKIP else ""
+         print(f"\n{'─'*40}\n{PASS} passed, {FAIL} failed{tail}")
+         # ★跳過的支數要有基準線★(2026-09-06 全 repo 審視 #11 現場學到的):
+         # 我把一個環境變數設錯,害一支測試找不到來源就靜默跳過——全套照樣「零紅」,
+         # 是我自己去比 skip 從 0 變 1 才發現。**跑得到變跑不到=覆蓋悄悄少掉,而它不會紅。**
+         # 所以在這裡對基準線比一次:超過就出聲(只在跑全套時比,-k 子集本來就會跳很多)。
+         # ★超過基準線要判紅,不是印個提醒就算★(r1 外家席抓到):只印不紅的話,
+         # 覆蓋退化照樣以成功狀態碼離開,CI 與推送閘收到的還是 rc0——那就等於沒有這道基準線。

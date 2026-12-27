@@ -1036,6 +1036,9 @@ _FAN_EXTRA = (
     '        _zo._exit(9)\n'
     '    elif mode == "skip":\n'
     '        raise _SrcOnly("假的跳過")\n'
+    '    elif mode.startswith("fetch") and name == "t_zzfan_b":\n'
+    '        for _zi in range(int(mode[5:])):\n'
+    '            Path(__file__).resolve().parent.parent.joinpath(".git/objects/pack", f"{_zi}.promisor").touch()\n'
     '    elif mode == "sleep":\n'
     '        import time as _zt\n'
     '        _zt.sleep(60)\n'
@@ -1128,6 +1131,30 @@ def t_runner_now_file():
         check("④檔案寫不進去 → 照跑、照綠", r.returncode == 0 and "4 passed, 0 failed" in r.stdout, (r.returncode, r.stderr[-300:]))
     finally:
         _sh.rmtree(box, ignore_errors=True)
+
+
+def t_runner_names_test_that_fetches_history():
+    """雲端跑全套的機器只抓最新一版的檔,查舊版會臨時連網(每抓一次 git 留一個 .promisor):結尾與機讀摘要列出哪一支、幾次,講明只列不判紅、
+    同時跑兩份會多列;單一份與預設切片都印得出來。一次都沒抓的不印。翻紅釘:不減前值 → ①紅;彙總不收或不印 → ②紅;沒抓也印 → ③紅;不接找不到 git → ④紅。"""
+    import json as _j, shutil as _sh, subprocess as _sp
+    for label, count, how in (("①一份", 100, ("--shard", "1/1")), ("②切片", 3, ()), ("③沒抓", 0, ("--shard", "1/1"))):
+        box, runner, marks = _fan_box()
+        try:
+            _sp.run(["git", "init", "-q", str(box)], capture_output=True)
+            r = _fan_run(runner, marks, *how, "--json-summary", str(box / "s.json"), mode=f"fetch{count}", env_extra={"LUMOS_TEST_SHARDS": "2"})
+            check(f"{label}:不影響過不過", r.returncode == 0 and "4 passed, 0 failed" in r.stdout, r.stdout[-600:] + r.stderr[-300:])
+            d = _j.loads((box / "s.json").read_text(encoding="utf-8"))["fetches"]
+            line = "".join(ln for ln in r.stdout.splitlines() if "臨時連網抓過檔案" in ln)
+            if not count:
+                check(f"{label}:不印、摘要是空的", line == "" and d == {}, (line, d))
+                continue
+            check(f"{label}:列得出是哪一支、幾次", f"t_zzfan_b {count} 次" in line and d.get("t_zzfan_b") == count and (how == () or len(d) == 1), (line, d))
+            check(f"{label}:講明不判紅、同時跑兩份會多列", "不判紅" in line and "同時跑兩份" in line, line)
+            if how:
+                r = _fan_run(runner, marks, *how, env_extra={"PATH": str(marks)})     # 那個資料夾裡沒有 git
+                check("④找不到 git:照跑、照綠", r.returncode == 0 and "4 passed, 0 failed" in r.stdout, r.stdout[-300:] + r.stderr[-300:])
+        finally:
+            _sh.rmtree(box, ignore_errors=True)
 
 
 def t_runner_default_fanout_red():
