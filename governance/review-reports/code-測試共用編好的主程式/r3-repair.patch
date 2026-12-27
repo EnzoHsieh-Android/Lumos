@@ -1,0 +1,598 @@
+diff --git a/docs/lumos-toolchain-knowledge/Projects/測試共用編好的主程式_計劃.md b/docs/lumos-toolchain-knowledge/Projects/測試共用編好的主程式_計劃.md
+index 0eb100d03e59180dd50a4d8030dc2783e8f2a935..ceb040cd91342056acf3357475e8e64c33a760dd 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/測試共用編好的主程式_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/測試共用編好的主程式_計劃.md
+@@ -64,21 +64,21 @@ Q1 回的是協調者問的「清單上這幾件要不要都開工」,「啟動
+ 5. 每支測試的結果跟不共用時相同。
+ 
+ ## 做法
+ 
+ ### 新檔 `scripts/shared_build.py`(新增)
+ 
+ 一支檔兩種身分,只用標準函式庫,只給工具鏈本體用、不裝進別的專案。
+ 
+ - 執行器開跑時呼叫 `start(這一輪的暫存, 主程式)`:開一支子程序去讀原始檔、編譯、寫成共用檔,把自己複製成 `usercustomize.py`;成功後才把環境變數 `PYTHONUSERBASE` 指到那個資料夾。回「有沒有共用」與一句說明;執行器印那句,彙總端只看前面那個值,不靠字面判斷。
+ - 用子程序編,是因為編譯一次會吃約 600 MB,在執行器裡編的話約 0.5 GB 整輪都不會還。
+-- 編完由那支子程序照之後每支 Python 的讀法讀一次,讀不回來就不算做成。子程序印的路徑只取最後一行,因為有的 Python 啟動時自己會先印字。
++- 編完由那支子程序照之後每支 Python 的讀法讀一次,讀不回來就不算做成。`start` 看這一輪暫存裡多出哪個資料夾來找共用檔,不讀子程序印的字,因為有的 Python 啟動或結束時自己會印東西。
+ - `start` 從頭到尾任何一步失敗(含 Python 內部介面改名)都回「不共用」加原因,環境變數維持原樣。
+ - 之後開的 Python 啟動時,標準函式庫的 `site` 會自動載入那份 `usercustomize.py`(官方文件寫明的機制)。帶 `-I`、`-s`、`-S`、`-E`、設了 `PYTHONNOUSERSITE`,或在不含系統套件的虛擬環境裡的 Python 不會載入,照平常。編譯的那支子程序發現自己不會載入時,`start` 回「不共用」加原因,不能說共用了卻沒有人用到。載入後它掛兩個地方,然後讓路:
+ 
+ | 主程式怎麼被用 | 掛在哪裡 | 做什麼 |
+ |---|---|---|
+ | 直接執行 | `sys.path_hooks` 最前面 | Python 執行一個檔之前,會先問這個路徑能不能匯入 `__main__`(目錄與 zip 就是這樣直接執行的)。內容相同就答能,把編好的交出去。`runpy.run_path` 也會問同一句,那時上面已經有 Python 程式在跑,一律答不能、照平常 |
+ | 用檔案載入器匯入 | `SourceLoader.source_to_code` | Python 自己的快取沒命中、要編譯時,內容相同就直接回編好的;呼叫端指定了別的最佳化等級就不管它 |
+ 
+ - 執行器自己的程序只掛第二個地方,不掛第一個。
+ - 內容比對:每次都把要跑的那支檔讀進來算 sha256,連同 Python 完整版本、最佳化等級、要不要留欄位位置一起比。欄位位置有參數與環境變數兩種關法,所以不查設定,直接編一小段看結果有沒有。先比大小,不同就不必讀。不看修改時間。
+@@ -114,54 +114,57 @@ Q1 回的是協調者問的「清單上這幾件要不要都開工」,「啟動
+ 雲端試跑沒有「共用或不共用」的選項,一台也只收一個分片組跑一次。所以對照寫在送出去的暫時差異裡,不進主線:
+ 
+ - 併發測試另外量抓錯能力:`t_qfm_commands_write_and_verify` 靠多個程序搶寫才驗得到鎖,啟動變快後搶到的機會可能變。用雲端試跑送一份暫時差異:把鎖拿掉,執行器裡「帶關鍵字、不到 10 支就不共用」的條件也拿掉,用開關切換兩種各跑 20 次,比翻紅次數;共用那邊的輸出要真的有「共用一份這次編好的主程式」才算數。S8 另外量的那一支也用這種差異(不拿掉鎖)。共用時明顯較少就要處理,不能只看條數相同。
+ - 流程檔的分片改成 56 份,一台才塞得下兩種跑法。
+ - 執行器的進入點包一層:同一份先後各跑一次共用與不共用;同台的兩份等對方跑完一種才一起跑下一種;每種開跑前先刪掉主程式旁邊的 `__pycache__`。單號台先跑不共用,雙號台先跑共用。
+ - 逐支的條數、略過數、牆鐘與運算時間都加上種類前綴放進機讀摘要,用雲端試跑的結果檔拿回來比。
+ - 差異、比對腳本與兩次結果檔跟著功能放進本案卷證。
+ 
+ ## 不做
+ 
+-- 提交、推送、線上檢查直接跑的主程式讀共用檔:會決定放不放行的檢查一律不讀快取。測試分片的紅綠也會決定放不放行,但協調者的門檻(「測試分片少 20% 以上」)就是要測試分片用共用檔;那裡靠「這一輪當場編、內容不符就不用」保證正確。這個讀法在請求放行時再請協調者確認。
++- 提交、推送、線上檢查直接跑的主程式讀共用檔:會決定放不放行的檢查一律不讀快取。測試分片的紅綠也會決定放不放行,但協調者的門檻(「測試分片少 20% 以上」)就是要測試分片用共用檔;那裡靠「這一輪當場編、內容不符就不用」保證正確。協調者 2026-12-27 確認這個讀法。
+ - 帶關鍵字或只有幾支時也共用:多付一次編譯;要做得先有便宜的編法。
+ - 防有人在私有暫存裡動手腳:啟動檔被截斷時每支 Python 會多印錯誤,共用檔換成具名管道會卡到逾時。兩種都是紅,不會跑錯程式還說過。
+ - 測試分檔本身的重複編譯:一份只編一次、約 3 秒,省不多。
+ - 改測試斷言、逾時上限、略過清單。
+ - 改成測試程序內呼叫主程式:要逐支改測試,而且驗不到真的啟動。
+ 
+ ## 驗收條款
+ 
+ - [S1] 當主程式沒被改過,用共用檔跑應跟直接執行的離開碼、標準輸出、標準錯誤相同,包含相對路徑、連結檔、`-u -B`、`-P`、讀標準輸入、被 SIGINT 與 SIGTERM 結束,而且直接執行與匯入都真的用到了共用檔;用 `runpy.run_path` 間接執行時照平常、輸出也相同。沒接住的例外只有呼叫堆疊前面多幾行,最後一行與離開碼相同。[test:t_shared_build_same_as_direct] [scope:1]
+-- [S2] 當主程式被改過任何一個字,不論大小與修改時間是否相同,直接執行複本或原地改的、匯入複本,都應跑到改過的那份。[test:t_shared_build_changed_program_wins] [scope:2]
+-- [S3] 如果共用檔被截斷、改掉、換成別的程式、不見或讀不到,或 Python 版本、最佳化等級、要不要留欄位位置跟編的時候不同,啟動應照平常編譯、輸出相同、不多印字。[test:t_shared_build_bad_copy_ignored] [scope:3]
++- [S2] 當主程式被改過任何一個字,不論大小與修改時間是否相同,直接執行複本、原地改的或整支換掉的、匯入複本,都應跑到改過的那份。[test:t_shared_build_changed_program_wins] [test:t_shared_build_real_program_same_both_ways] [scope:2]
++- [S3] 如果共用檔被截斷、改掉、換成別的程式、讀不到、不見(只少那支檔或整個資料夾中途消失),或 Python 版本、最佳化等級、要不要留欄位位置跟編的時候不同,啟動應照平常編譯、輸出相同、不多印字。[test:t_shared_build_bad_copy_ignored] [scope:3]
+ - [S4] 如果共用檔做不出來、編譯時有警告、Python 內部介面不見,或這種 Python 不會載入使用者的啟動檔,執行器應照平常跑完、離開碼不變,結尾講不共用與原因。[test:t_shared_build_start_failure_is_harmless] [scope:3]
+ - [S5] 當跑分片、`--suite` 子集或單一程序的整套,執行器應開啟共用並在結尾講;預設切片時有哪一片沒共用,彙總應講是哪一片與原因;帶關鍵字、不到 10 支、只列名字、沒有那支檔、不是工具鏈本體、設了 `LUMOS_TEST_SHARED_BUILD=0` 時不開,測試照跑;全綠時共用檔跟著這一輪的暫存刪掉。[test:t_shared_build_runner_wiring] [test:t_shared_build_runner_stays_off] [scope:1]
+ - [S6] 當提交、推送掛鉤或線上流程檔直接跑主程式,應沒有任何一處設定 `PYTHONUSERBASE` 或載入這支檔;外面繼承來、指向別輪共用檔的 `PYTHONUSERBASE`,開啟共用時應換成這一輪的,不開時應拿掉。[test:t_shared_build_only_inside_run] [scope:4]
+ - [S7] 當同一份分片用共用與不共用各跑一次,每支測試的過、紅條數與略過名單應完全相同,靠搶寫驗鎖的那支抓錯能力不變弱。[manual:雲端同一台先後跑兩種、兩種先後都有,照〈怎麼量〉逐支比;合併請求的正式檢查再逐支跟主線最近一次比,條數不同的逐支解釋;拿掉鎖後兩種跑法各 20 次比翻紅次數] [scope:5]
+ - [S8] 共用的測試分片應比不共用至少少 20%(中位數),兩種先後順序的每一份都變快;沒到就不合。[manual:雲端同機對照取每份牆鐘時間,中位數至少少 20%;合併請求再比全部份數加起來的機器分鐘;另量平常約 140 秒的 t_codeloop_check_tension_warns 改前改後] [scope:1]
++- [S9] 當不用共用、從原始檔啟動真的主程式,查筆記、檢查筆記、改狀態與打錯指令都應照常;同一個指令用共用跑,離開碼與輸出應逐字相同。整套測試開共用之後,其他測試開的主程式幾乎都走共用,這幾支守住使用者實際走的那條路。[test:t_shared_build_real_program_reads_from_source] [test:t_shared_build_real_program_writes_from_source] [test:t_shared_build_real_program_same_both_ways] [scope:4]
+ 
+ ## 預期值表
+ 
+ | 條款 | 輸入 | 預期 | 來源 |
+ |---|---|---|---|
+ | S1 | 一支印出 `__file__`、參數、`sys.path` 前兩個、`__spec__`、全域名稱的小程式,用條款列的每種叫法跑 | 兩邊逐字相同;小程式數自己的呼叫堆疊層數,共用時大於 2;用 `runpy.run_path` 時兩邊相同,執行器自己的程序裡呼叫也不出錯 | Python 直接執行一個檔的現有行為 |
+ | S1 | 丟 `RuntimeError("boom")` | 兩邊離開碼 1、最後一行都是 `RuntimeError: boom` | Python 直接執行一個檔的現有行為 |
+-| S2 | 把 `G = 1` 改成 `G = 2` 的複本、原地改成 `G = 3`,修改時間設回原值;直接執行與匯入各一次 | 印出 2、3;匯入複本讀到 2 | 協調者工作單「一定要跑到改過的版本」 |
++| S2 | 把 `G = 1` 改成 `G = 2` 的複本、原地改成 `G = 3`、用改名整支換成 `G = 4`,修改時間設回原值;直接執行與匯入各一次;真的主程式改一個字、大小不變的複本放在別的資料夾 | 印出 2、3、4;匯入複本讀到 2;真的那份印出改過的字 | 協調者工作單「一定要跑到改過的版本」 |
+ | S1 | 匯入沒改過的小程式,開著 Python 的編譯稽核事件 | 不共用時看得到重新編譯,共用時看不到,內容與檔名相同 | 本計劃〈範圍〉第 1 項 |
+-| S3 | 共用檔少 9 個位元組、空的、翻一個位元、換成會印「假程式」的合法編譯結果、刪掉、權限改成 0;帶 `-O`、帶 `-I`;編與跑只有一邊設 `PYTHONNODEBUGRANGES` 或 `-X no_debug_ranges`;拿別的版本字串算出來的鍵直接問比對那一步 | 每次都印原本的輸出、離開碼 0、標準錯誤是空的;別的版本字串回「不是同一份」 | 協調者工作單「快取壞掉、被換掉、寫不進去時照樣正確」 |
++| S3 | 共用檔少 9 個位元組、空的、翻一個位元、換成會印「假程式」的合法編譯結果、刪掉、整個資料夾搬走、權限改成 0;帶 `-O`、帶 `-I`;編與跑只有一邊設 `PYTHONNODEBUGRANGES` 或 `-X no_debug_ranges`;拿別的版本字串算出來的鍵直接問比對那一步 | 每次都印原本的輸出、離開碼 0、標準錯誤是空的;別的版本字串回「不是同一份」 | 協調者工作單「快取壞掉、被換掉、寫不進去時照樣正確」 |
+ | S4 | 暫存指到不能寫的地方;主程式不存在;主程式多一行會讓編譯器警告的字串;虛擬環境的 Python;把 `SourceLoader` 從內部模組拿掉;讀共用檔要用的內部函式改名 | 都回一句「不共用主程式」加原因;環境變數沒被改;沙盒執行器照樣全過、離開碼 0 | 協調者工作單「快取壞掉、被換掉、寫不進去時照樣正確」 |
+-| S4 | 每支 Python 啟動時都多印一行字 | 說共用,而且之後開的程序真的用到 | 本計劃〈新檔〉一節 |
+-| S5 | 沙盒執行器(帶這支檔)用 `--shard 1/2`、`--serial`、`--suite keys`、不帶條件、`-k`、`--list`、只挑到 9 支、剛好 10 支、`LUMOS_TEST_SHARED_BUILD=0` 各跑一次,另一次讓其中一片做不出共用檔;另一個沙盒不帶這支檔;再一個不是工具鏈本體 | 前四種與剛好 10 支的假測試裡開的主程式用到共用檔,結尾 25 行內有共用那一句;一片做不出來時彙總講第幾片;其他幾種的假測試都沒用到共用檔、過的支數不變,設開關與不到 10 支的結尾講原因;外層設了開關時這支測試照樣過;全部跑完後找不到共用檔的資料夾 | 本計劃〈執行器〉一節 |
++| S4 | 編譯的那支 Python 啟動時多印一行、多印字不換行、結束時多印一行 | 說共用,而且之後開的程序真的用到 | 本計劃〈新檔〉一節 |
++| S5 | 沙盒執行器(帶這支檔)用 `--shard 1/2`、`--serial`、`--suite keys`、不帶條件、`-k`、`--list`、只挑到 9 支、剛好 10 支、`LUMOS_TEST_SHARED_BUILD=0` 各跑一次,另外讓其中一片做不出共用檔、讓那支檔載入就壞、切片時設開關、切到每片不到 10 支各一次;另一個沙盒不帶這支檔;再一個不是工具鏈本體 | 前四種與剛好 10 支的假測試裡開的主程式用到共用檔,結尾 25 行內有共用那一句;有哪一片沒共用時彙總講第幾片與原因;其他幾種的假測試都沒用到共用檔、過的支數不變,設開關與不到 10 支的結尾講原因;外層設了開關時這支測試照樣過;全部跑完後找不到共用檔的資料夾 | 本計劃〈執行器〉一節 |
+ | S6 | 掃 `scripts/hooks/` 全部掛鉤、流程檔、主程式的原文;帶一個指向別輪共用檔的 `PYTHONUSERBASE` 跑沙盒執行器,一次開共用、一次帶 `-k` | 原文裡沒有 `PYTHONUSERBASE`、`usercustomize`、`shared_build`(簽章清單那一行除外);開共用時假測試看到的是這一輪暫存底下的路徑,帶 `-k` 時看不到這個變數 | 協調者工作單「會決定放不放行的檢查一律不讀快取」 |
+ | S7 | 56 份裡的 8 份,共用與不共用各跑一次 | 逐支的過、紅條數與略過名單完全相同,不同的支數是 0 | 協調者工作單「任何一支測試結果不同(變紅、略過變多、條數變少)就不合」 |
+ | S7 | 拿掉鎖的 `t_qfm_commands_write_and_verify`,共用與不共用各跑 20 次 | 共用時翻紅次數沒有明顯較少(少 5 次以上就要處理) | 本計劃〈怎麼量〉一節 |
+ | S8 | 同一次對照的每份牆鐘時間,四台裡兩台先跑共用、兩台後跑 | 每一份都變快,中位數少 20% 以上 | 協調者工作單「測試分片少 20% 以上」 |
++| S9 | 拿掉 `PYTHONUSERBASE`,用真的主程式對臨時圖譜查一個詞、檢查一篇沒有摘要的、把狀態改成 done、打一個不存在的指令 | 查到、離開碼 0;離開碼 1 且講出沒有摘要;只改狀態那一欄、內文不動;離開碼 2 且講出那個指令;問 Python 這次有沒有載入共用,都答沒有 | 協調者第三輪前的要求「至少留幾支測試不用共用、直接從原始檔啟動」 |
++| S9 | 替真的主程式編一份共用檔,同樣五個指令兩種跑法各一次 | 離開碼、標準輸出、標準錯誤逐字相同;問 Python 有沒有載入共用,共用那邊答有 | 協調者第三輪前的要求 |
+ 
+ ## 依據來源
+ 
+ | 機制 | 依據 | 出處 |
+ |---|---|---|
+ | 啟動時自動載入一小段程式 | `site` 會在加完使用者套件目錄後匯入 `usercustomize`;`PYTHONUSERBASE` 決定那個目錄在哪 | https://docs.python.org/3.14/library/site.html |
+ | 不用 `sitecustomize` 加 `PYTHONPATH` | 本機 Homebrew 的 Python 自己帶一份 `sitecustomize.py`,會被蓋掉;好幾支測試自己設 `PYTHONPATH` | 實測 2026-12-26:查本機檔案與測試原文 |
+ | 直接執行時先問能不能匯入 `__main__` | 命令列給的路徑能當成匯入位置時,Python 會去那裡執行 `__main__` | https://docs.python.org/3.14/using/cmdline.html |
+ | 路徑鉤子 | `sys.path_hooks` 每一個收到路徑,不處理就丟 `ImportError` | https://docs.python.org/3.14/library/sys.html |
+ | 比內容、不比時間 | Python 的預設快取看時間與大小,同一秒內改出同大小的檔會沿用舊的 | https://peps.python.org/pep-0552/ |
+diff --git a/docs/lumos-toolchain-knowledge/Systems/測試共用主程式.md b/docs/lumos-toolchain-knowledge/Systems/測試共用主程式.md
+index 6a16882053f68b62cc9f2e8532e569d6651337aa..c6fac9eb8258bd35728957d5c88c421bf454d515 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/測試共用主程式.md
++++ b/docs/lumos-toolchain-knowledge/Systems/測試共用主程式.md
+@@ -5,21 +5,21 @@ created: 2026-12-27
+ updated: 2026-12-27
+ responsibility: 負責測試執行時怎麼共用一份當場編好的主程式:編、放哪裡、怎麼認內容、怎麼攔、什麼時候不用;不負責執行器哪幾種跑法要開,也不加速提交、推送直接跑的主程式
+ aliases: []
+ about_code:
+   - scripts/shared_build.py
+ tags:
+   - type/system
+   - status/doing
+   - scope/platform
+ summary: |-
+-  WHY:每次都重讀要跑的那支檔、比內容,不看修改時間與大小 [出處:[[Projects/測試共用編好的主程式_計劃]]] [因:測試會故意改壞主程式,拿到舊的就等於沒驗;[[Projects/殺傷力驗證編譯快取誤判_計劃]] 踩過] [不選:Python 自己的編譯快取(只看時間與大小)] [test:t_shared_build_changed_program_wins]
++  WHY:每次都重讀要跑的那支檔、比內容才算數;大小只用來先排除不同的,修改時間不看 [出處:[[Projects/測試共用編好的主程式_計劃]]] [因:測試會故意改壞主程式,拿到舊的就等於沒驗;[[Projects/殺傷力驗證編譯快取誤判_計劃]] 踩過] [不選:Python 自己的編譯快取(只看時間與大小)] [test:t_shared_build_changed_program_wins]
+   WHY:編好那份的指紋寫在資料夾名字(環境變數)裡,不寫在檔案旁邊 [出處:[[Projects/測試共用編好的主程式_計劃]]] [因:寫在旁邊的話,連檔帶指紋一起換掉就會被採用] [test:t_shared_build_bad_copy_ignored]
+   WHY:用使用者啟動檔 usercustomize 加環境變數,不用 sitecustomize 加 PYTHONPATH [出處:[[Projects/測試共用編好的主程式_計劃]]] [因:Homebrew 的 Python 自己帶一份 sitecustomize 會被蓋掉,好幾支測試也自己設 PYTHONPATH] [代價:虛擬環境與帶 -I、-s 的 Python 不會載入,那裡照平常] [test:t_shared_build_same_as_direct]
+   WHY:編譯放在用完就結束的子程序 [出處:[[Projects/測試共用編好的主程式_計劃]]] [因:編一次吃約 600 MB,在執行器裡編的話約 0.5 GB 整輪不還,會讓防記憶體吃光的片數上限失準] [代價:切 4 片時開頭四支同時編,約 2.4 GB、十幾秒]
+   WHY:任何一步失敗都照平常跑、只講原因,環境變數最後才設;編完先照之後的讀法讀回來一次,讀得回來才說有共用 [出處:[[Projects/測試共用編好的主程式_計劃]]] [因:靠 Python 的內部介面攔,升版改名時不能讓整套測試一起紅] [test:t_shared_build_start_failure_is_harmless]
+   WHY:留一個關掉的開關 LUMOS_TEST_SHARED_BUILD=0 [出處:[[Projects/測試共用編好的主程式_計劃]]] [因:出事時改執行器會被簽章擋,止不了血;查紅燈要能用同一組測試比兩種跑法] [test:t_shared_build_runner_stays_off]
+   PITFALL:接手直接執行的那個攔截點,runpy.run_path 也會問到,沒分清楚就會走錯路 [出處:2026-12-27 設計審三席獨立重現] [根因:Python 對「能不能當 __main__ 的來源」只有一組路徑鉤子] [觸發:測試用 runpy.run_path 跑主程式,或動到那個攔截點] [不適用:直接執行,或用檔案載入器匯入] [修法:上面還有 Python 程式在跑時一律答不能] [test:t_shared_build_same_as_direct]
+   PITFALL:測試在測試程序裡直接呼叫會丟 SystemExit 的函式,整個執行器當場結束,後面的測試全部沒跑 [出處:2026-12-27 代碼審三席獨立重現] [根因:執行器只接一般例外,SystemExit 不算] [觸發:用虛擬環境的 Python 或停用使用者目錄跑這幾支測試] [不適用:在子程序裡結束程式] [修法:做事的函式丟一般例外,只有命令列入口決定離開碼;測試開子程序跑] [repro:用 python3.14 -m venv 建虛擬環境,拿它的 Python 跑 -k t_shared_build]
+   REVISIT:2027-03-27 用開關兩種各跑一次重量省多少,並數「共用讓測試結果不對」的問題筆記,照計劃的撤除條件判要不要拿掉
+   SEE:[[Systems/測試執行器]] [[Systems/bound-tests-gate]] [[Projects/測試共用編好的主程式_計劃]]
+ ---
+diff --git a/docs/lumos-toolchain-knowledge/Systems/測試執行器.md b/docs/lumos-toolchain-knowledge/Systems/測試執行器.md
+index e14ae2a149fdae987d4e00a9e1e92a9cc7fcdd3e..41efff3e89b14656e5a7c9d433a4c08b637a0512 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/測試執行器.md
++++ b/docs/lumos-toolchain-knowledge/Systems/測試執行器.md
+@@ -41,21 +41,21 @@ summary: |-
+   PITFALL:標記「已排過隊」寫在測試檔最上層的話,整套測試永遠不排隊而且測試照樣綠 [出處:2026-12-23 設計審五席獨立指出] [根因:測試檔就是執行器,最上層比主函式先跑] [觸發:替測試設環境預設值] [不適用:預設值跟執行器自己的判斷無關] [test:t_runner_full_suite_queues]
+   WHY:分檔在入口自己的命名空間裡逐檔執行,不改成各自獨立的模組 [出處:[[Projects/拆測試總檔_計劃]] 範圍 1] [因:現有測試會用 global、會換掉入口裡的函式、會用 __file__ 找 repo,改成獨立模組就得改測試內容] [不選:pytest(零依賴);各自 import] [代價:最外層的名字全套共用,同名由載入器與測試擋] [test:t_tsplit_loader_runs_parts] [test:t_tsplit_loader_refuses]
+   RULE:要讀整套測試原文的測試一律走 _suite_text(),不准讀 __file__ [依據:審計] [since:2026-12-24] [retire:when-gone:scripts/lumos::def _suite_bundle] [confirmed:2026-12-24] [test:t_tsplit_suite_text_sees_all]
+   WHY:入口一支測試都沒有時離開碼 2 並叫人再跑一次 lumos update [出處:[[Projects/拆測試總檔_計劃]] 範圍 3] [因:舊版 lumos 對新來源更新只抄得到入口,印「0 支」就算過等於安靜漏跑] [test:t_tsplit_entry_without_parts]
+   PITFALL:測試把假專案的根算高一層,在整個暫存夾最上層建了 git,同片的別支測試以為自己在 git 專案裡而紅 [出處:2026-12-24 主線 CI 紅,t_spec_freeze_rejects_bad_path] [根因:mkvault() 回的圖譜上一層就是它自己的私有資料夾,再上一層是共用的暫存夾] [觸發:測試拿 mkvault() 的上兩層當專案根] [修法:專案根用上一層;要自訂資料夾名時在上兩層底下另開一個] [不適用:上兩層後面還接自己的資料夾名] [影響:本機切片不同時不一定會紅,只在兩支排進同一個暫存夾、而且順序剛好時才紅] [repro:TMPDIR 指到空資料夾,在同一個 python 程序裡載入測試總檔、依序呼叫 t_run_cmd_lumos_token 與 t_spec_freeze_rejects_bad_path;分兩次跑 -k 重現不出來,因為每個程序各開自己的暫存根]
+   WHY:量程式快不快的測試用 CPU 時間、不用牆鐘:預設用 _cpu_now()(自己加子程序),只量自己程序裡一小段計算時可以直接用 time.process_time();拿牆鐘時間當門檻的寫法由守衛擋下;測逾時機制的要在比較式同一行或上一行寫 # wall-ok 註解(正常幾秒、壞了幾秒、理由),門檻離兩邊不夠遠也擋 [出處:[[Verification/2026-12-25_測試牆鐘門檻盤點]]] [因:牆鐘含排隊等 CPU 的時間,機器一忙就誤報;盤點有 245 處,高負載下改前每輪都紅、改後不紅;業界做法是比操作次數(Blackfire 測試指南)與換假時鐘(Go synctest),沒找到現成規則抓這種寫法] [不選:放寬門檻(抓變慢的能力跟著變差);失敗重跑;中央豁免名單(每處要帶自己的兩個秒數,放在比較式旁邊才會跟著改;代裁,待複核)] [代價:守衛每次掃整套約 13 秒;程式因多睡或多等而變慢時 CPU 時間量不到,要另外數次數] [test:t_wall_clock_guard] [test:t_wall_clock_guard_cases] [test:t_cpu_now_counts_work_not_waiting]
+   REVISIT:2027-03-25 數牆鐘門檻守衛三個月來擋下幾次、其中幾次是誤抓;誤抓多過真的壞寫法,或整段期間沒擋過任何一次,就撤掉守衛只留寫法說明
+   PITFALL:開很多子程序的切片測試在忙碌的電腦上偶爾逾時變紅,斷言其實沒錯 [出處:2026-12-26 重驗反覆擋推送的幾支測試] [根因:沙盒抄了整份測試分檔(約 17 MB),中斷那支要重編九次] [修法:沙盒只抄執行器本體] [觸發:電腦忙、負載高時跑推送前檢查] [不適用:測試抓到真 bug,或單獨在閒的電腦上跑也紅] [test:t_runner_default_fanout_interrupt]
+   PITFALL:一支測試同時驗份數上限與時間上限、或反覆呼叫十幾秒的指令,電腦忙時會先撞到時間而變紅 [出處:2026-12-26 重驗反覆擋推送的幾支測試] [根因:紀錄掃描那支驗份數時,掛鉤那邊共用的時間額度先用完;情境題放行那支一支裡跑約八次代碼審檢查] [修法:驗份數那段先把時間上限放寬,時間上限另有一段驗;呼叫慢指令的測試照主題拆開] [觸發:電腦忙、負載高時跑推送前檢查] [不適用:測試抓到真 bug,或單獨在閒的電腦上跑也紅] [防回歸:沒有測試守,改回去在閒的電腦上照樣綠]
+   REVISIT:2027-03-31 看推送前檢查有沒有又因為單支時限變紅;有就考慮讓執行器標出耗時超過上限一半的測試
+-  WHY:分片、單一程序、--suite 子集開跑時編一份主程式給這一輪共用,帶關鍵字、不到 10 支、Windows、不是工具鏈本體不開;叫過、關掉開關、不到 10 支時結尾與機讀摘要會講,其他不講 [出處:[[Projects/測試共用編好的主程式_計劃]]] [因:整套測試把主程式啟動上萬次、每次重編,2026-12-26 雲端同機對照牆鐘少 65%] [不選:帶關鍵字也開(編一次要 5 到 14 秒運算時間,跑幾支划不來)] [代價:推送前的掛鉤全綠時看不到那一句] [test:t_shared_build_runner_wiring] [test:t_shared_build_runner_stays_off]
++  WHY:分片、單一程序、--suite 子集開跑時編一份主程式給這一輪共用,帶關鍵字、不到 10 支、Windows、不是工具鏈本體不開;單片、單一程序、子集叫過或關掉開關、不到 10 支時,結尾與那一份機讀摘要會講;自動切片時彙總只講哪一片沒共用,全部都共用就不講 [出處:[[Projects/測試共用編好的主程式_計劃]]] [因:整套測試把主程式啟動上萬次、每次重編,2026-12-26 雲端同機對照牆鐘少 65%] [不選:帶關鍵字也開(編一次要 5 到 14 秒運算時間,跑幾支划不來)] [代價:推送前的掛鉤全綠時看不到那一句] [test:t_shared_build_runner_wiring] [test:t_shared_build_runner_stays_off]
+ verified_by:
+   - "[[Verification/推送排隊與挑測試修復_2026-12-23]]"
+   - "[[Verification/2026-12-25_測試牆鐘門檻盤點]]"
+ ---
+ # 測試執行器
+ 
+ 測試總檔支援拆成分檔(2026-12-24):入口檔尾把分檔資料夾裡的 `test_*.py` 照檔名載進來,沒有那個資料夾就照舊。切檔與舊分支搬移見 [[Systems/測試分檔工具]],簽章見 [[Systems/anchor-integrity]]。
+ 
+ 線上或本機紅了、想知道是不是共用主程式造成的:同一個 `--shard` 前面加 `LUMOS_TEST_SHARED_BUILD=0` 再跑一次,兩次結果不同就是共用的問題;帶關鍵字單獨跑不算,因為測試的組合與順序也變了。細節在 [[Systems/測試共用主程式]]。
+ 
+diff --git a/scripts/cloud_run.py b/scripts/cloud_run.py
+index 1fe14270f919a2ab18e48457023e44687c68bdf2..de1cdb95a61bfd78da3f03ad9b05b2aba02b7ef2 100755
+--- a/scripts/cloud_run.py
++++ b/scripts/cloud_run.py
+@@ -36,21 +36,21 @@ WORKFLOW = "cloud-run.yml"
+ TOOL_BRANCH = "main"                  # 工具與流程檔都用這條分支的版本;別的分支跑出來的不認
+ CI_FILE = ".github/workflows/ci.yml"
+ DURATIONS = "governance/test-durations.json"
+ TEST_TOOLS = ".github/actions/test-tools"   # 雲端用被測提交自己的這份動作裝工具,版本才跟正式檢查一樣
+ STORE = Path(".lumos") / "cloud-run"  # 本機的請求與結果,不進版控
+ NOT_EVIDENCE = "這是試跑,不是放行證據:推送前檢查與合併前的線上檢查一項都不能少"
+ REQUEST_MAX = 65000                   # GitHub 收 65,000 字、退 66,000 字(實測 2026-12-25)
+ PATCH_MAX = 5_000_000                 # 差異解壓後的上限
+ RESULT_MAX = 20_000_000
+ MACHINES_MAX, REPEAT_MAX, UNITS_MAX, BUSY_MAX, BREAK_LINES_MAX = 4, 100, 20, 16, 20
+-CI_BUSY = 2                           # 正式檢查有幾趟沒完就先等:一趟最多 15 台、試跑最多 4 台、帳號上限 20 台
++CI_BUSY = 2                           # 正式檢查有幾趟沒完就先等:一趟最多 19 台、試跑最多 4 台、帳號(Pro)上限 40 台
+ QUEUE_WAIT, FIND_WAIT, RUN_WAIT, POLL = 1800, 300, 5400, 20
+ GIT_TIMEOUT = 300                     # 單一個 git 指令的上限秒數
+ CLOUD_BUDGET = 41 * 60                # 雲端每台從工作開始到自己停手的秒數;流程檔的上限是 45 分鐘
+ TEST_BUDGET = 38 * 60                 # 送之前估一台要跑多久的上限(扣掉取出專案與裝工具)
+ START_SECS = 10                       # 每次啟動測試執行器的估計秒數
+ SHA = re.compile(r"[0-9a-f]{40}")
+ TEST = re.compile(r"t_[A-Za-z0-9_]{1,150}")
+ SHARDS = re.compile(r"[1-9][0-9]{0,2}( [1-9][0-9]{0,2}){0,3}")
+ FIELDS = {"v": int, "id": str, "commit": str, "units": list, "of": int, "repeat": int, "machines": int, "busy": int,
+           "mode": str, "patch": str, "tree": str}
+diff --git a/scripts/lumos_tests/test_cloud_run.py b/scripts/lumos_tests/test_cloud_run.py
+index 6bfdf2344db4de2a55f614eb1f5bad7be00b09b6..599b3de222ea2ad63553640b85c7eb0ab49ecf1e 100644
+--- a/scripts/lumos_tests/test_cloud_run.py
++++ b/scripts/lumos_tests/test_cloud_run.py
+@@ -909,22 +909,25 @@ def t_cloud_run_workflow_shape():
+         out += [] if re.search(r"needs: prepare\n[\s\S]*machine: \$\{\{ fromJSON\(needs\.prepare\.outputs\.machines\) \}\}", body) else ["台數沒經過驗"]
+         out += [] if "uses: ./subject/.github/actions/test-tools" in body and "if: always()" in body else ["裝工具或上傳"]
+         return out
+     check("現在這份合格", bad(text) == [], bad(text))
+     for a, b in (("on:\n", "on:\n  push:\n"), ("contents: read", "contents: write"), ("persist-credentials: false", "persist-credentials: true"),
+                  ("name: cloud-run\n", "name: CI\n"), ("queue: max", "cancel-in-progress: true"), ("fetch-depth: 0", "fetch-depth: 1"), ("--machine \"$MACHINE\"", "--machine ${{ matrix.machine }}"),
+                  ("needs.prepare.outputs.machines", "inputs.machines"), ("        if: always()\n", ""), ("timeout-minutes: 45", "timeout-minutes: 360"),
+                  ("          MACHINE:", "          TOKEN: ${{ secrets.X }}\n          MACHINE:"), ("    needs: prepare\n", "    needs: prepare\n    permissions: write-all\n")):
+         check(f"改成 {b.strip()[:40]!r} → 抓得到", text.count(a) >= 1 and bad(text.replace(a, b, 1)) != [], a)
+     shards = len(re.search(r"^        shards: \[(.*)\]$", ci, re.M).group(1).split(","))
+-    check("試跑最多台數 + 正式檢查一趟(分片加後盾)≤ 20", m.MACHINES_MAX + shards + 1 <= 20, f"{m.MACHINES_MAX}+{shards}+1")
+-    check("兩趟正式檢查就超過,所以兩趟起要等", 2 * (shards + 1) + m.MACHINES_MAX > 20 and m.CI_BUSY == 2)
++    account = 40   # GitHub Pro 帳號同時最多幾台(https://docs.github.com/en/actions/reference/limits)
++    check("兩趟正式檢查(分片加後盾)同時跑也不超過帳號上限", 2 * (shards + 1) <= account, f"2*({shards}+1)")
++    check("試跑最多台數 + 正式檢查一趟 ≤ 帳號上限", m.MACHINES_MAX + shards + 1 <= account, f"{m.MACHINES_MAX}+{shards}+1")
++    check("兩趟正式檢查就超過,所以兩趟起要等", 2 * (shards + 1) + m.MACHINES_MAX > account and m.CI_BUSY == 2,
++          f"2*({shards}+1)+{m.MACHINES_MAX} 對上限 {account},CI_BUSY={m.CI_BUSY};台數變少、兩趟加試跑裝得下時,一起重想幾趟才等")
+     check("本機的請求與結果不進版控", ".lumos/cloud-run/" in (repo / ".gitignore").read_text(encoding="utf-8").splitlines())
+ 
+ 
+ def t_cloud_run_not_release_evidence():
+     """[雲端試跑 S13] 同一個提交只有成功的試跑、沒有正式檢查時,等線上結果的指令說沒有這一趟、不是綠;結果檔與畫面都講不是放行證據;
+     主程式與推送掛鉤沒有一處讀試跑的結果。判準來源:工作單「不能拿試跑結果當放行證據」。翻紅釘:試跑流程改名成 CI。"""
+     import json as _j
+     _cr_mod()
+     repo = Path(GRAPHCTL).resolve().parent.parent
+     name = re.search(r"^name: (.+)$", (repo / ".github/workflows/cloud-run.yml").read_text(encoding="utf-8"), re.M).group(1)
+diff --git a/scripts/lumos_tests/test_shared_build.py b/scripts/lumos_tests/test_shared_build.py
+index cf05627e2541accc105aa044dac16866f11e2984..310e4c364ca6240cba60267407dad1b7f326cf46 100644
+--- a/scripts/lumos_tests/test_shared_build.py
++++ b/scripts/lumos_tests/test_shared_build.py
+@@ -1,14 +1,14 @@
+ # SPDX-FileCopyrightText: 2026 Enzo Hsieh
+ # SPDX-License-Identifier: MIT
+ # test_shared_build:測試執行時共用一份當場編好的主程式(scripts/shared_build.py)。由 scripts/test_lumos.py 在它自己的命名空間裡載入,不單獨執行。
+-# 條款與預期值在圖譜 Projects/測試共用編好的主程式_計劃。這裡的「主程式」是假的小程式,編一次不到 0.1 秒。
++# 條款與預期值在圖譜 Projects/測試共用編好的主程式_計劃。這裡的「主程式」多半是假的小程式,編一次不到 0.1 秒;檔尾名字帶 real_program 的三支才開真的。
+ # ruff: noqa: F821
+ import os as _sb_os
+ import signal as _sb_signal
+ import subprocess as _sb_sp
+ 
+ _SB_PROG = '''import sys, os, time
+ G = 1
+ def frames():
+     f, n = sys._getframe(), 0
+     while f:
+@@ -30,21 +30,21 @@ if __name__ == "__main__":
+     if a[:1] == ["cat"]: print(sys.stdin.read()[::-1])
+     if a[:1] == ["boom"]: raise RuntimeError("boom")
+     if a[:1] == ["sleep"]: print("up", flush=True); time.sleep(60)
+     print("G", G)
+ '''
+ 
+ 
+ # 用虛擬環境的 Python 跑測試時,改用它背後那支:虛擬環境不載入使用者的啟動檔,拿它跑等於什麼都沒驗
+ _SB_PY = getattr(sys, "_base_executable", None) or sys.executable
+ # 外面設了這幾個會讓共用關掉或編出不一樣的東西,每一種環境都先拿掉
+-_SB_DROP = ("PYTHONUSERBASE", "PYTHONNOUSERSITE", "PYTHONNODEBUGRANGES", "PYTHONOPTIMIZE", "LUMOS_TEST_SHARED_BUILD")
++_SB_DROP = ("PYTHONUSERBASE", "PYTHONNOUSERSITE", "PYTHONNODEBUGRANGES", "PYTHONOPTIMIZE", "PYTHONWARNINGS", "LUMOS_TEST_SHARED_BUILD")
+ # 開頭接上這段,最後印 how():這支檔是重新編的(compiled)還是拿編好的(reused)。Python 每次真的編譯都會發 compile 稽核事件
+ _SB_WATCH = """import sys
+ seen = []
+ sys.addaudithook(lambda event, args: seen.append(args[1]) if event == "compile" else None)
+ def how(path): return "compiled" if path in seen else "reused"
+ """
+ 
+ 
+ def _sb_env():
+     return {k: v for k, v in _sb_os.environ.items() if k not in _SB_DROP}
+@@ -67,35 +67,35 @@ class _SbBox:
+         self.prog.parent.mkdir()
+         self.prog.write_text(_SB_PROG, encoding="utf-8")
+         self.off = _sb_env()
+         self.where = self.build(self.off)
+         self.on = dict(self.off, PYTHONUSERBASE=str(self.where))
+ 
+     def build(self, env):
+         box = tempfile.mkdtemp(dir=self.dir)
+         r = _sb_sp.run([_SB_PY, self.mod.__file__, box, str(self.prog)], capture_output=True, text=True, env=env, timeout=120, check=False)
+         check("★前置★ 編得出共用檔", r.returncode == 0, r.stderr[-500:])
+-        return Path(r.stdout.strip())
++        return next(Path(box).glob("shared-*"))
+ 
+     def run(self, env, *args, inp="", cwd=None):
+         r = _sb_sp.run([_SB_PY, *map(str, args)], capture_output=True, text=True, env=env, cwd=cwd or self.dir, input=inp, timeout=120, check=False)
+         return r.returncode, r.stdout, r.stderr
+ 
+     def how(self, prog=None):
+         return self.run(self.on, prog or self.prog, "how")[1].split()[0]
+ 
+-    def start(self, prog, before="", box=None, python=None, where=None, **env):
++    def start(self, prog, before="", box=None, python=None, where=None, quiet="", **env):
+         """在另一個 Python 裡叫 start() → (有沒有共用, 那句說明, 環境變數有沒有被設, 之後開的程序是 shared 還是 direct)。where 是放 shared_build.py 的資料夾。"""
+         box = box or tempfile.mkdtemp(dir=self.dir)
+         code = (f"import os, subprocess, sys\nsys.path.insert(0, {str(where or Path(self.mod.__file__).parent)!r})\nimport shared_build as s\n{before}\n"
+                 f"print(*s.start({str(box)!r}, {str(prog)!r}), sep='\\n')\nprint('PYTHONUSERBASE' in os.environ)\n"
+-                f"print(subprocess.run([sys.executable, {str(self.prog)!r}, 'how'], capture_output=True, text=True).stdout.split()[-3])")
++                f"print(subprocess.run([sys.executable, {str(self.prog)!r}, 'how'], capture_output=True, text=True, env={{**os.environ, {quiet}}}).stdout.split()[0])")
+         r = _sb_sp.run([str(python or _SB_PY), "-c", code], capture_output=True, text=True, env=dict(self.off, **env), timeout=120, check=False)
+         return tuple(r.stdout.splitlines()[-4:]) or r.stderr[-500:]
+ 
+ 
+ def t_shared_build_same_as_direct():
+     """[S1] 用共用檔跑跟直接執行的離開碼、輸出、錯誤輸出都相同,而且真的用到共用檔。
+     翻紅釘:sys.path[0] 沒擺回去、__spec__ 沒清、檔名沒換 → env 那幾條紅;不分是誰在問就接手 → run_path 那兩條紅。"""
+     import shutil as _sh
+     b = _SbBox()
+     try:
+@@ -146,79 +146,91 @@ def t_shared_build_changed_program_wins():
+         check("★對照★ 不共用時匯入會重新編", same[0] == (0, f"1 {b.prog} compiled\n", ""), same[0])
+         check("S1 匯入沒改過的:用共用檔,內容與檔名都對", same[1] == (0, f"1 {b.prog} reused\n", ""), same[1])
+         bad = b.dir / "bad"
+         write(bad, 2)
+         check("★前置★ 改過的複本大小與修改時間都沒變", (bad.stat().st_size, bad.stat().st_mtime_ns) == (st.st_size, st.st_mtime_ns), "")
+         check("S2 直接執行改過的複本 → 跑到改過的", b.run(b.on, bad, "how") == (0, "direct\nG 2\n", ""), b.run(b.on, bad, "how"))
+         got = b.run(b.on, "-B", "-c", load, bad)
+         check("S2 匯入改過的複本 → 跑到改過的", got == (0, f"2 {bad} compiled\n", ""), got)
+         write(b.prog, 3)
+         check("S2 原地改 → 跑到改過的", b.run(b.on, b.prog, "how") == (0, "direct\nG 3\n", ""), b.run(b.on, b.prog, "how"))
++        other = b.prog.with_name("next")
++        write(other, 4)
++        other.replace(b.prog)
++        check("S2 用改名整支換掉 → 跑到換上去的", b.run(b.on, b.prog, "how") == (0, "direct\nG 4\n", ""), b.run(b.on, b.prog, "how"))
+         write(b.prog, 1)
+         check("★對照★ 改回來又用共用檔", b.how() == "shared", b.how())
+     finally:
+         _sh.rmtree(b.dir, ignore_errors=True)
+ 
+ 
+ def t_shared_build_bad_copy_ignored():
+-    """[S3] 共用檔壞掉、被換掉、不見、讀不到,或 Python 版本、最佳化等級不同 → 照平常,不多印字。
++    """[S3] 共用檔壞掉、被換掉、不見(只少那支檔、整個資料夾消失)、讀不到,或 Python 版本、最佳化等級不同 → 照平常,不多印字。
+     翻紅釘:不驗共用檔的指紋 → 「換成假程式」紅;指紋不含版本 → 最後一條紅。"""
+     import marshal as _m
+     import shutil as _sh
+     b = _SbBox()
+     try:
+         code, good = b.where / "code", (b.where / "code").read_bytes()
+         want = (0, "direct\nG 1\n", "")
+         for name, blob in (("少 9 個位元組", good[:-9]), ("空的", b""), ("翻一個位元", good[:50] + bytes([good[50] ^ 1]) + good[51:]),
+                            ("換成假程式", _m.dumps(compile("print('fake')", "x", "exec")))):
+             code.write_bytes(blob)
+             check(f"S3 共用檔{name} → 照平常", b.run(b.on, b.prog, "how") == want, b.run(b.on, b.prog, "how"))
+         code.write_bytes(good)
+         check("★對照★ 放回好的又用得到", b.how() == "shared", b.how())
+         code.chmod(0)
+         r = b.run(b.on, b.prog)
+         check("S3 共用檔讀不到 → 輸出一樣", r == (0, "G 1\n", ""), r)
+         code.unlink()
+         check("S3 共用檔不見 → 照平常", b.run(b.on, b.prog, "how") == want, b.run(b.on, b.prog, "how"))
+         code.write_bytes(good)
++        gone = b.where.with_name("moved")
++        b.where.rename(gone)
++        check("S3 整個資料夾中途消失 → 照平常", b.run(b.on, b.prog, "how") == want, b.run(b.on, b.prog, "how"))
++        gone.rename(b.where)
++        check("★對照★ 放回來又用得到", b.how() == "shared", b.how())
+         for flag in ("-O", "-I"):
+             check(f"S3 帶 {flag} → 照平常", b.run(b.on, flag, b.prog, "how") == want, b.run(b.on, flag, b.prog, "how"))
+         no_columns = b.build(dict(b.off, PYTHONNODEBUGRANGES="1"))
+         for name, env, flags in (("用環境變數", dict(b.on, PYTHONNODEBUGRANGES="1"), ()), ("用 -X", b.on, ("-X", "no_debug_ranges")),
+                                  ("編的時候不留、跑的時候要留", dict(b.off, PYTHONUSERBASE=str(no_columns)), ())):
+             r = b.run(env, *flags, b.prog, "how")
+             check(f"S3 要不要留欄位位置不同({name})→ 照平常", r == want, r)
+         level = (_SB_WATCH + "import importlib.machinery as m\nl = m.SourceFileLoader('zz', sys.argv[1]); g = {'__name__': 'zz'}\n"
+                  "exec(l.source_to_code(l.get_data(l.path), l.path, _optimize=int(sys.argv[2])), g); print(g['kept'](), how(l.path))")
+         for opt, kept in (("-1", "True reused"), ("1", "False compiled")):
+             r = b.run(b.on, "-c", level, b.prog, opt)
+             check(f"S3 匯入時指定最佳化等級 {opt} → 拿到照那個等級編的", r == (0, kept + "\n", ""), r)
+-        ask = (f"import sys; sys.path.insert(0, {str(Path(b.mod.__file__).parent)!r}); import shared_build as s; data = open({str(b.prog)!r}, 'rb').read()\n"
++        ask = (f"import sys; sys.path.insert(0, {str(Path(b.mod.__file__).parent)!r}); import pathlib, shared_build as s; data = pathlib.Path({str(b.prog)!r}).read_bytes()\n"
+                f"for version in (sys.version, '3.99.0 (fake)'): sys.version = version; print(s._pick({str(b.where)!r}, data, 'x') is not None)")
+         r = b.run(b.off, "-c", ask)
+         check("S3 同一版 Python 認得這份,別的版本不認", r == (0, "True\nFalse\n", ""), r)
+     finally:
+         _sh.rmtree(b.dir, ignore_errors=True)
+ 
+ 
+ def t_shared_build_start_failure_is_harmless():
+     """[S4] 共用檔做不出來 → 回一句「不共用主程式」加原因,環境變數不動,之後開的程序照平常;執行器照樣全過。
+     翻紅釘:先設環境變數再掛載、或掛載那步沒包在接意外的範圍裡 → 「內部介面不見」紅。"""
+     import shutil as _sh
+     b = _SbBox()
+     try:
+         ok = b.start(b.prog)
+         check("★對照★ 正常時會共用", ok == ("True", "共用一份這次編好的主程式", "True", "shared"), ok)
+-        (b.dir / "noisy").mkdir()
+-        (b.dir / "noisy" / "sitecustomize.py").write_text("print('site hello')\n", encoding="utf-8")
+-        got = b.start(b.prog, PYTHONPATH=str(b.dir / "noisy"))
+-        check("S4 每支 Python 啟動都多印一行:說共用就真的用得到", got == ok, got)
++        for i, (name, noise) in enumerate((("啟動時多印一行", "print('site hello')"), ("啟動時多印字、不換行", "import sys; sys.stdout.write('site hello ')"),
++                                           ("結束時多印一行", "import atexit; atexit.register(print, 'zz-1')"))):
++            d = b.dir / f"noisy{i}"
++            d.mkdir()
++            (d / "sitecustomize.py").write_text(f"import os\nif 'ZZ_QUIET' not in os.environ:\n    {noise}\n", encoding="utf-8")
++            got = b.start(b.prog, before="os.environ.pop('ZZ_QUIET')", quiet="'ZZ_QUIET': '1'", PYTHONPATH=str(d), ZZ_QUIET="1")
++            check(f"S4 編譯的那支 Python {name}:說共用就真的用得到", got == ok, got)
+         (b.dir / "gone").mkdir()
+         text = (Path(GRAPHCTL).resolve().parent / "shared_build.py").read_text(encoding="utf-8")
+         check("★前置★ 讀共用檔要用的內部函式只有一處匯入", text.count("import _fix_co_filename") == 1, "")
+         (b.dir / "gone" / "shared_build.py").write_text(text.replace("import _fix_co_filename", "import _zz_gone as _fix_co_filename"), encoding="utf-8")
+         warn = b.dir / "warn"
+         warn.write_text(_SB_PROG + 'x = "\\d"\n', encoding="utf-8")
+         _sb_sp.run([_SB_PY, "-m", "venv", "--without-pip", str(b.dir / "venv")], check=True, capture_output=True, timeout=120)
+         for name, why, got in (
+                 ("暫存不能寫", "Error", b.start(b.prog, box=b.prog / "x")),
+                 ("主程式不存在", "FileNotFoundError", b.start(b.dir / "none")),
+@@ -273,21 +285,21 @@ def _sb_runner_box(prog=_SB_PROG, share=True, body=True):
+     (box / "scripts" / "test_lumos.py").write_text(src.replace(tail, _SB_FAKES + tail), encoding="utf-8")
+     return box, box / "scripts" / "test_lumos.py", box / "marks"
+ 
+ 
+ def _sb_runner_run(runner, marks, *args, **env_extra):
+     """跑沙盒執行器 → (結果, 每支假測試看到的 [shared 或 direct]);標記檔留在 marks 給呼叫端再看。"""
+     drop = ("LUMOS_TEST_SHARDS", "LUMOS_FANOUT_CHILD", "CLAUDECODE")
+     for f in marks.iterdir():
+         f.unlink()
+     r = _sb_sp.run([_SB_PY, str(runner), *args], capture_output=True, text=True, timeout=170, check=False,
+-                   env=dict({k: v for k, v in _sb_env().items() if k not in drop}, ZZSB_DIR=str(marks), LUMOS_TEST_SHARDS="2", **env_extra))
++                   env=dict({k: v for k, v in _sb_env().items() if k not in drop}, **{"ZZSB_DIR": str(marks), "LUMOS_TEST_SHARDS": "2", **env_extra}))
+     return r, [f.read_text(encoding="utf-8").split("|")[0] for f in sorted(marks.iterdir())]
+ 
+ 
+ def t_shared_build_runner_wiring():
+     """[S5] 分片、單一程序、子集開共用並在結尾講;不帶條件(切片)時各片都共用,有哪一片沒共用彙總講得出來。
+     翻紅釘:執行器沒叫 start → 第一條紅;彙總不讀那一欄、或靠字面認有沒有共用 → 「第 1 片」紅;門檻寫成大於 → 「10 支」紅。"""
+     import json as _j
+     import shutil as _sh
+     _sb_guard()
+     box, runner, marks = _sb_runner_box()
+@@ -295,25 +307,32 @@ def t_shared_build_runner_wiring():
+         for args, n in ((("--shard", "1/2"), 12), (("--serial",), 24), (("--suite", "keys", "--keys", ",".join(_SB_NAMES)), 24),
+                         (("--suite", "keys", "--keys", ",".join(_SB_NAMES[:10])), 10)):
+             out = box / "sum.json"
+             r, seen = _sb_runner_run(runner, marks, *args, "--json-summary", str(out))
+             check(f"S5 {args[0]}({n} 支):每支假測試都用到共用檔", r.returncode == 0 and seen == ["shared"] * n, (r.returncode, seen, r.stdout[-500:], r.stderr[-300:]))
+             check(f"S5 {args[0]}({n} 支):結尾 25 行內講了、機讀摘要也有", "共用一份這次編好的主程式" in "\n".join(r.stdout.splitlines()[-25:])
+                   and _j.loads(out.read_text(encoding="utf-8")).get("shared_build") == [True, "共用一份這次編好的主程式"], r.stdout[-300:])
+         used = (marks / "t_zzsb_00").read_text(encoding="utf-8").split("|")
+         check("S5 全綠後共用檔跟著這一輪的暫存刪掉", used[1].startswith(used[2]) and not Path(used[1]).exists(), used)
+         r, seen = _sb_runner_run(runner, marks)
+-        check("S5 不帶條件:兩片都共用,彙總不囉嗦", r.returncode == 0 and seen == ["shared"] * 24 and "主程式" not in r.stdout, (r.returncode, seen, r.stdout[-400:]))
++        check("S5 不帶條件:兩片都共用,彙總不囉嗦", r.returncode == 0 and seen == ["shared"] * 24 and "片共用" not in r.stdout and "片不共用" not in r.stdout, (r.returncode, seen, r.stdout[-400:]))
++        r, _ = _sb_runner_run(runner, marks, LUMOS_TEST_SHARED_BUILD="0")
++        check("S5 關掉開關:彙總每一片都講", all(f"第 {i} 片不共用主程式:設了 LUMOS_TEST_SHARED_BUILD=0" in r.stdout for i in (1, 2)), r.stdout[-400:])
++        r, _ = _sb_runner_run(runner, marks, LUMOS_TEST_SHARDS="3")
++        check("S5 每片不到 10 支:彙總每一片都講", all(f"第 {i} 片不共用主程式:只有 8 支" in r.stdout for i in (1, 2, 3)), r.stdout[-400:])
+         sb = box / "scripts" / "shared_build.py"
+         real = sb.read_text(encoding="utf-8")
+         sb.write_text(real + "\n_start = start\ndef start(box, main):\n    return (False, ',今天換了說法') if '1/2' in sys.argv else _start(box, main)\n", encoding="utf-8")
+         r, seen = _sb_runner_run(runner, marks)
++        sb.write_text("raise OSError('載入就壞')\n", encoding="utf-8")
++        broken, _ = _sb_runner_run(runner, marks)
++        check("S5 那支檔載入就壞:照樣綠、彙總講原因", broken.returncode == 0 and "第 1 片不共用主程式:OSError: 載入就壞" in broken.stdout, broken.stdout[-400:])
+         check("S5 有一片沒共用:彙總講是哪一片與原因,照樣綠", r.returncode == 0 and "第 1 片,今天換了說法" in r.stdout and "第 2 片," not in r.stdout
+               and sorted(set(seen)) == ["direct", "shared"], (r.returncode, r.stdout[-400:]))
+     finally:
+         _sh.rmtree(box, ignore_errors=True)
+ 
+ 
+ def t_shared_build_runner_stays_off():
+     """[S5] 該不共用的都不共用、測試一支不少:帶關鍵字、不到 10 支、關掉開關、沒有那支檔、不是工具鏈本體、只列名字。
+     翻紅釘:拿掉其中任一個條件 → 那一條紅。"""
+     import shutil as _sh
+@@ -363,10 +382,80 @@ def t_shared_build_only_inside_run():
+         _, seen = _sb_runner_run(runner, marks, "-k", "t_zzsb_0", PYTHONUSERBASE=str(stale))
+         used = (marks / "t_zzsb_00").read_text(encoding="utf-8").split("|")
+         check("S6 不開共用:別輪的拿掉", seen == ["direct"] * 10 and used[1] == "", (seen, used))
+         _, seen = _sb_runner_run(runner, marks, "-k", "t_zzsb_0", PYTHONUSERBASE="/zz/mine")
+         used = (marks / "t_zzsb_00").read_text(encoding="utf-8").split("|")
+         check("S6 使用者自己設的不動", used[1] == "/zz/mine", used)
+         _sh.rmtree(stale.parent, ignore_errors=True)
+     finally:
+         _sh.rmtree(box, ignore_errors=True)
+         _sh.rmtree(b.dir, ignore_errors=True)
++
++
++# ── 真的主程式 ──
++# 整套測試開共用之後,各支測試開的主程式幾乎都走共用那條路。下面幾支把環境清掉、從原始檔啟動,守住使用者實際走的那條。
++
++def _sb_real(env, *args, vault=None, prog=None, probe=False):
++    """跑真的主程式 → (離開碼, 標準輸出, 標準錯誤);probe 改回 (這次有沒有走共用, 標準輸出):-i 讓 Python 跑完主程式再回答一句。"""
++    cmd = [_SB_PY, *(["-i"] if probe else []), str(prog or GRAPHCTL), *(["--vault", str(vault)] if vault else []), *args]
++    ask = "import sys; print('USED', hasattr(sys.modules.get('usercustomize'), '_ready'))\n"
++    r = _sb_sp.run(cmd, capture_output=True, text=True, env=env, input=ask if probe else "", timeout=120, check=False)
++    return ("USED True" in r.stdout, r.stdout) if probe else (r.returncode, r.stdout, r.stderr)
++
++
++def t_shared_build_real_program_reads_from_source():
++    """[S9] 不用共用、從原始檔啟動真的主程式:查得到筆記、檢查筆記講得出缺什麼、打錯指令照樣擋。
++    翻紅釘:環境沒清掉共用 → 前置紅;主程式直接啟動就壞 → 全部紅。"""
++    _sb_guard()
++    v, env = mkvault(), _sb_env()
++    write(v, "Systems/甲.md", "type: system\nstatus: doing\nsummary: |-\n  KEY:zzsource 找得到這句\ntags:\n  - type/system")
++    write(v, "Systems/乙.md", "type: system\nstatus: doing")
++    used, out = _sb_real(env, "hook-api", probe=True)
++    check("★前置★ 這個環境真的從原始檔啟動", not used and "LUMOS-HOOK-API:" in out and "USED False" in out, out)
++    rc, out, err = _sb_real(env, "search", "zzsource", vault=v)
++    check("S9 查得到筆記", rc == 0 and "甲" in out, (rc, out[-300:], err[-300:]))
++    rc, out, err = _sb_real(env, "lint", "乙", vault=v)
++    check("S9 檢查一篇沒有摘要的筆記:離開碼 1、講得出缺什麼", rc == 1 and "沒有摘要區塊" in out, (rc, out[-300:], err[-300:]))
++    rc, out, err = _sb_real(env, "zz-no-such-command")
++    check("S9 打錯指令:離開碼 2、講得出是哪個", rc == 2 and "zz-no-such-command" in out + err, (rc, out[-300:], err[-300:]))
++
++
++def t_shared_build_real_program_writes_from_source():
++    """[S9] 不用共用、從原始檔啟動真的主程式:寫得進筆記,而且只改該改的那一欄。"""
++    _sb_guard()
++    v, env = mkvault(), _sb_env()
++    note = write(v, "Systems/甲.md", "type: system\nstatus: doing\ntags:\n  - type/system\n  - status/doing", "# 甲\n內文不動\n")
++    used, out = _sb_real(env, "hook-api", probe=True)
++    check("★前置★ 這個環境真的從原始檔啟動", not used and "USED False" in out, out)
++    rc, out, err = _sb_real(env, "set", "甲", "status", "done", vault=v)
++    text = read(note)
++    check("S9 改得到狀態", rc == 0 and "\nstatus: done\n" in text and "status: doing" not in text, (rc, text, out[-300:], err[-300:]))
++    check("S9 內文與別的欄位不動", text.endswith("# 甲\n內文不動\n") and "type: system" in text and "type/system" in text, text)
++
++
++def t_shared_build_real_program_same_both_ways():
++    """[S1][S2] 真的主程式:共用與從原始檔啟動的結果逐字相同;放在別的資料夾、改過一個字的複本跑到改過的那份。
++    翻紅釘:共用那邊拿到別的程式 → 逐字相同紅;不比內容 → 「改過的複本」紅。"""
++    import re as _re
++    import shutil as _sh
++    _sb_guard()
++    d, env, v = Path(tempfile.mkdtemp(prefix="gctl-sbreal-")), _sb_env(), mkvault()
++    try:
++        r = _sb_sp.run([_SB_PY, str(Path(GRAPHCTL).resolve().parent / "shared_build.py"), str(d), GRAPHCTL], capture_output=True, text=True, env=env, timeout=150, check=False)
++        check("★前置★ 真的主程式編得出共用檔", r.returncode == 0, r.stderr[-300:])
++        on = dict(env, PYTHONUSERBASE=str(next(d.glob("shared-*"))))
++        write(v, "Systems/甲.md", "type: system\nstatus: doing\nsummary: |-\n  KEY:zzsource 找得到這句\ntags:\n  - type/system")
++        used, out = _sb_real(on, "hook-api", probe=True)
++        check("★前置★ 共用那邊真的用到共用檔", used, out)
++        for args, vault in ((("--help",), None), (("hook-api",), None), (("lint", "甲"), v), (("show", "甲"), v), (("zz-no-such-command",), None)):
++            a, b = _sb_real(env, *args, vault=vault), _sb_real(on, *args, vault=vault)
++            check(f"S1 真的主程式 {args[0]}:兩邊逐字相同", a == b and (a[1] or a[2]), (a, b))
++        src = Path(GRAPHCTL).read_text(encoding="utf-8")
++        changed, n = _re.subn(r"LUMOS-HOOK-API: ", "LUMOS-HOOK-ZZZ: ", src)
++        other = d / "other" / "lumos"
++        other.parent.mkdir()
++        other.write_text(changed, encoding="utf-8")
++        check("★前置★ 複本真的改到、大小不變", n >= 1 and other.stat().st_size == Path(GRAPHCTL).stat().st_size, n)
++        used, out = _sb_real(on, "hook-api", prog=other, probe=True)
++        check("S2 別的資料夾裡改過的複本 → 跑到改過的那份", not used and "LUMOS-HOOK-ZZZ:" in out, out)
++    finally:
++        _sh.rmtree(d, ignore_errors=True)
+diff --git a/scripts/shared_build.py b/scripts/shared_build.py
+index 78bafde609c25f4688dd3bfe5e759764e52f3f1f..34ae82abd7b2aebdc474d37948cd5a325ea9e7c8 100755
+--- a/scripts/shared_build.py
++++ b/scripts/shared_build.py
+@@ -110,21 +110,21 @@ def install(where, starting):
+         except Exception:
+             code = None
+         return compile_it(self, data, path, *rest, **kw) if code is None else code
+ 
+     if starting:
+         sys.path_hooks.insert(0, main_hook)
+     SourceLoader.source_to_code = source_to_code
+ 
+ 
+ def _build(box, main):
+-    """編一份放進 box 底下 → 那個資料夾。在自己的程序裡跑:編譯吃掉的幾百 MB 要等程序結束才還得掉。"""
++    """編一份,放進 box 底下名字是 shared- 開頭的資料夾。在自己的程序裡跑:編譯吃掉的幾百 MB 要等程序結束才還得掉。"""
+     import marshal
+     import os
+     import shutil
+     import site
+     import warnings
+     if not site.ENABLE_USER_SITE:
+         raise RuntimeError("這個 Python 不載入使用者的啟動檔(虛擬環境,或停用了使用者目錄)")
+     with open(main, "rb") as f:
+         data = f.read()
+     with warnings.catch_warnings(record=True) as said:
+@@ -132,43 +132,44 @@ def _build(box, main):
+         blob = marshal.dumps(compile(data, main, "exec", dont_inherit=True))
+     if said:
+         raise RuntimeError("編譯時有警告,共用的話測試會看不到那些警告")
+     where = os.path.join(box, f"shared-{len(data)}-{_key(data)}-{_digest(blob)}")
+     os.makedirs(site._get_path(where))
+     with open(os.path.join(where, "code"), "wb") as f:
+         f.write(blob)
+     shutil.copyfile(__file__, os.path.join(site._get_path(where), HOOK + ".py"))
+     if _pick(where, data, main) is None:       # 照之後每支 Python 的讀法讀一次:讀不回來就不能說共用了
+         raise RuntimeError("編好的那份讀不回來")
+-    return where
+ 
+ 
+ def start(box, main):
+     """開一個程序編一份,這個程序與之後開的程序都用它 → (有沒有共用, 一句說明)。做不成就照舊,不影響測試。"""
+     import os
+     import subprocess
+     try:
+         r = subprocess.run([sys.executable, "-X", "utf8", os.path.abspath(__file__), str(box), str(main)],
+                            stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", timeout=300, check=False)
+         if r.returncode:
+             return False, "不共用主程式:" + ((r.stderr.strip().splitlines() or ["編譯的程序沒說原因就結束了"])[-1])
+-        where = r.stdout.splitlines()[-1]      # 只取最後一行:有的 Python 啟動時自己會先印字
++        # 看多出哪個資料夾,不讀它印的字:有的 Python 啟動或結束時自己會印東西
++        [made] = [name for name in os.listdir(box) if name.startswith("shared-")]
++        where = os.path.join(box, made)
+         install(where, starting=False)
+     except Exception as e:
+         return False, f"不共用主程式:{type(e).__name__}: {e}"
+     os.environ["PYTHONUSERBASE"] = where      # 最後才設:前面任何一步失敗,之後開的程序都照平常
+     return True, "共用一份這次編好的主程式"
+ 
+ 
+ def main(argv):
+     try:
+-        print(_build(*argv))
++        _build(*argv)
+     except RuntimeError as e:
+         print(e, file=sys.stderr)
+         return 1
+     return 0
+ 
+ 
+ if __name__ == HOOK:
+     try:
+         import os
+         if sys.version_info >= (3, 14):

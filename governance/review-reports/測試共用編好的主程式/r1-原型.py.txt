@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Enzo Hsieh
+# SPDX-License-Identifier: MIT
+# MIT licensed. Full text: scripts/lumos header, or LICENSE at
+# https://github.com/EnzoHsieh-Android/Lumos
+"""shared_build.py — 測試執行時,共用一份這次執行當場編好的主程式(只用標準函式庫;只給工具鏈本體用)。
+
+直接執行的 Python 檔每次都重新編譯;一次整套測試會把主程式啟動上萬次。測試執行器開跑時叫 start():編一次、放進這一輪的暫存,
+並把 PYTHONUSERBASE 指過去。之後這一輪開出去的每支 Python 啟動時,會自己載入這支檔的複本(usercustomize,Python 的官方機制),
+遇到內容一字不差的主程式就拿編好的那份。
+
+★只認內容★:每次都重讀要跑的那支檔、算指紋,不同就讓 Python 照平常自己編——測試改壞的複本一定跑到改壞的那份。
+編好的那份也有指紋,寫在資料夾名字(環境變數)裡,不寫在檔案旁邊:連檔帶指紋一起換掉也不會被採用。
+沒有這個環境變數的地方(提交、推送、線上檢查直接跑的主程式)完全不受影響。家:Systems/測試共用主程式。
+"""
+import sys
+
+HOOK = "usercustomize"
+
+
+def _digest(data):
+    from hashlib import sha256
+    return sha256(data).hexdigest()
+
+
+def _key(data):
+    """原始碼加上會改變編譯結果的東西:Python 版本、最佳化等級、要不要留欄位位置。"""
+    how = (sys.version, sys.flags.optimize, "no_debug_ranges" in sys._xoptions)
+    return _digest(data + repr(how).encode())
+
+
+def _pick(where, data, path):
+    """data 就是編好的那份的原始碼 → 程式物件(檔名換成 path);不是、讀不到或被動過都回 None。"""
+    import marshal
+    import os
+    from _imp import _fix_co_filename
+    size, key, blob_digest = os.path.basename(where).split("-")[1:]
+    if len(data) != int(size) or _key(data) != key:
+        return None
+    with open(os.path.join(where, "code"), "rb") as f:
+        blob = f.read()
+    if _digest(blob) != blob_digest:
+        return None
+    code = marshal.loads(blob)
+    _fix_co_filename(code, path)
+    return code
+
+
+class _MainFinder:
+    """Python 啟動時會先問「這個路徑能不能匯入 __main__」(目錄與 zip 就是這樣直接執行的);能的話就來這裡拿程式。"""
+
+    def __init__(self, code, path):
+        self.code, self.path = code, path
+
+    def find_spec(self, name, target=None):
+        if name != "__main__":      # 先看名字再匯入:下面那行匯入自己也會問到這裡
+            return None
+        from importlib.machinery import ModuleSpec
+        return ModuleSpec(name, self, origin=self.path)
+
+    def get_code(self, name):
+        sys.modules[HOOK]._ready = self
+        return compile(f"__import__({HOOK!r})._run_main(globals())", "<shared_build>", "exec")
+
+
+def _run_main(g):
+    """把環境擺成跟直接執行一樣,再跑主程式。"""
+    import os
+    from importlib.machinery import SourceFileLoader
+    me = sys.modules[HOOK]._ready
+    sys.path_importer_cache.pop(me.path, None)
+    if sys.flags.safe_path:
+        del sys.path[0]
+    else:
+        sys.path[0] = os.path.dirname(os.path.realpath(me.path))
+    g.update(__spec__=None, __package__=None, __cached__=None, __loader__=SourceFileLoader("__main__", me.path))
+    exec(me.code, g)
+
+
+def install(where):
+    """這支 Python 之後遇到同一份主程式就用編好的:直接執行,或用檔案匯入。任何意外都當成沒有這回事。"""
+    import os
+    from importlib._bootstrap_external import SourceLoader
+    size = int(os.path.basename(where).split("-")[1])
+    compile_it = SourceLoader.source_to_code
+
+    def main_hook(path):
+        try:
+            if os.path.getsize(path) == size and os.path.isfile(path):
+                with open(path, "rb") as f:
+                    code = _pick(where, f.read(), path)
+                if code is not None:
+                    sys.path_hooks.remove(main_hook)
+                    return _MainFinder(code, path)
+        except Exception:
+            pass
+        raise ImportError(path)
+
+    def source_to_code(self, data, path, *rest, **kw):
+        try:
+            mine = len(data) == size and kw.get("_optimize", -1) == -1
+            code = _pick(where, bytes(data), os.fspath(path)) if mine else None
+        except Exception:
+            code = None
+        return compile_it(self, data, path, *rest, **kw) if code is None else code
+
+    sys.path_hooks.insert(0, main_hook)
+    SourceLoader.source_to_code = source_to_code
+
+
+def start(box, main):
+    """編一份放進 box 底下,這個程序與之後開的程序都用它 → 一句說明。做不成就照舊,不影響測試。"""
+    import marshal
+    import os
+    import shutil
+    import site
+    import warnings
+    if not site.ENABLE_USER_SITE:
+        return "不共用主程式:這個 Python 不載入使用者的啟動檔(虛擬環境,或停用了使用者目錄)"
+    try:
+        with open(main, "rb") as f:
+            data = f.read()
+        with warnings.catch_warnings(record=True) as said:
+            warnings.simplefilter("always")
+            blob = marshal.dumps(compile(data, os.fspath(main), "exec", dont_inherit=True))
+        if said:
+            return "不共用主程式:編譯時有警告,共用的話測試會看不到那些警告"
+        where = os.path.join(box, f"shared-{len(data)}-{_key(data)}-{_digest(blob)}")
+        os.makedirs(site._get_path(where))
+        with open(os.path.join(where, "code"), "wb") as f:
+            f.write(blob)
+        shutil.copyfile(__file__, os.path.join(site._get_path(where), HOOK + ".py"))
+    except Exception as e:
+        return f"不共用主程式,照舊每次重編({type(e).__name__}: {e})"
+    os.environ["PYTHONUSERBASE"] = where
+    install(where)
+    return "共用一份這次編好的主程式"
+
+
+if __name__ == HOOK:
+    try:
+        import os
+        if sys.version_info >= (3, 14):
+            install(os.environ["PYTHONUSERBASE"])
+    except Exception:
+        pass

@@ -1,0 +1,861 @@
+diff --git a/scripts/lumos b/scripts/lumos
+index 35db64396..95b16223a 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -48501,20 +48501,22 @@ ANCHOR_FILES = [
+     "scripts/hooks/claude/stop-lint-hook.py",
+     "scripts/hooks/claude/_hookshared.py",
+     # 2026-12-11 部署後驗收(Projects/部署後驗收_計劃):每次 Bash 之後與收工時自動跑(要 anchor approve 把基準補上)
+     "scripts/hooks/claude/deploy-verify-hook.py",
+     # 2026-12-23 推送排隊(Projects/推送排隊與挑測試修復_計劃):推送掛鉤與測試執行器會自動跑它(要 anchor approve 把基準補上)
+     "scripts/push_queue.py",
+     # 2026-12-25 審查證據補取(Projects/審查證據不隨工作區取出_計劃):每支讀證據的指令都先經過它,它判錯就是安靜變鬆
+     "scripts/evidence_sparse.py",
+     # 2026-12-25 線上檢查總結(Projects/檢查全綠總結_計劃):主線保護只認它判的結果(要 anchor approve 把基準補上)
+     "scripts/ci_all_green.py",
++    # 2026-12-27 測試共用編好的主程式(Projects/測試共用編好的主程式_計劃):每輪測試自動載入,改壞它每支測試都會跑錯程式
++    "scripts/shared_build.py",
+ ]
+ _ANCHOR_BASELINE_REL = "governance/anchor-baseline.json"
+ 
+ 
+ def _anchor_files_for(repo_root):
+     """這個 repo 的錨點清單:工具鏈 repo 自己用整份 ANCHOR_FILES;消費專案只留會裝進去的檔(跟 _VENDORED_ALL 取交集),
+     工具鏈專用的驗證器(如 scripts/test_autonomous_loop.py)消費專案本來就不會有,不該被提醒「不存在」
+     (Issues/消費專案的錨點清單含工具鏈專用檔)。工具鏈 repo 的判法沿用 _is_toolchain_repo。"""
+     if _is_toolchain_repo(repo_root):
+         return list(ANCHOR_FILES)
+diff --git a/scripts/lumos_tests/test_shared_build.py b/scripts/lumos_tests/test_shared_build.py
+new file mode 100644
+index 000000000..310e4c364
+--- /dev/null
++++ b/scripts/lumos_tests/test_shared_build.py
+@@ -0,0 +1,461 @@
++# SPDX-FileCopyrightText: 2026 Enzo Hsieh
++# SPDX-License-Identifier: MIT
++# test_shared_build:測試執行時共用一份當場編好的主程式(scripts/shared_build.py)。由 scripts/test_lumos.py 在它自己的命名空間裡載入,不單獨執行。
++# 條款與預期值在圖譜 Projects/測試共用編好的主程式_計劃。這裡的「主程式」多半是假的小程式,編一次不到 0.1 秒;檔尾名字帶 real_program 的三支才開真的。
++# ruff: noqa: F821
++import os as _sb_os
++import signal as _sb_signal
++import subprocess as _sb_sp
++
++_SB_PROG = '''import sys, os, time
++G = 1
++def frames():
++    f, n = sys._getframe(), 0
++    while f:
++        f, n = f.f_back, n + 1
++    return n
++def kept():
++    try:
++        assert 0
++    except AssertionError:
++        return True
++    return False
++if __name__ == "__main__":
++    a = sys.argv[1:]
++    if a[:1] == ["how"]: print("shared" if frames() > 2 else "direct")
++    if a[:1] == ["env"]: print(__file__, sys.argv, sys.path[:2], __spec__, __package__, __name__, type(__loader__).__name__, sorted(globals()), frames.__code__.co_filename, sys.path_importer_cache.get(sys.argv[0], "none"))
++    if a[:1] == ["hooks"]: print(sys.path_hooks)
++    if a[:1] == ["exit"]: sys.exit(int(a[1]))
++    if a[:1] == ["msg"]: sys.exit("bye")
++    if a[:1] == ["cat"]: print(sys.stdin.read()[::-1])
++    if a[:1] == ["boom"]: raise RuntimeError("boom")
++    if a[:1] == ["sleep"]: print("up", flush=True); time.sleep(60)
++    print("G", G)
++'''
++
++
++# 用虛擬環境的 Python 跑測試時,改用它背後那支:虛擬環境不載入使用者的啟動檔,拿它跑等於什麼都沒驗
++_SB_PY = getattr(sys, "_base_executable", None) or sys.executable
++# 外面設了這幾個會讓共用關掉或編出不一樣的東西,每一種環境都先拿掉
++_SB_DROP = ("PYTHONUSERBASE", "PYTHONNOUSERSITE", "PYTHONNODEBUGRANGES", "PYTHONOPTIMIZE", "PYTHONWARNINGS", "LUMOS_TEST_SHARED_BUILD")
++# 開頭接上這段,最後印 how():這支檔是重新編的(compiled)還是拿編好的(reused)。Python 每次真的編譯都會發 compile 稽核事件
++_SB_WATCH = """import sys
++seen = []
++sys.addaudithook(lambda event, args: seen.append(args[1]) if event == "compile" else None)
++def how(path): return "compiled" if path in seen else "reused"
++"""
++
++
++def _sb_env():
++    return {k: v for k, v in _sb_os.environ.items() if k not in _SB_DROP}
++
++
++def _sb_guard():
++    _need_src("scripts/shared_build.py")
++    if sys.platform == "win32" or sys.version_info < (3, 14):
++        raise _SrcOnly("Windows 與 3.14 以下不共用,這段沒驗到")
++
++
++class _SbBox:
++    """一支假的主程式、一份替它編好的共用檔,與「不共用」「共用」兩種環境。編的時候跟執行器一樣開子程序,不碰這個測試程序自己的環境。"""
++
++    def __init__(self):
++        _sb_guard()
++        self.mod = _load_sibling("shared_build")
++        self.dir = Path(tempfile.mkdtemp(prefix="gctl-sharedbuild-")).resolve()
++        self.prog = self.dir / "d" / "prog"
++        self.prog.parent.mkdir()
++        self.prog.write_text(_SB_PROG, encoding="utf-8")
++        self.off = _sb_env()
++        self.where = self.build(self.off)
++        self.on = dict(self.off, PYTHONUSERBASE=str(self.where))
++
++    def build(self, env):
++        box = tempfile.mkdtemp(dir=self.dir)
++        r = _sb_sp.run([_SB_PY, self.mod.__file__, box, str(self.prog)], capture_output=True, text=True, env=env, timeout=120, check=False)
++        check("★前置★ 編得出共用檔", r.returncode == 0, r.stderr[-500:])
++        return next(Path(box).glob("shared-*"))
++
++    def run(self, env, *args, inp="", cwd=None):
++        r = _sb_sp.run([_SB_PY, *map(str, args)], capture_output=True, text=True, env=env, cwd=cwd or self.dir, input=inp, timeout=120, check=False)
++        return r.returncode, r.stdout, r.stderr
++
++    def how(self, prog=None):
++        return self.run(self.on, prog or self.prog, "how")[1].split()[0]
++
++    def start(self, prog, before="", box=None, python=None, where=None, quiet="", **env):
++        """在另一個 Python 裡叫 start() → (有沒有共用, 那句說明, 環境變數有沒有被設, 之後開的程序是 shared 還是 direct)。where 是放 shared_build.py 的資料夾。"""
++        box = box or tempfile.mkdtemp(dir=self.dir)
++        code = (f"import os, subprocess, sys\nsys.path.insert(0, {str(where or Path(self.mod.__file__).parent)!r})\nimport shared_build as s\n{before}\n"
++                f"print(*s.start({str(box)!r}, {str(prog)!r}), sep='\\n')\nprint('PYTHONUSERBASE' in os.environ)\n"
++                f"print(subprocess.run([sys.executable, {str(self.prog)!r}, 'how'], capture_output=True, text=True, env={{**os.environ, {quiet}}}).stdout.split()[0])")
++        r = _sb_sp.run([str(python or _SB_PY), "-c", code], capture_output=True, text=True, env=dict(self.off, **env), timeout=120, check=False)
++        return tuple(r.stdout.splitlines()[-4:]) or r.stderr[-500:]
++
++
++def t_shared_build_same_as_direct():
++    """[S1] 用共用檔跑跟直接執行的離開碼、輸出、錯誤輸出都相同,而且真的用到共用檔。
++    翻紅釘:sys.path[0] 沒擺回去、__spec__ 沒清、檔名沒換 → env 那幾條紅;不分是誰在問就接手 → run_path 那兩條紅。"""
++    import shutil as _sh
++    b = _SbBox()
++    try:
++        p = b.prog
++        (b.dir / "link").symlink_to(p)
++        check("★前置★ 不共用時是直接執行", b.run(b.off, p, "how") == (0, "direct\nG 1\n", ""), b.run(b.off, p, "how"))
++        check("S1 共用時真的用到共用檔", b.run(b.on, p, "how") == (0, "shared\nG 1\n", ""), b.run(b.on, p, "how"))
++        run_path = f"import runpy, sys; sys.argv = ['x', 'env']; runpy.run_path({str(p)!r}, run_name='__main__'); print(sys.path[:2])"
++        for name, args in (("絕對路徑", [p, "env"]), ("相對路徑", ["d/prog", "env"]), ("連結檔", [b.dir / "link", "env"]), ("-P", ["-P", p, "env"]),
++                           ("-u -B", ["-u", "-B", p, "env"]), ("離開碼", [p, "exit", "7"]), ("帶話結束", [p, "msg"]), ("讀標準輸入", [p, "cat"]),
++                           ("runpy.run_path", ["-c", run_path])):
++            x, y = b.run(b.off, *args, inp="abc"), b.run(b.on, *args, inp="abc")
++            check(f"S1 {name}:兩邊逐字相同", x == y, (x, y))
++        x, y = b.run(b.off, p, "hooks"), b.run(b.on, p, "hooks")
++        check("S1 接手之後把自己從 sys.path_hooks 拿掉", x[0] == y[0] == 0 and x[1].count("<") == y[1].count("<") and "main_hook" not in y[1], (x, y))
++        x, y = b.run(b.off, p, "boom"), b.run(b.on, p, "boom")
++        check("S1 沒接住的例外:離開碼與最後一行相同", x[0] == y[0] == 1 and x[2].splitlines()[-1] == y[2].splitlines()[-1] == "RuntimeError: boom", (x, y))
++        for sig in (_sb_signal.SIGINT, _sb_signal.SIGTERM):
++            got = []
++            for env in (b.off, b.on):
++                q = _sb_sp.Popen([_SB_PY, str(p), "sleep"], env=env, stdout=_sb_sp.PIPE, stderr=_sb_sp.PIPE, text=True, preexec_fn=_ppc_sigint_default)
++                q.stdout.readline()
++                q.send_signal(sig)
++                got.append((q.communicate(timeout=60)[1].splitlines()[-1:], q.returncode))
++            check(f"S1 被 {sig.name} 結束:兩邊相同", got[0] == got[1] and got[0][1] == -sig, got)
++        me = b.run(b.off, "-B", "-c", _SB_WATCH + f"sys.path.insert(0, {str(Path(b.mod.__file__).parent)!r}); import shared_build as s, runpy; "
++                                f"print(s.start({tempfile.mkdtemp(dir=b.dir)!r}, {str(p)!r})[1]); "
++                                f"x = s.sys.modules['importlib.machinery'].SourceFileLoader('zz', {str(p)!r}).get_code('zz'); print(how({str(p)!r})); print(runpy.run_path({str(p)!r}, run_name='__main__')['G'])")
++        check("S1 執行器自己的程序:匯入用共用檔,run_path 也正常", me == (0, "共用一份這次編好的主程式\nreused\nG 1\n1\n", ""), me)
++    finally:
++        _sh.rmtree(b.dir, ignore_errors=True)
++
++
++def t_shared_build_changed_program_wins():
++    """[S2] 主程式被改過任何一個字,一定跑到改過的那份,大小與修改時間相同也一樣。
++    翻紅釘:只比大小、或改看修改時間 → 全部紅;匯入那一半沒掛上 → 「匯入沒改過的」紅。殺傷力驗證靠這條才有意義。"""
++    import shutil as _sh
++    b = _SbBox()
++    try:
++        st = b.prog.stat()
++
++        def write(path, g):
++            path.write_text(_SB_PROG.replace("G = 1", f"G = {g}"), encoding="utf-8")
++            _sb_os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
++        load = (_SB_WATCH + "import importlib.machinery as m, importlib.util as u\nl = m.SourceFileLoader('zz', sys.argv[1])\n"
++                "x = u.module_from_spec(u.spec_from_loader('zz', l)); l.exec_module(x); print(x.G, x.frames.__code__.co_filename, how(sys.argv[1]))")
++        same = [b.run(env, "-B", "-c", load, b.prog) for env in (b.off, b.on)]
++        check("★對照★ 不共用時匯入會重新編", same[0] == (0, f"1 {b.prog} compiled\n", ""), same[0])
++        check("S1 匯入沒改過的:用共用檔,內容與檔名都對", same[1] == (0, f"1 {b.prog} reused\n", ""), same[1])
++        bad = b.dir / "bad"
++        write(bad, 2)
++        check("★前置★ 改過的複本大小與修改時間都沒變", (bad.stat().st_size, bad.stat().st_mtime_ns) == (st.st_size, st.st_mtime_ns), "")
++        check("S2 直接執行改過的複本 → 跑到改過的", b.run(b.on, bad, "how") == (0, "direct\nG 2\n", ""), b.run(b.on, bad, "how"))
++        got = b.run(b.on, "-B", "-c", load, bad)
++        check("S2 匯入改過的複本 → 跑到改過的", got == (0, f"2 {bad} compiled\n", ""), got)
++        write(b.prog, 3)
++        check("S2 原地改 → 跑到改過的", b.run(b.on, b.prog, "how") == (0, "direct\nG 3\n", ""), b.run(b.on, b.prog, "how"))
++        other = b.prog.with_name("next")
++        write(other, 4)
++        other.replace(b.prog)
++        check("S2 用改名整支換掉 → 跑到換上去的", b.run(b.on, b.prog, "how") == (0, "direct\nG 4\n", ""), b.run(b.on, b.prog, "how"))
++        write(b.prog, 1)
++        check("★對照★ 改回來又用共用檔", b.how() == "shared", b.how())
++    finally:
++        _sh.rmtree(b.dir, ignore_errors=True)
++
++
++def t_shared_build_bad_copy_ignored():
++    """[S3] 共用檔壞掉、被換掉、不見(只少那支檔、整個資料夾消失)、讀不到,或 Python 版本、最佳化等級不同 → 照平常,不多印字。
++    翻紅釘:不驗共用檔的指紋 → 「換成假程式」紅;指紋不含版本 → 最後一條紅。"""
++    import marshal as _m
++    import shutil as _sh
++    b = _SbBox()
++    try:
++        code, good = b.where / "code", (b.where / "code").read_bytes()
++        want = (0, "direct\nG 1\n", "")
++        for name, blob in (("少 9 個位元組", good[:-9]), ("空的", b""), ("翻一個位元", good[:50] + bytes([good[50] ^ 1]) + good[51:]),
++                           ("換成假程式", _m.dumps(compile("print('fake')", "x", "exec")))):
++            code.write_bytes(blob)
++            check(f"S3 共用檔{name} → 照平常", b.run(b.on, b.prog, "how") == want, b.run(b.on, b.prog, "how"))
++        code.write_bytes(good)
++        check("★對照★ 放回好的又用得到", b.how() == "shared", b.how())
++        code.chmod(0)
++        r = b.run(b.on, b.prog)
++        check("S3 共用檔讀不到 → 輸出一樣", r == (0, "G 1\n", ""), r)
++        code.unlink()
++        check("S3 共用檔不見 → 照平常", b.run(b.on, b.prog, "how") == want, b.run(b.on, b.prog, "how"))
++        code.write_bytes(good)
++        gone = b.where.with_name("moved")
++        b.where.rename(gone)
++        check("S3 整個資料夾中途消失 → 照平常", b.run(b.on, b.prog, "how") == want, b.run(b.on, b.prog, "how"))
++        gone.rename(b.where)
++        check("★對照★ 放回來又用得到", b.how() == "shared", b.how())
++        for flag in ("-O", "-I"):
++            check(f"S3 帶 {flag} → 照平常", b.run(b.on, flag, b.prog, "how") == want, b.run(b.on, flag, b.prog, "how"))
++        no_columns = b.build(dict(b.off, PYTHONNODEBUGRANGES="1"))
++        for name, env, flags in (("用環境變數", dict(b.on, PYTHONNODEBUGRANGES="1"), ()), ("用 -X", b.on, ("-X", "no_debug_ranges")),
++                                 ("編的時候不留、跑的時候要留", dict(b.off, PYTHONUSERBASE=str(no_columns)), ())):
++            r = b.run(env, *flags, b.prog, "how")
++            check(f"S3 要不要留欄位位置不同({name})→ 照平常", r == want, r)
++        level = (_SB_WATCH + "import importlib.machinery as m\nl = m.SourceFileLoader('zz', sys.argv[1]); g = {'__name__': 'zz'}\n"
++                 "exec(l.source_to_code(l.get_data(l.path), l.path, _optimize=int(sys.argv[2])), g); print(g['kept'](), how(l.path))")
++        for opt, kept in (("-1", "True reused"), ("1", "False compiled")):
++            r = b.run(b.on, "-c", level, b.prog, opt)
++            check(f"S3 匯入時指定最佳化等級 {opt} → 拿到照那個等級編的", r == (0, kept + "\n", ""), r)
++        ask = (f"import sys; sys.path.insert(0, {str(Path(b.mod.__file__).parent)!r}); import pathlib, shared_build as s; data = pathlib.Path({str(b.prog)!r}).read_bytes()\n"
++               f"for version in (sys.version, '3.99.0 (fake)'): sys.version = version; print(s._pick({str(b.where)!r}, data, 'x') is not None)")
++        r = b.run(b.off, "-c", ask)
++        check("S3 同一版 Python 認得這份,別的版本不認", r == (0, "True\nFalse\n", ""), r)
++    finally:
++        _sh.rmtree(b.dir, ignore_errors=True)
++
++
++def t_shared_build_start_failure_is_harmless():
++    """[S4] 共用檔做不出來 → 回一句「不共用主程式」加原因,環境變數不動,之後開的程序照平常;執行器照樣全過。
++    翻紅釘:先設環境變數再掛載、或掛載那步沒包在接意外的範圍裡 → 「內部介面不見」紅。"""
++    import shutil as _sh
++    b = _SbBox()
++    try:
++        ok = b.start(b.prog)
++        check("★對照★ 正常時會共用", ok == ("True", "共用一份這次編好的主程式", "True", "shared"), ok)
++        for i, (name, noise) in enumerate((("啟動時多印一行", "print('site hello')"), ("啟動時多印字、不換行", "import sys; sys.stdout.write('site hello ')"),
++                                           ("結束時多印一行", "import atexit; atexit.register(print, 'zz-1')"))):
++            d = b.dir / f"noisy{i}"
++            d.mkdir()
++            (d / "sitecustomize.py").write_text(f"import os\nif 'ZZ_QUIET' not in os.environ:\n    {noise}\n", encoding="utf-8")
++            got = b.start(b.prog, before="os.environ.pop('ZZ_QUIET')", quiet="'ZZ_QUIET': '1'", PYTHONPATH=str(d), ZZ_QUIET="1")
++            check(f"S4 編譯的那支 Python {name}:說共用就真的用得到", got == ok, got)
++        (b.dir / "gone").mkdir()
++        text = (Path(GRAPHCTL).resolve().parent / "shared_build.py").read_text(encoding="utf-8")
++        check("★前置★ 讀共用檔要用的內部函式只有一處匯入", text.count("import _fix_co_filename") == 1, "")
++        (b.dir / "gone" / "shared_build.py").write_text(text.replace("import _fix_co_filename", "import _zz_gone as _fix_co_filename"), encoding="utf-8")
++        warn = b.dir / "warn"
++        warn.write_text(_SB_PROG + 'x = "\\d"\n', encoding="utf-8")
++        _sb_sp.run([_SB_PY, "-m", "venv", "--without-pip", str(b.dir / "venv")], check=True, capture_output=True, timeout=120)
++        for name, why, got in (
++                ("暫存不能寫", "Error", b.start(b.prog, box=b.prog / "x")),
++                ("主程式不存在", "FileNotFoundError", b.start(b.dir / "none")),
++                ("編譯有警告", "警告", b.start(warn)),
++                ("虛擬環境不載入啟動檔", "啟動檔", b.start(b.prog, python=b.dir / "venv" / "bin" / "python")),
++                ("內部介面不見", "ImportError", b.start(b.prog, before="import importlib._bootstrap_external as e; del e.SourceLoader")),
++                ("讀回來要用的內部函式不見", "ImportError", b.start(b.prog, where=b.dir / "gone"))):
++            check(f"S4 {name} → 說不共用與原因、環境不動、照平常", len(got) == 4 and got[0] == "False" and got[1].startswith("不共用主程式:") and why in got[1] and got[2:] == ("False", "direct"), got)
++        box, runner, marks = _sb_runner_box(prog=_SB_PROG + 'x = "\\d"\n')
++        try:
++            r, seen = _sb_runner_run(runner, marks, "--serial")
++            check("S4 執行器遇到做不出來 → 全過、離開碼 0、結尾講原因", r.returncode == 0 and "24 passed, 0 failed" in r.stdout
++                  and "不共用主程式:編譯時有警告" in "\n".join(r.stdout.splitlines()[-25:]) and set(seen) == {"direct"}, (r.returncode, seen, r.stdout[-600:], r.stderr[-300:]))
++        finally:
++            _sh.rmtree(box, ignore_errors=True)
++    finally:
++        _sh.rmtree(b.dir, ignore_errors=True)
++
++
++# 執行器分片與挑關鍵字子集時,會跟主程式要這四個名字
++_SB_FOR_RUNNER = '''
++_TEST_DURATIONS_REL = "none"
++def _read_durations_table(path): return None, None
++def _suite_part_rels(root): return []
++def _keys_mentioned(text, keys): return [k for k in keys if k in text]
++'''
++_SB_NAMES = [f"t_zzsb_{i:02d}" for i in range(24)]
++_SB_FAKES = '\n\n' + _TS_STUB + '''
++
++
++def _zzsb_mark(name):
++    import os, subprocess
++    r = subprocess.run([sys.executable, GRAPHCTL, "how"], capture_output=True, text=True)
++    (Path(os.environ["ZZSB_DIR"]) / name).write_text(r.stdout.split()[0] + "|" + os.environ.get("PYTHONUSERBASE", "") + "|" + os.environ["TMPDIR"], encoding="utf-8")
++    check(name, r.returncode == 0, r.stderr)
++''' + "".join(f'\n\ndef {n}():\n    _zzsb_mark("{n}")\n' for n in _SB_NAMES)
++
++
++def _sb_runner_box(prog=_SB_PROG, share=True, body=True):
++    """沙盒執行器:假的主程式加 24 支假測試;share 帶不帶 shared_build.py,body 是不是工具鏈本體。回 (box, 執行器, 收標記的資料夾)。"""
++    import shutil as _sh
++    box = Path(tempfile.mkdtemp(prefix="gctl-sbrunner-"))
++    (box / "scripts").mkdir()
++    (box / "marks").mkdir()
++    (box / "scripts" / "lumos").write_text(prog + _SB_FOR_RUNNER, encoding="utf-8")
++    if share:
++        _sh.copy(Path(__file__).resolve().parent / "shared_build.py", box / "scripts" / "shared_build.py")
++    if body:
++        (box / "skills" / "lumos-project-notes").mkdir(parents=True)
++    src, tail = _ts_entry(), '\n\nif __name__ == "__main__":'
++    check("★前置★ 沙盒:執行器檔尾的進入點只有一處", src.count(tail) == 1, src.count(tail))
++    (box / "scripts" / "test_lumos.py").write_text(src.replace(tail, _SB_FAKES + tail), encoding="utf-8")
++    return box, box / "scripts" / "test_lumos.py", box / "marks"
++
++
++def _sb_runner_run(runner, marks, *args, **env_extra):
++    """跑沙盒執行器 → (結果, 每支假測試看到的 [shared 或 direct]);標記檔留在 marks 給呼叫端再看。"""
++    drop = ("LUMOS_TEST_SHARDS", "LUMOS_FANOUT_CHILD", "CLAUDECODE")
++    for f in marks.iterdir():
++        f.unlink()
++    r = _sb_sp.run([_SB_PY, str(runner), *args], capture_output=True, text=True, timeout=170, check=False,
++                   env=dict({k: v for k, v in _sb_env().items() if k not in drop}, **{"ZZSB_DIR": str(marks), "LUMOS_TEST_SHARDS": "2", **env_extra}))
++    return r, [f.read_text(encoding="utf-8").split("|")[0] for f in sorted(marks.iterdir())]
++
++
++def t_shared_build_runner_wiring():
++    """[S5] 分片、單一程序、子集開共用並在結尾講;不帶條件(切片)時各片都共用,有哪一片沒共用彙總講得出來。
++    翻紅釘:執行器沒叫 start → 第一條紅;彙總不讀那一欄、或靠字面認有沒有共用 → 「第 1 片」紅;門檻寫成大於 → 「10 支」紅。"""
++    import json as _j
++    import shutil as _sh
++    _sb_guard()
++    box, runner, marks = _sb_runner_box()
++    try:
++        for args, n in ((("--shard", "1/2"), 12), (("--serial",), 24), (("--suite", "keys", "--keys", ",".join(_SB_NAMES)), 24),
++                        (("--suite", "keys", "--keys", ",".join(_SB_NAMES[:10])), 10)):
++            out = box / "sum.json"
++            r, seen = _sb_runner_run(runner, marks, *args, "--json-summary", str(out))
++            check(f"S5 {args[0]}({n} 支):每支假測試都用到共用檔", r.returncode == 0 and seen == ["shared"] * n, (r.returncode, seen, r.stdout[-500:], r.stderr[-300:]))
++            check(f"S5 {args[0]}({n} 支):結尾 25 行內講了、機讀摘要也有", "共用一份這次編好的主程式" in "\n".join(r.stdout.splitlines()[-25:])
++                  and _j.loads(out.read_text(encoding="utf-8")).get("shared_build") == [True, "共用一份這次編好的主程式"], r.stdout[-300:])
++        used = (marks / "t_zzsb_00").read_text(encoding="utf-8").split("|")
++        check("S5 全綠後共用檔跟著這一輪的暫存刪掉", used[1].startswith(used[2]) and not Path(used[1]).exists(), used)
++        r, seen = _sb_runner_run(runner, marks)
++        check("S5 不帶條件:兩片都共用,彙總不囉嗦", r.returncode == 0 and seen == ["shared"] * 24 and "片共用" not in r.stdout and "片不共用" not in r.stdout, (r.returncode, seen, r.stdout[-400:]))
++        r, _ = _sb_runner_run(runner, marks, LUMOS_TEST_SHARED_BUILD="0")
++        check("S5 關掉開關:彙總每一片都講", all(f"第 {i} 片不共用主程式:設了 LUMOS_TEST_SHARED_BUILD=0" in r.stdout for i in (1, 2)), r.stdout[-400:])
++        r, _ = _sb_runner_run(runner, marks, LUMOS_TEST_SHARDS="3")
++        check("S5 每片不到 10 支:彙總每一片都講", all(f"第 {i} 片不共用主程式:只有 8 支" in r.stdout for i in (1, 2, 3)), r.stdout[-400:])
++        sb = box / "scripts" / "shared_build.py"
++        real = sb.read_text(encoding="utf-8")
++        sb.write_text(real + "\n_start = start\ndef start(box, main):\n    return (False, ',今天換了說法') if '1/2' in sys.argv else _start(box, main)\n", encoding="utf-8")
++        r, seen = _sb_runner_run(runner, marks)
++        sb.write_text("raise OSError('載入就壞')\n", encoding="utf-8")
++        broken, _ = _sb_runner_run(runner, marks)
++        check("S5 那支檔載入就壞:照樣綠、彙總講原因", broken.returncode == 0 and "第 1 片不共用主程式:OSError: 載入就壞" in broken.stdout, broken.stdout[-400:])
++        check("S5 有一片沒共用:彙總講是哪一片與原因,照樣綠", r.returncode == 0 and "第 1 片,今天換了說法" in r.stdout and "第 2 片," not in r.stdout
++              and sorted(set(seen)) == ["direct", "shared"], (r.returncode, r.stdout[-400:]))
++    finally:
++        _sh.rmtree(box, ignore_errors=True)
++
++
++def t_shared_build_runner_stays_off():
++    """[S5] 該不共用的都不共用、測試一支不少:帶關鍵字、不到 10 支、關掉開關、沒有那支檔、不是工具鏈本體、只列名字。
++    翻紅釘:拿掉其中任一個條件 → 那一條紅。"""
++    import shutil as _sh
++    _sb_guard()
++    box, runner, marks = _sb_runner_box()
++    quiet = "共用主程式"
++    try:
++        r, seen = _sb_runner_run(runner, marks, "-k", "t_zzsb_")
++        check("S5 帶關鍵字:不共用、不印", r.returncode == 0 and seen == ["direct"] * 24 and quiet not in r.stdout and "這次編好" not in r.stdout, (seen, r.stdout[-300:]))
++        r, seen = _sb_runner_run(runner, marks, "--suite", "keys", "--keys", ",".join(_SB_NAMES[:9]))
++        check("S5 只挑到 9 支:不共用、講原因", r.returncode == 0 and seen == ["direct"] * 9 and "不共用主程式:只有 9 支" in r.stdout, (seen, r.stdout[-300:]))
++        r, seen = _sb_runner_run(runner, marks, "--serial", LUMOS_TEST_SHARED_BUILD="0")
++        check("S5 關掉開關:不共用、講是開關關的、一支不少", r.returncode == 0 and seen == ["direct"] * 24 and "不共用主程式:設了 LUMOS_TEST_SHARED_BUILD=0" in r.stdout, (seen, r.stdout[-300:]))
++        r, seen = _sb_runner_run(runner, marks, "--list")
++        check("S5 只列名字:不印", r.returncode == 0 and seen == [] and r.stdout.count("t_zzsb_") == 24 and quiet not in r.stdout, r.stdout[-300:])
++        for name, kw in (("沒有那支檔", {"share": False}), ("不是工具鏈本體", {"body": False})):
++            other, run2, marks2 = _sb_runner_box(**kw)
++            try:
++                r, seen = _sb_runner_run(run2, marks2, "--serial")
++                check(f"S5 {name}:不共用、不印", r.returncode == 0 and seen == ["direct"] * 24 and quiet not in r.stdout, (r.returncode, seen, r.stdout[-300:]))
++            finally:
++                _sh.rmtree(other, ignore_errors=True)
++    finally:
++        _sh.rmtree(box, ignore_errors=True)
++
++
++def t_shared_build_only_inside_run():
++    """[S6] 共用只活在一輪測試裡:掛鉤、流程檔、主程式都不碰它;外面繼承來、指向別輪共用檔的環境變數不會留著。
++    翻紅釘:掛鉤裡設了環境變數 → 第一條紅;執行器不清繼承值 → 帶 -k 那條紅。"""
++    import shutil as _sh
++    b = _SbBox()
++    repo = Path(GRAPHCTL).resolve().parent.parent
++    files = [f for d in ("scripts/hooks", ".github/workflows") for f in sorted((repo / d).rglob("*")) if f.is_file() and "__pycache__" not in f.parts]
++    check("★前置★ 掃得到掛鉤、流程檔", len(files) > 10, len(files))
++    hits = []
++    for f in [*files, repo / "scripts" / "lumos"]:
++        text = f.read_text(encoding="utf-8", errors="replace")
++        hits += [(f.name, w) for w in ("PYTHONUSERBASE", "usercustomize", "shared_build") if text.count(w) != (1 if (f.name, w) == ("lumos", "shared_build") else 0)]
++    check("S6 沒有一處設定或載入(主程式只有簽章清單那一行)", not hits, hits)
++    box, runner, marks = _sb_runner_box()
++    try:
++        stale = Path(tempfile.mkdtemp(prefix="gctl-run-zzold-")) / b.where.name
++        _sh.copytree(b.where, stale)
++        _, seen = _sb_runner_run(runner, marks, "--serial", PYTHONUSERBASE=str(stale))
++        used = (marks / "t_zzsb_00").read_text(encoding="utf-8").split("|")
++        check("S6 開共用:換成這一輪的", seen == ["shared"] * 24 and used[1].startswith(used[2]) and used[1] != str(stale), used)
++        _, seen = _sb_runner_run(runner, marks, "-k", "t_zzsb_0", PYTHONUSERBASE=str(stale))
++        used = (marks / "t_zzsb_00").read_text(encoding="utf-8").split("|")
++        check("S6 不開共用:別輪的拿掉", seen == ["direct"] * 10 and used[1] == "", (seen, used))
++        _, seen = _sb_runner_run(runner, marks, "-k", "t_zzsb_0", PYTHONUSERBASE="/zz/mine")
++        used = (marks / "t_zzsb_00").read_text(encoding="utf-8").split("|")
++        check("S6 使用者自己設的不動", used[1] == "/zz/mine", used)
++        _sh.rmtree(stale.parent, ignore_errors=True)
++    finally:
++        _sh.rmtree(box, ignore_errors=True)
++        _sh.rmtree(b.dir, ignore_errors=True)
++
++
++# ── 真的主程式 ──
++# 整套測試開共用之後,各支測試開的主程式幾乎都走共用那條路。下面幾支把環境清掉、從原始檔啟動,守住使用者實際走的那條。
++
++def _sb_real(env, *args, vault=None, prog=None, probe=False):
++    """跑真的主程式 → (離開碼, 標準輸出, 標準錯誤);probe 改回 (這次有沒有走共用, 標準輸出):-i 讓 Python 跑完主程式再回答一句。"""
++    cmd = [_SB_PY, *(["-i"] if probe else []), str(prog or GRAPHCTL), *(["--vault", str(vault)] if vault else []), *args]
++    ask = "import sys; print('USED', hasattr(sys.modules.get('usercustomize'), '_ready'))\n"
++    r = _sb_sp.run(cmd, capture_output=True, text=True, env=env, input=ask if probe else "", timeout=120, check=False)
++    return ("USED True" in r.stdout, r.stdout) if probe else (r.returncode, r.stdout, r.stderr)
++
++
++def t_shared_build_real_program_reads_from_source():
++    """[S9] 不用共用、從原始檔啟動真的主程式:查得到筆記、檢查筆記講得出缺什麼、打錯指令照樣擋。
++    翻紅釘:環境沒清掉共用 → 前置紅;主程式直接啟動就壞 → 全部紅。"""
++    _sb_guard()
++    v, env = mkvault(), _sb_env()
++    write(v, "Systems/甲.md", "type: system\nstatus: doing\nsummary: |-\n  KEY:zzsource 找得到這句\ntags:\n  - type/system")
++    write(v, "Systems/乙.md", "type: system\nstatus: doing")
++    used, out = _sb_real(env, "hook-api", probe=True)
++    check("★前置★ 這個環境真的從原始檔啟動", not used and "LUMOS-HOOK-API:" in out and "USED False" in out, out)
++    rc, out, err = _sb_real(env, "search", "zzsource", vault=v)
++    check("S9 查得到筆記", rc == 0 and "甲" in out, (rc, out[-300:], err[-300:]))
++    rc, out, err = _sb_real(env, "lint", "乙", vault=v)
++    check("S9 檢查一篇沒有摘要的筆記:離開碼 1、講得出缺什麼", rc == 1 and "沒有摘要區塊" in out, (rc, out[-300:], err[-300:]))
++    rc, out, err = _sb_real(env, "zz-no-such-command")
++    check("S9 打錯指令:離開碼 2、講得出是哪個", rc == 2 and "zz-no-such-command" in out + err, (rc, out[-300:], err[-300:]))
++
++
++def t_shared_build_real_program_writes_from_source():
++    """[S9] 不用共用、從原始檔啟動真的主程式:寫得進筆記,而且只改該改的那一欄。"""
++    _sb_guard()
++    v, env = mkvault(), _sb_env()
++    note = write(v, "Systems/甲.md", "type: system\nstatus: doing\ntags:\n  - type/system\n  - status/doing", "# 甲\n內文不動\n")
++    used, out = _sb_real(env, "hook-api", probe=True)
++    check("★前置★ 這個環境真的從原始檔啟動", not used and "USED False" in out, out)
++    rc, out, err = _sb_real(env, "set", "甲", "status", "done", vault=v)
++    text = read(note)
++    check("S9 改得到狀態", rc == 0 and "\nstatus: done\n" in text and "status: doing" not in text, (rc, text, out[-300:], err[-300:]))
++    check("S9 內文與別的欄位不動", text.endswith("# 甲\n內文不動\n") and "type: system" in text and "type/system" in text, text)
++
++
++def t_shared_build_real_program_same_both_ways():
++    """[S1][S2] 真的主程式:共用與從原始檔啟動的結果逐字相同;放在別的資料夾、改過一個字的複本跑到改過的那份。
++    翻紅釘:共用那邊拿到別的程式 → 逐字相同紅;不比內容 → 「改過的複本」紅。"""
++    import re as _re
++    import shutil as _sh
++    _sb_guard()
++    d, env, v = Path(tempfile.mkdtemp(prefix="gctl-sbreal-")), _sb_env(), mkvault()
++    try:
++        r = _sb_sp.run([_SB_PY, str(Path(GRAPHCTL).resolve().parent / "shared_build.py"), str(d), GRAPHCTL], capture_output=True, text=True, env=env, timeout=150, check=False)
++        check("★前置★ 真的主程式編得出共用檔", r.returncode == 0, r.stderr[-300:])
++        on = dict(env, PYTHONUSERBASE=str(next(d.glob("shared-*"))))
++        write(v, "Systems/甲.md", "type: system\nstatus: doing\nsummary: |-\n  KEY:zzsource 找得到這句\ntags:\n  - type/system")
++        used, out = _sb_real(on, "hook-api", probe=True)
++        check("★前置★ 共用那邊真的用到共用檔", used, out)
++        for args, vault in ((("--help",), None), (("hook-api",), None), (("lint", "甲"), v), (("show", "甲"), v), (("zz-no-such-command",), None)):
++            a, b = _sb_real(env, *args, vault=vault), _sb_real(on, *args, vault=vault)
++            check(f"S1 真的主程式 {args[0]}:兩邊逐字相同", a == b and (a[1] or a[2]), (a, b))
++        src = Path(GRAPHCTL).read_text(encoding="utf-8")
++        changed, n = _re.subn(r"LUMOS-HOOK-API: ", "LUMOS-HOOK-ZZZ: ", src)
++        other = d / "other" / "lumos"
++        other.parent.mkdir()
++        other.write_text(changed, encoding="utf-8")
++        check("★前置★ 複本真的改到、大小不變", n >= 1 and other.stat().st_size == Path(GRAPHCTL).stat().st_size, n)
++        used, out = _sb_real(on, "hook-api", prog=other, probe=True)
++        check("S2 別的資料夾裡改過的複本 → 跑到改過的那份", not used and "LUMOS-HOOK-ZZZ:" in out, out)
++    finally:
++        _sh.rmtree(d, ignore_errors=True)
+diff --git a/scripts/shared_build.py b/scripts/shared_build.py
+new file mode 100755
+index 000000000..34ae82abd
+--- /dev/null
++++ b/scripts/shared_build.py
+@@ -0,0 +1,180 @@
++#!/usr/bin/env python3
++# SPDX-FileCopyrightText: 2026 Enzo Hsieh
++# SPDX-License-Identifier: MIT
++# MIT licensed. Full text: scripts/lumos header, or LICENSE at
++# https://github.com/EnzoHsieh-Android/Lumos
++"""shared_build.py — 測試執行時,共用一份這次執行當場編好的主程式(只用標準函式庫;只給工具鏈本體用)。
++
++直接執行的 Python 檔每次都重新編譯;一次整套測試會把主程式啟動上萬次。測試執行器開跑時叫 start():編一次、放進這一輪的暫存,
++並把 PYTHONUSERBASE 指過去。之後這一輪開出去的每支 Python 啟動時,會自己載入這支檔的複本(usercustomize,Python 的官方機制),
++遇到內容一字不差的主程式就拿編好的那份。
++
++★只認內容★:每次都重讀要跑的那支檔、算指紋,不同就讓 Python 照平常自己編——測試改壞的複本一定跑到改壞的那份。
++編好的那份也有指紋,寫在資料夾名字(環境變數)裡,不寫在檔案旁邊:連檔帶指紋一起換掉也不會被採用。
++沒有這個環境變數的地方(提交、推送、線上檢查直接跑的主程式)完全不受影響。家:Systems/測試共用主程式。
++"""
++import sys
++
++HOOK = "usercustomize"
++
++
++def _digest(data):
++    from hashlib import sha256
++    return sha256(data).hexdigest()
++
++
++def _key(data):
++    """原始碼加上會改變編譯結果的東西:Python 版本、最佳化等級、要不要留欄位位置。
++    最後那個有參數與環境變數兩種關法,所以不查設定,直接編一小段看結果有沒有欄位。"""
++    column = list(compile("a", "<shared_build>", "eval").co_positions())[-1][2]
++    how = (sys.version, sys.flags.optimize, column is None)
++    return _digest(data + repr(how).encode())
++
++
++def _pick(where, data, path):
++    """data 就是編好的那份的原始碼 → 程式物件(檔名換成 path);不是、讀不到或被動過都回 None。"""
++    import marshal
++    import os
++    from _imp import _fix_co_filename
++    size, key, blob_digest = os.path.basename(where).split("-")[1:]
++    if len(data) != int(size) or _key(data) != key:
++        return None
++    with open(os.path.join(where, "code"), "rb") as f:
++        blob = f.read()
++    if _digest(blob) != blob_digest:
++        return None
++    code = marshal.loads(blob)
++    _fix_co_filename(code, path)
++    return code
++
++
++class _MainFinder:
++    """Python 啟動時會先問「這個路徑能不能匯入 __main__」(目錄與 zip 就是這樣直接執行的);能的話就來這裡拿程式。"""
++
++    def __init__(self, code, path):
++        self.code, self.path = code, path
++
++    def find_spec(self, name, target=None):
++        if name != "__main__":      # 先看名字再匯入:下面那行匯入自己也會問到這裡
++            return None
++        from importlib.machinery import ModuleSpec
++        return ModuleSpec(name, self, origin=self.path)
++
++    def get_code(self, name):
++        sys.modules[HOOK]._ready = self
++        return compile(f"__import__({HOOK!r})._run_main(globals())", "<shared_build>", "exec")
++
++
++def _run_main(g):
++    """把環境擺成跟直接執行一樣,再跑主程式。"""
++    import os
++    from importlib.machinery import SourceFileLoader
++    me = sys.modules[HOOK]._ready
++    sys.path_importer_cache[me.path] = None
++    if sys.flags.safe_path:
++        del sys.path[0]
++    else:
++        sys.path[0] = os.path.dirname(os.path.realpath(me.path))
++    g.update(__spec__=None, __package__=None, __cached__=None, __loader__=SourceFileLoader("__main__", me.path))
++    exec(me.code, g)
++
++
++def install(where, starting):
++    """這支 Python 之後遇到同一份主程式就用編好的:用檔案匯入;starting(Python 正要開始)時再加上直接執行。任何意外都當成沒有這回事。"""
++    import os
++    from importlib._bootstrap_external import SourceLoader
++    size = int(os.path.basename(where).split("-")[1])
++    compile_it = SourceLoader.source_to_code
++
++    def main_hook(path):
++        try:
++            sys._getframe(1)        # 上面還有 Python 程式在跑:是 runpy.run_path 或匯入在問,不是 Python 要直接執行這個檔
++            raise ImportError(path)
++        except ValueError:
++            pass
++        try:
++            if os.path.getsize(path) == size and os.path.isfile(path):
++                with open(path, "rb") as f:
++                    code = _pick(where, f.read(), path)
++                if code is not None:
++                    sys.path_hooks.remove(main_hook)
++                    return _MainFinder(code, path)
++        except Exception:
++            pass
++        raise ImportError(path)
++
++    def source_to_code(self, data, path, *rest, **kw):
++        try:
++            mine = len(data) == size and kw.get("_optimize", -1) == -1
++            code = _pick(where, bytes(data), os.fspath(path)) if mine else None
++        except Exception:
++            code = None
++        return compile_it(self, data, path, *rest, **kw) if code is None else code
++
++    if starting:
++        sys.path_hooks.insert(0, main_hook)
++    SourceLoader.source_to_code = source_to_code
++
++
++def _build(box, main):
++    """編一份,放進 box 底下名字是 shared- 開頭的資料夾。在自己的程序裡跑:編譯吃掉的幾百 MB 要等程序結束才還得掉。"""
++    import marshal
++    import os
++    import shutil
++    import site
++    import warnings
++    if not site.ENABLE_USER_SITE:
++        raise RuntimeError("這個 Python 不載入使用者的啟動檔(虛擬環境,或停用了使用者目錄)")
++    with open(main, "rb") as f:
++        data = f.read()
++    with warnings.catch_warnings(record=True) as said:
++        warnings.simplefilter("always")
++        blob = marshal.dumps(compile(data, main, "exec", dont_inherit=True))
++    if said:
++        raise RuntimeError("編譯時有警告,共用的話測試會看不到那些警告")
++    where = os.path.join(box, f"shared-{len(data)}-{_key(data)}-{_digest(blob)}")
++    os.makedirs(site._get_path(where))
++    with open(os.path.join(where, "code"), "wb") as f:
++        f.write(blob)
++    shutil.copyfile(__file__, os.path.join(site._get_path(where), HOOK + ".py"))
++    if _pick(where, data, main) is None:       # 照之後每支 Python 的讀法讀一次:讀不回來就不能說共用了
++        raise RuntimeError("編好的那份讀不回來")
++
++
++def start(box, main):
++    """開一個程序編一份,這個程序與之後開的程序都用它 → (有沒有共用, 一句說明)。做不成就照舊,不影響測試。"""
++    import os
++    import subprocess
++    try:
++        r = subprocess.run([sys.executable, "-X", "utf8", os.path.abspath(__file__), str(box), str(main)],
++                           stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", timeout=300, check=False)
++        if r.returncode:
++            return False, "不共用主程式:" + ((r.stderr.strip().splitlines() or ["編譯的程序沒說原因就結束了"])[-1])
++        # 看多出哪個資料夾,不讀它印的字:有的 Python 啟動或結束時自己會印東西
++        [made] = [name for name in os.listdir(box) if name.startswith("shared-")]
++        where = os.path.join(box, made)
++        install(where, starting=False)
++    except Exception as e:
++        return False, f"不共用主程式:{type(e).__name__}: {e}"
++    os.environ["PYTHONUSERBASE"] = where      # 最後才設:前面任何一步失敗,之後開的程序都照平常
++    return True, "共用一份這次編好的主程式"
++
++
++def main(argv):
++    try:
++        _build(*argv)
++    except RuntimeError as e:
++        print(e, file=sys.stderr)
++        return 1
++    return 0
++
++
++if __name__ == HOOK:
++    try:
++        import os
++        if sys.version_info >= (3, 14):
++            install(os.environ["PYTHONUSERBASE"], starting=True)
++    except Exception:
++        pass
++elif __name__ == "__main__":
++    sys.exit(main(sys.argv[1:]))
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 95ed8b4e9..4e7a59948 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -647,20 +647,23 @@ def _isolate_environment():
+ 
+     # ② 家目錄:換成拋棄式的
+     home = root / "home"
+     (home / ".config").mkdir(parents=True, exist_ok=True)
+     # git 在沒有全域設定的家目錄下會抱怨身分;先給一份,免得測試裡的 git 指令噴錯
+     (home / ".gitconfig").write_text(
+         "[user]\n\tname = lumos-test\n\temail = lumos-test@example.invalid\n"
+         "[init]\n\tdefaultBranch = main\n", encoding="utf-8")
+     os.environ["HOME"] = str(home)
+     os.environ["USERPROFILE"] = str(home)
++    # 外層測試的共用檔(Systems/測試共用主程式)不能一路傳進來:這一輪沒開共用時,會說沒共用、實際還在用別輪那份
++    if Path(os.environ.get("PYTHONUSERBASE", "")).parent.name.startswith("gctl-run-"):
++        os.environ.pop("PYTHONUSERBASE")
+     # CODEX_HOME 若在開發機上設過,會繞過假家目錄直接打到真的 ~/.codex
+     os.environ.pop("CODEX_HOME", None)
+     # 2026-10-05 Lumos事件帳 S10:同一個理由——CLAUDE_CONFIG_DIR 會繞過假家目錄打到真的 Claude 設定;
+     # 再加一道開關,讓 install / uninstall 的外掛步驟在測試裡整段略過(要測外掛的那幾支自己取消、放假的 claude)
+     os.environ.pop("CLAUDE_CONFIG_DIR", None)
+     # 2026-10-09 ★外面繼承來的 LUMOS_SKIP_* 單次略過變數一律清掉★(代碼審發現):掛鉤的逃生段教人
+     # `LUMOS_SKIP_REREAD_CHECK=1 git push`,掛鉤跑全套測試時原樣繼承,行程內直接呼叫工具函式的測試就被它改了行為而紅
+     # (同族的 NOTE_SHAPE、DRIFT_CHECK 洩漏會讓 t_note_shape_*、t_drift_m1 紅)——逃生寫法反而讓推送被「測試有紅」擋下。
+     # 清整族(前綴)不列名單:新加的略過變數不用回來補。要用的測試一律自己設(env= 或設了再還原),沒有測試靠「從外面繼承」;
+     # 清在下一行把 LUMOS_SKIP_CLAUDE_PLUGIN 設回 1 之前。CI、GITHUB_ACTIONS 不清:它們是 CI 平台的變數,第三方工具也照它決定
+@@ -708,21 +711,21 @@ def _isolate_environment():
+                 if done or old:
+                     shutil.rmtree(p, ignore_errors=True)
+                     pruned += 1
+                     if pruned >= 200:      # 一輪最多清這麼多,不要讓收尾變成掃地大會
+                         break
+     except OSError:
+         pass
+     return root
+ 
+ 
+-_FANOUT_MAX = 16   # 片數上限:各片各載入整支測試檔(約 600MB),片數照環境變數無上限地開會把記憶體吃光(代碼審 r1)
++_FANOUT_MAX = 16   # 片數上限:各片各載入整支測試檔(約 600MB),開跑時還各編一次主程式(再約 600MB,編完就還),片數照環境變數無上限地開會把記憶體吃光(代碼審 r1)
+ 
+ 
+ def _fanout_shards():
+     """預設切片的片數:LUMOS_TEST_SHARDS,判法跟推送前閘一樣(沒設或空字串是 4;不是半形數字組成的正整數當 1,前後空白、全形、上標都不算),
+     再壓在 _FANOUT_MAX 以內。"""
+     import os, re as _re
+     v = os.environ.get("LUMOS_TEST_SHARDS") or "4"
+     n = int(v) if _re.fullmatch(r"[0-9]+", v) else 0
+     return min(n, _FANOUT_MAX) if n >= 1 else 1
+ 
+@@ -786,29 +789,52 @@ def _full_suite_queue(args):
+     f = Path(GRAPHCTL).resolve().parent / "push_queue.py"
+     if not f.is_file() or not (f.parent.parent / "skills" / "lumos-project-notes").is_dir():
+         return None
+     try:
+         return _load_push_queue().acquire("整套測試")
+     except Exception as e:
+         print(f"排隊:排隊程式跑不起來({type(e).__name__}: {e});不排隊,照常跑完全部檢查。", file=sys.stderr)
+         return None
+ 
+ 
+-def _load_push_queue():
+-    """把 scripts/push_queue.py 當模組載入(執行器與測試共用)。"""
++def _load_sibling(name):
++    """把主程式旁邊的 <name>.py 當模組載入(執行器與測試共用)。"""
+     import importlib.util
+-    spec = importlib.util.spec_from_file_location("push_queue", Path(GRAPHCTL).resolve().parent / "push_queue.py")
++    spec = importlib.util.spec_from_file_location(name, Path(GRAPHCTL).resolve().parent / f"{name}.py")
+     mod = importlib.util.module_from_spec(spec)
+     spec.loader.exec_module(mod)
+     return mod
+ 
+ 
++def _load_push_queue():
++    return _load_sibling("push_queue")
++
++
++_SHARE_MIN = 10   # 不到這麼多支就不共用:編一次要 5 到 14 秒運算時間,啟動一次省約 1.2 秒
++
++def _share_build(args, count, root):
++    """這一輪開的 Python 共用一份當場編好的主程式(家 Systems/測試共用主程式)→ (有沒有共用, 印在結尾的一句;不必講的是空字串)。
++    守門跟 _full_suite_queue 同一種:只在工具鏈本體、而且有那支檔時做;做不成只是變慢,不擋測試。"""
++    import os
++    f = Path(GRAPHCTL).resolve().parent / "shared_build.py"
++    if args.keyword or sys.platform == "win32" or not f.is_file() or not (f.parent.parent / "skills" / "lumos-project-notes").is_dir():
++        return False, ""
++    if os.environ.get("LUMOS_TEST_SHARED_BUILD") == "0":
++        return False, "不共用主程式:設了 LUMOS_TEST_SHARED_BUILD=0"
++    if count < _SHARE_MIN:
++        return False, f"不共用主程式:只有 {count} 支,編一次划不來"
++    try:
++        return _load_sibling("shared_build").start(root, GRAPHCTL)
++    except Exception as e:
++        return False, f"不共用主程式:{type(e).__name__}: {e}"
++
++
+ def _fanout_wanted(args):
+     """全套(沒帶 -k、--shard、--suite、--list、--serial、-x)而且片數大於 1 才切;其他照舊在本程序跑。
+     -x 要的是「一紅就停」,切片後只停得了紅的那一片、其他片照跑完,所以帶 -x 照舊單一程序跑(代碼審 r1)。
+     ★帶 LUMOS_FANOUT_CHILD 的一律不切★:子程序本來就帶 --shard,這是第二道——參數判斷哪天寫錯,子程序也不會一層層再開
+     (2026-11-05 自我變異把「帶 --shard 就不切」改壞,沙盒裡分裂出 245 支、吃光記憶體,整台當機)。"""
+     import os
+     if os.environ.get(_FANOUT_CHILD_ENV):
+         return False
+     return not (args.keyword or args.shard or args.suite or args.list or args.serial or args.exitfirst) and _fanout_shards() > 1
+ 
+@@ -974,20 +1000,24 @@ def _fanout_spawn(procs, n, work, extra):
+ 
+ 
+ def _fanout_report(args, res, n, work):
+     """各片都結束後:加總、判跳過上限、印總數、寫合併摘要;有紅印紅的測試名與沒過的片的輸出路徑回 1,全綠刪工作目錄(沒帶 --keep-tmp)回 0。"""
+     import json as _j, shutil as _sh
+     tot, bad = _fanout_total(res, n)
+     if _skip_baseline_applies() and tot["skipped"] > EXPECTED_SKIP_MAX:
+         print(f"  ✗ 各片跳過加總 {tot['skipped']} 支,比預期上限 {EXPECTED_SKIP_MAX} 支多(單一程序跑時同一個判法):"
+               f"{', '.join(tot['skipped_names'][:20])}")
+         bad.append(0)
++    for i in range(1, n + 1):
++        shared, said = (res[i][1] or {}).get("shared_build") or (False, "")
++        if said and not shared:
++            print(f"  第 {i} 片{said}")
+     tail = f", {tot['skipped']} skipped(來源 repo 專用)" if tot["skipped"] else ""
+     print(f"\n{'─' * 40}\n{tot['passed']} passed, {tot['failed']} failed{tail}")
+     if args.json_summary:
+         try:
+             Path(args.json_summary).write_text(_j.dumps({**tot, "shard": None, "bad_shards": [x for x in bad if x], "skip_over": 0 in bad},
+                                                         ensure_ascii=False), encoding="utf-8")
+         except OSError as e:
+             print(f"  (寫不出機讀摘要:{e})", file=sys.stderr)
+     if bad:
+         if tot["failed_names"]:
+@@ -1258,20 +1288,21 @@ def main():
+                 # 但不能靜默——查的人要分得出「沒有」和「工具沒印」。
+                 print(f"(-k '{_args.keyword}' 沒有對到任何測試)", file=sys.stderr)
+             return 0
+         if _args.keyword and not tests:
+             # 假綠洞修補:-k 選中 0 案例 ≠ 全綠——「跑了個寂寞」必須紅,
+             # 否則消費 rc 的一方(hook/CI 等機制)會把「沒驗」當「驗過」。
+             # ★這條只管「要真的跑」的路★:上面 --list 是查詢,不適用。
+             print(f"✗ -k '{_args.keyword}' 選中 0 個測試(t_ 名單無此子字串)——視為失敗", file=sys.stderr)
+             return 1
+         print(f"lumos 測試({len(tests)} 案例)")
++        _shared = _share_build(_args, len(tests), _run_root)
+         global FAIL, SKIP
+         _failed_names = []
+         for _nth, t in enumerate(tests, 1):
+             _write_now_file(_now_file, f"{_time_slow.strftime('%H:%M:%S')} 開始跑第 {_nth} 支(共 {len(tests)} 支):{t.__name__}")
+             _round_fail_before, _round_pass_before = FAIL, PASS
+             _dur_start = _time_slow.time()
+             try:
+                 # ★單一處的自動規則,不往每支測試塞一行★:`t_slim_*` 整族驗的是「交付包」
+                 # (slim/ 底下的產物 + slim-gen/slim-scan),那是來源 repo 專用。用前綴在
+                 # 這裡一次涵蓋,★新增的 t_slim_* 自動繼承★——往 40 個函式各插一行才是
+@@ -1358,23 +1389,25 @@ def main():
+                 flag = "  ⚠ 餘裕不足 3 倍" if ratio < 3 else ""
+                 lim_note = f"/上限 {lim}s" if name in TIMEOUT_OVERRIDE else ""
+                 print(f"  {sec:6.1f}s  {name}{lim_note}  (餘裕 {ratio:.0f}x){flag}")
+         if _args.json_summary:
+             # 機讀摘要:分片時給彙總的人讀(每片各寫一份)
+             import json as _jsum
+             try:
+                 Path(_args.json_summary).write_text(_jsum.dumps(
+                     {"passed": PASS, "failed": FAIL, "skipped": SKIP,
+                      "failed_names": _failed_names, "skipped_names": SKIPPED_NAMES,
+-                     "shard": _args.shard, "per_test": _PER_TEST}, ensure_ascii=False), encoding="utf-8")
++                     "shard": _args.shard, "per_test": _PER_TEST, "shared_build": _shared}, ensure_ascii=False), encoding="utf-8")
+             except OSError as _e:
+                 print(f"  (寫不出機讀摘要:{_e})", file=sys.stderr)
++        if _shared[1]:
++            print(_shared[1])
+         tail = f", {SKIP} skipped(來源 repo 專用)" if SKIP else ""
+         print(f"\n{'─'*40}\n{PASS} passed, {FAIL} failed{tail}")
+         # ★跳過的支數要有基準線★(2026-09-06 全 repo 審視 #11 現場學到的):
+         # 我把一個環境變數設錯,害一支測試找不到來源就靜默跳過——全套照樣「零紅」,
+         # 是我自己去比 skip 從 0 變 1 才發現。**跑得到變跑不到=覆蓋悄悄少掉,而它不會紅。**
+         # 所以在這裡對基準線比一次:超過就出聲(只在跑全套時比,-k 子集本來就會跳很多)。
+         # ★超過基準線要判紅,不是印個提醒就算★(r1 外家席抓到):只印不紅的話,
+         # 覆蓋退化照樣以成功狀態碼離開,CI 與推送閘收到的還是 rc0——那就等於沒有這道基準線。
+         # 只在「基準線有意義」的環境判:來源 repo(消費端本來就會跳過一批來源專用的)
+         # 且非 Windows(Windows 分支的跳過是合法的)。其餘環境只印一行觀測,不判紅。
