@@ -2273,6 +2273,13 @@ def t_suite_strips_git_env_from_hook_invocation():
     import os as _os5
     env = dict(_os5.environ)
     env["GIT_DIR"] = str(Path(GRAPHCTL).resolve().parent.parent / ".git")
+    # 這一輪有編好的共用主程式就刻意交給子程序用:帶 -k 的執行器自己不編,每次啟動都重編,同一組案例要多跑好幾倍的時間。
+    # 執行器進入時會清掉「誤傳進來」的那份(認上一層資料夾的名字),所以換一個資料夾放連結;內容不同就不採用的檢查照舊。
+    shared = _os5.environ.get("PYTHONUSERBASE", "")
+    if Path(shared).name.startswith("shared-") and Path(shared).is_dir():
+        link = Path(tempfile.mkdtemp(prefix="gctl-lend-")) / Path(shared).name
+        link.symlink_to(shared, target_is_directory=True)
+        env["PYTHONUSERBASE"] = str(link)
     r = subprocess.run([sys.executable, str(Path(__file__).resolve()),
                         "-k", "codeloop_guard_prepush"],
                        capture_output=True, text=True, env=env)
