@@ -690,6 +690,10 @@ def _isolate_environment():
     else:
         os.environ.pop("LUMOS_HOME", None)
 
+    # ★排隊、估時間會在隔離之前先載入主程式★(載入當下就讀了環境與型錄):丟掉,第一支用到的測試再照隔離後的環境重載
+    global _LUMOS_INPROC
+    _LUMOS_INPROC = None
+
     # ③ 修剪舊殘骸:只碰「已標記結束」或「超過一天沒動」的本輪型根目錄。
     #    ★不按數量硬刪★——hook 會平行起 runner,刪掉別人正在用的根就是製造假紅。
     try:

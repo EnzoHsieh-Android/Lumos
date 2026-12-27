@@ -722,7 +722,7 @@ def t_slots_changed_reason_shown():
         check("手動指令,只提醒的:不擋、講明不擋、話講對", rc == 0 and right(err) and "提醒(不擋)" in err, (rc, err))
         for blocked in (True, False):
             err = said(lambda b=blocked: m._cl_say_bound(bt, {}, b))[1]
-            check(f"推送前({'擋下' if blocked else '低風險只提醒'}):話講對", right(err), err)
+            check(f"推送前({'擋下' if blocked else '低風險只提醒'}):話講對,這次擋不擋也講", right(err) and ("只提醒不擋" in err) == (not blocked), err)
         rows, _err = m._spec_gate_judge_items(root, items, lambda pl: "python", lambda pl: None)
         check("規格閘:弱證據、原樣講", rows[0][3] == "weak" and right(rows[0][4]), str(rows))
         check("規格閘:不算審查漏掉的洞", m._sg_env_reason(rows[0][4]) and not m._sg_env_reason("弱證據:那一支被跳過(skipped/xfail)"), "")
@@ -819,6 +819,26 @@ def t_slots_callers_give_back():
                 check(f"S3 {name}{how}:跑的時候領著、之後標記清掉、別的程序馬上領得滿", seen and set(seen) == {"1"} and left is None and got == f"got {full}", (seen, left, got))
     finally:
         _pq_stop(*ps)
+
+
+def t_slots_queue_leaves_no_early_lumos():
+    """排隊與估時間會先載入主程式,那時測試環境還沒隔離:隔離之後要丟掉重載,不然整輪測試拿著真環境的設定跑。
+    用情境題的型錄看:隔離時換成一份不會中的小表,主程式載入那一刻讀到的就是哪一份。"""
+    print("t_slots_queue_leaves_no_early_lumos")
+    m = _load_lumos_inproc()
+    real = m._kt_decision_table(Path(GRAPHCTL).resolve().parent.parent / m._KT_CATALOG_REL)[0]
+    small = m._kt_decision_table(_os_mod.environ["LUMOS_KT_CATALOG"])[0]
+    check("★前置★ 真型錄讀得到,而且跟隔離用的小表不同", bool(real) and real != small, (len(real), len(small)))
+    check("測試裡用的主程式是隔離之後才載入的", m._KT_DT_ROWS == small, len(m._KT_DT_ROWS))
+    # 上層領過名額的分片不會提早載入,上面那條碰不到:另開程序照「先載入、再隔離」走一次,不管怎麼啟動都驗得到
+    import subprocess as _sp
+    probe = ("import importlib.machinery as M, importlib.util as U, os, sys\n"
+             "ld = M.SourceFileLoader('_tl_probe', sys.argv[1]); t = U.module_from_spec(U.spec_from_loader('_tl_probe', ld)); ld.exec_module(t)\n"
+             "old = t._load_lumos_inproc(); t._isolate_environment(); new = t._load_lumos_inproc()\n"
+             "print('GOT', len(old._KT_DT_ROWS), len(new._KT_DT_ROWS), old is new)\n")
+    env = {k: v for k, v in _os_mod.environ.items() if k != "LUMOS_KT_CATALOG"}
+    r = _sp.run([sys.executable, "-c", probe, str(Path(GRAPHCTL).resolve().parent / "test_lumos.py")], capture_output=True, text=True, timeout=120, check=False, env=env)
+    check("先載入再隔離:隔離前拿到真型錄,隔離後重載、拿到小表", f"GOT {len(real)} {len(small)} False" in r.stdout, (r.returncode, r.stdout[-300:], r.stderr[-500:]))
 
 
 def t_slots_broken_queue_never_blocks():
