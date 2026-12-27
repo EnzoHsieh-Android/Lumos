@@ -174,6 +174,8 @@ def load_config():
         die(f".lumos/macrobench.json 讀不了:{e}")
     if not isinstance(cfg.get("e2e"), dict):
         die(".lumos/macrobench.json 沒有 e2e 段;照 lumos-android-evidence skill 的 E2E 驗收一節寫好再跑")
+    if cfg["e2e"].get("platform") == "ios":
+        die("這個專案的驗收設定是 iOS 的(e2e.platform 是 ios);改用 sh scripts/templates/ios-e2e-run.sh")
     return cfg
 
 

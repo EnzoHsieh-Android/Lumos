@@ -1595,7 +1595,7 @@ def t_push_queue_skips_ci_and_held():
 
 
 def t_runner_full_suite_queues():
-    """[S9] 執行器不帶條件跑整套會先排隊(切片與單一程序都是)、鎖在真的家目錄、子程序帶著已排過的標記;帶 -k 或沒有排隊程式時不排。
+    """[S9] 執行器不帶條件跑整套會先排隊(切片與單一程序都是)、鎖在真的家目錄、子程序帶著已排過的標記;帶篩選條件的排另外的名額,只列名單或沒有排隊程式時不排。
     環境裡不設任何排隊變數來跑:標記若寫在測試檔最上層,整套永遠不排,這支會紅。"""
     print("t_runner_full_suite_queues")
     import shutil as _sh
@@ -1610,9 +1610,13 @@ def t_runner_full_suite_queues():
         import subprocess as _sp
         for f in marks.glob("held-*"):
             f.unlink()
-        r = _sp.run([sys.executable, str(runner), *args], capture_output=True, text=True, timeout=300,
+        (box / "sum.json").unlink(missing_ok=True)   # 不刪的話,沒寫出摘要也會讀到上一次留下的那份
+        r = _sp.run([sys.executable, str(runner), "--json-summary", str(box / "sum.json"), *args], capture_output=True, text=True, timeout=300,
                     env=dict(base, ZZFAN_DIR=str(marks), ZZFAN_MODE="", LUMOS_PUSH_QUEUE_WAIT="1", LUMOS_TEST_SHARDS="2", LUMOSEXPECTED_SKIP_MAX="99", **kw))
         return r, sorted(f.read_text() for f in marks.glob("held-*"))
+
+    def marked(r):   # 結果上面有一行、機讀摘要有一格
+        return r.stdout.count("\n沒排到名額就跑:等到上限(1 秒)") == 1 and "等到上限" in json.loads((box / "sum.json").read_text(encoding="utf-8"))["no_slot"]
     try:
         import argparse as _ap
         from unittest import mock as _mock
@@ -1621,16 +1625,21 @@ def t_runner_full_suite_queues():
         with _mock.patch.dict(_os_mod.environ, _pq_env(home), clear=True), _mock.patch.object(me, "GRAPHCTL", str(box / "scripts" / "lumos")):
             check("S9 沒有排隊程式(消費專案、沙盒):不排、不碰家目錄", _full_suite_queue(ns()) is None and not (home / ".cache").exists(), "")
             _sh.copy(Path(__file__).resolve().parent / "push_queue.py", box / "scripts" / "push_queue.py")
-            for kw in ({"keyword": "x"}, {"suite": "docs"}, {"shard": "1/2"}, {"list": True}):
-                check(f"S9 帶篩選條件 {kw} 不排", _full_suite_queue(ns(**kw)) is None and not (home / ".cache").exists(), "")
+            check("S9 只列名單不排", _full_suite_queue(ns(list=True)) is None and not (home / ".cache").exists(), "")
+            for kw in ({"keyword": "t_runner"}, {"suite": "docs"}, {"shard": "1/2"}):   # 2026-12-27 起也排,但不搶整套那把鎖(Projects/本機測試共用名額_計劃)
+                got = _full_suite_queue(ns(**kw))
+                check(f"S9 帶篩選條件 {kw} 會排,而且不佔整套那把鎖", len(got.fds) == 1 and _pq_free(home), "")
+                got.close()
         a = _pq_start(home)
         ps.append(a)
         check("★前置★ 甲拿到鎖", _pq_line(a)[0] == "got", "")
         r, held = run()
         check("S9 切片跑整套:印在等誰,等到上限照常切片跑完", str(a.pid) in r.stderr and "照常跑" in r.stderr and "切成 2 片" in r.stdout and r.returncode == 0, (r.returncode, r.stdout[-300:], r.stderr[-500:]))
         check("S9 子程序帶著已排過的標記、沒有再排一次", held == ["1"] and r.stderr.count("等到上限") == 1, (held, r.stderr[-300:]))
+        check("S9 切片跑整套:總結果與合併摘要都留下「沒排到就跑」", marked(r), r.stdout[-300:])
         r, held = run("--serial")
         check("S9 單一程序跑整套:在換假家目錄之前就排(看得到真家目錄那把鎖)", str(a.pid) in r.stderr and held == ["1"], (held, r.stderr[-500:]))
+        check("S9 單一程序跑整套:結果與摘要都留下「沒排到就跑」", marked(r), r.stdout[-300:])
     finally:
         _pq_stop(*ps)
         _sh.rmtree(box, ignore_errors=True)

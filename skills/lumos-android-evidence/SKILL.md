@@ -1,9 +1,11 @@
 ---
 name: lumos-android-evidence
-description: Android 在實機上驗收與查效能。①改了畫面或功能:開發中用 android-e2e-run.sh --changed/--feature/--case 只驗正在做的功能,推之前要有這一版通過的查證紀錄(整套跑過,或改到的功能都按功能跑過),推送前檢查擋下時照它印的指令跑;新增功能或使用情境時補 e2e.features 對照表與 flow。②效能問題逐層查到哪一行並留收據:L0 看 Macrobenchmark 有沒有變慢或沒達門檻,有才 L1 用 Perfetto Trace 跑官方分析,指到 App 自己的程式在算才 L2 用 simpleperf 指到行號,熱點是記憶體才 L3(要人裁)。觸發:Android 改了畫面或功能要驗、準備推送、新增畫面或使用情境、滑動卡、啟動慢、lumos macrobench 報退步、要留效能驗證證據。
+description: Android 在實機上驗收與查效能,iOS 在模擬器上驗收操作流程與截圖(iOS 先讀 ios-e2e.md)。①改了畫面或功能:開發中用 android-e2e-run.sh --changed/--feature/--case 只驗正在做的功能,推之前要有這一版通過的查證紀錄(整套跑過,或改到的功能都按功能跑過),推送前檢查擋下時照它印的指令跑;新增功能或使用情境時補 e2e.features 對照表與 flow。②效能問題逐層查到哪一行並留收據:L0 看 Macrobenchmark 有沒有變慢或沒達門檻,有才 L1 用 Perfetto Trace 跑官方分析,指到 App 自己的程式在算才 L2 用 simpleperf 指到行號,熱點是記憶體才 L3(要人裁)。觸發:Android 或 iOS 改了畫面或功能要驗、準備推送、新增畫面或使用情境、滑動卡、啟動慢、lumos macrobench 報退步、要留效能驗證證據。
 ---
 
 # lumos-android-evidence:Android 效能逐層診斷與驗證收據
+
+**iOS 專案**(`e2e` 段寫 `"platform": "ios"`,或要第一次接 iOS 驗收):只看同目錄的 `ios-e2e.md`,那裡沒講的(驗收句、`features` 對照表)才回來看〈新增功能或使用情境時一起補〉。下面其餘都是 Android 實機的事。
 
 白話:不一次把工具開滿,上一層真的看到異常才往下一層;每一層的資料、查詢與「為什麼往下」都寫進同一份收據。執行全由你(Agent)照這頁做,Lumos 只負責 L0 的比對(`lumos macrobench`),不碰裝置。設計與取捨單源在 [[Projects/Android逐層診斷_計劃]];收據格式在本目錄 `reference.md`。
 
