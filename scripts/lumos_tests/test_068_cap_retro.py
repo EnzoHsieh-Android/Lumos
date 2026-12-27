@@ -486,14 +486,34 @@ def t_cap_decision_world_fill_ledger_unreadable():
     check("A1 記完人裁後讀帳失敗 → 照樣提醒補 world_check", rc == 0 and "寫進回顧的 world_check" in out, out[-400:])
 
 
-def _cap_since_last_change_day(rr, const="_CAP_WORLD_CHECK_SINCE"):
-    """最後一次改到生效常數 const 那一行(含只改值)的提交日;-G 看得到改值(-S 只看字串出現次數,改值看不到;代碼審 r1 F2)。讀不到回 None。
-    高風險測試證據加嚴的 _HIGH_RISK_EVIDENCE_SINCE 也用這支(同一種守衛,不另寫一套)。"""
+def _cap_fetch_history(rr, path):
+    """部分複製(雲端跑全套的機器、git clone --filter)裡,把 path 歷史上本機還沒有的版本一次抓齊;完整複製什麼都不抓。
+    只支援不抓檔案內容的那種(blob:none,雲端用的);連目錄都不抓的(tree:0)會丟例外。    不先抓的話,git 查歷史時會一個提交連一次網,主程式有上千版,2026-12-27 從 5 秒變成 150 秒以上。抓不到就丟例外講原因。"""
     import subprocess as _sp
-    r = _sp.run(["git", "-C", str(rr), "log", "-1", "-G", rf"^{const} = ", "--format=%cs", "--", "scripts/lumos"],
-                capture_output=True, text=True)
-    day = r.stdout.strip()
-    return day if r.returncode == 0 and day else None
+    env = {**_os_mod.environ, "GIT_NO_LAZY_FETCH": "1"}
+
+    def git(*args, data=None):
+        r = _sp.run(["git", "-C", str(rr), "-c", "fetch.negotiationAlgorithm=noop", *args], input=data, capture_output=True, text=True, env=env)
+        if r.returncode:
+            raise RuntimeError(f"查不了 {path} 的歷史,這支沒驗到:git {args[0]} 失敗:{r.stderr.strip()[-300:]}")
+        return r.stdout
+    raw = git("log", "--no-show-signature", "--raw", "--no-abbrev", "--no-renames", "--format=", "--", path)
+    blobs = sorted({x for ln in raw.splitlines() for x in ln.split()[2:4] if x.strip("0")})
+    missing = [ln.split()[0] for ln in git("cat-file", "--batch-check", data="".join(x + "\n" for x in blobs)).splitlines() if ln.endswith(" missing")]
+    if missing:
+        conf = [e.partition("\n") for e in git("config", "-z", "--type=bool", "--get-regexp", r"^remote\..*\.promisor$").split("\0")]
+        remote = next((k.removeprefix("remote.").removesuffix(".promisor") for k, _nl, v in conf if v == "true"), "")
+        git("fetch", "-q", remote, "--no-tags", "--no-write-fetch-head",
+            "--recurse-submodules=no", "--filter=blob:none", "--stdin", data="".join(x + "\n" for x in missing))
+    return git
+
+
+def _cap_since_last_change_day(rr, const="_CAP_WORLD_CHECK_SINCE"):
+    """最後一次改到生效常數 const 那一行(含只改值)的提交日;-G 看得到改值(-S 只看字串出現次數,改值看不到;代碼審 r1 F2)。
+    沒有那筆提交(還沒提交)回 None;git 查不動或舊版本抓不到丟例外,不能回 None——呼叫端會當成還沒提交而略過比對。
+    高風險測試證據加嚴的 _HIGH_RISK_EVIDENCE_SINCE 也用這支(同一種守衛,不另寫一套)。"""
+    git = _cap_fetch_history(rr, "scripts/lumos")
+    return git("log", "-1", "--no-show-signature", "-G", rf"^{const} = ", "--format=%cs", "--", "scripts/lumos").strip() or None
 
 
 def t_cap_since_last_change_sees_value_edit():
@@ -513,6 +533,51 @@ def t_cap_since_last_change_sees_value_edit():
     check("F2 只改值的提交也看得到", _cap_since_last_change_day(d) == "2026-11-10", _cap_since_last_change_day(d))
     check("F2 守衛的比法:提交日要早於常數日(同日不算)", not _cap_since_fresh("2026-11-05", "2026-11-05T00:00:00+08:00")
           and _cap_since_fresh("2026-11-04", "2026-11-05T00:00:00+08:00"))
+
+
+def t_cap_since_partial_clone_fetches_once():
+    """部分複製(舊版檔案內容用到才連網抓)裡查生效常數的歷史:缺的版本一次抓齊、不逐版連網;遠端連不上要丟例外講原因,不能回 None 被當成「還沒提交」。
+    翻紅釘:拿掉先抓齊那一步 → ①紅;失敗時回 None → ③紅。"""
+    import subprocess as _sp
+    d = Path(tempfile.mkdtemp(prefix="gctl-cappart-")).resolve()
+    src = d / "src"
+    (src / "scripts").mkdir(parents=True)
+
+    def git(root, *args, **env):
+        r = _sp.run(["git", "-C", str(root), "-c", "user.email=t@t", "-c", "user.name=t", *args], capture_output=True, text=True, env={**_os_mod.environ, **env})
+        check(f"★前置★ git {args[0]} 成功", r.returncode == 0, r.stderr[-300:])
+    git(d, "init", "-q", str(src))
+    key = d / "key"         # 真的簽章:設了「記錄預設顯示簽章」時,git log 會多印一行驗章結果
+    kg = _sp.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "t", "-f", str(key)], capture_output=True, text=True)
+    check("★前置★ 簽章用的金鑰做得出來", kg.returncode == 0, kg.stderr[-300:])
+    (d / "signers").write_text("t@t " + key.with_suffix(".pub").read_text(encoding="utf-8"), encoding="utf-8")
+    for i in range(6):      # 常數只在第一版改過,往回查要翻完六版
+        (src / "scripts" / "lumos").write_text(f'x = {i}\n_CAP_WORLD_CHECK_SINCE = "2026-11-05"\n', encoding="utf-8")
+        date = f"2026-11-0{i + 1}T10:00:00+08:00"
+        git(src, "add", "-A")
+        git(src, "-c", "gpg.format=ssh", "-c", f"user.signingkey={key}", "commit", "-S", "-qm", "c", "--no-verify", GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
+    git(src, "config", "uploadpack.allowFilter", "true")
+    git(src, "config", "uploadpack.allowAnySHA1InWant", "true")
+
+    def clone(name):
+        git(d, "clone", "-q", "--filter=blob:none", "-o", "my.remote", src.as_uri(), str(d / name))
+        return d / name, lambda: len(list((d / name / ".git/objects/pack").glob("*.promisor")))
+    c, packs = clone("a")
+    conf = c / ".git" / "config"      # 前面多一個不是補抓來源的遠端;記錄預設顯示簽章
+    conf.write_text('[remote "a b"]\n\tpromisor = false\n[log]\n\tshowSignature = true\n'
+                    f'[gpg "ssh"]\n\tallowedSignersFile = {d / "signers"}\n' + conf.read_text(encoding="utf-8"), encoding="utf-8")
+    before = packs()
+    day = _cap_since_last_change_day(c)
+    check("①缺的五個舊版本一次抓齊,只多一個包", day == "2026-11-01" and packs() == before + 1, (day, before, packs()))
+    check("②抓齊之後再查不連網", _cap_since_last_change_day(c) == day and packs() == before + 1, packs())
+    check("②常數沒出現過 → None(還沒提交)", _cap_since_last_change_day(c, "_NO_SUCH_CONST") is None)
+    c, _ = clone("b")
+    git(c, "remote", "set-url", "my.remote", (d / "gone").as_uri())
+    try:
+        got = _cap_since_last_change_day(c)
+    except RuntimeError as e:
+        got = str(e)
+    check("③遠端連不上 → 丟例外,講明沒驗到與 git 的原因", "這支沒驗到" in str(got) and "fetch 失敗" in str(got) and "gone" in str(got), got)
 
 
 def _cap_since_fresh(day, since):

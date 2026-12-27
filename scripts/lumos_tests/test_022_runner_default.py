@@ -1036,6 +1036,9 @@ _FAN_EXTRA = (
     '        _zo._exit(9)\n'
     '    elif mode == "skip":\n'
     '        raise _SrcOnly("假的跳過")\n'
+    '    elif mode.startswith("fetch") and name == "t_zzfan_b":\n'
+    '        for _zi in range(int(mode[5:])):\n'
+    '            Path(__file__).resolve().parent.parent.joinpath(".git/objects/pack", f"{_zi}.promisor").touch()\n'
     '    elif mode == "sleep":\n'
     '        import time as _zt\n'
     '        _zt.sleep(60)\n'
@@ -1128,6 +1131,27 @@ def t_runner_now_file():
         check("④檔案寫不進去 → 照跑、照綠", r.returncode == 0 and "4 passed, 0 failed" in r.stdout, (r.returncode, r.stderr[-300:]))
     finally:
         _sh.rmtree(box, ignore_errors=True)
+
+
+def t_runner_names_test_that_fetches_history():
+    """雲端跑全套時,一支測試期間臨時連網抓檔太多次(每次 git 留一個 .promisor)→ 判紅並點名;差一次不紅、但照樣印出名字與次數;
+    本機不判(多個工作區共用一份物件),預設切片時彙總也印得出來。翻紅釘:判紅那段拿掉 → ①紅;門檻少一 → ②紅;不看是不是雲端 → ③紅。"""
+    import json as _j, shutil as _sh, subprocess as _sp
+    one = ("--shard", "1/1")
+    for label, count, cloud, rc, how in (("①", 100, "true", 1, one), ("②", 99, "true", 0, one), ("③", 100, "", 0, one), ("④切片", 100, "", 0, ())):
+        box, runner, marks = _fan_box()
+        try:
+            _sp.run(["git", "init", "-q", str(box)], capture_output=True)
+            r = _fan_run(runner, marks, *how, "--json-summary", str(box / "s.json"), mode=f"fetch{count}",
+                         env_extra={"GITHUB_ACTIONS": cloud, "LUMOS_TEST_SHARDS": "2"})
+            red = [ln for ln in r.stdout.splitlines() if ln.startswith("  ✗ 判紅 t_zzfan_b: ") and f"抓了 {count} 次" in ln]
+            check(f"{label}{count} 次、{'雲端' if cloud else '本機'} → 離開碼 {rc},{'只點名那一支' if rc else '不判紅'}",
+                  r.returncode == rc and len(red) == rc and r.stdout.count("判紅") == rc, r.stdout[-600:] + r.stderr[-300:])
+            d = _j.loads((box / "s.json").read_text(encoding="utf-8"))
+            check(f"{label}結尾與摘要都寫得出是哪一支、幾次", f"t_zzfan_b {count} 次" in r.stdout and d["fetches"].get("t_zzfan_b") == count
+                  and (how == () or len(d["fetches"]) == 1), (r.stdout[-400:], d))
+        finally:
+            _sh.rmtree(box, ignore_errors=True)
 
 
 def t_runner_default_fanout_red():
