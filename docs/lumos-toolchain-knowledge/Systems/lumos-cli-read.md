@@ -300,6 +300,7 @@ WHY:`lumos enforcement` 在附加工作樹裡認得「core.hooksPath 指向同�
 ## lint 的待決問題規則(2026-10-12,[[Projects/待決問題改存開頭欄位_計劃]])
 
 - `_lint_new_rules` 多一條 `_nl_rule_pending_questions`(擋不擋照 note_lint.gate):開頭欄位 `pending_questions` 讀不懂逐處報檔案行號與該怎麼改;讀得懂時查必附、決策連結(格式、存在、沒作廢)、已驗的測試名在本篇驗收條款定義行的 `[test:]` 裡(不建平台測試索引;比法跟條款綁定同一套平台前綴規則 `resolve_test_refs`,單平台專案不切前綴)、不可逆不得自答、阻塞不得延後。[test:t_qfm_lint_attachments]
+- 狀態是「交給AI」的題,健檢跟寫入指令問同一支規則,手改出來的也講得出是哪一題、違反哪一條;規則的家在 [[Systems/lumos-cli-write]]([[Projects/交給AI決定的回答_計劃]])。[test:t_handed_hand_edited]
 - 讀不懂時 lint 逐處報檔案行號(每一種寫法各自一條斷言)。[test:t_qfm_strict_parse_fail_closed]
 - 文法寫死在這個欄位專用的 `_pq_scan`(題目 2 格 `- id:`、鍵 4 格、值只收 `_yaml_quote` 寫得出的三種、拼錯的欄位名也擋;不掛在 `parse_decisions` 底下,決策清單的文法不同),規格閘、lint、`pitfalls --stage`、兩支寫入指令都呼叫同一支 `pq_parse`。已驗的測試名照條款綁定那一套平台前綴規則比(`resolve_test_refs`)。同一次判定裡每篇的決策只解析一次。
 

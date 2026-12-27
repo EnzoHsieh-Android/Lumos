@@ -788,9 +788,10 @@ def t_spec_gate_door_nfkc_zero_width():
 
 # 認「已排除」行用的找節、可見行、圍欄、剝行內標記:改了會讓門放過不該放的行(之前由不做清單的釘值測試順便守著;撤掉不做清單不算風險 S11)
 _DOOR_SECTION_FUNCS = ("_h2_section_lines", "_visible_lines", "_fence_regions", "_strip_inline_markup", "_inline_hidden")
-_DOOR_SCAN_LOGIC_PIN = (9, "2479a8ff183a7d439276a2641a21bca4cb97e7c919b6917f83af1380d5d45fe6")
+# 2026-12-27 只把「一行比哪幾份寫法」抽成 _door_line_scans 給別處共用,判法沒變所以沒升版(全部筆記 16 萬行與 2.5 萬種夾字寫法,新舊逐一比對結果相同)
+_DOOR_SCAN_LOGIC_PIN = (9, "3b4c3e58cb44ac573cbae38f6cad5d7ea3cb9be56db9f9d3f0769bba1f50c492")
 _DOOR_SCAN_LOGIC_FUNCS = ("_door_keyword_hits", "_door_scan_text", "_strip_zero_width", "_is_invisible", "_invisible_base", "_pq_is_default_ignorable", "_note_lines", "_ledger_lines",
-                          "_door_invisible_spaced",   # 補審 規格閘第十一輪修補:看不見的全換空格那份的對照表
+                          "_door_invisible_spaced", "_door_line_scans",   # 補審 規格閘第十一輪修補:看不見的全換空格那份的對照表
                           *_DOOR_SECTION_FUNCS)
 
 
