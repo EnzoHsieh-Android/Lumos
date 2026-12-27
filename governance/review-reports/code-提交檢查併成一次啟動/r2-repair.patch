@@ -1,0 +1,451 @@
+diff --git a/docs/lumos-toolchain-knowledge/Projects/提交檢查併成一次啟動_計劃.md b/docs/lumos-toolchain-knowledge/Projects/提交檢查併成一次啟動_計劃.md
+index ef1fc2b728c998cd6323fb787f3f8d1adc00bae2..0633129b580da7bb458d5ebca7f9d08d7ec93ffe 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/提交檢查併成一次啟動_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/提交檢查併成一次啟動_計劃.md
+@@ -103,20 +103,21 @@ REVISIT:2027-03-25 用 S13 那支量測腳本重量一次逐次與併跑的運
+ | 格式檢查 | 跟標準輸出一起收進管道 | 離開碼不是 0;全部篇數跑完才擋 |
+ | 只認離開碼 1(每支檔有家、筆記形狀) | 照印 | 離開碼是 1 |
+ 
+ - 某一道擋了,後面的就不開。只認離開碼 1 的那兩道,其他非 0 照舊往下走,這是現在的規則。
+ - 就緒管道:子程序返回之前要關描述子、改接輸出、還原訊號處理、換參數,這些是併跑自己的程式。做完才往一條專用管道寫一個位元組、立刻關掉;母程序先把這條讀到結尾,才去讀檢查的輸出,不關的話輸出一大兩邊就互等;任何一步失敗就改寫失敗的原因再結束。母程序收到的不是剛好那個位元組,就印是哪一道與原因;不論離開碼是多少都算併跑自己出錯。只看離開碼分不出「檢查回 3」與「檢查根本沒跑」。
+ - 格式檢查的輸出:母程序開完子程序就關掉寫入端,讀到結尾之後才收子程序,輸出再大也不會互等。先刪掉全部空位元組、再去掉結尾所有換行,跟 shell 的 `$(…)` 相同;每行前加三個空格,沒有輸出時印一行三個空格。前後的空行、「擋下:這篇筆記的格式檢查沒過——<repo 相對路徑>」與最後的總說明照掛鉤現在的字。子程序只改標準輸出的逐行緩衝,不動其他緩衝設定:在終端機裡提交時母程序是逐行緩衝,不改的話兩種輸出的先後會跟逐次不同。
+ - 中斷:母程序不接手、不轉送訊號。
+   - SIGINT 原本是 Python 預設處理的,母程序改成系統預設;原本被忽略的(nohup、背景執行)維持忽略。子程序還原成原本的樣子。
+   - 按 Ctrl-C 時整個程序群組都收到一次:母程序當場被 SIGINT 結束,子程序照平常收尾,掛鉤看到母程序被中斷就跟著停。沒有「剛要開子程序時訊號不見」的空窗,也不會送兩次。
+   - SIGTERM、SIGHUP 本來就是系統預設,不必處理。
++  - SIGCHLD 被上層設成忽略時會一路傳進來,系統會自己收走子程序、母程序等不到;母程序改回系統預設,子程序還原。
+ - 被訊號結束的檢查:逐次時 bash 會自己印一行 `line N: <pid> Killed: 9 …`,併跑時 bash 看不到子程序。母程序補印一行,講是哪一道、被什麼訊號結束、沒跑完。被 SIGINT 或 SIGPIPE 結束時 bash 不印,併跑也不印。格式檢查那道現在就不印這一行,併跑也不印。
+ - 不加時限:現在每一道都沒有外層時限(刪除傳播提醒自己有 15 秒期限,從那個函式開始才起算),併跑不改。
+ 
+ ### 跟現在不同的字
+ 
+ 輸出要跟現在相同,這裡列的是例外。協調者 Jacob 2026-12-25 裁定同意,待主人複核。檢查自己的輸出、擋不擋都不變:
+ 
+ 1. 檢查被訊號結束:bash 那一行換成母程序補的那一行。行號與 pid 本來就每次不同。
+ 2. 併跑開始之後自己出錯:多一種擋下訊息,直接印出怎麼用 `LUMOS_COMMIT_SEQUENTIAL` 改成一道一道跑。逐次沒有這種情況。
+ 3. 該併跑卻沒有啟動:逐次的輸出前面多一句。只限一道都還沒開始跑;已經開始就照第 2 種擋下。沒有這一句的話,某台機器每次都退回逐次也不會有人知道。
+@@ -145,56 +146,57 @@ REVISIT:2027-03-25 用 S13 那支量測腳本重量一次逐次與併跑的運
+ - [S3] 當日期加引號、格式、每支檔有家、筆記形狀任一道要擋,併跑應跟逐次的離開碼與輸出相同,而且擋下之後的檢查一道都沒跑。[test:t_commit_batch_same_when_blocked] [scope:2]
+ - [S4] 當好幾道同時要擋,併跑應只印逐次會印的那一道;兩篇筆記格式都錯時兩篇都要印。[test:t_commit_batch_same_when_many_block] [scope:2]
+ - [S5] 如果某一道檢查丟例外、用別的離開碼結束或被訊號結束,併跑應跟逐次的離開碼與後續動作相同,被訊號結束時應講是哪一道沒跑完。[test:t_commit_batch_same_when_check_crashes] [scope:2]
+ - [S6] 當刪除傳播提醒超過它自己的期限,併跑應跟逐次一樣印降級的提醒並往下走。[test:t_commit_batch_same_when_deadline] [scope:2]
+ - [S7] 如果檢查跑到一半收到中斷訊號,掛鉤應以同一個訊號結束、提交不成立、後面的檢查不跑,而且不留下子程序;還在讀清單時收到也一樣,不改走逐次;訊號原本被忽略時應跟逐次一樣跑完。[test:t_commit_batch_interrupt_stops] [scope:2]
+ - [S8] 當前一道檢查改了環境變數、目前目錄、暫存位置、檔案權限遮罩、訊號處理方式或模組裡的變數,下一道應看不到。[test:t_commit_batch_no_carry_over] [scope:2]
+ - [S9] 如果併跑寫了「開始」之後開不了子程序、子程序準備時失敗、母程序被強制結束,或離開碼跟回條對不上,掛鉤應擋下、講是檢查程式自己沒跑完,母程序還在時講是哪一道與原因,並印出一道不少、改成一道一道跑的指令。[test:t_commit_batch_own_failure_blocks] [scope:3]
+ - [S10] 當檢查留下一個還在跑、沒有握著掛鉤輸出的背景程序,掛鉤應照常結束、用管道收輸出的程式也應讀到結尾,不等它。[test:t_commit_batch_background_child_no_hang] [scope:2]
+ - [S11] 當環境是 Windows、主程式沒有這個指令、主程式壞掉,找不到 3.14,或檢查清單不完整,掛鉤應走逐次,離開碼跟現在相同;試過併跑沒啟動的,輸出只比現在多那一句。[test:t_commit_batch_fallback_sequential] [scope:4]
+ - [S12] 當一次提交幾千篇筆記,或檔名、repo 路徑有特別的字,併跑檢查到的篇目與印出的路徑應跟逐次相同。[test:t_commit_batch_note_list] [scope:2]
+-- [S13] 併跑的提交檢查總運算時間應比逐次至少少 40%,本機與雲端各量一次,每次兩種先後順序都量;沒到就不合。雲端那次在實作分支的合併請求裡加一個暫時的工作流程(同一台機器先後跑、兩種順序),數字寫進卷證與合併請求說明,量完就從分支拿掉。[manual:用跟實作一起放進本案審查卷證資料夾的交錯量測腳本在本機與雲端各跑一次,用 LUMOS_COMMIT_SEQUENTIAL 切換並確認併跑那邊只啟動一次,取子孫程序的使用者加系統時間,兩種順序的中位數都至少少 40% 才合] [scope:1]
++- [S13] 併跑的提交檢查總運算時間應比逐次至少少 40%,本機與雲端各量一次,每次兩種先後順序都量;沒到就不合。雲端那次用雲端試跑工具送一支不進分支的臨時測試去跑量測腳本(同一台機器先後跑、兩種順序),數字寫進卷證與合併請求說明;它只拿來對這一條的門檻,不代替線上檢查。[manual:用跟實作一起放進本案審查卷證資料夾的交錯量測腳本在本機與雲端各跑一次,用 LUMOS_COMMIT_SEQUENTIAL 切換並確認併跑那邊只啟動一次,取子孫程序的使用者加系統時間,兩種順序的中位數都至少少 40% 才合] [scope:1]
+ - [S14] 當有人在檢查表加一道、改參數或改種類,兩條路應一起變;當掛鉤在表以外直接呼叫檢查,上線點字樣不再連著出現在非註解的行,或格子旗標沒緊接在 `--staged` 後面,測試應翻紅。[test:t_commit_batch_single_check_list] [scope:5]
+ - [S15] 當格式檢查的輸出超過 1 MB,併跑應跟逐次印出相同的內容,而且不會卡住。[test:t_commit_batch_large_lint_output] [scope:2]
+ - [S16] 當任一種類的檢查以 0、1、2、3 結束,併跑與逐次應做出相同的擋或不擋。[test:t_commit_batch_kinds_same] [scope:2]
+ - [S17] 當設了 `LUMOS_COMMIT_SEQUENTIAL`,掛鉤應走逐次、每一道都跑、一道都不能少,輸出只比現在多一句說明;併跑壞掉時設了它,沒問題的提交應成立,有問題的照擋。[test:t_commit_batch_sequential_exit] [scope:6]
+ 
+ ## 預期值表
+ 
+ | 條款 | 輸入 | 預期 | 來源 |
+ |---|---|---|---|
+ | S1 | 一支有家的程式檔加它的筆記,另刪掉一個筆記還在講的函式;在管道、在假終端機、帶 `PYTHONUNBUFFERED=1` 各一次 | 新舊都是離開碼 0,都印刪除傳播那段提醒,逐字相同 | 協調者 2026-12-25 裁定「回傳碼、輸出、先後順序、擋下的時機都要跟現在相同」 |
+ | S2 | 提交 0、1、3 篇筆記;主程式複本的第一行加一句「載入時往紀錄檔寫一行」 | 併跑三次都是 1;逐次是 5、6、8(含問 Python 路徑那一次) | 〈為什麼〉列的啟動處 |
+ | S3 | 各一份:筆記的 `created` 加引號;筆記的欄位格式錯;新程式檔沒有家;筆記新寫程式行號引用 | 離開碼都是 1,文字與逐次相同;後面檢查的執行紀錄是空的 | 協調者 2026-12-25 裁定 |
+ | S4 | 兩篇格式錯、又有沒家的程式檔、又有行號引用 | 離開碼 1,印兩篇格式錯,沒有每支檔有家與筆記形狀的訊息 | 掛鉤現在的順序 |
+ | S5 | 主程式複本裡讓某一道丟 `RuntimeError`、丟 `WriteBlocked`、`os._exit(7)`、對自己送 SIGKILL,五道各試;另讓一道對自己送 SIGINT | 只提醒的兩道都往下走;格式檢查都擋;另兩道只有 `RuntimeError`(離開碼 1)擋,其他往下走;SIGKILL 時除了格式檢查都印一行講哪一道沒跑完;SIGINT 時不多印 | 掛鉤現在的規則;bash 3.2 實測會印 Killed 那一行 |
+-| S6 | `LUMOS_DELGUARD_DEADLINE=0` | 離開碼 0,印降級的提醒,後面三道照跑。那一句有兩種寫法,看 git 在 0.1 秒內回不回得來,測試收任一種、不逐字比新舊 | 刪除傳播提醒現在的行為 |
++| S6 | `LUMOS_DELGUARD_DEADLINE=0` | 印降級的提醒,後面三道照跑,刪除傳播不擋(測試的提交沒動筆記,最後由純 shell 那道擋下、離開碼 1,證明前面都放行了)。那一句有兩種寫法,看 git 在 0.1 秒內回不回得來,測試收任一種、不逐字比新舊 | 刪除傳播提醒現在的行為 |
+ | S7 | 每支檔有家那道睡 30 秒,1 秒後對整個程序群組送 SIGINT;送 SIGTERM;先忽略 SIGHUP 再送 SIGHUP;先忽略 SIGINT 再送 SIGINT;另一次讓母程序在讀清單時停住再送 SIGINT | 前兩次與最後一次掛鉤被同一個訊號結束,筆記形狀那道沒跑,群組裡沒有剩下的程序;中間兩次全部跑完、離開碼 0 | 2026-12-25 用同形狀的小腳本實測 |
+ | S8 | 第一道改 `os.environ`、`os.chdir`、`TMPDIR`、`os.umask`、SIGTERM 的處理方式與一個模組變數,最後一道把看到的寫出來 | 最後一道看到的跟逐次相同 | 協調者 2026-12-25 裁定 |
+ | S9 | 主程式複本裡讓開子程序那一步丟例外;讓子程序準備時丟例外(五道各試);寫了「開始」之後母程序對自己送 SIGKILL;離開碼 0 但沒寫結論;離開碼 0 但結論是擋下 | 掛鉤都是離開碼 1,都印檢查程式自己沒跑完;前兩種另印那一道的名稱與例外;照印出的指令再提交一次會成立 | 協調者 2026-12-25 裁定「併成一次的程式自己出錯時必須擋」 |
+-| S10 | 第一道留下一個睡 20 秒、三個標準描述子都接到空裝置的背景程序 | 用管道收標準輸出與標準錯誤,兩邊都在 10 秒內讀到結尾,離開碼 0 | 2026-12-25 用同形狀的小腳本實測 |
+-| S11 | `OSTYPE=msys`;主程式複本沒有這個指令;主程式複本有語法錯;`LUMOS_PYTHON` 指到不存在的檔;只找得到舊版 Python;清單在兩筆之間中斷、內容是空的,最後一道設成要擋;3.14 只裝在 uv 的目錄 | `OSTYPE=msys` 與 `LUMOS_PYTHON` 那兩種跟現在的掛鉤逐字相同;沒有指令、語法錯、舊版 Python 那三種只多那一句;清單中斷與空的都離開碼 1、最後一道有跑到;最後一種照樣併跑 | [[Projects/最低Python版本改3.14_計劃]] |
++| S10 | 第一道留下一個睡 50 秒、三個標準描述子都接到空裝置的背景程序 | 用管道收標準輸出與標準錯誤,兩邊都在 25 秒內讀到結尾,離開碼 0 | 2026-12-25 用同形狀的小腳本實測 |
++| S11 | `OSTYPE=msys`;主程式複本沒有這個指令;主程式複本有語法錯;`LUMOS_PYTHON` 指到不存在的檔;只找得到舊版 Python;清單在兩筆之間中斷、內容是空的,最後一道設成要擋;主程式開頭換 Python 把自己重跑一次(3.14 只裝在 uv 的目錄時就是這樣) | `OSTYPE=msys` 與 `LUMOS_PYTHON` 那兩種跟現在的掛鉤逐字相同;沒有指令、語法錯、舊版 Python 那三種只多那一句;清單中斷與空的都離開碼 1、最後一道有跑到;最後一種照樣併跑 | [[Projects/最低Python版本改3.14_計劃]] |
+ | S12 | 3000 篇筆記;檔名有空白、中文、U+2028、反斜線、雙引號;Linux 上再加一個不是 UTF-8 的檔名;不同資料夾有同名筆記;repo 路徑有空白;有兩個圖譜資料夾 | 篇目與逐次一篇不差,印出的路徑相同;帶雙引號與反斜線的現在就不會被格式檢查選到,併跑也不選 | 掛鉤現在的篇目規則 |
+ | S13 | 一篇筆記加一支程式檔的提交,逐次與併跑交錯各 4 次以上,兩種先後順序都有 | 每種順序的運算時間中位數,併跑都不超過逐次的 60% | 協調者 2026-12-25 裁定「提交檢查總運算時間少 40%」 |
+ | S14 | 比兩條路 `main()` 收到的參數(逐次扣掉問 Python 路徑那一次);掛鉤複本改六種:表加一道、某道加旗標;把每支檔有家改成只提醒並讓它回 1;在表外直接呼叫一道;把筆記形狀那行的參數逐個加引號、註解不動;把 `--slots` 加在那行尾端 | 沒改與前兩種,兩份參數逐項相同;改種類那次兩條路都從擋變成不擋、都跑到最後一道;後三種測試抓得到 | 協調者 2026-12-25 裁定;[[Projects/筆記格子寫法與過期檢查_計劃]] 之後要加旗標 |
+-| S15 | 主程式複本讓格式檢查印 3 MB 再回 1 | 5 秒內結束,內容跟逐次逐字相同 | 2026-12-25 實測:先收子程序再讀,7 萬位元組就卡死 |
++| S15 | 主程式複本讓格式檢查印 3 MB 再回 1 | 60 秒內結束(忙碌的機器也要過),內容跟逐次逐字相同 | 2026-12-25 實測:先收子程序再讀,7 萬位元組就卡死 |
+ | S16 | 主程式複本讓五道依序各回 0、1、2、3 | 只提醒的都不擋;格式檢查非 0 都擋;另兩道只有 1 擋;兩條路的離開碼與跑到哪一道相同 | 掛鉤現在的規則 |
+ | S17 | 設成 1,全過與格式錯各一次;再讓子程序準備固定丟例外,同樣兩種提交各一次 | 兩組都是全過的離開碼 0、格式錯的離開碼 1;全過那次 `main()` 收到的參數跟併跑逐項相同(扣掉問 Python 路徑那一次),五道都在;多的那一句剛好印一次。掛鉤複本讓開關少跑一道時,測試要紅 | 協調者 2026-12-25 裁定「併成一次的程式自己出錯時必須擋」,擋了要有不跳過檢查的出口 |
+ 
+ ## 依據來源
+ 
+ | 機制 | 依據 | 出處 |
+ |---|---|---|
+ | 載入一次再開子程序 | 有執行緒時不安全,macOS 上混用高階系統 API 也不安全;主程式載入時不開執行緒、不連網路 | https://docs.python.org/3.14/library/os.html |
+ | 就緒管道 | CPython 開子程序也用一條專用管道回報「執行前」的錯,不靠離開碼 | https://raw.githubusercontent.com/python/cpython/main/Modules/_posixsubprocess.c |
+ | 先讀完管道再收子程序 | 先等子程序結束再讀,輸出夠多就互等 | https://docs.python.org/3.14/library/subprocess.html |
+ | 原本被忽略的訊號維持忽略 | nohup 執行的程式,SIGHUP 要保持忽略 | https://pubs.opengroup.org/onlinepubs/9799919799/utilities/nohup.html |
++| 母程序把 SIGCHLD 設回系統預設 | 上層設成忽略會跨執行傳下來,系統自己收走子程序,等的人拿到「沒有子程序」 | https://github.com/hyprwm/Hyprland/issues/16892 ;https://linux.die.net/man/3/waitpid |
+ | 母程序直接被 SIGINT 結束 | 離開碼假裝不了被中斷,要真的被那個訊號結束,呼叫的 shell 才會跟著停 | https://www.cons.org/cracauer/sigint.html |
+ | 非 0 離開碼擋下提交 | pre-commit 掛鉤非 0 結束,提交在建立之前中止 | https://git-scm.com/docs/githooks |
+ | 清單的結束記號 | 讀到結尾只代表沒有人在寫,看不出寫的人有沒有做完;bash 4.4 以前拿不到行程替代的離開碼 | https://mywiki.wooledge.org/ProcessSubstitution ;實測 2026-12-25 bash 3.2:前半份清單會回通過 |
+ | 一份檢查表、兩種處理方式 | 清單只寫一次、每個用途各給一種展開,避免只改到一半 | https://en.wikipedia.org/wiki/X_macro |
+ | 不跳過檢查的出口 | 加速的那一層可以單次關掉,工作照做:Gradle 的 `--no-daemon` | https://docs.gradle.org/userguide/gradle_daemon.html |
+ | 併跑比逐次快 | 運算時間中位 12.94 秒對 5.87 秒,輸出相同 | 實測 2026-12-25:全新專案交錯各 4 次,比輸出與離開碼 |
+ | 描述子分工、開始記號、就緒管道、中斷 | 12 種情況(過、擋、例外、被殺、3 MB 輸出、背景程序、沒開始、開不了子程序、準備失敗、兩種中斷、兩種忽略)都照上面的表走 | 實測 2026-12-25:小型假主程式加 bash 3.2 掛鉤;換成檢查表後再對 7 種情況,兩條路相同 |
+ 
+ ## 實務隱患
+ 
+@@ -217,10 +219,12 @@ REVISIT:2027-03-25 用 S13 那支量測腳本重量一次逐次與併跑的運
+ 4. 消費專案不能自己改工具,等來源退好後跑一次更新。沒有新檔要清,沒有存到硬碟的東西。
+ 
+ ## 審計修正紀錄
+ 
+ - r1(2026-12-25,6 席):42 條/blocking 21/併跑自己的錯會混進檢查的離開碼而放行、檢查參數有兩份會漂移、接手訊號會弄壞 nohup;換形狀後 41 條折入、1 條附理由放行。
+ - 報告與逐條去向在 `governance/review-reports/提交檢查併成一次啟動/`,逐條看 r1-intake.md。
+ - 新增的兩個機制:「開始」記號(不加的話分不出該擋還是該走逐次,只能再加版本判斷與字樣比對)、就緒管道(不加的話分不出檢查回的離開碼與沒跑到的離開碼)。
+ - r2(2026-12-25,6 席):24 條/blocking 10/清單只收到前半份會放行(三席各自重現)、種類與條件仍有兩份、併跑壞掉沒有不跳過檢查的出口;24 條都折入。逐條看 r2-intake.md。
+ - r2 新增的兩個機制:清單結束記號(不加的話前半份跟完整的分不出來)、`LUMOS_COMMIT_SEQUENTIAL`(不加的話唯一出口是跳過全部檢查;它同時換掉原本要逐道印重跑指令的做法)。
+ - 審後補記(2026-12-25):Jacob 裁定三種文字例外與開關都照計劃,加三個條件(開關不能少跑任何一道、用了要印一句、擋下訊息直接印用法),已寫進〈掛鉤〉〈跟現在不同的字〉與 S17。待主人複核。
++- 實作後補記(2026-12-28,代碼審第一輪):S13 雲端量法改用雲端試跑工具;S6、S10、S15 預期值照測試的判準改寫(等多久、離開碼由哪一道決定,擋不擋沒有放寬);S11 的 uv 那格改成主程式換 Python 重跑自己。代裁,待主人複核。逐條看 `governance/review-reports/code-提交檢查併成一次啟動/r1-intake.md`。
++- 代碼審第一輪補測試(2026-12-28):瘦身版沒有併跑入口、找不到主程式時一道都不跑,兩件各有獨立測試守(`t_slim_gen`、`t_commit_batch_without_lumos_calls_nothing`)。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/python直譯器選擇.md b/docs/lumos-toolchain-knowledge/Systems/python直譯器選擇.md
+index cc84edaa9754985500b5939cf5e97dffcc7304d5..830cd7491b6c6138ae0fd87590adc5fa30d6e297 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/python直譯器選擇.md
++++ b/docs/lumos-toolchain-knowledge/Systems/python直譯器選擇.md
+@@ -30,19 +30,19 @@ summary: |-
+   TEST:t_python_resolver_order_and_floor、t_lumos_module_level_regex_loads_on_old_python、t_lumos_old_python_reexec_or_explain、t_hooks_block_without_python314、t_installers_require_python314、t_hook_cmd_uses_running_python、t_ci_runs_python314_and_old_syntax_check、t_lumos_parses_under_old_grammar、t_test_run_cmd_uses_running_python、t_update_prints_python314_notice_and_slim_strips_floor、t_doctor_flags_stale_hook_python、t_python_launcher_blocks_agree
+ related:
+   - "[[Projects/最低Python版本改3.14_計劃]]"
+   - "[[Issues/蘋果內建Python3.9跑全套仍紅]]"
+   - "[[Systems/lumos-cli-lifecycle]]"
+   - "[[Systems/codex-harness]]"
+   - "[[Systems/bound-tests-gate]]"
+ ---
+ # python直譯器選擇
+ 
+-白話:工具需要 Python 3.14 以上。這篇管「在一台機器上找到那支 3.14」這件事:lumos 被舊版 Python 叫起來時,自己找 3.14 重跑一次;提交前與推送前的掛鉤先問 lumos 要 3.14 的路徑,找不到就擋下並說明怎麼裝,不會拿舊版硬跑;開工作區的掛鉤(post-checkout)不能擋,找不到只印提醒。設計與取捨全在 [[Projects/最低Python版本改3.14_計劃]],這裡只記程式碼看不出來的部分。
++白話:工具需要 Python 3.14 以上。這篇管「在一台機器上找到那支 3.14」這件事:lumos 被舊版 Python 叫起來時,自己找 3.14 重跑一次;推送前的掛鉤先問 lumos 要 3.14 的路徑,提交前的掛鉤平常直接叫起主程式、由它自己換 3.14,都是找不到就擋下並說明怎麼裝,不會拿舊版硬跑;開工作區的掛鉤(post-checkout)不能擋,找不到只印提醒。設計與取捨全在 [[Projects/最低Python版本改3.14_計劃]],這裡只記程式碼看不出來的部分。
+ 
+ ## 幾個入口怎麼分工
+ 
+ - lumos 本體:唯一一份「找 3.14」的清單與驗法,對外是 `lumos python-path`。
+ - git 掛鉤與安裝腳本:各自內嵌同一段「找任何版本的 python」,只負責把 lumos 叫起來;版本判斷交給 lumos。這段在八支腳本裡逐字一致,由測試守著。掛鉤的家見 [[Systems/每支檔有家]](pre-commit)與 [[Systems/bound-tests-gate]](pre-push),安裝腳本的家見 [[Systems/lumos-cli-lifecycle]]。
+ - 提交前掛鉤平常不先問 3.14 的路徑:它把檢查併成一次啟動,版本不夠由主程式自己換 3.14 重跑;沒啟動成、改成一道一道跑時才問(見 [[Systems/提交檢查併跑]])。
+ - Claude/Codex 掛鉤的註冊:寫進設定檔的是跑註冊那支程式的直譯器,見 [[Systems/codex-harness]]。
+ - 精簡版:不拉下限。它的產物由生成器從主程式衍生,生成器會剝掉開頭呼叫版本檢查那三行。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/slim-gen-生成器.md b/docs/lumos-toolchain-knowledge/Systems/slim-gen-生成器.md
+index 43646162c70bd2a4ee658fb1bbda6022750b8926..80a04a869bbb0375937a8e2b2fabd0276cbfd63e 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/slim-gen-生成器.md
++++ b/docs/lumos-toolchain-knowledge/Systems/slim-gen-生成器.md
+@@ -18,21 +18,21 @@ summary: |-
+   KEY:★交付包組包清單漏了 get.sh/uninstall.sh★(2026-07-31 修復,離職交接演練中發現)——`main()` 尾段「組交付包」只複製 `install.sh`/`README.md`/`skills`,`slim/get.sh`(curl|bash 入口)與 `slim/uninstall.sh`(卸載腳本)沒被複製進 `dist/`;實測 `dist/` 只剩 `install.sh`/`README.md`/`scripts/lumos`,接手者拿到的包裡沒有一行安裝入口、也沒有卸載腳本,等於那些功能不存在。修法:組包清單加 `get.sh`/`uninstall.sh`,三支 `.sh`(install/get/uninstall)都補 `chmod 0o755`(原本只對 install.sh 補執行位元)。
+   KEY:★2026-07-31 Task 9 同型缺口預防性修復★——Task 9 把 CLAUDE.md 注入內容從腳本內嵌 heredoc 改成外部靜態範本 `slim/claude-block.md`(見 [[Systems/slim-install-安裝器]]),吸取上一條「漏了 get.sh/uninstall.sh」的教訓,新增檔案當下就同步把 `claude-block.md` 加進組包清單(`for item in (..., "claude-block.md", "skills")`),不是事後才補——`t_slim_gen_dist_ships_entrypoints` 的 expected 清單同步加了這一項
+   DEP:scripts/lumos(唯一輸入源)｜scripts/test_lumos.py t_slim_gen/t_slim_gen_loop_registration/t_slim_gen_nested_loop_registration/t_slim_gen_keeps_comments/t_slim_gen_dist_ships_entrypoints
+   TEST:25 checks 全綠(`python3 scripts/test_lumos.py -k slim_gen`)——真檔生成(--help==保留24支/py_compile 0 SyntaxWarning/dangling handler=0)+合成fixture(驗迴圈註冊真的被砍,現行白名單下無真實對象故必須合成)+巢狀迴圈合成fixture(`t_slim_gen_nested_loop_registration`,驗保留指令自己的巢狀註冊迴圈不被誤砍、頂層迴圈砍法不退化)+註解密度守衛(★產物註解密度不得低於原檔90%★,抓 ast.unparse 迴歸;哨兵 test_lumos.py 260→94 事故註解,2026-07-31 收尾時把原 brief 的 W4/百分比門檻哨兵換掉,見下方 DECISION)+交付包完整性守衛(`t_slim_gen_dist_ships_entrypoints`,斷言 dist/ 內 get.sh/uninstall.sh/install.sh/README.md/scripts/lumos/skills/lumos-project-notes/SKILL.md 皆存在、三支 .sh 皆有可執行位元)
+   KEY:★2026-08-01 補追加 Task 13——組包清單再擴充,與 [[Systems/slim-install-安裝器]]/[[Systems/slim-uninstall-一行卸載]] 同批,吸取 Task 6/Task 9 兩次「新增檔案沒同步進組包清單」教訓的第三次預防性修復★:`slim/install.sh`/`slim/uninstall.sh` 的邏輯搬進新的 `slim/install.py`/`slim/uninstall.py`(★真正的邏輯所在★,`.sh` 只是薄殼),另新增 `slim/install.ps1`/`slim/uninstall.ps1`/`slim/get.ps1`(Windows 入口)——`main()` 尾段組包清單的 `for item in (...)` 迴圈當下就同步加入這 5 個新檔,不是事後才補;`.py`/`.ps1` 不進「補 chmod 0o755」的迴圈(★.py 一律經薄殼 `python <path>` 呼叫、.ps1 執行權限由 Windows PowerShell 執行原則管,Unix mode bit 對它們無意義★,只有 `.sh` 三支需要可執行位元)。`t_slim_gen_dist_ships_entrypoints` 的 expected 清單同步擴充到 12 項並更新 docstring [test:t_slim_gen_dist_ships_entrypoints]。詳見 [[Verification/2026-08-01_slim-python移植]],報告 `.superpowers/sdd/公開精簡版_實作計畫/task-13-report.md`
+   WHY:[2026-09-29 [[Projects/最低Python版本改3.14_計劃]]]完整版最低 Python 改成 3.14,主程式開頭多了「版本不夠就改用 3.14 重跑」;精簡版不拉下限,生成器(`scripts/slim-gen.py`)只剝掉用 begin/end 記號框起來、完整版專用的那幾段呼叫(名單在 `_FULL_ONLY`),找 3.14 的函式留著(python-path 與 doctor 用得到,整段剝掉產物會在那些地方出錯)。只有開頭沒有結尾就拒絕出貨 [test:t_update_prints_python314_notice_and_slim_strips_floor]
+   PITFALL:保留指令裡的區域變數若跟別處的內部函式同名,產生器會把那支內部函式往下的整條呼叫路徑收進產物(2026-11-02 健康檢查的迴圈變數 _say 撞到代碼審的內部函式,產物多約 7800 行) [出處:2026-11-02 測試防竄改推送前全套測試] [根因:閉包用 ast.walk 收全部層級的函式、只按名字對,區域變數或內部函式同名都當成同一支] [test:t_slim_gen] [修法:改變數名;被收進來的路徑剛好帶進呼叫了卻沒定義的名字,才會被懸空檢查抓到]
+   WHY:閉包照舊把內層函式與區域變數的名字也算進去,不改成只認頂層函式 [出處:[[Projects/小缺口第二批_計劃]] 不做] [因:2026-12-24 實際換掉比過,少帶 314 支、檔案只小 3%;頂層與內層沒有同名,不會做錯事]
+   PITFALL:改 run_doctor 的參數會讓精簡版 doctor 反事實測試找不到竄改點而紅,功能分支推送前本機只跑關鍵字子集碰不到它,要到 PR 的 CI 全套才現形 [出處:2026-12-15 C# 輸出批 PR CI 紅] [根因:測試把 run_doctor 整行簽名寫死當竄改點] [test:t_slim_gate_doctor_nameerror_counterfactual] [修法:改簽名時同步改測試裡的竄改點字串;本機先跑 -k t_slim_gate]
+   WHY:完整版才有的段落用開始與結束標記框起來、生成時整段剝掉,清單在生成器的 _FULL_ONLY [出處:[[Projects/審查證據不隨工作區取出_計劃]]] [因:主程式入口的證據把關要靠另一支模組,精簡版沒帶它,留著會讓稀疏的工作樹每支指令都被擋] [不選:把補取模組帶進精簡版(精簡版沒有讀證據的指令)] [test:t_evsp_slim_product_no_gate]
+-  WHY:提交前掛鉤把檢查併成一次啟動的入口也在 _FULL_ONLY 裡、生成時剝掉 [出處:[[Projects/提交檢查併成一次啟動_計劃]]] [因:精簡版不帶提交前掛鉤,留著是沒人用的入口] [test:t_slim_gen]
++  WHY:提交前掛鉤把檢查併成一次啟動的入口也在 _FULL_ONLY 裡、生成時剝掉 [出處:[[Projects/提交檢查併成一次啟動_計劃]]] [因:精簡版的提交前掛鉤是純 shell、不叫主程式,留著是沒人用的入口] [test:t_slim_gen]
+ verified_by:
+   - "[[Verification/2026-07-31_slim-gen生成器落地]]"
+   - "[[Verification/2026-07-31_公開精簡版交付]]"
+   - "[[Verification/2026-07-31_slim-claude-md第三次裁定取代與備份還原]]"
+   - "[[Verification/2026-08-01_slim-python移植]]"
+   - "[[Verification/2026-08-21_L4交叉審計30節點清帳]]"
+ decisions:
+   - content: t_slim_gen_keeps_comments 的斷言二次修正:原哨兵 W4 位於 _link_or_copy(scripts/lumos:7238),只被 _install_skills 呼叫、後者只從 cmd_install/cmd_uninstall 可達——兩支都在移除清單,W4 被砍是正當汰換,是 brief 挑錯哨兵,不是生成器漏砍。改用 test_lumos.py 260→94 那條事故註解(出現兩處:module-level TEST_PROFILES dict 字面值 + 保留指令閉包內的 discover_test_methods(),兩處都保證留在產物中)。門檻同時從「保住 N% 註解」(N=60→50,前手依實測 55% 下修過一次)改成「產物註解密度不得低於原檔的 90%」。
+     id: d1
+     context: 任意保留率門檻無意義(砍多砍少都會動它),真正該鎖的是密度沒有下降——那才是行級手術相對 ast.unparse 的實質保證
+diff --git a/scripts/lumos b/scripts/lumos
+index 454abc40bd063ebed2a91a38cdcfc6623652d286..f429b765608d425fd9529c297bd2337018302f55 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -123367,21 +123367,22 @@ def _commit_checks_child(kind, args, was, ready, seen):
+             null = os.open(os.devnull, os.O_WRONLY)
+             os.dup2(null, 2)
+             os.close(null)
+         if seen:
+             os.dup2(seen[1], 1)
+             os.dup2(seen[1], 2)
+             os.close(seen[0])
+             os.close(seen[1])
+             sys.stdout.reconfigure(line_buffering=False)        # 在終端機提交時是逐行送;單獨跑時它接的是管道,不是逐行
+         sys.argv = [sys.argv[0], *args]
+-        signal.signal(signal.SIGINT, was)
++        for sig, how in was.items():
++            signal.signal(sig, how)
+         os.write(ready, b"1")
+         os.close(ready)
+     except BaseException as e:
+         try:
+             os.write(ready, f"{type(e).__name__}: {e}".encode("utf-8", "replace")[:4000])
+         finally:
+             os._exit(3)
+ 
+ 
+ def _commit_checks_start():
+@@ -123449,25 +123450,26 @@ def _commit_checks_judge(kind, label, rc, text):
+         _commit_checks_say("這一道檢查沒跑完:「", label, f"」被訊號 {-rc} 結束\n")
+     return kind == "gate" and rc == 1
+ 
+ 
+ def _commit_checks_fork():
+     """提交前的檢查併成一次啟動(家 Systems/提交檢查併跑):主程式載入一次,每道檢查各開一個子程序跑。只給提交前掛鉤用。
+     子程序會從這裡返回,sys.argv 已換成那道檢查的參數;母程序跑完就地結束,不會返回。
+     描述子由掛鉤接好:3 回條、5 檢查清單、6 掛鉤原本的標準錯誤。寫「start」之前失敗=一道都還沒跑,掛鉤會改成一道一道跑;
+     寫了之後自己出錯就不寫結論、離開碼 3,掛鉤一律擋下。"""
+     import signal
+-    was = signal.getsignal(signal.SIGINT)
+-    if was is not signal.SIG_IGN:
++    was = {signal.SIGINT: signal.getsignal(signal.SIGINT)}       # 子程序要還原的
++    if was[signal.SIGINT] is not signal.SIG_IGN:
+         signal.signal(signal.SIGINT, signal.SIG_DFL)      # 按 Ctrl-C 時當場被訊號結束,掛鉤才會跟著停
+     try:
+         jobs = _commit_checks_start()
++        was[signal.SIGCHLD] = signal.signal(signal.SIGCHLD, signal.SIG_DFL)      # 上層把它設成忽略的話,系統會自己收走子程序,母程序等不到
+     except Exception as e:
+         print(f"commit-checks 只給提交前掛鉤用,這次沒有啟動:{type(e).__name__}: {e}", file=sys.stderr)       # 掛鉤那邊這時還接著空裝置
+         os._exit(2)
+ 
+     bad_notes, bad_gate, label = False, False, b""
+     try:
+         for kind, label, args in jobs:
+             if bad_gate or (bad_notes and kind != "lint"):
+                 break
+             done = _commit_checks_one(kind, args, was)
+diff --git a/scripts/lumos_tests/test_023_extract_span.py b/scripts/lumos_tests/test_023_extract_span.py
+index 9aa621aaf40b51a0e09e0fee002c32ce4a183e2c..1a454f4b3b1795eed33845108b7243a918e48eb2 100644
+--- a/scripts/lumos_tests/test_023_extract_span.py
++++ b/scripts/lumos_tests/test_023_extract_span.py
+@@ -1732,24 +1732,21 @@ diff --git a/docs/lumos-toolchain-knowledge/Systems/pay.md b/docs/lumos-toolchai
+ 
+     # [delguard Task 7]pre-commit Gate DG 掛載＋排除域對齊斷言
+     hook = Path(GRAPHCTL).parent / "hooks" / "pre-commit"
+     ht = hook.read_text(encoding="utf-8")
+     # 只提醒、不擋:檢查表那一行的種類是 remind;每種種類擋不擋由 t_commit_batch_kinds_same 實跑
+     check("delguard Gate DG 已掛 pre-commit", ht.count('"$1" remind "刪除傳播" delguard --staged\n') == 1, "gate missing")
+     # 排除域對齊:python 排除清單每一項都出現在 should_exclude 的 case 行裡
+     case_line = [l for l in ht.splitlines() if "node_modules" in l and "case" not in l][0]
+     for d in mod._DELGUARD_EXCLUDE_DIRS:
+         check(f"delguard 排除域對齊 pre-commit({d})", d.rstrip("/") in case_line, case_line)
+-    # [code-loop r1 M]Gate DG 條件必須連 scripts/lumos 存在也檢(未 vendored 的 repo 只有 python 也會跑)
+-    bare, _ = _mk_delguard_repo()
+-    r = sp.run(["bash", str(hook)], capture_output=True, text=True, cwd=str(bare))
+-    check("delguard 沒有 scripts/lumos 的 repo:掛鉤不去跑它", "漏改夥伴檔" in r.stderr and "can't open file" not in r.stdout + r.stderr, r.stdout + r.stderr)
++    # 沒有 scripts/lumos 的 repo 不叫主程式:t_commit_batch_without_lumos_calls_nothing
+ 
+     # ── [code-loop r1 修復波]釘測 ──────────────────────────────────────────
+     # [r1 A]排除域是路徑段比對,不是子字串:src/robin/ 不得被 bin/ 誤殺
+     DIFF_EXCL = """diff --git a/src/robin/Handler.kt b/src/robin/Handler.kt
+ --- a/src/robin/Handler.kt
+ +++ b/src/robin/Handler.kt
+ @@ -1,2 +1,1 @@
+ -    robinOnlySymbol()
+ diff --git a/node_modules/x/a.js b/node_modules/x/a.js
+ --- a/node_modules/x/a.js
+diff --git a/scripts/lumos_tests/test_027_slim_uninstall.py b/scripts/lumos_tests/test_027_slim_uninstall.py
+index 8ce74d8f13a39ebb0d8040c8225c9f3ec4bd8714..c8e11f172b86d9586632275be1ccebca3b88eea8 100644
+--- a/scripts/lumos_tests/test_027_slim_uninstall.py
++++ b/scripts/lumos_tests/test_027_slim_uninstall.py
+@@ -1698,20 +1698,22 @@ def t_slim_gen():
+     import tempfile as _tf
+     import re as _re
+     from pathlib import Path as _P
+     root = _P(_tf.mkdtemp(prefix="gctl-slimgen-"))
+     gen = str(_P(GRAPHCTL).parent / "slim-gen.py")
+     out = root / "lumos"
+ 
+     r = subprocess.run([sys.executable, gen, "--outfile", str(out)],
+                        capture_output=True, text=True)
+     check("slim-gen 真檔 rc0", r.returncode == 0, r.stdout + r.stderr)
++    check("產物沒有提交前併跑檢查的入口與函式(原檔有)", all(w in _P(GRAPHCTL).read_text(encoding="utf-8") and w not in out.read_text(encoding="utf-8")
++                                                               for w in ('== ["commit-checks"]', "def _commit_checks_fork")))
+ 
+     h = subprocess.run([sys.executable, str(out), "--help"], capture_output=True, text=True)
+     m = _re.search(r"\{([a-z0-9,\-]+)\}", h.stdout)
+     got = set(m.group(1).split(",")) if m else set()
+     keep = set("""append archive backlinks context contracts decision-add decision-reindex
+ decision-supersede decisions delguard doctor export guard links lint map new query recent
+ rel-cascade search set show stale stats sync-verified-by""".split())
+     check("產物 --help == 保留 26 支", got == keep, f"多={sorted(got-keep)} 少={sorted(keep-got)}")
+ 
+     c = subprocess.run([sys.executable, "-W", "error::SyntaxWarning",
+diff --git a/scripts/lumos_tests/test_commit_batch.py b/scripts/lumos_tests/test_commit_batch.py
+index 3d331df928a0c2f6e05b6ef6abb88373d4d2716f..e2570da14107cf752c5f6385bba6a533e6ba514c 100644
+--- a/scripts/lumos_tests/test_commit_batch.py
++++ b/scripts/lumos_tests/test_commit_batch.py
+@@ -60,21 +60,21 @@ def main():
+         time.sleep(float(n))
+         os._exit(0)
+     if what == "dirty":
+         os.environ["CB_DIRTY"] = os.environ["TMPDIR"] = "/"
+         os.umask(0)
+         signal.signal(signal.SIGTERM, signal.SIG_IGN)
+         STATE = "dirty"
+         os.chdir("/")
+     if what == "look":
+         mask = os.umask(0)
+-        log(look=[os.environ.get("CB_DIRTY"), os.environ.get("TMPDIR"), os.getcwd(), mask, str(signal.getsignal(signal.SIGTERM)), str(signal.getsignal(signal.SIGINT)), STATE])
++        log(look=[os.environ.get("CB_DIRTY"), os.environ.get("TMPDIR"), os.getcwd(), mask, str(signal.getsignal(signal.SIGTERM)), str(signal.getsignal(signal.SIGINT)), str(signal.getsignal(signal.SIGCHLD)), STATE])
+     return 0
+ ''' + _HOOK_API_FAKE
+ 
+ 
+ def _cb_hook_text():
+     return (Path(GRAPHCTL).resolve().parent / "hooks" / "pre-commit").read_text(encoding="utf-8")
+ 
+ 
+ def _cb_swap(text, old, new):
+     """換掉剛好出現一次的那段;沒換到就當場紅,不然「改壞了也沒事」會是假的。"""
+@@ -328,29 +328,34 @@ def t_commit_batch_interrupt_stops():
+ 
+ def t_commit_batch_no_carry_over():
+     """[S8] 前一道改了環境變數、目前目錄、暫存位置、檔案權限遮罩、訊號處理方式、模組裡的變數,下一道看不到;看到的跟逐次相同。"""
+     print("t_commit_batch_no_carry_over")
+     _cb_guard()
+     box, seen = _CbBox(), []
+     for seq in (True, False):
+         check("提交成立", box.run(seq, {"cochange": "dirty", "note-shape": "look"})[0] == 0)
+         seen += box.logged("look")
+     check("最後一道看到的跟逐次相同,而且是乾淨的", len(seen) == 2 and seen[0] == seen[1] and seen[1][0] is None and seen[1][-1] == "clean", str(seen))
++    # 上層把「子程序結束」的訊號設成忽略時會一路傳進來,Linux 會自動收走子程序,母程序等不到
++    head = "def main():\n    global STATE"
++    box = _CbBox(prog=_cb_swap(_cb_prog(), head, "signal.signal(signal.SIGCHLD, signal.SIG_IGN)\n" + head))
++    rc, *_ = box.both("子程序結束的訊號原本被忽略", {"note-shape": "look"}, mix=False, timeout=60)
++    check("子程序結束的訊號原本被忽略:照樣放行,檢查看到的還是忽略", rc == 0 and box.logged("look")[0][-2] == str(_cb_signal.SIG_IGN), str(box.logged("look")))
+ 
+ 
+ def t_commit_batch_own_failure_blocks():
+     """[S9] 寫了「開始」之後併跑自己出錯(開不了子程序、子程序準備失敗、母程序被強制結束、離開碼跟回條對不上):一律擋下、講是檢查程式自己沒跑完,
+     並印出一道不少的跑法;照著跑就能提交。"""
+     print("t_commit_batch_own_failure_blocks")
+     _cb_guard()
+     prog = _cb_prog()
+-    start, end, ready = 'os.write(3, b"start\\n")', 'os.write(3, b"block\\n" if blocked else b"pass\\n")', "signal.signal(signal.SIGINT, was)"
++    start, end, ready = 'os.write(3, b"start\\n")', 'os.write(3, b"block\\n" if blocked else b"pass\\n")', "signal.signal(sig, how)"
+     bad = [("開不了子程序", _cb_swap(prog, "pid = os.fork()", "pid = _boom()"), {}, "漏改夥伴檔"),
+            ("母程序被強制結束", _cb_swap(prog, start, start + "; os.kill(os.getpid(), 9)"), {}, None),
+            ("離開碼 0 但沒寫結論", _cb_swap(prog, end, "pass"), {}, None),
+            ("離開碼 0 但結論是擋下", _cb_swap(prog, end, 'os.write(3, b"block\\n")'), {}, None)]
+     setup = _cb_swap(prog, ready, f'_boom() if args[0] == os.environ.get("CB_BAD") else {ready}')
+     bad += [(f"{n} 的子程序準備失敗", setup, {"CB_BAD": n}, w) for n, w in zip(_CB_FIVE, ("漏改夥伴檔", "刪除傳播", "docs/kg-knowledge/Systems/甲.md", "每支檔有家", "筆記形狀"))]
+     for label, text, env, named in bad:
+         box = _CbBox(prog=text)
+         rc, out, err = box.run(**env)
+         check(f"{label}:擋下、講是自己沒跑完、印跑法", rc == 1 and err.count(_CB_OWN) == 1 and "LUMOS_COMMIT_SEQUENTIAL=1 git commit" in err and not _CB_FELL.search(err), f"{rc} {err[-900:]}")
+@@ -401,20 +406,23 @@ def t_commit_batch_fallback_sequential():
+     old.chmod(0o755)
+     check("只有舊版 Python:沒跑任何一道", once("只有舊版 Python", box, 1, 1, LUMOS_PYTHON=str(old)) == [])
+     cut = _cb_swap(hook, "printf 'end\\0'", ":")
+     check("清單少了結尾:最後一道有跑到", once("清單少了結尾", _CbBox(hook=cut), 1, 1)[-1][0] == "note-shape")
+     check("清單是空的:最後一道有跑到", once("清單是空的", _CbBox(hook=_cb_swap(hook, "5< <(_lumos_checks_list)", "5</dev/null")), 1, 1)[-1][0] == "note-shape")
+     head = "def main():\n    global STATE"
+     once("已經有別的執行緒", _CbBox(prog=_cb_swap(prog, head, "import threading\nif sys.argv[1:2] == ['commit-checks']: threading.Thread(target=time.sleep, args=(3,), daemon=True).start()\n" + head)), 1, 1)
+     once("這個系統不能開子程序", _CbBox(prog=_cb_swap(prog, head, "del os.fork\n" + head)), 1, 1)
+     rc, _, err = box.run(act=act)
+     check("對照:條件都好時併跑", rc == 1 and box.logged("load") == [["commit-checks"]], err[-600:])
++    # 主程式開頭發現版本太舊時會換 3.14 把自己重跑一次(execv);清單與回條要接得過去
++    again = _cb_swap(prog, "log(load=sys.argv[1:2])\n", "if os.environ.get('CB_AGAIN') != '1':\n    os.environ['CB_AGAIN'] = '1'\n    os.execv(sys.executable, [sys.executable, *sys.argv])\nlog(load=sys.argv[1:2])\n")
++    check("換 Python 重跑自己之後照樣併跑", _CbBox(prog=again).both("換 Python 重跑自己", act, mix=False)[0] == 1)
+ 
+ 
+ def t_commit_batch_note_list():
+     """[S12] 幾千篇筆記,檔名、專案路徑有特別的字,同名筆記、兩個圖譜資料夾:併跑查到的篇目與印出的路徑跟逐次相同。"""
+     print("t_commit_batch_note_list")
+     _cb_guard()
+     odd = ["Systems/有 空白", "Systems/甲", "Issues/甲", "Systems/a\u2028b", "Systems/back\\slash", 'Systems/quo"te', "Systems/-n", "Systems/$(x) `y` *"]
+     box = _CbBox(odd, root=Path(tempfile.mkdtemp(prefix="gctl-commit batch 有空白-")))
+     _nh_file(box.root, "docs/zz-knowledge/Systems/別的圖譜.md", "x\n")
+     try:
+@@ -429,26 +437,25 @@ def t_commit_batch_note_list():
+           and not any('"' in n or "\\" in n or "別的圖譜" in n for n in names), str(names))
+     check("同名的兩篇印得出是哪一篇", all(f"格式檢查沒過——docs/kg-knowledge/{n}/甲.md\n" in err for n in ("Systems", "Issues")), err[-1500:])
+     want = [f"Systems/筆記{i:04d}" for i in range(3000)]
+     many = _CbBox(want)
+     rc, _, err = many.run()
+     check("3000 篇一篇不差", rc == 0 and [x[1] for x in many.ran() if x[0] == "lint"] == want and many.logged("load") == [["commit-checks"]], f"{rc} {len(many.ran())} {err[-600:]}")
+ 
+ 
+ def _cb_table_problems(hook):
+     """掛鉤的檢查表有沒有走樣:每道檢查只能寫在表裡,上線點字樣要連著出現在不是註解的行。回問題清單。"""
+-    src = Path(GRAPHCTL).read_text(encoding="utf-8")
+-    marks = {n: _cb_re.search(rf'^{n} = "(.+?)"', src, _cb_re.M)[1] for n in ("_NODEHOME_GOLIVE_MARK", "_NOTE_SHAPE_GOLIVE_MARK", "_SLOTS_GOLIVE_MARK")}
++    m = _load_lumos_inproc()
+     code = [ln for ln in hook.splitlines() if not ln.lstrip().startswith("#")]
+-    bad = [f"表外直接叫主程式:{ln.strip()}" for ln in code if (m := _cb_re.search(r'scripts/lumos"\s+(\S+)', ln)) and m[1] not in ("python-path", "commit-checks", '"$@"', "&&", "]", "]];")]
+-    bad += [f"{m} 出現 {n} 次" for m in (marks["_NODEHOME_GOLIVE_MARK"], marks["_NOTE_SHAPE_GOLIVE_MARK"]) if (n := sum(m in ln for ln in code)) != 1]
+-    return bad + [f"--slots 沒緊接著:{ln.strip()}" for ln in code if "--slots" in ln and marks["_SLOTS_GOLIVE_MARK"] not in ln]
++    bad = [f"表外直接叫主程式:{ln.strip()}" for ln in code if (hit := _cb_re.search(r'scripts/lumos"\s+(\S+)', ln)) and hit[1] not in ("python-path", "commit-checks", '"$@"', "&&", "]", "]];")]
++    bad += [f"{mark} 出現 {n} 次" for mark in (m._NODEHOME_GOLIVE_MARK, m._NOTE_SHAPE_GOLIVE_MARK) if (n := sum(mark in ln for ln in code)) != 1]
++    return bad + [f"--slots 沒緊接著:{ln.strip()}" for ln in code if "--slots" in ln and m._SLOTS_GOLIVE_MARK not in ln]
+ 
+ 
+ def t_commit_batch_single_check_list():
+     """[S14] 檢查表只有一份:加一道、改參數、改種類,兩條路一起變;在表外直接呼叫、上線點字樣斷開、格子旗標沒緊接,守衛要抓到。"""
+     print("t_commit_batch_single_check_list")
+     _cb_guard()
+     hook = _cb_hook_text()
+     home, shape = '"$1" gate "每支檔有家" home check --staged --repo "$REPO_ROOT"', '"$1" gate "筆記形狀" note-shape --staged --repo "$REPO_ROOT"'
+     check("現在的表沒走樣", _cb_table_problems(hook) == [], str(_cb_table_problems(hook)))
+     n = len(_CbBox().both("沒改")[-1])
+@@ -462,20 +469,37 @@ def t_commit_batch_single_check_list():
+     check("格式檢查排在表的最後面:照擋、總說明照印", only.both("只剩格式檢查", {"lint": "rc:1"})[0] == 1)
+     typo = _CbBox(hook=_cb_swap(hook, home, home.replace("gate", "gat")))
+     rc, _, err = typo.run()
+     check("種類打錯字:擋下,不會安靜略過那道檢查", rc == 1 and "不認得的種類「gat」" in err and "每支檔有家" in err, f"{rc} {err[-600:]}")
+     for label, broken in (("表外直接呼叫一道", hook + '\n"$CC_PY" "$REPO_ROOT/scripts/lumos" home check\n'),
+                           ("字樣逐個加引號", _cb_swap(hook, shape, shape.replace("note-shape --staged", '"note-shape" "--staged"'))),
+                           ("格子旗標加在行尾", _cb_swap(hook, shape, shape + " --slots"))):
+         check(f"守衛抓得到:{label}", len(_cb_table_problems(broken)) == 1, str(_cb_table_problems(broken)))
+ 
+ 
++def t_commit_batch_without_lumos_calls_nothing():
++    """沒有 scripts/lumos 的 repo(還沒裝主程式):一道都不叫,而且講檢查沒跑。只提醒的檢查標準錯誤會丟掉,看輸出看不出有沒有叫,所以用會記參數的 python 看。"""
++    print("t_commit_batch_without_lumos_calls_nothing")
++    _cb_guard()
++    box = _CbBox()
++    spy, calls = box.box / "python3", box.box / "calls"
++    spy.write_text(f'#!/bin/sh\necho "$@" >> "{calls}"\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
++    spy.chmod(0o755)
++    box.run(LUMOS_PYTHON=str(spy))
++    check("前置:有主程式時,記參數的 python 看得到它被叫", "scripts/lumos" in calls.read_text(encoding="utf-8"), calls.read_text(encoding="utf-8"))
++    calls.unlink()
++    (box.root / "scripts" / "lumos").unlink()
++    _, out, err = box.run(LUMOS_PYTHON=str(spy))
++    called = calls.read_text(encoding="utf-8") if calls.exists() else ""
++    check("沒有主程式:不去叫它,而且講檢查沒跑", "scripts/lumos" not in called and "漏改夥伴檔" in err, called + out + err)
++
++
+ def t_commit_batch_large_lint_output():
+     """[S15] 格式檢查印超過 3 MB:內容跟逐次相同,不會卡住;夾空位元組、前後空行的也一樣。"""
+     print("t_commit_batch_large_lint_output")
+     _cb_guard()
+     box = _CbBox()
+     rc, _, err, *_ = box.both("3 MB", {"lint": "big:1048576"}, timeout=60)
+     check("真的印了 3 MB", rc == 1 and len(err.encode()) > 3 * 1024 * 1024, f"{rc} {len(err)}")
+     box.both("空位元組與空行", {"lint": "blank"}, tidy=lambda s: _cb_re.sub(r"^.*ignored null byte.*\n", "", s, flags=_cb_re.M))
+ 
+ 
+diff --git a/scripts/slim-gen.py b/scripts/slim-gen.py
+index 82eaab7d07d2369ae755105e1926ab062e3efd1c..77d2354ffa6780ec45216a68b0b069507ef52053 100644
+--- a/scripts/slim-gen.py
++++ b/scripts/slim-gen.py
+@@ -295,21 +295,21 @@ def apply_edits(text, dels, inserts):
+         for txt in ins.get(i, []):
+             out.append(txt + "\n")
+         if not kill[i]:
+             out.append(ln)
+     return "".join(out)
+ 
+ 
+ # 完整版才有的段落(開頭標記, 結尾標記):
+ #   python-floor  版本低於 3.14 就改用 3.14 重跑;精簡版不拉下限(Projects/最低Python版本改3.14_計劃〈範圍〉)
+ #   evidence      執行前先補回沒取出的審查證據;精簡版沒帶補取模組,也沒有讀證據的指令
+-#   commit-checks 提交前掛鉤把檢查併成一次啟動的入口;精簡版不帶提交前掛鉤
++#   commit-checks 提交前掛鉤把檢查併成一次啟動的入口;精簡版的提交前掛鉤是純 shell,不叫主程式
+ _FULL_ONLY = (("# ── python-floor gate begin", "# ── python-floor gate end ──"),
+               ("# ── evidence gate begin", "# ── evidence gate end ──"),
+               ("# ── commit-checks begin", "# ── commit-checks end ──"))
+ 
+ 
+ def _strip_full_only(text):
+     """剝掉 _FULL_ONLY 那幾段(整行)。只有開頭沒有結尾就拒絕出貨,不猜要剝到哪。"""
+     for begin, end in _FULL_ONLY:
+         b = text.find(begin)
+         if b < 0:

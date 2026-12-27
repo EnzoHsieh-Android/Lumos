@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-31
-updated: 2026-12-25
+updated: 2026-12-27
 self_audit: sonnet/2026-08-21
 tags:
   - type/system
@@ -25,6 +25,7 @@ summary: |-
   WHY:閉包照舊把內層函式與區域變數的名字也算進去,不改成只認頂層函式 [出處:[[Projects/小缺口第二批_計劃]] 不做] [因:2026-12-24 實際換掉比過,少帶 314 支、檔案只小 3%;頂層與內層沒有同名,不會做錯事]
   PITFALL:改 run_doctor 的參數會讓精簡版 doctor 反事實測試找不到竄改點而紅,功能分支推送前本機只跑關鍵字子集碰不到它,要到 PR 的 CI 全套才現形 [出處:2026-12-15 C# 輸出批 PR CI 紅] [根因:測試把 run_doctor 整行簽名寫死當竄改點] [test:t_slim_gate_doctor_nameerror_counterfactual] [修法:改簽名時同步改測試裡的竄改點字串;本機先跑 -k t_slim_gate]
   WHY:完整版才有的段落用開始與結束標記框起來、生成時整段剝掉,清單在生成器的 _FULL_ONLY [出處:[[Projects/審查證據不隨工作區取出_計劃]]] [因:主程式入口的證據把關要靠另一支模組,精簡版沒帶它,留著會讓稀疏的工作樹每支指令都被擋] [不選:把補取模組帶進精簡版(精簡版沒有讀證據的指令)] [test:t_evsp_slim_product_no_gate]
+  WHY:提交前掛鉤把檢查併成一次啟動的入口也在 _FULL_ONLY 裡、生成時剝掉 [出處:[[Projects/提交檢查併成一次啟動_計劃]]] [因:精簡版的提交前掛鉤是純 shell、不叫主程式,留著是沒人用的入口] [test:t_slim_gen]
 verified_by:
   - "[[Verification/2026-07-31_slim-gen生成器落地]]"
   - "[[Verification/2026-07-31_公開精簡版交付]]"
