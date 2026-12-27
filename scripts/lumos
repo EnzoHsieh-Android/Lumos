@@ -5660,11 +5660,11 @@ def run_doctor(env: Env, strict: bool, color: bool, suggest=False, ci=False, ver
                           "看放行了什麼:lumos lint-waive --list")
         print()
     # Android 端到端驗收:還沒人看過的 AI 放行(Projects/Android端到端驗收_計劃〈資料怎麼流〉第 5 步;只提醒,--ci 不變紅)。
-    # 專案有查證紀錄目錄才出這一段,沒用 Android 驗收的專案不多一段
+    # 專案有查證紀錄目錄才出這一段,沒用端到端驗收的專案不多一段;標題不分平台(這裡不讀設定)
     _aer = _vault_repo_root(env)
     _acov = _e2e_coverage_line(_aer) if _aer is not None and (_aer / ".lumos" / "macrobench.json").is_file() else None
     if _aer is not None and ((_aer / E2E_RECORDS_DIR).is_dir() or _acov):
-        section("AE", "Android 端到端驗收有沒有還沒人看過的 AI 放行、功能對照表有沒有缺口(提醒,不擋)")
+        section("AE", "端到端驗收有沒有還沒人看過的 AI 放行、功能對照表有沒有缺口(提醒,不擋)")
         if _acov:
             warn_soft([_acov], "功能對照表有缺口(提醒,不擋):", "補進 features.<功能>.paths 或 shared_paths,情境列會判的項目")
         _aip, _aun, _abig = _e2e_ai_pending_all(_aer)
@@ -5673,7 +5673,7 @@ def run_doctor(env: Env, strict: bool, color: bool, suggest=False, ci=False, ver
             warn_soft(([f"另有 {_abig} 份紀錄超過 {E2E_RECORD_FILE_MAX // 1024 // 1024}MB 沒讀(裡面的放行看不到;修好或刪掉)"] if _abig else [])
                       + ([f"另有 {_aun} 份沒讀(超過 {E2E_RECORD_SCAN_MAX} 份或讀超過 {E2E_RECORD_SCAN_SEC:g} 秒;照修改時間由新到舊讀)"] if _aun else [])
                       + [f"{fp[:12]}… 有 {n} 筆" for fp, n in _aip[:10]] + ([f"…另有 {len(_aip) - 10} 份紀錄"] if len(_aip) > 10 else []),
-                      "Android 端到端驗收有 AI 放行還沒人看過(提醒,不擋):",
+                      "端到端驗收有 AI 放行還沒人看過(提醒,不擋):",
                       "AI 在沒有互動終端時放行的,要人看過:lumos android-e2e waive --list;看過標記:lumos android-e2e waive --ack --all")
         else:
             ok("沒有還沒人看過的 AI 放行")
@@ -45650,6 +45650,7 @@ _VENDORED_TREE_FILES = (
     "scripts/templates/android-stability-native.sql",  # 記憶體與穩定性:原生配置排行(結束時還留著最多的呼叫位置)
     "scripts/templates/android-arch-target.md",  # Android 目標架構的開關資料(lumos arch-template android 讀它組出節點與架構測試)
     "scripts/templates/csharp-arch-target.md",  # C# 目標架構的開關資料(lumos arch-template csharp 讀它組出節點與 ArchUnitNET 架構測試專案)
+    "scripts/templates/ios-e2e-run.sh",  # iOS 端到端驗收:在模擬器上建置、裝上、跑流程與截圖、寫 steps.json 再交給 judge
     "scripts/templates/android-e2e-run.sh",  # Android 端到端驗收:依序建 APK、裝上、跑四塊、寫 steps.json 再交給 judge
     "scripts/templates/test-tools.md",  # 寫不出會紅的測試時的工具建議表(lumos test-tools、choice-kill 結尾與 situation-rule 殺傷力沒過時讀它)
 )
@@ -62920,6 +62921,15 @@ def _macrobench_inputs(repo, update_baseline, stability_path, results_dir):
     return cfg, thresholds, stab
 
 
+def _macrobench_say_config_ok(repo, cfg):
+    """--check-config 過了:印合格;iOS 專案另印測試資料夾的提醒(執行腳本開跑時轉印「提醒:」開頭的那一行)。"""
+    print("macrobench 設定與門檻檔都合格。" if cfg else "這個專案沒有 .lumos/macrobench.json;門檻檔合格。")
+    hint = _e2e_ios_tests_hint(repo, cfg["e2e"]) if cfg and _e2e_platform(cfg.get("e2e")) == "ios" else None
+    if hint:
+        print(hint)
+    return 0
+
+
 def _macrobench_mode(repo, as_json, update_baseline, stability_path=None, check_config=False, results_dir=None):
     """lumos macrobench:讀專案自己跑出的 Macrobenchmark 結果檔,跟 .lumos/macrobench-baseline.json 比,只報變慢;
     有 .lumos/macrobench-thresholds.json 時另判人裁的驗收門檻。
@@ -62932,8 +62942,7 @@ def _macrobench_mode(repo, as_json, update_baseline, stability_path=None, check_
     if results_dir is not None:   # 端到端驗收:這次只讀這個目錄(不讀 results_dirs,免得吃到上次的舊結果);基準與門檻照舊用專案的
         cfg = dict(cfg or MACROBENCH_DEFAULTS, results_dirs=[str(Path(results_dir).resolve())])
     if check_config:
-        print("macrobench 設定與門檻檔都合格。" if cfg else "這個專案沒有 .lumos/macrobench.json;門檻檔合格。")
-        return 0
+        return _macrobench_say_config_ok(repo, cfg)
     res = {"regressions": [], "listed": [], "new": [], "missing": [], "device_changed": [], "checked": 0,
            "failed": [], "baseline_missing": False, "baseline_unreadable": False,
            "threshold_failures": [], "threshold_passed": [], "threshold_skipped": [],
@@ -63473,6 +63482,50 @@ E2E_MATERIAL_DIRS = (".maestro",)   # 驗收素材目錄:驗收 flow、共用 fl
 E2E_THRESHOLDS = ".lumos/macrobench-thresholds.json"
 E2E_STAB_CHECKS = ("native_unreachable", "java_growth", "instances", "peak_vitals", "exits", "strictmode")   # 預設要求的記憶體 check
 E2E_RESULTS = ("pass", "fail", "unjudged")
+E2E_PLATFORMS = ("android", "ios")   # e2e 段的 platform;不寫=android(Projects/iOS端到端驗收_計劃)
+# 印給人看的字照平台給(單一出處,_e2e_word 查):android 這一欄是既有訊息的原字,改了會動到 Android 專案看到的訊息
+_E2E_WORDS = {
+    "android": {"name": "Android", "title": "Android 端到端驗收", "kind": "實機驗收", "app": "APK", "hash": "APK 的 sha256", "last": "記憶體塊後再讀的",
+                "on": "裝置上的 APK", "run": "sh scripts/templates/android-e2e-run.sh", "doc": "Projects/Android端到端驗收_計劃〈按功能與使用情境跑〉"},
+    "ios": {"name": "iOS", "title": "iOS 端到端驗收", "kind": "模擬器驗收", "app": "App", "hash": "App 套件夾的雜湊", "last": "全部跑完再讀的",
+            "on": "模擬器上的 App", "run": "sh scripts/templates/ios-e2e-run.sh", "doc": "lumos-android-evidence 技能的 ios-e2e.md"},
+}
+
+
+def _e2e_platform(e2e):
+    """e2e 段是哪個平台:寫了 ios 才是 ios,其餘(沒寫、不是物件、不認得)都當 android;寫錯的值由 _e2e_cfg_err 擋。"""
+    return "ios" if isinstance(e2e, dict) and e2e.get("platform") == "ios" else "android"
+
+
+def _e2e_word(platform, key):
+    return _E2E_WORDS["ios" if platform == "ios" else "android"][key]
+
+
+def _e2e_worktree_platform(root):
+    """工作目錄的設定是哪個平台;沒有設定、讀不懂都當 android(只決定印什麼字、總表放哪,不拿來判過不過)。"""
+    cfg = Path(root) / ".lumos" / "macrobench.json"
+    raw, err = _e2e_load_json(cfg, scrub=False) if cfg.is_file() else (None, None)
+    return _e2e_platform(raw.get("e2e")) if err is None and isinstance(raw, dict) else "android"
+
+
+def _e2e_artifacts_rel(platform):
+    """執行腳本放產物的資料夾(每次一個 <run-id>/,本機總表也在這裡)。"""
+    return f".lumos/artifacts/{'ios' if platform == 'ios' else 'android'}"
+
+
+def _e2e_history_rel(platform):
+    """本機檢測總表(寫入與讀取共用):放在那個平台的產物資料夾。"""
+    return f"{_e2e_artifacts_rel(platform)}/history.jsonl"
+
+
+def _e2e_platform_mismatch(steps, e2e):
+    """steps.json 是哪個平台的執行腳本寫的(沒有 platform 欄=android)跟設定不同 → 錯誤訊息或 None。整套與按功能兩段判定都問這一支。"""
+    want = _e2e_platform(e2e)
+    got = steps.get("platform", "android")
+    if got == want:
+        return None
+    return (f"這次的結果不是 {_e2e_word(want, 'name')} 的執行腳本跑的(steps.json 的平台是 {_out_clean(str(got), 40)},驗收設定是 {want}):"
+            f"改用 {_e2e_word(want, 'run')} 重跑")
 
 
 def _e2e_relpath_err(p, what):
@@ -63542,7 +63595,7 @@ def _e2e_list_err(e2e, key, required):
 
 
 def _e2e_paths_err(e2e):
-    """app_dirs、exclude、flows、apk 的路徑規則。"""
+    """app_dirs、exclude、flows、apk(iOS 是 app)的路徑規則。"""
     for key, req in (("app_dirs", True), ("exclude", False), ("non_app_dirs", False), ("flows", True)):
         err = _e2e_list_err(e2e, key, req)
         if err:
@@ -63563,7 +63616,7 @@ def _e2e_paths_err(e2e):
     dup = sorted(n for n, k in Counter(_e2e_flow_name(f) for f in e2e["flows"]).items() if k > 1)   # 計數,不逐條 count(上萬條是平方;r3 資源席)
     if dup:
         return f"flows 有同名的 flow(報告檔會互蓋):{'、'.join(dup)}"
-    return _e2e_relpath_err(e2e.get("apk"), "apk")
+    return _e2e_relpath_err(e2e.get("app"), "app") if _e2e_platform(e2e) == "ios" else _e2e_relpath_err(e2e.get("apk"), "apk")
 
 
 def _e2e_visual_err(e2e):
@@ -63612,9 +63665,72 @@ def _e2e_app_err(e2e, stab):
     return None
 
 
+E2E_IOS_BUNDLE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]*")   # App 識別碼:Apple 只收英數字、連字號與點;會當指令參數,開頭不收連字號
+E2E_IOS_DEVICE_KEYS = ("macrobench", "macrobench_cmd", "stability", "stability_checks")   # 要實體 iPhone 才驗得了的那兩塊
+E2E_IOS_ANDROID_KEYS = {"package": "iOS 用 bundle_id(App 的識別碼)", "apk": "iOS 用 app(建出來的 .app 套件夾)",
+                        "adb_serial": "iOS 沒有對應的鍵:要固定機型寫 simulator(模擬器的名字),要指定某一台用環境變數 LUMOS_E2E_SIMULATOR(UDID)"}
+
+
+def _e2e_ios_foreign_err(e2e):
+    """iOS 的 e2e 段出現不收的鍵就擋,不管值是什麼(寫 false 也擋:默默略過會讓人以為有驗)。排在其他檢查之前;
+    對照表形狀不對交給 _e2e_features_err 講,這裡只跳過。"""
+    why = "記憶體與效能要實體 iPhone 才驗得了,模擬器的數字不算數;拿掉這個鍵"
+    for k in E2E_IOS_DEVICE_KEYS:
+        if k in e2e:
+            return f"{k} 不能寫在 iOS 的設定:{why}"
+    for k, use in E2E_IOS_ANDROID_KEYS.items():
+        if k in e2e:
+            return f"{k} 是 Android 的鍵:{use}"
+    feats = e2e.get("features")
+    for fn, f in feats.items() if isinstance(feats, dict) else ():
+        cases = f.get("cases") if isinstance(f, dict) else None
+        for cn, c in cases.items() if isinstance(cases, dict) else ():
+            bad = next((k for k in ("macrobench", "stability") if isinstance(c, dict) and k in c), None)
+            if bad:
+                return f"features.{_out_clean(fn, 80)}.cases.{_out_clean(cn, 80)} 的 {bad} 不能寫在 iOS 的設定:{why}"
+    return None
+
+
+def _e2e_ios_app_err(e2e):
+    """iOS 的 bundle_id、app、build、simulator(app 的路徑規則在 _e2e_paths_err)。"""
+    bid, sim = e2e.get("bundle_id"), e2e.get("simulator")
+    if not isinstance(bid, str) or not E2E_IOS_BUNDLE_RE.fullmatch(bid):
+        return "bundle_id 要寫(App 的識別碼),只收英數字、連字號與點,開頭不能是連字號"
+    if not _e2e_norm(e2e["app"]).endswith(".app"):
+        return "app 要是建出來的 App 套件夾,以 .app 結尾"
+    if not isinstance(e2e.get("build"), str) or not e2e["build"].strip():
+        return "build 要是建 App 的指令(非空字串)"
+    if "simulator" in e2e and (not isinstance(sim, str) or not sim.strip() or _path_special_chars(sim)):
+        return "simulator 要是模擬器的名字(非空字串,例 iPhone 17)"
+    if e2e.get("visual") and not sim:
+        return "simulator 要寫:有 visual 時基準圖跟機型綁在一起,換一台機型就對不上"
+    return None
+
+
+def _e2e_ios_tests_hint(repo, e2e):
+    """iOS 的設定檢查提醒:app_dirs 底下名字以 Tests 結尾、還有檔沒被 exclude 包住的資料夾(只列最外層)→ 一行或 None。
+    iOS 不照名字自動略過測試資料夾(開源專案裡有把 App 程式放在 UITests/ 的),所以只提醒人自己寫。
+    不用既有的 _SW_TEST_DIR_RE:那支還認 TestSupport、TestKit 這類名字,拿來提醒會把 App 自己用得到的資料夾也叫人排除(計劃 S5 只寫結尾是 Tests)。
+    資料夾從 git 追蹤的檔推:走工作目錄的話,.build/checkouts 裡相依套件的測試會佔滿名額。git 失敗就不提醒。"""
+    dirs = _e2e_scope_dirs(e2e)
+    raw = _nodehome_git(repo, "--literal-pathspecs", "ls-files", "-z", "--", *dirs[0])
+    hit = set()
+    for f in _nodehome_split_z(raw or b""):
+        app, inside = _e2e_scope_hit(f, e2e, dirs)
+        if app is None or not inside:
+            continue
+        segs = f[len(app) + 1:].split("/")[:-1]
+        i = next((i for i, x in enumerate(segs) if x.endswith("Tests")), None)
+        if i is not None:
+            hit.add("/".join([app, *segs[:i + 1]]))
+    if not hit:
+        return None
+    return (f"提醒:app_dirs 底下這幾個測試資料夾沒被 exclude 包住:{_e2e_shown(sorted(hit), '個', lambda d: _out_clean(d, 200))};"
+            "確定不進 App 的寫進 exclude,不然只改測試也要重驗")
+
+
 E2E_SCENARIO_KEYS = ("scenario", "driver", "warmup", "cycles")   # 情境能蓋過 stability 段的欄位;收集腳本有一行同樣的清單,測試抽出兩邊比相等
 E2E_BENCH_NAME_RE = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.#]*")   # 效能測試方法名:原樣換進 macrobench_cmd 交給 sh,不收 $(sh 會當變數展開、跑成別支)、開頭不准 #(sh 當註解);範本腳本同一條
-E2E_HISTORY_REL = ".lumos/artifacts/android/history.jsonl"   # 本機檢測總表(寫入與讀取共用)
 
 
 def _e2e_scenarios_err(scen):
@@ -63797,8 +63913,13 @@ def _e2e_cfg_err(e2e, stab, has_dirs, repo=None, scen=None):
     repo 給了才查路徑在不在(推送檢查對提交樹另外查,不經這裡);scen 是最外層的 stability_scenarios。"""
     if not isinstance(e2e, dict):
         return "要是物件"
-    err = (_e2e_paths_err(e2e) or _e2e_app_err(e2e, stab) or _e2e_visual_err(e2e) or _e2e_blocks_err(e2e, stab, has_dirs)
-           or _e2e_scenarios_err(scen) or _e2e_features_err(e2e, scen))
+    if "platform" in e2e and e2e["platform"] not in E2E_PLATFORMS:
+        return f"platform 只收 {'、'.join(E2E_PLATFORMS)}(不寫就是 android)"
+    if _e2e_platform(e2e) == "ios":
+        err = _e2e_ios_foreign_err(e2e) or _e2e_paths_err(e2e) or _e2e_ios_app_err(e2e) or _e2e_visual_err(e2e)
+    else:
+        err = _e2e_paths_err(e2e) or _e2e_app_err(e2e, stab) or _e2e_visual_err(e2e) or _e2e_blocks_err(e2e, stab, has_dirs)
+    err = err or _e2e_scenarios_err(scen) or _e2e_features_err(e2e, scen)
     if err or repo is None:
         return err
     for d in e2e["app_dirs"] + e2e["flows"]:
@@ -63846,6 +63967,12 @@ def _e2e_default_excluded(p):
             or _srcset_sure_test(p))
 
 
+def _e2e_auto_exclude(e2e):
+    """要不要套用預設排除(_e2e_default_excluded):沒寫 exclude 的 Android 才套。那個排除靠 Gradle 的原始碼集命名保證,
+    iOS 沒有這種保證(App/src/testSupport 可以是 App 自己的程式),要略過就在 exclude 明寫。"""
+    return "exclude" not in e2e and _e2e_platform(e2e) != "ios"
+
+
 def _e2e_scope_dirs(e2e):
     """指紋範圍 → (app_dirs, exclude, 驗收素材清單, (驗收素材目錄與門檻檔, flows 集合, flows 最深幾層));
     前三項給算指紋時的 git pathspec,第四項給 _e2e_scope_hit 查表;兩邊共用這一支。"""
@@ -63863,7 +63990,7 @@ def _e2e_scope_hit(p, e2e, dirs=None):
     (計劃〈推送前怎麼按功能判〉:三處各寫一套範圍,接手的人要猜哪一套準;設計審 r3 架構對齊席)。"""
     apps, excl, _mats, (mdirs, fset, fmaxd) = dirs or _e2e_scope_dirs(e2e)
     app = next((d for d in apps if _e2e_under(p, d)), None)
-    inside = app is not None and not (any(_e2e_under(p, x) for x in excl) or ("exclude" not in e2e and _e2e_default_excluded(p)))
+    inside = app is not None and not (any(_e2e_under(p, x) for x in excl) or (_e2e_auto_exclude(e2e) and _e2e_default_excluded(p)))
     return app, inside or any(_e2e_under(p, m) for m in mdirs) or any(x in fset for x in _e2e_prefixes(p, fmaxd))
 
 
@@ -64187,8 +64314,8 @@ def _e2e_judge_visual(e2e, steps, run_dir):
     out = []
     for v in e2e["visual"]:
         st = _e2e_steps(steps, "visual", v)
-        if not st:
-            out.append({"screen": v, "result": "fail", "reason": "沒有比對結果(這個畫面沒跑到)"})
+        if not st:   # iOS:沒跑到就是沒判完(跟流程一樣),中斷或裝不成才不會被說成沒過、按功能跑時也不蓋掉先前的通過;Android 照舊
+            out.append({"screen": v, "result": "unjudged" if steps.get("platform") == "ios" else "fail", "reason": "沒有比對結果(這個畫面沒跑到)"})
             continue
         s = st[-1]
         if s.get("rc") == 0:
@@ -64304,8 +64431,9 @@ def _e2e_judge_macrobench(e2e, steps, notices):
 
 
 def _e2e_tool_problems(steps):
-    """會擋的那幾塊共用的前提:建置、安裝、APK 沒被換掉、沒被中斷 → 問題清單(空=沒問題)。"""
-    probs = []
+    """會擋的那幾塊共用的前提:建置、安裝、App 沒被換掉、沒被中斷 → 問題清單(空=沒問題)。steps 的 apk 欄 iOS 也用
+    (App 套件夾的雜湊);平台跟設定不符的在這之前就擋掉了,所以用字照 steps 的平台。"""
+    probs, plat = [], steps.get("platform")
     for blk in ("build", "install"):
         st = _e2e_steps(steps, blk)
         if not st:
@@ -64315,9 +64443,9 @@ def _e2e_tool_problems(steps):
     apk = steps.get("apk") or {}
     b, i1, i2 = apk.get("built_sha256"), apk.get("installed_sha256_before"), apk.get("installed_sha256_after")
     if not (b and i1 and i2):
-        probs.append("APK 的 sha256 沒記全(建出的、裝上去的、記憶體塊後再讀的)")
+        probs.append(f"{_e2e_word(plat, 'hash')} 沒記全(建出的、裝上去的、{_e2e_word(plat, 'last')})")
     elif not b == i1 == i2:
-        probs.append("裝置上的 APK 跟建出來的不同,或在驗收中途被換掉")
+        probs.append(f"{_e2e_word(plat, 'on')} 跟建出來的不同,或在驗收中途被換掉")
     if steps.get("interrupted"):
         probs.append("這次驗收被中斷")
     return probs
@@ -64570,8 +64698,8 @@ def _e2e_wrong_root(root):
         return None
 
 
-def _e2e_wrong_root_blocked(root, what="實機驗收的設定、素材(.maestro)與紀錄"):
-    """實機驗收六個子指令與 lumos macrobench(每一種模式)開頭各問一次:站錯資料夾就講該到哪裡跑、回 True(呼叫端回 2)。
+def _e2e_wrong_root_blocked(root, what="端到端驗收的設定、素材(.maestro)與紀錄"):
+    """端到端驗收六個子指令與 lumos macrobench(每一種模式)開頭各問一次:站錯資料夾就講該到哪裡跑、回 True(呼叫端回 2)。
     what:「什麼以 git 根為準」那一段,各呼叫端講自己的東西(macrobench 傳效能設定與門檻檔;
     [[Projects/多平台寫法讀設定與站錯資料夾小修_計劃]] 範圍 2)。"""
     top = _e2e_wrong_root(root)
@@ -64610,6 +64738,7 @@ def _e2e_judge_partial(root, run_dir, steps):
         err = f"steps.json 的 selection 欄看不懂:{sel!r}"
     if err is None and any(fc.partition(".")[2] not in ((e2e.get("features") or {}).get(fc.partition(".")[0]) or {}).get("cases", {}) for fc in sel["cases"]):
         err = f"steps.json 挑到的情境 {'、'.join(sel['cases'])} 有的已經不在功能對照表裡(開跑後改了設定)"
+    err = err or _e2e_platform_mismatch(steps, e2e)
     if err:
         _say_block(err)
         return 2, None, err
@@ -64622,7 +64751,7 @@ def _e2e_judge_partial(root, run_dir, steps):
     print(f"(按功能跑:{'、'.join(sel['cases'])})")
     if sel.get("unmatched"):
         print(f"  ! 這些改到的檔沒有對應功能(推送前的整套跑照樣會驗到):{_out_clean('、'.join(sel['unmatched']), 2000)}")
-    _e2e_print_runs(runs)
+    _e2e_print_runs(runs, _e2e_word(_e2e_platform(e2e), "title"))
     word = {"pass": "通過", "fail": "沒過", "unjudged": "沒判完"}
     for fc, v in cases.items():
         bad = [f"{i['kind']} {i['name']}" for i in v["items"] if i["result"] != "pass"]
@@ -64698,6 +64827,7 @@ def _e2e_feature_record(root, steps, e2e, cases, runs):
         return
     ended = steps.get("ended") or _e2e_now()
     kept = []
+    where = _e2e_ios_run_fields(steps)   # 推送可以只靠按功能的那幾筆放過,所以每一筆都帶在哪裡驗的
 
     def _put(rec):
         fr = rec.setdefault("feature_runs", {})
@@ -64706,19 +64836,24 @@ def _e2e_feature_record(root, steps, e2e, cases, runs):
             if _e2e_keep_old(fr.get(fc) or {}, v, ended):
                 kept.append(fc)
                 continue
-            fr[fc] = dict(v, run_id=steps.get("run_id"), ended=ended, commit=head)
+            fr[fc] = dict(v, run_id=steps.get("run_id"), ended=ended, commit=head, **where)
         rec["history"].append({"kind": "feature", "cases": list(cases), "result": runs["result"],
                                "run_id": steps.get("run_id"), "ended": ended})
     p, werr = _e2e_record_update(root, fp, _put)
     if werr:
         print(f"提醒:{werr}", file=sys.stderr)
         return
-    rel = os.path.relpath(p, root)
+    rel, title = os.path.relpath(p, root), _e2e_word(_e2e_platform(e2e), "title")
     got = "、".join(f"{k} {v['result']}" for k, v in cases.items() if k not in kept)
     if kept:
         print(f"這一版已有比較完整或比較新的結果,這次的沒蓋掉它(這次的結果在本機總表):{'、'.join(kept)}")
     print(f"按功能的結果寫進查證紀錄 {rel}(指紋 {fp[:12]}{(',' + got) if got else ''});"
-          f"推送前要提交它:git add {shlex.quote(rel)} && git commit -m \"chore: 記錄 Android 端到端驗收\"")
+          f"推送前要提交它:git add {shlex.quote(rel)} && git commit -m \"chore: 記錄 {title}\"")
+
+
+def _e2e_ios_run_fields(steps):
+    """iOS 的結果在紀錄裡多寫的兩欄(平台、整個裝置欄);Android 的紀錄不加、回空的。"""
+    return {"platform": "ios", "device": steps.get("device") or {}} if steps.get("platform") == "ios" else {}
 
 
 def _e2e_stab_by_name(e2e, steps, names, notices):
@@ -64753,7 +64888,7 @@ def _e2e_evaluate_selected(e2e, steps, run_dir, sel):
 
 
 def _e2e_history_append(root, steps, runs, mode, blocked=None, run_dir=None):
-    """本機總表 .lumos/artifacts/android/history.jsonl 加一行(單源計劃〈檢測紀錄〉):整套或按功能、過或沒過、
+    """本機總表(_e2e_history_rel,位置照工作目錄設定的平台)加一行(單源計劃〈檢測紀錄〉):整套或按功能、過或沒過、
     判定擋下(blocked 是原因;runs 是 None 時 result 也是 None)都記。追加走本機帳共用的 _local_ledger_append,
     上一次寫一半(帳尾沒換行)先補一個換行。寫不進去只提醒、不改判定結果(總表是方便查歷史,不是推送前檢查的依據)。"""
     import json
@@ -64772,7 +64907,7 @@ def _e2e_history_append(root, steps, runs, mode, blocked=None, run_dir=None):
             "dirty": steps.get("dirty"), "mode": sel.get("mode", "partial") if mode == "partial" else "full",
             "cases": sel.get("cases", []), "result": (runs or {}).get("result"), "items": items,
             "perf": blocks.get("macrobench"), "notices": (runs or {}).get("notices", []),
-            "evidence": str(Path(".lumos") / "artifacts" / "android" / str(rid))}
+            "evidence": f"{_e2e_artifacts_rel(steps.get('platform'))}/{rid}"}
     if blocked:
         line["blocked"] = blocked
     if isinstance((runs or {}).get("cases"), dict):   # 按功能跑:每個情境自己的項目,history --case 只列那個情境的
@@ -64781,10 +64916,11 @@ def _e2e_history_append(root, steps, runs, mode, blocked=None, run_dir=None):
         line["case_results"] = {fc: {"result": v["result"], "items": [
             dict(i, flaky=True) if i.get("kind") == "ui" and _e2e_norm(i.get("name")) in shaky else i for i in v["items"]]}
             for fc, v in runs["cases"].items()}
-    p = Path(root) / E2E_HISTORY_REL
+    hrel = _e2e_history_rel(_e2e_worktree_platform(root))
+    p = Path(root) / hrel
     text = json.dumps(line, ensure_ascii=False) + "\n"
     try:
-        bad = _repo_path_unsafe(root, E2E_HISTORY_REL)   # .lumos、artifacts 任一層是捷徑就不跟過去寫(同查證紀錄)
+        bad = _repo_path_unsafe(root, hrel)   # .lumos、artifacts 任一層是捷徑就不跟過去寫(同查證紀錄)
         if not bad:
             p.parent.mkdir(parents=True, exist_ok=True)
         ok = not bad and _local_ledger_append(p, ("\n" if _ledger_tail_needs_newline(p) else "") + text)
@@ -64920,7 +65056,7 @@ def _e2e_history_cmd(root, feature=None, case=None, last=20, flaky=False):
     root = Path(root).resolve()
     if _e2e_wrong_root_blocked(root):
         return 2
-    p = root / E2E_HISTORY_REL
+    p = root / _e2e_history_rel(_e2e_worktree_platform(root))
     if not p.is_file():
         print("還沒有檢測紀錄(範本腳本跑過一次就會有)")
         return 0
@@ -64941,7 +65077,6 @@ def _e2e_history_cmd(root, feature=None, case=None, last=20, flaky=False):
 
 E2E_GATE_BUDGET_SEC = _SECEV_BUDGET_SEC   # 整道判定的時間預算,照安全證據閘(計劃〈資料怎麼流〉第 4 步)
 E2E_FP_RE = re.compile(r"[0-9a-f]{64}")
-E2E_RUN_CMD = "sh scripts/templates/android-e2e-run.sh"
 E2E_BASELINE_DIR = ".maestro/baseline"   # 截圖基準圖:每個畫面一張 <畫面名>.png(toolkit 的 visual-check.sh 照這個位置找)
 
 
@@ -65095,10 +65230,12 @@ def _e2e_case_covered(v, c):
     return [f"{k} {n}" for k, n in want if (k, n) not in got]
 
 
-def _e2e_gate_changed(root, base, sha, deadline):
-    """分岔點到被推送提交改到的檔(相對專案根)。只列檔、不查檔名:檔名帶控制字元的源頭擋留在 _e2e_gate_need,
+def _e2e_gate_changed(root, base, sha, deadline, e2e=None):
+    """分岔點到被推送提交改到的檔(相對專案根)。iOS 帶 --ignore-submodules=none:.gitmodules 可以把子模組設成不列出差異,
+    不帶的話換了指標整個看不到(Android 的指令不動)。只列檔、不查檔名:檔名帶控制字元的源頭擋留在 _e2e_gate_need,
     模組檢查(_e2e_gate_modules)不因檔名擋(它的輸出統一在 _e2e_gate_out 清)。git 失敗或逾時 → 擋。"""
-    raw = _nodehome_git(root, "diff", "--no-ext-diff", "--name-only", "-z", "--no-renames", base, sha, timeout=_secev_git_left(deadline))
+    subs = ["--ignore-submodules=none"] if _e2e_platform(e2e) == "ios" else []
+    raw = _nodehome_git(root, "diff", "--no-ext-diff", "--name-only", "-z", "--no-renames", *subs, base, sha, timeout=_secev_git_left(deadline))
     if raw is None:
         _e2e_gate_block("列不出這次改了哪些檔(git diff 失敗或逾時)")
     return _nodehome_split_z(raw)
@@ -65118,10 +65255,16 @@ def _e2e_uncovered_modules(files, e2e, build_dirs):
         m = _gradle_module_of(build_dirs, f)
         if m is None or m in out:
             continue
-        if any(d in non and (m == d or _e2e_under(d, m)) for d in _e2e_prefixes(f, E2E_PATH_DEPTH_MAX)):
+        if _e2e_non_app_covers(f, m, non):
             continue
         out[m] = f
     return out
+
+
+def _e2e_non_app_covers(f, m, non):
+    """non_app_dirs(non:正規化過的集合)免不免除這支檔,m 是它所屬的模組資料夾(None=不屬於任何模組):一項只管到它底下的下一個模組為止,
+    寫 Packages 不會把自己是模組的 Packages/Pay 一起消音;不屬於任何模組的檔,被哪一項包住就免除。Gradle 與 iOS 兩邊共用。"""
+    return any(d in non and (m is None or _e2e_under(d, m)) for d in _e2e_prefixes(f, E2E_PATH_DEPTH_MAX))
 
 
 def _e2e_root_has_app(r, e2e):
@@ -65177,7 +65320,7 @@ def _e2e_gate_modules(root, base, sha, e2e, deadline):
     Projects/影響全部的建置檔改了要講_計劃)。只看改到的檔:沒改到的模組不吵。模組怎麼認見 _gradle_module_of;
     建置根只看設定檔在不在與資料夾是不是叫 buildSrc(_gradle_build_roots),不讀設定檔內容。提交樹只問一次。"""
     dirs = _e2e_scope_dirs(e2e)
-    no_excl = "exclude" not in e2e
+    no_excl = _e2e_auto_exclude(e2e)
     rest = []
     for i, f in enumerate(_e2e_gate_changed(root, base, sha, deadline)):
         if i % 1000 == 0:
@@ -65207,7 +65350,8 @@ def _e2e_unlistable(rel):
     return _e2e_relpath_err(rel, "路徑") is not None or _e2e_norm(rel) != rel
 
 
-_E2E_UNLISTABLE_FIX = "先改檔名或搬位置再推(要重新驗收、而且它的上層資料夾寫得進設定時,也可以把那個資料夾列進 e2e.app_dirs)"
+_E2E_RENAME_FIX = "先改檔名或搬位置再推"   # iOS 只印這一句:它的上層資料夾本來就在同一則訊息的兩條出路裡
+_E2E_UNLISTABLE_FIX = _E2E_RENAME_FIX + "(要重新驗收、而且它的上層資料夾寫得進設定時,也可以把那個資料夾列進 e2e.app_dirs)"
 # ↑ 寫不進兩張清單的建置檔的出口:原因句與「接下來」印同一句。上層資料夾那條路帶條件:專案根的檔沒有上層資料夾、
 #   上層資料夾自己也可能寫不進(代碼審 code-影響全部的建置檔改了要講 r3 F2)。
 
@@ -65252,6 +65396,109 @@ def _e2e_gate_uncovered_block(hit, bfiles, sha):
                     commit=sha, gate_code=classes[0], gate_classes=classes, **kw)
 
 
+def _e2e_ios_tree(root, rev, deadline):
+    """提交 rev 的整棵樹 → (在的檔與資料夾集合, 模組資料夾集合, 子模組集合);git 失敗或逾時 → None。
+    模組資料夾=有 Package.swift 的資料夾(不含專案根),加上子模組自己:父專案只有一筆指標,看不到裡面有沒有 Package.swift。
+    整棵列、不帶 pathspec:要同時問「資料夾還在不在」,而 ls-tree 給了父資料夾又給子路徑時不會印父資料夾那一筆。"""
+    listed = _ls_tree_items(root, rev, timeout=_secev_git_left(deadline))
+    if listed is None:
+        return None
+    live, mods, links = set(), set(), set()
+    for pb, (mode, _oid) in listed.items():
+        p = os.fsdecode(pb)
+        live.add(p)
+        d = p.rpartition("/")[0]
+        while d and d not in live:
+            live.add(d)
+            d = d.rpartition("/")[0]
+        if mode == "160000":
+            links.add(p)
+        elif mode in _CD_REG_MODES and p.endswith("/Package.swift"):
+            mods.add(p.rpartition("/")[0])
+    return live, mods | links, links
+
+
+def _e2e_ios_exempt(f, non, tree):
+    """non_app_dirs 免不免除這支檔(規則見 _e2e_non_app_covers;模組=套件或子模組)。"""
+    return _e2e_non_app_covers(f, _e2e_ios_module(f, tree), non)
+
+
+def _e2e_ios_module(f, tree):
+    _live, mods, links = tree
+    return f if f in links else _gradle_module_of(mods, f)
+
+
+def _e2e_ios_known(f, e2e, dirs, non, tree):
+    """這支檔照那一份設定歸過類沒有:app_dirs 包住(含被 exclude 扣掉的)、驗收素材,或 non_app_dirs 免除。"""
+    app, inside = _e2e_scope_hit(f, e2e, dirs)
+    return app is not None or inside or _e2e_ios_exempt(f, non, tree)
+
+
+def _e2e_gate_uncovered_ios(root, base, sha, e2e, base_e2e, deadline):
+    """iOS:這次改到的檔有沒有落在驗收設定沒涵蓋的地方,有就擋(取代 Gradle 那兩條;Projects/iOS端到端驗收_計劃〈推送前〉)。
+    不照副檔名猜它進不進 App:開源專案裡 JS、Kotlin、字型都會編進去,猜漏一種就是改了 App 卻不用驗。只先扣掉第一段以點開頭的與 .md。
+    刪掉的檔:上層還有資料夾留著才擋(一層都不剩時,不存在的資料夾寫不進設定),而且照分岔點的設定歸過類的不擋。"""
+    dirs = _e2e_scope_dirs(e2e)
+    rest = []
+    for i, f in enumerate(_e2e_gate_changed(root, base, sha, deadline, e2e)):
+        if i % 1000 == 0:
+            _secev_deadline_check(deadline)
+        app, inside = _e2e_scope_hit(f, e2e, dirs)
+        if app is None and not inside and not f.startswith(".") and not f.lower().endswith((".md", ".markdown")):
+            rest.append(f)
+    if not rest:
+        return
+    tree = _e2e_ios_tree(root, sha, deadline)
+    if tree is None:
+        _e2e_gate_block("列不出被推送提交的檔案樹(git 失敗或逾時)", commit=sha)
+    non = {_e2e_norm(x) for x in e2e.get("non_app_dirs") or []}
+    rest = [f for f in rest if not _e2e_ios_exempt(f, non, tree)]
+    gone = {f for f in rest if f not in tree[0]}
+    if gone and isinstance(base_e2e, dict):   # 分岔點有設定時才問它;走到這裡它一定也是 iOS 的(換平台在前面擋掉了)
+        gone_known = _e2e_ios_known_at_base(root, base, base_e2e, gone, deadline)
+        rest = [f for f in rest if f not in gone_known]
+    # 刪掉的檔:第一層資料夾不在了=上層一層都沒留下;根層的檔刪掉也走這裡(沒有上層資料夾)。還在的檔,第一層一定在樹裡
+    rest = [f for f in rest if f.partition("/")[0] in tree[0]]
+    if rest:
+        _e2e_gate_uncovered_ios_block(sorted(rest), gone, non, tree, sha)
+
+
+def _e2e_ios_known_at_base(root, base, base_e2e, files, deadline):
+    """刪掉的檔裡,照分岔點的設定(與那棵樹的模組邊界)已經歸過類的 → 集合。刪掉或改名一個列過的套件時,設定那一項要跟著拿掉,
+    只看這一版的設定會反過來說它沒列。分岔點的設定不合格就當沒歸過類。"""
+    if _e2e_cfg_err(base_e2e, None, False) is not None:
+        return set()
+    tree = _e2e_ios_tree(root, base, deadline)
+    if tree is None:
+        _e2e_gate_block("列不出分岔點的檔案樹(git 失敗或逾時)")
+    dirs, non = _e2e_scope_dirs(base_e2e), {_e2e_norm(x) for x in base_e2e.get("non_app_dirs") or []}
+    return {f for f in files if _e2e_ios_known(f, base_e2e, dirs, non, tree)}
+
+
+def _e2e_gate_uncovered_ios_block(files, gone, non, tree, sha):
+    """沒涵蓋的檔分組擋下:屬於套件或子模組的列那個資料夾,其餘列第一層(刪掉的也一樣,那一層一定還在);每組附一支例檔與支數。
+    不逐檔列:一個大資料夾會把名額佔滿,其他的要下一次推送才看得到。"""
+    groups = {}
+    for f in files:
+        groups.setdefault(_e2e_ios_module(f, tree) or f.partition("/")[0], []).append(f)
+
+    def show(g):
+        fs = groups[g]
+        bits = ([f"{len(fs)} 支"] if len(fs) > 1 else []) + ([] if fs == [g] else [f"例:{fs[0]}{' 已刪掉' if fs[0] in gone else ''}"])
+        if any(d in non for d in _e2e_prefixes(g, E2E_PATH_DEPTH_MAX) if d != g):
+            bits.append("它自己是套件或子模組,外層那一項管不到它,要列它自己")
+        return g + (f"({','.join(bits)})" if bits else "")
+    names = sorted(groups)
+    parts = [f"這次改到的檔驗收設定沒涵蓋:{_e2e_shown(names, '組', show)};會進 App 的把資料夾或檔加進 .lumos/macrobench.json 的 e2e.app_dirs"
+             "(加了要重新驗收),不進 App 的(工具、說明、腳本)加進 e2e.non_app_dirs(不用重新驗收)"]
+    kw, bad = {}, [g for g in names if _e2e_unlistable(g)]
+    if bad:   # 排在最前面的理由同 _e2e_gate_uncovered_block:整句會被輸出上限截掉尾巴
+        parts.insert(0, f"有幾個的檔名或路徑設定不收(或收了也比不到)、兩張清單都寫不進去,{_E2E_RENAME_FIX}:{_e2e_shown(bad, '個')}")
+        kw["unlistable_files"] = bad
+    _e2e_gate_block(";".join(parts) + ";主線已經把它列進設定的話,先把主線合進來;這一步放行指令放不掉",
+                    commit=sha, gate_code="uncovered-file", gate_classes=["uncovered-file"], uncovered_files=files, **kw)
+
+
 def _e2e_gate_need(root, base, sha, e2e, base_full, full, deadline):
     """按功能那條路:這次改動要整套,還是要哪些情境(計劃〈推送前怎麼按功能判〉第 3、4 步)
     → ("full", [原因…]) 或 ("cases", [要驗的 功能.情境], [只列效能、不用驗的 功能.情境])。"""
@@ -65261,7 +65508,7 @@ def _e2e_gate_need(root, base, sha, e2e, base_full, full, deadline):
     if e2e.get("stability") and _e2e_mem_canon(base_full) != _e2e_mem_canon(full):
         return "full", ["記憶體設定(stability 段或 stability_scenarios)跟分岔點不一樣"]
     dirs = _e2e_scope_dirs(e2e)
-    allf = _e2e_gate_changed(root, base, sha, deadline)
+    allf = _e2e_gate_changed(root, base, sha, deadline, e2e)
     weird = [f for f in allf if _path_special_chars(f, surrogate=False)]
     if weird:   # 源頭擋:檔名帶控制字元或看不見的字元時判不清、也不把它印出來(代碼審 r5 資安、正確性席:下游輸出點逐一清每輪都漏)
         _e2e_gate_block(f"這次改到的檔有 {len(weird)} 支檔名帶控制字元或看不見的字元:先改名再推(擋下訊息不印這種檔名)", commit=sha)
@@ -65369,13 +65616,25 @@ def _e2e_parent(root, sha, deadline):
     return "", None
 
 
-def _e2e_gate_uses(root, sha, pushed_branch, deadline):
-    """被推送提交的設定 → (整份, e2e 段);被推送提交與主線候選都沒有 e2e 段 → 這個專案不用 E2E(輸出一字不變)。"""
+def _e2e_gate_mainline_platform(root, pushed_branch, deadline):
+    """被推送提交的設定讀不懂、認不出平台時,印訊息的字照主線的給 → 平台;主線也看不出是 None(呼叫端留著工作目錄的那個)。"""
+    for _n, s in _secev_mainline_cands(root, pushed_branch, deadline)[0]:
+        mf = _e2e_tree_json(root, s, ".lumos/macrobench.json", deadline)[0]
+        if (mf or {}).get("e2e"):
+            return _e2e_platform(mf["e2e"])
+    return None
+
+
+def _e2e_gate_uses(root, sha, pushed_branch, deadline, seen):
+    """seen(字典)記下這次看到的平台,給印訊息用:被推送提交有 e2e 段就照它,沒有就照主線或上一版的。
+    被推送提交的設定 → (整份, e2e 段);被推送提交與主線候選都沒有 e2e 段 → 這個專案不用 E2E(輸出一字不變)。"""
     pushed_full, perr, _t = _e2e_tree_json(root, sha, ".lumos/macrobench.json", deadline)
     if perr:
+        seen["platform"] = _e2e_gate_mainline_platform(root, pushed_branch, deadline) or seen["platform"]
         _e2e_gate_block(f"被推送提交的 macrobench.json {perr}")
     pushed_e2e = (pushed_full or {}).get("e2e")
     if pushed_e2e:
+        seen["platform"] = _e2e_platform(pushed_e2e)
         return pushed_full, pushed_e2e
     cands, cerr = _secev_mainline_cands(root, pushed_branch, deadline)
     found = False
@@ -65383,13 +65642,15 @@ def _e2e_gate_uses(root, sha, pushed_branch, deadline):
         mf, merr, _t = _e2e_tree_json(root, s, ".lumos/macrobench.json", deadline)
         if merr:
             _e2e_gate_block(f"主線候選的 macrobench.json {merr}")
-        found = found or bool((mf or {}).get("e2e"))
+        if (mf or {}).get("e2e") and not found:
+            found, seen["platform"] = True, _e2e_platform(mf["e2e"])
     if not found and (cerr or not cands) and pushed_full is None:
         # 主線候選查不到(查詢失敗或一個都沒有)、被推送提交又整個沒有設定檔:上一版有 e2e 段就是這次刪掉了;上一版判不出(git 失敗、
         # 淺層 clone 截斷)也擋,判不清就擋(代碼審 code-e2e-gate r3 資安席、r5 邊界席)
         parent, gerr = _e2e_parent(root, sha, deadline)
         prev, _perr, _t = _e2e_tree_json(root, parent, ".lumos/macrobench.json", deadline) if parent else (None, None, False)
         if gerr or _perr or (prev or {}).get("e2e"):
+            seen["platform"] = _e2e_platform((prev or {}).get("e2e"))
             _e2e_gate_block(f"查不到主線({cerr or '一個主線候選都沒有'}),而{gerr or '這個提交拿掉了上一版還有的 macrobench.json 驗收設定'}")
     if not found and not (cerr and pushed_full is not None):
         _e2e_gate_done("none")
@@ -65419,6 +65680,23 @@ def _e2e_gate_mainline(root, sha, pushed_branch, range_start, deadline):
     return ml_full, ml_e2e, base
 
 
+def _e2e_gate_platform_switch(base_e2e, e2e, sha):
+    """分岔點與這一版的平台不同 → 擋。原本那個平台的流程與要求,新平台怎麼跑都補不齊;不擋在這裡的話,訊息會叫人把設定改回去。
+    有一端沒有 e2e 段就不比,由呼叫端照既有的判。"""
+    if base_e2e and e2e and _e2e_platform(base_e2e) != _e2e_platform(e2e):
+        was, now = (_e2e_word(_e2e_platform(x), "name") for x in (base_e2e, e2e))
+        _e2e_gate_block(f"這個提交把端到端驗收換了平台(分岔點是 {was},這一版是 {now}):兩個平台的紀錄不能互相頂替;"
+                        "刻意換的那一次推送用 LUMOS_SKIP_ANDROID_E2E=1 關掉,合進主線後就照新平台判", commit=sha, platform_switched=True)
+
+
+def _e2e_gate_uncovered(root, base, sha, e2e, base_e2e, deadline):
+    """這次改到、驗收設定卻沒涵蓋的東西 → 擋:iOS 認檔,Android 認 Gradle 模組與建置檔。"""
+    if _e2e_platform(e2e) == "ios":
+        _e2e_gate_uncovered_ios(root, base, sha, e2e, base_e2e, deadline)
+    else:
+        _e2e_gate_modules(root, base, sha, e2e, deadline)
+
+
 def _e2e_gate_fps(root, base, sha, pushed, ml, base_full, deadline):
     """兩端指紋(同一份設定:被推送提交的 e2e 段,沒有就用主線版的)→ (選檔設定, 整份設定, 被推送提交的指紋)。
     pushed、ml 各是 (整份, e2e 段)。兩端指紋相同、而且分岔點的設定也一樣 → 不要求;被推送提交沒有 e2e 段 → 擋
@@ -65430,12 +65708,13 @@ def _e2e_gate_fps(root, base, sha, pushed, ml, base_full, deadline):
                            scen=pushed[0].get("stability_scenarios"))
         if err:
             _e2e_gate_block(f"被推送提交的 e2e 段不合格:{err}")
+    base_e2e = (base_full or {}).get("e2e")
+    _e2e_gate_platform_switch(base_e2e, pushed[1], sha)
     sel_full, sel = pushed if pushed[1] else ml
     fp_base, ferr = _e2e_fingerprint(root, base, sel, sel_full, allow_missing=True, deadline=deadline)
     fp, ferr2 = (None, None) if ferr else _e2e_fingerprint(root, sha, sel, sel_full, deadline=deadline)
     if ferr or ferr2:
         _e2e_gate_block(ferr or ferr2)
-    base_e2e = (base_full or {}).get("e2e")
     # 跟被推送提交自己的設定比(不是跟算指紋用的那份:被推送提交沒有 e2e 段時那份是主線版的,比了永遠一樣)。
     # 兩端都沒有 e2e 段(主線採用 E2E 之前分出去的舊分支)也算一樣:只改文件的舊分支不要求(代碼審 code-e2e-gate r2 正確性、通才席)
     same_e2e = ((base_e2e is None and not pushed[1])
@@ -65448,7 +65727,7 @@ def _e2e_gate_fps(root, base, sha, pushed, ml, base_full, deadline):
         if e1 or e2 or mb != mh:
             _e2e_gate_block("這一版的驗收設定跟主線不一樣,照主線的範圍看這次改到了要驗收的檔:先把主線合進來再驗收", commit=sha, merge_main=True)
     if pushed[1]:   # 排在主線那一擋之後:主線已經把模組列進設定的舊分支該先合主線;排在判不用驗之前:沒涵蓋的模組本來就不在指紋裡
-        _e2e_gate_modules(root, base, sha, pushed[1], deadline)
+        _e2e_gate_uncovered(root, base, sha, pushed[1], base_e2e, deadline)
     if fp == fp_base and same_cfg:
         _e2e_gate_done("not-required", "App 程式、驗收素材與驗收設定都跟分岔點一樣", fp=fp)
     if not pushed[1] and base_e2e:
@@ -65683,11 +65962,11 @@ def _e2e_gate_escape():
     return None
 
 
-def _e2e_gate_body(root, sha, pushed_branch, range_start, deadline):
+def _e2e_gate_body(root, sha, pushed_branch, range_start, deadline, seen):
     """推送前判定的本體(單源計劃〈資料怎麼流〉第 4 步與〈推送前怎麼按功能判〉):照順序走各階段,
-    每個階段要提早結束(擋下、不跑、不要求、放行)就丟 _E2eGateStop。"""
+    每個階段要提早結束(擋下、不跑、不要求、放行)就丟 _E2eGateStop。seen 見 _e2e_gate_uses。"""
     sha = _e2e_gate_resolve(root, sha, deadline)
-    pushed = _e2e_gate_uses(root, sha, pushed_branch, deadline)
+    pushed = _e2e_gate_uses(root, sha, pushed_branch, deadline, seen)
     esc = _e2e_gate_escape()
     if esc:
         return esc
@@ -65715,15 +65994,16 @@ def _e2e_gate_body(root, sha, pushed_branch, range_start, deadline):
 
 
 def _e2e_gate_evaluate(root, sha, pushed_branch=None, range_start=None, budget=None):
-    """code-loop check 的 Android E2E 判定(單源 Projects/Android端到端驗收_計劃〈資料怎麼流〉第 4 步):判不清就擋,不走 fail-open。
+    """code-loop check 的端到端驗收判定(單源 Projects/Android端到端驗收_計劃〈資料怎麼流〉第 4 步):判不清就擋,不走 fail-open。
     整道 60 秒預算(照安全證據閘);用完、或內部出錯都擋並說原因。"""
     import time
     b = E2E_GATE_BUDGET_SEC if budget is None else budget   # 呼叫時才讀常數:測試在行程內改得到(照安全證據閘的 _SECEV_BUDGET_SEC)
     deadline = time.monotonic() + b
     timeout = _e2e_gate_out("blocked", f"判定超過 {b:g} 秒還沒算完(git 太慢或檔案樹太大);這一次先關掉:LUMOS_SKIP_ANDROID_E2E=1 git push",
                             gate_code="evaluation_timeout")
+    seen = {"platform": _e2e_worktree_platform(root)}   # 還沒讀到設定就擋下或逾時的,先照工作目錄的平台給字
     try:
-        out = _e2e_gate_body(Path(root), sha, pushed_branch, range_start, deadline)
+        out = _e2e_gate_body(Path(root), sha, pushed_branch, range_start, deadline, seen)
     except _E2eGateStop as e:
         # 預算用完時 git 呼叫回「失敗」(沒時間就不跑):那時擋下的原因一律講成逾時,不讓人以為是提交或紀錄壞了
         out = timeout if e.out["status"] == "blocked" and time.monotonic() >= deadline else e.out
@@ -65734,7 +66014,10 @@ def _e2e_gate_evaluate(root, sha, pushed_branch=None, range_start=None, budget=N
                             gate_code="evaluation_error")
     # 前段(讀要推的提交、讀設定)就擋下或逾時時,CI 與環境變數的出口照樣有效:擋下訊息叫人設的變數要真的關得掉
     # (代碼審 code-e2e-gate r1 通才、邊界、正確性、合約席;本體讀完設定之後也先看這兩個出口)
-    return (_e2e_gate_escape() or out) if out["status"] == "blocked" else out
+    out = (_e2e_gate_escape() or out) if out["status"] == "blocked" else out
+    if seen.get("platform") == "ios" and out["status"] != "none":   # 印訊息的地方照這一欄給字;Android 的結果不多帶,跟原本一樣
+        out["platform"] = "ios"
+    return out
 
 
 def _e2e_who(root):
@@ -65973,7 +66256,8 @@ def _e2e_waive_cmd(root, fp, commit, note, list_mode=False, ack=None, ack_all=Fa
     if err:
         _say_block(err)
         return 2
-    by = _waive_origin_tty(f"確定放行指紋 {fp[:12]}… 這一版的 Android 端到端驗收嗎?[y/N] ")
+    title = _e2e_word(_e2e_worktree_platform(root), "title")
+    by = _waive_origin_tty(f"確定放行指紋 {fp[:12]}… 這一版的 {title}嗎?[y/N] ")
     if by is None:
         return 1
     w = {"by": by, "who": _e2e_who(root) if by == "human" else "ai", "at": _e2e_now(), "note": note.strip(), "acked": by == "human",
@@ -65986,7 +66270,7 @@ def _e2e_waive_cmd(root, fp, commit, note, list_mode=False, ack=None, ack_all=Fa
                         extra={"fingerprint": fp, "by": by})
     rel = os.path.relpath(p, root)
     print(f"放行記在 {rel}({'人放的' if by == 'human' else 'AI 放的:沒有互動終端'});推送前要提交它:"
-          f"git add {shlex.quote(rel)} && git commit -m \"chore: 放行 Android 端到端驗收\"")
+          f"git add {shlex.quote(rel)} && git commit -m \"chore: 放行 {title}\"")
     if by == "ai":
         print("這筆是 AI 放行:推送、lumos doctor 與開場提示會一直列出來,直到人用 lumos android-e2e waive --ack 看過。")
     return 0
@@ -66094,7 +66378,7 @@ def _e2e_coverage_input(root, changed, timeout=120):
     檔案清單預設是工作目錄已追蹤的檔(git ls-files,帶 pathspec 只列 app_dirs),--changed 時是 --changed 挑功能那一份改動清單。"""
     e2e, _scen, err = _e2e_worktree_e2e(root)
     if err is None and not e2e.get("features"):
-        err = "e2e 段沒有 features(功能對照表);先補,見 Projects/Android端到端驗收_計劃〈按功能與使用情境跑〉"
+        err = f"e2e 段沒有 features(功能對照表);先補,見 {_e2e_word(_e2e_platform(e2e), 'doc')}"
     if err:
         return None, None, "", err
     if changed:
@@ -66255,6 +66539,8 @@ def _e2e_judge_target(root, steps, serr):
         cerr = "HEAD 的 macrobench.json 沒有 e2e 段"
     if cerr is None:
         cerr = _e2e_cfg_err(e2e, full.get("stability"), bool(full.get("results_dirs")), scen=full.get("stability_scenarios"))
+    if cerr is None and isinstance(steps, dict) and serr is None:
+        cerr = _e2e_platform_mismatch(steps, e2e)
     fp, ferr = _e2e_fingerprint(root, head, e2e, full) if cerr is None else (None, None)
     return head, e2e, (full or {}).get("stability_scenarios"), fp, serr or cerr or ferr
 
@@ -66281,7 +66567,7 @@ def _e2e_judge_cmd(root, run_dir, precheck_only=False, no_record=False, history=
         _say_block(err) if err else print("工作目錄乾淨,可以開跑。")
         return 2 if err else 0
     if not run_dir:
-        _say_block("要給 run 目錄(範本腳本印的那個 .lumos/artifacts/android/<run-id>),或用 --precheck 只看能不能開跑")
+        _say_block(f"要給 run 目錄(範本腳本印的那個 {_e2e_artifacts_rel(_e2e_worktree_platform(root))}/<run-id>),或用 --precheck 只看能不能開跑")
         return 2
     run_dir = Path(run_dir).resolve()
     steps, serr = _e2e_load_json(run_dir / "steps.json")
@@ -66297,7 +66583,8 @@ def _e2e_judge_cmd(root, run_dir, precheck_only=False, no_record=False, history=
     runs = _e2e_evaluate(e2e, steps, run_dir, scen)
     dev = steps.get("device") or {}
     runs.update(run_id=steps.get("run_id"), started=steps.get("started"), ended=steps.get("ended") or _e2e_now(),
-                device_model=dev.get("model"), android_release=dev.get("release"), apk=steps.get("apk"), commit=head)
+                **(_e2e_ios_run_fields(steps) or {"device_model": dev.get("model"), "android_release": dev.get("release")}),
+                apk=steps.get("apk"), commit=head)
 
     def _put(rec):
         rec["runs"] = runs
@@ -66305,21 +66592,22 @@ def _e2e_judge_cmd(root, run_dir, precheck_only=False, no_record=False, history=
     p, werr = _e2e_record_update(root, fp, _put)
     if werr:
         return _e2e_full_blocked(root, steps, runs, werr, history, run_dir)
-    _e2e_print_runs(runs)
+    title = _e2e_word(_e2e_platform(e2e), "title")
+    _e2e_print_runs(runs, title)
     if history:
         _e2e_history_append(root, steps, runs, "full")
     rel = os.path.relpath(p, root)
-    print(f"紀錄寫在 {rel}(指紋 {fp[:12]});推送前要提交它:git add {shlex.quote(rel)} && git commit -m \"chore: 記錄 Android 端到端驗收\"")
+    print(f"紀錄寫在 {rel}(指紋 {fp[:12]});推送前要提交它:git add {shlex.quote(rel)} && git commit -m \"chore: 記錄 {title}\"")
     return 0 if runs["result"] == "pass" else 1
 
 
-def _e2e_print_runs(runs):
+def _e2e_print_runs(runs, title=_E2E_WORDS["android"]["title"]):
     """judge 印給人看的結果。flow 名稱、畫面名、原因、現場路徑、工具問題與提醒都來自設定、steps.json 與它指到的輸出檔,
     每一行印前都過 _out_clean(單一出口,跟 history 與不穩帳點名同一套)。"""
     def say(line):
         print(_out_clean(line, 4000))
     mark = {"pass": "✓", "fail": "✗", "unjudged": "?"}
-    say(f"Android 端到端驗收:{ {'pass': '通過', 'fail': '沒過', 'unjudged': '沒判完'}[runs['result']] }")
+    say(f"{title}:{ {'pass': '通過', 'fail': '沒過', 'unjudged': '沒判完'}[runs['result']] }")
     for p in runs["problems"]:
         say(f"  ? {p}")
     if isinstance(runs["blocks"]["ui"], str):   # 按功能跑沒挑到任何 flow
@@ -117125,7 +117413,7 @@ _CL_KIND_SAY = {
     "lint_new": "這次改動帶進了新的告警",
     "review": "高風險改動沒有有效的代碼審留痕",
     "security_evidence": "資安護欄的證據不合格(或判不清)",
-    "android_e2e": "Android 端到端驗收沒過、沒紀錄(或判不清)",
+    "android_e2e": "端到端驗收沒過、沒紀錄(或判不清)",
 }
 _CL_KIND_SAY_DEFAULT = "代碼審判定擋下(細節在上面)"
 
@@ -117873,7 +118161,7 @@ def _codeloop_e2e_step(repo_root, marker_sha, marker_branch, raw_range):
             rep["ledger"] = ok        # 印的地方(_cl_say_e2e_notes)離這裡遠:寫帳結果跟著同一份驗收結果帶過去
     if rep["status"] != "blocked":
         return None
-    return {"blocked": True, "reason_kind": "android_e2e", "reason": f"Android 端到端驗收:{rep['reason']}", "tier": "unknown",
+    return {"blocked": True, "reason_kind": "android_e2e", "reason": f"{_e2e_word(rep.get('platform'), 'title')}:{rep['reason']}", "tier": "unknown",
             "android_e2e": rep}
 
 
@@ -118629,17 +118917,15 @@ def _cl_say_merge_case(c):
             print(f"      {cmd}", file=sys.stderr)
 
 
-def _cl_say_e2e_block(verdict):
-    """Android 端到端驗收那一道的擋下訊息(三段式:發生什麼 → 為何在意 → 指令獨立一行)。不印 pre-push 記逃逸帳認的那兩串字。"""
-    rep = verdict.get("android_e2e") or {}
-    _say_block(f"Android 端到端驗收——{rep.get('reason', '')}")
-    if rep.get("record"):
-        print(f"  紀錄:{rep['record']}(從被推送的提交讀,不讀工作目錄)", file=sys.stderr)
-    for k, w in (rep.get("bad_cases") or [])[:10]:
-        print(f"  - {k}:{w}", file=sys.stderr)
+def _cl_say_e2e_why(rep, title, kind):
+    """端到端驗收擋下訊息的「在意的原因」:依擋下種類各一句(模組與建置檔可以同時擋下,各印各的)。"""
     if rep.get("removed"):
-        print("在意的原因:主線還要求這個專案做 Android 端到端驗收,這一版卻拿掉了驗收設定;合進主線之後這道就不再跑,所以這一次要明著關掉、留帳。",
+        print(f"在意的原因:主線還要求這個專案做 {title},這一版卻拿掉了驗收設定;合進主線之後這道就不再跑,所以這一次要明著關掉、留帳。",
               file=sys.stderr)
+    elif rep.get("platform_switched"):
+        print("在意的原因:主線要求的是原本那個平台的驗收,換過去之後那一份就沒人驗了;所以換的那一次要明著關掉、留帳。", file=sys.stderr)
+    elif rep.get("uncovered_files"):
+        print(f"在意的原因:這次改到的檔不在驗收設定裡,工具分不出它進不進 App;照舊判成不用驗的話,會進 App 的檔改了也不會要求{kind}。", file=sys.stderr)
     elif rep.get("uncovered_modules") or rep.get("uncovered_build_files"):   # 兩類可以同時擋下,各印各的一句
         if rep.get("uncovered_modules"):
             print("在意的原因:這次改到的模組不在驗收設定裡,工具分不出它進不進 App;照舊判成不用驗的話,會進 App 的模組改了也不會要求實機驗收。",
@@ -118651,7 +118937,19 @@ def _cl_say_e2e_block(verdict):
         print("在意的原因:流程是代理自己寫的,只跑完、不檢查畫面的話 App 壞了照樣綠;新開發的情境要有驗收句、每一句都要有真的跑過的檢查對到,"
               "碰單向門的要人點頭。", file=sys.stderr)
     else:
-        print("在意的原因:這一版的 App 程式或驗收素材跟主線分岔點不一樣,推上去之前要有一份通過(或有人放行)的實機驗收紀錄。", file=sys.stderr)
+        print(f"在意的原因:這一版的 App 程式或驗收素材跟主線分岔點不一樣,推上去之前要有一份通過(或有人放行)的{kind}紀錄。", file=sys.stderr)
+
+
+def _cl_say_e2e_block(verdict):
+    """Android 端到端驗收那一道的擋下訊息(三段式:發生什麼 → 為何在意 → 指令獨立一行)。不印 pre-push 記逃逸帳認的那兩串字。"""
+    rep = verdict.get("android_e2e") or {}
+    title, kind = (_e2e_word(rep.get("platform"), k) for k in ("title", "kind"))
+    _say_block(f"{title}——{rep.get('reason', '')}")
+    if rep.get("record"):
+        print(f"  紀錄:{rep['record']}(從被推送的提交讀,不讀工作目錄)", file=sys.stderr)
+    for k, w in (rep.get("bad_cases") or [])[:10]:
+        print(f"  - {k}:{w}", file=sys.stderr)
+    _cl_say_e2e_why(rep, title, kind)
     print("接下來:", file=sys.stderr)
     _cl_say_e2e_next(rep)
     # 新規則有內容類擋下(零檢查、沒驗收句、沒對到、單向門沒人點頭)時不附放行指令:先把內容改好(放行照樣有效,只是不推薦)
@@ -118665,18 +118963,18 @@ def _cl_say_e2e_block(verdict):
 
 def _cl_say_e2e_next(rep):
     """Android 端到端驗收擋下訊息的「接下來」:依擋下種類給一行指令(拿掉驗收設定那種只有最後那行的環境變數)。"""
-    if rep.get("removed"):
+    if rep.get("removed") or rep.get("platform_switched"):
         return
     if rep.get("newer_schema"):
         print("    lumos update   # 這份紀錄是比較新的 lumos 寫的:更新 lumos 再推,紀錄本身不要動", file=sys.stderr)
     elif rep.get("bad_record"):
         print(f"    修好或刪掉 {rep['record']}(讀不懂的紀錄,放行與重跑都不會覆蓋它);改完提交再推", file=sys.stderr)
-    elif rep.get("uncovered_modules") or rep.get("uncovered_build_files"):
+    elif any(rep.get(k) for k in ("uncovered_files", "uncovered_modules", "uncovered_build_files")):
         _cl_say_e2e_uncovered(rep)
     elif rep.get("merge_main"):
         print("    git merge <主線>   # 或 rebase 到主線;合進來之後才有主線的 e2e 段與驗收設定,驗收與放行才算得出指紋", file=sys.stderr)
     elif rep.get("uncommitted"):
-        print(f"    git add {rep['record']} && git commit -m \"chore: 記錄 Android 端到端驗收\"", file=sys.stderr)
+        print(f"    git add {rep['record']} && git commit -m \"chore: 記錄 {_e2e_word(rep.get('platform'), 'title')}\"", file=sys.stderr)
     elif rep.get("accept_items"):
         _cl_say_e2e_accept(rep)
     elif rep.get("need") == "cases" and (rep.get("bad_cases") or rep.get("cases")):
@@ -118687,7 +118985,10 @@ def _cl_say_e2e_next(rep):
 
 def _cl_say_e2e_uncovered(rep):
     """沒涵蓋的模組與全域建置檔擋下的「接下來」:兩類可以同時擋下,各印各的補法;合主線那一行只印一次。
-    有寫不進清單的建置檔(結果帶 unlistable_build_files)才多印一行出口。"""
+    有寫不進清單的建置檔(結果帶 unlistable_build_files)才多印一行出口。iOS 沒有這兩類,另一支印。"""
+    if rep.get("uncovered_files"):
+        _cl_say_e2e_uncovered_ios(rep)
+        return
     if rep.get("uncovered_modules"):
         print("    會進 App:把模組資料夾加進 .lumos/macrobench.json 的 e2e.app_dirs,提交後重新驗收", file=sys.stderr)
         print("    不進 App(效能測試、說明檔):加進 .lumos/macrobench.json 的 e2e.non_app_dirs,提交後再推(不用重新驗收)", file=sys.stderr)
@@ -118697,6 +118998,15 @@ def _cl_say_e2e_uncovered(rep):
         print("    建置檔確定不影響 App:把這支檔逐一寫進 e2e.non_app_dirs(寫資料夾不算),提交後再推", file=sys.stderr)
     if rep.get("unlistable_build_files"):
         print(f"    原因裡點名「兩張清單都寫不進去」的那幾支:{_E2E_UNLISTABLE_FIX}", file=sys.stderr)
+    print("    主線已經把它列進設定:git merge <主線>   # 或 rebase 到主線", file=sys.stderr)
+
+
+def _cl_say_e2e_uncovered_ios(rep):
+    """iOS 沒涵蓋的檔擋下的「接下來」:兩條出路;有寫不進設定的多印一行。"""
+    print("    會進 App:把資料夾或檔加進 .lumos/macrobench.json 的 e2e.app_dirs,提交後重新驗收", file=sys.stderr)
+    print("    不進 App(工具、說明、腳本):加進 .lumos/macrobench.json 的 e2e.non_app_dirs,提交後再推(不用重新驗收)", file=sys.stderr)
+    if rep.get("unlistable_files"):
+        print(f"    原因裡點名「兩張清單都寫不進去」的那幾個:{_E2E_RENAME_FIX}", file=sys.stderr)
     print("    主線已經把它列進設定:git merge <主線>   # 或 rebase 到主線", file=sys.stderr)
 
 
@@ -118716,7 +119026,7 @@ def _cl_say_e2e_cases(rep):
     """按功能那條路缺的情境 → 一行 --case 指令(最多列 10 個)。"""
     todo = [k for k, _w in rep.get("bad_cases") or []] or rep["cases"]
     more = f"(另有 {len(todo) - 10} 個,看 lumos android-e2e check)" if len(todo) > 10 else ""
-    print("    " + E2E_RUN_CMD + "".join(f" --case {k}" for k in todo[:10]) + f"   # 跑完提交紀錄再推{more}", file=sys.stderr)
+    print("    " + _e2e_word(rep.get("platform"), "run") + "".join(f" --case {k}" for k in todo[:10]) + f"   # 跑完提交紀錄再推{more}", file=sys.stderr)
 
 
 def _cl_say_e2e_full(rep):
@@ -118725,7 +119035,7 @@ def _cl_say_e2e_full(rep):
         print("    git merge <主線>   # 主線的驗收要求比這一版新(照這一版的設定重跑補不到);合進來之後再整套跑", file=sys.stderr)
     elif rep.get("cfg_weakened"):
         print("    # 這一版自己改了 .lumos/macrobench.json 的驗收設定、少了主線還要求的:先改回跟主線一樣,再整套跑", file=sys.stderr)
-    print(f"    {E2E_RUN_CMD}   # 整套跑,跑完提交紀錄再推", file=sys.stderr)
+    print(f"    {_e2e_word(rep.get('platform'), 'run')}   # 整套跑,跑完提交紀錄再推", file=sys.stderr)
 
 
 def _cl_say_e2e_notes():
@@ -118734,12 +119044,12 @@ def _cl_say_e2e_notes():
     rep = getattr(_codeloop_guard_verdict, "last_e2e", None)
     if not rep:
         return
-    st = rep.get("status")
+    st, title = rep.get("status"), _e2e_word(rep.get("platform"), "title")
     if st == "ci":
-        print("  提醒:Android 端到端驗收第一版只在本機推送時判,這次偵測到 CI(CI 或 GITHUB_ACTIONS 有設)所以沒判、已記帳;"
+        print(f"  提醒:{title}第一版只在本機推送時判,這次偵測到 CI(CI 或 GITHUB_ACTIONS 有設)所以沒判、已記帳;"
               "不是在 CI 裡就清掉這兩個變數再推")
     elif st == "skipped-env":
-        print(f"  提醒:Android 端到端驗收這一次沒跑(LUMOS_SKIP_ANDROID_E2E=1,{_skip_env_note(rep.get('ledger'), '已記帳')})")
+        print(f"  提醒:{title}這一次沒跑(LUMOS_SKIP_ANDROID_E2E=1,{_skip_env_note(rep.get('ledger'), '已記帳')})")
     elif st == "pass-by-feature":
         print(f"  提醒:按功能放行:驗了 {'、'.join(rep.get('cases') or []) or '(沒有要驗的情境)'};這一版沒有整套驗過")
         if rep.get("perf_only"):
@@ -118884,7 +119194,7 @@ def _cl_say_ok_extras(dv):
     與 7 天內到期的提醒(沒登記的專案沒有這一行,碰到敏感寫法時由 _cl_say_secgap 講沒有判)。"""
     _er = getattr(_codeloop_guard_verdict, "last_e2e", None)
     if _er and _er.get("status") in ("pass", "waived", "not-required"):
-        print(f"  Android 端到端驗收:{_er['reason']}")
+        print(f"  {_e2e_word(_er.get('platform'), 'title')}:{_er['reason']}")
     _sr = getattr(_codeloop_guard_verdict, "last_security", None)
     if _sr and _sr.get("status") != "no_registration":
         print(f"  安全證據:必驗集合 {len(_sr.get('controls') or [])} 條都 sound 或 excepted"
@@ -119675,12 +119985,12 @@ HELP_WHEN = {
     "perf-assume check": "寫完或改完 .lumos/perf-assumptions.json:驗格式(上下界、來源、確認日期、路由樣板),並提醒放太久的假設。格式錯回 2;engine 不是 postgresql 時回 3(這一版只支援 PostgreSQL,其他資料庫沒檢查到,不是格式錯);其餘回 0。",
     "perf-assume profile": "要一份統一形狀的流量輪廓(JSON)時:--source assumptions 把假設檔轉成輪廓,--window-seconds 給時間窗秒數(沒給當一天)。",
     "perf-assume budget": "專案的測試寫出每個端點兩種資料量的查詢次數(結果檔)之後:對假設檔的上限、看次數有沒有隨資料量增加;只提醒,每則提醒帶「依假設成立」。",
-    "android-e2e": "Android 專案改了畫面或功能、推送之前,在真機上整套驗收(建置、安裝、UI flow、截圖、穩定性、效能)。平常跑專案裡的 scripts/templates/android-e2e-run.sh,它最後會叫這支判讀。",
+    "android-e2e": "App 專案改了畫面或功能、推送之前的端到端驗收(建置、安裝、UI flow、截圖;Android 另有穩定性與效能):Android 在真機上跑 scripts/templates/android-e2e-run.sh,iOS 在模擬器上跑 scripts/templates/ios-e2e-run.sh,腳本最後會叫這支判讀。",
     "android-e2e select": "按功能與使用情境挑這次要跑的 flow、截圖、效能測試與記憶體情境,印成 JSON;範本腳本 --changed、--feature、--case 時會叫它,也可以自己跑來看會挑到什麼。",
     "android-e2e history": "看本機檢測總表:每次跑驗收(整套或按功能)的時間、版本、挑了哪些情境、哪幾項沒過、證據在哪;可照 --feature、--case 篩。",
     "android-e2e judge": "範本腳本跑完後判過不過、寫查證紀錄 .lumos/e2e-records/<指紋>.json;只想重判同一份結果時單獨跑。回 0 通過、1 有一段沒過、2 沒寫紀錄。",
-    "android-e2e waive": "推送前的 Android 端到端驗收擋下、確定是誤擋時放行那一版(照擋下訊息印的那一行跑,要寫理由);--list 看所有放行,--ack 把 AI 放行標成看過。",
-    "android-e2e check": "推之前想先知道推送前那道 Android 端到端驗收會不會擋、為什麼擋;印成 JSON,不寫任何東西。",
+    "android-e2e waive": "推送前的端到端驗收擋下、確定是誤擋時放行那一版(照擋下訊息印的那一行跑,要寫理由);--list 看所有放行,--ack 把 AI 放行標成看過。",
+    "android-e2e check": "推之前想先知道推送前那道端到端驗收會不會擋、為什麼擋;印成 JSON,不寫任何東西。",
     "android-e2e coverage": "補完功能對照表、或改了程式想知道推送時會不會被要求整套跑:列出沒歸屬到任何功能的程式檔、沒有會判情境的功能、沒人用的流程檔與截圖畫面。",
     "home": "每支程式檔有沒有一篇管它的節點、寫回有沒有落在改到那支檔的那一篇(提交前與推送前擋新違規)。",
     "note-shape": "筆記新寫的程式行號引用、沒寫來源的現況描述,提交前與推送前擋下(筆記只留程式碼推不出來的東西);推送時碰到的筆記整篇的 [test:] 要指得到真測試(note_shape.test_refs,預設只提醒)。",
@@ -121377,16 +121687,16 @@ def main():
         if _name == "budget":
             _p.add_argument("--results", dest="pa_results", default=None, help="專案測試寫出的結果檔")
 
-    ae = sub.add_parser("android-e2e", help="Android 端到端驗收:判範本腳本跑出的結果、寫查證紀錄(單源 Projects/Android端到端驗收_計劃)")
+    ae = sub.add_parser("android-e2e", help="端到端驗收(Android 與 iOS 共用):判範本腳本跑出的結果、寫查證紀錄(單源 Projects/Android端到端驗收_計劃、Projects/iOS端到端驗收_計劃)")
     aesub = ae.add_subparsers(dest="e2ecmd", required=True)
     aej = aesub.add_parser("judge", help="讀 <run 目錄>/steps.json 與四塊輸出,判過不過,寫 .lumos/e2e-records/<指紋>.json")
-    aej.add_argument("e2e_run_dir", nargs="?", default=None, help="範本腳本的 run 目錄(.lumos/artifacts/android/<run-id>)")
+    aej.add_argument("e2e_run_dir", nargs="?", default=None, help="範本腳本的 run 目錄(.lumos/artifacts/<android 或 ios>/<run-id>)")
     aej.add_argument("--repo", dest="e2e_repo", default=".", help="專案根目錄(預設 .)")
     aej.add_argument("--no-record", dest="e2e_no_record", action="store_true",
                      help="按功能跑的判讀(範本腳本 --changed、--feature、--case 時用它;單獨重判按功能跑的目錄也要帶):讀工作目錄的設定,"
                           "不寫整套的 runs;開跑時與現在工作目錄都乾淨、HEAD 沒換時,按情境的結果寫進這一版紀錄的 feature_runs")
     aej.add_argument("--history", dest="e2e_history", action="store_true",
-                     help="另把這次結果記進本機總表 .lumos/artifacts/android/history.jsonl(範本腳本每次都帶)")
+                     help="另把這次結果記進本機總表 .lumos/artifacts/<android 或 ios>/history.jsonl(範本腳本每次都帶)")
     aes = aesub.add_parser("select", help="按功能與使用情境挑要跑的東西,印成 JSON(範本腳本按功能跑時叫它)")
     aes.add_argument("--repo", dest="e2e_repo", default=".", help="專案根目錄(預設 .)")
     aes.add_argument("--feature", dest="e2e_features", action="append", default=[], help="功能名(可重複,或逗號分隔)")
@@ -121671,7 +121981,7 @@ def main():
             _clp.add_argument("--bound-tests-advisory", dest="cl_bound_advisory", action="store_true",
                               help="受波及合約測試紅了只提醒不擋(pre-push 對低風險推送用;高風險不帶,照擋)")
             _clp.add_argument("--keep-going", dest="cl_keep_going", action="store_true",
-                              help="六道判定(安全證據、Android 端到端驗收、合約測試、表態、新增告警、代碼審留痕)都跑完、每道擋下各印各的,最後多印一行 LUMOS-BLOCKS:(推送前掛鉤用;不帶時第一道擋下就停)")
+                              help="六道判定(安全證據、端到端驗收、合約測試、表態、新增告警、代碼審留痕)都跑完、每道擋下各印各的,最後多印一行 LUMOS-BLOCKS:(推送前掛鉤用;不帶時第一道擋下就停)")
             _clp.add_argument("--strict", dest="cl_strict", action="store_true",
                               help="線上用:判不出來就擋(不帶時照舊放行、記一筆);--branch 必填,意思是主線的名字")
             _clp.add_argument("--security-only", dest="cl_security_only", action="store_true",

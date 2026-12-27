@@ -1305,7 +1305,7 @@ def t_lumos_keeps_old_hook_probe_strings():
 # (不從 scripts/lumos 的 _CL_KIND_SAY 讀,拿被測的表比它自己永遠綠;要改句子先改計劃,再改 _CL_KIND_SAY 與這裡)
 _PPC_KIND_SENTENCES = {"bound_tests": "受波及合約的測試沒過(或證不出跑過)", "dispositions": "棧別檢核題表態不完整",
                        "lint_new": "這次改動帶進了新的告警", "review": "高風險改動沒有有效的代碼審留痕",
-                       "security_evidence": "資安護欄的證據不合格(或判不清)", "android_e2e": "Android 端到端驗收沒過、沒紀錄(或判不清)"}
+                       "security_evidence": "資安護欄的證據不合格(或判不清)", "android_e2e": "端到端驗收沒過、沒紀錄(或判不清)"}
 _PPC_ANCHOR_NOTE = "裁判檔沒簽名:代碼審與雙向門放行這次跑的測試用的是沒簽名的測試檔,它們的綠燈不算數;簽名後重推會重跑"
 
 

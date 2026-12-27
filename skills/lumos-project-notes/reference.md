@@ -1244,7 +1244,7 @@ python3 scripts/lumos doctor
 3. 逐句判：改動後這句還成立嗎？成立→一句話為什麼；不成立→**現在改掉或標作廢**。
 4. **這次有動到使用者看得到的畫面嗎？**（Android／web UI 都算）
    有 → 除了單元測試，補一支**可重放的 UI flow 檔**（Android＝maestro `.maestro/*.yaml`），
-   並用 `[test:<平台>:<flow名>]` 綁回該功能的圖譜節點;專案有 `.lumos/macrobench.json` 的 `e2e` 段時,另把 flow 登記進 `e2e.flows` 與 `e2e.features`,用 `android-e2e-run.sh --changed` 驗(見 lumos-android-evidence〈端到端驗收〉)。
+   並用 `[test:<平台>:<flow名>]` 綁回該功能的圖譜節點;專案有 `.lumos/macrobench.json` 的 `e2e` 段時,另把 flow 登記進 `e2e.flows` 與 `e2e.features`,用 `android-e2e-run.sh --changed` 驗(iOS 專案是 `ios-e2e-run.sh --changed`;見 lumos-android-evidence〈端到端驗收〉與它的 `ios-e2e.md`)。
    ★斷言必須含「畫面上出現什麼字」★——只斷言「有沒有被擋」等於白做（實例：折扣超過 100%
    確實被擋，但畫面顯示的是登入頁的「請輸入員工編號!」，單元測試結構上測不到）。
    寫法與七個坑見 `reference.md` 的〈產 maestro UI flow 的派工要求〉。
@@ -1311,7 +1311,7 @@ python3 scripts/lumos doctor
 | `name:` 放在步驟區 | Check T 不看 `---` 分界 → 照樣判「存在」（綠），但 maestro 讀不到、flow 壞 |
 
 **4 · 完成判準**
-- 專案的 `.lumos/macrobench.json` 有 `e2e` 段時:新 flow 加進 `e2e.flows`,並在 `e2e.features.<功能>.cases.<情境>.flows` 登記(沒有那個功能就新開,`paths` 寫這個功能的程式路徑),然後用 `sh scripts/templates/android-e2e-run.sh --case <功能.情境>` 實跑;沒登記進 `features` 的 flow,整套驗收照樣會跑(看的是 `e2e.flows`),但按功能跑挑不到它。細節見 lumos-android-evidence〈端到端驗收〉。
+- 專案的 `.lumos/macrobench.json` 有 `e2e` 段時:新 flow 加進 `e2e.flows`,並在 `e2e.features.<功能>.cases.<情境>.flows` 登記(沒有那個功能就新開,`paths` 寫這個功能的程式路徑),然後用 `sh scripts/templates/android-e2e-run.sh --case <功能.情境>` 實跑(iOS 專案換成 `ios-e2e-run.sh`);沒登記進 `features` 的 flow,整套驗收照樣會跑(看的是 `e2e.flows`),但按功能跑挑不到它。細節見 lumos-android-evidence〈端到端驗收〉。
 - 新流程至少要有一個斷言（推送前零檢查的新流程會被擋）；只做前置的步驟寫成子流程用 `runFlow` 引進來，不列進 `e2e.flows`。
 - ★以**檔案形式**實跑通過一次★才算完成（inline 跑得通 ≠ 寫成檔案跑得通：`runFlow` 相對路徑、`optional`、共用子流程都可能出錯）。
 - 跑之前先確認裝置 ready（各專案自填清單，如 `.maestro/README.md`）。
