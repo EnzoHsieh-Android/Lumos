@@ -76,7 +76,9 @@ def _m1_hits(res):
 def _m1_run(root, rng, home=None, env=None):
     e = {"HOME": str(home or tempfile.mkdtemp(prefix="gctl-m1home-"))}
     e.update(env or {})
-    return _dr(root, "check", "--diff", rng, env=e)
+    out = _dr(root, "check", "--diff", rng, env=e)
+    _m1_events(root)      # 每跑一次就看一次,記下先後
+    return out
 
 
 def _gov_events_all(docs_dir):
@@ -103,8 +105,34 @@ def _gov_since(after, before):
     return out
 
 
+_M1_SEEN = {}
+
+
 def _m1_events(root):
-    return [d for d in _gov_events_all(root / "docs") if d.get("check") == "old-sentence"]
+    """舊句檢查的事件,照寫進去的先後。帳上的時間只到秒,同一秒寫進不同本的兩筆合讀後先後不固定(2026-12-27 線上紅過:取最後一筆卻拿到前一次的),
+    所以上次看過的照上次的順序,新出現的排後面。兩次看之間同一秒寫了兩筆的,仍分不出先後:
+    _m1_run 與 _m1_report 會自動看一次,繞過它們直接寫帳的,寫完自己叫一次。"""
+    now, prev = [d for d in _gov_events_all(Path(root) / "docs") if d.get("check") == "old-sentence"], _M1_SEEN.get(str(root), [])
+    _M1_SEEN[str(root)] = _gov_since(prev, _gov_since(prev, now)) + _gov_since(now, prev)
+    return list(_M1_SEEN[str(root)])
+
+
+def t_drift_m1_events_in_write_order():
+    """_m1_events 的最後一筆就是最後寫進去的那筆,同一秒、不論先寫哪一本。翻紅釘:只照時間排 → 先寫本機帳那組紅;看過的不記 → 同一組紅;
+    已經不在帳上的還留著 → ③紅。"""
+    import json as _j
+    m = _load_lumos()
+    books = {"版控帳": ".governance-log.jsonl", "本機帳": m.GOV_LOCAL_LOG_NAME}
+    for first, second in (("本機帳", "版控帳"), ("版控帳", "本機帳")):
+        docs = Path(tempfile.mkdtemp(prefix="gctl-m1order-")) / "docs"
+        docs.mkdir()
+        for i, book in enumerate((first, second)):
+            with open(m._docs_ledger_path(docs, books[book]), "a", encoding="utf-8") as f:
+                f.write(_j.dumps({"ts": "2026-12-27T14:33:41+00:00", "check": "old-sentence", "n": i}) + "\n")
+            got = [e["n"] for e in _m1_events(docs.parent)]
+            check(f"先寫{first}、同一秒再寫{second}:寫完第 {i + 1} 筆,最後一筆就是它", got == list(range(i + 1)), got)
+        m._docs_ledger_path(docs, books[first]).unlink()
+        check("③帳上已經沒有的不留", [e["n"] for e in _m1_events(docs.parent)] == [1], str(_m1_events(docs.parent)))
 
 
 def _m1_res(state="done", cand=3, handle=(), listed=(), **kw):
@@ -127,6 +155,8 @@ def _m1_report(res, mode, root=None, base="a" * 40, tip="b" * 40):
     buf = io.StringIO()
     with contextlib.redirect_stderr(buf), _M1Home():
         rc = m._drift_m1_report(Path(root or tempfile.mkdtemp(prefix="gctl-m1rep-")), mode, base, tip, _M1_VAULT, res)
+    if root:
+        _m1_events(root)
     return rc, buf.getvalue()
 
 

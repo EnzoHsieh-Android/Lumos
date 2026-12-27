@@ -515,6 +515,32 @@ def _write_text_atomic(path, text):
         raise
 
 
+_FETCHES = {}            # 這一輪哪支測試期間多了幾次臨時抓檔(0 次的不記),寫進機讀摘要
+
+
+def _fetch_pack_dir():
+    """這個 repo 放 git 物件包的資料夾;不在 git 專案裡、或 git 跑不起來回 None(只少這個線索,不影響測試)。"""
+    try:
+        r = subprocess.run(["git", "-C", str(Path(__file__).resolve().parent), "rev-parse", "--path-format=absolute", "--git-path", "objects/pack"],
+                           capture_output=True, text=True)
+    except OSError:
+        return None
+    return Path(r.stdout.removesuffix("\n")) if r.returncode == 0 else None
+
+
+def _fetch_count(folder):
+    """到目前為止從遠端補抓過幾次:部分複製每連網抓一次,git 就留一個 .promisor 檔。完整複製一個都沒有。"""
+    return sum(1 for _ in folder.glob("*.promisor")) if folder else 0
+
+
+def _print_fetches(counts):
+    """結尾列出抓過的測試,多的在前;一支都沒有就不印。只列不判紅。單一程序與預設切片共用。"""
+    if counts:
+        top = sorted(counts.items(), key=lambda x: -x[1])
+        print("跑的期間臨時連網抓過檔案的測試(只列出來,不判紅;同一台同時跑兩份、共用一個 repo 時,另一份那時在跑的測試也會被列進來):"
+              + "、".join(f"{k} {n} 次" for k, n in top[:10]) + (f"…共 {len(top)} 支" if len(top) > 10 else ""))
+
+
 def _write_now_file(path, line):
     """--now-file:先把目前為止的輸出沖進日誌,再把這一行寫進 path;沒給檔就什麼都不做。寫不進去不影響測試,只少這個線索。"""
     if path is None:
@@ -920,7 +946,7 @@ def _fanout_wait(procs, work, n):
 
 def _fanout_total(res, n):
     """各片摘要加總;回 (加總 dict, 沒過的片號清單)。離開碼不是 0 或沒有摘要的片算沒過;數字欄只收整數(布林不算)。"""
-    tot = {"passed": 0, "failed": 0, "skipped": 0, "failed_names": [], "skipped_names": []}
+    tot = {"passed": 0, "failed": 0, "skipped": 0, "failed_names": [], "skipped_names": [], "fetches": {}}
     bad = []
     for i in range(1, n + 1):
         rc, d = res[i]
@@ -933,6 +959,8 @@ def _fanout_total(res, n):
         for k in ("failed_names", "skipped_names"):
             v = d.get(k)
             tot[k] += [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
+        v = d.get("fetches")
+        tot["fetches"].update({k: x for k, x in v.items() if type(x) is int} if isinstance(v, dict) else {})
     return tot, bad
 
 
@@ -1046,6 +1074,7 @@ def _fanout_report(args, res, n, work, no_slot=""):
         print(f"  ✗ 各片跳過加總 {tot['skipped']} 支,比預期上限 {EXPECTED_SKIP_MAX} 支多(單一程序跑時同一個判法):"
               f"{', '.join(tot['skipped_names'][:20])}")
         bad.append(0)
+    _print_fetches(tot["fetches"])
     for i in range(1, n + 1):
         shared, said = (res[i][1] or {}).get("shared_build") or (False, "")
         if said and not shared:
@@ -1342,9 +1371,11 @@ def main():
         _shared = _share_build(_args, len(tests), _run_root)
         global FAIL, SKIP
         _failed_names = []
+        _pack_dir = _fetch_pack_dir()
         for _nth, t in enumerate(tests, 1):
             _write_now_file(_now_file, f"{_time_slow.strftime('%H:%M:%S')} 開始跑第 {_nth} 支(共 {len(tests)} 支):{t.__name__}")
             _round_fail_before, _round_pass_before = FAIL, PASS
+            _fetch_before = _fetch_count(_pack_dir)
             _dur_start = _time_slow.time()
             try:
                 # ★單一處的自動規則,不往每支測試塞一行★:`t_slim_*` 整族驗的是「交付包」
@@ -1382,6 +1413,9 @@ def main():
             except Exception as e:
                 FAIL += 1
                 print(f"  ✗ {t.__name__} EXCEPTION: {e}")
+            _fetched = _fetch_count(_pack_dir) - _fetch_before
+            if _fetched > 0:
+                _FETCHES[t.__name__] = _fetched
             _PER_TEST[t.__name__] = [PASS - _round_pass_before, FAIL - _round_fail_before]
             if t.__name__ not in SKIPPED_NAMES:
                 _DURATIONS[t.__name__] = round(_time_slow.time() - _dur_start, 3)
@@ -1433,6 +1467,7 @@ def main():
                 flag = "  ⚠ 餘裕不足 3 倍" if ratio < 3 else ""
                 lim_note = f"/上限 {lim}s" if name in TIMEOUT_OVERRIDE else ""
                 print(f"  {sec:6.1f}s  {name}{lim_note}  (餘裕 {ratio:.0f}x){flag}")
+        _print_fetches(_FETCHES)
         if _args.json_summary:
             # 機讀摘要:分片時給彙總的人讀(每片各寫一份)
             import json as _jsum
@@ -1440,7 +1475,7 @@ def main():
                 Path(_args.json_summary).write_text(_jsum.dumps(
                     {"passed": PASS, "failed": FAIL, "skipped": SKIP,
                      "failed_names": _failed_names, "skipped_names": SKIPPED_NAMES,
-                     "shard": _args.shard, "per_test": _PER_TEST, "secs": _DURATIONS, "no_slot": _no_slot, "shared_build": _shared}, ensure_ascii=False), encoding="utf-8")
+                     "shard": _args.shard, "per_test": _PER_TEST, "secs": _DURATIONS, "fetches": _FETCHES, "no_slot": _no_slot, "shared_build": _shared}, ensure_ascii=False), encoding="utf-8")
             except OSError as _e:
                 print(f"  (寫不出機讀摘要:{_e})", file=sys.stderr)
         if _shared[1]:
