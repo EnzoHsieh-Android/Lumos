@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-06-26
-updated: 2026-12-05
+updated: 2026-12-27
 self_audit: claude-fable/2026-08-24
 tags:
   - type/system
@@ -58,6 +58,7 @@ summary: |-
   WHY:[2026-10-15 代碼審 code-筆記指令健檢與規格閘小修 r3]寫入前形狀檢查收成 _write_shape_verdict 回(擋下原因、提醒清單),warn 的提醒跟格子提醒一樣由呼叫端印,設定讀一次傳下去;擋下訊息由呼叫端照自己的形狀加前綴,drift fix 走薄包裝 _drift_fix_shape_err [出處:代碼審 r3 架構對齊席] [因:同一命令裡兩種提醒走兩條通道、前綴靠字串開頭判斷] [test:t_summary_write_warns_via_return_list]
   WHY:[2026-12-05 [[Projects/規格閘四個卡點修補_計劃]] 範圍 1]new system --code 與 append 系統節點的 about_code 遇到檔找不到照擋,擋下訊息接 _ABOUT_CODE_SPEC_FIRST_HINT(先別登記這支檔、檔寫出來後再 append),new 先把每支 --code 的擋下理由收齊一次印完(找不到混目錄等其他理由時兩種都講;_cmd_new_code_blocked),有找不到的再印一行只拿掉找不到的 --code、其餘 --code 與 --responsibility 照留的重下指令(有其他理由被擋的 --code 時,前一句改講先把那幾支改好再建;代碼審 r2),測試用含空白、引號、$ 的節點名與值照 shell 規則切開重跑來守引號,值一律寫成 --旗標=值、引號走既有 _sh_quote(代碼審 r1:開頭是 - 的值分開寫,照貼會被 argparse 當成另一個旗標);分出「找不到」靠 _about_code_path(…, with_kind=True) 回的理由代碼 missing,不比對訊息字串(本體在 _about_code_path_kind;代碼另有 dir、abs、outside、vault、case,以及計劃沒列的 empty、unreadable——empty 在 new 碰不到,空白值進來前已濾掉)(append 那段擋下與提醒在 _append_about_code_value,append 主體不超過複雜度門檻);目錄、絕對路徑、跑出 repo、在圖譜資料夾裡、大小寫不符不接,事故節點不接(事故的 about_code 是出事的檔、一定已存在);不帶 --code 建成的空節點提醒在 append 指令下一行多講先寫規格就這樣建 [出處:2026-12-03 新 Android 小專案全流程實驗,議題 [[Issues/先寫規格時建不了管將新增檔的系統節點]]] [因:about_code 要存在是刻意的(筆記欄位關卡補齊),缺的只是先規格後程式的順序說明] [不選:允許先登記不存在的檔(打錯字永遠抓不到、lint 也得一起改)] [test:t_sgfix_new_code_missing_teaches_order] [test:t_sgfix_append_code_missing_teaches_order] [test:t_sgfix_empty_node_hint_mentions_spec_first]
   REVISIT:2027-01-15 t_sgfix_new_code_missing_teaches_order 的 ⑤f 改用 sh -c 真跑重下指令(驗 $ 與反引號不被展開,shlex.split 驗不出改成雙引號的退化),⑤d2 補大小寫不符與絕對路徑兩種其他理由(代碼審 code-規格閘四個卡點修補 r3 放行的兩條測試缺口)
+  WHY:開計劃的提示與骨架開頭都直接寫下一步要讀哪一段、用哪個指令登記 [出處:[[Projects/沒擠進五題的照樣列出來_計劃]]] [因:真流程有三場沒打開那份手冊;只在另一份手冊加一句,沒打開的人一樣看不到] [不選:只在設計審手冊加一句] [代價:每份新計劃開頭多一行]
 decisions:
   - content: 所有 frontmatter 寫入經 atomic_write_verify「寫 tmp → re-parse 自驗(值正確且無新 lint 指紋)→ os.replace」,任一步敗則原檔零變動
     id: d1
@@ -157,6 +158,7 @@ about_code:
 ## 建檔骨架對齊紀律(2026-10-12)
 
 - PITFALL:`lumos new` 產的骨架是舊前綴(機制筆記 FLOW/KEY/DEP/TEST、事故 FLAG/DECISION/KEY,事故沒有四段),跟紀律範本〈寫筆記時〉打架,照骨架寫的人會寫出舊格式 [出處:Projects/世界解重新註解2026-10_節點內容_調研 核對] [根因:紀律改版時只改了範本與 lint 訊息,骨架與釘住骨架的測試沒跟著改] [修法:機制筆記骨架改 WHY/RULE/PITFALL/SEE,事故骨架改 FLAG/PITFALL 並預留症狀、根因、現在怎麼繞、什麼條件算修好四段,建檔提示一併改] [test:t_new_teaches_tags]
+- WHY:計劃骨架自帶一節空的〈需求原話〉,放在〈為什麼〉之前 [出處:[[Projects/沒擠進五題的照樣列出來_計劃]]] [因:沒有這一節時 AI 常漏放;有寫的也有 38 份整節是散文,工具一筆都讀不出來(2026-12-27 數的)] [代價:空的一節會讓只看標題的提醒消失,所以提醒改看有沒有算數的原話(見 [[Systems/細節出處檢查]])] [test:t_new_project_quote_section]
 
 ## 待決問題的兩支寫入指令(2026-10-12,[[Projects/待決問題改存開頭欄位_計劃]])
 
