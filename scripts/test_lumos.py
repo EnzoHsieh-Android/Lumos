@@ -680,7 +680,8 @@ def _isolate_environment():
         "[init]\n\tdefaultBranch = main\n", encoding="utf-8")
     os.environ["HOME"] = str(home)
     os.environ["USERPROFILE"] = str(home)
-    # 外層測試的共用檔(Systems/測試共用主程式)不能一路傳進來:這一輪沒開共用時,會說沒共用、實際還在用別輪那份
+    # 外層測試的共用檔(Systems/測試共用主程式)不能一路傳進來:這一輪沒開共用時,會說沒共用、實際還在用別輪那份。
+    # 只認 gctl-run- 開頭:t_suite_strips_git_env_from_hook_invocation 刻意放在 gctl-lend- 底下借給它開的執行器,放寬會讓它悄悄變慢、逼近時限
     if Path(os.environ.get("PYTHONUSERBASE", "")).parent.name.startswith("gctl-run-"):
         os.environ.pop("PYTHONUSERBASE")
     # CODEX_HOME 若在開發機上設過,會繞過假家目錄直接打到真的 ~/.codex

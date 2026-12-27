@@ -2090,6 +2090,112 @@ def t_test_durations_refresh():
     print("  ✓ t_test_durations_refresh")
 
 
+def t_test_durations_refresh_from_ci():
+    """`lumos test-durations refresh --ci N`:拿主線最近 N 趟全綠檢查的逐支秒數(線上每台交出的結果摘要)重做耗時表,每支取中位數。
+    任何一趟湊不齊、連不上、趟數不夠都擋下而且舊表一個字不動;只改文件的那趟沒有摘要,跳過往前找。
+    翻紅釘:改讀合併請求或紅的 → ①;取平均 → ②;保留舊表的列 → ③;缺一份照收 → ④;連不上當成沒有摘要 → ⑤;趟數不夠照寫 → ⑥。"""
+    import json as _j, os as _os, shutil as _sh, subprocess as _sp
+    base = Path(tempfile.mkdtemp(prefix="gctl-durci-"))
+    try:
+        _sp.run(["git", "init", "-q", str(base)], check=True)
+        runs, fake, tbl, own = base / "runs", base / "fakebin", base / "governance" / "test-durations.json", base / "skills" / "lumos-project-notes" / "SKILL.md"
+        for d in (runs, fake, tbl.parent, own.parent):
+            d.mkdir(parents=True)
+        own.touch()      # 工具鏈本體的記號
+        (fake / "gh").write_text(f"#!{sys.executable}\n" + '''import json, os, shutil, sys
+from pathlib import Path
+a, runs = sys.argv[1:], Path(os.environ["FAKE_RUNS"])
+with open(runs / "asked.log", "a") as f: f.write(" ".join(a) + "\\n")
+if a[:2] == ["run", "list"]:
+    print((runs / "list.json").read_text()); sys.exit(0)
+if a[:2] == ["run", "download"]:
+    src = runs / a[2]
+    if (src / "down").exists(): sys.exit("error connecting to api.github.com")
+    if not src.is_dir(): sys.exit("no valid artifacts found to download")
+    shutil.copytree(src, a[a.index("-D") + 1], dirs_exist_ok=True); sys.exit(0)
+sys.exit("假 gh 不認得:" + " ".join(a))
+''', encoding="utf-8")
+        (fake / "gh").chmod(0o755)
+
+        def summary(shard, secs, **other):
+            return _j.dumps({"shard": shard, "failed": 0, "skipped_names": [], "per_test": {t: [1, 0] for t in secs}, "secs": secs, **other})
+
+        def world(**given):
+            """每趟給 {份: 秒數表}(兩份);None = 只改文件、沒有摘要;"down" = 連不上。"""
+            for d in runs.iterdir():
+                _sh.rmtree(d) if d.is_dir() else d.unlink()
+            (runs / "list.json").write_text(_j.dumps([{"databaseId": int(k[1:])} for k in given]), encoding="utf-8")
+            for k, parts in given.items():
+                if parts is None:
+                    continue
+                (runs / k[1:]).mkdir()
+                if parts == "down":
+                    (runs / k[1:] / "down").touch()
+                    continue
+                for n, (shard, secs) in enumerate(parts):
+                    f = runs / k[1:] / f"shard-sum-{n}" / f"shard-sum-{n}.json"
+                    f.parent.mkdir()
+                    f.write_text(secs if isinstance(secs, str) else summary(shard, secs), encoding="utf-8")
+            tbl.write_text(_j.dumps({"version": 1, "tests": {"t_a": 50.0, "t_gone": 9.0}}), encoding="utf-8")
+            return tbl.read_bytes()
+
+        def refresh(*a):
+            return _sp.run([sys.executable, GRAPHCTL, "test-durations", "refresh", "--repo", str(base), *a], capture_output=True, text=True, timeout=120,
+                           cwd=str(base), env={**_os.environ, "PATH": f"{fake}:{_os.environ['PATH']}", "FAKE_RUNS": str(runs)})
+        good = lambda a, b: [("1/2", {"t_a": a}), ("2/2", {"t_b": b})]   # noqa: E731
+        world(r1=good(1, 2), r2=None, r3=good(2, 2), r4=good(9, 5), r5=good(700, 700))
+        r = refresh("--ci", "3")
+        got = _j.loads(tbl.read_text(encoding="utf-8"))["tests"]
+        check("②每支取最近三趟的中位數,只改文件的那趟跳過、往前補一趟;③已經不存在的測試不留", r.returncode == 0 and got == {"t_a": 2.0, "t_b": 2.0},
+              (r.returncode, got, r.stderr[-300:]))
+        asked = (runs / "asked.log").read_text(encoding="utf-8").splitlines()
+        check("①只問主線、推送觸發、全綠的那一支流程", all(x in asked[0] for x in ("--workflow ci.yml", "--branch main", "--event push", "--status success")), asked[0])
+        check("湊滿就停,不多抓", not any(" 5 " in x for x in asked[1:]), asked)
+        check("說出用了哪幾趟、拿掉哪幾支", all(x in r.stdout for x in ("1、3、4", "3 趟", "拿掉 1 支", "t_gone")), r.stdout)
+        world(r1=[("1/1", summary("1/1", {"t_a": 1}, per_test={"t_a": [1, 0], "t_skip": [0, 0]}, skipped_names=["t_skip"]))], r2=good(3, 3))
+        r = refresh("--ci", "2")
+        check("略過的測試本來就沒有秒數,不算缺", r.returncode == 0 and _j.loads(tbl.read_text(encoding="utf-8"))["tests"] == {"t_a": 2.0, "t_b": 3.0}, r.stderr[-300:])
+        for label, second, want in (
+                ("④少一份", [("1/2", {"t_a": 1})], "第 2 份的摘要沒收到"),
+                ("④同一份兩次", [("1/2", {"t_a": 1}), ("1/2", {"t_b": 1})], "重複"),
+                ("④多出來的份", [("1/1", {"t_a": 1}), ("2/1", {"t_b": 1})], "不該有"),
+                ("④同一支測試在兩份", [("1/2", {"t_a": 1}), ("2/2", {"t_a": 1})], "不只一次:t_a"),
+                ("④各份寫的總份數不同", [("1/2", {"t_a": 1}), ("2/3", {"t_b": 1})], "總份數"),
+                ("④秒數不合法", [("1/2", {"t_a": -1}), ("2/2", {"t_b": 1})], "合法秒數:t_a"),
+                ("④跑過卻沒記秒數", [("1/2", {"t_a": 1}), ("2/2", summary("2/2", {}, per_test={"t_b": [1, 0]}))], "合法秒數:t_b"),
+                ("④整份是空的", [("1/1", {})], "一支測試都沒有"),
+                ("④摘要不是 JSON", [("1/2", "{"), ("2/2", {"t_b": 1})], "讀不懂"),
+                ("④摘要沒有逐支秒數", [("1/2", '{"shard": "1/2", "failed": 0, "skipped_names": [], "per_test": {}}'), ("2/2", {"t_b": 1})], "讀不懂"),
+                ("④摘要寫有紅的", [("1/2", summary("1/2", {"t_a": 1}, failed=1)), ("2/2", {"t_b": 1})], "紅"),
+                ("⑤連不上", "down", "error connecting"),
+                ("⑥只湊到一趟", None, "只有 1 趟")):
+            before = world(r1=good(1, 2), r2=second)
+            r = refresh("--ci", "2")
+            check(f"{label} → rc2、講得出原因、舊表不動", r.returncode == 2 and "擋下:" in r.stderr and want in r.stderr and tbl.read_bytes() == before,
+                  (r.returncode, r.stderr[-300:]))
+        before = world(r1=good(1, 2), r2=good(1, 2))
+        own.unlink()
+        r = refresh("--ci", "2")
+        check("不是工具鏈本體 → rc2、不去抓、舊表不動", r.returncode == 2 and "工具鏈本體" in r.stderr and tbl.read_bytes() == before and not (runs / "asked.log").exists(), r.stderr[-300:])
+        own.touch()
+        before = world()
+        (runs / "list.json").write_text("不是 JSON", encoding="utf-8")
+        r = refresh("--ci", "2")
+        check("列不出趟數 → rc2、舊表不動", r.returncode == 2 and "列不出" in r.stderr and tbl.read_bytes() == before and "Traceback" not in r.stderr, r.stderr[-300:])
+        before = world(r1=good(1, 2), r2=good(1, 2))
+        for bad in ("1", "0", "x", "31"):
+            r = refresh("--ci", bad)
+            check(f"趟數 {bad} 不收", r.returncode == 2 and tbl.read_bytes() == before and "Traceback" not in r.stderr, (r.returncode, r.stderr[-200:]))
+        r = refresh("--ci")
+        check("不寫趟數就是 5 趟", r.returncode == 2 and "要 5 趟" in r.stderr, r.stderr[-200:])
+        keep = base / ".lumos" / "test-durations-run.json"
+        keep.write_text(_j.dumps({"version": 1, "tests": {"t_a": 77}}), encoding="utf-8")
+        r = refresh("--ci", "2")
+        check("讀線上的時候不混進本機留下的秒數,也不刪它", r.returncode == 0 and _j.loads(tbl.read_text(encoding="utf-8"))["tests"]["t_a"] == 1.0 and keep.exists(), r.stderr[-200:])
+    finally:
+        _sh.rmtree(base, ignore_errors=True)
+
+
 def t_ci_yml_speed_shape():
     """[推送與CI提速 S4]ci.yml 有 concurrency:PR 用編號分組且取消舊的,推到 main 用提交編號分組不取消;shards 印每份耗時。"""
     y = (Path(GRAPHCTL).resolve().parent.parent / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
