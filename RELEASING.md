@@ -17,7 +17,7 @@
 - `scripts/lumos` 的 `LUMOS_VERSION` 就是版本的唯一來源;`CHANGELOG.md` 第一筆要跟它一致
   (有守衛盯著,兩邊任一邊解析不到就紅)。
 - 標題格式**恰好**是 `## vMAJOR.MINOR — YYYY-MM-DD`(全形破折號,版本帶 v)。
-- 開分支提交、推送、開合併請求;線上檢查全綠後合併,再把本機 `main` 接到最新(`git pull --ff-only`)。只改文件也一樣。
+- 開分支提交、推送、開合併請求;線上檢查全綠後用 `python3.14 scripts/merge_pr.py <編號>` 合併,再把本機 `main` 接到最新(`git pull --ff-only`)。只改文件也一樣。
 
 ## 2. 等 CI,而且要看判定不是看回傳碼
 
