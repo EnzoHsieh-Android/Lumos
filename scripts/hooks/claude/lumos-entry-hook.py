@@ -292,7 +292,7 @@ def _e2e_ai_pending_one(rec, fp):
 
 
 def _e2e_ai_line(root):
-    """Android 端到端驗收還沒人看過的 AI 放行 → 提醒行或 None(Projects/Android端到端驗收_計劃〈資料怎麼流〉第 5 步)。
+    """端到端驗收還沒人看過的 AI 放行 → 提醒行或 None(Projects/Android端到端驗收_計劃〈資料怎麼流〉第 5 步)。
     只讀 .lumos/e2e-records/ 底下檔名是 64 碼指紋、是一般檔(lstat,不跟著捷徑走)的 JSON,當資料數筆數,不執行專案裡的任何碼
     (同上面的信任邊界);照修改時間由新到舊最多讀 _E2E_RECORD_SCAN_MAX 份、單份上限 _E2E_RECORD_FILE_MAX;
     一份讀不懂只跳過那一份(代碼審 code-e2e-gate r1 邊界、資源、通才席);太大的佔名額不讀、讀超過 _E2E_RECORD_SCAN_SEC 秒就停,
@@ -350,10 +350,10 @@ def _e2e_ai_msg(n, files, unread, big):
     if not n and not gone:
         return None
     if not n:
-        return (f"Android 端到端驗收紀錄{'、'.join(gone)},裡面可能有還沒人看過的 AI 放行\n"
+        return (f"端到端驗收紀錄{'、'.join(gone)},裡面可能有還沒人看過的 AI 放行\n"
                 f"    看:lumos android-e2e waive --list")
     more = "".join(";" + x for x in gone)
-    return (f"有 {n} 筆 Android 端到端驗收的 AI 放行還沒人看過({files} 份紀錄{more})\n"
+    return (f"有 {n} 筆端到端驗收的 AI 放行還沒人看過({files} 份紀錄{more})\n"
             f"    看:lumos android-e2e waive --list;看過標記:lumos android-e2e waive --ack --all")
 
 

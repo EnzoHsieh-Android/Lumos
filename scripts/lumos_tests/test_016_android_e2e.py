@@ -1456,7 +1456,7 @@ def t_android_e2e_gate_wiring():
         kept = [ln for ln in (r.stdout + r.stderr).splitlines() if pat and re.search(pat.group(1), ln)]
         check("e2e gate S12:按功能放行那一行經過 pre-push 放行路徑的過濾還在", any("按功能放行" in ln for ln in kept), str(kept))
         esc = next((ln for ln in hook.splitlines() if "逃生路依上面" in ln), "")
-        check("e2e gate S12:pre-push 逃生路那段講得到 Android 端到端驗收的解法", "Android 端到端驗收 →" in esc
+        check("e2e gate S12:pre-push 逃生路那段講得到端到端驗收的解法(不分平台)", ";端到端驗收 →" in esc
               and "lumos android-e2e waive" in esc and "LUMOS_SKIP_ANDROID_E2E=1" in esc, esc[-300:])
         _e2eg_rec(root, fp, feature_runs={"login.ok": _e2eg_fr()},
                   waivers=[{"by": "ai", "who": "ai", "at": _E2EG_T1, "note": "沒有終端的流程先放行", "acked": False}])
@@ -2771,7 +2771,7 @@ def t_e2e_wrong_root():
         root = _e2eg_proj(os.path.join(td, "p"))
         (root / "android").mkdir()
         r = run(root / "android", "check")
-        check("S3 實機驗收的擋下訊息照舊講實機驗收與 .maestro(訊息參數化後沒被改到)", hit(r) and "實機驗收" in r.stderr
+        check("S3 端到端驗收的擋下訊息講端到端驗收與 .maestro(兩個平台共用,不說實機)", hit(r) and "端到端驗收的設定" in r.stderr and "實機" not in r.stderr
               and ".maestro" in r.stderr, r.stderr[-300:])
     print("  ✓ t_e2e_wrong_root")
 
