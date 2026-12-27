@@ -19101,9 +19101,25 @@ def _spec_gate_regress(env, rel, rr, split, default, methods_for, per_prof, no_r
     return fails, ok, len({x[0] for x in rb})
 
 
-def _spec_gate_pending(env, rel, text):
+# 內文自己開一節放待決的事(真流程四場整份沒登記的都這樣寫);只認二級標題開頭這幾種、標題寫了「已」(已裁、已答)當成了結,內文寫什麼不讀
+_PQ_BODY_H2_RE = re.compile(r"^##\s+(?!.*已)(?:待(?:決|裁|人裁|確認|回答)|未決)")
+
+
+def _pq_unregistered_hint(env, rr, rel, text):
+    """新計劃在內文開了一節待決的事、開頭欄位一題都沒有 → 提醒去登記。只提示,不改回傳碼;「0 題」本身不提醒,因為分不出是真的沒有還是沒登記。"""
+    heads = []
+    if _h2_section_lines(_plan_sources_uncomment(text), _PQ_BODY_H2_RE, heads=heads) is None or not _plan_sources_is_new(env, rr, rel, since=_so_since()):
+        return
+    title = _so_show(_note_lines(text)[heads[0] - 1].strip(), 60)
+    print(f"[spec-gate] 待決問題: ⚠ — 內文有「{title}」,可是一題都沒登記;寫在內文的,規格閘與接手的人都看不到(只提示不擋)。要人答的、你自己先定的各記一題,寫法看 {_PQ_HOWTO}:")
+    print(f"    lumos question-add {_sh_quote(Path(rel).stem)} \"<問題>\" --class <類> --stage <階段> --status 待人")
+
+
+def _spec_gate_pending(env, rr, rel, text):
     """規格閘的待決問題那一道(進實作前,風險高低都一樣):清單讀不懂、或有阻塞的需求/架構題沒結 → 回 1;沒事回 None。"""
     present, qs, errs = pq_parse(*_pq_fm_of_text(text))
+    if not errs and not qs:
+        _pq_unregistered_hint(env, rr, rel, text)
     if not present:
         return None
     if errs:
@@ -19194,7 +19210,7 @@ def _spec_gate_front(env, node, no_run):
         _spec_gate_voluntary_sign_line(rr, rel, text)
     _spec_gate_print_rejections(env)   # 緊接風險判定印,後面任何出口(含 --no-run 提早收)都看得到
     _so_gate_line(env, rel, text, rr)   # 哪些細節是 AI 補的:只提示,不影響下面任何一步(Projects/標明細節是誰說的_計劃 範圍 5)
-    pq_rc = _spec_gate_pending(env, rel, text)   # 待決問題:判門之後、條款與 --no-run 之前(待決問題改存開頭欄位_計劃 S1)
+    pq_rc = _spec_gate_pending(env, rr, rel, text)   # 待決問題:判門之後、條款與 --no-run 之前(待決問題改存開頭欄位_計劃 S1)
     if pq_rc is not None:
         return pq_rc
     src_rc = _spec_gate_sources_part(env, rel, text)   # 〈依據來源〉:待決問題之後、條款綁定之前,不看門與條款(計劃依據來源必填_計劃 範圍 1)
@@ -21579,7 +21595,7 @@ def _so_claims_report(rr, text, deadline, base=None, base_known=False):
     if not base_known and "原本就這樣" in text:
         base = _lens_default_base(rr, deadline=deadline)
     rep = _so_claims(text, quotes, _so_old_reader(rr, base, deadline), deadline)
-    return {"has": has_q or _h2_section_lines(text, _SO_CLAIM_H2_RE) is not None, "quotes": quotes, "bad_quotes": bad, "base": base, **rep}
+    return {"has": has_q or _h2_section_lines(text, _SO_CLAIM_H2_RE) is not None, "has_q": has_q, "quotes": quotes, "bad_quotes": bad, "base": base, **rep}
 
 
 def _so_confirmed_clauses(text):
@@ -21746,7 +21762,10 @@ def _so_claim_counts(rep):
 def _so_print(rep, stem, show_all=False):
     """人讀版。所有來自計劃與測試的字都過 _so_show。"""
     print(f"[spec-origin] {_so_show(rep['plan'])}" + (f",改動前那一版是 {rep['base'][:12]}" if rep["base"] else ""))
-    print(f"需求原話:{len(rep['quotes'])} 筆算數" + ("" if rep["has"] else "(## 需求原話 這一節寫在 HTML 註解裡)" if any(b["id"][:1] == "Q" for b in rep["bad_quotes"]) else "(計劃還沒有 ## 需求原話 這一節:把人說過的話逐字放進去)"))
+    bad = any(b["id"][:1] == "Q" for b in rep["bad_quotes"])
+    why = ("" if rep["quotes"] else "(## 需求原話 裡沒有照格式寫的原話:把人說過的話逐字放進去)" if rep["has_q"] and not bad else
+           "" if rep["has"] else "(## 需求原話 這一節寫在 HTML 註解裡)" if bad else "(計劃還沒有 ## 需求原話 這一節:把人說過的話逐字放進去)")
+    print(f"需求原話:{len(rep['quotes'])} 筆算數{why}")
     for b in rep["bad_quotes"]:
         print(f"  ✗ 第 {b['line']} 行 {_so_show(b['id'], 20)} {b.get('what') or ('不算提案:' if b['id'][:1] == 'P' else '不算原話:')}{_so_show(b['why'])}")
     _so_print_claims(rep)
@@ -23069,8 +23088,12 @@ def _so_gate_line(env, rel, text, rr):
                 print(f"{head}計劃還沒有 ## 需求原話;把人說過的話逐字放進去,再跑 lumos spec-origin {stem} 看哪些細節是 AI 補的(只提示不擋)")
             return
         rep = _so_report(env, rel, text)
+        # 骨架自帶空的一節,只看標題會讓「還沒放原話」的提醒消失;這時條款統計每條都是 AI 補的、沒有資訊,換成提醒(舊計劃與有〈出處舉證〉的照舊)
+        _has, ok, bad = _so_quote_section(text, _SO_QUOTE_H2_RE, "Q")
+        bare = not ok and _h2_section_lines(text, _SO_CLAIM_H2_RE) is None and _plan_sources_is_new(env, rr, rel, since=_so_since())
+        counts = "## 需求原話 裡還沒有算數的原話" + (f"(另有 {len(bad)} 筆不算數)" if bad else "") if bare else f"條款 {_so_claim_counts(rep)}"
         n, lost = len(rep["ask"]) + len(rep["rest"]) + len(rep["degraded"]), len(rep["unchecked"])
-        print(f"{head}條款 {_so_claim_counts(rep)};" + (f"{rep['values_error']};預期值表裡{_CHOICE_OPEN}的值 {n} 題" if rep["values_error"] else f"{_CHOICE_OPEN}的值 {n} 題") + (f",另有 {lost} 項沒查" if lost else "")
+        print(f"{head}{counts};" + (f"{rep['values_error']};預期值表裡{_CHOICE_OPEN}的值 {n} 題" if rep["values_error"] else f"{_CHOICE_OPEN}的值 {n} 題") + (f",另有 {lost} 項沒查" if lost else "")
               + f"(動工前先問:lumos spec-origin {stem};只提示不擋;{_CHOICE_ASK_WAIT})" + _sd_gate_hint(rep, stem) + _sd_restate_hint(rep))
     except Exception as e:   # 附帶資訊:算不出來不能讓規格閘崩,也不能改它的結論
         print(f"{head}算不出來({_so_show(f'{e.__class__.__name__}: {e}', 160)});不影響規格閘的結論")
@@ -44232,8 +44255,14 @@ _ISSUE_BODY_SKELETON = "\n## 症狀\n\n## 根因\n\n## 現在怎麼繞\n\n## 什
 # 計劃正文骨架(C# 實驗小修第二批 33:原本只有標題,實驗的 AI 跑去讀工具鏈 repo 別人的計劃當範本)。
 # 節名照規格閘讀的那幾節(範圍、驗收條款、依據來源表頭、實務隱患、回退);★提示句一律寫成散文、不寫成會被讀成「已填」的格式★:
 # 條款範例不放行首、已排除不寫冒號格式也不點名四類(類名本身是風險關鍵字,忘了刪提示句會一直判風險高)、PRIOR-ART 與 RETIRE-IF 不帶冒號——照抄沒改的骨架不能被判成風險低或已填。
+_PQ_HOWTO = "lumos-project-notes 技能的 SKILL.md〈2. 動手前〉「新需求先找要人決定的事」那幾點"
+_PQ_NEXT_STEP = (f"下一步先讀 {_PQ_HOWTO},再填其他節。要人決定的、你自己先定的,一件一題用 lumos question-add 登記,不要只寫在內文;"
+                 "問人之前把第幾批第幾題寫進題目開頭;人答了用 lumos question-set 改成已決。")
 _PROJECT_BODY_SKELETON = (
     "\n> 骨架:每節底下的提示句填好就刪掉;用不到的節整節刪。寫法細節看 lumos-project-notes 技能與 lumos-design-loop 技能。\n"
+    f"> {_PQ_NEXT_STEP}\n"
+    "\n## 需求原話\n\n人說過的話一字不改放進來,一筆一則:清單項目寫方括號包住的 Q 加編號、誰、日期,下一行用引用符號接原句;"
+    "人是在回答哪一題,再下一行用括號寫問的是什麼。工具清單上的題與選項代號用 lumos spec-origin 登記,不要手寫(人回「你先弄」或只同意一部分時例外,照問人那一節手寫)。沒有人說過就整節刪掉。\n"
     "\n## 為什麼\n\n要解決什麼、誰會用到。動筆前先問世界(最小解在哪一層、世界解過沒),另起一行用 PRIOR-ART 加冒號開頭記查了什麼、"
     "借用或不採的理由;再起一行用 RETIRE-IF 加冒號開頭,講看到什麼就該把這個機制撤掉。\n"
     "\n## 範圍\n\n這次要做的事,一條一件,各寫落在哪支檔或哪篇筆記;開頭欄位的 lands_in 列出落點筆記(lumos append <本篇> lands_in Systems/<名稱>)。\n"
@@ -44270,6 +44299,7 @@ NEW_HINT = {
         "(lumos append <本篇> system_refs \"[[Systems/X]]\")——寫了之後正文再補的功能不會被檢查,要自己同步進 system_refs",
     ],
     "project": [
+        _PQ_NEXT_STEP,
         "這個計劃做完後,落地的驗證紀錄要用 plan_refs 連回這篇,不然工具追不到計劃有沒有被驗證過",
     ],
 }
