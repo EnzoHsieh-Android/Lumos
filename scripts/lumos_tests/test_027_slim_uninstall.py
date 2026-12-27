@@ -1705,6 +1705,8 @@ def t_slim_gen():
     r = subprocess.run([sys.executable, gen, "--outfile", str(out)],
                        capture_output=True, text=True)
     check("slim-gen 真檔 rc0", r.returncode == 0, r.stdout + r.stderr)
+    check("產物沒有提交前併跑檢查的入口與函式(原檔有)", all(w in _P(GRAPHCTL).read_text(encoding="utf-8") and w not in out.read_text(encoding="utf-8")
+                                                               for w in ('== ["commit-checks"]', "def _commit_checks_fork")))
 
     h = subprocess.run([sys.executable, str(out), "--help"], capture_output=True, text=True)
     m = _re.search(r"\{([a-z0-9,\-]+)\}", h.stdout)

@@ -120753,6 +120753,8 @@ HELP_WHEN = {
                         "乾淨建置一次、交一份報告與涵蓋清單;要調大 lint_new.budget_sec,寫法見 swift-idioms 的 gates.md〈檢查閘接法〉。",
     "anchor": "測試 / hook 檔有沒有被動過:verify 比對,approve 核可並留痕。",
     "python-path": "git 掛鉤用來挑直譯器:印一支 Python 3.14 以上的絕對路徑;有設 LUMOS_PYTHON 就只認它,不合格回 2 並說明。",
+    "commit-checks": "提交前掛鉤自己叫:主程式只啟動一次,漏改夥伴檔、刪除傳播、逐篇格式、每支檔有家、筆記形狀各開一個子程序照順序跑,結果跟一道一道叫相同;"
+                     "手動不用叫。它自己壞掉時提交會擋下,用 LUMOS_COMMIT_SEQUENTIAL=1 git commit … 改成一道一道跑,檢查一道都不少。Windows 不併跑。",
     "hook-api": "推送前掛鉤一開始自己叫:印一行 LUMOS-HOOK-API: <版本>,掛鉤拿它判這個工作樹的 lumos 跟掛鉤對不對得上(不夠新整次推送擋下);手動不用叫,推送被「版本對不上」擋下時可以單獨跑看它印什麼。",
     "enforcement": "各層防護現在到底有沒有生效(唯讀):hooks 註冊了嗎、pre-commit/pre-push 接了嗎、CI/anchor 在不在。",
     "test-tools": "選擇點寫回要附一支會紅的測試、但畫面、ViewModel、資料庫、對外呼叫那幾層寫不出來時:`lumos test-tools --file <卡住的那支檔>` 照技術棧與情境列可以用的測試工具(解什麼、成本、坑、什麼時候不該用、官方文件),並標專案已經有還是還沒有;`--stack <kotlin|csharp> [--situation <情境>]` 直接看某一類,不帶參數看整個專案。只讀:不安裝、不改專案。choice-kill 結尾有存活、situation-rule 綁的測試沒紅時也會自己印短版。",
@@ -120877,7 +120879,7 @@ EVIDENCE_NEEDS = {
 }
 # 不讀也不寫證據內容的指令(只問「在不在」的也算,那靠 _evidence_absent)。一行一組,冒號前是父指令。
 EVIDENCE_FREE = frozenset(f"{head.strip()} {name}".strip() for head, _, names in (ln.partition(":") for ln in """
-: append arch-template archive backlinks bootstrap bound-tests choice-kill choice-layer choice-points ci-range ci-status ci-wait compose-metrics context
+: append arch-template archive backlinks bootstrap bound-tests choice-kill choice-layer choice-points ci-range ci-status ci-wait commit-checks compose-metrics context
 : contract-diff contracts dart-sarif decision-add decision-amend decision-reindex decision-supersede decisions deinit delguard deploy-verify
 : dotnet-sarif drift-history enforcement events export fold-check gov handoff hook-api impact init install link-candidates links lint lint-check
 : lint-new lint-waive lint-watch macrobench map new note-shape pitfalls prose-lint push-range push-summary python-path query question-add question-set
@@ -122415,6 +122417,7 @@ def main():
     aa.add_argument("--per-file", dest="per_file", action="store_true", help="把單檔清單換成一檔一份簽章(governance/anchors/;只給 lumos 自己的 repo)")
 
     sub.add_parser("python-path", help="印一支 Python 3.14 以上的絕對路徑(git 掛鉤用;LUMOS_PYTHON 有設就只認它)")
+    sub.add_parser("commit-checks", help="提交前掛鉤自己叫:主程式啟動一次、每道檢查各開一個子程序跑(手動不用叫)")
     sub.add_parser("hook-api", help="印這份 lumos 支援的掛鉤介面版本(推送前掛鉤一開始握手用;不讀設定、不碰 git)")
 
     p = sub.add_parser("enforcement", help="各層防護現在有沒有生效(唯讀匯總:hooks/pre-commit/pre-push/CI/anchor/版本)")
@@ -122999,6 +123002,9 @@ def main():
         return cmd_anchor_approve(repo=args.anchor_repo, note=args.note, vault=args.vault, per_file=args.per_file, base=args.base)
     if args.cmd == "python-path":
         return cmd_python_path()
+    if args.cmd == "commit-checks":     # 掛鉤叫的那種寫法在 _cli 就接走了,走到這裡的是別種寫法(例如前面帶了 --vault)
+        print("擋下:commit-checks 只給提交前掛鉤用;要單獨跑哪一道檢查就直接叫它(例:lumos home check --staged)。", file=sys.stderr)
+        return 2
     if args.cmd == "hook-api":
         return cmd_hook_api()
     if args.cmd == "events":
@@ -123626,9 +123632,146 @@ def _guard_dispatch(env, args):
     return 2
 
 
+def _commit_checks_child(kind, args, was, ready, seen):
+    """併跑的子程序:把環境擺成跟掛鉤單獨叫這一道檢查時一樣,再從 _cli 往下走。擺不好就把原因寫進 ready 那條管道後結束——
+    母程序只認「剛好收到 1」,離開碼分不出「檢查回 3」與「檢查根本沒跑」。"""
+    import signal
+    try:
+        os.close(3)
+        if kind == "remind":
+            null = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(null, 2)
+            os.close(null)
+        if seen:
+            os.dup2(seen[1], 1)
+            os.dup2(seen[1], 2)
+            os.close(seen[0])
+            os.close(seen[1])
+            sys.stdout.reconfigure(line_buffering=False)        # 在終端機提交時是逐行送;單獨跑時它接的是管道,不是逐行
+        sys.argv = [sys.argv[0], *args]
+        signal.signal(signal.SIGINT, was)
+        os.write(ready, b"1")
+        os.close(ready)
+    except BaseException as e:
+        try:
+            os.write(ready, f"{type(e).__name__}: {e}".encode("utf-8", "replace")[:4000])
+        finally:
+            os._exit(3)
+
+
+def _commit_checks_start():
+    """讀掛鉤遞來的檢查清單、確認能開子程序、回條寫「start」→ [(種類, 名稱, 參數), …]。做不到就丟例外,這時一道都還沒跑。"""
+    with open(5, "rb") as f:
+        parts = f.read().split(b"\0")
+    if parts[-2:] != [b"end", b""]:       # 產生清單的那一支中途停了;前半份的格式也是對的,不能當成後面沒有檢查
+        raise ValueError("檢查清單沒有收到結尾")
+    jobs, i = [], 0
+    while i < len(parts) - 2:
+        kind, label, n = parts[i].decode(), parts[i + 1], int(parts[i + 2])
+        args = [os.fsdecode(a) for a in parts[i + 3:i + 3 + n]]
+        i += 3 + n
+        if kind not in ("remind", "lint", "gate"):
+            raise ValueError(f"不認得的種類 {kind}")
+        jobs.append((kind, label, args))
+    if len(sys._current_frames()) != 1:
+        raise RuntimeError("已經有別的執行緒,開子程序不安全")
+    if not hasattr(os, "fork"):
+        raise RuntimeError("這個系統不能開子程序")
+    os.dup2(6, 2)
+    os.close(6)
+    os.write(3, b"start\n")
+    return jobs
+
+
+def _commit_checks_say(*pieces):
+    """併跑的母程序印字都走這裡。直接寫位元組、寫完就送出:檔名可能不是 UTF-8,沒送出的字會被下一個子程序帶走。"""
+    sys.stderr.buffer.write(b"".join(p if isinstance(p, bytes) else p.encode() for p in pieces))
+    sys.stderr.buffer.flush()
+
+
+def _commit_checks_one(kind, args, was):
+    """開一個子程序跑一道檢查 → (離開碼, 收下來的輸出;只有 lint 收)。子程序自己拿到 None,要一路返回。"""
+    told, ready = os.pipe()
+    seen = os.pipe() if kind == "lint" else None
+    pid = os.fork()
+    if pid == 0:
+        os.close(told)
+        _commit_checks_child(kind, args, was, ready, seen)
+        return None
+    os.close(ready)
+    with open(told, "rb") as f:
+        state = f.read()
+    text = b""
+    if seen:
+        os.close(seen[1])
+        with open(seen[0], "rb") as f:      # 讀到結尾才收子程序,不然輸出一大兩邊互等
+            text = f.read()
+    rc = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    if state != b"1":
+        raise RuntimeError("開好的子程序沒準備好:" + (state.decode("utf-8", "replace") or "沒說原因就結束了"))
+    return rc, text
+
+
+def _commit_checks_judge(kind, label, rc, text):
+    """一道檢查跑完:該講的講出來 → 這一道擋不擋。"""
+    import signal
+    if kind == "lint":
+        if rc:
+            lines = text.replace(b"\0", b"").rstrip(b"\n").split(b"\n")
+            _commit_checks_say("\n擋下:這篇筆記的格式檢查沒過——", label, b"\n", *(b"   " + ln + b"\n" for ln in lines))
+        return rc != 0
+    if rc < 0 and -rc not in (signal.SIGINT, signal.SIGPIPE):       # 單獨跑時 bash 會講;它對這兩個訊號不講
+        _commit_checks_say("這一道檢查沒跑完:「", label, f"」被訊號 {-rc} 結束\n")
+    return kind == "gate" and rc == 1
+
+
+def _commit_checks_fork():
+    """提交前的檢查併成一次啟動(家 Systems/提交檢查併跑):主程式載入一次,每道檢查各開一個子程序跑。只給提交前掛鉤用。
+    子程序會從這裡返回,sys.argv 已換成那道檢查的參數;母程序跑完就地結束,不會返回。
+    描述子由掛鉤接好:3 回條、5 檢查清單、6 掛鉤原本的標準錯誤。寫「start」之前失敗=一道都還沒跑,掛鉤會改成一道一道跑;
+    寫了之後自己出錯就不寫結論、離開碼 3,掛鉤一律擋下。"""
+    import signal
+    was = signal.getsignal(signal.SIGINT)       # 子程序要還原的
+    if was is not signal.SIG_IGN:
+        signal.signal(signal.SIGINT, signal.SIG_DFL)      # 按 Ctrl-C 時當場被訊號結束,掛鉤才會跟著停
+    try:
+        jobs = _commit_checks_start()
+        signal.signal(signal.SIGCHLD, signal.SIG_DFL)      # 被忽略的話系統會自己收走子程序:母程序等不到;檢查叫 git 失敗也會讀成成功,所以子程序不還原
+    except Exception as e:
+        print(f"commit-checks 只給提交前掛鉤用,這次沒有啟動:{type(e).__name__}: {e}", file=sys.stderr)       # 掛鉤那邊這時還接著空裝置
+        os._exit(2)
+
+    bad_notes, bad_gate, label = False, False, b""
+    try:
+        for kind, label, args in jobs:
+            if bad_gate or (bad_notes and kind != "lint"):
+                break
+            done = _commit_checks_one(kind, args, was)
+            if done is None:
+                return
+            bad = _commit_checks_judge(kind, label, *done)
+            bad_notes, bad_gate = bad_notes or (bad and kind == "lint"), bad and kind != "lint"
+        if bad_notes:       # 這段字與格式檢查沒過那一句,跟掛鉤一道一道跑時印的逐字相同(t_commit_batch_same_when_blocked 守)
+            _commit_checks_say("\n格式錯的筆記進了版控,之後的工具會讀錯(合約標記消失、連結變鬼節點)。照上面的提示修好再 commit。\n"
+                               "真的要先進去 → git commit --no-verify,並在訊息裡留一句為什麼。\n\n")
+        blocked = bad_notes or bad_gate
+        os.write(3, b"block\n" if blocked else b"pass\n")
+        os._exit(1 if blocked else 0)
+    except Exception as e:
+        try:
+            _commit_checks_say("提交前的檢查跑到「", label, f"」時出錯:{type(e).__name__}: {e}\n".encode("utf-8", "replace"))
+        finally:
+            os._exit(3)
+
+
 def _cli():
     """命令列入口:寫入被拒、紀錄檔讀不完整的信號若沒有被分派段接住,在這裡印「擋下」回 2,不讓它變成 traceback。
-    不用裝飾器、也不讓各分派重新拋出(代碼審 r8 架構席:那是第二、三種接法);分派函式維持叫 main,精簡版產生器靠這個形狀刪指令。"""
+    不用裝飾器、也不讓各分派重新拋出(代碼審 r8 架構席:那是第二、三種接法);分派函式維持叫 main,精簡版產生器靠這個形狀刪指令。
+    例外是 commit-checks:要在 main() 清理環境之前就分出子程序,每道檢查才跟單獨叫時一樣(連當掉時印的層數)。"""
+    # ── commit-checks begin(精簡版產生器把這一段剝掉:它不帶提交前掛鉤要的這個指令)
+    if sys.argv[1:2] == ["commit-checks"]:
+        _commit_checks_fork()       # 只有子程序會回來
+    # ── commit-checks end ──
     try:
         return main()
     except (WriteBlocked, _LedgerDamaged) as exc:      # 四本帳讀不完整:沒有自己接的指令統一在這裡講,不逐個指令包
