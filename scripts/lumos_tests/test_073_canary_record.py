@@ -166,7 +166,7 @@ def t_canary_record_none_is_reserved_id():
     print("  ✓ t_canary_record_none_is_reserved_id")
 
 
-def _rf_count_ledger_reads(v, args, cwd=None):
+def _rf_count_ledger_reads(v, args):
     """在同一個程序裡跑 lumos,數整本審查帳被逐行讀了幾次(_canary_ledger_rows)與整檔讀(read_text)幾次。回 (rc, 逐行次數, 整檔次數)。"""
     import io, contextlib, os as _os
     m = _load_lumos_inproc()
@@ -186,8 +186,7 @@ def _rf_count_ledger_reads(v, args, cwd=None):
     sys.argv = [GRAPHCTL, "--vault", str(v), *args]
     rc = None
     try:
-        if cwd:
-            _os.chdir(cwd)
+        _os.chdir(Path(v).parent)      # 不站在真專案裡:那裡沒取出證據時,補取會另外讀帳,數字就混進來
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             try:
                 rc = m.main()

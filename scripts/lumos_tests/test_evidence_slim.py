@@ -1128,3 +1128,42 @@ def t_evslim_reader_lock():
             run_inproc("prose-lint", str(w / _EVSL_RR / "甲/r1-a.md"), cwd=w)
         check("S23 不必用證據的指令、但參數指到證據檔:一樣持著鎖", got["r"].returncode == 2 and "正在讀" in got["r"].stderr, got["r"].stderr)
     _evsl_case(go)
+
+
+def _evsl_ci_fetch_problems(ci, rules):
+    """流程檔裡跑全套的那些機器有沒有照瘦身規則取檔、其他工作有沒有維持完整取檔;回問題清單,空的=合格。"""
+    parts = re.split(r"(?m)^  ([A-Za-z0-9_-]+):\s*$", ci[ci.index("\njobs:\n"):])
+    out = []
+    for name, body in zip(parts[1::2], parts[2::2], strict=True):
+        steps = [s for s in re.split(r"\n(?=      - )", body) if "uses: actions/checkout@" in s]
+        for s in steps:
+            block = re.search(r"(?m)^          sparse-checkout: \|\n((?:(?:            .*| *)\n)+)", s + "\n")    # 空行之後的縮排行仍屬於這一段
+            got = tuple(x.strip() for x in block.group(1).splitlines() if x.strip()) if block else ()
+            if name != "shards":
+                out += [f"{name} 不該少取"] if "sparse-checkout" in s or "filter:" in s else []
+                continue
+            out += [] if got == rules else [f"shards 的規則是 {got}"]
+            out += [] if re.search(r"(?m)^          sparse-checkout-cone-mode: false\b", s) else ["shards 沒關掉只認資料夾的模式"]
+            out += [] if re.search(r"(?m)^          fetch-depth: 0\b", s) else ["shards 沒抓全部提交"]
+            out += ["shards 另設了 filter,會蓋掉「用到才抓」"] if re.search(r"(?m)^          filter:", s) else []
+        out += [] if steps or name != "shards" else ["shards 沒有取檔步驟"]
+    return out
+
+
+def t_evslim_ci_shards_fetch():
+    """跑全套的機器不下載審查證據:規則跟工具自己的瘦身規則同一份;後盾與其他工作照舊抓完整。
+    翻紅釘:流程檔拿掉稀疏取檔、規則少一行、改成只認資料夾的模式、只抓最近提交、後盾也變瘦 → 紅。"""
+    _need_src(".github/workflows/ci.yml")
+    ci = (_EVSL_SCRIPTS.parent / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    rules = tuple(_load_lumos_inproc()._evidence_module().SLIM_RULES)
+    check("雲端跑全套的機器照瘦身規則取檔,其他工作抓完整", _evsl_ci_fetch_problems(ci, rules) == [], str(_evsl_ci_fetch_problems(ci, rules)))
+    at = ci.index("\n  shards:\n")
+    end = ci.index("\n  gates:\n")
+    for label, a, b in (("規則少一行", f"            {rules[1]}\n", ""), ("只認資料夾", "cone-mode: false", "cone-mode: true"),
+                        ("空行後多排除一塊", f"            {rules[1]}\n", f"            {rules[1]}\n\n            !/docs/\n"),
+                        ("只抓最近", "fetch-depth: 0", "fetch-depth: 1"), ("整段拿掉", "sparse-checkout: |", "x: |"),
+                        ("另設過濾", "          fetch-depth: 0", "          filter: tree:0\n          fetch-depth: 0")):
+        bad = ci[:at] + ci[at:end].replace(a, b, 1) + ci[end:]
+        check(f"改壞「{label}」要抓到", bad != ci and _evsl_ci_fetch_problems(bad, rules) != [], label)
+    bad = ci[:end] + ci[end:].replace("          fetch-depth: 0", "          sparse-checkout: |\n            /*\n          fetch-depth: 0", 1)
+    check("改壞「後盾也變瘦」要抓到", bad != ci and _evsl_ci_fetch_problems(bad, rules) == ["gates 不該少取"], str(_evsl_ci_fetch_problems(bad, rules)))

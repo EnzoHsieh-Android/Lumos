@@ -1460,7 +1460,7 @@ def t_ci_yml_release_downloads_authenticated():
 
 def t_ci_yml_matrix_and_gates_shape():
     """[CI加速 S1] CI 拆成 prep/shards/gates:全套在 matrix 工作、份數編號 1..N 各一次、fail-fast 關、只在 suite=full 跑;
-    後盾七步全在 gates、指令與環境變數跟拆分前逐字相同、順序相同;三個工作都抓完整歷史、都有逾時上限。
+    後盾七步全在 gates、指令與環境變數跟拆分前逐字相同、順序相同;三個工作都抓全部提交、都有逾時上限。
     翻紅釘:漏搬一道後盾、改了後盾指令或環境變數、漏一份或重複一份、拿掉 fetch-depth 或 timeout → 紅。"""
     print("t_ci_yml_matrix_and_gates_shape")
     import re as _re
@@ -1474,7 +1474,7 @@ def t_ci_yml_matrix_and_gates_shape():
     # 另立 Issues/CI完整歷史判斷不認行尾註解 追蹤(代碼審 code-ci-speedup r1 架構對齊席)
     for name in ("prep", "shards", "gates"):
         b = jobs.get(name, "")
-        check(f"②{name} 抓完整歷史、有逾時上限",
+        check(f"②{name} 抓全部提交、有逾時上限",
               _re.search(r"(?m)^ +fetch-depth: 0\b", b) is not None and _re.search(r"(?m)^    timeout-minutes: \d+", b) is not None, name)
     sh = jobs.get("shards", "")
     m = _re.search(r"(?m)^ +shards: \[(.*)\]\s*$", sh)
