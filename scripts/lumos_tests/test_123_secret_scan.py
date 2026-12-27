@@ -12,7 +12,7 @@ _SS_PINS = ("--no-color --text --no-textconv --src-prefix=a/ --dst-prefix=b/ --p
             "--no-show-signature --root --find-renames=50% -O/dev/null --ignore-submodules=none --submodule=short ")   # 預期值表 S54 逐字
 _SS_NO_REAL = "這台機器沒裝 gitleaks(8.19.0 以上),要真工具的這一段沒驗到"
 _SS_FAKE = r'''#!__PY__
-import sys, os, json, time
+import sys, os, json, re, time
 base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 plan = json.load(open(os.path.join(base, "plan.json"), encoding="utf-8"))
 a = sys.argv[1:]
@@ -29,12 +29,15 @@ def val(*names):
     return None
 
 
-rec = {"argv": a, "mode": mode, "cwd": os.getcwd(), "env": dict(os.environ), "pid": os.getpid()}
+cfg = val("-c", "--config")
+rec = {"argv": a, "mode": mode, "rules": open(cfg, encoding="utf-8").read() if cfg and os.path.isfile(cfg) else None, "cwd": os.getcwd(), "env": dict(os.environ), "pid": os.getpid()}
 rep = val("--report-path", "-r") if mode in ("git", "dir") else None
 if mode == "dir" and a:
     src = a[-1]
     rec["src"] = src
-    rec["files"] = sorted(os.path.relpath(os.path.join(d, f), src) for d, _s, fs in os.walk(src) for f in fs)
+    every = sorted(os.path.relpath(os.path.join(d, f), src) for d, _s, fs in os.walk(src) for f in fs)
+    rec["files"] = [f for f in every if not f.startswith("probe" + os.sep)]
+    rec["probes"] = [f for f in every if f.startswith("probe" + os.sep)]
 if rep:
     rec["report"] = rep
     try:
@@ -48,7 +51,8 @@ if mode == "version":
     print(plan.get("version", "8.30.1"))
     sys.exit(0)
 if mode == "dir":
-    # 資料夾模式(補掃改到的檔):劇本在 plan["dir"];命中的 File 寫成資料夾裡的相對路徑,這裡換成工具真的會印的「來源加路徑」
+    # 資料夾模式(補掃改到的檔):劇本在 plan["dir"];命中的 File 寫成資料夾裡的相對路徑,這裡換成工具真的會印的「來源加路徑」。
+    # 劇本的行號照原檔寫;lumos 在每份片段前面墊了一個空行,真工具報的會多一行,這裡照樣加
     dp = plan.get("dir") or {}
     time.sleep(dp.get("sleep", 0))
     for ln in dp.get("stderr", ["12:07PM INF scanned ~64 bytes (64 bytes) in 3.1ms", "12:07PM INF no leaks found"]):
@@ -58,7 +62,17 @@ if mode == "dir":
         for d in sorted(os.listdir(src)):
             if os.path.isfile(os.path.join(src, d, h["File"])):
                 f = os.path.join(src, d, h["File"])
-                found.append(dict(h, File=os.path.abspath(f) if dp.get("abs") else f))
+                f = f.replace("é", "\ufffd") if dp.get("lossy") else f
+                found.append(dict(h, File=os.path.abspath(f) if dp.get("abs") else f, StartLine=h["StartLine"] + 1, EndLine=h["EndLine"] + 1))
+    # 探針:預設像真工具一樣照內容判讀。probe_miss 指定漏抓哪一種(control、near)、probe_old 是不認得窄規則、skip_names 是照檔名略過的字尾
+    for rel in rec["probes"]:
+        kind = rel.split(os.sep)[1]
+        body = open(os.path.join(src, rel), encoding="utf-8").read()
+        rule = ("github-pat" if re.search("gh" + "p_[A-Za-z0-9]{36}", body) else
+                "generic-api-key" if re.search('"[A-Z]+-[0-9a-f]{9}"', body) or (dp.get("probe_old") and '"token"' in body) else None)
+        if rule and kind not in dp.get("probe_miss", []) and not (kind == "n" and rel.endswith(tuple(dp.get("skip_names", [])))):
+            shown = rel.replace("é", "\ufffd") if dp.get("lossy") else rel      # 真工具的報告是 JSON:檔名裡不是合法 UTF-8 的位元組會變成 U+FFFD
+            found.append({"RuleID": rule, "File": os.path.join(src, shown), "StartLine": 1, "EndLine": 1, "Commit": ""})
     found += dp.get("raw_hits", [])      # 原樣照報(造「報的檔名對不回去」用)
     if found and rep:
         with open(rep, "w", encoding="utf-8") as fh:
@@ -521,7 +535,7 @@ def t_secret_scan_nothing_added_is_not_blocked():
     _ss_plan(helper, scanned=3)
     rc, out = _ss_run(root, *_ss_push(root), helper=helper)
     check("★前置★ S5 五筆提交(三筆文字、一筆合併、一筆空提交)", r.returncode == 0 and _ss_n(out) == 5, f"{r.stderr} {out[-300:]}")
-    check("S5 lumos 數的有內容提交是 3、工具說 3 → 乾淨", rc == 0 and "秘密掃描:乾淨" in out and _ss_content_n(out) == (3, 3), f"rc={rc} {out[-400:]}")
+    check("S5 lumos 數的有內容提交是 3、工具說 3 → 沒有命中、講還沒看那 1 筆合併", rc == 0 and "還沒看:合併提交 1 筆" in out and _ss_content_n(out) == (3, 3), f"rc={rc} {out[-400:]}")
     _nh_git(root, "push", "-q", "origin", "feat")
     _ss_commit(root, {"u1.txt": "1\n"}, "u1")
     _ss_commit(root, {"u2.txt": "2\n"}, "u2")
@@ -803,8 +817,9 @@ def t_secret_scan_key_stable_and_content_bound():
 
 def t_secret_scan_ignores_project_config():
     """[S23] 命中那一行帶工具認得的行內放行註解、專案根有已提交的忽略檔與放行整類路徑的設定檔、環境設了 GITLEAKS_CONFIG、從子資料夾執行
-    → 照樣命中;叫工具的參數、工作目錄、環境照定版叫法。預期值表 S23 兩列。
-    應抓到的錯:來源或工作目錄在專案根(忽略檔照樣生效)、帶了 -c、另組一份只列 GIT_DIR 的環境(入口設的兩個 git 變數被丟掉)、沒清工具的設定變數。"""
+    → 照樣命中;叫工具的參數、工作目錄、環境照定版叫法;設定參數只指到暫存資料夾裡自己產生的那一份。預期值表 S23 兩列;
+    設定參數那一句 2026-12-26 改寫([S43],Projects/Lumos自己打開秘密掃描_計劃)。
+    應抓到的錯:來源或工作目錄在專案根(忽略檔照樣生效)、-c 指到專案裡的設定檔或專案的規則混進來、另組一份只列 GIT_DIR 的環境(入口設的兩個 git 變數被丟掉)、沒清工具的設定變數。"""
     import os as _os
     root, helper = _ss_repo("block"), _ss_helper()
     ta, tb = _ss_tok(), _ss_tok()
@@ -823,8 +838,14 @@ def t_secret_scan_ignores_project_config():
         return bool(p) and _os.path.commonpath([_os.path.realpath(p), real_root]) == real_root
     argv = call["argv"]
     ign, src = _ss_arg(call, "-i", "--gitleaks-ignore-path"), (argv or [""])[-1]
-    check("S23 參數有停用行內註解的旗標、有 --redact、沒有 -c 也沒有 --config",
-          "--ignore-gitleaks-allow" in argv and "--redact" in argv and _ss_arg(call, "-c", "--config") is None, str(argv))
+    check("S23 參數有停用行內註解的旗標、有 --redact", "--ignore-gitleaks-allow" in argv and "--redact" in argv, str(argv))
+    want = _load_lumos_module()._ss_guard().rules_text()
+    for what, one in (("看提交", calls), ("補掃", _ss_calls(helper, "dir"))):
+        cfg = _ss_arg(one[0], "-c", "--config") if len(one) == 1 else None
+        check(f"S43 {what}那一次:設定參數剛好一個、指到放報告的同一個暫存資料夾、不在專案裡、內容就是 lumos 當場產生的那一份",
+              bool(cfg) and _os.path.dirname(cfg) == _os.path.dirname(one[0]["report"]) and not inside(cfg) and one[0]["rules"] == want
+              and sum(x in ("-c", "--config") or x.startswith("--config=") for x in one[0]["argv"]) == 1, str(cfg))
+        check(f"S43 {what}那一次:工具的兩個設定用環境變數都清掉了", bool(one) and not [k for k in one[0]["env"] if k.startswith("GITLEAKS_CONFIG")], "")
     check("S23 明指的忽略檔在暫存資料夾、不在專案裡", bool(ign) and _os.path.isabs(ign) and not inside(ign), str(ign))
     check("S23 來源是一個不在專案裡的資料夾(最後一個參數)", _os.path.isabs(src) and not inside(src) and src != ign, src)
     check("S23 工作目錄不在專案裡", bool(call["cwd"]) and not inside(call["cwd"]), call["cwd"])
@@ -1366,8 +1387,8 @@ def t_secret_scan_gitcfg_submodule():
         rc, out = _ss_run(root, *_ss_push(root), real=True)
         ml = _ss_merge_line(out)
         rest = "\n".join(ln for ln in out.splitlines() if ln not in ml)
-        check(f"S66 {key}={val} → 不判沒掃(乾淨、離開碼 0;只有講 2 筆合併提交的那一行提到沒掃)",
-              rc == 0 and "沒掃" not in rest and "秘密掃描:乾淨" in out and len(ml) == 1 and "2 筆合併提交" in ml[0], f"rc={rc} {out[-500:]}")
+        check(f"S66 {key}={val} → 不判沒掃(沒有命中、離開碼 0;只有講 2 筆合併提交的那一行提到沒掃)",
+              rc == 0 and "沒掃" not in rest and "還沒看:合併提交 2 筆" in out and len(ml) == 1 and "2 筆合併提交" in ml[0], f"rc={rc} {out[-500:]}")
         check(f"S66 {key}={val}:lumos 數的與工具說的都是 6", _ss_content_n(out) == (6, 6), out[-400:])
 
 
@@ -1515,7 +1536,7 @@ def t_secret_scan_push_mode_ignores_old_value():
     _ss_plan(helper, scanned=3, hits=[_ss_hit(c, "conf/app.env", 1)])
     rc, out = _ss_run(root, *_ss_push(root, old="e" * 40), helper=helper)
     check("S79 遠端舊值是本機沒有的提交(強推蓋掉)→ 判命中、離開碼 1(不是 2、也不是沒掃);舊值跟本機追蹤分支不同 → 不信追蹤分支、"
-          "整段 3 筆都掃(代碼審 r5 q1)", rc == 1 and "命中" in out and "沒掃" not in out and _ss_n(out) == 3 and "先 git fetch 再推" in out,
+          "改成問遠端主線在哪、只扣掉那邊已有的,掃 2 筆", rc == 1 and "命中" in out and "沒掃" not in out and _ss_n(out) == 2 and "先 git fetch 再推" in out,
           f"rc={rc} {out[:400]}")
     _ss_plan(helper, scanned=2)
     rc, out = _ss_run(root, "--diff", f"{'e' * 40}..{_ss_sha(root)}", helper=helper)
@@ -1904,8 +1925,8 @@ def t_secret_scan_fingerprint_batch_read():
     a2 = _ss_push(root2)
     rc, out = _ss_inproc(m2, root2, helper=helper, diff_range=a2[1], push_remote="origin", pushed_ref="refs/heads/feat")
     check("★前置★ S73 讀檔那一步真的走到了", flag["read"], out[:300])
-    check("S73 讀檔做完時已過截止時間 → 沒掃、離開碼 1、訊息是讀檔逾時", rc == 1 and "沒掃" in out and "逾時" in out and "讀檔逾時" in out
-          and "秘密掃描——這次" not in out, f"rc={rc} {out[:400]}")
+    check("S73 讀檔做完時已過截止時間 → 離開碼 1、已抓到的照列、講沒掃完、原因是讀檔逾時", rc == 1 and "另外沒掃完" in out and "讀檔逾時" in out
+          and "conf/app.env" in out and "1 筆命中還沒放行" in out, f"rc={rc} {out[:400]}")
 
     root3 = _ss_repo("block")
     names = ["we ird/a\nb.env", "sp ace/c d.env", "中文/金鑰.env"]
@@ -1918,7 +1939,8 @@ def t_secret_scan_fingerprint_batch_read():
     _ss_plan(helper, scanned=2, hits=[_ss_hit(c4, names[0], 1), _ss_hit(c3, names[1], 1), _ss_hit(c3, names[2], 1)])
     rc, out = _ss_run(root3, *_ss_push(root3), helper=helper)
     fb = _ss_fps(out)
-    check("S73 只換掉檔名帶換行那一支的權杖 → 只有那一筆的指紋變", len(fb) == 3 and fb[0] != fa[0] and fb[1:] == fa[1:], f"{fa} / {fb}")
+    check("S73 只換掉檔名帶換行那一支的權杖 → 只有那一筆的指紋變", len(fb) == 3 and [sorted(names)[i] for i in range(3) if fa[i] != fb[i]] == [names[0]],
+          f"{fa} / {fb}")      # 命中清單照檔名排
 
 
 def t_secret_scan_push_state_shared():

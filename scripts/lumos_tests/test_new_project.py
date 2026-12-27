@@ -1408,7 +1408,7 @@ def t_newproj_undone_said_in_secret_scan():
 
 
 def t_newproj_secret_scan_skips_by_name():
-    """[新專案 S14] 掃描工具照檔名整支略過的五種檔(圖片、PDF、執行檔、向量圖、鎖定檔):裡面有金鑰也不會說、也不記成沒查到,
+    """[新專案 S14] 掃描工具照檔名整支略過的五種檔(圖片、PDF、執行檔、向量圖、鎖定檔):裡面有金鑰也不擋,只另印一行點名、記一項沒看到,
     總表的「抓不到」要照實寫。判準來源:gitleaks 8.30.1 預設設定的略過清單(計劃〈依據來源〉);金鑰由測試自己放。
     應抓到的錯:說明寫「二進位才看不到」,讓人以為純文字的這幾種都掃了;工具換版後不再略過而說明沒改。"""
     print("t_newproj_secret_scan_skips_by_name")
@@ -1434,7 +1434,7 @@ def t_newproj_secret_scan_skips_by_name():
             if rel == "對照.txt":
                 check("S14 ★對照★ 同一把金鑰放在一般文字檔 → 擋下", rc == 1 and got and got[0][0] == "blocked", f"rc={rc} {got}")
             else:
-                check(f"S14 同一把金鑰放在 {rel} → 工具照檔名略過,放行而且記零項沒查到", rc == 0 and got == [("passed", 0)], f"rc={rc} {got}")
+                check(f"S14 同一把金鑰放在 {rel} → 工具照檔名略過,放行而且記一項沒看到", rc == 0 and got == [("passed", 1)], f"rc={rc} {got}")
     _npj(go)
 
 

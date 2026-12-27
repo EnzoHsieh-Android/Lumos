@@ -73,7 +73,7 @@ jobs:
       - name: 3.9 語法守衛
         run: |
           python -m pip install --quiet ruff==0.16.7
-          ruff check --isolated --target-version py39 --select E9 scripts/lumos scripts/evidence_sparse.py scripts/merge-claude-settings.py scripts/hooks/claude/*.py
+          ruff check --isolated --target-version py39 --select E9 scripts/lumos scripts/evidence_sparse.py scripts/leak_scan_guard.py scripts/merge-claude-settings.py scripts/hooks/claude/*.py
       - name: SyntaxWarning 歸零閘
         run: python -W error::SyntaxWarning -c "compile(open('scripts/lumos').read(),'lumos','exec'); import glob; [compile(open(f).read(),f,'exec') for f in ['scripts/test_lumos.py',*sorted(glob.glob('scripts/lumos_tests/*.py'))]]"
       # 2026-09-12:全套在 CI 單行程跑要 25–30 分鐘,已經撞到 job 上限被砍(8a45751b)。
@@ -304,6 +304,18 @@ jobs:
             fi
             exit "$rc"
           }
+      # 裝在掃描前一步:這個工作只有掃描要用外部工具,前面的檢查先紅就不必下載
+      - name: 裝測試要用的外部工具
+        uses: ./.github/actions/test-tools
+        with:
+          only: gitleaks
+      - name: secret scan (合進主線的提交不准帶金鑰)
+        # 跟推送前掛鉤同一支指令(Projects/Lumos自己打開秘密掃描_計劃 範圍 8)。--ci:輸出不含指紋與放行指令;工具不在、沒掃完、範圍是空的都回 1。
+        # 任何非零都紅。★不要替這一步設略過用的環境變數★。
+        env:
+          BEFORE: ${{ steps.range.outputs.before }}
+          SHA: ${{ steps.range.outputs.sha }}
+        run: python scripts/lumos secret-scan --ci --diff "$BEFORE..$SHA" --repo .
       - name: note-shape gate (筆記形狀擋;--no-verify 後盾)
         # 筆記新寫的程式行號引用、沒寫來源的 FACT/FLOW/DEP(Projects/筆記形狀擋_計劃)。note-shape 不重查「已經在主線上」
         # 的提交,主線=本地 main 的 upstream;推 main 時 origin/main 就是這次的頂端,lumos 看到頂端已在主線裡就不拿它排除。
