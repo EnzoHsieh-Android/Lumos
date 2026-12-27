@@ -717,7 +717,7 @@ def t_ios_e2e_interrupt():
 
 
 _IE_SHARED = ("say", "die", "Terminated", "stop_listening", "on_term", "on_int", "signal_group", "kill_group", "run", "lumos", "pid_alive", "lock_path", "lock_holder",
-              "take_lock", "flows_to_run", "screens_to_run", "judge", "drop_lock", "clear_toolkit_lock", "select", "maestro_has_evidence_flags", "threshold_arg", "now")
+              "take_lock", "flows_to_run", "screens_to_run", "judge", "drop_lock", "clear_toolkit_lock", "select", "maestro_has_evidence_flags", "threshold_arg", "now", "mark_red")
 
 
 def _ie_units(tree):
@@ -726,7 +726,7 @@ def _ie_units(tree):
     out = {}
     for n in tree.body:
         if isinstance(n, ast.ClassDef) and n.name == "Steps":
-            out.update({f"Steps.{x.name}": x for x in n.body if isinstance(x, ast.FunctionDef) and x.name in ("save", "step")})
+            out.update({f"Steps.{x.name}": x for x in n.body if isinstance(x, ast.FunctionDef) and x.name in ("save", "step", "fail")})
         elif isinstance(n, (ast.FunctionDef, ast.ClassDef)):
             out[n.name] = n
     for n in out.values():
@@ -736,7 +736,7 @@ def _ie_units(tree):
 
 
 def _ie_diff(ios, android):
-    want = (*_IE_SHARED, "Steps.save", "Steps.step")
+    want = (*_IE_SHARED, "Steps.save", "Steps.step", "Steps.fail")
     return [k for k in want if k not in ios or k not in android or ios[k] != android[k]]
 
 

@@ -64463,6 +64463,21 @@ def _e2e_flow_checks(t):
     return _e2e_checks_count(raw, p)
 
 
+def _e2e_cut(steps):
+    """這次驗收沒跑到最後:被中斷(腳本自己收尾、寫了 interrupted),或還沒跑完、被強制結束(ended 是 null)。"""
+    return bool(steps.get("interrupted")) or steps.get("ended") is None
+
+
+def _e2e_red_seen(steps, runs):
+    """這次驗收裡看過紅沒有:判出沒過,或任何一步沒回 0(含第一次沒過、第二次才過)。效能不算(只提醒)。"""
+    return runs["result"] == "fail" or any(s.get("rc") != 0 for s in steps.get("steps", []) if s.get("block") not in ("macrobench", "macrobench_judge"))
+
+
+def _e2e_red_later(v):
+    """紀錄裡的一筆結果(runs 或 feature_runs 的一個情境)算不算「跑紅了」:沒過,或看到紅之後沒跑完(red 欄)。推送前拿它跟另一條路較早的通過比。"""
+    return v.get("result") == "fail" or (v.get("result") != "pass" and v.get("red") is True)
+
+
 def _e2e_judge_ui(e2e, steps):
     """每支 flow:第一次過→過;第一次沒過、第二次過→過且標不穩定;兩次都沒過→沒過;沒跑到→沒判到。
     沒過或第二次才過的,另帶沒過那幾次的現場路徑(fail_evidence,只列存在的;Projects/E2E紅燈現場與不穩帳_計劃 S3)。
@@ -64485,7 +64500,8 @@ def _e2e_judge_ui(e2e, steps):
                 break
             why.append(f"第 {i + 1} 次:{w}")
         else:
-            out.append({"flow": f, "result": "fail", "reason": ";".join(why), "reports": [t.get("report") for t in tries[:2]]})
+            half = len(tries) < 2 and tries[0].get("rc") != 0 and _e2e_cut(steps)   # 第一次沒過、重跑那次沒跑完:還不知道是沒過還是不穩定;回 0 而報告沒過的不會重跑,就是沒過
+            out.append({"flow": f, "result": "unjudged" if half else "fail", "reason": ";".join(why) + (";第二次沒跑完" if half else ""), "reports": [t.get("report") for t in tries[:2]]})
         ev = _e2e_ui_evidence(tries[:len(why)])   # why 有幾條就是沒過了幾次,現場只看那幾次
         if ev:
             out[-1]["fail_evidence"] = ev   # 不叫 evidence:steps.json 每次嘗試的 evidence、總表的 evidence(run 目錄)是別的形狀
@@ -64498,8 +64514,8 @@ def _e2e_judge_visual(e2e, steps, run_dir):
     out = []
     for v in e2e["visual"]:
         st = _e2e_steps(steps, "visual", v)
-        if not st:   # iOS:沒跑到就是沒判完(跟流程一樣),中斷或裝不成才不會被說成沒過、按功能跑時也不蓋掉先前的通過;Android 照舊
-            out.append({"screen": v, "result": "unjudged" if steps.get("platform") == "ios" else "fail", "reason": "沒有比對結果(這個畫面沒跑到)"})
+        if not st:   # 沒跑到就是沒判完(跟流程一樣):中斷或裝不成不會被說成沒過
+            out.append({"screen": v, "result": "unjudged", "reason": "沒有比對結果(這個畫面沒跑到)"})
             continue
         s = st[-1]
         if s.get("rc") == 0:
@@ -64630,8 +64646,8 @@ def _e2e_tool_problems(steps):
         probs.append(f"{_e2e_word(plat, 'hash')} 沒記全(建出的、裝上去的、{_e2e_word(plat, 'last')})")
     elif not b == i1 == i2:
         probs.append(f"{_e2e_word(plat, 'on')} 跟建出來的不同,或在驗收中途被換掉")
-    if steps.get("interrupted"):
-        probs.append("這次驗收被中斷")
+    if _e2e_cut(steps):
+        probs.append("這次驗收被中斷" if steps.get("interrupted") else "這次驗收還沒跑完(或被強制結束)")
     return probs
 
 
@@ -64686,6 +64702,23 @@ def _e2e_checks_preview(e2e, ui_list, notices, cases=None):
                 _blind, miss = _e2e_case_coverage(fc, c, ui)
                 if miss:
                     notices.append(f"情境 {fc} 的驗收句 {'、'.join(miss)} 沒有檢查對到(預覽;哪些會擋由推送檢查依主線判)")
+
+
+def _e2e_say_put(kept, wrote, late, platform):
+    """寫完紀錄後說:哪些沒寫、為什麼;事後補判的沒過讓先前的通過作廢時也說為什麼、重跑哪一行。kept 與 wrote 是情境名清單,整套那份是 [None]。"""
+    import shlex
+
+    def again(names):
+        return "再跑一次:\n  " + _e2e_word(platform, "run") + (" --case " + shlex.quote(",".join(names)) if any(names) else "")
+
+    def tail(names):
+        return "(" + "、".join(names) + ")" if any(names) else ""
+    why = "這是事後補判,而這一版已有別次驗收,排不出這次在它們前面還是後面,所以只算沒過的"
+    if kept:
+        print(f"{why}:這次的結果沒寫進紀錄{tail(kept)}。要算數就{again(kept)}" if late else
+              f"這一版已有判完而且比較完整的結果,這次的沒蓋掉它{tail(kept)}")
+    if wrote and late:
+        print(f"{why}:這次沒過{tail(wrote)},這一版先前的通過就不能再用,就算它其實比較新。要恢復就{again(wrote)}")
 
 
 def _e2e_now():
@@ -64974,24 +65007,63 @@ def _e2e_case_results(e2e, sel, runs):
     return out
 
 
-def _e2e_keep_old(old, new, ended):
-    """feature_runs 裡同一個情境:既有那筆要不要留著、不讓這次的蓋掉(_e2e_feature_record 用)。
-    既有那筆比這次更晚結束(重判舊的 run)→ 留;既有那筆完整、判完,而這次沒判完、或不完整但通過 → 留;這次沒過 → 一律蓋掉。"""
-    if not old:
-        return False
-    t_old, t_new = _gov_ts(old.get("ended")), _gov_ts(ended)
-    if t_old and t_new and t_old > t_new:
+def _e2e_late(rec, run_id, ended, steps, red):
+    """這次是不是事後補判舊的一次,而且這一版已有別次驗收(排不出它該在哪一筆前後)。剛跑完的(結束不到 5 分鐘、之後也沒有別次結束)不算。
+    結束時間與現在都是這台機器的時鐘;別筆的時間落在未來時是寫它的機器時鐘快,不拿來比。沒寫下結束時間又沒看到紅的,不是看到紅當下先記的,
+    是收尾前被強制結束、事後才判的,不知道多久以前,也算。"""
+    import datetime as _dt
+    t, now = _gov_ts(ended) if steps.get("ended") or red else None, _gov_ts(_e2e_now())
+    others = [_gov_ts(h.get("ended")) for h in rec["history"] if isinstance(h, dict) and h.get("run_id") != run_id]
+    return bool(others) and (t is None or now - t > _dt.timedelta(minutes=5) or any(o and t < o <= now for o in others))
+
+
+def _e2e_red_not_before(rec, red, ok):
+    """同一份紀錄裡,沒過的那筆(red)是不是不早於通過的那筆(ok);整套跟按功能互比。照寫進歷史的順序,不比結束時間:兩筆可能來自
+    時鐘不同的機器。同一次判過兩次以上時分不出該算哪個位置:沒過的取最後、通過的取最前。有一筆在歷史裡找不到(手改過的紀錄)才退回比時間。"""
+    def at(v):
+        return [n for n, h in enumerate(rec.get("history") or []) if isinstance(h, dict) and (h.get("run_id"), h.get("ended")) == (v.get("run_id"), v.get("ended"))]
+    ir, io = at(red), at(ok)
+    return ir[-1] >= io[0] if ir and io else _e2e_ts(red["ended"]) >= _e2e_ts(ok["ended"])
+
+
+def _e2e_keep_old(old, new, late, steps, red):
+    """這次的結果要不要不寫、照舊用先前的。整套(runs)與按功能(feature_runs 的一個情境)、Android 與 iOS 都走這一支。
+    照順序:事後補判的(late,_e2e_late)→ 只寫沒過的(或看到紅沒判完的),其餘不寫,沒有先前的也不寫;這次看過任何一次紅(red)→ 寫(看到紅就中斷
+    不能保住先前的通過);先前那筆沒判完 → 寫;這次沒判完 → 只有途中被中斷才不寫(建不出來、裝不上不算);這次通過但不完整 → 先前那筆完整才不寫。"""
+    if late and (new["result"] == "pass" or not red):
         return True
-    if new["result"] == "fail":
+    if not old or red or old.get("result") not in ("pass", "fail"):
         return False
-    return bool(old.get("complete") and old.get("result") in ("pass", "fail") and (new["result"] == "unjudged" or not new["complete"]))
+    return _e2e_cut(steps) if new["result"] == "unjudged" else bool(old.get("complete")) and not new["complete"]
+
+
+def _e2e_add_history(rec, entry, steps):
+    """在最後記一筆歷史;看到紅的當下先記的那筆(unfinished)由同一次後來的結果取代,一次驗收只留一筆。
+    只往後加、不插中間:推送前照這裡的順序判先後(_e2e_red_not_before)。"""
+    last = rec["history"][-1] if rec["history"] else None
+    if isinstance(last, dict) and last.get("unfinished") and last.get("run_id") == entry["run_id"]:
+        rec["history"].pop()
+    rec["history"].append(dict(entry, unfinished=True) if steps.get("ended") is None else entry)
+
+
+def _e2e_put_features(rec, steps, cases, runs, ended, extra):
+    """把按功能的結果寫進一份紀錄 → (沒寫進去的情境, 是不是事後補判)。"""
+    fr, red, kept = rec.setdefault("feature_runs", {}), _e2e_red_seen(steps, runs), []
+    late = _e2e_late(rec, steps.get("run_id"), ended, steps, red)
+    for fc, v in cases.items():
+        if _e2e_keep_old(fr.get(fc) or {}, v, late, steps, red):
+            kept.append(fc)
+            continue
+        fr[fc] = dict(v, run_id=steps.get("run_id"), ended=ended, **extra, **({"red": True} if red and v["result"] != "pass" else {}))
+    _e2e_add_history(rec, {"kind": "feature", "cases": list(cases), "result": runs["result"], "run_id": steps.get("run_id"), "ended": ended}, steps)
+    return kept, late
 
 
 def _e2e_feature_record(root, steps, e2e, cases, runs):
     """按功能跑寫進正式查證紀錄的 feature_runs(單源計劃〈按功能與使用情境跑〉):開跑時工作目錄乾淨(steps 的 dirty)、
     現在也乾淨、HEAD 跟開跑時一樣才寫,紀錄照樣綁這一版的指紋;不然只記總表並說原因(開跑時有改動,建出來的 App 就不是這一版,
-    跑到一半收掉改動也一樣;用了替身收集腳本也不寫)。同一份紀錄(同一版)裡已有完整、判完的結果時,這次沒判完、或不完整但通過的不蓋掉它;
-    這次沒過一律蓋掉(重跑出現的失敗是真訊號);重判比既有那筆更早結束的那次也不蓋掉。寫不進去只提醒,不改這次的回傳碼。"""
+    跑到一半收掉改動也一樣;用了替身收集腳本也不寫)。同一份紀錄(同一版)裡既有的結果留不留見 _e2e_keep_old。
+    寫不進去只提醒,不改這次的回傳碼。"""
     import shlex
     head = (_nodehome_git(root, "rev-parse", "HEAD") or b"").decode("utf-8", "replace").strip()
     why = ("開跑時工作目錄有沒提交的改動(建出來的 App 不是這一版)" if steps.get("dirty") is not False else None) \
@@ -65010,27 +65082,19 @@ def _e2e_feature_record(root, steps, e2e, cases, runs):
         print(f"這次只記進本機檢測總表,沒寫查證紀錄:{why}")
         return
     ended = steps.get("ended") or _e2e_now()
-    kept = []
+    kept, late = [], False
     where = _e2e_ios_run_fields(steps)   # 推送可以只靠按功能的那幾筆放過,所以每一筆都帶在哪裡驗的
 
     def _put(rec):
-        fr = rec.setdefault("feature_runs", {})
-        kept.clear()
-        for fc, v in cases.items():
-            if _e2e_keep_old(fr.get(fc) or {}, v, ended):
-                kept.append(fc)
-                continue
-            fr[fc] = dict(v, run_id=steps.get("run_id"), ended=ended, commit=head, **where)
-        rec["history"].append({"kind": "feature", "cases": list(cases), "result": runs["result"],
-                               "run_id": steps.get("run_id"), "ended": ended})
+        nonlocal kept, late
+        kept, late = _e2e_put_features(rec, steps, cases, runs, ended, dict(where, commit=head))
     p, werr = _e2e_record_update(root, fp, _put)
     if werr:
         print(f"提醒:{werr}", file=sys.stderr)
         return
     rel, title = os.path.relpath(p, root), _e2e_word(_e2e_platform(e2e), "title")
     got = "、".join(f"{k} {v['result']}" for k, v in cases.items() if k not in kept)
-    if kept:
-        print(f"這一版已有比較完整或比較新的結果,這次的沒蓋掉它(這次的結果在本機總表):{'、'.join(kept)}")
+    _e2e_say_put(kept, [k for k in cases if k not in kept], late, _e2e_platform(e2e))
     print(f"按功能的結果寫進查證紀錄 {rel}(指紋 {fp[:12]}{(',' + got) if got else ''});"
           f"推送前要提交它:git add {shlex.quote(rel)} && git commit -m \"chore: 記錄 {title}\"")
 
@@ -65746,7 +65810,7 @@ def _e2e_gate_by_feature(rec, e2e, need):
     """要驗的情境逐一看 feature_runs → [沒過的 (情境, 原因)]。"""
     feats = e2e.get("features") or {}
     runs = rec.get("runs")
-    rt = _e2e_ts(runs.get("ended")) if isinstance(runs, dict) and runs.get("result") == "fail" else None
+    full_red = isinstance(runs, dict) and _e2e_red_later(runs)
     bad = []
     for fc in need:
         fn, _, cn = fc.partition(".")
@@ -65759,7 +65823,7 @@ def _e2e_gate_by_feature(rec, e2e, need):
             bad.append((fc, "略過了記憶體(--no-memory)"))
         elif _e2e_case_covered(v, feats[fn]["cases"][cn]):
             bad.append((fc, "少了 " + "、".join(_e2e_case_covered(v, feats[fn]["cases"][cn]))))
-        elif rt is not None and rt >= _e2e_ts(v["ended"]):
+        elif full_red and _e2e_red_not_before(rec, runs, v):
             bad.append((fc, "之後整套跑沒過"))
     return bad
 
@@ -66111,6 +66175,11 @@ def _e2e_accept_gate(root, sha, base, rec, info, ml, sel_full, base_full, deadli
     return notes + _e2e_check_drop_notes(root, sha, base, ui, base_full, deadline)
 
 
+def _e2e_reds_after_full(rec, runs):
+    """整套那次之後,按功能跑紅了的情境。"""
+    return sorted(k for k, v in (rec.get("feature_runs") or {}).items() if _e2e_red_later(v) and _e2e_red_not_before(rec, v, runs))
+
+
 def _e2e_gate_full_note(root, sha, rec, info, ml, sel_full, deadline, base_full=None, base=None):
     """整套那條路(判定順序第 2 步):整套 pass 且涵蓋、沒有較新的 fail、新開發的情境與流程合格(_e2e_accept_gate)→ 放行(丟 _E2eGateStop);
     其他回一句說明整套結果為什麼不能用(給擋下訊息)。ml 是 (主線版整份, 主線版 e2e 段);base 是分岔點。"""
@@ -66128,8 +66197,7 @@ def _e2e_gate_full_note(root, sha, rec, info, ml, sel_full, deadline, base_full=
         if _cfg(ml[0]) != _cfg(sel_full):
             info["mainline_newer" if _cfg(ml[0]) != _cfg(base_full) else "cfg_weakened"] = True
         return f"整套結果沒涵蓋主線版要求的:{'、'.join(miss[:8])}"
-    rt = _e2e_ts(runs["ended"])
-    newer = sorted(k for k, v in (rec.get("feature_runs") or {}).items() if v.get("result") == "fail" and _e2e_ts(v["ended"]) >= rt)
+    newer = _e2e_reds_after_full(rec, runs)
     if newer:
         _e2e_gate_block(f"整套跑過了,但之後按功能跑 {'、'.join(newer)} 沒過(最新的結果說沒過)", bad_cases=[(k, "沒過") for k in newer], **info)
     notes = _e2e_accept_gate(root, sha, base, rec, info, ml, sel_full, base_full, deadline)
@@ -66165,9 +66233,51 @@ def _e2e_gate_body(root, sha, pushed_branch, range_start, deadline, seen):
         return _e2e_gate_out("pass-by-feature", "這次改到的功能情境都只列了效能(只提醒),沒有要驗的情境", fp=fp, commit=sha,
                              need="cases", cases=[], perf_only=need[2], full_why=[])
     rec, info = _e2e_gate_load(root, sha, fp, need, deadline)
+
+    def decide(r):
+        try:
+            return _e2e_gate_decide(root, sha, r, dict(info), need, sel, (ml_full, ml_e2e), sel_full, deadline, base_full, base)
+        except _E2eGateStop as e:
+            return e.out
+    out = decide(rec)
+    if out["status"] != "blocked":   # 提交的紀錄放得過,工作目錄裡卻有更新的:照更新的那份也要放得過,不然跑紅了不提交就等於沒跑過
+        newer, err = _e2e_gate_worktree_newer(root, fp, rec)
+        if err:
+            _e2e_gate_block(f"工作目錄裡這一版的紀錄{err},判不出它是不是比提交的新", bad_record=True, **info)
+        got = decide(newer) if newer else out
+        if got["status"] == "blocked":   # 其他欄位照帶,下一步才會印要重跑哪幾個
+            ran = [{str(h.get("run_id")) for h in x.get("history") or [] if isinstance(h, dict)} for x in (rec, newer)]
+            hint = ";提交的那份也有工作目錄裡沒有的驗收(推的可能不是現在簽出的分支):到要推的那條分支上重跑一次驗收" if ran[0] - ran[1] else ""
+            _e2e_gate_block(f"工作目錄裡這一版的紀錄有提交裡沒有的驗收(還沒提交),照它判不能推:{got['reason']}{hint}",
+                            **{k: v for k, v in got.items() if k not in ("status", "reason")})
+    raise _E2eGateStop(out)   # 逾時的改寫在 _e2e_gate_evaluate,一律走同一個出口
+
+
+def _e2e_gate_worktree_newer(root, fp, rec):
+    """工作目錄裡同一版的紀錄,比提交的那份新 → (紀錄, None);沒有這份、或沒比較新 → (None, None);讀不懂 → (None, 說明)。
+    看歷史:多出提交的沒有的驗收就算,不比時間(兩份可能來自時鐘不同的機器)。兩邊各有對方沒有的也照算:分不出誰新,寧可擋。"""
+    p = _e2e_record_path(Path(root), fp)
+    rel = p.relative_to(root)
+    bad = _repo_path_unsafe(root, rel)
+    if bad:
+        return None, f"讀不了({_repo_path_unsafe_why(root, rel, bad)})"
+    if not p.exists():
+        return None, None
+    wt, err = _e2e_load_json(p, scrub=False, limit=E2E_RECORD_FILE_MAX)
+    err = err or _e2e_record_err(wt, fp) or _e2e_gate_times_err(wt)
+    if err:
+        return None, f"讀不懂({err})"
+
+    def seen(r):   # 算次數:同一次再判一遍也是多出來的
+        return Counter(tuple(str(h.get(k)) for k in ("run_id", "ended", "result")) for h in r.get("history") or [] if isinstance(h, dict))
+    return (wt if seen(wt) - seen(rec) else None), None
+
+
+def _e2e_gate_decide(root, sha, rec, info, need, sel, ml, sel_full, deadline, base_full, base):
+    """拿一份讀得懂的紀錄判這次推送放不放(_e2e_gate_body 用):放行 → 整套 → 按功能。擋下或整套放過時丟 _E2eGateStop。"""
     if any(_e2e_waiver_ok(w) for w in rec.get("waivers") or []):
         return _e2e_gate_out("waived", "這一版有放行", **info)
-    note = _e2e_gate_full_note(root, sha, rec, info, (ml_full, ml_e2e), sel_full, deadline, base_full, base)
+    note = _e2e_gate_full_note(root, sha, rec, info, ml, sel_full, deadline, base_full, base)
     tail = f";{note}" if note else ""
     if need[0] == "full":
         _e2e_gate_block("這次改動要整套驗收:" + "、".join(need[1][:8]) + tail, runs_note=note, **info)
@@ -66737,6 +66847,29 @@ def _e2e_full_blocked(root, steps, runs, why, history, run_dir):
     return 2
 
 
+def _e2e_put_full(rec, steps, runs):
+    """把整套的結果寫進一份紀錄 → (有沒有不寫、照舊用先前的, 是不是事後補判)。"""
+    old, red = rec.get("runs"), _e2e_red_seen(steps, runs)
+    late = _e2e_late(rec, runs["run_id"], runs["ended"], steps, red)
+    if red and runs["result"] != "pass":
+        runs["red"] = True
+    # 整套那份一律是完整的(沒跑到的項目記成沒判完)
+    kept = _e2e_keep_old(old and dict(old, complete=True), dict(runs, complete=True), late, steps, red)
+    if not kept:
+        rec["runs"] = runs
+    _e2e_add_history(rec, {"result": runs["result"], "run_id": runs["run_id"], "ended": runs["ended"]}, steps)
+    return kept, late
+
+
+def _e2e_full_record(root, fp, steps, runs):
+    """整套的結果寫進查證紀錄;寫不寫照 _e2e_keep_old → (紀錄路徑, 錯誤訊息或 None, 有沒有不寫, 是不是事後補判)。"""
+    got = [False, False]
+
+    def _put(rec):
+        got[:] = _e2e_put_full(rec, steps, runs)
+    return (*_e2e_record_update(root, fp, _put), *got)
+
+
 def _e2e_judge_cmd(root, run_dir, precheck_only=False, no_record=False, history=False):
     """lumos android-e2e judge:讀 steps.json 與四塊輸出、判、寫 .lumos/e2e-records/<指紋>.json。
     rc 0=寫了紀錄且 pass;1=寫了紀錄但不是 pass;2=沒寫(steps.json 不認得、換了版本、工作目錄有改動、設定不合格、
@@ -66770,14 +66903,12 @@ def _e2e_judge_cmd(root, run_dir, precheck_only=False, no_record=False, history=
                 **(_e2e_ios_run_fields(steps) or {"device_model": dev.get("model"), "android_release": dev.get("release")}),
                 apk=steps.get("apk"), commit=head)
 
-    def _put(rec):
-        rec["runs"] = runs
-        rec["history"].append({"result": runs["result"], "run_id": runs["run_id"], "ended": runs["ended"]})
-    p, werr = _e2e_record_update(root, fp, _put)
+    p, werr, kept, late = _e2e_full_record(root, fp, steps, runs)
     if werr:
         return _e2e_full_blocked(root, steps, runs, werr, history, run_dir)
     title = _e2e_word(_e2e_platform(e2e), "title")
     _e2e_print_runs(runs, title)
+    _e2e_say_put([None] * kept, [None] * (not kept), late, _e2e_platform(e2e))
     if history:
         _e2e_history_append(root, steps, runs, "full")
     rel = os.path.relpath(p, root)

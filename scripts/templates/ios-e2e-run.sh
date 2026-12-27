@@ -443,6 +443,14 @@ def now():
     return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
 
 
+def mark_red(run_dir):
+    """剛看到紅:先交一次還沒跑完的結果,讓同一版先前的通過當下就作廢;之後被強制結束(來不及收尾)也留不住它。
+    跑完再交的那次會取代這一筆。寫不成只提醒:收尾時還會再寫一次。"""
+    _, _, err = lumos("android-e2e", "judge", run_dir, "--repo", root, *(["--no-record"] if SELECTIVE else []))
+    if err.strip():
+        say(f"提醒:看到沒過,但先前的通過還沒能作廢:{err.strip().splitlines()[-1].removeprefix('擋下:')}")
+
+
 class Steps:
     """steps.json:每一步記回傳碼、時間、輸出存在哪、報告路徑;每記一步就整份原子寫回(被殺也留得下已經跑完的)。"""
 
@@ -475,6 +483,9 @@ class Steps:
         rec.update(rc=rc, ended=now())
         self.data["steps"].append(rec)
         self.save()
+        # 記憶體判定沒達標時照樣回 0,所以每次都交;效能只提醒,不算紅
+        if block == "stability_judge" or rc != 0 and block not in ("macrobench", "macrobench_judge"):
+            mark_red(self.run_dir)
         return rc
 
     def fail(self, block, why):
@@ -484,6 +495,7 @@ class Steps:
             f.write(why + "\n")
         self.data["steps"].append({"block": block, "name": None, "attempt": 1, "started": now(), "ended": now(), "stdout": None, "stderr": err, "report": None, "rc": 1})
         self.save()
+        mark_red(self.run_dir)
 
 
 def threshold_arg(th):

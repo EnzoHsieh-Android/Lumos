@@ -1115,7 +1115,7 @@ def t_android_e2e_judge_visual():
               {"v.out": mism, "v.err": "", "visual/home_visual/home_visual_diff.png": "d"}, "fail", 97.3),
              ("缺基準圖", [{"block": "visual", "name": "home_visual", "rc": 2, "stdout": "v.out", "stderr": "v.err"}],
               {"v.out": "", "v.err": "沒有基準圖 .maestro/baseline/home_visual.png\n"}, "fail", None),
-             ("沒跑到", [], {}, "fail", None)]
+             ("沒跑到", [], {}, "unjudged", None)]
     for desc, vsteps, vfiles, want, pct in cases:
         with tempfile.TemporaryDirectory() as td:
             root = _e2e_proj(td, {"visual": ["home_visual"]})
