@@ -76,7 +76,7 @@ summary: |-
   WHY:C# 綁定證不出或判紅時,治理帳 unfilterable 與 red-blocked、red-advisory 那一筆的頂層多帶 lang、cs_items、cs_reasons(整行超過 4096 位元組就從 cs_items 尾端丟、記 cs_items_truncated),不新造事件類別;平台根寫相對 repo 根的路徑,根在 repo 外寫設定裡的原字串 [出處:[[Projects/CSharp綁定測試讀結果檔_計劃]] 範圍 1〈事件原因〉] [因:撤除條件要逐筆判誤擋,判讀資料要在事件當下寫進帳,事後重建不出來;絕對路徑會把本機帳號路徑寫進版控帳] [不選:另帶頂層 root 欄;直接呼叫 _gate_event_fit(它自己組事件來量,量的跟寫的不是同一行)] [test:t_bound_tests_cs_unproven_reason]
   WHY:C# 判沒證據時的說明固定「標記 結果檔:、修法、原因」這個順序;印訊息的兩個呼叫端只在有非 C# 的證不出(模組指令表與 Swift 逐支結果行造成的不算)或 C# 原因碼含 no-trx 時才印通用那句「設定檔在 test.run_cmd」(回傳字典多 cs_reason_codes、non_cs_unproven 兩欄給它們判) [出處:[[Projects/CSharp綁定測試讀結果檔_計劃]] 範圍 1] [因:修正關卡把原因截成 200 字,修法放後面會被截掉;其餘原因的修法已在說明裡,再印通用句會把人帶去改不相干的設定] [不選:原因在前、修法在後] [test:t_bound_tests_cs_unproven_reason]
   WHY:每次跑 C# 綁定各建一個結果夾(系統暫存區、專用前綴),跑完、逾時、丟例外都刪;被強殺留下的由下一次有 C# 綁定要跑時清超過一天的同前綴夾;共用同一條指令的綁定只跑一次、結果檔只讀一次 [出處:[[Projects/CSharp綁定測試讀結果檔_計劃]] 範圍 1] [因:結果夾共用會讀到別次跑的結果檔;同時兩次推送只刪超過一天的才不會互刪] [不選:另裝訊號處理或登記進別的收尾登記;沒有 C# 綁定時也清] [test:t_bound_tests_cs_result_dir_per_run]
-  SEE:[[Systems/guard-kill]] [[Systems/規格閘]] [[Systems/代碼審修正關卡]] [[Systems/測試假綠形態]]
+  SEE:[[Systems/guard-kill]] [[Systems/規格閘]] [[Systems/代碼審修正關卡]] [[Systems/測試假綠形態]] [[Systems/推送排隊]]
   WHY:合約測試閘跑 C# 時帶語言表那一列六個環境變數裡的五個,不帶記憶體上限 DOTNET_GCHeapHardLimit(共用函式 _cs_trx_run 的 skip_env 參數;使用者自己環境裡設的照舊生效) [出處:代碼審 code-CSharp綁定測試讀結果檔 r1 c1;[[Projects/CSharp綁定測試讀結果檔_計劃]] 範圍 1〈跑法〉寫的也是五個] [因:約 4GB 的上限是替選擇點跑壞法設的(壞法可能讓測試一路吃記憶體);合約測試閘跑正常程式、整套跑上限 600 秒,帶它只會多一種假紅] [不選:照抄語言表六個] [test:t_bound_tests_cs_result_dir_per_run]
   PITFALL:帶 C# 明細的治理帳事件在牽連節點很多時,明細丟光整行仍超過 4096 位元組(實跑 300 條明細配 100 個節點,整行 7026) [出處:代碼審 code-CSharp綁定測試讀結果檔 r1 c3] [根因:原本只截 cs_items、沒截 nodes] [修法:整行超過而節點多於 20 個時先把 nodes 截到 20、記 cs_items_truncated,再截明細;先截節點是為了留住到期重看要抽樣的明細;2026-12-19 起依模組分組的 modules 也照同一套截(記 modules_truncated),兩種清單都沒有的事件照舊不截] [test:t_bound_tests_cs_unproven_reason]
   PITFALL:跑綁定測試那一支對結束碼非 0 一律回紅,分不出「測試失敗」與「測試指令自己沒跑起來」;合約測試閘兩種都擋所以沒差,但規格閘共用它時壞指令會被當成先紅 [出處:2026-12-08 eShopOnWeb 實跑] [根因:C# 結束碼非 0 不讀結果檔、其他格式不看有沒有支數] [修法:_run_bound_tests 加 noresult 旁路(掛在 tails 旁路字典 _BtTails 上,函式簽名不變),呼叫端帶了才填、才在結束碼非 0 時讀 C# 結果檔;判定與原因碼不變,合約測試閘不帶、行為照舊] [test:t_bound_tests_no_result_side_channel] [同族:t_run_no_result_judgement] [[Issues/測試指令跑不起來被規格閘當成紅]]
@@ -108,6 +108,9 @@ summary: |-
   PITFALL:長輸出截斷時留下的行共用名額,綁的那支的跳過行被別種行擠掉、照樣判綠 [出處:2026-12-26 設計審] [根因:中段只留前 20 行,XCTest 每個類別都印一行總結] [觸發:類別超過 20 個、輸出超過 256KB] [不適用:只留一種行的呼叫端] [修法:_kill_cap 收一組樣式、各有名額,第二條只收這條指令綁的那幾支] [test:t_swift_bound_truncated_output]
   WHY:線上的後盾工作多一步秘密掃描(--ci),合併請求與推主線都跑,推標籤不跑;範圍用同一個工作前面算好的那一段,不另算;工具用跑測試那個共用安裝動作裝 [出處:[[Projects/Lumos自己打開秘密掃描_計劃]] 範圍 8] [因:用跳過掛鉤的方式推、或機器沒裝掛鉤時,原本沒有第二道;內容這時已經公開,擋的是進主線] [不選:另開一個工作(總結檢查的名單要跟著改)] [代價:後盾工作多裝一次工具,約 12 秒] [test:t_ci_secret_scan_wired]
   PITFALL:測試還在跑時改寫主程式檔,子程序會讀到寫一半的空檔、沒輸出就回 0,看起來像閘漏放行 [出處:2026-12-26 秘密掃描切片測試] [根因:直接覆寫不是原子動作,空的 Python 檔執行起來就是成功] [觸發:背景跑子集時同一個工作樹又改 scripts/lumos] [不適用:單獨重跑照樣紅——那是測試抓到真 bug] [修法:等測試跑完再改,或寫暫存檔再 replace] [repro:邊跑 -k secret_scan 邊覆寫主程式]
+  WHY:開跑前先領名額,回報與記帳的 secs 扣掉排隊秒數 [出處:[[Projects/本機測試共用名額_計劃]]] [因:secs 拿來判要不要縮小範圍,排隊混進去會誤判成測試變慢] [test:t_slots_wait_not_in_recorded_secs]
+  WHY:排隊中專案被改了就不跑、判證不出並叫人重跑 [出處:[[Projects/本機測試共用名額_計劃]]] [因:要跑哪些是排隊前從筆記與設定算的,照舊的跑完說綠會漏掉新綁的] [不選:領到之後重新算一次——呼叫端拿著舊範圍,兩邊會對不上] [test:t_slots_changed_while_waiting]
+  WHY:「排隊中被改了、請重跑」那一句,手動指令、推送前、規格閘都原樣印,不給跳過指令、不記漏網 [出處:代碼審 code-本機測試共用名額 r4] [因:一支都沒跑,重跑就好;套「跑完回成功卻證不出」的說明會叫人去查測試指令] [test:t_slots_changed_reason_shown]
 verified_by:
   - "[[Verification/2026-09-09_接入靜默失效七項落地]]"
   - "[[Verification/2026-09-11_多平台缺指令逐平台處理]]"
@@ -156,7 +159,7 @@ decisions:
    ★新分支首推★:起點是空樹時改用主線 tip(`_mainline_ref`),不是放棄計算、也不是跑滿全部;
    連主線都問不到才記 `range-unavailable`。
 2. 每個節點的 ★INVARIANT★ 行 `[test:…]` 用 `resolve_test_refs` 解平台前綴,再用 Check T 同一套平台真測試索引判存在(real/dangling/fake)。
-3. real 的逐支用設定檔宣告的指令真跑(`_kill_run`,同 kill,但傳 `nowatch=False`:合約測試閘跑的是沒改壞的程式,不關 Gradle 檔案監看,見 [[Systems/guard-kill]])。用哪條指令問依模組選測試指令的共用查法:平台沒寫模組指令表時就是平台的 run_cmd;有表時照測試檔所在的模組換成表裡那條,同名測試在幾個表內的模組就有幾條(見本篇〈模組指令表在這道閘的行為〉與 [[Systems/test-profile-multiplatform]])。去重鍵=平台根加完整指令。超時:單支 `LUMOS_TEST_TIMEOUT`(預設 180s,同測試 runner),整套(run_cmd 無 {method})600s。(2026-10-13 補:設了 `bound_tests.parallel` 就同時跑,見本篇〈同時跑幾支與 secs 的意思〉)
+3. real 的逐支用設定檔宣告的指令真跑(`_kill_run`,同 kill,但傳 `nowatch=False`:合約測試閘跑的是沒改壞的程式,不關 Gradle 檔案監看,見 [[Systems/guard-kill]])。用哪條指令問依模組選測試指令的共用查法:平台沒寫模組指令表時就是平台的 run_cmd;有表時照測試檔所在的模組換成表裡那條,同名測試在幾個表內的模組就有幾條(見本篇〈模組指令表在這道閘的行為〉與 [[Systems/test-profile-multiplatform]])。去重鍵=平台根加完整指令。超時:單支 `LUMOS_TEST_TIMEOUT`(預設 180s,同測試 runner),整套(run_cmd 無 {method})600s。(2026-10-13 補:設了 `bound_tests.parallel` 就同時跑,工具鏈本體另受領到幾個名額限制,見本篇〈同時跑幾支與 secs 的意思〉)
 4. 任一紅 → check 回 BLOCKED(rc1),訊息列合約、測試、尾段輸出,並給 `--skip-bound-tests --note` 範本。
 
 ## 帳的類別(2026-09-07 拆細,不擋的都寫帳讓零觸發看得見)
@@ -196,7 +199,7 @@ drift check 那段之後(2026-10-28 起中間隔一道 Room 守衛,見 [[Systems
 
 ## 同時跑幾支與 secs 的意思(2026-10-13)
 
-WHY:`.lumos/config.json` 的 `bound_tests.parallel`(2–16 的整數)打開後,`_run_bound_tests` 先照原順序收集去重後要跑的指令,再用自建的 daemon 工作執行緒同時跑、最後照原順序組結果;一支出錯或被中斷就不再派新的,同批已開跑的子程序整個程序群組收掉;沒寫或不合法一律循序。本 repo 設 4 [出處:[[Projects/合約測試閘並行執行_計劃]]] [因:同一批 51 支循序 176.5 秒、同時 4 支約 56 秒,時間花在循序本身] [不選:預設就同時跑——消費專案的測試工具可能互搶建置目錄;縮小綁定範圍或因後面跑全套而跳過這道閘——改的是該守什麼或判定語意;ThreadPoolExecutor——工作者不是 daemon,程式結束與 Ctrl-C 都要等已開跑的測試跑完,map 依提交順序取結果讓排在後面的例外晚浮上來;主流程只 join 第一條執行緒——它先收工後變滿速空轉] [test:t_bound_tests_parallel_matches_sequential] [test:t_bound_tests_parallel_config_values]
+WHY:`.lumos/config.json` 的 `bound_tests.parallel`(2–16 的整數)打開後,`_run_bound_tests` 先照原順序收集去重後要跑的指令,再用自建的 daemon 工作執行緒同時跑、最後照原順序組結果;一支出錯或被中斷就不再派新的,同批已開跑的子程序整個程序群組收掉;沒寫或不合法一律循序。本 repo 設 4,那是上限:工具鏈本體領到幾個名額就最多同時跑幾支,見 [[Systems/推送排隊]] [出處:[[Projects/合約測試閘並行執行_計劃]]] [因:同一批 51 支循序 176.5 秒、同時 4 支約 56 秒,時間花在循序本身] [不選:預設就同時跑——消費專案的測試工具可能互搶建置目錄;縮小綁定範圍或因後面跑全套而跳過這道閘——改的是該守什麼或判定語意;ThreadPoolExecutor——工作者不是 daemon,程式結束與 Ctrl-C 都要等已開跑的測試跑完,map 依提交順序取結果讓排在後面的例外晚浮上來;主流程只 join 第一條執行緒——它先收工後變滿速空轉] [test:t_bound_tests_parallel_matches_sequential] [test:t_bound_tests_parallel_config_values]
 PITFALL:閘回報與記帳的 secs 原本是每個綁定項目秒數相加,同一支被幾篇綁就加幾次,同時跑時又被重疊放大 [出處:2026-10-13 實測同時跑 CLI 報 215 秒、實際約 60 秒] [根因:sum(每項秒數) 不是牆上時間] [修法:改量跑測試那段的牆上時間,記帳多帶 secs_kind=wall;沒帶這欄的舊帳 secs 是相加值,不跟之後比] [test:t_bound_tests_secs_is_wall_time]
 PITFALL:測同時跑被中斷的測試,在推送前掛鉤裡永遠收不到中斷、8 支照跑完 [出處:2026-10-13 推送閘實測紅] [根因:掛鉤在背景開測試分片,非互動 shell 的背景程序繼承「忽略 SIGINT」,Python 看到已忽略就不裝 KeyboardInterrupt] [修法:送中斷的子程序開頭先把 SIGINT 裝回預設處理] [test:t_bound_tests_parallel_interrupt_stops_dispatch]
 WHY:同時跑時子程序一律經由 `_BtProcs.launch` 開:開之前看收尾標記、數一支「正在開」,收尾立標記後等正在開的都開完(最多 30 秒;期限在第一次收尾時定下,中途再按 Ctrl-C 重叫收尾也沿用同一個期限,不會越按越久)再整組收掉;收尾中途再按 Ctrl-C 也收完再走 [出處:2026-10-13 高風險代碼審第三輪併發席,[[Issues/合約測試閘並行收尾小問題]]] [因:舊版開完才登記、收尾最多等 2 秒,開程序卡更久或收尾中再按一次 Ctrl-C 都會在程式結束後留下孤兒] [不選:開程序與登記整段包在同一把鎖——同時跑的開頭會退化成一支一支開] [test:t_bound_tests_parallel_slow_spawn_reaped] [test:t_bound_tests_parallel_interrupt_reaps] [test:t_bound_tests_reap_deadline_not_reset]

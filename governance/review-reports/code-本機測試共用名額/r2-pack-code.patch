@@ -1,0 +1,1773 @@
+diff --git a/CLAUDE.md b/CLAUDE.md
+index 15014dd86..fa4891d21 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -98,15 +98,17 @@
+ ## 本 repo 的測試子集怎麼跑(紀律區塊鐵則三說的「看專案自己的說明」就是這裡)
+ 
+ 改完程式先跑跟改動相關的子集,全套(約 8 分鐘、3700+ 案例)留給 PR 的 CI:
+ 
+ ```
+ python3.14 scripts/test_lumos.py -k <關鍵字>
+ ```
+ 
+ 測試要用 Python 3.14 跑(系統內建的 `python3` 若是 3.9,測試總檔跑不起來;[[Projects/最低Python版本改3.14_計劃]])。關鍵字比對測試函式名(例:`-k stop_block`、`-k codex`);對照組 Codex 曾因在對話裡跑全套而超時([[Projects/Codex行為精修_計劃]] 基線)。
+ 
++挑幾支跑也會跟同一台機器的其他測試排隊,滿了會印在等誰、排第幾([[Systems/推送排隊]])。
++
+ 真的要在本機跑全套,直接 `python3.14 scripts/test_lumos.py` 不帶參數:執行器自己切成 4 片(`LUMOS_TEST_SHARDS` 調)、各開子程序同時跑再彙總,約 4-5 分鐘(不含排隊:同一台機器有別的推送或整套測試在跑時會先等);要單一程序跑才加 `--serial`(約 8 分鐘,機器忙時會拖到好幾個小時)。在對話裡跑全套一律放背景。([[Projects/測試總檔預設切片_計劃]])
+ 
+ 同一支測試要重複跑很多次、要邊加負載邊跑、或要驗「改壞了會不會紅」時,送到 GitHub 的機器跑,不要拖慢本機:`python3.14 scripts/cloud_run.py send --test <測試名> --repeat 27 --machines 3`(加 `--diff` 連還沒推送的改動一起送,`--preview` 只看會公開什麼)。送出去的內容會公開;結果只給開發看,不能當放行證據,也不能拿來取代上面的子集與下面的檢查([[Systems/雲端試跑]])。
+ 
+ 推送前的閘會自己看這次改了什麼:只改 README / docs / assets 這類文件就只跑文件子集(`--suite docs`),改到程式但判成 light 的、或推的是功能分支(不是 main、master、遠端預設分支)的,跑文件子集加跟改動有關的測試(`--suite keys`:改到的測試本身、讀主程式原文的守衛、原始碼提到改到的名字的;有時間上限,略過幾支會印出來、由雲端跑),全套由 PR 的 CI 跑(PR 事件一律全套)。main 有保護:直接推會被拒,只改文件也要走 PR,而且 `all-green` 沒過就合不了;等 PR 最新頭提交的 `lumos ci-wait --sha <PR 頭提交>` 判定是 green 才合併(一般合併,不要 squash、rebase),合併後再對 main 的合併提交 `ci-wait` 一次([[Projects/推送只跑受影響測試_計劃]])。CI 對合併後那次只改文件的推送也只跑文件子集。細節在 [[Systems/bound-tests-gate]]。
+diff --git a/docs/lumos-toolchain-knowledge/Projects/推送排隊與挑測試修復_計劃.md b/docs/lumos-toolchain-knowledge/Projects/推送排隊與挑測試修復_計劃.md
+index 12a4fa90d..427429643 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/推送排隊與挑測試修復_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/推送排隊與挑測試修復_計劃.md
+@@ -145,21 +145,21 @@ RETIRE-IF: 鎖:連續四週同一台機器沒有任何一次推送真的等過;
+ | S13 | 第二類三支各 600 秒、第三類一支 300 秒 | 第二類選 1 支、第三類那支選中 | 本篇〈範圍〉5:第二類配額 900 秒 |
+ | S13 | 表裡沒有的測試 | 用中位數估,不當 0 秒 | 跟切片同一個算法 |
+ | S17 | 把 `scripts/push_queue.py` 換成語法錯的檔 | 掛鉤離開碼 0,印「照常跑」 | 派工單:不能變成靜默略過 |
+ | S18 | 改 `scripts/test_autonomous_loop.py` 與 `governance/code-loop/x.json` | `autoloop_full` 是 true | 修之前的行為 |
+ | S19 | `~/.cache` 是指到別處的符號連結 | 別處沒有新檔,印「照常跑」 | 既有做法:`_mkdir_trusted_under_home` |
+ | S11 | 改 `skills/lumos-project-notes/commands/06-代碼審與推送.md` | 關鍵字有 lumos-project-notes | 設計審:中文檔名抽不出字 |
+ 
+ ## 不做
+ 
+ - 不沿用上次的測試結果、不減少任何閘、不改全套的條件(使用者只核准前兩項)。
+-- 不讓帶 `-k` 的測試排隊:那是開發中一直在跑的短測試,排隊會卡住每個會談;負載檢查間接顧到它們。
++- (2026-12-27 已推翻,見 [[Projects/本機測試共用名額_計劃]])不讓帶 `-k` 的測試排隊:那是開發中一直在跑的短測試,排隊會卡住每個會談;負載檢查間接顧到它們。
+ - 不保證先到先得:核心檔案鎖沒有順序,等太久由上限兜底。
+ - 不去掉「文件子集與關鍵字子集都選中同一支」的重複:現在就有,跟這次的問題無關。
+ - 不改三個進行中分支的內容。
+ 
+ ## 實務隱患
+ 
+ - 併發:等到上限的人會不拿鎖就開跑,好幾個同時到上限會一起跑,跟現在一樣慢。這是「不能靜默略過、也不能無限等」的取捨;上限拉到 50 分鐘是為了蓋過大多數推送的持鎖時間。
+ - 併發:舊分支沒有排隊程式,過渡期還是會跟握鎖的人同時跑。
+ - 併發:掛鉤被強制結束時,已經開跑的測試片可能還在跑,鎖卻先放了。這跟現在一樣,只在強制結束時發生。
+ - 併發:測試裡會真跑推送掛鉤,外層又握著鎖就會自己等自己。執行器在排隊判斷之後才把內部標記設進環境,要測排隊的測試自己拿掉它並換家目錄。
+diff --git a/docs/lumos-toolchain-knowledge/Projects/本機測試共用名額_計劃.md b/docs/lumos-toolchain-knowledge/Projects/本機測試共用名額_計劃.md
+new file mode 100644
+index 000000000..afafb96d4
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Projects/本機測試共用名額_計劃.md
+@@ -0,0 +1,129 @@
++---
++type: project
++status: done
++created: 2026-12-27
++updated: 2026-12-27
++tags:
++  - type/project
++  - status/done
++  - scope/guards-gates
++lands_in:
++  - Systems/推送排隊
++  - Systems/測試執行器
++related:
++  - "[[Projects/推送排隊與挑測試修復_計劃]]"
++---
++# 本機測試共用名額_計劃
++
++> 白話:好幾個工作區常常同時跑測試,把電腦拖到每個都變慢,偶爾還因為太慢而變紅。這份計劃讓同一台電腦上的測試共用固定幾個名額,滿了就排隊,並講清楚在等誰、排第幾。
++
++## 為什麼
++
++- 整套測試與推送檢查本來就會排隊,但「只挑幾支跑」的不排。2026-12-26 23:54 看到九份挑測試同時在跑,10 核電腦的一分鐘負載 64 到 114,其中五份是同一支腳本一次開的。
++- 近 5 天的會談紀錄裡有 2894 次挑測試,前景單次的中位數 32 秒、九成在 197 秒內,不都是短的。
++
++PRIOR-ART: 借用 Block 的 agent-task-queue 的樣子(先到先得、分隊、等待不算進逾時、講得出排第幾),不裝它:它用資料庫加程序編號判死活,而這裡已經有核心檔案鎖的排隊程式,程序一死核心就放。不學 GNU make 的名額做法:名額要持有者自己還,被硬砍就遺失。
++
++RETIRE-IF: 連續四週等待紀錄檔沒有新的一行(沒人真的等過);或本機不再跑測試、全部改在雲端跑。
++
++舊裁定:[[Projects/推送排隊與挑測試修復_計劃]] 的〈不做〉寫「不讓帶 `-k` 的測試排隊,會卡住每個會談」。2026-12-27 協調者代裁(待主人複核)改成也排,短的另留名額。理由是上面兩個數字。退回方式:還原這次提交,鎖檔留著無害。
++
++## 範圍
++
++1. **名額**([[Systems/推送排隊]]):單位是「一次操作」(敲一次測試、一次推送、一次殺傷力驗證),不是單支測試。分三隊:重的(推送檢查與整套)一次 1 份,沿用原本那把鎖;長的(估計超過 30 秒);短的(30 秒內)另有自己的名額,沒有長的在等時可以借長的。
++2. **先後**:排隊的人各有一張票,也是核心鎖,人死了票就不算。票只決定先後,不決定有沒有名額。排到一半被砍,10 分鐘內在同一個目錄重敲同一件事會接回原位。
++3. **先領再計時**:主程式跑綁定測試與殺傷力驗證之前先領,底下的程序帶「上層領過」不再排。想同時跑好幾支時只等第一張,其餘有空才拿,有人在排就不多拿。合約測試閘記的秒數扣掉排隊。
++4. **執行器**([[Systems/測試執行器]]):照耗時表加總估長短,表裡沒有的用中位數;子集、分片、讀不到表都當長的;挑到 0 支與只列名單不排。
++5. **等太久**:沿用 50 分鐘上限,到了照常把測試跑完,並在結果、機讀摘要、紀錄檔三處寫「沒排到名額就跑」。
++6. **手冊**:「代碼審與推送」子檔的排隊那一節改寫。 [noclause:只改文件措辭]
++
++## 驗收條款
++
++- [S1] 當名額滿了,系統應讓後來的等,並照先來後到一個一個放行 [scope:1,2] [test:t_slots_cap_and_order]
++- [S2] 當有人在排隊,系統應印出排第幾、在等哪些程序、已等多久 [scope:2] [test:t_slots_says_position_and_holders]
++- [S3] 當握著名額或在排隊的程序被強制結束,系統應把名額給下一個還活著的;被砍的那件事重敲時應接回原位 [scope:2] [test:t_slots_kill_holder_and_waiter]
++- [S4] 當兩個操作都想要全部名額,系統應讓兩個都進得去,加起來不超過名額 [scope:3] [test:t_slots_many_at_once]
++- [S5] 當長的名額全滿,系統應讓短的用自己的名額;長的在等時,短的應借不到長的名額 [scope:1] [test:t_slots_short_lane]
++- [S6] 當執行器帶篩選條件,系統應照估計秒數分長短;挑到 0 支或只列名單應不排 [scope:4] [test:t_slots_runner_lane]
++- [S7] 當等到上限,系統應照樣跑完全部測試,並在結果、機讀摘要與紀錄檔留下記號 [scope:5] [test:t_slots_runner_waits_then_runs_all]
++- [S8] 當馬上輪到,系統應不多印任何字;底下的程序應看得到「上層領過」 [scope:3,4] [test:t_slots_runner_quiet_when_free]
++- [S9] 當殺傷力驗證與綁定測試排隊等得比逾時還久,判定應跟沒排隊時一樣 [scope:3] [test:t_slots_wait_never_counts_as_timeout]
++- [S10] 當專案不是工具鏈本體、或上層領過,系統應不領名額,同時跑幾支照設定 [scope:3] [test:t_slots_other_projects_untouched]
++
++## 依據來源
++
++| 機制 | 依據 | 出處 |
++|---|---|---|
++| 核心檔案鎖,死了自動還 | 所有指到它的檔案代號關閉就放 | https://man7.org/linux/man-pages/man2/flock.2.html |
++| 不用要自己還的名額 | GNU make 要求出錯也要寫回,多年來有人回報遺失 | https://www.gnu.org/software/make/manual/html_node/POSIX-Jobserver.html 、https://sourceware.org/pipermail/cygwin/2022-March/251095.html |
++| 等待不算進逾時、分隊、講排第幾 | agent-task-queue 的做法 | https://github.com/block/agent-task-queue |
++| 在操作入口領,不在每支測試裡扣時間 | 逐支扣的話,總時限照樣被吃掉,時限也可能無限延後 | 實測 2026-12-27:反方子代理讀程式挑出兩條,作者核對 `scripts/lumos` 的 `_kill_run` 後採納 |
++| 長短分界 30 秒 | 單支測試有九成在 30 秒內 | `governance/test-durations.json` |
++| 長的名額數 4 | 4 核機器同時跑 4 份最快,換算每核 1 份;10 核留 4 核給推送檢查,扣掉短的 2 份 | 實測 2026-12-27:四台 4 核雲端機器跑同一批 12 件,4 份最快;判法先寫死再看數字 |
++| 短的另留 2 個 | 單份約吃 0.8 顆核心;推送檢查最多 4 片,加長的與短的不超過 10 核 | 實測 2026-12-27:單獨跑一支 29.5 秒,用掉 24.5 秒處理器時間 |
++| 等 50 分鐘就照常跑 | 沿用推送排隊的規則,排隊不是檢查 | [[Projects/推送排隊與挑測試修復_計劃]] |
++| 票保留 10 分鐘 | 對話工具前景最長 10 分鐘就砍,重敲不該排到隊尾 | 實測 2026-12-27:反方子代理提出;`t_slots_kill_holder_and_waiter` 驗過 |
++| 排隊的人 60 秒沒更新票就不等他 | 心跳太舊就當他不在,後面的可以往前;名額另有核心鎖守著,跳過不會多給 | https://gerrit.googlesource.com/plugins/spanner-refdb/+show/5abeaeaa8106da9e781802a630ec2c94bfe82fa4/src/main/resources/Documentation/locks.md |
++| 排隊程式壞掉,主程式講一聲就照常跑 | 沿用執行器原本的做法:排隊不是檢查 | [[Systems/推送排隊]] |
++
++## 量測
++
++同一批 12 件測試,在四台 4 核的雲端機器各跑一回(執行編號 51974030042),每種份數的總完成秒數:
++
++| 同時幾份 | 第一台 | 第二台 | 第三台 | 第四台 | 單支最多比單獨跑慢幾倍 |
++|---|---|---|---|---|---|
++| 1 | 239 | 244 | 295 | 234 | 1 |
++| 2 | 120 | 122 | 153 | 120 | 1.1 |
++| 3 | 95 | 96 | 124 | 94 | 1.5 |
++| 4 | 83 | 84 | 109 | 80 | 1.6 |
++| 12(不限) | 89 | 91 | 116 | 86 | 5.3 |
++
++- 判法在看數字之前就寫死:取總完成時間最短的份數,差距一成以內取較小的,有任何一支慢超過兩倍的不用。
++- 結果是 4 份:3 份慢 14% 到 18%,超過一成;12 份總時間反而長 6% 到 8%,而且有測試慢到五倍。
++- 換算到這台是推算,不是實測:4 核跑 4 份就是每核 1 份;這台 10 核留 4 核給推送檢查,剩 6 份,短的 2、長的 4。雲端是 Linux、每核一樣快,這台是 macOS、8 快 2 慢,所以上線後要用本機紀錄對一次(見下面的回頭條件)。
++
++### 改前改後:24 件同時敲下去
++
++三台 4 核雲端機器各跑一回(執行編號 51979134587),同一批 24 件,跑真的執行器與排隊程式,時限照原本的 180 秒:
++
++| | 不排隊(改前) | 排隊(改後) |
++|---|---|---|
++| 總完成秒數(三台) | 168、173、225 | 165、169、232 |
++| 逾時變紅 | 72 件裡 2 件(都在最慢那台) | 72 件裡 0 件 |
++| 單支測試最久跑幾秒(三台) | 136、138、180 以上 | 72、71、110 |
++| 有跑完的件數 | 72 | 72 |
++
++- 總時間幾乎一樣,差在 3% 上下;省下的是逾時變紅之後的重跑,以及每一支離時限的距離。
++- 樣本小:每台各一回,不是每次都會逾時。單支秒數只留下每台前 9 件的明細(輸出太長被截),逾時與跑完的件數是全部 24 件的。
++- 這裡是 4 核配 6 個名額,比正式的 10 核配 6 個擠;正式用起來離時限會更遠,但這一句是推算。
++
++## 實務隱患
++
++- 併發:等到 50 分鐘上限的人不拿名額就開跑,極端時會超過份數;三處留記號,事後數得出來。
++- 併發:名額與排隊票都靠核心鎖,程序被硬砍也會放。排隊中被暫停的,60 秒沒動就不等他;握著名額被暫停的不會放,由等待上限兜底。
++- 效能:馬上輪到時多花約 0.3 秒,多半是載入主程式;有人在等時每人每秒查一次票。
++- 資安:只在使用者自己的家目錄建檔,信任檢查沿用主程式那一份;鎖檔內容去掉控制字元後只拿來印。
++
++已排除:金流:不碰付款與金額
++已排除:對外送出:不連網,也不送任何訊息
++已排除:不可逆:還原提交就回到原樣,留下的鎖檔與票檔沒有影響
++已排除:守衛面:不改任何閘的判定,只改什麼時候開跑;排過隊與沒排隊的判定一樣由 S9 守
++
++## 不做
++
++- 不跳過測試、不因為等太久就當過或當紅、不砍別人的程序。
++- 不管別的程式(行動裝置建置、別的專案的測試)佔掉的處理器。
++- 選擇點變異不另外領:它在本專案沒有可掃的語言,判壞法時走的就是殺傷力驗證那一支。
++- 每支測試各領名額:要改執行器主迴圈,跟正在做的啟動加速相撞。
++
++## 限制
++
++- 還沒接上這版主線的工作區,挑測試照舊不排;推送與整套本來就會排,而且是同一把鎖,但它們不看票,所以過渡期重的那隊不保證先後。
++- 自己寫、又自訂時限的改壞腳本,會把排隊也算進它的時限。
++- 握著名額被暫停(不是結束)的程序會一直佔著,由 50 分鐘上限兜底。
++
++REVISIT:2027-01-31 讀家目錄快取裡 test-queue 的等待紀錄,看有幾次等到上限、平均等多久,決定名額數要不要調
++
++## 回退
++
++還原這次提交。家目錄快取裡的鎖檔與票檔留著沒有影響。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md b/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md
+index 00dfe1ff2..e2e7bdfb6 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md
++++ b/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md
+@@ -69,21 +69,21 @@ summary: |-
+   WHY:推送前掛鉤放行轉印的過濾樣式抽成具名變數 _cl_ok_forward_re,由測試從掛鉤檔讀出來驗沒看提醒各種行都穿得過 [出處:[[Projects/CSharp誠實層_沒檢查要講_計劃]]] [因:新增告警閘「沒被檢查」那行曾被過濾吞掉,使用者推 C# 什麼都看不到] [test:t_honest_prepush_filter_passes_unchecked]
+   WHY:選擇點新增的兩句沒看提醒(對 C# 還沒生效、只看 Kotlin 與 C#)都維持「提醒:」開頭,句子裡的語言名由選擇點語言表衍生 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 7] [因:推送前掛鉤放行時靠這個開頭把提醒轉印給人看,換開頭會被過濾吞掉;語言名寫死的話,把 C# 那一列拿掉(回退)之後還會說看 C#] [test:t_cs_choice_honest_layer]
+   WHY:判綁定的測試存不存在時,C# 平台的「類別.方法」用最後一個點取方法段(容許非 ASCII 的名字);看的是平台的 profile、不是選擇點 C# 跑法的開關,所以沒寫設定檔而被預設成 csharp-xunit 的專案也適用;其他平台照各處原本的切法 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 3] [因:C# 骨架指令的篩選是包含式的,只綁方法名會撞到別的類別的同名測試而成弱證據,要讓「類別.方法」綁得上;規格閘原本整串比,這種綁定會被判懸空、守的測試變空] [代價:舊版工具把這種綁定判成懸空,退版或新舊版混用前要先改回只寫方法名] [test:t_cs_choice_method_segment]
+   WHY:C# 平台的合約測試改讀結果檔判「綁的那支有沒有跑過且通過」,骨架指令同一個提交拿掉 TreatNoTestsAsError 尾巴;跑一次、讀法、比對都借選擇點那批,C# 的判定只有判定表一個入口(_bound_cs_judge) [出處:[[Projects/CSharp綁定測試讀結果檔_計劃]] 範圍 1] [因:尾巴在多測試專案的方案裡會假紅(篩選對不到的那個專案回 1);只拿尾巴不讀結果檔,遇到不理篩選照印 Passed 的新測試平台會假綠] [不選:超過上限或讀不到時退回看主控台的 Passed 行(中文語系印的不是 Passed);從顯示名字拆掉括號段再比(設計審連三輪找到會把內層測試算成外層的洞)] [代價:每次跑多帶關常駐編譯的環境變數,建置變慢;判不出的一律擋下] [test:t_bound_tests_cs_trx_evidence] [test:t_bound_tests_cs_no_reader] [test:t_bound_tests_cs_trx_over_limit]
+   PITFALL:NUnit 參數化測試、泛型類別、參數化夾具在結果檔裡的名字帶括號,綁定名比不中,合約測試閘判沒證據擋下(原因碼 no-match) [出處:[[Verification/2026-12-07_CSharp結果檔落地前手驗]]] [根因:結果檔的名字原樣比對、不拿掉括號段] [修法:參數化測試改綁同一個類別裡不帶參數的測試,泛型類別或參數化夾具改綁只有方法名] [test:t_bound_tests_cs_trx_bracket_names]
+   PITFALL:C# 專案把 bound_tests.parallel 設成大於 1 時,同一個平台根底下會同時開兩個篩選不同的 dotnet test、一起寫同一份建置輸出,可能因檔案鎖結束碼非 0 而判紅 [出處:[[Projects/CSharp綁定測試讀結果檔_計劃]]〈實務隱患〉併發] [根因:去重鍵含方法名,同根不同篩選各開一個程序;帶的環境變數只關節點重用與編譯器伺服器,擋不住檔案鎖] [防回歸:C# 專案的 bound_tests.parallel 維持預設(循序);工具不擋這個設定]
+   WHY:自訂的 C# 測試指令把 TreatNoTestsAsError 設成 true 時,合約測試閘只提醒一行(回傳字典另開 hints 一欄,放行、紅、證不出三種狀態都帶;三個呼叫端各自印到標準輸出或併進備註),不擋、不替人改指令;舊設定的改法是從 test.run_cmd 拿掉那段尾巴 [出處:[[Projects/CSharp綁定測試讀結果檔_計劃]] 範圍 1] [因:結果檔已經判得出有沒有跑到,尾巴只剩多測試專案假紅的壞處] [不選:併進 not_run_reason(那欄講的是沒跑到的事實,只看它的呼叫端會把設定建議當成沒跑的原因);自動改寫指令] [test:t_bound_tests_cs_treat_no_tests_hint]
+   WHY:C# 綁定證不出或判紅時,治理帳 unfilterable 與 red-blocked、red-advisory 那一筆的頂層多帶 lang、cs_items、cs_reasons(整行超過 4096 位元組就從 cs_items 尾端丟、記 cs_items_truncated),不新造事件類別;平台根寫相對 repo 根的路徑,根在 repo 外寫設定裡的原字串 [出處:[[Projects/CSharp綁定測試讀結果檔_計劃]] 範圍 1〈事件原因〉] [因:撤除條件要逐筆判誤擋,判讀資料要在事件當下寫進帳,事後重建不出來;絕對路徑會把本機帳號路徑寫進版控帳] [不選:另帶頂層 root 欄;直接呼叫 _gate_event_fit(它自己組事件來量,量的跟寫的不是同一行)] [test:t_bound_tests_cs_unproven_reason]
+   WHY:C# 判沒證據時的說明固定「標記 結果檔:、修法、原因」這個順序;印訊息的兩個呼叫端只在有非 C# 的證不出(模組指令表與 Swift 逐支結果行造成的不算)或 C# 原因碼含 no-trx 時才印通用那句「設定檔在 test.run_cmd」(回傳字典多 cs_reason_codes、non_cs_unproven 兩欄給它們判) [出處:[[Projects/CSharp綁定測試讀結果檔_計劃]] 範圍 1] [因:修正關卡把原因截成 200 字,修法放後面會被截掉;其餘原因的修法已在說明裡,再印通用句會把人帶去改不相干的設定] [不選:原因在前、修法在後] [test:t_bound_tests_cs_unproven_reason]
+   WHY:每次跑 C# 綁定各建一個結果夾(系統暫存區、專用前綴),跑完、逾時、丟例外都刪;被強殺留下的由下一次有 C# 綁定要跑時清超過一天的同前綴夾;共用同一條指令的綁定只跑一次、結果檔只讀一次 [出處:[[Projects/CSharp綁定測試讀結果檔_計劃]] 範圍 1] [因:結果夾共用會讀到別次跑的結果檔;同時兩次推送只刪超過一天的才不會互刪] [不選:另裝訊號處理或登記進別的收尾登記;沒有 C# 綁定時也清] [test:t_bound_tests_cs_result_dir_per_run]
+-  SEE:[[Systems/guard-kill]] [[Systems/規格閘]] [[Systems/代碼審修正關卡]] [[Systems/測試假綠形態]]
++  SEE:[[Systems/guard-kill]] [[Systems/規格閘]] [[Systems/代碼審修正關卡]] [[Systems/測試假綠形態]] [[Systems/推送排隊]]
+   WHY:合約測試閘跑 C# 時帶語言表那一列六個環境變數裡的五個,不帶記憶體上限 DOTNET_GCHeapHardLimit(共用函式 _cs_trx_run 的 skip_env 參數;使用者自己環境裡設的照舊生效) [出處:代碼審 code-CSharp綁定測試讀結果檔 r1 c1;[[Projects/CSharp綁定測試讀結果檔_計劃]] 範圍 1〈跑法〉寫的也是五個] [因:約 4GB 的上限是替選擇點跑壞法設的(壞法可能讓測試一路吃記憶體);合約測試閘跑正常程式、整套跑上限 600 秒,帶它只會多一種假紅] [不選:照抄語言表六個] [test:t_bound_tests_cs_result_dir_per_run]
+   PITFALL:帶 C# 明細的治理帳事件在牽連節點很多時,明細丟光整行仍超過 4096 位元組(實跑 300 條明細配 100 個節點,整行 7026) [出處:代碼審 code-CSharp綁定測試讀結果檔 r1 c3] [根因:原本只截 cs_items、沒截 nodes] [修法:整行超過而節點多於 20 個時先把 nodes 截到 20、記 cs_items_truncated,再截明細;先截節點是為了留住到期重看要抽樣的明細;2026-12-19 起依模組分組的 modules 也照同一套截(記 modules_truncated),兩種清單都沒有的事件照舊不截] [test:t_bound_tests_cs_unproven_reason]
+   PITFALL:跑綁定測試那一支對結束碼非 0 一律回紅,分不出「測試失敗」與「測試指令自己沒跑起來」;合約測試閘兩種都擋所以沒差,但規格閘共用它時壞指令會被當成先紅 [出處:2026-12-08 eShopOnWeb 實跑] [根因:C# 結束碼非 0 不讀結果檔、其他格式不看有沒有支數] [修法:_run_bound_tests 加 noresult 旁路(掛在 tails 旁路字典 _BtTails 上,函式簽名不變),呼叫端帶了才填、才在結束碼非 0 時讀 C# 結果檔;判定與原因碼不變,合約測試閘不帶、行為照舊] [test:t_bound_tests_no_result_side_channel] [同族:t_run_no_result_judgement] [[Issues/測試指令跑不起來被規格閘當成紅]]
+   WHY:推送前掃秘密(lumos secret-scan)排在逐 ref 迴圈裡 Room 守衛之後、回頭重讀之前,分支與 tag 同一個呼叫;離開碼 1 記一筆擋下、128 以上整支停下、其他非零(3 是工具沒裝)講一句沒檢查後放行;掛鉤一律叫它,不再讀 lumos 原文判有沒有這支指令(2026-12-20 起,[[Projects/拆掉推送掛鉤配舊版lumos的相容_計劃]]) [出處:[[Projects/秘密掃描與套件弱點接進推送前_計劃]] 範圍 2] [因:接在分支與 tag 分岔之後才能兩條路共用;對映照 Room 守衛那一套,沒裝工具的機器才推得出去] [不選:塞進代碼審檢查當第七道(推 tag 那條路任何非 0 都擋)] [test:t_prepush_secret_scan_rc_mapping] [test:t_prepush_secret_scan_shares_state]
+   WHY:推送前比介面契約(lumos contract-diff)排在逐 ref 迴圈裡秘密掃描之後、回頭重讀之前,分支與 tag 同一個呼叫、離開碼對映照秘密掃描那一段;CI 為了真工具的測試在裝工具的共用動作裝釘版本的 oasdiff(準備與全套分片都用),線上檢查不跑這道閘 [出處:[[Projects/CSharp介面契約差異閘_計劃]] 範圍 6、9] [因:照抄秘密掃描那一段最少新東西;真工具的測試沒裝會記成跳過,全套的跳過數上限是 0,CI 不裝就紅] [不選:塞進代碼審檢查;CI 也跑這道閘(使用者對目標公司的 CI 沒有權限,計劃要人裁第 13 項)] [test:t_prepush_contract_diff_mapping] [test:t_contract_diff_ci_and_hook_wiring]
+   WHY:合約測試閘、專案層程式檢查、冒煙探針呼叫 _kill_run 時傳 nowatch=False,不關 Gradle 檔案監看 [出處:[[Projects/殺傷力驗證Gradle沿用舊編譯_計劃]]] [因:這幾處跑的是沒改壞的程式,監看沿用舊編譯不會讓結果誤判;關了只讓平常的增量建置變慢] [不選:全部一律關——改到跟殺傷力驗證無關的閘的速度與行為] [test:t_kill_nowatch_only_kill_sites]
+   PITFALL:改到的檔明明有筆記寫到、只是那篇沒帶合約,合約測試閘卻講「沒有任何節點引用」;2026-12-15 起拆成兩種:有正文直接寫到或確認過的家、但沒合約的是 no-contract,真的沒有引用才是 no-pins(事故與間接節點不算引用) [出處:[[Issues/波及計算不讀開頭欄位登記的檔而新開的家節點看不到]]] [根因:_bound_tests_for_diff 只看有沒有帶合約的必推項,沒合約跟沒引用落到同一個狀態] [test:t_bound_tests_no_contract_vs_no_pins]
+   WHY:推送前掛鉤跑 doctor --ci --capped(一律帶,2026-12-20 起不再讀工具檔找旗標,[[Projects/拆掉推送掛鉤配舊版lumos的相容_計劃]]):結束碼與落帳照 --ci,每段只列前幾條加「另 N 條」;CI 照舊 --ci 全列 [出處:[[Issues/推送輸出被健檢全列洗版]]] [因:--ci 原本等於全列,一次推送 555 行裡前 430 行是健檢,被擋的原因埋在後面] [不選:讓 --ci 不再全列、CI 改帶 --verbose(消費專案的 CI 範本與每日巡檢都靠 --ci 拿完整日誌,要全部跟著改)] [test:t_doctor_ci_capped_for_prepush]
+   WHY:同名測試落在多個表內的模組、指令不同時,每條指令都跑,合成一個判定取最差(紅、證不出、沒指令、綠),不設條數或整體時間上限;旁路(輸出尾巴、原因碼等)一支測試一格,填最差那一條的(2026-12-19 加的 module_runs 例外:每一項各記一筆,給合約測試閘講每個模組用哪條指令) [出處:[[Projects/多模組依模組選測試指令_計劃]]〈合約測試閘〉與設計審 r4 資源席] [因:每一條都是使用者自己列進表的模組的指令,少跑一條就是有一份沒人守] [不選:只跑其中一條;設條數上限] [代價:同名測試遍佈很多表內模組時跑很久,量隨使用者自己寫的表線性成長;設定開了同時跑時耗時相加會高於實際經過的時間] [test:t_bound_tests_module_cmd]
+   WHY:模組指令表有錯、或綁定測試一半在表內模組一半在表外時,那支測試不跑、判證不出而不判紅,說明以固定標記「模組指令表:」開頭,原因旁路帶 module-cmds;表有錯只影響那個平台,一半表內一半表外只影響那一支 [出處:[[Projects/多模組依模組選測試指令_計劃]] 設計審 r2] [因:紅在規格閘代表新行為還沒做、測試如預期失敗,設定寫錯不是這個意思,判紅會讓風險低計劃靠假的紅燈過關;當成沒有設定則整道閘只提醒不擋] [不選:判紅;沿用載入設定丟例外(整道閘當成沒有設定)] [test:t_bound_tests_module_cmd]
+@@ -99,20 +99,21 @@ summary: |-
+   PITFALL:過了代碼審的功能分支推送前幾乎沒跑到相關測試,只印抽不出關鍵字 [出處:2026-12-23 重放 14 次推送,關鍵字全部是空的] [根因:帶留痕檔時判全套提早回傳、沒交出檔清單,降成子集後沒有字可用] [觸發:推送同時改到守衛檔與程式檔] [不適用:只改守衛檔或純文件,本來就沒有程式可抽] [test:t_affected_keys_survive_guard_files]
+   WHY:iOS 的合約測試建議走 xcodebuild-test,閘不加結果檔參數、不讀結果檔(2026-12-26 起會另看逐支結果行):沒跑成回非 0 照舊判紅擋下、印原因 [出處:[[Projects/iOS測試照名字自動對到完整名稱_計劃]]〈做法〉] [因:參數化測試的部分輸入被取消、整套跑時有顯示名稱的停用測試,逐支結果行看不出來;結果檔只有轉接指令讀得到] [不選:像 C# 那樣由閘自己加結果檔參數再讀(要先列測試才知道跑哪些)] [test:t_xcodebuild_test_not_run]
+   WHY:Swift 綁定測試結束碼 0 時另看逐支結果行:綁的那支有跳過、取消、已知問題,或只看得到平行跑的開跑行,判證不出;單支跑卻只看到別支也判證不出;輸出截斷過、一行都沒有、只有顯示名稱而且都通過時照舊看總結行 [出處:[[Projects/iOS綁到停用測試要擋_計劃]]] [因:總結行的支數是「開始或跳過的測試數」;同名有一支停用也擋,因為合約只寫名字] [不選:讀 swift test 的結果檔(不平行時沒有 XCTest 那份、跳過沒記號);從原始碼反查顯示名稱] [代價:用 --parallel 跑 XCTest 的專案,通過的也會被擋,要拿掉它或改用 xcodebuild-test] [test:t_swift_bound_other_test_unproven] [test:t_swift_bound_parallel_no_result] [test:t_swift_bound_pass_stays_green]
+   WHY:推送前挑測試時,改到任何一個測試分檔都算改到測試總檔,讀整套原文(_suite_text)的守衛要挑進來 [出處:[[Projects/拆測試總檔_計劃]] 範圍 2] [因:拆檔後改到的檔名不再是 test_lumos,照舊判法會安靜漏掉這類守衛] [test:t_tsplit_keys_suite_part_changed]
+   PITFALL:測試搬進分檔後,改測試查不到任何筆記,必看筆記與推送前合約測試一起變成 0,沒有東西紅 [出處:2026-12-25 代碼審 code-機械搬移測試總檔 r1 正確性席] [根因:筆記的 about_code 與正文只寫入口的路徑,各道檢查拿改到的檔的路徑去比] [觸發:把一支檔拆成多支、筆記還寫舊路徑] [修法:拿改到的檔去比筆記的地方,分檔都連入口一起比(_suite_home_keys、_suite_with_entry);不用比的列在測試的例外表並寫理由] [不適用:一般原始檔拆檔——那要把新檔登記進家的 about_code;測試抓到真 bug 時也不適用,那要修程式] [test:t_suite_part_homes_follow_entry]
+   PITFALL:改了測試分檔、照規矩把教訓寫進測試總檔的家,提交與推送都被「每支檔有家」擋下,救法還教人把分檔逐支登記 [出處:2026-12-25 代碼審 code-機械搬移測試總檔 r3 正確性席] [根因:寫回落點拿改到的測試檔跟那篇管的檔取交集,分檔不在裡面] [觸發:測試寫在分檔、筆記只列入口] [不適用:名字相近的別的資料夾照擋] [test:t_suite_part_note_route]
+   WHY:用一支總盤點測試守「每處都認得測試分檔」:主程式每支碰到筆記管哪支檔的函式,都登記碰到幾處、走分檔對應幾處,處數一變就紅、要人回來看那一處 [出處:2026-12-25 代碼審 code-機械搬移測試總檔 r3、r4] [因:連三輪各找到一處漏掉的,逐處補永遠差一處;第一版只比文字、例外整支放行,平常寫法就繞得過,才改成看語法樹加記處數] [不選:把分檔逐支登記進筆記(一百多支,新開的又會漏);例外整支放行(同一支後來多一處比對看不到)] [代價:改到這些函式要順手更新處數;欄位名是拼出來的、包成還沒列名的函式再比的、同一支裡一加一減剛好抵銷的看不到] [test:t_suite_part_lookup_inventory]
+   PITFALL:主線多一支測試分檔,別條分支什麼都沒改,做完的回頭重讀紀錄也作廢 [出處:2026-12-25 代碼審 code-機械搬移測試總檔 r2 邊界席、資源席] [根因:家列了測試入口時把樹裡全部分檔都寫進對照指紋,沒改的也佔一行] [觸發:用一份會隨別人新增檔案而變的清單算指紋] [修法:指紋只留這條分支改過的分檔(_note_reread_fp_walk_keys)] [不適用:退回看頂端內容的舊算法時,本來就跟著主線變] [test:t_reread_fp_suite_parts_only_own_changes]
+   WHY:每篇筆記提到哪些檔,同一次執行只掃一次 [出處:2026-12-25 搬移那次推送前的波及計算] [因:原本改幾支檔就把全部筆記掃幾遍,改 143 支超過 15 分鐘還沒算完;連同計分時的查詢詞改用集合查,改 8 支從 49 秒降到 14 秒,輸出一字不差] [不選:只對這次搬移放寬時限] [test:t_impact_reverse_lookup_scans_notes_once] [test:t_rank_score_many_query_words]
+   PITFALL:長輸出截斷時留下的行共用名額,綁的那支的跳過行被別種行擠掉、照樣判綠 [出處:2026-12-26 設計審] [根因:中段只留前 20 行,XCTest 每個類別都印一行總結] [觸發:類別超過 20 個、輸出超過 256KB] [不適用:只留一種行的呼叫端] [修法:_kill_cap 收一組樣式、各有名額,第二條只收這條指令綁的那幾支] [test:t_swift_bound_truncated_output]
++  WHY:開跑前先領名額,回報與記帳的 secs 扣掉排隊秒數 [出處:[[Projects/本機測試共用名額_計劃]]] [因:secs 拿來判要不要縮小範圍,排隊混進去會誤判成測試變慢] [test:t_slots_wait_not_in_recorded_secs]
+ verified_by:
+   - "[[Verification/2026-09-09_接入靜默失效七項落地]]"
+   - "[[Verification/2026-09-11_多平台缺指令逐平台處理]]"
+   - "[[Verification/2026-10-15_order-web實地跑vitest合約測試]]"
+   - "[[Verification/多模組依模組選測試指令實驗專案實跑]]"
+   - "[[Verification/2026-12-18_iOS補棧在真實App重驗]]"
+   - "[[Verification/2026-12-24_iOS測試照名字對到完整名稱實跑]]"
+   - "[[Verification/合併請求查審查留痕重放與重演_2026-12-26]]"
+ about_code:
+   - .github/workflows/ci.yml
+@@ -147,21 +148,21 @@ decisions:
+ 2026-12-19 起多一種會走高風險那條路的情形([[Projects/人工指定高風險路徑_計劃]]):專案宣告了敏感路徑,這次推送改到清單裡的檔、或改到清單檔本身,分級升 high,這道閘就從只提醒變成紅了擋。這道閘只認分級結果、不看是哪個來源升的,所以沒有替它另開一條路。對專案的代價:清單寫太寬時,整個專案每次推送都是 high,原本只提醒的紅測試全部變成擋推送;分級怎麼判見 [[Systems/pitfalls-code-loop]]。
+ 
+ ★而且波及計算一次推送只算一次★:pre-push 算一份寫進暫存檔給這道閘(`bound-tests --from-json`)讀。
+ 以前同步點名(`impact --sync-only --from-json`)也讀這一份;2026-09-11 起推送前的點名改由 [[Systems/每支檔有家]] 照家算,不再讀它。
+ 算不出來時這道閘記 `range-unavailable` 放行,不拖垮別的檢查。
+ 
+ 1. `impact --diff <range>` 取固定席(合約/事故/直接相依)裡帶合約的節點。
+    ★新分支首推★:起點是空樹時改用主線 tip(`_mainline_ref`),不是放棄計算、也不是跑滿全部;
+    連主線都問不到才記 `range-unavailable`。
+ 2. 每個節點的 ★INVARIANT★ 行 `[test:…]` 用 `resolve_test_refs` 解平台前綴,再用 Check T 同一套平台真測試索引判存在(real/dangling/fake)。
+-3. real 的逐支用設定檔宣告的指令真跑(`_kill_run`,同 kill,但傳 `nowatch=False`:合約測試閘跑的是沒改壞的程式,不關 Gradle 檔案監看,見 [[Systems/guard-kill]])。用哪條指令問依模組選測試指令的共用查法:平台沒寫模組指令表時就是平台的 run_cmd;有表時照測試檔所在的模組換成表裡那條,同名測試在幾個表內的模組就有幾條(見本篇〈模組指令表在這道閘的行為〉與 [[Systems/test-profile-multiplatform]])。去重鍵=平台根加完整指令。超時:單支 `LUMOS_TEST_TIMEOUT`(預設 180s,同測試 runner),整套(run_cmd 無 {method})600s。(2026-10-13 補:設了 `bound_tests.parallel` 就同時跑,見本篇〈同時跑幾支與 secs 的意思〉)
++3. real 的逐支用設定檔宣告的指令真跑(`_kill_run`,同 kill,但傳 `nowatch=False`:合約測試閘跑的是沒改壞的程式,不關 Gradle 檔案監看,見 [[Systems/guard-kill]])。用哪條指令問依模組選測試指令的共用查法:平台沒寫模組指令表時就是平台的 run_cmd;有表時照測試檔所在的模組換成表裡那條,同名測試在幾個表內的模組就有幾條(見本篇〈模組指令表在這道閘的行為〉與 [[Systems/test-profile-multiplatform]])。去重鍵=平台根加完整指令。超時:單支 `LUMOS_TEST_TIMEOUT`(預設 180s,同測試 runner),整套(run_cmd 無 {method})600s。(2026-10-13 補:設了 `bound_tests.parallel` 就同時跑,工具鏈本體另受領到幾個名額限制,見本篇〈同時跑幾支與 secs 的意思〉)
+ 4. 任一紅 → check 回 BLOCKED(rc1),訊息列合約、測試、尾段輸出,並給 `--skip-bound-tests --note` 範本。
+ 
+ ## 帳的類別(2026-09-07 拆細,不擋的都寫帳讓零觸發看得見)
+ 
+ `green` / `red-advisory`(低風險,只提醒) / `red-blocked`(高風險,擋) /
+ `skipped-flag`(人給了理由) / `skipped-env`(CI 環境變數) /
+ `no-config`(沒 run_cmd) / `no-vault`(找不到知識庫) / `no-pins`(沒有節點引用改到的檔) / `no-contract`(有節點引用、但都沒帶合約;2026-12-15 從 no-pins 拆出) / `no-bound`(固定席沒綁測試) /
+ `range-unavailable`(範圍算不出,含首推連主線都問不到) /
+ `whole-suite-deferred`(測試指令不可過濾、而且這次是低風險 → 不跑)。
+ 
+@@ -187,21 +188,21 @@ REVISIT:2027-03-25 查有沒有再出現一次改一百支以上測試分檔的
+ ## 鏡頭側呈現(2026-09-03 v1.1)
+ 
+ `lumos dispatch-lens` 對每條 ★INVARIANT★ 合約行用同一個 `_classify_one` 標「綁定測試:有/懸空/偽證據」或「★裸合約★」,並在段尾固定寫「有=方法存在,不代表跑過或有殺傷力(閘只看 rc)」。鏡頭是參考、本閘是判決:鏡頭讀 base 版合約行、閘讀工作樹版節點,分支改了合約行時兩邊可能不同。單源 [[Projects/派工鏡頭注入_計劃]] v1.1 節。
+ 
+ ## 推送前掛鉤的回頭重讀那一段(2026-10-01 接上,2026-10-09 轉擋)
+ 
+ drift check 那段之後(2026-10-28 起中間隔一道 Room 守衛,見 [[Systems/room-guard]];2026-12-09 起再多一道秘密掃描,見 [[Systems/secret-scan]];2026-12-12 起秘密掃描之後再多一道介面契約差異閘,見 [[Systems/contract-diff]])、test-layers 之前,多一段 `note-audit reread-check`(回頭重讀守檔筆記,[[Projects/守檔筆記對照改動_計劃]]〈做法〉4;判定歸 [[Systems/筆記內容審]],呼叫那段歸 [[Systems/存量漂移守衛]])。2026-10-01 接上時只提醒:工具恆回 0,掛鉤只在 130(Ctrl-C)停、其他非零照推。2026-10-09 起([[Projects/舊句兩道轉擋_計劃]]〈掛鉤與 CI〉)掛鉤那段帶 `--gate`,改成跟上面「rc1 擋、其他非零放行」的幾道同一種形狀:回 1 擋下並印通用逃生段(2026-10-14 起擋下改成記下、跑完其他閘才在全套之前統一擋),128 以上原樣交給 pp_stop_if_signaled(刻意推翻「只有 130 停」——這道會擋人之後,被外部砍掉也不該當作放行),其他非零(工具錯誤、逾時)講一句放行;標準錯誤不再丟。要接 pp_stop_if_signaled 的呼叫 2026-10-14 起列在掛鉤的「中斷就停」註解區塊,守衛照清單逐支驗被殺掉會停(原本那支數行數的測試併進去了,見下面〈推送前一次列出全部擋下原因〉)。★CI 那步不帶 `--gate`、照舊 continue-on-error 並吞掉回傳碼★,跟上面「CI 是最後一道後盾、工具出錯寧可紅」的慣例刻意不同:合併後主線 CI 用整個 PR 的累計範圍重算,候選與指紋跟作者本機看到的不同,擋在 CI 會誤擋;代價是 `--no-verify` 跳過本機掛鉤時這一道沒有兜底(人裁接受)。
+ 
+ ## 同時跑幾支與 secs 的意思(2026-10-13)
+ 
+-WHY:`.lumos/config.json` 的 `bound_tests.parallel`(2–16 的整數)打開後,`_run_bound_tests` 先照原順序收集去重後要跑的指令,再用自建的 daemon 工作執行緒同時跑、最後照原順序組結果;一支出錯或被中斷就不再派新的,同批已開跑的子程序整個程序群組收掉;沒寫或不合法一律循序。本 repo 設 4 [出處:[[Projects/合約測試閘並行執行_計劃]]] [因:同一批 51 支循序 176.5 秒、同時 4 支約 56 秒,時間花在循序本身] [不選:預設就同時跑——消費專案的測試工具可能互搶建置目錄;縮小綁定範圍或因後面跑全套而跳過這道閘——改的是該守什麼或判定語意;ThreadPoolExecutor——工作者不是 daemon,程式結束與 Ctrl-C 都要等已開跑的測試跑完,map 依提交順序取結果讓排在後面的例外晚浮上來;主流程只 join 第一條執行緒——它先收工後變滿速空轉] [test:t_bound_tests_parallel_matches_sequential] [test:t_bound_tests_parallel_config_values]
++WHY:`.lumos/config.json` 的 `bound_tests.parallel`(2–16 的整數)打開後,`_run_bound_tests` 先照原順序收集去重後要跑的指令,再用自建的 daemon 工作執行緒同時跑、最後照原順序組結果;一支出錯或被中斷就不再派新的,同批已開跑的子程序整個程序群組收掉;沒寫或不合法一律循序。本 repo 設 4,那是上限:工具鏈本體領到幾個名額就最多同時跑幾支,見 [[Systems/推送排隊]] [出處:[[Projects/合約測試閘並行執行_計劃]]] [因:同一批 51 支循序 176.5 秒、同時 4 支約 56 秒,時間花在循序本身] [不選:預設就同時跑——消費專案的測試工具可能互搶建置目錄;縮小綁定範圍或因後面跑全套而跳過這道閘——改的是該守什麼或判定語意;ThreadPoolExecutor——工作者不是 daemon,程式結束與 Ctrl-C 都要等已開跑的測試跑完,map 依提交順序取結果讓排在後面的例外晚浮上來;主流程只 join 第一條執行緒——它先收工後變滿速空轉] [test:t_bound_tests_parallel_matches_sequential] [test:t_bound_tests_parallel_config_values]
+ PITFALL:閘回報與記帳的 secs 原本是每個綁定項目秒數相加,同一支被幾篇綁就加幾次,同時跑時又被重疊放大 [出處:2026-10-13 實測同時跑 CLI 報 215 秒、實際約 60 秒] [根因:sum(每項秒數) 不是牆上時間] [修法:改量跑測試那段的牆上時間,記帳多帶 secs_kind=wall;沒帶這欄的舊帳 secs 是相加值,不跟之後比] [test:t_bound_tests_secs_is_wall_time]
+ PITFALL:測同時跑被中斷的測試,在推送前掛鉤裡永遠收不到中斷、8 支照跑完 [出處:2026-10-13 推送閘實測紅] [根因:掛鉤在背景開測試分片,非互動 shell 的背景程序繼承「忽略 SIGINT」,Python 看到已忽略就不裝 KeyboardInterrupt] [修法:送中斷的子程序開頭先把 SIGINT 裝回預設處理] [test:t_bound_tests_parallel_interrupt_stops_dispatch]
+ WHY:同時跑時子程序一律經由 `_BtProcs.launch` 開:開之前看收尾標記、數一支「正在開」,收尾立標記後等正在開的都開完(最多 30 秒;期限在第一次收尾時定下,中途再按 Ctrl-C 重叫收尾也沿用同一個期限,不會越按越久)再整組收掉;收尾中途再按 Ctrl-C 也收完再走 [出處:2026-10-13 高風險代碼審第三輪併發席,[[Issues/合約測試閘並行收尾小問題]]] [因:舊版開完才登記、收尾最多等 2 秒,開程序卡更久或收尾中再按一次 Ctrl-C 都會在程式結束後留下孤兒] [不選:開程序與登記整段包在同一把鎖——同時跑的開頭會退化成一支一支開] [test:t_bound_tests_parallel_slow_spawn_reaped] [test:t_bound_tests_parallel_interrupt_reaps] [test:t_bound_tests_reap_deadline_not_reset]
+ 
+ ## 合併請求那趟也查後盾(2026-12-26)
+ 
+ 白話:以前高風險改動有沒有審查紀錄,線上要等合進主線之後才查,紅的時候改動已經在主線上。現在合併請求那趟就先查。做法是把 GitHub 替合併請求產生的那個合併提交,當成「已經合進主線」的樣子,用推主線那趟同一套參數去查,所以合併前後的結論一致。設計與被否決的做法在 [[Projects/合併前查審查留痕_計劃]]。
+ 
+ - **範圍只在一處算**:`lumos ci-range` 先核對取出的提交是不是這個合併請求的合併提交,再印三個值給後面四道後盾用。核對不過就紅,不退回去查別的範圍。流程檔的殼層不自己算。
+ - **線上判不出就紅**:審查留痕那一步帶嚴格旗標;本機掛鉤不帶,判不出照舊放行並記帳。兩邊刻意不同,線上是最後一道。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/guard-kill.md b/docs/lumos-toolchain-knowledge/Systems/guard-kill.md
+index bf1d1c61e..b78144d48 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/guard-kill.md
++++ b/docs/lumos-toolchain-knowledge/Systems/guard-kill.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: done
+ created: 2026-07-10
+-updated: 2026-12-25
++updated: 2026-12-27
+ self_audit: gpt-5.6-sol/2026-10-07
+ about_code_stamp: batch-2026-08-23/2026-08-23/2faf3eec082c
+ responsibility: guard kill 殺傷力驗證:合約配方(kill-add/kill-rm)、隔離工作樹裡套宣告式壞法跑綁定測試的八態判定、殺傷力帳本與背書讀者;也是人裁(situation-rule)與改動選擇點(choice-kill)臨時配方的唯一判法(它們只用選用參數接上);choice-kill 準備物件在每個平台組建樹後、跑配方前的呼叫點(prep、prep_only)與它在那棵樹裡做的合批編譯檢查(原樹對照、批次套上與還原、單獨確認、編譯預算)與合併快篩共用的量齊單支基準(_kill_measure_singles);逐支流程、合併快篩、合批編譯與感染觀測四處共用的寫檔圍欄(_kill_target)與還原步驟(_kill_revert)。不負責:挑哪些行產生壞法(規格閘的選擇點那段)、治理帳的判定紀錄
+ tags:
+   - type/system
+   - status/done
+   - risk/守衛面
+   - scope/guards-gates
+ summary: |-
+   WHY:[2026-10-02 Projects/代碼審修正關卡第0步_計劃]建、收隔離工作樹那段抽成共用的 `_isolated_worktree`(with 區塊,寫法照 _vault_write_lock;修正關卡也用);guard kill 照舊在平台根下 `git -C` 建樹、測試在樹裡的平台根跑(2026-11-13 起;原本在樹的最上層)、建樹失敗記 error 繼續下一個平台、--keep-worktree 的「現場保留」由 guard kill 自己印(--json 時印到標準錯誤),行為不變 [test:t_isolated_worktree_shared]
+@@ -118,20 +118,21 @@ summary: |-
+   WHY:殺傷力驗證因模組指令表拒跑的三種錯誤說明(表有錯、同名都在表內、一半表內一半表外)都以固定標記「模組指令表:」開頭,同名那句的模組項數最多列五項 [出處:governance/review-reports/code-多模組依模組選測試指令/r1-intake.md 的 a4、r1] [因:跟合約測試閘、規格閘認同一個標記,讀結果的一個開頭就認得出這一列為什麼沒跑;同名測試遍佈幾百個模組時一列錯誤不會長到幾萬字] [test:t_guard_kill_module_cmd]
+   WHY:同一次殺傷力驗證裡,同一個平台、同一個起點提交的各組依序共用一棵隔離工作樹(_KillTrees),沿用前用既有的簿記判法驗樹乾淨,不乾淨或查不到就另開;樹留到那個平台的最後一個組才收,平台交錯時同時開著的樹數上限是平台數 [出處:[[Projects/選擇點與人裁依模組換指令_計劃]]〈共用工作樹〉與〈成本〉] [因:新樹沒有建置產物,每組各開一棵等於每組從頭建置,實驗專案量到一次 34 到 52 秒,三十組會吃掉選擇點總時限的一半以上] [不選:開 Gradle 建置快取(不想讓殺傷力判定依賴建置快取的正確性);設模組組數上限(沒有量過真實專案);把樹留到下一次呼叫給感染觀測用(收尾綁在一次呼叫裡,中斷清理靠這一點)] [代價:--keep-worktree 留下的不再是單一組的現場;樹佔的磁碟是各組建置產物的聯集;沒有版控又影響測試的殘留後面的組看得到] [test:t_guard_kill_shared_tree]
+   WHY:開跑前的未提交警告改用既有的簿記判法(_dirty_non_bookkeeping,連沒被追蹤的檔一起算),只有簿記檔沒提交時不印 [出處:[[Projects/選擇點與人裁依模組換指令_計劃]]〈問題單 13 點處置〉第 13 點] [因:選擇點每跑一行就寫治理帳、接著人裁再叫殺傷力驗證,原本自己讀 git status 原文的寫法每次都警告,而簿記檔沒提交不代表配方或測試沒提交] [不選:只扣治理帳一支(同一個症狀開第二套清單)] [代價:留痕資料夾裡有沒提交的檔時不再提醒;知識庫放在 repo 子資料夾的佈局路徑對不上清單,警告照印] [test:t_guard_kill_dirty_gov_only]
+   WHY:選擇點的 C# 跑法在同一份壞版配第二支以後的測試時,由工具在 dotnet test 後面加 --no-build 沿用上一次建置;只在工具確定上一次 dotnet 呼叫建置的就是同一份壞版時才加(那一次是壞法、沒逾時、有結果、沒有編譯錯誤行、寫檔後修改時間有錯開),基準與暖身一律清掉這個記號;沿用那一次逾時就不重跑、照逾時記;沒逾時而沒有結果才照原指令重跑一次、判定只看原指令那一次,重跑之前有人要求停下或總時限已用完就不重跑、那一處不記判定;LUMOS_SKIP_CHOICE_CS_REUSE=1 關掉 [出處:[[Projects/CSharp改壞檢查同一壞法只建置一次_計劃]];使用者 2026-12-18「甲、照建議」] [因:同一份壞版還原又寫回後內容沒變、只有修改時間變新,建置工具照修改時間又編一次;量到逐支各自建置 48 到 51 秒、沿用後 37 到 39 秒] [不選:合併快篩(要改判定來源,另開計劃)、指令旗標與帳欄(設計審第二輪拿掉:要動參數鏈與凍結的帳字面)] [代價:測試主機啟動與找測試的時間每支照付;建置時依篩選條件產碼的專案工具看不出來,靠環境變數關掉] [test:t_cs_choice_reuse_build]
+   WHY:壞法那次如果是 xcodebuild-test 自己說沒跑成,記錯誤、不找測試名歸因 [出處:[[Projects/iOS測試照名字自動對到完整名稱_計劃]] 設計審 r1] [因:壞法讓測試變成跳過時沒有抓到壞法,而 Xcode 印的「0 failures」含失敗字樣,會被當成強證據;Stryker 也把測試執行出錯列為無效、不算殺掉] [不選:一律照結束碼非 0 算抓到] [applies:Swift 平台] [test:t_xcodebuild_test_guard_kill_not_run]
+   WHY:測試指令的 {LUMOS} 換成跑這次檢查的 Python 加這支主程式,兩個各自加過引號的詞;指令叫到 swift test 時測試名照正規式跳脫 [出處:[[Projects/iOS測試照名字自動對到完整名稱_計劃]] 範圍 4、5] [因:全機安裝的 lumos 可能比跑檢查的這一份舊、沒有新指令;swift test 的篩選收正規式,名稱帶直線會跑到別支] [代價:這個佔位符不能寫在引號裡,健檢會點名] [test:t_run_cmd_lumos_token] [test:t_swift_test_filter_escapes_name]
+   WHY:有 Swift 壞法時選擇點一律只跑一份,不照 choice_kill.parallel [出處:[[Projects/iOS改動選擇點_計劃]]] [因:同一台模擬器上同一個 App 只有一份,後裝的會蓋掉先裝的] [不選:每份各開一台模擬器(記憶體與開機時間沒量過)] [代價:壞法多的時候比較久] [applies:Swift 平台] [test:t_sw_choice_timeout_and_single]
+   WHY:Swift 的壞法時限跟這棵隔離樹量過最久的基準取大,逾時時連子孫程序一起收 [出處:[[Projects/iOS改動選擇點_計劃]]] [因:只有第一支測試的基準含冷編譯,後面的很短、壞法重編很久;Xcode 的編譯程序各自另開群組,沒收掉會繼續寫同一個建置資料夾、弄壞下一個壞法] [不選:每個壞法開新的建置資料夾(每次都冷編譯)] [applies:Swift 平台] [test:t_sw_choice_timeout_and_single]
+   WHY:隔離工作樹裡跑 Swift 測試時,建置資料夾放在那棵樹旁邊、收尾一起刪;靠隔離樹登記表認,殺傷力驗證與修正關卡共用同一處 [出處:[[Projects/iOS改動選擇點_計劃]]] [因:不指定時 Xcode 照工作目錄在使用者資料夾留一個,每跑一次多一個] [不選:替執行合約測試的函式加參數(每個呼叫端都要記得傳)] [applies:Swift 平台] [test:t_sw_choice_derived_data]
+   WHY:雲端試跑的改壞測試驗證不走 guard kill,判得比這裡嚴(例外、逾時、編不過都不算抓到) [出處:[[Projects/雲端試跑_計劃]]] [因:那邊是臨時指定、在雲端重複多次,不寫配方也不記殺傷力帳本] [不選:共用歸因函式]
++  SEE:[[Systems/推送排隊]]
+ related:
+   - "[[Projects/guard殺傷力驗證_計劃]]"
+   - "[[Systems/check-t-sentinel]]"
+   - "[[Systems/test-profile-multiplatform]]"
+   - "[[Verification/2026-07-10_guard殺傷力驗證]]"
+   - "[[Projects/併發與效能表態要合約背書_計劃]]"
+   - "[[Projects/殺傷力配方失配提醒_計劃]]"
+ aliases:
+   - 殺傷力驗證
+ decisions:
+diff --git a/docs/lumos-toolchain-knowledge/Systems/推送排隊.md b/docs/lumos-toolchain-knowledge/Systems/推送排隊.md
+index 9fa07a26a..68255831f 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/推送排隊.md
++++ b/docs/lumos-toolchain-knowledge/Systems/推送排隊.md
+@@ -1,29 +1,36 @@
+ ---
+ type: system
+ status: done
+ created: 2026-12-23
+-updated: 2026-12-23
+-responsibility: 負責同一台機器的推送檢查與整套測試排隊、一次只跑一份,以及等到上限或鎖用不了時怎麼辦;不負責決定跑哪些測試,也不擋推送
++updated: 2026-12-27
++responsibility: 負責同一台機器的推送檢查與測試共用名額:分三隊、先來後到、講在等誰,以及等到上限或鎖用不了時怎麼辦;不負責決定跑哪些測試,也不擋推送
+ aliases: []
+ about_code:
+   - scripts/push_queue.py
+ tags:
+   - type/system
+   - status/done
+   - scope/guards-gates
+ summary: |-
+   WHY:用核心檔案鎖,拿鎖的程序結束或被殺掉就自動放 [出處:[[Projects/推送排隊與挑測試修復_計劃]]] [因:好幾個會談同時推送,測試互搶資源變慢而假紅、整次重來] [不選:重用筆記庫寫入鎖(刻意不自動接手死掉的持有者)、用鎖檔裡的程序編號判死活] [test:t_push_queue_released_on_kill]
+   WHY:掛鉤起一支不生子程序的小程序握鎖,不自己握 [出處:[[Projects/推送排隊與挑測試修復_計劃]]] [因:檔案描述子會被測試起的常駐程序繼承走,掛鉤結束了鎖還放不掉] [代價:小程序要自己看掛鉤還在不在,掛鉤也要邊等邊看它活著] [test:t_prepush_queue_released_when_hook_killed]
+   WHY:等到上限、鎖用不了、小程序壞掉一律印原因並照常跑完全部檢查 [出處:[[Projects/推送排隊與挑測試修復_計劃]]] [因:排隊不是檢查,不准變成略過或擋下的理由] [不選:無限等、等到上限就擋推送] [代價:好幾個同時等到上限會一起跑,跟沒排隊一樣慢] [test:t_push_queue_limit_and_unavailable]
+   WHY:總等待 50 分、握鎖後等負載最多 5 分、背景時限 120 分鐘 [出處:[[Projects/推送排隊與挑測試修復_計劃]]] [因:一次推送最長約 60 分,加上等待要塞進背景工具 120 分的上限;握著鎖等負載時後面的人都在等,不能長] [test:t_push_queue_load_wait]
+   SEE:[[Systems/測試執行器]] [[Systems/bound-tests-gate]] [[Projects/推送排隊與挑測試修復_計劃]]
++  WHY:挑幾支跑的測試也排,名額算一次操作、先領到才開始計時 [出處:[[Projects/本機測試共用名額_計劃]]] [因:九份挑測試同時跑把負載推到 114;在每支測試裡扣等待時間的話,總時限照樣被吃掉] [不選:只排整套(2026-12-23 的舊裁定,已推翻);常駐服務;每支測試各領名額] [代價:馬上輪到時也要多花載入主程式的時間] [test:t_slots_wait_never_counts_as_timeout]
++  WHY:短測試另留名額,長的在等時不准借長的 [出處:[[Projects/本機測試共用名額_計劃]]] [因:寫程式時的內圈不能被十幾分鐘的長工作卡住;借太兇,長的會一直排不到] [test:t_slots_short_lane]
++  WHY:想同時跑好幾支的操作只等第一張,其餘有空才拿 [出處:[[Projects/本機測試共用名額_計劃]]] [因:兩個操作各握一半互等會卡死] [test:t_slots_many_at_once]
++  PITFALL:排隊時間算進外層逾時,會讓合約測試變紅、殺傷力驗證變成弱證據 [出處:2026-12-27 調研讀程式發現] [根因:主程式從開子程序那一刻起算逾時] [觸發:新增會開測試執行器的檢查] [不適用:測試本身真的跑太久] [修法:開跑前用 _TestSlot 先領名額] [test:t_slots_wait_never_counts_as_timeout]
+ verified_by:
+   - "[[Verification/推送排隊與挑測試修復_2026-12-23]]"
++  - "[[Verification/本機測試共用名額_2026-12-27]]"
+ ---
+ # 推送排隊
+ 
+-`scripts/push_queue.py` 就是排隊本身:替推送掛鉤與測試執行器拿同一把鎖、印在等誰和等多久、握著鎖等機器不那麼忙。
++`scripts/push_queue.py` 就是排隊本身:替推送掛鉤、測試執行器與主程式領名額,印在等誰、排第幾、等了多久。
+ 
+-- 誰會排:推送掛鉤(握手之後、第一道檢查之前),以及不帶參數的整套測試。只跑關鍵字或子集的不排,雲端不排,沒有這支檔的專案照舊。
++- 誰會排:推送檢查與整套測試一隊(一次一份);挑幾支跑、綁定測試、殺傷力驗證一隊;30 秒內的短測試一隊。雲端、沒有這支檔的專案、只列名單的不排。
++- 名額數寫在這支檔開頭的名額檔清單;為什麼是這個數,看 [[Projects/本機測試共用名額_計劃]] 的量測。
++- 有等過的都記在家目錄快取的 `test-queue/events.jsonl`,數得出等多久、有幾次沒排到就跑。
+ - 這次不想等:`LUMOS_PUSH_QUEUE_WAIT=0`,試一次拿不到就直接跑。檢查一道都不會少。
+-- 要整個退回:拿掉掛鉤與執行器裡叫它的那幾行,再刪這支檔。鎖檔留在家目錄的快取資料夾,不刪也沒有影響。
++- 要整個退回:拿掉掛鉤、執行器與主程式裡叫它的那幾行,再刪這支檔。鎖檔留在家目錄的快取資料夾,不刪也沒有影響。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/測試執行器.md b/docs/lumos-toolchain-knowledge/Systems/測試執行器.md
+index 0934d57ed..436f9ed36 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/測試執行器.md
++++ b/docs/lumos-toolchain-knowledge/Systems/測試執行器.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-11-05
+-updated: 2026-12-26
++updated: 2026-12-27
+ responsibility: 負責 scripts/test_lumos.py 的執行入口:參數解析、子集挑選(-k、--suite)、分片(--shard、耗時表)、不帶條件時的預設切片與彙總、暫存隔離與收尾;不負責個別測試的內容與判準(那些歸各功能的家)
+ aliases: []
+ about_code:
+   - scripts/test_lumos.py
+ tags:
+   - type/system
+   - status/doing
+   - scope/platform
+ summary: |-
+   WHY:不帶條件跑全套時執行器自己切成 LUMOS_TEST_SHARDS(預設 4)片、各開子程序跑 --shard i/N 再彙總,--serial 才單一程序;推送前閘與 CI 照舊自帶 --shard [出處:[[Projects/測試總檔預設切片_計劃]]] [因:全套一再被單一程序跑,2026-11-04 一次 3 小時 40 分鐘只跑完一成五] [不選:Claude Code 工具前掛鉤擋(只管 AI)] [test:t_runner_default_fanout_green]
+@@ -41,21 +41,23 @@ summary: |-
+   PITFALL:標記「已排過隊」寫在測試檔最上層的話,整套測試永遠不排隊而且測試照樣綠 [出處:2026-12-23 設計審五席獨立指出] [根因:測試檔就是執行器,最上層比主函式先跑] [觸發:替測試設環境預設值] [不適用:預設值跟執行器自己的判斷無關] [test:t_runner_full_suite_queues]
+   WHY:分檔在入口自己的命名空間裡逐檔執行,不改成各自獨立的模組 [出處:[[Projects/拆測試總檔_計劃]] 範圍 1] [因:現有測試會用 global、會換掉入口裡的函式、會用 __file__ 找 repo,改成獨立模組就得改測試內容] [不選:pytest(零依賴);各自 import] [代價:最外層的名字全套共用,同名由載入器與測試擋] [test:t_tsplit_loader_runs_parts] [test:t_tsplit_loader_refuses]
+   RULE:要讀整套測試原文的測試一律走 _suite_text(),不准讀 __file__ [依據:審計] [since:2026-12-24] [retire:when-gone:scripts/lumos::def _suite_bundle] [confirmed:2026-12-24] [test:t_tsplit_suite_text_sees_all]
+   WHY:入口一支測試都沒有時離開碼 2 並叫人再跑一次 lumos update [出處:[[Projects/拆測試總檔_計劃]] 範圍 3] [因:舊版 lumos 對新來源更新只抄得到入口,印「0 支」就算過等於安靜漏跑] [test:t_tsplit_entry_without_parts]
+   PITFALL:測試把假專案的根算高一層,在整個暫存夾最上層建了 git,同片的別支測試以為自己在 git 專案裡而紅 [出處:2026-12-24 主線 CI 紅,t_spec_freeze_rejects_bad_path] [根因:mkvault() 回的圖譜上一層就是它自己的私有資料夾,再上一層是共用的暫存夾] [觸發:測試拿 mkvault() 的上兩層當專案根] [修法:專案根用上一層;要自訂資料夾名時在上兩層底下另開一個] [不適用:上兩層後面還接自己的資料夾名] [影響:本機切片不同時不一定會紅,只在兩支排進同一個暫存夾、而且順序剛好時才紅] [repro:TMPDIR 指到空資料夾,在同一個 python 程序裡載入測試總檔、依序呼叫 t_run_cmd_lumos_token 與 t_spec_freeze_rejects_bad_path;分兩次跑 -k 重現不出來,因為每個程序各開自己的暫存根]
+   WHY:量程式快不快的測試用 CPU 時間、不用牆鐘:預設用 _cpu_now()(自己加子程序),只量自己程序裡一小段計算時可以直接用 time.process_time();拿牆鐘時間當門檻的寫法由守衛擋下;測逾時機制的要在比較式同一行或上一行寫 # wall-ok 註解(正常幾秒、壞了幾秒、理由),門檻離兩邊不夠遠也擋 [出處:[[Verification/2026-12-25_測試牆鐘門檻盤點]]] [因:牆鐘含排隊等 CPU 的時間,機器一忙就誤報;盤點有 245 處,高負載下改前每輪都紅、改後不紅;業界做法是比操作次數(Blackfire 測試指南)與換假時鐘(Go synctest),沒找到現成規則抓這種寫法] [不選:放寬門檻(抓變慢的能力跟著變差);失敗重跑;中央豁免名單(每處要帶自己的兩個秒數,放在比較式旁邊才會跟著改;代裁,待複核)] [代價:守衛每次掃整套約 13 秒;程式因多睡或多等而變慢時 CPU 時間量不到,要另外數次數] [test:t_wall_clock_guard] [test:t_wall_clock_guard_cases] [test:t_cpu_now_counts_work_not_waiting]
+   REVISIT:2027-03-25 數牆鐘門檻守衛三個月來擋下幾次、其中幾次是誤抓;誤抓多過真的壞寫法,或整段期間沒擋過任何一次,就撤掉守衛只留寫法說明
+   PITFALL:開很多子程序的切片測試在忙碌的電腦上偶爾逾時變紅,斷言其實沒錯 [出處:2026-12-26 重驗反覆擋推送的幾支測試] [根因:沙盒抄了整份測試分檔(約 17 MB),中斷那支要重編九次] [修法:沙盒只抄執行器本體] [觸發:電腦忙、負載高時跑推送前檢查] [不適用:測試抓到真 bug,或單獨在閒的電腦上跑也紅] [test:t_runner_default_fanout_interrupt]
+   PITFALL:一支測試同時驗份數上限與時間上限、或反覆呼叫十幾秒的指令,電腦忙時會先撞到時間而變紅 [出處:2026-12-26 重驗反覆擋推送的幾支測試] [根因:紀錄掃描那支驗份數時,掛鉤那邊共用的時間額度先用完;情境題放行那支一支裡跑約八次代碼審檢查] [修法:驗份數那段先把時間上限放寬,時間上限另有一段驗;呼叫慢指令的測試照主題拆開] [觸發:電腦忙、負載高時跑推送前檢查] [不適用:測試抓到真 bug,或單獨在閒的電腦上跑也紅] [防回歸:沒有測試守,改回去在閒的電腦上照樣綠]
+   REVISIT:2027-03-31 看推送前檢查有沒有又因為單支時限變紅;有就考慮讓執行器標出耗時超過上限一半的測試
++  WHY:帶篩選條件跑也先領名額,帶關鍵字的照耗時表估長短、子集與分片一律當長的;沒領到就跑的,結果上面與機讀摘要都寫明 [出處:[[Projects/本機測試共用名額_計劃]]] [因:挑測試不排時好幾個工作區會一起搶,逾時變紅又看不出原因] [不適用:只列名單、挑到 0 支] [test:t_slots_runner_waits_then_runs_all]
+ verified_by:
+   - "[[Verification/推送排隊與挑測試修復_2026-12-23]]"
+   - "[[Verification/2026-12-25_測試牆鐘門檻盤點]]"
++  - "[[Verification/本機測試共用名額_2026-12-27]]"
+ ---
+ # 測試執行器
+ 
+ 測試總檔支援拆成分檔(2026-12-24):入口檔尾把分檔資料夾裡的 `test_*.py` 照檔名載進來,沒有那個資料夾就照舊。切檔與舊分支搬移見 [[Systems/測試分檔工具]],簽章見 [[Systems/anchor-integrity]]。
+ 
+ 管 `scripts/test_lumos.py` 的執行入口那一段(`main()` 與它前面的參數解析、子集挑選、分片、預設切片、彙總與暫存收尾),不管檔裡各支測試的內容;個別測試的判準歸各功能的家。
+ 
+ 預設切片的設計與驗收條款見 [[Projects/測試總檔預設切片_計劃]];推送前閘怎麼挑測試子集見 [[Systems/bound-tests-gate]]。
+diff --git a/docs/lumos-toolchain-knowledge/Verification/本機測試共用名額_2026-12-27.md b/docs/lumos-toolchain-knowledge/Verification/本機測試共用名額_2026-12-27.md
+new file mode 100644
+index 000000000..0861ea7fc
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Verification/本機測試共用名額_2026-12-27.md
+@@ -0,0 +1,25 @@
++---
++type: verification
++status: pass
++date: 2026-12-27
++valid_under: Python 3.14;macOS 或 Linux;工具鏈本體這個 repo
++revalidate_when: 改了 scripts/push_queue.py、執行器分隊的判斷、主程式先領名額的兩處,或換了核心數不同的電腦
++tags:
++  - type/verification
++  - status/pass
++  - scope/guards-gates
++plan_refs:
++  - "[[Projects/本機測試共用名額_計劃]]"
++---
++# 本機測試共用名額_2026-12-27
++
++[[Projects/本機測試共用名額_計劃]] 的驗證。開頭的 pass 指十條條款的測試綠、逐處改壞會在斷言上變紅、前後對比在雲端跑過。**名額數是從雲端推算的,不是在這台電腦上量的**;上線後拿本機紀錄對一次,由計劃裡的回頭條件盯著。
++
++## 看到什麼
++
++- 逐處改壞 11 種(拿掉先後、名額檔不上鎖、死人的票照算、重敲不接回原位、有人在等還多拿、短的插長的隊、不留記號、主程式不先領、不設「上層領過」、別的專案也領):全部在斷言上紅。第一次跑有 2 種沒紅、3 種靠逾時才紅,補準測試後重跑才全過。
++- 前後對比(執行編號 51979134587):24 件同時敲,不排隊時 72 件有 2 件逾時變紅,排隊時 0 件;總時間差在 3% 上下;兩邊 72 件都有跑完。
++- 名額數量測(執行編號 51974030042):四台都是同時 4 份最快。
++- 馬上輪到時多花 0.28 到 0.35 秒,多半是載入主程式。
++- 全新專案(`lumos init` 之後):不領名額、家目錄沒有多出任何檔。
++- 佔滿時實際看到的字:「在等 程序 93446(測試 -k b,…,00:51:36 開始)…(你排第 1),已等 0 秒,最多等 50 分鐘。」等到上限時,結果尾端多一行「沒排到名額就跑:等到上限(2 秒)還沒輪到」,9 條照樣跑完。
+diff --git a/scripts/lumos b/scripts/lumos
+index 35db64396..f4eb9ccb4 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -37008,20 +37008,21 @@ def cmd_guard_kill(env, node, invariant_substr=None, platform_override=None,
+         _gp = r.get("platform") or platform_override or default_plat
+         _gm, _gwhy = _kill_module_group(pdata, _gp, r, mc_cache)
+         if _gwhy:
+             same_why[id(r)] = _gwhy
+         groups.setdefault((_gp, _gm), []).append(r)
+     last_of = {_gp: _gi for _gi, (_gp, _gm) in enumerate(groups)}   # 每個平台「最後一個組」在走訪順序裡的位置(走訪順序本身不改)
+     trees = _KillTrees()   # 同一個平台的各組共用一棵隔離工作樹
+     dirty_seen = set()   # 查過「有沒有未提交變更」的(平台, 平台根):同一個平台分成多組後只查一次、提醒只印一次
+     hk = _KillHooks(stop_group_on, on_row, should_stop, results, marks, node_dirty)
+     cr_decl = {}   # 選擇點的 C# 跑法:專案有沒有宣告那個平台 profile,一趟只判一次
++    slot = _TestSlot(repo_root, "殺傷力驗證")   # 基準與壞法的逾時都在這之後才算
+     try:
+       for gi, ((plat, gmod), plist) in enumerate(groups.items()):   # plat 照舊是原平台名(結果列的平台欄、判容易不穩都用它)
+         trees.close_done(last_of, gi)   # 上一個平台的最後一個組已經過去:先收它的樹,再交出上一條的列(收樹在前、交列在後,順序同每組一棵的時候)
+         hk.between()   # choice-kill 的選用參數:交出上一條的列、要停就丟 _KillHalt(都不傳時什麼都不做)
+         gmod_dir = None if gmod is _KILL_SAME_NAME else gmod   # 這一組的模組資料夾(同名多模組那一組記 None)
+         marks.append({"start": len(results), "head": "", "ws": False, "flaky": False, "module": gmod_dir})
+         # 這一組的平台資料:模組那一組拿模組平台資料(指令換成表裡那條、合批編譯旗標照那條重算),後面讀指令、讀旗標都從這份取
+         pentry = _platform_module_entry(pdata, plat, gmod_dir)
+         if pentry is None:
+             _kill_err_all(results, plist, plat, f"平台 '{plat}' 不在 config")
+@@ -37252,20 +37253,21 @@ def cmd_guard_kill(env, node, invariant_substr=None, platform_override=None,
+                     res["tail"] = b_tail[-200:]   # 展示裁回(_kill_run 現保留全文供歸因)
+                 if flaky:
+                     res["flaky_risk"] = True
+                 if note_ws:
+                     res["detail"] = (_kill_detail_str(res) + note_ws +
+                                      ("(弱證據:紅燈可能來自無關測試)" if verdict in ("killed", "killed_unattributed", "timed_out_weak") else ""))
+                 results.append(res)
+     except _KillHalt:
+         pass   # should_stop 回真:停在配方之間,後面的配方沒有列
+     finally:
++        slot.close()
+         trees.close_all()   # 收樹一定發生:還開著的(留給下一組、結果沒有下一組;丟例外;被中斷)全部收掉
+     hk.flush()
+     # 背書欄位蓋章:head_sha(建沙盒前出錯的已先記空字串)、recipe_id、covers、weak
+     for mi, mk in enumerate(marks):
+         m_end = marks[mi + 1]["start"] if mi + 1 < len(marks) else len(results)
+         for res in results[mk["start"]:m_end]:
+             res.setdefault("head_sha", mk["head"])
+             res.pop("module", None)   # 配方是使用者手寫的資料:自己帶的 module 欄不算數,這一欄只認分組結果
+             if mk.get("module") is not None:   # 模組那一組的每一列帶模組資料夾(平台欄仍是原平台名);--json 與殺傷力帳本(_kill_log_rows)都從這裡帶出
+                 res["module"] = mk["module"]
+@@ -103015,20 +103017,21 @@ class _BtReasons(dict):
+     掛在旁路字典上而不是多開一個參數,理由同 _BtTails:_run_bound_tests 的簽名不能動(見那支的說明)。一般 dict 沒有這個屬性就是不給。
+     ★要帶快取進 _run_bound_tests 的新呼叫端怎麼選★:本來就要傳 tails(要輸出尾巴或 noresult 旁路)的用 _BtTails(快取);不傳 tails 的用 _BtReasons(快取)
+     ——不要為了帶快取而開始傳 tails(那會讓那支開始填輸出尾巴、C# 改讀結果檔,行為變了)。兩本都帶時用 tails 那一份(_bt_mc_cache)。"""
+ 
+     def __init__(self, mc_cache=None):
+         super().__init__()
+         self.mc_cache = mc_cache
+         # (節點, 平台, 方法) → [(模組資料夾, 實際指令, 判定)…]:只收表內模組的項,同名多模組各一項(_run_bound_tests 填;合約測試閘組 module_runs 用,
+         # Projects/測試沒跑或跑壞時輸出講原因_計劃 範圍 5)。不像其他旁路只填最差那一條
+         self.module_runs = {}
++        self.queued = 0.0   # 開跑前排隊等了幾秒(_run_bound_tests 填):回報與記帳的牆上時間要扣掉它
+ 
+ 
+ def _bt_mc_cache(tails, reasons):
+     """_run_bound_tests 這一次用哪份共用查法的快取:呼叫端掛在 tails(_BtTails)或 reasons(_BtReasons)上的那一份,都沒給就自己建一份。
+     讓同一次執行(合約測試閘外層的延後判斷、跑、過濾探針;規格閘的開跑前檢查、條款、相依回歸;修正關卡判「紀錄裡的測試」那一項的前置檢查與跑)共用一份,
+     「測試名 → 測試檔」的索引一個平台只建一次(代碼審 r1 通才席:原本 _run_bound_tests 一律自己另建,一次閘把測試樹掃兩遍)。"""
+     return getattr(tails, "mc_cache", None) or getattr(reasons, "mc_cache", None) or _ModuleCmdCache()
+ 
+ 
+ def _bt_cs_ran_count(res, method, profile):
+@@ -103176,20 +103179,59 @@ def _module_cmd_targets(pdata, plat, method, cache):
+     return [x[:3] for x in items], err
+ 
+ 
+ def _test_cmds(pdata, plat, method, cache):
+     """這支測試實際會用的指令清單 → (指令清單, 錯誤);_module_cmd_targets 的第二格。過濾探針、規格閘開跑前、修正關卡、低風險推送的延後判斷四處共用。
+     回了錯誤時那四處一律當成「照跑」(不延後、不略過、不先記失敗),交給 _run_bound_tests 判證不出並講原因。"""
+     items, err = _module_cmd_items(pdata, plat, method, cache)
+     return [x[1] for x in items], err
+ 
+ 
++_PUSH_QUEUE_HELD_ENV = "LUMOS_PUSH_QUEUE_HELD"   # 跟 scripts/push_queue.py 的 HELD_ENV 同一個(消費專案沒有那支檔,不能從它拿;測試比對兩邊一致)
++
++
++class _TestSlot:
++    """主程式自己要開測試之前先領名額(Projects/本機測試共用名額_計劃)。n 是可以同時跑幾支。
++    ★要在任何逾時開始算之前領★;領到之後環境帶「上層領過」,開出去的測試不再排,所以排隊不會變成逾時、弱證據或紅。
++    只在工具鏈本體做(測的是工具鏈自己,而且這份主程式旁邊有排隊程式);別的專案、雲端、上層領過的,n 就是 want,跟沒有這一步一樣。"""
++
++    def __init__(self, repo_root, what, want=1):
++        self.n, self.waited, self._grant, self._held = want, 0.0, None, False
++        root, prog = Path(repo_root), Path(__file__).resolve().parent / "push_queue.py"
++        if not want or os.environ.get(_PUSH_QUEUE_HELD_ENV) or not (
++                prog.is_file() and _is_toolchain_repo(root) and (root / "scripts" / "test_lumos.py").is_file()):
++            return
++        import types as _ty
++        began = time.monotonic()
++        q, why = _load_hook_file(prog, "push_queue", ("queue",), "排隊程式")
++        if q is not None:
++            try:
++                self._grant = q.queue(what, q.LONG, want, load_lumos=lambda: _ty.SimpleNamespace(**globals()))
++            except Exception as e:   # 排隊壞掉不能擋檢查,也不能讓檢查當掉
++                why = f"排隊程式跑不起來({type(e).__name__}: {e})"
++        if why:
++            print(f"排隊:{why};不排隊,照常跑完全部檢查。", file=sys.stderr)
++        elif self._grant is None:   # 雲端
++            return
++        else:
++            self.n = max(1, len(self._grant.fds))   # 沒領到就一次跑一支:照樣全部跑完
++        self.waited = time.monotonic() - began
++        os.environ[_PUSH_QUEUE_HELD_ENV], self._held = "1", True   # 沒領到也標:底下的再排,就會算進它們的逾時
++
++    def close(self):
++        if self._held:
++            os.environ.pop(_PUSH_QUEUE_HELD_ENV, None)   # 進得來就代表原本沒有這個變數
++            self._held = False
++        if self._grant is not None:
++            self._grant.close()
++
++
+ def _run_bound_tests(repo_root, items, tails=None, reasons=None):
+     """逐 (platform, method) 真跑;去重鍵=解析後完整指令。回 results[(node, plat, method, verdict, detail, secs)]。
+     tails 給一個 dict 就順便填 (node, plat, method) → 輸出尾巴(規格閘拿去讀「篩到幾支」;不給不填,回傳形狀不變)。
+     reasons 是 _BtReasons 時另填它的 module_runs(表內模組每一項的模組、指令、判定;同名多模組各一項)。
+     reasons 給一個 dict 就順便填原因碼 (node, plat, method) → 碼,現在收三種:Swift 逐支結果行造成的證不出 swift-lines(_SWIFT_LINES_REASON);C# 綁定證不出與判紅的碼(證不出的是判定表那六個;
+     紅的是 failed、timeout、exit-code),與模組指令表讓這支測試證不出的 module-cmds(_MODULE_CMDS_REASON;表有錯、同名測試一半表內一半表外共用);
+     同 tails 走旁路、不改結果元組。★讀這本的人要先把 module-cmds 與 swift-lines 分出去才能當成 C# 的碼用★(_bound_tests_check 就是這樣)。
+     共用查法的快取(_ModuleCmdCache)也走旁路:呼叫端建旁路字典時把自己那一份當參數給(_BtTails(快取) 或 _BtReasons(快取),選哪一本見 _BtReasons),這裡就用它、不另建
+     (_bt_mc_cache;代碼審 r1 通才席建議多開一個 cache 參數,沒照做——理由就是下面那句「簽名一動,既有的告警會被當成新的」,所以照 noresult 的先例掛在旁路上)。
+     用哪條指令跑由共用查法 _module_cmd_targets 決定(平台有 module_cmds 時依測試所在的模組換指令;沒有表時就是平台的 run_cmd,不讀任何檔)。
+@@ -103285,39 +103327,46 @@ def _run_bound_tests(repo_root, items, tails=None, reasons=None):
+         limit = timeout if timeout else 10 ** 6
+         if row is not None:
+             return key, _cs_trx_run(key[1], key[0], limit, keep, row, _BOUND_CS_RESULT_PREFIX, None,
+                                     started=procs, read=reader_ok, read_nonzero=noresult is not None, skip_env=_BOUND_CS_SKIP_ENV, nowatch=False)
+         lkw = {k: v for k, v in _kill_lang_kw(prof, key[0]).items() if k != "keep_re"}   # 這條路要留的是「跑了幾支」那一行
+         if prof == "swift-xctest":
+             keep = (keep, _swift_bound_keep_re(bound_names[key]))   # 另留綁的那幾支的跳過類行,各有各的名額
+         return key, (*_kill_run(key[1], key[0], limit, keep_re=keep, started=procs, nowatch=False, **lkw), None)
+ 
+     seen, workers = {}, _bound_tests_parallel(repo_root)
+-    if workers > 1 and len(jobs) > 1:
+-        # ★不用 ThreadPoolExecutor★(代碼審 r2):它的工作者不是 daemon,程式結束時會 join,出錯或 Ctrl-C 也得等
+-        # 已開跑的測試跑完;而 map 依提交順序取結果,出錯那支排在後面時例外要等前面的跑完才浮上來。
+-        # 這裡用 daemon 執行緒自己取工作:任一支丟例外就停止派新的,主流程每 0.1 秒看一次、看到就往外丟;
+-        # 往外丟之前先把同批已開跑的子程序整個程序群組收掉(_BtProcs.reap),不留孤兒。
+-        def _settle_and_reap():
+-            # 收尾中途再按一次 Ctrl-C 也要收完再走:不然收到一半程式就結束,還沒收的子程序成孤兒(高風險代碼審 r3 併發席)。
+-            # 期限在第一次 reap 定下、重叫沿用,所以連按 Ctrl-C 也最多等 30 秒(收尾修正代碼審 r1 正確性席)
+-            while True:
+-                try:
+-                    procs.reap()
+-                    return
+-                except KeyboardInterrupt:
+-                    continue
++    slot = _TestSlot(repo_root, f"綁定測試 {len(jobs)} 支", min(workers, len(jobs)))
++    workers = min(workers, max(1, slot.n))
++    if isinstance(reasons, _BtReasons):
++        reasons.queued = slot.waited
++    try:
++        if workers > 1 and len(jobs) > 1:
++            # ★不用 ThreadPoolExecutor★(代碼審 r2):它的工作者不是 daemon,程式結束時會 join,出錯或 Ctrl-C 也得等
++            # 已開跑的測試跑完;而 map 依提交順序取結果,出錯那支排在後面時例外要等前面的跑完才浮上來。
++            # 這裡用 daemon 執行緒自己取工作:任一支丟例外就停止派新的,主流程每 0.1 秒看一次、看到就往外丟;
++            # 往外丟之前先把同批已開跑的子程序整個程序群組收掉(_BtProcs.reap),不留孤兒。
++            def _settle_and_reap():
++                # 收尾中途再按一次 Ctrl-C 也要收完再走:不然收到一半程式就結束,還沒收的子程序成孤兒(高風險代碼審 r3 併發席)。
++                # 期限在第一次 reap 定下、重叫沿用,所以連按 Ctrl-C 也最多等 30 秒(收尾修正代碼審 r1 正確性席)
++                while True:
++                    try:
++                        procs.reap()
++                        return
++                    except KeyboardInterrupt:
++                        continue
+ 
+-        # 取工作、逐條等、出錯不再派新的那一套抽成 _bt_run_workers(choice-kill 平行共用;Projects/選擇點變異平行_計劃 範圍 4)
+-        seen.update(_bt_run_workers(list(jobs), workers, lambda k: _one(k)[1], _settle_and_reap))
+-    else:
+-        seen.update(_one(k) for k in jobs)
++            # 取工作、逐條等、出錯不再派新的那一套抽成 _bt_run_workers(choice-kill 平行共用;Projects/選擇點變異平行_計劃 範圍 4)
++            seen.update(_bt_run_workers(list(jobs), workers, lambda k: _one(k)[1], _settle_and_reap))
++        else:
++            seen.update(_one(k) for k in jobs)
++    finally:
++        slot.close()
+ 
+     def _judge(k3, how):
+         """一項的判定 → (verdict, 說明, 耗時, 旁路)。旁路是這一項要填進各本旁路字典的值(只放有值的:tail、code、noresult、cs_ran),
+         先不寫進去:一支測試對到多項時只填最差那一項的,由外層決定。"""
+         side = {}
+         if len(how) == 2:
+             return how[0], how[1], 0.0, side
+         method = k3[2]
+         key, whole, pentry = how
+         timeout = jobs[key][0]
+@@ -103670,21 +103719,21 @@ def _bound_tests_check(repo_root, diff_range, skip=False, skip_note="", payload=
+     _t_run = _time.monotonic()   # 單調時鐘:跑測試期間系統校時往回調也不會量出負數
+     _cs_why = _BtReasons(_mc_cache)   # C# 綁定證不出與判紅的原因碼(旁路字典,_run_bound_tests 填);順便把共用查法的快取帶進去
+     results, err = _run_bound_tests(repo_root, items, reasons=_cs_why)
+     # ★拿到旁路之後第一步先分流,之後才准讀 _cs_why★:旁路現在收三種碼(C# 的、模組指令表的 module-cmds、Swift 逐支結果行的 swift-lines)。
+     # _cs_why 之後會被寫成帳上的 C# 專用欄位(_bound_cs_event_extra)、也拿來組 cs_reason_codes,不能混進別的語言;
+     # 新增的讀者一律讀分流之後的這三本。
+     _mc_why = {k for k, c in _cs_why.items() if c == _MODULE_CMDS_REASON}
+     _sw_why = {k for k, c in _cs_why.items() if c == _SWIFT_LINES_REASON}
+     for _k in _mc_why | _sw_why:
+         del _cs_why[_k]
+-    _wall = round(_time.monotonic() - _t_run, 1)
++    _wall = round(_time.monotonic() - _t_run - _cs_why.queued, 1)
+     if results is None:
+         _bound_tests_log(repo_root, "no-config", sorted({i[0] for i in items}), err)
+         return {"status": "no-config", "ran": 0, "red": [], "secs": 0.0, "calc_secs": _calc,
+                 "reason": err, "advisory": advisory}
+     red = [(n, p, m, d) for n, p, m, v, d, _ in results if v == "red"]
+     unproven = [(n, p, m, d) for n, p, m, v, d, _ in results if v == "unproven"]
+     _nocmd = [(n, p, m) for n, p, m, v, d, _ in results if v == "no-cmd"]
+     _not_run = [f"{n} [{p}:{m}]" for n, p, m in _nocmd]
+     _undone_n += len(_nocmd)
+     _nc_note = _nr_reason = ""
+diff --git a/scripts/lumos_tests/test_088_push_queue.py b/scripts/lumos_tests/test_088_push_queue.py
+index d2fcdd686..1ba56fd72 100644
+--- a/scripts/lumos_tests/test_088_push_queue.py
++++ b/scripts/lumos_tests/test_088_push_queue.py
+@@ -1588,21 +1588,21 @@ def t_push_queue_skips_ci_and_held():
+     for name, extra in (("CI=true", {"CI": "true"}), ("GITHUB_ACTIONS=true", {"GITHUB_ACTIONS": "true"}), ("已排過的標記", {"LUMOS_PUSH_QUEUE_HELD": "1"})):
+         with _mock.patch.dict(_os_mod.environ, _pq_env(home, **extra), clear=True):
+             check(f"S5 {name}:不排、不印、沒有鎖檔", m.acquire("x") is None and not said and not (home / ".cache").exists(), said)
+     with _mock.patch.dict(_os_mod.environ, _pq_env(home), clear=True):
+         fd = m.acquire("x", load=lambda: 0)
+         check("★對照★ 三個都沒設:會排、有鎖檔", fd is not None and (home / ".cache/lumos/push-queue.lock").is_file(), said)
+         _os_mod.close(fd)
+ 
+ 
+ def t_runner_full_suite_queues():
+-    """[S9] 執行器不帶條件跑整套會先排隊(切片與單一程序都是)、鎖在真的家目錄、子程序帶著已排過的標記;帶 -k 或沒有排隊程式時不排。
++    """[S9] 執行器不帶條件跑整套會先排隊(切片與單一程序都是)、鎖在真的家目錄、子程序帶著已排過的標記;帶篩選條件的排另外的名額,只列名單或沒有排隊程式時不排。
+     環境裡不設任何排隊變數來跑:標記若寫在測試檔最上層,整套永遠不排,這支會紅。"""
+     print("t_runner_full_suite_queues")
+     import shutil as _sh
+     _pq_need()
+     box, runner, marks = _fan_box()
+     home, ps = _pq_home("pq-runner"), []
+     (box / "skills" / "lumos-project-notes").mkdir(parents=True)
+     runner.write_text(runner.read_text(encoding="utf-8").replace(_FAN_EXTRA, _FAN_EXTRA + _PQ_EXTRA, 1), encoding="utf-8")
+     base = {k: v for k, v in _pq_env(home).items() if k not in ("LUMOS_TEST_SHARDS", "LUMOS_FANOUT_CHILD", "CLAUDECODE")}
+ 
+@@ -1614,22 +1614,25 @@ def t_runner_full_suite_queues():
+                     env=dict(base, ZZFAN_DIR=str(marks), ZZFAN_MODE="", LUMOS_PUSH_QUEUE_WAIT="1", LUMOS_TEST_SHARDS="2", LUMOSEXPECTED_SKIP_MAX="99", **kw))
+         return r, sorted(f.read_text() for f in marks.glob("held-*"))
+     try:
+         import argparse as _ap
+         from unittest import mock as _mock
+         ns = lambda **kw: _ap.Namespace(**{**dict(keyword=None, suite=None, shard=None, list=False), **kw})   # noqa: E731
+         me = sys.modules[__name__]
+         with _mock.patch.dict(_os_mod.environ, _pq_env(home), clear=True), _mock.patch.object(me, "GRAPHCTL", str(box / "scripts" / "lumos")):
+             check("S9 沒有排隊程式(消費專案、沙盒):不排、不碰家目錄", _full_suite_queue(ns()) is None and not (home / ".cache").exists(), "")
+             _sh.copy(Path(__file__).resolve().parent / "push_queue.py", box / "scripts" / "push_queue.py")
+-            for kw in ({"keyword": "x"}, {"suite": "docs"}, {"shard": "1/2"}, {"list": True}):
+-                check(f"S9 帶篩選條件 {kw} 不排", _full_suite_queue(ns(**kw)) is None and not (home / ".cache").exists(), "")
++            check("S9 只列名單不排", _full_suite_queue(ns(list=True)) is None and not (home / ".cache").exists(), "")
++            for kw in ({"keyword": "t_runner"}, {"suite": "docs"}, {"shard": "1/2"}):   # 2026-12-27 起也排,但不搶整套那把鎖(Projects/本機測試共用名額_計劃)
++                got = _full_suite_queue(ns(**kw))
++                check(f"S9 帶篩選條件 {kw} 會排,而且不佔整套那把鎖", len(got.fds) == 1 and _pq_free(home), "")
++                got.close()
+         a = _pq_start(home)
+         ps.append(a)
+         check("★前置★ 甲拿到鎖", _pq_line(a)[0] == "got", "")
+         r, held = run()
+         check("S9 切片跑整套:印在等誰,等到上限照常切片跑完", str(a.pid) in r.stderr and "照常跑" in r.stderr and "切成 2 片" in r.stdout and r.returncode == 0, (r.returncode, r.stdout[-300:], r.stderr[-500:]))
+         check("S9 子程序帶著已排過的標記、沒有再排一次", held == ["1"] and r.stderr.count("等到上限") == 1, (held, r.stderr[-300:]))
+         r, held = run("--serial")
+         check("S9 單一程序跑整套:在換假家目錄之前就排(看得到真家目錄那把鎖)", str(a.pid) in r.stderr and held == ["1"], (held, r.stderr[-500:]))
+     finally:
+         _pq_stop(*ps)
+diff --git a/scripts/lumos_tests/test_test_slots.py b/scripts/lumos_tests/test_test_slots.py
+new file mode 100644
+index 000000000..4775bc59e
+--- /dev/null
++++ b/scripts/lumos_tests/test_test_slots.py
+@@ -0,0 +1,456 @@
++# SPDX-FileCopyrightText: 2026 Enzo Hsieh
++# SPDX-License-Identifier: MIT
++# test_test_slots:測試總檔的分檔,由 scripts/test_lumos.py 在它自己的命名空間裡載入,不單獨執行。
++# 改完要跑 lumos anchor approve;新功能的測試另開 test_<主題>.py(不帶編號)。
++# ruff: noqa: F821
++"""本機測試共用名額([[Projects/本機測試共用名額_計劃]])。推送檢查與整套那一隊的舊行為在 t_push_queue_*。
++真的開好幾個程序去搶,家目錄用拋棄式的,碰不到這台電腦真的名額。"""
++
++
++def _slot_go(home, lane, what="甲", want=1, tick=0.05, stuck=60, **kw):
++    """另開一支程序領名額:領到印「got 張數」、沒領到印「none 原因」,讀到一行輸入才還。tick:隔幾秒試一次;stuck:前面的人幾秒沒動就不等他。"""
++    import subprocess as _sp
++    code = ("import importlib.util, sys\n"
++            f"s = importlib.util.spec_from_file_location('push_queue', {str(Path(GRAPHCTL).resolve().parent / 'push_queue.py')!r})\n"
++            f"m = importlib.util.module_from_spec(s); s.loader.exec_module(m); m.TICK = {tick}; m.TICKET_STUCK = {stuck}\n"
++            f"g = m.queue({what!r}, {lane!r}, {want}, load=lambda: 0)\n"
++            "print(f'got {len(g.fds)}' if g.fds else f'none {g.missed}', flush=True)\n"
++            "sys.stdin.readline(); g.close(); print('bye', flush=True)\n")
++    return _sp.Popen([sys.executable, "-c", code], stdin=_sp.PIPE, stdout=_sp.PIPE, stderr=_sp.PIPE, text=True, env=_pq_env(home, **kw))
++
++
++def _slot_got(p, secs=30):
++    """它領到(或沒領到)時印的那一行;超過 secs 秒還沒印回空字串——壞掉時在斷言上紅,不是整支卡到逾時。"""
++    import select as _sel
++    return p.stdout.readline().strip() if _sel.select([p.stdout], [], [], secs)[0] else ""
++
++
++def _slot_says(p, secs=30):
++    """它在等的時候印的第一行;沒在等(什麼都沒印)回空字串。"""
++    import select as _sel
++    return p.stderr.readline() if _sel.select([p.stderr], [], [], secs)[0] else ""
++
++
++def _slot_done(p):
++    p.stdin.write("\n")
++    p.stdin.flush()
++    return _slot_got(p)
++
++
++def _slot_fill(home, lane, ps):
++    """把那一隊的名額全部佔滿,回佔的人。"""
++    got = [_slot_go(home, lane, f"佔{i}") for i in range(len(_load_push_queue().SLOT_FILES[lane]))]
++    ps.extend(got)
++    check(f"★前置★ {lane} 的名額全部佔滿", [_slot_got(p) for p in got] == ["got 1"] * len(got), "")
++    return got
++
++
++def _slot_idle(p, secs=1.0):
++    """這段時間內它一直沒領到。"""
++    import select as _sel
++    return p.poll() is None and not _sel.select([p.stdout], [], [], secs)[0]
++
++
++def t_slots_cap_and_order():
++    """[S1] 超過名額就等、照先來後到一個一個放行。翻紅釘:不看排隊票 → 先後那條紅;名額檔不上鎖 → 等待那條紅。"""
++    print("t_slots_cap_and_order")
++    _pq_need()
++    home, ps = _pq_home("slot-cap"), []
++    try:
++        held = _slot_fill(home, "long", ps)
++        w = []
++        for i in range(3):
++            w.append(_slot_go(home, "long", f"排{i}", tick=(2.0, 0.5, 0.05)[i]))   # 先來的查得慢:不看排隊票的話,後來的一定先搶到
++            ps.append(w[-1])
++            check(f"★前置★ 第 {i + 1} 個真的在等", "在等" in _slot_says(w[-1]), "")
++        check("S1 名額滿了就一直等", all(_slot_idle(p, 0.5) for p in w), "")
++        for i in range(3):
++            _slot_done(held[0] if i == 0 else w[i - 1])
++            check(f"S1 還一張就換第 {i + 1} 個", _slot_got(w[i]) == "got 1", "")
++            check("S1 後面的還在等", all(_slot_idle(p, 0.2) for p in w[i + 1:]), "")
++        rows = [json.loads(x) for x in (home / ".cache/lumos/test-queue/events.jsonl").read_text(encoding="utf-8").splitlines()]
++        check("S7 等過的有留紀錄", rows and all(r["lane"] == "long" and r["waited"] >= 1 and not r["missed"] for r in rows), rows)
++    finally:
++        _pq_stop(*ps)
++
++
++def t_slots_says_position_and_holders():
++    """[S2] 在排的人看得到排第幾、在等哪幾個程序、已等多久。"""
++    print("t_slots_says_position_and_holders")
++    _pq_need()
++    home, ps = _pq_home("slot-says"), []
++    try:
++        held = _slot_fill(home, "long", ps)
++        for i in (1, 2):
++            ps.append(_slot_go(home, "long", f"排{i}"))
++            line = _slot_says(ps[-1])
++            check(f"S2 第 {i} 個來的:排第 {i}、每個佔著的程序編號、已等幾秒", f"你排第 {i})" in line and all(str(h.pid) in line for h in held) and "已等 0 秒" in line, line)
++    finally:
++        _pq_stop(*ps)
++
++
++def _slot_run_behind(home_held, secs, cmd, **kw):
++    """跑一條會排隊的指令:★看到它印「在等」才開始倒數★ secs 秒,時間到把佔著的人全放掉。回跑完的結果(錯誤輸出少了那一行)。
++    從啟動就倒數的話,機器一忙、還沒排到隊名額就先放了,測試會假紅。"""
++    import subprocess as _sp
++    import threading as _th
++    p = _sp.Popen(cmd, stdout=_sp.PIPE, stderr=_sp.PIPE, text=True, **kw)
++    seen = any("在等" in line for line in iter(p.stderr.readline, ""))
++    timer = _th.Timer(secs if seen else 0, lambda: [_slot_done(h) for h in home_held])
++    timer.start()
++    out, err = p.communicate(timeout=150)
++    timer.join()
++    return seen, _sp.CompletedProcess(cmd, p.returncode, out, err)
++
++
++def t_slots_paused_waiter_steps_aside():
++    """[S3] 排在前面的人被暫停(不是結束):不擋後面的;他醒來之後照樣排得到。翻紅釘:只看鎖不看多久沒動 → 後面的等到逾時。"""
++    print("t_slots_paused_waiter_steps_aside")
++    import signal as _sg
++    _pq_need()
++    home, ps = _pq_home("slot-stop"), []
++    try:
++        held = _slot_fill(home, "long", ps)
++        a, b = _slot_go(home, "long", "會被暫停"), None
++        ps.append(a)
++        _slot_says(a)
++        b = _slot_go(home, "long", "後面的", stuck=2)
++        ps.append(b)
++        check("★前置★ 後面的排第 2", "你排第 2)" in _slot_says(b), "")
++        a.send_signal(_sg.SIGSTOP)
++        _slot_done(held[0])
++        check("S3 前面的被暫停:名額空出來後面的拿得到", _slot_got(b) == "got 1", "")
++        a.send_signal(_sg.SIGCONT)
++        _slot_done(held[1])
++        check("S3 醒來的照樣排得到", _slot_got(a) == "got 1", "")
++    finally:
++        _pq_stop(*ps)
++
++
++def t_slots_kill_holder_and_waiter():
++    """[S3] 握著的被硬砍 → 名額馬上還;排隊中的被硬砍 → 後面的不會等一個死人;被砍的那一件重敲 → 接回原位。"""
++    print("t_slots_kill_holder_and_waiter")
++    _pq_need()
++    home, ps = _pq_home("slot-kill"), []
++    try:
++        held = _slot_fill(home, "long", ps)
++        w = []
++        for name in ("一", "二", "三"):
++            w.append(_slot_go(home, "long", name))
++            ps.append(w[-1])
++            _slot_says(w[-1])
++        w[0].kill()
++        w[0].wait()
++        again = _slot_go(home, "long", "一")
++        ps.append(again)
++        line = _slot_says(again)
++        check("S3 排到一半被砍、重敲同一件事:接回第一個,不是排到最後", "你排第 1)" in line, line)
++        again.kill()
++        again.wait()
++        held[1].kill()
++        got = _slot_got(w[1])
++        check("S3 握著的與排第一的都被硬砍,第二個接得到", got == "got 1", got)
++        check("S3 只還了一張,第三個還在等", _slot_idle(w[2], 0.5), "")
++    finally:
++        _pq_stop(*ps)
++
++
++def t_slots_many_at_once():
++    """[S4] 同時想要好幾張的只等第一張、其餘有空才拿:兩個人都要全部也不會各握一半互等;有人在排時不多拿。"""
++    print("t_slots_many_at_once")
++    _pq_need()
++    home, ps, n = _pq_home("slot-many"), [], len(_load_push_queue().SLOT_FILES["long"])
++    try:
++        a = _slot_go(home, "long", "要全部甲", want=n)
++        ps.append(a)
++        check("S4 沒人搶時一次拿滿", _slot_got(a) == f"got {n}", "")
++        b, c = _slot_go(home, "long", "要全部乙", want=n), None
++        ps.append(b)
++        _slot_says(b)
++        c = _slot_go(home, "long", "要全部丙", want=n)
++        ps.append(c)
++        _slot_says(c)
++        _slot_done(a)
++        got = sorted([_slot_got(b), _slot_got(c)])
++        check("S4 有人在排時第一個只拿一張,兩個都進得去、加起來不超過名額", got[0] == "got 1" and sum(int(g.split()[1]) for g in got) <= n, got)
++    finally:
++        _pq_stop(*ps)
++
++
++def t_slots_short_lane():
++    """[S5] 長的全滿時短的有自己的名額;沒有長的在等時短的可以借長的;長的在等時不准借。"""
++    print("t_slots_short_lane")
++    _pq_need()
++    q = _load_push_queue()
++    n_long, n_short = len(q.SLOT_FILES["long"]), len(q.SLOT_FILES["short"])
++    home, ps = _pq_home("slot-short"), []
++    try:
++        held = _slot_fill(home, "long", ps)
++        _slot_fill(home, "short", ps)
++        extra = _slot_go(home, "short", "多的短")
++        ps.append(extra)
++        check("S5 長短都滿:短的也等", _slot_idle(extra, 1.0), "")
++        _slot_done(held[0])
++        check("S5 長的空出來、沒有長的在等:短的借得到", _slot_got(extra) == "got 1", "")
++        big = _slot_go(home, "long", "等著的長", tick=2.0)   # 長的查得慢:沒讓位的話,晚來的短一定先搶到
++        ps.append(big)
++        check("★前置★ 長的真的在等", "你排第 1)" in _slot_says(big), "")
++        late = _slot_go(home, "short", "晚來的短")
++        ps.append(late)
++        _slot_says(late)
++        _slot_done(extra)
++        check("S5 長的在等:空出來的長名額給長的", _slot_got(big) == "got 1", "")
++        check("S5 晚來的短沒有插隊", _slot_idle(late, 0.5), "")
++        check("★前置★ 兩隊的名額數都不是零", n_long > 0 and n_short > 0, (n_long, n_short))
++    finally:
++        _pq_stop(*ps)
++
++
++def t_slots_runner_lane():
++    """[S6] 執行器照估計秒數分長短;沒登記的新測試用中位數;挑到 0 支、只列名單不排;表讀不懂當長的。"""
++    print("t_slots_runner_lane")
++    import argparse as _ap
++    from unittest import mock as _mock
++    _need_src("scripts/push_queue.py")
++    q, me = _load_push_queue(), sys.modules[__name__]
++    ns = lambda **kw: _ap.Namespace(**{"keyword": None, "suite": None, "shard": None, "list": False, **kw})
++
++    def lane(table, **kw):
++        with _mock.patch.object(me, "_load_durations_table", (lambda: (_ for _ in ()).throw(ValueError("壞"))) if table is None else lambda: (table, "x")):
++            return _queue_lane(ns(**kw), q)
++    name = "t_slots_runner_lane"
++    check("S6 剛好 30 秒算短", lane({name: 30}, keyword=name) == q.SHORT, "")
++    check("S6 超過 30 秒算長", lane({name: 30.1}, keyword=name) == q.LONG, "")
++    check("S6 好幾支要加起來算", lane({k: 20 for k in globals() if k.startswith("t_slots_")}, keyword="t_slots_") == q.LONG, "")
++    check("S6 沒登記的用中位數", (lane({"a": 1, "b": 2, "c": 99}, keyword=name), lane({"a": 1, "b": 50, "c": 99}, keyword=name)) == (q.SHORT, q.LONG), "")
++    check("S6 表讀不懂、沒有表都當長的", lane(None, keyword=name) == q.LONG and lane({}, keyword=name) == q.LONG, "")
++    check("S6 子集與分片當長的、整套排重的", (lane({}, suite="docs"), lane({}, shard="1/2"), lane({})) == (q.LONG, q.LONG, q.HEAVY), "")
++    check("S6 挑到 0 支不排", lane({}, keyword="沒有這支") is None, "")
++    with _mock.patch.object(me, "_load_push_queue", lambda: (_ for _ in ()).throw(AssertionError("不該載入排隊程式"))):
++        check("S6 只列名單不排", _full_suite_queue(ns(list=True, keyword=name)) is None, "")
++
++
++def _slot_box():
++    """仿工具鏈本體的沙盒:只有假測試的執行器,加上排隊程式。"""
++    import shutil as _sh
++    box, runner, marks = _fan_box()
++    (box / "skills" / "lumos-project-notes").mkdir(parents=True)
++    _sh.copy(Path(__file__).resolve().parent / "push_queue.py", box / "scripts" / "push_queue.py")
++    runner.write_text(runner.read_text(encoding="utf-8").replace(_FAN_EXTRA, _FAN_EXTRA + _PQ_EXTRA, 1), encoding="utf-8")
++    return box, runner, marks
++
++
++def _slot_run(box, runner, marks, home, **kw):
++    """真的跑沙盒裡的執行器 → (結果, 測試看到的「上層領過」標記, 機讀摘要)。"""
++    import subprocess as _sp
++    out = box / "sum.json"
++    for f in marks.glob("held-*"):
++        f.unlink()
++    r = _sp.run([sys.executable, str(runner), "-k", "t_zzfan_held", "--json-summary", str(out)], capture_output=True, text=True, timeout=300, check=False,
++                env=_pq_env(home, ZZFAN_DIR=str(marks), ZZFAN_MODE="", **kw))
++    return r, [f.read_text() for f in marks.glob("held-*")], json.loads(out.read_text(encoding="utf-8"))
++
++
++def t_slots_runner_quiet_when_free():
++    """[S8] 真的執行器帶關鍵字、有名額:一個字都不多印、照常跑完;底下的程序看得到「上層領過」,不會再排。"""
++    print("t_slots_runner_quiet_when_free")
++    import shutil as _sh
++    _pq_need()
++    box, runner, marks = _slot_box()
++    try:
++        r, held, s = _slot_run(box, runner, marks, _pq_home("slot-free"))
++        check("S8 有名額:不多印一個字、照常跑完", r.returncode == 0 and "排隊" not in r.stderr and "沒排到" not in r.stdout and s["no_slot"] == "" and s["passed"] == 1, (r.stdout[-300:], r.stderr[-300:]))
++        check("S8 底下的程序帶著「上層領過」", held == ["1"], held)
++    finally:
++        _sh.rmtree(box, ignore_errors=True)
++
++
++def t_slots_runner_waits_then_runs_all():
++    """[S7] 名額滿了、等到上限:照樣把測試跑完,而且輸出、機讀摘要、紀錄檔三處都留下「沒排到就跑」。
++    翻紅釘:等到上限直接結束 → 跑完那條紅。"""
++    print("t_slots_runner_waits_then_runs_all")
++    import shutil as _sh
++    _pq_need()
++    box, runner, marks = _slot_box()
++    home, ps = _pq_home("slot-run"), []
++    try:
++        _slot_fill(home, "long", ps)   # 沙盒沒有耗時表,算長的
++        r, held, s = _slot_run(box, runner, marks, home, LUMOS_PUSH_QUEUE_WAIT="1")
++        check("S7 等到上限:測試照樣跑完", r.returncode == 0 and held == ["1"] and s["passed"] == 1, (r.returncode, held, s))
++        check("S7 結果上面看得到沒排到就跑,機讀摘要也有", "沒排到名額就跑:等到上限(1 秒)" in r.stdout and "等到上限" in s["no_slot"], (r.stdout[-300:], s))
++        ev = [json.loads(x) for x in (home / ".cache/lumos/test-queue/events.jsonl").read_text(encoding="utf-8").splitlines()]
++        check("S7 紀錄檔數得出來", [e["what"] for e in ev if e["missed"]] == ["測試 -k t_zzfan_held"], ev)
++    finally:
++        _pq_stop(*ps)
++        _sh.rmtree(box, ignore_errors=True)
++
++
++_SLOT_RUNNER = '''import os, sys
++if not os.environ.get("LUMOS_PUSH_QUEUE_HELD"):
++    sys.exit("上層沒先領名額")   # 真的執行器會在這裡排隊,時間就算進外層的逾時;假的直接失敗,判定馬上不一樣
++import prod
++ok = prod.LIMIT == 5
++print("1 passed, 0 failed" if ok else "✗ FAILED TestLimitFive")
++sys.exit(0 if ok else 1)
++'''
++
++
++def _slot_kill_env():
++    """仿工具鏈本體的小專案:一條合約、一條壞法,測試指令是上層沒先領名額就失敗的假執行器。"""
++    import subprocess as _sp
++    root, v = _mk_attr_env(_SLOT_RUNNER)
++    (root / "skills" / "lumos-project-notes").mkdir(parents=True)
++    (root / "skills" / "lumos-project-notes" / "SKILL.md").write_text("x\n", encoding="utf-8")
++    (root / "scripts").mkdir(exist_ok=True)
++    (root / "scripts" / "test_lumos.py").write_text("\n", encoding="utf-8")
++    (root / ".lumos" / "config.json").write_text(json.dumps({"test_profile": "python", "test": {
++        "method_regex": r"(?m)^def (\w+)\(", "run_cmd": "{python} fake_runner.py {method}"}}), encoding="utf-8")
++    run(v, "guard", "kill-add", "Systems/Limit", "上限恆為5", "--file", "prod.py", "--old", "LIMIT = 5", "--new", "LIMIT = 99")
++    _sp.run(["git", "-C", str(root), "add", "-A"], capture_output=True, check=False)
++    _sp.run(["git", "-C", str(root), "commit", "-qm", "slot"], capture_output=True, check=False)
++    return root, v
++
++
++def t_slots_wait_never_counts_as_timeout():
++    """[S9] 殺傷力驗證與合約測試排隊時,判定跟沒排隊時一模一樣:等得比逾時還久也不會多出逾時、弱證據或紅。
++    翻紅釘:主程式不先領名額 → 假執行器失敗,前置那條與判定都紅。"""
++    print("t_slots_wait_never_counts_as_timeout")
++    import subprocess as _sp
++    _pq_need()
++    root, v = _slot_kill_env()
++    home, ps = _pq_home("slot-wait"), []
++    env = _pq_env(home, LUMOS_KILL_TIMEOUT_FLOOR="10", LUMOS_TEST_TIMEOUT="10", PYTHONDONTWRITEBYTECODE="1")
++    bound = ("import importlib.machinery, importlib.util, sys, pathlib\n"
++             f"l = importlib.machinery.SourceFileLoader('lm', {GRAPHCTL!r}); m = importlib.util.module_from_spec(importlib.util.spec_from_loader('lm', l)); l.exec_module(m)\n"
++             f"r, e = m._run_bound_tests(pathlib.Path({str(root)!r}), [('S', 'python', 'TestLimitFive', 'real')])\n"
++             "print([x[3] for x in r], e)\n")
++    cmds = {"殺傷力驗證": [sys.executable, GRAPHCTL, "--vault", str(v), "guard", "kill", "Systems/Limit", "--json"],
++            "合約測試": [sys.executable, "-c", bound]}
++
++    def verdict(name, r):
++        if name == "合約測試":
++            return r.stdout.strip()
++        return [(x["verdict"], x.get("weak")) for x in json.loads(r.stdout)["results"]]
++
++    def go(name):
++        return _sp.run(cmds[name], capture_output=True, text=True, timeout=300, env=env, cwd=root, check=False)
++    try:
++        free = {n: go(n) for n in cmds}
++        check("★前置★ 沒排隊時:壞法被抓到、合約測試綠", verdict("殺傷力驗證", free["殺傷力驗證"])[0][0] == "killed" and "green" in verdict("合約測試", free["合約測試"]),
++              {n: (r.stdout[-400:], r.stderr[-400:]) for n, r in free.items()})
++        for n, cmd in cmds.items():
++            held = _slot_fill(home, "long", ps)
++            seen, r = _slot_run_behind(held, 12, cmd, env=env, cwd=root)   # 排 12 秒,比逾時的 10 秒久
++            check(f"S9 {n}真的排過隊", seen, r.stderr[-300:])
++            check(f"S9 {n}排過隊的判定跟沒排隊一樣", verdict(n, r) == verdict(n, free[n]), (r.stdout[-400:], free[n].stdout[-400:]))
++    finally:
++        _pq_stop(*ps)
++
++
++def t_slots_wait_not_in_recorded_secs():
++    """[S9] 合約測試閘回報與記帳的秒數不含排隊:那個數字之後要拿來判要不要縮小範圍,排隊混進去會誤判成測試變慢。"""
++    print("t_slots_wait_not_in_recorded_secs")
++    _pq_need()
++    root = Path(_mk_bound_tests_repo(tempfile.mkdtemp(prefix="gctl-slot-secs-")))
++    (root / "skills" / "lumos-project-notes").mkdir(parents=True)
++    (root / "skills" / "lumos-project-notes" / "SKILL.md").write_text("x\n", encoding="utf-8")
++    (root / "scripts").mkdir(exist_ok=True)
++    (root / "scripts" / "test_lumos.py").write_text("\n", encoding="utf-8")
++    home, ps = _pq_home("slot-secs"), []
++    try:
++        held = _slot_fill(home, "long", ps)
++        _seen, r = _slot_run_behind(held, 20, [sys.executable, GRAPHCTL, "bound-tests", "--diff", "HEAD~1..HEAD", "--json", "--repo", str(root)],
++                                    env=_pq_env(home, LUMOS_SKIP_BOUND_TESTS=""))
++        waited = [json.loads(x)["waited"] for x in (home / ".cache/lumos/test-queue/events.jsonl").read_text(encoding="utf-8").splitlines()]
++        v = json.loads(r.stdout)
++        check("★前置★ 真的排過隊、測試綠", waited and waited[0] >= 5 and v["status"] == "green", (waited, v))
++        check("S9 秒數不含排隊", v["secs"] < waited[0], (v["secs"], waited))
++    finally:
++        _pq_stop(*ps)
++
++
++_SLOT_OVERLAP = '''import os, pathlib, sys, time
++d = pathlib.Path(os.environ["SLOT_MARKS"])
++me = d / f"on-{os.getpid()}"
++me.write_text("")
++time.sleep(0.8)
++(d / f"seen-{os.getpid()}").write_text(str(len(list(d.glob("on-*")))))
++time.sleep(0.8)
++me.unlink()
++print("1 passed, 0 failed")
++'''
++
++
++def t_slots_parallel_follows_grant():
++    """[S4] 設定寫同時跑 4 支、只領到 1 張:真的一支一支跑;名額全空時才同時跑。翻紅釘:主程式不照領到的張數跑 → 第一條紅。"""
++    print("t_slots_parallel_follows_grant")
++    from unittest import mock as _mock
++    _pq_need()
++    root, _v = _slot_kill_env()
++    (root / "overlap.py").write_text(_SLOT_OVERLAP, encoding="utf-8")
++    cfg = json.loads((root / ".lumos" / "config.json").read_text(encoding="utf-8"))
++    cfg["test"]["run_cmd"], cfg["bound_tests"] = "{python} overlap.py {method}", {"parallel": 4}
++    (root / ".lumos" / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
++    m, home, ps, n = _load_lumos_inproc(), _pq_home("slot-par"), [], len(_load_push_queue().SLOT_FILES["long"])
++
++    def most(name):
++        marks = root / name
++        marks.mkdir()
++        with _mock.patch.dict(_os_mod.environ, _pq_env(home, SLOT_MARKS=str(marks)), clear=True):
++            res, _err = m._run_bound_tests(root, [("S", "python", f"T{i}", "real") for i in range(3)])
++        return len(res), max(int(f.read_text()) for f in marks.glob("seen-*"))
++    try:
++        ps.append(_slot_go(home, "long", "佔到剩一張", want=n - 1))
++        check("★前置★ 只剩一張", _slot_got(ps[0]) == f"got {n - 1}", "")
++        check("S4 只領到一張:三支都跑,同時最多一支", most("one") == (3, 1), "")
++        _slot_done(ps[0])
++        ran, top = most("all")
++        check("S4 名額全空:三支都跑,真的同時跑", ran == 3 and top >= 2, (ran, top))
++    finally:
++        _pq_stop(*ps)
++
++
++def t_slots_broken_queue_never_blocks():
++    """排隊程式壞掉(語法錯、少了函式、跑到一半丟例外):主程式照常把測試跑完、講一聲,不當掉;上層領過時根本不載入它。"""
++    print("t_slots_broken_queue_never_blocks")
++    import shutil as _sh
++    import subprocess as _sp
++    _pq_need()
++    root, _v = _slot_kill_env()
++    box = Path(tempfile.mkdtemp(prefix="gctl-slot-broken-"))
++    _sh.copy(GRAPHCTL, box / "lumos")
++    code = ("import importlib.machinery, importlib.util, pathlib, sys\n"
++            f"l = importlib.machinery.SourceFileLoader('lm', {str(box / 'lumos')!r}); m = importlib.util.module_from_spec(importlib.util.spec_from_loader('lm', l)); l.exec_module(m)\n"
++            f"s = m._TestSlot(pathlib.Path({str(root)!r}), 'x', 3); import os; print(s.n, os.environ.get('LUMOS_PUSH_QUEUE_HELD')); s.close(); print(os.environ.get('LUMOS_PUSH_QUEUE_HELD'))\n")
++    for why, body in (("語法錯", "def (:\n"), ("少了函式", "LONG = 'long'\n"), ("丟例外", "LONG = 'long'\ndef queue(*a, **k):\n    raise RuntimeError('x')\n")):
++        (box / "push_queue.py").write_text(body, encoding="utf-8")
++        for held, want in ({}, ["3 1", "None"]), ({"LUMOS_PUSH_QUEUE_HELD": "1"}, ["3 1", "1"]):
++            r = _sp.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120, env=_pq_env(_pq_home("slot-brk"), **held), check=False)
++            check(f"排隊程式{why}、{'上層領過' if held else '自己要領'}:照常跑", r.stdout.split("\n")[:2] == want and ("排隊" in r.stderr) == (not held), (r.stdout, r.stderr[-300:]))
++
++
++def t_slots_other_projects_untouched():
++    """[S10] 不是工具鏈本體的專案、上層領過的、要跑 0 支的:主程式不領名額、同時跑幾支照設定;領過之後環境會還原。"""
++    print("t_slots_other_projects_untouched")
++    from unittest import mock as _mock
++    _pq_need()
++    m, home = _load_lumos_inproc(), _pq_home("slot-other")
++    other = Path(tempfile.mkdtemp(prefix="gctl-slot-other-"))
++    root, _v = _slot_kill_env()
++    cache = home / ".cache"
++    with _mock.patch.dict(_os_mod.environ, _pq_env(home), clear=True):
++        check("S10 別的專案:不領、照原本同時跑 4 支", m._TestSlot(other, "x", 4).n == 4 and not cache.exists(), "")
++        check("S10 要跑 0 支:不領", m._TestSlot(root, "x", 0).n == 0 and not cache.exists(), "")
++        s = m._TestSlot(root, "x", 4)
++        full = len(_load_push_queue().SLOT_FILES["long"])
++        check("S10 工具鏈本體:拿到幾張就同時跑幾支", s.n == min(4, full) and _os_mod.environ.get("LUMOS_PUSH_QUEUE_HELD") == "1", s.n)
++        s.close()
++        check("S10 還了之後環境沒有殘留", "LUMOS_PUSH_QUEUE_HELD" not in _os_mod.environ, "")
++        again = _slot_go(home, "long", "再領", want=full)
++        check("S10 還了之後別的程序馬上領得滿", _slot_got(again) == f"got {full}", "")
++        _pq_stop(again)
++        check("主程式認的標記跟排隊程式同一個", m._PUSH_QUEUE_HELD_ENV == _load_push_queue().HELD_ENV, m._PUSH_QUEUE_HELD_ENV)
++        _os_mod.environ["LUMOS_PUSH_QUEUE_HELD"] = "1"
++        s = m._TestSlot(root, "x", 4)
++        s.close()
++        check("S10 上層領過:不領,標記留著", s.n == 4 and _os_mod.environ.get("LUMOS_PUSH_QUEUE_HELD") == "1", s.n)
+diff --git a/scripts/push_queue.py b/scripts/push_queue.py
+index ac0fa6a6f..d241f8702 100755
+--- a/scripts/push_queue.py
++++ b/scripts/push_queue.py
+@@ -1,41 +1,56 @@
+ #!/usr/bin/env python3
+ # SPDX-FileCopyrightText: 2026 Enzo Hsieh
+ # SPDX-License-Identifier: MIT
+ # MIT licensed. Full text: scripts/lumos header, or LICENSE at
+ # https://github.com/EnzoHsieh-Android/Lumos
+-"""push_queue.py — 同一台機器的推送檢查與整套測試排隊,一次只跑一份(只用標準函式庫;只給工具鏈本體用,不裝進消費專案)。
++"""push_queue.py — 同一台機器的推送檢查與測試共用名額,滿了就排隊(只用標準函式庫;只給工具鏈本體用,不裝進消費專案)。
+ 
+ 為什麼要有:好幾個會談同時推送時,測試互搶資源變慢而假紅,整次推送要重來(Projects/推送排隊與挑測試修復_計劃)。
+ ★排隊不是檢查★:等到上限、鎖用不了都只印一行原因,呼叫端照常跑完全部檢查,不准拿它當略過的理由。
+ 
++名額算「一次操作」(敲一次測試、一次推送、一次殺傷力驗證),分三隊,一次操作只排一隊、只等一張(Projects/本機測試共用名額_計劃):
++  HEAVY  推送檢查與整套,一次一份
++  LONG   挑幾支跑、估計超過 SHORT_SECS 秒,以及主程式自己開測試的檢查
++  SHORT  估計 SHORT_SECS 秒以內;沒有長的在等時可以借用長的空名額
++★先領到才開始計時★:逾時都從領到之後算,底下的子程序帶 HELD_ENV 不再排,所以排隊不會害測試逾時,裡層也不會等自己。
++
+ 用法有兩種:
+-  測試執行器  在自己的程序裡叫 acquire("整套測試"),回來的檔案要一直留著,程序結束鎖就放掉。
++  測試執行器與主程式  在自己的程序裡叫 queue(...),回來的 Grant 要一直留著,關掉或程序結束名額就還。
+   推送掛鉤    背景起 `push_queue.py hold --hook-pid <掛鉤> --status <檔>`:結果寫進狀態檔後一直握著鎖,掛鉤不在了就結束。
+               掛鉤是 bash,自己握著鎖的話檔案描述子會被測試起的常駐程序繼承走、放不掉,所以由這支不起子程序的小程序握。
+ """
+ import argparse
++import hashlib
+ import json
+ import os
+ import re
+ import sys
+ import time
+ from pathlib import Path
+ 
+ HELD_ENV = "LUMOS_PUSH_QUEUE_HELD"    # 內部標記:上層已經排過(不論有沒有拿到),底下的不再排
+ WAIT_ENV = "LUMOS_PUSH_QUEUE_WAIT"    # 使用者調總等待秒數;0 是試一次、拿不到就不等
+ WAIT_DEFAULT = 3000                   # 50 分鐘:加上一次推送最長約 60 分鐘,湊在背景工具 120 分鐘的上限裡
+ WAIT_MAX = 3600
+ LOAD_WAIT = 300                       # 拿到鎖之後等負載降下來最多幾秒(握著鎖等,不能長:後面的人都在等)
+ LOAD_FACTOR = 3                       # 一分鐘負載超過核心數的幾倍算太忙
+ TICK = 1.0
+ REPORT_EVERY = 60
++HEAVY, LONG, SHORT = "heavy", "long", "short"
++SLOT_FILES = {HEAVY: ("push-queue.lock",),   # 檔名不能改:還沒更新的工作區認的是同一把鎖
++              LONG: ("test-long-1.lock", "test-long-2.lock", "test-long-3.lock", "test-long-4.lock"),
++              SHORT: ("test-short-1.lock", "test-short-2.lock")}
++SHORT_SECS = 30
++LINE_DIR = "test-queue"               # 排隊票與等待紀錄放這裡(家目錄的 .cache/lumos 底下)
++TICKET_KEEP = 600                     # 排到一半被砍的票留幾秒:同一個目錄重敲同一件事會接回原位
++TICKET_STUCK = 60                     # 人還在、但這麼多秒沒更新票(被暫停):不等他。票只管先後,跳過他不會多給名額
+ _GO = "照常跑完全部檢查,不略過"
+ 
+ 
+ def _say(msg):
+     print("排隊:" + msg, file=sys.stderr, flush=True)
+ 
+ 
+ def _load_lumos():
+     """載入隔壁的主程式:家目錄的信任檢查與「是不是在雲端」都用它那一份,不另寫。"""
+     import importlib.machinery
+@@ -64,41 +79,140 @@ def _mins(secs):
+ def _holder(fd):
+     """鎖檔裡寫的持有者,一行人話;讀不懂回「不知道是誰」。內容只拿來印,控制字元拿掉。"""
+     try:
+         d = json.loads(os.pread(fd, 4096, 0).decode("utf-8", "replace"))
+         txt = f"程序 {int(d['pid'])}({d['what']},{d['cwd']},{d['since']} 開始)"
+     except (OSError, ValueError, KeyError, TypeError):
+         return "不知道是誰(還沒寫下來)"
+     return "".join(c for c in txt if c.isprintable())[:300]
+ 
+ 
+-def _open_lock(lumos):
++def _open_lock(lumos, name=SLOT_FILES[HEAVY][0]):
+     """開鎖檔,回 (檔案描述子, 開不了的原因)。目錄與鎖檔的檢查都用主程式既有那一份(不是自己的、別人可寫、經過符號連結、不是一般檔都不用)。"""
+     if not lumos._mkdir_trusted_under_home(".cache", "lumos"):
+         return None, "家目錄底下的 .cache/lumos 不能信任或建不出來"
+-    fd = lumos._regular_own_fd(Path.home() / ".cache" / "lumos" / "push-queue.lock", os.O_RDWR | os.O_CREAT, 0o600)
++    fd = lumos._regular_own_fd(Path.home() / ".cache" / "lumos" / name, os.O_RDWR | os.O_CREAT, 0o600)
+     return (fd, None) if fd is not None else (None, "鎖檔開不了(沒有權限,或那個位置不是自己的一般檔)")
+ 
+ 
+-def _wait_lock(fd, limit, flock, start, clock, sleep, alive=lambda: True):
++class _Line:
++    """一隊的排隊票。★票只決定先後,不決定有沒有名額★:票出任何差錯,頂多先後亂掉,名額不會多給。
++    一張票是一個檔,名字是「隊-開始排的時間-哪件事」,排的程序握著它的核心鎖;鎖不在了就是人不在了,不算在前面。"""
++
++    def __init__(self, lumos, lane, what):
++        self.dir, self.fd, self.name = Path.home() / ".cache" / "lumos" / LINE_DIR, None, ""
++        self._open, key = lumos._regular_own_fd, hashlib.sha256(f"{os.getcwd()}\0{what}".encode("utf-8", "replace")).hexdigest()[:12]
++        if not lumos._mkdir_trusted_under_home(".cache", "lumos", LINE_DIR):
++            return
++        flock = _flock_fn()
++        for old in self._names(lane):   # 同一件事先前排到一半被砍:接回那張票
++            if old.endswith("-" + key) and self._age(old) <= TICKET_KEEP:
++                fd = self._open(self.dir / old, os.O_RDWR)
++                if fd is not None and flock(fd):
++                    self.fd, self.name = fd, old
++                    return
++                if fd is not None:
++                    os.close(fd)
++        # 先上鎖再改成正式的名字:別人看得到這張票的時候,它一定已經是活的
++        tmp, name = self.dir / f"new-{os.getpid()}-{time.time_ns()}", f"{lane}-{time.time_ns():020d}-{key}"
++        fd = self._open(tmp, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
++        if fd is None:
++            return
++        try:
++            flock(fd)
++            os.rename(tmp, self.dir / name)
++            self.fd, self.name = fd, name
++        except OSError:
++            os.close(fd)
++
++    def _names(self, lane):
++        try:
++            return sorted(n for n in os.listdir(self.dir) if n.startswith(lane + "-"))
++        except OSError:
++            return []
++
++    def _age(self, name):
++        try:
++            return time.time() - os.stat(self.dir / name, follow_symlinks=False).st_mtime
++        except OSError:
++            return TICKET_KEEP + 1
++
++    def _live(self, name):
++        import fcntl
++        fd = self._open(self.dir / name, os.O_RDONLY)
++        if fd is None:
++            return False
++        try:
++            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)   # 用共用鎖探:好幾個人同時探一張死票,不會互相以為它還活著
++        except BlockingIOError:
++            return self._age(name) <= TICKET_STUCK
++        except OSError:
++            return False
++        else:
++            if self._age(name) > TICKET_KEEP:
++                self._drop(name)
++            return False
++        finally:
++            os.close(fd)
++
++    def _drop(self, name):
++        try:
++            os.unlink(self.dir / name)
++        except OSError:
++            pass
++
++    def ahead(self):
++        """排在我前面、人還在的有幾個;順便把自己的票碰一下(票的時間是「最後還活著的時間」)。"""
++        if self.fd is None:
++            return 0
++        try:
++            os.utime(self.fd)
++        except OSError:
++            pass
++        return sum(self._live(n) for n in self._names(self.name.partition("-")[0]) if n < self.name)
++
++    def waiting(self, lane):
++        """那一隊除了我以外有沒有人在等。"""
++        return any(self._live(n) for n in self._names(lane) if n != self.name)
++
++    def close(self):
++        if self.fd is not None:
++            self._drop(self.name)
++            os.close(self.fd)
++            self.fd = None
++
++
++class Grant:
++    """領到的名額。fds 是握著的鎖;missed 不是空的代表沒領到就跑(等到上限、鎖用不了),那句原因要讓結果摘要也看得到。"""
++
++    def __init__(self, fds, missed=""):
++        self.fds, self.missed = fds, missed
++
++    def close(self):
++        while self.fds:
++            os.close(self.fds.pop())
++
++
++def _wait_lock(fd, limit, flock, start, clock, sleep, alive=lambda: True, who=None):
+     """非阻塞地試,每秒一次;拿到回 True,到上限回 False。等的時候馬上印一次、之後每分鐘印一次。
+-    alive 回假就馬上不排了(替掛鉤排隊的小程序:掛鉤都不在了還排下去,會白佔名額、一直印字)。"""
+-    said = None
++    alive 回假就馬上不排了(替掛鉤排隊的小程序:掛鉤都不在了還排下去,會白佔名額、一直印字)。
++    who 講在等誰;不給就讀 fd 那把鎖的持有者。"""
++    said, who = None, who or _holder
+     while alive():
+         if flock(fd):
+             return True
+         waited = clock() - start
+         if waited >= limit:
+-            _say(f"等到上限({_mins(limit)})還沒輪到,在等 {_holder(fd)};不等了,{_GO}。")
++            _say(f"等到上限({_mins(limit)})還沒輪到,在等 {who(fd)};不等了,{_GO}。")
+             return False
+         if said is None or waited - said >= REPORT_EVERY:
+-            _say(f"在等 {_holder(fd)},已等 {_mins(waited)},最多等 {_mins(limit)}。")
++            _say(f"在等 {who(fd)},已等 {_mins(waited)},最多等 {_mins(limit)}。")
+             said = waited
+         sleep(min(TICK, limit - waited))
+     return False
+ 
+ 
+ def _wait_load(limit, load, cores, start, clock, sleep, alive=lambda: True):
+     """一分鐘負載超過核心數的 LOAD_FACTOR 倍就再等,最多 LOAD_WAIT 秒、也不超過總上限。"""
+     began, said = clock(), None
+     while alive():
+         try:
+@@ -127,57 +241,112 @@ def _flock_fn():
+ 
+     def take(fd):
+         try:
+             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+             return True
+         except BlockingIOError:
+             return False
+     return take
+ 
+ 
+-def acquire(what, load=None, cores=None, clock=time.monotonic, sleep=time.sleep, alive=lambda: True):
+-    """排隊。拿到回檔案描述子(留著就是握著鎖,別關);不用排、排不到、用不了回 None——三種都照常往下跑。"""
++def _write_holder(fd, what):
++    me = {"pid": os.getpid(), "what": what, "cwd": os.getcwd(), "since": time.strftime("%H:%M:%S")}
++    try:
++        os.ftruncate(fd, 0)
++        os.pwrite(fd, json.dumps(me, ensure_ascii=False).encode("utf-8", "replace"), 0)
++    except OSError:
++        pass   # 寫不下來只影響別人看不到在等誰,鎖照樣有效
++
++
++def _log(lumos, lane, what, waited, grant):
++    """有等過、或沒領到就跑的,各記一行:事後數得出名額夠不夠、有幾次是沒排到就跑。寫不進去不影響排隊。"""
++    if waited < 1 and not grant.missed:
++        return
++    row = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "lane": lane, "what": what[:200], "waited": round(waited), "slots": len(grant.fds), "missed": grant.missed}
++    lumos._home_cache_append_line((".cache", "lumos", LINE_DIR), "events.jsonl", json.dumps(row, ensure_ascii=False) + "\n")
++
++
++def _take(files, flock, what, want):
++    """從 files 裡拿空的名額,最多 want 張,拿不到就算了(絕不等)→ 握著的檔案描述子。"""
++    got = []
++    for fd in files:
++        if len(got) < want and flock(fd):
++            _write_holder(fd, what)
++            got.append(fd)
++    return got
++
++
++def _wait_slots(lumos, flock, lane, what, want, limit, start, clock, sleep, alive):
++    """排進那一隊、等到第一張;想要更多張時,其餘的有空才拿 → Grant。只等一張,所以兩個操作不會各握一半互等。"""
++    files = []
++    for name in SLOT_FILES[lane] + (SLOT_FILES[LONG] if lane == SHORT else ()):
++        fd, why = _open_lock(lumos, name)
++        if fd is None:
++            Grant(files).close()
++            _say(f"{why},這次不排隊;{_GO}。")
++            return Grant([], why)
++        files.append(fd)
++    own, got, line = len(SLOT_FILES[lane]), [], _Line(lumos, lane, what)
++
++    def attempt(_fd):
++        if line.ahead():
++            return False
++        # 短的只在沒有長的在等時借長的名額,不然長的會一直被插隊
++        usable = files[:own] if lane == SHORT and line.waiting(LONG) else files
++        got.extend(_take(usable, flock, what, want if not line.waiting(lane) else 1))
++        return bool(got)
++
++    def who(_fd):
++        return "、".join(_holder(fd) for fd in files[:own]) + f"(你排第 {line.ahead() + 1})"
++    try:
++        if _wait_lock(None, limit, attempt, start, clock, sleep, alive, who):
++            return Grant(got)
++        return Grant([], f"等到上限({_mins(limit)})還沒輪到" if alive() else "叫它排隊的程序不在了")
++    except OSError as e:
++        _say(f"鎖用不了({e.strerror}),這次不排隊;{_GO}。")
++        return Grant([], f"鎖用不了({e.strerror})")
++    finally:
++        line.close()
++        for fd in files:
++            if fd not in got:
++                os.close(fd)
++
++
++def queue(what, lane=HEAVY, want=1, load_lumos=None, load=None, cores=None, clock=time.monotonic, sleep=time.sleep, alive=lambda: True):
++    """領名額。不用排(上層領過、雲端)回 None;其他回 Grant,沒領到的原因在 missed。★不管哪一種,呼叫端都照常把測試跑完★。
++    load_lumos:呼叫端已經有載入主程式的方法就給(載一次約 0.3 秒,不重載)。"""
+     if os.environ.get(HELD_ENV):
+         return None
+     flock = _flock_fn()
+     if flock is None:
+         _say(f"這個平台沒有檔案鎖,這次不排隊;{_GO}。")
+-        return None
++        return Grant([], "這個平台沒有檔案鎖")
+     try:
+-        lumos = _load_lumos()
++        lumos = (load_lumos or _load_lumos)()
+         in_ci = lumos._in_ci()
+     except Exception as e:   # 載入主程式丟什麼都有可能;排隊壞掉不能擋推送,但要講出來
+         _say(f"主程式載不進來({type(e).__name__}),這次不排隊;{_GO}。")
+-        return None
++        return Grant([], "主程式載不進來")
+     if in_ci:
+         return None
+     limit, start = wait_limit(os.environ), clock()
+-    fd, why = _open_lock(lumos)
+-    if fd is None:
+-        _say(f"{why},這次不排隊;{_GO}。")
+-        return None
+-    try:
+-        got = _wait_lock(fd, limit, flock, start, clock, sleep, alive)
+-    except OSError as e:
+-        _say(f"鎖用不了({e.strerror}),這次不排隊;{_GO}。")
+-        got = False
+-    if not got:
+-        os.close(fd)
+-        return None
+-    me = {"pid": os.getpid(), "what": what, "cwd": os.getcwd(), "since": time.strftime("%H:%M:%S")}
+-    try:
+-        os.ftruncate(fd, 0)
+-        os.pwrite(fd, json.dumps(me, ensure_ascii=False).encode("utf-8", "replace"), 0)
+-    except OSError:
+-        pass   # 寫不下來只影響別人看不到在等誰,鎖照樣有效
+-    _wait_load(limit, load or (lambda: os.getloadavg()[0]), cores or os.cpu_count() or 1, start, clock, sleep, alive)
+-    return fd
++    grant = _wait_slots(lumos, flock, lane, what, want, limit, start, clock, sleep, alive)
++    _log(lumos, lane, what, clock() - start, grant)
++    if lane == HEAVY and grant.fds:
++        _wait_load(limit, load or (lambda: os.getloadavg()[0]), cores or os.cpu_count() or 1, start, clock, sleep, alive)
++    return grant
++
++
++def acquire(what, **kw):
++    """重隊伍,只要那把鎖:拿到回檔案描述子(留著就是握著鎖,別關);不用排、排不到、用不了回 None——三種都照常往下跑。"""
++    grant = queue(what, **kw)
++    return grant.fds[0] if grant and grant.fds else None
+ 
+ 
+ def _hold(args):
+     def alive():
+         return os.getppid() == args.hook_pid
+     fd = acquire("推送檢查", alive=alive)
+     if fd is not None and not alive():   # 沒拿到就不看:沒有檔案鎖的平台上父程序編號對不上,不回報的話掛鉤會說這支壞了
+         return 0
+     tmp = args.status + ".tmp"
+     with open(tmp, "w", encoding="utf-8") as fh:
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 95ed8b4e9..867a35661 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -770,34 +770,61 @@ def _chat_guard_log(kind, reason=""):
+     import json as _jg, time as _tg
+     line = _jg.dumps({"ts": _tg.strftime("%Y-%m-%dT%H:%M:%S"), "kind": kind, "reason": reason[:200]}, ensure_ascii=False) + "\n"
+     try:
+         _load_lumos_inproc()._home_cache_append_line((".cache", "lumos", "full-suite-guard"), "events.jsonl", line)
+     except Exception:   # 計數是盡力而為:scripts/lumos 讀不到或載入出錯都不該讓擋下判斷跟著壞
+         pass
+ 
+ 
+ _PUSH_QUEUE_HELD_ENV = "LUMOS_PUSH_QUEUE_HELD"   # 跟 scripts/push_queue.py 的 HELD_ENV 同一個(消費專案沒有那支檔,不能從它拿;測試比對兩邊一致)
+ 
++def _queue_lane(args, q):
++    """這次該排哪一隊:整套排重的;關鍵字挑出來的加總估計秒數分長短;子集與分片一律算長的。一支都沒挑到回 None(不排,馬上回報)。
++    估錯只影響排哪一隊,不影響跑不跑。"""
++    if args.suite or args.shard:
++        return q.LONG
++    if not args.keyword:
++        return q.HEAVY
++    names = [k for k in globals() if k.startswith("t_") and args.keyword in k]
++    if not names:
++        return None
++    try:
++        table = _load_durations_table()[0]
++    except ValueError:   # 表讀不懂:這裡只是估時間,當長的;要不要擋由真的用到表的那一步決定
++        return q.LONG
++    if not table:
++        return q.LONG
++    import statistics as _st
++    med = _st.median(table.values())   # 表裡沒有的(剛寫的測試)用中位數,跟 _shard_by_duration 同一個算法
++    return q.SHORT if sum(table.get(n, med) for n in names) <= q.SHORT_SECS else q.LONG
++
++
+ def _full_suite_queue(args):
+-    """不帶篩選條件跑整套時先跟同一台機器的推送與其他整套測試排隊(Projects/推送排隊與挑測試修復_計劃 範圍 3);回要一直留著的鎖(或 None)。
++    """跑測試之前先跟同一台機器的推送與其他測試排隊(Projects/本機測試共用名額_計劃);回要一直留著的名額(不用排回 None)。
+     只在工具鏈本體、而且有 scripts/push_queue.py 時排;消費專案與沙盒副本不排、不印。排隊壞掉不擋測試。
+     ★叫的時機有講究★:要在換假家目錄之前(鎖在真的家目錄才互斥得到)、設內部標記之前(標記寫在檔案最上層的話整套永遠不排)。"""
+-    if args.keyword or args.suite or args.shard or args.list:
++    if args.list:
+         return None
+     f = Path(GRAPHCTL).resolve().parent / "push_queue.py"
+     if not f.is_file() or not (f.parent.parent / "skills" / "lumos-project-notes").is_dir():
+         return None
+     try:
+-        return _load_push_queue().acquire("整套測試")
++        q = _load_push_queue()
++        lane = _queue_lane(args, q)
++        if lane is None:
++            return None
++        what = "整套測試" if lane == q.HEAVY else "測試 " + " ".join(f"{k} {v}" for k, v in (("-k", args.keyword), ("--suite", args.suite), ("--shard", args.shard)) if v)
++        return q.queue(what, lane, load_lumos=_load_lumos_inproc)
+     except Exception as e:
+         print(f"排隊:排隊程式跑不起來({type(e).__name__}: {e});不排隊,照常跑完全部檢查。", file=sys.stderr)
+-        return None
++        import types as _ty
++        return _ty.SimpleNamespace(fds=[], missed="排隊程式跑不起來")
+ 
+ 
+ def _load_push_queue():
+     """把 scripts/push_queue.py 當模組載入(執行器與測試共用)。"""
+     import importlib.util
+     spec = importlib.util.spec_from_file_location("push_queue", Path(GRAPHCTL).resolve().parent / "push_queue.py")
+     mod = importlib.util.module_from_spec(spec)
+     spec.loader.exec_module(mod)
+     return mod
+ 
+@@ -869,21 +896,21 @@ def _fanout_total(res, n):
+         d = d or {}
+         for k in ("passed", "failed", "skipped"):
+             v = d.get(k, 0)
+             tot[k] += v if isinstance(v, int) and not isinstance(v, bool) else 0
+         for k in ("failed_names", "skipped_names"):
+             v = d.get(k)
+             tot[k] += [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
+     return tot, bad
+ 
+ 
+-def _fanout_main(args):
++def _fanout_main(args, no_slot=""):
+     """全套切成 N 片、各開子程序跑 --shard i/N(加上使用者給的 --seed、--keep-tmp、--ff),各寫一份機讀摘要;
+     每片結束印一行,全部結束印總數與紅的測試名;沒寫出摘要的片算紅;各片跳過加總照單一程序的上限判。
+     子程序各自一個行程群組;中斷(Ctrl-C、TERM、HUP)或開片、等片途中出任何例外,都先把已開的整組收掉。
+     回 0 全綠、1 有紅、被訊號中斷回 128+訊號編號(Ctrl-C 130、TERM 143、HUP 129,同推送前閘)。"""
+     n = _fanout_shards()
+     work = Path(tempfile.mkdtemp(prefix="gctl-run-fanout-"))   # gctl-run- 前綴:紅了留下的超過一天由 _isolate_environment 的修剪收掉(代碼審 std r1)
+     extra = ([] if args.seed is None else ["--seed", str(args.seed)]) + (["--keep-tmp"] if args.keep_tmp else []) \
+         + (["--ff"] if args.ff else [])
+     print(f"全套切成 {n} 片同時跑(要單一程序跑加 --serial;片數用 LUMOS_TEST_SHARDS 調,最多 {_FANOUT_MAX});各片輸出寫在 {work}", flush=True)
+     procs, prev = [], _fanout_trap()
+@@ -896,21 +923,21 @@ def _fanout_main(args):
+         print(f"\n中斷:各片已收掉;輸出留在 {work}", file=sys.stderr)
+         return 128 + (prev["got"][-1] if prev["got"] else 2)
+     except BaseException:
+         _fanout_hush(prev)
+         _fanout_kill(procs)   # 開片開到一半出錯(檔案描述子用完、記憶體不足):已開的片不能留成孤兒
+         raise
+     finally:
+         for _i, _p, log, _t0 in procs:
+             log.close()
+         _fanout_untrap(prev)
+-    return _fanout_report(args, res, n, work)
++    return _fanout_report(args, res, n, work, no_slot)
+ 
+ 
+ def _fanout_trap():
+     """TERM、HUP 跟 Ctrl-C 走同一條收尾(丟 KeyboardInterrupt),記下是哪個訊號;回原本的處理器與收到的訊號清單。
+     原本就被設成忽略的(nohup 忽略 HUP、背景程序忽略 INT)照舊忽略,不接(代碼審 std r1)。"""
+     import signal as _sig
+     st = {"got": [], "old": {}}
+ 
+     def _h(signum, _frame):
+         st["got"].append(signum)
+@@ -966,33 +993,38 @@ def _fanout_spawn(procs, n, work, extra):
+                 kw["preexec_fn"] = lambda: _sig.pthread_sigmask(_sig.SIG_SETMASK, old)
+             procs.append((i, _sp.Popen(cmd, stdout=log, stderr=_sp.STDOUT, stdin=_sp.DEVNULL, env=env, **kw), log, time.time()))
+         except BaseException:
+             log.close()
+             raise
+         finally:
+             if mask:
+                 _sig.pthread_sigmask(_sig.SIG_SETMASK, old)
+ 
+ 
+-def _fanout_report(args, res, n, work):
++def _no_slot_line(why):
++    """結果摘要裡「沒排到名額就跑」的記號(測試一支都沒少;只是當時可能很擠,逾時要這樣看)。有排到、不用排都不印。"""
++    return f"\n沒排到名額就跑:{why}" if why else ""
++
++
++def _fanout_report(args, res, n, work, no_slot=""):
+     """各片都結束後:加總、判跳過上限、印總數、寫合併摘要;有紅印紅的測試名與沒過的片的輸出路徑回 1,全綠刪工作目錄(沒帶 --keep-tmp)回 0。"""
+     import json as _j, shutil as _sh
+     tot, bad = _fanout_total(res, n)
+     if _skip_baseline_applies() and tot["skipped"] > EXPECTED_SKIP_MAX:
+         print(f"  ✗ 各片跳過加總 {tot['skipped']} 支,比預期上限 {EXPECTED_SKIP_MAX} 支多(單一程序跑時同一個判法):"
+               f"{', '.join(tot['skipped_names'][:20])}")
+         bad.append(0)
+     tail = f", {tot['skipped']} skipped(來源 repo 專用)" if tot["skipped"] else ""
+-    print(f"\n{'─' * 40}\n{tot['passed']} passed, {tot['failed']} failed{tail}")
++    print(f"\n{'─' * 40}{_no_slot_line(no_slot)}\n{tot['passed']} passed, {tot['failed']} failed{tail}")
+     if args.json_summary:
+         try:
+-            Path(args.json_summary).write_text(_j.dumps({**tot, "shard": None, "bad_shards": [x for x in bad if x], "skip_over": 0 in bad},
++            Path(args.json_summary).write_text(_j.dumps({**tot, "shard": None, "bad_shards": [x for x in bad if x], "skip_over": 0 in bad, "no_slot": no_slot},
+                                                         ensure_ascii=False), encoding="utf-8")
+         except OSError as e:
+             print(f"  (寫不出機讀摘要:{e})", file=sys.stderr)
+     if bad:
+         if tot["failed_names"]:
+             print("紅的是這幾支:" + "、".join(tot["failed_names"][:30]))
+         if [x for x in bad if x]:
+             print("沒過的片,完整輸出在:")
+             for i in [x for x in bad if x]:
+                 print(f"    {work / f'shard{i}.log'}")
+@@ -1130,25 +1162,26 @@ def main():
+         return 2
+     # 判在隔離與切片之前:還沒開子程序、沒建暫存根目錄、HOME 還是真的家目錄(做 3)
+     _chat_msg, _chat_kind = _chat_full_suite_block(_args, _chat_snap)
+     if _chat_kind == "block":
+         _chat_guard_log("block")
+         print(_chat_msg, file=sys.stderr)
+         return 2
+     if _chat_kind == "allow":
+         _chat_guard_log("allow", _chat_snap["LUMOS_ALLOW_FULL_SUITE"])
+         print(f"對話裡放行,理由:{_chat_snap['LUMOS_ALLOW_FULL_SUITE']}", file=sys.stderr)
+-    _queue_lock = _full_suite_queue(_args)   # 留著這個檔案描述子就是握著鎖,整支跑完才放
++    _slot = _full_suite_queue(_args)   # 留著它就是握著名額,整支跑完才還
++    _no_slot = _slot.missed if _slot else ""
+     # 從這裡起,測試裡真跑的推送掛鉤與切片子程序都不再排:外層握著鎖時會自己等自己
+     _os_env.environ[_PUSH_QUEUE_HELD_ENV] = "1"
+     if _fanout_wanted(_args):   # 不帶條件跑全套:預設切片同時跑(Projects/測試總檔預設切片_計劃)
+-        return _fanout_main(_args)
++        return _fanout_main(_args, _no_slot)
+     _now_file = Path(_args.now_file).resolve() if _args.now_file else None   # 先轉絕對路徑:測試會換工作目錄
+     _run_root = _isolate_environment()
+     try:
+         tests = [v for k, v in sorted(globals().items()) if k.startswith("t_")]
+         # ★子集要在分片之前挑★:先切片再挑,某一片可能一支都不剩,「0 支視為失敗」就會冤枉它。
+         if _args.suite == "docs":
+             tests = _docs_suite_select(tests, graph=_args.graph)
+             if not _args.list:
+                 print(f"文件子集:{len(tests)} 支(原始碼提到 README/docs/assets 這些路徑的)")
+         elif _args.suite == "keys":
+@@ -1358,25 +1391,25 @@ def main():
+                 flag = "  ⚠ 餘裕不足 3 倍" if ratio < 3 else ""
+                 lim_note = f"/上限 {lim}s" if name in TIMEOUT_OVERRIDE else ""
+                 print(f"  {sec:6.1f}s  {name}{lim_note}  (餘裕 {ratio:.0f}x){flag}")
+         if _args.json_summary:
+             # 機讀摘要:分片時給彙總的人讀(每片各寫一份)
+             import json as _jsum
+             try:
+                 Path(_args.json_summary).write_text(_jsum.dumps(
+                     {"passed": PASS, "failed": FAIL, "skipped": SKIP,
+                      "failed_names": _failed_names, "skipped_names": SKIPPED_NAMES,
+-                     "shard": _args.shard, "per_test": _PER_TEST}, ensure_ascii=False), encoding="utf-8")
++                     "shard": _args.shard, "per_test": _PER_TEST, "no_slot": _no_slot}, ensure_ascii=False), encoding="utf-8")
+             except OSError as _e:
+                 print(f"  (寫不出機讀摘要:{_e})", file=sys.stderr)
+         tail = f", {SKIP} skipped(來源 repo 專用)" if SKIP else ""
+-        print(f"\n{'─'*40}\n{PASS} passed, {FAIL} failed{tail}")
++        print(f"\n{'─'*40}{_no_slot_line(_no_slot)}\n{PASS} passed, {FAIL} failed{tail}")
+         # ★跳過的支數要有基準線★(2026-09-06 全 repo 審視 #11 現場學到的):
+         # 我把一個環境變數設錯,害一支測試找不到來源就靜默跳過——全套照樣「零紅」,
+         # 是我自己去比 skip 從 0 變 1 才發現。**跑得到變跑不到=覆蓋悄悄少掉,而它不會紅。**
+         # 所以在這裡對基準線比一次:超過就出聲(只在跑全套時比,-k 子集本來就會跳很多)。
+         # ★超過基準線要判紅,不是印個提醒就算★(r1 外家席抓到):只印不紅的話,
+         # 覆蓋退化照樣以成功狀態碼離開,CI 與推送閘收到的還是 rc0——那就等於沒有這道基準線。
+         # 只在「基準線有意義」的環境判:來源 repo(消費端本來就會跳過一批來源專用的)
+         # 且非 Windows(Windows 分支的跳過是合法的)。其餘環境只印一行觀測,不判紅。
+         if not _args.keyword and SKIP > EXPECTED_SKIP_MAX:
+             _baseline_applies = _skip_baseline_applies()
+diff --git a/skills/lumos-project-notes/commands/06-代碼審與推送.md b/skills/lumos-project-notes/commands/06-代碼審與推送.md
+index c1ab4f19f..e08a05d3b 100644
+--- a/skills/lumos-project-notes/commands/06-代碼審與推送.md
++++ b/skills/lumos-project-notes/commands/06-代碼審與推送.md
+@@ -105,21 +105,24 @@
+ 
+ ## 派審查員
+ 派工詞、席位編制與鏡頭見 `lumos-code-loop/dispatch.md` 與上表「派審查員時」那幾列;先看這一條:
+ - 會談開在別的 repo 時:派工鏡頭在會談的專案目錄算範圍,範圍在那裡算不出來就只附一行 `LUMOS-LENS:` 說明、不附節點——照那行說明從開在目標 repo 的會談派席,或在目標 repo 手跑 `lumos impact --diff <base>..<head 完整提交編號>` 把固定席貼進派工詞。
+ 
+ ## 背景推送與排隊
+ 
+ - 用背景工具跑 `git push` 時,時限給 7200000 毫秒(120 分鐘),不要給更短:光排隊最多就等 50 分鐘,給短了會被砍,整次重來。
+ - 工具鏈本 repo 的推送與不帶條件的整套測試共用一把鎖,一次只跑一份;機器太忙(一分鐘負載超過核心數 3 倍)會再等最多 5 分鐘。等的時候每分鐘印一次在等誰、等了多久。
+ - 最多等 50 分鐘,等到上限照常跑完全部檢查,不略過也不擋。不想等:`LUMOS_PUSH_QUEUE_WAIT=0 git push`(只收 0 到 3600 秒)。
+-- 帶 `-k`、`--suite` 的測試、雲端、消費專案都不排。由來見 [[Systems/推送排隊]]。
++- 工具鏈本 repo 帶 `-k`、`--suite`、`--shard` 的測試也排,但用另外的名額:估計 30 秒內的短測試有自己的名額,不會被長的卡住。綁定測試與殺傷力驗證開跑前先領,排隊不算進逾時。
++- 結果上面出現「沒排到名額就跑」:測試一支都沒少,只是當時很擠;這次有逾時的話,先等機器閒一點再跑一次看是不是真的。
++- 自己寫迴圈改壞程式再跑 `-k` 時,不要給整條指令設短時限:排隊會算進去。前景等不到就改背景跑;被砍掉後 10 分鐘內在同一個目錄重敲同一行,會接回原本的位置。
++- 雲端、消費專案都不排。由來見 [[Systems/推送排隊]]。
+ 
+ ## 筆記內容審:新寫的筆記是不是程式碼推得出來(推送前)
+ 
+ 白話:推之前,把這段範圍裡新寫、而且還留著的筆記行一行一行交給一位判定者,問它「這句只看程式碼就能確認嗎」。判成推得出來(CODE)或一半一半(MIXED)的要刪、改,或申訴;判成脈絡(CONTEXT)的才算過。計劃收尾(status 改成 done 或 superseded)那次,整篇再判一次。只防疏忽,不防存心繞過。設計與取捨:[[Projects/筆記內容審_計劃]]。
+ 
+ **★目前還沒接進推送前掛鉤與 CI★**:要等兩家編排者的校準都達標才接。在那之前可以手動跑,結果不會擋推送。
+ 
+ 一串做完的順序:
+ 1. **出清單**(判定者跟你同一家,模型工具寫死:claude → opus;codex → 工具裡 Codex 審查席用的那個):
+    ```

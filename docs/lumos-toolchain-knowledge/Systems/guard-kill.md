@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-10
-updated: 2026-12-26
+updated: 2026-12-27
 self_audit: gpt-5.6-sol/2026-10-07
 about_code_stamp: batch-2026-08-23/2026-08-23/2faf3eec082c
 responsibility: guard kill 殺傷力驗證:合約配方(kill-add/kill-rm)、隔離工作樹裡套宣告式壞法跑綁定測試的八態判定、殺傷力帳本與背書讀者;也是人裁(situation-rule)與改動選擇點(choice-kill)臨時配方的唯一判法(它們只用選用參數接上);choice-kill 準備物件在每個平台組建樹後、跑配方前的呼叫點(prep、prep_only)與它在那棵樹裡做的合批編譯檢查(原樹對照、批次套上與還原、單獨確認、編譯預算)與合併快篩共用的量齊單支基準(_kill_measure_singles);逐支流程、合併快篩、合批編譯與感染觀測四處共用的寫檔圍欄(_kill_target)與還原步驟(_kill_revert)。不負責:挑哪些行產生壞法(規格閘的選擇點那段)、治理帳的判定紀錄
@@ -126,6 +126,9 @@ summary: |-
   WHY:隔離工作樹裡跑 Swift 測試時,建置資料夾放在那棵樹旁邊、收尾一起刪;靠隔離樹登記表認,殺傷力驗證與修正關卡共用同一處 [出處:[[Projects/iOS改動選擇點_計劃]]] [因:不指定時 Xcode 照工作目錄在使用者資料夾留一個,每跑一次多一個] [不選:替執行合約測試的函式加參數(每個呼叫端都要記得傳)] [applies:Swift 平台] [test:t_sw_choice_derived_data]
   WHY:雲端試跑的改壞測試驗證不走 guard kill,判得比這裡嚴(例外、逾時、編不過都不算抓到) [出處:[[Projects/雲端試跑_計劃]]] [因:那邊是臨時指定、在雲端重複多次,不寫配方也不記殺傷力帳本] [不選:共用歸因函式]
   WHY:選擇點帳各處的編號改成 CHOICE- 加 8 個小寫十六進位字,舊帳不改、新舊都讀得懂 [出處:[[Projects/Lumos自己打開秘密掃描_計劃]] 範圍 2] [因:原本 16 個十六進位字會被秘密掃描當成金鑰] [不選:替舊格式寫放行規則] [test:t_record_id_new_format] [test:t_record_id_old_and_new_readable]
+  SEE:[[Systems/推送排隊]]
+  WHY:排隊中設定或那篇筆記被動過就擋下叫人重跑,改了別的檔照常 [出處:[[Projects/本機測試共用名額_計劃]]] [因:壞法與設定是排隊前讀的;程式與測試在隔離樹裡,領到之後才從提交取,不受影響] [test:t_slots_changed_while_waiting]
+  WHY:選擇點給的壞法,排隊中提交變了就擋下叫人重跑 [出處:代碼審 code-本機測試共用名額 r4] [因:那些壞法是照排隊前的提交算的,照跑會把新提交的結果記在舊提交名下] [test:t_slots_changed_reason_shown]
 related:
   - "[[Projects/guard殺傷力驗證_計劃]]"
   - "[[Systems/check-t-sentinel]]"
