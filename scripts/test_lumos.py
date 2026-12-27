@@ -654,6 +654,9 @@ def _isolate_environment():
         "[init]\n\tdefaultBranch = main\n", encoding="utf-8")
     os.environ["HOME"] = str(home)
     os.environ["USERPROFILE"] = str(home)
+    # 外層測試的共用檔(Systems/測試共用主程式)不能一路傳進來:這一輪沒開共用時,會說沒共用、實際還在用別輪那份
+    if Path(os.environ.get("PYTHONUSERBASE", "")).parent.name.startswith("gctl-run-"):
+        os.environ.pop("PYTHONUSERBASE")
     # CODEX_HOME 若在開發機上設過,會繞過假家目錄直接打到真的 ~/.codex
     os.environ.pop("CODEX_HOME", None)
     # 2026-10-05 Lumos事件帳 S10:同一個理由——CLAUDE_CONFIG_DIR 會繞過假家目錄打到真的 Claude 設定;
@@ -719,7 +722,7 @@ def _isolate_environment():
     return root
 
 
-_FANOUT_MAX = 16   # 片數上限:各片各載入整支測試檔(約 600MB),片數照環境變數無上限地開會把記憶體吃光(代碼審 r1)
+_FANOUT_MAX = 16   # 片數上限:各片各載入整支測試檔(約 600MB),開跑時還各編一次主程式(再約 600MB,編完就還),片數照環境變數無上限地開會把記憶體吃光(代碼審 r1)
 
 
 def _fanout_shards():
@@ -827,13 +830,36 @@ def _full_suite_queue(args):
         return _ty.SimpleNamespace(fds=[], missed="排隊程式跑不起來")
 
 
-def _load_push_queue():
-    """把 scripts/push_queue.py 當模組載入(執行器與測試共用)。"""
+def _load_sibling(name):
+    """把主程式旁邊的 <name>.py 當模組載入(執行器與測試共用)。"""
     import importlib.util
-    spec = importlib.util.spec_from_file_location("push_queue", Path(GRAPHCTL).resolve().parent / "push_queue.py")
+    spec = importlib.util.spec_from_file_location(name, Path(GRAPHCTL).resolve().parent / f"{name}.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def _load_push_queue():
+    return _load_sibling("push_queue")
+
+
+_SHARE_MIN = 10   # 不到這麼多支就不共用:編一次要 5 到 14 秒運算時間,啟動一次省約 1.2 秒
+
+def _share_build(args, count, root):
+    """這一輪開的 Python 共用一份當場編好的主程式(家 Systems/測試共用主程式)→ (有沒有共用, 印在結尾的一句;不必講的是空字串)。
+    守門跟 _full_suite_queue 同一種:只在工具鏈本體、而且有那支檔時做;做不成只是變慢,不擋測試。"""
+    import os
+    f = Path(GRAPHCTL).resolve().parent / "shared_build.py"
+    if args.keyword or sys.platform == "win32" or not f.is_file() or not (f.parent.parent / "skills" / "lumos-project-notes").is_dir():
+        return False, ""
+    if os.environ.get("LUMOS_TEST_SHARED_BUILD") == "0":
+        return False, "不共用主程式:設了 LUMOS_TEST_SHARED_BUILD=0"
+    if count < _SHARE_MIN:
+        return False, f"不共用主程式:只有 {count} 支,編一次划不來"
+    try:
+        return _load_sibling("shared_build").start(root, GRAPHCTL)
+    except Exception as e:
+        return False, f"不共用主程式:{type(e).__name__}: {e}"
 
 
 def _fanout_wanted(args):
@@ -1020,6 +1046,10 @@ def _fanout_report(args, res, n, work, no_slot=""):
         print(f"  ✗ 各片跳過加總 {tot['skipped']} 支,比預期上限 {EXPECTED_SKIP_MAX} 支多(單一程序跑時同一個判法):"
               f"{', '.join(tot['skipped_names'][:20])}")
         bad.append(0)
+    for i in range(1, n + 1):
+        shared, said = (res[i][1] or {}).get("shared_build") or (False, "")
+        if said and not shared:
+            print(f"  第 {i} 片{said}")
     tail = f", {tot['skipped']} skipped(來源 repo 專用)" if tot["skipped"] else ""
     print(f"\n{'─' * 40}{_no_slot_line(no_slot)}\n{tot['passed']} passed, {tot['failed']} failed{tail}")
     if args.json_summary:
@@ -1309,6 +1339,7 @@ def main():
             print(f"✗ -k '{_args.keyword}' 選中 0 個測試(t_ 名單無此子字串)——視為失敗", file=sys.stderr)
             return 1
         print(f"lumos 測試({len(tests)} 案例)")
+        _shared = _share_build(_args, len(tests), _run_root)
         global FAIL, SKIP
         _failed_names = []
         for _nth, t in enumerate(tests, 1):
@@ -1409,9 +1440,11 @@ def main():
                 Path(_args.json_summary).write_text(_jsum.dumps(
                     {"passed": PASS, "failed": FAIL, "skipped": SKIP,
                      "failed_names": _failed_names, "skipped_names": SKIPPED_NAMES,
-                     "shard": _args.shard, "per_test": _PER_TEST, "secs": _DURATIONS, "no_slot": _no_slot}, ensure_ascii=False), encoding="utf-8")
+                     "shard": _args.shard, "per_test": _PER_TEST, "secs": _DURATIONS, "no_slot": _no_slot, "shared_build": _shared}, ensure_ascii=False), encoding="utf-8")
             except OSError as _e:
                 print(f"  (寫不出機讀摘要:{_e})", file=sys.stderr)
+        if _shared[1]:
+            print(_shared[1])
         tail = f", {SKIP} skipped(來源 repo 專用)" if SKIP else ""
         print(f"\n{'─'*40}{_no_slot_line(_no_slot)}\n{PASS} passed, {FAIL} failed{tail}")
         # ★跳過的支數要有基準線★(2026-09-06 全 repo 審視 #11 現場學到的):
