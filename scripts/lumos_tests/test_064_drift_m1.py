@@ -64,7 +64,7 @@ def t_drift_m1_review_r1_non_utf8_and_guard():
     try:
         ev0 = _m1_events(root)
         rc_w, out_w = guarded("warn")
-        new_w = _gov_since(_m1_events(root), ev0)     # 同一秒寫進兩本的事件合讀後先後不固定,不取 [-1]
+        new_w = _gov_since(_m1_events(root), ev0)     # 用前後差,不靠 _m1_events 記住的順序
         e_w = new_w[-1] if new_w else {}
         rc_b, out_b = guarded("block")
     finally:
@@ -599,7 +599,7 @@ def t_drift_m1_review_r3_long_lines_narrowed():
     _m1_commit(root, "related long")
     before = _m1_events(root)
     rc, out = _m1_run(root, f"{base}..HEAD")
-    # 不取 [-1]:第一次放行記本機帳、這次擋下記版控帳,同一秒寫的兩筆依時間合併後版控帳在前,[-1] 會拿到上一次的放行
+    # 用前後差,不靠 _m1_events 記住的順序:第一次放行記本機帳、這次擋下記版控帳,可能落在同一秒
     e = _gov_since(_m1_events(root), before)[-1]
     blno = _m1_lno(root, "Systems/B.md", "old_func_x")
     check("③行內有消失的名稱:照判不了擋、帳 long_lines 1、印位置", rc == 1 and e["kind"] == "blocked" and e["long_lines"] == 1
