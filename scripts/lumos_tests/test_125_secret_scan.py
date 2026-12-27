@@ -323,6 +323,8 @@ if a and a[0] == "dir":
     n = files = 0
     for d, _s, fs in os.walk(a[-1]):
         for f in fs:
+            if os.path.relpath(d, a[-1]).split(os.sep)[0] == "probe":      # 探針不算交給它的片段
+                continue
             files += 1
             with open(os.path.join(d, f), "rb") as fh:
                 n += sum(1 for ln in fh.read().split(b"\n") if ln.strip())
@@ -502,12 +504,12 @@ def t_secret_scan_touched_window_edges():
 
     def spawn(argv, t, name, timeout, env_edit, rss=False, cwd=None):
         seen_body["b"] = (tmp / "ml" / "0" / "k.txt").read_bytes()
-        (tmp / "ml-report.json").write_text('[{"RuleID":"r","File":"ml/0/k.txt","StartLine":150,"EndLine":151,"Commit":""},'
-                                            '{"RuleID":"r","File":"ml/0/k.txt","StartLine":20,"EndLine":21,"Commit":""}]', encoding="utf-8")
+        (tmp / "ml-report.json").write_text('[{"RuleID":"r","File":"ml/0/k.txt","StartLine":151,"EndLine":152,"Commit":""},'
+                                            '{"RuleID":"r","File":"ml/0/k.txt","StartLine":21,"EndLine":22,"Commit":""}]', encoding="utf-8")
         return m._SS_EXIT_HIT, None, str(err)
     m._ss_spawn_wait = spawn
-    out = m._ss_multiline("/nonexistent", "gitleaks", str(tmp), {c: [(b"k.txt", o, b"100644", old)]}, blobs, [], _t.monotonic() + 60, None)
-    check("S130 補掃寫進暫存的就是窗口那一份", seen_body.get("b") == m._ss_ml_window(body, [(150, 150)]), "")
+    out = m._ss_multiline("/nonexistent", "gitleaks", str(tmp), {c: [(b"k.txt", o, b"100644", old)]}, blobs, [], _t.monotonic() + 60, None, {})[0]
+    check("S130 補掃寫進暫存的就是窗口那一份,前面墊一個空行", seen_body.get("b") == b"\n" + m._ss_ml_window(body, [(150, 150)]), "")
     check("S130 事後判命中與窗口用同一支函式算碰到的位置(兩處都叫它)", calls.count((old, o)) >= 2, str(calls))
     check("S130 碰到第 150 行的命中算、沒碰到的(第 20 到 21 行)不算", [(h["start"], h["end"]) for h in out] == [(150, 151)], str(out))
     import shutil as _sh
@@ -598,8 +600,8 @@ def _ss_pgp(n):
     import base64
     import os as _os
     body = base64.b64encode(_os.urandom(48 * n)).decode()
-    return (["-----BEGIN PGP PRIVATE KEY BLOCK-----", ""] + [body[i:i + 64] for i in range(0, len(body), 64)]
-            + ["-----END PGP PRIVATE KEY BLOCK-----"])
+    return ([_SS_PGP_BEG, ""] + [body[i:i + 64] for i in range(0, len(body), 64)]
+            + [_SS_PGP_END])
 
 
 def t_secret_scan_multiline_long_block_real():
@@ -912,7 +914,7 @@ def t_secret_scan_stale_tracking_ref_real():
                                               ("舊值不等於追蹤分支", base2, "refs/heads/feat", False, "跟本機記的不一樣"),
                                               ("舊值不是全零、本機沒有這條分支的追蹤分支", head2, "refs/heads/nolocal", False, "跟本機記的不一樣"),
                                               ("推的是 tag、舊值不是全零", base2, "refs/tags/t1", True, "")):
-        t, why, _shown = m._ss_remote_trust(str(root2), "origin", old, ref, ["origin"], 20)
+        t, why, _shown, _stale = m._ss_remote_trust(str(root2), "origin", old, ref, ["origin"], 20)
         check(f"S137 {label} → {'信' if want_t else '不信'}追蹤分支", t is want_t and (want_why in why if want_why else why == ""), f"{t} {why}")
 
 
@@ -933,8 +935,8 @@ def t_secret_scan_git_gone_outlet():
 
 
 def _ss_clean_line(out):
-    """輸出裡「秘密掃描:乾淨」那一行;沒有回空字串。"""
-    return next((ln for ln in out.splitlines() if ln.startswith("秘密掃描:乾淨")), "")
+    """輸出裡沒有命中的那一行(「乾淨」,或範圍裡有合併提交、壓縮檔時的「看得到的部分沒找到金鑰」);沒有回空字串。"""
+    return next((ln for ln in out.splitlines() if ln.startswith(("秘密掃描:乾淨", "秘密掃描:看得到的部分沒找到金鑰"))), "")
 
 
 def t_secret_scan_stale_other_tracking_clean_note():
@@ -1111,7 +1113,7 @@ def t_secret_scan_ml_window_ranges_dedup():
     files = {c: [(b"k.pem", o, b"100644", old)] for c, old in uses}
     tmp = tempfile.mkdtemp(prefix="gctl-ss-mlr-")
     try:
-        m._ss_multiline(".", "gitleaks", tmp, files, {"got": {o: body}, "late": False}, [], time.monotonic() + 60, {})
+        m._ss_multiline(".", "gitleaks", tmp, files, {"got": {o: body}, "late": False}, [], time.monotonic() + 60, {}, {})
     except _Stop:
         pass
     finally:

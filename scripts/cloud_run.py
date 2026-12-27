@@ -586,10 +586,11 @@ def _scan_commit(root, names, files):
 
 
 def judge_scan(text, real):
-    """秘密掃描的機讀結果:掃完、沒有命中、沒有看不到的內容才放行;其他都丟 Stop。被放行檔蓋掉的命中也算命中:那是准許留在專案裡,不是准許公開。"""
+    """秘密掃描的機讀結果:掃完、沒有命中、沒有看不到的內容才放行;其他都丟 Stop。被放行檔蓋掉的命中也算命中:那是准許留在專案裡,不是准許公開。
+    skipped_name(工具照原檔名略過的)不算看不到:每支檔另有一份中性檔名的,那一份照樣掃過。"""
     try:
         got = json.loads(text)
-        status, hits, unseen = got["status"], got["hits"] + got["waived_hits"], sum(got["unseen"].values())
+        status, hits, unseen = got["status"], got["hits"] + got["waived_hits"], sum(n for k, n in got["unseen"].items() if k != "skipped_name")
         where = list(dict.fromkeys(f"{real.get(h['file'], h['file'])}:{h['line']}({h['rule']})" for h in hits))
     except (ValueError, KeyError, TypeError, AttributeError):
         raise Stop("秘密掃描沒有給出讀得懂的結果,不送") from None
