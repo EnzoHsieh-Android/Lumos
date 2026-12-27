@@ -1579,9 +1579,8 @@ def _sg_pushable():
     return r, push
 
 
-def t_secev_s18_real_push_stale():
-    """S18:需求修訂、實作或 environment_ref 指的環境描述檔改了之後套用舊證據 → 真實推送被擋下並判 stale(不只是報告列待重驗)。
-    合成消費 repo 真推到本機裸 repo,拒收輸出保留在斷言訊息裡;完整有效的那次推送是對照。"""
+def _sg_stale_push(path, label):
+    """真推送兩趟:完整有效的證據放行(對照)→ 改 path 後套用舊證據被擋、判 stale。"""
     _need_src("scripts/hooks/pre-push")
     r, push = _sg_pushable()
     r.commit("完整登記")
@@ -1589,14 +1588,23 @@ def t_secev_s18_real_push_stale():
     check("S18 對照:完整有效的證據 → 真推送放行", rc == 0 and "安全證據:必驗集合 1 條都 sound" in out, out[-1500:])
     saved = r.fence_items()
     r.fence_items = lambda: saved            # 證據圍欄留著舊 blob(不重收證據)
-    for path, label in (("src/app.py", "改實作"), ("Dockerfile", "改 Dockerfile")):
-        r.files[path] = r.files[path] + b"# changed\n"
-        r.commit(label)
-        rc, out = push()
-        check(f"S18 {label}後套用舊證據 → 真推送被擋、判 stale:binding_changed",
-              rc != 0 and "stale:binding_changed" in out and "資安護欄的證據不合格" in out, out[-2500:])
-        _sg_git(r.root, "reset", "-q", "--hard", "origin/main")
-        r.files[path] = r.files[path][: -len(b"# changed\n")]
+    r.files[path] = r.files[path] + b"# changed\n"
+    r.commit(label)
+    rc, out = push()
+    check(f"S18 {label}後套用舊證據 → 真推送被擋、判 stale:binding_changed",
+          rc != 0 and "stale:binding_changed" in out and "資安護欄的證據不合格" in out, out[-2500:])
+
+
+def t_secev_s18_real_push_stale():
+    """S18:需求修訂、實作或 environment_ref 指的環境描述檔改了之後套用舊證據 → 真實推送被擋下並判 stale(不只是報告列待重驗)。
+    合成消費 repo 真推到本機裸 repo,拒收輸出保留在斷言訊息裡;完整有效的那次推送是對照。這支改實作,環境描述檔在下一支
+    (原本同一支真推三趟,CI 三趟裡兩趟超過 180s 被砍)。"""
+    _sg_stale_push("src/app.py", "改實作")
+
+
+def t_secev_s18_real_push_stale_env():
+    """S18:environment_ref 指的環境描述檔改了 → 同上。"""
+    _sg_stale_push("Dockerfile", "改 Dockerfile")
 
 
 def t_secev_s19_real_push_unverified():
