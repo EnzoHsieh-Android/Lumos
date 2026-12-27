@@ -777,20 +777,50 @@ def _chat_guard_log(kind, reason=""):
 
 _PUSH_QUEUE_HELD_ENV = "LUMOS_PUSH_QUEUE_HELD"   # 跟 scripts/push_queue.py 的 HELD_ENV 同一個(消費專案沒有那支檔,不能從它拿;測試比對兩邊一致)
 
+def _queue_lane(args, q):
+    """這次該排哪一隊:整套排重的;關鍵字挑出來的加總估計秒數分長短;子集與分片一律算長的。一支都沒挑到回 None(不排,馬上回報)。
+    估錯只影響排哪一隊,不影響跑不跑。"""
+    if args.suite or args.shard:
+        return q.LONG
+    if not args.keyword:
+        return q.HEAVY
+    names = [k for k in globals() if k.startswith("t_") and args.keyword in k]
+    if not names:
+        return None
+    try:
+        table = _load_durations_table()[0]
+    except ValueError:   # 表讀不懂:這裡只是估時間,當長的;要不要擋由真的用到表的那一步決定
+        return q.LONG
+    if not table:
+        return q.LONG
+    import statistics as _st
+    med = _st.median(table.values())   # 表裡沒有的(剛寫的測試)用中位數,跟 _shard_by_duration 同一個算法
+    return q.SHORT if sum(table.get(n, med) for n in names) <= q.SHORT_SECS else q.LONG
+
+
 def _full_suite_queue(args):
-    """不帶篩選條件跑整套時先跟同一台機器的推送與其他整套測試排隊(Projects/推送排隊與挑測試修復_計劃 範圍 3);回要一直留著的鎖(或 None)。
+    """跑測試之前先跟同一台機器的推送與其他測試排隊(Projects/本機測試共用名額_計劃);回要一直留著的名額(不用排回 None)。
     只在工具鏈本體、而且有 scripts/push_queue.py 時排;消費專案與沙盒副本不排、不印。排隊壞掉不擋測試。
     ★叫的時機有講究★:要在換假家目錄之前(鎖在真的家目錄才互斥得到)、設內部標記之前(標記寫在檔案最上層的話整套永遠不排)。"""
-    if args.keyword or args.suite or args.shard or args.list:
+    if args.list:
         return None
     f = Path(GRAPHCTL).resolve().parent / "push_queue.py"
     if not f.is_file() or not (f.parent.parent / "skills" / "lumos-project-notes").is_dir():
         return None
     try:
-        return _load_push_queue().acquire("整套測試")
+        q = _load_push_queue()
+        back = q.carried()
+        if back is not None:
+            return back
+        lane = _queue_lane(args, q)
+        if lane is None:
+            return None
+        what = "整套測試" if lane == q.HEAVY else "測試 " + " ".join(f"{k} {v}" for k, v in (("-k", args.keyword), ("--suite", args.suite), ("--shard", args.shard)) if v)
+        return q.queue(what, lane, load_lumos=_load_lumos_inproc)
     except Exception as e:
         print(f"排隊:排隊程式跑不起來({type(e).__name__}: {e});不排隊,照常跑完全部檢查。", file=sys.stderr)
-        return None
+        import types as _ty
+        return _ty.SimpleNamespace(fds=[], missed="排隊程式跑不起來")
 
 
 def _load_push_queue():
@@ -876,7 +906,7 @@ def _fanout_total(res, n):
     return tot, bad
 
 
-def _fanout_main(args):
+def _fanout_main(args, no_slot=""):
     """全套切成 N 片、各開子程序跑 --shard i/N(加上使用者給的 --seed、--keep-tmp、--ff),各寫一份機讀摘要;
     每片結束印一行,全部結束印總數與紅的測試名;沒寫出摘要的片算紅;各片跳過加總照單一程序的上限判。
     子程序各自一個行程群組;中斷(Ctrl-C、TERM、HUP)或開片、等片途中出任何例外,都先把已開的整組收掉。
@@ -903,7 +933,7 @@ def _fanout_main(args):
         for _i, _p, log, _t0 in procs:
             log.close()
         _fanout_untrap(prev)
-    return _fanout_report(args, res, n, work)
+    return _fanout_report(args, res, n, work, no_slot)
 
 
 def _fanout_trap():
@@ -973,7 +1003,12 @@ def _fanout_spawn(procs, n, work, extra):
                 _sig.pthread_sigmask(_sig.SIG_SETMASK, old)
 
 
-def _fanout_report(args, res, n, work):
+def _no_slot_line(why):
+    """結果摘要裡「沒排到名額就跑」的記號(測試一支都沒少;只是當時可能很擠,逾時要這樣看)。有排到、不用排都不印。"""
+    return f"\n沒排到名額就跑:{why}" if why else ""
+
+
+def _fanout_report(args, res, n, work, no_slot=""):
     """各片都結束後:加總、判跳過上限、印總數、寫合併摘要;有紅印紅的測試名與沒過的片的輸出路徑回 1,全綠刪工作目錄(沒帶 --keep-tmp)回 0。"""
     import json as _j, shutil as _sh
     tot, bad = _fanout_total(res, n)
@@ -982,10 +1017,10 @@ def _fanout_report(args, res, n, work):
               f"{', '.join(tot['skipped_names'][:20])}")
         bad.append(0)
     tail = f", {tot['skipped']} skipped(來源 repo 專用)" if tot["skipped"] else ""
-    print(f"\n{'─' * 40}\n{tot['passed']} passed, {tot['failed']} failed{tail}")
+    print(f"\n{'─' * 40}{_no_slot_line(no_slot)}\n{tot['passed']} passed, {tot['failed']} failed{tail}")
     if args.json_summary:
         try:
-            Path(args.json_summary).write_text(_j.dumps({**tot, "shard": None, "bad_shards": [x for x in bad if x], "skip_over": 0 in bad},
+            Path(args.json_summary).write_text(_j.dumps({**tot, "shard": None, "bad_shards": [x for x in bad if x], "skip_over": 0 in bad, "no_slot": no_slot},
                                                         ensure_ascii=False), encoding="utf-8")
         except OSError as e:
             print(f"  (寫不出機讀摘要:{e})", file=sys.stderr)
@@ -1137,11 +1172,16 @@ def main():
     if _chat_kind == "allow":
         _chat_guard_log("allow", _chat_snap["LUMOS_ALLOW_FULL_SUITE"])
         print(f"對話裡放行,理由:{_chat_snap['LUMOS_ALLOW_FULL_SUITE']}", file=sys.stderr)
-    _queue_lock = _full_suite_queue(_args)   # 留著這個檔案描述子就是握著鎖,整支跑完才放
+    _slot = _full_suite_queue(_args)   # 留著它就是握著名額,整支跑完才還
+    if getattr(_slot, "waited", 0) >= 1:
+        # ★等過就重新啟動自己,不會回到這裡★:測試檔、挑到的名單、耗時表、主程式都是排隊前讀的,排隊可以排到 50 分鐘;
+        # 沿用舊的,這段時間改壞了會照綠。放在這裡不放進上面那支:那支接住所有例外照常跑,換不成時不能照常
+        _slot.restart()
+    _no_slot = _slot.missed if _slot else ""
     # 從這裡起,測試裡真跑的推送掛鉤與切片子程序都不再排:外層握著鎖時會自己等自己
     _os_env.environ[_PUSH_QUEUE_HELD_ENV] = "1"
     if _fanout_wanted(_args):   # 不帶條件跑全套:預設切片同時跑(Projects/測試總檔預設切片_計劃)
-        return _fanout_main(_args)
+        return _fanout_main(_args, _no_slot)
     _now_file = Path(_args.now_file).resolve() if _args.now_file else None   # 先轉絕對路徑:測試會換工作目錄
     _run_root = _isolate_environment()
     try:
@@ -1365,11 +1405,11 @@ def main():
                 Path(_args.json_summary).write_text(_jsum.dumps(
                     {"passed": PASS, "failed": FAIL, "skipped": SKIP,
                      "failed_names": _failed_names, "skipped_names": SKIPPED_NAMES,
-                     "shard": _args.shard, "per_test": _PER_TEST, "secs": _DURATIONS}, ensure_ascii=False), encoding="utf-8")
+                     "shard": _args.shard, "per_test": _PER_TEST, "secs": _DURATIONS, "no_slot": _no_slot}, ensure_ascii=False), encoding="utf-8")
             except OSError as _e:
                 print(f"  (寫不出機讀摘要:{_e})", file=sys.stderr)
         tail = f", {SKIP} skipped(來源 repo 專用)" if SKIP else ""
-        print(f"\n{'─'*40}\n{PASS} passed, {FAIL} failed{tail}")
+        print(f"\n{'─'*40}{_no_slot_line(_no_slot)}\n{PASS} passed, {FAIL} failed{tail}")
         # ★跳過的支數要有基準線★(2026-09-06 全 repo 審視 #11 現場學到的):
         # 我把一個環境變數設錯,害一支測試找不到來源就靜默跳過——全套照樣「零紅」,
         # 是我自己去比 skip 從 0 變 1 才發現。**跑得到變跑不到=覆蓋悄悄少掉,而它不會紅。**

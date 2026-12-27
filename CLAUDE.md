@@ -105,6 +105,8 @@ python3.14 scripts/test_lumos.py -k <關鍵字>
 
 測試要用 Python 3.14 跑(系統內建的 `python3` 若是 3.9,測試總檔跑不起來;[[Projects/最低Python版本改3.14_計劃]])。關鍵字比對測試函式名(例:`-k stop_block`、`-k codex`);對照組 Codex 曾因在對話裡跑全套而超時([[Projects/Codex行為精修_計劃]] 基線)。
 
+挑幾支跑也會跟同一台機器的其他測試排隊,滿了會印在等誰、排第幾([[Systems/推送排隊]])。
+
 真的要在本機跑全套,直接 `python3.14 scripts/test_lumos.py` 不帶參數:執行器自己切成 4 片(`LUMOS_TEST_SHARDS` 調)、各開子程序同時跑再彙總,約 4-5 分鐘(不含排隊:同一台機器有別的推送或整套測試在跑時會先等);要單一程序跑才加 `--serial`(約 8 分鐘,機器忙時會拖到好幾個小時)。在對話裡跑全套一律放背景。([[Projects/測試總檔預設切片_計劃]])
 
 同一支測試要重複跑很多次、要邊加負載邊跑、或要驗「改壞了會不會紅」時,送到 GitHub 的機器跑,不要拖慢本機:`python3.14 scripts/cloud_run.py send --test <測試名> --repeat 27 --machines 3`(加 `--diff` 連還沒推送的改動一起送,`--preview` 只看會公開什麼)。送出去的內容會公開;結果只給開發看,不能當放行證據,也不能拿來取代上面的子集與下面的檢查([[Systems/雲端試跑]])。
