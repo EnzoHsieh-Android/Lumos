@@ -162,8 +162,8 @@ def _ie_err(top=None, **over):
     return m._e2e_cfg_err(_ie_cfg(**over), (top or {}).get("stability"), bool((top or {}).get("results_dirs")))
 
 
-def _ie_eval(root, m=None):
-    return _e2eg_eval(root, m=m)
+def _ie_eval(root, m=None, sha="HEAD"):
+    return _e2eg_eval(root, m=m, sha=sha)
 
 
 def _ie_set(root, msg="cfg", **over):
@@ -888,7 +888,7 @@ def t_ios_e2e_gate_no_record():
             d = _ie_eval(root, m)
             say = _tqg_say(m._cl_say_e2e_block, {"android_e2e": d})
             check(f"S14 設定檔讀不懂、{title} → 擋、講 iOS", d["status"] == "blocked" and "iOS 端到端驗收" in say and _ie_clean_words(say) == [], say)
-        say = _tqg_say(m._cl_say_e2e_block, {"android_e2e": m._e2e_gate_evaluate(root, "f" * 40)})
+        say = _tqg_say(m._cl_say_e2e_block, {"android_e2e": _ie_eval(root, m, "f" * 40)})
         check("S14 連要推的提交都讀不到 → 講 iOS", "擋下:iOS 端到端驗收——讀不到" in say and _ie_clean_words(say) == [], say)
     with tempfile.TemporaryDirectory() as td:   # 這一版刪掉驗收設定:字照主線的平台
         root = _ie_proj(td)

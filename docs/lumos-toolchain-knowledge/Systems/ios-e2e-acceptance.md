@@ -23,6 +23,7 @@ summary: |-
   WHY:截圖時明著把這支腳本用的 Xcode 交給截圖工具包 [出處:[[Projects/iOS端到端驗收_計劃]]] [因:工具包沒收到時固定用預設位置的 Xcode,裝了兩套會用到不同套] [test:t_ios_e2e_pick_simulator_ok]
   SEE:[[Systems/android-e2e-acceptance]]
   SEE:[[Projects/iOS端到端驗收_計劃]]
+  PITFALL:驗收判定的測試本機綠、線上紅 [出處:2026-12-27 合併請求的線上檢查] [根因:環境裡有 CI 標記時,判定回「只在本機推送時判」就結束,測試直接呼叫判定函式、沒先拿掉標記] [觸發:測試在行程內直接呼叫驗收的判定函式] [不適用:測的就是線上環境該怎麼回] [修法:走共用的 _ie_eval,它會先拿掉標記;要判別的提交就給它提交編號] [test:t_ios_e2e_gate_no_record]
 verified_by:
   - "[[Verification/2026-12-27_iOS端到端驗收在模擬器上實跑]]"
 ---

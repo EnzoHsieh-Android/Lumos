@@ -70,7 +70,7 @@ def _e2eg_check(root, *args, env=None):
     return r.returncode, d
 
 
-def _e2eg_eval(root, budget=None, env=None, m=None):
+def _e2eg_eval(root, budget=None, env=None, m=None, sha="HEAD"):
     """在行程內跑判定本體(預算照安全證據閘的做法用參數給,不經環境變數)→ 結果 dict。env:暫時加進 os.environ 的變數。"""
     import os
     m = m or _load_lumos()   # m:測試替換過函式的那一份(_load_lumos 每次載入新的一份)
@@ -79,7 +79,7 @@ def _e2eg_eval(root, budget=None, env=None, m=None):
         for k in ("CI", "GITHUB_ACTIONS", "LUMOS_SKIP_ANDROID_E2E"):
             os.environ.pop(k, None)
         os.environ.update(env or {})
-        return m._e2e_gate_evaluate(root, "HEAD", pushed_branch="feat", budget=budget)
+        return m._e2e_gate_evaluate(root, sha, pushed_branch="feat", budget=budget)
     finally:
         for k, v in saved.items():
             if v is None:
