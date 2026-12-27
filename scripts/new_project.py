@@ -591,7 +591,7 @@ ITEMS = (
     _i("單一測試怎麼跑", "改壞了合約或條款綁的測試", "測試本身寫得好不好", f"在 {CONFIG} 寫 test.run_cmd",
        _tests_state, ("file:config.json", "known:bound-tests"), write=_write_config),
     _i("秘密掃描", "推上去的提交裡的金鑰、權杖、連線字串", "自己拼湊的密碼;UTF-16、二進位、太大的檔與合併時才寫進去的內容(那次會列成幾項沒查到)。"
-       "掃描工具另外照檔名整支略過一批檔,裡面有金鑰也不會說,也不算進沒查到的項數:"
+       "掃描工具另外照檔名整支略過一批檔,裡面有金鑰也不擋,只會點名並算進沒查到的項數:"
        "圖片(.png、.svg 等)、PDF、Office 文件、.bin 與執行檔、套件鎖定檔(package-lock.json、go.sum 等)、node_modules、gradlew(清單在工具自己的預設設定裡,會隨版本變)", f'在 {CONFIG} 寫 "secret_scan": {{"gate": "block"}}',
        _tool_gate("secret_scan", "secret-scan", "gitleaks", "brew install gitleaks", ("content_commits",)), ("gate:secret-scan", "key:secret_scan", "known:secret-scan")),
     _i("C# 規則包", "空的例外處理這類看一支檔就知道的寫法", "要看型別或整個專案才知道的", "手冊:csharp-idioms 的〈檢查閘接法〉",

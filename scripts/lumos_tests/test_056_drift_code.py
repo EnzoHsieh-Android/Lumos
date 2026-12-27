@@ -934,7 +934,7 @@ def _module_level_re_compiles(tree):
         f = getattr(node, "func", None)
         if (isinstance(node, _ast.Call) and isinstance(f, _ast.Attribute) and f.attr == "compile"
                 and isinstance(f.value, _ast.Name) and f.value.id == "re" and node.args
-                and isinstance(node.args[0], _ast.Constant) and isinstance(node.args[0].value, str)):
+                and isinstance(node.args[0], _ast.Constant) and isinstance(node.args[0].value, (str, bytes))):
             out.append((node.lineno, node.args[0].value))
         stack.extend(_ast.iter_child_nodes(node))
     return out
@@ -945,18 +945,20 @@ def t_lumos_module_level_regex_loads_on_old_python():
     re.compile 不能用 3.11 才有的寫法(佔有式量詞 *+ ++ ?+ {m,n}+、原子群組 (?>…));那種正規式要等第一次用到才編(_lazy_re)。
     這條不靠機器上有沒有舊版直譯器(t_lumos_old_python_reexec_or_explain 在沒有舊版的機器與 CI 上驗不到):直接解析原始碼,
     把模組層(函式本體以外)每一支字面 re.compile 的 pattern 交給正規式剖析器,看裡面有沒有那兩種節點。
-    應抓到的錯:模組層直接 re.compile 一支佔有式量詞的 pattern(2026-10-20 _C_STRIP_RE、_RAW_TITLE_RE 就是)→ ①紅;pattern 用 + 拼出來(2026-12-16 _SO_TOK_RE 就是,① 看不到)→ ②紅;直接編在 TEST_PROFILES 裡 → ③紅。"""
+    應抓到的錯:模組層直接 re.compile 一支佔有式量詞的 pattern(2026-10-20 _C_STRIP_RE、_RAW_TITLE_RE 就是)→ ①紅;pattern 用 + 拼出來(2026-12-16 _SO_TOK_RE 就是,① 看不到)→ ②紅;直接編在 TEST_PROFILES 裡 → ③紅;
+    位元組型的 pattern(rb"…",2026-12-25 選擇點看 Swift 那支就是,原本只看文字型所以漏掉)→ ①②紅。"""
     import ast as _ast
     # 剖析器真的認得出新寫法(不然 ① 永遠綠);字元類裡的 *+ 不算
     check("⓪剖析器認得佔有式量詞與原子群組", _re_has_new_syntax(r"a*+") and _re_has_new_syntax(r"(?>a)")
           and _re_has_new_syntax(r"(?:x|[^y]++)z") and _re_has_new_syntax(r"(a{1,3}+)") is True
-          and _re_has_new_syntax(r"^[-*+]\s+(a|b)*") is False, "")
+          and _re_has_new_syntax(r"^[-*+]\s+(a|b)*") is False
+          and _re_has_new_syntax(rb"a*+") is True, "")
     found = _module_level_re_compiles(_ast.parse(Path(GRAPHCTL).read_text(encoding="utf-8")))
     offenders = [f"第 {ln} 行" for ln, pat in found if _re_has_new_syntax(pat)]
     check("①模組層的 re.compile 沒有 3.11 才有的寫法", len(found) > 50 and not offenders, f"掃到 {len(found)} 支;違規:{offenders}")
     # ① 只看得到直接寫死的 pattern;用 + 或變數拼出來的要看載入之後的成品
     made = {n: v.pattern for n, v in vars(_load_lumos_inproc()).items() if isinstance(v, re.Pattern)}
-    joined = sorted(n for n, pat in made.items() if isinstance(pat, str) and _re_has_new_syntax(pat))
+    joined = sorted(n for n, pat in made.items() if _re_has_new_syntax(pat))
     check("②拼接出來的模組層正規式也沒有 3.11 才有的寫法", len(made) > 50 and not joined, f"看了 {len(made)} 支;違規:{joined}")
     # 直接編在測試設定對照表裡的,② 看不到(不是模組層的名字)
     profs = {n: p["method_re"] for n, p in _load_lumos_inproc().TEST_PROFILES.items()}
@@ -1366,17 +1368,18 @@ def _ci_split_action(text):
 
 
 def _ci_test_tools_problems(ci, action):
-    """prep、shards 都用同一份共用動作裝五支工具、沒有誰自己另抄一份 → 問題清單(空=全過)。"""
+    """prep、shards、gates(秘密掃描)都用同一份共用動作裝五支工具、沒有誰自己另抄一份 → 問題清單(空=全過)。"""
     out, name, use = [], "裝測試要用的外部工具", "        uses: ./.github/actions/test-tools"
     jobs = _ci_job_steps(ci)
     want = {"prep": (f"      - name: {name}\n        if: steps.suite.outputs.suite == 'docs'\n{use}", "純文件推送的文件子集"),
-            "shards": (f"      - name: {name}\n{use}", "全套的這幾份(${{ matrix.shards }} / 共 ${{ env.SHARD_TOTAL }} 份)")}
+            "shards": (f"      - name: {name}\n{use}", "全套的這幾份(${{ matrix.shards }} / 共 ${{ env.SHARD_TOTAL }} 份)"),
+            "gates": (f"      - name: {name}\n{use}\n        with:\n          only: gitleaks", "secret scan (合進主線的提交不准帶金鑰)")}
     for job, (step, runs) in want.items():
         order = jobs[job + "#order"]
         if jobs[job].get(name) != step:
             out.append(f"{job} 沒有用共用動作裝工具,或條件不對:{jobs[job].get(name)}")
         elif runs not in order or order.index(name) > order.index(runs):
-            out.append(f"{job} 的工具沒裝在跑測試之前")
+            out.append(f"{job} 的工具沒裝在要用的那一步之前")
     if "gh release download" in ci or "ast-grep-cli" in ci:
         out.append("ci.yml 又自己抄了一份工具安裝")
     steps, order = _ci_split_action(action)
@@ -1388,7 +1391,7 @@ def _ci_test_tools_problems(ci, action):
 
 def t_ci_yml_test_tools_in_sync():
     """[[Systems/bound-tests-gate]] 純文件推送時 CI 只在 prep 工作跑文件子集,裡面有要外部工具的測試;prep 沒裝就紅(2026-11-08 #178 合併後主線紅 3 支)。
-    2026-12-25 起五支工具的安裝只寫在共用動作一份,守:prep(只在 docs 時)與 shards 都用它、都排在跑測試之前、ci.yml 沒有另抄一份、動作裡五支都在。
+    2026-12-25 起五支工具的安裝只寫在共用動作一份,守:prep(只在 docs 時)、shards 與 gates 都用它、都排在要用的那一步之前、ci.yml 沒有另抄一份、動作裡五支都在。
     翻紅釘:prep 或 shards 不用它、prep 改錯 if、搬到跑測試之後、又在 ci.yml 抄一份、動作少一支或少寫 shell → 紅。"""
     print("t_ci_yml_test_tools_in_sync")
     _need_src(".github/workflows/ci.yml", ".github/actions/test-tools/action.yml")
@@ -1397,12 +1400,13 @@ def t_ci_yml_test_tools_in_sync():
     probs = _ci_test_tools_problems(ci, action)
     check("真的檔沒問題", not probs, "\n".join(probs))
     use = "        uses: ./.github/actions/test-tools\n"
-    a, b, c = ci.split(use)
+    a, b, c, d = ci.split(use)
     step = "      - name: 裝測試要用的外部工具\n        if: steps.suite.outputs.suite == 'docs'\n" + use
     cut = action.index("    - name: 裝釘版本的 oasdiff")
     for label, bad_ci, bad_action in (
-        ("prep 不用共用動作", a + "        run: true\n" + b + use + c, action),
-        ("shards 不用共用動作", a + use + b + "        run: true\n" + c, action),
+        ("prep 不用共用動作", a + "        run: true\n" + b + use + c + use + d, action),
+        ("shards 不用共用動作", a + use + b + "        run: true\n" + c + use + d, action),
+        ("gates 不用共用動作", a + use + b + use + c + "        run: true\n" + d, action),
         ("prep 的 if 改錯", ci.replace(step, step.replace("'docs'", "'full'")), action),
         ("prep 裝在跑測試之後", ci.replace(step, "").replace("  shards:\n    needs: prep", step + "  shards:\n    needs: prep"), action),
         ("ci.yml 又抄一份", ci.replace(step, step + "      - name: 裝釘版本的 ast-grep\n        run: python -m pip install --quiet ast-grep-cli==0.51.1\n"), action),

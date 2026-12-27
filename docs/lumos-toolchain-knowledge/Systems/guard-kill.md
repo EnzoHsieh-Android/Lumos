@@ -125,6 +125,7 @@ summary: |-
   WHY:Swift 的壞法時限跟這棵隔離樹量過最久的基準取大,逾時時連子孫程序一起收 [出處:[[Projects/iOS改動選擇點_計劃]]] [因:只有第一支測試的基準含冷編譯,後面的很短、壞法重編很久;Xcode 的編譯程序各自另開群組,沒收掉會繼續寫同一個建置資料夾、弄壞下一個壞法] [不選:每個壞法開新的建置資料夾(每次都冷編譯)] [applies:Swift 平台] [test:t_sw_choice_timeout_and_single]
   WHY:隔離工作樹裡跑 Swift 測試時,建置資料夾放在那棵樹旁邊、收尾一起刪;靠隔離樹登記表認,殺傷力驗證與修正關卡共用同一處 [出處:[[Projects/iOS改動選擇點_計劃]]] [因:不指定時 Xcode 照工作目錄在使用者資料夾留一個,每跑一次多一個] [不選:替執行合約測試的函式加參數(每個呼叫端都要記得傳)] [applies:Swift 平台] [test:t_sw_choice_derived_data]
   WHY:雲端試跑的改壞測試驗證不走 guard kill,判得比這裡嚴(例外、逾時、編不過都不算抓到) [出處:[[Projects/雲端試跑_計劃]]] [因:那邊是臨時指定、在雲端重複多次,不寫配方也不記殺傷力帳本] [不選:共用歸因函式]
+  WHY:選擇點帳各處的編號改成 CHOICE- 加 8 個小寫十六進位字,舊帳不改、新舊都讀得懂 [出處:[[Projects/Lumos自己打開秘密掃描_計劃]] 範圍 2] [因:原本 16 個十六進位字會被秘密掃描當成金鑰] [不選:替舊格式寫放行規則] [test:t_record_id_new_format] [test:t_record_id_old_and_new_readable]
   SEE:[[Systems/推送排隊]]
   WHY:排隊中設定或那篇筆記被動過就擋下叫人重跑,改了別的檔照常 [出處:[[Projects/本機測試共用名額_計劃]]] [因:壞法與設定是排隊前讀的;程式與測試在隔離樹裡,領到之後才從提交取,不受影響] [test:t_slots_changed_while_waiting]
   WHY:選擇點給的壞法,排隊中提交變了就擋下叫人重跑 [出處:代碼審 code-本機測試共用名額 r4] [因:那些壞法是照排隊前的提交算的,照跑會把新提交的結果記在舊提交名下] [test:t_slots_changed_reason_shown]

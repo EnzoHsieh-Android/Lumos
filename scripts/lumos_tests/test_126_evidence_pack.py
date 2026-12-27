@@ -905,7 +905,7 @@ def t_evidence_gate_reads_fork_point():
 # ---------------------------------------------------------------------------
 # 代碼審 code-秘密掃描JSON與證據包修補 r1 修補(2026-12-12):看不到的範圍、--out 超長、開關讀可信版本、測試缺口、強制結束殘骸
 # ---------------------------------------------------------------------------
-_SS_UNSEEN_ZERO = {"utf16": 0, "nul": 0, "unread": 0, "merges": 0, "waived": 0}
+_SS_UNSEEN_ZERO = {"utf16": 0, "nul": 0, "unread": 0, "merges": 0, "skipped_name": 0, "unfinished": 0, "waived": 0}
 
 
 def _ss_json_obj(out):
@@ -960,7 +960,7 @@ def t_ss_group_waived_split():
 
 
 def t_secret_scan_json_unseen():
-    """[甲] secret-scan --json 多帶 unseen{utf16, nul, unread, merges, waived}(只有筆數):人讀模式「看不到」那幾行提醒的同一份資料。
+    """[甲] secret-scan --json 多帶 unseen{utf16, nul, unread, merges, skipped_name, unfinished, waived}(只有筆數):人讀模式「看不到」那幾行提醒的同一份資料。
     乾淨的 UTF-8 檔各欄是 0;UTF-16 檔、含 NUL 的檔、太大沒讀的檔、只有合併提交、已放行的命中各造一次,對應那一欄是筆數;
     hits 照舊五欄。另用真 gitleaks 造 UTF-16 檔(裡面有金鑰)跑一次:status scanned、hits 空、unseen.utf16 是 1,證據包 secret-scan 列記部分沒檢查。
     應抓到的錯:--json 只剩 status 與 hits(看不到的範圍被丟掉)、某一欄沒接或接錯、放行的命中連筆數都沒有。"""
@@ -1074,6 +1074,8 @@ def t_evidence_pack_secret_unseen_partial():
               row == {"source": "secret-scan", "state": "partial", "detail": f"掃完,0 筆命中;沒看到:{word}"}, str(row))
     row, _i = src("scanned", dict(zero, utf16=1, merges=2))
     check("甲 兩欄非零 → 兩項都列、照固定順序", row.get("detail") == "掃完,0 筆命中;沒看到:UTF-16 檔 1 支、合併提交 2 筆沒掃", str(row))
+    row, _i = src("scanned", dict(zero, unfinished=1, merges=2))
+    check("甲 有命中但沒掃完 → 詳情不說「掃完」", row.get("detail") == "沒掃完,已抓到 0 筆命中;沒看到:合併提交 2 筆沒掃、另外沒掃完" and row["state"] == "partial", str(row))
     row, _i = src("nothing", dict(zero, merges=2))
     check("甲 nothing、merges=2(只有合併提交)→ 部分沒檢查", row == {"source": "secret-scan", "state": "partial",
                                                            "detail": "沒有要掃的提交;沒看到:合併提交 2 筆沒掃"}, str(row))
