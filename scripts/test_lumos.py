@@ -72,8 +72,13 @@ def _reads_main_source(src):
 
 
 def _reads_suite_source(src):
-    """這支測試是不是把測試總檔的原文讀進來掃:走 _suite_text(),或自己照路徑讀那支檔。"""
-    return "_suite_text()" in src or _reads_whole_file(src, _KEYS_SELF_PATH, _KEYS_SELF_PATH)
+    """這支測試是不是把測試總檔的原文讀進來掃:走 _suite_text()、逐一列出真的分檔資料夾,或自己照路徑讀那支檔。"""
+    return "_suite_text()" in src or _reads_each_part(src) or _reads_whole_file(src, _KEYS_SELF_PATH, _KEYS_SELF_PATH)
+
+
+def _reads_each_part(src):
+    """這支測試是不是逐一列出真的分檔資料夾。"""
+    return "_SUITE_DIR.glob(" in src
 
 
 def _reads_whole_file(src, at, saved):
@@ -90,7 +95,8 @@ def _reads_whole_file(src, at, saved):
 
 def _keys_suite_select(tests, keys, cap=0.3, table=None):
     """挑出跟這次改動有關的測試(keys:改到的頂層函式名/子命令名/檔名/資料夾名),排順序、設時間上限。回 (選中的測試, 說明 dict)。
-    分三類依序收(Projects/推送排隊與挑測試修復_計劃 範圍 5):①名字就在 keys 裡的 ②改到主程式或測試總檔時,直接讀那支檔原文的守衛(有自己的配額)
+    逐一讀真的分檔資料夾的守衛最先收(改到分檔時;只有整套一起看才會紅,而且只有幾支),改到的測試再多也擠不掉。
+    其餘分三類依序收(Projects/推送排隊與挑測試修復_計劃 範圍 5):①名字就在 keys 裡的 ②改到主程式或測試總檔時,直接讀那支檔原文的守衛(有自己的配額)
     ③原始碼整字提到任何一個關鍵字的:0.2 秒以內的先收,其餘提到的名字越少測試用的越先。同級快的先、再照名字;放不下的跳過、續試下一支;排最前面那支一定收。
     一個關鍵字選中超過 cap 的測試就當它太泛、整個丟掉(併發席 r1:改到 check 這種名字會選中全部,單行程跑比全套分片還慢)。
     每一片都各自算一次,所以同樣的輸入一定要挑出同一批(不看時鐘、不看上次結果)。"""
@@ -131,10 +137,11 @@ def _keys_suite_select(tests, keys, cap=0.3, table=None):
         picked.append(n)
         used += secs[n]
         return True
-    for n in sorted(own, key=fast):
+    first = {n for n, src in srcs if me and _reads_each_part(src)}
+    for n in [*sorted(first, key=fast), *sorted(set(own) - first, key=fast)]:
         _take(n)
     quota = 0.0
-    for n in sorted(src_guards, key=fast):
+    for n in sorted(set(src_guards) - first, key=fast):
         if picked and quota + secs[n] > _KEYS_SOURCE_BUDGET:
             late.append(n)
         elif _take(n):
