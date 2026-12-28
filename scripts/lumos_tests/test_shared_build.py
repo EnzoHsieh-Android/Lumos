@@ -311,7 +311,7 @@ def t_shared_build_bad_copy_ignored():
             r = b.run(b.on, "-c", level, b.prog, opt)
             check(f"S3 匯入時指定最佳化等級 {opt} → 拿到照那個等級編的", r == (0, kept + "\n", ""), r)
         ask = (f"import sys; sys.path.insert(0, {str(Path(b.mod.__file__).parent)!r}); import pathlib, shared_build as s; data = pathlib.Path({str(b.prog)!r}).read_bytes()\n"
-               f"for version in (sys.version, '3.99.0 (fake)'): sys.version = version; print(s._pick({str(b.where)!r}, data, 'x') is not None)")
+               f"for version in (sys.version, '3.99.0 (fake)'): sys.version = version; print(s.pick({str(b.where)!r}, data, 'x') is not None)")
         r = b.run(b.off, "-c", ask)
         check("S3 同一版 Python 認得這份,別的版本不認", r == (0, "True\nFalse\n", ""), r)
         plain = (f"import sys; sys.path.insert(0, {str(Path(b.mod.__file__).parent)!r}); import shared_build as s; sys.modules['_hashlib'] = None; print(s._digest(b'abc'), sys.modules['_hashlib'])\n"
@@ -475,7 +475,7 @@ def t_shared_build_runner_stays_off():
 
 
 def t_shared_build_only_inside_run():
-    """[S6] 共用只活在一輪測試裡:掛鉤、流程檔、主程式都不碰它;外面繼承來、指向別輪共用檔的環境變數不會留著。
+    """[S6] 測試的共用只活在一輪測試裡:掛鉤、流程檔、主程式都不碰它(唯讀查詢的啟動檔另外借用編與認的函式,不靠這個環境變數);外面繼承來、指向別輪共用檔的環境變數不會留著。
     翻紅釘:掛鉤裡設了環境變數 → 第一條紅;執行器不清繼承值 → 帶 -k 那條紅。"""
     import shutil as _sh
     b = _SbBox()

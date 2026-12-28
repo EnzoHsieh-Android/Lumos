@@ -1639,6 +1639,8 @@ def t_impact_hook_find_lumos_real():
         # 驗 3:如果 which 找得到 lumos,應優先回傳 which 的結果
         which_result = _shutil.which("lumos")
         if which_result is not None:
+            # 裝過新入口的機器:PATH 上那支是入口檔,掛鉤要回它指到的原檔(Projects/唯讀查詢讀編好的主程式_計劃)
+            which_result = _load_lumos()._entry_main(which_result) or which_result
             check("impact_hook_find_lumos_real: 優先回傳 which('lumos') 結果",
                   Path(result).resolve() == Path(which_result).resolve(),
                   f"expected which={which_result!r}, got {result!r}")
