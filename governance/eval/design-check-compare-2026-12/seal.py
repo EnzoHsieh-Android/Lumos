@@ -92,7 +92,8 @@ def main(op, d, *a):
         with open(a[0]) as f:
             saved = json.load(f)
         ok = match(saved, now)
-        print("指紋相同" if ok else "指紋不同", f"(封存 {len(saved.get('sha256', saved))} 檔,這個資料夾 {len(now)} 檔)")
+        partial = "都在封存清單上(只列指紋的清單看不出少了哪一檔,檔數自己對)" if isinstance(saved.get("sha256"), list) else "相同"
+        print("指紋" + partial if ok else "指紋不同", f"(封存 {len(saved.get('sha256', saved))} 檔,這個資料夾 {len(now)} 檔)")
         return not ok
     else:
         raise SystemExit(f"沒有 {op} 這個用法")

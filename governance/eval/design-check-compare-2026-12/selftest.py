@@ -304,6 +304,27 @@ def check_drift(ok):
     ok("被文字撐大的容器不列寬度", drift.drift(tag, wider) == [])
 
 
+def check_drift_sweep(ok):
+    """拿真的第一版設計稿,每個節點逐一搬動、改大小,改版清單都要列出它。唯一例外寫明在這裡。"""
+    here = os.path.dirname(os.path.abspath(__file__))
+    with open(f"{here}/screen.json") as f:
+        frames = table.build(f"{here}/design/v1", json.load(f))["frames"]
+    missed = set()
+    for N in frames.values():
+        for k, c in N.items():
+            for i, name in enumerate(("右移", "下移", "變寬", "變高")):
+                if k == "screen" or (c["type"] == "TEXT" and i > 1):
+                    continue  # 文字框的大小跟著字走,不是標準
+                b = copy.deepcopy(N)
+                for q in N:
+                    if q == k or (i < 2 and judge.inside(q, k, N)):
+                        b[q]["box"][i] += 6
+                if k not in {x["node"] for x in drift.drift({"frames": {"s": N}}, {"frames": {"s": b}})}:
+                    missed.add((name, k.split(".")[-1]))
+    # 標籤、排序、主按鈕:裡面有字、左右又有別的元件,判定程式也不量它們的寬
+    ok(f"改版:逐節點搬動 {sorted(missed)}", missed == {("變寬", "tag"), ("變寬", "sort"), ("變寬", "button")})
+
+
 def main():
     fail = []
 
@@ -337,6 +358,7 @@ def main():
     check_judge(ok)
     check_inputs(ok)
     check_drift(ok)
+    check_drift_sweep(ok)
     # 判定表:每種組合剛好一個結論,而且造假的「通過」會被擋
     seen = set()
     for a, b_, n, wa, wb, bw, both, f in itertools.product((17, 20, 24), (17, 20, 24), (14, 20), (0, 2, 3), (0, 3), (0, 1), (0, 3), (True, False)):

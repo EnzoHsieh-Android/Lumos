@@ -33,9 +33,9 @@ def anchors(N):
         if kids:
             b = max(N[q]["box"][1] + N[q]["box"][3] for q in kids)
             a["bottomPad"] = round(y + h - b, 1)
-            fills = u is None and left is None and abs(P[0] + P[2] - x - w - (x - P[0])) < 0.1
-            if fills or not has_text(k, N):
-                a["fixed"] = True  # 寬度算標準:被文字撐大的容器不算標準;左右留一樣寬、撐滿父層的才算
+            beside = lf or any(N[q]["box"][0] >= x + w - 0.5 and min(y + h, N[q]["box"][1] + N[q]["box"][3]) - max(y, N[q]["box"][1]) > 1 for q in sib)
+            if not beside or not has_text(k, N):
+                a["fixed"] = True  # 跟判定程式同一條規則:裡面有字、旁邊又有別的元件的容器,寬度跟著字走,不算標準
         elif c["type"] != "TEXT":
             a["size"] = [w, h]
         out[k] = a
@@ -91,7 +91,12 @@ def drift_state(state, A, B, out):
                 continue
             (qa, va), (qb, vb) = x[f], y[f]
             gone = (qa and qa not in b) or (qb and qb not in a)  # 鄰居被刪或新增:算在那一項
-            if abs(va - vb) > 0.5 and not gone and qa == qb and not (f == "left" and a[k]["sample"] is False and qa and a[qa]["type"] == "TEXT"):
+            if (
+                abs(va - vb) > 0.5
+                and not gone
+                and qa == qb
+                and not (f == "left" and a[k]["sample"] is False and qa and a[qa]["type"] == "TEXT" and abs(x["right"] - y["right"]) <= 0.5)
+            ):
                 add(k, "spacing." + f, va, vb)
         if "bottomPad" in x and abs(x["bottomPad"] - y.get("bottomPad", 0)) > 0.5:
             add(k, "spacing.bottom", x["bottomPad"], y.get("bottomPad"))
