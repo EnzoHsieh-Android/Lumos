@@ -4,13 +4,18 @@ import json, os, sys, time
 from concurrent.futures import ProcessPoolExecutor
 import judge
 
+def blank(e, b):
+    """畫面範圍內逐點相同(不看狀態列的時鐘)。只用來找「沒改壞的題」。"""
+    x, y = (judge.cut(q, q["nodes"]["screen"]["frame"]) if "screen" in q["nodes"] else None for q in (e, b))
+    return bool(x and y) and x.size == y.size and judge.ImageChops.difference(x, y).getbbox() is None
+
 def one(a):
     root, case, state, table, cfg, plan, basecase = a
     e, b = judge.load(f"{root}/{case}-{state}"), judge.load(f"{root}/{basecase}-{state}")
     t0 = time.perf_counter(); tab, unk = judge.table_check(e, table, cfg, state); t1 = time.perf_counter()
     crop = {str(t): judge.crop_check(e, b, plan[state], t) for t in (99, 99.5, 99.9)}; t2 = time.perf_counter()
     r = {"table": tab, "unknown": unk, "crop": crop["99.5"], "crop99": crop["99"], "crop99.9": crop["99.9"], "now": judge.now_check(e, b, table, cfg, state),
-         "ms": {"table": (t1 - t0) * 1000, "crop3": (t2 - t1) * 1000}, "collect_ms": e.get("ms", {}), "identical": open(f"{root}/{case}-{state}/tree.txt").read() == open(f"{root}/{basecase}-{state}/tree.txt").read() and e["img"].size == b["img"].size and judge.ImageChops.difference(e["img"], b["img"]).getbbox() is None}
+         "ms": {"table": (t1 - t0) * 1000, "crop3": (t2 - t1) * 1000}, "collect_ms": e.get("ms", {}), "identical": open(f"{root}/{case}-{state}/tree.txt").read() == open(f"{root}/{basecase}-{state}/tree.txt").read() and blank(e, b)}
     return case, state, r
 
 def main(root, table, cfg, plan, dst, base="BASE", only=""):

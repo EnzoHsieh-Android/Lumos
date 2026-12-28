@@ -1,0 +1,12 @@
+"""封存後加的一步:核對席判定「畫面沒錯」的紅,不改檢查來吸收,已經各算一處誤擋(facts 的 base_wrong)。
+計分時把正確版本來就有的同一情境、同一節點、同一種紅從每個版本扣掉,不然每一題都會因為它而「紅了」。
+用法: known.py <發現.json> <正確版名稱> <輸出.json>"""
+import json
+import sys
+
+r = json.load(open(sys.argv[1])); base = r[sys.argv[2]]; n = 0
+for c in r.values():
+    for s, v in c.items():
+        have = {(x["node"], x["field"]) for x in base[s]["table"]}; keep = [x for x in v["table"] if (x["node"], x["field"]) not in have]
+        n += len(v["table"]) - len(keep); v["table"] = keep
+json.dump(r, open(sys.argv[3], "w"), ensure_ascii=False, indent=1); print("扣掉", n, "條;正確版本來就有", {s: [(x["node"], x["field"]) for x in v["table"]] for s, v in json.load(open(sys.argv[1]))[sys.argv[2]].items() if v["table"]})
