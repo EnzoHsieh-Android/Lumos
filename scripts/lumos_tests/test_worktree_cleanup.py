@@ -27,7 +27,6 @@ def _wtc_admin(tree):
     return Path(_wtc_g(tree, "rev-parse", "--absolute-git-dir").stdout.strip())
 
 
-# 三個 with 用的輔助都拆成「步驟」加一層:裝飾器直接放在最外層,查沒定義名稱的測試(t_tsplit_no_undefined_names)會把標準庫自己的名字算成這裡的
 def _wtc_user_steps(root):
     home = Path(tempfile.mkdtemp(prefix="gctl-wtc-user-"))
     tree, keep, legacy = home / "usb" / "w", home / "usb" / "keep", home / "lumos-kill-ab12cd34" / "wt"
