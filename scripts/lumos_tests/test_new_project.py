@@ -958,7 +958,8 @@ def t_newproj_table_spawns_only_listed():
     或叫了別的程式;不靠一種一種模擬,漏模擬的也抓得到。"""
     print("t_newproj_table_spawns_only_listed")
     from collections import Counter
-    git, safe, probe = ("git", "-C", "<專案>"), ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "diff.external="), ("-c", _load_lumos()._PY_PROBE)
+    m = _load_lumos()
+    git, safe, probe = ("git", "-C", "<專案>"), tuple(m._git_untrusted_c()), ("-c", m._PY_PROBE)      # 防護清單有哪幾項,另一支逐字釘住(t_lwt_r2_untrusted_single_source)
     mine = {(*git, *safe, "rev-parse", "HEAD")}      # 現在的提交編號:只解析參照,不讀那個提交
     upper = {(*git, "config", "core.hooksPath"),      # 掛鉤接到哪:只讀設定檔
              (*git, "rev-parse", "--path-format=absolute", "--git-common-dir"),      # git 資料夾在哪:不讀索引與物件

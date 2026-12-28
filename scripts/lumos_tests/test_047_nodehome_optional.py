@@ -857,7 +857,7 @@ def t_nodehome_optional_test_tree_capture_failure():
             shim = ("import runpy,sys,json\n"
                     f"ns=runpy.run_path({GRAPHCTL!r});g=ns['main'].__globals__;original=g['_nodehome_git'];fired=[]\n"
                     "def git(root,*args,**kwargs):\n"
-                    "    if args==('write-tree',):fired.append(list(args));return None\n"
+                    "    if 'write-tree' in args:fired.append(['write-tree']);return None\n"
                     "    return original(root,*args,**kwargs)\n"
                     "g['_nodehome_git']=git\n"
                     f"sys.argv=[{GRAPHCTL!r},'home','check','--staged','--repo',{str(root)!r}]\n"

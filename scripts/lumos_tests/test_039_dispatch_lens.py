@@ -655,12 +655,12 @@ def t_spec_freeze_out_only_review_reports():
 
 def t_lumos_inproc_main_keeps_git_entry_env():
     """[代碼審 r2 通才3] 測試行程內呼叫 lumos 的 main() 之後,入口改的 git 變數照呼叫前的樣子(執行器每支測試前後存回);
-    執行器存回的變數清單等於 lumos main() 入口實際改的那幾個(從原始碼讀,入口多改一個就紅)。判準來源:通才席指出十幾處行程內 m.main()。
+    執行器存回的變數清單等於 lumos main() 入口實際改的那幾個(跑完入口問它記了哪些,入口多改一個就紅)。判準來源:通才席指出十幾處行程內 m.main()。
     這支自己改的變數不另寫存回:執行器已用 _keep_lumos_entry_env 包住每一支測試(代碼審 r3 架構3:原本這裡手寫第三份存回)。"""
-    import re as _re
-    src = Path(GRAPHCTL).read_text(encoding="utf-8")
-    body = src[src.index("\ndef main():"):][:1500]
-    touched = set(_re.findall(r'os\.environ(?:\["|\.pop\(")(GIT_[A-Z_]+)', body))
+    clean = {k: v for k, v in _os_mod.environ.items() if not k.startswith("GIT_")}
+    code = "import os\nprint(*sorted({k for k in {*WAS, *os.environ} if WAS.get(k) != os.environ.get(k) and k.startswith('GIT_')}))\n"
+    dirty = dict(clean, GIT_DIFF_OPTS="-u3", GIT_EXTERNAL_DIFF="/bin/true")   # 入口是把它們拿掉,要先有才看得出來
+    touched = set(_lumos_entry_probe(f"WAS = {dirty!r}\n" + code, dirty).stdout.split())
     check("執行器存回的清單等於入口改的變數", touched and set(_LUMOS_ENTRY_ENV) == touched, f"{sorted(touched)} vs {_LUMOS_ENTRY_ENV}")
     m = _load_lumos_inproc()
     _os_mod.environ.pop("GIT_NO_REPLACE_OBJECTS", None)
@@ -678,7 +678,7 @@ def t_lumos_inproc_main_keeps_git_entry_env():
     finally:
         sys.argv = old_argv
     after = {k: _os_mod.environ.get(k) for k in _LUMOS_ENTRY_ENV}
-    check("行程內呼叫 main 之後,四個 git 變數照呼叫前", after == before, f"{before} -> {after}")
+    check("行程內呼叫 main 之後,那幾個 git 變數照呼叫前", after == before, f"{before} -> {after}")
     seen = {}
 
     def probe():

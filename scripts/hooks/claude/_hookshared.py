@@ -189,6 +189,8 @@ def _safe_path(p) -> str:
 _GIT_UNSAFE_CONFIG = (
     "core.fsmonitor",   # r1 資安席:值會被當成指令執行,查工作樹狀態時觸發
     "diff.external",    # r2 資安複審:值會被當成指令執行,主程式逐檔比對差異時觸發
+    # 簽章相關:鉤子只讀,用不到簽章程式,一律關掉
+    "log.showSignature", "gpg.program", "gpg.openpgp.program", "gpg.x509.program", "gpg.ssh.program",
 )
 
 
@@ -197,7 +199,11 @@ def _harden_git_env() -> None:
 
     用環境變數而不是逐個呼叫點加參數:版本控制會把它當成命令列上的 -c 參數,
     ★子行程一律繼承★,所以主程式內部的呼叫也涵蓋得到(實測驗過)。
-    同名鍵已存在時採後值優先,所以附加在尾端是安全的(r2 資安複審實測驗過)。"""
-    want = " ".join("'%s='" % k for k in _GIT_UNSAFE_CONFIG)
+    同名鍵已存在時採後值優先,所以附加在尾端是安全的(r2 資安複審實測驗過)。
+    ★跟主程式入口相同的只有 git 設定項★:入口另外處理的替身、嫁接歷史與差異環境變數這裡不管,鉤子不靠它們做判定。"""
+    # 多的三項:看差異不順手改寫索引(配 GIT_OPTIONAL_LOCKS)、子模組差異固定用簡短寫法、合併提交固定逐個上一版比(git 的預設值)
+    want = " ".join("'%s'" % kv for kv in (*(k + "=" for k in _GIT_UNSAFE_CONFIG), "diff.autoRefreshIndex=", "diff.submodule=short", "log.diffMerges=separate"))
     cur = os.environ.get("GIT_CONFIG_PARAMETERS", "")
     os.environ["GIT_CONFIG_PARAMETERS"] = (cur + " " + want).strip()
+    os.environ["GIT_OPTIONAL_LOCKS"] = "0"
+    os.environ["GIT_PAGER"] = "cat"

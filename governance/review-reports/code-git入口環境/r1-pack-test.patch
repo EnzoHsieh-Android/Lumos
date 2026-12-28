@@ -1,0 +1,745 @@
+diff --git a/scripts/lumos_tests/test_006_guard_plan.py b/scripts/lumos_tests/test_006_guard_plan.py
+index 6ac543560..29a5d9824 100644
+--- a/scripts/lumos_tests/test_006_guard_plan.py
++++ b/scripts/lumos_tests/test_006_guard_plan.py
+@@ -279,23 +279,22 @@ def t_dispatch_lens_residual_unknown_not_cached():
+               and "[residual:Projects/a_計劃#d12]" in t, f"cache_hit={second.get('cache_hit')} {t[-600:]}")
+     finally:
+         for r_ in roots:
+             _sh.rmtree(r_, ignore_errors=True)
+ 
+ 
+ def t_pitfalls_ignores_git_external_diff_env():
+     """[r6 G5] 主程式入口拿掉 GIT_EXTERNAL_DIFF(它讓 git diff 改用外部工具輸出,各閘讀到的差異不再是 git 的):
+     環境帶一支會改輸出的外部差異工具跑 pitfalls --diff,結果(分級、理由、挑出的測試關鍵字)跟沒帶時相同。
+     固定例子:主線有殘留 d12 守 src/a.py,分支改 src/a.py 的 compute_total() → high(改到帶殘留合約守的程式)、關鍵字有 compute_total。
+-    前置用乾淨環境證明那支工具真的會改 git diff 的輸出。lumos 自己產生差異的呼叫都已帶 --no-ext-diff,所以入口那行實際管的是 lumos 起的子行程:
+-    另跑一次 code-loop check(bound-tests 真跑使用者專案的測試執行器),執行器看到的 GIT_EXTERNAL_DIFF 應是空的。
+-    判準來源:r6 合約席(入口那行沒有測試,刪掉照綠)。應抓到的錯:入口不拿掉 → 子行程那條紅。"""
++    前置用乾淨環境證明那支工具真的會改 git diff 的輸出。lumos 自己產生差異的呼叫都已帶 --no-ext-diff,另跑一次 code-loop check(bound-tests 真跑使用者專案的測試執行器):執行器看到的是使用者自己設的 GIT_EXTERNAL_DIFF
++    (2026-12-28 改:原本斷言看不到,會弄壞使用者自己測試裡的 git diff)。應抓到的錯:跑測試那處沒還原環境 → 子行程那條紅。"""
+     import json as _j
+     import os as _os
+     import shutil as _sh
+     import subprocess as _sp
+     import tempfile as _tf
+     roots = []
+     try:
+         root, v, g = _rc_r4_main_with_residual("rc-r6g5-ext", roots)
+         body = "def a():\n    return 1\n\n\ndef compute_total():\n    return 2\n"
+         _rc_r5_rebase_main(g, lambda: (root / "src" / "a.py").write_text(body, encoding="utf-8"))
+@@ -317,35 +316,34 @@ def t_pitfalls_ignores_git_external_diff_env():
+             return (d.get("tier"), d.get("tier_reason"), d.get("affected_keys"))
+         base = tier({})
+         check("★前置★ 沒帶外部差異工具 → high、關鍵字有 compute_total", base[0] == "high" and base[2] and "compute_total" in base[2], repr(base))
+         plain = _sp.run(["git", "-C", str(root), "diff", "-U0", "main..HEAD"], capture_output=True, text=True, env=env0, check=False).stdout
+         ext = _sp.run(["git", "-C", str(root), "diff", "-U0", "main..HEAD"], capture_output=True, text=True,
+                       env=dict(env0, GIT_EXTERNAL_DIFF=str(tool)), check=False).stdout
+         check("★前置★ 外部差異工具真的會改 git diff 的輸出(情境成立)", "EXTDIFF-REPLACED" in ext and "EXTDIFF-REPLACED" not in plain
+               and "return 42" in plain and "return 42" not in ext, ext[:200])
+         got = tier({"GIT_EXTERNAL_DIFF": str(tool)})
+         check("G5 環境帶會改輸出的 GIT_EXTERNAL_DIFF → 結果跟沒帶時相同", got == base, f"{got!r} vs {base!r}")
+-        # lumos 自己產生差異的 git diff 都帶 --no-ext-diff,入口那行實際作用在 lumos 起的子行程(代價:使用者自己設的值在 lumos 底下不生效)。
+-        # 固定例子:bound-tests 真跑使用者專案的測試執行器,執行器把它看到的 GIT_EXTERNAL_DIFF 寫進檔案 → 應是 None。
++        # 固定例子:bound-tests 真跑使用者專案的測試執行器,執行器把它看到的 GIT_EXTERNAL_DIFF 寫進檔案 → 使用者自己設的值。
+         bt = _mk_bound_tests_repo(_tf.mkdtemp(prefix="gctl-rc-r6g5-bt-"))
+         roots.append(Path(bt))
+         run_py = Path(bt) / "tests" / "run.py"
+         run_py.write_text("import os\nopen(os.path.join(os.path.dirname(__file__), 'SEEN'), 'w').write(repr(os.environ.get('GIT_EXTERNAL_DIFF')))\n"
+                           + run_py.read_text(encoding="utf-8"), encoding="utf-8")
+         e = dict(env0, GIT_EXTERNAL_DIFF=str(tool))
+         e.pop("LUMOS_SKIP_BOUND_TESTS", None)
+         r = _sp.run([sys.executable, GRAPHCTL, "code-loop", "check", "--diff", "HEAD~1..HEAD", "--json", "--repo", str(bt)],
+                     capture_output=True, text=True, env=e, check=False)
+         seen = Path(bt) / "tests" / "SEEN"
+         check("★前置★ bound-tests 真的跑了使用者專案的測試執行器", seen.is_file(), r.stdout[-300:] + r.stderr[-300:])
+-        check("G5 lumos 起的子行程(bound-tests 跑的使用者測試)看不到 GIT_EXTERNAL_DIFF", seen.is_file()
+-              and seen.read_text(encoding="utf-8") == "None", seen.read_text(encoding="utf-8") if seen.is_file() else "")
++        check("G5 lumos 起的子行程(bound-tests 跑的使用者測試)看到他自己設的 GIT_EXTERNAL_DIFF", seen.is_file()
++              and seen.read_text(encoding="utf-8") == repr(str(tool)), seen.read_text(encoding="utf-8") if seen.is_file() else "")
+     finally:
+         for r_ in roots:
+             _sh.rmtree(r_, ignore_errors=True)
+ 
+ 
+ def t_lint():
+     # 單檔快檢:乾淨節點過、各種寫入當下的錯被抓
+     v = mkvault()
+     # 乾淨 system(無合約)→ 0 問題
+     write(v, "Systems/Clean.md",
+diff --git a/scripts/lumos_tests/test_039_dispatch_lens.py b/scripts/lumos_tests/test_039_dispatch_lens.py
+index 24bb6b988..b8dfa6c54 100644
+--- a/scripts/lumos_tests/test_039_dispatch_lens.py
++++ b/scripts/lumos_tests/test_039_dispatch_lens.py
+@@ -648,44 +648,44 @@ def t_spec_freeze_out_only_review_reports():
+             r, d = _lr_freeze(cwd, plan, out, "--json")
+             check(f"--out {label}({form}):rc2、out_outside_repo、沒寫檔", r.returncode == 2 and d.get("freeze_fail") == "out_outside_repo"
+                   and target.exists() == existed and not (victim / "new.md").exists(), f"rc={r.returncode} {d} {r.stderr[-200:]}")
+     r, d = _lr_freeze(wt, rel, "governance/review-reports/新迴圈/r1-snapshot.md", "--json")
+     check("--out 在 review-reports 底下(路徑寫法):rc0", r.returncode == 0 and (wt / "governance/review-reports/新迴圈/r1-snapshot.md").is_file(),
+           f"rc={r.returncode} {r.stderr[-200:]}")
+ 
+ 
+ def t_lumos_inproc_main_keeps_git_entry_env():
+     """[代碼審 r2 通才3] 測試行程內呼叫 lumos 的 main() 之後,入口改的 git 變數照呼叫前的樣子(執行器每支測試前後存回);
+-    執行器存回的變數清單等於 lumos main() 入口實際改的那幾個(從原始碼讀,入口多改一個就紅)。判準來源:通才席指出十幾處行程內 m.main()。
++    執行器存回的變數清單等於 lumos main() 入口實際改的那幾個(跑完入口問它記了哪些,入口多改一個就紅)。判準來源:通才席指出十幾處行程內 m.main()。
+     這支自己改的變數不另寫存回:執行器已用 _keep_lumos_entry_env 包住每一支測試(代碼審 r3 架構3:原本這裡手寫第三份存回)。"""
+-    import re as _re
+-    src = Path(GRAPHCTL).read_text(encoding="utf-8")
+-    body = src[src.index("\ndef main():"):][:1500]
+-    touched = set(_re.findall(r'os\.environ(?:\["|\.pop\(")(GIT_[A-Z_]+)', body))
++    clean = {k: v for k, v in _os_mod.environ.items() if not k.startswith("GIT_")}
++    code = "import os\nprint(*sorted({k for k in {*WAS, *os.environ} if WAS.get(k) != os.environ.get(k) and k.startswith('GIT_')}))\n"
++    dirty = dict(clean, GIT_DIFF_OPTS="-u3", GIT_EXTERNAL_DIFF="/bin/true")   # 入口是把它們拿掉,要先有才看得出來
++    touched = set(_lumos_entry_probe(f"WAS = {dirty!r}\n" + code, dirty).stdout.split())
+     check("執行器存回的清單等於入口改的變數", touched and set(_LUMOS_ENTRY_ENV) == touched, f"{sorted(touched)} vs {_LUMOS_ENTRY_ENV}")
+     m = _load_lumos_inproc()
+     _os_mod.environ.pop("GIT_NO_REPLACE_OBJECTS", None)
+     _os_mod.environ.pop("GIT_GRAFT_FILE", None)
+     _os_mod.environ["GIT_DIFF_OPTS"] = "-u3"
+     _os_mod.environ["GIT_EXTERNAL_DIFF"] = "/bin/true"
+     before = {k: _os_mod.environ.get(k) for k in _LUMOS_ENTRY_ENV}
+     import contextlib as _cl
+     import io as _io
+     old_argv = sys.argv
+     sys.argv = ["lumos", "--version"]
+     try:
+         with _cl.redirect_stdout(_io.StringIO()), _cl.redirect_stderr(_io.StringIO()):
+             _keep_lumos_entry_env(lambda: _lr2_call_main(m))
+     finally:
+         sys.argv = old_argv
+     after = {k: _os_mod.environ.get(k) for k in _LUMOS_ENTRY_ENV}
+-    check("行程內呼叫 main 之後,四個 git 變數照呼叫前", after == before, f"{before} -> {after}")
++    check("行程內呼叫 main 之後,那幾個 git 變數照呼叫前", after == before, f"{before} -> {after}")
+     seen = {}
+ 
+     def probe():
+         _lr2_call_main(m)
+         seen.update({k: _os_mod.environ.get(k) for k in _LUMOS_ENTRY_ENV})
+     with _cl.redirect_stdout(_io.StringIO()), _cl.redirect_stderr(_io.StringIO()):
+         sys.argv = ["lumos", "--version"]
+         try:
+             _keep_lumos_entry_env(probe)
+         finally:
+diff --git a/scripts/lumos_tests/test_051_spec_gate.py b/scripts/lumos_tests/test_051_spec_gate.py
+index 67885ffd6..4b8b9c7f4 100644
+--- a/scripts/lumos_tests/test_051_spec_gate.py
++++ b/scripts/lumos_tests/test_051_spec_gate.py
+@@ -1283,43 +1283,48 @@ def t_lumos_entry_git_diff_opts_ignored():
+           raw({"GIT_DIFF_OPTS": "-u0"})[-300:])
+     code = f"from pathlib import Path\nout = m._note_reread_diff(Path({str(d)!r}), 'HEAD~1', 'HEAD', ['ctx.txt'])\nprint(repr(out))\n"
+     plain = _lumos_entry_probe(code, clean)
+     u0 = _lumos_entry_probe(code, dict(clean, GIT_DIFF_OPTS="-u0"))
+     check("⓪ 前置:沒帶時讀得到差異、含前後文", "第 9 行" in plain.stdout, (plain.stdout[-300:], plain.stderr[-300:]))
+     check("① 帶 GIT_DIFF_OPTS=-u0 → 讀到的差異跟沒帶時一模一樣", u0.stdout == plain.stdout and u0.stdout.strip(), (u0.stdout[-300:], u0.stderr[-300:]))
+ 
+ 
+ def t_lumos_entry_git_external_diff_ignored():
+     """[規格閘不做節 代碼審 r6 G7:合2 同族] 使用者環境帶 GIT_EXTERNAL_DIFF(一支會改輸出的小 shell 腳本)時,lumos 入口跑完之後起的
+-    git diff 子行程拿到的差異跟沒帶時一模一樣。為什麼看「入口之後的一般 git diff 子行程」而不是 lumos 自己的讀差異函式:lumos 取差異內容的呼叫
+-    都明寫 --no-ext-diff(t_lumos_content_diffs_all_disable_external_drivers),外部工具本來就碰不到它們;入口那行守的是其他繼承這份環境的子行程
+-    (bound-tests、fix-check 跑的使用者專案測試)。前置:乾淨的 git 環境下那支工具真的會改 git diff 輸出。拿掉入口那行 pop → ① 翻紅。"""
++    git diff(帶 lumos 每一處都帶的兩個旗標)跟沒帶時一模一樣,漏帶旗標的寧可失敗也不執行那支工具;使用者自己的指令
++    (bound-tests、fix-check 跑的專案測試)則照用他的工具,跟不經過 lumos 一樣(2026-12-28 改:原本連使用者的測試也看不到,見 [[Systems/lumos-cli-lifecycle]])。
++    前置:乾淨的 git 環境下那支工具真的會改 git diff 輸出。拿掉入口的 pop → ② 翻紅;拿掉還原 → ③ 翻紅。"""
+     import os
+     import stat
+     d, _kg = _mk_spec_gate_repo(mkvault().parent.parent / "ngxd1")
+     f = d / "ctx.txt"
+     f.write_text("第一行\n", encoding="utf-8")
+     _sg_commit(d, "base")
+     f.write_text("第一行(改)\n", encoding="utf-8")
+     _sg_commit(d, "edit")
+     tool = d.parent / "fake-ext-diff.sh"
+     tool.write_text("#!/bin/sh\necho FAKE-EXTERNAL-DIFF\n", encoding="utf-8")
+     tool.chmod(tool.stat().st_mode | stat.S_IXUSR)
+     clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+     import subprocess as _sp
+     raw = _sp.run(["git", "-C", str(d), "diff", "HEAD~1", "HEAD"], capture_output=True, text=True, env=dict(clean, GIT_EXTERNAL_DIFF=str(tool)), check=True).stdout
+     check("⓪ 前置:乾淨環境下那支外部差異工具真的改了 git diff 輸出", "FAKE-EXTERNAL-DIFF" in raw and "第一行(改)" not in raw, raw[-300:])
+-    code = (f"import subprocess\nprint(subprocess.run(['git', '-C', {str(d)!r}, 'diff', 'HEAD~1', 'HEAD'], capture_output=True, text=True).stdout)\n")
++    code = (f"import subprocess\nprint(subprocess.run(['git', '-C', {str(d)!r}, 'diff', '--no-ext-diff', '--no-textconv', 'HEAD~1', 'HEAD'], capture_output=True, text=True).stdout)\n")
+     plain = _lumos_entry_probe(code, clean)
+     ext = _lumos_entry_probe(code, dict(clean, GIT_EXTERNAL_DIFF=str(tool)))
+     check("⓪ 前置:沒帶時讀得到真的差異", "第一行(改)" in plain.stdout, (plain.stdout[-300:], plain.stderr[-300:]))
+     check("① 帶 GIT_EXTERNAL_DIFF → 入口之後的 git diff 跟沒帶時一模一樣", ext.stdout == plain.stdout and "FAKE-EXTERNAL-DIFF" not in ext.stdout, (ext.stdout[-300:], ext.stderr[-300:]))
++    bare = "import subprocess\nr = subprocess.run(['git', '-C', %r, 'diff', 'HEAD~1', 'HEAD'], capture_output=True, text=True%s)\nprint(r.stdout)\n"
++    leak = _lumos_entry_probe(bare % (str(d), ""), dict(clean, GIT_EXTERNAL_DIFF=str(tool)))
++    check("② 漏帶旗標的也不執行外部工具", leak.returncode == 0 and "FAKE-EXTERNAL-DIFF" not in leak.stdout, (leak.stdout[-300:], leak.stderr[-300:]))
++    mine = _lumos_entry_probe(bare % (str(d), ", env=m._git_user_env()"), dict(clean, GIT_EXTERNAL_DIFF=str(tool)))
++    check("③ 使用者的指令照用他的工具", mine.stdout.strip() == raw.strip(), (mine.stdout[-300:], mine.stderr[-300:]))
+ 
+ 
+ def t_lint_door_field():
+     """[雙向門放行 S22] door 是已知欄位:one-way/two-way 不被 lint 說不認得;別的值軟提醒。"""
+     kg = mkvault()
+     (kg / "Projects").mkdir(exist_ok=True)
+     p = kg / "Projects" / "門_計劃.md"
+     p.write_text("---\ntype: project\nstatus: doing\ncreated: 2026-09-17\nplan_risk: high\n---\n# 門\n\n說明。\n", encoding="utf-8")
+     r = run(kg, "lint", "Projects/門_計劃")
+     check("① plan_risk: high 不被說不認得", "plan_risk" not in r.stdout or "不認得" not in r.stdout, r.stdout[-400:])
+diff --git a/scripts/lumos_tests/test_061_reread_fp.py b/scripts/lumos_tests/test_061_reread_fp.py
+index 3d8689c1b..0c5df2a87 100644
+--- a/scripts/lumos_tests/test_061_reread_fp.py
++++ b/scripts/lumos_tests/test_061_reread_fp.py
+@@ -70,41 +70,41 @@ def t_reread_fp_batch_no_rediff():
+         _rr_touch(root, _rr_note(f"Q{i}"), "追加")
+     _nh_commit(root, "feat")
+     patch, calls = _rfp_diff_spy(m)
+     patch.update({"_NOTE_REREAD_FP_MAX": 4096, "_NOTE_REREAD_FP_DIFF_ARGLEN": 2 * (len("src/f1.py") + 1)})
+     _rc, o, ev = _rfp_inproc(m, m.cmd_note_audit_reread_check, root, f"{base}..HEAD", patch)
+     check("①前置:Q1..Q5 用新版、Q0 因太大退回", _rfp_why(ev) == (5, {"太大": 1}), f"{_rfp_why(ev)}\n{o[-400:]}")
+     seen = [p for c in calls for p in c]
+     check("②每支檔只 diff 一次", sorted(seen) == sorted(fs), str(calls))
+ 
+ 
+-def t_reread_fp_entry_hides_external_diff_from_children():
+-    """lumos 起的子行程看不到 GIT_EXTERNAL_DIFF、GIT_DIFF_OPTS(代碼審 r5 合約 3):環境帶這兩個變數跑 code-loop check,bound-tests 真跑
+-    使用者專案的測試執行器,執行器把它看到的兩個值寫進檔案 → 都是 None。前置:執行器真的跑了。
+-    判準來源:〈做法〉9 的 WHY(入口統一清,lumos 自己與所有子行程的 git 都繼承;lumos 自己的指紋 diff 另帶 --no-ext-diff,所以入口
+-    那行獨立管的就是子行程)。應抓到的錯:入口拿掉 `GIT_EXTERNAL_DIFF` 那行 → 紅(t_reread_fp_ignores_external_diff 那支要兩道都拿掉才紅)。"""
+-    print("t_reread_fp_entry_hides_external_diff_from_children")
++def t_reread_fp_children_see_their_own_external_diff():
++    """使用者專案的測試看到的是他自己的 GIT_EXTERNAL_DIFF、GIT_DIFF_OPTS:環境帶這兩個變數跑 code-loop check,bound-tests 真跑
++    專案的測試執行器,執行器把它看到的兩個值寫進檔案 → 就是他設的值。前置:執行器真的跑了。
++    2026-12-28 改(原本斷言看不到,代碼審 r5 合約 3):那會弄壞使用者自己測試裡的 git diff,入口的防護只給 lumos 自己叫的 git
++    (推翻紀錄在 [[Systems/lumos-cli-lifecycle]])。應抓到的錯:跑測試那處沒還原環境 → 紅。"""
++    print("t_reread_fp_children_see_their_own_external_diff")
+     import os as _os
+     import subprocess as sp
+     bt = Path(_mk_bound_tests_repo(tempfile.mkdtemp(prefix="gctl-rfp-bt-")))
+     run_py = bt / "tests" / "run.py"
+     run_py.write_text("import os\nopen(os.path.join(os.path.dirname(__file__), 'SEEN'), 'w').write("
+                       "repr((os.environ.get('GIT_EXTERNAL_DIFF'), os.environ.get('GIT_DIFF_OPTS'))))\n"
+                       + run_py.read_text(encoding="utf-8"), encoding="utf-8")
+     e = {k: v for k, v in _os.environ.items() if k not in _RFP_GIT_ENV + ("LUMOS_SKIP_BOUND_TESTS",)}
+     e.update({"GIT_EXTERNAL_DIFF": "/nonexistent/extdiff.sh", "GIT_DIFF_OPTS": "-u0"})
+     r = sp.run([sys.executable, GRAPHCTL, "code-loop", "check", "--diff", "HEAD~1..HEAD", "--json", "--repo", str(bt)],
+                capture_output=True, text=True, env=e, check=False)
+     seen = bt / "tests" / "SEEN"
+     check("前置:bound-tests 真的跑了使用者專案的測試執行器", seen.is_file(), r.stdout[-300:] + r.stderr[-300:])
+-    check("子行程看到的 GIT_EXTERNAL_DIFF、GIT_DIFF_OPTS 都是空的",
+-          seen.is_file() and seen.read_text(encoding="utf-8") == "(None, None)",
++    check("使用者的測試看到他自己設的 GIT_EXTERNAL_DIFF、GIT_DIFF_OPTS",
++          seen.is_file() and seen.read_text(encoding="utf-8") == "('/nonexistent/extdiff.sh', '-u0')",
+           seen.read_text(encoding="utf-8") if seen.is_file() else "")
+ 
+ 
+ def t_reread_fp_mainline_name_edges():
+     """推主線判定的邊界(代碼審 r5 邊界 2):偽造 origin/main 之後,被推的 ref 是 `refs/heads/master` → 跟 main 一樣用遠端舊值、擋下;
+     `refs/heads/main2`、`refs/heads/feat/main`、`refs/tags/main`、`refs/notes/main` → 不算推主線,照功能分支用本機追蹤 ref(記好的紀錄命中、放行)。
+     判準來源:〈做法〉3(只有 refs/heads/<主線分支名> 算推主線,主線分支名固定含 main、master)。應抓到的錯:固定名拿掉 master → ①紅;
+     拿掉 refs/heads/ 前綴檢查 → refs/notes/main(前綴一樣 11 字)算成推主線 → ②紅;分支名改取最後一段 → refs/heads/feat/main 紅。"""
+     print("t_reread_fp_mainline_name_edges")
+     tmp = Path(tempfile.mkdtemp(prefix="gctl-rfp-"))
+diff --git a/scripts/lumos_tests/test_git_entry_env.py b/scripts/lumos_tests/test_git_entry_env.py
+new file mode 100644
+index 000000000..a5f0c9366
+--- /dev/null
++++ b/scripts/lumos_tests/test_git_entry_env.py
+@@ -0,0 +1,477 @@
++# SPDX-FileCopyrightText: 2026 Enzo Hsieh
++# SPDX-License-Identifier: MIT
++# test_git_entry_env:測試總檔的分檔,由 scripts/test_lumos.py 在它自己的命名空間裡載入,不單獨執行。
++# 改完要跑 lumos anchor approve;新功能的測試另開 test_<主題>.py(不帶編號)。
++# ruff: noqa: F821
++import hashlib
++import os
++import shutil
++
++
++# ═══ 入口設好的 git 環境:Lumos 自己叫的 git 不改寫索引,使用者的指令看到的是他原本的環境 ═══
++_GEE_CLEAN = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
++
++
++def _gee_repo(tag="gee"):
++    """一個有圖譜、有一支程式檔的 git 專案;程式檔的時間改成很舊,讓 git 看狀態時想把新時間存回索引。"""
++    root = Path(tempfile.mkdtemp(prefix=f"gctl-{tag}-")).resolve()
++    v = root / "docs" / "x-knowledge"
++    for d in ("Projects", "Systems", "Verification"):
++        (v / d).mkdir(parents=True)
++    (v / "Projects" / "a_計劃.md").write_text("---\ntype: project\nstatus: doing\n---\n# a\n", encoding="utf-8")
++    (root / "src").mkdir()
++    (root / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
++    g = lambda *a, **k: subprocess.run(["git", "-C", str(root), *a], capture_output=True, text=True, env=_GEE_CLEAN, check=k.pop("check", True), **k)
++    g("init", "-q", "-b", "main"); g("config", "user.email", "t@example.invalid"); g("config", "user.name", "t")
++    g("add", "-A"); g("commit", "-qm", "0"); g("commit", "-q", "--allow-empty", "-m", "1")
++    _gee_stale(root)
++    return root, g
++
++
++def _gee_stale(root):
++    os.utime(root / "src" / "a.py", (1577836800, 1577836800))
++
++
++def _gee_index(root):
++    p = root / ".git" / "index"
++    st = p.stat()
++    return hashlib.sha256(p.read_bytes()).hexdigest(), st.st_mtime_ns, st.st_ino
++
++
++def _gee_lumos(root, *a, env=None):
++    return subprocess.run([sys.executable, GRAPHCTL, *a], cwd=root, capture_output=True, text=True, env=env or _GEE_CLEAN, stdin=subprocess.DEVNULL, check=False)
++
++
++def t_git_entry_env_index_untouched():
++    """Lumos 看使用者的專案時,索引檔一個位元組都不改寫、也不整檔換新。前置:同一個現場直接打 git status、git diff 都會改寫(情境成立)。
++    入口的四項拿掉 GIT_OPTIONAL_LOCKS 或 diff.autoRefreshIndex 任何一項,對應那條要紅。"""
++    root, g = _gee_repo()
++    for cmd in ("status", "diff"):
++        _gee_stale(root)
++        g("read-tree", "HEAD"); g("update-index", "--refresh"); (root / "src" / "a.py").touch()
++        was = _gee_index(root)
++        g(cmd)
++        check(f"★前置★ 直接打 git {cmd} 會改寫索引", _gee_index(root) != was, "")
++    for name, code in (("git status", "['git','status','--porcelain']"), ("git diff", "['git','diff','--stat']"), ("git diff HEAD", "['git','diff','HEAD','--stat']")):
++        _gee_stale(root); g("update-index", "--refresh"); (root / "src" / "a.py").touch()
++        was = _gee_index(root)
++        r = _lumos_entry_probe(f"import subprocess\nprint(subprocess.run({code}, cwd={str(root)!r}).returncode)\n", _GEE_CLEAN)
++        check(f"入口之後的 {name}:照常跑完、索引沒動", r.stdout.strip().endswith("0") and _gee_index(root) == was, (r.stdout[-200:], r.stderr[-200:]))
++    for a in (["doctor"], ["enforcement"], ["handoff", "Projects/a_計劃"], ["spec-freeze", "docs/x-knowledge/Projects/a_計劃.md"], ["impact", "--diff", "HEAD"]):
++        _gee_stale(root); g("update-index", "--refresh"); (root / "src" / "a.py").touch()
++        was = _gee_index(root)
++        r = _gee_lumos(root, *a)
++        check(f"lumos {a[0]}:索引沒動、沒當掉", _gee_index(root) == was and "Traceback" not in r.stderr, (r.returncode, r.stderr[-300:]))
++
++
++def t_git_entry_env_appends_after_user():
++    """使用者已經用環境變數帶 git 設定(GIT_CONFIG_COUNT 那組、GIT_CONFIG_PARAMETERS 兩種寫法)時:他的設定照樣讀得到,
++    而 Lumos 要關的那三項不管他在哪一組、排在哪裡都贏不回來。前置:沒有入口時他設的值真的生效。"""
++    keys = ("core.fsmonitor", "diff.external", "diff.autoRefreshIndex")
++    count = {"GIT_CONFIG_COUNT": "4", "GIT_CONFIG_KEY_3": "user.probe", "GIT_CONFIG_VALUE_3": "使用者的"}
++    for i, k in enumerate(keys):
++        count.update({f"GIT_CONFIG_KEY_{i}": k, f"GIT_CONFIG_VALUE_{i}": "true"})
++    old = " ".join(f"'{k}=true'" for k in keys) + " 'user.probe=使用者的'"
++    new = " ".join(f"'{k}'='true'" for k in keys) + " 'user.probe'='使用者的'"
++    code = ("import subprocess\nfor k in %r + ('user.probe',):\n"
++            "    print(k, repr(subprocess.run(['git','config','--get',k], capture_output=True, text=True).stdout.strip()))\n" % (keys,))
++    raw = [sys.executable, "-c", code]
++    for label, extra in (("GIT_CONFIG_COUNT", count), ("GIT_CONFIG_PARAMETERS 舊寫法", {"GIT_CONFIG_PARAMETERS": old}),
++                         ("GIT_CONFIG_PARAMETERS 新寫法", {"GIT_CONFIG_PARAMETERS": new}), ("兩組都有", {**count, "GIT_CONFIG_PARAMETERS": new})):
++        env = dict(_GEE_CLEAN, **extra)
++        was = subprocess.run(raw, capture_output=True, text=True, env=env, check=False).stdout.splitlines()
++        check(f"★前置★ {label}:沒有入口時使用者設的值生效", was == [f"{k} 'true'" for k in keys] + ["user.probe '使用者的'"], was)
++        got = _lumos_entry_probe(code, env)
++        lines = got.stdout.splitlines()
++        check(f"{label}:要關的三項贏不回來", len(lines) == 4 and not any("true" in x for x in lines[:3]), (lines, got.stderr[-200:]))
++        check(f"{label}:使用者別的設定還在", lines[-1:] == ["user.probe '使用者的'"], lines)
++
++
++_GEE_RUNNER = '''import os, subprocess, sys
++os.chdir(os.environ["GEE_WORK"])
++out = [repr(sorted((k, v) for k, v in os.environ.items() if k.startswith("GIT_")))]
++for a in (["diff"], ["diff", "HEAD"], ["status"], ["config", "--get", "core.fsmonitor"]):
++    r = subprocess.run(["git", *a], capture_output=True, text=True)
++    out.append(repr((a, r.returncode, r.stdout, r.stderr)))
++open(os.environ["GEE_OUT"], "w").write("\\n".join(out))
++'''
++
++
++def _gee_user_scene():
++    """使用者的現場:外部比對工具(環境變數與設定檔兩種都設)、檔案監看指令、自己帶的 git 設定;回 (工作目錄, 環境, 讀結果的函式)。"""
++    root, g = _gee_repo("gee-user")
++    box = Path(tempfile.mkdtemp(prefix="gctl-gee-box-")).resolve()
++    ext, mon = box / "ext.sh", box / "mon.sh"
++    ext.write_text("#!/bin/sh\necho \"使用者的比對 $1\"\n", encoding="utf-8")
++    mon.write_text(f"#!/bin/sh\necho x >> '{box}/監看被叫'\nprintf 't\\0/\\0'\n", encoding="utf-8")
++    ext.chmod(0o755); mon.chmod(0o755)
++    g("config", "core.fsmonitor", str(mon)); g("config", "diff.external", str(ext))
++    (root / "src" / "a.py").write_text("x = 2\n", encoding="utf-8")
++    (box / "runner.py").write_text(_GEE_RUNNER, encoding="utf-8")
++    env = dict(_GEE_CLEAN, GEE_WORK=str(root), GEE_OUT=str(box / "out"), GIT_EXTERNAL_DIFF=str(ext), GIT_DIFF_OPTS="-u1", GIT_OPTIONAL_LOCKS="1",
++               GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="user.probe", GIT_CONFIG_VALUE_0="使用者的", GIT_CONFIG_PARAMETERS="'color.ui'='never'")
++
++    def take():
++        p, m = box / "out", box / "監看被叫"
++        got = (p.read_text(encoding="utf-8") if p.exists() else None, m.exists())
++        for f in (p, m):
++            f.unlink(missing_ok=True)
++        return got
++    return box, env, take
++
++
++def t_git_entry_env_user_commands_see_their_own():
++    """使用者設了外部比對工具與檔案監看,他的測試、檢查命令裡叫 git diff、git status:結果跟不經過 Lumos 完全一樣,
++    GIT_ 開頭的環境變數也一個不差。分別走跑測試、跑宣告的檢查命令、測試品質的執行、再叫一層 Lumos 這幾條真的路。
++    以前在這裡壞過:入口清掉外部比對工具、連使用者的測試也看不到。任何一處沒還原就紅。"""
++    box, env, take = _gee_user_scene()
++    cmd = f"'{sys.executable}' '{box}/runner.py'"
++    subprocess.run(cmd, shell=True, env=env, check=False)
++    base = take()
++    check("★前置★ 不經過 Lumos:外部比對、檔案監看都真的生效", base[0] and "使用者的比對" in base[0] and base[1], base)
++    argv = [sys.executable, str(box / "runner.py")]
++    ways = (("跑測試", f"m._kill_run({cmd!r}, {str(box)!r}, 60, nowatch=False)"),
++            ("跑宣告的檢查命令", f"m._lint_spawn({cmd!r}, {str(box)!r}).wait()"),
++            ("再叫一層 Lumos 才跑測試", "import subprocess as s\ns.run([sys.executable, '-c', PROG], env=m._choice_shard_child_env(__import__('os').environ, 1, 1, 'b', 'o', 9.0))"))
++    inner = ("import sys, importlib.util\nfrom importlib.machinery import SourceFileLoader\n"
++             f"spec = importlib.util.spec_from_file_location('lm', {GRAPHCTL!r}, loader=SourceFileLoader('lm', {GRAPHCTL!r}))\n"
++             "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\nsys.argv = ['lumos', '--help']\n"
++             f"try:\n    m.main()\nexcept SystemExit:\n    pass\nm._kill_run({cmd!r}, {str(box)!r}, 60, nowatch=False)\n")
++    for label, code in ways:
++        r = _lumos_entry_probe(f"PROG = {inner!r}\n{code}\n", env)
++        got = take()
++        check(f"{label}:跟不經過 Lumos 完全一樣", got == base, f"{got}\n vs {base}\n{r.stderr[-400:]}")
++    r = subprocess.run([sys.executable, GRAPHCTL, "test-quality", "capture", "--help"], capture_output=True, text=True, env=env, check=False)
++    code = ("import sys\nfrom types import SimpleNamespace as N\nfrom pathlib import Path\nq = sys.modules['test_quality']\n"
++            f"a = N(command={argv!r}, timeout=60)\nm._tq_user_env(a)\nq.run_capture_command(a.command, a.timeout, env=a.user_env)\n")
++    r = _lumos_entry_probe(code, env)
++    got = take()
++    check("測試品質的執行:跟不經過 Lumos 完全一樣", got == base, f"{got}\n vs {base}\n{r.stderr[-400:]}")
++
++
++def t_git_entry_env_project_hooks_see_their_own():
++    """Lumos 開隔離工作樹、還原改壞的檔時,git 會叫起專案自己的掛鉤:掛鉤裡的 git diff 跟直接打同一個 git 指令時一樣,
++    入口改過的變數也是使用者原本的。只有「不看替身與嫁接歷史」那兩項照留(拿掉的話開出來的樹會被替身換掉內容)。"""
++    box, env, _take = _gee_user_scene()
++    root = env["GEE_WORK"]
++    keys = ("GIT_DIFF_OPTS", "GIT_EXTERNAL_DIFF", "GIT_OPTIONAL_LOCKS", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT")
++    hook = Path(root) / ".git" / "hooks" / "post-checkout"
++    hook.parent.mkdir(exist_ok=True)
++    hook.write_text("#!/bin/sh\nexec >> '%s/掛鉤' 2>&1\n%s\necho \"\\n\" >> src/a.py\ngit diff\necho \"rc=$?\"\ngit config --get core.fsmonitor\n"
++                    % (box, "\n".join(f'echo "{k}=${{{k}-沒有}}"' for k in keys)), encoding="utf-8")
++    hook.chmod(0o755)
++
++    def take():
++        p = box / "掛鉤"
++        t = p.read_text(encoding="utf-8") if p.exists() else ""
++        p.unlink(missing_ok=True)
++        return t
++    subprocess.run(["git", "-C", root, "worktree", "add", "-q", "--detach", str(box / "w1")], env=env, capture_output=True, check=False)
++    base = take()
++    check("★前置★ 直接打:掛鉤有跑、外部比對生效", "使用者的比對" in base and "rc=0" in base, base)
++    r = _lumos_entry_probe(f"print(m._isolated_worktree_add({root!r}, {str(box / 'w2')!r}, None).returncode)\n", env)
++    got = take()
++    check("開隔離工作樹:掛鉤看到的一樣", got == base, f"{got}\n vs {base}\n{r.stderr[-300:]}")
++    w = str((box / "w2").resolve())
++    subprocess.run(["git", "-C", w, "checkout", "--", "src/a.py"], env=env, capture_output=True, check=False)
++    base = take()
++    check("★前置★ 直接打 checkout:掛鉤有跑", "使用者的比對" in base, base)
++    r = _lumos_entry_probe(f"m._kill_revert({w!r}, {w!r}, {w + '/src/a.py'!r}, {{'unsure': set(), 'w': 0, 'r': 0}}, wait=False)\n", env)
++    got = take()
++    check("還原改壞的檔:掛鉤看到的一樣", got == base, f"{got}\n vs {base}\n{r.stderr[-300:]}")
++    r = _lumos_entry_probe("e = m._git_hook_env()\nprint(e['GIT_NO_REPLACE_OBJECTS'], 'lumos-no-grafts' in e['GIT_GRAFT_FILE'])\n", env)
++    check("不看替身與嫁接歷史照留", r.stdout.strip() == "1 True", (r.stdout, r.stderr[-300:]))
++
++
++def t_git_entry_env_user_env_edges():
++    """還原函式的邊界:使用者原本沒設的變數還原後不存在;入口跑兩次不會把自己設的值當成使用者的;沒跑過入口時原樣複製;
++    中途有人刻意改過的值不蓋回去。"""
++    code = ("import os\nm._git_entry_env()\nu = m._git_user_env()\nprint(sorted(k for k in u if k.startswith('GIT_')))\n"
++            "os.environ['GIT_OPTIONAL_LOCKS'] = '7'\nprint(m._git_user_env()['GIT_OPTIONAL_LOCKS'])\nprint(m._git_user_env({'A': '1'}))\n")
++    r = _lumos_entry_probe(code, _GEE_CLEAN)
++    lines = r.stdout.splitlines()
++    check("沒設的還原後不存在(入口跑了兩次)", lines[:1] == ["[]"], (lines, r.stderr[-300:]))
++    check("中途改過的值照留", lines[1:2] == ["7"], lines)
++    check("給別的環境:沒有的鍵不會多出來", lines[2:3] == ["{'A': '1'}"], lines)
++    m = _load_lumos_module()
++    check("沒跑過入口:原樣複製", m._git_user_env({"GIT_DIFF_OPTS": "-u9"}) == {"GIT_DIFF_OPTS": "-u9"}, "")
++
++
++def t_git_entry_env_spec_freeze_same_tree():
++    """凍結計劃建出來的目錄,跟用暫存索引那套老做法逐字相同:子模組、符號連結、執行權限、中文檔名、計劃是新檔或已在提交裡、
++    計劃在好幾層新資料夾裡;工作樹上沒提交的改動不會混進去。擋得住的形狀(路徑中間是一般檔)照樣說做不到。"""
++    m = _load_lumos_module()
++    root, g = _gee_repo("gee-freeze")
++    sha = g("rev-parse", "HEAD").stdout.strip()
++    (root / "ln").symlink_to("src/a.py")
++    (root / "中文 檔.txt").write_text("x\n", encoding="utf-8")
++    (root / "run.sh").write_text("#!/bin/sh\n", encoding="utf-8"); (root / "run.sh").chmod(0o755)
++    (root / "docs" / "擋路").write_text("我是檔案\n", encoding="utf-8")
++    g("add", "-A"); g("update-index", "--add", "--cacheinfo", f"160000,{sha},子模組"); g("commit", "-qm", "形狀")
++    head = g("rev-parse", "HEAD").stdout.strip()
++    (root / "src" / "a.py").write_text("沒提交\n", encoding="utf-8"); (root / "多的.txt").write_text("沒追蹤\n", encoding="utf-8")
++
++    def old(rel, mode):
++        env = dict(_GEE_CLEAN, GIT_INDEX_FILE=str(root.parent / (root.name + ".idx")))
++        run = lambda *a: subprocess.run(["git", "-C", str(root), *a], capture_output=True, text=True, env=env, check=True).stdout.strip()
++        run("read-tree", "HEAD")
++        blob = run("hash-object", "-w", "--no-filters", "--", rel)
++        run("update-index", "--add", "--cacheinfo", f"{mode},{blob},{rel}")
++        out = run("write-tree"), blob
++        os.unlink(env["GIT_INDEX_FILE"])
++        return out
++    kg = "docs/x-knowledge/Projects/"
++    for rel, mode in ((kg + "a_計劃.md", "100644"), (kg + "新的_計劃.md", "100644"), (kg + "一/二/三_計劃.md", "100755"), ("docs/新-knowledge/Projects/b_計劃.md", "100644")):
++        (root / rel).parent.mkdir(parents=True, exist_ok=True)
++        (root / rel).write_text(f"---\ntype: project\n---\n# {rel}\n", encoding="utf-8")
++        want = old(rel, mode)
++        got = m._spec_freeze_build(root, head, rel, mode)
++        tree = g("rev-parse", got[0] + "^{tree}").stdout.strip() if got else None
++        check(f"{rel}({mode}):目錄與內容編號跟老做法相同", got and (tree, got[1]) == want, (tree, got, want))
++        check(f"{rel}:上一筆就是 HEAD", got and g("rev-parse", got[0] + "^").stdout.strip() == head, got)
++    check("路徑中間是一般檔:做不到就回 None", m._spec_freeze_build(root, head, "docs/擋路/x.md", "100644") is None, "")
++    src = Path(GRAPHCTL).read_text(encoding="utf-8")
++    body = src[src.index("def _spec_freeze_build("):]
++    body = body[:body.index("\ndef ")]
++    check("凍結計劃不用索引", "GIT_INDEX_FILE" not in body and '"read-tree"' not in body and '"update-index"' not in body and '"write-tree"' not in body, "")
++
++
++def t_git_entry_env_own_project_same_result():
++    """自己專案的結果跟沒有入口防護時一樣:子模組改了、符號連結改了、執行權限改了、已暫存、未暫存、改名、刪除、沒追蹤、中文檔名,
++    status 與 diff 的輸出逐字相同(索引是舊的時候也一樣)。"""
++    root, g = _gee_repo("gee-same")
++    sub = root / "子"
++    subprocess.run(["git", "init", "-q", "-b", "main", str(sub)], env=_GEE_CLEAN, check=True)
++    sg = lambda *a: subprocess.run(["git", "-C", str(sub), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *a], capture_output=True, env=_GEE_CLEAN, check=True)
++    sg("commit", "-q", "--allow-empty", "-m", "s0")
++    for n in ("改", "刪", "改名前", "暫存", "權限.sh", "中文 檔.txt"):
++        (root / n).write_text(f"{n}\n" * 30, encoding="utf-8")
++    (root / "連結").symlink_to("改")
++    g("add", "-A"); g("commit", "-qm", "形狀")
++    sg("commit", "-q", "--allow-empty", "-m", "s1")
++    (root / "改").write_text("改過\n", encoding="utf-8"); (root / "中文 檔.txt").write_text("改過\n", encoding="utf-8")
++    (root / "刪").unlink(); (root / "權限.sh").chmod(0o755)
++    (root / "連結").unlink(); (root / "連結").symlink_to("別處")
++    (root / "暫存").write_text("暫存過\n", encoding="utf-8"); g("add", "暫存"); g("mv", "改名前", "改名後")
++    (root / "沒追蹤").write_text("新\n", encoding="utf-8")
++    (root / "src" / "a.py").touch()   # 只動過時間、內容沒變:不是改動
++    nx = ["diff", "--no-ext-diff", "--no-textconv"]   # 主程式每一處取差異都帶這兩個旗標(t_lumos_content_diffs_all_disable_external_drivers 守)
++    cmds = (["status", "--porcelain=v1", "-z", "-uall"], ["status"], [*nx, "--raw"], nx, [*nx, "HEAD"], [*nx, "--cached", "--name-status", "-M"],
++            [*nx, "--name-only"], [*nx, "--name-only", "HEAD"], [*nx, "--name-status", "-M", "HEAD~1", "--"], [*nx, "--name-only", "HEAD", "--", "src"], [*nx, "--quiet", "HEAD", "--", "src/a.py"],
++            [*nx, "--name-only", "HEAD~1..HEAD"], [*nx, "--name-only", "HEAD~1", "HEAD"])
++    code = "import subprocess\nfor a in %r:\n    r = %s\n    print(r.returncode, r.stdout, r.stderr)\n"
++    raw = f"subprocess.run(['git', '-C', {str(root)!r}, *a], capture_output=True)"
++    # 先問 Lumos(索引記的時間是舊的),再直接問:直接問會改寫索引,順序不能反
++    ours = _lumos_entry_probe(code % (cmds, f"m._lens_git({str(root)!r}, *a, binary=True)"), _GEE_CLEAN)
++    env2 = _lumos_entry_probe(code % (cmds, raw.replace("capture_output=True", f"capture_output=True, env=m._git_diff_env({str(root)!r}, a[1:]) if a[0] == 'diff' else None")), _GEE_CLEAN)
++    want = subprocess.run([sys.executable, "-c", code % (cmds, raw)], capture_output=True, text=True, env=_GEE_CLEAN, check=True).stdout
++    got = ours.stdout
++    check("★前置★ 每種改動都在裡面", all(x in want for x in ("Subproject commit", "120000", "new mode 100755", "deleted file")), want[-600:])
++    def odd(a, b):
++        return [f"{x[:300]}\n  應為 {y[:300]}" for x, y in zip(a.splitlines(), b.splitlines()) if x != y] or [a[-300:], b[-300:]]
++    check("★前置★ 只動過時間的檔不在名單上", "a.py" not in want, want[-600:])
++    check("狀態與差異逐字相同(共用的 git 包裝)", got == want, (odd(got, want), ours.stderr[-300:]))
++    check("狀態與差異逐字相同(直接開 git、帶共用的環境)", env2.stdout == want, (odd(env2.stdout, want), env2.stderr[-300:]))
++
++
++def t_git_entry_env_diff_worktree_index_untouched():
++    """跟工作目錄比的差異要先重看檔案才知道有沒有真的改(只動過時間的不算),又不准改寫索引:用索引的複本加佔住的鎖檔。
++    本尊與複本都不改寫;兩個版本之間的比對不多做複本;用完複本會清掉。"""
++    root, g = _gee_repo("gee-wt")
++    g("update-index", "--refresh"); time.sleep(1.1); (root / "src" / "a.py").touch()
++    was = _gee_index(root)
++    code = (f"import os, hashlib, json\nr = {str(root)!r}\nout = []\n"
++            "for a in (['--name-only'], ['--name-only', 'HEAD'], ['--quiet', 'HEAD', '--', 'src/a.py']):\n"
++            "    x = m._lens_git(r, 'diff', '--no-ext-diff', *a); out.append([x.returncode, x.stdout])\n"
++            "e = m._git_diff_env(r, ['--name-only', 'HEAD'])\np = e['GIT_INDEX_FILE']\n"
++            "out.append(hashlib.sha256(open(p, 'rb').read()).hexdigest())\nout.append(p)\n"
++            "out.append([m._git_diff_env(r, a) for a in (['a..b'], ['a...b', '--'], ['a', 'b', '--', 'f'], ['--cached'], ['--staged', 'HEAD'])])\nprint(json.dumps(out))\n")
++    r = _lumos_entry_probe(code, _GEE_CLEAN)
++    import json
++    out = json.loads(r.stdout) if r.stdout.strip() else [None] * 6
++    check("只動過時間的檔不算改動", out[:3] == [[0, ""]] * 3, (out[:3], r.stderr[-300:]))
++    check("索引本尊沒動", _gee_index(root) == was, "")
++    check("複本也沒被改寫", out[3] == was[0], (out[3], was[0]))
++    check("兩個版本之間、只看暫存區的不做複本", out[5] == [None] * 5, out[5])
++    check("用完複本清掉", out[4] and not Path(out[4]).parent.exists(), out[4])
++    check("還沒有索引的新專案、不是 git 專案:照原本的環境跑", _lumos_entry_probe(
++        f"print(m._git_diff_env({tempfile.mkdtemp(prefix='gctl-gee-none-')!r}, ['HEAD']))\n", _GEE_CLEAN).stdout.strip() == "None", "")
++
++
++# 主程式裡開「不是字面 git」的子程序,每一處都要表態:還原成使用者的環境,或是 Lumos 自己的工具、照帶防護。沒列到的新增點會紅。
++_GEE_TOOL_SPAWNS = {
++    "_py_probe": "找 Python", "_py_uv_find": "找 Python", "_py_floor_gate": "換新版 Python 重跑自己,在入口設環境之前",
++    "_sp_run_text": "只給字面 git 用", "run_doctor": "讀開機時間", "_scan_diff_for_irreversible_hints": "字面 git 差異", "_secapr_verify_sig": "驗簽章",
++    "_kill_freeze_tree": "列程序", "_fetch_text": "抓公告", "_pick_windows_launcher": "找 Python", "_link_or_copy": "建連結", "_sync_global_hooks": "同步自己的鉤子",
++    "_claude_json": "讀 Claude 外掛清單", "_claude_do": "裝 Claude 外掛", "_teardown_global_hooks": "收自己的鉤子", "enforcement_status": "看 Codex 版本",
++    "_lint_new_cli_missing": "找工具在不在", "spawn": "叢集查詢", "forward": "叢集轉接", "_ss_git_stream": "字面 git", "cmd_cochange_check": "字面 git",
++    "_any_alive": "找字串", "_xcb_macro_sites": "讀 Xcode 結果", "_xcb_read_results": "讀 Xcode 結果", "_xct_xcode_missing": "找 Xcode", "_xct_summary": "讀 Xcode 結果",
++    "_ci_gh": "查線上檢查", "_lens_git": "字面 git", "_choice_sg_rss": "看記憶體",
++}
++
++
++def _gee_spawns(src):
++    """主程式原始碼 → [(行, 函式, env 參數的寫法或 None, 整個呼叫的寫法)],只收第一個參數不是字面 ["git", …] 的。"""
++    import ast
++    tree, own, out = src if isinstance(src, ast.AST) else ast.parse(src), {}, []
++
++    def walk(n, fn):
++        for c in ast.iter_child_nodes(n):
++            f = c.name if isinstance(c, (ast.FunctionDef, ast.AsyncFunctionDef)) and not c.name.startswith("_popen") else fn
++            own[c] = f
++            walk(c, f)
++    walk(tree, "<模組>")
++    names = {"run", "Popen", "call", "check_call", "check_output", "execv", "execve", "execvp", "execvpe", "system", "popen", "posix_spawn"}
++    for n in ast.walk(tree):
++        if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in names and isinstance(n.func.value, ast.Name)
++                and n.func.value.id.strip("_") in ("subprocess", "sp", "wsp", "os")):
++            continue
++        a = n.args[0] if n.args else None
++        while isinstance(a, ast.BinOp):     # ["git", …] + 參數
++            a = a.left
++        if isinstance(a, ast.List) and a.elts and isinstance(a.elts[0], ast.Constant) and a.elts[0].value == "git":
++            continue
++        env = next((ast.unparse(k.value) for k in n.keywords if k.arg == "env"), None)
++        out.append((n.lineno, own[n], env, ast.unparse(n)))
++    return out
++
++
++def _gee_spawn_problems(src):
++    """開使用者的指令(或再叫一層 Lumos)卻沒還原環境的地方 → 說明清單。環境先存進變數的,看同一支函式裡那個變數是不是從 _git_user_env 來的。"""
++    import ast
++    tree = src if isinstance(src, ast.AST) else ast.parse(src)
++    fns = {n.name: n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
++    bad = []
++    for line, fn, env, text in _gee_spawns(tree):
++        if fn in _GEE_TOOL_SPAWNS or (fn == "_lint_spawn" and "shell=False" in text):   # 參數清單版是 Lumos 挑的工具,照帶防護
++            continue
++        if env and ("_git_user_env(" in env or "_choice_shard_child_env(" in env):
++            continue
++        if env and env.isidentifier() and (f"{env} = _git_user_env(" in ast.unparse(fns[fn]) or fn == "_choice_shard_popen"):   # 份程序的環境由 _choice_shard_child_env 組
++            continue
++        bad.append(f"{line} {fn}: env={env}")
++    return bad
++
++
++def t_git_entry_env_source_guard():
++    """掃主程式原始碼:①開使用者的指令一定還原成他的環境,新增一處沒表態就紅;②入口在任何子程序之前設好;③看使用者專案的 git 不准從零組環境;
++    ④會改索引或參照的 git 指令只准出現在列好的地方。守衛自己也要會紅:把還原拿掉、加一處沒表態的、加一個改索引的,各紅一次。"""
++    import ast
++    import re as _re
++    src = Path(GRAPHCTL).read_text(encoding="utf-8")
++    tree = ast.parse(src)
++    bad = _gee_spawn_problems(tree)
++    check("① 每一處都表態了", bad == [], bad)
++    one = src[src.index("\ndef _kill_run("):]
++    one = one[:one.index("\n_KILL_OUT_CAP")]
++    check("守衛會紅:跑測試那處不還原(原樣是綠的)", _gee_spawn_problems(one) == [] and _gee_spawn_problems(one.replace("run_env = _git_user_env(", "run_env = dict(", 1)) != [], "")
++    check("守衛會紅:多一處沒表態的", _gee_spawn_problems("def 新來的(cmd):\n    subprocess.run(cmd, shell=True)\n") != [], "")
++    stale = set(_GEE_TOOL_SPAWNS) - {fn for _l, fn, _e, _t in _gee_spawns(tree)}
++    check("清單沒有過期的名字", not stale, sorted(stale))
++    body = src[src.index("\ndef main():"):]
++    check("② 入口第二句就設好(第一句洗 PATH)", _re.match(r"\ndef main\(\):\n    _clean_path_env\(\)\n    _git_entry_env\(\)", body) is not None, body[:200])
++    # ③ 給 git 的環境只准從現有環境改,不准從零組(從零組就沒有入口那幾項)
++    scratch = [f"{n.lineno}" for n in ast.walk(tree) if isinstance(n, ast.Call) for k in n.keywords if k.arg == "env" and isinstance(k.value, ast.Dict)
++               and None not in k.value.keys and "git" in ast.unparse(n)[:60].lower() and "_lens_git" not in ast.unparse(n.func)]
++    check("③ 給 git 的環境沒有從零組的", not scratch, scratch)
++    allowed = {"_isolated_worktree_add", "_isolated_worktree", "_cm", "_isolated_worktree_unregister", "_kill_revert", "cmd_decision_amend", "_pull_source_or_abort", "cmd_bootstrap", "cmd_home_check"}
++    verbs = {"read-tree", "update-index", "write-tree", "update-ref", "checkout", "switch", "reset", "stash", "commit", "merge", "rebase", "fetch", "pull", "worktree"}
++
++    def writers(t):
++        got = set()
++        for f in ast.walk(t):
++            if not isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)):
++                continue
++            for n in ast.walk(f):
++                if isinstance(n, ast.Call) and n.args:
++                    ws = [x.value for a in n.args for x in (a.elts if isinstance(a, (ast.List, ast.Tuple)) else [a]) if isinstance(x, ast.Constant) and isinstance(x.value, str)]
++                    if set(ws[:4]) & verbs and (ws[:1] == ["git"] or "git" in ast.unparse(n.func).lower() or ast.unparse(n.func) == "g"):
++                        got.add(f.name)
++        return got
++    extra = writers(tree) - allowed
++    check("④ 改索引或參照的只在列好的地方", not extra, sorted(extra))
++    # ⑤ 會叫起專案掛鉤的 git(開樹、取出、拉、抓、複製)一律給掛鉤的環境
++    def unhooked(t):
++        got = []
++        for n in ast.walk(t):
++            if not (isinstance(n, ast.Call) and n.args):
++                continue
++            ws = [x.value for a in n.args for x in ast.walk(a) if isinstance(x, ast.Constant) and isinstance(x.value, str)]
++            ws = [w for w in ws if w not in ("git", "-C")]
++            fn = ast.unparse(n.func)
++            if not (fn.endswith(("subprocess.run", "sp.run")) and "'git'" in ast.unparse(n.args[0])[:8] or "_lens_git" in fn):
++                continue
++            if (ws[:1] and ws[0] in ("checkout", "pull", "fetch", "clone", "commit", "merge", "switch", "am", "rebase", "push") or ws[:2] == ["worktree", "add"]) \
++                    and not any(k.arg == "env" and "_git_hook_env()" in ast.unparse(k.value) or k.arg == "hooks" for k in n.keywords):
++                got.append(f"{n.lineno} {ast.unparse(n)[:80]}")
++        return got
++    check("⑤ 會叫起專案掛鉤的 git 都給掛鉤的環境", unhooked(tree) == [], unhooked(tree))
++    check("守衛會紅:開樹沒給掛鉤的環境", len(unhooked(ast.parse("subprocess.run(['git', '-C', str(w), 'worktree', 'add', p])\n_lens_git(r, 'fetch', '--all')\n"))) == 2, "")
++    # ⑥ 直接開的 git diff:範圍是變數的(可能只有一個起點,就是跟工作目錄比)一律帶共用的環境;走 _lens_git、_testmap_git 的由包裝代辦
++    def bare_diffs(t):
++        got = []
++        for n in ast.walk(t):
++            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in names and n.args and isinstance(n.args[0], ast.List):
++                el = [ast.unparse(x) for x in n.args[0].elts]
++                if el[:1] == ["'git'"] and "'diff'" in el:
++                    rest = el[el.index("'diff'") + 1:]
++                    rest = rest[:rest.index("'--'")] if "'--'" in rest else rest
++                    ends = [x for x in rest if not x.startswith("'-")]
++                    if len(ends) == 1 and ".." not in ends[0] and not any(k.arg == "env" and "_git_diff_env(" in ast.unparse(k.value) for k in n.keywords):
++                        got.append(f"{n.lineno} {ends[0]}")
++        return got
++    names = ("run", "Popen", "check_output")
++    check("⑥ 可能跟工作目錄比的差異都帶共用的環境", bare_diffs(tree) == [], bare_diffs(tree))
++    check("守衛會紅:多一處沒帶的", len(bare_diffs(ast.parse("sp.run(['git', 'diff', '--name-only', rng, '--'])\n"))) == 1, "")
++    check("守衛會紅:多一處改索引的", writers(ast.parse("def 新來的(root):\n    _lens_git(root, 'read-tree', 'HEAD')\n")) == {"新來的"}, "")
++
++
++def t_git_entry_env_hooks_same_items():
++    """自動鉤子那份跟主程式入口關的是同一組:設定三項加不拿選用鎖;鉤子跑起來之後看狀態與差異,索引不動。"""
++    m, hs = _load_lumos_module(), _load_hook_mod("hookshared_gee", "_hookshared.py")
++    keep = {k: os.environ.get(k) for k in ("GIT_CONFIG_PARAMETERS", "GIT_OPTIONAL_LOCKS")}
++    root, g = _gee_repo("gee-hook")
++    try:
++        g("update-index", "--refresh"); (root / "src" / "a.py").touch()
++        was = _gee_index(root)
++        os.environ.update(GIT_CONFIG_PARAMETERS="'color.ui'='never'")
++        os.environ.pop("GIT_OPTIONAL_LOCKS", None)
++        hs._harden_git_env()
++        check("鉤子關的跟主程式入口同一組", all(f"'{k}='" in os.environ["GIT_CONFIG_PARAMETERS"] for k in m._GIT_ENTRY_CONFIG) and os.environ.get("GIT_OPTIONAL_LOCKS") == "0",
++              os.environ["GIT_CONFIG_PARAMETERS"])
++        for a in (["status"], ["diff", "--no-ext-diff", "--no-textconv"]):
++            subprocess.run(["git", "-C", str(root), *a], capture_output=True, check=True)
++        check("鉤子設好之後,狀態與差異都不動索引", _gee_index(root) == was, "")
++    finally:
++        for k, v in keep.items():
++            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
++
++
++def t_git_entry_env_memory_sweep_git_protected():
++    """開場的記憶清掃鉤子自己會叫 git(抓遠端、比提交):它開的每一個 git 都帶跟主程式入口同一組防護。
++    用一支假的 git 把看到的環境記下來;拿掉鉤子入口那行就紅。"""
++    import json
++    root, g = _gee_repo("gee-mem")
++    sha = g("rev-parse", "HEAD").stdout.strip()
++    box = Path(tempfile.mkdtemp(prefix="gctl-gee-mbox-")).resolve()
++    real = shutil.which("git")
++    (box / "git").write_text(f"#!/bin/sh\necho \"$GIT_OPTIONAL_LOCKS $GIT_CONFIG_PARAMETERS\" >> '{box}/log'\nexec '{real}' \"$@\"\n", encoding="utf-8")
++    (box / "git").chmod(0o755)
++    mem = box / "mem"
++    mem.mkdir()
++    (mem / "MEMORY.md").write_text("- [a](a.md) — a\n", encoding="utf-8")
++    (mem / "a.md").write_text(f"---\nname: a\ndescription: a\nmetadata:\n  type: project\nverify:\n  - claim: 推了\n    pushed: {sha}\n---\n已推\n", encoding="utf-8")
++    hook = Path(GRAPHCTL).resolve().parent / "hooks" / "claude" / "memory-sweep.py"
++    env = dict(_GEE_CLEAN, HOME=str(box), PATH=f"{box}{os.pathsep}{os.environ['PATH']}")
++    r = subprocess.run([sys.executable, str(hook), "--dir", str(mem), "--budget", "30"], cwd=root, input=json.dumps({"cwd": str(root)}), capture_output=True, text=True, env=env, check=False)
++    seen = (box / "log").read_text(encoding="utf-8").splitlines() if (box / "log").exists() else []
++    m = _load_lumos_module()
++    check("★前置★ 鉤子真的叫了 git", seen, r.stdout[-300:] + r.stderr[-300:])
++    check("每一個都帶防護", all(x.startswith("0 ") and all(f"'{k}='" in x for k in m._GIT_ENTRY_CONFIG) for x in seen), seen)
++
++
++def t_git_entry_env_doctor_says_whats_left():
++    """體檢輸出照實寫還沒防的兩類,不讓人以為全部擋住了。"""
++    root, _g = _gee_repo("gee-doc")
++    r = _gee_lumos(root, "doctor")
++    check("體檢寫明還沒防內容過濾器與抓取遠端", "還沒防" in r.stdout and "內容過濾器" in r.stdout and "抓取遠端" in r.stdout, r.stdout[-600:])
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index afb72ac9d..1df2ebf15 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -592,21 +592,21 @@ TIMEOUT_OVERRIDE = {"t_ci_wait": 450,          # 132.3s → 餘裕 3.4x
+ 
+ 
+ # 繼承 BaseException(同 pytest 的 OutcomeException):測試在程序內叫 lumos 時,受測程式的 except Exception 不准把逾時當成自己的錯吞掉
+ # (吞掉的話鬧鐘已用掉,之後真卡住就沒有上限;t_contract_diff_inproc_runner_keeps_test_timeout)。
+ class TestTimeout(BaseException):
+     pass
+ 
+ 
+ # lumos main() 入口會改的 git 環境變數(代碼審 code-派工鏡頭可指定目標repo r2 通才3):測試在行程內呼叫 main() 時,改的值不准留給後面的測試;
+ # 執行器每支測試前後存回(t_lumos_inproc_main_keeps_git_entry_env 比對這份清單與 main() 實際改的變數)。
+-_LUMOS_ENTRY_ENV = ("GIT_NO_REPLACE_OBJECTS", "GIT_GRAFT_FILE", "GIT_DIFF_OPTS", "GIT_EXTERNAL_DIFF")
++_LUMOS_ENTRY_ENV = ("GIT_NO_REPLACE_OBJECTS", "GIT_GRAFT_FILE", "GIT_DIFF_OPTS", "GIT_EXTERNAL_DIFF", "GIT_OPTIONAL_LOCKS", "GIT_CONFIG_PARAMETERS")
+ 
+ 
+ def _keep_lumos_entry_env(fn):
+     """跑 fn,跑完把 _LUMOS_ENTRY_ENV 那幾個變數存回跑之前的樣子(原本沒有的拿掉)。執行器包每一支測試都用這支。"""
+     import os as _o
+     saved = {k: _o.environ.get(k) for k in _LUMOS_ENTRY_ENV}
+     try:
+         return fn()
+     finally:
+         for k, v in saved.items():

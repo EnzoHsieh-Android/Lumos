@@ -77,12 +77,12 @@ def t_reread_fp_batch_no_rediff():
     check("②每支檔只 diff 一次", sorted(seen) == sorted(fs), str(calls))
 
 
-def t_reread_fp_entry_hides_external_diff_from_children():
-    """lumos 起的子行程看不到 GIT_EXTERNAL_DIFF、GIT_DIFF_OPTS(代碼審 r5 合約 3):環境帶這兩個變數跑 code-loop check,bound-tests 真跑
-    使用者專案的測試執行器,執行器把它看到的兩個值寫進檔案 → 都是 None。前置:執行器真的跑了。
-    判準來源:〈做法〉9 的 WHY(入口統一清,lumos 自己與所有子行程的 git 都繼承;lumos 自己的指紋 diff 另帶 --no-ext-diff,所以入口
-    那行獨立管的就是子行程)。應抓到的錯:入口拿掉 `GIT_EXTERNAL_DIFF` 那行 → 紅(t_reread_fp_ignores_external_diff 那支要兩道都拿掉才紅)。"""
-    print("t_reread_fp_entry_hides_external_diff_from_children")
+def t_reread_fp_children_see_their_own_external_diff():
+    """使用者專案的測試看到的是他自己的 GIT_EXTERNAL_DIFF、GIT_DIFF_OPTS:環境帶這兩個變數跑 code-loop check,bound-tests 真跑
+    專案的測試執行器,執行器把它看到的兩個值寫進檔案 → 就是他設的值。前置:執行器真的跑了。
+    2026-12-28 改(原本斷言看不到,代碼審 r5 合約 3):那會弄壞使用者自己測試裡的 git diff,入口的防護只給 lumos 自己叫的 git
+    (推翻紀錄在 [[Systems/lumos-cli-lifecycle]])。應抓到的錯:跑測試那處沒還原環境 → 紅。"""
+    print("t_reread_fp_children_see_their_own_external_diff")
     import os as _os
     import subprocess as sp
     bt = Path(_mk_bound_tests_repo(tempfile.mkdtemp(prefix="gctl-rfp-bt-")))
@@ -96,8 +96,8 @@ def t_reread_fp_entry_hides_external_diff_from_children():
                capture_output=True, text=True, env=e, check=False)
     seen = bt / "tests" / "SEEN"
     check("前置:bound-tests 真的跑了使用者專案的測試執行器", seen.is_file(), r.stdout[-300:] + r.stderr[-300:])
-    check("子行程看到的 GIT_EXTERNAL_DIFF、GIT_DIFF_OPTS 都是空的",
-          seen.is_file() and seen.read_text(encoding="utf-8") == "(None, None)",
+    check("使用者的測試看到他自己設的 GIT_EXTERNAL_DIFF、GIT_DIFF_OPTS",
+          seen.is_file() and seen.read_text(encoding="utf-8") == "('/nonexistent/extdiff.sh', '-u0')",
           seen.read_text(encoding="utf-8") if seen.is_file() else "")
 
 

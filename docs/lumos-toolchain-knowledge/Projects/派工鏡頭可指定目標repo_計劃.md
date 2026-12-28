@@ -19,7 +19,7 @@ decisions:
   - content: 設計審的 LUMOS-SPEC 多收「完整提交編號:計劃路徑」,lumos 在會談 repo 從共用物件庫讀那個提交裡的計劃;編號由 lumos spec-freeze 產生;不讓派工詞指定任何目錄或別的 repo
     id: d1
     context: 計劃常只存在別的 git 工作樹,掛鉤在會談目錄找不到計劃,一晚十幾席設計審都沒拿到固定席節點。第一輪設計審試讓派工詞指定任意路徑、用權限位元判信不信,第二輪改成登記清單,兩輪共 51 條發現幾乎全出在「派工詞的文字決定去哪裡跑 git」這一層;第三輪改成讀提交裡的計劃,46 條發現集中在提交編號的形狀、只讀一般檔、文法由誰判、快照與提交沒綁在一起、回退漏掉全域 lumos
-    why_chosen: 同一個 repo 的工作樹共用物件庫,讀提交只在會談 repo 跑 git,不碰派工詞指到的目錄,跟代碼審寫完整提交編號同一個道理;只收完整編號才沒有被同名分支搶走的歧義;spec-freeze 用暫存 index 建不掛分支的提交,快照與提交一定一致,也不用先正式提交草稿
+    why_chosen: 同一個 repo 的工作樹共用物件庫,讀提交只在會談 repo 跑 git,不碰派工詞指到的目錄,跟代碼審寫完整提交編號同一個道理;只收完整編號才沒有被同名分支搶走的歧義;spec-freeze 建不掛分支的提交(原本用暫存 index,2026-12-28 起改成逐層換目錄,不碰索引),快照與提交一定一致,也不用先正式提交草稿
     alternatives_considered:
       - "派工詞指定任意路徑,用權限位元判信不信:擋不住 .git 檔裡指到別處的 commondir、權限放寬的設定檔、從沒用過的下載 repo,又會在 /tmp 底下誤殺"
       - "派工詞指定路徑,再比對一份登記清單:清單放哪、誰能寫說不清,拒絕說明本身會誘導人去登記,會談本身是工作樹時怎麼列工作樹也要另判"
@@ -100,8 +100,8 @@ REVISIT:2026-12-15 數一次 `grep -l spec_commit governance/review-reports/*/r*
      4. 大小:lstat 的大小大於 1048576 回 `spec_too_large`。在建任何物件之前判,不留懸空物件,也不會印出一行貼了之後每席都回 `spec_too_large` 的 `LUMOS-SPEC:`。
      5. `--out`(有給才驗):位置不合回 `out_outside_repo`(規則見上);已存在而且位元組與工作樹上的計劃不同(或不是一般檔)就拒絕,回 `out_conflict`;位元組相同視為重建同一份,照常做下去、照常印那一行。理由:重派或 gc 後重跑時,工作樹上的計劃常已折進修正,覆寫會讓同一輪出現兩個 blob、兩份快照,先前各席的 quote-check 全對不上。要凍新的一輪就換新的 `--out`。
      6. 建提交:見下一點。任何一步的 git 回 None 或 rc 非 0 回 `git_failed`(可能已留下懸空物件,gc 會清)。
-   - 建提交的步驟:在暫存目錄開一份 index,用 `GIT_INDEX_FILE` 指向它:`read-tree HEAD` 起、`hash-object -w --no-filters <計劃>` 放進這份計劃的工作樹內容(不跑過濾器,內容與工作樹位元組相同)、`update-index --add --cacheinfo <mode>,<blob>,<路徑>`(`<mode>`:lstat 的擁有者執行位元有設是 100755,沒設是 100644)、`write-tree`、`commit-tree <tree> -p HEAD -m "lumos spec-freeze"`;作者與提交者用固定的環境變數(`GIT_AUTHOR_NAME`/`GIT_COMMITTER_NAME` 等設成 `lumos spec-freeze`),不讀使用者設定。最後用第 3 條同一支讀法從這個提交讀出計劃,原子寫進 `--out`(暫存→`os.replace`),刪掉暫存 index。
-   - **每個 git 呼叫都加 `-c core.hooksPath=/dev/null -c core.fsmonitor=false`**:指向暫存 index 時 `read-tree` 與 `update-index` 會跑 `post-index-change` 掛鉤(第四輪邊界席實測記號寫了三次),`core.fsmonitor` 也會執行外部程式;`commit-tree` 本身不跑提交掛鉤、不吃 `commit.gpgsign`(第四輪三席實測)。git 呼叫一律走 `_lens_git`:擴充它加 `env=None` 參數(跟 `os.environ` 合併後傳給子行程),用來傳 `GIT_INDEX_FILE` 與固定作者;兩個 `-c` 放在 args 最前面。不另寫 `subprocess.run`,也不另開一支寫入用的包裝。
+   - 建提交的步驟(★2026-12-28 改:不再用暫存 index,改成從 HEAD 的目錄逐層讀、用 `mktree` 換掉那一格再 `commit-tree`,結果逐字相同,`t_git_entry_env_spec_freeze_same_tree` 守;以下是原本的做法★):在暫存目錄開一份 index,用 `GIT_INDEX_FILE` 指向它:`read-tree HEAD` 起、`hash-object -w --no-filters <計劃>` 放進這份計劃的工作樹內容(不跑過濾器,內容與工作樹位元組相同)、`update-index --add --cacheinfo <mode>,<blob>,<路徑>`(`<mode>`:lstat 的擁有者執行位元有設是 100755,沒設是 100644)、`write-tree`、`commit-tree <tree> -p HEAD -m "lumos spec-freeze"`;作者與提交者用固定的環境變數(`GIT_AUTHOR_NAME`/`GIT_COMMITTER_NAME` 等設成 `lumos spec-freeze`),不讀使用者設定。最後用第 3 條同一支讀法從這個提交讀出計劃,原子寫進 `--out`(暫存→`os.replace`),刪掉暫存 index。
+   - **每個 git 呼叫都加 `-c core.hooksPath=/dev/null -c core.fsmonitor=false`**(★2026-12-28 起不再有暫存 index,下面講 `read-tree`、`update-index`、`GIT_INDEX_FILE` 的部分作廢;兩個 `-c` 照留★):指向暫存 index 時 `read-tree` 與 `update-index` 會跑 `post-index-change` 掛鉤(第四輪邊界席實測記號寫了三次),`core.fsmonitor` 也會執行外部程式;`commit-tree` 本身不跑提交掛鉤、不吃 `commit.gpgsign`(第四輪三席實測)。git 呼叫一律走 `_lens_git`:擴充它加 `env=None` 參數(跟 `os.environ` 合併後傳給子行程),用來傳 `GIT_INDEX_FILE` 與固定作者;兩個 `-c` 放在 args 最前面。不另寫 `subprocess.run`,也不另開一支寫入用的包裝。
    - **這是 lumos 第一個寫 git 物件的子命令**,而且刻意落懸空物件,跟 `_replay_git_blob`「只引用已被 tree 引用的物件(取 HEAD 的 blob),不用 `hash-object -w` 落兩週會被 gc 的懸空 blob」取向相反。理由:replay 的凍結要長期回放,設計迴圈只活一晚;要長期回放的東西不用 spec-freeze。
    - 不動任何 ref、真的 index 與分支;工作樹裡其他沒提交的改動不進這個提交(tree 只比 HEAD 多這份計劃)。
    - 拒絕時不建提交、不寫 `--out`(第 1–5 步都在建物件之前)。失敗代碼登記在 `_SPEC_FREEZE_FAIL_CODES`(十個:`not_git`、`no_head`、`spec_rev_missing`、`spec_outside_repo`、`spec_missing`、`spec_too_large`、`out_outside_repo`、`out_too_long`(`--out` 太長,上限同 [[Systems/證據包]] 的 evidence-pack)、`out_conflict`、`git_failed`)。路徑含空白要擋,是因為標記文法 `\S+` 不收空白,產出的那行會被掛鉤整行略過。
@@ -247,7 +247,7 @@ REVISIT:2026-12-15 數附加段裡「只在那個提交裡,會談目錄還沒有
 - **作者寫得到的名字一律以資料形式印、同一個出口**(`_lens_author_name_show`;代碼審 r5 起取代 r1–r4 的字元白名單):包在 ‹ › 裡、控制格式私用未指派類與 ‹ ›、反斜線、框線字元 ─ 與反引號 跳脫(`_kill_esc` 加 `extra_chars` 參數,預設不帶時既有呼叫端不變;原本另有 `extra_cats`,r7 改由 `hidden` 涵蓋後沒人傳,r8 拿掉)、截斷標明原長、空名字固定字樣;讀不讀節點只看路徑安全。原本計劃路徑另用只擋反引號與控制類字元的黑名單,程式檔名的幾行只去控制字元;r1–r4 改成白名單後,合法名字整支消失、整句英文照印,判準本身選錯。掛鉤說明行用同一套規則的最小抄本,測試比對兩邊對同一批樣本的輸出。目標架構段的節點名、規則原文與檔名也走這個出口,出口、加框與上限都收在 `_arch_target_text`,代碼審與設計審兩條路都經它(代碼審 r6:r5 只讓設計審那條傳出口、自己加框,代碼審那條印被審分支的檔名不走出口、在框外);守衛改成端到端哨兵測試,拿掉原本掃寫法的 AST 守衛。
 - **提交寫法「提交裡有沒有」只查候選**:候選(連結與落點排前面、程式檔在後)交給既有的批次查大小 `_nodehome_cat_sizes`,有大小的再用只帶這些路徑的 `ls-tree` 看 mode(符號連結與目錄不算);不列整棵樹、不另寫 cat-file 解析。每個候選的 NFC 與 NFD 兩種寫法都問,`ls-tree` 關掉 `core.precomposeunicode`(提交本身存 NFD 時才查得到)。候選最多 5000 個(`_LENS_SPEC_COMMIT_CANDS_MAX`;r3 併發席實測 5000 個約 1.1 秒,r1 的 3300 個候選要照實數完),超過的不問、印「只算到一半」、JSON 的 `cands_truncated` 為真,沒問到的不算成找不到。落點與連結先算,impact 最後用剩的預算;落點段只有標題時不印。
 - **提交寫法的編號檢查收成一支 `_spec_commit_rev_ok`**:dispatch-lens 與 spec-freeze 共用(只收 40/64 碼、解出等於輸入)。
-- **lumos 入口清 git 環境**:`main()` 一進來設 `GIT_NO_REPLACE_OBJECTS=1`、`GIT_GRAFT_FILE` 指到不存在的路徑、拿掉 `GIT_DIFF_OPTS` 與 `GIT_EXTERNAL_DIFF`,所有子命令與子行程都繼承;理由與影響面寫在 [[Systems/lumos-cli-lifecycle]]。測試在行程內呼叫 `main()` 時,執行器每支測試前後把這四個變數存回。
+- **lumos 入口清 git 環境**:`main()` 一進來設 `GIT_NO_REPLACE_OBJECTS=1`、`GIT_GRAFT_FILE` 指到不存在的路徑、拿掉 `GIT_DIFF_OPTS` 與 `GIT_EXTERNAL_DIFF`,所有子命令與子行程都繼承;理由與影響面寫在 [[Systems/lumos-cli-lifecycle]]。後來入口多關了幾項、會跑使用者程式的子行程改成拿回原本的環境,現況看 [[Systems/hook信任邊界]]。測試在行程內呼叫 `main()` 時,執行器每支測試前後把入口動到的變數存回。
 - **掛鉤判計劃類失敗照 lumos 回的 `spec_source`**,不另抄一份「只屬範圍」的代碼清單;`lens_fail` 不是字串時不附說明行。
 
 - 設計審固定席模式的基本測試改名 `t_dispatch_lens_spec_mode_core`:舊名是 `t_arch_target_dispatch_lens_spec_mode` 的子字串,修正關卡用 `-k` 篩測試時會同時選到兩支、判名字不唯一。

@@ -1,0 +1,415 @@
+diff --git a/scripts/hooks/claude/_hookshared.py b/scripts/hooks/claude/_hookshared.py
+index 34853dae6..5fce24d7e 100644
+--- a/scripts/hooks/claude/_hookshared.py
++++ b/scripts/hooks/claude/_hookshared.py
+@@ -193,16 +193,16 @@ _GIT_UNSAFE_CONFIG = (
+     "log.showSignature", "gpg.program", "gpg.openpgp.program", "gpg.x509.program", "gpg.ssh.program",
+ )
+ 
+ 
+ def _harden_git_env() -> None:
+     """把上面那份清單套到★這支 hook 開出去的所有子行程★。
+ 
+     用環境變數而不是逐個呼叫點加參數:版本控制會把它當成命令列上的 -c 參數,
+     ★子行程一律繼承★,所以主程式內部的呼叫也涵蓋得到(實測驗過)。
+     同名鍵已存在時採後值優先,所以附加在尾端是安全的(r2 資安複審實測驗過)。"""
+-    # 多的兩項:看差異不順手改寫索引(配 GIT_OPTIONAL_LOCKS)、子模組差異固定用簡短寫法
+-    want = " ".join("'%s'" % kv for kv in (*(k + "=" for k in _GIT_UNSAFE_CONFIG), "diff.autoRefreshIndex=", "diff.submodule=short"))
++    # 多的三項:看差異不順手改寫索引(配 GIT_OPTIONAL_LOCKS)、子模組差異固定用簡短寫法、合併提交固定逐個上一版比(git 的預設值)
++    want = " ".join("'%s'" % kv for kv in (*(k + "=" for k in _GIT_UNSAFE_CONFIG), "diff.autoRefreshIndex=", "diff.submodule=short", "log.diffMerges=separate"))
+     cur = os.environ.get("GIT_CONFIG_PARAMETERS", "")
+     os.environ["GIT_CONFIG_PARAMETERS"] = (cur + " " + want).strip()
+     os.environ["GIT_OPTIONAL_LOCKS"] = "0"
+     os.environ["GIT_PAGER"] = "cat"
+diff --git a/scripts/hooks/claude/memory-sweep.py b/scripts/hooks/claude/memory-sweep.py
+index 485cb39fb..e38d56078 100755
+--- a/scripts/hooks/claude/memory-sweep.py
++++ b/scripts/hooks/claude/memory-sweep.py
+@@ -1098,21 +1098,25 @@ if __name__ == "__main__":
+     # 而不是只答「有沒有註冊」。★這支原本漏接★(r1 架構對齊席 major)。
+     import sys as _s
+     import pathlib as _p
+     _s.path.insert(0, str(_p.Path(__file__).resolve().parent))
+     _USER_ENV = dict(os.environ)
+     try:
+         from _hookshared import _harden_git_env   # 自己叫的 git 不吃被打開那個資料夾會叫程式的設定
+         _harden_git_env()
+         _run = main
+     except Exception:
+-        def _run():                                 # 防護設不上就不清掃;照樣走下面的事件紀錄(同 check-graph-sync.py),查得出這支有跑到
++        def _run():                                 # 防護設不上就不清掃,但要講一句、事件記成 error:沒查不能看起來像沒有過期的
++            print("記憶過期清掃:這次沒查。同一個資料夾少了 _hookshared.py 或它載不進來,重跑 lumos install 補齊。")
++            if _guard:
++                import _hookevent
++                _hookevent.mark("error", "git 防護設不上,這次沒清掃")
+             return 0
+     try:
+         from _hookevent import guard as _guard
+     except Exception:
+         _guard = None
+     if os.environ.get(_CHILD_ENV):                  # 看門那層已經記過事件,子行程不重記
+         _guard = None
+     try:
+         sys.exit(_guard("sessionstart-memory-sweep", __file__, _run, swallow=True) if _guard else _run())
+     except Exception:
+diff --git a/scripts/lumos b/scripts/lumos
+index d358b0016..2844e23b1 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -5703,21 +5703,24 @@ def run_doctor(env: Env, strict: bool, color: bool, suggest=False, ci=False, ver
+         # 細節上面每一段都印過了,要全文一個指令就有。
+         if not _soft["segs"]:
+             return ""
+         # 排版照該檔既有慣例:提醒行用 ⚠、指令獨立一行(跟 warn/warn_soft 的 advice 同款)
+         # ——r1 架構對齊席:原本用了全檔沒出現過的 · 符號、又把指令接在句尾同一行,
+         # 跟長期標準「發生什麼→為何在意→指令獨立一行」分岔
+         cnt = f"{_soft['segs']} 段、共 {_soft['lines']} 條"
+         return (f"\n  {C['Y']}⚠{C['X']} 另有 {cnt}提醒沒算進上面那個數字——它們不影響判定,"
+                 f"但每一段剛才都印了\n  {C['B']}看全部{C['X']}: lumos doctor --verbose")
+ 
+-    print("  這個資料夾如果是別人整包給你的:lumos 還沒防它 git 設定裡的內容過濾器,也沒防從遠端抓資料時會被叫起來的程式,先別在裡面跑 lumos。擋住的那些也不含 guard kill 這類會執行專案自己的測試、建置與設定的指令,那些只對信任的專案用。自己的專案不用理這句。")
++    # 每次都印的說明,不是這次查到的問題:不加 ⚠,免得結論行數「幾段提醒」時多算一段
++    print("  這個資料夾如果是別人整包給你的,先別在裡面跑 lumos;自己的專案不用理這句。")
++    print("    為什麼:lumos 看專案時會擋掉它 git 設定裡指定的程式,但只擋掉一部分。內容過濾器、從遠端抓資料時會被叫起來的程式還沒防;"
++          "guard kill 這類會執行專案自己的測試與建置的指令完全不擋,只對信任的專案用。")
+     print(f"{C['B']}─────────────────────────────────{C['X']}")
+     if issues == 0:
+         print(f"{C['G']}{C['B']}✓ 圖譜健康{C['X']} — 0 issues ({len(notes)} 篇){_soft_tail()}")
+         return 0
+     print(f"{C['Y']}{C['B']}⚠ 發現 {issues} 個 issue{C['X']} ({len(notes)} 篇){_soft_tail()}")
+     return 1 if strict else 0
+ 
+ 
+ # ═══════════════════════ 階段二: 讀側 ═══════════════════════
+ 
+@@ -19758,22 +19761,24 @@ def _is_code_file(rr, path, base=None):
+     return True
+ 
+ 
+ def _sc_numstat(rr, git_range, deadline):
+     """_sc_changed_files 的那一支 git(--numstat -z、core.quotePath=false)→ (結果, None) 或 (None, 原因);有截止時間時只拿剩下的秒數,
+     剩下 ≤0 不呼叫、逾時都回「逾時」。剩餘秒數照 _git_timeout 算;沒有截止時間時照舊不設逾時(既有兩個呼叫端)。"""
+     left = None if deadline is None else _git_timeout(deadline)
+     if left is not None and left <= 0:
+         return None, "逾時"
+     try:
++        env = _git_diff_env(rr, [git_range], timeout=left)
++        left = None if deadline is None else max(0.001, _git_timeout(deadline))      # 準備環境花掉的也算
+         return subprocess.run(["git", "-C", str(rr), "-c", "core.quotePath=false", "diff", "--no-ext-diff", "--numstat", "-z", git_range, "--"],
+-                              capture_output=True, env=_git_diff_env(rr, [git_range]), timeout=left), None
++                              capture_output=True, env=env, timeout=left), None
+     except subprocess.TimeoutExpired:
+         return None, "逾時"
+     except OSError as e:
+         return None, f"算不出改動量({e})"
+ 
+ 
+ def _sc_changed_files(rr, git_range, vrel, deadline=None):
+     """小改動閘的改動清單 [(新路徑, 新增, 刪除, 二進位, 舊路徑)];算不出回 (None, 原因)。
+     deadline(time.monotonic() 的截止時間;None=不設時限,既有兩個呼叫端照舊):git 只拿剩下的秒數,剩下 ≤0 不呼叫、回 (None, "逾時"),
+     逾時也回 (None, "逾時")(誠實層算沒看的檔用,Projects/CSharp誠實層_沒檢查要講_計劃〈用詞〉改動清單)。
+@@ -54928,28 +54933,29 @@ _LINT_WT_BANNED = ("-U", "--update-all", "-i", "--interactive", "--custom-langua
+ # 換進去的檔名曾落在外層引號之外、被 shell 執行——現在不開 shell 了,這條仍留著,讓佔位符的位置只有一種
+ _LINT_WT_BAD_CHARS = (";", "|", "&", "`", "$", "<", ">", "*", "?", "~", "{", "}", "\n", "\r")
+ _LINT_WT_PLACEHOLDERS = ("{LINT_FILES}", "{LINT_FILES_CSV}")
+ _LINT_WT_REG = None                       # 工作樹模式的工具群組登記(None=沒在工作樹模式,_lint_spawn 照舊)
+ 
+ 
+ # ★「不信任 repo」的 git -c 參數:主程式只有這一份★(入口另有一組走環境變數、給每一個 git 吃的,見 _GIT_ENTRY_CONFIG;這份是專看不信任目錄時多加的一層)(回合結束檢查代碼審 r2 甲組;lint-new 工作樹模式、spec-freeze 都走它)
+ # 被打開的目錄可以自帶 .git/config,git 會把裡面幾種設定的值當成指令執行;git 沒有選項或環境變數能讓它不讀 repo 自己的設定
+ # (GIT_CONFIG_GLOBAL/GIT_CONFIG_SYSTEM 只管全域與系統層,https://git-scm.com/docs/git ),所以固定那幾項在命令列蓋掉(命令列優先)。
+ # ★跟鉤子那份 _hookshared._GIT_UNSAFE_CONFIG 是兩份、刻意各自存在★(代碼審 r4 架構對齊席 F4):鉤子是獨立檔、不能匯入主程式,
+-# 它那份經環境變數 GIT_CONFIG_PARAMETERS 涵蓋鉤子開的所有子程序,值給空字串;這裡由呼叫端放在 git 命令列。差異只有兩處:
++# 它那份經環境變數 GIT_CONFIG_PARAMETERS 涵蓋鉤子開的所有子程序,值給空字串;這裡由呼叫端放在 git 命令列。差異只有三處:
+ # ①這裡多 core.hooksPath=/dev/null——主程式會寫物件(spec-freeze 的 mktree、commit-tree),多關一層;鉤子只讀,不需要;
+-# ②core.fsmonitor 這裡寫 false(明寫關掉),鉤子寫空值(git 也當成關掉)。
+-# 守衛 t_r4note_untrusted_two_lists 兩個方向都驗:鉤子那份每一項這裡都有,這裡比鉤子多的恰好只有 core.hooksPath。
++# ②core.fsmonitor 這裡寫 false(明寫關掉),鉤子寫空值(git 也當成關掉);
++# ③log.diffMerges 這裡列在表上,鉤子放在 _harden_git_env 另加的那幾項(它要給值、不是空值)。
++# 守衛 t_r4note_untrusted_two_lists 兩個方向都驗:鉤子那份每一項這裡都有,這裡比鉤子多的恰好只有上面 ①③ 兩項。
+ # ★內容過濾器不在這裡關★(回合結束檢查代碼審 r3 甲組):名字由被打開的目錄決定,列出名字再逐個關的做法被打穿三次(名字含非 UTF-8 位元組時
+ # 列不到);改成工作樹模式根本不跑會經過濾器的指令(_wt_changed_nofilter),其餘呼叫(cat-file、ls-tree、rev-parse、
+ # hash-object --no-filters、mktree、commit-tree)本來就不經過濾器。★天花板★見 [[Systems/hook信任邊界]]。
+-_GIT_UNTRUSTED_FIXED = ("core.fsmonitor=false", "core.hooksPath=/dev/null", "diff.external=", "log.showSignature=false",
++_GIT_UNTRUSTED_FIXED = ("core.fsmonitor=false", "core.hooksPath=/dev/null", "diff.external=", "log.showSignature=false", "log.diffMerges=separate",
+                         "gpg.program=", "gpg.openpgp.program=", "gpg.x509.program=", "gpg.ssh.program=")
+ 
+ 
+ def _git_untrusted_c():
+     """對不信任的 repo 下 git 時要帶的 -c 參數清單(_GIT_UNTRUSTED_FIXED)。不收參數(代碼審 r4 架構對齊席 F2:
+     原本留著用不到的 repo_root,呼叫端有傳有不傳兩種寫法)。"""
+     return [x for kv in _GIT_UNTRUSTED_FIXED for x in ("-c", kv)]
+ 
+ 
+ def _wt_changed_nofilter(repo_root, run, paths=()):
+@@ -67424,28 +67430,55 @@ class _NodehomeSide:
+     __slots__ = ("files", "all_paths", "notes", "where", "_reader", "shebang", "share", "changed")
+ 
+ 
+ def _changed_code_count(root, paths, skip=None):
+     """改到的路徑裡有幾支是專案自己的程式檔(說明檔、設定、筆記、lumos 裝進來沒改過的工具檔都不算)。
+     給「真的看過東西才算跑過」的紀錄用:只改說明檔的推送沒有查到任何程式。"""
+     skip = skip if skip is not None else frozenset() if _is_toolchain_repo(root) else _vendored_state(root)[0]
+     return sum(_nodehome_code_kind(p) == "ext" and p not in skip for p in paths)
+ 
+ 
+-def _nodehome_git(repo_root, *args, timeout=20):
+-    """跑 git、輸出照位元組回(路徑要無損解碼,不能先被文字模式換成替代字元);跑不起來回 None。timeout 給剩餘預算用。"""
+-    r = _lens_git(repo_root, *args, binary=True, timeout=timeout)
++def _nodehome_git(repo_root, *args, timeout=20, **kw):
++    """跑 git、輸出照位元組回(路徑要無損解碼,不能先被文字模式換成替代字元);跑不起來回 None。timeout 給剩餘預算用;其餘(env、unset)原樣交給 _lens_git。"""
++    r = _lens_git(repo_root, *args, binary=True, timeout=timeout, **kw)
+     if r is None or r.returncode != 0:
+         return None
+     return r.stdout
+ 
+ 
++def _nodehome_index_tree(repo_root):
++    """暫存區現在的內容 → 樹的物件編號(位元組,同 git write-tree 的輸出)或 None(查不到索引、有衝突沒解、git 失敗)。
++    git write-tree 會順手把算好的結果存回索引,那是改寫使用者的檔。這裡另開一個空的 git 資料夾,只放索引的複本,物件仍寫進原本的物件庫:
++    算法還是 git 自己的(意圖加入、子模組、稀疏索引都照它的規矩),專案的索引、設定與掛鉤都不參與。"""
++    import shutil
++    import tempfile
++    r = _nodehome_git(repo_root, "rev-parse", "--show-object-format", "--git-path", "index", "--git-path", "objects", "--git-path", "sharedindex.x")
++    at = r.decode("utf-8", "surrogateescape").splitlines() if r else []
++    if len(at) != 4:
++        return None
++    index, objects, shared = (os.path.realpath(os.path.join(os.fspath(repo_root), x)) for x in at[1:])
++    try:
++        with tempfile.TemporaryDirectory(prefix="lumos-idx-tree-") as box:
++            for d in ("objects", "refs"):
++                os.mkdir(os.path.join(box, d))
++            Path(box, "HEAD").write_text("ref: refs/heads/x\n", encoding="utf-8")
++            Path(box, "config").write_text("[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectformat = sha256\n" if at[0] == "sha256" else "", encoding="utf-8")
++            if os.path.isfile(index):      # 還沒有索引=空的暫存區,照樣算得出空樹
++                shutil.copy2(index, os.path.join(box, "index"))
++            for x in Path(shared).parent.glob("sharedindex.*"):      # 分開存的索引:共用那半放在 git 資料夾裡
++                shutil.copy2(x, box)
++            return _nodehome_git(box, "write-tree", env={"GIT_DIR": box, "GIT_INDEX_FILE": os.path.join(box, "index"), "GIT_OBJECT_DIRECTORY": objects},
++                                 unset=("GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_PREFIX"))
++    except OSError:
++        return None
++
++
+ def _nodehome_show(path):
+     """路徑拿來印的時候用:非 UTF-8 的位元組(無損解碼留下的替身字元)換成替代字元——直接 print 會在嚴格編碼的輸出上當掉。"""
+     return os.fsencode(path).decode("utf-8", errors="replace") if isinstance(path, str) else str(path)
+ 
+ 
+ def _nodehome_split_z(raw):
+     return [os.fsdecode(x) for x in raw.split(b"\0") if x]
+ 
+ 
+ def _nodehome_list(repo_root, where, oids=None, modes=None, timeout=20):
+@@ -68695,21 +68728,21 @@ def cmd_home_check(repo=None, staged=False, diff_range=None):
+             print("擋下:這裡不是 git 專案,用 --repo 指定", file=sys.stderr)
+             return 2
+         root = Path(_git_line(r.stdout))
+     if staged:
+         mh = _lens_git(root, "rev-parse", "-q", "--verify", "MERGE_HEAD")
+         if mh is not None and mh.returncode == 0:
+             print("每支檔有家:合併提交跳過(推送前會把合併的結果整段查一次)", file=sys.stderr)
+             return 0
+         head = _lens_full_sha(root, "HEAD")
+         base_where, tip_where, mode_word = head, "index", "這次提交"
+-        index_before = _nodehome_git(root, "write-tree")
++        index_before = _nodehome_index_tree(root)
+         index_tree = index_before.decode("ascii").strip() if index_before else None
+         changes = _nodehome_changes(root, head, "index")
+     else:
+         # 寫法用派工鏡頭那支判法:恰好兩個點、兩端都有、不收三個點——原本只切第一個「..」,
+         # 三個點的寫法變成「起點 到 .終點」、找不到就放行,同一條違規完全沒擋(代碼審 r1 邊界席)
+         rg = _lens_range_ok(diff_range)
+         if rg is None:
+             print("擋下:--diff 要給 <起點>..<終點>——恰好兩個點、兩端都要有(三個點的寫法這裡不收:"
+                   "先用 git merge-base 算出起點再給)", file=sys.stderr)
+             return 2
+@@ -68771,21 +68804,21 @@ def cmd_home_check(repo=None, staged=False, diff_range=None):
+         """測試名判定,第一次真的需要(某篇只差測試綁定)才建——建索引要掃測試檔。"""
+         if not _tj:
+             _tj.append(_nodehome_tag_judge(root, None if staged else tip_where))
+         return _tj[0]
+     groups = None if staged else _nodehome_mark_note_content(root, _nodehome_commit_groups(root, base_where, tip_where), vault_rel,
+                                                                  tag_judge=tag_judge, route_cfg=cfg, route_skip=skip,
+                                                                  route_srcset_decl=srcset_decl)
+     staged_route_tests = set()
+     if staged and index_tree:
+         staged_route_tests = _nodehome_staged_route_tests(root, B, N, changed_paths, index_tree, vault_rel, srcset_decl=srcset_decl)
+-        if staged_route_tests and _nodehome_git(root, "write-tree") != index_before:
++        if staged_route_tests and _nodehome_index_tree(root) != index_before:
+             staged_route_tests.clear()                     # 只撤回額外證據;正式裁判與 fail-open 政策維持
+             print("提醒:暫存區在檢查期間變動或讀不到,額外測試寫回證據不採信;請重新檢查。", file=sys.stderr)
+     res = _nodehome_evaluate(root, B, N, changes, cfg, skip, vault_rel, groups=groups, tag_judge=tag_judge,
+                              staged_route_tests=staged_route_tests, srcset_decl=srcset_decl)
+     homesN, _own = _nodehome_homes(root, N)
+     lines = _nodehome_render(res, homesN, N, cfg, mode_word)
+     blocked = bool(res["blocks"])
+     if blocked and cfg["mode"] == "warn":
+         lines = [l.replace("擋下:", "提醒(node_home.gate=warn,不擋):", 1) for l in lines]
+     for l in lines:
+@@ -98776,25 +98809,26 @@ def _lens_default_base(repo_root, tip=None, include_local=True, deadline=None):
+ 
+ def _git_verb_at(args):
+     """git 參數串裡子命令在第幾個(跳過前面的全域選項;-c、-C、--git-dir 這幾個後面還跟一個值)。沒有子命令回長度。"""
+     i = 0
+     while i < len(args) and str(args[i]).startswith("-"):
+         i += 2 if args[i] in ("-c", "-C", "--git-dir", "--work-tree") else 1
+     return i
+ 
+ 
+ _GIT_DIFF_IDX = {}   # (索引檔, 時間, 大小, 檔案編號) → 複本路徑
++_GIT_DIFF_IDX_FAILED = set()   # 複本做不出來的那幾份索引(鍵同上):講過一句就不再試
+ _GIT_DIFF_IDX_PREFIX = "lumos-idx-"
+ 
+ 
+ def _git_diff_idx_box():
+-    """開一個放索引複本的暫存資料夾 → 路徑。一份複本整個行程共用,套不進 with 或 try/finally,所以收尾分三段:
++    """開一個放索引複本的暫存資料夾 → 路徑。一份複本整個行程共用,套不進 with 或 try/finally,所以收尾分三段(主程式只有這裡這樣做;別處的暫存資料夾照用 with):
+     ①正常結束、Ctrl-C、例外:行程結束時清。★不用 TemporaryDirectory★:提交檢查會 fork,子程序一路正常返回,它的收尾會把母程序還在用的
+     複本刪掉(git 看到空的索引,整個專案都變成改動);這裡記住是哪個行程開的,只有它清。
+     ②工作樹模式被 SIGTERM 收掉:登記進 borrowed_dirs 由處理器清(同 _dotnet_child_tmp)。
+     ③其餘被強制停掉的沒有收尾可跑:下一次開第一份複本時掃掉,只刪自己的、真的資料夾(不跟捷徑)、超過一天的(時限同 _lint_new_clean_stale)。"""
+     import atexit
+     import shutil
+     import stat
+     import tempfile
+     if not _GIT_DIFF_IDX:
+         for d in Path(tempfile.gettempdir()).glob(_GIT_DIFF_IDX_PREFIX + "*"):
+@@ -98804,49 +98838,60 @@ def _git_diff_idx_box():
+                 continue
+             if stat.S_ISDIR(st.st_mode) and (not hasattr(os, "getuid") or st.st_uid == os.getuid()) and time.time() - st.st_mtime > _LINT_NEW_STALE_SEC:
+                 shutil.rmtree(d, ignore_errors=True)
+     box, me = tempfile.mkdtemp(prefix=_GIT_DIFF_IDX_PREFIX), os.getpid()
+     atexit.register(lambda: os.getpid() == me and shutil.rmtree(box, ignore_errors=True))
+     if _LINT_WT_REG is not None:
+         _LINT_WT_REG["borrowed_dirs"].add(box)
+     return box
+ 
+ 
+-def _git_diff_env(repo_root, args, env=None):
++def _git_diff_env(repo_root, args, env=None, timeout=20):
+     """git diff 有一邊是工作目錄時要用的環境;兩個版本之間、或只看暫存區的不需要,原樣回 env(None=照現在的環境)。args:diff 後面的參數。
+     為什麼要另外給:入口關了 diff.autoRefreshIndex(看差異不順手改寫索引),但關著的時候 git 會把「只動過時間、內容沒變」的檔也列進名單。
+     這裡開回來,同時把 GIT_INDEX_FILE 指到索引的複本、旁邊先放好 index.lock:git 拿不到鎖就只在記憶體裡重看,結果跟平常一樣、什麼檔都不寫。
+     複本照留原檔的時間(git 靠它判斷剛寫過的檔要不要重看,https://git-scm.com/docs/racy-git );索引變了就另做一份。複本怎麼清見 _git_diff_idx_box。
++    timeout:查索引在哪的那一次 git 最多幾秒(呼叫端有截止時間就給剩下的;None=不另給、用預設)。複本做不出來時講一句、照原本的環境走,同一份索引這個行程不再試。
+     代價:重看的結果不存回去,所以檔案時間全變時每次比差異都要重讀內容,直到使用者自己跑一次會更新索引的 git 指令。查不到索引(新專案、不是 git 專案)原樣回 env。"""
+     import shutil
+     args = [str(a) for a in args]
+     revs = [a for a in (args[:args.index("--")] if "--" in args else args) if not a.startswith("-")]
+     if len(revs) > 1 or any(".." in a for a in revs) or "--cached" in args or "--staged" in args:
+         return env
+     base = os.environ if env is None else env
+     try:
+-        r = _lens_git(repo_root, "rev-parse", "--git-path", "index", binary=True, env=env, unset=tuple(k for k in os.environ if k not in base))
++        r = _lens_git(repo_root, "rev-parse", "--git-path", "index", binary=True, env=env, unset=tuple(k for k in os.environ if k not in base), timeout=20 if timeout is None else timeout)
+         if r is None or r.returncode != 0:
+             return env
+         src = os.path.realpath(os.path.join(os.fspath(repo_root), _git_line(os.fsdecode(r.stdout))))
+         if not os.path.isfile(src):
+             return env
+         st = os.stat(src)
+         key = (src, st.st_mtime_ns, st.st_size, st.st_ino)
+-        if not os.path.isfile(_GIT_DIFF_IDX.get(key, "")):       # 沒做過,或被別的收尾清掉了(工作樹模式結束時)
++        if key in _GIT_DIFF_IDX_FAILED:
++            return env
++    except (OSError, ValueError):
++        return env
++    if not os.path.isfile(_GIT_DIFF_IDX.get(key, "")):       # 沒做過,或被別的收尾清掉了(工作樹模式結束時)
++        box = None
++        try:
+             box = _git_diff_idx_box()
+             shutil.copy2(src, os.path.join(box, "index"))
+             with open(os.path.join(box, "index.lock"), "x"):
+                 pass
+-            _GIT_DIFF_IDX[key] = os.path.join(box, "index")
+-    except (OSError, ValueError):
+-        return env
++        except OSError as e:
++            if box:
++                shutil.rmtree(box, ignore_errors=True)
++            _GIT_DIFF_IDX_FAILED.add(key)
++            print(f"提醒:索引的複本做不出來({e}),這次看差異可能多列幾支只動過時間、內容沒變的檔。", file=sys.stderr)
++            return env
++        _GIT_DIFF_IDX[key] = os.path.join(box, "index")
+     return {**base, "GIT_INDEX_FILE": _GIT_DIFF_IDX[key], "GIT_CONFIG_PARAMETERS": f"{base.get('GIT_CONFIG_PARAMETERS', '')} 'diff.autoRefreshIndex=true'".strip()}
+ 
+ 
+ def _lens_git(repo_root, *args, quote=False, binary=False, timeout=20, env=None, data=None, unset=(), hooks=False):
+     """binary=True:輸出照位元組回(不解碼)——讀檔案內容算指紋用,非 UTF-8 的內容也不會在解碼時噴錯。
+     timeout:單次上限秒數(doctor P2 的 survived 清單把它夾進剩餘時間;Projects/殺傷力配方當場試跑_計劃)。
+     env:選填,跟 os.environ 合併後傳給子行程(spec-freeze 用來傳固定作者;Projects/派工鏡頭可指定目標repo_計劃)。
+     data:選填,送進標準輸入(lint-new 工作樹模式的 cat-file --batch 用;回合結束檢查代碼審 r1 架構對齊席 F3:不另寫第三個 git 包裝)。
+     unset:選填,從子行程環境拿掉的變數名(分段帳問暫存區時拿掉掛鉤繼承來的 GIT_INDEX_FILE;帳本拆成分段檔_計劃 範圍 1)。
+     hooks:會叫起專案掛鉤的指令(抓遠端)給 True,底子換成 _git_hook_env(掛鉤看到的是使用者的環境)。
+@@ -98854,21 +98899,23 @@ def _lens_git(repo_root, *args, quote=False, binary=False, timeout=20, env=None,
+     import subprocess as _sp
+     cmd = ["git", "-C", str(repo_root)]
+     if quote:
+         cmd += ["-c", "core.quotePath=false"]
+     base = _git_hook_env() if hooks else os.environ
+     kw = {"env": {**base, **(env or {})}} if env or hooks else {}
+     if unset:
+         kw["env"] = {k: v for k, v in (kw.get("env") or os.environ).items() if k not in unset}
+     at = _git_verb_at(args)
+     if args[at:at + 1] == ("diff",):
+-        kw["env"] = _git_diff_env(repo_root, args[at + 1:], kw.get("env"))   # None=照原本的環境
++        t0 = time.monotonic()
++        kw["env"] = _git_diff_env(repo_root, args[at + 1:], kw.get("env"), timeout)   # None=照原本的環境
++        timeout = None if timeout is None else max(0.001, timeout - (time.monotonic() - t0))   # 準備複本花掉的也算在這一次的上限裡
+     if data is not None:
+         kw["input"] = data
+     try:
+         if binary:
+             return _sp.run(cmd + list(args), capture_output=True, timeout=timeout, check=False, **kw)
+         return _sp.run(cmd + list(args), capture_output=True, text=True, errors="replace", timeout=timeout, check=False, **kw)
+     except (OSError, ValueError, _sp.TimeoutExpired):
+         return None
+ 
+ 
+@@ -121625,21 +121672,21 @@ def _clean_path_env():
+         return
+     keep = [d for d in _os.environ["PATH"].split(_os.pathsep) if d and _os.path.isabs(d)]
+     _os.environ["PATH"] = _os.pathsep.join(keep or [d for d in _os.defpath.split(_os.pathsep) if d and _os.path.isabs(d)])
+ 
+ 
+ # 入口蓋掉的 git 設定(空字串=關),跟鉤子 _hookshared._harden_git_env 設的同一組(守衛 t_git_entry_env_hooks_same_items)。挑的是值會被當成程式、而 lumos 用到的唯讀指令碰得到的;
+ # 子模組差異固定用簡短寫法、顯示簽章關掉,免得別的內容夾進輸出。
+ # 名字由專案自己取的(差異與合併的自訂程式)列不到,靠各呼叫點帶旗標或先檢查,t_git_entry_env_source_guard 盯。
+ # 為什麼不連掛鉤資料夾一起關:lumos 自己要讀這項設定來判斷防護接上沒有,環境裡蓋掉會讀到假的;
+ # 不改寫索引要兩個一起設:GIT_OPTIONAL_LOCKS 管 status,diff.autoRefreshIndex 管 diff(diff 不看前者)。
+-_GIT_ENTRY_CONFIG = ("core.fsmonitor=", "diff.external=", "diff.autoRefreshIndex=", "diff.submodule=short", "log.showSignature=",
++_GIT_ENTRY_CONFIG = ("core.fsmonitor=", "diff.external=", "diff.autoRefreshIndex=", "diff.submodule=short", "log.showSignature=", "log.diffMerges=separate",
+                      "gpg.program=", "gpg.openpgp.program=", "gpg.x509.program=", "gpg.ssh.program=")
+ _GIT_ENTRY_ENV = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.path.join(os.devnull, "lumos-no-grafts"), "GIT_DIFF_OPTS": None,
+                   "GIT_EXTERNAL_DIFF": None, "GIT_OPTIONAL_LOCKS": "0", "GIT_PAGER": "cat"}   # None=拿掉;分頁器 cat=不叫任何分頁程式(輸出直接接終端機時才有差)
+ _GIT_ENTRY_SAVED = {}   # 入口改過的變數 → (使用者原本的值, 入口設的值);None=沒有這個變數
+ 
+ 
+ def _git_entry_env():
+     """lumos 入口統一設好自己叫的 git 要用的環境,之後開的 git 都繼承,不靠各呼叫點記得帶。
+     ①git replace、grafts、差異選項與外部比對的環境變數:讓讀起點版本、檔名清單、差異的閘看到假歷史或少了前後文(代碼審四個分支的資安席各自找到),強制設值或拿掉。
+     ②不順手改寫索引、不叫設定裡指定的程式(_GIT_ENTRY_CONFIG 那幾項與分頁器):lumos 看使用者的專案是唯讀的。
+@@ -122178,21 +122225,21 @@ def main():
+     gka.add_argument("--note", default=None, help="業務上壞了什麼(人話)")
+     gka.add_argument("--covers", default=None,
+                      help="這條壞法涵蓋哪幾題要背書的棧別檢核題(逗號分隔題目 id,例 java-concurrency,sql-nplus1);"
+                           "同一條配方已存在時只更新它的 covers")
+     gka.add_argument("--try", dest="gk_try", action="store_true",
+                      help="寫入成功後當場只跑這一條(筆記還沒提交,結果是弱證據;回傳碼照 guard kill)")
+     gkr = gsub.add_parser("kill-rm", help="移除一條殺傷力配方(失配配方的修法:先移掉舊的、再照現在的程式 kill-add;同檔原子寫)")
+     gkr.add_argument("node")
+     gkr.add_argument("--id", dest="gkr_id", default=None,
+                      help="配方短身分(8 到 64 個十六進位字元);不帶就列出這篇每條配方的短身分(唯讀)")
+-    gk = gsub.add_parser("kill", help="跑殺傷力驗證:worktree 隔離→baseline 綠→套壞法→綁定測試必須翻紅(會執行這個專案自己的測試與設定,只對信任的專案用)")
++    gk = gsub.add_parser("kill", help="跑殺傷力驗證:worktree 隔離→baseline 綠→套壞法→綁定測試必須翻紅")
+     gk.add_argument("node")
+     gk.add_argument("invariant", nargs="?", help="限某合約(KEY 行子字串;預設全部配方)")
+     gk.add_argument("--platform", dest="gk_platform", help="覆蓋配方平台")
+     gk.add_argument("--json", dest="gk_json", action="store_true", help="輸出 JSON manifest")
+     gk.add_argument("--keep-worktree", action="store_true", help="保留沙盒現場(除錯)")
+     gk.add_argument("--id", dest="gk_id", action="append", default=None,
+                     help="只跑短身分對到的那條配方(8 到 64 個十六進位字元;可重複;kill-rm 不帶 --id 會列出短身分)")
+ 
+     p = sub.add_parser("spec-gate", help="規格閘(半套):條款句式+綁定+回退節(擋)、把綁的測試真跑一次印紅/綠/弱證據(風險低是放行條件、風險高只印不擋)、相依合約測試紅擋、治理帳留一行")
+     p.add_argument("node", nargs="?", help="計劃節點(Projects/<名>_計劃)")

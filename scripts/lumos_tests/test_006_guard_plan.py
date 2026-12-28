@@ -286,9 +286,8 @@ def t_pitfalls_ignores_git_external_diff_env():
     """[r6 G5] 主程式入口拿掉 GIT_EXTERNAL_DIFF(它讓 git diff 改用外部工具輸出,各閘讀到的差異不再是 git 的):
     環境帶一支會改輸出的外部差異工具跑 pitfalls --diff,結果(分級、理由、挑出的測試關鍵字)跟沒帶時相同。
     固定例子:主線有殘留 d12 守 src/a.py,分支改 src/a.py 的 compute_total() → high(改到帶殘留合約守的程式)、關鍵字有 compute_total。
-    前置用乾淨環境證明那支工具真的會改 git diff 的輸出。lumos 自己產生差異的呼叫都已帶 --no-ext-diff,所以入口那行實際管的是 lumos 起的子行程:
-    另跑一次 code-loop check(bound-tests 真跑使用者專案的測試執行器),執行器看到的 GIT_EXTERNAL_DIFF 應是空的。
-    判準來源:r6 合約席(入口那行沒有測試,刪掉照綠)。應抓到的錯:入口不拿掉 → 子行程那條紅。"""
+    前置用乾淨環境證明那支工具真的會改 git diff 的輸出。lumos 自己產生差異的呼叫都已帶 --no-ext-diff,另跑一次 code-loop check(bound-tests 真跑使用者專案的測試執行器):執行器看到的是使用者自己設的 GIT_EXTERNAL_DIFF
+    (2026-12-28 改:原本斷言看不到,會弄壞使用者自己測試裡的 git diff)。應抓到的錯:跑測試那處沒還原環境 → 子行程那條紅。"""
     import json as _j
     import os as _os
     import shutil as _sh
@@ -324,8 +323,7 @@ def t_pitfalls_ignores_git_external_diff_env():
               and "return 42" in plain and "return 42" not in ext, ext[:200])
         got = tier({"GIT_EXTERNAL_DIFF": str(tool)})
         check("G5 環境帶會改輸出的 GIT_EXTERNAL_DIFF → 結果跟沒帶時相同", got == base, f"{got!r} vs {base!r}")
-        # lumos 自己產生差異的 git diff 都帶 --no-ext-diff,入口那行實際作用在 lumos 起的子行程(代價:使用者自己設的值在 lumos 底下不生效)。
-        # 固定例子:bound-tests 真跑使用者專案的測試執行器,執行器把它看到的 GIT_EXTERNAL_DIFF 寫進檔案 → 應是 None。
+        # 固定例子:bound-tests 真跑使用者專案的測試執行器,執行器把它看到的 GIT_EXTERNAL_DIFF 寫進檔案 → 使用者自己設的值。
         bt = _mk_bound_tests_repo(_tf.mkdtemp(prefix="gctl-rc-r6g5-bt-"))
         roots.append(Path(bt))
         run_py = Path(bt) / "tests" / "run.py"
@@ -337,8 +335,8 @@ def t_pitfalls_ignores_git_external_diff_env():
                     capture_output=True, text=True, env=e, check=False)
         seen = Path(bt) / "tests" / "SEEN"
         check("★前置★ bound-tests 真的跑了使用者專案的測試執行器", seen.is_file(), r.stdout[-300:] + r.stderr[-300:])
-        check("G5 lumos 起的子行程(bound-tests 跑的使用者測試)看不到 GIT_EXTERNAL_DIFF", seen.is_file()
-              and seen.read_text(encoding="utf-8") == "None", seen.read_text(encoding="utf-8") if seen.is_file() else "")
+        check("G5 lumos 起的子行程(bound-tests 跑的使用者測試)看到他自己設的 GIT_EXTERNAL_DIFF", seen.is_file()
+              and seen.read_text(encoding="utf-8") == repr(str(tool)), seen.read_text(encoding="utf-8") if seen.is_file() else "")
     finally:
         for r_ in roots:
             _sh.rmtree(r_, ignore_errors=True)

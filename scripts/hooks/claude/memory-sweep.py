@@ -190,9 +190,12 @@ def _budget_left(cap=PER_CMD_CAP):
     return max(1.0, min(cap, _inner_budget()))
 
 
-def _git(*args, cwd=None):
+_USER_ENV = None       # 設防護之前的環境;None=沒設過防護(被匯入來測),照現在的環境;只給兩處用:抓遠端、開看門的子行程(測試釘住處數)
+
+
+def _git(*args, cwd=None, env=None):
     try:
-        return subprocess.run(["git", *args], cwd=cwd, capture_output=True,
+        return subprocess.run(["git", *args], cwd=cwd, capture_output=True, env=env,
                               text=True, timeout=_budget_left())
     except (subprocess.TimeoutExpired, OSError):
         return None
@@ -225,7 +228,8 @@ def _is_pushed(sha, root):
     if key in _PUSH_CACHE:
         return _PUSH_CACHE[key]
     if str(root) not in _FETCHED:
-        fetched = _git("fetch", "-q", up.split("/")[0], cwd=root)
+        # 抓遠端會叫起專案掛鉤:掛鉤是使用者的指令,給他原本的環境(同主程式的 _git_hook_env)。這一步沒有防護,所以不准它讀工作目錄:不看子模組
+        fetched = _git("fetch", "-q", "--no-recurse-submodules", up.split("/")[0], cwd=root, env=_USER_ENV)
         _FETCHED[str(root)] = bool(fetched is not None and fetched.returncode == 0)
     if not _FETCHED[str(root)]:
         return None
@@ -992,7 +996,8 @@ def _watchdog(quiet, here, limit, cmd=None):
     不管卡在哪一步,開場一定有一句出聲,不會被外層逾時砍到完全沒聲音。"""
     cmd = cmd or [sys.executable, str(pathlib.Path(__file__).resolve()), *_child_argv(limit)]
     try:
-        proc = subprocess.Popen(cmd, env=dict(os.environ, **{_CHILD_ENV: "1"}), stdout=subprocess.PIPE,
+        proc = subprocess.Popen(cmd, env=dict(_USER_ENV or os.environ, **{_CHILD_ENV: "1"}),   # 子行程自己會再設一次防護
+                                stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, text=True, start_new_session=(os.name == "posix"))
     except OSError:
         return 0
@@ -1094,6 +1099,18 @@ if __name__ == "__main__":
     import sys as _s
     import pathlib as _p
     _s.path.insert(0, str(_p.Path(__file__).resolve().parent))
+    _USER_ENV = dict(os.environ)
+    try:
+        from _hookshared import _harden_git_env   # 自己叫的 git 不吃被打開那個資料夾會叫程式的設定
+        _harden_git_env()
+        _run = main
+    except Exception:
+        def _run():                                 # 防護設不上就不清掃,但要講一句、事件記成 error:沒查不能看起來像沒有過期的
+            print("記憶過期清掃:這次沒查。同一個資料夾少了 _hookshared.py 或它載不進來,重跑 lumos install 補齊。")
+            if _guard:
+                import _hookevent
+                _hookevent.mark("error", "git 防護設不上,這次沒清掃")
+            return 0
     try:
         from _hookevent import guard as _guard
     except Exception:
@@ -1101,6 +1118,6 @@ if __name__ == "__main__":
     if os.environ.get(_CHILD_ENV):                  # 看門那層已經記過事件,子行程不重記
         _guard = None
     try:
-        sys.exit(_guard("sessionstart-memory-sweep", __file__, main, swallow=True) if _guard else main())
+        sys.exit(_guard("sessionstart-memory-sweep", __file__, _run, swallow=True) if _guard else _run())
     except Exception:
         sys.exit(0)                                 # fail-open:絕不擋開場
