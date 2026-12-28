@@ -36,6 +36,24 @@ def rgb(v):
     return [round(c * 255) for c in v["components"]] + [v.get("alpha", 1)]
 
 
+NOTES = {
+    "讀屏": ("label", r"(.+)", str),
+    "最小點擊區": ("minTap", r"(\d+)", int),
+    "大字級": ("maxLines", r"可截成 (\d+) 行|不可截斷", int),
+}
+
+
+def note(c, t):
+    """設計節點上的一條註記 → 標準值。冒號全形半形都收;開頭像標準卻看不懂就停,不默默少一條標準。"""
+    for head, (field, form, kind) in NOTES.items():
+        if t.startswith(head):
+            m = re.fullmatch(form, t[len(head) + 1 :]) if t[len(head) : len(head) + 1] in (":", "\uff1a") else None
+            if not m:
+                raise SystemExit(f"註記看不懂: {t}")
+            if m[1]:  # 「不可截斷」是預設,不用記
+                c[field] = kind(m[1])
+
+
 def frame_nodes(state, F, color, out):
     """一個情境的 FRAME → 節點標準值;字級、按鈕文字與量不到的項目記進 out。"""
     ox, oy, nodes = F["absoluteBoundingBox"]["x"], F["absoluteBoundingBox"]["y"], {}
@@ -56,12 +74,7 @@ def frame_nodes(state, F, color, out):
             notes = [a["label"] for a in n.get("annotations", [])]
             c["sample"] = "範例資料" in notes
             for t in notes:
-                if t.startswith("讀屏:"):
-                    c["label"] = t[3:]
-                if m := re.fullmatch(r"最小點擊區:(\d+)", t):
-                    c["minTap"] = int(m[1])
-                if m := re.fullmatch(r"大字級:可截成 (\d+) 行", t):
-                    c["maxLines"] = int(m[1])
+                note(c, t)
             if n["type"] == "TEXT":
                 s = n["style"]
                 c |= {

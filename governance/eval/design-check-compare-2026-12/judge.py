@@ -45,10 +45,12 @@ def crop_check(e, base, plan, th=RED):
             key = {99: "0.01", 99.5: "0.005", 99.9: "0.001"}[th]
             if r in ("缺", "看不到"):
                 v = None if base["crops"].get(k) == r else r
-            elif r == "新存":
-                v = None
+            elif r == "沒標準圖" and base["crops"].get(k) in ("缺", "看不到"):
+                v = None  # 正確版在這個情境看不到它,本來就不會有標準圖
+            elif r == "新存" and e is base:
+                v = None  # 正確版第一次存圖
             elif not isinstance(r, dict) or r[key].startswith("error"):
-                raise SystemExit(f"裁圖比沒有結果 {k} {r}")
+                raise SystemExit(f"裁圖比沒有可信的結果,不判: {k} {r}(正確版 {base['crops'].get(k)})")
             else:
                 v = "不同" if r[key] == "red" else None
         else:
@@ -81,8 +83,8 @@ def now_check(e, base, table, cfg, state):
     out += [{"node": None, "field": "flow", "msg": f"少了「{x}」"} for x in sorted(must) if x not in T]
     out += [{"node": None, "field": "flow", "msg": f"不該出現「{x}」"} for x in sorted(ban) if x in T]
     out += expect_check(e, cfg, state)
-    A, B = (cut(x, x["nodes"]["screen"]["frame"]) for x in (base, e))
-    q = same(A, B)
+    A, B = ("screen" in x["nodes"] and cut(x, x["nodes"]["screen"]["frame"]) for x in (base, e))
+    q = same(A, B) if A and B else None
     if q is None or q < RED:
         out.append({"node": None, "field": "shot", "msg": f"整張相同度 {q if q is None else round(q, 2)}"})
     return out

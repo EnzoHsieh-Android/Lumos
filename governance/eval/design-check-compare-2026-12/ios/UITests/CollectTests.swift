@@ -5,6 +5,7 @@ import XCTest
 /// 只蒐集證據,不判對錯。LAB_TABLE 是設計對照表(量文字框要用它的字級);LAB_CASES、LAB_STATES 逗號分隔。
 final class CollectTests: XCTestCase {
     @MainActor func testCollect() throws {
+        continueAfterFailure = false   // 畫面沒出來、按鈕沒按到就停,不寫半套證據
         let e = ProcessInfo.processInfo.environment
         let out = URL(fileURLWithPath: e["LAB_OUT"]!)
         let table = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: e["LAB_TABLE"]!))) as! [String: Any]

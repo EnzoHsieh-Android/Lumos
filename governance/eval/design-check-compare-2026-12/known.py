@@ -5,19 +5,24 @@
 import json
 import sys
 
-r = json.load(open(sys.argv[1]))
-base = json.loads(json.dumps(r[sys.argv[2]]))
-n = 0  # 另存一份:正確版自己也會被扣,用同一份的話後面的版本就沒東西可扣
-for c in r.values():
-    for s, v in c.items():
-        have = {(x["node"], x["field"]) for x in base[s]["table"]}
-        keep = [x for x in v["table"] if (x["node"], x["field"]) not in have]
-        n += len(v["table"]) - len(keep)
-        v["table"] = keep
-json.dump(r, open(sys.argv[3], "w"), ensure_ascii=False, indent=1)
-print(
-    "扣掉",
-    n,
-    "條;正確版本來就有",
-    {s: [(x["node"], x["field"]) for x in v["table"]] for s, v in json.load(open(sys.argv[1]))[sys.argv[2]].items() if v["table"]},
-)
+
+def strip(r, name):
+    """回(扣掉幾條, 扣完的發現)。基準先另存:正確版自己也會被扣,用同一份的話後面的版本就沒東西可扣。"""
+    base, n = json.loads(json.dumps(r[name])), 0
+    for c in r.values():
+        for s, v in c.items():
+            have = {(x["node"], x["field"]) for x in base[s]["table"]}
+            keep = [x for x in v["table"] if (x["node"], x["field"]) not in have]
+            n += len(v["table"]) - len(keep)
+            v["table"] = keep
+    return n, r
+
+
+if __name__ == "__main__":
+    with open(sys.argv[1]) as f:
+        found = json.load(f)
+    own = {s: [(x["node"], x["field"]) for x in v["table"]] for s, v in found[sys.argv[2]].items() if v["table"]}
+    n, found = strip(found, sys.argv[2])
+    with open(sys.argv[3], "w") as f:
+        json.dump(found, f, ensure_ascii=False, indent=1)
+    print("扣掉", n, "條;正確版本來就有", own)

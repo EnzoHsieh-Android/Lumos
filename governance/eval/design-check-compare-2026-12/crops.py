@@ -12,6 +12,9 @@ def seen(b, W, H):
 
 def plan(table, cfg):
     out = {}
+    typo = [k for k in cfg["crops"] if not any(k in table["frames"][f] for f, _ in cfg["states"].values())]
+    if typo:
+        raise SystemExit(f"要裁的元件在每個情境都找不到,名字打錯了嗎: {typo}")
     for state, (frame, _) in cfg["states"].items():
         N = table["frames"][frame]
         W, H = N["screen"]["box"][2:]

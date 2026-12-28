@@ -2,11 +2,19 @@
 
 import copy
 import itertools
+import json
+import os
 import sys
+import tempfile
 
+import crops
 import drift
+import evaluate
 import judge
+import known
 import score
+import seal
+import table
 from PIL import Image, ImageDraw
 
 
@@ -120,6 +128,182 @@ GOOD = {
 }
 
 
+# 第二張畫面:位置、大小、外框、圖示
+def box(p, b, **k):
+    return {"figma": "1:7", "type": "FRAME", "parent": p, "box": b, "sample": False} | k
+
+
+GEO = {
+    "screen": FRAME["screen"],
+    "card": box("screen", [16, 16, 168, 80], bg=BG, stroke=GREEN | {"width": 2}),
+    "bar": box("card", [24, 24, 60, 20], bg=GREEN),
+    "dot": box("card", [100, 24, 20, 20], bg=GREEN),
+    "mark": box("screen", [16, 120, 40, 40], bg=BG, icons=[{"rel": [12, 12, 16, 16], "color": GREEN}]),
+}
+GEO_TABLE = {"frames": {"content": GEO}}
+
+
+def geo_evidence(frames=None, stroke=(27, 110, 60), icon=(27, 110, 60)):
+    at = {k: list(c["box"]) for k, c in GEO.items()} | (frames or {})
+    im = Image.new("RGB", (600, 600), "white")
+    d = ImageDraw.Draw(im)
+
+    def rect(b, **k):
+        d.rectangle([b[0] * 3, b[1] * 3, (b[0] + b[2]) * 3 - 1, (b[1] + b[3]) * 3 - 1], **k)
+
+    rect(at["card"], outline=stroke, width=6)
+    rect(at["bar"], fill=(27, 110, 60))
+    rect(at["dot"], fill=(27, 110, 60))
+    x, y = at["mark"][:2]
+    rect([x + 12, y + 12, 16, 16], fill=icon)
+    return {"platform": "android", "scale": 3, "fontScale": 1, "nodes": {k: {"frame": b} for k, b in at.items()}, "crops": {}, "img": im}
+
+
+GEO_BAD = {
+    "外框色": (dict(stroke=(200, 0, 0)), "card", "stroke"),
+    "圖示顏色": (dict(icon=(200, 0, 0)), "mark", "icon"),
+    "離上緣": (dict(frames={"bar": [24, 28, 60, 20]}), "bar", "padTop"),
+    "離下緣": (dict(frames={"bar": [24, 28, 60, 20]}), "bar", "padBottom"),
+    "離右緣": (dict(frames={"dot": [100, 24, 26, 20]}), "dot", "padRight"),
+    "跟左邊的距離": (dict(frames={"dot": [106, 24, 20, 20]}), "dot", "gapLeft"),
+    "高": (dict(frames={"bar": [24, 24, 60, 26]}), "bar", "height"),
+    "寬": (dict(frames={"bar": [24, 24, 52, 20]}), "bar", "width"),
+    "超出畫面": (dict(frames={"mark": [170, 120, 40, 40]}), "mark", "offscreen"),
+}
+
+
+def stops(f, *a):
+    """這個呼叫有沒有自己停下來(不是別種例外)。"""
+    try:
+        f(*a)
+    except SystemExit as e:
+        return bool(e.code)
+    return False
+
+
+def check_judge(ok):
+    """對照表的位置大小、字級放大;現況做法;Android 裁圖比的每一種蒐集結果。"""
+    r = judge.table_check(geo_evidence(), GEO_TABLE, CFG, "content")
+    ok(f"不該紅:第二張畫面 {r}", r == ([], []))
+    for k, (o, n, f) in GEO_BAD.items():
+        ok(f"該紅沒紅:{k}", (n, f) in [(x["node"], x["field"]) for x in judge.table_check(geo_evidence(**o), GEO_TABLE, CFG, "content")[0]])
+    small, large = evidence(), evidence(title={"frame": [16, 16, 100, 48]}, price={"frame": [16, 70, 100, 48]})
+    for e, red in ((small, True), (large, False)):
+        e["fontScale"] = 2
+        ok(f"字級放大沒跟著放大 {red}", ("scale" in [x["field"] for x in judge.table_check(e, TABLE, CFG, "content")[0]]) == red)
+    b = evidence()
+    want = CFG | {"expect": {"content": {"button": {"enabled": True}}}}
+
+    def now(e, cfg=CFG):
+        return [x["field"] for x in judge.now_check(e, b, TABLE, cfg, "content")]
+
+    ok("現況:正確版", now(evidence(), want) == [])
+    ok("現況:少一句固定文字", now(evidence(title={"text": "標提"})) == ["flow"])
+    ok("現況:不該出現的字", now(evidence(none={"frame": [16, 150, 50, 24], "text": "沒有"})) == ["flow"])
+    ok("現況:整張截圖", now(evidence(fill=(200, 110, 60))) == ["shot"])
+    ok("現況:按鈕狀態", now(evidence(button={"enabled": False}), want) == ["enabled"])
+    ok("現況:沒有畫面要報紅,不是當掉", "shot" in now(evidence(screen=None)))
+
+    def android(got, base):
+        e, x = ({"platform": "android", "crops": {"button": v}} for v in (got, base))
+        return judge.crop_check(e, x, {"button": 0})
+
+    same, red = ({"0.01": v, "0.005": v, "0.001": v} for v in ("ok", "red"))
+    ok("Android 裁圖:一樣", not android(same, same))
+    ok("Android 裁圖:不同", android(red, same))
+    ok("Android 裁圖:元件不見", android("缺", same) and android("看不到", same))
+    ok("Android 裁圖:正確版也沒有", not android("缺", "缺"))
+    ok("Android 裁圖:正確版看不到,所以沒有標準圖", not android("沒標準圖", "看不到") and not android("沒標準圖", "缺"))
+    ok("Android 裁圖:標準圖不見要停", stops(android, "沒標準圖", same) and stops(android, "沒標準圖", "新存"))
+    ok("Android 裁圖:別的版本不准自己存標準圖", stops(android, "新存", "新存") and stops(android, "新存", same))
+    ok("Android 裁圖:工具出錯或沒有結果要停", stops(android, {"0.005": "error x"}, same) and stops(android, None, same))
+    first = {"platform": "android", "crops": {"button": "新存"}}
+    ok("Android 裁圖:正確版第一次存圖", judge.crop_check(first, first, {"button": 0}) == [])
+
+
+def check_inputs(ok):
+    """蒐集前後的輸入:註記、裁圖清單、證據齊不齊、扣掉正確版的紅、指紋。"""
+    for colon in (":", "\uff1a"):
+        c = {}
+        for t in ("讀屏", "最小點擊區", "大字級"):
+            table.note(c, t + colon + {"讀屏": "買 {title}", "最小點擊區": "48", "大字級": "可截成 2 行"}[t])
+        ok(f"註記 {colon}", c == {"label": "買 {title}", "minTap": 48, "maxLines": 2})
+    ok("註記寫壞要停", stops(table.note, {}, "最小點擊區:四十八") and stops(table.note, {}, "讀屏 買"))
+    c = {}
+    table.note(c, "大字級:不可截斷")
+    ok("不可截斷是預設", c == {})
+    ok("不是標準的註記不理", table.note({}, "這裡之後會改") is None)
+    cfg = CFG | {"crops": ["title", "button"]}
+    ok("裁圖清單", crops.plan(TABLE, cfg) == {"content": {"title": 0, "button": 0}})
+    ok("裁圖清單:名字打錯要停", stops(crops.plan, TABLE, cfg | {"crops": ["title", "buttom"]}))
+    red = [{"node": "title", "field": "color"}]
+    r = known.strip({"BASE": {"content": {"table": list(red)}}, "K1": {"content": {"table": [*red, {"node": "title", "field": "text"}]}}}, "BASE")
+    ok("扣掉正確版的紅", r == (2, {"BASE": {"content": {"table": []}}, "K1": {"content": {"table": [{"node": "title", "field": "text"}]}}}))
+    with tempfile.TemporaryDirectory() as d:
+
+        def put(name, x):
+            os.makedirs(os.path.dirname(f"{d}/{name}"), exist_ok=True)
+            with open(f"{d}/{name}", "w") as f:
+                json.dump(x, f)
+            return f"{d}/{name}"
+
+        t, c, p = put("t.json", TABLE), put("c.json", cfg), put("p.json", crops.plan(TABLE, cfg))
+        for k in ("BASE", "K1"):
+            e = evidence()
+            e.pop("img").save(put(f"ev/{k}-content/nodes.json", e | {"platform": "ios"}).replace("nodes.json", "shot.png"))
+            put(f"ev/{k}-content/tree.txt", "x")
+        ok("判定跑得完", set(evaluate.main(f"{d}/ev", t, c, p, f"{d}/o.json")) == {"BASE", "K1"})
+        ok("指定的版本沒有證據要停", stops(evaluate.main, f"{d}/ev", t, c, p, f"{d}/o.json", "BASE", "K1,K2"))
+        ok("正確版沒有證據要停", stops(evaluate.main, f"{d}/ev", t, c, p, f"{d}/o.json", "BASE9", "K1"))
+        ok("裁圖清單過期要停", stops(evaluate.main, f"{d}/ev", t, c, put("p2.json", {"content": {"title": 0}}), f"{d}/o.json"))
+        now = seal.prints(f"{d}/ev")
+        ok("指紋:相同", seal.match(dict(now), now) and seal.match({"sha256": [*now.values(), "別的檔"]}, now))
+        bad = now | {"K1-content/nodes.json": "0"}
+        ok("指紋:改過、空資料夾", not (seal.match(now, bad) or seal.match({"sha256": list(now.values())}, bad) or seal.match({"sha256": ["x"]}, {})))
+        ok("同一批輸入可以續跑", not stops(seal.same_input, f"{d}/out", t, "tap=") and not stops(seal.same_input, f"{d}/out", t, "tap="))
+        ok("按的按鈕換了要停", stops(seal.same_input, f"{d}/out", t, "tap=a:b"))
+        put("t.json", {"frames": {}})
+        ok("輸入改過要停", stops(seal.same_input, f"{d}/out", t, "tap="))
+        ok("來路不明的舊證據要停", stops(seal.same_input, f"{d}/ev", t))
+        ok("輸入路徑打錯要停", stops(seal.same_input, f"{d}/out2", f"{d}/沒有"))
+
+
+def check_drift(ok):
+    """判定會用到的標準,改版時每一種都要列得出來;連帶撐大的不列。"""
+    old = {"frames": {"content": copy.deepcopy(GEO) | {"title": text("card", [24, 60, 60, 24], "標題"), "go": FRAME["button"]}}}
+
+    def said(node, **new):
+        b = copy.deepcopy(old)
+        b["frames"]["content"][node] |= new
+        return {(x["node"], x["field"]) for x in drift.drift(old, b)}
+
+    red = C("red", [200, 0, 0])
+    for node, field, new in (
+        ("mark", "icons", dict(icons=[{"rel": [12, 12, 16, 16], "color": red}])),
+        ("card", "stroke.width", dict(stroke=GREEN | {"width": 4})),
+        ("card", "stroke", dict(stroke=red | {"width": 2})),
+        ("card", "opacity", dict(opacity=0.4)),
+        ("card", "effects", dict(effects=True)),
+        ("go", "enabled", dict(enabled=False)),
+        ("go", "label", dict(label="買")),
+        ("go", "minTap", dict(minTap=40)),
+        ("title", "align", dict(align="CENTER")),
+        ("title", "maxLines", dict(maxLines=1)),
+        ("title", "strike", dict(strike=True)),
+        ("dot", "size", dict(box=[100, 24, 20, 18])),
+        ("card", "width", dict(box=[16, 16, 160, 80])),
+    ):
+        ok(f"改版沒列出:{node} {field} {said(node, **new)}", said(node, **new) == {(node, field)})
+    b = copy.deepcopy(old)
+    b["frames"]["content"]["mark"]["icons"][0]["color"] = GREEN | {"light": [0, 0, 0, 1]}
+    ok("改版:圖示用的變數改值", {(x["node"], x["field"], x.get("token")) for x in drift.drift(old, b)} == {("mark", "color.light", "green")})
+    tag = copy.deepcopy(old)
+    tag["frames"]["content"] |= {"tag": box("screen", [100, 120, 40, 24], bg=GREEN), "tag.t": text("tag", [104, 120, 32, 24], "缺貨")}
+    wider = copy.deepcopy(tag)
+    wider["frames"]["content"]["tag"]["box"][2] = 60
+    ok("被文字撐大的容器不列寬度", drift.drift(tag, wider) == [])
+
+
 def main():
     fail = []
 
@@ -150,6 +334,9 @@ def main():
     r = drift.score(G, ans("price", "radius"))
     ok("改版計分:漏列與多列要算", len(r["missed"]) == 1 and len(r["extra"]) == 1)
     ok("沒改版", not drift.drift(TABLE, TABLE))
+    check_judge(ok)
+    check_inputs(ok)
+    check_drift(ok)
     # 判定表:每種組合剛好一個結論,而且造假的「通過」會被擋
     seen = set()
     for a, b_, n, wa, wb, bw, both, f in itertools.product((17, 20, 24), (17, 20, 24), (14, 20), (0, 2, 3), (0, 3), (0, 1), (0, 3), (True, False)):

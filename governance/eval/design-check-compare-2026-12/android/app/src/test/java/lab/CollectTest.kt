@@ -52,6 +52,7 @@ class CollectTest(private val case: String, private val state: String) {
         rule.waitForIdle()
         p("tap").split(":").let { if (it.size == 2 && it[0] == state) { rule.onNodeWithTag(it[1]).performClick(); rule.waitForIdle() } }   // 情境:要按的節點
         val out = File(p("out"), "$case-$state").apply { mkdirs() }
+        File(out, "nodes.json").delete()   // 這一格重跑:中途失敗時不留上一次的
         val d = rule.density.density; val t0 = System.nanoTime()
         val nodes = JSONObject(); val full = StringBuilder()
         fun walk(n: SemanticsNode, depth: Int) {
@@ -101,9 +102,11 @@ class CollectTest(private val case: String, private val state: String) {
                 val cut = Bitmap.createBitmap(bmp, x0, y0, x1 - x0, y1 - y0)
                 val g = File(p("golden"), "$state-$k.png")
                 if (!g.exists()) {
-                    // 正確版在這個情境看不到它,所以沒有標準圖:不判(跟 iOS 同一條規則),也不補存
-                    if (!case.startsWith("BASE")) { crops.put(k, "新存"); continue }
-                    g.parentFile!!.mkdirs(); g.outputStream().use { cut.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                    // 只有正確版准存。別的版本照實寫「沒標準圖」,由判定程式看正確版是不是本來就看不到它,不是就停
+                    if (!case.startsWith("BASE")) { crops.put(k, "沒標準圖"); continue }
+                    g.parentFile!!.mkdirs(); val half = File(g.path + ".tmp")
+                    half.outputStream().use { cut.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                    check(half.renameTo(g)) { "標準圖存不進去 $g" }   // 寫完才改名,中斷不會留下半張
                     crops.put(k, "新存"); continue
                 }
                 val res = JSONObject()

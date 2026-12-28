@@ -19,7 +19,8 @@ def blank(e, b):
 
 def one(a):
     root, case, state, table, cfg, plan, basecase = a
-    e, b = judge.load(f"{root}/{case}-{state}"), judge.load(f"{root}/{basecase}-{state}")
+    b = judge.load(f"{root}/{basecase}-{state}")
+    e = b if case == basecase else judge.load(f"{root}/{case}-{state}")
     t0 = time.perf_counter()
     tab, unk = judge.table_check(e, table, cfg, state)
     t1 = time.perf_counter()
@@ -44,11 +45,9 @@ def main(root, table, cfg, plan, dst, base="BASE", only=""):
     if plan != crops.plan(table, cfg):
         raise SystemExit("裁圖清單跟畫面設定不一致:重新跑 crops.py 再蒐集")  # 2026-12-28 真的用過一份舊清單計分
     states = list(cfg["states"])
-    cases = sorted(
-        {d.rsplit("-", 1)[0] for d in os.listdir(root) if os.path.isdir(f"{root}/{d}")}
-        & (set(only.split(",")) if only else {d.rsplit("-", 1)[0] for d in os.listdir(root)})
-    )
-    lost = [f"{c}-{s}" for c in cases for s in states if not os.path.exists(f"{root}/{c}-{s}/nodes.json")]
+    cases = sorted(only.split(",") if only else {d.rsplit("-", 1)[0] for d in os.listdir(root) if os.path.isdir(f"{root}/{d}")})
+    # 指定的版本整個沒有證據也算缺,不能默默少判
+    lost = [f"{c}-{s}" for c in sorted({base, *cases}) for s in states if not os.path.exists(f"{root}/{c}-{s}/nodes.json")]
     if lost:
         raise SystemExit(f"證據不齊,不計分: {lost[:9]}")
     out = {}

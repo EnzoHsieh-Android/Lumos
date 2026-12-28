@@ -6,6 +6,10 @@ import json
 import sys
 
 
+def has_text(k, N):
+    return N[k]["type"] == "TEXT" or any(has_text(q, N) for q in N if N[q]["parent"] == k)
+
+
 def anchors(N):
     """每個節點跟左鄰、上鄰或父層邊的距離。"""
     out = {}
@@ -29,13 +33,16 @@ def anchors(N):
         if kids:
             b = max(N[q]["box"][1] + N[q]["box"][3] for q in kids)
             a["bottomPad"] = round(y + h - b, 1)
+            fills = u is None and left is None and abs(P[0] + P[2] - x - w - (x - P[0])) < 0.1
+            if fills or not has_text(k, N):
+                a["fixed"] = True  # 寬度算標準:被文字撐大的容器不算標準;左右留一樣寬、撐滿父層的才算
         elif c["type"] != "TEXT":
             a["size"] = [w, h]
         out[k] = a
     return out
 
 
-FIELDS = ("fontSize", "fontWeight", "lineHeight", "strike", "radius", "label", "minTap", "maxLines")
+FIELDS = ("fontSize", "fontWeight", "lineHeight", "strike", "align", "radius", "label", "minTap", "maxLines", "opacity", "enabled", "effects")
 
 
 def drift_state(state, A, B, out):
@@ -45,6 +52,16 @@ def drift_state(state, A, B, out):
 
     def add(k, f, o, n):
         return out.append({"state": state, "node": k, "field": f, "old": o, "new": n, "figma": (a.get(k) or b.get(k))["figma"]})
+
+    def colour(k, f, x, y):
+        if (x is None) != (y is None):
+            add(k, f, x, y)
+        elif x:
+            for m in ("light", "dark"):
+                if x["token"] == y["token"] and x[m] != y[m]:
+                    out.append({"state": state, "node": k, "field": f"color.{m}", "old": x[m], "new": y[m], "figma": a[k]["figma"], "token": x["token"]})
+            if x["token"] != y["token"]:
+                add(k, f, x["token"], y["token"])
 
     for k in a:
         if k not in b:
@@ -59,15 +76,15 @@ def drift_state(state, A, B, out):
         if a[k].get("text") != b[k].get("text") and not (a[k]["sample"] and b[k]["sample"]):
             add(k, "text", a[k].get("text"), b[k].get("text"))
         for f in ("color", "bg", "stroke"):
-            x, y = a[k].get(f), b[k].get(f)
-            if (x is None) != (y is None):
-                add(k, f, x, y)
-            elif x:
-                for m in ("light", "dark"):
-                    if x["token"] == y["token"] and x[m] != y[m]:
-                        out.append({"state": state, "node": k, "field": f"color.{m}", "old": x[m], "new": y[m], "figma": a[k]["figma"], "token": x["token"]})
-                if x["token"] != y["token"]:
-                    add(k, f, x["token"], y["token"])
+            colour(k, f, a[k].get(f), b[k].get(f))
+        if (a[k].get("stroke") or {}).get("width") != (b[k].get("stroke") or {}).get("width") and a[k].get("stroke") and b[k].get("stroke"):
+            add(k, "stroke.width", a[k]["stroke"]["width"], b[k]["stroke"]["width"])
+        x, y = (c[k].get("icons", []) for c in (a, b))
+        if [i["rel"] for i in x] != [i["rel"] for i in y]:
+            add(k, "icons", [i["rel"] for i in x], [i["rel"] for i in y])
+        else:
+            for i, j in zip(x, y):
+                colour(k, "icons", i["color"], j["color"])
         x, y = pa[k], pb[k]
         for f in ("top", "left"):
             if f not in x:
@@ -78,6 +95,8 @@ def drift_state(state, A, B, out):
                 add(k, "spacing." + f, va, vb)
         if "bottomPad" in x and abs(x["bottomPad"] - y.get("bottomPad", 0)) > 0.5:
             add(k, "spacing.bottom", x["bottomPad"], y.get("bottomPad"))
+        if ("fixed" in x or "fixed" in y) and abs(a[k]["box"][2] - b[k]["box"][2]) > 0.5:
+            add(k, "width", a[k]["box"][2], b[k]["box"][2])
         if "size" in x and x["size"] != y.get("size"):
             add(k, "size", x["size"], y.get("size"))
 
