@@ -147,7 +147,7 @@ light 檔 spec 的**下游逃逸率該留意**（逃逸帳＝調價器）：偏�
      訂正了 Task 1 的 fail-closed 邊界,漏了 Task 3 總結的舊全面保證句,r3 Codex 抓回——
      一次 grep 換一席的工。
    - **再派一個便宜 agent 只看本輪折入 diff 做 fold 迷你核對**:「動了規則的段,鏡像段(測試策略／摘要／他章)跟了嗎?新句與既有句打架嗎?新引入的詞／旗標／欄位有定義嗎?」——r3 型『補丁沒同步』findings 幾乎全是此型,**5 分鐘核對換一整輪**。機械掃管**同句變體**,迷你核對管**語意鏡像**,兩層互補不互代。
-   - 屬可機械檢查類別的發現,在 rN-intake.md 寫一行 `機檢:<類別 id> <席名>#<報告編號>`(寫法與用途見 `SKILL.md` 第 6 步、[[Projects/審查發現收成檢查規則_計劃]]);值得做成規則的再用 `lumos finding-rules note` 補語言與好壞例。
+   - 屬可機械檢查類別的發現,在 rN-intake.md 寫一行 `機檢:<類別 id> <席名>#<報告編號>`(要標哪些、怎麼標照 `../lumos-code-loop/intake.md` 同名那一點;設計審的標記只算統計,`lumos finding-rules note` 只收代碼審的發現,見 `SKILL.md` 第 6 步;決策在 [[Projects/審查發現收成檢查規則_計劃]])。
    - 完成後 `git commit`(message 記該輪 severity 與折入條數)。
 
 8. **問收斂**:

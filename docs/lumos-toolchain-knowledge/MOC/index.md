@@ -50,6 +50,7 @@ Lumos 工具鏈(`scripts/lumos` + skills + governance 自動化)自身的知識�
 
 研究題:一輪審查什麼時候算過、過得可不可信
 
+- [[Systems/最高指導原則]] — 所有長期方向之上的那一條:機器抓得到的交給機器,要 AI 判的先給證據、判完留證據;主人原話只在這篇。
 - [[Systems/autonomous-iteration-loop]] — 日報 gap→brainstorm→design-loop→收斂備 pending 的無人看顧自主迭代。
 - [[Systems/canary-audit]] `[deferred]` — test-the-tester:每輪偷植已知假錯驗審計員有沒有認真抓(防假陰性/放水)。
 - [[Systems/convergence-evidence-gate]]
