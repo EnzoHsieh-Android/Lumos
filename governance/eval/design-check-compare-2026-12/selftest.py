@@ -304,6 +304,28 @@ def check_drift(ok):
     ok("被文字撐大的容器不列寬度", drift.drift(tag, wider) == [])
 
 
+def check_drift_rules(ok):
+    """寬度與左距的每個條件各一個會分出差別的形狀(第一版設計稿沒有這些形狀)。"""
+
+    def said(nodes, **moved):
+        a = {"screen": FRAME["screen"]} | nodes
+        b = copy.deepcopy(a)
+        for k, v in moved.items():
+            b[k]["box"] = v
+        return {(x["node"], x["field"]) for x in drift.drift({"frames": {"s": a}}, {"frames": {"s": b}})}
+
+    chip = {"chip": box("screen", [16, 16, 60, 24]), "word": text("chip", [20, 16, 40, 24], "缺貨")}
+    plain = {"chip": chip["chip"], "fill": box("chip", [20, 18, 20, 20])}
+    wide = [16, 16, 70, 24]
+    ok("有字、右邊有元件:寬度不列", said(chip | {"next": box("screen", [120, 16, 20, 24])}, chip=wide) == {("next", "spacing.left")})
+    ok("有字、只有斜下方有元件:寬度要列", said(chip | {"next": box("screen", [120, 80, 20, 24])}, chip=wide) == {("chip", "width")})
+    ok("沒字、右邊有元件:寬度要列", said(plain | {"next": box("screen", [120, 16, 20, 24])}, chip=wide) == {("chip", "width"), ("next", "spacing.left")})
+    row = {"name": text("screen", [16, 16, 60, 24], "標題"), "go": box("screen", [100, 16, 20, 24])}
+    ok("文字變寬、右邊的元件沒動:左距不列", said(row, name=[16, 16, 70, 24]) == set())
+    row["go"]["sample"] = True
+    ok("範例資料的元件:左距照列", said(row, name=[16, 16, 70, 24]) == {("go", "spacing.left")})
+
+
 def check_drift_sweep(ok):
     """拿真的第一版設計稿,每個節點逐一搬動、改大小,改版清單都要列出它。唯一例外寫明在這裡。"""
     here = os.path.dirname(os.path.abspath(__file__))
@@ -321,7 +343,7 @@ def check_drift_sweep(ok):
                         b[q]["box"][i] += 6
                 if k not in {x["node"] for x in drift.drift({"frames": {"s": N}}, {"frames": {"s": b}})}:
                     missed.add((name, k.split(".")[-1]))
-    # 標籤、排序、主按鈕:裡面有字、左右又有別的元件,判定程式也不量它們的寬
+    # 標籤、排序、主按鈕:裡面有字、左右又有別的元件,寬度不當標準(排序的右內距判定程式量得到,這裡列不出來)
     ok(f"改版:逐節點搬動 {sorted(missed)}", missed == {("變寬", "tag"), ("變寬", "sort"), ("變寬", "button")})
 
 
@@ -358,6 +380,7 @@ def main():
     check_judge(ok)
     check_inputs(ok)
     check_drift(ok)
+    check_drift_rules(ok)
     check_drift_sweep(ok)
     # 判定表:每種組合剛好一個結論,而且造假的「通過」會被擋
     seen = set()
