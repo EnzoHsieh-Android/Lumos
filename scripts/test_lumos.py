@@ -203,7 +203,8 @@ PASS, FAIL, SKIP = 0, 0, 0
 # 跑全套時「預期最多跳過幾支」的基準線。跳過不會紅,所以沒有基準線的話,
 # 「本來跑得到、現在跑不到」會完全無聲——2026-09-06 就這樣漏過一次(見 main() 尾段)。
 # 目前值 0:這台是 POSIX 又是來源 repo,所有跳過通道的條件都不成立。
-# 在別的環境(Windows、消費端)跳過本來就會多,那時照訊息說的調整並寫理由。
+# 在別的環境(Windows、消費端)跳過本來就會多,那裡只記不判紅(_skip_baseline_applies)。來源 repo 紅了不要調這個數,
+# 修好現場或改寫那支測試(_print_skip_over 的兩種可能)。
 EXPECTED_SKIP_MAX = int(__import__("os").environ.get("LUMOSEXPECTED_SKIP_MAX", "0"))
 
 
@@ -1068,13 +1069,22 @@ def _no_slot_line(why):
     return f"\n沒排到名額就跑:{why}" if why else ""
 
 
+def _print_skip_over(what, n, names):
+    """跳過超過上限而判紅時講的話,單一程序與切片彙總共用(Projects/跳過說實話_計劃)。
+    ★每一行都要帶 ✗★:推送前掛鉤的紅燈摘要只撈帶 ✗ 的行,少了它推送的人看不到是哪幾支、該怎麼辦。
+    ★不教人調高上限★:調了之後少跑的測試就再也沒人發現。"""
+    more = f" 等 {len(names)} 支" if len(names) > 20 else ""
+    print(f"  ✗ {what} {n} 支,比預期上限 {EXPECTED_SKIP_MAX} 支多,判紅(跳過=這輪沒驗到):{', '.join(names[:20])}{more}")
+    print("  ✗ 兩種可能:①現場壞了(東西不見、工具沒裝、環境變數設錯)→ 修好現場再跑一次;"
+          "②這支測試在這個系統本來就跑不了 → 把測試改寫成跑得了,或回報。上限不是出路,不要動它")
+
+
 def _fanout_report(args, res, n, work, no_slot=""):
     """各片都結束後:加總、判跳過上限、印總數、寫合併摘要;有紅印紅的測試名與沒過的片的輸出路徑回 1,全綠刪工作目錄(沒帶 --keep-tmp)回 0。"""
     import json as _j, shutil as _sh
     tot, bad = _fanout_total(res, n)
     if _skip_baseline_applies() and tot["skipped"] > EXPECTED_SKIP_MAX:
-        print(f"  ✗ 各片跳過加總 {tot['skipped']} 支,比預期上限 {EXPECTED_SKIP_MAX} 支多(單一程序跑時同一個判法):"
-              f"{', '.join(tot['skipped_names'][:20])}")
+        _print_skip_over("各片跳過加總", tot["skipped"], tot["skipped_names"])
         bad.append(0)
     _print_fetches(tot["fetches"])
     for i in range(1, n + 1):
@@ -1494,19 +1504,12 @@ def main():
         # 且非 Windows(Windows 分支的跳過是合法的)。其餘環境只印一行觀測,不判紅。
         if not _args.keyword and SKIP > EXPECTED_SKIP_MAX:
             _baseline_applies = _skip_baseline_applies()
-            print(f"  這次跳過 {SKIP} 支,比預期上限 {EXPECTED_SKIP_MAX} 支多。"
-                  f"跳過不會出現在紅字裡,但它代表那些測試這輪沒驗到。")
-            # r1 折入:只印總數的話,「本來跳 A、現在改跳 B」這種換人的漂移量不到
-            # ——兩邊相減淨額一樣。所以把名字列出來,人一眼看得出換的是誰。
-            print(f"  跳過的是:{', '.join(SKIPPED_NAMES)}")
             if _baseline_applies:
                 FAIL += 1
-                print(f"  ✗ 判紅:這台是來源 repo 又不是 Windows,所有跳過通道的條件本來都不成立"
-                      f"——多出來的跳過幾乎一定是現場被弄壞了(例如某個環境變數設錯,害測試找不到它要的東西)。")
-                print(f"  確認過而且合理的話,把 EXPECTED_SKIP_MAX 調成 {SKIP} 並在旁邊寫一句為什麼,"
-                      f"或設 LUMOSEXPECTED_SKIP_MAX=<數字> 暫時放行。")
+                _print_skip_over("這次跳過", SKIP, SKIPPED_NAMES)
             else:
-                print(f"  (這台不是來源 repo 或是 Windows,跳過本來就會多,所以只記不判紅)")
+                print(f"  這次跳過 {SKIP} 支,比預期上限 {EXPECTED_SKIP_MAX} 支多:{', '.join(SKIPPED_NAMES)}")
+                print("  (這台不是來源 repo 或是 Windows,跳過本來就會多,所以只記不判紅)")
         if _args.shard:
             # ★跑完再讀一次耗時表,跟開頭讀到的比★(代碼審 r1 併發資源席):各片各自讀表,有人在各片啟動之間換了表
             # (刷新、切分支、git pull),各片就照不同的表分,聯集不再等於全部、卻全綠。先啟動的那片結尾一定讀到新表,在這裡擋下。
