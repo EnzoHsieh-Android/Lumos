@@ -1,0 +1,344 @@
+diff --git a/scripts/lumos_tests/test_git_entry_env.py b/scripts/lumos_tests/test_git_entry_env.py
+index f35e22373..74a54470f 100644
+--- a/scripts/lumos_tests/test_git_entry_env.py
++++ b/scripts/lumos_tests/test_git_entry_env.py
+@@ -453,23 +453,23 @@ def _gee_is_spawn(tree):
+     hit = lambda mod, fn: fn in _GEE_SUB if mod == "subprocess" else fn.startswith(("exec", "spawn", "posix_spawn", "system", "popen"))
+ 
+     def is_spawn(n):
+         if isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name):
+             return any(n.func.value.id in ids and hit(mod, n.func.attr) for mod, ids in mods.items())
+         return isinstance(n.func, ast.Name) and n.func.id in names and hit(*names[n.func.id])
+     return is_spawn
+ 
+ 
+ def _gee_flat(n):
+-    """["git", …] + 參數 攤成一串元素。"""
++    """["git", …] + 參數 攤成一串元素;字串接字串("HEAD:" + 路徑)是一個元素,不拆。"""
+     import ast
+-    if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add):
++    if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add) and not any(isinstance(x, (ast.Constant, ast.JoinedStr)) for x in (n.left, n.right)):
+         return _gee_flat(n.left) + _gee_flat(n.right)
+     return list(n.elts) if isinstance(n, (ast.List, ast.Tuple)) else [n]
+ 
+ 
+ def _gee_verb(els):
+     """元素串 → (git 子命令或 None, 後面的元素)。跳過全域選項(-c、-C 後面還跟一個值)與變數。"""
+     import ast
+     i = 0
+     while i < len(els):
+         v = els[i].value if isinstance(els[i], ast.Constant) and isinstance(els[i].value, str) else None
+@@ -553,29 +553,66 @@ def _gee_env_restored(x):
+         return False
+     f = ast.unparse(n.func)
+     if f in ("_git_user_env", "_choice_shard_child_env"):               # 份程序的環境由 _choice_shard_child_env 組,裡面有還原
+         return True
+     if f == "_dotnet_env_apply":                                        # 只加 dotnet 的暫存位置與關閉變數
+         return bool(n.args) and _gee_env_restored(n.args[0])
+     return f == "dict" and len(n.args) == 1 and _gee_env_restored(n.args[0]) and _gee_env_adds(n)
+ 
+ 
+ def _gee_env_spoiled(tree):
+-    """{(函式, 變數)}:指定之後又被整份蓋過(update 一份別的字典、|=)的變數。"""
++    """{(函式, 變數)}:還原好的環境存進變數之後,有任何一處用法看不出安全的那些變數。只認得這幾種:整個重新指定(另外逐次核對)、當 env= 傳出去、讀、
++    用明寫而且不是 GIT_ 開頭的名字加東西、刪東西;其他(整份蓋上去、迴圈寫回、換個名字、交給別支函式)一律算。內層函式裡的用法算到每一層外層頭上。
++    以前是列「哪幾種寫法不安全」,連兩輪審查各找到沒列到的寫法。"""
+     import ast
+-    own, out = _gee_owner(tree), set()
++    up = {c: n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
++    consts = {}
++    for a in tree.body:
++        if isinstance(a, ast.Assign):
++            consts.update({t.id: consts.get(t.id, []) + [a.value] for t in a.targets if isinstance(t, ast.Name)})
++
++    def named(k):
++        """這個鍵看得出名字、而且不是 GIT_ 開頭:字面、整支檔只指定一次的模組常數、走一份寫死清單(或這種常數)的迴圈變數。"""
++        if isinstance(k, ast.Constant):
++            return isinstance(k.value, str) and not k.value.startswith("GIT_")
++        a = k
++        while isinstance(k, ast.Name) and a in up:
++            a = up[a]
++            if isinstance(a, ast.For) and isinstance(a.target, ast.Name) and a.target.id == k.id:
++                it = consts[a.iter.id][0] if isinstance(a.iter, ast.Name) and len(consts.get(a.iter.id, ())) == 1 else a.iter
++                return isinstance(it, (ast.Tuple, ast.List)) and all(isinstance(x, ast.Constant) and named(x) for x in it.elts)
++        return isinstance(k, ast.Name) and len(consts.get(k.id, ())) == 1 and isinstance(consts[k.id][0], ast.Constant) and named(consts[k.id][0])
++
++    def plain(n, fns):
++        p = up[n]
++        if isinstance(p, ast.Assign):
++            return n in p.targets
++        if isinstance(p, ast.Subscript) and p.value is n:
++            return isinstance(p.ctx, (ast.Load, ast.Del)) or named(p.slice)
++        call = up.get(p)
++        if isinstance(p, ast.Attribute) and isinstance(call, ast.Call) and call.func is p:
++            if p.attr == "update":
++                return _gee_env_adds(call) and (not call.args or "_kill_run" in fns and [ast.unparse(a) for a in call.args] == ["extra_env"])      # extra_env:呼叫端明寫要多給使用者測試的變數
++            return p.attr in ("get", "pop", "keys", "items") or p.attr == "setdefault" and named(call.args[0])
++        if isinstance(p, ast.Call) and ast.unparse(p.func) == "_dotnet_env_apply":      # 只加 dotnet 的暫存位置與關閉變數(_gee_env_restored 同樣認它)
++            return True
++        return isinstance(p, ast.Compare) or isinstance(p, ast.keyword) and p.arg == "env"
++    out = set()
+     for n in ast.walk(tree):
+-        if isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name):
+-            out.add((own[n], n.target.id))
+-        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "update" and isinstance(n.func.value, ast.Name):
+-            if [ast.unparse(a) for a in n.args] not in ([], ["extra_env"]) or not _gee_env_adds(n):      # extra_env:_kill_run 的參數,呼叫端明寫要多給使用者測試的變數
+-                out.add((own[n], n.func.value.id))
++        if isinstance(n, ast.Name):
++            fns, a = [], n
++            while a in up:
++                a = up[a]
++                if isinstance(a, (ast.FunctionDef, ast.AsyncFunctionDef)):
++                    fns.append(a.name)
++            if not plain(n, fns):
++                out.update((f, n.id) for f in fns)
+     return out
+ 
+ 
+ def _gee_spawn_problems(tree, tools=()):
+     """開使用者的指令(或再叫一層 Lumos)卻沒還原環境的地方 → 說明清單。環境先存進變數的,那個變數在這支函式裡每一次指定都要從 _git_user_env 來。
+     tools:Lumos 自己的工具名單;那支函式裡的處數跟名單寫的不同就紅(多的那一處沒人表態過)。"""
+     bad, count = [], {}
+     good = _gee_env_restored
+     spoiled = _gee_env_spoiled(tree)
+     for line, fn, env, text in _gee_spawns(tree):
+@@ -617,49 +654,57 @@ def _gee_bare_diffs(tree):
+         el = el[:el.index("'--'")] if "'--'" in el else el
+         ends = [x for x in el if not x.startswith(("'-", "*"))]      # *o 展開的是選項,不當成版本
+         if len(ends) > 1 or any(".." in x for x in ends) or "'--cached'" in el or "'--staged'" in el:
+             continue
+         good = lambda v, fn=fn: "_git_diff_env(" in v or v.isidentifier() and (lambda xs: xs and all("_git_diff_env(" in x for x in xs))(_gee_assigned(tree, fn, v))
+         if not (call and any(k.arg == "env" and good(ast.unparse(k.value)) for k in call.keywords)):
+             out.append(f"{line} {fn} {ends}")
+     return out
+ 
+ 
++_GEE_OWN_BOX = {("_ss_touched", "box.env"), ("git", "self.env")}      # 秘密掃描對自己新開的空倉庫下指令(_SsBox):環境由 leak_scan_guard.box_env 組,source_guard 會核對它真的隔離
++
++
+ def _gee_env_from_scratch(tree):
+     """叫 git 時給的環境不是從現有環境改來的(從零組就沒有入口那幾項)。_lens_git 與它的位元組版 _nodehome_git 的 env 是併在現有環境上,不算。"""
+     import ast
+     ok = lambda x: ("environ" in x or re.search(r"\b_git_(user|hook|diff)_env\(", x)) and "GIT_" not in re.sub(r"['\"]GIT_[A-Z_]+['\"]:", "", x)   # 整批濾掉 GIT_ 開頭的也算沒有;補一個具名變數可以
+     out = []
+     for line, fn, _v, _r, call in _gee_git_calls(tree):
+         for k in call.keywords if call else ():
+             x = ast.unparse(k.value)
+-            if k.arg == "env" and ast.unparse(call.func) not in ("_lens_git", "_nodehome_git") and not ok(x) and not (x.isidentifier() and (lambda xs: xs and all(map(ok, xs)))(_gee_assigned(tree, fn, x))):
++            if k.arg == "env" and ast.unparse(call.func) not in ("_lens_git", "_nodehome_git") and (fn, x) not in _GEE_OWN_BOX and not ok(x) and not (x.isidentifier() and (lambda xs: xs and all(map(ok, xs)))(_gee_assigned(tree, fn, x))):
+                 out.append(f"{line} {fn} env={x[:60]}")
+     return out
+ 
+ 
++_GEE_NO_CONTENT = re.compile(r"-\d+|-n\d*|-[mzrMs]|-O/dev/null|--(stdin|raw|root|reverse|cached|numstat|not|first-parent|name-only|name-status|remerge-diff|no-[a-z-]+)|--(format|pretty|date|since|diff-filter|find-renames)(=.*)?", re.S)
++
++
+ def _gee_content_search(tree):
+-    """會碰到檔案內容、卻沒帶 --no-textconv 的 log、show、diff-*,或用了預設就轉換文字的指令。git diff 由 t_lumos_content_diffs_all_disable_external_drivers 逐處盯。
+-    免帶的只有看得出不輸出內容的:show 帶「不輸出內容」的選項、或整個參數是「版:檔」;log 與 diff-* 沒有任何輸出內容或拿內容找提交的選項。有展開的參數看不出來,一律要帶。"""
++    """可能碰到檔案內容、卻沒帶 --no-textconv 的 log、show、diff-*,或用了預設就轉換文字的指令。git diff 由 t_lumos_content_diffs_all_disable_external_drivers 逐處盯。
++    免帶的只有兩種:①show 只給一個參數,而且是「版:檔」 ②每個選項都在 _GEE_NO_CONTENT 裡(show 另外要有一個「不輸出內容」的選項)。其他一律要帶:沒列過的選項、展開的參數、藏在條件式裡的選項。
++    以前是列「哪些選項會碰內容」加豁免,連兩輪審查各找到穿過豁免的寫法。"""
+     import ast
+     out = []
+     for line, fn, verb, rest, _c in _gee_git_calls(tree):
+-        lit = [x.value if isinstance(x, ast.Constant) else ast.unparse(x.values[0]).strip("'") if isinstance(x, ast.JoinedStr) and x.values else "" for x in rest]
+-        lit = [str(x) for x in lit]
+-        opts = lit[:lit.index("--")] if "--" in lit else lit
+-        patch = any(re.match(r"-[SGLpuUcW]|-m?[a-z]*p$|--(patch|unified|cc|binary|full-index|function-context|word-diff|color-words|check|pickaxe|inter-hunk|remerge-diff|diff-merges)", x) for x in opts)
+-        quiet = any(x in ("-s", "--no-patch", "--name-only", "--name-status", "--raw", "--numstat") for x in opts)
+-        star = any(isinstance(x, ast.Starred) for x in rest[:len(opts)])
+-        blob = verb == "show" and any(isinstance(x, ast.JoinedStr) and ":" in ast.unparse(x) or isinstance(x, ast.Constant) and ":" in str(x.value) for x in rest)
+-        looks = verb == "show" and not (quiet and not patch or blob) or verb in ("log", "whatchanged", "diff-tree", "diff-index", "diff-files") and (star or patch and not (quiet and "--remerge-diff" in opts))
+-        if verb in ("blame", "annotate") or "--textconv" in opts or looks and "--no-textconv" not in opts:
++        end = next((i for i, x in enumerate(rest) if isinstance(x, ast.Constant) and x.value == "--"), len(rest))
++        lit = [x.value for x in rest[:end] if isinstance(x, ast.Constant)]
++        if verb in ("blame", "annotate") or "--textconv" in lit:
+             out.append(f"{line} {fn} {verb}")
++        elif verb in ("log", "show", "whatchanged", "diff-tree", "diff-index", "diff-files") and "--no-textconv" not in lit:
++            text = [c.value for x in rest[:end] for c in ast.walk(x) if isinstance(c, ast.Constant) and isinstance(c.value, str)]
++            quiet = {"-s", "--no-patch", "--name-only", "--name-status", "--raw", "--numstat"} & set(lit)
++            blob = verb == "show" and len(rest) == 1 and any(":" in t for t in text) and not text[0].startswith(("-", ":/"))
++            known = not any(isinstance(c, ast.Starred) for x in rest[:end] for c in ast.walk(x)) and all(_GEE_NO_CONTENT.fullmatch(t) for t in text if t.startswith("-"))
++            if not blob and not (known and (quiet or verb != "show" and "--remerge-diff" not in lit) and verb != "whatchanged"):
++                out.append(f"{line} {fn} {verb}")
+     return out
+ 
+ 
+ def _gee_fetch_plain(tree):
+     """抓遠端照使用者的環境跑、沒有防護,所以一定要帶 --no-recurse-submodules(不讀索引)。"""
+     import ast
+     return [f"{line} {fn}" for line, fn, verb, rest, _c in _gee_git_calls(tree)
+             if verb == "fetch" and not any(isinstance(x, ast.Constant) and x.value == "--no-recurse-submodules" for x in rest)]
+ 
+ 
+@@ -741,40 +786,59 @@ def _gee_remerge(tree):
+ def t_git_entry_env_source_guard():
+     """掃主程式原始碼:①開使用者的指令一定還原成他的環境,新增一處沒表態就紅;②入口在任何子程序之前設好;③給 git 的環境不准從零組;
+     ④不是唯讀的 git 子命令只准出現在列好的函式;⑤會叫起專案掛鉤的 git 給掛鉤的環境;⑥可能跟工作目錄比的差異帶共用的環境;
+     ⑦不還原環境的那條開程序的路只給 Lumos 自己挑的工具;⑧會碰到檔案內容的 log、show、diff-* 關掉文字轉換;⑨重演合併前先問有沒有自訂合併程式;⑩抓遠端不看子模組。每一條都另外用幾種平常的寫法確認守衛自己會紅。"""
+     import ast
+     src = Path(GRAPHCTL).read_text(encoding="utf-8")
+     tree, P = ast.parse(src), ast.parse
+     bad = _gee_spawn_problems(tree, _GEE_TOOL_SPAWNS)
+     check("① 每一處都表態了", bad == [], bad)
+     one = src[src.index("\ndef _kill_run("):]
+-    one = "import subprocess\n" + one[:one.index("\n_KILL_OUT_CAP")]
++    one = "import subprocess\n" + re.search(r"^_KILL_NOWATCH_VARS = .*$", src, re.M)[0] + "\n" + one[:one.index("\n_KILL_OUT_CAP")]
+     check("守衛會紅:跑測試那處不還原(原樣是綠的)", _gee_spawn_problems(P(one)) == [] and _gee_spawn_problems(P(one.replace("run_env = _git_user_env(", "run_env = dict(", 1))) != [], "")
+     for name, code in (("一般寫法", "import subprocess\ndef f(c):\n    subprocess.run(c, shell=True)"), ("別名", "def f(c):\n    import subprocess as proc\n    proc.run(c, shell=True)"),
+                        ("from 匯入", "from subprocess import run as go\ndef f(c):\n    go(c, shell=True)"), ("getoutput", "import subprocess\ndef f(c):\n    subprocess.getoutput(c)"),
+                        ("os.spawn", "import os\ndef f(c):\n    os.spawnvp(0, c, [c])"),
+                        ("還原完整份蓋回去", "import subprocess\ndef f(c):\n    subprocess.run(c, env={**os.environ, **_git_user_env()})"),
+                        ("還原完再疊一份", "import subprocess\ndef f(c):\n    subprocess.run(c, env={**_git_user_env(), **os.environ})"),
+                        ("包裝裡面蓋回去", "import subprocess\ndef f(c):\n    subprocess.run(c, env=_dotnet_env_apply({**os.environ, **_git_user_env()}, t))"),
+                        ("還原完 update", "import subprocess\ndef f(c):\n    e = _git_user_env()\n    e.update(os.environ)\n    subprocess.run(c, env=e)"),
+                        ("還原完 |=", "import subprocess\ndef f(c):\n    e = _git_user_env()\n    e |= os.environ\n    subprocess.run(c, env=e)"),
++                       ("還原完逐項寫回", "import subprocess\ndef f(c):\n    e = _git_user_env()\n    e['GIT_CONFIG_PARAMETERS'] = x\n    subprocess.run(c, env=e)"),
++                       ("還原完用迴圈寫回", "import subprocess\ndef f(c):\n    e = _git_user_env()\n    for k in os.environ:\n        e[k] = os.environ[k]\n    subprocess.run(c, env=e)"),
++                       ("還原完用常數名寫回", "import subprocess\nK = 'GIT_PAGER'\ndef f(c):\n    e = _git_user_env()\n    e[K] = x\n    subprocess.run(c, env=e)"),
++                       ("還原完走清單寫回", "import subprocess\ndef f(c):\n    e = _git_user_env()\n    for k in ('A', 'GIT_PAGER'):\n        e[k] = x\n    subprocess.run(c, env=e)"),
++                       ("還原完用參數名寫回", "import subprocess\ndef f(c, k):\n    e = _git_user_env()\n    e[k] = x\n    subprocess.run(c, env=e)"),
++                       ("還原完 setdefault", "import subprocess\ndef f(c):\n    e = _git_user_env()\n    e.setdefault('GIT_PAGER', 'cat')\n    subprocess.run(c, env=e)"),
++                       ("還原完換個名字再改", "import subprocess\ndef f(c):\n    e = _git_user_env()\n    e2 = e\n    e2.update(os.environ)\n    subprocess.run(c, env=e)"),
++                       ("還原完交給別支改", "import subprocess\ndef f(c):\n    e = _git_user_env()\n    fill(e)\n    subprocess.run(c, env=e)"),
++                       ("別的函式也叫 extra_env", "import subprocess\ndef f(c, extra_env):\n    e = _git_user_env()\n    e.update(extra_env)\n    subprocess.run(c, env=e)"),
++                       ("內層函式寫回", "import subprocess\ndef f(c):\n    e = _git_user_env()\n    def g():\n        e.update(os.environ)\n    g()\n    subprocess.run(c, env=e)"),
+                        ("還原完自己補 GIT_", "import subprocess\ndef f(c):\n    subprocess.run(c, env=dict(_git_user_env(), GIT_PAGER='cat'))"),
+                        ("還原完又換掉", "import subprocess\ndef f(c):\n    e = _git_user_env()\n    e = dict(x)\n    subprocess.run(c, env=e)")):
+         check(f"守衛會紅:沒表態的({name})", len(_gee_spawn_problems(P(code))) == 1, code)
+     for x in ("_git_user_env()", "dict(_git_user_env(), LUMOS_HOME=h)", "{**_git_user_env(b), 'A': '1'}", "_dotnet_env_apply(_git_user_env(), t)"):
+         check(f"守衛不誤擋:{x}", _gee_spawn_problems(P(f"import subprocess\ndef f(c):\n    subprocess.run(c, env={x})")) == [], "")
++    for x in ("e['A'] = '1'", "e.pop('GIT_DIR', None)", "e.setdefault('A', '1')", "e.update(A='1')", "for k in ('A', 'B'): e[k] = '1'", "x = e.get('GIT_DIR') if 'GIT_DIR' in e else e['PATH']"):
++        check(f"守衛不誤擋:還原完 {x}", _gee_spawn_problems(P(f"import subprocess\ndef f(c):\n    e = _git_user_env()\n    {x}\n    subprocess.run(c, env=e)")) == [], "")
+     two = "import subprocess\ndef f(c):\n    subprocess.run(['ps'])\n    subprocess.run(c, shell=True)"
+     check("守衛會紅:名單上的函式多開一處", _gee_spawn_problems(P(two), {"f": ("列程序", 2)}) == [] and _gee_spawn_problems(P(two), {"f": ("列程序", 1)}) != [], "")
+     body = src[src.index("\ndef main():"):]
+     check("② 入口第二句就設好(第一句洗 PATH)", re.match(r"\ndef main\(\):\n    _clean_path_env\(\)\n    _git_entry_env\(\)", body) is not None, body[:200])
+     check("③ 給 git 的環境沒有從零組的", _gee_env_from_scratch(tree) == [], _gee_env_from_scratch(tree))
++    guard = _load_hook_mod("leak_scan_guard_gee", str(Path(GRAPHCTL).resolve().parent / "leak_scan_guard.py"))
++    add, drop = guard.box_env("/箱", "/家", {"GIT_CONFIG_PARAMETERS": "x", "GIT_DIR": "/別人", "GIT_WORK_TREE": "/別人", "GIT_EXTERNAL_DIFF": "x", "PATH": "p"})
++    check("③ 列名的那兩處真的隔離:指向自己的倉庫、使用者的 git 變數全拿掉、全域設定關掉", add["GIT_DIR"] == "/箱" and add["HOME"] == "/家" and add["GIT_CONFIG_GLOBAL"] == os.devnull
++          and set(drop) == {"GIT_CONFIG_PARAMETERS", "GIT_WORK_TREE", "GIT_EXTERNAL_DIFF"}, (add, drop))
++    boxes = [ast.unparse(a) for c in tree.body if isinstance(c, ast.ClassDef) and c.name == "_SsBox" for a in ast.walk(c) if isinstance(a, ast.Assign) and ast.unparse(a.targets[0]) in ("self.env", "(add, drop)")]
++    check("③ 那份環境只由 box_env 組", sorted(boxes) == ["add, drop = guard.box_env(self.root, self.home, os.environ)", "self.env = {k: v for k, v in {**os.environ, **add}.items() if k not in drop}"], boxes)
++    check("守衛會紅:別處用屬性當環境", len(_gee_env_from_scratch(P("def f(r):\n    sp.run(['git', 'log'], env=box.env)"))) == 1, "")
+     check("守衛會紅:從零組的兩種寫法", len(_gee_env_from_scratch(P("def f(r):\n    sp.run(['git', 'log'], env={'A': '1'})\n    e = {'A': '1'}\n    sp.run(['git', 'log'], env=e)"))) == 2, "")
+     for code in ("{k: v for k, v in os.environ.items() if not k.startswith('GIT_')}", "_git_foreign_env()"):
+         check(f"守衛會紅:把入口設的濾掉({code[:20]})", len(_gee_env_from_scratch(P(f"def f(r):\n    sp.run(['git', 'log'], env={code})"))) == 1, code)
+     allowed = {"_isolated_worktree_add", "_cm", "_isolated_worktree_unregister", "_kill_revert", "cmd_decision_amend", "_pull_source_or_abort", "cmd_bootstrap", "_nodehome_index_tree"}
+     extra = _gee_writers(tree) ^ (allowed | {"add"})      # add:開隔離工作樹的內層函式
+     check("④ 不是唯讀的只在列好的函式(名單也沒有過期的)", not extra, sorted(extra))
+     for code in ("_lens_git(r, 'add', '-A')", "sp.run(['git', '-c', 'a.b=c', '-C', r, 'update-index', '--refresh'])", "sp.run(['git', '-c', k, '-C', r] + ['read-tree', 'HEAD'])",
+                  "c = ['git', 'rm', 'x']\n    sp.run(c)", "_lens_git('.', 'mv', 'a', 'b')", "_nodehome_git(r, 'restore', 'x')", "sp.check_output(('git', 'gc'))"):
+         check(f"守衛會紅:{code[:50]}", _gee_writers(P(f"def f(r):\n    {code}\n")) == {"f"}, code)
+     check("⑤ 會叫起專案掛鉤的 git 都給掛鉤的環境", _gee_unhooked(tree) == [], _gee_unhooked(tree))
+@@ -784,23 +848,25 @@ def t_git_entry_env_source_guard():
+     does = {n.name: {ast.unparse(c.func) for c in ast.walk(n) if isinstance(c, ast.Call)} for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in _GEE_DIFF_WRAPPED}
+     check("⑥ 名單上的包裝真的會接共用的環境", len(does) == len(_GEE_DIFF_WRAPPED) and all({"_git_diff_env", "_lens_git"} & v for v in does.values()), does.keys())
+     check("⑥ 可能跟工作目錄比的差異都帶共用的環境", _gee_bare_diffs(tree) == [], _gee_bare_diffs(tree))
+     for code in ("sp.run(['git', 'diff', '--name-only', rng, '--'])", "sp.run(['git', '-C', r, 'diff', '--name-only'])", "sp.run(['git', 'diff', 'HEAD', '--', f])", "sp.run(['git', 'diff', *o, 'HEAD'])", "c = ['git', 'diff']\nsp.run(c)", "_sp_run_text(['git', '-C', r, 'diff', '--name-only'])", "_my_git(r, 'diff', 'HEAD')",
+                  "def f(r):\n    e = _git_diff_env(r, [])\n    e = dict(x)\n    sp.run(['git', 'diff'], env=e)"):
+         check(f"守衛會紅:{code[:50]}", len(_gee_bare_diffs(P("import subprocess as sp\n" + code))) == 1, code)
+     check("守衛不誤擋:兩個版本之間、只看暫存區", _gee_bare_diffs(P("import subprocess as sp\nsp.run(['git', 'diff', a, b])\nsp.run(['git', 'diff', 'a..b'])\nsp.run(['git', 'diff', '--cached'])")) == [], "")
+     check("⑧ 會碰到檔案內容的 log、show、diff-* 都關掉文字轉換,也不用預設就會轉換的指令", _gee_content_search(tree) == [], _gee_content_search(tree))
+     for code in ("_lens_git(r, 'log', '-G', x)", "sp.run(['git', '-C', r, 'log', f'-S{x}'])", "_lens_git(r, 'log', '-L1,2:a')", "_lens_git(r, 'blame', 'a')", "_lens_git(r, 'grep', '--textconv', x)",
+                  "_lens_git(r, 'log', '-p', x)", "_lens_git(r, 'log', '-U0', x)", "_lens_git(r, 'log', '--name-only', '-p')", "_lens_git(r, 'show', sha)", "_lens_git(r, 'show', '--format=%H', sha)", "_lens_git(r, 'show', '--name-only', '-p', sha)",
+-                 "_lens_git(r, 'log', *opts)", "_lens_git(r, 'diff-tree', '-p', a, b)", "_lens_git(r, 'show', sha, '--', '--no-textconv')", "_lens_git(r, 'log', '--no-textconv', '--textconv', '-p')"):
++                 "_lens_git(r, 'log', *opts)", "_lens_git(r, 'diff-tree', '-p', a, b)", "_lens_git(r, 'show', sha, '--', '--no-textconv')", "_lens_git(r, 'log', '--no-textconv', '--textconv', '-p')",
++                 "_lens_git(r, 'show', '--format=%H:%s', sha)", "_lens_git(r, 'show', '--pretty=format:%H', sha)", "_lens_git(r, 'show', f'--date=format:{d}', sha)", "_lens_git(r, 'show', sha, '--', ':(literal)a.py')", "_lens_git(r, 'show', f'{sha}:{p}', sha)",
++                 "_lens_git(r, 'show', ':/' + words)", "_lens_git(r, 'show', ':/words')", "_lens_git(r, 'show', '--format=%H:%s')", "_lens_git(r, 'show', 'HEAD')", "_lens_git(r, 'log', '--沒看過的選項', sha)", "_lens_git(r, 'log', '-p' if full else '-1', sha)", "_lens_git(r, 'log', '--remerge-diff', sha)", "_lens_git(r, 'whatchanged', sha)"):
+         check(f"守衛會紅:{code[:50]}", len(_gee_content_search(P(code))) == 1, code)
+-    for code in ("_lens_git(r, 'log', '-1', '--format=%H', sha)", "_lens_git(r, 'show', '-s', '--format=%cI', sha)", "_lens_git(r, 'show', f'{sha}:{p}')", "_lens_git(r, 'log', '-p', '--no-textconv', sha)", "_lens_git(r, 'diff-tree', '-r', '--name-only', a, b)"):
++    for code in ("_lens_git(r, 'log', '-1', '--format=%H', sha)", "_lens_git(r, 'show', '-s', '--format=%cI', sha)", "_lens_git(r, 'show', f'{sha}:{p}')", "_lens_git(r, 'log', '-p', '--no-textconv', sha)", "_lens_git(r, 'diff-tree', '-r', '--name-only', a, b)", "sp.run(['git', 'show', 'HEAD:' + p])", "_lens_git(r, 'show', 'HEAD:' + p)", "_lens_git(r, 'log', '--remerge-diff', '--name-only', sha)", "_lens_git(r, 'show', '--pretty=format:%H', '--no-textconv', sha)"):
+         check(f"守衛不誤擋:{code[:50]}", _gee_content_search(P(code)) == [], code)
+     sweep = P((Path(GRAPHCTL).resolve().parent / "hooks" / "claude" / "memory-sweep.py").read_text(encoding="utf-8"))
+     check("⑩ 抓遠端都不看子模組(主程式與開場清掃)", _gee_fetch_plain(tree) == [] == _gee_fetch_plain(sweep) and any(x[2] == "fetch" for x in _gee_git_calls(sweep)), _gee_fetch_plain(tree) + _gee_fetch_plain(sweep))
+     check("守衛會紅:抓遠端沒帶", _gee_fetch_plain(P("_lens_git(r, 'fetch', '--all')")) != [], "")
+     check("⑨ 重演合併之前都先問有沒有自訂合併程式", _gee_remerge(tree) == [], _gee_remerge(tree))
+     check("守衛會紅:沒問就重演、直接試合併", len(_gee_remerge(P("def f(r):\n    _lens_git(r, 'log', '--remerge-diff')\ndef g(r):\n    _lens_git(r, 'merge-tree', a, b)\ndef h(r):\n    _lens_git(r, 'log', '--diff-merges=on')\ndef k(r):\n    _git_custom_merge(r)\n    _lens_git(r, 'log', '--remerge-diff')"))) == 4, "")
+     own = _gee_owner(tree)
+     argv = {own[n] for n in ast.walk(tree) if isinstance(n, ast.Call) and ast.unparse(n.func) == "_lint_spawn" and any(k.arg == "argv" for k in n.keywords)}
+     check("⑦ 不還原環境的那條路只有這幾個呼叫端", argv == {"_choice_sg_run", "_lint_run_and_parse", "_ss_spawn_wait"}, sorted(argv))
+     check("⑦ 專案宣告的命令走那條路時,只收白名單重組過的", _gee_only_whitelisted(), "")
+@@ -809,38 +875,51 @@ def t_git_entry_env_source_guard():
+ def _gee_only_whitelisted():
+     """工作樹模式:專案宣告任意命令(含一支自己的檢查腳本)一律不跑;放行的只有 ast-grep 配 Lumos 自己的設定。"""
+     m = _load_lumos_module()
+     top = Path(GRAPHCTL).resolve().parent.parent
+     cfg = top / "configs" / "ast-grep"
+     one = next(iter(sorted(cfg.rglob("sgconfig*.yml"))), None) or next(iter(sorted(cfg.rglob("*.yml"))))
+     no = [m._lint_wt_allow(c, top)[0] for c in ("python3 my_check.py {LINT_FILES} > {LINT_SARIF_OUT}", "sh -c 'git diff'", "./ast-grep scan --config /x {LINT_FILES} > {LINT_SARIF_OUT}")]
+     return no == [None] * 3 and (m._lint_wt_allow(f"ast-grep scan --config {one} {{LINT_FILES}} > {{LINT_SARIF_OUT}}", top)[0] or "").startswith("ast-grep scan ")
+ 
+ 
++def _gee_hook_content(text):
++    """鉤子裡會碰到檔案內容、卻沒把轉換程式關掉的 git:log、show、diff-* 照主程式那條;git diff 要兩個旗標都帶,只看真的組成 git 指令的(鉤子另有一堆解析指令字串的「diff」)。"""
++    import ast
++    tree = ast.parse(text)
++    lit = lambda rest: {x.value for x in rest if isinstance(x, ast.Constant)}
++    return _gee_content_search(tree) + [f"{line} {fn} diff" for line, fn, verb, rest, _c in _gee_git_calls(tree) if verb == "diff" and not {"--no-ext-diff", "--no-textconv"} <= lit(rest)]
++
++
+ def t_git_entry_env_other_files_guard():
+     """主程式以外、會跟著跑的檔也不准漏:①每支自動鉤子叫 git,不是先設好防護,就只准問幾種不看檔案內容的(路徑、設定、遠端網址);
+     ②主程式的配套檔不自己開 git(要用就由主程式交給它);本 repo 自己的開發工具另外列名。新增一處沒照做就紅。"""
+     import ast
+     here = Path(GRAPHCTL).resolve().parent
+     ask = {"rev-parse", "config", "remote"}
+ 
+     def loose(text):
+         t = ast.parse(text)
+         if any(isinstance(n, ast.Call) and ast.unparse(n.func).split(".")[-1] == "_harden_git_env" for n in ast.walk(t)):
+             return []
+         return [f"{line} {fn} {verb}" for line, fn, verb, _r, call in _gee_git_calls(t)
+                 if verb not in ask and fn != "_git_out" and not (call and ast.unparse(call.func) in ("self._git", "_parse_git"))]   # _git_out 是包裝、看它的呼叫端;後兩個是解析指令字串,不開 git
+     hooks = sorted((here / "hooks" / "claude").glob("*.py"))
+     got = {p.name: loose(p.read_text(encoding="utf-8")) for p in hooks}
+     check("★前置★ 掃得到鉤子裡的 git", sum(len(_gee_git_calls(ast.parse(p.read_text(encoding="utf-8")))) for p in hooks) >= 8, "")
+     check("① 每支鉤子不是先設防護,就只問路徑、設定、遠端", not any(got.values()), {k: v for k, v in got.items() if v})
+     check("守衛會紅:沒設防護的鉤子看狀態", loose("import subprocess\ndef f(r):\n    subprocess.run(['git', '-C', r, 'status'])\n") != [], "")
++    seen = {p.name: _gee_hook_content(p.read_text(encoding="utf-8")) for p in hooks}
++    check("① 鉤子裡會碰到檔案內容的 git 也都關掉文字轉換(共用的防護關不掉專案自己取名的轉換程式)", not any(seen.values()), {k: v for k, v in seen.items() if v})
++    for code in ("subprocess.run(['git', '-C', r, 'show', sha])", "subprocess.run(['git', '-C', r, 'diff', 'HEAD'])", "subprocess.run(['git', 'diff', '--no-ext-diff', 'HEAD'])"):
++        text = f"_harden_git_env()\n{code}\n"
++        check(f"守衛會紅:設了防護的鉤子{code[15:60]}", len(_gee_hook_content(text)) == 1, code)
+     dev = {"cloud_run.py", "merge_pr.py", "suite_split.py", "scenario_probe.py", "slim-gen.py", "slim-scan.py"}
+     direct = {p.name for p in here.glob("*.py") if not p.name.startswith(("test_lumos", "test_test_", "test_autonomous")) and p.name not in dev
+               and any(call is None or _gee_is_spawn(t)(call) for t in [ast.parse(p.read_text(encoding="utf-8"))] for *_x, call in _gee_git_calls(t))}
+     check("② 配套檔不自己開 git", not direct, sorted(direct))
+ 
+ 
+ def t_git_entry_env_hooks_same_items():
+     """自動鉤子那份跟主程式入口關的是同一組:設定三項加不拿選用鎖;鉤子跑起來之後看狀態與差異,索引不動。"""
+     m, hs = _load_lumos_module(), _load_hook_mod("hookshared_gee", "_hookshared.py")
+     keep = {k: os.environ.get(k) for k in ("GIT_CONFIG_PARAMETERS", "GIT_OPTIONAL_LOCKS")}
+@@ -1063,25 +1142,26 @@ def t_git_entry_env_index_tree_same_as_git():
+     pc = made("部分"); (pc / "一" / "h").write_text("只有遠端有\n", encoding="utf-8"); run(pc, "add", "-A"); run(pc, "commit", "-qm", "0")
+     gone = run(pc, "rev-parse", "HEAD:一/h").stdout.strip()
+     for k, v in (("extensions.partialClone", "origin"), ("core.repositoryFormatVersion", "1"), ("remote.origin.url", (box / "沒有這個遠端").as_uri()), ("remote.origin.promisor", "true"), ("remote.origin.partialclonefilter", "blob:none")):
+         run(pc, "config", k, v)
+     run(pc, "sparse-checkout", "set", "--no-cone", "/一/f")
+     (pc / ".git" / "objects" / gone[:2] / gone[2:]).unlink()
+     (pc / "一" / "f").write_text("新\n", encoding="utf-8"); run(pc, "add", "一/f")
+     check("★前置★ 真的有內容不在本機", f"?{gone}" in run(pc, "rev-list", "--objects", "--missing=print", "HEAD").stdout.split(), "")
+     same("只下載部分內容", pc)
+     # 群組共用的專案:新開的物件資料夾要照專案的權限,不然別人寫不進去(遮罩固定,不受跑測試的人影響)
+-    sh, bare = made("共用", "--shared=group"), made("共用沒寫值")
++    sh, bare, inc = made("共用", "--shared=group"), made("共用沒寫值"), made("共用寫在別的檔")
++    (inc / ".git" / "more").write_text("[core]\n\tsharedRepository = group\n", encoding="utf-8"); run(inc, "config", "include.path", "more")
+     with open(bare / ".git" / "config", "a", encoding="utf-8") as f:
+         f.write("[core]\n\tsharedRepository\n")      # 只寫名字=開
+     code = "import os, sys\nos.umask(0o022)\nfrom pathlib import Path\nimport types\nm = types.ModuleType('lm'); m.__file__ = sys.argv[1]\nexec(compile(Path(sys.argv[1]).read_text(encoding='utf-8'), sys.argv[1], 'exec'), m.__dict__)\nprint(m._nodehome_index_tree(sys.argv[2]))"
+-    for name, d in (("群組共用", sh), ("群組共用(設定沒寫值)", bare)):
++    for name, d in (("群組共用", sh), ("群組共用(設定沒寫值)", bare), ("群組共用(設定寫在另一份檔)", inc)):
+         had = {x.name for x in (d / ".git" / "objects").iterdir()}
+         ran = subprocess.run([sys.executable, "-c", code, GRAPHCTL, str(d)], capture_output=True, text=True, env=_GEE_CLEAN, check=False)
+         new = [x for x in (d / ".git" / "objects").iterdir() if x.name not in had]
+         check(f"★前置★ {name}:真的開了新的物件資料夾", ran.returncode == 0 and "None" not in ran.stdout and new, ran.stderr[-300:])
+         check(f"{name}:新開的物件資料夾群組寫得進去", all(x.stat().st_mode & 0o020 for x in new), [(x.name, oct(x.stat().st_mode)) for x in new])
+     c = made("衝突"); run(c, "commit", "-qm", "0"); run(c, "checkout", "-qb", "b"); (c / "g").write_text("b\n", encoding="utf-8"); run(c, "commit", "-qam", "b")
+     run(c, "checkout", "-q", "main"); (c / "g").write_text("m\n", encoding="utf-8"); run(c, "commit", "-qam", "m")
+     check("★前置★ 真的衝突", run(c, "merge", "b", ok=False).returncode == 1, "")
+     check("有衝突沒解:回 None", m._nodehome_index_tree(c) is None, "")
+     check("不是 git 專案:回 None", m._nodehome_index_tree(box) is None, "")

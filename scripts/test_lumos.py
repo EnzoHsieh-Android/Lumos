@@ -608,7 +608,7 @@ class TestTimeout(BaseException):
 
 # lumos main() 入口會改的 git 環境變數(代碼審 code-派工鏡頭可指定目標repo r2 通才3):測試在行程內呼叫 main() 時,改的值不准留給後面的測試;
 # 執行器每支測試前後存回(t_lumos_inproc_main_keeps_git_entry_env 比對這份清單與 main() 實際改的變數)。
-_LUMOS_ENTRY_ENV = ("GIT_NO_REPLACE_OBJECTS", "GIT_GRAFT_FILE", "GIT_DIFF_OPTS", "GIT_EXTERNAL_DIFF")
+_LUMOS_ENTRY_ENV = ("GIT_NO_REPLACE_OBJECTS", "GIT_GRAFT_FILE", "GIT_DIFF_OPTS", "GIT_EXTERNAL_DIFF", "GIT_OPTIONAL_LOCKS", "GIT_PAGER", "GIT_CONFIG_PARAMETERS")
 
 
 def _keep_lumos_entry_env(fn):

@@ -995,7 +995,7 @@ def t_r4note_untrusted_c_shape():
 
 def t_r4note_untrusted_two_lists():
     """[r4 戊] 主程式 _GIT_UNTRUSTED_FIXED 與鉤子 _hookshared._GIT_UNSAFE_CONFIG 兩份清單兩個方向都對(代碼審 r4 架構對齊席 F4:原本只驗
-    鉤子那份每一項主程式都有):鉤子那份每一項主程式都關,主程式比鉤子多的恰好只有 core.hooksPath(說明裡寫明的那一項);
+    鉤子那份每一項主程式都有):鉤子那份每一項主程式都關,主程式比鉤子多的恰好只有說明裡寫明的那兩項(core.hooksPath,與鉤子改放在另加清單的 log.diffMerges);
     主程式的說明不再寫「對齊鉤子那份」。"""
     print("t_r4note_untrusted_two_lists")
     m = _lng_module()
@@ -1003,7 +1003,7 @@ def t_r4note_untrusted_two_lists():
     main_keys = {kv.split("=", 1)[0] for kv in m._GIT_UNTRUSTED_FIXED}
     hook_keys = set(hs._GIT_UNSAFE_CONFIG)
     check("r4戊 鉤子那份每一項主程式都關", hook_keys <= main_keys, f"{sorted(hook_keys - main_keys)}")
-    check("r4戊 主程式比鉤子多的恰好只有 core.hooksPath", main_keys - hook_keys == {"core.hooksPath"}, f"{sorted(main_keys - hook_keys)}")
+    check("r4戊 主程式比鉤子多的恰好只有寫明的兩項", main_keys - hook_keys == {"core.hooksPath", "log.diffMerges"}, f"{sorted(main_keys - hook_keys)}")
     src = Path(GRAPHCTL).read_text(encoding="utf-8")
     i = src.index("_GIT_UNTRUSTED_FIXED = (")
     head = src[src.rindex("\n\n", 0, i):i]

@@ -358,7 +358,7 @@ def capture(args):
         (args.out/name).write_bytes(entry['raw'])
         receipt['snapshots'].append({k: entry[k] for k in ('role', 'path')} | {'artifact': name, 'sha256': sha(entry['raw'])})
     try:
-        exit_code, out, err = run_capture_command(command, args.timeout)
+        exit_code, out, err = run_capture_command(command, args.timeout, env=getattr(args, 'user_env', None))
         (args.out/'stdout.txt').write_bytes(out)
         (args.out/'stderr.txt').write_bytes(err)
         raw = out if args.junit_stdout else read(args.report)
