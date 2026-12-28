@@ -510,10 +510,10 @@ def _strip_redirects(words):
 
 # ── 可信來源解析(逐字複本,正本說明在收工寫法檢查那支鉤子與 [[Systems/hook信任邊界]];有守衛盯著一字不差)──
 def _trusted_lumos():
-    import shutil as _sh, os as _os, stat as _st
+    import ast as _ast, shutil as _sh, os as _os, stat as _st
     from pathlib import Path as _P
 
-    def _ok(cand):
+    def _ok(cand, entry_ok=True):
         try:
             p = _P(cand)
             if not p.is_absolute():
@@ -530,8 +530,15 @@ def _trusted_lumos():
                 return None          # 放在別人的目錄裡
             if par.st_mode & (_st.S_IWGRP | _st.S_IWOTH):
                 return None          # 目錄別人可寫 = 可被換掉
-            return str(p)
-        except OSError:
+            with p.open("rb") as fh:
+                head = [fh.readline(65536) for _ in range(3)]
+            if not head[0]:
+                return None          # 空檔用 Python 跑會安靜回 0,看起來像檢查通過
+            if head[1].rstrip() != b"# lumos-managed: entry":
+                return str(p)
+            # lumos install 裝的入口檔:查詢會走編好的那份,掛鉤一律改叫它第三行寫的原檔,原檔也要過同一套檢查
+            return _ok(_ast.literal_eval(head[2].decode("ascii").partition(" = ")[2]), entry_ok=False) if entry_ok else None
+        except (OSError, ValueError, SyntaxError, TypeError):
             return None
 
     found = _sh.which("lumos")

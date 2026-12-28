@@ -27,7 +27,7 @@ flowchart TB
         direction TB
         USKILL["~/.claude/skills/* 與 ~/.agents/skills/*<br/>(symlink → Lumos repo;後者給 Codex 讀)"]
         UCHOOK["~/.claude/hooks/ + settings.json<br/>~/.codex/hooks/ + hooks.json<br/>(同一批 hook 腳本,兩家各一份註冊)"]
-        UBIN["~/.local/bin/lumos<br/>(全域指令 symlink)"]
+        UBIN["~/.local/bin/lumos → ~/.local/share/lumos/entry.py<br/>(全域指令;查詢用編好的主程式,其他跑 Lumos repo 的原檔)"]
         UAGENT["$CODEX_HOME/agents/lumos_reviewer.toml<br/>(給 Codex 用的「審查員」身分設定)"]
     end
 

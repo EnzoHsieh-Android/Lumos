@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-09-06
-updated: 2026-12-26
+updated: 2026-12-28
 aliases: []
 about_code:
   - scripts/lumos
@@ -31,6 +31,7 @@ summary: |-
   WHY:主程式 main() 與每支鉤子的入口第一句呼叫 _clean_path_env(當時八支,之後新增的鉤子照做),把 PATH 的空項、. 與相對項拿掉、只留絕對項(全被拿掉退回 os.defpath 的絕對項),之後同一程序開的子程序都吃乾淨的 PATH;每份是逐字複本 [出處:governance/review-reports/code-android寫法回合結束檢查/r5-資安-sonnet.md F1(PATH 有空項時鉤子裸名呼叫 git,執行了 repo 根那支)] [因:POSIX 規定 PATH 的空項等於目前目錄 https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap08.html ,鉤子的目前目錄就是被打開的資料夾;ast-grep、lumos、git 同類第三次被打穿,依同類兩輪換形狀] [不選:再替 git 寫一支逐項解析(每多一支工具就多一處要補)] [代價:使用者刻意放在 PATH 的相對目錄裡的工具,鉤子與 lumos 找不到] [test:t_r5path_attack]
   WHY:四支 shell 掛鉤(pre-push、pre-commit、post-commit、post-checkout)在 set -u 之後第一段把 PATH 濾成只剩絕對項(空了退回 /usr/bin:/bin),四份逐字相同;找 python 那段(四支掛鉤與四支安裝腳本的八份逐字複本)取到的不是絕對路徑就當找不到,當第二層。PATH 有空項時,使用者自己打的 git、以及掛鉤第一行的 env bash 本身就可能解到目前目錄,這是環境層缺口,工具只保證自己不再多開一條路;第一行不改成 /bin/bash(bash 不在 /bin 的系統會壞,而且第一行在任何程式碼執行前就被解析) [出處:governance/review-reports/code-android寫法回合結束檢查/r6-資安-sonnet.md F1(PATH 有空項時 pre-push 用 command -v 找到並執行 repo 根的 python3.14)] [因:同一根因 Python 入口 r5 已洗、shell 入口沒洗,第四次被打穿;Go 1.19 os/exec 不透過相對於目前目錄的 PATH 項解析程式 https://pkg.go.dev/os/exec ;CWE-427 建議呼叫其他程式前先清理 PATH、只用完整路徑 https://cwe.mitre.org/data/definitions/427.html ] [不選:只替 python3.14 再補一處逐項解析(每多一支工具就多一處要補)] [代價:使用者刻意放在 PATH 的相對目錄裡的工具,四支掛鉤找不到] [test:t_r6sh_path_attack]
   WHY:部署後驗收鉤子照抄切指令那一大段時,守衛從四個入口算依賴閉包逐字比對、每個名字兩邊只准定義一次,不用手列名單 [出處:[[Projects/部署後驗收_計劃]] 條款 S26] [因:手列名單會漏掉入口間接用到的定義;只比對第一個定義擋不住檔尾再定義一次把照抄的那份蓋掉] [不選:列出要比對的函式名] [test:t_deploy_hook_verbatim_copies]
+  WHY:_trusted_lumos 找到 lumos install 裝的入口檔(第二行是標記)時,改回傳它第三行寫的原檔,原檔也過同一套擁有者與權限檢查;空檔一律不採用。只認第二行,因為主程式原始碼裡也有這串字 [出處:[[Projects/唯讀查詢讀編好的主程式_計劃]]] [因:入口是自己的檔、權限也對,只查它的話原檔別人能改也會放過;空檔用 Python 跑會安靜回 0,看起來像檢查通過] [不選:掛鉤照叫入口(掛鉤的結果會影響放行,不能經過編好的那份)] [代價:舊版安裝把舊掛鉤蓋回來時,到下次用新版安裝前看不到原檔的權限] [test:t_query_launch_hooks_bypass]
 plan_refs:
   - "[[Projects/全repo審視_計劃]]"
 related:

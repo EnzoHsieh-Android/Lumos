@@ -1,0 +1,46 @@
+# 量新入口比舊捷徑省多少(Projects/唯讀查詢讀編好的主程式_計劃 條款 S16)。用法:python3.14 量測腳本.txt <repo 根> [每種先後跑幾對]
+# 舊捷徑=直接指到 scripts/lumos;新入口=指到入口檔。放在臨時家目錄,不碰真的安裝。看使用者加系統時間的中位數。
+import os, platform, resource, shutil, statistics as st, subprocess, sys, tempfile, time
+from pathlib import Path
+root, n = Path(sys.argv[1]).resolve(), int(sys.argv[2]) if len(sys.argv) > 2 else 8
+main = root / "scripts" / "lumos"
+home = Path(tempfile.mkdtemp(prefix="qlm-"))
+for k in ("PYTHONUSERBASE", "PYTHONDONTWRITEBYTECODE"):      # 測試執行器給的共用檔會讓舊捷徑也變快
+    os.environ.pop(k, None)
+env = dict(os.environ, HOME=str(home), PATH=f"{Path(sys.executable).parent}:{os.environ['PATH']}")
+g = {"__name__": "query_launch"}
+exec(compile((main.parent / "query_launch.py").read_bytes(), "query_launch.py", "exec"), g)
+entry = home / "entry.py"
+entry.write_bytes(g["entry_bytes"](str(main)))
+entry.chmod(0o755)
+(home / "old").symlink_to(main)
+(home / "new").symlink_to(entry)
+
+
+def one(which, args):
+    a = resource.getrusage(resource.RUSAGE_CHILDREN)
+    t = time.monotonic()
+    r = subprocess.run([str(home / which), *args], capture_output=True, env=env, cwd=root)
+    t = time.monotonic() - t
+    b = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return b.ru_utime + b.ru_stime - a.ru_utime - a.ru_stime, t, (r.returncode, r.stdout, r.stderr)
+
+
+print(platform.platform(), "Python", platform.python_version(), "負載", os.getloadavg())
+one("new", ["--help"])       # 第一次要編,不算
+ok = True
+for order in (("old", "new"), ("new", "old")):
+    for args in (["--help"], ["search", "提交 檢查"], ["context", "slim-gen-生成器", "--brief"], ["decisions", "slim-gen-生成器"]):
+        k = n if args == ["--help"] else 4
+        got, same = {"old": [], "new": []}, True
+        for _ in range(k):
+            pair = {w: one(w, args) for w in order}
+            same &= pair["old"][2] == pair["new"][2] and pair["old"][2][0] == 0
+            for w in order:
+                got[w].append(pair[w])
+        cpu, wait = ({w: st.median(x[i] for x in got[w]) for w in got} for i in (0, 1))
+        cut = 100 - 100 * cpu["new"] / cpu["old"]
+        print(f"先跑{'舊' if order[0] == 'old' else '新'}的 {args[0]} 各 {k} 次:運算 {cpu['old']:.2f} → {cpu['new']:.2f} 秒,少 {cut:.0f}%;等待 {wait['old']:.2f} → {wait['new']:.2f} 秒;輸出相同 {same}")
+        ok &= same and (args != ["--help"] or cut >= 60)
+print("門檻(純啟動兩種先後都少 60% 以上、輸出都相同):", "過" if ok else "沒過")
+shutil.rmtree(home)

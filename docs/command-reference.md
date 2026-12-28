@@ -213,4 +213,4 @@ lumos update --dry-run   # preview which rule files and toolkit files would chan
 
 **Your notes always survive.** `teardown` never touches note files; `deinit` confirms interactively by default and takes `--dry-run` for a rehearsal.
 
-**Updating**: the manual the AI reads and the global command are symlinks — `git pull` in the Lumos directory and they're live immediately. The toolkit inside a given project updates with `lumos update` there; your note data is never touched.
+**Updating**: the manual the AI reads is symlinked, and the global command goes through a small launcher that checks the main program in the Lumos directory every time — `git pull` there and both are live immediately. The toolkit inside a given project updates with `lumos update` there; your note data is never touched.

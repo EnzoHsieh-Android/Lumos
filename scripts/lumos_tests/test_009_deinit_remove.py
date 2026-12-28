@@ -1164,8 +1164,9 @@ def t_teardown_isatty_lies_eof_refuses():
 
     ★不能用 --yes 當解法★:那等於跳過確認直接執行破壞性操作,正是這種時候
     最不該做的事。"""
-    import subprocess, builtins, os as _os6
+    import subprocess, builtins, contextlib, io, os as _os6
     m = _load_lumos()
+    said = io.StringIO()
     root = Path(tempfile.mkdtemp(prefix="gctl-td-eof-"))
     subprocess.run(["git", "-C", str(root), "init"], capture_output=True, text=True)
     subprocess.run(["git", "-C", str(root), "config", "core.hooksPath", "scripts/hooks"],
@@ -1180,7 +1181,8 @@ def t_teardown_isatty_lies_eof_refuses():
         m.sys.stdin, builtins.input = _LyingStdin(), _eof
         crashed = None
         try:
-            rc = m.cmd_teardown(yes=False)
+            with contextlib.redirect_stdout(said):
+                rc = m.cmd_teardown(yes=False)
         except EOFError as e:
             crashed, rc = e, None
     finally:
@@ -1190,6 +1192,7 @@ def t_teardown_isatty_lies_eof_refuses():
     check("★isatty 說謊 + stdin EOF → 不得炸出未接的 EOFError★",
           crashed is None, f"crashed={crashed!r}")
     check("★讀不到確認 → 安全預設拒絕(非 0)★", rc not in (None, 0), f"rc={rc!r}")
+    check("問確認之前,清單列得出入口檔與編好的主程式", "入口檔" in said.getvalue() and ".cache/lumos/build" in said.getvalue(), said.getvalue())
     hp = subprocess.run(["git", "-C", str(root), "config", "core.hooksPath"],
                         capture_output=True, text=True)
     check("★拒絕前零 mutation(core.hooksPath 原封不動)★",
