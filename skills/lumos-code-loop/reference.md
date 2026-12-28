@@ -76,7 +76,7 @@ Agent tool、`model: sonnet`(升級條件單源見 design-loop 護欄:引句大�
 - 辯方工具加 `git log`/`git show`——commit 考古常是決定性反證(發版狀態、先例、時序)。完整派工模板見 `../lumos-design-loop/templates.md` §3-4。
 - **辯方順產 fix**:辯方降級時若附「最小修法建議」,直接轉入 fix 佇列(nice-to-have 轉修,不折 finding、不佔 severity)。
 - **帳上的 `--severity` 填該席報告宣告的最高等級**,不填辯方降級後的:低於報告宣告會被記帳擋下。辯方把 major 降成 minor,寫進 rN-intake.md,不改這一欄。**降級不改變去向**:原報 major 的照〈major 輪放行原報 minor〉那節處理,看的是原報等級。
-- **可機械檢查的發現要標出來**(主人 2026-12-22:「能機械處理的Bug就不要留到AI審查階段」;決策在 [[Projects/審查發現收成檢查規則_計劃]]):折入或放行時,發現若屬可機械檢查的類別(能寫成 lint、測試或守衛規則;類別 id 用 `lumos finding-rules stats --classes` 查),在 rN-intake.md 寫一行 `機檢:<類別 id> <席名>#<報告編號>[,…]`(例 `機檢:path-boundary 邊界-sonnet#F2`,席名照記帳的 `--auditor`)——它會進 `lumos finding-rules candidates` 的規則候選,反覆出現的由人接受成規則。值得做成規則的,再用 `lumos finding-rules note` 補語言、壞例與好例(標記不能代替;條件見 下一節〈什麼情況該記〉)。根除順序 架構/型別 > lint/測試 > 技能規則 > 審查;新規則先只報不擋。
+- **可機械檢查的發現要標出來**:在 rN-intake.md 寫一行 `機檢:<類別 id> <席名>#<報告編號>`。哪些發現要標、何時標、類別 id 怎麼查、寫法、`lumos finding-rules note` 與根除順序只寫在一處,標之前先讀,照同目錄 `intake.md` 同名那一點;決策在 [[Projects/審查發現收成檢查規則_計劃]]。
 
 ### 什麼情況該記(做成檢查的三關)
 
