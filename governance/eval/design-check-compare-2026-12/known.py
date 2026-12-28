@@ -4,7 +4,7 @@
 import json
 import sys
 
-r = json.load(open(sys.argv[1])); base = r[sys.argv[2]]; n = 0
+r = json.load(open(sys.argv[1])); base = json.loads(json.dumps(r[sys.argv[2]])); n = 0   # 另存一份:正確版自己也會被扣,用同一份的話後面的版本就沒東西可扣
 for c in r.values():
     for s, v in c.items():
         have = {(x["node"], x["field"]) for x in base[s]["table"]}; keep = [x for x in v["table"] if (x["node"], x["field"]) not in have]
