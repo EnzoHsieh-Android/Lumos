@@ -13,7 +13,8 @@ def hit(r, key, case):
     return bool(found), any(near(GEN(n)) for n in found if n), len({n for n in found if n}), any(GEN(n) in want for n in found if n)
 
 def platform(cases, res, base_wrong):
-    out = {"noop": [c["id"] for c in cases if all(s["identical"] for s in res[c["id"]].values())], "detail": {}}
+    same = [c for c in cases if all(s["identical"] for s in res[c["id"]].values())]
+    out = {"noop": [c["id"] for c in same if c["kind"] == "error"], "same_correct": [c["id"] for c in same if c["kind"] == "correct"], "detail": {}}
     err, good = [c for c in cases if c["kind"] == "error"], [c for c in cases if c["kind"] == "correct"]
     if len(err) != 28 or len(good) != 12: raise SystemExit("題數不對,不計分")
     for key in ("table", "crop", "crop99", "crop99.9", "now"):
@@ -50,5 +51,5 @@ if __name__ == "__main__":
     P = {"android": platform(cases, a, x["base_wrong"]["android"]), "ios": platform(cases, i, x["base_wrong"]["ios"])}
     if P["android"]["noop"] or P["ios"]["noop"]: print("沒改壞的題,先退回重出:", P["android"]["noop"], P["ios"]["noop"]); sys.exit(2)
     out = {"platforms": P, "facts": x, "decision": decide(P, x)}; json.dump(out, open(sys.argv[5], "w"), ensure_ascii=False, indent=1)
-    for n, p in P.items(): print(n, {k: {q: p[k][q] for q in ("red", "right", "exact", "wrong", "wrong_pinned")} for k in ("table", "crop", "crop99", "crop99.9", "now")}, "合起來", p["both"])
+    for n, p in P.items(): print(n, {k: {q: p[k][q] for q in ("red", "right", "exact", "wrong", "wrong_pinned")} for k in ("table", "crop", "crop99", "crop99.9", "now")}, "合起來", p["both"], "跟正確版完全一樣的不該紅題", p["same_correct"])
     print(json.dumps(out["decision"], ensure_ascii=False, indent=1))
