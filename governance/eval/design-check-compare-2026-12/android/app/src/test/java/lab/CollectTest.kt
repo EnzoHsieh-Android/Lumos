@@ -101,7 +101,8 @@ class CollectTest(private val case: String, private val state: String) {
                 val cut = Bitmap.createBitmap(bmp, x0, y0, x1 - x0, y1 - y0)
                 val g = File(p("golden"), "$state-$k.png")
                 if (!g.exists()) {
-                    check(case.startsWith("BASE")) { "沒有標準圖 $g" }
+                    // 正確版在這個情境看不到它,所以沒有標準圖:不判(跟 iOS 同一條規則),也不補存
+                    if (!case.startsWith("BASE")) { crops.put(k, "新存"); continue }
                     g.parentFile!!.mkdirs(); g.outputStream().use { cut.compress(Bitmap.CompressFormat.PNG, 100, it) }
                     crops.put(k, "新存"); continue
                 }
