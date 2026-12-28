@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-06-26
-updated: 2026-12-23
+updated: 2026-12-28
 self_audit: sonnet/2026-08-21
 about_code_stamp: batch-2026-08-23/2026-08-23/c7db662e286f
 tags:
@@ -46,14 +46,14 @@ summary: |-
   DEP:文件四面同步 — graph-discipline.md 速查｜lumos-project-notes SKILL.md｜NEW_HINT[system]｜lint;漂移測試守衛(碼有強制 → 文件必須提)[test:t_marker_doc_sync](L4 審計 2026-07-24 修:原指 t_reversibility_drift 不存在)
   TEST:全套 1427 綠(2026-07-24);t_reversibility_lint/doctor/guard_doctor + t_governance_log_write/t_gov_query(無 reversibility 前綴)+ t_marker_doc_sync(文件漂移)+ t_gov_denoise(去噪)
   VERIFY:[[Verification/2026-06-19_reversibility-governance-ledger]]
-  WHY:[2026-09-29 [[Projects/最低Python版本改3.14_計劃]]]post-commit 寫跳過帳★不設 Python 版本下限★:沒有 3.14 的機器正是最常用 --no-verify 的機器,這筆帳不能因為下限寫不進去;它內嵌的「找任何版本 python」清單補上 python3.14,只裝了版本化指令的機器也寫得進去 [test:t_hooks_block_without_python314]
+  WHY:post-commit 寫跳過帳★不設 Python 版本下限★,2026-12-28 起整支純 shell、完全不叫 python [出處:[[Projects/最低Python版本改3.14_計劃]]、[[Projects/跳過說實話_計劃]]] [因:沒有 3.14 的機器正是最常用 --no-verify 的機器,這筆帳不能因為下限寫不進去] [test:t_hooks_block_without_python314]
   WHY:[2026-10-15 [[Projects/筆記指令健檢與規格閘小修_計劃]]]治理帳多一種事件 gate=spec-gate、kind=spec-gate-record(規格閘每次留痕一筆,欄位同審查帳那筆),不在 _GOV_LOCAL_PAIRS、寫進版控那本;doctor S12 段只讀 spec-gate-run,不受影響 [出處:規格閘留痕在乾淨 clone 不見] [因:這是推送閘要讀的留痕,不是例行觀察] [test:t_gov_readers_ignore_spec_gate_record]
   WHY:[2026-11-02 [[Projects/留痕驗過審查_計劃]]]code-loop 放行事件的 nodes 只在 pass 驗過判定或輕量放行時帶編號;舊事件、skip、沒有審查帳的專案都是空的,統計要限 kind=passed [出處:本案設計審 r2] [因:nodes 非空要能代表驗過] [不選:skip 也收 --loop]
   WHY:[2026-11-02 [[Projects/留痕驗過審查_計劃]]]pass 被擋落 `kind=blocked`、note 開頭 `pass-refused:`,會併進「硬擋 code-loop」計數且 gov 去重會折同提交連續擋下,要數就讀整本帳(`lumos ledger cat governance`,啟用分段後原檔只有舊的那半);2026-12-11 起另有兩個拒絕代碼 high-needs-loop(改動判 high、工作目錄沒有審查帳)與 tier-mismatch(迴圈定錨不是 high),同樣落 pass-refused:,算撤除條件時要分開數([[Projects/高風險改動要高風險審查留痕_計劃]]) [出處:本案設計審 r1] [因:撤除條件要資料] [不選:新開事件種類]
   WHY:[2026-11-03 [[Projects/紅燈版實跑三缺口_計劃]]]doctor 另起一段唸「治理帳被 git 忽略」(附蓋到的規則與自查指令),不併進本機帳那段,判法 _gov_ledger_ignored 放在帳檔這一區、比對工具與規格閘也呼叫它 [出處:mOrangePos 考場實跑] [因:治理帳被忽略讓 CI 讀不到代碼審留痕與表態、乾淨 clone 推送前找不到規格閘留痕,今天都靜默失效;本機帳那段的提示是叫人補忽略規則,方向相反] [不選:只在紅燈版提醒裡講(不用紅燈版的專案看不到)] [test:t_doctor_gov_ledger_ignored]
   WHY:預期值表簽核寫 signoff 閘 kind expected-signed(plan、table_sha、row_count、origin=human|ai、who、token),推送前沒簽寫 spec-gate 閘 kind expected-unsigned(hard);gov --stats 的「預期值表簽核:人 N 次、AI M 次」讀前者、「因為沒簽被擋」讀後者;plan、table_sha、origin 進欄位型別表 [出處:[[Projects/高風險測試證據加嚴_計劃]] 做法 4、5、d10] [因:不設金鑰、不防代簽,人抽離多少只能從統計看] [test:t_push_check_expected_ai_signed]
   WHY:expected-signed 事件多一個 voluntary 欄位(布林,只有自願簽寫 true)進欄位型別表與 _gov_row(跟 origin 同兩處登記);gov --stats 的「預期值表簽核:人 N 次、AI M 次」只數 voluntary 不為真的必簽,自願簽另印一行「自願簽 K 次」 [出處:[[Projects/規格閘四個卡點修補_計劃]] 範圍 3] [因:人簽/AI 簽兩個數是 [[Projects/高風險測試證據加嚴_計劃]] 撤除條件(AI 簽占比)的依據,自願簽混進去會稀釋或灌水] [不選:另立事件 kind(推送前讀簽只認 expected-signed)] [test:t_sgfix_gov_stats_voluntary_separate]
-  WHY:post-commit 開頭先把 PATH 濾成只剩絕對項、找 python 只認絕對路徑,寫跳過帳的那支 python 不會是 repo 根的同名檔 [出處:governance/review-reports/code-android寫法回合結束檢查/r6-資安-sonnet.md F1] [因:信任邊界見 [[Systems/hook信任邊界]]] [test:t_r6sh_path_attack]
+  WHY:post-commit 開頭先把 PATH 濾成只剩絕對項,它叫的 git 不會是 repo 根的同名檔(2026-12-28 起不叫 python) [出處:governance/review-reports/code-android寫法回合結束檢查/r6-資安-sonnet.md F1] [因:信任邊界見 [[Systems/hook信任邊界]]] [test:t_r6sh_path_attack]
   PITFALL:新功能把欄位登記進 _GOV_FIELD_TYPES 時,另一本帳有同名但不同型的欄位,那本帳每一行都被整行跳過、gov 靜默少算 [出處:2026-11-14 主線 CI t_ci_status_and_gov 紅(改動選擇點把 run_id 登記成字串,CI 回流帳的 run_id 是整數)] [根因:七本帳共用一張型別表,新增欄位時沒對各帳逐欄核對] [修法:run_id 收字串、整數與 null(ci-wait 等不到 run 時寫 null,代碼審 code-選擇點CI紅燈 r1 c1);新增欄位前除了把各帳逐行跑過新舊兩版型別表,還要核對各帳寫端會寫的值] [test:t_ci_status_and_gov]
   WHY:_gate_event 的版控分支改成整行先編成位元組、交 _ledger_write_once(heal=True)用一次 os.write 附加並核對寫入長度(heal 時開檔改讀寫、先拿 flock 獨佔鎖,鎖內判帳尾、要補的換行加在位元組前面),短寫、開檔或寫入例外都回 (False, 原因) 不往外丟;本機帳 _local_ledger_append 也走它(opener 給 _regular_own_fd,照舊擋捷徑、管線與別人的檔) [出處:[[Projects/選擇點變異平行_計劃]] 範圍 9] [因:choice-kill 平行時多個子程序同時追加同一份帳,文字模式的緩衝層可能把一行拆成幾次 write;一次 write 加 O_APPEND 讓每行從當下檔尾整行寫出(本機 3 程序各 300 行含 9000 位元組的行實測不交錯)] [不選:其他寫入器(_append_governance_log、_codeloop_gov_log、_codeloop_gov_append、_drift_ledger_append)一起改——不在平行的路徑上,另案] [代價:Windows 上新舊混寫的帳換行會混用 \r\n 與 \n(讀側兩種都認得)] [test:t_gate_event_concurrent_append] [test:t_choice_kill_parallel_ledger_short_write]
   PITFALL:平行追加治理帳時,Linux 上帳裡多出空行(3 程序各 300 行多出 12 行空行);macOS 本機不會 [出處:2026-12-04 PR #253 CI 全套第 15–16 份 t_gate_event_concurrent_append 紅] [根因:帳尾補換行在鎖外先讀最後一個位元組,Linux 上別的程序一次寫一大行時檔長一頁頁長上去,讀到寫到一半的行就多補一個換行] [修法:_gate_event 改走 _ledger_write_once(heal=True),開檔讀寫、flock 獨佔鎖、同一個代號判帳尾再一次寫出,關檔放鎖;沒有 fcntl 的平台不拿鎖] [同族:其他鎖外判帳尾的寫入器(_append_governance_log、_codeloop_gov_log、_codeloop_gov_append、_drift_ledger_append)不在平行路徑上,沒改] [test:t_gate_event_heal_waits_for_writer]
@@ -62,6 +62,10 @@ summary: |-
   WHY:審查帳的依據判讀欄位 basis_items 最多 200 筆、每筆理由 200 字,並帶判法版本 basis_rev [出處:[[Projects/記帳依據判讀與誤報紀錄_計劃]] 設計審 r1 資源併發席] [因:帳只能追加,欄位沒上限會被一份大報告撐爆;判法改了舊筆改不回來,要靠版本在統計時分開] [test:t_basis_items_cap]
   WHY:審查帳的誤報欄位 false_positives 最多 500 筆、每筆理由 200 字 [出處:[[Projects/記帳依據判讀與誤報紀錄_計劃]] 設計審 r1 資源併發席] [因:帳只能追加,一份列了上千個編號的誤報行不能把一筆帳撐爆] [test:t_false_positive_logged]
   WHY:用環境變數跳過檢查時先寫帳再說話:寫成功才說已記,專案沒有治理帳或寫不進去都說沒有留下紀錄;十道檢查共用 `_skip_env_note` [出處:[[Projects/小缺口第一批_計劃]] 範圍 3] [因:原本先說已記才去寫、或寫完不看結果,沒有帳的專案看到的是假話] [代價:帳檔被換成指向黑洞裝置的捷徑時寫入回成功,照樣說已記] [test:t_skip_env_message_matches_ledger]
+  WHY:提交跳過檢查靠「記號」認:pre-commit 擋下而且說了跳過會記時,在這個工作樹自己的 git 目錄寫 lumos-skip-promised,放行才清;post-commit 看到它就記一筆帶原因 [出處:[[Projects/跳過說實話_計劃]]] [因:git 不告訴任何掛鉤這次有沒有加 --no-verify;原本只認「有程式、沒筆記」,四種跳過三種說了會記卻沒記] [不選:提交後重查 3.14(每次多約 1.4 秒)、檢查通過才留收據(變基與挑揀會被誤記)、一開始就清記號(中途中斷會漏記)] [代價:兩支掛鉤要一起退版,只退 pre-commit 會讓正常提交一直被多記] [test:t_skip_after_block_is_recorded,t_skip_marker_cleared_by_next_check]
+  WHY:跳過帳看操作紀錄(reflog)分辨是不是真的提交:開頭是 commit、或 repo 關掉了操作紀錄(空的)才往下判,有紀錄時沒衝突的挑揀、還原、變基不記 [出處:[[Projects/跳過說實話_計劃]] 設計審第一輪正確性席 F1] [因:它們本來就不跑提交前檢查、不是跳過,卻會叫 post-commit,只有程式的提交每搬一次就多記一筆,2026-12-28 前的跳過率因此偏高] [不適用:repo 特意關掉操作紀錄(core.logAllRefUpdates=false)時分不出來,只有程式的挑揀照樣多記] [test:t_skip_marker_only_real_commits]
+  WHY:用 shell 手工跳脫組 JSON 只准 post-commit 寫跳過帳用,別本帳一律走 lumos 的 Python 寫入 [出處:[[Projects/跳過說實話_計劃]] 設計審第一輪架構對齊席 F1] [因:這本帳要在沒有 Python 時寫得進去,別本沒有這個限制;兩套並存會讓人猜該用哪套] [test:t_bypass_log_shell_json]
+  RULE:post-commit 判「沒有記號的跳過」時,列檔要跟 pre-commit 用同一個指令(git diff --name-only)與同一個基準(提交前的 HEAD),合併與修改上一筆都不另開特例 [不適用:repo 特意關掉操作紀錄時認不出是修改上一筆,只能跟第一個父提交比] [依據:相容] [since:2026-12-28] [retire:when-gone:scripts/hooks/post-commit::diff --name-only] [confirmed:2026-12-28] [test:t_skip_rule_same_as_precommit] 理由:官方說改名偵測設定不管底層指令,混用會把正常提交記成跳過;來由見 [[Projects/跳過說實話_計劃]]
 decisions:
   - content: 可逆性走自己的平行函式 extract_reversibility,完全不碰 extract_contracts 管線
     id: d1
@@ -140,6 +144,9 @@ PITFALL:2026-10-04 [[Issues/過期鎖接手可能雙持]] 與 [[Verification/202
 見上方 decisions[]（四條，皆 design-loop 四輪對抗審計揪出的 blocker/major）。完整 alternatives 與逐輪修正史見設計稿末「審計修正紀錄」（四輪 CONVERGED）。
 
 ## 已知限制
+- 跳過帳記不到這些:被沒說「跳過會記」的那幾道(筆記格式、筆記形狀、每支檔有家等)擋下後跳過,或沒被擋過就直接跳過,而且帶筆記或沒程式;環境設了 `GIT_REFLOG_ACTION`;跳過推送。
+- 跳過帳的原因可能過期:中間用舊版掛鉤提交過、或卸載後重裝,第一次提交就跳過時會寫到舊的原因。那筆確實是跳過。
+- 帳檔進版控的專案在變基途中跳過提交,寫帳會讓 `git rebase --continue` 停下;先 `git add` 帳檔再繼續,會多一個只有帳檔的提交。
 - `gov <node>` 對 L2/Systems 為部分視圖（見上）。
 - `[rollback:]`/`[guard:]` v1 無寫入指令（手寫進 KEY 行），對比 `guard bind` 寫 `[test:]` 的不對稱明確接受，留 v2。
 - 工具天花板：證明「有寫」≠ 證明「能跑」。
@@ -154,4 +161,4 @@ WHY:未執行階段另行留痕，不能從失敗項清單推測哪段跑過 [�
 
 ## 繞過觀察的檔案歸属
 
-WHY: post-commit 的繞過觀察歸本篇治理帳責任 [出處:本檔既有 2026-09-29 跳過帳決策與 code-test-quality-native-push/r2-邊界-codex.md] [因:提交後觀察必須和提交前的程式分類同口徑，否則會漏記或產生幽靈事件]。新增 PHP／Node 模組分類沿既有五份一致性控制，不改帳的追加格式與成功失敗語意。
+WHY: post-commit 的繞過觀察歸本篇治理帳責任 [出處:本檔既有 2026-09-29 跳過帳決策與 code-test-quality-native-push/r2-邊界-codex.md] [因:沒有記號時靠「有程式、沒筆記」判,那一半列檔的指令、比較的基準與程式分類都必須和提交前同口徑，否則會漏記或產生幽靈事件;有記號時不看分類]。新增 PHP／Node 模組分類沿既有五份一致性控制，不改帳的追加格式與成功失敗語意。

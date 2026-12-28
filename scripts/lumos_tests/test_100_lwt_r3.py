@@ -1358,7 +1358,7 @@ def t_r6sh_path_attack():
     """[r6 M2] 四支 shell 掛鉤(pre-push、pre-commit、post-commit、post-checkout)在 PATH 有空項時不執行 repo 根的同名檔(代碼審 r6 資安席 F1:
     找 python 用 command -v,空項等於目前目錄、也就是 repo 根,實測執行了 repo 根的 python3.14;Python 入口 r5 已洗 PATH)。
     PATH=":/usr/bin:/bin",repo 根放可執行的 python3.14 與 git(都寫記號;git 記完轉給真的 git),用 /bin/bash 直接跑腳本
-    (繞過第一行的 env bash:那一行在任何程式碼之前就被解析,屬環境層,見計劃天花板)。三支都要走到找 python 那一步。"""
+    (繞過第一行的 env bash:那一行在任何程式碼之前就被解析,屬環境層,見計劃天花板)。post-commit 不叫 python,驗的是它叫的 git。其餘都要走到找 python 那一步。"""
     print("t_r6sh_path_attack")
     import os as _os
     import shutil as _sh
@@ -1435,7 +1435,12 @@ def t_r6sh_path_verbatim():
         i = s.find("# ── path-clean begin")
         before = [ln for ln in s[:max(i, 0)].splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
         check(f"r6M2 {rel}:洗 PATH 段在 set -u 之後第一段", i > 0 and before == ["set -u"], str(before[-3:]))
-        check(f"r6M2 {rel}:在找 python 與第一個 git 之前", 0 < i < s.find("# ── python-launcher begin") and i < s.find("$(git "), "")
+        check(f"r6M2 {rel}:在第一個 git 之前", 0 < i < s.find("$(git "), "")
+        py = s.find("# ── python-launcher begin")
+        if rel.endswith("/post-commit"):      # 這支寫帳不叫 python,沒有那段
+            check(f"r6M2 {rel}:沒有找 python 那段", py == -1 and "_lumos_any_python" not in s, py)
+        else:
+            check(f"r6M2 {rel}:在找 python 之前", 0 < i < py, (i, py))
     check("r6M2 三份一字不差", None not in blks.values() and len(set(blks.values())) == 1, str([k for k, v in blks.items() if v is None]))
 
 

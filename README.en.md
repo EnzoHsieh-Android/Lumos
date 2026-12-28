@@ -57,7 +57,7 @@ Pick one of two paths:
       Skipping is recorded; it is not a silent pass.
 ```
 
-The message is for AI: its instructions require it to update the notes and retry. If no update is needed, such as for a typo fix, it can skip the check, but the skip is recorded. You mainly decide business trade-offs and whether to accept a risk.
+The message is for AI: its instructions require it to update the notes and retry. If no update is needed, such as for a typo fix, it can skip the check, but the skip is recorded (a few kinds of skipped commits, and any skipped push, are not recorded). You mainly decide business trade-offs and whether to accept a risk.
 
 </details>
 
@@ -595,7 +595,7 @@ Notes that still describe old code mislead AI. In a controlled experiment on a s
 **Second check: when committing, code changes need note changes.**
 
 - A commit is blocked if it changes code without touching any note, or adds a source file with no note assigned to it.
-- The “code changed, notes untouched” check always blocks and projects cannot turn it off. If no note change is really needed (a typo fix, say), skip it with `git commit --no-verify`; a post-commit hook records every skip.
+- The “code changed, notes untouched” check always blocks and projects cannot turn it off. If no note change is really needed (a typo fix, say), skip it with `git commit --no-verify`; a post-commit hook records skips of this check. Skipping `git push` checks is not recorded.
 
 **Third check: before pushing, find notes that still describe the old code.** Any of these blocks the push:
 

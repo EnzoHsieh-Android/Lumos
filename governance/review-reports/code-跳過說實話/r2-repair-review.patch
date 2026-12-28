@@ -1,0 +1,724 @@
+diff --git a/ARCHITECTURE.md b/ARCHITECTURE.md
+index 594a7f4a3..b02e034b0 100644
+--- a/ARCHITECTURE.md
++++ b/ARCHITECTURE.md
+@@ -171,40 +171,40 @@ flowchart TB
+     end
+ 
+     EDIT["改 code + 圖譜"] --> PC{"pre-commit (git)"}
+     PC -->|"改 code 沒帶圖譜更新"| BLOCK["⛔ 擋下 (可 --no-verify 繞過,但會留下紀錄)"]
+     PC -->|通過| COMMIT["commit"]
+ 
+     COMMIT --> PUSH{"pre-push (git)"}
+     PUSH -->|"① anchor verify"| PB2["⛔ 測試程式或把關腳本被改了,沒人簽名"]
+     PUSH -->|"② lumos doctor --ci"| PB1["⛔ 圖譜不健康(斷連結、孤兒、規則沒綁測試…)"]
+     PUSH -->|"③ 規格閘複驗"| PB4["⛔ 風險低計劃綁的條款測試沒全綠、<br/>風險高計劃的預期值表沒簽或簽完又改過"]
+-    PUSH -->|"④ code-loop check (留痕/表態/證據)"| PB3["⛔ 高風險改動沒審過、觸發到的效能檢核題沒表態、<br/>碰到的合約測試紅、新增 linter 告警、登記過的資安護欄證據不合格<br/>(審過留憑證 pass / 說明理由跳過 skip / 每題表態 dispositions / 硬繞 --no-verify 會留下紀錄;<br/>憑證與表態都綁版本,之後再改程式就失效,只改帳本檔不算)"]
++    PUSH -->|"④ code-loop check (留痕/表態/證據)"| PB3["⛔ 高風險改動沒審過、觸發到的效能檢核題沒表態、<br/>碰到的合約測試紅、新增 linter 告警、登記過的資安護欄證據不合格<br/>(審過留憑證 pass / 說明理由跳過 skip / 每題表態 dispositions / 硬繞 --no-verify 不會留下紀錄;<br/>憑證與表態都綁版本,之後再改程式就失效,只改帳本檔不算)"]
+     PUSH -->|"⑤ drift check"| PB5["⛔ 筆記還在提已刪改的名稱或路徑、連結斷了、回頭條件已成立"]
+     PUSH -->|"⑥ 回頭重讀"| PB6["⛔ 程式和管它的筆記這次都改了,卻沒對照改動重讀整篇筆記<br/>(只有本機擋,CI 只提醒)"]
+     PUSH -->|全過| PASS["push"]
+     PASS --> CI["CI (GitHub Actions): 全套測試<br/>+ doctor --ci + anchor verify<br/>(推 main 或開了 PR 才跑;Lumos 本 repo 只能走 PR 進 main,全套看 PR 的 CI)"]
+     CI --> WAIT{"lumos ci-wait<br/>(push 後同輪等結論)"}
+     WAIT -->|綠| DONE["收工"]
+     WAIT -->|"紅 rc1 + 失敗步驟/log"| FIX["當輪修 → 再推 → 再等<br/>(上限 2 次,之後寫 Issue 攤人)"]
+     FIX --> EDIT
+ 
+     classDef gate fill:#3a2020,stroke:#dc5b5b,color:#ffe8e8
+     classDef ok fill:#1b3a2a,stroke:#3ddc84,color:#e8fff0
+     classDef push fill:#2a2440,stroke:#9a7bd6,color:#f0ecff
+     class PC,PUSH,BLOCK,PB1,PB2,PB3,PB4,PB5,PB6 gate
+     class COMMIT,PASS,CI,EDIT,DONE ok
+     class WAIT,FIX gate
+     class BEFORE,ENTRY,PRE,LENS,STOPH push
+ ```
+ 
+-> **這是地板,不是裁判**:動手前的提醒可以被無視,git 那兩道關卡可以用 `--no-verify` 繞過(後果自負,而且會留下紀錄)。
++> **這是地板,不是裁判**:動手前的提醒可以被無視,git 那兩道關卡可以用 `--no-verify` 繞過(後果自負;跳過提交多半會留下紀錄,跳過推送不會)。
+ > 它守得住「忘了」和「隨手漏」,守不住「刻意繞」——那一層永遠留給人。
+ 
+ ## 5. 審查為什麼會越審越準
+ 
+ 白話:前四節講「怎麼裝、有哪些指令、哪裡會擋」,這一節講**為什麼審查會越審越準**。圖譜裡的每篇節點(不能破壞的規則、出過的事故、做過的決定、驗過的結果)是每一輪審查的籌碼:派審查員的那一刻,機器把跟這次改動有關的節點附進派工單,審查員不用自己翻、也翻不漏;審完採納進設計的東西再寫回節點,變成下一輪的籌碼。**節點是下一輪的輸入,不是最後的產出物**(Enzo 2026-08-25 裁定;單源 `docs/lumos-toolchain-knowledge/Systems/開發工作流總覽.md`)。
+ 
+ 2026-08-26 到 09-05 落地的三塊東西,把這句話從口號變成真的有東西在跑:
+ 
+ - **派人審之前,機器先把該讀的塞給他**:跟這次改動有關、而且帶規則或出過事故的節點,連同「這條規則綁的測試現在還在不在」,一起附進交給審查員的那份說明(下面簡稱派工單)。Claude Code 是在派人那一刻改派工單;Codex 讀不到派工單,改成審查員一開場自己去領一份。
+ - **交回來的意見要先驗,每條都要有下落,結論要凍結**:審查員交回來的每條意見,機器先驗三件事——**引的句子在原文裡找得到嗎、講的行號真的存在嗎、該讀的材料讀了嗎**。對不回原文的一律不採信(通常代表那句是編的)。每條意見要嘛採納、回頭改設計稿,要嘛寫下理由不採納;一輪裡每條都有交代才算過關。過關的判定凍結成標準答案,每週機器回放,規則改了看舊案會不會翻。
+diff --git a/README.en.md b/README.en.md
+index dca6d9fb3..0d47e8281 100644
+--- a/README.en.md
++++ b/README.en.md
+@@ -50,21 +50,21 @@ Blocked: this commit changes code, but not a single knowledge note was touched.
+ Code changed in this commit (1):
+    • src/payment.py
+ …
+ Pick one of two paths:
+    1. Update the notes that should change, add them to the commit, and commit again.
+    2. This really needs no note change (typo, formatting, comments, work in progress) → skip this check:
+         git commit --no-verify -m '<message>'
+       Skipping is recorded; it is not a silent pass.
+ ```
+ 
+-The message is for AI: its instructions require it to update the notes and retry. If no update is needed, such as for a typo fix, it can skip the check, but the skip is recorded (not recorded: a commit that skipped without ever being blocked and that has notes or no code, and any skipped push). You mainly decide business trade-offs and whether to accept a risk.
++The message is for AI: its instructions require it to update the notes and retry. If no update is needed, such as for a typo fix, it can skip the check, but the skip is recorded (a few kinds of skipped commits, and any skipped push, are not recorded). You mainly decide business trade-offs and whether to accept a risk.
+ 
+ </details>
+ 
+ ## How it works
+ 
+ <p align="center">
+   <a href="assets/map-en.svg">
+     <img src="assets/map-en.svg" alt="Four steps around each change: read the code and add context from notes, dispatch AI reviewers by risk, review and handle every finding, write back; an outer loop checks the process itself" width="760">
+   </a>
+ </p>
+@@ -588,21 +588,21 @@ Notes that still describe old code mislead AI. In a controlled experiment on a s
+ 
+ **First check: when writing notes, record only what the code cannot show.**
+ 
+ - Fields, defaults, and flows the code already shows are not copied into notes; duplicating them adds maintenance work and risks drifting from the code.
+ - At commit time the tool blocks two patterns automatically: new code line references, and current-state descriptions (such as deployment settings) without a source. The rest relies on working rules and review.
+ - Sentences like “there is no refund page yet” go stale the fastest: once the page exists the sentence is wrong, and nobody comes back to fix it. The tool suggests rewriting it as a one-line “revisit condition,” such as “check again when the refund page's file appears.” Once that condition is written, the push in which the file appears is blocked until the sentence is updated or kept with a written reason.
+ 
+ **Second check: when committing, code changes need note changes.**
+ 
+ - A commit is blocked if it changes code without touching any note, or adds a source file with no note assigned to it.
+-- The “code changed, notes untouched” check always blocks and projects cannot turn it off. If no note change is really needed (a typo fix, say), skip it with `git commit --no-verify`; a post-commit hook records every skip.
++- The “code changed, notes untouched” check always blocks and projects cannot turn it off. If no note change is really needed (a typo fix, say), skip it with `git commit --no-verify`; a post-commit hook records skips of this check. Skipping `git push` checks is not recorded.
+ 
+ **Third check: before pushing, find notes that still describe the old code.** Any of these blocks the push:
+ 
+ - A name in the code was deleted or renamed, or a code file was deleted or moved, and a related note still mentions the old name or path (scope in the details below).
+ - A rule's test is live, but its note still says “test to be added.”
+ - A linked note was deleted, or a link between notes is broken.
+ - A revisit condition has been met, or a rule's own “retire when…” condition has come true.
+ - The code and the note that manages it both changed in this push, but AI has not reread the whole note against this change and recorded the reread. Notes often just get a new paragraph while older sentences go unread: the code moves from three variables to four, yet the note still says three. Name matching can miss these differences in meaning, so a separate reread checks the whole note. This blocks local pushes only; CI just warns.
+ 
+ <p align="center"><a href="assets/drift-guard-en.svg"><img src="assets/drift-guard-en.svg" alt="Three stages of note maintenance: record decisions and constraints, check note updates at commit, and find stale references and pending checks before push; detailed scopes and block or warning conditions follow below" width="760"></a></p>
+diff --git a/README.md b/README.md
+index 2f91a0c41..e04f51adc 100644
+--- a/README.md
++++ b/README.md
+@@ -52,21 +52,21 @@ $ git commit -m "feat: 退款前檢查是否已退過"
+ 這次改到的程式碼(1 個):
+    • src/payment.py
+ …
+ 兩條路選一條:
+    1. 把該改的筆記改一改,加進 commit,再提交一次。
+    2. 這次真的不需要動筆記(改錯字、排版、註解、還在進行中的半成品)→ 跳過這道檢查:
+         git commit --no-verify -m '<訊息>'
+       跳過會留下紀錄,不是偷偷放行。
+ ```
+ 
+-這段是寫給 AI 看的。守則會要它先補筆記再提交；真的不用改（例如只是修錯字）也可以跳過，只是會留下紀錄（沒被擋過、一開始就跳過，而且提交帶筆記或沒有程式的，記不到；跳過推送也不記）。
++這段是寫給 AI 看的。守則會要它先補筆記再提交；真的不用改（例如只是修錯字）也可以跳過，只是會留下紀錄（有幾種記不到，跳過推送也不記，見[跳過帳記得到什麼](skills/lumos-project-notes/commands/08-自動跑的.md)）。
+ 
+ </details>
+ 
+ ---
+ 
+ ## 一次改動怎麼走
+ 
+ <p align="center">
+   <a href="assets/map-zh.svg">
+     <img src="assets/map-zh.svg" alt="一次改動的四步：讀程式碼並補上筆記裡的脈絡、依風險分派 AI 審查、審查並處理每條意見、寫回筆記；外圈定期檢查流程本身" width="760">
+diff --git a/docs/lumos-toolchain-knowledge/Issues/Windows筆記還說提交後掛鉤要用Python.md b/docs/lumos-toolchain-knowledge/Issues/Windows筆記還說提交後掛鉤要用Python.md
+new file mode 100644
+index 000000000..01d15aaec
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Issues/Windows筆記還說提交後掛鉤要用Python.md
+@@ -0,0 +1,27 @@
++---
++type: issue
++status: open
++created: 2026-12-28
++updated: 2026-12-28
++aliases: []
++about_code: []
++tags:
++  - type/issue
++  - status/open
++  - scope/platform
++summary: |-
++  PITFALL:照 Windows 支援那篇筆記做,會以為沒裝 python 就沒有跳過帳 [出處:代碼審 code-跳過說實話 第一輪通才席 F2] [根因:提交後掛鉤 2026-12-28 起不叫 python,那篇的已知限制與「git hooks」兩段還是 2026-06 的寫法;同一段說推送前找不到 python 會放行也早已過期] [觸發:要在 Windows 上查跳過帳或掛鉤行為] [不適用:查其他安裝細節] [repro:讀 [[Systems/native-windows-support]] 的「git hooks」與「已知限制」兩段,對照 scripts/hooks/post-commit]
++---
++# Windows筆記還說提交後掛鉤要用Python
++
++## 症狀
++[[Systems/native-windows-support]] 有兩處說提交後掛鉤要靠 python 才寫得了跳過帳,現在相反:那支完全不叫 python。
++
++## 根因
++[[Projects/跳過說實話_計劃]] 把寫帳改成純 shell。那篇不是任何一支掛鉤檔的家,跟著改會被「每支檔有家」擋下,而且同一段還有別的過期說法,要整段一起對。
++
++## 現在怎麼繞
++以掛鉤程式與 [[Systems/reversibility-governance-ledger]] 為準。
++
++## 什麼條件算修好
++那兩段照現在的掛鉤行為重寫(或改成只連到各支掛鉤的家)。
+diff --git a/docs/lumos-toolchain-knowledge/Projects/跳過說實話_計劃.md b/docs/lumos-toolchain-knowledge/Projects/跳過說實話_計劃.md
+index e104811b7..f702438b1 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/跳過說實話_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/跳過說實話_計劃.md
+@@ -57,25 +57,25 @@ RETIRE-IF: 記號那半:git 提供「這次提交跳過了檢查」的介面,或
+ 
+ - [Q1] 使用者 2026-12-25
+   > 全做，你安排順序
+ - [Q2] 使用者 2026-12-25
+   > 照建議
+ 
+ ## 範圍
+ 
+ 1. **跳過判紅的訊息**(`scripts/test_lumos.py`):單一程序與切片彙總現在各有一段不同的話,改成共用同一段。不再把調高上限或環境變數當出路;改講兩種可能:現場壞了(東西不見、工具沒裝、環境變數設錯),或這支測試在這個系統本來就跑不了,後者要改寫測試或回報。兩種可能與跳過的測試名都印在帶 ✗ 的行上,因為推送紅燈的摘要只撈那些行。跳過上限維持 0,判紅條件不動。
+ 2. **留記號**(`scripts/hooks/pre-commit`):每個放行的出口都走同一個函式,在那裡清記號;擋下、中斷、被殺掉都不清。說了「跳過會記」的兩道(找不到 3.14、改程式沒動圖譜)擋下時寫記號,寫成功才說會記;寫不進去就說「記號寫不進去,跳過提交不保證會留下紀錄」加原因。
+-3. **照記號記帳**(`scripts/hooks/post-commit`):先看操作紀錄:不是提交(commit 開頭)就不記,兩條規則都一樣。有記號就記一筆,帶原因;判斷排在「合併提交不記」「沒有檔案不記」之前。沒有記號時,原本的「有程式、沒筆記」照舊記。兩個條件都中也只記一筆。
++3. **照記號記帳**(`scripts/hooks/post-commit`):先看操作紀錄:不是提交(commit 開頭)就不記,兩條規則都一樣。修改上一筆時比的是修改前那一版,跟提交前檢查看同一份差異。有記號就記一筆,帶原因;判斷排在「合併提交不記」「沒有檔案不記」之前。沒有記號時,原本的「有程式、沒筆記」照舊記。兩個條件都中也只記一筆。
+ 4. **寫帳改純 shell**(`scripts/hooks/post-commit`):不再需要 Python,刪掉它內嵌的找 Python 那段;整行一次寫入,寫成功才說「記下了」,寫不進去說「沒有留下紀錄」。
+ 5. **推送那邊照實說**(`scripts/hooks/pre-push`):說跳過推送檢查不會留下紀錄。與提交前掛鉤共用的 python-314 那段仍逐字相同,「會不會記」由各自帶進去。
+ 6. **治理時間軸看得到原因**(`scripts/lumos` 的 `cmd_gov`):說明欄把原因放在標題前面。時間軸只印說明的前 50 個字,放後面會被切掉。
+-7. **說明與筆記** [noclause:文件工作]:已知限制寫進 `skills/lumos-project-notes/commands/08-自動跑的.md`、README 那段節錄旁,以及 [[Systems/reversibility-governance-ledger]];那篇有三條 WHY 會過時,一起改寫:「不設 Python 版本下限」「找 python 只認絕對路徑」「和提交前的程式分類同口徑」;另寫一條 WHY:手工跳脫 JSON 只准這支掛鉤用,因為要在沒有 Python 時寫得進去,別本帳照舊走 Python。中英文 README 都補。「放行出口一定要清記號」寫進 [[Systems/提交檢查併跑]],推送那句寫進 [[Systems/bound-tests-gate]]。同時改掉會說錯話的註解:提交後掛鉤檔頭、找 Python 那段裡提到提交後掛鉤的一句(七份一起改)、測試執行器上限常數旁的說明、[[Systems/native-windows-support]] 的已知限制。[[Systems/python直譯器選擇]] 與 [[Systems/hook信任邊界]] 裡「找 Python 那段」的份數從八改七。
++7. **說明與筆記** [noclause:文件工作]:已知限制寫進 `skills/lumos-project-notes/commands/08-自動跑的.md`、README 那段節錄旁,以及 [[Systems/reversibility-governance-ledger]];那篇有三條 WHY 會過時,一起改寫:「不設 Python 版本下限」「找 python 只認絕對路徑」「和提交前的程式分類同口徑」;另寫一條 WHY:手工跳脫 JSON 只准這支掛鉤用,因為要在沒有 Python 時寫得進去,別本帳照舊走 Python。中英文 README 都補。「放行出口一定要清記號」寫進 [[Systems/提交檢查併跑]],推送那句寫進 [[Systems/bound-tests-gate]]。同時改掉會說錯話的註解:提交後掛鉤檔頭、找 Python 那段裡提到提交後掛鉤的一句(七份一起改)、測試執行器上限常數旁的說明。[[Systems/native-windows-support]] 也有過時的說法,但那篇不是這些檔的家、整段都舊了,另開 [[Issues/Windows筆記還說提交後掛鉤要用Python]]。[[Systems/python直譯器選擇]] 與 [[Systems/hook信任邊界]] 裡「找 Python 那段」的份數從八改七。
+ 8. **確認 Mac 上沒有因為系統而必定跳過的測試** [noclause:一次性查證]:已做完,結果在〈卷證與協調紀錄〉。
+ 
+ ## 做法
+ 
+ - 記號的位置用 `git rev-parse --git-path` 問,每個工作樹各自一份,甲擋下不會讓乙被記。
+ - 記號在放行時才清,不在一開始清。一開始清的話,檢查途中按 Ctrl-C 或逾時被殺掉,記號已經沒了,接著跳過就不會記,又變成說了沒記(設計審第一輪併發席實跑)。也不放在「找到 3.14 之後」:空提交、只改訊息會更早離開,記號清不掉,之後正常的提交會被記成跳過。
+ - 提交前掛鉤所有放行的出口(沒有圖譜、沒有暫存、沒有程式、有帶筆記)收成一個函式,先刪記號再離開。守衛測試看原始碼:除了那個函式與進不了 repo 目錄那行,不准有別的 `exit 0`。不用 EXIT 陷阱判斷:bash 3.2 被 TERM 或 HUP 結束時,陷阱裡看到的離開碼是 0,分不出中斷與放行。
+ - 記號刪不掉只會發生在 git 目錄不可寫,那時 git 自己也提交不了,不另外處理。
+ - 提交後不刪記號:擋下後連續跳過,每一筆都要記。
+ - 被沒說會記的那幾道擋下時不動記號:之前說過的話還沒兌現,照舊記。
+@@ -120,42 +120,46 @@ REVISIT:2027-03-28 看有沒有出現「已是最新或落後遠端,卻先跑完
+ | S3 | 擋下後跳過做空提交、挑揀衝突後自己提交 | 各一筆 | 協調者裁定第二件 |
+ | S2 | 擋下後再提交一次,檢查途中被中斷,然後跳過提交帶筆記的 | 一筆 | 說過會記,中斷不等於放行 |
+ | S2 | 第一個提交跳過,只有一支程式 | 檔數 1、檔名對 | 帳的內容要照實 |
+ | S3 | 有記號、沒記號各一次,對只有程式的提交做沒衝突的變基、挑揀、還原 | 0 筆 | 協調者裁定「只在操作紀錄是 commit 時記」 |
+ | S4 | 甲工作樹擋下,乙工作樹提交帶筆記 | 乙 0 筆 | 協調者補的條件 1 |
+ | S3 | 開了顯示簽章的設定、提交有簽章,擋下後跳過 | 一筆 | 讀操作紀錄不能被設定影響 |
+ | S5 | 記號位置不可寫 | 仍擋下,說不保證會留下紀錄,不說會記 | 協調者補的條件 2 |
+ | S5 | 帳檔不可寫 | 提交成功,說沒有留下紀錄,不說記下了 | 協調者補的條件 2 |
+ | S6 | 擋下後裝好 3.14 正常提交(一次啟動、一道一道跑各一次),再提交帶筆記的 | 0 筆,記號不在 | 正確情況不能誤報 |
+ | S6 | 擋下後正常做空提交、只改訊息(都沒有跳過) | 0 筆,記號不在 | 前掃抓到原設計會誤記 |
++| S6 | 跳過提交只有程式的一筆(一般、第一個提交各一次),再正常只改它的訊息 | 沒有多記 | 代碼審第一輪實跑抓到會多記 |
++| S2 | 沒被擋過,修改上一筆帶筆記的提交、只加一支程式並跳過 | 一筆,只列這次加的那支 | 提交前檢查會擋它,落地就是跳過 |
++| S5 | 記號檔是半截、空的、別的內容 | 當成沒有記號,帶筆記的提交 0 筆 | 〈用詞〉對記號的定義 |
+ | S6 | 看提交前掛鉤原始碼 | 放行的出口都走清記號的那個函式 | 之後多開一條出口會漏清 |
+ | S7 | 標題有雙引號、反斜線、定位字元、中文、壞位元組,而且超過 50 個字 | 帳讀得回來,治理時間軸看得到原因,時間格式跟舊帳一樣 | 純 shell 寫檔的風險 |
+ | S7 | 帳檔最後一行沒有換行,再記一筆 | 新的那筆讀得回來 | 說了記下就要讀得到 |
+ | S8 | 推送前找不到 3.14 | 擋下,說跳過推送不會留下紀錄 | 完成條件「訊息跟實際一致」 |
+ 
+ ## 驗收條款
+ 
+ - [S1] 當跳過支數超過上限而判紅時,系統應說明兩種可能、不把調高上限當出路 [scope:1] [test:t_skip_over_message_no_raise_hint]
+-- [S2] 當提交前檢查擋下並說跳過會記、之後用 --no-verify 提交時,系統應每次記一筆並帶原因,直到有一次檢查放行為止,不論提交種類、有沒有程式、有沒有筆記、機器有沒有任何 Python [scope:2] [scope:3] [scope:4] [test:t_skip_after_block_is_recorded]
++- [S2] 當提交前檢查擋下並說跳過會記、之後用 --no-verify 提交時,系統應每次記一筆並帶原因,直到有一次檢查放行為止,不論提交種類、有沒有程式、有沒有筆記、機器有沒有任何 Python [scope:2] [scope:3] [scope:4] [test:t_skip_after_block_is_recorded] [test:t_skip_amend_compares_like_precommit]
+ - [S3] 當操作紀錄不是提交時(沒衝突的變基、挑揀、還原),系統應不記,不論有沒有記號 [scope:3] [test:t_skip_marker_only_real_commits]
+ - [S4] 當兩個工作樹共用同一個 git 目錄時,系統應只記擋下的那個工作樹的提交 [scope:2] [scope:3] [test:t_skip_marker_per_worktree]
+ - [S5] 當記號或帳寫不進去時,系統應當場說出來,不應說會記或記下了 [scope:2] [scope:4] [test:t_skip_record_failure_is_said]
+ - [S6] 當提交前檢查放行時,系統應清掉記號,那次與之後的正常提交不記 [scope:2] [test:t_skip_marker_cleared_by_next_check]
+ - [S7] 當提交標題或分支名有特殊字元時,系統應寫出讀得回來的一行,治理時間軸應看得到原因 [scope:4] [scope:6] [test:t_bypass_log_shell_json]
+ - [S8] 當推送前檢查找不到 3.14 時,系統應說跳過推送不會留下紀錄 [scope:5] [test:t_prepush_no_py314_says_not_recorded]
+ 
+ ## 依據來源
+ 
+ | 機制 | 依據 | 出處 |
+ |---|---|---|
+ | 提交後掛鉤自己看不出有沒有跳過 | 官方:--no-verify 跳過提交前掛鉤;提交後掛鉤不收參數、只供通知 | https://git-scm.com/docs/githooks |
+ | 用操作紀錄分辨真的提交 | 實測 2026-12-25、12-28:八種操作的開頭都分得開,紀錄從沒開過時是空的 | 實測 2026-12-25:拋棄式 repo 裝只印操作紀錄的提交後掛鉤,八種操作各做一次 |
++| 修改上一筆時跟修改前那一版比 | 提交前檢查看的是暫存區跟 HEAD 的差異;官方掛鉤說明沒有把「這是修改」告訴掛鉤,操作紀錄有標 | https://git-scm.com/docs/githooks 、 https://github.com/sds/overcommit/issues/146 |
+ | 先寫成功再說有記 | 自家慣例,十道檢查共用 | [[Systems/reversibility-governance-ledger]] |
+ | 記號在放行時才清 | bash 3.2 實跑:檢查途中被中斷,一開始就清的寫法會漏記 | 實測 2026-12-28:拋棄式 repo 先擋一次,第二次檢查途中送中斷訊號,記號消失、接著跳過沒有記 |
+ | 跳脫時固定用 C 語系 | Mac 的 tr 會因壞位元組失敗,固定 C 語系即可;前綴要放在 tr 自己前面 | https://lists.macosforge.org/pipermail/macports-users/2010-April/019644.html |
+ | 寫帳前補換行 | 逐行 JSON 的寫入端先檢查尾端是不是換行,再接新的一筆 | https://docs.rs/crate/grex-core/1.2.5/source/src/manifest/append.rs |
+ | 不做平台名單 | CPython 2012 年拿掉預期跳過表 | https://mail.python.org/pipermail/python-checkins/2012-November/117782.html |
+ 
+ ## 實務隱患
+ 
+ - python-314 那段在提交前與推送前兩支掛鉤逐字相同,python-launcher 那段在七支檔逐字相同,改動要同步;守衛本身不放寬。
+ - 裝在消費專案的舊掛鉤要更新工具後才有新行為;兩支掛鉤在同一個提交裡改,正常切分支會一起換。只把提交前那支退回舊版時,記號不會被清,之後每筆正常提交都會被多記,所以兩支要一起退(見〈回退〉)。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/reversibility-governance-ledger.md b/docs/lumos-toolchain-knowledge/Systems/reversibility-governance-ledger.md
+index ff530d7a6..44448a352 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/reversibility-governance-ledger.md
++++ b/docs/lumos-toolchain-knowledge/Systems/reversibility-governance-ledger.md
+@@ -136,20 +136,23 @@ PITFALL:2026-10-04 [[Issues/過期鎖接手可能雙持]] 與 [[Verification/202
+ - 預設 `--since 90`（單位：天）；★(2026-08-21 程式碼實證)帳檔已入 git 追蹤,非 gitignore★；**本機開發可見性工具，非合規物**（移除了原提案的歐盟 Art.12 合規宣稱）。
+ - 已知限制（輸出明確標示）：L2 繞過無 node、L3 以 Verification 為鍵 → 對 Systems 節點為**部分**視圖；v1 不載 vault graph 做 Systems↔Verification 反查 join。
+ 
+ ### Check H（spec 後加，commit 2482746）
+ `run_doctor` 另有 Check H（約 L955），僅 `--ci` 掃 `git diff`，正則命中疑似不可逆動作（`prod`/`smtplib`/`DROP TABLE`/`requests.post`/`boto3`… 見 `IRREVERSIBLE_HINT_PATTERNS` 約 L1751）而該節點無 `★IRREVERSIBLE★` 時軟提醒、不擋。這正是原 spec §5 YAGNI 砍掉的「commit-time 軟提醒」之後以 push-time / 純軟提醒形式回歸（掃 diff 而非檔名 stem 配對）。
+ 
+ ## 關鍵決策
+ 見上方 decisions[]（四條，皆 design-loop 四輪對抗審計揪出的 blocker/major）。完整 alternatives 與逐輪修正史見設計稿末「審計修正紀錄」（四輪 CONVERGED）。
+ 
+ ## 已知限制
++- 跳過帳記不到這些:被沒說「跳過會記」的那幾道(筆記格式、筆記形狀、每支檔有家等)擋下後跳過,或沒被擋過就直接跳過,而且帶筆記、沒程式或是合併收尾;環境設了 `GIT_REFLOG_ACTION`;跳過推送。
++- 跳過帳的原因可能過期:中間用舊版掛鉤提交過、或卸載後重裝,第一次提交就跳過時會寫到舊的原因。那筆確實是跳過。
++- 帳檔進版控的專案在變基途中跳過提交,寫帳會讓 `git rebase --continue` 停下;先 `git add` 帳檔再繼續,會多一個只有帳檔的提交。
+ - `gov <node>` 對 L2/Systems 為部分視圖（見上）。
+ - `[rollback:]`/`[guard:]` v1 無寫入指令（手寫進 KEY 行），對比 `guard bind` 寫 `[test:]` 的不對稱明確接受，留 v2。
+ - 工具天花板：證明「有寫」≠ 證明「能跑」。
+ 
+ ## 相關
+ - 設計稿：`docs/design/2026-06-19-reversibility-and-governance-ledger.md`（design-loop 四輪 CONVERGED）。
+ - 實作計畫：`docs/design/2026-06-19-reversibility-and-governance-ledger-plan.md`（6 任務 TDD）。
+ - 後續擴充計畫：`docs/superpowers/plans/2026-06-24-check-r-guard.md`（[guard:] 兩軌）、`docs/superpowers/plans/2026-06-25-doctor-irreversible-hint.md`（Check H）。
+ - 實作落點：`scripts/lumos` `run_doctor`(Check R/H)、`cmd_lint`、`cmd_gov`、`extract_reversibility`/`_rollback_resolved`/`_guard_resolved`、`CHECKPOINT_RE`/`IRREVERSIBLE_RE`/`ROLLBACK_REF_RE`/`GUARD_REF_RE`。
+ 
+diff --git a/get.sh b/get.sh
+index 5385c3da0..c536c65ec 100755
+--- a/get.sh
++++ b/get.sh
+@@ -11,21 +11,21 @@
+ # 網路在中途斷掉時,bash 會把「已經收到的那半段」照樣跑完——裝到一半、沒有任何錯誤訊息。
+ # 包成函式再在最後一行呼叫,就要等整份收完才會開始跑;檔案沒收完,呼叫那一行根本不存在。
+ # 最後一行的 `; exit` 是同一個理由的第二道:確保 bash 不會再往下讀到殘留的位元組。
+ set -euo pipefail
+ 
+ # ── python-launcher begin(三支 git 掛鉤與四支安裝腳本內嵌同一段,t_python_launcher_blocks_agree 逐字守一致)──
+ # 只負責找一支任何版本的 python 把 lumos 叫起來;版本判斷全交給 lumos(Systems/python直譯器選擇)。
+ # 固定位置排在 python3 前面:圖形用戶端的 PATH 很短,先執行 /usr/bin/python3 會在沒裝開發工具的 Mac 跳安裝對話框。
+ # LUMOS_PYTHON_SEARCH_DIRS(冒號分隔)有設就換掉固定位置——測試接縫,跟 lumos 內部那份同一個。
+ # LUMOS_PYTHON 有設就先試它:找不到時的說明叫人設它,第一步就不能不認。只收絕對路徑、而且真的是 python
+-# (有的呼叫端直接把程式交給它跑,不經 lumos 驗;設成 /usr/bin/true 會假成功);不合格就記下原因往下找,
++# (設成 /usr/bin/true 這種的話,拿它跑 lumos 會假成功);不合格就記下原因往下找,
+ # 版本夠不夠仍由 lumos 判。LUMOS_PYTHON 被略過、改用別支時當場印原因與後果:lumos 自己只認 LUMOS_PYTHON,
+ # 之後的檢查會因同一個值擋下(代碼審 r3、r4;印在這段裡,七個呼叫端不必各寫一份)。
+ _lumos_any_python() {
+   if _lumos_any_python_find; then
+     # 取到的不是絕對路徑就當找不到(PATH 有空項或相對項時 command -v 會回 ./python3.14 這種,解到目前目錄的檔;代碼審 r6 資安席 F1)
+     case "$_LUMOS_ANY_EXE" in
+       /*|[A-Za-z]:[\\/]*) ;;
+       *) _LUMOS_NO_PY_MSG="找到的 python 是相對路徑 $_LUMOS_ANY_EXE(PATH 有空項或相對項,會解到目前目錄的檔),不用。
+ $_LUMOS_ANY_NOTE$_LUMOS_NO_PY_BASE"; _LUMOS_ANY_EXE=""; _LUMOS_ANY_ARG=""; return 1 ;;
+     esac
+diff --git a/install.sh b/install.sh
+index 9e2656171..d35d77e7d 100755
+--- a/install.sh
++++ b/install.sh
+@@ -1,20 +1,20 @@
+ #!/usr/bin/env bash
+ # install.sh — 薄殼:安裝邏輯已收進 python 單一源(scripts/lumos)。保留檔名供舊文檔/離線使用(cmd_bootstrap 已改探測 scripts/lumos,2026-07-25 F3)。
+ # 等價於 `lumos install --force`:裝全域 lumos + user-scope skills(symlink → ~/.claude/skills/* 與 Codex 讀的 ~/.agents/skills/*)
+ # + 兩家 hook 註冊(~/.claude/settings.json、~/.codex/hooks.json;Codex 的 hook 要你開一次互動 codex 審過才會跑)。
+ # ── python-launcher begin(三支 git 掛鉤與四支安裝腳本內嵌同一段,t_python_launcher_blocks_agree 逐字守一致)──
+ # 只負責找一支任何版本的 python 把 lumos 叫起來;版本判斷全交給 lumos(Systems/python直譯器選擇)。
+ # 固定位置排在 python3 前面:圖形用戶端的 PATH 很短,先執行 /usr/bin/python3 會在沒裝開發工具的 Mac 跳安裝對話框。
+ # LUMOS_PYTHON_SEARCH_DIRS(冒號分隔)有設就換掉固定位置——測試接縫,跟 lumos 內部那份同一個。
+ # LUMOS_PYTHON 有設就先試它:找不到時的說明叫人設它,第一步就不能不認。只收絕對路徑、而且真的是 python
+-# (有的呼叫端直接把程式交給它跑,不經 lumos 驗;設成 /usr/bin/true 會假成功);不合格就記下原因往下找,
++# (設成 /usr/bin/true 這種的話,拿它跑 lumos 會假成功);不合格就記下原因往下找,
+ # 版本夠不夠仍由 lumos 判。LUMOS_PYTHON 被略過、改用別支時當場印原因與後果:lumos 自己只認 LUMOS_PYTHON,
+ # 之後的檢查會因同一個值擋下(代碼審 r3、r4;印在這段裡,七個呼叫端不必各寫一份)。
+ _lumos_any_python() {
+   if _lumos_any_python_find; then
+     # 取到的不是絕對路徑就當找不到(PATH 有空項或相對項時 command -v 會回 ./python3.14 這種,解到目前目錄的檔;代碼審 r6 資安席 F1)
+     case "$_LUMOS_ANY_EXE" in
+       /*|[A-Za-z]:[\\/]*) ;;
+       *) _LUMOS_NO_PY_MSG="找到的 python 是相對路徑 $_LUMOS_ANY_EXE(PATH 有空項或相對項,會解到目前目錄的檔),不用。
+ $_LUMOS_ANY_NOTE$_LUMOS_NO_PY_BASE"; _LUMOS_ANY_EXE=""; _LUMOS_ANY_ARG=""; return 1 ;;
+     esac
+diff --git a/scripts/hooks/post-checkout b/scripts/hooks/post-checkout
+index a12fbae52..c1170d645 100755
+--- a/scripts/hooks/post-checkout
++++ b/scripts/hooks/post-checkout
+@@ -57,21 +57,21 @@ case "${1:-}" in *[!0]*|"") exit 0 ;; esac
+ _ev_lumos="$(dirname "$0")/../lumos"
+ if [ ! -f "$_ev_lumos" ]; then
+   echo "這個新工作區沒有重新瘦身:掛鉤旁邊沒有 lumos(從審查複本開的就是這樣)。它帶的審查證據跟開它的那個工作區一樣。" >&2
+   exit 0
+ fi
+ # ── python-launcher begin(三支 git 掛鉤與四支安裝腳本內嵌同一段,t_python_launcher_blocks_agree 逐字守一致)──
+ # 只負責找一支任何版本的 python 把 lumos 叫起來;版本判斷全交給 lumos(Systems/python直譯器選擇)。
+ # 固定位置排在 python3 前面:圖形用戶端的 PATH 很短,先執行 /usr/bin/python3 會在沒裝開發工具的 Mac 跳安裝對話框。
+ # LUMOS_PYTHON_SEARCH_DIRS(冒號分隔)有設就換掉固定位置——測試接縫,跟 lumos 內部那份同一個。
+ # LUMOS_PYTHON 有設就先試它:找不到時的說明叫人設它,第一步就不能不認。只收絕對路徑、而且真的是 python
+-# (有的呼叫端直接把程式交給它跑,不經 lumos 驗;設成 /usr/bin/true 會假成功);不合格就記下原因往下找,
++# (設成 /usr/bin/true 這種的話,拿它跑 lumos 會假成功);不合格就記下原因往下找,
+ # 版本夠不夠仍由 lumos 判。LUMOS_PYTHON 被略過、改用別支時當場印原因與後果:lumos 自己只認 LUMOS_PYTHON,
+ # 之後的檢查會因同一個值擋下(代碼審 r3、r4;印在這段裡,七個呼叫端不必各寫一份)。
+ _lumos_any_python() {
+   if _lumos_any_python_find; then
+     # 取到的不是絕對路徑就當找不到(PATH 有空項或相對項時 command -v 會回 ./python3.14 這種,解到目前目錄的檔;代碼審 r6 資安席 F1)
+     case "$_LUMOS_ANY_EXE" in
+       /*|[A-Za-z]:[\\/]*) ;;
+       *) _LUMOS_NO_PY_MSG="找到的 python 是相對路徑 $_LUMOS_ANY_EXE(PATH 有空項或相對項,會解到目前目錄的檔),不用。
+ $_LUMOS_ANY_NOTE$_LUMOS_NO_PY_BASE"; _LUMOS_ANY_EXE=""; _LUMOS_ANY_ARG=""; return 1 ;;
+     esac
+diff --git a/scripts/hooks/post-commit b/scripts/hooks/post-commit
+index 967bcef42..126df31ee 100755
+--- a/scripts/hooks/post-commit
++++ b/scripts/hooks/post-commit
+@@ -65,24 +65,34 @@ _mark="$(git rev-parse --git-path lumos-skip-promised 2>/dev/null || true)"
+ if [[ -n "$_mark" && -f "$_mark" ]]; then
+   _reason="$(head -c 200 "$_mark" 2>/dev/null || true)"
+   case "$_reason" in "找不到 Python 3.14"|"改了程式沒動圖譜") ;; *) _reason="" ;; esac
+ fi
+ 
+ # 合併提交的內容來自既有 commit:沒有記號就不算跳過,有記號也不逐檔算
+ _merge=""
+ [[ "$(git rev-list --parents -n 1 HEAD | wc -w)" -gt 2 ]] && _merge=1
+ if [[ -n "$_merge" && -z "$_reason" ]]; then exit 0; fi
+ 
+-# 本次 commit 的檔案清單 (quotePath=off 對齊 pre-commit 的中文路徑處理;--root:第一個提交沒有上一版,不加會是空的)
++# 這次改了哪些檔 (quotePath=off 對齊 pre-commit 的中文路徑處理;--root:第一個提交沒有上一版,不加會是空的)
++# ★修改上一筆(--amend)要跟修改前那一版比★:pre-commit 看的是跟它的差異。看整筆的話,正常只改訊息會被記成跳過、只加程式的跳過會漏記
++# (t_skip_amend_compares_like_precommit 守)
+ CHANGED=""
+-[[ -z "$_merge" ]] && CHANGED="$(git -c core.quotePath=off diff-tree --root --no-commit-id --name-only -r HEAD)"
+-if [[ -z "$CHANGED" && -z "$_reason" ]]; then exit 0; fi
++if [[ -z "$_merge" ]]; then
++  _base=(--root HEAD)
++  [[ "$_op" == "commit (amend)"* ]] && _base=('HEAD@{1}' HEAD)
++  CHANGED="$(git -c core.quotePath=off diff-tree --no-commit-id --name-only -r "${_base[@]}")"
++fi
++if [[ -z "$_reason" ]]; then
++  [[ -z "$CHANGED" ]] && exit 0
++  # 有圖譜 .md 一起 commit → 正常通過 L2,不是 bypass。★排在逐檔看之前★:無副檔名的檔每支都要叫一次 git,幾千支會等上半分鐘
++  if echo "$CHANGED" | grep -qE "^${GRAPH_ROOT}/.*\.md$"; then exit 0; fi
++fi
+ 
+ # code 副檔名與排除規則 (對齊 pre-commit / check-graph-sync.py CODE_EXTS)
+ CODE_EXTS_RE='\.(cs|vue|js|ts|tsx|jsx|mjs|cjs|mts|cts|php|sql|py|kt|kts|java|swift|go|rs|c|cc|cpp|h|hpp|sh|ps1)$'  # sh/ps1 2026-08-21 補(體檢 #7);各份清單由 t_code_exts_lists_agree 釘
+ 
+ is_shebang_code() {   # 沒副檔名的檔:看 剛 commit 的 內容首行是不是 #!(2026-09-05 README 審視 d1:scripts/lumos 這種主程式五月起 26 次漏過)
+   local path="$1" base
+   # git 對含 " \ 或控制字元的檔名會印成 C 式引號("a\"b");拿去 git show 會找不到 → 先解引號(r2 delta major)
+   if [[ "$path" == \"*\" && ${#path} -ge 2 ]]; then   # 長度守衛:單一個引號的假輸入不做子字串(r3 delta minor,set -u 下會吐錯)
+     path="${path:1:${#path}-2}"; path="${path//\\\"/\"}"; path="$(printf '%b' "$path")"   # \" 手解;\\ \t \ooo(控制字元)交給 printf %b(r3 外家:八進位沒解 → 找不到 → 放行)
+   fi
+@@ -105,28 +115,22 @@ should_exclude() {
+ }
+ 
+ src_files=()
+ while IFS= read -r f; do
+   [[ -z "$f" ]] && continue
+   if ! [[ "$f" =~ $CODE_EXTS_RE ]] && ! is_shebang_code "$f"; then continue; fi
+   if should_exclude "$f"; then continue; fi
+   src_files+=("$f")
+ done <<< "$CHANGED"
+ 
+-if [[ -z "$_reason" ]]; then
+-  # 沒 code → 本來就會被 pre-commit 放行,不是 bypass
+-  [[ ${#src_files[@]} -eq 0 ]] && exit 0
+-  # 有圖譜 .md 一起 commit → 正常通過 L2,不是 bypass
+-  if echo "$CHANGED" | grep -qE "^${GRAPH_ROOT}/.*\.md$"; then
+-    exit 0
+-  fi
+-fi
++# 沒 code(也沒有記號)→ 本來就會被 pre-commit 放行,不是 bypass
++if [[ -z "$_reason" && ${#src_files[@]} -eq 0 ]]; then exit 0; fi
+ 
+ # ── 走到這裡 = 這筆 commit 跳過了檢查 → 留痕 ──
+ BYPASS_LOG="$REPO_ROOT/docs/.bypass-log.jsonl"
+ 
+ # 手工組 JSON 只准這支用(帳要在沒有 python 時寫得進去),別本帳照舊走 lumos。控制字元拿掉、反斜線與雙引號跳脫。
+ # LC_ALL=C 不能省:Mac 的 tr 遇到不合 UTF-8 的位元組會失敗;不用 bash 的字串取代:bash 3.2 對長標題要跑好幾秒。
+ _json_str() {
+   printf '"%s"' "$(printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177' | LC_ALL=C sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
+ }
+ _bypass_record() {   # 寫成功才回 0。★只在 if 裡叫★:上面的 ERR 陷阱會把失敗變成一聲不吭地結束
+diff --git a/scripts/hooks/pre-commit b/scripts/hooks/pre-commit
+index b4c90aed4..47e76b466 100755
+--- a/scripts/hooks/pre-commit
++++ b/scripts/hooks/pre-commit
+@@ -116,21 +116,21 @@ STAGED="$(git -c core.quotePath=off diff --cached --name-only)"
+ 
+ # Gate CC (advisory): co-change 漏改警告 —— 恆不影響 rc(|| true 隔離)。
+ # 必須在 Gate 1 之前:後面每條路徑都顯式 exit,「末段」是不可達死碼;
+ # docs-only commit 在 Gate 2 就 exit 0,唯有這裡能覆蓋主場景(改文件漏同步夥伴)。
+ # 警告走 stdout(2>/dev/null 只吞診斷,含版本偏斜時舊 vendored lumos 的 argparse 錯)。
+ # ── python-launcher begin(三支 git 掛鉤與四支安裝腳本內嵌同一段,t_python_launcher_blocks_agree 逐字守一致)──
+ # 只負責找一支任何版本的 python 把 lumos 叫起來;版本判斷全交給 lumos(Systems/python直譯器選擇)。
+ # 固定位置排在 python3 前面:圖形用戶端的 PATH 很短,先執行 /usr/bin/python3 會在沒裝開發工具的 Mac 跳安裝對話框。
+ # LUMOS_PYTHON_SEARCH_DIRS(冒號分隔)有設就換掉固定位置——測試接縫,跟 lumos 內部那份同一個。
+ # LUMOS_PYTHON 有設就先試它:找不到時的說明叫人設它,第一步就不能不認。只收絕對路徑、而且真的是 python
+-# (有的呼叫端直接把程式交給它跑,不經 lumos 驗;設成 /usr/bin/true 會假成功);不合格就記下原因往下找,
++# (設成 /usr/bin/true 這種的話,拿它跑 lumos 會假成功);不合格就記下原因往下找,
+ # 版本夠不夠仍由 lumos 判。LUMOS_PYTHON 被略過、改用別支時當場印原因與後果:lumos 自己只認 LUMOS_PYTHON,
+ # 之後的檢查會因同一個值擋下(代碼審 r3、r4;印在這段裡,七個呼叫端不必各寫一份)。
+ _lumos_any_python() {
+   if _lumos_any_python_find; then
+     # 取到的不是絕對路徑就當找不到(PATH 有空項或相對項時 command -v 會回 ./python3.14 這種,解到目前目錄的檔;代碼審 r6 資安席 F1)
+     case "$_LUMOS_ANY_EXE" in
+       /*|[A-Za-z]:[\\/]*) ;;
+       *) _LUMOS_NO_PY_MSG="找到的 python 是相對路徑 $_LUMOS_ANY_EXE(PATH 有空項或相對項,會解到目前目錄的檔),不用。
+ $_LUMOS_ANY_NOTE$_LUMOS_NO_PY_BASE"; _LUMOS_ANY_EXE=""; _LUMOS_ANY_ARG=""; return 1 ;;
+     esac
+diff --git a/scripts/hooks/pre-push b/scripts/hooks/pre-push
+index d48dd952b..72fd427f5 100755
+--- a/scripts/hooks/pre-push
++++ b/scripts/hooks/pre-push
+@@ -220,21 +220,21 @@ pp_touched_file() {
+ # (Projects/最低Python版本改3.14_計劃 做法第 3 點;PY 在下面讀完設定後才決定)
+ GRAPHCTL="$REPO_ROOT/scripts/lumos"
+ # 天花板(代碼審 r4 資安席):推送行程的環境帶一個放了 sitecustomize 的 PYTHONPATH,就能讓下面每個 "$PY" 閘(含全套測試的換群組那段)
+ # 一啟動就回 0。要先能控制推送行程的環境才做得到,屬刻意設定環境的手法,在工具鏈的資安範圍外,不加機制(Systems/bound-tests-gate)。
+ PY=""
+ # ── python-launcher begin(三支 git 掛鉤與四支安裝腳本內嵌同一段,t_python_launcher_blocks_agree 逐字守一致)──
+ # 只負責找一支任何版本的 python 把 lumos 叫起來;版本判斷全交給 lumos(Systems/python直譯器選擇)。
+ # 固定位置排在 python3 前面:圖形用戶端的 PATH 很短,先執行 /usr/bin/python3 會在沒裝開發工具的 Mac 跳安裝對話框。
+ # LUMOS_PYTHON_SEARCH_DIRS(冒號分隔)有設就換掉固定位置——測試接縫,跟 lumos 內部那份同一個。
+ # LUMOS_PYTHON 有設就先試它:找不到時的說明叫人設它,第一步就不能不認。只收絕對路徑、而且真的是 python
+-# (有的呼叫端直接把程式交給它跑,不經 lumos 驗;設成 /usr/bin/true 會假成功);不合格就記下原因往下找,
++# (設成 /usr/bin/true 這種的話,拿它跑 lumos 會假成功);不合格就記下原因往下找,
+ # 版本夠不夠仍由 lumos 判。LUMOS_PYTHON 被略過、改用別支時當場印原因與後果:lumos 自己只認 LUMOS_PYTHON,
+ # 之後的檢查會因同一個值擋下(代碼審 r3、r4;印在這段裡,七個呼叫端不必各寫一份)。
+ _lumos_any_python() {
+   if _lumos_any_python_find; then
+     # 取到的不是絕對路徑就當找不到(PATH 有空項或相對項時 command -v 會回 ./python3.14 這種,解到目前目錄的檔;代碼審 r6 資安席 F1)
+     case "$_LUMOS_ANY_EXE" in
+       /*|[A-Za-z]:[\\/]*) ;;
+       *) _LUMOS_NO_PY_MSG="找到的 python 是相對路徑 $_LUMOS_ANY_EXE(PATH 有空項或相對項,會解到目前目錄的檔),不用。
+ $_LUMOS_ANY_NOTE$_LUMOS_NO_PY_BASE"; _LUMOS_ANY_EXE=""; _LUMOS_ANY_ARG=""; return 1 ;;
+     esac
+diff --git a/scripts/install-graph-toolchain.sh b/scripts/install-graph-toolchain.sh
+index 4fc5ba8ee..d2719d8c2 100755
+--- a/scripts/install-graph-toolchain.sh
++++ b/scripts/install-graph-toolchain.sh
+@@ -1,21 +1,21 @@
+ #!/usr/bin/env bash
+ # install-graph-toolchain.sh — 薄殼:vendor/scaffold 邏輯已收進 python 單一源(scripts/lumos)。
+ # 保留檔名供舊文檔/離線。解析既有 --target/--slug,轉呼叫 `lumos init`(在目標 repo 建圖譜 + vendor + hooks)。
+ set -u
+ HERE="$(cd "$(dirname "$0")" && pwd)"
+ # ── python-launcher begin(三支 git 掛鉤與四支安裝腳本內嵌同一段,t_python_launcher_blocks_agree 逐字守一致)──
+ # 只負責找一支任何版本的 python 把 lumos 叫起來;版本判斷全交給 lumos(Systems/python直譯器選擇)。
+ # 固定位置排在 python3 前面:圖形用戶端的 PATH 很短,先執行 /usr/bin/python3 會在沒裝開發工具的 Mac 跳安裝對話框。
+ # LUMOS_PYTHON_SEARCH_DIRS(冒號分隔)有設就換掉固定位置——測試接縫,跟 lumos 內部那份同一個。
+ # LUMOS_PYTHON 有設就先試它:找不到時的說明叫人設它,第一步就不能不認。只收絕對路徑、而且真的是 python
+-# (有的呼叫端直接把程式交給它跑,不經 lumos 驗;設成 /usr/bin/true 會假成功);不合格就記下原因往下找,
++# (設成 /usr/bin/true 這種的話,拿它跑 lumos 會假成功);不合格就記下原因往下找,
+ # 版本夠不夠仍由 lumos 判。LUMOS_PYTHON 被略過、改用別支時當場印原因與後果:lumos 自己只認 LUMOS_PYTHON,
+ # 之後的檢查會因同一個值擋下(代碼審 r3、r4;印在這段裡,七個呼叫端不必各寫一份)。
+ _lumos_any_python() {
+   if _lumos_any_python_find; then
+     # 取到的不是絕對路徑就當找不到(PATH 有空項或相對項時 command -v 會回 ./python3.14 這種,解到目前目錄的檔;代碼審 r6 資安席 F1)
+     case "$_LUMOS_ANY_EXE" in
+       /*|[A-Za-z]:[\\/]*) ;;
+       *) _LUMOS_NO_PY_MSG="找到的 python 是相對路徑 $_LUMOS_ANY_EXE(PATH 有空項或相對項,會解到目前目錄的檔),不用。
+ $_LUMOS_ANY_NOTE$_LUMOS_NO_PY_BASE"; _LUMOS_ANY_EXE=""; _LUMOS_ANY_ARG=""; return 1 ;;
+     esac
+diff --git a/scripts/install-hooks.sh b/scripts/install-hooks.sh
+index 7f96f9626..100a5ed2f 100755
+--- a/scripts/install-hooks.sh
++++ b/scripts/install-hooks.sh
+@@ -1,21 +1,21 @@
+ #!/usr/bin/env bash
+ # install-hooks.sh — 薄殼:hook 安裝邏輯已收進 python 單一源(scripts/lumos 的 _install_hooks_py)。
+ # 保留檔名供舊文檔/離線。等價於在當前 repo 跑 `lumos init --force`(會 vendor + 裝 git/Claude hooks)。
+ set -u
+ HERE="$(cd "$(dirname "$0")" && pwd)"
+ # ── python-launcher begin(三支 git 掛鉤與四支安裝腳本內嵌同一段,t_python_launcher_blocks_agree 逐字守一致)──
+ # 只負責找一支任何版本的 python 把 lumos 叫起來;版本判斷全交給 lumos(Systems/python直譯器選擇)。
+ # 固定位置排在 python3 前面:圖形用戶端的 PATH 很短,先執行 /usr/bin/python3 會在沒裝開發工具的 Mac 跳安裝對話框。
+ # LUMOS_PYTHON_SEARCH_DIRS(冒號分隔)有設就換掉固定位置——測試接縫,跟 lumos 內部那份同一個。
+ # LUMOS_PYTHON 有設就先試它:找不到時的說明叫人設它,第一步就不能不認。只收絕對路徑、而且真的是 python
+-# (有的呼叫端直接把程式交給它跑,不經 lumos 驗;設成 /usr/bin/true 會假成功);不合格就記下原因往下找,
++# (設成 /usr/bin/true 這種的話,拿它跑 lumos 會假成功);不合格就記下原因往下找,
+ # 版本夠不夠仍由 lumos 判。LUMOS_PYTHON 被略過、改用別支時當場印原因與後果:lumos 自己只認 LUMOS_PYTHON,
+ # 之後的檢查會因同一個值擋下(代碼審 r3、r4;印在這段裡,七個呼叫端不必各寫一份)。
+ _lumos_any_python() {
+   if _lumos_any_python_find; then
+     # 取到的不是絕對路徑就當找不到(PATH 有空項或相對項時 command -v 會回 ./python3.14 這種,解到目前目錄的檔;代碼審 r6 資安席 F1)
+     case "$_LUMOS_ANY_EXE" in
+       /*|[A-Za-z]:[\\/]*) ;;
+       *) _LUMOS_NO_PY_MSG="找到的 python 是相對路徑 $_LUMOS_ANY_EXE(PATH 有空項或相對項,會解到目前目錄的檔),不用。
+ $_LUMOS_ANY_NOTE$_LUMOS_NO_PY_BASE"; _LUMOS_ANY_EXE=""; _LUMOS_ANY_ARG=""; return 1 ;;
+     esac
+diff --git a/scripts/lumos_tests/test_skip_record.py b/scripts/lumos_tests/test_skip_record.py
+index 0fd38b7b2..bf7c4596e 100644
+--- a/scripts/lumos_tests/test_skip_record.py
++++ b/scripts/lumos_tests/test_skip_record.py
+@@ -64,23 +64,21 @@ class _SrBox:
+             self.git(root, "commit", "-qm", "base", "--no-verify")
+         self.git(root, "config", "core.hooksPath", str(self.hooks))
+         return root
+ 
+     def git(self, root, *args, path=None, **extra):
+         # 輸出用 errors=replace:標題會故意放壞位元組
+         return _sr_sp.run(["git", "-C", str(root), *args], capture_output=True, text=True, errors="replace",
+                           env=dict(self.env, PATH=path or self.nopy, **extra), timeout=300)
+ 
+     def put(self, root, name, text="x = 1\n"):
+-        f = root / name
+-        f.parent.mkdir(parents=True, exist_ok=True)
+-        f.write_text(text, encoding="utf-8")
++        _nh_file(root, name, text)
+         self.git(root, "add", "--", name)
+ 
+     def rows(self, root):
+         f = root / "docs" / ".bypass-log.jsonl"
+         if not f.is_file():
+             return []
+         return [_sr_json.loads(ln.decode("utf-8", "replace")) for ln in f.read_bytes().split(b"\n") if ln.strip()]
+ 
+     def mark(self, root):
+         r = self.git(root, "rev-parse", "--git-path", _SR_MARK)
+@@ -187,21 +185,22 @@ def t_skip_after_block_is_recorded():
+         b.git(root, "checkout", "-qb", "side")
+         b.put(root, "a.py", "x = 'side'\n")
+         b.git(root, "commit", "-qm", "side", "--no-verify")
+         b.git(root, "checkout", "-q", "main")
+         b.put(root, "a.py", "x = 'main'\n")
+         b.git(root, "commit", "-qm", "main", "--no-verify")
+         r = b.git(root, "merge", "side")
+         check("★前置★ S2 合併收尾:真的有衝突", r.returncode != 0 and (root / ".git" / "MERGE_HEAD").exists(), r.stdout[-200:])
+         b.put(root, "a.py", "x = 'both'\n")
+         b.blocked(root, "S2 合併收尾", _SR_NONOTE)
+-        b.skipped(root, "S2 合併收尾", 1, reason=_SR_NONOTE)
++        new = b.skipped(root, "S2 合併收尾", 1, reason=_SR_NONOTE)
++        check("S2 合併收尾:不寫檔數與檔名兩欄", bool(new) and "code_file_count" not in new[0] and "code_files" not in new[0], new)
+ 
+         root = b.repo(lumos=_SR_SLOW_LUMOS)
+         b.put(root, "docs/x-knowledge/d.md", "# d\n")
+         b.blocked(root, "S2 檢查途中中斷", _SR_NOPY)
+         started = b.tmp / "started"
+         p = _sr_sp.Popen(["git", "-C", str(root), "commit", "-m", "x"], stdout=_sr_sp.DEVNULL, stderr=_sr_sp.DEVNULL, start_new_session=True,
+                          env=dict(b.env, PATH=b.good, SR_STARTED=str(started)))
+         try:
+             end = _sr_time.time() + 60
+             while not started.exists() and p.poll() is None and _sr_time.time() < end:
+@@ -211,20 +210,43 @@ def t_skip_after_block_is_recorded():
+             for sig in (_sr_signal.SIGINT, _sr_signal.SIGKILL):
+                 try:
+                     _sr_os.killpg(p.pid, sig)
+                     p.wait(timeout=10)
+                 except (ProcessLookupError, _sr_sp.TimeoutExpired):
+                     pass
+         (root / ".git" / "index.lock").unlink(missing_ok=True)
+         b.skipped(root, "S2 檢查途中中斷後跳過(帶筆記)", 1, reason=_SR_NOPY)
+ 
+ 
++def t_skip_amend_compares_like_precommit():
++    """[S2][S6] 修改上一筆時,拿「這次改了什麼」判,跟提交前檢查比的是同一份差異,不看整筆提交的內容。
++    翻紅釘:改回看整筆 → 只改訊息那兩條(會多記)、只加程式那條(會漏記)、檔名那條各自紅。"""
++    print("t_skip_amend_compares_like_precommit")
++    with _SrBox() as b:
++        for label, base in (("一般", True), ("第一個提交", False)):
++            root = b.repo(base=base)
++            b.put(root, "a.py")
++            b.blocked(root, f"S6 {label}、先跳過一次", _SR_NONOTE)
++            b.skipped(root, f"S6 {label}、先跳過一次", 1, reason=_SR_NONOTE)
++            r = b.git(root, "commit", "--amend", "-m", "reworded")
++            check(f"S6 {label}:正常只改跳過那筆的訊息,不多記", r.returncode == 0 and "記下了" not in r.stderr and len(b.rows(root)) == 1,
++                  (b.rows(root), r.stderr[-300:]))
++        root = b.repo()
++        b.put(root, "a.py")
++        b.put(root, "docs/x-knowledge/a.md", "# a\n")
++        r = b.git(root, "commit", "-m", "with note")
++        check("★前置★ S2 上一筆正常放行、帶筆記", r.returncode == 0 and b.rows(root) == [], r.stderr[-300:])
++        b.put(root, "b.py")
++        new = b.skipped(root, "S2 沒被擋過、修改上一筆只加程式並跳過", 1, "--amend")
++        check("S2 修改上一筆:帳上只列這次改的檔", bool(new) and new[0].get("code_files") == ["b.py"] and new[0].get("code_file_count") == 1, new)
++
++
+ def _sr_code_commits(b, root):
+     """在 side 分支放兩筆只有程式的提交(不跑掛鉤),回 (第一筆, 第二筆) 的編號。"""
+     out = []
+     b.git(root, "checkout", "-qb", "side")
+     for nm in ("s1.py", "s2.py"):
+         b.put(root, nm)
+         b.git(root, "-c", f"core.hooksPath={b.tmp / 'nohooks'}", "commit", "-qm", nm)
+         out.append(b.git(root, "rev-parse", "HEAD").stdout.strip())
+     b.git(root, "checkout", "-q", "main")
+     return out
+@@ -310,33 +332,38 @@ def t_skip_marker_per_worktree():
+         b.blocked(root, "S4 甲", _SR_NONOTE)
+         b.put(other, "b.py")
+         b.put(other, "docs/x-knowledge/b.md", "# b\n")
+         b.skipped(other, "S4 乙沒被擋過(帶筆記)", 0)
+         b.skipped(root, "S4 甲跳過", 1, reason=_SR_NONOTE)
+ 
+ 
+ def t_skip_record_failure_is_said():
+     """[S5] 記號寫不進去:仍擋下,說不保證會留下紀錄;帳寫不進去:提交成功,說沒有留下紀錄。都不准說會記、記下了。
+     用同名資料夾佔住路徑造「寫不進去」(拿掉權限對 root 沒用)。
+-    翻紅釘:寫失敗照樣說會記 → 紅;帳寫失敗被出錯就離開的陷阱吞掉 → 「沒有留下紀錄」那條紅。"""
++    翻紅釘:寫失敗照樣說會記 → 紅;記號不驗內容 → 半截與別的內容那兩條紅;帳寫失敗被出錯就離開的陷阱吞掉 → 「沒有留下紀錄」那條紅。"""
+     print("t_skip_record_failure_is_said")
+     with _SrBox() as b:
+         for label, lumos in (("找不到 3.14", True), ("改程式沒動圖譜", False)):
+             root = b.repo(lumos=lumos)
+             b.mark(root).mkdir()
+             b.put(root, "a.py")
+             r = b.git(root, "commit", "-m", "try")
+             check(f"S5 記號寫不進去、{label}:仍擋下", r.returncode != 0 and "擋下" in r.stderr, r.stderr[-300:])
+             check(f"S5 記號寫不進去、{label}:說不保證,不說會記", "不保證會留下紀錄" in r.stderr
+                   and "跳過帳" not in r.stderr and "跳過會留下紀錄" not in r.stderr, r.stderr[-400:])
+             b.put(root, "docs/x-knowledge/a.md", "# a\n")
+             b.skipped(root, f"S5 記號是資料夾、{label}:不當成有記號(帶筆記)", 0)
++        for label, text in (("半截", _SR_NONOTE[:4]), ("空的", ""), ("別的內容", "亂寫的原因\n")):
++            root = b.repo()
++            b.mark(root).write_text(text, encoding="utf-8")
++            b.put(root, "docs/x-knowledge/a.md", "# a\n")
++            b.skipped(root, f"S5 記號是{label}:當成沒有記號(帶筆記)", 0)
+         root = b.repo()
+         b.put(root, "a.py")
+         b.blocked(root, "S5 帳寫不進去", _SR_NONOTE)
+         (root / "docs" / ".bypass-log.jsonl").mkdir()
+         r = b.git(root, "commit", "--no-verify", "-m", "skip")
+         check("S5 帳寫不進去:提交照樣成功", r.returncode == 0 and b.git(root, "log", "-1", "--format=%s").stdout.strip() == "skip", r.stderr[-300:])
+         check("S5 帳寫不進去:說沒有留下紀錄,不說記下了", "沒有留下紀錄" in r.stderr and "記下了" not in r.stderr, r.stderr[-300:])
+ 
+ 
+ def t_skip_marker_cleared_by_next_check():
+@@ -364,20 +391,38 @@ def t_skip_marker_cleared_by_next_check():
+             r = b.git(root, "commit", *args)
+             check(f"S6 {label}(沒有跳過):不記、記號清掉", r.returncode == 0 and b.rows(root) == [] and not b.mark(root).exists(),
+                   (r.returncode, b.rows(root), r.stderr[-200:]))
+     src = (Path(GRAPHCTL).resolve().parent / "hooks" / "pre-commit").read_text(encoding="utf-8")
+     outs = [ln.strip() for ln in src.splitlines() if _sr_re.search(r"\bexit 0\b", ln.split("#", 1)[0])]
+     fn = _sr_re.search(r"^_lumos_pass\(\) \{.*?^\}", src, _sr_re.M | _sr_re.S)
+     check("S6 放行的出口只剩清記號的那個函式,與進不了 repo 目錄那行", fn is not None and len(outs) == 2
+           and outs[0] == 'cd "$REPO_ROOT" || exit 0' and outs[1] in fn.group(0), outs)
+ 
+ 
++def t_skip_record_note_commit_no_per_file_scan():
++    """沒有記號又帶筆記的提交一定不記,不准為它逐檔叫 git 看首行(第一個提交常有大量無副檔名檔,2000 支要等半分鐘以上)。
++    數 git 被叫幾次,不量時間。翻紅釘:「有帶筆記」移回逐檔迴圈之後 → 紅。"""
++    print("t_skip_record_note_commit_no_per_file_scan")
++    with _SrBox() as b:
++        root = b.repo(base=False)
++        for i in range(30):
++            _nh_file(root, f"plain{i}", "x\n")
++        _nh_file(root, "docs/x-knowledge/a.md", "# a\n")
++        b.git(root, "add", "-A")
++        trace = b.tmp / "trace"
++        r = b.git(root, "commit", "--no-verify", "-m", "first", GIT_TRACE=str(trace))
++        text = trace.read_text(encoding="utf-8", errors="replace") if trace.is_file() else ""
++        check("★前置★ 提交成功、而且真的跑到提交後掛鉤", r.returncode == 0 and "reflog" in text, (r.returncode, text[-300:]))
++        check("帶筆記的第一個提交:一支檔都沒有逐檔看首行", "show HEAD:plain" not in text, text.count("show HEAD:plain"))
++        check("帶筆記的第一個提交:不記", b.rows(root) == [], b.rows(root))
++
++
+ def t_bypass_log_shell_json():
+     """[S7] 標題、分支名有雙引號、反斜線、定位字元、中文、壞位元組、超過 50 個字:帳讀得回來、時間格式跟舊帳一樣,治理時間軸看得到原因。
+     帳檔最後一行沒有換行時先補,新的一筆讀得回來。
+     翻紅釘:跳脫拿掉一種 → 紅;tr 不帶 LC_ALL=C → 跳脫函式那條在 Mac 紅;不補換行 → 紅;原因放標題後面 → 時間軸那條紅。"""
+     print("t_bypass_log_shell_json")
+     from datetime import datetime
+     with _SrBox() as b:
+         root = b.repo(lumos=True)
+         b.git(root, "checkout", "-qb", '分支"q')
+         b.put(root, 'we"ird', "#!/bin/sh\n")       # 沒副檔名、靠首行認出是程式;git 會替這種檔名加引號與反斜線
+diff --git a/skills/lumos-project-notes/commands/08-自動跑的.md b/skills/lumos-project-notes/commands/08-自動跑的.md
+index bbc62087f..3733d935e 100644
+--- a/skills/lumos-project-notes/commands/08-自動跑的.md
++++ b/skills/lumos-project-notes/commands/08-自動跑的.md
+@@ -1,16 +1,16 @@
+ # 08 自動跑的(hook 會替你呼叫,不用手敲;但要看得懂它印什麼)
+ 
+ | 時機 | 自動跑什麼 | 擋不擋 |
+ |---|---|---|
+ | `git worktree add` 開新工作區、切分支之後(post-checkout,只有工具鏈本 repo) | 新工作區自動 `lumos evidence auto`,不放舊審查證據;瘦的工作區切到還沒有補取功能的舊提交時,把證據全部放回來 | 不擋;收不成或放不回來會印原因與要自己跑的指令(寫法見 `commands/06-代碼審與推送.md`「工作區太大」那一列) |
+ | `git commit` 前(pre-commit) | 瘦的工作區先看兩件事:停在舊提交又缺證據、手寫的證據不在取出範圍(git 會安靜漏掉它),各自擋下並印要跑的指令;接著污染檢查、`lumos lint` 逐篇、`lumos home check --staged`(每支檔有家;「該動哪篇」的點名也在這裡照家算)、`lumos note-shape --staged`(筆記形狀擋;另印否定現況句提醒,不擋)、「改 code 沒動圖譜」檢查、`lumos cochange check`、`lumos delguard`。叫 lumos 的那幾道平常由 `lumos commit-checks` 併成一次啟動、每道各開一個子程序,結果跟一道一道跑相同;Windows 不併跑、照舊一道一道跑。併跑沒啟動時印一句,自動改成一道一道跑;`LUMOS_COMMIT_SEQUENTIAL=1 git commit …` 指定這次一道一道跑,檢查一道都不少 | 瘦工作區那兩件與後面五項擋;最後兩項(`cochange`、`delguard`)提醒;併跑開始之後自己出錯也擋(「檢查程式自己沒跑完」),照它印的 `LUMOS_COMMIT_SEQUENTIAL=1` 那句再提交一次 |
+-| `git commit` 後(post-commit) | 記跳過帳。被「找不到 3.14」或「改 code 沒動圖譜」擋下、再用 `--no-verify` 提交的,每次都記並帶原因,直到有一次檢查放行;沒被擋過的,只有「有程式、沒筆記」記得到。不記:沒衝突的挑揀、還原、變基(本來就不跑提交前檢查),以及沒被擋過就直接跳過、而且帶筆記、沒程式或是合併收尾的提交。跳過推送一律不會留下紀錄。寫不進去時會說「沒有留下紀錄」。變基途中跳過提交,帳檔進版控的專案要先 `git add` 帳檔再 `git rebase --continue` | 不擋 |
++| `git commit` 後(post-commit) | 記跳過帳。擋下訊息說了「跳過會記」的兩道(找不到 3.14、改 code 沒動圖譜),擋下後再用 `--no-verify` 提交,每次都記並帶原因,直到有一次檢查放行。其他情況(被別道檢查擋下,或沒被擋過就直接跳過)只有「有程式、沒筆記」記得到;帶筆記、沒程式、合併收尾的都不記。沒衝突的挑揀、還原、變基本來就不跑提交前檢查,不算跳過、不記。環境設了 `GIT_REFLOG_ACTION` 時不記。跳過推送一律不會留下紀錄。寫不進去時會說「沒有留下紀錄」。變基途中跳過提交,帳檔進版控的專案要先 `git add` 帳檔(會多一個只有帳檔的提交,可以自己併掉)再 `git rebase --continue` | 不擋 |
+ | `git push` 前(pre-push) | 一開始先 `lumos hook-api` 握手(lumos 不夠新或跑不起來整次擋下)、工具鏈本 repo 再跟同一台機器的其他推送與整套測試排隊(做法見 `commands/06-代碼審與推送.md`〈背景推送與排隊〉)、瘦的工作區停在舊提交又缺證據就擋、`lumos anchor verify`、測試(工具鏈本 repo:推 main 跑全套;推功能分支只跑文件子集加關鍵字子集,全套交 PR 的 CI;本 repo 的 main 有保護,直接推會被拒、一律走 PR——Projects/推送只跑受影響測試_計劃)、`lumos home check --diff`(每支檔有家,這次要推的範圍整段查一次)、`lumos note-shape --diff`(筆記形狀擋,同一段範圍)、`lumos code-loop check`(每個分支 ref 無條件叫;新分支首推時它與分級、雙向門放行、波及計算、給 doctor 的觸及清單改用 `lumos push-range` 算的跟主線分岔點當起點,算不出來照舊從空樹;合約測試紅 / 效能檢核題沒表態 / 新增告警 / 高風險沒審查留痕 / 資安護欄的證據不合格 / 有 e2e 段時 Android 端到端驗收沒過或沒紀錄,六道判定各自擋;安全證據那一道排在最前、不看 tier,沒登記資安護欄的專案不判,這次改動碰到登入、付款、個資、檔案、對外通知時印提醒、不擋;推 tag 等非分支 ref 時只跑安全證據那一道 `code-loop check --security-only`,任何非 0 都擋)、`lumos evidence check`(審查證據大小上限,專案開了 `review_evidence.gate` 才查;超過或判不出都擋,分支與 tag 都查)、`lumos drift check --diff <遠端舊值>..<頂端> --push-remote <遠端> --pushed-ref <ref>`(存量漂移檢查,分支與 tag 都查;同一次也跑舊句檢查 m1:這次消失的程式名稱筆記還在講的句子,開關另一個 `drift_check.old_sentence`,有改到程式檔就一定印一行結論、記一筆帳;起點由工具算:所有主線候選(遠端 HEAD、main/master 的 upstream、遠端 main/master,跳過就是這次推的那條)一起取離頂端最近的分岔點,跟遠端舊值取比較新的;兩個參數要一起給)、`lumos note-audit reread-check --gate`(回頭重讀守檔筆記:這次改到的程式檔的家、而且這次也改過的筆記,還沒對照過這一版程式的,或判定點出的規則類條目還在又沒表態的;怎麼做見 `commands/06-代碼審與推送.md`〈推送前回頭重讀守檔筆記〉)、`lumos doctor --ci --capped`(結束碼照 --ci,每段只列前幾條;CI 照舊 `--ci` 全列) | 全擋;★reread-check★:`note_reread.gate` 沒寫就是 block 擋(2026-10-09 起,只有掛鉤帶 `--gate` 才擋),設 warn 只印、設 off 不跑;判不了在 block 時也擋;單次略過 `LUMOS_SKIP_REREAD_CHECK=1`(留帳);★drift check 例外★:c1 到 c5 與回頭條件沒寫設定就擋(2026-09-30 起預設 block),`.lumos/config.json` 的 `drift_check.gate` 設 warn 只印、設 off 關掉;舊句檢查另一個開關 `drift_check.old_sentence`,沒寫就照 gate(預設擋;gate 設 warn 只印、設 off 不跑),明寫 block/warn/off 照原義、不受 gate 影響;單次略過 `LUMOS_SKIP_DRIFT_CHECK=1`(兩種一起略過、留帳);舊句檢查擋下時,沒明寫 `old_sentence` 的專案把 gate 設 warn 就只印(會連 c1 到 c5 一起),明寫了 `old_sentence=block` 的要改 `drift_check.old_sentence`;舊句檢查自己出錯(內部例外、時間到、git 讀不出)算判不了:old_sentence=warn 講一句、回 0 放行,block 回 1 擋;其他工具沒跑成(錯誤、git 太慢)講一句就放行(被 Ctrl-C 等訊號中斷、回傳碼 128 以上則停下,其他閘也一樣) |
+ | `git push` 前(pre-push,低風險那一路) | 同一次 `code-loop check` 帶 `--bound-tests-advisory`:這次改動碰到的硬合約綁的測試紅了只印 | ★合約測試只提醒不擋★(人裁 2026-09-07);表態閘照擋(不看 tier,2026-09-09) |
+ | CI(合併請求與推主線) | 先 `lumos ci-range` 核對取出的提交、算出要查的範圍(合併請求那趟把 GitHub 產生的合併提交當成「已經合進主線」來查;對不上就紅,後面幾道不跑),再跑同 pre-push 的檢查 + `lumos code-loop check --strict`(含安全證據那一道;判不出也紅;工具鏈的 all-green 認這個結果,所以高風險沒有有效審查留痕的合併請求合不了)、tag 推送另跑 `lumos code-loop check --security-only`(工具鏈 CI 的 security_tag 工作;tag 只跑這一個)、`lumos evidence check`(證據大小上限)、`lumos drift check`(補查 --no-verify 繞過的;drift 那步先照預設分支補 origin/HEAD(actions/checkout 不建),再交 before..sha 加 `--push-remote origin --pushed-ref "$GITHUB_REF"`,起點跟推送前同一支算) | 紅燈(reread-check 那步不帶 `--gate`,恆不紅、只提醒;drift check 沒寫設定就是 block;設了 warn 不紅;工具出錯照紅,但舊句檢查自己出錯時照它的開關:old_sentence=warn 不紅、block 紅) |
+ | Claude 要 Edit/Write 前(impact hook) | `lumos impact --file <檔>` 的結果注入 | 只提醒;邊界仍要自己查 |
+ | 回合結束(check-graph-sync,Stop hook) | 提醒「改了 code 還沒動圖譜」 | 兩家同 session 擋一次續做(`LUMOS_STOP_BLOCK_OFF=1` 關;2026-09-05 起 Claude 也擋) |
+ | 每天 09:30(autonomous-loop) | 自動選題 → 設計審查 → 備 pending 等人放行(由下一列的 daily-governance 叫起;派工那段目前預設暫停,`LUMOS_AUTOLOOP_OFF=0` 才跑,週期觀測照跑) | — |
+ | 每天 09:30(launchd daily-governance) | 治理日報、lint-watch 版本掃、doctor --ci、testmap 重建、每週回放與探針抽查;★自主迭代 loop 的派工 2026-09-05 起暫停(LUMOS_AUTOLOOP_OFF 預設 1)★ | 全 fail-open;腳本已包成 main() 免邊跑邊改讀到半行 |
+ 
+ 看到「擋下:」就是上面某一道擋了,訊息第一句講發生什麼、最後一行給該敲的指令。
