@@ -1,0 +1,276 @@
+diff --git a/docs/lumos-toolchain-knowledge/Projects/Lumos自己打開秘密掃描_計劃.md b/docs/lumos-toolchain-knowledge/Projects/Lumos自己打開秘密掃描_計劃.md
+index df4b83e46..122b33d50 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/Lumos自己打開秘密掃描_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/Lumos自己打開秘密掃描_計劃.md
+@@ -266,21 +266,21 @@ RETIRE-IF: 連續 12 週推送前與雲端都沒有擋下任何一筆真的金
+ - 裡面還有壓縮檔就再打開,最多連開三次(`tar.gz` 算兩次)。
+ - 上限按每一支壓縮檔各自算:解開後合計 64 MiB、800 萬行、10,000 個項目,巢狀的中間層也算進最外面那一支。邊解邊數,到上限就停。壓縮檔本身串流處理,既有的單檔 2 MiB 上限不套用。不設整批的上限,那會讓推送前過、雲端卻紅;整批的量交給時間上限。
+ - 每種格式都要能證明「整支看完了」,證明不了就是掃不了:
+   - xz:沿用卷證壓縮那支既有的限量解壓函式,輸出上限、解碼記憶體上限、容不容許補零都改由呼叫端給,預設照舊;這裡的解碼記憶體給 128 MiB,才解得開用最高壓縮等級做的檔。串流後面只能是補零。
+   - gz:接在一起的多段照順序解完;後面只能是補零。macOS 內建的 tar 就會補。
+   - tar:最後一個項目之後要有結尾的空白區塊,而且只能是空白。
+   - zip:第一個項目要從檔案開頭開始(前面接著另一個 zip 時不成立),結尾的註解之後不能再有東西。
+ - 連結:不跟過去,把它指到的路徑字串當內容掃。裝置檔這類沒有內容的略過。
+ - 掃不了的:上面各項不成立、截斷或校驗不符、有加密的項目、不認得的壓縮法、超過上限、開了三次裡面還有。解某一支壓縮檔時冒出的例外也算,不會變成「lumos 內部錯誤」;只有這台機器自己出事(磁碟滿、讀寫失敗、記憶體不夠)不算,整次判沒掃:講成檔案壞掉會給出放行指令,照做之後那支檔再也不會被打開看。
+ - 讀標頭有總額度,超過也算掃不了:tar 每個項目 1 MiB(延伸標頭、長檔名、稀疏檔的對照表合起來算)、前面最多 10 個延伸標頭、整包共用的欄位最多 1,000 個;zip 整支的目錄 8 MiB。標準庫自己不設限,很小的檔就能吃掉上 GB 記憶體。算的是「讀一次標頭總共拿走多少」,不是逐種寫法各訂一條:代碼審第 1 輪只限單次讀多大,第 2 輪就有四種寫法繞過去。
+-- 會留到下一個項目的另外合計,不是每個項目重給一次:一支壓縮檔連同裡面各層,zip 目錄與檔名加起來 8 MiB;tar 整包共用的欄位加起來 1 MiB。整次推送也不跟支數一起長:每個檔的路徑只留後面 800 個字,拿去問工具的名字留 5,000 個、其餘只算數目,分批時把名字也算進大小。代碼審第 3 輪量到只有「每個項目」的額度時,64 KB 的檔能累積出 290 MB,四支就 462 MB。
++- 會留到下一個項目的另外合計,不是每個項目重給一次:一支壓縮檔連同裡面各層,zip 目錄與檔名加起來 8 MiB;tar 整包共用的欄位加起來 1 MiB。整次推送也不跟支數一起長:每個檔的路徑只留後面 800 個字,拿去問工具的名字留 5,000 個、其餘只算數目,分批時把名字也算進大小。代碼審第 3 輪量到只有「每個項目」的額度時,64 KB 的檔能累積出 290 MB,四支就 462 MB,二十支實測 1,611 MB;修後二十支最高 132 MB(本機量、沒有真的推)。
+ - 裡面的檔名(含裡面又是 gz、xz 的)超過 1,000 個字時,回報與指紋用「頭、整個名字的短雜湊、尾」:壓縮檔裡的檔名沒有長度上限。
+ - 只認這四種。bz2、7z、zstd、rar,以及前面接了別的東西的 zip(例如可直接執行的 jar),不打開,照既有的二進位檔提醒列出來。
+ - 命中的位置是「壓縮檔!裡面的檔」。指紋用壓縮檔路徑、裡面的路徑與命中內容算,放行走既有的 `lumos lint-waive`。
+ - 已經整支看完的壓縮檔不再列進二進位檔提醒;解開後裡面的二進位檔照列。
+ 
+ 掃不了的內容:
+ 
+ - 當成一筆命中,規則名是 `lumos-unscannable-archive`,指紋照舊是 `secret:` 開頭,用路徑加內容編號算。照命中擋,訊息講「沒找到金鑰,是裡面看不到」。
+ - 出路兩條:把那筆提交從歷史改寫掉,或確認內容後用既有的 `lumos lint-waive` 逐筆放行。雲端也認放行。只再加一筆刪掉它的提交沒有用,因為每一筆提交都掃。
+ - 為什麼不判沒掃:沒掃沒有指紋、不能逐筆放行,雲端又不給略過,碰到就永遠合不了。介面契約那道閘對「文件被拿掉」也是同樣做法。
+@@ -449,22 +449,22 @@ REVISIT:2027-01-26 數放行清單裡理由是「上線前的舊格式審查編
+ - [S7] 當閘是 `block`、三版設定任一版的 `require_tool` 是 true,而工具沒裝、太舊或叫不起來時,系統應回離開碼 1 並講裝哪一版。[test:t_secret_scan_require_tool_blocks] [scope:3]
+ - [S8] 當沒有任何一版設 `require_tool` 時,工具沒裝應照舊回 3,訊息除了建議裝的版本外跟改之前相同。[test:t_secret_scan_require_tool_default_same] [scope:3]
+ - [S9] 當鍵名寫得很像但不對時,系統應提醒正確的鍵名;值不是 true 或 false 時應判設定讀不懂。[test:t_secret_scan_require_tool_bad_key] [scope:3]
+ - [S10] 當工具自稱掃完但抓不到對照或貼邊探針時,系統應判沒掃(閘是 `block` 回 1、`warn` 只提醒回 0),訊息應講檢查本身壞了、不是找到金鑰。[test:t_secret_scan_probe_broken_tool] [scope:4]
+ - [S11] 當探針自己寫不進暫存、逾時或一次性倉庫開不起來時,系統應判沒掃,閘是 `block` 時回 1。[test:t_secret_scan_probe_self_failure] [test:t_secret_scan_archive_host_trouble] [test:t_secret_scan_merge_box_write_fails] [scope:4]
+ - [S12] 當有檔案會被工具照檔名或資料夾略過時(含壓縮檔裡面的),系統應印一行提醒,列最多 3 個檔名與總數,並記進 `--json` 的 `skipped_name`;同一次推送兩個分支時應只印一次。[test:t_secret_scan_skipped_names_once] [test:t_secret_scan_archive_blind_files] [scope:4]
+ - [S13] 探針應不連網路、不讀使用者的 git 設定、不執行掛鉤,檔名只差大小寫時應各自判;環境帶著掛鉤的倉庫位置變數時,使用者的倉庫應一筆提交都沒多。[test:t_secret_scan_probe_isolated] [scope:4]
+ - [S14] 當假金鑰只出現在合併時手寫的內容裡(單行、新檔、解衝突、跨行、壓縮檔、超過 2 MiB 的檔、含 NUL 的檔、符號連結、三個以上來源)時,系統應擋下並指出正確的檔名、行號與合併提交,範圍裡只有合併提交時也一樣。[test:t_secret_scan_merge_content] [test:t_secret_scan_merge_symlink_waivable] [scope:5]
+ - [S15] 當合併沒有手寫內容(含沒有共同祖先的合併),或只是取二進位的一邊、改名、改權限、刪除而內容沒有命中時,系統應不擋;當 git 不支援重做合併或缺物件時應判沒掃。[test:t_secret_scan_merge_shapes] [test:t_secret_scan_partial_clone_plain] [test:t_secret_scan_merge_odd_repos] [test:t_secret_scan_box_uses_shared_git_helpers] [scope:5]
+ - [S16] 掃描應不在使用者的倉庫留下任何物件、參照或檔案,應不執行使用者用任何一種方式設定的合併程式;當一次性倉庫那次的筆數不足時應判沒掃;掃描工具應拿得到使用者的家目錄,git 指令不應讀到使用者的設定。[test:t_secret_scan_scratch_isolated] [test:t_secret_scan_second_tool_home] [scope:5]
+-- [S17] 當假金鑰在 gz、zip、xz、tar 裡(含巢狀、副檔名寫成別的)時,系統應擋下並指出壓縮檔與裡面的檔。[test:t_secret_scan_archive_content] [test:t_secret_scan_archive_opens] [scope:6]
+-- [S18] 當壓縮檔截斷、內容壞掉、有加密的項目、用了不認得的壓縮法、後面接了補零以外的東西(含另一支壓縮檔)、連開三次裡面還有、或一支解開後超過 64 MiB、800 萬行或 10,000 個項目、或讀標頭超過額度、或目錄與檔名加起來超過 8 MiB 時,系統應當成掃不了的內容擋下,訊息應講沒找到金鑰、是看不到裡面;是這台機器出事(磁碟滿、記憶體不夠、讀寫失敗)時應改判沒掃、不給放行指令。[test:t_secret_scan_archive_unreadable] [test:t_secret_scan_archive_tar_headers] [test:t_secret_scan_archive_header_budget] [test:t_secret_scan_archive_memory] [test:t_secret_scan_archive_memory_whole_push] [test:t_secret_scan_archive_too_big_message] [test:t_secret_scan_archive_host_trouble] [scope:6]
++- [S17] 當假金鑰在 gz、zip、xz、tar 裡(含巢狀、副檔名寫成別的)時,系統應擋下並指出壓縮檔與裡面的檔。[test:t_secret_scan_archive_content] [test:t_secret_scan_archive_opens] [test:t_secret_scan_archive_many_noted_zips] [scope:6]
++- [S18] 當壓縮檔截斷、內容壞掉、有加密的項目、用了不認得的壓縮法、後面接了補零以外的東西(含另一支壓縮檔)、連開三次裡面還有、或一支解開後超過 64 MiB、800 萬行或 10,000 個項目、或讀標頭超過額度、或目錄與檔名加起來超過 8 MiB 時,系統應當成掃不了的內容擋下,訊息應講沒找到金鑰、是看不到裡面;是這台機器出事(磁碟滿、記憶體不夠、讀寫失敗)時應改判沒掃、不給放行指令。[test:t_secret_scan_archive_unreadable] [test:t_secret_scan_archive_tar_headers] [test:t_secret_scan_archive_header_budget] [test:t_secret_scan_archive_memory_one_file] [test:t_secret_scan_archive_memory_whole_push] [test:t_secret_scan_archive_too_big_message] [test:t_secret_scan_archive_host_trouble] [scope:6]
+ - [S33] 當掃不了的內容用它的指紋放行過時,推送前與 `--ci` 應都放行,`--json` 應仍把它列在已放行裡;被放行的那個檔內容換了一個位元組就應重新擋。[test:t_secret_scan_unscannable_waivable] [scope:6]
+ - [S19] 當遠端分支已被刪、本機還留著它的參照時,重推應只掃遠端主線還沒有的提交。[test:t_secret_scan_stale_ref_uses_remote_main] [scope:7]
+ - [S20] 當問不到遠端主線、推送位置換成沒有這些提交的倉庫、或遠端要求輸入密碼時,系統應多掃而不是少掃,而且應不停下來等人輸入、不留下還在跑的程序。[test:t_secret_scan_stale_ref_fallback_wide] [scope:7]
+ - [S21] 當新分支首推時,系統應只掃這個遠端還沒有的提交。[test:t_secret_scan_push_range_shapes] [scope:7] [keeps]
+ - [S22] 當帶 `--ci`、閘是 `block` 而有命中時,輸出應只有檔案、行號、規則名與提交前 8 碼,應沒有金鑰、指紋、放行指令與工具原始錯誤行,本機重跑的指令應用請求的分支名,離開碼應是 1。[test:t_secret_scan_ci_redacted] [scope:8]
+ - [S23] 當帶 `--ci`、閘是 `block`,而範圍裡沒有提交、工具沒裝、沒掃完或帶了略過用的環境變數時,系統應回離開碼 1;當主線把閘關了時應回 0 並印一行沒掃;只有分支想關時應照掃。[test:t_secret_scan_ci_never_silent] [scope:8]
+ - [S24] 後盾工作應在合併請求與推主線都跑這一步、用共用的範圍輸出、任何非零都紅,而且應不帶略過用的環境變數。[test:t_ci_secret_scan_wired] [scope:8]
+ - [S25] 當安裝動作裡的工具指紋不符時,安裝那一步應失敗。[test:t_ci_gitleaks_digest_checked] [scope:8]
+ - [S26] 當改動碰到設定檔、放行清單、雲端流程、安裝動作、新模組或推送掛鉤任一支時,分級應是高風險,六支各驗一次。[test:t_secret_scan_loosening_is_high] [scope:9]
+ - [S27] 這個 repo 的設定應是擋人而且要求工具在場。[test:t_repo_secret_scan_on] [scope:10]
+@@ -621,21 +621,21 @@ REVISIT:2027-01-26 數放行清單裡理由是「上線前的舊格式審查編
+ | 允許補零、解碼記憶體 128 MiB | 2026-12-26 實測:macOS 內建 tar 做的檔後面有約 9,900 個零;最高壓縮等級的 xz 用 64 MiB 解不開、96 MiB 可以 | 實測 2026-12-26:bsdtar 3.5.3 與 Python 3.14 標準庫 |
+ | 指紋四碼一組用冒號隔開 | 2026-12-27 實測:連寫 2,000 個約 3.4% 被當成金鑰,隔開後 0;SSH 公鑰的指紋本來就是用冒號隔開的寫法 | 實測 2026-12-27:gitleaks 8.30.1 與內建規則;https://www.rfc-editor.org/rfc/rfc4716#section-4 |
+ | 用行為判斷工具夠不夠新 | 窄規則的寫法各版支援不同,版本號要逐版查;正常編號被報出來就是不支援 | https://github.com/gitleaks/gitleaks/blob/v8.30.1/README.md |
+ | git 最低 2.38 | 官方文件的版本紀錄:重做合併成樹的寫法在 2.38.0 出現 | https://git-scm.com/docs/git-merge-tree |
+ | 重做合併成樹,再跟真正的結果比 | 官方文件寫明這個指令不動工作目錄、設計給沒有工作目錄的地方用,結果接著做成提交 | https://git-scm.com/docs/git-merge-tree |
+ | 雲端自己數提交、範圍空就紅 | GitLab 三個公開的漏掃案例 | https://gitlab.com/gitlab-org/gitlab/-/issues/581869 、https://gitlab.com/gitlab-org/gitlab/-/issues/427641 、https://gitlab.com/gitlab-org/gitlab/-/issues/356093 |
+ | 不用官方的 GitHub 套件 | 原始碼裡掃合併請求帶了不看合併提交的參數 | https://github.com/gitleaks/gitleaks-action/blob/master/src/gitleaks.js |
+ | 不只靠 GitHub 的推送保護 | 官方文件:只擋好認的種類,太大的推送不掃或逾時放行 | https://docs.github.com/en/code-security/secret-scanning/troubleshooting-secret-scanning-and-push-protection/troubleshooting-secret-scanning |
+ | lumos 自己解壓縮、邊解邊數、多餘資料算掃不了 | Python 官方說明提醒解壓炸彈要自己限量;卷證解壓既有的規矩就是串流後面不准有多餘資料,這裡只多容許補零;標準庫對接在一起的壓縮檔會默默只看一段(審查席實測) | https://docs.python.org/3/library/zipfile.html#decompression-pitfalls 與既有的 `_evidence_xz_stream` |
+ | 標頭用總額度:tar 每個項目 1 MiB(含稀疏檔對照表)、最多 10 個延伸標頭;zip 目錄 8 MiB | Go 為稀疏檔對照表吃記憶體(CVE-2025-58183)把它跟延伸標頭一起限在 1 MiB;10 個與 8 MiB 是自己訂的,沒找到先例 | https://go.googlesource.com/go/+/refs/tags/go1.24.8%5E ;實測 2026-12-28:四種 tar 從 467 到 658 MB 降到 27 MB 以內,一百萬個項目的 zip 目錄從 349 MB 降到 8 MB |
+-| 留著不放的合計:目錄與檔名 8 MiB、共用欄位 1 MiB | 沒找到 Python 標準庫針對這種累積的公開漏洞或現成修法,所以沿用 Go 的「限制標頭大小」、把數的範圍從每個項目換成整支;不走子程式加系統記憶體上限,因為 macOS 上有人回報那種上限行為不正常 | https://go.googlesource.com/go/+/0a723816cd205576945fa57fbdde7e6532d59d08 與 https://bugs.python.org/issue34602 ;實測 2026-12-28:290 MB 降到 118 MB;152 支正常壓縮檔(這個 repo 歷史 28 支、公開的 Kotlin 與 Android 套件 120 支、npm、pip、原始碼包 2 支)沒有一支因這兩個合計被擋,帳最大的 4.2 MiB |
++| 留著不放的合計:目錄與檔名 8 MiB、共用欄位 1 MiB | 沒找到 Python 標準庫針對這種累積的公開漏洞或現成修法,所以沿用 Go 的「限制標頭大小」、把數的範圍從每個項目換成整支;不走子程式加系統記憶體上限,因為 macOS 上有人回報那種上限行為不正常 | https://go.googlesource.com/go/+/0a723816cd205576945fa57fbdde7e6532d59d08 與 https://bugs.python.org/issue34602 ;實測 2026-12-28:290 MB 降到 118 MB;152 支正常壓縮檔(這個 repo 歷史 28 支、公開的 Kotlin 與 Android 套件 120 支、npm、pip、原始碼包 2 支)沒有一支因這兩個合計被擋,帳最大的 4.2 MiB;第 4 輪的修正之後用同一批重跑,結果一樣 |
+ | tar 延伸標頭 1 MiB、共用欄位 1,000 個、邊讀邊清項目清單 | Go 標準庫為同一個問題(很小的 tar 吃掉大量記憶體)把這類標頭限在 1 MiB;Python 的標準庫會留住每個項目,官方追蹤系統上給的繞法就是邊讀邊清;1,000 個是自己訂的,一般工具只寫一兩個 | https://go.googlesource.com/go/+/0a723816cd205576945fa57fbdde7e6532d59d08 與 https://bugs.python.org/msg123835 ;實測 2026-12-28:2,000 個欄位配 2,000 個檔,一支約 1 MB 的 tar 用到 148 MB |
+ | 掃不了的內容當命中、可逐筆放行 | 沿用介面契約閘「文件被拿掉也算一筆、可放行」的做法 | [[Projects/秘密掃描與套件弱點接進推送前_計劃]] 的指紋放行與介面契約閘的 `lumos-document-removed` |
+ | 舊編號一次性逐筆放行 | 業界開啟掃描時用「既有清單」基準;有人把真金鑰一起收進基準而壓掉告警,所以只收種類與位置都對得上的 | https://dev.to/dwoitzik/the-gitleaks-baselinejson-that-suppressed-live-production-secrets-528a |
+ | 不信本機參照時改問遠端主線、不准跳出詢問 | 既有裁定的理由是「遠端當下說的比本機記的新」;git 有變數可關掉終端機詢問 | [[Projects/秘密掃描與套件弱點接進推送前_計劃]] 與 https://git-scm.com/docs/git |
+ | 調鬆升高風險 | 沿用既有的敏感路徑宣告 | [[Projects/人工指定高風險路徑_計劃]] |
+ | 新模組的安裝與核對 | 沿用審查證據補取的做法 | [[Systems/審查證據補取]] |
+ 
+ ## 回退
+ 
+ 三種都要走一個合併請求。動到的設定、流程、模組在敏感路徑清單裡,所以判高風險、要完整代碼審;動到受簽章保護的測試,要重簽。急著推的那一次,可用既有的單次略過,會留帳;雲端不認。
+@@ -762,16 +762,17 @@ r3 新增的機制,與不加它的最小解為什麼不夠:
+ 第二個請求的實作(2026-12-27),跟計劃原文不同或當時抓到的:
+ 
+ - 只抓部分物件的倉庫,沒有合併的普通推送也被判沒掃:一般提交碰到的位置改回在使用者的倉庫算。
+ - 重做合併失敗會蓋掉已經抓到的金鑰:改成先把一般提交的命中算好指紋再重做。
+ - 一次性倉庫的批次檔開不起來時變成「lumos 內部錯誤」:改成講寫不進去、看磁碟。
+ - 逾時訊息原本漏講重做了幾筆合併、花幾秒,自己讀差異時發現,補了測試再補程式。
+ - 送審前把新寫的判斷逐處改壞(56 處):第一次有 19 處測試照綠。其中兩段是碰不到的檢查,刪掉;其餘補案例,再改壞都會紅。另查出偽裝測試隨機抽太少,約 28 次會亂紅一次,加大抽樣。
+ - 加了範圍 12(指紋寫法)。不加它的最小解是照舊逐筆放行:46 筆放行裡有一半以上是抄到自己,每個審查迴圈都會再長。
+ - 代碼審第 1 輪(2026-12-28,7 席)同類合併後 14 條:12 條修掉、1 條寫進限制、1 條重現不到,判讀在 `governance/review-reports/code-秘密掃描合併與壓縮檔/r1-intake.md`。最要緊的四件:第一個檔叫 `PKI/…` 的 tar 被當成 zip、整包沒掃;內容要分批時把沒動到的舊私鑰報成新的;磁碟滿被說成檔案壞掉、還給放行指令;靠家目錄找本體的掃描工具每次推送都被擋。
+ - 代碼審第 2 輪(2026-12-28,7 席,看第 1 輪的修補):兩條重大。壓縮檔的長檔名截短把空字元藏起來,壞檔名變成永遠擋下、沒有出路(第 1 輪修補造成);標頭記憶體的限制只數單次讀多大,小塊讀、一串標頭、稀疏檔都繞得過(原本就有、第 1 輪沒修完),改成總額度,順手把同族的 zip 目錄也收進來。判讀在同一個資料夾的 `r2-intake.md`。
+-- 代碼審第 3 輪(2026-12-28,複看輪,2 席):一條重大、一條小問題,同一個根因:標頭額度每個項目重給一次,留到下一個項目的沒人數。只吃記憶體、不漏掃,修補前就有。照同一個原因往外找,另外查到檔名會留到整次推送結束,支數一多就到 GB 級(四支量到 462 MB)。到三輪上限,Oreo 裁加開第四輪(代裁,待主人複核)。判讀在同一個資料夾的 `r3-intake.md`。
++- 代碼審第 3 輪(2026-12-28,複看輪,2 席):一條重大、一條小問題,同一個根因:標頭額度每個項目重給一次,留到下一個項目的沒人數。只吃記憶體、不漏掃,修補前就有。照同一個原因往外找,另外查到檔名會留到整次推送結束,支數一多就到 GB 級(實測四支 462 MB、二十支 1,611 MB)。到三輪上限,Oreo 裁加開第四輪(代裁,待主人複核)。判讀在同一個資料夾的 `r3-intake.md`。
++- 代碼審第 4 輪(2026-12-28,上限後複看,2 席):沒有重大問題;一條小問題是第 3 輪修補造成的,裡面裝一百多支帶註解的小 zip 會被誤擋,改成只算目錄本身,已修。判讀在同一個資料夾的 `r4-intake.md`。
+ - 那次修補新加的判斷也逐處改壞(10 處):兩處第一次照綠(長檔名的雜湊、跟 git 問路徑的切法),補了測試再改壞都會紅。
+ 
+ 第一個請求的卷證:
+ 
+ - 報告與判讀:`governance/review-reports/code-Lumos自己打開秘密掃描/`。上線前放行的舊格式編號名單是同一個資料夾的 `legacy-ids-waived.md`。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/secret-scan.md b/docs/lumos-toolchain-knowledge/Systems/secret-scan.md
+index b2efe7a02..ea91b031f 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/secret-scan.md
++++ b/docs/lumos-toolchain-knowledge/Systems/secret-scan.md
+@@ -64,21 +64,21 @@ summary: |-
+   WHY:工具沒裝照舊不擋,專案把 require_tool 設成 true 才擋;分支上拿掉不算數 [出處:[[Projects/Lumos自己打開秘密掃描_計劃]] 範圍 3] [因:裝不裝工具由使用者決定,別的專案不該因更新而推不出去;Lumos 自己的規矩是工具不在就擋] [不選:一律改成擋] [代價:退回認不得這個鍵的舊版時不生效,也不會提醒] [test:t_secret_scan_require_tool_blocks] [test:t_secret_scan_require_tool_default_same]
+   WHY:本機遠端參照過期時當場問遠端主線在哪,拿它走得到的提交來排除;問不到就照舊多掃 [出處:[[Projects/Lumos自己打開秘密掃描_計劃]] 範圍 7] [因:用假倉庫重現,該掃 2 筆時整條 7 筆重掃,舊歷史裡的舊格式編號會把推送擋死;遠端當下說的比本機記的新,不會漏掃] [不選:照信過期的本機參照(會漏掃)] [代價:這兩種情形多一次連線,最多 10 秒] [test:t_secret_scan_stale_ref_uses_remote_main] [test:t_secret_scan_stale_ref_fallback_wide]
+   WHY:--ci 是手動模式換出口:不印指紋、放行指令與工具原文,閘是 block 時任何沒檢查與空範圍都擋 [出處:[[Projects/Lumos自己打開秘密掃描_計劃]] 範圍 8] [因:雲端紀錄是公開的;同類工具出過掃零筆卻亮綠的事] [不選:用 gitleaks 官方的 GitHub 套件(合併提交不看)] [代價:雲端擋下時內容已經公開,要看指紋得在本機重跑] [test:t_secret_scan_ci_redacted] [test:t_secret_scan_ci_never_silent]
+   WHY:讀命中與補掃要用的檔內容拖過時間上限就算沒掃,沒有命中也一樣;例外是最後只為了認壓縮檔而讀的大檔開頭,來不及就照實講「還沒看」的支數、不擋 [出處:[[Projects/Lumos自己打開秘密掃描_計劃]] 第一個請求實作] [因:探針要放在讀完檔之後那一次工具呼叫裡,讀不完就沒有證據說工具有在抓] [不選:照舊當乾淨(以前的取捨,當時沒有探針)] [代價:機器很忙時,原本會過的推送可能要重推] [test:t_secret_scan_utf16_reminder]
+   PITFALL:拿專案檔名當探針的種類名,專案真的有一支檔叫 control 時探針互蓋、判讀錯 [出處:[[Projects/Lumos自己打開秘密掃描_計劃]] 第一個請求實作] [根因:種類與檔名共用同一格字串] [修法:種類與檔名分兩格] [觸發:把外來的名字跟內部代號放進同一個命名空間] [不適用:外來名字已經先轉成編號] [test:t_secret_scan_skipped_names_once]
+   PITFALL:測試檔裡寫完整的假私鑰頭尾行或前綴加編號的假紀錄,推送前這道閘會把測試檔自己擋下 [出處:2026-12-26 打開後第一次掃自己的分支] [根因:掃描不分測試與正式碼,頭尾之間只要動到一行就算命中] [修法:頭尾行與值拆成兩段字串相接] [觸發:測試需要長得像真金鑰的固定值] [不適用:命中的是真的金鑰——那要換鑰匙,不是拆字串] [repro:對改過測試檔的分支跑 lumos secret-scan --diff 主線..分支]
+   WHY:合併時手寫的內容,用「git 自己會合出來的樣子」當底、把真正的合併結果疊上去做成一筆普通提交再交給工具,做在一次性的空倉庫裡 [出處:[[Projects/Lumos自己打開秘密掃描_計劃]] 範圍 5] [因:工具看提交時跳過合併提交,解衝突時貼進去的金鑰照樣上遠端;做成普通提交之後,行號、跨行、指紋都不用另寫一套] [不選:叫工具看合併提交對第一個來源的差異(對方分支帶進來的全部重報);在使用者的倉庫裡重做(會照使用者的設定執行自訂合併程式、留下物件)] [代價:要 git 2.38 以上;範圍裡合併很多時每筆約 0.15 秒] [test:t_secret_scan_merge_content] [test:t_secret_scan_scratch_isolated]
+   WHY:壓縮檔由 lumos 用 Python 標準庫打開,證明不了整支看完就當一筆命中(規則名 lumos-unscannable-archive),不判沒掃 [出處:[[Projects/Lumos自己打開秘密掃描_計劃]] 範圍 6] [因:沒掃沒有指紋、不能逐筆放行,雲端又不給略過,碰到一支加密的 zip 就永遠合不了] [不選:用工具自己的解壓(碰到壞檔、加密、超過上限都不出聲);整批共用一個上限(推送前過、雲端紅)] [代價:tar.gz 的中間那一層也算進 64 MiB,實際大約只能到一半] [test:t_secret_scan_archive_unreadable] [test:t_secret_scan_unscannable_waivable]
+   WHY:算一般提交碰到的位置照舊在使用者的倉庫跑,只有合併的替身在一次性倉庫跑 [出處:[[Projects/Lumos自己打開秘密掃描_計劃]] 第二個請求實作] [因:只抓部分物件的倉庫缺的舊內容,git 在使用者的倉庫會自己補抓;一次性倉庫沒有遠端,全搬過去會讓這種倉庫每次推送都判沒掃] [不選:兩種都在一次性倉庫算] [test:t_secret_scan_partial_clone_plain]
+   WHY:指紋印成四碼一組用冒號隔開;放行檔裡舊的 16 碼連寫、少幾個冒號的都認成同一筆,截短的不認也不收;舊檔的內容不改寫 [出處:[[Projects/Lumos自己打開秘密掃描_計劃]] 第二個請求;協調者 2026-12-27 選定] [因:連寫的 16 碼會被掃描工具當成金鑰(實測約 3.4%),放行清單與審查材料每抄一次就多一筆要放行,第一個請求 46 筆放行有一半以上是這樣來的;不改寫舊檔是因為別的分支上的舊版還要讀] [不選:審查材料整個資料夾不掃;把已放行的值換成代稱(材料就對不回原檔)] [代價:退回舊版時,新寫法登記的放行認不得,要重新放行] [test:t_secret_scan_key_spelling] [test:t_secret_scan_key_waive] [test:t_secret_scan_key_quiet]
+-  PITFALL:打開壓縮檔時額度每個項目重給一次,64 KB 的檔仍吃掉 290 MB;檔名留到整次推送結束,四支就 462 MB [出處:2026-12-28 代碼審第 3 輪] [根因:只數這一次讀多少,沒數讀完還留著的] [修法:能不留的不留,非留不可的一支壓縮檔合計一本帳;測試直接量記憶體最高值] [觸發:替讀外來檔案的程式加大小上限] [不適用:測試抓到真 bug 時別調高上限讓它過] [test:t_secret_scan_archive_memory] [test:t_secret_scan_archive_memory_whole_push]
++  PITFALL:打開壓縮檔時額度每個項目重給一次,64 KB 的檔仍吃掉 290 MB;檔名留到整次推送結束,二十支實測 1,611 MB [出處:2026-12-28 代碼審第 3 輪] [根因:只數這一次讀多少,沒數讀完還留著的] [修法:能不留的不留,非留不可的一支壓縮檔合計一本帳;測試直接量記憶體最高值] [觸發:替讀外來檔案的程式加大小上限] [不適用:測試抓到真 bug 時別調高上限讓它過] [test:t_secret_scan_archive_memory_one_file] [test:t_secret_scan_archive_memory_whole_push]
+ verified_by:
+   - "[[Verification/秘密掃描卷證重現_實作後重跑]]"
+ ---
+ # secret-scan
+ 
+ > 這一篇是 `lumos secret-scan`(推送前掃秘密)的家。程式已經落地(`scripts/lumos` 的 `cmd_secret_scan` 與 `_ss_*` 那一組、掛鉤裡 `secret-scan` 那一段);規格、驗收條款與預期值在 [[Projects/秘密掃描與套件弱點接進推送前_計劃]]。上面摘要記的是程式碼看不出來的「為什麼」——設計審與代碼審定下的取捨、否決過的做法。現況以程式碼為準。
+ 
+ REVISIT:[when-status:Projects/秘密掃描與套件弱點接進推送前_計劃=superseded][by:2027-06-30] 計劃撤案就把這一篇刪掉、about_code 列的每支檔一起處理;到期計劃還沒標 done 就回頭查卡在哪。
+ 
+ ## 它管什麼
+diff --git a/scripts/leak_scan_guard.py b/scripts/leak_scan_guard.py
+index 6487ef7c5..7024685ed 100755
+--- a/scripts/leak_scan_guard.py
++++ b/scripts/leak_scan_guard.py
+@@ -210,25 +210,24 @@ class _Opener:
+             _gunzip(fh, sink)
+         elif not self.xz(fh, sink):
+             raise Unscannable("xz 解不開(截斷、壞掉、後面接了別的東西,或解壓要的記憶體太大)")
+ 
+     def _inner(self, label, name, depth, feed):
+         full = f"{label}!{_shown(name)}"
+         self._store(full, full, name, depth, feed)
+ 
+     def _zip(self, fh, label, depth):
+         import zipfile
+-        most = _KEPT_MAX - self.kept
+-        fh.head(most)
++        fh.head(_KEPT_MAX - self.kept)
+         with zipfile.ZipFile(fh) as z:
+-            self._keep(most - fh.left)
+             fh.head(None)
++            self._keep(fh.seek(0, os.SEEK_END) - z.start_dir)      # 只算目錄:標準庫找結尾記號時多讀的檔尾,讀完就丟
+             if min((i.header_offset for i in z.infolist()), default=z.start_dir) != 0:
+                 raise Unscannable("前面接了別的內容")
+             fh.seek(-22 - len(z.comment), os.SEEK_END)
+             tail = fh.read(22)
+             if not tail.startswith(b"PK\x05\x06") or int.from_bytes(tail[20:], "little") != len(z.comment):
+                 raise Unscannable("結尾後面還有別的內容")
+             for i in z.infolist():
+                 self._entry()
+                 if i.flag_bits & 1:
+                     raise Unscannable("裡面有加密的項目")
+diff --git a/scripts/lumos b/scripts/lumos
+index 62cac8abe..57d0447cd 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -72305,21 +72305,21 @@ _SS_LEVEL_ERR_RE = re.compile(r"^(?:ERR|FTL)\b")
+ _SS_SCANNED_RE = re.compile(r"(\d+)\s+commits? scanned")
+ _SS_PEM_BEGIN_RE = re.compile(rb"-----BEGIN ([A-Z0-9 ]{1,100})-----")      # 多行私鑰的開頭行(代碼審 r1 b1:工具把它報成只有一行時延伸到 END)
+ _SS_REG_MODES = (b"100644", b"100755")   # 一般檔(符號連結、子模組不讀)
+ _SS_EMPTY_BLOBS = frozenset(("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+                              "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813"))   # 空檔的物件編號(SHA-1 與 SHA-256 專案)
+ _SS_WHY_CARE = "在意的原因:推上遠端之後有讀取權的人、備份、複本都拿得到,刪檔刪不掉歷史,只能換鑰匙。"
+ _SS_STALE_NOTE = "範圍照本機的遠端追蹤資料算;很久沒抓取就先 git fetch --prune。"
+ _SS_TRIED_VERSION = "8.30.1"               # 整套實跑過的版本(雲端裝的也是這一版)
+ _SS_INSTALL_NOTE = (f"安裝:照 gitleaks 官方說明裝 {_SS_TRIED_VERSION}(整套實跑過的版本;8.21.0 以前的認不得這道閘的放行規則)並放進 PATH(macOS 例:brew install gitleaks);"
+                     "lumos 不會自動安裝。裝好之前這道閘每次都是沒檢查。")
+-_SS_GUARD_DIGEST = "9154aba888a2f92968aaed163d92c9d3656b4763e41d8f82bafb44ab81f893f6"      # leak_scan_guard.py 的內容指紋(_vendored_digest);改那支就要改這行
++_SS_GUARD_DIGEST = "2b4d58185650fa6c350b009af51387994cd5a5faca16d4553c925754a253a487"      # leak_scan_guard.py 的內容指紋(_vendored_digest);改那支就要改這行
+ _SS_REMOTE_TIMEOUT = 10                    # 問遠端主線現在在哪的上限秒數
+ _SS_PEEK_SEC = 5                           # 大檔只看開頭認不認得是壓縮檔,全部加起來至少給幾秒(見 _ss_peek_big);看不完的照實講還沒看
+ _SS_PEEK_SHARE = 0.25                      # 同上:剩餘時間比較多時最多用掉幾成
+ _SS_CI_BUDGET = 300                        # --ci 的時間上限下限(秒):雲端掃的是整個請求,逾時又沒有放行的出路
+ 
+ 
+ _SS_PROBE_WHY = "。這是新增的檢查:每次放幾把假金鑰,證明工具真的有在抓;以前工具壞了照樣說乾淨。處理:"
+ 
+ 
+ class _SsNotScanned(Exception):
+diff --git a/scripts/lumos_tests/test_secret_scan_archive.py b/scripts/lumos_tests/test_secret_scan_archive.py
+index 83b3434a3..9f6891fc6 100644
+--- a/scripts/lumos_tests/test_secret_scan_archive.py
++++ b/scripts/lumos_tests/test_secret_scan_archive.py
+@@ -249,20 +249,25 @@ def t_secret_scan_archive_header_budget():
+             got = _ssa_open(data)
+             peak = tracemalloc.get_traced_memory()[1]
+             tracemalloc.stop()
+         check(f"S18 {kind} {big} → 掃不了、講是標頭、峰值 60 MB 以內", isinstance(got, str) and "標頭" in got and peak < 60 << 20, f"{peak >> 20} MB {str(got)[:100]}")
+     blob, tail = b"\0\1\2\3" * (3 << 18), bytes(10240)                 # 3 MiB
+     good = _ssa_tar([("a", blob), ("b", blob)])
+     for what, data, n in (("兩個 3 MiB 的檔", good, 2), ("結尾補 3 MiB 的零", good + bytes(3 << 20), 2),
+                           ("zip 裡一個 12 MiB、沒壓縮的檔", _ssa_zip([("a", blob * 4)], 0), 1)):
+         got = _ssa_open(data)
+         check(f"S18 ★對照★ {what} → 照開(內容不算標頭)", isinstance(got, dict) and len(got) == n, str(got)[:100])
++    small = [_ssa_zip([("f", b"x" * 80_000)], 0) for _ in range(140)]
++    noted = [x[:-2] + b"\x28\0" + b"a" * 40 for x in small]                 # git archive 做的 zip 都帶一段 40 字的註解
++    for what, inner in (("沒有", small), ("帶", noted)):
++        got = _ssa_open(_ssa_zip([(f"{i}.zip", x) for i, x in enumerate(inner)], 0))
++        check(f"S18 ★對照★ 裡面 140 支{what}註解的小 zip → 照開(找結尾記號時讀過的不算目錄)", isinstance(got, dict) and len(got) == 140, str(got)[:100])
+     second = _ssa_tar([("a", b"x")]).rstrip(b"\0")
+     got = _ssa_open(second + bytes(-len(second) % 512) + _ssa_heads("一串標頭", 11) + tail)
+     check("S18 第二個項目前面標頭太多 → 掃不了", isinstance(got, str) and "標頭" in got, str(got)[:100])
+ 
+ 
+ def _ssa_greedy(kind, n=60, ch="\U0001F600"):
+     """很小、但每一段資料都會被標準庫或 lumos 留到下一個項目的壓縮檔(沒再包一層 gz)。一個 ch 就讓整段字每個字佔 4 個位元組。"""
+     import struct
+     import tarfile
+     big, end, enc = "a" * 1_000_000 + ch, bytes(10240), ("utf-8", "surrogateescape")
+@@ -296,21 +301,21 @@ def _ssa_peak(run):
+     gc.collect()
+     tracemalloc.start()
+     try:
+         with warnings.catch_warnings():
+             warnings.simplefilter("ignore")        # 目錄裡同一個項目重複,標準庫會提醒
+             return run(), tracemalloc.get_traced_memory()[1] >> 20
+     finally:
+         tracemalloc.stop()
+ 
+ 
+-def t_secret_scan_archive_memory():
++def t_secret_scan_archive_memory_one_file():
+     """[S18] 打開一支壓縮檔最多用多少記憶體:五種很小但會累積的檔、二十四種固定種子的隨機組合,都在上限內;不管打得開還是掃不了。
+     應抓到的錯:額度每個項目重給一次,留到下一個項目的(共用標頭、檔名、外層的目錄)沒人數,64 KB 的檔吃掉 290 MB。"""
+     import gzip
+     import random
+     for kind in _SSA_GREEDY:
+         got, peak = _ssa_peak(lambda kind=kind: _ssa_open(gzip.compress(_ssa_greedy(kind), 1)))
+         print(f"    ({kind}:{peak} MB {str(got)[:60]})")
+         check(f"S18 {kind} → 記憶體最高 {_SSA_PEAK} MB 以內", peak <= _SSA_PEAK, f"{peak} MB {str(got)[:120]}")
+     full = gzip.compress(_ssa_zip([("pad", bytes(22 << 20)), ("b.zip", _ssa_heads("zip", 160_000))], 0), 1)
+     got, peak = _ssa_peak(lambda: _ssa_open(full))
+@@ -677,20 +682,42 @@ def t_secret_scan_archive_names_counted():
+     g.Batches.finish = lambda self, names: finish(self, kept.setdefault("ask", names))
+     m._ss_files_line = lambda paths, what, *a: line(kept.setdefault(what[:6], paths), what, *a)
+     rc, out = _ss_inproc(m, root, helper=helper, diff_range=_ss_push(root)[1], push_remote="origin", pushed_ref="refs/heads/feat")
+     check("S12 十個裡面的檔加壓縮檔自己,問 6 個 → 另有 5 支沒查", rc == 0 and "另有 5 支沒查" in out, f"{rc} {out[-600:]}")
+     dark = next((v for k, v in kept.items() if "NUL" in k), [])
+     check("S42 手上真的只留 6 個裡面的檔名(加壓縮檔自己)、看不懂的只留 6 個名字", len(kept["ask"]) == 7 and sum(x.startswith("p.dat!") for x in dark) == 6, str(kept)[:400])
+     nul = next((ln for ln in out.splitlines() if ln.startswith("提醒") and "NUL" in ln), "")
+     check("S12 兩個版本各 6 支看不懂 → 講 12 支、點的是真的檔名", "這 12 支檔" in nul and "p.dat!b0.bin" in nul and "\U0010ffff" not in nul, nul[:300])
+ 
+ 
++def t_secret_scan_archive_many_noted_zips():
++    """[S17][S18] 裡面裝 140 支帶註解小 zip 的壓縮檔:乾淨的 → 0、不擋;最後一支裡藏一把假金鑰 → 擋、指到那一支。真工具。
++    應抓到的錯:這種檔被當成目錄太大而整支不看;或為了不誤擋把額度放寬之後,後面的那幾支沒看到卻說乾淨。"""
++    import gzip
++    if not _ss_real():
++        raise _SrcOnly(_SS_NO_REAL)
++    tok = _ss_tok()
++
++    def outer(last):
++        inner = [_ssa_zip([("f.txt", (b"x" * 79 + b"\n") * 1000 + (last if i == 139 else b"ok\n"))], 0)[:-2] + b"\x28\0" + b"a" * 40 for i in range(140)]
++        return gzip.compress(_ssa_zip([(f"{i}.zip", x) for i, x in enumerate(inner)], 0), 1)
++    root = _ss_repo("block")
++    _ss_commit(root, {"many.gz": outer(b"ok\n")}, "clean")
++    rc, out = _ss_run(root, *_ss_push(root), real=True)
++    check("S18 乾淨的 → 0、打開看了", rc == 0 and "1 支壓縮檔也打開看了" in out and "乾淨" in out, f"{rc} {out[-500:]}")
++    _ss_commit(root, {"many.gz": outer(f'k = "{tok}"\n'.encode())}, "key")
++    hits = _ssm_json(root, real=True)[2]
++    rc, out = _ss_run(root, *_ss_push(root), real=True)
++    check("S17 藏在最後一支裡 → 推送前擋下、只報那一處、檔與行號都對、不印本體", rc == 1 and [h[:3] for h in hits] == [("many.gz!139.zip!f.txt", 1001, "github-pat")] and tok not in out,
++          f"{rc} {str(hits)[:400]}")
++
++
+ def t_secret_scan_archive_same_twice():
+     """[S17] 同一支壓縮檔(內容與路徑都一樣)出現在兩筆提交:改成別的又改回來 → 只打開一次,命中列出兩筆提交。
+     應抓到的錯:只記第一筆,使用者照著改寫掉那一筆,另一筆還留在歷史裡。"""
+     import gzip
+     helper, root = _ss_helper(), _ss_repo("block")
+     one, two = gzip.compress(b"k\n", mtime=0), b"plain\n"
+     first = _ss_commit(root, {"p.gz": one}, "one")
+     _ss_commit(root, {"p.gz": two}, "two")
+     last = _ss_commit(root, {"p.gz": one}, "one again")
+     _ss_plan(helper, scanned=3, second={"hits": [_ss_hit("", "p", 1)]})
