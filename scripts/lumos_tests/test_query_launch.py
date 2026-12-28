@@ -4,7 +4,6 @@
 # 條款與預期值在圖譜 Projects/唯讀查詢讀編好的主程式_計劃。多數測試用假的小程式當主程式(編一次不到 0.1 秒),要真的主程式的只編一次、每個案例分岔出去跑。
 # _SB_PY、_sb_env 在 test_shared_build.py。
 # ruff: noqa: F821
-import contextlib as _ql_ctx
 import json as _ql_json
 import os as _ql_os
 import shutil as _ql_sh
@@ -115,20 +114,17 @@ class _QlBox:
         [name] = self.names("shared-")
         return self.build / name / "code"
 
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
     def close(self):
         for d in (self.build, self.home):
             if d.is_dir() and not d.is_symlink():
                 d.chmod(0o700)
         _ql_sh.rmtree(self.dir, ignore_errors=True)
-
-
-@_ql_ctx.contextmanager
-def _ql_box(main=None):
-    b = _QlBox(main)
-    try:
-        yield b
-    finally:
-        b.close()
 
 
 def _ql_vault(root, word="獨特詞"):
@@ -206,7 +202,7 @@ def _ql_tree(*roots):
 def t_query_launch_same_output():
     """[S1] 真的主程式:第一次存一份,之後不再編譯原檔;印的字與離開碼都跟跑原檔相同。
     翻紅釘:存好的那份沒被拿來用 → 「沒有編譯原檔」紅。"""
-    with _ql_box(GRAPHCTL) as b:
+    with _QlBox(GRAPHCTL) as b:
         _ql_vault(b.work)
         for i, args in enumerate((("search", "獨特詞"), ("context", "Systems/甲"), ("decisions", "Systems/甲"))):
             ref = b.run(GRAPHCTL, *args)
@@ -219,7 +215,7 @@ def t_query_launch_same_output():
 def t_query_launch_only_listed():
     """[S2] 沒列的指令或參數、縮寫、前面有全域參數、碰到審查證據:都直接跑原檔,連快取資料夾都不建。
     翻紅釘:清單比對只看指令名 → 帶沒列參數的幾格紅。"""
-    with _ql_box() as b:
+    with _QlBox() as b:
         rr = b.work / "governance" / "review-reports"
         rr.mkdir(parents=True)
         for args, cwd in ((("impact", "--file", "x"), None), (("context", "x", "--recommend"), None), (("search", "a", "--jso"), None), (("search", "--jso", "a"), None), (("search", "a", "--", "b"), None),
@@ -239,7 +235,7 @@ def t_query_launch_only_listed():
 def t_query_launch_listed_are_read_only():
     """[S3] 清單上每個指令乘每個參數:一般工作區不寫檔、不開程序;瘦身過的工作區只多問 git。context、show 只多寫用量那一行。
     翻紅釘:把會寫檔的指令放進清單 → 前後比對那格紅。"""
-    with _ql_box() as b:
+    with _QlBox() as b:
         value = {"--path": "Systems", "--top": "3", "--match": "甲", "--days": "5", "--depth": "1"}
         base = {"search": ["獨特詞"], "context": ["Systems/甲"], "show": ["Systems/甲"], "links": ["Systems/甲"], "backlinks": ["Systems/甲"], "map": ["Systems/甲"],
                 "decisions": ["Systems/甲"], "contracts": ["Systems/甲"]}
@@ -280,7 +276,7 @@ def t_query_launch_listed_are_read_only():
 def t_query_launch_follows_main():
     """[S4] 原檔換了內容(大小、修改時間都不變)或切了分支,下一次就跑新的那份。
     翻紅釘:改用大小加時間認版本 → 第二格紅。"""
-    with _ql_box() as b:
+    with _QlBox() as b:
         text = b.main.read_text(encoding="utf-8")
         tag = lambda: b.ask()[0][1].split()[1]
         first, s = tag(), b.main.stat()
@@ -301,7 +297,7 @@ def t_query_launch_follows_main():
 def t_query_launch_keeps_warnings():
     """[S1] 主程式一編就有警告時不用編好的,警告照印;先在不顯示警告的設定下跑過也一樣。
     翻紅釘:編的時候照使用者的設定濾掉警告 → 存了一份、之後看不到警告,紅。"""
-    with _ql_box() as b:
+    with _QlBox() as b:
         with b.main.open("a", encoding="utf-8") as f:
             f.write("\nif 'a' is 'b': pass\n")
         ref = b.run(b.main, "search", "x")
@@ -313,7 +309,7 @@ def t_query_launch_keeps_warnings():
 def t_query_launch_two_workspaces():
     """[S5] 兩個工作區共用一個快取:MAIN 指誰就跑誰;內容相同時追蹤印各自的路徑;直接執行工作區那支不碰快取。
     翻紅釘:讀回來不換檔名 → 追蹤路徑那格紅。"""
-    with _ql_box() as b:
+    with _QlBox() as b:
         two = [b.tool("甲區", "甲"), b.tool("乙區", "乙")]
         got = []
         for m in (*two, *two):
@@ -332,7 +328,7 @@ def t_query_launch_two_workspaces():
 def t_query_launch_rejects_bad_build():
     """[S6] 編好的那份壞了、被換掉、別人能寫:不用它、不卡住,這次就換成好的,下一次用得到。上層資料夾不可信就整個不碰。
     翻紅釘:不驗編譯結果的指紋 → 改一個位元、別版內容紅;先開檔再看屬性 → 管線那格逾時。"""
-    with _ql_box() as b:
+    with _QlBox() as b:
         good, _c, _r = b.ask()
         code = b.code()
         blob, box = code.read_bytes(), code.parent
@@ -389,7 +385,7 @@ def t_query_launch_cannot_save():
     import resource
     if _ql_os.getuid() == 0:
         raise _SrcOnly("管理者帳號什麼都能寫,這段沒驗到")
-    with _ql_box() as b:
+    with _QlBox() as b:
         good = b.run(b.main, "search", "x")
         b.build.mkdir(parents=True)
         b.build.chmod(0o500)
@@ -418,7 +414,7 @@ def t_query_launch_cannot_save():
 def t_query_launch_concurrent():
     """[S8] 8 個程序同時第一次查詢都成功、只留一份;只留最新 3 份,剛存的一定在;一天前的暫存清掉、剛剛的不動。
     翻紅釘:清舊時不排除剛存的 → 時鐘倒退那格紅;暫存不看時間就清 → 剛剛的那格紅。"""
-    with _ql_box() as b:
+    with _QlBox() as b:
         e = dict(_sb_env(), HOME=str(b.home))
         ps = [_ql_sp.Popen([_SB_PY, str(b.entry), "search", "x"], env=e, cwd=b.work, stdout=_ql_sp.PIPE, stderr=_ql_sp.PIPE) for _ in range(8)]
         outs = {(*p.communicate(timeout=120), p.returncode) for p in ps}
@@ -453,7 +449,7 @@ def t_query_launch_concurrent():
 def t_query_launch_broken_falls_back():
     """[S9] 啟動檔或共用模組怎麼壞,入口都改跑原檔,主程式剛好跑一次。
     翻紅釘:入口不接例外 → 整排紅;擺環境出錯當成主程式開始了 → Runpy 那格紅。"""
-    with _ql_box() as b:
+    with _QlBox() as b:
         launch, shared = (b.main.with_name(n) for n in ("query_launch.py", "shared_build.py"))
         reached = b.dir / "換掉的那支真的被叫到"
         late = f"\nRunpy._run_module_as_main = lambda *a: open({str(reached)!r}, 'w').close() or 1/0\n"
@@ -481,7 +477,7 @@ def t_query_launch_errors_once():
     """[S10] 查詢自己丟例外、非 0 結束、收到 Ctrl-C:主程式只跑一次,離開碼、追蹤、訊號都跟跑原檔相同。
     deep 比的是往下呼叫幾層才撞上限:入口多墊的那幾層要補回來。
     翻紅釘:追蹤沒去掉入口那幾層 → 丟例外的幾格紅;主程式的例外也改跑原檔 → 開始變 2 行;上限沒補 → deep 紅;準備階段裝回 Ctrl-C 的處理 → 放背景跑那格紅。"""
-    with _ql_box() as b:
+    with _QlBox() as b:
         b.ask()
         for kind, rc in (("err", 1), ("chain", 1), ("exit", 1), ("two", 2), ("intr", -_ql_signal.SIGINT), ("deep", 0)):
             ref = b.run(b.main, "search", kind)
@@ -499,7 +495,7 @@ def t_query_launch_errors_once():
 def t_query_launch_interrupt_before_run():
     """[S11] 準備階段收到 Ctrl-C:就此結束,不跑主程式。
     翻紅釘:入口連 Ctrl-C 都接起來改跑原檔 → 紅。"""
-    with _ql_box() as b:
+    with _QlBox() as b:
         pre = "sys.addaudithook(lambda ev, a, m=os.environ['QL_MAIN'], k=os.kill, p=os.getpid(): k(p, 2) if ev == 'open' and a[0] == m else None)"
         got = b.ask(pre=pre)
         check("S11 被 SIGINT 結束、主程式沒跑", got[0][0] == -_ql_signal.SIGINT and got[0][1] == "" and got[1] == 0 and "query_launch.py" in got[0][2], got)
@@ -513,7 +509,7 @@ def t_query_launch_interrupt_before_run():
 def t_query_launch_same_environment():
     """[S12] 主程式看到的自己(檔名、參數、搜尋路徑、全域名稱、已載入的模組)跟直接執行相同,剛編好與讀編好的都是。
     翻紅釘:準備時多載入的模組沒拿掉 → 剛編好那次紅;-P 沒先放空格 → 帶 -P 紅。"""
-    with _ql_box() as b:
+    with _QlBox() as b:
         for name, flags, env in (("一般", [], {}), ("-P", ["-P"], {}), ("PYTHONSAFEPATH", [], {"PYTHONSAFEPATH": "1"}), ("-O", ["-O"], {}), ("-X utf8", ["-X", "utf8"], {})):
             ref = b.run(b.main, "search", "env", flags=flags, watch=False, **env)
             before = b.names()
@@ -549,7 +545,7 @@ def t_query_launch_hooks_bypass():
     """[S13] 掛鉤找到新入口時拿原檔、用同一套規則再驗;空檔與壞掉的入口不採用。掛鉤檔複製失敗時捷徑還指到原檔。掛鉤不叫清單上的查詢。
     翻紅釘:回傳入口自己 → 第一格紅;不驗原檔 → 0666 那格紅。"""
     import importlib.util as iu
-    with _ql_box() as b:
+    with _QlBox() as b:
         hooks = _ql_hooks()
         check("★前置★ 六支掛鉤會找 lumos", len(hooks) == 6, hooks)
         bodies = {re.search(r"def _trusted_lumos\(\):.*?\n    return None\n", f.read_text(encoding="utf-8"), re.S).group(0) for f in hooks}
@@ -605,7 +601,7 @@ def t_query_launch_install_cycle():
     翻紅釘:沿著捷徑寫入口檔 → 原檔指紋那格紅;新入口當成別人的 → 重裝要 --force 那格紅;
     解除安裝前不看是不是自己的 → 「自己放的檔」「捷徑那頭」兩格紅;不可信時不換回原檔 → 「後來變得不可信」那格紅。"""
     import hashlib
-    with _ql_box() as b:
+    with _QlBox() as b:
         for ch in (" ", "中", '"', "'", "\\", "\n"):
             m = b.tool(f"x{ch}y")
             b.use(m)
@@ -774,7 +770,7 @@ def t_query_launch_other_project():
     """[S15] 在別的專案打 lumos 也用得到編好的、查的是那個專案;舊版 Python 直接跑原檔、照 LUMOS_PYTHON 的規則;啟動檔或原檔不見各有交代。
     翻紅釘:入口自己換 Python → relative/py 那格紅。"""
     import ast
-    with _ql_box(GRAPHCTL) as b:
+    with _QlBox(GRAPHCTL) as b:
         _ql_vault(b.work, "獨特詞")
         b.ask("--help")
         got = b.ask("search", "獨特詞")
@@ -802,7 +798,7 @@ def t_query_launch_trust_matches_main():
     """[S17] 啟動檔、主程式、掛鉤三份可信檢查,對同一批資料夾給同一個答案。
     翻紅釘:啟動檔少查一項 → 對應那格紅。"""
     import importlib.util as iu
-    with _ql_box() as b:
+    with _QlBox() as b:
         spec = iu.spec_from_file_location("ql_hookshared", Path(GRAPHCTL).resolve().parent / "hooks" / "claude" / "_hookshared.py")
         hs = iu.module_from_spec(spec)
         spec.loader.exec_module(hs)
