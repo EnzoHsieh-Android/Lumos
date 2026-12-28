@@ -27,13 +27,8 @@ def _wtc_admin(tree):
     return Path(_wtc_g(tree, "rev-parse", "--absolute-git-dir").stdout.strip())
 
 
-@_wtc_ctx.contextmanager
-def _wtc_user(root):
-    """替 root 準備三筆不准動到的登記,資料夾全都不在:
-    w      使用者的工作樹(已加入沒提交的內容、沒掛分支的提交、操作紀錄),資料夾搬走,模擬隨身碟沒掛;
-    keep   使用者自己上鎖的,資料夾也搬走;
-    legacy 改版前的 lumos 留下的(沒上鎖、認不出來),暫存資料夾已被系統清掉。
-    給出 (快照函式, 掛回來的函式):快照是三個登記資料夾裡每個檔的內容;掛回來之後回 w 的 git status(登記沒了就是空字串)。"""
+# 三個 with 用的輔助都拆成「步驟」加一層:裝飾器直接放在最外層,查沒定義名稱的測試(t_tsplit_no_undefined_names)會把標準庫自己的名字算成這裡的
+def _wtc_user_steps(root):
     home = Path(tempfile.mkdtemp(prefix="gctl-wtc-user-"))
     tree, keep, legacy = home / "usb" / "w", home / "usb" / "keep", home / "lumos-kill-ab12cd34" / "wt"
     try:
@@ -62,6 +57,15 @@ def _wtc_user(root):
         _ksp_sh.rmtree(home, ignore_errors=True)
 
 
+def _wtc_user(root):
+    """替 root 準備三筆不准動到的登記,資料夾全都不在:
+    w      使用者的工作樹(已加入沒提交的內容、沒掛分支的提交、操作紀錄),資料夾搬走,模擬隨身碟沒掛;
+    keep   使用者自己上鎖的,資料夾也搬走;
+    legacy 改版前的 lumos 留下的(沒上鎖、認不出來),暫存資料夾已被系統清掉。
+    給出 (快照函式, 掛回來的函式):快照是三個登記資料夾裡每個檔的內容;掛回來之後回 w 的 git status(登記沒了就是空字串)。"""
+    return _wtc_ctx.contextmanager(_wtc_user_steps)(root)
+
+
 def _wtc_own(root):
     """root 登記著、不是 _wtc_user 那三筆的工作樹路徑。"""
     out = _wtc_g(root, "worktree", "list", "--porcelain").stdout
@@ -82,9 +86,7 @@ def _wtc_same(name, root, run):
         check(f"{name}:資料夾掛回來後照常能用、已加入的內容還在", back() == "A  staged.txt\n", "")
 
 
-@_wtc_ctx.contextmanager
-def _wtc_tmp(*stale):
-    """這段時間 lumos 的暫存區換成自己的資料夾(行程內與子程序都換),裡面先放幾個超過一天的殘骸資料夾 → 暫存區路徑。"""
+def _wtc_tmp_steps(*stale):
     d = Path(_wtc_os.path.realpath(tempfile.mkdtemp(prefix="gctl-wtc-tmp-")))
     for n in stale:
         (d / n).mkdir()
@@ -100,6 +102,11 @@ def _wtc_tmp(*stale):
         else:
             _wtc_os.environ["TMPDIR"] = env
         _ksp_sh.rmtree(d, ignore_errors=True)
+
+
+def _wtc_tmp(*stale):
+    """這段時間 lumos 的暫存區換成自己的資料夾(行程內與子程序都換),裡面先放幾個超過一天的殘骸資料夾 → 暫存區路徑。"""
+    return _wtc_ctx.contextmanager(_wtc_tmp_steps)(*stale)
 
 
 def _wtc_age(folder, admin=None):
@@ -362,14 +369,17 @@ exec '{real}' "$@"
     return log
 
 
-@_wtc_ctx.contextmanager
-def _wtc_path_first(d):
+def _wtc_path_first_steps(d):
     path = _wtc_os.environ["PATH"]
     _wtc_os.environ["PATH"] = f"{d}{_wtc_os.pathsep}{path}"
     try:
         yield
     finally:
         _wtc_os.environ["PATH"] = path
+
+
+def _wtc_path_first(d):
+    return _wtc_ctx.contextmanager(_wtc_path_first_steps)(d)
 
 
 def t_wtclean_old_git_still_works():
