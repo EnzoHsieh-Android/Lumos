@@ -267,6 +267,7 @@ _os_mod.environ.setdefault("LUMOS_FINDING_SEAT_SINCE", "9999-12-31")   # 代碼�
 _os_mod.environ.setdefault("LUMOS_CODELOOP_TIER_MATCH_SINCE", "9999-12-31")   # 高風險改動要高風險審查留痕:既有代碼審測試停在生效前(不比審查等級);新測試用 _tm_since 改
 _os_mod.environ.setdefault("LUMOS_FIX_RECHECK_SINCE", "9999-12-31")   # 末輪修補複看:既有造帳測試停在生效前(最後一輪有 major 也不要求複看);新測試用 _frc_on 改
 _os_mod.environ.setdefault("LUMOS_REVIEW_BASIS_SINCE", "9999-12-31")   # 記帳依據判讀:既有造帳測試停在生效前(不判、不寫新欄位、不印提示);新測試用 _rbj_since 改
+_os_mod.environ.setdefault("LUMOS_EXPECTED_SOURCE_SINCE", "9999-12-31")   # 預期結果寫是誰定的:既有計劃與推送測試停在生效前(不讀來源欄、不擋沒有條款的計劃);新測試用 _ex_new 改
 
 
 def run(vault, *args, expect_rc=None):

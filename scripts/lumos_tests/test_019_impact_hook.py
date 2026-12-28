@@ -302,7 +302,7 @@ _SUITE_LOOKUP_KNOWN = {
         "_pitfall_scan_known": (1, 0),
     },
     "欄位剛好同名,跟筆記無關": {
-        "_cd_run": (1, 0), "_cd_settings": (1, 0), "_so_own_words": (3, 0),
+        "_cd_run": (1, 0), "_cd_settings": (1, 0),
     },
 }
 _SUITE_LOOKUP_FIELDS = {"about_code", "about", "own", "pitfall_when", "homes_t", "homes_b"}
