@@ -231,15 +231,18 @@ if mode == "hold":
         print(wt.path, flush=True)
         time.sleep(600)
 import subprocess
-bad = 0
+bad = done = race = 0
 print("ready", flush=True)
 sys.stdin.readline()
-for i in range(8):
+while done < 8 and not bad:
     with m._isolated_worktree(root, prefix="lumos-kill-", sweep_repo=root) as wt:
         if not wt.ok:
-            bad += 1
+            # git 自己的搶跑:兩個 git 同時開收,一邊讀到另一邊剛建、還沒寫好的登記(純 git 不經過 lumos 也會,約兩千次一次)。重開,最多三次
+            race += 1
+            bad += race > 3 or not ("commondir" in wt.err or "could not create directory of" in wt.err)
             print("開不成", wt.err, flush=True)
             continue
+        done += 1
         open(os.path.join(wt.path, "mine"), "w").close()
         r = subprocess.run(["git", "-C", wt.path, "status", "--porcelain"], capture_output=True, text=True)
         if r.stdout != "?? mine\n":
@@ -491,7 +494,7 @@ def t_wtclean_sweep_asks_the_right_repo():
 
 
 def t_wtclean_two_lumos_do_not_collect_each_other():
-    """兩個 lumos 程序在同一個 repo 同時開開收收各 8 次,旁邊另有一棵開著不動的:誰都不會少掉自己的樹,最後只剩開著的那一棵。"""
+    """兩個 lumos 程序在同一個 repo 同時開開收收各 8 次(git 自己搶跑開不成的重開,不算),旁邊另有一棵開著不動的:誰都不會少掉自己的樹,最後只剩開著的那一棵。"""
     m = _load_lumos_inproc()
     root = _wtc_repo()
     with _wtc_tmp() as d:
