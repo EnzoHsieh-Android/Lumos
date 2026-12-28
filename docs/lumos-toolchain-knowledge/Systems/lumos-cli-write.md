@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-06-26
-updated: 2026-12-27
+updated: 2026-12-28
 self_audit: claude-fable/2026-08-24
 tags:
   - type/system
@@ -59,6 +59,7 @@ summary: |-
   WHY:[2026-12-05 [[Projects/規格閘四個卡點修補_計劃]] 範圍 1]new system --code 與 append 系統節點的 about_code 遇到檔找不到照擋,擋下訊息接 _ABOUT_CODE_SPEC_FIRST_HINT(先別登記這支檔、檔寫出來後再 append),new 先把每支 --code 的擋下理由收齊一次印完(找不到混目錄等其他理由時兩種都講;_cmd_new_code_blocked),有找不到的再印一行只拿掉找不到的 --code、其餘 --code 與 --responsibility 照留的重下指令(有其他理由被擋的 --code 時,前一句改講先把那幾支改好再建;代碼審 r2),測試用含空白、引號、$ 的節點名與值照 shell 規則切開重跑來守引號,值一律寫成 --旗標=值、引號走既有 _sh_quote(代碼審 r1:開頭是 - 的值分開寫,照貼會被 argparse 當成另一個旗標);分出「找不到」靠 _about_code_path(…, with_kind=True) 回的理由代碼 missing,不比對訊息字串(本體在 _about_code_path_kind;代碼另有 dir、abs、outside、vault、case,以及計劃沒列的 empty、unreadable——empty 在 new 碰不到,空白值進來前已濾掉)(append 那段擋下與提醒在 _append_about_code_value,append 主體不超過複雜度門檻);目錄、絕對路徑、跑出 repo、在圖譜資料夾裡、大小寫不符不接,事故節點不接(事故的 about_code 是出事的檔、一定已存在);不帶 --code 建成的空節點提醒在 append 指令下一行多講先寫規格就這樣建 [出處:2026-12-03 新 Android 小專案全流程實驗,議題 [[Issues/先寫規格時建不了管將新增檔的系統節點]]] [因:about_code 要存在是刻意的(筆記欄位關卡補齊),缺的只是先規格後程式的順序說明] [不選:允許先登記不存在的檔(打錯字永遠抓不到、lint 也得一起改)] [test:t_sgfix_new_code_missing_teaches_order] [test:t_sgfix_append_code_missing_teaches_order] [test:t_sgfix_empty_node_hint_mentions_spec_first]
   REVISIT:2027-01-15 t_sgfix_new_code_missing_teaches_order 的 ⑤f 改用 sh -c 真跑重下指令(驗 $ 與反引號不被展開,shlex.split 驗不出改成雙引號的退化),⑤d2 補大小寫不符與絕對路徑兩種其他理由(代碼審 code-規格閘四個卡點修補 r3 放行的兩條測試缺口)
   WHY:開計劃的提示與骨架開頭都直接寫下一步要讀哪一段、用哪個指令登記 [出處:[[Projects/沒擠進五題的照樣列出來_計劃]]] [因:真流程有三場沒打開那份手冊;只在另一份手冊加一句,沒打開的人一樣看不到] [不選:只在設計審手冊加一句] [代價:每份新計劃開頭多一行]
+  WHY:計劃骨架在〈驗收條款〉後面接〈預期值表〉〈留給實作〉〈不做〉三節,表只有表頭、沒有範例列 [出處:[[Projects/預期結果寫是誰定的_計劃]]] [因:每個預期結果要寫是誰定的,骨架不帶出來 AI 常整節漏寫] [不選:放一列範例(照抄沒改會被當成真的一列)] [test:t_expsrc_skeleton]
 decisions:
   - content: 所有 frontmatter 寫入經 atomic_write_verify「寫 tmp → re-parse 自驗(值正確且無新 lint 指紋)→ os.replace」,任一步敗則原檔零變動
     id: d1

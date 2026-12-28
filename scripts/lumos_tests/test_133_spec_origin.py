@@ -876,81 +876,6 @@ def t_spec_origin_quotes():
         shutil.rmtree(d, ignore_errors=True)
 
 
-def t_spec_origin_claims_human():
-    """[S2] 沒舉證的條款與預期值表列是 AI 補的;舉證列不合格的逐列講原因、不算數。判準來源:計劃預期值表 S2 兩列。
-    翻紅釘:預設狀態改成人說的 → 第一條紅;同一對象寫兩列不擋 → 重複那條紅。"""
-    import shutil
-    cl = "- [S1] 當印單,系統 應 配料帶標記 [test:a]\n- [S2] 當超過,系統 應 擋下配料 [test:b]\n- [S3] 當重印,系統 應 配料帶標記 [test:c]\n"
-    claims = ("| S2 | 人說的 | Q1「配料帶標記」 |\n| S99 | 人說的 | Q1「配料帶標記」 |\n| S3 | 人說的 | Q1「配料帶標記」 |\n| S3 | 人說的 | Q1「帶標記」 |\n"
-              "| S1「沒有這一列」 | 人說的 | Q1「配料帶標記」 |\n| S1 | 大概 | Q1「配料帶標記」 |")
-    d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=cl, claims=claims, table="| S1 | 一份加蛋 | 印出 + Egg | 甲乙丙丁 |"))
-    try:
-        j = _so_json(v)
-        check("S2 沒有合格舉證的條款是 AI 補的", j["claims"]["S1"]["state"] == "ai" and j["claims"]["S3"]["state"] == "ai", str(j["claims"]))
-        check("S2 ★對照★ 舉證合格的那條不是", j["claims"]["S2"]["state"] == "human", str(j["claims"]["S2"]))
-        check("S2 預期值表列沒舉證也是 AI 補的", [x["state"] for x in j["rows"]] == ["ai"], str(j["rows"]))
-        why = " / ".join(x["why"] for x in j["claim_problems"])
-        check("S2 不合格的舉證列逐列講原因", "S99" in why and "兩列" in why and "沒有這一列" in why and "大概" in why, why)
-        r = run(v, "spec-origin", "P_計劃", expect_rc=0)
-        check("S2 人讀版把 AI 補的條款標出來", "S1 AI 補的" in r.stdout and "S2 人說的" in r.stdout and "Q1「配料帶標記」" in r.stdout, r.stdout)
-    finally:
-        shutil.rmtree(d, ignore_errors=True)
-
-
-def t_spec_origin_claims_human_values():
-    """[S3] 人說的:引句要逐字在那筆原話裡,要核對的具體值也要在引到的原文裡。判準來源:計劃預期值表 S3 各列。
-    翻紅釘:值改成子字串比對 → 5 對 50 那條紅;輸入欄的數字也放行 → 50 那列紅;拿掉共用字詞檢查 → 照建議做那條紅。"""
-    import shutil
-    q = ("- [Q1] 使用者 2026-12-01\n  > 每個配料印一行、帶標記\n- [Q2] 使用者 2026-12-01\n  > 配料前面加「+」\n- [Q3] 使用者 2026-12-01\n  > 每頁 50 筆,共 1\n  > 2 筆\n"
-         "- [Q4] 使用者 2026-12-01\n  > 照建議做\n- [Q5] 使用者 2026-12-01\n  > 超過上限要擋\n")
-    cl = "\n".join(f"- [S{i}] {b} [test:t{i}]" for i, b in enumerate((
-        "當印單,系統 應 在配料前面加「+」", "當印單,系統 應 在配料前面加「+」", "當列表,系統 應 每頁 5 筆", "當超過上限,系統 應 拒絕",
-        "當列表,系統 應 在前面加「+」而且每頁 50 筆", "當超過上限,系統 應 擋下", "當引錯,系統 應 在配料前面加「+」", "當引太短,系統 應 擋下",
-        "當列表,系統 應 每頁 12 筆", "當列表,系統 應 每頁 50 筆"), 1)) + "\n"
-    claims = ("| S1 | 人說的 | Q1「帶標記」 |\n| S2 | 人說的 | Q2「前面加「+」」 |\n| S3 | 人說的 | Q3「每頁 50 筆」 |\n| S4 | 人說的 | Q4「照建議做」 |\n"
-              "| S5 | 人說的 | Q2「前面加「+」」; Q3「每頁 50 筆」 |\n| S6 | 人說的 | Q5「超過上限要擋」 |\n| S7 | 人說的 | Q1「前面加「+」」 |\n| S8 | 人說的 | Q5「擋」 |\n"
-              "| S9 | 人說的 | Q3「共 12 筆」 |\n| S10 | 人說的 | Q3「每頁 5」 |\n| S2「加蛋」 | 人說的 | Q2「前面加「+」」 |\n| S6「第 51 筆」 | 人說的 | Q5「超過上限要擋」 |")
-    tb = "| S2 | 一份加蛋 Egg | + Egg | 甲乙丙丁 |\n| S6 | 第 51 筆,上限 50 | 擋下,上限 50 | 甲乙丙丁 |"
-    d, v = _so_repo(_so_plan_text(quotes=q, clauses=cl, claims=claims, table=tb))
-    try:
-        j = _so_json(v)
-        c = j["claims"]
-        check("S3 引了原話但裡面沒有「+」→ AI 補的,講缺什麼", c["S1"]["state"] == "ai" and "+" in c["S1"]["why"], str(c["S1"]))
-        check("S3 引句裡有「+」→ 人說的", c["S2"]["state"] == "human" and not c["S2"]["no_value"], str(c["S2"]))
-        check("S3 每頁 5 筆引每頁 50 筆 → AI 補的,缺 5", c["S3"]["state"] == "ai" and "5" in c["S3"]["why"], str(c["S3"]))
-        check("S3 沒有值而引句跟條款沒共用字詞 → AI 補的", c["S4"]["state"] == "ai", str(c["S4"]))
-        check("S3 兩個值分在兩筆原話 → 合起來看,人說的", c["S5"]["state"] == "human", str(c["S5"]))
-        check("S3 沒有值但共用字詞 → 人說的,標明沒有值可核對", c["S6"]["state"] == "human" and c["S6"]["no_value"], str(c["S6"]))
-        check("S3 引句不在那一筆裡 → AI 補的", c["S7"]["state"] == "ai" and "Q1" in c["S7"]["why"], str(c["S7"]))
-        check("S3 引句只有一個字 → 不算數", c["S8"]["state"] == "ai", str(c["S8"]))
-        check("S3 原話是「共 1 換行 2 筆」,引成 12 → 值照原文切,不算有 12", c["S9"]["state"] == "ai", str(c["S9"]))
-        check("S3 引句切在數字中間 → 照原文整段算 50,不是 5", c["S10"]["state"] == "human", str(c["S10"]))
-        check("S3 預期值表列的 Egg 照抄輸入 → 人說的;50 只在輸入欄 → AI 補的", [x["state"] for x in j["rows"]] == ["human", "ai"] and "50" in j["rows"][1]["why"], str(j["rows"]))
-    finally:
-        shutil.rmtree(d, ignore_errors=True)
-
-
-def t_spec_origin_claims_before():
-    """[S4] 原本就這樣:片段與值要在起點那一版的檔裡;工作目錄才有的不認。判準來源:計劃預期值表 S4 兩列。
-    翻紅釘:改讀工作目錄的檔 → 新檔那條紅;不擋 .md → 筆記那條紅。"""
-    import shutil
-    cl = "- [S1] 當列表,系統 應 上限 50 筆 [test:a]\n- [S2] 當列表,系統 應 上限 50 筆 [test:b]\n- [S3] 當列表,系統 應 上限 60 筆 [test:c]\n- [S4] 當列表,系統 應 上限 50 筆 [test:d]\n- [S5] 當印單,系統 應 加「#」 [test:e]\n"
-    claims = ("| S1 | 原本就這樣 | `src/Limit.kt`「limit = 50」 |\n| S2 | 原本就這樣 | `src/New.kt`「limit = 50」 |\n| S3 | 原本就這樣 | `src/Limit.kt`「limit = 50」 |\n"
-              "| S4 | 原本就這樣 | `README.md`「limit = 50」 |\n| S5 | 原本就這樣 | `src/Limit.kt`「mark = \"#\"」 |")
-    d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=cl, claims=claims), base={"src/Limit.kt": "val limit = 50\nval mark = \"#\"\n", "README.md": "limit = 50\n"},
-                    new={"src/New.kt": "val limit = 50\n"})
-    try:
-        j = _so_json(v)
-        c = j["claims"]
-        check("S4 起點那版有片段與值 → 原本就這樣", c["S1"]["state"] == "before", str(c["S1"]))
-        check("S4 只在工作目錄的新檔 → AI 補的", c["S2"]["state"] == "ai" and "src/New.kt" in c["S2"]["why"], str(c["S2"]))
-        check("S4 片段裡沒有那個值 → AI 補的", c["S3"]["state"] == "ai" and "60" in c["S3"]["why"], str(c["S3"]))
-        check("S4 筆記不能當改動前的程式", c["S4"]["state"] == "ai", str(c["S4"]))
-        check("S4 靠舊程式對上的符號照算原本就這樣,但仍列在降級段", c["S5"]["state"] == "before" and "#" in _so_vals(j["degraded"]), str((c["S5"], j["degraded"])))
-    finally:
-        shutil.rmtree(d, ignore_errors=True)
-
-
 def t_spec_origin_values_listed():
     """[S5] 測試寫死的值在原話、改動前的檔與測試輸入都找不到 → 列出;固定考題「+」。判準來源:計劃預期值表 S5 各列。
     翻紅釘:拿掉測試輸入那道 → Egg 那條紅;預期位置不看寫死的那邊 → 寫反那條紅;--base 沒傳下去 → 最後一條紅。"""
@@ -996,7 +921,7 @@ def t_spec_origin_values_listed():
         both, last = _so_json(v), _so_json(v, "--base", c1)
         check("S5 --base 指到第一個提交 → 只查之後改的", sorted(_so_vals(both["ask"])) == ["E51", "E52"] and _so_vals(last["ask"]) == ["E52"], str((both["ask"], last["ask"])))
         check("S5 --base 指不到提交 → 回 2", run(v, "spec-origin", "P_計劃", "--base", "nope").returncode == 2, "")
-        d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C, claims="| S1 | 原本就這樣 | `a.kt`「配料」 |"), branch=False,
+        d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C, table="| S1 | 甲 | 印「※」 | 甲乙丙丁 |"), branch=False,
                         new={_SO_KT: _so_kt(("one", 'assertEquals("E51", f())'))})
         roots.append(d)
         _so_git(d, "branch", "-m", "lonely")
@@ -1127,14 +1052,14 @@ def t_spec_origin_print_cap():
 
 
 def t_spec_origin_answer():
-    """[S10] 回答寫回〈需求原話〉;照這樣的值不再問、條款可以引用它;另有說法時被問的值不算;會動到條款定義、題號不對、來源像 AI 就不寫。
+    """[S10] 回答寫回〈需求原話〉;照這樣的值不再問;另有說法時被問的值不算;會動到條款定義、題號不對、來源像 AI 就不寫。
     判準來源:計劃預期值表 S10 各列。翻紅釘:另有說法也把被問的值算進去 → 第三段紅;不比條款定義 → [S1] 那條紅。"""
     import shutil
     roots = []
     cl = "- [S1] 當印配料,系統 應 在前面加「+」 [test:plus]\n"
 
-    def make(quotes, claims=""):
-        d, v = _so_repo(_so_plan_text(quotes=quotes, clauses=cl, claims=claims), new={_SO_KT: _so_kt(("plus", 'assertEquals("+ Egg", line(item("Egg")))'))})
+    def make(quotes):
+        d, v = _so_repo(_so_plan_text(quotes=quotes, clauses=cl), new={_SO_KT: _so_kt(("plus", 'assertEquals("+ Egg", line(item("Egg")))'))})
         roots.append(d)
         return d, v, v / "Projects" / "P_計劃.md"
     try:
@@ -1154,8 +1079,6 @@ def t_spec_origin_answer():
         j = _so_json(v)
         check("S10 重跑不再問「+」", "+" not in _so_vals(j["ask"] + j["rest"] + j["degraded"]), str(j["ask"]))
         check("S10 條款還沒引用這筆 → 仍是 AI 補的", j["claims"]["S1"]["state"] == "ai", str(j["claims"]))
-        p.write_text(t + "\n## 出處舉證\n\n| 對象 | 誰說的 | 依據 |\n|---|---|---|\n| S1 | 人說的 | Q2「可以」 |\n", encoding="utf-8")
-        check("S10 條款引用這筆照這樣的回答 → 人說的", _so_json(v)["claims"]["S1"]["state"] == "human", "")
         d, v, p = make("")
         run(v, "spec-origin", "P_計劃", "--answer", qid, "--quote", "不要 +,改成 ※", expect_rc=0)
         t = p.read_text(encoding="utf-8")
@@ -1176,15 +1099,14 @@ def t_spec_origin_provisional():
     """[S11] 測試裡有沒出處或降級的值,或它綁的條款是 AI 補的 → 暫定。判準來源:計劃預期值表 S11、〈範圍〉5。
     翻紅釘:拿掉綁條款那一半 → 第一條紅;降級的不算 → 第三條紅;全部都標 → ★對照★那條紅。"""
     import shutil
-    cl = "- [S1] 當印單,系統 應 印一行 [test:bound]\n- [S2] 當印配料,系統 應 帶標記 [test:said]\n- [S3] 當印備註,系統 應 帶標記 [test:hash]\n- [S4] 當匯出,系統 應 帶標記 [test:py_only]\n"
-    claims = "| S2 | 人說的 | Q1「配料帶標記」 |\n| S3 | 人說的 | Q1「帶標記」 |"
-    d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=cl, claims=claims), base={_SO_KT_MAIN: 'val r = "# a"\n'}, new={_SO_KT_MAIN: 'val r = "# b"\n', _SO_KT: _so_kt(
+    cl = "- [S1] 當印單,系統 應 印一行 [test:bound]\n- [S2] 當印配料,系統 應 帶標記 [test:other]\n- [S3] 當印備註,系統 應 帶標記 [test:hash]\n- [S4] 當匯出,系統 應 帶標記 [test:py_only]\n"
+    d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=cl), base={_SO_KT_MAIN: 'val r = "# a"\n'}, new={_SO_KT_MAIN: 'val r = "# b"\n', _SO_KT: _so_kt(
         ("bound", 'assertEquals("Egg", f("Egg"))'), ("said", 'assertEquals("Egg", f("Egg"))'), ("hash", 'assertEquals("# Egg", f("Egg"))'), ("free", 'assertEquals("E61", f())'))})
     try:
         j = _so_json(v)
         pv = {x["test"]: " ".join(x["why"]) for x in j["provisional"]}
-        check("S11 值都有出處、條款沒舉證 → 暫定,原因是條款", "S1" in pv.get("bound", ""), str(pv))
-        check("S11 ★對照★ 值與條款都有出處 → 不標", "said" not in pv, str(pv))
+        check("S11 值都有出處、綁的條款沒有人確認 → 暫定,原因是條款", "S1" in pv.get("bound", ""), str(pv))
+        check("S11 ★對照★ 值有出處、沒綁條款 → 不標", "said" not in pv, str(pv))
         check("S11 降級的值也算 → 暫定", "#" in pv.get("hash", ""), str(pv))
         check("S11 沒綁條款但值沒出處 → 暫定", "E61" in pv.get("free", ""), str(pv))
         check("S11 條款綁的測試不在這次改到的檔 → 照條款標", "S4" in pv.get("py_only", ""), str(pv))
@@ -1378,21 +1300,6 @@ def t_spec_origin_number_forms():
         shutil.rmtree(d, ignore_errors=True)
 
 
-def t_spec_origin_boilerplate_words():
-    """[S3] 條款沒有具體值時,「系統、應、當」這種每條都有的句式用字不算共用字詞。判準來源:計劃〈範圍〉2;代碼審第 1 輪正確性席的重現。
-    翻紅釘:不剝句式用字 → S1 那條紅;連內容字一起剝掉 → 對照那條紅。"""
-    import shutil
-    q = "- [Q1] 使用者 2026-12-01\n  > 系統應該要穩定\n- [Q2] 使用者 2026-12-01\n  > 超時就重試\n"
-    cl = "- [S1] 當超時,系統 應 重試 [test:a]\n- [S2] 當超時,系統 應 重試 [test:b]\n"
-    d, v = _so_repo(_so_plan_text(quotes=q, clauses=cl, claims="| S1 | 人說的 | Q1「系統應該要穩定」 |\n| S2 | 人說的 | Q2「超時就重試」 |"))
-    try:
-        c = _so_json(v)["claims"]
-        check("S3 只共用「系統」兩字 → 還是 AI 補的", c["S1"]["state"] == "ai" and "共用" in c["S1"]["why"], str(c["S1"]))
-        check("S3 ★對照★ 共用內容字 → 人說的", c["S2"]["state"] == "human", str(c["S2"]))
-    finally:
-        shutil.rmtree(d, ignore_errors=True)
-
-
 def t_spec_origin_unknown_asserts():
     """[S7] 一支測試裡有認得的斷言,也要把認不得的斷言寫法逐條算進沒查;那裡面的值也不能拿來當測試輸入。判準來源:計劃〈範圍〉3;代碼審第 1 輪邊界席的重現。
     翻紅釘:只看整支測試有沒有認得的值 → 前兩條紅;認不得的斷言照當輸入 → 第三條紅;沒有值的也列 → 對照那條紅。"""
@@ -1445,7 +1352,7 @@ def t_spec_origin_expected_side():
 
 
 def t_spec_origin_table_gaps():
-    """[S2] 預期值表讀不進去的列、重複的條款編號、第二張表都要講;原話中間空一行照接,接不到哪一筆的引用行也要講;改口的值不再算人說的。
+    """[S2] 預期值表讀不進去的列、重複的條款編號、第二張表都要講;原話中間空一行照接,接不到哪一筆的引用行也要講。
     判準來源:計劃〈範圍〉2、4「不可靜默略過」;代碼審第 1 輪邊界席與通才席的重現。翻紅釘:各道拿掉,對應那條紅。"""
     import shutil
     roots = []
@@ -1453,31 +1360,26 @@ def t_spec_origin_table_gaps():
     cl = "- [S1] 當印單,系統 應 在前面加「+」 [test:a]\n- [S2] 當列表,系統 應 每頁 50 筆 [test:b]\n- [S2] 當列表,系統 應 每頁 60 筆 [test:c]\n"
     tb = "| S1 | 甲 | 乙 | 丙丁戊己 | 多一格 |\n| S9 | 甲 | 乙 | 丙丁戊己 |\n\n| 條款 | 輸入 | 預期 | 來源 |\n|---|---|---|---|\n| S2 | 甲 | 70 筆 | 丙丁戊己 |"
     try:
-        d, v = _so_repo(_so_plan_text(quotes=q, clauses=cl, table=tb, claims="| S1 | 人說的 | Q1「前面加「+」」 |\n| S2 | 人說的 | Q1「每頁 50 筆」 |"))
+        d, v = _so_repo(_so_plan_text(quotes=q, clauses=cl, table=tb))
         roots.append(d)
         j = _so_json(v)
         why = " / ".join(x["why"] for x in j["claim_problems"])
         check("S2 格數不對與條款不存在的預期值表列講出來", "4 格" in why and "S9" in why, why)
         check("S2 同一個條款編號寫兩次講出來", "S2 寫了兩條" in why, why)
         check("S2 第二張預期值表講出來", "表外還有表格列" in why, why)
-        check("S1 原話中間空一行照接", j["quotes"][0]["text"] == "配料前面加「+」\n\n每頁 50 筆" and j["claims"]["S2"]["state"] == "human", str(j["quotes"]))
+        check("S1 原話中間空一行照接", j["quotes"][0]["text"] == "配料前面加「+」\n\n每頁 50 筆", str(j["quotes"]))
         check("S1 前面沒有標頭的引用行講出來", any("標頭" in x["why"] for x in j["bad_quotes"]), str(j["bad_quotes"]))
-        check("S10 後來有人說不要的值 → 條款不再算人說的", j["claims"]["S1"]["state"] == "ai" and "改口" in j["claims"]["S1"]["why"], str(j["claims"]["S1"]))
         r = run(v, "spec-origin", "P_計劃", expect_rc=0)
         check("S2 人讀版也印", "預期值表" in r.stdout and "表外還有表格列" in r.stdout, r.stdout)
         two = _so_plan_text(quotes=_SO_Q, clauses=_SO_C, table="| S1 | 甲 | 70 筆 | 丙丁戊己 |")
         d, v = _so_repo(two + "\n## 預期值表\n\n| 條款 | 輸入 | 預期 | 來源 |\n|---|---|---|---|\n| S1 | 甲 | 80 筆 | 丙丁戊己 |\n")
         roots.append(d)
         check("S2 有兩個預期值表的節 → 講出來", "2 個" in " / ".join(x["why"] for x in _so_json(v)["claim_problems"]), "")
-        d, v = _so_repo(_so_plan_text(quotes="- [Q1] 使用者 2026-12-01\n  > 名稱加 café\n", clauses="- [S1] 當印單,系統 應 印「café」 [test:a]\n", claims="| S1 | 人說的 | Q1「加 café」 |"),
+        d, v = _so_repo(_so_plan_text(quotes="- [Q1] 使用者 2026-12-01\n  > 名稱加 café\n", clauses="- [S1] 當印單,系統 應 印「café」 [test:a]\n"),
                         new={_SO_KT: _so_kt(("a", 'assertEquals("café", f())'))})
         roots.append(d)
         j = _so_json(v)
-        check("S3 同一個字的兩種編碼算同一個", j["claims"]["S1"]["state"] == "human" and j["ask"] == [], str(j["claims"]) + str(j["ask"]))
-        tb = "| S1 | 甲一 | 70 筆 | 丙丁戊己 |\n| S1 | 甲二 | 80 筆 | 丙丁戊己 |"
-        d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C, table=tb, claims="| S1「甲」 | 人說的 | Q1「配料帶標記」 |"))
-        roots.append(d)
-        check("S2 片段對到兩列 → 不算數、講對到幾列", "2 列" in " / ".join(x["why"] for x in _so_json(v)["claim_problems"]), "")
+        check("S3 同一個字的兩種編碼算同一個,不再問", j["ask"] == [] and j["rest"] == [], str(j["ask"]))
         d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C, table="| S1 | 10 加 20 | 30 筆 | 丙丁戊己 |\n| S1 | 3 | 30 筆 | 丙丁戊己 |"))
         roots.append(d)
         check("S5 一步加減只看自己那一列的輸入", _so_vals(_so_json(v)["ask"]) == ["30"], "")
@@ -1496,8 +1398,8 @@ def t_spec_origin_ai_names():
 
 
 def t_spec_origin_time_budget():
-    """[S8] 會讓比對越比越慢的計劃與測試檔:長空白、很多列舉證、很多列引同一支舊檔、共用的長常數。各在 20 秒內做完。判準來源:計劃預期值表 S8;代碼審第 1 輪資源席的重現。
-    翻紅釘:斷言或標頭的正則改回兩段相鄰的空白 → 前兩條紅;每列舉證重切整份原話、重叫 git → 中間兩條紅;長常數每支測試展開一份 → 最後一條紅。"""
+    """[S8] 會讓比對越比越慢的計劃與測試檔:長空白、來源欄很多列引同一段原話、很多列引同一支舊檔、共用的長常數。各在 20 秒內做完。判準來源:計劃預期值表 S8;代碼審第 1 輪資源席的重現。
+    翻紅釘:斷言或標頭的正則改回兩段相鄰的空白 → 前兩條紅;每列重切整份原話、重叫 git → 中間兩條紅;長常數每支測試展開一份 → 最後一條紅。"""
     import shutil, time as _t
     blank = "\n" * 90000
     words = " ".join(f"w{i}" for i in range(3000))
@@ -1505,13 +1407,15 @@ def t_spec_origin_time_budget():
     cases = {
         "C# 斷言後面一大段空行": ({}, {_SO_CS: _so_cs(("[Fact]", "A", "", "Assert.Equal" + blank + ";"), ("[Fact]", "B", "", 'Assert.Equal("E81", F());'))}, "E81"),
         "很多行夾長空白的原話標頭": ({"quotes": _SO_Q + ("- [Q1] x" + " " * 3900 + "z\n") * 300}, {_SO_KT: _so_kt(("plus", 'assertEquals("E82", f())'))}, "E82"),
-        "很多列舉證引同一段長原話": ({"quotes": long_q, "clauses": "".join(f"- [S{i}] 當印單 {i} 次,系統 應 帶標記 [test:t{i}]\n" for i in range(1, 501)),
-                               "claims": "\n".join(f"| S{i} | 人說的 | Q1「第 {i} 行的配料」 |" for i in range(1, 501))}, {_SO_KT: _so_kt(("plus", 'assertEquals("E83", f())'))}, "E83"),
-        "很多列引同一支舊檔": ({"clauses": "".join(f"- [S{i}] 當印單,系統 應 上限 {i + 10} 筆 [test:t{i}]\n" for i in range(1, 301)),
-                        "claims": "\n".join(f"| S{i} | 原本就這樣 | `{_SO_KT_MAIN}`「v{i} = {i + 10}」 |" for i in range(1, 301))}, {_SO_KT: _so_kt(("plus", 'assertEquals("E84", f())'))}, "E84"),
+        "很多列引同一段長原話": ({"quotes": long_q, "created": "2026-12-30", "clauses": "".join(f"- [S{i}] 當印單 {i} 次,系統 應 帶標記 [test:t{i}]\n" for i in range(1, 501)),
+                               "table": "\n".join(f"| S{i} | 甲 | 乙 | Q1「第 {i} 行的配料」 |" for i in range(1, 501))}, {_SO_KT: _so_kt(("plus", 'assertEquals("E83", f())'))}, "E83"),
+        "很多列引同一支舊檔": ({"created": "2026-12-30", "clauses": "".join(f"- [S{i}] 當印單,系統 應 照舊 [test:t{i}]\n" for i in range(1, 301)),
+                        "table": "\n".join(f"| S{i} | 甲 | 乙 | `{_SO_KT_MAIN}`「v{i} = {i + 10}」 |" for i in range(1, 301))}, {_SO_KT: _so_kt(("plus", 'assertEquals("E84", f())'))}, "E84"),
         "共用的長常數": ({}, {_SO_KT: _so_kt(*((f"t{i}", "assertEquals(BIG, f())") for i in range(4000)), ("plus", 'assertEquals("E85", f())'), head=f'val BIG = "{words}"\n\n')}, "E85"),
     }
     old = {_SO_KT_MAIN: "".join(f"val v{i} = {i + 10}\n" for i in range(1, 301))}
+    was = _os_mod.environ.get("LUMOS_EXPECTED_SOURCE_SINCE")
+    _os_mod.environ["LUMOS_EXPECTED_SOURCE_SINCE"] = "2026-12-30"
     roots = []
     try:
         for nm, (plan, new, want) in cases.items():
@@ -1522,17 +1426,16 @@ def t_spec_origin_time_budget():
             dt = _cpu_now() - t0
             check(f"S8 {nm}:20 秒內做完", dt < 20, f"{dt:.1f}s")
             check(f"S8 {nm}:真的查了", want in _so_vals(j["ask"] + j["rest"]), str(j["unchecked"])[:300])
-            if plan.get("claims"):
-                n = len(j["claims"])
-                check(f"S8 {nm}:每列舉證都核對到", sum(x["state"] != "ai" for x in j["claims"].values()) == n, str(list(j["claims"].items())[:2]))
+            if plan.get("table"):
+                rows = j["source"]["rows"]
+                check(f"S8 {nm}:每一列都核對到", len(rows) == len(j["claims"]) and {x["kind"] for x in rows} <= {"human", "before"}, str(rows[:2]))
             if "BIG" in str(new):
                 check("S8 值太多的常數只查前面那些,而且有講", any("只查前" in x["why"] for x in j["unchecked"]), str(j["unchecked"])[:300])
         m = _load_lumos_inproc()
         late = _t.monotonic() - 1
-        got = m._so_claims(_so_plan_text(quotes=_SO_Q, clauses=_SO_C, claims="| S1 | 人說的 | Q1「配料帶標記」 |"), m._so_quotes("## 需求原話\n" + _SO_Q)[1], lambda _p: (None, "x"), late)
-        check("S8 時間用完 → 舉證標沒核對,不會當成人說的", got["claims"]["S1"]["state"] == "ai" and "時間用完" in str(got["problems"]), str(got))
         check("S8 時間用完 → 單檔解析中途停下並講", "時間用完" in (m._so_file_tests(_so_kt(("a", "assertEquals(1, f())")), False, late)[2] or ""), "")
     finally:
+        _os_mod.environ["LUMOS_EXPECTED_SOURCE_SINCE"] = was
         for x in roots:
             shutil.rmtree(x, ignore_errors=True)
 
@@ -1583,7 +1486,7 @@ def t_spec_origin_outer_limits():
     check("S8 原話一行超過 4000 字 → 不算數並講原因", [x["id"] for x in ok] == ["Q1"] and "4000 字" in bad[0]["why"], str(bad)[:200])
     long_cl = "- [S1] 當印單,系統 應 印「E1x」" + "甲" * 4100 + "「E2x」 [test:a]\n"
     probs = []
-    claims, rows = m._so_targets(_so_plan_text(clauses=long_cl, table="| S1 | 甲 | " + "乙" * 4100 + " | 丙丁戊己 |"), probs)
+    claims, rows = m._so_targets(_so_plan_text(clauses=long_cl, table="| S1 | 甲 | " + "乙" * 4100 + " | 丙丁戊己 |"), probs, probs)
     why = " / ".join(x["why"] for x in probs)
     check("S8 條款與預期值表的列太長 → 講出來", "條款 S1 超過 4000 字" in why and "這一列超過 4000 字" in why and rows == [], why)
     check("S8 太長的條款只看前面", ("word", "E1x") in claims["S1"]["values"] and ("word", "E2x") not in claims["S1"]["values"], str(claims["S1"]["values"])[:200])
@@ -1654,9 +1557,9 @@ def t_spec_origin_screen_details():
         roots.append(d)
         return d, v
     try:
-        d, v = make(_so_plan_text(quotes=_SO_Q, clauses=_SO_C) + "\n## 出處舉證\n\n| 對象 | 誰說的 | 依據 |\n| S1 | 人說的 | Q1「配料帶標記」 |\n")
+        d, v = make(_so_plan_text(quotes=_SO_Q, clauses=_SO_C) + "\n## 預期值表\n\n| 條款 | 輸入 | 預期 | 來源 |\n| S1 | 甲 | 乙 | 丙丁戊己 |\n")
         check("S2 少了 |---| 那一列 → 講出來", any("|---|" in x["why"] for x in _so_json(v)["claim_problems"]), "")
-        d, v = make(_so_plan_text(quotes=_SO_Q, clauses=_SO_C, claims="| S1\x1b[31mX | 人說的 | Q1「配料帶標記」 |"))
+        d, v = make(_so_plan_text(quotes=_SO_Q, clauses=_SO_C, table="| S1\x1b[31mX | 甲 | 乙 | 丙丁戊己 |"))
         r = run(v, "spec-origin", "P_計劃", expect_rc=0)
         check("S7 計劃裡的控制字元印成跳脫", "\x1b" not in r.stdout and "S1" in r.stdout and "[31mX" in r.stdout, repr(r.stdout[-500:]))
         d, v = make(_so_plan_text(quotes=_SO_Q, clauses=_SO_C), {_SO_KT: _so_kt(("c", 'assertEquals("E2x", f())'), ("a", 'assertEquals("E1x", f())'), ("b", 'assertEquals("E1x", g())'))})
@@ -1676,12 +1579,10 @@ def t_spec_origin_screen_details():
         d, v = make(_so_plan_text(quotes=_SO_Q, clauses=_SO_C))
         check("S7 還沒有改動時講清楚,不會看起來像查過", "還沒有改動" in (_so_json(v)["values_error"] or ""), "")
         hid = "<!--\n- [Q2] 使用者 2026-12-01\n  > 前面加「+」\n-->\n"
-        d, v = make(_so_plan_text(quotes=_SO_Q + hid, clauses=_SO_C, claims="| S1 | 人說的 | Q2「前面加」 |"))
+        d, v = make(_so_plan_text(quotes=_SO_Q + hid, clauses=_SO_C))
         j = _so_json(v)
-        check("S1 註解掉的話不算原話", [x["id"] for x in j["quotes"]] == ["Q1"] and j["claims"]["S1"]["state"] == "ai", str(j["quotes"]))
-        d, v = make(_so_plan_text(quotes=_SO_Q, clauses=_SO_C) + "\n## 出處舉證\n\n<!--\n| 對象 | 誰說的 | 依據 |\n|---|---|---|\n| S1 | 人說的 | Q1「配料帶標記」 |\n-->\n")
-        check("S2 註解掉的舉證不算", _so_json(v)["claims"]["S1"]["state"] == "ai", "")
-        d, v = make(_so_plan_text(quotes=_SO_Q + "\n<!--\n舊的\n", clauses="", claims=""), {_SO_KT: _so_kt(("a", 'assertEquals("E8x", f())'))})
+        check("S1 註解掉的話不算原話", [x["id"] for x in j["quotes"]] == ["Q1"], str(j["quotes"]))
+        d, v = make(_so_plan_text(quotes=_SO_Q + "\n<!--\n舊的\n", clauses=""), {_SO_KT: _so_kt(("a", 'assertEquals("E8x", f())'))})
         r = run(v, "spec-origin", "P_計劃", "--answer", _so_json(v)["ask"][0]["id"], "--quote=就用這個代號")
         check("S10 會寫進註解裡的回答 → 擋下,計劃不動", r.returncode == 2 and "讀不出" in r.stderr and "代號" not in (v / "Projects" / "P_計劃.md").read_text(encoding="utf-8"), r.stderr)
         one, two = ("a", 'assertEquals("EGG7", f())'), ("b", 'assertEquals("egg7", f())')
@@ -1776,7 +1677,7 @@ def t_spec_origin_hard_stop():
     try:
         m._so_late = late
         occ = {"anchor": "a", "test": "a", "clause": None, "where": "x", "order": (1, "x", 1), "vals": [("word", f"E{i}x", f"E{i}x") for i in range(50)], "inputs": m._SoSource()}
-        j = m._so_judge([occ], m._SoSource(), m._SoSource(), m._SoSource(), m._SoSource(), 0)
+        j = m._so_judge([occ], m._SoSource(), m._SoSource(), m._SoSource(), 0)
         check("S8 一支測試查到一半時間用完 → 停下來,算一處沒查完", j["skipped"] == 1 and len(j["bad"]["a"]) == 4, f"{j['skipped']} {len(j['bad']['a'])}")
     finally:
         m._so_late = keep
@@ -1874,15 +1775,15 @@ def t_spec_origin_plan_wording():
     got = m._so_quotes("## 需求原話\n<!-- " + "- [Q1] 使用者 2026-12-01 " * 3000 + "-->\n- [Q2] 使用者 2026-12-01\n  > 帶標記\n")
     check("S1 同一個編號在註解裡出現幾千次也只講一次", [x["id"] for x in got[1]] == ["Q2"] and [x["id"] for x in got[2]] == ["Q1"], str(got[2])[:300])
     probs = []
-    tall = "## 出處舉證\n\n| 對象 | 誰說的 | 依據%s |\n|---|---|---|\n| S1 | 人說的 | Q1「帶標記」 |\n"
-    head = m._so_table(tall % ("甲" * 4100), m._SO_CLAIM_H2_RE, "出處舉證", probs)[1]
-    check("S2 表頭太長沒讀到 → 不當成合格的表頭", head is not None and tuple(head) != m._SO_CLAIM_HEAD and len(probs) == 1, f"{head} {probs}")
+    tall = "## 預期值表\n\n| 條款 | 輸入 | 預期 | 來源%s |\n|---|---|---|---|\n| S1 | 甲 | 乙 | 丙丁戊己 |\n"
+    head = m._so_table(tall % ("甲" * 4100), m._EXPECTED_H2_RE, "預期值表", probs)[1]
+    check("S2 表頭太長沒讀到 → 不當成合格的表頭", head is not None and tuple(head) != m._EXPECTED_HEAD and len(probs) == 1, f"{head} {probs}")
     for sep, want in (("|-|-|-|-|", 0), ("|:-:|--|-:|:-|", 0), ("| S1 | 乙 | 丙 | 丁 |", 1)):
         probs = []
-        rows = m._so_targets(f"## 驗收條款\n{_SO_C}\n## 預期值表\n\n| 條款 | 輸入 | 預期 | 來源 |\n{sep}\n| S1 | 甲 | 「E1x」 | 我猜的先這樣 |\n", probs)[1]
+        rows = m._so_targets(f"## 驗收條款\n{_SO_C}\n## 預期值表\n\n| 條款 | 輸入 | 預期 | 來源 |\n{sep}\n| S1 | 甲 | 「E1x」 | 我猜的先這樣 |\n", probs, probs)[1]
         check(f"S2 分隔列 {sep}:{'照讀、不講' if not want else '講少了分隔列'}", len(rows) == 1 and len(probs) == want, str(probs))
     probs = []
-    m._so_targets(_so_plan_text(clauses=_SO_C, table="| S1 | 甲 | " + "乙" * 4100 + " | 丙丁戊己 |"), probs)
+    m._so_targets(_so_plan_text(clauses=_SO_C, table="| S1 | 甲 | " + "乙" * 4100 + " | 丙丁戊己 |"), probs, probs)
     check("S8 太長的列只講一次,不說成 0 格", len(probs) == 1 and "4000" in probs[0]["why"], str(probs))
     roots = []
     try:
@@ -2120,147 +2021,6 @@ def t_spec_origin_late_alarm():
     check("補洞 S3 還沒送到的鬧鐘在收尾時丟掉,結果留著、處理方式還回去", r.returncode == 0 and r.stdout.split() == ["9", "True", "0.0"], f"rc={r.returncode} {r.stdout}{r.stderr[-300:]}")
 
 
-_SO_P = "- [P1] Claude 2026-12-01\n  > 1. 一次最多問 70 題\n  > 2. 編號前面加「※」\n"
-_SO_PC = "- [S1] 當列題,系統 應 最多 70 題 [test:cap]\n- [S2] 當列題,系統 應 編號前面加「※」 [test:mark]\n- [S3] 當列題,系統 應 每題不超過 99 字 [test:len]\n"
-
-
-def t_spec_origin_agreed_values():
-    """[補洞 S4][補洞 S5] 「AI 提案、人同意」:提案原文與人的回覆原文都留著、逐字核對;值要真的在那份提案裡;跟人說的分開標、不再拿去問。判準來源:派工任務說明甲第 3 項。
-    翻紅釘:值不核對提案 → S3 那條紅;同意過的值併進人說的 → 分開標那條紅;同意過的值照問 → 不再問那條紅。"""
-    import shutil
-    claims = "| S1 | AI 提案、人同意 | P1「最多問 70 題」 |\n| S2 | 人說的 | Q1「照建議做」 |\n| S3 | AI 提案、人同意 | P1「一次最多問 70 題」 |"
-    roots = []
-
-    def look(quotes, claims=claims, p=_SO_P):
-        d, v = _so_repo(_so_plan_text(quotes=quotes, clauses=_SO_PC, claims=claims) + "\n## AI 提案\n\n" + p,
-                        new={_SO_KT: _so_kt(("cap", "assertEquals(70, f())"), ("mark", 'assertEquals("※", f())'), ("len", "assertEquals(99, f())"))})
-        roots.append(d)
-        return v, _so_json(v)
-    try:
-        v, j = look("- [Q1] 使用者 2026-12-02 同意 P1\n  > 照建議做\n")
-        check("補洞 S4 值在提案裡、人同意過 → 另一類,不是人說的也不是 AI 補的", j["claims"]["S1"]["state"] == "agreed", str(j["claims"]["S1"]))
-        check("補洞 S4 依據把提案與人的回覆都印出來", any("P1「最多問 70 題」" in b for b in j["claims"]["S1"]["basis"]) and any("Q1「照建議做」" in b for b in j["claims"]["S1"]["basis"]), str(j["claims"]["S1"]))
-        check("補洞 S4 拿同意那句當人說的 → 缺值,仍是 AI 補的", j["claims"]["S2"]["state"] == "ai" and "※" in j["claims"]["S2"]["why"], str(j["claims"]["S2"]))
-        check("補洞 S4 提案裡沒有的值 → AI 補的", j["claims"]["S3"]["state"] == "ai" and "99" in j["claims"]["S3"]["why"], str(j["claims"]["S3"]))
-        check("補洞 S5 同意過的值不再問、集中列一行", _so_vals(j["ask"] + j["rest"] + j["degraded"]) == ["99"] and j["from_agreed"] == ["70", "※"], f"{j['ask']} {j.get('from_agreed')}")
-        prov = {x["test"]: x["why"] for x in j["provisional"]}
-        check("補洞 S5 綁的條款人同意過、值也同意過 → 不標暫定", "cap" not in prov and "len" in prov, str(prov))
-        r = run(v, "spec-origin", "P_計劃", expect_rc=0)
-        check("補洞 S4 人讀版分開標、條款小計分開數", "S1 AI 提案、人同意 — P1「最多問 70 題」" in r.stdout and "AI 提案、人同意 1/AI 補的 2" in r.stdout and "只在人同意過的 AI 提案找到(2 個)" in r.stdout, r.stdout)
-        tr = run(v, "spec-trace", "P_計劃")
-        check("補洞 S4 spec-trace 也分開標", "出處:AI 提案、人同意" in tr.stdout, tr.stdout)
-        _v, j = look("- [Q1] 使用者 2026-12-02 同意 P1\n  > 照建議做\n- [Q2] 使用者 2026-12-03 答 v-00000000 另有說法「70」\n  > 太多了,少一點\n")
-        check("補洞 S5 同意之後又改口 → 那個值不算同意", j["claims"]["S1"]["state"] == "ai" and "70" in _so_vals(j["ask"] + j["rest"]), str(j["claims"]["S1"]))
-        _v, j = look("- [Q1] 使用者 2026-12-02 答 v-00000000 另有說法「70」\n  > 太多了\n- [Q2] 使用者 2026-12-03 同意 P1\n  > 好,照建議做\n")
-        check("補洞 S5 先說別的、後來才同意 → 以後面那筆為準", j["claims"]["S1"]["state"] == "agreed", str(j["claims"]["S1"]))
-        _v, j = look("- [Q1] 使用者 2026-12-02 同意 P1\n  > 照建議做\n- [Q2] 使用者 2026-12-03 答 v-00000000 另有說法「70」\n  > 太多了\n- [Q3] 使用者 2026-12-04 同意 P1\n  > 好\n")
-        check("補洞 S5 同意、改口、又同意 → 以最後那筆為準", j["claims"]["S1"]["state"] == "agreed", str(j["claims"]["S1"]))
-        d, v = _so_repo(_so_plan_text(quotes="- [Q1] 使用者 2026-12-02 同意 P1\n  > 照建議做\n", clauses=_SO_PC) + "\n## AI 提案\n\n" + _SO_P, new={_SO_KT: _so_kt(("both", "val n = 70\n        assertEquals(70, f(n))"), ("only", "val n = 81\n        assertEquals(81, f(n))"))})
-        roots.append(d)
-        j = _so_json(v)
-        check("補洞 S5 同一個值在提案也在測試輸入 → 先算人同意過的提案", j["from_agreed"] == ["70"] and j["from_input"] == ["81"], f"{j['from_agreed']} {j['from_input']}")
-        _v, j = look("- [Q1] 使用者 2026-12-01 同意 P1\n  > 照建議做\n", claims="| S1 | AI 提案、人同意 | P1「最多問 70 題」 |\n| S2 | 人說的 | P1「※」 |")
-        check("補洞 S4 提案跟回覆同一天 → 算同意", j["claims"]["S1"]["state"] == "agreed", str(j["claims"]["S1"]))
-        check("補洞 S4 寫「人說的」卻引提案編號 → 不算人說的", j["claims"]["S2"]["state"] == "ai" and "Q 編號" in j["claims"]["S2"]["why"], str(j["claims"]["S2"]))
-        _v, j = look("- [Q1] 使用者 2026-12-02 同意 P1\n  > 照建議做\n- [Q2] 使用者 2026-12-02\n  > 每題不超過 99 字\n", claims="| S3 | AI 提案、人同意 | P1「一次最多問」;Q2「不超過 99 字」 |\n| S1 | AI 提案、人同意 | Q1「照建議做」 |")
-        check("補洞 S4 一半人說的、一半提案的可以寫在同一列", j["claims"]["S3"]["state"] == "agreed", str(j["claims"]["S3"]))
-        check("補洞 S4 這一類至少要引一筆提案", j["claims"]["S1"]["state"] == "ai" and "P" in j["claims"]["S1"]["why"], str(j["claims"]["S1"]))
-    finally:
-        for x in roots:
-            shutil.rmtree(x, ignore_errors=True)
-
-
-def t_spec_origin_agreed_not():
-    """[補洞 S6] 不算同意的:概括授權、否定或反問、看不出同意、沒指到哪份提案、提案比回覆晚、提案編號重複或沒引文。判準來源:派工任務說明甲第 3 項(概括授權不算同意某個值)。
-    翻紅釘:拿掉授權字樣的判斷 → 前幾條紅;不看日期先後 → 提案較晚那條紅。"""
-    from types import SimpleNamespace
-    m = _load_lumos_inproc()
-
-    def state(say, p=_SO_P, head="- [Q1] 使用者 2026-12-02 同意 P1\n"):
-        text = _so_plan_text(quotes=f"{head}  > {say}\n", clauses=_SO_PC, claims="| S1 | AI 提案、人同意 | P1「最多問 70 題」 |") + ("\n## AI 提案\n\n" + p if p else "")
-        _has, quotes, bad = m._so_quotes(text)
-        got = m._so_claims(text, quotes, None, m._so_deadline())
-        return got["claims"]["S1"]["state"], SimpleNamespace(quotes=quotes, bad=bad, why=got["claims"]["S1"]["why"], has70=m._so_agreed_source(quotes).has("num", "70"))
-    for say in ("好", "可以", "照建議做", "同意", "OK", "就這樣", "好的,照建議做。", "那就照你的建議做吧", "照提案", "照做", "好,可以!", "沒問題,照上面的做法進行", "我同意", "Yes, go ahead.", "對 對", "好\n  >\n  > 照做"):
-        check(f"補洞 S6 ★對照★「{say}」算同意", state(say)[0] == "agreed", say)
-    for say in ("交給你裁決", "進入無人值守,交給你裁決、簽署", "好,你全權決定", "你自己決定就好", "無人值守", "看著辦", "up to you", "不好", "先不要", "可以嗎", "這是什麼意思", "不同意",
-                "我不贊成", "不採用", "我沒有同意", "好,但要 99 題", "好,不過 70 太多了", "ok but make it 99", "好,等一下", "好?", "好,為什麼是 70", "可以,但是他怎麼判斷?", "可以怎麼做?", "照建議做,只是 70 題太長", "對吧?", "70 太多了,可以少一點",
-                "好,你處理就好", "都可以", "好不好", "照你想的做", "照", "好了嗎", "同意一半", "可以少一點", "對吧", "是吧", "可以吧", "嗯", "嗯…", "好...", "好...照做", "好…", "好。。。", "好,,,", "好、、", "。。好", "好是好", "可以是可以", "行是行", "我沒錯", "好" * 61, "好\n  > 但是改成 99"):
-        st, j = state(say)
-        check(f"補洞 S6「{say}」不算同意那份提案", st == "ai" and not j.has70, f"{say} {j.why}")
-    st, j = state("交給你裁決")
-    check("補洞 S6 不算的要講為什麼", any(x["id"] == "Q1" and "授權" in x["why"] for x in j.bad), str(j.bad))
-    check("補洞 S6 同意之外還有別的話也要講", any("整句" in x["why"] for x in state("好,但要 99 題")[1].bad), str(state("好,但要 99 題")[1].bad))
-    check("補洞 S6 那句話本身仍是原話", [x["id"] for x in j.quotes] == ["Q1"], str(j.quotes))
-    check("補洞 S6 沒寫同意哪一份 → 不算", state("照建議做", head="- [Q1] 使用者 2026-12-02\n")[0] == "ai")
-    st, j = state("照建議做", head="- [Q1] 使用者 2026-12-02 同意 P7\n")
-    check("補洞 S6 指到不存在的提案 → 不算並講", st == "ai" and any("P7" in x["why"] for x in j.bad), str(j.bad))
-    st, j = state("照建議做", p=_SO_P.replace("2026-12-01", "2026-12-05"))
-    check("補洞 S6 提案比回覆晚 → 不算並講", st == "ai" and any("晚" in x["why"] for x in j.bad), str(j.bad))
-    st, j = state("照建議做", p=_SO_P + _SO_P)
-    check("補洞 S6 提案編號重複 → 不算並講", st == "ai" and any(x["id"] == "P1" and "重複" in x["why"] for x in j.bad), str(j.bad))
-    st, j = state("照建議做", p="- [P1] Claude 2026-12-01\n")
-    check("補洞 S6 提案沒有原文 → 不算並講", st == "ai" and any(x["id"] == "P1" for x in j.bad), str(j.bad))
-    st, j = state("照建議做", p="<!--\n" + _SO_P + "-->\n")
-    check("補洞 S6 提案寫在註解裡 → 不算並講", st == "ai" and any(x["id"] == "P1" and "註解" in x["why"] for x in j.bad), str(j.bad))
-    st, j = state("照建議做", p="")
-    check("補洞 S6 沒有提案那一節 → 不算,講要放在哪一節", st == "ai" and any("## AI 提案" in x["why"] for x in j.bad), str(j.bad))
-    st, j = state("照建議做", head="- [Q1] 使用者 2026-12-02 同意 P1-P3\n")
-    check("補洞 S6 標頭寫歪 → 講同意那一段怎麼寫", st == "ai" and any("同意 P1、P2" in x["why"] for x in j.bad), str(j.bad))
-
-
-def t_choice_clause_ok_reads_quotes():
-    """[補洞 S7] 選擇點認「人確認過」也讀〈需求原話〉:條款在〈出處舉證〉裡核對過、是人說的或人同意過的提案就算(含 --answer 記下的回答);沒核對過、原本就這樣、只是授權的不算。
-    判準來源:派工任務說明甲第 2 項。翻紅釘:不看舉證 → 前兩條紅;只要有舉證列就算 → 後面幾條紅。"""
-    m = _load_lumos_inproc()
-    plan = "Projects/選擇_計劃.md"
-
-    def ok(quotes, claims, p=""):
-        t = _so_plan_text(quotes=quotes, clauses=_SO_PC, claims=claims) + ("\n## AI 提案\n\n" + p if p else "")
-        return m._ChoiceClauseOk(lambda _p: t, list).ok(plan, "S1")
-    said, row = "- [Q1] 使用者 2026-12-02\n  > 最多 70 題\n", "| S1 | 人說的 | Q1「最多 70 題」 |"
-    check("補洞 S7 條款舉證是人說的 → 算確認過", ok(said, row))
-    check("補洞 S7 --answer 照這樣、條款引用那筆 → 算", ok("- [Q1] 使用者 2026-12-02 答 v-00000000 照這樣「70」\n  > 可以啊\n", "| S1 | 人說的 | Q1「可以啊」 |"))
-    check("補洞 S7 人同意過的提案 → 算", ok("- [Q1] 使用者 2026-12-02 同意 P1\n  > 照建議做\n", "| S1 | AI 提案、人同意 | P1「最多問 70 題」 |", _SO_P))
-    check("補洞 S7 ★對照★ 有原話但條款沒舉證 → 不算", not ok(said, ""))
-    check("補洞 S7 ★對照★ 引句裡沒有那個值 → 不算", not ok("- [Q1] 使用者 2026-12-02\n  > 最多幾題都行\n", "| S1 | 人說的 | Q1「最多幾題」 |"))
-    check("補洞 S7 ★對照★ 原本就這樣不是人確認 → 不算", not ok(said, "| S1 | 原本就這樣 | `a.kt`「70」 |"))
-    plain = _SO_PC.replace("[S1]", "[S9]") + "- [S1] 當列題,系統 應 裁決後簽署 [test:t_x]\n"
-    check("補洞 S7 ★對照★ 沒有具體值的條款引概括授權那句當人說的 → 不算", not m._so_confirmed_clauses(_so_plan_text(quotes="- [Q1] 使用者 2026-12-02\n  > 進入無人值守,交給你裁決、簽署\n", clauses=plain, claims="| S1 | 人說的 | Q1「交給你裁決」 |")))
-    for say, body in (("照建議做", "依建議的方式處理"), ("同意", "同意重試"), ("好,照建議做", "依建議的方式處理")):
-        for head in (" 同意 P1", ""):
-            check(f"補洞 S7 ★對照★ 沒有具體值的條款引「{say}」當人說的(標頭{head or '沒寫同意'}) → 不算", not m._so_confirmed_clauses(_so_plan_text(quotes=f"- [Q1] 使用者 2026-12-02{head}\n  > {say}\n", clauses=plain.replace("裁決後簽署", body), claims=f"| S1 | 人說的 | Q1「{say}」 |")))
-    check("補洞 S7 ★對照★ 整筆只是同意、只引其中兩個字 → 不算", not m._so_confirmed_clauses(_so_plan_text(quotes="- [Q1] 使用者 2026-12-02\n  > 照建議做\n", clauses=plain.replace("裁決後簽署", "依建議的方式處理"), claims="| S1 | 人說的 | Q1「建議」 |")))
-    check("補洞 S7 ★對照★ 長回覆只引同意那半句 → 不算", not m._so_confirmed_clauses(_so_plan_text(quotes="- [Q1] 使用者 2026-12-02\n  > 照建議做,另外字要大一點\n", clauses=plain.replace("裁決後簽署", "依建議的方式處理"), claims="| S1 | 人說的 | Q1「照建議做」 |")))
-    def mixed(say, body, quote=None):
-        return bool(m._so_confirmed_clauses(_so_plan_text(quotes=f"- [Q1] 使用者 2026-12-02\n  > {say}\n", clauses=plain.replace("裁決後簽署", body), claims=f"| S1 | 人說的 | Q1「{quote or say.replace(chr(10) + '  > ', '')}」 |")))
-    for say, body in (("好,照建議做,另外字要大一點", "依建議的方式處理"), ("我同意,另外字要大一點", "同意重試"), ("字要大一點。照你建議的方式處理", "依建議的方式處理"), ("你的建議的方式不錯,字要大一點", "依建議的方式處理"),
-                      ("字要大一點,重試次數交給你決定", "失敗時重試"), ("我覺得建議很好,字要大一點", "依建議的方式處理"), ("按照上面的方式,字要大一點", "依建議的方式處理"), ("照建議做\n  > 字要大一點", "依建議的方式處理"),
-                      ("I agree, but make the font bigger", "agree 之後送出"), ("do it as you suggested, with a bigger font", "as suggested 處理"),
-                      ("這樣做就好,字要大一點", "在這樣做完再存檔"), ("我授權,字要大一點", "授權後重試"), ("We mostly AGREE here, bigger font", "agree 之後送出"), ("your plan works, bigger font", "works 之後送出")):
-        check(f"補洞 S7 ★對照★ 同意或授權的話混在長回覆裡「{say}」→ 那一段不當依據", not mixed(say, body), say)
-    for say, body in (("好,照建議做,另外字要大一點", "把字要大一點這件事做好"), ("交給你決定,但是失敗要重試", "失敗時重試"), ("同意之後才能送出", "在按下同意才能送出"), ("依日期排序", "依日期排序"), ("照建議做\n  > 字要大一點", "把字要大一點這件事做好"),
-                      ("失敗時要重\n  > 試三回", "在失敗時處理"), ("按鈕上面放圖示", "在按鈕上面畫圖"), ("照建議做，字要大一點", "把字要大一點這件事做好"), ("交給你決定。失敗要重試", "在失敗時處理")):
-        check(f"補洞 S7 同一筆回覆裡人自己講的需求「{say}」→ 照算", mixed(say, body), say)
-    check("補洞 S7 ★對照★ 長回覆只引同意那段中間兩個字 → 不算", not mixed("照建議做,另外字要大一點", "依建議的方式處理", "建議"))
-    for mark in (",", "\uff0c", "。", "!", "\uff01", "?", "\uff1f", ";", "\uff1b"):
-        check(f"補洞 S7 「{mark}」前面只是同意、後面是需求 → 後面照算", mixed(f"照建議做{mark}字要大一點", "把字要大一點這件事做好"), mark)
-    check("補洞 S7 ★對照★ 條款講的是引句以外的那一段 → 不算", not mixed("字要大一點,失敗要重試", "在失敗時處理", "字要大一點"))
-    check("補洞 S7 ★對照★ 需求本身在講授權、跟條款有別的共用字 → 照算", m._so_confirmed_clauses(_so_plan_text(quotes="- [Q1] 使用者 2026-12-02\n  > 授權失敗要擋下\n", clauses=plain.replace("裁決後簽署", "在授權失敗時擋下"), claims="| S1 | 人說的 | Q1「授權失敗要擋下」 |")) == {"S1"})
-    check("補洞 S7 ★對照★ 概括授權 → 不算", not ok("- [Q1] 使用者 2026-12-02 同意 P1\n  > 交給你裁決\n", "| S1 | AI 提案、人同意 | P1「最多問 70 題」 |", _SO_P))
-    keep = m._so_claims
-    try:
-        def boom(*_a, **_k):
-            raise ValueError("壞掉")
-        m._so_claims = boom
-        import contextlib
-        import io
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            got = ok(said, row)
-        check("補洞 S7 核對時出錯 → 當沒有確認過,不當掉,而且講原因", not got and "ValueError" in err.getvalue() and "沒有人確認過" in err.getvalue(), err.getvalue())
-    finally:
-        m._so_claims = keep
 
 
 def t_kotlin_test_name_chinese_start():

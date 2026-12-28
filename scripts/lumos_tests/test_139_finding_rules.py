@@ -117,8 +117,8 @@ def t_spec_asked_refuse():
                 rc = m.cmd_spec_origin(env, "P_計劃", asked=str(f), quote=reply)
             check(f"選項代號 S2 {nm} → 擋下講原因、計劃不動", rc == 2 and why in e.getvalue() and not o.getvalue() and plan.read_text(encoding="utf-8") == t0, e.getvalue()[-400:])
         f.unlink()
-        check("選項代號 S2 ★邊界★ 20 題、一個選項 400 字照收", all(m._sa_match({}, qs, "a" * len(qs))[1] is None for qs in ([_sa_q(i) for i in range(20)], [{**_sa_q(1), "options": {"A": "字" * 400, "B": "乙"}}])))
-        check("選項代號 S2 回覆超過 400 字 → 不當成代號", "太長" in (m._sa_match({}, [_sa_q(1)], "a" + "," * 400)[1] or ""))
+        check("選項代號 S2 ★邊界★ 20 題、一個選項 400 字照收", all(m._sa_match({"src": None}, qs, "a" * len(qs))[1] is None for qs in ([_sa_q(i) for i in range(20)], [{**_sa_q(1), "options": {"A": "字" * 400, "B": "乙"}}])))
+        check("選項代號 S2 回覆超過 400 字 → 不當成代號", "太長" in (m._sa_match({"src": None}, [_sa_q(1)], "a" + "," * 400)[1] or ""))
         r = run(v, "spec-origin", "P_計劃", "--asked", str(f), "--quote=a", expect_rc=2)
         check("選項代號 S2 題目檔不存在 → 擋下", "JSON 陣列" in r.stderr and plan.read_text(encoding="utf-8") == t0, r.stderr)
         r = _sa_ask(d, v, five, "bbaaa", "--who", "Claude", rc=2)
@@ -168,54 +168,29 @@ def t_spec_asked_material():
 
 
 def t_spec_asked_claims():
-    """[選項代號 S4] 選中的選項可以當「AI 提案、人同意」的依據;沒選的、標成人說的都不算;改選之後以後面那次為準。判準來源:計劃預期值表 S4。
-    翻紅釘:整題所有選項都算同意 → 15 分鐘那條紅;算成人說的 → 人說的那條紅。"""
+    """[選項代號 S4] 選中的選項裡的值不再問,沒選的照問;改選之後以後面那次為準;代號與題號不算人說過的值。判準來源:計劃預期值表 S4。
+    翻紅釘:整題所有選項都算同意 → 15 分鐘那條紅;代號當成人說的字 → AB 那條紅。"""
     import shutil
     cl = "- [S1] 當下單,系統 應 保留 30 分鐘 [test:a]\n- [S2] 當付款,系統 應 保留 15 分鐘 [test:b]\n- [S3] 當退單,系統 應 保留 30 分鐘 [test:c]\n"
-    claims = "| S1 | AI 提案、人同意 | Q2「保留 30 分鐘」 |\n| S2 | AI 提案、人同意 | Q2「保留 15 分鐘」 |\n| S3 | 人說的 | Q2「保留 30 分鐘」 |"
-    d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=cl, claims=claims, table="| S1 | 甲 | 等「30」分鐘 | 甲乙丙丁 |\n| S2 | 甲 | 等「15」分鐘 | 甲乙丙丁 |"))
+    d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=cl, table="| S1 | 甲 | 等「30」分鐘 | 甲乙丙丁 |\n| S2 | 甲 | 等「15」分鐘 | 甲乙丙丁 |"))
     try:
         q = {"question": "沒付款的訂單留多久?", "options": {"A": "保留 15 分鐘", "B": "保留 30 分鐘"}, "now": "A"}
         _sa_ask(d, v, [q], "b")
         j = _so_json(v)
-        check("選項代號 S4 引選中的 → AI 提案、人同意,依據把人的回覆一起留", j["claims"]["S1"]["state"] == "agreed" and j["claims"]["S1"]["basis"] == ["Q2「保留 30 分鐘」", "Q2「b」"], str(j["claims"]["S1"]))
-        check("選項代號 S4 引沒選的 → AI 補的", j["claims"]["S2"]["state"] == "ai" and "原文裡" in j["claims"]["S2"]["why"], str(j["claims"]["S2"]))
-        check("選項代號 S4 標成人說的 → AI 補的(字是 AI 寫的)", j["claims"]["S3"]["state"] == "ai", str(j["claims"]["S3"]))
         check("選項代號 S4 選中的值不再問,沒選的照問", "30" in j["from_agreed"] and "30" not in _so_vals([*j["ask"], *j["rest"]]) and "15" in _so_vals([*j["ask"], *j["rest"]]), str(j["ask"]))
-        out = run(v, "spec-origin", "P_計劃", expect_rc=0).stdout
-        check("選項代號 S4 人讀版也標", "S1 AI 提案、人同意 — Q2「保留 30 分鐘」" in out, out)
         _sa_ask(d, v, [q], "a")
         j = _so_json(v)
-        check("選項代號 S4 改選之後,前一次選的不再算", j["claims"]["S1"]["state"] == "ai" and "30" in _so_vals([*j["ask"], *j["rest"]]) and "15" not in _so_vals([*j["ask"], *j["rest"]]), str(j["claims"]["S1"]))
+        check("選項代號 S4 改選之後,前一次選的不再算", "30" in _so_vals([*j["ask"], *j["rest"]]) and "15" not in _so_vals([*j["ask"], *j["rest"]]), str(j["ask"]))
         m = _load_lumos_inproc()
         pick = lambda text: [m._so_quotes("## 需求原話\n\n- [Q1] 使用者 2026-12-01 答 d-11111111 照這樣\n  > 1:A;2:A\n  (問的是:怎麼辦?)\n  (選項 A:" + text + ")\n  (選項 B:不要)\n  (當時的做法是 A,這一題回的是 A)\n")[1]]
         check("選項代號 S4 代號裡的 1、2 是題號,不算人說過的值", not m._so_human_source(pick("照舊")[0]).has("num", "2"))
         said = lambda text: m._so_quotes(f"## 需求原話\n\n- [Q1] 使用者 2026-12-01\n  > {text}\n")[1]
         check("選項代號 S4 手寫的 cache 照算人說過的字", m._so_human_source(said("cache")).has("word", "cache"))
-        got = m._so_claims(_so_plan_text(clauses="- [S1] 當下單,系統 應 印 2 次 [test:a]\n", claims="| S1 | AI 提案、人同意 | Q1「2 B」 |"), pick("2 B")[0], None, m._so_deadline())["claims"]["S1"]
-        check("選項代號 S4 選中的選項本身長得像代號,照樣可以引", got["state"] == "agreed", str(got))
-        num = lambda text: m._so_claims(_so_plan_text(clauses="- [S1] 當下單,系統 應 印 2 次 [test:a]\n", claims="| S1 | 人說的 | Q1「2 B」 |"), said(text), None, m._so_deadline())["claims"]["S1"]
-        check("選項代號 S4 題號當不了舉證的值;★對照★ 一般的話裡的 2 可以", (num("1 A, 2 B")["state"], num("要 2 B 鉛筆")["state"]) == ("ai", "human"), str(num("1 A, 2 B")))
+        check("選項代號 S4 題號不算人說過的值;★對照★ 一般的話裡的 2 可以", (m._so_human_source(said("1 A, 2 B")).has("num", "2"), m._so_human_source(said("要 2 B 鉛筆")).has("num", "2")) == (False, True))
         check("選項代號 S4 代號後面還有別的話,超過 400 字也照算人說過的值", m._so_human_source(said("1A" + " " * 400 + "最多 77 次")).has("num", "77"))
         _sa_ask(d, v, [{**q, "question": f"第 {i} 件?"} for i in (1, 2)], "ab")
         _has, qs, _bad = m._so_quotes((v / "Projects" / "P_計劃.md").read_text(encoding="utf-8"))
         check("選項代號 S4 登記過的「ab」是代號,不算人說過 AB", not m._so_human_source(qs).has("word", "AB"), str(qs[-1]))
-        for c in ("系統 應 顯示「AB」", "系統 應 再問一次"):
-            got = m._so_claims(_so_plan_text(clauses=f"- [S1] 當下單,{c} [test:a]\n", claims=f"| S1 | 人說的 | {qs[-1]['id']}「ab」 |"), qs, None, m._so_deadline())["claims"]["S1"]
-            check(f"選項代號 S4 登記過的代號不能當「人說的」舉證:{c}", got["state"] == "ai" and "AI 提案、人同意" in got["why"], str(got))
-        asv = lambda way, act="印「※」", val="「※」", get="state": m._so_claims(_so_plan_text(clauses=f"- [S1] 當下單,系統 應 {act} [test:a]\n", claims="| S1 | 人說的 | Q1「bb」 |"), m._so_quotes(f"## 需求原話\n\n- [Q1] 使用者 2026-12-01 答 v-11111111 {way}{val}\n  > bb\n  (問的是:印 ※ 嗎?)\n  (選項 A:印別的)\n  (選項 B:印 ※)\n  (當時的做法是 {'B' if way == '照這樣' else 'A'},這一題回的是 B)\n")[1], None, m._so_deadline())["claims"]["S1"][get]
-        check("選項代號 S4 問的就是那個值:選照這樣 → 那個值算說過;選別的 → 不算", (asv("照這樣"), asv("另有說法")) == ("human", "ai"), str((asv("照這樣"), asv("另有說法"))))
-        check("選項代號 S4 條款沒有值可對時,選了別的、或那一題沒有問值,都不能當「人說的」", (asv("另有說法", "再問一次"), asv("照這樣", "再問一次", "")) == ("ai", "ai"), str((asv("另有說法", "再問一次"), asv("照這樣", "再問一次", ""))))
-        check("選項代號 S4 兩種都講得出下一步:改寫「AI 提案、人同意」", all("AI 提案、人同意" in x for x in (asv("另有說法", get="why"), asv("照這樣", "再問一次", "", "why"))))
-        row = lambda n, key, way: f"- [Q{n}] 使用者 2026-12-0{n} 答 v-11111111 {way}「※」\n  > {key}{key}\n  (問的是:印 ※ 嗎?)\n  (選項 A:印別的)\n  (選項 B:印 ※)\n  (當時的做法是 B,這一題回的是 {key.upper()})\n"
-        two = lambda cite, act, text: m._so_claims(_so_plan_text(clauses=f"- [S1] 當下單,系統 應 {act} [test:a]\n", claims=f"| S1 | 人說的 | {cite} |"), m._so_quotes("## 需求原話\n\n" + text)[1], None, m._so_deadline())["claims"]["S1"]["state"]
-        check("選項代號 S4 選照這樣只讓問的那個值算說過,代號的字面(BB)還是不算", [two("Q1「bb」", x, row(1, "b", "照這樣")) for x in ("印「※」", "顯示「BB」")] == ["human", "ai"], str([two("Q1「bb」", x, row(1, "b", "照這樣")) for x in ("印「※」", "顯示「BB」")]))
-        flip = row(1, "a", "另有說法") + row(2, "b", "照這樣")
-        check("選項代號 S4 先說不要、後來說照這樣:引後面那筆才算,引他說不要的那筆不算", (two("Q1「aa」", "印「※」", flip), two("Q2「bb」", "印「※」", flip)) == ("ai", "human"), str((two("Q1「aa」", "印「※」", flip), two("Q2「bb」", "印「※」", flip))))
-        plan2 = _so_plan_text(quotes="- [Q1] 使用者 2026-12-02 同意 P1\n  > 照建議做\n", clauses="- [S1] 當下單,系統 應 印 2 次 [test:a]\n", claims="| S1 | AI 提案、人同意 | P1「2 B」 |") + "\n## AI 提案\n\n- [P1] Claude 2026-12-01\n  > 2 B\n"
-        check("選項代號 S4 ★對照★ 提案的字長得像代號,照舊算提案", m._so_claims(plan2, m._so_quotes(plan2)[1], None, m._so_deadline())["claims"]["S1"]["state"] == "agreed")
-        got = {n: m._so_claims(_so_plan_text(clauses=f"- [S1] 當下單,系統 應 印 {n} 次 [test:a]\n", claims="| S1 | AI 提案、人同意 | Q1「印一次、共 2 次」 |"), pick("印一次、共 2 次")[0], None, m._so_deadline())["claims"]["S1"] for n in (1, 2)}
-        check("選項代號 S4 選項是 AI 寫的字,照提案的讀法:「一次」不當成說過 1", [got[n]["state"] for n in (1, 2)] == ["ai", "agreed"], str(got))
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

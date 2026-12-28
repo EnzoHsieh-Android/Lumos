@@ -29,6 +29,7 @@ def _nq_plan(quotes=_NQ_HINT, **kw):
 
 # 規格閘那一行的前段與後段,2026-12-27 用改動前的程式印出來照抄(比對「一個字不變」用,不從程式算)
 _NQ_COUNTS = "[spec-gate] 細節出處: 條款 人說的 0/原本就這樣 0/AI 補的 1"
+_NQ_OLD = "[spec-gate] 細節出處: 條款 1 條都沒查(這份用的是舊寫法,那一節不再讀,誰定的請看原文)"      # Projects/預期結果寫是誰定的_計劃 S12:有舊的兩節就只說沒查
 _NQ_TAIL = (";跟改動前那一版比,程式與測試都還沒有改動,沒有測試寫死的值可查;預期值表裡還沒有人確認的值 {n} 題(動工前先問:lumos spec-origin 'P_計劃';只提示不擋;"
             "一般專案沒人回答就停下來等(只停受影響的部分,判不出就當作受影響),標記不等於可以動工)")
 _NQ_QUOTED = ";沒有具體值的決定(順序、失敗怎麼辦)還沒請 AI 列過:lumos spec-origin 'P_計劃' --decisions before;計劃還沒有 ## 用自己的話重述,動工前用自己的話寫目標與要解決的問題"
@@ -43,7 +44,7 @@ def t_new_project_quote_section():
     heads = [ln for ln in txt.splitlines() if ln.startswith("## ")]
     check("S1 〈需求原話〉在〈為什麼〉前面,各一節", heads[:2] == ["## 需求原話", "## 為什麼"] and heads.count("## 需求原話") == 1, str(heads))
     m = _load_lumos_inproc()
-    check("S1 讀起來 0 筆算數、0 筆不算數", m._so_quote_section(txt, m._SO_QUOTE_H2_RE, "Q") == (True, [], []), txt)
+    check("S1 讀起來 0 筆算數、0 筆不算數", m._so_quote_section(txt) == (True, [], []), txt)
 
 
 def t_new_project_quote_section_answer():
@@ -62,7 +63,7 @@ def t_new_project_quote_section_answer():
     sec = txt.split("## 需求原話", 1)[1].split("## 為什麼", 1)[0]
     check("S2 落在〈需求原話〉那一節", all(w in sec for w in ("> A", "第一版要做到哪?", "全做", "不做")), txt)
     m = _load_lumos_inproc()
-    _has, ok, bad = m._so_quote_section(txt, m._SO_QUOTE_H2_RE, "Q")
+    _has, ok, bad = m._so_quote_section(txt)
     q = ok[0] if len(ok) == 1 else {}
     check("S2 讀得出 1 筆算數", (len(ok), bad) == (1, []) and ok[0]["text"] == "A", str((ok, bad)))
     check("S2 題目與兩個選項讀得出來,選中的是「全做」、照這樣", (q.get("asked"), q.get("opts"), (q.get("answer") or {}).get("as_is"))
@@ -70,27 +71,27 @@ def t_new_project_quote_section_answer():
 
 
 def t_spec_origin_empty_quote_reminder():
-    """[沒問到的照列 S4] 有〈需求原話〉、沒有一筆算數的,也沒有〈出處舉證〉:提醒還沒放原話,後面的題數與指令一字不變。
-    翻紅釘:只看標題在不在 → 每一條紅;不算數的把〈AI 提案〉算進來 → 提案那條紅;題數那段一起換掉 → 相等的每一條紅。"""
+    """[沒問到的照列 S4] 有〈需求原話〉、沒有一筆算數的,也沒有舊寫法的兩節:提醒還沒放原話,後面的題數與指令一字不變。
+    翻紅釘:只看標題在不在 → 每一條紅;題數那段一起換掉 → 相等的每一條紅。"""
     head = "[spec-gate] 細節出處: " + _NQ_NONE
     for nm, plan, want in (
             ("只有提示句", _nq_plan(), head + _NQ_TAIL.format(n=0)),
             ("只有提示句,表裡有一個沒人確認的值", _nq_plan(table="| S1 | 一筆 | 最多 70 題 | 使用者 |"), head + _NQ_TAIL.format(n=1)),
             ("寫了 Q1 沒有引用行", _nq_plan("- [Q1] 使用者 2026-12-01\n"), head + "(另有 1 筆不算數)" + _NQ_TAIL.format(n=0)),
-            ("AI 提案那筆缺引用行", _nq_plan() + "\n## AI 提案\n\n- [P1] Claude 2026-12-01\n", head + _NQ_TAIL.format(n=0)),
+            ("還有舊寫法的〈AI 提案〉", _nq_plan() + "\n## AI 提案\n\n- [P1] Claude 2026-12-01\n", _NQ_OLD + _NQ_TAIL.format(n=0)),
             ("整節寫在 HTML 註解裡", _so_plan_text(clauses=_SO_C) + "\n<!--\n## 需求原話\n\n" + _SO_Q + "-->\n", head + "(另有 1 筆不算數)" + _NQ_TAIL.format(n=0))):
         got = _nq_gate(plan)
         check(f"S4 {nm}", got == want, got)
 
 
 def t_spec_origin_empty_quote_unchanged():
-    """[沒問到的照列 S5] 沒有那一節、有一筆算數的原話、有〈出處舉證〉、生效日之前的舊計劃:那一行跟改動前一字不差(對照字串是改動前印的)。
-    翻紅釘:提醒不看〈出處舉證〉→ 舉證那條紅;不看生效日 → 舊計劃那條紅;有原話也提醒 → 原話那條紅。"""
+    """[沒問到的照列 S5] 沒有那一節、有一筆算數的原話、生效日之前的舊計劃:那一行跟改動前一字不差(對照字串是改動前印的);有舊寫法的〈出處舉證〉只說沒查。
+    翻紅釘:看到〈出處舉證〉還說 AI 補的 → 舊寫法那條紅;不看生效日 → 舊計劃那條紅;有原話也提醒 → 原話那條紅。"""
     old = "2026-12-15"
     for nm, plan, want in (
             ("整節刪掉", _so_plan_text(clauses=_SO_C), "[spec-gate] 細節出處: 計劃還沒有 ## 需求原話;把人說過的話逐字放進去,再跑 lumos spec-origin 'P_計劃' 看哪些細節是 AI 補的(只提示不擋)"),
             ("一筆算數的原話", _nq_plan(_SO_Q), _NQ_COUNTS + _NQ_TAIL.format(n=0) + _NQ_QUOTED),
-            ("空的一節,有出處舉證", _nq_plan(claims="| S1 | 原本就這樣 | x |"), _NQ_COUNTS + _NQ_TAIL.format(n=0)),
+            ("空的一節,有舊寫法的〈出處舉證〉", _nq_plan(claims="| S1 | 原本就這樣 | x |"), _NQ_OLD + _NQ_TAIL.format(n=0)),
             ("舊計劃,空的一節", _nq_plan(created=old), _NQ_COUNTS + _NQ_TAIL.format(n=0)),
             ("舊計劃,沒有那一節", _so_plan_text(clauses=_SO_C, created=old), "")):
         got = _nq_gate(plan)
