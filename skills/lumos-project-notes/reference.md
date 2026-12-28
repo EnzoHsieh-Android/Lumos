@@ -1361,6 +1361,19 @@ MOC 是索引筆記，彙整某個主題下的所有相關筆記。
 11. **Verification 巡檢時機**：開工前、commit 圖譜更新前、重大環境/依賴/schema 變更後，跑健康檢查 eval 指令掃 `status: stale` 和過期 `valid_until`
 12. **verified_by 雙向同步**：新增/廢棄 Verification 時，**必須同步**更新對應 Systems 的 `verified_by`；改 Systems 時優先讀 `verified_by` 而非跑 backlinks（backlinks 含 Issues/Sessions 雜訊）
 
+### 另開的工作區掛回來後 git 不認得
+
+症狀：隨身碟沒掛或資料夾搬走的那段時間跑過 lumos，掛回來後 `fatal: not a git repository`。2026-12-28 以前的 lumos 收自己的暫存工作樹時，會把當下資料夾不在的工作區登記一起清掉；更新後不會再發生，已經中的照下面救。先不要跑 `git gc`。
+
+檔案、分支、分支上的提交都還在。下面在主要的那個工作區跑：
+
+1. 借一份新登記：`git worktree add --no-checkout <暫時路徑> <原本的分支>`；原本沒掛分支就寫 `--detach <原本停的提交>`；記不得停在哪就只寫 `--detach`，第 4 步再找。
+2. 接回去：把 `<暫時路徑>/.git` 這個檔蓋到 `<原資料夾>/.git`，刪掉暫時路徑，再跑 `git worktree repair <原資料夾>`。
+3. 重建索引：`git -C <原資料夾> reset`。檔案內容不動，已加入的要自己重新加入。
+4. 撈沒掛分支的提交與加入過的內容：`git fsck --lost-found`。原本沒掛分支的，從列出的 dangling commit 挑出自己的，`git -C <原資料夾> reset <提交>`。列不出來，代表原本停在別的分支或標籤已有的提交、自己沒新增過：跑 `git log --oneline --all`，挑檔案差異最少的那一個（`git -C <原資料夾> diff --stat <提交>`）。
+
+救不回的：操作紀錄、合併或變基做到一半的狀態、那個工作區自己的設定、它的子模組裡沒推送的提交。常放在隨身碟的工作區，平常就用 `git worktree lock <路徑>` 鎖住，git 自己的自動回收也不會清它。
+
 ### 指令怎麼找(別憑記憶,開索引)
 
 **`commands/INDEX.md`**(本 skill 目錄下)是 119 個指令的總目錄:先看「grep 衝動對照表」,再按你正在做的事開十個子檔之一(進場查脈絡 / 動手前算波及 / 寫回圖譜 / 自檢與健康 / 設計審查迴圈 / 代碼審與推送 / 安裝維運 / 自動跑的 / 節點還原 / 資安護欄)。只開需要的那一個;`06-代碼審與推送.md` 很長,先拿擋下訊息的關鍵字在裡面搜。

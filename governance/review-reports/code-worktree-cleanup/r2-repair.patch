@@ -1,0 +1,914 @@
+diff --git a/docs/lumos-toolchain-knowledge/Projects/CSharp檢查閘真的擋_計劃.md b/docs/lumos-toolchain-knowledge/Projects/CSharp檢查閘真的擋_計劃.md
+index 74f439bf32ea33c4e1fbba4381155c50beae6a66..5c0933721bf3611c895febac351d1e75853c1e37 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/CSharp檢查閘真的擋_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/CSharp檢查閘真的擋_計劃.md
+@@ -86,21 +86,21 @@ RETIRE-IF: 治理帳裡新增告警閘的自動放行事件、原因含「整專
+    - `_lint_new_declared` 不動(回合結束檢查也叫它,改寬會讓只有整專案宣告的專案在回合結束時拿到「這回合改的副檔名沒有對應的檢查工具宣告」這句錯話);`lint-new --diff` 與推送判定那條路(`_lint_new_verdict`、`_lint_new_tools`)的「有沒有宣告」另用 `_lint_new_declared(repo_root) or 整專案宣告檔有任何命令` 判。回合結束檢查對只有整專案宣告的專案照舊回「沒有宣告」(`no-config`),這是現況、不改。
+    - 整專案宣告檔不是合法 JSON 或頂層不是物件:`lint-check` 照 `.lumos/lint.json` 壞掉時的既有處理(退出碼 2、`--json` 同形狀);新增告警閘只把整專案這一段記成一筆 `env`(`detail`「整專案命令:.lumos/lint-project.json 讀不了」),`.lumos/lint.json` 的檔案命令照跑——新加的選配檔壞掉,不該連帶停掉別的語言原本在跑的檢查。
+    - `lint-check` 與健檢印問題時,標頭寫明是哪一支宣告檔(現在三處標頭與健檢兩處都寫死 `.lumos/lint.json`);只有整專案宣告檔的專案,綠勾那句寫 `.lumos/lint-project.json`。
+    - `_lintproject_validate` 判「有沒有檔案佔位」時呼叫既有的 `_lint_gate_covers(cmd)`,自己不寫檔案佔位的字面(有一支測試守著「只有名單內的函式可以提到檔案佔位字面」)。
+ 2. **新增告警閘跑整專案命令**(只在 `_lint_new_tools`,即 `lint-new --diff` 與推送判定;回合結束檢查那條路不讀整專案宣告檔):
+    - `_lint_new_tools` 在檔案命令跑完之後,呼叫新函式 `_lint_new_run_projects(repo_root, proj, ctx, cfg, out, budget_end)`。`proj` 是整專案宣告;`ctx` 帶 `base_ref`、`head_ref`、改名對照 `pairs`、`base_files`、`head_files`(都是 `_lint_new_tools` 手上已有的),另加 `deleted`(這次刪掉的檔的舊路徑)。`_lint_new_run_cmds` 的簽名與回合結束檢查那個呼叫端都不動。
+    - 觸發:某個副檔名的整專案命令,在「要掃的檔」或「這次刪掉的檔」裡有那個副檔名時才跑(刪掉一支檔害沒改的檔編不過,跟改簽章是同一種事)。哪支檔屬於哪個副檔名用既有的 `_lint_new_cmd_targets` 判(把整專案宣告餵給它,跟檔案命令同一套),不另寫比副檔名的程式;刪掉的檔在現在那一版讀不到內容,只照檔名的副檔名判。`_lint_new_changed_files` 現在遇到刪除直接跳過,改成另外回傳刪除清單(它的既有回傳值不變,多一個選填的收集參數)。「沒有要掃的檔」與「這次改動的副檔名沒有對應的檢查工具宣告」兩個早退,在有整專案命令要跑時都不早退。
+    - 順序:先改動前、再現在;一次只取出一棵樹,用完收掉再取下一棵(磁碟峰值一棵樹加一份建置輸出,位置是系統暫存資料夾)。起點是空樹時不跑改動前那一邊。同一個副檔名有多條命令時,同一棵樹裡照宣告順序逐條跑,每條命令各有自己的空報告資料夾。
+    - 時間(判法跟檔案命令相同,不另立一套):每條命令在每一邊開跑前(取出之後)看一次剩餘預算,取出之前也看一次;不足 `per_cmd_floor_sec` 就不跑、那條記 `budget`(擋)。開跑後逾時記 `env`(自動放行)。兩種的 `detail` 都寫「可調 lint_new.budget_sec」。`_cl_say_lint_next`(擋下後印下一步的那支)對 `budget` 多印一行同樣的指引。
+    - **一條命令在任一邊記了 `env`,它就到此為止**:另一邊不再跑它、不再替它記別的(跟檔案命令「一邊失敗就整條記環境類」相同)。否則第一邊逾時用光預算、第二邊會被判成 `budget` 而擋下,跟「逾時是自動放行」矛盾。
+-   - 取出:`_isolated_worktree(repo_root, <那一版>, prefix="lumos-lintproj-", sweep_repo=repo_root)`;命令的執行目錄是那棵樹的根。`_isolated_worktree` 本身補一處:建樹那一步被例外打斷時(現在只刪暫存資料夾),多跑一次 `git worktree remove -f -f <樹>` 與 `git worktree prune`——建到一半被殺的樹,登記會留著「初始化中」的鎖,單一個 `--force` 與 `prune` 都收不掉(實測;資料夾先刪掉再跑 `remove -f -f` 也收得掉)。這個補強對它既有的使用者也生效(只在例外路徑多兩個 git 呼叫),說明寫進那支函式的家 [[Systems/guard-kill]]。
++   - 取出:`_isolated_worktree(repo_root, <那一版>, prefix="lumos-lintproj-", sweep_repo=repo_root)`;命令的執行目錄是那棵樹的根。`_isolated_worktree` 本身補一處:建樹那一步被例外打斷時(現在只刪暫存資料夾),多跑一次 `git worktree remove -f -f <樹>` 與整批清理(2026-12-28 起拿掉整批清理,只解除自己那一筆,見 [[Systems/暫存工作樹收尾]])——建到一半被殺的樹,登記會留著「初始化中」的鎖,單一個 `--force` 與 `prune` 都收不掉(實測;資料夾先刪掉再跑 `remove -f -f` 也收得掉)。這個補強對它既有的使用者也生效(只在例外路徑多兩個 git 呼叫),說明寫進那支函式的家 [[Systems/guard-kill]]。
+    - 開程序:用既有的 `_kill_run(命令, 樹的根, 逾時)`,不用 `_lint_spawn`、不替它加參數。`_kill_run` 已經做到這一層要的每一件事:開在自己的程序群組、登記進 `_KILL_RUN_LIVE`(第二個終止訊號強制結束前會照這張表收程序群組)、逾時與 `KeyboardInterrupt` 時整組強殺、回傳輸出尾段與有沒有逾時。命令字串包成 `( <命令> ) </dev/null`(標準輸入接空裝置,建置工具不會卡在等輸入)。
+    - 中斷:整段 `_lint_new_run_projects` 包在既有的 `_situation_rule_signals(force_rc=130, debounce=2.0)` 裡(不另寫處理器):第一個 SIGTERM、SIGHUP、Ctrl-C 轉成 `KeyboardInterrupt`——它不是 `Exception`,推送判定外層那個「出例外就放行」的 `except Exception`(`_codeloop_lint_new_step`)接不到,所以被中斷不會變成放行;第二個訊號強制結束,離開碼 130(預設的 2 會被推送前掛鉤當成「工具出錯、放行」);兩秒內連到的同號訊號算同一個(對話工具逾時常在幾毫秒內送兩個)。
+    - 佔位:`{LINT_SARIF_DIR}` 換成那條命令那一邊專屬的空資料夾,`{LUMOS}` 照〈用詞〉,都加 shell 引號;辨認與替換照檔案命令換 `{LINT_SARIF_OUT}` 的同一種做法(字面替換加 shell 引號),不另寫解析器。
+    - 讀報告:一條命令跑完就讀它的資料夾:`*.sarif` 照檔名順序一份一份讀,每份解析完立刻過濾、丟掉其餘再讀下一份。解析抽成共用函式 `_lint_sarif_claims(data, root, skip_levels=(), split_suppressed=False)`(`_lint_run_and_parse` 原本的解析段搬過去;它不帶新參數呼叫,行為不變)。每條結果多帶一個 `level`:讀 SARIF 結果的 `level`,沒寫就當 `warning`(2.1 與 1.0 的預設都是它)。整專案命令傳 `skip_levels=("note", "none")`(範圍 5)與 `split_suppressed=True`(範圍 4)。過濾後留三種:①落在要掃的檔的結果;②`error` 級、落在不是這次改到的檔的結果(測試路徑也留:編不過不分是不是測試;不分副檔名:Razor 頁面的錯誤報在 `.cshtml`、`.razor`,套件與專案檔的錯誤報在 `.csproj`);③`error` 級、沒有檔案位置的結果(真的編譯器對「找不到原始檔」「沒有進入點」不給位置;檔名欄寫「(專案層級,沒有檔案位置)」、訊息裡取出樹的路徑先拿掉,當連帶的編譯錯誤比)。整專案命令這條路解析出來的訊息,不論有沒有位置,取出樹的路徑都先拿掉再截字。解析函式多一個只有整專案命令會給的參數 `locless=True`,檔案命令照舊不收沒有位置的結果。
+    - 對檔:現在那一邊照現在路徑;改動前那一邊照舊路徑對回現在路徑(用 `pairs`)。指紋照舊用兩份快照內容算。同一副檔名多條命令的結果併在一起比(同一條結果被兩條命令各報一次時,兩邊都各多一次,差集不變)。
+    - **連帶的編譯錯誤**(②那一種):改了或刪了一支檔,沒改到的另一支檔編不過——錯誤落在沒改的檔上。這一組另外比:身分用(規則代號、檔路徑、訊息文字)算(那些檔不在快照裡,不讀內容),現在比改動前多出來的算新增告警(照擋、照樣能逐筆放行)。**統一規則(代碼審第二輪改)**:現在那一版的 `error` 一律進比對,只有改動前的報告裡同一條也在才抵掉——不看涵蓋清單列了沒、不看落在哪種副檔名的檔、不看有沒有位置;起點是空樹(改動前那邊沒跑)或改動前那邊一份報告都沒有時,全算新增。原本逐情況判「比不比得出來」(兩邊清單都列到才比、兩邊都有報告才比、這次才新增又不掃的檔不比),連兩輪代碼審各從一種沒列到的情況把編不過的提交判成乾淨,所以改成證明不了改動前就在的一律算新增。代價:上游專案在改動前編不過、下游專案因此沒被編到,這次修好上游後下游原有的錯誤會被算成新增(要逐筆放行或一起修)。例外只有一種:改動前沒有任何報告、現在那邊也沒有涵蓋清單時,整條命令照舊記成環境類(沒檢查到)。`warning` 級的連帶告警不比(〈不做〉)。改動前那一邊的路徑照改名對照換成現在的路徑,對照表收這次所有改到的檔(含不掃的測試檔)。**觸發**:這次改到、刪掉的檔、改名前的舊路徑裡有那個副檔名就跑整專案命令(`.cs` 改名成別的副檔名等於專案少一支原始檔),不掃的檔(測試路徑底下的)也算——只改測試檔也可能讓測試專案編不過。整專案宣告檔讀不了時,這次有任何改動就記一筆環境類,不回「沒有要掃的檔」。
+    - 記錄:兩邊都跑完(起點是空樹時只有一邊)的命令記進判定結果的 `ran`(混合宣告時不會被誤判成「一條都沒跑」)。
+    - 記 `env` 的情況(`detail` 以「整專案命令」開頭,帶原因與 `_kill_run` 回傳的輸出尾段最後一行非空白文字,經 `_kill_esc`、截到 200 字):整專案宣告檔讀不了、建不出工作樹(帶 `wt.err`)、開不了程序、開跑後逾時、現在那一邊沒有任何 `*.sarif`、任一邊有一份報告解析不了。命令的離開碼閘不看(建置成敗由轉接指令自己看、寫進報告,見範圍 6)。自動放行的理由句在有這種 `env` 時加一段「其中整專案命令 N 條」。報告不套大小上限(`_LINT_SARIF_MAX_BYTES` 只管回合結束檢查;推送前閘套上限會讓大型專案超限就自動放行)。
+    - 改動前那一邊沒有任何 `*.sarif`:不當場記、照樣去跑現在那一邊,跑完才判(「任一邊記了 `env` 就到此為止」指的是逾時、開不了程序、報告解析不了這幾種當場就知道的失敗)。現在那一邊有涵蓋清單 → 不記 `env`,交給範圍 3(改動前就存在的檔都判成沒檢查到;這次才新增的檔照樣比);現在那一邊沒有涵蓋清單 → 記 `env`。
+    - 留帳:判定結果的 `events`(推送判定會把它寫進治理帳的那一欄,每筆是種類加說明)在 `uncovered` 不空時加一筆 `("uncovered", "N 支")`、`suppressed_new` 不空時加一筆 `("suppressed-new", "N 條")`;兩種都不加進 `_LINT_NEW_COUNTED_KINDS`(那張表數的是「放行了幾次」,這兩種是提醒不是放行)。
+diff --git a/docs/lumos-toolchain-knowledge/Projects/代碼審修正關卡_計劃.md b/docs/lumos-toolchain-knowledge/Projects/代碼審修正關卡_計劃.md
+index bb0f0eb4ea89b1454eaab43516c5c0833513a04f..a8255a87da6d3441ee59fcf0fa70274ebe4d9349 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/代碼審修正關卡_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/代碼審修正關卡_計劃.md
+@@ -130,21 +130,21 @@ REVISIT:2026-10-30 第 2 步上線滿兩週左右,用 `lumos gov --stats` 的修
+ 
+ ### 中斷與殘骸
+ 
+ - `_kill_run` 在等子行程時收到任何中斷(Ctrl-C 等),先砍掉整個子行程群組再往上丟(現在只有逾時才砍,第 1 輪審查實測 Ctrl-C 後測試子行程變孤兒、而它的資料夾已被刪)。合約測試閘、規格閘、guard kill 也用它,行為只多「被中斷時收乾淨」(第 2 輪審查查過三處呼叫者,不衝突)。
+ - `fix-check` 執行期間把 SIGTERM 轉成跟 Ctrl-C 一樣的例外,讓收工作樹的 finally 跑得到;結束時還原原本的處理方式。專案裡目前沒有訊號處理的先例(第 2 輪審查查過),這是第一個。
+ - 被 SIGKILL 這種收不到的砍法時一定會留殘骸。共用工作樹函式在建暫存資料夾之後、`git worktree add` 之前,先在暫存資料夾寫一個標記檔(行程編號與建立時間);呼叫端可以要求開頭先掃殘骸(修正關卡要求,guard kill 不要求、行為不變):掃 `git worktree list --porcelain`,兩邊路徑都先取實際路徑再比(macOS 的暫存資料夾 `/var/...` 跟 git 印的 `/private/var/...` 是同一個),只認「位在系統暫存資料夾底下、資料夾名以修正關卡前綴開頭」的;標記檔的行程還在的不動(行程編號被重用就保守地當成還在);沒有標記檔的,資料夾修改時間超過 24 小時才清(標記檔寫之前那一瞬間被看到、或是別的工具建的,都不會被誤刪)。清法:`worktree remove --force`、刪資料夾、`worktree prune`。
+ - 被砍的那一次不會有治理帳事件(耗時統計只算跑完的,這點寫進統計段的說明)。
+ 
+ ### 共用的隔離工作樹
+ 
+-- 把 `cmd_guard_kill` 裡「暫存資料夾 + `git -C <在哪建> worktree add --detach <路徑> [<提交>]` + finally 收掉(`worktree remove --force`、刪資料夾、`worktree prune`)」抽成一個共用函式(with 區塊),參數:在哪個 repo 建(guard kill 傳平台所在 repo 的頂層,照它現在的 `-C`)、檢出哪個提交(空的就不帶,照 guard kill 現在 `ghead` 為空時的寫法)、資料夾前綴、要不要保留(`--keep-worktree`;保留時照 guard kill 現在印出路徑的方式)、開頭要不要掃殘骸、標記檔。`worktree add` 失敗時不丟例外、回傳失敗原因,呼叫端自己決定(guard kill 照現在記成 error 繼續下一個平台;修正關卡判這項不過)。函式只管 repo 頂層;平台根的子路徑由呼叫端自己接。
++- 把 `cmd_guard_kill` 裡「暫存資料夾 + `git -C <在哪建> worktree add --detach <路徑> [<提交>]` + finally 收掉(`worktree remove --force`、刪資料夾、整批清理;整批清理 2026-12-28 起拿掉,見 [[Systems/暫存工作樹收尾]])」抽成一個共用函式(with 區塊),參數:在哪個 repo 建(guard kill 傳平台所在 repo 的頂層,照它現在的 `-C`)、檢出哪個提交(空的就不帶,照 guard kill 現在 `ghead` 為空時的寫法)、資料夾前綴、要不要保留(`--keep-worktree`;保留時照 guard kill 現在印出路徑的方式)、開頭要不要掃殘骸、標記檔。`worktree add` 失敗時不丟例外、回傳失敗原因,呼叫端自己決定(guard kill 照現在記成 error 繼續下一個平台;修正關卡判這項不過)。函式只管 repo 頂層;平台根的子路徑由呼叫端自己接。
+ - 第 2 輪審查查到現在沒有測試釘住 guard kill「`worktree add` 失敗」與「多平台路徑」兩條,抽函式前先補這兩條測試,再抽(先綠、抽完照綠)。
+ 
+ ### `lumos loop next` 的提醒與記帳範本(第 1 步)
+ 
+ - 代碼審迴圈、審查帳最新一輪的載體席有要修正紀錄的折入發現,而且治理帳找不到符合下列全部條件的 `fix-check` 事件 → 在輸出加一行提醒與要敲的指令(指令裡的編號與輪次照 shell 規則加引號;`--json` 多一個 `fix_check` 欄位):kind `passed`、`loop` 與 `round` 相同、`record_sha256` 等於現在那份修正紀錄檔的 sha256、事件的 `head_sha` 跟現在的 `HEAD` 之間沒有簿記檔以外的檔案改動(`git diff --no-renames --name-only -z`;那個提交已經不存在也算有改動)。不管這次判到哪個狀態(`plant-canary`、`gate-pending`、`converged`、`cap-reached`、`escalate`)都印——★到上限那條路尤其要印★:最後一輪的修補沒有下一輪審查會看到,推之前跑一次修正關卡是唯一的機械檢查。修正紀錄檔不存在也印(提醒裡說要先寫、附 `--record-template` 指令)。
+ - 第 2 輪起,`loop next` 給的載體席記帳範本多帶 `--regression-set <id串|none>`。
+ - 狀態、回傳碼都不變;設計審迴圈不印。
+ - 讀治理帳:新寫一支讀函式,逐行先用字串預篩含 `"fix-check"` 的行再交給 `_drift_jsonl_parse`,壞行跳過(本 repo 治理帳約 16MB,第 1 輪審查實測預篩掃一遍約 0.1 秒)。
+ 
+ ### `canary record --regression-set`(第 1 步)
+diff --git a/docs/lumos-toolchain-knowledge/Projects/代碼審修正關卡第0步_計劃.md b/docs/lumos-toolchain-knowledge/Projects/代碼審修正關卡第0步_計劃.md
+index f3bc449c07c6e8a02dcd73f543acb75daf0151b9..abda725ceebe6c7e7fc3bd967f5a30a1d97e54b9 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/代碼審修正關卡第0步_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/代碼審修正關卡第0步_計劃.md
+@@ -91,21 +91,21 @@ REVISIT:2026-10-20 上線滿兩週左右,從治理帳與審查帳數:跑了幾
+ 名字:頂層的 `fold-check` 已經是設計審「折完看前後矛盾」的指令,所以放在 `loop` 底下叫 `fix-check`。`--repo` 照 `loop status` 的寫法。
+ 
+ 執行順序(便宜的先做,失敗就不必建樹):⓪迴圈編號與輪次的字元檢查 → `LUMOS_SKIP_FIX_CHECK=1` 就在這裡記 `skipped-env`、回 0 → ①其餘便宜的先決條件 → ②記下 `HEAD` 的 40 碼當**修正後** → ③清殘骸 → ④建樹與樹的準備、樹裡的先決條件 → ⑤逐項驗 → ⑥記帳、收樹。`--record-template` 只做⓪與「迴圈與輪次存在」,不建樹。
+ 
+ 先決條件(任一不成立回 2、印原因、不寫治理帳事件):
+ - 迴圈編號是 `code-` 開頭;迴圈編號與輪次都不含 `/`、`\`、`..`、控制字元(要拼進檔名);審查帳找得到這一輪的載體席。要修正紀錄的折入發現是 0 條 → 印「這輪沒有要修正紀錄的折入,不用跑」回 0、不寫事件。
+ - 修正紀錄讀得到、是合法 JSON(解析深度過深、形狀不對都回 2)、`base` 轉得成存在的提交。
+ - 樹建得起來(建不起來回 2,附 git 的原因)。
+ - 樹裡的設定讀得懂:樹裡的 `.lumos/config.json` 先自己用 JSON 讀一次、頂層要是物件(`load_platforms` 讀到壞 JSON 不丟例外、會退回單平台預設,所以要自己先判),再呼叫 `load_platforms(樹)`,丟任何例外都回 2 並附原因(合法 JSON 但寫錯的設定——兩個平台沒寫預設平台、預設平台不在清單裡、`root` 是 null——都會在這裡丟,第 0 步第 3 輪實測)。
+ 
+-清殘骸:新寫一支(`_lint_new_clean_stale` 只清 repo 底下的 `.lumos/lintbase-*`、不碰工作樹,只借它「同前綴、超過 `_LINT_NEW_STALE_SEC` 就清」的規則):系統暫存資料夾(`tempfile.gettempdir()`)裡修正關卡前綴、修改時間超過一天的資料夾,底下是工作樹的先 `git worktree remove --force` 再刪資料夾,最後 `git worktree prune`;`worktree remove` 失敗(多半是別的 repo 留下的、這個 repo 不認得)就直接刪資料夾,那個 repo 自己下次 `prune` 會清掉登記;比對前兩邊路徑都先取實際路徑。放在共用工作樹函式裡當選項,只有修正關卡打開。
++清殘骸:新寫一支(`_lint_new_clean_stale` 只清 repo 底下的 `.lumos/lintbase-*`、不碰工作樹,只借它「同前綴、超過 `_LINT_NEW_STALE_SEC` 就清」的規則):系統暫存資料夾(`tempfile.gettempdir()`)裡修正關卡前綴、修改時間超過一天的資料夾,底下是工作樹的先 `git worktree remove --force` 再刪資料夾,最後整批清理登記(2026-12-28 起改成只解除自己那幾筆,見 [[Systems/暫存工作樹收尾]]);`worktree remove` 失敗(多半是別的 repo 留下的、這個 repo 不認得)就直接刪資料夾,那個 repo 自己下次 `prune` 會清掉登記;比對前兩邊路徑都先取實際路徑。放在共用工作樹函式裡當選項,只有修正關卡打開。
+ 
+ 建樹:用共用函式在系統暫存資料夾建一棵檢出修正後的隔離工作樹(下稱**樹**),整次的測試都在樹裡跑,跑完一定收掉;主工作目錄只讀審查帳、治理帳、派工單與修正紀錄,跑的期間別的會談改檔、提交都不影響這次結果——例外是連回主工作目錄的依賴資料夾(見〈樹的準備〉),經由它載到的檔案跟著主工作目錄當下的內容走。
+ 
+ 樹的準備(順序照下列):
+ - 設定檔:主工作目錄有 `.lumos/config.json`、樹裡沒有(設定檔沒進版控,本機 18 個專案裡有 2 個是這樣)時,先建樹裡的 `.lumos/` 資料夾,再只複製內容(不帶檔案模式)進去,輸出說一句;樹裡有、而主工作目錄那份跟提交裡的不一樣(有沒提交的設定改動)時,輸出說「這次用提交裡那份設定」。
+ - 平台根檢查(只印、不改設定):每個平台的平台根取實際路徑後,判它是不是「釘得住的平台」——在樹的實際路徑底下,而且是樹頂本身或在提交裡是一般資料夾(`git ls-tree` 的類型是 tree;子模組、符號連結、沒進版控的資料夾、repo 外的相對路徑、絕對路徑都不是)。不是的,輸出說「平台 X 釘不住版本:原因」。只有紀錄裡的測試用到它時才影響判定(第 3 項),合約測試碰到它時見第 5 項;用不到就只是一行說明——本機 `pos-ios` 那個沒進版控的平台資料夾,只要修正不碰它就照常驗(第 0 步第 2 輪實例)。
+ - 依賴資料夾:預設連——repo 頂與每個釘得住的平台根各用 `_lint_link_deps` 把 `node_modules`、`.venv`、`venv` 連回主工作目錄的同一位置(照新增告警閘;不連的話 Node 專案的 `npx jest` 在樹裡找不到依賴,會自己上網抓最新版來跑,結果不可信也違反不連網——第 0 步第 2 輪依 npm 官方文件與兩個消費專案的設定指出)。設定 `fix_check.link_deps: false` 才不連(值不是布林就用預設並警告;設定讀取照 `_lint_new_config` 的寫法)。連了的代價:Node 多套件專案的其他套件、Python 可編輯安裝會載到主工作目錄的程式(第 0 步第 1 輪實測)——所以主工作目錄有沒提交的改動時,輸出另加一句「依賴資料夾連回主工作目錄,這幾支沒提交的改動可能被樹裡的測試載到」。
+ 
+ 只印提醒、不擋:主工作目錄有已受版控的改動沒提交(`git status --porcelain -z`,改名條目兩個路徑都列)→ 印「這次驗的是提交裡的版本,工作目錄這幾支沒提交的改動不算」列前幾支(同一個 repo 常有別的會談的改動,所以不擋;修正忘了提交時,`fixed` 的檔多半會判「沒改動」)。
+ 
+@@ -119,21 +119,21 @@ REVISIT:2026-10-20 上線滿兩週左右,從治理帳與審查帳數:跑了幾
+ 另外(只印):這一輪不是第一輪、載體席沒有 `regression_set` 這個欄位(看欄位在不在,空清單=判過沒有)→ 印一行提醒下一輪記帳時要帶。
+ 
+ 記帳與跳過:
+ - 跑完逐項驗(過或不過)用 `_gate_event_or_warn` 寫一筆治理帳:閘名 `fix-check`(加進 `_KNOWN_GATES`)、`hard=False`、kind 過 `passed`、不過 `warned`(不擋的閘的用字)、跳過 `skipped-env`;`head_sha`=修正後的 40 碼;`extra` 放 `loop`、`round`(名稱與型別同審查帳)、`record_sha256`、`secs`(浮點)、`failed_items`(不過的項目代號清單)、`token`(每次跑的隨機碼)。
+ - 治理帳讀端(`cmd_gov` 的轉換)對 `fix-check` 事件吐出 `token` 與上面這些欄位(去重鍵本來就含 `token`,轉換沒吐它,同一個提交連跑兩次同結果會被折成一筆);`_GOV_FIELD_TYPES` 補 `record_sha256`、`secs`(整數與浮點)、`failed_items`、`head_sha`——這張型別表是治理帳讀端讀的所有帳共用(第 0 步第 1 輪審查掃過本機全部帳,沒有型別衝突),實作時加之前再掃一次,不得讓任何既有行從型別對變成型別不對。
+ - `_gate_event_or_warn` 的 `note` 放一句結果摘要(過幾項、不過哪幾項)。它回的不是 `True` 時(沒有 `docs/` 回 `None` 而且不印;寫入失敗回 `False` 並印警告),輸出另加一句「這次結果沒記到帳,`loop next` 會一直提醒」。
+ - `LUMOS_SKIP_FIX_CHECK=1`:在⓪之後判,不驗、回 0、記一筆 kind `skipped-env`(帶迴圈編號與輪次;迴圈與輪次在審查帳找不到也照記,記的是使用者給的字串)。
+ 
+ ### 共用函式(兩支)
+ 
+-- **隔離工作樹**:把 `cmd_guard_kill` 裡「暫存資料夾 + `git -C <在哪建> worktree add --detach <路徑> [<提交>]` + finally 收掉(`worktree remove --force`、刪資料夾、`worktree prune`)」抽成 with 區塊用的共用函式,參數:在哪建(`git -C` 的目錄)、檢出哪個提交(空的就不帶)、資料夾前綴、要不要保留;給出 (樹的路徑或空, 失敗原因)——`worktree add` 失敗時不丟例外,原因照 guard kill 現在的截法(標準錯誤去頭尾空白取前 120 字)。內部管兩層:暫存資料夾與它底下的樹;要保留時兩層都留,「現場保留」那句由呼叫端印(guard kill 在 `--json` 時印到標準錯誤,`t_guard_kill_json_purity` 釘著;共用函式自己不印)。guard kill 照現在的寫法傳平台根、測試在樹的最上層跑、失敗記成 error 繼續下一個平台、`--keep-worktree` 時保留並印路徑——行為一點不改。抽之前先補兩條現在沒被測試釘住的行為(`worktree add` 失敗、多平台時在哪建樹與在哪跑測試),先綠、抽完照綠。
++- **隔離工作樹**:把 `cmd_guard_kill` 裡「暫存資料夾 + `git -C <在哪建> worktree add --detach <路徑> [<提交>]` + finally 收掉(`worktree remove --force`、刪資料夾、整批清理;整批清理 2026-12-28 起拿掉,見 [[Systems/暫存工作樹收尾]])」抽成 with 區塊用的共用函式,參數:在哪建(`git -C` 的目錄)、檢出哪個提交(空的就不帶)、資料夾前綴、要不要保留;給出 (樹的路徑或空, 失敗原因)——`worktree add` 失敗時不丟例外,原因照 guard kill 現在的截法(標準錯誤去頭尾空白取前 120 字)。內部管兩層:暫存資料夾與它底下的樹;要保留時兩層都留,「現場保留」那句由呼叫端印(guard kill 在 `--json` 時印到標準錯誤,`t_guard_kill_json_purity` 釘著;共用函式自己不印)。guard kill 照現在的寫法傳平台根、測試在樹的最上層跑、失敗記成 error 繼續下一個平台、`--keep-worktree` 時保留並印路徑——行為一點不改。抽之前先補兩條現在沒被測試釘住的行為(`worktree add` 失敗、多平台時在哪建樹與在哪跑測試),先綠、抽完照綠。
+ - **一批測試逐支判**:規格閘的條款測試(`_spec_gate_run_clauses`)、相依回歸(`_spec_gate_regress`)、推送前那段(`_spec_gate_push_one`)三處,都是「`_run_bound_tests` 跑一批 → 每支用 `_ran_count`、`_spec_gate_declared`、`_spec_gate_verdict` 判」,手寫了三份。抽成一支 `_spec_gate_judge_items(根, 測試清單, per_prof, loose_for)`,回 (逐支結果, 跑不起來的原因)——逐支結果帶 (編號, 平台, 方法, 紅綠弱, 原因, 失敗細節);失敗細節=`_run_bound_tests` 回傳那筆結果裡的細節欄(第 5 個值,不是另外收的輸出尾巴),相依回歸的紅字面用的是它,所以兩個都要回。聚合、印出、跑不起來時的處理都留在三個呼叫端,不進共用函式;三處印出來的字面不變。`per_prof` 照呼叫端現在的取法(從 `load_platforms` 的平台設定取 profile 名),`loose_for` 從 `_platform_test_index` 的回傳取——解構它要剛好六個值(既有守衛測試 `t_platform_index_consumers_drift_guard` 會檢查)。修正關卡在樹裡自己取。
+ - **測試名解析成平台與方法、判在不在索引裡**:從 `_bound_tests_for_diff` 把「`[test:名]` → `resolve_test_refs` → 白名單 → 索引裡有沒有(real/fake/dangling)」那段抽成共用函式,推送前合約測試閘與修正關卡第 3 項都用它;推送前那道閘的判定不變。
+ 
+ ### `lumos loop next` 的提醒與記帳範本
+ 
+ - 代碼審迴圈、審查帳最新一輪的載體席有要修正紀錄的折入發現,而且治理帳找不到符合下列全部條件的 `fix-check` 事件 → 在輸出加一行提醒與要敲的指令(編號與輪次照 shell 規則加引號;`--json` 多一個 `fix_check` 欄位):kind `passed` 或 `skipped-env`(跳過也算處理過,印一行「這輪修正關卡已跳過」而不是提醒)、`loop` 與 `round` 相同、`passed` 的還要 `record_sha256` 等於現在那份修正紀錄檔的 sha256、事件的 `head_sha` 是 40 碼十六進位(不是就當作無效——治理帳可以被手寫,型別不對不能讓它當掉)而且 `_codeloop_record_valid_ex(repo, 事件的 head_sha, 現在的 HEAD)` 判有效(同一個提交,或是祖先而且中間只動了簿記檔——跟代碼審留痕失不失效同一套;判不了也當作無效)。不管這次判到哪個狀態都印,到上限那條路尤其要印(最後一輪的修補沒有下一輪審查會看到)。修正紀錄檔不存在也印,附 `--record-template` 指令。提醒行印在 `[cap-hint]` 那段之前;`--json` 的 `fix_check` 欄位形狀:`{"status": "needed"|"passed"|"skipped", "round": 輪次, "cmd": 要敲的指令}`(沒有要修正紀錄的折入時不出這個欄位)。「這一輪有沒有要修正紀錄的折入」跟 `fix-check` 用同一支函式判。
+ - 第 2 輪起,`loop next` 給的載體席記帳範本(`disposal_cmd`,只在 `--json` 輸出裡)多帶 `--regression-set <id串|none>`。既有測試 `t_loop_next_disposal_cmd_actually_runs` 只跑第 1 輪、碰不到這個佔位,所以另寫一支:先記第 1 輪、取第 2 輪範本、填 `none`、真跑要成功(S8)。提醒行本身文字模式與 `--json` 兩條輸出都要接(文字模式只印選定的鍵)。
+ - 狀態、回傳碼都不變;設計審迴圈不印。
+ - 讀治理帳:新寫一支讀函式,以位元組逐行預篩含 `"fix-check"` 的行,留下的行接起來整批交給 `_drift_jsonl_parse`(它吃整份位元組、壞行自己跳過)(本 repo 治理帳約 16MB,預篩掃一遍約 0.1 秒,第 1 輪審查量)。
+ 
+diff --git a/docs/lumos-toolchain-knowledge/Systems/暫存工作樹收尾.md b/docs/lumos-toolchain-knowledge/Systems/暫存工作樹收尾.md
+index 0e577e462385cb5e1a441b8ba2ef6bf4bcea6d3c..daac060d4cba0901cec974d7252e2cc4ea28a27a 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/暫存工作樹收尾.md
++++ b/docs/lumos-toolchain-knowledge/Systems/暫存工作樹收尾.md
+@@ -1,45 +1,51 @@
+ ---
+ type: system
+ status: done
+ created: 2026-12-28
+ updated: 2026-12-28
+ responsibility: 暫存工作樹怎麼開、怎麼收、怎麼認出是自己的,使用者的登記被清掉怎麼救,以及擋整批清理的守衛;不管樹裡面跑什麼
+ aliases: []
+ about_code:
++  - scripts/lumos
+   - scripts/lumos_tests/test_worktree_cleanup.py
+ tags:
+   - type/system
+   - status/done
+   - scope/guards-gates
+ summary: |-
+   RULE:lumos 在使用者的專案裡只准解除自己開的那一筆工作樹登記,不准下整批清理(git worktree prune、gc、maintenance) [依據:外部] [since:2026-12-28] [retire:when-gone:scripts/lumos::_isolated_worktree] [confirmed:2026-12-28] [test:t_wtclean_guard_repo_is_clean]
+-  WHY:開樹時就用 git 內建的上鎖、理由寫明是 lumos 的,收的時候只認「理由是自己的、資料夾不在、超過一天」 [出處:2026-12-28 第 60 張卡調研與反方挑戰] [因:鎖由 git 在取出檔案之前寫好,取到一半被強殺也認得出] [不選:自己在登記資料夾放記號檔——要等開好才寫得進去,半路被殺就認不出] [不選:看路徑長相認——會誤收刻意保留後被搬走的現場] [不選:改用獨立複本——吃不到專案的本地設定,實驗裡濾鏡沒生效、檔案內容不一樣] [代價:git 2.33 以前要分兩步上鎖,中間被強殺會留下認不出的登記] [test:t_wtclean_killed_leftovers_collected]
++  WHY:開樹時就用 git 內建的上鎖、理由寫明是 lumos 的,收的時候只認「理由是自己的、資料夾不在、超過一天」 [出處:2026-12-28 第 60 張卡調研與反方挑戰] [因:鎖由 git 在取出檔案之前寫好,取到一半被強殺也認得出] [不選:自己在登記資料夾放記號檔——要等開好才寫得進去,半路被殺就認不出] [不選:看路徑長相認——會誤收刻意保留後被搬走的現場] [不選:改用獨立複本——吃不到專案的本地設定,實驗裡濾鏡沒生效、檔案內容不一樣] [代價:git 2.33 以前要分兩步上鎖,中間被強殺會留下認不出的登記;2.17 以前沒有移除指令,每跑一次留一筆沒上鎖的登記,等 git 自己回收] [test:t_wtclean_killed_leftovers_collected]
++  RULE:清殘骸時判不出一棵樹是誰的、或讀不到它的鎖,就不動 [依據:人] [since:2026-12-28] [retire:when-gone:scripts/lumos::_isolated_worktree_sweep] [confirmed:2026-12-28] [test:t_wtclean_sweep_asks_the_right_repo]
++  PITFALL:從推送前掛鉤裡跑時,問「這棵樹屬於哪個 repo」問到的是目前這個 repo,別人鎖起來的樹被當成沒上鎖刪掉 [出處:2026-12-28 代碼審第一輪五席] [根因:git 跑掛鉤時環境帶著 GIT_DIR,`git -C` 蓋不過它] [觸發:在附加工作區推送] [不適用:只碰目前這個 repo 的 git 呼叫] [修法:拿掉那組變數再問] [test:t_wtclean_sweep_asks_the_right_repo]
++  PITFALL:舊 git 收不掉上鎖的樹,每跑一次就多一筆誰都清不掉的登記,假 git 的測試卻全綠 [出處:2026-12-28 代碼審第一輪三席] [根因:2.20 以前強制幾次都不肯移除上鎖的,2.17 還不認得縮寫 -f;假 git 只模擬了開樹那一步] [觸發:用包一層的假程式代替舊版] [不適用:改測試去配合程式——測試抓到真 bug 時要改程式] [修法:移除不成就先解鎖再移除;照真的 2.17.1 的反應寫假 git] [test:t_wtclean_old_git_still_works]
+   WHY:要看「超過一天」,不是資料夾不在就收 [出處:2026-12-28 反方挑戰第 5 條] [因:在容器或沙箱裡跑的 lumos,活著的樹從外面看也是不在] [test:t_wtclean_killed_leftovers_collected]
+   WHY:開樹不論成敗都收一次,樹裡的 .git 被弄掉時刪完資料夾再解除一次 [出處:2026-12-28 反方挑戰第 1、2 條實測] [因:專案的 checkout 掛鉤回非零時 git 回報失敗、樹其實已登記;.git 不見時 git 不肯移除,要等資料夾沒了才肯] [test:t_wtclean_every_exit_leaves_nothing]
+   WHY:刻意保留的現場會解開鎖、交給使用者 [出處:2026-12-28 實作] [因:之後資料夾被搬走也不會被當成自己的殘骸;普通的移除指令就移得掉] [test:t_wtclean_kept_tree_becomes_users]
+   SEE:[[Issues/收暫存工作樹會清掉使用者的工作區登記]] [[Systems/guard-kill]] [[Systems/代碼審修正關卡]]
+ verified_by:
+   - "[[Verification/收暫存工作樹只動自己的]]"
+ ---
+ # 暫存工作樹收尾
+ 
+ > 白話:lumos 有些檢查要在一份乾淨的專案裡跑,會用 git 另開一個暫存工作區,跑完收掉。收的時候只能收自己開的那一個。
+ 
+ ## 誰會用到
+ 
+ `guard kill`、`kill-add --try`、`choice-kill`、情境題人裁、`loop fix-check`、整專案的 `lint-new` 會開樹;`xctest`、有 C# 綁定的合約測試閘、平行的 `choice-kill` 只清殘骸。程式都走共用的那幾支 `_isolated_worktree*` 函式,新寫的也要走它。
+ 
+ ## 什麼不收
+ 
+ - 使用者另開的工作區,不管資料夾在不在。
+ - 使用者自己上鎖的,包含把 lumos 的暫存樹改鎖起來要留的。
++- 清殘骸時判不出是誰的:它的專案這時不在(隨身碟沒掛、已經刪了)、登記或鎖讀不到。資料夾留在系統暫存區,由系統自己清。
++- 刻意保留的現場。看完照保留標記檔裡那句收;只刪資料夾的話,登記會留到 git 自己三個月後回收。
+ - 改版前(2026-12-28 之前)的 lumos 留下、資料夾也已不在的:沒有理由可認,留給 git 自己三個月後回收,或使用者自己處理。
+ 
+ ## 登記被清掉了怎麼救
+ 
+ 步驟寫在技能 lumos-project-notes 的參考文件〈另開的工作區掛回來後 git 不認得〉,裝了 lumos 的專案都看得到。實驗結果:
+ 
+ | 東西 | 下場 |
+ |---|---|
+ | 資料夾裡的檔案、分支、分支上的提交 | 都在;但少了「有工作區在用、不准刪這條分支」的保護 |
+ | 已加入沒提交的內容、沒掛分支的提交 | 沒人指著,git 回收前撈得回來 |
+@@ -48,12 +54,25 @@ verified_by:
+ 
+ ## git 自己也會清(不是 lumos 下的,這裡不改)
+ 
+ lumos 會跑的 `git fetch`、`git pull` 跟使用者自己提交一樣,可能觸發 git 的自動回收。它會清掉三個月沒動、資料夾不在的工作區。要全免就用 `git worktree lock` 鎖住那個工作區,或把 `gc.worktreePruneExpire` 設成 `never`。
+ 
+ ## 守衛
+ 
+ 兩道都在 `scripts/lumos_tests/test_worktree_cleanup.py`:
+ 
+ - **行為**:真指令各跑一次,旁邊放三種不准動的登記(資料夾搬走的、使用者上鎖的、改版前留下的),逐檔比內容。不管用什麼寫法清掉都會紅。
+-- **原文**:語法樹掃產品程式、掛鉤、shell、流程檔、技能檔。`git worktree` 只准開、列、上鎖、解鎖;移除要在放行清單的函式裡。對測試檔只管「沒指名在哪跑」或「指名真的 repo」的,對自建假專案怎麼清都行。
+-- **看不出來的**:子指令用變數傳進不是包一層的函式、或拼字串拼出來的。新開的入口如果走這種寫法又沒加進行為測試,兩道都抓不到。
++- **原文**:問 git 這個專案有哪些檔,產品程式、掛鉤、安裝腳本、精簡版、流程檔、外掛、技能檔全掃。Python 走語法樹,其他用字樣。`git worktree` 只准開、列、上鎖、解鎖;移除要在放行清單的函式裡。不要求先認出「這是 git 指令」,所以執行檔放變數、參數放清單交給包一層的函式都看得到。對測試檔只管「沒指名在哪跑」或「指名真的 repo」的,對自建假專案怎麼清都行。
++- **看不出來的**:子指令本身是變數。新開的入口如果走這種寫法又沒加進行為測試,兩道都抓不到。
++
++## 依據來源
++
++PRIOR-ART: git 自己的 worktree 鎖就是為「資料夾暫時不在」設計的,直接借用;掛鉤裡碰別的專案先清環境變數,也是 git 文件給的做法。沒有引進新依賴。
++RETIRE-IF: lumos 不再用 git worktree 開暫存樹;或 git 提供「只清某個擁有者的登記」的指令。
++
++| 機制 | 出處 |
++|---|---|
++| 開樹時上鎖、寫理由 | https://git-scm.com/docs/git-worktree (放在可攜裝置的工作區要鎖) |
++| 直接讀登記資料夾的鎖 | https://git-scm.com/docs/gitrepository-layout |
++| 問別的專案之前清環境變數 | https://git-scm.com/docs/githooks ;專案裡既有的 `_git_foreign_env` |
++| 移除不成就先解鎖 | git 2.17.1 原始碼的 `remove_worktree`,以及編出來實跑([[Verification/收暫存工作樹只動自己的]]) |
++| 判不出就不動 | 2026-12-28 代碼審第一輪:三種「查不到就當沒上鎖」都會刪到別人的 |
+diff --git a/docs/lumos-toolchain-knowledge/Verification/收暫存工作樹只動自己的.md b/docs/lumos-toolchain-knowledge/Verification/收暫存工作樹只動自己的.md
+index 595d7948f07dd31ca67ebed524bb8c87fd30c623..9043294679ce330c7282de7cb29f6280763ba724 100644
+--- a/docs/lumos-toolchain-knowledge/Verification/收暫存工作樹只動自己的.md
++++ b/docs/lumos-toolchain-knowledge/Verification/收暫存工作樹只動自己的.md
+@@ -1,16 +1,18 @@
+ ---
+ type: verification
+ status: pass
+ date: 2026-12-28
+-valid_under: macOS、git 2.54;舊 git 用包一層的假 git 模擬
++valid_under: macOS、git 2.54 與編出來的 git 2.17.1;2.17 以前用包一層的假 git 模擬
+ revalidate_when: 改了開或收暫存工作樹的共用函式,或守衛的放行清單
++system_refs:
++  - "[[Systems/暫存工作樹收尾]]"
+ tags:
+   - type/verification
+   - status/pass
+   - scope/guards-gates
+ ---
+ # 收暫存工作樹只動自己的
+ 
+ > 白話:證明 lumos 收自己的暫存工作區時,不會動到使用者另開的;而且改壞了測試會紅。
+ 
+ [[Systems/暫存工作樹收尾]]、[[Issues/收暫存工作樹會清掉使用者的工作區登記]]。
+@@ -22,21 +24,30 @@ tags:
+ | 全新假專案實走:開工作區、加入一個檔、拿走資料夾、跑 `guard kill`、放回來 | `fatal: not a git repository` | 照常能用,加入的檔還在;指令輸出一樣 |
+ | `guard kill`、`loop fix-check`、整專案 `lint-new` 各跑一次,使用者的登記 | 三次都整筆消失 | 三次都一字不差 |
+ | 開加收一次(各 20 次取中位數) | 0.149 秒 | 0.147 秒 |
+ 
+ 另外兩種不准動的登記也一起驗:使用者自己上鎖的、改版前留下的。兩個 lumos 程序同時各開收 8 次,沒有互刪。
+ 
+ ## 故意改壞
+ 
+ 改壞 13 處(正常收尾與清殘骸各改回整批清理、不看是誰的、不看時間、不看資料夾還在不在、不看使用者的鎖、不上鎖、沒有舊 git 退路等),每一處都有測試紅。第一次有一處沒紅:開了超過一天、資料夾還在用的樹被收掉。補了一條才紅。
+ 
++審查第一輪修補後再改壞 22 處(問錯專案、讀不到鎖照收、舊 git 不解鎖、守衛各條規則等)。第一次有 3 處沒紅,都在「舊 git 加上資料夾已不在」與「只清殘骸的入口」;補一支測試後全部會紅。
++
+ ## 原文守衛的數字(2026-12-28,主線 4dbaab915)
+ 
+-- 掃 389 個檔(產品 Python 108、shell 與掛鉤等 41、技能檔 62、測試 178),約 20 秒 CPU,大半是剖析主程式。
+-- 改版前的主程式:三處整批清理全抓到。
+-- 誤報:1 處。檢索評測腳本自己移除自己那一棵,寫法是對的,放進放行清單;之後 0 處。
+-- 考題:該抓的 14 種寫法全抓到,正確的 7 種都不誤報。
++- 掃 535 個檔(產品 Python 113、shell 與流程檔等 157、說明檔 87、測試 178),約 18 秒 CPU,大半是剖析主程式。
++- 改版前的主程式:三處整批清理全抓到。其他檔 0 處誤報。評測腳本自己移除自己那一棵,寫法是對的,在放行清單裡。
++- 考題:該抓的 23 種 Python 寫法、5 種 shell 寫法、3 種 JS 寫法全抓到,正確的寫法都不誤報。
++
++## 真的舊 git(2.17.1,從官方原始碼編出來)
++
++| 做什麼 | 只會強制移除的寫法 | 現在 |
++|---|---|---|
++| 正常開收三次 | 留三筆上鎖的登記,使用者自己也清不掉 | 0 筆 |
++| 強殺殘骸,資料夾還在 / 已不在 | 沒量 | 都收掉 |
++| 使用者資料夾不在的那一筆 | 不動 | 不動,放回來照常能用 |
+ 
+ ## 沒驗的
+ 
+-- 真的舊版 git(只看過 2.10、2.17、2.32、2.33 的原始碼,加上模擬)、Windows。
++- 2.17 以前的 git(沒有移除指令那一段是模擬的)、Windows。
+ - 真的隨身碟(用搬走資料夾代替)。
+diff --git a/scripts/lumos b/scripts/lumos
+index 21c73101d1306b6b1b5da3137ce549fc343438fa..f9dbd5c269f9ad8c1c76e0a6f3eccffb22afbb23 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -36214,24 +36214,24 @@ def _isolated_worktree(where, commit="", prefix="lumos-wt-", keep=False, on_keep
+             r = _isolated_worktree_add(where, wt.path, commit)
+             wt.ok = r.returncode == 0
+             wt.err = "" if wt.ok else r.stderr.strip()[:120]
+             _KILL_WT_LIVE.update({wt.path: wt.scratch} if wt.ok else {})
+             yield wt
+         finally:
+             _KILL_WT_LIVE.pop(wt.path, None)
+             if keep and wt.ok:   # 樹沒建起來就沒有現場可留:照一般收掉,不寫標記(只剩標記的空資料夾清殘骸永遠跳過;代碼審 r2 資源 z2)
+                 try:   # 刻意保留的現場留一個標記:清殘骸(_isolated_worktree_sweep)看到就跳過(代碼審 r1 通才 t7)
+                     with open(os.path.join(parent, _ISOLATED_WT_KEEP_MARK), "w", encoding="utf-8") as fh:
+-                        fh.write("--keep-worktree 保留的現場;清殘骸不刪,看完自己刪這個資料夾\n")
++                        fh.write("--keep-worktree 保留的現場;清殘骸不刪。看完在專案裡跑:git worktree remove --force <這個資料夾>/wt,再刪這個資料夾\n")
+                 except OSError:
+                     pass
+-                _isolated_worktree_git_quiet(where, "unlock", wt.path)
++                _lens_git(where, "worktree", "unlock", wt.path)
+                 if on_keep is not None:
+                     on_keep(wt.path)
+             else:
+                 _isolated_worktree_drop(where, wt.path)   # 建樹失敗或被打斷也收:git 回報失敗時樹可能已經登記了(例:專案的 post-checkout 掛鉤回非零)
+                 if keep and on_keep is not None:
+                     on_keep(None)   # 建樹失敗:給 None(沒有現場可留),呼叫端照舊印一行、講沒建成(代碼審 r3 b2、t2:原本印一個從沒建出來的路徑)
+     return _cm()
+ 
+ 
+ def _isolated_worktree_add(where, path, commit):
+@@ -36241,101 +36241,101 @@ def _isolated_worktree_add(where, path, commit):
+     import subprocess
+     reason = f"{_ISOLATED_WT_OWNER} {int(time.time())} (temporary; safe to delete with: git worktree remove -f -f)"
+ 
+     def add(*lock):
+         return subprocess.run(["git", "-C", str(where), "worktree", "add", *lock, "--detach", path] + ([commit] if commit else []),
+                               capture_output=True, text=True, errors="replace")
+     r = add("--lock", "--reason", reason)
+     if r.returncode == 129:
+         r = add()
+         if r.returncode == 0:
+-            _isolated_worktree_git_quiet(where, "lock", "--reason", reason, path)
++            _lens_git(where, "worktree", "lock", "--reason", reason, path)
+     return r
+ 
+ 
+-def _isolated_worktree_git_quiet(where, *args):
+-    """跑一次 git worktree <args>,不看結果;git 叫不起來也不丟例外(收殘局用,失敗就留給事後清理)。"""
+-    import subprocess
+-    try:
+-        subprocess.run(["git", "-C", str(where), "worktree", *args], capture_output=True)
+-    except OSError:
+-        pass
++def _isolated_worktree_unregister(where, path, unset=()):
++    """解除一筆自己的登記(連樹一起移除);做不到就算了,留給事後清理。先試直接強制移除上鎖的樹(2.20 起才肯);不肯就先解鎖再移除。
++    選項寫全名:2.17 不認得 -f(真的 2.17.1 跑過)。
++    2.17 以前沒有移除指令:解了鎖留著,使用者自己清或 git 三個月後回收得掉——鎖著留下的話誰都清不掉。不限時:樹可能裝著一整份建置產物。"""
++    r = _lens_git(where, "worktree", "remove", "--force", "--force", path, timeout=None, unset=unset)
++    if r is None or r.returncode != 0:
++        _lens_git(where, "worktree", "unlock", path, unset=unset)
++        _lens_git(where, "worktree", "remove", "--force", path, timeout=None, unset=unset)
+ 
+ 
+-def _isolated_worktree_common(where):
++def _isolated_worktree_common(where, unset=()):
+     """where 所在 repo 的共用 git 資料夾(絕對路徑);問不到回 None。"""
+-    import subprocess
+-    try:
+-        r = subprocess.run(["git", "-C", str(where), "rev-parse", "--git-common-dir"], capture_output=True)
+-    except OSError:
+-        return None
+-    return os.path.join(os.path.realpath(where), _git_line(os.fsdecode(r.stdout))) if r.returncode == 0 else None
++    r = _lens_git(where, "rev-parse", "--git-common-dir", binary=True, unset=unset)
++    return os.path.join(os.path.realpath(where), _git_line(os.fsdecode(r.stdout))) if r is not None and r.returncode == 0 else None
+ 
+ 
+ def _isolated_worktree_locks(common):
+     """登記著的工作樹 → {樹的路徑: 鎖的理由(沒上鎖是 None)}。鎖直接讀登記資料夾的 locked 檔(git 正式文件 gitrepository-layout 有寫),
+-    不用 worktree list:它到 2.31 才印鎖的理由。讀不懂的那一筆跳過,也就不會去動它。"""
++    不用 worktree list:它到 2.31 才印鎖的理由。鎖或登記讀不到的那一筆不列;呼叫端查不到就當成不是自己的、不動它。"""
+     out = {}
+     for admin, dotgit in _git_linked_dotgits(common):
+         lock = admin / "locked"
+         try:
+             out[os.path.normpath(dotgit.parent)] = lock.read_text(encoding="utf-8", errors="replace").strip() if lock.exists() else None
+         except OSError:
+             continue
+     return out
+ 
+ 
+-def _isolated_worktree_drop(where, path):
++def _isolated_worktree_drop(where, path, unset=()):
+     """收掉自己開的一棵樹:解除登記、刪上層暫存資料夾、樹裡的 .git 被弄掉時再解除一次(這時 git 不肯移除,要等資料夾沒了才肯)。
+-    只照路徑移除,不照登記編號:樹都叫 wt,編號會被後來的樹重用。路徑先取實際路徑:資料夾沒了之後 git 只認登記時寫的那一個。"""
++    只照路徑移除,不照登記編號:樹都叫 wt,編號會被後來的樹重用。路徑先取實際路徑:資料夾沒了之後 git 只認登記時寫的那一個。
++    unset:要拿掉的環境變數,where 是別的 repo 時給(見 _isolated_worktree_sweep)。"""
+     import shutil
+     parent = os.path.dirname(path)
+     real = os.path.join(os.path.realpath(parent), os.path.basename(path))
+-    _isolated_worktree_git_quiet(where, "remove", "-f", "-f", real)
++    _isolated_worktree_unregister(where, real, unset)
+     shutil.rmtree(parent, ignore_errors=True)
+-    _isolated_worktree_forget(where, real)
++    _isolated_worktree_forget(where, real, unset)
+ 
+ 
+-def _isolated_worktree_forget(where, mine=None):
++def _isolated_worktree_forget(where, mine=None, unset=()):
+     """解除「資料夾已經不在」的自家登記:這次自己開的(mine),或鎖的理由是 lumos 寫的而且開了超過 _ISOLATED_WT_STALE_SEC
+     (被強殺留下、暫存資料夾又被系統清掉的)。看時間是因為在容器或沙箱裡跑的 lumos,它活著的樹從外面看也是「不在」。
+     其他一律不動:使用者的、使用者自己上鎖的、改版前沒有理由可認的(留給 git 自己三個月後回收)。"""
+-    common = _isolated_worktree_common(where)
++    common = _isolated_worktree_common(where, unset)
+     for path, lock in _isolated_worktree_locks(common).items() if common else ():
+         m = re.match(re.escape(_ISOLATED_WT_OWNER) + r" ([0-9]{1,12}) ", lock or "")
+         if (path == mine or (m and time.time() - int(m[1]) > _ISOLATED_WT_STALE_SEC)) and not os.path.lexists(path):
+-            _isolated_worktree_git_quiet(where, "remove", "-f", "-f", path)
++            _isolated_worktree_unregister(where, path, unset)
+ 
+ 
+ def _isolated_worktree_sweep(repo, prefix):
+     """清系統暫存資料夾裡同前綴、修改時間超過 _ISOLATED_WT_STALE_SEC 的殘骸(被強殺時收尾不會執行;規則借 _lint_new_clean_stale)。
+-    底下是工作樹的,登記也一起解除;樹可能是別的 repo 開的,所以從樹自己問出它屬於哪個 repo。
+-    兩種不動:有保留標記的(_ISOLATED_WT_KEEP_MARK,keep=True 時寫的,例:guard kill --keep-worktree)、鎖的理由不是 lumos 也不是 git 建樹中的
+-    (使用者自己鎖起來要留的)。"""
++    底下是工作樹的,登記也一起解除;樹可能是別的 repo 開的,所以從樹自己問出它屬於哪個 repo——問之前拿掉掛鉤帶來的 GIT_DIR 那組變數,
++    不然問到的是目前這個 repo。有保留標記的不動(_ISOLATED_WT_KEEP_MARK,keep=True 時寫的,例:guard kill --keep-worktree)。
++    ★是工作樹、但判不出是自己的,就不動★:鎖的理由不是 lumos 也不是 git 開樹中的(使用者自己鎖起來要留的)、它的 repo 這時不在、登記或鎖讀不到。
++    沒上鎖的照收:改版前的 lumos 不上鎖。"""
+     import shutil
+     import tempfile
+     base = Path(os.path.realpath(tempfile.gettempdir()))
+     now = time.time()
+-    hit = False
++    hit, foreign = False, None
+     for d in base.glob(prefix + "*"):
+         try:
+             if not d.is_dir() or now - d.stat().st_mtime <= _ISOLATED_WT_STALE_SEC or (d / _ISOLATED_WT_KEEP_MARK).exists():
+                 continue
+         except OSError:
+             continue
+         wt = str(d / "wt")
+-        owner = _isolated_worktree_common(wt) if os.path.isdir(wt) else None
+-        lock = _isolated_worktree_locks(owner).get(wt) if owner else None
+-        if lock is not None and lock != "initializing" and not lock.startswith(_ISOLATED_WT_OWNER + " "):
+-            continue
+-        if owner:
+-            _isolated_worktree_drop(owner, wt)
++        if os.path.lexists(os.path.join(wt, ".git")):
++            foreign = os.environ.keys() - _git_foreign_env().keys() if foreign is None else foreign
++            owner = _isolated_worktree_common(wt, foreign)
++            lock = _isolated_worktree_locks(owner).get(wt, "?") if owner else "?"
++            if lock is not None and lock not in _GIT_WT_INIT_LOCKS and not lock.startswith(_ISOLATED_WT_OWNER + " "):
++                continue
++            _isolated_worktree_drop(owner, wt, foreign)
+         else:
+             shutil.rmtree(d, ignore_errors=True)
+         hit = True
+     if hit:
+         _isolated_worktree_forget(repo)
+ 
+ 
+ def _kill_proc_group(proc):
+     """收掉一支用 start_new_session=True 開出的子程序的整個程序群組。新 session 的群組編號就是 leader 的 pid,
+     直接拿它砍,不先 getpgid 再查一次(高風險代碼審 r3 資安席:查完到砍之間 pid 可能已被收走重用)。
+@@ -60227,20 +60227,21 @@ _LINT_NEW_DEFAULTS = {
+     # [[Projects/Android協程與API寫法機械檢查標準_計劃]] 範圍 5
+     "include_test_paths": frozenset(),
+ }
+ _LINT_NEW_BASE_PREFIX = ".lumos/lintbase-"   # 快照解在專案底下(解到系統暫存區,檢查工具往上找不到專案的規則設定)
+ _LINT_NEW_WAIVERS_REL = ".lumos/lint-waivers.json"   # ★這個檔要進版本控制★:只活在本機=換台機器整批復活擋人
+ _LINT_NEW_GATE_NAME = "lint-new"             # 閘名,要登記進 _KNOWN_GATES 否則記帳靜默失敗
+ _LINT_NEW_STALE_SEC = 86400                  # 開跑前清掉超過一天的殘骸(強殺時收尾不會執行)
+ _LINT_SARIF_MAX_BYTES = 64 * 1024 * 1024     # 工作樹模式工具輸出的 SARIF 讀取上限(代碼審 r2 資源席 F2;超過當這條跑不出可解析結果;r3 起推送前閘不套)
+ _ISOLATED_WT_STALE_SEC = _LINT_NEW_STALE_SEC   # 共用隔離工作樹的殘骸時限沿用同一個值(Projects/代碼審修正關卡第0步_計劃,不另訂)
+ _ISOLATED_WT_OWNER = "lumos-temp"               # 暫存工作樹的鎖,理由以這個字開頭才認是自己的
++_GIT_WT_INIT_LOCKS = ("initializing", "正在初始化", "初始化")   # git 開樹時沒給理由,開到一半的鎖就寫這個字;2.33 起照語系翻譯(中文兩種抄自 git 的 po 檔)
+ _ISOLATED_WT_KEEP_MARK = ".lumos-keep"          # keep=True 保留的現場在暫存資料夾裡寫這個檔,清殘骸跳過(代碼審 code-情境題引規格出處 r1 t7)
+ _LINT_NEW_FILES_TOKEN = "{LINT_FILES}"       # 命令沒有這個佔位=核心無法為它做基準比對
+ # ★逗號佔位符★(2026-11-06 [[Projects/Android的detekt推送前真的擋_計劃]]):detekt 的 --input 只收一個值、多檔用逗號分隔,
+ # 用空白串的 {LINT_FILES} 遇到兩支以上檔就拒跑(推送前從來沒擋過 detekt)。做成宣告裡明寫的第二種佔位符,
+ # 不在替換函式裡依工具名猜串法——一條命令裡可能串兩個工具,猜錯會壞另一個。
+ _LINT_NEW_FILES_CSV_TOKEN = "{LINT_FILES_CSV}"
+ # 逗號佔位符換完後整條命令的上限(UTF-8 位元組,含 shlex.quote 加的字元);超過就分批。Linux 單一參數上限 128 KB(MAX_ARG_STRLEN),留餘裕
+ _LINT_CSV_MAX_BYTES = 100000
+ 
+ 
+diff --git a/scripts/lumos_tests/test_worktree_cleanup.py b/scripts/lumos_tests/test_worktree_cleanup.py
+index 49aa5392c842546a7b3b7faf1236389fd9a92914..d5bfdd611610ec1342d47add4820c54223ef384a 100644
+--- a/scripts/lumos_tests/test_worktree_cleanup.py
++++ b/scripts/lumos_tests/test_worktree_cleanup.py
+@@ -336,48 +336,142 @@ def t_wtclean_kept_tree_becomes_users():
+         check("留下的現場沒有鎖", admin.is_dir() and not (admin / "locked").exists(), str(kept))
+         Path(kept[0]).parent.rename(d / "moved")
+         m._isolated_worktree_forget(root)
+         check("搬走之後登記還在", admin.is_dir(), "")
+         (d / "moved").rename(Path(kept[0]).parent)
+         r = _wtc_g(root, "worktree", "remove", "--force", kept[0])
+         check("使用者用普通的移除指令就移得掉", r.returncode == 0 and not admin.exists(), r.stderr)
+     _ksp_sh.rmtree(root, ignore_errors=True)
+ 
+ 
+-def t_wtclean_old_git_still_works():
+-    """git 舊到開樹時不認得 --reason(2.33 以前):照樣開得起來、事後補上同一個理由、收得乾淨,也不退回整批清理。
+-    用包一層的假 git 模擬(看到就照 git 的用法錯誤回 129),並記下每次的參數。"""
+-    m = _load_lumos_inproc()
+-    root = _wtc_repo()
+-    shim = Path(tempfile.mkdtemp(prefix="gctl-wtc-shim-"))
+-    log = shim / "log"
+-    (shim / "git").write_text(f"""#!/bin/sh
++def _wtc_old_git(dirname, remove):
++    """包一層的假 git,放進 dirname → 記參數的檔。都不認得開樹時的 --reason(2.33 以前,照用法錯誤回 129);
++    remove="locked":移除遇到上鎖的一律拒絕、強制幾次都一樣,也不認得縮寫 -f(2.17 到 2.19;照真的 2.17.1 實跑的反應寫);remove="none":沒有移除這個子指令(2.17 以前)。"""
++    log, real = dirname / "log", _ksp_sh.which("git")
++    no_remove = """echo "usage: git worktree add" >&2; exit 129"""
++    if remove == "locked":
++        no_remove = f"""for p in "$@"; do [ "$p" != -f ] || {{ echo "error: unknown switch \\`f'" >&2; exit 129; }}; done
++  if '{real}' -C "$2" worktree list --porcelain | grep -A3 -F -x "worktree $p" | grep -q '^locked'; then echo "fatal: cannot remove a locked working tree" >&2; exit 128; fi"""
++    (dirname / "git").write_text(f"""#!/bin/sh
+ echo "$*" >> '{log}'
+-case "$*" in *"worktree add"*--reason*) echo "error: unknown option \\`reason'" >&2; exit 129 ;; esac
+-exec '{_ksp_sh.which("git")}' "$@"
++case "$3 $4 $*" in
++"worktree add "*--reason*) echo "error: unknown option \\`reason'" >&2; exit 129 ;;
++"worktree remove "*) {no_remove} ;;
++esac
++exec '{real}' "$@"
+ """, encoding="utf-8")
+-    (shim / "git").chmod(0o755)
++    (dirname / "git").chmod(0o755)
++    return log
++
++
++@_wtc_ctx.contextmanager
++def _wtc_path_first(d):
+     path = _wtc_os.environ["PATH"]
++    _wtc_os.environ["PATH"] = f"{d}{_wtc_os.pathsep}{path}"
++    try:
++        yield
++    finally:
++        _wtc_os.environ["PATH"] = path
+ 
+-    def run():
+-        _wtc_os.environ["PATH"] = f"{shim}{_wtc_os.pathsep}{path}"
+-        try:
+-            with m._isolated_worktree(root) as wt:
+-                lock = (_wtc_admin(wt.path) / "locked").read_text(encoding="utf-8") if wt.ok else ""
+-        finally:
+-            _wtc_os.environ["PATH"] = path
+-        calls = log.read_text(encoding="utf-8")
+-        check("舊 git:兩次開樹(第一次被拒)、沒有整批清理", calls.count("worktree add") == 2 and "prune" not in calls, calls)
+-        return wt.ok and lock.startswith("lumos-temp "), f"{wt.err} {lock}"
+-    _wtc_same("舊 git", root, run)
+-    for x in (root, shim):
+-        _ksp_sh.rmtree(x, ignore_errors=True)
++
++def t_wtclean_old_git_still_works():
++    """git 舊到開樹時不認得 --reason(2.33 以前):照樣開得起來、事後補上同一個理由,也不退回整批清理。收尾分兩種年紀:
++    2.17 到 2.19 不肯移除上鎖的樹:照樣收乾淨。更早沒有移除指令:登記解了鎖留著,使用者或 git 自己回收得掉。
++    應抓到的錯:只會強制移除上鎖的樹,每跑一次就多一筆誰都清不掉的上鎖登記。"""
++    m = _load_lumos_inproc()
++    for age, remove in (("2.17 到 2.19", "locked"), ("2.17 以前", "none")):
++        root = _wtc_repo()
++        shim = Path(tempfile.mkdtemp(prefix="gctl-wtc-shim-"))
++        log = _wtc_old_git(shim, remove)
++
++        def run(root=root, shim=shim, log=log, age=age, last=remove == "none"):
++            with _wtc_path_first(shim):
++                with m._isolated_worktree(root) as wt:
++                    lock = (_wtc_admin(wt.path) / "locked").read_text(encoding="utf-8") if wt.ok else ""
++            calls = log.read_text(encoding="utf-8")
++            check(f"舊 git {age}:兩次開樹(第一次被拒)、沒有整批清理", calls.count("worktree add") == 2 and "prune" not in calls, calls)
++            left = [p for p in _wtc_own(root) if (root / ".git" / "worktrees").is_dir()]
++            if last:
++                locked = [a.name for a in (root / ".git" / "worktrees").iterdir() if (a / "locked").exists()]
++                check(f"舊 git {age}:留下的那一筆沒有鎖(git 自己回收得掉),只有使用者那筆還鎖著", len(left) == 1 and locked == ["keep"], f"{left} {locked}")
++                _wtc_g(root, "worktree", "remove", "--force", left[0])
++            return wt.ok and lock.startswith("lumos-temp "), f"{wt.err} {lock}"
++        _wtc_same(f"舊 git {age}", root, run)
++        for x in (root, shim):
++            _ksp_sh.rmtree(x, ignore_errors=True)
++
++
++def t_wtclean_vanished_leftovers():
++    """被強殺留下、暫存資料夾也被系統清掉的登記:只清殘骸的入口(不開樹)順手解除;git 是 2.17 到 2.19、移除要先解鎖時也收得掉。
++    應抓到的錯:解了鎖卻沒接著移除,那一筆從此認不出是自己的;清殘骸只管還看得到的資料夾。"""
++    m = _load_lumos_inproc()
++    shim = Path(tempfile.mkdtemp(prefix="gctl-wtc-shim-"))
++    _wtc_old_git(shim, "locked")
++    for name, ctx in (("現在的 git", _wtc_ctx.nullcontext()), ("舊 git 2.17 到 2.19", _wtc_path_first(shim))):
++        root = _wtc_repo()
++        with _wtc_tmp("lumos-kill-old") as d, ctx:
++            tree = d / "lumos-kill-gone" / "wt"
++            tree.parent.mkdir()
++            assert m._isolated_worktree_add(root, str(tree), "").returncode == 0
++            admin = _wtc_admin(tree)
++            _wtc_age(None, admin)
++            _ksp_sh.rmtree(tree.parent)
++            m._isolated_worktree_sweep(root, "lumos-kill-")
++            check(f"{name}:資料夾早就不在的那一筆也解除了", not (d / "lumos-kill-old").exists() and not admin.exists(), str(admin.exists()))
++        _ksp_sh.rmtree(root, ignore_errors=True)
++    _ksp_sh.rmtree(shim, ignore_errors=True)
++
++
++def t_wtclean_sweep_asks_the_right_repo():
++    """清殘骸時,暫存區裡的樹可能是別的 repo 開的。一條規則:判不出是誰的、或讀不到它的鎖,就不動。
++    掛鉤裡 git 會帶著指到目前 repo 的 GIT_DIR,問「這棵樹屬於誰」不能被它帶歪。
++    應抓到的錯:問錯 repo、查不到鎖就當沒上鎖,把使用者鎖起來要留的整個刪掉;自家的登記沒解除、鎖著誰都清不掉。"""
++    m = _load_lumos_inproc()
++    root = _wtc_repo()
++    saved = _wtc_os.environ.get("GIT_DIR")
++
++    def case(name, lock, spoil=lambda other, admin: None, hook=False, gone=False):
++        other = _wtc_repo()
++        moved = other.with_name(other.name + "-moved")
++        with _wtc_tmp() as d:
++            tree = d / "lumos-kill-x" / "wt"
++            _wtc_g(other, "worktree", "add", "-q", "--detach", str(tree))
++            admin = _wtc_admin(tree)
++            (admin / "locked").write_text(lock, encoding="utf-8")
++            (tree / "mine.txt").write_text("沒提交的\n", encoding="utf-8")
++            spoil(other, admin)
++            _wtc_age(tree.parent)
++            if hook:
++                _wtc_os.environ["GIT_DIR"] = str(root / ".git")
++            try:
++                m._isolated_worktree_sweep(root, "lumos-kill-")
++            finally:
++                if saved is None:
++                    _wtc_os.environ.pop("GIT_DIR", None)
++                else:
++                    _wtc_os.environ["GIT_DIR"] = saved
++            if moved.exists():
++                moved.rename(other)
++            if (admin / "locked").exists():
++                (admin / "locked").chmod(0o644)
++            kept = (tree / "mine.txt").is_file() and admin.is_dir()
++            check(name, (not tree.parent.exists() and not admin.exists()) if gone else kept, f"資料夾 {tree.exists()} 登記 {admin.exists()}")
++        for x in (other, moved):
++            _ksp_sh.rmtree(x, ignore_errors=True)
++    ours = f"lumos-temp {int(_wtc_time.time()) - 2 * 86400} (temporary)\n"
++    case("掛鉤裡跑:別的 repo 裡使用者鎖起來的,不動", "我要留著看\n", hook=True)
++    case("掛鉤裡跑:別的 repo 裡自家的殘骸,資料夾與登記都收掉", ours, hook=True, gone=True)
++    case("那個 repo 這時不在原位(隨身碟沒掛):判不出,不動", "我要留著看\n", lambda o, a: o.rename(o.with_name(o.name + "-moved")))
++    case("鎖讀不到:不動", "我要留著看\n", lambda o, a: (a / "locked").chmod(0))
++    for word in ("initializing", "正在初始化", "初始化"):
++        case(f"git 開樹開到一半的鎖({word}):照收", word + "\n", gone=True)
++    _ksp_sh.rmtree(root, ignore_errors=True)
+ 
+ 
+ def t_wtclean_two_lumos_do_not_collect_each_other():
+     """兩個 lumos 程序在同一個 repo 同時開開收收各 8 次,旁邊另有一棵開著不動的:誰都不會少掉自己的樹,最後只剩開著的那一棵。"""
+     m = _load_lumos_inproc()
+     root = _wtc_repo()
+     with _wtc_tmp() as d:
+         def run():
+             with m._isolated_worktree(root, prefix="lumos-kill-") as still:
+                 ps = [subprocess.Popen([sys.executable, "-c", _WTC_CHILD, GRAPHCTL, str(root), "loop"], stdin=subprocess.PIPE,
+@@ -391,56 +485,71 @@ def t_wtclean_two_lumos_do_not_collect_each_other():
+                 alive = _wtc_g(still.path, "status", "--porcelain")
+                 check("開著不動的那一棵還是好的", alive.returncode == 0 and alive.stdout == "", alive.stderr)
+             return all(o.strip().endswith("bad 0") for o in outs), str(outs)
+         _wtc_same("兩份同時收尾", root, run)
+         check("兩份同時收尾:暫存資料夾都刪了", list(d.iterdir()) == [], str(list(d.iterdir())))
+     _ksp_sh.rmtree(root, ignore_errors=True)
+ 
+ 
+ # ── 原文守衛:不准再對使用者的專案下整批清理 ──
+ # 行為測試只跑得到現有的入口,新寫的入口靠這道。規則是白名單:git worktree 只准開、列、上鎖、解鎖;移除只准寫在共用的收尾函式裡。
+-# gc 與 maintenance 也擋:它們會順帶清掉三個月沒動、資料夾不在的工作樹。用變數拼出來的子指令看不出來(由行為測試接)。
++# gc 與 maintenance 也擋:它們會順帶清掉三個月沒動、資料夾不在的工作樹。不要求先認出「這是一條 git 指令」:執行檔常放變數、
++# 參數常放清單交給包一層的函式,認執行檔就會漏(審查第一輪三席各用一種寫法繞過)。子指令本身是變數的看不出來。
+ _WTC_OK = {"add", "list", "lock", "unlock"}
+-_WTC_OWN = {("lumos", "_isolated_worktree_add"), ("lumos", "_isolated_worktree_drop"), ("lumos", "_isolated_worktree_forget"),
++_WTC_OWN = {("lumos", "_isolated_worktree_unregister"), ("lumos", "_isolated_worktree"), ("lumos", "_isolated_worktree_add"),      # 後兩個只是寫給人看的那句「怎麼收」
+             ("retrieval_eval.py", "_cleanup")}      # 評測腳本釘快照:只移除自己剛開的那一條路徑
+-_WTC_MAYBE = _wtc_re.compile(r"worktree|\"gc\"|'gc'|maintenance|\bgit gc\b")     # 一個字都沒提到的檔不用剖析
++_WTC_MAYBE = _wtc_re.compile(r"worktree|\bgc\b|maintenance")     # 一個字都沒提到的檔不用剖析
+ _WTC_MAYBE_TEST = _wtc_re.compile(r"[\"']prune[\"']|[\"']gc[\"']|[\"']maintenance[\"']")
+-_WTC_TEXT = _wtc_re.compile(r"\bworktree\s+prune\b|\bgit\s+(?:-[cC]\s+\S+\s+)*(?:gc|maintenance)\b")
++_WTC_ARG2 = ("-C", "-c", "--git-dir", "--work-tree", "--namespace")      # 後面另帶一個值的 git 全域選項
++_WTC_TEXT = _wtc_re.compile(r"""\bworktree\s+prune\b|\bgit(?:\s+(?:(?:%s)\s+(?:"[^"]*"|'[^']*'|[^\s"'])+|-\S+))*\s+(?:gc|maintenance)\b""" % "|".join(_WTC_ARG2))
+ _WTC_TEXT_RM = _wtc_re.compile(r"\bgit\b[^\n]*\bworktree\s+(?:remove|move)\b")
++_WTC_JS = (".ts", ".tsx", ".js", ".mjs", ".cjs")
+ 
+ 
+ def _wtc_words(nodes):
+     """參數節點 → 字串常數清單;看不出來的放 None,展開的(*args)放 "*"。"""
+     return [n.value if isinstance(n, _wtc_ast.Constant) and isinstance(n.value, str) else "*" if isinstance(n, _wtc_ast.Starred) else None for n in nodes]
+ 
+ 
+ def _wtc_argv(n):
+     """清單、元組,或用加號串起來的清單 → 參數;串上看不出內容的當成展開。其他節點回空清單。"""
+     if isinstance(n, _wtc_ast.BinOp) and isinstance(n.op, _wtc_ast.Add):
+         left = _wtc_argv(n.left)
+         return left + (_wtc_argv(n.right) or ["*"]) if left else []
+     return _wtc_words(n.elts) if isinstance(n, _WTC_SEQ) else []
+ 
+ 
+ def _wtc_judge(words, own):
+-    """一串 git 參數 → 犯了什麼(沒犯回空字串)。words 裡的 "*" 是展開的參數。"""
++    """一串參數 → 犯了什麼(沒犯回空字串)。words 裡的 "*" 是展開的參數。子指令看不出來時,整串有 git 才算。"""
+     if "worktree" in words:
+         sub = next(iter(words[words.index("worktree") + 1:]), "*")
+-        if sub == "*" or sub in _WTC_OK or (sub == "remove" and own):
++        if sub == "*" or sub in _WTC_OK or (sub == "remove" and own) or (sub is None and "git" not in words):
+             return ""
+         return f"git worktree {sub or '(看不出是什麼)'}"
+     i = words.index("git") + 1 if "git" in words else 0
+     while i < len(words) and (words[i] in (None, "*") or words[i].startswith("-")):
+-        i += 2 if words[i] in ("-C", "-c") else 1
++        i += 2 if words[i] in _WTC_ARG2 else 1
+     return f"git {words[i]}" if i < len(words) and words[i] in ("gc", "maintenance") else ""
+ 
+ 
++def _wtc_render(n):
++    """字串、f 字串、用加號串起來的字串 → 看得到的字;看不出來的那一段放一個 X。不是字串回空字串。"""
++    if isinstance(n, _wtc_ast.Constant):
++        return n.value if isinstance(n.value, str) else ""
++    if isinstance(n, _wtc_ast.JoinedStr):
++        return "".join(_wtc_render(v) or "X" for v in n.values)
++    if isinstance(n, _wtc_ast.BinOp) and isinstance(n.op, _wtc_ast.Add):
++        a, b = _wtc_render(n.left), _wtc_render(n.right)
++        return (a or "X") + (b or "X") if a or b else ""
++    return ""
++
++
+ _WTC_DEF = (_wtc_ast.FunctionDef, _wtc_ast.AsyncFunctionDef)
+ _WTC_SEQ = (_wtc_ast.List, _wtc_ast.Tuple)
+ 
+ 
+ def _wtc_docs(top):
+     """說明文字與放著不用的字串(節點編號):不算寫了指令。"""
+     return {id(x.value) for n in _wtc_ast.walk(top) if isinstance(getattr(n, "body", None), list)
+             for x in n.body if isinstance(x, _wtc_ast.Expr) and isinstance(x.value, _wtc_ast.Constant)}
+ 
+ 
+@@ -463,30 +572,31 @@ class _WtcScan:
+         if called in self.wraps:
+             return _wtc_judge(["worktree", next((x for x in w if x not in (None, "*")), "*")], own)
+         if called in ("rmtree", "rmdir", "unlink", "remove"):
+             texts = [x.value for x in _wtc_ast.walk(n) if isinstance(x, _wtc_ast.Constant) and isinstance(x.value, str)]
+             return "直接刪 git 的工作樹登記資料夾" if any("worktrees" in t for t in texts) else ""
+         return "" if called in ("add_parser", "add_argument", "get", "index") else _wtc_judge(w, own)
+ 
+     def text(self, n, own):
+         if id(n) in self.docs:
+             return ""
+-        hit = _WTC_TEXT.search(n.value) or (None if own else _WTC_TEXT_RM.search(n.value))
++        said = _wtc_render(n)
++        hit = _WTC_TEXT.search(said) or (None if own else _WTC_TEXT_RM.search(said))
+         return hit.group(0) if hit else ""
+ 
+     def why(self, n, own):
+         w = _wtc_argv(n)
+         if w:
+-            return _wtc_judge(w, own) if w[0] == "git" else ""
++            return _wtc_judge(w, own)
+         if isinstance(n, _wtc_ast.Call):
+             return self.call(n, own)
+-        return self.text(n, own) if isinstance(n, _wtc_ast.Constant) and isinstance(n.value, str) else ""
++        return self.text(n, own)
+ 
+     def visit(self, n, fn):
+         if isinstance(n, _WTC_DEF) and (self.name, fn) not in _WTC_OWN:
+             fn = n.name
+         why = self.why(n, (self.name, fn) in _WTC_OWN)
+         if why:
+             self.bad.append((n.lineno, why))
+         for c in _wtc_ast.iter_child_nodes(n):
+             self.visit(c, fn)
+ 
+@@ -500,70 +610,85 @@ def _wtc_scan_py(src, name="lumos"):
+     tops = [(n, "\n".join(lines[n.lineno - 1:n.end_lineno])) for n in _wtc_ast.parse(src).body]
+     hot = [n for n, seg in tops if _WTC_MAYBE.search(seg)]
+     scan = _WtcScan(name, set().union(*map(_wtc_docs, hot)), set().union(*map(_wtc_wraps, hot)))
+     near = _wtc_re.compile("|".join([_WTC_MAYBE.pattern, *(rf"\b{w}\b" for w in sorted(scan.wraps))]))
+     for n, seg in tops:
+         if near.search(seg):
+             scan.visit(n, "")
+     return scan.bad
+ 
+ 
+-def _wtc_scan_text(src, rule=_WTC_TEXT, comments=True):
+-    """shell、流程檔、技能檔 → [(行號, 犯了什麼)]。comments:# 開頭的行是註解,不算。"""
+-    return [(i, h.group(0)) for i, ln in enumerate(src.splitlines(), 1)
+-            if not (comments and ln.lstrip().startswith("#")) and (h := rule.search(ln))]
++def _wtc_scan_text(src, rules=(_WTC_TEXT, _WTC_TEXT_RM), comments=True, js=False):
++    """shell、流程檔、JS、技能檔 → [(行號, 犯了什麼)]。comments:整行是註解的不算。換行接續(行尾反斜線、PowerShell 的反引號)接成一行看;
++    js:引號、逗號、括號都當空白,['git', 'worktree', 'prune'] 這種陣列寫法才看得出來。"""
++    if comments:
++        src = _wtc_re.sub(r"(?m)^[ \t]*(?://|\*|/\*).*$" if js else r"(?m)^[ \t]*#.*$", "", src)
++    src = _wtc_re.sub(r"[\\`]\r?\n", " \v", src)
++    if js:
++        src = _wtc_re.sub(r"[\[\](){},'\"`]", " ", src).replace("\n", "\v")
++    return sorted((1 + len(_wtc_re.findall(r"[\n\v]", src[:h.start()])), " ".join(h.group(0).split())) for rule in rules for h in rule.finditer(src))
+ 
+ 
+ def _wtc_scan_skill(src):
+     """技能檔是給 AI 照著做的:只擋教人整批清理。照路徑移除一棵是對的;講到 gc 多半是叫人先別跑,也不擋。"""
+-    return _wtc_scan_text(src, _wtc_re.compile(r"\bworktree\s+prune\b"), comments=False)
++    return _wtc_scan_text(src, (_wtc_re.compile(r"\bworktree\s+prune\b"),), comments=False)
+ 
+ 
+ def _wtc_scan_test(src):
+     """測試分檔 → [(行號, 犯了什麼)]:對自建的假專案(指名了在哪裡跑)怎麼清都行;沒指名在哪跑,或指名真的 repo,才算。"""
+     bad = []
+     for n in _wtc_ast.walk(_wtc_ast.parse(src)) if _WTC_MAYBE_TEST.search(src) else ():
+         if not isinstance(n, _wtc_ast.Call) or not n.args or not isinstance(n.args[0], (_wtc_ast.List, _wtc_ast.Tuple)):
+             continue
+         w = _wtc_words(n.args[0].elts)
+         why = _wtc_judge(w, True) if w[:1] == ["git"] else ""
+         at = [n.args[0].elts[w.index("-C") + 1]] if "-C" in w[:-1] else [k.value for k in n.keywords if k.arg == "cwd"]
+         if why and (not at or _wtc_re.search(r"GRAPHCTL|__file__|_REPO\b", _wtc_ast.unparse(at[0]))):
+             bad.append((n.lineno, why))
+     return bad
+ 
+ 
+ def _wtc_files():
+-    """→ (產品的 Python, 有 # 註解的文字檔, 技能檔, 測試檔)。"""
++    """repo 裡的每一支檔分類 → (產品的 Python, shell 與流程檔與 JS, 說明檔, 測試檔)。問 git 有哪些檔,不列資料夾名單:列名單會漏(安裝腳本、精簡版)。
++    不看的:圖譜、審查證據、評測用的文件(紀錄,沒人照著做)、測試素材。"""
+     top = Path(GRAPHCTL).resolve().parents[1]
+-    py, text, tests = [Path(GRAPHCTL).resolve()], [], []
+-    for d in ("scripts", "governance", "mods", ".github"):
+-        for p in sorted((top / d).rglob("*")) if (top / d).is_dir() else ():
+-            rel = p.relative_to(top).as_posix()
+-            if not p.is_file() or "review-reports" in rel or "test_fixtures" in rel or "/vendor/" in rel:
+-                continue
+-            if rel.startswith("scripts/lumos_tests/") or p.name.startswith("test_"):
+-                tests += [p] if p.suffix == ".py" else []
+-            elif p.suffix == ".py":
+-                py.append(p)
+-            elif p.suffix in (".sh", ".yml", ".yaml", ".ts", ".js", ".mjs") or rel.startswith("scripts/hooks/"):
+-                text.append(p)
+-    return py, text, sorted((top / "skills").rglob("*.md")), tests
++    r = subprocess.run(["git", "-C", str(top), "ls-files", "-z", "--cached", "--others", "--exclude-standard"], capture_output=True, text=True, check=True)
++    py, text, says, tests = [], [], [], []
++    for rel in sorted(set(filter(None, r.stdout.split("\0")))):
++        p = top / rel
++        if rel.startswith(("docs/", "governance/review-reports/")) or "test_fixtures" in rel or not p.is_file():
++            continue
++        kind = p.suffix.lower()
++        if not kind and not p.name.startswith("."):
++            with open(p, "rb") as fh:
++                first = fh.readline(200)
++            kind = ".py" if first.startswith(b"#!") and b"python" in first else ".sh" if first.startswith(b"#!") else ""
++        if rel.startswith("scripts/lumos_tests/") or p.name.startswith("test_"):
++            tests += [p] if kind == ".py" else []
++        elif kind == ".py":
++            py.append(p)
++        elif kind in (".sh", ".ps1", ".bat", ".cmd", ".yml", ".yaml", *_WTC_JS):
++            text.append(p)
++        elif kind == ".md" and not rel.startswith("governance/"):
++            says.append(p)
++    return py, text, says, tests
+ 
+ 
+ def t_wtclean_guard_repo_is_clean():
+     """整個 repo 現在的檔掃一次,一處都不准有;並核對真的掃到該掃的檔(不是空跑)。"""
+     py, text, skills, tests = _wtc_files()
+-    names = {p.name for p in py + text}
+-    check("★前置★ 掃到主程式、獨立腳本、掛鉤、流程檔", {"lumos", "merge_pr.py", "pre-push", "post-checkout", "ci.yml"} <= names, str(sorted(names))[:600])
++    names = {p.relative_to(Path(GRAPHCTL).resolve().parents[1]).as_posix() for p in py + text + skills}
++    need = {"scripts/lumos", "scripts/merge_pr.py", "scripts/hooks/pre-push", "scripts/hooks/post-checkout", ".github/workflows/ci.yml", "install.sh", "get.sh",
++            "get.ps1", "slim/install.py", "slim/uninstall.sh", "slim/hooks/pre-commit", "mods/claude/lumos-ledger/hooks/register.ts", "skills/lumos-project-notes/reference.md"}
++    check("★前置★ 掃到主程式、獨立腳本、掛鉤、流程檔、安裝腳本、精簡版、外掛、技能檔", need <= names, str(sorted(need - names)))
+     bad = []
+-    for ps, scan in ((py, _wtc_scan_py), (text, lambda s, _n: _wtc_scan_text(s)), (skills, lambda s, _n: _wtc_scan_skill(s)),
++    for ps, scan in ((py, _wtc_scan_py), (text, lambda s, n: _wtc_scan_text(s, js=n.endswith(_WTC_JS))), (skills, lambda s, _n: _wtc_scan_skill(s)),
+                      (tests, lambda s, _n: _wtc_scan_test(s))):
+         for p in ps:
+             if p.name != "test_worktree_cleanup.py":        # 這一檔放考題
+                 bad += [f"{p.name}:{ln} {why}" for ln, why in scan(p.read_text(encoding="utf-8", errors="replace"), p.name)]
+     check("沒有任何一處對使用者的專案下整批清理(要收自己的樹走 _isolated_worktree,見 [[Systems/暫存工作樹收尾]])", bad == [], "\n".join(bad))
+ 
+ 
+ def t_wtclean_guard_cases():
+     """守衛自己的考題:該抓的寫法逐條要紅,正確的寫法逐條不准紅。"""
+     red = {
+@@ -573,34 +698,51 @@ def t_wtclean_guard_cases():
+         "走現成的 git 包裝": '_lens_git(root, "worktree", "prune")',
+         "拆成兩段串接": 'subprocess.run(["git", "-C", r, "worktree"] + ["prune"])',
+         "整串字切開": 'subprocess.run("git worktree prune".split())',
+         "走 shell": 'os.system(f"cd {r} && git worktree prune")',
+         "先存變數": 'cmd = ("git", "worktree", "prune")\nrun(cmd)',
+         "列出來逐筆移除": 'for p in gone:\n    subprocess.run(["git", "-C", r, "worktree", "remove", "--force", p])',
+         "直接刪登記資料夾": 'shutil.rmtree(Path(r) / ".git" / "worktrees" / i)',
+         "回收": 'subprocess.run(["git", "-C", r, "gc", "-q"])',
+         "維護": 'git(root, "maintenance", "run")',
+         "子指令看不出來": 'subprocess.run(["git", "worktree", sub])',
++        "執行檔放變數": 'subprocess.run([git, "-C", r, "worktree", "prune"])\n',
++        "執行檔用查的": 'subprocess.run([shutil.which("git"), "gc"])',
++        "清單交給包一層的函式": '_testmap_git(root, ["worktree", "prune"])',
++        "清單交給包一層的函式,回收": '_testmap_git(root, ["gc", "--auto"])',
++        "接在前半串後面": 'subprocess.run(base + ["worktree", "prune"])',
++        "整串字帶路徑": 'os.system("git -C . gc")',
++        "f 字串帶路徑": 'subprocess.run(f"git -C {r} gc --prune=now", shell=True)',
++        "加號串字": 'os.system("git -C " + r + " gc")',
++        "f 字串,維護": 'subprocess.run(f"git --no-pager -C {r} maintenance run", shell=True)',
+         "印給人照著敲": 'print("請跑 git worktree prune")',
+     }
+     green = {
+         "開、列、上鎖": 'run(["git", "worktree", "add", p])\nrun(["git", "worktree", "list"])\n_lens_git(r, "worktree", "lock", p)',
+-        "收尾函式裡移除": 'def _isolated_worktree_drop(w, p):\n    run(["git", "-C", w, "worktree", "remove", "-f", "-f", p])',
++        "收尾函式裡移除": 'def _isolated_worktree_unregister(w, p):\n    run(["git", "-C", w, "worktree", "remove", "-f", "-f", p])',
+         "別的意思的 prune 子指令": 's.add_parser("prune")\nif v in ("confirm", "prune"):\n    pass\nrun(["lumos", "events", "--prune"])',
+         "等級叫 clean、名字含 gc": 'x = {"clean": 0}\nrun(["git", "-C", "gc", "status"])\nrun(["git", "log", "--", "gc"])',
+         "說明文字提到": 'def f():\n    """不用 git worktree prune:會打到別人的。"""',
+         "講開樹失敗的訊息": 'print(f"worktree add 失敗: {e}")',
++        "別的清單剛好有這個字": 'KINDS = ("branch", "worktree")\nx = [k, "worktree", v]',
+         "刪自己的檔": 'os.unlink(t)\nseats.remove("worktree")',
+     }
+     missed = [k for k, s in red.items() if not _wtc_scan_py(s)]
+     false = [f"{k}: {_wtc_scan_py(s)}" for k, s in green.items() if _wtc_scan_py(s)]
+     check(f"該抓的 {len(red)} 種寫法全抓到", missed == [], str(missed))
+     check(f"正確的 {len(green)} 種寫法都不誤報", false == [], str(false))
+     check("shell:指令抓到、註解不算", _wtc_scan_text("# git worktree prune\ngit -C x gc\ncd r; git worktree prune\n")
+           == [(2, "git -C x gc"), (3, "worktree prune")], "")
++    got = _wtc_scan_text('git -C "$A B" gc\ngit --no-pager gc\ngit -C x worktree \\\n  prune\ngit -C "$(dirname "$0")" worktree remove --force "$1"\n'
++                         'case $1 in *) git worktree prune ;; esac\ngit worktree list\ngit add gc\n')
++    check("shell:路徑帶空白、多一個選項、拆兩行、逐筆移除都抓到", [ln for ln, _w in got] == [1, 2, 3, 5, 6], str(got))
++    got = _wtc_scan_text("// git worktree prune\nio.run(['git', 'worktree', 'prune'], cwd)\nspawnSync('git', ['-C', r,\n  'worktree', 'remove', p])\n"
++                         "execFile('git', ['-C', r, 'gc'])\nio.run(['git', 'worktree', 'list'])\n", js=True)
++    check("JS:陣列寫法(整串、拆開兩個參數、跨行)抓到,註解與列出來不算", {ln for ln, _w in got} >= {2, 5} and any(w.endswith("worktree remove") for _ln, w in got)
++          and not any(w.endswith("worktree list") for _ln, w in got) and 1 not in {ln for ln, _w in got}, str(got))
+     check("技能檔:教人整批清理抓到、照路徑移除一棵與叫人別跑回收不算",
+           _wtc_scan_skill("用 `git worktree prune` 清\n用 `git worktree remove --force <路徑>` 清\n先不要跑 `git gc`\n") == [(1, "worktree prune")], "")
+     tst = {'subprocess.run(["git", "-C", str(root), "worktree", "prune"])': 0, 'sp.run(["git", "worktree", "prune"], cwd=repo)': 0,
+            'sp.run(["git", "worktree", "prune"])': 1, 'sp.run(["git", "gc"], cwd=Path(GRAPHCTL).parent)': 1,
+            'sp.run(["git", "-C", str(Path(__file__).parents[1]), "worktree", "prune"])': 1}
+     got = {s: len(_wtc_scan_test(s)) for s in tst}
+     check("測試檔:對自建假專案放行,沒指名在哪跑或指名真 repo 才算", got == tst, str(got))
+diff --git a/skills/lumos-project-notes/reference.md b/skills/lumos-project-notes/reference.md
+index f59dac2c38f77cacb08cfbf05bc0d7226d306a24..bc5efd8fa617d3f35cfeef1933aa44b290b790d9 100644
+--- a/skills/lumos-project-notes/reference.md
++++ b/skills/lumos-project-notes/reference.md
+@@ -1360,24 +1360,24 @@ MOC 是索引筆記，彙整某個主題下的所有相關筆記。
+ 10. **ADR 不可編造**：`decisions` 的 `context` / `alternatives_considered` / `why_chosen` / `trade_offs` 若無法從對話/code/commit 推得，**問使用者**，不可生成似是而非的內容污染學習資產
+ 11. **Verification 巡檢時機**：開工前、commit 圖譜更新前、重大環境/依賴/schema 變更後，跑健康檢查 eval 指令掃 `status: stale` 和過期 `valid_until`
+ 12. **verified_by 雙向同步**：新增/廢棄 Verification 時，**必須同步**更新對應 Systems 的 `verified_by`；改 Systems 時優先讀 `verified_by` 而非跑 backlinks（backlinks 含 Issues/Sessions 雜訊）
+ 
+ ### 另開的工作區掛回來後 git 不認得
+ 
+ 症狀：隨身碟沒掛或資料夾搬走的那段時間跑過 lumos，掛回來後 `fatal: not a git repository`。2026-12-28 以前的 lumos 收自己的暫存工作樹時，會把當下資料夾不在的工作區登記一起清掉；更新後不會再發生，已經中的照下面救。先不要跑 `git gc`。
+ 
+ 檔案、分支、分支上的提交都還在。下面在主要的那個工作區跑：
+ 
+-1. 借一份新登記：`git worktree add --no-checkout <暫時路徑> <原本的分支>`；原本沒掛分支就把分支換成 `--detach`。
++1. 借一份新登記：`git worktree add --no-checkout <暫時路徑> <原本的分支>`；原本沒掛分支就寫 `--detach <原本停的提交>`；記不得停在哪就只寫 `--detach`，第 4 步再找。
+ 2. 接回去：把 `<暫時路徑>/.git` 這個檔蓋到 `<原資料夾>/.git`，刪掉暫時路徑，再跑 `git worktree repair <原資料夾>`。
+ 3. 重建索引：`git -C <原資料夾> reset`。檔案內容不動，已加入的要自己重新加入。
+-4. 撈沒掛分支的提交與加入過的內容：`git fsck --lost-found`。原本沒掛分支的，從列出的 dangling commit 挑出自己的，`git -C <原資料夾> reset <提交>`。
++4. 撈沒掛分支的提交與加入過的內容：`git fsck --lost-found`。原本沒掛分支的，從列出的 dangling commit 挑出自己的，`git -C <原資料夾> reset <提交>`。列不出來，代表原本停在別的分支或標籤已有的提交、自己沒新增過：跑 `git log --oneline --all`，挑檔案差異最少的那一個（`git -C <原資料夾> diff --stat <提交>`）。
+ 
+ 救不回的：操作紀錄、合併或變基做到一半的狀態、那個工作區自己的設定、它的子模組裡沒推送的提交。常放在隨身碟的工作區，平常就用 `git worktree lock <路徑>` 鎖住，git 自己的自動回收也不會清它。
+ 
+ ### 指令怎麼找(別憑記憶,開索引)
+ 
+ **`commands/INDEX.md`**(本 skill 目錄下)是 118 個指令的總目錄:先看「grep 衝動對照表」,再按你正在做的事開十個子檔之一(進場查脈絡 / 動手前算波及 / 寫回圖譜 / 自檢與健康 / 設計審查迴圈 / 代碼審與推送 / 安裝維運 / 自動跑的 / 節點還原 / 資安護欄)。只開需要的那一個;`06-代碼審與推送.md` 很長,先拿擋下訊息的關鍵字在裡面搜。
+ 
+ 最常用六條(其餘開索引):
+ | 你在想… | 敲 |
+ |---|---|
