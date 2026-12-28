@@ -1367,8 +1367,8 @@ def t_newproj_undone_said_in_code_review():
 
 
 def t_newproj_undone_said_in_secret_scan():
-    """[新專案 S4] 同上,秘密掃描:畫面印了看不到內容的檔(二進位、圖片、UTF-16)與合併提交有幾項,紀錄就記幾項,不另外判哪些可以不算。
-    判準來源:計劃條款 S4;git 文件「merge commits will not show a diff」。應抓到的錯:金鑰放在這些地方,總表說都查了。"""
+    """[新專案 S4] 同上,秘密掃描:畫面印了看不到內容的檔(二進位、圖片、UTF-16)有幾項,紀錄就記幾項,不另外判哪些可以不算;合併提交會看,不算。
+    判準來源:計劃條款 S4;Projects/Lumos自己打開秘密掃描_計劃 範圍 5。應抓到的錯:金鑰放在這些地方,總表說都查了。"""
     print("t_newproj_undone_said_in_secret_scan")
     m = _load_lumos()
     run, _boom, _none, said = _npj_runner(m)
@@ -1401,9 +1401,7 @@ def t_newproj_undone_said_in_secret_scan():
         b.write("m1.txt", "a\n")
         b.commit()
         b.git("merge", "-q", "--no-ff", "-m", "合", "side")
-        step("有一筆合併,那一筆沒掃", True, base=fork)
-        _rc, evs = run(b.p, lambda: m.cmd_secret_scan(str(b.p), diff_range=f"{fork}..{b.git('rev-parse', 'HEAD')}"), _ss_count=lambda *_a: (1, 0, [], 1))
-        check("S4 秘密掃描:範圍裡只有合併提交 → 記一項沒掃", [e.get("undecided") for e in evs if e["gate"] == "secret-scan"] == [1], evs)
+        step("有一筆合併,合併時手寫的內容也看了", False, base=fork)
     _npj(secret)
 
 

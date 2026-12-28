@@ -1,0 +1,2124 @@
+diff --git a/scripts/leak_scan_guard.py b/scripts/leak_scan_guard.py
+index d2f231c49..e37930bc5 100755
+--- a/scripts/leak_scan_guard.py
++++ b/scripts/leak_scan_guard.py
+@@ -1,91 +1,508 @@
+ #!/usr/bin/env python3
+ # SPDX-FileCopyrightText: 2026 Enzo Hsieh
+ # SPDX-License-Identifier: MIT
+ # MIT licensed. Full text: scripts/lumos header, or LICENSE at
+ # https://github.com/EnzoHsieh-Android/Lumos
+-"""秘密掃描的把關:窄規則(不把 lumos 自己的事件編號當金鑰)、探針(證明工具這次真的有在抓)、認壓縮檔。
++"""秘密掃描的把關:窄規則(不把 lumos 自己的事件編號當金鑰)、探針(證明工具這次真的有在抓)、
++打開壓縮檔、重做合併、一次性倉庫與分批。
+ 
+ 這支在敏感路徑清單裡:改它就判高風險。放寬放行面、拿掉探針都得動到這裡(Projects/Lumos自己打開秘密掃描_計劃)。
+-不匯入主程式,也不自己開程序、不叫 git;主程式核對內容指紋後才載入。"""
++不匯入主程式,也不自己開程序(要叫 git 時用主程式給的那支);主程式核對內容指紋後才載入。"""
++import collections
++import io
+ import os
+ 
+ # 放行的編號前綴。要跟主程式產生編號的那張表(_EVENT_ID_PREFIXES)完全相同,有測試比對;加一個前綴就是把掃描調鬆
+ ID_PREFIXES = ("CANARY", "SPEC", "ESC", "EXP", "FR", "DACK", "FCHK", "CHOICE")
+ NAME_MAX = 5000         # 一次最多問幾個檔名會不會被工具略過(2026-12-26 實測 5,000 個 0.8 秒)
+-PROBE_DIR = "probe"
+ PROBE_RULE = "github-pat"
+ ID_RULE = "generic-api-key"
+ # 探針的假金鑰。固定值、拆開寫:隨機的值工具會漏抓約三成,會把正常推送說成工具壞了;合在一起寫這支檔自己就會被掃到。
+ # 每個值都用真的 gitleaks 8.30.1 驗過(t_secret_scan_probe_values_real_tool)
+ _FAKE = ("gh", "p_", "R7kQ2mZx9LbT4vNc8WdY", "6sHj3PfG5aUe1KqB")
+ _NEAR = ("62a2e973a", "55043ac92", "d2c794e63", "0ce4f8c1a", "8908d02ce")      # 前綴對、多一個字:一定要照報
+ _OWN = "53d9c263"                                                              # 正常編號:沒有窄規則時會報,有就不報
+ _MAGIC = ((0, b"\x1f\x8b"), (0, b"PK\x03\x04"), (0, b"PK\x05\x06"), (0, b"\xfd7zXZ\x00"), (257, b"ustar"))
+ HEAD_LEN = 262          # 認得出上面每一種要讀的開頭長度
++# 打開一支壓縮檔的上限,每一支各自算,巢狀的中間層也算進最外面那一支(所以 tar.gz 裡的內容實際上約能到一半)
++ARC_BYTES = 64 << 20
++ARC_LINES = 8_000_000
++ARC_ITEMS = 10_000
++ARC_DEPTH = 3           # 最多連開幾次;tar.gz 算兩次
++_TAR_MAX = 2 * ARC_BYTES        # tar 本身比這大就一定超過上限;先擋,免得一個宣告很大的延伸標頭整塊讀進記憶體
++# 第二次掃描每一批的上限:工具有記憶體上限,撞到會判沒掃、又沒有放行的出路(2026-12-26 實測一批到這個量約 460 到 680 MB)
++BATCH_BYTES = 64 << 20
++BATCH_LINES = 8_000_000
++BATCH_COMMITS = 500
++PATH_MAX = 800          # 寫進一次性倉庫的路徑最長幾個位元組
++_PIECE = 16 * 1024      # 一次餵給 gz 解壓器的量:最壞放大約一千倍,一塊最多 16 MiB
+ 
+ 
+ class ProbeFailed(Exception):
+     """探針證明不了工具有在抓。old_tool=工具認不得窄規則(太舊)。"""
+ 
+     def __init__(self, why, old_tool=False):
+         super().__init__(why)
+         self.old_tool = old_tool
+ 
+ 
++class Unscannable(Exception):
++    """這支壓縮檔證明不了整支看完。訊息是給人看的原因,不含檔案內容。"""
++
++
++class OutOfTime(Exception):
++    """時間到了。刻意不用 TimeoutError:它是 OSError 的一種,會被解壓函式當成「檔壞了」吞掉。"""
++
++
++class GitTooOld(Exception):
++    """這台的 git 不會重做合併(要 2.38 以上)。"""
++
++
++class Unmatched(Exception):
++    """工具報的檔名不是這一批裡的任何一個。"""
++
++
++class MissingObjects(Exception):
++    """重做合併要的物件本機沒有(只抓部分物件的倉庫)。"""
++
++
++# 解開後的一個檔:name=「壓縮檔!裡面的檔」;rel=它在最裡面那一層的路徑;內容在暫存檔的 off 起 size 個位元組;
++# blind:工具看不懂的編碼("utf16"、"nul" 或空字串)
++Item = collections.namedtuple("Item", "name rel off size lines blind")
++
++
+ def rules_text():
+     """交給工具的規則檔:沿用內建規則,只替通用金鑰那一條疊加一個放行條件。比的是工具「整段比對到的字」,不是整行、不看路徑。"""
+     ids = "|".join(ID_PREFIXES)
+     return ('title = "lumos"\n[extend]\nuseDefault = true\n[[rules]]\nid = "' + ID_RULE + '"\n[[rules.allowlists]]\n'
+             'description = "lumos event ids"\ncondition = "AND"\nregexTarget = "match"\n'
+             "regexes = ['''^token\"[ \\t]*:[ \\t]*\"(?:" + ids + ")-[0-9a-f]{8}\"$''']\n")
+ 
+ 
+ def is_archive(head):
+     """開頭是不是 gz、zip、xz 或 tar(不看副檔名)。"""
+     return any(head[at:at + len(m)] == m for at, m in _MAGIC)
+ 
+ 
++class _Opener:
++    """打開一支壓縮檔(含裡面的壓縮檔),內容依序接在 spool 後面。三種上限在寫進去之前就算,到了就停。"""
++
++    def __init__(self, spool, late, xz):
++        self.spool, self.late, self.xz = spool, late, xz
++        self.size = self.lines = self.entries = 0
++        self.items = []
++
++    def _count(self, size, lines):
++        self.size += size
++        self.lines += lines
++        if self.size > ARC_BYTES:
++            raise Unscannable(f"解開後超過 {ARC_BYTES / (1 << 20):g} MiB")
++        if self.lines > ARC_LINES:
++            raise Unscannable(f"解開後超過 {ARC_LINES:,} 行")
++
++    def _entry(self):
++        self.entries += 1
++        if self.entries > ARC_ITEMS:
++            raise Unscannable(f"裡面超過 {ARC_ITEMS:,} 個項目")
++        if self.late():
++            raise OutOfTime
++
++    def _store(self, name, label, rel, depth, feed):
++        """feed(sink) 把一個項目的內容逐塊交出來。內容又是壓縮檔 → 用 label 接著打開,不留中間那一份;不是 → 記成 name。"""
++        off, last, nul, before = self.spool.seek(0, os.SEEK_END), b"\n", False, self.lines
++
++        def sink(piece):
++            nonlocal last, nul
++            if self.late():
++                raise OutOfTime
++            if piece:
++                self._count(len(piece), piece.count(b"\n"))
++                self.spool.write(piece)
++                last, nul = piece[-1:], nul or b"\0" in piece
++
++        if "\0" in name:
++            raise Unscannable("裡面有壞掉的檔名")
++        feed(sink)
++        if last != b"\n":
++            self._count(0, 1)                      # 最後一行沒有換行也是一行
++        size = self.spool.tell() - off
++        self.spool.seek(off)
++        head = self.spool.read(HEAD_LEN)
++        if not is_archive(head):
++            blind = "utf16" if head[:2] in (b"\xff\xfe", b"\xfe\xff") else "nul" if nul else ""
++            self.items.append(Item(name, rel, off, size, self.lines - before, blind))
++            return
++        self.spool.seek(off)
++        body = io.BytesIO(self.spool.read(size))      # 各層合計受 ARC_BYTES 限制
++        self.spool.seek(off)
++        self.spool.truncate()
++        self.open(body, label, rel.rsplit("/", 1)[-1], depth + 1)
++
++    def open(self, fh, label, base, depth):
++        """label=這支壓縮檔在回報裡的名字;base=它自己的檔名(gz、xz 裡面那個檔沒有可靠的名字,拿它去掉副檔名)。"""
++        if depth > ARC_DEPTH:
++            raise Unscannable("連開三次之後裡面還有壓縮檔")
++        head = fh.read(HEAD_LEN)
++        fh.seek(0)
++        if head.startswith(b"PK"):
++            self._zip(fh, label, depth)
++        elif head.startswith((b"\x1f\x8b", b"\xfd7zXZ")):
++            self._entry()
++            self._store(f"{label}!{_bare(base)}", label, _bare(base), depth, lambda sink: self._stream(fh, head, sink))
++        else:
++            self._tar(fh, label, depth)
++
++    def _stream(self, fh, head, sink):
++        if head.startswith(b"\x1f"):
++            _gunzip(fh, sink)
++        elif not self.xz(fh, sink):
++            raise Unscannable("xz 解不開(截斷、壞掉、後面接了別的東西,或解壓要的記憶體太大)")
++
++    def _inner(self, label, name, depth, feed):
++        full = f"{label}!{name}"
++        self._store(full, full, name, depth, feed)
++
++    def _zip(self, fh, label, depth):
++        import zipfile
++        with zipfile.ZipFile(fh) as z:
++            if min((i.header_offset for i in z.infolist()), default=z.start_dir) != 0:
++                raise Unscannable("前面接了別的內容")
++            fh.seek(-22 - len(z.comment), os.SEEK_END)
++            tail = fh.read(22)
++            if not tail.startswith(b"PK\x05\x06") or int.from_bytes(tail[20:], "little") != len(z.comment):
++                raise Unscannable("結尾後面還有別的內容")
++            for i in z.infolist():
++                self._entry()
++                if i.flag_bits & 1:
++                    raise Unscannable("裡面有加密的項目")
++                if i.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
++                    raise Unscannable("用了不認得的壓縮法")
++                if i.is_dir() and not i.file_size:
++                    continue
++                with z.open(i) as body:
++                    self._inner(label, i.filename, depth, lambda sink, body=body: _pump(body, sink))
++
++    def _tar(self, fh, label, depth):
++        import tarfile
++        end = fh.seek(0, os.SEEK_END)
++        if end > _TAR_MAX:
++            raise Unscannable(f"解開後超過 {ARC_BYTES / (1 << 20):g} MiB")
++        fh.seek(0)
++        with tarfile.open(fileobj=fh, mode="r:") as t:
++            for m in t:
++                self._entry()
++                if m.issym() or m.islnk():         # 不跟過去,把它指到的路徑當內容看
++                    target = m.linkname.encode("utf-8", "surrogateescape")
++                    self._inner(label, m.name, depth, lambda sink, target=target: sink(target))
++                elif not (m.isdir() or m.isdev()):
++                    self._inner(label, m.name, depth, lambda sink, m=m: _pump(t.extractfile(m), sink))
++            stop = t.offset                        # 標準庫碰到中間壞掉的標頭會安靜停下,所以自己核對停的地方到檔尾全是空白
++        if end - stop < tarfile.BLOCKSIZE:
++            raise Unscannable("tar 沒有結尾記號(可能截斷)")
++        fh.seek(stop)
++        if not _all_zero(fh):
++            raise Unscannable("tar 中間壞掉,或結尾後面還有別的內容")
++
++
++def _bare(name):
++    """gz、xz 的檔名去掉副檔名;tgz、txz 換成 tar;其他照原名。"""
++    low = name.lower()
++    for ext, new in ((".gz", ""), (".xz", ""), (".tgz", ".tar"), (".txz", ".tar")):
++        if low.endswith(ext) and len(name) > len(ext):
++            return name[:-len(ext)] + new
++    return name
++
++
++def _pump(src, sink):
++    """內容比宣告的短時,兩種標準庫的讀檔物件自己會丟例外(unpack 接成掃不了)。"""
++    while piece := src.read(1 << 20):
++        sink(piece)
++
++
++def _all_zero(fh, rest=b""):
++    while not rest.strip(b"\0"):
++        rest = fh.read(1 << 20)
++        if not rest:
++            return True
++    return False
++
++
++def _gunzip(fh, sink):
++    """接在一起的多段照順序解完,後面只准補零。"""
++    import zlib
++    rest = b""
++    while True:
++        d = zlib.decompressobj(wbits=31)
++        while not d.eof:
++            rest = rest or fh.read(_PIECE)
++            if not rest:
++                raise Unscannable("gz 截斷")
++            piece, rest = d.decompress(rest), b""
++            sink(piece)
++        rest = d.unused_data
++        if len(rest) < 2:
++            rest += fh.read(_PIECE)
++        if not rest.startswith(b"\x1f\x8b"):
++            break
++    if not _all_zero(fh, rest):
++        raise Unscannable("gz 結尾後面還有別的內容")
++
++
++def unpack(fh, name, spool, late, xz):
++    """把一支壓縮檔整支打開 → [Item],內容接在 spool(可讀寫的二進位檔)後面。證明不了整支看完 → Unscannable;時間到 → OutOfTime。
++    fh:壓縮檔本身(可倒帶);xz(fh, sink):主程式那支限量的 xz 解壓,讀不完整回 False。
++    ★解的時候冒出的任何例外都算掃不了★:標準庫碰到壞檔丟的種類沒有定數,漏接一種就變成內部錯誤、又沒有放行的出路。"""
++    start = spool.seek(0, os.SEEK_END)
++    o = _Opener(spool, late, xz)
++    try:
++        o.open(fh, name, name.rsplit("/", 1)[-1], 1)
++        return o.items
++    except (Unscannable, OutOfTime):
++        spool.seek(start)
++        spool.truncate()
++        raise
++    except Exception as e:      # 見上面那段;原文可能帶檔案內容,只講種類
++        spool.seek(start)
++        spool.truncate()
++        raise Unscannable(f"解不開,檔案可能截斷或壞掉({type(e).__name__})") from None
++
++
+ def _id_line(tail):
+     return '{"kind": "probe", "token": "CANARY-' + tail + '"}\n'
+ 
+ 
+-def write_probes(base, names, late):
+-    """把探針寫進 base/probe/ 底下 → ({base 底下的相對路徑: 種類}, 沒問到會不會被略過的檔名數)。種類是 (control|near|own|name, 專案內的檔名或空字串)。
+-    names:這次要掃的每個檔名;late():時間到了嗎。寫不進去的檔名(太長)算沒問到;control、near、own 寫不進去照丟 OSError。"""
+-    fake = "".join(_FAKE) + "\n"
+-    out = {}
++def _probes():
++    """每一批都放的探針 → [(路徑, 種類, 內容)]。放在 z 底下:排在這一批其他內容後面,工具讀到一半停下來時會少掉它。"""
++    yield "z/control/a.txt", "control", "".join(_FAKE) + "\n"
++    yield "z/own/a.txt", "own", _id_line(_OWN)
++    for i, tail in enumerate(_NEAR):
++        yield f"z/near{i}/a.txt", "near", _id_line(tail)
+ 
+-    def put(rel, body, kind, name=""):
+-        full = os.path.join(base, rel)
+-        os.makedirs(os.path.dirname(full), exist_ok=True)
+-        with open(full, "w", encoding="utf-8") as fh:
+-            fh.write(body)
+-        out[rel] = (kind, name)          # 分兩格:專案裡真的可能有一支檔就叫 control
+ 
+-    put(f"{PROBE_DIR}/control/a.txt", fake, "control")
+-    put(f"{PROBE_DIR}/own/a.txt", _id_line(_OWN), "own")
+-    for i, tail in enumerate(_NEAR):
+-        put(f"{PROBE_DIR}/near/{i}.txt", _id_line(tail), "near")
+-    missed = max(0, len(names) - NAME_MAX)
+-    for i, name in enumerate(names[:NAME_MAX]):
+-        if late():
+-            raise TimeoutError
+-        try:
+-            put(f"{PROBE_DIR}/n/{i}/{name}", fake, "name", name)       # 各自一層:只差大小寫的檔名不會互蓋
+-        except OSError:
+-            missed += 1
+-    return out, missed
+-
+-
+-def judge_probes(probes, hits):
+-    """hits:工具在探針檔上報的 [(相對路徑, 規則)] → 工具會照檔名略過的檔名(排好)。對照或貼邊沒抓到、正常編號被報出來 → ProbeFailed。"""
+-    seen = {}
+-    for rel, rule in hits:
+-        seen.setdefault(probes[rel], set()).add(rule)
+-    if PROBE_RULE not in seen.get(("control", ""), ()):
++def _judge(seen):
++    """seen:{種類: 工具在那種探針上報的規則}。對照或貼邊沒抓到、正常編號被報出來 → ProbeFailed。"""
++    if PROBE_RULE not in seen.get("control", ()):
+         raise ProbeFailed("交給工具的假金鑰它沒有報出來")
+-    if ID_RULE not in seen.get(("near", ""), ()):
++    if ID_RULE not in seen.get("near", ()):
+         raise ProbeFailed("長得像編號、但多一個字的假金鑰它沒有報出來(工具壞了,或放行規則寫太寬)")
+-    if ID_RULE in seen.get(("own", ""), ()):
++    if ID_RULE in seen.get("own", ()):
+         raise ProbeFailed("它把正常的 lumos 編號報成金鑰,認不得這道閘的放行規則", old_tool=True)
+-    return sorted(k[1] for k in probes.values() if k[0] == "name" and PROBE_RULE not in seen.get(k, ()))
++
++
++def tree_path(path):
++    """任何來源的路徑(位元組)→ git 的樹收得下的路徑:空的段與「.」拿掉;「..」與「.git」換成佔位字;太長的留後面那一段(工具照副檔名與檔名判)。"""
++    parts = []
++    for x in path[-PATH_MAX:].split(b"/"):
++        if x not in (b"", b"."):
++            parts.append(b"_" if x == b".." or x.lower() == b".git" else x)
++    return b"/".join(parts) or b"_"
++
++
++def _quoted(path):
++    for a, b in ((b"\\", b"\\\\"), (b'"', b'\\"'), (b"\n", b"\\n")):
++        path = path.replace(a, b)
++    return b'"' + path + b'"'
++
++
++# ── 一次性倉庫 ──────────────────────────────────────────────────────────────
++
++_BOX_CONFIG = """[core]
++\trepositoryformatversion = {version}
++\tbare = true
++\tquotePath = false
++\tattributesFile = /dev/null
++\tignorecase = false
++\tprecomposeunicode = false
++\tprotectHFS = false
++\tprotectNTFS = false
++\tlogAllRefUpdates = false
++[gc]
++\tauto = 0
++"""
++_WHO = {f"GIT_{who}_{k}": v for who in ("AUTHOR", "COMMITTER") for k, v in (("NAME", "lumos"), ("EMAIL", "lumos"), ("DATE", "@0 +0000"))}
++
++
++def make_box(root, objects, shallow, sha256):
++    """開一個空的裸倉庫:物件從 objects(原倉庫的物件資料夾清單)唯讀借用,寫只寫在自己這邊。自己寫檔、不叫 git init:那會套使用者的範本與設定。
++    protectHFS、protectNTFS 關掉是因為路徑由 tree_path 整理過、從不取出到檔案系統。"""
++    for d in ("objects/info", "objects/pack", "refs/heads", "info"):
++        os.makedirs(os.path.join(root, d))
++    conf = _BOX_CONFIG.format(version=1 if sha256 else 0) + ("[extensions]\n\tobjectformat = sha256\n" if sha256 else "")
++    for rel, body in (("HEAD", b"ref: refs/heads/none\n"), ("config", conf.encode()),
++                      ("objects/info/alternates", b"".join(_quoted(os.fsencode(o)) + b"\n" for o in objects))):
++        with open(os.path.join(root, rel), "wb") as fh:
++            fh.write(body)
++    if os.path.exists(shallow):
++        with open(shallow, "rb") as src, open(os.path.join(root, "shallow"), "wb") as fh:
++            fh.write(src.read())
++
++
++def box_env(root, home, environ):
++    """對一次性倉庫下指令用的環境 → (要加的, 要拿掉的名字)。使用者的 GIT_ 變數全部拿掉、家目錄換成空的:設定、屬性檔、掛鉤、合併程式都進不來。
++    ★只當參數傳給那幾個程序,不可以寫進 lumos 自己的環境★:之後跑的使用者測試與掛鉤會跟著變。"""
++    add = {"GIT_DIR": root, "HOME": home, "XDG_CONFIG_HOME": home, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_SYSTEM": os.devnull,
++           "GIT_CONFIG_GLOBAL": os.devnull, "GIT_ATTR_NOSYSTEM": "1", **_WHO}
++    return add, [k for k in environ if k.startswith("GIT_") and k not in add and k != "GIT_EXEC_PATH"]
++
++
++def _redo(git, parents):
++    """git 自己會把這幾個來源合成什麼樣子 → 樹的編號;做不出來回 None。三個以上依序一個一個合進去,跟 git 自己的做法相同。"""
++    head, tree = parents[0], None
++    for i, p in enumerate(parents[1:]):
++        rc, out = git(["merge-tree", "--write-tree", "--allow-unrelated-histories", "--no-messages", "--name-only", head, p])
++        if rc == 129:
++            raise GitTooOld
++        if rc not in (0, 1):            # 1 是有衝突,正常結果
++            return None
++        tree = out.split(b"\n", 1)[0].decode("ascii")
++        if i + 2 < len(parents):
++            rc, out = git(["commit-tree", tree, "-p", head, "-p", p, "-m", "x"])
++            if rc != 0:
++                return None
++            head = out.decode("ascii").strip()
++    return tree
++
++
++def _need_objects(git, shas):
++    rc, out = git(["rev-list", "--objects", "--missing=print", "--no-walk", "--stdin"], "".join(s + "\n" for s in shas).encode())
++    if rc != 0 or any(ln.startswith(b"?") for ln in out.split(b"\n")):
++        raise MissingObjects
++
++
++def redo_merges(git, merges, partial, late, marks):
++    """merges:[(合併提交, [來源…])] → {替身提交: 合併提交}。替身是「git 自己會合出來的樣子」上面疊「真正的合併結果」,它的新增行就是手寫的內容;
++    兩邊一樣的(沒有手寫內容)不做。git(args, 輸入) → (離開碼, 輸出);partial:這是只抓部分物件的倉庫;marks:git 寫編號對照用的檔。"""
++    if not merges:
++        return {}
++    if partial:
++        _need_objects(git, [s for m, ps in merges for s in (m, *ps)])
++    want = "".join(f"{s}^{{tree}}\n" for m, ps in merges for s in (m, ps[0])).encode()
++    rc, out = git(["cat-file", "--batch-check=%(objectname)"], want)
++    trees = out.decode("ascii", "replace").split("\n")
++    if rc != 0 or len(trees) != 2 * len(merges) + 1 or any(" " in t for t in trees):
++        raise MissingObjects
++    todo, imp = [], [b"feature done\n"]
++    for i, (m, ps) in enumerate(merges):
++        if late():
++            raise OutOfTime
++        real, base = trees[2 * i], _redo(git, ps)
++        if base is None:                        # 重做不了:拿第一個來源當底,只會多看、不會少看
++            _need_objects(git, (m, *ps))
++            base = trees[2 * i + 1]
++        if base != real:
++            todo.append(m)              # 提交說明放合併的編號:兩筆合併的內容剛好一樣時,替身也不會是同一筆
++            for tree in (base, real):
++                imp.append(f'commit refs/m/{len(todo)}\nmark :{len(todo)}\ncommitter lumos <lumos> 0 +0000\ndata {len(m)}\n{m}\n'
++                           f'deleteall\nM 040000 {tree} ""\n\n'.encode())
++    return dict(zip(_import(git, b"".join(imp) + b"done\n", marks, len(todo)), todo)) if todo else {}
++
++
++def _import(git, data, marks, n):
++    """跑一次 fast-import → 第 1 到 n 個記號各自的提交編號。data:位元組,或已經寫好的檔的路徑。"""
++    rc, _out = git(["fast-import", "--quiet", "--done", f"--export-marks={marks}"], data)
++    if rc != 0:
++        raise OSError(f"git fast-import 失敗({rc})")
++    with open(marks, encoding="ascii") as fh:
++        got = dict(ln.split() for ln in fh)
++    return [got[f":{i}"] for i in range(1, n + 1)]
++
++
++class Batches:
++    """第二次掃描:把要看的內容分批做成提交、叫工具、對回來。每一批一個裝檔案的提交,加上既有的替身提交;每批都有探針。
++    scan(提交清單) → 命中清單(每筆至少有 commit、file、rule);它自己核對工具說的筆數,少了就丟例外。
++    found(what, hits, body):一個檔有命中時叫;body() 逐塊給那個檔的內容。沒有對應檔案的命中(替身提交裡的)what 是 None。"""
++
++    def __init__(self, git, tmp, late, scan, found):
++        self.git, self.late, self.scan, self.found = git, late, scan, found
++        self.path, self.marks = os.path.join(tmp, "batch"), os.path.join(tmp, "marks")
++        self.count = 0
++        self._start()
++
++    def _start(self):
++        self.count += 1
++        self.size = self.lines = 0
++        self.commits, self.files = [], {}
++        self.fh = open(self.path, "w+b")       # 跨好幾次呼叫寫同一支,close 收
++        self.fh.write(f"feature done\ncommit refs/b/{self.count}\nmark :1\ncommitter lumos <lumos> 0 +0000\ndata 0\n".encode())
++
++    def _room(self, size, lines, commit=0):
++        if self.late():
++            raise OutOfTime
++        if (self.files or self.commits) and (self.size + size > BATCH_BYTES or self.lines + lines > BATCH_LINES
++                                             or len(self.commits) + commit > BATCH_COMMITS):
++            self._flush()
++            self._start()
++        self.size += size
++        self.lines += lines
++
++    def commit(self, sha, size, lines):
++        self._room(size, lines, 1)
++        self.commits.append(sha)
++
++    def file(self, what, path, body, size, lines):
++        """body:位元組,或 (檔, 起點)——從那支檔複製 size 個位元組。"""
++        self._room(size, lines)
++        top = str(len(self.files))
++        self.files[top] = (what, self._put(top.encode() + b"/" + tree_path(path), body, size), size)
++
++    def _put(self, path, body, size):
++        self.fh.write(b"M 100644 inline " + _quoted(path) + b"\ndata %d\n" % size)
++        at = self.fh.tell()
++        if isinstance(body, bytes):
++            self.fh.write(body)
++        else:
++            src, off = body
++            src.seek(off)
++            while size:
++                piece = src.read(min(size, 1 << 20))
++                self.fh.write(piece)
++                size -= len(piece)
++        self.fh.write(b"\n")
++        return at
++
++    def _body(self, at, size):
++        self.fh.seek(at)
++        while size and (piece := self.fh.read(min(size, 1 << 20))):
++            size -= len(piece)
++            yield piece
++
++    def _flush(self, names=()):
++        probes = {}
++        for path, kind, body in _probes():
++            probes[path.split("/")[1]] = kind
++            self._put(path.encode(), body.encode(), len(body))
++        fake = ("".join(_FAKE) + "\n").encode()
++        for i, (_show, path) in enumerate(names):
++            if self.late():
++                raise OutOfTime
++            self._put(b"z/n%d/" % i + tree_path(path), fake, len(fake))      # 各自一層:只差大小寫的檔名不會互蓋
++        self.fh.write(b"\ndone\n")
++        self.fh.flush()
++        top = _import(self.git, self.path, self.marks, 1)[0]
++        seen, by = {}, {}
++        for h in self.scan([top, *self.commits]):
++            if h["commit"] != top:
++                by.setdefault(None, []).append(h)
++                continue
++            head, _, rest = h["file"].partition("/")      # 只認自己編的那一段:後面的檔名工具寫 JSON 時可能換掉不合法的位元組
++            if head == "z":
++                key = rest.partition("/")[0]
++                seen.setdefault(probes.get(key, key), set()).add(h["rule"])
++            elif head in self.files:
++                by.setdefault(head, []).append(h)
++            else:
++                raise Unmatched
++        _judge(seen)
++        for head, hits in by.items():
++            what, at, size = self.files[head] if head is not None else (None, 0, 0)
++            self.found(what, hits, lambda at=at, size=size: self._body(at, size))
++        self.fh.close()
++        return sorted(show for i, (show, _p) in enumerate(names) if PROBE_RULE not in seen.get(f"n{i}", ()))
++
++    def finish(self, names):
++        """掃最後一批,順便問 names([(顯示的名字, 路徑位元組)])裡哪些會被工具照檔名略過 → (會被略過的, 太多沒問的支數)。
++        檔名放最後一批:壓縮檔裡面有哪些檔,要全部打開之後才知道。"""
++        return self._flush(names[:NAME_MAX]), max(0, len(names) - NAME_MAX)
++
++    def close(self):
++        self.fh.close()
+diff --git a/scripts/lumos b/scripts/lumos
+index d3b3eb7d9..8ad760756 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -49418,48 +49418,53 @@ def _patch_file_changes(text, headers=True, lf_only=False, hunk_tag=None):
+     return files
+ 
+ 
+ _EVIDENCE_EXCLUDE_PATHSPEC = "-- ':/' ':(top,exclude)governance/review-reports/'"   # 代碼審凍結材料排除整個卷證資料夾的路徑規格(卷證壓縮_計劃)
+ # 印給人照抄的凍結指令(跟 lumos-code-loop 的 freeze.md「凍結材料」那行同一條;技能文件引用不了常數,由 t_code_loop_freeze_cmd_excludes_evidence_dir 斷言文件裡含這條)
+ _EVIDENCE_FREEZE_DIFF_CMD = f"git -c core.quotePath=false diff <merge-base>..HEAD -U10 {_EVIDENCE_EXCLUDE_PATHSPEC}"
+ _EVIDENCE_XZ_OUT_MAX = 512 * 1024 * 1024    # 卷證壓縮檔解回的輸出上限:超過就判讀不到(擋輸出炸彈;壓縮指令也拒收超過它的原檔)
+ _EVIDENCE_XZ_MEMLIMIT = 64 * 1024 * 1024    # 解碼器記憶體上限:檔頭宣告的字典超過就判讀不到(擋字典炸彈;壓縮指令固定 preset 6,解碼約 9 MiB)
+ 
+ 
+-def _evidence_xz_stream(f, sink):
++def _evidence_xz_stream(f, sink, out_max=None, memlimit=None, pad=False):
+     """共用解壓核心(Projects/卷證壓縮存放與凍結排除卷證_計劃):把一個 xz 串流(開好的二進位檔或 io.BytesIO)逐塊解開,每塊交給 sink,
+     讀得完回 True、讀不到回 False;不丟例外、不印字。只收 xz 容器;兩道上限:輸出累計超過 _EVIDENCE_XZ_OUT_MAX 立刻停
+     (剛好等於照常讀完),解碼器記憶體超過 _EVIDENCE_XZ_MEMLIMIT 由解壓器自己拒絕;串流要走到結尾、後面不准有任何多餘資料
+     (含規格允許的四位元組補零與第二個串流——壓縮指令產的檔一定是單一串流);檔尾截斷、不是 xz 容器、解壓器丟錯一律讀不到。
+     lzma 在這裡才匯入:少數自編的 Python 沒帶 liblzma,檔頭匯入會讓所有指令起不來。
+     兩個出口都只叫這一支:要整份位元組的(快照純讀)用 _evidence_xz_decompress,只要指紋的(壓縮指令的兩次驗證)用 _evidence_xz_sha256
+     ——邊解邊算、不累積整份,壓縮時記憶體裡不必同時留原檔、壓縮結果、解回的整份三份(代碼審 r1 資源席實量 200 MiB 峰值 706 MiB)。
+-    sink 丟例外不在這裡攔(它是呼叫端自己的程式)。"""
++    out_max、memlimit 不給就用上面那兩個常數;pad=True 時串流後面准許補零(秘密掃描打開別人做的檔用,系統工具會補)。
++    sink 丟的例外只有下面 except 列的那幾種會變成讀不到,其他原樣往外傳。"""
++    out_max = _EVIDENCE_XZ_OUT_MAX if out_max is None else out_max
+     try:
+         import lzma
+     except ImportError:
+         return False
+     try:
+-        d = lzma.LZMADecompressor(format=lzma.FORMAT_XZ, memlimit=_EVIDENCE_XZ_MEMLIMIT)
++        d = lzma.LZMADecompressor(format=lzma.FORMAT_XZ, memlimit=_EVIDENCE_XZ_MEMLIMIT if memlimit is None else memlimit)
+         total = 0
+         while not d.eof:
+             chunk = b""
+             if d.needs_input:
+                 chunk = f.read(64 * 1024)
+                 if not chunk:
+                     return False                      # 檔尾截斷:解壓器還要輸入,檔已經讀完
+             piece = d.decompress(chunk, max_length=1024 * 1024)
+             total += len(piece)
+-            if total > _EVIDENCE_XZ_OUT_MAX:
++            if total > out_max:
+                 return False
+             sink(piece)
+-        if d.unused_data or f.read(1):
++        rest = d.unused_data or f.read(64 * 1024)
++        while pad and rest and not rest.strip(b"\0"):
++            rest = f.read(64 * 1024)
++        if rest:
+             return False                              # 串流後面還有東西(補零、第二個串流、垃圾)
+         return True
+     except (lzma.LZMAError, EOFError, OSError, ValueError):
+         return False
+ 
+ 
+ def _evidence_xz_decompress(f):
+     """共用解壓:把一個 xz 串流解成 bytearray,讀不到回 None、不丟例外、不印字;判法全在 _evidence_xz_stream。
+     快照純讀用這支(要整份位元組接著取檔名、驗指紋)。"""
+     out = bytearray()
+@@ -57222,20 +57227,24 @@ def cmd_lint_waive(key=None, note=None, repo=None, as_json=False, show=False, ru
+     if repo_root is None:
+         print("✗ lint-waive: 從目前目錄往上找不到 git repo——帶 --repo <根> 指定,或到 repo 內執行", file=sys.stderr)
+         return 2
+     # --diff 只給選擇點放行(choice:<檔>:<行>)指定範圍;放在 --list/--ack 分支之前,併用不會被那兩條路默默吃掉(小修第二批 範圍 4)
+     if diff is not None and (show or ack or ack_all or not (key or "").startswith((_CHOICE_WAIVE_PREFIX, _CHOICE_CLAUSE_PREFIX))):
+         print("擋下:--diff 只給選擇點放行用(lumos lint-waive choice:<檔>:<行> --diff <A..B> --note …,或整條放行 choice-clause:Projects/<計劃名>#S<n>),不跟 --list/--ack/--all 或其他指紋一起用",
+               file=sys.stderr)
+         return 2
+     if show:
+         return _lint_waive_show(repo_root, as_json)
++    key = _ss_key(key) if key else key
++    if key and key.startswith(_SS_WAIVE_PREFIX) and not re.fullmatch(r"[0-9a-f]{4}(:[0-9a-f]{4}){3}", key[len(_SS_WAIVE_PREFIX):]):
++        print("擋下:秘密掃描的指紋不完整(要 16 個十六進位字,四個一組);把擋下訊息裡那一整串照貼", file=sys.stderr)
++        return 2
+     if ack or ack_all:
+         return _lint_waive_ack(repo_root, key, ack_all)
+     if not key:
+         print("擋下:要放行哪一條?把擋下訊息裡那串指紋帶進來", file=sys.stderr)
+         print("    lumos lint-waive <指紋> --note \"<為什麼放行>\"", file=sys.stderr)
+         return 2
+     if key.startswith(_CHOICE_CLAUSE_PREFIX):   # 人工驗條款底下的存活整條放行(Projects/選擇點減輕人工負擔_計劃 範圍 1)
+         return _lint_waive_clause(repo_root, key[len(_CHOICE_CLAUSE_PREFIX):], note, diff)
+     got = _lint_waive_prep(repo_root, key, note, rule, file_rel, diff)
+     if isinstance(got, int):
+@@ -60762,21 +60771,21 @@ def _lint_waivers_parse(raw):
+     try:
+         data = json.loads(raw.decode("utf-8"))
+     except Exception as e:
+         return ({}, "放行檔讀不了(" + e.__class__.__name__ + "):" + _LINT_NEW_WAIVERS_REL)
+     items = data.get("waivers") if isinstance(data, dict) else None
+     if not isinstance(items, list):
+         return ({}, "放行檔格式不對(要有 waivers 清單):" + _LINT_NEW_WAIVERS_REL)
+     out = {}
+     for it in items:
+         if isinstance(it, dict) and isinstance(it.get("key"), str):
+-            out[it["key"]] = it
++            out[_ss_key(it["key"])] = it
+     return (out, None)
+ 
+ 
+ def _lint_waivers_add(repo_root, key, rule, file_rel, reason, who, origin="human", extra=None):
+     """加一筆放行 → (True, None) 或 (False, 原因);同一個指紋已放行過算失敗。extra:這一筆另記的欄位(選擇點的 tool_mark)。寫法見 _lint_waivers_add_many。"""
+     added, err = _lint_waivers_add_many(repo_root, [{**(extra or {}), "key": key, "rule": rule, "file": file_rel, "reason": reason}], who, origin)
+     if err:
+         return (False, err)
+     return (True, None) if added else (False, "這個指紋已經放行過了(" + key + ")")
+ 
+@@ -72264,20 +72273,21 @@ _SS_TOOL = "gitleaks"
+ _SS_MIN_VERSION = (8, 19, 0)             # 官方從這一版起才有 git 子指令
+ _SS_VERSION_TIMEOUT = 5                  # 問版本的上限秒數(逾時重試一次)
+ _SS_EXIT_HIT = 7                         # 交給工具的專屬離開碼(有命中)
+ _SS_EXIT_BAD_FLAG = 126                  # 工具不認得旗標時的離開碼(實測)
+ _SS_BUDGET_DEFAULT = 60                  # 一次推送裡「叫工具」的時間合計上限(秒);設定 secret_scan.budget_sec 可調(只算要叫工具的 ref,見 _ss_scan)
+ _SS_GIT_EACH = 20                        # 叫工具之前(算範圍、數提交)每一次 git 查詢上限的下限秒數;實際上限是它跟 budget_sec 取大的(_ss_git_each;不吃共用預算)
+ _SS_ML_CTX = 256                         # 補掃交給工具時「碰到的位置」前後各留幾行、其餘換成空行(_ss_ml_window);要蓋得住常見的最長私鑰區塊——
+                                          # 每行 64 字(RFC 7468、RFC 4880 6.3 節):8192 位元 RSA 約 100 行、4096 位元主鑰加副鑰的 PGP 私鑰區塊一百多行
+                                          # (代碼審 r5 b1、s1:64 行時這兩種只改一端或中段就漏)
+ _SS_TOUCH_CHUNK = 1 << 20                # 算碰到的位置時一次讀 git 輸出多少位元組(跨段的半行接到下一段;見 _ss_touched)
++_SS_XZ_MEM = 128 * 1024 * 1024            # 解 xz 的記憶體上限:用最高壓縮等級做的檔要 65 MiB 才解得開
+ _SS_HEAD_LEN = 262                         # 認壓縮檔要留的開頭長度(tar 的記號在第 257 個位元組之後)
+ _SS_TOUCH_HEAD = 256                     # 算碰到的位置時 git 差異的每一行只留開頭這麼多位元組(要的只有 index 行與 @@ 行;見 _ss_touched)
+ _SS_BUDGET_MAX = 86400                   # budget_sec 最多一天;再大的整數一路傳到等程序那一步會溢位(代碼審 r1 b2),超過算設定讀不懂
+ _SS_RSS_MAX = 2 * 1024 * 1024 * 1024     # 工具一次的常駐記憶體上限(位元組);超過收掉、判沒掃(代碼審 r1 r3:一支 239MB 的檔實測吃 1.3GB)
+ _SS_EXCL_MAX = 512                       # 另外排除的提交最多幾筆(約 21KB;交給工具的 --log-opts 是單一參數,Linux 單一參數上限 128KB)
+ _SS_LOOP_CHECK = 256                     # 算指紋與補掃的迴圈每這麼多筆看一次時間上限(代碼審 r1 r1)
+ _SS_LIST_MAX = 20                        # 擋下訊息最多列幾筆命中
+ _SS_U16_SHOW = 5                         # UTF-16 提醒最多列幾支檔
+ _SS_AI_SHOW = 5                          # 「AI 放的還沒人看過」最多列幾個指紋
+ _SS_FILE_MAX = _VAULT_SAFE_FILE_MAX      # 算指紋與看 UTF-16 記號時的單檔讀取上限(沿用既有的單檔上限)
+@@ -72295,23 +72305,24 @@ _SS_LEVEL_ERR_RE = re.compile(r"^(?:ERR|FTL)\b")
+ _SS_SCANNED_RE = re.compile(r"(\d+)\s+commits? scanned")
+ _SS_PEM_BEGIN_RE = re.compile(rb"-----BEGIN ([A-Z0-9 ]{1,100})-----")      # 多行私鑰的開頭行(代碼審 r1 b1:工具把它報成只有一行時延伸到 END)
+ _SS_REG_MODES = (b"100644", b"100755")   # 一般檔(符號連結、子模組不讀)
+ _SS_EMPTY_BLOBS = frozenset(("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+                              "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813"))   # 空檔的物件編號(SHA-1 與 SHA-256 專案)
+ _SS_WHY_CARE = "在意的原因:推上遠端之後有讀取權的人、備份、複本都拿得到,刪檔刪不掉歷史,只能換鑰匙。"
+ _SS_STALE_NOTE = "範圍照本機的遠端追蹤資料算;很久沒抓取就先 git fetch --prune。"
+ _SS_TRIED_VERSION = "8.30.1"               # 整套實跑過的版本(雲端裝的也是這一版)
+ _SS_INSTALL_NOTE = (f"安裝:照 gitleaks 官方說明裝 {_SS_TRIED_VERSION}(整套實跑過的版本;8.21.0 以前的認不得這道閘的放行規則)並放進 PATH(macOS 例:brew install gitleaks);"
+                     "lumos 不會自動安裝。裝好之前這道閘每次都是沒檢查。")
+-_SS_GUARD_DIGEST = "bb192a314d048c615e515f072ceb625902f55070b52d8b7acf8019075b6fb8aa"      # leak_scan_guard.py 的內容指紋(_vendored_digest);改那支就要改這行
++_SS_GUARD_DIGEST = "93f5c0b718f6528fa2c13f1023301506a967c7a4f824a94f23e58b35d0de5638"      # leak_scan_guard.py 的內容指紋(_vendored_digest);改那支就要改這行
+ _SS_REMOTE_TIMEOUT = 10                    # 問遠端主線現在在哪的上限秒數
+-_SS_PEEK_SEC = 5                           # 沒有命中的大檔只看開頭認不認得是壓縮檔,全部加起來最多花幾秒;看不完的照實講還沒看
++_SS_PEEK_SEC = 5                           # 大檔只看開頭認不認得是壓縮檔,全部加起來至少給幾秒(見 _ss_peek_big);看不完的照實講還沒看
++_SS_PEEK_SHARE = 0.25                      # 同上:剩餘時間比較多時最多用掉幾成
+ _SS_CI_BUDGET = 300                        # --ci 的時間上限下限(秒):雲端掃的是整個請求,逾時又沒有放行的出路
+ 
+ 
+ _SS_PROBE_WHY = "。這是新增的檢查:每次放幾把假金鑰,證明工具真的有在抓;以前工具壞了照樣說乾淨。處理:"
+ 
+ 
+ class _SsNotScanned(Exception):
+     """這次證明不了掃完(沒掃)。why 是給人看的原因;timed_out=逾時(要記進這次推送的狀態檔);hint_git=多印去看 git 設定那一句;
+     slow=原因跟時間有關、但不是這一個 ref 自己逾時(同一次推送的時間已經用完):出路要印調高 budget_sec 那一句(逾時本身也印)。
+     kind=--json 模式的狀態:跟 _SsUnchecked 一樣在建構時定(代碼審 code-秘密掃描JSON與證據包修補 r1 A3:原本在 _ss_main 的 except 現場推導,
+@@ -72331,23 +72342,23 @@ class _SsUnchecked(Exception):
+         super().__init__(why)
+         self.why, self.install, self.kind = why, install, kind
+ 
+ 
+ # --json 模式(Projects/證據包產生與派工注入_計劃 範圍 6):一律印 {"status", "hits"}、離開碼 0(用法錯照回 2)、
+ # ★任何路徑都不寫治理帳與掃描狀態檔、不印人讀的句子★(比照新增告警閘判定函式「檢查本身不寫帳」)。
+ # 開關放模組層、由 cmd_secret_scan 進出時設回:寫帳與印字的出口(_ss_say、_ss_say_head、_ss_record*、_ss_state_save)各看一次,
+ # 不靠每個呼叫端記得分兩種模式。hits 每筆只有規則、檔、行、提交前 8 碼與指紋,不帶秘密原文或程式片段。
+ _SS_JSON_STATUSES = ("scanned", "nothing", "off", "skipped-env", "not-installed", "too-old", "timeout", "error")
+ # unseen:人讀模式「看不到」那幾行提醒的同一份資料,只放筆數(代碼審 code-秘密掃描JSON與證據包修補 r1 S1、C1、G2、S2;比照 SARIF 把
+-# 工具執行時碰到的狀況另放 toolExecutionNotifications、不靠「執行成功」推斷每支檔都看過)。utf16、nul、unread 是支數,merges 是沒掃的合併提交筆數,skipped_name 是工具會照檔名略過(或沒問到)的支數,
++# 工具執行時碰到的狀況另放 toolExecutionNotifications、不靠「執行成功」推斷每支檔都看過)。utf16、nul、unread 是支數(壓縮檔裡面的檔也算),skipped_name 是工具會照檔名略過(或沒問到)的支數,
+ # waived 是放行檔蓋掉的命中(照指紋算)。沒走到那一步的狀態各欄都是 0。
+-_SS_UNSEEN_KEYS = ("utf16", "nul", "unread", "merges", "skipped_name", "unfinished", "waived")
++_SS_UNSEEN_KEYS = ("utf16", "nul", "unread", "skipped_name", "unfinished", "waived")
+ _SS_QUIET = False
+ _SS_PUBLIC = False        # --ci:輸出會留在公開的雲端紀錄,不印指紋、放行指令與工具的原始文字(由 cmd_secret_scan 進出時設回)
+ 
+ 
+ def _ss_said(text):
+     """工具自己印的文字放進訊息之前:消毒、截短;公開的雲端紀錄不放原文。"""
+     return "原文不列在公開紀錄裡,在本機重跑看" if _SS_PUBLIC else _out_clean(text, 200)
+ 
+ 
+ def _ss_late(deadline):
+@@ -72724,167 +72735,193 @@ def _ss_git_gone(what, started, each):
+     代碼審 r4 c1):實際上限就是下限 _SS_GIT_EACH 時講「調到超過它才會放寬」,否則講調高(代碼審 r5 g1);開不起來的那一種調了也沒用,不講。"""
+     if time.monotonic() - started >= each:
+         way = (f"把 {_SS_CFG_KEY}.budget_sec 調到超過 {_ss_secs(_SS_GIT_EACH)} 才會放寬" if each <= _SS_GIT_EACH   # 代碼審 r5 g1:上限是下限那 20 秒時,調到 20 以下沒用
+                else "調高 budget_sec 可放寬")
+         return _SsNotScanned(f"{what}(git 這一步超過 {_ss_secs(each)} 秒沒回結果;叫工具之前每一次 git 查詢的上限是 {_ss_secs(_SS_GIT_EACH)} 秒與 "
+                              f"{_SS_CFG_KEY}.budget_sec 取大的,{way})", slow=True)
+     return _SsNotScanned(f"{what}(git 開不起來或中途失敗:參數太長、系統資源不夠,或 git 本身壞掉;不是逾時)")
+ 
+ 
+ def _ss_count(repo_root, args, each):
+-    """lumos 自己數 → (要掃的提交數, 有內容的提交數, {提交: [(路徑位元組, 新物件編號, 新檔模式, 舊物件編號)]}, 合併提交數)。只用 git 給腳本用的底層指令:
++    """lumos 自己數 → (要掃的提交數, 有內容的提交數, {提交: [(路徑位元組, 新物件編號, 新檔模式, 舊物件編號)]}, [(合併提交, [來源…])])。只用 git 給腳本用的底層指令:
+     git rev-list --parents 列出提交(每行第一個是提交、後面是父提交;父提交兩個以上的是合併),餵給 git diff-tree --stdin -z -r --raw …
+     (照位元組讀;不帶 --format,帶了會吃輸出編碼的設定;-z 讓檔名原樣不加引號)。
+     不用 git log:它是給人看的那一層,輸出會被設定改掉(log.showRoot=false 讓根提交消失、diff.orderFile 壞掉時數到 0)。
+     有內容的提交:至少一支檔新舊物件編號不同、新的不是全零(整支刪掉)、也不是「舊的全零而新的是空檔」(新增一支空檔);合併提交 diff-tree 不印、不算
+-    (工具也不看合併的差異,所以另外數合併提交,畫面照實講那幾筆沒掃;代碼審 r1 q1)。
++    (工具也不看合併的差異,那幾筆另外重做一次、看手寫的內容,見 _ss_second)。
+     第三個值只收新舊不同、新的不是全零的檔:算指紋(命中的提交加檔名查物件編號)、UTF-16 與含 NUL 的提醒、補掃改到的檔(舊的不是全零)都拿它查。
+     兩個 git 各帶上限 each 秒(_ss_git_each)、不吃共用預算(沒東西要掃的 ref 走到這裡就結束;實測三萬筆提交、每筆 20 支檔兩個合計約 1 秒)。"""
+     t = time.monotonic()
+     lst = _lens_git(repo_root, "rev-list", "--parents", *args, timeout=each)
+     if lst is None:
+         raise _ss_git_gone("git 列不出要掃的提交", t, each)
+     if lst.returncode != 0:
+         raise _SsNotScanned("git 算不出要掃哪些提交(範圍裡有本機找不到的提交?)")
+     rows = [ln.split() for ln in lst.stdout.splitlines() if ln.strip()]
+     shas = [r[0] for r in rows]
+-    merges = sum(1 for r in rows if len(r) > 2)
++    merges = [(r[0], r[1:]) for r in rows if len(r) > 2]
+     if not shas:
+-        return 0, 0, {}, 0
++        return 0, 0, {}, []
+     t = time.monotonic()
+     dt = _lens_git(repo_root, "diff-tree", "--stdin", "-z", "-r", "--raw", "--no-abbrev", "--root", "--no-color", "--find-renames=50%",
+                    "-O/dev/null", binary=True, timeout=each, data=("\n".join(shas) + "\n").encode("ascii"))
+     if dt is None:
+         raise _ss_git_gone("git 算不出每一筆提交改了哪些檔", t, each)
+     if dt.returncode != 0:
+         raise _SsNotScanned("git 算不出每一筆提交改了哪些檔")
++    files, content = _ss_raw(dt.stdout)
++    return len(shas), len(content), files, merges
++
++
++def _ss_raw(out):
++    """git diff-tree --stdin -z -r --raw 的輸出 → ({提交: [(路徑位元組, 新物件編號, 新檔模式, 舊物件編號)]}, 有內容的提交);規則見 _ss_count。"""
+     files, content = {}, set()
+-    cur, toks = None, dt.stdout.split(b"\0")
++    cur, toks = None, out.split(b"\0")
+     i, n = 0, len(toks)
+     while i < n:
+         tok = toks[i]
+         i += 1
+         if not tok.startswith(b":"):
+             if tok:
+                 cur = tok.decode("ascii", "replace")
+             continue
+         f = tok[1:].split(b" ")
+         if len(f) < 5:
+             raise _SsNotScanned("git 回的每筆提交改動清單讀不懂")
+         two = f[4][:1] in (b"R", b"C")
+         path = toks[i + 1] if two and i + 1 < n else toks[i] if i < n else b""
+         i += 2 if two else 1
+         old, new = f[2].decode("ascii", "replace"), f[3].decode("ascii", "replace")
+         if old == new or not new.strip("0"):
+             continue
+         files.setdefault(cur, []).append((path, new, f[1], old))
+         if not (not old.strip("0") and new in _SS_EMPTY_BLOBS):
+             content.add(cur)
+-    return len(shas), len(content), files, merges
++    return files, content
+ 
+ 
+ def _ss_tool_lines(text):
+     """工具的錯誤輸出 → (它說掃了幾筆或 None, 錯誤行清單, 最後一行)。讀法只有一種:每一行先剝終端色碼、再剝開頭的時間
+     (小時一到兩位數),剩下的開頭才是等級;錯誤行是剝完之後以 ERR 或 FTL 開頭的;筆數從含「commits scanned」的那一行取,不要求在行首。"""
+     scanned, errs, last = None, [], ""
+     for raw in text.splitlines():
+         ln = _SS_TS_RE.sub("", _SS_ANSI_RE.sub("", raw)).strip()
+         if not ln:
+             continue
+         last = ln
+         if _SS_LEVEL_ERR_RE.match(ln):
+             errs.append(ln)
+         m = _SS_SCANNED_RE.search(ln)
+         if m:
+             scanned = int(m.group(1))
+     return scanned, errs, last
+ 
+ 
+-def _ss_report(path, commit=True):
++def _ss_report(path):
+     """工具的 JSON 報告 → 命中清單 [{"rule", "file", "start", "end", "commit"}]。只讀這五欄:Secret、Match 與提交訊息一律不讀。
+-    commit=False:資料夾模式(補掃改到的檔)的報告,提交編號那一欄是空的、不檢查,命中的 commit 是 None(呼叫端照檔名對回去)。
+     報告缺檔、不是合法 JSON、不是清單、0 筆、缺欄位、提交編號不是完整的十六進位 → raise _SsNotScanned(工具說有命中但讀不出是哪幾筆)。
+     ★行號 0 是合法的值★(只照路徑報的規則沒有行),不可以用「有沒有值」去判。"""
+     import json as _j
+     bad = "工具說有命中,但讀不出是哪幾筆"
+     try:
+         if os.path.getsize(path) > _SS_REPORT_MAX:
+             raise _SsNotScanned(f"{bad}(報告太大)")
+         with open(path, "rb") as fh:
+             data = _j.loads(fh.read().decode("utf-8"))
+     except (OSError, ValueError, RecursionError):
+         raise _SsNotScanned(f"{bad}(報告缺檔或不是合法的 JSON)") from None
+     if not isinstance(data, list) or not data:
+         raise _SsNotScanned(f"{bad}(報告不是清單或是空的)")
+     hits = []
+     for it in data:
+         if not isinstance(it, dict) or any(k not in it for k in ("RuleID", "File", "StartLine", "EndLine", "Commit")):
+             raise _SsNotScanned(f"{bad}(有一筆缺了規則名、檔名、起始行、結束行或提交編號)")
+-        rule, file_rel, commit = it["RuleID"], it["File"], (it["Commit"] if commit else None)
++        rule, file_rel, commit = it["RuleID"], it["File"], it["Commit"]
+         if not (isinstance(rule, str) and rule and isinstance(file_rel, str) and file_rel):
+             raise _SsNotScanned(f"{bad}(有一筆的規則名或檔名是空的)")
+-        if not commit:
+-            commit = None
+-        elif not (isinstance(commit, str) and _LENS_SHA_RE.match(commit)):
++        if not (isinstance(commit, str) and _LENS_SHA_RE.match(commit)):
+             raise _SsNotScanned(f"{bad}(有一筆的提交編號不是完整的編號)")
+         start, end = it["StartLine"], it["EndLine"]
+         if start < 0 or end < 0 or isinstance(start, bool) or isinstance(end, bool):
+             raise _SsNotScanned(f"{bad}(有一筆的行號是負的或不是數字)")
+         hits.append({"rule": rule, "file": file_rel, "start": start, "end": end, "commit": commit})
+     return hits
+ 
+ 
+ def _ss_fp(rule, file_rel, body):
+     import hashlib as _hl
+     h = _hl.sha256()
+     for part in (rule.encode("utf-8", "surrogateescape"), file_rel.encode("utf-8", "surrogateescape"), body):
+         h.update(part)
+         h.update(b"\0")
+-    return _SS_WAIVE_PREFIX + h.hexdigest()[:16]
++    return _ss_key(_SS_WAIVE_PREFIX + h.hexdigest()[:16])
+ 
+ 
+-def _ss_read_blobs(repo_root, hits, files, deadline):
+-    """讀這次要用到的檔內容 → {"got": {物件編號: 位元組或 None}, "order": 讀的順序, "names": {物件編號: 用它的每一個路徑}, "late": 讀完時已過截止時間嗎}。
+-    順便替每一筆命中填 hit["oid"](拿「提交加檔名」查數提交時記下的對照;每筆提交建一次「路徑 → 物件」的索引、每筆命中的檔名只轉一次位元組,
+-    不逐筆從頭掃那筆提交的整份檔案清單——代碼審 r1 r1:一筆提交四萬支檔各一筆命中時那樣要九十秒)。
+-    要讀的:命中的檔排前面(總量上限先顧到它們),再來是範圍裡每一支一般檔(UTF-16 與含 NUL 的提醒、補掃改到的檔要用)。
+-    ★讀檔沿用既有帶上限的批次讀法(問大小、讀內容各一個 git cat-file)、交出去的只有物件編號★:不把「提交:檔名」直接交出去——
+-    檔名帶換行會被切成兩個查詢、後面的回應全部錯位。"""
++def _ss_key(key):
++    """放行指紋的統一寫法:秘密掃描那一類(secret: 開頭)剛好 16 個十六進位字的,一律四碼一組用冒號隔開;其他原樣還回去(截短、多一碼的不會被補成別的)。
++    為什麼要隔開:連寫的 16 碼會被掃描工具當成金鑰(2026-12-27 實測約 3.4%),放行清單、審查材料每抄一次就又多一筆要放行。
++    舊檔裡是連寫的,讀進來時在這裡認成同一筆;檔案本身不改寫,別的分支上的舊版還要讀。"""
++    raw = key[len(_SS_WAIVE_PREFIX):].replace(":", "") if key.startswith(_SS_WAIVE_PREFIX) else ""
++    return _SS_WAIVE_PREFIX + ":".join(raw[i:i + 4] for i in range(0, 16, 4)) if re.fullmatch("[0-9a-f]{16}", raw) else key
++
++
++def _ss_hit_oids(hits, files, deadline):
++    """替每一筆命中填 hit["oid"]:拿「提交加檔名」查數提交時記下的對照。每筆提交建一次索引、每筆命中的檔名只轉一次位元組。"""
+     index = {}
+-    want, order, names = set(), [], {}
+     for i, h in enumerate(hits):
+         if i % _SS_LOOP_CHECK == 0 and _ss_late(deadline):
+             raise _SsNotScanned("對命中的檔時時間用完了", timed_out=True)
+         idx = index.get(h["commit"])
+         if idx is None:
+             idx = index[h["commit"]] = {p: o for p, o, _m, _old in files.get(h["commit"], ())}
+-        oid = idx.get(h["file"].encode("utf-8", "surrogateescape"))
+-        h["oid"] = oid
++        h["oid"] = idx.get(h["file"].encode("utf-8", "surrogateescape"))
++
++
++def _ss_read_blobs(repo_root, hits, files, deadline):
++    """讀這次要用到的檔內容 → {"got": {物件編號: 位元組或 None}, "order": 讀的順序, "names": {物件編號: 用它的每一個路徑}, "late": 讀完時已過截止時間嗎}。
++    順便替每一筆命中填 hit["oid"](_ss_hit_oids;不逐筆從頭掃那筆提交的整份檔案清單——代碼審 r1 r1:一筆提交四萬支檔各一筆命中時那樣要九十秒)。
++    要讀的:命中的檔排前面(總量上限先顧到它們),再來是範圍裡每一支一般檔(UTF-16 與含 NUL 的提醒、補掃改到的檔要用)。
++    ★讀檔沿用既有帶上限的批次讀法(問大小、讀內容各一個 git cat-file)、交出去的只有物件編號★:不把「提交:檔名」直接交出去——
++    檔名帶換行會被切成兩個查詢、後面的回應全部錯位。"""
++    want, order, names = set(), [], {}
++    _ss_hit_oids(hits, files, deadline)
++    for h in hits:
++        oid = h["oid"]
+         if oid is not None and oid not in want and (h["start"] or h["end"]):
+             want.add(oid)
+             order.append(oid)
+     for ents in files.values():
+         for p, o, mode, _old in ents:
+             if mode not in _SS_REG_MODES:
+                 continue
+             names.setdefault(o, set()).add(p.decode("utf-8", "replace"))
+             if o not in want:
+                 want.add(o)
+                 order.append(o)
+     blobs = _nodehome_cat_blobs_capped(repo_root, order, _SS_FILE_MAX, timeout=max(1.0, deadline - time.monotonic()),
+                                        max_total_bytes=_SS_READ_TOTAL, deadline=deadline) if order else []
+     late = _ss_late(deadline)
+     if blobs is None:
+         blobs = [None] * len(order)      # git 讀不出、回應數對不上:全部不給指紋(命中照算,只是不能逐筆放行)
+     return {"got": dict(zip(order, blobs)), "order": order, "names": names, "late": late}
+ 
+ 
++def _ss_more_blobs(blobs, more):
++    """把後來才讀的(合併替身改到的檔)併進同一份。"""
++    if more["late"]:
++        raise _SsNotScanned("讀檔逾時", timed_out=True)
++    blobs["order"] += [o for o in more["order"] if o not in blobs["got"]]
++    blobs["got"] = {**more["got"], **{o: b for o, b in blobs["got"].items() if b is not None or o not in more["got"]}}
++    for o, names in more["names"].items():
++        blobs["names"].setdefault(o, set()).update(names)
++
++
+ _SS_NO_BLOBS = {"got": {}, "order": [], "names": {}, "late": False}
+ 
+ 
+ def _ss_pem_tail(line):
+     """這一行是 PEM 的 BEGIN 行、而且結尾行不在同一行 → 要等的結尾字串;其他 → None。"""
+     m = _SS_PEM_BEGIN_RE.search(line)
+     tail = b"-----END " + m.group(1) + b"-----" if m else None
+     return tail if tail and tail not in line[m.end():] else None
+ 
+ 
+@@ -72898,30 +72935,26 @@ def _ss_pem_extend(h, lines):
+     if tail is None:
+         return
+     for j in range(s, len(lines)):
+         if tail in lines[j]:
+             h["end"] = j + 1
+             return
+     h["end"] = max(s, len(lines) - (1 if len(lines) > s and lines[-1] == b"" else 0))
+ 
+ 
+ def _ss_fingerprints(hits, blobs, big, deadline):
+-    """替每一筆命中算指紋(寫進 hit["key"];算不出來的寫 None 並在 hit["no_key"] 寫原因)→ (UTF-16 的檔名, 含 NUL 的檔名, 沒看內容的檔名)。
++    """替每一筆命中算指紋(寫進 hit["key"];算不出來的寫 None 並在 hit["no_key"] 寫原因)。
+     hits 要先經過 _ss_read_blobs(填好 hit["oid"]);補掃加進來的命中自己帶 oid。big:超過讀取上限的檔只留命中那幾行的結果(_ss_read_big)。
+     指紋 = secret: 加上「規則名、專案內相對路徑、命中範圍每一行的內容」的 SHA-256 前 16 碼;行號是 0 的命中(只照路徑報)把最後一樣換成那支檔的物件編號。
+     ★那幾行照換行位元組切★(不用會把換頁符、U+2028 當換行的 splitlines);★每支檔只切一次、算完那支檔的命中就放掉★(代碼審 r1 r1:每筆命中重切
+     要四十秒;r2 r5:切好的行全留著,峰值記憶體翻倍)。算之前 PEM 的單行命中先延伸到 END 行(_ss_pem_extend)。
+-    迴圈每 _SS_LOOP_CHECK 筆、每換一支檔看一次時間上限,過了 → raise _SsNotScanned(逾時)。讀檔超過時間上限而有命中 → raise _SsNotScanned(逾時)。
+-    含 NUL 的檔:內容裡有 NUL 位元組、開頭不是 UTF-16 的位元組順序記號(二進位檔,或不帶記號的 UTF-16;代碼審 r1 q3);那一份內容已經有命中的不算
+-    (工具看得到裡面的字,同一個畫面不再說看不到;代碼審 r4 q4)。
+-    ★沒看內容的檔★:範圍裡的一般檔、內容沒讀到(超過單檔或整批上限、讀的時候時間用完、git 讀不出)——它們的 UTF-16、NUL 判斷與多行補掃都沒做,
+-    照實列出來,不無聲略過(代碼審 r2 q1、g1、b3)。"""
++    迴圈每 _SS_LOOP_CHECK 筆、每換一支檔看一次時間上限,過了 → raise _SsNotScanned(逾時)。讀檔超過時間上限而有命中 → raise _SsNotScanned(逾時)。"""
+     got = blobs["got"]
+     if hits and blobs["late"]:
+         raise _SsNotScanned("算指紋時讀檔逾時", timed_out=True)
+     by_oid = {}
+     for i, h in enumerate(hits):
+         if i % _SS_LOOP_CHECK == 0 and _ss_late(deadline):
+             raise _SsNotScanned("算指紋時時間用完了", timed_out=True)
+         oid = h.get("oid")
+         h["key"], h["no_key"] = None, None
+         if oid is None:
+@@ -72933,95 +72966,101 @@ def _ss_fingerprints(hits, blobs, big, deadline):
+         else:
+             by_oid.setdefault(oid, []).append(h)
+     n = 0
+     for oid, hs in by_oid.items():
+         lines = got[oid].split(b"\n") if got.get(oid) is not None else big[oid].lines
+         for h in hs:
+             if n % _SS_LOOP_CHECK == 0 and _ss_late(deadline):
+                 raise _SsNotScanned("算指紋時時間用完了", timed_out=True)
+             n += 1
+             _ss_key_from_lines(h, lines)
+-    return _ss_blind(hits, blobs)
+ 
+ 
+ def _ss_key_from_lines(h, lines):
+     """照命中範圍那幾行算這一筆的指紋,寫進 h;PEM 的單行命中先延伸到 END 行。"""
+     _ss_pem_extend(h, lines)
+     if 1 <= h["start"] <= h["end"] <= len(lines):
+         h["key"] = _ss_fp(h["rule"], h["file"], b"\n".join(lines[h["start"] - 1:h["end"]]))
+     else:
+         h["no_key"] = "行號超出檔案"
+ 
+ 
+-def _ss_blind(hits, blobs):
+-    """這道閘看不到內容的檔 → (UTF-16 的檔名, 含 NUL 的檔名, 沒看內容的檔名),各自排好;判法見 _ss_fingerprints。"""
++def _ss_blind(hits, blobs, opened=()):
++    """這道閘看不到內容的檔(opened:已經當壓縮檔處理過的物件,不算)→ (UTF-16 的檔名, 含 NUL 的檔名, 沒看內容的檔名),各自排好。
++    含 NUL 的檔:內容裡有 NUL 位元組、開頭不是 UTF-16 的位元組順序記號(二進位檔,或不帶記號的 UTF-16;代碼審 r1 q3);那一份內容已經有命中的不算
++    (工具看得到裡面的字,同一個畫面不再說看不到;代碼審 r4 q4)。
++    ★沒看內容的檔★:範圍裡的一般檔、內容沒讀到(超過單檔或整批上限、讀的時候時間用完、git 讀不出)——它們的 UTF-16、NUL 判斷與多行補掃都沒做,
++    照實列出來,不無聲略過(代碼審 r2 q1、g1、b3)。"""
+     u16, nul, unread = set(), set(), set()
+     seen = {h.get("oid") for h in hits}
+     for o in blobs["order"]:
++        if o in opened:
++            continue
+         b = blobs["got"].get(o)
+         if b is None:
+             unread.update(blobs["names"].get(o, ()))
+         elif b[:2] in (b"\xff\xfe", b"\xfe\xff"):
+             u16.update(blobs["names"].get(o, ()))
+         elif b"\0" in b and o not in seen:      # 這一份已經有命中:工具看得到裡面的字,不列進「看不到」(代碼審 r4 q4)
+             nul.update(blobs["names"].get(o, ()))
+     return sorted(u16), sorted(nul), sorted(unread)
+ 
+ 
+-def _ss_archives(blobs, big, is_archive):
+-    """這次新增或改到的檔 → (看開頭是壓縮檔的檔名, 連開頭都沒看到的檔名),各自排好。壓縮檔裡面的內容這道閘還不會打開看。"""
+-    out, dark = set(), set()
+-    for o in blobs["order"]:
+-        body, names = blobs["got"].get(o), blobs["names"].get(o, ())
+-        if body is None and o not in big:
+-            dark.update(names)
+-        elif is_archive(body[:_SS_HEAD_LEN] if body is not None else big[o].head):
+-            out.update(names)
+-    return sorted(out), sorted(dark)
++def _ss_xz(f, sink):
++    """交給 leak_scan_guard 打開壓縮檔用的 xz 解壓:輸出量由那邊的 sink 自己數,這裡只給解碼記憶體上限。"""
++    return _evidence_xz_stream(f, sink, out_max=float("inf"), memlimit=_SS_XZ_MEM, pad=True)
++
++
++def _ss_dark(blobs, heads):
++    """連開頭都沒看到的大檔(不知道是不是壓縮檔)的檔名,排好。"""
++    return sorted({n for o in blobs["order"] if blobs["got"].get(o) is None and o not in heads for n in blobs["names"].get(o, ())})
+ 
+ 
+ _SS_INDEX_RE = re.compile(rb"index ([0-9a-f]+)\.\.([0-9a-f]+)")
+ 
+ 
+ @contextlib.contextmanager
+-def _ss_git_stream(argv, stdin_path, deadline, what):
++def _ss_git_stream(argv, stdin_path, deadline, what, env=None, cwd=None, rcs=None):
+     """開一個 git、把它的標準輸出交給呼叫端邊讀邊算(不整份收進記憶體);離開時等它結束、驗離開碼。
+     開程序與收尾照共用那一套(代碼審 r5 a1):開之前擋 SIGTERM、登記完才解除(_lint_spawn_mask);讀完交給 _lint_wait 等(逾時與例外收整個程序群組、
+     取消登記)。★刻意跟共用函式不同的一處★:輸出邊讀邊算、不整份捕獲也不寫檔(共用的 _lens_git 整份捕獲、_lint_spawn 寫檔,記憶體沒有上限),
+     所以讀的期間另用一個計時器在截止時間收整個程序群組(_kill_proc_group)讓讀取結束;計時器收掉之後才等程序(沒被等過的程序編號不會被重用)。
+-    截止時間到了 → 判逾時;git 開不起來或失敗 → raise _SsNotScanned。what:失敗訊息的開頭。"""
++    截止時間到了 → 判逾時;git 開不起來或失敗 → raise _SsNotScanned。what:失敗訊息的開頭。env、cwd:整份環境與工作目錄(一次性倉庫用,不給就照目前的)。
++    rcs:給一個清單就把離開碼放進去、不當失敗(呼叫端自己分)。"""
+     import subprocess
+     import threading
+     with open(stdin_path, "rb") as fin:
+         sigs = _lint_spawn_mask()
+         try:
+             proc = subprocess.Popen(argv, stdin=fin, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True,
+-                                    preexec_fn=_lint_spawn_preexec(sigs))   # 子程序那側先解除遮罩(同 _lint_spawn)
++                                    env=env, cwd=cwd, preexec_fn=_lint_spawn_preexec(sigs))   # 子程序那側先解除遮罩(同 _lint_spawn)
+             _lint_wt_register(proc)
+         except OSError:
+             raise _SsNotScanned(f"{what} git 開不起來") from None
+         finally:
+             _lint_spawn_unmask(sigs)
+     timer = threading.Timer(max(0.0, deadline - time.monotonic()), _kill_proc_group, args=(proc,))
+     timer.start()
+     done = False
+     try:
+         yield proc.stdout
+         done = True
+     finally:
+         timer.cancel()
+         timer.join()
+         proc.stdout.close()
+         rc, _stopped = _lint_wait(proc, max(0.0, deadline - time.monotonic()) if done else 0.0)
+     if _ss_late(deadline):          # _lint_wait 收掉程序(rc 是 None)只在時間到了的時候,也落在這裡
+         raise _SsNotScanned(f"{what}逾時", timed_out=True)
+-    if rc != 0:
++    if rcs is not None:
++        rcs.append(rc)
++    elif rc != 0:
+         raise _SsNotScanned(f"{what} git 失敗")
+ 
+ 
+ class _SsPick:
+     """串流讀一份內容時只留下要的行:feed 一段一段餵,最後 lines 跟整份切好的清單等長、沒要的行是空的;留太多(超過 _SS_READ_TOTAL)時是 None。
+     want:要的行號;pem:命中只報一行的行號——那一行是私鑰的開頭時,一路留到結尾行(沒有就到檔尾),指紋才算得跟整份讀時一樣(_ss_pem_extend)。"""
+ 
+     def __init__(self, want, pem):
+         self.want, self.pem, self.lines, self.head = want, pem, [], b""
+         self._buf, self._open, self._used = [], set(), 0      # _open:還沒遇到的結尾行
+@@ -73070,29 +73109,31 @@ def _ss_wanted(hits):
+ def _ss_read_big(repo_root, tmp, hits, blobs, deadline):
+     """超過讀取上限而且有命中的那幾支檔,用 git 串流讀過一遍 → {物件編號: _SsPick}。只留命中的那幾行(算指紋用)與開頭(認壓縮檔用),不整份進記憶體。
+     為什麼要:整本治理帳有二十幾 MB,命中算不出指紋就不能逐筆放行,那條分支永遠推不出去。"""
+     want, pem = _ss_wanted(hits)
+     out = {}
+     _ss_stream_picks(repo_root, tmp, [o for o in blobs["order"] if blobs["got"].get(o) is None and o in want], want, pem, deadline, out)
+     return out
+ 
+ 
+ def _ss_peek_big(repo_root, tmp, blobs, big, deadline):
+-    """其餘(沒命中的)大檔只看開頭認不認得是壓縮檔,補進 big;★排在算指紋之後、最多再花 _SS_PEEK_SEC 秒★:git 的批次讀法不能只讀開頭,一百筆
+-    提交裡同一批大檔的各個版本加起來有 10 GB,不可以吃掉命中算指紋的時間。來不及的不在 big 裡(_ss_archives 算成還沒看),不當成逾時;
+-    git 失敗照樣往外丟。"""
+-    rest = [o for o in blobs["order"] if blobs["got"].get(o) is None and o not in big]
++    """其餘超過讀取上限的檔(big 裡已經讀過的不再讀)只看開頭認不認得是壓縮檔 → {物件編號: _SsPick},含 big 那幾支。
++    ★排在提交模式的命中算完指紋之後、最多花剩餘時間的四分之一、至少 _SS_PEEK_SEC 秒★:git 的批次讀法不能只讀開頭,一百筆提交裡同一批大檔的各個
++    版本加起來有 10 GB,不可以吃掉後面的時間。來不及的不在裡面(_ss_dark,畫面照實講還沒看),不當成逾時;git 失敗照樣往外丟。"""
++    out, now = dict(big), time.monotonic()
+     try:
+-        _ss_stream_picks(repo_root, tmp, rest, {}, {}, min(deadline, time.monotonic() + _SS_PEEK_SEC), big)
++        _ss_stream_picks(repo_root, tmp, [o for o in blobs["order"] if blobs["got"].get(o) is None and o not in big], {}, {},
++                         min(deadline, now + max(_SS_PEEK_SEC, (deadline - now) * _SS_PEEK_SHARE)), out)
+     except _SsNotScanned as e:
+         if not e.timed_out:
+             raise
++    return out
+ 
+ 
+ def _ss_stream_picks(repo_root, tmp, oids, want, pem, deadline, out):
+     """一個 git 依序讀 oids,每讀完整一支就放進 out;時間到或 git 失敗 → raise _SsNotScanned(已經放進去的留著)。"""
+     if not oids:
+         return
+     if _ss_late(deadline):
+         raise _SsNotScanned("讀大檔時逾時", timed_out=True)
+     lst = os.path.join(tmp, "big-in")
+     with open(lst, "wb") as fh:
+@@ -73108,41 +73149,41 @@ def _ss_stream_picks(repo_root, tmp, oids, want, pem, deadline, out):
+             while left and (chunk := pipe.read(min(left, _SS_TOUCH_CHUNK))):
+                 left -= len(chunk)
+                 pick.feed(chunk)
+             if left:
+                 break
+             pick.finish()
+             pipe.read(1)
+             out[o] = pick
+ 
+ 
+-def _ss_touched(repo_root, tmp, commits, deadline, want):
++def _ss_touched(box, tmp, commits, deadline, want):
+     """補掃要用的「碰到的位置」→ {(舊物件編號, 新物件編號): [(起, 迄)]}(新檔那一側、1 起算、含兩端;同一對物件只算一次)。
+     ★只記 want 裡的物件對★(補掃候選那幾對;代碼審 r5 r1):其他對的 @@ 行讀過就丟,區塊字典因此受候選數與單檔讀取上限約束,
+     不跟範圍裡非候選大檔的改動數一起長。
+     碰到的位置 = 那筆提交新增的行,加上每個只刪不增的區塊在新檔裡相鄰的上下兩行(刪除點的前一行與後一行;刪在開頭只有第 1 行;代碼審 r4 q1:
+     只認新增的行時,刪掉鍵與值中間那一行湊成的跨行秘密整個不算碰到)。★交給工具的窗口(_ss_ml_window)與事後判命中算不算這次的,
+     都經 _ss_touched_at 從這裡取★,不各算一套。
+-    做法:要問的提交寫進暫存資料夾、一次交給 git diff-tree --stdin -p -U0(不逐對開 git:五千筆提交、每筆二十支檔時逐對要十萬個程序;代碼審 r4 g2),
++    做法:在一次性倉庫裡問(合併的替身提交只在那裡有);要問的提交寫進暫存資料夾、一次交給 git diff-tree --stdin -p -U0(不逐對開 git:五千筆提交、每筆二十支檔時逐對要十萬個程序;代碼審 r4 g2),
+     區塊切法用專案唯一那份釘法 _DIFF_PIN_HUNK_ARGS(含 --inter-hunk-context=0,代碼審 r2 a1)、改名判法跟數提交(_ss_count)同一個 --find-renames=50%,
+     另釘顏色、外部差異程式、文字轉換、--text、完整物件編號。★邊讀邊算、每一行只留開頭 _SS_TOUCH_HEAD 位元組★:-U0 的內容行一律以 + - \\ 開頭,
+     行首是 index 的是檔頭(給這一段是哪一對物件)、行首是 @@ 的是區塊頭(計數直接給出新增的行與刪除點),只看這兩種;內容行再長也不整行進記憶體。
+     一次讀 _SS_TOUCH_CHUNK 位元組,跨段的半行接到下一段。
+     開程序、截止時間與收尾見 _ss_git_stream。讀不出的提交 git diff-tree --stdin 不報錯、離開碼照樣是 0(實測),
+     那幾筆在結果裡沒有那一對物件,由 _ss_touched_at 的「查不到就整檔都算碰到」接住(多掃不少掃)。"""
+     lst = os.path.join(tmp, "touched-in")
+     with open(lst, "wb") as fh:
+         fh.write("".join(c + "\n" for c in commits).encode("ascii"))
+-    argv = ["git", "-C", str(repo_root), "diff-tree", "--stdin", "-r", "-p", "-U0", "--full-index", "--no-color", "--no-ext-diff", "--no-textconv",
++    argv = ["git", "diff-tree", "--stdin", "-r", "-p", "-U0", "--full-index", "--no-color", "--no-ext-diff", "--no-textconv",
+             "--text", "--find-renames=50%", "-O/dev/null", *_DIFF_PIN_HUNK_ARGS]
+     out, cur, carry = {}, None, b""
+-    with _ss_git_stream(argv, lst, deadline, "補掃改到的檔、算改了哪幾行時") as pipe:
++    with _ss_git_stream(argv, lst, deadline, "補掃改到的檔、算改了哪幾行時", env=box.env, cwd=box.home) as pipe:
+         for chunk in iter(lambda: pipe.read(_SS_TOUCH_CHUNK), b""):
+             parts = chunk.split(b"\n")
+             parts[0] = carry + parts[0][:_SS_TOUCH_HEAD]
+             carry = parts.pop()[:_SS_TOUCH_HEAD]
+             for ln in parts:
+                 cur = _ss_touch_line(out, cur, ln, want)
+     return out                      # git 的差異輸出一定以換行結尾,最後剩下的 carry 是空的,不用再處理
+ 
+ 
+ def _ss_touch_line(out, cur, ln, want):
+@@ -73206,35 +73247,20 @@ def _ss_spans(ranges):
+ 
+ 
+ def _ss_overlaps(spans, s, e):
+     """索引裡有沒有任何一個區間 [a, b] 跟 [s, e] 重疊(a <= e 而且 s <= b)。spans 是 None 或空的 → 否。"""
+     if not spans:
+         return False
+     i = bisect.bisect_right(spans[0], e)
+     return i > 0 and spans[1][i - 1] >= s
+ 
+ 
+-def _ss_rel_ok(rel):
+-    """專案裡的檔名接到暫存資料夾底下會不會留在裡面:有空段、「.」「..」或是絕對路徑就不行(特製的 git 樹做得出來)。
+-    os.sep 是反斜線(Windows)時,帶反斜線或冒號的也不行:那裡它們會切路徑、換磁碟(git 自己也只在 Windows 擋反斜線)。"""
+-    if os.sep == "\\" and ("\\" in rel or ":" in rel):
+-        return False
+-    return not any(x in ("", ".", "..") for x in rel.split("/"))
+-
+-
+-def _ss_ml_rel(k, p):
+-    """補掃時第 k 份內容在暫存資料夾 ml 底下的相對位置:<k>/<專案內相對路徑>(保留路徑,工具照路徑放行的規則才跟提交模式一樣);
+-    路徑有空段、「.」「..」或是絕對路徑時退成 <k>/blob。"""
+-    rel = os.fsdecode(p)
+-    return os.path.join(str(k), *rel.split("/")) if _ss_rel_ok(rel) else os.path.join(str(k), "blob")
+-
+-
+ def _ss_ml_cands(files, blobs):
+     """補掃的候選 → [(路徑位元組, 物件編號, [(提交, 舊物件編號), …])]。只收改到的一般檔(舊物件不是全零)、讀得到內容。
+     ★外層不另做字面預篩★(代碼審 r3 g1、q1、r1:第二輪加的「只收含 PEM 開頭字樣的檔」以為工具內建的跨行規則只有私鑰,實際上 generic-api-key
+     「鍵名換行接值」、kubernetes-secret-yaml 也會跨行,被篩掉後畫面只說乾淨;每條規則該先看哪些關鍵字由工具自己的 keywords 預篩決定,
+     外層自列一份,工具改版就漏)。成本由既有的時間上限(寫檔迴圈每寫一份看一次)與讀取上限約束,逾時照實判沒掃;寫進暫存的只有碰到的位置附近
+     (_ss_ml_window)。
+     ★同一個「物件編號加路徑」只收一份★(同一支檔在歷史裡來回切換時每種內容只寫一次;代碼審 r2 r2)——路徑要一起比:工具照路徑放行,
+     同內容放在不同路徑結果可能不同。"""
+     out, at = [], {}
+     for c, ents in files.items():
+@@ -73244,143 +73270,283 @@ def _ss_ml_cands(files, blobs):
+             k = at.get((o, p))
+             if k is None:
+                 if blobs["got"].get(o) is None:
+                     continue
+                 k = at[(o, p)] = len(out)
+                 out.append((p, o, []))
+             out[k][2].append((c, old))
+     return out
+ 
+ 
+-def _ss_multiline(repo_root, exe, tmp, files, blobs, hits, deadline, env_edit, probes):
+-    """補掃改到的檔 → (補進來的命中清單, 探針檔上的命中 [(相對 ml 的路徑, 規則)])。probes:這次放的探針(_ss_put_probes 寫進同一個 ml 資料夾)。為什麼要:工具的提交模式只看差異裡新增的行(實測上下文調大也一樣),跨行的規則(私鑰的 BEGIN 到 END、
+-    generic-api-key 的鍵名換行接值、kubernetes-secret-yaml 的 kind: Secret 到 data: 底下的值)要整段;檔裡本來就有其餘幾行、這次只換掉其中一行時,
+-    其餘幾行不在差異裡、整道回乾淨(代碼審 r1 s1、r3 g1、q1)。
+-    做法:先一次算出每個版本「碰到的位置」(_ss_touched);候選(_ss_ml_cands)各寫一份★窗口★到暫存資料夾的 ml 底下——只留碰到的位置前後各
+-    _SS_ML_CTX 行、其餘換成空行(_ss_ml_window;同一份內容被幾筆提交用到時取聯集;代碼審 r4 r1、s1:整份交給工具時檔裡既有的單行命中乘上版本數、
+-    暫存留整份專案檔),★在暫存資料夾裡用相對路徑 ml 叫★同一支工具的資料夾模式掃一次(參數與環境照提交模式那一套;不給絕對路徑:暫存區的路徑含
+-    node_modules 這種工具內建放行的字樣時整批被放行,代碼審 r2 c2);寫檔迴圈每寫一份看一次時間上限。
+-    ★每一份窗口前面墊一個空行、報回來的行號減一★:資料夾模式會照檔案開頭的位元組整支跳過(PDF、執行檔、SQLite、gz、zip),而且不出聲。
+-    只認多行的命中(延伸過 PEM 單行之後起訖不同),而且範圍要碰到那筆提交碰到的位置(跟窗口同一份,_ss_touched_at;沒動到的既有秘密不重報);
+-    提交模式已經報過的同一筆(同提交、同檔、同規則、範圍重疊)不重複。兩種比對都查索引(_ss_spans)。讀檔讀不到(太大)的那幾支不補,由 _ss_fingerprints 照實列。
+-    工具逾時、記憶體超過、離開碼不是 0 或專屬碼、輸出有錯誤行、報的檔名對不回去 → raise _SsNotScanned。"""
++def _ss_ml_add(batches, touch, files, blobs):
++    """補掃改到的檔:每份候選(_ss_ml_cands)放一份★窗口★進第二次掃描 → touched(判命中要用)。touch(提交清單, 要的物件對) → 碰到的位置。為什麼要:工具的提交模式只看差異裡新增的行(實測上下文調大也
++    一樣),跨行的規則(私鑰的 BEGIN 到 END、generic-api-key 的鍵名換行接值、kubernetes-secret-yaml 的 kind: Secret 到 data: 底下的值)要整段;檔裡本來就有
++    其餘幾行、這次只換掉其中一行時,其餘幾行不在差異裡、整道回乾淨(代碼審 r1 s1、r3 g1、q1)。
++    窗口只留碰到的位置前後各 _SS_ML_CTX 行、其餘換成空行(_ss_ml_window;同一份內容被幾筆提交用到時取聯集):整份交給工具時檔裡既有的單行命中乘上版本數、
++    暫存留整份專案檔(代碼審 r4 r1、s1)。"""
+     cands = _ss_ml_cands(files, blobs)
+-    if not cands and not probes:
+-        return [], []
+-    touched = {} if not cands else _ss_touched(repo_root, tmp, sorted({c for _p, _o, uses in cands for c, _old in uses}), deadline,
+-                          {(old, o) for _p, o, uses in cands for _c, old in uses})
+-    base = os.path.join(tmp, "ml")
+-    os.makedirs(base, exist_ok=True)
+-    for k, (p, o, uses) in enumerate(cands):
+-        if blobs["late"] or _ss_late(deadline):
+-            raise _SsNotScanned("補掃改到的檔時時間用完了", timed_out=True)
++    if not cands:
++        return {}
++    touched = touch(sorted({c for _p, _o, uses in cands for c, _old in uses}), {(old, o) for _p, o, uses in cands for _c, old in uses})
++    for p, o, uses in cands:
+         body = blobs["got"][o]
+         n_lines = body.count(b"\n") + 1
+-        body = b"\n" + _ss_ml_window(body, _ss_ml_ranges(touched, uses, o, n_lines))
+-        rel = _ss_ml_rel(k, p)
+-        try:
+-            os.makedirs(os.path.dirname(os.path.join(base, rel)), exist_ok=True)
+-            with open(os.path.join(base, rel), "wb") as fh:
+-                fh.write(body)
+-        except OSError:
+-            rel = os.path.join(str(k), "blob")
+-            os.makedirs(os.path.join(base, str(k)), exist_ok=True)
+-            with open(os.path.join(base, rel), "wb") as fh:
+-                fh.write(body)
+-        del body
+-    report = os.path.join(tmp, "ml-report.json")
+-    argv = [exe, "dir", "--no-banner", "--no-color", "--redact", "--exit-code", str(_SS_EXIT_HIT), "--ignore-gitleaks-allow", "-i",
+-            os.path.join(tmp, "ignore"), "-c", os.path.join(tmp, "rules.toml"), "--report-format", "json", "--report-path", report, "ml"]
+-    rc, _out, err_path = _ss_spawn_wait(argv, tmp, "ml", deadline - time.monotonic(), env_edit, rss=True, cwd=tmp)
+-    _ss_tool_rc(rc, "補掃改到的檔時")
+-    _scanned, errs, last = _ss_tool_lines(_ss_read_text(err_path, _SS_ERR_READ_MAX))
+-    if rc not in (0, _SS_EXIT_HIT):
+-        raise _SsNotScanned(f"補掃改到的檔時工具以離開碼 {rc} 結束" + (f";它最後印的是:{_ss_said(last)}" if last else ""))
+-    if errs:
+-        raise _SsNotScanned(f"補掃改到的檔時工具的輸出有錯誤行({_ss_said(errs[0])})")
+-    if rc != _SS_EXIT_HIT:
+-        return [], []
+-    # ★報告裡的檔名只拿前幾段對★:我們自己編的序號。後面是專案的檔名,工具寫 JSON 時會把不是合法 UTF-8 的位元組換掉,整條比會對不回去
+-    by_cand, probed, by_head = {}, [], {tuple(rel.split("/")[:3]): rel for rel in probes}
+-    for h in _ss_report(report, commit=False):
+-        f = h["file"]
+-        if os.path.isabs(f):
+-            f = os.path.relpath(os.path.realpath(f), os.path.realpath(tmp))
+-        top, *parts = os.path.normpath(f).split(os.sep)
+-        if top == "ml" and tuple(parts[:3]) in by_head:
+-            probed.append((by_head[tuple(parts[:3])], h["rule"]))
+-            continue
+-        k = int(parts[0]) if top == "ml" and len(parts) > 1 and parts[0].isdecimal() else -1
+-        if not 0 <= k < len(cands):
+-            raise _SsNotScanned("補掃改到的檔時工具報的檔名對不回去")
+-        h["start"], h["end"] = max(0, h["start"] - 1), max(0, h["end"] - 1)      # 前面墊的那一行
+-        by_cand.setdefault(k, []).append(h)
++        body = _ss_ml_window(body, _ss_ml_ranges(touched, uses, o, n_lines))
++        batches.file(("window", p, o, uses), p, body, len(body), n_lines)
++    return touched
++
++
++def _ss_seen(hits):
++    """提交模式已經報過的 → {(提交, 檔名, 規則): 查重疊用的索引}。"""
+     seen = {}
+     for g in hits:
+         seen.setdefault((g["commit"], g["file"], g["rule"]), []).append((g["start"], g["end"]))
+-    seen = {key: _ss_spans(v) for key, v in seen.items()}
+-    added, out = {}, []
+-    for k, hs in by_cand.items():
+-        if _ss_late(deadline):
+-            raise _SsNotScanned("補掃改到的檔時時間用完了", timed_out=True)
+-        p, o, uses = cands[k]
+-        lines = blobs["got"][o].split(b"\n")
+-        n_lines = len(lines)
+-        for h in hs:
+-            _ss_pem_extend(h, lines)
+-        del lines
+-        name = p.decode("utf-8", "replace")
+-        for h in hs:
+-            if h["end"] <= h["start"]:
+-                continue                      # 單行的命中提交模式看得到,不重複
+-            for c, old in uses:
+-                if _ss_overlaps(seen.get((c, name, h["rule"])), h["start"], h["end"]):
+-                    continue
+-                if (old, o) not in added:
+-                    added[(old, o)] = _ss_spans(_ss_touched_at(touched, old, o, n_lines))
+-                if _ss_overlaps(added[(old, o)], h["start"], h["end"]):
+-                    out.append(dict(h, commit=c, file=name, oid=o))
+-    return out, probed
++    return {k: _ss_spans(v) for k, v in seen.items()}
++
++
++def _ss_ml_hits(what, hs, blobs, touched, seen):
++    """窗口上的命中 → 這次要算進來的那幾筆。只認多行的(延伸過 PEM 單行之後起訖不同),而且範圍要碰到那筆提交碰到的位置(跟窗口同一份,_ss_touched_at;
++    沒動到的既有秘密不重報);提交模式已經報過的同一筆(同提交、同檔、同規則、範圍重疊;seen)不重複。兩種比對都查索引(_ss_spans)。"""
++    _kind, p, o, uses = what
++    lines, name, added, out = blobs["got"][o].split(b"\n"), p.decode("utf-8", "replace"), {}, []
++    for h in hs:
++        _ss_pem_extend(h, lines)
++        if h["end"] <= h["start"]:
++            continue                      # 單行的命中提交模式看得到,不重複
++        for c, old in uses:
++            if _ss_overlaps(seen.get((c, name, h["rule"])), h["start"], h["end"]):
++                continue
++            if old not in added:
++                added[old] = _ss_spans(_ss_touched_at(touched, old, o, len(lines)))
++            if _ss_overlaps(added[old], h["start"], h["end"]):
++                out.append(dict(h, commit=c, file=name, oid=o))
++    return out
++
++
++_SsPlace = namedtuple("_SsPlace", "env home")      # 對哪裡下 git:環境(None 是目前的)與工作目錄;一次性倉庫(_SsBox)也有這兩格
++
++
++class _SsBox:
++    """一次性倉庫(leak_scan_guard.make_box)與對它下指令用的環境。git(args, 輸入) → (離開碼, 輸出位元組);環境只交給那幾個程序。"""
++
++    def __init__(self, repo_root, guard, tmp, sha256, deadline):
++        self.root, self.home, self.tmp, self.deadline = os.path.join(tmp, "box"), os.path.join(tmp, "src"), tmp, deadline
++        at = _lens_git_dl(repo_root, "rev-parse", "--git-path", "objects", "--git-path", "shallow", deadline=deadline)
++        paths = at.stdout.splitlines() if at is not None and at.returncode == 0 else []
++        if len(paths) != 2:
++            raise _SsNotScanned("git 問不出物件放在哪裡", timed_out=_ss_late(deadline))
++        objects, shallow = (os.path.abspath(os.path.join(str(repo_root), p)) for p in paths)
++        more = [os.path.abspath(os.path.join(str(repo_root), p)) for p in os.environ.get("GIT_ALTERNATE_OBJECT_DIRECTORIES", "").split(os.pathsep) if p]
++        guard.make_box(self.root, [objects, *more], shallow, sha256)
++        packs = os.path.join(objects, "pack")
++        self.partial = os.path.isdir(packs) and any(n.endswith(".promisor") for n in os.listdir(packs))
++        self.env_edit = guard.box_env(self.root, self.home, os.environ)
++        self.env = {k: v for k, v in {**os.environ, **self.env_edit[0]}.items() if k not in self.env_edit[1]}
++
++    def git(self, args, data=b""):
++        path = data
++        if isinstance(data, bytes):
++            path = os.path.join(self.tmp, "box-in")
++            with open(path, "wb") as fh:
++                fh.write(data)
++        rcs = []
++        with _ss_git_stream(["git", *args], path, self.deadline, "一次性倉庫的", env=self.env, cwd=self.home, rcs=rcs) as pipe:
++            out = pipe.read()
++        return rcs[0], out
++
++
++_SS_ARC_RULE = "lumos-unscannable-archive"      # 打不開的壓縮檔當一筆命中:有指紋、可以逐筆放行;內容換了指紋就變
++
++
++def _ss_redo(guard, box, merges, files, deadline):
++    """重做每一筆合併,把手寫的部分當成一筆普通提交(替身)放進 files → {替身: 合併提交}。只收有內容的。"""
++    try:
++        real = guard.redo_merges(box.git, merges, box.partial, lambda: _ss_late(deadline), os.path.join(box.tmp, "marks"))
++    except guard.GitTooOld:
++        raise _SsNotScanned("範圍裡有合併提交,要看合併時手寫的內容得用 git 2.38 以上(這是新增的檢查,以前不看所以會過)。把 git 升級再推") from None
++    except guard.MissingObjects:
++        raise _SsNotScanned("範圍裡有合併提交,但這個倉庫只抓了部分物件,重做不了合併(這是新增的檢查,以前不看所以會過)。"
++                            "先把物件抓齊再推:git fetch --refetch --no-filter") from None
++    except guard.OutOfTime:
++        raise _SsNotScanned("重做合併時時間用完了", timed_out=True) from None
++    if not real:
++        return {}
++    rc, out = box.git(["diff-tree", "--stdin", "-z", "-r", "--raw", "--no-abbrev", "--no-color", "--find-renames=50%", "-O/dev/null"],
++                      "".join(c + "\n" for c in real).encode("ascii"))
++    if rc != 0:
++        raise _SsNotScanned("git 算不出合併時手寫了哪些檔")
++    more, content = _ss_raw(out)
++    files.update(more)
++    return {c: m for c, m in real.items() if c in content}
++
++
++def _ss_archive_bodies(repo_root, tmp, oids, blobs, deadline):
++    """逐支給壓縮檔的內容 → (物件編號, 開好的檔)。讀進記憶體的直接用,超過讀取上限的從 git 串流到暫存檔。"""
++    import io
++    import shutil
++    lst, at = os.path.join(tmp, "arc-in"), os.path.join(tmp, "arc")
++    for o in oids:
++        if blobs["got"].get(o) is not None:
++            yield o, io.BytesIO(blobs["got"][o])
++    large = [o for o in oids if blobs["got"].get(o) is None]
++    for o in large:                       # 一支開一個 git:一支最大也就幾次,換來解壓失敗時不必把管子讀完
++        with open(lst, "wb") as fh:
++            fh.write(o.encode("ascii") + b"\n")
++        with open(at, "w+b") as fh:
++            with _ss_git_stream(["git", "-C", str(repo_root), "cat-file", "blob", o], lst, deadline, "讀壓縮檔時") as pipe:
++                shutil.copyfileobj(pipe, fh, _SS_TOUCH_CHUNK)
++            fh.seek(0)
++            yield o, fh
++
++
++class _SsSecond:
++    """第二次掃描:工具的提交模式看不到的都在這裡看——合併時手寫的內容、壓縮檔裡面、跨行的片段,加上探針。結果放在自己身上,做到一半失敗時已經找到的還在:
++    hits(還沒算指紋的)、ready(壓縮檔裡面的,已經算好)、opened(處理過的壓縮檔物件)、blind(壓縮檔裡面看不懂的檔 {"utf16"|"nul": [名字]})、skipped、unasked。"""
++
++    def __init__(self, repo_root, guard, box, files, blobs, heads, real, first, deadline):
++        self.repo_root, self.guard, self.box, self.files, self.blobs, self.heads = repo_root, guard, box, files, blobs, heads
++        self.real, self.deadline, self.touched = real, deadline, {}
++        self.hits, self.ready, self.opened, self.blind = [], [], set(), {"utf16": [], "nul": []}
++        self.skipped, self.unasked = [], 0
++        self.seen = _ss_seen(first)
++
++    def run(self, exe, ver):
++        guard, late = self.guard, lambda: _ss_late(self.deadline)
++        names = {(p.decode("utf-8", "replace"), p) for ents in self.files.values() for p, _o, mode, _old in ents if mode in _SS_REG_MODES}
++        batches = None
++        try:
++            batches = guard.Batches(self.box.git, self.box.tmp, late, lambda commits: self._tool(exe, commits), self._found)
++            for c in self.real:
++                sizes = [self._size(o) for _p, o, mode, _old in self.files[c] if mode in _SS_REG_MODES]
++                batches.commit(c, sum(s for s, _n in sizes), sum(n for _s, n in sizes))
++            self.touched = _ss_ml_add(batches, self._touch, self.files, self.blobs)
++            names |= self._archives(batches)
++            self.skipped, self.unasked = batches.finish(sorted(names))
++        except guard.OutOfTime:
++            raise _SsNotScanned("看合併內容、壓縮檔與放探針時時間用完了", timed_out=True) from None
++        except guard.Unmatched:
++            raise _SsNotScanned("第二次掃描時工具報的檔名對不回去") from None
++        except OSError as e:
++            raise _SsNotScanned(f"探針與要看的內容寫不進一次性倉庫({e.strerror or e}){_SS_PROBE_WHY}看暫存資料夾能不能寫、磁碟滿了沒有") from None
++        except guard.ProbeFailed as e:
++            old = e.old_tool or _semver_parse(ver) < _semver_parse(_SS_TRIED_VERSION)      # 比實跑過的舊:不管哪一種探針沒過都講太舊
++            raise _SsNotScanned(f"探針檢查沒過:{f'工具太舊(這台是 {ver})' if old else '檢查本身壞了,不是找到金鑰'}——{e}{_SS_PROBE_WHY}"
++                                f"{'升級' if old else '重裝'} gitleaks(整套實跑過的是 {_SS_TRIED_VERSION})再推") from None
++        finally:
++            if batches is not None:
++                batches.close()
++
++    def _touch(self, commits, want):
++        """各提交碰到的位置:一般提交在使用者的倉庫算(只抓部分物件的倉庫會自己補抓舊內容),替身只在一次性倉庫裡有。"""
++        out = {}
++        for place, cs in ((_SsPlace(None, str(self.repo_root)), [c for c in commits if c not in self.real]), (self.box, [c for c in commits if c in self.real])):
++            if cs:
++                out.update(_ss_touched(place, self.box.tmp, cs, self.deadline, want))
++        return out
++
++    def _size(self, oid):
++        """一份內容的 (位元組數, 行數);太大沒讀進來的當成一整批(自己一批)。"""
++        b = self.blobs["got"].get(oid)
++        return (self.guard.BATCH_BYTES, 0) if b is None else (len(b), b.count(b"\n") + 1)
++
++    def _tool(self, exe, commits):
++        rc, scanned, errs, last, report = _ss_run_tool(exe, self.box.tmp, "second", ("--no-walk=unsorted", *commits), self.deadline, self.box.env_edit)
++        try:
++            _ss_judge(rc, scanned, errs, last, len(commits), False)
++        except _SsNotScanned as e:
++            raise _SsNotScanned(f"補掃(合併內容、壓縮檔、跨行與探針)那一次:{e.why}", counts=e.counts) from None
++        return _ss_report(report) if rc == _SS_EXIT_HIT else []
++
++    def _found(self, what, hits, body):
++        if _ss_late(self.deadline):
++            raise _SsNotScanned("對第二次掃描的命中時時間用完了", timed_out=True)
++        if what is None:
++            for h in hits:
++                if h["commit"] not in self.real:
++                    raise _SsNotScanned("工具報的提交對不回去")
++            _ss_hit_oids(hits, self.files, self.deadline)
++            self.hits += hits
++        elif what[0] == "window":
++            self.hits += _ss_ml_hits(what, hits, self.blobs, self.touched, self.seen)
++        else:
++            self._found_inside(what, hits, body)
++
++    def _found_inside(self, what, hits, body):
++        """壓縮檔裡面的檔有命中 → 用裡面的路徑與內容算好指紋,每一筆用到那支壓縮檔的提交各記一筆。"""
++        _kind, name, uses, digest = what
++        for h in hits:
++            h["oid"], h["file"], h["via"] = digest, name, "archive"
++        want, pem = _ss_wanted(hits)
++        pick = _SsPick(want.get(digest, ()), pem.get(digest, ()))
++        for piece in body():
++            pick.feed(piece)
++        pick.finish()
++        for h in hits:
++            h["key"], h["no_key"] = None, None
++            if not h["start"] and not h["end"]:
++                h["key"] = _ss_fp(h["rule"], name, digest.encode("ascii"))
++            elif pick.lines is None:
++                h["no_key"] = "命中的那幾行太長"
++            else:
++                _ss_key_from_lines(h, pick.lines)
++            self.ready += [dict(h, commit=c) for c in uses]
++
++    def _archives(self, batches):
++        """打開這次新增或改到的每一支壓縮檔,裡面的檔放進批次 → 裡面有哪些檔 {(顯示的名字, 路徑位元組)}。同一份內容在同一個路徑只開一次。"""
++        guard, got, names = self.guard, self.blobs["got"], set()
++        uses = {}
++        for c, ents in self.files.items():
++            for p, o, mode, _old in ents:
++                head = got[o][:_SS_HEAD_LEN] if got.get(o) is not None else self.heads[o].head if o in self.heads else b""
++                if mode in _SS_REG_MODES and guard.is_archive(head):
++                    uses.setdefault(o, {}).setdefault(p, []).append(c)
++        with open(os.path.join(self.box.tmp, "spool"), "w+b") as spool:
++            for o, fh in _ss_archive_bodies(self.repo_root, self.box.tmp, uses, self.blobs, self.deadline):
++                for p, commits in uses[o].items():
++                    show = p.decode("utf-8", "replace")
++                    fh.seek(0)
++                    spool.seek(0)
++                    spool.truncate()
++                    try:
++                        items = guard.unpack(fh, show, spool, lambda: _ss_late(self.deadline), _ss_xz)
++                    except guard.Unscannable as e:
++                        self.hits += [{"rule": _SS_ARC_RULE, "file": show, "start": 0, "end": 0, "commit": c, "oid": o, "via": "unopened",
++                                       "why": str(e)} for c in commits]
++                        continue
++                    for it in items:
++                        path = it.rel.encode("utf-8", "surrogateescape")
++                        names.add((it.name, path))
++                        if it.blind:
++                            self.blind[it.blind].append(it.name)
++                        batches.file(("inner", it.name, commits, _ss_slice_digest(spool, it.off, it.size)), path, (spool, it.off), it.size, it.lines)
++                self.opened.add(o)
++        return names
++
++
++def _ss_slice_digest(fh, off, size):
++    import hashlib as _hl
++    h = _hl.sha256()
++    fh.seek(off)
++    while size and (piece := fh.read(min(size, _SS_TOUCH_CHUNK))):
++        size -= len(piece)
++        h.update(piece)
++    return h.hexdigest()
+ 
+ 
+ def _ss_guard():
+     """載入把關模組;載不進來 → 沒掃(不當成放行)。"""
+     try:
+         return _sibling_module("leak_scan_guard", _SS_GUARD_DIGEST)
+     except ValueError as e:
+         raise _SsNotScanned(f"這道閘自己的模組載不進來({e});再跑一次 lumos update(從還沒有它的舊版更新上來,第一次只會換到新主程式)") from None
+ 
+ 
+-def _ss_put_probes(guard, tmp, files, deadline):
+-    """把探針寫進補掃那個資料夾 → (探針, 沒問到會不會被略過的檔名數)。寫不進去就是沒掃。"""
+-    names = sorted({os.fsdecode(p) for ents in files.values() for p, _o, mode, _old in ents if mode in _SS_REG_MODES})
+-    ok = [n for n in names if _ss_rel_ok(n)]
+-    try:
+-        probes, missed = guard.write_probes(os.path.join(tmp, "ml"), ok, lambda: _ss_late(deadline))
+-        return probes, missed + len(names) - len(ok)
+-    except TimeoutError:
+-        raise _SsNotScanned("放探針時時間用完了", timed_out=True) from None
+-    except OSError as e:
+-        raise _SsNotScanned(f"探針寫不進暫存資料夾({e.strerror}){_SS_PROBE_WHY}看暫存資料夾能不能寫、磁碟滿了沒有") from None
+-
+-
+-def _ss_skipped(guard, probes, probed, ver):
+-    """判讀探針 → 工具會照檔名略過的檔名;證明不了工具有在抓就是沒掃。ver 是工具的版本:比整套實跑過的那一版舊,不管哪一種探針沒過都講太舊、升級
+-    (8.21.0 才有這道閘用的放行寫法;更舊的有的報出正常編號、有的漏掉貼邊那一種)。"""
+-    try:
+-        return guard.judge_probes(probes, probed)
+-    except guard.ProbeFailed as e:
+-        old = e.old_tool or _semver_parse(ver) < _semver_parse(_SS_TRIED_VERSION)
+-        raise _SsNotScanned(f"探針檢查沒過:{f'工具太舊(這台是 {ver})' if old else '檢查本身壞了,不是找到金鑰'}——{e}{_SS_PROBE_WHY}"
+-                            f"{'升級' if old else '重裝'} gitleaks(整套實跑過的是 {_SS_TRIED_VERSION})再推") from None
+-
+-
+ def _ss_state_load(path):
+     """這次推送的狀態檔 → {"tips": 已經掃完的頂端, "used": 已經用掉的秒數, "timed_out": 逾時過嗎,
+     "mains": 問到的遠端主線或 None(沒問過), "said_skip": 略過提醒印過了嗎}(後兩格選填,缺了或讀不懂當沒有);沒給、讀不了、內容壞掉 → None
+     (當成沒有:這一次自己算一個上限、不排除別的頂端——方向是多掃、多等,不會少掃)。"""
+     import json as _j
+     if not path:
+         return None
+     try:
+         with open(path, "rb") as fh:
+             d = _j.loads(fh.read(1024 * 1024).decode("utf-8"))
+@@ -73417,34 +73583,34 @@ def _ss_state_save(path, prev, elapsed, tip=None, timed_out=False, carry=None):
+ 
+ 
+ def _ss_rss_over(proc):
+     """工具的常駐記憶體超過 _SS_RSS_MAX 嗎(讀法沿用選擇點掃描的 _choice_sg_rss;讀不到當成沒超過)。"""
+     rss = _choice_sg_rss(proc.pid)
+     return rss is not None and rss > _SS_RSS_MAX
+ 
+ 
+ def _ss_spawn_wait(argv, tmp, name, timeout, env_edit, rss=False, cwd=None):
+     """在暫存的空資料夾裡開工具、等到結束或逾時 → (離開碼或 None(逾時、開不起來時是 "nospawn"、系統說參數太長是 "toolong"、
+-    記憶體超過是 "rss"), 標準輸出檔, 錯誤輸出檔)。cwd:工作目錄(不給是暫存資料夾裡的空資料夾 src;補掃給暫存資料夾本身,見 _ss_multiline)。
++    記憶體超過是 "rss"), 標準輸出檔, 錯誤輸出檔)。cwd:工作目錄(不給是暫存資料夾裡的空資料夾 src)。
+     開程序走 _lint_spawn(參數清單、不經殼層、新的程序群組、寫檔大小上限、登記進工作樹模式的登記表),等待走共用的 _lint_wait;
+     rss=True 時把記憶體輪詢當回呼交給它(選擇點掃描已在用的那一套;代碼審 r1 r3)。問版本不輪詢。"""
+     out_path, err_path = os.path.join(tmp, f"{name}.out"), os.path.join(tmp, f"{name}.err")
+     info = {}
+     proc = _lint_spawn(None, cwd or os.path.join(tmp, "src"), fail_info=info, out_path=out_path, argv=argv, err_path=err_path, env_edit=env_edit)
+     if proc is None:
+         return ("toolong" if info.get("too_long") else "nospawn"), out_path, err_path
+     rc, stopped = _lint_wait(proc, max(0.0, timeout), poll=_ss_rss_over if rss else None, poll_every=_CHOICE_SG_RSS_POLL)
+     return ("rss" if stopped else rc), out_path, err_path
+ 
+ 
+ def _ss_tool_rc(rc, what=""):
+-    """叫完工具的四種沒結果:開不起來、參數太長、記憶體超過、逾時 → raise _SsNotScanned。what:前置說明(補掃那一次給「補掃改到的檔時」)。"""
++    """叫完工具的四種沒結果:開不起來、參數太長、記憶體超過、逾時 → raise _SsNotScanned。what:前置說明。"""
+     if rc == "nospawn":
+         raise _SsNotScanned(f"{what}工具開不起來")
+     if rc == "toolong":
+         raise _SsNotScanned(f"{what}交給工具的參數太長(系統拒絕開程序;不是逾時)")
+     if rc == "rss":
+         raise _SsNotScanned(f"{what}工具用的記憶體超過 {_SS_RSS_MAX // (1024 * 1024)}MB,已停掉")
+     if rc is None:
+         raise _SsNotScanned(f"{what}逾時" if what else "逾時", timed_out=True)
+ 
+ 
+@@ -73471,43 +73637,40 @@ def _ss_tool_version(exe, tmp, env_edit):
+     m = re.search(r"\d+(?:\.\d+)+", text)
+     ver = _semver_parse(m.group(0)) if m else None
+     if ver is None:
+         raise _SsUnchecked(f"讀不出版本(gitleaks version 沒有印出版本號);這道閘要 {'.'.join(map(str, _SS_MIN_VERSION))} 以上")
+     if ver < _SS_MIN_VERSION:
+         raise _SsUnchecked(f"這台機器的 gitleaks 是 {m.group(0)},這道閘要 {'.'.join(map(str, _SS_MIN_VERSION))} 以上"
+                            "(從那一版起才有 git 子指令)", install=True, kind="too-old")
+     return m.group(0)
+ 
+ 
+-def _ss_env_edit(git_dir):
+-    """交給工具的環境增減:加 GIT_DIR、拿掉工具的兩個設定用環境變數(提交模式與補掃共用)。"""
+-    return {"GIT_DIR": git_dir}, ("GITLEAKS_CONFIG", "GITLEAKS_CONFIG_TOML")
++_SS_TOOL_ENV = ("GITLEAKS_CONFIG", "GITLEAKS_CONFIG_TOML")      # 工具的兩個設定用環境變數,叫它時一律拿掉
+ 
+ 
+-def _ss_run_tool(repo_root, exe, tmp, args, deadline, git_dir):
+-    """照定版叫法跑一次工具 → (離開碼, 它說掃了幾筆或 None, 錯誤行, 最後一行, 報告路徑, 工具版本)。固定參數與環境的理由逐條在計劃〈怎麼叫工具〉:
++def _ss_run_tool(exe, tmp, name, args, deadline, env_edit):
++    """照定版叫法跑一次工具 → (離開碼, 它說掃了幾筆或 None, 錯誤行, 最後一行, 報告路徑)。固定參數與環境的理由逐條在計劃〈怎麼叫工具〉:
+     來源與工作目錄都是暫存的空資料夾、明指空的忽略檔、-c 只指到同一個暫存資料夾裡當場產生的規則檔、拿掉工具的兩個設定用環境變數
+-    (專案的設定檔、忽略檔、行內註解都不生效);
+-    環境從目前環境增減(主程式入口設的 GIT_NO_REPLACE_OBJECTS 與 GIT_GRAFT_FILE 要跟著進工具,不另組一份新環境)。"""
+-    env_edit = _ss_env_edit(git_dir)
+-    ver = _ss_tool_version(exe, tmp, env_edit)
+-    report, ignore = os.path.join(tmp, "report.json"), os.path.join(tmp, "ignore")
++    (專案的設定檔、忽略檔、行內註解都不生效);看哪個倉庫由環境裡的 GIT_DIR 決定。
++    看原倉庫那一次,環境從目前環境增減(主程式入口設的 GIT_NO_REPLACE_OBJECTS 與 GIT_GRAFT_FILE 要跟著進工具,不另組一份新環境);
++    看一次性倉庫那一次用 leak_scan_guard.box_env。name:這一次的暫存檔名。"""
++    report, ignore = os.path.join(tmp, f"{name}.json"), os.path.join(tmp, "ignore")
+     left = deadline - time.monotonic()
+     if left <= 0:
+-        raise _SsNotScanned("找工具與問版本就把時間用完了", timed_out=True)
++        raise _SsNotScanned("還沒叫工具就把時間用完了", timed_out=True)
+     argv = [exe, "git", "--no-banner", "--no-color", "--redact", "--exit-code", str(_SS_EXIT_HIT), "--ignore-gitleaks-allow", "-i", ignore,
+             "-c", os.path.join(tmp, "rules.toml"),
+             "--log-opts", " ".join(_SS_LOG_PINS + tuple(args)), "--report-format", "json", "--report-path", report, os.path.join(tmp, "src")]
+-    rc, _out, err_path = _ss_spawn_wait(argv, tmp, "scan", left, env_edit, rss=True)
+-    _ss_tool_rc(rc)
++    rc, _out, err_path = _ss_spawn_wait(argv, tmp, name, left, (env_edit[0], (*env_edit[1], *_SS_TOOL_ENV)), rss=True)
++    _ss_tool_rc(rc, "補掃那一次" if name == "second" else "")
+     scanned, errs, last = _ss_tool_lines(_ss_read_text(err_path, _SS_ERR_READ_MAX))
+-    return rc, scanned, errs, last, report, ver
++    return rc, scanned, errs, last, report
+ 
+ 
+ def _ss_judge(rc, scanned, errs, last, n_content, pending):
+     """工具跑完之後、沒有還沒放行的命中時怎麼判:離開碼 0(或專屬碼而命中全放行過)要三項都成立才是乾淨——讀得到筆數、
+     工具說的筆數不少於 lumos 數的有內容提交數、沒有錯誤行。任一項不成立 → raise _SsNotScanned(多印去看 git 設定那一句)。
+     工具說的比 lumos 數的多不擋(實測危險的都是少算那一向)。其他離開碼 → 沒掃(帶離開碼與消毒過的最後一行);126 → 沒檢查。"""
+     if rc == _SS_EXIT_BAD_FLAG:
+         raise _SsUnchecked("這一版工具不認得這道閘用的旗標(離開碼 126)", install=True, kind="too-old")
+     if rc not in (0, _SS_EXIT_HIT):
+         how = f"被訊號 {-rc} 結束(可能是寫檔超過大小上限)" if rc < 0 else f"以離開碼 {rc} 結束"
+@@ -73529,21 +73692,21 @@ def _ss_group(hits, waivers, waived=False):
+     unseen.waived 的筆數;代碼審 code-秘密掃描JSON與證據包修補 r2 S1),算不出指紋的不收。
+     ★提交判重用集合★、清單只負責收(先後由下面的排序決定)(代碼審 r3 r2:同一指紋跨幾萬筆提交時逐一比清單是平方級,這一段又在工具跑完之後、不看時間上限)。
+     ★照檔名、行號、規則、提交、指紋排好才合,同一處算不出指紋的排在有指紋的後面★:工具同時掃好幾筆提交,回報的先後每次不同;照它的順序印,超過列出上限時每次看到的是不同幾筆。"""
+     out, by_key = [], {}
+     for h in sorted(hits, key=lambda h: (h["file"], h["start"], h["end"], h["rule"], h["commit"], h["key"] is None, h["key"] or "")):
+         if (h["key"] is not None and h["key"] in waivers) != waived:
+             continue
+         ent = by_key.get(h["key"]) if h["key"] is not None else None
+         if ent is None:
+             ent = ({"key": h["key"], "rule": h["rule"], "file": h["file"], "start": h["start"], "end": h["end"], "commits": [],
+-                    "no_key": h["no_key"]}, set())
++                    "no_key": h["no_key"], "via": h.get("via"), "why": h.get("why")}, set())
+             out.append(ent[0])
+             if h["key"] is not None:
+                 by_key[h["key"]] = ent
+         g, seen = ent
+         if h["commit"] not in seen:
+             seen.add(h["commit"])
+             g["commits"].append(h["commit"])
+     return out
+ 
+ 
+@@ -73558,22 +73721,22 @@ def _ss_say_exits(hit, budget, slow=False, keyed=True):
+     slow:沒掃的原因跟時間有關(逾時、同一次推送的時間已經用完)才印調高 budget_sec 那一句——其他原因調了也沒用(代碼審 r1 k4)。
+     keyed:命中清單裡有沒有哪一筆帶放行指令;一筆都沒有就不叫人照指令放行。"""
+     if _SS_PUBLIC:
+         _ss_say("接下來:" + ("是誤報就在本機重跑最後那一句,照它印的指令逐筆放行、提交再推。" if hit else
+                           "在本機重跑最後那一句看原因;這道閘在雲端沒有單次略過。"))
+         return
+     _ss_say("接下來(擇一):")
+     n = 1
+     if hit:
+         _ss_say("  1. 是真的鑰匙:把那筆提交從要推的歷史裡改寫掉(只再加一筆刪掉它的提交不夠);鑰匙離開過這台機器就換掉。")
+-        _ss_say("  2. 是誤報:" + ("照下面那一筆底下的指令放行(整行照貼,把理由填進去)。" if keyed else
+-                                "這次沒有一筆算得出指紋,沒有放行指令可照;看下面每一筆後面的說明。"))
++        _ss_say("  2. 是誤報:測試用的假值先改成執行時才組出來(寫死的話抄到哪裡擋到哪裡);改不了的才" + ("照下面那一筆底下的指令放行(整行照貼,把理由填進去)。" if keyed else
++                                "放行,但這次沒有一筆算得出指紋,沒有放行指令可照;看下面每一筆後面的說明。"))
+         n = 3
+     _ss_say(f"  {n}. 這一次整道略過(會記進治理帳):")
+     _ss_say(f"      {_SS_SKIP_ENV}=1 git push")
+     _ss_say(f"  {n + 1}. 之後想整個專案先只提醒:{_SS_CFG_REL} 的 {_SS_CFG_KEY}.gate 設成 warn(要等這個改動上了遠端主線才算數,救不了這一次)"
+             + (f";等不夠久就把 {_SS_CFG_KEY}.budget_sec 調高(這個值讀被推那一版,提交之後這一次就生效)" if slow else "") + "。")
+ 
+ 
+ def _ss_say_head(mode, msg):
+     """結果的第一行:擋的走既有的單一出口 _say_block(保住「擋下:」開頭的形狀;它會把換行變成空白、超過兩千字就截,所以只放一句總結,
+     其餘每一行各自印);只提醒模式前面是「提醒:」。"""
+@@ -73595,23 +73758,23 @@ def _ss_no_key_tail(why):
+ 
+ def _ss_say_hits(groups, push):
+     """命中清單(最多 _SS_LIST_MAX 筆;每筆兩行:描述、放行指令)。放行指令由既有的 _lint_waive_cmd 產生、整行原樣印——它把指紋、規則名、
+     檔名各自先消毒再加殼層引號,lumos 不自己拼這一行。印的只有檔名、行號、規則名、提交編號前 8 碼與指紋,不印秘密本體;--ci 連指紋與放行指令都不印。"""
+     _ss_say(f"命中({len(groups)} 筆):")
+     for g in groups[:_SS_LIST_MAX]:
+         where = "整支檔" if not g["start"] and not g["end"] else (f"第 {g['start']} 行" if g["start"] == g["end"]
+                                                               else f"第 {g['start']} 到 {g['end']} 行")
+         commits = "、".join(c[:8] for c in g["commits"][:5]) + (f" 等 {len(g['commits'])} 筆" if len(g["commits"]) > 5 else "")
+         if _SS_PUBLIC:
+-            _ss_say(f"  - {_out_clean(g['file'], 300)} {where} [{_out_clean(g['rule'], 80)}] 提交 {commits}")
++            _ss_say(f"  - {_out_clean(g['file'], 300)} {where} [{_out_clean(g['rule'], 80)}] 提交 {commits}" + (f" {g['why']}" if g["why"] else ""))
+             continue
+-        tail = f"指紋 {g['key']}" if g["key"] else _ss_no_key_tail(g["no_key"])
++        tail = (f"{g['why']};" if g["why"] else "") + (f"指紋 {g['key']}" if g["key"] else _ss_no_key_tail(g["no_key"]))
+         _ss_say(f"  - {_out_clean(g['file'], 300)} {where} [{_out_clean(g['rule'], 80)}] 提交 {commits} {tail}")
+         if g["key"]:
+             _ss_say("      " + _lint_waive_cmd({"key": g["key"], "rule": g["rule"], "file": g["file"]}))
+     if len(groups) > _SS_LIST_MAX:
+         _ss_say(f"  另有 {len(groups) - _SS_LIST_MAX} 筆沒列出;處理完上面這幾筆再推一次(或手動跑一次 lumos secret-scan)看剩下的。")
+     if _SS_PUBLIC:
+         return
+     _ss_say("指紋是那幾行內容的雜湊,不要貼到公開的地方;放行檔會提交進版控,秘密要先撤銷或換掉再放行,不要拿放行當處理。"
+             + (_SS_STALE_NOTE if push else ""))
+ 
+@@ -73722,21 +73885,21 @@ def cmd_secret_scan(repo=None, diff_range=None, push_remote=None, pushed_ref=Non
+     兩種模式:給了 --push-remote 是推送前模式(掛鉤用;A 是遠端舊值、只當設定的基準,不驗它存不存在),沒給是手動模式(只掃 B 走得到而 A 走不到的)。
+     離開碼:0 乾淨、沒有要掃的、關掉、只提醒模式、專案沒開;1 擋(命中或沒掃);3 沒檢查;2 用法錯;被訊號中止是 128 加訊號編號。
+     ★判定的順序是設計的一部分★:先知道閘有沒有開、有沒有被略過,才做任何會擋人的事(參數形狀 → 讀設定 → 環境變數 → 解提交 → 設定讀不懂 →
+     算範圍 → 時間用完 → 找工具與版本 → 叫工具 → 判讀)。lumos 自己丟例外時照同一個原則:設了略過就照略過;還不知道閘有沒有開 → 沒檢查、不擋;
+     已經算出閘開著 → 沒掃。不走「出錯就放行並記一筆」那種包法。
+     as_json(--json,Projects/證據包產生與派工注入_計劃 範圍 6):判定流程照舊,只換出口——標準輸出印一行 {"status", "hits", "waived_hits", "unseen"}、
+     離開碼 0,任何路徑都不寫治理帳與狀態檔、不印人讀的句子(_SS_QUIET);用法錯照舊印一行說明、回 2、不印物件。
+     status:scanned/nothing/off/skipped-env/not-installed/too-old/timeout/error。hits:還沒放行的命中,waived_hits:放行檔蓋掉的命中,
+     兩者每筆都只有 rule、file、line、commit(前 8 碼)、fingerprint,同一指紋一筆、秘密原文不帶。unseen:工具看不到或沒擋的範圍(只有筆數)——
+     utf16 是 UTF-16 編碼的檔、nul 是含 NUL 位元組的檔(二進位或沒帶記號的 UTF-16)、unread 是太大或讀不到沒看內容的檔、
+-    merges 是沒掃的合併提交、skipped_name 是工具會照檔名略過(或沒問到)的檔、unfinished 是 1 就是有命中之後那幾步沒做完、waived 是已放行的命中(等於 waived_hits 的筆數);沒有 scanned、nothing 以外的狀態各欄 0。
++    skipped_name 是工具會照檔名略過(或沒問到)的檔、unfinished 是 1 就是有命中之後那幾步沒做完、waived 是已放行的命中(等於 waived_hits 的筆數);沒有 scanned、nothing 以外的狀態各欄 0。
+     ci(--ci,只給手動模式):雲端那一步用。判定照舊,只換出口——輸出不含指紋、放行指令與工具原始文字;閘是擋人時任何「沒檢查」、範圍裡沒有提交、
+     帶了單次略過用的環境變數都回 1;時間上限至少 _SS_CI_BUDGET 秒(Projects/Lumos自己打開秘密掃描_計劃 範圍 8)。
+     even_if_off(--even-if-off,只給手動模式):專案沒開也當成擋人模式掃,送沒推送的改動出去之前用(Projects/雲端試跑_計劃 範圍 6)。"""
+     if (push_remote is None) != (pushed_ref is None):
+         print("擋下:--push-remote 與 --pushed-ref 要一起給(掛鉤會兩個都帶;手動跑兩個都不給)", file=sys.stderr)
+         return 2
+     rng = _lens_range_ok(diff_range)
+     if rng is None:
+         print("擋下:--diff 要給 <起點>..<終點>——恰好兩個點、兩端都要有", file=sys.stderr)
+         return 2
+@@ -73787,23 +73950,23 @@ def _ss_json_hits(groups):
+     """命中組 → --json 的 hits:每筆只有 rule、file、line、commit(前 8 碼)、fingerprint(算不出指紋是 null)。
+     一個組(同一指紋)只列一筆、提交取第一筆;秘密原文、比對到的字串、程式片段一律不帶。"""
+     out = []
+     for g in groups:
+         out.append({"rule": str(g["rule"]), "file": str(g["file"]),
+                     "line": g["start"] if isinstance(g["start"], int) and not isinstance(g["start"], bool) else 0,
+                     "commit": str(g["commits"][0])[:8] if g["commits"] else "", "fingerprint": g["key"]})
+     return out
+ 
+ 
+-def _ss_unseen(utf16=(), nul=(), unread=(), merges=0, skipped_name=0, waived=0, unfinished=False):
++def _ss_unseen(utf16=(), nul=(), unread=(), skipped_name=0, waived=0, unfinished=False):
+     """unseen 那一格:各欄筆數(檔名不放)。"""
+-    return {"utf16": len(utf16), "nul": len(nul), "unread": len(unread), "merges": int(merges), "skipped_name": int(skipped_name),
++    return {"utf16": len(utf16), "nul": len(nul), "unread": len(unread), "skipped_name": int(skipped_name),
+             "unfinished": int(unfinished), "waived": int(waived)}
+ 
+ 
+ def _ss_json_run(repo_root, rng, push_remote, pushed_ref, push_state, even_if_off=False):
+     """--json 模式:靜音跑一次判定 → 標準輸出一行 {"status", "hits", "waived_hits", "unseen"}、回 0;用法錯(_ss_main 回 2 而且沒有狀態)照回 2、
+     不印物件。進出都把 _SS_QUIET 設回原值(證據包在同一個程序裡叫)。hits、waived_hits 只在 scanned 有內容;unseen 只在 scanned、nothing
+     帶判定時記下的筆數,其他狀態各欄 0。"""
+     import json as _j
+     global _SS_QUIET
+     ctx = {"mode": None, "status": None, "groups": [], "waived_groups": [], "unseen": None, "even_if_off": even_if_off}
+@@ -73902,20 +74065,22 @@ def _ss_main(repo_root, rng, push_remote, pushed_ref, push_state, ctx):
+     part = ctx.get("unfinished")             # 有命中但沒掃完:不算掃完的頂端;逾時照記,同一次推送後面的 ref 不再等一輪
+     _ss_state_save(push_state, state, _ss_spent(ctx), tip=None if part else tip, timed_out=bool(part and part.timed_out), carry=carry)
+     return rc
+ 
+ 
+ def _ss_late_why(ctx, e):
+     """逾時的原因補上用了幾秒、上限幾秒;因為本機參照過期才掃整段歷史的,再講怎麼解。不是逾時就不動。"""
+     if not e.timed_out:
+         return
+     e.why = f"逾時(叫工具這一段用了 {_ss_secs(_ss_spent(ctx))} 秒、上限 {_ss_secs(ctx['avail'])} 秒" + (f";{e.why})" if e.why != "逾時" else ")")
++    if ctx.get("redo", (0,))[0]:
++        e.why += f"。其中重做 {ctx['redo'][0]} 筆合併用了 {_ss_secs(ctx['redo'][1])} 秒"
+     if ctx.get("wide"):
+         e.why += "。這次是因為本機參照過期、又問不到遠端主線(或本機沒有它現在那一筆),才把整段歷史都掃;先跑 git fetch --prune 再推"
+ 
+ 
+ def _ss_spent(ctx):
+     """這個 ref 要記進共用預算的秒數:★只算要叫工具的 ref,從走到叫工具那一步(_ss_scan 記下 ctx["t_tool"])起算★;沒走到那一步的(沒東西要掃、
+     只有合併提交、算範圍或數提交時就失敗)是 0。為什麼兩種上限分開:「沒叫工具的要不要記」在第 1、2 輪來回改了兩次——不記時擔心上百個 tag
+     沒有總上限、全記時沒東西要掃的 tag 推到幾十個就被判沒掃(代碼審 r3 b1、c2、r5、g2);改成叫工具的時間吃共用預算、叫工具之前的每一次 git 查詢
+     各帶上限 _ss_git_each(比照 ggshield 的推送前掛鉤限的是工作量、不是把每個 ref 的牆鐘時間加總)。"""
+     t = ctx.get("t_tool")
+@@ -73938,22 +74103,29 @@ _SS_UNREAD_TAIL = "多行補掃、UTF-16、NUL 判斷都沒做(提交模式照
+ 
+ 
+ def _ss_files_line(paths, what, tail="秘密掃描看不到裡面的字;裡面有金鑰的話這道閘不會講話"):
+     """「這幾支檔 <what>,<tail>」那一行提醒(UTF-16、含 NUL、沒看內容共用;最多列 _SS_U16_SHOW 支)→ 一行或 None。"""
+     if not paths:
+         return None
+     return (f"提醒:這 {len(paths)} 支檔{what},{tail}:"
+             + "、".join(_out_clean(p, 200) for p in paths[:_SS_U16_SHOW]) + (f" 等(共 {len(paths)} 支)" if len(paths) > _SS_U16_SHOW else ""))
+ 
+ 
+-def _ss_archive_line(archives):
+-    return (_ss_files_line(archives, "是壓縮檔", "這道閘還不會打開看裡面;金鑰放在裡面不會擋") if archives else None)
++def _ss_new_checks(groups):
++    """命中裡有幾筆來自新增的兩種檢查(合併內容、壓縮檔)→ 接在第一行後面的說明或空字串:是哪一種、以前為什麼會過、怎麼處理。"""
++    n = Counter(g["via"] for g in groups if g["via"])
++    if not n:
++        return ""
++    parts = [f"{n[k]} 筆來自{w}" for k, w in (("merge", "合併內容檢查(合併時手寫的內容)"), ("archive", "壓縮檔檢查(在壓縮檔裡面)"),
++                                          ("unopened", "壓縮檔檢查(沒找到金鑰,是打不開、看不到裡面)")) if n[k]]
++    return (f"。其中 {'、'.join(parts)}——這是新增的檢查,以前不看這些內容所以會過;處理方式跟其他命中一樣"
++            + (",打不開的也可以重新打包成完整、沒加密、不超過上限的檔" if n["unopened"] else ""))
+ 
+ 
+ def _ss_skipped_line(skipped, unasked, carry):
+     """工具會照檔名略過的檔 → 一行短提醒或 None;同一次推送只講一次(carry 是那次推送共用的狀態)。"""
+     if not (skipped or unasked) or carry.get("said_skip"):
+         return None
+     carry["said_skip"] = True
+     return ("提醒:" + (f"工具會照檔名或資料夾略過 {len(skipped)} 支檔,裡面有金鑰不會講:" + "、".join(_out_clean(p, 120) for p in skipped[:3])
+                       + (f" 等(共 {len(skipped)} 支)" if len(skipped) > 3 else "") if skipped else "")
+             + (("。" if skipped else "") + f"另有 {unasked} 支沒查會不會被略過" if unasked else ""))
+@@ -73988,128 +74160,143 @@ def _ss_scan(repo_root, ctx, cfg, tip, old, base, push, push_remote, pushed_ref,
+     if scope.get("excluded_of"):
+         tot = _lens_git(repo_root, "rev-list", "--count", tip, timeout=each)
+         if tot is not None and tot.returncode == 0 and tot.stdout.strip().isdigit():
+             excl = max(0, int(tot.stdout.strip()) - n)
+             desc = f"排除了 {excl} 筆 {scope['excluded_of']} 已有的" \
+                    + ("或這次推送前面已經掃過的" if state and state["tips"] else "") + f";{desc}"
+     what = f"這次要{'推' if push else '掃'}的 {n} 筆提交"
+     ctx["what"] = f"{what};{desc}" if desc else what
+     notes = notes + scope["notes"]
+     ctx["notes"] = notes
+-    # 合併提交:工具不看合併的差異,解衝突時寫進去的內容沒掃——畫面照實講(代碼審 r1 q1、s2;要不要多付代價去掃仍在計劃〈要人裁〉第 5 項)
+-    merge_line = (f"提醒:{what}裡有 {merges} 筆合併提交;合併解衝突時寫進去的內容秘密掃描看不到,這 {merges} 筆沒掃。") if merges else None
+     if n == 0 and _SS_PUBLIC and mode == "block":
+         raise _SsNotScanned("範圍裡一筆提交都沒有;雲端這道不把空的範圍當成過,看前一步算出來的起點與終點對不對")
+     if n == 0 or (n_content == 0 and not merges):
+         for ln in notes:
+             _ss_say(ln)
+         _ss_say(f"秘密掃描:沒有要掃的——{what}(有內容的 {n_content} 筆" + (f";{desc}" if desc else "") + ")。" + (_SS_STALE_NOTE if push else ""))
+         _ss_record_passed(repo_root, "沒有要掃的", tip, {"commits": n, "content_commits": 0, "undecided": 0})
+         ctx["status"] = "nothing"
+         return 0
+-    if n_content == 0:               # 只有合併提交:不說「沒有要掃的」,工具也沒有東西可看
+-        for ln in notes:
+-            _ss_say(ln)
+-        _ss_say(f"秘密掃描:只有合併提交——{what}(有內容的 0 筆、合併提交 {merges} 筆" + (f";{desc}" if desc else "") + "),這次沒有叫工具。"
+-                + (_SS_STALE_NOTE if push else ""))
+-        _ss_say(merge_line)
+-        _ss_record_passed(repo_root, "只有合併提交", tip, {"commits": n, "content_commits": 0, "merges": merges, "undecided": merges})
+-        ctx["status"], ctx["unseen"] = "nothing", _ss_unseen(merges=merges)   # 工具沒東西可看;合併解衝突的內容沒掃,--json 記在 unseen.merges
+-        return 0
+     # 要叫工具了:從這裡起才吃共用預算。有狀態檔時 budget_sec 是整次推送「叫工具」的合計上限
+     avail = cfg["budget"] - (state["used"] if state else 0.0)
+     ctx["avail"] = avail
+     if state and (state["timed_out"] or avail <= 0):
+         raise _SsNotScanned("這次推送的秘密掃描時間已經用完(同一次推送前面要叫工具的 ref 已經逾時或把時間用光),這個 ref 沒有掃", record=False,
+                             slow=True)
+     ctx["t_tool"] = time.monotonic()
+     deadline = ctx["t_tool"] + avail
+     exe, why = _lint_wt_resolve_tool(_SS_TOOL, repo_root)
+     if exe is None:
+         raise _SsUnchecked(f"這台機器找不到可用的 gitleaks({why})", install=True, kind="not-installed")
+     gd = _lens_git_dl(repo_root, "rev-parse", "--absolute-git-dir", deadline=deadline)
+     git_dir = _git_line(gd.stdout) if gd is not None and gd.returncode == 0 else ""
+     if not git_dir:
+         raise _SsNotScanned("git 問不出這個版本庫的 git 目錄", timed_out=_ss_late(deadline))
+     guard = _ss_guard()
+-    unfinished = None
++    unfinished, second, dark = None, None, []
+     with _ss_workdir() as tmp:       # 系統暫存區、只有本人讀得到;裝空的來源資料夾、空的忽略檔、規則檔、補掃片段與探針、報告、工具輸出
+         with open(os.path.join(tmp, "ignore"), "wb"), open(os.path.join(tmp, "rules.toml"), "w", encoding="utf-8") as fh:
+             fh.write(guard.rules_text())
+-        rc, scanned, errs, last, report, ver = _ss_run_tool(repo_root, exe, tmp, scope["args"], deadline, git_dir)
+-        hits = _ss_report(report) if rc == _SS_EXIT_HIT else []
+-        blobs, big, skipped, unasked, (u16, nul, unread) = _SS_NO_BLOBS, {}, [], 0, ([], [], [])
++        ver = _ss_tool_version(exe, tmp, ({"GIT_DIR": git_dir}, _SS_TOOL_ENV))
++        try:
++            box = _SsBox(repo_root, guard, tmp, len(tip) == 64, deadline)
++        except OSError as e:
++            raise _SsNotScanned(f"一次性倉庫開不起來({e.strerror}){_SS_PROBE_WHY}看暫存資料夾能不能寫、磁碟滿了沒有") from None
++        rc, scanned, errs, last, hits = 0, 0, [], "", []
++        if n_content:
++            rc, scanned, errs, last, report = _ss_run_tool(exe, tmp, "scan", scope["args"], deadline, ({"GIT_DIR": git_dir}, ()))
++            hits = _ss_report(report) if rc == _SS_EXIT_HIT else []
++        blobs, heads, real = _SS_NO_BLOBS, {}, {}                  # real:{替身提交: 合併提交};替身跟一般提交走同一套,最後才換回來
+         if rc in (0, _SS_EXIT_HIT):
+             try:
+                 blobs = _ss_read_blobs(repo_root, hits, files, deadline)
+                 if blobs["late"]:
+                     raise _SsNotScanned("讀檔逾時", timed_out=True)
++                big = _ss_read_big(repo_root, tmp, hits, blobs, deadline)
++                _ss_fingerprints(hits, blobs, big, deadline)       # 已經抓到的先算好指紋:後面不管花多久、成不成,都有放行指令
+                 try:
+-                    probes, unasked = _ss_put_probes(guard, tmp, files, deadline)
+-                    more, probed = _ss_multiline(repo_root, exe, tmp, files, blobs, hits, deadline, _ss_env_edit(git_dir), probes)
+-                    hits += more
+-                    skipped = _ss_skipped(guard, probes, probed, ver)
++                    t0 = time.monotonic()
++                    try:
++                        real = _ss_redo(guard, box, merges, files, deadline)
++                    finally:
++                        ctx["redo"] = (len(merges), time.monotonic() - t0)      # 逾時訊息要講(_ss_late_why)
++                    _ss_more_blobs(blobs, _ss_read_blobs(repo_root, [], {c: files[c] for c in real}, deadline))
+                 except _SsNotScanned as e:
+                     if e.timed_out:
+                         raise
+                     unfinished = e
+-                big = _ss_read_big(repo_root, tmp, hits, blobs, deadline)
+-                u16, nul, unread = _ss_fingerprints(hits, blobs, big, deadline)
+-                _ss_peek_big(repo_root, tmp, blobs, big, deadline)
++                heads = _ss_peek_big(repo_root, tmp, blobs, big, deadline)
++                second = _SsSecond(repo_root, guard, box, files, blobs, heads, real, hits, deadline)
++                try:
++                    second.run(exe, ver)
++                except _SsNotScanned as e:
++                    if e.timed_out:
++                        raise
++                    unfinished = e
++                finally:
++                    hits += second.hits
++                _ss_fingerprints(second.hits, blobs, _ss_read_big(repo_root, tmp, second.hits, blobs, deadline), deadline)
+             except Exception as e:       # ★工具已經抓到的照列★,不因為後面哪一步失敗、時間用完或磁碟滿就消失;一筆都沒有(或全放行了)下面照丟
+                 unfinished = e if isinstance(e, _SsNotScanned) else _SsNotScanned(getattr(e, "why", None) or f"lumos 內部錯誤({type(e).__name__})")
+                 for h in hits:
+                     if h.get("key") is None:
+                         h.update(key=None, no_key=h.get("no_key") or _SS_NO_KEY_YET)
+-    archives, dark = _ss_archives(blobs, big, guard.is_archive)
++    u16, nul, unread = _ss_blind(hits, blobs, second.opened if second is not None else ())
++    skipped, unasked, arcs = [], 0, 0
++    if second is not None:
++        hits, dark = hits + second.ready, _ss_dark(blobs, heads)
++        u16, nul = u16 + sorted(second.blind["utf16"]), nul + sorted(second.blind["nul"])
++        skipped, unasked, arcs = second.skipped, second.unasked, len(second.opened)
++    for h in hits:
++        if h["commit"] in real:
++            h.update(commit=real[h["commit"]], via=h.get("via") or "merge")
+     waivers, wv_err = _lint_waivers_load(repo_root)
+     groups = _ss_group(hits, {} if wv_err else waivers)
+     if unfinished is not None and not groups:
+         raise unfinished
+     _ss_judge(rc, scanned, errs, last, n_content, bool(groups))
+     ctx["status"], ctx["groups"] = "scanned", groups
+     ctx["waived_groups"] = _ss_group(hits, {} if wv_err else waivers, waived=True)   # 被放行檔蓋掉的(同一指紋跨多筆提交算一筆)
+-    ctx["unseen"] = _ss_unseen(u16, nul, unread, merges, len(skipped) + unasked, len(ctx["waived_groups"]), unfinished is not None)   # 跟下面 tails 那幾行提醒同一份資料(--json 只帶筆數)
++    ctx["unseen"] = _ss_unseen(u16, nul, unread, len(skipped) + unasked, len(ctx["waived_groups"]), unfinished is not None)   # 跟下面 tails 那幾行提醒同一份資料(--json 只帶筆數)
+     unseen = sum(v for k, v in ctx["unseen"].items() if k != "waived")      # 記進帳的「幾項沒看到內容」:跟 --json 那一格同一份,不另外判哪些可以不算
+-    counts = f"有內容的 {n_content} 筆、工具說掃了 {'(讀不到)' if scanned is None else scanned} 筆"
+-    tails = [ln for ln in (merge_line, _ss_archive_line(archives), _ss_skipped_line(skipped, unasked, ctx["carry"]),
++    counts = (f"有內容的 {n_content} 筆、工具說掃了 {'(讀不到)' if scanned is None else scanned} 筆"
++              + (f"、{len(merges)} 筆合併手寫的內容也看了" if merges else "") + (f"、{arcs} 支壓縮檔也打開看了" if arcs else ""))
++    tails = [ln for ln in (_ss_skipped_line(skipped, unasked, ctx["carry"]),
+                            _ss_files_line(u16, "是 UTF-16 編碼"), _ss_files_line(nul, "含 NUL 位元組(二進位檔,或不帶記號的 UTF-16)"),
+                            _ss_files_line(unread, "太大(或讀不到)沒看內容", _SS_UNREAD_TAIL)) if ln]
+     if not groups:
+         for ln in notes:
+             _ss_say(ln)
+         lean = scope.get("excluded_of") and _ss_leaned_on_others(repo_root, tip, scope["old"], scope["extra"], n, excl, each)
+-        blind = [w for w in (f"合併提交 {merges} 筆" if merges else "", f"壓縮檔 {len(archives)} 支" if archives else "",
+-                             f"大檔 {len(dark)} 支(來不及看是不是壓縮檔)" if dark else "") if w]
+-        verdict = f"看得到的部分沒找到金鑰;還沒看:{'、'.join(blind)}" if blind else "乾淨"
++        verdict = f"看得到的部分沒找到金鑰;還沒看:大檔 {len(dark)} 支(來不及看是不是壓縮檔)" if dark else "乾淨"
+         _ss_say(f"秘密掃描:{verdict}——{what}({counts}" + (f";{desc}" if desc else "") + ")" + (f"。{_SS_STALE_NOTE}" if lean else ""))
+         for ln in tails:
+             _ss_say(ln)
+         _ss_record_passed(repo_root, verdict, tip, {"commits": n, "content_commits": n_content, "tool_commits": scanned,
+-                                                   "waived": len(hits), "merges": merges, "archives": len(archives), "undecided": unseen})
++                                                   "waived": len(hits), "merges": len(merges), "archives": arcs, "undecided": unseen})
+         return 0
+-    _ss_say_head(mode, f"秘密掃描——{what}裡有 {len(groups)} 筆命中還沒放行({counts}" + (f";{desc}" if desc else "") + ")")
++    _ss_say_head(mode, f"秘密掃描——{what}裡有 {len(groups)} 筆命中還沒放行({counts}" + (f";{desc}" if desc else "") + ")" + _ss_new_checks(groups))
+     for ln in notes:
+         _ss_say(ln)
+     if unfinished is not None:
+         ctx["unfinished"] = unfinished
+         _ss_late_why(ctx, unfinished)
+         _ss_say(f"提醒:這次另外沒掃完,下面不一定是全部:{unfinished.why}")
+     if wv_err:
+         _ss_say(f"放行檔讀不了({_out_clean(wv_err, 200)}),這次當成沒有任何放行。")
+     _ss_say(_SS_WHY_CARE + (ctx.get("by_main") or ""))
+     _ss_say_exits(True, cfg["budget"], slow=unfinished is not None and unfinished.timed_out, keyed=any(g["key"] for g in groups))
+     _ss_say_hits(groups, push)
+     for ln in tails:
+         _ss_say(ln)
+     _ss_record(repo_root, "blocked" if mode == "block" else "warned", f"{len(groups)} 筆命中還沒放行", tip=tip, hard=mode == "block",
+-               extra={"hits": len(groups), "rules": sorted({g["rule"] for g in groups})[:20], "commits": n, "content_commits": n_content, "merges": merges, "undecided": unseen})
++               extra={"hits": len(groups), "rules": sorted({g["rule"] for g in groups})[:20], "commits": n, "content_commits": n_content, "merges": len(merges), "undecided": unseen})
+     return 1 if mode == "block" else 0
+ 
+ 
+ # ── 推送前比介面契約(Projects/CSharp介面契約差異閘_計劃;家 Systems/contract-diff)──────────────────────────────
+ # 用 oasdiff 比 OpenAPI 文件「基準那一版」與「被推那一版」,報出破壞相容的改動就擋。直接叫秘密掃描既有的開程序、等待、狀態檔、
+ # 例外類別(_ss_spawn_wait、_ss_tool_rc、_ss_state_load/_ss_state_save、_SsNotScanned、_SsUnchecked),秘密掃描的程式一行不動;
+ # 設定讀法、三版合併、問版本、記帳照它的結構另寫(那幾支寫死 secret_scan 區塊、gitleaks 字樣與秘密掃描的最低版本)。
+ 
+ _CD_GATE_NAME = "contract-diff"            # 治理帳的閘名(登記在 _KNOWN_GATES);進本機帳的兩種在寫入點寫成字面(t_gov_split_pairs_drift 照字面找)
+ _CD_SKIP_ENV = "LUMOS_SKIP_CONTRACT_DIFF"  # 只認 1
+@@ -102321,36 +102508,36 @@ def _evidence_pitfalls_source(repo_root, diff_range):
+         for r in rows if isinstance(rows, list) else ():
+             if isinstance(r, dict) and r.get("applicable") and r.get("question") in qs:
+                 items.append({"source": "pitfalls-stack", "rule": r.get("id"), "file": "-", "line": "-"})
+     n_claims = sum(1 for x in items if x["source"] == "pitfalls")
+     return [{"source": "pitfalls", "state": "checked", "detail": f"正規式層 {n_claims} 筆"},
+             {"source": "pitfalls-stack", "state": "checked", "detail": f"適用的棧別題 {len(items) - n_claims} 題"}], items
+ 
+ 
+ # secret-scan --json 的 unseen 各欄 → 證據包詳情裡的說法(順序就是詳情列的順序)
+ _EVIDENCE_SECRET_UNSEEN_WORDS = (("utf16", "UTF-16 檔 {n} 支"), ("nul", "含 NUL 的檔 {n} 支"), ("unread", "太大或讀不到的檔 {n} 支"),
+-                                 ("merges", "合併提交 {n} 筆沒掃"), ("skipped_name", "工具照檔名略過(或沒查)的檔 {n} 支"), ("unfinished", "另外沒掃完"),
++                                 ("skipped_name", "工具照檔名略過(或沒查)的檔 {n} 支"), ("unfinished", "另外沒掃完"),
+                                  ("waived", "已放行的命中 {n} 筆"))
+ 
+ 
+ def _evidence_secret_unseen_bits(unseen):
+     """unseen → 非零那幾欄的說法清單;形狀不對(不是物件、少欄、欄不是非負整數)回 None(呼叫端記部分沒檢查,不當成全看到)。"""
+     if not isinstance(unseen, dict) or set(unseen) != set(_SS_UNSEEN_KEYS):
+         return None
+     if any(not isinstance(v, int) or isinstance(v, bool) or v < 0 for v in unseen.values()):
+         return None
+     return [w.format(n=unseen[k]) for k, w in _EVIDENCE_SECRET_UNSEEN_WORDS if unseen[k]]
+ 
+ 
+ def _evidence_secret_source(repo_root, diff_range):
+     """②密鑰掃描(範圍 6):同一個程序裡叫 `secret-scan --json`(手動模式掃 head 走得到而 base 走不到的提交),redirect_stdout 收那一行。
+-    狀態 scanned、nothing:unseen 各欄都是 0 記有檢查;任一欄非零(UTF-16、含 NUL、太大沒讀的檔、沒掃的合併提交、已放行的命中)記部分沒檢查、
++    狀態 scanned、nothing:unseen 各欄都是 0 記有檢查;任一欄非零(UTF-16、含 NUL、太大沒讀的檔、已放行的命中)記部分沒檢查、
+     詳情列出筆數;unseen 讀不出也記部分沒檢查(代碼審 code-秘密掃描JSON與證據包修補 r1 甲組:看不到的不寫成乾淨)。
+     其餘(off、skipped-env、not-installed、too-old、timeout、error,或讀不出狀態)一律記沒檢查、詳情寫「資安沒掃到:<狀態>」——沒掃不寫成乾淨。
+     條目只收 hits 的規則、檔、行、提交前 8 碼與指紋(--json 本來就只給這五欄);waived_hits 同樣五欄、另標 waived(派工詞列在「已放行」小節、
+     不進逐條必答;代碼審 code-秘密掃描JSON與證據包修補 r2 S1),形狀不對(不是清單、裡面不是物件)的略過。
+     gitleaks 群組照 secret-scan 既有寫法登記進借來的登記表;KeyboardInterrupt 不接,往上走中斷收尾。→ (來源狀態列, 條目)。"""
+     import contextlib
+     import io
+     import json as _json
+     buf = io.StringIO()
+     try:
+@@ -122618,21 +122805,21 @@ def main():
+     ssp.add_argument("--even-if-off", dest="ss_even", action="store_true", help="專案沒開也照掃(只給手動模式用)")
+     ssp.add_argument("--ci", dest="ss_ci", action="store_true",
+                      help="雲端用(只給手動模式):輸出不含指紋與放行指令;閘是擋人時,工具沒裝、範圍是空的、帶了單次略過的環境變數都回 1;"
+                           "主線把閘關了才回 0 並講這次沒掃")
+     ssp.add_argument("--push-state", dest="ss_state", default=None, metavar="檔",
+                      help="掛鉤用:只活在這一次推送的狀態檔(同一次推送的幾個 ref 之間傳掃完的頂端與用掉的秒數;時間上限是整次推送合計)")
+     ssp.add_argument("--repo", dest="ss_repo", default=None, help="repo root(預設 cwd 所在的 git 專案)")
+     ssp.add_argument("--json", dest="ss_json", action="store_true",
+                      help="證據包用:印一行 {\"status\", \"hits\", \"waived_hits\", \"unseen\"}(狀態 scanned/nothing/off/skipped-env/not-installed/"
+                           "too-old/timeout/error;hits 是還沒放行的命中、waived_hits 是放行檔蓋掉的命中,每筆只有規則、檔、行、提交前 8 碼與指紋;"
+-                          "unseen 是看不到的範圍各有幾筆:utf16 UTF-16 檔、nul 含 NUL 的檔、unread 太大或讀不到的檔、merges 沒掃的合併提交、skipped_name 工具會照檔名略過的檔、unfinished 有命中但後面沒掃完(0 或 1)、"
++                          "unseen 是看不到的範圍各有幾筆:utf16 UTF-16 檔、nul 含 NUL 的檔、unread 太大或讀不到的檔、skipped_name 工具會照檔名略過的檔、unfinished 有命中但後面沒掃完(0 或 1)、"
+                           "waived 已放行的命中),離開碼一律 0(用法錯照回 2),不寫治理帳與狀態檔")
+ 
+     cdp = sub.add_parser("contract-diff", help="推送前比介面契約:用 oasdiff 比 OpenAPI 3 文件兩版有沒有破壞相容的改動(乾淨、不比、沒開 rc0;有破壞或沒比到 rc1;工具沒裝或太舊 rc3;用法錯 rc2;被訊號中止 128 加訊號編號);spec=Projects/CSharp介面契約差異閘_計劃")
+     cdp.add_argument("--diff", dest="cd_diff", required=True, metavar="A..B",
+                      help="手動跑:比起點與終點兩版的文件(兩端都要解得出提交)。掛鉤用(跟 --push-remote 一起給):遠端舊值..被推的那一筆,"
+                           "基準照跟主線的分岔點算,遠端舊值全零、本機沒有都可以")
+     cdp.add_argument("--push-remote", dest="cd_remote", default=None, metavar="遠端名", help="掛鉤用:跟 --pushed-ref 一起給")
+     cdp.add_argument("--pushed-ref", dest="cd_ref", default=None, metavar="遠端 ref", help="掛鉤用:遠端那一側的 ref(refs/heads/X、refs/tags/Y)")
+     cdp.add_argument("--push-state", dest="cd_state", default=None, metavar="檔",
+                      help="掛鉤用:只活在這一次推送的狀態檔(同一次推送的幾個 ref 之間傳用掉的秒數;時間上限是整次推送合計)")
