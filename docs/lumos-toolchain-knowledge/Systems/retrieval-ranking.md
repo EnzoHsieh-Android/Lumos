@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-10
-updated: 2026-12-15
+updated: 2026-12-29
 self_audit: sonnet/2026-08-21
 tags:
   - type/system
@@ -19,7 +19,7 @@ summary: |-
   KEY:★2026-08-03 一次性重新凍結(認領本節點原本掛著的「尚無人認領」待辦)★——eval_head=`8680ac1`、語料釘 snapshot=`285d429`、knobs=frozen-defaults,已入 `governance/eval/retrieval-eval-history.jsonl`:**search nDCG@5 整體 legacy 0.5411→ranked 0.8556(+58.1%,n=30)｜train +46.0%(n=21)｜held +99.6%(n=9,MRR 1.0)｜edit P@8 fusion 0.7298｜必看視野 19/30｜gate 7/7 PASS**。★與 2026-07-20 那次重跑逐項相同 → 尺是穩定可重現的,當初對不上的只有「+106.8%」與「24/30」這兩個★被沿用進句子、卻不對應任何一次實跑★的數★(歷程與三處出處對照見本節點〈數字已統一〉段)
   KEY:[2026-08-18 query 品質閘,plan:[[Projects/edit面查詢品質閘_計劃]]]impact ranked 加 _impact_query_junk——剝 shebang 首行後壓縮殘餘<MINLEN(預設 1=僅 shebang/空白)→視同空查詢(L 臂靜默;事故探針刻意不受閘);held hook P@8 0.6842→0.7467 六閘全綠;★E15 教訓:短真代碼的 L 撐動態閾殺 hop1 噪,「短≠無訊息」,長度分支撤★;旋鈕 LUMOS_IMPACT_QGATE_MINLEN(<=0/NaN/Inf=停用);觀測=query_gated 欄(--diff 聚合轉發) [test:t_impact_query_junk_unit,t_impact_query_gate_e2e]
   KEY:[2026-08-18 標註刷新落地,plan:[[Projects/標註刷新_計劃]]]語料前進解鎖——delta 補標流水線(refresh_labels.py delta/repin/merge/apply/signal)+重釘機械閘(計分觸及集 unjudged==0 才准動 snapshot_commit,rc1 硬擋)+考卷常設未標率(history 新欄 goldset_snapshot/unjudged_count/unjudged_rate;週閘超 10% 自動產表+LINE 等人放行);評測母體=計分觸及集(search 兩臂各前10/edit free 前8+全固定席)——全召回口徑實測連原快照都 54% 未標故收斂;B 席=Gemini Flash(Codex 到期);build_goldset 裸跑加 --force-full 拆清空金標雷 [test:t_refresh_delta,t_refresh_repin,t_refresh_merge_apply,t_eval_touched_universe_bounds]
-  KEY:[2026-08-07 hook必看召回修復落地,plan:[[Projects/hook必看召回修復_計劃]]]①驗屍 11 筆必看 miss 歸因:直連被動態閾砍 6/裸檔名 1/連結缺失 4——★動態閾現行係數=0.65(v1.2)非本節點舊記 .55,以此行為準★ ②R1 直連保底席轉正(第三桶:rescued 恆 pinned:false,threshold/quota 不作用,LUMOS_IMPACT_RESCUE_N 現行預設 3;★原記 1 為 08-07 歷史值,水位案後覆寫為 3,scripts/lumos:13750(2026-08-21 程式碼實證)★)③R2 裸檔名容錯轉正(反查第二條抽取路,git ls-files 唯一母體,BASENAME_MATCH 預設 1,hit provenance 穿透)④held A/B:P@8 0.6389→0.6944、Σmust 12→14(E14/E15 救回)⑤[2026-08-07 同日續,plan:[[Projects/連結缺失補全_計劃]]]S2 水位謂詞轉正(free direct<N 補至 need=N−count;N=3 train 網格選出;前案「僅零 direct」候選經考卷重裁改寫)——held Σmust→17、P@8→0.7130,★週閘 hook P@top_k ≥0.70 翻綠(v1.1 以來首次)★;新暴露兩紅如實記:p95=11>10(N=3 外加席 vs 席數閘語意未跟)、graph-only 0.7269>fusion(direct 在 fusion 權重偏低的訊號,未動排序);S1=lumos link-candidates 補鏈候選(唯讀,人裁待辦)[test:t_impact_direct_rescue][test:t_s2_waterline_rescue][test:t_link_candidates][test:t_impact_basename_match] | VERIFY:[[Verification/2026-08-07_hook必看召回修復落地]]
+  KEY:[2026-08-07 hook必看召回修復落地,plan:[[Projects/hook必看召回修復_計劃]]]①驗屍 11 筆必看 miss 歸因:直連被動態閾砍 6/裸檔名 1/連結缺失 4——★動態閾現行係數=0.65(v1.2)非本節點舊記 .55,以此行為準★ ②R1 直連保底席轉正(第三桶:rescued 恆 pinned:false,threshold/quota 不作用,LUMOS_IMPACT_RESCUE_N 現行預設 3;★原記 1 為 08-07 歷史值,水位案後覆寫為 3,見主程式的 `cmd_impact`★)③R2 裸檔名容錯轉正(原本是反查的第二條抽取路,2026-12-29 起跟完整路徑同一次抽出來;git ls-files 唯一母體,BASENAME_MATCH 預設 1,hit provenance 穿透)④held A/B:P@8 0.6389→0.6944、Σmust 12→14(E14/E15 救回)⑤[2026-08-07 同日續,plan:[[Projects/連結缺失補全_計劃]]]S2 水位謂詞轉正(free direct<N 補至 need=N−count;N=3 train 網格選出;前案「僅零 direct」候選經考卷重裁改寫)——held Σmust→17、P@8→0.7130,★週閘 hook P@top_k ≥0.70 翻綠(v1.1 以來首次)★;新暴露兩紅如實記:p95=11>10(N=3 外加席 vs 席數閘語意未跟)、graph-only 0.7269>fusion(direct 在 fusion 權重偏低的訊號,未動排序);S1=lumos link-candidates 補鏈候選(唯讀,人裁待辦)[test:t_impact_direct_rescue][test:t_s2_waterline_rescue][test:t_link_candidates][test:t_impact_basename_match] | VERIFY:[[Verification/2026-08-07_hook必看召回修復落地]]
   KEY:search面已轉正預設(2026-07-11,goldset §6全過:修正尺 nDCG@5 +58.1%/held +99.6%(2026-08-03 凍結值);--legacy逃生,--regex走舊路,預設全量+逐檔命中明細——資訊零損失);hook面已轉正(2026-07-11:P@8 .707/中位3/p95 9;dyn_coef .55/direct_base .30/名額10;trigger delta-scoped;必看視野19/30=精度代價(2026-08-03 凍結值;原記 24/30 不重現),見[[Verification/2026-07-11_hook面v1.1轉正]]);recommend面dormant;hop≥2需L>0、hop1只受靜態底線;結構前綴停用集(KEY:/FLOW:模板詞不算詞彙訊號);A1型別先驗:moc×0.4乘於詞彙分(train網格凍結,held零倒退,見[[Projects/節點靜態先驗_調研]])
   KEY:★DEBT★ 多詞片語候選=legacy片語語意(0候選不回退)★2026-08-02 部分緩解:`--any` 旗標(預設關)在整串片語全庫無命中時退成各詞 OR 召回;fallback-only 故對既有查詢零回歸(現有 goldset 30 題全部回>0候選,回退條件永不觸發)。Landmark 284 篇真庫實測:10/10 現實多詞查詢在預設下全 0 命中,`--any` 後 7/10 第一名正確。★2026-08-03 人裁翻預設★:多詞回退改為預設開、`--no-any` 逃生、`--any` 留相容。證據=補了 10 題多詞評測(雙評 Claude+Codex 跨家族、分歧交乾淨 opus 裁決):nDCG@5 0→0.767、MRR 0.95、第一名為「必看」7/10;對照組 5 題(現有命中的多詞查詢)逐檔完全相同=零回歸實證。誠實邊界:pooling bias(池半數來自回退自己)、n=10、單一快照。交付版已同步重生。見 [[Projects/檢索多詞回退_計劃]]★｜cochange proxy對圖譜related面太稀(兩vault實證,僅sanity check)｜hook接線v1.1待評測
   DEP:[[Systems/lumos-cli-read]][[Systems/cochange-guard]]
@@ -29,6 +29,10 @@ summary: |-
   WHY:追加改檔題時同一支檔的名額算進題庫已有的題,同檔同提交或同改動片段不重出 [出處:[[Projects/改檔題庫擴充_計劃]] 2026-11-12] [因:上限不算既有題或不比片段,同一題會換個編號再進卷,等於灌水] [test:t_goldset_file_quota_cap]
   PITFALL:用 lumos new system --code 新開的家只在開頭欄位登記管的檔、正文沒寫路徑,impact --file 一篇都不列,看起來像沒人管這支檔;2026-12-15 起人讀的 impact --file(有沒有 --ranked)另列一段「只在開頭欄位登記、正文沒寫路徑的家」並講怎麼讓它被推,推送名單與 JSON 照舊不收它(推筆記認家 d1 不保送沒確認的家) [出處:[[Issues/波及計算不讀開頭欄位登記的檔而新開的家節點看不到]]] [根因:波及計算只認正文寫出的路徑是 d1 的刻意設計,但人讀輸出沒交代被略過的家] [test:t_impact_file_lists_unconfirmed_home]
   WHY:確認過的家與沒確認的家共用 _impact_home_pool 判旋鈕、大檔與缺節點:大檔一律照家對照表的家數(濾掉圖譜裡找不到的節點之前)數,兩邊同一種數法 [出處:代碼審 code-CSharp問題單提示批 r1 a1、c1] [因:家對照表有行程內快取,兩邊各數一次會在快取比圖譜舊時一邊當大檔一邊不當] [不選:沒確認的那邊自己再寫一份旋鈕與門檻判斷] [test:t_impact_home_pool_counts_once] [test:t_impact_unconfirmed_home_knob_and_big_file]
+  WHY:反查先看筆記原文有沒有要找的檔名,沒有就整篇跳過;跳過的不可以記成「什麼檔都沒提到」 [出處:[[Projects/查一支檔的筆記加速_計劃]]] [因:兩種命中都一定含檔名,而一支檔通常只有幾篇筆記提到;記成空的,同一次查詢的第二支檔會安靜漏推] [不選:磁碟索引(筆記改了、切分支、多個工作區都會過期,過期會默默推錯)] [test:t_impact_lookup_skips_unrelated]
+  WHY:先看檔名就跳過不會漏,靠的是「抽出來的每條路徑,它的檔名一定原樣出現在筆記原文裡」;日後改抽取規則、會產生原文沒有的檔名時,這個先篩要一起改 [出處:[[Projects/查一支檔的筆記加速_計劃]]] [因:先篩只看原文,抽取若會改寫檔名,該推的筆記就安靜漏掉] [test:t_impact_extracted_basename_in_text]
+  WHY:每篇的斷詞結果在同一次查詢裡只算一次,存的是全部的詞與加權次數;詞的稀有程度不存 [出處:[[Projects/查一支檔的筆記加速_計劃]]] [因:只存這次查詢用到的詞,下一支檔換了查詢詞會安靜少分;稀有程度跟當次的候選清單有關] [test:t_impact_rank_tokenizes_once]
+  PITFALL:拿兩次一般版(不帶 --ranked)的影響查詢逐字比對,會看到「間接相關」順序不同,像是改壞了 [出處:[[Projects/查一支檔的筆記加速_計劃]] 新舊比對 2026-12-28] [根因:走訪的起點取自無序集合,順序跟著 Python 的亂數種子變;內容筆數與排序版不受影響] [觸發:逐字比對兩次一般版輸出] [不適用:排序版輸出不同(那是真的變了)] [修法:兩邊固定 PYTHONHASHSEED 再比] [repro:PYTHONHASHSEED=0 與 =1 各跑一次 lumos impact --file configs/ast-grep/swift/rules/sw-suppress-no-reason.yml --json]
 related:
   - "[[Projects/檢索優化_計劃]]"
   - "[[Systems/lumos-cli-read]]"
@@ -57,6 +61,7 @@ verified_by:
   - "[[Verification/測試品質分支推送前修復驗證]]"
   - "[[Verification/測試品質分支第二輪修復驗證]]"
   - "[[Verification/2026-11-13_改檔題庫擴充與新基線]]"
+  - "[[Verification/查一支檔的筆記加速_2026-12-29]]"
 aliases:
   - 檢索排序與關聯推薦
 about_code:

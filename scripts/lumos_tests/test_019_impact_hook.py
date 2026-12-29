@@ -86,7 +86,7 @@ def t_impact_reverse_lookup():
 
 
 def t_impact_reverse_lookup_scans_notes_once():
-    """[Projects/拆測試總檔_計劃 推送前挑測試不能明顯變慢] 同一個 env 問很多支檔,每篇筆記只掃一次;
+    """[Projects/拆測試總檔_計劃 推送前挑測試不能明顯變慢] 同一個 env 問很多支檔,每篇筆記最多掃一次;
     問的先後不影響答案(完整路徑、裸檔名、沒人提到、另一個 repo 根各一)。
     出身:2026-12-25 測試總檔拆成 142 個分檔那次,改到幾支檔就把全部筆記掃幾遍,推送前十五分鐘還沒算完。
     翻紅釘:拿掉「掃過就記住」→ 次數那條紅;記住時不分 repo 根 → 另一個根那條紅。"""
@@ -104,19 +104,21 @@ def t_impact_reverse_lookup_scans_notes_once():
     (v / "Systems").mkdir(parents=True)
     for n, body in (("A", "看 `src/a.py`。"), ("B", "看 `bb.py`。"), ("C", "沒提到檔。")):
         (v / "Systems" / f"{n}.md").write_text(f"---\ntype: system\nstatus: done\n---\n# {n}\n{body}\n", encoding="utf-8")
-    env, calls, real = m.Env(v), [], m._refcheck_scan
-    m._refcheck_scan = lambda text, root: (calls.append(str(root)), real(text, root))[1]
+    env, calls, real = m.Env(v), [], m._refcheck_extract
+    m._refcheck_extract = lambda text, root, *a: (calls.append(str(root)), real(text, root, *a))[1]
     try:
         got = {f: m._impact_reverse_lookup(f, env, d / "one") for f in ("src/c.py", "src/bb.py", "src/a.py")}
         check("反向查詢:完整路徑、裸檔名、沒人提到,各答各的",
               got == {"src/c.py": [], "src/bb.py": [("Systems/B.md", "basename-match")], "src/a.py": [("Systems/A.md", "body-inline-code")]}, str(got))
-        check("反向查詢:問 3 支檔,3 篇筆記各只掃一次", len(calls) == 3, str(len(calls)))
+        check("反向查詢:問 3 支檔,有提到的 2 篇各只掃一次、沒提到的不掃", len(calls) == 2, str(len(calls)))
+        again = {f: m._impact_reverse_lookup(f, env, d / "one") for f in got}
+        check("反向查詢:再問一輪不重掃、答案一樣", again == got and len(calls) == 2, f"{again} {len(calls)}")
         (d / "two" / "src" / "a.py").unlink()
         (d / "two" / "src").rename(d / "two" / "lib")
         other = m._impact_reverse_lookup("src/a.py", env, d / "two")
-        check("反向查詢:換一個 repo 根要重掃,不拿別的根記住的答案", other == [] and len(calls) == 6, f"{other} {len(calls)}")
+        check("反向查詢:換一個 repo 根要重掃,不拿別的根記住的答案", other == [] and len(calls) == 3, f"{other} {len(calls)}")
     finally:
-        m._refcheck_scan = real
+        m._refcheck_extract = real
 
 
 

@@ -758,7 +758,7 @@ def t_impact_r1_kts_and_once():
         (repo / "app" / "build.gradle.kts").write_text("plugins {}\n", encoding="utf-8")
         for rel in ("app/Screen.kt", "app/build.gradle.kts"):
             pl = {"tool_name": "Edit", "session_id": "", "tool_input": {"file_path": str(repo / rel), "old_string": "a", "new_string": "b"}}
-            hm._impact_for_file(pl, str(repo), str(repo / rel), "", "lumos")
+            hm._query_files(pl, [str(repo / rel)], str(repo), "", "lumos")
         check("★前置★ r1戊 兩次都送了 impact", len(sent) == 2, str(sent))
         check("r1戊 .kt 送 delta_new", len(sent) == 2 and sent[0].get("delta_new") == "b", str(sent[:1]))
         check("r1戊 .kts 不送 delta_new", len(sent) == 2 and "delta_new" not in sent[1], str(sent[1:]))

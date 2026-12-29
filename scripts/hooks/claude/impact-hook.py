@@ -724,7 +724,7 @@ def build_ranked_context(data: dict) -> str:
             lines.append(f"  - {q}")
     if data.get("delta_truncated"):
         lines.append("  (這次編輯內容超過 2 MB,效能檢核只掃了前 2 MB)")
-    # 決策列([[Projects/Android寫法回合結束檢查與改檔前推列_計劃]] 範圍 3):lumos 算出的列由 _impact_for_file 挑好這次要印的(同會談同列只推一次、最多三列)
+    # 決策列([[Projects/Android寫法回合結束檢查與改檔前推列_計劃]] 範圍 3):lumos 算出的列由 _finish_item 挑好這次要印的(同會談同列只推一次、最多三列)
     rows = data.get("_rows_voice") or []
     if rows:
         lines.append("[Kotlin 寫法決策表——這次寫入的內容碰到下面這幾列:照標準寫法寫,不適用時照最後一段]")
@@ -923,53 +923,88 @@ def main() -> int:
         if _has_graph(_sibling_worktree_root(paths[0], repo) or repo):
             _emit_chunks(_fail_notes([("no_lumos", None)], session_id))
         return 0
-    chunks, fails, skipped = _query_files(payload, paths, overflow, repo, session_id, lumos)
-    if skipped:
-        # ★檔名也是 repo 控制的自由文字★(2026-09-07 外家審查席):它接在 builder 產物之外,
-        # 所以要自己消毒 + 自己框,不然這一段等於框外的裸文字。
-        chunks.append(_frame_injected(
-            "(多檔 patch 只算了前 " + str(len(paths) - len([s for s in skipped if s in paths]))
-            + " 檔,其餘只列名:" + ",".join(_plain_label(x, cap=80) for x in skipped[:10]) + ")"))
+    chunks, fails, unfinished = _query_files(payload, paths, repo, session_id, lumos)
+    # ★檔名也是 repo 控制的自由文字★(2026-09-07 外家審查席):它接在 builder 產物之外,
+    # 所以要自己消毒 + 自己框,不然這一段等於框外的裸文字。
+    for head, names in ((f"多檔 patch 只算了前 {len(paths)} 檔,其餘只列名:", overflow), (f"這批有 {len(unfinished)} 支檔沒查完,只列名:", unfinished)):
+        if names:
+            # 太長留尾巴:檔名在路徑最後面,留開頭的話長的絕對路徑看不出是哪支檔
+            chunks.append(_frame_injected("(" + head + ",".join(_plain_label(x if len(x) <= 80 else "…" + x[-79:], cap=80) for x in names[:10]) + ")"))
     if fails:
         chunks.extend(_fail_notes(fails, session_id))
-    if not chunks or all(c.startswith("(多檔") for c in chunks):
-        return 0
     _emit_chunks(chunks)
     return 0
 
 
-def _query_files(payload: dict, paths: list[str], overflow: list[str], repo: str, session_id: str, lumos: str):
-    """逐檔叫 lumos impact(從 main 搬出來,行為不變):回(可注入的段落, 圖譜專案裡沒跑成的(代碼, 結束碼), 只列名的檔)。"""
-    # 多檔(Codex apply_patch):逐檔算、合併輸出;總預算 APPLY_PATCH_BUDGET_SEC,超預算後面的只列名
+def _query_clock(n_files: int):
+    """從現在起算的兩支時鐘:(多檔總預算還剩幾秒, 這次開程序的時間上限)。"""
     t0 = time.monotonic()
-    chunks: list[str] = []
-    fails: list = []
-    skipped: list[str] = list(overflow)
+    # ★翻掉「單檔固定 30 秒」那條裁定★(2026-09-07 全 repo 審視 #14)
+    #
+    # 舊裁定的理由是「逐字等價」(改寫時不動行為)。翻它的理由不是好看,是**那個數字
+    # 讓下面那條 fail-open 分支結構上永遠跑不到**:外層天花板也是 30 秒,內層一到
+    # 外面就先把整支 hook 砍掉(SIGKILL,繞過 try/except)。而那條分支裡有
+    # 「把冷卻窗記號清掉」——跑不到就表示:超時之後這個檔會被鎖住 20 分鐘完全不注入,
+    # 而且沒有人知道。一個為了 fail-open 而寫的分支,自己被 fail-closed 掉了。
+    #
+    # 現在單檔也走預算:天花板 × 0.7 減已耗,永遠明顯小於外層,逾時走自己的分支。
+    def left() -> float:
+        return APPLY_PATCH_BUDGET_SEC - (time.monotonic() - t0)
+
+    def tmo() -> float:
+        cap = _inner_budget(elapsed=(time.monotonic() - t0), default=30)
+        return cap if n_files == 1 else min(cap, max(3.0, left()))
+
+    return left, tmo
+
+
+def _query_files(payload: dict, paths: list[str], repo: str, session_id: str, lumos: str):
+    """查這次改到的檔 → (可注入的段落, 圖譜專案裡沒跑成的(代碼, 結束碼), 沒查完的檔)。
+    一次改多支檔(Codex apply_patch)時一個工作區開一個 lumos 查全部([[Projects/查一支檔的筆記加速_計劃]]),總預算 APPLY_PATCH_BUDGET_SEC。"""
+    left, tmo = _query_clock(len(paths))
+
+    # worktree 裡的檔要拿那個 worktree 當 repo,否則 0 筆且靜默(見 _sibling_worktree_root)
+    groups: dict[str, list[int]] = {}
     for i, fp in enumerate(paths):
-        left = APPLY_PATCH_BUDGET_SEC - (time.monotonic() - t0)
-        if i > 0 and left < 3:
-            skipped.extend(paths[i:])
-            break
-        # ★翻掉「單檔固定 30 秒」那條裁定★(2026-09-07 全 repo 審視 #14)
-        #
-        # 舊裁定的理由是「逐字等價」(改寫時不動行為)。翻它的理由不是好看,是**那個數字
-        # 讓下面那條 fail-open 分支結構上永遠跑不到**:外層天花板也是 30 秒,內層一到
-        # 外面就先把整支 hook 砍掉(SIGKILL,繞過 try/except)。而那條分支裡有
-        # 「把冷卻窗記號清掉」——跑不到就表示:超時之後這個檔會被鎖住 20 分鐘完全不注入,
-        # 而且沒有人知道。一個為了 fail-open 而寫的分支,自己被 fail-closed 掉了。
-        #
-        # 現在單檔也走預算:天花板 × 0.7 減已耗,永遠明顯小於外層,逾時走自己的分支。
-        _cap = _inner_budget(elapsed=(time.monotonic() - t0), default=30)
-        tmo = _cap if len(paths) == 1 else min(_cap, max(3.0, left))
-        # worktree 裡的檔要拿那個 worktree 當 repo,否則 0 筆且靜默(見 _sibling_worktree_root)
-        frepo = _sibling_worktree_root(fp, repo) or repo
+        groups.setdefault(_sibling_worktree_root(fp, repo) or repo, []).append(i)
+    ctxs: list = [None] * len(paths)
+    fails: list = []
+    unfinished: list[int] = []
+    one_by_one = len(paths) == 1      # 單檔照舊用 --file;遇到不認得 --files-stdin 的舊 lumos 之後,後面的組也不再試
+    started = False
+    for frepo, idxs in groups.items():
+        if started and left() < 3:    # 至少開一組;剩不到 3 秒開了也多半白跑
+            unfinished.extend(idxs if _has_graph(frepo) else [])
+            continue
+        started = True
         f_fails: list = []
-        ctx = _impact_for_file(payload, frepo, fp, session_id, lumos, timeout=tmo, fails=f_fails)
-        if ctx:
-            chunks.append(ctx)
-        if f_fails and _has_graph(frepo):
+        # 冷卻要在查之前逐支判定並認領,之後不重判:重判會看到自己剛寫的標記,誤以為在冷卻中
+        items = [_claim_item(payload, frepo, paths[i], session_id) for i in idxs]
+        got = None if one_by_one else _run_impact_files(items, tmo(), frepo, lumos, f_fails)
+        if got is None:
+            one_by_one = True
+            got = _run_one_by_one(items, frepo, lumos, left, tmo, f_fails)
+        for i, it, data in zip(idxs, items, got):
+            ctxs[i] = _finish_item(it, None if data is _NOT_REACHED else data, session_id)
+        missed = [i for i, data in zip(idxs, got) if data is _NOT_REACHED or (data is None and len(paths) > 1)]
+        if (f_fails or missed) and _has_graph(frepo):      # 沒有圖譜的專案查不到是常態,不講也不列
             fails.extend(f_fails)
-    return chunks, fails, skipped
+            unfinished.extend(missed)
+    return [c for c in ctxs if c], fails, [paths[i] for i in sorted(unfinished)]
+
+
+_NOT_REACHED = object()      # 逐支查時時間不夠、沒輪到的檔
+
+
+def _run_one_by_one(items: list, repo: str, lumos: str, left, tmo, fails: list) -> list:
+    """一支檔開一個 lumos 查(只改一支檔,或 lumos 太舊):回跟 items 等長的清單,沒跑成的是 None,時間不夠沒輪到的是 _NOT_REACHED。"""
+    got: list = []
+    for k, it in enumerate(items):
+        if k > 0 and left() < 3:
+            got.extend([_NOT_REACHED] * (len(items) - k))
+            break
+        got.append(_run_impact(_single_cmd(it, repo, lumos), json.dumps(it["payload"], ensure_ascii=False), tmo(), repo, fails))
+    return got
 
 
 def _emit_chunks(chunks: list[str]) -> None:
@@ -984,7 +1019,7 @@ def _emit_chunks(chunks: list[str]) -> None:
 
 
 def _ttl_min(repo: str) -> int:
-    """冷卻窗分鐘數:.lumos/impact.json 的 ttl_min,讀不到或型別不對用預設 20(從 _impact_for_file 搬出來,行為不變)。"""
+    """冷卻窗分鐘數:.lumos/impact.json 的 ttl_min,讀不到或型別不對用預設 20。"""
     ttl_min = 20  # 預設
     try:
         impact_cfg_path = Path(repo) / ".lumos" / "impact.json"
@@ -999,7 +1034,7 @@ def _ttl_min(repo: str) -> int:
 
 
 def _run_impact(cmd: list, stdin_payload: str, timeout: float, repo: str, fails: list) -> dict | None:
-    """叫 lumos impact 並照 rc 協定分類(從 _impact_for_file 搬出來,行為不變):成功回解析好的 JSON,
+    """叫 lumos impact 並照 rc 協定分類:成功回解析好的 JSON,
     其他回 None,沒跑成時把(原因代碼, 結束碼)放進 fails。"""
     try:
         result = subprocess.run(
@@ -1032,6 +1067,43 @@ def _run_impact(cmd: list, stdin_payload: str, timeout: float, repo: str, fails:
         return None
 
 
+def _run_impact_files(items: list, timeout: float, repo: str, lumos: str, fails: list) -> list | None:
+    """一個 lumos 程序查 items 全部:回跟 items 等長的清單(查到的 JSON;沒收到、讀不懂、查失敗的是 None),沒跑成的(原因代碼, 結束碼)放進 fails。
+    lumos 太舊、不認得 --files-stdin(離開碼 2 而且一行都沒印)→ 回 None,呼叫端改回一支一支查。
+    全程用位元組:逾時收到的輸出可能停在一個中文字中間,先切行、丟掉最後不完整的那段,再一行一行轉文字。"""
+    sent = [{"file": it["file"], "incidents_only": it["in_cooldown"], "payload": it["payload"]} for it in items]
+    cmd = [sys.executable, lumos, "impact", "--files-stdin", "--repo", repo, "--ranked", "--json"]
+    rc, raw, why = 0, b"", None
+    try:
+        result = subprocess.run(cmd, input=json.dumps({"files": sent}).encode("ascii"), capture_output=True, timeout=timeout)
+        rc, raw = result.returncode, result.stdout or b""
+    except subprocess.TimeoutExpired as e:
+        raw, why = e.stdout or b"", "timeout"
+    except OSError:
+        why = "spawn"
+    lines = raw.split(b"\n")[:-1]
+    if rc == 2 and not lines:
+        return None
+    got: list = []
+    for it, ln in zip(items, lines):
+        try:
+            row = json.loads(ln.decode("utf-8"))
+        except (ValueError, RecursionError):
+            row = None
+        row = row if isinstance(row, dict) and row.get("file") == it["file"] and isinstance(row.get("rc"), int) else {"rc": 0}
+        ok = row["rc"] == 0 and isinstance(row.get("result"), dict)
+        if not ok:
+            fails.append(("rc", row["rc"]) if row["rc"] else ("bad_output", None))
+        got.append(row["result"] if ok else None)
+    if len(got) < len(items):
+        if rc == 3:
+            print(f"[impact-hook] vault 未找到 (rc=3)。非圖譜專案或 --repo={repo} 路徑下無 docs/*-knowledge/。", file=sys.stderr)
+        code = why or {0: "bad_output", 3: "no_vault"}.get(rc, "rc")
+        fails.append((code, rc if code == "rc" else None))
+        got += [None] * (len(items) - len(got))
+    return got
+
+
 def _rows_to_voice(impact_data, session_id: str) -> list:
     """lumos 回的 decision_rows 逐列問 _voice_once(會談, "row-<D-n>"),取前三列沒推過的;沒挑到的列下次還能推。
     標記落在冷卻窗同一個暫存目錄(lumos-impact-<會談>/voice-row-D-n),跟著既有的 24 小時惰性清理走。
@@ -1055,12 +1127,8 @@ def _ranked_ctx(impact_data) -> str:
     return build_ranked_context(impact_data) if has else ""
 
 
-def _impact_for_file(payload: dict, repo: str, file_path: str, session_id: str, lumos: str, timeout: float = 30.0,
-                     fails: list | None = None) -> str | None:
-    """單檔:TTL 冷卻窗 → 叫 lumos impact → 回可注入的文字(None=不注入)。內容與舊 main 逐字等價,只是不直接 print。
-    沒跑成時把(原因代碼, 結束碼)放進 fails;是不是圖譜專案、要不要講由 main 判。"""
-    fails = fails if fails is not None else []
-
+def _claim_item(payload: dict, repo: str, file_path: str, session_id: str) -> dict:
+    """查一支檔之前要定下來的事:絕對路徑、在不在冷卻窗(不在就當場認領)、這次的查詢內容。不開程序。"""
     # 絕對路徑:若 file_path 是相對路徑,補上 repo
     if not Path(file_path).is_absolute():
         file_path_abs = str(Path(repo) / file_path)
@@ -1090,19 +1158,24 @@ def _impact_for_file(payload: dict, repo: str, file_path: str, session_id: str, 
     else:
         delta_text, delta_trunc = extract_delta_text(payload)
         pl = {"query": delta_q, "prospective": {}, "delta_text": delta_text, "delta_truncated": delta_trunc}
-    stdin_payload = json.dumps(pl, ensure_ascii=False)
-    cmd = [sys.executable, lumos, "impact", "--file", file_path_abs, "--repo", repo,
-           "--ranked", "--stdin-payload", "--json"]
-    if in_cooldown:
-        cmd.append("--incidents-only")
-    impact_data = _run_impact(cmd, stdin_payload, timeout, repo, fails)
+    return {"file": file_path_abs, "in_cooldown": in_cooldown, "ttl_token": ttl_token, "payload": pl}
+
+
+def _single_cmd(item: dict, repo: str, lumos: str) -> list:
+    """一支一支查的命令列(單檔,或 lumos 太舊時的退路)。"""
+    return [sys.executable, lumos, "impact", "--file", item["file"], "--repo", repo, "--ranked", "--stdin-payload", "--json",
+            *(["--incidents-only"] if item["in_cooldown"] else [])]
+
+
+def _finish_item(item: dict, impact_data, session_id: str) -> str | None:
+    """查完一支檔 → 可注入的文字(None=不注入)。沒有真的推出東西就撤掉自己寫的冷卻標記,下次改到還會查。"""
     if impact_data:
         impact_data["_rows_voice"] = _rows_to_voice(impact_data, session_id)
     ctx = _ranked_ctx(impact_data)
     if not ctx.strip():
         # 沒注入(沒跑成、輸出空、零命中)一律撤冷卻標記:零注入不開冷卻窗(前置修正②);標記在判定當下已寫,這裡只撤
-        if session_id and not in_cooldown:
-            _ttl_unmark(session_id, file_path_abs, ttl_token)
+        if session_id and not item["in_cooldown"]:
+            _ttl_unmark(session_id, item["file"], item["ttl_token"])
         return None
     return ctx
 
