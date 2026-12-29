@@ -149,12 +149,15 @@ def _m1_f(path, line, names, layer="handle", text=None):
 
 
 def _m1_report(res, mode, root=None, base="a" * 40, tip="b" * 40):
-    """行程內跑 _drift_m1_report,回 (rc, stderr)。root 不給就用一個沒有 docs/ 的暫存目錄(不寫帳)。"""
+    """行程內跑 _drift_m1_report,回 (rc, stderr)。root 不給就用一個沒有 docs/ 的空 git 專案(不寫帳;不是 git 專案的話讀表態檔會失敗,多印一句沒查成)。"""
     import contextlib, io
     m = _load_lumos_inproc()
     buf = io.StringIO()
+    where = Path(root or tempfile.mkdtemp(prefix="gctl-m1rep-"))
+    if not root:
+        subprocess.run(["git", "init", "-q", str(where)], check=True, capture_output=True)
     with contextlib.redirect_stderr(buf), _M1Home():
-        rc = m._drift_m1_report(Path(root or tempfile.mkdtemp(prefix="gctl-m1rep-")), mode, base, tip, _M1_VAULT, res)
+        rc = m._drift_m1_report(where, mode, base, tip, _M1_VAULT, res)
     if root:
         _m1_events(root)
     return rc, buf.getvalue()

@@ -44,7 +44,7 @@ from pathlib import Path, PurePosixPath
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # 不用 resolve():匯入這支檔不碰檔案系統中繼資料(t_handoff_hook_import_is_pure)
 try:
     from _hookshared import (_cache_dir_under_home, _mkdir_under_home, _stop_dir_ok, _safe_path,  # noqa: F401
-                             _harden_git_env, _GIT_UNSAFE_CONFIG, _mark_name, _claim_mark)
+                             _harden_git_env, _GIT_UNSAFE_CONFIG, _mark_name, _claim_mark, run_fed)
     _SHARED_OK = True
 except Exception:          # 共用模組不在或壞掉:整支靜默結束(rc0)
     _SHARED_OK = False
@@ -335,9 +335,10 @@ def _git(project_root: Path, *args, text=True, data=None):
     # 就會出現「清單上有、某個呼叫點沒有」的不一致——而那正是這條問題前三輪的死法。
     # 環境變數那層已經涵蓋所有子行程,這裡是雙保險:測試會直接呼叫這個函式、不經進入點。
     unsafe = [x for k in _GIT_UNSAFE_CONFIG for x in ("-c", k + "=")]
-    return subprocess.run(
-        ["git", "-C", str(project_root), "-c", "core.quotePath=false", *unsafe, *args],
-        input=data, capture_output=True, text=text, timeout=_inner_budget(default=20))
+    cmd = ["git", "-C", str(project_root), "-c", "core.quotePath=false", *unsafe, *args]
+    if data is not None:
+        return run_fed(cmd, data, text=text, timeout=_inner_budget(default=20))
+    return subprocess.run(cmd, capture_output=True, text=text, timeout=_inner_budget(default=20))
 
 
 # ★下面這支是主程式 scripts/lumos 同名函式的逐字複本★(回合結束檢查代碼審 r3 甲組,資安席 F2):找工作樹改動不跑 git status

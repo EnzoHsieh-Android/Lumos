@@ -12316,8 +12316,7 @@ def _secapr_verify_sig(principal, keytype, pub, payload, signature, cache, deadl
             allowed.write_text(f'{principal} namespaces="{_SECAPR_NS}" {keytype} {pub}\n', encoding="utf-8")
             sig.write_text(signature if signature.endswith("\n") else signature + "\n", encoding="utf-8")
             try:
-                r = _sp.run([exe, "-Y", "verify", "-f", str(allowed), "-I", principal, "-n", _SECAPR_NS, "-s", str(sig)],
-                            input=payload, capture_output=True, timeout=timeout, check=False)
+                r = _run_fed([exe, "-Y", "verify", "-f", str(allowed), "-I", principal, "-n", _SECAPR_NS, "-s", str(sig)], payload, timeout=timeout)
                 ok = r.returncode == 0
             except _sp.TimeoutExpired:
                 if deadline is not None:
@@ -68728,6 +68727,18 @@ def _nodehome_merge_own_changes(repo_root, sha, parents):
     return kept, {k: v for k, v in src.items() if k in kept}, gone
 
 
+def _run_fed(argv, data, **kw):
+    """叫子程序、餵它輸入、收它的輸出:參數與結果同 subprocess.run(capture_output=True),差在輸入先寫進暫存檔再接過去。★餵輸入一律走這支★。
+    為什麼不直接給 input=:那是同一條執行緒邊寫邊讀。macOS 全機的管線合計用到上限時,新管線停在 512 位元組不再長大,系統卻仍照 16 KB 說「可以寫」
+    (xnu bsd/kern/sys_pipe.c 的 pipe_select);寫下去就卡住,沒空讀對方的輸出,對方也卡在寫,而 timeout 只在兩次寫入之間檢查,永遠到不了。
+    從檔案餵就只剩讀,逾時照常有用。守衛 t_git_fed_input_one_entry。"""
+    import tempfile
+    with tempfile.TemporaryFile() as f:
+        f.write(data.encode("utf-8", kw.get("errors") or "strict") if isinstance(data, str) else data)
+        f.seek(0)
+        return subprocess.run(argv, stdin=f, capture_output=True, check=False, **kw)
+
+
 def _nodehome_cat_sizes(repo_root, specs, timeout=60, pre=()):
     """同 _nodehome_cat_blobs 的批次讀取,只問大小(cat-file --batch-check):回同順序的 int|None(沒有這個物件=None);git 跑不起來回 None。
     路徑裡有換行時批次讀取表達不了(輸出行數會錯位),跟 _nodehome_cat_blobs 一樣整批當判不了(r3 G8)。
@@ -68736,9 +68747,8 @@ def _nodehome_cat_sizes(repo_root, specs, timeout=60, pre=()):
     if any("\n" in s_ for s_ in specs):
         return None
     try:
-        chk = _sp.run(["git", "-C", str(repo_root), *pre, "cat-file", "--batch-check"],
-                      input=("\n".join(specs) + "\n").encode("utf-8", "surrogateescape"),
-                      capture_output=True, timeout=timeout)
+        chk = _run_fed(["git", "-C", str(repo_root), *pre, "cat-file", "--batch-check"],
+                       ("\n".join(specs) + "\n").encode("utf-8", "surrogateescape"), timeout=timeout)
     except (OSError, ValueError, _sp.TimeoutExpired):   # ValueError:路徑字串帶 surrogateescape 編不回去的代理字元
         return None
     if chk.returncode != 0:
@@ -68797,9 +68807,8 @@ def _nodehome_cat_blobs(repo_root, specs, timeout=60, pre=()):
     if any("\n" in s_ for s_ in specs):
         return None
     try:
-        r = _sp.run(["git", "-C", str(repo_root), *pre, "cat-file", "--batch"],
-                    input=("\n".join(specs) + "\n").encode("utf-8", "surrogateescape"),
-                    capture_output=True, timeout=timeout)
+        r = _run_fed(["git", "-C", str(repo_root), *pre, "cat-file", "--batch"],
+                     ("\n".join(specs) + "\n").encode("utf-8", "surrogateescape"), timeout=timeout)
     except (OSError, _sp.TimeoutExpired):
         return None
     if r.returncode != 0:
@@ -71947,7 +71956,12 @@ def _note_shape_eval(repo_root, staged, base_where, tip_where, vault_rel, exclud
             # 代碼審 r1 架構對齊席:原本另開 git grep 再手拆輸出,是第二種做法)
             notes_ = [x for x in files if x.startswith(vault_rel + "/") and x.endswith(".md")]
             spec = "" if tip_where == "index" else tip_where
-            blobs = _nodehome_cat_blobs(repo_root, [f"{spec}:{x}" for x in notes_]) or []
+            blobs = _nodehome_cat_blobs(repo_root, [f"{spec}:{x}" for x in notes_])
+            if blobs is None:      # 只有這一路沒查成:講明、記下來,前面查到的違規與後面的格子、測試綁定照查照擋
+                print("筆記形狀擋:沒查成——git 讀不到筆記內容(失敗或逾時),看不出舊筆記的行號有沒有指向這次新增的程式檔;重跑一次", file=sys.stderr)
+                blobs = []
+                if slots is not None:
+                    slots["unread"] = True
             gl_reader = _nodehome_reader(repo_root, gl)
             seen = {(v[0], v[1]) for v in viol}
             keys = set(became) | {x.rsplit("/", 1)[-1] for x in became}
@@ -81615,6 +81629,8 @@ def cmd_note_shape(repo=None, staged=False, diff_range=None, slots_flag=False):
     if res is None:
         return _note_shape_failopen(root, staged, "git 算不出這次的改動")
     viol, errs = res
+    if box.get("unread"):
+        undone.append("指向新程式檔的舊行號")
     sviol = _ns_slots_collected(root, staged, base_where, tip_where, vault_rel, slots, undone)
     trmode, trviol, trinfo = _ns_test_refs_collected(root, staged, None if staged else tip_where, cfg_text, mode,
                                                      box.get("notes") or [], undone=undone)
@@ -82216,7 +82232,9 @@ def _note_audit_load_verdicts(repo_root, where):
         return docs, bad
     names = [n for n in _nodehome_split_z(ls) if _NOTE_AUDIT_VERDICT_NAME_RE.match(n)]
     blobs = _nodehome_cat_blobs(repo_root, [f"{where}:{_NOTE_AUDIT_VERDICT_DIR}/{n}" for n in names]) if names else []
-    for n, b in zip(names, blobs or []):
+    if blobs is None:
+        print(f"沒查成:git 讀不到 {str(where)[:12]} 那一版的判定檔(失敗或逾時),檔案不一定壞,先重跑一次", file=sys.stderr)
+    for n, b in zip(names, blobs if blobs is not None else [None] * len(names)):      # 整批讀不到:每一份都算讀不了,不是沒有
         v = _note_audit_parse_verdict(b) if b is not None else None
         (docs.__setitem__(n, v) if v is not None else bad.append(n))
     return docs, bad
@@ -82886,7 +82904,7 @@ def cmd_note_audit_check(repo=None, diff_range=None):
     items, errs = got
     docs, bad = _note_audit_load_verdicts(root, tip)
     for n in bad:
-        print(f"提醒:判定檔 {n} 壞掉了,當作不存在", file=sys.stderr)
+        print(f"提醒:判定檔 {n} 讀不到或壞掉了,當作不存在", file=sys.stderr)
     fold = _note_audit_fold_scoped(docs)
     left = [it for it in items if not _note_audit_covered(_note_audit_class_for(fold, it))]
     if not left and not errs:
@@ -86158,7 +86176,7 @@ def _drift_empty_tree(root):
     key = str(root)
     if key not in _DRIFT_EMPTY_TREE:
         try:    # 明確餵空輸入:在推送掛鉤裡繼承標準輸入會去讀掛鉤自己的 ref 清單
-            r = _sp.run(["git", "-C", key, "hash-object", "-t", "tree", "--stdin"], input=b"", capture_output=True, timeout=20)
+            r = _run_fed(["git", "-C", key, "hash-object", "-t", "tree", "--stdin"], b"", timeout=20)
             got = r.stdout.decode("ascii", "replace").strip() if r.returncode == 0 else ""
         except (OSError, _sp.TimeoutExpired):
             got = ""
@@ -87672,6 +87690,8 @@ def _drift_load_acks(root, where=None):
             raw = None
     else:
         bl = _nodehome_cat_blobs(root, [f"{where}:{_DRIFT_ACKS}"])
+        if bl is None:
+            print(f"沒查成:讀不到 {str(where)[:12]} 那一版的表態檔(git 失敗或逾時),下面會當成沒有表態;重跑一次", file=sys.stderr)
         raw = bl[0] if bl else None
     return [d for d in _drift_jsonl_parse(raw) if d.get("path") and d.get("kind") in _DRIFT_KINDS]
 
@@ -90932,7 +90952,9 @@ def cmd_decision_amend(env, rel, did, field, text):
                     pure_del.append(toks[k + 1])
                 k += 2
             old = renames.get(rels, rels)
-            blobs = _nodehome_cat_blobs(root, [f"{ref}:{old}"] + [f"{ref}:{q}" for q in pure_del]) or []
+            blobs = _nodehome_cat_blobs(root, [f"{ref}:{old}"] + [f"{ref}:{q}" for q in pure_del])
+            if blobs is None:
+                raise ValueError(f"沒查成:讀不到 {ref} 上那一版的筆記(git 失敗或逾時),確認不了這條決策有沒有推上去,不改")
             if blobs and blobs[0] is not None:
                 if re.search(rf"^[ \t]*(?:-\s+)?id:\s*{re.escape(did)}\s*$", blobs[0].decode("utf-8", errors="replace"), re.M):
                     raise ValueError(f"遠端 {ref} 上的這篇已經有決策 {did}:可能①已經推上去了——請用 "
@@ -100060,12 +100082,12 @@ def _lens_git(repo_root, *args, quote=False, binary=False, timeout=20, env=None,
         t0 = time.monotonic()
         kw["env"] = _git_diff_env(repo_root, args[at + 1:], kw.get("env"), timeout)   # None=照原本的環境
         timeout = None if timeout is None else max(0.001, timeout - (time.monotonic() - t0))   # 準備複本花掉的也算在這一次的上限裡
-    if data is not None:
-        kw["input"] = data
+    if not binary:
+        kw.update(text=True, errors="replace")
     try:
-        if binary:
-            return _sp.run(cmd + list(args), capture_output=True, timeout=timeout, check=False, **kw)
-        return _sp.run(cmd + list(args), capture_output=True, text=True, errors="replace", timeout=timeout, check=False, **kw)
+        if data is not None:
+            return _run_fed(cmd + list(args), data, timeout=timeout, **kw)
+        return _sp.run(cmd + list(args), capture_output=True, timeout=timeout, check=False, **kw)
     except (OSError, ValueError, _sp.TimeoutExpired):
         return None
 
@@ -103080,7 +103102,7 @@ def cmd_dispatch_lens_spec(spec_path, repo=None, as_json=False, cap=8, max_lines
         import subprocess as _sp
         try:   # 外家 r1 M1:預算不能只在呼叫前看——單次 impact 也可能 31 秒;子行程帶剩餘秒數 timeout。多支檔一個程序,逾時收到幾支算幾支
             raw = _lumos_again([sys.executable, str(Path(__file__).resolve()), "impact", "--files-stdin", "--repo", str(root), "--json"], text=False,
-                               input=_json.dumps({"files": [{"file": f} for f in code_files]}).encode("ascii"), timeout=max(1.0, deadline - _time.monotonic())).stdout
+                               data=_json.dumps({"files": [{"file": f} for f in code_files]}).encode("ascii"), timeout=max(1.0, deadline - _time.monotonic())).stdout
         except _sp.TimeoutExpired as e:
             raw = e.stdout
         except OSError:
@@ -123995,9 +124017,11 @@ def _git_missing_from_child(text):
         _GIT_TRACE["below"] = _GIT_TRACE.get("below") or "\n".join(lines[at:at + 40])
 
 
-def _lumos_again(argv, text=True, **kw):
+def _lumos_again(argv, text=True, data=None, **kw):
     """再叫一層 lumos、收它的輸出:環境還原成使用者的(它自己會再設一次防護),它沒查成就連帶算這一層沒查成。守衛 t_git_missing_seen_through_second_layer。"""
-    r = subprocess.run(argv, capture_output=True, check=False, text=text, errors="replace" if text else None, env=_git_user_env(), **kw)
+    env = _git_user_env()
+    kw = {**kw, "text": text, "errors": "replace" if text else None}
+    r = subprocess.run(argv, capture_output=True, check=False, env=env, **kw) if data is None else _run_fed(argv, data, env=env, **kw)
     _git_missing_from_child(r.stderr if text else r.stderr.decode("utf-8", "replace"))
     return r
 
