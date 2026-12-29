@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-10-25
-updated: 2026-12-28
+updated: 2026-12-29
 responsibility: 負責 Android 端到端驗收:範本腳本在主機端依序建 APK、裝上、跑 Maestro flow、截圖比對、記憶體與穩定性、效能並寫 steps.json,lumos android-e2e judge 判四塊、算內容指紋、寫 .lumos/e2e-records/ 的查證紀錄,macrobench.json 的 e2e 段格式,code-loop check 的端到端驗收那一道(推送前判定、按功能放行)、android-e2e waive 放行與 AI 放行待看的通知。其中判定、紀錄、設定格式、放行與推送前那一道是 Android 與 iOS 共用的,照 e2e 段的 platform 分。不負責 iOS 的執行腳本(Systems/ios-e2e-acceptance)、記憶體收集本身(Systems/android-stability-collector)、效能判定與 --results-dir 以外的 macrobench 行為(Systems/macrobenchmark-adapter)、截圖比對的實作(使用者的 maestro-visual-toolkit)、pre-push 的擋下原因表(Systems/bound-tests-gate)
 aliases: []
 about_code:
@@ -114,6 +114,7 @@ summary: |-
   WHY:事後補判舊的一次、而這一版已有別次驗收時,只寫沒過的,通過與沒看到紅的都不寫 [出處:2026-12-28 代碼審 code-android-stale-apk r1–r4 正確性席] [因:排不出它在別次的前面還是後面,固定偏向多擋] [代價:補判的通過要重跑一次才算;補判舊的沒過會讓比較新的通過作廢,也要重跑;訊息會說原因與重跑哪一行] [test:t_android_e2e_keep_rule]
   WHY:結束不到 5 分鐘、之後也沒有別次結束的,當成剛跑完,不算補判 [出處:2026-12-28 代碼審 code-android-stale-apk r1–r4 正確性席] [因:剛跑完的通過要能蓋掉時鐘快的機器記下的沒過,不然一直解不開] [代價:這 5 分鐘內另一台電腦剛好也驗同一版、而且時鐘不準時,仍可能排錯;紀錄裡沒有是哪台電腦跑的,要加欄位才分得出來] [test:t_android_e2e_record_order]
   WHY:工作目錄的紀錄只要有提交裡沒有的驗收就照它判,兩份各有對方沒有的也一樣,完全不比時間 [出處:2026-12-28 代碼審 code-android-stale-apk r1–r3 正確性席] [因:紀錄裡不同情境的先後拿一個時間比不出來,比錯會放掉本機的沒過] [代價:推的不是現在簽出的分支時可能多擋,到那條分支重跑一次就解開(訊息會說)] [test:t_android_e2e_gate_worktree_record]
+  WHY:推送前掛鉤叫的不看雲端變數、一律照判;雲端流程檔的叫法在雲端裡照舊不判並記一筆 ci。認掛鉤靠它一定帶、雲端流程檔從來不帶的 --keep-going [出處:[[Projects/端到端驗收推送時照判_計劃]] 2026-12-29 實推重現] [因:本機殘留 CI 變數(寫成 false 也算)時,沒驗收過的改動整次推得上去] [不選:推送編號(會漏進掛鉤跑的測試);--strict(2026-12-26 前產的雲端流程檔沒帶,雲端會從放行變擋)] [代價:一個旗標兩個用途,掛鉤拿掉它或雲端流程檔加上它都會分錯,靠測試守] [test:t_keep_going_marks_hook] [test:t_e2e_cloud_env_real_push] [test:t_e2e_cloud_result_unchanged]
 verified_by:
   - "[[Verification/2026-10-25_端到端驗收實機初跑]]"
   - "[[Verification/2026-10-25_端到端驗收四塊實跑與情境實驗]]"
@@ -125,6 +126,8 @@ verified_by:
   - "[[Verification/2026-12-04_AndroidCLI錄製與現有腳本實機比對]]"
   - "[[Verification/2026-12-18_子資料夾Gradle根_實機實跑]]"
   - "[[Verification/Android驗收不拿舊App充數_2026-12-27]]"
+related:
+  - "[[Projects/端到端驗收推送時照判_計劃]]"
 ---
 # android-e2e-acceptance
 
@@ -165,7 +168,7 @@ sh scripts/templates/android-e2e-run.sh
 lumos android-e2e check
 ```
 
-印成 JSON,不寫任何東西;回 0 不擋(包括沒用 E2E 的專案)、1 會擋。判定順序與按功能那段的規則在 [[Projects/Android端到端驗收_計劃]]〈資料怎麼流〉第 4 步與〈推送前怎麼按功能判〉,這裡不複述。紀錄從被推送提交的樹讀;那份放得過時,再看工作目錄同一版的紀錄:裡面有提交裡沒有的驗收,就也要放得過,讀不懂也擋。跑完驗收要先提交紀錄再推。
+印成 JSON,不寫任何東西;回 0 不擋(包括沒用 E2E 的專案)、1 會擋。例外:`status` 是 `ci` 時也回 0,那是環境裡有 `CI` 或 `GITHUB_ACTIONS` 所以沒判,推送時照判;清掉這兩個變數再跑才算數。判定順序與按功能那段的規則在 [[Projects/Android端到端驗收_計劃]]〈資料怎麼流〉第 4 步與〈推送前怎麼按功能判〉,這裡不複述。紀錄從被推送提交的樹讀;那份放得過時,再看工作目錄同一版的紀錄:裡面有提交裡沒有的驗收,就也要放得過,讀不懂也擋。跑完驗收要先提交紀錄再推。
 
 擋下時訊息照實際需要給指令:要整套的印整套跑,只要按功能的印 `--case <功能.情境>`,紀錄沒提交的印提交指令,被推送提交沒有 e2e 段(分岔點也沒有)、或主線的驗收要求比這一版新的叫人先合主線,這次拿掉了 e2e 段(分岔點還有)的只給環境變數那條路(合主線補不回被刪的段),新情境或新流程不合格的逐條印處方(「改設定或流程再跑整套」,讀不到執行紀錄的照成因表印),不印整套重跑那一行;能放行時另印一行帶完整指紋與 `--commit` 的放行指令,但同一次有內容類的新規則擋下時不印(先把內容改好)。
 

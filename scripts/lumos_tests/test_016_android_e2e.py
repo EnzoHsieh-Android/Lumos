@@ -1973,10 +1973,10 @@ def t_android_e2e_gate_missing_side():
     print("  ✓ t_android_e2e_gate_missing_side")
 
 
-def _e2eg_cl(root, env=None):
-    """code-loop check(推送前那一道)→ CompletedProcess。"""
+def _e2eg_cl(root, env=None, hook=True):
+    """code-loop check(推送前那一道)→ CompletedProcess。hook=False 是雲端流程檔的叫法(不帶 --keep-going)。"""
     mb = _e2e_tgit(root, "merge-base", "main", "HEAD").strip()
-    return _e2e_run(root, "code-loop", "check", "--keep-going", "--at-sha", "HEAD", "--branch", "feat", "--diff", f"{mb}..HEAD",
+    return _e2e_run(root, "code-loop", "check", *(["--keep-going"] if hook else []), "--at-sha", "HEAD", "--branch", "feat", "--diff", f"{mb}..HEAD",
                     env=_e2eg_env(env))
 
 
@@ -2187,17 +2187,38 @@ def t_android_e2e_input_guards():
 
 
 def t_android_e2e_gate_ci_escape():
-    """在 CI 裡不跑這一道(計劃〈資料怎麼流〉第 4 步),但本機 shell 殘留 CI 變數時也會走這個出口:這一道照樣記一筆治理帳 ci,
-    提醒行講明「不是在 CI 裡就清掉 CI、GITHUB_ACTIONS 再推」(代碼審 code-e2e-gate r2 資安席)。"""
+    """雲端流程檔的叫法在 CI 裡不跑這一道(計劃〈資料怎麼流〉第 4 步),照樣記一筆治理帳 ci,提醒行講推送時會照判、
+    不是在雲端就清掉變數再跑(代碼審 code-e2e-gate r2 資安席;2026-12-29 條款 S39 改寫)。"""
     import tempfile
     with tempfile.TemporaryDirectory() as td:
         root = _e2eg_proj(td, vault=True)
         _e2eg_commit(root, {"app/src/main/A.kt": "a2\n"})
-        r = _e2eg_cl(root, env={"CI": "1"})
-        check("e2e gate:CI 出口→放行", r.returncode == 0, (r.stdout + r.stderr)[-400:])
-        check("e2e gate:CI 出口→記一筆治理帳 ci", len(_e2eg_events(root, "ci")) == 1, str(_e2eg_events(root)))
-        check("e2e gate:CI 出口→提醒行講明不是 CI 就清掉變數", "GITHUB_ACTIONS" in r.stdout and "提醒" in r.stdout, r.stdout[-400:])
+        r = _e2eg_cl(root, env={"CI": "1"}, hook=False)
+        check("e2e gate:雲端叫法、CI=1→放行", r.returncode == 0, (r.stdout + r.stderr)[-400:])
+        check("e2e gate:雲端叫法、CI=1→記一筆治理帳 ci", len(_e2eg_events(root, "ci")) == 1, str(_e2eg_events(root)))
+        check("e2e gate:雲端叫法、CI=1→提醒行講推送時會照判、已記帳、怎麼先看", all(w in r.stdout for w in ("提醒", "推送時會照判", "已記帳", "GITHUB_ACTIONS")), r.stdout[-400:])
+    with tempfile.TemporaryDirectory() as td:   # 沒有治理帳可寫的專案:不能說已記帳
+        root = _e2eg_proj(td)
+        _e2eg_commit(root, {"app/src/main/A.kt": "a2\n"})
+        r = _e2eg_cl(root, env={"CI": "1"}, hook=False)
+        check("e2e gate:雲端叫法、專案沒有治理帳→照實說沒留下紀錄、不說已記帳", "沒有留下紀錄" in r.stdout and "已記帳" not in r.stdout, r.stdout[-400:])
     print("  ✓ t_android_e2e_gate_ci_escape")
+
+
+def t_android_e2e_gate_hook_ignores_ci():
+    """推送前掛鉤的叫法:本機殘留雲端變數也照判,沒驗收過就擋、帳上記的是擋下不是 ci(2026-12-29 推翻條款 S39 原本的「放行」)。
+    翻紅釘:掛鉤的叫法也走雲端那個出口 → 紅。"""
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        root = _e2eg_proj(td, vault=True)
+        _e2eg_commit(root, {"app/src/main/A.kt": "a2\n"})
+        for env in ({"CI": "1"}, {"GITHUB_ACTIONS": "true"}):
+            r = _e2eg_cl(root, env=env)
+            check(f"e2e gate:掛鉤叫法、{env}→照判、擋下", r.returncode == 1 and "這一版沒有查證紀錄" in r.stdout + r.stderr, (r.stdout + r.stderr)[-400:])
+        check("e2e gate:掛鉤叫法→帳上是擋下、沒有 ci", {e["kind"] for e in _e2eg_events(root)} == {"blocked"}, str(_e2eg_events(root)))
+        r = _e2eg_cl(root, env={"CI": "1", "LUMOS_SKIP_ANDROID_E2E": "1"})
+        check("e2e gate:掛鉤叫法、公開的單次略過照樣有效", r.returncode == 0 and len(_e2eg_events(root, "skipped-env")) == 1, (r.stdout + r.stderr)[-400:])
+    print("  ✓ t_android_e2e_gate_hook_ignores_ci")
 
 
 def t_android_e2e_owner_index():
