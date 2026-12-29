@@ -88726,11 +88726,7 @@ def _drift_c4_key(s):
 
 def _drift_c4_existing(root):
     """governance/review-reports/ 底下現在有的目錄 → 原名集合,版本庫有、只是沒取出的也算;讀不了只剩沒取出的那些。"""
-    absent = _evidence_ask(root, lambda t: t.loop_dirs(), set())
-    try:
-        return absent | {d.name for d in (Path(root) / "governance" / "review-reports").iterdir() if d.is_dir()}
-    except OSError:
-        return absent
+    return {name for name, is_dir in _evidence_entries(root, "review-reports") if is_dir}
 
 
 def _drift_c4_same_commit(root, sha, existing):
@@ -105490,8 +105486,7 @@ def _codeloop_pass_no_ledger(repo_root, loop, tier, high_on):
     """這個工作目錄沒有審查帳 → 擋下或 None。high 一律擋。標準與輕量:指名了迴圈、或專案裡有代碼審的卷證,就是審過而帳不在這裡
     (審查帳在消費專案不進版控,換一份複本就沒有),驗不了不能當成過;從沒開過代碼審迴圈的專案照舊放行,紀錄寫明沒有審查帳。"""
     if not high_on:
-        used = loop or any(next(Path(repo_root).glob(f"governance/{d}/code-*"), None) for d in ("replay", "review-reports")) \
-            or any(n.startswith("code-") for n in _evidence_ask(repo_root, lambda t: t.loop_dirs(), ()))      # 版本庫裡有就算有
+        used = loop or any(name.startswith("code-") for name, _dir in _evidence_entries(repo_root, "review-reports", "replay"))
         if not used or not _review_cover_applies(time.time())[0]:
             return None
     return _codeloop_pass_needs_ledger(repo_root, loop, "high" if high_on else tier or "standard")
@@ -124319,7 +124314,7 @@ EVIDENCE_PUSH_HOOK = frozenset((
     "note-audit reread-check", "note-shape", "pitfalls", "push-range", "push-summary", "room-guard", "secret-scan", "spec-gate", "test-layers"))
 # 永遠不擋:python-path 與 hook-api 是掛鉤的第一步,擋下會被說成找不到 Python;其他幾支是用來修好安裝的
 EVIDENCE_NEVER_BLOCK = frozenset(("python-path", "hook-api", "update", "install", "uninstall", "teardown", "bootstrap", "init", "deinit"))
-_EVIDENCE_DIGEST = "0be1e485e11223d92742d29c4d408e847f10055e0f23eca7833fdfe09c496775"      # evidence_sparse.py 的內容指紋(_vendored_digest);改那支就要改這行
+_EVIDENCE_DIGEST = "c52987070efc97389a8227e55bc1f910c6c74620f05ae231bdbbe25bc4c2d51a"      # evidence_sparse.py 的內容指紋(_vendored_digest);改那支就要改這行
 _EVIDENCE_BLOCK = "擋下:[證據補取] "      # 補不到而擋下的固定開頭:派工與收工寫法檢查兩支掛鉤靠它分辨「補不到」與「舊版不認旗標」(各自的 EVIDENCE_BLOCKED)
 _EVIDENCE_TREES = {}      # 工作樹根 → 那棵樹沒取出的證據;每支指令開始時清掉
 _EVIDENCE_HELD = []       # 這支指令持著的讀取鎖:讀證據期間不准別人瘦身
@@ -124387,6 +124382,19 @@ def _evidence_ask(root, ask, none):
         return ask(tree)
     except _evidence_module().Unavailable as e:
         raise _EvidenceBlocked(str(e)) from None
+
+
+def _evidence_entries(root, *tops):
+    """governance/ 的這幾個資料夾(審查報告 review-reports、凍結判定 replay)底下有哪些項目 → {(名字, 是不是資料夾)}。
+    磁碟上的,加上版本庫裡有、只是這個工作樹沒取出的。問「專案有哪些審查迴圈」都走這支:少問一個資料夾就會把審過說成沒審過。"""
+    out = set()
+    for top in tops:
+        out |= _evidence_ask(root, lambda t: t.entries(top), set())
+        try:
+            out |= {(p.name, p.is_dir()) for p in (Path(root) / "governance" / top).iterdir()}
+        except OSError:      # 磁碟上沒有這個資料夾
+            pass
+    return out
 
 
 def _evidence_absent(root, rel, file_only=False):
@@ -124520,7 +124528,7 @@ def _evidence_gate(parser, args):
 def _evidence_gate_no_module(places, why):
     """補取模組跟主程式配不起來時:直接問 git 有沒有證據沒取出,沒有就照跑,有就擋下。"""
     for d in dict.fromkeys(p for p in places if os.path.isdir(p)):
-        r = _lens_git(d, *_git_untrusted_c(), "ls-files", "-t", "-z", "--", ":/governance/review-reports/", binary=True, unset=_ledger_inherited(d))
+        r = _lens_git(d, *_git_untrusted_c(), "ls-files", "-t", "-z", "--", ":/governance/review-reports/", ":/governance/replay/", binary=True, unset=_ledger_inherited(d))
         if r is None or (r.returncode == 0 and any(x.startswith(b"S ") for x in r.stdout.split(b"\0"))):
             print(f"{_EVIDENCE_BLOCK}{d} {'問不到有沒有' if r is None else '有'}審查證據沒取出,負責補取的模組卻用不了({why})。\n"
                   "  跑 lumos update 把工具檔更新成同一版;從還沒有這個模組的舊版更新上來要跑兩次。", file=sys.stderr)

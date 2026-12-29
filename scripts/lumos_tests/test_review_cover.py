@@ -2025,6 +2025,35 @@ def t_cover_evidence_absent_or_unfetched():
                     _cov_blocked(f"S20 用過新材料、之後又改 {name}", c, r, "app.py")
 
 
+@_cov_on
+def t_cover_no_ledger_either_folder():
+    """[S43] 沒有審查帳時,審查報告與凍結判定兩個資料夾只剩一個有代碼審的紀錄也算審過,放在磁碟上或沒取出都一樣;兩個都只有設計審的才放。
+    翻紅釘:沒取出時只問審查報告那個資料夾 → 「只有 replay、沒取出」紅。"""
+    tops = {"review-reports": "r1.md", "replay": "verdict.json"}
+    for tier in ("light", "standard", "high"):
+        for top, name in tops.items():
+            for off in (False, True):
+                for loop in ("code-x", "x"):
+                    c = _Cov(tier)
+                    c.ledger.unlink()
+                    c.w(f"governance/{top}/{loop}/{name}", "{}\n")
+                    c.c("只有一個資料夾有紀錄")
+                    if off:
+                        c.g("sparse-checkout", "set", "--no-cone", "/*", f"!/governance/{top}/*")
+                    where = f"{tier}|{top}|{'沒取出' if off else '在磁碟'}|{loop}"
+                    check(f"夾具 {where}", (c.root / f"governance/{top}/{loop}").exists() == (not off) and not c.ledger.exists(), "")
+                    real, c.m._codeloop_pass_mech = c.m._codeloop_pass_mech, lambda *_a: (True, tier)
+                    try:
+                        with _cov_env(LUMOS_CODELOOP_TIER_MATCH_SINCE=_cov_iso(-1)):
+                            r = c.cli("code-loop", "pass", "--note", "n", "--repo", str(c.root))
+                    finally:
+                        c.m._codeloop_pass_mech = real
+                    if loop == "x" and tier != "high":
+                        check(f"S43 {where} → 放", r.returncode == 0, r.stdout[-300:] + r.stderr[-600:])
+                    else:
+                        _cov_blocked(f"S43 {where} → 擋", c, r, "沒有審查帳")
+
+
 # 審過的內容放不放行的窮舉表:只列「准放行」的格子,沒列到的一律要擋(總規則:放行要有正面證據)。
 _COV_MATS = ("舊格式", "新格式", "帳上沒記", "沒取出", "被刪掉", "內容壞掉", "讀到一半", "記的時候第一行就壞", "第一行是不認得的版本", "記的時候就是空的")
 _COV_WHEN = {"過渡期內": (-1, -3), "過渡已過": (-8, -9), "生效後才開始": (-1, -0.5)}      # 生效日、迴圈開始:離現在幾天

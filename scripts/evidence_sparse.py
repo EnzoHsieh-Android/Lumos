@@ -109,9 +109,9 @@ class Tree:
             self._present = None
         return self._hidden
 
-    def _absent(self, tag=b"S "):
-        """索引裡有、磁碟上沒有的證據。tag 是 git 的記號:S=標成沒取出;H=沒標(看起來像被刪掉)。"""
-        r = self._run("ls-files", "-t", "-z", "--", ROOT + "/", timeout=60)
+    def _absent(self, tag=b"S ", top=ROOT):
+        """top 底下索引裡有、磁碟上沒有的檔。tag 是 git 的記號:S=標成沒取出;H=沒標(看起來像被刪掉)。"""
+        r = self._run("ls-files", "-t", "-z", "--", top + "/", timeout=60)
         if r is None or r.returncode != 0:
             raise Unavailable(f"問不到 {self.root} 有哪些證據沒取出(git ls-files 失敗)。" + _git_said(r))
         names = (os.fsdecode(x[2:]) for x in r.stdout.split(b"\0") if x[:2] == tag)
@@ -132,9 +132,11 @@ class Tree:
         rel = unicodedata.normalize("NFC", os.path.normpath(str(rel)))
         return rel in self._present[0] or (not file_only and rel in self._present[1])
 
-    def loop_dirs(self):
-        """有檔沒取出的迴圈資料夾名(照索引裡的寫法)。"""
-        return {p.split("/")[2] for p in self.hidden() if p.count("/") > 2}
+    def entries(self, top):
+        """governance/<top>/ 底下沒取出的項目 → {(名字, 是不是資料夾)}(照索引裡的寫法)。
+        補取與瘦身只管審查報告那個資料夾,別的資料夾沒有清單可用,另外問 git。"""
+        paths = self.hidden() if f"governance/{top}" == ROOT else self._absent(top=f"governance/{top}")
+        return {(p.split("/")[2], p.count("/") > 2) for p in paths}
 
     def mentioned(self, value):
         """value(字串、清單、字典都行)裡提到的證據,回 (迴圈資料夾名集合, 散檔路徑集合)。只認真的沒取出的。
