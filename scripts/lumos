@@ -85966,7 +85966,7 @@ def _drift_probe_code_path(p):
 
 
 def _drift_probe_is_py(p, txt):
-    """要不要當 Python 檔用 ast 判:.py,或沒副檔名、首行是 python 的 #!(跟 _shebang_python_blob 共用首行判定——代碼審 r2
+    """要不要當 Python 檔用 ast 判:.py,或沒副檔名、首行是 python 的 #!(跟派審附筆記的備援共用首行判定——代碼審 r2
     架構對齊席:原本另寫一份,少了 #! 門檻、多了轉小寫)。"""
     return p.endswith(".py") or (_nodehome_code_kind(p) == "shebang?" and _shebang_line_is_python(txt.split("\n", 1)[0]))
 
@@ -100680,6 +100680,7 @@ _LENS_FB_HEADER = "圖譜沒有釘到節點——以下是 code 層的既有相�
 _LENS_FB_FOOT = "以上是機械反查,不是圖譜結論;命中不代表相依成立、沒命中不代表沒有"
 _LENS_HIT_RATIO_MAX = 0.20
 _LENS_CAND_CAP = 40
+_LENS_BASE_BATCH = 20_000_000   # 備援讀舊版檔案一批最多幾個位元組(整批的內容同時在記憶體裡)
 
 
 def _json_at_ref(repo_root, ref, rel_path, timeout=10, strict=False, deadline=None):
@@ -100772,6 +100773,44 @@ def _lens_test_method_re(plats, path):
     return None
 
 
+def _lens_base_texts(root, base_sha, paths, deadline):
+    """依序給 (路徑, 舊版文字);讀不到的那支給 (路徑, None),由那一格講明沒查(_lens_unread_line)。先一次問完大小,再照大小湊批,
+    一批一個 git 程序(兩千多支程式檔的專案逐支開要十幾秒,幾乎全花在開程序);單支就超過一批上限的自己一批,照樣讀。
+    問大小或整批讀不成就退回逐支讀;剩不到 2 秒、或逐支讀沒跑完 → raise TimeoutError(不說成讀不到)。"""
+    def left():
+        t = _git_timeout(deadline, cap=60)
+        if t < 2:
+            raise TimeoutError
+        return t - 1
+    if not paths:
+        return
+    specs = [f"{base_sha}:{p}" for p in paths]
+    asked = _nodehome_cat_sizes(root, specs, left())
+    sizes = [n or 0 for n in asked or [0] * len(paths)]
+    i = 0
+    while i < len(paths):
+        j, total = i + 1, sizes[i]
+        while j < len(paths) and total + sizes[j] <= _LENS_BASE_BATCH:
+            total += sizes[j]
+            j += 1
+        blobs = _nodehome_cat_blobs(root, specs[i:j], timeout=left()) if asked else None
+        for k, p in enumerate(paths[i:j]):
+            left()
+            if blobs is None:
+                sh = _lens_git_dl(root, "show", f"{base_sha}:{p}", deadline=deadline, quote=True)
+                if sh is None:
+                    raise TimeoutError
+                yield p, sh.stdout if sh.returncode == 0 else None
+            else:                        # 換行照 subprocess 的文字模式轉,行號才跟逐支讀時一樣
+                yield p, None if blobs[k] is None else blobs[k].decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+        i = j
+
+
+def _lens_unread_line(n):
+    """這一格有幾支舊版讀不到 → 印的那一行(0 支不印)。"""
+    return [f"  另有 {n} 支舊版讀不到,沒查"] if n else []
+
+
 def _lens_fallback(root, base_sha, head_sha, changed_files, base_tree, base_modes, deadline, cache_note=""):
     """固定席 0 篇時的既有相依三格。全部只用 base 樹;每格算完即定稿;超時保留已算好的格。
     回 (lines, status, meta)。"""
@@ -100793,15 +100832,18 @@ def _lens_fallback(root, base_sha, head_sha, changed_files, base_tree, base_mode
     # ---- 格 1:受影響測試(方法級;新算法=_testmap_is_test 檔集 + 那支檔所屬平台的 method_re 擷取)----
     try:
         plats = _lens_plat_index(root, cfg_json)
-        test_files = [(p, re_) for p in base_tree if _testmap_is_test(p) for re_ in [_lens_test_method_re(plats, p)] if re_ is not None]
+        test_files = [(p, re_) for p in base_tree if _testmap_is_test(p) and base_modes.get(p) in ("100644", "100755")      # 只讀真的檔案:讀名字像測試檔的子模組會被當成缺內容
+                      for re_ in [_lens_test_method_re(plats, p)] if re_ is not None]
+        unread = 0
         method_total = 0; hits = {}   # (file, method) -> count
         per_file_hits = {f: 0 for f in in_base}
         tokens = {f: ([f] + ([Path(f).name] if Path(f).suffix else [])) for f in in_base}
-        for tf, method_re in test_files:
-            if left() < 2: raise TimeoutError
-            sh = gt("show", f"{base_sha}:{tf}", quote=True)
-            if sh is None or sh.returncode != 0: continue
-            text = sh.stdout
+        res_of = dict(test_files)
+        for tf, text in _lens_base_texts(root, base_sha, [tf for tf, _re in test_files] if tokens else [], deadline):   # 沒有檔名要找,這格一定是空的
+            if text is None:
+                unread += 1
+                continue
+            method_re = res_of[tf]
             names = [m for m in method_re.finditer(text)]
             method_total += len(names)
             # 方法本體=此方法名行到下一個方法名行
@@ -100827,6 +100869,10 @@ def _lens_fallback(root, base_sha, head_sha, changed_files, base_tree, base_mode
             lines.append(f"  {name}  ({tf},{n} 次)")
         if len(rows) > 8: lines.append(f"  另有 {len(rows)-8} 個未列")
         if not rows: lines.append("  (0)")
+        lines.extend(_lens_unread_line(unread))
+        if unread:
+            status = "attached-partial"
+            meta["partial"].append("tests")
         meta["tests"] = len(rows)
     except TimeoutError:
         lines.append("  受影響測試:另有未查(超時)"); status = "attached-partial"; meta["partial"].append("tests")
@@ -100856,12 +100902,26 @@ def _lens_fallback(root, base_sha, head_sha, changed_files, base_tree, base_mode
     # ---- 格 3:呼叫者(base 版識別字,本體範圍與 hunk 相交;反查 base 樹 code 檔)----
     if left() > 2:
         try:
+            unread, unread_changed = 0, False
             cands = []; notes3 = []
             for f in in_base:
-                if not f.endswith(".py") and not (Path(f).suffix == "" and _shebang_python_blob(root, base_sha, f)):
-                    notes3.append(f"  {f}:非 python 檔,呼叫者格跳過"); continue
+                py = f.endswith(".py")
+                if not py and Path(f).suffix != "":
+                    notes3.append(f"  {f}:非 python 檔,呼叫者格跳過")
+                    continue
                 sh = gt("show", f"{base_sha}:{f}", quote=True)
-                if sh is None or sh.returncode != 0: continue
+                if sh is None:                                  # 沒跑完:是時間不夠,不是讀不到
+                    raise TimeoutError
+                gone = sh.returncode != 0
+                if gone and base_modes.get(f) != "160000":      # 子模組那一格本來就不是檔案,不算讀不到
+                    unread_changed = True
+                    notes3.append(f"  {f}:舊版讀不到,跳過")
+                    continue
+                if not py and (gone or not _shebang_line_is_python(sh.stdout.split("\n", 1)[0])):
+                    notes3.append(f"  {f}:非 python 檔,呼叫者格跳過")
+                    continue
+                if gone:
+                    continue
                 defs = _lens_py_defs(sh.stdout)
                 if defs is None:
                     notes3.append(f"  {f}:解析失敗,跳過"); continue
@@ -100877,11 +100937,11 @@ def _lens_fallback(root, base_sha, head_sha, changed_files, base_tree, base_mode
             code_files = [p for p in base_tree if Path(p).suffix.lower() in CODE_EXTS_T and not any(seg in CODE_SKIP_DIRS for seg in p.split("/")) and base_modes.get(p) in ("100644", "100755")]
             refs = {}   # (name) -> [(file, line)]
             pats = {name: re.compile(r"(?<![A-Za-z0-9_])" + re.escape(name) + r"(?![A-Za-z0-9_])") for _, name, _, _ in cands}
-            for cf in code_files:
-                if left() < 2: raise TimeoutError
-                sh = gt("show", f"{base_sha}:{cf}", quote=True)
-                if sh is None or sh.returncode != 0: continue
-                for ln_no, ln in enumerate(sh.stdout.split("\n"), 1):
+            for cf, text in _lens_base_texts(root, base_sha, code_files if cands else [], deadline):   # 沒有識別字要找,這格一定是空的
+                if text is None:
+                    unread += 1
+                    continue
+                for ln_no, ln in enumerate(text.split("\n"), 1):
                     for ov, name, deff, dline in cands:
                         if cf == deff and ln_no == dline: continue   # 只排除定義行
                         if pats[name].search(ln):
@@ -100894,6 +100954,10 @@ def _lens_fallback(root, base_sha, head_sha, changed_files, base_tree, base_mode
                 lines.append(f"  {name} ← {cf}:{ln}(base)")
             if len(flat) > 8: lines.append(f"  另有 {len(flat)-8} 個未列")
             if not flat: lines.append("  (0)")
+            lines.extend(_lens_unread_line(unread))
+            if unread or unread_changed:
+                status = "attached-partial"
+                meta["partial"].append("callers")
             meta["callers"] = len(flat)
         except TimeoutError:
             lines.append("  呼叫者:另有未查(超時)"); status = "attached-partial"; meta["partial"].append("callers")
@@ -100907,11 +100971,6 @@ def _lens_fallback(root, base_sha, head_sha, changed_files, base_tree, base_mode
         lines.append(f"三格皆空(已查:受影響測試 0、共改 0、呼叫者 0)"); status = "attached-empty"
     lines.append(_LENS_FB_FOOT)
     return lines, status, meta
-
-
-def _shebang_python_blob(root, base_sha, path):
-    r = _lens_git(root, "show", f"{base_sha}:{path}", quote=True)
-    return bool(r and r.returncode == 0 and _shebang_line_is_python(r.stdout.split("\n", 1)[0]))
 
 
 def _lens_contract_class(v):
