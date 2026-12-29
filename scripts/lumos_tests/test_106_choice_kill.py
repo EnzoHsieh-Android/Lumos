@@ -158,33 +158,35 @@ def t_choice_points_other_rev_hint():
 def t_choice_kill_merge_signal_race():
     """[代碼審 code-選擇點變異加速 r1 正確性 #2、資源 #1、通才 #4] 第一個訊號落在「看停止旗標」之後、合併程序登記進 _KILL_RUN_LIVE 之前:回呼收不到它,
     合併呼叫會跑完整段。修法:登記之後再看一次 interrupted,是就當場收掉(用 pthread_sigmask 包 Popen 不可靠,Python 文件與 bpo-1975)。
-    做法照正確性席 race.py:在 _choice_merge_clear 裡觸發 on_signal。判準:合併基準與快篩兩處都當場收掉(假 Gradle 睡 60 秒,這次呼叫很快結束、沒有 end)。
+    做法照正確性席 race.py:合併基準在 _choice_merge_clear 裡觸發 on_signal;合併快篩在算逾時上限(_choice_merge_screen_cap,看停止旗標之後、開跑之前的最後一步)裡觸發
+    ——快篩的清理移到套壞法之前(看停止旗標之前)以後,在清理裡觸發會先被停止旗標攔下、測不到這段。判準:合併基準與快篩兩處都當場收掉(假 Gradle 睡 60 秒,這次呼叫很快結束、沒有 end)。
     翻紅釘:登記後不再看 → 等到 60 秒逾時而紅。"""
     m = _load_lumos_inproc()
     one = "alphaCase,bravoCase,charlieCase"
     tmp = Path(tempfile.mkdtemp(prefix="gctl-ckm-"))
     roots = []
     try:
-        for label, beh, nth, state in (("合併基準", {"__merge__": {"base": "hang"}}, 1, "base"), ("合併快篩", {"__merge__": {"1": "hang"}}, 2, "1")):
+        for label, beh, hook, state in (("合併基準", {"__merge__": {"base": "hang"}}, "_choice_merge_clear", "base"),
+                                        ("合併快篩", {"__merge__": {"1": "hang"}}, "_choice_merge_screen_cap", "1")):
             root, fake = _ckm_repo(2, beh)
             roots += [root, fake]
-            log = tmp / f"{nth}.log"
+            log = tmp / f"{state}.log"
             mg = m._KillMerge(_ckm_time.monotonic() + 600)
-            orig, n = m._choice_merge_clear, [0]
+            orig, n = getattr(m, hook), [0]
 
-            def clear(rdir, n=n, mg=mg, nth=nth, orig=orig):
+            def fire(*a, n=n, mg=mg, orig=orig):
                 n[0] += 1
-                if n[0] == nth:
+                if n[0] == 1:
                     mg.on_signal()   # 真實處理器做的事;這時合併程序還沒登記
-                return orig(rdir)
-            m._choice_merge_clear = clear
+                return orig(*a)
+            setattr(m, hook, fire)
             t0 = _ckm_time.time()
             try:
                 _rc, _o, err = _ckm_inproc(root, fake, lambda mm, mg=mg, root=root: mm.cmd_guard_kill(
                     mm.Env(Path(root) / _KSP_V), "Projects/選擇_計劃", recipes_override=_ckm_recipes([1, 2]), source="choice-kill",
                     stop_group_on=mm._CHOICE_STOP_ON, on_row=lambda _r: None, should_stop=lambda: mg.interrupted, merge=mg), log=log, floor="60")
             finally:
-                m._choice_merge_clear = orig
+                setattr(m, hook, orig)
             secs = _ckm_time.time() - t0
             rows = _ck_log(log)
             # 當場收掉時假 Gradle 常常連 start 都來不及寫;判準是這次呼叫沒等那 60 秒、合併那次沒有跑完(沒有 end)
@@ -780,7 +782,8 @@ def t_choice_kill_merge_events_order():
     tmp = Path(tempfile.mkdtemp(prefix="gctl-ckm-"))
     roots = []
     try:
-        cx = types.SimpleNamespace(merge_failed=["x"], merge_back=["y"], wt=str(tmp), wt_real=_os_mod.path.realpath(str(tmp)), plat="kotlin", gkey=("kotlin", None), module=None)
+        cx = types.SimpleNamespace(merge_failed=["x"], merge_back=["y"], wt=str(tmp), wt_real=_os_mod.path.realpath(str(tmp)), plat="kotlin", gkey=("kotlin", None), module=None,
+                                   sh={"rdir": str(tmp / "results")})
         how = m._kill_merge_screen(m._KillMerge(_ckm_time.monotonic() + 60), cx, [{"file": "nope/Missing.kt", "old": "x", "new": "y"}], names, "", 1.0, "ident")
         check("S2 套不上壞法提早回 single → merge_failed、merge_back 都清空", how == "single" and cx.merge_failed == [] and cx.merge_back == [], str(vars(cx)))
         four = ",".join(_CKM_T4)

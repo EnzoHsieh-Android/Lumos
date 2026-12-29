@@ -38471,6 +38471,7 @@ _CHOICE_MERGE_BREAKER = 5                 # 同一平台組連續幾次「沒跑
 _CHOICE_MERGE_HANG_BREAKER = 15          # 跑到測試後逾時(多半是壞法讓測試掛住)另外數,連續幾次才跳開(Projects/選擇點變異加速第四段_計劃 做法 3)
 _CHOICE_MERGE_HANG_WHY = "逾時(跑到測試後掛住)"
 _CHOICE_MERGE_ISOLATE_ROUNDS = 2   # 合併基準有失敗時最多移出重跑幾次(Projects/選擇點變異加速第五段_計劃 做法 1)
+_CHOICE_MERGE_STALE_WHY = "舊的結果資料夾清不掉"   # _choice_merge_clear 回 False 時三個呼叫端(合併基準、合併快篩、感染觀測)共用的原因
 _CHOICE_MERGE_NO_RESULTS_WHY = "找不到 JUnit 結果檔"   # classify 判這個原因、帶事件腳本的合併基準靠它決定要不要不帶腳本重試(第四段計劃做法 1;共用一個常數,代碼審 r3)
 # 合併呼叫用的 Gradle 初始化腳本:打開測試事件輸出,逾時被收掉時從輸出看得出誰紅、誰開始了沒結束(第四段計劃做法 1;Groovy,Kotlin 建置腳本的專案也吃)
 _CHOICE_MERGE_INIT = ('allprojects {\n    tasks.withType(Test).configureEach {\n        testLogging {\n'
@@ -39672,15 +39673,16 @@ class _InfectPrep:
         return None
 
     def _call_gate(self, attempt, path, rdir):
-        """一次合併呼叫開跑前(_call 拆出):重跑那次先看呼叫次數上限;時窗餘額不到 _CHOICE_INFECT_MIN_SECS 不開跑;算一次呼叫、清結果資料夾、
-        把觀測檔截成空檔(先刪再建)→ (這次的上限:時窗餘額, None) 或 (None, 原因)。"""
+        """一次合併呼叫開跑前(_call 拆出):重跑那次先看呼叫次數上限;時窗餘額不到 _CHOICE_INFECT_MIN_SECS 不開跑;清結果資料夾(清不掉就不開跑)、
+        算一次呼叫、把觀測檔截成空檔(先刪再建)→ (這次的上限:時窗餘額, None) 或 (None, 原因)。"""
         if attempt and self.calls >= self.calls_max:
             return None, "呼叫次數上限"
         left = self.window_left()
         if left < _CHOICE_INFECT_MIN_SECS:
             return None, "時間不夠"
+        if not _choice_merge_clear(rdir):
+            return None, _CHOICE_MERGE_STALE_WHY
         self.calls += 1
-        _choice_merge_clear(rdir)
         try:
             if os.path.lexists(path):
                 os.unlink(path)
@@ -40055,9 +40057,17 @@ def _choice_init_file_write(path, text):
 
 
 def _choice_merge_clear(rdir):
-    """合併呼叫之前刪掉結果資料夾(rdir 已經過圍欄),讀到的一定是這次寫的。"""
+    """合併呼叫之前刪掉結果資料夾(rdir 已經過圍欄)→ 清乾淨了沒。False:舊的還在(或看不出在不在),呼叫端不得開這次合併呼叫——
+    指令回 0 卻沒寫新結果時,留下的全綠舊結果會被判成這次通過。看刪完還在不在,不看刪除的例外種類。"""
     import shutil
     shutil.rmtree(rdir, ignore_errors=True)
+    try:
+        os.lstat(rdir)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
 
 
 def _kill_revert(wt, wt_real, target, mstate, wait=True):
@@ -40162,7 +40172,8 @@ def _kill_merge_base_run(mg, c, sh, lane, nf, cap, init):
     """跑一次合併基準(帶或不帶事件初始化腳本)→ (合併指令, 耗時, 類, 原因, 失敗名單, 對不到的紅案例);後兩項只在有失敗時有東西
     (_choice_merge_classify 的 failed、stray;第五段計劃做法 1)。被第一個訊號收掉 → 丟 _KillHalt。"""
     mcmd = _choice_merge_cmd(c.run_cmd, sh, lane, nf, init=init)
-    _choice_merge_clear(sh["rdir"])
+    if not _choice_merge_clear(sh["rdir"]):
+        return mcmd, 0.0, "unclean", _CHOICE_MERGE_STALE_WHY, [], []
     rc, tail, el, to = _kill_run(mcmd, c.run_dir, cap, merge=mg)
     c.mstate["r"] = int(time.time())
     if mg.interrupted:   # 合併基準被第一個訊號收掉:這次不合併,接著停
@@ -40354,6 +40365,10 @@ def _kill_merge_screen(mg, c, chunk, lane, mcmd, m_el, nf):
     有補跑列的壞法不加進 mg.survived(判法記 single)。"""
     r0 = chunk[0]
     c.merge_failed, c.merge_back, c.merge_solo = [], [], []   # 兩份名單都先清(套不上提早回 single 時不沿用上一個壞法的;第四段計劃做法 2)
+    if not _choice_merge_clear(c.sh["rdir"]):   # 套壞法之前清(清不掉就不必還原):不開快篩、退回逐支,算一次沒跑乾淨交斷路器
+        mg.kinds[(c.gkey, r0.get("group"))], mg.whys[(c.gkey, r0.get("group"))] = "unclean", _CHOICE_MERGE_STALE_WHY
+        _kill_merge_breaker(mg, c.gkey, "unclean", True, _CHOICE_MERGE_STALE_WHY)
+        return "single"
     target, why = _kill_merge_apply(c, r0, lane, nf)
     if why:
         return why
@@ -40365,7 +40380,6 @@ def _kill_merge_screen(mg, c, chunk, lane, mcmd, m_el, nf):
     names = _kill_merge_subset(c, chunk, lane)
     if names != lane:
         mcmd = _choice_merge_cmd(c.run_cmd, c.sh, names, nf, init=None if c.gkey in mg.init_off else c.sh.get("init"))
-    _choice_merge_clear(c.sh["rdir"])
     rc, tail, _el, to = _kill_run(mcmd, c.run_dir, _choice_merge_screen_cap(m_el, c.floor, mg.remaining()), merge=mg)
     c.mstate["r"] = int(time.time())
     restored = _kill_merge_restore(c, target, r0)
@@ -113572,6 +113586,12 @@ def _choice_judge_table_error(live, rows):
     return None
 
 
+def _choice_judge_weak(row):
+    """這一列是弱證據或結果不明(沒有強 killed 時記 no_result):_CHOICE_JUDGE_WEAK 那幾種,或帶弱證據的 survived。
+    判定(_choice_kill_judge)與原因那行字(_choice_stale_caused)共用,兩邊才會認同一列。"""
+    return row["verdict"] in _CHOICE_JUDGE_WEAK or bool(row["verdict"] == "survived" and row.get("weak"))
+
+
 def _choice_kill_judge(order, rows):
     """一個壞法的判定(〈用詞〉殺掉判定)。order:這個壞法的測試鍵(排序後);rows:{測試鍵: cmd_guard_kill 的 on_row 列}。
     → (verdict, 殺掉它的測試鍵或 None, 原因, 失敗摘錄, 基準不綠拿掉的測試鍵, 判成逾時的那一列或 None)。
@@ -113595,7 +113615,7 @@ def _choice_kill_judge(order, rows):
     if table_why is not None:
         return "no_result", None, table_why, "", aborted, None
     checks = (("壞法編不過", lambda r: r.get("compile_error")), (_CHOICE_TIMEOUT_WHY, lambda r: r["verdict"] == "timed_out_weak"),
-              ("弱證據或結果不明", lambda r: r["verdict"] in _CHOICE_JUDGE_WEAK or (r["verdict"] == "survived" and r.get("weak"))))
+              ("弱證據或結果不明", _choice_judge_weak))
     for label, hit in checks:
         for t in live:
             r = rows.get(t)
@@ -113660,6 +113680,17 @@ def _choice_base_red_why(aborted, rows, gk, avail):
         out.append(seg)
         used += sep + len(seg)
     return ";".join(out)[:avail]
+
+
+def _choice_stale_caused(order, rows, gk, whys, loc):
+    """這個壞法跑不出結果,是不是跟「舊的結果資料夾清不掉」有關:判定依據的那一列(_choice_kill_judge 的第一個弱證據列)是變紅但對不到測試
+    (結果資料夾鎖著時 Gradle 自己失敗就是這個樣子),而且同一個平台組的快篩正是清不掉。編不過、逾時、配方對不上另有原因,不算。
+    whys:_KillMerge.whys;gk:測試鍵 → 組鍵。只決定原因那行字,不動判定。"""
+    for t in order:
+        r = rows.get(t)
+        if r and _choice_judge_weak(r):
+            return r["verdict"] == "killed_unattributed" and whys.get((gk(t), loc)) == _CHOICE_MERGE_STALE_WHY
+    return False
 
 
 def _choice_kill_reason(why, excerpt, trow):
@@ -114528,7 +114559,7 @@ _CHOICE_INFECT_RESULTS = ("infected", "same", "unreached", "unobserved")
 _CHOICE_INFECT_WHY = {
     **dict.fromkeys(("這類壞法不觀測", "不在可觀測的錨點", "運算元不是單純的名字或數字", "節點不是運算式", "節點跨行", "原版會非局部離開", "沒有測試經過",
                      "平台組不能合併或編譯", "測試名不能合併", "指令太長", "跨平台組"), "資格"),
-    **dict.fromkeys(("時間不夠", "呼叫次數上限", "HEAD 已變", "平台組沒進準備", "修改時間沒錯開"), "時間與環境"),
+    **dict.fromkeys(("時間不夠", "呼叫次數上限", "HEAD 已變", "平台組沒進準備", "修改時間沒錯開", _CHOICE_MERGE_STALE_WHY), "時間與環境"),
     **dict.fromkeys(("觀測式編不過", "嫌疑太多", "觀測式沒套上", "觀測那一次跑不乾淨", "觀測檔不存在", "觀測檔超過上限", "跟其他觀測重疊", "還原失敗",
                      "觀測程式例外"), "套不上"),
 }
@@ -114830,6 +114861,8 @@ class _ChoiceKillRun:
             excerpt = _choice_base_red_why(aborted, p["rows"], self._gk, _CHOICE_REASON_MAX - len(_CHOICE_BASE_RED) - 1)
         base_red_why = _choice_base_red_why(aborted, p["rows"], self._gk, _CHOICE_REASON_MAX) if aborted and not base_red_all else ""
         reason = _choice_kill_reason(why, excerpt, trow) if verdict == "no_result" else ""
+        if why.startswith("killed_unattributed") and _choice_stale_caused(p["order"], p["rows"], self._gk, whys, loc):
+            reason = f"{_CHOICE_MERGE_STALE_WHY}:{reason}"
         extra = _choice_event_extra(x["mutant"]["identity"], verdict, _choice_test_key(k["plat"], k["name"]) if k else "", k["clauses"] if k else [],
                                     [q[:-3] for q in self.guard["live"]], _choice_tsha(self.tests_sha, x["file"]), reason, "run", self.attempts[key],
                                     self.run_id,
