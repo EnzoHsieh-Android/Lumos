@@ -1035,17 +1035,21 @@ def _ttl_min(repo: str) -> int:
     return ttl_min
 
 
+def _run_fed(cmd, data, **kw):
+    """餵輸入一律走共用模組那支(理由在那裡);共用模組沒裝過去就丟 OSError,跟叫不起來一樣算沒跑成。"""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from _hookshared import run_fed
+    except Exception as e:
+        raise OSError(f"共用模組讀不進來:{e}") from None
+    return run_fed(cmd, data, **kw)
+
+
 def _run_impact(cmd: list, stdin_payload: str, timeout: float, repo: str, fails: list) -> dict | None:
     """叫 lumos impact 並照 rc 協定分類:成功回解析好的 JSON,
     其他回 None,沒跑成時把(原因代碼, 結束碼)放進 fails。"""
     try:
-        result = subprocess.run(
-            cmd,
-            input=stdin_payload,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
+        result = _run_fed(cmd, stdin_payload, text=True, timeout=timeout)
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError) as e:
         fails.append(("timeout" if isinstance(e, subprocess.TimeoutExpired) else "spawn", None))
         return None  # fail-open
@@ -1080,7 +1084,7 @@ def _run_impact_files(items: list, timeout: float, repo: str, lumos: str, fails:
     cmd = [sys.executable, lumos, "impact", "--files-stdin", "--repo", repo, "--ranked", "--json"]
     rc, raw, why = 0, b"", None
     try:
-        result = subprocess.run(cmd, input=json.dumps({"files": sent}).encode("ascii"), capture_output=True, timeout=timeout)
+        result = _run_fed(cmd, json.dumps({"files": sent}).encode("ascii"), timeout=timeout)
         rc, raw = result.returncode, result.stdout or b""
         if rc != 0 and any(ln.startswith(MISSING_OBJECTS.encode()) for ln in (result.stderr or b"").splitlines()):      # 分不出是哪幾支檔缺,整批都算沒查成(同單檔)
             fails.append(("missing", rc))

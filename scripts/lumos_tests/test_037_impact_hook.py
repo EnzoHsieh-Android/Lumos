@@ -440,7 +440,7 @@ def t_impact_hook_failure_voice_multifile():
     hit = _j.dumps({"results": [{"node": "Systems/x.md", "kind": "direct", "pinned": True, "score": 0.9, "contract": "INVARIANT"}],
                     "stack_questions": [], "lane": []})
     def runner(argv, *a, **k):
-        sent = [x["file"] for x in _j.loads(k["input"])["files"]]
+        sent = [x["file"] for x in _j.loads(_fed_input(k))["files"]]
         rows = [{"file": f, "rc": 0, "result": _j.loads(hit)} if f.endswith("a.py") else {"file": f, "rc": 1} for f in sent]
         return _ImpactHookR(0, b"".join(_j.dumps(x).encode() + b"\n" for x in rows))
     try:
@@ -469,7 +469,7 @@ def t_impact_hook_failure_marks_event():
         _, ctx, marks = _impact_hook_voice_run(m, d, runners["逾時"][0], "voice-s5x-" + _os.urandom(3).hex(), stdin_text="{not json")
         check("事件回報[輸入讀不懂]: error、不出聲", marks == ["error"] and ctx is None, f"{marks} {ctx!r:.80}")
         def mixed(argv, *a, **k):   # 第一支查失敗、第二支還沒查完就逾時
-            first = _j.loads(k["input"])["files"][0]["file"]
+            first = _j.loads(_fed_input(k))["files"][0]["file"]
             raise m.subprocess.TimeoutExpired("lumos", 30, output=_j.dumps({"file": first, "rc": 1}).encode() + b"\n")
         _, _, marks = _impact_hook_voice_run(m, d, mixed, "voice-s5m-" + _os.urandom(3).hex(), files=("a.py", "b.py"))
         check("事件回報[多檔逾時+出錯]: 最後記 error", marks[-1:] == ["error"], str(marks))
@@ -1024,6 +1024,14 @@ def t_codex_r1_reviewer_fixes():
 
 
 # ── Codex完全支援 S1(2026-09-04,d3):hook 適配 ─────────────────────────────────────────
+def _fed_input(k):
+    """替身收到的 subprocess.run 參數 → 餵給子程序的輸入(位元組)。輸入從暫存檔接過去,讀完要倒回開頭給真的子程序用。"""
+    f = k["stdin"]
+    data = f.read()
+    f.seek(0)
+    return data
+
+
 def _load_hook_mod(name, fname):
     import importlib.util
     from importlib.machinery import SourceFileLoader
@@ -1727,7 +1735,7 @@ def t_codex_s1_impact_apply_patch():
     class R:
         def __init__(self, out): self.returncode, self.stdout, self.stderr = 0, out, b""
     def runner(cmd, *a, **k):
-        fs = [x["file"] for x in _j.loads(k["input"])["files"]] if "--files-stdin" in cmd else []
+        fs = [x["file"] for x in _j.loads(_fed_input(k))["files"]] if "--files-stdin" in cmd else []
         calls.append(fs)
         return R("".join(_j.dumps({"file": f, "rc": 0, "result": {"file": f, "results": [{"node": f"Systems/{Path(f).stem}.md", "kind": "direct", "pinned": True,
                                    "score": 1.0, "contract": "INVARIANT"}], "meta": {}}}) + "\n" for f in fs).encode())
