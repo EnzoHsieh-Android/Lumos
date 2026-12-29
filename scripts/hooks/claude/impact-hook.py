@@ -823,7 +823,9 @@ def _sibling_worktree_root(file_path: str, repo: str) -> str | None:
 # hook 事件帳也把它們記成 ok(吞掉失敗後照樣正常結束)。形狀照抄派工鏡頭 hook:
 # 固定字彙原因、不轉 lumos 的錯誤原文;帶原因那句進注入框,工具寫死的指示放框外。
 # ★只在圖譜專案裡講★:hook 全域安裝,沒圖譜的 repo 每次改檔都會跑,那裡「找不到圖譜」是常態。
+MISSING_OBJECTS = "沒查成:[缺物件]"      # 要讀的舊版內容本機沒有、lumos 沒查成時那行的固定開頭(主程式的 _GIT_MISSING_MARK)
 IMPACT_FAIL_REASONS = {
+    "missing": "沒查成:這個專案是部分複製,要讀的舊版內容本機沒有;在專案根跑同一個查詢看補法",
     "no_lumos": "找不到可用的 lumos(沒裝,或執行檔權限不安全被拒用)",
     "timeout": "查詢逾時",
     "spawn": "lumos 啟動失敗",
@@ -1056,6 +1058,9 @@ def _run_impact(cmd: list, stdin_payload: str, timeout: float, repo: str, fails:
         )
         fails.append(("no_vault", None))   # 非圖譜專案的 rc3 是常態,main 會因為沒有圖譜目錄而不講
         return None
+    if rc != 0 and any(ln.startswith(MISSING_OBJECTS) for ln in (result.stderr or "").splitlines()):
+        fails.append(("missing", rc))
+        return None
     if rc != 0:
         fails.append(("rc", rc))   # 其他非 0 → fail-open;只帶整數,不轉錯誤原文
         return None
@@ -1077,6 +1082,9 @@ def _run_impact_files(items: list, timeout: float, repo: str, lumos: str, fails:
     try:
         result = subprocess.run(cmd, input=json.dumps({"files": sent}).encode("ascii"), capture_output=True, timeout=timeout)
         rc, raw = result.returncode, result.stdout or b""
+        if rc != 0 and any(ln.startswith(MISSING_OBJECTS.encode()) for ln in (result.stderr or b"").splitlines()):      # 分不出是哪幾支檔缺,整批都算沒查成(同單檔)
+            fails.append(("missing", rc))
+            return [None] * len(items)
     except subprocess.TimeoutExpired as e:
         raw, why = e.stdout or b"", "timeout"
     except OSError:

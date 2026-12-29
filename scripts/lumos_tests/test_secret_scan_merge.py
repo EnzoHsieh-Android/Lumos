@@ -133,10 +133,30 @@ def t_secret_scan_merge_shapes():
         _ss_plan(helper, scanned=0)
         rc, out = _ss_run(part, *_ss_push(part), helper=helper)
         if n == 1:
-            check("S15 只抓部分物件的倉庫 → 沒掃、講先把物件抓齊的指令", rc == 1 and len(m2) == 40 and "沒掃" in out and "git fetch --refetch --no-filter" in out, f"{rc} {out[-500:]}")
-            got = _nh_git(part, "fetch", "-q", "--refetch", "--no-filter")
+            gone = _nh_git(part, "rev-list", "--objects", "--missing=print", "HEAD").stdout.count("\n?")
+            check("S15 擋下之後缺的內容仍然缺:沒有偷偷補抓", gone > 0, gone)
+            check("S15 只抓部分物件的倉庫 → 沒掃、講先把物件抓齊的指令", rc == 1 and len(m2) == 40 and "沒掃" in out and "沒查成:[缺物件]" in out
+                  and out.count("fetch --refetch --no-filter") == out.count("fetch --refetch --no-filter origin\n") == 1 and "只有你信任這個專案才執行" in out, f"{rc} {out[-900:]}")
+            got = _nh_git(part, "fetch", "-q", "--refetch", "--no-filter", "origin")
         else:
             check("S15 照那一句做完 → 掃得完、乾淨", got.returncode == 0 and rc == 0 and "秘密掃描:乾淨" in out, f"{got.stderr} {rc} {out[-500:]}")
+    import types
+    guard = types.SimpleNamespace(**{k: type(k, (Exception,), {}) for k in ("GitTooOld", "MissingObjects", "OutOfTime", "BoxWriteFailed")})
+
+    def redo_gone(*_a):
+        raise guard.MissingObjects("a" * 40)
+    guard.redo_merges = redo_gone
+    for partial, want in ((True, "只抓了部分物件"), (False, "可能損壞")):      # 時間已經用完也要去問那一次;完整複製缺物件不說成部分複製
+        asked, was = [], m._lens_git
+        m._lens_git = lambda *a, **k: asked.append(a[1:])
+        try:
+            m._ss_redo(guard, types.SimpleNamespace(partial=partial, git=None, tmp="x"), [1], {}, 0.0, src)
+            why = "沒有丟例外"
+        except m._SsNotScanned as e:
+            why = e.why
+        finally:
+            m._lens_git = was
+        check(f"S15 重做合併缺物件(部分複製={partial}) → 原因講對、去問了缺的那份", want in why and asked == [("cat-file", "-e", "a" * 40)], (why, asked))
     _nh_git(src, "merge", "-q", "--no-commit", "--no-ff", "-X", "ours", "side")
     (Path(src) / "a.bin").write_bytes(b"\0side")
     (Path(src) / "added.txt").write_text("only in the merge\n", encoding="utf-8")
@@ -151,7 +171,10 @@ def t_secret_scan_merge_shapes():
     n = _nh_git(got, "rev-list", "--count", "--no-merges", "origin/feat").stdout.strip()
     _ss_plan(helper, scanned=int(n))
     rc, out = _ss_run(got, *_ss_push(got, tip="origin/feat", remote="other", old="0" * 40), helper=helper)
-    check("S15 合併拿得到、只缺合併時才加的那支檔 → 照樣講先把物件抓齊", rc == 1 and "git fetch --refetch --no-filter" in out, f"{n} {rc} {out[-500:]}")
+    added = _nh_git(src, "rev-parse", "HEAD:added.txt").stdout.strip()
+    still = f"?{added}" in _nh_git(got, "rev-list", "--objects", "--missing=print", "origin/feat").stdout.split("\n")
+    check("S15 缺合併時才加的那支檔(還沒重做合併就先讀不到) → 沒掃、講怎麼補、沒有偷偷補抓", rc == 1 and still and "沒掃" in out and "沒查成:[缺物件]" in out and "秘密掃描:乾淨" not in out
+          and "fetch --refetch --no-filter origin" in out and "只有你信任這個專案才執行" in out, f"{n} {rc} {still} {out[-900:]}")
 
 
 def t_secret_scan_merge_odd_repos():
@@ -179,8 +202,8 @@ def t_secret_scan_merge_odd_repos():
 
 
 def t_secret_scan_partial_clone_plain():
-    """[S15] 只抓部分物件的倉庫、範圍裡沒有合併 → 照常掃完、說乾淨:缺的舊內容 git 會在使用者的倉庫自己補抓。
-    應抓到的錯:全部搬進沒有遠端的一次性倉庫算,這種倉庫每次推送都判沒掃。"""
+    """[S15] 只抓部分物件的倉庫、範圍裡沒有合併 → 缺舊內容時不連遠端補抓、算沒查成並擋下;照那一句補齊之後掃得完、說乾淨。
+    應抓到的錯:git 自己連遠端補抓(遠端設定可以是別人寫的指令);缺內容當成乾淨;補齊了還是每次都擋。"""
     src, helper = _ssm_repo(), _ss_helper()
     _ss_commit(src, {"conf.txt": "a = 3\nb = 1\n"}, "more")
     _nh_git(src, "push", "-q", "origin", "feat")
@@ -193,7 +216,13 @@ def t_secret_scan_partial_clone_plain():
     _ss_plan(helper, scanned=1)
     rc, out = _ss_run(part, "--diff", "HEAD~1..HEAD", helper=helper)
     check("★前置★ S15 舊內容真的沒抓下來", miss and len(old) == 40, old)
-    check("S15 部分物件的倉庫、沒有合併 → 0、乾淨", rc == 0 and "秘密掃描:乾淨" in out, f"{rc} {out[-400:]}")
+    still = f"?{old}" in _nh_git(part, "rev-list", "--objects", "--missing=print", "HEAD").stdout.split("\n")
+    check("S15 部分物件的倉庫、沒有合併、缺舊內容 → 擋下、講沒查成、沒有偷偷補抓", rc == 1 and "沒掃" in out and "秘密掃描:乾淨" not in out and "沒查成:[缺物件]" in out and "只有你信任這個專案才執行" in out
+          and "fetch --refetch --no-filter origin" in out and still, f"{rc} {still} {out[-900:]}")
+    got = _nh_git(part, "fetch", "-q", "--refetch", "--no-filter", "origin")
+    _ss_plan(helper, scanned=1)
+    rc, out = _ss_run(part, "--diff", "HEAD~1..HEAD", helper=helper)
+    check("S15 照那一句補齊之後 → 0、乾淨", got.returncode == 0 and rc == 0 and "秘密掃描:乾淨" in out and "沒查成" not in out, f"{got.stderr} {rc} {out[-400:]}")
 
 
 def t_secret_scan_scratch_isolated():

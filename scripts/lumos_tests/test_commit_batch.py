@@ -24,6 +24,8 @@ class _EvidenceBlocked(Exception): pass
 _EVIDENCE_BLOCK, _EVIDENCE_RC = "", 2
 STATE = "clean"
 def _evidence_release(): pass
+def _git_missing_seen(): return {}
+def _git_missing_judge(rc): return rc
 def _boom(*a): raise OSError("故意的")
 def log(**kw):
     fd = os.open(os.environ["CB_LOG"], os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
