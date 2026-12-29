@@ -34,6 +34,20 @@ GRAPHCTL = str(Path(__file__).resolve().parent / "lumos")
 _HELPER_SRC_CACHE = {}
 
 
+def _class_source(cls):
+    """類別自己那一段原始碼。分檔都在入口的命名空間執行,類別只記得行號、不記得是哪支檔(__module__ 一律是入口),
+    標準庫的 getsource 會拿那個行號去切本檔;函式的程式物件帶著檔名,沒有這個問題。所以逐檔看那一行是不是這個類別。
+    找不到就丟 OSError,跟讀不到原始碼同一種。"""
+    import inspect as _insp
+    import linecache as _lc
+    import re as _re
+    for p in (Path(__file__).resolve(), *sorted(_SUITE_DIR.glob("*.py"))):
+        block = _insp.getblock(at) if (at := _lc.getlines(str(p))[cls.__firstlineno__ - 1:]) and _re.match(rf"class {cls.__name__}\b|@", at[0]) else []
+        if any(_re.match(rf"class {cls.__name__}\b", ln) for ln in block):
+            return "".join(block)
+    raise OSError(f"找不到類別 {cls.__name__} 的原始碼")
+
+
 def _helper_sources_in(src):
     """測試原始碼裡呼叫到的、本檔定義的非測試函式(一跳):把它們的原始碼一起拿來比對。
     合約席 r1:t_commands_table_shape 把「要讀哪幾份文件」交給輔助函式,測試本身一個路徑字樣都沒有,單看它自己會被漏掉。"""
@@ -48,7 +62,7 @@ def _helper_sources_in(src):
             continue
         if name not in _HELPER_SRC_CACHE:
             try:
-                _HELPER_SRC_CACHE[name] = _insp.getsource(fn)
+                _HELPER_SRC_CACHE[name] = _class_source(fn) if isinstance(fn, type) else _insp.getsource(fn)
             except (OSError, TypeError):
                 _HELPER_SRC_CACHE[name] = ""
         out.append(_HELPER_SRC_CACHE[name])

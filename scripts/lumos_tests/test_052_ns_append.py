@@ -690,6 +690,51 @@ def t_test_suite_docs_only_judgement():
     g("checkout", "-q", "main")
 
 
+
+def t_docs_suite_class_source():
+    """挑文件子集時,測試用到的類別要讀到它自己那一段原始碼。分檔都在入口的命名空間執行,直接問標準庫會拿類別的行號去切測試總檔:
+    平常拿到不相干的幾行(該挑的漏挑),行號剛好落在長字串結尾就整個當掉(2026-12-30 推送前真的發生)。"""
+    got = _helper_sources_in("_guard_hang(")
+    check("分檔裡的類別:拿到它自己的整段", len(got) == 1 and got[0].startswith("class _guard_hang") and "def __exit__" in got[0], [x[:200] for x in got])
+    plain = _helper_sources_in("_guard_hang(1); check(1)")
+    check("函式照舊讀得到,跟類別各一份", len(plain) == 2 and any(x.startswith("def check(") for x in plain), [x[:80] for x in plain])
+    mine = {n: v for n, v in globals().items() if isinstance(v, type) and v.__module__ == __name__ and v.__name__ == n}
+    check("前置:總檔與分檔的類別都有考到", {"_SrcOnly", "_guard_hang", "_Hung"} <= set(mine), sorted(mine))
+    # 另一套判法:用語法樹從每支檔挖出同名類別,逐字比;不拿程式自己的切法對自己
+    import ast as _ast
+    truth = {}
+    for f in (_SUITE_DIR.parent / "test_lumos.py", *sorted(_SUITE_DIR.glob("*.py"))):
+        text = f.read_text(encoding="utf-8")
+        for node in _ast.parse(text).body:
+            if isinstance(node, _ast.ClassDef) and node.name in mine:
+                top = min([node.lineno, *(d.lineno for d in node.decorator_list)])
+                truth.setdefault(node.name, []).append("\n".join(text.split("\n")[top - 1:node.end_lineno]))
+    bad = [n for n, v in mine.items() if _class_source(v).rstrip() not in [t.rstrip() for t in truth.get(n, [])]]
+    check("每一個類別切到的就是它自己那一段,逐字相同(沒有方法的也算)", not bad, bad)
+
+
+def t_docs_suite_list_survives_line_shift():
+    """測試檔前後多幾行,文件子集選出的名單不能變。以前類別的行號拿去切測試總檔,多一行就可能選錯或當掉。"""
+    import shutil as _sh, subprocess as _sp, tempfile as _tf
+    d = Path(_tf.mkdtemp(prefix="gctl-docshift-")) / "scripts"      # 一份複本接著改,行數是累加的
+    _sh.copytree(Path(GRAPHCTL).parent, d, symlinks=True, ignore=_sh.ignore_patterns("__pycache__", "test_fixtures"))
+    def pick(*edits):
+        for name, anchor, n in edits:
+            f = d / name
+            lines = f.read_text(encoding="utf-8").split("\n")
+            at = next(i for i, ln in enumerate(lines) if ln.startswith(anchor))
+            f.write_text("\n".join(lines[:at] + ["# 位移"] * n + lines[at:] + ["# 位移"] * n), encoding="utf-8")
+        r = _sp.run([sys.executable, str(d / "test_lumos.py"), "--suite", "docs", "--list"], capture_output=True, text=True)
+        return r.returncode, sorted(r.stdout.split()), r.stderr[-300:]
+    base = pick()
+    check("前置:沒動過的複本選得出名單,且有本來就讀文件的那支", base[0] == 0 and "t_docs_enumeration_drift" in base[1], base[2])
+    cls = "lumos_tests/test_041_probe_boundary.py"
+    for label, edits in (("總檔多 1 行", [("test_lumos.py", "GRAPHCTL =", 1)]),
+                         ("總檔再多 7 行、分檔多 4 行", [("test_lumos.py", "GRAPHCTL =", 7), (cls, "class _guard_hang", 4)])):
+        got = pick(*edits)
+        check(f"{label}:名單不變", got[:2] == base[:2], (got[0], sorted(set(got[1]) ^ set(base[1]))[:5], got[2]))
+
+
 def t_docs_suite_reads_lumos_whitelist():
     """執行器的文件子集直接讀 scripts/lumos 的白名單(r1 架構席:本檔慣例是 _load_lumos_inproc 讀活常數,不抄第二份);
     lumos 那邊的副檔名清單全小寫、帶點(比對時用 lower())。"""
