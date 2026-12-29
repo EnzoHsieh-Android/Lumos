@@ -872,7 +872,7 @@ def t_ios_e2e_gate_no_record():
         r = _e2eg_cl(root)
         check("S14 推送檢查放行、那一行講 iOS", r.returncode == 0 and "iOS 端到端驗收:" in r.stdout and "Android 端到端驗收" not in r.stdout, r.stdout + r.stderr)
         for env in ({"CI": "1"}, {"LUMOS_SKIP_ANDROID_E2E": "1"}):
-            r = _e2eg_cl(root, env)
+            r = _e2eg_cl(root, env, hook="CI" not in env)   # 雲端那個出口只有雲端的叫法走得到
             check(f"S14 {next(iter(env))} 時的提醒行講 iOS", "iOS 端到端驗收" in r.stdout + r.stderr and "Android 端到端驗收" not in r.stdout + r.stderr, r.stdout + r.stderr)
     with tempfile.TemporaryDirectory() as td:   # 按功能那條路與零檢查以外的「接下來」:也用 iOS 的腳本
         root = _ie_proj(td, features=_IE_FEATS)

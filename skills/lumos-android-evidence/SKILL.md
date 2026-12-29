@@ -37,7 +37,7 @@ description: Android 在實機上驗收與查效能,iOS 在模擬器上驗收操
 |---|---|---|
 | 開發中改了某個功能 | `sh scripts/templates/android-e2e-run.sh --changed`(看改到的檔挑功能);知道是哪個就 `--feature <功能>` 或 `--case <功能.情境>` | 每次都記本機總表;開跑到判讀工作目錄都乾淨、HEAD 沒換時,也寫進這一版查證紀錄的 `feature_runs`(要提交它) |
 | 只想快速看 UI,效能或記憶體太慢 | 加 `--no-perf` 或 `--no-memory`(只能配上面的挑法) | 同上;情境本來有那一塊時那筆標不完整;這次看過紅一律蓋掉先前的,只有還沒看到紅就被中斷、或這次不完整而先前那筆完整時,才保留先前的 |
-| 準備推送 | 先提交,再 `lumos android-e2e check` 看推送前檢查會不會擋:說按功能就夠就跑它列的 `--case`,說要整套就不帶挑法整套跑 `sh scripts/templates/android-e2e-run.sh` | 按功能的寫進 `feature_runs`、整套的寫進 `runs`;提交紀錄再推 |
+| 準備推送 | 先提交,再 `lumos android-e2e check` 看推送前檢查會不會擋(`status` 是 `ci` 等於沒判,清掉環境裡的 `CI`、`GITHUB_ACTIONS` 再跑):說按功能就夠就跑它列的 `--case`,說要整套就不帶挑法整套跑 `sh scripts/templates/android-e2e-run.sh` | 按功能的寫進 `feature_runs`、整套的寫進 `runs`;提交紀錄再推 |
 | 改到共用的東西(共用元件、主題、網路層) | 整套跑;那些路徑要列在 `e2e.shared_paths`,推送前檢查才知道改到它要整套 | 同上 |
 | 回頭看驗過什麼 | `lumos android-e2e history [--feature <功能>] [--case <情境>]`;哪些 flow 常靠重跑才過加 `--flaky` | — |
 
