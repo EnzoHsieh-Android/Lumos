@@ -220,9 +220,9 @@ def t_kt_situation_budget_and_cache():
     sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True).stdout.strip()
     calls = []
     orig_blobs, orig_hunks, orig_get = m._nodehome_cat_blobs, m._kt_sit_hunks, m._kt_sit_cache_get
-    def spy(repo, specs, timeout=60, pre=()):
+    def spy(repo, specs, timeout=60, pre=(), env=None):
         calls.append(list(specs))
-        return orig_blobs(repo, specs, timeout=timeout, pre=pre)
+        return orig_blobs(repo, specs, timeout=timeout, pre=pre, env=env)
     m._nodehome_cat_blobs = spy
     try:
         segs = m._kt_situation_segments(root, "HEAD~1..HEAD", sha, table=rows)

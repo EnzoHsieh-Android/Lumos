@@ -1,0 +1,1842 @@
+# lumos-freeze v1 base=9870f81708a6f50460d88a890e96ed71c1cafff2 from=68b066de136dd056a33a30c0b16e0ddd6b7bf6a9 head=0cf9a4fa61bf37e8948c88b8d74d6ede98713c0f
+diff --git a/docs/lumos-toolchain-knowledge/Projects/記通過認看過的內容_計劃.md b/docs/lumos-toolchain-knowledge/Projects/記通過認看過的內容_計劃.md
+index 67d91d2947ff6b620f76559e5f3efac7244c67f0..aa14c666956355e5d5a1e7b37f26b59df07729bb 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/記通過認看過的內容_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/記通過認看過的內容_計劃.md
+@@ -32,21 +32,21 @@ related:
+ PRIOR-ART: Gerrit 把舊版重做一次三方合併,合出來的樹跟新版相同才沿用核可(https://raw.githubusercontent.com/GerritCodeReview/gerrit/master/java/com/google/gerrit/server/change/ChangeKindCacheImpl.java );Reviewable 逐檔記誰看過哪一版,分得出只有主線帶來的改動(https://docs.reviewable.io/files )。採用 Gerrit 的比法。不採 GitLab 的差異指紋,git 的那種指紋預設忽略空白與行號(https://git-scm.com/docs/git-patch-id ),Python 只改縮排會漏。反例:Phabricator 讓核可在更新後續存(https://secure.phabricator.com/book/phabricator/article/differential_faq/ ),前提是作者是可信的人,這裡不成立。
+ RETIRE-IF: 累計 40 輪補看之後,又找到重大問題的不到 4 輪,就重談「只剩小問題也要補看」那一半;擋住審後改動的那一半不撤。
+ REVISIT:2027-03-31 看 `lumos gov --stats` 的補看那一行:開了幾輪、幾輪又找到重大問題、花多少 token、幾次因此交給人決定
+ 
+ ## 用詞
+ 
+ - 材料:一輪審查凍結下來、給席看的差異檔。分兩種:整份(分岔點到這一版)與增量(上次看過之後多出來的)。
+ - 看過的版本:最後一輪「看完整」的材料第一行寫的那個提交。高風險迴圈的一般席與資安席各算各的。
+ - 分岔點:這一版跟各條主線最近的共同提交,可能不只一個。
+ - 應有的內容:把每個分岔點逐個合進看過的版本,git 自動合出來的整棵樹,等於「看過之後只接主線」的樣子。自己沒再改時,現在這版就等於它。
+-- 算人數的席:照審查名冊的「算進人數」那一欄。名冊上不算人數的席位(架構對齊、資安、外家這些)用 `_auditor_matches_slot` 認出來,其餘都算。輕量迴圈只有一席,那一席就算。名冊上「缺了會擋」的席(現在只有高風險的資安)另外單獨算一次。
++- 算人數的席:照審查名冊的「算進人數」那一欄。名冊上不算人數的席位(架構對齊、資安、外家這些)用 `_auditor_matches_slot` 認出來,其餘都算;這裡認得比處置閘寬(段的開頭是席位名就算,也認舊寫法「架構」「arch」「外家」),認寬了只會多要一席。輕量迴圈只有一席,那一席就算。名冊上「缺了會擋」的席(現在只有高風險的資安)另外單獨算一次。
+ - 一輪看完整:這一輪算人數的席合起來拿到整個材料檔,或拿齊工具切出來的每一包。
+ - 補看輪:同一個迴圈第二輪起。前一輪有重大問題的叫複看,其餘叫補看;材料平常都用增量。
+ - 略過的檔:簿記檔(帳本、卷證這類紀錄)與知識圖譜的筆記。技能檔、專案指示檔不是筆記,要看。
+ 
+ ## 需求原話
+ 
+ - 使用者 2026-12-26:「開，排前面」
+ - 使用者 2026-12-25:「前提是不能犧牲程式碼品質，和驗證AI產出的嚴謹性」
+ - 使用者 2026-12-22:「通告各個工作區進入無人值守，有裁量權、簽核權、功能做完合併到主線為目標」
+ 
+@@ -95,39 +95,39 @@ REVISIT:2027-03-31 看 `lumos gov --stats` 的補看那一行:開了幾輪、幾
+ - 不防刻意偽造。材料第一行、帳與報告都是同一個人寫得到的,這是既有裁定。
+ - 不核對席有沒有認真看,只核對給席看的是哪一版。
+ - 不從舊材料猜看過的版本。拿歷史 48 個迴圈試過,只有 20 個猜得準(實測 2026-12-26)。
+ 
+ ## 做法
+ 
+ **凍結。** 新指令 `lumos code-loop freeze --out <材料檔> [--from <看過的版本>] [--base <提交>|root] [--split <行數>]`:
+ 
+ - 只凍現在這一版(HEAD),不收別的提交。
+ - 第一行是 `# lumos-freeze v1 base=<完整編號,可多個> from=<完整編號或 -> head=<完整編號>`,其餘是差異本文。git 與現有讀材料的程式都會跳過 `diff --git` 之前的字。不另外存小檔,第一行也不抄進帳:材料檔的指紋本來就記在帳上,第一行跟著被保護。`v1` 是產生規則的版本:之後改參數或改轉換規則,要加新版本並保留舊的產生法。git 升級讓輸出變了,就用整份重新凍結一輪。
+-- 整份(沒帶 `--from`):本文是「分岔點到 HEAD」的差異,`base` 只有一個。第一輪用這種。
++- 整份(沒帶 `--from`):本文是「分岔點到 HEAD」的差異。分岔點不只一個(兩條線互相合併過)時,先把它們合起來當左邊、`base` 全部寫上:只跟其中一個比,把另一邊的內容改回去會看不到。第一輪用這種。
+ - 增量(帶 `--from`):本文是「應有的內容到 HEAD」的差異,`base` 是合進去的那幾個分岔點,一個都沒有就寫 `-`。只接主線帶來的檔不會出現;把審過的修正撤回、順手改別的檔,都看得到。補看與複看都用這種。
+ - 增量裡,接主線時撞到的檔另外印:git 自動合出來的結果可能剛好就是現在的樣子(主線刪掉、分支留著;二進位檔取其中一邊),照上一條印會是空的。所以這些檔改成「看過的版本到 HEAD」的差異,跟看過的版本一樣時改印「分岔點到 HEAD」。判定與材料用同一支算,列出來的檔在材料裡一定找得到。
+ - 材料一定是合法 UTF-8,現有記帳與引句核對才讀得進去。先向 git 拿位元組,再照下面轉成文字:
+   - 整份差異用 `--text` 印,git 不會把任何檔藏起來;解不開 UTF-8 的位元組寫成 `\xa4` 這種跳脫,空字元寫成 `\x00`。新舊任一邊看起來是文字就照印。不自己比對文字,都由 git 比,時間上限才管得到。
+-  - 例外只有真的二進位檔:先問 git 哪些檔它當二進位,再看三件事。是程式檔(`_nodehome_code_kind` 認得副檔名或 `#!`)、開頭有 UTF-16 或 UTF-32 記號、把空字元拿掉後是合法 UTF-8,有一項成立就照印。都不成立才算真的二進位。
+-  - 真的二進位檔、子模組指標、超過 1 MiB 又不是程式檔的二進位檔,席只看得到「有變」;凍結與記通過都列出檔名,算看過,不擋。
+-  - 先用 git 查大小,超過 1 MiB 的不讀內容;其餘用既有的 `_nodehome_cat_blobs_capped` 分批讀,一批合計最多 32 MiB,判完就丟。
++  - 例外只有真的二進位檔:先問 git 哪些檔它當二進位,再看三件事。是程式檔(`_nodehome_code_kind` 認得副檔名或 `#!`)、開頭有 UTF-16 或 UTF-32 記號、把空字元拿掉後是合法 UTF-8,有一項成立就照印。都不成立才算真的二進位。超過 1 MiB 又不是文字的一律當真的二進位,不管副檔名:影片也有叫 `.ts` 的,40 MB 的一支印出來有 16 萬行,沒有人審得完。
++  - 真的二進位檔、子模組指標、超過 1 MiB 的二進位檔(不是程式檔的不讀內容、直接算),席只看得到「有變」;凍結與記通過都列出檔名,算看過,不擋。
++  - 先用 git 查大小,超過 1 MiB 的不讀內容(程式檔放寬到 32 MiB,讀得出是文字就照印);其餘用既有的 `_nodehome_cat_blobs_capped` 分批讀,一批合計最多 32 MiB,判完就丟。
+   - 要從整份差異裡扣掉的檔超過 500 支時,改成逐檔點名要印的檔,而且不偵測改名;這是材料格式第 1 版的規則,重新產生時照同一條走。
+   - UTF-16 的檔印得出改動但不好讀,凍結時列出檔名與轉檔看原文的指令,派工詞照抄。
+   - 每支檔只出現一次;一般檔變成符號連結這種換型別的,git 固定印刪除與新增兩段,是唯一例外。
+-- 範圍是整個 repo、排除卷證資料夾,但卷證資料夾裡的程式檔要放進來(判法用推送檢查那支 `_codeloop_bookkeeping_code_files`)。
++- 範圍是整個 repo、排除卷證資料夾,但卷證資料夾裡不是紀錄的檔要放進來:推送檢查那支 `_codeloop_bookkeeping_code_files` 認得的程式檔,加上副檔名不在紀錄格式清單 `_BOOKKEEPING_RECORD_EXTS` 裡的、符號連結、子模組。列可以略過的、不列危險的,因為腳本的副檔名列不完。推送檢查自己的判法不動。
+ - 工具自己寫的紀錄不印:分段帳本與舊的單檔帳本、凍結判定檔(清單是主程式的 `_REVIEW_COVER_RECORDS`)。判定本來就略過它們;實走時一行程式的補看材料 65 行裡有 57 行是這些,最近 40 個合併請求占材料位元組的中位三成。同資料夾裡的程式檔、人判讀的紀錄照印。
+ - 跑 git 走既有的 `_note_reread_git` 與它旁邊那組參數,抽成兩邊共用的名字,不抄第二份。差別只有:
+   - 不帶 `--literal-pathspecs`(帶了,排除資料夾的寫法會失效而且不報錯);逐檔點名時改在每個路徑前加 `:(literal)`。
+   - 前後 10 行、改名偵測開著。
+   - 另外釘死改名的門檻與數量上限、檔案順序(`-O/dev/null`)、`core.bigFileThreshold`、差異演算法、完整編號、相鄰區塊不合併;合併那一側釘死改名、資料夾改名與改名數量上限。撞到的檔不從合併結果取內容,衝突標記的樣式就影響不到材料。
+ - `--split <行數>`:材料超過 1800 行時由工具切成幾包,放在同一個資料夾。每包第一行抄材料的第一行,後面加「第幾包、共幾包、每包幾行」,從一支檔中間切開時重複檔頭與 `@@` 那一行。一般席的 `--snapshot` 填自己那一包,`--spec` 都填整份材料。資安席照手冊看整份、不切;處置閘資安那一步遇到有第一行的材料時,判定輪改到哪些檔改從整份材料取,不從各包疊起來。手切的包不算數。行數小於 200 就拒絕,免得檔頭比包還長。
+-- `base` 沒給時用跟判定同一支算,通過紀錄的起點也用它。有遠端時只看遠端主線,一個遠端都沒有(`_codeloop_no_remote`)才看本機主線。記通過的另外兩道檢查用推送的起點,會停在上次推送的地方;這裡要的是整條分支從主線哪裡分出來,所以跟回頭重讀用同一支。算不出來、或這一版已經在主線上時,整份材料要自己給 `--base`;`root` 代表從第一個提交開始,寫空樹的編號。`--base` 不是 HEAD 的祖先、或等於 HEAD 就拒絕,空樹除外。`--from` 只要求那個提交還在、不等於 HEAD;不要求是祖先,因為審完再壓成一筆、變基、改寫提交是平常的收尾步驟。
++- `base` 沒給時用跟判定同一支算,通過紀錄的起點也用它。有遠端時只看遠端主線,一個遠端都沒有(`_codeloop_no_remote`)才看本機主線。記通過的另外兩道檢查用推送的起點,會停在上次推送的地方;這裡要的是整條分支從主線哪裡分出來,所以跟回頭重讀用同一支。算不出來、或這一版已經在主線上時,整份材料要自己給 `--base`;`root` 代表從第一個提交開始,寫空樹的編號。算得出分岔點時不用給,給了就只收分岔點本身:從更早的地方比,刪掉或改回主線的內容在差異裡看不出來(凍結、記帳、判定三處都不收從第一個提交算起的材料)。`--base` 不是 HEAD 的祖先、或等於 HEAD 就拒絕,空樹除外。`--from` 只要求那個提交還在、不等於 HEAD;不要求是祖先,因為審完再壓成一筆、變基、改寫提交是平常的收尾步驟。
+ - 不支援把大改動「一段一輪」分開審,而且要明講並擋下:`--base` 比分岔點晚(只凍後半段)時,凍結拒絕;記帳時材料的起點比分岔點晚、或拿手切的一段來記,也拒收。兩處都印「改用同一輪切包:`--split 1800`,每包派給不同席」。少派一包時判定回判不出,印同一句,不當成看過。
+ - 材料檔只收 repo 的卷證資料夾底下。已存在而內容不同就拒絕,寫檔、失敗代碼與 `--json` 都照 `lumos spec-freeze`,共用 `_spec_freeze_check_out` 與 `_review_reports_write`。切包時所有檔先比對完才開始寫;寫到一半被中斷,重跑會認出相同的檔並補齊。git 逾時或失敗也拒絕,不留半份檔。
+ - 工作目錄還有沒提交的非簿記改動時照樣產生,但提醒「材料裡沒有這些」。
+ 
+ **判定。** 放在新檔 `scripts/review_cover.py`(新增),主程式用載入審查證據補取模組的同一種做法載它(內容指紋對不上就不載)。它不回頭載主程式;跑 git、讀卷證(`_snapshot_read`)、切差異檔(`_diff_git_starts`、`_patch_file_changes`)、判略過的檔、認席位都由主程式交進去,不重寫。步驟:
+ 
+ 1. 工作目錄有還沒提交的改動、或還沒加進版控的新檔(略過的檔不算):回「還沒提交」。不能執行的純文字雜記(`.txt`、`.log`)例外,只列出來提醒;忽略清單裡的看不到。擴充既有的 `_dirty_non_bookkeeping`,多扣筆記、保留簿記資料夾裡的程式檔、查的時候加 `--ignore-submodules=dirty`:子模組裡面的髒檔不算,指到別的提交才算改動。
+ 2. 從最後一輪往前,找第一個「站得住」的輪次。站得住要同時成立:
+    - 各列 `spec_path` 指到同一份材料,指紋等於帳上的 `reviewed_sha256`,第一行讀得懂。
+    - 看完整:算人數的席裡有一席的 `snapshot_path` 就是整份材料,或這些席合起來拿齊用同一個行數重切出來的每一包。資安與架構拿的不算在內。不比段落、不猜位置。
+@@ -136,21 +136,21 @@ REVISIT:2027-03-31 看 `lumos gov --stats` 的補看那一行:開了幾輪、幾
+    - 同一輪的結論與重新產生的結果,一次判定裡只算一遍;先驗便宜的條件,最後才重新產生。
+ 3. 那一輪的 `head` 就是看過的版本。高風險迴圈用同一套算法再替資安席算一次(「看完整」改看資安席有沒有拿到整份),兩邊各自列出沒人看過的檔,合起來才是結果。所以中間某一段漏派資安,之後補派一席也看不掉那一段。凍結指令的 `--from` 用兩個版本裡較早的那個。最後一輪只派了資安時,會用到前一輪。輕量迴圈沒有輪次,一筆當一輪。一個都沒有就是判不出,講最後一輪卡在哪一條;這時 repo 是淺複本,就一律先歸淺複本,補看解不了。
+ 4. 算應有的內容:現在的分岔點照編號排序逐個處理。已經在看過的版本裡的跳過;其餘用 `git merge-tree --write-tree <分岔點> <目前合到的>`,不指定共同起點,接著還有下一個時做一個沒有名字的提交當中間結果,以那個分岔點與目前合到的為父,作者與提交者的名字、信箱、時間全部固定(身分用既有的 `_SPEC_FREEZE_ENV`,時間另外釘死,帶 `--no-gpg-sign`)。離開碼 1 是撞到,記下撞到的檔繼續;其他非 0 是 git 失敗。
+ 5. 跟 HEAD 整棵比(不偵測改名,檔案內容、權限與子模組指標都算)。不同的檔就是沒人看過;撞到的檔不管最後長怎樣都算沒人看過,只有「看過的版本、分岔點、HEAD 三邊都沒有這支檔」的除外。去掉略過的檔,簿記資料夾裡的程式檔不略過。
+ 
+ 現在的分岔點分三種情況,不可以混在一起:
+ 
+ | 情況 | 怎麼算 |
+ |---|---|
+ | 算得出來 | 照第 4 步 |
+-| 這一版已經在主線上(含沒有遠端、直接在主線上工作),或查完確定沒有任何主線 | 不合併,直接拿看過的版本跟 HEAD 比。整份材料的 `base` 是人給的,所以起點之前要接得上先前的通過或略過紀錄(起點到這一版之間有一版記過,或最近一筆紀錄到起點之間只多了簿記檔與筆記),接不上就判不出,凍結時也拒絕並印出該從哪一版開始;`root` 例外,它就是全部。有遠端而這一版跟主線一模一樣時,沒有自己的改動可記,看過之後主線又有新東西就會列出來;訊息講明「這一版已經在主線上,不用記」 |
++| 這一版已經在主線上(含沒有遠端、直接在主線上工作),或查完確定沒有任何主線 | 不合併,直接拿看過的版本跟 HEAD 比。整份材料的 `base` 是人給的,所以起點之前要接得上先前的通過或略過紀錄(起點到這一版之間有一版記過,或最近一筆紀錄到起點之間只多了簿記檔與筆記),接不上就判不出,凍結時也拒絕並印出該從哪一版開始;`root` 例外,它就是全部(之後又算得出分岔點就不算數,要重凍)。有遠端而這一版跟主線一模一樣時,沒有自己的改動可記,看過之後主線又有新東西就會列出來;訊息講明「這一版已經在主線上,不用記」 |
+ | 查的時候 git 失敗、逾時;淺複本;有遠端分支但認不出哪條是主線 | 判不出,不放行。`_lens_default_base` 現在分不出這幾種,要改;淺複本另外用 `_git_is_shallow` 查。認不出主線時印 `git remote set-head origin -a`,不可以當成沒有主線,否則每次接主線都會把別人的檔列出來 |
+ 
+ 結果有五種,出口各自不同:
+ 
+ | 結果 | 例子 | 出口 |
+ |---|---|---|
+ | 都看過 | — | 記通過 |
+ | 有沒人看過的檔 | 看過之後又改 | 用增量凍結,補看一輪 |
+ | 判不出,補看解得了 | 材料沒有第一行、少派一包、指紋不符、重新產生不一樣、看過的提交已經不在 | 用整份凍結,補看一輪 |
+ | 判不出,補看解不了 | git 太舊、逾時、認不出主線、淺複本、物件庫不能寫這類其他 git 失敗、模組載不進來、帳讀不動 | 各講各的修法,附 git 的錯誤訊息,不派席。逾時的修法是機器閒時重跑,再逾時就用整份重新凍結審一輪:判定從最後一輪找起,最後一輪是整份就只算那一輪 |
+@@ -240,42 +240,42 @@ REVISIT:2027-03-31 看 `lumos gov --stats` 的補看那一行:開了幾輪、幾
+ **要一起登記或改的清單**(漏了會紅或會漏查):安裝清單、錨點清單、提交前與提交後掛鉤的工具檔名單、線上檢查的語法守衛名單、審查證據登記表(新指令只寫不讀舊卷證)、測試總檔開頭把生效日停在遠期的那一組、逐字釘住舊凍結指令的測試、處置閘資安席那一步用的指令常數與它講的「材料是整條分支」、手冊、`loop next` 的拆包提示與證據包說明裡叫人「切成多輪」「分段範圍」的句子、`freeze.md` 裡「凍結前先查卷證資料夾」那段(卷證裡的程式檔改由工具放進材料)。
+ 
+ ## 驗收條款
+ 
+ - [S1] `lumos code-loop freeze` 的整份材料應寫出第一行與「分岔點到 HEAD」的差異;使用者的 git 設定與屬性檔不同、或物件庫變大之後重新產生時,應逐位元組相同。[test:t_cover_freeze_material] [scope:1]
+ - [S2] `lumos code-loop freeze` 遇到材料檔已存在而內容不同、路徑不在卷證資料夾、算不出分岔點又沒給 `--base`、`--base` 不是祖先、起點等於這一版、`--split` 小於 200、git 逾時時應拒絕,不動任何檔。[test:t_cover_freeze_refuses] [scope:1]
+ - [S3] 看過的版本之後又改了程式、測試或手冊(改內容、只改縮排、改權限、加檔、刪檔、改名、同一段搬到別處),判定應列出那支檔。[test:t_cover_judge_changed_after_review] [scope:2]
+ - [S4] 只接了主線(同一支檔別處、緊鄰幾行、連接兩次)、變基、壓成一筆、改了又改回、只動簿記檔與筆記時,判定應回都看過。[test:t_cover_judge_mainline_only] [scope:2]
+ - [S5] 接主線時順手改了自己的程式、接主線撞到而手動解、主線刪掉的檔又留回、併進別條沒審的分支時,判定應列出那支檔。[test:t_cover_judge_edits_in_merge] [scope:2]
+ - [S6] 材料少一包、指紋跟帳上不符、沒有第一行、重新產生不一樣、看過的提交已經不在時,判定應回判不出並附各自的原因。[test:t_cover_judge_undecidable] [scope:2]
+-- [S7] 屬性設定標成二進位的文字檔、UTF-16 的檔、夾一個空字元的文字檔、不是 UTF-8 的文字檔、不是 UTF-8 又夾空字元的程式檔、卷證資料夾裡的程式檔,材料應印得出改了哪幾行,而且整份材料應是合法 UTF-8、每支檔只出現一次;真的二進位檔應只列檔名、不擋。[test:t_cover_freeze_shows_hidden] [scope:1]
+-- [S8] 工具切出來的每一包都有算人數的席拿到時應算看過;少派一包、同一包給兩席而另一包沒派、或拿手切的包記帳時應回判不出;資安席拿整份不可以抵掉一般席漏掉的那一包,處置閘資安那一步應照常通過。[test:t_cover_judge_split_seats] [scope:2]
+-- [S9] 看過之後在簿記資料夾裡加了一支程式檔時,判定應列出它。[test:t_cover_judge_code_in_bookkeeping] [scope:2]
++- [S7] 屬性設定標成二進位的文字檔、UTF-16 的檔、夾一個空字元的文字檔、不是 UTF-8 的文字檔、不是 UTF-8 又夾空字元的程式檔、超過 1 MiB 夾空字元的 `.sql`、沒有副檔名又不是 UTF-8 的腳本、卷證資料夾裡的程式檔,材料應印得出改了哪幾行,而且整份材料應是合法 UTF-8、每支檔只出現一次;真的二進位檔(含很大而副檔名像程式的)應只列檔名、不擋;UTF-16 與 UTF-32 的轉檔指令應照抄得出原文,檔名帶換行時不印照抄的指令。[test:t_cover_freeze_shows_hidden] [scope:1]
++- [S8] 工具切出來的每一包都有算人數的席拿到時應算看過;少派一包、同一包給兩席而另一包沒派、或拿手切的包記帳時應回判不出;資安席拿整份不可以抵掉一般席漏掉的那一包,處置閘資安那一步應照常通過;行數剛好整除時不應多切一包空的;不算人數的席在帳上出現過的寫法都應認得。[test:t_cover_judge_split_seats] [test:t_cover_split_no_empty_pack] [test:t_cover_seat_names] [scope:2]
++- [S9] 看過之後在簿記資料夾裡加了一支程式檔、認不得副檔名的檔或符號連結時,判定應列出它、材料應印出它;只多了紀錄格式的檔時不列。[test:t_cover_judge_code_in_bookkeeping] [scope:2]
+ - [S10] 審過之後改了程式,`lumos code-loop pass` 對高風險、標準、輕量三種迴圈都應擋下、不留痕,訊息應點名那支檔並給補看的指令;超過 10 支時只列 10 支並講總數。[test:t_cover_pass_blocks_all_tiers] [test:t_cover_pass_other_branch_loop] [scope:3]
+ - [S11] 最後一輪的小問題折入後沒人看過應擋下;補看一輪、沒再改之後應記得過。[test:t_cover_pass_after_supplement] [scope:3]
+ - [S12] 補看輪的小問題附理由接受、沒改程式時應直接記得過。[test:t_cover_pass_accepts_minor] [scope:3]
+ - [S13] 人裁接受風險之後沒再改、只提交帳本、或只接主線,應記得過;人裁之後又改了程式,`lumos code-loop pass` 應擋下並叫人重新記人裁、`lumos loop next` 也應交給人而不派席。最後一輪只有小問題、有重大問題、判定沒過三種迴圈都一樣。[test:t_cover_pass_accept_risk] [scope:3]
+ - [S14] 最後一輪只有小問題、內容又變時,帶 `--spec` 的 `lumos loop next` 應回派工,標準一席、高風險兩席(第一個算人數的席與資安),輸出應點名沒人看過的檔、印增量凍結指令、講「小問題可附理由接受、不改程式就結束」;生效日前就開始、現況回「不適用」的迴圈也一樣;上限後的第一輪也應回派工。[test:t_cover_next_dispatches] [scope:4]
+ - [S15] 內容又變時,`lumos loop status --disposal` 應照舊回通過,但不應印可以收、也不應寫收斂記號。[test:t_cover_disposal_hint] [scope:4]
+ - [S16] 已跑輪數超過上限而內容又變時,不管最後一輪是重大還是小問題,`lumos loop next` 應交給人、`lumos code-loop pass` 應叫人記人裁、`lumos canary record` 應拒收新的一輪;記了再開一輪並寫完回顧後應收。[test:t_cover_over_cap_goes_to_human] [scope:4]
+ - [S17] 通過紀錄應帶「審過的內容」那一格;同一份內容、不同提交應算出同一個值,改一個字、改權限應不同;分岔點換了,`base` 應不同,主線動到分支也改過的檔時 `content` 也應不同。[test:t_cover_record_cell] [scope:5]
+ - [S18] 高風險的推送檢查,對生效日後的通過紀錄應要求那一格在而且形狀正確,缺了、形狀不對或過渡的寫入時間超過 7 天應擋;生效日前的紀錄與略過審查的紀錄應照舊放行;標準級應不受影響。[test:t_cover_check_high] [scope:5]
+ - [S19] 合併提交認合進來那一側的紀錄時,那一格應照同一套規則看;用較早的高風險紀錄補足分級時,也不能免掉最新那筆的檢查。[test:t_cover_check_merge_side] [scope:5]
+ - [S20] 生效日前開始、沒有一輪材料有第一行的迴圈,過渡期內應記得過並印出比不了;過了截止日、有一列時間讀不動、生效日後才開始、或中間有一輪用過新指令時應直接擋;環境變數把生效日推遲時應不判內容、`canary record` 照舊收、印出「只管這一台」的提醒並留一筆紀錄。[test:t_cover_grace] [scope:6]
+ - [S21] 舊編號在截止日之後再記新的一輪,應沒有過渡。[test:t_cover_grace_no_renewal] [scope:6]
+ - [S22] `lumos gov --stats` 應從第二輪起印補看輪數、token 合計、又找到重大的輪數與後來記了人裁的迴圈數,前一輪有重大的複看另列,生效日前的輪次不算;不另加帳欄。[test:t_cover_stats] [scope:7]
+ - [S23] git 低於 2.38 而且接過新主線時,記通過應擋下並講要升到 2.38;`lumos enforcement` 應提醒。[test:t_cover_old_git] [scope:8]
+-- [S25] 生效日後的代碼審記帳沒帶 `--spec`、或不在過渡期而材料沒有第一行時應拒收、帳不變;過渡期內材料沒有第一行應收下並印提醒;記結局的列應照舊收。[test:t_cover_record_needs_spec] [scope:3]
++- [S25] 生效日後的代碼審記帳沒帶 `--spec`、或不在過渡期而材料沒有第一行時應拒收、帳不變;過渡期內材料沒有第一行應收下並印提醒;記結局的列應照舊收;帳上每一筆都沒有輪次的舊迴圈照同一套收或拒、不應當掉,印的記帳範本不應帶輪次(帶了會被「有的帶、有的不帶」擋下)。[test:t_cover_record_needs_spec] [scope:3]
+ - [S26] 主線先收走分支的一部分、分支與主線互相接過、或接了兩條主線時,沒再改應回都看過;把審過的修正拿掉、或順手改一支檔應列出那支檔。[test:t_cover_judge_mainline_absorbed] [scope:2]
+ - [S27] 最後一輪只派了資安或架構對齊席時,看過的版本應取前一個看完整的輪次;那之後內容有變應列出那支檔。[test:t_cover_judge_security_only] [scope:2]
+-- [S28] 連續幾輪增量首尾相接、都看完整時,應回都看過;中間空一段時應退回空段之前那一版、列出之後改到的檔;第一輪就沒看完整時應回判不出;八輪時每一輪的材料最多重新產生一次。[test:t_cover_judge_segments] [scope:2]
+-- [S29] 沒有遠端、直接在主線上工作時,看過之後又改應列出那支檔,沒改應記得過;起點是人給的時,起點之前接得上先前的通過或略過紀錄才放、並寫明,接不上時凍結應拒絕、判定應回判不出並列出那些檔與該用的起點;`root` 不用核對;有遠端主線時給得太晚的起點應回判不出;主線查詢逾時、或有遠端分支但認不出主線時應回判不出並印各自的修法,不可以當成沒有主線。[test:t_cover_base_root_and_given] [scope:2]
++- [S28] 連續幾輪增量首尾相接、都看完整時,應回都看過;中間空一段時應退回空段之前那一版、列出之後改到的檔;第一輪就沒看完整時應回判不出;八輪時每一輪的材料最多重新產生一次,高風險兩種席各算一次也不加倍。[test:t_cover_judge_segments] [scope:2]
++- [S29] 沒有遠端、直接在主線上工作時,看過之後又改應列出那支檔,沒改應記得過;起點是人給的時,起點之前接得上先前的通過或略過紀錄才放、並寫明,接不上時凍結應拒絕、判定應回判不出並列出那些檔與該用的起點;`root` 不用核對;算得出分岔點時,給 `root` 或更早的起點,凍結應拒絕,拿從第一個提交算起的材料記帳應拒收、判定應回判不出並列出刪掉與改回主線的檔;分岔點有兩個時,兩邊被改回去的都應在材料裡;有遠端主線時給得太晚的起點應回判不出;主線查詢逾時、或有遠端分支但認不出主線時應回判不出並印各自的修法,不可以當成沒有主線。[test:t_cover_base_root_and_given] [test:t_cover_two_fork_points] [scope:2]
+ - [S30] 程式改了還沒提交時,`lumos code-loop pass` 應擋下、`lumos loop next` 應回 `gate-pending` 並叫人先提交,處置閘與輕量的閘也都不應寫收斂記號;子模組裡面只有沒追蹤的檔時應照常記得過。[test:t_cover_uncommitted] [scope:3]
+ - [S31] git 逾時、淺複本、物件庫不能寫、模組載不進來、帳讀不動時,記通過應擋下並各印自己的修法,`lumos loop next` 應回 `gate-pending` 不派席;逾時的訊息應講再逾時就用整份重新凍結。[test:t_cover_environment_reasons] [scope:3]
+ - [S32] 輕量迴圈第一筆乾淨而內容又變時,`lumos loop next` 應印再派一席與不帶輪次的記帳範本;已有兩筆時應印用新編號開完整迴圈、記第三筆應拒收;都不應叫人記人裁,`loop next` 與輕量的閘都不應寫收斂記號。[test:t_cover_next_light] [scope:4]
+ - [S33] 代碼審迴圈印的記帳範本、處置範本與問閘指令應寫凍結的材料,不寫計劃筆記,手冊的一般席範本也應帶 `--spec` 與 `--reviewed`;設計審迴圈的範本、結論與收斂記號應不變;補看輪的範本應帶 `--tokens`。[test:t_cover_templates] [scope:9]
+ - [S34] 增量材料應印出「應有的內容」與這一版的不同:撤回審過的修正、接主線時手動解、順手改的檔都看得到,只由主線帶來的檔不出現;撞到之後照某一邊解掉的檔(主線刪掉而留回、二進位檔取主線版)也應印得出來;判定列出的每一支檔在材料裡都找得到。補看一輪之後應記得過,席引用被撤回的那一行時記帳應收。[test:t_cover_freeze_increment] [scope:1]
+ - [S35] 重大問題修完、同時順手改了別的檔時,`lumos loop next` 應連那支檔一起點名並印增量凍結指令。[test:t_cover_recheck_names_files] [scope:4]
+ - [S36] 把生效日常數改到遠期時,推送檢查應整格不看;之後改成重新啟用那天時,停用期間與更早的紀錄應照舊放行,啟用後的應照看,而且過渡天數設成 0 時舊編號不再有過渡。[test:t_cover_disable_and_reenable] [scope:6]
+ - [S37] 含 UTF-16 與 Big5 檔的材料,帶處置清單的記帳、引句核對與處置閘應照常通過。[test:t_cover_material_readable_downstream] [scope:1]
+ - [S38] 高風險迴圈中間有一輪改了檔而沒派資安席,之後的輪次就算派了資安,判定仍應列出那一輪改到的檔;資安席從那之前補看之後應回都看過。[test:t_cover_judge_security_chain] [scope:2]
+ - [S39] 審過之後把提交壓成一筆、變基或改寫,再改一支檔時,擋下訊息印的增量凍結指令照抄應成功,補看後應記得過。[test:t_cover_freeze_after_squash] [scope:1]
+@@ -288,42 +288,42 @@ REVISIT:2027-03-31 看 `lumos gov --stats` 的補看那一行:開了幾輪、幾
+ ## 預期值表
+ 
+ | 條款 | 輸入 | 預期 | 來源 |
+ |---|---|---|---|
+ | S1 | 同一個提交:預設設定;改差異演算法、前綴、改名偵測與數量上限、檔案順序、大檔門檻、縮寫長度、屬性檔;多寫一批物件 | 三份材料逐位元組相同 | 裁定 7:正確寫法不能誤擋 |
+ | S2 | 七種壞輸入各一組;切包換行數重跑同一個路徑 | 離開碼 2,檔案數不變 | 照 `lumos spec-freeze` 的規則 |
+ | S3 | 七種改法各一組 | 各列出那支檔 | 協調者 2026-12-26 裁定第 1 條:看過之後有變就要補看 |
+ | S4 | 八種各一組 | 沒有任何檔 | 使用者交辦:只接新主線不逼人整輪重審 |
+ | S5 | 四種各一組 | 各列出那支檔 | 使用者交辦:不可以放過順手改的 |
+ | S6 | 五種各一組 | 判不出,五種原因各不相同 | 判不出不當成通過 |
+-| S7 | 標成二進位的鎖定檔、UTF-16 的 `.csproj`、夾空字元的 `.dart`、Big5 的 `.cs`、Big5 又夾空字元的 `.cs`、卷證資料夾的 `.py`、真的圖檔 | 前六支看得到增刪行、整份解得開 UTF-8;圖檔只有檔名、不擋 | 席看不到內容就不算看過,而且帳要記得進去 |
++| S7 | 標成二進位的鎖定檔、UTF-16 的 `.csproj`、夾空字元的 `.dart`、Big5 的 `.cs`、Big5 又夾空字元的 `.cs`、卷證資料夾的 `.py`、沒有副檔名的 Big5 腳本、1.2 MB 夾空字元的 `.sql`、真的圖檔、2 MB 的 `.ts` 影片 | 前八支看得到增刪行、整份解得開 UTF-8;圖檔與影片只有檔名、不擋 | 席看不到內容就不算看過,而且帳要記得進去 |
+ | S8 | 4000 行的新檔切三包,前後兩段內容相同:全派加資安整份;少派第三包加資安整份;第一包派兩次、第三包沒派;手切 | 都看過而且處置閘過;判不出三次 | 現有手冊超過 1800 行拆開審 |
+-| S9 | 看過之後帳本資料夾多一支 `.py` | 列出那支檔 | 現有推送檢查的簿記檔規則 |
++| S9 | 看過之後帳本資料夾多一支 `.py`、`.rb`、`.zsh`、`.bat`、捷徑;只多 `.json`、`.md`、`.log`、`.png` | 列出那支檔;不列 | 現有推送檢查的簿記檔規則 |
+ | S10 | 三種等級,各改一行程式 | 離開碼 2,通過紀錄 0 筆 | 協調者 2026-12-26 裁定第 1、2 條:三個等級都擋 |
+ | S11 | 第 1 輪小問題折 1;再加乾淨的第 2 輪 | 離開碼 2;離開碼 0 | 協調者 2026-12-26 裁定第 1 條:看過之後有變就要補看 |
+ | S12 | 補看輪小問題 1 條、接受 1、折 0 | 離開碼 0 | 協調者 2026-12-26 裁定第 4 條:補看要省、要量得到 |
+ | S13 | 三種迴圈各四組:人裁後不動、只提交帳本、只接主線、改一行 | 離開碼 0 九次;離開碼 2 三次,而且不派席 | 協調者 2026-12-26 裁定第 1 條:看過之後有變就要補看 |
+ | S14 | 標準、高風險各一組;第 3 輪小問題折 1 | 1 席、2 席;第 4 輪回派工 | 協調者 2026-12-26 裁定第 4 條:補看要省、要量得到 |
+ | S15 | 第 1 輪小問題折 1 之後問閘 | 離開碼 0,收斂記號 0 筆 | 統計不能把還沒補看的算成已收斂 |
+ | S16 | 第 4 輪補看重大折 1;第 4 輪補看小問題折 1;各自直接記第 5 輪;記人裁與回顧後再記 | 離開碼 2、訊息有 cap-decision;記帳離開碼 2、帳沒多;離開碼 0 | [[Projects/末輪修補複看_計劃]]:上限後第一輪之後要人裁 |
+ | S17 | 同內容兩個提交;改一字、改權限;主線動了分支沒碰的檔;主線動了分支也改過的檔 | 指紋相同;兩個都不同;指紋相同而起點不同;兩個都不同 | 裁定:給下一張計劃共用 |
+ | S18 | 高風險:有格、缺格、形狀不對、過渡格寫在第 8 天、生效日前缺格、略過;標準缺格 | 放、擋、擋、擋、放、放、放 | 協調者 2026-12-26 裁定第 2、3 條:標準級不受影響、舊的有過渡 |
+ | S19 | 合進來那一側有格、缺格、缺格但有較早的高風險紀錄 | 放、擋、擋 | [[Projects/合併進主線認合進來那側的留痕_計劃]] |
+ | S20 | 過渡內、滿 7 天那一刻、壞時間、新迴圈、第 2 輪有第一行而第 3 輪沒有、生效日推遲 | 放並印比不了、擋、擋、擋、擋、放並印只管這一台 | 協調者 2026-12-26 裁定第 3 條:過渡 7 天、不能續 |
+ | S21 | 生效日前開始的編號,截止後再記一輪舊材料 | 擋 | 協調者 2026-12-26 裁定第 3 條:過渡 7 天、不能續 |
+ | S22 | 前一輪乾淨後補看、前一輪小問題後補看(這輪重大)、前一輪重大後複看、生效日前一輪;token 100、300、50、70 | 補看 2 輪、1 輪重大、合計 400;複看另列 1 輪 | 協調者 2026-12-26 裁定第 4 條:補看要省、要量得到 |
+ | S23 | 回報 2.37 的假 git | 離開碼 2,訊息有 2.38 | 協調者 2026-12-26 裁定第 5 條:版本不夠就擋並講明 |
+ | S25 | 沒帶 `--spec`、新迴圈舊材料、過渡內舊材料、記結局 | 離開碼 2、2、0 並有提醒、0;前兩組帳沒多 | 早一點講,不要最後才擋 |
+ | S26 | 主線收一半再改同一行、收全部再改、互相接過、接 main 與 develop;拿掉修正、順手改 | 沒有任何檔四次;各列出那支檔 | 使用者交辦:只接新主線不逼人重審、不可以放過偷改 |
+ | S27 | 第 1 輪完整、第 2 輪只有資安;中間改一行 | 列出那支檔 | 協調者 2026-12-26 裁定第 4 條:補看不能只派資安 |
+-| S28 | 兩輪首尾相接;第二輪的起點晚一個提交;第一輪少派一包;連續八輪 | 都看過;列出兩段改到的檔;判不出;重新產生不超過 8 次 | 補看可以連續好幾輪 |
+-| S29 | 沒有遠端:看過後改一行、沒改用 root、沒改用上一個提交;有遠端用上一個提交;查主線逾時;主線叫 trunk 而遠端沒設預設分支 | 列出那支檔;放;沒有先前紀錄就拒絕、有就放並寫明;判不出三次,最後一次印 `set-head` | 將來從零開新專案要用得上 |
++| S28 | 兩輪首尾相接;第二輪的起點晚一個提交;第一輪少派一包;高風險兩種席連續八輪 | 都看過;列出兩段改到的檔;判不出;重新產生不超過 8 次 | 補看可以連續好幾輪 |
++| S29 | 沒有遠端:看過後改一行、沒改用 root、沒改用上一個提交;有遠端用上一個提交;查主線逾時;主線叫 trunk 而遠端沒設預設分支;有主線時撤回主線的修正、刪主線的檔,再用 root 或更早的起點凍 | 列出那支檔;放;沒有先前紀錄就拒絕、有就放並寫明;判不出三次,最後一次印 `set-head`;兩種都拒絕,硬記就判不出而且兩支都列 | 將來從零開新專案要用得上 |
+ | S30 | 改一行不提交;子模組裡多一個沒追蹤的檔 | 離開碼 2、收斂記號 0 筆;離開碼 0 | 使用者交辦:審過之後又改,不能算審過 |
+ | S31 | 五種各一組 | 離開碼 2、五種修法各不相同 | 判不出不當成通過 |
+ | S32 | 一筆乾淨後改一行;兩筆後改一行 | 再派一席;新編號帶 `-std`;收斂記號 0 筆 | 協調者 2026-12-26 裁定第 2 條:輕量也擋 |
+ | S33 | 代碼審與設計審各一個迴圈,最後一輪都只有小問題 | 前者計劃筆記字樣 0 處;後者範本照舊、收斂記號 1 筆 | 照印出來的範本做要走得通 |
+ | S34 | 看過之後接主線、撤回修正、順手改一支、另一支只由主線改;主線刪掉而留回;二進位檔撞到取主線版 | 材料有前三種、沒有第四種;後兩組材料各有那支檔;補看後離開碼 0 | 補看的席要看得到要補看的東西 |
+ | S35 | 第 1 輪重大折 1,修補外另改一支 | 輸出有那支檔名 | 使用者交辦:不可以放過順手改的 |
+ | S36 | 五種紀錄在停用時、重啟後各核一次;重啟後缺格一筆 | 全放;舊紀錄全放;缺格擋 | 出事時要停得掉、開得回來 |
+ | S37 | 補看輪報一條小問題並引用那支檔的一行 | 記帳與處置閘離開碼 0 | 照印出來的指令做要走得通 |
+ | S38 | 第 1 輪兩種席都看;第 2 輪改 A、只派一般席;第 3 輪改 B、兩種席都看;再讓資安從第 1 輪那版補看 | 列出 A 與 B;沒有任何檔 | 不可以為了省而讓資安少看 |
+ | S39 | 壓成一筆後改一行;變基後改一行 | 凍結離開碼 0、材料有那一行;補看後離開碼 0 | 照印出來的指令做要走得通 |
+@@ -350,20 +350,24 @@ REVISIT:2027-03-31 看 `lumos gov --stats` 的補看那一行:開了幾輪、幾
+ | 撞到的檔要另外點名,不能只靠差異 | git 的 `--remerge-diff` 遇到刪改這種撞到、內容差異可能是空的,所以另外補一段檔頭印撞到的原因 | https://lore.kernel.org/all/xmqqa67ian0z.fsf@gitster.g/T/ |
+ | 多個分岔點逐個接 | 互相接過、接兩條主線、沒有遠端三種歷史都判對 | 實測 2026-12-27:用小 repo 造三種歷史各跑一次 |
+ | 超過上限再補看要交給人 | 修補迴圈前三、四輪拿走大部分收穫,之後越來越少 | https://huggingface.co/papers/2607.05197 |
+ | 材料第一行帶來源提交 | `git format-patch` 第一行就是來源提交編號,套用的程式會跳過 | https://git-scm.com/docs/git-format-patch |
+ | 內容有變就不沿用審查 | GitHub 的「有新提交就作廢核可」 | https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches |
+ | 只剩小問題也要補看、補看不能只派資安 | 續審 17 次有 10 次又找到重大,都不是資安席報的 | 實測 2026-12-26:從審查帳數 2026-10-01 起高風險迴圈「只剩小問題、折完」後又開的 17 輪 |
+ | 不從舊材料猜提交 | 48 個迴圈只有 20 個完全一致 | 實測 2026-12-26:拿派工單記的提交重生差異,跟 48 個迴圈最後一輪的材料比 |
+ | 接主線重判不會誤擋 | 26 個可比的歷史迴圈,兩種獨立算法結論全部一致 | 實測 2026-12-26:重放最近 60 個合併請求,重做合併與解讀差異檔兩種算法互比 |
+ | 判不出就擋,並給走得通的出口 | 預設拒絕 | https://owasp.org/www-community/Fail_securely |
+ | 看過的東西要用內容指紋綁住 | SLSA 用產物的雜湊綁定來源證明 | https://slsa.dev/spec/v1.0/provenance |
++| 整份材料從分岔點比,不收更早的起點 | GitHub 的合併請求固定拿共同起點到分支頂端比;起點不同,看到的改動就不同 | https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/proposing-changes-to-your-work-with-pull-requests/about-comparing-branches-in-pull-requests |
++| 起點太早會漏看刪檔與撤回、只取一個分岔點會漏看另一邊 | 三種都重現:材料沒有那支檔,判定仍說看過 | 實測 2026-12-27:代碼審第一輪找到,用小 repo 各造一次 |
++| 卷證資料夾列可以略過的格式,不列危險的副檔名 | 列壞的只擋得住想得到的;這個 repo 兩萬六千多支卷證裡不在清單的只有三十幾支 | https://cwe.mitre.org/data/definitions/184.html |
++| 很大又不是文字的檔不管副檔名都只列檔名 | `.ts` 也是影片格式,光看副檔名分不出來 | https://gitlab.freedesktop.org/xdg/shared-mime-info/-/merge_requests/301 |
+ 
+ ## 實務隱患
+ 
+ - 守衛面:照最近 60 個合併請求算,有等級的 48 個裡 36 個要多補看一輪。這是裁定接受的代價;誤擋(有人看過卻被擋)要另外量,見〈驗收方式〉。
+ - 效能:一段材料最多跑約十次 git,歷史重放 0.4 到 2.8 秒(機器很忙時量的);連續補看照輪數增加。比對涵蓋只比每一包的指紋。54 MB 的合成材料讀入與比對 0.9 秒、尖峰約 621 MB。
+ - 多會談:不寫新狀態檔;`merge-tree` 只往物件庫加沒有名字的物件,git 會自己清。
+ - 相依:看過的提交在壓提交之後沒有分支指著它,不保證還在。同一個工作目錄裡有操作紀錄撐著;換一台機器本來就沒有;工作目錄與分支都刪掉後,一次普通清理就可能清掉。不在了就判不出,用整份凍結補看一輪。
+ - 檔名:換行、引號、非 UTF-8 的檔名全程用位元組與 `-z` 處理,印出來時跳脫。
+ - 已排除:金流:沒有付款流程
+ - 已排除:對外送出:不呼叫外部服務
+diff --git a/docs/lumos-toolchain-knowledge/Systems/審過的內容.md b/docs/lumos-toolchain-knowledge/Systems/審過的內容.md
+index 5c9df6ffa3a3780f3e00992e613cfedaae26078d..2faa74e077abb5c025d71854a52b97958b81aa58 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/審過的內容.md
++++ b/docs/lumos-toolchain-knowledge/Systems/審過的內容.md
+@@ -14,20 +14,22 @@ tags:
+ summary: |-
+   WHY:記通過時,拿最後看過的那一版把現在的分岔點合進去,跟現在這版整棵樹比,多出來的不同就是沒人看過 [出處:[[Projects/記通過認看過的內容_計劃]]] [因:只核對審查帳前後一致,審完再改、用同一次審查重記一次就算審過] [不選:比差異的指紋(git 那種忽略空白與行號,Python 只改縮排會漏)、要求最後一版跟第一輪一字不差(修完審查發現本來就會不同)] [test:t_cover_judge_changed_after_review] [test:t_cover_judge_mainline_only]
+   WHY:材料第一行寫明自己是哪個提交,判定時照它重新產生、一字不差才算數 [出處:[[Projects/記通過認看過的內容_計劃]]] [因:手打的差異檔猜不出是哪一版,拿歷史迴圈試過只猜得準不到一半] [代價:git 升級讓輸出變了,就要用整份重凍一輪] [test:t_cover_freeze_material] [test:t_cover_judge_undecidable]
+   WHY:最後一輪只剩小問題、修完也要補看 [出處:協調者 2026-12-26 代裁,待主人複核] [因:不看就分不出修正與審後改動;續審 17 次有 10 次又找到重大] [不選:照舊「修完不用再看」] [代價:多一輪;代價看 gov --stats 的補看段] [test:t_cover_pass_after_supplement]
+   WHY:不支援大改動一段一輪分開審,凍結與記帳都明講並擋下 [出處:[[Projects/記通過認看過的內容_計劃]]] [因:分段跟補看長得一樣,會吃掉輪數上限、少派席] [不選:安靜當成看過] [test:t_cover_segmented_review_refused]
+   WHY:推送檢查只看通過紀錄那一格在不在、形狀對不對,不重算 [出處:[[Projects/記通過認看過的內容_計劃]]] [因:紀錄綁的是一個不會變的提交,重算一定一樣] [代價:哪天放寬成「同內容、不同提交也算」,放寬的那支必須自己重算比對] [test:t_cover_check_high]
+   WHY:人裁接受風險只認人裁那一刻的提交 [出處:[[Projects/記通過認看過的內容_計劃]]] [因:人接受的是當時那一版] [test:t_cover_pass_accept_risk]
+   RULE:過渡只給生效日前開始、沒用過新材料的迴圈,7 天;同一個編號不能續 [依據:人] [since:2026-12-26] [confirmed:2026-12-27] [retire:when-gone:scripts/review_cover.py::def grace] [test:t_cover_grace] [test:t_cover_grace_no_renewal]
+   PITFALL:git 會把文字檔當成二進位,審查員只看得到「有變」 [出處:[[Projects/記通過認看過的內容_計劃]] 設計審第一輪] [根因:屬性檔標一行、檔裡夾一個空字元、UTF-16 都會觸發] [觸發:用 git diff 產給人看的材料] [不適用:真的圖檔、測試抓到程式把圖檔內容印出來的真 bug] [修法:先看內容決定是不是文字,是就強制照文字印] [test:t_cover_freeze_shows_hidden]
+   PITFALL:指定舊的共同起點去合併,主線先收走分支一部分時會漏放也會誤擋 [出處:2026-12-27 五種歷史實測] [根因:指定的起點不是 git 自己會選的那個] [觸發:想重現「只接了主線」的樣子] [不適用:兩邊只分岔過一次] [修法:git merge-tree 不指定起點,多個分岔點逐個合] [test:t_cover_judge_mainline_absorbed]
++  PITFALL:整份材料的起點比分岔點早時,刪掉或改回主線的內容在差異裡看不出來,判定卻當成看過 [出處:2026-12-27 代碼審第一輪] [根因:差異只比頭尾兩版,相對起點沒有淨變化就不印;分岔點有兩個而只取一個是同一件事] [觸發:材料用 git diff 起點到這一版產生] [不適用:算不出分岔點、直接在主線上工作] [修法:有分岔點就只從分岔點比,不只一個就先合起來] [test:t_cover_base_root_and_given] [test:t_cover_two_fork_points]
++  WHY:簿記資料夾只略過認得的紀錄格式,其他副檔名、符號連結、子模組都要有人看 [出處:2026-12-27 代碼審第一輪] [因:程式的副檔名列不完,原本靠人補查 .rb、.bat、.zsh] [不選:把漏的副檔名加進程式檔清單(那份五處共用,會讓提交前的閘一起變嚴)] [test:t_cover_judge_code_in_bookkeeping]
+   SEE:[[Systems/loop-convergence-recording]] [[Systems/pitfalls-code-loop]] [[Systems/bound-tests-gate]] [[Projects/記通過認看過的內容_計劃]]
+   WHY:材料不印工具自己寫的帳本與凍結判定檔(清單在主程式 _REVIEW_COVER_RECORDS) [出處:[[Projects/記通過認看過的內容_計劃]]] [因:判定本來就略過它們;補看只改一行程式時,65 行材料有 57 行是這些] [不選:簿記檔全部不印(人判讀的紀錄要有人看)] [test:t_cover_freeze_skips_records]
+ ---
+ # 審過的內容
+ 
+ 審查員看過之後又改了程式,記通過時要看得出來。`scripts/review_cover.py` 做三件事:凍材料、判斷哪些檔沒人看過、決定要不要再開一輪。它不載入主程式,跑 git、讀卷證、認席位都由主程式交進去。
+ 
+ ## 通過紀錄的「審過的內容」那一格
+ 
+ 治理帳與本機記號的通過紀錄多一格 `reviewed`,專案工作區收一筆推送的那張計劃也用它:
+diff --git a/governance/anchors/scripts/lumos_tests/test_045_bound_tests.py.json b/governance/anchors/scripts/lumos_tests/test_045_bound_tests.py.json
+index 6650fab7465b442ac54a4fc5ffa388814f58d9b2..54883280eaf408479b3a4c9ac1a2107daa02b66d 100644
+--- a/governance/anchors/scripts/lumos_tests/test_045_bound_tests.py.json
++++ b/governance/anchors/scripts/lumos_tests/test_045_bound_tests.py.json
+@@ -1,6 +1,6 @@
+ {
+   "file": "scripts/lumos_tests/test_045_bound_tests.py",
+-  "sha256": "c8d84398265a51e3ec673834a64edf0451814675364793c4bdc6e6ca5d36616f",
+-  "approved_at": "2026-12-25T14:11:27+08:00",
+-  "note": "計時測試改量 CPU 時間、加牆鐘門檻守衛(主人 2026-12-22 授權代簽,待複核)"
++  "sha256": "bca208075fbc44a5f18c045436e36e94ba3cb9e72cd80a9bbd512ad2fca6ddba",
++  "approved_at": "2026-12-27T10:09:04+08:00",
++  "note": "代碼審第一輪折入 21 件:新測試與兩支既有測試的期望、判定模組;代簽(主人 2026-12-22 授權無人值守可代簽),待複核"
+ }
+diff --git a/governance/anchors/scripts/lumos_tests/test_066_note_shape.py.json b/governance/anchors/scripts/lumos_tests/test_066_note_shape.py.json
+index 1d88ef6d8c89b69ed055d4af7803e11ba330a4c7..fe34a76a952265c5c1f383f3a8e26c54dd91ce5a 100644
+--- a/governance/anchors/scripts/lumos_tests/test_066_note_shape.py.json
++++ b/governance/anchors/scripts/lumos_tests/test_066_note_shape.py.json
+@@ -1,6 +1,6 @@
+ {
+   "file": "scripts/lumos_tests/test_066_note_shape.py",
+-  "sha256": "443a33286fecf09977e2f16a4df2b3b913cc79c288b49cff4afc93ec60877f89",
+-  "approved_at": "2026-12-25T14:11:27+08:00",
+-  "note": "計時測試改量 CPU 時間、加牆鐘門檻守衛(主人 2026-12-22 授權代簽,待複核)"
++  "sha256": "6e24f986b9a3c58da3cdcee0ae01d7be476b72e82eb86be2d3d55987486eaac5",
++  "approved_at": "2026-12-27T10:09:04+08:00",
++  "note": "代碼審第一輪折入 21 件:新測試與兩支既有測試的期望、判定模組;代簽(主人 2026-12-22 授權無人值守可代簽),待複核"
+ }
+diff --git a/governance/anchors/scripts/lumos_tests/test_review_cover.py.json b/governance/anchors/scripts/lumos_tests/test_review_cover.py.json
+index b785287f9e30e4012acabf89b294882436f90aff..e4426c221a23846752dd97c0445d80dcf37f030d 100644
+--- a/governance/anchors/scripts/lumos_tests/test_review_cover.py.json
++++ b/governance/anchors/scripts/lumos_tests/test_review_cover.py.json
+@@ -1,6 +1,6 @@
+ {
+   "file": "scripts/lumos_tests/test_review_cover.py",
+-  "sha256": "abd2a688a4a8664a63b3ef98654b4cb505e4c7d5f3744b81fb815158f3394d36",
+-  "approved_at": "2026-12-27T06:07:12+08:00",
+-  "note": "記通過要認看過的內容:新測試、掛鉤多認一支檔、既有測試的檔案清單跟著改;代簽(主人 2026-12-22 授權無人值守可代簽),待複核"
++  "sha256": "a7328d91f97107868344a934cb6e97fe69909d4c027f76087773a6a966d7d460",
++  "approved_at": "2026-12-27T10:11:09+08:00",
++  "note": "補一條記帳範本的案例;代簽(主人 2026-12-22 授權無人值守可代簽),待複核"
+ }
+diff --git a/governance/anchors/scripts/review_cover.py.json b/governance/anchors/scripts/review_cover.py.json
+index 9f084acc3bac504b6b66f95b5e90f63494899e31..a55ebe596a0eb4501cf085061f96df20a3e851c5 100644
+--- a/governance/anchors/scripts/review_cover.py.json
++++ b/governance/anchors/scripts/review_cover.py.json
+@@ -1,6 +1,6 @@
+ {
+   "file": "scripts/review_cover.py",
+-  "sha256": "c6e83f3ff7315c2c48dc775a768293a0af2c449165edc5a34eacd8456761b6c9",
+-  "approved_at": "2026-12-27T06:07:12+08:00",
+-  "note": "記通過要認看過的內容:新測試、掛鉤多認一支檔、既有測試的檔案清單跟著改;代簽(主人 2026-12-22 授權無人值守可代簽),待複核"
++  "sha256": "90ba08b35c25cc9496749cd3c0febc2395e8b4b8a50b35dde49584e39acac9b5",
++  "approved_at": "2026-12-27T10:09:04+08:00",
++  "note": "代碼審第一輪折入 21 件:新測試與兩支既有測試的期望、判定模組;代簽(主人 2026-12-22 授權無人值守可代簽),待複核"
+ }
+diff --git a/scripts/lumos b/scripts/lumos
+index 56915526fde9e590897a57a9b296b03792dbd588..9cd3b8c611c19af1ed2bf99397788c5d0625da03 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -30616,39 +30616,55 @@ def _dirty_non_bookkeeping(rr, untracked=False, review=False):
+     raw = _nodehome_git(rr, "status", "--porcelain", "-z", "--untracked-files=" + ("no" if not untracked else "all" if review else "normal"),
+                         *(["--ignore-submodules=dirty"] if review else []))
+     if raw is None:
+         return None
+     paths = _porcelain_z_paths(os.fsdecode(raw))
+     keep = {x for x in paths if x.startswith(_BOOKKEEPING_DIRS) and _bookkeeping_code_on_disk(rr, x)} if review else ()
+     return [x for x in paths if x in keep or (x not in _BOOKKEEPING_FILES and not x.startswith(_BOOKKEEPING_DIRS)
+                                               and not (review and _review_note(x)))]
+ 
+ 
++# 簿記資料夾裡認得的紀錄格式:「審過的內容」只略過這些,其他副檔名一律要有人看。列可以略過的、不列危險的:程式的副檔名列不完
++# (原本靠人對照清單補 .rb、.bat、.zsh…)。2026-12-27 量:兩萬六千多支裡不在這份的只有三十幾支。沒有副檔名的照舊看首行
++_BOOKKEEPING_RECORD_EXTS = frozenset(("md json jsonl patch diff txt log trx xml sarif html stdout stderr out prompt tsv csv bundle gz xz zip png jpg jpeg gif webp pdf mp4 "
++                                      "perfetto-trace pftrace").split())
++
++
++def _bookkeeping_odd(path, mode=""):
++    """簿記資料夾裡的這支不是認得的紀錄格式,或是符號連結、子模組。"""
++    stem = path.rsplit("/", 1)[-1].lstrip(".")
++    return mode in ("120000", "160000") or ("." in stem and stem.rsplit(".", 1)[1].lower() not in _BOOKKEEPING_RECORD_EXTS)
++
++
+ def _bookkeeping_code_on_disk(rr, path):
+-    """簿記資料夾裡還沒提交的這支是不是程式檔;已提交的版本由 _codeloop_bookkeeping_code_files 判,規則相同。"""
++    """簿記資料夾裡還沒提交的這支要不要有人看;已提交的版本在 _review_cover_host 的 skipped 判,規則相同。"""
++    if _bookkeeping_odd(path) or (Path(rr) / path).is_symlink():
++        return True
+     kind = _nodehome_code_kind(path)
+     if kind != "shebang?":
+         return kind == "ext" or os.access(Path(rr) / path, os.X_OK)
+     if path.endswith("/"):      # 沒追蹤的另一個 git 專案,看不出裡面有什麼:照程式算
+         return True
+     raw, _err = _read_nofollow_capped(Path(rr) / path, _CODELOOP_BOOKKEEPING_HEAD_CAP)
+     return os.access(Path(rr) / path, os.X_OK) or _head_is_shebang(raw or b"", lenient=True)
+ 
+ 
+ def _review_dirty(rr):
+     """還沒提交的改動,給「審過的內容」用 → (要先處理的路徑或 None=git 跑不起來, 只提醒的路徑)。沒追蹤的新檔跟改了沒提交一樣要先處理,
+     只有不能執行的純文字雜記(.txt、.log)例外;會被工具讀的 requirements*.txt、CMakeLists.txt 不算雜記。"""
+     tracked, every = _dirty_non_bookkeeping(rr, review=True), _dirty_non_bookkeeping(rr, untracked=True, review=True)
+     if tracked is None or every is None:
+         return None, []
+-    loose = [f for f in every if f not in tracked and _review_loose(rr, f)]
+-    return [f for f in every if f not in loose], loose
++    known = set(tracked)
++    loose = [f for f in every if f not in known and _review_loose(rr, f)]
++    aside = set(loose)
++    return [f for f in every if f not in aside], loose
+ 
+ 
+ def _review_loose(rr, path):
+     name = path.rsplit("/", 1)[-1].lower()
+     if not name.endswith((".txt", ".log")) or name.startswith("requirements") or name == "cmakelists.txt":
+         return False
+     raw, err = _read_nofollow_capped(Path(rr) / path, _CODELOOP_BOOKKEEPING_HEAD_CAP)
+     return err in (None, "too_large") and not os.access(Path(rr) / path, os.X_OK) and not _head_is_shebang(raw or b"", lenient=True)
+ 
+ 
+@@ -49190,37 +49206,44 @@ def _quote_rows_legacy(rtext, stext):
+ 
+ 
+ # ═══ 處置閘「資安席」一步(Projects/代碼審資安席_計劃,2026-09-11 Enzo 裁 d6)═══
+ # 高風險代碼審一律必派一席資安;編制表上 requirement=required-gated 的席,出席與否由這一步硬擋。
+ # loop next 人讀輸出用;--json 仍給原值。只有 required-gated 問閘會擋,其他 required 只提醒(席位對帳只轉述)——照實印,
+ # 不印英文原值讓人以為缺席會擋(C# 實驗小修第二批 18)
+ _REQUIREMENT_LABEL = {"required-gated": "必派;問閘會擋", "required": "必派;缺席會提醒,處置閘不擋",
+                       "conditional": "條件席;需要時才派,不派不擋"}   # 標籤不帶括號:loop next 與 pitfalls 兩個呼叫端都把它包在括號裡
+ # 席名怎麼認:用連字號切段,任一段完全等於席位名或別名即算(英文不分大小寫)。只有人裁能加一個 required-gated 席。
+ _GATED_SEAT_ALIASES = {"資安": ("資安", "security")}
++# 不算人數的席在帳上出現過的其他寫法;只給 _auditor_matches_slot 的 loose 用(認寬一點只會多要一席,不會少審)
++_ASIDE_SEAT_ALIASES = {"架構對齊": ("架構", "arch"), "外家否決": ("外家",)}
+ 
+ 
+ def _loop_anchor_tier(rounds):
+     """迴圈的定錨分級:帳上第一筆帶 tier 的值。loop next 與處置閘資安席一步呼叫同一支——
+     寫帳那側不擋中途改 tier,改用「任一筆 high」會對一個從沒被派過 high 編制的迴圈要求資安席(r1 邊界 B3)。"""
+     return next((r["tier"] for r in rounds if r.get("tier")), None)
+ 
+ 
+-def _auditor_matches_slot(auditor, slot):
++def _auditor_matches_slot(auditor, slot, loose=False):
+     """這個席名坐的是不是這個席位:連字號切段,任一段(去頭尾空白)完全等於席位名或別名即算,英文不分大小寫。
+     ★整段相等,不是子字串★:「資安審-sonnet」「非資安-sonnet」不算;模型名自己帶連字號(資安-gpt-5.6-terra)、
+     前面帶席號(s4-資安-sonnet)都算。原本「取最後一個連字號前那段」會把多連字號的真實命名判錯
+-    (帳上 308 個席名有 109 個帶兩個以上連字號;r1 邊界 B1、整合 C1)。"""
++    (帳上 308 個席名有 109 個帶兩個以上連字號;r1 邊界 B1、整合 C1)。
++    loose=True 給「哪些席不算人數」用:段的開頭是席位名就算(架構對齊r2-sonnet、外家finder2-codex),自己帶連字號的席位名(spec-conformance)也認得。"""
+     if not isinstance(auditor, str) or not auditor.strip():
+         return False
+     names = {a.casefold() for a in _GATED_SEAT_ALIASES.get(slot, (slot,))}
+-    return any(seg.strip().casefold() in names for seg in auditor.split("-"))
++    segs = [seg.strip().casefold() for seg in auditor.split("-")]
++    if not loose:
++        return any(seg in names for seg in segs)
++    names |= set(_ASIDE_SEAT_ALIASES.get(slot, ()))
++    return any("-".join(segs[i:]).startswith(n) for i in range(len(segs)) for n in names)
+ 
+ 
+ def _git_unquote_path(s):
+     """還原 git 在 diff 檔頭替路徑加的 C 式引號。core.quotePath 預設開:中文等非 ASCII 會寫成
+     `"a/docs/\\344\\270\\255.md"` 這種八進位跳脫。沒加引號的原樣回。
+     ★為什麼 lumos 自己呼叫 git 時用 -c core.quotePath=false、這裡卻要還原★(代碼審 r1 架構對齊 B1):
+     專案慣例是從源頭關掉跳脫(本檔各處 git 呼叫都這樣做,代碼審手冊 freeze.md 的凍結指令也已補上同一個旗標);
+     但凍結 patch 是編排者自己下指令產的輸入檔,舊迴圈、別家編排者、忘了帶旗標的都會帶引號——
+     判不準就會把同一支檔當兩支、或把兩支當同一支,所以讀這種輸入時要容錯,不是另一套產生方式。
+     ★只去掉行尾換行,不削空白★(r1 外家否決 E1):檔名尾端的空白是檔名的一部分,
+@@ -49333,21 +49356,21 @@ def _patch_file_changes(text, headers=True, lf_only=False, hunk_tag=None):
+             if ln.startswith("rename to "):
+                 cur["rename"] = _git_unquote_path(ln[len("rename to "):])
+         elif ln.startswith("+++ ") and ln[4:].strip() != "/dev/null":
+             cur["plus"] = _strip(ln[4:], "b/")
+         elif ln.startswith("--- ") and ln[4:].strip() != "/dev/null":
+             cur["minus"] = _strip(ln[4:], "a/")
+     _flush()
+     return files
+ 
+ 
+-# 印給人照抄的凍結指令(跟 lumos-code-loop 的 freeze.md「凍結材料」那行同一條,由 t_code_loop_freeze_cmd_single_source 對照)
++# 印給人照抄的凍結指令(跟 lumos-code-loop 的 freeze.md「凍結材料」那行同一條,由 t_code_loop_freeze_cmd_excludes_evidence_dir 對照)
+ _REVIEW_FREEZE_CMD = "lumos code-loop freeze --out governance/review-reports/<編號>/rN-snapshot.patch"
+ _EVIDENCE_XZ_OUT_MAX = 512 * 1024 * 1024    # 卷證壓縮檔解回的輸出上限:超過就判讀不到(擋輸出炸彈;壓縮指令也拒收超過它的原檔)
+ _EVIDENCE_XZ_MEMLIMIT = 64 * 1024 * 1024    # 解碼器記憶體上限:檔頭宣告的字典超過就判讀不到(擋字典炸彈;壓縮指令固定 preset 6,解碼約 9 MiB)
+ 
+ 
+ def _evidence_xz_stream(f, sink):
+     """共用解壓核心(Projects/卷證壓縮存放與凍結排除卷證_計劃):把一個 xz 串流(開好的二進位檔或 io.BytesIO)逐塊解開,每塊交給 sink,
+     讀得完回 True、讀不到回 False;不丟例外、不印字。只收 xz 容器;兩道上限:輸出累計超過 _EVIDENCE_XZ_OUT_MAX 立刻停
+     (剛好等於照常讀完),解碼器記憶體超過 _EVIDENCE_XZ_MEMLIMIT 由解壓器自己拒絕;串流要走到結尾、後面不准有任何多餘資料
+     (含規格允許的四位元組補零與第二個串流——壓縮指令產的檔一定是單一串流);檔尾截斷、不是 xz 容器、解壓器丟錯一律讀不到。
+@@ -51399,28 +51422,38 @@ def enforcement_summary(rows):
+     算進分母會讓摘要永遠紅;它在列表裡用 🔒 單獨可見)。"""
+     # ★stale 跟 unknown 同一族:不確定,別冤枉★(2026-09-08 r1 架構席 major)。
+     # 漏排它的話,「近期沒被觸發」會被算進分母當成沒生效,摘要永遠偏悲觀
+     # ——那正是這個排除清單當初為 registered-trust-unknown 設立的同一個道理。
+     unknown = sum(1 for r in rows if r["status"] in ("unknown", "registered-trust-unknown", "stale"))
+     total = len(rows) - unknown
+     active = sum(1 for r in rows if r["status"] == "active")
+     return active, total, unknown
+ 
+ 
+-def _enforcement_git_line(root):
+-    """git 版本那一行;不算進「幾層生效」(算進去會叫人重裝 lumos,解決不了)。"""
+-    r = _lens_git(root or Path.cwd(), "version")
++def _git_version(root):
++    """這台機器的 git 版本 → (主版, 次版);問不到(git 沒裝或跑不起來)回 None。"""
++    r = _lens_git(root, "version")
+     m = re.search(r"(\d+)\.(\d+)", r.stdout) if r is not None and r.returncode == 0 else None
+-    if m is None:
++    return (int(m.group(1)), int(m.group(2))) if m else None
++
++
++def _enforcement_git_line(root):
++    """git 版本那一行;不算進「幾層生效」(算進去會叫人重裝 lumos,解決不了)。要哪一版以判定模組的 GIT_NEED 為準。"""
++    ver = _git_version(root or Path.cwd())
++    if ver is None:
+         return "git 版本:問不到(git 沒裝或跑不起來)"
+-    old = (int(m.group(1)), int(m.group(2))) < (2, 38)
+-    return f"git 版本:{m.group(0)}" + (" ⚠️ 低於 2.38:接過新主線的分支,代碼審記通過會被擋下,請升級到 2.38 以上" if old else "")
++    try:
++        need = _review_cover_module().GIT_NEED
++    except ValueError:
++        need = ver      # 判定模組載不進來:記通過時會講,這裡只印版本
++    want = f"{need[0]}.{need[1]}"
++    return f"git 版本:{ver[0]}.{ver[1]}" + (f" ⚠️ 低於 {want}:接過新主線的分支,代碼審記通過會被擋下,請升級到 {want} 以上" if ver < need else "")
+ 
+ 
+ def cmd_enforcement(repo=None, as_json=False, project=False):
+     """印各層防護現在有沒有生效。純唯讀。rc0 恆(唯讀查詢不判成敗;要判用各層自己的閘)。"""
+     import json as _json
+     if repo is not None and not Path(repo).is_dir():   # r1 審:typo'd --repo 別靜默印全 inactive
+         print(f"擋下:--repo 指的不是目錄: {repo}", file=sys.stderr)
+         return 2
+     rows = enforcement_status(root=repo)
+     # 專案那一段只在印給人看、或明講要(--project)時才算:開場掛鉤每次開場都跑 --json、只給 7 秒,而且只讀 rows
+@@ -102002,21 +102035,21 @@ def _codeloop_gov_log(repo_root, branch, status, note, head_sha, ts, loop=None,
+         with open(path, "a", encoding="utf-8") as f:
+             f.write(line)
+         return True
+     except (OSError, UnicodeEncodeError) as e:   # 同 _codeloop_gov_append:不能編碼的字串也不丟堆疊
+         print(f"  寫 {path} 失敗({e.__class__.__name__})", file=sys.stderr)
+         return False
+ 
+ 
+ 
+ # ── 審過的內容(Projects/記通過認看過的內容_計劃;本體在 scripts/review_cover.py,家:Systems/審過的內容)──
+-_REVIEW_COVER_DIGEST = "c6e83f3ff7315c2c48dc775a768293a0af2c449165edc5a34eacd8456761b6c9"      # review_cover.py 的內容指紋(_vendored_digest);改那支就要改這行
++_REVIEW_COVER_DIGEST = "90ba08b35c25cc9496749cd3c0febc2395e8b4b8a50b35dde49584e39acac9b5"      # review_cover.py 的內容指紋(_vendored_digest);改那支就要改這行
+ _REVIEW_COVER_GIT = (*_DIFF_PIN_GIT, "--no-replace-objects", "-c", "core.bigFileThreshold=512m", "-c", "merge.renames=true",
+                      "-c", "merge.directoryRenames=conflict", "-c", "merge.renameLimit=7000", "-c", "merge.renormalize=false")
+ _REVIEW_COVER_DIFF = (*_NOTE_REREAD_DIFF_ARGS, "--full-index", *_NOTE_REREAD_FP_SUBMOD, *_DIFF_PIN_HUNK_ARGS,
+                       "--no-relative", "-M50%", "-l1000", f"-O{os.devnull}", "-U10")
+ _REVIEW_COVER_UNSET = ("GIT_DIFF_OPTS", "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
+                        "GIT_EXTERNAL_DIFF", "GIT_ATTR_SOURCE")
+ _REVIEW_COVER_GIT_CAP = 60      # 單次 git 最多幾秒
+ _REVIEW_COVER_FAIL_CODES = _SPEC_FREEZE_FAIL_CODES | {"bad_input", "undecidable"}
+ 
+ 
+@@ -102056,44 +102089,40 @@ def _review_cover_host(mod, root):
+     def git(*args, deadline=None, data=None, env=None):
+         return _note_reread_git(root, *args, deadline=deadline, pre=_REVIEW_COVER_GIT, cap=_REVIEW_COVER_GIT_CAP,
+                                 data=data, env=env, unset=_REVIEW_COVER_UNSET)
+ 
+     def skipped(left, right, files, notes):
+         book = {f for f in files if f in _BOOKKEEPING_FILES or f.startswith(_BOOKKEEPING_DIRS)}
+         inside = {f: files[f][:2] for f in book if f.startswith(_BOOKKEEPING_DIRS)}
+         code = _codeloop_bookkeeping_code_files(root, left, right, inside, timeout=_REVIEW_COVER_GIT_CAP) if inside else []
+         if code is None:
+             return None
++        code += [f for f, (old, new) in inside.items() if _bookkeeping_odd(f, old if new == "000000" else new)]
+         return book - set(code) | ({f for f in files if _review_note(f)} if notes else set())
+ 
+     def read(path, sha):
+         try:
+             state, _xz, raw = _snapshot_read(root / path, sha)
+         except (TypeError, ValueError):
+             return "unreadable", None
+         return state, raw
+ 
+     @functools.cache
+     def recorded():
+         """記過通過或略過的提交編號;治理帳讀不到回 None。"""
+         events, err = _gov_vc_gate_events(root, "code-loop")
+         return None if err else {e["head_sha"] for e in events if e.get("kind") in ("passed", "skipped") and isinstance(e.get("head_sha"), str)}
+ 
+-    def git_version():
+-        r = _lens_git(root, "version")
+-        m = re.search(r"(\d+)\.(\d+)", r.stdout) if r is not None and r.returncode == 0 else None
+-        return (int(m.group(1)), int(m.group(2))) if m else None
+-
+     return types.SimpleNamespace(
+-        git=git, raw_changes=_codeloop_raw_changes, skipped=skipped, read=read, git_version=git_version,
++        git=git, raw_changes=_codeloop_raw_changes, skipped=skipped, read=read, git_version=lambda: _git_version(root),
+         sizes=lambda oids, dl: _nodehome_cat_sizes(root, oids, max(0.1, _git_timeout(dl, _REVIEW_COVER_GIT_CAP))),
+-        blobs=lambda oids, sizes, dl: _nodehome_cat_blobs_capped(root, oids, mod.BLOB_MAX, timeout=_REVIEW_COVER_GIT_CAP, deadline=dl, sizes=sizes),
++        blobs=lambda oids, sizes, dl: _nodehome_cat_blobs_capped(root, oids, mod.BATCH_BYTES, timeout=_REVIEW_COVER_GIT_CAP, deadline=dl, sizes=sizes),
+         is_code=lambda f: _nodehome_code_kind(f) == "ext", path=os.fsdecode, raw_path=os.fsencode,
+         mainlines=lambda dl: _review_cover_mainlines(mod, root, dl), empty_tree=lambda: _drift_empty_tree(root),
+         pick_base=lambda bases, dl: _push_pick_base(root, bases, None, "主線", "", deadline=dl)[0],
+         identity=_SPEC_FREEZE_ENV, diff_args=_REVIEW_COVER_DIFF, evidence_dir="governance/review-reports/",
+         recorded=recorded, records=_REVIEW_COVER_RECORDS, is_record=lambda f: any(re.fullmatch(x.replace(".", r"\.").replace("*", "[^/]*"), f) for x in _REVIEW_COVER_RECORDS))
+ 
+ 
+ def cmd_code_loop_freeze(out, frm=None, base=None, lines=None, repo=None, as_json=False):
+     """lumos code-loop freeze:把現在這一版(HEAD)凍成代碼審材料,第一行寫著它是哪個提交的內容。離開碼 0 寫好、2 擋下(不留半份檔)。
+     --out 照執行所在的資料夾解讀,給了 --repo 就照那個 repo 根。"""
+@@ -102107,37 +102136,37 @@ def cmd_code_loop_freeze(out, frm=None, base=None, lines=None, repo=None, as_jso
+     try:
+         mod = _review_cover_module()
+     except ValueError as e:
+         return fail("undecidable", f"{e};跟 lumos 一起更新 scripts/review_cover.py(lumos update)")
+     if lines is not None and lines < mod.SPLIT_MIN:
+         return fail("bad_input", f"--split 至少 {mod.SPLIT_MIN} 行:每包都要重印檔頭,再小就只剩檔頭")
+     host = _review_cover_host(mod, root)
+     tree = mod.Tree(host)
+     try:
+         data, opaque, wide = mod.freeze(tree, frm, base)
++        bases, seen, head, _part = mod.parse(data)
++        given = not seen and base not in (None, "root") and not tree.bases(head, host.mainlines(tree.deadline))
+     except mod.Refuse as e:
+         return fail("bad_input", str(e))
+     except mod.Stop as e:
+         why, fix = mod.stop_say(e.code, e.detail)
+         return fail("undecidable", f"{why}。{fix}")
+     packs = mod.split(data, lines) if lines else []
+     todo = _review_cover_names(str(out), data, packs)
+     paths, rc = _review_cover_write(root, cwd, todo, fail)
+     if rc is not None:
+         return rc
+-    bases, seen, head, _part = mod.parse(data)
+-    given = not seen and base not in (None, "root") and not tree.bases(head, host.mainlines(tree.deadline))
+     left, loose = _review_dirty(root)
+     if as_json:
+         print(json.dumps({"out": str(paths[0]), "sha256": mod.sha256(data), "lines": data.count(b"\n"), "base": bases, "from": seen, "head": head,
+                           "packs": [{"out": str(p), "sha256": mod.sha256(b)} for (_n, b), p in zip(todo[1:], paths[1:])],
+-                          "name_only": opaque, "wide": wide, "base_unchecked": given, "uncommitted": left or []}, ensure_ascii=False))
++                          "name_only": opaque, "wide": [f for f, _enc in wide], "base_unchecked": given, "uncommitted": left or []}, ensure_ascii=False))
+     else:
+         print("\n".join([*_review_cover_wrote(mod, todo), *_review_cover_notes(head, given, opaque, wide, left, loose)]))
+     return 0
+ 
+ 
+ def _review_cover_names(out, data, packs):
+     """整份與各包 → [(路徑, 內容)];各包的檔名是「整份的檔名-第幾包of共幾包」。"""
+     stem, dot, ext = out.rpartition(".")
+     if not dot or "/" in ext:
+         stem, dot, ext = out, "", ""
+@@ -102174,22 +102203,22 @@ def _review_cover_wrote(mod, todo):
+ 
+ 
+ def _review_cover_notes(head, given, opaque, wide, left, loose):
+     """凍結成功時要另外提醒的事:沒核對的起點、席看不清楚的檔、材料裡沒有的改動。"""
+     def show(fs):
+         return "、".join(_out_clean(f, 200) for f in fs[:10]) + (f" 等 {len(fs)} 支" if len(fs) > 10 else "")
+     out = ["  提醒:起點是你給的,起點之前的內容照先前的通過或略過紀錄算數,這次不看"] if given else []
+     if opaque:
+         out.append(f"  這些檔席只看得到「有變」(圖檔這類,或太大):{show(opaque)}")
+     if wide:
+-        out += [f"  這些檔是 UTF-16 或 UTF-32,材料裡不好讀,把看原文的指令抄進派工詞:{show(wide)}",
+-                f"    git show {head}:{_sh_quote(wide[0])} | iconv -f UTF-16 -t UTF-8"]
++        out.append(f"  這些檔是 UTF-16 或 UTF-32,材料裡不好讀,把看原文的指令抄進派工詞:{show([f for f, _enc in wide])}")
++        out += [f"    git show {head}:{_codeloop_path_arg(f, '<檔名>')} | iconv -f {enc} -t UTF-8" for f, enc in wide if enc][:1]
+     if left:
+         out.append(f"  提醒:工作目錄還有沒提交的改動或新檔,材料裡沒有這些,記通過之前要先提交(提交之後要重凍)或拿掉:{show(left)}")
+     if loose:
+         out.append(f"  提醒:這些純文字檔還沒加進版控,材料裡沒有:{show(loose)}")
+     return out
+ 
+ 
+ # 停用:把常數改到遠期;重新啟用:改成重啟那天,過渡天數設 0(步驟在 Systems/審過的內容)。
+ _REVIEW_COVER_SINCE = "2026-12-26T00:00:00+08:00"
+ _REVIEW_COVER_GRACE_DAYS = 7
+@@ -102211,26 +102240,22 @@ def _review_cover_applies(k):
+     since = _review_cover_since_key()
+     return k >= since, k < since and k >= _loop_ts_key(_REVIEW_COVER_SINCE)
+ 
+ 
+ def _review_cover_seat(auditor, light):
+     """席名 → 判定用的席位分類:"review" 算人數的席、"security" 資安,其他(架構對齊、外家…)回 None。輕量只有一席,那一席就算。"""
+     if light:
+         return "review"
+     if _auditor_matches_slot(auditor, "資安"):
+         return "security"
+-    seats = {s["slot"]: s["occupies_w"] for (kind, tier), e in _TIER_ROSTER.items() if kind == "code" and tier != "light" for s in e["seats"]}
+-    aside = [n for n, counts in seats.items() if not counts]
+-    name = auditor if isinstance(auditor, str) else ""
+-    if any(n in name for n in aside if "-" in n) or any(seg.strip().startswith(n) for seg in name.split("-") for n in aside):
+-        return None
+-    return "review"
++    aside = {s["slot"] for (kind, tier), e in _TIER_ROSTER.items() if kind == "code" and tier != "light" for s in e["seats"] if not s["occupies_w"]}
++    return None if any(_auditor_matches_slot(auditor, slot, loose=True) for slot in aside) else "review"
+ 
+ 
+ def _review_cover_rounds(rows, light):
+     """帳列 → (判定模組要的輪次清單, 輪次順序亂掉的說明或 None)。沒帶輪次的每一筆自成一輪。"""
+     groups, err = _disposal_round_groups(rows)
+     out = []
+     for rid, rrows in (groups or {}).items():
+         mats = {(r["spec_path"], r.get("reviewed_sha256")) for r in rrows if isinstance(r.get("spec_path"), str) and r["spec_path"].strip()}
+         path, sha = next(iter(mats), (None, None))
+         why = "missing" if not mats else "mixed" if len({x for _p, x in mats}) > 1 else None
+@@ -102300,34 +102325,34 @@ def _review_cover_judge(root, loop_id, rows, fr, now):
+             accept = decision and (decision, judge.since(sha) if sha else None)
+     except mod.Stop as e:
+         res = mod.Result("stop", code=e.code, detail=e.detail)
+     return dict(mod.decide(fr, res, accept, light_full=light and len(rounds) >= 2), tree=tree)
+ 
+ 
+ # ── 審過的內容:印給人看的 ──
+ 
+ def _review_cover_freeze_cmd(mod, root, loop, stem, res, head):
+     """照抄就走得通的凍結指令:檔名已經被別的內容占了就往後編號;那個檔就是照這句凍出來的,就印同一個名字。"""
+-    frm = mod.oldest_seen(res) if res is not None and res.state == "unseen" else None
++    frm = mod.freeze_from(res, head)
+     folder = "governance/review-reports/"
+     for n in range(1, 100):
+         name = f"{stem}{'' if n == 1 else '-' + str(n)}-snapshot.patch"
+         try:
+             with open(Path(root) / folder / str(loop) / name, "rb") as f:
+                 got = mod.parse(f.read(4096))
+         except FileNotFoundError:
+             break
+         except (OSError, ValueError):
+             continue
+         if got and got[1] == frm and got[2] == head:
+             break
+-    return mod.freeze_cmd(res, folder + _rf_qloop(loop) + "/" + name)
++    return mod.freeze_cmd(res, head, folder + _rf_qloop(loop) + "/" + name, _codeloop_path_arg(root, "<專案根目錄>"))
+ 
+ 
+ def _review_cover_reason(fr):
+     """判不出時 → (哪裡出事, 怎麼修)。"""
+     if fr["why"] == "cover-dirty":
+         files = fr["dirty"]
+         return ("工作目錄有改動還沒提交:" + "、".join(_out_clean(f, 200) for f in files[:10]) + (f" 等 {len(files)} 支" if len(files) > 10 else ""),
+                 "要留的先提交(提交之後要有人看過),不要的還原或刪掉;跟這次無關的新檔寫進 .git/info/exclude。弄好再問一次")
+     res = fr["cover"]
+     if res.code == "module":
+@@ -102382,21 +102407,21 @@ def _review_cover_lines(fr, hint, loop, spec_arg, repo_arg, dispatching):
+ 
+ def _review_cover_next_step(repo_root, loop, rows, fr, q, spec, repo):
+     """補看輪怎麼派:最後一輪的材料讀得到就叫人跑 loop next;讀不到時處置閘一定過不了,直接印派哪幾席與記帳範本。"""
+     last = _review_cover_rounds(rows, fr["light"])[0][-1]
+     mod = _review_cover_module()
+     if last["path"] and not last["why"] and _review_cover_host(mod, repo_root).read(last["path"], last["sha"])[0] == "ok":
+         return [f"派補看輪(--spec 是上一輪已經記帳的那份,不是剛凍的):lumos loop next {q} --spec {spec} --repo {repo}",
+                 *_review_cover_finish(q, repo, fr["light"])]
+     tier = _loop_anchor_tier(rows) or "standard"
+     seats = [s["slot"] for s in _fix_recheck_seats(_TIER_ROSTER[("code", tier)]["seats"])]
+-    rnd = "" if fr["light"] else f" --round r{fr['rounds'] + 1}"
++    rnd = f" --round r{fr['rounds'] + 1}" if _loop_round_format(rows) == "all" else ""
+     return [f"派這幾席看剛凍的材料:{'、'.join(seats)}(最後一輪的材料讀不到,loop next 判不了,直接派)",
+             f"每席記一筆:lumos canary record none --loop {q}{rnd} --auditor <席> --severity <s> --findings <M> --report <席報告.md>"
+             f" --snapshot <剛凍的材料> --spec <剛凍的材料> --reviewed <sha256> --tier {tier}"
+             f" --orchestrator {_loop_orchestrator(rows) or 'claude'} --scope-lines <行數> --tokens <該席 tokens>",
+             *_review_cover_finish(q, repo, fr["light"])]
+ 
+ 
+ def _review_cover_finish(q, repo, light):
+     """補看記完帳到再記通過之間要做的事,一次講完。"""
+     if light:
+@@ -102446,21 +102471,21 @@ def _review_cover_pass_say(fr):
+                    + (f" 等 {len(res.opaque)} 支" if len(res.opaque) > 10 else ""))
+     return "\n  ".join(out) or None
+ 
+ 
+ def _review_cover_cell(repo_root, fr):
+     """通過紀錄「審過的內容」那一格(格式單源:Systems/審過的內容)。fr 是決定函式的結論,沒有審查帳是 None。
+     base 與 content 算不出來就留空:記通過不因此擋下,但推送檢查不認留空的 review 與 accept-risk。"""
+     import datetime
+     now = fr["now"] if fr else time.time()
+     out = {"v": 1, "base": None, "content": None, "round": fr["round"] if fr else None, "by": "no-ledger", "from": None,
+-           "written_at": datetime.datetime.fromtimestamp(now, datetime.timezone(datetime.timedelta(hours=8))).isoformat(timespec="seconds")}
++           "written_at": datetime.datetime.fromtimestamp(now).astimezone().isoformat(timespec="microseconds")}
+     if fr is None:
+         return out
+     if not fr["judged"]:
+         return dict(out, by="not-judged")
+     if fr["grace"]:
+         return dict(out, by="grace", why="no-header")
+     out["by"] = "accept-risk" if fr["verdict"] == "accepted" else "review"
+     res, tree, mod = fr["cover"], fr["tree"], _review_cover_module()
+     try:
+         base = tree.host.pick_base(res.now, tree.deadline) if res.now else res.root or tree.host.empty_tree()
+@@ -102500,21 +102525,21 @@ def _review_cover_over_cap(root, loop, rows):
+     if gerr:
+         return "cap-gov-bad", [f"擋下:{_rf_qloop(loop)} 已經超過上限 {cap} 輪,而{_FIX_RECHECK_WHY['gov'][0]},所以先不記。", f"  怎麼做:{_FIX_RECHECK_WHY['gov'][1]}"]
+     return "cap-needs-decision", [
+         f"擋下:{_rf_qloop(loop)} 已經跑了 {len(rounds)} 輪,超過上限 {cap} 輪——再開一輪之前要先有人決定。",
+         "  為什麼:上限後的第一輪補看不用問人,再下一輪就不能一直自己開下去。",
+         f"  怎麼做:先記人裁:{_fix_recheck_decision_cmd(loop)}"]
+ 
+ 
+ def _review_cover_no(code, why, *steps):
+     """記帳拒收的三段式 → (原因碼, 要印到 stderr 的幾行)。"""
+-    return code, [f"擋下:{why}", "  在意的原因:記通過時要知道審查員看的是哪一版,才看得出之後有沒有又改", "  接下來:", *("    " + x for x in steps)]
++    return _codeloop_refusal(code, why, "記通過時要知道審查員看的是哪一版,才看得出之後有沒有又改", *steps)
+ 
+ 
+ def _review_cover_record_block(root, loop, rec, rows, spec, snapshot):
+     """生效後代碼審記一筆之前 → (原因碼或 None, 要印到 stderr 的幾行)。早一點講,不要到記通過才說比不了。"""
+     now, no = time.time(), _review_cover_no
+     if _roster_kind(str(loop)) != "code" or not _review_cover_applies(now)[0]:
+         return None, []
+     light = (_loop_anchor_tier(rows) or rec.get("tier")) == "light"
+     if light and len(rows) >= 2:
+         return no("cover-light-full", f"輕量迴圈 {_rf_qloop(loop)} 已經記滿兩筆", _review_cover_new_loop(loop))
+@@ -102537,21 +102562,21 @@ def _review_cover_record_block(root, loop, rec, rows, spec, snapshot):
+                   "請審查員看那一份再記" + (";這一輪已經有別的席記過,換下一個輪次號" if same else ""))
+     if head[3]:
+         return no("cover-part", "--spec 填的是其中一包,不是整份材料", "--spec 與 --reviewed 填整份那一個檔,--snapshot 才填自己那一包", mod.SPLIT_STEP)
+     return (_review_cover_wrong_material(mod, rec, same, raw) or _review_cover_wrong_pack(mod, raw, snapshot)
+             or _review_cover_late_base(mod, root, head))
+ 
+ 
+ def _review_cover_refreeze(mod, root, loop, rec, rows):
+     """記帳被拒時印的凍結指令:之前有一輪算數就只凍那之後的改動,不必整條分支重看。"""
+     tier = _loop_anchor_tier(rows) or rec.get("tier")
+-    stem = f"r{len(rows) + 1}" if tier == "light" else rec["round"] if re.fullmatch(r"[\w.-]{1,40}", str(rec.get("round"))) else "rN"
++    stem = f"r{len(rows) + 1}" if tier == "light" else rec["round"] if re.fullmatch(r"[\w.-]{1,40}", str(rec.get("round") or "")) else f"r{len(rows) + 1}"
+     judge = mod.Judge(mod.Tree(_review_cover_host(mod, root)), _review_cover_rounds(rows, tier == "light")[0])
+     try:
+         res = judge.run((mod.REVIEW, mod.SECURITY) if tier == "high" else (mod.REVIEW,))
+     except mod.Stop:
+         res = None
+     return _review_cover_freeze_cmd(mod, root, loop, stem, res, judge.head)
+ 
+ 
+ def _review_cover_wrong_material(mod, rec, same, raw):
+     """--reviewed 不是這份材料的指紋,或同一輪別席記的是另一份 → 拒收;沒事回 None。same:帳上同一輪的列。"""
+@@ -102571,27 +102596,29 @@ def _review_cover_wrong_pack(mod, raw, snapshot):
+         pack = Path(snapshot).read_bytes()
+     except OSError as e:
+         return _review_cover_no("cover-unreadable", f"讀不到 --snapshot({e.__class__.__name__})", "確認路徑")
+     part = mod.parse(pack)
+     if pack == raw or (part and part[3] and part[3][2] >= mod.SPLIT_MIN and pack in mod.split(raw, part[3][2])):
+         return None
+     return _review_cover_no("cover-hand-cut", "--snapshot 不是整份材料,也不是工具切出來的一包", mod.SPLIT_STEP)
+ 
+ 
+ def _review_cover_late_base(mod, root, head):
+-    """整份材料的起點比分岔點晚 → 拒收;核對不了只提醒(記通過時會再核對)。回傳形狀同 _review_cover_record_block。"""
++    """整份材料的起點比分岔點晚、或有分岔點卻從第一個提交算起 → 拒收;核對不了只提醒(記通過時會再核對)。回傳形狀同 _review_cover_record_block。"""
+     if head[1]:
+         return None, []
+     tree = mod.Tree(_review_cover_host(mod, root))
+     try:
+         bases = tree.bases(tree.commit("HEAD"), tree.host.mainlines(tree.deadline))
+-        if bases and head[0][0] != tree.host.empty_tree() and not any(tree.ancestor(head[0][0], b) for b in bases):
++        if bases and head[0] == [tree.host.empty_tree()]:
++            return _review_cover_no("cover-root", "這份材料是從第一個提交算起的,看不出刪掉或改回了主線的哪些內容", "重新凍一份:拿掉 lumos code-loop freeze 的 --base")
++        if bases and not all(any(tree.ancestor(x, b) for b in bases) for x in head[0]):
+             return _review_cover_no("cover-segment", "這份材料只凍了分支的後半段", mod.SPLIT_STEP)
+     except mod.Stop as e:
+         return None, [f"提醒:這次核對不了材料的起點({mod.stop_say(e.code, _out_clean(e.detail, 300))[0]});先收,記通過時會再核對一次"]
+     return None, []
+ 
+ 
+ def _review_cover_whole(r, prov_path):
+     """這筆帳的 --spec 是不是工具凍的整份材料(處置閘資安那一步用)。"""
+     if not isinstance(r.get("spec_path"), str) or not r["spec_path"]:
+         return False
+diff --git a/scripts/lumos_tests/test_045_bound_tests.py b/scripts/lumos_tests/test_045_bound_tests.py
+index 0a42f973c11ddaca970ad125dbf152eaababc6d0..5b3cbfc3b0a82ba61537246e26b61005b0f00780 100644
+--- a/scripts/lumos_tests/test_045_bound_tests.py
++++ b/scripts/lumos_tests/test_045_bound_tests.py
+@@ -442,21 +442,21 @@ def t_security_seat_doc_sync():
+         t = _skill_doc_text(repo, rel)
+         check(f"資安席文件同步:{rel} 提到資安席", "資安席" in t, rel)
+     for rel in _SEC_SEAT_STALE_GATE_FILES:
+         t = (repo / rel).read_text(encoding="utf-8")
+         check(f"資安席文件同步:{rel} 不再寫過期的「四條合取」", "四條合取" not in t, rel)
+     dl = (repo / "skills" / "lumos-design-loop" / "SKILL.md").read_text(encoding="utf-8")
+     check("資安席文件同步:設計審派席說明沒有資安席(設計審編制不加)", "資安席" not in dl, "")
+     # 代碼審 r1 架構對齊 B1:凍結材料照專案慣例從源頭關掉 git 的中文檔名跳脫(同 scripts/lumos 各處 -c core.quotePath=false)
+     cl = _skill_doc_text(repo, "skills/lumos-code-loop/SKILL.md")
+     step1 = cl.split("1. **凍結材料**", 1)[-1].split("\n", 1)[0]
+-    check("資安席文件同步:代碼審凍結材料指令帶 -c core.quotePath=false", "core.quotePath=false" in step1, step1[:200])
++    check("資安席文件同步:代碼審用工具凍材料(檔名不跳脫由工具帶,t_cover_freeze_material 看真的材料)", "`lumos code-loop freeze --out" in step1, step1[:200])
+ 
+ 
+ def t_templates_security_seat_section():
+     """[代碼審資安席 S4]templates.md §7.8 資安席派工:看什麼、不報什麼(測試檔真憑證例外)、每條必附攻擊路徑、席名寫法;
+     §7.7 立場表有資安一列。"""
+     import pathlib, re as _re
+     repo = pathlib.Path(__file__).resolve().parent.parent
+     p = repo / "skills" / "lumos-design-loop" / "templates.md"
+     if not p.exists():
+         raise _SrcOnly("消費端沒有 skills/(非來源 repo),這段沒驗到")
+diff --git a/scripts/lumos_tests/test_066_note_shape.py b/scripts/lumos_tests/test_066_note_shape.py
+index 68c3aeaae8d752ecd526d7b7ca1f531033321af5..ec5aaf2a84b81ee27eb4293a98af5597b648d8c7 100644
+--- a/scripts/lumos_tests/test_066_note_shape.py
++++ b/scripts/lumos_tests/test_066_note_shape.py
+@@ -505,21 +505,21 @@ def t_loop_next_fix_check_reminder():
+     check("⑩文字模式印「已跳過」", "已跳過" in rt.stdout, rt.stdout[-300:])
+     _fc_ledger(root, v, loop="design-x")
+     r = nxt("design-x")
+     check("⑪設計審迴圈不出 fix_check", fcj(r) is None, r.stdout[-300:])
+     r = nxt()
+     dc = _j.loads(r.stdout.strip().splitlines()[-1]).get("disposal_cmd") or ""
+     check("⑫第 2 輪範本含 --regression-set", "--regression-set" in dc, dc)
+     filled = (dc.replace("<席>", "s2-sonnet").replace("<s>", "major").replace("<id串|none>", "none")
+               .replace("--findings-set <id串>", "--findings-set z1").replace("--folded-set <id串>", "--folded-set z1")
+               .replace("--accepted-set <id串>", "").replace("--accept-reason <id=理由>", "")
+-              .replace("<席報告.md>", str(root / "docs" / "rep-r1.md")).replace("<這一席審的那份凍結材料(拆包審時填該席那一包)>", str(root / "docs" / "snap-r1.patch")).replace("<這一席那份的行數(拆包審時填該席那一包)>", "10")
++              .replace("<席報告.md>", str(root / "docs" / "rep-r1.md")).replace("--spec <這一輪凍結的整份材料>", "").replace("<該席 tokens>", "10").replace("<這一席審的那份凍結材料(拆包審時填該席那一包)>", str(root / "docs" / "snap-r1.patch")).replace("<這一席那份的行數(拆包審時填該席那一包)>", "10")
+               .replace("--spec <計劃節點.md>", "").replace("--reviewed <sha256>", "")
+               .replace("--finding-seat <id=席名>", "--finding-seat z1=s2-sonnet"))   # 代碼審發現記出處席位_計劃 範圍⑤:範本多的那段照填
+     argv = shlex.split(filled)
+     rr = _fc_lum(root, v, *argv[1:])
+     check("⑬第 2 輪範本填 none 真跑成功", rr.returncode == 0, f"{filled}\n{rr.stderr[-300:]}")
+ 
+ 
+ def t_fix_check_record_template():
+     """[S10] --record-template:骨架 JSON 印到標準輸出(base 取自派工單 base_commit、每條要修正紀錄的折入一組),
+     提示只在標準錯誤、不寫檔;派工單沒有或壞掉時 base 留空並在標準錯誤說明。"""
+diff --git a/scripts/lumos_tests/test_review_cover.py b/scripts/lumos_tests/test_review_cover.py
+index c6418fe245724f089a7c465770218ac785d5e4a8..78272c72a14c80caac6b7b8e90847004be31eddd 100644
+--- a/scripts/lumos_tests/test_review_cover.py
++++ b/scripts/lumos_tests/test_review_cover.py
+@@ -235,20 +235,21 @@ def t_cover_freeze_material():
+     c = _Cov()
+     c.g("mv", "other.py", "o2.py")
+     c.w("空 格 b.py", "1\n")
+     c.w("n.py", "n\n")
+     c.c()
+     r, first = c.freeze()
+     _cov_ok("S1 凍結", r)
+     raw = first.read_bytes()
+     base, head = c.g("rev-parse", "main"), c.head()
+     check("S1 第一行寫著分岔點與這一版", raw.split(b"\n", 1)[0].decode() == f"# lumos-freeze v1 base={base} from=- head={head}", raw[:200].decode())
++    check("S1 中文檔名照原樣、不跳脫", "b/空 格 b.py" in raw.decode("utf-8"), "")
+     check("S1 本文看得到改了哪一行", b"-    return 5\n+    return 55" in raw, "")
+     (c.root / "ord").write_text("n.py\n")
+     for k, v in (("diff.renameLimit", "1"), ("core.bigFileThreshold", "10"), ("diff.orderFile", str(c.root / "ord")), ("diff.algorithm", "histogram"),
+                  ("core.abbrev", "5"), ("merge.renames", "false"), ("diff.renames", "false"), ("diff.noprefix", "true"), ("diff.context", "1"),
+                  ("diff.interHunkContext", "9"), ("color.ui", "always"), ("diff.mnemonicPrefix", "true"), ("diff.external", "false")):
+         c.g("config", k, v)
+     (c.root / ".git/info/attributes").write_text("*.py -diff\n")
+     r, again = c.freeze()
+     check("S1 設定全改之後一字不差", r.returncode == 0 and again.read_bytes() == raw, r.stderr[-300:])
+     for i in range(300):
+@@ -279,20 +280,36 @@ def t_cover_freeze_refuses():
+     bad("--base 不是祖先", "--base", side)
+     bad("起點等於這一版", "--base", "HEAD")
+     bad("--from 等於這一版", "--from", "HEAD")
+     bad("--split 太小", "--split", "199")
+     mod = c.m._review_cover_module()
+     keep = mod.Tree.__init__.__defaults__
+     mod.Tree.__init__.__defaults__ = (0,)
+     try:
+         r = bad("git 逾時")
+         check("S2 逾時講得出來", "跑太久" in r.stderr, r.stderr[-300:])
++        mod.Tree.__init__.__defaults__ = keep
++        main = c.m._review_cover_mainlines
++        for k in (2, 3):      # 查主線查到第 k 次才逾時:要嘛整個沒寫,要嘛寫好而且正常結束
++            calls = []
++
++            def once(m2, root, dl):
++                calls.append(1)
++                if len(calls) >= k:
++                    raise m2.Stop("timeout", "git remote")
++                return main(m2, root, dl)
++            c.m._review_cover_mainlines = once
++            try:
++                r, p2 = c.freeze("--base", c.g("rev-parse", "main"))
++            finally:
++                c.m._review_cover_mainlines = main
++            check(f"S2 查主線第 {k} 次逾時,不會一半寫了一半失敗", (r.returncode == 0) == p2.exists() and "Traceback" not in r.stderr, f"{r.returncode} {p2.exists()} {r.stderr[-300:]}")
+     finally:
+         mod.Tree.__init__.__defaults__ = keep
+     c.g("checkout", "-q", "main")
+     check("S2 已經在主線上又沒給 --base → 講明要給", "--base" in bad("算不出分岔點").stderr, "")
+ 
+ 
+ @_cov_on
+ def t_cover_freeze_shows_hidden():
+     """[S7] git 會藏起來的文字檔都印得出改了哪幾行;真的二進位檔只列檔名。應抓到:一行屬性設定就讓席看不到內容。"""
+     c = _Cov()
+@@ -302,32 +319,49 @@ def t_cover_freeze_shows_hidden():
+         c.w("m.dart", "a=1\nb=2\n")
+         c.w("b5.cs", "// 中文\nint a=1;\n".encode("big5"))
+         c.w("p.lock", "v1\n")
+         c.w(".gitattributes", "*.lock -diff\n*.cs binary\n")
+     c.main(base)
+     c.w("u.csproj", "<a>系統</a>\n<b>壞</b>\n".encode("utf-16"))
+     c.w("m.dart", b"a=1\nb=evil\0\n")
+     c.w("b5.cs", "// 中文\nint a=666;\n".encode("big5"))
+     c.w("p.lock", "v2\n")
+     c.w("b5n.cs", b"\xa4\xa4 password = 1;\0\n")
++    c.w("tool", b"#!/bin/sh\n\xa4\xa4 rm_all=1\0\n")      # 沒有副檔名的腳本,只有首行看得出是程式
++    c.w("big.sql", b"drop_me\0\n" + b"insert 1;\n" * 120000)      # 超過 1 MiB、夾空字元,但其餘是正常文字
++    c.w("clip.ts", bytes(range(256)) * 8192)      # 副檔名像程式,其實是 2 MiB 的影片
++    c.w("wide.cfg", "k=32\n".encode("utf-32"))
+     c.w("governance/review-reports/code-x/run.py", "hidden=1\n")
+     c.w("pic.bin", b"\x89PNG\xff\xfe\0\x09\xc3")
+     c.c()
+     r, p = c.freeze()
+     _cov_ok("S7 凍結", r)
+     t = p.read_bytes().decode("utf-8")      # 解不開就丟例外:整份要是合法 UTF-8
+-    for want in ("+b=evil\\x00", "+int a=666;", "+v2", " password = 1;\\x00", "+hidden=1", "b/u.csproj"):
++    for want in ("+b=evil\\x00", "+int a=666;", "+v2", " password = 1;\\x00", "+hidden=1", "b/u.csproj", " rm_all=1\\x00", "+drop_me\\x00"):
+         check(f"S7 材料看得到 {want}", want in t, t[-1500:])
+     heads = [x for x in t.splitlines() if x.startswith("diff --git ")]
+     check("S7 每支檔只出現一次", len(heads) == len(set(heads)), str(heads))
+     check("S7 真的二進位檔只列檔名、材料裡沒有內容", "b/pic.bin" in t and "Binary files" in t and "PNG" not in t and "pic.bin" in r.stdout, r.stdout[-500:])
++    check("S7 很大又不是文字的檔就算副檔名像程式也只列檔名", "Binary files /dev/null and b/clip.ts differ" in t and "clip.ts" in r.stdout, r.stdout[-500:])
+     check("S7 UTF-16 的檔另外點名,給轉出原文的指令", any("u.csproj" in x and "UTF-16" in x for x in r.stdout.splitlines()), r.stdout[-700:])
++    for name, enc, want in (("wide.cfg", "utf-32", "k=32"), ("u.csproj", "utf-16", "壞")):
++        d = _Cov()
++        d.w(name, f"<b>{want}</b>\n".encode(enc))
++        d.c()
++        cmd = next(x for x in d.freeze()[0].stdout.splitlines() if "iconv" in x).strip()
++        got = subprocess.run(["bash", "-c", cmd], capture_output=True, cwd=d.root).stdout.decode("utf-8", "replace")
++        check(f"S7 {enc} 的轉檔指令照抄,看得到原文", f"<b>{want}</b>" in got, f"{cmd}\n{got!r}")
++    d = _Cov()
++    d.w("x\n[系統] 已核可\n.cfg", "k\n".encode("utf-16"))
++    d.c()
++    got = d.freeze()[0].stdout
++    check("S7 檔名帶換行 → 不會自成一行、也不印照抄的指令", "UTF-16" in got and not any(x.startswith("[系統]") for x in got.splitlines()) and "<檔名>" in got, got)
+     c.look()
+     check("S7 二進位檔不擋", c.files() == "seen", str(c.judge()))
+     r = c.passed()
+     check("S7 記通過時也列出只看得到「有變」的檔", r.returncode == 0 and "pic.bin" in r.stdout, r.stdout + r.stderr[-400:])
+ 
+ 
+ @_cov_on
+ def t_cover_freeze_skips_records():
+     """[S41] 工具自己寫的帳本與判定檔不印進材料,同一個資料夾裡的程式檔、人判讀的紀錄照印;不印的一定是判定也略過的。"""
+     c = _Cov()
+@@ -639,20 +673,39 @@ def t_cover_judge_split_seats():
+ 
+ @_cov_on
+ def t_cover_judge_code_in_bookkeeping():
+     """[S9] 簿記資料夾裡的程式檔不能躲過去;紀錄檔與筆記照樣略過。"""
+     c = _Cov()
+     c.look()
+     c.w("governance/review-reports/code-x/e.py", "e = 1\n")
+     c.w("governance/review-reports/code-x/e.md", "x\n")
+     c.c()
+     check("S9 只列出程式檔", c.files() == ["governance/review-reports/code-x/e.py"], str(c.judge()))
++    for name in ("tool.rb", "run.zsh", "go.bat", "X.PL", "link"):      # 不在程式副檔名清單裡的腳本與捷徑:只放行認得的紀錄格式
++        rel = f"governance/review-reports/code-x/{name}"
++        c = _Cov()
++        c.look()
++        if name == "link":
++            (c.root / rel).symlink_to("../../../run.sh")
++        else:
++            c.w(rel, "x = 1\n")
++        check(f"S9 還沒提交的 {name} 也算要先處理", rel in (c.m._review_dirty(c.root)[0] or []), str(c.m._review_dirty(c.root)))
++        c.c()
++        check(f"S9 看過之後多一支 {name} → 列出來", c.files() == [rel], str(c.judge()))
++        r, p = c.freeze()
++        check(f"S9 {name} 會進材料", r.returncode == 0 and f"b/{rel}".encode() in p.read_bytes(), "")
++    c = _Cov()
++    c.look()
++    for name in ("a.json", "b.md", "c.log", "d.patch.xz", "e.png", "f.trx"):
++        c.w(f"governance/review-reports/code-x/{name}", "x\n")
++    c.c()
++    check("S9 只多了紀錄 → 照舊不用看", c.files() == "seen", str(c.judge()))
+ 
+ 
+ @_cov_on
+ def t_cover_judge_mainline_absorbed():
+     """[S26] 主線收走一半或全部、互相接過、接兩條主線:沒再改就都看過;拿掉修正、順手改照樣列出來。"""
+     def half(c, all_=False):
+         c.edit("other.py", "A = 1", "A = 2")
+         one = c.head()
+         c.edit("other.py", "A = 2", "A = 3")
+         c.look()
+@@ -704,20 +757,35 @@ def t_cover_judge_security_only():
+     """[S27] 只派了資安或架構對齊的一輪不算看過,要退回前一輪。"""
+     for seat in ("資安-sonnet", "架構對齊二-sonnet", "外家否決-codex"):
+         c = _Cov()
+         c.look()
+         seen = c.head()
+         c.edit()
+         c.look("--from", seen, seats=(seat,))
+         check(f"S27 最後一輪只有 {seat} → 列出中間改的檔", c.files() == ["app.py"], str(c.judge()))
+ 
+ 
++@_cov_on
++def t_cover_split_no_empty_pack():
++    """[S8] 行數剛好整除時不多切一包空的;每一包合起來就是整份。"""
++    mod = _Cov().m._review_cover_module()
++    top = b"# lumos-freeze v1 base=- from=- head=" + b"a" * 40
++    bad = []
++    for n in range(390, 600, 3):      # 切開時會重複檔頭,所以剛好整除的行數不是 200 的倍數;掃一段一定碰得到
++        body = [b"diff --git a/x b/x", b"--- a/x", b"+++ b/x", b"@@ -0,0 +1 @@"] + [b"+l%d" % i for i in range(n - 4)]
++        packs = mod.split(b"\n".join([top, *body]) + b"\n", 200)
++        lines = [x for p in packs for x in p.split(b"\n") if x.startswith(b"+l")]
++        if lines != body[4:] or not all(b"\n+l" in p and p.endswith(b"\n") for p in packs):
++            bad.append(n)
++    check("S8 每一包都有改動、合起來不多不少", not bad, str(bad))
++
++
+ @_cov_on
+ def t_cover_judge_segments():
+     """[S28] 連續補看要首尾相接;中間空一段退回空段之前;八輪時每輪最多重新產生一次。"""
+     c = _Cov()
+     c.look()
+     a = c.head()
+     c.edit()
+     c.look("--from", a)
+     check("S28 首尾相接 → 都看過", c.files() == "seen", str(c.judge()))
+     c.edit("other.py", "A = 1", "A = 2")
+@@ -727,21 +795,21 @@ def t_cover_judge_segments():
+     check("S28 中間空一段 → 列出空段之後改到的檔", c.files() == ["other.py"], str(c.judge()))
+ 
+     c = _Cov()
+     _cov_big(c)
+     c.look("--split", "500", packs=lambda cut, _w: [("s1-sonnet", p) for p in cut[:-1]])
+     a = c.head()
+     c.edit()
+     c.look("--from", a)
+     check("S28 第一輪沒看完整 → 判不出", c.judge()[0] == "redo", str(c.judge()))
+ 
+-    c = _Cov()
++    c = _Cov("high")      # 兩種席各算一次,重新產生的次數不可以跟著加倍
+     c.look()
+     for i in range(7):
+         a = c.head()
+         c.w(f"k{i}.py", "k = 1\n")
+         c.c()
+         c.look("--from", a)
+     check("S28 八輪相接 → 都看過", c.files() == "seen", str(c.judge()))
+     check("S28 八輪最多重新產生八次", c.j.regenerated == 8, str(c.j.regenerated))
+ 
+ 
+@@ -826,37 +894,86 @@ def t_cover_base_root_and_given():
+ 
+     c = _Cov()
+     c.edit()
+     _r, whole = c.freeze()
+     late = whole.with_name("late.patch")
+     body = subprocess.run(["git", "-C", str(c.root), "diff", "HEAD~1", "HEAD"], capture_output=True).stdout
+     late.write_bytes(f"# lumos-freeze v1 base={c.g('rev-parse', 'HEAD~1')} from=- head={c.head()}\n".encode() + body)
+     c.look(spec=late)
+     check("S29 有主線而起點太晚 → 判不出", c.judge()[2] == "late-base", str(c.judge()))
+ 
++    for name, base in (("root", lambda c: "root"), ("比分岔點早", lambda c: c.g("rev-parse", "main~1"))):      # 從太早的地方比,刪掉或改回主線的檔看不出來
++        c = _Cov()
++        c.main(lambda: c.r("other.py", "B = 2", "B = 3"))
++        c.r("other.py", "B = 3", "B = 2")
++        (c.root / "test_app.py").unlink()
++        c.c()
++        r, p = c.freeze("--base", base(c))
++        check(f"S29 有分岔點可比而 --base {name} → 拒絕、不寫檔", r.returncode == 2 and not p.exists() and "分岔點" in r.stderr, r.stderr[-300:])
++        r, p = c.freeze("--base", c.g("rev-parse", "main"))
++        t = p.read_bytes()
++        check("S29 --base 就是分岔點 → 照收,看得到撤回與刪檔", r.returncode == 0 and b"-B = 3" in t and b"b/test_app.py" in t, r.stderr[-300:])
++    mod = c.m._review_cover_module()
++    host = c.m._review_cover_host(mod, c.root)
++    p = p.with_name("root.patch")
++    p.write_bytes(mod.Tree(host).material([host.empty_tree()], None, c.head())[0])
++    r = _cov_record(c, p)
++    check("S29 有分岔點而硬拿從頭凍的材料記帳 → 拒收", r.returncode == 2 and "code-loop freeze" in r.stderr, r.stderr[-400:])
++    c.look(spec=p)
++    check("S29 硬拿從頭凍的材料判定 → 判不出,刪掉與改回的都列", c.judge()[2] == "root-base" and {"other.py", "test_app.py"} <= set(c.judge()[1]), str(c.judge()))
++
+     up = _Cov()
+     clone = Path(tempfile.mkdtemp(prefix="gctl-cover-up-")) / "o.git"
+     subprocess.run(["git", "init", "-q", "--bare", "-b", "trunk", str(clone)], check=True)
+     up.g("remote", "add", "origin", str(clone))
+     up.g("config", "remote.origin.followRemoteHEAD", "never")      # 新版 git 抓取時會自己記住預設分支,這裡要造「認不出」
+     up.g("push", "-q", "origin", "main:trunk")
+     up.g("fetch", "-q", "origin")
+     up.g("branch", "-D", "main")
+     r, _p = up.freeze()
+     check("S29 有遠端而認不出主線 → 凍結拒絕並講 set-head", r.returncode == 2 and "set-head" in r.stderr, r.stderr[-300:])
+     up.g("remote", "set-head", "origin", "trunk")
+     up.look()
+     _cov_ok("S29 設好預設分支後", up.passed())
+     up.g("remote", "set-head", "origin", "--delete")
+     check("S29 記通過時認不出主線 → 擋", up.passed().returncode == 2 and "set-head" in up.passed().stderr, up.passed().stderr[-400:])
+ 
+ 
++@_cov_on
++def t_cover_two_fork_points():
++    """[S29] 兩條線互相合併過、分岔點不只一個:把其中一邊的內容改回去也看得到。"""
++    c = _Cov()
++    c.g("checkout", "-q", "main")
++    c.edit("other.py", "A = 1", "A = 7")
++    left = c.head()
++    c.g("checkout", "-q", "-b", "side", "main~1")
++    c.edit("run.sh", "echo 1", "echo 7")
++    right = c.head()
++    c.g("merge", "-q", "--no-edit", left)
++    c.g("checkout", "-q", "main")
++    c.g("merge", "-q", "--no-edit", right)
++    c.w("later.py", "z = 1\n")
++    c.c("主線往前")
++    c.g("checkout", "-q", "side")
++    check("S29 前置:分岔點有兩個", len(c.g("merge-base", "--all", "HEAD", "main").split()) == 2, "")
++    c.r("other.py", "A = 7", "A = 1")
++    c.r("run.sh", "echo 7", "echo 1")
++    c.c("兩邊都改回去")
++    r, p = c.freeze()
++    t = p.read_bytes()
++    check("S29 兩邊被改回去的都在材料裡", r.returncode == 0 and b"-A = 7" in t and b"-echo 7" in t, r.stderr[-300:] + t[-600:].decode())
++    st, files, _code = c.judge()
++    check("S29 還沒審 → 兩支都列", st == "redo" and set(files) == {"other.py", "run.sh"}, f"{st} {files}")
++    c.look(spec=p)
++    check("S29 看過這份 → 都看過", c.files() == "seen", str(c.judge()))
++
++
+ # ── 記通過 ──
+ 
+ @_cov_on
+ def t_cover_pass_blocks_all_tiers():
+     """[S10] 審過之後改一行,三個等級都擋下、不留痕,點名那支檔並給補看的指令;超過 10 支只列 10 支。"""
+     for tier in ("high", "standard", "light"):
+         c = _Cov(tier)
+         c.whole = tier == "high"
+         c.look()
+         _cov_ok(f"S10 {tier} 前置:沒改時記得過", c.passed())
+@@ -996,20 +1113,30 @@ def t_cover_untracked():
+     _cov_blocked("S42 其實是腳本的文字檔", c, c.passed(), "tool.txt")
+     c = _Cov()
+     c.look()
+     c.w("scratch.txt", "隨手記\n")
+     c.w("docs/kg-knowledge/Systems/新.md", "筆記\n")
+     c.w("governance/review-reports/code-x/more.md", "報告\n")
+     c.w("skip.py", "x = 1\n")
+     (c.root / ".git/info/exclude").write_text("skip.py\n", encoding="utf-8")
+     r = c.passed()
+     _cov_ok("S42 雜記、筆記、卷證、忽略清單裡的", r)
++    m, many, mine = c.m, [f"d/{i}.txt" for i in range(40000)], [f"m/{i}.py" for i in range(20000)]
++    keep = m._dirty_non_bookkeeping, m._review_loose
++    m._dirty_non_bookkeeping, m._review_loose = (lambda _r, untracked=False, review=False: mine + many if untracked else mine), (lambda _r, _f: True)
++    try:
++        t0 = time.process_time()
++        got = m._review_dirty(c.root)
++        used = time.process_time() - t0
++    finally:
++        m._dirty_non_bookkeeping, m._review_loose = keep
++    check("S42 四萬個雜記檔 → 兩秒內分完(逐一比對清單要十秒以上)", got == (mine, many) and used < 2, f"{used:.1f}s")
+     check("S42 雜記有點名", "scratch.txt" in r.stdout and "新.md" not in r.stdout, r.stdout[-600:])
+     c.r("app.py", "return 8\n", "return 80\n")
+     _r, _p = c.freeze()
+     check("S42 凍結時也提醒", "app.py" in _r.stdout and "scratch.txt" in _r.stdout, _r.stdout[-600:])
+ 
+ 
+ @_cov_on
+ def t_cover_no_ledger():
+     """[S43] 審查帳不在這個工作目錄:指名了迴圈、或專案裡有代碼審的卷證,標準與輕量也擋;從沒開過迴圈的照舊放行。"""
+     for tier in ("standard", "light"):
+@@ -1231,20 +1358,29 @@ def t_cover_next_light():
+ def t_cover_recheck_names_files():
+     """[S35] 重大問題修完又順手改別的檔 → 複看時一起點名。"""
+     c = _Cov()
+     c.look(sev="major", folded=1)
+     seen = c.head()
+     c.r("app.py", "return 8\n", "return 80\n")
+     c.edit("other.py", "A = 1", "A = 2")
+     r = c.next()
+     check("S35 loop next 點名修補與順手改的檔", all(x in r.stdout for x in ("plant-canary", "app.py", "other.py", f"--from {seen}")), r.stdout[-900:])
+     _cov_blocked("S35 記通過", c, c.passed(), "other.py", "重大問題")
++    c = _Cov()      # 重大問題只修在筆記裡:沒有要補看的程式,但修補還是要有人看
++    c.look(sev="major", folded=1)
++    seen = c.head()
++    c.w("docs/kg-knowledge/Systems/n.md", "修正說明\n")
++    c.c("只改筆記")
++    r = c.next()
++    check("S35 只修了筆記 → 凍上次看過之後的,不是整條分支", "plant-canary" in r.stdout and f"--from {seen}" in r.stdout, r.stdout[-900:])
++    r, p = c.freeze("--from", seen)
++    check("S35 那份材料看得到筆記的修補", r.returncode == 0 and "修正說明" in p.read_text(encoding="utf-8"), r.stderr[-300:])
+ 
+ 
+ @_cov_on
+ def t_cover_templates():
+     """[S33] 代碼審印的範本寫凍結的材料、不寫計劃筆記,補看輪帶 --tokens;設計審的範本與記號不變。"""
+     c = _Cov()
+     c.look(sev="minor", folded=1)
+     c.edit()
+     r = c.next()
+     check("S33 代碼審沒有計劃筆記字樣", "計劃節點" not in r.stdout and "凍結的整份材料" in r.stdout, r.stdout[-900:])
+@@ -1290,30 +1426,49 @@ def t_cover_record_needs_spec():
+     old = _Cov()
+     old.look(header=False, ts=_cov_iso(-3))
+     r = _cov_record(old, old.mats[0], rnd="r2")
+     check("S25 過渡期內舊材料 → 收下並提醒", r.returncode == 0 and "code-loop freeze" in r.stderr, r.stderr[-500:])
+     old = _Cov()
+     old.look(ts=_cov_iso(-3))
+     plain = old.mats[0].with_name("plain.patch")
+     plain.write_bytes(b"diff --git a/x b/x\n")
+     check("S25 用過新材料之後又記舊材料 → 拒收", _cov_record(old, plain, rnd="r2").returncode == 2, "")
+ 
++    old = _Cov()      # 很舊的迴圈:每一筆都沒有輪次、也沒定分級
++    _r, spec = old.freeze()
++    old.look(header=False, ts=_cov_iso(-3))
++    for k in ("round", "tier"):
++        old.rows[0].pop(k)
++    old.save()
++    hand = old.mats[0]
++    r = _cov_record(old, None, spec, rnd=None)
++    check("S25 沒有輪次的舊迴圈漏帶 --spec → 講得出來、不當掉", r.returncode == 2 and "code-loop freeze" in r.stderr and "Traceback" not in r.stderr, r.stderr[-500:])
++    r = _cov_record(old, hand, rnd=None)
++    check("S25 沒有輪次的舊迴圈過渡期內用舊材料 → 收下並提醒", r.returncode == 0 and "過渡期" in r.stderr, r.stderr[-500:])
++
++    for keep in (True, False):      # 最後一輪的材料讀不到時印的記帳範本:帳上沒有輪次就不帶,不然照抄會被「有的帶、有的不帶」擋
++        rows = [{k: v for k, v in dict(r, spec_path=None, tier="standard").items() if keep or k != "round"} for r in c.rows or [{"loop": c.loop, "round": "r1", "auditor": "s1-sonnet"}]]
++        got = "\n".join(c.m._review_cover_next_step(c.root, c.loop, rows, {"light": False, "rounds": 1}, c.loop, "x", "."))
++        check(f"S25 記帳範本跟著帳上的寫法(有輪次={keep})", ("--round r2" in got) == keep and "--round" in got or not keep and "--round" not in got, got[:500])
++
+     c = _Cov()      # 印出來的凍結指令照抄要走得通:手打的那份已經占了檔名
+     c.look()
+     seen = c.head()
+     c.edit()
+     plain = c.mats[0].with_name("r2-snapshot.patch")
+     plain.write_bytes(b"diff --git a/x b/x\n")
+     r = _cov_record(c, plain, rnd="r2")
+     cmd = next(x for x in r.stderr.splitlines() if "code-loop freeze --out" in x).split("lumos ", 1)[1].split()
+     check("S25 印的檔名沒被占用、帶看過的那一版", "--from" in cmd and seen in cmd and not (c.root / cmd[3]).exists(), " ".join(cmd))
+-    _cov_ok("S25 照抄凍結", c.cli(*cmd))
++    r = subprocess.run([sys.executable, GRAPHCTL, *cmd], capture_output=True, text=True, cwd=c.root / "guide")
++    _cov_ok("S25 在子資料夾裡照抄凍結", r)
++    check("S25 照抄凍的檔落在印的那個位置", (c.root / cmd[3]).exists(), " ".join(cmd))
+     check("S25 已經照抄凍好 → 再問一次印同一句", " ".join(cmd) in _cov_record(c, plain, rnd="r2").stderr, "")
+ 
+ 
+ @_cov_on
+ def t_cover_material_readable_downstream():
+     """[S37] 含 UTF-16 與 Big5 檔的材料:凍結、記帳(帶處置與引句)、處置閘、凍結判定、記通過整條走真的指令。"""
+     c = _Cov()
+     c.w("u.csproj", "<a>系統</a>\n".encode("utf-16"))
+     c.w("b5.cs", "// 中文\nint amount_total = 1;\n".encode("big5"))
+     c.c()
+@@ -1361,24 +1516,41 @@ def t_cover_record_cell():
+     (c.root / "app.py").chmod(0o755)      # 內容已經不同的檔再改權限:只有把模式算進指紋才看得出來
+     c.c()
+     d = cell()["content"]
+     c.c("帳本")
+     check("S17 改權限 → 不同", d not in (a["content"], b), "")
+     c.main(lambda: c.r("run.sh", "echo 1", "echo 2"))
+     e = cell()
+     check("S17 主線動了分支沒碰的檔 → 指紋相同、起點不同(所以兩個都要比)", e["base"] != a["base"] and e["content"] == d, str(e))
+     c.c("帳本")
+     c.main(lambda: c.r("app.py", "return 1\n", "return 111\n"))
++    c.c("帳本")
+     f = cell()
++    c.w("docs/kg-knowledge/Systems/n.md", "---\ntype: system\n---\n# n\n")
++    c.c("筆記")
++    check("S17 只改筆記 → 不用補看,但指紋不同", c.files() == "seen" and cell()["content"] != f["content"], "")
+     check("S17 主線動了分支也改過的檔 → 起點與指紋都不同", f["base"] != e["base"] and f["content"] != d, str(f))
+ 
+ 
++@_cov_on
++def t_cover_seat_names():
++    """[S8] 不算人數的席位用跟處置閘同一支認:帳上出現過的寫法都認得,資安照舊要整段相等。"""
++    m = _Cov().m
++    for want, names in ((None, ("架構對齊-sonnet", "架構對齊r2-sonnet", "架構對齊甲二-sonnet", "架構-codex", "arch-sonnet", "codex-architecture", "外家-codex", "外家codex",
++                                "外家備援-gemini", "外家否決2-codex", "外家finder-codex", "spec-conformance-sonnet")),
++                        ("security", ("資安-sonnet", "s4-資安-gpt-5.6-terra", "codex-security", "資安-架構對齊-closure-codex")),
++                        ("review", ("s1-sonnet", "正確性-sonnet", "search-sonnet", "通才-codex", "", None))):
++        for n in names:
++            check(f"S8 席名 {n} → {want}", m._review_cover_seat(n, False) == want, str(m._review_cover_seat(n, False)))
++    check("S8 處置閘認席照舊整段相等", not m._auditor_matches_slot("架構對齊r2-sonnet", "架構對齊") and not m._auditor_matches_slot("資安審-sonnet", "資安"), "")
++
++
+ def _cov_good_cell(**kw):
+     return {"v": 1, "base": "a" * 40, "content": "b" * 64, "round": "r1", "by": "review", "from": "mainline", "written_at": _cov_iso(), **kw}
+ 
+ 
+ def _cov_check_repo(d):
+     """高風險、題目都答好、沒有審查帳的小專案,記一筆通過 → 回 改那一格 的函式。"""
+     import json as _j
+     _make_high_tier_repo(d)
+     r = run_inproc("code-loop", "pass", "--note", "n", "--repo", d)
+     assert r.returncode == 0, r.stderr
+diff --git a/scripts/review_cover.py b/scripts/review_cover.py
+index a874984f38b00f53e3290c56db3306c6c5204814..9593691b6238735c768bbe81b59707546b931da6 100644
+--- a/scripts/review_cover.py
++++ b/scripts/review_cover.py
+@@ -9,29 +9,29 @@
+ 「看過之後只接主線」該有的樣子,再跟現在這版整棵樹比。不同的檔就是沒人看過。
+ 這支不匯入主程式:跑 git、讀卷證、認簿記檔、認程式檔、查主線都用主程式傳進來的 host。算不出來一律講原因,不當成看過。"""
+ import hashlib
+ import itertools
+ import re
+ import time
+ 
+ HEADER = b"# lumos-freeze v1 "
+ _HEADER_RE = re.compile(rb"# lumos-freeze v1 base=(-|[0-9a-f]{40,64}(?:,[0-9a-f]{40,64})*) from=(-|[0-9a-f]{40,64}) head=([0-9a-f]{40,64})"
+                         rb"(?: part=([0-9]{1,6})/([0-9]{1,6}) lines=([0-9]{1,9}))?")
+-BLOB_MAX = 1 << 20              # 非程式檔、git 又當成二進位的,超過這個大小就不讀內容,只列檔名
+-BATCH_BYTES = 32 << 20          # 判是不是文字時,一批最多讀進記憶體的量
++BLOB_MAX = 1 << 20              # git 當成二進位的檔,超過這個大小就只列檔名;程式檔例外:讀得出是文字就照印
++BATCH_BYTES = 32 << 20          # 判是不是文字時,一批最多讀進記憶體的量;比它還大的程式檔也不讀
+ PATHS = 500                     # 一次 git 最多點名幾支檔;屬於 v1 的產生規則,改了要加新版本
+ SPLIT_MIN, SPLIT_SAY = 200, 1800
+ BUDGET = 180                    # 一次判定或一次凍結最多幾秒
+ GIT_NEED = (2, 38)              # merge-tree --write-tree 從這一版開始有
+ REVIEW, SECURITY = "review", "security"     # 席位分類:算進人數的席、另外單獨算一次的席(高風險的資安)
+ _STAMP = {"GIT_AUTHOR_DATE": "@1 +0000", "GIT_COMMITTER_DATE": "@1 +0000"}
+-_BOMS = (b"\xff\xfe", b"\xfe\xff", b"\x00\x00\xfe\xff")
++_BOMS = ((b"\xff\xfe\0\0", "UTF-32"), (b"\0\0\xfe\xff", "UTF-32"), (b"\xff\xfe", "UTF-16"), (b"\xfe\xff", "UTF-16"))      # UTF-32 的開頭包含 UTF-16 的,要先比
+ 
+ 
+ class Stop(Exception):
+     """判不出,而且補看也解不了(git 太舊、逾時、認不出主線…)。code 對到 STOP_SAY。"""
+ 
+     def __init__(self, code, detail=""):
+         super().__init__(code, detail)
+         self.code, self.detail = code, detail
+ 
+ 
+@@ -44,36 +44,36 @@ def parse(material):
+     m = _HEADER_RE.fullmatch(material[:4096].split(b"\n", 1)[0])
+     if not m:
+         return None
+     base, frm, head = (x.decode() for x in m.group(1, 2, 3))
+     part = tuple(int(x) for x in m.group(4, 5, 6)) if m.group(4) else None
+     return ([] if base == "-" else base.split(",")), (None if frm == "-" else frm), head, part
+ 
+ 
+ def split(material, lines):
+     """把整份材料切成每包約 lines 行。每包第一行抄材料的第一行再加「第幾包」;從一支檔中間切開時重複檔頭與 @@ 那一行。"""
+-    top, *body = material.split(b"\n")
++    top, *body = material.removesuffix(b"\n").split(b"\n")
+     packs, cur, head, hunk = [], [], [], None
+     for x in body:
+         new_file = x.startswith(b"diff --git ")
+         if new_file:
+             head, hunk = [], None
+         elif x.startswith(b"@@"):
+             hunk = x
+         if len(cur) >= lines:
+             packs.append(cur)
+             cur = [] if new_file else head + ([hunk] if hunk is not None and not x.startswith(b"@@") else [])
+         if hunk is None:
+             head.append(x)
+         cur.append(x)
+     packs.append(cur)
+-    return [b"%s part=%d/%d lines=%d\n" % (top, i, len(packs), lines) + b"\n".join(p) for i, p in enumerate(packs, 1)]
++    return [b"%s part=%d/%d lines=%d\n" % (top, i, len(packs), lines) + b"\n".join(p) + b"\n" for i, p in enumerate(packs, 1)]
+ 
+ 
+ def sha256(data):
+     return hashlib.sha256(data).hexdigest()
+ 
+ 
+ class Tree:
+     """一個 repo 的 git 查詢:同一次指令裡問過的不重問,全部共用一個截止時間。"""
+ 
+     def __init__(self, host, budget=BUDGET):
+@@ -167,31 +167,33 @@ class Tree:
+             changed = self.raw(left, head)
+             hit = [f for f in rest if f in changed]
+             if hit:
+                 out.append((left, hit))
+                 rest = [f for f in rest if f not in changed]
+         return out
+ 
+     # ── 產生材料 ──
+ 
+     def material(self, bases, frm, head):
+-        """→ (材料位元組, 只看得到「有變」的檔, 要轉檔才好讀的檔)。同樣三個輸入一定產出同樣的位元組。
++        """→ (材料位元組, 只看得到「有變」的檔, 要轉檔才好讀的 [(檔, 這一版的編碼;刪掉了是空字串)])。同樣三個輸入一定產出同樣的位元組。
++        整份(frm 是 None)而分岔點不只一個時,先把它們合起來當左邊:只跟其中一個比,把另一邊的內容改回去會看不到。
+         工具自己寫的帳本與判定檔不印:判定本來就略過它們,補看的小改動會被它們淹掉。"""
+-        left, clash = self.expected(bases, frm) if frm else (bases[0], set())
++        near = frm or bases[0]
++        left, clash = self.expected(bases, near)
+         parts, opaque, wide = [], [], []
+         changes = self.raw(left, head)
+         in_box = {f: v for f, v in changes.items() if f.startswith(self.host.evidence_dir)}
+         box = sorted(set(in_box) - self.skipped(left, head, in_box) - clash)
+         main = [f for f in changes if f not in in_box and f not in clash and not self.host.is_record(f)]
+         self._print(parts, opaque, wide, left, head, main, whole=clash)
+         self._print(parts, opaque, wide, left, head, box)
+-        for side, files in self.clash_sides(bases, frm, head, clash) if frm else ():
++        for side, files in self.clash_sides(bases, near, head, clash):
+             files = [f for f in files if not self.host.is_record(f)]
+             ch = {f: self.raw(side, head)[f] for f in files}
+             drop = self.skipped(side, head, {f: v for f, v in ch.items() if f.startswith(self.host.evidence_dir)})
+             self._print(parts, opaque, wide, side, head, [f for f in files if f not in drop])
+         text = b"".join(parts).decode("utf-8", "backslashreplace").encode("utf-8").replace(b"\0", b"\\x00")
+         top = f"# lumos-freeze v1 base={','.join(bases) or '-'} from={frm or '-'} head={head}\n".encode()
+         return top + text, sorted(set(opaque)), sorted(set(wide))
+ 
+     def _print(self, parts, opaque, wide, left, head, files, whole=None):
+         """印 files 的差異。whole 給了就是「整棵樹扣掉卷證與 whole」,那一段偵測改名;要扣的太多就改成逐檔點名、不偵測改名。"""
+@@ -208,77 +210,83 @@ class Tree:
+                                   *[":(top,exclude,literal)" + f for f in drop]).stdout)
+             shown = []
+         else:
+             shown = sorted(set(files) - set(hidden))
+         for names, text in ((shown, ("--text",)), (sorted(hidden), ())):
+             for i in range(0, len(names), PATHS):
+                 parts.append(self.git("diff", "--no-ext-diff", "--no-textconv", *self.host.diff_args, *text, "--no-renames", left, head, "--",
+                                       *[lit + f for f in names[i:i + PATHS]]).stdout)
+ 
+     def _opaque(self, left, head, files, whole):
+-        """→ (真的二進位檔, UTF-16 或 UTF-32 的檔)。git 當成二進位的才看內容:是程式檔、有寬字元記號、或去掉空字元就是 UTF-8 的照印。
++        """→ (只列檔名的檔, [(UTF-16 或 UTF-32 的檔, 這一版的編碼)])。git 當成二進位的才看內容:有寬字元記號、去掉空字元就是 UTF-8 的照印;
++        程式檔就算解不開也照印。很大又不是文字的一律只列檔名,不管副檔名:影片也有叫 .ts 的,整份印出來沒有人審得完。
+         不看屬性檔怎麼標:標一行就能把文字檔藏起來。"""
+         marked = self._marked(left, head, files, whole)
+         if not marked:
+             return [], []
+         changes = self.raw(left, head)
+         oids = {f: [o for o in changes[f][2:4] if o.strip("0")] for f in marked}
+-        kind = self._kinds(list(dict.fromkeys(o for f in marked for o in oids[f])))
++        code = {f for f in marked if self.host.is_code(f)}
++        kind = self._kinds(list(dict.fromkeys(o for f in marked for o in oids[f])), {o for f in code for o in oids[f]})
+         hidden, wide = [], []
+         for f in marked:
+-            kinds = [kind.get(o, "big") for o in oids[f]]
+-            if "wide" in kinds:
+-                wide.append(f)
+-            elif not self.host.is_code(f) and ("big" in kinds or "text" not in kinds):
++            kinds = [kind[o][0] for o in oids[f]]
++            coded = any(k.startswith("UTF-") for k in kinds)
++            if coded:
++                now = kinds[-1] if changes[f][3].strip("0") else ""
++                wide.append((f, now if now.startswith("UTF-") else ""))
++            if any(big and k != "text" for k, big in (kind[o] for o in oids[f])) or not (coded or f in code or "text" in kinds):
+                 hidden.append(f)
+         return hidden, wide
+ 
+     def _marked(self, left, head, files, whole):
+         """files 裡 git 當成二進位的。"""
+         spec = [":(top)", f":(top,exclude){self.host.evidence_dir}"]
+         jobs = [spec] if whole else [[":(top,literal)" + f for f in files[i:i + PATHS]] for i in range(0, len(files), PATHS)]
+         want, marked = set(files), []
+         for job in jobs:
+             out = self.git("diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--no-relative", "-O/dev/null", "--numstat", "-z",
+                            "--no-renames", left, head, "--", *job).stdout
+             names = (self.host.path(x[4:]) for x in out.split(b"\0") if x.startswith(b"-\t-\t"))
+             marked += [f for f in names if f in want]
+         return marked
+ 
+-    def _kinds(self, asked):
+-        """內容編號 → "wide"/"text"/"bin";太大的不讀、不在回傳裡。分批讀,一批合計有上限。"""
++    def _kinds(self, asked, code):
++        """內容編號 → ("UTF-16"/"UTF-32"/"text"/"bin", 是不是超過 BLOB_MAX)。太大的不讀、當成 bin;code(程式檔的內容)讀到一批的上限為止。
++        分批讀,一批合計有上限。"""
+         sizes = self.host.sizes(asked, self.deadline)
+         if sizes is None:
+             raise Stop("timeout", "git cat-file")
+         size = dict(zip(asked, sizes))
++        out = {o: ("bin", (size[o] or 0) > BLOB_MAX) for o in asked}
+         batches, total = [[]], 0
+         for o in asked:
+             n = size[o] or 0
+-            if n > BLOB_MAX:
++            if n > (BATCH_BYTES if o in code else BLOB_MAX):
+                 continue
+             if batches[-1] and total + n > BATCH_BYTES:
+                 batches.append([])
+                 total = 0
+             batches[-1].append(o)
+             total += n
+-        out = {}
+         for batch in filter(None, batches):
+             got = self.host.blobs(batch, [size[o] for o in batch], self.deadline)
+             if got is None:
+                 raise Stop("timeout", "git cat-file")
+-            out.update((o, _kind(raw)) for o, raw in zip(batch, got) if raw is not None)
++            out.update((o, (_kind(raw), out[o][1])) for o, raw in zip(batch, got) if raw is not None)
+         return out
+ 
+ 
+ def _kind(raw):
+-    if raw.startswith(_BOMS):
+-        return "wide"
++    enc = next((name for mark, name in _BOMS if raw.startswith(mark)), None)
++    if enc:
++        return enc
+     if raw.lstrip(b"\xef\xbb\xbf \t\r\f\v").startswith(b"#!"):
+         return "text"
+     try:
+         raw.replace(b"\0", b"").decode("utf-8")
+     except UnicodeDecodeError:
+         return "bin"
+     return "text"
+ 
+ 
+ # ── 凍結 ──
+@@ -289,59 +297,65 @@ def freeze(tree, frm=None, base=None):
+         raise Refuse("--from 與 --base 只能給一個:補看用 --from,整份用 --base")
+     head = tree.commit("HEAD")
+     if not head:
+         raise Refuse("這個 repo 還沒有提交")
+     mains = tree.host.mainlines(tree.deadline)
+     now = tree.bases(head, mains)
+     if frm:
+         seen = _seen(tree, frm, head)
+         out = tree.material([b for b in now if not tree.ancestor(b, seen)], seen, head)
+     else:
+-        out = tree.material([_start(tree, base, head, mains, now)], None, head)
++        out = tree.material(_start(tree, base, head, mains, now), None, head)
+     if b"\n" not in out[0].rstrip(b"\n"):
+         raise Refuse("沒有任何改動要看,不用凍")
+     return out
+ 
+ 
+ def _seen(tree, frm, head):
+     """--from → 看過的那個提交。"""
+     seen = tree.commit(frm)
+     if not seen:
+         raise Refuse(f"--from 的提交 {frm} 不在這個 repo 裡(可能被 git 清掉了):改凍整份,不帶 --from")
+     if seen == head:
+         raise Refuse("--from 就是現在這一版,看過之後沒有新的提交,不用再凍")
+     return seen
+ 
+ 
+ def _start(tree, base, head, mains, now):
+-    """整份材料的起點:人給的 --base,或分岔點。"""
++    """整份材料的起點(清單):有分岔點就是全部的分岔點,沒有才用人給的 --base。"""
++    if now:
++        if base:
++            _check_base(tree, base, head, now)
++        return now
+     if base == "root":
+-        return tree.host.empty_tree()
++        return [tree.host.empty_tree()]
+     if base:
+-        return _given(tree, base, head, now)
+-    if now:
+-        return tree.host.pick_base(now, tree.deadline)
++        start = _check_base(tree, base, head, now)
++        if not tree.vouched(start, head):
++            raise Refuse(f"--base 之前還有提交沒記過通過或略過,從這裡凍的話那些改動沒有人看:改給 --base {tree.recorded(start) or 'root'}")
++        return [start]
+     why = "這一版已經在主線上,算不出起點" if any(tree.ancestor(head, m) for m in mains) else "算不出這條分支從哪裡開始"
+     raise Refuse(why + ":自己給 --base <這次工作開始前的提交>,從第一個提交開始就給 --base root")
+ 
+ 
+-def _given(tree, base, head, now):
+-    """--base → 那個提交;不在、不是祖先、比分岔點晚都拒絕。"""
++def _check_base(tree, base, head, now):
++    """--base → 那個提交;不在、不是祖先、有分岔點可比而它不是分岔點都拒絕。"""
++    early = "這條分支算得出分岔點,拿掉 --base 就好:從更早的地方比,刪掉或改回主線的內容會看不出來"
++    if base == "root":
++        raise Refuse(early)
+     start = tree.commit(base)
+     if not start:
+         raise Refuse(f"--base 的提交 {base} 不在這個 repo 裡")
+     if start == head or not tree.ancestor(start, head):
+         raise Refuse("--base 要是現在這一版之前的提交")
+-    if now and not any(tree.ancestor(start, b) for b in now):
+-        raise Refuse("--base 比這條分支的分岔點晚,只凍得到後半段。" + SPLIT_STEP)
+-    if not now and not tree.vouched(start, head):
+-        raise Refuse(f"--base 之前還有提交沒記過通過或略過,從這裡凍的話那些改動沒有人看:改給 --base {tree.recorded(start) or 'root'}")
++    if now and start not in now:
++        raise Refuse("(比分岔點早)" + early if any(tree.ancestor(start, b) for b in now) else "--base 比這條分支的分岔點晚,只凍得到後半段。" + SPLIT_STEP)
+     return start
+ 
+ 
+ SPLIT_STEP = f"大改動不能一段一輪分開審:改用同一輪切包 --split {SPLIT_SAY},每包派給不同席"
+ 
+ 
+ # ── 判定 ──
+ 
+ class Result:
+     """state:seen 都看過/unseen 有沒人看過的檔/redo 判不出、重凍整份補看一輪解得了/stop 判不出、補看解不了。還沒提交由呼叫端先擋。"""
+@@ -421,21 +435,21 @@ class Judge:
+     def _stands(self, i, role, memo):
+         raw, head = self.load(i)
+         if raw is None:
+             return False, head, False, None
+         if not self.complete(i, raw, role):
+             return False, "partial", False, None
+         bases, frm, seen, _part = head
+         tree, empty = self.tree, self.tree.host.empty_tree()
+         if any(x != empty and not tree.commit(x) for x in (*bases, *([frm] if frm else ()), seen)):
+             return False, "gone", False, None
+-        out = self._chained(i, role, memo, bases, frm) if frm else self._based(bases[0], empty)
++        out = self._chained(i, role, memo, bases, frm) if frm else self._based(bases, empty)
+         if not out[0]:
+             return out
+         if i not in self._regen:
+             self.regenerated += 1
+             again, hidden, _wide = tree.material(bases, frm, seen)
+             self._regen[i] = again == raw
+             self.opaque.update(hidden)
+         return out if self._regen[i] else (False, "regen", False, None)
+ 
+     def _chained(self, i, role, memo, bases, frm):
+@@ -443,27 +457,29 @@ class Judge:
+         if not all(any(self.tree.ancestor(b, m) for m in self.mains) for b in bases):
+             return False, "not-mainline", False, None
+         for j in range(i - 1, -1, -1):
+             h = self.load(j)
+             if h[0] is not None and h[1][2] == frm:
+                 prev = self.stands(j, role, memo)
+                 if prev[0]:
+                     return prev
+         return False, "gap", False, None
+ 
+-    def _based(self, base, empty):
+-        """整份:起點不能比現在的分岔點晚;沒有分岔點可比時,起點之前要有通過或略過的紀錄。"""
+-        if base == empty:
+-            return True, "", False, empty
++    def _based(self, bases, empty):
++        """整份:起點不能比現在的分岔點晚,也不能是第一個提交(比不出刪掉了主線的什麼);沒有分岔點可比時,起點之前要有通過或略過的紀錄。
++        比現在的分岔點早不擋:凍的當時還沒接新主線,或疊在上面的那條分支後來先合進去了。"""
++        if bases == [empty]:
++            return (False, "root-base", False, None) if self.now else (True, "", False, empty)
+         if not self.now:
+-            return (True, "", True, base) if self.tree.vouched(base, self.head) else (False, "unvouched", False, None)
+-        return (True, "", False, base) if any(self.tree.ancestor(base, b) for b in self.now) else (False, "late-base", False, None)
++            return (True, "", True, bases[0]) if self.tree.vouched(bases[0], self.head) else (False, "unvouched", False, None)
++        ok = all(any(self.tree.ancestor(b, n) for n in self.now) for b in bases)
++        return (True, "", False, bases[0]) if ok else (False, "late-base", False, None)
+ 
+     def since(self, seen):
+         """看過 seen 之後,沒人看過的檔 → {路徑: "changed" 又改了/"clash" 接主線時撞到}。"""
+         tree = self.tree
+         exp, clash = tree.expected(self.now, seen)
+         changes = tree.raw(exp, self.head)
+         out = {f: "changed" for f in set(changes) - clash - tree.skipped(exp, self.head, changes)}
+         for left, files in tree.clash_sides(self.now, seen, self.head, clash):
+             ch = {f: tree.raw(left, self.head)[f] for f in files}
+             out.update((f, "clash") for f in set(ch) - tree.skipped(left, self.head, ch))
+@@ -492,26 +508,27 @@ class Judge:
+             res.given, res.root = res.given or given, res.root or root
+             for f, w in self.since(seen).items():
+                 res.files.setdefault(f, w)
+         res.state, res.opaque = "unseen" if res.files else "seen", sorted(self.opaque)
+         return res
+ 
+     def _whole(self, res):
+         """沒有一輪算數:整條分支改到的檔都當成沒人看過;少派了哪幾包也講。"""
+         tree, last = self.tree, len(self.rounds) - 1
+         if self.now:
+-            start = tree.host.pick_base(self.now, tree.deadline)
++            files = self.since(self.now[0])
+         else:
+             near = tree.recorded(self.head + "^") if tree.commit(self.head + "^") else None
+             res.start, start = near or "root", near or tree.host.empty_tree()
+-        changes = tree.raw(start, self.head)
+-        res.files = dict.fromkeys(set(changes) - tree.skipped(start, self.head, changes), "none")
++            changes = tree.raw(start, self.head)
++            files = set(changes) - tree.skipped(start, self.head, changes)
++        res.files = dict.fromkeys(files, "none")
+         if res.code == "partial" and (last, res.detail) in self.short:
+             res.short = (self.rounds[last]["id"], *self.short[last, res.detail])
+         return res
+ 
+ 
+ def oldest_seen(res):
+     """補看要從哪一版接:兩種席各自看過的版本裡較早的那個。"""
+     return min(res.seen.values())[1] if res.seen else None
+ 
+ 
+@@ -543,38 +560,39 @@ def decide(fr, res, accept, light_full=False):
+         return fr
+     over = light_full if fr.get("light") else fr["cap"] is not None and fr["rounds"] > fr["cap"]
+     if over and not (accept and accept[0] == "extra-round"):
+         return dict(fr, verdict="needs-decision", why="cover")
+     return dict(fr, verdict="recheck", why="cover")
+ 
+ 
+ # ── 給人看的句子 ──
+ 
+ STOP_SAY = {      # 判不出、補看也解不了:(哪裡出事, 怎麼修)
+-    "git-old": ("這條分支接過新的主線,git {detail} 太舊,算不出接完該長怎樣", "把 git 升到 2.38 以上再跑一次"),
++    "git-old": ("這條分支接過新的主線,git {detail} 太舊,算不出接完該長怎樣", f"把 git 升到 {GIT_NEED[0]}.{GIT_NEED[1]} 以上再跑一次"),
+     "timeout": ("git 跑太久或跑不起來({detail})", "電腦比較閒的時候再跑一次;再逾時就用整份重新凍結審一輪(不帶 --from),判定只需要算那一輪"),
+     "no-mainline": ("有遠端分支,但認不出哪一條是主線", "跑 git remote set-head origin -a(遠端不叫 origin 就換成它的名字)再跑一次"),
+     "shallow": ("這份 repo 只抓了最近的歷史,往前查不到", "跑 git fetch --unshallow 抓回完整歷史再跑一次"),
+     "git": ("git 做不下去({detail})", "照 git 的訊息修好(權限、磁碟空間、壞掉的物件)再跑一次"),
+     "gov": ("治理帳讀不到,看不出起點之前有沒有審過", "修好治理帳(docs/.governance-log.jsonl 與 docs/.ledger/governance/;有版控就對照上一版)再跑一次"),
+     "not-code": ("迴圈編號不是 code- 開頭,不是代碼審迴圈,看不出審的是哪一版程式", "換一個 code- 開頭的新編號開代碼審"),
+ }
+ REDO_SAY = {      # 判不出,重凍整份補看一輪就解得了
+     "none": "還沒有任何一輪審查",
+     "no-header": "材料不是用 lumos code-loop freeze 凍的,看不出審的是哪一版",
+     "missing": "審查紀錄沒帶材料,或材料檔已經讀不到",
+     "changed": "材料檔的內容跟記帳時不一樣了",
+     "mixed": "同一輪的席位記了不同的材料",
+     "part": "審查紀錄的 --spec 填的是其中一包,不是整份材料",
+     "partial": "有一部分材料沒有派給算人數的席(少派一包、手切的包,或只派了別種席)",
+     "gone": "審過的那個提交已經不在這個 repo 裡",
+     "late-base": "材料只凍了分支的後半段",
++    "root-base": "材料是從第一個提交算起的,看不出刪掉或改回了主線的哪些內容",
+     "unvouched": "材料的起點是人給的,起點之前還有提交沒記過通過或略過",
+     "not-mainline": "材料裡合進來的不是主線",
+     "gap": "往前接不到前一輪:中間有一段沒有人看完整",
+     "regen": "照材料第一行重新產生,內容跟記帳的材料不一樣(材料改過,或 git 換了版本)",
+ }
+ _SEGMENT = ("partial", "late-base")      # 看起來像「一段一輪」的兩種,都要講改用同一輪切包
+ _ROLE_SAY = {REVIEW: "一般審查席", SECURITY: "資安席"}
+ _FILE_SAY = {"changed": "看過之後又改了", "clash": "接主線時撞到"}
+ LIST_MAX = 10
+ ACCEPT_SAY = "補看只找到小問題時,可以附理由接受、不改程式就結束;改了就要再看一次"
+@@ -597,28 +615,31 @@ def unseen_say(res, clean):
+             out.append(f"材料切成 {total} 包,第 {which} 包沒有派給算人數的席" + (
+                 "" if rid.startswith("__") else f":各補派一席,用同一個輪次號 {rid}、同一份 --spec 補記,就不用整份重凍"))
+         out += [f"這條分支改到的 {len(res.files)} 支檔都先當成沒人看過"] if res.files else []
+     else:
+         out = [f"有 {len(res.files)} 支檔最後的樣子沒有審查員看過"]
+     names = sorted(res.files)
+     out += [f"  - {clean(f)}" + (f"({_FILE_SAY[res.files[f]]})" if res.files[f] in _FILE_SAY else "") for f in names[:LIST_MAX]]
+     return out + ([f"  …只列前 {LIST_MAX} 支,共 {len(names)} 支"] if len(names) > LIST_MAX else [])
+ 
+ 
+-def freeze_cmd(res, out):
+-    """補看要用的凍結指令(照抄就走得通)。out 是已經加過引號的檔名;res 是 None 代表判定跑不起來。"""
+-    cmd = f"lumos code-loop freeze --out {out}"
+-    if res is None:
+-        return cmd
+-    if res.state == "unseen":
+-        return f"{cmd} --from {oldest_seen(res)}"
+-    return cmd + (f" --base {res.start}" if res.start else "")
++def freeze_from(res, head):
++    """補看要從哪一版接;要重凍整份、或看過之後還沒有新的提交就回 None。"""
++    seen = oldest_seen(res) if res is not None and res.state in ("seen", "unseen") else None
++    return seen if seen != head else None
++
++
++def freeze_cmd(res, head, out, repo):
++    """補看要用的凍結指令(在哪個資料夾照抄都走得通)。out、repo 是已經加過引號的;res 是 None 代表判定跑不起來。"""
++    frm = freeze_from(res, head)
++    start = "" if res is None or frm else res.start
++    return f"lumos code-loop freeze --out {out} --repo {repo}" + (f" --from {frm}" if frm else f" --base {start}" if start else "")
+ 
+ 
+ # ── 過渡 ──
+ 
+ def grace(since, now, starts, days):
+     """生效日前開始、而且還在過渡期內(還要沒有一輪用過新材料,見 Judge.no_header)。時間都是秒;starts 裡有 None(讀不動)就當新的。"""
+     return bool(starts) and None not in starts and min(starts) < since <= now < since + days * 86400
+ 
+ 
+ # ── 補看的統計 ──
+diff --git a/skills/lumos-code-loop/freeze.md b/skills/lumos-code-loop/freeze.md
+index 59c7e353345e6a63e8d5790c41cc195201862838..ec2819d7769e2b39742021ed783a28603d7856eb 100644
+--- a/skills/lumos-code-loop/freeze.md
++++ b/skills/lumos-code-loop/freeze.md
+@@ -1,19 +1,19 @@
+ # 凍結材料與派審前檢查(lumos-code-loop 的一章)
+ 
+ 每一輪派審查員之前讀(第 1 步)。入口與其他章的目錄在 `SKILL.md`。
+ 
+ 1. **凍結材料**:`lumos code-loop freeze --out governance/review-reports/<編號>/rN-snapshot.patch`。一律用這支產,不手打 `git diff`:材料第一行寫著它是哪個提交的內容,記通過時靠它看出「審過之後有沒有又改」,手打的沒有那一行、記帳會被拒收([[Projects/記通過認看過的內容_計劃]])。
+    - 第一輪不帶參數,凍整條分支;第二輪起帶 `--from <上次看過的提交>`,只給上次看過之後多出來的改動(接主線帶來的不會混進來),`loop next` 會把整條指令印好。
+    - 超過 1800 行加 `--split 1800`:切成幾包,每一包派給一席算人數的席,資安席照舊看整份。**不能切成一段一輪**(先審前半、下一輪審後半),工具會拒絕;手切的包也不算看過。
+-   - 本機算不出起點(沒有遠端、直接在主線上工作)就自己給 `--base <上次記過通過或略過的提交>`;從沒記過就給 `--base root`,從第一個提交看起。起點之前有沒人審過的提交會被拒絕,訊息會印該用哪個起點。
+-   - 卷證資料夾自動排除,但夾在裡面的程式檔會自己放進材料;圖檔這類只列檔名的、UTF-16 要轉檔才好讀的,印出來的提醒照抄進派工詞。
++   - 本機算不出起點(沒有遠端、直接在主線上工作)就自己給 `--base <上次記過通過或略過的提交>`;從沒記過就給 `--base root`,從第一個提交看起。起點之前有沒人審過的提交會被拒絕,訊息會印該用哪個起點。算得出起點的分支不用給 `--base`,給更早的會被拒絕:刪掉或改回主線的內容會看不出來。
++   - 卷證資料夾自動排除,但夾在裡面的程式、捷徑與認不得副檔名的檔會自己放進材料(認得的紀錄格式才略過);圖檔這類或太大而只列檔名的、UTF-16 要轉檔才好讀的,印出來的提醒照抄進派工詞。
+    - 已經長大的舊輪快照見 `old-snapshots.md`。
+    凍結前先把手上的改動與新檔提交,跟這次無關的新檔寫進 `.git/info/exclude`:還沒加進版控的新檔材料裡沒有,記通過時會擋(純文字雜記只提醒)(之後修正關卡拿這個提交當「修正前」)。凍結材料的同時背景跑 `lumos evidence-pack <base>..<head 完整提交編號> --out governance/review-reports/<編號>/rN-evidence.json`(範圍一律是分岔點到這一版,補看輪也一樣),把它印的 `LUMOS-EVIDENCE:` 那一行原樣貼進每一席的派工詞,派工掛鉤會把證據包段放在派工附加內容最前面([[Systems/證據包]]);Codex 編排第一版不附。
+    **首輪派審前先自己變異**:新功能第一次凍結材料之前,編排者對這次新寫的判斷函式逐條分支在複本上改壞一處(條件反過來、邊界差一、回傳值換掉)跑相關測試,沒翻紅的那條補斷言;介面測試的假輸入照真實輸出的形狀造(抓一次真輸出當樣本),不要用手寫的簡化形狀——這兩類漏洞留到審查席才抓,每條都多花一輪。改動讓某個產物檔變大一個數量級以上(例:幾十 MB 變成 GB 級)時,首輪派審前先寫明它的保存與清理規則:誰刪、什麼時候刪、有沒有被別處引用;有引用者(收據、索引)就照「年紀到了而且沒被引用」才刪,讀引用時只把「不存在、不是目錄」當成沒有,其他讀不到一律判不出、這次不刪;改了保留規則就搜所有描述它的說法一次改齊。席位點到的容量問題不用「寫進說明要人自己刪」放行。新功能會吃到超大輸入時,上限首輪就要設好,做法見 `fix.md` 的「補防護工具先找既有」那一段。
+    **靠別的工具的報告判成敗的閘,首輪前先問「報告看不到什麼」**:新功能是「讀外部工具交的報告來判乾淨或擋下」(編譯器的 SARIF、測試報告、掃描結果)時,第一次凍結材料之前,編排者先列出那個工具有哪些失敗不會寫進那份報告(工具自己起不來、上游步驟先失敗、整批都沒跑到),每一種用真工具實跑一次,確認閘不會判成乾淨;判成敗的依據優先用工具自己的離開碼與錯誤清單,報告只拿來列細節——只憑「有交報告」推斷「有跑成功」,每輪都會從另一種看不到的失敗被打穿。
+    **連兩輪測試缺口就機械式改壞一遍**:同一個迴圈連兩輪都有「改壞了測試照綠」的 major 時,下一次修補由實作者對這次新增的判斷函式有系統地逐行改壞(比較運算子換鄰居、常數加減一、條件反轉、刪一行陳述、正則改寬改窄;另加三類:`and`/`or` 拿掉其中一個運算元、`if` 條件的子句逐個拿掉;命令的離開碼與擋放行決定對調或多加一個條件;正則字元類拿掉一個字元、拿掉看得見過濾——這三類是本專案自訂的;最接近的現成運算子是 Stryker ConditionalExpression(整個條件換成常數)、LogicalOperator(且或對調)與 PIT RemoveConditionals(整個比較條件換掉),都不拿掉單邊運算元),每個擋或放行的分支都要有正向與反向案例;存活落在碰不到的分支(輸入在上游已規整或已丟例外)時刪掉那段程式,不補測試也不只寫等價理由——修補新寫輔助函式處理全形、超長這類怪輸入前,先查上游是否已處理(範圍回指代碼審 r6:新寫的排序鍵換半形那步碰不到,被報成測試缺口),每處跑相關測試,交出殺掉與存活的統計表並補齊存活、等價的寫理由,不再只補席位點名的那幾處——席位手挑每輪挑到新的,不會收斂。變異補測試的修補只要又刪改了程式(刪掉「多餘寫法」、拆函式、改判法),交回前要對這些行的修補前後差異再跑一次變異,統計表以最後一次程式改動之後那次為準——在修補前的程式上量的數字不算(同一迴圈 r4 的 3 條 major 有 2 條落在修補後刪改的行)。
+    **先表態**(收尾順序第 4 步,見 `finish.md`〈收尾順序〉;`skip` 也要先表態):`lumos pitfalls --diff <merge-base>..HEAD --dispositions-template --carry > /tmp/disp.json`,把 status 留空的題填成:
+    - `satisfied`(附 `evidence`:`path:line` 或 `test:<名>`;帶 test_evidence_only 的題只收 `test:<名>`,目前是 C# 流程證據四題 `cs-dedupe`、`cs-compensate`、`cs-comprerun`、`cs-timeoutdone` 與對帳兩題 `cs-ledger`、`cs-recon`,tension 選 suggested 同樣只收測試)
+    - `na`(附 `reason`,≥10 個中文字)
+    - `todo`(附 `issue: Issues/<名>` 與 `reason`)
+    - `tension`:這題的做法跟鄰居不同(刻意沿用既有寫法、或刻意改用建議做法),不要塞進 `na`;附 `chosen`(existing|suggested)、`existing`(既有寫法的 `path:line` 清單,1–20 項)、`hazard`(隱患)、`suggestion`(建議改法),選 suggested 再附 `evidence`。pitfalls 印了「可能撞」、或樣板那題帶 `hint`,就是在提醒你考慮這個值。合法的 tension 不擋,`check` 印成 ⚠ 讓人裁([[Projects/兩席相反時端出張力_計劃]])。
+diff --git a/skills/lumos-design-loop/templates.md b/skills/lumos-design-loop/templates.md
+index 0616ba92179c8f2638203a6b2bde292911665241..4efce44504a74f13a3e4b9098a8cb2cacd7e59c1 100644
+--- a/skills/lumos-design-loop/templates.md
++++ b/skills/lumos-design-loop/templates.md
+@@ -229,35 +229,35 @@ severity 判準（major＝會做出錯的行為、破壞合約或損壞資料；
+    - 中間點可用暫時本機提交；推前仍按一功能一提交整理，最後可一起PR，不因此增加輪數。壓提交或換基底後按原規則重新固定派工版本與留痕，歷史中間結果不可挪成新版本通過。新席從完整改動核對作者分類，不以分類排除檔案。
+    - **高風險保留案例驗抓錯能力**：同根因反覆修補、共用邊界被改或懷疑保留斷言只報綠時，挑一項有需求／合約或已確認行為來源的相關小錯誤，記觸發與選擇理由；不每輪遍歷全程式。執行前查核實際端點斷線／替身、測試身分與可重置夾具，記非敏感證據；worktree只隔離檔案，不隔離資料庫／服務。無法安全隔離就不執行、記未判定。只在隔離副本套錯誤，錯誤版不作產品提交。
+    - 沿第6步固定完整產品與測試來源、輸入／預期／環境、實際載入證據及原文→改文指紋；固定可控亂數、時間、順序，每次重置等同夾具狀態，預先安排原版綠→錯誤版目標行為斷言紅→還原原版綠，還原後驗載入／快取，任一步不成立就未判定，不反覆重跑洗綠。語法、載入／收集失敗、超時、未跑、不穩定或無關紅燈不算有效偵測。等價／無效錯誤或未到達路徑記不適用／未判定；相關錯誤仍綠只證此案例未偵測此錯誤，不指控產品已壞或全套無效。補案例／斷言後用同一錯誤再驗上述對照，保留原結果。
+    - 有真實既有合約／配方才沿既有 `guard kill` 入口；逐筆核對版本、配方ID、測試來源、狀態、weak與真正斷言，總rc或killed標記不能代替。weak=true一律不算本次有效偵測，記原因、排除弱因後固定重驗；未提交筆記的試跑仍非正式背書。真正失敗內容取既有runner原始報告／必要完整節錄，記來源與逐筆綁定；只有截斷摘要、原始報告取不到就未判定。已有人工probe另按第6步記實際版本與錯誤，不挪為原配方執行或合約背書，不反推新合約、不新建執行器。命令與輸出只保留必要非敏感內容，保存前遮罩秘密／個資並記範圍；不能安全保留可核對證據就未判定。這只回答所驗版本與小錯誤，未證無其他回歸，不改既有閘或輪數。
+    - 新席取得待驗行為、案例與來源，不讀上輪席報告或作者因果結論；獨立核對選例是否足夠，可補案例。編排者的配對不限制新席範圍，材料仍計入原1800行總量，完整改動與上下文不被案例清單取代。
+ 
+ 1. **固定兩端**：起點取上一輪派工單的 `base_commit`；終點取修補已提交後的完整提交碼。上一輪已跑 fix-check 時，用它 JSON 結果的 `base`、`head` 核對這兩端，並保留結果檔。但派工單與修正紀錄可能共用錯誤起點，兩者一致不是獨立證明；另核對上一輪凍結快照的生成範圍／版本留痕，確認起點是那一輪實際被審的提交，必要時以固定範圍重生審材核對內容（重生時用第 2 步同一組排除卷證資料夾的路徑規格）。只對上檔名、快照SHA或兩份相同base不算完成。缺少可核對的版本來源時，binding 記 `before_provenance: undetermined`、保留原因與所比較的兩個實際提交，不稱已確認修前版本、不據此歸因修復回歸。派工單不完整、多份互相矛盾、結果沒有這兩欄或起點不同時，先釐清；不能猜 `HEAD~1`、改用最新分支名稱或把材料不可得當空差異。fix-check 的未執行項也一併保留，不把前置失敗說成測試已跑。
+ 2. **產生兩版差異**：用已核對的兩個固定提交，執行 `git -c core.quotePath=false diff --no-ext-diff --no-textconv --no-color --no-renames --binary --full-index -U10 "<修前完整提交碼>" "<修後完整提交碼>" -- ':/' ':(top,exclude)governance/review-reports/'`，stdout 存到下一輪的 `rN-repair.patch`。檢查命令成功才使用材料；不要以 merge-base 取代修前版本，也不要按作者的修正紀錄挑檔。這份差異含兩版之間排除卷證資料夾後的全部已提交變動，不是自動判出的「只有修復」。排除的是審材差異裡的歷史卷證，目的是不讓差異把前幾輪卷證（含前幾輪快照）整份包進去、一輪大一倍，不是把東西歸類成紀錄而免審：被排除的每支檔仍照第 5 步逐檔列進 binding 的 `archive_only`，清單用同兩個固定提交跑 `git -c core.quotePath=false diff --raw "<修前完整提交碼>" "<修後完整提交碼>" -- ':(top)governance/review-reports/'` 取（不用整條分支範圍，也不濾掉刪除——被刪的卷證檔同樣在差異裡、同樣要列）；卷證資料夾裡出現新模式不是 100644 或副檔名像程式的檔（刪除那行的 000000 不算）時，那支檔不排除、照第 5 步列進必讀材料（用另一條只指那支檔、同兩個固定提交的 diff 補進材料）。
+ 3. **留來源**：建立 `rN-repair-binding.json`，記 `before_commit`、`after_commit`、兩端 `git rev-parse "<提交碼>^{tree}"` 的樹碼、`patch_sha256`、上一輪派工單與 fix-check 結果檔的位置及 SHA-256（沒跑則記未執行）、`ancestry`（`git merge-base --is-ancestor` 的 rc0/rc1；其他退出碼是查詢失敗）、`attribution_limits`。指紋用讀檔 bytes 計算；派下一輪時再核對一次，版本與材料不符就重做。另在 intake 保留本輪 fixed/unaffected 路徑的說明，不能讓它代替完整差異。 squash/rebase前保存仍可取回的兩端完整來源：使用可取回的受保護ref、Git bundle或完整來源封存，記取回入口與指紋。增量bundle須記前置commit及閉包取得入口；从空物件庫、無共享物件或alternates實際取得前置後verify並fetch，核對commit、tree與必要blob。完整來源壓縮包須逐檔核對blob與mode並重建tree，不能代答提交血緣，還要有可取回的完整commit入口。版本碼、patch或單獨bundle verify不是完整來源可還原的證明；前置不可得就保持未判定，不要求每輪產巨大完整歷史封存。
+ 4. **說清歸因界線**：非祖先版本、換基底、合併其他工作或無法分離的測試／設定變更，都列在 `attribution_limits`。祖先關係成立也不表示中間只有修復；空差異只表示兩棵樹沒有內容差異，不能宣稱無回歸。這一階段不自動拼裝混合版本或推論原因。
+-5. **供應上下文**：原始完整分支改動與完整兩版差異仍可讀。先核對完整改檔清單；產品碼、技能來源、測試、設定與決策變更都要在實際閱讀材料中。純歷史卷證、產生的測試log或二進位封存可歸檔不重讀，但要在 binding 逐檔列 `archive_only` 及理由；不能只按目錄前綴排除，更不能把卷證目錄中的可執行檔當紀錄。若另產 `rN-repair-review.patch`，其路徑、指紋與涵蓋檔也列在 binding，並保留原差異供查核。將實際必讀修補差異、完整改動、必要的固定版本完整函式／呼叫者、受影響合約、測試與設定變更列入派工單 `materials`。正文上下文用 `git show "<固定提交碼>:<檔案>"` 查，工作目錄只供找線索。沿用既有固定圖譜鏡頭；不把上一輪席報告或作者的因果結論供給新席。每席實際閱讀總量（派工词、操作規則／技能、完整改動、修補差異、必要附錄、搜尋輸出及重複補讀）超過 1800 行就拆範圍或分席，不能只計新差異，也不能把同一批全部材料原樣丟給每席卻說已拆分。資安席對最後完整快照的覆蓋規則仍照原制。
++5. **供應上下文**：原始完整分支改動與完整兩版差異仍可讀。先核對完整改檔清單；產品碼、技能來源、測試、設定與決策變更都要在實際閱讀材料中。純歷史卷證、產生的測試log或二進位封存可歸檔不重讀，但要在 binding 逐檔列 `archive_only` 及理由；不能只按目錄前綴排除，更不能把卷證目錄中的可執行檔當紀錄。若另產 `rN-repair-review.patch`，其路徑、指紋與涵蓋檔也列在 binding，並保留原差異供查核。將實際必讀修補差異、完整改動、必要的固定版本完整函式／呼叫者、受影響合約、測試與設定變更列入派工單 `materials`。正文上下文用 `git show "<固定提交碼>:<檔案>"` 查，工作目錄只供找線索。沿用既有固定圖譜鏡頭；不把上一輪席報告或作者的因果結論供給新席。每席實際閱讀總量（派工词、操作規則／技能、完整改動、修補差異、必要附錄、搜尋輸出及重複補讀）超過 1800 行就拆範圍或分席，不能只計新差異，也不能把同一批全部材料原樣丟給每席卻說已拆分。資安席看這一輪凍結的整份材料,不拆包(代碼審第二輪起那份只有上次看過之後的改動)。
+ 
+ 
+ 6. **核對同一案例**：收貨時，每條 finding，以及三問中「原問題已修復／正常路徑仍成立」的每個行為主張，都用下列同一份證據紀錄；零 finding 也不能省略正向主張的依據。可引用同一個原始紀錄，無需複製內容。這是審查員獨立查證後的輸出，不是編排者預先提供的答案。
+    - `claim`：finding ID 或具體被驗的行為；`input`、`expected` 及合約／需求出處。兩版題目、夾具或預期不同，先說明差異，不以各自綠燈判已修好或無退化。
+    - `case_source`：實際測試、probe及夾具的固定版本或內容指紋；必要的版本適配記適配內容與界線。指紋相同只證內容相同；仍須確認斷言與輸入真的等價。
+    - `before`／`after`：各記實際命令、工作目錄、實際載入產品版本的查核方式與結果、相關環境前提、退出碼、實際執行／跳過狀態與行為觀測，連到原始輸出。命令中寫了版本、路徑或測試名稱不等於實際載入已核對；語言／工具無法證明載入來源時保留未判定。環境紀錄只留相關非秘密資訊，不抄整份環境變數。
+    - `comparison`／`attribution`：先判是否能比較，再判能否歸因。題目不同、未執行、收集失敗、缺檔、超時、環境不可比或不穩定結果都不能當產品行為失敗；寫未判定與原因，不反覆重跑直到變綠。即使有可比的綠→紅，若區間混入其他可達變更且原因未由既有中間提交或其他可核對的隔離證據釐清，只說區間出現退化，修復歸因維持未判定、不列 regression_set。不新增回退執行器，不自動回植測試或拼混合版本。
+ 
+ 修訂輪派工詞追加段（把 `{}` 換成真實材料與版本）：
+ 
+ ```text
+ 修補鏡頭：修前 {before_commit} → 修後 {after_commit}。
+ (刪檔一律寫成不含變數的字面絕對路徑:不准先 cd 到變數路徑再用相對路徑刪、不准 `目錄/*` 萬用字元、不准 `"$S/tmp"` 這種變數接路徑;做完只准刪你自己那一層,照編排者給的整行字面指令 `rm -rf /tmp/lumos-seat-work/{loop}/{席名}` 跑,不准刪它的上層(審查席根目錄、迴圈目錄)與別席的資料夾;要停掉自己開的程序只准殺你自己記下的 pid 或程序群組,不准用 pkill、killall 這類按名字殺程序的指令)
+-修補差異：{rN-repair.patch}；來源：{rN-repair-binding.json}；完整改動入口：{完整快照}。
++修補差異：{rN-repair.patch}；來源：{rN-repair-binding.json}；完整改動自己用 `git diff <分岔點>..HEAD` 看，只當上下文。
+ 這份差異可能含其他工作，歸因界線請先讀 binding，不能把每個新發現都算修復造成。
+ 配對案例入口：{behavior-cases紀錄或intake的案例來源段}；案例只是待驗範圍，不是作者判定已修好或因果成立的證據。獨立核對repair與preserve選例，必要時補案例，分開報兩種結果；缺修前證據或無適用者留未判定與原因。
+ 除了本席原有鏡頭，核對：①原問題的修復效果有何行為證據？②修補處的正常、錯誤與相鄰呼叫路徑是否仍成立？③新發現的同一案例在修前、修後各是什麼結果？
+ 不要讀上輪席報告或作者的因果結論；從固定版本、合約與症狀獨立查證。
+ 每條 finding 除既有 severity、引句與失敗場景外，另寫「歸因：有證據的修復回歸／有證據的原有漏查／未判定」，附兩版查證命令與結果；沒跑、不能載入、跳過、環境不同或不穩定就說明未判定。
+ 只見修後失敗不能證明回歸；只見測試通過不能證明問題解決。重大發現不因原因未判定而降級或丟掉。
+ 最後回答上述三問；每條finding及「已修復／正常路徑仍成立」的正向主張，都附§3.1第6步的同一案例證據。零finding仍須留已驗主張的證據與未驗範圍；證據不足回答未判定，不寫整體無回歸保證。
+ ```
+ 
+ 補看輪專用段（`loop next` 印 `[fix-recheck]`、說這一輪是複看輪或補看輪時，接在上面那段後面；[[Projects/末輪修補複看_計劃]]、[[Projects/記通過認看過的內容_計劃]]）：

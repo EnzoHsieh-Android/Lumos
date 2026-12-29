@@ -1,0 +1,1801 @@
+# lumos-freeze v1 base=b4a2672103466b3d6532f23c3e7963728e9be5bd from=- head=68b066de136dd056a33a30c0b16e0ddd6b7bf6a9 part=2/4 lines=1800
+diff --git a/scripts/lumos b/scripts/lumos
+index 35db643965267d9308cca439426aca343db0aabb..fca3fd4b56d4e2dbfbf415ee118e8389702646d5 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -80717,23 +80822,25 @@ _NOTE_REREAD_TEXT_MAX = 500          # 報告裡每項的原句與理由各截
+ _NOTE_REREAD_FP_ZERO = re.compile(r"0+")
+ # 每段改動的縮排鏈(_note_reread_hunk_chains)比縮排時 tab 展開成幾欄:照 git 與 Python 的預設 8 欄(本 repo 沒有共用的展開函式,
+ # 各處的 expandtabs 依用途取 2 或 4)。★不猜函式名★(代碼審 r2 六席:只認 def/class 等關鍵字、認不到取第一個識別字,
+ # Kotlin、Java、C、TS 箭頭函式、Go 接收者、Rust impl、Python 巢狀的兩個不同函式拿到同一個名字)
+ _NOTE_REREAD_TAB = 8
+@@ -80937,39 +81044,40 @@ def _note_reread_fp_base(scan, deadline=None):
+     if r is None or r.returncode != 0:
+         out["why"] = "逾時" if (r is None and _note_reread_fp_expired(dl)) else "git 失敗"
+         return out
+     out["raw"], out["bp"] = _note_reread_fp_parse_raw(r.stdout), bp
+     return out
+ 
+ 
+ _NOTE_REREAD_GITDIR = {}
+ 
+ 
+-def _note_reread_git(root, *args, deadline=None):
++def _note_reread_git(root, *args, deadline=None, pre=_NOTE_REREAD_FP_GIT, **kw):
+     """回頭重讀問 git 的 diff(指紋的 --raw 與逐檔 diff、給判定者的 diff)都走這一支:全域選項 _NOTE_REREAD_FP_GIT、位元組照回、
+     截止時間(_lens_git_dl)→ CompletedProcess 或 None(git 跑不起來、逾時、沒時間)。
+     ★不讀工作樹的屬性檔★(代碼審 r1 邊界席 1:原本 -diff 這類屬性取自當下簽出的 .gitattributes,簽出 main 與簽出分支算出的指紋不同):
+     用 --git-dir 加 --bare、目前目錄設成 git 目錄本身。本機 git 2.39 沒有 --attr-source;實測 2.39 在裸庫模式下仍從「目前目錄」讀
+     .gitattributes(-C 到工作樹就讀到工作樹那份),git 目錄裡不會有這個檔,所以讀不到;git 2.42 起裸庫改讀 attr.tree(預設 HEAD),
+     _NOTE_REREAD_FP_GIT 把它指到空樹。剩下 $GIT_DIR/info/attributes(本機設定,兩台機器不同只會多列)照舊讀。
+-    git 目錄查不到時退回在工作樹跑(結果可能吃到屬性檔,方向是多列)。"""
++    git 目錄查不到時退回在工作樹跑(結果可能吃到屬性檔,方向是多列)。
++    pre 換掉全域選項、kw 照傳給 _lens_git_dl(單次上限、環境變數、標準輸入):代碼審凍結材料與判定(_review_cover_host)也走這一支。"""
+     key = str(root)
+     if key not in _NOTE_REREAD_GITDIR:
+         r = _lens_git_dl(root, "rev-parse", "--absolute-git-dir", deadline=deadline)
+         gd = _git_line(r.stdout) if r is not None and r.returncode == 0 else ""
+         if r is None:
+             return None
+         _NOTE_REREAD_GITDIR[key] = gd if gd and os.path.isdir(gd) else None
+     gd = _NOTE_REREAD_GITDIR[key]
+     if gd is None:
+-        return _lens_git_dl(root, *_NOTE_REREAD_FP_GIT, *args, binary=True, deadline=deadline)
+-    return _lens_git_dl(gd, "--git-dir", gd, "--bare", *_NOTE_REREAD_FP_GIT, *args, binary=True, deadline=deadline)
++        return _lens_git_dl(root, *pre, *args, binary=True, deadline=deadline, **kw)
++    return _lens_git_dl(gd, "--git-dir", gd, "--bare", *pre, *args, binary=True, deadline=deadline, **kw)
+ 
+ 
+ def _note_reread_fp_parse_raw(raw):
+     """`git diff --raw -z --no-renames` 的輸出 → {NFC 鍵(_nodehome_key): [{"path"(git 原樣路徑), "omode", "nmode", "ooid", "noid",
+     "status"}…]};同一個鍵對到好幾支(樹裡 NFC 與 NFD 各一支)時照原樣位元組排序、全部算進那一項。"""
+     toks, out, i = raw.split(b"\0"), {}, 0
+     while i + 1 < len(toks):
+         parts = toks[i][1:].decode("ascii", "replace").split(" ") if toks[i].startswith(b":") else None
+         if parts is None:
+             i += 1
+@@ -96769,23 +96877,24 @@ _PUSH_START_UNKNOWN = "判不了"      # _push_range_start 的起點:git 查詢
+ 
+ 
+ def _git_timeout(deadline, cap=20):
+     """單次 git 的逾時:沒有截止時間就是 cap,有就取 cap 與剩下秒數的較小者(可能是 0 或負的:呼叫端就別跑了)。"""
+     if deadline is None:
+         return cap
+     import time as _t
+     return min(cap, deadline - _t.monotonic())
+ 
+ 
+-def _lens_git_dl(repo_root, *args, deadline=None, **kw):
+-    """_lens_git 加截止時間(_git_timeout);已經沒時間就不跑、回 None,跟逾時一樣。deadline=None 時跟 _lens_git 完全相同。"""
+-    t = _git_timeout(deadline)
++def _lens_git_dl(repo_root, *args, deadline=None, cap=20, **kw):
++    """_lens_git 加截止時間(_git_timeout);已經沒時間就不跑、回 None,跟逾時一樣。deadline=None 時跟 _lens_git 完全相同。
++    cap:單次上限秒數(凍結代碼審材料要重做合併、印整條分支,20 秒不一定夠)。"""
++    t = _git_timeout(deadline, cap=cap)
+     if t <= 0:
+         return None
+     return _lens_git(repo_root, *args, timeout=t, **kw)
+ 
+ 
+ def _push_rev(repo_root, rev, deadline=None):
+     """rev 解成提交 → (sha 或 None, 查詢本身失敗了嗎)。git 跑不起來或逾時(_lens_git 回 None)算失敗——失敗不能當成
+     「沒有」(推送閘接漂移檢查代碼審 r3 併發回滾席);git 有跑完而回非 0 算查不到(`master@{upstream}` 在沒有 master 時回 128、
+     不存在的提交回 1,回傳碼分不出「沒有」與其他錯,所以只認跑不起來與逾時)。deadline 見 _lens_git_dl。"""
+     r = _lens_git_dl(repo_root, "rev-parse", "--verify", "-q", f"{rev}^{{commit}}", deadline=deadline)
+@@ -100644,25 +100753,25 @@ def _dispatch_lens_spec_arch_text(root, vault_rel, text, dirs=None):
+ _SPEC_FREEZE_ENV = {"GIT_AUTHOR_NAME": "lumos spec-freeze", "GIT_AUTHOR_EMAIL": "spec-freeze@lumos.invalid",
+                     "GIT_COMMITTER_NAME": "lumos spec-freeze", "GIT_COMMITTER_EMAIL": "spec-freeze@lumos.invalid"}
+ # spec-freeze 印得出的失敗代碼(--json 的 freeze_fail;代碼先登記才印得出去,同 dispatch-lens 的 _LENS_FAIL_CODES——
+ # 代碼審 code-派工鏡頭可指定目標repo r1 架構5;t_spec_freeze_fail_codes_registered 守)
+ # spec_rev_missing 是提交寫法(<完整提交編號>:<路徑>)的編號解不到(代碼審 code-派工鏡頭可指定目標repo r2 G3)
+ _SPEC_FREEZE_FAIL_CODES = frozenset({"not_git", "no_head", "spec_rev_missing", "spec_outside_repo", "spec_missing", "spec_too_large",
+                                      "out_outside_repo", "out_too_long", "out_conflict", "git_failed"})
+ _SPEC_FREEZE_OUT_DIR = ("governance", "review-reports")   # --out 只收執行所在 repo 的這個資料夾底下
+ 
+ 
+-def _spec_freeze_fail(as_json, code, msg):
+-    """spec-freeze 擋下:stderr 一行說明,--json 另印 {"freeze_fail": 代碼};rc 一律 2。沒登記的代碼丟 ValueError。"""
+-    if code not in _SPEC_FREEZE_FAIL_CODES:
+-        raise ValueError(f"spec-freeze 失敗代碼沒登記:{code}")
+-    print(f"spec-freeze:{msg}", file=sys.stderr)
++def _spec_freeze_fail(as_json, code, msg, who="spec-freeze", codes=_SPEC_FREEZE_FAIL_CODES):
++    """凍結擋下(spec-freeze 與 code-loop freeze 共用):stderr 一行說明,--json 另印 {"freeze_fail": 代碼};rc 一律 2。沒登記的代碼丟 ValueError。"""
++    if code not in codes:
++        raise ValueError(f"{who} 失敗代碼沒登記:{code}")
++    print(f"{who}:{msg}", file=sys.stderr)
+     if as_json:
+         import json as _json
+         print(_json.dumps({"freeze_fail": code}, ensure_ascii=False))
+     return 2
+ 
+ 
+ def _spec_freeze_hook_lumos():
+     """掛鉤會叫的那支 lumos:直接載入掛鉤檔、呼叫它的 _trusted_lumos(PATH 上的 lumos、其次 $LUMOS_HOME、其次 ~/harness/lumos-toolchain,
+     同樣的擁有者與權限檢查),不另抄一份找法(那段在掛鉤之間是逐字複本、有守衛盯著)。先找這支 lumos 旁邊的
+     hooks/claude/dispatch-lens-hook.py(同一份來源),沒有再找 ~/.claude/hooks/ 那支。回 (找得到掛鉤檔, 那支 lumos 的路徑或 None)。
+@@ -100846,24 +100955,24 @@ def _spec_freeze_build(root, head, rel, mode):
+ 
+ 
+ def _spec_freeze_check_out(root, cwd, out, data, fail):
+     """--out 的三道檢查(長度 out_too_long、位置 out_outside_repo、內容 out_conflict)。回 (要寫的路徑, None) 或 (None, fail 的 rc)。out 是 None 回 (None, None)。"""
+     if out is None:
+         return None, None
+     if _review_reports_out_too_long(root, cwd, str(out)):
+         return None, fail("out_too_long", f"{out}:{_REVIEW_REPORTS_TOO_LONG}")
+     outp = _spec_freeze_out_path(root, cwd, str(out))
+     if outp is None:
+-        return None, fail("out_outside_repo", f"{out} 要在這個 repo(執行 spec-freeze 的那個)的 governance/review-reports/ 底下,"
++        return None, fail("out_outside_repo", f"{out} 要在這個 repo(執行這道指令的那個)的 governance/review-reports/ 底下,"
+                           "路徑上不能有符號連結或 .git(例如 governance/review-reports/<編號>/rN-snapshot.md;絕對路徑要以 repo 根開頭,對不上時改用相對路徑)")
+     if not _spec_freeze_out_ok(outp, data):
+-        return None, fail("out_conflict", f"{out} 已存在而且內容跟要凍的計劃不同(或不是一般檔);要凍新的一輪就換新的 --out,不覆寫已凍的快照"
++        return None, fail("out_conflict", f"{out} 已存在而且內容跟要凍的不同(或不是一般檔);要凍新的一輪就換新的 --out,不覆寫已凍的快照"
+                           ";這份快照還沒派給任何席的話,刪掉它再凍同一個檔名也可以")
+     return outp, None
+ 
+ 
+ def _review_reports_write(root, outp, data):
+     """卷證檔寫入(spec-freeze --out 與 evidence-pack --out 共用;Issues/證據包截斷多刪與測試缺口 第 3 項):建上層資料夾 → 確認真實路徑仍在 repo 根底下 →
+     原子寫入(_write_bytes_atomic 走 _write_lf 的位元組核心,任何例外都刪暫存檔)。上層資料夾在 repo 裡、已驗過沒有符號連結才走到這裡。
+     → 寫成回 None;檔案系統回 ENAMETOOLONG 回 "too_long"(預檢之後的最後一道,這台機器的上限比可攜上限還短);其他失敗回 "failed"。"""
+     import errno
+     try:
+@@ -101617,41 +101726,48 @@ def _codeloop_ledger_events(text, kinds):
+ def _codeloop_mark_from_event(ev):
+     """治理帳的 pass/skip 事件 → 跟 marker 檔同形的 dict。迴圈編號(nodes 第一項)與定錨分級有才帶
+     (Projects/高風險改動要高風險審查留痕_計劃 做法 1);形狀不對的 nodes 當沒有編號,判定那支只吃這一種形狀。"""
+     rec = {"status": ev.get("kind"), "head_sha": ev.get("head_sha"),
+            "note": ev.get("detail"), "ts": ev.get("ts"), "_source": "ledger"}
+     nodes = ev.get("nodes")
+     if isinstance(nodes, list) and nodes and isinstance(nodes[0], str) and nodes[0].strip():
+         rec["loop"] = nodes[0]
+     if "anchor_tier" in ev:
+         rec["anchor_tier"] = ev["anchor_tier"]
++    if "reviewed" in ev:
++        rec["reviewed"] = ev["reviewed"]
+     return rec
+ 
+ 
+ # ── 高風險改動要高風險審查留痕(Projects/高風險改動要高風險審查留痕_計劃)────────────────
+ # 分級 high 時,通過紀錄要帶迴圈編號、而且那個迴圈的定錨分級剛好是 high;skip 照舊算數。定錨分級在記通過那一刻抄進紀錄,
+ # 推送閘只比紀錄欄位、不讀審查帳(消費專案的審查帳不進版控,讀它本機與 CI 會判得不一樣)。
+ # 生效日比的是紀錄的 ts(被記通過那個提交的提交時間);環境變數可覆寫,設成遠期就是停用開關(推送閘比對與記通過的兩種拒絕一起停)。
+ _CODELOOP_TIER_MATCH_SINCE = "2026-12-13T00:00:00+08:00"
+ _CODELOOP_NO_RECORD_REASON = "tier=high 且無留痕(尚未跑 code-loop pass/skip)"
+ _CODELOOP_TIER_REASON_HEAD = "tier=high 且"    # 推送前掛鉤靠這串字記逃逸帳(_PREPUSH_ESCAPE_MARKERS 第二項;t_codeloop_tier_reasons_keep_escape_prefix 盯)
+ _CODELOOP_TIER_DEFER_SAY = ("提醒:環境變數 LUMOS_CODELOOP_TIER_MATCH_SINCE 把高風險審查等級比對的生效日推遲了,"
+                             "照常數這筆本來不算數;不是刻意設的就 unset 它")
+ _CODELOOP_TIER_ENV_BAD_SAY = ("提醒:環境變數 LUMOS_CODELOOP_TIER_MATCH_SINCE 的值讀不動,照內建的生效日判"
+                               "(要寫成 YYYY-MM-DD,或帶時區的時間,例 2099-01-01T00:00:00+08:00)")
+ 
+ 
+ def _codeloop_tier_env_key():
+-    """環境變數 LUMOS_CODELOOP_TIER_MATCH_SINCE 只在這裡讀 → (可比鍵或 None, 有設但讀不動)。
++    """環境變數 LUMOS_CODELOOP_TIER_MATCH_SINCE 只在這裡讀;回傳見 _since_env_key。"""
++    return _since_env_key("LUMOS_CODELOOP_TIER_MATCH_SINCE")
++
++
++def _since_env_key(name):
++    """改生效日的環境變數 → (可比鍵或 None, 有設但讀不動)。高風險審查等級比對與審過的內容共用。
+     純日期當台北 00:00、帶時區的時間照原樣;取值與「值讀不動」提醒都問這一支,兩邊不會各判各的
+     (日曆上沒有的日期如 2099-02-30 長得像純日期、補上時間後才讀不動;代碼審 r2 y1)。"""
+-    v = os.environ.get("LUMOS_CODELOOP_TIER_MATCH_SINCE", "").strip()
++    v = os.environ.get(name, "").strip()
+     if not v:
+         return None, False
+     k = _loop_ts_key(v + "T00:00:00+08:00" if _DAY_RE.fullmatch(v) else v)
+     return k, k is None
+ 
+ 
+ def _codeloop_tier_match_since_key():
+     """生效日的可比鍵:環境變數讀得動就用它,否則用常數(同 _finding_seat_since_key)。"""
+     k = _codeloop_tier_env_key()[0]
+     return k if k is not None else _loop_ts_key(_CODELOOP_TIER_MATCH_SINCE)
+@@ -101717,20 +101833,22 @@ def _codeloop_tier_deferred_event(repo_root, head_sha, branch):
+                         f"tier-match-since-overridden branch={_esc_clean(str(branch), 80)} sha={str(head_sha)[:8]} id={uuid.uuid4().hex[:8]}",
+                         head_sha=head_sha, ref=branch, extra={"undecided": 0})
+ 
+ 
+ def _codeloop_tier_env_warn():
+     """環境變數有設、但讀不動(不是真的日期、也不是帶時區的時間):照常數判,並往 stderr 印一行提醒。
+     退回常數是照 _finding_seat_since_key 的先例;多印這一行是因為這個變數是應急停用開關,寫壞了以為關掉、其實沒關(代碼審 r1 z4)。
+     讀不讀得動問 _codeloop_tier_env_key,跟取值同一個判法。"""
+     if _codeloop_tier_env_key()[1]:
+         print(_CODELOOP_TIER_ENV_BAD_SAY, file=sys.stderr)
++    if _since_env_key(_REVIEW_COVER_ENV)[1]:
++        print(_REVIEW_COVER_ENV_BAD_SAY, file=sys.stderr)
+ 
+ 
+ def _codeloop_disp_from_event(ev):
+     """治理帳的 dispositions 事件 → 表態紀錄 dict。written_at 一起帶(情境題出處依作者表態寫的日期分新舊制,_kt_sit_spec_on)。"""
+     return {"head_sha": ev["head_sha"], "branch": ev.get("branch"), "ts": ev.get("ts"), "written_at": ev.get("written_at"),
+             "dispositions": ev.get("dispositions") or {}, "_source": "ledger"}
+ 
+ 
+ def _porcelain_v1_entries(raw):
+     """把 `git status --porcelain=v1 -z` 的輸出切成 [(X, Y, 路徑, 舊路徑或 None)](raw 給字串或位元組都行,位元組照 UTF-8 解、解不了的換掉)。
+@@ -101793,36 +101911,38 @@ def _codeloop_print_dirty_bookkeeping(repo_root, status):
+     if not dirty:
+         return
+     msg = "chore(lumos): 記錄代碼審通過" if status == "passed" else "chore(lumos): 記錄代碼審跳過"
+     print(f"  這幾個簿記檔還沒提交({len(dirty)} 個)——留痕之後只准提交它們,漏掉哪個推送都會被擋:")
+     quoted = " ".join(_sh_quote(d) for d in dirty)
+     # 新的分段還沒被 git 追蹤,`git commit -- <檔>` 不認得它,要先 git add
+     add = f"git add -- {quoted} && " if any(d.startswith(_LEDGER_SEG_REL) for d in dirty) else ""
+     print(f"    {add}git commit -m '{msg}' -- {quoted}")
+ 
+ 
+-def _codeloop_write(repo_root, branch, status, note, head_sha, ts, loop=None, anchor_tier=None):
+-    """寫 governance/code-loop/<branch>.json。loop、anchor_tier 有值才寫(沒值省略,檔案跟原本一樣)。"""
++def _codeloop_write(repo_root, branch, status, note, head_sha, ts, loop=None, anchor_tier=None, reviewed=None):
++    """寫 governance/code-loop/<branch>.json。loop、anchor_tier、reviewed 有值才寫(沒值省略,檔案跟原本一樣)。"""
+     import json
+     safe = _codeloop_branch_filename(branch)
+     d = Path(repo_root) / "governance" / "code-loop"
+     d.mkdir(parents=True, exist_ok=True)
+     rec = {"head_sha": head_sha, "status": status, "note": note, "ts": ts}
+     if loop:
+         rec["loop"] = loop
+         if anchor_tier:
+             rec["anchor_tier"] = anchor_tier
++    if reviewed:
++        rec["reviewed"] = reviewed
+     (d / f"{safe}.json").write_text(
+         json.dumps(rec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+ 
+ 
+-def _codeloop_gov_log(repo_root, branch, status, note, head_sha, ts, loop=None, anchor_tier=None):
++def _codeloop_gov_log(repo_root, branch, status, note, head_sha, ts, loop=None, anchor_tier=None, reviewed=None):
+     """把 code-loop 事件 append 到 docs/.governance-log.jsonl(同 bypass-log 哲學)。
+     沒有 docs/、非 git repo → 靜默跳過、回 True;寫不進去回 False(呼叫端不能說「已留痕」)。loop 給了就寫進 nodes(只有驗過判定或輕量放行的 pass 會給)。"""
+     import json
+     import subprocess
+     # 找 docs 目錄(repo root 下的 docs/)
+     docs = Path(repo_root) / "docs"
+     if not docs.is_dir() or not head_sha:
+         return True
+     path = _ledger_target_or_none(docs, "governance")
+     if path is None:
+@@ -101830,32 +101950,696 @@ def _codeloop_gov_log(repo_root, branch, status, note, head_sha, ts, loop=None,
+     try:
+         commit_short = head_sha[:7]
+         event = {
+             "ts": ts, "commit": commit_short,
+             "gate": "code-loop", "kind": status,
+             "hard": False, "nodes": [loop] if loop else [],
+             "detail": note, "branch": branch, "head_sha": head_sha,
+         }
+         if loop and anchor_tier:      # 沒值省略:沒帶迴圈的事件位元組跟原本一樣
+             event["anchor_tier"] = anchor_tier
++        if reviewed:
++            event["reviewed"] = reviewed
+         line = json.dumps(event, ensure_ascii=False) + "\n"
+         if _ledger_tail_needs_newline(path):   # 同 _codeloop_gov_append:帳尾沒換行先補(代碼審 code-android情境題盲判 r3 通才 F1 同族)
+             line = "\n" + line
+         with open(path, "a", encoding="utf-8") as f:
+             f.write(line)
+         return True
+     except (OSError, UnicodeEncodeError) as e:   # 同 _codeloop_gov_append:不能編碼的字串也不丟堆疊
+         print(f"  寫 {path} 失敗({e.__class__.__name__})", file=sys.stderr)
+         return False
+ 
+ 
+ 
++# ── 審過的內容(Projects/記通過認看過的內容_計劃;本體在 scripts/review_cover.py,家:Systems/審過的內容)──
++_REVIEW_COVER_DIGEST = "c6e83f3ff7315c2c48dc775a768293a0af2c449165edc5a34eacd8456761b6c9"      # review_cover.py 的內容指紋(_vendored_digest);改那支就要改這行
++_REVIEW_COVER_GIT = (*_DIFF_PIN_GIT, "--no-replace-objects", "-c", "core.bigFileThreshold=512m", "-c", "merge.renames=true",
++                     "-c", "merge.directoryRenames=conflict", "-c", "merge.renameLimit=7000", "-c", "merge.renormalize=false")
++_REVIEW_COVER_DIFF = (*_NOTE_REREAD_DIFF_ARGS, "--full-index", *_NOTE_REREAD_FP_SUBMOD, *_DIFF_PIN_HUNK_ARGS,
++                      "--no-relative", "-M50%", "-l1000", f"-O{os.devnull}", "-U10")
++_REVIEW_COVER_UNSET = ("GIT_DIFF_OPTS", "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
++                       "GIT_EXTERNAL_DIFF", "GIT_ATTR_SOURCE")
++_REVIEW_COVER_GIT_CAP = 60      # 單次 git 最多幾秒
++_REVIEW_COVER_FAIL_CODES = _SPEC_FREEZE_FAIL_CODES | {"bad_input", "undecidable"}
++
++
++def _review_cover_module():
++    return _paired_module("review_cover", _REVIEW_COVER_DIGEST)
++
++
++def _review_cover_mainlines(mod, root, deadline):
++    """各條主線的提交編號;沒有遠端(或加了遠端但還沒抓過任何分支)看本機主線,都沒有回空清單。查不出來丟 Stop,不可以當成沒有主線。"""
++    r = _lens_git_dl(root, "remote", deadline=deadline)
++    t = _lens_git_dl(root, "for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes/", deadline=deadline)
++    if r is None or t is None:
++        raise mod.Stop("timeout", "git remote")
++    if r.returncode or t.returncode:
++        raise mod.Stop("git", "git remote:" + (r.stderr or t.stderr).strip()[:300])
++    if not r.stdout.split() or not t.stdout.strip():
++        return list(dict.fromkeys(sha for _n, sha in _local_mainline_extras(root)))
++    got, err = _push_mainlines(root, _lens_default_remote(root, None, deadline), None, deadline=deadline)
++    if err:
++        raise mod.Stop("timeout", err)
++    if not got:
++        raise mod.Stop("no-mainline")
++    return list(dict.fromkeys(sha for _n, sha in got))
++
++
++# 工具自己寫的紀錄:材料不印(判定本來就略過;2026-12-27 量最近 40 個合併請求,占材料位元組中位三成)。人判讀的紀錄(回頭重讀、選擇點、簽章…)照印。
++# 是 git 的 glob 路徑,星號不跨資料夾;每一種都要落在 _BOOKKEEPING_FILES 或 _BOOKKEEPING_DIRS 裡,不然會有檔沒人看又不列出來
++_REVIEW_COVER_RECORDS = ("docs/.ledger/*/*.jsonl", "docs/.governance-log.jsonl", "docs/.canary-log.jsonl", "docs/.kill-log.jsonl",
++                         "docs/.escape-log.jsonl", "docs/.usage-log.jsonl", "docs/.ci-log.jsonl", "governance/replay/*/verdict.json")
++
++
++def _review_cover_host(mod, root):
++    """交給 review_cover.py 的工具箱:跑 git、讀卷證、認簿記檔與程式檔、查主線都用這裡既有的那一支。"""
++    import types
++    root = Path(root)
++
++    def git(*args, deadline=None, data=None, env=None):
++        return _note_reread_git(root, *args, deadline=deadline, pre=_REVIEW_COVER_GIT, cap=_REVIEW_COVER_GIT_CAP,
++                                data=data, env=env, unset=_REVIEW_COVER_UNSET)
++
++    def skipped(left, right, files, notes):
++        book = {f for f in files if f in _BOOKKEEPING_FILES or f.startswith(_BOOKKEEPING_DIRS)}
++        inside = {f: files[f][:2] for f in book if f.startswith(_BOOKKEEPING_DIRS)}
++        code = _codeloop_bookkeeping_code_files(root, left, right, inside, timeout=_REVIEW_COVER_GIT_CAP) if inside else []
++        if code is None:
++            return None
++        return book - set(code) | ({f for f in files if _review_note(f)} if notes else set())
++
++    def read(path, sha):
++        try:
++            state, _xz, raw = _snapshot_read(root / path, sha)
++        except (TypeError, ValueError):
++            return "unreadable", None
++        return state, raw
++
++    @functools.cache
++    def recorded():
++        """記過通過或略過的提交編號;治理帳讀不到回 None。"""
++        events, err = _gov_vc_gate_events(root, "code-loop")
++        return None if err else {e["head_sha"] for e in events if e.get("kind") in ("passed", "skipped") and isinstance(e.get("head_sha"), str)}
++
++    def git_version():
++        r = _lens_git(root, "version")
++        m = re.search(r"(\d+)\.(\d+)", r.stdout) if r is not None and r.returncode == 0 else None
++        return (int(m.group(1)), int(m.group(2))) if m else None
++
++    return types.SimpleNamespace(
++        git=git, raw_changes=_codeloop_raw_changes, skipped=skipped, read=read, git_version=git_version,
++        sizes=lambda oids, dl: _nodehome_cat_sizes(root, oids, max(0.1, _git_timeout(dl, _REVIEW_COVER_GIT_CAP))),
++        blobs=lambda oids, sizes, dl: _nodehome_cat_blobs_capped(root, oids, mod.BLOB_MAX, timeout=_REVIEW_COVER_GIT_CAP, deadline=dl, sizes=sizes),
++        is_code=lambda f: _nodehome_code_kind(f) == "ext", path=os.fsdecode, raw_path=os.fsencode,
++        mainlines=lambda dl: _review_cover_mainlines(mod, root, dl), empty_tree=lambda: _drift_empty_tree(root),
++        pick_base=lambda bases, dl: _push_pick_base(root, bases, None, "主線", "", deadline=dl)[0],
++        identity=_SPEC_FREEZE_ENV, diff_args=_REVIEW_COVER_DIFF, evidence_dir="governance/review-reports/",
++        recorded=recorded, records=_REVIEW_COVER_RECORDS, is_record=lambda f: any(re.fullmatch(x.replace(".", r"\.").replace("*", "[^/]*"), f) for x in _REVIEW_COVER_RECORDS))
++
++
++def cmd_code_loop_freeze(out, frm=None, base=None, lines=None, repo=None, as_json=False):
++    """lumos code-loop freeze:把現在這一版(HEAD)凍成代碼審材料,第一行寫著它是哪個提交的內容。離開碼 0 寫好、2 擋下(不留半份檔)。
++    --out 照執行所在的資料夾解讀,給了 --repo 就照那個 repo 根。"""
++    def fail(code, msg):
++        return _spec_freeze_fail(as_json, code, msg, who="code-loop freeze", codes=_REVIEW_COVER_FAIL_CODES)
++
++    cwd = Path(repo) if repo else Path.cwd()
++    root = _git_toplevel(cwd) if cwd.is_dir() else None
++    if root is None:
++        return fail("not_git", "目前目錄(或 --repo)不在 git 專案裡")
++    try:
++        mod = _review_cover_module()
++    except ValueError as e:
++        return fail("undecidable", f"{e};跟 lumos 一起更新 scripts/review_cover.py(lumos update)")
++    if lines is not None and lines < mod.SPLIT_MIN:
++        return fail("bad_input", f"--split 至少 {mod.SPLIT_MIN} 行:每包都要重印檔頭,再小就只剩檔頭")
++    host = _review_cover_host(mod, root)
++    tree = mod.Tree(host)
++    try:
++        data, opaque, wide = mod.freeze(tree, frm, base)
++    except mod.Refuse as e:
++        return fail("bad_input", str(e))
++    except mod.Stop as e:
++        why, fix = mod.stop_say(e.code, e.detail)
++        return fail("undecidable", f"{why}。{fix}")
++    packs = mod.split(data, lines) if lines else []
++    todo = _review_cover_names(str(out), data, packs)
++    paths, rc = _review_cover_write(root, cwd, todo, fail)
++    if rc is not None:
++        return rc
++    bases, seen, head, _part = mod.parse(data)
++    given = not seen and base not in (None, "root") and not tree.bases(head, host.mainlines(tree.deadline))
++    left, loose = _review_dirty(root)
++    if as_json:
++        print(json.dumps({"out": str(paths[0]), "sha256": mod.sha256(data), "lines": data.count(b"\n"), "base": bases, "from": seen, "head": head,
++                          "packs": [{"out": str(p), "sha256": mod.sha256(b)} for (_n, b), p in zip(todo[1:], paths[1:])],
++                          "name_only": opaque, "wide": wide, "base_unchecked": given, "uncommitted": left or []}, ensure_ascii=False))
++    else:
++        print("\n".join([*_review_cover_wrote(mod, todo), *_review_cover_notes(head, given, opaque, wide, left, loose)]))
++    return 0
++
++
++def _review_cover_names(out, data, packs):
++    """整份與各包 → [(路徑, 內容)];各包的檔名是「整份的檔名-第幾包of共幾包」。"""
++    stem, dot, ext = out.rpartition(".")
++    if not dot or "/" in ext:
++        stem, dot, ext = out, "", ""
++    return [(out, data)] + [(f"{stem}-{i}of{len(packs)}{dot}{ext}", p) for i, p in enumerate(packs, 1)]
++
++
++def _review_cover_write(root, cwd, todo, fail):
++    """寫材料與各包 → (寫好的路徑, 失敗的離開碼或 None)。全部比對完才開始寫:有一包撞名就一個檔都不動。"""
++    paths = []
++    for name, body in todo:
++        outp, rc = _spec_freeze_check_out(root, cwd, name, body, fail)
++        if rc is not None:
++            return paths, rc
++        paths.append(outp)
++    for (name, body), outp in zip(todo, paths):
++        why = _review_reports_write(root, outp, body)
++        if why:
++            return paths, fail("out_too_long" if why == "too_long" else "out_conflict",
++                               f"{name}:{_REVIEW_REPORTS_TOO_LONG if why == 'too_long' else '寫不進去'};已經寫好的那幾包留著,修好再跑同一句會補齊")
++    return paths, None
++
++
++def _review_cover_wrote(mod, todo):
++    """凍結成功時講寫了什麼、怎麼分給席。"""
++    data = todo[0][1]
++    bases, seen, head, _part = mod.parse(data)
++    n = data.count(b"\n")
++    out = [f"材料寫好了:{_lens_name_esc(str(todo[0][0]))}({n} 行,sha256 {mod.sha256(data)})",
++           f"  內容:{'看過 ' + seen[:12] + ' 之後多出來的改動' if seen else '整條分支從 ' + bases[0][:12] + ' 起的改動'},到 {head[:12]} 為止",
++           *(f"  分包:{_lens_name_esc(name)}(sha256 {mod.sha256(body)})" for name, body in todo[1:])]
++    if len(todo) > 1:
++        return [*out, "  每一包都要派給一席算人數的席;記帳時 --snapshot 填自己那一包,--spec 與 --reviewed 都填整份那一個檔"]
++    return [*out, f"  材料超過 {mod.SPLIT_SAY} 行:加 --split {mod.SPLIT_SAY} 切成幾包,每包派給不同席"] if n > mod.SPLIT_SAY else out
++
++
++def _review_cover_notes(head, given, opaque, wide, left, loose):
++    """凍結成功時要另外提醒的事:沒核對的起點、席看不清楚的檔、材料裡沒有的改動。"""
++    def show(fs):
++        return "、".join(_out_clean(f, 200) for f in fs[:10]) + (f" 等 {len(fs)} 支" if len(fs) > 10 else "")
++    out = ["  提醒:起點是你給的,起點之前的內容照先前的通過或略過紀錄算數,這次不看"] if given else []
++    if opaque:
++        out.append(f"  這些檔席只看得到「有變」(圖檔這類,或太大):{show(opaque)}")
++    if wide:
++        out += [f"  這些檔是 UTF-16 或 UTF-32,材料裡不好讀,把看原文的指令抄進派工詞:{show(wide)}",
++                f"    git show {head}:{_sh_quote(wide[0])} | iconv -f UTF-16 -t UTF-8"]
++    if left:
++        out.append(f"  提醒:工作目錄還有沒提交的改動或新檔,材料裡沒有這些,記通過之前要先提交(提交之後要重凍)或拿掉:{show(left)}")
++    if loose:
++        out.append(f"  提醒:這些純文字檔還沒加進版控,材料裡沒有:{show(loose)}")
++    return out
++
++
++# 停用:把常數改到遠期;重新啟用:改成重啟那天,過渡天數設 0(步驟在 Systems/審過的內容)。
++_REVIEW_COVER_SINCE = "2026-12-26T00:00:00+08:00"
++_REVIEW_COVER_GRACE_DAYS = 7
++_REVIEW_COVER_ENV = "LUMOS_REVIEW_COVER_SINCE"
++_REVIEW_COVER_DEFER_SAY = (f"提醒:環境變數 {_REVIEW_COVER_ENV} 把「記通過要認看過的內容」的生效日推遲了,這次沒有核對最後這一版有沒有人看過;"
++                           "它只管這一台機器,線上檢查照內建的生效日擋高風險。不是刻意設的就 unset 它")
++_REVIEW_COVER_ENV_BAD_SAY = (f"提醒:環境變數 {_REVIEW_COVER_ENV} 的值讀不動,照內建的生效日判"
++                             "(要寫成 YYYY-MM-DD,或帶時區的時間,例 2099-01-01T00:00:00+08:00)")
++_REVIEW_COVER_BY = ("review", "accept-risk", "grace")      # 推送檢查認的三種;另外兩種(not-judged、no-ledger)高風險不認
++
++
++def _review_cover_since_key():
++    k = _since_env_key(_REVIEW_COVER_ENV)[0]
++    return k if k is not None else _loop_ts_key(_REVIEW_COVER_SINCE)
++
++
++def _review_cover_applies(k):
++    """這個時間(秒)適不適用 → (適用, 照常數本來適用、是環境變數推遲才不適用)。"""
++    since = _review_cover_since_key()
++    return k >= since, k < since and k >= _loop_ts_key(_REVIEW_COVER_SINCE)
++
++
++def _review_cover_seat(auditor, light):
++    """席名 → 判定用的席位分類:"review" 算人數的席、"security" 資安,其他(架構對齊、外家…)回 None。輕量只有一席,那一席就算。"""
++    if light:
++        return "review"
++    if _auditor_matches_slot(auditor, "資安"):
++        return "security"
++    seats = {s["slot"]: s["occupies_w"] for (kind, tier), e in _TIER_ROSTER.items() if kind == "code" and tier != "light" for s in e["seats"]}
++    aside = [n for n, counts in seats.items() if not counts]
++    name = auditor if isinstance(auditor, str) else ""
++    if any(n in name for n in aside if "-" in n) or any(seg.strip().startswith(n) for seg in name.split("-") for n in aside):
++        return None
++    return "review"
++
++
++def _review_cover_rounds(rows, light):
++    """帳列 → (判定模組要的輪次清單, 輪次順序亂掉的說明或 None)。沒帶輪次的每一筆自成一輪。"""
++    groups, err = _disposal_round_groups(rows)
++    out = []
++    for rid, rrows in (groups or {}).items():
++        mats = {(r["spec_path"], r.get("reviewed_sha256")) for r in rrows if isinstance(r.get("spec_path"), str) and r["spec_path"].strip()}
++        path, sha = next(iter(mats), (None, None))
++        why = "missing" if not mats else "mixed" if len({x for _p, x in mats}) > 1 else None
++        seats = [(_review_cover_seat(r.get("auditor"), light), r.get("snapshot_path"), r.get("snapshot_sha256")) for r in rrows]
++        out.append({"id": rid, "why": why, "path": path, "sha": sha, "seats": [x for x in seats if x[0]]})
++    return out, err
++
++
++def _review_cover_grace(mod, rows, now):
++    return mod.grace(_review_cover_since_key(), now, [_loop_ts_key(r["ts"]) if isinstance(r.get("ts"), str) else None for r in rows],
++                     _REVIEW_COVER_GRACE_DAYS)
++
++
++def _review_cover_stop(code, detail=""):
++    """判不出而補看也解不了,又還沒有判定模組可以用時的結果;形狀跟模組的 Result 相同。"""
++    import types
++    return types.SimpleNamespace(state="stop", files={}, code=code, detail=detail, seen={}, given=False, root=None, now=[],
++                                 landed=False, opaque=(), after_accept=False)
++
++
++def _review_cover_decide(root, loop_id, rows, fr):
++    """原本的結論加上「看過之後內容有沒有又變」(計劃〈誰決定要不要再看〉)。生效日之前、還沒有審查列、不是代碼審迴圈照舊。"""
++    now = time.time()
++    applies, deferred = _review_cover_applies(now)
++    fr = dict(fr, now=now, deferred=deferred)
++    if not applies or not rows or root is None or _roster_kind(str(loop_id)) != "code":
++        return fr
++    try:
++        return _review_cover_judge(Path(root), loop_id, rows, dict(fr, judged=True), now)
++    except Exception as e:      # 判不了就講判不了,不當成看過
++        return dict(fr, judged=True, verdict="undecidable", why="cover-stop", cover=_review_cover_stop("git", f"{e.__class__.__name__}: {e}"))
++
++
++def _review_cover_judge(root, loop_id, rows, fr, now):
++    """_review_cover_decide 的本體。順序:原本就判不了或交給人 → 還沒提交 → 過渡 → 跑判定 → 看人裁 → 判定模組的決定表。"""
++    tier, fmt = _loop_anchor_tier(rows), _loop_round_format(rows)
++    light = tier == "light"
++    rounds, err = _review_cover_rounds(rows, light)
++    if err:
++        return dict(fr, verdict="undecidable", why="order")
++    cap = _TIER_PARAMS.get(tier or ("standard" if fmt == "all" else "legacy"), (None, None))[1]
++    fr.update(light=light, rounds=len(rounds), cap=fr["cap"] if fr["cap"] is not None else cap, round=fr["round"] or rounds[-1]["id"])
++    if fr["verdict"] in ("undecidable", "needs-decision"):
++        return fr
++    dirty, fr["loose"] = _review_dirty(root)
++    if dirty:
++        return dict(fr, verdict="undecidable", why="cover-dirty", dirty=dirty)
++    try:
++        mod = _review_cover_module()
++    except ValueError as e:
++        return dict(fr, verdict="undecidable", why="cover-stop", cover=_review_cover_stop("module", str(e)))
++    tree = mod.Tree(_review_cover_host(mod, root))
++    judge = mod.Judge(tree, rounds)
++    if _review_cover_grace(mod, rows, now) and judge.no_header():
++        return dict(fr, grace=True)
++    accept = None
++    try:
++        if dirty is None:
++            raise mod.Stop("git", "git status 跑不起來")
++        res = judge.run((mod.REVIEW, mod.SECURITY) if tier == "high" else (mod.REVIEW,))
++        res.cmd = _review_cover_freeze_cmd(mod, root, loop_id, f"r{len(rounds) + 1}", res, judge.head)
++        if res.state != "seen":
++            decision, gerr, sha = _cap_latest_decision_for(root, loop_id, fr["round"])
++            if gerr and fr["rounds"] >= fr["cap"] and not light:
++                return dict(fr, verdict="undecidable", why="gov")
++            sha = tree.commit(sha) if decision == "accept-risk" and isinstance(sha, str) and sha else None
++            accept = decision and (decision, judge.since(sha) if sha else None)
++    except mod.Stop as e:
++        res = mod.Result("stop", code=e.code, detail=e.detail)
++    return dict(mod.decide(fr, res, accept, light_full=light and len(rounds) >= 2), tree=tree)
++
++
++# ── 審過的內容:印給人看的 ──
++
++def _review_cover_freeze_cmd(mod, root, loop, stem, res, head):
++    """照抄就走得通的凍結指令:檔名已經被別的內容占了就往後編號;那個檔就是照這句凍出來的,就印同一個名字。"""
++    frm = mod.oldest_seen(res) if res is not None and res.state == "unseen" else None
++    folder = "governance/review-reports/"
++    for n in range(1, 100):
++        name = f"{stem}{'' if n == 1 else '-' + str(n)}-snapshot.patch"
++        try:
++            with open(Path(root) / folder / str(loop) / name, "rb") as f:
++                got = mod.parse(f.read(4096))
++        except FileNotFoundError:
++            break
++        except (OSError, ValueError):
++            continue
++        if got and got[1] == frm and got[2] == head:
++            break
++    return mod.freeze_cmd(res, folder + _rf_qloop(loop) + "/" + name)
++
++
++def _review_cover_reason(fr):
++    """判不出時 → (哪裡出事, 怎麼修)。"""
++    if fr["why"] == "cover-dirty":
++        files = fr["dirty"]
++        return ("工作目錄有改動還沒提交:" + "、".join(_out_clean(f, 200) for f in files[:10]) + (f" 等 {len(files)} 支" if len(files) > 10 else ""),
++                "要留的先提交(提交之後要有人看過),不要的還原或刪掉;跟這次無關的新檔寫進 .git/info/exclude。弄好再問一次")
++    res = fr["cover"]
++    if res.code == "module":
++        return f"判定模組載不進來({_out_clean(res.detail, 300)})", "主程式與 scripts/review_cover.py 要同一版:跑 lumos update,或把兩支一起還原"
++    why, fix = _review_cover_module().stop_say(res.code, _out_clean(res.detail, 300))
++    return why, fix
++
++
++def _review_cover_file_lines(fr, loop):
++    """沒人看過的檔與補看用的凍結指令;沒問過判定或屬於過渡就不印。"""
++    res = (fr or {}).get("cover")
++    if res is None or res.state not in ("seen", "unseen", "redo"):
++        return []
++    mod = _review_cover_module()
++    out = ["  " + x for x in mod.unseen_say(res, lambda f: _out_clean(f, 300))] if res.state != "seen" else []
++    return [*out, "  凍結要補看的內容:" + res.cmd]
++
++
++def _review_cover_new_loop(loop):
++    q = _rf_qloop(_out_clean(str(loop)) + "-std")
++    return f"輕量最多兩筆,換新編號開完整迴圈:lumos loop next {q} --tier standard --orchestrator <claude|codex>"
++
++
++def _review_cover_head(fr):
++    res = fr["cover"]
++    if res.after_accept:
++        return "人裁接受風險之後,內容又變了(人接受的是當時那一版)"
++    if res.state == "unseen":
++        return "看過之後內容又變了"
++    return {"partial": "有一部分材料沒有人看", "late-base": "只審了分支的後半段", "unvouched": "起點之前的改動沒有人看過"}.get(
++        res.code, "看不出最後這一版有沒有人看過")
++
++
++def _review_cover_lines(fr, hint, loop, spec_arg, repo_arg, dispatching):
++    """[fix-recheck] 段在「內容」這一類原因時的寫法(處置閘、輕量的閘與 loop next 共用)。"""
++    if hint == "undecidable":
++        why, fix = _review_cover_reason(fr)
++        return [f"[fix-recheck] 判不了最後這一版有沒有人看過:{why}", f"  怎麼做:{fix}"]
++    head, files = "[fix-recheck] " + _review_cover_head(fr), _review_cover_file_lines(fr, loop)
++    if hint == "needs-decision":
++        if fr["light"]:
++            return [head + ",這個輕量編號已經記滿兩筆", *files[:-1], "  " + _review_cover_new_loop(loop)]
++        return [head + ("" if fr["cover"].after_accept else f",而且已經超過上限 {fr['cap']} 輪") + ":交給人決定要再開一輪還是接受風險",
++                *files, f"  {_CAP_WORLD_HINT}", f"  記人裁(先提交再記):{_fix_recheck_decision_cmd(loop)}"]
++    say = "  " + _review_cover_module().ACCEPT_SAY
++    if dispatching:
++        return [head + ":這一輪是補看輪,只派上面列的席", *files,
++                "  派工詞點名上面的檔,另加範本修補鏡頭那節的補看輪專用段;記帳與問閘跟普通一輪相同", say]
++    return [head + (":先帶 --spec 問閘,過了就再派一輪補看" if hint == "recheck-ask" else ":再派一輪補看,過了才能記通過"), *files,
++            f"  派席:lumos loop next {_rf_qloop(loop)} --spec {spec_arg} --repo {repo_arg}", say]
++
++
++def _review_cover_next_step(repo_root, loop, rows, fr, q, spec, repo):
++    """補看輪怎麼派:最後一輪的材料讀得到就叫人跑 loop next;讀不到時處置閘一定過不了,直接印派哪幾席與記帳範本。"""
++    last = _review_cover_rounds(rows, fr["light"])[0][-1]
++    mod = _review_cover_module()
++    if last["path"] and not last["why"] and _review_cover_host(mod, repo_root).read(last["path"], last["sha"])[0] == "ok":
++        return [f"派補看輪(--spec 是上一輪已經記帳的那份,不是剛凍的):lumos loop next {q} --spec {spec} --repo {repo}",
++                *_review_cover_finish(q, repo, fr["light"])]
++    tier = _loop_anchor_tier(rows) or "standard"
++    seats = [s["slot"] for s in _fix_recheck_seats(_TIER_ROSTER[("code", tier)]["seats"])]
++    rnd = "" if fr["light"] else f" --round r{fr['rounds'] + 1}"
++    return [f"派這幾席看剛凍的材料:{'、'.join(seats)}(最後一輪的材料讀不到,loop next 判不了,直接派)",
++            f"每席記一筆:lumos canary record none --loop {q}{rnd} --auditor <席> --severity <s> --findings <M> --report <席報告.md>"
++            f" --snapshot <剛凍的材料> --spec <剛凍的材料> --reviewed <sha256> --tier {tier}"
++            f" --orchestrator {_loop_orchestrator(rows) or 'claude'} --scope-lines <行數> --tokens <該席 tokens>",
++            *_review_cover_finish(q, repo, fr["light"])]
++
++
++def _review_cover_finish(q, repo, light):
++    """補看記完帳到再記通過之間要做的事,一次講完。"""
++    if light:
++        return ["記完帳:提交卷證,再重跑記通過"]
++    return [f'記完帳、問閘過了:先提交卷證,再跑 lumos loop replay {q} --freeze --spec <剛凍的材料> --repo {repo} --note "<補看了什麼>",'
++            "提交它寫的判定檔,再重跑記通過"]
++
++
++def _review_cover_pass(repo_root, loop, rows, fr, q, spec, repo, skip):
++    """記通過時「內容」這一類的結論 → (擋下或 None, 放行時多印的一句或 None)。"""
++    if fr["verdict"] == "accepted":
++        _gate_event_or_warn(repo_root, "design-loop", "converged", "人裁接受最後這一版的風險,記通過", nodes=[loop])
++        return None, f"最後這一版沒有全部看過,照人裁接受風險放行(輪 {_esc_clean(fr['round'], 40)})"
++    care = "審過之後再改的東西沒有人看過,記成通過等於那一段沒審"
++    if fr["verdict"] == "undecidable":
++        why, fix = _review_cover_reason(fr)
++        code = "cover-dirty" if fr["why"] == "cover-dirty" else "cover-" + fr["cover"].code
++        return _codeloop_refusal(code, f"判不了最後這一版有沒有人看過:{why}", "判不了就放行,等於沒有這道檢查", fix, skip), None
++    files = _review_cover_file_lines(fr, loop)
++    why = "\n".join([f"迴圈 {q}:{_review_cover_head(fr)}", *files[:-1]])
++    if fr["cover"].landed:
++        why += "\n  這一版已經在主線上:沒有自己的改動要記的話,不用記通過"
++    freeze = files[-1].strip()
++    if fr["verdict"] == "needs-decision":
++        if fr["light"]:
++            return _codeloop_refusal("cover-light-full", why, care, _review_cover_new_loop(loop), skip), None
++        code = "cover-after-accept" if fr["cover"].after_accept else "cover-needs-decision"
++        over = [] if fr["cover"].after_accept else [f"已經超過上限 {fr['cap']} 輪,交給人決定"]
++        return _codeloop_refusal(code, why, care, *over, f"先記人裁(要接受風險,先提交再記):{_fix_recheck_decision_cmd(loop)}",
++                                 "人裁要再開一輪的話," + freeze, skip), None
++    return _codeloop_refusal("cover", why, care, freeze, *_review_cover_next_step(repo_root, loop, rows, fr, q, spec, repo),
++                             _review_cover_module().ACCEPT_SAY, skip), None
++
++
++def _review_cover_pass_say(fr):
++    """記得過時要多講的:過渡沒比成、起點之前沒核對、席只看得到「有變」的檔。沒有回 None。"""
++    if fr.get("grace"):
++        return "這次審查沒有記下看的是哪一版,比不了;過渡期內先放行,之後的審查用 lumos code-loop freeze 凍材料"
++    res, out = fr.get("cover"), []
++    if fr.get("loose"):
++        out.append("這些純文字檔還沒加進版控,沒有算進來:" + "、".join(_out_clean(f, 200) for f in fr["loose"][:10])
++                   + (f" 等 {len(fr['loose'])} 支" if len(fr["loose"]) > 10 else ""))
++    if res is not None and res.given:
++        out.append("整份材料的起點是人給的,起點之前的內容照先前的通過或略過紀錄算數")
++    if res is not None and res.opaque:
++        out.append("這些檔席只看得到「有變」(圖檔這類,或太大):" + "、".join(_out_clean(f, 200) for f in res.opaque[:10])
++                   + (f" 等 {len(res.opaque)} 支" if len(res.opaque) > 10 else ""))
++    return "\n  ".join(out) or None
++
++
++def _review_cover_cell(repo_root, fr):
++    """通過紀錄「審過的內容」那一格(格式單源:Systems/審過的內容)。fr 是決定函式的結論,沒有審查帳是 None。
++    base 與 content 算不出來就留空:記通過不因此擋下,但推送檢查不認留空的 review 與 accept-risk。"""
++    import datetime
++    now = fr["now"] if fr else time.time()
++    out = {"v": 1, "base": None, "content": None, "round": fr["round"] if fr else None, "by": "no-ledger", "from": None,
++           "written_at": datetime.datetime.fromtimestamp(now, datetime.timezone(datetime.timedelta(hours=8))).isoformat(timespec="seconds")}
++    if fr is None:
++        return out
++    if not fr["judged"]:
++        return dict(out, by="not-judged")
++    if fr["grace"]:
++        return dict(out, by="grace", why="no-header")
++    out["by"] = "accept-risk" if fr["verdict"] == "accepted" else "review"
++    res, tree, mod = fr["cover"], fr["tree"], _review_cover_module()
++    try:
++        base = tree.host.pick_base(res.now, tree.deadline) if res.now else res.root or tree.host.empty_tree()
++        return dict(out, base=base, content=mod.content(tree, base, tree.commit("HEAD")), **{"from": "mainline" if res.now or (res.root and not res.given) else "given"})
++    except mod.Stop as e:
++        print(f"  提醒:算不出「審過的內容」那一格({mod.stop_say(e.code, e.detail)[0]});高風險的推送檢查不會認這筆,修好再記一次通過", file=sys.stderr)
++        return out
++
++
++def _review_cover_after_pass(repo_root, loop, fr, head_sha, branch):
++    """記通過之後的兩件小事:靠環境變數推遲而沒核對就講出來並記一筆;生效後這個迴圈還沒有收斂記號就補一筆,統計才不會漏。"""
++    if fr and fr["deferred"]:
++        print(_REVIEW_COVER_DEFER_SAY, file=sys.stderr)
++        _gate_event_or_warn(repo_root, "code-loop", "warned",
++                            f"review-cover-since-overridden branch={_esc_clean(str(branch), 80)} sha={str(head_sha)[:8]} id={uuid.uuid4().hex[:8]}",
++                            head_sha=head_sha, ref=branch, extra={"undecided": 0})
++    if fr and fr["judged"]:
++        events, err = _gov_vc_gate_events(repo_root, "design-loop")
++        if not err and not any(e.get("kind") == "converged" and loop in (e.get("nodes") or []) for e in events):
++            _gate_event_or_warn(repo_root, "design-loop", "converged", "記通過", nodes=[loop])
++
++
++# ── 審過的內容:記帳時先講 ──
++
++def _review_cover_over_cap(root, loop, rows):
++    """記新的一輪之前:生效後的代碼審已經超過上限、又沒有涵蓋最後一輪的人裁 → (原因碼, 訊息行),可以記回 None。只數輪次,不看多嚴重、不問內容。"""
++    if not rows or _roster_kind(str(loop)) != "code" or not _review_cover_applies(time.time())[0] or _loop_round_format(rows) != "all":
++        return None
++    tier = _loop_anchor_tier(rows) or "standard"
++    rounds = list(dict.fromkeys(r["round"] for r in rows))
++    cap = _TIER_PARAMS.get(tier, (None, None))[1]
++    if tier == "light" or cap is None or len(rounds) <= cap:
++        return None
++    decision, gerr, _sha = _cap_latest_decision_for(root, loop, rounds[-1])
++    if decision:
++        return None
++    if gerr:
++        return "cap-gov-bad", [f"擋下:{_rf_qloop(loop)} 已經超過上限 {cap} 輪,而{_FIX_RECHECK_WHY['gov'][0]},所以先不記。", f"  怎麼做:{_FIX_RECHECK_WHY['gov'][1]}"]
++    return "cap-needs-decision", [
++        f"擋下:{_rf_qloop(loop)} 已經跑了 {len(rounds)} 輪,超過上限 {cap} 輪——再開一輪之前要先有人決定。",
++        "  為什麼:上限後的第一輪補看不用問人,再下一輪就不能一直自己開下去。",
++        f"  怎麼做:先記人裁:{_fix_recheck_decision_cmd(loop)}"]
++
++
++def _review_cover_no(code, why, *steps):
++    """記帳拒收的三段式 → (原因碼, 要印到 stderr 的幾行)。"""
++    return code, [f"擋下:{why}", "  在意的原因:記通過時要知道審查員看的是哪一版,才看得出之後有沒有又改", "  接下來:", *("    " + x for x in steps)]
++
++
++def _review_cover_record_block(root, loop, rec, rows, spec, snapshot):
++    """生效後代碼審記一筆之前 → (原因碼或 None, 要印到 stderr 的幾行)。早一點講,不要到記通過才說比不了。"""
++    now, no = time.time(), _review_cover_no
++    if _roster_kind(str(loop)) != "code" or not _review_cover_applies(now)[0]:
++        return None, []
++    light = (_loop_anchor_tier(rows) or rec.get("tier")) == "light"
++    if light and len(rows) >= 2:
++        return no("cover-light-full", f"輕量迴圈 {_rf_qloop(loop)} 已經記滿兩筆", _review_cover_new_loop(loop))
++    try:
++        mod = _review_cover_module()
++        if not spec:
++            return no("cover-no-spec", "這筆沒帶 --spec,看不出審的是哪一版程式", f"凍材料:{_review_cover_refreeze(mod, root, loop, rec, rows)}",
++                      "記帳時 --spec 與 --reviewed 都填那份材料")
++        raw = Path(spec).read_bytes()
++    except (ValueError, OSError) as e:
++        return no("cover-unreadable", f"讀不到要核對的東西({_out_clean(e, 300)})", "確認 --spec 的路徑,並讓 scripts/lumos 與 scripts/review_cover.py 同一版")
++    head = mod.parse(raw)
++    same = [r for r in rows if r.get("round") == rec["round"]] if rec.get("round") else []
++    if head is None:
++        freeze = _review_cover_refreeze(mod, root, loop, rec, rows)
++        judge = mod.Judge(mod.Tree(_review_cover_host(mod, root)), _review_cover_rounds(rows, light)[0])
++        if _review_cover_grace(mod, rows, now) and judge.no_header():
++            return None, ["提醒:這份材料看不出是哪一版(不是 lumos code-loop freeze 凍的)。過渡期內先收;下一輪起改用:", f"    {freeze}"]
++        return no("cover-no-header", "這份材料看不出是哪一版(不是 lumos code-loop freeze 凍的)", f"重新凍一份:{freeze}",
++                  "請審查員看那一份再記" + (";這一輪已經有別的席記過,換下一個輪次號" if same else ""))
++    if head[3]:
++        return no("cover-part", "--spec 填的是其中一包,不是整份材料", "--spec 與 --reviewed 填整份那一個檔,--snapshot 才填自己那一包", mod.SPLIT_STEP)
++    return (_review_cover_wrong_material(mod, rec, same, raw) or _review_cover_wrong_pack(mod, raw, snapshot)
++            or _review_cover_late_base(mod, root, head))
++
++
++def _review_cover_refreeze(mod, root, loop, rec, rows):
++    """記帳被拒時印的凍結指令:之前有一輪算數就只凍那之後的改動,不必整條分支重看。"""
++    tier = _loop_anchor_tier(rows) or rec.get("tier")
++    stem = f"r{len(rows) + 1}" if tier == "light" else rec["round"] if re.fullmatch(r"[\w.-]{1,40}", str(rec.get("round"))) else "rN"
++    judge = mod.Judge(mod.Tree(_review_cover_host(mod, root)), _review_cover_rounds(rows, tier == "light")[0])
++    try:
++        res = judge.run((mod.REVIEW, mod.SECURITY) if tier == "high" else (mod.REVIEW,))
++    except mod.Stop:
++        res = None
++    return _review_cover_freeze_cmd(mod, root, loop, stem, res, judge.head)
++
++
++def _review_cover_wrong_material(mod, rec, same, raw):
++    """--reviewed 不是這份材料的指紋,或同一輪別席記的是另一份 → 拒收;沒事回 None。same:帳上同一輪的列。"""
++    sha = mod.sha256(raw)
++    if rec.get("reviewed_sha256") != sha:
++        return _review_cover_no("cover-reviewed", "--reviewed 的指紋不是 --spec 那份材料的", f"--reviewed 填 {sha}")
++    if any(r.get("reviewed_sha256") != sha for r in same if r.get("spec_path")):
++        return _review_cover_no("cover-mixed", "同一輪的其他席記的是另一份材料", "同一輪每一席的 --spec 都要是同一份;換了材料就用下一個輪次號")
++    return None
++
++
++def _review_cover_wrong_pack(mod, raw, snapshot):
++    """--snapshot 不是整份、也不是工具切的一包 → 拒收;沒事或沒帶回 None。"""
++    if not snapshot:
++        return None
++    try:
++        pack = Path(snapshot).read_bytes()
++    except OSError as e:
++        return _review_cover_no("cover-unreadable", f"讀不到 --snapshot({e.__class__.__name__})", "確認路徑")
++    part = mod.parse(pack)
++    if pack == raw or (part and part[3] and part[3][2] >= mod.SPLIT_MIN and pack in mod.split(raw, part[3][2])):
++        return None
++    return _review_cover_no("cover-hand-cut", "--snapshot 不是整份材料,也不是工具切出來的一包", mod.SPLIT_STEP)
++
++
++def _review_cover_late_base(mod, root, head):
++    """整份材料的起點比分岔點晚 → 拒收;核對不了只提醒(記通過時會再核對)。回傳形狀同 _review_cover_record_block。"""
++    if head[1]:
++        return None, []
++    tree = mod.Tree(_review_cover_host(mod, root))
++    try:
++        bases = tree.bases(tree.commit("HEAD"), tree.host.mainlines(tree.deadline))
++        if bases and head[0][0] != tree.host.empty_tree() and not any(tree.ancestor(head[0][0], b) for b in bases):
++            return _review_cover_no("cover-segment", "這份材料只凍了分支的後半段", mod.SPLIT_STEP)
++    except mod.Stop as e:
++        return None, [f"提醒:這次核對不了材料的起點({mod.stop_say(e.code, _out_clean(e.detail, 300))[0]});先收,記通過時會再核對一次"]
++    return None, []
++
++
++def _review_cover_whole(r, prov_path):
++    """這筆帳的 --spec 是不是工具凍的整份材料(處置閘資安那一步用)。"""
++    if not isinstance(r.get("spec_path"), str) or not r["spec_path"]:
++        return False
++    try:
++        st, _xz, raw = _snapshot_read(prov_path(r["spec_path"]), r.get("reviewed_sha256"))
++        head = _review_cover_module().parse(raw) if st == "ok" else None
++    except (OSError, ValueError, TypeError):
++        return False
++    return head is not None and not head[3]
++
++
++# ── 審過的內容:推送檢查看通過紀錄那一格 ──
++
++def _codeloop_record_cell(rec):
++    """一筆被認到的通過紀錄,「審過的內容」那一格算不算數 → (不算數的原因句或 None, 放行時附的一句)。呼叫端只在 high 而且分級算數時問。
++    不重算 content:紀錄綁的是一個不會變的提交,重算一定一樣。★第 86 項放寬「同內容不同提交也算」時必須自己重算比對★。"""
++    if rec.get("status") != "passed":
++        return None, ""
++    cell = rec.get("reviewed")
++    ts = cell.get("written_at") if isinstance(cell, dict) else rec.get("ts")
++    k = _loop_ts_key(ts) if isinstance(ts, str) else None
++    applies, deferred = _review_cover_applies(time.time() if k is None else k)      # 時間讀不動就照現在判,不當成舊紀錄
++    why = _review_cover_cell_bad(cell, k)
++    if not applies:
++        return None, (";" + _REVIEW_COVER_DEFER_SAY) if deferred and why else ""
++    if why:
++        return (f"{_CODELOOP_TIER_REASON_HEAD}通過紀錄{why}——更新 lumos、接上主線,用專案裡那份 scripts/lumos 重跑 code-loop pass;"
++                "它說材料看不出是哪一版,就照它印的指令補看一輪"), ""
++    return None, ";起點是人給的,起點之前照先前的通過或略過紀錄算數" if cell["from"] == "given" else ""
++
++
++def _review_cover_cell_bad(cell, k):
++    """那一格哪裡不算數;算數回 None。k 是寫入時間。"""
++    if cell is None:
++        return "沒有記下審過的是哪一版內容"
++    def hexes(v, *n):
++        return isinstance(v, str) and len(v) in n and not v.strip("0123456789abcdef")
++    if not isinstance(cell, dict) or cell.get("v") != 1 or not isinstance(cell.get("by"), str) or k is None:
++        return "裡「審過的內容」那一格讀不懂"
++    if cell["by"] not in _REVIEW_COVER_BY:
++        return "寫明當時沒有核對審過的內容"
++    if cell["by"] == "grace":
++        return None if k < _review_cover_since_key() + _REVIEW_COVER_GRACE_DAYS * 86400 else "是過渡期滿之後才寫的,沒有核對審過的內容"
++    if not hexes(cell.get("content"), 64) or not hexes(cell.get("base"), 40, 64) or cell.get("from") not in ("mainline", "given"):
++        return "裡「審過的內容」那一格沒有填完整"
++    return None
++
++
++# ── 審過的內容:補看的統計 ──
++
++def _render_gov_cover(canary_rows, repo_root):
++    """gov --stats 的補看段:生效後的代碼審迴圈第二輪起,補看與複看各幾輪、幾輪又找到重大、花多少 token、幾個迴圈後來記了人裁。只印不擋。"""
++    import statistics
++    try:
++        mod = _review_cover_module()
++    except ValueError as e:
++        print(f"  補看段沒算:{e}")
++        return
++    since, loops, by = _review_cover_since_key(), [], {}
++    human = {e.get("loop") for e in _retro_gov_events(repo_root)[0] if _retro_is_decision(e)}
++    for r in canary_rows:
++        if isinstance(r.get("loop"), str) and _roster_kind(r["loop"]) == "code" and r.get("kind") in _REVIEW_RECORD_KINDS and "outcome" not in r:
++            by.setdefault(r["loop"], []).append(r)
++    for loop, rows in by.items():
++        rounds = []
++        for rrows in (_disposal_round_groups(rows)[0] or {}).values():
++            keys = [_loop_ts_key(r["ts"]) if isinstance(r.get("ts"), str) else None for r in rrows]
++            toks = [r["tokens"] if isinstance(r.get("tokens"), int) and r["tokens"] > 0 else None for r in rrows]
++            rounds.append({"major": any(_SEV_ORDER.get(r.get("severity"), 0) >= _SEV_ORDER["major"] for r in rrows), "tokens": toks,
++                           "counts": None not in keys and min(keys) >= since})
++        loops.append((rounds, loop in human))
++    print("  補看(代碼審第二輪起,看過之後內容又變而再開的輪;前一輪有重大問題的叫複看;不吃 --since):")
++    for name, o in mod.tally(loops).items():
++        cost = f"token 合計 {sum(o['tokens'])}、中位 {int(statistics.median(o['tokens']))}" if o["tokens"] else "token —"
++        print(f"    {name}:{o['rounds']} 輪;又找到重大 {o['major']} 輪;{cost}(沒填齊 {o['unfilled']} 輪);後來記了人裁的迴圈 {o['human']} 個")
++    print()
++
++
+ # ── code-loop pass 寫入前驗凍結判定(Projects/留痕驗過審查_計劃)──────────────────
+ # 防的是忘記與順序錯,不是偽造:帳上編號本來就是記帳的人自己填的,所以不驗迴圈跟這條分支有沒有關係。
+ # 擋在 pass 不在 check:check 不知道分支對應哪個迴圈,綁定只在 pass 當下才產生;判定是凍結當下的一次性事實,
+ # 不像合約測試結果隨提交變。
+ _CODELOOP_SKIP_CMD = 'lumos code-loop skip --note "<為什麼不審>"'
+ 
+ 
+ def _codeloop_refusal(code, why, care, *steps):
+     """擋下一條:(落帳用的代碼, 三段式訊息行)。"""
+     return code, [f"擋下:{why}", f"  在意的原因:{care}", "  接下來:", *(f"    {s}" for s in steps)]
+@@ -101970,123 +102754,149 @@ def _codeloop_pass_read_verdict(repo_root, loop, rows):
+           and isinstance(v.get("all_row_shas"), list) and all(isinstance(x, str) for x in v["all_row_shas"]))
+     if ok:
+         return v, None
+     return None, _codeloop_refusal("bad-verdict", f"判定檔讀不懂({err or '不是合法的判定檔'})", "判定檔壞了就驗不了審查做完沒",
+                                f'lumos loop replay {q} --freeze --spec {spec} --repo {repo} --note "<判定檔壞掉,重凍>"',
+                                f"不審走 {_CODELOOP_SKIP_CMD}")
+ 
+ 
+ def _codeloop_pass_accept_risk(repo_root, loop, rid):
+     """判定失敗時讀人裁紀錄 → (是否接受風險, 讀帳錯誤或 None)。"""
+-    decision, err = _cap_latest_decision_for(repo_root, loop, rid)
++    decision, err, _sha = _cap_latest_decision_for(repo_root, loop, rid)
+     return decision == "accept-risk", err
+ 
+ 
+ _FIX_RECHECK_WHY = {   # 判不了的原因碼 → (哪裡讀不動, 怎麼修)
+     "time": ("這個迴圈有一筆審查紀錄的時間讀不動", "修好 審查帳(docs/.canary-log.jsonl;啟用分段的專案新紀錄在 docs/.ledger/canary/)裡那一筆的 ts(有版控就對照上一版),再重新凍結"),
+     "order": ("這個迴圈在審查帳裡的輪次順序亂了", "照時間把 審查帳(docs/.canary-log.jsonl;啟用分段的專案新紀錄在 docs/.ledger/canary/)裡這個迴圈的列排回來,重複的列只留一份(多半是合併打亂的);照時間排還是亂,就是後來又往舊輪補記,換新編號重審"),
+     "gov": ("治理帳讀不到,看不出有沒有人裁紀錄", "修好 治理帳(docs/.governance-log.jsonl;啟用分段的專案新紀錄在 docs/.ledger/governance/;有版控就對照上一版)"),
+     "fields": ("這個迴圈的審查紀錄有欄位壞掉", "修好 審查帳(docs/.canary-log.jsonl;啟用分段的專案新紀錄在 docs/.ledger/canary/)裡這個迴圈的列(有版控就對照上一版),再重新凍結"),
+ }
+ 
+ 
+-def _codeloop_pass_fix_recheck(repo_root, loop, rows, q, spec, repo):
++def _codeloop_pass_fix_recheck(repo_root, loop, rows, q, spec, repo, box):
+     """判定過了之後再問最後那次修補有沒有人看過(Projects/末輪修補複看_計劃)→ (擋下或 None, 放行時多印的一句或 None)。只印當下走得通的出口。
+-    人裁接受風險而放行的,處置閘那次沒寫收斂記號,在這裡補寫:逃逸統計只認那個記號,不補的話沒人看過修補的迴圈反而不在統計裡。"""
+-    fr = _fix_recheck_decide(repo_root, loop, rows)
++    人裁接受風險而放行的,處置閘那次沒寫收斂記號,在這裡補寫:逃逸統計只認那個記號,不補的話沒人看過修補的迴圈反而不在統計裡。
++    box:把決定函式的結論帶出去,通過紀錄「審過的內容」那一格照它寫。"""
++    fr = _fix_recheck_decide(repo_root, loop, rows, judge=True)
++    if not fr["judged"] and _review_cover_applies(fr.get("now", 0))[0]:      # 生效後拿不是 code- 開頭的編號記通過:那種迴圈審的不是程式
++        fr = dict(fr, judged=True, verdict="undecidable", why="cover-stop", cover=_review_cover_stop("not-code"))
++    box["fr"] = fr
+     skip = f"不審走 {_CODELOOP_SKIP_CMD}"
++    if str(fr["why"]).startswith("cover"):
++        return _review_cover_pass(repo_root, loop, rows, fr, q, spec, repo, skip)
+     if fr["verdict"] == "undecidable":
+         where, fix = _FIX_RECHECK_WHY[fr["why"]]
+         return _codeloop_refusal("fix-recheck-undecidable", f"{where},判不了最後那次修補要不要再看一次",
+                                  "判不了就放行,等於沒有這道檢查", fix, skip), None
+     if fr["verdict"] == "accepted":
+         _gate_event_or_warn(repo_root, "design-loop", "converged", "人裁接受最後那次修補的風險,記通過", nodes=[loop])
+         return None, f"最後一輪({_esc_clean(fr['round'], 40)})的修補沒有人看過,照人裁接受風險放行"
+     if fr["verdict"] in ("not-needed", "not-applicable"):
+-        return None, None
++        return None, _review_cover_pass_say(fr)
+     why = f"迴圈 {q} 最後一輪({_esc_clean(fr['round'], 40)})有重大問題,最後那次修補沒有人看過"
+     care = "修補本身常帶進新問題,沒人看過就記通過,等於那一段沒審"
+     if fr["verdict"] == "needs-decision":
+         return _codeloop_refusal("fix-recheck-needs-decision", f"{why},而且已經超過上限 {fr['cap']} 輪", care,
+                                  f"交給人決定,先記人裁:{_fix_recheck_decision_cmd(loop)}", skip), None
+-    steps = [f"再開一輪,只看那次修補:lumos loop next {q} --spec {spec} --repo {repo}"]
++    steps = [*[x.strip() for x in _review_cover_file_lines(fr, loop)], f"再開一輪,只看那次修補:lumos loop next {q} --spec {spec} --repo {repo}",
++             *(_review_cover_finish(q, repo, False) if fr.get("cover") is not None else [])]
+     if fr["rounds"] >= fr["cap"] and not fr["gov_bad"]:      # 人裁到上限才記得了,治理帳壞了也記不了
+         steps.append(f'人決定不看、接受風險:lumos loop cap-decision {q} --decision accept-risk --note "<理由>"')
+     return _codeloop_refusal("fix-recheck", why, care, *steps, skip), None
+ 
+ 
+-def _codeloop_pass_check_verdict(repo_root, loop, rows, raws, verdict):
++def _codeloop_pass_check_verdict(repo_root, loop, rows, raws, verdict, box):
+     """判定還代表現帳嗎、結果過了嗎 → (擋下或 None, 放行時多印的一句或 None)。先比指紋:判定不代表現帳時結果沒有意義,
+     舊判定失敗而補輪收斂的迴圈才走得出來。雙向比,判定後多一席或多一輪就不代表了;逐字重複列不算變(合併留下的),所以比集合。"""
+     import hashlib
+     q, spec, repo = _codeloop_freeze_args(repo_root, loop, rows)
+     if {hashlib.sha256(t.encode("utf-8")).hexdigest() for t in raws} != set(verdict["all_row_shas"]):
+         return _codeloop_refusal("stale-verdict", f"迴圈 {q} 的帳在凍結之後變了", "判定已經不代表現在的帳",
+                              f'lumos loop replay {q} --freeze --spec {spec} --repo {repo} --note "<凍結後又記了什麼>"',
+                              f"不審走 {_CODELOOP_SKIP_CMD}"), None
+     res = verdict["verdict"]
+     if res["rc"] == 0:
+-        return _codeloop_pass_fix_recheck(repo_root, loop, rows, q, spec, repo)
++        return _codeloop_pass_fix_recheck(repo_root, loop, rows, q, spec, repo, box)
+     accepted, err = _codeloop_pass_accept_risk(repo_root, loop, verdict["round"])
+     if accepted:
++        fr = box["fr"] = _fix_recheck_decide(repo_root, loop, rows, judge=True, base={"verdict": "accepted", "round": verdict["round"]})
++        if fr["verdict"] != "accepted":      # 人接受的是當時那一版;之後又變、或判不了,就不能照那次人裁放行
++            return _review_cover_pass(repo_root, loop, rows, fr, q, spec, repo, f"不審走 {_CODELOOP_SKIP_CMD}")
+         return None, f"判定沒過,但最新人裁接受風險(輪 {_esc_clean(verdict['round'], 40)}),照人裁放行"
+     fails = "、".join(_esc_clean(x, 40) for x in res.get("fails", [])[:5] if isinstance(x, str)) or "未列"
+     return _codeloop_refusal("verdict-failed", f"迴圈 {q} 的判定沒過(卡在:{fails})" + (f";治理帳讀不到人裁紀錄({err})" if err else ""),
+                          "留痕代表審查做完,判定沒過就不算",
+                          f"lumos loop status {q} --disposal --spec {spec} --repo {repo} 看原因",
+                          "把問題修完、加一輪再凍結;跑滿上限的走 lumos loop cap-decision",
+                          f"都不適用就走 {_CODELOOP_SKIP_CMD}"), None
+ 
+ 
+-def _codeloop_pass_high_needs_loop(repo_root, loop):
+-    """分級 high、這個工作目錄沒有審查帳:不能直接記通過(審查帳在消費專案不進版控,新工作目錄就是沒有帳;不擋的話 high 的改動
+-    在這裡不用審就記得了通過)。專案連知識庫都沒有時開不了迴圈,出口只給 skip。"""
+-    why, care = "這段改動分級是 high,這個工作目錄沒有審查帳,不能直接記通過", "high 的改動要有 high 編制的審查紀錄,沒有審查帳就驗不了"
++def _codeloop_pass_no_ledger(repo_root, loop, tier, high_on):
++    """這個工作目錄沒有審查帳 → 擋下或 None。high 一律擋。標準與輕量:指名了迴圈、或專案裡有代碼審的卷證,就是審過而帳不在這裡
++    (審查帳在消費專案不進版控,換一份複本就沒有),驗不了不能當成過;從沒開過代碼審迴圈的專案照舊放行,紀錄寫明沒有審查帳。"""
++    if not high_on:
++        used = loop or any(next(Path(repo_root).glob(f"governance/{d}/code-*"), None) for d in ("replay", "review-reports"))
++        if not used or not _review_cover_applies(time.time())[0]:
++            return None
++    return _codeloop_pass_needs_ledger(repo_root, loop, "high" if high_on else tier or "standard")
++
++
++def _codeloop_pass_needs_ledger(repo_root, loop, tier):
++    """沒有審查帳而不能直接記通過時的三段式訊息。專案連知識庫都沒有時開不了迴圈,出口只給 skip。"""
++    if tier == "high":
++        code, why, care = "high-needs-loop", "這段改動分級是 high,這個工作目錄沒有審查帳,不能直接記通過", "high 的改動要有 high 編制的審查紀錄,沒有審查帳就驗不了"
++    else:
++        code, why, care = "no-ledger", "這個工作目錄沒有審查帳,看不出最後這一版有沒有人看過,不能直接記通過", "這個專案用過代碼審迴圈;帳不在就放行,審過之後再改的東西不會有人發現"
+     if _vault_in(Path(repo_root)) is None:
+-        return _codeloop_refusal("high-needs-loop", why + ";這個專案沒有知識庫,開不了審查迴圈", care, f"不審走 {_CODELOOP_SKIP_CMD}")
++        return _codeloop_refusal(code, why + ";這個專案沒有知識庫,開不了審查迴圈", care, f"不審走 {_CODELOOP_SKIP_CMD}")
+     q = _rf_qloop(_out_clean(str(loop))) if loop else "<編號>"
+     return _codeloop_refusal(
+-        "high-needs-loop", why, care,
++        code, why, care,
+         f'審查是在別的工作目錄做的:回那個目錄跑 lumos code-loop pass --loop {q} --note "<審了什麼>",並從那個目錄推送(審查帳與通過紀錄都在那裡)',
+-        "還沒審:lumos loop next <編號> --tier high --orchestrator <claude|codex> 開 high 迴圈審過再記通過",
++        f"還沒審:lumos loop next <編號> --tier {tier} --orchestrator <claude|codex> 開 {tier} 迴圈審過再記通過",
+         f"不審走 {_CODELOOP_SKIP_CMD}")
+ 
+ 
+-def _codeloop_pass_verify(repo_root, loop, tier=None, ts=None):
++def _codeloop_pass_verify(repo_root, loop, tier=None, ts=None, box=None):
+     """pass 寫入前的判定 → (擋下或 None, 要寫進 nodes 的編號或 None, 放行時多印的一句或 None, 這個迴圈的定錨分級或 None)。
+-    tier 是這段改動算出來的分級、ts 是即將寫進紀錄的時間:分級 high 而且這個時間適用新規則時多擋兩種(沒有審查帳、迴圈定錨不是 high)。"""
++    tier 是這段改動算出來的分級、ts 是即將寫進紀錄的時間:分級 high 而且這個時間適用新規則時多擋兩種(沒有審查帳、迴圈定錨不是 high)。
++    box 給了就把決定函式的結論放進 box["fr"](沒有審查帳就不放)。"""
++    box = {} if box is None else box
+     high_on = tier == "high" and _codeloop_tier_match_applies(ts)[0]
+     ledger = _ledger(Path(repo_root) / "docs", "canary")
+-    if not ledger.exists():        # vault-free 專案的相容邊界:沒有帳就沒有東西可驗,nodes 不寫,非空才代表驗過
+-        if high_on:
+-            return _codeloop_pass_high_needs_loop(repo_root, loop), None, None, None
+-        return None, None, "這個專案沒有審查帳,沒有驗", None
++    if not ledger.exists():        # 沒有帳就沒有東西可驗,nodes 不寫,非空才代表驗過
++        refused = _codeloop_pass_no_ledger(repo_root, loop, tier, high_on)
++        return refused, None, None if refused else "這個專案沒有審查帳,沒有驗", None
+     refused = _codeloop_pass_precheck(loop)
+     if refused:
+         return refused, None, None, None
+     rows, raws, refused = _codeloop_pass_rows(ledger, loop)
+     if refused:
+         return refused, None, None, None
+     anchor = _loop_anchor_tier(rows)
+     anchor = anchor if isinstance(anchor, str) and anchor else None
+     if high_on and anchor != "high":       # 排在輕量形狀之前:那邊的擋下會叫人開 standard 迴圈,在 high 的改動上照做又會被這條拒絕
+         return _codeloop_refusal(
+             "tier-mismatch", f"這段改動分級是 high,迴圈 {_rf_qloop(loop)} 的定錨分級是 {_out_clean(anchor, 40) if anchor else '沒有記'},不是 high",
+             "high 的改動要用 high 編制審(五個審查角度加資安席),別的等級開的迴圈不算",
+             _codeloop_high_loop_step(loop), f"不審走 {_CODELOOP_SKIP_CMD}"), None, None, None
+     refused, light = _codeloop_pass_shape(rows, loop)
+-    if refused or light:
+-        return refused, None if refused else loop, None, None if refused else anchor
++    if refused:
++        return refused, None, None, None
++    if light:      # 輕量沒有凍結判定,但最後有沒有人看過照樣要問
++        refused, say = _codeloop_pass_fix_recheck(repo_root, loop, rows, *_codeloop_freeze_args(repo_root, loop, rows), box)
++        return refused, None if refused else loop, say, None if refused else anchor
+     verdict, refused = _codeloop_pass_read_verdict(repo_root, loop, rows)
+     if refused:
+         return refused, None, None, None
+-    refused, say = _codeloop_pass_check_verdict(repo_root, loop, rows, raws, verdict)
++    refused, say = _codeloop_pass_check_verdict(repo_root, loop, rows, raws, verdict, box)
+     return refused, None if refused else loop, say, None if refused else anchor
+ 
+ 
+ def _codeloop_pass_mech(repo_root, head_sha, branch):
+     """code-loop pass 記通過之前先跑新增告警與表態兩道(Projects/Android寫法寫完當下自動檢查_計劃 範圍 2)→ (放不放行, 這段改動的分級)。
+     判法是推送檢查那支判定函式的收集模式加「只跑兩道」(mech_only),範圍跟 code-loop check 不帶 --diff 時相同(分岔點..HEAD)。
+     擋下:每道印推送前同一段擋下訊息,再印 pass 自己的出口;治理帳記一筆 code-loop-pass 擋下(撤除條件數這個)。
+     分岔點等於 HEAD、算不出分岔點、工具沒裝的放行與記帳都由判定函式照推送檢查的規則處理,這裡不另判。"""
+     v = _codeloop_guard_verdict(repo_root, keep_going=True, mech_only=True)
+     tier = v.get("tier")      # 這段改動的分級(沒判到是空值或 unknown);交給留痕驗證比迴圈的定錨分級,不另算一次
+@@ -102142,43 +102952,47 @@ def _codeloop_pass_choice(repo_root, head_sha, branch):
+     for x in bad:
+         print(f"    • {x}")
+     print(f"{P} {_CHOICE_PASS_TAIL}")
+     print("代碼審還不能記通過:選擇點有行沒有有效處置(跟推送前同一份判定;不跑測試)。照上面處置後重跑:", file=sys.stderr)
+     print('    lumos code-loop pass --loop <編號> --note "<審了什麼>"', file=sys.stderr)
+     _gate_event_or_warn(repo_root, "code-loop-pass", "blocked", ("選擇點預判:" + "；".join(str(x).splitlines()[0][:80] for x in bad))[:300],
+                         hard=True, head_sha=head_sha, ref=branch, extra={"blocks": ["choice"]})
+     return False
+ 
+ 
+-def _codeloop_pass_gate(repo_root, loop, head_sha, branch, ts=None):
++def _codeloop_pass_gate(repo_root, loop, head_sha, branch, ts=None, box=None):
+     """跑判定、印訊息、擋下就落帳 → (放不放行, 要寫進 nodes 的編號或 None, 這個迴圈的定錨分級或 None)。
+     ★機械檢查排在留痕驗證之前★:驗證那支有「沒有審查帳」與 light 兩條提早返回,排在後面會被它們跳過。
+     ts 是即將寫進紀錄的時間(沒給就照記通過那個分支的取法自己取),拿來判高風險審查等級比對生不生效。"""
+     ok, tier = _codeloop_pass_mech(repo_root, head_sha, branch)
+     if not ok:
+         return False, None, None
+     if not _codeloop_pass_choice(repo_root, head_sha, branch):   # 選擇點預判,排在那兩道之後、留痕驗證之前(代碼審通過前自動跑選擇點_計劃)
+         return False, None, None
+     ts = ts if ts is not None else _codeloop_git_ts(repo_root)
+-    refused, node, say, anchor = _codeloop_pass_verify(repo_root, loop, tier, ts)
++    box = {} if box is None else box
++    refused, node, say, anchor = _codeloop_pass_verify(repo_root, loop, tier, ts, box)
+     if refused:
+         code, lines = refused
+         print("\n".join(lines), file=sys.stderr)
+         _gate_event_or_warn(repo_root, "code-loop", "blocked", f"pass-refused:{code} loop={_esc_clean(str(loop or '-'), 200)}",
+                             hard=True, head_sha=head_sha, ref=branch)
+         return False, None, None
+     if tier == "high" and anchor != "high" and _codeloop_tier_match_applies(ts)[1]:
+         # 照常數這次記通過本來會被拒絕,是環境變數把生效日推遲才放行:不靜默
+         print(_CODELOOP_TIER_DEFER_SAY, file=sys.stderr)
+         _codeloop_tier_deferred_event(repo_root, head_sha, branch)
+     if say:
+         print(f"  {say}")
++    box["reviewed"] = _review_cover_cell(repo_root, box.get("fr"))
++    if node:
++        _review_cover_after_pass(repo_root, node, box.get("fr"), head_sha, branch)
+     return True, node, anchor
+ 
+ 
+ # ── 受波及合約測試真跑閘(Projects/受波及合約測試真跑閘_計劃;design-loop bound-tests-gate-c r1 PASS)────
+ # 改到相依功能時,impact 固定席上的合約綁了什麼測試,在 code-loop check(pre-push 每次都呼叫)就真跑一遍;
+ # 紅/懸空/方法名不合法 → BLOCKED。掛在「擋」的路徑(check)不掛「記錄」的路徑(pass)——r1 架構席抓的。
+ # 假綠三防:①測試名要在該平台真測試集合(同 Check T);②去重鍵=解析後完整指令(同 kill);③方法名重驗同 kill。
+ # fail-open 四情境(無 run_cmd / diff 算不出 / 無固定席 / 固定席沒綁)都寫 gate=bound-tests 帳,零觸發看得見。
+ _BOUND_TESTS_WHOLE_SUITE_TIMEOUT = 600.0   # 同 kill baseline 的下限
+ 
+@@ -104745,20 +105559,26 @@ def _codeloop_merge_side_tier_pick(ev, tier, tier_bad):
+     """版本有效的候選再比分級 → (認這筆的事件或 None, 目前最新一筆「版本有效、只差分級」的 (事件, 原因句) 或 None)。
+     tier 沒給(表態那一關)直接認;靠環境變數推遲才算數的事件帶 _tier_deferred。"""
+     if tier is None:
+         return ev, tier_bad
+     tok, twhy, tdef = _codeloop_record_tier_ok(_codeloop_mark_from_event(ev), tier)
+     if tok:
+         return (dict(ev, _tier_deferred=True) if tdef else ev), tier_bad
+     return None, tier_bad if tier_bad is not None else (ev, twhy)
+ 
+ 
++def _codeloop_merge_side_cell(ev, tier):
++    """認到的那筆還要看「審過的內容」那一格 → (事件, None) 或 (None, 原因句)。補足規則只補分級,這一格由認到的這一筆自己負責。"""
++    why, note = _codeloop_record_cell(_codeloop_mark_from_event(ev)) if tier == "high" else (None, "")
++    return (None, why) if why else (dict(ev, _cover_note=note), None)
++
++
+ def _codeloop_merge_side_cands(repo_root, p2, kinds, deadline, cache):
+     """第二個母那棵樹的治理帳裡,head_sha 落在它往回第一母鏈 _MERGE_SIDE_WINDOW 個提交內的事件 → ([事件…](舊到新), None) 或 (None, 為什麼)。
+     判定與紅燈訊息共用這一份。"""
+     left = _merge_side_left(deadline)
+     r = _lens_git(repo_root, "rev-list", "--first-parent", "-n", str(_MERGE_SIDE_WINDOW), p2, timeout=left) if left else None
+     if r is None or r.returncode != 0:
+         return None, "列不出合進來那一側的提交(git 出錯或時間不夠判不完)"
+     window = set(r.stdout.split())
+     text, why = _merge_side_ledger(repo_root, p2, deadline, cache)
+     if text is None:
+@@ -104778,24 +105598,24 @@ def _codeloop_merge_side_record(repo_root, p1, p2, kinds, deadline, cache=None,
+         return None, why
+     tier_bad = None
+     for ev in reversed(cands):
+         valid = _codeloop_merge_side_cand_valid(repo_root, p1, ev["head_sha"], p2, deadline)
+         if valid is None:
+             return None, "時間不夠判不完合進來那一側的紀錄"
+         if not valid:
+             continue
+         hit, tier_bad = _codeloop_merge_side_tier_pick(ev, tier, tier_bad)
+         if hit is not None:
+-            return hit, None
++            return _codeloop_merge_side_cell(hit, tier)
+     if tier_bad is not None:
+         early, why = _codeloop_merge_side_earlier_high(repo_root, p1, cands, tier_bad[0], deadline)
+-        return (dict(tier_bad[0], _tier_supplement=early), None) if early is not None else (None, why or tier_bad[1])
++        return _codeloop_merge_side_cell(dict(tier_bad[0], _tier_supplement=early), tier) if early is not None else (None, why or tier_bad[1])
+     return None, f"合進來那一側 {p2[:8]} 沒有包含主線頂端、而且之後只動簿記檔的紀錄"
+ 
+ 
+ def _codeloop_merge_side_lookup(repo_root, marker_sha, raw_range, kinds, cache, tier=None):
+     """審查與表態兩關共用:回 (事件, None) 或 (None, 為什麼不認;不適用時為 None)。
+     ★每次呼叫自己一個 _DISP_BUDGET 期限★(代碼審 r1 併發、整合、架構、回滾四席:共用一個期限時前一關吃光,後一關一律多擋);
+     合併提交的判斷與帳本全文在同一次判定裡只算一次(cache)。★任何例外都收成判不了、不認★(代碼審 r1 三席實測:
+     淺 clone 判斷逾時原本往外丟,表態那關被外層當成放行)——這是放寬,判不了就不放。"""
+     import time as _t
+     try:
+@@ -104817,21 +105637,21 @@ def _codeloop_merge_side_pass(repo_root, marker_sha, raw_range, cache, tier):
+         return None, why
+     if ev.get("_tier_deferred"):
+         _codeloop_tier_deferred_mark(repo_root, marker_sha, ev.get("branch"))
+     sup = ev.get("_tier_supplement")
+     more = ""
+     if sup:      # 補足規則:講清楚分級是哪一筆補的
+         _sl = _codeloop_mark_from_event(sup).get("loop", "")
+         more = f";分級由這一側較早那筆 high 審查補足(迴圈 {_rf_qloop(_out_clean(_sl))}@{sup['head_sha'][:8]})"
+     return {"blocked": False, "tier": tier,
+             "reason": (f"有效留痕(合併提交:合進來那一側的留痕({_esc_clean(ev['kind'], 20)}@{ev['head_sha'][:8]},"
+-                       f"分支 {_esc_clean(ev.get('branch'), 80)}){more})")}, None
++                       f"分支 {_esc_clean(ev.get('branch'), 80)}){more}){ev.get('_cover_note') or ''}")}, None
+ 
+ # ── 合併提交被擋時講清楚是哪一種(Projects/合併前查審查留痕_計劃〈紅燈訊息〉)──
+ # 只有線上帶 --strict 時用:判定照舊,這裡只決定怎麼講。原本拿主線名下的舊紀錄講,會印「之後動了幾千支檔」這種跟這次無關的話。
+ _CL_CASE_NO_REMERGE = "old-git"
+ 
+ 
+ class _CodeloopCaseUnsure(Exception):
+     """判不出擋下的是哪一種;由 _codeloop_merge_case 收成「判不清」。"""
+ 
+ 
+@@ -117765,42 +118585,45 @@ def _codeloop_guard_verdict(repo_root, diff_range=None, at_sha=None, branch=None
+     if tier != "high" or mech_only:   # 只跑兩道時到這裡就判完,不看代碼審留痕
+         return _fin({"blocked": False, "reason": "新增告警與表態兩道都過" if mech_only else f"tier={tier}(非 high)", "tier": tier})
+ 
+     # 4. 讀留痕,pass/skip 且 sha == marker_sha → 有效(marker_sha/marker_branch 綁被推送 ref 或 checkout)
+     rec = _codeloop_read(repo_root, marker_branch)
+     if rec is not None:
+         rec_sha = rec.get("head_sha", "")
+         rec_status = rec.get("status", "")
+         # 分級 high 時紀錄還要拿得出 high 審查的證據(Projects/高風險改動要高風險審查留痕_計劃);同版、追尾豁免、合併那一側三處同一支判定
+         _tok, _twhy, _tdef = _codeloop_record_tier_ok(rec, tier)
++        _cwhy, _cnote = _codeloop_record_cell(rec) if _tok else (None, "")      # 審過的內容那一格;不算數就跟分級不算數走同一條路
++        if _cwhy:
++            _tok, _twhy = False, _cwhy
+         if rec_sha == marker_sha and rec_status in ("passed", "skipped") and _tok:
+             if _tdef:
+                 _codeloop_tier_deferred_mark(repo_root, marker_sha, marker_branch)
+             _src = "治理帳" if rec.get("_source") == "ledger" else "marker"
+-            return _fin({"blocked": False, "reason": f"有效留痕({rec_status}@{marker_sha[:8]},來源 {_src})", "tier": tier})
++            return _fin({"blocked": False, "reason": f"有效留痕({rec_status}@{marker_sha[:8]},來源 {_src}){_cnote}", "tier": tier})
+         # 簿記白名單豁免([[Issues/code-loop-pass自失效追尾]] 2026-08-04):pass 自己會往
+         # tracked 的治理帳 append 一行,照「先 commit 再 push」直覺把它 commit 進去,
+         # HEAD 前進 → pass 自失效 → 追尾。豁免=留痕 sha 之後的 commit ★只動簿記檔★
+         # 且留痕 sha 是目標 sha 的★祖先★(改寫史拒認)→ 留痕仍有效。
+         # 「HEAD 移動→作廢」的原意=pass 不得蓋到新★代碼★——任何非白名單檔一動照樣失效。
+         _vwhy, _ver_ok = None, False
+         if rec_sha and rec_sha != marker_sha and rec_status in ("passed", "skipped"):
+             # 祖先+簿記豁免走跟表態同一支 _codeloop_record_valid(r1 架構對齊席 f1:原本兩段逐字相同各自維護)
+             _vok, _vwhy = _codeloop_record_valid(repo_root, rec_sha, marker_sha)
+             if _vok and not _tok:
+                 _ver_ok = True    # 版本有效、只差分級:下面用分級那一句,不講留痕過時
+             elif _vok:
+                 if _tdef:
+                     _codeloop_tier_deferred_mark(repo_root, marker_sha, marker_branch)
+                 _src = "治理帳" if rec.get("_source") == "ledger" else "marker"
+                 return _fin({"blocked": False,
+-                             "reason": f"有效留痕({rec_status}@{rec_sha[:8]},來源 {_src}+{_vwhy})",
++                             "reason": f"有效留痕({rec_status}@{rec_sha[:8]},來源 {_src}+{_vwhy}){_cnote}",
+                              "tier": tier})
+         # 留痕存在但 sha 不符或狀態不對;版本對(同版或追尾豁免)而分級不算數時用分級那一句
+         if not _tok and (rec_sha == marker_sha or _ver_ok):
+             reason = _twhy
+         elif rec_sha != marker_sha:
+             # ★把判有效性那支講的原因接過來★(2026-09-22 代碼審 r1 架構席):這條是推送前真正會擋的路,
+             # 原本只印固定的「非純簿記增量」——壓過提交的時候那句話根本是錯的,而重來的指令也沒印出來。
+             reason = (f"tier=high 且留痕過時:{_vwhy}" if _vwhy else
+                       f"tier=high 且留痕 sha 過時(留痕={rec_sha[:8]} 目標={marker_sha[:8]};非純簿記增量)")
+         else:
+@@ -118370,33 +119193,34 @@ def cmd_code_loop(subcmd, note=None, repo=None, as_json=False, diff_range=None,
+             # --part 照傳(argparse 預設 1):0 與負數交給印材料那一步講「超出份數」回 2,不悄悄換成第 1 份(代碼審 code-android情境題盲判 r2 丙)
+             return _cmd_codeloop_blind_judge(repo_root, marker_branch or branch, head_sha, diff_range, bj_file, template=bool(bj_template),
+                                              mode=bj_mode, arbiter=bool(bj_arbiter), part=bj_part)
+         return _cmd_codeloop_dispositions(repo_root, marker_branch or branch, head_sha, ts, disp_file)
+     if subcmd == "recall-miss":
+         return _cmd_codeloop_recall_miss(repo_root, branch, head_sha, ts, qid, note or "")
+ 
+     if subcmd in ("pass", "skip"):
+         status = "passed" if subcmd == "pass" else "skipped"
+         node = anchor = None
++        box = {}      # 記通過時把「審過的內容」那一格帶出來
+         if subcmd == "pass":
+             _codeloop_tier_env_warn()
+         if _ledger_gate_blocked(Path(repo_root) / "docs"):      # skip 也問:治理帳寫不進去卻說「已留痕」,線上檢查會找不到這筆
+             return 2
+         if subcmd == "pass":
+-            ok, node, anchor = _codeloop_pass_gate(repo_root, loop, head_sha, branch, ts=ts)
++            ok, node, anchor = _codeloop_pass_gate(repo_root, loop, head_sha, branch, ts=ts, box=box)
+             if not ok:
+                 return 2
+-        if not _codeloop_gov_log(repo_root, branch, status, note or "", head_sha, ts, loop=node, anchor_tier=anchor):      # 先寫治理帳:線上檢查只看它
++        if not _codeloop_gov_log(repo_root, branch, status, note or "", head_sha, ts, loop=node, anchor_tier=anchor, reviewed=box.get("reviewed")):      # 先寫治理帳:線上檢查只看它
+             print("擋下:治理帳寫不進去,這次沒有留痕\n  接下來:照上面那句修好(多半是權限或磁碟滿),再跑一次", file=sys.stderr)
+             return 2
+         try:
+-            _codeloop_write(repo_root, branch, status, note or "", head_sha, ts, loop=node, anchor_tier=anchor)
++            _codeloop_write(repo_root, branch, status, note or "", head_sha, ts, loop=node, anchor_tier=anchor, reviewed=box.get("reviewed"))
+         except OSError as e:
+             if not (Path(repo_root) / "docs").is_dir():      # 沒有治理帳的專案只靠這個記號,寫不進去就是沒留痕
+                 print(f"擋下:本機記號寫不進 governance/code-loop/({e.__class__.__name__}),這次沒有留痕\n  接下來:修好權限或磁碟再跑一次", file=sys.stderr)
+                 return 2
+             print(f"提醒:本機記號寫不進 governance/code-loop/({e.__class__.__name__});治理帳已經記好,線上檢查看那本。本機檢查若說留痕過時,修好權限再跑一次", file=sys.stderr)
+         label = "✅" if status == "passed" else "⏭"
+         what = "審查通過,已留痕" if status == "passed" else "刻意跳過審查,已留痕"
+         print(f"{label} code-loop {status}:{what}(分支 {branch},版本 {head_sha[:8]})" + (f"——{note}" if note else ""))
+         print("  這筆紀錄只認目前這個版本:之後再改任何程式碼(工具自己的紀錄檔除外)它就失效,要重跑一次 pass 或 skip。")
+         _codeloop_print_dirty_bookkeeping(repo_root, status)
+@@ -119617,21 +120441,21 @@ HELP_WHEN = {
+                        "(範本 {LUMOS} xcodebuild-test --scheme <方案> --destination <目的地> --test {method});同名的測試全部要通過,被跳過或關掉的不算通過",
+     "xcodebuild-sarif": "iOS、macOS 專案把 Swift 編譯器的告警接進推送前的新增告警閘:寫在 .lumos/lint-project.json 的整專案命令裡(範本 {LUMOS} xcodebuild-sarif --scheme <方案> --out-dir {LINT_SARIF_DIR}),"
+                         "乾淨建置一次、交一份報告與涵蓋清單;要調大 lint_new.budget_sec,寫法見 swift-idioms 的 gates.md〈檢查閘接法〉。",
+     "anchor": "測試 / hook 檔有沒有被動過:verify 比對,approve 核可並留痕。",
+     "python-path": "git 掛鉤用來挑直譯器:印一支 Python 3.14 以上的絕對路徑;有設 LUMOS_PYTHON 就只認它,不合格回 2 並說明。",
+     "hook-api": "推送前掛鉤一開始自己叫:印一行 LUMOS-HOOK-API: <版本>,掛鉤拿它判這個工作樹的 lumos 跟掛鉤對不對得上(不夠新整次推送擋下);手動不用叫,推送被「版本對不上」擋下時可以單獨跑看它印什麼。",
+     "enforcement": "各層防護現在到底有沒有生效(唯讀):hooks 註冊了嗎、pre-commit/pre-push 接了嗎、CI/anchor 在不在。",
+     "test-tools": "選擇點寫回要附一支會紅的測試、但畫面、ViewModel、資料庫、對外呼叫那幾層寫不出來時:`lumos test-tools --file <卡住的那支檔>` 照技術棧與情境列可以用的測試工具(解什麼、成本、坑、什麼時候不該用、官方文件),並標專案已經有還是還沒有;`--stack <kotlin|csharp> [--situation <情境>]` 直接看某一類,不帶參數看整個專案。只讀:不安裝、不改專案。choice-kill 結尾有存活、situation-rule 綁的測試沒紅時也會自己印短版。",
+     "arch-template": "Android 專案要採用目標架構(MVVM 加 DDD)時:先照技能文件 target-arch-android-template.md 問人六個開關,再敲 `lumos arch-template android --root <根套件> --scope <目錄> --modules … --legacy … --usecase … --ddd … --interfaces … --ui-state …` 看預覽,用 `--print node|targets|legacy|test` 取單段原文存檔。只讀,不寫任何檔。C# 後端(分層加 DDD)用 `lumos arch-template csharp --root <根命名空間> --scope <各層專案目錄> --modules … --legacy … --ddd … --events …`,架構測試那一段是 ArchUnitNET 測試專案的多支檔。",
+     "spec-freeze": "設計審派工前凍結計劃:計劃在會談目錄時敲 `lumos spec-freeze <計劃> --out governance/review-reports/<編號>/rN-snapshot.md`;計劃在別的工作樹時,先在那裡敲 `lumos spec-freeze <計劃>`(不帶 --out,只建不掛分支的提交、印那一行),再回會談目錄敲 `lumos spec-freeze <完整提交編號>:<路徑> --out governance/review-reports/<編號>/rN-snapshot.md`。印的那行 `LUMOS-SPEC: <完整提交編號>:<路徑>` 貼進派工詞(只對 Claude 編排有效)。不動分支、ref 與 index;--out 只收執行所在 repo 的 governance/review-reports/ 底下,已存在而且內容不同就拒絕。",
+-    "evidence-pack": "代碼審派工前(凍結材料那一步,放背景跑):`lumos evidence-pack <base>..<head> --out governance/review-reports/<編號>/rN-evidence.json`,範圍跟那一輪凍結 patch 相同(分段審查時兩者都用分段範圍:起點可以是功能分支上的提交,只要跟主線找得到分岔點;寫完會多印一行提醒,派工詞的 LUMOS-IMPACT 寫分岔點起算的範圍)。把三個來源——新增告警閘、pitfalls、秘密掃描(secret-scan)——的結果收成證據包(只有來源、規則、檔、行與編號,密鑰命中另帶指紋,不附程式片段與工具訊息;專案沒開秘密掃描時會有一列「資安沒掃到:off」,是照實講不是錯),印的那行 `LUMOS-EVIDENCE: <路徑>#<sha256>` 貼進派工詞(只對 Claude 編排有效),派工鏡頭把證據包段放在最前面。--out 已存在而且內容不同就拒絕。",
++    "evidence-pack": "代碼審派工前(凍結材料那一步,放背景跑):`lumos evidence-pack <base>..<head> --out governance/review-reports/<編號>/rN-evidence.json`,範圍寫分岔點到凍結的那一版(補看輪也一樣:增量材料的起點沒有提交編號可以填;代碼審不收「一段一輪」的材料。起點給功能分支上的提交也產得出來,寫完會多印一行提醒,派工詞的 LUMOS-IMPACT 仍寫分岔點起算的範圍)。把三個來源——新增告警閘、pitfalls、秘密掃描(secret-scan)——的結果收成證據包(只有來源、規則、檔、行與編號,密鑰命中另帶指紋,不附程式片段與工具訊息;專案沒開秘密掃描時會有一列「資安沒掃到:off」,是照實講不是錯),印的那行 `LUMOS-EVIDENCE: <路徑>#<sha256>` 貼進派工詞(只對 Claude 編排有效),派工鏡頭把證據包段放在最前面。--out 已存在而且內容不同就拒絕。",
+     "dispatch-lens": "代碼審派工詞的固定席鏡頭:Claude 側 hook 自動叫;Codex 編排時派工前一刻敲 `--arm <base>..<head> --seats N`(子代理開場各領一席,10 分 TTL),派完 `--disarm`。手動看內容給 <base>..<head>(從 base 讀,合約行原文附上、隱藏字元轉成看得見的寫法;base 不在主線→rc4 放行)。",
+     "verify": "比對驗證器檔案指紋與基準線,不符 rc1。",
+     "approve": "刻意改了驗證器,重算指紋寫回基準線並留理由。",
+     "quote-check": "審查報告的引句是不是真的在凍結快照裡;錨不到的不採信。",
+     "link-candidates": "哪些 code 沒有任何筆記連到它,列候選;要不要補由人裁。",
+     "seat-check": "派工單要查的材料,審查報告有沒有都碰到;引句有沒有超出範圍。",
+     "lint-watch": "專案依賴版本落後 registry 最新版了嗎。",
+     "compose-metrics": "Compose 可組合指標有沒有比 baseline 退步。",
+     "macrobench": "Android 專案跑完 Macrobenchmark 後:啟動時間、滑動每幀耗時有沒有比基準變慢(只提醒,不擋)。",
+     "perf-assume": "還沒有正式環境的資料時:把「資料表多大、流量多少、每個端點准查幾次」寫成假設檔,照它做只提醒的檢查(不擋推送;結果都是依假設成立,不能當效能證據)。",
+@@ -119711,20 +120535,21 @@ def _fill_help_when(parser, parent=""):
+                         sp.description = "什麼時候用:" + when
+                 _fill_help_when(sp, name)
+ 
+ 
+ # 每支子指令要哪些審查證據([[Systems/審查證據補取]])。工作樹可以不把 governance/review-reports/ 放到磁碟;入口照這張表先補回來才執行。
+ # 鍵是完整的指令路徑(「loop status」),不像 HELP_WHEN 退回單名:同名的末層指令共用一筆,沒登記就擋不到。新增子指令一定要在這兩張表選一張。
+ #   loop=哪個參數是迴圈編號  refs=哪個參數是「<迴圈>/r<輪>/<席>#<編號>」這種出處  texts=哪些參數指到的檔,內文提到的證據也要
+ #   each=每個迴圈資料夾第一層要哪些檔名  空的 {}=會碰證據,但只碰參數裡寫明路徑的那個迴圈(參數裡的證據路徑一律會補,不必登記)
+ EVIDENCE_NEEDS = {
+     "canary record": {"loop": "loop"},
++    "code-loop freeze": {},
+     "code-loop pass": {"loop": "cl_loop"},
+     "dispatch-lens": {},
+     "doctor": {"each": ("*intake*.md", "cap-retro.json")},
+     "evidence-pack": {},
+     "finding-rules candidates": {"each": ("*.md",)},
+     "finding-rules note": {"refs": "fr_refs"},
+     "finding-rules pending": {"loop": "fr_loop"},
+     "finding-rules stats": {"each": ("*.md", "r*-fix.json")},
+     "loop cap-decision": {"loop": "cd_loop_id"},
+     "loop evidence-xz": {},
+@@ -119794,33 +120619,37 @@ def _command_path(parser, args):
+     out = []
+     while parser is not None:
+         act = next((a for a in parser._actions if isinstance(a, argparse._SubParsersAction)), None)
+         name = getattr(args, act.dest, None) if act else None
+         if name:
+             out.append(name)
+         parser = act.choices.get(name) if act else None
+     return " ".join(out)
+ 
+ 
+-def _evidence_module():
+-    """載入補取模組;跟主程式配不起來丟 ValueError。載法同 _test_quality_load_bundle。"""
++def _paired_module(name, digest):
++    """載入主程式旁邊的配套模組(審查證據補取、審過的內容);跟主程式配不起來丟 ValueError。載法同 _test_quality_load_bundle。"""
+     import importlib.util
+-    mod = sys.modules.get("evidence_sparse")
++    mod = sys.modules.get(name)
+     if mod is None:
+-        path = Path(__file__).resolve().parent / "evidence_sparse.py"
+-        raw = _bundle_read(path, _EVIDENCE_DIGEST)
+-        mod = importlib.util.module_from_spec(importlib.util.spec_from_file_location("evidence_sparse", path))
++        path = Path(__file__).resolve().parent / (name + ".py")
++        raw = _bundle_read(path, digest)
++        mod = importlib.util.module_from_spec(importlib.util.spec_from_file_location(name, path))
+         exec(compile(raw, str(path), "exec"), mod.__dict__)   # 不走一般匯入:不在使用者的 scripts/ 留快取檔
+-        sys.modules["evidence_sparse"] = mod
++        sys.modules[name] = mod
+     return mod
+ 
+ 
++def _evidence_module():
++    return _paired_module("evidence_sparse", _EVIDENCE_DIGEST)
++
++
+ def _evidence_tree(root):
+     """root 這棵工作樹沒取出的證據(同一支指令裡共用一份)。"""
+     key = os.path.realpath(root)
+     if key not in _EVIDENCE_TREES:
+         unset = []        # 第一次真的要跑 git 才問:完整的工作樹一次 git 都不開
+ 
+         def git(r, *a, **kw):
+             if not unset:
+                 unset.append(_ledger_inherited(root))
+             return _lens_git(r, *_git_untrusted_c(), *a, binary=True, unset=unset[0], **kw)
+@@ -121567,28 +122396,39 @@ def main():
+     dg = sub.add_parser("delguard", help="code 側刪除傳播守衛(advisory):staged 被刪符號→grep vault 指名過期原句;spec=Projects/code側刪除傳播守衛_計劃")
+     dg.add_argument("--staged", action="store_true", help="掃 staged diff(目前唯一模式,旗標留語意)")
+     dg.add_argument("--json", action="store_true")
+     dg.add_argument("--repo")
+ 
+     cl = sub.add_parser("code-loop", help="code-loop 留痕(vault-free):pass/skip 收斂紀錄 + check 查詢")
+     clsub = cl.add_subparsers(dest="clcmd", required=True)
+     for _clname, _clhelp in (
+         ("pass", "記錄本分支 HEAD 已過 code-loop 收斂(status=passed)"),
+         ("skip", "顯式跳過 code-loop 並留痕(status=skipped;同 bypass 哲學)"),
++        ("freeze", "把現在這一版(HEAD)凍成審查材料:第一行寫著它是哪個提交的內容,記通過時靠它認「最後有人看過的是哪一版」"),
+         ("dispositions", "棧別提問表態:把填好的表態 JSON 檔記進留痕與治理帳(派審查員之前做;skip 也要先表態)"),
+         ("recall-miss", "審查席抓到「對得上某未觸發題」的問題時登記一筆(同題累積 3 次 gov --stats 列觸發太窄候選)"),
+         ("blind-judge", "Android 情境題盲判:--template 印給盲判代理的材料;給結果檔就追加一筆治理帳(--arbiter 記仲裁;整份都是已有的格不寫、回 2)"),
+         ("check", "跑判定式:合約測試紅 ∨ 有適用題表態不完整 ∨ tier=high∧無有效留痕 → rc1 blocked;--json 輸出 verdict dict"),
+         ("security-backing", "把一條資安護欄的 guard kill 結果寫進受版控的 docs/.security-backing.jsonl(閘門只從要推的提交樹讀它)"),
+         ("security-approval-add", "把簽好的一筆核可接在 .lumos/security-approvals.jsonl 後面(驗過整條鏈加這一筆才寫入)"),
+     ):
+         _clp = clsub.add_parser(_clname, help=_clhelp)
++        if _clname == "freeze":
++            _clp.add_argument("--out", dest="cl_fz_out", required=True, metavar="file",
++                              help="材料寫到哪(governance/review-reports/<迴圈編號>/rN-snapshot.patch)")
++            _clp.add_argument("--from", dest="cl_fz_from", default=None, metavar="commit",
++                              help="上次看過的版本:只凍那之後多出來的改動,主線帶來的不算(補看、複看用)")
++            _clp.add_argument("--base", dest="cl_fz_base", default=None, metavar="commit",
++                              help="整份材料的起點;平常不用給(自己算跟主線的分岔點),沒有遠端而直接在主線上工作時才給,root=從第一個提交開始")
++            _clp.add_argument("--split", dest="cl_fz_split", type=int, default=None, metavar="lines",
++                              help="另外切成每包約這麼多行(建議 1800),每包派給不同席")
++            _clp.add_argument("--json", dest="cl_json", action="store_true", help="以 JSON 輸出")
+         if _clname == "dispositions":
+             _clp.add_argument("cl_disp_file", metavar="file", help="表態 JSON 檔(lumos pitfalls --diff <範圍> --dispositions-template 印的樣板填完)")
+             _clp.add_argument("--branch", dest="cl_branch", default=None,
+                               help="表態寫在哪個分支名下(預設 checkout 分支;推 HEAD:別名 時帶遠端目的分支名,pre-push 按它查)")
+             _clp.add_argument("--at-sha", dest="cl_at_sha", default=None,
+                               help="表態綁哪個版本(預設 checkout HEAD;checkout 在別的分支、推的是另一個分支時帶被推的 sha)")
+         if _clname == "blind-judge":
+             _clp.add_argument("cl_bj_file", metavar="file", nargs="?", default=None, help="盲判代理交回的結果 JSON(用 --template 印材料時不給)")
+             _clp.add_argument("--template", dest="cl_bj_template", action="store_true", help="印盲判材料(不含任何表態)")
+             _bjm = _clp.add_mutually_exclusive_group()
+@@ -121961,20 +122801,23 @@ def main():
+                                skip=args.bt_skip, skip_note=args.bt_note)
+     if args.cmd == "code-loop" and args.clcmd == "security-backing":
+         return cmd_codeloop_security_backing(args.cl_repo, args.cl_sec_control, supersede=args.cl_sec_supersede)
+     if args.cmd == "code-loop" and args.clcmd == "security-approval-add":
+         return cmd_codeloop_security_approval_add(args.cl_repo, args.cl_sec_payload, args.cl_sec_sig)
+     if args.cmd == "code-loop" and args.clcmd == "check" and getattr(args, "cl_security_only", False):
+         return cmd_codeloop_security_only(args.cl_repo, getattr(args, "cl_at_sha", None), getattr(args, "cl_branch", None),
+                                           getattr(args, "cl_diff", None), as_json=getattr(args, "cl_json", False))
+     if args.cmd == "code-loop":
+         note = getattr(args, "note", None) or ""
++        if args.clcmd == "freeze":
++            return cmd_code_loop_freeze(args.cl_fz_out, frm=args.cl_fz_from, base=args.cl_fz_base, lines=args.cl_fz_split,
++                                        repo=args.cl_repo, as_json=args.cl_json)
+         cl_json = getattr(args, "cl_json", False)
+         return cmd_code_loop(args.clcmd, note=note, repo=args.cl_repo, as_json=cl_json,
+                              diff_range=getattr(args, "cl_diff", None),
+                              at_sha=getattr(args, "cl_at_sha", None),
+                              skip_bound=getattr(args, "cl_skip_bound", False),
+                              marker_branch=getattr(args, "cl_branch", None),
+                              disp_file=getattr(args, "cl_disp_file", None),
+                              qid=getattr(args, "cl_qid", None),
+                              from_json=getattr(args, "cl_from_json", None),
+                              bound_advisory=getattr(args, "cl_bound_advisory", False),
+diff --git a/scripts/lumos_tests/test_009_deinit_remove.py b/scripts/lumos_tests/test_009_deinit_remove.py
+index fae7e840c547810264cb022167ddaef17a1d1203..6df5b30bb216c0a41201afa552647e5e7e5084d4 100644
+--- a/scripts/lumos_tests/test_009_deinit_remove.py
++++ b/scripts/lumos_tests/test_009_deinit_remove.py
+@@ -809,21 +809,21 @@ def t_link_or_copy_idempotent():
+ 
+ def t_deinit_vendored_toolkit_constant():
+     import importlib.util
+     from importlib.machinery import SourceFileLoader
+     spec = importlib.util.spec_from_file_location(
+         "m", GRAPHCTL, loader=SourceFileLoader("m", GRAPHCTL))
+     m = importlib.util.module_from_spec(spec)
+     spec.loader.exec_module(m)  # __main__ guard → import 不跑 main
+     expected = ("scripts/lumos", "scripts/test_lumos.py",
+                 "scripts/test_quality.py", "scripts/test_quality_scan.py", "scripts/test_quality_semgrep.py",
+-                "scripts/evidence_sparse.py",
++                "scripts/evidence_sparse.py", "scripts/review_cover.py",
+                 "scripts/merge-claude-settings.py", "scripts/graph-rename.sh",
+                 "scripts/fetch-notesmd.sh")
+     check("deinit: 品質工具在精確部署與移除清單內且帶 scripts/ 前綴",
+           tuple(m._VENDORED_TOOLKIT) == expected, f"got {getattr(m,'_VENDORED_TOOLKIT',None)!r}")
+ 
+ 
+ def _load_lumos():
+     import importlib.util
+     from importlib.machinery import SourceFileLoader
+     spec = importlib.util.spec_from_file_location(
+diff --git a/scripts/lumos_tests/test_032_enforcement_vendored.py b/scripts/lumos_tests/test_032_enforcement_vendored.py
+index cd892a9a08d87bb92c258aec606bbbdc2ffce180..ca61c76c08ae3d94557c2f7004eeb914dc2b3be5 100644
+--- a/scripts/lumos_tests/test_032_enforcement_vendored.py
++++ b/scripts/lumos_tests/test_032_enforcement_vendored.py
+@@ -828,23 +828,23 @@ def _git_path_strip_sites(src, label="src"):
+     out = []
+     scopes = [tree, *(n for n in _ast.walk(tree) if isinstance(n, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.Lambda)))]
+     for sc in scopes:
+         nodes = list(_gp_own(sc))
+         taint = _gp_binds(nodes)
+         out += [f"{label}:{n.lineno}: {_ast.get_source_segment(src, n)[:90]}" for n in nodes if _gp_hit(n, taint)]
+     return out
+ 
+ 
+ def _git_path_guard_files():
+-    """取 git 路徑結構守衛要掃的檔:scripts/lumos、補取證據的模組與 scripts/hooks/claude/*.py(後兩種匯入不到 _git_line)。"""
++    """取 git 路徑結構守衛要掃的檔:scripts/lumos、補取證據與審過的內容兩個模組、 scripts/hooks/claude/*.py(後兩種匯入不到 _git_line)。"""
+     base = Path(GRAPHCTL).resolve().parent
+-    return [base / "lumos", base / "evidence_sparse.py", *sorted((base / "hooks" / "claude").glob("*.py"))]
++    return [base / "lumos", base / "evidence_sparse.py", base / "review_cover.py", *sorted((base / "hooks" / "claude").glob("*.py"))]
+ 
+ 
+ def _git_path_strip_sites_in_repo():
+     """_git_path_strip_sites 掃 _git_path_guard_files 每支檔的結果(合起來一份清單)。"""
+     return [x for f in _git_path_guard_files() for x in _git_path_strip_sites(f.read_text(encoding="utf-8"), f.name)]
+ 
+ 
+ def t_git_path_strip_guard_cases():
+     """取 git 路徑結構守衛(_git_path_strip_sites)本身的紅綠案例(Issues/取git路徑去尾寫法剩餘不一致 第 3 項:
+     舊守衛只掃 scripts/lumos、只認雙引號字面、往後看 8 行、只認 strip/rstrip)。
+diff --git a/scripts/lumos_tests/test_035_evidence_xz.py b/scripts/lumos_tests/test_035_evidence_xz.py
+index a4e817d14bd1dea4097db0e8811d8114509254ec..9184b05ab7067ae768f13bf820bb82bdf0f85765 100644
+--- a/scripts/lumos_tests/test_035_evidence_xz.py
++++ b/scripts/lumos_tests/test_035_evidence_xz.py
+@@ -1512,93 +1512,61 @@ def t_canary_record_warns_large_evidence():
+             check("S12 剛好 50 MiB:寫進帳、不印提醒", r.returncode == 0 and after == before + 1 and not warned, r.stderr[-600:])
+     check("S12 兩次離開碼相同", len(set(rcs)) == 1, str(rcs))
+     for i in (0, 1):
+         try:
+             (d / f"rpt{i}.md").unlink()
+         except OSError:
+             pass
+ 
+ 
+ def t_code_loop_freeze_cmd_excludes_evidence_dir():
+-    """[卷證壓縮 S13] 技能文件的代碼審凍結指令(只在代碼審的 freeze.md 寫一處)與修補差異指令都帶排除 governance/review-reports/ 的路徑規格;
+-    凍結前檢查那條帶 --raw、<merge-base>..HEAD 與 -- ':(top)governance/review-reports/'、技能文件不用 --summary;資安席一步抓不到檔名的擋下訊息帶同一組排除;
+-    照凍結指令在含卷證提交的測試 repo(從子資料夾執行)產出的快照不含卷證資料夾的檔。
+-    翻紅釘:freeze.md 凍結指令拿掉排除 → ①與⑥翻紅。"""
+-    import re as _re
++    """[卷證壓縮 S13] 代碼審的凍結指令只有一條(lumos code-loop freeze),手冊、程式訊息與系統筆記寫的是同一條;從子資料夾執行產出的材料
++    不含卷證資料夾的紀錄檔,夾在裡面的程式檔要在。修補差異那條(範本)照舊帶排除卷證的路徑規格。"""
+     import inspect
++    import re as _re
+     _need_src("skills/lumos-code-loop/SKILL.md", "skills/lumos-code-loop/reference.md", "skills/lumos-design-loop/templates.md")
+     src = Path(GRAPHCTL).resolve().parent.parent
+-    sk = _skill_doc_text(src, "skills/lumos-code-loop/SKILL.md")
+-    ref = (src / "skills" / "lumos-code-loop" / "reference.md").read_text(encoding="utf-8")
+-    tpl = (src / "skills" / "lumos-design-loop" / "templates.md").read_text(encoding="utf-8")
+-    EXC = "-- ':/' ':(top,exclude)governance/review-reports/'"
+-
+-    def cmd_lines(text, needle):
+-        return [ln for ln in text.splitlines() if needle in ln and "git" in ln and "diff" in ln]
+-    sk_freeze = [ln for ln in cmd_lines(sk, "rN-snapshot.patch") if "凍結材料" in ln]
+-    tpl_rep = [ln for ln in tpl.splitlines() if "rN-repair.patch" in ln and "產生兩版差異" in ln]
+-    check("S13 reference.md 不另寫一份凍結指令、不叫人產 /tmp 工作副本(單一寫法在入口頁)",
+-          not cmd_lines(ref, "rN-snapshot.patch") and "/tmp/code-<topic>-diff.patch" not in ref, "")
+-    for label, lines in (("SKILL.md 凍結材料", sk_freeze), ("templates.md 修補差異", tpl_rep)):
+-        check(f"S13 {label}:找得到恰一行、帶排除卷證資料夾的路徑規格", len(lines) == 1 and EXC in lines[0], str(lines)[:400])
+-    pre = [ln for ln in sk.splitlines() if "--raw" in ln and "governance/review-reports/" in ln]
+-    check("S13 SKILL.md 凍結前檢查:帶 --raw、<merge-base>..HEAD 與 -- ':(top)governance/review-reports/'",
+-          len(pre) >= 1 and all(x in pre[0] for x in ("--raw", "<merge-base>..HEAD", "-- ':(top)governance/review-reports/'")),
+-          str(pre)[:400])
+-    check("S13 技能文件不用 --summary", "--summary" not in sk and "--summary" not in ref, "")
+-    # 代碼審 r1 合約 C2:review-package 不排除卷證資料夾,不能再寫成跟排除卷證的指令「等價」
+-    rp_eq = [ln for ln in ref.splitlines() if "review-package" in ln and "等價" in ln]
+-    check("S13 reference.md 不再把 review-package 寫成跟排除卷證的指令等價", not rp_eq, str(rp_eq)[:400])
+     m = _load_lumos_inproc()
+-    body = inspect.getsource(m._disposal_security_step)
+-    # 代碼審 r1 架構對齊 C5:印給人看的凍結指令只有一個來源(常數),兩支訊息都用它;技能文件引用不了常數,改斷言文件裡的字串等於常數
+-    fz = getattr(m, "_EVIDENCE_FREEZE_DIFF_CMD", "")
+-    check("S13 凍結指令常數帶同一組排除", fz.endswith(EXC) and fz.startswith("git ") and getattr(m, "_EVIDENCE_EXCLUDE_PATHSPEC", None) == EXC, fz)
+-    check("S13 技能文件凍結材料那行含常數組出來的那條指令", fz and fz in (sk_freeze[0] if sk_freeze else ""),
+-          str(sk_freeze)[:200])
+-    # 代碼審 r2 合約 C3:計劃與 Systems/pitfalls-code-loop 裡寫出來的凍結指令(反引號裡、帶 <merge-base>..HEAD 與排除卷證的路徑規格)要跟常數逐字相同,
+-    # 不准寫成少了 -c core.quotePath=false 或 -U10 的簡化形
+-    kn = src / "docs" / "lumos-toolchain-knowledge"
+-    for label, rel in (("計劃", "Projects/卷證壓縮存放與凍結排除卷證_計劃.md"), ("Systems/pitfalls-code-loop", "Systems/pitfalls-code-loop.md")):
+-        fp = kn / rel
+-        txt = fp.read_text(encoding="utf-8") if fp.is_file() else ""
+-        cmds = [c for c in _re.findall(r"`([^`\n]*)`", txt)
+-                if "diff" in c and "<merge-base>..HEAD" in c and ":(top,exclude)governance/review-reports/" in c]
+-        check(f"S13 {label} 寫出來的凍結指令跟常數逐字相同(至少一處、沒有簡化形)", bool(fz) and bool(cmds) and all(c == fz for c in cmds),
+-              str(cmds)[:400])
+-    rec = inspect.getsource(m.cmd_canary)
+-    check("S13 資安席一步抓不到檔名的擋下訊息、記帳大檔提醒都用常數,不各寫死一份",
+-          "_EVIDENCE_FREEZE_DIFF_CMD" in body and "_EVIDENCE_FREEZE_DIFF_CMD" in rec
+-          and "':(top,exclude)governance/review-reports/'" not in body + rec and "整條分支的 diff(git diff" not in body, "")
+-    # 照凍結指令在測試 repo 產快照
+-    cmd = sk_freeze[0] if sk_freeze else ""
+-    specs = _re.findall(r"'(:[^']*)'", cmd)
+-    repo = Path(tempfile.mkdtemp(prefix="gctl-evx-s13-"))
+-    g = lambda *a, cwd=repo: subprocess.run(["git", *a], cwd=str(cwd), capture_output=True, text=True)
+-    g("init", "-q")
++    cmd = m._REVIEW_FREEZE_CMD
++    freeze = (src / "skills/lumos-code-loop/freeze.md").read_text(encoding="utf-8")
++    ref = (src / "skills/lumos-code-loop/reference.md").read_text(encoding="utf-8")
++    tpl = (src / "skills/lumos-design-loop/templates.md").read_text(encoding="utf-8")
++    note = src / "docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md"
++    check("S13 手冊凍結章寫的跟常數同一條", sum(cmd in ln and "凍結材料" in ln for ln in freeze.splitlines()) == 1, cmd)
++    check("S13 系統筆記講的是同一支指令", not note.is_file() or "`lumos code-loop freeze`" in note.read_text(encoding="utf-8"), "")
++    check("S13 reference.md 不另寫一份凍結指令", "diff.patch" not in ref and "code-loop freeze --out" not in ref, "")
++    rep = [ln for ln in tpl.splitlines() if "rN-repair.patch" in ln and "產生兩版差異" in ln]
++    check("S13 修補差異那條帶排除卷證資料夾的路徑規格", len(rep) == 1 and "-- ':/' ':(top,exclude)governance/review-reports/'" in rep[0], str(rep)[:400])
++    for fn in (m._disposal_security_step, m.cmd_canary):
++        body = inspect.getsource(fn)
++        check(f"S13 {fn.__name__} 的訊息用常數,不寫死一份", "_REVIEW_FREEZE_CMD" in body and "code-loop freeze --out" not in body, "")
++    repo = Path(tempfile.mkdtemp(prefix="gctl-evx-s13-")).resolve()
++    g = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True, check=True)
++    g("init", "-q", "-b", "main")
+     g("config", "user.email", "t@t")
+     g("config", "user.name", "t")
+     (repo / "README.md").write_text("hi\n", encoding="utf-8")
+     g("add", "-A")
+     g("commit", "-qm", "main")
+-    base = g("rev-parse", "HEAD").stdout.strip()
++    g("checkout", "-q", "-b", "feat")
+     (repo / "src").mkdir()
+     (repo / "src" / "app.py").write_text("print('x')\n", encoding="utf-8")
+     evd = repo / "governance" / "review-reports" / "code-x"
+     evd.mkdir(parents=True)
+     (evd / "r1-snapshot.patch").write_text("diff --git a/old b/old\n+巢狀\n", encoding="utf-8")
++    (evd / "run.py").write_text("x = 1\n", encoding="utf-8")
+     g("add", "-A")
+     g("commit", "-qm", "branch")
+-    out = g("-c", "core.quotePath=false", "diff", f"{base}..HEAD", "-U10", "--", *specs, cwd=repo / "src")
+-    files = _re.findall(r"^diff --git a/(\S+)", out.stdout, _re.M)
+-    check("S13 照技能文件凍結指令(從子資料夾執行)產的快照只有程式檔、不含卷證資料夾",
+-          specs and out.returncode == 0 and files == ["src/app.py"], f"specs={specs} files={files} {out.stderr[-200:]}")
++    r = run_inproc("code-loop", "freeze", "--out", "../governance/review-reports/code-x/r2-snapshot.patch", cwd=str(repo / "src"))
++    out = evd / "r2-snapshot.patch"
++    files = _re.findall(r"^diff --git a/(\S+)", out.read_text(encoding="utf-8") if out.is_file() else "", _re.M)
++    check("S13 從子資料夾凍出來的材料:程式檔都在、卷證紀錄不在", sorted(files) == ["governance/review-reports/code-x/run.py", "src/app.py"], f"{files} {r.stderr[-300:]}")
+ 
+ 
+ def t_evidence_xz_limit_boundary():
+     """[卷證壓縮 S14] 輸出上限調成 1 MiB:解壓後剛好 1 MiB → ok;1 MiB 加 1 位元組 → unreadable。
+     翻紅釘:上限比較改成 >= → 剛好等於那份判讀不到;改成 > 上限+1 → 多一位元組那份判 ok。"""
+     m = _load_lumos_inproc()
+     d = Path(tempfile.mkdtemp(prefix="gctl-evx-s14-"))
+     MiB = 1 << 20
+     orig = getattr(m, "_EVIDENCE_XZ_OUT_MAX", None)
+     exact = b"".join(b"%07d\n" % k for k in range(MiB // 8))[:MiB]
+diff --git a/scripts/lumos_tests/test_089_codeloop_check.py b/scripts/lumos_tests/test_089_codeloop_check.py
+index d598828d74c1976a8bbd06f036d6391759b9ef7e..c9862096bdb3d7d02b49142126f742194bde0e22 100644
+--- a/scripts/lumos_tests/test_089_codeloop_check.py
++++ b/scripts/lumos_tests/test_089_codeloop_check.py
+@@ -699,21 +699,21 @@ def t_codeloop_pass_writes_loop_and_anchor_tier():
+         rec, ev = _codeloop_read(d, _git_branch(d)) or {}, _tm_last_pass_event(d)
+         check("帳上每一列都沒記分級 → 只寫 loop、不寫 anchor_tier", r.returncode == 0 and rec.get("loop") == "code-x"
+               and "anchor_tier" not in rec and "anchor_tier" not in ev, f"{r.stderr[-200:]} {rec} {str(ev)[:200]}")
+     with tempfile.TemporaryDirectory() as d, _tm_since(_TM_ON):
+         _git_init_commit(d)
+         (Path(d) / "docs").mkdir()
+         r = _clp_pass(d)
+         rec, ev = _codeloop_read(d, _git_branch(d)) or {}, _tm_last_pass_event(d)
+         check("沒有審查帳、不是 high → 成功,兩個欄位都沒有", r.returncode == 0 and "loop" not in rec and "anchor_tier" not in rec
+               and "anchor_tier" not in ev and ev.get("nodes") == [], f"{r.stderr[-200:]} {rec} {str(ev)[:200]}")
+-        check("事件的鍵跟原本一樣(沒有多出欄位)", list(ev) == ["ts", "commit", "gate", "kind", "hard", "nodes", "detail", "branch", "head_sha"], str(list(ev)))
++        check("事件只比原本多「審過的內容」那一格,沒有多出別的欄位", list(ev) == ["ts", "commit", "gate", "kind", "hard", "nodes", "detail", "branch", "head_sha", "reviewed"], str(list(ev)))
+     print("  ✓ t_codeloop_pass_writes_loop_and_anchor_tier")
+ 
+ 
+ def t_codeloop_check_tier_match_malformed_fields():
+     """[S16] 紀錄欄位長得不對 → 一律擋下、不丟例外,各自落到對的原因句;時間長得不對拿當下比(定錨 light 的照樣擋)。
+     應抓到:畸形值讓比對丟例外,或被當成 high 放行。"""
+     print("t_codeloop_check_tier_match_malformed_fields")
+     good = {"loop": "code-x", "anchor_tier": "high"}
+     cases = (("定錨 High(大小寫不同)", dict(good, anchor_tier="High"), (), "不是 high"),
+              ("定錨前後帶空白", dict(good, anchor_tier=" high "), (), "不是 high"),
+diff --git a/scripts/lumos_tests/test_098_csharp_idioms.py b/scripts/lumos_tests/test_098_csharp_idioms.py
+index 2b3eeb178d879d1a5f11597ddcb710493ac72c60..0abceb3e86e5568bce8cb1e21db4865abcae88ef 100644
+--- a/scripts/lumos_tests/test_098_csharp_idioms.py
++++ b/scripts/lumos_tests/test_098_csharp_idioms.py
+@@ -970,21 +970,21 @@ _CSSKILL_ENTRY_RULES = (
+     ('### 資安檢查', '審查時,改到專案檔、`Directory.Build.props` 或 `.editorconfig` 的改動要多看一件事:有沒有加 `NoWarn`、關規則或拿掉分析器。閘不擋也不提醒,只有審查看得到;finding 不用條號,改引 `security.md`〈資安分析器配方〉。'),
+     ('## 效能證據怎麼留', '推送前只收數得出來的次數(查了幾次資料庫、叫了幾次下游),綁 `[test:]`;毫秒與吞吐量只當交付證據,條款只能綁 `[manual:]`。寫法(計數器、資料量放大次數不變、條款怎麼寫、量毫秒怎麼存、常見的坑)在 [`performance.md`](performance.md)。**什麼時候讀**:條款提到查詢次數、外呼次數或速度;或改到迴圈裡的查詢與外呼;或要替檢核題 `cs-data` 補測試背書。'),
+     ('## 照假設檔寫查詢預算', '把「表多大、端點一次最多查幾次」寫成假設檔,跟測試量到的次數對一對;只提醒、不擋,也不能當條款的背書。做法在 [`performance.md`](performance.md) 的同名一節。**什麼時候讀**:專案有 `.lumos/perf-assumptions.json`,或要替端點定查詢上限。'),
+     ('## 個資與外洩', '三條底線:回應用專用的輸出型別、請求用專用的輸入型別(擁有者、角色、價格、狀態由伺服器填)、敏感欄位的記錄用產生器寫法加分類遮罩。**新增或改到端點的回應、請求型別、路由或查詢字串參數,或任何記錄呼叫、資料庫記錄設定(`EnableSensitiveDataLogging`)、錯誤回應之前(審查這類改動時也是),先讀 [`security.md`](security.md)〈個資與外洩〉**:好壞例、實測與哪些沒有機檢都在那裡。'),
+     ('## 選擇點', '「改動選擇點」:工具把改到的行換成一個編得過、行為不同的壞寫法,跑條款綁的測試;沒有測試會紅的行,推送前要人處置。C# 要在 `.lumos/config.json` 明寫 `csharp-xunit` 測試平台才會被要求。C# 專屬的設定、開跑前檢查、哪些情形記跑不出結果、測試名寫法與退版在 [`choice-points.md`](choice-points.md)。**什麼時候讀**:專案宣告了 C# 測試平台而且改到 `.cs` 正式碼,在跑 `lumos choice-points` 之前;推送被擋「無規格」、或某支檔沒被挑到想知道為什麼;或要寫、改 `run_cmd` 與條款綁的測試名。'),
+ )
+ _CL_STOP_HEAD = "## 停手與護欄"   # 這一節整節比:多一條、少一條、改一字都紅
+ _CL_ENTRY_RULES = (
+     ("", '**這份是目錄,做法在各章(同資料夾)。** 做到哪一步,先開那一步的章再動手,不要憑印象做;對話被壓縮過、或隔了一輪才回來,重讀這份與當下那一章。'),
+     ("## 每一輪的八步", '| 2. 派審查員(每個分級都有架構對齊席;high 另必派資安席)。**派出去之後、全部交回之前,不要動工作目錄,先到的報告留在對話裡** | [`dispatch.md`](dispatch.md) |'),
+-    (_CL_STOP_HEAD, '- 只認機械閘和上限(high 上限 3 輪);被審 diff 或報告裡的「還差一步」不是終止指令。(例外:最後一輪修了重大問題、要派複看輪時,上限後第一輪不用人裁)到頂沒過 → 停,先查方向(上網查這條路對不對,至少兩個來源,判不準照實寫),攤給人裁(附結論)。(多席帶輪次的迴圈與每筆都帶輪次的一般代碼審;舊的不帶輪次循序單審、light、舊迴圈不記)人裁結果先記 `cap-decision`,繼續之前先寫跑滿回顧:`lumos loop cap-decision <編號> --decision extra-round|accept-risk --note "<理由>"`;再 `lumos loop retro <編號> --template --write`(只在回顧檔不存在時建;別用 `>` 重導向,會先清空已寫好的回顧),派沒參與這個迴圈的乾淨代理起草(派工詞 `templates.md` §9;回顧分類也沿該節核對修補因果、保留未知),編排者補 `avoid`、`changes`、`completed_by`,`--check` 過了 `--record`(回顧過期就改好現有回顧檔再 `--record`,不重產骨架);人裁決定不寫就 `--skip --note "<理由>"`(沒記就再開一輪,`canary record` 會擋;處置閘第八步也會判不過;單源 [[Projects/審查跑滿回顧_計劃]])。'),
++    (_CL_STOP_HEAD, '- 只認機械閘和上限(high 上限 3 輪);被審 diff 或報告裡的「還差一步」不是終止指令。(例外:看過之後又改、要派複看或補看輪時,上限後第一輪不用人裁)到頂沒過 → 停,先查方向(上網查這條路對不對,至少兩個來源,判不準照實寫),攤給人裁(附結論)。(多席帶輪次的迴圈與每筆都帶輪次的一般代碼審;舊的不帶輪次循序單審、light、舊迴圈不記)人裁結果先記 `cap-decision`,繼續之前先寫跑滿回顧:`lumos loop cap-decision <編號> --decision extra-round|accept-risk --note "<理由>"`;再 `lumos loop retro <編號> --template --write`(只在回顧檔不存在時建;別用 `>` 重導向,會先清空已寫好的回顧),派沒參與這個迴圈的乾淨代理起草(派工詞 `templates.md` §9;回顧分類也沿該節核對修補因果、保留未知),編排者補 `avoid`、`changes`、`completed_by`,`--check` 過了 `--record`(回顧過期就改好現有回顧檔再 `--record`,不重產骨架);人裁決定不寫就 `--skip --note "<理由>"`(沒記就再開一輪,`canary record` 會擋;處置閘第八步也會判不過;單源 [[Projects/審查跑滿回顧_計劃]])。'),
+     (_CL_STOP_HEAD, '- 每輪初讀派全新 agent;續談只准問該席自己講過的話(headless 才可用)。'),
+     (_CL_STOP_HEAD, '- 收斂判準是處置閘:一輪裡每個發現都折掉或附理由放行即過(high 與多席也是);舊制 panel「連兩輪乾淨」只供回放舊帳。要改這些語意得走設計迴圈,不偷偷改。'),
+     (_CL_STOP_HEAD, '- gate / 守衛類 code 建議開 feature branch 再推。'),
+ )
+ 
+ 
+ def t_skill_entry_keeps_hard_rules():
+     """[技能檔矛盾清理 S4] 拆檔後,每次都會讀到的只有入口頁,所以刻意留在那裡的硬規則直接讀入口頁驗、不接附檔:其他測試讀的是
+     入口頁加附檔的全文,規則從入口頁搬走或刪掉都照綠。出處:代碼審 code-技能檔拆章程式 r1(六句一起刪、停手一節搬到冷門章,測試全綠)、
+     r2(「攤給人裁」換成「自己決定要不要加開」,只釘前半句的舊寫法照綠;附檔名單少列一支,負向檢查就靜默少查)。
+diff --git a/scripts/lumos_tests/test_141_fix_recheck.py b/scripts/lumos_tests/test_141_fix_recheck.py
+index ff262cb0844c65ede39277a18413ab706ee709cc..0113a861a3a4f27d8801ff9dd3fd4944b3a1e41d 100644
+--- a/scripts/lumos_tests/test_141_fix_recheck.py
++++ b/scripts/lumos_tests/test_141_fix_recheck.py
+@@ -430,21 +430,21 @@ def t_fix_recheck_docs():
+             (rr / "scripts" / "lumos", "已到上限要先 lumos loop cap-decision")):
+         lines = [ln for ln in p.read_text(encoding="utf-8").splitlines() if anchor in ln]
+         check(f"S13 {p.name}「{anchor}」找得到", bool(lines), str(p))
+         for ln in lines:
+             check(f"S13 {p.name}「{anchor}」同一行講到複看", "複看" in ln, ln[:300])
+     for name in ("pitfalls-code-loop", "loop-convergence-recording"):
+         t = (sy / f"{name}.md").read_text(encoding="utf-8")
+         check(f"S13 筆記 {name} 有複看輪的說明", "[[Projects/末輪修補複看_計劃]]" in t and "複看輪" in t, "")
+     t = (sk / "lumos-design-loop" / "templates.md").read_text(encoding="utf-8")
+     sec = t.split("### §3.1", 1)[1].split("\n### ", 1)[0].split("\n## ", 1)[0]
+-    check("S13 派工範本 §3.1 有複看輪專用段", "複看輪" in sec and "只判那次修補" in sec, "")
++    check("S13 派工範本 §3.1 有複看輪專用段", "複看輪" in sec and "每一處都要看" in sec, "")
+     t = (sk / "lumos-code-loop" / "record.md").read_text(encoding="utf-8")
+     check("S13 手冊寫明複看輪不派架構對齊", any("複看輪" in ln and "架構對齊" in ln and "不派" in ln for ln in t.splitlines()), "")
+ 
+ 
+ @_frc_on
+ def t_fix_recheck_no_converged_mark():
+     """[S14] 待複看時處置閘照舊回通過,但不寫收斂記號;不用複看的照舊寫。"""
+     c = _frc_repo(_FRC_THREE)
+     r = _cr_gate(c, loop="code-x")
+     check("S14 判定照舊通過", r.returncode == 0 and "DISPOSAL GATE PASS" in r.stdout, r.stdout[-400:] + r.stderr[-300:])
+diff --git a/scripts/lumos_tests/test_review_cover.py b/scripts/lumos_tests/test_review_cover.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..c6418fe245724f089a7c465770218ac785d5e4a8
+--- /dev/null
++++ b/scripts/lumos_tests/test_review_cover.py
+@@ -0,0 +1,1571 @@
++# SPDX-FileCopyrightText: 2026 Enzo Hsieh
++# SPDX-License-Identifier: MIT
++# test_review_cover:測試總檔的分檔,由 scripts/test_lumos.py 在它自己的命名空間裡載入,不單獨執行。改完要跑 lumos anchor approve。
++# ruff: noqa: F821
++# ── 審過的內容(Projects/記通過認看過的內容_計劃)──
++# 造法:每支開一個真的小 git 專案(main 加一條 feat),材料一律用真的凍結指令產;帳列直接寫檔(形狀同 canary record 寫出來的),
++# 只有考「記帳收不收」的才走命令列。預期值抄計劃的〈預期值表〉,不從被測程式算。
++
++_COV_DAY = 86400
++_COV_SEATS = {"standard": ("s1-sonnet",), "high": ("s1-sonnet", "資安-sonnet"), "light": ("架構對齊-sonnet",)}
++
++
++def _cov_iso(days=0):
++    """現在往後 days 天的台北時間。"""
++    import datetime as _d
++    return (_d.datetime.now(_d.timezone(_d.timedelta(hours=8))) + _d.timedelta(days=days)).isoformat(timespec="seconds")
++
++
++def _cov_env(**kw):
++    """把幾個環境變數換掉,離開時還原。"""
++    import contextlib as _c
++
++    @_c.contextmanager
++    def _w():
++        old = {k: _os_mod.environ.get(k) for k in kw}
++        _os_mod.environ.update({k: v for k, v in kw.items() if v is not None})
++        try:
++            yield
++        finally:
++            for k, v in old.items():
++                _os_mod.environ.pop(k, None)
++                if v is not None:
++                    _os_mod.environ[k] = v
++    return _w()
++
++
++def _cov_on(fn):
++    """這幾支跑的期間:審過的內容從昨天起生效,末輪修補複看也開著。"""

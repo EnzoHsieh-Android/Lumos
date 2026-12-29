@@ -449,7 +449,7 @@ def t_security_seat_doc_sync():
     # 代碼審 r1 架構對齊 B1:凍結材料照專案慣例從源頭關掉 git 的中文檔名跳脫(同 scripts/lumos 各處 -c core.quotePath=false)
     cl = _skill_doc_text(repo, "skills/lumos-code-loop/SKILL.md")
     step1 = cl.split("1. **凍結材料**", 1)[-1].split("\n", 1)[0]
-    check("資安席文件同步:代碼審凍結材料指令帶 -c core.quotePath=false", "core.quotePath=false" in step1, step1[:200])
+    check("資安席文件同步:代碼審用工具凍材料(檔名不跳脫由工具帶,t_cover_freeze_material 看真的材料)", "`lumos code-loop freeze --out" in step1, step1[:200])
 
 
 def t_templates_security_seat_section():

@@ -420,7 +420,7 @@ _GEE_TOOL_SPAWNS = {
 # 看不到的寫法(照實講):git 的子命令放在變數裡、自己另取名字又不含 git 的包裝、執行期才組出來的模組名。
 _GEE_SUB = {"run", "Popen", "call", "check_call", "check_output", "getoutput", "getstatusoutput"}
 _GEE_READ = {"ls-files", "rev-parse", "status", "check-ignore", "ls-tree", "rev-list", "merge-base", "remote", "grep", "for-each-ref", "log", "symbolic-ref", "config",
-             "diff", "show", "cat-file", "diff-tree", "ls-remote", "hash-object", "commit-tree", "mktree"}   # 不改索引、不改工作目錄、不動參照;其餘子命令一律要列名
+             "diff", "show", "cat-file", "diff-tree", "ls-remote", "hash-object", "commit-tree", "mktree", "version"}   # 不改索引、不改工作目錄、不動參照;其餘子命令一律要列名
 _GEE_HOOKED = {"checkout", "switch", "restore", "pull", "fetch", "clone", "commit", "merge", "am", "rebase", "push", "cherry-pick", "revert", "reset"}
 
 
@@ -684,6 +684,14 @@ def _gee_bare_diffs(tree):
 
 
 _GEE_OWN_BOX = {("_ss_touched", "box.env"), ("_SsBox.git", "self.env")}      # 秘密掃描對自己新開的空倉庫下指令(_SsBox):環境由 leak_scan_guard.box_env 組,source_guard 會核對它真的隔離
+_GEE_OWN_BOX |= {("_nodehome_cat_sizes", "env"), ("_nodehome_cat_blobs", "env")}      # 代碼審材料的隔離環境(_ReviewCoverBox)借用批次讀取;誰給了 env 由 _gee_cat_env 盯
+
+
+def _gee_cat_env(tree):
+    """批次讀取那幾支(與替它們轉交環境的簿記檔判定),誰給了整組環境(env=)。"""
+    import ast
+    own = _gee_owner(tree)
+    return {own[n] for n in ast.walk(tree) if isinstance(n, ast.Call) and ast.unparse(n.func).startswith(("_nodehome_cat_", "_codeloop_bookkeeping_code_files")) and any(k.arg in ("env", None) for k in n.keywords)}
 
 
 def _gee_box_env_touched(tree):
@@ -697,7 +705,7 @@ def _gee_box_env_touched(tree):
 
 
 def _gee_env_from_scratch(tree):
-    """叫 git 時給的環境不是從現有環境改來的(從零組就沒有入口那幾項)。_lens_git 與它的位元組版 _nodehome_git 的 env 是併在現有環境上,不算。"""
+    """叫 git 時給的環境不是從現有環境改來的(從零組就沒有入口那幾項)。_lens_git、加截止時間的 _lens_git_dl 與位元組版 _nodehome_git 的 env 是併在現有環境上,不算。"""
     import ast
     ok = lambda x: ("environ" in x or re.search(r"\b_git_(user|hook|diff)_env\(", x)) and "GIT_" not in re.sub(r"['\"]GIT_[A-Z_]+['\"]:", "", x)   # 整批濾掉 GIT_ 開頭的也算沒有;補一個具名變數可以
     out = []
@@ -706,7 +714,7 @@ def _gee_env_from_scratch(tree):
         fn = f"_SsBox.{fn}" if call in boxed else fn
         for k in call.keywords if call else ():
             x = ast.unparse(k.value)
-            if k.arg == "env" and ast.unparse(call.func) not in ("_lens_git", "_nodehome_git") and (fn, x) not in _GEE_OWN_BOX and not ok(x) and not (x.isidentifier() and (lambda xs: xs and all(map(ok, xs)))(_gee_assigned(tree, fn, x))):
+            if k.arg == "env" and ast.unparse(call.func) not in ("_lens_git", "_lens_git_dl", "_nodehome_git") and (fn, x) not in _GEE_OWN_BOX and not ok(x) and not (x.isidentifier() and (lambda xs: xs and all(map(ok, xs)))(_gee_assigned(tree, fn, x))):
                 out.append(f"{line} {fn} env={x[:60]}")
     return out
 
@@ -750,7 +758,7 @@ _GEE_RUNNERS = ("_lens_git", "_lens_git_dl", "_nodehome_git", "_ns_git", "_testm
 _GEE_UNSEEN = {
     # 包裝:把呼叫端給的參數原樣轉出去,由呼叫端那幾處判
     "_lens_git": 1, "_lens_git_dl": 1, "_nodehome_git": 1, "_ns_git": 1, "_testmap_git": 1, "_secev_git": 1, "_fix_git_z": 1, "_lint_wt_git": 1, "_note_reread_git": 2, "_git_out": 1, "_git": 1,
-    "git": 3, "git_rc": 1, "g": 2, "gt": 1, "_lint_wt_changed": 1, "_new_project_core": 1,
+    "git": 5, "git_rc": 1, "g": 2, "gt": 1, "_lint_wt_changed": 1, "_new_project_core": 1,
     # 參數寫在同一支函式的上面幾行,逐處看過:差異的兩個旗標都帶了,其他只列名字、版本或找字
     "_nodehome_changes": 1, "_nodehome_ledger": 1, "_impact_diff_raw": 2, "_e2e_changed_files": 1, "_notelines_range_added": 1, "_ls_tree_items": 1, "_push_mainline_full": 1, "_lens_full_sha": 2, "_choice_test_blobs": 1,
 }
@@ -768,6 +776,7 @@ def _gee_fetch_plain(tree):
 _GEE_RESTORED = {
     "_kill_run": 1, "_lint_spawn": 1, "_xcb_build": 1, "_xct_call": 1, "cmd_dotnet_sarif": 1, "main": 1,                       # 跑專案自己的測試、建置、告警工具
     "add": 1, "_kill_revert": 1, "cmd_decision_amend": 1,                                                   # git 會叫起專案自己的掛鉤(add:開隔離工作樹的內層函式)
+    "_review_cover_fetch": 1,                                                                                # 補抓要用他的代理與帳密設定;掛鉤另外關掉了
     "_pull_source_or_abort": 3, "cmd_bootstrap": 3,                                                                             # 更新、安裝 Lumos 自己的來源,不碰眼前這個專案
     "_lens_spawn_warmer": 1, "cmd_dispatch_lens_spec": 1, "_choice_shard_child_env": 1, "_codeloop_pitfalls_tier": 1, "_codeloop_disp_data": 1,   # 再叫一層 Lumos:它自己會再設一次防護
 }
@@ -890,6 +899,14 @@ def t_git_entry_env_source_guard():
     boxes = [ast.unparse(a) for c in tree.body if isinstance(c, ast.ClassDef) and c.name == "_SsBox" for a in ast.walk(c) if isinstance(a, ast.Assign) and ast.unparse(a.targets[0]) in ("self.env", "(add, drop)")]
     check("③ 那份環境只由 box_env 組", sorted(boxes) == ["add, drop = guard.box_env(self.root, self.home, os.environ)", "self.env = {k: v for k, v in {**os.environ, **add}.items() if k not in drop}"], boxes)
     check("③ 那份環境組好之後沒有別的用法", _gee_box_env_touched(tree) == [], _gee_box_env_touched(tree))
+    cover = next(c for c in tree.body if isinstance(c, ast.ClassDef) and c.name == "_ReviewCoverBox")
+    made = [ast.unparse(a) for a in ast.walk(cover) if isinstance(a, (ast.Assign, ast.Expr)) and "self.env" in ast.unparse(a)]
+    check("③ 代碼審材料的隔離環境:使用者的 git 變數全拿掉、家目錄換掉,組好之後沒有別的改法", made == [
+        "self.env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_') or k == 'GIT_ALTERNATE_OBJECT_DIRECTORIES'}",
+        "self.env.update(HOME=self.dir, XDG_CONFIG_HOME=self.dir, GIT_CONFIG_NOSYSTEM='1', GIT_ATTR_NOSYSTEM='1', LC_ALL='C')",
+        "env = {**self.env, **(env or {})}"], made)
+    check("③ 批次讀取的整組環境只有那個隔離環境在給", _gee_cat_env(tree) == {"_review_cover_host", "skipped", "_nodehome_cat_blobs_capped", "_codeloop_bookkeeping_code_files"}, sorted(_gee_cat_env(tree)))
+    check("守衛會紅:別處也給批次讀取一組環境", _gee_cat_env(P("def f(r):\n    _nodehome_cat_blobs(r, s, env={})")) == {"f"}, "")
     for code in ("self.env.update(os.environ)", "self.env |= os.environ", "self.env['GIT_PAGER'] = 'x'", "e = self.env", "fill(self.env)"):
         check(f"守衛會紅:組好之後又動那份環境({code})", len(_gee_box_env_touched(P(f"class _SsBox:\n    def f(self):\n        {code}"))) == 1, code)
     check("守衛會紅:外面動那份環境", len(_gee_box_env_touched(P("def f(box):\n    box.env.update(os.environ)"))) == 1, "")
@@ -898,7 +915,8 @@ def t_git_entry_env_source_guard():
     check("守衛會紅:從零組的兩種寫法", len(_gee_env_from_scratch(P("def f(r):\n    sp.run(['git', 'log'], env={'A': '1'})\n    e = {'A': '1'}\n    sp.run(['git', 'log'], env=e)"))) == 2, "")
     for code in ("{k: v for k, v in os.environ.items() if not k.startswith('GIT_')}", "_git_foreign_env()"):
         check(f"守衛會紅:把入口設的濾掉({code[:20]})", len(_gee_env_from_scratch(P(f"def f(r):\n    sp.run(['git', 'log'], env={code})"))) == 1, code)
-    allowed = {"_isolated_worktree_add", "_cm", "_isolated_worktree_unregister", "_kill_revert", "cmd_decision_amend", "_pull_source_or_abort", "cmd_bootstrap", "_nodehome_index_tree"}
+    allowed = {"_isolated_worktree_add", "_cm", "_isolated_worktree_unregister", "_kill_revert", "cmd_decision_amend", "_pull_source_or_abort", "cmd_bootstrap", "_nodehome_index_tree",
+               "_review_cover_fetch"}      # 補抓缺的內容:只多物件,不動參照、索引、工作目錄
     extra = _gee_writers(tree) ^ (allowed | {"add"})      # add:開隔離工作樹的內層函式
     check("④ 不是唯讀的只在列好的函式(名單也沒有過期的)", not extra, sorted(extra))
     for code in ("_lens_git(r, 'add', '-A')", "sp.run(['git', '-c', 'a.b=c', '-C', r, 'update-index', '--refresh'])", "sp.run(['git', '-c', k, '-C', r] + ['read-tree', 'HEAD'])",

@@ -2568,8 +2568,8 @@ def t_secev_r3_receipt_reads_total_budget():
         seen = []
         real_cat = mod._nodehome_cat_blobs
 
-        def spy(repo_root, specs, timeout=60, pre=()):
-            got = real_cat(repo_root, specs, timeout=timeout, pre=pre)
+        def spy(repo_root, specs, timeout=60, pre=(), env=None):
+            got = real_cat(repo_root, specs, timeout=timeout, pre=pre, env=env)
             seen.extend(len(b or b"") for b in (got or []))
             return got
         mod._nodehome_cat_blobs = spy

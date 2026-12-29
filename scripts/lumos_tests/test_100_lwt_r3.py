@@ -367,8 +367,8 @@ def t_lwt_r3_small_fixes():
     m = _lng_module()
     seen = []
     o_sizes, o_blobs = m._nodehome_cat_sizes, m._nodehome_cat_blobs
-    m._nodehome_cat_sizes = lambda root, specs, timeout=60, pre=None: seen.append(("sizes", pre)) or [1] * len(specs)
-    m._nodehome_cat_blobs = lambda root, specs, timeout=60, pre=None: seen.append(("blobs", pre)) or [b"x"] * len(specs)
+    m._nodehome_cat_sizes = lambda root, specs, timeout=60, pre=None, env=None: seen.append(("sizes", pre)) or [1] * len(specs)
+    m._nodehome_cat_blobs = lambda root, specs, timeout=60, pre=None, env=None: seen.append(("blobs", pre)) or [b"x"] * len(specs)
     try:
         m._nodehome_cat_blobs_capped(".", ["HEAD:a"], 10)
     finally:

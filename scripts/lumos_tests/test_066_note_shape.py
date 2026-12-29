@@ -512,7 +512,7 @@ def t_loop_next_fix_check_reminder():
     filled = (dc.replace("<席>", "s2-sonnet").replace("<s>", "major").replace("<id串|none>", "none")
               .replace("--findings-set <id串>", "--findings-set z1").replace("--folded-set <id串>", "--folded-set z1")
               .replace("--accepted-set <id串>", "").replace("--accept-reason <id=理由>", "")
-              .replace("<席報告.md>", str(root / "docs" / "rep-r1.md")).replace("<這一席審的那份凍結材料(拆包審時填該席那一包)>", str(root / "docs" / "snap-r1.patch")).replace("<這一席那份的行數(拆包審時填該席那一包)>", "10")
+              .replace("<席報告.md>", str(root / "docs" / "rep-r1.md")).replace("--spec <這一輪凍結的整份材料>", "").replace("<該席 tokens>", "10").replace("<這一席審的那份凍結材料(拆包審時填該席那一包)>", str(root / "docs" / "snap-r1.patch")).replace("<這一席那份的行數(拆包審時填該席那一包)>", "10")
               .replace("--spec <計劃節點.md>", "").replace("--reviewed <sha256>", "")
               .replace("--finding-seat <id=席名>", "--finding-seat z1=s2-sonnet"))   # 代碼審發現記出處席位_計劃 範圍⑤:範本多的那段照填
     argv = shlex.split(filled)
