@@ -1671,8 +1671,8 @@ def t_lsplit_foreign_git_env():
         zone = src[src.index("def _ledger_inherited("):src.index("# ── 分段帳到這裡")]
         # 拿提交編號讀的那幾支用全檔共用的函式、不自己清:ledger check 由 cmd_ledger 入口清;留痕檢查那條路跟整支檢查的其他 git 呼叫一樣沿用環境
         by_rev = {"_ledger_tree", "_ledger_at", "_ledger_tamper", "_ledger_tamper_legacy", "_ledger_tamper_report", "cmd_ledger"}
-        # _git_foreign_env 不算:它問的是「git 認哪些變數」這張清單,不碰任何儲存庫,清除本身就靠它;_git_line 只去掉字串結尾的換行,沒有呼叫 git
-        asks = re.compile(r"\b_(?!git_foreign_env\(|git_line\()\w*git\w*\(|_push_rev\(|_codeloop_no_remote\(|_(lens_\w+|gov_ledger_ignored|nodehome_\w+|ls_tree_items|range_start_sha|codeloop_default_range)\(|subprocess|Popen|os\.system")
+        # _git_foreign_env 不算:它問的是「git 認哪些變數」這張清單,不碰任何儲存庫,清除本身就靠它;_git_line 只去掉字串結尾的換行,_git_missing_seen 只讀我們自己的事件記錄檔,都沒有呼叫 git
+        asks = re.compile(r"\b_(?!git_foreign_env\(|git_line\(|git_missing_seen\()\w*git\w*\(|_push_rev\(|_codeloop_no_remote\(|_(lens_\w+|gov_ledger_ignored|nodehome_\w+|ls_tree_items|range_start_sha|codeloop_default_range)\(|subprocess|Popen|os\.system")
         fn, seen_n, miss = "", 0, []
         for x in zone.splitlines():
             d = re.match(r"\s*(?:def|class) (\w+)", x)

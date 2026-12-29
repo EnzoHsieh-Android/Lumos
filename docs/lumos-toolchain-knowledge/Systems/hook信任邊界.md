@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-09-06
-updated: 2026-12-28
+updated: 2026-12-29
 aliases: []
 about_code:
   - scripts/lumos
@@ -24,7 +24,7 @@ summary: |-
   TEST:t_hooks_never_run_code_from_opened_folder
   WHY:主程式對不信任的 repo 下 git 只用一份 -c 參數 _git_untrusted_c:固定關 core.fsmonitor、core.hooksPath、diff.external,每個過濾器的 clean、smudge、process 給空並設 required=false;lint-new 工作樹模式與 spec-freeze 都走它,工作樹模式的 status 一律帶 --ignore-submodules=all [出處:governance/review-reports/code-android寫法回合結束檢查/r2-intake.md 甲組(正確性席 F1 fsmonitor、資安席 F1 子 repo 過濾器、合約席 F2 process)] [因:git 沒有選項或環境變數能不讀 repo 自己的設定 https://git-scm.com/docs/git ;子 repo 自己的過濾器名字列不到,只能不進子 repo https://git-scm.com/docs/git-status] [不選:各呼叫點各帶一份(同一類第二輪被打穿時兩份已各漏一項)] [代價:LFS 這類合法過濾器在這兩條路也被關掉;子 repo 的改動工作樹模式看不到] [status:superseded] [被取代:無 r3 改成不跑會經內容過濾器的指令,見本篇下一行 WHY]
   WHY:找工作樹改動不跑 git status,只用不經內容過濾器的指令(ls-tree -r、ls-files -s、ls-files -o、hash-object --no-filters --stdin-paths 跟索引比),_git_untrusted_c 只留固定那幾項(清單看程式);收工點名鉤子 check-graph-sync.py 放 _wt_changed_nofilter 的逐字複本 [出處:governance/review-reports/code-android寫法回合結束檢查/r3-資安-sonnet.md F1、F2(名字含非 UTF-8 位元組的過濾器 --get-regexp 列不到,status 照樣執行;鉤子自己的 status 同手法造出記號檔)] [因:過濾器名字由被打開的目錄決定,列名字逐個關第三次被打穿,依同類兩輪換形狀整類拿掉;官方 hash-object --no-filters 照原樣算、不經屬性選的過濾器 https://git-scm.com/docs/git-hash-object] [不選:改用 git config --list 按位元組篩名字(仍是列舉)] [代價:用了 LFS、autocrlf 這類真過濾器的專案工作樹原樣跟索引不同,會多報幾支;改過內容又改名的檔當新檔] [test:t_lwt_r3_nofilter_attack] [test:t_lwt_r3_racy_stat] [test:t_lwt_r3_nofilter_verbatim] [test:t_lwt_r2_untrusted_exec_paths] [test:t_lwt_r2_untrusted_single_source] [test:t_lwt_r1_git_filter_off]
-  REVISIT:2027-05-07 對照 git 新版的 git-config 文件,有新增會被當成指令執行的設定就補進主程式的 _GIT_UNTRUSTED_FIXED 與鉤子共用模組的 _GIT_UNSAFE_CONFIG(列舉固定項只擋得到已知的那幾項)
+  REVISIT:2027-05-07 對照 git 新版的 git-config 文件,有新增會被當成指令執行的設定就補進主程式的 _GIT_UNTRUSTED_FIXED 與鉤子共用模組的 _GIT_UNSAFE_CONFIG(列舉固定項只擋得到已知的那幾項) [closed:2026-12-29 改由測試比對 git 自己列的設定名,新名字會提醒、像會執行程式的直接紅]
   REVISIT:2026-11-20 收工點名鉤子在動過筆記時呼叫的 lumos impact --diff HEAD 仍會經內容過濾器(候選清單 git diff --name-only HEAD、簿記模式 git diff --raw HEAD、逐檔取 hunk 的 git diff HEAD -- 檔,三處都讀工作樹);要讓它不經過濾器得換取 hunk 的內容來源、會改到 impact --diff HEAD 對所有呼叫端的輸出,範圍交人裁(鉤子自己的 git status 已在回合結束檢查代碼審 r3 改走 _wt_changed_nofilter) [closed:2026-11-07 鉤子改帶 impact --worktree-nofilter,候選與模式走 _wt_changed_nofilter、改動內容從兩版自己算(代碼審 r4 起數行次數相減,不用 difflib),不跑 git diff;其他呼叫端行為不變]
   PITFALL:逐字複本守衛只比對第一個定義,鉤子裡再定義一次同名函式(或模組層改綁)時 Python 用後面那個,守衛照綠 [出處:governance/review-reports/code-android寫法回合結束檢查/r3-合約-sonnet.md F1(插第二個 _trusted_lumos 改從 PATH 找,46 條全綠)] [根因:守衛用 re.search 取第一段、語法樹排除了所有同名定義] [修法:_r3_one_def_problems 要求恰好一個定義、擋改綁(指定、匯入別名、參數名、字串指名),套到 _trusted_lumos、_mark_event、_wt_changed_nofilter 三組複本守衛] [test:t_hooks_never_run_code_from_opened_folder]
   WHY:_trusted_lumos 的 _ok 第一步拒相對路徑:PATH 有空項或 .、LUMOS_HOME 給相對路徑時都會從目前目錄解出來,帶這段的每支鉤子的逐字複本一起改(當時五支,之後新增的鉤子同樣帶一份) [出處:governance/review-reports/code-android寫法回合結束檢查/r4-資安-sonnet.md F1(PATH 有空項時 shutil.which 回相對的 lumos,收工點名鉤子執行了 repo 根那支)] [因:鉤子的目前目錄就是被打開的資料夾;_ok 只驗擁有者與可寫位元,使用者解開別人給的整個目錄後檔案本來就是自己名下] [不選:比照 _lint_wt_resolve_tool 逐項解析 PATH、跳過相對項往後找(五份複本都要多一套解析;拒掉後還有 LUMOS_HOME 與預設來源可退)] [代價:入口第一句 _clean_path_env 已先把 PATH 的相對項洗掉,shutil.which 碰不到相對項;這一步現在只剩 LUMOS_HOME 給相對路徑時會拒,拒了改用預設來源,沒有就跳過那段功能] [test:t_r4hook_relative_lumos]
@@ -32,22 +32,41 @@ summary: |-
   WHY:四支 shell 掛鉤(pre-push、pre-commit、post-commit、post-checkout)在 set -u 之後第一段把 PATH 濾成只剩絕對項(空了退回 /usr/bin:/bin),四份逐字相同;找 python 那段(post-commit 以外的三支掛鉤與四支安裝腳本,七份逐字複本)取到的不是絕對路徑就當找不到,當第二層。PATH 有空項時,使用者自己打的 git、以及掛鉤第一行的 env bash 本身就可能解到目前目錄,這是環境層缺口,工具只保證自己不再多開一條路;第一行不改成 /bin/bash(bash 不在 /bin 的系統會壞,而且第一行在任何程式碼執行前就被解析) [出處:governance/review-reports/code-android寫法回合結束檢查/r6-資安-sonnet.md F1(PATH 有空項時 pre-push 用 command -v 找到並執行 repo 根的 python3.14)] [因:同一根因 Python 入口 r5 已洗、shell 入口沒洗,第四次被打穿;Go 1.19 os/exec 不透過相對於目前目錄的 PATH 項解析程式 https://pkg.go.dev/os/exec ;CWE-427 建議呼叫其他程式前先清理 PATH、只用完整路徑 https://cwe.mitre.org/data/definitions/427.html ] [不選:只替 python3.14 再補一處逐項解析(每多一支工具就多一處要補)] [代價:使用者刻意放在 PATH 的相對目錄裡的工具,四支掛鉤找不到] [test:t_r6sh_path_attack]
   WHY:部署後驗收鉤子照抄切指令那一大段時,守衛從四個入口算依賴閉包逐字比對、每個名字兩邊只准定義一次,不用手列名單 [出處:[[Projects/部署後驗收_計劃]] 條款 S26] [因:手列名單會漏掉入口間接用到的定義;只比對第一個定義擋不住檔尾再定義一次把照抄的那份蓋掉] [不選:列出要比對的函式名] [test:t_deploy_hook_verbatim_copies]
   WHY:_trusted_lumos 找到 lumos install 裝的入口檔(第二行是標記)時,改回傳它第三行寫的原檔,原檔也過同一套擁有者與權限檢查;空檔一律不採用。只認第二行,因為主程式原始碼裡也有這串字 [出處:[[Projects/唯讀查詢讀編好的主程式_計劃]]] [因:入口是自己的檔、權限也對,只查它的話原檔別人能改也會放過;空檔用 Python 跑會安靜回 0,看起來像檢查通過] [不選:掛鉤照叫入口(掛鉤的結果會影響放行,不能經過編好的那份)] [代價:舊版安裝把舊掛鉤蓋回來時,到下次用新版安裝前看不到原檔的權限] [test:t_query_launch_hooks_bypass]
-  WHY:lumos 看使用者的專案一律唯讀:主程式入口一次關掉檔案監看、外部比對、簽章程式、分頁器與「看狀態、看差異時順手改寫索引」,子模組差異固定用簡短寫法、合併提交固定逐個上一版比,鉤子共用模組設同一組 git 設定項(入口另外處理的替身、嫁接歷史與差異環境變數不含在內);不去蓋掛鉤資料夾設定(lumos 自己要讀它判斷防護有沒有接上,蓋掉會讀到假的) [出處:2026-12-28 使用者交辦,本機紀錄另存] [因:看狀態與差異是唯讀的事,不該在別人的專案留下任何改動或副作用;整類關掉比逐項列名單穩] [不選:每個呼叫點各自帶參數(漏過三次);逐條列名字關掉(同類做法被打穿過)] [代價:檔案時間全變時每次看差異都要重看一遍內容,2 萬檔約 0.8 秒,原本只有第一次;超大專案用不到檔案監看加速(回頭看的日子見下一行)] [test:t_git_entry_env_index_untouched] [test:t_git_entry_env_appends_after_user] [test:t_git_entry_env_source_guard]
+  WHY:lumos 看使用者的專案一律唯讀:主程式入口一次關掉檔案監看、外部比對、簽章程式、分頁器與「看狀態、看差異時順手改寫索引」,子模組差異固定用簡短寫法、合併提交固定逐個上一版比,鉤子共用模組設同一組 git 設定項(入口另外處理的替身、嫁接歷史與差異環境變數不含在內);不去蓋掛鉤資料夾設定(lumos 自己要讀它判斷防護有沒有接上,蓋掉會讀到假的) [出處:2026-12-28 Oreo 代裁(待主人複核),本機紀錄另存] [因:看狀態與差異是唯讀的事,不該在別人的專案留下任何改動或副作用;整類關掉比逐項列名單穩] [不選:每個呼叫點各自帶參數(漏過三次);逐條列名字關掉(同類做法被打穿過)] [代價:檔案時間全變時每次看差異都要重看一遍內容,2 萬檔約 0.8 秒,原本只有第一次;超大專案用不到檔案監看加速(回頭看的日子見下一行)] [test:t_git_entry_env_index_untouched] [test:t_git_entry_env_appends_after_user] [test:t_git_entry_env_source_guard]
   WHY:體檢結尾「別人整包給你的資料夾先別跑」那句每次都印,但不加警告符號 [出處:2026-12-28 代碼審第 2 輪折入] [因:結論行會數印出幾段提醒,加了符號就每次多算一段;它是說明,不是這次查到的問題] [不選:照別的提醒加符號(既有考題翻紅)] [test:t_doctor_summary_admits_soft_reminders]
   PITFALL:名字聽起來唯讀的 git 指令也會改寫索引:算暫存區快照的 write-tree 會把算好的結果存回去 [出處:2026-12-28 代碼審第 2 輪折入時普查找到,「每支檔有家」的提交前檢查中] [根因:守衛名單把整支函式列成可以寫入,沒追問它為什麼要寫] [觸發:要一份暫存區的快照] [不適用:在 Lumos 自己開的暫存工作樹裡] [修法:另開一個空的 git 資料夾、只放索引的複本來算] [test:t_git_entry_env_home_check_index_untouched] [test:t_git_entry_env_index_tree_same_as_git]
   PITFALL:換一個空的 git 資料夾算東西、物件卻寫回專案的物件庫,會漏掉專案自己的設定:群組共用的專案多出別人寫不進去的資料夾、只下載部分內容的專案算不出來 [出處:2026-12-29 代碼審第 3 輪,三席各自重現] [根因:空資料夾讀不到專案的設定,考題只比編號、沒比權限] [觸發:用另一個 git 資料夾寫專案的物件庫] [不適用:物件也寫在暫存資料夾裡] [修法:把物件怎麼寫的那幾項明白帶過去;不要改成在原專案裡只換索引,那樣會叫起專案自己取名的掛鉤] [test:t_git_entry_env_index_tree_same_as_git]
   PITFALL:一次跟 git 要好幾個路徑再按行切,資料夾名字裡有換行的專案會切錯,快照算不出來 [出處:2026-12-29 代碼審第 3 輪折入後,跑全部提到改動名字的測試才抓到] [根因:路徑可以含換行,按行切是把它當成不會有] [觸發:rev-parse 一次問兩個以上的路徑,而且人在連結工作樹裡(一般工作區 git 回相對路徑,考題照不到)] [不適用:輸出不是路徑,或指令本身有用空字元分隔的旗標] [修法:一個一個問,只去掉結尾那一個換行] [test:t_git_entry_env_index_tree_same_as_git]
   PITFALL:掃原始碼的守衛列「哪種寫法不安全」,每一輪審查都有人找到沒列到的寫法,漏接照綠 [出處:2026-12-28 至 12-29 代碼審第 2 至 5 輪] [根因:禁止清單列不全;「看起來安全就免查」的豁免又開一個洞;改成只收認得的之後,遇到變數還是當作沒事] [觸發:寫一支掃原始碼的守衛] [不適用:寫法只有固定幾種、列得完的] [修法:倒過來只列認得的安全形狀,變數、整串參數、放行的物件也要列名,其餘一律紅;再逐條改壞,並把漏接直接塞進主程式確認會紅] [test:t_git_entry_env_source_guard] [test:t_git_entry_env_other_files_guard]
-  WHY:看差異用的索引複本在行程結束時才刪(主程式只有這一處這樣收尾),不用 with 也不用標準庫的暫存資料夾物件 [出處:2026-12-28 代碼審第 2、3 輪架構對齊席] [因:一份複本整個行程共用,套不進單一區塊;標準庫那種會被分出去的子行程刪掉母行程還在用的] [不選:每次看差異各做一份(大專案每次多零點幾秒)] [test:t_git_entry_env_index_copy_cleanup]
+  WHY:看差異用的索引複本在行程結束時才刪(git 事件記錄檔也這樣收尾),不用 with 也不用標準庫的暫存資料夾物件 [出處:2026-12-28 代碼審第 2、3 輪架構對齊席] [因:一份複本整個行程共用,套不進單一區塊;標準庫那種會被分出去的子行程刪掉母行程還在用的] [不選:每次看差異各做一份(大專案每次多零點幾秒)] [test:t_git_entry_env_index_copy_cleanup]
   REVISIT:2027-03-28 看有沒有人反映大專案跑 lumos 變慢:檔案時間全變時每次看差異都要重讀內容(2 萬檔約 0.8 秒);有就改成重看一次後整個行程共用結果
   RULE:名字由專案自己取的設定(自訂比對、文字轉換、自訂合併)入口列不到,新寫的 git 呼叫要自己帶旗標關掉,或先問有沒有再叫 [依據:外部] [since:2026-12-28] [retire:when-gone:scripts/lumos::_GIT_ENTRY_CONFIG] [confirmed:2026-12-28] [test:t_git_entry_env_source_guard] [test:t_lumos_content_diffs_all_disable_external_drivers]
   PITFALL:關掉差異的自動刷新之後,只動過時間、內容沒變的檔會被 git 列成有改動 [出處:2026-12-28 同一批的小實驗] [根因:git 用同一個開關管「先重看檔案」與「把結果寫回索引」] [觸發:git diff 有一邊是工作目錄、只看檔名或只問有沒有改] [不適用:兩個版本之間的比對、git status] [修法:跟工作目錄比的差異走 _git_diff_env——索引的複本加先佔住的鎖檔,git 只在記憶體裡重看] [test:t_git_entry_env_diff_worktree_index_untouched] [test:t_git_entry_env_own_project_same_result]
+  RULE:Lumos 自己叫的 git 不准連遠端:本機沒有的舊版內容讀不到就算沒查成,不自動補抓;真的要連遠端的地方(抓取、拉、複製、問遠端主線在哪,以及叫 claude 列出或安裝外掛)各自還原使用者的環境 [依據:人] [since:2026-12-29] [confirmed:2026-12-29] [retire:when-gone:scripts/lumos::_git_missing_judge] [test:t_git_missing_never_success] [test:t_git_missing_every_command_judged] [test:t_git_missing_checkout_stays_local]
+  WHY:有沒有缺內容看 git 自己寫的事件記錄,在指令唯一的出口判一次;寫帳、寫快取、寫判定檔的共用入口先問同一支,讀不全的結果不留下來 [出處:2026-12-29 本機實測,紀錄另存] [因:很多呼叫端不看離開碼或丟掉錯誤訊息,逐支補會漏;事件記錄不受影響] [不選:設 GIT_NO_LAZY_FETCH=1(較新的 git 才認得,而且 git 連試都不試、記錄裡就看不出缺;所以入口反過來明寫成 0,使用者自己設了 1 也照蓋)] [代價:每次叫 git 多約 0.4 到 1.1 毫秒;使用者自己設的 git 事件記錄,對 Lumos 自己叫的 git 不生效(還原成使用者環境的那幾處除外:抓取、拉、複製,與完整複製裡取出檔案)] [test:t_git_missing_seen_reads_git_events] [test:t_git_missing_user_env_cannot_blind] [test:t_git_missing_nothing_recorded] [test:t_git_missing_cache_not_written]
+  FACT:「讀不到就連遠端」的事件記錄從 git 2.22 開始有;更舊的 git 照樣連不出去,但 Lumos 看不出有缺,不會印沒查成 [來源:外部] [confirmed:2026-12-29] [查:https://git-scm.com/docs/api-trace2]
+  WHY:再叫一層 Lumos 時走共用的那支,裡面那層印了沒查成,外面也算沒查成 [出處:2026-12-29 代碼審] [因:呼叫端多半把非 0 當成沒資料而放行,只看離開碼傳不上來] [不選:用環境變數交一個回報檔(會漏給使用者的測試)] [test:t_git_missing_seen_through_second_layer]
+  WHY:說明裡給人照打的補齊指令,只在看得出網址、而且不是交給外部程式處理時才附(看網址開頭,也看遠端有沒有另外指定協助程式) [出處:2026-12-29 代碼審第 2 輪] [因:叫人先核對網址,就要真的有網址可以核對;判法照 git 原始碼 https://github.com/git/git/blob/v2.54.0/transport.c 的 transport_get] [不選:一律附(看不出網址時等於叫人盲打)] [test:t_git_missing_report_safe_to_print]
+  WHY:開審查複本時,來源那一側只剩「不准用任何協定」這一層在擋連線;git 自帶的「供人複製時不補抓」被入口明寫的 0 蓋掉 [出處:2026-12-29 代碼審第 2 輪資安席] [因:留著 git 自帶那層的話,來源缺內容時記錄裡看不出來,複本會回成功] [代價:少一層備援,所以那一層拿掉時考題要紅] [test:t_git_missing_other_files_network]
+  PITFALL:部分複製裡,子模組的資料夾名字像程式檔(例如以 .kt 結尾)時,看差異類指令會說缺內容,補齊後還是一樣 [出處:2026-12-29 代碼審第 2 輪正確性席] [根因:一次讀很多份的那種 git 讀法,記錄裡沒寫讀的是哪一份,分不出是子模組] [觸發:換過那個子模組的版本] [不適用:一般名字的子模組、完整複製] [修法:改用完整複製] [repro:有知識圖譜的部分複製裡放一格名叫 lib/A.kt 的子模組、換一次版本,跑 lumos choice-points --diff HEAD~1..HEAD]
+  REVISIT:2027-06-29 有沒有人回報子模組被說成缺內容、補齊也不會好;有就在一次讀很多份之前先剔掉子模組(每批多叫一次 git)
+  WHY:缺內容的說明不教人拿掉部分複製的記號,補齊後還缺就叫人重新做完整複製 [出處:2026-12-29 代碼審,本機重現] [因:拿掉後 git 不再想補抓,就再也看不出缺] [不選:教人清設定] [test:t_git_missing_report_safe_to_print]
+  WHY:看過的 git 設定名存成清單,測試拿這台 git 自己列的名字來比:沒看過的印出來提醒重看(線上寫進那一趟的摘要頁),名字像會執行程式的直接紅 [出處:2026-12-28 Oreo 要求;線上機器的 git 已比列表時新兩版] [因:靠人記得換版時重看一定會漏] [不選:一有新名字就紅(線上機器換 git 版本時每個請求都會被擋)] [代價:git 自己不列的名字看不到,換版時要另外翻官方文件] [test:t_git_config_names_reviewed]
+  RULE:取出本機版本的 git(開隔離工作樹、還原檔案)要講明在哪個專案取;在部分複製裡照樣不准連遠端(哪些地方可以連,看上面「Lumos 自己叫的 git 不准連遠端」那條) [依據:人] [since:2026-12-29] [confirmed:2026-12-29] [retire:when-gone:scripts/lumos::_git_missing_judge] [test:t_git_missing_network_only_where_meant] [test:t_git_missing_checkout_stays_local]
+  WHY:主程式裡明寫會連遠端的 git 一律列名並寫為什麼准,多一處就紅 [出處:2026-12-29 試接別張改動時發現,Oreo 代裁,待主人複核] [因:原本的守衛只看有沒有還原使用者環境,還原了就放行,新寫的自動抓取混得進來] [不選:靠審查發現(兩邊文字不衝突、測試都綠,看不出來)] [test:t_git_missing_network_only_where_meant]
 plan_refs:
   - "[[Projects/全repo審視_計劃]]"
 related:
   - "[[Projects/enforcement可觀測性_計劃]]"
   - "[[Systems/graph-sync-coverage]]"
   - "[[Projects/收工點名問版本控制_計劃]]"
+decisions:
+  - content: 讀專案時本機沒有的舊版內容:不連遠端、講明沒查成、不回成功(甲案)。Oreo 代裁,待主人複核
+    id: d1
+    context: 只下載部分內容的專案(部分複製),git 讀到本機沒有的舊版會自己連遠端補抓;遠端設定可以是別人寫的,等於替對方跑指令
+    why_chosen: 選甲:一律不連,缺了就講明並附補齊的指令,而且先講只有信任這個專案才執行。不選乙(加一個開關讓使用者自己准許補抓):半套開關會被照抄打開,日後真有人被卡住再另外提。代價:用部分複製的人要先自己補齊一次。怎麼退回:主程式入口的環境清單與鉤子共用模組各拿掉 GIT_ALLOW_PROTOCOL 那一項,出口的判斷跟著拿掉
+    decided: 2026-12-28
+    valid: true
 ---
 # hook信任邊界
 
@@ -131,8 +150,9 @@ hook 是獨立檔,安裝時會被複製到 `~/.claude/hooks/`,**複製過去之�
 - **純 clone 不會把這些設定帶過來**(實測);真正的交付路徑是「直接拿到別人的整個目錄」。
 - **提交前、推送前那兩道閘的 shell 腳本自己叫的 git 沒有這組防護**——那些是使用者主動執行的,不是開資料夾就自動跑,風險形狀不同;它們叫起來的 lumos 照樣走自己的入口、有防護。
 - **收工檢查那條路刻意不還原環境**:收工鉤子先設好防護才叫 lumos,lumos 看到的「使用者原本的環境」就是帶防護的那份;這條路上自動跑的命令只有 ast-grep 加 lumos 自己的設定(白名單 `_lint_wt_allow`),專案宣告的其他命令一律不跑,所以不影響使用者自己的指令。不改成還原,是怕鉤子新、lumos 舊的時候少一層防護。守衛 `t_git_entry_env_source_guard` 盯住這條路的呼叫端名單。
-- **還沒防的兩類**(2026-12-28 使用者裁定留到下一段):內容過濾器、抓取遠端。體檢輸出的結尾也寫了這一句;來路不明的資料夾先別直接在裡面跑 lumos。
-- **會執行專案程式的指令不在防護範圍**:驗合約、跑測試、開隔離工作樹本來就要跑專案自己的程式與掛鉤,而且照使用者自己的環境跑([[Systems/lumos-cli-lifecycle]] d8);專案掛鉤還原後仍照留「不看替身、不看嫁接歷史」兩項,拿掉的話取出來的檔會被換掉內容。這是固定名單:還原環境的每一處、走得到那裡的每一支指令都由 `t_git_entry_env_exceptions_are_fixed` 盯,多一處就紅;那些指令的說明與指令參考都寫「只對信任的專案用」(2026-12-28 協調者裁,待使用者複核)。
+- **還沒防的兩類**(Oreo 代裁留到後面的段落,待主人複核):內容過濾器、本來就要連遠端的那幾支指令。讀取時自動補抓 2026-12-29 起已經不會發生。體檢輸出的結尾也寫了這一句;來路不明的資料夾先別直接在裡面跑 lumos。
+- **只提醒的自動鉤子碰到缺內容只講、不擋**(開場、改檔前、派工、收工);推送前與合併前的閘會擋。在部分複製裡開隔離工作樹、還原檔案時,專案自己的掛鉤這時也連不了遠端,這是刻意的代價;一般專案的掛鉤照使用者的環境跑。
+- **會執行專案程式的指令不在防護範圍**:驗合約、跑測試、開隔離工作樹本來就要跑專案自己的程式與掛鉤,而且照使用者自己的環境跑([[Systems/lumos-cli-lifecycle]] d8);專案掛鉤還原後仍照留「不看替身、不看嫁接歷史」兩項,拿掉的話取出來的檔會被換掉內容;在部分複製裡開隔離工作樹時,另外照留「不准連遠端」那幾項,掛鉤也連不出去。這是固定名單:還原環境的每一處、走得到那裡的每一支指令都由 `t_git_entry_env_exceptions_are_fixed` 盯,多一處就紅;那些指令的說明與指令參考都寫「只對信任的專案用」(2026-12-28 協調者裁,待使用者複核)。
 
 ### ★一個更難看的發現:修了不等於生效★
 

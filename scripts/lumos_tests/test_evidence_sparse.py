@@ -904,14 +904,14 @@ def t_evsp_block_mark_shared():
     check("S28 主程式三處擋下都用它", src.count('print(f"{_EVIDENCE_BLOCK}') == 3, str(src.count('print(f"{_EVIDENCE_BLOCK}')))
 
     def seen(rc, err):
-        return hm._evidence_blocked(SimpleNamespace(returncode=rc, stderr=err))
+        return hm._lumos_blocked(SimpleNamespace(returncode=rc, stderr=err))
     blocked = SimpleNamespace(returncode=2, stdout="", stderr=m._EVIDENCE_BLOCK + "模組用不了")
     with patch.object(hm, "_mark_event", lambda *a: None):
         notes = [hm._fail_note(blocked, *a) for a in (("a..b", "/x"), (None, "/x", "計劃"))]
     check("S28 拿掉證據包還是被擋(補取模組缺檔):講明沒附固定席節點,不安靜放行", all("沒附固定席節點" in n for n in notes), str(notes))
     check("S28 前面有別的提醒行也認得", seen(2, "[lumos] 提醒\n擋下:[證據補取] 鎖檔開不了\n"))
     check("S28 舊版不認旗標、路徑裡剛好有那幾個字、離開碼不是 2:都不算",
-          not seen(2, "error: unrecognized arguments: --evidence=/x/擋下:[證據補取]/a.json") and not seen(0, "擋下:[證據補取] x") and not hm._evidence_blocked(None))
+          not seen(2, "error: unrecognized arguments: --evidence=/x/擋下:[證據補取]/a.json") and not seen(0, "擋下:[證據補取] x") and not hm._lumos_blocked(None))
 
 
 @_cap_real_cutoff

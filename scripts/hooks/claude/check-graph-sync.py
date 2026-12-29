@@ -513,6 +513,26 @@ def _git_status_entries(project_root: Path, top: Path | None = None):
             if p and (_rel_in_project(p, project_root, top) or (o and _rel_in_project(o, project_root, top)))]
 
 
+MISSING_OBJECTS = "沒查成:[缺物件]"      # 要讀的舊版內容本機沒有、lumos 沒查成時那行的固定開頭(主程式的 _GIT_MISSING_MARK)
+_MISSING_SAID: list[bool] = []
+
+
+def _say_if_missing(project_root: Path, obj: str) -> None:
+    """git 答得出 obj 的編號、內容卻讀不到,而且這個專案真的是部分複製(鉤子不准 git 連遠端補)→ 講一次沒查成。只提醒,不擋收工。"""
+    if _git(project_root, "rev-parse", "--verify", "-q", obj).returncode != 0 or _git(project_root, "cat-file", "-e", obj).returncode == 0:
+        return
+    if _git(project_root, "config", "--get-regexp", r"^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$").returncode != 0:      # 跟主程式的 _GIT_PARTIAL_KEYS 同一組
+        return
+    _say_missing()
+
+
+def _say_missing() -> None:
+    if _MISSING_SAID:
+        return
+    _MISSING_SAID.append(True)
+    print("提醒:這次沒查成收工檢查的一部分:這個專案是部分複製,要讀的上一版內容本機沒有,可能少點名幾支檔。在專案根跑 lumos impact --diff HEAD 看補法。", file=sys.stderr)
+
+
 def _head_shebang(project_root: Path, relpath: str) -> bool:
     """這支檔在上一次提交裡,首行是不是 `#!`。
 
@@ -521,6 +541,8 @@ def _head_shebang(project_root: Path, relpath: str) -> bool:
     (設計審三席獨立報同一條)。所以刪除的檔改讀它在上次提交裡的內容。"""
     try:
         r = _git(project_root, "show", "HEAD:" + relpath, text=False)
+        if r.returncode != 0:
+            _say_if_missing(project_root, "HEAD:" + relpath)
         return r.returncode == 0 and r.stdout[:2] == b"#!"
     except Exception:
         return False
@@ -940,6 +962,8 @@ def _impact_missing(src_files, all_paths, project_root, graph_root, cap=8):
     try:
         r = subprocess.run([sys.executable, lumos, "impact", "--diff", "HEAD", "--sync-check", "--worktree-nofilter", "--json", "--repo", str(project_root)],
                            capture_output=True, text=True, timeout=_inner_budget(default=30))
+        if r.returncode != 0 and any(ln.startswith(MISSING_OBJECTS) for ln in (r.stderr or "").splitlines()):
+            _say_missing()
         if r.returncode != 0 or not r.stdout.strip():
             return []
         d = _json.loads(r.stdout.strip().splitlines()[-1])
@@ -1052,6 +1076,8 @@ def main() -> int:
     top = _repo_top(project_root)      # 狀態表的路徑從 repo 根算起,接在 repo 根上(代碼審 r5)
     entries = _git_status_entries(project_root, top)   # 只含專案底下的條目(代碼審 r6)
     if entries is None:
+        # 目錄清單的編號從提交的格式讀:rev-parse HEAD^{tree} 要那份清單在本機才答得出來,缺的時候剛好問不到
+        _say_if_missing(project_root, _git(project_root, "log", "-1", "--format=%T").stdout.strip() or "HEAD")
         return 0                       # 算不出來就靜默放行:擋住收工的代價遠大於漏一次提醒
     code_entries = [(c, r) for c, r in entries if _entry_is_code(c, r, project_root, top)]
     if not code_entries:

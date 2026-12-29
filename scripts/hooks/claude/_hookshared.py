@@ -207,3 +207,4 @@ def _harden_git_env() -> None:
     os.environ["GIT_CONFIG_PARAMETERS"] = (cur + " " + want).strip()
     os.environ["GIT_OPTIONAL_LOCKS"] = "0"
     os.environ["GIT_PAGER"] = "cat"
+    os.environ["GIT_ALLOW_PROTOCOL"] = ""     # 讀本機沒有的物件時 git 會自己連遠端補抓=執行對方寫在設定裡的指令;鉤子一律不准連(要連的自己還原環境)

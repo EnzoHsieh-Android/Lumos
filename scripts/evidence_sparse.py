@@ -442,7 +442,9 @@ class Tree:
             if _failed(r):
                 raise Unavailable("複本沒開完" + (f",半套留在 {dest},看過再自己刪。" if os.path.lexists(dest) else "。") + _git_said(r))
         # 不套使用者的 git 範本:裡面的捷徑(檔或整個資料夾)會讓後面寫的東西落到複本外面。資料夾由我們新建,已經有了就是範本還是套進來,停下
-        step(self.root, "clone", "-q", "--shared", "--no-checkout", "--template=", "--", str(self.root), str(dest))
+        # 主程式不准 git 連任何遠端;本機複製也算一種(file),只在這一步放行。來源那一側是 git 另開的程式,再關一次:它碰到來源缺的內容會自己去補抓
+        step(self.root, "clone", "-q", "--shared", "--no-checkout", "--template=", "--upload-pack=GIT_ALLOW_PROTOCOL= git-upload-pack",
+             "--", str(self.root), str(dest), env={"GIT_ALLOW_PROTOCOL": "file"})
         try:
             hooks = dest / ".git" / "hooks"
             hooks.mkdir()

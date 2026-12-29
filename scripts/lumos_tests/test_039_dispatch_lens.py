@@ -659,7 +659,7 @@ def t_lumos_inproc_main_keeps_git_entry_env():
     這支自己改的變數不另寫存回:執行器已用 _keep_lumos_entry_env 包住每一支測試(代碼審 r3 架構3:原本這裡手寫第三份存回)。"""
     clean = {k: v for k, v in _os_mod.environ.items() if not k.startswith("GIT_")}
     code = "import os\nprint(*sorted({k for k in {*WAS, *os.environ} if WAS.get(k) != os.environ.get(k) and k.startswith('GIT_')}))\n"
-    dirty = dict(clean, GIT_DIFF_OPTS="-u3", GIT_EXTERNAL_DIFF="/bin/true")   # 入口是把它們拿掉,要先有才看得出來
+    dirty = dict(clean, GIT_DIFF_OPTS="-u3", GIT_EXTERNAL_DIFF="/bin/true", GIT_TRACE2_PARENT_SID="outer")   # 入口是把它們拿掉,要先有才看得出來
     touched = set(_lumos_entry_probe(f"WAS = {dirty!r}\n" + code, dirty).stdout.split())
     check("執行器存回的清單等於入口改的變數", touched and set(_LUMOS_ENTRY_ENV) == touched, f"{sorted(touched)} vs {_LUMOS_ENTRY_ENV}")
     m = _load_lumos_inproc()

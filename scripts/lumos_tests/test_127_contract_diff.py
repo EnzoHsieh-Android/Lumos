@@ -193,6 +193,8 @@ def _cli_inproc(argv, env, cwd, err=None):
     _os.environ.clear()
     _os.environ.update(env)
     sys.argv = ["lumos", *argv]
+    m._git_missing_seen()
+    m._GIT_TRACE.update(hits={}, where={})      # 一次呼叫等於一次新的執行:上一支測試留下的「缺內容」不算在這次頭上
     try:
         _os.chdir(str(cwd))
         with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf if err is None else err):
