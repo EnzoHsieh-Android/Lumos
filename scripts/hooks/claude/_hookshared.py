@@ -166,6 +166,20 @@ def _safe_path(p) -> str:
     return s.replace("`", "'")[:160]   # r2 delta #2:反引號會跳出 code span,換成單引號
 
 
+def run_fed(argv, data, **kw):
+    """叫子程序、餵它輸入、收它的輸出:參數與結果同 subprocess.run(capture_output=True),差在輸入先寫進暫存檔再接過去。★餵輸入一律走這支★。
+    為什麼不直接給 input=:那是同一條執行緒邊寫邊讀。macOS 全機的管線合計用到上限時,新管線停在 512 位元組不再長大,系統卻仍照 16 KB 說「可以寫」
+    (xnu bsd/kern/sys_pipe.c 的 pipe_select);寫下去就卡住,沒空讀對方的輸出,對方也卡在寫,而 timeout 只在兩次寫入之間檢查,永遠到不了。
+    從檔案餵就只剩讀,逾時照常有用。守衛 t_git_fed_input_one_entry(跟主程式的 _run_fed 同一套寫法,鉤子不能匯入主程式)。
+    兩個模組用到才載入:暫存檔那個放檔頭,原本沒載入它的鉤子每次啟動約多花 8 毫秒,多數時候根本不餵輸入。"""
+    import subprocess
+    import tempfile
+    with tempfile.TemporaryFile() as f:
+        f.write(data.encode("utf-8", kw.get("errors") or "strict") if isinstance(data, str) else data)
+        f.seek(0)
+        return subprocess.run(argv, stdin=f, capture_output=True, check=False, **kw)
+
+
 # ★被打開的資料夾不准指使我們執行指令★
 # 版本控制有幾個設定項,它的值會被當成 shell 指令執行。這支 hook 是開啟資料夾就自動跑的,
 # 而它查的就是「被打開的那個資料夾」——所以那些設定由攻擊者控制。

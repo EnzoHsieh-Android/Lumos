@@ -313,13 +313,11 @@ def _ib_run_until(flag, calls):
     import time as _t
     real_popen = subprocess.Popen
 
-    def run_(cmd, *a, input=None, timeout=None, **k):
+    def run_(cmd, *a, stdin=None, timeout=None, **k):
         calls.append(list(cmd))
         text = bool(k.get("text"))
         out = tempfile.TemporaryFile()
-        p = real_popen(cmd, stdin=subprocess.PIPE, stdout=out, stderr=subprocess.DEVNULL)
-        p.stdin.write(input.encode("utf-8") if isinstance(input, str) else (input or b""))
-        p.stdin.close()
+        p = real_popen(cmd, stdin=stdin, stdout=out, stderr=subprocess.DEVNULL)
         for _ in range(3000):
             if flag.exists() or p.poll() is not None:
                 break
@@ -394,7 +392,7 @@ def t_impact_hook_multi_one_process():
     check("卡住:講逾時、事件帳記 timeout", "查詢逾時" in ctx and [k for k, _n in marks] == ["timeout"], f"{marks} {ctx[-300:]}")
     check("卡住:只有推出去的那支留著冷卻標記", _ib_cooling(m, root, s, _IB_THREE) == ["src/pay.py"], _ib_cooling(m, root, s, _IB_THREE))
     calls2, real = [], subprocess.run
-    ctx, marks = _ib_hook(m, root, _IB_THREE, s, lambda cmd, *a, **k: (calls2.append((list(cmd), k.get("input"))), real(cmd, *a, **k))[1])
+    ctx, marks = _ib_hook(m, root, _IB_THREE, s, lambda cmd, *a, **k: (calls2.append((list(cmd), _fed_input(k) if k.get("stdin") else None)), real(cmd, *a, **k))[1])
     sent = __import__("json").loads(next(i for c, i in calls2 if "--files-stdin" in c))["files"]
     check("再改一次:沒推成的兩支整份重查,推過的只查事故", [bool(x.get("incidents_only")) for x in sent] == [True, False, False], sent)
     check("再改一次:兩支都推出來、沒有失敗說明", "Systems/畫面" in ctx and "Systems/其他" in ctx and not marks and "沒跑成" not in ctx, f"{marks} {ctx}")
@@ -473,7 +471,7 @@ def t_impact_hook_multi_one_process():
         def run_(cmd, *_a, **k):
             if "impact" not in cmd:
                 return real(cmd, *_a, **k)
-            got.append((k.get("timeout"), _j.loads(k["input"])["files"]))
+            got.append((k.get("timeout"), _j.loads(_fed_input(k))["files"]))
             skew(7)      # 這一組用掉 7 秒
             return subprocess.CompletedProcess(cmd, 0, b"".join(row(x["file"]).encode() + b"\n" for x in got[-1][1]), b"")
         with _ib_clock() as skew, patch.object(m, "extract_delta_query", lambda _pl: "改動的字"):

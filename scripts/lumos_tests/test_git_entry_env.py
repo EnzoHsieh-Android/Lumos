@@ -457,7 +457,7 @@ def _gee_is_spawn(tree):
     def is_spawn(n):
         if isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name):
             return any(n.func.value.id in ids and hit(mod, n.func.attr) for mod, ids in mods.items())
-        return isinstance(n.func, ast.Name) and n.func.id in names and hit(*names[n.func.id])
+        return isinstance(n.func, ast.Name) and (n.func.id == "_run_fed" or n.func.id in names and hit(*names[n.func.id]))      # _run_fed:餵輸入的共用入口,叫它的每一處都算開子程序
     return is_spawn
 
 
@@ -640,6 +640,8 @@ def _gee_spawn_problems(tree, tools=()):
     good_from = lambda fn, env: bool(env and env.isidentifier() and (lambda xs: xs and all(map(good, xs)))(_gee_assigned(tree, fn, env)))
     for line, fn, env, text in _gee_spawns(tree):
         if env and (good(env) or (fn, env) not in spoiled and good_from(fn, env)):
+            continue
+        if fn == "_run_fed":      # 環境由叫它的那一處給,那一處自己會被查到
             continue
         if fn == "_choice_shard_popen" and env == "env" or fn == "_lint_spawn" and "shell=False" in text:     # 前者的 env 是參數;後者只跑 Lumos 自己挑的工具,呼叫端另外盯
             continue
@@ -859,6 +861,7 @@ def t_git_entry_env_source_guard():
     tree, P = ast.parse(src), ast.parse
     bad = _gee_spawn_problems(tree, _GEE_TOOL_SPAWNS)
     check("① 每一處都表態了", bad == [], bad)
+    check("守衛會紅:從餵輸入的共用入口開使用者的指令、沒還原環境", _gee_spawn_problems(P("def f(c):\n    _run_fed(c, b'')")) != [] and _gee_spawn_problems(P("def f(c):\n    _run_fed(c, b'', env=_git_user_env())")) == [], "")
     one = src[src.index("\ndef _kill_run("):]
     one = "import subprocess\n" + re.search(r"^_KILL_NOWATCH_VARS = .*$", src, re.M)[0] + "\n" + one[:one.index("\n_KILL_OUT_CAP")]
     check("守衛會紅:跑測試那處不還原(原樣是綠的)", _gee_spawn_problems(P(one)) == [] and _gee_spawn_problems(P(one.replace("run_env = _git_user_env(", "run_env = dict(", 1))) != [], "")
