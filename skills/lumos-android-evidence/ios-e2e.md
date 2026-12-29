@@ -17,7 +17,7 @@
 |---|---|
 | 開發中改了某個功能 | `sh scripts/templates/ios-e2e-run.sh --changed`;知道是哪個就 `--feature <功能>` 或 `--case <功能.情境>` |
 | 只驗模擬器與工具 | `sh scripts/templates/ios-e2e-run.sh --preflight`;工作目錄有改動時加挑法,例如 `--preflight --changed` |
-| 準備推送 | 先提交,再 `lumos android-e2e check` 看會不會擋;照它印的跑,要整套就不帶挑法 `sh scripts/templates/ios-e2e-run.sh` |
+| 準備推送 | 先提交,再 `lumos android-e2e check` 看會不會擋(`status` 是 `ci` 等於沒判,清掉環境裡的 `CI`、`GITHUB_ACTIONS` 再跑);照它印的跑,要整套就不帶挑法 `sh scripts/templates/ios-e2e-run.sh` |
 | 回頭看驗過什麼 | `lumos android-e2e history` |
 
 - 沒有 `--no-perf`、`--no-memory`:iOS 沒有那兩塊。

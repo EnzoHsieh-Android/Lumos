@@ -2,12 +2,13 @@
 type: system
 status: doing
 created: 2026-12-26
-updated: 2026-12-27
+updated: 2026-12-29
 responsibility: 負責 iOS 端到端驗收的執行腳本:在一台開著的模擬器上挑機、建置、安裝、算 App 套件夾雜湊、跑 Maestro 流程與截圖、寫 steps.json,以及 iOS 的使用說明。不負責判定、查證紀錄、設定檢查與推送前那一道(Systems/android-e2e-acceptance,兩個平台共用)、截圖比對的實作(使用者的 maestro-visual-toolkit)、記憶體與效能(要實體 iPhone,還沒做)
 aliases: []
 about_code:
   - scripts/templates/ios-e2e-run.sh
   - skills/lumos-android-evidence/ios-e2e.md
+  - scripts/lumos_tests/test_ios_e2e.py
 tags:
   - type/system
   - status/doing
@@ -23,7 +24,7 @@ summary: |-
   WHY:截圖時明著把這支腳本用的 Xcode 交給截圖工具包 [出處:[[Projects/iOS端到端驗收_計劃]]] [因:工具包沒收到時固定用預設位置的 Xcode,裝了兩套會用到不同套] [test:t_ios_e2e_pick_simulator_ok]
   SEE:[[Systems/android-e2e-acceptance]]
   SEE:[[Projects/iOS端到端驗收_計劃]]
-  PITFALL:驗收判定的測試本機綠、線上紅 [出處:2026-12-27 合併請求的線上檢查] [根因:環境裡有 CI 標記時,判定回「只在本機推送時判」就結束,測試直接呼叫判定函式、沒先拿掉標記] [觸發:測試在行程內直接呼叫驗收的判定函式] [不適用:測的就是線上環境該怎麼回] [修法:走共用的 _ie_eval,它會先拿掉標記;要判別的提交就給它提交編號] [test:t_ios_e2e_gate_no_record]
+  PITFALL:驗收判定的測試本機綠、線上紅 [出處:2026-12-27 合併請求的線上檢查] [根因:環境裡有 CI 標記時,判定回「在雲端裡不判」就結束,測試直接呼叫判定函式、沒先拿掉標記] [觸發:測試在行程內直接呼叫驗收的判定函式] [不適用:測的就是線上環境該怎麼回] [修法:走共用的 _ie_eval,它會先拿掉標記;要判別的提交就給它提交編號] [test:t_ios_e2e_gate_no_record]
   WHY:看過紅就把同一版先前的通過作廢,規則與理由跟 Android 同一條 [出處:[[Projects/Android端到端驗收_計劃]] 決策 d2] [因:兩邊各寫一條會走樣] [test:t_ios_e2e_red_voids_pass]
 verified_by:
   - "[[Verification/2026-12-27_iOS端到端驗收在模擬器上實跑]]"

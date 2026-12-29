@@ -228,7 +228,9 @@ def _py_resolve():
 def _in_ci():
     """這次是不是在 CI 裡跑(CI 或 GITHUB_ACTIONS 設了)。★判斷 CI 只有這一份★:版本檢查的說明、回頭重讀的提示與帳的來源都用它
     (代碼審發現:回頭重讀原本提示看兩個變數、帳只看 CI,同一支指令兩套條件)。放在版本檢查前面:開頭那段就會用到。"""
-    return bool(os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS"))
+    # 明寫成 false 或 0(不分大小寫)不算;其他值照舊算,免得改到真的雲端
+    return any((v or "").strip().lower() not in ("", "false", "0")
+               for v in (os.environ.get("CI"), os.environ.get("GITHUB_ACTIONS")))
 
 
 def _py_floor_message(tried, head="需要 Python 3.14 以上"):
@@ -67179,21 +67181,21 @@ def _e2e_gate_full_note(root, sha, rec, info, ml, sel_full, deadline, base_full=
     return ""
 
 
-def _e2e_gate_escape():
-    """這一道的兩個出口:在 CI 裡(第一版只在本機推送時判)、LUMOS_SKIP_ANDROID_E2E=1(這一次整道不跑、記帳)→ 結果或 None。"""
-    if _in_ci():
-        return _e2e_gate_out("ci", "第一版只在本機推送時判")
+def _e2e_gate_escape(from_hook=False):
+    """這一道的兩個出口:在 CI 裡(推送前掛鉤叫的 from_hook=True 不走這個出口,本機殘留的雲端變數關不掉它)、LUMOS_SKIP_ANDROID_E2E=1(這一次整道不跑、記帳)→ 結果或 None。"""
+    if not from_hook and _in_ci():
+        return _e2e_gate_out("ci", "在雲端裡不判(CI 或 GITHUB_ACTIONS 有設);推送時會照判。不是在雲端而想先看會不會擋,清掉這兩個變數再跑一次")
     if os.environ.get("LUMOS_SKIP_ANDROID_E2E") == "1":
         return _e2e_gate_out("skipped-env", "LUMOS_SKIP_ANDROID_E2E=1:這一次整道不跑")
     return None
 
 
-def _e2e_gate_body(root, sha, pushed_branch, range_start, deadline, seen):
+def _e2e_gate_body(root, sha, pushed_branch, range_start, deadline, seen, from_hook=False):
     """推送前判定的本體(單源計劃〈資料怎麼流〉第 4 步與〈推送前怎麼按功能判〉):照順序走各階段,
     每個階段要提早結束(擋下、不跑、不要求、放行)就丟 _E2eGateStop。seen 見 _e2e_gate_uses。"""
     sha = _e2e_gate_resolve(root, sha, deadline)
     pushed = _e2e_gate_uses(root, sha, pushed_branch, deadline, seen)
-    esc = _e2e_gate_escape()
+    esc = _e2e_gate_escape(from_hook)
     if esc:
         return esc
     ml_full, ml_e2e, base = _e2e_gate_mainline(root, sha, pushed_branch, range_start, deadline)
@@ -67261,7 +67263,7 @@ def _e2e_gate_decide(root, sha, rec, info, need, sel, ml, sel_full, deadline, ba
     return _e2e_gate_out("pass-by-feature", "按功能放行", **info)
 
 
-def _e2e_gate_evaluate(root, sha, pushed_branch=None, range_start=None, budget=None):
+def _e2e_gate_evaluate(root, sha, pushed_branch=None, range_start=None, budget=None, from_hook=False):
     """code-loop check 的端到端驗收判定(單源 Projects/Android端到端驗收_計劃〈資料怎麼流〉第 4 步):判不清就擋,不走 fail-open。
     整道 60 秒預算(照安全證據閘);用完、或內部出錯都擋並說原因。"""
     import time
@@ -67271,7 +67273,7 @@ def _e2e_gate_evaluate(root, sha, pushed_branch=None, range_start=None, budget=N
                             gate_code="evaluation_timeout")
     seen = {"platform": _e2e_worktree_platform(root)}   # 還沒讀到設定就擋下或逾時的,先照工作目錄的平台給字
     try:
-        out = _e2e_gate_body(Path(root), sha, pushed_branch, range_start, deadline, seen)
+        out = _e2e_gate_body(Path(root), sha, pushed_branch, range_start, deadline, seen, from_hook)
     except _E2eGateStop as e:
         # 預算用完時 git 呼叫回「失敗」(沒時間就不跑):那時擋下的原因一律講成逾時,不讓人以為是提交或紀錄壞了
         out = timeout if e.out["status"] == "blocked" and time.monotonic() >= deadline else e.out
@@ -67282,7 +67284,7 @@ def _e2e_gate_evaluate(root, sha, pushed_branch=None, range_start=None, budget=N
                             gate_code="evaluation_error")
     # 前段(讀要推的提交、讀設定)就擋下或逾時時,CI 與環境變數的出口照樣有效:擋下訊息叫人設的變數要真的關得掉
     # (代碼審 code-e2e-gate r1 通才、邊界、正確性、合約席;本體讀完設定之後也先看這兩個出口)
-    out = (_e2e_gate_escape() or out) if out["status"] == "blocked" else out
+    out = (_e2e_gate_escape(from_hook) or out) if out["status"] == "blocked" else out
     if seen.get("platform") == "ios" and out["status"] != "none":   # 印訊息的地方照這一欄給字;Android 的結果不多帶,跟原本一樣
         out["platform"] = "ios"
     return out
@@ -121227,7 +121229,7 @@ def _codeloop_guard_verdict(repo_root, diff_range=None, at_sha=None, branch=None
         return _sec_stop
     # 1.6 Android 端到端驗收(Projects/Android端到端驗收_計劃〈資料怎麼流〉第 4 步):跟安全證據一樣排在所有放行早退之前、不看 tier;
     # 這個專案(被推送提交與主線候選)沒有 e2e 段回 None,輸出一字不變
-    _e2e_stop = kg.hit(None if mech_only else _codeloop_e2e_step(repo_root, marker_sha, marker_branch, raw_range))
+    _e2e_stop = kg.hit(None if mech_only else _codeloop_e2e_step(repo_root, marker_sha, marker_branch, raw_range, from_hook=keep_going))
     if _e2e_stop:
         return _e2e_stop
 
@@ -121407,14 +121409,16 @@ def _codeloop_guard_verdict(repo_root, diff_range=None, at_sha=None, branch=None
     return _fin(_codeloop_review_block(repo_root, marker_sha, merge_range, merge_cache, tier, _CODELOOP_NO_RECORD_REASON))
 
 
-def _codeloop_e2e_step(repo_root, marker_sha, marker_branch, raw_range):
+def _codeloop_e2e_step(repo_root, marker_sha, marker_branch, raw_range, from_hook=False):
     """code-loop check 的 Android 端到端驗收那一道:不看 tier、排在所有放行早退之前(判定本體是 _e2e_gate_evaluate,
     android-e2e check 同一支)。這個專案不用 E2E 回 None、不寫治理帳;擋了回帶 reason_kind=android_e2e 的擋下 dict。
-    結果放 _codeloop_guard_verdict.last_e2e(放行與擋下的提醒行由 _cl_say_e2e_notes 印)。"""
+    結果放 _codeloop_guard_verdict.last_e2e(放行與擋下的提醒行由 _cl_say_e2e_notes 印)。
+    from_hook:推送前掛鉤叫的(認法是掛鉤一定帶、雲端流程檔從來不帶的 --keep-going),環境看起來像雲端也照判。
+    不照 reread-check 那樣另開 --gate:舊掛鉤不會帶它,洞在掛鉤更新之前都還在(Projects/端到端驗收推送時照判_計劃〈依據來源〉)。"""
     rng = _lens_range_ok(raw_range) if raw_range else None
-    rep = _e2e_gate_evaluate(repo_root, marker_sha or "HEAD", pushed_branch=marker_branch, range_start=rng[0] if rng else None)
+    rep = _e2e_gate_evaluate(repo_root, marker_sha or "HEAD", pushed_branch=marker_branch, range_start=rng[0] if rng else None, from_hook=from_hook)
     _codeloop_guard_verdict.last_e2e = rep
-    # ci 也記:本機 shell 殘留 CI 變數時同一個出口會被意外走過,沒帳就沒人知道(代碼審 code-e2e-gate r2 資安席)
+    # ci 也記:人手動跑、本機又殘留雲端變數時會走過這個出口,沒帳就沒人知道(代碼審 code-e2e-gate r2 資安席)
     ev = {"ci": ("ci", False), "skipped-env": ("skipped-env", False), "pass-by-feature": ("passed-by-feature", False),
           "blocked": ("blocked", True)}.get(rep["status"])
     if ev:
@@ -121428,7 +121432,7 @@ def _codeloop_e2e_step(repo_root, marker_sha, marker_branch, raw_range):
         _gate_event_fit(repo_root, "android-e2e", ev[0], note, extra, "cases", hard=ev[1], head_sha=marker_sha,
                         ref=marker_branch)   # 情境多時從尾端截、記 cases_truncated
         ok = _gate_event_or_warn(repo_root, "android-e2e", ev[0], note, hard=ev[1], head_sha=marker_sha, ref=marker_branch, extra=extra)
-        if ev[0] == "skipped-env":
+        if ev[0] in ("ci", "skipped-env"):
             rep["ledger"] = ok        # 印的地方(_cl_say_e2e_notes)離這裡遠:寫帳結果跟著同一份驗收結果帶過去
     if rep["status"] != "blocked":
         return None
@@ -122341,8 +122345,8 @@ def _cl_say_e2e_notes():
         return
     st, title = rep.get("status"), _e2e_word(rep.get("platform"), "title")
     if st == "ci":
-        print(f"  提醒:{title}第一版只在本機推送時判,這次偵測到 CI(CI 或 GITHUB_ACTIONS 有設)所以沒判、已記帳;"
-              "不是在 CI 裡就清掉這兩個變數再推")
+        print(f"  提醒:{title}在雲端裡不判(CI 或 GITHUB_ACTIONS 有設),這次沒判、{_skip_env_note(rep.get('ledger'), '已記帳')};"
+              "推送時會照判。不是在雲端而想先看會不會擋,清掉這兩個變數再跑一次")
     elif st == "skipped-env":
         print(f"  提醒:{title}這一次沒跑(LUMOS_SKIP_ANDROID_E2E=1,{_skip_env_note(rep.get('ledger'), '已記帳')})")
     elif st == "pass-by-feature":
@@ -125568,7 +125572,8 @@ def main():
             _clp.add_argument("--bound-tests-advisory", dest="cl_bound_advisory", action="store_true",
                               help="受波及合約測試紅了只提醒不擋(pre-push 對低風險推送用;高風險不帶,照擋)")
             _clp.add_argument("--keep-going", dest="cl_keep_going", action="store_true",
-                              help="六道判定(安全證據、端到端驗收、合約測試、表態、新增告警、代碼審留痕)都跑完、每道擋下各印各的,最後多印一行 LUMOS-BLOCKS:(推送前掛鉤用;不帶時第一道擋下就停)")
+                              help="六道判定(安全證據、端到端驗收、合約測試、表態、新增告警、代碼審留痕)都跑完、每道擋下各印各的,最後多印一行 LUMOS-BLOCKS:(推送前掛鉤用;不帶時第一道擋下就停)。"
+                                   "兼當「這是推送前掛鉤叫的」的記號:帶了它,環境看起來像雲端也照判端到端驗收;雲端流程檔不要帶")
             _clp.add_argument("--strict", dest="cl_strict", action="store_true",
                               help="線上用:判不出來就擋(不帶時照舊放行、記一筆);--branch 必填,意思是主線的名字")
             _clp.add_argument("--security-only", dest="cl_security_only", action="store_true",
