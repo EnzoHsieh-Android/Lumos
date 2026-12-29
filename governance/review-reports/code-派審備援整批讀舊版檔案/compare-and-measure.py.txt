@@ -1,0 +1,101 @@
+"""派審附筆記的備援:改前改後逐字比對,加計時。
+用法:python3.14 compare-and-measure.py.txt <repo> <舊提交> compare|compare-normal|time     ;compare 有任何一筆不同、或沒有一筆真的查到東西,離開碼 1
+compare 比什麼(兩邊固定 PYTHONHASHSEED=0、關掉快取):
+  A 整個指令 dispatch-lens --json(時間上限放寬到 900 秒):兩個慢範圍、主線最近只改筆記的範圍、空範圍
+  B 直接叫備援那支函式(時間上限放寬到 900 秒,不會因為舊版慢而兩邊不同):主線最近 8 個合併範圍,改到的檔用 git diff 全列
+  C 自造的小專案直接叫備援:只改筆記、筆記加程式、刪檔、改名、檔名含空白與中文、空範圍
+compare-normal:同樣 20 筆,時間上限照平常(整個指令 45 秒,備援分到的是扣掉保留的);不同的那筆印出兩邊各有哪幾格沒查完,舊版每一格都查完還不同才算錯(離開碼 1)
+time:兩個慢範圍,新舊交替各 5 次,整個指令的秒數與備援開 git 的次數;一分鐘負載低於 10 才開始量,量完那一刻到 10 的那次作廢重量,每次都印
+"""
+import json, os, statistics, subprocess, sys, tempfile, time
+from pathlib import Path
+repo, old_sha, what = Path(sys.argv[1]).resolve(), sys.argv[2], sys.argv[3]
+SLOW = ["5574b7ebea709d01f7401649c62d277d90f1d9af..23c07293fe98061fa3b635b47ce72cf439c768f2", "3bc054fbf95952f3e98ee23a0d2e35f576b0eb4c..a5ea6ba3abf70f97cfe11d009deb4fdef9c67015"]
+T = tempfile.TemporaryDirectory(prefix="cmp-lensfb-"); TP = Path(T.name).resolve()
+(TP / "old").mkdir()
+subprocess.run(["tar", "-x", "-C", str(TP / "old")], input=subprocess.run(["git", "-C", str(repo), "archive", old_sha, "scripts"], capture_output=True, check=True).stdout, check=True)
+BIN = {"舊": TP / "old/scripts/lumos", "新": repo / "scripts/lumos"}
+ENV = {**{k: v for k, v in os.environ.items() if not k.startswith("LUMOS_")}, "PYTHONHASHSEED": "0", "LUMOS_DISPATCH_LENS_NO_CACHE": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+SIDE = r'''
+import importlib.machinery, importlib.util, json, subprocess, sys, time
+l = importlib.machinery.SourceFileLoader("side", sys.argv[1]); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("side", l)); l.exec_module(m)
+n = [0]; run0 = subprocess.run
+def run(c, *a, **k):
+    n[0] += c[0] == "git"; return run0(c, *a, **k)
+subprocess.run = run; out = []
+for root, base, head, files in json.load(sys.stdin):
+    modes = {}
+    for ln in run0(["git", "-C", root, "-c", "core.quotePath=false", "ls-tree", "-r", base], capture_output=True, text=True, check=True).stdout.splitlines():
+        a, p = ln.split("\t", 1); modes[p] = a.split()[0]
+    n[0] = 0; t = time.time()
+    lines, status, meta = m._lens_fallback(m.Path(root), base, head, files, dict.fromkeys(modes), modes, time.monotonic() + (900 if sys.argv[2] == 'wide' else m._LENS_INNER_BUDGET - m._LENS_FALLBACK_RESERVE))
+    out.append([[lines, status, meta], n[0], round(time.time() - t, 1)])
+json.dump(out, sys.stdout)
+'''
+def git(r, *a): return subprocess.run(["git", "-C", str(r), *a], capture_output=True, text=True, check=True, env=ENV).stdout.strip()
+WIDE = '''
+import importlib.machinery, importlib.util, sys
+f = sys.argv.pop(1); l = importlib.machinery.SourceFileLoader("__main__x", f); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("__main__x", l)); l.exec_module(m)
+assert m._LENS_INNER_BUDGET == 45.0; m._LENS_INNER_BUDGET = 900.0; sys.argv[0] = f; sys.exit(m.main())
+'''
+def full(which, rng, wide=False):   # wide:時間上限放寬到 900 秒,不會因為舊版慢、只印了一部分而兩邊不同
+    t = time.time(); p = subprocess.run([sys.executable, *(["-c", WIDE] if wide else []), str(BIN[which]), "dispatch-lens", rng, "--repo", str(repo), "--json"], cwd=repo, env=ENV, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    return [p.returncode, p.stdout], time.time() - t
+def direct(which, jobs): return json.loads(subprocess.run([sys.executable, "-c", SIDE, str(BIN[which]), "normal" if what == "compare-normal" else "wide"], input=json.dumps(jobs), env=ENV, capture_output=True, text=True, check=True).stdout)
+def names(r, a, b): return [x for x in git(r, "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", a, b).splitlines()]
+def merges(k):
+    out = []
+    for c in git(repo, "rev-list", "--first-parent", "--merges", "-60", old_sha).splitlines():
+        a, b = git(repo, "rev-parse", f"{c}^1", f"{c}^2").splitlines(); base = git(repo, "merge-base", a, b)
+        if (base, b) not in out: out.append((base, b))
+        if len(out) == k: break
+    return out
+def small():
+    r = TP / "small"; r.mkdir(); git(r, "init", "-q", "-b", "main"); git(r, "config", "user.email", "t@example.invalid"); git(r, "config", "user.name", "t")
+    fs = {"src/util.py": "def helper(x):\n    return x\n", "src/有 空白.py": "import util\nutil.helper(1)\ndef 找(a):\n    return a\n", "src/gone.py": "def gone():\n    pass\n", "src/old.py": "def moved():\n    pass\n",
+          "src/use.py": "gone(); moved(); 找(1)\r\nhelper(2)\r\n", "docs/k-knowledge/Systems/甲 乙.md": "# 甲\n", "notes.txt": "v1\n", ".lumos/config.json": '{"test_profile": "python"}',
+          "tests/test_a.py": "".join(f"def test_{i}():\n    pass\n" for i in range(12)) + "def test_u():\n    'src/util.py'\ndef test_n():\n    'notes.txt'\ndef test_md():\n    '甲 乙.md'\ndef test_sp():\n    '有 空白.py'\n"}
+    for k, v in fs.items(): (r / k).parent.mkdir(parents=True, exist_ok=True); (r / k).write_text(v, newline="")
+    git(r, "add", "-A"); git(r, "commit", "-qm", "0"); base = git(r, "rev-parse", "HEAD"); jobs = []
+    md, u, sp = "docs/k-knowledge/Systems/甲 乙.md", "src/util.py", "src/有 空白.py"
+    def w(k, v): (r / k).write_text(v, newline="")
+    for n, f in {"只改筆記": lambda: w(md, "# 乙\n"), "只改文字紀錄": lambda: w("notes.txt", "v2\n"), "筆記加程式": lambda: (w(md, "# 乙\n"), w(u, "def helper(x):\n    return 2\n")), "刪檔": lambda: (r / "src/gone.py").unlink(),
+                 "改名": lambda: (r / "src/old.py").rename(r / "src/new.py"), "檔名含空白與中文": lambda: w(sp, "import util\nutil.helper(1)\ndef 找(a):\n    return 3\n"), "空範圍": lambda: None}.items():
+        git(r, "checkout", "-q", "--detach", base); f(); git(r, "add", "-A"); git(r, "commit", "-q", "--allow-empty", "-m", n); h = git(r, "rev-parse", "HEAD"); jobs.append((n, [str(r), base, h, names(r, base, h)]))
+    return jobs
+print(f"舊版提交 {old_sha};新版 {git(repo, 'rev-parse', 'HEAD')} 加工作目錄未提交的改動;負載 {os.getloadavg()[0]:.1f}", flush=True)
+def cut(text): return [x.strip() for x in text.splitlines() if "另有未查(超時)" in x or "略(預算不足)" in x or "只列出" in x]
+def tell(same, old, new):   # 平常上限下不同:舊版有沒查完的格 → 不算錯,照實寫出兩邊各缺哪幾格
+    if same: return "相同" + (";兩邊都有沒查完的:" + "、".join(cut(old)) if cut(old) else ""), 0
+    if what == "compare-normal" and cut(old): return f"不同(舊版沒查完:{'、'.join(cut(old))};新版沒查完:{'、'.join(cut(new)) or '無'})", 0
+    return "★不同★", 1
+bad = diff = 0
+if what != "time":
+    notes = [f"{a}..{b}" for a, b in merges(60) if names(repo, a, b) and all(x.startswith(("docs/", "governance/")) for x in names(repo, a, b))][:4]
+    head = git(repo, "rev-parse", old_sha)
+    for rng in [*dict.fromkeys(SLOW + notes), f"{head}..{head}"]:
+        (o, to), (n, tn) = full("舊", rng, what == "compare"), full("新", rng, what == "compare"); same = o == n
+        say, k = tell(same, *((json.loads(x[1]).get("text") or "") if x[1].strip().startswith("{") else x[1] for x in (o, n))); bad += k; diff += not same
+        d, dn = (json.loads(x[1]).get("fallback_status") if x[1].strip().startswith("{") else None for x in (o, n))
+        print(f"A {rng[:12]}..{rng.split('..')[1][:12]}:{say};離開碼 {o[0]};{len(o[1])} 字;備援 舊 {d}、新 {dn};舊 {to:.1f} 秒、新 {tn:.1f} 秒", flush=True)
+    jobs = [("B 合併範圍 " + a[:8] + ".." + b[:8], [str(repo), a, b, names(repo, a, b)]) for a, b in merges(8)] + [("C " + n, j) for n, j in small()]
+    hit = 0
+    for (n, j), o, w_ in zip(jobs, direct("舊", [j for _, j in jobs]), direct("新", [j for _, j in jobs])):
+        same = o[0] == w_[0]; say, k = tell(same, *("\n".join(x[0][0]) for x in (o, w_))); bad += k; diff += not same; me = o[0][2]; hit += bool(me["tests"] and me["callers"])
+        print(f"{n}:{say};改到 {len(j[3])} 檔;狀態 {o[0][1]};測試 {me['tests']}、共改 {me['cochange']}、呼叫者 {me['callers']};git 舊 {o[1]} 次、新 {w_[1]} 次;舊 {o[2]} 秒、新 {w_[2]} 秒", flush=True)
+    print(f"合計不同 {diff} 筆,其中不是舊版沒查完造成的 {bad} 筆;測試與呼叫者兩格都真的查到的 {hit} 筆"); bad += hit == 0
+else:
+    for rng in SLOW:
+        t = {"舊": [], "新": []}
+        for _ in range(5):
+            for w_ in t:
+                while True:
+                    while (l0 := os.getloadavg()[0]) >= 10: time.sleep(10)
+                    (rc, _o), s = full(w_, rng); l1 = os.getloadavg()[0]; assert rc == 0
+                    print(f"  {rng[:12]} {w_} {s:.1f} 秒,負載 {l0:.1f} → {l1:.1f}{'' if l1 < 10 else ',作廢重量'}", flush=True)
+                    if l1 < 10: break
+                t[w_].append(s)
+        fs = json.loads(subprocess.run([sys.executable, str(BIN["新"]), "impact", "--diff", rng, "--json", "--ranked"], cwd=repo, env=ENV, capture_output=True, text=True, check=True).stdout)["files"]
+        c = {w_: direct(w_, [[str(repo), *rng.split(".."), fs]])[0][1] for w_ in t}
+        for w_, v in t.items(): print(f"{rng[:12]} {w_}:{len(v)} 次,中位 {statistics.median(v):.1f} 秒,最快 {min(v):.1f},最慢 {max(v):.1f};備援開 git {c[w_]} 次", flush=True)
+print(f"結束負載 {os.getloadavg()[0]:.1f}"); sys.exit(bool(bad))
