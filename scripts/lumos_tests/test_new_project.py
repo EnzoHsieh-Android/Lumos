@@ -961,6 +961,7 @@ def t_newproj_table_spawns_only_listed():
     m = _load_lumos()
     git, safe, probe = ("git", "-C", "<專案>"), tuple(m._git_untrusted_c()), ("-c", m._PY_PROBE)      # 防護清單有哪幾項,另一支逐字釘住(t_lwt_r2_untrusted_single_source)
     mine = {(*git, *safe, "rev-parse", "HEAD")}      # 現在的提交編號:只解析參照,不讀那個提交
+    shown = {(*git, "version")}      # 不屬於總表:印給人看時另有一行講這台機器的 git 夠不夠新;只印自己的版本,不讀專案。帶 --json 不印,所以也不准問
     upper = {(*git, "config", "core.hooksPath"),      # 掛鉤接到哪:只讀設定檔
              (*git, "rev-parse", "--path-format=absolute", "--git-common-dir"),      # git 資料夾在哪:不讀索引與物件
              ("git", "rev-parse", "--local-env-vars"), (*git, *safe, "config", "--type=bool", "core.sparseCheckout")}      # 是不是只簽出一部分:只讀設定
@@ -995,7 +996,7 @@ def t_newproj_table_spawns_only_listed():
             for cmd in (("enforcement",), ("enforcement", "--project", "--json")):
                 r, own, kids = b.spawned(*cmd)
                 more = Counter(own) - Counter(base)
-                check(f"S4 {what},{' '.join(cmd)}:總表自己只問提交編號,資料夾指定的程式沒被執行", r.returncode == 0 and set(more) == mine and not kids and not mark.exists(),
+                check(f"S4 {what},{' '.join(cmd)}:總表自己只問提交編號,資料夾指定的程式沒被執行", r.returncode == 0 and set(more) == mine | (set() if "--json" in cmd else shown) and not kids and not mark.exists(),
                       f"多出來的={dict(more)} 子程序={kids} 記號={mark.exists()} {r.stderr[-300:]}")
                 mark.unlink(missing_ok=True)
             why = b.table()["筆記形狀"][1]
@@ -1029,7 +1030,7 @@ def t_newproj_table_spawns_only_listed():
         b.event(gate="note-shape", kind="passed", undecided=0, checked=1, attempt_id="A1", head_sha=b.commit())      # 有一次放行,總表才需要問現在是哪個提交
         _r, base, _k = b.spawned("enforcement", "--json")
         _r, own, _k = b.spawned("enforcement")
-        check("S4 有簽章的專案:總表自己一樣只問提交編號", r.returncode == 0 and set(Counter(own) - Counter(base)) == mine, f"{(r.stdout + r.stderr)[-300:]} {Counter(own) - Counter(base)}")
+        check("S4 有簽章的專案:總表自己一樣只問提交編號", r.returncode == 0 and set(Counter(own) - Counter(base)) == mine | shown, f"{(r.stdout + r.stderr)[-300:]} {Counter(own) - Counter(base)}")
     _npj(signed)
     _npj(go)
 

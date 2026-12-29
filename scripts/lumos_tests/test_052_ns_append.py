@@ -711,28 +711,55 @@ def t_docs_suite_class_source():
                 truth.setdefault(node.name, []).append("\n".join(text.split("\n")[top - 1:node.end_lineno]))
     bad = [n for n, v in mine.items() if _class_source(v).rstrip() not in [t.rstrip() for t in truth.get(n, [])]]
     check("每一個類別切到的就是它自己那一段,逐字相同(沒有方法的也算)", not bad, bad)
+    import linecache as _lc
+    real, main, at = _lc.getlines, str(_SUITE_DIR.parent / "test_lumos.py"), _guard_hang.__firstlineno__
+    _lc.getlines = lambda p, *a: ["\n"] * (at - 1) + ["@@ -1 +1 @@\n", "\"\"\"\n", "x\n"] if str(p) == main else real(p, *a)
+    try:
+        got = _class_source(_guard_hang)
+    finally:
+        _lc.getlines = real
+    check("別支檔同一行剛好是長字串裡的 @ 開頭:跳過它,照樣找得到", got.startswith("class _guard_hang"), got[:80])
+    try:
+        _class_source(type("_Made", (), {}))
+        made = "沒有丟"
+    except OSError as e:
+        made = str(e)
+    check("當場組出來的類別:說沒有原始碼,跟讀不到同一種,不會當掉", "沒有原始碼位置" in made, made)
 
 
 def t_docs_suite_list_survives_line_shift():
-    """測試檔前後多幾行,文件子集選出的名單不能變。以前類別的行號拿去切測試總檔,多一行就可能選錯或當掉。"""
-    import shutil as _sh, subprocess as _sp, tempfile as _tf
+    """測試檔前後多幾行,文件子集選出的名單不能變。以前類別的行號拿去切測試總檔,多一行就可能選錯或當掉。
+    第一種直接造出當掉的現場:總檔補到類別的行號正好是長字串的結尾那行;寫死多幾行,碰不到就等於沒考。"""
+    import inspect as _insp, shutil as _sh, subprocess as _sp, tempfile as _tf, tokenize as _tk
     d = Path(_tf.mkdtemp(prefix="gctl-docshift-")) / "scripts"      # 一份複本接著改,行數是累加的
     _sh.copytree(Path(GRAPHCTL).parent, d, symlinks=True, ignore=_sh.ignore_patterns("__pycache__", "test_fixtures"))
+
+    def pad(name, anchor, new):
+        f = d / name
+        lines = f.read_text(encoding="utf-8").split("\n")
+        at = next(i for i, ln in enumerate(lines) if ln.startswith(anchor))
+        f.write_text("\n".join(lines[:at] + new(at) + lines[at:]), encoding="utf-8")
+
     def pick(*edits):
-        for name, anchor, n in edits:
-            f = d / name
-            lines = f.read_text(encoding="utf-8").split("\n")
-            at = next(i for i, ln in enumerate(lines) if ln.startswith(anchor))
-            f.write_text("\n".join(lines[:at] + ["# 位移"] * n + lines[at:] + ["# 位移"] * n), encoding="utf-8")
+        for e in edits:
+            pad(*e)
         r = _sp.run([sys.executable, str(d / "test_lumos.py"), "--suite", "docs", "--list"], capture_output=True, text=True)
         return r.returncode, sorted(r.stdout.split()), r.stderr[-300:]
     base = pick()
     check("前置:沒動過的複本選得出名單,且有本來就讀文件的那支", base[0] == 0 and "t_docs_enumeration_drift" in base[1], base[2])
     cls = "lumos_tests/test_041_probe_boundary.py"
-    for label, edits in (("總檔多 1 行", [("test_lumos.py", "GRAPHCTL =", 1)]),
-                         ("總檔再多 7 行、分檔多 4 行", [("test_lumos.py", "GRAPHCTL =", 7), (cls, "class _guard_hang", 4)])):
+    top, quote = _guard_hang.__firstlineno__, "'" * 3
+    crash = [("test_lumos.py", "def _suite_text(", lambda at: ["# 位移"] * (top - at - 2) + [f"_docshift = {quote}", quote])]
+    for label, edits in (("總檔補到類別的行號是長字串結尾", crash), ("總檔再多 7 行、分檔多 4 行", [("test_lumos.py", "GRAPHCTL =", lambda at: ["# 位移"] * 7), (cls, "class _guard_hang", lambda at: ["# 位移"] * 4)])):
         got = pick(*edits)
         check(f"{label}:名單不變", got[:2] == base[:2], (got[0], sorted(set(got[1]) ^ set(base[1]))[:5], got[2]))
+        if edits is crash:
+            try:
+                _insp.getblock((d / "test_lumos.py").read_text(encoding="utf-8").splitlines(keepends=True)[top - 1:])
+                old = "沒有當"
+            except _tk.TokenError:
+                old = "當掉"
+            check("★對照★ 這個現場照舊寫法切真的會當掉", old == "當掉", old)
 
 
 def t_docs_suite_reads_lumos_whitelist():

@@ -37,12 +37,21 @@ _HELPER_SRC_CACHE = {}
 def _class_source(cls):
     """類別自己那一段原始碼。分檔都在入口的命名空間執行,類別只記得行號、不記得是哪支檔(__module__ 一律是入口),
     標準庫的 getsource 會拿那個行號去切本檔;函式的程式物件帶著檔名,沒有這個問題。所以逐檔看那一行是不是這個類別。
-    找不到就丟 OSError,跟讀不到原始碼同一種。"""
+    找不到就丟 OSError,跟讀不到原始碼同一種(當場組出來的類別沒有行號,也算)。"""
     import inspect as _insp
     import linecache as _lc
     import re as _re
+    import tokenize as _tk
+    if not (top := getattr(cls, "__firstlineno__", 0)):
+        raise OSError(f"類別 {cls.__name__} 沒有原始碼位置")
     for p in (Path(__file__).resolve(), *sorted(_SUITE_DIR.glob("*.py"))):
-        block = _insp.getblock(at) if (at := _lc.getlines(str(p))[cls.__firstlineno__ - 1:]) and _re.match(rf"class {cls.__name__}\b|@", at[0]) else []
+        at = _lc.getlines(str(p))[top - 1:]
+        if not at or not _re.match(rf"class {cls.__name__}\b|@", at[0]):
+            continue
+        try:
+            block = _insp.getblock(at)
+        except (SyntaxError, _tk.TokenError):      # 別支檔的那一行剛好在長字串裡、又以 @ 開頭:切不出來就不是它
+            continue
         if any(_re.match(rf"class {cls.__name__}\b", ln) for ln in block):
             return "".join(block)
     raise OSError(f"找不到類別 {cls.__name__} 的原始碼")
