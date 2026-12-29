@@ -454,6 +454,11 @@ def _code_loop_failed(e):
     return e.get("gate") in ("code-loop", "pitfalls") and e.get("kind") not in _HARMLESS
 
 
+def _choice_failed(e):
+    """「改到的判斷有沒有測試守」是規格閘的一段,擋下與單次略過記在 choice-kill 那個閘名底下;代碼審記通過前的預判(site 是 pass)不是推送。"""
+    return e.get("gate") == "choice-kill" and e.get("kind") in ("blocked", "skipped-env", "unverified") and e.get("site") != "pass"
+
+
 def _lint_failed(e):
     """新增告警是代碼審判定的一段,擋下時記在那個閘名底下,擋下的種類放在 blocks;只因別的種類擋下,不算它沒查成。
     整個代碼審當掉由彙總那筆認(那次的結果記成沒查成)。"""
@@ -610,10 +615,10 @@ ITEMS = (
     _i("雲端檢查", "跳過本機掛鉤推上來的東西;別台機器建不起來的", "規則包與 detekt 只在本機跑", "照手冊〈安裝維運〉的雲端檢查範本放一份",
        _ci_state, ("known:ci",), write=_write_ci),
     _i("提交前檢查", "改了程式卻沒更新筆記就提交", "筆記寫得對不對", "跑 lumos init --force 接回掛鉤", _commit_state, ()),
-    _i("代碼審判定", "高風險改動沒審過、題目沒回答、改到的判斷沒有測試守", "審的人沒看出來的;副檔名不認得的檔只在推送時列出來", "跑 lumos init --force 接回掛鉤",
-       _push_gate(_CODE_LOOP), ("gate:code-loop", "known:code-loop", "known:code-loop-check", "known:code-loop-pass", "known:pitfalls", "known:choice-kill", "known:situation-rule", "key:stack_questions", "key:evidence_pack")),
-    _i("規格閘", "計劃的條款沒綁測試、風險高沒簽預期值", "條款本身寫錯需求;比檢查生效日更早的舊計劃", "跑 lumos init --force 接回掛鉤",
-       _push_gate(_saw("spec-gate", "spec-gate", ("checked",))), ("gate:spec-gate", "known:spec-gate", "known:signoff")),
+    _i("代碼審判定", "高風險改動沒審過、題目沒回答", "審的人沒看出來的;副檔名不認得的檔只在推送時列出來", "跑 lumos init --force 接回掛鉤",
+       _push_gate(_CODE_LOOP), ("gate:code-loop", "known:code-loop", "known:code-loop-check", "known:code-loop-pass", "known:pitfalls", "known:situation-rule", "key:stack_questions", "key:evidence_pack")),
+    _i("規格閘", "計劃的條款沒綁測試、風險高沒簽預期值、改到的判斷沒有測試守", "條款本身寫錯需求;比檢查生效日更早的舊計劃", "跑 lumos init --force 接回掛鉤",
+       _push_gate(_saw("spec-gate", "spec-gate", ("checked",), also=_choice_failed)), ("gate:spec-gate", "known:spec-gate", "known:signoff", "known:choice-kill")),
     _i("圖譜健檢", "斷掉的連結、沒有測試的合約", "筆記內容寫錯", "跑 lumos init --force 接回掛鉤",
        _push_gate(_DOCTOR), ("gate:doctor", "known:doctor-run")),
     _i("每支檔有家", "新程式檔沒有一篇管它的筆記", "筆記寫得對不對", "跑 lumos init --force 接回掛鉤",

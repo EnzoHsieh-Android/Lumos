@@ -433,14 +433,16 @@ def t_prepush_interrupt_stops_every_gate():
         tag = f"refs/tags/v1 {head} refs/tags/v1 {z}\n"
         for cmd, name, _what in entries:
             stdin = newbr if cmd == "push-range" else (tag if "security-only" in _what else normal)
-            rc, lines, out = _ppc_run(root, stdin, FAKE_SIG_CMD=cmd)
+            # 改問選擇點那一支只在規格閘沒跑完時才叫:讓假規格閘回 3
+            more = {"FAKE_RCS": "spec-gate:3"} if "choice-only" in _what else {}
+            rc, lines, out = _ppc_run(root, stdin, FAKE_SIG_CMD=cmd, **more)
             last = lines[-1] if lines else ""
             # 握手 hook-api 不帶參數,記下來的那一行就是 "hook-api" 本身
             hit = last == cmd or last.startswith(cmd + " ")
             check(f"②{_what}被殺掉 → 以那個回傳碼結束、講明、被殺掉的是最後一次呼叫、全套沒跑",
                   rc >= 128 and f"{name}被中斷(rc={rc})" in out and hit and "SUITE" not in lines,
                   f"rc={rc} last={last!r} {out[-300:]}")
-            rc, lines, out = _ppc_run(root, stdin, hook=old_hook, FAKE_SIG_CMD=cmd)
+            rc, lines, out = _ppc_run(root, stdin, hook=old_hook, FAKE_SIG_CMD=cmd, **more)
             check(f"③對照:拿掉停下的掛鉤,{_what}被殺掉時不會以 128 以上結束", rc < 128, f"rc={rc}")
         for sig, want in (("SIGTERM", 143), ("SIGINT", 130)):
             rc, lines, out = _ppc_run(root, normal, FAKE_HOOK_SIG_CMD="home", FAKE_HOOK_SIG=sig)

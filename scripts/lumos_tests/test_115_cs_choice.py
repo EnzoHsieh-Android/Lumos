@@ -46,8 +46,7 @@ def t_cs_choice_fix_since_future_all_entries():
         check("修 M1 同族:淺複製、Kotlin 的生效日 9999-12-31 而 C# 已生效:只要求 C#(Kotlin 的原因是「今天早於生效日」)",
               kt_off[0] == ("csharp",) and kt_off[1].get("kotlin") == "今天早於生效日", str(kt_off[:2]))
         (bad, out, _e, _f) = _cs_push(sh, fake, env=off)
-        check("修 M1 淺複製推送前:印了「對 C# 被環境變數關掉」,擋下原因裡沒有任何 .cs 的行",
-              "選擇點那一道對 C# 被環境變數關掉(LUMOS_CHOICE_SINCE_CSHARP=9999-12-31)" in out and not any(".cs:" in str(b) for b in bad),
+        check("修 M1 淺複製推送前:C# 還沒生效 → 擋下原因裡沒有任何 .cs 的行", not any(".cs:" in str(b) for b in bad),
               f"{out[-200:]}\n{[str(b)[:300] for b in bad]}")
         seen_cs, seen_kt = [], []
         for (name, fn_cs), (_n, fn_kt) in zip(_cs_entries(sh, _CS_MAIN, 7), _cs_entries(sh, _CHOICE_MAIN, 5)):
@@ -67,7 +66,7 @@ def t_cs_choice_fix_since_future_all_entries():
 
 def t_cs_choice_fix_binary_cs_not_silent():
     """[CSharp選擇點回指 範圍 2「不是 UTF-8 的 C# 檔不挑」] git 當成二進位、沒有逐行差異的 .cs(UTF-16 帶不帶位元組順序記號都算)要印一行
-    「編碼不是 UTF-8,沒檢查:<檔>」並算進沒檢查到,不准靜默;要求判定不把它講成「改到的行沒有 C# 正式碼」,推送前照現有規則只提醒不擋。
+    「編碼不是 UTF-8,沒檢查:<檔>」並算進沒檢查到,不准靜默;要求判定不把它講成「改到的行沒有 C# 正式碼」,推送前記成沒查成、擋下(Projects/選擇點沒查成就不放行_計劃)。
     帶位元組順序記號的 UTF-8 照常挑。超過讀檔上限的不讀進記憶體。判準來源:計劃範圍 2 那一項(動機句點名 Big5、UTF-16)與找錯報告 M2 的重現
     (改到的行 0、rc 0、一個字都沒印)。翻紅釘:只看逐行差異(改之前)→ UTF-16 那幾條紅。"""
     m = _load_lumos_inproc()
@@ -89,8 +88,8 @@ def t_cs_choice_fix_binary_cs_not_silent():
             check(f"修 M2 {tag}:要求判定把它算進改到的 C# 正式碼(要求 C#、檔數 1),不講成「改到的行沒有 C# 正式碼」",
                   got[0] == ("csharp",) and got[2].get("csharp") == 1 and "改到的行沒有 C# 正式碼" not in got[1].get("csharp", ""), str(got))
             (bad, out, err, _f) = _cs_push(root, fake)
-            check(f"修 M2 {tag}:推送前只提醒不擋,提醒裡有那支檔與「編碼不是 UTF-8,沒檢查」",
-                  bad == [] and f"{rel}(編碼不是 UTF-8,沒檢查)" in out + err, f"{[str(b)[:200] for b in bad]}\n{out[-400:]}\n{err[-300:]}")
+            check(f"修 M2 {tag}:推送前擋下,講沒查成·單一檔、那支檔與「編碼不是 UTF-8,沒檢查」",
+                  len(bad) == 1 and "沒查成·單一檔" in str(bad[0]) and f"{rel}(編碼不是 UTF-8,沒檢查)" in str(bad[0]), f"{[str(b)[:200] for b in bad]}\n{out[-400:]}\n{err[-300:]}")
         bom = b"\xef\xbb\xbf" + cmp_src.encode("utf-8")
         root = _cs_repo({rel: bom}, base={rel: b"\xef\xbb\xbf" + old_src.encode("utf-8")}, homes=(rel,))
         roots.append(root)
@@ -123,8 +122,8 @@ def t_cs_choice_fix_binary_cs_not_silent():
         root = _cs_repo({rel: cmp_src}, base={rel: old_src.encode("utf-16")}, homes=(rel,))
         roots.append(root)
         (rc, out, err, _f) = _cs_points(root, fake)
-        check("修 M2 舊版是 UTF-16、這一版轉成 UTF-8(git 仍沒有逐行差異):不說它編碼不對,印「git 當成二進位檔、沒有逐行差異,沒檢查」、rc 3",
-              rc == 3 and f"git 當成二進位檔、沒有逐行差異,沒檢查:{rel}" in err and "編碼不是 UTF-8" not in err and "沒檢查到:1 支檔" in err,
+        check("修 M2 舊版是 UTF-16、這一版轉成 UTF-8(git 預設不給逐行差異):照文字比,那一行照常挑、不說沒檢查、rc 0",
+              rc == 0 and f"{rel}:7  CS-1" in out and "沒檢查" not in err,
               f"rc={rc}\n{out}\n{err[-300:]}")
         big = "src/App/Blob.cs"
         root = _cs_repo({big: b"\x00\x01" * (m._KT_SIT_READ_MAX // 2 + 8)}, homes=(rel,))
@@ -141,7 +140,7 @@ def t_cs_choice_fix_binary_cs_not_silent():
         root = _cs_repo({kt: _choice_wrap("        val k1 = a1 > b1\n").encode("utf-16")}, homes=(kt,), config=_CS_BOTH)
         roots.append(root)
         (rc, out, err, _f) = _cs_points(root, fake)
-        check("修 M2 ★對照★ UTF-16 的 .kt:Kotlin 檔的讀法不變(照舊不列、不印沒檢查、rc 0)", rc == 0 and "沒檢查" not in err and "改到的行 0" in out,
+        check("修 M2 UTF-16 的 .kt:跟 C# 同一條規則,印沒檢查、rc 3(原本一個字都不說)", rc == 3 and f"編碼不是 UTF-8,沒檢查:{kt}" in err,
               f"rc={rc}\n{out}\n{err[-300:]}")
     finally:
         _ck_cleanup(*roots)
@@ -267,8 +266,8 @@ def t_cs_choice_fix_config_bad_shapes():
                     boom = ""
                 except (TypeError, ValueError, RecursionError, AttributeError, KeyError, OSError) as e:
                     got, err, boom = None, "", f"{e.__class__.__name__}: {str(e)[:80]}"
-                if name == "推送前判定":   # 設定檔讀不了時平台設定退回預設(沒有 kotlin-junit 平台):推送前不要求,跟主線相同
-                    check(f"修 m1 純 Kotlin 專案、設定檔 {tag}:{name} 不丟例外,照舊判成不要求", boom == "" and got == ("skip", None), boom or f"{str(got)[:200]} {err[-200:]}")
+                if name == "推送前判定":   # 推送前讀被推版本的設定,工作目錄沒提交的壞設定不影響:照被推版本的宣告要求處置
+                    check(f"修 m1 純 Kotlin 專案、設定檔 {tag}:{name} 不丟例外,照被推版本的宣告判到那一行", boom == "" and _CHOICE_MAIN in str(got) and "'line': 5" in str(got), boom or f"{str(got)[:200]} {err[-200:]}")
                     continue
                 check(f"修 m1 純 Kotlin 專案、設定檔 {tag}:{name} 不丟例外,照常處理 {_CHOICE_MAIN} 第 5 行",
                       boom == "" and _cs_fix_handles(got, _CHOICE_MAIN), boom or f"{str(_cs_entry_norm(got))[:200]} {err[-200:]}")
@@ -283,7 +282,7 @@ def t_cs_choice_fix_config_bad_shapes():
             bad, out, boom = None, "", f"{e.__class__.__name__}: {str(e)[:80]}"
         check("修 m1 純 Kotlin 專案、設定檔巢狀 20 萬層:推送前那一圈不丟例外(總開關與預判都先問宣告判斷)", boom == "" and isinstance(bad, list), boom or out[-200:])
         check("修 m1 同上:通過代碼審前的預判問「專案有沒有宣告語言表裡的平台」也不丟例外",
-              _cs_run(root, fake, lambda mm: mm._choice_push_has_lang(Path(root)))[0] in (True, False), "")
+              _cs_run(root, fake, lambda mm: mm._choice_push_has_lang(Path(root), "HEAD"))[0] in (True, False), "")
     finally:
         _ck_cleanup(root, fake)
 
@@ -692,7 +691,7 @@ def t_cs_choice_r1fix_lang_table_sites():
     翻紅釘:任一處改回寫死 "kotlin"/"csharp"/"Kotlin" → 那一條紅。"""
     m = _load_lumos_inproc()
     saved = _r1fix_langs_saved(m)
-    keep = {k: getattr(m, k) for k in ("_choice_tables", "_choice_requirement_langs", "load_platforms", "_choice_lang_declared")}
+    keep = {k: getattr(m, k) for k in ("_choice_tables", "_choice_requirement_langs", "_choice_declared_at")}
     try:
         m._CHOICE_LANGS["kotlin"]["legacy"], m._CHOICE_LANGS["csharp"]["legacy"] = False, True
         c, k = m._choice_table_bad_text("csharp", "壞", push=True), m._choice_table_bad_text("kotlin", "壞")
@@ -706,15 +705,14 @@ def t_cs_choice_r1fix_lang_table_sites():
         got = m._choice_requirement(Path("."), "a..b", "x")
         check("r1fix 只問要不要:都不要求時原因取 legacy 那一列(對調後是 C#)", got == (False, "C 原因"), str(got))
         m._choice_requirement_langs = keep["_choice_requirement_langs"]
-        m.load_platforms = lambda rr: {"platforms": {}}
-        m._choice_lang_declared = lambda rr, lang, pdata=None: False
+        m._choice_declared_at = lambda *a, **kw: (set(), "ok", "")
         got = m._choice_requirement_langs(Path("."), "a..b", "x")
         check("r1fix 沒宣告平台的原因:legacy 那一列(對調後是 C#)講「專案沒有 <profile> 平台」,其餘講「沒有宣告 <語言> 測試平台」",
               got[1] == {"kotlin": "沒有宣告 Kotlin 測試平台", "csharp": "專案沒有 csharp-xunit 平台", "swift": "沒有宣告 Swift 測試平台"}, str(got))
-        m.load_platforms, m._choice_lang_declared = keep["load_platforms"], keep["_choice_lang_declared"]
+        m._choice_declared_at = keep["_choice_declared_at"]
         kt, cs = [{"file": "app/X.kt", "fp": "a"}], [{"file": "src/X.cs", "fp": "b"}]
         check("r1fix 無規格出口句:legacy 對調後 .kt 的行附 Kotlin 的出口句、.cs 的行不附",
-              "LUMOS_CHOICE_SINCE" in m._choice_nospec_exits(kt) and m._choice_nospec_exits(cs) == "", f"{m._choice_nospec_exits(kt)!r} {m._choice_nospec_exits(cs)!r}")
+              "LUMOS_SKIP_CHOICE=1" in m._choice_nospec_exits(kt) and m._choice_nospec_exits(cs) == "", f"{m._choice_nospec_exits(kt)!r} {m._choice_nospec_exits(cs)!r}")
         fk, fc = m._choice_push_fix("缺紀錄", kt, None), m._choice_push_fix("缺紀錄", cs, None)
         check("r1fix 缺紀錄處置句:legacy 對調後 .kt 附「Kotlin 的建置環境」、.cs 不附", "Kotlin 的建置環境" in fk and "C# 的建置環境" not in fc, f"{fk!r} {fc!r}")
         m._CHOICE_LANGS["kotlin"]["ref_last_dot"], m._CHOICE_LANGS["csharp"]["ref_last_dot"] = True, False
@@ -1141,8 +1139,8 @@ def t_cs_choice_fix6_junit_unknown_encoding():
 def t_cs_choice_fix6_live_lang_one_judge():
     """[代碼審 code-CSharp選擇點回指b r3 a2] 「某個語言今天生效了沒」只有一支判斷(_choice_lang_live:生效日不晚於今天),手動入口的語言集合
     (_choice_manual_langs)、誠實層「選擇點只看 …」那一句(_unseen_choice_lines)、推送前「碰到的計劃都早於生效日」的提醒都呼叫它,不各寫一份。
-    驗法:把那支判斷換成一律「沒生效」或一律「生效」,手動入口、誠實層、推送前開關(_choice_push_switch)三處要跟著變;另驗邊界:生效日等於今天算生效。
-    推送前「碰到的計劃都早於生效日」那一行提醒(_choice_push_scan 裡)要走完整套掃描才到得了,這裡不驗;它的「生效日等於今天」邊界由
+    驗法:把那支判斷換成一律「沒生效」或一律「生效」,手動入口、誠實層、推送前那一道跑不跑三處要跟著變;另驗邊界:生效日等於今天算生效。
+    推送前「碰到的計劃都早於生效日」那一行提醒要走完整套掃描才到得了,這裡不驗;它的「生效日等於今天」邊界由
     t_cs_choice_r1fix_old_plans_reminder 守(代碼審 code-CSharp型錄與業務選擇點 r1 t2)。
     翻紅釘:三處任一改回內聯比較 → 換掉判斷後那一處不跟著變而紅;邊界改成 < → 等於今天那條紅。"""
     import contextlib
@@ -1163,12 +1161,15 @@ def t_cs_choice_fix6_live_lang_one_judge():
               m._choice_manual_langs(d) == ("kotlin", "csharp") and m._unseen_choice_lines(res, d) == ["提醒:這次改到 1 支 .java 正式碼,選擇點只看 Kotlin、C#,沒看過它們"],
               f"{m._choice_manual_langs(d)} {m._unseen_choice_lines(res, d)}")
         _os_mod.environ["LUMOS_CHOICE_SINCE"] = "9999-12-31"   # Kotlin 那一道關著,推送前開不開只看 C#
-        with contextlib.redirect_stdout(io.StringIO()):
-            on_real = m._choice_push_switch(d)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            m._ChoicePushRun(d, "a..b").judge()
+            on_real = "還沒到生效日" not in buf.getvalue()
             m._choice_lang_live = lambda lang: False
-            on_patched = m._choice_push_switch(d)
-        check("r3 a2 推送前那一道開不開(_choice_push_switch)也跟著那一支判斷:C# 生效 → 開;判斷換成一律沒生效 → 關", on_real is True and on_patched is False,
-              f"{on_real} {on_patched}")
+            m._ChoicePushRun(d, "a..b").judge()
+            on_patched = "還沒到生效日" not in buf.getvalue()
+        check("r3 a2 推送前那一道跑不跑也跟著那一支判斷:C# 生效 → 跑;判斷換成一律沒生效 → 不跑", on_real is True and on_patched is False,
+              f"{on_real} {on_patched} {buf.getvalue()}")
         check("r3 a2 判斷換成一律沒生效:手動入口只剩 Kotlin、誠實層那一句只列 Kotlin(兩處都跟著那一支判斷)",
               m._choice_manual_langs(d) == ("kotlin",) and m._unseen_choice_lines(res, d) == ["提醒:這次改到 1 支 .java 正式碼,選擇點只看 Kotlin,沒看過它們"],
               f"{m._choice_manual_langs(d)} {m._unseen_choice_lines(res, d)}")

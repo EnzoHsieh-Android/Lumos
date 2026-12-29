@@ -28,7 +28,7 @@ Kotlin 專案、或明寫 `csharp-xunit`、`swift-xctest` 測試平台的 C#、S
 
 ⑤**lint-waive 與 choice-kill 都在 `code-loop pass` 之前做,治理帳與放行檔也在通過之前提交**(推送閘只讀被推送版本的帳);通過後只提交治理帳(放行檔不在帳本檔清單,通過後提交它會讓留痕失效)。
 
-要裝 ast-grep(`brew install ast-grep`);沒裝時推送那一道只提醒、記 unverified,不擋。
+要裝 ast-grep(`brew install ast-grep`)。★推送那一道查不成就擋★([[Projects/選擇點沒查成就不放行_計劃]]):沒裝工具、型錄缺檔、範圍算不出、平台宣告被拿掉、綁的測試找不到,都不算通過,照訊息修好。只有工具自己判定「這支檔查不了」的才能逐檔放行:`lumos lint-waive choice-file:<檔> --note "<為什麼查不了、怎麼確認過>"`(綁這一版內容,查得了的檔不收)。真的要先推:`LUMOS_SKIP_CHOICE=1` 只略過這一次,會留帳、不算查過;AI 不自己決定用它,先問人。`code-loop pass` 記通過前的預判是同一支判定,一樣會擋。
 
 範圍沒碰到任何進行中計劃會擋「無規格」(補 lands_in 或連結);碰到的全是來源欄生效日之後新建、一條驗收條款都沒有的計劃也擋(照訊息貼那一行補條款;撤除的、照抄範本沒改的不算條款;調研與總路線本來就不寫程式,不用補,把真的在做這段的計劃連到被改檔的家);碰到的計劃沒有可守的測試(條款全是人工驗)只提醒,`choice-kill` 照樣逐行列出那些選擇點、離開碼 1。
 
@@ -38,6 +38,6 @@ Kotlin 專案、或明寫 `csharp-xunit`、`swift-xctest` 測試平台的 C#、S
 
 **C# 的差異**([[Projects/CSharp選擇點回指_計劃]]):不做合批編譯(壞法編不過不換候選,記跑不出結果、要人處置)、不做合併快篩與逐測試覆蓋;同一處壞法第一支測試建置過之後,後面幾支由工具加 `--no-build` 沿用那次建置,懷疑時設 `LUMOS_SKIP_CHOICE_CS_REUSE=1` 關掉重跑([[Projects/CSharp改壞檢查同一壞法只建置一次_計劃]]);
 
-同樣要裝 ast-grep;生效日另有自己的環境變數 `LUMOS_CHOICE_SINCE_CSHARP`;`run_cmd` 有開跑前檢查、綁定的測試名建議寫 `類別.方法`。寫法與出口見 `../csharp-idioms/choice-points.md`。
+同樣要裝 ast-grep;生效日是自己的一天;`run_cmd` 有開跑前檢查、綁定的測試名建議寫 `類別.方法`。寫法與出口見 `../csharp-idioms/choice-points.md`。
 
-**Swift 的差異**([[Projects/iOS改動選擇點_計劃]]):一次只跑一份(同一台模擬器裝不下兩份同名 App);不做合批編譯、合併快篩與逐測試覆蓋,壞法編不過要人處置;生效日的環境變數是 `LUMOS_CHOICE_SINCE_SWIFT`;測試指令用 `xcodebuild-test`。寫法與出口見 `../swift-idioms/choice-points.md`。
+**Swift 的差異**([[Projects/iOS改動選擇點_計劃]]):一次只跑一份(同一台模擬器裝不下兩份同名 App);不做合批編譯、合併快篩與逐測試覆蓋,壞法編不過要人處置;生效日是自己的一天;測試指令用 `xcodebuild-test`。寫法與出口見 `../swift-idioms/choice-points.md`。

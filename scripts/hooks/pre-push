@@ -118,6 +118,7 @@ pp_block_range_for() {
 # 中斷就停:home|每支檔有家|每支檔有家 home check
 # 中斷就停:note-shape|筆記形狀|筆記形狀擋 note-shape
 # 中斷就停:spec-gate|規格閘|雙向門放行 spec-gate --push-check
+# 中斷就停:code-loop|代碼審判定|規格閘沒跑完時改問選擇點 code-loop check --choice-only
 # 中斷就停:code-loop|代碼審判定|代碼審判定 code-loop check
 # 中斷就停:code-loop|代碼審判定|推 tag 時的安全證據判定 code-loop check --security-only
 # 中斷就停:drift|存量漂移|存量漂移 drift check
@@ -406,7 +407,7 @@ fi
 # 不逐道判參數錯(舊 lumos 對不認得的旗標回 2,各閘會把 2 當成「這次沒檢查、放行」)。判法只看回傳碼與標準輸出第一行,不比錯誤字樣。
 # ★版本號要跟著改★:掛鉤要求 lumos 多認得一個旗標、多一支子指令、或擋下檔格式變了,同一個提交把這個數與 lumos 的 _HOOK_API_VERSION
 # 一起加一(t_prepush_hook_api_mismatch_blocks 驗兩個數相等;t_prepush_hook_api_flags_pinned 在掛鉤帶的旗標變了、版本沒變時紅)。
-_PP_HOOK_API_MIN=2
+_PP_HOOK_API_MIN=3
 ha_rc=0
 _ha_out="$("$PY" "$GRAPHCTL" hook-api 2>/dev/null)" || ha_rc=$?
 pp_stop_if_signaled "$ha_rc" "掛鉤介面版本(hook-api)"
@@ -726,7 +727,7 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
   # --push-remote/--pushed-ref:選擇點那一道用 _push_range_start 算改到的行的起點(Projects/改動選擇點都要有需求守住_計劃 範圍 4 接線)。
   # 沒有知識庫就不叫(跟圖譜健檢同一個判法;叫了它會回 2,被印成工具錯誤),記一筆這次沒檢查。
   if [[ $have_vault -eq 1 ]]; then
-    "$PY" "$GRAPHCTL" spec-gate --push-check "$_brange" --repo "$REPO_ROOT" --push-remote "$_PP_REMOTE" --pushed-ref "$_rref" 2>&1 | tee "$_sg_out" >&2 2>/dev/null
+    "$PY" "$GRAPHCTL" spec-gate --push-check "$_brange" --repo "$REPO_ROOT" --push-remote "$_PP_REMOTE" --pushed-ref "$_rref" --push-old "$_rsha" 2>&1 | tee "$_sg_out" >&2 2>/dev/null
     sg_rc="${PIPESTATUS[0]}"
     pp_stop_if_signaled "$sg_rc" "規格閘"
   fi
@@ -756,13 +757,37 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
     printf '%s' "$pf_json" | grep -q '"autoloop_full": *true' && _AUTOLOOP_FULL=1
   fi
   case "$_suite_this" in full) _SUITE_FULL=1 ;; light) _SUITE_LIGHT=1 ;; esac
-  if [[ $have_vault -ne 1 ]]; then
+  # 選擇點那一道(改到的判斷有沒有測試守)住在規格閘裡:規格閘沒跑完、或專案沒有圖譜時,不能就這樣當成查過——改問同一支判定「這次該不該擋」
+  # (Projects/選擇點沒查成就不放行_計劃〈沒查成就擋〉;沒宣告測試平台、沒改到那幾種檔的照舊放行)。擋不擋、單次略過、寫帳都在 lumos,掛鉤不自己判。
+  _ck_block=0
+  if [[ $have_vault -ne 1 || ( "$sg_rc" -ne 0 && "$sg_rc" -ne 1 ) ]]; then
+    _ck_why="規格閘沒有跑完(離開碼 $sg_rc)"; [[ $have_vault -eq 1 ]] || _ck_why="專案沒有知識圖譜,規格閘沒有跑"
+    ck_rc=0
+    "$PY" "$GRAPHCTL" code-loop check --choice-only "$_ck_why" --diff "$_brange" --repo "$REPO_ROOT" --push-remote "$_PP_REMOTE" --pushed-ref "$_rref" --push-old "$_rsha" >&2 || ck_rc=$?
+    pp_stop_if_signaled "$ck_rc" "代碼審判定"
+    if [[ "$ck_rc" -eq 1 ]]; then
+      _ck_block=1
+    elif [[ "$ck_rc" -ne 0 ]]; then
+      # 連問都問不成(lumos 壞了):只看這次改到的檔名,有那幾種程式檔(或連檔名都列不出)就擋。
+      # 分支第一次推時範圍從空樹算起、會把整個 repo 的舊檔都算進來,改看遠端還沒有的提交(-c:合併提交只列兩邊都不同的檔)
+      _ck_list=(diff --no-ext-diff --no-textconv --name-only --diff-filter=d "$_brange")
+      [[ "$_rsha" =~ ^0+$ ]] && _ck_list=(log --no-ext-diff --no-textconv --no-show-signature -c --format= --name-only --diff-filter=d "$_lsha" --not "--remotes=$_PP_REMOTE")
+      _ck_files="$(git -c core.quotePath=false "${_ck_list[@]}" -- ':(icase)*.kt' ':(icase)*.cs' ':(icase)*.swift' 2>/dev/null)" || _ck_files="(列不出這次改了哪些檔)"
+      if [[ -n "$_ck_files" ]]; then
+        _ck_block=1
+        echo "擋下:「改到的判斷有沒有測試守」這次沒查成(lumos 離開碼 $ck_rc),而這次改到了 Kotlin、C# 或 Swift 的檔。重裝或更新 Lumos 再推。" >&2
+      fi
+    fi
+  fi
+  if [[ "$_ck_block" -eq 1 ]]; then
+    pp_record_block spec-gate "$_rref" "改到的判斷有沒有測試守,這次沒查成(原因見上面)" "lumos code-loop check --choice-only $(pp_q "$_ck_why") --diff $_brange --push-remote $(pp_q "$_PP_REMOTE") --pushed-ref $(pp_q "$_rref") --push-old $_rsha"
+  elif [[ $have_vault -ne 1 ]]; then
     pp_record_gate spec-gate "$_rref" skipped "沒有知識庫"
   elif [[ "$sg_rc" -eq 1 ]]; then
     echo "" >&2
     # 通用文案(計劃依據來源必填_計劃 範圍 2):擋下的原因不只條款測試(還有預期值表簽核、新計劃的〈依據來源〉),各條原因由 push-check 自己印
     echo "推送前規格閘擋下,原因見上面列的每一條。" >&2
-    pp_record_block spec-gate "$_rref" "推送前規格閘擋下(原因見 push-check 列的每一條)" "lumos spec-gate --push-check $_brange --push-remote $(pp_q "$_PP_REMOTE") --pushed-ref $(pp_q "$_rref")"
+    pp_record_block spec-gate "$_rref" "推送前規格閘擋下(原因見 push-check 列的每一條)" "lumos spec-gate --push-check $_brange --push-remote $(pp_q "$_PP_REMOTE") --pushed-ref $(pp_q "$_rref") --push-old $_rsha"
   elif [[ "$sg_rc" -eq 0 ]]; then
     pp_record_gate spec-gate "$_rref" passed "離開碼 0"
   else

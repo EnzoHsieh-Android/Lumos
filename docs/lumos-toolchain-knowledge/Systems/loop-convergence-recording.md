@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-06-26
-updated: 2026-12-23
+updated: 2026-12-28
 self_audit: sonnet/2026-08-26
 about_code_stamp: claude/2026-08-30/be0e9557e400
 tags:
@@ -78,6 +78,7 @@ summary: |-
   WHY:依據判讀要知道哪幾行是這次改動的,取差異與解析沿用筆記閘那一套,不另寫解析 [出處:代碼審 code-記帳依據判讀 r1 正確性席、架構對齊席] [因:自寫的解析沒處理 git 在含空白的檔名後補的定位字元,改動行被判成有依據、漏掉提示;既有那支已處理這件事與內容行長得像檔頭的坑] [代價:差異裡有 git 加引號的檔名時,指向沒改動檔的依據記判不了] [test:t_basis_file_uses_head_tree]
   WHY:gov --stats 的「每席 token 與折入數」段(`_render_gov_seat_tokens`)不吃 --since、以切點 `_REVIEW_BASIS_SINCE` 分上線前 90 天與上線後(有證據包的輪、不設尾),乾淨輪的折入數算 0 [出處:[[Projects/每席token統計_計劃]]] [因:證據包撤除條件要比上線前後的每席 token 中位數與每輪折入數,吃預設 90 天窗口會把上線前那段裁掉;乾淨輪排除的話證據包讓乾淨輪變多時折入數量不出下降] [不選:放進 _render_gov_stats(窗口內無資料會提前結束)、中位數用 `:g` 印(大數變科學記號)、tokens 登記型別(型別錯的整列被跳過,審查有沒有用段少算)] [test:t_seat_tokens_ignores_since]
   WHY:`lumos loop next` 對代碼審的迴圈印這一步該讀手冊哪一章,設計審不印 [出處:[[Projects/技能檔機械檢查_計劃]] 範圍 3] [因:手冊拆成章之後,逐條比對找到 14 處規則放在太晚才讀到的章] [不選:只在目錄頁寫順序(長對話壓縮後不一定會再翻目錄)] [test:t_loop_next_names_chapter]
+  WHY:選擇點那一道的結果逐語言寫進帳(查了、不用查、只能人驗、沒有指定測試、沒查成、放行、略過,各帶支數與原因),跟著規格閘的通過或出錯放行那筆,擋下與略過寫在選擇點自己那筆;超過 4096 位元組只截檔清單、留總數 [出處:[[Projects/選擇點沒查成就不放行_計劃]] 〈帳〉] [因:帳上原本只有「通過」,看不出這次有沒有真的查] [test:t_choice_ledger_per_language]
 decisions:
   - content: 收斂用 tail-K 滑動窗(append 序最後 K 筆全 caught+clean/minor),非「每輪都得乾淨」;排序用檔案 append 序而非 ts
     id: d1
@@ -238,7 +239,7 @@ WHY:分級 standard/high 的迴圈每筆記帳都帶 `--round`;寫進去會讓�
 WHY:載體記帳多一欄 `finding_seats`(`--finding-seat <id>=<席名>`,可重複),生效日後新開的代碼審迴圈必填,處置閘與任何推送前閘都不讀它 [出處:[[Projects/代碼審發現記出處席位_計劃]] 設計審 r1] [因:審查帳記得住每條發現的去向、記不住是誰報的,逐席沒用率只能靠「只有一席報東西的輪」猜] [不選:沿用 `--finding-source`;規定編號字首等於席位;只提醒不擋] [test:t_canary_record_finding_seat]
 
 - 寫側兩段:形式與涵蓋在 `cmd_canary` 的處置集合區呼叫 `_finding_seat_parse`(跟 `--finding-kind` 同規矩,給了就要涵蓋發現清單加重現不到清單);必填與席名比對在讀同迴圈帳之後的 `_finding_seat_write_block`(必填那半拆在 `_finding_seat_required_block`)。必填=迴圈不是設計審(`_roster_kind`,`code` 開頭看不出的從嚴)、首筆帳(沒有帳就看本筆)不早於 `_FINDING_SEAT_SINCE`;帳上有時間讀不動的列時判不了生效前後,不放行。席名去空白、NFC 後比同輪帳上的 `auditor`,帳上存比中那筆的原字串。沒帶 `--loop` 卻帶 `--finding-seat` 直接擋(沒有同輪帳可對)。三種擋下留 canary blocked 事件 `finding-seat-missing`、`finding-seat-unknown`、`finding-seat-badts`,在擋下處直接呼叫 `_gate_event_or_warn`(跟 `refuted-set-missing` 同寫法),迴圈名與席名過一次既有的 `_esc_clean`;本筆時間早於生效日就直接不必填,帳上有壞時間的列也不擋(生效日退回 9999 時才真的變回選填),本筆不早於生效日才看首筆與壞列;席名比不中時列出的同輪席名用 repr 印。派工與記帳的席名不帶輪次(寫 `正確性-sonnet`)。
-- 生效日常數比帳上時間,寫法同 `_SECURITY_SEAT_SINCE`;另有 `LUMOS_FINDING_SEAT_SINCE` 覆寫(收純日期或帶時區時間,純日期當台北 00:00,跟其他 `*_SINCE` 一樣),測試總檔預設 `9999-12-31`,既有造帳測試停在生效前。覆寫把照常數本來要填的那筆推遲時,stderr 提醒一行並留 canary warned 事件 `finding-seat-since-overridden`(殘留在 shell 的覆寫不能靜默關掉必填,事後也查得到)。覆寫收純日期又比帳上時間,是兩種既有生效日寫法的組合:帳上時間要跨時區比得對(`_SECURITY_SEAT_SINCE` 那套),測試又要能推到未來(`_choice_since` 那套)。
+- 生效日常數比帳上時間,寫法同 `_SECURITY_SEAT_SINCE`;另有 `LUMOS_FINDING_SEAT_SINCE` 覆寫,只有測試執行器認(2026-12-28 起,一般執行設了沒作用;收純日期或帶時區時間,純日期當台北 00:00,跟其他 `*_SINCE` 一樣),測試總檔預設 `9999-12-31`,既有造帳測試停在生效前。覆寫把照常數本來要填的那筆推遲時,stderr 提醒一行並留 canary warned 事件 `finding-seat-since-overridden`(覆寫有生效時事後查得到)。覆寫收純日期又比帳上時間,是兩種既有生效日寫法的組合:帳上時間要跨時區比得對(`_SECURITY_SEAT_SINCE` 那套),測試又要能推到未來(`_choice_since` 那套)。
 - 讀側:`_GOV_FIELD_TYPES` 與 canary mapper 都收這欄,型別檢查共用 `_finding_sources_typed`(值是字串清單)。`gov --stats` 的「逐席沒用率」段(`_render_seat_noise`,窗口、取載體、計數各拆一支 `_seat_noise_window_start`/`_seat_noise_carriers`/`_seat_noise_counts`):近 56 天(跟 `--since` 取較短)、每筆載體列各算一次(id 每輪重編,不跨列去重)、同一 (迴圈, 輪) 只取最後一筆、折入=有用、放行或重現不到=沒用、席名先去前後空白與 NFC,再只去夾在角色與模型尾碼之間的輪次記號(`_seat_noise_name`,線性、不用會回溯的尾端正規式;尾碼開頭的 `r2-`、中文角色尾巴緊跟的 `r2`/`2`;數字自成一段的 `正確性-2`、`外家codex-5`、模型名裡的數字與英文字尾的 r 不動;舊帳裡 `鏡頭1`、`鏡頭2` 這種鏡頭編號跟輪次分不出來,會併成同一列,新席名照規定不帶編號)、不併模型、沒有迴圈的列不算、不到 10 條標樣本少、沒資料整段不印。
 - `loop next` 的載體範本在不是設計審時多印 ` --finding-seat <id=席名>`;派工階段的提示清單對每個分級的代碼審都加一條「載體最後記、席名不帶輪次」(所以 high 代碼審現在印三條,[[Projects/記帳與迴圈工具小修_計劃]] S27 寫的「兩條」是它當時的範圍)。
 - 逐席段自帶 56 天窗口(誤報段另自帶 90 天窗口、起算點同一支算法;每席 token 與折入數段不吃 `--since`、改用依據判讀的生效日當切點;其餘統計段只吃 `--since`):使用者 2026-11-21 裁「只看近期」,模型換代才不會跟舊數字混在一起;窗口從 gov 傳入的起算點與現在往前 56 天取較晚的。

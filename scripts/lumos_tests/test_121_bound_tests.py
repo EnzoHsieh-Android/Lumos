@@ -60,7 +60,7 @@ def _skp_round(root, site="push"):
     """行程內跑推送前選擇點那一道(推到空遠端:範圍 空樹..頂端、被推 ref 是 main;同推送前掛鉤給的輸入)→ (擋下清單, stdout)。"""
     tip = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True).stdout.strip()
     rng = f"4b825dc642cb6eb9a060e54bf8d69288fbee4904..{tip}"
-    return _ckp_inproc(root, root, lambda m: m._choice_push_round(None, Path(root), rng, ("origin", "refs/heads/main"), site=site))
+    return _ckp_inproc(root, root, lambda m: m._choice_push_round(Path(root), rng, ("origin", "refs/heads/main"), site=site))
 
 
 def _skp_no_sg():
@@ -365,34 +365,30 @@ def t_skelpush_nodehome_build_script_candidate_home():
 
 
 def t_skelpush_no_plan_counts_unwaived_unit():
-    """[新專案骨架首推 S1/S2 單元] 無規格那一支(_choice_push_no_plan)只算狀態是 mutant 或 not_unique、而且 (檔, 行指紋) 沒放行的行;
+    """[新專案骨架首推 S1/S2 單元] 無規格那一支(_ChoicePushRun.no_plan)只算狀態是 mutant 或 not_unique、而且 (檔, 行指紋) 沒放行的行;
     沒有壞法、乾節點的行不算。判準來源:計劃〈做法〉範圍 1「掃描結果裡狀態為 mutant 或 not_unique、而且 (檔, 行指紋) 不在放行集合裡的行數當 N」。
     翻紅釘:not_unique 不算 → 第一條擋 0 行而紅;none/arid 也算 → 第二條擋下而紅;放行只看檔不看指紋 → 第三條不擋而紅。"""
     import io as _io, contextlib as _cl
     m = _load_lumos_inproc()
-    lines = [{"file": "a.kt", "fp": "f1", "status": "mutant"}, {"file": "a.kt", "fp": "f2", "status": "not_unique"},
-             {"file": "a.kt", "fp": "f3", "status": "none"}, {"file": "a.kt", "fp": "f4", "status": "arid"}]
-    evs = []
-    saved = (m._choice_push_waivers, m._choice_push_event)
+    fp = {k: k[1] * 16 for k in ("f1", "f2", "f3", "f4", "f9")}
+    lines = [{"file": "a.kt", "fp": fp["f1"], "status": "mutant"}, {"file": "a.kt", "fp": fp["f2"], "status": "not_unique"},
+             {"file": "a.kt", "fp": fp["f3"], "status": "none"}, {"file": "a.kt", "fp": fp["f4"], "status": "arid"}]
+
     def run(waived):
-        m._choice_push_waivers = lambda rr, sha: (set(waived), None)
+        r = m._ChoicePushRun(Path("/nonexistent-skp"), "a..b")
+        r.at, r.waivers = "0" * 40, ({f"choice:{f}:{fp[k]}": {"reason": "x"} for f, k in waived}, None)
         buf = _io.StringIO()
         with _cl.redirect_stdout(buf):
-            bad = m._choice_push_no_plan(Path("/nonexistent-skp"), "0" * 40, lines, 2)
-        return bad, buf.getvalue()
-    try:
-        m._choice_push_event = lambda rr, sha, kind, reasons, msg, site="push": evs.append((kind, reasons))
-        bad, out = run({("a.kt", "f1")})
-        check("無規格單元:mutant 那行放行、not_unique 那行沒放行 → 擋無規格 1 行", len(bad) == 1 and "無規格 1 行" in bad[0]
-              and evs == [("blocked", [("無規格", 1)])], f"{bad} {evs}")
-        evs.clear()
-        bad, out = run({("a.kt", "f1"), ("a.kt", "f2")})
-        check("無規格單元:兩行都放行(沒有壞法、乾節點的行不算)→ 放行、印 2 行都已逐行放行、不記事件", bad == [] and "選擇點 2 行都已逐行放行" in out
-              and evs == [], f"{bad} {evs} {out}")
-        bad, out = run({("a.kt", "f9"), ("b.kt", "f2")})
-        check("無規格單元:放行集合同檔不同指紋、同指紋不同檔 → 都不算放行、擋無規格 2 行", len(bad) == 1 and "無規格 2 行" in bad[0], f"{bad}")
-    finally:
-        m._choice_push_waivers, m._choice_push_event = saved
+            r.no_plan(lines, {"a.kt"})
+        return r.bad, r.reasons, buf.getvalue()
+    bad, why, out = run({("a.kt", "f1")})
+    check("無規格單元:mutant 那行放行、not_unique 那行沒放行 → 擋無規格 1 行", len(bad) == 1 and "無規格 1 行" in bad[0]
+          and why == [("無規格", 1)], f"{bad} {why}")
+    bad, why, out = run({("a.kt", "f1"), ("a.kt", "f2")})
+    check("無規格單元:兩行都放行(沒有壞法、乾節點的行不算)→ 放行、印 2 行都已逐行放行、不記原因", bad == [] and "選擇點 2 行都已逐行放行" in out
+          and why == [], f"{bad} {why} {out}")
+    bad, why, out = run({("a.kt", "f9"), ("b.kt", "f2")})
+    check("無規格單元:放行集合同檔不同指紋、同指紋不同檔 → 都不算放行、擋無規格 2 行", len(bad) == 1 and "無規格 2 行" in bad[0], f"{bad}")
 
 
 def t_skelpush_nodehome_build_candidate_edges():

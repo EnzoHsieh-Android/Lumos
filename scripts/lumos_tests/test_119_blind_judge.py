@@ -28,12 +28,13 @@ def _fo_log(d):
     return lines
 
 
-def _fo_cl_ranges(lines):
-    """記下的參數裡,code-loop check(不含 --security-only)收到的 --diff 值。"""
+def _fo_cl_ranges(lines, choice=False):
+    """記下的參數裡,code-loop check(不含 --security-only)收到的 --diff 值。choice=False 只看代碼審判定那次;
+    True 只看專案沒有圖譜時補問「改到的判斷有沒有測試守」的那次(--choice-only)。"""
     out = []
     for ln in lines:
         parts = ln.split()
-        if parts[:2] == ["code-loop", "check"] and "--diff" in parts and "--security-only" not in parts:
+        if parts[:2] == ["code-loop", "check"] and "--diff" in parts and "--security-only" not in parts and ("--choice-only" in parts) == choice:
             out.append(parts[parts.index("--diff") + 1])
     return out
 
@@ -81,7 +82,9 @@ def t_prepush_merged_main_block_range():
     f2 = _fo_rev(g)
     _fo_log(d)
     rc, out = _fo_hook(d, f"refs/heads/feat {f2} refs/heads/feat {o1}\n")
-    rngs = _fo_cl_ranges(_fo_log(d))
+    lines = _fo_log(d)
+    rngs = _fo_cl_ranges(lines)
+    check("①b 補問判斷有沒有測試守的那次,範圍跟代碼審判定同一個", _fo_cl_ranges(lines, choice=True) == [f"{m1}..{f2}"], str(lines)[:600])
     check("①合過主線再推:code-loop check 的範圍起點是合進來的主線頂端(不是遠端舊值)", rngs == [f"{m1}..{f2}"], f"{rngs} m1={m1[:8]} o1={o1[:8]}")
     check("②主線帶進來的高風險檔不算這次的 → 放行", rc == 0, out[-800:])
     (d / "svc.py").write_text(_FP_HIGH)
@@ -117,14 +120,18 @@ def t_prepush_incremental_range_unchanged():
     lines = _fo_log(d)
     check("①一般增量:範圍是 遠端舊值..頂端、問過 push-range", _fo_cl_ranges(lines) == [f"{o1}..{tip}"] and any(x.startswith("push-range") for x in lines),
           f"{_fo_cl_ranges(lines)} {[x[:40] for x in lines]}")
+    check("①b 補問判斷有沒有測試守的那次,範圍跟代碼審判定同一個", _fo_cl_ranges(lines, choice=True) == [f"{o1}..{tip}"], str(lines)[:600])
     rc, out = _fo_hook(d, f"refs/heads/feat {tip} refs/heads/feat {o1}\n", FO_PR_FAIL="1")
-    rngs = _fo_cl_ranges(_fo_log(d))
+    lines = _fo_log(d)
+    rngs = _fo_cl_ranges(lines)
+    check("②b push-range 失敗時,補問的那次也退回同一個範圍", _fo_cl_ranges(lines, choice=True) == [f"{o1}..{tip}"], str(lines)[:600])
     check("②push-range 失敗:退回 遠端舊值..頂端、講一句、不印它的錯誤文字",
           rngs == [f"{o1}..{tip}"] and "推送範圍的起點沒算出來" in out and "沒有「push-range」這個指令" not in out, f"{rngs} {out[-600:]}")
     # ③遠端舊值本機找得到:code-loop check 另收 --push-old <遠端舊值>(合併提交認合進來那一側比第一個母用;代碼審 r2 正確性 F1)
     _fo_hook(d, f"refs/heads/feat {tip} refs/heads/feat {o1}\n")
     cl = [ln.split() for ln in _fo_log(d) if ln.startswith("code-loop check") and "--security-only" not in ln]
-    check("③增量推送:code-loop check 帶 --push-old <遠端舊值>", len(cl) == 1 and "--push-old" in cl[0] and cl[0][cl[0].index("--push-old") + 1] == o1,
+    check("③增量推送:code-loop check 帶 --push-old <遠端舊值>(代碼審判定與補問判斷各一次,都要帶)", sorted("--choice-only" in c for c in cl) == [False, True]
+          and all("--push-old" in c and c[c.index("--push-old") + 1] == o1 for c in cl),
           str(cl)[:400])
     print("  ✓ t_prepush_incremental_range_unchanged")
 
@@ -185,13 +192,15 @@ def t_prepush_incremental_main_merge_start():
     mm = _fo_rev(g)
     _fo_log(d)
     rc, out = _fo_hook(d, f"refs/heads/main {mm} refs/heads/main {o_main}\n")
-    rngs = _fo_cl_ranges(_fo_log(d))
+    lines = _fo_log(d)
+    rngs = _fo_cl_ranges(lines)
+    check("①b 補問判斷有沒有測試守的那次,範圍跟代碼審判定同一個", _fo_cl_ranges(lines, choice=True) == [f"{o_main}..{mm}"], str(lines)[:600])
     check("①推 main(--no-ff 合併提交):起點仍是遠端舊值(被推的那條不算主線候選)", rngs == [f"{o_main}..{mm}"], f"{rngs} {out[-400:]}")
     rc, out = _fo_hook(d, f"refs/heads/main {mm} refs/heads/main {'1' * 40}\n")
     lines = _fo_log(d)
     empty = g("hash-object", "-t", "tree", "/dev/null").stdout.strip()
     check("②遠端舊值本機找不到:不問 push-range、照舊從空樹算", not any(x.startswith("push-range") for x in lines)
-          and _fo_cl_ranges(lines) == [f"{empty}..{mm}"], f"{[x[:60] for x in lines]}")
+          and _fo_cl_ranges(lines) == _fo_cl_ranges(lines, choice=True) == [f"{empty}..{mm}"], f"{[x[:60] for x in lines]}")
     print("  ✓ t_prepush_incremental_main_merge_start")
 
 

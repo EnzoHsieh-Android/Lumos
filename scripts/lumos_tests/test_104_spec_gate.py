@@ -70,6 +70,13 @@ def _ckp_inproc(root, fake, fn, since="2000-01-01", **patch):
     return got, out.getvalue()
 
 
+def _ckp_judge(m, rr, rng):
+    """推送前那一道跑到判完為止(不收尾、不記帳)→ 那次判定的物件:box["lines"] 是掃到的行、file_bad 是查不了的檔、probs 是沒查成的事。"""
+    run = m._ChoicePushRun(rr, rng)
+    run.judge()
+    return run
+
+
 def _ckp_repo_src(src, hits, n_extra_files=None, **kw):
     """同 _ck_repo,但 Vm.kt 的改動內容與假命中自己給(另可多帶別支改動檔 {路徑: (內容, 命中)})。→ (root, 假 ast-grep 目錄)。"""
     import json as _j
@@ -252,7 +259,7 @@ def t_codeloop_pass_choice_survived():
 
 
 def t_codeloop_pass_choice_skips():
-    """[代碼審通過前自動跑選擇點 S4、S5、S6、S8、S12] 生效日前、ast-grep 不在、沒有圖譜資料夾、detached、不是 Kotlin 專案 → 照常記通過;
+    """[代碼審通過前自動跑選擇點 S4、S5、S6、S8、S12] 生效日前、detached、不是 Kotlin 專案 → 照常記通過;ast-grep 不在、沒有圖譜資料夾 → 不記通過(跟推送前同一份判定,沒查成就擋);
     新增告警或表態那道擋下時不跑預判。"""
     tmp = Path(tempfile.mkdtemp(prefix="gctl-cpc-"))
     roots = []
@@ -263,9 +270,10 @@ def t_codeloop_pass_choice_skips():
         r = _cpc_pass(r3, f3, since="9999-12-31")
         check("S4 生效日還沒到 → rc 0、沒有新的 choice-kill 事件", r.returncode == 0 and len(_ck_gov(r3)) == n0, (r.stdout + r.stderr)[-600:])
         r = _cpc_pass(r3, f3, path="/usr/bin:/bin")
-        check("S5 ast-grep 不在 → 只提醒、rc 0", r.returncode == 0 and "ast-grep" in (r.stdout + r.stderr), (r.stdout + r.stderr)[-600:])
-        uv = _ck_gov(r3, kind="unverified")
-        check("S5 記一筆 choice-kill unverified、site 是 pass", bool(uv) and uv[-1].get("site") == "pass", str(uv)[:300])
+        check("S5 ast-grep 不在 → 不記通過、講安裝指令", r.returncode == 2 and "brew install ast-grep" in (r.stdout + r.stderr), (r.stdout + r.stderr)[-600:])
+        uv = _ck_gov(r3, kind="blocked")
+        check("S5 記一筆 choice-kill blocked、原因是沒查成·工具、site 是 pass", bool(uv) and uv[-1].get("site") == "pass"
+              and [x["reason"] for x in uv[-1]["reasons"]] == ["沒查成·工具"], str(uv)[:300])
         _cpc_git(r3, "checkout", "-q", "--detach")
         r = _cpc_pass(r3, f3)
         check("S12 detached HEAD → rc 0、印「沒有分支」", r.returncode == 0 and "沒有分支" in (r.stdout + r.stderr), (r.stdout + r.stderr)[-600:])
@@ -280,7 +288,7 @@ def t_codeloop_pass_choice_skips():
         out = r.stdout + r.stderr
         check("S12 兩個遠端、沒有 origin、沒設上游 → rc 0、講判不出哪個遠端並教設上游,不說沒有遠端",
               r.returncode == 0 and "判不出要比對哪個遠端" in out and "branch." in out and "沒有遠端" not in out, out[-600:])
-        r4, f4 = _cpc_repo(1, {}, tmp, config={"test_profile": "pytest", "test": {"run_cmd": "{python} tests/run.py {method}"}})
+        r4, f4 = _cpc_repo(1, {}, tmp, config={"test_profile": "dart", "test": {"run_cmd": "{python} tests/run.py {method}"}})
         roots += [r4, f4]
         r = _cpc_pass(r4, f4)
         check("S12 沒有 kotlin-junit 平台 → rc 0、不印選擇點字樣", r.returncode == 0 and "選擇點" not in (r.stdout + r.stderr), (r.stdout + r.stderr)[-600:])
@@ -289,7 +297,7 @@ def t_codeloop_pass_choice_skips():
         _cpc_git(r5, "rm", "-rq", _KSP_V)
         _cpc_git(r5, "commit", "-qm", "拿掉圖譜")
         r = _cpc_pass(r5, f5)
-        check("S6 沒有圖譜資料夾 → rc 0、沒有 Traceback", r.returncode == 0 and "Traceback" not in r.stderr, (r.stdout + r.stderr)[-800:])
+        check("S6 沒有圖譜資料夾 → 不記通過、講沒查成、沒有 Traceback", r.returncode == 2 and "沒查成" in (r.stdout + r.stderr) and "Traceback" not in r.stderr, (r.stdout + r.stderr)[-800:])
         m = _load_lumos_inproc()
         calls = []
         saved = (m._codeloop_pass_mech, m._codeloop_pass_choice)
@@ -472,15 +480,15 @@ def t_spec_gate_push_choice_pushed_version():
         _ckp_commit(root, msg="放行與狀態一起提交")
         r = _ckp_push(root, fake)
         check("S19 ★對照★ 放行提交進 B → 那一行不擋", "缺紀錄" not in r.stdout, r.stdout[-800:])
-        got, _o = _ckp_inproc(root, fake, lambda mm: mm._choice_push_waivers(Path(root), _lens_sha(root, "HEAD~1")))
-        check("S19 放行檔讀被推版本:B 之前的版本沒有放行檔 → 沒放行", got == (set(), None), str(got))
+        got, _o = _ckp_inproc(root, fake, lambda mm: mm._choice_waivers_at(Path(root), _lens_sha(root, "HEAD~1")))
+        check("S19 放行檔讀被推版本:B 之前的版本沒有放行檔 → 沒放行", got == ({}, None), str(got))
     finally:
         _ck_cleanup(root, fake)
 
 
 def t_spec_gate_push_choice_unverifiable():
-    """[改動選擇點 S20] 掃描逾時、檔讀不了、讀帳時限用完 → 只提醒並記 unverified;B 版治理帳不在或 git 讀帳回錯 → 擋;守的測試 30 支與 100 支時
-    choice-kill 與 run 事件不超過 4096 位元組。判準來源:計劃預期值表 S20 四列。翻紅釘:算不出來照擋 → 前三條紅;帳不在放行 → 帳不在那條紅。"""
+    """[改動選擇點 S20] 掃描失敗、檔讀不了、讀帳時限用完 → 擋、講沒查成(原本只提醒,Projects/選擇點沒查成就不放行_計劃 推翻);B 版治理帳不在或 git 讀帳回錯 → 擋;守的測試 30 支與 100 支時
+    choice-kill 與 run 事件不超過 4096 位元組。判準來源:計劃預期值表 S20 四列。翻紅釘:算不出來只提醒 → 前三條紅;帳不在放行 → 帳不在那條紅。"""
     import json as _j
     from collections import Counter
     root, fake = _ck_repo(1, {})
@@ -496,17 +504,29 @@ def t_spec_gate_push_choice_unverifiable():
         def boom(*_a, **_k):
             raise m._ChoiceUnverifiable("ast-grep 掃描超過 30 秒")
         _ckp_commit(root, [])
-        n0 = len(_ck_gov(root, kind="unverified"))
+
+        def last_reasons():
+            evs = _ck_gov(root, kind="blocked")
+            return [x["reason"] for x in evs[-1]["reasons"]] if evs else []
+        real_scan = m._choice_scan
+
+        def boom_real(rr, texts, *a, **k):
+            if any(str(x).startswith("lumos-sample") for x in texts):
+                return real_scan(rr, texts, *a, **k)
+            raise m._ChoiceUnverifiable("ast-grep 掃描超過 30 秒")
+        rc, out = _ckp_inproc(root, fake, push, _choice_scan=boom_real)
+        check("S20 樣本掃得過、掃使用者的檔失敗 → 擋、帳上原因是環境", rc == 1 and "ast-grep 掃描超過 30 秒" in out and last_reasons() == ["沒查成·環境"],
+              f"{last_reasons()} {out[-600:]}")
         rc, out = _ckp_inproc(root, fake, push, _choice_scan=boom)
-        check("S20 掃描超過 _KT_SIT_BUDGET → 不擋、提醒、記 unverified", rc == 0 and "算不出來" in out and len(_ck_gov(root, kind="unverified")) == n0 + 1,
-              out[-600:])
+        check("S20 連對照樣本都掃不了 → 擋、講沒查成、帳上原因是工具", rc == 1 and "ast-grep 掃描超過 30 秒" in out and "沒查成" in out and last_reasons() == ["沒查成·工具"],
+              f"{last_reasons()} {out[-600:]}")
 
         def unread(*_a, **_k):
             raise m._KtSitUnverifiable("git 讀不到被推版本的檔")
         rc, out = _ckp_inproc(root, fake, push, _kt_sit_read_many=unread)
-        check("S20 檔讀不了 → 不擋、提醒、記 unverified", rc == 0 and "算不出來" in out and len(_ck_gov(root, kind="unverified")) == n0 + 2, out[-600:])
+        check("S20 檔讀不了 → 擋、講沒查成·環境", rc == 1 and "沒查成·環境" in out and "git 讀不到被推版本的檔" in out, out[-600:])
         rc, out = _ckp_inproc(root, fake, push, _CHOICE_GOV_BUDGET=0.0)
-        check("S20 讀帳時限用完 → 不擋、提醒、記 unverified", rc == 0 and "超過" in out and len(_ck_gov(root, kind="unverified")) == n0 + 3, out[-600:])
+        check("S20 讀帳時限用完 → 擋、講沒查成·環境、超過時限", rc == 1 and "沒查成·環境" in out and "超過" in out, out[-600:])
         rc, out = _ckp_inproc(root, fake, push, _gov_rows_at=lambda *_a, **_k: ("unreadable", Counter()))
         check("S20 git 讀帳回錯(時限內)→ 擋、reason 帳讀不了", rc == 1 and "帳讀不了" in out, out[-600:])
         rc, out = _ckp_inproc(root, fake, push)
@@ -531,7 +551,7 @@ def t_spec_gate_push_choice_unverifiable():
 
 
 def t_spec_gate_push_choice_guard_cache():
-    """[代碼審 code-改動選擇點 r4 b1 g1] 推送前那一圈的碰到的計劃只算一次:判要不要求時(_choice_push_scan)算過,後面 _choice_guard 拿同一份快取
+    """[代碼審 code-改動選擇點 r4 b1 g1] 推送前那一圈的碰到的計劃只算一次:判要不要求時算過,後面 _choice_guard 拿同一份快取
     命中、不再重算(拿掉時限底線後就靠這個不吃第二份時限)。輸入:一行缺紀錄的選擇點、帳在 → 走到 _choice_guard 才判「缺紀錄」。
     預期:整圈 _kt_sit_spec_names_calc 只被呼叫 1 次、照常擋下缺紀錄。翻紅釘:_choice_push_round 傳給 _choice_guard 的 cache=cache 拿掉 → 2 次,紅。"""
     root, fake = _ck_repo(1, {})
@@ -545,7 +565,7 @@ def t_spec_gate_push_choice_guard_cache():
             return orig(*a, **k)
 
         def push(mm):
-            return mm._choice_push_round(mm.Env(Path(root) / _KSP_V), Path(root).resolve(), "main..HEAD")
+            return mm._choice_push_round(Path(root).resolve(), "main..HEAD")
         bad, out = _ckp_inproc(root, fake, push, _kt_sit_spec_names_calc=spy)
         check("r4 g1 ★前置★ 走到守的測試那一步:擋下缺紀錄 1 行", len(bad) == 1 and "缺紀錄 1 行" in str(bad[0]), f"{bad!r}\n{out[-600:]}")
         check("r4 g1 推送前那一圈碰到的計劃只算 1 次(_choice_guard 命中判要不要求時的快取)", len(calls) == 1, f"calls={calls}")
@@ -609,13 +629,13 @@ def t_choice_kill_platform_key():
         (v / "Projects").mkdir(parents=True)
         (v / "Projects" / "選擇_計劃.md").write_text(_CK_PLAN.format(status="done", clauses="- [S1] 當開頁,系統 應 顯示 [test:app:sameName]\n"), encoding="utf-8")
         split = {"app": {}, "lib": {}}
-        bound = m._choice_bound_names(m.Env(v), split, "app")
+        bound = m._choice_bound_names(m._choice_plan_refs(m.Env(v), split, "app"), "app", lambda p, n: True)
         def disp(kt):
             return m._choice_disposition([{"verdict": "killed", "killing_test": kt}], False, bound)
         check("平台:兩平台同名、只有 app 那支被綁 → app:sameName 有效、lib:sameName 過期", disp("app:sameName") == "killed" and disp("lib:sameName") == "stale",
               str(bound))
         check("平台:舊紀錄沒有前綴 → 當成預設平台(app)", disp("sameName") == "killed", str(bound))
-        bound2 = m._choice_bound_names(m.Env(v), split, "lib")
+        bound2 = m._choice_bound_names(m._choice_plan_refs(m.Env(v), split, "lib"), "lib", lambda p, n: True)
         check("平台:★對照★ 預設平台換成 lib → 沒前綴的舊紀錄算 lib、過期", m._choice_disposition([{"verdict": "killed", "killing_test": "sameName"}], False, bound2)
               == "stale", str(bound2))
     finally:
@@ -839,7 +859,7 @@ def t_choice_points_str_concat_chain():
 
 def t_choice_scan_per_file():
     """[代碼審 code-改動選擇點 r1 G5 r1 b12 c14 r2] 按檔分開掃:一支檔算不出來只標那支,其他檔照判(choice-points 照列、rc 3;推送前其他檔照擋、
-    那支記 unverified 提醒);C-18 規則不把外層陳述清單塞進每個命中(1500 條呼叫的函式不再讓輸出超過上限);乾節點與 ERROR 比對只對改到行的命中做、
+    那支擋「沒查成·單一檔」);C-18 規則不把外層陳述清單塞進每個命中(1500 條呼叫的函式不再讓輸出超過上限);乾節點與 ERROR 比對只對改到行的命中做、
     用排序區間判(大檔不是平方時間)。判準來源:資源席與邊界席的輸入(1500 條呼叫、4000 行 ERROR)與席位寫的預期(只有那一支檔略過)。
     翻紅釘:整批一次掃 → 「好的那支照列」與推送「照擋」紅;C-18 改回 inside statements → 真 ast-grep 1500 條那條紅;區間判法寫錯 → 對照暴力法那條紅。"""
     import random as _rnd
@@ -857,7 +877,7 @@ def t_choice_scan_per_file():
         check("G5 其他檔照列(好的那支那一行有壞法)", f"{_CHOICE_MAIN}:5" in r.stdout and "有壞法的行 1" in r.stdout, r.stdout[-500:])
     finally:
         _ck_cleanup(root, fake)
-    # 推送前那一道:算不出來的那支只提醒、記 unverified;其他檔照常判擋
+    # 推送前那一道:算不出來的那支點名、擋;其他檔照常判
     root, fake = _ckp_repo_src(good_src, good_hits, n_extra_files={other: (bad_src, [])})
     _ck_cleanup(fake)
     fake = _choice_fake_sg({good_src: good_hits}, bad=[bad_src])
@@ -865,8 +885,8 @@ def t_choice_scan_per_file():
         _ckp_commit(root, [])
         r = _ckp_push(root, fake)
         check("G5 推送:好的那支沒紀錄 → 照擋缺紀錄", r.returncode == 1 and _ckp_block_lines(r.stdout, "缺紀錄") == 1, f"rc={r.returncode}\n{r.stdout[-800:]}")
-        uv = _ck_gov(root, kind="unverified")
-        check("G5 推送:算不出來的那支 → 提醒、記一筆 unverified", "有檔算不出來" in r.stdout and other in r.stdout and len(uv) == 1, r.stdout[-800:])
+        why = [x["reason"] for x in _ck_gov(root, kind="blocked")[-1]["reasons"]]
+        check("G5 推送:算不出來的那支 → 點名、擋沒查成·單一檔", "沒查成·單一檔" in r.stdout and other in r.stdout and why == ["缺紀錄", "沒查成·單一檔"], f"{why} {r.stdout[-800:]}")
     finally:
         _ck_cleanup(root, fake)
     # 排序區間判法 vs 暴力法(隨機區間)
@@ -1169,9 +1189,9 @@ def t_gov_stats_choice_dedup():
         shutil.rmtree(root, ignore_errors=True)
     m = _load_lumos_inproc()
     wv = {"abc": {"origin": "ai"}, "kt-situation:0123456789abcdef": {"origin": "ai"}, "choice:app/A.kt:0123456789abcdef": {"origin": "ai"}}
-    lint, sit, choice, _secret, _contract = m._lint_waivers_split(wv)      # 第四份是秘密掃描的放行(secret: 開頭)、第五份是介面契約(contract:),這裡都沒有
+    lint, sit, choice, *rest = m._lint_waivers_split(wv)      # 後三份是秘密掃描(secret:)、介面契約(contract:)、查不了的檔(choice-file:),這裡都沒有
     check("G11 放行檔三分:新增告警、情境段、選擇點各一", (list(lint), list(sit), list(choice)) == (["abc"], ["kt-situation:0123456789abcdef"],
-                                                                                            ["choice:app/A.kt:0123456789abcdef"]), str((lint, sit, choice)))
+                                                                                            ["choice:app/A.kt:0123456789abcdef"]) and rest == [{}, {}, {}], str((lint, sit, choice, rest)))
     tmp = Path(tempfile.mkdtemp(prefix="gctl-ckwv-"))
     try:
         (tmp / ".lumos").mkdir()

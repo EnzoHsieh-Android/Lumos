@@ -64,6 +64,12 @@ def _choice_hit(src, rule, node, occ=0, mv=None):
     return {"rule": rule, "s": s, "e": e, "line": b.count(b"\n", 0, s) + 1, "end_line": b.count(b"\n", 0, e) + 1, "mv": mvs}
 
 
+def _choice_sample_hits():
+    """語言表三個語言的對照樣本 → {內容: [假命中]}(推送前先單獨掃它,命中了才算工具能用;Projects/選擇點沒查成就不放行_計劃〈對照樣本〉)。"""
+    rows = {x: r for x, r in _load_lumos_inproc()._CHOICE_LANGS.items() if r.get("sample")}
+    return {r["sample"]: [_choice_hit(r["sample"], r["row_prefix"] + "1", "a < b", mv={"A": "a", "B": "b"})] for r in rows.values()}
+
+
 def _choice_fake_sg(src_hits, rc=0, bad=()):
     """假的 ast-grep:目錄裡一支可執行的 ast-grep(加 git 的連結),PATH 指這裡就只找得到它。--version 印 0.51.2;scan 照被掃的檔(或目錄裡每支 .kt)
     內容的 sha256 吐固定命中(src_hits={內容: [假命中…]},位移就是假命中算好的位元組),rc 照給的值;bad 裡的內容被掃到時什麼都不印、回 2
@@ -74,6 +80,8 @@ def _choice_fake_sg(src_hits, rc=0, bad=()):
     import shutil as _sh
     d = Path(tempfile.mkdtemp(prefix="gctl-fakesg-"))
     table = {_hl.sha256(src.encode("utf-8")).hexdigest(): hits for src, hits in src_hits.items()}
+    for src, hits in _choice_sample_hits().items():
+        table.setdefault(_hl.sha256(src.encode("utf-8")).hexdigest(), hits)
     table["bad"] = [_hl.sha256(src.encode("utf-8")).hexdigest() for src in bad]
     (d / "hits.json").write_text(_j.dumps(table), encoding="utf-8")
     (d / "ast-grep").write_text(
@@ -410,7 +418,7 @@ def t_choice_no_ast_grep():
 
 def t_choice_table_missing():
     """[改動選擇點 S23] 型錄缺檔只提醒不擋(choice-points rc 0);型錄在但缺〈選擇點表〉或〈乾節點規則〉、表壞、或規則檔與列號對不上 → rc 2
-    並指出哪一列;規則包自檢(check.py)同一套讀表、樣本命中該命中的,沒裝 ast-grep 報「沒檢查到」;推送前那一道缺檔只提醒、缺節擋(第三段,_ckp_table_missing_push)。
+    並指出哪一列;規則包自檢(check.py)同一套讀表、樣本命中該命中的,沒裝 ast-grep 報「沒檢查到」;推送前那一道缺檔、缺節都擋(第三段,_ckp_table_missing_push)。
     判準來源:計劃預期值表 S23 三列。翻紅釘:缺檔當表壞 → rc 0 那條紅;不核規則檔 → C-3 那條紅;樣本不核 MISS → 改壞樣本那條紅。"""
     import shutil as _sh
     real = (Path(GRAPHCTL).resolve().parents[1] / _KTCAT_REL).read_text(encoding="utf-8")

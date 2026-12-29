@@ -1115,12 +1115,12 @@ def t_spec_gate_push_choice_catalog_change():
         v = tmp / "v"
         (v / "Projects").mkdir(parents=True)
         (v / "Projects" / "選擇_計劃.md").write_text(_CK_PLAN.format(status="done", clauses=_CK_CLAUSES), encoding="utf-8")
-        bound = m._choice_bound_names(m.Env(v), {}, None)
+        bound = m._choice_bound_names(m._choice_plan_refs(m.Env(v), {}, "k"), "k", lambda p, n: True)
         check("S24 計劃改成 done、killing_test 仍被那份計劃的條款綁著 → 不算過期", m._choice_disposition(idx[(_CHOICE_MAIN, ev["fp"])], False, bound) == "killed",
               str(bound))
         (v / "Projects" / "選擇_計劃.md").write_text(_CK_PLAN.format(status="done", clauses="- [S2] 當沒有結果,系統 應 顯示空狀態 [test:bravoCase]\n"),
                                                     encoding="utf-8")
-        bound = m._choice_bound_names(m.Env(v), {}, None)
+        bound = m._choice_bound_names(m._choice_plan_refs(m.Env(v), {}, "k"), "k", lambda p, n: True)
         check("S24 ★對照★ 條款不再綁 alphaCase → 過期", m._choice_disposition(idx[(_CHOICE_MAIN, ev["fp"])], False, bound) == "stale", str(bound))
     finally:
         _ck_cleanup(tmp)
