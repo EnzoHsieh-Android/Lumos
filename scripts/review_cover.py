@@ -17,6 +17,7 @@ import time
 HEADER = b"# lumos-freeze v1 "
 _HEADER_RE = re.compile(rb"# lumos-freeze v1 base=(-|[0-9a-f]{40,64}(?:,[0-9a-f]{40,64})*) from=(-|[0-9a-f]{40,64}) head=([0-9a-f]{40,64})"
                         rb"(?: part=([0-9]{1,6})/([0-9]{1,6}) lines=([0-9]{1,9}))?")
+_DIFF_TOP = re.compile(rb"(?m)^(?:diff --git |--- .*\n\+\+\+ .*\n@@ )")      # 差異檔的開頭;有的手打材料沒有 diff --git 那行
 BLOB_MAX = 1 << 20              # git 當成二進位的檔,超過這個大小就只列檔名;程式檔例外,見 _opaque
 BATCH_BYTES = 32 << 20          # 判是不是文字時,一批最多讀進記憶體的量;比它還大的程式檔也不讀
 SPLIT_MIN, SPLIT_SAY = 200, 1800
@@ -48,6 +49,21 @@ def parse(material):
     base, frm, head = (x.decode() for x in m.group(1, 2, 3))
     part = tuple(int(x) for x in m.group(4, 5, 6)) if m.group(4) else None
     return ([] if base == "-" else base.split(",")), (None if frm == "-" else frm), head, part
+
+
+def hand_made(path, raw):
+    """認得出是手打的材料:一份差異檔(前面可以有說明),或 .md 文件。空的、夾空字元、像工具寫的卻讀不懂、認不出是什麼的都不算,不知道當時看的是什麼。
+    只給過渡用,過渡拿掉就一起拿掉。"""
+    if b"\0" in raw or re.search(rb"(?m)^# lumos-f", raw):
+        return False
+    diff = _DIFF_TOP.search(raw)
+    top = raw[:diff.start()] if diff else raw
+    first = top.lstrip(b"\xef\xbb\xbf \t\r\n").split(b"\n", 1)[0].rstrip()
+    if first and HEADER.startswith(first):
+        return False
+    if diff:
+        return not re.search(rb"lumos-f|base=|from=|head=", top)
+    return path.endswith(".md") and first.startswith((b"#", b"---"))
 
 
 def split(material, lines):
@@ -495,11 +511,10 @@ class Judge:
         self.landed = bool(self.mains) and any(tree.ancestor(self.head, m) for m in self.mains)
 
     def no_header(self):
-        """確認沒有一輪用過新材料,才給過渡。要有正面證據:帳上記的每一份材料都讀得到、內容沒變、看得出是手打的;或那一筆根本沒記材料。
-        記了卻讀不到、是空的、第一行像工具寫的卻解不開,都不知道當時看的是什麼,不給。"""
+        """確認沒有一輪用過新材料,才給過渡。要有正面證據:帳上記的每一份材料都讀得到、內容沒變、認得出是手打的;或那一筆根本沒記材料。"""
         def by_hand(path, sha):
             state, raw = self.tree.host.read(path, sha)
-            return state == "ok" and bool(raw.strip()) and HEADER.split()[1] not in raw[:200]
+            return state == "ok" and hand_made(path, raw)
         return all(r["why"] != "mixed" and all(by_hand(*m) for m in r["mats"]) for r in self.rounds)
 
     def load(self, i):
@@ -512,7 +527,7 @@ class Judge:
                 state, raw = self.tree.host.read(r["path"], r["sha"])
                 head = parse(raw) if state == "ok" else None
                 self._mat[i] = ((None, "changed" if state == "mismatch" else "missing") if state != "ok"
-                                else (raw, head) if head and not head[3] else (None, "part" if head else "no-header"))
+                                else (raw, head) if head and not head[3] else (None, "part" if head else "no-header" if hand_made(r["path"], raw) else "odd"))
         return self._mat[i]
 
     def complete(self, i, raw, role):
@@ -692,6 +707,7 @@ STOP_SAY = {      # 判不出、補看也解不了:(哪裡出事, 怎麼修)
 REDO_SAY = {      # 判不出,重凍整份補看一輪就解得了
     "none": "還沒有任何一輪審查",
     "no-header": "材料不是用 lumos code-loop freeze 凍的,看不出審的是哪一版",
+    "odd": "材料看不懂:是空的、夾了空字元,或認不出是差異檔、文件還是工具凍的,不知道當時給審查員看的是什麼",
     "missing": "審查紀錄沒帶材料,或材料檔已經讀不到",
     "changed": "材料檔的內容跟記帳時不一樣了",
     "mixed": "同一輪的席位記了不同的材料",

@@ -2055,7 +2055,8 @@ def t_cover_no_ledger_either_folder():
 
 
 # 審過的內容放不放行的窮舉表:只列「准放行」的格子,沒列到的一律要擋(總規則:放行要有正面證據)。
-_COV_MATS = ("舊格式", "新格式", "帳上沒記", "沒取出", "被刪掉", "內容壞掉", "讀到一半", "記的時候第一行就壞", "第一行是不認得的版本", "記的時候就是空的")
+_COV_MATS = ("舊格式", "新格式", "帳上沒記", "沒取出", "被刪掉", "內容壞掉", "讀到一半", "記的時候第一行就壞", "第一行是不認得的版本", "記的時候就是空的",
+             "工具寫的前面多了一大段", "第一行只剩前幾個字", "記的時候夾了空字元", "記的時候整份看不懂")
 _COV_WHEN = {"過渡期內": (-1, -3), "過渡已過": (-8, -9), "生效後才開始": (-1, -0.5)}      # 生效日、迴圈開始:離現在幾天
 
 
@@ -2078,6 +2079,8 @@ def _cov_table_put(c, rows, mat, start):
     """把帳列與材料檔弄成這一格的樣子 → (帳列, 還原用的 {檔: 內容})。"""
     import hashlib as _h
     rows = [dict(r, ts=_cov_iso(start)) for r in rows]
+    if mat in ("新格式", "舊格式"):
+        return rows, {}
     p = c.root / rows[0]["spec_path"]
     raw, keep = p.read_bytes(), {p: p.read_bytes()}
     if mat == "帳上沒記":
@@ -2090,9 +2093,11 @@ def _cov_table_put(c, rows, mat, start):
         p.write_bytes(b"#" + raw)
     elif mat == "讀到一半":
         p.write_bytes(raw[:len(raw) // 2])
-    elif mat in ("記的時候第一行就壞", "第一行是不認得的版本", "記的時候就是空的"):
-        head = {"記的時候第一行就壞": b"# lumos-freeze v1 base=", "第一行是不認得的版本": b"# lumos-freeze v9 at=x\n"}.get(mat)
-        bad = head + raw.split(b"\n", 1)[1] if head else b""
+    else:
+        body = raw[raw.index(b"diff --git "):]
+        bad = {"記的時候第一行就壞": b"# lumos-freeze v1 base=" + body, "第一行是不認得的版本": b"# lumos-freeze v9 at=x\n" + body, "記的時候就是空的": b"",
+               "工具寫的前面多了一大段": "這是給審查員的說明\n".encode() * 20 + b"# lumos-freeze v1 base=- from=- head=" + b"a" * 40 + b"\n" + body,
+               "第一行只剩前幾個字": b"# lumos-fr", "記的時候夾了空字元": body + b"\0" * 9, "記的時候整份看不懂": "看過了\n".encode()}[mat]
         p.write_bytes(bad)
         rows = [dict(r, **{k: _h.sha256(bad).hexdigest() for k in ("snapshot_sha256", "reviewed_sha256", "result_sha256")}) for r in rows]
     return rows, keep
@@ -2166,14 +2171,13 @@ def t_cover_table_unedited_high():
     _cov_table_run("high", False)
 
 
-@_cov_on
-def t_cover_table_two_rounds():
-    """[S47] 兩輪、同一輪兩份材料:有一份不是「舊格式讀得到」或「帳上沒記」,整個迴圈就沒有過渡。"""
+def _cov_table_pairs(part, extra=None):
+    """兩輪的材料狀況兩兩配對,照第一輪的狀況分三份跑(一支跑完太慢);有一份不是「舊格式讀得到」或「帳上沒記」,整個迴圈就沒有過渡。"""
     c = _Cov()
     old, new = c.look(header=False), c.look()
     r_old, r_new = [r for r in c.rows if r["round"] == "r1"], [r for r in c.rows if r["round"] == "r2"]
     c.edit()
-    for a in _COV_MATS:
+    for a in _COV_MATS[part::3]:
         for b in _COV_MATS:
             first, k1 = _cov_table_put(c, r_new if a == "新格式" else r_old, a, -3)
             p2 = "r2b.patch"
@@ -2187,6 +2191,29 @@ def t_cover_table_two_rounds():
                 p.write_bytes(raw)
             may = {a, b} <= {"舊格式", "帳上沒記"}
             check(f"S47 兩輪 {a}、{b} → {'放' if may else '擋'}", ok == may, f"{fr['verdict']} {fr['why']}")
+    if extra:
+        extra(c, old, r_old, r_new)
+
+
+@_cov_on
+def t_cover_table_two_rounds_a():
+    """[S47] 兩輪配對的第一份。"""
+    _cov_table_pairs(0)
+
+
+@_cov_on
+def t_cover_table_two_rounds_b():
+    """[S47] 兩輪配對的第二份。"""
+    _cov_table_pairs(1)
+
+
+@_cov_on
+def t_cover_table_two_rounds_c():
+    """[S47] 兩輪配對的第三份,加上同一輪記了兩份材料、材料欄格式不對。"""
+    _cov_table_pairs(2, _cov_table_same_round)
+
+
+def _cov_table_same_round(c, old, r_old, r_new):
     rows = [dict(r, ts=_cov_iso(-3)) for r in r_old]
     odd = dict(rows[0], auditor="通才-sonnet", spec_path=None, reviewed_sha256=None, snapshot_path=r_new[0]["snapshot_path"], snapshot_sha256=r_new[0]["snapshot_sha256"])
     ok, fr = _cov_table_ask(c, c.loop, [*rows, odd], -1)
@@ -2203,10 +2230,45 @@ def t_cover_table_two_rounds():
         check(f"S47 有一席的材料{name} → 擋", not ok, f"{fr['verdict']} {fr['why']}")
 
 
+@_cov_on
+def t_cover_hand_made_kinds():
+    """[S47] 過渡期內:真正手打的各種寫法照舊放;壞到看不出是什麼的一律擋,訊息講明材料看不懂。記帳時兩種也分得開。
+    翻紅釘:只看「有沒有工具的字樣」→ 看不懂那幾種紅;只收 diff --git 開頭的 → 文件與沒有檔頭的差異紅。"""
+    c = _Cov()
+    old = c.look(header=False, ts=_cov_iso(-3))
+    raw = old.read_bytes()
+    full = subprocess.run(["git", "-C", str(c.root), "diff", "--full-index", "main...HEAD"], capture_output=True).stdout
+    c.edit()
+    c.c("改了")
+    good = {"git diff": raw, "git diff --full-index": full, "前面寫了說明": "# 說明:只看這一段\n\n".encode() + raw, "沒有 diff --git 那行": raw[raw.index(b"--- a/"):],
+            "手切的包,最後一段沒切完": raw[:-20], "舊編碼的內容": raw + "+中文\n".encode("big5"), "Windows 換行": raw.replace(b"\n", b"\r\n"),
+            "計劃筆記": "---\ntype: project\n---\n# 計劃\n講到 `# lumos-freeze v1` 這一行\n".encode(), "設計文件": "# 設計\n內容\n".encode()}
+    bad = {"空的": b"", "只有空白": b" \n\n", "整份是空字元": b"\0" * 64, "差異檔夾空字元": raw + b"\0", "一句話": "看過了\n".encode(), "JSON": b'{"a": 1}\n',
+           "工具寫的只剩前幾個字": b"# lumos-fr", "工具寫的只剩前幾個字.md": b"# lumos-fr", "工具寫的前面加說明.md": b"# x\n" + b"y\n" * 200 + b"# lumos-freeze v1 base=- from=- head=" + b"a" * 40 + b"\n" + raw,
+           "工具那一行壞了幾個字": b"# lumXs-freeze v1 base=- from=- head=" + b"a" * 40 + b"\n" + raw, "一句話.md": "看過了\n".encode(), "工具寫的只剩更前面幾個字.md": b"# lum",
+           "手打的後面接了工具寫的": raw + b"# lumos-freeze v1 base=- from=- head=" + b"a" * 40 + b"\n" + raw, "工具那一行在文件中間.md": b"# x\n" + b"# lumos-freeze v1 base=\n"}
+    import hashlib as _h
+    for i, (name, body) in enumerate([*good.items(), *bad.items()]):
+        doc = name.endswith(".md") or name in ("計劃筆記", "設計文件")
+        rel = f"governance/review-reports/{c.loop}/h{i}{'.md' if doc else '.patch'}"
+        c.w(rel, body)
+        rows = [dict(r, spec_path=rel, snapshot_path=rel, **{k: _h.sha256(body).hexdigest() for k in ("snapshot_sha256", "reviewed_sha256", "result_sha256")}) for r in c.rows]
+        ok, fr = _cov_table_ask(c, c.loop, rows, -1)
+        if name in good:
+            check(f"S47 真正手打的:{name} → 過渡期內照放", ok and fr["grace"], f"{fr['verdict']} {fr['why']}")
+        else:
+            say = c.m._review_cover_module().unseen_say(fr["cover"], str)[0] if fr.get("cover") else ""
+            check(f"S47 看不懂的材料:{name} → 擋,講明材料看不懂", not ok and "看不懂" in say, f"{fr['verdict']} {fr['why']} {say}")
+        with _cov_env(LUMOS_REVIEW_COVER_SINCE=_cov_iso(-1)):
+            err, notes = c.m._review_cover_record_block(c.root, c.loop, dict(c.rows[0], round="r2", reviewed_sha256=_h.sha256(body).hexdigest()), c.rows, str(c.root / rel), None)
+        check(f"S47 記帳:{name} → {'收下並提醒' if name in good else '拒收'}", (err is None and bool(notes)) if name in good else (err is not None and "看不懂" in str(notes)), f"{err} {notes}"[:300])
+
+
 def _cov_table_flow(tier):
     """挑幾格走完整的記通過:結論跟窮舉表一樣,接線沒斷。沒取出的由入口先補回來,所以結論跟放在磁碟上時相同。"""
     for mat, header, edited, may in (("舊格式", False, True, True), ("帳上沒記", False, True, True), ("被刪掉", True, True, False), ("被刪掉", False, True, False),
-                                     ("沒取出", True, True, False), ("沒取出", False, True, True), ("內容壞掉", False, True, False), ("新格式", True, False, True)):
+                                     ("沒取出", True, True, False), ("沒取出", False, True, True), ("內容壞掉", False, True, False), ("新格式", True, False, True),
+                                     ("工具寫的前面多了一大段", True, True, False), ("記的時候夾了空字元", False, True, False)):
         c = _Cov(tier)
         c.look(header=header, ts=_cov_iso(-3))
         if mat not in ("被刪掉", "沒取出"):
