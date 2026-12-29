@@ -1,0 +1,119 @@
+"""改前改後的時間與逾時(本案 S8)。用法:python3.14 measure-time.py.txt <repo> <舊提交> <single|lens|spec> [次數或範圍數]
+  single 同一批單支與多支查詢,新舊交錯各跑幾次(預設 7),列中位、最快、最慢
+  lens   派審查員附筆記:主線最近 N 個合併範圍(預設 20,--first-parent 去重),關快取、三個同時跑、上限 42 秒(掛鉤註冊的 60 秒乘 0.7),新舊緊接著跑;
+         逾時收掉整個程序群組,算中位時那次用 42 秒計
+  spec   設計審附筆記:最近改過的 N 份計劃(預設 10),一份一份跑,上限同上
+"""
+import json, os, signal, statistics as st, subprocess, sys, tempfile, time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+LIMIT = 42.0
+repo, old_sha, what = Path(sys.argv[1]).resolve(), sys.argv[2], sys.argv[3]
+num = int(sys.argv[4]) if len(sys.argv) > 4 else {"single": 7, "lens": 20, "spec": 10}[what]
+tmp = Path(tempfile.mkdtemp(prefix="measure-old-new-"))
+git = lambda *a: subprocess.run(["git", "-C", str(repo), "-c", "core.quotePath=false", *a], capture_output=True, check=True).stdout.decode("utf-8", "replace")
+subprocess.run(["tar", "-x", "-C", str(tmp)], input=subprocess.run(["git", "-C", str(repo), "archive", old_sha, "scripts"], capture_output=True, check=True).stdout, check=True)
+SIDES = {"舊": tmp / "scripts" / "lumos", "新": repo / "scripts" / "lumos"}
+env = {**os.environ, "LUMOS_DISPATCH_LENS_NO_CACHE": "1"}
+
+
+def go(which, *a, stdin=None, limit=LIMIT):
+    """→ (秒, 逾時了沒, 離開碼, 輸出)"""
+    t = time.monotonic()
+    p = subprocess.Popen([sys.executable, str(SIDES[which]), *a], cwd=repo, env=env, start_new_session=True, text=True,
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        out, _ = p.communicate(stdin or "", timeout=limit)
+        return time.monotonic() - t, False, p.returncode, out
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.communicate()
+        return limit, True, None, ""
+
+
+def notes(row):
+    """這次附了幾篇、略過幾支(只看時間的話,什麼都沒查到的版本會量成變快)。讀不出來是 None。"""
+    try:
+        d = json.loads(row[3].strip().splitlines()[-1])
+        return d["pinned"], len(d.get("skipped_files") or [])
+    except (ValueError, IndexError, KeyError, TypeError):
+        return None
+
+
+def results(row):
+    """單支或多支查詢每一支查到幾篇;有一支沒查成(離開碼非 0、讀不懂)就是 None。"""
+    try:
+        rows = [json.loads(x) for x in row[3].strip().splitlines()]
+        rows = [r if "rc" in r else {"rc": row[2], "result": r} for r in rows]
+        return None if any(r["rc"] != 0 for r in rows) else [len(r["result"]["results"]) for r in rows]
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def line(name, rows):
+    s = [r[0] for r in rows]
+    print(f"  {name}:{len(rows)} 次,逾時 {sum(r[1] for r in rows)},中位 {st.median(s):.1f} 秒,最快 {min(s):.1f},最慢 {max(s):.1f},離開碼非 0 的 {sum(1 for r in rows if r[2] not in (0, None))}")
+
+
+print(f"{what};舊 {git('rev-parse', '--short', old_sha).strip()};開跑負載 {os.getloadavg()[0]:.0f}")
+if what == "single":
+    one = lambda f: ["impact", "--file", f, "--repo", str(repo), "--ranked", "--json", "--stdin-payload"]
+    q = {"query": "推筆記 逾時 冷卻 標記"}
+    five = ["scripts/lumos", "scripts/merge_pr.py", "scripts/cloud_run.py", "scripts/hooks/claude/impact-hook.py", "scripts/hooks/claude/stop-lint-hook.py"]
+    cases = [("一般檔", ["scripts/merge_pr.py"]), ("主程式檔", ["scripts/lumos"]), ("五支檔(舊:逐支開;新:一個程序)", five)]
+    bad = 0
+    for name, fs in cases:
+        cnt = {"舊": set(), "新": set()}
+        got = {"舊": [], "新": []}
+        for _ in range(num):
+            t = [go("舊", *one(f), stdin=json.dumps(q), limit=300) for f in fs]
+            old = [results(x) for x in t]
+            got["舊"].append((sum(x[0] for x in t), False, max(x[2] if x[2] is not None else 9 for x in t)))
+            cnt["舊"].add(None if None in old else tuple(n for x in old for n in x))
+            got["新"].append(go("新", *one(fs[0]), stdin=json.dumps(q), limit=300) if len(fs) == 1 else
+                            go("新", "impact", "--files-stdin", "--repo", str(repo), "--ranked", "--json", stdin=json.dumps({"files": [{"file": f, "payload": q} for f in fs]}), limit=300))
+            new = results(got["新"][-1])
+            cnt["新"].add(None if new is None else tuple(new))
+        print(name)
+        for w in ("舊", "新"):
+            line(w, got[w])
+        same = cnt["舊"] == cnt["新"] and len(cnt["新"]) == 1 and None not in cnt["新"] and len(next(iter(cnt["新"]))) == len(fs) and all(next(iter(cnt["新"])))
+        bad += not same
+        print(f"  每一支查到的篇數:舊 {cnt['舊']}、新 {cnt['新']}" + ("" if same else "  ★這次量測無效:有的沒查成、沒查到,或兩邊不一樣★"))
+else:
+    if what == "lens":
+        rngs, seen = [], set()
+        for m in git("log", "--first-parent", "--merges", "--format=%H", "-200", old_sha).split():
+            base = git("merge-base", f"{m}^1", f"{m}^2").strip()
+            tip = git("rev-parse", f"{m}^2").strip()
+            if base != tip and (base, tip) not in seen:
+                seen.add((base, tip)); rngs.append([f"{base}..{tip}"])
+            if len(rngs) == num:
+                break
+        par = 3
+    else:
+        plans = [p for p in dict.fromkeys(git("log", "--format=", "--name-only", "-400", old_sha, "--", "docs/lumos-toolchain-knowledge/Projects").split("\n")) if p.endswith("_計劃.md") and (repo / p).is_file()]
+        rngs, par = [["--spec", p] for p in plans[:num]], 1
+    def pair(i):
+        order = ("舊", "新") if i % 2 else ("新", "舊")
+        return {w: go(w, "dispatch-lens", *rngs[i], "--repo", str(repo), "--json") for w in order}
+    with ThreadPoolExecutor(par) as ex:
+        res = list(ex.map(pair, range(len(rngs))))
+    print(f"{len(rngs)} 個對象,同時 {par} 個")
+    for w in ("舊", "新"):
+        line(w, [r[w] for r in res])
+    seen, less = {w: [notes(r[w]) for r in res] for w in ("舊", "新")}, 0
+    for i, (a, r) in enumerate(zip(rngs, res)):
+        o, n = seen["舊"][i], seen["新"][i]
+        worse = n is None and o is not None or bool(o and n and (n[0] < o[0] or n[1] > o[1]))
+        less += worse
+        print(f"    {a[-1][-90:]}  " + "  ".join(f"{w} {'逾時' if r[w][1] else format(r[w][0], '.1f')}(rc {r[w][2]},附的篇數與略過 {seen[w][i]})" for w in ("舊", "新")) + ("  ★新版附得比較少★" if worse else ""))
+    for w in ("舊", "新"):
+        print(f"  {w}:有附到筆記的 {sum(1 for x in seen[w] if x and x[0])}/{len(res)},有檔沒查成的 {sum(1 for x in seen[w] if x and x[1])}")
+    bad = less or not any(x and x[0] for x in seen["新"])
+    print("  ★這次量測無效:新版附得比舊版少,或一篇都沒附★" if bad else "  新版附的篇數每一個都不比舊版少")
+    if not any(r["舊"][1] for r in res):
+        print("  舊版 0 次逾時:逾時這項這次分不出高低,只能看耗時")
+print(f"結束負載 {os.getloadavg()[0]:.0f};暫存 {tmp}")
+sys.exit(1 if bad else 0)

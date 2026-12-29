@@ -990,6 +990,8 @@ class Env:
         self._edges = None
         self._texts = None
         self._code_refs = {}     # repo 根 → {筆記: 它提到的檔};_impact_reverse_lookup 掃過就記住
+        self._raw_notes = {}     # {筆記: 磁碟原文};反查用,一次查多支檔每篇只讀一次(跟 _texts 不同:那是記憶體圖譜的內容來源)
+        self._rank_docs = {}     # {筆記: (每個詞的加權次數, 總詞數)};_rank_doc 斷過詞就記住
 
     @classmethod
     def from_texts(cls, vault, texts, unreadable=()):
@@ -1012,6 +1014,8 @@ class Env:
         self.resolve = make_resolver(self.notes, self.by_stem)
         self._edges = None
         self._code_refs = {}
+        self._raw_notes = {}
+        self._rank_docs = {}
         return self
 
     @property
@@ -6997,26 +7001,30 @@ def _rank_type_mult(env, rel):
     return m
 
 
+def _rank_doc(env, rel):
+    """一篇筆記的斷詞結果 (每個詞的加權次數, 沒加權的總詞數),同一次查詢只算一次。
+    ★存的是全部的詞,不是這次查詢用到的★:下一支檔的查詢詞不同,只存用到的會安靜少分([[Projects/查一支檔的筆記加速_計劃]])。
+    詞的稀有程度跟候選清單有關,不存,由 _rank_score_candidates 每次現算。權重都是二進位除得盡的數,先數次數再乘跟逐個累加一樣。"""
+    got = env._rank_docs.get(rel)
+    if got is None:
+        tfs, dl = {}, 0.0
+        for fname, ftext in _rank_fields(env, rel).items():
+            w = _RANK_FIELD_W[fname]
+            toks = _rank_tokenize(ftext)
+            dl += len(toks)          # 長度用未加權 token 數(spec §1)
+            for tok, n in Counter(toks).items():
+                tfs[tok] = tfs.get(tok, 0.0) + n * w   # tf 加權於飽和前
+        got = env._rank_docs[rel] = (tfs, dl)
+    return got
+
+
 def _rank_score_candidates(env, query, candidates):
     """對候選集跑 BM25F(欄位 tf 加權於飽和前,單一虛擬文件)× 型別先驗乘數(A1)。
     回 [(rel, score, hits)]。N/df/avgdl 以候選集為 corpus(排序目的,絕對值不跨查詢比較)。"""
     q_tokens = list(dict.fromkeys(_rank_tokenize(query)))
     if not q_tokens or not candidates:
         return [(r, 0.0, []) for r in candidates]
-    wanted = set(q_tokens)      # 逐詞問在不在:清單要從頭找,改動大時查詢上千詞、每篇筆記幾千詞,時間全花在這
-    docs = {}
-    for rel in candidates:
-        fields = _rank_fields(env, rel)
-        tfs = {}
-        dl = 0.0
-        for fname, ftext in fields.items():
-            w = _RANK_FIELD_W[fname]
-            toks = _rank_tokenize(ftext)
-            dl += len(toks)          # 長度用未加權 token 數(spec §1)
-            for tok in toks:
-                if tok in wanted:
-                    tfs[tok] = tfs.get(tok, 0.0) + w   # tf 加權於飽和前
-        docs[rel] = (tfs, dl)
+    docs = {rel: _rank_doc(env, rel) for rel in candidates}
     n_docs = len(docs)
     avgdl = sum(d for _, d in docs.values()) / max(n_docs, 1)
     df = {t: sum(1 for tfs, _ in docs.values() if t in tfs) for t in q_tokens}
@@ -52639,7 +52647,7 @@ def _node_code_ref_tokens(text, top_dirs, *, bare_text=False, anchors=False, kee
     (問切點時第二個參數給 @ 右邊那段,refcheck 拿它認「現在刪掉了、但釘的那個提交裡有」的檔;代碼審 r3 外家席)
     (代碼審 r2:原本用「@ 後面有沒有點」猜,`@v1.2.3` 與 `@origin/main` 都被放過)。釘版本只進 pins、不進 full。
     singles=[]:另外收沒有 / 的 `檔名:行號`(裸 token 原本只回集合、不帶行號)。
-    cmdline=True(refcheck 用;預設關,推筆記與每支檔有家的結果不變):反引號裡是「路徑加參數」的一行指令時只拿第一個詞
+    cmdline=True(refcheck 與改檔前推筆記用,兩邊走同一段 _refcheck_extract;預設關,每支檔有家的結果不變):反引號裡是「路徑加參數」的一行指令時只拿第一個詞
     (_ref_cmdline_token;Projects/筆記指令健檢與規格閘小修_計劃〈做法〉8)。"""
     _suffix_re = re.compile(r":([^/]+)$")
     # ★不可換回 FENCE_RE★(見 _visible_lines):此處餵 G1 硬閘與 impact hook
@@ -52767,15 +52775,23 @@ def _repo_top_dirs(repo_root):
     return out | {"governance"} if _evidence_absent(repo_root, "governance") else out
 
 
+def _refcheck_extract(text, repo_root, top_dirs=None):
+    """refcheck 的抽取段:回 (full, pins, bare),意思見 _node_code_ref_tokens。只抽、不核對檔在不在或行號對不對
+    (為了判斷某些寫法要不要切開,抽取本身仍會看檔在不在)。改檔前推筆記的反查只要這一段([[Projects/查一支檔的筆記加速_計劃]])。
+    top_dirs:呼叫端已經列過就傳進來(反查一次要抽很多篇,不必每篇重列專案根)。"""
+    pins = []
+    full, bare = _node_code_ref_tokens(text, _repo_top_dirs(repo_root) if top_dirs is None else top_dirs, pins=pins, cmdline=True,
+                                       is_file=lambda p_: (repo_root / p_).is_file() or _evidence_absent(repo_root, p_, file_only=True),
+                                       exists=lambda p_, s_=None: ((repo_root / p_).exists() or _evidence_absent(repo_root, p_)
+                                                                    or _path_at_pin(repo_root, p_, s_)))
+    return full, pins, bare
+
+
 def _refcheck_scan(text, repo_root):
     """refcheck 抽取+核對核心(不列印):回 (claims, n_missing, n_oor, n_ok)。
     cmd_refcheck 與 loop status --gate(G1 錨)共用;抽取規則見 cmd_refcheck docstring。
-    核對段走 _validate_repo_ref(與 Check J 共用);抽取段(inline-code+top_dirs 過濾)維持原規則。"""
-    top_dirs = _repo_top_dirs(repo_root)
-    pins = []
-    full, _bare = _node_code_ref_tokens(text, top_dirs, pins=pins, cmdline=True, is_file=lambda p_: (repo_root / p_).is_file() or _evidence_absent(repo_root, p_, file_only=True),
-                                        exists=lambda p_, s_=None: ((repo_root / p_).exists() or _evidence_absent(repo_root, p_)
-                                                                     or _path_at_pin(repo_root, p_, s_)))
+    核對段走 _validate_repo_ref(與 Check J 共用);抽取段(_refcheck_extract)維持原規則。"""
+    full, pins, _bare = _refcheck_extract(text, repo_root)
     claims = []
     # 釘版本 `路徑@<提交>:行號` 對那個提交驗(筆記形狀擋 [S2]):不這樣做,它會被當成一支叫「路徑@提交」、
     # 或行號對不上目前版本的檔,設計審放行前的引用檢查就把合法寫法判成幻覺證據
@@ -97184,15 +97200,33 @@ def _impact_repo_files(repo_root):
     return _REPO_FILES_CACHE[key]
 
 
+def _impact_ref_tokens(text, repo_root, top_dirs=None):
+    """一篇筆記提到哪些檔 → (完整路徑集合, 裸檔名集合)。釘提交的寫法帶著「@提交」一起放,跟 refcheck 列出來的字一樣
+    (所以它不會被當成提到現在這支檔)。"""
+    full, pins, bare = _refcheck_extract(text, repo_root, top_dirs)
+    return frozenset({t for t, _ln in full} | {f"{t}@{p}" for t, _ln, p in pins}), frozenset(bare)
+
+
+def _impact_text_mentions(text, names):
+    """原文裡有沒有這些檔名的任何一個。組合字拆開寫的也算(兩邊都照原樣比,再把原文統一成 NFC 比一次)。
+    ★寧可多不可少★:回 False 的筆記整篇不抽,少認一種寫法就是安靜漏推;守衛 t_impact_extracted_basename_in_text。"""
+    if any(n in text for n in names):
+        return True
+    # 抽出來的路徑是原樣的字,原樣比就夠;統一成 NFC 再比一次是保險,只有檔名帶非英文字母時才可能有差,全英文就不花這個時間
+    odd = [] if text.isascii() else [n for n in names if not n.isascii()]
+    return bool(odd) and any(n in nfc(text) for n in odd)
+
+
 def _impact_reverse_lookup(rel_code_path, env, repo_root):
     """給一支 code 路徑,反查「哪些圖譜節點的 body inline-code 引用了它」。
 
     設計要點(Task 2):
     - 只掃 body inline-code,絕不掃 core_refs(r7-F2)。
-    - 複用 _refcheck_scan(text, repo_root) 抽取 body inline-code 路徑;
+    - 複用 refcheck 的抽取段(_refcheck_extract)抽 body inline-code 路徑,不核對檔在不在、行號對不對(反查用不到);
       Note 不存 body → 重讀盤每個 .md 餵它(r1-F1)。
+    - 先看原文有沒有要找的檔名,沒有就整篇跳過:兩種命中都一定含檔名(Projects/查一支檔的筆記加速_計劃)。
     - 路徑規範化(r3-F5):輸入若為絕對路徑先轉 repo-relative 再比對。
-    - _refcheck_scan 的 top_dirs 靜默過濾照舊(§4 天花板 5)。
+    - 抽取的 top_dirs 靜默過濾照舊(§4 天花板 5)。
 
     回傳: list[(node_rel, hit)] — hit ∈ "body-inline-code"(完整路徑命中)|
     "basename-match"(裸檔名容錯,R2 2026-08-07,plan:hook必看召回修復)。
@@ -97200,8 +97234,8 @@ def _impact_reverse_lookup(rel_code_path, env, repo_root):
 
     R2 裸檔名容錯:inline-code 中不含 `/` 的裸 token == 目標檔 basename,且該
     basename 在 `git ls-files` 母體內唯一(tracked-only:untracked/ignored 混入會把
-    唯一誤判歧義;大小寫敏感)→ 命中。★不動共用的 _refcheck_scan★(其 `/` 過濾
-    是 refcheck CLI/G1 gate 的既有合約,此處自建第二條抽取路)。git 缺席/重名
+    唯一誤判歧義;大小寫敏感)→ 命中。★不動 refcheck 的 `/` 過濾★(那是 refcheck
+    CLI/G1 gate 的既有合約,此處用同一次抽取另外回的裸 token)。git 缺席/重名
     → degrade 為不比對(裸檔名路靜默停用,完整路徑路不受影響)。
     knob:LUMOS_IMPACT_BASENAME_MATCH(2026-08-07 轉正預設 1;0=逃生/A 臂)。ls-files 結果以 repo_root 為鍵行程內快取(--diff 多檔不重跑子行程)。
     """
@@ -97230,19 +97264,22 @@ def _impact_reverse_lookup(rel_code_path, env, repo_root):
         base_ok = {b for b in bases if counts.get(b, 0) == 1}
 
     hits = []
-    seen = env._code_refs.setdefault(str(repo_root), {})
+    seen, top_dirs = env._code_refs.setdefault(str(repo_root), {}), None
     for node_rel in env.notes:
         # 一篇筆記提到哪些檔,跟這次問哪支檔無關:同一個 env 只掃一次,--diff 改到 N 支檔不必把全部筆記掃 N 遍
         got = seen.get(node_rel)
         if got is None:
-            # 重讀盤:Note 不存 body,直接讀原始 .md 文字
-            try:
-                text = (env.vault / node_rel).read_text(encoding="utf-8-sig", errors="replace")
-            except OSError:
-                continue
-            # 第二格是第二條抽取路:裸 token(無 /)——與 _refcheck_scan 同一支抽取(_node_code_ref_tokens)
-            got = seen[node_rel] = (frozenset(c["token"] for c in _refcheck_scan(text, repo_root)[0]),
-                                    frozenset(_node_code_ref_tokens(text, set())[1]))
+            text = env._raw_notes.get(node_rel)
+            if text is None:
+                # 重讀盤:Note 不存 body,直接讀原始 .md 文字
+                try:
+                    text = env._raw_notes[node_rel] = (env.vault / node_rel).read_text(encoding="utf-8-sig", errors="replace")
+                except OSError:
+                    continue
+            if not _impact_text_mentions(text, bases):
+                continue     # ★不可以記成空的★:沒提到這支不等於什麼檔都沒提到,下一支檔會漏
+            top_dirs = _repo_top_dirs(repo_root) if top_dirs is None else top_dirs
+            got = seen[node_rel] = _impact_ref_tokens(text, repo_root, top_dirs)
         hit = None
         if rps & got[0]:
             hit = "body-inline-code"   # 完整路徑優先
@@ -98552,6 +98589,73 @@ def _impact_wt_nofilter(repo_root):
     return cands, modes, texts, fallback
 
 
+def _impact_one(file, repo, preloaded, **opts):
+    """用已經載好的圖譜查一支檔 → (離開碼, 解析好的 JSON;沒印出可讀的 JSON 回 None)。--diff 與 --files-stdin 共用。例外照丟,要不要接由呼叫端決定。"""
+    import contextlib
+    import io
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = cmd_impact(file, repo=repo, as_json=True, preloaded=preloaded, **opts)
+    if rc != 0:
+        return rc, None
+    try:
+        return rc, json.loads(buf.getvalue().strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return rc, None
+
+
+def _impact_files_problem(req):
+    """--files-stdin 的輸入哪裡不對(一句話);沒問題回 None。不認得的欄位忽略。"""
+    items = req.get("files") if isinstance(req, dict) else None
+    if not isinstance(items, list) or not items:
+        return "標準輸入要是 {\"files\": [...]},而且至少一項"
+    for i, it in enumerate(items, 1):
+        if not isinstance(it, dict) or not isinstance(it.get("file"), str) or not it["file"].strip():
+            return f"第 {i} 項的 file 要是檔案路徑"
+        if not isinstance(it.get("incidents_only", False), bool):
+            return f"第 {i} 項的 incidents_only 要是 true 或 false"
+        if not isinstance(it.get("payload", {}), dict):
+            return f"第 {i} 項的 payload 要是物件"
+    return None
+
+
+def cmd_impact_files(repo=None, depth=None, as_json=False, ranked=False, top=8, min_score=0.20):
+    """一個程序查多支檔([[Projects/查一支檔的筆記加速_計劃]]):標準輸入 {"files": [{"file", "incidents_only", "payload"}, …]},
+    每算完一項印一行 {"file", "rc", "result"},順序照輸入、印完立刻送出——呼叫端逾時把這支砍掉時,前面算好的照樣收得到。
+    某一項失敗只影響那一行(rc 非 0、result 是 null)。rc: 0=全部印完 / 2=輸入不對 / 3=沒有圖譜。"""
+    if not as_json:
+        print("擋下:--files-stdin 只有機器讀的格式,要搭 --json", file=sys.stderr)
+        return 2
+    try:
+        req = json.loads(sys.stdin.read())
+    except (ValueError, RecursionError) as e:
+        print(f"擋下:--files-stdin 的標準輸入不是合法的 JSON({e})", file=sys.stderr)
+        return 2
+    problem = _impact_files_problem(req)
+    if problem:
+        print(f"擋下:{problem}", file=sys.stderr)
+        return 2
+    if repo is not None and not Path(repo).is_dir():
+        print(f"擋下:--repo 指的不是目錄: {repo}", file=sys.stderr)
+        return 2
+    # 找圖譜的規則跟 cmd_impact 同一套:對不上時它會自己重載一份,只是變慢、不會查錯
+    root = Path(repo) if repo is not None else next((c for c in (Path.cwd(), *Path.cwd().parents) if (c / ".git").exists()), None)
+    vault = _vault_in(root) if root is not None else find_vault(Path.cwd())
+    if vault is None:
+        return _no_vault_msg()
+    preloaded = (vault, Env(vault))
+    for it in req["files"]:
+        try:
+            rc, data = _impact_one(it["file"], repo, preloaded, ranked=ranked, depth=depth, top=top, min_score=min_score,
+                                   payload=it.get("payload"), incidents_only=it.get("incidents_only", False))
+        except Exception as e:      # 一項壞掉不可以讓其他項跟著沒有;--diff 不接,照舊整個失敗
+            print(f"查 {it['file']} 時出錯: {type(e).__name__}: {e}", file=sys.stderr)
+            rc, data = 1, None
+        # ensure_ascii:檔名可能帶轉不出 UTF-8 的位元組(同 --diff);flush:接管線時不送出會積在緩衝區
+        print(json.dumps({"file": it["file"], "rc": rc, "result": data}, ensure_ascii=True), flush=True)
+    return 0
+
+
 def cmd_impact_diff(diff_range, repo=None, depth=None, top=8, min_score=0.20, as_json=False,
                     sync_check=False, sync_only=False, from_json=None, wt_nofilter=False):
     """code-loop 橋接:對整段 diff 的每支改動 code 檔跑 ranked impact(query=該檔 hunk 文字),
@@ -98616,7 +98720,6 @@ def cmd_impact_diff(diff_range, repo=None, depth=None, top=8, min_score=0.20, as
         files.append(f)
     merged = {}          # node -> entry(跨檔取最高分;pinned 任一檔 pinned 即 pinned)
     per_file_meta = []
-    import io, contextlib
     _vault = _vault_in(repo_root)
     # ★沒有圖譜就直接說,不要印「0 篇」裝作查過了★(2026-09-07 全 repo 審視 #9)
     #
@@ -98635,20 +98738,12 @@ def cmd_impact_diff(diff_range, repo=None, depth=None, top=8, min_score=0.20, as
             d = _sp.run(["git", "-C", str(repo_root), "-c", "core.quotePath=false",
                          "diff", "--no-ext-diff", "--no-textconv", diff_range, "--", f], capture_output=True, env=_git_diff_env(repo_root, [diff_range]), text=True, errors="replace")
             hunk = _impact_hunk_query(d.stdout.splitlines())
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            rc = cmd_impact(f, repo=str(repo_root), depth=depth, as_json=True,
-                            ranked=True, top=top, min_score=min_score,
-                            payload={"query": hunk, "prospective": {}},
-                            preloaded=(_vault, _env_shared) if _env_shared is not None else None)
+        rc, data = _impact_one(f, str(repo_root), (_vault, _env_shared), ranked=True, depth=depth, top=top, min_score=min_score,
+                               payload={"query": hunk, "prospective": {}})
         if rc == 3:
             print("IMPACT-DEBUG: vault 找不到(rc3)", file=sys.stderr)
             return 3
-        if rc != 0:
-            continue
-        try:
-            data = _json.loads(buf.getvalue().strip().splitlines()[-1])
-        except (ValueError, IndexError):
+        if rc != 0 or data is None:
             continue
         _pm = {"file": f, **data.get("meta", {})}
         if data.get("query_gated"):
@@ -102729,16 +102824,21 @@ def cmd_dispatch_lens_spec(spec_path, repo=None, as_json=False, cap=8, max_lines
     # ④ impact 取固定席(用剩的預算)
     pinned = {}
     skipped_files, too_generic, generic_rows = [], [], []
+    impacts = {}      # 檔 → 那支檔的 result;沒收到、讀不懂、查失敗的不在裡面(或不是物件)
+    if code_files and _time.monotonic() <= deadline:
+        import subprocess as _sp
+        try:   # 外家 r1 M1:預算不能只在呼叫前看——單次 impact 也可能 31 秒;子行程帶剩餘秒數 timeout。多支檔一個程序,逾時收到幾支算幾支
+            raw = _sp.run([sys.executable, str(Path(__file__).resolve()), "impact", "--files-stdin", "--repo", str(root), "--json"],
+                          input=_json.dumps({"files": [{"file": f} for f in code_files]}).encode("ascii"),
+                          capture_output=True, timeout=max(1.0, deadline - _time.monotonic()), env=_git_user_env()).stdout
+        except _sp.TimeoutExpired as e:
+            raw = e.stdout
+        except OSError:
+            raw = b""
+        impacts = {str(r.get("file")): r.get("result") for r in _drift_jsonl_parse(raw) if r.get("rc") == 0}
     for f in code_files:
-        if _time.monotonic() > deadline:
-            skipped_files.append(f); continue
-        remain = deadline - _time.monotonic()
-        try:   # 外家 r1 M1:預算不能只在呼叫前看——單次 impact 也可能 31 秒;子行程帶剩餘秒數 timeout
-            import subprocess as _sp
-            rr = _sp.run([sys.executable, str(Path(__file__).resolve()), "impact", "--file", f, "--repo", str(root), "--json"],
-                         capture_output=True, text=True, timeout=max(1.0, remain), env=_git_user_env())
-            data = _json.loads(rr.stdout.strip().splitlines()[-1]) if rr.returncode == 0 and rr.stdout.strip() else {}
-        except Exception:
+        data = impacts.get(f)
+        if not isinstance(data, dict):
             skipped_files.append(f); continue
         # impact --file 的 JSON 形狀是 {direct,indirect,incidents}(不是 --diff 的 results/pinned):
         # 固定席=直接相依全部 + 事故全部 + 帶合約的一跳間接(與 --diff 的 pinned 語意對齊)
@@ -102793,12 +102893,12 @@ def cmd_dispatch_lens_spec(spec_path, repo=None, as_json=False, cap=8, max_lines
         lines += pre
         lines.append(f"計劃提到並找得到的程式檔:{_lens_spec_names_line(code_files)}——沒牽到任何家、合約或事故的節點"
                      + (f";太泛不列:{generic}" if generic else "")
-                     + (f";超預算沒算:{_lens_spec_names_line(skipped_files)}" if skipped_files else ""))
+                     + (f";沒查成(時間不夠或查詢失敗):{_lens_spec_names_line(skipped_files)}" if skipped_files else ""))
         lines += extra + landing
     elif listed:
         lines += pre
         lines.append(f"計劃提到並找得到的程式檔:{_lens_spec_names_line(code_files) if code_files else '(沒有)'}"
-                     + (f";超預算沒算:{_lens_spec_names_line(skipped_files)}" if skipped_files else "")
+                     + (f";沒查成(時間不夠或查詢失敗):{_lens_spec_names_line(skipped_files)}" if skipped_files else "")
                      + (f";太泛不列(一個檔牽超過 {_LENS_SPEC_MAX_PER_FILE} 篇):{generic}" if generic else ""))
         lines += extra
         for it in listed:
@@ -123549,6 +123649,8 @@ def main():
                    help="只印這一段的原文(node / targets / legacy / test);不帶印四段預覽加存放位置")
     p = sub.add_parser("impact", help="動手前算出哪些知識圖譜節點會被 code 改動波及")
     p.add_argument("--file", dest="impact_file", help="被改動的 code 檔路徑(單檔模式;與 --diff/--node 三擇一)")
+    p.add_argument("--files-stdin", dest="impact_files", action="store_true",
+                   help="一個程序查多支檔(搭 --json):標準輸入 {\"files\": [{\"file\", \"incidents_only\", \"payload\"}, …]},每算完一項印一行 {file, rc, result};result 的格式照 --ranked,incidents_only 的項一律是排序版(同 --file)")
     p.add_argument("--node", dest="impact_node", help="[M4/S2] typed hop-1 第三模式:列「誰以 verified_by/plan_refs 指向該節點」(單層;與 --depth 互斥)")
     p.add_argument("--diff", dest="impact_diff", help="diff range(如 main..HEAD):聚合各改動檔的 ranked impact 成受影響功能面 manifest(code-loop 審計鏡頭)")
     p.add_argument("--from-json", dest="impact_from_json", default=None,
@@ -124338,6 +124440,13 @@ def main():
         if sum(1 for x in (args.impact_file, args.impact_diff, args.impact_node) if x) > 1:
             print("擋下:--file、--diff、--node 只能選一個用", file=sys.stderr)
             return 2
+        if args.impact_files:
+            if (args.impact_file or args.impact_diff or args.impact_node or args.impact_from_json or args.impact_sync or args.impact_sync_only
+                    or args.impact_wt_nofilter or args.impact_stdin or args.impact_inc_only):
+                print("擋下:--files-stdin 只能搭 --json、--repo、--ranked、--top、--min-score、--depth;每支檔的查詢詞與「只查事故」寫在標準輸入的那一項裡", file=sys.stderr)
+                return 2
+            return cmd_impact_files(repo=args.impact_repo, depth=args.impact_depth, as_json=args.impact_json,
+                                    ranked=args.impact_ranked, top=args.impact_top, min_score=args.impact_min)
         if args.impact_node:
             if args.impact_depth is not None:
                 print("擋下:--node 只列直接相連的一層,沒有「深度」可言,不能搭 --depth", file=sys.stderr)
@@ -124360,7 +124469,7 @@ def main():
                                    sync_only=args.impact_sync_only,
                                    from_json=args.impact_from_json, wt_nofilter=args.impact_wt_nofilter)
         if not args.impact_file:
-            print("擋下:impact 要給 --file <檔案> 或 --diff <起點..終點>", file=sys.stderr)
+            print("擋下:impact 要給 --file <檔案>、--diff <起點..終點> 或 --files-stdin", file=sys.stderr)
             return 2
         return cmd_impact(args.impact_file, repo=args.impact_repo,
                           depth=args.impact_depth, as_json=args.impact_json,
