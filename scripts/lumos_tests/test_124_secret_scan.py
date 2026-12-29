@@ -372,7 +372,7 @@ def t_secret_scan_waiver_bucket():
     fp = "secret:" + ":".join(["a1a1"] * 4)
     waivers = {fp: {"key": fp, "origin": "ai"}, "lintkey1": {"key": "lintkey1", "origin": "ai"}}
     parts = m._lint_waivers_split(waivers)
-    check("S44 放行檔分類回五份(第五份是介面契約)、第四份是 secret: 開頭的", len(parts) == 5 and list(parts[3]) == [fp] and list(parts[0]) == ["lintkey1"],
+    check("S44 放行檔分類回六份(第五份是介面契約、第六份是查不了的檔)、第四份是 secret: 開頭的", len(parts) == 6 and list(parts[3]) == [fp] and list(parts[0]) == ["lintkey1"],
           str([list(p) for p in parts]))
     front, back = m._lint_waivers_doctor_bits(waivers)
     f_lint, f_sec = [s for s in front if s.startswith("放行清單裡")], [s for s in front if "秘密掃描" in s]

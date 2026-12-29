@@ -174,8 +174,9 @@ def t_choice_scan_batch_budget():
         def g(*a):
             return subprocess.run(["git", *a], cwd=root, capture_output=True, text=True).stdout.strip()
         at, mb = g("rev-parse", "HEAD"), g("rev-parse", "main")
-        (st, got), _out = _ckp_inproc(root, fake, lambda m: m._choice_push_scan(root, at, f"{mb}..{at}"), **patch)
-        return st, (got[0] if st == "ok" else {"lines": [], "unverified": [("?", str(got)[:200])]})
+        run, _out = _ckp_inproc(root, fake, lambda m: _ckp_judge(m, root, f"{mb}..{at}"), **patch)
+        late = [(r, w[1]) for r, w in run.acct.items() if w[0] == "沒查成"]
+        return "ok", {"lines": run.box.get("lines", []), "unverified": late}
     extra = {f"app/src/main/java/x/T{i}.kt": (small, hits) for i in range(1400)}
     root, fake = _ckp_repo_src(small, hits, n_extra_files=extra)
     try:
@@ -189,11 +190,12 @@ def t_choice_scan_batch_budget():
     try:
         real_scan = _load_lumos_inproc()._choice_scan
 
-        def slow_scan(rr, texts, timeout, lang="kotlin"):   # 掃描一律帶語言參數(代碼審 code-CSharp選擇點回指 r1 a5)
-            r = real_scan(rr, texts, timeout, lang=lang)
-            _t.sleep(timeout + 0.3)   # 掃描把推送時限用光(timeout 是掃描拿到的剩餘時間)
+        def slow_scan(rr, texts, timeout, lang="kotlin", **kw):   # 掃描一律帶語言參數(代碼審 code-CSharp選擇點回指 r1 a5)
+            r = real_scan(rr, texts, timeout, lang=lang, **kw)
+            if not any(x.startswith("lumos-sample") for x in texts):   # 對照樣本有自己的時限
+                _t.sleep(timeout + 0.3)   # 掃描把推送時限用光(timeout 是掃描拿到的剩餘時間)
             return r
-        st, res = scan(root, fake, _KT_SIT_BUDGET=5.0, _choice_scan=slow_scan)
+        st, res = scan(root, fake, _KT_SIT_BUDGET=12.0, _choice_scan=slow_scan)
         check("H3 掃描用光推送時限 → 掃完的檔照判(挑壞法有自己的時限)", st == "ok" and any(x["status"] == "mutant" for x in res["lines"])
               and not res["unverified"], f"{st} {res['unverified'][:2]}")
     finally:

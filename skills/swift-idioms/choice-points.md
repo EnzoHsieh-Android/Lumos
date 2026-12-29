@@ -16,7 +16,7 @@
 - 測試指令用轉接指令 `xcodebuild-test`,`{LUMOS}` 不要加引號。`--scheme` 與 `--destination` 換成專案自己的。
 - 只在 Mac 上跑、不需要模擬器的套件,`--destination 'platform=macOS'`。
 - 多模組專案在平台底下加 `module_cmds`,見 lumos-project-notes 的 `reference.md`〈多模組專案依模組選測試指令〉。
-- 另外要裝 ast-grep(`brew install ast-grep`);沒裝時 `choice-points` 回 3,推送那一道只提醒。
+- 另外要裝 ast-grep(`brew install ast-grep`);沒裝時 `choice-points` 回 3,推送那一道會擋(訊息第一行就是安裝指令)。
 
 **用 `swift test` 也跑得起來,但有兩個代價**。不用 iOS 專屬介面的套件用它比較快,篩選照 `reference.md` 那一節的寫法:
 
@@ -25,7 +25,7 @@
 
 ## 生效日
 
-Swift 有自己的生效日。環境變數 `LUMOS_CHOICE_SINCE_SWIFT=YYYY-MM-DD` 可以提前或延後;沒設它而舊的 `LUMOS_CHOICE_SINCE` 有設時,取兩者較晚的一天。只想關掉 Swift:設成 `9999-12-31`。
+Swift 有自己的生效日(工具裡的常數),碰到的計劃都比它早就不要求。以前可以用環境變數 `LUMOS_CHOICE_SINCE_SWIFT` 改這一天,現在只有 lumos 自己的測試認;還設著的話,推送時會印一句「這個設定已無效」。
 
 它只管要不要求。跑壞法的時限算法、逾時連子孫程序一起收、紅燈多印的那一行、建置資料夾的位置不受它影響。
 
@@ -36,7 +36,7 @@ Swift 有自己的生效日。環境變數 `LUMOS_CHOICE_SINCE_SWIFT=YYYY-MM-DD`
   - `RunTests.swift` 這種檔名的正式碼會被當測試略過。
 - **自動產生的檔**:路徑有一段是 `Pods`、`Carthage`、`.build`、`DerivedData`、`SourcePackages`、`Generated`;檔名以 `.generated.swift`、`.pb.swift` 結尾;檔頭註解有「Generated using」或「DO NOT EDIT」。
 - **套件清單** `Package.swift`、`Package@swift-6.0.swift`,而且開頭是 `// swift-tools-version`:沒有測試守得到它。叫 `Package.swift` 的一般程式照挑。
-- `import` 行、註解、不是 UTF-8 的檔。
+- `import` 行、註解。
 - 記錄輸出、斷言、`Task.sleep`、`==` 與 `hash(into:)` 與 `description` 的本體、預覽。SwiftUI 的畫面本體照挑。
 
 ## 跟 Kotlin、C# 不一樣的地方
@@ -67,7 +67,8 @@ Swift 有自己的生效日。環境變數 `LUMOS_CHOICE_SINCE_SWIFT=YYYY-MM-DD`
 ## 推送被擋、這台機器又跑不起來
 
 - 「無規格」:在計劃補 `lands_in` 或連結,讓改動碰到進行中的計劃。
-- 「缺紀錄」而這台機器沒有 Xcode:逐行放行寫明原因,或把 `LUMOS_CHOICE_SINCE_SWIFT` 設成未來的日期再推。後者推出去時會照實印 Swift 沒被看。
+- 「缺紀錄」而這台機器沒有 Xcode:逐行放行寫明原因,或推送指令前面加 `LUMOS_SKIP_CHOICE=1` 只略過這一次。後者會留一筆帳、照樣列出要補的行,不算查過;這些行本機之後不會再看。
+- 某一支檔工具查不了(編碼、太大、掃太久、語法樹看不懂):先修那支檔;修不了就 `lumos lint-waive choice-file:<檔> --note "<為什麼查不了、怎麼確認過>"` 後提交放行檔。只放行這一版內容,查得了的檔不收。
 
 ## 已知看不準的
 

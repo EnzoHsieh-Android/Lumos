@@ -1229,7 +1229,7 @@ def _mce_read(r, which=("choice-points", "推送前判定", "pass 預判")):
     """行程內跑三處讀端(lumos choice-points、推送前的選擇點判定、code-loop pass 的選擇點預判)→ {名字: (回傳或結束碼, 標準輸出, 標準錯誤)}(提交編號已換掉)。"""
     root, tip = r.root, _cpc_git(r.root, "rev-parse", "HEAD")
     fns = {"choice-points": lambda m: m.cmd_choice_points(m.Env(r.info.kg), diff="main..HEAD", repo=str(root)),
-           "推送前判定": lambda m: [str(x) for x in m._choice_push_round(None, Path(root), "main..HEAD", None, site="push")],
+           "推送前判定": lambda m: [str(x) for x in m._choice_push_round(Path(root), "main..HEAD", None, site="push")],
            "pass 預判": lambda m: m._codeloop_pass_choice(Path(root), tip, "feat/sit")}
     out = {}
     for w in which:

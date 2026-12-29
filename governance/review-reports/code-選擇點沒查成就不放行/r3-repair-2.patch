@@ -1,0 +1,162 @@
+diff --git a/scripts/lumos b/scripts/lumos
+index 5d63e84d56db147a2eef0af57abde047c2a832d7..ad05dfc3e276665f77a03be0418bc9f4fc9687e2 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -3279,22 +3279,22 @@ _ENV_SKIP_ONCE = frozenset("""
+     LUMOS_SKIP_ANDROID_E2E LUMOS_SKIP_BOUND_TESTS LUMOS_SKIP_CHOICE LUMOS_SKIP_CODE_LOOP LUMOS_SKIP_CONTRACT_DIFF LUMOS_SKIP_DRIFT_CHECK
+     LUMOS_SKIP_FIX_CHECK LUMOS_SKIP_LINT_NEW LUMOS_SKIP_NOTE_AUDIT LUMOS_SKIP_NOTE_SHAPE LUMOS_SKIP_REREAD_CHECK LUMOS_SKIP_ROOM_GUARD
+     LUMOS_SKIP_SECRET_SCAN""".split())
+ # 父程序傳給子程序的(不是給人設的)
+ _ENV_INTERNAL = frozenset("""
+     LUMOS_CHOICE_SHARD LUMOS_CHOICE_SHARD_OUT LUMOS_CHOICE_SHARD_PARENT LUMOS_CHOICE_SHARD_SECS LUMOS_LENS_DISP_KEY LUMOS_LENS_LOCK_NAME
+     LUMOS_LENS_LOCK_OWNER LUMOS_LENS_WARMING LUMOS_MEMORY_SWEEP_CHILD LUMOS_PUSH_ATTEMPT LUMOS_PUSH_QUEUE_HELD LUMOS_REEXEC_PYTHON
+     LUMOS_XCT_DERIVED_DATA""".split())
+ # 看起來像、其實不是環境設定的:常數、shell 變數、輸出記號、名字前綴
+ _ENV_NOT_SETTING = frozenset("""
+-    LUMOS_ANY_ARG LUMOS_ANY_EXE LUMOS_ANY_NOTE LUMOS_CHOICE_SHARD_ LUMOS_CMDSUB_ LUMOS_CMDSUB__ LUMOS_IMPACT_ LUMOS_MARKET LUMOS_NO_PY_BASE
+-    LUMOS_NO_PY_MSG LUMOS_PLUGINS LUMOS_PY LUMOS_PY314_OK LUMOS_PY_ERR LUMOS_PY_OK LUMOS_RANK_ LUMOS_RELEASE_BRANCH LUMOS_SKIP LUMOS_SKIP_
++    LUMOS_ANY_ARG LUMOS_ANY_EXE LUMOS_ANY_NOTE LUMOS_CHOICE_SHARD_ LUMOS_CMDSUB_ LUMOS_CMDSUB__ LUMOS_IMPACT_ LUMOS_MARKET LUMOS_NO_PROMISE LUMOS_NO_PY_BASE
++    LUMOS_NO_PY_MSG LUMOS_PLUGINS LUMOS_PY LUMOS_PY314_OK LUMOS_PY_ERR LUMOS_PY_OK LUMOS_RANK_ LUMOS_RELEASE_BRANCH LUMOS_SKIP LUMOS_SKIP_ LUMOS_SKIP_MARK
+     LUMOS_TOKEN LUMOS_VERSION""".split())
+ 
+ 
+ def _kt_under_test_runner():
+     """是不是在 lumos 測試執行器裡跑:執行器的 _isolate_environment 把 TMPDIR 換成這一輪的 gctl-run-* 根目錄、家目錄換成它底下的
+     (既有的隔離,不另立旗標)。兩個都要對得上:只有暫存目錄的名字像不算。"""
+     tmp, home = os.environ.get("TMPDIR") or "", os.environ.get("HOME") or os.environ.get("USERPROFILE") or ""
+     if not home or not os.path.isabs(tmp) or not Path(tmp).name.startswith("gctl-run-"):
+         return False
+     try:
+@@ -118369,47 +118369,52 @@ class _ChoicePushRun:
+         self.bad += bad
+         self.reasons += reasons
+         self.mark([r for r in hot if _choice_lang_of(r) in keep], "查了", "")
+ 
+     def line_waivers(self):
+         if self.waivers is None:
+             self.waivers = _choice_waivers_at(self.rr, self.at)
+         w, err = self.waivers
+         return (None, err) if err else (_choice_waived_keys(w), None)
+ 
++    def lost_guard(self, label, names, look, rels):
++        """寫了測試、被推的版本裡一支都找不到:照最可能的原因講(子模組沒取回、檔太大沒讀、放在沒跟進去的外面資料夾、真的不見了)。"""
++        if look.subs:
++            self.prob("env", f"{label} 守的測試可能在子模組裡,但本機沒有被推版本記的那個子模組版本({'、'.join(_kill_esc(str(s))[:80] for s in look.subs[:3])})",
++                      "git submodule update --init 之後再推", rels)
++        elif look.big:
++            self.prob("decl", f"{label} 守的測試找不到({names}),可能在太大沒讀的測試檔裡({'、'.join(_kill_esc(str(b))[:120] for b in look.big[:3])})",
++                      f"把那支測試檔拆到 {_KT_SIT_READ_MAX // 1048576}MB 以下,跟著提交再推", rels)
++        elif look.unread:
++            self.prob("decl", f"{label} 守的測試找不到({names}),可能在指到版本庫以外、沒跟進去的資料夾裡({'、'.join(_kill_esc(str(u))[:120] for u in look.unread[:3])})",
++                      "把測試放進版本庫(要共用就改成子模組),跟著提交再推", rels)
++        else:
++            self.prob("decl", f"計劃寫了 {label} 測試,被推的版本裡一支都找不到:{names}",
++                      "把測試補回來或一起提交;測試改了名就把條款的 [test:] 改成新名字;平台的 root 寫錯就改 .lumos/config.json", rels)
++
+     def guarded(self, guard, hot):
+         """逐語言判有沒有測試守 → 照行判的語言。寫了測試而一支都找不到:沒查成;根本沒寫:照舊只能人驗,帳上跟「沒有指定測試」分開記。"""
+         keep, look = [], guard["notes"]
+         self.outside = sorted(set(map(str, look.outside)))
+         for what, xs in (("守的測試有一部分讀的是磁碟、不是被推的版本(放在版本庫以外)", look.outside), ("測試檔太大沒讀", look.big),
+                          ("這幾個連結指到版本庫以外的資料夾,沒有跟進去找守的測試", look.unread)):
+             if xs:
+                 print(f"{self.P} 選擇點:{what}:" + "、".join(_kill_esc(str(x))[:120] for x in sorted(set(map(str, xs)))[:5]))
+         for x in [y for y in self.scan_langs if any(_choice_lang_of(r) == y for r in hot)]:
+             label, gone, rels = _CHOICE_LANGS[x]["label"], guard["lost"].get(x) or [], [r for r in hot if _choice_lang_of(r) == x]
+             names = "、".join(f"{_kill_esc(c)[:80]} 的 {_kill_esc(t)[:80]}" for c, t in gone[:8]) + (f" 等 {len(gone)} 個" if len(gone) > 8 else "")
+             if _choice_lang_tests(guard, x):
+                 keep.append(x)
+                 if gone:
+                     print(f"{self.P} 選擇點:這幾個條款寫的 {label} 測試在被推的版本裡找不到(其他的照算守的測試):{names}")
+-            elif gone and look.subs:
+-                self.prob("env", f"{label} 守的測試可能在子模組裡,但本機沒有被推版本記的那個子模組版本({'、'.join(_kill_esc(str(s))[:80] for s in look.subs[:3])})",
+-                          "git submodule update --init 之後再推", rels)
+-            elif gone and look.big:
+-                self.prob("decl", f"{label} 守的測試找不到({names}),可能在太大沒讀的測試檔裡({'、'.join(_kill_esc(str(b))[:120] for b in look.big[:3])})",
+-                          f"把那支測試檔拆到 {_KT_SIT_READ_MAX // 1048576}MB 以下,跟著提交再推", rels)
+-            elif gone and look.unread:
+-                self.prob("decl", f"{label} 守的測試找不到({names}),可能在指到版本庫以外、沒跟進去的資料夾裡({'、'.join(_kill_esc(str(u))[:120] for u in look.unread[:3])})",
+-                          "把測試放進版本庫(要共用就改成子模組),跟著提交再推", rels)
+             elif gone:
+-                self.prob("decl", f"計劃寫了 {label} 測試,被推的版本裡一支都找不到:{names}",
+-                          "把測試補回來或一起提交;測試改了名就把條款的 [test:] 改成新名字;平台的 root 寫錯就改 .lumos/config.json", rels)
++                self.lost_guard(label, names, look, rels)
+             else:
+                 none = not guard["named"] and guard["bare"]
+                 state = "沒有指定測試" if none else "只能人驗"
+                 print(_undone(f"{self.P} 選擇點:這次的選擇點沒有測試守,只能人驗("
+                               + ("碰到的計劃一個測試名字都沒寫,也沒標 [manual:]" if none else f"碰到的計劃條款都是 [manual:],或綁的測試不在 {_CHOICE_LANGS[x]['profile']} 平台") + ")"))
+                 if guard["lost"]:
+                     print(f"{self.P} 選擇點:別的平台有還找不到的測試名:" + "、".join(_kill_esc(t)[:80] for ts in guard["lost"].values() for _c, t in ts[:5]))
+                 self.mark(rels, state, "碰到的計劃沒有這個語言的測試")
+         return keep
+ 
+@@ -118714,48 +118719,56 @@ def _choice_waive_target(repo_root, loc, note, diff=None):
+         what = ("不是這次範圍裡有選擇點的改到的行" if x is None else
+                 {"arid": "乾節點", "exhausted": "沒有可用壞法(候選都編不過,不擋)"}.get(x["status"], "沒有壞法"))   # 第二段 r1 A
+         return _situation_rule_say(f"{_kill_esc(got[0])}:{got[1]} {what}——不用放行(lumos choice-points 看哪些行要處置)")
+     row = (x["mutant"] or {}).get("row") or ""
+     info = _choice_waive_info(rr, at_sha, x, diff)
+     st = (info.get("seg") or (None,))[0]
+     return (f"{_CHOICE_WAIVE_PREFIX}{x['file']}:{x['fp']}", _CHOICE_KILL_GATE, x["file"], said[0], x["fp"], row, (x["decl"] or "")[:120],
+             _choice_layer_tool_mark(info), _choice_layer_tried(st["doc"]) if st else None)   # 待複核的照樣給:跟〈要人處理的〉印同一份證據(代碼審 r1 正確性席 F5)
+ 
+ 
++def _choice_file_recheck(rr, rng, at, raw, lang):
++    """逐檔放行前重算這支檔 → (查不了的原因或 None, 不能判的理由或 "":工具或型錄的問題,逐檔放行不收)。"""
++    info = {}
++    changed = _choice_changed(rr, rng, at, langs=(lang,), info=info, bad_names_ok=True)[0]
++    bad = info["bad"].get(raw)
++    if bad or raw not in changed:
++        return bad, ""
++    if _choice_sample_check(rr, lang)[1]:
++        return None, "語法樹工具這次連對照樣本都掃不成,分不出是工具還是這支檔的問題;先把工具修好(逐檔放行不收工具的問題)"
++    cache = {("changed", rng, at, (lang,)): ((changed, [], []), info)}
++    res = _choice_compute(rr, rng, at, None, cache=cache, skip={}, langs=(lang,), each=_CHOICE_FILE_SECS, only=frozenset([raw]),
++                          scan_timeout=_CHOICE_FILE_SECS, pick_timeout=_CHOICE_FILE_SECS + 1)
++    if any(_choice_tables_state(res)[:2]):
++        return None, f"{_CHOICE_LANGS[lang]['label']} 型錄的選擇點表讀不了,不是這支檔的問題;先修型錄"
++    return dict(res["unverified"]).get(raw), ""
++
++
+ def _choice_file_waive_target(repo_root, rel, diff=None):
+     """lint-waive choice-file:<檔>(Projects/選擇點沒查成就不放行_計劃 範圍 4)→ (鍵, 規則, 檔, None) 或 2(已印原因)。
+     用推送前那一道同一支算法、同一個單檔時限重算這支檔:查得了就拒絕,只有程式自己判定查不了的才收。讀 HEAD 版。"""
+     rr, say = Path(repo_root), _situation_rule_say
+     rng, at, why = _choice_range(rr, diff, None, rerun=_CHOICE_WAIVE_RERUN.replace("choice:<檔>:<行>", "choice-file:<檔>"))
+     if why:
+         return say(f"逐檔放行:{why}")
+     rel = rel[2:] if rel.startswith("./") else rel
+     try:
+         rows = {nfc(r): (r, v) for r, v in _choice_push_entries(rr, rng).items()}
+         if nfc(rel) not in rows or rows[nfc(rel)][1][2]:
+             return say(f"{_kill_esc(rel)} 不是這次範圍裡改到的 Kotlin、C#、Swift 檔,不用放行")
+         raw, (lang, blob, _w, bad) = rows[nfc(rel)]
+         if _choice_name_unwritable(raw):
+             return say(f"{_kill_esc(raw)} 的{_CHOICE_WHY_NAME}再推(逐檔放行收不了這種檔)")
+         if not bad:
+-            info = {}
+-            changed = _choice_changed(rr, rng, at, langs=(lang,), info=info, bad_names_ok=True)[0]
+-            bad = info["bad"].get(raw)
+-            if not bad and raw in changed:
+-                if _choice_sample_check(rr, lang)[1]:
+-                    return say("語法樹工具這次連對照樣本都掃不成,分不出是工具還是這支檔的問題;先把工具修好(逐檔放行不收工具的問題)")
+-                cache = {("changed", rng, at, (lang,)): ((changed, [], []), info)}
+-                res = _choice_compute(rr, rng, at, None, cache=cache, skip={}, langs=(lang,), each=_CHOICE_FILE_SECS, only=frozenset([raw]),
+-                                      scan_timeout=_CHOICE_FILE_SECS, pick_timeout=_CHOICE_FILE_SECS + 1)
+-                if _choice_tables_state(res)[0] or _choice_tables_state(res)[1]:
+-                    return say(f"{_CHOICE_LANGS[lang]['label']} 型錄的選擇點表讀不了,不是這支檔的問題;先修型錄")
+-                bad = dict(res["unverified"]).get(raw)
++            bad, stop = _choice_file_recheck(rr, rng, at, raw, lang)
++            if stop:
++                return say(stop)
+     except _ChoiceNoTool as e:
+         return say(f"找不到 ast-grep({_kill_esc(str(e))[:120]});這是工具的問題,逐檔放行不收。先裝:{_CHOICE_INSTALL}")
+     except (_ChoiceUnverifiable, _KtSitUnverifiable, OSError, subprocess.TimeoutExpired) as e:
+         return say(f"算不出來({_kill_esc(str(e) or e.__class__.__name__)[:160]}),不是這支檔的問題,逐檔放行不收")
+     if not bad:
+         return say(f"{_kill_esc(rel)} 這支查得了,照一般流程處置(lumos choice-points 看哪些行要處置;剛好卡在時限上下的檔,再推一次就會照一般流程判)")
+     print(f"  這支檔查不了的原因:{_kill_esc(str(bad))[:200]}")
+     return _choice_file_waive_key(raw, blob), _CHOICE_KILL_GATE, nfc(raw), None
+ 
+ 
