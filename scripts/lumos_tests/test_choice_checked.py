@@ -121,7 +121,7 @@ _CKD_ENV_BY_VAR = ("_env_test_only", "_env_test_only_ignored", "_impact_knob", "
 # 可以把整份環境拿去用的函式:組子程序的環境、列 git 的環境變數名,與選擇點分片那幾支(參數可以換掉環境)
 _CKD_ENV_WHOLE = ("_ledger_inherited", "_isolated_worktree_sweep", "cmd_bootstrap", "_SsBox.__init__", "_cd_compare", "_git_foreign_env", "cmd_dotnet_sarif", "_lens_git",
                   "_lens_spawn_warmer", "_choice_shard_cpus", "_choice_shard_may_spawn", "_choice_shard_env", "_choice_shard_scrub_env", "_choice_shard_parent.one",
-                  "_git_diff_env", "_git_user_env")   # 後兩支:替 git 與使用者的指令組環境,自己不看任何 LUMOS_ 設定
+                  "_git_diff_env", "_git_user_env", "_ReviewCoverBox.__init__")   # 後三支:替 git 與使用者的指令組環境,自己不看任何 LUMOS_ 設定
 
 
 def t_env_names_registered():

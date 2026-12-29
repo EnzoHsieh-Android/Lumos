@@ -3278,7 +3278,7 @@ _ENV_OUT_SEAM = "只給測試模擬狀況用,平常不要設"
 _ENV_TEST_ONLY = {
     "LUMOS_CHOICE_SINCE": _ENV_OUT_CHOICE, "LUMOS_CHOICE_SINCE_CSHARP": _ENV_OUT_CHOICE, "LUMOS_CHOICE_SINCE_SWIFT": _ENV_OUT_CHOICE,
     **dict.fromkeys(("LUMOS_HIGH_RISK_EVIDENCE_SINCE", "LUMOS_PLAN_SOURCES_SINCE", "LUMOS_SCOPE_COVER_SINCE",
-                     "LUMOS_EXPECTED_SOURCE_SINCE", "LUMOS_KT_SIT_SPEC_SINCE",
+                     "LUMOS_EXPECTED_SOURCE_SINCE", "LUMOS_KT_SIT_SPEC_SINCE", "LUMOS_REVIEW_COVER_SINCE",
                      "LUMOS_FINDING_SEAT_SINCE", "LUMOS_FIX_RECHECK_SINCE", "LUMOS_REVIEW_BASIS_SINCE", "LUMOS_SPEC_ORIGIN_SINCE",
                      "LUMOS_PANEL_K2_CUTOFF", "LUMOS_PANEL_RETIRE_CUTOFF"), _ENV_OUT_SINCE),
     **dict.fromkeys(("LUMOS_KT_CATALOG", "LUMOS_CS_CATALOG", "LUMOS_SW_CATALOG"), _ENV_OUT_CATALOG),
@@ -104325,15 +104325,10 @@ _CODELOOP_TIER_ENV_BAD_SAY = ("提醒:環境變數 LUMOS_CODELOOP_TIER_MATCH_SIN
 
 
 def _codeloop_tier_env_key():
-    """環境變數 LUMOS_CODELOOP_TIER_MATCH_SINCE 只在這裡讀;回傳見 _since_env_key。"""
-    return _since_env_key("LUMOS_CODELOOP_TIER_MATCH_SINCE")
-
-
-def _since_env_key(name):
-    """改生效日的環境變數 → (可比鍵或 None, 有設但讀不動)。高風險審查等級比對與審過的內容共用。
+    """環境變數 LUMOS_CODELOOP_TIER_MATCH_SINCE 只在這裡讀 → (可比鍵或 None, 有設但讀不動)。
     純日期當台北 00:00、帶時區的時間照原樣;取值與「值讀不動」提醒都問這一支,兩邊不會各判各的
     (日曆上沒有的日期如 2099-02-30 長得像純日期、補上時間後才讀不動;代碼審 r2 y1)。"""
-    v = os.environ.get(name, "").strip()
+    v = os.environ.get("LUMOS_CODELOOP_TIER_MATCH_SINCE", "").strip()
     if not v:
         return None, False
     k = _loop_ts_key(v + "T00:00:00+08:00" if _DAY_RE.fullmatch(v) else v)
@@ -104413,8 +104408,6 @@ def _codeloop_tier_env_warn():
     讀不讀得動問 _codeloop_tier_env_key,跟取值同一個判法。"""
     if _codeloop_tier_env_key()[1]:
         print(_CODELOOP_TIER_ENV_BAD_SAY, file=sys.stderr)
-    if _since_env_key(_REVIEW_COVER_ENV)[1]:
-        print(_REVIEW_COVER_ENV_BAD_SAY, file=sys.stderr)
 
 
 def _codeloop_disp_from_event(ev):
@@ -104617,12 +104610,13 @@ class _ReviewCoverBox:
             (top / "objects" / "info" / "alternates").write_bytes(b'"' + where + b'"\n')
         except OSError as e:
             raise mod.Stop("git", f"建不了暫存目錄:{e}") from e
+        self.outer = set(os.environ)
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k == "GIT_ALTERNATE_OBJECT_DIRECTORIES"}
         self.env.update(HOME=self.dir, XDG_CONFIG_HOME=self.dir, GIT_CONFIG_NOSYSTEM="1", GIT_ATTR_NOSYSTEM="1", LC_ALL="C")
 
     def git(self, *args, deadline=None, data=None, env=None):
         env = {**self.env, **(env or {})}
-        return _lens_git_dl(self.dir, *args, binary=True, deadline=deadline, cap=_REVIEW_COVER_GIT_CAP, data=data, env=env, unset=set(os.environ) - set(env))
+        return _lens_git_dl(self.dir, *args, binary=True, deadline=deadline, cap=_REVIEW_COVER_GIT_CAP, data=data, env=env, unset=self.outer - set(env))
 
 
 def _review_cover_sweep():
@@ -104807,23 +104801,16 @@ def _review_cover_notes(head, given, opaque, wide, left, loose):
 # 停用:把常數改到遠期;重新啟用:改成重啟那天,過渡天數設 0(步驟在 Systems/審過的內容)。
 _REVIEW_COVER_SINCE = "2026-12-31T00:00:00+08:00"
 _REVIEW_COVER_GRACE_DAYS = 7
-_REVIEW_COVER_ENV = "LUMOS_REVIEW_COVER_SINCE"
-_REVIEW_COVER_DEFER_SAY = (f"提醒:環境變數 {_REVIEW_COVER_ENV} 把「記通過要認看過的內容」的生效日推遲了,這次沒有核對最後這一版有沒有人看過;"
-                           "它只管這一台機器,線上檢查照內建的生效日擋高風險。不是刻意設的就 unset 它")
-_REVIEW_COVER_ENV_BAD_SAY = (f"提醒:環境變數 {_REVIEW_COVER_ENV} 的值讀不動,照內建的生效日判"
-                             "(要寫成 YYYY-MM-DD,或帶時區的時間,例 2099-01-01T00:00:00+08:00)")
 _REVIEW_COVER_BY = ("review", "accept-risk", "grace")      # 推送檢查認的三種;另外兩種(not-judged、no-ledger)高風險不認
 
 
 def _review_cover_since_key():
-    k = _since_env_key(_REVIEW_COVER_ENV)[0]
+    """生效日的可比鍵,寫法同 _finding_seat_since_key。要停用就改上面的常數,一台機器自己設不了。"""
+    v = _env_test_only("LUMOS_REVIEW_COVER_SINCE", "").strip()
+    if _DAY_RE.fullmatch(v):
+        v += "T00:00:00+08:00"
+    k = _loop_ts_key(v)
     return k if k is not None else _loop_ts_key(_REVIEW_COVER_SINCE)
-
-
-def _review_cover_applies(k):
-    """這個時間(秒)適不適用 → (適用, 照常數本來適用、是環境變數推遲才不適用)。"""
-    since = _review_cover_since_key()
-    return k >= since, k < since and k >= _loop_ts_key(_REVIEW_COVER_SINCE)
 
 
 def _review_cover_seat(auditor, light):
@@ -104866,9 +104853,8 @@ def _review_cover_stop(code, detail=""):
 def _review_cover_decide(root, loop_id, rows, fr):
     """原本的結論加上「看過之後內容有沒有又變」(計劃〈誰決定要不要再看〉)。生效日之前、還沒有審查列、不是代碼審迴圈照舊。"""
     now = time.time()
-    applies, deferred = _review_cover_applies(now)
-    fr = dict(fr, now=now, deferred=deferred)
-    if not applies or not rows or root is None or _roster_kind(str(loop_id)) != "code":
+    fr = dict(fr, now=now)
+    if now < _review_cover_since_key() or not rows or root is None or _roster_kind(str(loop_id)) != "code":
         return fr
     try:
         return _review_cover_judge(Path(root), loop_id, rows, dict(fr, judged=True), now)
@@ -105082,13 +105068,8 @@ def _review_cover_cell(repo_root, fr):
         return out
 
 
-def _review_cover_after_pass(repo_root, loop, fr, head_sha, branch):
-    """記通過之後的兩件小事:靠環境變數推遲而沒核對就講出來並記一筆;生效後這個迴圈還沒有收斂記號就補一筆,統計才不會漏。"""
-    if fr and fr["deferred"]:
-        print(_REVIEW_COVER_DEFER_SAY, file=sys.stderr)
-        _gate_event_or_warn(repo_root, "code-loop", "warned",
-                            f"review-cover-since-overridden branch={_esc_clean(str(branch), 80)} sha={str(head_sha)[:8]} id={uuid.uuid4().hex[:8]}",
-                            head_sha=head_sha, ref=branch, extra={"undecided": 0})
+def _review_cover_after_pass(repo_root, loop, fr):
+    """記通過之後:生效後這個迴圈還沒有收斂記號就補一筆,統計才不會漏。"""
     if fr and fr["judged"]:
         events, err = _gov_vc_gate_events(repo_root, "design-loop")
         if not err and not any(e.get("kind") == "converged" and loop in (e.get("nodes") or []) for e in events):
@@ -105099,7 +105080,7 @@ def _review_cover_after_pass(repo_root, loop, fr, head_sha, branch):
 
 def _review_cover_over_cap(root, loop, rows):
     """記新的一輪之前:生效後的代碼審已經超過上限、又沒有涵蓋最後一輪的人裁 → (原因碼, 訊息行),可以記回 None。只數輪次,不看多嚴重、不問內容。"""
-    if not rows or _roster_kind(str(loop)) != "code" or not _review_cover_applies(time.time())[0] or _loop_round_format(rows) != "all":
+    if not rows or _roster_kind(str(loop)) != "code" or time.time() < _review_cover_since_key() or _loop_round_format(rows) != "all":
         return None
     tier = _loop_anchor_tier(rows) or "standard"
     rounds = list(dict.fromkeys(r["round"] for r in rows))
@@ -105125,7 +105106,7 @@ def _review_cover_no(code, why, *steps):
 def _review_cover_record_block(root, loop, rec, rows, spec, snapshot):
     """生效後代碼審記一筆之前 → (原因碼或 None, 要印到 stderr 的幾行)。早一點講,不要到記通過才說比不了。"""
     now, no = time.time(), _review_cover_no
-    if _roster_kind(str(loop)) != "code" or not _review_cover_applies(now)[0]:
+    if _roster_kind(str(loop)) != "code" or now < _review_cover_since_key():
         return None, []
     light = (_loop_anchor_tier(rows) or rec.get("tier")) == "light"
     if light and len(rows) >= 2:
@@ -105229,10 +105210,9 @@ def _codeloop_record_cell(rec):
     cell = rec.get("reviewed")
     ts = cell.get("written_at") if isinstance(cell, dict) else rec.get("ts")
     k = _loop_ts_key(ts) if isinstance(ts, str) else None
-    applies, deferred = _review_cover_applies(time.time() if k is None else k)      # 時間讀不動就照現在判,不當成舊紀錄
+    if (time.time() if k is None else k) < _review_cover_since_key():      # 時間讀不動就照現在判,不當成舊紀錄
+        return None, ""
     why = _review_cover_cell_bad(cell, k)
-    if not applies:
-        return None, (";" + _REVIEW_COVER_DEFER_SAY) if deferred and why else ""
     if why:
         return (f"{_CODELOOP_TIER_REASON_HEAD}通過紀錄{why}——更新 lumos、接上主線,用專案裡那份 scripts/lumos 重跑 code-loop pass;"
                 "它說材料看不出是哪一版,就照它印的指令補看一輪"), ""
@@ -105431,7 +105411,7 @@ def _codeloop_pass_fix_recheck(repo_root, loop, rows, q, spec, repo, box):
     人裁接受風險而放行的,處置閘那次沒寫收斂記號,在這裡補寫:逃逸統計只認那個記號,不補的話沒人看過修補的迴圈反而不在統計裡。
     box:把決定函式的結論帶出去,通過紀錄「審過的內容」那一格照它寫。"""
     fr = _fix_recheck_decide(repo_root, loop, rows, judge=True)
-    if not fr["judged"] and _review_cover_applies(fr.get("now", 0))[0]:      # 生效後拿不是 code- 開頭的編號記通過:那種迴圈審的不是程式
+    if not fr["judged"] and fr.get("now", 0) >= _review_cover_since_key():      # 生效後拿不是 code- 開頭的編號記通過:那種迴圈審的不是程式
         fr = dict(fr, judged=True, verdict="undecidable", why="cover-stop", cover=_review_cover_stop("not-code"))
     box["fr"] = fr
     skip = f"不審走 {_CODELOOP_SKIP_CMD}"
@@ -105489,7 +105469,7 @@ def _codeloop_pass_no_ledger(repo_root, loop, tier, high_on):
     (審查帳在消費專案不進版控,換一份複本就沒有),驗不了不能當成過;從沒開過代碼審迴圈的專案照舊放行,紀錄寫明沒有審查帳。"""
     if not high_on:
         used = loop or any(name.startswith("code-") for name, _dir in _evidence_entries(repo_root, "review-reports", "replay"))
-        if not used or not _review_cover_applies(time.time())[0]:
+        if not used or time.time() < _review_cover_since_key():
             return None
     return _codeloop_pass_needs_ledger(repo_root, loop, "high" if high_on else tier or "standard")
 
@@ -105639,7 +105619,7 @@ def _codeloop_pass_gate(repo_root, loop, head_sha, branch, ts=None, box=None):
         print(f"  {say}")
     box["reviewed"] = _review_cover_cell(repo_root, box.get("fr"))
     if node:
-        _review_cover_after_pass(repo_root, node, box.get("fr"), head_sha, branch)
+        _review_cover_after_pass(repo_root, node, box.get("fr"))
     return True, node, anchor
 
 

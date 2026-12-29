@@ -2103,10 +2103,14 @@ def _cov_table_put(c, rows, mat, start):
     return rows, keep
 
 
+def _cov_table_judge(c, loop=None, rows=None):
+    fr = c.m._fix_recheck_decide(c.root, loop or c.loop, rows or c.rows, judge=True)
+    return fr["verdict"] in ("not-needed", "not-applicable", "accepted"), fr
+
+
 def _cov_table_ask(c, loop, rows, since):
     with _cov_env(LUMOS_REVIEW_COVER_SINCE=_cov_iso(since)):
-        fr = c.m._fix_recheck_decide(c.root, loop, rows, judge=True)
-    return fr["verdict"] in ("not-needed", "not-applicable", "accepted"), fr
+        return _cov_table_judge(c, loop, rows)
 
 
 def _cov_table_run(tier, edited):
@@ -2836,17 +2840,24 @@ def t_cover_grace_window():
     now = 1_000_000
     check("S20 有一列時間讀不動 → 沒有過渡", mod.grace(now - 1, now, [now - 9, None], 7) is False and mod.grace(now - 1, now, [now - 9], 7), seen[:0])
     check("S20 滿第 7 天那一刻 → 沒有過渡", not mod.grace(now - 7 * _COV_DAY, now, [0], 7) and mod.grace(now - 7 * _COV_DAY + 1, now, [0], 7), "")
+
+
+@_cov_on
+def t_cover_since_not_settable():
+    """[S20] 執行器以外,自己把生效日設到遠期沒有作用:照內建的日期判,推送前會講這個設定無效。
+    翻紅釘:直接讀環境變數 → 紅。"""
+    c = _Cov()
+    c.look()
+    c.edit()
     keep, c.m._REVIEW_COVER_SINCE = c.m._REVIEW_COVER_SINCE, _cov_iso(-1)      # 不靠正式的生效日是不是已經過了
+    under, c.m._kt_under_test_runner = c.m._kt_under_test_runner, lambda: False
     try:
         with _cov_env(LUMOS_REVIEW_COVER_SINCE="2099-01-01"):
-            r = c.passed()
-            check("S20 生效日被推遲 → 放、印只管這一台、留一筆", r.returncode == 0 and "只管這一台" in r.stderr
-                  and any("review-cover-since-overridden" in str(e.get("note")) for e in c.gov("code-loop", "warned")), r.stderr[-500:])
-            check("S20 推遲時那一格寫沒核對", c.gov("code-loop", "passed")[-1]["reviewed"]["by"] == "not-judged", "")
-            r = _cov_record(c, None, c.mats[0], rnd="r9")
-            check("S20 推遲時記帳照舊收", r.returncode == 0, r.stderr[-400:])
+            ok, fr = _cov_table_judge(c)
+            check("S20 自己設到遠期 → 照樣擋", not ok and fr["judged"], f"{fr['verdict']} {fr['why']}")
+            check("S20 推送前講這個設定無效", any("LUMOS_REVIEW_COVER_SINCE" in x for x in c.m._env_test_only_notice("x")), "")
     finally:
-        c.m._REVIEW_COVER_SINCE = keep
+        c.m._REVIEW_COVER_SINCE, c.m._kt_under_test_runner = keep, under
 
 
 @_cov_on
