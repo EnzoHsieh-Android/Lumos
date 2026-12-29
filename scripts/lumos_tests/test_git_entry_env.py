@@ -778,7 +778,6 @@ def _gee_fetch_plain(tree):
 _GEE_RESTORED = {
     "_kill_run": 1, "_lint_spawn": 1, "_xcb_build": 1, "_xct_call": 1, "cmd_dotnet_sarif": 1, "main": 1,                       # 跑專案自己的測試、建置、告警工具
     "add": 1, "_kill_revert": 1, "cmd_decision_amend": 1,                                                   # git 會叫起專案自己的掛鉤(add:開隔離工作樹的內層函式)
-    "_review_cover_fetch": 1,                                                                                # 補抓要用他的代理與帳密設定;掛鉤另外關掉了
     "_pull_source_or_abort": 3, "cmd_bootstrap": 3,                                                                             # 更新、安裝 Lumos 自己的來源,不碰眼前這個專案
     "_claude_json": 1, "_claude_do": 1, "_ss_ask_mains": 1,                                                                     # 要連遠端:Claude 自己的外掛市集、秘密掃描問主線在哪(只還原准連哪些)
     "_lens_spawn_warmer": 1, "_lumos_again": 1, "_choice_shard_child_env": 1,   # 再叫一層 Lumos:它自己會再設一次防護
@@ -918,8 +917,7 @@ def t_git_entry_env_source_guard():
     check("守衛會紅:從零組的兩種寫法", len(_gee_env_from_scratch(P("def f(r):\n    sp.run(['git', 'log'], env={'A': '1'})\n    e = {'A': '1'}\n    sp.run(['git', 'log'], env=e)"))) == 2, "")
     for code in ("{k: v for k, v in os.environ.items() if not k.startswith('GIT_')}", "_git_foreign_env()"):
         check(f"守衛會紅:把入口設的濾掉({code[:20]})", len(_gee_env_from_scratch(P(f"def f(r):\n    sp.run(['git', 'log'], env={code})"))) == 1, code)
-    allowed = {"_isolated_worktree_add", "_cm", "_isolated_worktree_unregister", "_kill_revert", "cmd_decision_amend", "_pull_source_or_abort", "cmd_bootstrap", "_nodehome_index_tree",
-               "_review_cover_fetch"}      # 補抓缺的內容:只多物件,不動參照、索引、工作目錄
+    allowed = {"_isolated_worktree_add", "_cm", "_isolated_worktree_unregister", "_kill_revert", "cmd_decision_amend", "_pull_source_or_abort", "cmd_bootstrap", "_nodehome_index_tree"}
     extra = _gee_writers(tree) ^ (allowed | {"add"})      # add:開隔離工作樹的內層函式
     check("④ 不是唯讀的只在列好的函式(名單也沒有過期的)", not extra, sorted(extra))
     for code in ("_lens_git(r, 'add', '-A')", "sp.run(['git', '-c', 'a.b=c', '-C', r, 'update-index', '--refresh'])", "sp.run(['git', '-c', k, '-C', r] + ['read-tree', 'HEAD'])",

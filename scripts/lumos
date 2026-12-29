@@ -104573,7 +104573,7 @@ def _codeloop_gov_log(repo_root, branch, status, note, head_sha, ts, loop=None, 
 
 
 # ── 審過的內容(Projects/記通過認看過的內容_計劃;本體在 scripts/review_cover.py,家:Systems/審過的內容)──
-_REVIEW_COVER_DIGEST = "5cdafb6200cb545afaded6eaa15512e4d3e1cbf3d909d6db5e5ca0c98ff58945"      # review_cover.py 的內容指紋(_vendored_digest);改那支就要改這行
+_REVIEW_COVER_DIGEST = "67800bd92bb053ea276fbdad507c9241070f453fdc37f77ee0696360e3c1b1c3"      # review_cover.py 的內容指紋(_vendored_digest);改那支就要改這行
 _REVIEW_COVER_DIFF = ("--full-index", "-M", "-l1000", "-U10")
 _REVIEW_COVER_BOX = "lumos-cover-"      # 隔離環境的暫存目錄前綴
 # 隔離環境唯一的設定檔。檔名照原樣印與比對(不跳脫、不改寫組合字);不拒收 git~1 這種檔名:暫時的索引不會簽出到硬碟
@@ -104668,28 +104668,24 @@ def _review_cover_sweep():
             shutil.rmtree(d, ignore_errors=True)
 
 
-def _review_cover_fetch(root, oids, trees, deadline):
-    """部分複製(檔案「用到才抓」)缺的內容,先在原專案補齊 → 失敗時 git 講了什麼(沒失敗、或不是部分複製就是空字串)。隔離環境只借物件庫,自己不會去抓。
-    oids:缺的檔案內容,一次抓完(git 自己補抓也是這個寫法);trees:(左, 右),缺資料夾清單時讓 git 在原專案比一次,它會自己抓。
-    兩種都不讓 git 抓完順手整理原專案(那會清掉不在的工作區登記),也不跑原專案的掛鉤(什麼都沒更新,git 抓檔時照樣會叫)。"""
-    say = ""
-    keep = ("-c", "core.hooksPath=/dev/null", "-c", "maintenance.auto=false")
-    env = {"GIT_TERMINAL_PROMPT": "0"}
-    for name in _git_partial_remotes(root, deadline) or ():
-        if trees:
-            r = _lens_git_dl(root, *keep, "--no-replace-objects", "diff-tree", "-r", "--no-renames", "--no-textconv", *trees, deadline=deadline, cap=_REVIEW_COVER_GIT_CAP, env=env)
-        else:
-            r = _lens_git_dl(root, *keep, "-c", "fetch.negotiationAlgorithm=noop", "fetch", name, "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance",
-                             "--no-recurse-submodules", "--filter=blob:none", "--stdin", data="\n".join(oids) + "\n", deadline=deadline, cap=3 * _REVIEW_COVER_GIT_CAP, env=env, hooks=True)
-        if r is not None and r.returncode == 0:
-            return ""
-        say = "補抓逾時" if r is None else " ".join(r.stderr.split())[:200] or "補抓失敗"
-    return say
+def _review_cover_missing(root, oids, trees, deadline):
+    """部分複製(檔案「用到才抓」)真的缺內容時 → 給人看的一句;不是部分複製、或不是缺內容就是空字串。★不連遠端★:只在原專案問一次缺的那份,git 想補抓、
+    被入口擋下並留下記錄,這支指令就由最後一關(_git_missing_judge)算沒查成、印遠端網址與補法,紀錄也寫不進去。隔離環境沒有遠端,在那裡問看不出來。
+    oids:缺的檔案內容,問第一份就夠;trees:(左, 右),缺資料夾清單時讓 git 在原專案比一次。"""
+    if not _git_partial_remotes(root, deadline):
+        return ""
+    if trees:
+        _lens_git_dl(root, "--no-replace-objects", "diff-tree", "-r", "--no-renames", "--no-textconv", *trees, deadline=deadline, cap=_REVIEW_COVER_GIT_CAP)
+    else:
+        _lens_git_dl(root, "--no-replace-objects", "cat-file", "-e", oids[0], deadline=deadline)
+    if not _git_missing_seen():      # 是部分複製,但 git 沒有想補抓:壞的是別的(磁碟滿、權限、物件損壞),讓呼叫端照講 git 自己的訊息
+        return ""
+    return "這個專案是部分複製,本機沒有這些內容,Lumos 不自己連遠端補"
 
 
 def _review_cover_host(mod, root):
     """交給 review_cover.py 的工具箱:跑 git、讀卷證、認簿記檔與程式檔、查主線都用這裡既有的那一支。
-    git、sizes、blobs、skipped 在隔離環境裡跑(第一次用到才建);只有解名字(commit)、查主線、讀治理帳、補抓在原專案。"""
+    git、sizes、blobs、skipped 在隔離環境裡跑(第一次用到才建);只有解名字(commit)、查主線、讀治理帳、問缺了哪份內容在原專案。"""
     import types
     root = Path(root)
     made = []
@@ -104727,7 +104723,7 @@ def _review_cover_host(mod, root):
 
     return types.SimpleNamespace(
         git=git, commit=lambda rev, dl: _lens_git_dl(root, "--no-replace-objects", "rev-parse", "--verify", "-q", "--end-of-options", rev + "^{commit}", binary=True, deadline=dl),
-        fetch=lambda dl, oids=(), trees=(): _review_cover_fetch(root, oids, trees, dl), raw_changes=_codeloop_raw_changes, skipped=skipped, read=read, git_version=lambda: _git_version(root),
+        missing=lambda dl, oids=(), trees=(): _review_cover_missing(root, oids, trees, dl), raw_changes=_codeloop_raw_changes, skipped=skipped, read=read, git_version=lambda: _git_version(root),
         sizes=lambda oids, dl: _nodehome_cat_sizes(box(dl).dir, oids, max(0.1, _git_timeout(dl, _REVIEW_COVER_GIT_CAP)), env=box(dl).env),
         blobs=lambda oids, sizes, dl: _nodehome_cat_blobs_capped(box(dl).dir, oids, mod.BATCH_BYTES, timeout=_REVIEW_COVER_GIT_CAP, deadline=dl, sizes=sizes, env=box(dl).env),
         is_code=lambda f: _nodehome_code_kind(f) == "ext", path=os.fsdecode, raw_path=os.fsencode,
@@ -104764,12 +104760,14 @@ def cmd_code_loop_freeze(out, frm=None, base=None, lines=None, repo=None, as_jso
     except mod.Stop as e:
         why, fix = mod.stop_say(e.code, e.detail)
         return fail("undecidable", f"{why}。{fix}")
+    left, loose = _review_dirty(root)
+    if _git_missing_seen():      # 看完才寫:後面任何一步缺內容,都不留下看起來凍好的檔
+        return fail("undecidable", _GIT_MISSING_NOT_WRITTEN)
     packs = mod.split(data, lines) if lines else []
     todo = _review_cover_names(str(out), data, packs)
     paths, rc = _review_cover_write(root, cwd, todo, fail)
     if rc is not None:
         return rc
-    left, loose = _review_dirty(root)
     if as_json:
         print(json.dumps({"out": str(paths[0]), "sha256": mod.sha256(data), "lines": data.count(b"\n"), "base": bases, "from": seen, "head": head,
                           "packs": [{"out": str(p), "sha256": mod.sha256(b)} for (_n, b), p in zip(todo[1:], paths[1:])],

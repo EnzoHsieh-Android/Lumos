@@ -148,11 +148,11 @@ class Tree:
         if (left, right) not in self._raw:
             ask = ("diff", "--no-ext-diff", "--no-textconv", "--raw", "-z", "--no-renames", "--no-abbrev", left, right)
             r = self.git(*ask, ok=None)
-            if r.returncode:      # 多半是缺資料夾清單。合出來的那一版原專案沒有,拿合之前的真提交去補:它的清單不是新做的,就是合之前哪一邊的
-                say = self.host.fetch(self.deadline, trees=[self._real.get(x, x) for x in (left, right)])
+            if r.returncode:      # 多半是缺資料夾清單。合出來的那一版原專案沒有,拿合之前的真提交去問:它的清單不是新做的,就是合之前哪一邊的
+                say = self.host.missing(self.deadline, trees=[self._real.get(x, x) for x in (left, right)])
                 if say:
                     raise Stop("lost", "資料夾清單;" + say)
-                r = self.git(*ask)
+                raise Stop("git", "git diff:" + r.stderr.decode("utf-8", "replace").strip()[:300])
             got = self.host.raw_changes(r.stdout)
             if got is None:
                 raise Stop("git", "git diff --raw 的輸出讀不懂")
@@ -161,15 +161,12 @@ class Tree:
         return self._raw[left, right]
 
     def _have(self, oids):
-        """這些內容都要讀得到:缺的先補抓一次,還是缺就判不出。"""
+        """這些內容都要讀得到:缺了就判不出,不連遠端補。"""
         ask = sorted(oids - set(self._size))
         self._size.update((o, n) for o, n in zip(ask, self._ask_sizes(ask)) if n is not None)
         lost = [o for o in ask if o not in self._size]
         if lost:
-            say = self.host.fetch(self.deadline, oids=lost)
-            self._size.update((o, n) for o, n in zip(lost, self._ask_sizes(lost)) if n is not None)
-            lost = [o for o in lost if o not in self._size]
-        if lost:
+            say = self.host.missing(self.deadline, oids=lost)
             raise Stop("lost", f"檔案 {len(lost)} 份,例如 {lost[0][:12]}" + (f";{say}" if say else ""))
 
     def _ask_sizes(self, oids):
@@ -699,7 +696,7 @@ STOP_SAY = {      # 判不出、補看也解不了:(哪裡出事, 怎麼修)
     "timeout": ("git 跑太久或跑不起來({detail})", "電腦比較閒的時候再跑一次;再逾時就用整份重新凍結審一輪(不帶 --from),判定只需要算那一輪"),
     "no-mainline": ("有遠端分支,但認不出哪一條是主線", "跑 git remote set-head origin -a(遠端不叫 origin 就換成它的名字)再跑一次"),
     "shallow": ("這份 repo 只抓了最近的歷史,往前查不到", "跑 git fetch --unshallow 抓回完整歷史再跑一次"),
-    "lost": ("這份 repo 少了一部分內容,補抓不到({detail})", "連得上遠端時再跑一次;還是缺就重新 clone 完整的一份(不帶 --filter)"),
+    "lost": ("這份 repo 少了一部分內容({detail})", "把缺的補齊再跑一次:部分複製的專案照最後印的補法,其他情形重新 clone 完整的一份(不帶 --filter)"),
     "git": ("git 做不下去({detail})", "照 git 的訊息修好(權限、磁碟空間、壞掉的物件)再跑一次"),
     "gov": ("治理帳讀不到,看不出起點之前有沒有審過", "修好治理帳(docs/.governance-log.jsonl 與 docs/.ledger/governance/;有版控就對照上一版)再跑一次"),
     "not-code": ("迴圈編號不是 code- 開頭,不是代碼審迴圈,看不出審的是哪一版程式", "換一個 code- 開頭的新編號開代碼審"),

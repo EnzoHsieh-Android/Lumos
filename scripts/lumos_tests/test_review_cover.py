@@ -710,46 +710,130 @@ def t_cover_freeze_any_clone():
     shutil.rmtree(top)
 
 
+def _cov_tattle(c, kind="blob:none", checkout=True):
+    """部分複製一份,遠端是「一被連就留記號」的假遠端(接上去照樣拿得到內容)→ (複本, 記號檔, 補齊那一步)。審查帳與卷證一起帶過去。"""
+    top = Path(tempfile.mkdtemp(prefix="gctl-cover-lazy-")).resolve()
+    up, d, mark, tool = top / "up.git", top / "d", top / "connected", top / "upload-pack"
+    shutil.copytree(c.root / ".git", up)
+    env = {k: v for k, v in _os_mod.environ.items() if not k.startswith("GIT_")}
+
+    def g(*a, at=d):
+        return subprocess.run(["git", "-C", str(at), *a], check=True, capture_output=True, text=True, env=env)
+    for k in ("allowFilter", "allowAnySHA1InWant"):
+        g("config", "uploadpack." + k, "true", at=up)
+    g("symbolic-ref", "HEAD", "refs/heads/main", at=up)      # 遠端的主線是 main
+    subprocess.run(["git", "clone", "-q", "-b", "feat", "--filter=" + kind, *([] if checkout else ["--no-checkout"]), "file://" + str(up), str(d)], check=True, capture_output=True, env=env)
+    tool.write_text(f"#!/bin/sh\necho x >> '{mark}'\nexec git-upload-pack \"$@\"\n")
+    tool.chmod(0o755)
+    g("config", "remote.origin.uploadpack", str(tool))
+    for x in ("docs", "governance"):
+        if (c.root / x).is_dir():
+            shutil.copytree(c.root / x, d / x, dirs_exist_ok=True)
+
+    def alone():
+        g("update-ref", "-d", "refs/remotes/origin/feat")      # 這條分支還沒推上去
+
+    def refill():
+        g("fetch", "-q", "--refetch", "--no-filter", "origin")
+        alone()
+    alone()
+    return d, mark, refill
+
+
+def _cov_real(root, *a):
+    """照使用者的樣子另開一個行程跑 lumos:入口的防護只有這樣才在。"""
+    env = {k: v for k, v in _os_mod.environ.items() if not k.startswith("GIT_")}
+    return subprocess.run([sys.executable, GRAPHCTL, *a], cwd=root, capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL)
+
+
+def _cov_pass_real(c, d):
+    """在 d 真的跑一次記通過;「新增告警與表態」那兩道換成放行,它們自己也會讀舊版內容,不換就分不出是誰擋的。"""
+    _clp_verdict(d, c.loop, [x for x in c.ledger.read_text(encoding="utf-8").splitlines() if x], rnd=c.rows[-1]["round"])
+    env = {k: v for k, v in _os_mod.environ.items() if not k.startswith("GIT_")}
+    code = ("import sys, types; from pathlib import Path; p = Path(sys.argv[1]); m = types.ModuleType('__main__'); m.__file__ = str(p); sys.argv = [str(p), *sys.argv[2:]]\n"
+            "src = p.read_text(encoding='utf-8'); cut = src.rindex('if __name__ == ')\n"
+            f"exec(compile(src[:cut], str(p), 'exec'), m.__dict__); m._codeloop_pass_mech = lambda *_a: (True, {c.tier!r}); exec(compile(src[cut:], str(p), 'exec'), m.__dict__)")
+    return subprocess.run([sys.executable, "-c", code, GRAPHCTL, "code-loop", "pass", "--note", "n", "--loop", c.loop, "--repo", str(d)], cwd=d, capture_output=True, text=True, env=env,
+                          stdin=subprocess.DEVNULL)
+
+
+def _cov_connected(mark):
+    n = len(mark.read_text().splitlines()) if mark.exists() else 0
+    mark.unlink(missing_ok=True)
+    return n
+
+
+def _cov_left(d):
+    """記通過留下的東西:治理帳的通過紀錄與本機記號。"""
+    import json as _j
+    gov = [_j.loads(x) for p in (d / "docs").rglob("*.jsonl") for x in p.read_text(encoding="utf-8").splitlines() if x.strip()]
+    here = d / "governance" / "code-loop"
+    return [e for e in gov if e.get("gate") == "code-loop" and e.get("kind") == "passed"], sorted(p.name for p in here.rglob("*") if p.is_file()) if here.is_dir() else []
+
+
 @_cov_on
-def t_cover_freeze_fetches_missing():
-    """[S45] 內容「用到才抓」的複本:缺的先在原專案補齊,材料一字不差;補不到、本來就壞掉、只抓最近歷史的都判不出、講明少了什麼,不寫半份檔。
-    應抓到:少了改名要比的那一支,git 不會講、材料就少認一個改名。"""
+def t_cover_freeze_missing_stops():
+    """[S45] 內容「用到才抓」的複本缺內容 → 停下講明沒查成、不寫檔、一次都不連遠端;人補齊之後再凍,跟完整的那份一字不差。本來就壞掉、只抓最近歷史的一樣判不出。
+    應抓到:改回自己去抓 → 假遠端留下記號;少了改名要比的那一支,git 不會講、材料就少認一個改名。"""
     c, seen, main = _cov_rich()
     m = c.m
-    top = Path(tempfile.mkdtemp(prefix="gctl-cover-lazy-"))
-    for k in ("allowFilter", "allowAnySHA1InWant"):
-        c.g("config", "uploadpack." + k, "true")
+    top = Path(tempfile.mkdtemp(prefix="gctl-cover-gone-"))
 
     def clone(name, *a):
         subprocess.run(["git", "clone", "-q", "--no-checkout", *a, "file://" + str(c.root), str(top / name)], check=True, capture_output=True)
         return top / name
-    raw = {frm: _cov_mat(m, c.root, main, frm) for frm in (seen, None)}
+    want = {}
+    for frm in ((), ("--from", seen)):
+        r = _cov_real(c.root, "code-loop", "freeze", "--out", "governance/review-reports/q/full.patch", *frm)
+        want[frm] = (c.root / "governance/review-reports/q/full.patch").read_bytes() if r.returncode == 0 else r.stderr
+        (c.root / "governance/review-reports/q/full.patch").unlink(missing_ok=True)
+        check(f"S45 前置:完整的那份凍得成 {frm[:1]}", isinstance(want[frm], bytes), want[frm] if isinstance(want[frm], str) else "")
     for kind in ("blob:none", "tree:0"):
-        d = clone(kind.replace(":", "-"), "--filter=" + kind)
-        lost = subprocess.run(["git", "-C", str(d), "rev-list", "--objects", "--all", "--missing=print"], capture_output=True, text=True).stdout.count("\n?")
-        check(f"S45 前置:{kind} 真的缺內容", lost > 5, str(lost))
+        d, mark, refill = _cov_tattle(c, kind, checkout=False)
         fired = top / "fired"
-        hook = d / ".git/hooks/reference-transaction"      # 什麼都沒更新,git 抓檔時照樣會叫它(2026-12-29 實測每次三下)
+        hook = d / ".git/hooks/reference-transaction"      # git 想補抓時照樣會叫它
         hook.parent.mkdir(exist_ok=True)
         hook.write_text(f"#!/bin/sh\necho x >> '{fired}'\n")
         hook.chmod(0o755)
-        trace = top / "trace.txt"
-        with _cov_env(GIT_TRACE=str(trace)):
-            for frm in (seen, None):
-                got = _cov_mat(m, d, main, frm)
-                check(f"S45 {kind} {'補看' if frm else '整份'} → 補齊後一字不差", got == raw[frm], str(got)[:300])
-        ran = trace.read_text(encoding="utf-8", errors="replace")
-        trace.unlink()
-        check(f"S45 {kind} 補抓時不讓 git 順手整理原專案(那會清掉工作區登記)", " fetch " in ran and "maintenance run" not in ran and " gc " not in ran, ran[-600:])
-        check(f"S45 {kind} 補抓時不跑原專案自己的掛鉤", not fired.exists(), "")
-        subprocess.run(["git", "-C", str(d), "update-ref", "refs/heads/probe", main], check=True, capture_output=True)
-        check(f"S45 前置:{kind} 那支掛鉤平常真的會跑", fired.exists(), "")
+        for frm in want:
+            r = _cov_real(d, "code-loop", "freeze", "--out", "governance/review-reports/q/x.patch", *frm)
+            check(f"S45 {kind} {frm[:1]} → 停下、講明沒查成", r.returncode == 2 and "沒查成:[缺物件]" in r.stderr and "部分複製" in r.stderr, f"{r.returncode} {r.stderr[-700:]}")
+            check(f"S45 {kind} {frm[:1]} → 不寫檔", not list(d.glob("governance/review-reports/q/x*.patch")), "")
+            check(f"S45 {kind} {frm[:1]} → 一次都沒連遠端", (n := _cov_connected(mark)) == 0, n)
+        check(f"S45 {kind} 不跑原專案自己的掛鉤", not fired.exists(), "")
+        refill()
+        check(f"S45 前置:{kind} 假遠端真的會留記號、那支掛鉤平常真的會跑", _cov_connected(mark) > 0 and fired.exists(), "")
         fired.unlink()
-        d = clone("off-" + kind.replace(":", "-"), "--filter=" + kind)
-        subprocess.run(["git", "-C", str(d), "remote", "set-url", "origin", "file:///nope"], check=True)
-        for frm in (seen, None):
-            got = _cov_mat(m, d, main, frm)
-            check(f"S45 {kind} 遠端連不上 → 判不出", got[0] == "lost" and "/nope" in got[1], str(got)[:300])
+        for frm in want:
+            r = _cov_real(d, "code-loop", "freeze", "--out", "governance/review-reports/q/x.patch", *frm)
+            got = (d / "governance/review-reports/q/x.patch").read_bytes() if (d / "governance/review-reports/q/x.patch").exists() else r.stderr
+            check(f"S45 {kind} {frm[:1]} 補齊後 → 一字不差、沒連遠端", got == want[frm] and _cov_connected(mark) == 0, str(got)[-300:])
+            (d / "governance/review-reports/q/x.patch").unlink(missing_ok=True)
+        shutil.rmtree(d.parent)
+    d, mark, _refill = _cov_tattle(_Cov(), checkout=False)      # 材料用得到的都在,只有看工作目錄狀態那一步缺
+    g = lambda *a: subprocess.run(["git", "-C", str(d), *a], check=True, capture_output=True, text=True, env={k: v for k, v in _os_mod.environ.items() if not k.startswith("GIT_")}).stdout
+    g("diff", "origin/main", "HEAD")
+    g("read-tree", "HEAD")
+    blob = subprocess.run(["git", "-C", str(d), "hash-object", "-w", "--stdin"], input="A = 1\n" + "# x\n" * 30 + "B = 3\n", capture_output=True, text=True, check=True).stdout.strip()
+    g("update-index", "--force-remove", "other.py")
+    g("update-index", "--add", "--cacheinfo", f"100644,{blob},moved.py")
+    _cov_connected(mark)
+    r = _cov_real(d, "code-loop", "freeze", "--out", "governance/review-reports/q/x.patch")
+    check("S45 看工作目錄那一步才缺 → 一樣不寫檔、沒連遠端", r.returncode == 2 and "沒查成:[缺物件]" in r.stderr and not list(d.glob("governance/review-reports/q/x*.patch")) and _cov_connected(mark) == 0,
+          f"{r.returncode} {r.stdout[-300:]} {r.stderr[-500:]}")
+    shutil.rmtree(d.parent)
+    d, _mark, _refill = _cov_tattle(c, checkout=False)      # 部分複製裡壞的是別的:照講 git 的訊息,不說成缺內容
+    mod = m._review_cover_module()
+    host = m._review_cover_host(mod, d)
+    seen_calls = []
+    real, m._git_missing_seen, ask, m._lens_git_dl = m._git_missing_seen, lambda: {}, m._lens_git_dl, lambda *a, **k: (seen_calls.append(a), ask(*a, **k) if "config" in a else None)[1]
+    try:
+        check("S45 部分複製、git 沒有想補抓 → 不說成缺內容(也真的問過那一次)", host.missing(None, oids=[main]) == "" and any("cat-file" in a for a in seen_calls), str(seen_calls)[-200:])
+        m._git_missing_seen = lambda: {"x": "origin"}
+        check("S45 部分複製、git 想補抓 → 說是缺內容", "部分複製" in host.missing(None, oids=[main]), "")
+    finally:
+        m._git_missing_seen, m._lens_git_dl = real, ask
+    shutil.rmtree(d.parent)
     check("S45 只抓最近歷史 → 判不出", _cov_mat(m, clone("shallow", "--depth=2", "--no-single-branch"), main, seen)[0] == "shallow", "")
     for f, why in (("ren.py", "認改名要用的"), ("a.py", "合併要用的")):
         d = top / f
@@ -760,8 +844,68 @@ def t_cover_freeze_fetches_missing():
         check(f"S45 {why}那份內容不見了 → 判不出、點名是哪一份", got[0] == "lost" and oid[:12] in got[1], str(got)[:300])
     subprocess.run(["git", "-C", str(d), "checkout", "-q", "feat"], capture_output=True)
     r = run_inproc("code-loop", "freeze", "--out", "x.patch", "--from", seen, cwd=str(d))
-    check("S45 指令擋下、講怎麼補、不寫檔", r.returncode == 2 and "重新 clone" in r.stderr and not (d / "x.patch").exists(), f"{r.returncode} {r.stderr[-300:]}")
+    check("S45 本來就壞掉:指令擋下、講怎麼補、不寫檔", r.returncode == 2 and "重新 clone" in r.stderr and not (d / "x.patch").exists(), f"{r.returncode} {r.stderr[-300:]}")
     shutil.rmtree(top)
+
+
+def _cov_old_edit(tier):
+    """審過、沒再改的一個迴圈,主線那一側的舊內容要讀才算得出「審過的內容」。"""
+    c = _Cov(tier)
+    if tier == "high":      # 分級也要真的判成高風險,推送檢查才會要通過紀錄
+        c.main(lambda: c.w(".lumos/risk-paths.json", '{"paths": ["app.py"]}\n'))
+    c.look()
+    c.c("卷證")
+    return c
+
+
+@_cov_on
+def t_cover_pass_missing_fails():
+    """[S45] 缺內容時記通過 → 失敗,治理帳與本機記號都不留,也沒連遠端;沒有治理帳的專案(只留本機記號)一樣。補齊後照常記得過。
+    應抓到:算不出「審過的內容」只提醒、照樣留下通過紀錄。"""
+    for tier in ("standard", "high"):
+        c = _cov_old_edit(tier)
+        d, mark, refill = _cov_tattle(c)
+        r = _cov_pass_real(c, d)
+        check(f"S45 {tier} 記通過 → 失敗、講明沒查成", r.returncode == 2 and "沒查成:[缺物件]" in r.stderr and "審查通過" not in r.stdout, f"{r.returncode} {r.stdout[-300:]} {r.stderr[-900:]}")
+        check(f"S45 {tier} → 沒留通過紀錄", _cov_left(d) == ([], []), _cov_left(d))
+        check(f"S45 {tier} → 一次都沒連遠端", (n := _cov_connected(mark)) == 0, n)
+        refill()
+        _cov_connected(mark)
+        r = _cov_pass_real(c, d)
+        check(f"S45 {tier} 補齊後 → 記得過、留得下紀錄、沒連遠端", r.returncode == 0 and len(_cov_left(d)[0]) == 1 and _cov_connected(mark) == 0, f"{r.returncode} {r.stderr[-700:]}")
+        shutil.rmtree(d.parent)
+    c = _Cov()
+    shutil.rmtree(c.docs)
+    c.c("沒有圖譜與治理帳的專案")
+    d, mark, refill = _cov_tattle(c)
+    for full in (False, True):
+        if full:
+            refill()
+            _cov_connected(mark)
+        r = _cov_real(d, "code-loop", "pass", "--note", "n", "--repo", str(d))
+        check(f"S45 只留本機記號的專案 {'補齊後照常留' if full else '缺內容 → 不留'}", (r.returncode == 0, bool(_cov_left(d)[1])) == (full, full) and _cov_connected(mark) == 0,
+              f"{r.returncode} {_cov_left(d)} {r.stdout[-300:]} {r.stderr[-700:]}")
+    shutil.rmtree(d.parent)
+
+
+@_cov_on
+def t_cover_push_missing_blocked():
+    """[S45] 缺內容時記通過失敗之後去推 → 推送檢查擋下,不因為沒查成而放行,也沒連遠端;補齊、記過通過才放行。"""
+    c = _cov_old_edit("high")
+    d, mark, refill = _cov_tattle(c)
+    _cov_pass_real(c, d)
+    r = _cov_real(d, "code-loop", "check", "--repo", str(d))
+    check("S45 推送檢查 → 擋下(推送前掛鉤只認 1)", r.returncode == 1 and "可以推" not in r.stdout, f"{r.returncode} {r.stdout[-400:]} {r.stderr[-500:]}")
+    check("S45 推送檢查 → 一次都沒連遠端", (n := _cov_connected(mark)) == 0, n)
+    refill()
+    r = _cov_real(d, "code-loop", "check", "--repo", str(d))
+    check("S45 補齊但還沒記過通過 → 照擋:前面失敗那次沒留下能用的紀錄", r.returncode == 1 and "沒查成" not in r.stdout + r.stderr, f"{r.returncode} {r.stdout[-400:]} {r.stderr[-300:]}")
+    _cov_pass_real(c, d)
+    r = _cov_real(d, "code-loop", "check", "--repo", str(d))
+    check("S45 前置:推送檢查判成高風險", "tier=high" in r.stdout, r.stdout[-400:])
+    check("S45 補齊並記過通過 → 放行", r.returncode == 0 and "可以推" in r.stdout, f"{r.returncode} {r.stdout[-400:]} {r.stderr[-500:]}")
+    shutil.rmtree(d.parent)
+
 
 
 @_cov_on

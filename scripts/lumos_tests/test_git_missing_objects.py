@@ -548,7 +548,8 @@ _GMO_NET_KNOWN = {("evidence_sparse.py", "clone", "clone"),              # 開�
                   ("memory-sweep.py", "_is_pushed", "fetch"),            # 清記憶前查有沒有推上去:本來就要問遠端,照使用者的環境
                   # 下面幾處是認使用者打的指令、認線上事件用的字詞,沒有叫 git
                   ("deploy-verify-hook.py", "<模組>", "fetch"), ("deploy-verify-hook.py", "<模組>", "pull"),
-                  ("ci_all_green.py", "<模組>", "push"), ("bypass-ask-hook.py", "<模組>", "push"), ("bypass-ask-hook.py", "_exempt", "push")}
+                  ("ci_all_green.py", "<模組>", "push"), ("bypass-ask-hook.py", "<模組>", "push"), ("bypass-ask-hook.py", "_exempt", "push"),
+                  ("review_cover.py", "<模組>", "fetch")}                 # 只抓最近歷史時印給人看的修法那一句
 _GMO_MAIN_NET = {("_pull_source_or_abort", "pull"), ("cmd_bootstrap", "clone"),      # 使用者叫 Lumos 更新、安裝它自己的來源,不碰眼前這個專案
                  ("cmd_decision_amend", "fetch"),                      # 使用者打的指令本來就要先跟遠端對過才改決策,照他的環境連
                  ("_ss_ask_mains", "ls-remote"),                       # 秘密掃描問遠端主線在哪;只還原使用者自己設的那兩項
