@@ -699,8 +699,10 @@ def t_cover_freeze_any_clone():
     (top / "graft/.git/info").mkdir(exist_ok=True)
     (top / "graft/.git/info/grafts").write_text(f"{c.head()} {main}\n{main}\n", encoding="utf-8")
     git("worktree", "add", "-q", "--detach", str(top / "wt"), "HEAD", at=c.root)
+    git("worktree", "add", "-q", "--detach", str(top / "wt2"), "HEAD", at=odd)
+    check("S44 前置:git 印的物件庫位置真的帶換行", "\n" in git("rev-parse", "--git-path", "objects", at=top / "wt2"), "")
     for name, d in (("共用物件庫", top / "s1"), ("共用再共用", top / "s2"), ("路徑帶引號、反斜線與換行", odd), ("子模組", top / "sup/sub"),
-                    ("取代物件", top / "rep"), ("嫁接歷史", top / "graft"), ("另開的工作區", top / "wt")):
+                    ("取代物件", top / "rep"), ("嫁接歷史", top / "graft"), ("另開的工作區", top / "wt"), ("從路徑帶換行的專案另開的工作區", top / "wt2")):
         got = _cov_mat(m, d, main, seen)
         check(f"S44 {name} → 一字不差", got == raw, str(got)[:300])
     with _cov_env(GIT_DEFAULT_HASH="sha256"):
