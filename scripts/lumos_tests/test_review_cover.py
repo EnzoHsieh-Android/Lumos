@@ -626,6 +626,11 @@ def t_cover_freeze_ignores_git_settings():
             ("本機屬性檔", {}, "*.py binary merge=union conflict-marker-size=20\n"), ("環境變數", env, ""),
             ("掛鉤帶著的那幾個變數", {"GIT_DIR": str(c.root / ".git"), "GIT_INDEX_FILE": "/nope", "GIT_ATTR_SOURCE": "HEAD", "GIT_AUTHOR_NAME": "x"}, None),
             ("語系", {"LC_ALL": "C.UTF-8", "LANG": "C.UTF-8"}, None), ("語系二", {"LC_ALL": "zh_TW.UTF-8"}, None)]
+    host, oid = m._review_cover_host(m._review_cover_module(), c.root), c.g("rev-parse", "HEAD:a.py")
+    want = host.sizes([oid], None), host.blobs([oid], None, None)
+    check("S1 前置:批次問得到大小與內容", want[0] and want[0][0] == len(want[1][0]) > 0, str(want)[:200])
+    with _cov_env(GIT_DIR="/nope", GIT_OBJECT_DIRECTORY="/nope"):
+        check("S1 批次問大小、讀內容也不看外面的 GIT_ 變數", (host.sizes([oid], None), host.blobs([oid], None, None)) == want, "")
     for name, more, attr in rows:
         info.write_text(attr or "", encoding="utf-8")
         with _cov_env(**more):
