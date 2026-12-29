@@ -357,7 +357,7 @@ def t_git_entry_env_diff_same_in_odd_layouts():
 
 
 def t_git_entry_env_index_copy_cleanup():
-    """索引複本的暫存資料夾不會一直累積:工作樹模式被 SIGTERM 收掉時由處理器清;其他被強制停掉而留下的,下一次比差異時掃掉超過一天的;
+    """索引複本的暫存資料夾不會一直累積:工作樹模式被 SIGTERM 收掉時由處理器清;其他被強制停掉而留下的,下一支指令開始時掃掉超過一天的;
     別人的捷徑、沒過期的不動。前置:被強制停掉真的會留下一份(情境成立)。"""
     import signal
     root, _g = _gee_repo("gee-left")
@@ -371,8 +371,10 @@ def t_git_entry_env_index_copy_cleanup():
     _lumos_entry_probe(ask, env)
     check("還沒過期:不動它,自己那份清掉", left() == was, left())
     os.utime(was[0], (1700000000, 1700000000))
-    _lumos_entry_probe(f"import os\nos.getuid = lambda: -1\n{ask}", env)
-    check("過期但不是自己的:不動", left() == was, left())
+    # 掃是在入口做的,所以進去之後再把那份放舊、換成別人的,另外叫一次
+    r = _lumos_entry_probe("import os, tempfile\nd = tempfile.mkdtemp(prefix='lumos-idx-')\nos.utime(d, (1700000000, 1700000000))\nreal = os.getuid\nos.getuid = lambda: -1\nm._lumos_tmp_sweep()\n"
+                           "print(os.path.isdir(d))\nos.getuid = real\nm._lumos_tmp_sweep()\nprint(os.path.isdir(d))\n", env)
+    check("過期但不是自己的:不動;是自己的就掃掉", r.stdout.split() == ["True", "False"], r.stdout + r.stderr[-300:])
     keep = box / "真的資料夾"
     keep.mkdir(); (keep / "x").write_text("x", encoding="utf-8"); (box / "lumos-idx-link").symlink_to(keep)
     _lumos_entry_probe(ask, env)
@@ -411,7 +413,7 @@ _GEE_TOOL_SPAWNS = {
     "_py_probe": ("找 Python", 1), "_py_uv_find": ("找 Python", 1), "_py_floor_gate": ("換新版 Python 重跑自己,在入口設環境之前", 2), "_sp_run_text": ("只給字面 git 用", 1),
     "run_doctor": ("讀開機時間", 1), "_scan_diff_for_irreversible_hints": ("字面 git 差異", 1), "_secapr_verify_sig": ("驗簽章", 1),
     "_kill_freeze_tree": ("列程序", 1), "_fetch_text": ("抓公告", 1), "_pick_windows_launcher": ("找 Python", 1), "_link_or_copy": ("建連結", 1),
-    "_sync_global_hooks": ("同步自己的鉤子", 1), "_claude_json": ("讀 Claude 外掛清單", 1), "_claude_do": ("裝 Claude 外掛", 1),
+    "_sync_global_hooks": ("同步自己的鉤子", 1), "_claude_json": ("列外掛:只還原連線那幾項", 1), "_claude_do": ("裝外掛:只還原連線那幾項", 1),
     "_teardown_global_hooks": ("收自己的鉤子", 1), "enforcement_status": ("看 Codex 版本", 1), "_lint_new_cli_missing": ("找工具在不在", 1), "spawn": ("叢集查詢", 1),
     "forward": ("叢集轉接", 1), "_ss_git_stream": ("字面 git", 1), "_any_alive": ("找字串", 1), "_xcb_macro_sites": ("讀 Xcode 結果", 1),
     "_xcb_read_results": ("讀 Xcode 結果", 1), "_xct_xcode_missing": ("找 Xcode", 1), "_xct_summary": ("讀 Xcode 結果", 1), "_ci_gh": ("查線上檢查", 1),
@@ -659,7 +661,7 @@ def _gee_unhooked(tree):
     import ast
     return [f"{line} {fn} {verb}" for line, fn, verb, rest, call in _gee_git_calls(tree)
             if (verb in _GEE_HOOKED or verb == "worktree" and rest and isinstance(rest[0], ast.Constant) and rest[0].value == "add")
-            and not (call and any(k.arg == "hooks" or k.arg == "env" and "_git_hook_env()" in ast.unparse(k.value) for k in call.keywords))]
+            and not (call and any(k.arg == "hooks" or k.arg == "env" and "_git_hook_env(" in ast.unparse(k.value) for k in call.keywords))]
 
 
 _GEE_DIFF_WRAPPED = ("_lens_git", "_testmap_git", "_lens_git_dl", "_ns_git", "_nodehome_git")      # 前兩支自己接共用的環境,後三支經 _lens_git;source_guard 會核對
@@ -778,18 +780,19 @@ _GEE_RESTORED = {
     "add": 1, "_kill_revert": 1, "cmd_decision_amend": 1,                                                   # git 會叫起專案自己的掛鉤(add:開隔離工作樹的內層函式)
     "_review_cover_fetch": 1,                                                                                # 補抓要用他的代理與帳密設定;掛鉤另外關掉了
     "_pull_source_or_abort": 3, "cmd_bootstrap": 3,                                                                             # 更新、安裝 Lumos 自己的來源,不碰眼前這個專案
-    "_lens_spawn_warmer": 1, "cmd_dispatch_lens_spec": 1, "_choice_shard_child_env": 1, "_codeloop_pitfalls_tier": 1, "_codeloop_disp_data": 1,   # 再叫一層 Lumos:它自己會再設一次防護
+    "_claude_json": 1, "_claude_do": 1, "_ss_ask_mains": 1,                                                                     # 要連遠端:Claude 自己的外掛市集、秘密掃描問主線在哪(只還原准連哪些)
+    "_lens_spawn_warmer": 1, "_lumos_again": 1, "_choice_shard_child_env": 1,   # 再叫一層 Lumos:它自己會再設一次防護
 }
 _GEE_RUNS_PROJECT = ("_kill_run", "_lint_run_and_parse", "_xcb_build", "_xct_call", "_isolated_worktree_add", "_kill_revert", "cmd_dotnet_sarif", "cmd_decision_amend")
 
 
 def _gee_restored(tree):
-    """{函式: 還原環境的處數}。收 _git_user_env()、_git_hook_env() 與共用包裝的 hooks=True;兩支還原函式自己與包裝本身不算。"""
+    """{函式: 還原環境的處數}。收 _git_user_env()、_git_hook_env()、_git_claude_env() 與共用包裝的 hooks=True;三支還原函式自己與包裝本身不算。"""
     import ast
     own, out = _gee_owner(tree), {}
     for n in ast.walk(tree):
-        if isinstance(n, ast.Call) and own[n] not in ("_git_user_env", "_git_hook_env", "_lens_git") and (
-                ast.unparse(n.func) in ("_git_user_env", "_git_hook_env") or any(k.arg == "hooks" and not (isinstance(k.value, ast.Constant) and not k.value.value) for k in n.keywords)):
+        if isinstance(n, ast.Call) and own[n] not in ("_git_user_env", "_git_hook_env", "_git_claude_env", "_lens_git") and (
+                ast.unparse(n.func) in ("_git_user_env", "_git_hook_env", "_git_claude_env") or any(k.arg == "hooks" and not (isinstance(k.value, ast.Constant) and not k.value.value) for k in n.keywords)):
             out[own[n]] = out.get(own[n], 0) + 1
     return out
 

@@ -39,9 +39,12 @@ ARCH_RE = re.compile(r"^LUMOS-ARCH-TARGET:\s*on\s*$")
 EVIDENCE_RE = re.compile(r"^LUMOS-EVIDENCE:(.*)$")
 EVIDENCE_FLAG = "--evidence="
 EVIDENCE_BLOCKED = "擋下:[證據補取]"      # lumos 補不到審查證據時那行的固定開頭(主程式的 _EVIDENCE_BLOCK)
+MISSING_OBJECTS = "沒查成:[缺物件]"      # 要讀的舊版內容本機沒有、lumos 沒查成時那行的固定開頭(主程式的 _GIT_MISSING_MARK)
 EVIDENCE_LOST_NOTE = "[證據包] 證據包沒附上:它沒取出到工作目錄,也補不回來。照派工詞審查即可。"
 LENS_BLOCKED_NOTE = ("LUMOS-LENS:這次沒附固定席節點與角色卡(工作目錄的審查證據補不回來,lumos 擋下了所有指令)。照派工詞審查即可。"
                      "編排者:在專案根跑一次 lumos doctor 看原因,排除後再派。")
+MISSING_NOTE = ("LUMOS-LENS:這次沒附固定席節點與角色卡(沒查成:這個專案是部分複製,要讀的舊版內容本機沒有,lumos 不會自己連遠端補)。照派工詞審查即可。"
+                "編排者:在專案根跑一次 lumos dispatch-lens <範圍> 看補法,補齊後再派。")
 # ★2026-09-07 改寫(全 repo 審視 #14)★:舊文字教人「派工前先手跑一次暖快取」——
 # 那件事現在機器自己做了(超時不再殺子行程,它會繼續算完寫進快取)。
 # ★刻意不寫「下一席大概率就有」★:那是機率宣稱,而這個專案的規矩是機率宣稱要附
@@ -397,16 +400,21 @@ def _spec_fail_note(r, spec, repo) -> str:
                         SPEC_FAIL_TAIL.format(hint=hint))
 
 
-def _evidence_blocked(r) -> bool:
-    return r is not None and r.returncode == 2 and any(ln.startswith(EVIDENCE_BLOCKED) for ln in (r.stderr or "").splitlines())
+def _lumos_blocked(r, mark=(EVIDENCE_BLOCKED, MISSING_OBJECTS)) -> bool:
+    """lumos 缺東西而沒查成:審查證據補不回來,或要讀的舊版內容本機沒有。mark 給一個開頭就只認那一種。"""
+    return r is not None and r.returncode == 2 and any(ln.startswith(mark) for ln in (r.stderr or "").splitlines())
+
+
+def _blocked_note(r) -> str:
+    return MISSING_NOTE if _lumos_blocked(r, MISSING_OBJECTS) else LENS_BLOCKED_NOTE
 
 
 def _fail_note(r, rng, repo, spec=None) -> str:
     """範圍算不出來(lumos 印了認得的 lens_fail)→ 回一行固定說明並記一筆掛鉤事件;設計審讀不到計劃走計劃版(_spec_fail_note);
     其他情況回空字串。"""
-    if _evidence_blocked(r):
-        _mark_event("error", "lumos dispatch-lens 補不到審查證據而擋下,附了說明行")
-        return LENS_BLOCKED_NOTE
+    if _lumos_blocked(r):
+        _mark_event("error", "lumos dispatch-lens 補不到審查證據或舊版內容而擋下,附了說明行")
+        return _blocked_note(r)
     if not rng:
         return _spec_fail_note(r, spec, repo) if spec else ""
     why = _lens_fail_why(r)
@@ -541,9 +549,9 @@ def _claim_codex_seat(payload: dict) -> int:
         _debug("lumos dispatch-lens --claim 超時,已附超時說明(這條路沒有背景暖快取)")
         return 0
 
-    if _evidence_blocked(r):
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": _frame_injected(LENS_BLOCKED_NOTE)}}, ensure_ascii=False))
-        _mark_event("error", "lumos dispatch-lens --claim 補不到審查證據而擋下,附了說明")
+    if _lumos_blocked(r):
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": _frame_injected(_blocked_note(r))}}, ensure_ascii=False))
+        _mark_event("error", "lumos dispatch-lens --claim 補不到審查證據或舊版內容而擋下,附了說明")
         return 0
     if r.returncode != 0:
         _debug(f"lumos dispatch-lens --claim rc={r.returncode}:{r.stderr.strip()[:200]},放行")
@@ -632,7 +640,7 @@ def main() -> int:
         r = subprocess.run(argv, capture_output=True, text=True, timeout=_run_tmo)
     except (subprocess.TimeoutExpired, OSError):
         r = None
-    lost = ev_at is not None and _evidence_blocked(r)
+    lost = ev_at is not None and _lumos_blocked(r, EVIDENCE_BLOCKED)      # 只認證據補不到那種;缺舊版內容重叫一次也一樣缺
     if lost:
         # 證據包沒取出、又補不到:拿掉它重叫,圖譜段與角色卡照附,派工詞講明證據包沒附上(上次沒做完又補不完整時重叫也會被擋,由 _fail_note 講明)。
         # 不能走下面「舊版不認旗標」那條,那條會不聲不響把整段拿掉
@@ -644,7 +652,7 @@ def main() -> int:
         except (subprocess.TimeoutExpired, OSError):
             r = None
     _opt_flags = ("--role-cards", "--arch-target")
-    if r is not None and r.returncode == 2 and not _evidence_blocked(r) and not (r.stdout or "").strip() and (any(f in argv for f in _opt_flags) or ev_at is not None):
+    if r is not None and r.returncode == 2 and not _lumos_blocked(r) and not (r.stdout or "").strip() and (any(f in argv for f in _opt_flags) or ev_at is not None):
         # 新掛鉤配舊 lumos:舊版不認 --role-cards / --arch-target / --evidence= 會回 rc2 空輸出,不重叫的話連圖譜段都丟(代碼審 r1 外家 F2)。
         # 掛鉤是複製進使用者目錄的,兩邊版本錯開是常態;拿掉選配旗標與證據包那一個元素重叫一次,舊版照附圖譜段。
         argv = [a for i, a in enumerate(argv) if a not in _opt_flags and i != ev_at]

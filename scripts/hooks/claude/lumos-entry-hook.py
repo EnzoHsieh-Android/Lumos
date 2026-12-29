@@ -276,6 +276,8 @@ def _enforcement_line(root):
         # 卡住就快速放棄回 None、核心訊息照印(code-enf-autohook r1 審)。
         r = subprocess.run([sys.executable, cli, "enforcement", "--json"],
                            capture_output=True, text=True, timeout=_inner_budget(default=10), cwd=str(root))
+        if r.returncode != 0 and any(ln.startswith(MISSING_OBJECTS) for ln in (r.stderr or "").splitlines()):
+            return "⚠ 防護有沒有生效這次沒查成:這個專案是部分複製,要讀的舊版內容本機沒有。在專案根跑 lumos enforcement 看補法。"
         if r.returncode != 0 or not r.stdout.strip():
             return None
         rows = json.loads(r.stdout).get("rows", [])
@@ -284,6 +286,7 @@ def _enforcement_line(root):
         return None
 
 
+MISSING_OBJECTS = "沒查成:[缺物件]"      # 要讀的舊版內容本機沒有、lumos 沒查成時那行的固定開頭(主程式的 _GIT_MISSING_MARK)
 _E2E_RECORD_SCAN_MAX = 500              # 同 scripts/lumos 的 E2E_RECORD_SCAN_MAX(複本;t_android_e2e_ai_count_copies_agree 盯兩邊一樣)
 _E2E_RECORD_FILE_MAX = 2 * 1024 * 1024  # 同 E2E_RECORD_FILE_MAX
 _E2E_RECORD_SCAN_SEC = 3.0              # 同 E2E_RECORD_SCAN_SEC(讀的總時間上限;外層整支只給 10 秒)

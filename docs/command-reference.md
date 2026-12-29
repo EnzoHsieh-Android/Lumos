@@ -179,6 +179,21 @@ lumos security approvals verify             # verify the exception-approval chai
 
 The other commands are not meant to run project code, so when they call git they turn off the entries in the project's git settings that are known to run programs. **Not all of them are covered yet**; the end of `lumos doctor` says what is still missing. If someone hands you a whole folder, do not run Lumos inside it yet.
 
+### Fill in a partial clone first
+
+A project cloned with `git clone --filter=…` (a partial clone) gets old file contents from the remote only when they are needed. Lumos will not fetch them for you, because the remote settings can be commands someone else wrote. When something is missing it prints `沒查成:[缺物件]` ("could not check: missing objects"), does not return success, and does not record the result.
+
+**First make sure you trust the project and recognize the remote URL**, then fill it in once yourself (git 2.36 or newer; replace `origin` with your remote's name):
+
+```bash
+git remote get-url origin
+git fetch --refetch --no-filter origin
+```
+
+With git older than 2.36, or if the same message still appears afterwards (the remote does not have that version either), make a fresh full clone (without `--filter`).
+
+With git older than 2.22, Lumos still never contacts the remote, but it **cannot tell that something is missing** and prints nothing; use a full clone there.
+
 ---
 
 ## Project switches

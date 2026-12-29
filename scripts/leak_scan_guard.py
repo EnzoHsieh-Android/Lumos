@@ -79,7 +79,7 @@ class BoxWriteFailed(Exception):
 
 
 class MissingObjects(Exception):
-    """重做合併要的物件本機沒有(只抓部分物件的倉庫)。"""
+    """重做合併要的物件本機沒有(只抓部分物件的倉庫)。參數:缺的其中一個物件編號,看不出來是空字串。"""
 
 
 # 解開後的一個檔:name=「壓縮檔!裡面的檔」;rel=它在最裡面那一層的路徑(只留後面 PATH_MAX 個字,之後也只用得到這些);內容在暫存檔的 off 起 size 個位元組;
@@ -601,8 +601,9 @@ def _redo(git, parents):
 
 def _need_objects(git, shas):
     rc, out = git(["rev-list", "--objects", "--missing=print", "--no-walk", "--stdin"], "".join(s + "\n" for s in shas).encode())
-    if rc != 0 or any(ln.startswith(b"?") for ln in out.split(b"\n")):
-        raise MissingObjects
+    gone = [ln[1:].decode("ascii", "replace").strip() for ln in out.split(b"\n") if ln.startswith(b"?")]
+    if rc != 0 or gone:
+        raise MissingObjects(gone[0] if gone else "")
 
 
 def redo_merges(git, merges, partial, late, marks):

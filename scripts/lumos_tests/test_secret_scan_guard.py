@@ -800,7 +800,7 @@ _SSG_MUTANTS = (      # (說明, 哪一支檔, 原文, 改成)——每一項都
     ("拿掉窄規則的接線:不帶規則檔", "lumos", '"-c", os.path.join(tmp, "rules.toml"),\n            "--log-opts"', '"--log-opts"'),
     ("拿掉探針:不判讀結果", "guard", "        _judge(seen)\n", ""),
     ("拿掉第二次掃描", "lumos", "                    second.run(exe, ver)\n", "                    pass\n"),
-    ("拿掉合併內容的接線", "lumos", "                    real = _ss_redo(guard, box, merges, files, deadline)\n", ""),
+    ("拿掉合併內容的接線", "lumos", "                    real = _ss_redo(guard, box, merges, files, deadline, repo_root)\n", ""),
     ("拿掉壓縮檔的接線", "lumos", "            inner, more = self._archives(batches)\n", "            inner, more = set(), 0\n"),
     ("打不開的壓縮檔不算命中", "lumos", 'self.hits += [{"rule": _SS_ARC_RULE', '_gone = [{"rule": _SS_ARC_RULE'),
     ("第二次掃描的筆數不核對", "lumos", "_ss_judge(rc, scanned, errs, last, len(commits), False)", "_ss_judge(rc, scanned, errs, last, 0, False)"),
