@@ -18579,7 +18579,7 @@ def _redbase_on_branch(rr, rows, head, name, deadline):
     有因為判不了而留下的就印一句幾筆。判不了一律留:留下就是原本的行為;回頭重讀的 _note_reread_own_fps 判不了當「不是」,
     是因為那裡「不是」才是安全的一邊,這裡借它的回傳碼處理(rc 0/1 直接用,其他再問 cat-file -e)。
     repo 種類跟回頭條件那支 _drift_born_env_err 共用判法:淺層用既有的 _git_is_shallow(逾時當判不了),部分複製用 _git_partial_clone——
-    部分複製問本機沒有的提交時 git 會自動連遠端抓、逾時殺不到抓取的子程序,所以整批不問、照留(代碼審 r1 資源席;代價是部分複製的專案
+    部分複製問本機沒有的提交時整支指令會算沒查成(入口不准 git 連遠端補抓),所以整批不問、照留(代碼審 r1 資源席;代價是部分複製的專案
     沒有這道過濾,見計劃天花板三)。判祖先這段跟 _note_reread_own_fps、_codeloop_missing_commit 一樣內聯,三處判不了時的方向各不相同,不抽共用。
     超過上限時先問最新的:舊紀錄沒問到照留,比新紀錄照留(別條分支剛寫的判綠漏過來)代價小(代碼審 r1 通才席)。"""
     import subprocess as _sp
@@ -49485,7 +49485,7 @@ def _new_project_core():
 
 
 def _has_commit(root):
-    """有沒有提交過。只問編號、不讀那個提交(物件不齊時去讀,git 會自己補抓)。"""
+    """有沒有提交過。只問編號、不讀那個提交(物件不齊時去讀,整支指令會算沒查成)。"""
     r = _lens_git(root, "rev-parse", "--verify", "-q", "HEAD")
     return r is not None and r.returncode == 0
 
@@ -73451,7 +73451,7 @@ _SS_STALE_NOTE = "範圍照本機的遠端追蹤資料算;很久沒抓取就先 
 _SS_TRIED_VERSION = "8.30.1"               # 整套實跑過的版本(雲端裝的也是這一版)
 _SS_INSTALL_NOTE = (f"安裝:照 gitleaks 官方說明裝 {_SS_TRIED_VERSION}(整套實跑過的版本;8.21.0 以前的認不得這道閘的放行規則)並放進 PATH(macOS 例:brew install gitleaks);"
                     "lumos 不會自動安裝。裝好之前這道閘每次都是沒檢查。")
-_SS_GUARD_DIGEST = "fce968b617d884deb259b11a2734e692b091bfe3f405d87aaa0acbbdacca00cd"      # leak_scan_guard.py 的內容指紋(_vendored_digest);改那支就要改這行
+_SS_GUARD_DIGEST = "9d197b0d50f35dbeff715c2779b279846967275e69668c6d828c0e2c79286ca0"      # leak_scan_guard.py 的內容指紋(_vendored_digest);改那支就要改這行
 _SS_REMOTE_TIMEOUT = 10                    # 問遠端主線現在在哪的上限秒數
 _SS_PEEK_SEC = 5                           # 大檔只看開頭認不認得是壓縮檔,全部加起來至少給幾秒(見 _ss_peek_big);看不完的照實講還沒看
 _SS_PEEK_SHARE = 0.25                      # 同上:剩餘時間比較多時最多用掉幾成
@@ -74514,7 +74514,7 @@ def _ss_box_failed(e):
                          "看暫存資料夾能不能寫、磁碟滿了沒有、記憶體夠不夠")
 
 
-def _ss_redo(guard, box, merges, files, deadline):
+def _ss_redo(guard, box, merges, files, deadline, repo_root):
     """重做每一筆合併,把手寫的部分當成一筆普通提交(替身)放進 files → {替身: 合併提交}。只收有內容的。"""
     try:
         real = guard.redo_merges(box.git, merges, box.partial, lambda: _ss_late(deadline), os.path.join(box.tmp, "marks"))
@@ -74524,9 +74524,11 @@ def _ss_redo(guard, box, merges, files, deadline):
                           "".join(c + "\n" for c in real).encode("ascii"))
     except guard.GitTooOld:
         raise _SsNotScanned("範圍裡有合併提交,要看合併時手寫的內容得用 git 2.38 以上(這是新增的檢查,以前不看所以會過)。把 git 升級再推") from None
-    except guard.MissingObjects:
-        raise _SsNotScanned("範圍裡有合併提交,但這個倉庫只抓了部分物件,重做不了合併(這是新增的檢查,以前不看所以會過)。"
-                            "先把物件抓齊再推:git fetch --refetch --no-filter") from None
+    except guard.MissingObjects as e:
+        if e.args and e.args[0]:      # 在使用者的倉庫問一次缺的那份:入口不准它連遠端,會留下記錄,指令結尾就照共用的說明講遠端網址、信任與補法(_git_missing_report)
+            _lens_git(repo_root, "cat-file", "-e", e.args[0])      # 不帶截止時間:時間剛好用完也要講得出補法
+        raise _SsNotScanned("範圍裡有合併提交,但" + ("這個倉庫只抓了部分物件" if box.partial else "有物件讀不到(可能損壞)") + ",重做不了合併(這是新增的檢查,以前不看所以會過)。"
+                            "先把缺的內容補齊再推:最後面有「沒查成:[缺物件]」那段就照它做,沒有的話重新做一份完整的複製(git clone 不要帶 --filter)") from None
     except guard.OutOfTime:
         raise _SsNotScanned("重做合併時時間用完了", timed_out=True) from None
     except (OSError, MemoryError, guard.BoxWriteFailed) as e:
@@ -74597,7 +74599,7 @@ class _SsSecond:
                 batches.close()
 
     def _touch(self, commits, want):
-        """各提交碰到的位置:一般提交在使用者的倉庫算(只抓部分物件的倉庫會自己補抓舊內容),替身只在一次性倉庫裡有。"""
+        """各提交碰到的位置:一般提交在使用者的倉庫算(只抓部分物件的倉庫缺舊內容時,那裡才認得出缺、講得出怎麼補),替身只在一次性倉庫裡有。"""
         out = {}
         for place, cs in ((_SsPlace(None, str(self.repo_root)), [c for c in commits if c not in self.real]), (self.box, [c for c in commits if c in self.real])):
             if cs:
@@ -75396,7 +75398,7 @@ def _ss_scan(repo_root, ctx, cfg, tip, old, base, push, push_remote, pushed_ref,
                 try:
                     t0 = time.monotonic()
                     try:
-                        real = _ss_redo(guard, box, merges, files, deadline)
+                        real = _ss_redo(guard, box, merges, files, deadline, repo_root)
                     finally:
                         ctx["redo"] = (len(merges), time.monotonic() - t0)      # 逾時訊息要講(_ss_late_why)
                     _ss_more_blobs(blobs, _ss_read_blobs(repo_root, [], {c: files[c] for c in real}, deadline))
@@ -87455,7 +87457,7 @@ def _drift_born_env_err(root):
     if pc is None:   # 判不了就判不了:這支的呼叫端每一步有一點不確定就標 unknown(代碼審 r3 架構對齊席)
         return "git 跑不起來"
     if pc:
-        return "部分複製:舊版內容可能不在本機,不讀"
+        return "部分複製(partial clone):舊版內容可能不在本機,不讀"
     if _lens_full_sha(root, "HEAD") is None:
         return "還沒有任何提交"
     return None
