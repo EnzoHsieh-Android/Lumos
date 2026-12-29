@@ -238,13 +238,20 @@ def t_slots_runner_lane():
 
 
 def _slot_fds():
-    """這個程序現在開著幾個檔案描述子:領名額的程式忘了關,這個數字回不去。"""
+    """這個程序現在開著幾個檔案描述子:領名額的程式忘了關,這個數字回不去。
+    先等前面的測試留下的背景執行緒收完(主程式領名額時另開一條列專案的檔,測試不等它就結束):它開著的管線會被算進起點,量到一半又自己關掉。"""
+    import threading as _th
+    for t in _th.enumerate():
+        if t.daemon and t is not _th.current_thread():
+            t.join(10)
     return len(_os_mod.listdir("/dev/fd"))
 
 
 def t_slots_line_tickets():
     """[S3] 排隊票本身的規則(同一個程序內、時間用假的):誰在前面、死票與太舊的票、接回原位的期限、放不進去時不當掉也不漏檔案描述子。"""
     print("t_slots_line_tickets")
+    import threading
+    import time
     from types import SimpleNamespace as _NS
     from unittest import mock as _mock
     _pq_need()
@@ -252,7 +259,15 @@ def t_slots_line_tickets():
     d = home / ".cache/lumos" / q.LINE_DIR
     age = lambda secs: _mock.patch.object(q._Line, "_age", lambda self, name: secs)
     with _mock.patch.dict(_os_mod.environ, _pq_env(home), clear=True):
+        late, was = threading.Event(), len(_os_mod.listdir("/dev/fd"))
+        def still_listing():   # 前一支測試留下、還開著檔的背景執行緒
+            with open(_os_mod.devnull, "rb"):
+                late.set()
+                time.sleep(0.3)
+        threading.Thread(target=still_listing, daemon=True).start()
+        late.wait(10)
         n0 = _slot_fds()
+        check("前一支測試還沒收完的背景執行緒:等它收完才數", n0 <= was, (n0, was))
         a, b, s = q._Line(lu, "long", "甲"), q._Line(lu, "long", "乙"), q._Line(lu, "short", "丙")
         check("先來的在前面、別隊的不算", (a.ahead(), b.ahead(), s.ahead()) == (0, 1, 0), (a.ahead(), b.ahead(), s.ahead()))
         check("有沒有別人在等:看得到同隊與別隊的,不算自己", a.waiting("long") and a.waiting("short") and b.waiting("long") and not s.waiting("short"), "")
