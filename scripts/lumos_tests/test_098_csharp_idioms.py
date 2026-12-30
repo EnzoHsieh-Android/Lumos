@@ -1482,7 +1482,10 @@ def t_hookshared_move_keeps_graph_sync():
     check("S14 共用模組沒有模組層呼叫(不做模組層 I/O)", not top_calls, str([_ast.dump(n)[:80] for n in top_calls]))
     for f in sorted(hooks.glob("*.py")):
         t = f.read_text(encoding="utf-8")
-        check(f"S14 {f.name} 沒有用 importlib 載另一支鉤子", "spec_from_file_location" not in t and "SourceFileLoader" not in t, f.name)
+        got = re.findall(r'spec_from_file_location\("[\w-]+", (.+?)\)\n', t) if f.name == "command-notes-hook.py" else []
+        # 唯一例外([[Systems/hook信任邊界]]):指令改檔那支只准載入推筆記那支,載入時不會順便執行它(t_cmdpush_borrow_impact_hook)
+        ok = t.count("spec_from_file_location") == len(got) and got in ([], ['HERE / "impact-hook.py"']) and "SourceFileLoader" not in t
+        check(f"S14 {f.name} 沒有用 importlib 載另一支鉤子(只有 command-notes-hook 准載推筆記那支)", ok, f.name)
     gsrc = (hooks / "check-graph-sync.py").read_text(encoding="utf-8")
     check("S14 收工點名不再自己定義搬走的那幾支", not any(f"def {n}(" in gsrc for n in names if n[1:2].islower()), "")
 

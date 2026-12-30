@@ -659,7 +659,7 @@ def t_bound_tests_gate():
 def t_code_exts_lists_agree():
     """(2026-09-11 起五份:加上 lumos 主程式每支檔有家用的那份;名稱不帶份數——份數會變,原名 four_lists 在第五份加進來時就跟內容對不上了。)
     體檢 #7(2026-08-21):「什麼算 code 檔」有四份獨立清單(pre-commit/post-commit 的 bash regex、
-    check-graph-sync.py/impact-hook.py 的 CODE_EXTS),零漂移守衛,且全部漏 .sh——當天
+    check-graph-sync.py/_hookshared.py 的 CODE_EXTS),零漂移守衛,且全部漏 .sh——當天
     scripts/external-seat.sh 溜過同步閘。本測試釘各份一致,並要求含 shell 腳本副檔名。"""
     import re as _re
     root = Path(GRAPHCTL).resolve().parent
@@ -674,7 +674,7 @@ def t_code_exts_lists_agree():
         "pre-commit": bash_set(root / "hooks" / "pre-commit"),
         "post-commit": bash_set(root / "hooks" / "post-commit"),
         "check-graph-sync.py": py_set(root / "hooks" / "claude" / "check-graph-sync.py"),
-        "impact-hook.py": py_set(root / "hooks" / "claude" / "impact-hook.py"),
+        "_hookshared.py": py_set(root / "hooks" / "claude" / "_hookshared.py"),      # 改檔前與指令改檔後兩支推筆記的鉤子共用這一份
     }
     # 2026-09-11 第五份:lumos 主程式裡每支檔有家用的(Projects/每支檔有家_計劃 [S1])——「需要家的檔」跟
     # 「改程式要動圖譜」必須是同一份清單,不借用主程式裡另一份內容不同的符號查核表
@@ -917,6 +917,7 @@ def t_merge_prune_only():
     (home / ".claude").mkdir(parents=True)
     st = home / ".claude" / "settings.json"
     st.write_text("{}", encoding="utf-8")
+    shutil.copytree(repo / "scripts" / "hooks" / "claude", home / ".claude" / "hooks", ignore=shutil.ignore_patterns("__pycache__"))      # 檔在才會註冊:不放的話,兩種模式都不會加、分不出差別
     env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
     _sp.run([sys.executable, str(merge), "--prune-only"], env=env, capture_output=True, text=True)
     d = _j.loads(st.read_text(encoding="utf-8"))

@@ -1,0 +1,71 @@
+"""對指定函式有系統地逐行改壞:比較換鄰居、常數加減一、條件反轉、刪一行陳述、and/or 拿掉一邊。印沒抓到的。
+用法(在 repo 根):python3.14 <這支> hooks|guard [一次幾條] [只跑這幾支函式,逗號隔開]"""
+import ast, concurrent.futures, contextlib, importlib.util, os, shutil, signal, subprocess, sys, tempfile
+from pathlib import Path
+ONLY = set(sys.argv[3].split(",")) if len(sys.argv) > 3 else None; ROOT = Path.cwd(); S = ROOT / "scripts"
+HOOKS = {"_changedfiles.py": {"trim": "parallel_commands", "_sizes": "big_files failure_is_told_and_retried", "_too_big": "big_files", "_now_text": "big_files skip_restored failure_is_told_and_retried", "added_text": "big_files failure_is_told_and_retried many_files any_way_of_writing",
+                               "_contents": "big_files failure_is_told_and_retried"},
+         "command-notes-hook.py": {"save": "killed_midway", "resay": "killed_midway", "advance": "failure_orders broken_state idle_cost_bounded many_files", "shoot": "failure_orders broken_state new_workspace_unseen parallel_commands", "first": "broken_state new_workspace_unseen other_places promise_only_with_snapshot", "look": "failure_orders retaken_before_command promise_only_with_snapshot failure_is_told_and_retried broken_state parallel_commands killed_midway", "again": "promise_only_with_snapshot failure_is_told_and_retried", "tell_reshot": "broken_state new_workspace_unseen retaken_before_command", "before": "retaken_before_command broken_state promise_only_with_snapshot background_late_write after_edit_tool two_sessions leaves_no_trace", "unshot": "retaken_before_command broken_state promise_only_with_snapshot", "flush": "killed_midway failure_is_told_and_retried leaves_no_trace broken_state", "compare": "broken_state failure_is_told_and_retried"}}
+GUARD = {"_gee_hardened_first"}
+SWAP = {ast.Lt: ast.LtE, ast.LtE: ast.Lt, ast.Gt: ast.GtE, ast.GtE: ast.Gt, ast.Eq: ast.NotEq, ast.NotEq: ast.Eq, ast.In: ast.NotIn, ast.NotIn: ast.In, ast.Is: ast.IsNot, ast.IsNot: ast.Is}
+def muts(src, names):
+    b = src.encode(); tree = ast.parse(src); at = [0]
+    for ln in b.splitlines(True): at.append(at[-1] + len(ln))
+    pos = lambda n: (at[n.lineno - 1] + n.col_offset, at[n.end_lineno - 1] + n.end_col_offset)
+    for f in ast.walk(tree):
+        if not isinstance(f, ast.FunctionDef) or f.name not in names: continue
+        doc = f.body[0] if ast.get_docstring(f) else None
+        def put(n, new, what):
+            a, z = pos(n); return (f.name, n.lineno, f"{what}: {b[a:z].decode()[:90]!r} → {new[:90]!r}", (b[:a] + new.encode() + b[z:]).decode())
+        for n in ast.walk(f):
+            if n is doc or (doc and n is doc.value): continue
+            if isinstance(n, ast.Compare):
+                for i, o in enumerate(n.ops):
+                    m = ast.parse(ast.unparse(n), mode="eval").body; m.ops[i] = SWAP[type(o)](); yield put(n, "(" + ast.unparse(m) + ")", "比較")
+            if isinstance(n, ast.BoolOp):
+                for i in range(len(n.values)):
+                    left = [v for j, v in enumerate(n.values) if j != i]
+                    yield put(n, "(" + (" and " if isinstance(n.op, ast.And) else " or ").join("(" + ast.unparse(v) + ")" for v in left) + ")", "少一個條件")
+            if isinstance(n, (ast.If, ast.IfExp)): yield put(n.test, f"(not ({ast.unparse(n.test)}))", "反轉")
+            if isinstance(n, ast.Constant) and type(n.value) is int:
+                for d in (1, -1): yield put(n, str(n.value + d) if n.value + d >= 0 else f"({n.value + d})", "常數")
+            if isinstance(n, (ast.Expr, ast.Assign, ast.AugAssign, ast.Return, ast.Continue, ast.Break)) and n is not doc: yield put(n, "pass", "刪掉")
+RUN = (ROOT / "governance/review-reports/指令改檔後推筆記/hook-mutations.py.txt").read_text(encoding="utf-8").split("RUN = r'''")[1].split("'''")[0] if "RUN = r'''" in (ROOT / "governance/review-reports/指令改檔後推筆記/hook-mutations.py.txt").read_text(encoding="utf-8") else None
+def hook(job):
+    f, tests, m = job; top = Path(tempfile.mkdtemp(prefix="cmdpush-sys-")).resolve()
+    try:
+        h = top / "hooks"; shutil.copytree(S / "hooks" / "claude", h, ignore=shutil.ignore_patterns("__pycache__")); (h / f).write_text(m[3], encoding="utf-8"); (top / "tmp").mkdir()
+        p = subprocess.Popen([sys.executable, "-c", RUN, str(S), str(h), tests], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True, env={**os.environ, "TMPDIR": str(top / "tmp"), "PYTHONDONTWRITEBYTECODE": "1"})
+        try: out, err = p.communicate(timeout=300)
+        except subprocess.TimeoutExpired:
+            for pid in subprocess.run(["pgrep", "-f", str(h)], capture_output=True, text=True).stdout.split():
+                with contextlib.suppress(OSError): os.kill(int(pid), signal.SIGKILL)      # 改壞成無窮迴圈的掛鉤會留下來吃滿一顆核心
+            with contextlib.suppress(OSError): os.killpg(p.pid, signal.SIGKILL)
+            p.communicate(); return m, "紅(跑不完)"
+        o = (out.strip().splitlines() or ["壞:" + err[-120:]])[-1]; return m, "★" if o.split(" ")[0] == "0" else "紅 " + o[:60]
+    finally: shutil.rmtree(top, ignore_errors=True)
+GR = """import sys,importlib.util,io,contextlib
+sys.argv=[sys.argv[1]+'/test_lumos.py',sys.argv[2]]
+sp=importlib.util.spec_from_file_location('tl',sys.argv[0]);t=importlib.util.module_from_spec(sp);sys.modules['tl']=t;sp.loader.exec_module(t)
+red=[];g=t.t_git_entry_env_other_files_guard.__globals__;exec(compile(open(sys.argv[1],encoding='utf-8').read(),sys.argv[1],'exec'),g);g['check']=lambda n,ok,d='':red.append(n) if not ok else None
+try: g['t_git_entry_env_other_files_guard']()
+except Exception as e: red.append('例外 '+repr(e)[:80])
+print(len(red),'|',(red or [''])[0][:80])"""
+def guard(job):
+    m = job; fd, p = tempfile.mkstemp(suffix=".py"); os.write(fd, m[3].encode()); os.close(fd)
+    try:
+        r = subprocess.run([sys.executable, "-c", GR, str(S), p], capture_output=True, text=True, timeout=60); o = (r.stdout.strip().splitlines() or ["壞:" + r.stderr[-200:]])[-1]
+        return m, "★" if o.split(" ")[0] == "0" else "紅 " + o[:70]
+    except subprocess.TimeoutExpired: return m, "紅(跑不完)"
+    finally: os.unlink(p)
+if sys.argv[1] == "guard":
+    src = (S / "lumos_tests/test_git_entry_env.py").read_text(encoding="utf-8"); jobs = [("g", 0, "(對照)", src), *muts(src, GUARD)]; fn = guard
+else:
+    jobs = [(f, tests, m) for f, fs in HOOKS.items() for name, tests in fs.items() if ONLY is None or name in ONLY for m in muts((S / "hooks/claude" / f).read_text(encoding="utf-8"), {name})]; fn = hook
+    jobs.insert(0, ("_changedfiles.py", "killed_midway big_files broken_state parallel_commands", ("x", 0, "(對照)", (S / "hooks/claude/_changedfiles.py").read_text(encoding="utf-8"))))
+print(len(jobs), "條", flush=True); n = 0
+with concurrent.futures.ThreadPoolExecutor(int(sys.argv[2]) if len(sys.argv) > 2 else 6) as ex:
+    for m, r in ex.map(fn, jobs):
+        n += r != "★"
+        if r == "★" or "壞:" in r or m[2] == "(對照)": print(r, m[0], m[1], m[2], flush=True)
+print("抓到", n, "/", len(jobs))

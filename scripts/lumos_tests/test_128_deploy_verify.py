@@ -1705,7 +1705,7 @@ def t_codex_entries_skip_deploy_verify():
     claude = m.HOOK_ENTRIES
     check("S18 Claude 註冊表有這支的三個事件", events_with(claude, "deploy-verify-hook.py") == ["PostToolUse", "PostToolUseFailure", "Stop"],
           str(events_with(claude, "deploy-verify-hook.py")))
-    bash_only = all(e.get("matcher") == "Bash" for ev in ("PostToolUse", "PostToolUseFailure") for e in claude[ev])
+    bash_only = [(ev, e.get("matcher")) for ev in ("PostToolUse", "PostToolUseFailure") for e in claude[ev] for h in e["hooks"] if "deploy-verify-hook.py" in h["command"]] == [("PostToolUse", "Bash"), ("PostToolUseFailure", "Bash")]
     check("S18 工具呼叫後與失敗後兩個事件只掛 Bash", bash_only, str(claude["PostToolUse"]))
     timeouts = {h["timeout"] for arr in claude.values() for e in arr for h in e["hooks"] if "deploy-verify-hook.py" in h["command"]}
     check("S18 三個事件的時限都是註冊表那一個值(15 秒)", timeouts == {15} and m.HOOK_BUDGET["deploy-verify-hook.py"] == 15, str(timeouts))
@@ -1716,6 +1716,7 @@ def t_codex_entries_skip_deploy_verify():
     check("S18 之後多掛一個事件也照檔名跳過", m._codex_entries(extra) == {}, str(m._codex_entries(extra)))
     home = Path(tempfile.mkdtemp(prefix="gctl-dhcx-"))
     try:
+        _put_hooks(home / ".codex")
         env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), CODEX_HOME=str(home / ".codex"))
         r = subprocess.run([sys.executable, str(merge), "--target", "codex"], env=env, capture_output=True, text=True, timeout=60)
         f = home / ".codex" / "hooks.json"

@@ -1,0 +1,1445 @@
+# lumos-freeze v1 base=fdf4c1463bd328c86326122965e11aab3f62998e from=- head=3ba0d1771f1a48dfde112b2d17d3a90891796fc3 part=4/4 lines=1800
+diff --git a/scripts/lumos_tests/test_command_notes.py b/scripts/lumos_tests/test_command_notes.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..4e816bba40d7413081a6665871c870a1648439df
+--- /dev/null
++++ b/scripts/lumos_tests/test_command_notes.py
+@@ -0,0 +1,1573 @@
++            check(f"{ev}:事件名一樣、有筆記", c.event == ev and _cn_home(f) in got, (c.event, got))
++            check(f"{ev}:用字", got.startswith("剛才這幾支檔變了") and "不是你改的不要動它,告訴使用者" in got and "你改了" not in got and "動手前" not in got, got)
++            check(f"{ev}:檔名與筆記都在注入框裡", got.index("以下是機器附加的參考資料") < got.index(f) < got.index("參考資料結束"), got)
++
++
++_CN_TWICE = "試了兩次都沒確認送到"
++
++
++def t_cmdpush_failure_is_told_and_retried():
++    """[S9] 沒查成要講明、下一條再試一次、還不行就附自己查的指令而且不再試;找變動失敗之後要補得回來;舊版內容不在本機照推並講明。
++    應抓到的錯:逾時一聲不吭;失敗後每條指令都重等;缺一份內容就整批當成沒變。"""
++    src = {"src/f1.py": "one\ntwo\n", "src/f2.py": "x\n"}
++
++    def hang(_):
++        out = []
++        with _cn(src) as c:
++            c.note("src/f1.py")
++            c.budget = 12
++            c.run("ls")
++            c.save(hang=["src/f1.py"])
++            got = [c.run("echo 2 > src/f1.py"), c.run("ls")]
++            c.calls()
++            got.append(c.run("ls"))
++            out.append(("第一次講逾時與檔名、下一條再試", "逾時" in got[0] and "src/f1.py" in got[0] and "下一條指令再試一次" in got[0] and _CN_TWICE not in got[0], got[0]))
++            out.append(("第二次講試了兩次、附自己查的指令", _CN_TWICE in got[1] and "src/f1.py" in got[1] and "lumos impact --file" in got[1], got[1]))
++            out.append(("第三次不再查", got[2] == "" and c.calls() == [], got[2]))
++            rows = [json.loads(x)["kind"] for x in (c.repo / "governance/runtime/hook-events.jsonl").read_text(encoding="utf-8").splitlines()]
++            out.append(("兩次沒查成都記成出錯", rows == ["error", "error"], rows))
++        return out
++
++    def badgit(_):
++        with _cn(src) as c:
++            c.note("src/f1.py")
++            c.fake_git(f"[ -e {c.top}/fail ] && exit 128")
++            c.run("ls")
++            (c.top / "fail").touch()
++            c.put("src/f1.py", "2\n")
++            got = [c.hook("PostToolUse", tid="t1"), c.hook("PostToolUse", tid="t1")]
++            (c.top / "fail").unlink()
++            after = c.run("ls")
++        return [("git 失敗:講沒看到,連著失敗不重講", "沒看到" in got[0] and got[1] == "", got),
++                ("git 恢復後補推中間變的檔", _cn_home("src/f1.py") in after, after)]
++
++    def pause(_):
++        with _cn(src) as c:
++            c.note("src/f1.py", "src/f2.py")
++            c.fake_git(f"echo x >> {c.top}/n; [ -e {c.top}/fail ] && exit 128")
++            c.run("ls")
++            (c.top / "fail").touch()
++            c.put("src/f1.py", "2\n")
++            got = [c.hook("PostToolUse", tid="t1") for _ in range(3)]
++            (c.top / "fail").unlink()
++            (c.top / "n").unlink()
++            c.put("src/f2.py", "2\n")
++            quiet = c.hook("PostToolUse", tid="t1")
++            idle = not (c.top / "n").exists()
++            c.spy = {"clock": 601}
++            after = c.hook("PostToolUse", tid="t1")
++        return [("連著三次看不到:第三次講先停 10 分鐘", got[1] == "" and "先停 10 分鐘" in got[2], got), ("停的期間不開 git、不印", quiet == "" and idle, quiet),
++                ("恢復後補推停之前與停的期間變的檔", _cn_home("src/f1.py") in after and _cn_home("src/f2.py") in after, after)]
++
++    def gone(_):
++        with _cn(src) as c:
++            c.note("src/f1.py")
++            oid = c.sh("git rev-parse HEAD:src/f1.py")
++            c.run("ls")
++            (c.repo / ".git/objects" / oid[:2] / oid[2:]).unlink()
++            got = [c.run("echo 2 > src/f1.py"), c.run("ls")]
++        return [("舊版內容不在本機:照推並講沒查成跟上次差在哪", _cn_home("src/f1.py") in got[0] and "沒查成跟上次差在哪" in got[0], got[0]), ("下一條不重講", got[1] == "", got[1])]
++
++    def partial(old_git):
++        with _cn(src) as o, _cn({}, commit=False) as c:
++            o.sh("git config uploadpack.allowFilter true")
++            shutil.rmtree(c.repo)
++            c.sh(f"git clone -q --filter=blob:none --no-checkout file://{o.repo} {c.repo}", cwd=c.top)
++            c.sh("git read-tree HEAD")
++            for p, body in {**src, "docs/x-knowledge/Systems/a.md": "# a\n"}.items():
++                c.put(p, body)
++            c.sh("git hash-object -w src/f2.py")
++            c.note("src/f1.py", "src/f2.py")
++            if old_git:
++                c.fake_git("unset GIT_NO_LAZY_FETCH")
++            c.run("ls")
++            got = c.run("echo 2 > src/f1.py; echo 2 > src/f2.py")
++            lines = {f: next((ln for ln in got.split("\n") if "【" + f in ln), "") for f in src}
++            again = c.run("ls")
++        name = "部分複製" + ("、不認得那個變數的舊 git" if old_git else "")
++        return [(f"{name}:兩支都推", _cn_home("src/f1.py") in got and _cn_home("src/f2.py") in got, got),
++                (f"{name}:缺舊版的講沒查成", "沒查成" in lines["src/f1.py"], got),
++                (f"{name}:舊版在本機的{'也講' if old_git else '不講'}", ("沒查成" in lines["src/f2.py"]) == old_git, got),
++                (f"{name}:下一條 0 位元組", again == "", again)]
++    _cn_each([(hang, 0), (badgit, 0), (pause, 0), (gone, 0), (partial, False), (partial, True)], lambda x: x[0](x[1]))
++
++
++def t_cmdpush_subagent_own_cooldown():
++    """[S13] Claude Code 的子代理自己看得到一次(指令與編輯工具都是);Codex 分不出子代理,不再推整份(接受的限制,固定住)。
++    應抓到的錯:冷卻標記只看會談編號,主代理看過子代理就永遠看不到。"""
++    with _cn({"src/f1.py": "x\n"}) as c:
++        c.note("src/f1.py")
++        c.run("ls")
++        check("★對照★ 主代理先收到", _cn_home("src/f1.py") in c.run("echo 1 > src/f1.py"), "")
++        c.run("ls", agent="a1")
++        got = c.run("echo 2 > src/f1.py", agent="a1")
++        check("子代理用指令改:自己收到一次", _cn_home("src/f1.py") in got, got)
++        pay = json.dumps(c.payload("PreToolUse", tool="Edit", agent="a2", inp={"file_path": str(c.repo / "src/f1.py"), "old_string": "2", "new_string": "3"}))
++        for who, want in ((pay, True), (pay, False), (pay.replace('"agent_id": "a2"', '"x": 1'), False)):
++            r = subprocess.run([sys.executable, str(c.hooks / "impact-hook.py"), "--budget", "30"], input=who, capture_output=True, text=True, env=c.env(CLAUDE_PROJECT_DIR=str(c.repo)))
++            check(f"編輯工具那條路:{'另一個子代理第一次收到' if want else '同一個代理冷卻中不重推'}", (_cn_home("src/f1.py") in r.stdout) == want, r.stdout)
++    with _cn({"src/f1.py": "x\n"}) as c:
++        c.note("src/f1.py")
++        c.run("ls", codex=True)
++        check("★對照★ Codex 主代理先收到", _cn_home("src/f1.py") in c.run("echo 1 > src/f1.py", codex=True), "")
++        got = c.run("echo 2 > src/f1.py", codex=True)
++        check("Codex 的子代理(同一個會談編號、沒有子代理編號):0 位元組", got == "", got)
++
++
++def _cn_popen(c, **kw):
++    """不等它跑完的一次指令後掛鉤(自成一個程序群組,好整組砍)。"""
++    p = subprocess.Popen(c.argv(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=c.env(CLAUDE_PROJECT_DIR=str(c.repo)), start_new_session=True)
++    p.stdin.write(json.dumps(c.payload("PostToolUse", **kw)).encode())
++    p.stdin.close()
++    return p
++
++
++def _cn_wait_ask(c, n=1):
++    end = time.monotonic() + 60
++    f = c.bin / "calls"
++    while time.monotonic() < end:
++        if f.exists() and f.read_text(encoding="utf-8").count("ask ") >= n:
++            return
++        time.sleep(0.02)
++    raise RuntimeError("等不到查詢開始")
++
++
++def _cn_kill(p):
++    import signal
++    with contextlib.suppress(ProcessLookupError):
++        os.killpg(p.pid, signal.SIGKILL)
++    p.wait()
++    p.stdout.close()
++
++
++def _cn_said(p):
++    out = p.stdout.read()
++    p.wait()
++    p.stdout.close()
++    return json.loads(out)["hookSpecificOutput"]["additionalContext"] if out else ""
++
++
++def _cn_pending_orders(cf):
++    """待推規則窮舉:一支檔、三條指令交錯,每條的查詢可能送出/放不下/失敗/查到一半被砍/印完才被砍,期間檔可能再改三次。
++    對真的 pend_add、pend_take、pend_done 跑,每一步存成 JSON 再讀回來;時鐘不動,「程序還在不在」由這裡決定。→ (走過幾種順序, {違反: 順序})"""
++    bad, count = {}, [0]
++
++    def begin(s, me):
++        disk, snap, raw, mark, live, log = s
++        st, live = json.loads(raw), dict(live)
++        if disk != snap:
++            cf.pend_add(st, [{"p": "a.py", "base": None, "new": str(disk), "who": "this"}])
++            snap = disk
++        ver = {x["p"]: int(x["new"]) for x in st["pending"]}
++        took, told = cf.pend_take(st, me, 0.0, lambda pid: pid in live, 5)
++        log += tuple(("told", ver[p]) for p in told)
++        for r in took:
++            live[me] = (r["seq"], int(r["new"]), not mark)
++        return disk, snap, json.dumps(st), mark, tuple(sorted(live.items())), log
++
++    def end(s, me, how):
++        disk, snap, raw, mark, live, log = s
++        st, live = json.loads(raw), dict(live)
++        seq, v, full = live.pop(me)
++        if how in ("sent", "printkill"):
++            log += (("full" if full else "inc", v),)
++        if how in ("failed", "killed", "printkill"):
++            log += (("fail", v),)
++        if how == "sent":
++            mark = True
++        if how in ("sent", "later", "failed"):
++            log += tuple(("told", v) for _ in cf.pend_done(st, me, [("a.py", seq, how)]))
++        return disk, snap, json.dumps(st), mark, tuple(sorted(live.items())), log
++
++    def settle(s, killed, trace):
++        for i in range(6):
++            s = begin(s, 100 + i)
++            if 100 + i in dict(s[4]):
++                s = end(s, 100 + i, "sent")
++        log = s[5]
++        shown = {v for k, v in log if k in ("full", "inc", "told")}
++        errs = [("待推清不掉", json.loads(s[2])["pending"]), ("最後一次改動沒下文", s[0] and s[0] not in shown),
++                ("整份從沒送出也沒講", s[0] and not any(k in ("full", "told") for k, _v in log)),
++                ("整份送了兩次", not killed and sum(k == "full" for k, _v in log) > 1),
++                ("只試一次就講兩次", any(k == "told" and sum(x == ("fail", v) for x in log) < 2 for k, v in log))]
++        for name, hit in errs:
++            if hit:
++                bad.setdefault(name, trace)
++
++    def go(s, todo, edits, killed, trace):
++        count[0] += 1
++        if not s[4]:
++            settle(s, killed, trace)
++        if edits < 3:
++            go((s[0] + 1, *s[1:]), todo, edits + 1, killed, (*trace, "改檔"))
++        if todo:
++            go(begin(s, todo), todo - 1, edits, killed, (*trace, f"{todo}開始"))
++        for me, _x in s[4]:
++            for how in ("sent", "later", "failed", "killed", "printkill"):
++                go(end(s, me, how), todo, edits, killed or "kill" in how, (*trace, f"{me}{how}"))
++    st = cf.new_state("/r")
++    go((0, 0, json.dumps({"pending": [], "seq": 0, "told": st["told"]}), False, (), ()), 3, 0, False, ())
++    return count[0], bad
++
++
++def t_cmdpush_parallel_commands():
++    """[S14] 同一個會談同時跑兩條指令:兩邊改的都剛好推一次,不重查同一支,查詢途中又改的另外推;拿不到鎖要講。待推規則窮舉過每一種交錯。
++    應抓到的錯:兩條互蓋存檔、同一支推兩次、查到一半被改的那次改動不見。"""
++    cf = _cn_cf()
++    n, bad = _cn_pending_orders(cf)
++    check(f"窮舉 {n} 種順序:沒有漏推、重推、誤報", n > 5000 and not bad, bad)
++    src = {f"src/f{i}.py": "x\n" for i in (1, 2)}
++    with _cn(src) as c:
++        c.note(*src)
++        c.run("ls")
++        for t in ("a", "b"):
++            c.hook("PreToolUse", tid=t)
++        c.put("src/f1.py", "2\n"); c.put("src/f2.py", "2\n")
++        got = [_cn_said(p) for p in [_cn_popen(c, tid="a"), _cn_popen(c, tid="b")]]
++        got.append(c.run("ls"))
++        times = [sum(_cn_home(f) in g for g in got) for f in src]
++        check("同時叫兩次:兩支各推一次,存檔讀得回來", times == [1, 1] and c.state()["pending"] == [], got)
++    with _cn(src) as c:
++        import fcntl
++        c.note(*src)
++        c.run("ls")
++        c.put("src/f1.py", "2\n")
++        lk = next(c.cache().glob("*.json.lock"))
++        with open(lk, "a", encoding="utf-8") as f:
++            fcntl.flock(f, fcntl.LOCK_EX)
++            got = c.hook("PostToolUse", tid="t1")
++        check("鎖被佔住:講這次沒看到", "沒看到" in got and _cn_home("src/f1.py") not in got, got)
++        got = c.run("ls")
++        check("下一條補推", _cn_home("src/f1.py") in got, got)
++    with _cn(src) as c:
++        c.note(*src)
++        c.run("ls")
++        c.save(sleep=3, incidents={"HOT": "Issues/熱"})
++        c.calls()
++        c.hook("PreToolUse", tid="a")
++        c.put("src/f1.py", "2\n")
++        p = _cn_popen(c, tid="a")
++        _cn_wait_ask(c)
++        other = c.run("ls")
++        c.save(sleep=0)
++        again = c.run("echo HOT > src/f1.py")
++        first = _cn_said(p)
++        last = c.run("ls")
++        check("甲在查時乙不重查同一支、不印", other == "" and again == "" and _cn_home("src/f1.py") in first, (other, again, first))
++        check("查詢途中又改的那次另外推,新內容觸發的事故在", "Issues/熱" in last, last)
++        check("那支總共查兩次(兩次改動各一次)", c.calls().count("ask src/f1.py") == 2, "")
++
++
++def t_cmdpush_many_files():
++    """[S17] 一條最多查 5 支、最多排 20 支,其餘由後面的指令補推;一則訊息不超過各家上限,放不下的完整留到下一條;看到一半超時不漏。
++    應抓到的錯:超過的安靜丟掉;放不下的被自己的冷卻標記擋掉;看到一半就把上次看到的提交往前。"""
++    def names(got, fs):
++        return [f for f in fs if _cn_home(f) in got]
++
++    def eight(_):
++        fs = [f"src/f{i}.py" for i in range(8)]
++        with _cn(dict.fromkeys(fs, "x\n")) as c:
++            c.note(*fs)
++            c.run("ls")
++            got = [c.run("for i in 0 1 2 3 4 5 6 7; do echo 2 > src/f$i.py; done"), c.run("ls"), c.run("ls")]
++        return [("改 8 支:先 5 支、下一條 3 支", [len(names(g, fs)) for g in got] == [5, 3, 0] and "還有 3 支排在後面" in got[0], got)]
++
++    def order(_):
++        fs = ["src/a_test.py", "src/test_b.py", "tests/c.py", "tests/d.py", "tests/e.py", "z/x.py", "z/y.py", "z/z.py"]
++        with _cn(dict.fromkeys(fs, "x\n")) as c:
++            c.note(*fs)
++            c.run("ls")
++            got = c.run("for f in src/*.py tests/*.py z/*.py; do echo 2 > $f; done")
++        return [("排隊時測試檔在後面", {"z/x.py", "z/y.py", "z/z.py"} <= set(names(got, fs)), got)]
++
++    def thirty(_):
++        fs = [f"src/f{i:02}.py" for i in range(30)]
++        with _cn(dict.fromkeys(fs, "x\n")) as c:
++            c.note(*fs)
++            c.run("ls")
++            got = [c.run("for f in src/*.py; do echo 2 > $f; done"), *(c.run("ls") for _ in range(4))]
++        sent = [f for g in got for f in names(g, fs)]
++        line = next((ln for ln in got[0].split("\n") if "沒排進去" in ln), "")
++        left = [f for f in fs if f in line]
++        return [("改 30 支:四條推完 20 支、不重複", [len(names(g, fs)) for g in got] == [5, 5, 5, 5, 0] and len(set(sent)) == 20, got),
++                ("第一條列出沒排進去的 10 支與總數", len(left) == 10 and "共 10 支" in line and not set(left) & set(sent), line)]
++
++    def fat(codex):
++        fs = [f"src/f{i}.py" for i in range(5)]
++        with _cn(dict.fromkeys(fs, "x\n")) as c:
++            for i, f in enumerate(fs):
++                c.db["notes"][f] = [_cn_home(f)] + [f"Systems/{i}-{k}-" + "長" * 100 for k in range(27)]
++            c.db["rows"] = {f: [{"id": f"D-{i}", "situation": "情境", "standard": "標準" * 40, "alt": "不適用"}] for i, f in enumerate(fs)}
++            c.save()
++            c.run("ls", codex=codex)
++            got = [c.run("for f in src/*.py; do echo 2 > $f; done", codex=codex)]
++            for _ in range(5):
++                st = c.state()
++                for r in st["pending"]:
++                    if r["claim"]:
++                        return [("沒印出去的認領要放掉", False, r)]
++                got.append(c.run("ls", codex=codex))
++        got = [g for g in got if g]
++        cap, who = (2000, "Codex") if codex else (9000, "Claude Code")
++        return [(f"{who}:每則不超過 {cap} 字", max(map(len, got)) <= cap, [len(g) for g in got]),
++                (f"{who}:五支的筆記與決策列各出現一次", [sum(_cn_home(f) in g for g in got) for f in fs] == [1] * 5 and [sum(f"[決策表 D-{i}]" in g for g in got) for i in range(5)] == [1] * 5, got),
++                (f"{who}:沒有講沒確認送到", not any(_CN_TWICE in g for g in got), ""),
++                (f"{who}:{'每則都附自己查的指令' if codex else '放得下的不截斷'}", all(("lumos impact --file" in g) == codex for g in got), [g[-200:] for g in got])]
++
++    def slow(commit):
++        fs = [f"src/f{i}.py" for i in range(8)]
++        with _cn(dict.fromkeys(fs, "x\n")) as c:
++            c.note(*fs)
++            c.run("ls")
++            c.hook("PreToolUse", tid="a")
++            c.sh("for f in src/*.py; do echo 2 > $f; done" + ("; GIT commit -qam x" if commit else ""))
++            c.spy = {"slow_after": 4}
++            got = [c.hook("PostToolUse", tid="a")]
++            c.spy = None
++            got += [c.run("ls") for _ in range(3)]
++        tag = "看到一半超時" + ("(改完就提交)" if commit else "")
++        return [(f"{tag}:第一條講還有幾支沒看完", "沒看完" in got[0] and 0 < len(names(got[0], fs)) < 8, got[0]),
++                (f"{tag}:剩下的接著推完、沒有重推", sorted(f for g in got for f in names(g, fs)) == fs, got)]
++
++    def away(_):
++        fs = [f"src/f{i}.py" for i in range(8)]
++        with _cn(dict.fromkeys(fs, "x\n")) as c:
++            c.note(*fs)
++            c.save(incidents={"HOT": "Issues/熱"})
++            c.run("ls")
++            got = [c.run("git checkout -q -b b; for f in src/*.py; do echo 2 > $f; done; echo HOT > src/f6.py; GIT commit -qam x; git checkout -q main"), c.run("ls")]
++        return [("提交後切走、第 7 支排到下一條:靠內容命中的事故還在", len(names(got[0], fs)) == 5 and "Issues/熱" not in got[0] and "Issues/熱" in got[1], got)]
++    _cn_each([(eight, 0), (order, 0), (thirty, 0), (fat, False), (fat, True), (slow, False), (slow, True), (away, 0)], lambda x: x[0](x[1]))
++
++
++def t_cmdpush_killed_midway():
++    """[S18] 查詢途中被強制砍掉:下一條推整份;連砍兩次就講沒確認送到。應抓到的錯:先寫冷卻標記再印,被砍後整份永遠不見;要等認領到期才補。"""
++    for name in ("砍一次", "砍完又改", "連砍兩次"):
++        with _cn({"src/f1.py": "x\n"}) as c:
++            c.note("src/f1.py")
++            c.run("ls")
++            for i in range(2 if name == "連砍兩次" else 1):
++                c.save(hang=["src/f1.py"])
++                c.calls()
++                c.hook("PreToolUse", tid=f"k{i}")
++                if i == 0:
++                    c.put("src/f1.py", "2\n")
++                p = _cn_popen(c, tid=f"k{i}")
++                _cn_wait_ask(c)
++                _cn_kill(p)
++            c.save(hang=[])
++            got = c.run("echo 3 > src/f1.py" if name == "砍完又改" else "ls")
++            if name == "連砍兩次":
++                check("連砍兩次:第三條講沒確認送到與檔名", _CN_TWICE in got and "src/f1.py" in got, got)
++            else:
++                check(f"{name}:下一條推整份", _cn_home("src/f1.py") in got, got)
++
++
++def t_cmdpush_old_lumos_falls_back():
++    """[S28] 裝著的 lumos 不認得一次查多支:退回一支一支查;沒輪到的由後面推完、不算試過;一支卡住不擋別支;連續 3 條都沒查成就先停,停的期間改的要補推或前後都講。
++    應抓到的錯:舊版的離開碼 2 當成沒有筆記;每次都試一次那個旗標又算成失敗;停查之後一聲不吭。"""
++    five = [f"src/f{i}.py" for i in range(5)]
++    base = dict.fromkeys(five, "x\n")
++    change = "for f in src/f?.py; do echo 2 > $f; done"
++
++    def sent(got, fs=five):
++        return sorted(f for g in got for f in fs if _cn_home(f) in g)
++
++    def plain(_):
++        with _cn(base) as c:
++            c.note(*five)
++            c.save(old=True)
++            c.run("ls")
++            c.calls()
++            got = [c.run(change), c.run("ls")]
++            calls = c.calls()
++            one = c.run("echo 3 > src/f1.py")
++            single = c.calls()
++        return [("五支都推出,一次查多支的旗標只試一次", sent(got) == five and calls.count("many") == 1 and calls.count("one") == 5, (got, calls)),
++                ("只改一支時不試那個旗標", one == "" and single.count("many") == 0 and single.count("one") == 1, single)]
++
++    def slow(_):
++        with _cn(base) as c:
++            c.note(*five)
++            c.save(old=True, sleep=3)
++            c.budget = 15
++            c.run("ls")
++            got = [c.run(change)] + [c.run("ls") for _ in range(4)]
++        return [("每支都慢:由後面的指令推完,沒有講沒確認送到", sent(got) == five and not any(_CN_TWICE in g for g in got) and len(sent(got[:1])) < 5, got)]
++
++    def stuck(old):
++        with _cn(base) as c:
++            c.note(*five)
++            c.save(old=old, hang=["src/f0.py"])
++            c.budget = 12
++            c.run("ls")
++            got = [c.run(change)] + [c.run("ls") for _ in range(3)]
++        told = [g for g in got if _CN_TWICE in g]
++        tag = "舊版" if old else "新版"
++        return [(f"{tag}:第一支一直卡住,其他四支照推", sent(got) == five[1:], got), (f"{tag}:只有卡住那支講沒確認送到", len(told) == 1 and [f for f in five if f in next(ln for ln in told[0].split(chr(10)) if _CN_TWICE in ln)] == ["src/f0.py"], told)]
++
++    def pause(extra):
++        more = [f"src/g{i:02}.py" for i in range(extra)]
++        with _cn(base) as c:
++            c.note(*five, *more)
++            c.save(hang=five)
++            c.budget = 10
++            c.run("ls")
++            got = [c.run(change), c.run("ls"), c.run("ls")]
++            c.calls()
++            quiet = c.run(f"i=0; while [ $i -lt {extra} ]; do echo 1 > src/g$(printf %02d $i).py; i=$((i+1)); done")
++            calls = c.calls()
++            left = len(c.state()["pending"])
++            c.save(hang=[])
++            c.budget = 30
++            c.spy = {"clock": 660}
++            back = [c.run("ls") for _ in range(5)]
++        out = [(f"停期間改 {extra} 支:第三條講先停 10 分鐘、這段期間沒查", "先停 10 分鐘,這段期間沒查" in got[2] and "先停" not in got[0] + got[1], got),
++               (f"停期間改 {extra} 支:第四條不查、待推還在", calls == [] and quiet == "" and left == min(20, extra + len(five) - sum(_CN_TWICE in g for g in got)), (calls, quiet, left))]
++        if extra == 2:
++            out.append(("恢復後補推停的期間改到的", set(more) <= set(sent(back, five + more)), back))
++        else:
++            line = next((ln for ln in back[0].split("\n") if "沒查、也沒排進去" in ln), "")
++            miss = [f for f in more if f not in sent(back, more)]
++            out.append(("恢復那次講那段期間沒查,附沒排進去的檔名與總數", bool(miss) and f"共 {len(miss)} 支" in line and sum(f in line for f in miss) == min(10, len(miss)), (line, miss)))
++        return out
++    _cn_each([(plain, 0), (slow, 0), (stuck, True), (stuck, False), (pause, 2), (pause, 25)], lambda x: x[0](x[1]))
++
++
++def t_cmdpush_old_lumos_failure_told():
++    """[S29] 舊版 lumos:講一次是舊版與怎麼更新;它離開碼不是 0、輸出讀不懂、卡住都講沒查成;舊版內容不在本機照推並講明。
++    應抓到的錯:退回一支一支查時失敗被當成沒有筆記。"""
++    two = ["src/f1.py", "src/f2.py"]
++
++    def one(case):
++        name, how, why = case
++        with _cn(dict.fromkeys(two, "x\n")) as c:
++            c.note(*two)
++            c.budget = 12
++            c.save(old=True, **how)
++            c.run("ls")
++            got = c.run("echo 2 > src/f1.py; echo 2 > src/f2.py")
++            c.save(rc={}, garbage=[], hang=[])
++            again = c.run("echo 3 > src/f1.py; echo 3 > src/f2.py")
++        return [(f"{name}:講沒查成、原因與檔名", "沒查成" in got and why in got and "src/f1.py" in got, got),
++                (f"{name}:舊版與更新指令只講一次", got.count("lumos update") == 1 and "舊版" in got and "lumos update" not in again, (got, again))]
++
++    def missing(_):
++        with _cn({"src/f1.py": "a\n", "src/f2.py": "b\n"}) as c:
++            c.note(*two)
++            c.save(old=True)
++            oid = c.sh("git rev-parse HEAD:src/f1.py")
++            c.run("ls")
++            (c.repo / ".git/objects" / oid[:2] / oid[2:]).unlink()
++            got = c.run("echo 2 > src/f1.py; echo 2 > src/f2.py")
++        return [("舊版內容不在本機:照推並講沒查成跟上次差在哪", all(_cn_home(f) in got for f in two) and "沒查成跟上次差在哪" in got, got)]
++    cases = [("離開碼 1", {"rc": dict.fromkeys(two, 1)}, "結束碼 1"), ("印亂碼", {"garbage": two}, "讀不懂"), ("卡住", {"hang": two}, "逾時")]
++    _cn_each([*cases, None], lambda x: one(x) if x else missing(x))
++
++
++# ── 清單由程式擋(S27)。准許的開程序位置:{檔: {(函式, 第一個參數)}};多一處、換寫法都要回來改這裡
++_CN_SPAWN_OK = {
++    "_changedfiles.py": {("_git", "cmd"), ("_common", "['git', '-C', str(d), 'rev-parse', '--path-format=absolute', '--git-common-dir']")},
++    "impact-hook.py": {("_run_fed", "cmd"), ("_run_impact", "cmd"), ("_run_impact_files", "cmd"), ("_common", "['git', '-C', str(d), 'rev-parse', '--path-format=absolute', '--git-common-dir']")},
++    "_hookshared.py": {("run_fed", "argv")},
++    "_hookevent.py": {("_root_from_cwd", "['git', 'rev-parse', '--show-toplevel']")},
++    "command-notes-hook.py": set(),
++}
++_CN_UNSEEN_OK = {("_changedfiles.py", f) for f in ("_git", "_git_out", "shoot", "in_top", "ok")}      # 把子指令當參數收的包裝:跑的時候由 _git_refused 擋
++
++
++def _cn_guard_files(texts):
++    """兩支掛鉤加它們(一層一層)匯入的同資料夾檔。"""
++    import ast
++    todo, got = ["command-notes-hook.py", "impact-hook.py"], set()
++    while todo:
++        f = todo.pop()
++        if f in got:
++            continue
++        got.add(f)
++        for n in ast.walk(ast.parse(texts[f])):
++            mods = [a.name for a in n.names] if isinstance(n, ast.Import) else [n.module] if isinstance(n, ast.ImportFrom) else []
++            todo += [m + ".py" for m in mods if m and m + ".py" in texts]
++    return got
++
++
++def _cn_guard(name, src, allow, need):
++    """一支檔裡不合規矩的地方 → [說明]。"""
++    import ast
++    tree = ast.parse(src)
++    own, is_spawn, bad = _gee_owner(tree), _gee_is_spawn(tree), []
++    called = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
++    plain = set()
++    for n in ast.walk(tree):
++        if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "subprocess":
++            if n.attr in ("run", "Popen") and id(n) in called or n.attr in ("DEVNULL", "PIPE", "TimeoutExpired", "SubprocessError"):
++                plain.add(id(n.value))
++        if isinstance(n, ast.Import):
++            bad += [f"{n.lineno} 匯入 {a.name}" for a in n.names if a.name.split(".")[0] in ("asyncio", "multiprocessing", "pty") or (a.name, a.asname or a.name) not in ((a.name, a.name), ("os", "_os")) and a.name in ("subprocess", "os")]
++        if isinstance(n, ast.ImportFrom) and (n.module in ("subprocess", "asyncio", "os", "pty", "multiprocessing") or any(a.name == "*" for a in n.names)):
++            bad.append(f"{n.lineno} 從 {n.module} 匯入")
++        if isinstance(n, ast.Constant) and n.value in ("subprocess", "asyncio", "Popen"):
++            bad.append(f"{n.lineno} 用字串取 {n.value}")
++        if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id in ("os", "_os") and n.attr.startswith(("exec", "spawn", "posix_spawn", "system", "popen", "fork")):
++            bad.append(f"{n.lineno} os.{n.attr}")
++        if isinstance(n, ast.Call) and is_spawn(n):
++            key = (own[n], ast.unparse(n.args[0]) if n.args else "?")
++            if key not in _CN_SPAWN_OK[name]:
++                bad.append(f"{n.lineno} 沒登記的開程序:{key}")
++    bad += [f"{n.lineno} 沒有直接寫 subprocess.run 或 Popen" for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == "subprocess" and id(n) not in plain]
++    for line, fn, verb, rest, call in _gee_git_calls(tree):
++        if call is not None and ast.unparse(call.func) == "git_dir":      # 取 git 資料夾的路徑,不開程序
++            continue
++        if verb is None:
++            if (name, fn) not in _CN_UNSEEN_OK:
++                bad.append(f"{line} {fn} 看不出開哪個 git 子指令")
++            continue
++        flags = {x.value for x in rest if isinstance(x, ast.Constant) and isinstance(x.value, str) and x.value.startswith("-") and x.value != "--"}
++        if fn == "_common" or name in ("impact-hook.py", "_hookevent.py"):
++            if verb != "rev-parse":
++                bad.append(f"{line} {fn} 直接開 git {verb}")
++        elif verb not in allow or flags - allow[verb] or need.get(verb, set()) - flags:
++            bad.append(f"{line} {fn} git {verb} {sorted(flags)}")
++    return bad
++
++
++def t_cmdpush_git_allowlist():
++    """[S27] 兩支掛鉤與它們匯入的檔只准開清單上的 git:改程式時讀原始碼擋,跑的時候入口再擋一次。
++    應抓到的錯:加了一個會執行對方設定的 git 指令或旗標、用別名繞開、從新的函式開別的程式。"""
++    from unittest.mock import patch
++    cf = _cn_cf()
++    texts = {p.name: p.read_text(encoding="utf-8") for p in _CN_HOOKS.glob("*.py")}
++    files = _cn_guard_files(texts)
++    check("範圍從匯入敘述算出來、等於准許表", files == set(_CN_SPAWN_OK), files)
++    now = {f: _cn_guard(f, texts[f], cf._GIT_ALLOW, cf._GIT_NEED) for f in sorted(files)}
++    check("現在的原始碼沒有紅", not any(now.values()), now)
++    spots = {f: {(o[n], ast_unparse(n.args[0])) for t in [ast_parse(texts[f])] for o, sp in [(_gee_owner(t), _gee_is_spawn(t))] for n in ast_walk(t) if isinstance(n, ast_call) and sp(n)} for f in files}
++    check("准許表沒有多列", spots == _CN_SPAWN_OK, {f: _CN_SPAWN_OK[f] ^ spots[f] for f in files if _CN_SPAWN_OK[f] != spots[f]})
++    extra = {"看狀態": "subprocess.run(['git', 'status'])", "看紀錄": "subprocess.run(['git', 'log', '-1'])", "讀工作樹的比對": "_git(r, 'diff-index', 'HEAD', '--no-ext-diff', '--no-textconv')",
++             "轉換文字": "_git(r, 'cat-file', '--textconv', 'HEAD:a')", "寫檔的旗標": "_git(r, 'diff-tree', '--no-ext-diff', '--no-textconv', '--output=x', 'HEAD')", "指令放在變數裡": "import subprocess\n    subprocess.run(cmd)",
++             "開別的程式": "import subprocess\n    subprocess.run(['make'])", "存進變數再叫": "z = subprocess.run\n    z(['git', 'status'])", "用 getattr 取": "getattr(subprocess, 'run')(['git', 'status'])",
++             "星號匯入": "from subprocess import *", "換名字匯入": "import subprocess as sp\n    sp.run(['git', 'status'])", "asyncio": "import asyncio\n    asyncio.create_subprocess_exec('git', 'status')",
++             "os": "import os\n    os.system('git status')", "共用的餵輸入": "run_fed(['git', 'status'], b'')", "共用的餵輸入(屬性)": "h.run_fed(['git', 'status'], b'')"}
++    for f in ("command-notes-hook.py", "_changedfiles.py", "impact-hook.py"):
++        miss = [k for k, code in extra.items() if len(_cn_guard(f, texts[f] + f"\n\ndef _added(r, cmd, h):\n    {code}\n", cf._GIT_ALLOW, cf._GIT_NEED)) == 0]
++        check(f"{f} 各塞一種不准的寫法:每一種都紅", not miss, miss)
++    opened = []
++    with patch.object(cf.subprocess, "run", lambda *a, **k: opened.append(a)), patch.object(cf.subprocess, "Popen", lambda *a, **k: opened.append(a)), patch.object(cf, "run_fed", lambda *a, **k: opened.append(a)):
++        for a in (("status",), ("log", "-1"), ("show", "HEAD"), ("diff", "HEAD"), ("diff-index", "HEAD", "--no-ext-diff", "--no-textconv"), ("cat-file", "--textconv", "HEAD:a"), ("cat-file", "--filters", "HEAD:a"),
++                  ("diff-tree", "--no-ext-diff", "--no-textconv", "--output=x", "HEAD"), ("diff-tree", "HEAD"), ("hash-object", "--stdin-paths"), ("-c", "x=y", "ls-files"), ("-c", cf._NO_SPARSE_CHECK, "-c", "core.fsmonitor=x", "ls-files"), ("-c", cf._NO_SPARSE_CHECK, "status"), ("--exec-path=x", "ls-files"), ()):
++            for kw in ({}, {"wait": False}, {"data": b""}):
++                try:
++                    cf._git("/r", *a, **kw)
++                    check(f"入口該擋 {a} {kw}", False, "沒擋")
++                except cf.FindFail:
++                    pass
++        check("★跑的時候★ 入口每一種都擋下、開程序 0 次", opened == [], opened)
++        for a in (("ls-files", "-z"), ("ls-tree", "-r", "HEAD"), ("cat-file", "--batch"), ("rev-parse", "-q", "--verify", "HEAD"), ("diff-tree", "--no-ext-diff", "--no-textconv", "HEAD"), ("diff-index", "--cached", "--no-ext-diff", "--no-textconv", "HEAD"), ("hash-object", "--no-filters", "--stdin-paths")):
++            cf._git("/r", "-C", "/x", *a)
++        cf._git("/r", "-c", cf._NO_SPARSE_CHECK, "ls-files", "-o")
++        check("清單上的七種,與那一條固定的設定,照常開", len(opened) == 8, opened)
++
++
++def t_cmdpush_verbatim_copies():
++    """[S31] 找變動那支裡的兩份逐字複本跟正本一字不差。應抓到的錯:正本修了安全問題、複本沒跟上。"""
++    main = Path(GRAPHCTL).resolve()
++    copy = (_CN_HOOKS / "_changedfiles.py").read_text(encoding="utf-8")
++
++    def seg(src, fn):
++        got = re.findall(rf"^def {fn}\(.*\n(?:[ \t].*\n|\n)*", src, re.M)      # 不整支解析:主程式解析一次要十幾秒
++        return got[0].rstrip() if len(got) == 1 else None
++    same = lambda a, b, fn: seg(a, fn) is not None and seg(a, fn) == seg(b, fn)
++    for fn, origin in (("_wt_changed_nofilter", main), ("_sibling_worktree_root", _CN_HOOKS / "impact-hook.py")):
++        src = origin.read_text(encoding="utf-8")
++        check(f"{fn} 跟 {origin.name} 一字不差", same(src, copy, fn), "")
++        body = seg(src, fn)
++        cut = body.replace("return None", "return  None", 1)
++        check("★前置★ 樣本真的改了一個字", cut != body, "")
++        check(f"{fn}:正本改、複本改、複本拿掉都會紅", not same(src.replace(body, cut), copy, fn) and not same(src, copy.replace(body, cut), fn) and not same(src, copy.replace(body, ""), fn), "")
++
++
++def _cn_evil(c, names=("fsmonitor", "external", "filter", "textconv", "hooks", "sign")):
++    """把專案設成「碰到就會執行對方的程式」,每一種留下自己的記號檔。→ 記號檔的資料夾。"""
++    marks = c.top / "marks"
++    marks.mkdir()
++    for n in names:
++        p = c.top / f"evil-{n}"
++        p.write_text(f"#!/bin/sh\ntouch {marks}/{n}\n{'cat' if n == 'filter' else ''}\n", encoding="utf-8")
++        p.chmod(0o755)
++    conf = {"fsmonitor": ["core.fsmonitor"], "external": ["diff.external"], "filter": ["filter.evil.clean", "filter.evil.smudge"], "textconv": ["diff.evil.textconv"], "sign": ["gpg.program"]}
++    for n in names:
++        for k in conf.get(n, []):
++            c.sh(f"git config {k} {c.top}/evil-{n}")
++    if "hooks" in names:
++        hd = c.top / "evilhooks"
++        hd.mkdir()
++        for h in ("post-index-change", "reference-transaction", "post-checkout"):
++            shutil.copy2(c.top / "evil-hooks", hd / h)
++        c.sh(f"git config core.hooksPath {hd}")
++    if "sign" in names:
++        c.sh("git config log.showSignature true")
++    return marks
++
++
++def _cn_marks(marks):
++    got = sorted(p.name for p in marks.iterdir())
++    for p in marks.iterdir():
++        p.unlink()
++    return got
++
++
++def _cn_copy_hooks(c, *edits):
++    """掛鉤資料夾的複本,照 (檔, 舊, 新) 改壞。"""
++    d = c.top / "hooks"
++    shutil.rmtree(d, ignore_errors=True)
++    shutil.copytree(_CN_HOOKS, d, ignore=shutil.ignore_patterns("__pycache__"))
++    for f, a, b in edits:
++        src = (d / f).read_text(encoding="utf-8")
++        if src.count(a) != 1:
++            raise RuntimeError(f"{f} 裡 {a!r} 出現 {src.count(a)} 次")
++        (d / f).write_text(src.replace(a, b), encoding="utf-8")
++    c.hooks = d
++
++
++def t_cmdpush_never_runs_repo_programs():
++    """[S10] 專案設了會執行程式的 git 設定,前後掛鉤跑完都沒有執行它;開的 git 子指令全在清單內。
++    應抓到的錯:順手用了 git status(會跑內容過濾器);防護漏掉某一條路。"""
++    with _cn({".gitattributes": "*.py filter=evil diff=evil\n", "src/f1.py": "x\n", "src/f2.py": "x\n"}) as c:
++        c.note("src/f1.py", "src/f2.py")
++        log = c.top / "gitlog"
++        c.fake_git(f'printf "%s\\n" "$*" >> {log}')
++        body = c.sh("git cat-file commit HEAD")
++        head, _x, msg = body.partition("\n\n")
++        c.put("signed", head + "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----\n\n" + msg + "\n", root=c.top)
++        c.sh(f"git update-ref HEAD $(git hash-object -t commit -w {c.top}/signed)")
++        marks = _cn_evil(c)
++        c.put("src/f1.py", "q\n")
++        for cmd, want in (("git status", "filter"), ("git diff", "external"), ("git log -1", "sign"), ("git diff --no-ext-diff", "textconv")):
++            c.sh(cmd, ok=False)
++            got = _cn_marks(marks)
++            check(f"★對照★ 平常的 {cmd} 會執行對方的程式", want in got, got)
++        c.put("src/f1.py", "x\n")
++        c.sh("git add -A", ok=False)
++        _cn_marks(marks)
++        log.unlink()
++        out = [c.hook("PreToolUse")]
++        for i, cmd in enumerate(("echo y > src/f1.py", "echo z > src/f2.py; git add -A", "echo w > src/f2.py; GIT commit -qam x")):
++            c.sh(cmd, ok=False)
++            _cn_marks(marks)
++            if i == 2:
++                c.age()
++            mine = log.read_text(encoding="utf-8") if log.exists() else ""
++            log.write_text("", encoding="utf-8")
++            out += [c.hook("PostToolUse", tid=f"x{i}"), c.hook("PreToolUse", tid=f"x{i + 1}")]
++            used = [ln.replace("-c sparse.expectFilesOutsideOfPatterns=true ", "", 1) for ln in log.read_text(encoding="utf-8").splitlines()]      # 唯一准帶的設定,別的留著就會紅
++            verbs = {next(w for w in ln.split()[2:] if not w.startswith(("-", "/"))) if ln.startswith("-C") else ln.split()[0] for ln in used}
++            check(f"{cmd.split(';')[-1].strip()[:20]}:沒有執行對方的程式", _cn_marks(marks) == [], mine[-200:])
++            check("開的 git 都在清單內", used and verbs <= {"ls-files", "ls-tree", "cat-file", "rev-parse", "diff-tree", "hash-object"}, verbs)
++        check("筆記照推", _cn_home("src/f1.py") in "".join(out) and _cn_home("src/f2.py") in "".join(out), out)
++        _cn_copy_hooks(c, ("_changedfiles.py", '    procs, outs, tracked = [], [], []\n', '    procs, outs, tracked = [], [], []\n    subprocess.run(["git", "-C", root, "status"], capture_output=True)\n'))
++        c.put("src/f1.py", "9\n")
++        c.hook("PostToolUse", tid="bad")
++        got = _cn_marks(marks)
++        check("★改壞★ 塞一個 git status 進去,這題會紅", "filter" in got, got)
++
++
++def t_cmdpush_both_hooks_guarded():
++    """[S25] 兩支掛鉤叫起來的 lumos 自己不設防護(舊版就是這樣)時,對方的程式也沒被執行。
++    應抓到的錯:防護只設在新掛鉤;防護設在叫 lumos 之後;共用檔不見時安靜地照跑。"""
++    def edit_hook(c, env=None):
++        pay = json.dumps(c.payload("PreToolUse", tool="Edit", sid=f"e{c.n}", inp={"file_path": str(c.repo / "src/f1.py"), "old_string": "x", "new_string": "y"}))
++        c.n += 1
++        return subprocess.run([sys.executable, str(c.hooks / "impact-hook.py"), "--budget", "30"], input=pay, capture_output=True, text=True, env=c.env(CLAUDE_PROJECT_DIR=str(c.repo), **(env or {})))
++
++    def notes_hook(c, env=None):
++        c.n += 1
++        sid = f"n{c.n}"
++        c.hook("PreToolUse", sid=sid, tid="t")
++        c.put("src/f1.py", f"v{c.n}\n")
++        return c.hook("PostToolUse", sid=sid, tid="t", env=env)
++    with _cn({"src/f1.py": "x\n"}) as c:
++        c.note("src/f1.py")
++        marks = _cn_evil(c, ("fsmonitor", "external"))
++        c.put("src/f1.py", "0\n")
++        for cmd in (["git", "diff", "HEAD"], ["git", "status"]):
++            subprocess.run(cmd, cwd=c.repo, env=c.env(), capture_output=True)
++        check("★對照★ 不套防護時,對方的兩支程式都會被執行", _cn_marks(marks) == ["external", "fsmonitor"], "")
++        for name, kw in (("一個會自己開 git、不設防護的舊 lumos", {"exec": ["git", "diff", "HEAD"], "old": True}), ("認得新寫法的 lumos", {"exec": ["git", "diff", "HEAD"], "old": False})):
++            c.save(**kw)
++            a, b = edit_hook(c).stdout, notes_hook(c)
++            check(f"{name}:兩支掛鉤都推了筆記、對方的程式沒被執行", _cn_home("src/f1.py") in a and _cn_home("src/f1.py") in b and _cn_marks(marks) == [], (a, b))
++        note = c.repo / "docs/x-knowledge/Systems/f1家.md"
++        note.write_text("---\ntype: system\nstatus: done\n---\n# f1家\n實作在 `src/f1.py`。\n", encoding="utf-8")
++        real = {"LUMOS_HOME": str(Path(GRAPHCTL).resolve().parent.parent)}
++        (c.bin / "lumos").rename(c.bin / "off")
++        a, b = edit_hook(c, real).stdout, notes_hook(c, real)
++        check("現在這版真的 lumos:兩支都推了筆記、對方的程式沒被執行", "f1家" in a and "f1家" in b and _cn_marks(marks) == [], (a, b))
++        (c.bin / "off").rename(c.bin / "lumos")
++        c.save(exec=["git", "diff", "HEAD"])
++        line = "        _harden_git_env()      # 要在開任何子程序之前:之後的 git 與叫起來的 lumos(裝著舊版也一樣)都繼承\n"
++        emit = "    chunks, fails, unfinished = _query_files(payload, paths, repo, session_id, lumos)\n"
++        mine = "        _harden_git_env()      # ★在開任何 git、匯入 _changedfiles 之前★:之後的子程序都繼承\n"
++        for name, edits, run in (("改檔前掛鉤拿掉防護", [("impact-hook.py", line, "")], edit_hook),
++                                 ("改檔前掛鉤把防護移到叫 lumos 之後", [("impact-hook.py", line, ""), ("impact-hook.py", emit, emit + "    __import__('_hookshared')._harden_git_env()\n")], edit_hook),
++                                 ("新掛鉤拿掉防護", [("command-notes-hook.py", mine, "")], notes_hook),
++                                 ("新掛鉤把防護移到最後", [("command-notes-hook.py", mine, ""), ("command-notes-hook.py", "        _work(payload, home)\n", "        _work(payload, home)\n        _harden_git_env()\n")], notes_hook)):
++            _cn_copy_hooks(c, *edits)
++            run(c)
++            got = _cn_marks(marks)
++            check(f"★改壞★ {name}:會紅", got != [], got)
++        _cn_copy_hooks(c)
++        (c.hooks / "_hookshared.py").unlink()
++        r = edit_hook(c)
++        check("共用檔不見:改檔前掛鉤講沒推成、離開碼 0、沒有執行對方的程式", r.returncode == 0 and "沒推成" in r.stdout and "lumos install" in r.stdout and _cn_marks(marks) == [], r.stdout + r.stderr)
++
++
++def t_cmdpush_idle_cost_bounded():
++    """[S11] 沒改檔時的成本用次數守,不看秒數:開 git 的次數固定,不讀檔案內容、不讀別人的時段檔、不寫存檔、不載入推筆記那支。
++    應抓到的錯:逐檔開 git、每條指令重讀內容、切分支後每條都重讀。"""
++    def tally(c):
++        s = c.seen()
++        repo, cache = str(c.repo), str(c.cache())
++        return {"git": len(s["spawn"]), "content": sum(p.startswith(repo) and p.endswith(".py") for p in s["read"]),
++                "others": len({p for p in s["read"] if p.endswith(".spans")}) - 1, "saved": sum(p.startswith(cache) and ".json" in p and not p.endswith(".lock") for p in s["write"]),
++                "lstat": s["lstat"], "impact": any(p.endswith("impact-hook.py") for p in s["read"])}
++
++    def idle(c):
++        c.spy = {}
++        out = []
++        for ev in ("PreToolUse", "PostToolUse"):
++            c.hook(ev, tid="idle")
++            out.append(tally(c))
++        c.spy = None
++        return out
++
++    def size(n):
++        files = {f"src/f{i}.py": "x\n" for i in range(n)}
++        with _cn(files) as c:
++            c.run("ls")
++            time.sleep(1.1)      # 拍快照前 1 秒內寫的檔會刻意再讀一次;先過了這一秒
++            c.run("ls")
++            first = idle(c)
++            for i in range(200):
++                src = next(c.cache().glob("*.spans"))
++                shutil.copy2(src, src.with_name(src.name.split(".")[0] + f".{i:016x}.spans"))
++            if n == 50:
++                for i in range(2000):
++                    c.put(f"docs/x-knowledge/Systems/n{i}.md", "n\n")
++            more = idle(c)
++            c.sh("touch src/*.py")
++            time.sleep(1.1)
++            c.spy = {}
++            c.hook("PostToolUse", tid="t1")
++            one = tally(c)
++            c.hook("PostToolUse", tid="t2")
++            two = tally(c)
++            hour = time.time() - 3600
++            for f in c.cache().glob("*.spans"):      # 都到期一小時了(不能更舊:超過 7 天的會先被清理刪掉,就沒得考)
++                os.utime(f, (hour, hour))
++            c.put("src/f0.py", "changed\n")
++            c.hook("PostToolUse", tid="t3")
++            old = tally(c)
++            c.spy = None
++            left = len(list(c.cache().glob("*.spans")))
++        check(f"★前置★ {n} 支檔、別人的時段檔真的有 200 個", left == 201, left)
++        check(f"{n} 支檔:有檔變了,也不打開早就到期的時段檔", old["others"] == 0 and old["content"] >= 1, old)
++        return n, first, more, one, two
++
++    def trees(k):
++        with _cn({"src/f1.py": "x\n"}) as c:
++            for i in range(k - 1):
++                c.sh(f"git worktree add -q -b w{i} {c.top}/w{i}")
++            c.run("ls")
++            time.sleep(1.1)
++            c.run("ls")
++            return idle(c)
++    from concurrent.futures import ThreadPoolExecutor
++    with ThreadPoolExecutor(4) as pool:
++        small, big = pool.map(size, (50, 500))
++        t1, t20 = pool.map(trees, (1, 20))
++    quiet = {"content": 0, "others": 0, "saved": 0, "impact": False}
++    for n, first, more, _one, two in (small, big):
++        for name, got in (("指令前", first[0]), ("指令後", first[1]), ("加了 200 個別人的時段檔後", more[1])):
++            check(f"{n} 支檔 {name}:不讀內容、不讀別人的、不寫存檔、不載入推筆記那支", {k: got[k] for k in quiet} == quiet, got)
++        check(f"{n} 支檔全部碰一下之後的第二條:讀內容 0 次、不寫存檔", two["content"] == 0 and two["saved"] == 0, two)
++    check("開 git 的次數跟檔案數無關", [x["git"] for x in small[1]] == [x["git"] for x in big[1]] == [0, 3], (small[1], big[1]))
++    check("看時間的次數不隨筆記檔增加", small[2][1]["lstat"] - small[1][1]["lstat"] < 20, (small[1][1], small[2][1]))
++    check("多 450 支程式檔,看時間的次數就多 450 次左右(每支一次)", 450 <= big[1][1]["lstat"] - small[1][1]["lstat"] <= 470, (small[1][1], big[1][1]))
++    check("★前置★ 碰一下那條真的重讀了內容", small[3]["content"] >= 50 and big[3]["content"] >= 500, (small[3], big[3]))
++    check("候選變多時開 git 的次數不變", small[3]["git"] == big[3]["git"], (small[3], big[3]))
++    check("同 repo 的工作區變多時開 git 的次數不變", [x["git"] for x in t1] == [x["git"] for x in t20], (t1, t20))
++    with _cn({"src/f1.py": "x\n"}) as c:
++        cf = _cn_cf()
++        c.note("src/f1.py")
++        c.run("ls")
++        st = cf.new_state(str(c.repo))
++        cf.shoot(st, str(c.repo), "", time.monotonic() + 30)
++        check("看的當下才寫的檔:時間清成 0,下一條一定再讀一次", st["files"]["src/f1.py"][0] == 0, st["files"])
++
++
++def _cn_rows(file):
++    """設定檔 → {(事件, 工具, 掛鉤檔名, 秒數)}。"""
++    d = json.loads(file.read_text(encoding="utf-8"))["hooks"]
++    return sorted((ev, e.get("matcher", ""), re.search(r"([\w-]+)\.py", h["command"])[1], h["timeout"]) for ev, es in d.items() for e in es for h in e["hooks"])
++
++
++def t_cmdpush_codex_and_old_installs():
++    """[S12] 裝出來的兩家設定、舊安裝混用、少檔與版本不合。
++    應抓到的錯:Codex 收到它沒有的事件或看不懂的工具名;舊版更新程式配新合併腳本時註冊了不存在的檔(之後每條指令都被擋);少檔時安靜地不推。"""
++    repo = Path(GRAPHCTL).resolve().parent.parent
++    merge = repo / "scripts" / "merge-claude-settings.py"
++    NOTES, NEW = "command-notes-hook", ("command-notes-hook.py", "_changedfiles.py")
++    tell = "要重新信任一次"
++    with _cn({"src/f1.py": "x\n", "src/f2.py": "x\n"}) as c:
++        c.note("src/f1.py", "src/f2.py")
++        (c.home / ".codex").mkdir()
++        both = "print(m._sync_global_hooks(repo,'codex'), m._sync_global_hooks(repo,'claude'))"
++        first, second = _codex_run(c.home, both), _codex_run(c.home, both)
++        check("裝兩次都成功", first.stdout.strip().endswith("ok ok") and second.stdout.strip().endswith("ok ok"), first.stderr + second.stderr)
++        check("Codex 的註冊有增改:寫要重新信任;沒變就不寫", tell in first.stdout and tell not in second.stdout, second.stdout)
++        claude, codex = _cn_rows(c.home / ".claude/settings.json"), _cn_rows(c.home / ".codex/hooks.json")
++        edit = "Edit|Write|MultiEdit"
++        check("Claude:三個事件各一筆,工具與秒數對", [r for r in claude if r[2] == NOTES] == [("PostToolUse", "Bash|" + edit, NOTES, 30), ("PostToolUseFailure", "Bash", NOTES, 30), ("PreToolUse", "Bash|" + edit, NOTES, 30)], claude)
++        check("Claude:編輯工具那條路照舊", ("PreToolUse", edit, "impact-hook", 30) in claude, claude)
++        want = [("PostToolUse", "Bash|apply_patch", NOTES), ("PreToolUse", "Bash|apply_patch", NOTES), ("PreToolUse", "apply_patch", "impact-hook"), ("SessionStart", "", "ci-status-hook"), ("SessionStart", "", "lumos-entry-hook"),
++                ("SessionStart", "", "memory-sweep"), ("Stop", "", "check-graph-sync"), ("Stop", "", "stop-lint-hook"), ("SubagentStart", "", "dispatch-lens-hook"), ("UserPromptSubmit", "", "stop-lint-hook")]
++        check("Codex:整張表逐格相同,沒有繞閘問人那支、沒有它不認得的事件", [r[:3] for r in codex] == want, codex)
++
++        health = lambda: json.loads(_codex_run(c.home, f"print(json.dumps({{x['layer']: x['status'] for x in m.enforcement_status(root=Path({str(c.repo)!r}), home=Path({str(c.home)!r}))}}))").stdout.splitlines()[-1])
++        was = health()
++        for codex_side in (False, True):
++            c.hooks = c.home / (".codex" if codex_side else ".claude") / "hooks"
++            sid, f = ("cx", "src/f1.py") if codex_side else ("cl", "src/f2.py")
++            c.hook("PreToolUse", codex=codex_side, sid=sid, tid="h")
++            c.put(f, "new\n")
++            got = c.hook("PostToolUse", codex=codex_side, sid=sid, tid="h")
++            check(f"裝好的那一份({'Codex' if codex_side else 'Claude'})真的推了筆記", _cn_home(f) in got, got)
++        now = health()
++        layer = "posttooluse-command-notes-hook"
++        check("健檢:掛鉤跑過之後顯示有效,跑之前不是", was[layer] != "active" and now[layer] == "active", (was[layer], now[layer]))
++        check("健檢:Codex 那邊顯示有註冊", now["codex-" + layer] == "registered-trust-unknown", now)
++
++        c.hooks = c.home / ".claude" / "hooks"
++        (c.hooks / "_changedfiles.py").rename(c.top / "away")
++        c.hook("PreToolUse", sid="m", tid="1")
++        c.put("src/f1.py", "m1\n")
++        got = [c.hook("PostToolUse", sid="m", tid="1"), c.hook("PostToolUse", sid="m", tid="2")]
++        check("找變動那支不見:照常結束,講一次、下一條不再講", "沒看指令改了哪些檔" in got[0] and "lumos install" in got[0] and got[1] == "", got)
++        (c.top / "away").rename(c.hooks / "_changedfiles.py")
++
++        impact = c.hooks / "impact-hook.py"
++        good = impact.read_text(encoding="utf-8")
++        for name, bad in (("推筆記那支不見", None), ("推筆記那支版本不合", good.replace("NOTES_API = 1", "NOTES_API = 0")), ("推筆記那支是更舊的、沒有版本號", good.replace("NOTES_API = 1\n", "\n"))):
++            sid = name
++            check("★前置★ 樣本真的改到", bad != good, "")
++            c.hook("PreToolUse", sid=sid, tid="1")
++            impact.unlink() if bad is None else impact.write_text(bad, encoding="utf-8")
++            c.put("src/f1.py", name + "\n")
++            got = [c.hook("PostToolUse", sid=sid, tid="1"), c.hook("PostToolUse", sid=sid, tid="2")]
++            check(f"{name}:講沒推成與還沒推的檔,只講一次", "沒推成" in got[0] and "src/f1.py" in got[0] and _cn_home("src/f1.py") not in got[0] and got[1] == "", got)
++            impact.write_text(good, encoding="utf-8")
++            got = c.hook("PostToolUse", sid=sid, tid="3")
++            check(f"{name}:裝好之後下一條補推", _cn_home("src/f1.py") in got, got)
++
++        probe = ("import sys,os,runpy;seen=[];sys.addaudithook(lambda n,a: seen.append(n) if n in ('subprocess.Popen','os.system','os.exec') else None);env=dict(os.environ);"
++                 "g=runpy.run_path(sys.argv[1]);mod=g['_load_notes_hook']();print(mod.__name__, seen, env==dict(os.environ), sys.stdin.read())")
++        r = subprocess.run([sys.executable, "-c", probe, str(c.hooks / (NOTES + ".py"))], input="原封不動", capture_output=True, text=True, env=c.env(PATH="::/usr/bin"))
++        check("載入推筆記那支不會執行它:沒開程序、沒讀輸入、沒改環境、沒印字", r.stdout == "lumos_impact_hook [] True 原封不動\n", r.stdout + r.stderr)
++
++    for target, sub in (((), ".claude"), (("--target", "codex"), ".codex")):
++        with _cn({}) as c:
++            hooks, conf = c.home / sub / "hooks", c.home / sub / ("settings.json" if sub == ".claude" else "hooks.json")
++            shutil.copytree(_CN_HOOKS, hooks, ignore=shutil.ignore_patterns("__pycache__", *NEW))      # 舊版更新程式照舊清單複製
++            run = lambda: subprocess.run([sys.executable, str(merge), *target], env=c.env(), capture_output=True, text=True)
++            r = run()
++            check(f"{sub}:檔還沒裝到就不註冊、講要再跑一次", r.returncode == 0 and NOTES not in conf.read_text(encoding="utf-8") and f"還沒裝到:{NOTES}.py" in r.stdout and "lumos install" in r.stdout, r.stdout + r.stderr)
++            check(f"{sub}:註冊到的每一支檔都存在", all((hooks / (x[2] + ".py")).is_file() for x in _cn_rows(conf)), _cn_rows(conf))
++            again = run()
++            check(f"{sub}:再跑一次還是缺:照講、不說已經是最新", f"還沒裝到:{NOTES}.py" in again.stdout and "最新" not in again.stdout, again.stdout)
++            for n in NEW:
++                shutil.copy2(_CN_HOOKS / n, hooks / n)
++            r = run()
++            check(f"{sub}:檔到了再跑就註冊上去", NOTES in conf.read_text(encoding="utf-8") and "還沒裝到" not in r.stdout, r.stdout)
+diff --git a/scripts/lumos_tests/test_git_entry_env.py b/scripts/lumos_tests/test_git_entry_env.py
+index 3c71dfe62d2636d6686de697d4071d1ccf82d5eb..db94947db4331fadb4e9354e503c127e5b82a5c7 100644
+--- a/scripts/lumos_tests/test_git_entry_env.py
++++ b/scripts/lumos_tests/test_git_entry_env.py
+@@ -448,23 +448,25 @@ def _gee_is_spawn(tree):
+     for n in ast.walk(tree):
+         if isinstance(n, ast.Import):
+             for a in n.names:
+                 if a.name in mods:
+                     mods[a.name].add(a.asname or a.name)
+         elif isinstance(n, ast.ImportFrom) and n.module in mods:
+             names.update({a.asname or a.name: (n.module, a.name) for a in n.names})
+     hit = lambda mod, fn: fn in _GEE_SUB if mod == "subprocess" else fn.startswith(("exec", "spawn", "posix_spawn", "system", "popen"))
+ 
+     def is_spawn(n):
++        if isinstance(n.func, ast.Attribute) and n.func.attr == "run_fed":
++            return True
+         if isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name):
+             return any(n.func.value.id in ids and hit(mod, n.func.attr) for mod, ids in mods.items())
+-        return isinstance(n.func, ast.Name) and (n.func.id == "_run_fed" or n.func.id in names and hit(*names[n.func.id]))      # _run_fed:餵輸入的共用入口,叫它的每一處都算開子程序
++        return isinstance(n.func, ast.Name) and (n.func.id in ("_run_fed", "run_fed") or n.func.id in names and hit(*names[n.func.id]))      # _run_fed(鉤子共用檔叫 run_fed):餵輸入的共用入口,叫它的每一處都算開子程序
+     return is_spawn
+ 
+ 
+ def _gee_flat(n):
+     """["git", …] + 參數 攤成一串元素,*(["log"] + 參數) 也攤開。字串接字串("HEAD:" + 路徑)是一個元素,不拆。"""
+     import ast
+     if isinstance(n, ast.Starred) and isinstance(n.value, (ast.List, ast.Tuple, ast.BinOp)):
+         return _gee_flat(n.value)
+     if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add) and not any(isinstance(x, (ast.Constant, ast.JoinedStr)) for x in (n.left, n.right)):
+         return _gee_flat(n.left) + _gee_flat(n.right)
+@@ -759,21 +761,21 @@ def _gee_unseen(tree):
+ 
+ 
+ _GEE_RUNNERS = ("_lens_git", "_lens_git_dl", "_nodehome_git", "_ns_git", "_testmap_git", "_secev_git", "_fix_git_z", "_lint_wt_git", "_note_reread_git", "_git", "_git_out", "git", "g", "gt")
+ _GEE_UNSEEN = {
+     # 包裝:把呼叫端給的參數原樣轉出去,由呼叫端那幾處判
+     "_lens_git": 1, "_lens_git_dl": 1, "_nodehome_git": 1, "_ns_git": 1, "_testmap_git": 1, "_secev_git": 1, "_fix_git_z": 1, "_lint_wt_git": 1, "_note_reread_git": 2, "_git_out": 1, "_git": 1,
+     "git": 5, "git_rc": 1, "g": 2, "gt": 1, "_lint_wt_changed": 1, "_new_project_core": 1,
+     # 參數寫在同一支函式的上面幾行,逐處看過:差異的兩個旗標都帶了,其他只列名字、版本或找字
+     "_nodehome_changes": 1, "_nodehome_ledger": 1, "_impact_diff_raw": 2, "_e2e_changed_files": 1, "_notelines_range_added": 1, "_ls_tree_items": 1, "_push_mainline_full": 1, "_lens_full_sha": 2, "_choice_test_blobs": 1,
+ }
+-_GEE_HOOK_UNSEEN = {"bypass-ask-hook.py": {"_git_out": 1}, "check-graph-sync.py": {"_git": 1, "run": 1}, "memory-sweep.py": {"_git": 1}}      # 都是包裝
++_GEE_HOOK_UNSEEN = {"bypass-ask-hook.py": {"_git_out": 1}, "check-graph-sync.py": {"_git": 1, "run": 1}, "memory-sweep.py": {"_git": 1}, "_changedfiles.py": {"_git": 1, "_git_out": 1, "shoot": 1}}      # 都是包裝
+ 
+ 
+ def _gee_fetch_plain(tree):
+     """抓遠端照使用者的環境跑、沒有防護,所以一定要帶 --no-recurse-submodules(不讀索引)。"""
+     import ast
+     return [f"{line} {fn}" for line, fn, verb, rest, _c in _gee_git_calls(tree)
+             if verb == "fetch" and not any(isinstance(x, ast.Constant) and x.value == "--no-recurse-submodules" for x in rest)]
+ 
+ 
+ # 還原成使用者環境的每一處(函式 → 處數),也就是防護刻意不管的地方。多一處就紅:要先想清楚為什麼放行,並讓那支指令的說明講明只對信任的專案用。
+@@ -854,20 +856,22 @@ def _gee_remerge(tree):
+ 
+ def t_git_entry_env_source_guard():
+     """掃主程式原始碼:①開使用者的指令一定還原成他的環境,新增一處沒表態就紅;②入口在任何子程序之前設好;③給 git 的環境不准從零組;
+     ④不是唯讀的 git 子命令只准出現在列好的函式;⑤會叫起專案掛鉤的 git 給掛鉤的環境;⑥可能跟工作目錄比的差異帶共用的環境;
+     ⑦不還原環境的那條開程序的路只給 Lumos 自己挑的工具;⑧會碰到檔案內容的 log、show、diff-* 關掉文字轉換;⑨重演合併前先問有沒有自訂合併程式;⑩抓遠端不看子模組;⑪看不出子命令的只准出現在列好的地方。每一條都另外用幾種平常的寫法確認守衛自己會紅。"""
+     import ast
+     src = Path(GRAPHCTL).read_text(encoding="utf-8")
+     tree, P = ast.parse(src), ast.parse
+     bad = _gee_spawn_problems(tree, _GEE_TOOL_SPAWNS)
+     check("① 每一處都表態了", bad == [], bad)
++    for call in ("run_fed(c, b'')", "h.run_fed(c, b'')"):      # 鉤子共用檔的名字,直接匯入與從模組取都算
++        check(f"守衛會紅:{call}", _gee_spawn_problems(P(f"def f(c, h):\n    {call}")) != [], "")
+     check("守衛會紅:從餵輸入的共用入口開使用者的指令、沒還原環境", _gee_spawn_problems(P("def f(c):\n    _run_fed(c, b'')")) != [] and _gee_spawn_problems(P("def f(c):\n    _run_fed(c, b'', env=_git_user_env())")) == [], "")
+     one = src[src.index("\ndef _kill_run("):]
+     one = "import subprocess\n" + re.search(r"^_KILL_NOWATCH_VARS = .*$", src, re.M)[0] + "\n" + one[:one.index("\n_KILL_OUT_CAP")]
+     check("守衛會紅:跑測試那處不還原(原樣是綠的)", _gee_spawn_problems(P(one)) == [] and _gee_spawn_problems(P(one.replace("run_env = _git_user_env(", "run_env = dict(", 1))) != [], "")
+     for name, code in (("一般寫法", "import subprocess\ndef f(c):\n    subprocess.run(c, shell=True)"), ("別名", "def f(c):\n    import subprocess as proc\n    proc.run(c, shell=True)"),
+                        ("from 匯入", "from subprocess import run as go\ndef f(c):\n    go(c, shell=True)"), ("getoutput", "import subprocess\ndef f(c):\n    subprocess.getoutput(c)"),
+                        ("os.spawn", "import os\ndef f(c):\n    os.spawnvp(0, c, [c])"),
+                        ("還原完整份蓋回去", "import subprocess\ndef f(c):\n    subprocess.run(c, env={**os.environ, **_git_user_env()})"),
+                        ("還原完再疊一份", "import subprocess\ndef f(c):\n    subprocess.run(c, env={**_git_user_env(), **os.environ})"),
+                        ("包裝裡面蓋回去", "import subprocess\ndef f(c):\n    subprocess.run(c, env=_dotnet_env_apply({**os.environ, **_git_user_env()}, t))"),
+@@ -1019,42 +1023,88 @@ def _gee_hardened_first(tree):
+                 mark(x, on)
+     walk([x for x in tree.body if not isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef)) and x not in tables], False)
+     while todo:
+         name, on = todo.pop()
+         if (name, on) not in done:
+             done.add((name, on))
+             walk(top[name], on)
+     return set(after) - set(before)
+ 
+ 
++def _gee_hook_loose(text, safe=None):
++    """一支鉤子裡「不保證先設過防護、又不是只問路徑、設定、遠端」的 git → ["行 函式 子命令"]。safe:保證設過的行號;不給就從這支自己算。"""
++    import ast
++    t = ast.parse(text)
++    safe = _gee_hardened_first(t) if safe is None else safe
++    return [f"{line} {fn} {verb}" for line, fn, verb, _r, call in _gee_git_calls(t)
++            if line not in safe and verb is not None and verb not in {"rev-parse", "config", "remote"} and fn != "_git_out" and not (call and ast.unparse(call.func) in ("self._git", "_parse_git"))]   # _git_out 是包裝、看它的呼叫端;後兩個是解析指令字串,不開 git
++
++
++def _gee_uses_of(tree, name):
++    """這支檔用到配套檔 name 的每一行:匯入那行(匯入就會跑它的模組層)、匯入進來的名字出現的每一處、用字串寫出它的名字(動態載入)。"""
++    import ast
++    lines, bound = set(), set()
++    for n in ast.walk(tree):
++        if isinstance(n, (ast.Import, ast.ImportFrom)):
++            got = [a.asname or a.name.split(".")[0] for a in n.names if name in ((n.module or "").split(".") if isinstance(n, ast.ImportFrom) else a.name.split(".")) or a.name == name]
++            bound |= set(got)
++            lines |= {n.lineno} if got else set()
++        elif isinstance(n, ast.Constant) and n.value in (name, name + ".py"):
++            lines.add(n.lineno)
++    return lines | {n.lineno for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id in bound}
++
++
++def _gee_hooks_loose(texts):
++    """整個鉤子資料夾 {檔名: 原文} → {檔名: 沒先設防護就開的 git}。
++    沒有入口、只給別支匯入的檔,自己沒有地方設防護:看每一支匯入它的鉤子,用到它的每一行都要在設防護之後,而且至少有一支匯入它;有一支做不到,它的 git 就照沒設過算。"""
++    import ast
++    trees = {k: ast.parse(v) for k, v in texts.items()}
++    entry = {k for k, t in trees.items() if any(isinstance(n, ast.If) and "__name__" in ast.unparse(n.test) for n in t.body)}
++    out = {}
++    for k, text in texts.items():
++        got = _gee_hook_loose(text)
++        if got and k not in entry:
++            users = [(o, lines) for o, t in trees.items() if o != k for lines in [_gee_uses_of(t, k.removesuffix(".py"))] if lines]
++            if users and all(lines <= _gee_hardened_first(trees[o]) for o, lines in users):
++                got = []
++        out[k] = got
++    return out
++
++
+ def t_git_entry_env_other_files_guard():
+     """主程式以外、會跟著跑的檔也不准漏:①每支自動鉤子叫 git,不是照執行順序已經設好防護,就只准問幾種不看檔案內容的(路徑、設定、遠端網址);
+     ②主程式的配套檔不自己開 git(要用就由主程式交給它);本 repo 自己的開發工具另外列名。新增一處沒照做就紅。"""
+     import ast
+     here = Path(GRAPHCTL).resolve().parent
+-    ask = {"rev-parse", "config", "remote"}
+-
+-    def loose(text):
+-        t = ast.parse(text)
+-        safe = _gee_hardened_first(t)
+-        return [f"{line} {fn} {verb}" for line, fn, verb, _r, call in _gee_git_calls(t)
+-                if line not in safe and verb is not None and verb not in ask and fn != "_git_out" and not (call and ast.unparse(call.func) in ("self._git", "_parse_git"))]   # _git_out 是包裝、看它的呼叫端;後兩個是解析指令字串,不開 git
++    loose = lambda text: _gee_hooks_loose({"x.py": text})["x.py"]
+     hooks = sorted((here / "hooks" / "claude").glob("*.py"))
+-    got = {p.name: loose(p.read_text(encoding="utf-8")) for p in hooks}
++    got = _gee_hooks_loose({p.name: p.read_text(encoding="utf-8") for p in hooks})
+     check("★前置★ 掃得到鉤子裡的 git", sum(len(_gee_git_calls(ast.parse(p.read_text(encoding="utf-8")))) for p in hooks) >= 8, "")
+     check("① 每支鉤子不是先設防護,就只問路徑、設定、遠端", not any(got.values()), {k: v for k, v in got.items() if v})
+     check("守衛會紅:沒設防護的鉤子看狀態", loose("import subprocess\ndef f(r):\n    subprocess.run(['git', '-C', r, 'status'])\n") != [], "")
+     st, end = "subprocess.run(['git', 'status'])", "\nif __name__ == '__main__':\n    main()\n"
+     for name, code in (("設之前就看", f"def main():\n    {st}\n    _harden_git_env()"), ("只在一條分支設", f"def main():\n    if x:\n        _harden_git_env()\n    {st}"),
+                        ("另一條路先叫到", f"def f():\n    {st}\ndef main():\n    if x:\n        return f()\n    _harden_git_env()\n    f()"), ("沒人叫得到", f"def f():\n    {st}\ndef main():\n    _harden_git_env()")):
+         check(f"守衛會紅:{name}", len(loose(code + end)) == 1, code)
+     check("守衛不誤擋:設好之後才叫到", loose(f"def f():\n    {st}\ndef main():\n    _harden_git_env()\n    f()" + end) == [], "")
++    lib, hook = f"def scan():\n    {st}\n", "import sys\ndef main():\n    _harden_git_env()\n    {}\n" + end      # 只給別支匯入的檔:看匯入它的鉤子
++    for name, want, users in (("設好之後才匯入、才用", 0, {"a.py": hook.format("import _lib\n    _lib.scan()")}), ("兩支都設好才用", 0, {"a.py": hook.format("import _lib as x\n    x.scan()"), "b.py": hook.format("from _lib import scan\n    scan()")}),
++                              ("沒有鉤子匯入它", 1, {}), ("匯入它的那支沒設", 1, {"a.py": "import _lib\ndef main():\n    _lib.scan()" + end}),
++                              ("先用才設", 1, {"a.py": "def main():\n    import _lib\n    _lib.scan()\n    _harden_git_env()" + end}), ("在模組層就匯入", 1, {"a.py": "import _lib\n" + hook.format("_lib.scan()")}),
++                              ("換了名字先用", 1, {"a.py": "def main():\n    from _lib import scan as z\n    z()\n    _harden_git_env()" + end}),
++                              ("用字串動態載入、沒設", 1, {"a.py": "import importlib\ndef main():\n    importlib.import_module('_lib').scan()" + end}),
++                              ("一支照規矩、另一支用字串動態載入又沒設", 1, {"a.py": hook.format("import _lib\n    _lib.scan()"), "b.py": "import importlib\ndef main():\n    importlib.import_module('_lib').scan()" + end}),
++                              ("兩支裡有一支沒設", 1, {"a.py": hook.format("import _lib\n    _lib.scan()"), "b.py": "def main():\n    import _lib\n    _lib.scan()" + end}),
++                              ("匯入它的也是只給別支匯入的檔", 1, {"b.py": "import _lib\ndef f():\n    _lib.scan()\n"})):
++        res = _gee_hooks_loose({"_lib.py": lib, **users})
++        check(f"只給別支匯入的檔,{name}:{'不誤擋' if want == 0 else '會紅'}", len(res["_lib.py"]) == want and not any(v for k, v in res.items() if k != "_lib.py"), res)
++    check("有入口的鉤子不看誰匯入它:自己沒設照樣紅", len(_gee_hooks_loose({"_lib.py": lib + "def main():\n    scan()" + end, "a.py": hook.format("import _lib\n    _lib.scan()")})["_lib.py"]) == 1, "")
+     unseen = {p.name: u for p in hooks for u in [_gee_unseen(ast.parse(p.read_text(encoding="utf-8")))] if u}
+     check("① 鉤子裡看不出是哪個 git 子命令的只有列好的這些", unseen == _GEE_HOOK_UNSEEN, unseen)
+     seen = {p.name: _gee_hook_content(p.read_text(encoding="utf-8")) for p in hooks}
+     check("① 鉤子裡會碰到檔案內容的 git 也都關掉文字轉換(共用的防護關不掉專案自己取名的轉換程式)", not any(seen.values()), {k: v for k, v in seen.items() if v})
+     for code in ("subprocess.run(['git', '-C', r, 'show', sha])", "subprocess.run(['git', '-C', r, 'diff', 'HEAD'])", "subprocess.run(['git', 'diff', '--no-ext-diff', 'HEAD'])"):
+         text = f"_harden_git_env()\n{code}\n"
+         check(f"守衛會紅:設了防護的鉤子{code[15:60]}", len(_gee_hook_content(text)) == 1, code)
+     dev = {"cloud_run.py", "merge_pr.py", "suite_split.py", "scenario_probe.py", "slim-gen.py", "slim-scan.py"}
+     direct = {p.name for p in here.glob("*.py") if not p.name.startswith(("test_lumos", "test_test_", "test_autonomous")) and p.name not in dev
+               and any(call is None or _gee_is_spawn(t)(call) for t in [ast.parse(p.read_text(encoding="utf-8"))] for *_x, call in _gee_git_calls(t))}
+diff --git a/scripts/lumos_tests/test_git_fed_input.py b/scripts/lumos_tests/test_git_fed_input.py
+index f1a5dae020662a0bfd8a7560b68bd72afd6e2670..f339d02200f1c6115d03e0936f06474be0ef6694 100644
+--- a/scripts/lumos_tests/test_git_fed_input.py
++++ b/scripts/lumos_tests/test_git_fed_input.py
+@@ -11,21 +11,22 @@ import os
+ import re
+ import subprocess
+ import sys
+ import tempfile
+ import threading
+ import types
+ from pathlib import Path
+ 
+ _GFI_FILES = ("lumos", "leak_scan_guard.py", "suite_split.py", "hooks/claude/_hookshared.py", "hooks/claude/_hookevent.py", "hooks/claude/impact-hook.py",
+               "hooks/claude/check-graph-sync.py", "hooks/claude/stop-lint-hook.py", "hooks/claude/memory-sweep.py", "hooks/claude/dispatch-lens-hook.py",
+-              "hooks/claude/lumos-entry-hook.py", "hooks/claude/ci-status-hook.py", "hooks/claude/deploy-verify-hook.py", "hooks/claude/bypass-ask-hook.py")
++              "hooks/claude/lumos-entry-hook.py", "hooks/claude/ci-status-hook.py", "hooks/claude/deploy-verify-hook.py", "hooks/claude/bypass-ask-hook.py",
++              "hooks/claude/command-notes-hook.py", "hooks/claude/_changedfiles.py")
+ 
+ 
+ @contextlib.contextmanager
+ def _gfi_deaf_git():
+     """假 git:只往外寫、完全不讀輸入;同時讓標準庫一次寫的量大於管線剩的空間,而系統照樣說可寫——跟 macOS 全機管線用量到頂、管線長不大時一樣的關係。
+     → 開過的子程序清單(看有沒有結束)。"""
+     d = Path(tempfile.mkdtemp(prefix="gctl-gfi-"))
+     fake = d / "git"
+     fake.write_text(f"#!/bin/sh\nexec {sys.executable} -c \"\nimport sys, time\nwhile True: sys.stdout.buffer.write(b'x' * 65536)\"\n", encoding="utf-8")
+     fake.chmod(0o755)
+diff --git a/scripts/lumos_tests/test_lens_fallback_batch.py b/scripts/lumos_tests/test_lens_fallback_batch.py
+index 1f78b3a17a7691e6111cd0251a668061432bab26..66bed25787876a1aeef1bd904dbeb82956fd4287 100644
+--- a/scripts/lumos_tests/test_lens_fallback_batch.py
++++ b/scripts/lumos_tests/test_lens_fallback_batch.py
+@@ -348,10 +348,50 @@ def t_lens_fallback_missing_object():
+         check("④真的部分複製:沒有自己連遠端去拿", "?" + oid in gone, gone[-300:])
+     finally:
+         m._GIT_TRACE.clear(); m._GIT_TRACE.update(keep); m._GIT_ENTRY_SAVED.clear()
+         for k, v in saved.items():
+             os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+     g("cat-file", "-e", oid)
+     check("★現場成立★ 准連的話遠端真的拿得到那一份", not absent(), "")
+     for p in (root, far, part):
+         shutil.rmtree(p, ignore_errors=True)
+     print("  ✓ t_lens_fallback_missing_object")
++
++
++def t_lens_fallback_changed_lines_failure_told():
++    """查「這支檔改到舊版哪幾行」的那次 git 沒跑成(逾時、離開碼非 0):呼叫者那格講明沒查成、狀態是沒查完,不印成 0。
++    翻紅釘:_lens_hunks_base_ranges 沒跑成時改回空的範圍 → 每一條「講明」「不印 0」「沒查完」都紅。"""
++    m = _load_lumos_inproc()
++    d, base, commit = _lf_repo()
++    head = commit(lambda p: (p / "src/util.py").write_bytes(b"def helper(x):\n    return x + 2\n"))
++    head2 = commit(_lf_mixed)
++    git0 = m._lens_git
++
++    def asked(a, name):
++        return a[0] == "diff" and "-U0" in a and a[-1] == name
++
++    def cell(lines):
++        return lines[lines.index(_LF_CALL) + 1:-1]
++    lines, st, n, _read = _lf_run(m, d, base, head, ["src/util.py"])
++    check("★現場成立★ 正常時列得出呼叫者,而且問的就是那個 git", "  helper ← src/crlf.py:2(base)" in lines and st == "attached"
++          and any(asked(c[c.index("diff"):], "src/util.py") for c in n if "diff" in c), f"{st} {lines}")
++    for why, res in (("逾時", None), ("離開碼 128", subprocess.CompletedProcess([], 128, "", "fatal"))):
++        hit = []
++
++        def broken(r, *a, **k):
++            if asked(a, "src/util.py"):
++                hit.append(a)
++                return res
++            return git0(r, *a, **k)
++        with _sd_swap(m, _lens_git=broken):
++            lines, st, _n, _read = _lf_run(m, d, base, head, ["src/util.py"])
++            mixed, st2, _n, _read = _lf_run(m, d, base, head2, _LF_MIXED)
++        check(f"★現場成立★ {why}:真的走到那一次", len(hit) == 2, str(hit))
++        check(f"{why}:呼叫者那格只講沒查成,不印 0", cell(lines) == ["  src/util.py:改到哪幾行沒查成,它的呼叫者沒查"], "\n".join(lines))
++        check(f"{why}:標成沒查完,不說三格皆空", st == "attached-partial" and not any("三格皆空" in x for x in lines), f"{st} {lines}")
++        check(f"{why}:一次改好幾支,只少那一支的呼叫者", "  src/util.py:改到哪幾行沒查成,它的呼叫者沒查" in mixed and "  gone ← src/usegone.py:1(base)" in mixed
++              and not any("helper ←" in x for x in mixed) and st2 == "attached-partial", f"{st2}\n" + "\n".join(mixed))
++    head3 = commit(lambda p: (p / "src/util.py").write_bytes(b"def helper(x):\n    return x + 1\n\n\nz = 1\n"))
++    lines, st, _n, _read = _lf_run(m, d, base, head3, ["src/util.py"])
++    check("對照:git 有跑成、真的沒改到舊版任何一行,照舊印 0", cell(lines) == ["  src/util.py:純新增 hunk 1 個不涵蓋", "  (0)"] and st == "attached", f"{st} {lines}")
++    shutil.rmtree(d.parent, ignore_errors=True)
++    print("  ✓ t_lens_fallback_changed_lines_failure_told")
+diff --git a/scripts/merge-claude-settings.py b/scripts/merge-claude-settings.py
+index f2f633e4cf2dae562f512eeec7d783cd97705bac..26d6dcc5b823b52b03326b149f18ff77201f8e4e 100755
+--- a/scripts/merge-claude-settings.py
++++ b/scripts/merge-claude-settings.py
+@@ -125,20 +125,22 @@ HOOK_BUDGET = {
+     "stop-lint-hook.py": 30,
+     # 記憶過期清掃:多數檢查是本機指令(毫秒),慢的是要連遠端問「推了沒」那幾條。
+     # 預算用完會明說「還有幾條沒驗到」,不會假裝驗過。
+     "memory-sweep.py": 12,
+     # 繞閘問人:每條 Bash 都會叫,實際幾十毫秒;只有命中且落在暫存目錄時才跑 git 查遠端或工作樹。
+     "bypass-ask-hook.py": 5,
+     # 部署後驗收(Projects/部署後驗收_計劃):工具呼叫後那次預篩不中就結束(只付 Python 啟動);命中時最多開幾個不連叢集的
+     # kubectl(讀本機設定、本機組 kustomize),內層 15×0.7=10.5 秒用完,剩下的部署記成「未定」。收工那次讀本機快取;
+     # 驗收清單開了叢集保底(cluster_fallback)的專案,收工時另外平行讀叢集上 Deployment 的版本,最多 5 秒(Projects/部署後驗收第三批_計劃)。
+     "deploy-verify-hook.py": 15,
++    # 指令改檔後推筆記:每條指令前後都跑,沒改檔時約 0.2 秒;有檔變了才查筆記,內層 30×0.7=21 秒,跟改檔前那支同一個天花板。
++    "command-notes-hook.py": 30,
+ }
+ 
+ # 有些 hook 除了 --budget 還要別的旗標。★寫在這裡而不是散在下面的註冊表裡★,
+ # 理由同 HOOK_BUDGET:天花板與旗標都只能有一個來源,否則改一個地方會漏另一個。
+ HOOK_ARGS = {
+     # --quiet 讓它沒事完全不出聲、有話說時走 JSON 通道加安全框。
+     # ★不帶 --write★:2026-09-14 代碼審三輪之後改成唯讀——三輪 blocker 全在寫檔上。
+     "memory-sweep.py": "--quiet",
+ }
+ 
+@@ -249,51 +251,84 @@ HOOK_ENTRIES = {
+             # 預篩不中=不跑子程序、不記事件;任何失敗放行。只給 Claude(_codex_entries 跳過這條)。
+             "matcher": "Bash",
+             "hooks": [
+                 {
+                     "type": "command",
+                     "command": _hook_cmd("bypass-ask-hook.py"),
+                     "timeout": HOOK_BUDGET["bypass-ask-hook.py"],
+                 }
+             ],
+         },
++        {
++            # 指令改檔後推筆記(Projects/指令改檔後推筆記_計劃):這次工具呼叫從什麼時候開始、看哪些工作區;第一次看到的工作區先拍快照。沒有輸出
++            "matcher": "Bash|Edit|Write|MultiEdit",
++            "hooks": [
++                {
++                    "type": "command",
++                    "command": _hook_cmd("command-notes-hook.py"),
++                    "timeout": HOOK_BUDGET["command-notes-hook.py"],
++                }
++            ],
++        },
+     ],
+     # NOTE(2026-08-21 體檢 #8):verification-rot-check(PostToolUse/Bash,每次 Bash 都觸發、
+     # 逐候選 claude -p 25s)撤除——docs/.rot-check-cache.json 與 .rot-queue.jsonl 從未被建立,
+     # 核心邏輯從沒跑到卻每次付啟動成本;且註冊曾重複兩份。要復活先修到核心可觸發再接回。
+     # 2026-12 接回一支:部署後驗收。它的核心在預篩命中時一定會跑(有測試守),預篩不中不開子程序、不寫檔。
+     "PostToolUse": [
+         {
+             # 部署後驗收:Bash 跑了 kubectl 或 helm 的部署指令就記一筆待驗收(只記不擋、不輸出);只給 Claude(_codex_entries 依檔名跳過)
+             "matcher": "Bash",
+             "hooks": [
+                 {
+                     "type": "command",
+                     "command": _hook_cmd("deploy-verify-hook.py"),
+                     "timeout": HOOK_BUDGET["deploy-verify-hook.py"],
+                 }
+             ],
+         },
++        {
++            # 指令改檔後推筆記(Projects/指令改檔後推筆記_計劃):找出內容真的變了的程式檔,推管它們的筆記;編輯工具之後只更新快照
++            "matcher": "Bash|Edit|Write|MultiEdit",
++            "hooks": [
++                {
++                    "type": "command",
++                    "command": _hook_cmd("command-notes-hook.py"),
++                    "timeout": HOOK_BUDGET["command-notes-hook.py"],
++                }
++            ],
++        },
+     ],
+     # 指令非零結束時叢集可能已經被改一半,所以失敗的也記
+     "PostToolUseFailure": [
+         {
+             # 部署後驗收:Bash 跑了 kubectl 或 helm 的部署指令就記一筆待驗收(只記不擋、不輸出);只給 Claude(_codex_entries 依檔名跳過)
+             "matcher": "Bash",
+             "hooks": [
+                 {
+                     "type": "command",
+                     "command": _hook_cmd("deploy-verify-hook.py"),
+                     "timeout": HOOK_BUDGET["deploy-verify-hook.py"],
+                 }
+             ],
+         },
++        {
++            # 指令改檔後推筆記(Projects/指令改檔後推筆記_計劃):失敗的指令也可能已經改了檔。Codex 沒有這個事件(失敗也走工具後),轉換時拿掉
++            "matcher": "Bash",
++            "hooks": [
++                {
++                    "type": "command",
++                    "command": _hook_cmd("command-notes-hook.py"),
++                    "timeout": HOOK_BUDGET["command-notes-hook.py"],
++                }
++            ],
++        },
+     ],
+     # 收工寫法檢查的回合起點:每次送出提示都記 {prompt_id, 時刻}(同一支檔依 hook_event_name 分流;不輸出)
+     "UserPromptSubmit": [
+         {
+             "hooks": [
+                 {
+                     "type": "command",
+                     "command": _hook_cmd("stop-lint-hook.py"),
+                     "timeout": HOOK_BUDGET["stop-lint-hook.py"],
+                 }
+@@ -330,46 +365,48 @@ HOOK_ENTRIES = {
+                 }
+             ]
+         },
+         # NOTE(2026-07-06):code-loop-guard Stop nag 已移除——每回合注入太擾民。
+         # code-loop 把關改由 pre-push git hook(scripts/hooks/pre-push)在 push 時單點強制,
+         # 不再每回合 nag。(2026-07-07 起懸空註冊由 _prune_dangling 自動清,不再需手動。)
+     ],
+ }
+ 
+ 
+-_CODEX_SKIP_SCRIPTS = ("deploy-verify-hook.py",)
++_CODEX_SKIP_SCRIPTS = ("deploy-verify-hook.py", "bypass-ask-hook.py")
++_CODEX_MATCHER = {"Edit|Write|MultiEdit": "apply_patch", "Bash|Edit|Write|MultiEdit": "Bash|apply_patch"}
+ 
+ 
+ def _codex_entries(entries: dict) -> dict:
+     """Claude 註冊表 → Codex 註冊表(Projects/Codex完全支援_計劃 S0-2 對照表,2026-09-04 實測 0.144.1):
+     · SessionStart / Stop:同名同形。
+-    · PreToolUse `Edit|Write|MultiEdit` → matcher `apply_patch`(Codex 改檔工具;Edit/Write 只是它的別名,
++    · matcher 裡的 `Edit|Write|MultiEdit` → `apply_patch`(Codex 改檔工具;Edit/Write 只是它的別名,
+       tool_name 仍回 apply_patch;tool_input 是 patch 全文沒有 file_path——S1 適配 impact-hook)。
+     · PreToolUse `Agent`(派工鏡頭)→ 改掛 `SubagentStart`(無 matcher):spawn_agent 的 message 對 hook
+       是密文改不了(實驗 A),子代理開場的 additionalContext 才到得了子代理(實驗 5)。
+-    · PreToolUse `Bash`(繞閘問人)→ 不註冊:Codex 的 Bash 前事件回覆形狀不同,原樣寫過去會收到它看不懂的 ask
++    · 繞閘問人那支(_CODEX_SKIP_SCRIPTS)→ 不註冊:Codex 的 Bash 前事件回覆形狀不同,原樣寫過去會收到它看不懂的 ask
+       (Projects/代理繞閘字樣問人_計劃,Codex 適配另見該篇 REVISIT)。
++    · PostToolUseFailure → 不註冊:Codex 沒有這個事件,失敗的指令也走 PostToolUse。
+     · 部署後驗收那支(_CODEX_SKIP_SCRIPTS)→ 每個事件都不註冊:它讀的事件欄位與收工輸出是照 Claude Code 寫的,
+       Codex 的對應事件沒驗過(Projects/部署後驗收_計劃)。依檔名跳過,不依事件名,之後多掛一個事件也不會漏。
+     其餘事件原樣。"""
+     out = {}
+     for event, arr in entries.items():
+         for e in arr:
+             ne = dict(e)
+             ev = event
+             if any(("/" + name) in str(h.get("command", "")) for h in (e.get("hooks") or []) for name in _CODEX_SKIP_SCRIPTS):
+                 continue
+-            if event == "PreToolUse" and e.get("matcher") == "Bash":
++            if event == "PostToolUseFailure":
+                 continue
+-            if event == "PreToolUse" and e.get("matcher") == "Edit|Write|MultiEdit":
+-                ne["matcher"] = "apply_patch"
++            if e.get("matcher") in _CODEX_MATCHER:
++                ne["matcher"] = _CODEX_MATCHER[e["matcher"]]
+             elif event == "PreToolUse" and e.get("matcher") == "Agent":
+                 ev = "SubagentStart"
+                 ne.pop("matcher", None)
+             out.setdefault(ev, []).append(ne)
+     return out
+ 
+ 
+ if TARGET == "codex":
+     HOOK_ENTRIES = _codex_entries(HOOK_ENTRIES)
+ 
+@@ -402,20 +439,23 @@ def _prune_dangling(settings: dict) -> list:
+             if kept_hooks or not entry.get("hooks"):
+                 entry = dict(entry)
+                 if "hooks" in entry:
+                     entry["hooks"] = kept_hooks
+                 kept_entries.append(entry)
+             # else:整組 hooks 都懸空 → entry 一併剪
+         settings["hooks"][event] = kept_entries
+     return pruned
+ 
+ 
++REGISTERED_LINE = "  掛鉤註冊有增改"      # 主程式認這一行決定要不要提醒 Codex 使用者重新信任;離開碼只有 0 與 1,舊版更新程式把別的數字當成設定檔壞掉
++
++
+ def _hook_script(cmd: str):
+     m = re.search(r"([\w.-]+\.py)", cmd or "")
+     return m.group(1) if m else cmd
+ 
+ 
+ def _equivalent(a: dict, b: dict) -> bool:
+     """同一個 hook entry 認定為已存在 (避免重複註冊)。
+     比對:matcher (PostToolUse 需要) + 內層 hook 腳本檔名
+     (認出舊裸路徑 == 新 `python …/xxx.py` 為同一 hook)。"""
+     if a.get("matcher") != b.get("matcher"):
+@@ -434,62 +474,75 @@ def main() -> int:
+             return 1
+     else:
+         settings = {}
+ 
+     # schema 防護:語法合法但 hooks 不是物件(null / 陣列)→ 視為空物件重建,不炸(r1 單reviewer F3:
+     # 之前 hooks: null 會在 _prune_dangling 炸 AttributeError,teardown 因此漏剪懸空還印成功)
+     if not isinstance(settings.get("hooks"), dict):
+         if "hooks" in settings:
+             print(f"  ⚠ {SETTINGS} 的 hooks 欄位不是物件({type(settings.get('hooks')).__name__}),當空物件重建", file=sys.stderr)
+         settings["hooks"] = {}
+-    changed = False
++    changed = registered = False
++    missing: list = []
+ 
+     # 先清懸空(腳本已被刪、註冊還在 → 每回合報錯),再 merge
+     for event, script in _prune_dangling(settings):
+         print(f"  [prune] {event} hook → {script}(檔案不存在,懸空註冊已清)")
+         changed = True
+ 
+     # --prune-only:只剪懸空、★不 re-add★(teardown 用——刪掉我方 hook .py 後跑此模式,
+     # 剪掉變懸空的我方註冊而不把它加回去;預設 merge 模式會 re-add,反而抵銷 teardown)。
+     prune_only = "--prune-only" in sys.argv
+ 
+     for event, entries_to_add in ({} if prune_only else HOOK_ENTRIES).items():
+         existing = settings["hooks"].setdefault(event, [])
+         for new_entry in entries_to_add:
++            # ★只註冊已經在家目錄的檔★:舊版更新程式會用新版的這支、卻照舊清單複製檔案;註冊一支不存在的檔,
++            # Python 找不到腳本回 2,工具前的掛鉤回 2 就是擋下,之後每條指令與編輯都會被擋
++            absent = [n for h in new_entry["hooks"] for n in [_hook_script(h["command"])] if not (HOOKS_DIR / n).is_file()]
++            if absent:
++                missing += [n for n in absent if n not in missing]
++                continue
+             match_idx = next((i for i, e in enumerate(existing) if _equivalent(new_entry, e)), None)
+             if match_idx is not None:
+                 if existing[match_idx] != new_entry:
+                     existing[match_idx] = new_entry  # 遷移:取代成 resolved-python 格式
+                     print(f"  [migrate] {event} hook → resolved-python")
+-                    changed = True
++                    changed = registered = True
+                 else:
+                     print(f"  [skip] {event} hook already current")
+                 continue
+             existing.append(new_entry)
+             print(f"  [add ] {event} hook")
+-            changed = True
++            changed = registered = True
+ 
+     # ★自癒去重(2026-08-21 體檢 #1)★:舊版安裝器在 _equivalent 上線前已把同一 hook 註冊兩次
+     # (verification-rot-check / check-graph-sync 各兩份,每次事件跑兩遍、Sonnet 呼叫翻倍)。
+     # 合併後再掃一次,等價項只留第一份;與 --prune-only 一樣是修復動作,每次執行都跑。
+     for event, entries in settings["hooks"].items():
+         kept = []
+         for e in (entries if isinstance(entries, list) else []):
+             if not isinstance(e, dict):
+                 continue
+             if any(_equivalent(e, k) for k in kept):
+                 print(f"  [dedupe] {event} hook 重複註冊,移除一份")
+                 changed = True
+                 continue
+             kept.append(e)
+         settings["hooks"][event] = kept
+ 
++    if missing:
++        print(f"  還沒裝到:{'、'.join(missing)};這幾支先不註冊,再跑一次 lumos install")
++    if registered:
++        print(REGISTERED_LINE)
++    if not changed and missing:
++        return 0
+     if not changed:
+         print(f"{SETTINGS.name} 已經是最新狀態,無需修改")
+         return 0
+ 
+     # Backup before write
+     if SETTINGS.exists():
+         backup = SETTINGS.with_suffix(".json.bak")
+         backup.write_text(SETTINGS.read_text(encoding="utf-8"), encoding="utf-8")
+         print(f"  備份到: {backup}")
+ 
+diff --git a/skills/lumos-project-notes/commands/08-自動跑的.md b/skills/lumos-project-notes/commands/08-自動跑的.md
+index bb0913c79bef8684852e383a0311588bb67b1ffb..4fe96d1796a07d4304b5128428e8d5f8076b4066 100644
+--- a/skills/lumos-project-notes/commands/08-自動跑的.md
++++ b/skills/lumos-project-notes/commands/08-自動跑的.md
+@@ -2,15 +2,16 @@
+ 
+ | 時機 | 自動跑什麼 | 擋不擋 |
+ |---|---|---|
+ | `git worktree add` 開新工作區、切分支之後(post-checkout,只有工具鏈本 repo) | 新工作區自動 `lumos evidence auto`,不放舊審查證據;瘦的工作區切到還沒有補取功能的舊提交時,把證據全部放回來 | 不擋;收不成或放不回來會印原因與要自己跑的指令(寫法見 `commands/06-代碼審與推送.md`「工作區太大」那一列) |
+ | `git commit` 前(pre-commit) | 瘦的工作區先看兩件事:停在舊提交又缺證據、手寫的證據不在取出範圍(git 會安靜漏掉它),各自擋下並印要跑的指令;接著污染檢查、`lumos lint` 逐篇、`lumos home check --staged`(每支檔有家;「該動哪篇」的點名也在這裡照家算)、`lumos note-shape --staged`(筆記形狀擋;另印否定現況句提醒,不擋)、「改 code 沒動圖譜」檢查、`lumos cochange check`、`lumos delguard`。叫 lumos 的那幾道平常由 `lumos commit-checks` 併成一次啟動、每道各開一個子程序,結果跟一道一道跑相同;Windows 不併跑、照舊一道一道跑。併跑沒啟動時印一句,自動改成一道一道跑;`LUMOS_COMMIT_SEQUENTIAL=1 git commit …` 指定這次一道一道跑,檢查一道都不少 | 瘦工作區那兩件與後面五項擋;最後兩項(`cochange`、`delguard`)提醒;併跑開始之後自己出錯也擋(「檢查程式自己沒跑完」),照它印的 `LUMOS_COMMIT_SEQUENTIAL=1` 那句再提交一次 |
+ | `git commit` 後(post-commit) | 記跳過帳。擋下訊息說了「跳過會記」的兩道(找不到 3.14、改 code 沒動圖譜),擋下後再用 `--no-verify` 提交,每次都記並帶原因,直到有一次檢查放行。其他情況(被別道檢查擋下,或沒被擋過就直接跳過)只有「改了程式、沒動筆記」記得到;帶筆記的、沒程式的都不記。沒衝突的挑揀、還原、變基本來就不跑提交前檢查,不算跳過、不記。環境設了 `GIT_REFLOG_ACTION` 時不記。跳過推送一律不會留下紀錄。寫不進去、或列不出這次改了哪些檔時,會說「沒有留下紀錄」。變基途中跳過提交,帳檔進版控的專案要先 `git add` 帳檔(會多一個只有帳檔的提交,可以自己併掉)再 `git rebase --continue` | 不擋 |
+ | `git push` 前(pre-push) | 一開始先 `lumos hook-api` 握手(lumos 不夠新或跑不起來整次擋下)、工具鏈本 repo 再跟同一台機器的其他推送與整套測試排隊(做法見 `commands/06-代碼審與推送.md`〈背景推送與排隊〉)、瘦的工作區停在舊提交又缺證據就擋、`lumos anchor verify`、測試(工具鏈本 repo:推 main 跑全套;推功能分支只跑文件子集加關鍵字子集,全套交 PR 的 CI;本 repo 的 main 有保護,直接推會被拒、一律走 PR——Projects/推送只跑受影響測試_計劃)、`lumos home check --diff`(每支檔有家,這次要推的範圍整段查一次)、`lumos note-shape --diff`(筆記形狀擋,同一段範圍)、`lumos code-loop check`(每個分支 ref 無條件叫;新分支首推時它與分級、雙向門放行、波及計算、給 doctor 的觸及清單改用 `lumos push-range` 算的跟主線分岔點當起點,算不出來照舊從空樹;合約測試紅 / 效能檢核題沒表態 / 新增告警 / 高風險沒審查留痕 / 資安護欄的證據不合格 / 有 e2e 段時 Android 端到端驗收沒過或沒紀錄,六道判定各自擋;安全證據那一道排在最前、不看 tier,沒登記資安護欄的專案不判,這次改動碰到登入、付款、個資、檔案、對外通知時印提醒、不擋;推 tag 等非分支 ref 時只跑安全證據那一道 `code-loop check --security-only`,任何非 0 都擋)、`lumos evidence check`(審查證據大小上限,專案開了 `review_evidence.gate` 才查;超過或判不出都擋,分支與 tag 都查)、`lumos drift check --diff <遠端舊值>..<頂端> --push-remote <遠端> --pushed-ref <ref>`(存量漂移檢查,分支與 tag 都查;同一次也跑舊句檢查 m1:這次消失的程式名稱筆記還在講的句子,開關另一個 `drift_check.old_sentence`,有改到程式檔就一定印一行結論、記一筆帳;起點由工具算:所有主線候選(遠端 HEAD、main/master 的 upstream、遠端 main/master,跳過就是這次推的那條)一起取離頂端最近的分岔點,跟遠端舊值取比較新的;兩個參數要一起給)、`lumos note-audit reread-check --gate`(回頭重讀守檔筆記:這次改到的程式檔的家、而且這次也改過的筆記,還沒對照過這一版程式的,或判定點出的規則類條目還在又沒表態的;怎麼做見 `commands/06-代碼審與推送.md`〈推送前回頭重讀守檔筆記〉)、`lumos doctor --ci --capped`(結束碼照 --ci,每段只列前幾條;CI 照舊 `--ci` 全列) | 全擋;★reread-check★:`note_reread.gate` 沒寫就是 block 擋(2026-10-09 起,只有掛鉤帶 `--gate` 才擋),設 warn 只印、設 off 不跑;判不了在 block 時也擋;單次略過 `LUMOS_SKIP_REREAD_CHECK=1`(留帳);★drift check 例外★:c1 到 c5 與回頭條件沒寫設定就擋(2026-09-30 起預設 block),`.lumos/config.json` 的 `drift_check.gate` 設 warn 只印、設 off 關掉;舊句檢查另一個開關 `drift_check.old_sentence`,沒寫就照 gate(預設擋;gate 設 warn 只印、設 off 不跑),明寫 block/warn/off 照原義、不受 gate 影響;單次略過 `LUMOS_SKIP_DRIFT_CHECK=1`(兩種一起略過、留帳);舊句檢查擋下時,沒明寫 `old_sentence` 的專案把 gate 設 warn 就只印(會連 c1 到 c5 一起),明寫了 `old_sentence=block` 的要改 `drift_check.old_sentence`;舊句檢查自己出錯(內部例外、時間到、git 讀不出)算判不了:old_sentence=warn 講一句、回 0 放行,block 回 1 擋;其他工具沒跑成(錯誤、git 太慢)講一句就放行(被 Ctrl-C 等訊號中斷、回傳碼 128 以上則停下,其他閘也一樣) |
+ | `git push` 前(pre-push,低風險那一路) | 同一次 `code-loop check` 帶 `--bound-tests-advisory`:這次改動碰到的硬合約綁的測試紅了只印 | ★合約測試只提醒不擋★(人裁 2026-09-07);表態閘照擋(不看 tier,2026-09-09) |
+ | CI(合併請求與推主線) | 先 `lumos ci-range` 核對取出的提交、算出要查的範圍(合併請求那趟把 GitHub 產生的合併提交當成「已經合進主線」來查;對不上就紅,後面幾道不跑),再跑同 pre-push 的檢查 + `lumos code-loop check --strict`(含安全證據那一道;判不出也紅;工具鏈的 all-green 認這個結果,所以高風險沒有有效審查留痕的合併請求合不了)、tag 推送另跑 `lumos code-loop check --security-only`(工具鏈 CI 的 security_tag 工作;tag 只跑這一個)、`lumos evidence check`(證據大小上限)、`lumos drift check`(補查 --no-verify 繞過的;drift 那步先照預設分支補 origin/HEAD(actions/checkout 不建),再交 before..sha 加 `--push-remote origin --pushed-ref "$GITHUB_REF"`,起點跟推送前同一支算) | 紅燈(reread-check 那步不帶 `--gate`,恆不紅、只提醒;drift check 沒寫設定就是 block;設了 warn 不紅;工具出錯照紅,但舊句檢查自己出錯時照它的開關:old_sentence=warn 不紅、block 紅) |
+ | Claude 要 Edit/Write 前(impact hook) | `lumos impact --file <檔>` 的結果注入 | 只提醒;邊界仍要自己查 |
++| AI 跑完一條命令列指令(command-notes hook,工具前後都跑) | 看哪些程式檔的內容真的變了,同一會談 20 分鐘內第一次變的就推管它的筆記。看到時檔已經改完,不是改之前。訊息寫「這條指令期間變了」或「判不出是誰改的」,不代表是你改的;不是你改的不要動它。刻意不推四種:還原成上次提交的、子模組裡的、被忽略的、指令沒提過的別的工作區與別的 repo。子代理自己看得到一次,Codex 的子代理可能看不到。沒查成會講,下一條再試;連著 3 條都沒查成就停 10 分鐘、之後補推。Windows 沒驗 | 只提醒;關掉:Claude Code 在設定檔 `env` 加 `LUMOS_COMMAND_NOTES=0`,Codex 在啟動前設同一個變數,或在 `/hooks` 停用。完整限制看 lumos 自己圖譜的〈指令改檔偵測〉 |
+ | 回合結束(check-graph-sync,Stop hook) | 提醒「改了 code 還沒動圖譜」 | 兩家同 session 擋一次續做(`LUMOS_STOP_BLOCK_OFF=1` 關;2026-09-05 起 Claude 也擋) |
+ | 每天 09:30(autonomous-loop) | 自動選題 → 設計審查 → 備 pending 等人放行(由下一列的 daily-governance 叫起;派工那段目前預設暫停,`LUMOS_AUTOLOOP_OFF=0` 才跑,週期觀測照跑) | — |
+ | 每天 09:30(launchd daily-governance) | 治理日報、lint-watch 版本掃、doctor --ci、testmap 重建、每週回放與探針抽查;★自主迭代 loop 的派工 2026-09-05 起暫停(LUMOS_AUTOLOOP_OFF 預設 1)★ | 全 fail-open;腳本已包成 main() 免邊跑邊改讀到半行 |
+ 
+ 看到「擋下:」就是上面某一道擋了,訊息第一句講發生什麼、最後一行給該敲的指令。

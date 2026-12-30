@@ -1,0 +1,46 @@
+"""沒改檔的指令要多等多久(每條指令都會付的)。用法(在 repo 根):python3.14 idle-timing.py.txt <改前的提交> <工作區名=路徑>…
+改前、改後各用那一版的合併腳本產生設定檔,照設定檔把命令列會叫到的掛鉤全部跑一遍:指令前一批、指令後一批。
+同一批同時跑(Claude Code 就是這樣),等的是最慢那支;兩批相加。改前改後交替各 20 次,一半先跑改前、一半先跑改後。
+另外單獨量新掛鉤自己:前一次加後一次,20 次。0.3 秒那條線看這個,也看改前改後中位的差。
+開跑前一分鐘負載要低於 10;量完那一刻到 10 的那次作廢重量。"""
+import json, os, statistics, subprocess, sys, tempfile, time
+from pathlib import Path
+root = Path.cwd(); old = sys.argv[1]; SPOTS = dict(x.split("=", 1) for x in sys.argv[2:])
+load = lambda: os.getloadavg()[0]
+with tempfile.TemporaryDirectory(prefix="idle-timing-") as t:
+    T = Path(t).resolve(); n = 0; SET = {}
+    (T / "old").mkdir()
+    subprocess.run(["tar", "xf", "-", "-C", str(T / "old")], input=subprocess.run(["git", "archive", old, "scripts/hooks", "scripts/merge-claude-settings.py"], capture_output=True, check=True).stdout, check=True)
+    for w, src in (("改前", T / "old"), ("改後", root)):
+        home = T / w; (home / ".claude").mkdir(parents=True)
+        subprocess.run(["cp", "-R", str(src / "scripts/hooks/claude"), str(home / ".claude/hooks")], check=True)
+        env = {**{k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "LUMOS_", "CLAUDE_", "CODEX_"))}, "HOME": str(home), "TMPDIR": str(home)}
+        subprocess.run([sys.executable, str(src / "scripts/merge-claude-settings.py")], env=env, check=True, capture_output=True)
+        hooks = json.loads((home / ".claude/settings.json").read_text())["hooks"]
+        SET[w] = env, {ev: [h["command"] for e in hooks.get(ev, []) if not e.get("matcher") or "Bash" in e["matcher"].split("|") for h in e["hooks"]] for ev in ("PreToolUse", "PostToolUse")}
+        print(w, {ev: sorted(c.split("/hooks/")[1].split('"')[0] for c in cs) for ev, cs in SET[w][1].items()})
+    def batch(w, repo, ev, only=""):
+        env, cmds = SET[w]
+        pay = json.dumps({"session_id": "idle", "cwd": repo, "hook_event_name": ev, "tool_name": "Bash", "tool_use_id": f"t{n}", "tool_input": {"command": "ls"}, "tool_response": {"stdout": "", "stderr": ""}}).encode()
+        s = time.perf_counter()
+        ps = [subprocess.Popen(["/bin/sh", "-c", c], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=repo, env={**env, "CLAUDE_PROJECT_DIR": repo}) for c in cmds[ev] if only in c]
+        for p in ps: p.stdin.write(pay); p.stdin.close()
+        out = [(p.stdout.read(), p.wait()) for p in ps]; s = time.perf_counter() - s
+        assert all(o == b"" and rc == 0 for o, rc in out), out
+        return s
+    def once(w, repo, only=""):
+        global n
+        while True:
+            while load() >= 10: time.sleep(10)
+            n += 1; a = batch(w, repo, "PreToolUse", only); b = batch(w, repo, "PostToolUse", only)
+            if load() < 10: return a + b
+            print(f"  量完負載 {load():.1f},這次作廢重量", flush=True)
+    for spot, repo in SPOTS.items():
+        repo = str(Path(repo).resolve()); files = len(subprocess.run(["git", "-C", repo, "ls-files", "-t"], capture_output=True, text=True).stdout.splitlines()); print(f"\n工作區 {spot}:追蹤 {files} 支檔;開始負載 {load():.1f}", flush=True)
+        for w in SET: once(w, repo)      # 第一次要建快照,不算
+        got = {"改前": [], "改後": []}
+        for i in range(20):
+            for w in (("改前", "改後") if i < 10 else ("改後", "改前")): got[w].append(once(w, repo))
+        own = [once("改後", repo, "command-notes-hook") for _ in range(20)]
+        for w, v in [*got.items(), ("新掛鉤自己", own)]: print(f"  {w}:{len(v)} 次,中位 {statistics.median(v):.3f} 秒,最快 {min(v):.3f},最慢 {max(v):.3f}")
+        print(f"  中位相減 {statistics.median(got['改後']) - statistics.median(got['改前']):.3f} 秒;結束負載 {load():.1f}", flush=True)

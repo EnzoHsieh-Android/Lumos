@@ -1,0 +1,72 @@
+"""真的 Codex 程式配新掛鉤跑一次:家目錄與 CODEX_HOME 都是暫存的,沒有登入檔;模型換成本機的假服務,它只會叫 Codex 照順序執行幾條指令。
+用法(在 repo 根):python3.14 governance/review-reports/指令改檔後推筆記/codex-live.py.txt
+看的是:Codex 有沒有叫掛鉤、掛鉤的文字有沒有進到下一次送給模型的內容。"""
+import http.server, importlib.util, json, os, shutil, subprocess, sys, threading, time
+from pathlib import Path
+
+root = Path.cwd()
+CODEX = shutil.which("codex")
+sys.argv = [str(root / "scripts/test_lumos.py")]
+sp = importlib.util.spec_from_file_location("tl", sys.argv[0])
+t = importlib.util.module_from_spec(sp); sys.modules["tl"] = t; sp.loader.exec_module(t)
+print(subprocess.run([CODEX, "--version"], capture_output=True, text=True).stdout.strip())
+STEPS = ["ls src", "echo new > src/f0.py", "ls src", "echo more >> src/f0.py"]
+
+
+def serve(got, steps):
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_GET(self):
+            self.send_response(200); self.end_headers(); self.wfile.write(b'{"models":[],"data":[]}')
+        def do_POST(self):
+            raw = self.rfile.read(int(self.headers.get("content-length", 0)))
+            if self.headers.get("content-encoding"):
+                got.append({"編碼": self.headers["content-encoding"]})
+            else:
+                got.append(json.loads(raw))
+            n = len(got) - 1
+            names = [x.get("name") for x in got[-1].get("tools", [])]
+            if n < len(steps):
+                name = next((x for x in ("exec_command", "shell_command", "shell") if x in names), "shell")
+                args = {"exec_command": {"cmd": steps[n]}, "shell_command": {"command": steps[n]}, "shell": {"command": ["/bin/sh", "-c", steps[n]]}}[name]
+                item = {"type": "function_call", "id": f"fc{n}", "call_id": f"call{n}", "name": name, "arguments": json.dumps(args)}
+            else:
+                item = {"type": "message", "id": f"m{n}", "role": "assistant", "content": [{"type": "output_text", "text": "done"}]}
+            evs = [{"type": "response.created", "response": {"id": f"r{n}"}}, {"type": "response.output_item.done", "output_index": 0, "item": item},
+                   {"type": "response.completed", "response": {"id": f"r{n}", "usage": {"input_tokens": 1, "input_tokens_details": None, "output_tokens": 1, "output_tokens_details": None, "total_tokens": 2}}}]
+            self.send_response(200); self.send_header("content-type", "text/event-stream"); self.end_headers()
+            for e in evs:
+                self.wfile.write(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n".encode())
+    s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    return s
+
+
+for case, extra, trust in (("照常", {}, True), ("關掉(LUMOS_COMMAND_NOTES=0)", {"LUMOS_COMMAND_NOTES": "0"}, True), ("掛鉤還沒重新信任", {}, False)):
+    note = "---\ntype: system\nstatus: done\nabout_code:\n  - src/f0.py\n---\n# f0家\n實作在 `src/f0.py`。\n"
+    with t._cn({"src/f0.py": "one\n", "docs/x-knowledge/Systems/f0家.md": note}) as c:
+        (c.bin / "lumos").unlink(); (c.bin / "lumos").symlink_to(root / "scripts/lumos")
+        ch = c.home / ".codex"
+        shutil.copytree(root / "scripts/hooks/claude", ch / "hooks", ignore=shutil.ignore_patterns("__pycache__"))
+        env = c.env(CODEX_HOME=str(ch), **extra)
+        env["PATH"] += os.pathsep + str(Path(CODEX).parent)
+        m = subprocess.run([sys.executable, str(root / "scripts/merge-claude-settings.py"), "--target", "codex"], env=env, capture_output=True, text=True)
+        assert m.returncode == 0, m.stderr
+        got = []; s = serve(got, STEPS)
+        (ch / "config.toml").write_text(f'model = "mock-model"\nmodel_provider = "mock"\n[model_providers.mock]\nname = "mock"\nbase_url = "http://127.0.0.1:{s.server_address[1]}/v1"\nwire_api = "responses"\nrequest_max_retries = 0\nstream_max_retries = 0\n')
+        t0 = time.time()
+        r = subprocess.run([CODEX, "exec", "-s", "workspace-write", *(["--dangerously-bypass-hook-trust"] if trust else []), "-C", str(c.repo), "go"], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=200)
+        s.shutdown()
+        print(f"\n== {case}:離開碼 {r.returncode},送給模型 {len(got)} 次,{time.time() - t0:.1f} 秒,檔案內容 {(c.repo / 'src/f0.py').read_text()!r}")
+        if len(got) <= 1:
+            print(r.stdout[-1500:], r.stderr[-1500:], str(got)[:600])
+        seen = 0
+        for n, g in enumerate(got):
+            items = g.get("input", [])
+            new, seen = items[seen:], len(items)
+            hits = [json.dumps(x, ensure_ascii=False) for x in new if "f0家" in json.dumps(x, ensure_ascii=False)]
+            before = f"「{STEPS[n - 1]}」之後" if n else "開場"
+            print(f"  {before}:{'看到 f0家 的筆記' if hits else '沒有筆記'}")
+            for h in hits[:1]:
+                print("    " + h[:900].replace(str(c.top), "<暫存>"))
+        print("  auth.json 在不在:", (ch / "auth.json").exists())

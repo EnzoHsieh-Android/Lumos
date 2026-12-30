@@ -1,0 +1,98 @@
+"""把最近 7 天「會談裡第一次改到某支程式檔」的真實指令,照時間順序放進臨時專案重放,數新掛鉤推不推得出筆記。
+用法(在 repo 根):python3.14 scan-calls.py.txt <存檔>;python3.14 real-replay.py.txt <存檔> <第幾份> <共幾份>
+★重放的是效果,不是指令本身★:掛鉤收到的是原本的指令文字與所在位置;檔案由這支腳本改(加一行),原指令含提交的就跟著提交。
+真的重跑舊指令會改到真的檔、也套不上現在的內容。專案是這個 repo 現在版本的複本,別的工作區換成它的第二個工作區。
+筆記由真的 lumos 查(每支檔查一次就記下來重用,不然要多等十幾分鐘);改動文字有沒有打中事故不在這次範圍。"""
+import collections, importlib.util, json, os, re, subprocess, sys, time
+from pathlib import Path
+
+root = Path.cwd(); src, part, parts = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]); sys.argv = [str(root / "scripts/test_lumos.py")]
+sp = importlib.util.spec_from_file_location("tl", sys.argv[0]); t = importlib.util.module_from_spec(sp); sys.modules["tl"] = t; sp.loader.exec_module(t)
+WS = re.compile(re.escape(os.path.expanduser("~")) + r"/(?:orca/workspaces/lumos-toolchain/[\w.-]+|harness/lumos-toolchain)(?=[/\s'\";)]|$)")
+WRAP = '''
+import json, os, subprocess, sys
+a = sys.argv[1:]; raw = sys.stdin.buffer.read(); real = %r; store = %r
+repo = os.path.realpath(a[a.index("--repo") + 1]) if "--repo" in a else os.getcwd()
+def look(f): return store + "/" + os.path.relpath(os.path.realpath(f), repo).replace("/", "%%")
+if "--files-stdin" in a:
+    asks = json.loads(raw)["files"]; miss = [q for q in asks if not os.path.exists(look(q["file"]))]
+    if miss:
+        r = subprocess.run([sys.executable, real, *a], input=json.dumps({"files": miss}).encode(), capture_output=True)
+        for l in r.stdout.splitlines():
+            d = json.loads(l)
+            if d["rc"] == 0: open(look(d["file"]), "w").write(json.dumps(d["result"]))
+    for q in asks:
+        p = look(q["file"]); ok = os.path.exists(p)
+        print(json.dumps({"file": q["file"], "rc": 0 if ok else 1, "result": json.load(open(p)) if ok else None}), flush=True)
+    sys.exit(0)
+f = a[a.index("--file") + 1] if "--file" in a else ""
+if f and os.path.exists(look(f)): print(open(look(f)).read()); sys.exit(0)
+r = subprocess.run([sys.executable, real, *a], input=raw, capture_output=True)
+if f and r.returncode == 0: open(look(f), "wb").write(r.stdout)
+sys.stdout.buffer.write(r.stdout); sys.exit(r.returncode)
+'''
+rows = sorted((r for r in map(json.loads, open(src)) if r["kind"] != "count"), key=lambda r: r["ts"])
+seen, firsts = set(), []
+for r in rows:
+    new = [f for f in r["files"] if (r["s"], f) not in seen]; seen |= {(r["s"], f) for f in r["files"]}
+    if new: firsts.append({**r, "new": new})
+sess = lambda r: r["s"].split("/subagents/")[0].removesuffix(".jsonl")      # 子代理跟主代理同一個會談編號
+order = {s: i for i, s in enumerate(sorted({sess(r) for r in firsts}))}
+mine = [r for r in firsts if order[sess(r)] % parts == part]
+c = t._Cn({}); tally, why = collections.Counter(), collections.defaultdict(collections.Counter)
+try:
+    A, B = c.top / "a", c.top / "b"
+    git = lambda *a, cwd=A: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", *a], cwd=cwd, env=c.env(), capture_output=True, text=True, check=True).stdout
+    git("clone", "-q", "--shared", "--no-checkout", str(root), str(A), cwd=c.top)
+    git("sparse-checkout", "set", "--no-cone", "/*", "!/governance/review-reports/")
+    git("checkout", "-q", "-B", "main"); git("worktree", "add", "-q", str(B)); 
+    c.repo = A; (c.top / "store").mkdir(); (c.bin / "lumos").write_text(WRAP % (str(root / "scripts/lumos"), str(c.top / "store")))
+    homes, loose = collections.defaultdict(set), collections.defaultdict(set)      # 每支檔的家筆記,照 about_code 直接讀,不靠被測的程式;loose=只登記、內文沒寫路徑(既有裁定不推,Projects/推筆記認家_計劃 d1)
+    for p in (A / "docs/lumos-toolchain-knowledge/Systems").glob("*.md"):
+        fm, _, body = p.read_text().partition("\n---"); m = re.search(r"^about_code:\n(?:[ \t]+- .*\n?)+", fm, re.M); head = m[0] if m else ""; summ = fm.replace(head, "")
+        for f in re.findall(r"^\s+- [\"']?([\w./-]+)[\"']?\s*$", head, re.M): (homes if re.search(r"(?<![\w/])" + re.escape(f) + r"(?![\w/])", summ + re.sub(r"(?ms)^```.*?^```", "", body)) else loose)[f].add(p.stem)
+    allf = sorted({f for r in mine for f in r["new"] if (A / f).is_file()})
+    for i in range(0, len(allf), 40):      # 先一次查完記起來
+        subprocess.run([sys.executable, str(c.bin / "lumos"), "impact", "--files-stdin", "--repo", str(A), "--ranked", "--json"], cwd=A, env=c.env(), check=True, capture_output=True,
+                       input=json.dumps({"files": [{"file": str(A / f), "payload": {"tool_name": "Edit", "tool_input": {}, "delta_text": ""}} for f in allf[i:i + 40]]}).encode())
+    print(f"第 {part + 1}/{parts} 份:{len(mine)} 條,{len(allf)} 支不同的檔,事先查到 {len(list((c.top / 'store').iterdir()))} 支", flush=True)
+    for n, r in enumerate(mine):
+        who = "子代理" if r["sub"] else "主代理"
+        here = (WS.match(r["cwd"]) or [""])[0]
+        put = lambda p: WS.sub(lambda m: str(A if m[0] == here else B), p)
+        cmd, cwd = put(r["cmd"]), put(r["cwd"]) if here else str(A)
+        cwd = cwd if Path(cwd).is_dir() else str(A)
+        cds = [m[1] for m in re.finditer(r"\bcd\s+[\"']?(/[^\s\"';&]+)", cmd) if m[1].startswith(str(c.top))]
+        base = B if cds and cds[-1].startswith(str(B)) else A
+        paths = [Path(p) if (p := put(x)).startswith("/") else base / p for x in r["raw"]]
+        if any(p.is_dir() for p in paths):      # 句型抓到的是資料夾(整個複製過去),看不出改了哪支
+            tally[who, "條"] += 1; why[who]["指令寫的是資料夾,看不出改了哪支"] += 1; continue
+        kw = {"sid": f"s{order[sess(r)]}", "agent": r["s"].rsplit("/", 1)[-1] if r["sub"] else None, "tid": f"t{n}"}
+        t0 = time.time()
+        if r["kind"] == "edit":
+            pay = json.dumps(c.payload("PreToolUse", tool="Edit", inp={"file_path": str(paths[0]), "old_string": "a", "new_string": "b"}, **kw))
+            text = subprocess.run([sys.executable, str(c.hooks / "impact-hook.py"), "--budget", "30"], input=pay, capture_output=True, text=True, env=c.env(CLAUDE_PROJECT_DIR=str(A))).stdout
+        else:
+            c.hook("PreToolUse", cmd=cmd, cwd=cwd, **kw)
+        for p in paths:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            with open(p, "a") as f: f.write(f"\n# {n}\n")
+        if r["commit"]:
+            w = B if str(paths[0]).startswith(str(B)) else A; git("add", "--sparse", "-A", cwd=w); git("commit", "-qm", str(n), cwd=w)
+        if r["kind"] != "edit":
+            text = c.hook("PostToolUse", cmd=cmd, cwd=cwd, **kw)
+        want = {f for f in r["new"] if homes.get(f) or loose.get(f)}
+        has = lambda x: {f for f in want if any(h in x for h in homes[f] | loose[f])}
+        got, later = has(text), ""
+        for i in range(3 if r["kind"] != "edit" and has(text) != want else 0):      # 一次塞不下或沒查成的,之後的指令會補推
+            k2 = {**kw, "tid": f"t{n}-{i}"}; c.hook("PreToolUse", cwd=cwd, **k2); later += c.hook("PostToolUse", cwd=cwd, **k2)
+        tally[who, "接下來三條內才看到"] += not got and bool(has(later)); text += later; late = has(text)
+        tally[who, "條"] += 1; tally[who, "改前看得到"] += r["pushed"]; tally[who, "改後看得到"] += bool(got); tally[who, "全部都看得到"] += bool(want) and got == want
+        if late != want or not want:
+            miss = "家筆記只登記、內文沒寫路徑(既有裁定不推)" if want and not any(homes.get(f) for f in want - late) else ("考題檔(不需要家筆記)" if all("lumos_tests/" in f for f in r["new"]) else "檔案已經不在或沒有家筆記") if not want else "有家卻沒推:" + ("一個字都沒印" if not text else "只印了別的")
+            why[who][miss] += 1
+            if any(homes.get(f) for f in want - late): print(f"  [{who}] {sorted(want - late)} {miss} {'含提交 ' if r['commit'] else ''}{'別的工作區 ' if any(str(p).startswith(str(B)) for p in paths) else ''}{time.time() - t0:.1f} 秒|{text[:160]!r}", flush=True)
+finally:
+    c.rm()
+for who in ("主代理", "子代理"):
+    print(who, {k: v for (w, k), v in tally.items() if w == who}, dict(why[who]))

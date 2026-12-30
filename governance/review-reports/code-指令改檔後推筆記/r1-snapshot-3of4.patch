@@ -1,0 +1,1801 @@
+# lumos-freeze v1 base=fdf4c1463bd328c86326122965e11aab3f62998e from=- head=3ba0d1771f1a48dfde112b2d17d3a90891796fc3 part=3/4 lines=1800
+diff --git a/scripts/hooks/claude/impact-hook.py b/scripts/hooks/claude/impact-hook.py
+index d52fc4b9862ef0dfcf6633a611b8f471386d17e3..de4aa69b80c361dd7e24c0566997821346206900 100755
+--- a/scripts/hooks/claude/impact-hook.py
++++ b/scripts/hooks/claude/impact-hook.py
+@@ -163,21 +97,21 @@ def _decide_one(file_path: str | None, repo: str | None = None) -> str | None:
+     return kept[:APPLY_PATCH_MAX_FILES], kept[APPLY_PATCH_MAX_FILES:]
+ 
+ 
+ def _ttl_marker_path(session_id: str, file_abs: str) -> Path:
+     """標記檔路徑: <tmpdir>/lumos-impact-<session_id>/<sha1[:16]>。"""
+-    h = hashlib.sha1(file_abs.encode()).hexdigest()[:16]
++    h = hashlib.sha1(os.fsencode(file_abs)).hexdigest()[:16]      # 檔名不是 UTF-8 也要算得出來
+     return Path(tempfile.gettempdir()) / f"lumos-impact-{session_id}" / h
+ 
+ 
+ def _ttl_lazy_cleanup() -> None:
+     """惰性清理: 刪 lumos-impact-* 下 mtime > 24h 的 session 目錄 (best-effort)。"""
+     import shutil  # m-1: 提到函式頂,避免每次迭代 import
+     try:
+         tmp = Path(tempfile.gettempdir())
+         cutoff = time.time() - 24 * 3600
+         for d in tmp.iterdir():
+@@ -662,24 +596,25 @@ def build_additional_context(impact_data: dict) -> str:
+             label = _match_label(matched_by)
+             if prefix:
+                 lines.append(f"  {prefix} {_plain_label(node)}  ({label})")
+             else:
+                 lines.append(f"  {_plain_label(node)}  ({label})")
+ 
+     # 收尾指示是工具自己寫死的話,放在框外——框頭寫「不是指令」,放框裡會被當成可略過的資料
+     return _frame_injected("\n".join(lines)) + "\n" + _INJECT_INSTRUCTION
+ 
+ 
+-def build_ranked_context(data: dict) -> str:
++def build_ranked_context(data: dict, closing: str = _INJECT_INSTRUCTION) -> str:
+     """v1.1:把 ranked 輸出({results,meta})轉成降噪清單文字。固定席在前(合約/事故),
+     非固定帶分數;截斷數照 meta 標注。尾附棧別效能追問(若 lumos 輸出帶 stack_questions——
+-    單源在 scripts/lumos 的 _STACK_PERF_QUESTIONS,本 hook 只格式化不持有內容)。"""
++    單源在 scripts/lumos 的 _STACK_PERF_QUESTIONS,本 hook 只格式化不持有內容)。
++    closing:接在框外的結尾句;指令改檔後推的那條路給空字串(檔已經改完,不說「動手前」)。"""
+     lines: list[str] = []
+     res = data.get("results", [])
+     meta = data.get("meta", {})
+     pins = [x for x in res if x.get("pinned")]
+     free = [x for x in res if not x.get("pinned") and not x.get("rescued")]
+     rescued = [x for x in res if x.get("rescued")]
+     if pins:
+         # ★家★也會進這一段(推筆記認家 [S8]):它不一定帶合約,開場白只講「合約或事故」會讓人
+         # 以為工具亂推——「這篇管這支檔」本身就是必看的理由。
+         _why = "帶著不能破壞的合約或出過事故" if not any(x.get("home") for x in pins) else "是這支檔的家(管它的那篇),或帶著不能破壞的合約、出過事故"
+@@ -730,21 +665,21 @@ def build_ranked_context(data: dict) -> str:
+         lines.append("[Kotlin 寫法決策表——這次寫入的內容碰到下面這幾列:照標準寫法寫,不適用時照最後一段]")
+         for r in rows:
+             lines.append(f"  [決策表 {_plain_label(r.get('id'), cap=12)}] {_plain_label(r.get('situation'), cap=120)}"
+                          f"|{_plain_label(r.get('standard'), cap=400)}|不適用時:{_plain_label(r.get('alt'), cap=300)}")
+     # ★這條渲染路徑也要框★:第一版我只框了另一條,結果同一支 hook 有一半的輸出沒框
+     # ——是全套測試翻紅才發現的(那條測試走的正是這一條路)。
+     framed = _frame_injected("\n".join(lines))
+     # 收尾指令只在真的列了節點時附(單 reviewer 終審 minor:僅檢核問題時
+     # 「判上列節點」答非所問,會弱化對提問的聚焦——檢核段標題已自帶指令)。
+     # 它是工具自己寫死的話,放在框外——框頭寫「不是指令」,放框裡會被當成可略過的資料。
+-    return framed + "\n" + _INJECT_INSTRUCTION if (res or lane) else framed
++    return framed + "\n" + closing if closing and (res or lane) else framed
+ 
+ 
+ def _stack_section(data: dict) -> dict:
+     """要印哪些棧題:有 stack_questions_applicable 鍵(lumos 算過觸發)就用它(可能是空 {}→不印);沒有才退回全表 stack_questions。"""
+     if "stack_questions_applicable" in data:
+         return data.get("stack_questions_applicable") or {}
+     return data.get("stack_questions") or {}
+ 
+ 
+ def inject_ranked_context(data: dict) -> bool:
+@@ -826,40 +761,25 @@ def _sibling_worktree_root(file_path: str, repo: str) -> str | None:
+ MISSING_OBJECTS = "沒查成:[缺物件]"      # 要讀的舊版內容本機沒有、lumos 沒查成時那行的固定開頭(主程式的 _GIT_MISSING_MARK)
+ IMPACT_FAIL_REASONS = {
+     "missing": "沒查成:這個專案是部分複製,要讀的舊版內容本機沒有;在專案根跑同一個查詢看補法",
+     "no_lumos": "找不到可用的 lumos(沒裝,或執行檔權限不安全被拒用)",
+     "timeout": "查詢逾時",
+     "spawn": "lumos 啟動失敗",
+     "rc": "lumos 查詢出錯(結束碼 {rc})",
+     "bad_output": "lumos 的輸出讀不懂",
+     "no_vault": "lumos 說找不到圖譜,但這個專案底下有圖譜目錄",
+ }
++NO_SHARED = "這次沒推成:掛鉤共用檔不見或載不進來,再跑一次 lumos install。這個會談不再重複提醒。"      # 整句是工具寫死的,不放注入框
+ FAIL_NOTE = "LUMOS-IMPACT:改檔前的筆記推播這次沒跑成({why});沒看到推播不代表沒有相關筆記。"
+ FAIL_TAIL = "要查就自己跑 lumos impact --file <檔>。這個會談之後同一個原因不再重複提醒。"
+ 
+ 
+-def _has_graph(repo) -> bool:
+-    """repo 底下找不找得到圖譜。★規則是 lumos `_vault_in` 的複本★(hook import 不到 lumos),
+-    由 t_impact_hook_graph_check_agrees 逐佈局對照;讀不到目錄一律當不是。"""
+-    try:
+-        d = Path(repo)
+-        docs = d / "docs"
+-        if docs.is_dir():
+-            if any(sub.is_dir() and sub.name.endswith("-knowledge") for sub in docs.iterdir()):
+-                return True
+-            if (docs / "knowledge").is_dir():
+-                return True
+-        return (d / "MOC").is_dir() and ((d / "Verification").is_dir() or (d / "Systems").is_dir())
+-    except OSError:
+-        return False
+-
+-
+ def _mark_event(kind, note) -> None:
+     """吞掉失敗的地方自己記一筆掛鉤事件(_hookevent.mark),不然共用的 guard 會記成 ok。
+     記不到不影響本業;★寬接 Exception 是刻意的★(同派工鏡頭 hook 的同名函式)。"""
+     try:
+         sys.path.insert(0, str(Path(__file__).resolve().parent))
+         from _hookevent import mark
+         mark(kind, note)
+     except Exception:
+         return
+ 
+@@ -873,59 +793,75 @@ def _voice_once(session_id: str, code: str) -> bool:
+     try:
+         marker.parent.mkdir(parents=True, exist_ok=True)
+         marker.touch(exist_ok=False)   # 原子的「不存在才建」,已存在丟 FileExistsError
+         return True
+     except FileExistsError:
+         return False
+     except OSError:
+         return True
+ 
+ 
++def fail_reason(why: tuple) -> str:
++    """(原因代碼, 結束碼)→ 給人看的原因。"""
++    code, rc = why
++    return IMPACT_FAIL_REASONS[code].format(rc=int(rc) if isinstance(rc, int) else "?")
++
++
+ def _fail_notes(fails: list, session_id: str) -> list[str]:
+     """這次所有沒跑成的(代碼, 結束碼)→ 記一筆事件 + 每個還沒講過的原因一段說明。"""
+     codes = [c for c, _rc in fails]
+     _mark_event("timeout" if all(c == "timeout" for c in codes) else "error",
+                 "impact 沒跑成:" + ",".join(dict.fromkeys(codes)))
+     notes, seen = [], set()
+     for code, rc in fails:
+         if code in seen:
+             continue
+         seen.add(code)
+         if _voice_once(session_id, code):
+-            why = IMPACT_FAIL_REASONS[code].format(rc=int(rc) if isinstance(rc, int) else "?")
+-            notes.append(_frame_injected(FAIL_NOTE.format(why=why)) + "\n" + FAIL_TAIL)
++            notes.append(_frame_injected(FAIL_NOTE.format(why=fail_reason((code, rc)))) + "\n" + FAIL_TAIL)
+     return notes
+ 
+ 
+ def main() -> int:
+     try:
+         payload = json.loads(sys.stdin.read())
+     except (ValueError, RecursionError, UnicodeDecodeError, OSError):   # 壞 JSON、深層巢狀、非 UTF-8、超長整數(代碼審 r3 邊界席 F1)
+         payload = None
+     if not isinstance(payload, dict):
+         _mark_event("error", "impact hook 收到的輸入讀不懂")   # 判不出是不是圖譜專案,只記不講
+         return 0  # fail-open
+ 
+     # 只處理 Edit/Write/MultiEdit
+     tool_name = payload.get("tool_name", "")
+     if tool_name not in EDIT_TOOLS:
+         return 0
+ 
+     # repo root: 優先 $CLAUDE_PROJECT_DIR,fallback payload cwd(同 check-graph-sync.py:348-355)
+     # ★先算 repo 再 hook_decide★:無副檔名檔的 shebang 判定要用 repo 解相對路徑(前置修正①)
+     repo = os.environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd", "")
++    session_id = str(payload.get("session_id") or "")
++    try:
++        from _hookshared import _harden_git_env
++        if not SHARED_OK:
++            raise ImportError("_hookshared.py 太舊")
++        _harden_git_env()      # 要在開任何子程序之前:之後的 git 與叫起來的 lumos(裝著舊版也一樣)都繼承
++        session_id = _who(payload)
++    except Exception as e:
++        _mark_event("error", f"掛鉤共用檔載不進來:{e}")
++        if repo and any(Path(repo).glob("docs/*-knowledge")) and _voice_once(session_id, "no_shared"):      # 判圖譜的正本也在共用檔裡,這時只能用最常見的擺法認
++            _emit_chunks([NO_SHARED])
++        return 0
+     paths, overflow = hook_decide_paths(payload, repo=repo or None)
+     if not paths:
+         return 0  # 放行:非 code 或排除路徑
+     if not repo:
+         return 0  # fail-open
+-    session_id = payload.get("session_id", "")
+     lumos = _find_lumos_script()
+     if lumos is None:
+         # lumos 不在 PATH/repo 或不可信 → fail-open;圖譜專案裡講一聲
+         if _has_graph(_sibling_worktree_root(paths[0], repo) or repo):
+             _emit_chunks(_fail_notes([("no_lumos", None)], session_id))
+         return 0
+     chunks, fails, unfinished = _query_files(payload, paths, repo, session_id, lumos)
+     # ★檔名也是 repo 控制的自由文字★(2026-09-07 外家審查席):它接在 builder 產物之外,
+     # 所以要自己消毒 + 自己框,不然這一段等於框外的裸文字。
+     for head, names in ((f"多檔 patch 只算了前 {len(paths)} 檔,其餘只列名:", overflow), (f"這批有 {len(unfinished)} 支檔沒查完,只列名:", unfinished)):
+@@ -999,32 +935,63 @@ _NOT_REACHED = object()      # 逐支查時時間不夠、沒輪到的檔
+ 
+ 
+ def _run_one_by_one(items: list, repo: str, lumos: str, left, tmo, fails: list) -> list:
+     """一支檔開一個 lumos 查(只改一支檔,或 lumos 太舊):回跟 items 等長的清單,沒跑成的是 None,時間不夠沒輪到的是 _NOT_REACHED。"""
+     got: list = []
+     for k, it in enumerate(items):
+         if k > 0 and left() < 3:
+             got.extend([_NOT_REACHED] * (len(items) - k))
+             break
+         got.append(_run_impact(_single_cmd(it, repo, lumos), json.dumps(it["payload"], ensure_ascii=False), tmo(), repo, fails))
++        if got[-1] is None:
++            it["why"] = fails[-1]
+     return got
+ 
+ 
++def notes_for_changed(repo: str, files: list, who: str, lumos: str, left, rows: set, old: bool = False):
++    """★給 command-notes-hook.py 借用★(借用的函式增減或改參數要加 NOTES_API):查一個工作區裡已經改完的幾支檔。不印、不寫冷卻與決策列記號。
++    files:[(絕對路徑, 這次新增的文字)];left():還剩幾秒;rows:這次已經挑過的決策列,會被加進去;old:已經知道 lumos 是舊版,直接一支一支查。
++    → (跟 files 等長的 [{ctx:可注入的文字, why:None 或 (原因代碼, 結束碼), reached:有沒有輪到, item:給 mark_sent 用}], lumos 是不是舊版)"""
++    items = [_claim_item({"tool_name": "Write", "tool_input": {"content": text}}, repo, path, who, mark=False) for path, text in files]
++    fails: list = []
++    got = None if old or len(items) == 1 else _run_impact_files(items, max(1.0, left()), repo, lumos, fails)
++    if got is None:
++        old = old or len(items) > 1
++        got = _run_one_by_one(items, repo, lumos, left, lambda: max(1.0, left()), fails)
++    out, stuck = [], False
++    for it, data in zip(items, got):
++        why = it.get("why")
++        if data is None and why is None and not stuck:      # 整批逾時或中途壞掉:lumos 照順序算完一支送一支,第一支沒收到的才是卡住的那支,後面的是沒輪到
++            stuck, why = True, fails[-1]
++        ok = data is not None and data is not _NOT_REACHED
++        out.append({"ctx": (_finish_item(it, data, who, mark=False, closing="", rows=rows) or "") if ok else "", "why": why, "reached": ok or why is not None, "item": it})
++    return out, old
++
++
++def mark_sent(results: list, who: str) -> None:
++    """真的印出去之後才寫冷卻與決策列記號(notes_for_changed 的結果)。"""
++    for r in results:
++        if who and not r["item"]["in_cooldown"]:
++            _ttl_mark(who, r["item"]["file"])
++        for code in r["item"].get("rows", ()):
++            _voice_once(who, code)
++
++
+ def _emit_chunks(chunks: list[str]) -> None:
+     if not chunks:
+         return
+     print(json.dumps({"hookSpecificOutput": {
+         "hookEventName": "PreToolUse",
+         # 每個 chunk 各自已經框過(builder 產物、多檔列名、失敗說明各自框),接起來就是多個框並排。
+         # 不在這裡再包一層——會變框中框,邊界反而更難讀。
+         "additionalContext": "\n\n".join(chunks),   # framed-upstream
+-    }}, ensure_ascii=False))
++    }}, ensure_ascii=False).encode("utf-8", "replace").decode("utf-8"))      # 檔名不是 UTF-8 時那幾個字換成問號,不要整則印不出來
+ 
+ 
+ def _ttl_min(repo: str) -> int:
+     """冷卻窗分鐘數:.lumos/impact.json 的 ttl_min,讀不到或型別不對用預設 20。"""
+     ttl_min = 20  # 預設
+     try:
+         impact_cfg_path = Path(repo) / ".lumos" / "impact.json"
+         if impact_cfg_path.is_file():
+             cfg = json.loads(impact_cfg_path.read_text(encoding="utf-8"))
+             ttl_raw = cfg.get("ttl_min", 20)
+@@ -1069,96 +1036,116 @@ def _run_impact(cmd: list, stdin_payload: str, timeout: float, repo: str, fails:
+         fails.append(("rc", rc))   # 其他非 0 → fail-open;只帶整數,不轉錯誤原文
+         return None
+     # rc == 0: ranked schema {file, results, meta}
+     try:
+         return json.loads(result.stdout.strip().splitlines()[-1])
+     except (json.JSONDecodeError, ValueError, IndexError):
+         fails.append(("bad_output", None))
+         return None
+ 
+ 
++def _impact_row(ln: bytes, file: str) -> dict:
++    """整批查的一行輸出;讀不懂或不是這支檔的 → {"rc": 0}(沒有 result,呼叫端當成輸出壞掉)。"""
++    try:
++        row = json.loads(ln.decode("utf-8"))
++    except (ValueError, RecursionError):
++        row = None
++    return row if isinstance(row, dict) and row.get("file") == file and isinstance(row.get("rc"), int) else {"rc": 0}
++
++
+ def _run_impact_files(items: list, timeout: float, repo: str, lumos: str, fails: list) -> list | None:
+     """一個 lumos 程序查 items 全部:回跟 items 等長的清單(查到的 JSON;沒收到、讀不懂、查失敗的是 None),沒跑成的(原因代碼, 結束碼)放進 fails。
+     lumos 太舊、不認得 --files-stdin(離開碼 2 而且一行都沒印)→ 回 None,呼叫端改回一支一支查。
+     全程用位元組:逾時收到的輸出可能停在一個中文字中間,先切行、丟掉最後不完整的那段,再一行一行轉文字。"""
+     sent = [{"file": it["file"], "incidents_only": it["in_cooldown"], "payload": it["payload"]} for it in items]
+     cmd = [sys.executable, lumos, "impact", "--files-stdin", "--repo", repo, "--ranked", "--json"]
+     rc, raw, why = 0, b"", None
+     try:
+         result = _run_fed(cmd, json.dumps({"files": sent}).encode("ascii"), timeout=timeout)
+         rc, raw = result.returncode, result.stdout or b""
+         if rc != 0 and any(ln.startswith(MISSING_OBJECTS.encode()) for ln in (result.stderr or b"").splitlines()):      # 分不出是哪幾支檔缺,整批都算沒查成(同單檔)
+             fails.append(("missing", rc))
++            for it in items:
++                it["why"] = fails[-1]
+             return [None] * len(items)
+     except subprocess.TimeoutExpired as e:
+         raw, why = e.stdout or b"", "timeout"
+     except OSError:
+         why = "spawn"
+     lines = raw.split(b"\n")[:-1]
+     if rc == 2 and not lines:
+         return None
+     got: list = []
+     for it, ln in zip(items, lines):
+-        try:
+-            row = json.loads(ln.decode("utf-8"))
+-        except (ValueError, RecursionError):
+-            row = None
+-        row = row if isinstance(row, dict) and row.get("file") == it["file"] and isinstance(row.get("rc"), int) else {"rc": 0}
++        row = _impact_row(ln, it["file"])
+         ok = row["rc"] == 0 and isinstance(row.get("result"), dict)
+         if not ok:
+-            fails.append(("rc", row["rc"]) if row["rc"] else ("bad_output", None))
++            it["why"] = ("rc", row["rc"]) if row["rc"] else ("bad_output", None)
++            fails.append(it["why"])
+         got.append(row["result"] if ok else None)
+     if len(got) < len(items):
+         if rc == 3:
+             print(f"[impact-hook] vault 未找到 (rc=3)。非圖譜專案或 --repo={repo} 路徑下無 docs/*-knowledge/。", file=sys.stderr)
+         code = why or {0: "bad_output", 3: "no_vault"}.get(rc, "rc")
+         fails.append((code, rc if code == "rc" else None))
+         got += [None] * (len(items) - len(got))
+     return got
+ 
+ 
+-def _rows_to_voice(impact_data, session_id: str) -> list:
++def _voice_seen(session_id: str, code: str) -> bool:
++    """只看講過沒有、不寫記號(先挑好、印出去才寫的那條路用)。"""
++    return bool(session_id) and (Path(tempfile.gettempdir()) / f"lumos-impact-{session_id}" / f"voice-{code}").exists()
++
++
++def _rows_to_voice(impact_data, session_id: str, later: set | None = None) -> list:
+     """lumos 回的 decision_rows 逐列問 _voice_once(會談, "row-<D-n>"),取前三列沒推過的;沒挑到的列下次還能推。
+     標記落在冷卻窗同一個暫存目錄(lumos-impact-<會談>/voice-row-D-n),跟著既有的 24 小時惰性清理走。
+     ★挑到就落標記,不等這次編輯成功★(代碼審 r1 通才席 F3,接受並寫明):PreToolUse 在工具執行前跑,鉤子看不到這次編輯
+     後來被拒絕或 old_string 對不上;列文字這時已經進了模型的脈絡,重試同一處時再推一次只是重複。代價:編輯失敗後
+-    同會談再碰同一列不再提醒(24 小時標記過期後才會)。"""
++    同會談再碰同一列不再提醒(24 小時標記過期後才會)。
++    later 給一個集合:這次先不寫記號,挑到的代碼放進去(同一次裡別支檔不再挑同一列),印出去之後由 mark_sent 寫。"""
+     picked = []
+     for r in (impact_data or {}).get("decision_rows") or []:
+         if len(picked) >= 3:
+             break
+-        if isinstance(r, dict) and r.get("id") and _voice_once(session_id, "row-" + re.sub(r"[^A-Za-z0-9-]", "_", str(r["id"]))[:16]):
++        if not (isinstance(r, dict) and r.get("id")):
++            continue
++        code = "row-" + re.sub(r"[^A-Za-z0-9-]", "_", str(r["id"]))[:16]
++        if later is None and _voice_once(session_id, code):
++            picked.append(r)
++        elif later is not None and code not in later and not _voice_seen(session_id, code):
++            later.add(code)
+             picked.append(r)
+     return picked
+ 
+ 
+-def _ranked_ctx(impact_data) -> str:
++def _ranked_ctx(impact_data, closing: str = _INJECT_INSTRUCTION) -> str:
+     """可注入的文字;判空與 inject_ranked_context 同一條:results/stack_questions/lane/要印的決策列皆空 → 空字串(lane-only 也注入)。"""
+     if not impact_data:
+         return ""
+     has = impact_data.get("results") or _stack_section(impact_data) or impact_data.get("lane") or impact_data.get("_rows_voice")
+-    return build_ranked_context(impact_data) if has else ""
++    return build_ranked_context(impact_data, closing) if has else ""
+ 
+ 
+-def _claim_item(payload: dict, repo: str, file_path: str, session_id: str) -> dict:
+-    """查一支檔之前要定下來的事:絕對路徑、在不在冷卻窗(不在就當場認領)、這次的查詢內容。不開程序。"""
++def _claim_item(payload: dict, repo: str, file_path: str, session_id: str, mark: bool = True) -> dict:
++    """查一支檔之前要定下來的事:絕對路徑、在不在冷卻窗(不在就當場認領;mark=False 只判定、不寫)、這次的查詢內容。不開程序。"""
+     # 絕對路徑:若 file_path 是相對路徑,補上 repo
+     if not Path(file_path).is_absolute():
+         file_path_abs = str(Path(repo) / file_path)
+     else:
+         file_path_abs = file_path
+ 
+     # TTL 冷卻窗:讀 .lumos/impact.json 的 ttl_min(預設 20min)
+     if session_id:
+         ttl_min = _ttl_min(repo)
+         in_cooldown = not _ttl_should_inject(session_id, file_path_abs, ttl_sec=ttl_min * 60, mark=False)
+-        ttl_token = _ttl_mark(session_id, file_path_abs) if not in_cooldown else None   # 判定後立刻寫(窗口同舊版);沒注入再用 token 撤
++        ttl_token = _ttl_mark(session_id, file_path_abs) if mark and not in_cooldown else None   # 判定後立刻寫(窗口同舊版);沒注入再用 token 撤
+     else:
+         in_cooldown = False
+         ttl_token = None
+ 
+     # v1.1(2026-07-11,goldset §6 全過後轉正):
+     # 窗外 → ranked 降噪版(固定席+top-8,delta 當查詢詞);
+     # 窗內 → --incidents-only 快速路(只跑事故比對——安全面每次都看,重型 BFS 降頻)。
+     delta_q = extract_delta_query(payload)
+     if Path(file_path_abs).suffix.lower() == ".kt":
+         # 改檔前推決策列:另送寫入的新內容(同 2 MB 上限,超過照既有做法截斷並標記);段只取一次。
+@@ -1172,25 +1159,28 @@ def _claim_item(payload: dict, repo: str, file_path: str, session_id: str) -> di
+         pl = {"query": delta_q, "prospective": {}, "delta_text": delta_text, "delta_truncated": delta_trunc}
+     return {"file": file_path_abs, "in_cooldown": in_cooldown, "ttl_token": ttl_token, "payload": pl}
+ 
+ 
+ def _single_cmd(item: dict, repo: str, lumos: str) -> list:
+     """一支一支查的命令列(單檔,或 lumos 太舊時的退路)。"""
+     return [sys.executable, lumos, "impact", "--file", item["file"], "--repo", repo, "--ranked", "--stdin-payload", "--json",
+             *(["--incidents-only"] if item["in_cooldown"] else [])]
+ 
+ 
+-def _finish_item(item: dict, impact_data, session_id: str) -> str | None:
+-    """查完一支檔 → 可注入的文字(None=不注入)。沒有真的推出東西就撤掉自己寫的冷卻標記,下次改到還會查。"""
++def _finish_item(item: dict, impact_data, session_id: str, mark: bool = True, closing: str = _INJECT_INSTRUCTION, rows: set | None = None) -> str | None:
++    """查完一支檔 → 可注入的文字(None=不注入)。沒有真的推出東西就撤掉自己寫的冷卻標記,下次改到還會查。
++    mark=False:不寫任何記號,挑到的決策列代碼記在 item["rows"],由 mark_sent 在印出去之後寫;rows 是同一次裡已經挑過的。"""
+     if impact_data:
+-        impact_data["_rows_voice"] = _rows_to_voice(impact_data, session_id)
+-    ctx = _ranked_ctx(impact_data)
++        had = set() if mark else set(rows or ())
++        impact_data["_rows_voice"] = _rows_to_voice(impact_data, session_id, None if mark else rows)
++        item["rows"] = [] if mark else sorted((rows or set()) - had)
++    ctx = _ranked_ctx(impact_data, closing)
+     if not ctx.strip():
+         # 沒注入(沒跑成、輸出空、零命中)一律撤冷卻標記:零注入不開冷卻窗(前置修正②);標記在判定當下已寫,這裡只撤
+         if session_id and not item["in_cooldown"]:
+             _ttl_unmark(session_id, item["file"], item["ttl_token"])
+         return None
+     return ctx
+ 
+ 
+ # ★下面這支是主程式 scripts/lumos 同名函式的逐字複本★(安全邏輯,照 [[Systems/hook信任邊界]];守衛 t_r5path_hooks_verbatim)
+ def _clean_path_env():
+diff --git a/scripts/lumos b/scripts/lumos
+index 1b6a5496a0a696b407b4c920f808688a7da51dc8..2ee00753816a24f7c03462ed23843993f2a876fd 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -46855,20 +46855,22 @@ _VENDORED_TREE_FILES = (
+     "scripts/hooks/claude/_hookshared.py",          # 收工點名與收工寫法檢查共用的程式(可信來源、預算、標記目錄、消毒、git 防護)
+     "scripts/hooks/claude/check-graph-sync.py",
+     "scripts/hooks/claude/stop-lint-hook.py",       # 收工寫法檢查(回合起點與新增告警擋停)
+     "scripts/hooks/claude/ci-status-hook.py",
+     "scripts/hooks/claude/memory-sweep.py",
+     "scripts/hooks/claude/dispatch-lens-hook.py",
+     "scripts/hooks/claude/impact-hook.py",
+     "scripts/hooks/claude/lumos-entry-hook.py",
+     "scripts/hooks/claude/bypass-ask-hook.py",
+     "scripts/hooks/claude/deploy-verify-hook.py",   # 部署後驗收:記下部署指令、收工時對收據
++    "scripts/hooks/claude/command-notes-hook.py",   # 指令改檔後推筆記
++    "scripts/hooks/claude/_changedfiles.py",        # 上面那支的找變動那一半
+     "scripts/hooks/post-commit",
+     "scripts/hooks/pre-commit",
+     "scripts/hooks/pre-push",
+     "scripts/templates/graph-discipline.md",
+     "scripts/templates/note-audit-judge.md",
+     "scripts/templates/note-audit-reread.md",     # 回頭重讀守檔筆記的派工詞範本(lumos update 才發得到消費專案)
+     "scripts/templates/android-receipt-rerun.sh",  # 逐層診斷收據的重跑腳本範本(寫收據時複製進收據目錄)
+     "scripts/templates/android-ui-attribution.sql",  # 逐層診斷 L1 每幀拆 XML/Compose/其他的查詢範本
+     "scripts/templates/android-stability-collect.sh",  # 記憶體與穩定性收集腳本(主機端排順序、用 adb 收資料寫 stability.json)
+     "scripts/templates/android-stability-cycle.sql",  # 記憶體與穩定性:量測期間追蹤檔的峰值、凍結幀、最長阻塞
+@@ -48606,20 +48608,22 @@ def _init_config_skeleton(root):
+     _init_skeleton_done(cfg_path, mod_n, mod_note, roots_note, scan)
+     _init_cs_warn(cs_note, cfg_path)
+     _init_choice_preview(body)
+ 
+ 
+ _GLOBAL_CLAUDE_HOOKS = ("check-graph-sync.py", "impact-hook.py", "ci-status-hook.py", "lumos-entry-hook.py", "dispatch-lens-hook.py",
+                         "memory-sweep.py", "bypass-ask-hook.py", "deploy-verify-hook.py",
+                         # 收工寫法檢查與它跟收工點名共用的模組:少了 _hookshared.py,安裝副本的收工點名也會匯入失敗而靜默放行;
+                         # 放在下面那段註解之前,因為 t_hook_copy_list_completeness 的正規式讀到第一個半形右括號就停
+                         "stop-lint-hook.py", "_hookshared.py",
++                        # 指令改檔後推筆記:一支入口加一支找變動的模組,少了後者整支不看變動
++                        "command-notes-hook.py", "_changedfiles.py",
+                         # ★共用模組也要複製★(2026-09-08 code-enforcement-obs r1 外家席 blocker):
+                         # 五支 hook 都 `from _hookevent import guard`。沒複製它 → 安裝副本 import 失敗
+                         # → 退回不記事件 → enforcement 對那五列永遠 unknown。★裝了等於沒裝★,
+                         # 而且來源樹的測試照樣全綠(測的是來源樹,不是安裝副本)。
+                         "_hookevent.py")
+ _GLOBAL_HOOKS = _GLOBAL_CLAUDE_HOOKS   # 兩家共用同一批檔(Claude→~/.claude/hooks、Codex→~/.codex/hooks;Projects/Codex完全支援_計劃 d2);舊名留給既有呼叫/測試
+ _SKILL_MARKER = ".lumos-managed"       # fallback 複製出的 skill 目錄帶此標記檔;開放共用目錄只重建帶標記的(r2 邊界 N1)
+ _HARNESS_HOME = {"claude": (".claude", "settings.json"), "codex": (".codex", "hooks.json")}
+ # ★撤除 hook 要分兩階段,不能一刀刪檔★(2026-08-22 立;症狀真實發生過)
+ #
+@@ -48718,23 +48722,26 @@ def _sync_global_hooks(src_repo: Path, harness: str) -> str:
+     for f in _RETIRED_CLAUDE_HOOKS:           # ②b 過了相容期:真刪殘留檔
+         stale = chooks / f
+         if stale.exists() or stale.is_symlink():
+             stale.unlink()
+     if harness == "claude":                # 事件帳外掛(Projects/Lumos事件帳_計劃):自己的狀態與訊息,★不併進這支的回傳字串★
+         _sync_claude_plugin()             # (cmd_install 只認 merge-failed、_sync_global_claude 用 == "ok" 判);放在合併器之前:
+                                            # 它不讀 settings.json,設定檔壞掉提前返回時也要跑,只留這一個呼叫點
+     merge = src_repo / "scripts" / "merge-claude-settings.py"  # ③ merge+prune 懸空(含②剛變懸空的)
+     if merge.exists():
+         args = [sys.executable, str(merge)] + (["--target", "codex"] if harness == "codex" else [])
+-        r = subprocess.run(args)
++        r = subprocess.run(args, stdout=subprocess.PIPE, encoding="utf-8", errors="replace")
++        print(r.stdout, end="", flush=True)
+         if r.returncode != 0:              # 合併器只在設定檔 JSON 壞時回 1:別當成功
+             return "merge-failed"
++        if harness == "codex" and "掛鉤註冊有增改" in r.stdout:      # 合併器的 REGISTERED_LINE
++            print("  ★Codex 的掛鉤有變,要重新信任一次,沒按之前不會生效★(開一次互動 codex,在 Hooks need review 畫面或 /hooks 按)")
+     if harness == "codex":                 # ④ 自訂審查席 TOML(d6)——刻意放在合併器之後:設定檔壞掉(merge-failed)就整個 Codex 側不算裝好,
+                                            #    TOML 不寫、下次 install --force 再補;hook 檔 copy 在前面已做(自癒無害)(code-codex-d6 r1 單reviewer F3)
+         st = _install_codex_agent()
+         if st == "created":
+             print(f"  ✓ Codex 自訂審查席已寫三份:")
+             print(f"      {_CODEX_AGENT_NAME:<22} 散文審(設計審),{_CODEX_SEAT_MODEL} + medium —— 也是預設")
+             print(f"      {_CODEX_AGENT_CODE_NAME:<22} 程式碼審(一般風險),{_CODEX_SEAT_MODEL} + xhigh")
+             print(f"      {_CODEX_AGENT_MAX_NAME:<22} 程式碼審(高風險),{_CODEX_SEAT_MODEL} + xhigh")
+             print(f"    派工詞點名哪一個就用哪一個;0.153.2 實測選得中、0.144.1 忽略;唯讀仍靠父代理 --sandbox read-only")
+     return "ok"
+@@ -49761,20 +49768,23 @@ ANCHOR_FILES = [
+     # ★2026-09-08 #19 S4:五支 hook 共用的事件寫入器★——它被那五支 import、
+     # 而且會跟著複製到 ~/.claude/hooks/,所以它也是「一打開資料夾就自動跑」的程式的一部分。
+     # 漏登記的話 anchor verify 會直接擋推送(r1 架構對齊席當場重現),而那道★永遠不可跳★。
+     "scripts/hooks/claude/_hookevent.py",
+     # 2026-11-06 收工寫法檢查(Projects/Android寫法回合結束檢查與改檔前推列_計劃):新鉤子與它跟收工點名共用的模組,
+     # 一樣是「一打開資料夾就自動跑」的程式(要 anchor approve 把基準補上)
+     "scripts/hooks/claude/stop-lint-hook.py",
+     "scripts/hooks/claude/_hookshared.py",
+     # 2026-12-11 部署後驗收(Projects/部署後驗收_計劃):每次 Bash 之後與收工時自動跑(要 anchor approve 把基準補上)
+     "scripts/hooks/claude/deploy-verify-hook.py",
++    # 2026-12-30 指令改檔後推筆記(Projects/指令改檔後推筆記_計劃):每條指令前後自動跑(要 anchor approve 把基準補上)
++    "scripts/hooks/claude/command-notes-hook.py",
++    "scripts/hooks/claude/_changedfiles.py",
+     # 2026-12-23 推送排隊(Projects/推送排隊與挑測試修復_計劃):推送掛鉤與測試執行器會自動跑它(要 anchor approve 把基準補上)
+     "scripts/push_queue.py",
+     # 2026-12-25 審查證據補取(Projects/審查證據不隨工作區取出_計劃):每支讀證據的指令都先經過它,它判錯就是安靜變鬆
+     "scripts/evidence_sparse.py",
+     # 2026-12-26 秘密掃描的把關(Projects/Lumos自己打開秘密掃描_計劃):放寬它就是把掃描調鬆(要 anchor approve 把基準補上)
+     "scripts/leak_scan_guard.py",
+     # 2026-12-27 審過的內容(Projects/記通過認看過的內容_計劃):記通過靠它判有沒有沒人看過的改動,它判錯就是安靜變鬆
+     "scripts/review_cover.py",
+     # 2026-12-25 線上檢查總結(Projects/檢查全綠總結_計劃):主線保護只認它判的結果(要 anchor approve 把基準補上)
+     "scripts/ci_all_green.py",
+@@ -52276,21 +52286,23 @@ def enforcement_status(root=None, home=None):
+                           # ★這份清單是寫死列舉的,加 hook 一定要回來加一行★
+                           # (2026-09-14 代碼審 r1 架構對齊席 major:記憶清掃那支漏登記,
+                           #  於是它逾時、出錯、靜默失效,整個工具鏈都不會有任何感知)
+                           ("sessionstart-memory-sweep", "memory-sweep.py"),
+                           # 繞閘問人(Projects/代理繞閘字樣問人_計劃):只在預篩命中時記事件,七天沒命中顯示 stale、不進分母
+                           ("pretooluse-bypass-ask-hook", "bypass-ask-hook.py"),
+                           # 收工寫法檢查(Projects/Android寫法回合結束檢查與改檔前推列_計劃)
+                           ("stop-lint-hook", "stop-lint-hook.py"),
+                           # 部署後驗收(Projects/部署後驗收_計劃):工具呼叫後與收工兩種事件共用這個名字;只在預篩命中且在消費專案裡、收工時這個會談有待驗收、
+                           # 或驗收清單開了叢集保底(Projects/部署後驗收第三批_計劃,每次收工都記)才記事件,其餘時候顯示 stale、不進分母
+-                          ("deploy-verify-hook", "deploy-verify-hook.py")):
++                          ("deploy-verify-hook", "deploy-verify-hook.py"),
++                          # 指令改檔後推筆記:每條指令都跑,但只在真的推了或出錯才記事件,七天沒推顯示 stale、不進分母(stale 不等於壞掉)
++                          ("posttooluse-command-notes-hook", "command-notes-hook.py")):
+         if reg is None:
+             add(layer, "unknown", "~/.claude/settings.json 讀不到")
+             continue
+         registered = any(needle in cmd for cmd in reg)
+         file_ok = (hookdir / needle).exists()
+         if registered and file_ok:
+             # ★生效 ≠ 有註冊★(#19 S4):還要「現在的這個版本最近真的成功跑完過」。
+             # 沒有近期成功不標 inactive——那可能只是七天內沒被觸發。
+             _lv, _why = _hook_recent_ok(root, layer, hookdir / needle)
+             if _lv == "ok":
+@@ -52318,21 +52330,22 @@ def enforcement_status(root=None, home=None):
+                     for hk in (grp.get("hooks") or []):
+                         creg[str(hk.get("command", ""))] = True
+     except Exception:
+         creg = None
+     chookdir = _ch / "hooks"
+     for layer, needle in (("codex-session-entry-hook", "lumos-entry-hook.py"),
+                           ("codex-pretooluse-impact-hook", "impact-hook.py"),
+                           ("codex-stop-graph-sync-hook", "check-graph-sync.py"),
+                           ("codex-sessionstart-ci-status-hook", "ci-status-hook.py"),
+                           ("codex-subagentstart-dispatch-lens-hook", "dispatch-lens-hook.py"),
+-                          ("codex-stop-lint-hook", "stop-lint-hook.py")):
++                          ("codex-stop-lint-hook", "stop-lint-hook.py"),
++                          ("codex-posttooluse-command-notes-hook", "command-notes-hook.py")):
+         if not codex_ok:
+             # 不適用而非壞掉:標 unknown 才不會讓每 session 的入口 hook 對沒裝 Codex 的機器一直唸
+             add(layer, "unknown", "本機無 codex,不適用(裝了再跑 lumos install --force)")
+             continue
+         if creg is None:
+             add(layer, "unknown", f"{_ch / 'hooks.json'} 讀不到")
+             continue
+         registered = any(needle in cmd for cmd in creg)
+         file_ok = (chookdir / needle).exists()
+         if registered and file_ok:
+@@ -100877,25 +100890,26 @@ def _lens_py_defs(text):
+     for node in tree.body:
+         if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef)):
+             start = min([node.lineno] + [d.lineno for d in getattr(node, "decorator_list", [])])
+             end = getattr(node, "end_lineno", node.lineno) or node.lineno
+             if _LENS_IDENT_RE.match(node.name):
+                 out.append((node.name, start, end))
+     return out
+ 
+ 
+ def _lens_hunks_base_ranges(repo_root, base_sha, head_sha, path, timeout=10):
+-    """`git diff -U0 base head -- path` 的 - 側行範圍 [(a, a+b-1)];純新增 b=0 不產生範圍(另計);整檔刪除回 ('deleted', n)。"""
++    """`git diff -U0 base head -- path` 的 - 側行範圍 [(a, a+b-1)];純新增 b=0 不產生範圍(另計);整檔刪除回 ('deleted', n)。
++    git 沒跑成(逾時、離開碼非 0)回 None:回空的範圍會跟「真的沒改到舊版任何一行」分不出來([[Issues/派審附筆記取改到哪幾行失敗時安靜當成沒有呼叫者]])。"""
+     r = _lens_git(repo_root, "diff", "--no-ext-diff", "--no-textconv", "-U0",
+                   base_sha, head_sha, "--", path, quote=True)
+     if r is None or r.returncode != 0:
+-        return [], 0, False
++        return None
+     ranges, pure_add = [], 0
+     deleted = False
+     for m in re.finditer(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", r.stdout, re.M):
+         a = int(m.group(1)); b = int(m.group(2)) if m.group(2) is not None else 1
+         c = int(m.group(3)); d = int(m.group(4)) if m.group(4) is not None else 1
+         if b == 0:
+             pure_add += 1; continue
+         if c == 0 and d == 0:
+             deleted = True
+         ranges.append((a, a + b - 1))
+@@ -101080,21 +101094,26 @@ def _lens_fallback(root, base_sha, head_sha, changed_files, base_tree, base_mode
+                     notes3.append(f"  {f}:舊版讀不到,跳過")
+                     continue
+                 if not py and (gone or not _shebang_line_is_python(sh.stdout.split("\n", 1)[0])):
+                     notes3.append(f"  {f}:非 python 檔,呼叫者格跳過")
+                     continue
+                 if gone:
+                     continue
+                 defs = _lens_py_defs(sh.stdout)
+                 if defs is None:
+                     notes3.append(f"  {f}:解析失敗,跳過"); continue
+-                ranges, pure_add, deleted = _lens_hunks_base_ranges(root, base_sha, head_sha, f)
++                got = _lens_hunks_base_ranges(root, base_sha, head_sha, f)
++                if got is None:
++                    unread_changed = True
++                    notes3.append(f"  {f}:改到哪幾行沒查成,它的呼叫者沒查")
++                    continue
++                ranges, pure_add, deleted = got
+                 if pure_add: notes3.append(f"  {f}:純新增 hunk {pure_add} 個不涵蓋")
+                 if deleted: notes3.append(f"  {f}:整檔刪除:候選 {len(defs)} 個")
+                 for name, s, e in defs:
+                     ov = sum(max(0, min(e, b) - max(s, a) + 1) for a, b in ranges)
+                     if ov > 0: cands.append((ov, name, f, s))
+             cands.sort(key=lambda x: (-x[0], x[2], x[1]))
+             if len(cands) > _LENS_CAND_CAP:
+                 notes3.append(f"  候選另有 {len(cands)-_LENS_CAND_CAP} 個未查"); cands = cands[:_LENS_CAND_CAP]
+             code_files = [p for p in base_tree if Path(p).suffix.lower() in CODE_EXTS_T and not any(seg in CODE_SKIP_DIRS for seg in p.split("/")) and base_modes.get(p) in ("100644", "100755")]
+             refs = {}   # (name) -> [(file, line)]
+@@ -101108,21 +101127,22 @@ def _lens_fallback(root, base_sha, head_sha, changed_files, base_tree, base_mode
+                         if cf == deff and ln_no == dline: continue   # 只排除定義行
+                         if pats[name].search(ln):
+                             refs.setdefault(name, []).append((cf, ln_no))
+             lines.append("呼叫者(base 版識別字在 base 樹 code 檔的引用):")
+             lines.extend(notes3)
+             flat = [(name, len(v), cf, ln) for name, v in refs.items() for cf, ln in v]
+             flat.sort(key=lambda x: (-x[1], x[2], x[3]))
+             for name, n, cf, ln in flat[:8]:
+                 lines.append(f"  {name} ← {cf}:{ln}(base)")
+             if len(flat) > 8: lines.append(f"  另有 {len(flat)-8} 個未列")
+-            if not flat: lines.append("  (0)")
++            if not flat and not unread_changed:
++                lines.append("  (0)")      # 改到的檔有沒查成的,印 0 會像查過
+             lines.extend(_lens_unread_line(unread))
+             if unread or unread_changed:
+                 status = "attached-partial"
+                 meta["partial"].append("callers")
+             meta["callers"] = len(flat)
+         except TimeoutError:
+             lines.append("  呼叫者:另有未查(超時)"); status = "attached-partial"; meta["partial"].append("callers")
+         except Exception:
+             lines.append("  呼叫者:略(算不出)")
+     else:
+diff --git a/scripts/lumos_tests/test_008_skill_health.py b/scripts/lumos_tests/test_008_skill_health.py
+index a73a6debd068bcbb062ca708336ef8d169900b41..cb018406b43fb9ae6d0c59446555b2c313e18253 100644
+--- a/scripts/lumos_tests/test_008_skill_health.py
++++ b/scripts/lumos_tests/test_008_skill_health.py
+@@ -249,20 +249,21 @@ def t_check_h_irreversible_hint():
+     r = run(vault, "doctor", "--ci")
+     check("Check H initial-commit: 無 parent diff → 無疑似", HEAD not in r.stdout, r.stdout)
+ 
+ 
+ def t_merge_settings_dedupe():
+     import subprocess, json, os
+     tmp = Path(tempfile.mkdtemp(prefix="gctl-settings-"))
+     fake_home = tmp
+     settings = fake_home / ".claude" / "settings.json"
+     settings.parent.mkdir(parents=True)
++    _put_hooks(settings.parent)
+     # 既有:舊裸路徑格式
+     settings.write_text(json.dumps({"hooks": {"Stop": [
+         {"hooks": [{"type": "command", "command": "${HOME}/.claude/hooks/check-graph-sync.py", "timeout": 10}]}
+     ]}}), encoding="utf-8")
+     env = dict(os.environ, HOME=str(fake_home), USERPROFILE=str(fake_home))
+     merge = str(Path(GRAPHCTL).resolve().parent / "merge-claude-settings.py")
+     subprocess.run([sys.executable, merge], env=env, capture_output=True, text=True)
+     data = json.loads(settings.read_text(encoding="utf-8"))
+     stop = data["hooks"]["Stop"]
+     cmds = [h["command"] for e in stop for h in e["hooks"] if "check-graph-sync" in h["command"]]
+diff --git a/scripts/lumos_tests/test_009_deinit_remove.py b/scripts/lumos_tests/test_009_deinit_remove.py
+index 1f6560465bd8bf77a92ba4bdab005d497c0580de..a2de2265f527ccbc7f6c05dd832b9548fd10bc4d 100644
+--- a/scripts/lumos_tests/test_009_deinit_remove.py
++++ b/scripts/lumos_tests/test_009_deinit_remove.py
+@@ -652,36 +652,36 @@ def t_bound_tests_gate():
+     check("★連主線都問不到 → range-unavailable、不擋★(誠實記,不假裝守住了)",
+           not v["blocked"] and v.get("bound_tests", {}).get("status") == "range-unavailable", r.stdout)
+     check("而且帳上要記得到那個類別", "range-unavailable" in gov_kinds(d), str(gov_kinds(d)))
+     _sh.rmtree(d, ignore_errors=True)
+     print("  ✓ t_bound_tests_gate")
+ 
+ 
+ def t_code_exts_lists_agree():
+     """(2026-09-11 起五份:加上 lumos 主程式每支檔有家用的那份;名稱不帶份數——份數會變,原名 four_lists 在第五份加進來時就跟內容對不上了。)
+     體檢 #7(2026-08-21):「什麼算 code 檔」有四份獨立清單(pre-commit/post-commit 的 bash regex、
+-    check-graph-sync.py/impact-hook.py 的 CODE_EXTS),零漂移守衛,且全部漏 .sh——當天
++    check-graph-sync.py/_hookshared.py 的 CODE_EXTS),零漂移守衛,且全部漏 .sh——當天
+     scripts/external-seat.sh 溜過同步閘。本測試釘各份一致,並要求含 shell 腳本副檔名。"""
+     import re as _re
+     root = Path(GRAPHCTL).resolve().parent
+     def bash_set(path):
+         m = _re.search(r"CODE_EXTS_RE='\\\.\(([^)]*)\)\$'", path.read_text(encoding="utf-8"))
+         return set("." + x for x in m.group(1).split("|")) if m else set()
+     def py_set(path):
+         src = path.read_text(encoding="utf-8")
+         m = _re.search(r"^CODE_EXTS\s*=\s*\{(.*?)^\}", src, _re.S | _re.M)
+         return set(_re.findall(r'"(\.[a-z0-9]+)"', m.group(1))) if m else set()
+     lists = {
+         "pre-commit": bash_set(root / "hooks" / "pre-commit"),
+         "post-commit": bash_set(root / "hooks" / "post-commit"),
+         "check-graph-sync.py": py_set(root / "hooks" / "claude" / "check-graph-sync.py"),
+-        "impact-hook.py": py_set(root / "hooks" / "claude" / "impact-hook.py"),
++        "_hookshared.py": py_set(root / "hooks" / "claude" / "_hookshared.py"),      # 改檔前與指令改檔後兩支推筆記的鉤子共用這一份
+     }
+     # 2026-09-11 第五份:lumos 主程式裡每支檔有家用的(Projects/每支檔有家_計劃 [S1])——「需要家的檔」跟
+     # 「改程式要動圖譜」必須是同一份清單,不借用主程式裡另一份內容不同的符號查核表
+     _m5 = _re.search(r"^_NODEHOME_CODE_EXTS\s*=\s*\{(.*?)\}", Path(GRAPHCTL).read_text(encoding="utf-8"), _re.S | _re.M)
+     lists["lumos(_NODEHOME_CODE_EXTS)"] = set(_re.findall(r'"(\.[a-z0-9]+)"', _m5.group(1))) if _m5 else set()
+     ref = lists["pre-commit"]
+     check("code-exts: 各份清單都抓得到", all(lists.values()), str({k: len(v) for k, v in lists.items()}))
+     for k, v in lists.items():
+         check(f"code-exts: {k} 與 pre-commit 一致", v == ref, f"{k}: +{sorted(v - ref)} -{sorted(ref - v)}")
+     for ext in (".sh", ".ps1"):
+diff --git a/scripts/lumos_tests/test_032_enforcement_vendored.py b/scripts/lumos_tests/test_032_enforcement_vendored.py
+index 4a4afca107ed97d9e3630cbb535dc9f4e5b813db..5f12cbdd44186a1f0bf55de87a0ca0b7319ae74e 100644
+--- a/scripts/lumos_tests/test_032_enforcement_vendored.py
++++ b/scripts/lumos_tests/test_032_enforcement_vendored.py
+@@ -1136,26 +1136,27 @@ def t_enforcement_summary_excludes_unknown():
+     n_active, n_total, n_unknown = m.enforcement_summary(rows)
+     # r1 審:別寫成 summary 公式的套套邏輯——用具體數字釘。全裝好的 fixture:8 active(4 hook+2 hook檔+... 實際數)、
+     # required-status 恆 unknown。這裡釘「至少 8 active、恰 1 unknown(只有遠端那列)」。
+     # hermetic fixture 沒建 CLAUDE.md/anchor-baseline,所以 vendored-cli 誠實 unknown(無版本可判)、anchor inactive。
+     # 恰兩列 unknown:vendored-cli(無 CLAUDE.md)+ required-status-check(遠端測不到)。別寫成 summary 公式的套套邏輯。
+     unknown_layers = sorted(r["layer"] for r in rows if r["status"] == "unknown")
+     # 2026-09-04 Codex完全支援 S0:fixture 的 home 沒有 ~/.codex → Codex 八列(5 hook+cli+skills+agents-md)
+     # 一律 unknown(不適用,不是壞;入口 hook 才不會對沒裝 Codex 的機器每 session 唸)
+     codex_layers = ["agents-md", "codex-agent", "codex-cli", "codex-sessionstart-ci-status-hook", "codex-subagentstart-dispatch-lens-hook", "codex-session-entry-hook",
+                     "codex-stop-graph-sync-hook", "codex-pretooluse-impact-hook", "codex-skills",
+-                    "codex-stop-lint-hook"]   # 2026-11-06 收工寫法檢查(Projects/Android寫法回合結束檢查與改檔前推列_計劃 S8)
++                    "codex-stop-lint-hook",   # 2026-11-06 收工寫法檢查(Projects/Android寫法回合結束檢查與改檔前推列_計劃 S8)
++                    "codex-posttooluse-command-notes-hook"]   # 2026-12-30 指令改檔後推筆記
+     # 2026-10-05 Lumos事件帳:fixture 沒有事件帳資料夾 → claude-event-ledger 也是 unknown(沒裝外掛不算壞)
+-    check("enforcement: unknown 恰=vendored+遠端+Codex 不適用八列+事件帳", unknown_layers == sorted(["required-status-check", "vendored-cli", "claude-event-ledger"] + codex_layers), str(unknown_layers))
+-    check("enforcement: n_unknown 恰 13(11-06 加 codex-stop-lint-hook)", n_unknown == 13, f"{n_unknown}")
++    check("enforcement: unknown 恰=vendored+遠端+Codex 不適用各列+事件帳", unknown_layers == sorted(["required-status-check", "vendored-cli", "claude-event-ledger"] + codex_layers), str(unknown_layers))
++    check("enforcement: n_unknown 恰 14(11-06 加 codex-stop-lint-hook;12-30 加指令改檔後推筆記)", n_unknown == 14, f"{n_unknown}")
+     check("enforcement: 四 hook+pre-commit+pre-push+python+ci 共 8 active", n_active == 8, f"active={n_active} rows={[(r['layer'],r['status']) for r in rows]}")
+     check("enforcement: total = 非unknown列數", n_total == len(rows) - n_unknown, f"total={n_total} rows={len(rows)}")
+ 
+ 
+ def t_enforcement_never_raises_on_missing():
+     m = _load_lumos_inproc()
+     # 完全不存在的 root/home 也不該炸(fail-open 自身可觀測)
+     bad = Path(tempfile.mkdtemp(prefix="gctl-enf-bad-")) / "nope"
+     rows = m.enforcement_status(root=bad, home=bad)
+     # r1 審:別留 >=8 的鬆口,釘死列數(5 hook+pre-commit+pre-push+python+vendored+ci+anchor+required = 12;2026-09-03 加 dispatch-lens;
+     # 2026-09-04 Codex完全支援 S0 加 9 列:codex-hook×5+codex-cli+claude-skills+codex-skills+agents-md = 21)
+-    check("enforcement: 缺目錄不炸、回恰 28 列(d6 加 codex-agent;09-14 加記憶過期清掃;10-05 加 claude-event-ledger;10-14 加繞閘問人;11-06 加收工寫法檢查兩家各一列;12-11 加部署後驗收)", isinstance(rows, list) and len(rows) == 28, f"{len(rows)}: {[r['layer'] for r in rows]}")
++    check("enforcement: 缺目錄不炸、回恰 30 列(d6 加 codex-agent;09-14 加記憶過期清掃;10-05 加 claude-event-ledger;10-14 加繞閘問人;11-06 加收工寫法檢查兩家各一列;12-11 加部署後驗收;12-30 加指令改檔後推筆記兩家各一列)", isinstance(rows, list) and len(rows) == 30, f"{len(rows)}: {[r['layer'] for r in rows]}")
+diff --git a/scripts/lumos_tests/test_037_impact_hook.py b/scripts/lumos_tests/test_037_impact_hook.py
+index 5b3d508cd142eac1b5b208f06b98384ee01ed850..b5738de1ebca151998073773d9fa8579bee974a7 100644
+--- a/scripts/lumos_tests/test_037_impact_hook.py
++++ b/scripts/lumos_tests/test_037_impact_hook.py
+@@ -737,46 +737,54 @@ def _codex_run(home, code):
+     repo = Path(GRAPHCTL).resolve().parent.parent
+     pre = ("import sys,json;from pathlib import Path;"
+            "import importlib.util;from importlib.machinery import SourceFileLoader;"
+            "spec=importlib.util.spec_from_file_location('m',sys.argv[1],loader=SourceFileLoader('m',sys.argv[1]));"
+            "m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);repo=Path(sys.argv[2]);")
+     return _sp.run([sys.executable, "-c", pre + code, GRAPHCTL, str(repo)],
+                    env=dict(os.environ, HOME=str(home), USERPROFILE=str(home)),
+                    capture_output=True, text=True)
+ 
+ 
++def _put_hooks(harness_home):
++    """把現在的掛鉤檔放進 <家目錄>/hooks:合併程式只註冊已經裝到的檔([[Systems/指令改檔偵測]])。"""
++    import shutil as _sh
++    _sh.copytree(Path(GRAPHCTL).resolve().parent / "hooks" / "claude", Path(harness_home) / "hooks", dirs_exist_ok=True, ignore=_sh.ignore_patterns("__pycache__"))
++
++
+ def t_codex_merge_target():
+     """合併器 --target codex:寫 ~/.codex/hooks.json、五支註冊、matcher 對照(apply_patch / SubagentStart)、
+     命令列帶 --harness codex;--prune-only 只剪懸空;壞 JSON 回 1 不動檔。"""
+     import json as _j, os, subprocess as _sp
+     repo = Path(GRAPHCTL).resolve().parent.parent
+     merge = repo / "scripts" / "merge-claude-settings.py"
+     home = Path(tempfile.mkdtemp(prefix="gctl-cdx-merge-"))
++    _put_hooks(home / ".codex")
+     env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
+     r = _sp.run([sys.executable, str(merge), "--target", "codex"], env=env, capture_output=True, text=True)
+     hj = home / ".codex" / "hooks.json"
+     check("codex-merge: 寫 ~/.codex/hooks.json", r.returncode == 0 and hj.exists(), r.stderr[-200:])
+     d = _j.loads(hj.read_text(encoding="utf-8"))
+     cmds = [h["command"] for arr in d["hooks"].values() for e in arr for h in e["hooks"]]
+     check("codex-merge: 五支都註冊", sorted(_ for _ in ("lumos-entry-hook.py", "ci-status-hook.py", "impact-hook.py", "dispatch-lens-hook.py", "check-graph-sync.py") if any(_ in c for c in cmds)) == sorted(["lumos-entry-hook.py", "ci-status-hook.py", "impact-hook.py", "dispatch-lens-hook.py", "check-graph-sync.py"]), str(cmds))
+     # ★2026-09-07 起命令列尾端多了 --budget <秒>★(逾時預算收成單一來源,見 #14),
+     # 所以不能再用「結尾必須是 --harness codex」比對。這條守的是「有帶家族旗標、指對目錄」,
+     # 改成守那兩件事本身;順便把新加的預算旗標也一起守起來,免得它哪天掉了沒人知道。
+     check("codex-merge: 命令列全帶 --harness codex 且指 ~/.codex/hooks/",
+           all("--harness codex" in c and ".codex/hooks/" in c for c in cmds), str(cmds))
+     check("codex-merge: 命令列也把逾時天花板傳給 hook(內層要靠它算)",
+           all("--budget " in c for c in cmds), str(cmds))
+     pre = d["hooks"].get("PreToolUse", [])
+     check("codex-merge: 影響幅度 hook matcher=apply_patch", any(e.get("matcher") == "apply_patch" for e in pre), str(pre))
+     check("codex-merge: 沒有 Agent matcher(派工鏡頭改掛 SubagentStart)", not any(e.get("matcher") == "Agent" for e in pre) and any("dispatch-lens-hook.py" in h["command"] for e in d["hooks"].get("SubagentStart", []) for h in e["hooks"]), str(d["hooks"].keys()))
+     check("codex-merge: 不碰 ~/.claude", not (home / ".claude").exists(), "")
+     # prune-only:檔不在 → 剪;使用者自己的 hook 留
++    (home / ".codex" / "hooks" / "check-graph-sync.py").unlink()
+     d["hooks"]["Stop"].append({"hooks": [{"type": "command", "command": "python3 /home/me/mine.py"}]})
+     hj.write_text(_j.dumps(d), encoding="utf-8")
+     _sp.run([sys.executable, str(merge), "--target", "codex", "--prune-only"], env=env, capture_output=True, text=True)
+     d2 = _j.loads(hj.read_text(encoding="utf-8")); dump = _j.dumps(d2)
+     check("codex-merge: prune-only 剪懸空我方註冊(hook 檔沒 copy 進來)", "check-graph-sync.py" not in dump, dump[:200])
+     check("codex-merge: prune-only 留使用者 hook", "mine.py" in dump, dump[:200])
+     # 壞 JSON → rc 1、檔不動
+     hj.write_text("{ broken", encoding="utf-8")
+     r = _sp.run([sys.executable, str(merge), "--target", "codex"], env=env, capture_output=True, text=True)
+     check("codex-merge: 壞 JSON 回 1 且不動檔", r.returncode == 1 and hj.read_text(encoding="utf-8") == "{ broken", f"rc={r.returncode}")
+@@ -786,21 +794,22 @@ def t_codex_sync_global_tristate():
+     """_sync_global_hooks(repo,'codex') 三態:有 ~/.codex → ok(hook 檔 copy + hooks.json);hooks.json 壞 → merge-failed
+     (檔仍 copy、不印假成功);無 ~/.codex 且 PATH 無 codex → absent。Claude 側包裝仍回 bool。"""
+     import json as _j, os
+     home = Path(tempfile.mkdtemp(prefix="gctl-cdx-sync-")); (home / ".codex").mkdir()
+     r = _codex_run(home, "print(m._sync_global_hooks(repo,'codex'))")
+     check("codex-sync: 有 ~/.codex → ok", r.stdout.strip().endswith("ok"), r.stdout[-200:] + r.stderr[-200:])
+     check("codex-sync: 五支 hook 檔 copy 到 ~/.codex/hooks/", all((home / ".codex" / "hooks" / f).exists() for f in ("impact-hook.py", "dispatch-lens-hook.py", "check-graph-sync.py", "lumos-entry-hook.py", "ci-status-hook.py")), str(list((home / ".codex" / "hooks").iterdir())))
+     # 2026-09-14 加記憶過期清掃成六支:它在 Codex 那一家也註冊(帶 --harness codex、進場就安靜退出),
+     # 註冊表兩家共用一份、不另開例外——代碼審 r1 安裝席折入時裁的
+     # 2026-11-06 收工寫法檢查多兩筆(送出提示記回合起點、收工檢查;Projects/Android寫法回合結束檢查與改檔前推列_計劃 S8:Codex 照對照表原樣兩筆)→ 八筆
+-    check("codex-sync: hooks.json 八筆註冊", len([1 for arr in _j.loads((home / ".codex" / "hooks.json").read_text()).get("hooks", {}).values() for e in arr for h in e["hooks"]]) == 8, "")
++    # 2026-12-30 指令改檔後推筆記多兩筆(工具前、工具後;Codex 沒有「工具失敗後」)→ 十筆
++    check("codex-sync: hooks.json 十筆註冊", len([1 for arr in _j.loads((home / ".codex" / "hooks.json").read_text()).get("hooks", {}).values() for e in arr for h in e["hooks"]]) == 10, "")
+     (home / ".codex" / "hooks.json").write_text("{ broken", encoding="utf-8")
+     r = _codex_run(home, "print(m._sync_global_hooks(repo,'codex'))")
+     check("codex-sync: hooks.json 壞 → merge-failed(不是 ok)", r.stdout.strip().endswith("merge-failed"), r.stdout[-200:])
+     check("codex-sync: merge-failed 訊息講設定檔損毀、不提探針", "損毀" in m_msg(home, "merge-failed") and "PROBE" not in m_msg(home, "merge-failed"), m_msg(home, "merge-failed"))
+     home2 = Path(tempfile.mkdtemp(prefix="gctl-cdx-sync2-"))
+     r = _codex_run(home2, "import os;os.environ['PATH']='/nonexistent';print(m._sync_global_hooks(repo,'codex'))")
+     check("codex-sync: 無 ~/.codex 且 PATH 無 codex → absent", r.stdout.strip().endswith("absent"), r.stdout[-200:] + r.stderr[-200:])
+     check("codex-sync: absent 不建 ~/.codex", not (home2 / ".codex").exists(), "")
+     r = _codex_run(home2, "print(m._sync_global_claude(repo))")
+     check("codex-sync: Claude 包裝仍回 True", r.stdout.strip().endswith("True"), r.stdout[-100:])
+@@ -935,20 +944,21 @@ def t_codex_enforcement_rows():
+ 
+ def t_codex_r1_fixes():
+     """code-codex-s0 r1 外家四條 major+兩 minor(先紅後綠):①CODEX_HOME 環境變數要被合併器/同步/enforcement 尊重
+     ②~/.agents/skills 裡使用者自己的同名 symlink(指向非 lumos)不得被換掉 ③先注入 AGENTS.md 後加 override,teardown 要兩檔都剝
+     ④合併失敗 cmd_install 回非 0 ⑤doctor 預算訊息講明只算這一層 ⑥--target 值錯就擋。"""
+     import json as _j, os, subprocess as _sp
+     repo = Path(GRAPHCTL).resolve().parent.parent
+     merge = repo / "scripts" / "merge-claude-settings.py"
+     # ① CODEX_HOME
+     home = Path(tempfile.mkdtemp(prefix="gctl-cdx-ch-")); ch = Path(tempfile.mkdtemp(prefix="gctl-cdx-chome-"))
++    _put_hooks(ch)
+     env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), CODEX_HOME=str(ch))
+     r = _sp.run([sys.executable, str(merge), "--target", "codex"], env=env, capture_output=True, text=True)
+     check("codex-r1①: 合併器尊重 CODEX_HOME(hooks.json 寫在那裡、不寫 ~/.codex)", (ch / "hooks.json").exists() and not (home / ".codex").exists(), r.stderr[-200:])
+     cmds = [h["command"] for arr in _j.loads((ch / "hooks.json").read_text()).get("hooks", {}).values() for e in arr for h in e["hooks"]] if (ch / "hooks.json").exists() else []
+     check("codex-r1①: 命令列指向 CODEX_HOME 下的 hooks/", bool(cmds) and all(str(ch) in c or "${CODEX_HOME}" in c for c in cmds), str(cmds)[:200])
+     code = "print(m._sync_global_hooks(repo,'codex')); print(sorted(p.name for p in m._codex_home().joinpath('hooks').iterdir()))"
+     pre = ("import sys,json;from pathlib import Path;import importlib.util;from importlib.machinery import SourceFileLoader;"
+            "spec=importlib.util.spec_from_file_location('m',sys.argv[1],loader=SourceFileLoader('m',sys.argv[1]));"
+            "m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);repo=Path(sys.argv[2]);")
+     r = _sp.run([sys.executable, "-c", pre + code, GRAPHCTL, str(repo)], env=env, capture_output=True, text=True)
+@@ -1672,31 +1682,31 @@ def t_bypass_ask_fallbacks_and_budget():
+     m.bypass_reasons("git status", _BYPASS_REAL)
+     check("繞閘問人 S4:不是掛鉤進場時每次判斷重新起算預算", m._inner_budget(default=5.0) > 3.0, m._inner_budget(default=5.0))
+     print("  ✓ t_bypass_ask_fallbacks_and_budget")
+ 
+ 
+ def t_bypass_ask_registered():
+     """[代理繞閘字樣問人 S5]merge-claude-settings 在 PreToolUse 註冊 matcher Bash → bypass-ask-hook.py,逾時 5 秒;Codex 不註冊;安裝名單與 enforcement 有它。"""
+     import subprocess as _sp, sys as _sys, json as _j, tempfile as _tf, os as _os, shutil as _sh
+     home = Path(_tf.mkdtemp(prefix="gctl-bypass-home-"))
+     try:
+-        (home / ".claude").mkdir()
++        _put_hooks(home / ".claude")
+         env = dict(_os.environ, HOME=str(home), USERPROFILE=str(home))
+         merge = str(Path(GRAPHCTL).resolve().parent / "merge-claude-settings.py")
+         _sp.run([_sys.executable, merge], env=env, capture_output=True, text=True, timeout=60)
+         d = _j.loads((home / ".claude" / "settings.json").read_text(encoding="utf-8"))
+         pre = d.get("hooks", {}).get("PreToolUse", [])
+         hit = [(e, h) for e in pre if e.get("matcher") == "Bash" for h in e.get("hooks", []) if "bypass-ask-hook.py" in h.get("command", "")]
+         check("繞閘問人 S5:PreToolUse 有 matcher Bash 指向 bypass-ask-hook.py、逾時 5 秒",
+               len(hit) == 1 and hit[0][1].get("timeout") == 5, pre)
+         # Codex 為目標:Codex 的 Bash 前事件回覆形狀不同,這條不得原樣寫過去
+-        (home / ".codex").mkdir()
++        _put_hooks(home / ".codex")
+         rc = _sp.run([_sys.executable, merge, "--target", "codex"], env=dict(env, CODEX_HOME=str(home / ".codex")),
+                      capture_output=True, text=True, timeout=60)
+         cj = home / ".codex" / "hooks.json"
+         ctext = cj.read_text(encoding="utf-8") if cj.exists() else ""
+         check("繞閘問人 S5:以 Codex 為目標安裝 → 有寫出註冊表、但沒有任何指向 bypass-ask-hook.py 的註冊",
+               "impact-hook.py" in ctext and "bypass-ask-hook.py" not in ctext, (rc.returncode, rc.stderr[-300:], ctext[:300]))
+     finally:
+         _sh.rmtree(home, ignore_errors=True)
+     lumos = _load_lumos_inproc()
+     check("繞閘問人 S5:安裝名單含 bypass-ask-hook.py(沒加就不會被複製、註冊會被當懸空剪掉)",
+diff --git a/scripts/lumos_tests/test_056_drift_code.py b/scripts/lumos_tests/test_056_drift_code.py
+index 3f8927636c331a77375e7694656a03342b792807..d4970e1994f1ee6dee68183c5d3cd52cb82a663a 100644
+--- a/scripts/lumos_tests/test_056_drift_code.py
++++ b/scripts/lumos_tests/test_056_drift_code.py
+@@ -1170,50 +1170,54 @@ def t_hook_cmd_uses_running_python():
+     merge = Path(GRAPHCTL).resolve().parent / "merge-claude-settings.py"
+     base = {k: v for k, v in _os.environ.items() if k not in ("LUMOS_PYTHON", "LUMOS_REEXEC_PYTHON")}
+ 
+     def cmds(home):
+         f = Path(home) / ".claude" / "settings.json"
+         if not f.exists():
+             return []
+         d = _j.loads(f.read_text(encoding="utf-8"))
+         return [h["command"] for evs in d.get("hooks", {}).values() for e in evs for h in e.get("hooks", [])]
+     h1 = Path(_tf.mkdtemp(prefix="gctl-s5a-"))
++    _put_hooks(h1 / ".claude")
+     r = _sp.run([sys.executable, str(merge)], capture_output=True, text=True, env=dict(base, HOME=str(h1)))
+     c = cmds(h1)
+     check("①寫入的是正在執行的那支直譯器", r.returncode == 0 and c and all(_sx.split(x)[0] == sys.executable for x in c),
+           (c[:1] if c else []) + [r.stderr[-200:]])
+     h2 = Path(_tf.mkdtemp(prefix="gctl-s5b-"))
++    _put_hooks(h2 / ".claude")
+     # 符號連結會被 Homebrew 的 Python 解析成真實路徑;venv 會保留自己的路徑,拿它造「sys.executable 含空白」
+     venv = h2 / "my py" / "venv"
+     _sp.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], capture_output=True, check=True)
+     spaced = venv / "bin" / "python3"
+     r = _sp.run([str(spaced), str(merge)], capture_output=True, text=True, env=dict(base, HOME=str(h2)))
+     c = cmds(h2)
+     exe = _sx.split(c[0])[0] if c else ""
+     run = _sp.run(["/bin/sh", "-c", c[0].split(" \"")[0] + " -c 'print(456)'"], capture_output=True, text=True) if c else None
+     check("②路徑含空白:註冊的命令照樣可執行", " " in exe and run is not None and "456" in run.stdout,
+           (c[:1] if c else []) + [r.stderr[-200:]])
+     old = _py314_old_interpreter()
+     if old is None:
+         print("  (沒驗到③④:這台機器找不到 3.14 以前的直譯器)")
+         return
+     tmp = Path(_tf.mkdtemp(prefix="gctl-s5c-"))
+     good = _py314_fake_env(tmp / "g", {"python3.14": "good"})
+     h3 = tmp / "home3"
+     h3.mkdir()
++    _put_hooks(h3 / ".claude")
+     r = _sp.run([old, str(merge)], capture_output=True, text=True, env=dict(dict(base, **good), HOME=str(h3)), timeout=180)
+     c = cmds(h3)
+     check("③舊版執行、找得到 3.14:改用 3.14 重跑,註冊寫成 3.14", r.returncode == 0 and c
+           and all(_os.path.realpath(_sx.split(x)[0]) == _os.path.realpath(sys.executable) for x in c), r.stderr[-300:])
+     none = _py314_fake_env(tmp / "n", {"python3": "old"})
+     h4 = tmp / "home4"
+     h4.mkdir()
++    _put_hooks(h4 / ".claude")
+     r = _sp.run([old, str(merge)], capture_output=True, text=True, env=dict(dict(base, **none), HOME=str(h4)), timeout=180)
+     check("④舊版執行、找不到 3.14:回 2、不寫設定", r.returncode == 2 and not cmds(h4) and "沒寫任何設定" in r.stderr,
+           r.stderr[-300:])
+ 
+ 
+ def t_installers_require_python314():
+     """[S4] 安裝入口在只有 python3.14、沒有任何 python 的機器;Windows 包裝挑「實際執行成功」的啟動指令
+     (Projects/最低Python版本改3.14_計劃 做法第 5 點)。
+     翻紅釘:安裝腳本改回寫死 python3 → ①紅;沒 python 時不印安裝指令 → ②紅;包裝改回只看名字 → ③紅。"""
+     print("t_installers_require_python314")
+@@ -1649,20 +1653,22 @@ def t_doctor_flags_stale_hook_python():
+     import re as _re2
+     src = Path(GRAPHCTL).read_text(encoding="utf-8")
+     body = src[src.index("def enforcement_status("):]
+     body = body[:body.index("\ndef ", 10)]
+     needles = set(_re2.findall(r'\("[\w-]+", "([\w.-]+\.py)"\)', body))
+     check("⑨enforcement 各列找的掛鉤檔名都在自家掛鉤名單裡(名單只有一份)",
+           len(needles) >= 5 and needles <= m._own_hook_scripts(), f"{sorted(needles)} vs {sorted(m._own_hook_scripts())}")
+     merge = Path(GRAPHCTL).resolve().parent / "merge-claude-settings.py"
+     real = tmp / "real"
+     real.mkdir()
++    _put_hooks(real / ".claude")
++    _put_hooks(real / ".codex")
+     menv = dict(base, HOME=str(real), CODEX_HOME=str(real / ".codex"))
+     menv.pop("LUMOS_PYTHON", None)
+     rc = [_sp.run([sys.executable, str(merge), *t], capture_output=True, text=True, env=menv).returncode
+           for t in ([], ["--target", "codex"])]
+     saved_ch = _os.environ.pop("CODEX_HOME", None)
+     try:
+         seen, probs = m._hook_python_problems(real)
+     finally:
+         if saved_ch is not None:
+             _os.environ["CODEX_HOME"] = saved_ch
+diff --git a/scripts/lumos_tests/test_098_csharp_idioms.py b/scripts/lumos_tests/test_098_csharp_idioms.py
+index 0abceb3e86e5568bce8cb1e21db4865abcae88ef..3639d7de586f7a4e1487e90bb2538788b84c321c 100644
+--- a/scripts/lumos_tests/test_098_csharp_idioms.py
++++ b/scripts/lumos_tests/test_098_csharp_idioms.py
+@@ -1475,21 +1475,24 @@ def t_hookshared_move_keeps_graph_sync():
+         check(f"S14 check-graph-sync.{n} 是自己的複本、共用模組沒有它", hasattr(cgs, n) and shared is not None and not hasattr(shared, n), n)
+     src = (hooks / "_hookshared.py").read_text(encoding="utf-8")
+     tree = _ast.parse(src)
+     mods = {a.name.split(".")[0] for n in _ast.walk(tree) if isinstance(n, _ast.Import) for a in n.names}
+     mods |= {n.module.split(".")[0] for n in _ast.walk(tree) if isinstance(n, _ast.ImportFrom) and n.module}
+     check("S14 共用模組只用標準庫", mods <= set(sys.stdlib_module_names), str(mods - set(sys.stdlib_module_names)))
+     top_calls = [n for n in tree.body if isinstance(n, _ast.Expr) and isinstance(n.value, _ast.Call)]
+     check("S14 共用模組沒有模組層呼叫(不做模組層 I/O)", not top_calls, str([_ast.dump(n)[:80] for n in top_calls]))
+     for f in sorted(hooks.glob("*.py")):
+         t = f.read_text(encoding="utf-8")
+-        check(f"S14 {f.name} 沒有用 importlib 載另一支鉤子", "spec_from_file_location" not in t and "SourceFileLoader" not in t, f.name)
++        got = re.findall(r'spec_from_file_location\("[\w-]+", (.+?)\)\n', t) if f.name == "command-notes-hook.py" else []
++        # 唯一例外([[Systems/hook信任邊界]]):指令改檔那支只准載入推筆記那支,載入時不會順便執行它(t_cmdpush_borrow_impact_hook)
++        ok = t.count("spec_from_file_location") == len(got) and got in ([], ['HERE / "impact-hook.py"']) and "SourceFileLoader" not in t
++        check(f"S14 {f.name} 沒有用 importlib 載另一支鉤子(只有 command-notes-hook 准載推筆記那支)", ok, f.name)
+     gsrc = (hooks / "check-graph-sync.py").read_text(encoding="utf-8")
+     check("S14 收工點名不再自己定義搬走的那幾支", not any(f"def {n}(" in gsrc for n in names if n[1:2].islower()), "")
+ 
+ 
+ def _drow_pick_rows(table, n=5):
+     """從型錄的列(_kt_decision_table 回的列清單)挑 n 列:沒停用、觸發字裡有一個是純英數(邊界判法才驗得到)、不在常用字表,而且彼此的觸發字不重疊。回 [(列編號, 觸發字)…]。"""
+     import re as _re
+     out, used = [], set()
+     for r in table:
+         if r["retired"] or not r["triggers"]:
+diff --git a/scripts/lumos_tests/test_100_lwt_r3.py b/scripts/lumos_tests/test_100_lwt_r3.py
+index 636c74dd261370bbbae8805120d9932b32cabf73..d549e72755387175586176b7255069ff4f721d84 100644
+--- a/scripts/lumos_tests/test_100_lwt_r3.py
++++ b/scripts/lumos_tests/test_100_lwt_r3.py
+@@ -105,53 +105,53 @@ def t_r3_one_def_probe():
+     print("t_r3_one_def_probe")
+     one = "def f():\n    return 1\n\n\ndef main():\n    return f()\n"
+     check("r3丁 恰好一個定義 → 乾淨", _r3_one_def_problems(one, "f") == [], str(_r3_one_def_problems(one, "f")))
+     for label, extra in (("第二個定義", "def f():\n    return 2\n"), ("模組層重新指定", "f = lambda: 2\n"),
+                          ("import 別名", "from shutil import which as f\n"), ("setattr 字串", "import sys\nsetattr(sys.modules[__name__], 'f', print)\n"),
+                          ("巢狀第二個定義", "def g():\n    def f():\n        return 3\n    return f\n")):
+         check(f"r3丁 {label} → 違規", bool(_r3_one_def_problems(one + extra, "f")), label)
+ 
+ 
+ def t_lwt_r3_nofilter_verbatim():
+-    """[r3 甲] 不跑 git status 的找改動函式 _wt_changed_nofilter:主程式與收工點名鉤子 check-graph-sync.py 各一份,整段(含說明)一字不差、
++    """[r3 甲] 不跑 git status 的找改動函式 _wt_changed_nofilter:主程式、收工點名鉤子 check-graph-sync.py 與找變動的 _changedfiles.py 各一份,整段(含說明)一字不差、
+     每支檔恰好一個定義;鉤子的 _git_status_entries 真的呼叫它、鉤子沒有任何 _git(…, "status"…) 呼叫;主程式工作樹模式的函式
+     (_lint_wt_*、_lint_new_wt_*)沒有拿 status 或 diff 當 git 子命令。照 Systems/hook信任邊界:安全邏輯走逐字複本加守衛。"""
+     print("t_lwt_r3_nofilter_verbatim")
+     import ast as _ast
+     base = Path(GRAPHCTL).resolve().parent
+-    files = {"lumos": base / "lumos", "check-graph-sync.py": base / "hooks" / "claude" / "check-graph-sync.py"}
++    files = {"lumos": base / "lumos", "check-graph-sync.py": base / "hooks" / "claude" / "check-graph-sync.py", "_changedfiles.py": base / "hooks" / "claude" / "_changedfiles.py"}
+     segs = {}
+     for k, f in files.items():
+         src = f.read_text(encoding="utf-8")
+         probs = _r3_one_def_problems(src, "_wt_changed_nofilter")
+         check(f"r3甲 {k} 恰好一個 _wt_changed_nofilter、沒有改綁", not probs, str(probs[:3]))
+         tree = _ast.parse(src)
+         for n in tree.body:
+             if isinstance(n, _ast.FunctionDef) and n.name == "_wt_changed_nofilter":
+                 segs[k] = _ast.get_source_segment(src, n)
+         if k == "check-graph-sync.py":
+             fn = next((n for n in tree.body if isinstance(n, _ast.FunctionDef) and n.name == "_git_status_entries"), None)
+             calls = [c for c in _ast.walk(fn) if isinstance(c, _ast.Call) and isinstance(c.func, _ast.Name)] if fn else []
+             check("r3甲 鉤子的 _git_status_entries 呼叫 _wt_changed_nofilter", any(c.func.id == "_wt_changed_nofilter" for c in calls), "")
+             st = [c.lineno for c in _ast.walk(tree) if isinstance(c, _ast.Call) and isinstance(c.func, _ast.Name) and c.func.id == "_git"
+                   and any(isinstance(a, _ast.Constant) and a.value == "status" for a in c.args)]
+             check("r3甲 鉤子沒有 _git(…, \"status\"…) 呼叫", not st, f"第 {st} 行")
+-        else:
++        elif k == "lumos":
+             wt = [n for n in tree.body if isinstance(n, _ast.FunctionDef)
+                   and (n.name.startswith(("_lint_wt_", "_lint_new_wt_")) or n.name == "_wt_changed_nofilter")]
+             check("★前置★ r3甲 主程式工作樹模式的函式掃得到", len(wt) >= 8, str(len(wt)))
+             gitfn = ("_lint_wt_git", "_lens_git", "run", "ok", "in_top")
+             hit = [f"{n.name}:{c.lineno}" for n in wt for c in _ast.walk(n) if isinstance(c, _ast.Call)
+                    and isinstance(c.func, _ast.Name) and c.func.id in gitfn
+                    and any(isinstance(a, _ast.Constant) and a.value in ("status", "diff") for a in c.args)]
+             check("r3甲 主程式工作樹模式沒有拿 status 或 diff 當 git 子命令", not hit, str(hit))
+-    check("r3甲 兩份 _wt_changed_nofilter 一字不差", len(segs) == 2 and len(set(segs.values())) == 1, str(list(segs)))
++    check("r3甲 三份 _wt_changed_nofilter 一字不差", len(segs) == 3 and len(set(segs.values())) == 1, str(list(segs)))
+ 
+ 
+ 
+ def t_lwt_r3_git_error_not_deliberate():
+     """[r3 乙] git 出錯不能當刻意不查(正確性席 F1):HEAD 檔被寫成垃圾(rev-parse --verify -q 回 128)→ failed、原因照實講 git 出錯;
+     真的沒有提交(回 1)→ deliberate;查宣告檔在不在 HEAD 時 git 出錯 → failed(原本 cat-file -e 失敗一律當「不在 HEAD」)。"""
+     print("t_lwt_r3_git_error_not_deliberate")
+     import shutil as _sh
+     import subprocess as _sp
+     m = _lng_module()
+diff --git a/scripts/lumos_tests/test_128_deploy_verify.py b/scripts/lumos_tests/test_128_deploy_verify.py
+index aa102845cdf0b056b97acb6569102609fedde799..679099d7870eca0b34302c92dc5bf73b85e64faa 100644
+--- a/scripts/lumos_tests/test_128_deploy_verify.py
++++ b/scripts/lumos_tests/test_128_deploy_verify.py
+@@ -1698,31 +1698,32 @@ def t_codex_entries_skip_deploy_verify():
+     try:
+         spec.loader.exec_module(m)
+     finally:
+         sys.argv = saved
+ 
+     def events_with(entries, name):
+         return sorted(ev for ev, arr in entries.items() for e in arr for h in e.get("hooks", []) if name in h.get("command", ""))
+     claude = m.HOOK_ENTRIES
+     check("S18 Claude 註冊表有這支的三個事件", events_with(claude, "deploy-verify-hook.py") == ["PostToolUse", "PostToolUseFailure", "Stop"],
+           str(events_with(claude, "deploy-verify-hook.py")))
+-    bash_only = all(e.get("matcher") == "Bash" for ev in ("PostToolUse", "PostToolUseFailure") for e in claude[ev])
++    bash_only = [(ev, e.get("matcher")) for ev in ("PostToolUse", "PostToolUseFailure") for e in claude[ev] for h in e["hooks"] if "deploy-verify-hook.py" in h["command"]] == [("PostToolUse", "Bash"), ("PostToolUseFailure", "Bash")]
+     check("S18 工具呼叫後與失敗後兩個事件只掛 Bash", bash_only, str(claude["PostToolUse"]))
+     timeouts = {h["timeout"] for arr in claude.values() for e in arr for h in e["hooks"] if "deploy-verify-hook.py" in h["command"]}
+     check("S18 三個事件的時限都是註冊表那一個值(15 秒)", timeouts == {15} and m.HOOK_BUDGET["deploy-verify-hook.py"] == 15, str(timeouts))
+     codex = m._codex_entries(claude)
+     check("S18 轉成 Codex 之後沒有這支", events_with(codex, "deploy-verify-hook.py") == [], str(events_with(codex, "deploy-verify-hook.py")))
+     check("S18 其他鉤子照樣轉過去(收工寫法檢查還在)", "Stop" in events_with(codex, "stop-lint-hook.py"), str(sorted(codex)))
+     extra = {"SubagentStop": [{"hooks": [{"type": "command", "command": 'python3 "/h/.claude/hooks/deploy-verify-hook.py" --budget 15'}]}]}
+     check("S18 之後多掛一個事件也照檔名跳過", m._codex_entries(extra) == {}, str(m._codex_entries(extra)))
+     home = Path(tempfile.mkdtemp(prefix="gctl-dhcx-"))
+     try:
++        _put_hooks(home / ".codex")
+         env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), CODEX_HOME=str(home / ".codex"))
+         r = subprocess.run([sys.executable, str(merge), "--target", "codex"], env=env, capture_output=True, text=True, timeout=60)
+         f = home / ".codex" / "hooks.json"
+         body = f.read_text(encoding="utf-8") if f.exists() else ""
+         check("S18 實際跑一次 Codex 合併:成功、寫出的註冊表沒有這支、也沒有工具呼叫失敗後事件",
+               r.returncode == 0 and "stop-lint-hook.py" in body and "deploy-verify-hook.py" not in body and "PostToolUseFailure" not in body,
+               f"{r.returncode} {r.stderr[-300:]} {body[:200]}")
+     finally:
+         shutil.rmtree(home, ignore_errors=True)
+     print("  ✓ t_codex_entries_skip_deploy_verify")
+diff --git a/scripts/lumos_tests/test_command_notes.py b/scripts/lumos_tests/test_command_notes.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..4e816bba40d7413081a6665871c870a1648439df
+--- /dev/null
++++ b/scripts/lumos_tests/test_command_notes.py
+@@ -0,0 +1,1573 @@
++# SPDX-FileCopyrightText: 2026 Enzo Hsieh
++# SPDX-License-Identifier: MIT
++# test_command_notes:指令改檔後推筆記([[Projects/指令改檔後推筆記_計劃]] 的 S1–S31,家 [[Systems/指令改檔偵測]])。由 scripts/test_lumos.py 載入,不單獨執行。
++# 預期值照計劃的〈預期值表〉手寫。掛鉤都真的開程序跑;家目錄、暫存、專案都是臨時的,查筆記用假的 lumos(下面 _CN_LUMOS)。
++# ruff: noqa: F821
++import contextlib
++import json
++import os
++import shutil
++import time
++from ast import Call as ast_call, parse as ast_parse, unparse as ast_unparse, walk as ast_walk
++
++_CN_HOOKS = Path(GRAPHCTL).resolve().parent / "hooks" / "claude"
++_CN_GIT = "git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false"
++
++# 假 lumos:照 db.json 回答。notes={相對路徑: [筆記]}、incidents={改動裡的字: 筆記}(冷卻中只比這個)、rows={相對路徑: [決策列]}、
++# old=不認得一次查多支、hang/rc/garbage={相對路徑}、sleep=每支幾秒。每次被叫記一行到 calls
++_CN_LUMOS = r'''
++import json, os, sys, time
++here = os.path.dirname(os.path.abspath(__file__))
++db = json.load(open(os.path.join(here, "db.json"), encoding="utf-8"))
++a = sys.argv[1:]
++if db.get("exec"):
++    import subprocess
++    subprocess.run(db["exec"], cwd=a[a.index("--repo") + 1], capture_output=True)
++many = "--files-stdin" in a
++raw = sys.stdin.buffer.read()
++def log(x):
++    with open(os.path.join(here, "calls"), "a", encoding="utf-8") as f: f.write(x + "\n")
++log("many" if many else "one")
++if many and db.get("old"): sys.exit(2)
++repo = os.path.realpath(a[a.index("--repo") + 1])
++asks = json.loads(raw)["files"] if many else [{"file": a[a.index("--file") + 1], "incidents_only": "--incidents-only" in a, "payload": json.loads(raw)}]
++for q in asks:
++    rel = os.path.relpath(q["file"], repo)
++    log("ask " + rel)
++    if rel in db.get("hang", []): time.sleep(60)
++    time.sleep(db.get("sleep", 0))
++    rc = db.get("rc", {}).get(rel, 0)
++    text = q["payload"]["delta_text"]
++    res = [] if q["incidents_only"] else [{"node": n, "pinned": True, "kind": "direct", "home": True} for n in db["notes"].get(rel, [])]
++    res += [{"node": n, "pinned": True, "kind": "incident"} for t, n in db.get("incidents", {}).items() if t in text]
++    out = {"results": res, "meta": {}, "decision_rows": db.get("rows", {}).get(rel, [])}
++    if many: print(json.dumps({"file": q["file"], "rc": rc, "result": out if rc == 0 else None}), flush=True)
++    elif rel in db.get("garbage", []): print("亂碼{", flush=True)
++    elif rc: sys.exit(rc)
++    else: print(json.dumps(out), flush=True)
++'''
++
++
++# 跑掛鉤時在旁邊數:開了哪些檔(讀或寫)、看了幾次檔案時間、開了哪些程序;clock=時鐘往後撥幾秒,slow_after=讀過幾支檔的內容之後時鐘跳 10 秒
++_CN_SPY = r'''
++import json, os, runpy, sys, time
++want, out = json.loads(sys.argv[1]), sys.argv[2]
++sys.argv = sys.argv[3:]
++seen = {"read": [], "write": [], "spawn": [], "lstat": 0}
++def audit(name, a):
++    if name == "open" and isinstance(a[0], (str, bytes, os.PathLike)):
++        w = bool(a[2] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT)) if isinstance(a[2], int) and a[2] >= 0 else a[1] not in (None, "r", "rb")
++        seen["write" if w else "read"].append(os.fsdecode(a[0]))
++    elif name == "subprocess.Popen":
++        seen["spawn"].append([os.fsdecode(x) for x in a[1]])
++sys.addaudithook(audit)
++real, mono, wall, jump = os.lstat, time.monotonic, time.time, [0]
++def lstat(p, *a, **k):
++    seen["lstat"] += 1
++    return real(p, *a, **k)
++os.lstat = lstat
++time.monotonic = lambda: mono() + jump[0]
++time.time = lambda: wall() + want.get("clock", 0)
++if want.get("slow_after"):
++    sys.path.insert(0, os.path.dirname(sys.argv[0]))
++    import _changedfiles as cf
++    read, n = cf._read, [0]
++    def slow(*a):
++        n[0] += 1
++        if n[0] == want["slow_after"]: jump[0] = 10
++        return read(*a)
++    cf._read = slow
++try:
++    runpy.run_path(sys.argv[0], run_name="__main__")
++finally:
++    json.dump(seen, open(out, "w"))
++'''
++
++
++class _Cn:
++    """一個臨時專案加臨時家目錄。files:{相對路徑: 內容};每支程式檔預設各有一篇叫「<檔名>的家」的筆記(nohome 列的除外)。"""
++
++    def __init__(self, files=None, nohome=(), commit=True, graph="docs/x-knowledge", hooks=None):
++        self.top = Path(tempfile.mkdtemp(prefix="gctl-cmdpush-")).resolve()
++        self.home, self.tmp, self.bin, self.repo = (self.top / n for n in ("home", "tmp", "bin", "repo"))
++        for d in (self.home, self.tmp, self.bin, self.repo):
++            d.mkdir()
++        self.hooks = hooks or _CN_HOOKS
++        self.n = 0
++        self.budget = 30
++        self.spy = None      # 設成 dict 就改由 _CN_SPY 跑掛鉤,記開檔、看時間、開程序
++        self.event = ""
++        self.raw = b""
++        (self.bin / "lumos").write_text(_CN_LUMOS, encoding="utf-8")
++        (self.bin / "lumos").chmod(0o755)
++        self.db = {"notes": {}, "incidents": {}, "rows": {}}
++        self.nohome = set(nohome)
++        self.sh("git init -q -b main")
++        if graph:
++            self.put(graph + "/Systems/a.md", "# a\n")
++        for p, body in (files or {}).items():
++            self.put(p, body)
++        if commit:
++            self.commit("init")
++        self.save()
++
++    def put(self, rel, body, root=None):
++        p = (root or self.repo) / rel
++        p.parent.mkdir(parents=True, exist_ok=True)
++        p.write_bytes(body if isinstance(body, bytes) else body.encode())
++        return p
++
++    def note(self, *rels):
++        for r in rels:
++            self.db["notes"][r] = [f"Systems/{r.replace('/', '-')}的家"]
++        self.save()
++
++    def save(self, **kw):
++        self.db.update(kw)
++        (self.bin / "db.json").write_text(json.dumps(self.db), encoding="utf-8")
++
++    def calls(self):
++        f = self.bin / "calls"
++        out = f.read_text(encoding="utf-8").splitlines() if f.exists() else []
++        f.unlink(missing_ok=True)
++        return out
++
++    def env(self, **kw):
++        path = os.pathsep.join([str(self.bin), str(Path(shutil.which("git")).parent), "/usr/bin", "/bin"])
++        e = {"PATH": path, "HOME": str(self.home), "TMPDIR": str(self.tmp), "LANG": "en_US.UTF-8", "GIT_CONFIG_NOSYSTEM": "1", "PYTHONDONTWRITEBYTECODE": "1"}
++        return {**e, **{k: v for k, v in kw.items() if v is not None}}
++
++    def sh(self, cmd, cwd=None, ok=True):
++        r = subprocess.run(["/bin/sh", "-c", cmd.replace("GIT ", _CN_GIT + " ")], cwd=cwd or self.repo, env=self.env(), capture_output=True, text=True, errors="replace")
++        if ok and r.returncode != 0:
++            raise RuntimeError(f"{cmd}\n{r.stdout}{r.stderr}")
++        return r.stdout.strip()
++
++    def commit(self, msg="c"):
++        self.sh(f"GIT add -A && GIT commit -q --allow-empty -m {msg}")
++
++    def payload(self, event, cmd="ls", tool="Bash", sid="s1", agent=None, cwd=None, tid=None, inp=None):
++        d = {"hook_event_name": event, "tool_name": tool, "session_id": sid, "cwd": str(cwd or self.repo), "tool_use_id": tid or f"t{self.n}", "tool_input": {"command": cmd, **(inp or {})}}
++        return {**d, **({"agent_id": agent} if agent else {})}
++
++    def argv(self, codex=False):
++        out = [str(self.hooks / "command-notes-hook.py"), *(["--harness", "codex"] if codex else []), "--budget", str(self.budget)]
++        if self.spy is not None:
++            (self.top / "spy.py").write_text(_CN_SPY, encoding="utf-8")
++            out = [str(self.top / "spy.py"), json.dumps(self.spy), str(self.top / "seen.json"), *out]
++        return [sys.executable, *out]
++
++    def hook(self, event, codex=False, start=None, env=None, **kw):
++        """叫一次掛鉤 → 推進對話的文字(沒有就空字串)。"""
++        r = subprocess.run(self.argv(codex), input=json.dumps(self.payload(event, **kw)).encode(), capture_output=True, env=self.env(CLAUDE_PROJECT_DIR=None if codex else str(start or self.repo), **(env or {})))
++        self.raw, self.rc = r.stdout, r.returncode
++        if r.returncode != 0:
++            raise RuntimeError(f"掛鉤離開碼 {r.returncode}:{r.stderr.decode(errors='replace')}")
++        if not r.stdout:
++            return ""
++        out = json.loads(r.stdout)["hookSpecificOutput"]
++        self.event = out["hookEventName"]
++        return out["additionalContext"]
++
++    def run(self, cmd="ls", ok=True, **kw):
++        """一條真的指令:前面叫一次、真的跑、後面叫一次 → 後面那次的文字。"""
++        self.n += 1
++        before = self.hook("PreToolUse", cmd=cmd, **kw)
++        if before:
++            raise RuntimeError("指令前不該印字:" + before)
++        self.sh(cmd, cwd=kw.get("cwd"), ok=ok)
++        return self.hook("PostToolUse", cmd=cmd, **kw)
++
++    def age(self, sec=3600):
++        """把冷卻標記倒推到過期。"""
++        for f in self.tmp.glob("lumos-impact-*/*"):
++            with contextlib.suppress(OSError):
++                body = f.read_text(encoding="utf-8")
++                old = time.time() - sec
++                f.write_text(re.sub(r"\d{9,}(\.\d+)?", str(old), body, count=1), encoding="utf-8")
++                os.utime(f, (old, old))
++
++    def seen(self):
++        return json.loads((self.top / "seen.json").read_text(encoding="utf-8"))
++
++    def fake_git(self, head):
++        """bin 裡放一支 git:先跑 head(shell),再換成真的 git。"""
++        (self.bin / "git").write_text(f"#!/bin/sh\n{head}\nexec {shutil.which('git')} \"$@\"\n", encoding="utf-8")
++        (self.bin / "git").chmod(0o755)
++
++    def cache(self):
++        return self.home / ".cache" / "lumos" / "command-notes"
++
++    def state(self, root=None):
++        for f in self.cache().glob("*.json"):
++            st = json.loads(f.read_text(encoding="utf-8"))
++            if st["root"] == str(root or self.repo):
++                return st
++        return None
++
++    def rm(self):
++        shutil.rmtree(self.top, ignore_errors=True)
++
++
++@contextlib.contextmanager
++def _cn(*a, **kw):
++    c = _Cn(*a, **kw)
++    try:
++        yield c
++    finally:
++        c.rm()
++
++
++def _cn_each(cases, one):
++    """每題各用自己的臨時專案,同時跑 4 題;one(題) 回 [(名稱, 對不對, 說明)],照題目順序記。"""
++    from concurrent.futures import ThreadPoolExecutor
++    with ThreadPoolExecutor(4) as pool:
++        for rows in pool.map(one, cases):
++            for name, ok, info in rows:
++                check(name, ok, info)
++
++
++def _cn_cf():
++    """在這個程序裡載入找變動那支(它要從同資料夾匯入共用檔)。"""
++    sys.path.insert(0, str(_CN_HOOKS))
++    try:
++        return _load_hook_mod("cn_changedfiles", "_changedfiles.py")
++    finally:
++        sys.path.remove(str(_CN_HOOKS))
++
++
++def _cn_home(rel):
++    return f"{rel.replace('/', '-')}的家"
++
++
++def t_cmdpush_any_way_of_writing():
++    """[S1] 指令用任何寫法改了程式檔,都推管那支的筆記;冷卻內再改同一支不印;沒有家筆記的檔一直不印。
++    應抓到的錯:只認某幾種寫法;保留舊時間的複製、搬資料夾、同一條就提交、提交後切走被當成沒變。"""
++    src = {f"src/f{i}.py": f"x = {i}\n" for i in range(1, 9)}
++    G = "GIT commit -q"
++    cases = [
++        ("原地改", "", "sed -i.bak 's/1/9/' src/f1.py; rm src/f1.py.bak", ["src/f1.py"]),
++        ("重導向新檔", "", "echo a > src/new.py", ["src/new.py"]),
++        ("腳本改", "", "python3 -c \"open('src/f2.py','w').write('z')\"", ["src/f2.py"]),
++        ("複製保留日期", "echo 'x = 7' > ../old.py; touch -t 202001010000 ../old.py", "cp -p ../old.py src/f3.py", ["src/f3.py"]),
++        ("改名", "", "mv src/f4.py src/f4b.py", ["src/f4.py", "src/f4b.py"]),
++        ("三層資料夾改名", "mkdir -p n1/a/b; echo 1 > n1/a/b/c.py", "mv n1 n2", ["n2/a/b/c.py"]),
++        ("刪檔", "", "rm src/f5.py", ["src/f5.py"]),
++        ("改完暫存", "", "echo 7 > src/f6.py; git add src/f6.py", ["src/f6.py"]),
++        ("同一條就提交", "", f"echo HOT > src/f7.py; {G} -qam x", ["src/f7.py"]),
++        ("提交後切回", "", f"git checkout -q -b b1; echo HOT > src/f1.py; echo n > src/only.py; git add -A; {G} -m x; git checkout -q main", ["src/f1.py", "src/only.py"]),
++        ("提交後紀錄被清短", "for i in 1 2 3 4; do GIT commit -q --allow-empty -m $i; done", f"echo 8 > src/f8.py; {G} -am y; tail -n 2 .git/logs/HEAD > l; cat l > .git/logs/HEAD; rm l", ["src/f8.py"]),
++        ("解衝突並暫存", f"git checkout -q -b o; echo B > src/f1.py; {G} -am b; git checkout -q main; echo A > src/f1.py; {G} -am a; GIT merge -q o || true", "echo C > src/f1.py; git add src/f1.py", ["src/f1.py"]),
++        ("稀疏取出收起來的檔被寫回來", "git sparse-checkout set --no-cone /src/f2.py /docs/", "echo q > src/f1.py", ["src/f1.py"]),
++        ("專案關掉提交紀錄、同一條就提交", "git config core.logAllRefUpdates false; rm -rf .git/logs", f"echo HOT > src/f7.py; {G} -qam x", ["src/f7.py"]),
++    ]
++
++    def one(case):
++        name, prep, cmd, want = case
++        out = []
++        with _cn(src) as c:
++            c.note(*want)
++            c.save(incidents={"HOT": "Issues/熱"})
++            if prep:
++                c.sh(prep)
++            c.run("ls")
++            got = c.run(cmd)
++            out.append((f"{name}:推出每一支的家", all(_cn_home(w) in got for w in want), got))
++            if cmd.startswith("rm "):
++                out.append((f"{name}:檔案不在了,寫判不出是誰", "判不出是誰改的" in got and "這條指令期間變了" not in got, got))
++            if "HOT" in cmd:
++                out.append((f"{name}:靠改動內容才命中的事故也推", "Issues/熱" in got, got))
++                c.save(incidents={})
++            got = c.run("ls")
++            out.append((f"{name}:下一條只讀指令不重推", got == "", got))
++            if name == "原地改":
++                got = c.run("echo again > src/f1.py")
++                out.append(("冷卻內再改同一支不印", got == "", got))
++        return out
++    _cn_each(cases, one)
++    with _cn({}, commit=False) as c:
++        c.note("a.py")
++        c.run("ls")
++        got = c.run("echo 1 > a.py")
++        check("還沒有任何提交的專案也推", _cn_home("a.py") in got, got)
++    with _cn({"src/f1.py": "HOT\nx\n"}) as c:
++        c.note("src/f1.py")
++        c.save(incidents={"HOT": "Issues/熱"})
++        c.run("ls")
++        got = c.run("printf 'HOT\\ny\\n' > src/f1.py")
++        check("只拿新增的行去比事故:原本就有的那行不算", _cn_home("src/f1.py") in got and "Issues/熱" not in got, got)
++    with _cn(src) as c:
++        got = [c.run("ls"), c.run("echo q > src/f1.py"), c.run("ls"), c.run("ls"), c.run("ls")]
++        check("沒有家筆記的檔:改了、再跑三條只讀,都是 0 位元組", got == [""] * 5 and c.raw == b"", got)
++
++
++def t_cmdpush_silent_when_unchanged():
++    """[S2] 沒有改到內容的指令不印任何字。應抓到的錯:看時間、看 git 狀態就當成變了;合併、切換帶進來的算成我改的。"""
++    G = "GIT commit -q"
++    src = {"src/f1.py": "x = 1\n", "src/f2.py": "x = 2\n", "lib/g.py": "g\n", "m.py": "m\n"}
++    merge = f"git checkout -q -b o; echo o > src/f2.py; echo n > src/n.py; git add -A; {G} -m o; git checkout -q main; echo k > m.py; {G} -am m"
++    cases = [
++        ("只讀", "", "cat src/f1.py; git status", None),
++        ("碰一下", "", "touch src/f1.py", None),
++        ("改權限", "", "chmod +x src/f1.py", None),
++        ("重寫同樣內容", "", "cp src/f1.py t; cat t > src/f1.py; rm t", None),
++        ("合併", merge, "GIT merge -q --no-edit o", None),
++        ("變基", merge, "GIT rebase -q o", None),
++        ("切換再切回", merge, "git checkout -q o; git checkout -q main", None),
++        ("切換過去", merge, "git checkout -q o", None),
++        ("單獨提交先前推過的檔", "", f"{G} -am late", "echo 5 > src/f1.py"),
++        ("只改上一筆提交的訊息", f"echo 8 > src/f1.py; {G} -am two", f"{G} --amend -m new", None),
++        ("把會談前的提交壓成一個", f"echo 8 > src/f1.py; {G} -am two; echo 9 > src/f1.py; {G} -am three", f"git reset -q --soft HEAD~2; {G} -m one", None),
++        ("稀疏取出收窄", "", "git sparse-checkout set --no-cone /src/ /docs/", None),
++        ("取出時換行自動轉換", "git config core.autocrlf true", "rm src/f1.py; git checkout -q src/f1.py", None),
++        ("合併但先不提交", merge, "GIT merge -q --no-commit --no-ff o", None),
++        ("碰符號連結", f"ln -s src/f1.py lnk.py; git add -A; {G} -m l", "touch -h lnk.py", None),
++    ]
++
++    def one(case):
++        name, prep, cmd, first = case
++        out = []
++        with _cn(src) as c:
++            c.note("src/f1.py", "src/f2.py", "src/n.py", "lib/g.py", "m.py", "lnk.py")
++            if prep:
++                c.sh(prep)
++            c.run("ls")
++            if first:
++                got = c.run(first)
++                out.append((f"★對照★ {name}:先前那次有推", _cn_home("src/f1.py") in got, got))
++                c.age()
++            got = c.run(cmd)
++            out.append((f"{name}:0 位元組", got == "" and c.raw == b"", got))
++            got = c.run("ls")
++            out.append((f"{name}:再一條只讀也是 0", got == "", got))
++            c.age()
++            got = c.run("echo real > src/f1.py")
++            out.append((f"★對照★ {name}:同一個專案真的改了會推", _cn_home("src/f1.py") in got, got))
++        return out
++    _cn_each(cases, one)
++    with _cn(src) as c:
++        c.note("src/f1.py")
++        c.sh(f"git checkout -q -b o; echo B > src/f1.py; {G} -am b; git checkout -q main; echo A > src/f1.py; {G} -am a; GIT merge -q o || true")
++        c.run("ls")
++        check("★對照★ 解衝突那次有推", _cn_home("src/f1.py") in c.run("echo C > src/f1.py; git add src/f1.py"), "")
++        c.age()
++        got = c.run(f"{G} -m merged")
++        check("合併收尾提交:0 位元組", got == "", got)
++    with _cn(src) as c:
++        c.note("src/f1.py")
++        c.sh(f"echo 8 > src/f1.py; {G} -am two")
++        time.sleep(1.1)      # 剛寫完 1 秒內的檔本來就會再讀一次;要考的是時間沒變、沒重看的檔
++        got = [c.run("ls"), c.run("git reset -q --soft HEAD~1"), c.run("touch src/f1.py")]
++        check("退掉提交但不動檔、之後才碰一下:都是 0 位元組", got == [""] * 3, got)
++    with _cn({"src/f1.py": "a\nb\nc\nd\ne\nf\ng\nh\n"}) as c:
++        c.note("src/f1.py")
++        c.sh(f"git checkout -q -b o; sed -i.bak s/a/A/ src/f1.py; {G} -am o; git checkout -q main; sed -i.bak s/h/H/ src/f1.py; {G} -am m; rm src/f1.py.bak")
++        c.run("ls")
++        got = c.run("GIT merge -q --no-commit o")
++        check("合併時 git 自動合出來的檔:只列檔名、不推", "只列檔名" in got and "src/f1.py" in got and _cn_home("src/f1.py") not in got, got)
++
++
++def t_cmdpush_skip_restored():
++    """[S3] 還原成上次提交的內容不推(刻意)。應抓到的錯:只跟上次看到的比,還原也算一次改動。"""
++    for name, cmd in (("還原一支", "git checkout -- src/f1.py"), ("重設整個工作區", "git reset -q --hard")):
++        with _cn({"src/f1.py": "x\n"}) as c:
++            c.note("src/f1.py")
++            c.run("ls")
++            check(f"★對照★ {name}:先改有推", _cn_home("src/f1.py") in c.run("echo 1 > src/f1.py"), "")
++            c.age()
++            got = c.run(cmd)
++            check(f"{name}:0 位元組", got == "", got)
++            check(f"★對照★ {name}:改成別的內容有推", _cn_home("src/f1.py") in c.run("echo 2 > src/f1.py"), "")
++
++
++def t_cmdpush_skip_submodule():
++    """[S4] 子模組裡的檔不推(刻意):那是另一個 repo。應抓到的錯:把子模組裡的檔當成外層的檔查。"""
++    with _cn({"src/f1.py": "x\n"}) as c:
++        sub = c.top / "sub"
++        sub.mkdir()
++        c.sh("git init -q -b main; echo 1 > z.py; GIT add -A; GIT commit -q -m s", cwd=sub)
++        c.sh(f"GIT -c protocol.file.allow=always submodule add -q {sub} lib/sub; GIT commit -q -m addsub")
++        c.note("lib/sub/z.py", "src/f1.py")
++        c.run("ls")
++        got = c.run("echo 2 > lib/sub/z.py")
++        check("子模組裡改一支:0 位元組", got == "", got)
++        got = c.run("echo 3 > z.py", cwd=c.repo / "lib" / "sub")
++        check("在子模組裡下指令也一樣", got == "", got)
++        got = c.run("echo 2 > src/f1.py")
++        check("★對照★ 改外層的檔有推", _cn_home("src/f1.py") in got, got)
++
++
++def t_cmdpush_skip_ignored():
++    """[S5] 被版本控制忽略的檔不推(刻意)。應抓到的錯:列檔沒帶忽略規則。"""
++    with _cn({".gitignore": "gen/\n", "src/f1.py": "x\n"}) as c:
++        c.note("gen/x.py")
++        c.run("ls")
++        got = c.run("mkdir -p gen; echo 1 > gen/x.py")
++        check("被忽略的檔:0 位元組", got == "", got)
++        c.sh("rm .gitignore; GIT add -A; GIT commit -q -m noignore")
++        c.run("ls")
++        c.age()
++        got = c.run("echo 2 > gen/x.py")
++        check("★對照★ 拿掉忽略規則後有推", _cn_home("gen/x.py") in got, got)
++
++
++def t_cmdpush_other_places():
++    """[S6] 只看指令所在、指令提到的同一個 repo 的工作區。應抓到的錯:推了別的 repo 的筆記(等於讓陌生人的文字進對話)、登記過期還照用、子專案混到隔壁。"""
++    src = {"src/f1.py": "x\n"}
++    with _cn(src) as c:
++        wt, other = c.top / "wt", c.top / "other"
++        c.sh(f"git worktree add -q -b side {wt}")
++        c.sh(f"cp -R {c.repo} {other}")
++        c.note("src/f1.py")
++        c.run(f"ls {wt}")
++        c.put("w.sh", f"echo 9 > {wt}/src/f1.py\n", root=c.top)
++        got = c.run("sh ../w.sh")
++        check("腳本寫死別的工作區、指令沒提:不推", got == "", got)
++        got = c.run(f"echo 8 > {wt}/src/f1.py")
++        check("指令提到同 repo 的另一個工作區:推那邊的", _cn_home("src/f1.py") in got, got)
++        c.age()
++        got = c.run(f"echo 7 > {other}/src/f1.py")
++        check("指令提到別的 repo:不推", got == "", got)
++        got = c.run("echo 6 > src/f1.py", cwd=other)
++        check("在別的 repo 裡下指令:不推", got == "", got)
++        c.sh(f"mv {wt} {c.top}/moved; cp -R {other} {wt}; echo init > {wt}/src/f1.py")
++        got = c.run(f"echo 5 > {wt}/src/f1.py")
++        check("登記過期、那個路徑已換成別的 repo:不推", got == "", got)
++    with _cn({"mono/proj/a.py": "a\n", "mono/other/b.py": "b\n"}, graph="mono/proj/docs/x-knowledge") as c:
++        start = c.repo / "mono" / "proj"
++        c.db["notes"] = {"a.py": ["Systems/子專案a的家"], "b.py": ["Systems/隔壁"], "../other/b.py": ["Systems/隔壁"], "mono/proj/a.py": ["Systems/根查到的"]}
++        c.save()
++        c.run("ls", start=start, cwd=start)
++        got = c.run("echo 1 > a.py; echo 1 > ../other/b.py", start=start, cwd=start)
++        check("圖譜在子目錄:只推子目錄裡的,而且用子目錄當專案查", "子專案a的家" in got and "隔壁" not in got and "b.py" not in got, got)
++    with _cn(src) as c:
++        c.note("src/f1.py", "src/new.py")
++        c.run("ls")
++        a, b, d = c.top / "wa", c.top / "wb", c.top / "wd"
++        got = c.run(f"git worktree add -q -b a {a}")
++        check("同一條新開工作區、沒改檔:0 位元組", got == "", got)
++        got = c.run(f"git worktree add -q -b b {b}; echo 2 > {b}/src/f1.py; git -C {b} add -A; GIT -C {b} commit -q -m x")
++        check("新開工作區又改檔並提交:推出那支", _cn_home("src/f1.py") in got, got)
++        got = c.run(f"git worktree add -q -b d {d}; echo 2 > {d}/src/new.py")
++        check("新開工作區又寫檔沒提交:也推", _cn_home("src/new.py") in got, got)
++        c.age()
++        c.sh(f"git worktree add -q -b e {c.top}/we; echo 3 > {c.top}/we/src/f1.py; GIT_COMMITTER_DATE=2020-01-01T00:00:00 GIT -C {c.top}/we commit -q -am old; echo 3 > {c.top}/we/src/new.py"); _cn_wait_tick()
++        got = c.run(f"git worktree move {c.top}/we {c.top}/wf")
++        check("搬過來的舊工作區(先前提交的、先前沒提交的):0 位元組", got == "", got)
++    many = [f"src/f{i}.py" for i in range(7)]
++    with _cn(dict.fromkeys(many, "x\n")) as c:
++        c.note(*many)
++        wt = c.top / "wt"
++        c.sh(f"git worktree add -q -b side {wt}")
++        c.run(f"ls {wt}")
++        got = [c.run(f"for i in 0 1 2 3 4 5 6; do echo 2 > {wt}/src/f$i.py; done"), c.run("ls")]
++        check("別的工作區還有排在後面的:下一條沒提到它也接著推", [sum(_cn_home(f) in g for f in many) for g in got] == [5, 2], got)
++
++
++def _cn_wait_tick():
++    time.sleep(0.03)      # 檔案時間與時段邊界留出比容許值(10 毫秒)大的間隔
++
++
++def t_cmdpush_two_sessions():
++    """[S7] 同一個工作區兩個會談同時改:只落在對方時段的不推給我、只列一次檔名;兩邊都有的照推並寫判不出。
++    應抓到的錯:把對方的當成我的;搬資料夾、保留日期的複製因為舊時間落在對方時段而漏推;同一層寫了別的檔就把對方新增的算成我的。"""
++    src = {"a12.py": "1\n", "a17.py": "1\n", "a23.py": "1\n", "pkg/__init__.py": "", "k.py": "1111\n"}
++    for third in (False, True):
++        with _cn(src) as c:
++            c.note("a12.py", "a17.py", "a23.py")
++            c.run("ls"); c.run("ls", sid="s2")
++            if third:
++                wt = c.top / "wt"
++                c.sh(f"git worktree add -q -b side {wt}")
++                c.hook("PreToolUse", sid="s3", tid="c", cwd=wt)
++            c.hook("PreToolUse", tid="a"); _cn_wait_tick()
++            c.put("a12.py", "2\n"); _cn_wait_tick()
++            c.hook("PreToolUse", sid="s2", tid="b"); _cn_wait_tick()
++            c.put("a17.py", "2\n"); _cn_wait_tick()
++            got = c.hook("PostToolUse", tid="a"); _cn_wait_tick()
++            lines = {w: next((ln for ln in got.split("\n") if w in ln and "【" in ln), "") for w in ("a12.py", "a17.py")}
++            tag = f"(有第三個會談在別的工作區:{third})"
++            check(f"我的時段裡變的:推,寫這條指令期間 {tag}", _cn_home("a12.py") in got and "這條指令期間變了" in lines["a12.py"], got)
++            check(f"兩邊時段都有的:推,寫判不出 {tag}", _cn_home("a17.py") in got and "另一個會談也在跑,判不出是誰改的" in lines["a17.py"], got)
++            check("每則都講不是你改的不要動", "不是你改的不要動" in got and "你改了" not in got and "動手前" not in got, got)
++            c.put("a23.py", "2\n"); _cn_wait_tick()
++            c.hook("PostToolUse", sid="s2", tid="b")
++            time.sleep(1.1)
++            got = c.run("ls")
++            check(f"只落在對方時段的:沒有筆記、列檔名 {tag}", _cn_home("a23.py") not in got and "a23.py" in got and "別的會談的指令期間變了" in got, got)
++            check("★不把對方的說成我的★", "這條指令期間變了" not in got and "不是你改的不要動" in got, got)
++            check("同一次變動只講一次", c.run("ls") == "", "")
++    for name, prep, cmd, want in (("搬三層資料夾", "mkdir -p n1/a/b; echo 1 > n1/a/b/c.py", "mv n1 n2", "n2/a/b/c.py"),
++                                  ("保留日期的複製蓋成同大小", "echo 2222 > ../old.py", "cp -p ../old.py k.py", "k.py")):
++        with _cn(src) as c:
++            c.note(want)
++            c.run("ls"); c.run("ls", sid="s2")
++            c.run(prep, sid="s2")
++            c.run("ls"); _cn_wait_tick()
++            c.hook("PreToolUse", sid="s2", tid="z"); c.hook("PostToolUse", sid="s2", tid="z"); _cn_wait_tick()
++            got = c.run(cmd)
++            check(f"{name}:檔案的舊時間落在對方時段,我照樣收到", _cn_home(want) in got, got)
++    with _cn(src) as c:
++        c.note("pkg/__init__.py")
++        c.run("ls"); c.run("ls", sid="s2")
++        c.run("rm pkg/__init__.py", sid="s2"); _cn_wait_tick()
++        got = c.run("ls")
++        check("對方刪掉的檔:只列檔名", "pkg/__init__.py" in got and _cn_home("pkg/__init__.py") not in got and "別的會談的指令期間變了" in got, got)
++    with _cn(src) as c:
++        c.note("pkg/b.py")
++        c.run("ls"); c.run("ls", sid="s2")
++        c.run("echo b > pkg/b.py", sid="s2"); _cn_wait_tick()
++        got = c.run("echo t > pkg/t.txt; echo t > t.txt")
++        check("對方新增的檔、我在同一層寫別的檔:只列檔名", "pkg/b.py" in got and _cn_home("pkg/b.py") not in got and "這條指令期間變了" not in got, got)
++
++
++def t_cmdpush_background_late_write():
++    """[S8] 指令回來後背景才寫的檔,下一條指令補推並寫判不出。應抓到的錯:默默漏掉;宣告在背景跑的時段在指令一回來就結束。"""
++    with _cn({"src/f1.py": "x\n"}) as c:
++        c.note("src/f1.py")
++        c.run("ls")
++        c.n += 1
++        c.hook("PreToolUse", cmd="slow &")
++        p = subprocess.Popen(["/bin/sh", "-c", "sleep 0.6; echo 2 > src/f1.py"], cwd=c.repo)
++        got = c.hook("PostToolUse", cmd="slow &")
++        check("指令剛回來:0 位元組", got == "", got)
++        p.wait()
++        got = c.run("ls")
++        check("下一條補推並寫判不出", _cn_home("src/f1.py") in got and "上一條指令結束後變的,判不出是誰改的" in got, got)
++    with _cn({"src/f1.py": "x\n"}) as c:
++        c.note("src/f1.py")
++        wt = c.top / "wt"
++        c.sh(f"git worktree add -q -b side {wt}")
++        c.run("ls")
++        kw = {"tid": "far", "cwd": wt, "inp": {"run_in_background": True}}
++        c.hook("PreToolUse", **kw); c.hook("PostToolUse", **kw)
++        c.put("src/f1.py", "2\n", root=wt)
++        got = c.run("ls")
++        check("背景指令在別的工作區:之後的指令沒提到它也看", _cn_home("src/f1.py") in got, got)
++    for bg in (False, True):
++        with _cn({"src/f1.py": "x\n"}) as c:
++            c.note("src/f1.py")
++            c.run("ls"); c.run("ls", sid="s2")
++            inp = {"run_in_background": True} if bg else {}
++            c.hook("PreToolUse", tid="a", inp=inp)
++            check("回來時 0 位元組", c.hook("PostToolUse", tid="a", inp=inp) == "", ""); _cn_wait_tick()
++            c.run("echo 2 > src/f1.py", sid="s2"); _cn_wait_tick()
++            got = c.run("ls")
++            if bg:
++                check("宣告在背景跑、跟別人重疊:推並寫判不出", _cn_home("src/f1.py") in got and "另一個會談也在跑,判不出" in got, got)
++            else:
++                check("沒宣告、只落在別人時段:只列檔名", "src/f1.py" in got and _cn_home("src/f1.py") not in got, got)
++
++
++def t_cmdpush_per_workspace_snapshot():
++    """[S19] 快照一個工作區一份:中間幾條只看甲區,回到乙區時推出這段期間變的檔。應抓到的錯:沒看的工作區快照也往前。"""
++    with _cn({"src/f1.py": "x\n"}) as c:
++        wt = c.top / "wt"
++        c.sh(f"git worktree add -q -b side {wt}")
++        c.note("src/f1.py")
++        c.run("ls", cwd=wt)
++        c.put("src/f1.py", "2\n", root=wt)
++        check("只看甲區的三條:0 位元組", [c.run("ls") for _ in range(3)] == [""] * 3, "")
++        got = c.run("ls", cwd=wt)
++        check("回到乙區:推出那支", _cn_home("src/f1.py") in got, got)
++
++
++def t_cmdpush_broken_state():
++    """[S20] 存檔不在、壞掉、版本不認得:講這次沒看到並列出還沒提交的程式檔,下一條恢復。單一檔讀不到不拖累別支。
++    應抓到的錯:重拍後一聲不吭(使用者以為有在看);一支沒權限就整批失敗。"""
++    def wreck(c, how):
++        f = next(c.cache().glob("*.json"))
++        if how == "刪掉":
++            f.unlink()
++        elif how == "亂碼":
++            f.write_bytes(b"{\xff")
++        else:
++            st = json.loads(f.read_text(encoding="utf-8"))
++            f.write_text(json.dumps({**st, "v": 99} if how == "版本 99" else {k: v for k, v in st.items() if k != "seen"}), encoding="utf-8")
++    for how in ("刪掉", "亂碼", "版本 99", "少一欄"):
++        with _cn({"src/f1.py": "x\n", "src/f2.py": "x\n"}) as c:
++            c.note("src/f1.py", "src/f2.py")
++            c.run("ls")
++            c.put("src/f1.py", "2\n")
++            wreck(c, how)
++            got = c.run("ls")
++            check(f"{how}:講沒看到、列出檔名", "沒看到" in got and "src/f1.py" in got and _cn_home("src/f1.py") not in got, got)
++            got = c.run("echo 3 > src/f2.py")
++            check(f"{how}:下一條恢復照推,不再講", _cn_home("src/f2.py") in got and "沒看到" not in got, got)
++    with _cn({"src/f1.py": "x\n", "src/f2.py": "x\n"}) as c:
++        c.note("src/f1.py", "src/f2.py")
++        c.run("ls")
++        got = c.run("echo 2 > src/f2.py; echo 2 > src/f1.py; chmod 000 src/f2.py")
++        check("一支讀不到:另一支照推,讀不到的講檔名", _cn_home("src/f1.py") in got and "讀不到,沒比對" in got and "src/f2.py" in got, got)
++        check("讀不到的同一支只講一次", c.run("ls") == "", "")
++        got = c.run("chmod 644 src/f2.py")
++        check("權限修好後補推", _cn_home("src/f2.py") in got, got)
++
++
++def t_cmdpush_leaves_no_trace():
++    """[S21] 沒有圖譜的專案不留任何檔;有圖譜但沒改檔時事件帳不多行。應抓到的錯:先建資料夾再判圖譜;每條指令記一筆把別支掛鉤的紀錄擠掉。"""
++    def listing(d):
++        return sorted((str(p.relative_to(d)), p.stat().st_mtime_ns) for p in d.rglob("*") if ".git/" not in str(p))
++    with _cn({"src/f1.py": "x\n"}, graph=None) as c:
++        before = listing(c.repo), listing(c.home), listing(c.tmp)
++        got = [c.run("ls") for _ in range(3)]
++        got.append(c.hook("PostToolUse", tool="Edit", cmd="", inp={"file_path": str(c.repo / "src/f1.py")}))
++        check("沒有圖譜:不印字、三個資料夾都沒多檔", got == [""] * 4 and before == (listing(c.repo), listing(c.home), listing(c.tmp)), got)
++    with _cn({"src/f1.py": "x\n"}) as c:
++        ev = c.repo / "governance/runtime/hook-events.jsonl"
++        c.note("src/f1.py")
++        for _ in range(3):
++            c.run("ls")
++        check("有圖譜、沒改檔:沒有事件帳", not ev.exists(), "")
++        c.run("echo 2 > src/f1.py")
++        rows = [json.loads(x) for x in ev.read_text(encoding="utf-8").splitlines()]
++        check("★對照★ 有推才記一筆", [(r["hook"], r["kind"]) for r in rows] == [("posttooluse-command-notes-hook", "ok")], rows)
++
++
++def _cn_patch(*rows):
++    return "*** Begin Patch\n" + "\n".join(rows) + "\n*** End Patch"
++
++
++def t_cmdpush_after_edit_tool():
++    """[S22] 編輯工具改過的檔,下一條指令不重推;編輯後又被別的程序改掉的要推。應抓到的錯:編輯後沒更新快照,每次編輯都多推一份。"""
++    with _cn({"src/f1.py": "x\n"}) as c:
++        c.note("src/f1.py")
++        ed = {"tool": "Edit", "cmd": "", "inp": {"file_path": str(c.repo / "src/f1.py")}}
++        c.hook("PreToolUse", tid="e", **ed)
++        c.put("src/f1.py", "2\n")
++        c.spy = {}
++        got = [c.hook("PostToolUse", tid="e", **ed)]
++        check("編輯工具之後只更新那一支:不列檔、不查筆記", not any({"ls-files", "impact"} & set(a) for a in c.seen()["spawn"]) and not c.calls(), c.seen()["spawn"])
++        c.spy = None
++        got.append(c.run("ls"))
++        check("編輯工具改完、再跑只讀指令:0 位元組", got == ["", ""], got)
++        c.hook("PreToolUse", tid="e2", **ed)
++        c.put("src/f1.py", "3\n")
++        c.hook("PostToolUse", tid="e2", **ed)
++        _cn_wait_tick()
++        c.put("src/f1.py", "4\n")
++        got = c.run("ls")
++        check("編輯後又被別的程序改:推並寫判不出", _cn_home("src/f1.py") in got and "判不出是誰改的" in got, got)
++    with _cn({"src/f1.py": "x\n", "src/f2.py": "x\n", "src/f3.py": "x\n"}) as c:
++        c.note("src/f1.py", "src/f2.py", "src/f3.py", "src/f4.py")
++        kw = {"tool": "apply_patch", "tid": "p", "codex": True, "cmd": _cn_patch("*** Update File: src/f1.py", "@@", "*** Delete File: src/f2.py", "*** Update File: src/f3.py", "*** Move to: src/f4.py")}
++        c.hook("PreToolUse", **kw)
++        c.sh("echo 2 > src/f1.py; rm src/f2.py; mv src/f3.py src/f4.py")
++        got = [c.hook("PostToolUse", **kw), c.run("ls", codex=True)]
++        check("Codex 一次改一支、刪一支、改名一支:之後 0 位元組", got == ["", ""], got)
++        got = c.run("echo 9 > src/f4.py", codex=True)
++        check("★對照★ 之後用指令改有推", _cn_home("src/f4.py") in got, got)
++
++
++def t_cmdpush_off_switch():
++    """[S23] 開關設 0:不印字、不存檔。應抓到的錯:開關只擋印字,前面照樣拍快照。"""
++    with _cn({"src/f1.py": "x\n"}) as c:
++        c.note("src/f1.py")
++        off = {"LUMOS_COMMAND_NOTES": "0"}
++        got = [c.hook("PreToolUse", env=off), c.hook("PostToolUse", env=off)]
++        c.put("src/f1.py", "2\n")
++        got += [c.hook("PreToolUse", env=off), c.hook("PostToolUse", env=off)]
++        check("0 位元組、沒有存檔", got == [""] * 4 and not c.cache().exists(), got)
++        c.run("ls")
++        check("★對照★ 沒設開關時有推", _cn_home("src/f1.py") in c.run("echo 3 > src/f1.py"), "")
++
++
++def t_cmdpush_wording():
++    """[S24] 事件名等於收到的事件;開頭講不是你改的不要動;不說你改了、不說動手前。應抓到的錯:事件名寫死,字進不了對話卻已經當成送達。"""
++    with _cn({"src/f1.py": "x\n", "src/f2.py": "x\n"}) as c:
++        c.note("src/f1.py", "src/f2.py")
++        c.run("ls")
++        for ev, f in (("PostToolUse", "src/f1.py"), ("PostToolUseFailure", "src/f2.py")):
++            c.hook("PreToolUse", tid=ev)
++            c.put(f, "2\n")
++            got = c.hook(ev, tid=ev)

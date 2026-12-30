@@ -210,6 +210,107 @@ def _safe_path(p) -> str:
     return s.replace("`", "'")[:160]   # r2 delta #2:反引號會跳出 code span,換成單引號
 
 
+# ── 改檔相關的兩支鉤子(改檔前推筆記 impact-hook.py、指令改檔後推筆記 command-notes-hook.py)共用的判斷 ──
+# === 觸發的原始碼副檔名 ===
+# 同源:check-graph-sync.py(20 副檔名版)
+CODE_EXTS = {
+    ".cs",                                                    # C# / .NET
+    ".vue", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".php",             # 前端
+    ".sql",                                                   # DB migration
+    ".py",                                                    # Python
+    ".kt", ".kts",                                            # Kotlin / Compose
+    ".java",                                                  # Java
+    ".swift",                                                 # Swift
+    ".go",                                                    # Go
+    ".rs",                                                    # Rust
+    ".c", ".cc", ".cpp", ".h", ".hpp",                        # C/C++
+    ".sh", ".ps1",                                            # shell(2026-08-21 體檢 #7 補;各份清單由 t_code_exts_lists_agree 釘)
+}
+
+# === 即使副檔名對也要排除的路徑/檔名 ===
+# 同源:check-graph-sync.py EXCLUDE_PATH_CONTAINS / EXCLUDE_FILENAMES
+EXCLUDE_PATH_CONTAINS = (
+    "/docs/",            # 圖譜本身 + 一般文件
+    "/node_modules/",
+    "/bin/", "/obj/",
+    "/.git/",
+    "/dist/", "/build/",
+    "/__pycache__/",
+)
+EXCLUDE_FILENAMES = {
+    "package-lock.json", "yarn.lock", "pnpm-lock.yaml",
+}
+
+_PATCH_HDR_RE = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$")
+
+
+def extract_patch_paths(command: str) -> list[str]:
+    """從 Codex apply_patch 的 patch 全文抽檔案路徑:`*** Add File:` / `*** Update File:` / `*** Delete File:` /
+    `*** Move to:`(改名的新路徑,r1 邊界 F7)。去重、保序。不是 patch 文字 → []。"""
+    if not isinstance(command, str) or "*** Begin Patch" not in command:
+        return []
+    out: list[str] = []
+    for line in command.split("\n"):
+        m = _PATCH_HDR_RE.match(line.strip())
+        if m:
+            fp = m.group(1).strip()
+            if fp and fp not in out:
+                out.append(fp)
+    return out
+
+
+def _is_excluded_path(file_path: str) -> bool:
+    """判斷路徑是否在排除清單(EXCLUDE_PATH_CONTAINS + EXCLUDE_FILENAMES)。"""
+    norm = file_path.replace("\\", "/")
+    # 確保路徑段比對加 leading slash 一致性
+    if not norm.startswith("/"):
+        norm_check = "/" + norm
+    else:
+        norm_check = norm
+    for seg in EXCLUDE_PATH_CONTAINS:
+        if seg in norm_check:
+            return True
+    p = Path(file_path)
+    if p.name in EXCLUDE_FILENAMES:
+        return True
+    return False
+
+
+def _shebang_is_code(abs_path: Path) -> bool:
+    """無副檔名檔靠首行 shebang 入樣(主session鏡頭利用率_計劃 前置修正①:scripts/lumos、git hooks 原本永不入樣)。
+    只讀前 128 bytes、包 try/except:二進位/不存在/讀不到 → False,現役 fail-open hook 不得因此炸。"""
+    try:
+        if not abs_path.is_file():
+            return False
+        with open(abs_path, "rb") as fh:
+            head = fh.read(128)
+    except OSError:
+        return False
+    return head.startswith(b"#!")   # 任何 shebang 都算(2026-09-05 四處同一條規則;之前這裡的清單跟另兩處都不一樣)
+
+
+def _has_graph(repo) -> bool:
+    """repo 底下找不找得到圖譜。★規則是 lumos `_vault_in` 的複本★(hook import 不到 lumos),
+    由 t_impact_hook_graph_check_agrees 逐佈局對照;讀不到目錄一律當不是。"""
+    try:
+        d = Path(repo)
+        docs = d / "docs"
+        if docs.is_dir():
+            if any(sub.is_dir() and sub.name.endswith("-knowledge") for sub in docs.iterdir()):
+                return True
+            if (docs / "knowledge").is_dir():
+                return True
+        return (d / "MOC").is_dir() and ((d / "Verification").is_dir() or (d / "Systems").is_dir())
+    except OSError:
+        return False
+
+
+def _who(payload: dict) -> str:
+    """冷卻與「講過了」算在誰頭上:會談編號;子代理另外加自己的編號——它看不到主代理的對話,主代理收過的筆記它沒看過。Codex 的事件沒有子代理編號,分不出來。"""
+    sid, sub = str(payload.get("session_id") or ""), payload.get("agent_id")
+    return sid + "-" + re.sub(r"[^A-Za-z0-9_-]", "_", str(sub))[:64] if sid and sub else sid
+
+
 def run_fed(argv, data, **kw):
     """叫子程序、餵它輸入、收它的輸出:參數與結果同 subprocess.run(capture_output=True),差在輸入先寫進暫存檔再接過去。★餵輸入一律走這支★。
     為什麼不直接給 input=:那是同一條執行緒邊寫邊讀。macOS 全機的管線合計用到上限時,新管線停在 512 位元組不再長大,系統卻仍照 16 KB 說「可以寫」

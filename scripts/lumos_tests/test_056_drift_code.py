@@ -1177,11 +1177,13 @@ def t_hook_cmd_uses_running_python():
         d = _j.loads(f.read_text(encoding="utf-8"))
         return [h["command"] for evs in d.get("hooks", {}).values() for e in evs for h in e.get("hooks", [])]
     h1 = Path(_tf.mkdtemp(prefix="gctl-s5a-"))
+    _put_hooks(h1 / ".claude")
     r = _sp.run([sys.executable, str(merge)], capture_output=True, text=True, env=dict(base, HOME=str(h1)))
     c = cmds(h1)
     check("①寫入的是正在執行的那支直譯器", r.returncode == 0 and c and all(_sx.split(x)[0] == sys.executable for x in c),
           (c[:1] if c else []) + [r.stderr[-200:]])
     h2 = Path(_tf.mkdtemp(prefix="gctl-s5b-"))
+    _put_hooks(h2 / ".claude")
     # 符號連結會被 Homebrew 的 Python 解析成真實路徑;venv 會保留自己的路徑,拿它造「sys.executable 含空白」
     venv = h2 / "my py" / "venv"
     _sp.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], capture_output=True, check=True)
@@ -1200,6 +1202,7 @@ def t_hook_cmd_uses_running_python():
     good = _py314_fake_env(tmp / "g", {"python3.14": "good"})
     h3 = tmp / "home3"
     h3.mkdir()
+    _put_hooks(h3 / ".claude")
     r = _sp.run([old, str(merge)], capture_output=True, text=True, env=dict(dict(base, **good), HOME=str(h3)), timeout=180)
     c = cmds(h3)
     check("③舊版執行、找得到 3.14:改用 3.14 重跑,註冊寫成 3.14", r.returncode == 0 and c
@@ -1207,6 +1210,7 @@ def t_hook_cmd_uses_running_python():
     none = _py314_fake_env(tmp / "n", {"python3": "old"})
     h4 = tmp / "home4"
     h4.mkdir()
+    _put_hooks(h4 / ".claude")
     r = _sp.run([old, str(merge)], capture_output=True, text=True, env=dict(dict(base, **none), HOME=str(h4)), timeout=180)
     check("④舊版執行、找不到 3.14:回 2、不寫設定", r.returncode == 2 and not cmds(h4) and "沒寫任何設定" in r.stderr,
           r.stderr[-300:])
@@ -1656,6 +1660,8 @@ def t_doctor_flags_stale_hook_python():
     merge = Path(GRAPHCTL).resolve().parent / "merge-claude-settings.py"
     real = tmp / "real"
     real.mkdir()
+    _put_hooks(real / ".claude")
+    _put_hooks(real / ".codex")
     menv = dict(base, HOME=str(real), CODEX_HOME=str(real / ".codex"))
     menv.pop("LUMOS_PYTHON", None)
     rc = [_sp.run([sys.executable, str(merge), *t], capture_output=True, text=True, env=menv).returncode

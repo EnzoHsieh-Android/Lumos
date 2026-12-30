@@ -29,59 +29,23 @@ import tempfile
 import time
 from pathlib import Path
 
-# === 觸發的原始碼副檔名 ===
-# 同源:check-graph-sync.py(20 副檔名版)
-CODE_EXTS = {
-    ".cs",                                                    # C# / .NET
-    ".vue", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".php",             # 前端
-    ".sql",                                                   # DB migration
-    ".py",                                                    # Python
-    ".kt", ".kts",                                            # Kotlin / Compose
-    ".java",                                                  # Java
-    ".swift",                                                 # Swift
-    ".go",                                                    # Go
-    ".rs",                                                    # Rust
-    ".c", ".cc", ".cpp", ".h", ".hpp",                        # C/C++
-    ".sh", ".ps1",                                            # shell(2026-08-21 體檢 #7 補;各份清單由 t_code_exts_lists_agree 釘)
-}
+# 判斷是不是程式檔、有沒有圖譜、解 Codex 的改檔內容:跟指令改檔後推筆記那支共用,放在 _hookshared.py。
+# 共用檔不見、載不進來或太舊(少了哪支)時 main 會講明沒推成;這裡先不丟例外,不然整支掛鉤會壞在匯入
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    from _hookshared import _has_graph, _is_excluded_path, _shebang_is_code, _who, CODE_EXTS, extract_patch_paths
+    SHARED_OK = True
+except Exception:
+    SHARED_OK = False
 
-# === 即使副檔名對也要排除的路徑/檔名 ===
-# 同源:check-graph-sync.py EXCLUDE_PATH_CONTAINS / EXCLUDE_FILENAMES
-EXCLUDE_PATH_CONTAINS = (
-    "/docs/",            # 圖譜本身 + 一般文件
-    "/node_modules/",
-    "/bin/", "/obj/",
-    "/.git/",
-    "/dist/", "/build/",
-    "/__pycache__/",
-)
-EXCLUDE_FILENAMES = {
-    "package-lock.json", "yarn.lock", "pnpm-lock.yaml",
-}
+# 指令改檔後推筆記那支(command-notes-hook.py)會載入這一支、借查詢與冷卻;借用的函式增減或改參數就加一,兩邊數字不同時那邊講沒推成
+NOTES_API = 1
 
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "apply_patch"}   # apply_patch=Codex 改檔工具(Edit/Write 只是它的 matcher 別名)
 # Codex 多檔 patch:最多算前 N 檔、總時間預算(hook 外層 30 秒);既有碼沒有「處理檔數」上限(cap_* 限的是查詢字串長度)
 # ——Projects/Codex完全支援_計劃 S1(r2 通才 F2)
 APPLY_PATCH_MAX_FILES = 5
 APPLY_PATCH_BUDGET_SEC = 20.0
-_PATCH_HDR_RE = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$")
-
-
-def extract_patch_paths(command: str) -> list[str]:
-    """從 Codex apply_patch 的 patch 全文抽檔案路徑:`*** Add File:` / `*** Update File:` / `*** Delete File:` /
-    `*** Move to:`(改名的新路徑,r1 邊界 F7)。去重、保序。不是 patch 文字 → []。"""
-    if not isinstance(command, str) or "*** Begin Patch" not in command:
-        return []
-    out: list[str] = []
-    for line in command.split("\n"):
-        m = _PATCH_HDR_RE.match(line.strip())
-        if m:
-            fp = m.group(1).strip()
-            if fp and fp not in out:
-                out.append(fp)
-    return out
-
-
 def extract_paths(payload: dict) -> list[str]:
     """payload → 這次改動碰到的檔案清單。Claude(Edit/Write/MultiEdit):tool_input.file_path 一個;
     Codex(apply_patch):tool_input.command 是 patch 全文、沒有 file_path,解標頭(可多檔)。"""
@@ -100,36 +64,6 @@ def extract_path(payload: dict) -> str | None:
     """
     ps = extract_paths(payload)
     return ps[0] if ps else None
-
-
-def _is_excluded_path(file_path: str) -> bool:
-    """判斷路徑是否在排除清單(EXCLUDE_PATH_CONTAINS + EXCLUDE_FILENAMES)。"""
-    norm = file_path.replace("\\", "/")
-    # 確保路徑段比對加 leading slash 一致性
-    if not norm.startswith("/"):
-        norm_check = "/" + norm
-    else:
-        norm_check = norm
-    for seg in EXCLUDE_PATH_CONTAINS:
-        if seg in norm_check:
-            return True
-    p = Path(file_path)
-    if p.name in EXCLUDE_FILENAMES:
-        return True
-    return False
-
-
-def _shebang_is_code(abs_path: Path) -> bool:
-    """無副檔名檔靠首行 shebang 入樣(主session鏡頭利用率_計劃 前置修正①:scripts/lumos、git hooks 原本永不入樣)。
-    只讀前 128 bytes、包 try/except:二進位/不存在/讀不到 → False,現役 fail-open hook 不得因此炸。"""
-    try:
-        if not abs_path.is_file():
-            return False
-        with open(abs_path, "rb") as fh:
-            head = fh.read(128)
-    except OSError:
-        return False
-    return head.startswith(b"#!")   # 任何 shebang 都算(2026-09-05 四處同一條規則;之前這裡的清單跟另兩處都不一樣)
 
 
 def hook_decide(payload: dict, repo: str | None = None) -> str | None:
@@ -169,8 +103,8 @@ def hook_decide_paths(payload: dict, repo: str | None = None) -> tuple[list[str]
 
 
 def _ttl_marker_path(session_id: str, file_abs: str) -> Path:
-    """標記檔路徑: <tmpdir>/lumos-impact-<session_id>/<sha1[:16]>。"""
-    h = hashlib.sha1(file_abs.encode()).hexdigest()[:16]
+    """標記檔路徑: <tmpdir>/lumos-impact-<session_id>/<sha1[:16]>。同一支檔經捷徑或真路徑改到,是同一個標記。"""
+    h = hashlib.sha1(os.fsencode(os.path.realpath(file_abs))).hexdigest()[:16]      # 檔名不是 UTF-8 也要算得出來
     return Path(tempfile.gettempdir()) / f"lumos-impact-{session_id}" / h
 
 
@@ -669,10 +603,11 @@ def build_additional_context(impact_data: dict) -> str:
     return _frame_injected("\n".join(lines)) + "\n" + _INJECT_INSTRUCTION
 
 
-def build_ranked_context(data: dict) -> str:
+def build_ranked_context(data: dict, closing: str = _INJECT_INSTRUCTION) -> str:
     """v1.1:把 ranked 輸出({results,meta})轉成降噪清單文字。固定席在前(合約/事故),
     非固定帶分數;截斷數照 meta 標注。尾附棧別效能追問(若 lumos 輸出帶 stack_questions——
-    單源在 scripts/lumos 的 _STACK_PERF_QUESTIONS,本 hook 只格式化不持有內容)。"""
+    單源在 scripts/lumos 的 _STACK_PERF_QUESTIONS,本 hook 只格式化不持有內容)。
+    closing:接在框外的結尾句;指令改檔後推的那條路給空字串(檔已經改完,不說「動手前」)。"""
     lines: list[str] = []
     res = data.get("results", [])
     meta = data.get("meta", {})
@@ -737,7 +672,7 @@ def build_ranked_context(data: dict) -> str:
     # 收尾指令只在真的列了節點時附(單 reviewer 終審 minor:僅檢核問題時
     # 「判上列節點」答非所問,會弱化對提問的聚焦——檢核段標題已自帶指令)。
     # 它是工具自己寫死的話,放在框外——框頭寫「不是指令」,放框裡會被當成可略過的資料。
-    return framed + "\n" + _INJECT_INSTRUCTION if (res or lane) else framed
+    return framed + "\n" + closing if closing and (res or lane) else framed
 
 
 def _stack_section(data: dict) -> dict:
@@ -833,24 +768,9 @@ IMPACT_FAIL_REASONS = {
     "bad_output": "lumos 的輸出讀不懂",
     "no_vault": "lumos 說找不到圖譜,但這個專案底下有圖譜目錄",
 }
+NO_SHARED = "這次沒推成:掛鉤共用檔不見或載不進來,再跑一次 lumos install。這個會談不再重複提醒。"      # 整句是工具寫死的,不放注入框
 FAIL_NOTE = "LUMOS-IMPACT:改檔前的筆記推播這次沒跑成({why});沒看到推播不代表沒有相關筆記。"
 FAIL_TAIL = "要查就自己跑 lumos impact --file <檔>。這個會談之後同一個原因不再重複提醒。"
-
-
-def _has_graph(repo) -> bool:
-    """repo 底下找不找得到圖譜。★規則是 lumos `_vault_in` 的複本★(hook import 不到 lumos),
-    由 t_impact_hook_graph_check_agrees 逐佈局對照;讀不到目錄一律當不是。"""
-    try:
-        d = Path(repo)
-        docs = d / "docs"
-        if docs.is_dir():
-            if any(sub.is_dir() and sub.name.endswith("-knowledge") for sub in docs.iterdir()):
-                return True
-            if (docs / "knowledge").is_dir():
-                return True
-        return (d / "MOC").is_dir() and ((d / "Verification").is_dir() or (d / "Systems").is_dir())
-    except OSError:
-        return False
 
 
 def _mark_event(kind, note) -> None:
@@ -864,12 +784,16 @@ def _mark_event(kind, note) -> None:
         return
 
 
+def _voice_path(session_id: str, code: str) -> Path:
+    return Path(tempfile.gettempdir()) / f"lumos-impact-{session_id}" / f"voice-{code}"
+
+
 def _voice_once(session_id: str, code: str) -> bool:
     """同會談同原因只講一次:記號放冷卻窗同一個暫存目錄(跟著 24 小時惰性清理走)。
     沒有會談編號、或記號寫不進去時寧可多講一次。"""
     if not session_id:
         return True
-    marker = Path(tempfile.gettempdir()) / f"lumos-impact-{session_id}" / f"voice-{code}"
+    marker = _voice_path(session_id, code)
     try:
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.touch(exist_ok=False)   # 原子的「不存在才建」,已存在丟 FileExistsError
@@ -878,6 +802,12 @@ def _voice_once(session_id: str, code: str) -> bool:
         return False
     except OSError:
         return True
+
+
+def fail_reason(why: tuple) -> str:
+    """(原因代碼, 結束碼)→ 給人看的原因。"""
+    code, rc = why
+    return IMPACT_FAIL_REASONS[code].format(rc=int(rc) if isinstance(rc, int) else "?")
 
 
 def _fail_notes(fails: list, session_id: str) -> list[str]:
@@ -891,8 +821,7 @@ def _fail_notes(fails: list, session_id: str) -> list[str]:
             continue
         seen.add(code)
         if _voice_once(session_id, code):
-            why = IMPACT_FAIL_REASONS[code].format(rc=int(rc) if isinstance(rc, int) else "?")
-            notes.append(_frame_injected(FAIL_NOTE.format(why=why)) + "\n" + FAIL_TAIL)
+            notes.append(_frame_injected(FAIL_NOTE.format(why=fail_reason((code, rc)))) + "\n" + FAIL_TAIL)
     return notes
 
 
@@ -913,12 +842,23 @@ def main() -> int:
     # repo root: 優先 $CLAUDE_PROJECT_DIR,fallback payload cwd(同 check-graph-sync.py:348-355)
     # ★先算 repo 再 hook_decide★:無副檔名檔的 shebang 判定要用 repo 解相對路徑(前置修正①)
     repo = os.environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd", "")
+    session_id = str(payload.get("session_id") or "")
+    try:
+        from _hookshared import _harden_git_env
+        if not SHARED_OK:
+            raise ImportError("_hookshared.py 太舊")
+        _harden_git_env()      # 要在開任何子程序之前:之後的 git 與叫起來的 lumos(裝著舊版也一樣)都繼承
+        session_id = _who(payload)
+    except Exception as e:
+        _mark_event("error", f"掛鉤共用檔載不進來:{e}")
+        if repo and any(Path(repo).glob("docs/*-knowledge")) and _voice_once(session_id, "no_shared"):      # 判圖譜的正本也在共用檔裡,這時只能用最常見的擺法認
+            _emit_chunks([NO_SHARED])
+        return 0
     paths, overflow = hook_decide_paths(payload, repo=repo or None)
     if not paths:
         return 0  # 放行:非 code 或排除路徑
     if not repo:
         return 0  # fail-open
-    session_id = payload.get("session_id", "")
     lumos = _find_lumos_script()
     if lumos is None:
         # lumos 不在 PATH/repo 或不可信 → fail-open;圖譜專案裡講一聲
@@ -1006,7 +946,38 @@ def _run_one_by_one(items: list, repo: str, lumos: str, left, tmo, fails: list) 
             got.extend([_NOT_REACHED] * (len(items) - k))
             break
         got.append(_run_impact(_single_cmd(it, repo, lumos), json.dumps(it["payload"], ensure_ascii=False), tmo(), repo, fails))
+        if got[-1] is None and fails:
+            it["why"] = fails[-1]
     return got
+
+
+def notes_for_changed(repo: str, files: list, who: str, lumos: str, left, rows: set, old: bool = False):
+    """★給 command-notes-hook.py 借用★(借用的函式增減或改參數要加 NOTES_API):查一個工作區裡已經改完的幾支檔。不印、不寫冷卻與決策列記號。
+    files:[(絕對路徑, 這次新增的文字)];left():還剩幾秒;rows:這次已經挑過的決策列,會被加進去;old:已經知道 lumos 是舊版,直接一支一支查。
+    → (跟 files 等長的 [{ctx:可注入的文字, why:None 或 (原因代碼, 結束碼), reached:有沒有輪到, item:給 mark_sent 用}], lumos 是不是舊版)"""
+    items = [_claim_item({"tool_name": "Write", "tool_input": {"content": text}}, repo, path, who, mark=False) for path, text in files]
+    fails: list = []
+    got = None if old or len(items) == 1 else _run_impact_files(items, max(1.0, left()), repo, lumos, fails)
+    if got is None:
+        old = old or len(items) > 1
+        got = _run_one_by_one(items, repo, lumos, left, lambda: max(1.0, left()), fails)
+    out, stuck = [], False
+    for it, data in zip(items, got):
+        why = it.get("why")
+        if data is None and why is None and not stuck:      # 整批逾時或中途壞掉:lumos 照順序算完一支送一支,第一支沒收到的才是卡住的那支,後面的是沒輪到
+            stuck, why = True, fails[-1]
+        ok = data is not None and data is not _NOT_REACHED
+        out.append({"ctx": (_finish_item(it, data, who, mark=False, closing="", rows=rows) or "") if ok else "", "why": why, "reached": ok or why is not None, "item": it})
+    return out, old
+
+
+def mark_sent(results: list, who: str) -> None:
+    """真的印出去之後才寫冷卻與決策列記號(notes_for_changed 的結果)。"""
+    for r in results:
+        if who and not r["item"]["in_cooldown"]:
+            _ttl_mark(who, r["item"]["file"])
+        for code in r["item"].get("rows", ()):
+            _voice_once(who, code)
 
 
 def _emit_chunks(chunks: list[str]) -> None:
@@ -1017,7 +988,7 @@ def _emit_chunks(chunks: list[str]) -> None:
         # 每個 chunk 各自已經框過(builder 產物、多檔列名、失敗說明各自框),接起來就是多個框並排。
         # 不在這裡再包一層——會變框中框,邊界反而更難讀。
         "additionalContext": "\n\n".join(chunks),   # framed-upstream
-    }}, ensure_ascii=False))
+    }}, ensure_ascii=False).encode("utf-8", "replace").decode("utf-8"))      # 檔名不是 UTF-8 時那幾個字換成問號,不要整則印不出來
 
 
 def _ttl_min(repo: str) -> int:
@@ -1076,6 +1047,15 @@ def _run_impact(cmd: list, stdin_payload: str, timeout: float, repo: str, fails:
         return None
 
 
+def _impact_row(ln: bytes, file: str) -> dict:
+    """整批查的一行輸出;讀不懂或不是這支檔的 → {"rc": 0}(沒有 result,呼叫端當成輸出壞掉)。"""
+    try:
+        row = json.loads(ln.decode("utf-8"))
+    except (ValueError, RecursionError):
+        row = None
+    return row if isinstance(row, dict) and row.get("file") == file and isinstance(row.get("rc"), int) else {"rc": 0}
+
+
 def _run_impact_files(items: list, timeout: float, repo: str, lumos: str, fails: list) -> list | None:
     """一個 lumos 程序查 items 全部:回跟 items 等長的清單(查到的 JSON;沒收到、讀不懂、查失敗的是 None),沒跑成的(原因代碼, 結束碼)放進 fails。
     lumos 太舊、不認得 --files-stdin(離開碼 2 而且一行都沒印)→ 回 None,呼叫端改回一支一支查。
@@ -1088,6 +1068,8 @@ def _run_impact_files(items: list, timeout: float, repo: str, lumos: str, fails:
         rc, raw = result.returncode, result.stdout or b""
         if rc != 0 and any(ln.startswith(MISSING_OBJECTS.encode()) for ln in (result.stderr or b"").splitlines()):      # 分不出是哪幾支檔缺,整批都算沒查成(同單檔)
             fails.append(("missing", rc))
+            for it in items:
+                it["why"] = fails[-1]
             return [None] * len(items)
     except subprocess.TimeoutExpired as e:
         raw, why = e.stdout or b"", "timeout"
@@ -1098,14 +1080,11 @@ def _run_impact_files(items: list, timeout: float, repo: str, lumos: str, fails:
         return None
     got: list = []
     for it, ln in zip(items, lines):
-        try:
-            row = json.loads(ln.decode("utf-8"))
-        except (ValueError, RecursionError):
-            row = None
-        row = row if isinstance(row, dict) and row.get("file") == it["file"] and isinstance(row.get("rc"), int) else {"rc": 0}
+        row = _impact_row(ln, it["file"])
         ok = row["rc"] == 0 and isinstance(row.get("result"), dict)
         if not ok:
-            fails.append(("rc", row["rc"]) if row["rc"] else ("bad_output", None))
+            it["why"] = ("rc", row["rc"]) if row["rc"] else ("bad_output", None)
+            fails.append(it["why"])
         got.append(row["result"] if ok else None)
     if len(got) < len(items):
         if rc == 3:
@@ -1116,31 +1095,43 @@ def _run_impact_files(items: list, timeout: float, repo: str, lumos: str, fails:
     return got
 
 
-def _rows_to_voice(impact_data, session_id: str) -> list:
+def _voice_seen(session_id: str, code: str) -> bool:
+    """只看講過沒有、不寫記號(先挑好、印出去才寫的那條路用)。"""
+    return bool(session_id) and _voice_path(session_id, code).exists()
+
+
+def _rows_to_voice(impact_data, session_id: str, later: set | None = None) -> list:
     """lumos 回的 decision_rows 逐列問 _voice_once(會談, "row-<D-n>"),取前三列沒推過的;沒挑到的列下次還能推。
     標記落在冷卻窗同一個暫存目錄(lumos-impact-<會談>/voice-row-D-n),跟著既有的 24 小時惰性清理走。
     ★挑到就落標記,不等這次編輯成功★(代碼審 r1 通才席 F3,接受並寫明):PreToolUse 在工具執行前跑,鉤子看不到這次編輯
     後來被拒絕或 old_string 對不上;列文字這時已經進了模型的脈絡,重試同一處時再推一次只是重複。代價:編輯失敗後
-    同會談再碰同一列不再提醒(24 小時標記過期後才會)。"""
+    同會談再碰同一列不再提醒(24 小時標記過期後才會)。
+    later 給一個集合:這次先不寫記號,挑到的代碼放進去(同一次裡別支檔不再挑同一列),印出去之後由 mark_sent 寫。"""
     picked = []
     for r in (impact_data or {}).get("decision_rows") or []:
         if len(picked) >= 3:
             break
-        if isinstance(r, dict) and r.get("id") and _voice_once(session_id, "row-" + re.sub(r"[^A-Za-z0-9-]", "_", str(r["id"]))[:16]):
+        if not (isinstance(r, dict) and r.get("id")):
+            continue
+        code = "row-" + re.sub(r"[^A-Za-z0-9-]", "_", str(r["id"]))[:16]
+        if later is None and _voice_once(session_id, code):
+            picked.append(r)
+        elif later is not None and code not in later and not _voice_seen(session_id, code):
+            later.add(code)
             picked.append(r)
     return picked
 
 
-def _ranked_ctx(impact_data) -> str:
+def _ranked_ctx(impact_data, closing: str = _INJECT_INSTRUCTION) -> str:
     """可注入的文字;判空與 inject_ranked_context 同一條:results/stack_questions/lane/要印的決策列皆空 → 空字串(lane-only 也注入)。"""
     if not impact_data:
         return ""
     has = impact_data.get("results") or _stack_section(impact_data) or impact_data.get("lane") or impact_data.get("_rows_voice")
-    return build_ranked_context(impact_data) if has else ""
+    return build_ranked_context(impact_data, closing) if has else ""
 
 
-def _claim_item(payload: dict, repo: str, file_path: str, session_id: str) -> dict:
-    """查一支檔之前要定下來的事:絕對路徑、在不在冷卻窗(不在就當場認領)、這次的查詢內容。不開程序。"""
+def _claim_item(payload: dict, repo: str, file_path: str, session_id: str, mark: bool = True) -> dict:
+    """查一支檔之前要定下來的事:絕對路徑、在不在冷卻窗(不在就當場認領;mark=False 只判定、不寫)、這次的查詢內容。不開程序。"""
     # 絕對路徑:若 file_path 是相對路徑,補上 repo
     if not Path(file_path).is_absolute():
         file_path_abs = str(Path(repo) / file_path)
@@ -1151,7 +1142,7 @@ def _claim_item(payload: dict, repo: str, file_path: str, session_id: str) -> di
     if session_id:
         ttl_min = _ttl_min(repo)
         in_cooldown = not _ttl_should_inject(session_id, file_path_abs, ttl_sec=ttl_min * 60, mark=False)
-        ttl_token = _ttl_mark(session_id, file_path_abs) if not in_cooldown else None   # 判定後立刻寫(窗口同舊版);沒注入再用 token 撤
+        ttl_token = _ttl_mark(session_id, file_path_abs) if mark and not in_cooldown else None   # 判定後立刻寫(窗口同舊版);沒注入再用 token 撤
     else:
         in_cooldown = False
         ttl_token = None
@@ -1179,11 +1170,14 @@ def _single_cmd(item: dict, repo: str, lumos: str) -> list:
             *(["--incidents-only"] if item["in_cooldown"] else [])]
 
 
-def _finish_item(item: dict, impact_data, session_id: str) -> str | None:
-    """查完一支檔 → 可注入的文字(None=不注入)。沒有真的推出東西就撤掉自己寫的冷卻標記,下次改到還會查。"""
+def _finish_item(item: dict, impact_data, session_id: str, mark: bool = True, closing: str = _INJECT_INSTRUCTION, rows: set | None = None) -> str | None:
+    """查完一支檔 → 可注入的文字(None=不注入)。沒有真的推出東西就撤掉自己寫的冷卻標記,下次改到還會查。
+    mark=False:不寫任何記號,挑到的決策列代碼記在 item["rows"],由 mark_sent 在印出去之後寫;rows 是同一次裡已經挑過的。"""
     if impact_data:
-        impact_data["_rows_voice"] = _rows_to_voice(impact_data, session_id)
-    ctx = _ranked_ctx(impact_data)
+        had = set() if mark else set(rows or ())
+        impact_data["_rows_voice"] = _rows_to_voice(impact_data, session_id, None if mark else rows)
+        item["rows"] = [] if mark else sorted((rows or set()) - had)
+    ctx = _ranked_ctx(impact_data, closing)
     if not ctx.strip():
         # 沒注入(沒跑成、輸出空、零命中)一律撤冷卻標記:零注入不開冷卻窗(前置修正②);標記在判定當下已寫,這裡只撤
         if session_id and not item["in_cooldown"]:

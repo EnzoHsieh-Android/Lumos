@@ -1,0 +1,27 @@
+"""沒改檔的指令:修補前後的新掛鉤直接交替比,看多出來的時間是修補造成的還是機器變慢。
+用法:python3.14 r1-idle-ab.py.txt <修補前的 hooks 目錄> <修補後的 hooks 目錄> <工作區>
+每次=指令前加指令後;交替各 30 次,一半先跑前者。同時記處理器時間(比較不受別人搶機器影響)。開跑前負載要低於 10,最多等 100 分鐘。"""
+import json, os, resource, statistics, subprocess, sys, tempfile, time
+from pathlib import Path
+arms, repo = {"修補前": sys.argv[1], "修補後": sys.argv[2]}, str(Path(sys.argv[3]).resolve())
+end = time.time() + 6000
+while os.getloadavg()[0] >= 10 and time.time() < end: time.sleep(5)
+print(f"開始負載 {os.getloadavg()[0]:.1f}", flush=True)
+cpu = lambda: sum(resource.getrusage(resource.RUSAGE_CHILDREN)[:2])
+with tempfile.TemporaryDirectory(prefix="idle-ab-") as t:
+    n, got = 0, {k: [] for k in arms}
+    def once(w):
+        global n
+        n += 1; home = Path(t).resolve() / w; home.mkdir(exist_ok=True)
+        env = {"PATH": os.environ["PATH"], "HOME": str(home), "TMPDIR": str(home), "CLAUDE_PROJECT_DIR": repo, "LANG": "en_US.UTF-8"}
+        a, c = time.perf_counter(), cpu()
+        for ev in ("PreToolUse", "PostToolUse"):
+            r = subprocess.run([sys.executable, str(Path(arms[w]) / "command-notes-hook.py"), "--budget", "30"], input=json.dumps({"session_id": "ab", "cwd": repo, "hook_event_name": ev, "tool_name": "Bash", "tool_use_id": f"t{n}", "tool_input": {"command": "ls"}}).encode(), capture_output=True, env=env)
+            assert r.returncode == 0 and (not r.stdout or n <= 2), r
+        return time.perf_counter() - a, cpu() - c
+    for w in arms: once(w)      # 第一次要拍快照,不算
+    for i in range(30):
+        for w in (list(arms) if i < 15 else list(arms)[::-1]): got[w].append(once(w))
+for w, v in got.items():
+    s, c = zip(*v); print(f"{w}:{len(v)} 次,中位 {statistics.median(s):.3f} 秒,最快 {min(s):.3f},最慢 {max(s):.3f};處理器時間中位 {statistics.median(c):.3f} 秒")
+print(f"結束負載 {os.getloadavg()[0]:.1f}")

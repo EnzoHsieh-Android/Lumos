@@ -1,0 +1,187 @@
+"""逐條改壞兩支掛鉤,看考題抓不抓得到。每一條只換掉一小段、只跑列在後面的考題;原始碼不動(改的是暫存複本)。
+用法(在 repo 根):python3.14 governance/review-reports/指令改檔後推筆記/hook-mutations.py.txt [只跑名稱含這個字的]
+印「紅 N」=抓到;「★沒抓到★」=那一條要補考題或說明。同時最多跑 4 條。"""
+import concurrent.futures, os, shutil, subprocess, sys, tempfile
+from pathlib import Path
+
+SCRIPTS = Path("scripts").resolve()
+C, H, I, S = "_changedfiles.py", "command-notes-hook.py", "impact-hook.py", "_hookshared.py"
+M = [
+    # 名稱, 檔, 舊, 新, 考題(t_cmdpush_ 之後的名字)
+    ('指令前只看存檔在不在', H, 'return not st or (not st["shot"] and time.time() >= st["find_until"])', 'return not st', 'retaken_before_command'),
+    ('比對還沒成就先說恢復正常', H, '        got = self.cf.scan(st, root, self.sub, self.find_until())\n        st["find_fail"] = 0\n', '        self.tell_reshot(st, before=True) if st["reshot"] else None\n        got = self.cf.scan(st, root, self.sub, self.find_until())\n        st["find_fail"] = 0\n', 'failure_orders'),
+    ('拍成了不從頭算連續幾次', H, 'st.update(find_fail=0, reshot', 'st.update(reshot', 'failure_orders'),
+    ('快照用不了了還當有快照', H, 'st["shot"] = st["shot"] and e.kept', 'pass', 'retaken_before_command'),
+    ('停的期間指令前照拍', H, ' and time.time() >= st["find_until"]', '', 'retaken_before_command'),
+    ('搶不到鎖只看存檔在不在', H, 'bool((self.book.load(root) or {}).get("shot"))', 'bool(self.book.load(root))', 'promise_only_with_snapshot'),
+    ('指令前補拍的說成這條沒看到', H, 'self.tell_reshot(st, before=True)', 'self.tell_reshot(st)', 'retaken_before_command'),
+    ('載入時不設防護', C, '_harden_git_env()      # ★最外層、第一件事★:之後的 git 與叫起來的 lumos(裝著舊版也一樣)都繼承', 'pass', 'both_hooks_guarded'),
+    ('沒有快照也說會再看', H, '一次。" if kept else', '一次。" if True else', 'promise_only_with_snapshot'),
+    ('快照沒拍成不說補不到', H, '            e.kept = False', '            pass', 'promise_only_with_snapshot'),
+    ('搶不到鎖不看有沒有快照', H, 'self.again(bool((self.book.load(root) or {}).get("shot")))', 'self.again(True)', 'promise_only_with_snapshot'),
+    ('停完失敗次數不歸零', H, 'st.update(find_fail=0, find_until', 'st.update(find_until', 'failure_is_told_and_retried'),
+    ("讀之前又變太大不說", C, "skip or (new is None and not it[\"new\"])", "skip", "big_files"),
+    ("單份太大也讀", C, "if n > min(room, BIG_FILE):", "if n > room:", "big_files"),
+    ("新工作區查失敗說成會再看", H, "        except self.cf.FindFail as e:      # 快照已經是改完的樣子", "        except ZeroDivisionError as e:      # 快照已經是改完的樣子", "new_workspace_unseen"),
+    ("清存檔不管還有沒有待推", C, "if f != self.path(root) and not left:", "if f != self.path(root):", "parallel_commands"),
+    ("有待推的存檔永遠不清", C, "if t > time.time_ns() - 86400 * 10**9 else", "if True else", "parallel_commands"),
+    ("現在的內容不算進總量", C, "now = 0 if it[\"new\"] else next(", "now = 0 if True else next(", "big_files"),
+    ("接手時連活著的那條的話也搶", H, 'lost = [e for e in st["owed"] if time.time() > e["by"][1] or not self.cf.alive(e["by"][0])]', 'lost = list(st["owed"])', "killed_midway"),
+    ("印完把別條的話也清掉", H, 'st["owed"] = [e for e in st["owed"] if e["by"][0] != os.getpid()]', 'st["owed"] = []', "killed_midway"),
+    ("重拍時丟掉還沒推的", H, "st = old or self.cf.new_state(root)", "st = self.cf.new_state(root)", "broken_state"),
+    ("別人先刪掉的不算清掉", C, "f.unlink(missing_ok=True)", "f.unlink()", "parallel_commands"),
+    ("說成只有別的會談會改", H, "別的會談或代理的指令期間", "別的會談的指令期間", "subagent_own_cooldown"),
+    ("換行統一的指紋不算", C, 'return [raw] if b"\\r\\n" not in data else', "return [raw] if True else", "silent_when_unchanged"),
+    ("列檔不帶忽略規則", C, '"-o", "--exclude-standard", "-z", "--full-name", wait=False', '"-o", "-z", "--full-name", wait=False', "skip_ignored"),
+    ("刻意不取出的檔當成刪掉", C, "skip = {p for t, p in tracked if t == b\"S\"}", "skip = set()", "silent_when_unchanged"),
+    ("沒變也往下跑", C, "        return self.snap.keys() == self.old.keys()\n", "        return False\n", "idle_cost_bounded"),
+    ("關掉紀錄的專案當成沒提交", C, "            own = None\n        mine", "            own = []\n        mine", "any_way_of_writing silent_when_unchanged wording"),
+    ("切換帶進來的算成改了", C, "if self.own is None else (None, False)", 'if self.own is None else ("changed", False)', "silent_when_unchanged"),
+    ("合併另一邊帶進來的算成改了", C, "if self.others.get(p, set()) & set(got):", "if False:", "silent_when_unchanged"),
+    ("合併時分不出的照推", C, 'return "merged" if self.ops and', 'return "merged" if False and', "silent_when_unchanged any_way_of_writing"),
+    ("提交後切走看不出來", C, 'if b != "" and p not in self.cands and p not in self.gones:', "if False:", "any_way_of_writing"),
+    ("沒看完的記成看過", C, "            if p in self.cands and p not in self.done:", "            if False:", "many_files"),
+    ("看的當下才寫的不重讀", C, "        if v[0] >= t0 - 1_000_000_000 and v[1] <= BIG_FILE:", "        if False:", "idle_cost_bounded"),
+    ("基準往前不記時間沒變的檔", C, "            self.sig.setdefault(p, a)\n", "            pass\n", "silent_when_unchanged any_way_of_writing"),
+    ("新工作區不看時間", C, ">= since - SLACK_NS:\n            had.add(p)", ">= 0:\n            had.add(p)", "other_places"),
+    ("新工作區的舊提交也算", C, "(not since or (f[-2].isdigit() and int(f[-2]) >= since // 10**9 - 1))", "True", "other_places"),
+    ("編輯後不更新快照", H, "                        self.cf.after_edit(st, root, ps)\n", "                        pass\n", "after_edit_tool"),
+    ("新增的行沒跟舊版比", C, "if ln not in had)", "if True)", "any_way_of_writing failure_is_told_and_retried many_files wording"),
+    ("本機沒有的物件整批中止", C, 'env = {**os.environ, "GIT_NO_LAZY_FETCH": "1"} if no_fetch else None', "env = None", "failure_is_told_and_retried"),
+    ("舊版內容拿不到不說", C, "\"缺\" if new is None or old is None else \"\"", "\"\"", "failure_is_told_and_retried old_lumos_failure_told"),
+    ("過期不加次數", C, "                told += _strike(state, row)\n    if told", "                pass\n    if told", "killed_midway"),
+    ("程序不在了也等到期", C, "        return False\n    except OSError:\n        return True\n    return True", "        return True\n    except OSError:\n        return True\n    return True", "killed_midway"),
+    ("測試檔不排後面", C, "    low = p.lower()\n", "    return False\n    low = p.lower()\n", "many_files"),
+    ("待推沒有上限", C, "PENDING_MAX = 20 ", "PENDING_MAX = 2000 ", "many_files"),
+    ("存檔版本不看", C, 'st.get("v") == STATE_VERSION', "True", "broken_state"),
+    ("存檔的欄位不看", C, "st.keys() == new_state(root).keys()", "True", "broken_state"),
+    ("講過的話不記", C, "        return _claim_mark(self.dir, f\"{self.repo}.{self.who}.said-{code}\")", "        return True", "failure_is_told_and_retried old_lumos_failure_told codex_and_old_installs"),
+    ("過期的時段檔也讀", C, "f != self.spans_at and f.stat().st_mtime_ns >= since", "f != self.spans_at", "idle_cost_bounded two_sessions"),
+    ("別人的時段當成我的", C, 'return "shared" if now or before else "theirs"', 'return "this"', "two_sessions"),
+    ("兩邊都有的寫成別人的", C, 'return "shared" if now or before else "theirs"', 'return "theirs"', "two_sessions"),
+    ("整個新資料夾的時間不看", C, '"dir": _ctime(os.path.join(root, top)) if top else None', '"dir": None', "any_way_of_writing two_sessions"),
+    ("刪檔一律算這條指令", C, "        return \"theirs\" if t is not None and t < cur[\"t0\"] - SLACK_NS and one(t) == \"theirs\" else \"unsure\"", '        return "this"', "any_way_of_writing two_sessions wording"),
+    ("指令提到的工作區不看", C, "        if p in roots:\n            got.add(p)", "        if False:\n            got.add(p)", "other_places"),
+    ("別的 repo 也當同一個", C, 'return root == start or _sibling_worktree_root(os.path.join(root, "x"), start) is not None', "return True", "other_places"),
+    ("入口不擋清單外的 git", C, "    a = list(args)\n    while", "    return None\n    a = list(args)\n    while", "git_allowlist"),
+    ("入口准帶任何設定", C, 'a[:2] == ["-c", _NO_SPARSE_CHECK]', 'a[:1] == ["-c"]', "git_allowlist"),
+    ("收起來的檔被寫回來看不出來", C, '_git(at, "ls-files", "-t",', '_git(at, "-c", _NO_SPARSE_CHECK, "ls-files", "-t",', "any_way_of_writing"),
+    ("新掛鉤的原始碼多開一個 git status", H, "def _project(start: str):\n", "def _added():\n    import subprocess\n    subprocess.run(['git', 'status'])\n\n\ndef _project(start: str):\n", "git_allowlist"),
+    ("改檔前掛鉤的原始碼多開一個 git status", I, "\ndef notes_for_changed(", "\ndef _added():\n    subprocess.run(['git', 'status'])\n\n\ndef notes_for_changed(", "git_allowlist"),
+    ("找變動那支的原始碼多一個會跑轉換的旗標", C, "\ndef find_root(", "\ndef _added(r):\n    return _git(r, 'cat-file', '--textconv', 'HEAD:a')\n\n\ndef find_root(", "git_allowlist"),
+    ("認領太快到期", C, "CLAIM_SEC = 35.0", "CLAIM_SEC = 0.0", "parallel_commands"),
+    ("關掉的開關不看", H, 'if os.environ.get("LUMOS_COMMAND_NOTES") != "0":', "if True:", "off_switch"),
+    ("沒圖譜也照跑", H, 'proj.relative_to(p).as_posix()) if proj else None', 'proj.relative_to(p).as_posix()) if proj else (str(p), str(p), "")', "leaves_no_trace"),
+    ("事件名寫死", H, '_emit(self.payload["hook_event_name"], _compose(', '_emit("PreToolUse", _compose(', "wording"),
+    ("每條指令都記事件帳", H, "        if s.notes or s.fails:\n", "        if True:\n", "leaves_no_trace"),
+    ("背景指令回來就結束時段", H, 'if cur and not cur["bg"]:', "if cur:", "background_late_write"),
+    ("背景指令的工作區不續看", H, 'if s["bg"] and s["t1"] > now', "if False", "background_late_write"),
+    ("有待推的工作區不續看", H, "want += sorted(self.book.waiting) +", "want +=", "per_workspace_snapshot many_files other_places failure_is_told_and_retried"),
+    ("先記成送達再印", H, "        self.flush()\n        mod.mark_sent(", "        mod.mark_sent(", "wording many_files any_way_of_writing"),
+    ("連續沒查成不停", H, '                    if st["ask_fail"] >= 3:', "                    if False:", "old_lumos_falls_back"),
+    ("停的期間記不下的不說", H, 'st["lost"] = sorted({*st["lost"], *dropped})', "pass", "old_lumos_falls_back"),
+    ("連續看不到不停", H, 'elif st["find_fail"] >= 3:', "elif False:", "failure_is_told_and_retried"),
+    ("別的會談改的不列", H, 'self.say.names("另有這幾支在別的會談或代理的指令期間變了,沒推給你:",', 'str(', "two_sessions"),
+    ("沒快照的工作區一律重拍不推", H, "new = cur is not None and", "new = False and", "other_places"),
+    ("決策列放不下就丟", H, "            must.append(ln)\n", "            pass\n", "many_files"),
+    ("訊息不限長度", H, "CAP, CAP_CODEX = 9000, 2000", "CAP, CAP_CODEX = 900000, 900000", "many_files"),
+    ("一條查很多支", H, "ASK_FILES = 5 ", "ASK_FILES = 50 ", "many_files"),
+    ("拿不到鎖不說", H, '                self.say.lines.append("同一個會談的另一條', '                str("同一個會談的另一條', "parallel_commands"),
+    ("子代理共用主代理的冷卻", H, "Run(cf, payload, _who(payload), home", 'Run(cf, payload, str(payload["session_id"]), home', "subagent_own_cooldown"),
+    ("還沒推的不說排在後面", H, "        if more:\n", "        if False:\n", "many_files"),
+    ("編輯工具那支也查一次", H, "                        self.book.save(root, st)\n            return\n", "                        self.book.save(root, st)\n", "after_edit_tool"),
+    ("借用的那條路先寫冷卻", I, "repo, path, who, mark=False) for path", "repo, path, who) for path", "killed_midway"),
+    ("整批逾時全部算失敗", I, "why is None and not stuck:", "why is None:", "old_lumos_falls_back failure_is_told_and_retried"),
+    ("推完還叫人動手前先看", I, 'mark=False, closing="", rows=rows)', "mark=False, rows=rows)", "wording"),
+    ("印出去之後不寫冷卻", I, '            _ttl_mark(who, r["item"]["file"])', "            pass", "any_way_of_writing"),
+    ("編輯工具那條路分不出子代理", S, 'str(payload.get("session_id") or ""), payload.get("agent_id")', 'str(payload.get("session_id") or ""), None', "subagent_own_cooldown"),
+    # 代碼審第一輪之後加的判斷
+    ("做完的變基還當成做到一半", C, 'return got if "rebase-merge" in got or "rebase-apply" in got else [n for n in got if n != "REBASE_HEAD"]', "return got", "any_way_of_writing silent_when_unchanged"),
+    ("挑選不算自己的提交", C, '"cherry-pick:", ', "", "any_way_of_writing"),
+    ("撤銷不算自己的提交", C, '"revert:", ', "", "any_way_of_writing"),
+    ("套補丁不算自己的提交", C, '"am:", ', "", "any_way_of_writing"),
+    ("變基續行不算自己的提交", C, ', "rebase (continue)", "rebase -i (continue)")', ")", "any_way_of_writing"),
+    ("提交不見了不重拍", C, "            if r.returncode == 1:\n", "            if False:\n", "broken_state"),
+    ("只列名的不跟快照一起存", H, "        if self.say.owe:\n            st[", "        if False:\n            st[", "killed_midway"),
+    ("被砍的那條的話不接手", H, "        if lost:\n            st[\"owed\"]", "        if False:\n            st[\"owed\"]", "killed_midway"),
+    ("印完不清", H, 'st["owed"] = [e for e in st["owed"] if e["by"][0] != os.getpid()]', "pass", "killed_midway"),
+    ("還沒講的話不算有待推", C, 'on = bool(state["pending"] or state["owed"])', 'on = bool(state["pending"])', "parallel_commands"),
+    ("有沒有待推拿舊的比", C, "        self.reload()      # 同時跑", "        pass      # 同時跑", "parallel_commands"),
+    ("動作紀錄存原文", C, "    return hashlib.sha256(line).hexdigest()", '    return line.decode("utf-8", "replace")', "parallel_commands"),
+    ("存檔失敗留下暫存檔", C, "            tmp.unlink()\n", "            pass\n", "parallel_commands"),
+    ("候選用清單找", C, "self.cands, self.gones = set(self.cand), set(self.gone)", "self.cands, self.gones = self.cand, self.gone", "many_files"),
+    ("逐支看沒有自己的時間", C, "end = max(self.until, time.monotonic() + LOOK_SEC)", "end = self.until", "many_files"),
+    ("大檔也清時間", C, " and v[1] <= BIG_FILE:\n            v[0] = 0", ":\n            v[0] = 0", "big_files"),
+    ("沒有副檔名的大產物也講", C, "                if _is_code(p, _head(self.root, p)):\n", "                if True:\n", "big_files"),
+    ("編輯過的大檔不更新快照", C, "            state[\"files\"][p] = [s.st_ctime_ns, s.st_size, s.st_ino]\n            continue", "            continue", "big_files"),
+    ("取內容不看總量", C, "            if n > min(room, BIG_FILE):", "            if False:", "big_files"),
+    ("推的當下不看現檔大小", C, "    return data if len(data) <= BIG_FILE else None", "    return data", "big_files"),
+    ("沒有提交時一律當 sha1", C, 'return len(head) or (64 if', "return len(head) or (40 if", "any_way_of_writing"),
+    ("路徑有特殊字元的工作區不找", C, "    got = _odd_roots(command, cwd, roots)\n", "    got = set()\n", "other_places"),
+    ("名字只比開頭", C, 'r")(?=$|[\\s/;&|()<>,:])"', 'r")"', "other_places"),
+    ("幾個工作區共用一個時限", H, "        return min(self.deadline, time.monotonic() + FIND_SEC)", "        self._u = getattr(self, '_u', None) or min(self.deadline, time.monotonic() + FIND_SEC)\n        return self._u", "other_places"),
+    ("沒查成過的又排到最前", C, 'if how == "later" and not row["tries"]:', 'if how == "later":', "old_lumos_falls_back"),
+    ("舊版的旗標每個工作區都試", H, "        self.old_lumos = old\n", "", "old_lumos_falls_back"),
+    ("逾時記成出錯", C, 'raise (FindTimeout if late else FindFail)', "raise (FindFail)", "failure_is_told_and_retried other_places"),
+    ("查筆記逾時記成出錯", H, '"timeout" if why == mod.fail_reason(("timeout", None)) else "error"', '"error"', "failure_is_told_and_retried"),
+    ("存檔沒有總量上限", H, "        self.book.trim(root)\n", "", "parallel_commands"),
+    ("總量上限不留自己那份", C, "            if f != self.path(root) and not left:\n", "            if not left:\n", "parallel_commands"),
+    ("冷卻標記不認捷徑", I, "os.fsencode(os.path.realpath(file_abs))", "os.fsencode(file_abs)", "codex_and_old_installs"),
+]
+RUN = r'''
+import importlib.util, io, os, sys, contextlib, traceback
+from pathlib import Path
+scripts, hooks, names = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3].split()
+sys.argv = [str(scripts / "test_lumos.py")]
+for k in ("CLAUDECODE", "FORCE_COLOR", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"): os.environ.pop(k, None)
+sp = importlib.util.spec_from_file_location("tl", scripts / "test_lumos.py")
+t = importlib.util.module_from_spec(sp); sys.modules["tl"] = t; sp.loader.exec_module(t)
+t._CN_HOOKS = hooks
+def cf():
+    sys.path.insert(0, str(hooks))
+    s = importlib.util.spec_from_file_location("cn_cf", hooks / "_changedfiles.py")
+    m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+    return m
+t._cn_cf = cf
+red = []
+t.check = lambda n, ok, d="": red.append(n) if not ok else None
+for n in names:
+    try:
+        with contextlib.redirect_stdout(io.StringIO()): getattr(t, "t_cmdpush_" + n)()
+    except Exception as e: red.append(f"{n} 例外 {type(e).__name__}: {str(e)[:120]}")
+print(len(red), "|", (red or [""])[0][:150])
+'''
+
+
+def one(m):
+    name, f, old, new, tests = m
+    top = Path(tempfile.mkdtemp(prefix="cmdpush-mut-")).resolve()
+    try:
+        hooks = top / "hooks"
+        shutil.copytree(SCRIPTS / "hooks" / "claude", hooks, ignore=shutil.ignore_patterns("__pycache__"))
+        if f:
+            src = (hooks / f).read_text(encoding="utf-8")
+            if src.count(old) != 1:
+                return name, f"★換不上★ 出現 {src.count(old)} 次"
+            (hooks / f).write_text(src.replace(old, new), encoding="utf-8")
+        (top / "tmp").mkdir()
+        try:
+            r = subprocess.run([sys.executable, "-c", RUN, str(SCRIPTS), str(hooks), tests], capture_output=True, text=True, timeout=200, env={**os.environ, "TMPDIR": str(top / "tmp"), "PYTHONDONTWRITEBYTECODE": "1"})
+        except subprocess.TimeoutExpired:
+            return name, "紅(考題跑不完)"
+        out = r.stdout.strip().splitlines()[-1:] or [r.stderr[-300:]]
+        n = out[0].split(" ")[0]
+        return name, ("★沒抓到★" if n == "0" else f"紅 {out[0]}" if n.isdigit() else "★跑壞了★ " + out[0])
+    finally:
+        shutil.rmtree(top, ignore_errors=True)
+
+
+want = sys.argv[1] if len(sys.argv) > 1 else ""
+todo = [m for m in M if want in m[0]]
+if not want:
+    todo.insert(0, ("(對照)不改", "", "", "", "wording silent_when_unchanged two_sessions"))
+with concurrent.futures.ThreadPoolExecutor(4) as pool:
+    got = list(pool.map(one, todo))
+for name, res in got:
+    print(f"{name}:{res}")
+print(f"共 {len(got)} 條,抓到 {sum(r.startswith('紅') for _n, r in got)} 條")
