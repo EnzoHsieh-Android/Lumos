@@ -57,8 +57,10 @@ def record(repo_root, hook_name, kind, note="", hook_file=None):
     try:
         root = Path(repo_root)
         d = root / "governance" / "runtime"
-        d.mkdir(parents=True, exist_ok=True)
         f = d / "hook-events.jsonl"
+        if any(p.is_symlink() for p in (d.parent, d, f)):      # 只寫在這個專案自己的資料夾裡
+            return False
+        d.mkdir(parents=True, exist_ok=True)
         ev = {
             # ★不能用 time.strftime("%z")★(2026-09-08 r1 通才席 blocker,兩個版本實跑對照):
             # 它吐的偏移量沒有冒號(+0800),而讀側用 datetime.fromisoformat——
@@ -77,7 +79,7 @@ def record(repo_root, hook_name, kind, note="", hook_file=None):
         line = json.dumps(ev, ensure_ascii=False) + "\n"
         # 原子寫入:單行 append 在 POSIX 上小於 PIPE_BUF 是原子的;
         # 這裡再加一道上限修剪,修剪走暫存→改名(這個 repo 對共用檔的既有教訓)。
-        with open(f, "a", encoding="utf-8") as fh:
+        with open(os.open(f, os.O_CREAT | os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o666), "a", encoding="utf-8") as fh:
             fh.write(line)
         _clear_stale_trims(d)
         try:

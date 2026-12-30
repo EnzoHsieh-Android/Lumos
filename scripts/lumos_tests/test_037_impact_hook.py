@@ -744,6 +744,12 @@ def _codex_run(home, code):
                    capture_output=True, text=True)
 
 
+def _put_hooks(harness_home):
+    """把現在的掛鉤檔放進 <家目錄>/hooks:合併程式只註冊已經裝到的檔([[Systems/指令改檔偵測]])。"""
+    import shutil as _sh
+    _sh.copytree(Path(GRAPHCTL).resolve().parent / "hooks" / "claude", Path(harness_home) / "hooks", dirs_exist_ok=True, ignore=_sh.ignore_patterns("__pycache__"))
+
+
 def t_codex_merge_target():
     """合併器 --target codex:寫 ~/.codex/hooks.json、五支註冊、matcher 對照(apply_patch / SubagentStart)、
     命令列帶 --harness codex;--prune-only 只剪懸空;壞 JSON 回 1 不動檔。"""
@@ -751,6 +757,7 @@ def t_codex_merge_target():
     repo = Path(GRAPHCTL).resolve().parent.parent
     merge = repo / "scripts" / "merge-claude-settings.py"
     home = Path(tempfile.mkdtemp(prefix="gctl-cdx-merge-"))
+    _put_hooks(home / ".codex")
     env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
     r = _sp.run([sys.executable, str(merge), "--target", "codex"], env=env, capture_output=True, text=True)
     hj = home / ".codex" / "hooks.json"
@@ -770,6 +777,7 @@ def t_codex_merge_target():
     check("codex-merge: 沒有 Agent matcher(派工鏡頭改掛 SubagentStart)", not any(e.get("matcher") == "Agent" for e in pre) and any("dispatch-lens-hook.py" in h["command"] for e in d["hooks"].get("SubagentStart", []) for h in e["hooks"]), str(d["hooks"].keys()))
     check("codex-merge: 不碰 ~/.claude", not (home / ".claude").exists(), "")
     # prune-only:檔不在 → 剪;使用者自己的 hook 留
+    (home / ".codex" / "hooks" / "check-graph-sync.py").unlink()
     d["hooks"]["Stop"].append({"hooks": [{"type": "command", "command": "python3 /home/me/mine.py"}]})
     hj.write_text(_j.dumps(d), encoding="utf-8")
     _sp.run([sys.executable, str(merge), "--target", "codex", "--prune-only"], env=env, capture_output=True, text=True)
@@ -793,7 +801,8 @@ def t_codex_sync_global_tristate():
     # 2026-09-14 加記憶過期清掃成六支:它在 Codex 那一家也註冊(帶 --harness codex、進場就安靜退出),
     # 註冊表兩家共用一份、不另開例外——代碼審 r1 安裝席折入時裁的
     # 2026-11-06 收工寫法檢查多兩筆(送出提示記回合起點、收工檢查;Projects/Android寫法回合結束檢查與改檔前推列_計劃 S8:Codex 照對照表原樣兩筆)→ 八筆
-    check("codex-sync: hooks.json 八筆註冊", len([1 for arr in _j.loads((home / ".codex" / "hooks.json").read_text()).get("hooks", {}).values() for e in arr for h in e["hooks"]]) == 8, "")
+    # 2026-12-30 指令改檔後推筆記多兩筆(工具前、工具後;Codex 沒有「工具失敗後」)→ 十筆
+    check("codex-sync: hooks.json 十筆註冊", len([1 for arr in _j.loads((home / ".codex" / "hooks.json").read_text()).get("hooks", {}).values() for e in arr for h in e["hooks"]]) == 10, "")
     (home / ".codex" / "hooks.json").write_text("{ broken", encoding="utf-8")
     r = _codex_run(home, "print(m._sync_global_hooks(repo,'codex'))")
     check("codex-sync: hooks.json 壞 → merge-failed(不是 ok)", r.stdout.strip().endswith("merge-failed"), r.stdout[-200:])
@@ -942,6 +951,7 @@ def t_codex_r1_fixes():
     merge = repo / "scripts" / "merge-claude-settings.py"
     # ① CODEX_HOME
     home = Path(tempfile.mkdtemp(prefix="gctl-cdx-ch-")); ch = Path(tempfile.mkdtemp(prefix="gctl-cdx-chome-"))
+    _put_hooks(ch)
     env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), CODEX_HOME=str(ch))
     r = _sp.run([sys.executable, str(merge), "--target", "codex"], env=env, capture_output=True, text=True)
     check("codex-r1①: 合併器尊重 CODEX_HOME(hooks.json 寫在那裡、不寫 ~/.codex)", (ch / "hooks.json").exists() and not (home / ".codex").exists(), r.stderr[-200:])
@@ -1679,7 +1689,7 @@ def t_bypass_ask_registered():
     import subprocess as _sp, sys as _sys, json as _j, tempfile as _tf, os as _os, shutil as _sh
     home = Path(_tf.mkdtemp(prefix="gctl-bypass-home-"))
     try:
-        (home / ".claude").mkdir()
+        _put_hooks(home / ".claude")
         env = dict(_os.environ, HOME=str(home), USERPROFILE=str(home))
         merge = str(Path(GRAPHCTL).resolve().parent / "merge-claude-settings.py")
         _sp.run([_sys.executable, merge], env=env, capture_output=True, text=True, timeout=60)
@@ -1689,7 +1699,7 @@ def t_bypass_ask_registered():
         check("繞閘問人 S5:PreToolUse 有 matcher Bash 指向 bypass-ask-hook.py、逾時 5 秒",
               len(hit) == 1 and hit[0][1].get("timeout") == 5, pre)
         # Codex 為目標:Codex 的 Bash 前事件回覆形狀不同,這條不得原樣寫過去
-        (home / ".codex").mkdir()
+        _put_hooks(home / ".codex")
         rc = _sp.run([_sys.executable, merge, "--target", "codex"], env=dict(env, CODEX_HOME=str(home / ".codex")),
                      capture_output=True, text=True, timeout=60)
         cj = home / ".codex" / "hooks.json"

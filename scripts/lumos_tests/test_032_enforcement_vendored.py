@@ -1143,10 +1143,11 @@ def t_enforcement_summary_excludes_unknown():
     # 一律 unknown(不適用,不是壞;入口 hook 才不會對沒裝 Codex 的機器每 session 唸)
     codex_layers = ["agents-md", "codex-agent", "codex-cli", "codex-sessionstart-ci-status-hook", "codex-subagentstart-dispatch-lens-hook", "codex-session-entry-hook",
                     "codex-stop-graph-sync-hook", "codex-pretooluse-impact-hook", "codex-skills",
-                    "codex-stop-lint-hook"]   # 2026-11-06 收工寫法檢查(Projects/Android寫法回合結束檢查與改檔前推列_計劃 S8)
+                    "codex-stop-lint-hook",   # 2026-11-06 收工寫法檢查(Projects/Android寫法回合結束檢查與改檔前推列_計劃 S8)
+                    "codex-posttooluse-command-notes-hook"]   # 2026-12-30 指令改檔後推筆記
     # 2026-10-05 Lumos事件帳:fixture 沒有事件帳資料夾 → claude-event-ledger 也是 unknown(沒裝外掛不算壞)
-    check("enforcement: unknown 恰=vendored+遠端+Codex 不適用八列+事件帳", unknown_layers == sorted(["required-status-check", "vendored-cli", "claude-event-ledger"] + codex_layers), str(unknown_layers))
-    check("enforcement: n_unknown 恰 13(11-06 加 codex-stop-lint-hook)", n_unknown == 13, f"{n_unknown}")
+    check("enforcement: unknown 恰=vendored+遠端+Codex 不適用各列+事件帳", unknown_layers == sorted(["required-status-check", "vendored-cli", "claude-event-ledger"] + codex_layers), str(unknown_layers))
+    check("enforcement: n_unknown 恰 14(11-06 加 codex-stop-lint-hook;12-30 加指令改檔後推筆記)", n_unknown == 14, f"{n_unknown}")
     check("enforcement: 四 hook+pre-commit+pre-push+python+ci 共 8 active", n_active == 8, f"active={n_active} rows={[(r['layer'],r['status']) for r in rows]}")
     check("enforcement: total = 非unknown列數", n_total == len(rows) - n_unknown, f"total={n_total} rows={len(rows)}")
 
@@ -1158,4 +1159,4 @@ def t_enforcement_never_raises_on_missing():
     rows = m.enforcement_status(root=bad, home=bad)
     # r1 審:別留 >=8 的鬆口,釘死列數(5 hook+pre-commit+pre-push+python+vendored+ci+anchor+required = 12;2026-09-03 加 dispatch-lens;
     # 2026-09-04 Codex完全支援 S0 加 9 列:codex-hook×5+codex-cli+claude-skills+codex-skills+agents-md = 21)
-    check("enforcement: 缺目錄不炸、回恰 28 列(d6 加 codex-agent;09-14 加記憶過期清掃;10-05 加 claude-event-ledger;10-14 加繞閘問人;11-06 加收工寫法檢查兩家各一列;12-11 加部署後驗收)", isinstance(rows, list) and len(rows) == 28, f"{len(rows)}: {[r['layer'] for r in rows]}")
+    check("enforcement: 缺目錄不炸、回恰 30 列(d6 加 codex-agent;09-14 加記憶過期清掃;10-05 加 claude-event-ledger;10-14 加繞閘問人;11-06 加收工寫法檢查兩家各一列;12-11 加部署後驗收;12-30 加指令改檔後推筆記兩家各一列)", isinstance(rows, list) and len(rows) == 30, f"{len(rows)}: {[r['layer'] for r in rows]}")

@@ -1,0 +1,30 @@
+# 大量提交、大檔、沒改檔的成本;照考題的臨時專案做。用法:scale.py <hooks 目錄> <支數>
+import json,os,subprocess,sys,tempfile,time,shutil,resource
+from pathlib import Path
+hooks,n=Path(sys.argv[1]),int(sys.argv[2])
+top=Path(tempfile.mkdtemp(prefix="gctl-scale-")).resolve(); repo=top/"r"; home=top/"h"; tmp=top/"t"
+for d in (repo,home,tmp): d.mkdir()
+G="git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false"
+sh=lambda c: subprocess.run(["/bin/sh","-c",c],cwd=repo,check=True,capture_output=True)
+(repo/"docs/x-knowledge").mkdir(parents=True); (repo/"docs/x-knowledge/a.md").write_text("a")
+for i in range(n):
+    p=repo/f"d{i%500}"/f"f{i}.py"; p.parent.mkdir(exist_ok=True); p.write_text("x\n")
+def hook(ev,tid):
+    t=time.monotonic()
+    p=subprocess.Popen([sys.executable,str(hooks/"command-notes-hook.py"),"--budget","30"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,env={"PATH":os.environ["PATH"],"HOME":str(home),"TMPDIR":str(tmp),"CLAUDE_PROJECT_DIR":str(repo),"LANG":"en_US.UTF-8"})
+    p.stdin.write(json.dumps({"hook_event_name":ev,"tool_name":"Bash","session_id":"s","cwd":str(repo),"tool_use_id":tid,"tool_input":{"command":"x"}}).encode()); p.stdin.close()
+    o=p.stdout.read(); _,_,ru=os.wait4(p.pid,0)
+    return round(time.monotonic()-t,2), round(ru.ru_maxrss/1e6), (json.loads(o)["hookSpecificOutput"]["additionalContext"][-160:] if o else "")
+try:
+    sh(f"git init -q -b main; git add -A; {G} commit -qm a"); time.sleep(1.1)
+    print("負載",os.getloadavg()[0],"| 拍快照",hook("PreToolUse","0")); hook("PostToolUse","0")
+    hook("PreToolUse","1")
+    for i in range(n):
+        with open(repo/f"d{i%500}"/f"f{i}.py","a") as f: f.write("y\n")
+    sh(f"{G} commit -qam b")
+    print("改",n,"支並提交",hook("PostToolUse","1"))
+    for i in range(6): print(" 接著沒改檔",hook("PostToolUse",str(i+2)))
+    sz=[f.stat().st_size for f in (home/".cache/lumos/command-notes").glob("*.json")]; print("存檔大小 MB",[round(x/1e6,2) for x in sz])
+    big=repo/"dump.sql"; big.write_text("insert into t values (1,2,3);\n"*3_000_000); sh(f"git add -A; {G} commit -qm big"); time.sleep(1.1); hook("PostToolUse","20"); hook("PostToolUse","21"); hook("PreToolUse","22")
+    big.write_text("select 1;\n"); print("90MB 的檔改寫成一行(秒,尖峰MB)",hook("PostToolUse","22"))
+finally: shutil.rmtree(top)

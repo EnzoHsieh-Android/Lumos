@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-06-26
-updated: 2026-12-28
+updated: 2026-12-31
 self_audit: sonnet/2026-08-21
 about_code_stamp: batch-2026-08-23/2026-08-23/de8e7c27fa36
 responsibility: 負責 lumos 的安裝、更新、初始化與拆除(install、uninstall、update、bootstrap、init、deinit、teardown)以及把工具檔複製進消費專案,連同安裝入口腳本;不負責掛鉤本身的檢查邏輯、也不負責找 3.14 的做法(那是 Systems/python直譯器選擇)
@@ -15,7 +15,7 @@ summary: |-
   WHY:update --dry-run 用目前的工具來源預覽、不拉來源、不寫任何檔,結尾教人帶 --source 與 --no-pull 套用同一份 [出處:[[Projects/update預覽規範檔變更_計劃]]] [因:rtb 規定規範檔改動要先經使用者同意;預覽若先拉來源,會跑拉之前載入的舊程式算、且換掉全機共用工具] [不選:預覽時拉來源再算;每次 update 停下來問] [test:t_update_dry_run_writes_nothing]
   WHY:lumos 主程式入口 `main()` 開頭(第一句先洗 PATH,接著)統一清 git 環境——強制設 `GIT_NO_REPLACE_OBJECTS=1`、`GIT_GRAFT_FILE` 指到不存在的路徑、拿掉 `GIT_DIFF_OPTS` 與 `GIT_EXTERNAL_DIFF`,lumos 自己叫的 git 都繼承(例外兩種:產審查材料的隔離環境在自己的空專案裡跑,外面的 GIT_ 設定只留替代物件庫的位置,見 [[Systems/審過的內容]];讀寫帳的 git 呼叫會拿掉繼承來的整組,免得問到掛鉤那個 repo,連這兩項防護也一起拿掉),使用者的指令不吃(見代價那格);範圍外:`GIT_DIR`/`GIT_WORK_TREE` 不清——git 跑掛鉤時本來就設它們,而且同一組設定也讓真正的推送推到那個假 repo,本機清了也擋不住(CI 那一步在乾淨環境重算、只印不擋,不是補驗)。 [出處:governance/review-reports/code-回頭重讀指紋/r3-資安-sonnet.md(替身物件)、r4-資安-sonnet.md(grafts、GIT_DIFF_OPTS)] [因:替身物件與 grafts 讓讀起點版本、檔名清單的閘看到假歷史,`GIT_DIFF_OPTS=-u0` 蓋掉明寫的 `-U3`、改動前後文不進指紋;一處統一比各閘各補旗標穩,新加的 git 呼叫也不會漏;★強制設值與直接拿掉、不能改成 setdefault★——setdefault 會讓使用者殼裡設的 0、grafts 路徑、差異選項蓋過防護;`GIT_GRAFT_FILE` 指 /dev/null 本身 git 2.39 會印棄用提示,指不存在的路徑 grafts 不生效也不印] [不選:只在 `_note_reread_git` 與 `_lens_git_dl` 加旗標(漏掉其他閘與以後新加的呼叫);`env -i` 式乾淨環境(連 HOME、PATH 與使用者的 git 設定一起丟,其他閘要讀)] [代價:新開一個子行程要先想它是誰的指令——使用者的測試、建置、檢查命令與專案掛鉤要還原成他自己的環境(_git_user_env、_git_hook_env;專案掛鉤還原後仍照留「不看替身、不看嫁接歷史」兩項,推翻紀錄見本篇 d8);沒表態的由 t_git_entry_env_source_guard 擋] [test:t_reread_fp_ignores_replace_refs,t_reread_fp_ignores_grafts,t_reread_fp_ignores_diff_opts,t_reread_fp_children_see_their_own_external_diff]
   WHY:紀律範本〈寫筆記時〉改成格子寫法(前綴、核心一句、[鍵:值]),只放表與一個例子,細節搬進 skill 的 reference.md〈格子的細節〉 [出處:2026-10-01 [[Projects/筆記格子寫法與過期檢查_計劃]] 第 0 步] [因:範本每回合注入每個專案,已超過瘦身提醒門檻,細節放範本只會再長] [test:t_slots_single_table]
-  WHY:Bash 工具前的繞閘問人掛鉤只註冊給 Claude,轉 Codex 註冊表時跳過 matcher 為 Bash 的那條;掛鉤檔進安裝名單、防護狀態列、工具自裝檔與錨點名單 [出處:[[Projects/代理繞閘字樣問人_計劃]]] [因:Codex 的 Bash 前事件回覆形狀不同,原樣寫過去會收到看不懂的 ask;漏進安裝名單的話檔不會被複製、註冊會被當懸空剪掉] [不選:Codex 也照註冊] [test:t_bypass_ask_registered]
+  WHY:Bash 工具前的繞閘問人掛鉤只註冊給 Claude,轉 Codex 註冊表時按檔名跳過那支(同樣掛在 Bash 上的別支照常註冊);掛鉤檔進安裝名單、防護狀態列、工具自裝檔與錨點名單 [出處:[[Projects/代理繞閘字樣問人_計劃]]] [因:Codex 的 Bash 前事件回覆形狀不同,原樣寫過去會收到看不懂的 ask;漏進安裝名單的話檔不會被複製、註冊會被當懸空剪掉] [不選:Codex 也照註冊] [test:t_bypass_ask_registered]
   KEY:[2026-08-05]來源 repo 自身的 reinject 路徑補齊——update 在來源 repo 改走 reinject-only(原:ERROR 拒跑);init 既有 vault 的來源-repo 分支照樣刷 CLAUDE.md 紀律區塊(原:「跳過 vendor/hooks」連 reinject 一起跳,範本更新後來源 repo 自己永不刷新,2026-08-04 實戰缺口) [test:t_source_repo_reinject_path]
   FLOW:機器層一次裝(bootstrap=clone Lumos源→install全域lumos+user-scope skills→repo hooks｜或單獨 install/uninstall)→專案層每repo(init 建vault+vendor工具組+裝閘｜update 刷新vendored｜deinit 對稱反安裝)
   KEY:兩層分工——機器層(install/uninstall)只動 ~/.local/bin、~/.local/share/lumos(入口檔)、~/.cache/lumos/build(編好的主程式,解除安裝時刪)+ ~/.claude 與 Codex 的對應位置(user-scope skills、hooks);★bootstrap 跨兩層(2026-08-21 程式碼實證):機器層之外 step3 會動當前 repo 的 core.hooksPath/vault/CLAUDE.md(見下行分流)★;專案層(init/update/deinit)只動本 repo(docs/<slug>-knowledge、scripts/ vendored、CLAUDE.md 注入、core.hooksPath)
@@ -68,6 +68,8 @@ summary: |-
   WHY:全新安裝不放測試總檔;更新時專案有就換新、沒有就不補;名字留在安裝、拆除與防竄改名單 [出處:[[Projects/開新專案一次帶齊檢查_計劃]] 2026-12-25 協調者代裁,待主人複核;翻掉 2026-08-02 [[Issues/vendored測試套件在消費端假紅]] 的「不停止安裝」與 2026-12-24 [[Projects/拆測試總檔_計劃]] S6 對全新專案的部分] [因:它佔第一次推送秘密掃描的大半時間,超過時間上限就擋住首推,而消費專案平常不跑它;「工具有沒有壞」改由安裝指紋逐檔比加內附健檢每次推送真的跑] [不選:放寬掃描時間上限;掃描略過工具檔] [代價:新專案不能在本機跑整套工具測試,指紋對得上不代表安裝來源本身沒壞] [test:t_newproj_suite_not_shipped_fresh]
   WHY:初始化結尾先查證掛鉤真的接上才說已裝,沒成就說原因並印補救指令 [出處:[[Projects/開新專案一次帶齊檢查_計劃]] 範圍 7] [因:來源找不到或資料夾不是 git 專案時,中間印略過、結尾照說已裝,人會以為有檢查在跑] [不選:改離開碼(圖譜照樣建好了,會弄壞既有腳本)] [test:t_init_says_when_hooks_not_installed]
   WHY:拆除時點名還在叫專案內 lumos 的雲端檢查檔,不代刪 [出處:[[Projects/開新專案一次帶齊檢查_計劃]] 範圍 8] [因:拆完那幾步一定失敗;但那支檔裡也有專案自己的建置步驟] [不選:代刪或代改] [test:t_newproj_deinit_names_ci]
+  WHY:合併設定的那支只註冊家目錄裡已經有的掛鉤檔,缺的講還沒裝到、再跑一次安裝 [出處:[[Projects/指令改檔後推筆記_計劃]]] [因:舊版更新程式會用新版的合併腳本、卻照舊清單複製檔案;註冊了不存在的檔,Python 找不到腳本回 2,之後每條指令與編輯都被擋] [代價:在空的家目錄單獨跑合併腳本不會註冊任何東西] [test:t_cmdpush_codex_and_old_installs]
+  PITFALL:安裝時把合併器的輸出接管線,非 UTF-8 的 Windows 會整支失敗、或認不得「要重新信任」那一行 [出處:governance/review-reports/code-指令改檔後推筆記/r1-intake.md] [根因:接了管線的 Python 子程序改用系統碼頁編碼,直接印到主控台時沒有這個問題] [觸發:把會印中文的 Python 子程序的輸出接起來讀] [修法:會印中文的那支自己在入口固定輸出編碼] [不適用:測試抓到真 bug 時不可以改測試的預期值] [test:t_cmdpush_codex_and_old_installs]
 decisions:
   - content: 機器層 vs 專案層二分:install/uninstall/bootstrap 動機器共用項(~/.local/bin 全域 lumos、~/.claude skills+hooks);init/update/deinit 只動本 repo
     id: d1

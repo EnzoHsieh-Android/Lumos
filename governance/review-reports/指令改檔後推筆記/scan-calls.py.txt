@@ -1,0 +1,60 @@
+"""掃近 7 天對話紀錄:每次命令列/編輯工具呼叫改了哪些程式檔(句型估計),以及有沒有收到推筆記。輸出到第一個參數指的檔(含指令原文,不要提交),供 real-replay.py.txt 重放。"""
+import json,glob,os,re,sys,time,collections
+from multiprocessing import Pool
+P=os.path.expanduser('~/.claude/projects/'); OUT=sys.argv[1] if len(sys.argv)>1 else ''
+CUT=time.mktime(time.strptime('2026-12-28 17:30','%Y-%m-%d %H:%M')); DAYS=7
+ROOT=re.escape(os.path.expanduser("~"))+r"/orca/workspaces/lumos-toolchain/[\w.-]+/"
+EXT=r"\.(?:py|sh|ts|js|kt|kts|cs|java|swift|sql|vue|tsx|jsx)"
+S=r"(?:(?:"+ROOT+r")?(?:scripts|skills|tools|mods|\.github)/[\w./-]+"+EXT+r"|(?:"+ROOT+r")?scripts/(?:lumos|hooks/[\w-]+))"
+Q=r"['\"]?"
+VAR=re.compile(r"\b(\w+)\s*=\s*(?:pathlib\.)?(?:Path\()?['\"]?("+S+r")(?![\w/.-])")
+DIR=[re.compile(x) for x in (
+ r"(?:open\(\s*|Path\(\s*)['\"]("+S+r")['\"]\s*(?:,\s*['\"][wa]|\)\.write_(?:text|bytes))",
+ r"(?:sed\s+-i|perl\s+-\w*i\w*)[^\n;|]*?\s"+Q+"("+S+r")(?![\w/.-])",
+ r">>?\s*"+Q+"("+S+r")(?![\w/.-])", r"\btee\s+(?:-a\s+)?"+Q+"("+S+r")(?![\w/.-])",
+ r"\b(?:cp|mv)\s+[^\n;|&]*\s"+Q+"("+S+r")"+Q+r"\s*(?:$|[;&|\n])", r"\bgit\s+mv\s+[^\n;|&]*\s("+S+r")\b", r"\b(?:git\s+)?rm\s+[^\n;|&]*?("+S+r")(?![\w/.-])")]
+def strict(c):
+  if re.search(r'\bcd\s+["\']?(/private)?/tmp',c): return set()
+  o=set()
+  for r in DIR: o|={m.group(1) for m in r.finditer(c)}
+  for m in VAR.finditer(c):
+    v=re.escape(m.group(1))
+    if re.search(r"open\(\s*"+v+r"\s*,\s*['\"][wa]|\b"+v+r"\.write_(?:text|bytes)|Path\("+v+r"\)\.write_|(?:sed -i|>>?)[^\n]*\$\{?"+v,c): o.add(m.group(2))
+  return o
+def norm(p): return re.sub('^'+ROOT,'',p)
+def one(f):
+  if os.path.getmtime(f)<CUT-DAYS*86400: return []
+  calls=[];ctx=set();n=0;done=set()
+  for l in open(f,errors='replace'):
+    if '"tool_use"' not in l and 'PreToolUse' not in l and 'PostToolUse' not in l: continue
+    try:d=json.loads(l)
+    except ValueError: continue
+    a=d.get('attachment') or {}
+    if a.get('type')=='hook_additional_context' and str(a.get('hookName','')).split(':')[-1] in('Edit','Write','MultiEdit','Bash') and 'Systems/' in json.dumps(a,ensure_ascii=False): ctx.add(a.get('toolUseID'))
+    m=(d.get('message') or {}).get('content')
+    if not isinstance(m,list): continue
+    ts=d.get('timestamp','')
+    if not ts or not (CUT-DAYS*86400<=time.mktime(time.strptime(ts[:19],'%Y-%m-%dT%H:%M:%S'))+8*3600<=CUT): continue
+    for b in m:
+      if b.get('type')!='tool_use' or b['id'] in done: continue   # 同一個呼叫在紀錄裡可能寫兩次
+      done.add(b['id'])
+      i=b.get('input') or {}
+      if b['name'] in('Edit','Write','MultiEdit'):
+        fp=i.get('file_path','')
+        if re.fullmatch(S,fp): calls.append(['edit',b['id'],ts,[norm(fp)],False,'',d.get('cwd',''),[fp]])
+      elif b['name']=='Bash':
+        n+=1;x=strict(i.get('command',''))
+        if x: calls.append(['bash',b['id'],ts,sorted({norm(p) for p in x}),bool(re.search(r'\bgit\b[^\n;|&]*\bcommit\b',i.get('command',''))),i['command'],d.get('cwd',''),sorted(x)])
+  return [dict(s=f[len(P):],sub='/subagents/' in f,kind=k,ts=t,files=fs,commit=c,pushed=i in ctx,cmd=q,cwd=w,raw=x) for k,i,t,fs,c,q,w,x in calls]+([dict(s=f[len(P):],sub='/subagents/' in f,kind='count',n=n)] if n else [])
+if __name__=='__main__':
+  fs=glob.glob(P+'*orca-workspaces-lumos-toolchain*/**/*.jsonl',recursive=True)
+  with Pool(4) as p: rows=[r for x in p.imap_unordered(one,fs,16) for r in x]
+  with open(OUT,'w') as o: o.writelines(json.dumps(r,ensure_ascii=False)+'\n' for r in rows)
+  for sub in (False,True):
+    R=[r for r in rows if r['sub']==sub];C=[r for r in R if r['kind']!='count']
+    firsts=[];seen=set()
+    for r in sorted(C,key=lambda r:r['ts']):
+      new=[f for f in r['files'] if (r['s'],f) not in seen]; seen|={(r['s'],f) for f in r['files']}
+      if new: firsts.append(r)
+    k=collections.Counter(r['kind'] for r in C);pu=collections.Counter(r['kind'] for r in C if r['pushed'])
+    print('子代理' if sub else '主代理','會談',len({r['s'] for r in R}),'命令列總呼叫',sum(r.get('n',0) for r in R),'改程式',dict(k),'有推',dict(pu),'｜會談首次改到某檔的(會談,檔)對',len(seen),'對應呼叫',len(firsts),collections.Counter(r['kind'] for r in firsts),'其中有推',sum(r['pushed'] for r in firsts),'同一條就提交',sum(r['commit'] for r in firsts))

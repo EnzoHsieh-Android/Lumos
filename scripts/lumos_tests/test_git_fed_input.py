@@ -18,7 +18,8 @@ from pathlib import Path
 
 _GFI_FILES = ("lumos", "leak_scan_guard.py", "suite_split.py", "hooks/claude/_hookshared.py", "hooks/claude/_hookevent.py", "hooks/claude/impact-hook.py",
               "hooks/claude/check-graph-sync.py", "hooks/claude/stop-lint-hook.py", "hooks/claude/memory-sweep.py", "hooks/claude/dispatch-lens-hook.py",
-              "hooks/claude/lumos-entry-hook.py", "hooks/claude/ci-status-hook.py", "hooks/claude/deploy-verify-hook.py", "hooks/claude/bypass-ask-hook.py")
+              "hooks/claude/lumos-entry-hook.py", "hooks/claude/ci-status-hook.py", "hooks/claude/deploy-verify-hook.py", "hooks/claude/bypass-ask-hook.py",
+              "hooks/claude/command-notes-hook.py", "hooks/claude/_changedfiles.py")
 
 
 @contextlib.contextmanager

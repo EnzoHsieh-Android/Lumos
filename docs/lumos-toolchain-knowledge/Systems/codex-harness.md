@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-09-05
-updated: 2026-12-11
+updated: 2026-12-30
 responsibility: 負責 lumos 的防護怎麼接到 Claude 與 Codex 兩家 CLI 上:進場提醒、改檔前推波及、派審查員附鏡頭、收工點名這四個時點的 hook 腳本,以及情境探針這支量「AI 有沒有自己去查脈絡」的儀器;不負責這些 hook 推出來的內容對不對(那是各機制自己的節點),也不負責 lumos 本體的讀寫語意
 self_audit: gpt-5.6-sol/2026-10-08
 aliases: []
@@ -48,6 +48,9 @@ summary: |-
   REVISIT:2027-02-09 處理用量帳新建時交易在提交前失敗會留下空帳檔、之後每次都判「版本或結構不可判」的整族問題(鎖後才讀到壞時鐘、建表時磁碟滿都會):提交前失敗且帳是這次新建的就刪掉空檔,補先紅後綠測試
   PITFALL:開場提醒掛鉤取 git 根原本用 strip,目錄名以換行或空白結尾的 repo 算出旁邊不存在的根、提醒靜默略過 [出處:[[Issues/取git路徑去尾寫法剩餘不一致]]] [根因:掛鉤是獨立檔、匯入不到 scripts/lumos 的 _git_line,各自寫了 strip] [修法:_repo_root 手寫只去 git 加的那一個換行,註明對照 _git_line] [test:t_hooks_git_root_keeps_dir_name_trailing_newline]
   WHY:轉成 Codex 註冊表時依檔名跳過部署後驗收鉤子的每個事件 [出處:[[Projects/部署後驗收_計劃]] 條款 S18] [因:它讀的事件欄位與收工輸出照 Claude Code 寫,Codex 的對應事件沒驗過;依檔名跳,之後多掛事件也不會漏] [不選:依事件名跳過] [test:t_codex_entries_skip_deploy_verify]
+  WHY:指令改檔後那支在 Codex 註冊工具前與工具後兩筆(工具是 Bash 與 apply_patch),沒有「失敗後」那一筆;轉換表改成依檔名跳過繞閘問人那支,不再跳過整類命令列事件 [出處:[[Projects/指令改檔後推筆記_計劃]]] [因:Codex 的失敗指令也走工具後事件] [test:t_cmdpush_codex_and_old_installs]
+  WHY:註冊有增改時,安裝輸出講 Codex 的掛鉤要重新信任一次 [出處:[[Projects/指令改檔後推筆記_計劃]]] [因:沒按之前新掛鉤不會生效,而且 Codex 自己不會講] [test:t_cmdpush_codex_and_old_installs]
+  SEE: [[Systems/指令改檔偵測]]
 verified_by:
   - "[[Verification/2026-09-08_Codex席位可指定模型_兩席分流]]"
   - "[[Verification/2026-10-03_修復穩定性試行第1案]]"

@@ -1477,6 +1477,26 @@ def t_hook_swallowed_timeout_is_not_recorded_as_ok():
     print("  ✓ t_hook_swallowed_timeout_is_not_recorded_as_ok")
 
 
+def t_hook_event_stays_in_project():
+    """事件只寫在這個專案自己的資料夾裡:路上有一層或檔案本身是捷徑就不寫、回 False,指到的地方一個字都不多。"""
+    ev = _load_hook_mod("hookevent_stay", "_hookevent.py")
+    for name in ("一般資料夾", "governance", "governance/runtime", "governance/runtime/hook-events.jsonl"):
+        top = Path(tempfile.mkdtemp(prefix="gctl-hookevent-stay-"))
+        try:
+            repo, out = top / "repo", top / "out"
+            repo.mkdir(); (out / "runtime").mkdir(parents=True)
+            target = out / "hook-events.jsonl"
+            target.write_text("原本\n", encoding="utf-8")
+            if name != "一般資料夾":
+                (repo / name).parent.mkdir(parents=True, exist_ok=True)
+                (repo / name).symlink_to(target if name.endswith(".jsonl") else out)
+            ok = ev.record(repo, "h", "ok")
+            files = sorted(str(p.relative_to(out)) for p in out.rglob("*"))
+            check(f"{name}:{'照寫' if name == '一般資料夾' else '不寫到別處'}", ok is (name == "一般資料夾") and files == ["hook-events.jsonl", "runtime"] and target.read_text(encoding="utf-8") == "原本\n", (ok, files))
+        finally:
+            shutil.rmtree(top, ignore_errors=True)
+
+
 def t_hook_event_write_failure_is_announced():
     """★hook 事件寫不進去也要喊 telemetry-write-failed★(2026-09-08 r1 外家席 major)。
 

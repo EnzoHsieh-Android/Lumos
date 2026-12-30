@@ -132,6 +132,8 @@ HOOK_BUDGET = {
     # kubectl(讀本機設定、本機組 kustomize),內層 15×0.7=10.5 秒用完,剩下的部署記成「未定」。收工那次讀本機快取;
     # 驗收清單開了叢集保底(cluster_fallback)的專案,收工時另外平行讀叢集上 Deployment 的版本,最多 5 秒(Projects/部署後驗收第三批_計劃)。
     "deploy-verify-hook.py": 15,
+    # 指令改檔後推筆記:每條指令前後都跑,沒改檔時約 0.2 秒;有檔變了才查筆記,內層 30×0.7=21 秒,跟改檔前那支同一個天花板。
+    "command-notes-hook.py": 30,
 }
 
 # 有些 hook 除了 --budget 還要別的旗標。★寫在這裡而不是散在下面的註冊表裡★,
@@ -256,6 +258,17 @@ HOOK_ENTRIES = {
                 }
             ],
         },
+        {
+            # 指令改檔後推筆記(Projects/指令改檔後推筆記_計劃):這次工具呼叫從什麼時候開始、看哪些工作區;第一次看到的工作區先拍快照。沒有輸出
+            "matcher": "Bash|Edit|Write|MultiEdit",
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": _hook_cmd("command-notes-hook.py"),
+                    "timeout": HOOK_BUDGET["command-notes-hook.py"],
+                }
+            ],
+        },
     ],
     # NOTE(2026-08-21 體檢 #8):verification-rot-check(PostToolUse/Bash,每次 Bash 都觸發、
     # 逐候選 claude -p 25s)撤除——docs/.rot-check-cache.json 與 .rot-queue.jsonl 從未被建立,
@@ -273,6 +286,17 @@ HOOK_ENTRIES = {
                 }
             ],
         },
+        {
+            # 指令改檔後推筆記(Projects/指令改檔後推筆記_計劃):找出內容真的變了的程式檔,推管它們的筆記;編輯工具之後只更新快照
+            "matcher": "Bash|Edit|Write|MultiEdit",
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": _hook_cmd("command-notes-hook.py"),
+                    "timeout": HOOK_BUDGET["command-notes-hook.py"],
+                }
+            ],
+        },
     ],
     # 指令非零結束時叢集可能已經被改一半,所以失敗的也記
     "PostToolUseFailure": [
@@ -284,6 +308,17 @@ HOOK_ENTRIES = {
                     "type": "command",
                     "command": _hook_cmd("deploy-verify-hook.py"),
                     "timeout": HOOK_BUDGET["deploy-verify-hook.py"],
+                }
+            ],
+        },
+        {
+            # 指令改檔後推筆記(Projects/指令改檔後推筆記_計劃):失敗的指令也可能已經改了檔。Codex 沒有這個事件(失敗也走工具後),轉換時拿掉
+            "matcher": "Bash",
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": _hook_cmd("command-notes-hook.py"),
+                    "timeout": HOOK_BUDGET["command-notes-hook.py"],
                 }
             ],
         },
@@ -337,18 +372,20 @@ HOOK_ENTRIES = {
 }
 
 
-_CODEX_SKIP_SCRIPTS = ("deploy-verify-hook.py",)
+_CODEX_SKIP_SCRIPTS = ("deploy-verify-hook.py", "bypass-ask-hook.py")
+_CODEX_MATCHER = {"Edit|Write|MultiEdit": "apply_patch", "Bash|Edit|Write|MultiEdit": "Bash|apply_patch"}
 
 
 def _codex_entries(entries: dict) -> dict:
     """Claude 註冊表 → Codex 註冊表(Projects/Codex完全支援_計劃 S0-2 對照表,2026-09-04 實測 0.144.1):
     · SessionStart / Stop:同名同形。
-    · PreToolUse `Edit|Write|MultiEdit` → matcher `apply_patch`(Codex 改檔工具;Edit/Write 只是它的別名,
+    · matcher 裡的 `Edit|Write|MultiEdit` → `apply_patch`(Codex 改檔工具;Edit/Write 只是它的別名,
       tool_name 仍回 apply_patch;tool_input 是 patch 全文沒有 file_path——S1 適配 impact-hook)。
     · PreToolUse `Agent`(派工鏡頭)→ 改掛 `SubagentStart`(無 matcher):spawn_agent 的 message 對 hook
       是密文改不了(實驗 A),子代理開場的 additionalContext 才到得了子代理(實驗 5)。
-    · PreToolUse `Bash`(繞閘問人)→ 不註冊:Codex 的 Bash 前事件回覆形狀不同,原樣寫過去會收到它看不懂的 ask
+    · 繞閘問人那支(_CODEX_SKIP_SCRIPTS)→ 不註冊:Codex 的 Bash 前事件回覆形狀不同,原樣寫過去會收到它看不懂的 ask
       (Projects/代理繞閘字樣問人_計劃,Codex 適配另見該篇 REVISIT)。
+    · PostToolUseFailure → 不註冊:Codex 沒有這個事件,失敗的指令也走 PostToolUse。
     · 部署後驗收那支(_CODEX_SKIP_SCRIPTS)→ 每個事件都不註冊:它讀的事件欄位與收工輸出是照 Claude Code 寫的,
       Codex 的對應事件沒驗過(Projects/部署後驗收_計劃)。依檔名跳過,不依事件名,之後多掛一個事件也不會漏。
     其餘事件原樣。"""
@@ -359,10 +396,10 @@ def _codex_entries(entries: dict) -> dict:
             ev = event
             if any(("/" + name) in str(h.get("command", "")) for h in (e.get("hooks") or []) for name in _CODEX_SKIP_SCRIPTS):
                 continue
-            if event == "PreToolUse" and e.get("matcher") == "Bash":
+            if event == "PostToolUseFailure":
                 continue
-            if event == "PreToolUse" and e.get("matcher") == "Edit|Write|MultiEdit":
-                ne["matcher"] = "apply_patch"
+            if e.get("matcher") in _CODEX_MATCHER:
+                ne["matcher"] = _CODEX_MATCHER[e["matcher"]]
             elif event == "PreToolUse" and e.get("matcher") == "Agent":
                 ev = "SubagentStart"
                 ne.pop("matcher", None)
@@ -409,8 +446,11 @@ def _prune_dangling(settings: dict) -> list:
     return pruned
 
 
+REGISTERED_LINE = "  掛鉤註冊有增改"      # 主程式認這一行決定要不要提醒 Codex 使用者重新信任;離開碼只有 0 與 1,舊版更新程式把別的數字當成設定檔壞掉
+
+
 def _hook_script(cmd: str):
-    m = re.search(r"([\w.-]+\.py)", cmd or "")
+    m = re.search(r"""([\w.-]+\.py)(?=["'\s;|&)]|$)""", cmd or "")      # 後面要接引號、空白、接下一句的符號或結尾:直譯器的路徑裡也可能有「某某.py…」的資料夾
     return m.group(1) if m else cmd
 
 
@@ -441,7 +481,8 @@ def main() -> int:
         if "hooks" in settings:
             print(f"  ⚠ {SETTINGS} 的 hooks 欄位不是物件({type(settings.get('hooks')).__name__}),當空物件重建", file=sys.stderr)
         settings["hooks"] = {}
-    changed = False
+    changed = registered = False
+    missing: list = []
 
     # 先清懸空(腳本已被刪、註冊還在 → 每回合報錯),再 merge
     for event, script in _prune_dangling(settings):
@@ -455,18 +496,24 @@ def main() -> int:
     for event, entries_to_add in ({} if prune_only else HOOK_ENTRIES).items():
         existing = settings["hooks"].setdefault(event, [])
         for new_entry in entries_to_add:
+            # ★只註冊已經在家目錄的檔★:舊版更新程式會用新版的這支、卻照舊清單複製檔案;註冊一支不存在的檔,
+            # Python 找不到腳本回 2,工具前的掛鉤回 2 就是擋下,之後每條指令與編輯都會被擋
+            absent = [n for h in new_entry["hooks"] for n in [_hook_script(h["command"])] if not (HOOKS_DIR / n).is_file()]
+            if absent:
+                missing += [n for n in absent if n not in missing]
+                continue
             match_idx = next((i for i, e in enumerate(existing) if _equivalent(new_entry, e)), None)
             if match_idx is not None:
                 if existing[match_idx] != new_entry:
                     existing[match_idx] = new_entry  # 遷移:取代成 resolved-python 格式
                     print(f"  [migrate] {event} hook → resolved-python")
-                    changed = True
+                    changed = registered = True
                 else:
                     print(f"  [skip] {event} hook already current")
                 continue
             existing.append(new_entry)
             print(f"  [add ] {event} hook")
-            changed = True
+            changed = registered = True
 
     # ★自癒去重(2026-08-21 體檢 #1)★:舊版安裝器在 _equivalent 上線前已把同一 hook 註冊兩次
     # (verification-rot-check / check-graph-sync 各兩份,每次事件跑兩遍、Sonnet 呼叫翻倍)。
@@ -483,6 +530,12 @@ def main() -> int:
             kept.append(e)
         settings["hooks"][event] = kept
 
+    if missing:
+        print(f"  還沒裝到:{'、'.join(missing)};這幾支先不註冊,再跑一次 lumos install")
+    if registered:
+        print(REGISTERED_LINE)
+    if not changed and missing:
+        return 0
     if not changed:
         print(f"{SETTINGS.name} 已經是最新狀態,無需修改")
         return 0
@@ -503,4 +556,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")      # 接了管線會改用系統碼頁編碼:印不出中文就整支失敗,叫它的 lumos 也認不得重新信任那一行
     sys.exit(main())

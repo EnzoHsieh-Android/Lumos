@@ -455,9 +455,11 @@ def _gee_is_spawn(tree):
     hit = lambda mod, fn: fn in _GEE_SUB if mod == "subprocess" else fn.startswith(("exec", "spawn", "posix_spawn", "system", "popen"))
 
     def is_spawn(n):
+        if isinstance(n.func, ast.Attribute) and n.func.attr == "run_fed":
+            return True
         if isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name):
             return any(n.func.value.id in ids and hit(mod, n.func.attr) for mod, ids in mods.items())
-        return isinstance(n.func, ast.Name) and (n.func.id == "_run_fed" or n.func.id in names and hit(*names[n.func.id]))      # _run_fed:餵輸入的共用入口,叫它的每一處都算開子程序
+        return isinstance(n.func, ast.Name) and (n.func.id in ("_run_fed", "run_fed") or n.func.id in names and hit(*names[n.func.id]))      # _run_fed(鉤子共用檔叫 run_fed):餵輸入的共用入口,叫它的每一處都算開子程序
     return is_spawn
 
 
@@ -766,7 +768,7 @@ _GEE_UNSEEN = {
     # 參數寫在同一支函式的上面幾行,逐處看過:差異的兩個旗標都帶了,其他只列名字、版本或找字
     "_nodehome_changes": 1, "_nodehome_ledger": 1, "_impact_diff_raw": 2, "_e2e_changed_files": 1, "_notelines_range_added": 1, "_ls_tree_items": 1, "_push_mainline_full": 1, "_lens_full_sha": 2, "_choice_test_blobs": 1,
 }
-_GEE_HOOK_UNSEEN = {"bypass-ask-hook.py": {"_git_out": 1}, "check-graph-sync.py": {"_git": 1, "run": 1}, "memory-sweep.py": {"_git": 1}}      # 都是包裝
+_GEE_HOOK_UNSEEN = {"bypass-ask-hook.py": {"_git_out": 1}, "check-graph-sync.py": {"_git": 1, "run": 1}, "memory-sweep.py": {"_git": 1}, "_changedfiles.py": {"_git": 1, "_git_out": 1, "shoot": 1}}      # 都是包裝
 
 
 def _gee_fetch_plain(tree):
@@ -861,6 +863,8 @@ def t_git_entry_env_source_guard():
     tree, P = ast.parse(src), ast.parse
     bad = _gee_spawn_problems(tree, _GEE_TOOL_SPAWNS)
     check("① 每一處都表態了", bad == [], bad)
+    for call in ("run_fed(c, b'')", "h.run_fed(c, b'')"):      # 鉤子共用檔的名字,直接匯入與從模組取都算
+        check(f"守衛會紅:{call}", _gee_spawn_problems(P(f"def f(c, h):\n    {call}")) != [], "")
     check("守衛會紅:從餵輸入的共用入口開使用者的指令、沒還原環境", _gee_spawn_problems(P("def f(c):\n    _run_fed(c, b'')")) != [] and _gee_spawn_problems(P("def f(c):\n    _run_fed(c, b'', env=_git_user_env())")) == [], "")
     one = src[src.index("\ndef _kill_run("):]
     one = "import subprocess\n" + re.search(r"^_KILL_NOWATCH_VARS = .*$", src, re.M)[0] + "\n" + one[:one.index("\n_KILL_OUT_CAP")]
@@ -984,7 +988,8 @@ def _gee_hook_content(text):
 
 def _gee_hardened_first(tree):
     """鉤子裡「跑到時一定已經設過防護」的行號。照執行順序走:同一段程式裡,設防護那句之後才算;被叫到的函式,每一條叫得到它的路都在設防護之後才算。
-    設在 if、迴圈、try 裡的只算到那一段結束;沒有人叫的函式不算。"""
+    設在 if、迴圈、try 裡的只算到那一段結束;沒有人叫的函式不算。
+    模組最外層第一件事就設的(前面只有說明文字與匯入):別人拿得到函式之前最外層一定跑完了,所以每支函式都算設過,不必看誰、用什麼寫法載入它。前面有別的東西就不算,不去猜它會不會跑到。"""
     import ast
     top = {n.name: n.body for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
     tables = [n for n in tree.body if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name) and not any(isinstance(c, ast.Call) and ast.unparse(c.func) in top for c in ast.walk(n))]
@@ -1017,9 +1022,16 @@ def _gee_hardened_first(tree):
                         for y in v if isinstance(v, list) else [v]:
                             if isinstance(y, ast.AST):
                                 mark(y, on)
+            elif isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef)) and x in tree.body:      # 定義當下就會跑的只有裝飾器與參數預設值,本體等人叫
+                for y in (*x.decorator_list, *x.args.defaults, *x.args.kw_defaults):
+                    if y is not None:
+                        mark(y, on)
             else:
                 mark(x, on)
-    walk([x for x in tree.body if not isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef)) and x not in tables], False)
+    outer = [x for x in tree.body if x not in tables]
+    walk(outer, False)
+    first = next((x for x in tree.body if not isinstance(x, (ast.Import, ast.ImportFrom)) and not (isinstance(x, ast.Expr) and isinstance(x.value, ast.Constant))), None)
+    todo += [(name, True) for name in top if harden(first)]
     while todo:
         name, on = todo.pop()
         if (name, on) not in done:
@@ -1047,9 +1059,22 @@ def t_git_entry_env_other_files_guard():
     check("守衛會紅:沒設防護的鉤子看狀態", loose("import subprocess\ndef f(r):\n    subprocess.run(['git', '-C', r, 'status'])\n") != [], "")
     st, end = "subprocess.run(['git', 'status'])", "\nif __name__ == '__main__':\n    main()\n"
     for name, code in (("設之前就看", f"def main():\n    {st}\n    _harden_git_env()"), ("只在一條分支設", f"def main():\n    if x:\n        _harden_git_env()\n    {st}"),
-                       ("另一條路先叫到", f"def f():\n    {st}\ndef main():\n    if x:\n        return f()\n    _harden_git_env()\n    f()"), ("沒人叫得到", f"def f():\n    {st}\ndef main():\n    _harden_git_env()")):
+                       ("另一條路先叫到", f"def f():\n    {st}\ndef main():\n    if x:\n        return f()\n    _harden_git_env()\n    f()"), ("沒人叫得到", f"def f():\n    {st}\ndef main():\n    _harden_git_env()"),
+                       ("載入時就叫過、結果收進變數", f"def f():\n    {st}\nA = f()\ndef main():\n    _harden_git_env()\n    f()")):
         check(f"守衛會紅:{name}", len(loose(code + end)) == 1, code)
     check("守衛不誤擋:設好之後才叫到", loose(f"def f():\n    {st}\ndef main():\n    _harden_git_env()\n    f()" + end) == [], "")
+    check("守衛不誤擋:載入時只把函式記進表裡、還沒叫", loose(f"def f():\n    {st}\nT = dict(a=f)\ndef main():\n    _harden_git_env()\n    T['a']()" + end) == [], "")
+    check("守衛不誤擋:設好之後,接住例外的那段裡才開 git", loose(f"def main():\n    _harden_git_env()\n    try:\n        x()\n    except OSError:\n        {st}" + end) == [], "")
+    for name, want, code in (("最外層先設好、函式等別支來叫", 0, f"_harden_git_env()\ndef f():\n    {st}\n"), ("函式寫在設防護的上面、還沒被叫", 1, f"def f():\n    {st}\n_harden_git_env()\n"),
+                             ("最外層沒設、等別支設好再來叫", 1, f"def f():\n    {st}\n"), ("最外層設好之前就叫過", 1, f"def f():\n    {st}\nf()\n_harden_git_env()\n"),
+                             ("設好之前就叫過、結果收進變數", 1, f"def f():\n    {st}\nA = f()\n_harden_git_env()\n"), ("設好之前有一句賦值", 1, f"A = 1\n_harden_git_env()\ndef f():\n    {st}\n"), *((f"設好之前,別支函式的{n}就叫過、設好之後又叫一次", 1, f"def f():\n    {st}\n{g}\n    pass\n_harden_git_env()\nf()\n") for n, g in (("預設值", "def g(x=f()):"), ("只能寫名字的預設值", "def g(*, y, x=f()):"), ("裝飾器", "@f()\ndef g():"))),
+                             ("設好之後,函式裡面再定義的函式", 0, f"_harden_git_env()\ndef f():\n    def g():\n        {st}\n    g()\n"),
+                             ("設好之後,別支函式的預設值才叫到", 0, f"def f():\n    {st}\n_harden_git_env()\ndef g(x=f()):\n    pass\n"),
+                             ("前面有說明文字與匯入", 0, f"'''說明'''\nimport os\nfrom a import b\n_harden_git_env()\ndef f():\n    {st}\n"),
+                             ("從模組取出來設", 0, f"h._harden_git_env()\ndef f():\n    {st}\n"),
+                             ("只在一條分支設", 1, f"if x:\n    _harden_git_env()\ndef f():\n    {st}\n"), ("類別寫在設好之後", 0, f"_harden_git_env()\nclass A:\n    def f(self):\n        {st}\n"),
+                             ("寫在某支函式裡、沒人叫", 1, f"def g():\n    _harden_git_env()\ndef f():\n    {st}\n")):
+        check(f"只給別支匯入的檔,{name}:{'不誤擋' if want == 0 else '會紅'}", len(loose(code)) == want, loose(code))
     unseen = {p.name: u for p in hooks for u in [_gee_unseen(ast.parse(p.read_text(encoding="utf-8")))] if u}
     check("① 鉤子裡看不出是哪個 git 子命令的只有列好的這些", unseen == _GEE_HOOK_UNSEEN, unseen)
     seen = {p.name: _gee_hook_content(p.read_text(encoding="utf-8")) for p in hooks}

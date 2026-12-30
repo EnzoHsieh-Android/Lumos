@@ -112,13 +112,13 @@ def t_r3_one_def_probe():
 
 
 def t_lwt_r3_nofilter_verbatim():
-    """[r3 甲] 不跑 git status 的找改動函式 _wt_changed_nofilter:主程式與收工點名鉤子 check-graph-sync.py 各一份,整段(含說明)一字不差、
+    """[r3 甲] 不跑 git status 的找改動函式 _wt_changed_nofilter:主程式、收工點名鉤子 check-graph-sync.py 與找變動的 _changedfiles.py 各一份,整段(含說明)一字不差、
     每支檔恰好一個定義;鉤子的 _git_status_entries 真的呼叫它、鉤子沒有任何 _git(…, "status"…) 呼叫;主程式工作樹模式的函式
     (_lint_wt_*、_lint_new_wt_*)沒有拿 status 或 diff 當 git 子命令。照 Systems/hook信任邊界:安全邏輯走逐字複本加守衛。"""
     print("t_lwt_r3_nofilter_verbatim")
     import ast as _ast
     base = Path(GRAPHCTL).resolve().parent
-    files = {"lumos": base / "lumos", "check-graph-sync.py": base / "hooks" / "claude" / "check-graph-sync.py"}
+    files = {"lumos": base / "lumos", "check-graph-sync.py": base / "hooks" / "claude" / "check-graph-sync.py", "_changedfiles.py": base / "hooks" / "claude" / "_changedfiles.py"}
     segs = {}
     for k, f in files.items():
         src = f.read_text(encoding="utf-8")
@@ -135,7 +135,7 @@ def t_lwt_r3_nofilter_verbatim():
             st = [c.lineno for c in _ast.walk(tree) if isinstance(c, _ast.Call) and isinstance(c.func, _ast.Name) and c.func.id == "_git"
                   and any(isinstance(a, _ast.Constant) and a.value == "status" for a in c.args)]
             check("r3甲 鉤子沒有 _git(…, \"status\"…) 呼叫", not st, f"第 {st} 行")
-        else:
+        elif k == "lumos":
             wt = [n for n in tree.body if isinstance(n, _ast.FunctionDef)
                   and (n.name.startswith(("_lint_wt_", "_lint_new_wt_")) or n.name == "_wt_changed_nofilter")]
             check("★前置★ r3甲 主程式工作樹模式的函式掃得到", len(wt) >= 8, str(len(wt)))
@@ -144,7 +144,7 @@ def t_lwt_r3_nofilter_verbatim():
                    and isinstance(c.func, _ast.Name) and c.func.id in gitfn
                    and any(isinstance(a, _ast.Constant) and a.value in ("status", "diff") for a in c.args)]
             check("r3甲 主程式工作樹模式沒有拿 status 或 diff 當 git 子命令", not hit, str(hit))
-    check("r3甲 兩份 _wt_changed_nofilter 一字不差", len(segs) == 2 and len(set(segs.values())) == 1, str(list(segs)))
+    check("r3甲 三份 _wt_changed_nofilter 一字不差", len(segs) == 3 and len(set(segs.values())) == 1, str(list(segs)))
 
 
 

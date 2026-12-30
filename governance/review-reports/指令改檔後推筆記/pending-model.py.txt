@@ -1,0 +1,63 @@
+"""待推清單的窮舉模型:一支檔、三條指令交錯、每條的查詢可能成功/放不下/失敗/被砍,期間檔可能再被改一次。
+查所有順序都守住:不漏(每次改動都有送出、比對過或講明)、不重(沒被砍時整份最多一次)、不誤報(講「兩次都沒成」時真的失敗過兩次)。
+用法:python3.14 pending-model.py [壞法]。壞法 = 規則故意拿掉一條,應該要抓到違反。"""
+import sys
+BAD = sys.argv[1] if len(sys.argv) > 1 else ''
+N = 3                                                     # 交錯的指令數;之後再補幾條只讀指令收尾
+# 狀態:disk, snap, seq, 待推(seq,ver,tries,full,owner)|None, 冷卻標記, 還活著的查詢{誰:(seq,full)}, 紀錄
+def begin(s, me):
+    disk, snap, seq, p, mark, live, log = s; live = dict(live)
+    if disk != snap:                                      # 看到變動:放進待推;換新序號,認領跟著檔走
+        seq += 1; full = not mark
+        p = (seq, disk, 0, full, p[4] if p and BAD != 'claim-per-seq' else None); snap = disk
+    if p and (p[4] is None or p[4][0] not in live):          # 沒人在查,或查的人已經不在
+        sq, v, tries, full, owner = p
+        if owner is not None and (owner[1] == sq or BAD == 'count-any-seq'): tries += 1   # 認領記著是哪個序號,換過就不算
+        if tries >= 2: log += (('told', v),); p = None
+        else:
+            p = (sq, v, tries, full, (me, sq)); live[me] = (sq, v, full)
+            if BAD == 'mark-early' and full: mark = True; p = (sq, v, tries, False, (me, sq))
+    elif p and BAD == 'no-claim': live[me] = p[:2] + (p[3],)
+    return disk, snap, seq, p, mark, tuple(sorted(live.items())), log
+def end(s, me, how):
+    disk, snap, seq, p, mark, live, log = s; live = dict(live); sq, v, full = live.pop(me)
+    same = p and p[0] == sq; mine = p and p[4] and p[4][0] == me
+    if how == 'ok':
+        log += (('full' if full else 'inc', v),); mark = mark or full
+        if same or BAD == 'strike-by-path': p = None
+        elif mine: p = (p[0], p[1], p[2], p[3] and not full, None)   # 送出後,新的那筆只要比事故
+    elif how == 'nofit':
+        if mine: p = p[:4] + ((None,) if BAD != 'nofit-keeps-claim' else (p[4],))
+    elif how == 'fail':
+        log += (('fail', v),)
+        if same:
+            p = (sq, v, p[2] + 1, p[3], None)
+            if p[2] >= 2: log += (('told', v),); p = None
+        elif mine: p = p[:4] + (None,)
+    elif how == 'killed': log += (('fail', v),)              # 只有模型記,存檔什麼都來不及寫
+    return disk, snap, seq, p, mark, tuple(sorted(live.items())), log
+def check(s, killed, trace):
+    for i in range(6):                                    # 收尾:後面一直有正常的只讀指令
+        me = 100 + i; s = begin(s, me)
+        if me in dict(s[5]): s = end(s, me, 'ok')
+    log = s[6]; errs = []; seen = {v for k, v in log if k in ('full', 'inc', 'told')}
+    if s[3]: errs.append('待推清不掉')
+    if s[0] and s[0] not in seen: errs.append('最後一次改動沒下文')
+    if s[0] and not any(k in ('full', 'told') for k, v in log): errs.append('整份從沒送出也沒講')
+    if not killed and sum(k == 'full' for k, v in log) > 1: errs.append('整份送了兩次')
+    for k, v in log:
+        if k == 'told' and sum(a == ('fail', v) for a in log) < 2: errs.append('誤報沒查成')
+    return errs
+count = 0; bad = {}
+def go(s, todo, edits, killed, trace):
+    global count
+    count += 1
+    if not s[5]:
+        for e in check(s, killed, trace): bad.setdefault(e, trace)
+    if edits < 3: go((s[0] + 1,) + s[1:], todo, edits + 1, killed, trace + ('改檔',))
+    if todo: go(begin(s, todo), todo - 1, edits, killed, trace + (f'{todo}開始',))
+    for me, _ in s[5]:
+        for how in ('ok', 'nofit', 'fail', 'killed'): go(end(s, me, how), todo, edits, killed or how == 'killed', trace + (f'{me}{how}',))
+go((0, 0, 0, None, False, (), ()), N, 0, False, ())
+print(BAD or '照規則', '走過', count, '種順序;違反', len(bad), '種'); [print('  ', k, '←', ' → '.join(t)) for k, t in bad.items()]
+sys.exit(bool(bad))

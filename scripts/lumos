@@ -3293,7 +3293,7 @@ _ENV_TEST_ONLY = {
 }
 # 使用者可以設的:不影響「改到的判斷有沒有測試守」判過不過。LUMOS_DISP_GIT_TIMEOUT 會影響,但調到極小時那一道是擋,不是放行(t_choice_tiny_timeouts_still_block)。
 _ENV_USER = frozenset("""
-    LUMOS_HOME LUMOS_PYTHON LUMOS_PYTHON_SEARCH_DIRS LUMOS_URL LUMOS_BRANCH LUMOS_CODELOOP_TIER_MATCH_SINCE LUMOS_COMMIT_SEQUENTIAL
+    LUMOS_HOME LUMOS_PYTHON LUMOS_PYTHON_SEARCH_DIRS LUMOS_URL LUMOS_BRANCH LUMOS_CODELOOP_TIER_MATCH_SINCE LUMOS_COMMAND_NOTES LUMOS_COMMIT_SEQUENTIAL
     LUMOS_DELGUARD_DEADLINE LUMOS_DISPATCH_LENS_NO_CACHE LUMOS_DISP_GIT_TIMEOUT LUMOS_E2E_COLLECT LUMOS_E2E_SIMULATOR LUMOS_ENTRY_HOOK_OFF
     LUMOS_HOOK_DEBUG LUMOS_KILL_TIMEOUT_FLOOR LUMOS_PROBE LUMOS_STOP_BLOCK_OFF LUMOS_STOP_LINT_OFF LUMOS_TEST_SHARDS LUMOS_TEST_TIMEOUT LUMOS_TEST_TOOLS_HINT
     LUMOS_TTY_TIMEOUT LUMOS_SKIP_CHOICE_CS_REUSE LUMOS_SKIP_CHOICE_INFECT LUMOS_SKIP_CHOICE_MERGE LUMOS_SKIP_CLAUDE_PLUGIN""".split())
@@ -46968,6 +46968,8 @@ _VENDORED_TREE_FILES = (
     "scripts/hooks/claude/lumos-entry-hook.py",
     "scripts/hooks/claude/bypass-ask-hook.py",
     "scripts/hooks/claude/deploy-verify-hook.py",   # 部署後驗收:記下部署指令、收工時對收據
+    "scripts/hooks/claude/command-notes-hook.py",   # 指令改檔後推筆記
+    "scripts/hooks/claude/_changedfiles.py",        # 上面那支的找變動那一半
     "scripts/hooks/post-commit",
     "scripts/hooks/pre-commit",
     "scripts/hooks/pre-push",
@@ -48720,6 +48722,8 @@ _GLOBAL_CLAUDE_HOOKS = ("check-graph-sync.py", "impact-hook.py", "ci-status-hook
                         # 收工寫法檢查與它跟收工點名共用的模組:少了 _hookshared.py,安裝副本的收工點名也會匯入失敗而靜默放行;
                         # 放在下面那段註解之前,因為 t_hook_copy_list_completeness 的正規式讀到第一個半形右括號就停
                         "stop-lint-hook.py", "_hookshared.py",
+                        # 指令改檔後推筆記:一支入口加一支找變動的模組,少了後者整支不看變動
+                        "command-notes-hook.py", "_changedfiles.py",
                         # ★共用模組也要複製★(2026-09-08 code-enforcement-obs r1 外家席 blocker):
                         # 五支 hook 都 `from _hookevent import guard`。沒複製它 → 安裝副本 import 失敗
                         # → 退回不記事件 → enforcement 對那五列永遠 unknown。★裝了等於沒裝★,
@@ -48832,9 +48836,12 @@ def _sync_global_hooks(src_repo: Path, harness: str) -> str:
     merge = src_repo / "scripts" / "merge-claude-settings.py"  # ③ merge+prune 懸空(含②剛變懸空的)
     if merge.exists():
         args = [sys.executable, str(merge)] + (["--target", "codex"] if harness == "codex" else [])
-        r = subprocess.run(args)
+        r = subprocess.run(args, stdout=subprocess.PIPE, encoding="utf-8", errors="replace")      # 合併器自己固定印 UTF-8
+        print(r.stdout, end="", flush=True)
         if r.returncode != 0:              # 合併器只在設定檔 JSON 壞時回 1:別當成功
             return "merge-failed"
+        if harness == "codex" and "掛鉤註冊有增改" in r.stdout:      # 合併器的 REGISTERED_LINE
+            print("  ★Codex 的掛鉤有變,要重新信任一次,沒按之前不會生效★(開一次互動 codex,在 Hooks need review 畫面或 /hooks 按)")
     if harness == "codex":                 # ④ 自訂審查席 TOML(d6)——刻意放在合併器之後:設定檔壞掉(merge-failed)就整個 Codex 側不算裝好,
                                            #    TOML 不寫、下次 install --force 再補;hook 檔 copy 在前面已做(自癒無害)(code-codex-d6 r1 單reviewer F3)
         st = _install_codex_agent()
@@ -49875,6 +49882,9 @@ ANCHOR_FILES = [
     "scripts/hooks/claude/_hookshared.py",
     # 2026-12-11 部署後驗收(Projects/部署後驗收_計劃):每次 Bash 之後與收工時自動跑(要 anchor approve 把基準補上)
     "scripts/hooks/claude/deploy-verify-hook.py",
+    # 2026-12-30 指令改檔後推筆記(Projects/指令改檔後推筆記_計劃):每條指令前後自動跑(要 anchor approve 把基準補上)
+    "scripts/hooks/claude/command-notes-hook.py",
+    "scripts/hooks/claude/_changedfiles.py",
     # 2026-12-23 推送排隊(Projects/推送排隊與挑測試修復_計劃):推送掛鉤與測試執行器會自動跑它(要 anchor approve 把基準補上)
     "scripts/push_queue.py",
     # 2026-12-25 審查證據補取(Projects/審查證據不隨工作區取出_計劃):每支讀證據的指令都先經過它,它判錯就是安靜變鬆
@@ -52392,7 +52402,9 @@ def enforcement_status(root=None, home=None):
                           ("stop-lint-hook", "stop-lint-hook.py"),
                           # 部署後驗收(Projects/部署後驗收_計劃):工具呼叫後與收工兩種事件共用這個名字;只在預篩命中且在消費專案裡、收工時這個會談有待驗收、
                           # 或驗收清單開了叢集保底(Projects/部署後驗收第三批_計劃,每次收工都記)才記事件,其餘時候顯示 stale、不進分母
-                          ("deploy-verify-hook", "deploy-verify-hook.py")):
+                          ("deploy-verify-hook", "deploy-verify-hook.py"),
+                          # 指令改檔後推筆記:每條指令都跑,但只在真的推了或出錯才記事件,七天沒推顯示 stale、不進分母(stale 不等於壞掉)
+                          ("posttooluse-command-notes-hook", "command-notes-hook.py")):
         if reg is None:
             add(layer, "unknown", "~/.claude/settings.json 讀不到")
             continue
@@ -52434,7 +52446,8 @@ def enforcement_status(root=None, home=None):
                           ("codex-stop-graph-sync-hook", "check-graph-sync.py"),
                           ("codex-sessionstart-ci-status-hook", "ci-status-hook.py"),
                           ("codex-subagentstart-dispatch-lens-hook", "dispatch-lens-hook.py"),
-                          ("codex-stop-lint-hook", "stop-lint-hook.py")):
+                          ("codex-stop-lint-hook", "stop-lint-hook.py"),
+                          ("codex-posttooluse-command-notes-hook", "command-notes-hook.py")):
         if not codex_ok:
             # 不適用而非壞掉:標 unknown 才不會讓每 session 的入口 hook 對沒裝 Codex 的機器一直唸
             add(layer, "unknown", "本機無 codex,不適用(裝了再跑 lumos install --force)")
@@ -101362,11 +101375,12 @@ def _lens_py_defs(text):
 
 
 def _lens_hunks_base_ranges(repo_root, base_sha, head_sha, path, timeout=10):
-    """`git diff -U0 base head -- path` 的 - 側行範圍 [(a, a+b-1)];純新增 b=0 不產生範圍(另計);整檔刪除回 ('deleted', n)。"""
+    """`git diff -U0 base head -- path` 的 - 側行範圍 [(a, a+b-1)];純新增 b=0 不產生範圍(另計);整檔刪除回 ('deleted', n)。
+    git 沒跑成(逾時、離開碼非 0)回 None:回空的範圍會跟「真的沒改到舊版任何一行」分不出來([[Issues/派審附筆記取改到哪幾行失敗時安靜當成沒有呼叫者]])。"""
     r = _lens_git(repo_root, "diff", "--no-ext-diff", "--no-textconv", "-U0",
                   base_sha, head_sha, "--", path, quote=True)
     if r is None or r.returncode != 0:
-        return [], 0, False
+        return None
     ranges, pure_add = [], 0
     deleted = False
     for m in re.finditer(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", r.stdout, re.M):
@@ -101565,7 +101579,12 @@ def _lens_fallback(root, base_sha, head_sha, changed_files, base_tree, base_mode
                 defs = _lens_py_defs(sh.stdout)
                 if defs is None:
                     notes3.append(f"  {f}:解析失敗,跳過"); continue
-                ranges, pure_add, deleted = _lens_hunks_base_ranges(root, base_sha, head_sha, f)
+                got = _lens_hunks_base_ranges(root, base_sha, head_sha, f)
+                if got is None:
+                    unread_changed = True
+                    notes3.append(f"  {f}:改到哪幾行沒查成,它的呼叫者沒查")
+                    continue
+                ranges, pure_add, deleted = got
                 if pure_add: notes3.append(f"  {f}:純新增 hunk {pure_add} 個不涵蓋")
                 if deleted: notes3.append(f"  {f}:整檔刪除:候選 {len(defs)} 個")
                 for name, s, e in defs:
@@ -101593,7 +101612,8 @@ def _lens_fallback(root, base_sha, head_sha, changed_files, base_tree, base_mode
             for name, n, cf, ln in flat[:8]:
                 lines.append(f"  {name} ← {cf}:{ln}(base)")
             if len(flat) > 8: lines.append(f"  另有 {len(flat)-8} 個未列")
-            if not flat: lines.append("  (0)")
+            if not flat and not unread_changed:
+                lines.append("  (0)")      # 改到的檔有沒查成的,印 0 會像查過
             lines.extend(_lens_unread_line(unread))
             if unread or unread_changed:
                 status = "attached-partial"

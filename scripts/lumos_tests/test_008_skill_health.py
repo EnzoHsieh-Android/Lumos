@@ -256,6 +256,7 @@ def t_merge_settings_dedupe():
     fake_home = tmp
     settings = fake_home / ".claude" / "settings.json"
     settings.parent.mkdir(parents=True)
+    _put_hooks(settings.parent)
     # 既有:舊裸路徑格式
     settings.write_text(json.dumps({"hooks": {"Stop": [
         {"hooks": [{"type": "command", "command": "${HOME}/.claude/hooks/check-graph-sync.py", "timeout": 10}]}

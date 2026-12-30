@@ -1,0 +1,36 @@
+"""改檔前掛鉤一次多久。用法:python3.14 edit-hook-timing.py.txt <repo> <標籤=掛鉤資料夾>…
+給兩個以上的標籤時交替量(改前改後比較用)。一分鐘負載低於 10 才開始量,量完那一刻到 10 的那次作廢重量,每種情況的負載範圍都印。
+三種情況:
+  不查  改的是筆記檔,掛鉤看完檔名就結束:只有 Python 啟動與掛鉤自己的開頭(20 次)
+  假查  改程式檔,但 lumos 換成立刻回空結果的假程式:掛鉤自己全部的工作,不含查詢(20 次)
+  真查  改程式檔,用工作樹裡的 lumos 真的查(7 次)
+每次換一個新的會談編號與空的暫存資料夾,所以不會落在冷卻期裡;家目錄指到空的暫存資料夾。
+"""
+import json, os, statistics, subprocess, sys, tempfile, time
+from pathlib import Path
+repo = Path(sys.argv[1]).resolve(); HOOKS = dict(x.split("=", 1) for x in sys.argv[2:])
+with tempfile.TemporaryDirectory(prefix="edit-hook-timing-") as t:
+    T = Path(t).resolve(); (T / "home").mkdir(); n = 0
+    for name, body in {"fake": "print('{}')\n", "real": f"# lumos-managed: entry\nREAL = {str(repo / 'scripts/lumos')!r}\n"}.items():
+        (T / name).mkdir(); (T / name / "lumos").write_text("#!/usr/bin/env python3\n" + body); (T / name / "lumos").chmod(0o755)      # real 跟安裝時的入口檔同一個形狀,掛鉤會改叫第三行寫的原檔(包一層再執行會每次重編主程式,多十秒)
+    def once(hook, file, which):
+        global n
+        n += 1; tmp = T / f"tmp{n}"; tmp.mkdir()
+        env = {**{k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "LUMOS_", "CLAUDE_"))}, "HOME": str(T / "home"), "TMPDIR": str(tmp), "PATH": f"{T / which}:{os.environ['PATH']}", "CLAUDE_PROJECT_DIR": str(repo)}
+        inp = json.dumps({"session_id": f"timing-{os.getpid()}-{n}", "cwd": str(repo), "hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": {"file_path": str(repo / file), "old_string": "import json", "new_string": "import json  # x"}})
+        while True:
+            while (l0 := os.getloadavg()[0]) >= 10: time.sleep(10)
+            s = time.perf_counter(); r = subprocess.run([sys.executable, f"{hook}/impact-hook.py", "--budget", "30"], input=inp, capture_output=True, text=True, env=env, cwd=repo); s = time.perf_counter() - s; l1 = os.getloadavg()[0]
+            assert r.returncode == 0, r.stderr[-400:]
+            if l1 < 10: return s, len(r.stdout), l0, l1, r.stdout
+            print(f"  量完負載 {l1:.1f},這次作廢重量", flush=True)
+    print(f"repo {subprocess.run(['git', '-C', str(repo), 'rev-parse', '--short=9', 'HEAD'], capture_output=True, text=True).stdout.strip()};開始負載 {os.getloadavg()[0]:.1f}", flush=True)
+    for title, file, which, k in (("不查", "README.md", "fake", 20), ("假查", "scripts/evidence_sparse.py", "fake", 20), ("真查", "scripts/evidence_sparse.py", "real", 7)):
+        got = {w: [] for w in HOOKS}
+        for _ in range(k):
+            for w, h in HOOKS.items(): got[w].append(once(h, file, which))
+        for w, v in got.items():
+            s = [x[0] for x in v]; ld = [y for x in v for y in x[2:4]]
+            assert which != "real" or all("必看" in json.loads(x[4])["hookSpecificOutput"]["additionalContext"] for x in v), "真查沒有推出東西,不算數"
+            print(f"{title} {w}:{k} 次,中位 {statistics.median(s):.3f} 秒,最快 {min(s):.3f},最慢 {max(s):.3f};輸出 {sorted({x[1] for x in v})} 字;負載 {min(ld):.1f}–{max(ld):.1f}", flush=True)
+    print(f"結束負載 {os.getloadavg()[0]:.1f}")

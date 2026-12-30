@@ -1,0 +1,39 @@
+"""掛鉤是新的、叫起來的 lumos 是真的舊版:一支、多支 × 正常、缺舊版內容、專案設了會執行程式的 git 設定。
+用法(在 repo 根):python3.14 governance/review-reports/指令改檔後推筆記/old-lumos-mix.py.txt <提交> [<提交> …]
+只在暫存專案跑;每格印推了幾支、講了什麼、離開碼、專案指定的程式有沒有被執行。"""
+import importlib.util, os, subprocess, sys, time
+from pathlib import Path
+
+revs, sys.argv = sys.argv[1:], [str(Path("scripts/test_lumos.py").resolve())]
+sp = importlib.util.spec_from_file_location("tl", sys.argv[0])
+t = importlib.util.module_from_spec(sp); sys.modules["tl"] = t; sp.loader.exec_module(t)
+FS = [f"src/f{i}.py" for i in range(3)]
+for rev in revs:
+    old = subprocess.run(["git", "archive", rev, "scripts", ":!scripts/lumos_tests", ":!scripts/test_lumos.py"], capture_output=True, check=True).stdout
+    for many in (False, True):
+        for case in ("正常", "缺舊版內容", "專案設了會執行程式的設定"):
+            fs = FS if many else FS[:1]
+            files = {**dict.fromkeys(FS, "one\ntwo\n"), **{f"docs/x-knowledge/Systems/f{i}家.md": f"---\ntype: system\nstatus: done\nabout_code:\n  - src/f{i}.py\n---\n# f{i}家\n實作在 `src/f{i}.py`。\n" for i in range(3)}}
+            with t._cn(files) as c:
+                (c.top / "tool").mkdir()      # 整個工具資料夾:有幾支模組要在 lumos 旁邊
+                subprocess.run(["tar", "xf", "-", "-C", str(c.top / "tool")], input=old, check=True)
+                (c.bin / "lumos").unlink()
+                (c.bin / "lumos").symlink_to(c.top / "tool" / "scripts" / "lumos")
+                c.run("ls")
+                marks = t._cn_evil(c, ("fsmonitor", "external")) if case.startswith("專案") else None
+                if case == "缺舊版內容":
+                    oid = c.sh("git rev-parse HEAD:src/f0.py")
+                    (c.repo / ".git/objects" / oid[:2] / oid[2:]).unlink()
+                t0 = time.time()
+                got = [c.run("; ".join(f"echo {i}new > {f}" for i, f in enumerate(fs)))]
+                if marks:
+                    t._cn_marks(marks)      # 考的是掛鉤,指令自己造成的先清掉
+                    c.hook("PreToolUse", tid="z"); c.sh("printf 'more\\n' >> src/f0.py"); t._cn_marks(marks)
+                    c.age(); got.append(c.hook("PostToolUse", tid="z"))
+                while len(got) < 5 and got[-1]:
+                    got.append(c.run("ls"))
+                ran = t._cn_marks(marks) if marks else []
+                text = "\n".join(got)
+                pushed = sum(f"f{i}家" in text for i in range(len(fs)))
+                told = [w for w in ("裝著的 lumos 是舊版", "沒查成跟上次差在哪", "沒查成(", "試了兩次") if w in text]
+                print(f"{rev[:9]} {'三支' if many else '一支'} {case}:推了 {pushed}/{len(fs)} 支,講了 {told or '沒有'},{len(got)} 條指令內講完,{time.time() - t0:.1f} 秒,對方的程式{'★被執行★' + str(ran) if ran else '沒被執行' if marks else '(這格不看)'}")
