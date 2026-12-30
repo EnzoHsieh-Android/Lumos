@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-09-05
-updated: 2026-12-30
+updated: 2026-12-31
 responsibility: 負責 lumos 的防護怎麼接到 Claude 與 Codex 兩家 CLI 上:進場提醒、改檔前推波及、派審查員附鏡頭、收工點名這四個時點的 hook 腳本,以及情境探針這支量「AI 有沒有自己去查脈絡」的儀器;不負責這些 hook 推出來的內容對不對(那是各機制自己的節點),也不負責 lumos 本體的讀寫語意
 self_audit: gpt-5.6-sol/2026-10-08
 aliases: []
@@ -51,6 +51,8 @@ summary: |-
   WHY:指令改檔後那支在 Codex 註冊工具前與工具後兩筆(工具是 Bash 與 apply_patch),沒有「失敗後」那一筆;轉換表改成依檔名跳過繞閘問人那支,不再跳過整類命令列事件 [出處:[[Projects/指令改檔後推筆記_計劃]]] [因:Codex 的失敗指令也走工具後事件] [test:t_cmdpush_codex_and_old_installs]
   WHY:註冊有增改時,安裝輸出講 Codex 的掛鉤要重新信任一次 [出處:[[Projects/指令改檔後推筆記_計劃]]] [因:沒按之前新掛鉤不會生效,而且 Codex 自己不會講] [test:t_cmdpush_codex_and_old_installs]
   SEE: [[Systems/指令改檔偵測]]
+  FACT:Codex 改檔前附的字,模型在改檔之前還是之後看到,沒有驗過,官方文件也沒寫;Claude Code 那邊實測是改完才看到,見 [[Systems/改檔前推播]] [來源:外部] [confirmed:2026-12-31] [查:同一個通行碼做法改用 Codex 的改檔工具跑]
+  REVISIT:2027-03-28 用同一個通行碼做法在 Codex 跑一次,看改檔前附的字是改之前還是改之後看到,跑完改寫上一行
 verified_by:
   - "[[Verification/2026-09-08_Codex席位可指定模型_兩席分流]]"
   - "[[Verification/2026-10-03_修復穩定性試行第1案]]"
