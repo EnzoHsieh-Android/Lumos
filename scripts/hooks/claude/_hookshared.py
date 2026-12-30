@@ -18,8 +18,11 @@
 匯入成本見計劃實驗 E12。各段的出身與誠實邊界照原樣留在各自的註解裡(從 check-graph-sync.py 逐字搬來)。
 """
 from __future__ import annotations
+import hashlib
+import json
 import os
 import re
+import stat
 import sys
 import time
 from pathlib import Path
@@ -158,6 +161,47 @@ def _claim_mark(d: Path, name: str) -> bool:
     finally:
         os.close(fd)  # 正確性席 F2:fd 不漏
     return True
+
+
+def _say_switched_off(record_off, hook: str, switch: str, what: str, session_id) -> None:
+    """收工檢查被開關關掉:記一筆 off,給使用者看一句。同一支掛鉤、同一個開關、同一個工作階段只講一次。
+    record_off(開關名)→ 記成了沒有,由呼叫端傳進來;switch 有好幾個時用「、」接。
+    ★認不出就照講★:沒有工作階段編號、事件檔寫不進去、標記佔不到而且那裡也沒有自己的標記檔,三種都每次講——多講只是吵,不講就是安靜地沒檢查。
+    ★順序固定★:記帳 → 佔標記 → 輸出;輸出失敗把剛佔的標記刪掉,下一次收工再講(同擋停的做法)。
+    呼叫端要保證這一次不會再往標準輸出寫別的 JSON(擋停也走標準輸出,兩個一起出現掛鉤輸出就壞了)。"""
+    logged = record_off(switch)
+    mark = None
+    if logged and session_id:
+        d = _cache_dir_under_home("stop-switch", "「檢查被關掉」只講一次的紀錄")
+        # 編號取雜湊:消毒加截長會讓兩個不同的編號變成同一個檔名,後來的那個就不會講
+        name = f"{hook}.{hashlib.sha256(f'{switch}|{session_id}'.encode('utf-8', 'surrogatepass')).hexdigest()[:32]}"
+        if _claim_mark(d, name):
+            mark = d / name
+        elif _own_mark(d, name):
+            return
+    names = switch.split("、")
+    said = f"lumos:{what}被 {'、'.join(n + '=1' for n in names)} 關掉了,這次收工沒有做。要恢復就拿掉這{'個' if len(names) == 1 else f' {len(names)} 個'}環境變數。"
+    try:
+        sys.stdout.buffer.write((json.dumps({"systemMessage": said}, ensure_ascii=False) + "\n").encode("utf-8"))
+        sys.stdout.buffer.flush()
+    except Exception:
+        if mark is not None:
+            try:
+                mark.unlink()
+            except OSError:
+                pass
+    print(said, file=sys.stderr)
+
+
+def _own_mark(d: Path, name: str) -> bool:
+    """標記目錄可信,而且那個名字真的是自己的一般檔(連結、資料夾、別人的檔都不算講過)。"""
+    if not _stop_dir_ok(d):
+        return False
+    try:
+        st = os.lstat(d / name)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and (not hasattr(os, "getuid") or st.st_uid == os.getuid())
 
 
 def _safe_path(p) -> str:

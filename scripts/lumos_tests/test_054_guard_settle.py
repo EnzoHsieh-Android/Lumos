@@ -42,7 +42,7 @@ def _dr(root, *args, env=None):
     e.pop("LUMOS_SKIP_DRIFT_CHECK", None)
     if env:
         e.update(env)
-    r = sp.run([sys.executable, GRAPHCTL, "drift", *args, "--repo", str(root)], capture_output=True, text=True, env=e)
+    r = sp.run([sys.executable, GRAPHCTL, "drift", *args, "--repo", str(root)], capture_output=True, timeout=150, text=True, env=e)
     return r.returncode, r.stdout + r.stderr
 
 
@@ -571,7 +571,12 @@ if c and c == os.environ.get('FAKE_RM_TMP_CMD'):
     for p in glob.glob(os.path.join(os.environ.get('TMPDIR', '/nonexistent'), 'lumos-prepush-*')):
         if os.path.isdir(p):
             shutil.rmtree(p, ignore_errors=True)
-''' + _HOOK_API_FAKE + r'''if c == 'push-range' and os.environ.get('FAKE_PUSH_RANGE'):
+''' + _HOOK_API_FAKE + r'''if c and os.environ.get('FAKE_SAY'):
+    # FAKE_SAY 指到一份 {子命令: 文字}:那個子命令照印到錯誤輸出、回 0(看真的那句話經過掛鉤還在不在)
+    _say = json.loads(pathlib.Path(os.environ['FAKE_SAY']).read_text(encoding='utf-8')).get(c)
+    if _say is not None:
+        print(_say, file=sys.stderr); sys.exit(0)
+if c == 'push-range' and os.environ.get('FAKE_PUSH_RANGE'):
     print(os.environ['FAKE_PUSH_RANGE']); sys.exit(0)
 if c and c not in rcs and c in os.environ.get('FAKE_REAL_CMDS', '').split(','):
     # 測試點名的子命令交給真的 lumos 跑(例:沒開的專案真跑 contract-diff,看它在掛鉤裡是不是一個字都不印)

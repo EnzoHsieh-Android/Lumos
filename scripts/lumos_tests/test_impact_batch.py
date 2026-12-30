@@ -75,7 +75,8 @@ def t_impact_fast_lookup_shapes():
             env = m.Env(vault)
             for name, q, want in cases:
                 want = {f"Systems/{n}.md": h for n, h in want.items() if knob == "1" or h == full}
-                shared, alone = dict(m._impact_reverse_lookup(q, env, root)), dict(m._impact_reverse_lookup(q, m.Env(vault), root))
+                with m._knobs_from_env():
+                    shared, alone = dict(m._impact_reverse_lookup(q, env, root)), dict(m._impact_reverse_lookup(q, m.Env(vault), root))
                 check(f"開關 {knob}:{name}", shared == want and alone == want, f"共用 {shared}\n單獨 {alone}\n預期 {want}")
     finally:
         os.environ.pop("LUMOS_IMPACT_BASENAME_MATCH", None) if old is None else os.environ.__setitem__("LUMOS_IMPACT_BASENAME_MATCH", old)

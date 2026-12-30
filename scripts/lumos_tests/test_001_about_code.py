@@ -1270,7 +1270,7 @@ def t_doctor_about_code_expiry():
     check("不計 issues(doctor rc0)", r.returncode == 0, f"rc={r.returncode}")
     import subprocess as _sp
     r0 = _sp.run([sys.executable, GRAPHCTL, "--vault", str(v), "doctor"], capture_output=True, text=True, env={**_os.environ, "LUMOS_IMPACT_ABOUT": "0"})
-    check("⑥knob=0 → 整段略過、不列", "改過.md" not in s2(r0.stdout) and "總開關" in s2(r0.stdout), s2(r0.stdout)[-400:])
+    check("⑥設了 LUMOS_IMPACT_ABOUT=0 也照查、照列(那個設定只管波及查詢的排序)", s2(r0.stdout) == out and "改過.md" in out, s2(r0.stdout)[-400:])
 
 
 def t_loop_disposal_zero_findings():

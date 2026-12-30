@@ -68,7 +68,7 @@ def _rg(root, *args, env=None, rng="main..HEAD"):
     if env:
         e.update(env)
     a = list(args) if args else ["--diff", rng]
-    r = sp.run([sys.executable, GRAPHCTL, "room-guard", *a, "--repo", str(root)], capture_output=True, text=True, env=e)
+    r = sp.run([sys.executable, GRAPHCTL, "room-guard", *a, "--repo", str(root)], capture_output=True, timeout=150, text=True, env=e)
     return r.returncode, r.stdout + r.stderr
 
 

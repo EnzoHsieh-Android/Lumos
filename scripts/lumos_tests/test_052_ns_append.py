@@ -991,7 +991,7 @@ def _ns(root, *args, env=None):
     if env:
         e.update(env)
     r = sp.run([sys.executable, GRAPHCTL, "note-shape", *(args or ("--staged",)), "--repo", str(root)],
-               capture_output=True, text=True, env=e)
+               capture_output=True, timeout=150, text=True, env=e)
     return r.returncode, r.stdout + r.stderr
 
 

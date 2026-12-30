@@ -2040,6 +2040,8 @@ _GOV_LOCAL_PAIRS = frozenset(
      # 介面契約差異閘:沒檢查(oasdiff 沒裝或太舊)與乾淨、三種不比(已在主線上、沒有基準、沒有要比的);理由同秘密掃描
      ("contract-diff", "skipped"), ("contract-diff", "passed"),
      ("evidence-size", "passed"),
+     # 推送時設了調參旋鈕:推送的檢查不認,沒有作用,只是讓設的人知道(真的變鬆的 loosened 進版控帳)
+     ("env-setting", "ignored"),
      # 推送彙總:沒有閘擋下的那次(每次推送一筆,給專案總表看每道閘最近一次的結果)
      ("prepush-summary", "passed")]
     + [("daily-wrapper", k) for k in ("unreadable", "stale", "partial", "step-failed", "watchdog-absent", "watchdog-stale")]
@@ -3272,7 +3274,7 @@ def _skip_env_note(ok, done="已記進治理帳"):
 
 
 # ── LUMOS_ 開頭的環境設定登記表(Projects/選擇點沒查成就不放行_計劃 範圍 6、9)──
-# 每個名字登記在五類之一;新名字沒登記、測試用的繞過 _env_test_only 直接讀,t_env_names_registered 會紅。
+# 每個名字登記在六類之一;新名字沒登記、測試用的繞過 _env_test_only 直接讀,t_env_names_registered 會紅。
 # 測試用的值只有測試執行器認;名字像生效日的只准放在測試用,審查等級那一個是唯一例外(Systems/pitfalls-code-loop 把它定成那道閘的應急停用開關)。
 _ENV_OUT_SINCE = "生效日改不了了,照內建的日期判;那道檢查擋下時照它印的修法補"
 _ENV_OUT_CHOICE = ("改到的判斷照內建的日期查;臨時要過用 LUMOS_SKIP_CHOICE=1 git push(只這一次、會記帳),"
@@ -3292,11 +3294,14 @@ _ENV_TEST_ONLY = {
 _ENV_USER = frozenset("""
     LUMOS_HOME LUMOS_PYTHON LUMOS_PYTHON_SEARCH_DIRS LUMOS_URL LUMOS_BRANCH LUMOS_CODELOOP_TIER_MATCH_SINCE LUMOS_COMMIT_SEQUENTIAL
     LUMOS_DELGUARD_DEADLINE LUMOS_DISPATCH_LENS_NO_CACHE LUMOS_DISP_GIT_TIMEOUT LUMOS_E2E_COLLECT LUMOS_E2E_SIMULATOR LUMOS_ENTRY_HOOK_OFF
-    LUMOS_HOOK_DEBUG LUMOS_IMPACT_ABOUT LUMOS_IMPACT_ABOUT_MAX LUMOS_IMPACT_BASENAME_MATCH LUMOS_IMPACT_DIRECT_BASE LUMOS_IMPACT_DYN_COEF
-    LUMOS_IMPACT_FREE_QUOTA LUMOS_IMPACT_HARD_PIN LUMOS_IMPACT_HOME LUMOS_IMPACT_LANE_N LUMOS_IMPACT_LMIN_HOP2 LUMOS_IMPACT_PIN_HOP
-    LUMOS_IMPACT_QGATE_MINLEN LUMOS_IMPACT_RESCUE_N LUMOS_IMPACT_TRIG_WIN LUMOS_KILL_TIMEOUT_FLOOR LUMOS_PROBE LUMOS_RANK_MOC_MULT
-    LUMOS_RANK_STATUS_MULT LUMOS_STOP_BLOCK_OFF LUMOS_STOP_LINT_OFF LUMOS_TEST_SHARDS LUMOS_TEST_TIMEOUT LUMOS_TEST_TOOLS_HINT
+    LUMOS_HOOK_DEBUG LUMOS_KILL_TIMEOUT_FLOOR LUMOS_PROBE LUMOS_STOP_BLOCK_OFF LUMOS_STOP_LINT_OFF LUMOS_TEST_SHARDS LUMOS_TEST_TIMEOUT LUMOS_TEST_TOOLS_HINT
     LUMOS_TTY_TIMEOUT LUMOS_SKIP_CHOICE_CS_REUSE LUMOS_SKIP_CHOICE_INFECT LUMOS_SKIP_CHOICE_MERGE LUMOS_SKIP_CLAUDE_PLUGIN""".split())
+# 調參旋鈕:給離線評分調「改這支檔會波及哪些筆記」與搜尋排序用。只有 impact --file、search、context --recommend 三個入口認(見 _knobs_from_env),
+# 其他地方一律用內建值:推送的檢查會叫同一批函式,認了就會少選測試。只准經 _impact_knob 讀。
+_ENV_KNOB = frozenset("""
+    LUMOS_IMPACT_ABOUT LUMOS_IMPACT_ABOUT_MAX LUMOS_IMPACT_BASENAME_MATCH LUMOS_IMPACT_DIRECT_BASE LUMOS_IMPACT_DYN_COEF
+    LUMOS_IMPACT_FREE_QUOTA LUMOS_IMPACT_HARD_PIN LUMOS_IMPACT_HOME LUMOS_IMPACT_LANE_N LUMOS_IMPACT_LMIN_HOP2 LUMOS_IMPACT_PIN_HOP
+    LUMOS_IMPACT_QGATE_MINLEN LUMOS_IMPACT_RESCUE_N LUMOS_IMPACT_TRIG_WIN LUMOS_RANK_MOC_MULT LUMOS_RANK_STATUS_MULT""".split())
 # 單次略過某一道檢查的(每道自己講略過了什麼、自己記帳)
 _ENV_SKIP_ONCE = frozenset("""
     LUMOS_SKIP_ANDROID_E2E LUMOS_SKIP_BOUND_TESTS LUMOS_SKIP_CHOICE LUMOS_SKIP_CODE_LOOP LUMOS_SKIP_CONTRACT_DIFF LUMOS_SKIP_DRIFT_CHECK
@@ -3342,6 +3347,51 @@ def _env_test_only_notice(prefix):
     """推送前講一次:哪些測試用的設定還設著(在執行器以外沒有作用)、該改用什麼。→ 要印的行。"""
     return [f"{prefix} ⚠ 環境變數 {n}:這個設定已無效(只有 lumos 自己的測試認)。{out}。請把它從環境裡拿掉"
             for n, out in _ENV_TEST_ONLY.items() if _env_test_only_ignored(n)]
+
+
+def _env_knobs_set():
+    """環境裡設了哪些調參旋鈕。"""
+    return sorted(n for n in _ENV_KNOB if os.environ.get(n, "").strip())
+
+
+_TEST_TIMEOUT_DEFAULT, _TEST_TIMEOUT_MAX = 180.0, 86400
+
+
+def _test_timeout():
+    """單支測試的時限(LUMOS_TEST_TIMEOUT)→ (秒數, 要講的那句或空字串, 是不是比預設寬)。秒數 0=不限時。
+    ★合約測試與測試執行器都用這一支★:兩邊各讀各的時,小數在一邊取整變成 0、也就是不限時。
+    沒設、空的=預設;負的、超過一天、不是有限數字照預設並講一句,不當掉也不放寬。"""
+    raw = os.environ.get("LUMOS_TEST_TIMEOUT", "").strip()
+    if not raw:
+        return _TEST_TIMEOUT_DEFAULT, "", False
+    try:
+        v = float(raw)
+    except ValueError:
+        v = -1.0
+    if not 0 <= v <= _TEST_TIMEOUT_MAX:      # nan 比什麼都是 False,一起落在這裡
+        return _TEST_TIMEOUT_DEFAULT, f"LUMOS_TEST_TIMEOUT={ascii(raw)[:40]} 不是 0 到 {_TEST_TIMEOUT_MAX} 的數字,照預設 {_TEST_TIMEOUT_DEFAULT:.0f} 秒判", False
+    if v == _TEST_TIMEOUT_DEFAULT:
+        return v, "", False
+    if v == 0:
+        return 0.0, f"LUMOS_TEST_TIMEOUT=0:單支測試不限時,比預設的 {_TEST_TIMEOUT_DEFAULT:.0f} 秒寬,跑太久的測試不會判紅", True
+    wide = v > _TEST_TIMEOUT_DEFAULT
+    return v, f"LUMOS_TEST_TIMEOUT={v:.15g}:單支測試的時限比預設的 {_TEST_TIMEOUT_DEFAULT:.0f} 秒{'寬' if wide else '短'}", wide
+
+
+def _env_push_say(repo_root, prefix):
+    """推送前講一次、該記的記帳:哪些設定這次沒有作用、哪些讓檢查變鬆。★規格閘與沒有圖譜時改走的那條都叫這一支★。
+    旋鈕沒有作用,只留本機帳;逾時放寬是真的變鬆,進版控帳(Projects/檢查變鬆要講出來_計劃 範圍 1、7)。"""
+    for ln in _env_test_only_notice(prefix):
+        print(ln)
+    knobs = _env_knobs_set()
+    if knobs:
+        ok = _gate_event_or_warn(repo_root, "env-setting", "ignored", "推送的檢查不認:" + " ".join(knobs))
+        print(f"{prefix} ⚠ 環境裡設了調參旋鈕 {'、'.join(knobs)}:推送的檢查不認,照內建值算"
+              f"(只有 lumos impact --file、search、context --recommend 認;{_skip_env_note(ok, '已記進本機帳')})")
+    _secs, said, wide = _test_timeout()
+    if said:
+        ok = _gate_event_or_warn(repo_root, "env-setting", "loosened", said) if wide else None
+        print(f"{prefix} ⚠ {said}" + (f"({_skip_env_note(ok)})" if wide else ""))
 
 
 def _sp_run_text(cmd):
@@ -3990,35 +4040,32 @@ def run_doctor(env: Env, strict: bool, color: bool, suggest=False, ci=False, ver
     #   有 about_code_stamp 的節點(全 type,不只 system——事故類也標),比「現在正文雜湊」vs stamp 第三段;
     #   不同=標了之後正文改過(標籤可能不對);沒第三段/非 12 碼 hex=舊格式。跳過 stale/superseded(同 Check S)。
     #   ★不併入 Check S★(它只掃 system,r3 s3f11);★不用 git★(三輪設計審實證日期制表達不了順序);
-    #   受總開關 LUMOS_IMPACT_ABOUT(0=整段略過,s1f6:只關一半等於沒關)。訊息先叫人看標籤對不對,restamp 不是萬靈丹(Codex r3 f1)。
+    #   沒有開關:LUMOS_IMPACT_ABOUT 只管波及查詢的排序(Projects/檢查變鬆要講出來_計劃 範圍 1)。訊息先叫人看標籤對不對,restamp 不是萬靈丹(Codex r3 f1)。
     section("S2", "語意「關於」標籤(about_code)標了之後正文有沒有又改過(提醒,不擋)")
-    if int(_impact_knob("LUMOS_IMPACT_ABOUT", 1)) == 0:
-        ok("(about 總開關 LUMOS_IMPACT_ABOUT=0,過期檢查略過)")
-    else:
-        ac_stale, ac_oldfmt = [], []
-        for rel, n in sorted(notes.items()):
-            stamp = n.fields.get("about_code_stamp")
-            if not isinstance(stamp, str) or not stamp.strip():
-                continue
-            if str(n.fields.get("status", "")).strip() in ("stale", "superseded"):
-                continue
-            expired, nh, sh = about_code_expired(env.vault, rel, stamp)
-            if sh is None:
-                ac_oldfmt.append(f"{rel} (about_code_stamp {stamp} 沒有正文雜湊段,舊格式)")
-                gov_events.append({"gate": "check-s2", "kind": "warned", "hard": False, "nodes": [n.stem]})
-            elif expired:
-                ac_stale.append(f"{rel} (about_code_stamp 正文雜湊 {sh} → 現在 {nh if nh is not None else '讀不到正文'})")
-                gov_events.append({"gate": "check-s2", "kind": "warned", "hard": False, "nodes": [n.stem]})
-        if not ac_stale and not ac_oldfmt:
-            ok("每篇有 about_code 標籤的筆記,標了之後正文都沒再改")
-        if ac_stale:
-            _soft_list(ac_stale,
-                       f"有 {len(ac_stale)} 篇筆記的 about_code 標了之後正文又改過,標籤可能過期:",
-                       "先看這篇的 about_code 對現在的正文還對不對:對 → `lumos about-code restamp <節點>`;不對 → set/append/remove 修完再 restamp")
-        if ac_oldfmt:
-            _soft_list(ac_oldfmt,
-                       f"有 {len(ac_oldfmt)} 篇的 about_code_stamp 是舊格式(沒有正文雜湊),量不出有沒有過期:",
-                       "批次預標的跑一次 `lumos about-code migrate-stamp --at <標註當時 commit>`;單篇核過就 `lumos about-code restamp <節點>`")
+    ac_stale, ac_oldfmt = [], []
+    for rel, n in sorted(notes.items()):
+        stamp = n.fields.get("about_code_stamp")
+        if not isinstance(stamp, str) or not stamp.strip():
+            continue
+        if str(n.fields.get("status", "")).strip() in ("stale", "superseded"):
+            continue
+        expired, nh, sh = about_code_expired(env.vault, rel, stamp)
+        if sh is None:
+            ac_oldfmt.append(f"{rel} (about_code_stamp {stamp} 沒有正文雜湊段,舊格式)")
+            gov_events.append({"gate": "check-s2", "kind": "warned", "hard": False, "nodes": [n.stem]})
+        elif expired:
+            ac_stale.append(f"{rel} (about_code_stamp 正文雜湊 {sh} → 現在 {nh if nh is not None else '讀不到正文'})")
+            gov_events.append({"gate": "check-s2", "kind": "warned", "hard": False, "nodes": [n.stem]})
+    if not ac_stale and not ac_oldfmt:
+        ok("每篇有 about_code 標籤的筆記,標了之後正文都沒再改")
+    if ac_stale:
+        _soft_list(ac_stale,
+                   f"有 {len(ac_stale)} 篇筆記的 about_code 標了之後正文又改過,標籤可能過期:",
+                   "先看這篇的 about_code 對現在的正文還對不對:對 → `lumos about-code restamp <節點>`;不對 → set/append/remove 修完再 restamp")
+    if ac_oldfmt:
+        _soft_list(ac_oldfmt,
+                   f"有 {len(ac_oldfmt)} 篇的 about_code_stamp 是舊格式(沒有正文雜湊),量不出有沒有過期:",
+                   "批次預標的跑一次 `lumos about-code migrate-stamp --at <標註當時 commit>`;單篇核過就 `lumos about-code restamp <節點>`")
     print()
 
     section("S3", "設定的技術棧跟專案裡實際的程式碼對不對得上(提醒,不擋)")
@@ -7074,22 +7121,16 @@ _RANK_STATUS_MULT = 1.0   # A1.5 狀態先驗(stale/superseded 降權;goldset �
 
 def _rank_type_mult(env, rel):
     """型別/狀態先驗乘數(A1/A1.5,節點靜態先驗_調研):moc 降權、stale/superseded 降權、其餘 1.0。
-    降權用乘法(比例效果跨 query 一致,企業搜尋標準);LUMOS_RANK_* env 供評測消融覆寫。"""
+    降權用乘法(比例效果跨 query 一致,企業搜尋標準);LUMOS_RANK_* 供評測消融覆寫(讀法見 _impact_knob)。"""
     n = env.notes.get(rel)
     fields = n.fields if n and isinstance(n.fields, dict) else {}
     t = str((fields.get("type") or "")).strip().lower()
     m = 1.0
     if t == "moc":
-        try:
-            m *= float(os.environ.get("LUMOS_RANK_MOC_MULT", _RANK_TYPE_MULT_MOC))
-        except ValueError:
-            m *= _RANK_TYPE_MULT_MOC
+        m *= _impact_knob("LUMOS_RANK_MOC_MULT", _RANK_TYPE_MULT_MOC)
     st = str((fields.get("status") or "")).strip().lower()
     if st in ("stale", "superseded"):
-        try:
-            m *= float(os.environ.get("LUMOS_RANK_STATUS_MULT", _RANK_STATUS_MULT))
-        except ValueError:
-            m *= _RANK_STATUS_MULT
+        m *= _impact_knob("LUMOS_RANK_STATUS_MULT", _RANK_STATUS_MULT)
     return m
 
 
@@ -20529,8 +20570,7 @@ def _spec_gate_push_check(env, git_range, repo=None, push=None, old=None):
     rr = Path(repo).resolve() if repo else _vault_repo_root(env)
     before = _UNDONE[0]
 
-    for ln in _env_test_only_notice(P):
-        print(ln)
+    _env_push_say(rr, P)
     failopen = functools.partial(_spec_gate_push_failopen, rr, git_range, push, old)
     if git_range.startswith("-"):   # 範圍原樣進 git:以 - 開頭會被當成選項(例:--output= 寫任意檔;代碼審 待決問題改存開頭欄位 r3 資安、邊界席)
         return failopen(f"範圍 {git_range!r} 以 - 開頭,不是版本範圍")
@@ -24450,6 +24490,8 @@ _KNOWN_GATES = ("L2", "anchor-approve", "canary", "check-cascade", "check-revisi
                 "check-s16",
                 # 2026-10-02 代碼審修正關卡(Projects/代碼審修正關卡第0步_計劃)
                 "fix-check",
+                # 2026-12-30 推送時環境設定讓檢查變鬆、或設了沒有作用(Projects/檢查變鬆要講出來_計劃)
+                "env-setting",
                 "ci", "code-loop", "design-loop", "kill", "signoff", "bound-tests",
                 # 2026-10-20 安全證據閘:擋下、降級放行、例外首次使用都記在這個閘名下(Projects/安全主張驗收閘_計劃〈四〉)
                 "security-evidence",
@@ -25593,19 +25635,23 @@ def _render_gov_stats(rows, ded, loaded, since_days, cutoff, node, repo_root, es
                 continue
             try:
                 _e = _hj.loads(_ln)
+                if not isinstance(_e, dict):
+                    continue
                 _t = _hd.datetime.fromisoformat(str(_e.get("ts", "")))
             except ValueError:
                 continue
             if _t.tzinfo is None or _t < _cut:
                 continue
-            _a = _agg.setdefault(_e.get("hook", "?"), {"ok": 0, "timeout": 0, "error": 0})
-            if _e.get("kind") in _a:
+            _a = _agg.setdefault(_e.get("hook", "?"), {"ok": 0, "timeout": 0, "error": 0, "off": 0, "names": set()})
+            if _e.get("kind") in ("ok", "timeout", "error", "off"):
                 _a[_e["kind"]] += 1
+                _a["names"].update(_hook_off_names(_e))
         if _agg:
-            print(f"  hook 近 {since_days} 天真的跑過幾次(成功 / 逾時 / 失敗):")
+            print(f"  hook 近 {since_days} 天真的跑過幾次(成功 / 逾時 / 失敗 / 被關掉):")
             for _k in sorted(_agg):
                 _v = _agg[_k]
-                print(f"    {_k}: 成功 {_v['ok']} / 逾時 {_v['timeout']} / 失敗 {_v['error']}")
+                print(f"    {_k}: 成功 {_v['ok']} / 逾時 {_v['timeout']} / 失敗 {_v['error']} / 被關掉 {_v['off']}"
+                      + (f"({'、'.join(sorted(_v['names']))})" if _v["names"] else ""))
             print("    (只有『成功跑完』算跑過;逾時與失敗分開列——在進入點記帳的做法會把它們算成生效)")
             print()
     print("  註:這張表是「去重後」的筆數,跟不加 --stats 的畫面行數不是同一套算法——預設畫面還會再折疊一次。")
@@ -46242,6 +46288,11 @@ def cmd_deinit(keep_graph=False, dry_run=False, yes=False, source=None):
 _HOOK_LIVENESS_WINDOW_DAYS = 7
 
 
+def _hook_off_names(ev):
+    """掛鉤事件裡「檢查被開關關掉」那種(kind=off)記的開關名;其他種類、名字不像設定名的一律不回(事件檔是別人也寫得到的純文字)。"""
+    return re.findall(r"LUMOS_[A-Z_]+", str(ev.get("note", ""))) if ev.get("kind") == "off" else []
+
+
 def _hook_recent_ok(repo_root, hook_name, hook_path):
     """這支 hook 最近有沒有「成功跑完」過(#19 S4)。
 
@@ -46256,7 +46307,8 @@ def _hook_recent_ok(repo_root, hook_name, hook_path):
     ★沒有近期成功不等於失效★:可能只是七天內沒有自然觸發(例如那支 hook
     要開子代理才會跑)。所以回 `stale/unknown`,★不回 inactive★。
 
-    ★逾時與失敗不算「跑過」★:事件的 kind 分成 ok/timeout/error,這裡只認 ok。
+    ★逾時與失敗不算「跑過」★:事件的 kind 分成 ok/timeout/error/off,這裡只認 ok。
+    ★被開關關掉的次數另外講★:窗內有 off 就在說明後面加一句。不看「最近一筆是不是 off」——送出下一句話就會再記一筆 ok,蓋掉它。
     """
     import json as _j
     import datetime as _dt
@@ -46270,7 +46322,7 @@ def _hook_recent_ok(repo_root, hook_name, hook_path):
         cur_fp = ""
     cutoff = _dt.datetime.now().astimezone() - _dt.timedelta(days=_HOOK_LIVENESS_WINDOW_DAYS)
     root_s = str(Path(repo_root).resolve())
-    latest = None
+    latest, offs, off_names = None, [], set()
     try:
         for ln in _ledger_lines(f.read_text(encoding="utf-8", errors="replace")):
             if not ln.strip():
@@ -46279,7 +46331,7 @@ def _hook_recent_ok(repo_root, hook_name, hook_path):
                 e = _j.loads(ln)
             except ValueError:
                 continue
-            if e.get("hook") != hook_name or e.get("kind") != "ok":
+            if not isinstance(e, dict) or e.get("hook") != hook_name or e.get("kind") not in ("ok", "off"):
                 continue
             if e.get("repo") and e.get("repo") != root_s:
                 continue          # ★別的 repo 的事件不算數★(跨 repo 假綠)
@@ -46293,15 +46345,19 @@ def _hook_recent_ok(repo_root, hook_name, hook_path):
                 continue          # 未來時間戳不採信(時鐘被調過)
             if ts < cutoff:
                 continue
-            if latest is None or ts > latest[0]:
+            if e["kind"] == "off":
+                offs.append(ts)
+                off_names.update(_hook_off_names(e))
+            elif latest is None or ts > latest[0]:
                 latest = (ts, e)
     except OSError:
         return "unknown", "hook 事件檔讀不動"
+    off = f";其中 {len(offs)} 次因為 {'、'.join(sorted(off_names)) or '某個開關'} 沒做,最近一次 {max(offs).strftime('%Y-%m-%d %H:%M')}" if offs else ""
     if latest is None:
-        return "stale", f"近 {_HOOK_LIVENESS_WINDOW_DAYS} 天沒有成功跑完的紀錄(可能只是沒被觸發)"
+        return "stale", f"近 {_HOOK_LIVENESS_WINDOW_DAYS} 天沒有成功跑完的紀錄" + (off or "(可能只是沒被觸發)")
     if cur_fp and latest[1].get("fp") and latest[1].get("fp") != cur_fp:
-        return "stale", "最近那次成功跑的是別的版本(檔案指紋對不上,換版之後還沒跑過)"
-    return "ok", f"最近一次成功 {latest[0].strftime('%Y-%m-%d %H:%M')}"
+        return "stale", "最近那次成功跑的是別的版本(檔案指紋對不上,換版之後還沒跑過)" + off
+    return "ok", f"最近一次成功 {latest[0].strftime('%Y-%m-%d %H:%M')}" + off
 
 
 def _hooks_path_dir(root, val):
@@ -97569,7 +97625,7 @@ def _impact_reverse_lookup(rel_code_path, env, repo_root):
     唯一誤判歧義;大小寫敏感)→ 命中。★不動 refcheck 的 `/` 過濾★(那是 refcheck
     CLI/G1 gate 的既有合約,此處用同一次抽取另外回的裸 token)。git 缺席/重名
     → degrade 為不比對(裸檔名路靜默停用,完整路徑路不受影響)。
-    knob:LUMOS_IMPACT_BASENAME_MATCH(2026-08-07 轉正預設 1;0=逃生/A 臂)。ls-files 結果以 repo_root 為鍵行程內快取(--diff 多檔不重跑子行程)。
+    knob:LUMOS_IMPACT_BASENAME_MATCH(2026-08-07 轉正預設 1;0=離線評分的 A 臂,推送的檢查不認)。ls-files 結果以 repo_root 為鍵行程內快取(--diff 多檔不重跑子行程)。
     """
     import os
     import subprocess
@@ -97584,7 +97640,7 @@ def _impact_reverse_lookup(rel_code_path, env, repo_root):
     # R2:裸檔名比對的前置——目標檔 basename 在 tracked 母體唯一才啟用
     rps = {rp, *_suite_home_keys(rp)}      # 測試分檔連入口一起找
     base_ok, bases = set(), {Path(x).name for x in rps}
-    if int(_impact_knob("LUMOS_IMPACT_BASENAME_MATCH", 1)):   # 2026-08-07 考卷轉正預設 1(knob=0 留逃生)
+    if int(_impact_knob("LUMOS_IMPACT_BASENAME_MATCH", 1)):   # 2026-08-07 考卷轉正預設 1
         key = str(repo_root)
         counts = _BASENAME_COUNTS_CACHE.get(key)
         if counts is None:
@@ -98070,7 +98126,7 @@ def _impact_about_max():
 
     ★0 與負數是無效值,退回預設★——不夾不擋的話,「任何家數都算大檔」,等於把家這條入口
     對整個專案靜默關掉,而使用者看不出來(代碼審 r1 邊界席)。這跟旁邊「非數字退回預設」
-    同一套處理:無效就當沒設。真要整個關掉有專用旋鈕 LUMOS_IMPACT_HOME=0。
+    同一套處理:無效就當沒設。離線評分要比舊制時設 LUMOS_IMPACT_HOME=0(推送的檢查不認)。
     """
     raw = _impact_knob("LUMOS_IMPACT_ABOUT_MAX", 8)
     try:
@@ -98080,8 +98136,27 @@ def _impact_about_max():
     return v if v >= 1 else 8
 
 
+_KNOBS_ON = [False]     # 旋鈕認不認環境變數。★只由 _knobs_from_env 打開★
+
+
+@contextlib.contextmanager
+def _knobs_from_env():
+    """這一段裡旋鈕照環境變數算。只包在指令分派的 impact --file、search、context --recommend 三處(離線評分只走這三個)。
+    ★不寫在那兩支函式裡面、也不看環境變數判斷要不要開★:推送的檢查會直接叫同一支波及查詢,寫在裡面就跟著打開;
+    看環境變數等於換一個開關就能關掉它(Projects/檢查變鬆要講出來_計劃 範圍 1)。"""
+    old, _KNOBS_ON[0] = _KNOBS_ON[0], True
+    try:
+        yield
+    finally:
+        _KNOBS_ON[0] = old
+
+
 def _impact_knob(name, default):
-    """hook 面調參旋鈕:預設=凍結常數;LUMOS_IMPACT_* env 僅供 goldset 網格消融,非使用者旗標。"""
+    """調參旋鈕唯一的讀法:平常一律回內建值,在 _knobs_from_env 裡才認環境變數;名字要登記在 _ENV_KNOB。"""
+    if name not in _ENV_KNOB:
+        raise KeyError(f"{name} 沒有登記在 _ENV_KNOB")
+    if not _KNOBS_ON[0]:
+        return float(default)
     try:
         return float(os.environ.get(name, default))
     except ValueError:
@@ -106879,7 +106954,6 @@ def _run_bound_tests(repo_root, items, tails=None, reasons=None):
 
     verdict ∈ green / red / unproven。unproven=「指令回成功,但它自己的輸出裡看不到有跑過任何測試」
     ——那不是紅(測試沒失敗),但也絕對不是綠。"""
-    import os as _os
     noresult = getattr(tails, "noresult", None)
     mruns = getattr(reasons, "module_runs", None)   # 只有 _BtReasons 帶;表內模組每一項的 (模組, 指令, 判定),見 _BtReasons
     try:
@@ -106887,7 +106961,10 @@ def _run_bound_tests(repo_root, items, tails=None, reasons=None):
     except ValueError as e:
         return None, f"config platforms 壞: {e}"
     plats = pdata["platforms"]
-    per_test = float(_os.environ.get("LUMOS_TEST_TIMEOUT", "180") or 0) or None   # 同 runner 變數;0=不限
+    secs, _said, _wide = _test_timeout()      # 跟測試執行器同一支讀法;0=不限
+    per_test = secs or None
+    if _said:
+        print(f"  ⚠ {_said}", file=sys.stderr)
     # 先照原順序排出要真跑的「去重鍵」,再跑(設定打開時同時跑幾支),最後照原項目順序組結果
     # ——同時跑只改排程,判紅綠、逾時、跑過證據與去重全部照舊([[Projects/合約測試閘並行執行_計劃]])。
     # plan 每筆的第四格是「這支測試的每一項」清單,每項 (模組資料夾或 None, 在不在表裡, 測試檔路徑, 怎麼判);
@@ -122604,8 +122681,7 @@ def cmd_codeloop_choice_only(args):
         print("擋下:--push-remote 與 --pushed-ref 要一起給", file=sys.stderr)
         return 2
     push = None if args.cl_push_remote is None else (args.cl_push_remote, args.cl_pushed_ref)
-    for ln in _env_test_only_notice("[spec-gate 推送前]"):
-        print(ln)
+    _env_push_say(root, "[spec-gate 推送前]")
     bad = _choice_push_round(root, args.cl_diff, push, old=args.cl_push_old, broken=args.cl_choice_only)
     if not bad:
         return 0
@@ -126793,11 +126869,12 @@ def main():
         if not args.impact_file:
             print("擋下:impact 要給 --file <檔案>、--diff <起點..終點> 或 --files-stdin", file=sys.stderr)
             return 2
-        return cmd_impact(args.impact_file, repo=args.impact_repo,
-                          depth=args.impact_depth, as_json=args.impact_json,
-                          ranked=args.impact_ranked, top=args.impact_top,
-                          min_score=args.impact_min, stdin_payload=args.impact_stdin,
-                          incidents_only=args.impact_inc_only)
+        with _knobs_from_env():
+            return cmd_impact(args.impact_file, repo=args.impact_repo,
+                              depth=args.impact_depth, as_json=args.impact_json,
+                              ranked=args.impact_ranked, top=args.impact_top,
+                              min_score=args.impact_min, stdin_payload=args.impact_stdin,
+                              incidents_only=args.impact_inc_only)
     if args.cmd == "sqlfluff-sarif":
         return cmd_sqlfluff_sarif(out=args.sqlfluff_out)
     if args.cmd == "stylelint-sarif":
@@ -127023,7 +127100,7 @@ def main():
             # 全量輸出超過 20KB 就在尾端提醒下次用 --brief(合約行照樣在頭部)。--brief/--json 不提示。
             import io as _io, contextlib as _ctx
             _buf = _io.StringIO()
-            with _ctx.redirect_stdout(_buf):
+            with _ctx.redirect_stdout(_buf), _knobs_from_env():
                 _rc = cmd_context(env, rel, brief=args.brief, recommend=args.recommend, top=args.ctx_top, min_score=args.ctx_min, as_json=args.ctx_json,
                                   include_superseded=args.include_superseded)
             _txt = _buf.getvalue()
@@ -127043,12 +127120,13 @@ def main():
         _use_ranked = not args.search_legacy and not args.regex
         if args.ranked and args.regex:
             print("(--regex 模式不做相關性排序,照舊順序輸出)", file=sys.stderr)
-        return cmd_search(env, args.term, path_prefix=args.path_prefix,
-                          regex=args.regex, files_only=args.files_only,
-                          include_code=args.code, ranked=_use_ranked, top=args.top,
-                          as_json=args.search_json, include_superseded=args.include_superseded,
-                          any_terms=not args.search_no_any,
-                          cjk_loose=args.search_cjk_loose)
+        with _knobs_from_env():
+            return cmd_search(env, args.term, path_prefix=args.path_prefix,
+                              regex=args.regex, files_only=args.files_only,
+                              include_code=args.code, ranked=_use_ranked, top=args.top,
+                              as_json=args.search_json, include_superseded=args.include_superseded,
+                              any_terms=not args.search_no_any,
+                              cjk_loose=args.search_cjk_loose)
 
     if args.cmd == "contracts":
         rel = None

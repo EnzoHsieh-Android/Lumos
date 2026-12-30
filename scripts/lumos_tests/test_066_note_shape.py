@@ -79,7 +79,7 @@ def _fc_lum(root, v, *a, env_extra=None):
     e = {k: val for k, val in os.environ.items() if not k.startswith("LUMOS_SKIP_")}   # 外面設的跳過變數不准滲進來(r1 通才B F3)
     if env_extra:
         e.update(env_extra)
-    return sp.run([sys.executable, GRAPHCTL, "--vault", str(v), *a], capture_output=True, text=True, cwd=root, env=e)
+    return sp.run([sys.executable, GRAPHCTL, "--vault", str(v), *a], capture_output=True, timeout=150, text=True, cwd=root, env=e)
 
 
 def _fc_ledger(root, v, loop="code-fx", rnd="r1", findings="f1", folded="f1", kinds=None, sevs=None, severity="major", extra=()):

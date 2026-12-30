@@ -44,7 +44,7 @@ from pathlib import Path, PurePosixPath
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # 不用 resolve():匯入這支檔不碰檔案系統中繼資料(t_handoff_hook_import_is_pure)
 try:
     from _hookshared import (_cache_dir_under_home, _mkdir_under_home, _stop_dir_ok, _safe_path,  # noqa: F401
-                             _harden_git_env, _GIT_UNSAFE_CONFIG, _mark_name, _claim_mark, run_fed)
+                             _harden_git_env, _GIT_UNSAFE_CONFIG, _mark_name, _claim_mark, _say_switched_off, run_fed)
     _SHARED_OK = True
 except Exception:          # 共用模組不在或壞掉:整支靜默結束(rc0)
     _SHARED_OK = False
@@ -1038,6 +1038,17 @@ def stop_block_reason(rel: list, graph_rel, mentions: dict) -> str:
     return out if len(out) <= 1500 else out[:1490] + "…"
 
 
+def _record_off(switch) -> bool:
+    """檢查被開關關掉:請寫掛鉤事件的那支當場記一筆 off,回有沒有記成。記不到回 False,那句話就每次都講。
+    兩支收工鉤子各一份逐字複本(t_stop_switches_say_so 守):共用模組只准用標準庫,不能由它去匯入。"""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from _hookevent import record_off
+        return record_off(switch)
+    except Exception:
+        return False
+
+
 def main() -> int:
     if not _SHARED_OK:
         return 0
@@ -1108,6 +1119,10 @@ def main() -> int:
         if r not in seen:
             seen.add(r)
             rel.append(r)
+
+    # 擋停被開關關掉要講:放在同一批檔去重之前——去重只管檔名清單要不要重印。這個開關開著時下面一定不擋停,標準輸出不會有第二個 JSON
+    if os.environ.get("LUMOS_STOP_BLOCK_OFF") == "1":
+        _say_switched_off(_record_off, "stop-graph-sync-hook", "LUMOS_STOP_BLOCK_OFF", "收工時「改了程式、筆記沒動」的擋停", payload.get("session_id"))
 
     # 同一批檔第二次就不再講(清單已經不限這一輪,不抑制會變成每輪刷屏)
     sid_for_dup = str(payload.get("session_id") or "")

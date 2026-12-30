@@ -420,12 +420,26 @@ def _unchecked_kind(data):
     return {"deliberate": None, "timeout": "timeout"}.get(k, "error")
 
 
+def _record_off(switch) -> bool:
+    """檢查被開關關掉:請寫掛鉤事件的那支當場記一筆 off,回有沒有記成。記不到回 False,那句話就每次都講。
+    兩支收工鉤子各一份逐字複本(t_stop_switches_say_so 守):共用模組只准用標準庫,不能由它去匯入。"""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from _hookevent import record_off
+        return record_off(switch)
+    except Exception:
+        return False
+
+
 def _on_stop(payload, root):
     sh = _shared()
     if sh is None:
         return 0
     _inner_budget(default=30.0)               # 起算點第一次呼叫才記:預篩過後第一件事
-    if os.environ.get("LUMOS_STOP_LINT_OFF") == "1" or os.environ.get("LUMOS_STOP_BLOCK_OFF") == "1":
+    # 三個開關都讓這支整個不檢查:先講再返回,在查工作階段編號之前(沒編號也要講)。LUMOS_SKIP_LINT_NEW 以前要跑完 lint-new 才知道,結果一樣是不檢查
+    off = "、".join(k for k in ("LUMOS_STOP_LINT_OFF", "LUMOS_STOP_BLOCK_OFF", "LUMOS_SKIP_LINT_NEW") if os.environ.get(k) == "1")
+    if off:
+        sh._say_switched_off(_record_off, "stop-lint-hook", off, "收工寫法檢查", payload.get("session_id"))
         return 0
     sid = sh._mark_name(payload.get("session_id") or "")
     if sid is None:
@@ -519,7 +533,7 @@ def _on_stop(payload, root):
         print(f"lumos 收工寫法檢查:lint-new 沒有正常結束(退出碼 {rc}),這回合沒檢查到,不擋", file=sys.stderr)
         return 0
     if rc == 0 and data.get("status") == "off":
-        # 關閘不靜默(資安席 F3):殘留的 LUMOS_SKIP_LINT_NEW 會讓每回合都不查,至少在鉤子輸出留一行
+        # 關閘不靜默(資安席 F3):走到這裡的是設定檔把閘關掉(環境變數關的在最前面就講完返回了)
         print(f"lumos 收工寫法檢查:新增告警閘關著,這回合沒檢查({data.get('reason') or 'off'})", file=sys.stderr)
         return 0
     # 只在三件事都成立時擋:退出碼 1、最後一行是 JSON、status 是 blocked 而且 new 非空
