@@ -372,7 +372,7 @@ def t_secret_scan_waiver_bucket():
     fp = "secret:" + ":".join(["a1a1"] * 4)
     waivers = {fp: {"key": fp, "origin": "ai"}, "lintkey1": {"key": "lintkey1", "origin": "ai"}}
     parts = m._lint_waivers_split(waivers)
-    check("S44 放行檔分類回六份(第五份是介面契約、第六份是查不了的檔)、第四份是 secret: 開頭的", len(parts) == 6 and list(parts[3]) == [fp] and list(parts[0]) == ["lintkey1"],
+    check("S44 放行檔分類回七份(第五份是介面契約、第六份是查不了的檔、第七份是資料庫升級)、第四份是 secret: 開頭的", len(parts) == 7 and list(parts[3]) == [fp] and list(parts[0]) == ["lintkey1"],
           str([list(p) for p in parts]))
     front, back = m._lint_waivers_doctor_bits(waivers)
     f_lint, f_sec = [s for s in front if s.startswith("放行清單裡")], [s for s in front if "秘密掃描" in s]
@@ -1960,7 +1960,7 @@ def t_secret_scan_tool_state_edges():
     m._lens_git = lambda *a, **kw: None
     m._push_mainlines = lambda *a, **kw: ([], None)
     m._ss_settings = lambda *a, **kw: {"mode": "block", "pushed_bad": None, "budget": 60, "notes": [], "relax": None, "by_main": False, "require": False}
-    m._ss_ai_note = lambda root: None
+    m._waive_ai_note = lambda root, prefix: None
     m._ss_state_load = lambda path: {"tips": [], "used": 0.0, "timed_out": False}
     m._ss_unchecked = lambda root, e, ctx: 3
     m._ss_not_scanned = lambda root, ctx, e: 1

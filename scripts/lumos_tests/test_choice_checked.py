@@ -634,7 +634,7 @@ def t_choice_file_waiver_listed():
         check("S12 帳的欄位:主人 1、AI 1", w == {"human": 1, "ai": 1, "unchecked": 0}, str(w))
         m = _load_lumos_inproc()
         parts = m._lint_waivers_split({r["key"]: r for r in rows})
-        check("S12 健檢與推送小結自成一類,不算新增告警也不算逐行放行", len(parts) == 6 and len(parts[5]) == 2 and not parts[0] and not parts[2]
+        check("S12 健檢與推送小結自成一類,不算新增告警也不算逐行放行", len(parts) == 7 and len(parts[5]) == 2 and not parts[0] and not parts[2]
               and "查不了的檔" in " ".join(m._lint_waivers_doctor_bits({r["key"]: r for r in rows})[1])
               and m._lint_waivers_ai_pending(str(root), choice_file=True) == 1 and m._lint_waivers_ai_pending(str(root)) == 0, str(parts))
     finally:

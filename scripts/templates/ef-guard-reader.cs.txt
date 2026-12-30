@@ -1,0 +1,222 @@
+// SPDX-FileCopyrightText: 2026 Enzo Hsieh
+// SPDX-License-Identifier: MIT
+// 資料庫升級守衛的讀取器(家 Systems/ef-guard):跟使用者的專案一起在暫存工作樹裡建置,檔名多一個 .txt 是免得被裝進去的專案編到,用 EF Core 的公開介面把升級檔的操作讀成 JSON。
+// 只讀、自己不連資料庫;哪些要擋由 scripts/ef_guard.py 判。用法:<程式> <請求檔> <結果檔>。
+using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using System.Reflection.PortableExecutable;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Design;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.EntityFrameworkCore.Migrations.Operations;
+
+var request = JsonDocument.Parse(File.ReadAllText(args[0])).RootElement;
+// 要細讀的升級檔(類別全名)與要傳給啟動程式的參數
+var wanted = request.GetProperty("classes").EnumerateArray().Select(x => x.GetString()!).ToHashSet();
+var startupArgs = request.GetProperty("args").EnumerateArray().Select(x => x.GetString()!).ToArray();
+var startup = Assembly.Load(request.GetProperty("startup").GetString()!);
+var types = ProjectAssemblies().Append(startup).Distinct().SelectMany(Loadable).Where(t => !t.IsAbstract).ToList();
+var contextOf = types.Where(t => typeof(Migration).IsAssignableFrom(t) || typeof(ModelSnapshot).IsAssignableFrom(t))
+    .ToDictionary(t => t, t => t.GetCustomAttribute<DbContextAttribute>()?.ContextType);
+var pdbs = new Dictionary<Assembly, MetadataReader?>();
+var managed = contextOf.Values.OfType<Type>().Distinct().OrderBy(t => t.FullName).ToList();
+var result = new
+{
+    nonce = request.GetProperty("nonce").GetString(),
+    contexts = managed.Select(ReadSafely).ToList(),
+    // 有資料庫物件、但沒有任何升級檔
+    bare = types.Where(t => typeof(DbContext).IsAssignableFrom(t) && !managed.Contains(t)).Select(t => t.FullName).Order().ToList(),
+};
+File.WriteAllText(args[1], JsonSerializer.Serialize(result));
+Environment.Exit(0);      // 不等專案開的前景執行緒
+
+// 執行時載不齊的專案(像自家寫給編譯器用的分析器)只看載得到的類別,做法同 EF Core 自己掃類別;少掉的升級檔與快照由外面對帳抓
+static IEnumerable<Type> Loadable(Assembly a)
+{
+    try { return a.GetTypes(); }
+    catch (ReflectionTypeLoadException e) { return e.Types.OfType<Type>(); }
+}
+
+static IEnumerable<Assembly> ProjectAssemblies()
+{
+    // 只看這個方案自己的專案,不看套件裡的類別
+    var deps = JsonDocument.Parse(File.ReadAllText(Path.ChangeExtension(typeof(Program).Assembly.Location, ".deps.json"))).RootElement;
+    var projects = deps.GetProperty("libraries").EnumerateObject().Where(l => l.Value.GetProperty("type").GetString() == "project").Select(l => l.Name).ToHashSet();
+    return deps.GetProperty("targets").EnumerateObject().SelectMany(t => t.Value.EnumerateObject())
+        .Where(l => projects.Contains(l.Name) && l.Value.TryGetProperty("runtime", out _))
+        .SelectMany(l => l.Value.GetProperty("runtime").EnumerateObject()).Select(f => Path.GetFileNameWithoutExtension(f.Name))
+        .Where(n => n != typeof(Program).Assembly.GetName().Name).Distinct().Select(Assembly.Load).ToList();
+}
+
+object ReadSafely(Type context)
+{
+    try { return Read(context); }
+    catch (Exception e)
+    {
+        var root = e.GetBaseException();
+        return new { name = context.FullName, error = $"{root.GetType().Name}: {root.Message}" };
+    }
+}
+
+object Read(Type context)
+{
+    using var db = DbContextActivator.CreateInstance(context, startup, null, startupArgs);
+    // 走到這裡的都有升級檔,本來一定是關聯式資料庫:多半是開發環境改用了記憶體資料庫。跳過的話,忘了產升級檔會看不見
+    if (!db.Database.IsRelational()) return new { name = context.FullName, error = $"它有升級檔,這次執行時卻設成不是關聯式的資料庫({db.Database.ProviderName})" };
+    var assembly = db.GetService<IMigrationsAssembly>();
+    var differ = db.GetService<IMigrationsModelDiffer>();
+    var initializer = db.GetService<IModelRuntimeInitializer>();
+    var provider = db.Database.ProviderName!;
+    IRelationalModel Relational(IModel m) =>
+        initializer.Initialize(m is IMutableModel mutable ? mutable.FinalizeModel() : m, designTime: true, validationLogger: null).GetRelationalModel();
+
+    var migrations = new List<object>();
+    TypeInfo? before = null;
+    foreach (var (id, type) in assembly.Migrations)
+    {
+        if (wanted.Contains(type.FullName!))
+        {
+            var old = before is null ? null : Relational(assembly.CreateMigration(before, provider).TargetModel);
+            var migration = assembly.CreateMigration(type, provider);
+            var now = Relational(migration.TargetModel);
+            // 改欄與種子資料的「可能遺失資料」標記不寫進升級檔:用官方比對器重算,再對回檔案裡真的有的操作
+            var computed = differ.GetDifferences(old, now);
+            var official = computed.Where(o => o.IsDestructiveChange).Select(Where).ToHashSet();
+            migrations.Add(new
+            {
+                id, cls = type.FullName,
+                ops = migration.UpOperations.Select(o => new
+                {
+                    text = Say(o), detail = Detail(o, values: true),
+                    loses = (o.IsDestructiveChange || official.Contains(Where(o)) || o is DeleteDataOperation or UpdateDataOperation || Narrows(o)) && !OnlyLonger(o, old, now, provider),
+                    from = Renamed(o)?.From, to = Renamed(o)?.To, sql = o is SqlOperation,
+                }).ToList(),
+            });
+        }
+        before = type;
+    }
+    var snapshot = assembly.ModelSnapshot is { } file ? Relational(file.Model) : null;      // 只轉一次:轉過就鎖成唯讀
+    return new
+    {
+        name = context.FullName, files = assembly.ModelSnapshot is { } s ? FilesOf(s.GetType()) : [], migrations, snapshot = assembly.ModelSnapshot?.GetType().FullName,
+        // EF Core 認得的、屬於這個資料庫物件的全部升級檔
+        every = assembly.Migrations.Select(m => new { id = m.Key, cls = m.Value.FullName, files = FilesOf(m.Value) }).ToList(),
+        // 快照記的資料表定義(含種子資料,快照裡都是寫死的值):從空的資料庫建到快照要做的全部操作
+        tables = snapshot is null ? [] : differ.GetDifferences(null, snapshot).Select(o => Detail(o, values: true)).Order(StringComparer.Ordinal).ToList(),
+        // 同一份內容,給人看的:一欄、一條鍵、一個索引各一行;除了種子資料的值,每一項都列
+        shape = snapshot is null ? [] : differ.GetDifferences(null, snapshot).SelectMany(Shape).Order(StringComparer.Ordinal).ToList(),
+        owed = differ.GetDifferences(snapshot, db.GetService<IDesignTimeModel>().Model.GetRelationalModel())
+            .Select(o => new { text = Say(o), detail = Detail(o, values: false) }).ToList(),
+    };
+}
+
+// 這個類別寫在哪幾支原始檔(升級檔平常是本體與 .Designer.cs 兩支):看建置時一起產生的除錯資訊(PDB)裡,每個方法記的位置
+List<string> FilesOf(Type type)
+{
+    if (!pdbs.TryGetValue(type.Assembly, out var pdb)) pdbs[type.Assembly] = pdb = Pdb(type.Assembly.Location);
+    return pdb is null ? [] : type.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
+        .Select(m => pdb.GetMethodDebugInformation(((MethodDefinitionHandle)MetadataTokens.Handle(m.MetadataToken)).ToDebugInformationHandle()).Document)
+        .Where(d => !d.IsNil).Distinct().Select(d => pdb.GetString(pdb.GetDocument(d).Name)).ToList();
+}
+
+// 一個組件的除錯資訊;整個讀取期間都要用,跟著程序一起收
+static MetadataReader? Pdb(string path) =>
+    new PEReader(File.OpenRead(path)).TryOpenAssociatedPortablePdb(path, p => File.Exists(p) ? File.OpenRead(p) : null, out var opened, out _) ? opened!.GetMetadataReader() : null;
+
+// 官方判定式照抄(EF Core 的 MigrationsModelDiffer 比對欄位那一段):型別變了,或可空變必填。看不出新舊型別時也算
+static bool Narrows(MigrationOperation o) => o is AlterColumnOperation a
+    && (a.ColumnType is null || a.OldColumn.ColumnType is null || a.ColumnType != a.OldColumn.ColumnType || a.OldColumn.IsNullable && !a.IsNullable);
+
+// 只有長度變大、其他全部相同:舊長度裝得下的值,新長度一定裝得下。任何一項看不出來就回 false
+static bool OnlyLonger(MigrationOperation o, IRelationalModel? old, IRelationalModel now, string provider)
+{
+    if (o is not AlterColumnOperation a || provider is not ("Microsoft.EntityFrameworkCore.SqlServer" or "Npgsql.EntityFrameworkCore.PostgreSQL")) return false;
+    var (was, will) = (Length(a.OldColumn.ColumnType), Length(a.ColumnType));
+    return was is not null && will is not null && was.Value.Type == will.Value.Type && will.Value.Size > was.Value.Size
+        && Same(a, a.OldColumn) && Fits(a.OldColumn, will: false) && Fits(a, will: true);
+
+    static (string Type, int Size)? Length(string? t) =>
+        Regex.Match(t ?? "", @"^(varchar|nvarchar|varbinary|character varying)\((\d{1,8})\)$") is { Success: true } m ? (m.Groups[1].Value, int.Parse(m.Groups[2].Value)) : null;
+    bool Fits(ColumnOperation c, bool will) =>      // 檔案裡寫的跟模型一致:手改過舊欄或新欄的不算
+        (will ? now : old)?.FindTable(a.Table, a.Schema)?.FindColumn(a.Name) is { } column && column.StoreType == c.ColumnType && column.IsNullable == c.IsNullable;
+    static bool Same(ColumnOperation x, ColumnOperation y) => Rest(x) == Rest(y);
+    static string Rest(ColumnOperation c) => string.Join("|", c.ClrType, c.IsNullable, c.IsUnicode, c.IsFixedLength, c.IsRowVersion, c.Precision, c.Scale, c.Collation,
+        Plain(c.DefaultValue), c.DefaultValueSql, c.ComputedColumnSql, c.IsStored, c.Comment, string.Join(",", c.GetAnnotations().OrderBy(n => n.Name).Select(n => $"{n.Name}={Plain(n.Value)}")));
+}
+
+static (string From, string To)? Renamed(MigrationOperation o) => o switch
+{
+    RenameColumnOperation c => (Full(c.Schema, c.Table, c.Name), Full(c.Schema, c.Table, c.NewName)),
+    RenameTableOperation t => (Full(t.Schema, t.Name), Full(t.NewSchema ?? t.Schema, t.NewName ?? t.Name)),
+    _ => null,
+};
+
+static string Full(params string?[] parts) => string.Join(".", parts.Where(p => !string.IsNullOrEmpty(p)));
+
+static string? Text(object o, string name) => o.GetType().GetProperty(name)?.GetValue(o) as string;
+
+// 哪一種操作、對哪一個東西(不含型別):拿來把官方比對器的答案對回檔案裡的操作
+static string Where(MigrationOperation o) => $"{o.GetType().Name} {Full(Text(o, "Schema"), Text(o, "Table"), Text(o, "Name"))}";
+
+static string Column(ColumnOperation c) => $"{c.ColumnType ?? "型別沒寫"} {(c.IsNullable ? "可空" : "必填")}";
+
+// 從空的資料庫建起來的一個操作,拆成給人對照的幾行:建表拆成每一欄與每一條鍵。前半是好讀的寫法,後半把其他每一項照實列出來(Rest),不挑
+static IEnumerable<string> Shape(MigrationOperation o) => o switch
+{
+    CreateTableOperation t => t.Columns.Select(c => $"{Full(t.Schema, t.Name, c.Name)}:{Column(c)}{Rest(c, "ColumnType", "IsNullable")}")
+        .Concat(new MigrationOperation?[] { t.PrimaryKey }.Concat(t.UniqueConstraints).Concat(t.ForeignKeys).Concat(t.CheckConstraints).OfType<MigrationOperation>().Select(Keyed))
+        .Prepend($"資料表 {Full(t.Schema, t.Name)}{Rest(t, "Columns", "PrimaryKey", "UniqueConstraints", "ForeignKeys", "CheckConstraints")}"),
+    InsertDataOperation d => [$"種子資料 {Full(d.Schema, d.Table)}:{d.Values.GetLength(0)} 筆{Rest(d)}"],
+    _ => [Keyed(o)],
+};
+
+// 鍵、索引這類要連欄位一起寫,不然換了欄位看起來一樣
+static string Keyed(MigrationOperation o) => Say(o) + (o.GetType().GetProperty("Columns")?.GetValue(o) is string[] many ? $"({string.Join(",", many)})" : "")
+    + (Text(o, "PrincipalTable") is { } to ? $" → {Full(Text(o, "PrincipalSchema"), to)}" : "") + Rest(o, "Columns", "PrincipalTable", "PrincipalSchema");
+
+// 前半沒講到的每一項。只省略沒寫的(null),和只有是、否兩種的「否」;可以不寫的那種(例如是不是萬國碼),「否」跟沒寫不一樣,照列。told:前半已經講了的
+static string Rest(MigrationOperation o, params string[] told) => string.Concat(Props(o, values: false)
+    .Where(p => p.Value is not null && !(p.Value is false && o.GetType().GetProperty(p.Name)?.PropertyType == typeof(bool)) && !told.Contains(p.Name) && p.Name is not ("Schema" or "Table" or "Name")).Select(p => $" {p.Name}={Dump(p.Value, values: false)}"));
+
+// 給人看的一行;不含種子資料的值(可能是個資,而且現在時間、亂數每次都不同)
+static string Say(MigrationOperation o)
+{
+    var name = o.GetType().Name.Replace("Operation", "") + " " + Full(Text(o, "Schema"), Text(o, "Table"), Text(o, "Name"));
+    return o switch
+    {
+        AlterColumnOperation a => $"{name}:{Column(a.OldColumn)} → {Column(a)}",
+        AddColumnOperation c => $"{name}:{Column(c)}",
+        RenameColumnOperation or RenameTableOperation => $"{name} → {Renamed(o)!.Value.To}",
+        DeleteDataOperation d => $"{name}:{d.KeyValues.GetLength(0)} 筆",
+        SqlOperation => "手寫 SQL",
+        _ => name,
+    };
+}
+
+// 一個值的文字;位元組與陣列逐個列出來(只印型別名的話,不同內容看起來一樣)
+static string Plain(object? v) => v switch
+{
+    null => "", string s => s, Type t => t.FullName ?? t.Name,
+    IFormattable f => f.ToString(null, System.Globalization.CultureInfo.InvariantCulture),
+    System.Collections.IEnumerable many => "[" + string.Join(",", many.Cast<object?>().Select(Plain)) + "]", _ => v.ToString() ?? "",
+};
+
+// 操作的全部內容(含註記、建表的每一欄),拿去算指紋與比對兩版。values=false 時不含種子資料的值:現在時間、亂數編號每次都不同
+static string Detail(MigrationOperation o, bool values) => o.GetType().Name + "{" + string.Join(";", Props(o, values).Select(p => $"{p.Name}={Dump(p.Value, values)}")) + "}";
+
+static string Dump(object? v, bool values) => v switch
+{
+    MigrationOperation o => Detail(o, values),
+    System.Collections.IEnumerable many and not string => "[" + string.Join(",", many.Cast<object?>().Select(x => Dump(x, values))) + "]", _ => Plain(v),
+};
+
+// 一個操作的每一項內容,註記排在後面
+static IEnumerable<(string Name, object? Value)> Props(MigrationOperation o, bool values) => o.GetType().GetProperties()
+    .Where(p => p.GetIndexParameters().Length == 0 && p.Name != "IsDestructiveChange" && (values || p.Name is not ("Values" or "KeyValues")))
+    .OrderBy(p => p.Name, StringComparer.Ordinal).Select(p => (p.Name, p.GetValue(o)))
+    .Concat(o.GetAnnotations().OrderBy(n => n.Name, StringComparer.Ordinal).Select(n => (n.Name, n.Value)));

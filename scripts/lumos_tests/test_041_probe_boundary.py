@@ -1709,15 +1709,19 @@ def t_license_headers_travel_with_vendored_files():
     targets = sorted(set(targets) - exempt)
     check("授權/KEY2: 會被複製出去的檔案集合算得出來且非空", len(targets) >= 12, f"{len(targets)} 支")
     # 註解符號照檔案類型認:SQL 只能用 `--`(2026-10-24 代碼審 code-android-ui-kind r1 五席:.sql 範本被判成缺標示);
-    # 其餘照舊只認 `#`——不整體放寬,.sql 寫成 `#` 也不收(那在 SQL 裡不是註解)
+    # C#(.cs 與 .cs.txt 範本)只能用 `//`;其餘照舊只認 `#`——不整體放寬,.sql、.cs 寫成 `#` 也不收(那在它們裡不是註解)
     _spdx_sql = _re.compile(r"^--\s*SPDX-License-Identifier:\s*MIT\s*$", _re.M)
+    _spdx_cs = _re.compile(r"^//\s*SPDX-License-Identifier:\s*MIT\s*$", _re.M)
 
     def spdx_for(f):
-        return _spdx_sql if f.lower().endswith(".sql") else _spdx
+        return _spdx_sql if f.lower().endswith(".sql") else _spdx_cs if f.lower().endswith((".cs", ".cs.txt")) else _spdx
     missing = [f for f in targets if (root / f).is_file()
                and not spdx_for(f).search(head((root / f).read_text(encoding="utf-8", errors="replace")))]
     check("授權/KEY2: 每支會被複製進消費專案的檔都帶 SPDX 標示", not missing, str(missing))
     # 前置:照類型認註解符號的判斷本身(拿假檔名驗,不依賴清單裡現在有沒有 .sql——撤掉 SQL 範本時這條不該跟著紅;2026-10-24 代碼審 r2 通才席)
+    check("授權/KEY2 前置:.cs.txt 認 // 不認 #,一般的 .txt 照舊認 #",
+          bool(spdx_for("x.cs.txt").search("// SPDX-License-Identifier: MIT")) and not spdx_for("x.cs.txt").search("# SPDX-License-Identifier: MIT")
+          and bool(spdx_for("x.txt").search("# SPDX-License-Identifier: MIT")) and not spdx_for("x.txt").search("// SPDX-License-Identifier: MIT"), "")
     check("授權/KEY2 前置:.sql 認 -- 不認 #,其餘認 # 不認 --",
           bool(spdx_for("x.sql").search("-- SPDX-License-Identifier: MIT")) and not spdx_for("x.sql").search("# SPDX-License-Identifier: MIT")
           and bool(spdx_for("x.sh").search("# SPDX-License-Identifier: MIT")) and not spdx_for("x.sh").search("-- SPDX-License-Identifier: MIT")

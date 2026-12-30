@@ -1,0 +1,1174 @@
+diff --git a/scripts/ef_guard.py b/scripts/ef_guard.py
+index b849fe00248c717139d2ddae24ca19c20fa9d6e9..e7541912ad1d787536ea3e68e6ff175093d6f470 100644
+--- a/scripts/ef_guard.py
++++ b/scripts/ef_guard.py
+@@ -4,75 +4,78 @@
+ # https://github.com/EnzoHsieh-Android/Lumos
+ """資料庫升級守衛(EF Core)的判定:改了資料表卻沒產升級檔、升級檔會遺失資料或改名卻沒人說明(Projects/資料庫升級守衛_計劃)。
+ 
+ 哪個操作會遺失資料、還欠哪些操作,一律問 EF Core 自己(讀取器 ef-guard-reader.cs.txt 跟專案一起建置後回報);這裡只管挑專案、對帳、
+ 比兩版、驗說明。這支不匯入主程式:跑 git、開程序、開工作樹都用主程式傳進來的 host(見 Host)。"""
+ import collections
+ import hashlib
+ import json
+ import posixpath
+ import re
+ import secrets
+ import xml.etree.ElementTree as ET
+ from pathlib import Path
+ 
+-PREFIX_LOSS, PREFIX_RENAME, PREFIX_BACK = "efmig:loss:", "efmig:ren:", "efmig:back:"      # 會遺失資料、改名、拿掉主線上的升級檔
++PREFIX_LOSS, PREFIX_RENAME, PREFIX_BACK, PREFIX_SNAP = "efmig:loss:", "efmig:ren:", "efmig:back:", "efmig:snap:"      # 會遺失資料、改名、拿掉主線上的升級檔、拿掉之後快照的差異
+ MIN_EF = 8
+ RESULT_MAX = 50_000_000          # 讀取器結果檔的大小上限(位元組)
+ TRIGGER = re.compile(r"\.(cs|csproj|props|targets)$|(^|/)(global\.json|packages\.lock\.json|nuget\.config)$", re.IGNORECASE)
+ EF_WORD = "EntityFrameworkCore"
+ # git grep 用:可能是升級檔或快照的 .cs(繼承 Migration、ModelSnapshot,或帶升級檔編號標記)
+ GREP = r":[[:space:]]*([A-Za-z0-9_.:]*[.:])?(Migration|ModelSnapshot)([^A-Za-z0-9_]|$)|\[[A-Za-z0-9_.:[:space:]]*Migration(Attribute)?[[:space:]]*\("
+ _COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.DOTALL)
+ _NAMESPACE = re.compile(r"\bnamespace\s+([\w.]+)")
+ _CLASS = re.compile(r"((?:\b(?:public|internal|abstract|sealed|partial|static|file)\s+)*)\bclass\s+(\w+)([^{;]*)")
+ _BASE = re.compile(r":\s*(?:[\w.:]+[.:])?(Migration|ModelSnapshot)\b")
+ _MARK = re.compile(r"\[\s*(?:[\w.:]+[.:])?Migration(?:Attribute)?\s*\(\s*(?:\"([^\"]*)\")?")
+ _CONTEXT = re.compile(r"\[\s*(?:[\w.:]+[.:])?DbContext(?:Attribute)?\s*\(\s*typeof\s*\(\s*(?:[\w:]+[.:])*(\w+)")
+ # 建立服務主機的官方寫法,加上 EF Core 認得的兩個入口名稱(CreateHostBuilder、CreateWebHostBuilder)
+ _BUILDER = re.compile(r"\bCreate(?:Default|Slim|Empty|Application|EmptyApplication|Host|WebHost)?Builder\s*[(<]|\bnew\s+(?:Web)?HostBuilder\b")
+ _HEAD_MAX = 4000                 # 類別前面的標記最多往回看幾個字
++_LIST_MAX = 30                   # 差異清單一次最多列幾項
+ _READ_EACH = 64                  # 一次從 git 讀幾支原始檔
+ _TEST_PACKAGES = re.compile(r"^(microsoft\.net\.test\.sdk|xunit|nunit|mstest)", re.IGNORECASE)
+-_REASON = {"loss": re.compile(r"^(?:搬|不要)[::]\s*\S"), "ren": re.compile(r"^對應[::]\s*(.+?)\s*變成\s*(.+?)\s*$"), 
+-           "back": re.compile(r"^退回[::]\s*(?:還原\s*([0-9a-f]{7,40})(?![0-9A-Za-z])|在\s*[^\s,,、。;;][^,,、。;;]*?確認過)(.*)$", re.DOTALL)}
+-_SHAPE = {"loss": "會遺失資料的理由要以「搬:」(怎麼搬)或「不要:」(為什麼可以不要)開頭", "ren": "改名的理由要寫「對應:舊名 變成 新名」", 
+-          "back": "退回升級檔的理由要有查得到的依據:「退回:還原 <提交編號>,<怎麼確認的>」或「退回:在 <哪個環境> 確認過,<看到什麼>」,後半至少 10 個字"}
++_BASIS = r"[::]\s*(?:還原\s*([0-9a-f]{7,40})(?![0-9A-Za-z])|在\s*[^\s,,、。;;][^,,、。;;]*?確認過)(.*)$"
++_REASON = {"loss": re.compile(r"^(?:搬|不要)[::]\s*\S"), "ren": re.compile(r"^對應[::]\s*(.+?)\s*變成\s*(.+?)\s*$"),
++           **{kind: re.compile("^" + head + _BASIS, re.DOTALL) for kind, head in (("back", "退回"), ("snap", "快照"))}}
+ HINT_LOSS = ("搬:<資料怎麼搬到新的地方>", "不要:<為什麼可以不要>")
+-HINT_BACK = ("退回:還原 <提交編號>,<怎麼確認模型跟剩下的升級檔對得上>", "退回:在 <哪個環境> 確認過,<看到什麼>")
+-_BLANKS = (*re.findall(r"<[^<>]+>", "".join((*HINT_LOSS, *HINT_BACK))), "<為什麼放行>")      # 指令裡印的提示字,照抄沒換掉的不收
++HINT_BACK = ("退回:還原 <提交編號>,<為什麼要退、怎麼確認的>", "退回:在 <哪個環境> 確認過,<看到什麼>")
++HINT_SNAP = ("快照:還原 <提交編號>,<列出的差異為什麼是對的>", "快照:在 <哪個環境> 確認過,<看到什麼>")
++_SHAPE = {"loss": "會遺失資料的理由要以「搬:」(怎麼搬)或「不要:」(為什麼可以不要)開頭", "ren": "改名的理由要寫「對應:舊名 變成 新名」",
++          **{kind: f"{what}的理由要有查得到的依據:「{a}」或「{b}」,後半至少 10 個字" for kind, what, (a, b) in (("back", "退回升級檔", HINT_BACK), ("snap", "退回後快照差異", HINT_SNAP))}}
++_BLANKS = (*re.findall(r"<[^<>]+>", "".join((*HINT_LOSS, *HINT_BACK, *HINT_SNAP))), "<為什麼放行>")      # 指令裡印的提示字,照抄沒換掉的不收
+ 
+ 
+ class Undecided(Exception):
+     """判不出。訊息直接給人看;late:是不是時間用完。"""
+ 
+     def __init__(self, why, late=False):
+         super().__init__(why)
+         self.late = late
+ 
+ 
+ Source = collections.namedtuple("Source", "path name context id base snapshot")      # 一支升級檔類的檔裡的一個類別
+ Entry = collections.namedtuple("Entry", "path framework args")                       # 一個啟動專案項目
+ Finding = collections.namedtuple("Finding", "key kind file text hint")               # key 空字串:沒有逐筆放行的
+ 
+ 
+ def reason_problem(key, note):
+     """放行理由的形狀對不對 → 一句問題;對的回空字串。只看指紋的種類,名字對不對由推送檢查比(waived)。"""
+-    kind = {PREFIX_RENAME: "ren", PREFIX_BACK: "back"}.get(key[:key.rfind(":") + 1], "loss")
++    kind = {PREFIX_RENAME: "ren", PREFIX_BACK: "back", PREFIX_SNAP: "snap"}.get(key[:key.rfind(":") + 1], "loss")
+     if any(b in note for b in _BLANKS):
+         return "理由裡還留著尖括號的提示字,換成真的內容"
+     m = _REASON[kind].match(note.strip())
+-    return "" if m and (kind != "back" or len(re.findall(r"[^\W_]", m[2])) >= 10) else _SHAPE[kind]
++    return "" if m and (kind not in ("back", "snap") or len(re.findall(r"[^\W_]", m[2])) >= 10) else _SHAPE[kind]
+ 
+ 
+ # ── 只看 git:哪些檔是升級檔、這次要不要查 ───────────────────────────────
+ 
+ def _each(host, rev, paths):
+     """分批讀一版裡的檔 → 逐個 (路徑, 文字)。升級檔每支都帶一份完整模型,幾百支不一次放進記憶體。"""
+     for i in range(0, len(paths), _READ_EACH):
+         yield from host.read(rev, paths[i:i + _READ_EACH]).items()
+ 
+ 
+ def _classes(text):
+     """去掉註解之後逐個類別 → (比對結果, 全名, 緊接在前面的標記)。只從頭掃一遍:幾千個類別的產生碼也不會越掃越慢。"""
+     code = _COMMENT.sub(" ", text)
+     spaces = [(m.end(), m[1]) for m in _NAMESPACE.finditer(code)]
+@@ -287,33 +290,34 @@ def _facts(host, tree, entry):
+ 
+ 
+ def _line(text):
+     """專案給的文字(欄名、例外訊息)接成一行:換行留著的話,印出來分不出哪一行是這道檢查自己說的。"""
+     return re.sub(r"[\x00-\x1f\x7f\x85\u2028\u2029]+", " ", text)
+ 
+ 
+ def _tidy(contexts):
+     """把結果裡會印給人看的文字各接成一行。"""
+     for c in contexts:
+         if "error" in c:
+             c["error"] = _line(c["error"])
+         for o in [*c.get("owed", ()), *(o for m in c.get("migrations", ()) for o in m["ops"])]:
+             o.update({k: _line(o[k]) for k in ("text", "from", "to") if o.get(k)})
++        c["shape"] = [_line(x) for x in c.get("shape", ())]
+ 
+ 
+ def _whole(c):
+     """讀取器回報的一個資料庫物件,該有的欄位都在(細讀的升級檔也都列在全部升級檔裡)。"""
+-    return "error" in c or ({"name", "files", "snapshot", "tables", "owed"} <= set(c) and all({"cls", "files"} <= set(m) for m in c["every"])
++    return "error" in c or ({"name", "files", "snapshot", "tables", "shape", "owed"} <= set(c) and all({"cls", "files"} <= set(m) for m in c["every"])
+                             and all({"cls", "ops"} <= set(m) for m in c["migrations"]) and {m["id"] for m in c["migrations"]} <= {m["id"] for m in c["every"]})
+ 
+ 
+ def ask(host, tree, entry, classes, reader, hosts=True):
+     """在 tree 這個工作樹裡用 entry 當啟動專案,問 EF Core:每個資料庫物件的升級檔操作(只細讀 classes)、快照、欠的操作 → 讀取器的結果。
+     hosts=False:自動挑的、程式裡找不到建立服務主機的呼叫。有主機套件的話 EF Core 會執行它、而且可能整支跑完,要人點頭。"""
+     framework, assembly, version, hosted = _facts(host, tree, entry)
+     if not version:
+         return {"contexts": [], "bare": []}
+     if hosted and not hosts:
+         raise Undecided(ask_projects(f"啟動專案 {entry.path} 裡找不到建立服務主機的呼叫。EF Core 為了找資料庫物件會執行它的程式,這種專案可能整支跑完,"
+                                      "要你點頭才跑", [entry.path]))
+     if int(re.match(r"\d*", version)[0] or 0) < MIN_EF:
+         raise Undecided(f"{entry.path} 用的 EF Core 是 {version},這道檢查只支援 {MIN_EF} 以上")
+@@ -401,28 +405,50 @@ def _set_of(c):
+ def paired(now, base):
+     """被推那一版的每一組對到起點的哪一組 → {組: {項目: 起點那一段}};對不到的沒有。快照還在同一支檔就是同一組。
+     其餘的(搬家、改名)一起對:兩邊剩下的各組,快照記的資料表定義要剛好一樣多、一樣內容,才算只是搬動;不從裡面挑一個像的(同名的兩組一起搬時會挑到別組)。"""
+     mine, old = now.sets(), base.sets() if base else {}
+     out = {k: old[k] for k in mine if k in old}
+ 
+     def rest(sets):
+         return sorted((sorted({tuple(c["tables"]) for c in rows.values()}), k) for k, rows in sets.items() if k not in out)
+     moved, gone = rest(mine), rest(old)
+     if [t for t, _k in moved] == [t for t, _k in gone]:
+         out.update({k: old[g] for (_t, k), (_u, g) in zip(moved, gone)})
+     return out
+ 
+ 
++def _listed(mark, rows):
++    """差異清單:最多列 30 項,其餘只講幾項。"""
++    return [f"      {mark}{x}" for x in rows[:_LIST_MAX]] + ([f"      還有 {len(rows) - _LIST_MAX} 項沒列出"] if len(rows) > _LIST_MAX else [])
++
++
++def snapshot_change(mine, was, gone):
++    """拿掉升級檔之後,給人對照的差異 → 幾行字。mine、was:被推那一版與起點同一組的回報(起點讀不出來時是空的);gone:拿掉的編號。只列事實,不判斷對不對。"""
++    if not was:
++        return ["起點那一版讀不出來,列不出差異。自己用 git diff 看快照檔,再對照拿掉的那幾支"], []
++    now, old = (collections.Counter(x for c in v for x in c["shape"]) for v in (mine, was))
++    less, more = sorted((old - now).elements()), sorted((now - old).elements())
++    out = ([f"快照少了 {len(less)} 項:", *_listed("- ", less)] if less else []) + ([f"快照多了 {len(more)} 項:", *_listed("+ ", more)] if more else [])
++    if more:
++        out.append("多出來的東西,是不是拿掉的那幾支原本刪掉的?不是的話,就是忘了產升級檔")
++    if not out:
++        same = {tuple(c["tables"]) for c in mine} == {tuple(c["tables"]) for c in was}
++        out = ["快照記的資料表沒有少、也沒有多" + ("" if same else ";可是下面說沒有列的那些不一樣,自己用 git diff 看快照檔")]
++    did = [f"{_line(m['id'])} 做的:{o['text']}" for m in {m["id"]: m for c in was for m in c["migrations"] if m["id"] in gone}.values() for o in m["ops"]]
++    out.append("只比得出資料表、欄位的型別與可空、鍵與索引、種子資料的筆數;預設值、註記、種子資料的值沒有列")
++    return [*out, "拿掉的那幾支原本做了什麼:" if did else "拿掉的那幾支沒有任何操作", *_listed("", did)], [*less, *more, *did]
++
++
+ def _digest(*parts):
+     return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()[:16]
+ 
+ 
+ def lost_snapshots(host, tip, base):
+     """起點有的快照現在少了 → {資料庫物件: 要擋 True、整組一起拿掉 False、還有別份(對好幾種資料庫)要問過 EF Core 才知道 None}。
+     升級檔一支都沒少、只少快照的一定擋。一份都不剩時看類別還在不在。"""
+     count = [collections.Counter(s.context for s in v.snapshots) for v in (tip, base)]
+     out = {}
+     for n in sorted(n for n in count[1] if count[0][n] < count[1][n]):
+         if base.ids(n) - tip.ids(n) and count[0][n]:
+             out[n] = None
+         else:
+             out[n] = not base.ids(n) - tip.ids(n) or bool(host.grep(tip.rev, r"class[[:space:]]+" + n + r"([^A-Za-z0-9_]|$)"))
+@@ -458,29 +484,29 @@ def _new_ops(who, m, left):
+         else:
+             yield None, o["sql"]
+ 
+ 
+ def waived(finding, waivers, host, tip):
+     """這個操作有沒有合格的說明 → (有沒有, 不合格的原因)。太短或沒有實字的不收,跟放行指令同一條規則(host.thin)。
+     退回升級檔的說明指了提交編號時,只查得到那個提交在不在被推的歷史裡;環境名、怎麼確認的,機器查不了。"""
+     it = waivers.get(finding.key)
+     if it is None:
+         return False, ""
+     note = it.get("reason") if isinstance(it.get("reason"), str) else ""
+     bad = reason_problem(finding.key, note) or host.thin(note)
+     if not bad and finding.kind == "ren" and "對應:{} 變成 {}".format(*_REASON["ren"].match(note.strip()).groups()) != finding.hint:
+         bad = f"理由寫的名字跟這個操作對不上,要是「{finding.hint}」"
+-    commit = _REASON["back"].match(note.strip())[1] if not bad and finding.kind == "back" else None
++    commit = _REASON[finding.kind].match(note.strip())[1] if not bad and finding.kind in ("back", "snap") else None
+     if commit and not host.has_commit(commit, tip):
+         bad = f"理由寫的提交 {commit} 不在這次推送的歷史裡"
+     return not bad, bad
+ 
+ 
+ def owing(answers, pairs):
+     """欠的操作 → (這次多欠的 {(資料庫物件, 快照在哪支檔): (看到它的項目, [一行])}, 起點就欠的 [資料庫物件])。對好幾種資料庫的各算各的。pairs:見 paired。"""
+     new, old = {}, set()
+     for (e, name), c in answers.good.items():
+         rows = pairs.get(_set_of(c), {})
+         x = rows.get(e) or next(iter(rows.values()), {"owed": ()})        # 同一個項目看到的;沒有就用別的項目看到的
+         before = collections.Counter(o["detail"] for o in x["owed"])
+         for o in c["owed"]:
+             if before[o["detail"]] > 0:
+@@ -520,38 +546,43 @@ class Check:
+                 continue                         # 起點就有,或是給別的升級檔繼承的共用底子
+             self.found.append(Finding("", "orphan", s.path, f"升級檔 {_short(s.name)} 沒有編號標記,EF Core 不會執行它(多半是同名的 .Designer.cs 不見了)",
+                                       "刪掉它,再用 dotnet ef migrations add 重產一支"))
+         lost = lost_snapshots(self.host, self.now, self.was)
+         self.fewer = [n for n, bad in lost.items() if bad is None]
+         for n in (n for n, bad in lost.items() if bad is not None):
+             self._say_lost(n, lost[n])
+         return bool(self.now.all) and not self.found
+ 
+     def _say_lost(self, n, bad):
+         only = self.was.ids(n)
+         if not bad:
+             self.notes.append(f"{n} 有一整組升級檔連同快照拿掉了,那一組沒有再查")
+         elif only.total() == 1 and not self.now.ids(n):
+-            self._ask_back(n, only, next(s.path for s in self.was.snapshots if s.context == n), f"唯一一支升級檔 {next(iter(only))} 連同模型快照拿掉了,可是 {n} 還在用")
++            self._ask_back(n, only, next(s.path for s in self.was.snapshots if s.context == n), f"唯一一支升級檔 {_line(next(iter(only)))} 連同模型快照拿掉了,可是 {n} 還在用",
++                           (["快照整個拿掉了,模型還留著哪些資料表這裡看不出來:模型裡的資料表也要一起拿掉,不然就是忘了產升級檔"], []))
+         else:
+             self.found.append(Finding("", "snapshot", "", f"{n} 的模型快照(ModelSnapshot.cs)不見了,可是 {n} 還在用",
+                                       "把快照檔加回來;要整組重來的,同一次就用 dotnet ef migrations add 重產"))
+ 
+-    def _ask_back(self, context, gone, path, text, left=()):
+-        """拿掉了主線上的升級檔 → 一律要人說明,不判斷算不算正當的退回。left:剩下的升級檔。指紋綁拿掉哪幾支、快照與剩下每一支的內容,再變就要重寫。"""
++    def _ask_back(self, context, gone, path, text, change, left=()):
++        """拿掉了主線上的升級檔 → 一律要人說明,不判斷算不算正當的退回,固定兩行:少了哪幾支一行、快照的差異(change:見 snapshot_change)一行。
++        left:剩下的升級檔。兩個指紋都綁拿掉哪幾支、快照與剩下每一支的內容,快照那行另外綁列出的差異(細到欄位),再變就要重寫。"""
+         rest = sorted([m.id, *(self.host.oid(self.tip, f) for f in (m.path, self.now.body_of(m)))] for m in left)
+-        key = PREFIX_BACK + _digest(context, *sorted(gone), path, self.host.oid(self.start, path), self.host.oid(self.tip, path), *(x for row in rest for x in row))
+-        self._judge_ops([Finding(key, "back", path, text + "。這裡不判斷算不算正當的退回:自己核對模型、快照、剩下的升級檔都對得上,再寫說明;沒有查已經升級過的資料庫怎麼退回去", " 或 ".join(HINT_BACK))])
++        key = [context, *sorted(gone), path, self.host.oid(self.start, path), self.host.oid(self.tip, path), *(x for row in rest for x in row)]
++        lines, facts = change
++        self._judge_ops([
++            Finding(PREFIX_BACK + _digest(*key), "back", path, text + "。這裡不判斷算不算正當的退回,也沒有查已經升級過的資料庫怎麼退回去", " 或 ".join(HINT_BACK)),
++            Finding(PREFIX_SNAP + _digest(*key, *facts), "snap", path, f"{context} 的快照要跟剩下的升級檔對得上,機器證明不了,自己對照(退回那一行不管這件事):\n" + "\n".join("    " + x for x in lines), " 或 ".join(HINT_SNAP))])
+ 
+     def _is_new(self, context, m):
+         """讀取器說的一支升級檔是不是這次新增的:編號比起點多,而且那支檔起點沒有(只搬家的不算新)。"""
+         return m["id"] in self.now.ids(context) - self.was.ids(context) and m["file"] not in self.was.bodies
+ 
+     def _submodule_projects(self):
+         subs = self.host.submodules(self.tip)
+         if not subs:
+             return ""
+         texts = self.host.read(self.tip, [p for p in self.host.files(self.tip) if p.lower().endswith((".csproj", ".props", ".targets"))])
+         if not any(EF_WORD in t for t in texts.values()):
+             return ""
+         return "、".join(sorted({r for p, t in texts.items() if p.lower().endswith(".csproj") for r in Project(p, t).refs
+                                 if any(r.startswith(s + "/") for s in subs)}))
+@@ -650,46 +681,30 @@ class Check:
+ 
+     def _add_command(self, now, entry, name, file):
+         """在專案根照貼就能用的產生指令:升級檔所在的專案、啟動專案、框架、切換資料庫的參數都帶上;只有根目錄一個專案時不囉嗦。"""
+         same = {n for _e, n in now.good if _short(n) == _short(name)}
+         parts = ["--context", name if len(same) > 1 else _short(name)]
+         file = file or next((s.path for s in self.now.marks if s.context == _short(name)), "")
+         home = owner(file, read_projects(self.host, self.tip)) if file else None
+         if home and (home.path != entry.path or home.dir):
+             parts += ["--project", home.path, "--startup-project", entry.path]
+         parts += (["--framework", entry.framework] if entry.framework else []) + (["--", *entry.args] if entry.args else [])
+         return "dotnet ef migrations add <名字> " + " ".join(self.host.quote(x) for x in parts)
+ 
+     def _judge_snapshots(self, alone, now, pairs, cut, blind):
+         """沒有新升級檔的那幾組,快照與升級檔還對不對得上。只有一種不擋:快照記的資料表跟起點同一組一樣,而且升級檔沒有少一支、舊的沒有少做一步。
+-        cut:見 explain。blind:起點那一版讀不出來,少了哪幾支改從 git 看。"""
++        少了升級檔的由人寫兩行說明(_ask_back);沒少、快照卻變了的是忘了產,沒有說明可寫。cut:見 explain。blind:起點那一版讀不出來,少了哪幾支改從 git 看。"""
+         for s in alone:
+-            mine, was = now.sets()[s.path], pairs.get(s.path, {})
+-            ids = {i for c in mine.values() for i in c["every"]}
+-            gone = sorted(set(self.was.ids(s.context) - self.now.ids(s.context)) if blind else {i for x in was.values() for i in x["every"]} - ids)
++            mine, was = [*now.sets()[s.path].values()], [*pairs.get(s.path, {}).values()]
+             if s.path in cut:
+                 self.found.append(Finding("", "snapshot", s.path, f"{s.context} 主線上的升級檔 {'、'.join(sorted(cut[s.path]))} 少了原本的操作,也沒有新的升級檔",
+                                           "把那支升級檔還原,要改的用 dotnet ef migrations add 產一支新的"))
+-            left = {f for c in mine.values() for f in c["every"].values()}
++            ids = {i for c in mine for i in c["every"]}
++            gone = sorted(set(self.was.ids(s.context) - self.now.ids(s.context)) if blind else {i for x in was for i in x["every"]} - ids)
+             if gone:
+-                self._ask_back(s.context, gone, s.path, f"{s.context} 拿掉了主線上的升級檔 {'、'.join(gone)}", [m for m in self.now.marks if self.now.body_of(m) in left])
+-            same = all(c["tables"] in [x["tables"] for x in was.values()] for c in mine.values())
+-            files = {i: f for x in was.values() for i, f in x["every"].items()} or {m.id: self.was.body_of(m) for m in self.was.marks if m.context == s.context}
+-            self._judge_tables(s, {i: files[i] for i in gone}, left, was.values(), same, blind)
+-
+-    def _judge_tables(self, s, gone, left, was, same, blind):
+-        """快照記的資料表,有沒有升級檔做得出來。這裡擋的沒有說明可寫:「退回:…」只放行少了升級檔,不連帶放行忘了產。
+-        拿掉了升級檔(gone:編號 → 檔)時,快照要嘛退成主線以前某一版的內容、而且那一版還沒有這幾支、留著的(left)都在,要嘛那幾支只有手寫 SQL、快照本來就不用動。"""
+-        if gone and not same and s.path in self.paths and any(
+-                all(f and not self.host.oid(c, f) for f in gone.values()) and all(self.host.oid(c, f) for f in left) for c in self.host.main_had(s.path, self.tip, self.start)):
+-            return
+-        only_sql = {m["id"] for c in was for m in c["migrations"] if all(o["sql"] for o in m["ops"])}
+-        if blind:
+-            why, fix = "的模型快照沒有新的升級檔可以對,而起點那一版讀不出來,比不了資料表有沒有變", "先把快照還原;真的要改資料表就用 dotnet ef migrations add 產一支新的"
+-        elif not same:
+-            why, fix = "的模型快照改了,卻沒有新的升級檔(多半是升級檔產了又被刪掉,快照沒退回去)", ("先把快照還原成改之前的樣子,再用 dotnet ef migrations add 重產。退回升級檔的,快照要跟主線以前那一版一字不差:"
+-                                                                                  "git checkout <那個提交> -- <快照檔>。搬資料夾或改名的,跟加減一整組升級檔分開推才認得出來")
+-        elif gone.keys() - only_sql:
+-            why, fix = f"的模型快照還記著 {'、'.join(sorted(gone.keys() - only_sql))} 做的改動,那幾支卻拿掉了", "把升級檔加回來;真的要退,模型與快照要一起退回去,或留著它們、用 dotnet ef migrations add 產一支新的來退"
+-        else:
+-            return
+-        self.found.append(Finding("", "snapshot", s.path, f"{s.context} {why}", fix))
++                left = {f for c in mine for f in c["every"].values()}
++                self._ask_back(s.context, gone, s.path, f"{s.context} 拿掉了主線上的升級檔 {'、'.join(map(_line, gone))}", snapshot_change(mine, was, gone), [m for m in self.now.marks if self.now.body_of(m) in left])
++            elif blind:
++                self.found.append(Finding("", "snapshot", s.path, f"{s.context} 的模型快照改了、沒有新的升級檔,而起點那一版讀不出來,比不了資料表有沒有變", "先把快照還原;真的要改資料表就用 dotnet ef migrations add 產一支新的"))
++            elif not all(c["tables"] in [x["tables"] for x in was] for c in mine):
++                self.found.append(Finding("", "snapshot", s.path, f"{s.context} 的模型快照改了,卻沒有新的升級檔(多半是升級檔產了又被刪掉,快照沒退回去)",
++                                          "先把快照還原成改之前的樣子,再用 dotnet ef migrations add 重產。搬資料夾或改名的,跟加減一整組升級檔分開推才認得出來"))
+diff --git a/scripts/lumos b/scripts/lumos
+index d9a9a4fbd988b06cdb9abb3275aea150578b8959..51f068cb89d5b5106454ca7678f3785e25ccd685 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -75251,30 +75251,30 @@ def _cd_say_warns(warns):
+ 
+ # ── 資料庫升級守衛(Projects/資料庫升級守衛_計劃;家 Systems/ef-guard)──────────────────────
+ 
+ _EFG_GATE_NAME = "ef-guard"                # 治理帳的閘名(登記在 _KNOWN_GATES);進本機帳的兩種在寫入點寫成字面
+ _EFG_SKIP_ENV = "LUMOS_SKIP_EF_GUARD"      # 只認 1
+ _EFG_CFG_KEY = "ef_guard"
+ _EFG_NAME = "資料庫升級守衛"
+ _EFG_WAIVE_PREFIX = "efmig:"               # 放行檔裡這道閘的指紋前綴(自成一類);後面的種類由 ef_guard.py 定
+ _EFG_WT_PREFIX = "lumos-efguard-"          # 暫存工作樹的資料夾前綴(清殘骸照這個前綴收)
+ _EFG_BUDGET_DEFAULT = 300                  # 一次推送裡叫 dotnet 的時間合計上限(秒);ef_guard.budget_sec 可調
+ _EFG_SCREEN_MAX = 50_000_000               # dotnet 一次印在畫面上的位元組上限;超過就收掉、判不出
+ _EFG_TAIL = 1_000_000                      # 畫面輸出只讀最後這麼多
+ _EFG_LIST_MAX = 100                        # 擋下訊息最多列幾件(每一件都要處理,所以比別道多)
+ _EFG_CODE_MAX = 20 * 1024 * 1024           # 單支原始檔超過就不讀、判不出
+-_EF_GUARD_DIGEST = "9ade847c0784eee91752879071bacf3c8beb1c50758b7e72ab6bfd5994cfbdc8"      # ef_guard.py 的內容指紋(_vendored_digest);改那支就要改這行
+-_EF_READER_DIGEST = "9703121378b0e3050f2927519e3387d8dde02d0a42237e81f169c7318a25e1a1"      # templates/ef-guard-reader.cs.txt 的內容指紋;改那支就要改這行
++_EF_GUARD_DIGEST = "f2537bc92d65d60914b19a48a34501dff0d182fd3494f8c5c0d99a2f0097226d"      # ef_guard.py 的內容指紋(_vendored_digest);改那支就要改這行
++_EF_READER_DIGEST = "c86a68ffc950efc6aba57cf3554f9fc3db086f1938a43d7913a04a1f3904089b"      # templates/ef-guard-reader.cs.txt 的內容指紋;改那支就要改這行
+ 
+ 
+ def _ef_guard_module():
+     return _sibling_module("ef_guard", _EF_GUARD_DIGEST)
+ 
+ 
+ class _EfgHost:
+     """資料庫升級守衛的判定模組(ef_guard.py)要的外部動作:讀 git、開 dotnet、開暫存工作樹。做不到就丟模組的 Undecided。
+     版本給 None 是「沒有這一版」(全部當新的):沒有檔、沒有子模組。"""
+ 
+     def __init__(self, root, mod, budget, left):
+         self.root, self.budget, self.left = root, budget, left      # left:這個 ref 可以用的秒數(整次推送的上限扣掉前面用掉的)
+         self.Undecided = mod.Undecided
+         self.started, self.steps, self.trees = None, [], {}
+@@ -75320,41 +75320,28 @@ class _EfgHost:
+             raise self.Undecided("git 讀不出那一版的檔案內容" + (f"({paths[got.index(None)]})" if got else ""))
+         return {p: raw.decode("utf-8-sig", errors="replace") for p, raw in zip(paths, got)}
+ 
+     def oid(self, rev, path):
+         """那一版裡一支檔的內容編號;沒有這支檔回空字串。"""
+         return self._tree(rev).get(path, ("", ""))[1]
+ 
+     def has_commit(self, commit, tip):
+         """這個提交在不在被推那一版的歷史裡。"""
+         r = _lens_git(self.root, "merge-base", "--is-ancestor", commit + "^{commit}", tip, timeout=60)
+         if r is None:
+             raise self.Undecided("git 查不出說明裡寫的提交")
+         return r.returncode == 0
+ 
+-    def main_had(self, path, tip, start):
+-        """主線歷史裡,把這支檔改成被推那一版這個內容的提交(合併進來的分支當成一步,分支裡的中間版不算)→ [提交],新的在前。"""
+-        r = _lens_git(self.root, "log", "--first-parent", "-m", "--raw", "--no-abbrev", "--no-renames", "--format=%H", start, "--", f":(literal,top){path}", timeout=60)
+-        if r is None or r.returncode != 0:
+-            raise self.Undecided("git 查不出快照以前的樣子")
+-        want, one, out = self.oid(tip, path), "", []
+-        for ln in r.stdout.splitlines():
+-            if not ln.startswith(":"):
+-                one = ln or one
+-            elif ln.split()[3] == want:
+-                out.append(one)
+-        return out
+-
+     def run(self, step, argv, cwd):
+         """在截止時刻之前跑一次 dotnet → (離開碼, 標準輸出, 錯誤輸出)。結束後不論成敗都收整個程序群組(建置會留常駐的)。"""
+         tmp = _dotnet_child_tmp(argv)
+         out, err = os.path.join(tmp, "screen.out"), os.path.join(tmp, "screen.err")
+         began, info = self.spent(), {}
+         try:
+             proc = _lint_spawn(None, str(cwd), fail_info=info, out_path=out, argv=argv, err_path=err, dn_tmp=tmp, cap_files=False,
+                                env_edit=({}, _ledger_inherited(self.root)))
+             if proc is None:
+                 raise self.Undecided(f"開不起 dotnet({info.get('unresolved') or '系統不讓開'})。要裝這個專案用的 .NET SDK")
+             rc, flooded = _lint_wait(proc, max(0.0, self.left - began), poll=lambda _p: max(os.path.getsize(out), os.path.getsize(err)) > _EFG_SCREEN_MAX)
+             _kill_proc_group(proc)
+             self.steps.append((step, self.spent() - began))
+             if flooded:
+@@ -75419,29 +75406,29 @@ def _efg_say_found(found, mode, by_main):
+     found = [*(f for f in found if not f.key), *asks]
+     _ss_say_head(mode, f"{_EFG_NAME}——{len(found)} 件要處理")
+     _ss_say("在意的原因:升級檔上線後會直接改正式資料庫。少一支,程式一上線就壞;刪錯、改錯,資料救不回來。" + by_main)
+     if asks:
+         _ss_say("要說明的操作:先確認資料怎麼處理,再把那一筆底下的指令照貼(尖括號換成真的內容)、提交 " + _LINT_NEW_WAIVERS_REL + "、再推。")
+         _ss_say("  放行檔要在記代碼審通過之前提交,之後才提交要重記。")
+     _ss_say(f"這一次整道略過(會記進治理帳):{_EFG_SKIP_ENV}=1 git push")
+     for f in found[:_EFG_LIST_MAX]:
+         _ss_say(f"  - {_out_clean(f.file, 300) + ':' if f.file else ''}" + "\n".join(_out_clean(ln, 600) for ln in f.text.split("\n")))
+         if f.key:
+             note = f.hint if f.kind == "ren" else f.hint.split(" 或 ")[0]
+             _ss_say("      " + _lint_waive_cmd({"key": f.key, "rule": f"ef-{f.kind}", "file": f.file, "note": note}))
+             if f.kind == "loss":
+                 _ss_say("      不用搬就把理由寫成「不要:<為什麼可以不要>」")
+-            if f.kind == "back":
++            if f.kind in ("back", "snap"):
+                 _ss_say("      沒有提交可以指的寫成「" + f.hint.split(" 或 ")[1] + "」。查得到的只有提交在不在,寫得實不實機器看不出來")
+         else:
+             _ss_say("      修法:" + _out_clean(f.hint, 600))
+     if len(found) > _EFG_LIST_MAX:
+         _ss_say(f"  另有 {len(found) - _EFG_LIST_MAX} 件沒列出;處理完再推一次會列剩下的")
+ 
+ 
+ def _efg_undecided(repo_root, ctx, why, late=False):
+     """判不出:block 擋、warn 只提醒。"""
+     mode = ctx["mode"]
+     head, *rest = _kill_mask_creds(why).split("\n")      # 專案的例外訊息常帶連線字串
+     _ss_say_head(mode, f"{_EFG_NAME}——判不出:{head}")
+     for ln in rest:
+         _ss_say("  " + _out_clean(ln, 600))
+diff --git a/scripts/templates/ef-guard-reader.cs.txt b/scripts/templates/ef-guard-reader.cs.txt
+index 8d7c9839130bf117bfaee1f9f295363b4be77955..f8bae3dea9321fa83809109130201de3018af51b 100644
+--- a/scripts/templates/ef-guard-reader.cs.txt
++++ b/scripts/templates/ef-guard-reader.cs.txt
+@@ -97,28 +97,30 @@ object Read(Type context)
+                     from = Renamed(o)?.From, to = Renamed(o)?.To, sql = o is SqlOperation,
+                 }).ToList(),
+             });
+         }
+         before = type;
+     }
+     var snapshot = assembly.ModelSnapshot is { } file ? Relational(file.Model) : null;      // 只轉一次:轉過就鎖成唯讀
+     return new
+     {
+         name = context.FullName, files = assembly.ModelSnapshot is { } s ? FilesOf(s.GetType()) : [], migrations, snapshot = assembly.ModelSnapshot?.GetType().FullName,
+         // EF Core 認得的、屬於這個資料庫物件的全部升級檔
+         every = assembly.Migrations.Select(m => new { id = m.Key, cls = m.Value.FullName, files = FilesOf(m.Value) }).ToList(),
+         // 快照記的資料表定義(含種子資料,快照裡都是寫死的值):從空的資料庫建到快照要做的全部操作
+         tables = snapshot is null ? [] : differ.GetDifferences(null, snapshot).Select(o => Detail(o, values: true)).Order(StringComparer.Ordinal).ToList(),
++        // 同一份內容,給人看的:一欄一行,不含種子資料的值
++        shape = snapshot is null ? [] : differ.GetDifferences(null, snapshot).SelectMany(Shape).Order(StringComparer.Ordinal).ToList(),
+         owed = differ.GetDifferences(snapshot, db.GetService<IDesignTimeModel>().Model.GetRelationalModel())
+             .Select(o => new { text = Say(o), detail = Detail(o, values: false) }).ToList(),
+     };
+ }
+ 
+ // 這個類別寫在哪幾支原始檔(升級檔平常是本體與 .Designer.cs 兩支):看建置時一起產生的除錯資訊(PDB)裡,每個方法記的位置
+ List<string> FilesOf(Type type)
+ {
+     if (!pdbs.TryGetValue(type.Assembly, out var pdb)) pdbs[type.Assembly] = pdb = Pdb(type.Assembly.Location);
+     return pdb is null ? [] : type.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
+         .Select(m => pdb.GetMethodDebugInformation(((MethodDefinitionHandle)MetadataTokens.Handle(m.MetadataToken)).ToDebugInformationHandle()).Document)
+         .Where(d => !d.IsNil).Distinct().Select(d => pdb.GetString(pdb.GetDocument(d).Name)).ToList();
+ }
+ 
+@@ -150,32 +152,46 @@ static bool OnlyLonger(MigrationOperation o, IRelationalModel? old, IRelationalM
+ static (string From, string To)? Renamed(MigrationOperation o) => o switch
+ {
+     RenameColumnOperation c => (Full(c.Schema, c.Table, c.Name), Full(c.Schema, c.Table, c.NewName)),
+     RenameTableOperation t => (Full(t.Schema, t.Name), Full(t.NewSchema ?? t.Schema, t.NewName ?? t.Name)),
+     _ => null,
+ };
+ 
+ static string Full(params string?[] parts) => string.Join(".", parts.Where(p => !string.IsNullOrEmpty(p)));
+ 
+ static string? Text(object o, string name) => o.GetType().GetProperty(name)?.GetValue(o) as string;
+ 
+ // 哪一種操作、對哪一個東西(不含型別):拿來把官方比對器的答案對回檔案裡的操作
+ static string Where(MigrationOperation o) => $"{o.GetType().Name} {Full(Text(o, "Schema"), Text(o, "Table"), Text(o, "Name"))}";
+ 
++static string Column(ColumnOperation c) => $"{c.ColumnType ?? "型別沒寫"} {(c.IsNullable ? "可空" : "必填")}";
++
++// 從空的資料庫建起來的一個操作,拆成給人對照的幾行:建表拆成每一欄與每一條鍵
++static IEnumerable<string> Shape(MigrationOperation o) => o switch
++{
++    CreateTableOperation t => t.Columns.Select(c => $"{Full(t.Schema, t.Name, c.Name)}:{Column(c)}")
++        .Concat(new MigrationOperation?[] { t.PrimaryKey }.Concat(t.UniqueConstraints).Concat(t.ForeignKeys).Concat(t.CheckConstraints).OfType<MigrationOperation>().Select(Keyed)).Prepend($"資料表 {Full(t.Schema, t.Name)}"),
++    InsertDataOperation d => [$"種子資料 {Full(d.Schema, d.Table)}:{d.Values.GetLength(0)} 筆"],
++    _ => [Keyed(o)],
++};
++
++// 鍵、索引這類要連欄位一起寫,不然換了欄位看起來一樣
++static string Keyed(MigrationOperation o) => Say(o) + (o.GetType().GetProperty("Columns")?.GetValue(o) is string[] many ? $"({string.Join(",", many)})" : "")
++    + (Text(o, "PrincipalTable") is { } to ? $" → {Full(Text(o, "PrincipalSchema"), to)}" : "");
++
+ // 給人看的一行;不含種子資料的值(可能是個資,而且現在時間、亂數每次都不同)
+ static string Say(MigrationOperation o)
+ {
+-    static string Column(ColumnOperation c) => $"{c.ColumnType ?? "型別沒寫"} {(c.IsNullable ? "可空" : "必填")}";
+     var name = o.GetType().Name.Replace("Operation", "") + " " + Full(Text(o, "Schema"), Text(o, "Table"), Text(o, "Name"));
+     return o switch
+     {
+         AlterColumnOperation a => $"{name}:{Column(a.OldColumn)} → {Column(a)}",
+         AddColumnOperation c => $"{name}:{Column(c)}",
+         RenameColumnOperation or RenameTableOperation => $"{name} → {Renamed(o)!.Value.To}",
+         DeleteDataOperation d => $"{name}:{d.KeyValues.GetLength(0)} 筆",
+         SqlOperation => "手寫 SQL",
+         _ => name,
+     };
+ }
+ 
+ // 一個值的文字;位元組與陣列逐個列出來(只印型別名的話,不同內容看起來一樣)
+ static string Plain(object? v) => v switch
+diff --git a/scripts/lumos_tests/test_ef_guard.py b/scripts/lumos_tests/test_ef_guard.py
+index 8fbda289e5bd99ddbfe7ab7eb8e71c3af3d608de..41d034c73d83235ec7280bf29efa57c2aaab93ea 100644
+--- a/scripts/lumos_tests/test_ef_guard.py
++++ b/scripts/lumos_tests/test_ef_guard.py
+@@ -60,5 +60,5 @@ if step == "read":
+     got = plan.get("by_args", {}).get(" ".join(q["args"]), plan)
+     got = {"nonce": q["nonce"], "bare": got.get("bare", []), "contexts": [
+-        dict(c, every=[{k: m[k] for k in ("id", "cls", "files")} for m in c["migrations"]],
++        dict(c, shape=c.get("shape", c["tables"]), every=[{k: m[k] for k in ("id", "cls", "files")} for m in c["migrations"]],
+              migrations=[{k: m[k] for k in ("id", "cls", "ops")} for m in c["migrations"] if m["cls"] in q["classes"]]) if "migrations" in c else c for c in got.get("contexts", [])]}
+     got.update(plan.get("forge", {}))
+@@ -201,4 +201,5 @@ class _Efg:
+ # ── 真的 .NET ──────────────────────────────────────────────────
+ 
++_EFG_WARN = "不是的話,就是忘了產升級檔"
+ _EFG_BAD = [f"Bad{i:02}" for i in range(1, 11)]
+ _EFG_GOOD = [f"Good{i:02}" for i in range(1, 11)]
+@@ -329,4 +330,38 @@ def t_efg_real_seed_snapshot():
+ 
+ 
++def t_efg_real_restore_lists():
++    """[S19] 真的 EF Core:照官方退回的結果(快照等於前一支記的模型、模型也退)退掉三個資料庫物件的最後一支 → 各兩行,差異列到欄位與索引;
++    另一份快照只有產品版本註記不同 → 不算變。應抓到的錯:讀取器列不出或列錯差了哪一欄,換個套件版本就被說成改了快照。"""
++    if not _efg_real_dotnet():
++        return
++    p = _efg_real_repo()
++    p.git("push", "-q", "origin", "feat:main")
++    p.git("fetch", "-q", "origin")
++    cases, body = (p.root / "Cases.cs").read_text(encoding="utf-8"), re.compile(r"#pragma warning disable.*?#pragma warning restore", re.DOTALL)
++    for name in ("Good01", "Good03", "Bad02"):
++        at = p.root / "Migrations" / f"{name}Files"
++        snap, first = at / f"{name}ModelSnapshot.cs", next(at.glob("*_Init*.Designer.cs")).read_text(encoding="utf-8")
++        text = snap.read_text(encoding="utf-8")
++        snap.write_text(text.replace(body.search(text)[0], body.search(first)[0]), encoding="utf-8")
++        for x in at.glob("*_Change*"):
++            x.unlink()
++        cases, n = re.subn(rf"(class {name} : Case {{ protected override void Before\(\) => )(.*?;)( protected override void After\(\) => ).*?; }}\n", r"\1\2\3\2 }\n", cases)
++        assert n == 1, name
++    p.write({"Cases.cs": cases})
++    other = p.root / "Migrations" / "Good05Files" / "Good05ModelSnapshot.cs"
++    was = other.read_text(encoding="utf-8")
++    assert was.count('"ProductVersion", "9.0.6"') == 1
++    other.write_text(was.replace('"ProductVersion", "9.0.6"', '"ProductVersion", "9.0.7"'), encoding="utf-8")
++    p.git("add", "-A")
++    p.git("commit", "-qm", "退掉三支", "--no-verify")
++    rc, out = _efg_real_push(p)
++    asked = sorted((a[2].split(":")[1], re.search(r"Migrations/(\w+)Files/", " ".join(a))[1]) for a in p.asks(out))
++    check("S19 退掉的三個各兩行,只差產品版本註記的那個沒有", rc == 1 and "6 件要處理" in out and asked == sorted((k, n) for k in ("back", "snap") for n in ("Good01", "Good03", "Bad02")), f"rc={rc} {asked}\n{out[-3000:]}")
++    for name, want in (("Good01", ["快照少了 1 項", "- Customer.Phone:nvarchar(50) 可空", "ChangeGood01 做的:AddColumn Customer.Phone"]), ("Good03", ["快照少了 1 項", "- CreateIndex Customer.IX_Customer_Name(Name)"]),
++                       ("Bad02", ["快照多了 1 項", "+ Customer.Phone:nvarchar(50) 可空", _EFG_WARN, "ChangeBad02 做的:DropColumn Customer.Phone"])):
++        said = out[out.index(f"{name} 的快照要跟剩下的升級檔對得上"):].split("lumos lint-waive")[0]
++        check(f"S19 {name} 的差異列得對", all(w in said for w in want), said)
++
++
+ def t_efg_real_in_memory():
+     """[S6] 真的 EF Core:有升級檔的資料庫物件在開發環境改用記憶體資料庫 → 判不出、講是哪一個。應抓到的錯:不是關聯式就跳過,忘了產升級檔安靜放行。"""
+@@ -1048,7 +1083,21 @@ def t_efg_moved_sets():
+ 
+ 
+-def _efg_back(p, mid):
+-    """退回某一支升級檔的合格說明:指得出是哪個提交加的。"""
+-    return f"退回:還原 {p.git('log', '--format=%h', '--abbrev=12', '-1', '--diff-filter=A', 'HEAD', '--', f'Migrations/{mid}.cs')},模型跟快照退到前一版、剩下的沒動"
++def _efg_back(p, mid, head="退回"):
++    """退回某一支升級檔的合格說明:指得出是哪個提交加的。head:少了升級檔那行寫「退回」,快照那行寫「快照」。"""
++    return f"{head}:還原 {p.git('log', '--format=%h', '--abbrev=12', '-1', '--diff-filter=A', 'HEAD', '--', f'*/{mid}.cs')},模型跟快照退到前一版、剩下的沒動"
++
++
++def _efg_two(p, out):
++    """擋下訊息裡退回要寫的兩行 → (少了升級檔那行, 快照那行);少一行就是 None。"""
++    asks = p.asks(out)
++    return tuple(next((a for a in asks if a[2].startswith(f"efmig:{k}:")), None) for k in ("back", "snap"))
++
++
++def _efg_two_said(p, mid):
++    """兩行都照貼、寫合格的說明、提交,再推一次。"""
++    back, snap = _efg_two(p, p.push()[1])
++    assert back and snap and p.explain(back, _efg_back(p, mid))[0] == 0 and p.explain(snap, _efg_back(p, mid, "快照"))[0] == 0
++    p.commit()
++    return p.push()
+ 
+ 
+@@ -1060,5 +1109,8 @@ def t_efg_restore_reason_needs_basis():
+     _efg_shop(p, "A", "B")
+     p.commit()
+-    ask = p.asks(p.push()[1])[0]
++    ask, snap = _efg_two(p, p.push()[1])
++    rc, out = p.explain(snap, _efg_back(p, "004_C"))
++    check("S5 快照那行抄退回那行的說明 → 不收、講要怎麼寫", rc == 2 and "快照:還原 <提交編號>" in out, out)
++    assert p.explain(snap, _efg_back(p, "004_C", "快照"))[0] == 0
+     for name, note in (("空話", "退回:這個功能撤掉了,都確認過沒有問題"), ("只有提交、沒說怎麼確認", _efg_back(p, "004_C").split(",")[0] + ",好了"),
+                        ("沒說哪個環境", "退回:在 確認過,資料表跟模型比過沒有差別"), ("編號後面黏著別的字", "退回:還原 abc1234xyz,模型跟快照都退到前一版了")):
+@@ -1069,4 +1121,9 @@ def t_efg_restore_reason_needs_basis():
+     rc, out = p.push()
+     check("S5 提交編號不存在 → 推送時擋、講明", rc == 1 and "0123456789ab 不在這次推送的歷史裡" in out, f"rc={rc}\n{out}")
++    assert p.explain(ask, _efg_back(p, "004_C"))[0] == 0 and p.explain(snap, "快照:還原 0123456789ab,模型跟快照退到前一版、剩下的沒動")[0] == 0
++    p.commit()
++    rc, out = p.push()
++    check("S5 快照那行的提交編號不存在 → 推送時擋", rc == 1 and "1 件要處理" in out and "0123456789ab 不在這次推送的歷史裡" in out, f"rc={rc}\n{out}")
++    assert p.explain(snap, _efg_back(p, "004_C", "快照"))[0] == 0
+     p.git("checkout", "-q", "--orphan", "side")
+     p.git("commit", "-qm", "別的歷史", "--no-verify")
+@@ -1081,73 +1138,166 @@ def t_efg_restore_reason_needs_basis():
+         p.commit()
+         rc, out = p.push()
+-        check(f"S5 {name} → 放行,並提醒是 AI 放的、還沒人看過", rc == 0 and "1 筆資料庫升級的放行是 AI 放的、還沒人看過" in out, f"rc={rc}\n{out}")
++        check(f"S5 {name} → 放行,並提醒是 AI 放的、還沒人看過", rc == 0 and "2 筆資料庫升級的放行是 AI 放的、還沒人看過" in out, f"rc={rc}\n{out}")
+     row = json.loads((p.root / ".lumos" / "lint-waivers.json").read_text(encoding="utf-8"))["waivers"]
+     said = [json.loads(x) for f in [*(p.root / "docs").glob(".governance*.jsonl"), *(p.root / "docs" / ".ledger").rglob("*.jsonl")] for x in f.read_text(encoding="utf-8").splitlines()]
+     said = [x for x in said if x.get("kind") == "waived"]
+-    check("S5 放行檔與治理帳都記成 AI 寫的,沒有人看過的標記", len(row) == 1 and row[0]["origin"] == "ai" and not row[0].get("acked") and said and {x["origin"] for x in said} == {"ai"}, (row, said))
++    check("S5 放行檔與治理帳都記成 AI 寫的,沒有人看過的標記", len(row) == 2 and all(x["origin"] == "ai" and not x.get("acked") for x in row) and said and {x["origin"] for x in said} == {"ai"}, (row, said))
+     check("S5 AI 標不了「看過」(要有人在終端機前答)", p.lumos("lint-waive", ask[2], "--ack")[0] == 1, "")
+ 
+ 
+ def t_efg_restore_reason_covers_only_that():
+-    """[S19] 寫了退回的說明,只放行「少了升級檔」:模型又多一塊卻沒產升級檔、或只刪升級檔而快照還留著它做的改動,照擋。
+-    ★對照★ 拿掉的那支只有手寫 SQL、快照本來就不用動 → 放行。應抓到的錯:一行說明連忘了產升級檔也一起放過去。"""
+-    def explained(p, mid):
+-        assert p.explain(p.asks(p.push()[1])[0], _efg_back(p, mid))[0] == 0
++    """[S19][S5] 退回要寫兩行:少了升級檔一行、快照一行。只寫其中一行照擋;模型跟快照對不上(忘了產)的,兩行都寫了也擋。
++    應抓到的錯:一行說明把別的也一起放過去。"""
++    for keep, other in ((0, "快照"), (1, "退回")):
++        p = _efg_abc(False)
++        _efg_take(p, "004_C")
++        _efg_shop(p, "A", "B")
+         p.commit()
+-        return p.push()
+-    p = _efg_abc(False)
+-    _efg_take(p, "004_C")
+-    _efg_shop(p, "A", "B", "X")
+-    p.commit()
+-    rc, out = explained(p, "004_C")
+-    check("S19 說明寫了、快照卻多一塊沒有升級檔 → 照擋、沒有說明可寫", rc == 1 and "1 件要處理" in out and "模型快照改了,卻沒有新的升級檔" in out and not p.asks(out), f"rc={rc}\n{out}")
+-    p = _efg_abc(False)
+-    _efg_take(p, "004_C")
+-    p.commit()
+-    rc, out = explained(p, "004_C")
+-    check("S19 說明寫了、快照還記著那支做的改動 → 照擋、沒有說明可寫", rc == 1 and "1 件要處理" in out and "還記著 004_C 做的改動" in out and not p.asks(out), f"rc={rc}\n{out}")
++        asks = _efg_two(p, p.push()[1])
++        assert p.explain(asks[1 - keep], _efg_back(p, "004_C", other))[0] == 0
++        p.commit()
++        rc, out = p.push()
++        check(f"S19 只寫了「{other}」那一行 → 照擋、只剩另一行", rc == 1 and "1 件要處理" in out and [a[2] for a in p.asks(out)] == [asks[keep][2]], f"rc={rc}\n{out}")
++    assert p.explain(asks[1], _efg_back(p, "004_C", "快照"))[0] == 0
+     p.db["owed"] = [{"text": "加欄 D", "detail": "AddColumn D"}]
+-    _efg_shop(p, "A", "B")
+     p.commit()
+-    rc, out = explained(p, "004_C")
+-    check("S19 說明寫了、模型又多一塊(快照沒記)→ 照擋", rc == 1 and "改了資料表,卻沒有產升級檔" in out and not p.asks(out), f"rc={rc}\n{out}")
++    rc, out = p.push()
++    check("S19 兩行都寫了、模型又多一塊(快照沒記)→ 照擋、沒有說明可寫", rc == 1 and "1 件要處理" in out and "改了資料表,卻沒有產升級檔" in out and not p.asks(out), f"rc={rc}\n{out}")
++
++
++def _efg_two_case(name, build, mid, want, no=()):
++    """照 build 退掉升級檔 → 擋、印兩行、差異列得對;兩行都寫了就放行。"""
+     p = _efg_abc(False)
+-    for mid in ("005_Sql", "006_Sql"):
+-        p.migration(mid, [_efg_op("Sql UPDATE", sql=True)])
+-        p.commit()
+-    _efg_shared(p)
+-    _efg_take(p, "006_Sql")
++    build(p)
+     p.commit()
+-    rc, out = explained(p, "006_Sql")
+-    check("S19 ★對照★ 拿掉的那支只有手寫 SQL、寫了說明 → 放行", rc == 0, f"rc={rc}\n{out}")
++    rc, out = p.push()
++    back, snap = _efg_two(p, out)
++    check(f"S19 {name} → 擋、兩行、差異列得對", rc == 1 and back and snap and "2 件要處理" in out and all(w in out for w in want) and not any(w in out for w in no), f"rc={rc}\n{out}")
++    if back and snap:
++        rc, out = _efg_two_said(p, mid)
++        check(f"S19 {name}、兩行都寫了 → 放行", rc == 0, f"rc={rc}\n{out}")
++
+ 
++def _efg_shape(p, *names):
++    """快照記著這幾欄。"""
++    _efg_shop(p, *names)
++    p.db["shape"] = [f"Shop.{n}:int 必填" for n in names]
+ 
+-def t_efg_restore_snapshot_matches_rest():
+-    """[S19] 寫了退回的說明,但快照退過頭:連還留著的那支做的改動也沒了,或退成分支裡試到一半、主線從來沒有過的樣子 → 照擋。
+-    應抓到的錯:只看「以前有過這份快照、那時還沒有拿掉的那幾支」就放過,等於模型拿掉一塊卻沒產升級檔。"""
+-    def rejected(name, p, mid):
+-        assert p.explain(p.asks(p.push()[1])[0], _efg_back(p, mid))[0] == 0
++
++def t_efg_restore_snapshot_line_lists():
++    """[S19] 快照那一行列得出差了什麼:快照少了、多了哪幾欄,拿掉的那幾支原本做了什麼;多出來的要提醒可能是忘了產。寫了兩行就放行。
++    應抓到的錯:快照先進、升級檔後補的半套版本不聲不響放行;差很多時整頁洗版或安靜截掉。"""
++    def half(p):
++        _efg_shape(p, "A", "B", "C", "D")
++        p.commit("快照先進")
++        p.migration("005_D", [_efg_op("AddColumn D")])
++        p.commit("升級檔後補")
++        _efg_shape(p, "A", "B", "C", "D", "E")
++        p.migration("006_E", [_efg_op("AddColumn E")])
+         p.commit()
+-        rc, out = p.push()
+-        check(f"S19 說明寫了、{name} → 照擋、沒有說明可寫", rc == 1 and "1 件要處理" in out and "模型快照改了,卻沒有新的升級檔" in out and not p.asks(out), f"rc={rc}\n{out}")
++        _efg_shared(p)
++        _efg_take(p, "005_D", "006_E")
++        _efg_shape(p, "A", "B", "C", "D")
++
++    def dropped(p):
++        _efg_shape(p, "A", "B", "C")
++        p.commit()
++        _efg_shape(p, "A", "B")
++        p.migration("005_NoC", [_efg_drop("C")])
++        p.commit()
++        _efg_shared(p)
++        _efg_take(p, "005_NoC")
++        _efg_shape(p, "A", "B", "C")
++        old = p.root / "Migrations" / "002_A.cs"                # 只動排版、沒拿掉的那支不該列進來
++        old.write_text(old.read_text(encoding="utf-8") + "// 排版\n", encoding="utf-8")
++
++    def many(p):
++        _efg_shape(p, "A", "B", "C")
++        p.commit()
++        _efg_shared(p)
++        _efg_take(p, "004_C")
++        _efg_shape(p, *(f"X{i:02}" for i in range(50)))
++    _efg_two_case("退到半套的版本(快照先進、升級檔後補)", half, "006_E", ["快照少了 1 項", "- Shop.E:int 必填", "005_D 做的:AddColumn D", "006_E 做的:AddColumn E"], ["Shop.D:", _EFG_WARN])
++    _efg_two_case("拿掉刪欄的那支", dropped, "005_NoC", ["快照多了 1 項", "+ Shop.C:int 必填", _EFG_WARN, "005_NoC 做的:DropColumn Customer.C"], ["002_A 做的"])
++    _efg_two_case("差很多", many, "004_C", ["快照多了 50 項", "還有 20 項沒列出", "快照少了 3 項"])
++
++
++def t_efg_restore_snapshot_unchanged():
++    """[S19] 快照本來就沒動過、或只塞資料的退回,也都有出路:手寫塞資料、只有手寫 SQL。
++    應抓到的錯:怎麼寫說明都過不了,或訊息說快照還記著它。"""
++    def by_hand(op):
++        def build(p):
++            p.migration("005_Data", [op])
++            p.commit()
++            _efg_shared(p)
++            _efg_take(p, "005_Data")
++        return build
++
++    same = "快照記的資料表沒有少、也沒有多"
++    _efg_two_case("拿掉手寫塞資料的那支", by_hand(_efg_op("InsertData Shop")), "005_Data", [same, "005_Data 做的:InsertData Shop"], ["還記著", _EFG_WARN])
++    _efg_two_case("拿掉只有手寫 SQL 的那支", by_hand(_efg_op("Sql UPDATE", "手寫 SQL", sql=True)), "005_Data", [same, "005_Data 做的:手寫 SQL"], [_EFG_WARN, "可是下面說沒有列的"])
++
++    def seed_only(p):
++        by_hand(_efg_op("UpdateData Shop"))(p)
++        p.db.update(shape=["A", "B", "C"], tables=["A", "B", "C 的種子改了"])
++        p.write({f"Migrations/{_EFG_SNAP}.cs": p.snapshot("種子改了")})
++    _efg_two_case("只有清單不列的東西變了(種子資料的值)", seed_only, "005_Data", [same + ";可是下面說沒有列的那些不一樣"], [_EFG_WARN])
++
++
++def t_efg_restore_moved_or_packaged():
++    """[S19] 有一支升級檔寫在套件裡、資料夾早就搬過家的專案,退掉最後一支也有出路。應抓到的錯:找不到檔、對不到以前的位置,就怎麼寫都過不了。"""
++    def packaged(p):
++        p.db["migrations"].insert(0, {"id": "000_Pkg", "cls": "Pkg.Seed", "files": [], "ops": []})
++        p.commit()
++        _efg_shared(p)
++        _efg_take(p, "004_C")
++        _efg_shape(p, "A", "B")
++
++    def moved(p):
++        p.git("mv", "Migrations", "Db")
++        for x in (p.db, *p.db["migrations"]):
++            x["files"] = [f.replace("/Migrations/", "/Db/") for f in x["files"]]
++        p.commit()
++        _efg_shared(p)
++        p.db["migrations"].pop()
++        p.git("rm", "-q", "--", "Db/004_C.cs", "Db/004_C.Designer.cs")
++        p.db["tables"] = ["A", "B"]
++        p.write({f"Db/{_EFG_SNAP}.cs": p.snapshot("A+B")})
++    _efg_two_case("有一支升級檔寫在套件裡、看不到檔", packaged, "004_C", ["拿掉了主線上的升級檔 004_C。", "004_C 做的:AddColumn C"])
++    _efg_two_case("升級檔資料夾早就搬過家", moved, "004_C", ["快照少了 1 項", "- C"])
+     p = _efg_abc(False)
+-    _efg_take(p, "004_C")
+-    _efg_shop(p, "A")
++    p.migration("005_Data", [_efg_op("InsertData Shop")])
++    p.db["migrations"][-1]["id"] = "005_Data\n擋下:假的一行"
+     p.commit()
+-    rejected("快照連 003_B 做的改動也退掉", p, "004_C")
++    _efg_shared(p)
++    p.db["migrations"].pop()
++    _efg_take(p, "005_Data")
++    p.commit()
++    rc, out = p.push()
++    check("S13 拿掉的那支編號夾換行 → 印出來接成一行,不會冒充檢查自己的話", rc == 1 and "005_Data 擋下:假的一行 做的" in out and not re.search(r"^\s*擋下:假的", out, re.MULTILINE), f"rc={rc}\n{out}")
++
++
++def t_efg_restore_snapshot_line_binds():
++    """[S19][S5] 快照那行說明綁住當次列出的差異,細到欄位:寫好之後快照又多一欄、或同一欄改了型別 → 舊說明失效,重新擋,新的差異列得出來。
++    應抓到的錯:先寫好說明,再偷偷多改一個欄位就一起放過去。"""
+     p = _efg_abc(False)
+-    p.git("checkout", "-q", "-b", "try")
+-    _efg_shop(p, "A", "B", "C", "X")
+-    p.commit("試到一半")
+-    _efg_shop(p, "A", "B", "C", "D")
+-    p.migration("005_D", [_efg_op("AddColumn D")])
++    p.db["shape"] = ["Shop.A:int 必填", "Shop.B:int 必填", "Shop.C:int 必填"]
+     p.commit()
+-    p.git("checkout", "-q", "feat")
+-    p.git("merge", "-q", "--no-ff", "-m", "合併", "try")
+     _efg_shared(p)
+-    _efg_take(p, "005_D")
+-    _efg_shop(p, "A", "B", "C", "X")
+-    p.commit()
+-    rejected("快照退成分支裡試到一半的樣子", p, "005_D")
++    _efg_take(p, "004_C")
++    _efg_shop(p, "A", "B")
++    p.db["shape"] = ["Shop.A:int 必填", "Shop.B:int 必填"]
++    p.commit()
++    snap = _efg_two(p, p.push()[1])[1]
++    rc, out = _efg_two_said(p, "004_C")
++    assert rc == 0, out
++    for name, rows, want in (("多一欄", ["Shop.A:int 必填", "Shop.B:int 必填", "Shop.Z:int 必填"], "+ Shop.Z:int 必填"), ("同一欄改了型別", ["Shop.A:int 必填", "Shop.B:bigint 必填"], "+ Shop.B:bigint 必填")):
++        was = json.dumps(p.plan)
++        p.db["shape"] = rows                                    # 快照檔的字故意不動:只靠差異清單也要綁得住
++        p.commit()
++        rc, out = p.push()
++        got = _efg_two(p, out)[1]
++        check(f"S19 說明寫好之後快照又{name} → 舊說明失效、重新擋、列得出來", rc == 1 and got and got[2] != snap[2] and want in out, f"rc={rc}\n{out}")
++        p.plan = json.loads(was)
+ 
+ 
+@@ -1170,9 +1320,7 @@ def t_efg_restore_start_unreadable():
+     rc, out = p.push()
+     asks = p.asks(out)
+-    check("S19 起點讀不出來、退掉一支 → 擋、點名那一支、印放行指令", rc == 1 and "拿掉了主線上的升級檔 004_C。" in out and "比不了" not in out and len(asks) == 1, f"rc={rc}\n{out}")
+-    assert p.explain(asks[0], _efg_back(p, "004_C"))[0] == 0
+-    p.commit()
+-    rc, out = p.push()
+-    check("S19 起點讀不出來、退掉一支、寫了說明 → 放行", rc == 0, f"rc={rc}\n{out}")
++    check("S19 起點讀不出來、退掉一支 → 擋、點名那一支、兩行放行指令、講明列不出差異", rc == 1 and "拿掉了主線上的升級檔 004_C。" in out and "起點那一版讀不出來,列不出差異" in out and len(asks) == 2, f"rc={rc}\n{out}")
++    rc, out = _efg_two_said(p, "004_C")
++    check("S19 起點讀不出來、退掉一支、兩行都寫了 → 放行", rc == 0, f"rc={rc}\n{out}")
+ 
+ 
+@@ -1200,5 +1348,5 @@ def t_efg_same_name_restore():
+         rc, out = p.push()
+         asks = p.asks(out)
+-        check(f"S19 還原其中一組的升級檔、另一組後來也加過({name})→ 擋、只點名這一組少的那支", rc == 1 and len(asks) == 1 and f"Pg/{_EFG_SNAP}.cs" in " ".join(asks[0]) and f"拿掉了主線上的升級檔 {later}。" in out, f"rc={rc}\n{out}")
++        check(f"S19 還原其中一組的升級檔、另一組後來也加過({name})→ 擋、只點名這一組少的那支", rc == 1 and len(asks) == 2 and all(f"Pg/{_EFG_SNAP}.cs" in " ".join(a) for a in asks) and f"拿掉了主線上的升級檔 {later}。" in out, f"rc={rc}\n{out}")
+ 
+ 
+@@ -1347,11 +1495,10 @@ def _efg_restore_cases(merged):
+     gone = lambda *mids: lambda: _efg_take(p, *mids)
+     less = lambda: p.migration("002_A", [])
+-    held = "的模型快照還記著 {} 做的改動"
+-    push("把最後一支退回去,跟以前一字不差", ["1 件要處理", "拿掉了主線上的升級檔 004_C。", "不判斷算不算正當的退回"], 1, gone("004_C"), old("A", "B"))
+-    push("快照退到以前,升級檔多拿掉一支", ["2 件要處理", "拿掉了主線上的升級檔 003_B、004_C。", "模型快照改了,卻沒有新的升級檔"], 1, gone("003_B", "004_C"), old("A", "B"))
+-    push("快照沒動,升級檔少一支", ["2 件要處理", "拿掉了主線上的升級檔 002_A。", held.format("002_A")], 1, gone("002_A"))
+-    push("退掉一支,同一次又多一塊沒產升級檔", ["2 件要處理", "拿掉了主線上的升級檔 004_C。", "模型快照改了,卻沒有新的升級檔"], 1, gone("004_C"), old("A", "B", "X"))
++    push("把最後一支退回去,跟以前一字不差", ["2 件要處理", "拿掉了主線上的升級檔 004_C。", "不判斷算不算正當的退回", "快照少了 1 項", "- C"], 2, gone("004_C"), old("A", "B"))
++    push("快照退到以前,升級檔多拿掉一支", ["2 件要處理", "拿掉了主線上的升級檔 003_B、004_C。", "快照少了 1 項", "003_B 做的:AddColumn B"], 2, gone("003_B", "004_C"), old("A", "B"))
++    push("快照沒動,升級檔少一支", ["2 件要處理", "拿掉了主線上的升級檔 002_A。", "沒有少、也沒有多", "002_A 做的:AddColumn A"], 2, gone("002_A"))
++    push("退掉一支,同一次又多一塊沒產升級檔", ["2 件要處理", "拿掉了主線上的升級檔 004_C。", "快照多了 1 項", "+ X", "不是的話,就是忘了產升級檔"], 2, gone("004_C"), old("A", "B", "X"))
+     push("快照沒動,舊升級檔少做一步", ["1 件要處理", "002_A 少了原本的操作"], 0, less)
+-    push("退掉一支,同時舊的又少做一步", ["2 件要處理", "拿掉了主線上的升級檔 004_C。", "002_A 少了原本的操作"], 1, gone("004_C"), old("A", "B"), less)
++    push("退掉一支,同時舊的又少做一步", ["3 件要處理", "拿掉了主線上的升級檔 004_C。", "002_A 少了原本的操作"], 2, gone("004_C"), old("A", "B"), less)
+     push("舊升級檔補一步、快照也多一塊,沒有新升級檔", ["1 件要處理", "模型快照改了,卻沒有新的升級檔"], 0, lambda: p.migration("002_A", [_efg_op("AddColumn A"), _efg_op("AddColumn D")]), old("A", "B", "C", "D"))
+ 
+@@ -1398,8 +1545,9 @@ def t_efg_restore_by_hand_says_how():
+         rc, out = p.push()
+         asks = p.asks(out)
+-        check(f"S19 {say} → 擋、講得出是哪一種、印一行放行指令", rc == 1 and say in out and len(asks) == 1 and asks[0][2].startswith("efmig:back:"), f"rc={rc}\n{out}")
++        check(f"S19 {say} → 擋、講得出是哪一種、印兩行放行指令", rc == 1 and say in out and [a[2].rsplit(":", 1)[0] for a in asks] == ["efmig:back", "efmig:snap"], f"rc={rc}\n{out}")
+         if not asks:
+             continue
+         check(f"S5 {say}:照抄還帶尖括號、或不是「退回:」開頭 → 不收", p.explain(asks[0])[0] == 2 and p.explain(asks[0], "搬:這一次是把資料搬到別的地方去")[0] == 2, "")
++        assert p.explain(asks[1], _efg_back(p, mid, "快照"))[0] == 0
+         got = p.explain(asks[0], why)
+         check(f"S5 {say}:寫了理由 → 收", got[0] == 0, got)
+@@ -1416,5 +1564,5 @@ def t_efg_restore_by_hand_says_how():
+                 p.commit()
+                 rc, out = p.push()
+-                check(f"S19 放行之後剩下的 {name} 又變了 → 舊說明不算、照擋", rc == 1 and len(p.asks(out)) == 1 and p.asks(out)[0][2] != asks[0][2], f"rc={rc}\n{out}")
++                check(f"S19 放行之後剩下的 {name} 又變了 → 舊說明不算、照擋", rc == 1 and len(p.asks(out)) == 2 and not {a[2] for a in p.asks(out)} & {a[2] for a in asks}, f"rc={rc}\n{out}")
+                 x.write_text(was, encoding="utf-8")
+ 
+@@ -1480,5 +1628,5 @@ def t_efg_drop_one_set_or_revert():
+     p.git("revert", "--no-edit", "HEAD")
+     rc, out = p.push(ref="refs/heads/back")
+-    check("S19 還原主線上的升級檔提交 → 擋、講明拿掉了哪一支、什麼沒查、印放行指令", rc == 1 and "拿掉了主線上的升級檔 002_Change" in out and "怎麼退回去" in out and len(p.asks(out)) == 1, f"rc={rc}\n{out}")
++    check("S19 還原主線上的升級檔提交 → 擋、講明拿掉了哪一支、什麼沒查、印放行指令", rc == 1 and "拿掉了主線上的升級檔 002_Change" in out and "怎麼退回去" in out and len(p.asks(out)) == 2, f"rc={rc}\n{out}")
+     p = _Efg()
+     p.change([_efg_op("AddColumn Customer.Note")])
+(以下是接主線那個提交裡,作者自己多寫的部分)
+5c8c54ea19ac4c7818ac82d29aeff568fcdac2bc
+
+diff --git a/scripts/lumos b/scripts/lumos
+remerge CONFLICT (content): Merge conflict in scripts/lumos
+index 5bb6fedcf..7c5c72fff 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -36206,137 +36206,107 @@ def _shell_escape_for_quote_state(value, state):
+ 
+ def _isolated_worktree(where, commit="", prefix="lumos-wt-", keep=False, on_keep=None, sweep_repo=None):
+     """共用的隔離工作樹(with 區塊;寫法照 _vault_write_lock:內層 contextlib.contextmanager):暫存資料夾 +
+     `git -C <where> worktree add --detach <樹> [<commit>]`,離開時收掉(_isolated_worktree_drop)。開的時候就上鎖、理由寫明是 lumos 的
+     (_isolated_worktree_add);★收的時候只動自己那一筆★:where 是使用者的專案,別的工作樹資料夾不在可能只是隨身碟沒掛,
+     整批清理會連它已加入沒提交的內容與操作紀錄一起刪掉([[Systems/暫存工作樹收尾]])。
+     guard kill 與修正關卡共用(Projects/代碼審修正關卡第0步_計劃)。給出的物件有 path/ok/err:建樹失敗不丟例外,
+     ok 為 False、err 是 git 標準錯誤去頭尾空白的前 120 字(guard kill 原本的截法),呼叫端自己決定怎麼記。
+     keep=True 時兩層都留、解開鎖(交給使用者,之後不再認成自己的),「現場保留」由呼叫端的 on_keep(樹的路徑) 印——共用函式自己不印(guard kill --json 時要印到標準錯誤);
+     樹沒建起來(ok 為假)時不寫保留標記、暫存資料夾照一般收掉;on_keep 照舊叫一次但給 None(沒有現場可留:guard kill 照舊每個平台印一行、講沒建成)。
+     sweep_repo 給了就在建樹前清同前綴、超過 _ISOLATED_WT_STALE_SEC 的殘骸(修正關卡等呼叫端打開;guard kill 只有帶臨時配方的呼叫——選擇點、人裁、感染觀測——打開,
+     跑筆記登記的配方時不清。guard kill 同一個平台的各組共用一棵樹(_KillTrees),被強殺留下的那一棵裝著各組的建置產物,比單一組的大)。
+     工作樹模式(_LINT_WT_REG 不是 None)而且不是 keep:從開暫存資料夾到全部收完都登記在 worktrees 格,建立中、收掉中被中止時由訊號處理器收。"""
+     import contextlib
+-<<<<<<< c4d778245 (wip: 第七輪修正關卡結果與回顧)
+-    import shutil
+-=======
+-    import tempfile
+->>>>>>> 7d67e4e48 (Merge pull request #452 from EnzoHsieh-Android/EnzoHsieh-Android/safe-worktree-cleanup)
+     import types
+ 
+     @contextlib.contextmanager
+     def _cm():
+         if sweep_repo is not None:
+             _isolated_worktree_sweep(sweep_repo, prefix)
+-        parent, forget = _isolated_worktree_dir(where, prefix, keep)
++        parent, unlist = _isolated_worktree_dir(where, prefix, keep)
+         # scratch:這個上層暫存資料夾(收尾整個刪;keep 時一起留)。choice-kill 把合併用的事件初始化腳本放這裡(Projects/選擇點變異加速第四段_計劃 做法 1)
+         wt = types.SimpleNamespace(path=os.path.join(parent, "wt"), ok=False, err="", scratch=parent)
+         try:
+-<<<<<<< c4d778245 (wip: 第七輪修正關卡結果與回顧)
+-            try:
+-                rc, err = _isolated_worktree_add(where, wt.path, commit)
+-                wt.ok = rc == 0
+-                wt.err = "" if wt.ok else err.strip()[:120]
+-                _KILL_WT_LIVE.update({wt.path: wt.scratch} if wt.ok else {})
+-            except BaseException:
+-                # 建樹那一步被例外打斷(Ctrl-C、終止訊號轉成的 KeyboardInterrupt):git 被殺在半路時,登記會留著「初始化中」的鎖,
+-                # 單一個 --force 與 prune 都收不掉(2026-12-05 實測;Projects/CSharp檢查閘真的擋_計劃 範圍 2),要兩個 -f。
+-                # 只在例外路徑多這兩個 git 呼叫;git 本身叫不起來就照舊只刪資料夾
+-                _isolated_worktree_git_quiet(where, "remove", "-f", "-f", wt.path)
+-                shutil.rmtree(parent, ignore_errors=True)
+-                _isolated_worktree_git_quiet(where, "prune")
+-                raise
+-=======
+             r = _isolated_worktree_add(where, wt.path, commit)
+             wt.ok = r.returncode == 0
+             wt.err = "" if wt.ok else r.stderr.strip()[:120]
+             _KILL_WT_LIVE.update({wt.path: wt.scratch} if wt.ok else {})
+->>>>>>> 7d67e4e48 (Merge pull request #452 from EnzoHsieh-Android/EnzoHsieh-Android/safe-worktree-cleanup)
+             yield wt
+         finally:
+             _KILL_WT_LIVE.pop(wt.path, None)
+             if keep and wt.ok:   # 樹沒建起來就沒有現場可留:照一般收掉,不寫標記(只剩標記的空資料夾清殘骸永遠跳過;代碼審 r2 資源 z2)
+                 try:   # 刻意保留的現場留一個標記:清殘骸(_isolated_worktree_sweep)看到就跳過(代碼審 r1 通才 t7)
+                     with open(os.path.join(parent, _ISOLATED_WT_KEEP_MARK), "w", encoding="utf-8") as fh:
+                         fh.write("--keep-worktree 保留的現場;清殘骸不刪。看完在專案裡跑:git worktree remove --force <這個資料夾>/wt,再刪這個資料夾\n")
+                 except OSError:
+                     pass
+                 _lens_git(where, "worktree", "unlock", wt.path)
+                 if on_keep is not None:
+                     on_keep(wt.path)
+             else:
+                 _isolated_worktree_drop(where, wt.path)   # 建樹失敗或被打斷也收:git 回報失敗時樹可能已經登記了(例:專案的 post-checkout 掛鉤回非零)
+                 if keep and on_keep is not None:
+                     on_keep(None)   # 建樹失敗:給 None(沒有現場可留),呼叫端照舊印一行、講沒建成(代碼審 r3 b2、t2:原本印一個從沒建出來的路徑)
+-                forget()
++                unlist()
+     return _cm()
+ 
+ 
+-<<<<<<< c4d778245 (wip: 第七輪修正關卡結果與回顧)
+ def _isolated_worktree_dir(where, prefix, keep):
+     """開隔離工作樹的上層暫存資料夾 → (路徑, 全部收完之後叫一次的取消登記)。工作樹模式而且不是 keep 才登記。"""
+     import tempfile
+     reg = {} if keep or _LINT_WT_REG is None else _LINT_WT_REG["worktrees"]
+     sigs = _lint_spawn_mask()       # 資料夾開了、還沒登記的空窗不接訊號
+     try:
+         parent = os.path.realpath(tempfile.mkdtemp(prefix=prefix))  # macOS 的暫存路徑是符號連結:不解開的話 C# 專案的 .editorconfig 整份不生效
+         reg[parent] = str(where)
+     finally:
+         _lint_spawn_unmask(sigs)
+     return parent, lambda: reg.pop(parent, None)
+ 
+ 
+-def _isolated_worktree_add(where, path, commit):
+-    """git worktree add → (離開碼, 錯誤輸出)。自己一個程序群組、登記給訊號處理器:先收掉還在取檔的 git,才刪它正在寫的資料夾。
+-    不在工作樹模式時沒有登記表,照舊直接跑。"""
++def _isolated_worktree_git_add(argv):
++    """跑開樹的那個 git → 執行結果。工作樹模式時自己一個程序群組、登記給訊號處理器:先收掉還在取檔的 git,才刪它正在寫的資料夾。
++    不在工作樹模式時沒有登記表,直接跑。"""
+     import subprocess
+-    argv = ["git", "-C", str(where), "worktree", "add", "--detach", path] + ([commit] if commit else [])
+     if _LINT_WT_REG is None:
+-        r = subprocess.run(argv, capture_output=True, text=True, errors="replace")
+-        return r.returncode, r.stderr
++        return subprocess.run(argv, capture_output=True, text=True, errors="replace")
+     sigs = _lint_spawn_mask()
+     try:
+         proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="replace",
+                                 start_new_session=True, preexec_fn=_lint_spawn_preexec(sigs))
+         _lint_wt_register(proc)
+     finally:
+         _lint_spawn_unmask(sigs)
+     try:
+         err = proc.communicate()[1]
+-        return proc.returncode, err
++        return subprocess.CompletedProcess(argv, proc.returncode, "", err)
+     except BaseException:
+         _kill_proc_group(proc)
+         proc.wait()
+         raise
+     finally:
+         _lint_wt_unregister(proc)
+ 
+ 
+-def _isolated_worktree_git_quiet(where, *args):
+-    """跑一次 git worktree <args>,不看結果;git 叫不起來也不丟例外(收殘局用,失敗就留給事後清理)。"""
+-=======
+ def _isolated_worktree_add(where, path, commit):
+     """開樹並上鎖,理由是 _ISOLATED_WT_OWNER 加開的時間 → git 的執行結果。鎖由 git 在取出檔案之前寫好,取到一半被強殺也認得出是自己的;
+     別人的整批清理也清不到正在用的樹。git 2.33 以前的 add 不認得 --reason(用法錯,回 129):改成先開、再用 worktree lock(2.10 起)補同一個理由;
+     這兩步之間被強殺會留下一筆認不出的登記,留給 git 自己回收。"""
+->>>>>>> 7d67e4e48 (Merge pull request #452 from EnzoHsieh-Android/EnzoHsieh-Android/safe-worktree-cleanup)
+-    import subprocess
+     reason = f"{_ISOLATED_WT_OWNER} {int(time.time())} (temporary; safe to delete with: git worktree remove -f -f)"
+ 
+     def add(*lock):
+-        return subprocess.run(["git", "-C", str(where), "worktree", "add", *lock, "--detach", path] + ([commit] if commit else []),
+-                              capture_output=True, text=True, errors="replace")
++        return _isolated_worktree_git_add(["git", "-C", str(where), "worktree", "add", *lock, "--detach", path] + ([commit] if commit else []))
+     r = add("--lock", "--reason", reason)
+     if r.returncode == 129:
+         r = add()
+         if r.returncode == 0:
+             _lens_git(where, "worktree", "lock", "--reason", reason, path)
+     return r
+ 
+ 
+ def _isolated_worktree_unregister(where, path, unset=()):
+     """解除一筆自己的登記(連樹一起移除);做不到就算了,留給事後清理。先試直接強制移除上鎖的樹(2.20 起才肯);不肯就先解鎖再移除。
+     選項寫全名:2.17 不認得 -f(真的 2.17.1 跑過)。
+     2.17 以前沒有移除指令:解了鎖留著,使用者自己清或 git 三個月後回收得掉——鎖著留下的話誰都清不掉。不限時:樹可能裝著一整份建置產物。"""
+     r = _lens_git(where, "worktree", "remove", "--force", "--force", path, timeout=None, unset=unset)
+     if r is None or r.returncode != 0:
+@@ -55298,34 +55268,32 @@ def _lint_wt_begin(pgid_file=None, handler=True, abort_msg=None):
+     證據包強制結束 _evidence_pack_on_force 只刪 borrowed_dirs,也走 _lint_wt_reap_borrowed)。"""
+     import signal
+     global _LINT_WT_REG
+     _LINT_WT_REG = {"procs": {}, "pgid_file": str(pgid_file) if pgid_file else None, "work": None, "temps": set(),
+                     "borrowed_dirs": set(), "worktrees": {}, "abort_msg": abort_msg if handler else None, "hup_prev": None}
+     _lint_wt_write_pgids()
+     if handler:
+         signal.signal(signal.SIGTERM, _lint_wt_on_term)
+         if abort_msg and hasattr(signal, "SIGHUP") and signal.getsignal(signal.SIGHUP) is not signal.SIG_IGN:
+             _LINT_WT_REG["hup_prev"] = (signal.signal(signal.SIGHUP, _lint_wt_on_term),)
+ 
+ 
+ def _lint_wt_reap_borrowed(reg):
+     """刪掉登記表 borrowed_dirs 格裡借用者的暫存資料夾與 worktrees 格裡的隔離工作樹、清空這兩格(_lint_wt_reap 與證據包強制結束 _evidence_pack_on_force 共用)。
+-    工作樹要兩個 -f:git 建到一半被殺會留著「初始化中」的鎖(見 _isolated_worktree)。"""
++    工作樹走共用的收尾(_isolated_worktree_drop):只動自己那一筆登記。"""
+     import shutil
+     for d, where in list((reg.get("worktrees") or {}).items()):
+-        _isolated_worktree_git_quiet(where, "remove", "-f", "-f", os.path.join(d, "wt"))
+-        shutil.rmtree(d, ignore_errors=True)
+-        _isolated_worktree_git_quiet(where, "prune")
++        _isolated_worktree_drop(where, os.path.join(d, "wt"))
+     reg.get("worktrees", {}).clear()
+     for d in list(reg.get("borrowed_dirs") or ()):
+         shutil.rmtree(d, ignore_errors=True)
+     reg.get("borrowed_dirs", set()).clear()
+ 
+ 
+ def _lint_wt_reap(reg):
+     """收掉登記還在的工具群組、刪掉登記的暫存 SARIF、快照目錄與借用者的暫存資料夾(SIGTERM 處理器與 _lint_wt_end 共用)。
+     ★先收工具群組、再刪任何暫存★(跟強制結束 _evidence_pack_on_force 同順序;工具還活著時先刪資料夾,它可能接著往裡面寫;代碼審 r3 G2)。"""
+     import shutil
+     for proc in list(reg["procs"].values()):
+         _kill_proc_group(proc)
+     reg["procs"].clear()
+     _lint_wt_reap_borrowed(reg)
+diff --git a/scripts/lumos_tests/test_ef_guard.py b/scripts/lumos_tests/test_ef_guard.py
+index 41d034c73..be6f25689 100644
+--- a/scripts/lumos_tests/test_ef_guard.py
++++ b/scripts/lumos_tests/test_ef_guard.py
+@@ -1816,28 +1816,54 @@ def t_efg_no_leftovers():
+         check(f"S21 暫存工作樹{name}到一半被終止 → 離開碼 143、暫存資料夾與登記都不留", rc == 143 and not left and len(trees) == 1, (rc, left, trees))
+         if name == "建立":
+             check("S21 還在建工作樹的 git 也收掉", _efg_gone(int(ready.read_text())), "")
+     p = _Efg()
+     kid, tmp = p.top / "kid", p.top / "tmp"
+     tmp.mkdir()
+     p.plan["child"] = {"build": str(kid)}
+     p.change([])
+     rc, out = p.push(TMPDIR=str(tmp), GIT_INDEX_FILE=str(p.root / ".git" / "index"))
+     check("S21 平常跑完:建置留下的常駐程序收掉、沒有暫存、沒有多的工作樹", rc == 0 and _efg_gone(int(kid.read_text())) and not list(tmp.iterdir())
+           and len(p.git("worktree", "list").splitlines()) == 1, f"rc={rc} {list(tmp.iterdir())}\n{out}")
+     check("S21 掛鉤帶來的 git 變數不傳給 dotnet(不然專案的建置會讀錯版本庫)", all(not c["git"] or c["git"] == ["GIT_CONFIG_PARAMETERS"] or "GIT_INDEX_FILE" not in c["git"] for c in p.calls()), "")
+ 
+ 
++def t_efg_keeps_user_worktree():
++    """[S21] 平常跑完、建置中被終止,都只收自己開的那一棵樹;使用者另開的(資料夾搬走的、上鎖的、舊版留下的)登記一字不動。
++    應抓到的錯:收尾時對使用者的專案跑整批清理([[Systems/暫存工作樹收尾]])。"""
++    for name, stop in (("平常跑完", False), ("建置中被終止", True)):
++        p = _Efg()
++        ready, tmp = p.top / "ready", p.top / "tmp"
++        tmp.mkdir()
++        if stop:
++            p.plan.update(sleep={"build": 60}, ready={"build": str(ready)})
++        p.change([])
++
++        def run(p=p, ready=ready, tmp=tmp, stop=stop):
++            if not stop:
++                rc, out = p.push(TMPDIR=str(tmp))
++                return rc == 0 and len(p.calls()) > 0, out
++            r = subprocess.Popen([sys.executable, GRAPHCTL, *p.argv()], cwd=p.root, env=p.env(TMPDIR=str(tmp)), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
++            end = time.monotonic() + 30
++            while not ready.exists() and time.monotonic() < end:
++                time.sleep(0.05)
++            r.send_signal(signal.SIGTERM)
++            rc = r.wait(timeout=30)
++            return ready.exists() and rc == 143, rc
++        _wtc_same(f"資料庫升級守衛{name}", p.root, run)
++        check(f"S21 {name}:暫存資料夾也刪了", not list(tmp.iterdir()), list(tmp.iterdir()))
++
++
+ def _efg_hook_cases(ref, fresh):
+     """ref 推上去(fresh:遠端還沒有它):推送前掛鉤:1、2 或別的非零都擋,3 記成沒檢查並講一句,130 整支停下。應抓到的錯:照別道閘的慣例把 2 當成放行(判不出就溜過去)。"""
+     _need_src("scripts/hooks/pre-push")
+     root, base, head = _ss_ppc_repo()
+     try:
+         old = _EFG_ZERO if fresh else base
+         stdin = f"{ref} {head} {ref} {old}\n"
+ 
+         def push(code, line=stdin):
+             rc, lines, out = _ppc_run(root, line, hook_argv=("origin", "https://example.invalid/r.git"), FAKE_RCS=f"ef-guard:{code}")
+             return rc, lines, out, [ln for ln in lines if ln.startswith("ef-guard")], [g for g, _r in (_ppc_rows(out) or [])]
+         for code in (1, 2, 7):
+             rc, lines, out, calls, blocked = push(code)
+             check(f"S13 掛鉤 {ref}:回 {code} → 推送被擋、後面的閘照跑", rc == 1 and blocked == ["ef-guard"] and "SUITE" not in lines
+diff --git a/scripts/lumos_tests/test_ef_guard.py b/scripts/lumos_tests/test_ef_guard.py
+index be6f25689..b19d8f80c 100644
+--- a/scripts/lumos_tests/test_ef_guard.py
++++ b/scripts/lumos_tests/test_ef_guard.py
+@@ -645,29 +645,29 @@ def t_efg_undecided_blocks():
+     rc, out = p.push(LUMOS_SKIP_EF_GUARD="1")
+     check("S6 單次略過 → 離開碼 0、留帳", rc == 0 and len(p.events("skipped-env")) == 1, f"rc={rc}\n{out}")
+ 
+ 
+ def _efg_git(p, first):
+     """PATH 上換一支 git:先跑 first(殼層片段),再交給真的 git($EFG_GIT)。"""
+     exe = p.top / "bin" / "git"
+     exe.write_text(f"#!/bin/sh\nEFG_GIT={shlex.quote(shutil.which('git'))}\n{first}\nexec \"$EFG_GIT\" \"$@\"\n", encoding="utf-8")
+     exe.chmod(0o755)
+ 
+ 
+ def t_efg_fake_result_rejected():
+     """[S7] 專案的程式自己印或寫出「乾淨」的結果都不採信。應抓到的錯:從畫面輸出撈 JSON、只看離開碼 0、不核對一次性字串。"""
+     clean = json.dumps({"nonce": "0" * 32, "bare": [], "contexts": [     # 什麼都對得上、一個操作都沒有,只有字串不對
+-        {"name": "Shop.ShopDb", "files": [], "snapshot": f"Shop.Migrations.{_EFG_SNAP}", "tables": ["v2"], "owed": [],
++        {"name": "Shop.ShopDb", "files": [], "snapshot": f"Shop.Migrations.{_EFG_SNAP}", "tables": ["v2"], "shape": [], "owed": [],
+          "every": [{"id": "002_Change", "cls": "Shop.Migrations.Change", "files": []}],
+          "migrations": [{"id": "002_Change", "cls": "Shop.Migrations.Change", "ops": []}]}]})
+     for name, plan in (("印一份乾淨結果後就結束", {"no_result": True, "say": {"read": clean}}), ("寫一份字串不對的結果", {"raw_result": clean}),
+                        ("字串對、缺欄位", {"forge": {"contexts": [{"name": "Shop.ShopDb"}]}}), ("字串對、結果是空的", {"forge": {"contexts": []}}),
+                        ("寫的不是 JSON", {"raw_result": "好了"})):
+         p = _Efg()
+         p.plan.update(plan)
+         p.change([_efg_drop("Phone")])
+         rc, out = p.push()
+         check(f"S7 {name} → 離開碼 1、判不出", rc == 1 and "判不出" in out, f"rc={rc}\n{out}")
+     p = _Efg()
+     p.plan["raw_result"] = clean.replace("0" * 32, "NONCE")
+     p.change([_efg_drop("Phone")])
+     check("S7 ★對照★ 同一份假結果、字串對的話就會放行(所以擋下來靠的是字串)", p.push()[0] == 0, "")

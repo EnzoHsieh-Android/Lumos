@@ -1,0 +1,1643 @@
+diff --git a/scripts/ef_guard.py b/scripts/ef_guard.py
+new file mode 100644
+index 000000000..0c0705cd2
+--- /dev/null
++++ b/scripts/ef_guard.py
+@@ -0,0 +1,508 @@
++# SPDX-FileCopyrightText: 2026 Enzo Hsieh
++# SPDX-License-Identifier: MIT
++# MIT licensed. Full text: scripts/lumos header, or LICENSE at
++# https://github.com/EnzoHsieh-Android/Lumos
++"""資料庫升級守衛(EF Core)的判定:改了資料表卻沒產升級檔、升級檔會遺失資料或改名卻沒人說明(Projects/資料庫升級守衛_計劃)。
++
++哪個操作會遺失資料、還欠哪些操作,一律問 EF Core 自己(讀取器 ef-guard-reader.cs.txt 跟專案一起建置後回報);這裡只管挑專案、對帳、
++比兩版、驗說明。這支不匯入主程式:跑 git、開程序、開工作樹都用主程式傳進來的 host(見 Host)。"""
++import collections
++import hashlib
++import json
++import posixpath
++import re
++import secrets
++import xml.etree.ElementTree as ET
++from pathlib import Path
++
++PREFIX_LOSS, PREFIX_RENAME = "efmig:loss:", "efmig:ren:"
++MIN_EF = 8
++RESULT_MAX = 50_000_000          # 讀取器結果檔的大小上限(位元組)
++TRIGGER = re.compile(r"\.(cs|csproj|props|targets)$|(^|/)(global\.json|packages\.lock\.json|nuget\.config)$", re.IGNORECASE)
++EF_WORD = "EntityFrameworkCore"
++# git grep 用:可能是升級檔或快照的 .cs(繼承 Migration、ModelSnapshot,或帶升級檔編號標記)
++GREP = r":[[:space:]]*([A-Za-z0-9_.:]*[.:])?(Migration|ModelSnapshot)([^A-Za-z0-9_]|$)|\[[A-Za-z0-9_.:[:space:]]*Migration(Attribute)?[[:space:]]*\("
++_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.DOTALL)
++_NAMESPACE = re.compile(r"\bnamespace\s+([\w.]+)")
++_CLASS = re.compile(r"((?:\b(?:public|internal|abstract|sealed|partial|static|file)\s+)*)\bclass\s+(\w+)([^{;]*)")
++_BASE = re.compile(r":\s*(?:[\w.:]+[.:])?(Migration|ModelSnapshot)\b")
++_MARK = re.compile(r"\[\s*(?:[\w.:]+[.:])?Migration(?:Attribute)?\s*\(\s*(?:\"([^\"]*)\")?")
++_CONTEXT = re.compile(r"\[\s*(?:[\w.:]+[.:])?DbContext(?:Attribute)?\s*\(\s*typeof\s*\(\s*(?:[\w:]+[.:])*(\w+)")
++_BUILDER = re.compile(r"\bCreate\w*Builder\s*[(<]|\bnew\s+(?:Web)?HostBuilder\b")
++_TEST_PACKAGES = re.compile(r"^(microsoft\.net\.test\.sdk|xunit|nunit|mstest)", re.IGNORECASE)
++_REASON = {"loss": re.compile(r"^(?:搬|不要)[::]\s*\S"), "ren": re.compile(r"^對應[::]\s*(.+?)\s*變成\s*(.+?)\s*$")}
++
++
++class Undecided(Exception):
++    """判不出。訊息直接給人看;late:是不是時間用完。"""
++
++    def __init__(self, why, late=False):
++        super().__init__(why)
++        self.late = late
++
++
++Source = collections.namedtuple("Source", "path name context id base snapshot")      # 一支升級檔類的檔裡的一個類別
++Entry = collections.namedtuple("Entry", "path framework args")                       # 一個啟動專案項目
++Finding = collections.namedtuple("Finding", "key kind file text hint")               # key 空字串:沒有逐筆放行的
++
++
++def reason_problem(key, note):
++    """放行理由的形狀對不對 → 一句問題;對的回空字串。只看指紋的種類,名字對不對由推送檢查比(waived)。"""
++    kind = "ren" if key.startswith(PREFIX_RENAME) else "loss"
++    if "<" in note and ">" in note:
++        return "理由裡還留著尖括號的提示字,換成真的內容"
++    if _REASON[kind].match(note.strip()):
++        return ""
++    return "改名的理由要寫「對應:舊名 變成 新名」" if kind == "ren" else "會遺失資料的理由要以「搬:」(怎麼搬)或「不要:」(為什麼可以不要)開頭"
++
++
++# ── 只看 git:哪些檔是升級檔、這次要不要查 ───────────────────────────────
++
++def sources(path, text):
++    """一支 .cs 裡的升級檔與快照類別 → [Source]。只有標記、沒寫繼承的(.Designer.cs)也算。"""
++    text = _COMMENT.sub(" ", text)
++    out = []
++    for m in _CLASS.finditer(text):
++        if "abstract" in m[1]:
++            continue
++        head = text[max(text.rfind(c, 0, m.start()) for c in "{};") + 1:m.start()]
++        base, mark, ctx = _BASE.search(m[3]), _MARK.search(head), _CONTEXT.search(head)
++        if not (base or mark):
++            continue
++        spaces = _NAMESPACE.findall(text[:m.start()])
++        out.append(Source(path, ".".join([*spaces[-1:], m[2]]), ctx[1] if ctx else "", (mark[1] or "?") if mark else "",
++                          bool(base), bool(base and base[1] == "ModelSnapshot")))
++    return out
++
++
++class Version:
++    """某一版裡的升級檔類的檔。只讀 git。"""
++
++    def __init__(self, host, rev):
++        self.rev, files = rev, host.grep(rev, GREP) if rev else []
++        self.all = [s for p, t in host.read(rev, files).items() if EF_WORD in t for s in sources(p, t)]
++        self.snapshots = [s for s in self.all if s.snapshot]
++        self.ids = {s.name: s.id for s in self.all if s.id}              # 類別全名 → 升級檔編號
++        self.context = {s.name: s.context for s in self.all if s.id}
++        self.known = set(self.ids.values())
++        self.orphans = [s for s in self.all if s.base and not s.snapshot and s.name not in self.ids]      # 寫成升級檔、少了編號標記
++
++
++def changed_migrations(host, tip, paths):
++    """這次新增或改到的檔碰到哪些升級檔 → 類別全名集合。本體與 .Designer.cs 是同一個類別,改哪一支都算。"""
++    names = set()
++    for text in host.read(tip.rev, [p for p in paths if p.lower().endswith(".cs")]).values():
++        code = _COMMENT.sub(" ", text)
++        for m in _CLASS.finditer(code):
++            name = ".".join([*_NAMESPACE.findall(code[:m.start()])[-1:], m[2]])
++            if name in tip.ids:
++                names.add(name)
++    return names
++
++
++# ── 啟動專案 ─────────────────────────────────────────────────────
++
++def parse_projects(config):
++    """設定的 projects → [Entry];寫錯丟 ValueError。"""
++    rows = config.get("projects") if isinstance(config, dict) else None
++    if rows is None:
++        return []
++    bad = ValueError('ef_guard.projects 要是清單,每一項是專案檔路徑,或 {"path": 路徑, "framework": 目標框架, "args": [參數]}')
++    if not isinstance(rows, list):
++        raise bad
++    out = []
++    for r in rows:
++        r = {"path": r} if isinstance(r, str) else r
++        if not isinstance(r, dict) or not set(r) <= {"path", "framework", "args"}:
++            raise bad
++        path, framework, args = r.get("path"), r.get("framework", ""), r.get("args", [])
++        if (not isinstance(path, str) or not path.lower().endswith(".csproj") or path.startswith("/") or ".." in path.split("/")
++                or not isinstance(framework, str) or not isinstance(args, list) or not all(isinstance(a, str) for a in args)):
++            raise bad
++        out.append(Entry(posixpath.normpath(path), framework, tuple(args)))
++    return out
++
++
++def merge_projects(own, others):
++    """被推那一版列的,加上別版列了、而被推那一版沒寫到的專案檔。"""
++    mine = {e.path for e in own}
++    return list(dict.fromkeys([*own, *(e for e in others if e.path not in mine)]))
++
++
++class Project:
++    """一支 .csproj 裡看得到的事。共用設定檔(Directory.Build.props)給的值看不到,挑錯時由使用者在設定寫明。"""
++
++    def __init__(self, path, text):
++        self.path, self.dir = path, posixpath.dirname(path)
++        try:
++            root = ET.fromstring(text.lstrip("\ufeff"))
++        except ET.ParseError:
++            root = ET.Element("Project")
++        nodes = [(e.tag.rsplit("}", 1)[-1].lower(), e) for e in root.iter()]
++        value = {tag: (e.text or "").strip().lower() for tag, e in nodes}
++        sdk = (root.get("Sdk") or "").lower()
++        self.refs = [posixpath.normpath(posixpath.join(self.dir, e.get("Include", "").replace("\\", "/"))) for tag, e in nodes if tag == "projectreference"]
++        test = value.get("istestproject") == "true" or any(tag == "packagereference" and _TEST_PACKAGES.match(e.get("Include", "")) for tag, e in nodes)
++        self.runs = not test and (value.get("outputtype") in ("exe", "winexe") or sdk.startswith(("microsoft.net.sdk.web", "microsoft.net.sdk.worker")))
++
++
++def owner(path, projects):
++    """一支原始檔歸哪個專案:往上第一個有專案檔的資料夾。"""
++    d = posixpath.dirname(path)
++    while True:
++        hit = next((p for p in projects.values() if p.dir == d), None)
++        if hit or not d:
++            return hit
++        d = posixpath.dirname(d)
++
++
++def ask_projects(why, projects):
++    """要人在設定寫明啟動專案時講的話。"""
++    return (why + "。在 .lumos/config.json 寫明要用哪幾個(留下對的):\n    " + '"ef_guard": ' + json.dumps({"projects": projects}, ensure_ascii=False))
++
++
++def pick_startup(host, tip):
++    """設定沒寫時挑啟動專案 → (Entry, 找不找得到建立服務主機的呼叫)。不只一個就不替人猜。"""
++    files = host.files(tip.rev)
++    projects = {p: Project(p, t) for p, t in host.read(tip.rev, [f for f in files if f.lower().endswith(".csproj")]).items()}
++    homes = {o.path for s in tip.all for o in [owner(s.path, projects)] if o}
++
++    def reach(path, seen):
++        if path not in seen:
++            seen.add(path)
++            for r in projects[path].refs if path in projects else ():
++                reach(r, seen)
++        return seen
++    runs = sorted(p for p, x in projects.items() if x.runs and reach(p, set()) & homes)
++    found = runs or sorted(homes)
++    if not found:
++        raise Undecided("找不到升級檔屬於哪個專案檔(.csproj)")
++    if len(found) > 1:
++        raise Undecided(ask_projects("有不只一個啟動專案用得到這些升級檔,挑哪個會影響答案", found))
++    mine = [f for f in files if f.lower().endswith(".cs") and owner(f, projects) is projects[found[0]]]
++    return Entry(found[0], "", ()), not runs or any(_BUILDER.search(t) for t in host.read(tip.rev, mine).values())
++
++
++# ── 在暫存工作樹裡建置讀取器、問 EF Core ─────────────────────────────
++
++_PROBE = """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>{framework}</TargetFramework>
++<ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><LangVersion>latest</LangVersion><AssemblyName>lumos-ef-probe</AssemblyName><RollForward>Major</RollForward>
++<OutputPath>out/</OutputPath><AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath><AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
++<NuGetAudit>false</NuGetAudit><RunAnalyzers>false</RunAnalyzers><TreatWarningsAsErrors>false</TreatWarningsAsErrors>
++<ValidateExecutableReferencesMatchSelfContained>false</ValidateExecutableReferencesMatchSelfContained></PropertyGroup>
++<ItemGroup><ProjectReference Include="{startup}"/><PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="{version}"/></ItemGroup></Project>
++"""
++
++
++def _dotnet(host, step, argv, cwd):
++    """跑一次 dotnet → 標準輸出。失敗就是判不出。"""
++    rc, out, err = host.run(step, ["dotnet", *argv], cwd)
++    if rc != 0:
++        tail = "\n".join("    " + ln for ln in (out + "\n" + err).splitlines()[-12:] if ln.strip())
++        raise Undecided(f"{step}失敗(離開碼 {rc})。最後幾行:\n{tail}")
++    return out
++
++
++def _facts(host, tree, entry):
++    """還原啟動專案,問出目標框架、組件名、EF Core 版本 → (框架, 組件名, 版本或空字串, 有沒有服務主機套件)。"""
++    project = str(Path(tree) / entry.path)
++    _dotnet(host, f"還原 {entry.path} 的套件", ["restore", project, "--nologo", "-v", "q"], tree)
++    ask = ["msbuild", project, "-nologo", "-getProperty:TargetFramework,TargetFrameworks,ProjectAssetsFile,AssemblyName"]
++    raw = _dotnet(host, f"查 {entry.path} 的目標框架", ask + ([f"-p:TargetFramework={entry.framework}"] if entry.framework else []), tree)
++    try:
++        got = json.loads(raw[raw.index("{"):raw.rindex("}") + 1])["Properties"]
++        assets = json.loads(Path(got["ProjectAssetsFile"]).read_text(encoding="utf-8"))
++        many = [x for x in got["TargetFrameworks"].split(";") if x.strip()]
++        framework = entry.framework or got["TargetFramework"] or (many[0] if len(many) == 1 else "")
++        if not framework:
++            raise Undecided(f"{entry.path} 一次編好幾個框架({'、'.join(many)}),各框架的資料表可能不同。在 .lumos/config.json 寫明用哪一個:\n    "
++                            + '"ef_guard": ' + json.dumps({"projects": [{"path": entry.path, "framework": many[-1]}]}, ensure_ascii=False))
++        libs = next((v for k, v in assets["targets"].items() if k == framework or k.startswith(framework + "/")), None)
++        libs = libs if libs is not None else next(iter(assets["targets"].values())) if len(assets["targets"]) == 1 else {}
++        version = next((k.split("/", 1)[1] for k in libs if k.lower().startswith("microsoft.entityframeworkcore/")), "")
++        web = any("frameworkReferences" in f and "Microsoft.AspNetCore.App" in f["frameworkReferences"] for f in assets["project"]["frameworks"].values())
++        return framework, got["AssemblyName"], version, web or any(k.lower().startswith("microsoft.extensions.hosting/") for k in libs)
++    except (ValueError, KeyError, TypeError, AttributeError, OSError) as e:
++        raise Undecided(f"問不出 {entry.path} 的目標框架與套件版本({type(e).__name__})") from None
++
++
++def ask(host, tree, entry, classes, reader, builds_host=True):
++    """在 tree 這個工作樹裡用 entry 當啟動專案,問 EF Core:每個資料庫物件的升級檔操作(只細讀 classes)、快照、欠的操作 → 讀取器的結果。
++    builds_host=False:自動挑的、程式裡找不到建立服務主機的呼叫。有主機套件的話 EF Core 會執行它、而且可能整支跑完,要人點頭。"""
++    framework, assembly, version, hosted = _facts(host, tree, entry)
++    if not version:
++        return {"contexts": [], "bare": []}
++    if hosted and not builds_host:
++        raise Undecided(ask_projects(f"啟動專案 {entry.path} 裡找不到建立服務主機的呼叫。EF Core 為了找資料庫物件會執行它的程式,這種專案可能整支跑完,"
++                                     "要你點頭才跑", [entry.path]))
++    if int(re.match(r"\d*", version)[0] or 0) < MIN_EF:
++        raise Undecided(f"{entry.path} 用的 EF Core 是 {version},這道檢查只支援 {MIN_EF} 以上")
++    nonce = secrets.token_hex(16)
++    box = Path(tree) / f".lumos-ef-{nonce[:12]}"           # 點開頭:專案預設不會把裡面的檔編進去
++    box.mkdir()
++    for name in ("Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props"):
++        (box / name).write_text("<Project/>\n", encoding="utf-8")
++    (box / "Directory.Build.rsp").write_text("", encoding="utf-8")
++    (box / "Reader.cs").write_bytes(reader)
++    startup = str(Path(tree) / entry.path)
++    (box / "probe.csproj").write_text(_PROBE.format(framework=framework, version=version, startup=startup.replace("&", "&amp;").replace('"', "&quot;")), encoding="utf-8")
++    (box / "request.json").write_text(json.dumps({"nonce": nonce, "startup": assembly, "classes": sorted(classes), "args": list(entry.args)}), encoding="utf-8")
++    _dotnet(host, f"建置 {entry.path}", ["build", str(box / "probe.csproj"), "--nologo", "-v", "q"], tree)
++    out = box / "result.json"
++    _dotnet(host, f"讀 {entry.path} 的資料庫物件",
++            [str(box / "out" / "lumos-ef-probe.dll"), str(box / "request.json"), str(out)], str(Path(startup).parent))
++    try:
++        with out.open("rb") as fh:
++            raw = fh.read(RESULT_MAX + 1)
++        got = json.loads(raw) if len(raw) <= RESULT_MAX else None
++        good = isinstance(got, dict) and got["nonce"] == nonce and isinstance(got["contexts"], list) and isinstance(got["bare"], list)
++        for c in got["contexts"] if good else ():
++            if not ({"error"} <= set(c) or {"skipped"} <= set(c)):
++                good = good and {"name", "snapshot", "tables", "owed", "migrations"} <= set(c) and all({"id", "cls", "ops"} <= set(m) for m in c["migrations"])
++    except (OSError, ValueError, KeyError, TypeError):
++        good = False
++    if not good:
++        raise Undecided(f"讀 {entry.path} 的結果檔不對(沒寫、格式不對,或不是這一次寫的)。專案的啟動程式可能在 EF Core 讀完之前就把程序結束了")
++    return got
++
++
++class Answers:
++    """一個版本裡每個啟動專案項目問回來的東西。"""
++
++    def __init__(self, host, tree, entries, classes, reader, builds_host=True):
++        self.contexts, self.bare = {}, set()             # (項目, 資料庫物件全名) → 讀取器的那一段
++        for e in entries:
++            got = ask(host, tree, e, classes, reader, builds_host)
++            self.bare |= set(got["bare"])
++            self.contexts.update({(e, c["name"]): c for c in got["contexts"]})
++        self.good = {k: c for k, c in self.contexts.items() if "snapshot" in c}
++        self.skipped = sorted({n for (_e, n), c in self.contexts.items() if "skipped" in c})
++        self.migrations = {}                              # 類別全名 → (資料庫物件, 那支升級檔)
++        for (_e, name), c in self.good.items():
++            for m in c["migrations"]:
++                self.migrations.setdefault(m["cls"], (name, m))
++
++    def owed(self, entry, name):
++        """這個項目看這個資料庫物件欠的操作(內容的次數);沒有同一個項目就用別的項目看到的。"""
++        c = self.good.get((entry, name)) or next((c for (_e, n), c in self.good.items() if n == name), {"owed": ()})
++        return collections.Counter(o["detail"] for o in c["owed"])
++
++    def errors(self):
++        """讀不出來、別的項目也沒讀到的資料庫物件。"""
++        fine = {n for _e, n in self.good}
++        return [f"{n}:{c['error']}" for (_e, n), c in self.contexts.items() if "error" in c and n not in fine]
++
++
++# ── 判定 ────────────────────────────────────────────────────────
++
++def _short(name):
++    return re.split(r"[.+]", name)[-1]
++
++
++def _digest(*parts):
++    return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()[:20]
++
++
++def lost_snapshots(host, tip, base):
++    """起點有快照、現在少了,而那個資料庫物件的類別還在 → [資料庫物件短名];類別也不在的放第二個清單。"""
++    now, was = (collections.Counter(s.context for s in v.snapshots) for v in (tip, base))
++    gone = sorted(n for n in was if now[n] < was[n])
++    alive = [n for n in gone if host.grep(tip.rev, r"class[[:space:]]+" + n + r"([^A-Za-z0-9_]|$)")]
++    return alive, [n for n in gone if n not in alive]
++
++
++def explain(answers, names, base, paths):
++    """這次新增或改到的升級檔裡,每個要說明的操作 → ([Finding], 有手寫 SQL 的檔, 操作變了的舊升級檔屬於哪些資料庫物件(短名))。
++    paths:類別全名 → 它的檔(本體排前面)。"""
++    found, raw_sql, changed = {}, set(), set()
++    old = {}
++    for ctx, m in base.migrations.values() if base else ():
++        old[ctx, m["id"]] = collections.Counter(o["detail"] for o in m["ops"])
++    for name in sorted(names):
++        ctx, m = answers.migrations[name]
++        left, seen = collections.Counter(old.get((ctx, m["id"]))), collections.Counter()
++        if (ctx, m["id"]) in old and left != collections.Counter(o["detail"] for o in m["ops"]):
++            changed.add(_short(ctx))
++        for o in m["ops"]:
++            seen[o["detail"]] += 1
++            if left[o["detail"]] > 0:                # 起點就有、原樣還在
++                left[o["detail"]] -= 1
++                continue
++            if o["sql"]:
++                raw_sql.add(paths[name][0])
++            if not (o["loses"] or o["from"]):
++                continue
++            kind = "ren" if o["from"] and not o["loses"] else "loss"
++            key = (PREFIX_RENAME if kind == "ren" else PREFIX_LOSS) + _digest(ctx, m["id"], o["detail"], str(seen[o["detail"]]))
++            hint = f"對應:{o['from']} 變成 {o['to']}" if kind == "ren" else "搬:<資料怎麼搬到新的地方> 或 不要:<為什麼可以不要>"
++            found[key] = Finding(key, kind, paths[name][0], o["text"], hint)
++    return list(found.values()), sorted(raw_sql), changed
++
++
++def waived(finding, waivers):
++    """這個操作有沒有合格的說明 → (有沒有, 不合格的原因)。"""
++    it = waivers.get(finding.key)
++    if it is None:
++        return False, ""
++    note = it.get("reason") if isinstance(it.get("reason"), str) else ""
++    bad = reason_problem(finding.key, note)
++    if not bad and len(re.sub(r"\s", "", note)) < 10:
++        bad = "理由去掉空白後不到 10 個字"
++    if not bad and finding.kind == "ren" and "對應:{} 變成 {}".format(*_REASON["ren"].match(note.strip()).groups()) != finding.hint:
++        bad = f"理由寫的名字跟這個操作對不上,要是「{finding.hint}」"
++    return not bad, bad
++
++
++def owing(answers, base):
++    """欠的操作 → (這次多欠的 {資料庫物件: [一行]}, 起點就欠的 [資料庫物件])。"""
++    new, old = {}, set()
++    for (e, name), c in answers.good.items():
++        before = base.owed(e, name) if base else collections.Counter()
++        for o in c["owed"]:
++            if before[o["detail"]] > 0:
++                before[o["detail"]] -= 1
++                old.add(name)
++            elif o["text"] not in new.setdefault(name, []):
++                new[name].append(o["text"])
++    return {k: v for k, v in new.items() if v}, sorted(old)
++
++
++class Check:
++    """一次檢查。host:主程式給的 git、程序、工作樹;reader:讀取器原始碼(位元組);waivers:被推那一版的放行檔。"""
++
++    def __init__(self, host, reader, start, tip, own, others, start_own, waivers):
++        self.host, self.reader, self.waivers = host, reader, waivers
++        self.start, self.tip, self.own, self.others, self.start_own = start, tip, own, others, start_own
++        self.found, self.notes, self.read = [], [], 0        # read:真的問到幾個資料庫物件
++
++    def needed(self):
++        """只看 git 就知道要不要查 → 要不要叫 dotnet。"""
++        touched = self.host.changed(self.start, self.tip)
++        if not any(TRIGGER.search(p) or gitlink for _s, p, gitlink in touched):
++            return False
++        self.now, self.was = Version(self.host, self.tip), Version(self.host, self.start)
++        if not (self.now.all or self.was.all):
++            hidden = self._submodule_projects()
++            if hidden:
++                raise Undecided(f"有用到 EF Core,而專案參考指進 git 子模組({hidden}),看不到子模組裡有沒有升級檔")
++            self.notes.append("還沒有 EF Core 的升級檔,沒有要查的")
++            return False
++        self.paths = [p for s, p, _g in touched if s != "D"]
++        self.names = changed_migrations(self.host, self.now, self.paths)
++        before = {s.name for s in self.was.orphans}
++        for s in self.now.orphans:
++            if s.name in before:
++                continue
++            self.found.append(Finding("", "orphan", s.path, f"升級檔 {_short(s.name)} 沒有編號標記,EF Core 不會執行它(多半是同名的 .Designer.cs 不見了)",
++                                      "刪掉它,再用 dotnet ef migrations add 重產一支"))
++        alive, dropped = lost_snapshots(self.host, self.now, self.was)
++        self.found += [Finding("", "snapshot", "", f"{n} 的模型快照(ModelSnapshot.cs)不見了,可是 {n} 還在用", "把快照檔加回來") for n in alive]
++        self.notes += [f"{n} 連同它的升級檔整個拿掉了,沒有再查" for n in dropped]
++        return bool(self.now.all) and not self.found
++
++    def _submodule_projects(self):
++        subs = self.host.submodules(self.tip)
++        if not subs:
++            return ""
++        texts = self.host.read(self.tip, [p for p in self.host.files(self.tip) if p.lower().endswith((".csproj", ".props", ".targets"))])
++        if not any(EF_WORD in t for t in texts.values()):
++            return ""
++        return "、".join(sorted({r for p, t in texts.items() if p.lower().endswith(".csproj") for r in Project(p, t).refs
++                                if any(r.startswith(s + "/") for s in subs)}))
++
++    def run(self):
++        """叫 dotnet 問 EF Core,把發現寫進 found 與 notes。"""
++        here = set(self.host.files(self.tip))
++        entries = [e for e in merge_projects(self.own, self.others) if e.path in here]
++        missing = [e.path for e in self.own if e.path not in here]
++        if missing:
++            raise Undecided(f"設定的 ef_guard.projects 列了 {'、'.join(missing)},被推的這一版沒有這支專案檔")
++        builds_host = True
++        if not entries:
++            guess, builds_host = pick_startup(self.host, self.now)
++            entries = [guess]
++        now = self._answers(self.tip, entries, self.names, builds_host)
++        self._account(now, entries)
++        self.read = len(now.good)
++        old_ids = {self.now.ids[n] for n in self.names} & self.was.known
++        fresh = {(self.now.context[n], n.rpartition(".")[0]) for n in self.names if self.now.ids[n] not in self.was.known}
++        alone = [s for s in self.now.snapshots if s.path in self.paths and not self._has_fresh(s, fresh)]
++        base = self._base(entries, old_ids) if self.was.all and (old_ids or alone or any(c["owed"] for c in now.good.values())) else None
++        where = {n: [s.path for s in sorted(self.now.all, key=lambda s: not s.base) if s.name == n] for n in self.names}
++        ops, sql, changed = explain(now, self.names, base, where)
++        self._judge_ops(ops)
++        self._judge_owing(now, base)
++        self._judge_snapshots([s for s in alone if s.context not in changed], now, base)
++        self.notes += [f"{p} 有手寫的 SQL,沒檢查它的內容" for p in sql]
++        bare = sorted(n for n in now.bare if n not in {x for _e, x in now.good})
++        self.notes += [f"{n} 從來沒有升級檔,沒有要比的" for n in bare] + [f"{n} 不是關聯式資料庫,跳過" for n in now.skipped]
++
++    def _answers(self, rev, entries, classes, builds_host=True):
++        """取出那一版、每個啟動專案項目各問一次。"""
++        with self.host.worktree(rev) as tree:
++            try:
++                return Answers(self.host, tree, entries, classes, self.reader, builds_host)
++            except Undecided as e:
++                subs = self.host.submodules(rev)
++                if e.late or not subs:
++                    raise
++                raise Undecided(f"{e}\n  這個專案有 git 子模組({'、'.join(subs)}),暫存工作樹裡它們是空的") from None
++
++    def _has_fresh(self, snap, fresh):
++        """這份快照的資料庫物件這次有沒有新的升級檔;同一個資料庫物件有好幾份快照(對好幾種資料庫)時連命名空間也要對上。"""
++        same = [s for s in self.now.snapshots if s.context == snap.context]
++        return any(c == snap.context and (len(same) == 1 or ns == snap.name.rpartition(".")[0]) for c, ns in fresh)
++
++    def _account(self, now, entries):
++        """對帳:每一支改到的升級檔、每一份快照,都要有啟動專案看得到。"""
++        used = "、".join(e.path + (f"(參數 {' '.join(e.args)})" if e.args else "") for e in entries)
++        how = ("把用得到它的啟動專案也列進 .lumos/config.json 的 ef_guard.projects;同一個資料庫物件對好幾種資料庫的,"
++               '同一個專案列好幾項、各寫切換用的參數:{"path": …, "args": ["--provider", "…"]}')
++        errors = now.errors()
++        if errors:
++            raise Undecided("EF Core 建不出資料庫物件:\n" + "\n".join("    " + x for x in errors)
++                            + "\n  啟動程式要靠本機才有的設定時,寫一個官方的設計時工廠:https://learn.microsoft.com/ef/core/cli/dbcontext-creation"
++                            + f"\n  已經有工廠、只是不在 {used} 裡的,把放工廠的那個專案寫進 .lumos/config.json 的 ef_guard.projects")
++        lost = sorted({s.path for s in self.now.all if s.name in self.names and s.name not in now.migrations})
++        seen = {c["snapshot"] for c in now.good.values()}
++        lost += sorted(s.path for s in self.now.snapshots if s.name not in seen and s.context not in map(_short, now.skipped))
++        if lost:
++            raise Undecided(f"這幾支檔,用 {used} 當啟動專案時 EF Core 看不到:\n" + "\n".join("    " + p for p in lost) + "\n  " + how)
++
++    def _base(self, entries, old_ids):
++        """問起點那一版;建不起來回 None(全部當成新的)。時間用完照樣是判不出。"""
++        here = set(self.host.files(self.start))
++        use = [e for e in entries if e.path in here] or [e for e in self.start_own if e.path in here]
++        try:
++            use = use or [pick_startup(self.host, self.was)[0]]
++            got = self._answers(self.start, use, {n for n, i in self.was.ids.items() if i in old_ids})
++            if got.errors():
++                raise Undecided(got.errors()[0])
++            return got
++        except Undecided as e:
++            if e.late:
++                raise
++            self.notes.append("起點那一版讀不出來,所以全部當成這次新增的:" + str(e).splitlines()[0])
++            return None
++
++    def _judge_ops(self, ops):
++        for f in ops:
++            ok, bad = waived(f, self.waivers)
++            if not ok:
++                self.found.append(f._replace(text=f.text + (f"(已有的放行不算數:{bad})" if bad else "")))
++
++    def _judge_owing(self, now, base):
++        new, old = owing(now, base)
++        for name, lines in new.items():
++            self.found.append(Finding("", "owed", "", f"{name} 改了資料表,卻沒有產升級檔。還差:\n" + "\n".join("      " + x for x in lines),
++                                      f"dotnet ef migrations add <名字> --context {_short(name)}"))
++        self.notes += [f"{n} 在這次之前就欠升級檔,這次沒有多欠" for n in old if n not in new]
++
++    def _judge_snapshots(self, alone, now, base):
++        """快照改了、卻沒有新的升級檔,也沒有舊升級檔的操作變了。base 是 None(起點讀不出來)時當成真的改了。"""
++        for s in alone:
++            mine = next(c["tables"] for c in now.good.values() if c["snapshot"] == s.name)
++            was = [c["tables"] for (_e, n), c in base.good.items() if _short(n) == s.context] if base else []
++            if mine not in was:
++                self.found.append(Finding("", "snapshot", s.path, f"{s.context} 的模型快照改了,卻沒有新的升級檔(多半是升級檔產了又被刪掉,快照沒退回去)",
++                                          "先把快照還原成改之前的樣子,再用 dotnet ef migrations add 重產"))
+diff --git a/scripts/lumos_tests/test_ef_guard.py b/scripts/lumos_tests/test_ef_guard.py
+new file mode 100644
+index 000000000..cfb6d8d99
+--- /dev/null
++++ b/scripts/lumos_tests/test_ef_guard.py
+@@ -0,0 +1,934 @@
++# SPDX-FileCopyrightText: 2026 Enzo Hsieh
++# SPDX-License-Identifier: MIT
++# test_ef_guard:資料庫升級守衛(Projects/資料庫升級守衛_計劃;家 Systems/ef-guard)。
++# 由 scripts/test_lumos.py 在它自己的命名空間裡載入,不單獨執行;改完要跑 lumos anchor approve。
++# 兩種測法:多數用假的 dotnet(PATH 上一支腳本,照那一版提交裡的 ef.json 回答),t_efg_real_exam* 用真的 .NET 跑官方指令產的考題。
++# ruff: noqa: F821
++import contextlib
++import io
++import json
++import os
++import re
++import shlex
++import shutil
++import signal
++import subprocess
++import time
++
++_EFG_TOP = Path(GRAPHCTL).resolve().parent
++_EFG_ZERO = "0" * 40
++_EFG_SNAP = "ShopDbModelSnapshot"
++# 假 dotnet:工作樹根的 ef.json 是劇本。restore/build 照 fail、sleep 做;msbuild 印求值結果;跑讀取器時照請求檔挑升級檔寫結果。
++_EFG_FAKE = r'''#!__PY__
++import json, os, subprocess, sys, time
++a = sys.argv[1:]
++log = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "calls.jsonl")
++step = a[0] if a[0] in ("restore", "msbuild", "build") else "read"
++at = os.path.abspath(a[0] if step == "read" else a[1])
++while not os.path.exists(os.path.join(at, "ef.json")):
++    at = os.path.dirname(at)
++plan = json.load(open(os.path.join(at, "ef.json"), encoding="utf-8"))
++row = {"step": step, "argv": a, "cwd": os.getcwd(), "pid": os.getpid(), "git": sorted(k for k in os.environ if k.startswith("GIT_"))}
++if step == "read":
++    row["request"] = json.load(open(a[1], encoding="utf-8"))
++with open(log, "a", encoding="utf-8") as fh:
++    fh.write(json.dumps(row) + "\n")
++if step in plan.get("child", {}):
++    kid = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
++    open(plan["child"][step], "w").write(str(kid.pid))
++if step in plan.get("ready", {}):
++    open(plan["ready"][step], "w").write("1")
++time.sleep(plan.get("sleep", {}).get(step, 0))
++print(plan.get("say", {}).get(step, ""))
++if step in plan.get("fail", {}):
++    print("error EFG0001: " + plan["fail"][step])
++    sys.exit(1)
++if step == "msbuild":
++    name = os.path.basename(a[1])[:-7]
++    assets = os.path.join(at, name + ".assets.json")
++    ef = plan.get("ef", "9.0.6")
++    libs = {"Microsoft.EntityFrameworkCore/" + ef: {}} if ef else {}
++    if name in plan.get("hosted", []):
++        libs["Microsoft.Extensions.Hosting/9.0.0"] = {}
++    json.dump({"targets": {f: libs for f in plan.get("frameworks", ["net9.0"])}, "project": {"frameworks": {"net9.0": {}}}}, open(assets, "w"))
++    many = plan.get("frameworks", [])
++    print(json.dumps({"Properties": {"TargetFramework": "" if many else "net9.0", "TargetFrameworks": ";".join(many), "ProjectAssetsFile": assets, "AssemblyName": name}}))
++if step == "read":
++    q = row["request"]
++    got = plan.get("by_args", {}).get(" ".join(q["args"]), plan)
++    got = {"nonce": q["nonce"], "bare": got.get("bare", []), "contexts": [
++        dict(c, migrations=[m for m in c["migrations"] if m["cls"] in q["classes"]]) if "migrations" in c else c for c in got.get("contexts", [])]}
++    got.update(plan.get("forge", {}))
++    if not plan.get("no_result"):
++        open(a[2], "w", encoding="utf-8").write(plan.get("raw_result", "").replace("NONCE", q["nonce"]) or json.dumps(got))
++'''
++
++
++def _efg_op(detail, text=None, loses=False, rename=None, sql=False):
++    """讀取器回報的一個操作。rename=(舊名, 新名)。"""
++    return {"text": text or detail, "detail": detail, "loses": loses, "from": rename and rename[0], "to": rename and rename[1], "sql": sql}
++
++
++def _efg_drop(col):
++    return _efg_op(f"DropColumn Customer.{col}", loses=True)
++
++
++def _efg_ren(old, new, table="Customer"):
++    return _efg_op(f"RenameColumn {table}.{old} → {new}", rename=(f"{table}.{old}", f"{table}.{new}"))
++
++
++class _Efg:
++    """一個專案:Shop.csproj 與一個資料庫物件 ShopDb,main 上有第一支升級檔、已推上 origin,目前在 feat。ef.json 跟著提交走,所以兩版各答各的。"""
++
++    def __init__(self, gate="block", push=True, **cfg):
++        self.top = Path(tempfile.mkdtemp(prefix="gctl-efg-")).resolve()
++        self.root = _nh_repo().resolve()
++        self.git("checkout", "-q", "-b", "main")
++        (self.top / "bin").mkdir()
++        exe = self.top / "bin" / "dotnet"
++        exe.write_text(_EFG_FAKE.replace("__PY__", sys.executable), encoding="utf-8")
++        exe.chmod(0o755)
++        self.plan = {"contexts": [{"name": "Shop.ShopDb", "snapshot": f"Shop.Migrations.{_EFG_SNAP}", "tables": ["v1"], "owed": [], "migrations": []}]}
++        self.write({".gitignore": "docs/.governance-log.jsonl\ndocs/.governance-local.jsonl\n",
++                    "Shop.csproj": '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>\n',
++                    "ShopDb.cs": "using Microsoft.EntityFrameworkCore;\nnamespace Shop;\npublic class ShopDb : DbContext { }\n",
++                    f"Migrations/{_EFG_SNAP}.cs": self.snapshot(1)})
++        self.config({"gate": gate, **cfg} if gate else None)
++        self.migration("001_Init", [_efg_op("CreateTable Customer")])
++        self.commit("base")
++        self.bare = _ss_bare("gctl-efg-remote-")
++        self.git("remote", "add", "origin", str(self.bare))
++        if push:
++            self.git("push", "-q", "-u", "origin", "main")
++        self.git("checkout", "-q", "-b", "feat")
++
++    def git(self, *a):
++        r = _nh_git(self.root, *a)
++        assert r.returncode == 0, (a, r.stderr)
++        return r.stdout.strip()
++
++    def write(self, files):
++        for rel, body in files.items():
++            p = self.root / rel
++            p.parent.mkdir(parents=True, exist_ok=True)
++            p.write_text(body, encoding="utf-8")
++
++    def config(self, block, **rest):
++        self.write({".lumos/config.json": json.dumps({**({"ef_guard": block} if block is not None else {}), **rest})})
++
++    @property
++    def db(self):
++        return self.plan["contexts"][0]
++
++    @staticmethod
++    def snapshot(version, context="ShopDb", ns="Shop.Migrations"):
++        return (f"using Microsoft.EntityFrameworkCore;\nusing Microsoft.EntityFrameworkCore.Infrastructure;\nnamespace {ns}\n{{\n    [DbContext(typeof({context}))]\n"
++                f"    partial class {context}ModelSnapshot : ModelSnapshot\n    {{ // {version}\n    }}\n}}\n")
++
++    def migration(self, mid, ops, db=None, ns="Shop.Migrations", folder="Migrations", designer=True, listed=True):
++        """產一支升級檔(本體加 .Designer.cs),並讓假 dotnet 認得它。"""
++        db = db or self.db
++        name, short = mid.split("_", 1)[1], db["name"].split(".")[-1]
++        self.write({f"{folder}/{mid}.cs": f"using Microsoft.EntityFrameworkCore.Migrations;\nnamespace {ns}\n{{\n    public partial class {name} : Migration\n    {{ // {len(ops)}\n    }}\n}}\n"})
++        if designer:
++            self.write({f"{folder}/{mid}.Designer.cs": f"using Microsoft.EntityFrameworkCore;\nnamespace {ns}\n{{\n    [DbContext(typeof({short}))]\n    [Migration(\"{mid}\")]\n    partial class {name} {{ }}\n}}\n"})
++        if listed:
++            db["migrations"] = [m for m in db["migrations"] if m["id"] != mid] + [{"id": mid, "cls": f"{ns}.{name}", "ops": ops}]
++        return f"{folder}/{mid}.cs"
++
++    def change(self, ops, mid="002_Change", version=2):
++        """平常的一次改動:一支新升級檔、快照跟著變。"""
++        self.db["tables"] = [f"v{version}"]
++        self.write({f"Migrations/{_EFG_SNAP}.cs": self.snapshot(version)})
++        rel = self.migration(mid, ops)
++        self.commit(mid)
++        return rel
++
++    def commit(self, msg="c"):
++        self.write({"ef.json": json.dumps(self.plan)})
++        self.git("add", "-A")
++        self.git("commit", "-qm", msg, "--no-verify", "--allow-empty")
++        return self.git("rev-parse", "HEAD")
++
++    def env(self, **more):
++        e = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "LUMOS_SKIP", "LUMOS_PUSH"))}
++        return {**e, "PATH": os.pathsep.join([str(self.top / "bin"), os.path.dirname(shutil.which("git")), "/usr/bin", "/bin"]), **more}
++
++    def lumos(self, *a, **env):
++        """在測試程序裡走命令列入口(每支省掉十幾次啟動);標準輸入換成空的,不會被當成有人在終端機前。"""
++        keep = sys.stdin, tempfile.tempdir
++        tempfile.tempdir = env.get("TMPDIR", keep[1])      # Python 只在第一次用到時讀 TMPDIR
++        with open(os.devnull, encoding="utf-8") as sys.stdin:
++            try:
++                return _cli_inproc(list(a), self.env(**env), self.root)
++            finally:
++                sys.stdin, tempfile.tempdir = keep
++
++    def argv(self, old=_EFG_ZERO, ref="refs/heads/feat", state=False):
++        return ["ef-guard", "--diff", f"{old}..{self.git('rev-parse', 'HEAD')}", "--push-remote", "origin", "--pushed-ref", ref,
++                *(["--push-state", str(self.top / "state.json")] if state else [])]
++
++    def push(self, old=_EFG_ZERO, ref="refs/heads/feat", state=False, **env):
++        """推送前掛鉤那種叫法 → (離開碼, 畫面)。"""
++        return self.lumos(*self.argv(old, ref, state), **env)
++
++    def calls(self, step=None, clear=True):
++        p = self.top / "calls.jsonl"
++        rows = [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
++        if clear and p.exists():
++            p.unlink()
++        return [r for r in rows if step in (None, r["step"])]
++
++    def asks(self, out):
++        """擋下訊息裡逐筆印的放行指令 → [切好的參數]。"""
++        return [shlex.split(ln.strip()) for ln in out.splitlines() if ln.strip().startswith("lumos lint-waive efmig:")]
++
++    def explain(self, argv, note=None):
++        """照擋下訊息那一行放行(note 不給就原樣照抄)。"""
++        i = argv.index("--note") + 1
++        return self.lumos(*argv[1:i], note if note is not None else argv[i])
++
++    def events(self, name):
++        rows = []
++        for p in [*(self.root / "docs").glob(".governance*.jsonl"), *(self.root / "docs" / ".ledger").rglob("*.jsonl")]:
++            rows += [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines() if x.strip()]
++        return [r for r in rows if r.get("gate") == "ef-guard" and r.get("kind") == name]
++
++
++# ── 真的 .NET ──────────────────────────────────────────────────
++
++_EFG_BAD = [f"Bad{i:02}" for i in range(1, 11)]
++_EFG_GOOD = [f"Good{i:02}" for i in range(1, 11)]
++
++
++def _efg_real_dotnet():
++    """合用的 .NET(SDK 9 以上)在不在。雲端上沒有就算失敗:那裡是唯一保證會用真工具跑的地方。"""
++    exe = shutil.which("dotnet")
++    r = subprocess.run([exe, "--version"], capture_output=True, text=True, check=False) if exe else None
++    ok = bool(r and r.returncode == 0 and int(r.stdout.split(".")[0] or 0) >= 9)
++    if not ok:
++        check("雲端上一定要有 .NET 9 以上,不准略過", not os.environ.get("GITHUB_ACTIONS"), r.stdout if r else "找不到 dotnet")
++        print("  ～ 這台機器沒有 .NET 9 以上,真 EF Core 的考題沒驗到")
++    return ok
++
++
++def _efg_real_repo(edit=()):
++    """main 是空的專案、feat 帶 35 個資料庫物件的升級檔(全部由官方指令產,Hand01 另外手改)。edit:[(資料庫物件, 舊字, 新字)] 再手改那幾支。"""
++    p = _Efg(projects=[{"path": "Shop.csproj", "args": ["--shop"]}])
++    p.git("checkout", "-q", "main")
++    p.git("rm", "-rq", "--", "Migrations", "ShopDb.cs", "ef.json")
++    pack = (_EFG_TOP / "test_fixtures" / "ef-guard" / "shop.txt").read_text(encoding="utf-8")
++    files = dict(x.split("\n", 1) for x in pack.split("=== ")[1:])
++    for name, old, new in edit:
++        k = next(k for k in files if re.search(rf"_Change{name}\.cs$", k))
++        assert files[k].count(old) == 1, (name, old)
++        files[k] = files[k].replace(old, new)
++    p.write({k: files[k] for k in ("Directory.Packages.props", "Shop.csproj")})
++    p.write({".gitignore": "bin/\nobj/\ndocs/.governance-log.jsonl\ndocs/.governance-local.jsonl\n", "ef.json": "{}"})
++    p.git("add", "-A")
++    p.git("commit", "-qm", "空專案", "--no-verify")
++    p.git("push", "-q", "origin", "main")
++    p.git("checkout", "-q", "-B", "feat")
++    p.write(files)
++    p.git("add", "-A")
++    p.git("commit", "-qm", "全部升級檔", "--no-verify")
++    return p
++
++
++def _efg_real_push(p, **kw):
++    path = {"PATH": os.environ["PATH"], "DOTNET_ROLL_FORWARD": "Major", "DOTNET_CLI_TELEMETRY_OPTOUT": "1"}
++    return p.push(**path, **kw)
++
++
++def t_efg_real_exam():
++    """[S15] 用真的 EF Core 跑官方指令產的考題:壞的 10 份與錯位改名 3 份全部要說明,好的 10 份只有單純改名與整數放大要說明;
++    另有放寬長度的界線、PostgreSQL、SQLite、手寫內容、要帶參數才建得起來而且留著前景執行緒的、忘了產升級檔的。
++    應抓到的錯:讀取器少認一種會遺失資料的操作、誤擋正確寫法、讀完不結束。"""
++    if not _efg_real_dotnet():
++        return
++    p = _efg_real_repo()
++    rc, out = _efg_real_push(p)
++    asked = {re.search(r"Migrations/(\w+)Files/", " ".join(a))[1] for a in p.asks(out)}
++    check("S15 有東西要說明 → 離開碼 1", rc == 1, f"rc={rc}\n{out[-3000:]}")
++    check("S15 壞的 10 份全擋", set(_EFG_BAD) <= asked, sorted(set(_EFG_BAD) - asked))
++    check("S15 錯位改名 3 份全擋", {"Swap01", "Swap02", "Swap03"} <= asked, sorted(asked))
++    check("S15 好的 10 份只有單純改名(Good04)與整數放大(Good10)要說明", asked & set(_EFG_GOOD) == {"Good04", "Good10"}, sorted(asked & set(_EFG_GOOD)))
++    check("S4 放寬的界線:同時改別的 6 份與 SQLite 要說明,單純放寬(SQL Server 位元組欄、PostgreSQL)不用",
++          asked & {f"Wide{i:02}" for i in range(1, 8)} | asked & {"Lite01", "Post01"} == {*(f"Wide{i:02}" for i in range(1, 7)), "Lite01"}, sorted(asked))
++    check("S15 姓名對調照實列出哪欄變哪欄", "對應:Customer.FirstName 變成 Customer.FamilyName" in out and "對應:Customer.LastName 變成 Customer.GivenName" in out, out[-3000:])
++    check("S12 手寫改資料要說明、手寫 SQL 只提醒", "Hand01" in asked and "有手寫的 SQL,沒檢查它的內容" in out, out[-1500:])
++    check("S1 忘了產升級檔的擋下、點名是哪個資料庫物件", "Owed01 改了資料表,卻沒有產升級檔" in out and "--context Owed01" in out, out[-1500:])
++    check("S24 要帶參數的那個讀得到、而且沒有東西要說明", "Args01" not in asked and "建不出" not in out, out[-1500:])
++
++
++def t_efg_widen_only_exempt():
++    """[S4] 真的 EF Core:只有長度變大、其他全部相同才不用說明。手改過舊欄(跟前一版模型對不上)或新欄(跟這一版模型對不上)的,就算檔案裡看起來是變大也要說明。
++    應抓到的錯:只信升級檔自己寫的新舊長度(手改一個字就能把縮短說成變大)、只比長度不比其他。"""
++    if not _efg_real_dotnet():
++        return
++    p = _efg_real_repo([("Wide07", 'oldType: "varbinary(50)"', 'oldType: "varbinary(30)"'), ("Post01", 'type: "character varying(200)"', 'type: "character varying(300)"')])
++    # 方案裡夾一個執行時載不齊的專案(像自家寫給編譯器用的分析器):它用到的 Hidden 不會被帶到啟動專案旁邊
++    lib = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup>%s</Project>\n'
++    shop = (p.root / "Shop.csproj").read_text(encoding="utf-8")
++    p.write({".side/Hidden/Hidden.csproj": lib % "", ".side/Hidden/Hidden.cs": "namespace Hidden; public class Base { }\n",
++             ".side/Broken/Broken.csproj": lib % '<ItemGroup><ProjectReference Include="../Hidden/Hidden.csproj" Private="false" PrivateAssets="all"/></ItemGroup>',
++             ".side/Broken/Broken.cs": "namespace Broken; public class Rule : Hidden.Base { }\n",
++             "Shop.csproj": shop.replace("</Project>", '  <ItemGroup><ProjectReference Include=".side/Broken/Broken.csproj" /></ItemGroup>\n</Project>')})
++    p.git("add", "-A")
++    p.git("commit", "-qm", "夾一個載不齊的專案", "--no-verify")
++    rc, out = _efg_real_push(p, Configuration="Release")
++    asked = {re.search(r"Migrations/(\w+)Files/", " ".join(a))[1] for a in p.asks(out)}
++    check("S24 環境變數指定了建置組態(雲端常見)、方案裡有執行時載不齊的專案 → 照樣讀得到結果", "判不出" not in out, out[-1500:])
++    check("S4 nvarchar(50) 變 nvarchar(200)、其他相同 → 不用說明", rc == 1 and "Good05" not in asked, f"rc={rc} {sorted(asked)}")
++    for name, why in (("Bad04", "縮短"), ("Bad05", "可空變必填"), ("Bad07", "換型別"), ("Wide03", "改成 max"), ("Wide01", "變大同時改必填"), ("Wide04", "變大同時改預設值"),
++                      ("Lite01", "SQLite 只放寬"), ("Wide07", "舊欄跟前一版模型對不上"), ("Post01", "新欄跟這一版模型對不上")):
++        check(f"S4 {why} → 要說明", name in asked, sorted(asked))
++
++
++def t_efg_real_exam_second_push():
++    """[S15][S20][S1] 真的 EF Core、兩版都建:主線上已經有全部升級檔、起點就欠一支;這次只在每支舊升級檔加一行註解 → 放行、不用重寫說明,只提醒起點就欠的。
++    應抓到的錯:拿兩次建置的結果比對時,同一個操作算出不同內容(整批排版就要重寫幾十筆說明)。"""
++    if not _efg_real_dotnet():
++        return
++    p = _efg_real_repo()
++    p.git("push", "-q", "origin", "feat:main")
++    p.git("fetch", "-q", "origin")
++    for f in (p.root / "Migrations").rglob("*_Change*.cs"):
++        f.write_text(f.read_text(encoding="utf-8") + "// 只改排版\n", encoding="utf-8")
++    p.git("add", "-A")
++    p.git("commit", "-qm", "排版", "--no-verify")
++    rc, out = _efg_real_push(p)
++    check("S20 舊升級檔只改排版 → 離開碼 0、沒有要說明的", rc == 0 and not p.asks(out), f"rc={rc}\n{out[-3000:]}")
++    check("S1 起點就欠的只提醒", "Owed01 在這次之前就欠升級檔,這次沒有多欠" in out, out[-1500:])
++
++
++# ── 假的 dotnet ─────────────────────────────────────────────────
++
++def t_efg_pending_only_new_blocks():
++    """[S1] 改了資料表沒產升級檔 → 擋、列出差什麼、印產生指令;起點就欠的只提醒;兩邊各欠一個只擋多的那個;起點建不起來全部算新的;從來沒有升級檔的只提醒。
++    應抓到的錯:欠帳一律擋(舊專案開不了)、一律不擋、起點讀不出來就放過。"""
++    phone, nick = _efg_op("AddColumn Customer.Phone"), _efg_op("AddColumn Customer.Nick")
++    p = _Efg()
++    p.db["owed"] = [phone]
++    p.write({"ShopDb.cs": "// 多一欄\n"})
++    p.commit()
++    rc, out = p.push()
++    check("S1 新欠一個 → 離開碼 1、講差哪一欄、印產生升級檔的指令", rc == 1 and "AddColumn Customer.Phone" in out
++          and "dotnet ef migrations add <名字> --context ShopDb" in out, f"rc={rc}\n{out}")
++    check("S1 有欠才建起點那一版:建置兩次", len(p.calls("build")) == 2, "")
++    p.git("push", "-q", "origin", "feat:main")
++    p.git("fetch", "-q", "origin")
++    p.write({"Other.cs": "class Other { }\n"})
++    p.commit()
++    rc, out = p.push()
++    check("S1 起點就欠、這次沒多欠 → 離開碼 0、一行提醒", rc == 0 and "在這次之前就欠升級檔" in out, f"rc={rc}\n{out}")
++    p.db["owed"] = [phone, nick]
++    p.write({"Other.cs": "class Other2 { }\n"})
++    p.commit()
++    rc, out = p.push()
++    check("S1 兩邊都欠電話、這次多欠暱稱 → 只擋暱稱", rc == 1 and "Customer.Nick" in out and "Customer.Phone" not in out, f"rc={rc}\n{out}")
++
++    p = _Efg()
++    p.git("checkout", "-q", "main")
++    p.db["owed"], p.plan["fail"] = [phone], {"build": "起點壞的"}
++    p.commit()
++    p.git("push", "-q", "origin", "main")
++    p.git("checkout", "-q", "-B", "feat")
++    del p.plan["fail"]
++    p.write({"Other.cs": "class Other { }\n"})
++    p.commit()
++    rc, out = p.push()
++    check("S1 起點建不起來 → 欠的全部算新的,並講明", rc == 1 and "Customer.Phone" in out and "起點那一版讀不出來" in out, f"rc={rc}\n{out}")
++
++    p = _Efg()
++    p.plan["bare"] = ["Shop.ReportDb"]
++    p.write({"ReportDb.cs": "class ReportDb { }\n"})
++    p.commit()
++    rc, out = p.push()
++    check("S1 從來沒有升級檔的資料庫物件 → 只提醒", rc == 0 and "Shop.ReportDb 從來沒有升級檔" in out, f"rc={rc}\n{out}")
++
++
++def t_efg_data_loss_needs_reason():
++    """[S2] 新升級檔裡會遺失資料的每個操作各一筆、各有指紋;同樣的操作出現兩次也是兩筆。應抓到的錯:一支檔只報一筆、指紋撞在一起放行一筆等於放行全部。"""
++    p = _Efg()
++    rel = p.change([_efg_op("AddColumn Customer.X"), _efg_drop("Phone"), _efg_drop("City"), _efg_drop("City")])
++    rc, out = p.push()
++    asks = p.asks(out)
++    check("S2 三個會遺失資料的操作 → 離開碼 1、3 筆、3 個指紋、都點名那支檔", rc == 1 and len(asks) == 3 == len({a[2] for a in asks})
++          and all(a[2].startswith("efmig:loss:") and rel in a for a in asks), f"rc={rc}\n{out}")
++    check("S2 沒事的操作不列", "Customer.X" not in out, out)
++    check("S2 擋下留帳", len(p.events("blocked")) == 1, "")
++    p.config({"gate": "warn"})
++    p.git("add", "-A")
++    p.git("commit", "-qm", "只提醒", "--no-verify")
++    p.git("push", "-q", "-f", "origin", "main")
++    p.git("checkout", "-q", "main")
++    p.config({"gate": "warn"})
++    p.commit()
++    p.git("push", "-q", "origin", "main")
++    p.git("checkout", "-q", "feat")
++    rc, out = p.push()
++    check("S2 兩版都是 warn → 只提醒、離開碼 0、記 warned", rc == 0 and len(p.asks(out)) == 3 and len(p.events("warned")) == 1, f"rc={rc}\n{out}")
++
++
++def t_efg_rename_needs_mapping():
++    """[S3] 改欄名、改表名一律要確認,照抄擋下訊息那一行就放行。應抓到的錯:姓名對調沒人看、印的指令照抄過不了。"""
++    p = _Efg()
++    p.change([_efg_ren("FirstName", "FamilyName"), _efg_ren("LastName", "GivenName"), _efg_op("RenameTable Order", rename=("Order", "Orders"))])
++    rc, out = p.push()
++    asks = p.asks(out)
++    check("S3 三筆,各列舊名與新名", rc == 1 and len(asks) == 3 and [a[-1] for a in asks] == [
++        "對應:Customer.FirstName 變成 Customer.FamilyName", "對應:Customer.LastName 變成 Customer.GivenName", "對應:Order 變成 Orders"], f"rc={rc}\n{out}")
++    for a in asks:
++        got = p.explain(a)
++        check("S3 照抄擋下訊息那一行 → 放行成功", got[0] == 0, got)
++    p.commit("寫說明")
++    rc, out = p.push()
++    check("S3 提交之後 → 離開碼 0", rc == 0, f"rc={rc}\n{out}")
++
++
++def t_efg_reason_checked_at_push():
++    """[S5] 只有格式對、名字對、提交在被推那一版的理由算數,而且只放行那一個操作。
++    應抓到的錯:讀磁碟上沒提交的放行檔、手改放行檔寫別的理由就過、放行一個等於放行整支檔、操作變了舊說明還算數。"""
++    p = _Efg()
++    p.change([_efg_drop("Phone"), _efg_drop("City"), _efg_ren("A", "B")])
++    phone, city, ren = p.asks(p.push()[1])
++    check("S5 沒有「搬:」「不要:」開頭 → 放行指令回 2", p.explain(phone, "這次的改動已經確認過沒有任何問題")[0] == 2, "")
++    check("S5 照抄還帶尖括號提示字 → 回 2", p.explain(phone)[0] == 2, "")
++    check("S5 說明太短 → 不收", p.explain(phone, "不要:沒用")[0] != 0, "")
++    check("S5 改名寫成「搬:」→ 回 2", p.explain(ren, "搬:這一欄改成另一個名字而已")[0] == 2, "")
++    check("S5 格式對 → 收", p.explain(phone, "不要:電話從 2024 年起改存在會員系統")[0] == 0, "")
++    rc, out = p.push()
++    check("S5 還沒提交 → 照擋 3 筆", rc == 1 and len(p.asks(out)) == 3, f"rc={rc}\n{out}")
++    p.commit("寫說明")
++    rc, out = p.push()
++    check("S5 提交之後只放行那一筆,同檔另外兩筆照擋", rc == 1 and {a[2] for a in p.asks(out)} == {city[2], ren[2]}, f"rc={rc}\n{out}")
++    path = p.root / ".lumos" / "lint-waivers.json"
++    data = json.loads(path.read_text(encoding="utf-8"))
++    for key, note in ((city[2], "這次的改動已經確認過沒有任何問題"), (ren[2], "對應:Customer.B 變成 Customer.A")):
++        data["waivers"].append({"key": key, "reason": note, "by": "x"})
++    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
++    p.commit("手改放行檔")
++    rc, out = p.push()
++    check("S5 手改放行檔寫別的理由、改名寫反 → 都不算數,並講為什麼", rc == 1 and len(p.asks(out)) == 2 and out.count("已有的放行不算數") == 2, f"rc={rc}\n{out}")
++    path.write_text(path.read_text(encoding="utf-8").replace("這次的改動已經確認過沒有任何問題", "不要:沒用"), encoding="utf-8")
++    p.commit("手改成太短的理由")
++    rc, out = p.push()
++    check("S5 手改放行檔寫太短的理由 → 不算數", rc == 1 and "不到 10 個字" in out, f"rc={rc}\n{out}")
++    p.change([_efg_op("DropColumn Customer.Phone varchar(50)", loses=True)])
++    rc, out = p.push()
++    check("S5 操作內容變了 → 舊說明不算、要重寫", rc == 1 and len(p.asks(out)) == 1 and p.asks(out)[0][2] != phone[2], f"rc={rc}\n{out}")
++
++
++def t_efg_waive_rewrite_and_ack():
++    """[S23] 同一個操作的說明可以重寫,重寫後看過的標記清掉;健檢單獨數這一類;一次全部標看過不含它。
++    應抓到的錯:寫錯理由只能手改放行檔、人看過的是舊理由卻顯示看過。"""
++    p = _Efg()
++    p.change([_efg_ren("A", "B")])
++    ask = p.asks(p.push()[1])[0]
++    path = p.root / ".lumos" / "lint-waivers.json"
++
++    def row():
++        rows = json.loads(path.read_text(encoding="utf-8"))["waivers"]
++        return rows[0] if len(rows) == 1 else rows
++    rc, out = p.explain(ask, "對應:Customer.甲 變成 Customer.乙")
++    check("S23 名字寫錯,放行指令看不出來 → 先收;並提醒收尾順序", rc == 0 and "收尾順序" in out, out)
++    path.write_text(json.dumps({"waivers": [{**row(), "acked": True}]}, ensure_ascii=False), encoding="utf-8")
++    p.commit()
++    rc, out = p.push()
++    check("S23 推送檢查看得出名字不對 → 擋", rc == 1 and "名字跟這個操作對不上" in out, f"rc={rc}\n{out}")
++    rc, out = p.explain(p.asks(out)[0])
++    check("S23 照提示重放行 → 成功、理由換掉、看過標記清掉、還是一筆", rc == 0 and row()["reason"] == ask[-1] and not row().get("acked"), (rc, out, row()))
++    p.commit()
++    rc, out = p.push()
++    check("S23 換對之後放行,並一直提醒還沒人看過", rc == 0 and "1 筆資料庫升級的放行是 AI 放的" in out, f"rc={rc}\n{out}")
++    m = _load_lumos_module()
++    parts = m._lint_waivers_split({ask[2]: row(), "plain": {"key": "plain"}})
++    check("S23 放行檔自成一類、不混進新增告警", list(parts[0]) == ["plain"] and list(parts[5]) == [ask[2]], parts)
++    check("S23 不能跟著 --ack --all 整批過", any(x[0] == "efmig:" for x in m._waive_one_by_one()), "")
++    rc, out = p.lumos("lint-waive", "--list")
++    check("S23 清單另列一行", "1 條資料庫升級的放行是 AI 放的" in out, out)
++
++
++def t_efg_undecided_blocks():
++    """[S6] 判不出的每一種都擋、講得出原因,而且留帳;gate 是 warn 時只提醒。應抓到的錯:任何一種判不出被當成通過。"""
++    def one(name, want, edit, path=None):
++        p = _Efg()
++        p.write({"Other.cs": "class Other { }\n"})
++        edit(p)
++        p.commit()
++        rc, out = p.push(**({"PATH": path} if path else {}))
++        check(f"S6 {name} → 離開碼 1、含「判不出」與原因", rc == 1 and "判不出" in out and want in out and len(p.events("blocked")) == 1, f"rc={rc}\n{out}")
++    here = os.pathsep.join([os.path.dirname(shutil.which("git")), "/usr/bin", "/bin"])
++    if not shutil.which("dotnet", path=here):
++        one("找不到 dotnet", "開不起 dotnet", lambda p: None, path=here)
++    for step, say in (("restore", "還原"), ("msbuild", "目標框架"), ("build", "建置"), ("read", "資料庫物件")):
++        one(f"{step} 失敗", say, lambda p, step=step: p.plan.update(fail={step: "壞了"}))
++    one("EF Core 太舊", "只支援 8 以上", lambda p: p.plan.update(ef="7.0.20"))
++    one("放行檔讀不懂", "放行檔", lambda p: p.write({".lumos/lint-waivers.json": "{壞的"}))
++    one("設定的專案檔不存在", "沒有這支專案檔", lambda p: p.config({"gate": "block", "projects": ["No.csproj"]}))
++    one("projects 寫錯", "ef_guard.projects", lambda p: p.config({"gate": "block", "projects": "Shop.csproj"}))
++    one("資料庫物件建不出來", "把放工廠的那個專案寫進", lambda p: p.plan["contexts"].append({"name": "Shop.OtherDb", "error": "少連線字串"}))
++    one("設定檔壞掉而主線開著", "讀不懂", lambda p: (p.write({".lumos/config.json": '{"ef_guard": {"gate": "blok"}}'}), p.plan.update(fail={"build": "x"})))
++    p = _Efg(gate="warn")
++    p.write({"Other.cs": "class Other { }\n"})
++    p.plan["fail"] = {"build": "壞了"}
++    p.commit()
++    rc, out = p.push()
++    check("S6 warn → 離開碼 0、照樣講判不出", rc == 0 and "判不出" in out, f"rc={rc}\n{out}")
++    rc, out = p.push(LUMOS_SKIP_EF_GUARD="1")
++    check("S6 單次略過 → 離開碼 0、留帳", rc == 0 and len(p.events("skipped-env")) == 1, f"rc={rc}\n{out}")
++
++
++def t_efg_fake_result_rejected():
++    """[S7] 專案的程式自己印或寫出「乾淨」的結果都不採信。應抓到的錯:從畫面輸出撈 JSON、只看離開碼 0、不核對一次性字串。"""
++    clean = json.dumps({"nonce": "0" * 32, "bare": [], "contexts": [     # 什麼都對得上、一個操作都沒有,只有字串不對
++        {"name": "Shop.ShopDb", "snapshot": f"Shop.Migrations.{_EFG_SNAP}", "tables": ["v2"], "owed": [],
++         "migrations": [{"id": "002_Change", "cls": "Shop.Migrations.Change", "ops": []}]}]})
++    for name, plan in (("印一份乾淨結果後就結束", {"no_result": True, "say": {"read": clean}}), ("寫一份字串不對的結果", {"raw_result": clean}),
++                       ("字串對、缺欄位", {"forge": {"contexts": [{"name": "Shop.ShopDb"}]}}), ("字串對、結果是空的", {"forge": {"contexts": []}}),
++                       ("寫的不是 JSON", {"raw_result": "好了"})):
++        p = _Efg()
++        p.plan.update(plan)
++        p.change([_efg_drop("Phone")])
++        rc, out = p.push()
++        check(f"S7 {name} → 離開碼 1、判不出", rc == 1 and "判不出" in out, f"rc={rc}\n{out}")
++    p = _Efg()
++    p.plan["raw_result"] = clean.replace("0" * 32, "NONCE")
++    p.change([_efg_drop("Phone")])
++    check("S7 ★對照★ 同一份假結果、字串對的話就會放行(所以擋下來靠的是字串)", p.push()[0] == 0, "")
++
++
++def t_efg_quiet_when_not_needed():
++    """[S8] 沒開、沒改到相關檔、沒有 EF Core 升級檔的專案 → 放行、不叫 dotnet。應抓到的錯:每次推送都建置、Dapper 專案被擋、沒開的專案被工具自己的錯擋住。"""
++    p = _Efg(gate=None)
++    p.change([_efg_drop("Phone")])
++    rc, out = p.push()
++    check("S8 沒開 → 離開碼 0、沒叫 dotnet、不出聲", rc == 0 and not p.calls() and not out.strip(), f"rc={rc}\n{out}")
++    p = _Efg()
++    p.write({"README.md": "x\n"})
++    p.commit()
++    rc, out = p.push()
++    check("S8 只改說明 → 離開碼 0、沒叫 dotnet", rc == 0 and not p.calls(), f"rc={rc}\n{out}")
++    p = _Efg()
++    p.git("checkout", "-q", "main")
++    p.git("rm", "-rq", "--", "Migrations", "ShopDb.cs")
++    p.write({"DapperDbContext.cs": "using Dapper;\npublic class DapperDbContext { }\n",
++             "M1.cs": "using FluentMigrator;\n[Migration(20240101)]\npublic class AddLog : Migration { }\n",
++             "M2.cs": "using System.Data.Entity.Migrations;\npublic partial class Old : DbMigration { }\n"})
++    p.commit()
++    p.git("push", "-q", "origin", "main")
++    p.git("checkout", "-q", "-B", "feat")
++    p.write({"DapperDbContext.cs": "using Dapper;\npublic class DapperDbContext { int x; }\n"})
++    p.commit()
++    rc, out = p.push()
++    check("S8 Dapper、FluentMigrator、舊版 EF → 離開碼 0、沒叫 dotnet", rc == 0 and not p.calls() and "還沒有 EF Core 的升級檔" in out, f"rc={rc}\n{out}")
++
++    def boom(*_a, **_k):
++        raise KeyError("efg-boom")
++    m = _load_lumos_module()
++    keep = m._ss_settings
++    args = {"repo": str(p.root), "diff_range": f"{_EFG_ZERO}..HEAD", "push_remote": "origin", "pushed_ref": "refs/heads/feat"}
++    m._ss_settings = boom
++    with contextlib.redirect_stderr(io.StringIO()) as err:
++        rc = m.cmd_ef_guard(**args)
++    check("S8 還不知道有沒有開就出錯 → 離開碼 3、講沒檢查", rc == 3 and "沒檢查" in err.getvalue(), (rc, err.getvalue()))
++    m._ss_settings, m._ef_guard_module = keep, boom
++    with contextlib.redirect_stderr(io.StringIO()) as err:
++        rc = m.cmd_ef_guard(**args)
++    check("S8 知道開著才出錯 → 離開碼 1、判不出", rc == 1 and "判不出" in err.getvalue() and "KeyError" in err.getvalue(), (rc, err.getvalue()))
++
++
++def t_efg_no_self_relax():
++    """[S9] 推送自己關掉閘、或從清單拿掉啟動專案,照主線的判。應抓到的錯:一個提交關掉閘同時刪欄就過。"""
++    p = _Efg()
++    p.config({"gate": "off"})
++    p.change([_efg_drop("Phone")])
++    rc, out = p.push()
++    check("S9 被推那版 off、主線 block → 照擋、講明照主線", rc == 1 and len(p.asks(out)) == 1 and "照遠端主線的設定" in out, f"rc={rc}\n{out}")
++    both = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup><ItemGroup><ProjectReference Include="../Shop.csproj"/></ItemGroup></Project>\n'
++    p = _Efg(projects=["Shop.csproj", "tool/Tool.csproj"])
++    p.git("checkout", "-q", "main")
++    p.write({"tool/Tool.csproj": both})
++    p.commit()
++    p.git("push", "-q", "origin", "main")
++    p.git("checkout", "-q", "-B", "feat")
++    p.config({"gate": "block", "projects": ["Shop.csproj"]})
++    p.change([])
++    rc, out = p.push()
++    check("S9 從清單拿掉一個啟動專案 → 主線列的照跑", rc == 0 and {os.path.basename(c["argv"][1]) for c in p.calls("restore")} == {"Shop.csproj", "Tool.csproj"}, f"rc={rc}\n{out}")
++    p = _Efg()
++    p.change([_efg_drop("Phone")])
++    p.git("push", "-q", "origin", "feat")
++    old = p.git("rev-parse", "HEAD")
++    p.git("checkout", "-q", "main")
++    p.config({"gate": "off"})
++    p.commit()
++    p.git("push", "-q", "origin", "main")
++    p.git("checkout", "-q", "feat")
++    p.config({"gate": "off"})
++    p.commit()
++    rc, out = p.push(old=old)
++    check("S9 主線已經關掉 → 推過的分支不會被自己的舊設定擋住", rc == 0 and not p.calls(), f"rc={rc}\n{out}")
++
++
++def t_efg_startup_choice():
++    """[S10] 不只一個啟動專案、或那一個有主機套件卻沒建主機 → 擋下並印可以貼的設定,寫了就照寫的跑。
++    應抓到的錯:替人挑錯的那個、把一支主控台程式整支跑完。"""
++    p = _Efg()
++    ref = '<ItemGroup><ProjectReference Include="..\\Shop.csproj" /></ItemGroup></Project>\n'
++    p.write({"Shop.csproj": '<Project Sdk="Microsoft.NET.Sdk"></Project>\n', "Web/Web.csproj": f'<Project Sdk="Microsoft.NET.Sdk.Web">{ref}',
++             "Job/Job.csproj": f'<Project Sdk="Microsoft.NET.Sdk.Worker">{ref}',
++             "Test/Test.csproj": f'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup><ItemGroup><PackageReference Include="xunit.v3" /></ItemGroup>{ref}'})
++    p.change([])
++    rc, out = p.push()
++    line = next((ln.strip() for ln in out.splitlines() if ln.strip().startswith('"ef_guard"')), "")
++    check("S10 兩個候選 → 離開碼 1、列出兩個(測試專案不算)、沒叫 dotnet", rc == 1 and line == '"ef_guard": {"projects": ["Job/Job.csproj", "Web/Web.csproj"]}' and not p.calls(), f"rc={rc}\n{out}")
++    p.config({"gate": "block", **json.loads("{" + line + "}")["ef_guard"]})
++    p.commit()
++    rc, out = p.push()
++    check("S10 照印的貼進設定 → 兩個都跑、放行", rc == 0 and len(p.calls("read")) == 2, f"rc={rc}\n{out}")
++    p = _Efg()
++    p.plan["hosted"] = ["Shop"]
++    p.write({"Program.cs": "// 沒有建主機\n"})
++    p.change([])
++    rc, out = p.push()
++    check("S10 有主機套件、沒建主機 → 擋下、沒執行它的程式", rc == 1 and "要你點頭才跑" in out and not p.calls("read"), f"rc={rc}\n{out}")
++    p.write({"Program.cs": "var b = WebApplication.CreateBuilder(args);\n"})
++    p.commit()
++    check("S10 有建主機 → 照跑", p.push()[0] == 0, "")
++    p.write({"Program.cs": "// 沒有建主機\n"})
++    p.config({"gate": "block", "projects": ["Shop.csproj"]})
++    p.commit()
++    check("S10 沒建主機但設定點名了 → 照跑", p.push()[0] == 0, "")
++
++
++def t_efg_framework_and_args():
++    """[S24] 一次編多個框架要人指定;同一個專案可以列兩項、各帶參數;被推那一版改掉的當次生效。應抓到的錯:兩種資料庫各一組升級檔的專案永遠判不出、沒有路走。"""
++    p = _Efg()
++    p.plan["frameworks"] = ["net8.0", "net9.0"]
++    p.change([])
++    rc, out = p.push()
++    line = next((ln.strip() for ln in out.splitlines() if ln.strip().startswith('"ef_guard"')), "{}")
++    check("S24 多框架沒指定 → 擋下、列框架與設定寫法", rc == 1 and "net8.0、net9.0" in out and '"framework": "net9.0"' in line, f"rc={rc}\n{out}")
++    p.config({"gate": "block", **json.loads("{" + line + "}")["ef_guard"]})
++    p.commit()
++    p.calls()
++    rc, out = p.push()
++    check("S24 指定之後 → 用那個框架讀", rc == 0 and "net9.0" in p.calls("read")[0]["argv"][0], f"rc={rc}\n{out}")
++
++    p = _Efg(projects=[{"path": "Shop.csproj", "args": ["--舊寫法"]}])
++    pg = {"name": "Shop.ShopDb", "snapshot": "Shop.Pg.ShopDbModelSnapshot", "tables": ["v1"], "owed": [], "migrations": []}
++    p.write({f"Pg/{_EFG_SNAP}.cs": p.snapshot(1, ns="Shop.Pg")})
++    p.migration("003_AddPhone", [], db=pg, ns="Shop.Pg", folder="Pg")
++    p.migration("002_AddPhone", [])
++    p.plan["by_args"] = {"--db pg": {"contexts": [pg]}}
++    p.config({"gate": "block", "projects": [{"path": "Shop.csproj", "args": ["--db", "sql"]}]})
++    p.commit()
++    rc, out = p.push()
++    check("S18 啟動專案只載入一種資料庫 → 擋下、點名另一組的檔", rc == 1 and "Pg/003_AddPhone.cs" in out and "Migrations/002_AddPhone.cs" not in out, f"rc={rc}\n{out}")
++    p.config({"gate": "block", "projects": [{"path": "Shop.csproj", "args": ["--db", "sql"]}, {"path": "Shop.csproj", "args": ["--db", "pg"]}]})
++    p.commit()
++    p.calls()
++    rc, out = p.push()
++    check("S24 列兩項 → 兩組都讀到、放行;主線的舊寫法不再跑", rc == 0 and [c["request"]["args"] for c in p.calls("read")][:2] == [["--db", "sql"], ["--db", "pg"]], f"rc={rc}\n{out}")
++
++
++def t_efg_timeout_blocks():
++    """[S11] 超過時間 → 收掉整組程序、擋、印上限與當次有效的兩條路;同一次推送的幾個 ref 合計;同一版查過的不重跑。應抓到的錯:逾時放行、留下孤兒、每個 ref 各算一份。"""
++    p = _Efg(budget_sec=2)
++    kid = p.top / "kid"
++    p.plan.update(sleep={"build": 60}, child={"build": str(kid)})
++    p.change([])
++    rc, out = p.push(state=True)
++    check("S11 逾時 → 離開碼 1、印上限、用在哪一步、兩條路", rc == 1 and "超過時間上限 2 秒" in out and "建置 Shop.csproj" in out and "budget_sec 調高" in out
++          and "LUMOS_SKIP_EF_GUARD=1" in out, f"rc={rc}\n{out}")
++    check("S11 建置開的子程序也收掉", _efg_gone(int(kid.read_text())), "")
++    p.calls()
++    rc, out = p.push(state=True)
++    check("S11 同一次推送的下一個 ref → 時間已經用完、不再叫 dotnet", rc == 1 and "前面的 ref 已經用完" in out and not p.calls(), f"rc={rc}\n{out}")
++    p.plan = {"contexts": p.plan["contexts"]}
++    p.config({"gate": "block", "budget_sec": 100})
++    p.commit()
++    (p.top / "state.json").unlink()
++    check("S11 調高 budget_sec 當次就生效", p.push(state=True)[0] == 0 and p.calls(), "")
++    rc, out = p.push(state=True, ref="refs/tags/v1")
++    check("S11 同一次推送、同一版已放行 → 不重跑", rc == 0 and not p.calls(), f"rc={rc}\n{out}")
++    p.git("checkout", "-q", "main")
++    p.git("merge", "-q", "--ff-only", "feat")
++    rc, out = p.push(state=True, ref="refs/heads/main", old=p.git("rev-parse", "origin/main"))
++    check("S11 推主線的不跳過(起點不同)", rc == 0 and p.calls(), f"rc={rc}\n{out}")
++
++
++def _efg_gone(pid):
++    """那支程序是不是已經不在(剛被收掉的給它一點時間)。"""
++    for _ in range(50):
++        try:
++            os.kill(pid, 0)
++        except ProcessLookupError:
++            return True
++        time.sleep(0.1)
++    return False
++
++
++def t_efg_raw_sql_reminds():
++    """[S12] 手寫 SQL 只提醒沒檢查。應抓到的錯:被當成檢查過、或整支擋下。"""
++    p = _Efg()
++    rel = p.change([_efg_op("SqlOperation", "手寫 SQL", sql=True)])
++    rc, out = p.push()
++    check("S12 → 離開碼 0、講沒檢查它的內容", rc == 0 and f"{rel} 有手寫的 SQL,沒檢查它的內容" in out, f"rc={rc}\n{out}")
++
++
++def t_efg_every_file_accounted():
++    """[S18] 每支改到的升級檔都要在讀取結果裡對得到。應抓到的錯:EF Core 根本不會執行的檔、另一個專案的檔安靜放行。"""
++    p = _Efg()
++    rel = p.migration("002_Lost", [_efg_drop("Phone")], listed=False)
++    p.commit()
++    rc, out = p.push()
++    check("S18 讀取結果沒有那支檔 → 判不出、點名", rc == 1 and "判不出" in out and rel in out, f"rc={rc}\n{out}")
++    p = _Efg()
++    rel = p.migration("002_NoMark", [_efg_drop("Phone")], designer=False, listed=False)
++    p.commit()
++    rc, out = p.push()
++    check("S18 少了編號標記 → 擋、點名、講補法、沒叫 dotnet", rc == 1 and rel in out and "沒有編號標記" in out and not p.calls(), f"rc={rc}\n{out}")
++    p = _Efg()
++    p.migration("002_Same", [], ns="Shop.Other", folder="Other", listed=False)
++    p.migration("002_Same", [])
++    p.commit()
++    rc, out = p.push()
++    check("S18 只讀到同名的另一支 → 照樣點名沒讀到的", rc == 1 and "Other/002_Same.cs" in out, f"rc={rc}\n{out}")
++    p = _Efg()
++    p.write({f"Audit/{_EFG_SNAP.replace('Shop', 'Audit')}.cs": p.snapshot(1, "AuditDb", "Shop.Audit")})
++    p.commit()
++    rc, out = p.push()
++    check("S18 快照沒有啟動專案看得到 → 判不出、點名", rc == 1 and "Audit/AuditDbModelSnapshot.cs" in out, f"rc={rc}\n{out}")
++    mod = _load_lumos_module()._ef_guard_module()
++
++    class Host:
++        """一個只有專案檔與子模組的版本。"""
++        def files(self, _r): return ["Shop.csproj"]
++        def submodules(self, _r): return ["sub"]
++        def grep(self, _r, _p): return []
++        def changed(self, _a, _b): return [("M", "sub", True)]
++        def read(self, _r, paths): return {x: '<Project><ItemGroup><PackageReference Include="Microsoft.EntityFrameworkCore" /><ProjectReference Include="sub\\Data.csproj" /></ItemGroup></Project>' for x in paths}
++    try:
++        mod.Check(Host(), b"", None, "tip", [], [], [], {}).needed()
++        why = ""
++    except mod.Undecided as e:
++        why = str(e)
++    check("S18 用到 EF Core 而專案參考指進子模組 → 判不出", "子模組" in why and "sub/Data.csproj" in why, why)
++
++
++def t_efg_snapshot_without_migration():
++    """[S19] 快照變了卻沒有升級檔、或快照不見而資料庫物件還在 → 擋。應抓到的錯:產了又刪掉升級檔、快照沒退,EF Core 就說「沒有欠」。"""
++    p = _Efg()
++    p.db["tables"] = ["v2"]
++    p.write({f"Migrations/{_EFG_SNAP}.cs": p.snapshot(2)})
++    p.commit()
++    rc, out = p.push()
++    check("S19 快照多一欄、沒有新升級檔 → 離開碼 1、點名快照", rc == 1 and "模型快照改了,卻沒有新的升級檔" in out and _EFG_SNAP in out, f"rc={rc}\n{out}")
++    p.db["tables"] = ["v1"]
++    p.commit()
++    check("S19 快照只改排版(記的資料表一樣)→ 放行", p.push()[0] == 0, "")
++    p.git("rm", "-q", "--", f"Migrations/{_EFG_SNAP}.cs")
++    p.commit()
++    rc, out = p.push()
++    check("S19 快照不見、類別還在 → 離開碼 1", rc == 1 and "模型快照(ModelSnapshot.cs)不見了" in out, f"rc={rc}\n{out}")
++    p.git("rm", "-rq", "--", "Migrations", "ShopDb.cs")
++    p.commit()
++    rc, out = p.push()
++    check("S19 整個資料庫物件拿掉 → 只提醒", rc == 0 and "整個拿掉了" in out, f"rc={rc}\n{out}")
++
++
++def t_efg_reformat_history_quiet():
++    """[S20] 改到起點就有的舊升級檔:操作沒變不用說明(排版、搬資料夾),變了照樣要。應抓到的錯:整理程式碼就要替幾百支舊檔寫說明、偷改舊升級檔沒人看。"""
++    p = _Efg()
++    p.git("checkout", "-q", "main")
++    p.migration("001_Init", [_efg_op("CreateTable Customer"), _efg_drop("Old")])
++    p.commit()
++    p.git("push", "-q", "origin", "main")
++    p.git("checkout", "-q", "-B", "feat")
++    p.git("rm", "-rq", "--", "Migrations")
++    p.db["migrations"][0]["cls"], p.db["snapshot"] = "Shop.Moved.Init", f"Shop.Moved.{_EFG_SNAP}"
++    p.write({f"Moved/{_EFG_SNAP}.cs": p.snapshot(1, ns="Shop.Moved")})
++    p.migration("001_Init", p.db["migrations"][0]["ops"], ns="Shop.Moved", folder="Moved")
++    p.commit()
++    rc, out = p.push()
++    check("S20 搬資料夾、換命名空間、操作沒變 → 離開碼 0、0 筆", rc == 0 and not p.asks(out), f"rc={rc}\n{out}")
++    p.migration("001_Init", [_efg_op("CreateTable Customer"), _efg_drop("Old"), _efg_drop("Phone")], ns="Shop.Moved", folder="Moved")
++    p.commit()
++    rc, out = p.push()
++    check("S20 舊升級檔多一個刪欄 → 只要說明多出來的那個", rc == 1 and len(p.asks(out)) == 1 and "Customer.Phone" in out, f"rc={rc}\n{out}")
++
++
++def t_efg_whole_branch_each_push():
++    """[S22] 分支分兩次推、第一次帶刪欄被略過,第二次照樣列出來;推主線從遠端舊值算。應抓到的錯:拆成兩次推就繞過。"""
++    p = _Efg()
++    p.change([_efg_drop("Phone")])
++    check("S22 第一次單次略過", p.push(LUMOS_SKIP_EF_GUARD="1")[0] == 0, "")
++    p.git("push", "-q", "origin", "feat")
++    old = p.git("rev-parse", "HEAD")
++    p.write({"Other.cs": "class Other { }\n"})
++    p.commit()
++    rc, out = p.push(old=old)
++    check("S22 第二次只加一支不相干的檔 → 仍列那一欄", rc == 1 and len(p.asks(out)) == 1, f"rc={rc}\n{out}")
++    p.git("push", "-q", "origin", "feat:main")
++    p.git("fetch", "-q", "origin")
++    base = p.git("rev-parse", "origin/main")
++    p.git("checkout", "-q", "-B", "main")
++    p.write({"Other.cs": "class Other2 { }\n"})
++    p.commit()
++    rc, out = p.push(old=base, ref="refs/heads/main")
++    check("S22 推主線 → 只看這次推的,已在主線的不再問", rc == 0 and not p.asks(out), f"rc={rc}\n{out}")
++    rc, out = p.push(old="1" * 40, ref="refs/heads/main")
++    check("S22 主線的遠端舊值本機沒有 → 判不出", rc == 1 and "判不出" in out, f"rc={rc}\n{out}")
++
++
++def t_efg_real_temp_path():
++    """[S24] 暫存資料夾的路徑經過符號連結時(macOS 平常就是),給 dotnet 的一律是真正的路徑。
++    應抓到的錯:編譯器拿兩種寫法比對,專案的 .editorconfig 整份沒套用,關掉的警告又變成錯誤、建置失敗而誤擋(2026-12-27 拿 Jellyfin 實跑時遇到)。"""
++    p = _Efg()
++    real, link = p.top / "real", p.top / "link"
++    real.mkdir()
++    link.symlink_to(real)
++    p.change([])
++    rc, out = p.push(TMPDIR=str(link))
++    calls = p.calls()
++    seen = [x for c in calls for x in [c["cwd"], *c["argv"]] if "lumos-efguard-" in x]
++    check("S24 給 dotnet 的路徑都不經過符號連結", rc == 0 and len(seen) >= len(calls) > 0 and not [x for x in seen if str(link) in x], f"rc={rc} {seen}\n{out}")
++
++
++def t_efg_no_leftovers():
++    """[S21] 建置中被終止或終端關掉 → 收掉 dotnet 與它開的程序、刪掉暫存,離開碼 128 以上;平常跑完也不留。應抓到的錯:Ctrl-C 之後建置在背景繼續跑、暫存工作樹越積越多。"""
++    for name, sig in (("終止", signal.SIGTERM), ("終端關掉", signal.SIGHUP)):
++        p = _Efg()
++        kid, ready, tmp = p.top / "kid", p.top / "ready", p.top / "tmp"
++        tmp.mkdir()
++        p.plan.update(sleep={"build": 60}, child={"build": str(kid)}, ready={"build": str(ready)})
++        p.change([])
++        r = subprocess.Popen([sys.executable, GRAPHCTL, *p.argv()], cwd=p.root, env=p.env(TMPDIR=str(tmp)), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
++        end = time.monotonic() + 30
++        while not ready.exists() and time.monotonic() < end:
++            time.sleep(0.05)
++        r.send_signal(sig)
++        rc = r.wait(timeout=30)
++        check(f"S21 建置中{name} → 離開碼 {128 + sig}", rc == 128 + sig, rc)
++        check(f"S21 {name}:建置開的子程序收掉、暫存資料夾刪掉", _efg_gone(int(kid.read_text())) and not list(tmp.iterdir()), list(tmp.iterdir()))
++    p = _Efg()
++    kid, tmp = p.top / "kid", p.top / "tmp"
++    tmp.mkdir()
++    p.plan["child"] = {"build": str(kid)}
++    p.change([])
++    rc, out = p.push(TMPDIR=str(tmp), GIT_INDEX_FILE=str(p.root / ".git" / "index"))
++    check("S21 平常跑完:建置留下的常駐程序收掉、沒有暫存、沒有多的工作樹", rc == 0 and _efg_gone(int(kid.read_text())) and not list(tmp.iterdir())
++          and len(p.git("worktree", "list").splitlines()) == 1, f"rc={rc} {list(tmp.iterdir())}\n{out}")
++    check("S21 掛鉤帶來的 git 變數不傳給 dotnet(不然專案的建置會讀錯版本庫)", all(not c["git"] or c["git"] == ["GIT_CONFIG_PARAMETERS"] or "GIT_INDEX_FILE" not in c["git"] for c in p.calls()), "")
++
++
++def t_efg_gate_wired():
++    """[S13] 推送前掛鉤與新專案的雲端檔叫的是同一支指令。掛鉤:1、2 或別的非零都擋,3 記成沒檢查並講一句,130 整支停下;雲端傳完整的 ref。
++    應抓到的錯:照別道閘的慣例把 2 當成放行(判不出就溜過去)、雲端只傳分支名(分不出是不是主線)、工具不在時雲端照樣綠燈。"""
++    _need_src("scripts/hooks/pre-push")
++    root, base, head = _ss_ppc_repo()
++    try:
++        for ref, old in (("refs/heads/main", base), ("refs/tags/v1", _EFG_ZERO)):
++            stdin = f"{ref} {head} {ref} {old}\n"
++
++            def push(code, line=stdin):
++                rc, lines, out = _ppc_run(root, line, hook_argv=("origin", "https://example.invalid/r.git"), FAKE_RCS=f"ef-guard:{code}")
++                return rc, lines, out, [ln for ln in lines if ln.startswith("ef-guard")], [g for g, _r in (_ppc_rows(out) or [])]
++            for code in (1, 2, 7):
++                rc, lines, out, calls, blocked = push(code)
++                check(f"S13 掛鉤 {ref}:回 {code} → 推送被擋、後面的閘照跑", rc == 1 and blocked == ["ef-guard"] and "SUITE" not in lines
++                      and any(ln.startswith("note-audit") for ln in lines), f"rc={rc} {out[-400:]}")
++            check(f"S13 掛鉤 {ref}:叫了一次,範圍、遠端、完整的 ref、這次推送的狀態檔都帶了", len(calls) == 1 and f"--diff {old}..{head}" in calls[0]
++                  and "--push-remote origin" in calls[0] and f"--pushed-ref {ref}" in calls[0] and "ef-guard-state.json" in calls[0], calls)
++            rc, lines, out, _c, blocked = push(3)
++            check(f"S13 掛鉤 {ref}:回 3 → 放行、講明這次沒檢查", rc == 0 and not blocked and "資料庫升級這次沒檢查(離開碼 3)" in out, f"rc={rc} {out[-400:]}")
++            rc, lines, out, _c, _b = push(130)
++            check(f"S13 掛鉤 {ref}:被中斷 → 整支停下", rc == 130 and lines[-1].startswith("ef-guard") and "資料庫升級被中斷" in out, f"rc={rc} {out[-300:]}")
++            rc, lines, out, calls, blocked = push(0)
++            check(f"S13 掛鉤 {ref}:★對照★ 回 0 → 不擋、不多印", rc == 0 and len(calls) == 1 and not blocked and "資料庫升級" not in out, f"rc={rc} {out[-300:]}")
++    finally:
++        _ppc_cleanup(root)
++
++    def cloud(b):
++        b.init("--name", "p", "--stack", "csharp")
++        step = "資料庫升級守衛(EF Core 升級檔)"
++        text = (b.p / ".github/workflows/ci.yml").read_text(encoding="utf-8")
++        run = _npj_ci_steps(text).get(step, "")
++        check("S13 雲端檔跑同一支指令、傳完整的 ref、前面的建置失敗也照跑", " ef-guard " in run and '--pushed-ref "$GITHUB_REF"' in run
++              and "if: ${{ !cancelled() }}" in text.split(step, 1)[1].split("run:", 1)[0], run)
++        first = _npj_pushed(b)
++        check("S13 雲端:還沒用 EF Core → 過", _npj_ci(b, first, (step,))[step][0] == 0, "")
++        b.write("Shop.csproj", '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="Microsoft.EntityFrameworkCore" /></ItemGroup></Project>\n')
++        b.write("Migrations/20260101000000_Init.cs", 'using Microsoft.EntityFrameworkCore.Migrations;\n[Migration("20260101000000_Init")]\npublic partial class Init : Migration { }\n')
++        rc, out = _npj_ci(b, _npj_repush(b), (step,), before=first)[step]
++        check("S13 雲端:有升級檔卻沒有 .NET 可用 → 失敗", rc == 1 and "判不出" in out, f"rc={rc} {out}")
++        rc, out = _npj_ci(b, b.git("rev-parse", "HEAD"), (step,))[step]
++        check("S13 雲端:主線第一次推送(起點全零)也照查", rc == 1, f"rc={rc} {out}")
++    _npj(cloud)
++
++
++def t_efg_new_project_row():
++    """[S14] 新開的 C# 專案預設開著,總表看得到這一列;不是 C# 的專案不寫這一段。應抓到的錯:守衛做好了新專案卻沒開、總表看不到。"""
++    def cs(b):
++        b.init("--name", "p", "--stack", "csharp")
++        cfg = json.loads((b.p / ".lumos/config.json").read_text(encoding="utf-8"))
++        check("S14 設定寫了 ef_guard.gate=block", cfg.get("ef_guard") == {"gate": "block"}, cfg)
++        r = _npj_row(_load_lumos(), b, "資料庫升級守衛")
++        check("S14 總表有這一列、還沒推過所以不說查過了", r["name"] == "資料庫升級守衛" and r["state"] != "開著", r)
++    _npj(cs)
++
++    def kt(b):
++        b.init("--name", "p", "--stack", "kotlin")
++        check("S14 ★對照★ 只有 Kotlin → 不寫這一段", "ef_guard" not in json.loads((b.p / ".lumos/config.json").read_text(encoding="utf-8")), "")
++    _npj(kt)
++
++
++def t_efg_bundle_shipped_and_pinned():
++    """[S17] 工具裝到別的專案時模組與讀取器一起過去,而且沒有一支 .cs 會被那個專案編進去;內容跟主程式記的不一樣:閘開著擋下、沒開不受影響。
++    應抓到的錯:只裝主程式(一推就當掉)、讀取器用 .cs 結尾(客戶專案建置失敗)、讀取器被換掉還照用。"""
++    m = _load_lumos_module()
++    files = ("scripts/ef_guard.py", "scripts/templates/ef-guard-reader.cs.txt")
++
++    def shipped(b):
++        b.init("--name", "p", "--stack", "csharp")
++        check("S17 兩支檔都裝過去,內容一樣", all((b.p / f).read_bytes() == (_EFG_TOP.parent / f).read_bytes() for f in files), "")
++        check("S17 裝過去的工具檔沒有一支是 .cs", not [f for f in m._VENDORED_ALL if f.endswith(".cs")] and not list(b.p.rglob("*.cs")), "")
++    _npj(shipped)
++    on, off = _Efg(), _Efg(gate=None)
++    for p in (on, off):
++        p.change([_efg_op("AddColumn Customer.Note")])
++    for f in files:
++        copy = Path(tempfile.mkdtemp(prefix="gctl-efg-tool-")).resolve()
++        for x in m._VENDORED_ALL:
++            src = _EFG_TOP.parent / x
++            if src.is_file() and x != "scripts/test_lumos.py" and not x.startswith("scripts/lumos_tests/"):
++                (copy / x).parent.mkdir(parents=True, exist_ok=True)
++                shutil.copy2(src, copy / x)
++
++        def run(p, tool=copy / "scripts/lumos"):
++            r = subprocess.run([sys.executable, str(tool), *p.argv()], cwd=str(p.root), env=p.env(), capture_output=True, text=True, check=False)
++            return r.returncode, r.stdout + r.stderr
++        check(f"S17 ★對照★ {f} 沒動 → 放行", run(on)[0] == 0, "")
++        (copy / f).write_text((copy / f).read_text(encoding="utf-8") + " ", encoding="utf-8")
++        rc, out = run(on)
++        check(f"S17 {f} 多一個字、閘開著 → 擋、講版本不一致", rc == 1 and "版本不一致" in out, f"rc={rc}\n{out}")
++        rc, out = run(off)
++        check(f"S17 {f} 多一個字、閘沒開 → 不受影響", rc == 0 and not out.strip(), f"rc={rc}\n{out}")
++
++
++def t_efg_docs():
++    """[S16] 手冊找得到:怎麼開、擋下時怎麼做、單純改名的實際行為與跑過的版本。應抓到的錯:照原本的說法寫「單純改名會丟資料」、人被擋下找不到做法。"""
++    _need_src("skills/csharp-idioms/SKILL.md", "skills/csharp-idioms/ef-guard.md")
++    base = _EFG_TOP.parent / "skills" / "csharp-idioms"
++    page = (base / "ef-guard.md").read_text(encoding="utf-8")
++    sec = {x.split("\n", 1)[0]: x for x in page.split("\n## ")[1:]}
++    check("S16 C# 技能的入口頁指到這一頁", "(ef-guard.md)" in (base / "SKILL.md").read_text(encoding="utf-8"), "")
++    check("S16 怎麼開", "ef_guard" in sec.get("怎麼開", "") and "--pushed-ref" in sec["怎麼開"], list(sec))
++    todo = sec.get("擋下時怎麼做", "")
++    check("S16 擋下時怎麼做:忘了產、會遺失資料、改名、判不出、單次略過都有", all(w in todo for w in ("dotnet ef migrations add", "`搬:", "`不要:", "`對應:", "判不出", "LUMOS_SKIP_EF_GUARD=1")), todo)
++    name = sec.get("改名的實際行為", "")
++    check("S16 改名的實際行為照實跑結果,註明三個版本", all(w in name for w in ("8.0.11", "9.0.6", "10.0.16", "資料會留著", "配錯")), name)
++    check("S16 要花多久有實測數字", re.search(r"\d+ 秒", sec.get("要花多久", "")), sec.get("要花多久"))
+diff --git a/scripts/templates/ef-guard-reader.cs.txt b/scripts/templates/ef-guard-reader.cs.txt
+new file mode 100644
+index 000000000..47a1268c1
+--- /dev/null
++++ b/scripts/templates/ef-guard-reader.cs.txt
+@@ -0,0 +1,183 @@
++// SPDX-FileCopyrightText: 2026 Enzo Hsieh
++// SPDX-License-Identifier: MIT
++// 資料庫升級守衛的讀取器(家 Systems/ef-guard):跟使用者的專案一起在暫存工作樹裡建置,檔名多一個 .txt 是免得被裝進去的專案編到,用 EF Core 的公開介面把升級檔的操作讀成 JSON。
++// 只讀、自己不連資料庫;哪些要擋由 scripts/ef_guard.py 判。用法:<程式> <請求檔> <結果檔>。
++using System.Reflection;
++using System.Text.Json;
++using System.Text.RegularExpressions;
++using Microsoft.EntityFrameworkCore;
++using Microsoft.EntityFrameworkCore.Design;
++using Microsoft.EntityFrameworkCore.Infrastructure;
++using Microsoft.EntityFrameworkCore.Metadata;
++using Microsoft.EntityFrameworkCore.Migrations;
++using Microsoft.EntityFrameworkCore.Migrations.Operations;
++
++var request = JsonDocument.Parse(File.ReadAllText(args[0])).RootElement;
++// 要細讀的升級檔(類別全名)與要傳給啟動程式的參數
++var wanted = request.GetProperty("classes").EnumerateArray().Select(x => x.GetString()!).ToHashSet();
++var startupArgs = request.GetProperty("args").EnumerateArray().Select(x => x.GetString()!).ToArray();
++var startup = Assembly.Load(request.GetProperty("startup").GetString()!);
++var types = ProjectAssemblies().Append(startup).Distinct().SelectMany(Loadable).Where(t => !t.IsAbstract).ToList();
++var contextOf = types.Where(t => typeof(Migration).IsAssignableFrom(t) || typeof(ModelSnapshot).IsAssignableFrom(t))
++    .ToDictionary(t => t, t => t.GetCustomAttribute<DbContextAttribute>()?.ContextType);
++var managed = contextOf.Values.OfType<Type>().Distinct().OrderBy(t => t.FullName).ToList();
++var result = new
++{
++    nonce = request.GetProperty("nonce").GetString(),
++    contexts = managed.Select(ReadSafely).ToList(),
++    // 有資料庫物件、但沒有任何升級檔
++    bare = types.Where(t => typeof(DbContext).IsAssignableFrom(t) && !managed.Contains(t)).Select(t => t.FullName).Order().ToList(),
++};
++File.WriteAllText(args[1], JsonSerializer.Serialize(result));
++Environment.Exit(0);      // 不等專案開的前景執行緒
++
++// 執行時載不齊的專案(像自家寫給編譯器用的分析器)只看載得到的類別,做法同 EF Core 自己掃類別;少掉的升級檔與快照由外面對帳抓
++static IEnumerable<Type> Loadable(Assembly a)
++{
++    try { return a.GetTypes(); }
++    catch (ReflectionTypeLoadException e) { return e.Types.OfType<Type>(); }
++}
++
++static IEnumerable<Assembly> ProjectAssemblies()
++{
++    // 只看這個方案自己的專案,不看套件裡的類別
++    var deps = JsonDocument.Parse(File.ReadAllText(Path.ChangeExtension(typeof(Program).Assembly.Location, ".deps.json"))).RootElement;
++    var projects = deps.GetProperty("libraries").EnumerateObject().Where(l => l.Value.GetProperty("type").GetString() == "project").Select(l => l.Name).ToHashSet();
++    return deps.GetProperty("targets").EnumerateObject().SelectMany(t => t.Value.EnumerateObject())
++        .Where(l => projects.Contains(l.Name) && l.Value.TryGetProperty("runtime", out _))
++        .SelectMany(l => l.Value.GetProperty("runtime").EnumerateObject()).Select(f => Path.GetFileNameWithoutExtension(f.Name))
++        .Where(n => n != typeof(Program).Assembly.GetName().Name).Distinct().Select(Assembly.Load).ToList();
++}
++
++object ReadSafely(Type context)
++{
++    try { return Read(context); }
++    catch (Exception e)
++    {
++        var root = e.GetBaseException();
++        return new { name = context.FullName, error = $"{root.GetType().Name}: {root.Message}" };
++    }
++}
++
++object Read(Type context)
++{
++    using var db = DbContextActivator.CreateInstance(context, startup, null, startupArgs);
++    if (!db.Database.IsRelational()) return new { name = context.FullName, skipped = "不是關聯式資料庫" };
++    var assembly = db.GetService<IMigrationsAssembly>();
++    var differ = db.GetService<IMigrationsModelDiffer>();
++    var initializer = db.GetService<IModelRuntimeInitializer>();
++    var provider = db.Database.ProviderName!;
++    IRelationalModel Relational(IModel m) =>
++        initializer.Initialize(m is IMutableModel mutable ? mutable.FinalizeModel() : m, designTime: true, validationLogger: null).GetRelationalModel();
++
++    var migrations = new List<object>();
++    TypeInfo? before = null;
++    foreach (var (id, type) in assembly.Migrations)
++    {
++        if (wanted.Contains(type.FullName!))
++        {
++            var old = before is null ? null : Relational(assembly.CreateMigration(before, provider).TargetModel);
++            var migration = assembly.CreateMigration(type, provider);
++            var now = Relational(migration.TargetModel);
++            // 改欄與種子資料的「可能遺失資料」標記不寫進升級檔:用官方比對器重算,再對回檔案裡真的有的操作
++            var computed = differ.GetDifferences(old, now);
++            var official = computed.Where(o => o.IsDestructiveChange).Select(Where).ToHashSet();
++            var seeded = computed.OfType<UpdateDataOperation>().SelectMany(Rows).ToHashSet();
++            migrations.Add(new
++            {
++                id, cls = type.FullName,
++                ops = migration.UpOperations.Select(o => new
++                {
++                    text = Say(o), detail = Detail(o, values: true),
++                    loses = (o.IsDestructiveChange || official.Contains(Where(o)) || o is DeleteDataOperation || o is UpdateDataOperation u && !Rows(u).All(seeded.Contains) || Narrows(o)) && !OnlyLonger(o, old, now, provider),
++                    from = Renamed(o)?.From, to = Renamed(o)?.To, sql = o is SqlOperation,
++                }).ToList(),
++            });
++        }
++        before = type;
++    }
++    var snapshot = assembly.ModelSnapshot is { } file ? Relational(file.Model) : null;      // 只轉一次:轉過就鎖成唯讀
++    return new
++    {
++        name = context.FullName, migrations, snapshot = assembly.ModelSnapshot?.GetType().FullName,
++        // 快照記的資料表定義:從空的資料庫建到快照要做的全部操作
++        tables = snapshot is null ? [] : differ.GetDifferences(null, snapshot).Select(o => Detail(o, values: false)).Order(StringComparer.Ordinal).ToList(),
++        owed = differ.GetDifferences(snapshot, db.GetService<IDesignTimeModel>().Model.GetRelationalModel())
++            .Select(o => new { text = Say(o), detail = Detail(o, values: false) }).ToList(),
++    };
++}
++
++// 官方判定式照抄(EF Core 的 MigrationsModelDiffer 比對欄位那一段):型別變了,或可空變必填。看不出新舊型別時也算
++static bool Narrows(MigrationOperation o) => o is AlterColumnOperation a
++    && (a.ColumnType is null || a.OldColumn.ColumnType is null || a.ColumnType != a.OldColumn.ColumnType || a.OldColumn.IsNullable && !a.IsNullable);
++
++// 只有長度變大、其他全部相同:舊長度裝得下的值,新長度一定裝得下。任何一項看不出來就回 false
++static bool OnlyLonger(MigrationOperation o, IRelationalModel? old, IRelationalModel now, string provider)
++{
++    if (o is not AlterColumnOperation a || provider is not ("Microsoft.EntityFrameworkCore.SqlServer" or "Npgsql.EntityFrameworkCore.PostgreSQL")) return false;
++    var (was, will) = (Length(a.OldColumn.ColumnType), Length(a.ColumnType));
++    return was is not null && will is not null && was.Value.Type == will.Value.Type && will.Value.Size > was.Value.Size
++        && Same(a, a.OldColumn) && Fits(a.OldColumn, will: false) && Fits(a, will: true);
++
++    static (string Type, int Size)? Length(string? t) =>
++        Regex.Match(t ?? "", @"^(varchar|nvarchar|varbinary|character varying)\((\d{1,8})\)$") is { Success: true } m ? (m.Groups[1].Value, int.Parse(m.Groups[2].Value)) : null;
++    bool Fits(ColumnOperation c, bool will) =>      // 檔案裡寫的跟模型一致:手改過舊欄或新欄的不算
++        (will ? now : old)?.FindTable(a.Table, a.Schema)?.FindColumn(a.Name) is { } column && column.StoreType == c.ColumnType && column.IsNullable == c.IsNullable;
++    static bool Same(ColumnOperation x, ColumnOperation y) => Rest(x) == Rest(y);
++    static string Rest(ColumnOperation c) => string.Join("|", c.ClrType, c.IsNullable, c.IsUnicode, c.IsFixedLength, c.IsRowVersion, c.Precision, c.Scale, c.Collation,
++        c.DefaultValue, c.DefaultValueSql, c.ComputedColumnSql, c.IsStored, c.Comment, string.Join(",", c.GetAnnotations().OrderBy(n => n.Name).Select(n => $"{n.Name}={n.Value}")));
++}
++
++static (string From, string To)? Renamed(MigrationOperation o) => o switch
++{
++    RenameColumnOperation c => (Full(c.Schema, c.Table, c.Name), Full(c.Schema, c.Table, c.NewName)),
++    RenameTableOperation t => (Full(t.Schema, t.Name), Full(t.NewSchema ?? t.Schema, t.NewName ?? t.Name)),
++    _ => null,
++};
++
++static string Full(params string?[] parts) => string.Join(".", parts.Where(p => !string.IsNullOrEmpty(p)));
++
++static string? Text(object o, string name) => o.GetType().GetProperty(name)?.GetValue(o) as string;
++
++// 哪一種操作、對哪一個東西(不含型別):拿來把官方比對器的答案對回檔案裡的操作
++static string Where(MigrationOperation o) => $"{o.GetType().Name} {Full(Text(o, "Schema"), Text(o, "Table"), Text(o, "Name"))}";
++
++// 給人看的一行;不含種子資料的值(可能是個資,而且現在時間、亂數每次都不同)
++static string Say(MigrationOperation o)
++{
++    static string Column(ColumnOperation c) => $"{c.ColumnType ?? "型別沒寫"} {(c.IsNullable ? "可空" : "必填")}";
++    var name = o.GetType().Name.Replace("Operation", "") + " " + Full(Text(o, "Schema"), Text(o, "Table"), Text(o, "Name"));
++    return o switch
++    {
++        AlterColumnOperation a => $"{name}:{Column(a.OldColumn)} → {Column(a)}",
++        AddColumnOperation c => $"{name}:{Column(c)}",
++        RenameColumnOperation or RenameTableOperation => $"{name} → {Renamed(o)!.Value.To}",
++        DeleteDataOperation d => $"{name}:{d.KeyValues.GetLength(0)} 筆",
++        SqlOperation => "手寫 SQL",
++        _ => name,
++    };
++}
++
++// 改資料的每一格:哪張表、哪一筆、哪一欄、新值
++static IEnumerable<string> Rows(UpdateDataOperation u) =>
++    from row in Enumerable.Range(0, u.KeyValues.GetLength(0))
++    from column in Enumerable.Range(0, u.Columns.Length)
++    select string.Join("|", Enumerable.Range(0, u.KeyColumns.Length).Select(k => $"{u.KeyColumns[k]}={u.KeyValues[row, k]}")
++        .Prepend(Full(u.Schema, u.Table)).Append($"{u.Columns[column]}={u.Values[row, column]}"));
++
++// 操作的全部內容(含註記、建表的每一欄),拿去算指紋與比對兩版。values=false 時不含種子資料的值:現在時間、亂數編號每次都不同
++static string Detail(MigrationOperation operation, bool values)
++{
++    return Props(operation);
++
++    string Dump(object? v) => v switch
++    {
++        null => "", string s => s, Type t => t.FullName ?? t.Name, MigrationOperation o => Props(o),
++        IFormattable f => f.ToString(null, System.Globalization.CultureInfo.InvariantCulture),
++        System.Collections.IEnumerable many => "[" + string.Join(",", many.Cast<object?>().Select(Dump)) + "]", _ => v.ToString() ?? "",
++    };
++    string Props(MigrationOperation o) => o.GetType().Name + "{" + string.Join(";", o.GetType().GetProperties()
++        .Where(p => p.GetIndexParameters().Length == 0 && p.Name != "IsDestructiveChange" && (values || p.Name is not ("Values" or "KeyValues")))
++        .OrderBy(p => p.Name, StringComparer.Ordinal).Select(p => $"{p.Name}={Dump(p.GetValue(o))}")
++        .Concat(o.GetAnnotations().OrderBy(n => n.Name, StringComparer.Ordinal).Select(n => $"{n.Name}={Dump(n.Value)}"))) + "}";
++}

@@ -179,8 +179,8 @@ def _cd_run(root, *args, helper=None, env=None, real=False, cwd=None):
 def _cli_inproc(argv, env, cwd, err=None):
     """在測試程序裡跑 lumos 的命令列入口 → (離開碼, 輸出);給了 err 就把錯誤輸出分開收進去。環境變數、sys.argv、工作目錄先存起來,跑完全部還原;
     入口自己改的環境變數(GIT_NO_REPLACE_OBJECTS 等)也跟著還原,不留到下一個案例。
-    不存也不還原訊號處理,所以只給不裝訊號處理的子指令用(canary record、loop status、lint-check 查過);contract-diff 是例外:
-    真的叫外部比對工具時會裝 SIGTERM 的處理、收尾設回預設,執行器自己沒有設 SIGTERM,所以沒有東西被洗掉。
+    不存也不還原訊號處理,所以只給不裝訊號處理的子指令用(canary record、loop status、lint-check 查過);contract-diff、ef-guard 是例外:
+    真的叫外部工具時會裝 SIGTERM(ef-guard 連 SIGHUP)的處理、收尾設回,執行器自己沒有設 SIGTERM,所以沒有東西被洗掉。
     會走到 signal.signal 的不要走這裡:choice-points、choice-kill、spec-gate、spec-origin、deploy-verify、situation-rule、
     lint-new --worktree、secret-scan。要加新的子指令先查它呼叫的函式。跟子程序跑法的差別:沒接的例外直接變成測試 EXCEPTION
     (子程序是離開碼 1 加 traceback),標準輸出與錯誤輸出按寫出順序交錯、不是先後串接。"""
@@ -873,7 +873,7 @@ def t_contract_diff_waive_fingerprint_stable():
 
 def t_contract_diff_waiver_bucket():
     """[S20] 放行檔裡 contract: 開頭的自成第五類:--ack --all 不標、--list 與 doctor 分開數、新增告警的條數與 AI 未看過數不含它、放行前問的那一句
-    不說「新增告警」;放行事件帶 scope contract-diff;_lint_waivers_split 回五份、前四份跟加之前相同。預期值表 S20 三列。
+    不說「新增告警」;放行事件帶 scope contract-diff;_lint_waivers_split 的第五份、前四份跟加之前相同。預期值表 S20 三列。
     應抓到的錯:混進新增告警那一類(--ack --all 一起標掉、條數數錯)、問句照舊寫「這條新增告警」、事件沒 scope(撤除條件數不到放行)。"""
     import json as _j
     import os as _os
@@ -882,9 +882,9 @@ def t_contract_diff_waiver_bucket():
     m = _load_lumos_module()
     sk, ck = "secret:" + "a1" * 8, "contract:" + "c3" * 8
     parts = m._lint_waivers_split({sk: {"key": sk}, ck: {"key": ck}, "plain1": {"key": "plain1"}, "choice:x": {"key": "choice:x"},
-                                   "kt-situation:y": {"key": "kt-situation:y"}, "choice-file:a.cs:1": {"key": "choice-file:a.cs:1"}})
-    check("S20 _lint_waivers_split 回六份:[0] 一般、[1] 情境段、[2] 選擇點、[3] secret:、[4] contract:、[5] choice-file:",
-          len(parts) == 6 and [list(p) for p in parts] == [["plain1"], ["kt-situation:y"], ["choice:x"], [sk], [ck], ["choice-file:a.cs:1"]], str([list(p) for p in parts]))
+                                   "kt-situation:y": {"key": "kt-situation:y"}, "choice-file:a.cs:1": {"key": "choice-file:a.cs:1"}, "efmig:loss:1": {"key": "efmig:loss:1"}})
+    check("S20 _lint_waivers_split 回七份:[0] 一般、[1] 情境段、[2] 選擇點、[3] secret:、[4] contract:、[5] choice-file:、[6] efmig:",
+          len(parts) == 7 and [list(p) for p in parts] == [["plain1"], ["kt-situation:y"], ["choice:x"], [sk], [ck], ["choice-file:a.cs:1"], ["efmig:loss:1"]], str([list(p) for p in parts]))
     w = {ck: {"key": ck, "origin": "ai"}, "lintkey1": {"key": "lintkey1", "origin": "ai"}}
     front, back = m._lint_waivers_doctor_bits(w)
     f_c = [s for s in front if "介面契約" in s]

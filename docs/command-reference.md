@@ -173,7 +173,7 @@ lumos security approvals verify             # verify the exception-approval chai
 **`guard kill` runs the project's own tests and settings; use it only for projects you trust.** So do the commands below. They run in your own environment, and Lumos does not shield them:
 
 - **Run tests**: `guard kill`, `guard kill-add` (with `--try`), `bound-tests`, `spec-gate`, `choice-kill`, `situation-rule`, `loop fix-check`, `test-quality capture`, `code-loop check`.
-- **Run builds or linters**: `lint-new`, `lint-check` (with `--smoke`), `rule-check`, `pitfalls` (when given a range), `evidence-pack`, `loop capture-counts`, `dotnet-sarif`, `xcodebuild-sarif`, `xcodebuild-test`.
+- **Run builds or linters**: `lint-new`, `lint-check` (with `--smoke`), `rule-check`, `pitfalls` (when given a range), `evidence-pack`, `loop capture-counts`, `ef-guard`, `dotnet-sarif`, `xcodebuild-sarif`, `xcodebuild-test`.
 - **Make git call the project's hooks**: those above that open an isolated worktree, plus `decision-amend` (it fetches from the remotes first).
 - **On push**: the installed hooks run the checks above, so pushing from a project counts too.
 

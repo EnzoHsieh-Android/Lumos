@@ -1,0 +1,1729 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 696ee47d0..78eb5decf 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -66,21 +66,21 @@ jobs:
+       - name: Compile check
+         run: |
+           python -m compileall -q scripts/lumos scripts/test_lumos.py
+           if [ -d scripts/lumos_tests ]; then python -m compileall -q scripts/lumos_tests; fi
+       # 2026-09-29 [S7]:scripts/lumos 等三類檔必須 3.9 還能解析,舊版啟動時才跑得到開頭的版本檢查
+       # (Projects/最低Python版本改3.14_計劃 做法第 2、7 點)。這裡的 python 是 3.14,拿它編譯擋不到 3.12 才合法的
+       # f-string 寫法,所以裝釘死版本的 ruff、以 py39 為目標只查語法錯誤——ruff 只在 CI 當工具裝,不是工具鏈的依賴。
+       - name: 3.9 語法守衛
+         run: |
+           python -m pip install --quiet ruff==0.16.7
+-          ruff check --isolated --target-version py39 --select E9 scripts/lumos scripts/evidence_sparse.py scripts/merge-claude-settings.py scripts/hooks/claude/*.py
++          ruff check --isolated --target-version py39 --select E9 scripts/lumos scripts/evidence_sparse.py scripts/ef_guard.py scripts/merge-claude-settings.py scripts/hooks/claude/*.py
+       - name: SyntaxWarning 歸零閘
+         run: python -W error::SyntaxWarning -c "compile(open('scripts/lumos').read(),'lumos','exec'); import glob; [compile(open(f).read(),f,'exec') for f in ['scripts/test_lumos.py',*sorted(glob.glob('scripts/lumos_tests/*.py'))]]"
+       # 2026-09-12:全套在 CI 單行程跑要 25–30 分鐘,已經撞到 job 上限被砍(8a45751b)。
+       # 推送前掛鉤早就把它切成幾片同時跑,CI 照同一支旗標切——不改測試內容、只改跑法;
+       # 任何一片紅就整步紅,而且把每一片的尾端印出來(不然只看得到「有片紅了」)。
+       # 2026-09-18(Enzo 裁「像這種改動 CI 可以跳過吧,跟程式碼無關」):push 事件先問 lumos 這段推送改到什麼——
+       # 只改到 README/docs/assets 這類文件(pitfalls --json 的 suite=docs)就只跑文件子集(原始碼提到那些路徑的測試);
+       # 碰到程式、skills、workflow 任何一支都跑全套。判不出來(首推、force-push 對不到起點、lumos 出錯)一律全套——
+       # 保守方向是多跑,不是少跑。pull_request 事件沒有 before,也是全套。
+       - name: 這次推送要跑哪個測試範圍
+diff --git a/.lumos/lint-waivers.json b/.lumos/lint-waivers.json
+index 30d3a697d..9f7b45422 100644
+--- a/.lumos/lint-waivers.json
++++ b/.lumos/lint-waivers.json
+@@ -5148,13 +5148,23 @@
+       "key": "ded4c82d2f5385d4",
+       "rule": "C901",
+       "file": "scripts/lumos",
+       "reason": "這支只是改名(原名 _tg_cs_compared,現在 C# 與 Swift 共用),內容與複雜度跟主線上一樣;拆開會動到已過審的誠實層",
+       "by": "enzo",
+       "ts": "2026-12-25T19:24:53+08:00",
+       "origin": "ai",
+       "acked": true,
+       "acked_by": "Enzo Hsieh",
+       "acked_at": "2026-12-26T18:08:27+08:00"
++    },
++    {
++      "key": "3f13db6ad40c184f",
++      "rule": "C901",
++      "file": "scripts/lumos",
++      "reason": "這支函式在主線上就是 14,這次只多一個參數、沒加分支;告警算成新的是因為函式開頭那一行改了",
++      "by": "enzo",
++      "ts": "2026-12-27T17:40:40+08:00",
++      "origin": "ai",
++      "acked": false
+     }
+   ]
+ }
+diff --git a/ARCHITECTURE.md b/ARCHITECTURE.md
+index 406cec44c..f3fbdd734 100644
+--- a/ARCHITECTURE.md
++++ b/ARCHITECTURE.md
+@@ -98,25 +98,25 @@ flowchart LR
+     end
+ 
+     classDef boot fill:#1b3a2a,stroke:#3ddc84,color:#e8fff0
+     classDef upd fill:#2a2440,stroke:#9a7bd6,color:#f0ecff
+     classDef new fill:#3a2a1b,stroke:#dcab3d,color:#fff5e0
+     class BOOT,B1,B2,B3,B4,B5 boot
+     class UPD,U1,U2,U3,U4,U5 upd
+     class NEW,N1,N2,N3,N4 new
+ ```
+ 
+-## 3. CLI 子命令家族 (118 個頂層命令)
++## 3. CLI 子命令家族 (119 個頂層命令)
+ 
+ ```mermaid
+ flowchart TB
+-    ROOT["lumos &lt;cmd&gt;<br/>(python3 標準庫 · 零依賴 · 118 個頂層命令)"]
++    ROOT["lumos &lt;cmd&gt;<br/>(python3 標準庫 · 零依賴 · 119 個頂層命令)"]
+ 
+     ROOT --> READ["讀取 / 導航"]
+     ROOT --> HEALTH["巡檢 / 治理"]
+     ROOT --> WRITE["寫入"]
+     ROOT --> GUARD["合約守衛 (guard*)"]
+     ROOT --> LOOP["對抗審計 loop"]
+     ROOT --> INTEG["完整性 / 影響"]
+     ROOT --> SARIF["社群 linter 橋"]
+     ROOT --> CI["CI 回流觀測"]
+     ROOT --> LIFE["安裝 / 生命週期"]
+@@ -132,21 +132,21 @@ flowchart TB
+     LIFE --> L["install · uninstall · update<br/>bootstrap · init · deinit · teardown"]
+ 
+     classDef root fill:#1b3a2a,stroke:#3ddc84,color:#e8fff0
+     classDef cat fill:#2a3142,stroke:#5a9bd6,color:#e0f0ff
+     classDef leaf fill:#222,stroke:#666,color:#ddd
+     class ROOT root
+     class READ,HEALTH,WRITE,GUARD,LOOP,INTEG,SARIF,CI,LIFE cat
+     class R,H,W,G,LP,I,ST,C,L leaf
+ ```
+ 
+-> `guard`/`anchor`/`canary`/`loop`/`code-loop` 各帶子命令(如 `anchor verify`);上面共 118 個頂層命令,權威清單以 `lumos --help` 為準(**分類小計刻意不寫**:只有總數有機械守衛,寫了沒守的數字就是新漂移面)。
++> `guard`/`anchor`/`canary`/`loop`/`code-loop` 各帶子命令(如 `anchor verify`);上面共 119 個頂層命令,權威清單以 `lumos --help` 為準(**分類小計刻意不寫**:只有總數有機械守衛,寫了沒守的數字就是新漂移面)。
+ 
+ ## 4. 筆記怎麼跟上程式碼:五段接力
+ 
+ **工作進行中,系統在四個時點主動把東西推到你眼前**(前三個只提醒;收工那個會擋一次,同一個會談第二次才放行):
+ 
+ - 一進場:提醒程式碼為主、筆記補脈絡
+ - 改檔之前:「你要改的這個檔會波及哪幾篇」
+ - 派審查員之前:把牽連到的規則和事故自動附上去
+ - 收工時:改了程式卻沒動筆記,擋一次要你補或說明
+ 
+diff --git a/README.en.md b/README.en.md
+index d35c804c5..d1bac81d4 100644
+--- a/README.en.md
++++ b/README.en.md
+@@ -544,34 +544,41 @@ A failed UI flow is retried once; it only counts as failed if both runs fail. Sp
+ 
+ - It only blocks local pushes: CI does not run this check, and skipping the push hooks (`git push --no-verify`) gets past it.
+ - When a push passes by feature, code that other features also use but that is not listed in `shared_paths` can break those other features without the push check noticing.
+ - In a multi-module project, if `app_dirs` leaves out a module, a push that changes that module is blocked and the module is named: add it to `app_dirs` if it ships in the app, or to `non_app_dirs` if it does not. Build files that belong to no module (Gradle files, settings files, version catalogs and dependency lock files in the project root) are blocked and named the same way when they change without being listed: add the file to `app_dirs` if it needs a new acceptance run, or list that exact file in `non_app_dirs` if it cannot affect the app (listing its folder does not count). Still missed: such a build file sitting directly in the repository root and deleted or replaced by a symbolic link in this push, files other than build files that belong to no module, and the push that deletes a whole module; those are still judged as needing no acceptance run, silently.
+ - Screenshot comparison catches layout shifts but not a change of a few characters; write key text into the flow file as "this text must be visible".
+ - `--changed` only knows the code paths and the use cases' flow files listed in the feature map; changed files in the app folders, under `.maestro/` (flows, shared flows, screenshot material) or in the acceptance config and thresholds that match no feature are listed (ordinary docs are not), and the push check asks for a whole-app run when it sees such files. It compares against where the branch left the main line; when you work directly on main, it compares against that branch's remote counterpart, so commits you have not pushed are still seen.
+ - Verified only on one tablet and one lab app.
+ 
+ </details>
+ 
+-## Backend: will an interface change break callers, and is the deployment actually working?
++## Backend: will an interface change break callers, will a database upgrade lose data, and is the deployment actually working?
+ 
+-Two backend problems usually slip past unit tests: an interface document changes and callers already in production break; or a deployment command finishes, every Pod looks healthy, yet no one is processing messages. Lumos has one check for each, and both take effect only when the project turns them on or registers for them.
++Three backend problems usually slip past unit tests: an interface document changes and callers already in production break; a database upgrade is missing or drops data; or a deployment command finishes, every Pod looks healthy, yet no one is processing messages. Lumos has one check for each. The database check is on in new C# projects; the other two take effect only when the project turns them on or registers for them.
+ 
+ <details>
+-<summary>How the two checks decide, how to turn them on, and the C# flow questions</summary>
++<summary>How the three checks decide, how to turn them on, and the C# flow questions</summary>
+ 
+ **Comparing interface documents before a push (`lumos contract-diff`).**
+ 
+ - The project lists the committed OpenAPI 3 documents to compare under `contract_diff` in `.lumos/config.json`, and whether to block or only warn; it is off by default, so projects that do not register are unaffected.
+ - Before a push, the open-source tool oasdiff compares the pushed version with the version at the branch point from the main line: changes that would break existing callers are blocked, doubtful ones only warn; if the comparison cannot finish, or cannot prove it finished, it counts as "not compared" and also blocks.
+ - If oasdiff is missing or too old, the result is "not checked": one line is printed and nothing is blocked. A breaking change you mean to make is let through one finding at a time with `lumos lint-waive`; to skip the comparison just this once, use `LUMOS_SKIP_CONTRACT_DIFF=1 git push`. Both are recorded.
+ - Limits: only committed documents are compared, so code that changed without regenerating the document goes unseen; only OpenAPI 3 is understood, and the first push after a document is upgraded from an older format cannot be compared and needs a one-time skip.
+ 
++**Checking EF Core migrations before a push (`lumos ef-guard`).**
++
++- It builds the pushed version in a temporary worktree and asks EF Core itself two things: did the model change without a migration, and does a new migration drop data, change a type or rename a column. A missing migration blocks the push; each risky operation needs one line saying how the data moves, or why it can go.
++- Renames always need the old and new column confirmed, because EF Core pairs same-shaped columns alphabetically and gives no warning: renaming first and last name together can swap them.
++- New C# projects have it on; existing projects set `ef_guard.gate` in `.lumos/config.json`. If it cannot decide, it blocks. The one-time skip is `LUMOS_SKIP_EF_GUARD=1 git push`, which is recorded.
++- Limits: it does not read the content of hand-written SQL, does not see the production database, and only supports EF Core 8 or later.
++
+ **A deployment must be verified as actually working before the AI wraps up (`lumos deploy-verify`).**
+ 
+ - It only applies in projects that use Lumos, under Claude Code (Codex is not wired up yet). When the AI runs a `kubectl` or `helm` deployment command against a cluster, a pending verification is recorded automatically.
+ - Verification follows the project's `.lumos/deploy-checks.json`: whether the rollout finished, the scaling rules, whether queues have consumers, and whether messages are being processed; it can also declare observations, such as Application Insights request counts and failure rate, or the value of a Prometheus query. There are four results: passed, not working, cannot verify, and too early to tell; unreachable, no permission and no data all count as cannot verify, never as a pass.
+ - Targets that declare a queue or observations are verified in two calls, `start` and `finish`, with an observation period in between during which test messages can be sent.
+ - When the AI is about to wrap up with a deployment still unverified, it is stopped and given a verification command it can copy and run; if verification truly is not possible, `lumos deploy-verify --waive` records the reason. A project can set `deploy_verify.gate` in `.lumos/config.json` to warn only (`warn`) or turn it off (`off`).
+ - Limits: recognizing deployment commands is only a hint, so deployments wrapped in scripts or a Makefile, or commands whose executable sits in a variable, are not recorded; only Deployments are verified, not other workloads such as StatefulSets; it only judges whether the service is working, not whether business results are right, and not latency.
+ 
+ **C# questions for message handling, compensation and retries.** When a C# change touches message consumers, multi-step compensation flows (sagas and the like) or retry settings for outgoing calls and messages, the questions the AI must answer one by one before a push gain four matching ones: a redelivered message takes effect only once, every step that fails is compensated correctly, rerunning compensation gives the same result, and a request the other side may already have completed is not done again. For these four, an answer of "handled" accepts only a test as evidence (`test:<name>`); pointing at a line of code does not count. Changes that touch ledger writes (posting, reversals, balances) or reconciliation code likewise gain two more questions that need a property-based test, again with test-only evidence. The questions and recommended practices are in `skills/csharp-idioms/SKILL.md`.
+ 
+diff --git a/README.md b/README.md
+index 842c06cdb..1714eae5d 100644
+--- a/README.md
++++ b/README.md
+@@ -216,28 +216,29 @@ Lumos 會把條件分成「你說的」和「AI 自己補的」，在動工前
+ 目前支援 Kotlin（Android）、C#（.NET、xUnit）和 Swift（iOS、Xcode），推送前會多花一些跑測試的時間。做法參考 Google 的 [Practical Mutation Testing at Scale](https://arxiv.org/abs/2102.11378)。詳見 [計劃筆記](docs/lumos-toolchain-knowledge/Projects/改動選擇點都要有需求守住_計劃.md)，C# 的設定見 [csharp-idioms](skills/csharp-idioms/SKILL.md)，Swift 的設定見 [Swift 選擇點](skills/swift-idioms/choice-points.md)。
+ 
+ ### Android：在實機上驗效能、記憶體和畫面
+ 
+ App 改完，Lumos 可以在真的手機或平板上確認有沒有變慢、記憶體有沒有吃了不還。發現問題就一層層往下查，先看有沒有異常，再找卡在哪、哪一行、誰佔著記憶體，每一步都寫成可以重跑的紀錄。讀效能紀錄那一步直接照 Google 官方的 [android-profiler skill](https://github.com/android/skills) 來做。
+ 
+ 另外有一套端到端驗收：開發時只跑你正在改的功能，推送前要有這一版的驗收紀錄。內容包括用 Maestro 實際點一遍、截圖跟基準圖比對、效能和記憶體檢查。
+ 
+ 詳見 [lumos-android-evidence](skills/lumos-android-evidence/SKILL.md) 和 [Android 端到端驗收](docs/lumos-toolchain-knowledge/Projects/Android端到端驗收_計劃.md)。
+ 
+-### 後端：介面相容和部署後的狀態
++### 後端：介面相容、資料庫升級和部署後的狀態
+ 
+-這兩件事單元測試通常看不出來：
++這三件事單元測試通常看不出來：
+ 
+ - **介面改了，舊的呼叫端會不會壞**：`lumos contract-diff` 在推送前比對 OpenAPI 文件，會弄壞既有呼叫端的改動先擋下。
++- **資料庫升級會不會弄丟資料**：`lumos ef-guard` 在推送前查 EF Core 的升級檔。忘了產、會刪資料、改了欄位名，都要處理好或寫清楚才推得出去。
+ - **部署完是不是真的在工作**：`lumos deploy-verify` 在部署後確認服務真的有在處理請求或訊息，而不是只看 Pod 有沒有起來。
+ 
+-兩項都要專案自己開。設定見 [指令參考](docs/指令參考.md)。
++新開的 C# 專案預設開著資料庫升級那一項，其他要自己開。設定見 [指令參考](docs/指令參考.md)。
+ 
+ ### 防止筆記過期
+ 
+ 筆記寫了沒人維護，比沒寫還糟，AI 讀到舊內容會被誤導。所以 Lumos 在三個時間點檢查：
+ 
+ - **寫筆記時**：只寫程式碼看不出的東西。像「目前還沒有退款頁面」這種很快會過期的句子，會提醒改寫成「退款頁面出現時回來檢查」。
+ - **提交時**：改了程式卻沒動筆記，提交會被擋下。
+ - **推送前**：找出還在提已經改名或刪掉的東西、連結斷掉的筆記；程式和筆記都改了的話，請 AI 對照這次改動重讀整篇。
+ 
+ <p align="center"><a href="assets/drift-guard-zh.svg"><img src="assets/drift-guard-zh.svg" alt="三階段維護筆記：寫入時保存決策與限制，提交時檢查筆記是否同步維護，推送前找出過期引用與待確認內容" width="760"></a></p>
+diff --git a/configs/new-project/ci/csharp.yml b/configs/new-project/ci/csharp.yml
+index 4c63d18b7..5488a7b42 100644
+--- a/configs/new-project/ci/csharp.yml
++++ b/configs/new-project/ci/csharp.yml
+@@ -11,10 +11,13 @@
+           if [ -z "$(git ls-files "$@")" ]; then
+             echo "::warning::還沒有 C# 方案檔,這次沒有建置、沒有跑測試"
+             exit 0
+           fi
+           git ls-files -z "$@" | while IFS= read -r -d '' f; do
+             # 先建置:沒有測試套件的專案,dotnet test 只還原、不編譯,語法錯也會過。
+             # </dev/null:迴圈的清單走標準輸入,不擋著會被工具讀走,後面的專案就沒跑到
+             dotnet build "$f" </dev/null || exit 1
+             dotnet test "$f" </dev/null || exit 1
+           done
++      - name: 資料庫升級守衛(EF Core 升級檔)
++        if: ${{ !cancelled() }}
++        run: python scripts/lumos ef-guard --diff "$FROM..$GITHUB_SHA" --push-remote origin --pushed-ref "$GITHUB_REF"
+diff --git a/docs/.ledger/canary/20261227T065502372779Z-476ba4e0.jsonl b/docs/.ledger/canary/20261227T065502372779Z-476ba4e0.jsonl
+new file mode 100644
+index 000000000..8180daa92
+--- /dev/null
++++ b/docs/.ledger/canary/20261227T065502372779Z-476ba4e0.jsonl
+@@ -0,0 +1,10 @@
++{"ts": "2026-12-27T14:55:02+08:00", "kind": "spec-gate", "token": "SPEC-2f450fb2", "loop": "資料庫升級守衛", "plan": "Projects/資料庫升級守衛_計劃.md", "plan_risk": "high", "door_rule": 18, "clause_sha": "c2437e9514fd25dfa4d853ec03bcb70dcab8b56c42408abd2f28879ec7598992", "tests": ["t_efg_bundle_shipped_and_pinned", "t_efg_data_loss_needs_reason", "t_efg_docs", "t_efg_fake_result_rejected", "t_efg_gate_wired", "t_efg_new_project_row", "t_efg_no_self_relax", "t_efg_pending_only_new_blocks", "t_efg_quiet_when_not_needed", "t_efg_raw_sql_reminds", "t_efg_real_exam", "t_efg_reason_checked_at_push", "t_efg_rename_needs_mapping", "t_efg_startup_choice", "t_efg_timeout_blocks", "t_efg_undecided_blocks", "t_efg_widen_only_exempt"], "n_clauses": 17, "n_red": 0, "n_keeps": 0, "n_manual": 0, "manual_only": false, "small_change_rule": null, "inputs_sha": "576a393171be2305e44f651c3c5838f941f7996feec2c25ea6c5ea4e89617632", "signals": ["關鍵字「migration」(第 55 行,不可逆)", "關鍵字「migration」(第 62 行,不可逆)", "關鍵字「Migration」(第 154 行,不可逆)", "關鍵字「migration」(第 155 行,不可逆)", "關鍵字「migration」(第 158 行,不可逆)"]}
++{"ts": "2026-12-27T14:58:53+08:00", "kind": "spec-gate", "token": "SPEC-466d0278", "loop": "資料庫升級守衛", "plan": "Projects/資料庫升級守衛_計劃.md", "plan_risk": "high", "door_rule": 18, "clause_sha": "66cd788eed086a363b869fc08947e25647639034378422595544fbae83528e87", "tests": ["t_efg_bundle_shipped_and_pinned", "t_efg_data_loss_needs_reason", "t_efg_docs", "t_efg_fake_result_rejected", "t_efg_gate_wired", "t_efg_new_project_row", "t_efg_no_self_relax", "t_efg_pending_only_new_blocks", "t_efg_quiet_when_not_needed", "t_efg_raw_sql_reminds", "t_efg_real_exam", "t_efg_reason_checked_at_push", "t_efg_rename_needs_mapping", "t_efg_startup_choice", "t_efg_timeout_blocks", "t_efg_undecided_blocks", "t_efg_widen_only_exempt"], "n_clauses": 17, "n_red": 0, "n_keeps": 0, "n_manual": 0, "manual_only": false, "small_change_rule": null, "inputs_sha": "576a393171be2305e44f651c3c5838f941f7996feec2c25ea6c5ea4e89617632", "signals": ["關鍵字「migration」(第 56 行,不可逆)", "關鍵字「migration」(第 63 行,不可逆)", "關鍵字「Migration」(第 161 行,不可逆)", "關鍵字「migration」(第 162 行,不可逆)", "關鍵字「migration」(第 165 行,不可逆)"]}
++{"ts": "2026-12-27T15:07:18+08:00", "kind": "spec-gate", "token": "SPEC-b9f3b2f5", "loop": "資料庫升級守衛", "plan": "Projects/資料庫升級守衛_計劃.md", "plan_risk": "high", "door_rule": 18, "clause_sha": "dc48d458a87a118c16cfe4591b7c764f83c1b70d469821957b6fc7de8a789060", "tests": ["t_efg_bundle_shipped_and_pinned", "t_efg_data_loss_needs_reason", "t_efg_docs", "t_efg_every_file_accounted", "t_efg_fake_result_rejected", "t_efg_framework_and_args", "t_efg_gate_wired", "t_efg_new_project_row", "t_efg_no_leftovers", "t_efg_no_self_relax", "t_efg_pending_only_new_blocks", "t_efg_quiet_when_not_needed", "t_efg_raw_sql_reminds", "t_efg_real_exam", "t_efg_reason_checked_at_push", "t_efg_reformat_history_quiet", "t_efg_rename_needs_mapping", "t_efg_snapshot_without_migration", "t_efg_startup_choice", "t_efg_timeout_blocks", "t_efg_undecided_blocks", "t_efg_waive_rewrite_and_ack", "t_efg_whole_branch_each_push", "t_efg_widen_only_exempt"], "n_clauses": 24, "n_red": 0, "n_keeps": 0, "n_manual": 0, "manual_only": false, "small_change_rule": null, "inputs_sha": "576a393171be2305e44f651c3c5838f941f7996feec2c25ea6c5ea4e89617632", "signals": ["關鍵字「migration」(第 56 行,不可逆)", "關鍵字「migration」(第 63 行,不可逆)", "關鍵字「Migration」(第 85 行,不可逆)", "關鍵字「migration」(第 150 行,不可逆)", "關鍵字「Migration」(第 197 行,不可逆)", "關鍵字「migration」(第 198 行,不可逆)", "關鍵字「migration」(第 201 行,不可逆)", "關鍵字「migration」(第 204 行,不可逆)"]}
++{"ts": "2026-12-27T15:10:05+08:00", "kind": "spec-gate", "token": "SPEC-9024dca1", "loop": "資料庫升級守衛", "plan": "Projects/資料庫升級守衛_計劃.md", "plan_risk": "high", "door_rule": 18, "clause_sha": "618d0e820582a2895f25e4c8e762baf022599db60fa223a3fa908fe14b348b97", "tests": ["t_efg_bundle_shipped_and_pinned", "t_efg_data_loss_needs_reason", "t_efg_docs", "t_efg_every_file_accounted", "t_efg_fake_result_rejected", "t_efg_framework_and_args", "t_efg_gate_wired", "t_efg_new_project_row", "t_efg_no_leftovers", "t_efg_no_self_relax", "t_efg_pending_only_new_blocks", "t_efg_quiet_when_not_needed", "t_efg_raw_sql_reminds", "t_efg_real_exam", "t_efg_reason_checked_at_push", "t_efg_reformat_history_quiet", "t_efg_rename_needs_mapping", "t_efg_snapshot_without_migration", "t_efg_startup_choice", "t_efg_timeout_blocks", "t_efg_undecided_blocks", "t_efg_waive_rewrite_and_ack", "t_efg_whole_branch_each_push", "t_efg_widen_only_exempt"], "n_clauses": 24, "n_red": 0, "n_keeps": 0, "n_manual": 0, "manual_only": false, "small_change_rule": null, "inputs_sha": "576a393171be2305e44f651c3c5838f941f7996feec2c25ea6c5ea4e89617632", "signals": ["關鍵字「migration」(第 56 行,不可逆)", "關鍵字「migration」(第 63 行,不可逆)", "關鍵字「Migration」(第 85 行,不可逆)", "關鍵字「migration」(第 151 行,不可逆)", "關鍵字「Migration」(第 198 行,不可逆)", "關鍵字「migration」(第 199 行,不可逆)", "關鍵字「migration」(第 202 行,不可逆)", "關鍵字「migration」(第 205 行,不可逆)"]}
++{"ts": "2026-12-27T15:10:30+08:00", "kind": "none", "auditor": "正確性-sonnet", "token": "CANARY-434471ec", "note": "", "loop": "ef-upgrade-guard", "round": "r1", "severity": "major", "findings": 9, "result_sha256": "f9ad9e7b5831d16341a8b3b1d55caa5b28cfe18d934576a43db0b00103fbbef2", "reviewed_sha256": "69d5a45b51bb365576e30ae9cb55d020d12adec92c25a05db0bf815065c891e7", "spec_path": "docs/lumos-toolchain-knowledge/Projects/資料庫升級守衛_計劃.md", "scope_lines": 182, "tier": "high", "orchestrator": "claude", "reported": 9, "report_path": "governance/review-reports/ef-upgrade-guard/r1-正確性-sonnet.md", "report_sha256": "d699f622a670f6e630b87ef0df2fd8daf6b1286cbeb5ba62f09996cfe6ee4db2", "snapshot_path": "governance/review-reports/ef-upgrade-guard/r1-snapshot.md", "snapshot_sha256": "69d5a45b51bb365576e30ae9cb55d020d12adec92c25a05db0bf815065c891e7"}
++{"ts": "2026-12-27T15:10:35+08:00", "kind": "none", "auditor": "邊界-sonnet", "token": "CANARY-ac98f6a0", "note": "", "loop": "ef-upgrade-guard", "round": "r1", "severity": "major", "findings": 12, "result_sha256": "f9ad9e7b5831d16341a8b3b1d55caa5b28cfe18d934576a43db0b00103fbbef2", "reviewed_sha256": "69d5a45b51bb365576e30ae9cb55d020d12adec92c25a05db0bf815065c891e7", "spec_path": "docs/lumos-toolchain-knowledge/Projects/資料庫升級守衛_計劃.md", "scope_lines": 182, "tier": "high", "orchestrator": "claude", "reported": 12, "report_path": "governance/review-reports/ef-upgrade-guard/r1-邊界-sonnet.md", "report_sha256": "b2d2a80ad946d86281264a77314ed5ef9d460b225b46fc1a1981b7626ea2a4c9", "snapshot_path": "governance/review-reports/ef-upgrade-guard/r1-snapshot.md", "snapshot_sha256": "69d5a45b51bb365576e30ae9cb55d020d12adec92c25a05db0bf815065c891e7"}
++{"ts": "2026-12-27T15:10:39+08:00", "kind": "none", "auditor": "資源-sonnet", "token": "CANARY-7420f74a", "note": "", "loop": "ef-upgrade-guard", "round": "r1", "severity": "major", "findings": 8, "result_sha256": "f9ad9e7b5831d16341a8b3b1d55caa5b28cfe18d934576a43db0b00103fbbef2", "reviewed_sha256": "69d5a45b51bb365576e30ae9cb55d020d12adec92c25a05db0bf815065c891e7", "spec_path": "docs/lumos-toolchain-knowledge/Projects/資料庫升級守衛_計劃.md", "scope_lines": 182, "tier": "high", "orchestrator": "claude", "reported": 8, "report_path": "governance/review-reports/ef-upgrade-guard/r1-資源-sonnet.md", "report_sha256": "4881bdade1560394410ceeb3dccd1c89c7b8fd531ebbd31d6805c28c2e244d18", "snapshot_path": "governance/review-reports/ef-upgrade-guard/r1-snapshot.md", "snapshot_sha256": "69d5a45b51bb365576e30ae9cb55d020d12adec92c25a05db0bf815065c891e7"}
++{"ts": "2026-12-27T15:10:42+08:00", "kind": "none", "auditor": "回滾-sonnet", "token": "CANARY-0a411c2c", "note": "", "loop": "ef-upgrade-guard", "round": "r1", "severity": "major", "findings": 9, "result_sha256": "f9ad9e7b5831d16341a8b3b1d55caa5b28cfe18d934576a43db0b00103fbbef2", "reviewed_sha256": "69d5a45b51bb365576e30ae9cb55d020d12adec92c25a05db0bf815065c891e7", "spec_path": "docs/lumos-toolchain-knowledge/Projects/資料庫升級守衛_計劃.md", "scope_lines": 182, "tier": "high", "orchestrator": "claude", "reported": 9, "report_path": "governance/review-reports/ef-upgrade-guard/r1-回滾-sonnet.md", "report_sha256": "a3021bfb3558975c936f18081e3516f3421897cf0cbeab6341ab5072343ba94a", "snapshot_path": "governance/review-reports/ef-upgrade-guard/r1-snapshot.md", "snapshot_sha256": "69d5a45b51bb365576e30ae9cb55d020d12adec92c25a05db0bf815065c891e7"}
++{"ts": "2026-12-27T15:10:45+08:00", "kind": "none", "auditor": "架構對齊-sonnet", "token": "CANARY-28e8d46b", "note": "", "loop": "ef-upgrade-guard", "round": "r1", "severity": "minor", "findings": 4, "result_sha256": "f9ad9e7b5831d16341a8b3b1d55caa5b28cfe18d934576a43db0b00103fbbef2", "reviewed_sha256": "69d5a45b51bb365576e30ae9cb55d020d12adec92c25a05db0bf815065c891e7", "spec_path": "docs/lumos-toolchain-knowledge/Projects/資料庫升級守衛_計劃.md", "scope_lines": 182, "tier": "high", "orchestrator": "claude", "reported": 4, "report_path": "governance/review-reports/ef-upgrade-guard/r1-架構對齊-sonnet.md", "report_sha256": "8ef7031c10c5d73c3c0283fc8abed02b96af5e98a50625c9b46f67fc25c24e04", "snapshot_path": "governance/review-reports/ef-upgrade-guard/r1-snapshot.md", "snapshot_sha256": "69d5a45b51bb365576e30ae9cb55d020d12adec92c25a05db0bf815065c891e7"}
++{"ts": "2026-12-27T15:10:48+08:00", "kind": "none", "auditor": "整合-sonnet", "token": "CANARY-8203303c", "note": "", "loop": "ef-upgrade-guard", "round": "r1", "severity": "blocker", "findings": 11, "result_sha256": "f9ad9e7b5831d16341a8b3b1d55caa5b28cfe18d934576a43db0b00103fbbef2", "reviewed_sha256": "69d5a45b51bb365576e30ae9cb55d020d12adec92c25a05db0bf815065c891e7", "spec_path": "docs/lumos-toolchain-knowledge/Projects/資料庫升級守衛_計劃.md", "scope_lines": 182, "tier": "high", "orchestrator": "claude", "findings_set": ["i1", "i2", "i3", "i4", "i5", "i6", "i7", "i8", "i9", "i10", "i11", "c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9", "b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8", "b9", "b10", "b11", "b12", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "k9", "a1", "a2", "a3", "a4"], "folded_set": ["i1", "i2", "i3", "i4", "i5", "i6", "i7", "i8", "i9", "i10", "i11", "c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9", "b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8", "b9", "b10", "b11", "b12", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "k9", "a1", "a2", "a3", "a4"], "accepted_set": [], "refuted_set": [], "finding_kinds": {"i1": "spec", "i2": "spec", "i3": "spec", "i4": "spec", "i5": "spec", "i6": "spec", "i7": "spec", "i8": "spec", "i9": "spec", "i10": "spec", "i11": "spec", "c1": "spec", "c2": "spec", "c3": "spec", "c4": "spec", "c5": "spec", "c6": "spec", "c7": "spec", "c8": "spec", "c9": "spec", "b1": "spec", "b2": "spec", "b3": "spec", "b4": "spec", "b5": "spec", "b6": "spec", "b7": "spec", "b8": "spec", "b9": "spec", "b10": "spec", "b11": "spec", "b12": "spec", "r1": "spec", "r2": "spec", "r3": "spec", "r4": "spec", "r5": "spec", "r6": "spec", "r7": "spec", "r8": "spec", "k1": "spec", "k2": "spec", "k3": "spec", "k4": "spec", "k5": "spec", "k6": "spec", "k7": "spec", "k8": "spec", "k9": "spec", "a1": "spec", "a2": "spec", "a3": "spec", "a4": "spec"}, "reported": 11, "quote_rule": "legacy", "report_path": "governance/review-reports/ef-upgrade-guard/r1-整合-sonnet.md", "report_sha256": "212299eee185f9480c5f2ad1de7afe32bdf34021e6798e971b1879c3b24db677", "snapshot_path": "governance/review-reports/ef-upgrade-guard/r1-snapshot.md", "snapshot_sha256": "69d5a45b51bb365576e30ae9cb55d020d12adec92c25a05db0bf815065c891e7", "intake_path": "governance/review-reports/ef-upgrade-guard/r1-intake.md", "intake_sha256": "a00574bf4dea819cee29ead2008bf60081511b6a6a19b88b6b857f2a1c2f34a7"}
+diff --git a/docs/.ledger/governance/20261227T065342192400Z-1145b2bb.jsonl b/docs/.ledger/governance/20261227T065342192400Z-1145b2bb.jsonl
+new file mode 100644
+index 000000000..4f13221f5
+--- /dev/null
++++ b/docs/.ledger/governance/20261227T065342192400Z-1145b2bb.jsonl
+@@ -0,0 +1,6 @@
++{"ts": "2026-12-27T14:53:42+08:00", "commit": "5574b7e", "gate": "spec-gate", "kind": "scope-missing", "hard": true, "nodes": ["Projects/資料庫升級守衛_計劃.md"], "note": "Projects/資料庫升級守衛_計劃.md:範圍項 1 沒有條款回指、也沒寫 [noclause:理由]:「新模組 (新增):挑啟動專案、寫讀取器專案、判哪些要說明、組訊息。新範本 (新增」", "detail": "Projects/資料庫升級守衛_計劃.md:範圍項 1 沒有條款回指、也沒寫 [noclause:理由]:「新模組 (新增):挑啟動專案、寫讀取器專案、判哪些要說明、組訊息。新範本 (新增」", "head_sha": "5574b7ebea709d01f7401649c62d277d90f1d9af", "plan": "Projects/資料庫升級守衛_計劃.md", "fp": "410b771a9bfdff9012e69ec772dd36138e06f2f0f3369f57004c7111bfdccb10"}
++{"ts": "2026-12-27T14:55:02+08:00", "commit": "5574b7e", "gate": "spec-gate", "kind": "spec-gate-record", "hard": false, "nodes": ["Projects/資料庫升級守衛_計劃.md"], "note": "規格閘留痕 SPEC-2f450fb2", "detail": "規格閘留痕 SPEC-2f450fb2", "ref": "EnzoHsieh-Android/ef-upgrade-guard", "head_sha": "5574b7ebea709d01f7401649c62d277d90f1d9af", "token": "SPEC-2f450fb2", "loop": "資料庫升級守衛", "plan": "Projects/資料庫升級守衛_計劃.md", "plan_risk": "high", "door_rule": 18, "clause_sha": "c2437e9514fd25dfa4d853ec03bcb70dcab8b56c42408abd2f28879ec7598992", "tests": ["t_efg_bundle_shipped_and_pinned", "t_efg_data_loss_needs_reason", "t_efg_docs", "t_efg_fake_result_rejected", "t_efg_gate_wired", "t_efg_new_project_row", "t_efg_no_self_relax", "t_efg_pending_only_new_blocks", "t_efg_quiet_when_not_needed", "t_efg_raw_sql_reminds", "t_efg_real_exam", "t_efg_reason_checked_at_push", "t_efg_rename_needs_mapping", "t_efg_startup_choice", "t_efg_timeout_blocks", "t_efg_undecided_blocks", "t_efg_widen_only_exempt"], "n_clauses": 17, "n_red": 0, "n_keeps": 0, "n_manual": 0, "manual_only": false, "small_change_rule": null, "inputs_sha": "576a393171be2305e44f651c3c5838f941f7996feec2c25ea6c5ea4e89617632", "signals": ["關鍵字「migration」(第 55 行,不可逆)", "關鍵字「migration」(第 62 行,不可逆)", "關鍵字「Migration」(第 154 行,不可逆)", "關鍵字「migration」(第 155 行,不可逆)", "關鍵字「migration」(第 158 行,不可逆)"]}
++{"ts": "2026-12-27T14:58:53+08:00", "commit": "5574b7e", "gate": "spec-gate", "kind": "spec-gate-record", "hard": false, "nodes": ["Projects/資料庫升級守衛_計劃.md"], "note": "規格閘留痕 SPEC-466d0278", "detail": "規格閘留痕 SPEC-466d0278", "ref": "EnzoHsieh-Android/ef-upgrade-guard", "head_sha": "5574b7ebea709d01f7401649c62d277d90f1d9af", "token": "SPEC-466d0278", "loop": "資料庫升級守衛", "plan": "Projects/資料庫升級守衛_計劃.md", "plan_risk": "high", "door_rule": 18, "clause_sha": "66cd788eed086a363b869fc08947e25647639034378422595544fbae83528e87", "tests": ["t_efg_bundle_shipped_and_pinned", "t_efg_data_loss_needs_reason", "t_efg_docs", "t_efg_fake_result_rejected", "t_efg_gate_wired", "t_efg_new_project_row", "t_efg_no_self_relax", "t_efg_pending_only_new_blocks", "t_efg_quiet_when_not_needed", "t_efg_raw_sql_reminds", "t_efg_real_exam", "t_efg_reason_checked_at_push", "t_efg_rename_needs_mapping", "t_efg_startup_choice", "t_efg_timeout_blocks", "t_efg_undecided_blocks", "t_efg_widen_only_exempt"], "n_clauses": 17, "n_red": 0, "n_keeps": 0, "n_manual": 0, "manual_only": false, "small_change_rule": null, "inputs_sha": "576a393171be2305e44f651c3c5838f941f7996feec2c25ea6c5ea4e89617632", "signals": ["關鍵字「migration」(第 56 行,不可逆)", "關鍵字「migration」(第 63 行,不可逆)", "關鍵字「Migration」(第 161 行,不可逆)", "關鍵字「migration」(第 162 行,不可逆)", "關鍵字「migration」(第 165 行,不可逆)"]}
++{"ts": "2026-12-27T15:07:18+08:00", "commit": "5574b7e", "gate": "spec-gate", "kind": "spec-gate-record", "hard": false, "nodes": ["Projects/資料庫升級守衛_計劃.md"], "note": "規格閘留痕 SPEC-b9f3b2f5", "detail": "規格閘留痕 SPEC-b9f3b2f5", "ref": "EnzoHsieh-Android/ef-upgrade-guard", "head_sha": "5574b7ebea709d01f7401649c62d277d90f1d9af", "token": "SPEC-b9f3b2f5", "loop": "資料庫升級守衛", "plan": "Projects/資料庫升級守衛_計劃.md", "plan_risk": "high", "door_rule": 18, "clause_sha": "dc48d458a87a118c16cfe4591b7c764f83c1b70d469821957b6fc7de8a789060", "tests": ["t_efg_bundle_shipped_and_pinned", "t_efg_data_loss_needs_reason", "t_efg_docs", "t_efg_every_file_accounted", "t_efg_fake_result_rejected", "t_efg_framework_and_args", "t_efg_gate_wired", "t_efg_new_project_row", "t_efg_no_leftovers", "t_efg_no_self_relax", "t_efg_pending_only_new_blocks", "t_efg_quiet_when_not_needed", "t_efg_raw_sql_reminds", "t_efg_real_exam", "t_efg_reason_checked_at_push", "t_efg_reformat_history_quiet", "t_efg_rename_needs_mapping", "t_efg_snapshot_without_migration", "t_efg_startup_choice", "t_efg_timeout_blocks", "t_efg_undecided_blocks", "t_efg_waive_rewrite_and_ack", "t_efg_whole_branch_each_push", "t_efg_widen_only_exempt"], "n_clauses": 24, "n_red": 0, "n_keeps": 0, "n_manual": 0, "manual_only": false, "small_change_rule": null, "inputs_sha": "576a393171be2305e44f651c3c5838f941f7996feec2c25ea6c5ea4e89617632", "signals": ["關鍵字「migration」(第 56 行,不可逆)", "關鍵字「migration」(第 63 行,不可逆)", "關鍵字「Migration」(第 85 行,不可逆)", "關鍵字「migration」(第 150 行,不可逆)", "關鍵字「Migration」(第 197 行,不可逆)", "關鍵字「migration」(第 198 行,不可逆)", "關鍵字「migration」(第 201 行,不可逆)", "關鍵字「migration」(第 204 行,不可逆)"]}
++{"ts": "2026-12-27T15:10:05+08:00", "commit": "5574b7e", "gate": "spec-gate", "kind": "spec-gate-record", "hard": false, "nodes": ["Projects/資料庫升級守衛_計劃.md"], "note": "規格閘留痕 SPEC-9024dca1", "detail": "規格閘留痕 SPEC-9024dca1", "ref": "EnzoHsieh-Android/ef-upgrade-guard", "head_sha": "5574b7ebea709d01f7401649c62d277d90f1d9af", "token": "SPEC-9024dca1", "loop": "資料庫升級守衛", "plan": "Projects/資料庫升級守衛_計劃.md", "plan_risk": "high", "door_rule": 18, "clause_sha": "618d0e820582a2895f25e4c8e762baf022599db60fa223a3fa908fe14b348b97", "tests": ["t_efg_bundle_shipped_and_pinned", "t_efg_data_loss_needs_reason", "t_efg_docs", "t_efg_every_file_accounted", "t_efg_fake_result_rejected", "t_efg_framework_and_args", "t_efg_gate_wired", "t_efg_new_project_row", "t_efg_no_leftovers", "t_efg_no_self_relax", "t_efg_pending_only_new_blocks", "t_efg_quiet_when_not_needed", "t_efg_raw_sql_reminds", "t_efg_real_exam", "t_efg_reason_checked_at_push", "t_efg_reformat_history_quiet", "t_efg_rename_needs_mapping", "t_efg_snapshot_without_migration", "t_efg_startup_choice", "t_efg_timeout_blocks", "t_efg_undecided_blocks", "t_efg_waive_rewrite_and_ack", "t_efg_whole_branch_each_push", "t_efg_widen_only_exempt"], "n_clauses": 24, "n_red": 0, "n_keeps": 0, "n_manual": 0, "manual_only": false, "small_change_rule": null, "inputs_sha": "576a393171be2305e44f651c3c5838f941f7996feec2c25ea6c5ea4e89617632", "signals": ["關鍵字「migration」(第 56 行,不可逆)", "關鍵字「migration」(第 63 行,不可逆)", "關鍵字「Migration」(第 85 行,不可逆)", "關鍵字「migration」(第 151 行,不可逆)", "關鍵字「Migration」(第 198 行,不可逆)", "關鍵字「migration」(第 199 行,不可逆)", "關鍵字「migration」(第 202 行,不可逆)", "關鍵字「migration」(第 205 行,不可逆)"]}
++{"ts": "2026-12-27T15:10:54+08:00", "commit": "5574b7ebe", "gate": "design-loop", "kind": "converged", "hard": false, "nodes": ["ef-upgrade-guard"], "note": "disposal gate PASS"}
+diff --git a/docs/.ledger/governance/20261227T094040109589Z-5afbcfe1.jsonl b/docs/.ledger/governance/20261227T094040109589Z-5afbcfe1.jsonl
+new file mode 100644
+index 000000000..182840b69
+--- /dev/null
++++ b/docs/.ledger/governance/20261227T094040109589Z-5afbcfe1.jsonl
+@@ -0,0 +1 @@
++{"ts": "2026-12-27T17:40:40+08:00", "commit": "a356921", "gate": "lint-new", "kind": "waived", "hard": false, "nodes": [], "note": "這支函式在主線上就是 14,這次只多一個參數、沒加分支;告警算成新的是因為函式開頭那一行改了", "detail": "這支函式在主線上就是 14,這次只多一個參數、沒加分支;告警算成新的是因為函式開頭那一行改了", "head_sha": "a356921d12c49ce1c4f9cd389f5d9e6fb91d764f", "origin": "ai"}
+diff --git a/docs/.ledger/governance/20261227T094140975448Z-a804a75a.jsonl b/docs/.ledger/governance/20261227T094140975448Z-a804a75a.jsonl
+new file mode 100644
+index 000000000..df5313dd0
+--- /dev/null
++++ b/docs/.ledger/governance/20261227T094140975448Z-a804a75a.jsonl
+@@ -0,0 +1 @@
++{"ts": "2026-12-27T17:40:51+08:00", "commit": "58c8699", "gate": "code-loop", "kind": "dispositions", "hard": false, "nodes": [], "detail": "表態 6 題", "branch": "EnzoHsieh-Android/ef-upgrade-guard", "head_sha": "58c8699efc43dbba9a05e77beb32f778b3a1fbf5", "dispositions": {"py-eventloop": {"status": "na", "question": "事件迴圈:async def 裡有沒有同步阻塞(time.sleep/requests/同步 open 讀寫/subprocess.run/大 JSON 解析/CPU 重活)?該換 asyncio.sleep、非同步 client,或用 asyncio.to_thread 丟出去?有沒有「while True + sleep」輪詢該改成等事件或佇列?", "evidence": "", "reason": "這次改的都是一次性的命令列檢查與推送掛鉤,整份沒有非同步函式,也沒有輪詢迴圈", "issue": ""}, "py-parallel": {"status": "na", "question": "並行與上限:互不依賴的 await 有沒有 asyncio.gather/TaskGroup 並行?gather 的集合有沒有上限(無界並行會打爆下游連線池或對方的速率限制,該用 Semaphore 有界)?create_task 的回傳值有沒有存起來並接住例外(沒存=可能被回收、例外無聲蒸發)?", "evidence": "", "reason": "沒有用到非同步或並行;兩版的建置刻意依序做,免得同時兩個建置把機器撐爆", "issue": ""}, "py-external": {"status": "satisfied", "question": "外呼與重試:每個 HTTP/WebSocket/DB 外呼有沒有逾時(requests 預設不逾時=對方掛了你永遠卡住)?重試有沒有退避與上限,而且不會對不可逆操作(下單/付款/寄信)盲目重送?session/client/連線有沒有重用而不是每次新建?斷線重連後本地狀態有沒有重新對齊?", "evidence": "test:t_efg_timeout_blocks", "reason": "唯一的外部程式是 dotnet,整次推送共用一個時間上限,逾時就整組收掉並判不出;不自動重試", "issue": ""}, "py-memory": {"status": "satisfied", "question": "記憶體與資料量:大檔/大回應/大查詢有沒有一次讀進記憶體(read()/readlines()/json.load 大檔/fetchall()/read_csv 不分塊)而不是逐行、分塊或 generator?長活的 dict/list/cache 有沒有上限(lru_cache(maxsize=None)、以請求或時間為鍵的快取只增不減)?迴圈裡有沒有逐筆查 DB 或逐筆打 API(N+1)?", "evidence": "scripts/ef_guard.py:256", "reason": "結果檔、單支原始檔、畫面輸出都有大小上限,超過就判不出,不會整包讀進來", "issue": ""}, "py-hotpath": {"status": "na", "question": "熱路徑:這段會跑大量資料或高頻迴圈嗎?pandas 有沒有 iterrows/itertuples/apply(axis=1)/迴圈裡 concat(該向量化,或先收成 list 最後一次建 DataFrame)?索引式迴圈 range(len(x)) 該不該改成直接迭代或向量運算?list 當佇列 pop(0)、在 list 裡做成員查找,該不該換 deque/set?迴圈裡有沒有重複做不變的工作(每圈重新解析設定、重建物件)?", "evidence": "", "reason": "一次推送只跑一次,資料量是一個專案的升級檔清單,沒有高頻迴圈或表格運算", "issue": ""}, "py-extcode": {"status": "na", "question": "外部回應碼:這次改動拿外部系統(金流、第三方 API)回來的代碼做判斷。每個碼在官方文件裡的原文意思寫在哪篇筆記?FACT 行要帶 [來源:外部],官方網址寫在 [查:] 欄(不要寫進來源標記)。沒有就先寫一篇,最好寫進改到那支檔的家;特別確認『流程結束』這類碼是不是真的等於業務成功。", "auto": true, "reason": "未觸發:^(?=.{0,2000}$).*?(?:(?<![A-Za-z0-9_])[A-Za-z0-9_]{0,30}(?:resp|result|ret|return|err|error)_?code|(?<![A-Za-z0-9_.])(?:resp|res|result|response)\\.code)(?![A-Za-z0-9_])\\s*(?:===?|!==?)\\s*\\d{3,6}(?![\\d.]), ^(?=.{0,2000}$)(?=.*?(?<![A-Za-z0-9_])(?:code|status|result|[A-Za-z0-9_]{0,30}(?:resp|result|ret|return|err|error|status|response)_?code|[A-Za-z0-9_]{0,30}status)(?![A-Za-z0-9_])).*?(?:(?:===?|!==?)\\s*[\\\"']\\d{3,6}[\\\"']|[\\\"']\\d{3,6}[\\\"']\\s*(?:===?|!==?)|\\.equals\\(\\s*[\\\"']\\d{3,6}[\\\"']|[\\\"']\\d{3,6}[\\\"']\\s*\\.equals\\(), ^(?=.{0,2000}$)(?:.*?\\bcase\\s+[\\\"']\\d{3,6}[\\\"']|\\s*[\\\"']\\d{3,6}[\\\"']\\s*(?:,\\s*[\\\"']\\d{3,6}[\\\"']\\s*){0,10}->), ^(?=.{0,2000}$)(?=.*?(?<![A-Za-z0-9_])(?:code|status|result|[A-Za-z0-9_]{0,30}(?:resp|result|ret|return|err|error|status|response)_?code|[A-Za-z0-9_]{0,30}status)(?![A-Za-z0-9_])).*?\\bin\\s*[\\(\\[\\{]\\s*[\\\"']\\d{3,6}[\\\"']"}}, "candidates": 0, "written_at": "2026-12-27T17:41:40.869078+08:00"}
+diff --git a/docs/lumos-toolchain-knowledge/Projects/資料庫升級守衛_計劃.md b/docs/lumos-toolchain-knowledge/Projects/資料庫升級守衛_計劃.md
+new file mode 100644
+index 000000000..0a6a28d77
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Projects/資料庫升級守衛_計劃.md
+@@ -0,0 +1,235 @@
++---
++type: project
++status: doing
++created: 2026-12-27
++updated: 2026-12-27
++tags:
++  - type/project
++  - status/doing
++  - scope/guards-gates
++lands_in:
++  - Systems/ef-guard
++related:
++  - "[[Projects/開新專案一次帶齊檢查_計劃]]"
++  - "[[Projects/Room資料庫測試守衛_計劃]]"
++  - "[[Projects/CSharp介面契約差異閘_計劃]]"
++---
++# 資料庫升級守衛_計劃
++
++## 白話
++
++C# 後端用 EF Core 改資料表時,會產生一支「升級檔」告訴資料庫怎麼從舊的改成新的。這份計劃在推送前加一道檢查:改了資料表卻忘了產升級檔,擋;升級檔會刪資料、改型別或改欄位名,要逐筆寫清楚資料怎麼搬、或為什麼可以不要,才放行。
++
++## 需求原話
++
++- [Q1] 使用者 2026-12-25
++  > 全做，你安排順序
++- [Q2] 使用者 2026-12-25
++  > 前提是不能犧牲程式碼品質，和驗證AI產出的嚴謹性
++
++## 用自己的話重述
++
++- 目標:忘了產升級檔會被擋;可能遺失資料的升級要寫清楚怎麼搬才放行。
++- 要解決的問題:App 端的資料庫已有守衛,C# 端一條都沒有;升級檔把顧客資料弄丟或弄錯欄,推送前沒有任何東西提。
++
++## 協調者裁示
++
++2026-12-25 與 2026-12-27 Jacob(替使用者派工的協調代理)核准動工時給的條件,待使用者複核:
++
++- 自成一道閘;時間預算、放行檔、記帳、推送起點沿用既有函式,缺共用的就抽成共用,不抄一份。
++- 改名一律要確認舊欄對新欄,只要一行;提示直接列出哪欄變成哪欄,並印可照抄的寫法。
++- 判不出就擋,保留會留帳的單次略過。
++- 雲端檢查接同一支指令。
++- 只有長度變大、其他全部相同時,驗證能不能不必寫說明;要附縮短、改可空、改型別都仍會擋的測試。
++- 單純改名的行為照實跑結果寫、註明版本;姓名對調當主要考題。
++- 大型專案的時間要補量,超過時間預算怎麼處理要講清楚。
++- 登記進新專案的檢查登記表,總表看得到。
++
++## 為什麼
++
++- 實跑(2026-12-25,全新 C# 專案):忘了產升級檔、姓名兩欄對調的升級檔,現在推送前一個字都沒提。
++- 清單原文引官方文件說「改欄位名會變成刪掉再新增」。實跑 EF Core 8.0.11、9.0.6、10.0.16 都不是這樣:名字變、型別與長度不變時產出的是「改名」,資料留著;改名同時改長度才變成刪加,而且官方會警告。
++- 2026-12-27 用讀取器草稿實跑 EF Core 9.0.6 搭 SQL Server 套件:官方指令產的 31 份考題全部符合預期。壞的 10 份都標出;錯位改名 3 份都列出哪欄變哪欄;只放寬長度的 2 份免說明,放寬同時改別的 6 份都標出。
++- 反方向才危險,而且官方不警告:兩個長得一樣的欄位一起改名時,配對照字母順序。實跑 `FirstName`、`LastName` 改成 `GivenName`、`FamilyName`,寫入「名=小明、姓=王」,升級後讀出「名=王、姓=小明」。刪掉電話欄、同時加一個一樣長的暱稱欄,也會變成改名,電話跑進暱稱。
++- 官方警告只在產生當下印一次,不寫進檔案;推送時要自己再讀一次升級檔的操作。
++
++PRIOR-ART: 判斷借用 EF Core 自己的標記與比對器,不另寫規則。放行形狀借 Ruby 的 strong_migrations(刪欄與改名都要人包一層確認才放行)。設定、起點、放行檔、記帳借秘密掃描與介面契約差異閘既有的函式。沒有現成工具能直接用:EF 團隊拒絕在升級檔清單標出會遺失資料的(efcore 議題 31319)。
++RETIRE-IF: EF Core 官方指令能在事後列出哪些升級檔會遺失資料、而且改名也會要人確認;或連續兩季沒有任何推送觸發過這道。
++REVISIT:2027-06-30 看擋下幾次、其中幾次是誤擋、放行理由裡有幾筆是照抄沒看的
++
++## 名詞
++
++- **EF Core**:.NET 最常用的資料庫套件。**資料庫物件**:程式裡代表一個資料庫的類別(`DbContext` 的子類別)。
++- **升級檔**:EF Core 的 migration,一支檔加一支同名的 `.Designer.cs`。**操作**:升級檔裡的一個動作,例如刪一欄。
++- **模型快照**:升級檔資料夾裡的一支檔,記「所有升級檔跑完後資料表長怎樣」。
++- **欠的操作**:快照跟現在程式裡的資料表比,還差哪些操作。沒欠就是沒有忘了產。
++- **啟動專案**:會被執行的那個專案(網站、背景服務);EF Core 靠它知道資料庫物件怎麼建。
++- **種子資料**:寫在程式裡、由升級檔塞進資料表的固定幾筆資料。**比對器**:EF Core 裡算「兩份資料表定義差哪些操作」的那一支。
++- **指紋**:由一個操作的內容算出來的短代碼,放行時拿它指名是哪一個操作;內容變了代碼就變。
++- **任務原文**、**完成條件**:Jacob 派這張卡時寫的要求;完成條件是「忘了產升級檔會被擋;可能遺失資料的升級要寫清楚怎麼搬才放行;好壞升級檔各十份的擋對與誤擋有數字;已進主線且主線檢查綠」。
++- **治理帳**:lumos 記每道檢查結果的帳,分進版控的與只留本機的兩本。**放行檔**:`.lumos/lint-waivers.json`。
++- **分岔點**:這條分支從主線分出來的那個提交。
++- **讀取器**:這份新增的一小支 C# 程式,在暫存的工作樹裡跟專案一起建置,用 EF Core 的公開介面把操作讀成 JSON。
++
++## 範圍
++
++1. 新模組 `scripts/ef_guard.py`(新增):挑啟動專案、寫讀取器專案、判哪些要說明、組訊息。新範本 `scripts/templates/ef-guard-reader.cs.txt`(新增):讀取器;檔名不以 `.cs` 結尾,免得根目錄有專案檔的消費專案把它編進去,執行時才寫成 `.cs`。主程式只留指令入口、讀設定、記帳、把既有函式交給模組,形狀照審查證據補取那支模組(內容指紋、簽章、隨工具安裝都照它登記)。閘沒開時不載入模組。
++2. 指令 `lumos ef-guard --diff A..B [--push-remote R --pushed-ref REF [--push-state 檔]]`。離開碼 0 放行、1 擋下、2 用法錯、3 沒檢查。
++   - 最外層接例外,分法照介面契約差異閘:設了單次略過就照略過;還不知道這個專案有沒有開就出錯,回 3、印一句「沒檢查」;知道是 `off` 就回 0;知道開著(`block` 或 `warn`)才照判不出處理。模組或讀取器跟主程式記的版本不一樣也是判不出。
++   - `gate` 是 `warn` 時,有發現、判不出、逾時都只提醒、回 0。
++   - 設定 `.lumos/config.json` 的 `ef_guard.gate`(`block`、`warn`、`off`,沒寫是 `off`)、`budget_sec`、`projects`(啟動專案清單,選填)。`gate` 用秘密掃描那一套讀:推主線時看被推那一版、遠端舊值、主線三版取最嚴;推別的分支時不看遠端舊值(每次都從分岔點整條重查,舊值沒有用處;看了的話,主線關掉之後,已推過的分支會一直被自己的舊設定擋住),只看被推那一版與主線。`budget_sec` 只看被推那一版;那一套的上限預設寫死 60 秒,改成呼叫端可以給預設,其他呼叫端照舊 60。
++   - `projects` 的一項是專案檔路徑,或 `{"path": 路徑, "framework": 目標框架, "args": [參數]}`。`framework` 給一次編多個框架的專案用;`args` 是傳給啟動程式的參數,給「同一個資料庫物件對兩種資料庫各一組升級檔」用(官方文件的寫法就是靠參數切換),同一個專案可以列兩項。讀跟 `gate` 同樣的那幾版,取聯集;同一個 `path` 被推那一版有寫的,只用被推那一版寫的那幾項(改框架、改參數當次就生效);別版列了、現在已經沒有那支專案檔的跳過。寫錯型別算那一版讀不懂。
++   - 起點:推的不是主線,給 `_push_range_start` 全零舊值,從分岔點算,所以整條分支每次都重查;推的就是主線,給真的遠端舊值。證據大小上限那道已經這樣算,把那一段抽成共用,兩邊一起用。頂端已在主線上就放行;完全沒有主線可比就全部當成新的:不建起點那一版,也不說它建不起來。手動模式從 A 算。
++3. 什麼時候跑,只看 git、不叫 dotnet,兩關都過才往下:
++   - 這次改到 `.cs`、`.csproj`、`.props`、`.targets`、`global.json`、套件鎖定檔、`nuget.config` 或子模組指標。
++   - 被推那一版或起點有**升級檔類的檔**:內容有類別繼承 `Migration` 或 `ModelSnapshot`,而且檔裡提到 `EntityFrameworkCore` 的 `.cs`。工具自己裝進去的檔不算。兩版都沒有就講一句「還沒有 EF Core 的升級檔,沒有要查的」放行。例外:主專案的專案檔提到 `EntityFrameworkCore`、又有專案參考指進子模組時,看不到子模組裡有沒有升級檔,算判不出。因此 Dapper、Entity Framework 6、FluentMigrator、剛裝 EF Core 還沒開始用升級檔的專案都不會被擋。
++4. 挑啟動專案:設定有寫就照它。沒寫就從專案檔找「會被執行、不是測試、參考得到升級檔所在專案」的;剛好一個就用;一個都沒有時用放資料庫物件的那一個類別庫。下面兩種不替人猜,擋下、列候選並印要貼進設定的那一行:超過一個候選;唯一候選有服務主機套件、程式裡卻找不到建立主機的呼叫(`CreateBuilder`、`CreateDefaultBuilder`、`CreateApplicationBuilder`、`CreateHostBuilder`)——這種專案官方工具會把整支程式跑完,要人點頭才跑。啟動專案一次編多個框架而設定沒指定 `framework`,也擋下列出。
++5. 怎麼讀:在共用的隔離工作樹取出被推的那一版,還原套件,用 MSBuild 求值查目標框架、組件名與 EF Core 版本,在工作樹裡開一個隨機名的點開頭資料夾放讀取器專案,建置後執行。不改專案的任何檔。
++   - 讀取器專案參考啟動專案與同版本的官方設計套件,自帶空的 `Directory.Build.props`、`Directory.Build.targets`、`Directory.Build.rsp`、`Directory.Packages.props`,所以專案開了集中套件版本也還原得了。
++   - 執行啟動專案的程式碼到「服務組好」為止,跟官方 `dotnet ef` 一樣;環境名是 Development,工作目錄是啟動專案資料夾。讀取器自己不連資料庫;啟動程式碼在那之前做的事照樣會發生(見〈實務隱患〉)。
++   - 讀取器把結果寫到指定的檔,帶這次的一次性字串,寫完立刻結束整個程序,不等專案開的背景執行緒。離開碼、字串、格式任一不對就是判不出。專案程式印在畫面上的字不當成結果;畫面輸出只取頭尾、邊等邊看暫存檔大小,長過上限就收掉算判不出;結果檔也有大小上限。
++   - 建置一律真的建,不沿用舊的編譯檔:實跑過官方工具略過建置時會安靜地拿舊檔回答。
++   - 開程序、逾時、中斷走既有的 `_lint_spawn`、`_lint_wait` 與工作樹模式登記:參數清單不經殼層、標準輸入關掉、dotnet 專屬暫存目錄、關常駐建置節點與編譯伺服器。每個程序結束後不論成敗都收整個程序群組。Ctrl-C、終端關掉、被終止時,登記的程序與暫存都收掉,離開碼 128 以上。工作樹用自己的前綴,開跑前清前次被強殺留下的。
++   - **對帳**:這次新增或改到的每一支升級檔,用它的編號、類別全名,在讀取結果裡要找得到;有一支找不到就是判不出,點名那支檔、講兩種補法(把用得到它的啟動專案列進 `projects`,或補上切換資料庫的 `args`)。被推那一版的每一份模型快照,不論這次有沒有改到,同樣要對到讀到的某個資料庫物件;不然沒列進啟動專案的那個資料庫物件忘了產升級檔,會安靜放行。升級檔類別少了編號標記(多半是 `.Designer.cs` 不見了,EF Core 不會執行它)就擋,講補法。
++6. 要說明的操作。看這次新增或改到的升級檔(本體或 `.Designer.cs` 改了都算)。編號在起點就有的是舊升級檔:建起點那一版來比,同一個操作原樣還在的不算,所以整批排版、搬資料夾不用重寫說明;起點建不起來就每個操作都要說明:
++   - 官方標成可能遺失資料的(含改種子資料時官方有標的)。刪欄、刪表的標記在操作上;改欄與種子資料的標記不寫進檔案,用官方比對器拿前一版與這一版的模型重算,另外照官方那一條判定式(型別變了、或可空變必填)看檔案裡實際的改欄操作,人手改過的才抓得到。
++   - 手寫的刪種子資料;手寫的改資料(`UpdateData`,官方比對器沒有算出同一張表、同一筆、同樣新值的)。改欄的新舊型別有一邊看不出來時也算。
++   - 改欄名、改表名:官方不標,這裡一律要確認舊的對新的。
++   - 例外,免說明:只有長度變大。條件全部成立才算:SQL Server 或 PostgreSQL;`varchar`、`nvarchar`、`varbinary`、`character varying` 帶數字長度、新的比較大;可空、定序、預設值、計算式、註記等其他欄位全部相同;操作裡寫的舊欄跟前一版模型裡的欄一致。改成 `max` 不算。
++   - 升級檔含手寫 SQL:只提醒「沒檢查內容」,不擋。
++7. 忘了產升級檔,四種:
++   - 被推那一版有欠,才再建起點那一版,比兩邊欠哪些操作。比操作的全部內容與次數(建表含每一欄、索引含唯一與否);只有種子資料的值不比,因為現在時間、亂數編號每次都不同。多出來的擋,印官方產生升級檔的那一行指令;本來就欠的只提醒。種子資料用現在時間或亂數編號會永遠欠,訊息點出這個原因。
++   - 模型快照改了、這個資料庫物件這次卻沒有新增升級檔、也沒有哪支舊升級檔的操作變了:建起點那一版比兩份快照的資料表定義,不一樣就擋(多半是升級檔產了又被刪、快照沒退回去)。
++   - 起點有快照、現在沒有,而那個資料庫物件的類別還在:擋。類別也一起拿掉(整個不用了)只提醒。
++   - 某個資料庫物件從來沒有升級檔:只提醒,不擋(可能是照現成資料庫寫的,或還沒開始用升級檔)。
++
++   每個「啟動專案項目加資料庫物件」各自比,同一個欠的操作只印一次;某一項看得到升級檔、另一項看不到的,以看得到的為準。起點那一版也用這次的項目去建(起點沒有那支專案檔時才用它自己的設定),兩邊才比得起來。起點建不起來時全部當成新欠的,並講明;起點那一步逾時照逾時處理。這四種都沒有逐筆放行:正確的程式一定修得掉。
++8. 放行:一個操作一個指紋,開頭帶種類——會遺失資料的 `efmig:loss:`、改名的 `efmig:ren:`,後面由資料庫物件、升級檔編號、操作的全部內容(含新舊型別與註記)算出;內容變了就要重新說明。沿用 `lumos lint-waive`,放行檔自成第六類(排在既有五類之後)、分開數、`--ack --all` 不含。
++   - 既有規則(去掉空白至少 10 個字、要有實字)照用。`loss` 的理由要以「搬:」或「不要:」開頭,`ren` 的要是「對應:舊名 變成 新名」;冒號全形半形都收;還留著尖括號提示字的不收。放行指令從指紋的種類驗這個形狀;兩個名字對不對它看不到,由推送檢查驗。擋下訊息印的指令已經把舊名、新名填好,照抄就對。
++   - 推送檢查讀被推那一版的放行檔再驗一次(形狀,加上兩個名字跟操作一字不差),手改放行檔寫別的理由不算數。
++   - 放行指令對這一類多印一句:放行檔要在記代碼審通過之前提交,之後才提交要重記;擋下訊息也講。
++   - 這一類重放行同一個指紋時改寫理由,看過的標記跟著清掉;別類照舊回「已經放行過」。不然寫錯理由的人只能手改放行檔。
++9. 判不出就擋(`block` 時),講原因與下一步:找不到 `dotnet`、還原或建置失敗、逾時、讀取器出錯、結果檔不對、EF Core 低於 8、挑不出啟動專案、升級檔對不到帳、git 查不到、放行檔讀不懂、工作樹開不起來。有子模組的專案建置失敗時,訊息點名「暫存工作樹裡子模組是空的」。單次略過 `LUMOS_SKIP_EF_GUARD=1`,記進版控帳。
++   - 出路要講真話:`gate` 改成 `warn` 或 `off` 要先上主線才算數,救不了這一次。雲端沒有單次略過;雲端建不起來又修不好時,另開一個只改設定檔的合併請求(不在觸發清單上,過得去),合進主線之後原本的分支再併主線。
++10. 時間:一次推送合計上限預設 300 秒,`budget_sec` 可調,調高當次就生效。從要叫 dotnet 那一刻起算一個截止時刻,還原、建置、讀取、起點那一版都拿剩下的秒數。逾時就擋,訊息印現在的上限、用在哪一步幾秒、當次有效的兩條路(調高、單次略過)。用掉的秒數靠掛鉤既有的推送狀態檔在幾個 ref 之間累計(這道自己一支檔)。推的不是主線時,同一次推送裡同一個頂端查過而且放行的不重跑(起點相同);推主線的不跳過、也不記。
++11. 推送前掛鉤加一道(短名 `ef-guard`、中文名「資料庫升級」),排在介面契約之後;分支與標籤都跑。離開碼 3 講一句沒檢查、放行並記「沒檢查」;其他非 0 一律擋(128 以上照舊整支停下),跟別道「其他非零就放行」刻意不同,依據是協調者裁示的「判不出就擋」。一起改的地方:主程式的閘名表、治理帳閘名、本機帳名單、掛鉤介面版本、推送掛鉤指令表、不用審查證據的指令表、說明表;放行檔第六類的切法、健檢、還沒人看過的數法、逐筆標、清單、來源提示;掛鉤的逐 ref 閘清單、中斷清單、最低介面版本、寫著道數的註解;測試裡寫死的道數、名單與五類;推送手冊與 [[Systems/bound-tests-gate]] 列出每一道的那幾句。
++12. 新專案:登記表加一列「資料庫升級守衛」,C# 新專案預設 `block`,雲端範本在 C# 建置之後加同一支指令,帶遠端名 `origin` 與完整的 ref(`GITHUB_REF`,不是只有分支名——只給分支名時推主線會被當成「已在主線上」而什麼都沒查),所以起點跟本機用同一套算法。已經建好的專案,雲端設定檔歸專案、lumos 不會改,手冊附可照貼的那一步。
++13. 說明:csharp-idioms 另開一頁 `skills/csharp-idioms/ef-guard.md`(新增),寫怎麼開、擋下時怎麼做、改名與對調的實跑結果(註明版本)、先跑這道再記代碼審通過(放行檔提交後要重記)、怎麼關;入口頁只加一行指路,而且不超過它的字數上限;新頁不用登記進測試的技能分頁名單(那份名單只收從入口頁拆出去的分頁,這頁跟 security-scans 一樣是另外寫的參考頁)。推送手冊、README 各補一列。家筆記 [[Systems/ef-guard]](新增)。
++14. 考題:好壞升級檔各十份,加姓名對調等三份錯位改名,全部由官方指令產生後收進 `scripts/test_fixtures/ef-guard/`(新增)。雲端用真的 .NET 跑一次,本機沒有合用的 .NET 時明講略過;雲端上略過算失敗。考題的專案開集中套件版本。另量一個大型公開專案的冷建置秒數,寫進家筆記與說明頁。
++
++## 不做
++
++- 看不到正式資料庫的狀態、大表鎖住多久、手寫 SQL 的內容。
++- 不證明資料真的搬對,只證明有人對這個操作寫了話。
++- 回退方向(升級檔的 `Down`)不查。刪掉已上主線的升級檔不查。
++- 只支援 EF Core 8 以上、C# 專案、關聯式資料庫(文件型資料庫的資料庫物件跳過並講一句)。
++- 建置要用到 git 子模組的專案不支援:會判不出並講原因,這種專案把閘關著。子模組自己的升級檔由子模組那個 repo 查。
++- 起點已經欠種子資料時,這次再改種子資料的值看不出來。
++- 同一條分支產了兩支升級檔、又只刪掉其中一支而快照沒退回去,看不出來(分支合併時最後一支升級檔本來就可能跟快照不同,拿它當條件會誤擋)。
++- 不快取讀取結果:快取的鍵漏一項就會拿舊答案放行。
++
++## 驗收條款
++
++- [S1] 當改了資料表卻沒有產升級檔,系統應擋下並印產生升級檔的指令;起點本來就欠、這次沒多欠的只提醒;起點建不起來時全部算新的;從來沒有升級檔的資料庫物件只提醒 [scope:7] [test:t_efg_pending_only_new_blocks]
++- [S2] 當這次新增或改到的升級檔有刪欄、刪表、改型別、可空變必填或刪種子資料而沒有說明,系統應擋下,每個操作一筆、各有自己的指紋 [scope:6] [scope:8] [test:t_efg_data_loss_needs_reason]
++- [S3] 當升級檔改欄名或表名,系統應擋下並列出哪個變成哪個、印可照抄的放行指令 [scope:6] [test:t_efg_rename_needs_mapping]
++- [S4] 當只有長度變大、其他全部相同,系統應不要求說明;縮短、可空變必填、換型別、改成 max、長度變大同時改別的、舊欄跟前一版模型對不上、不是 SQL Server 或 PostgreSQL,都照擋 [scope:6] [test:t_efg_widen_only_exempt]
++- [S5] 當放行理由格式對而且提交在被推那一版,系統應放行那一個操作、不放行同檔的別個;格式不對、沒提交、手改放行檔寫別的理由、操作內容變了,都照擋 [scope:8] [test:t_efg_reason_checked_at_push]
++- [S6] 當判不出(範圍 9 列的每一種),系統應擋下並講原因,不當成通過 [scope:9] [test:t_efg_undecided_blocks]
++- [S7] 當專案程式自己印出或寫出假的乾淨結果,系統應不採信 [scope:5] [test:t_efg_fake_result_rejected]
++- [S8] 當沒開(含沒開時工具自己出錯)、沒改到相關檔、或專案沒有 EF Core 的升級檔,系統應放行而且不叫 dotnet [scope:2] [scope:3] [test:t_efg_quiet_when_not_needed]
++- [S9] 當推送自己把閘關掉或把啟動專案從清單拿掉,系統應照主線的設定判 [scope:2] [test:t_efg_no_self_relax]
++- [S10] 當有兩個以上可能的啟動專案、或唯一那個帶主機套件卻找不到建主機的呼叫,而設定沒寫,系統應擋下、列出候選並印設定寫法;寫了就照寫的跑 [scope:4] [test:t_efg_startup_choice]
++- [S11] 當超過時間上限,系統應收掉整組子程序、擋下並印上限與當次有效的兩條路;秒數在同一次推送的幾個 ref 之間累計 [scope:10] [test:t_efg_timeout_blocks]
++- [S12] 當升級檔有手寫 SQL,系統應只提醒沒檢查內容;手寫的改資料要說明 [scope:6] [test:t_efg_raw_sql_reminds]
++- [S13] 當推送前掛鉤與雲端範本跑,系統應兩邊都叫到同一支指令,離開碼 3 記成沒檢查、其他非零都擋,略過會留帳;雲端傳完整的 ref [scope:11] [scope:12] [test:t_efg_gate_wired]
++- [S14] 當開新的 C# 專案,系統應寫好設定、總表有這一列 [scope:12] [test:t_efg_new_project_row]
++- [S17] 當工具安裝到別的專案,系統應把模組與讀取器一起裝過去,而且裝進去的檔沒有一支會被 .NET 專案編進去;內容跟主程式記的不一樣時,閘開著就擋下、閘沒開不受影響 [scope:1] [test:t_efg_bundle_shipped_and_pinned]
++- [S15] 當用真的 .NET 跑考題,系統應擋下姓名對調與全部會遺失資料的升級檔,好的升級檔不誤擋(單純改名與整數放大除外:前者照裁示要確認,後者官方標成可能遺失) [scope:14] [test:t_efg_real_exam]
++- [S16] 當讀手冊,系統應找得到怎麼開、擋下時怎麼做、單純改名的實際行為與版本 [scope:13] [test:t_efg_docs]
++- [S18] 當這次改到的升級檔在讀取結果裡找不到、少了編號標記、或只有同名的別支,系統應擋下並點名那支檔 [scope:5] [test:t_efg_every_file_accounted]
++- [S19] 當模型快照改了卻沒有升級檔、或快照不見而資料庫物件的類別還在,系統應擋下 [scope:7] [test:t_efg_snapshot_without_migration]
++- [S20] 當改到的是起點就有的舊升級檔而操作沒變,系統應不要求說明;操作變了的照樣要 [scope:6] [test:t_efg_reformat_history_quiet]
++- [S21] 當被中斷或終端關掉,系統應收掉 dotnet 與它開的程序、刪掉暫存,離開碼 128 以上;專案開了前景執行緒時照樣讀得到結果 [scope:5] [test:t_efg_no_leftovers]
++- [S22] 當分支分兩次推、第一次帶刪欄,系統第二次仍應查到它;主線關掉之後,已推過的分支併了主線應不再被擋 [scope:2] [test:t_efg_whole_branch_each_push]
++- [S23] 當放行理由寫錯後重新放行,系統應改寫理由並清掉看過的標記;整批標看過不含這一類 [scope:8] [test:t_efg_waive_rewrite_and_ack]
++- [S24] 當啟動專案編多個框架、或設定用參數切換兩種資料庫,系統應照設定各讀一次;沒指定框架就擋下列出 [scope:2] [scope:4] [test:t_efg_framework_and_args]
++
++## 預期值表
++
++| 條款 | 輸入 | 預期 | 來源 |
++|---|---|---|---|
++| S1 | 起點欠 0 個、被推那一版欠「加一欄」 | 離開碼 1,印該欄與產生指令 | Q1、完成條件「忘了產升級檔會被擋」 |
++| S1 | 起點與被推那一版都欠同一個「加一欄」 | 離開碼 0,一行提醒 | 協調者裁示 |
++| S2 | 新升級檔刪兩欄 | 離開碼 1,2 筆、2 個不同指紋 | 完成條件「要寫清楚怎麼搬才放行」 |
++| S3 | FirstName 變成 FamilyName、LastName 變成 GivenName | 離開碼 1,2 筆,各列舊名與新名 | 協調者裁示(改名) |
++| S4 | nvarchar(50) 改 nvarchar(200),其他相同 | 離開碼 0 | 協調者裁示(放寬) |
++| S4 | SQLite 專案同樣只放寬長度、型別字樣有變 | 離開碼 1 | 本計劃範圍 6(只列有官方說明的兩種資料庫) |
++| S4 | nvarchar(200) 改 nvarchar(50) | 離開碼 1 | 協調者裁示(放寬) |
++| S5 | 兩個刪欄只放行一個 | 離開碼 1,只剩 1 筆 | 協調者裁示 |
++| S5 | 理由是「這次的改動已經確認過沒有任何問題」 | 放行指令離開碼 2;手寫進放行檔時推送離開碼 1 | 完成條件「要寫清楚怎麼搬」 |
++| S6 | 讀取器離開碼不是 0 | 離開碼 1,含「判不出」 | 協調者裁示(判不出就擋) |
++| S7 | 專案的進入點先印一份乾淨的結果 JSON 再結束程式 | 離開碼 1,含「判不出」 | 任務原文「新功能自己產生的通過要能被造假的例子戳破」 |
++| S8 | 開著、只改 README | 離開碼 0,沒有叫 dotnet | 本計劃範圍 3(任務要求判不出就擋、不安靜略過) |
++| S9 | 主線是 block,被推那一版改成 off | 照 block 判 | 協調者裁示(沿用既有設定讀法) |
++| S10 | 兩個網站專案都參考同一個資料庫專案,設定沒寫 | 離開碼 1,列出兩個候選與設定寫法 | 本計劃範圍 4(任務要求判不出就擋、不安靜略過) |
++| S11 | 上限 1 秒、建置要 30 秒 | 離開碼 1,印「1 秒」與 budget_sec | 協調者裁示(時間預算) |
++| S12 | 新升級檔只有一段手寫 SQL | 離開碼 0,一行提醒 | 任務原文「手寫 SQL 不在範圍」 |
++| S13 | 掛鉤裡這支指令回 2 | 推送被擋 | 協調者裁示(判不出就擋) |
++| S14 | 全新資料夾跑 init --new --stack csharp | 設定有 ef_guard.gate=block,總表有「資料庫升級守衛」 | 協調者裁示(登記表) |
++| S15 | 壞的 10 份、錯位改名 3 份、好的 10 份 | 13 份全擋;好的 10 份裡只有單純改名與整數放大要說明 | 完成條件「各十份」 |
++| S16 | 在 csharp-idioms 找「資料庫升級守衛」 | 有一節,寫明 8.0.11、9.0.6、10.0.16 | 協調者裁示(照實跑結果寫) |
++| S8 | 只用 Dapper、有類別叫 DapperDbContext,改一支 .cs,閘開著 | 離開碼 0,沒有叫 dotnet | 完成條件「誤擋有數字」(正確寫法不能誤擋) |
++| S8 | 沒寫 ef_guard、讀設定時丟例外 | 離開碼 3,推送不擋 | 本計劃範圍 2(跟介面契約差異閘同一種分法) |
++| S12 | 升級檔手寫把客戶 1 的電話改成空值 | 離開碼 1,一筆要說明 | 完成條件「要寫清楚怎麼搬才放行」 |
++| S18 | 兩組升級檔都叫 AddPhone,只新增 PostgreSQL 那一支、啟動專案只載入 SQL Server | 離開碼 1,點名那支檔 | 協調者裁示(判不出就擋) |
++| S19 | 快照多了 Phone、沒有任何新升級檔 | 離開碼 1 | 完成條件「忘了產升級檔會被擋」 |
++| S20 | 300 支舊升級檔只改命名空間寫法 | 離開碼 0,0 筆要說明 | 完成條件「誤擋有數字」(正確寫法不能誤擋) |
++| S21 | 建置中收到終端關閉的訊號 | 離開碼 129,沒有留下程序與暫存 | 任務原文「不要讓機器超載」 |
++| S22 | 功能分支第一次推刪欄被單次略過、第二次只加一個空白 | 離開碼 1,仍列那一欄 | 協調者裁示(推送起點沿用既有函式) |
++| S23 | 先寫「對應:甲 變成 乙」(名字錯),再照提示重放行 | 第二次成功,理由換掉,看過標記是否 | 協調者裁示(改名只要一行) |
++| S24 | 同一個專案列兩項、參數分別是兩種資料庫 | 兩組升級檔都讀到 | 協調者裁示(判不出就擋,要有路可走) |
++| S17 | 讀取器被改一個字、閘開著 | 離開碼 1,含「版本不一致」 | 本計劃範圍 1(任務要求判不出就擋、不安靜略過) |
++
++## 依據來源
++
++| 機制 | 依據 | 出處 |
++|---|---|---|
++| 哪些操作可能遺失資料 | EF Core 原始碼:刪欄、刪表操作自帶標記;改欄看型別變了或可空變必填;實跑三個大版本共 48 個情境跟官方警告一致 | https://github.com/dotnet/efcore `MigrationsModelDiffer`、`MigrationsScaffolder` |
++| 欠的操作 | 官方 `has-pending-model-changes` 用的同一個比對器;實跑 24 個情境一致 | https://learn.microsoft.com/en-us/ef/core/managing-schemas/migrations/managing |
++| 資料庫物件怎麼建 | 官方設計套件的公開介面 `DbContextActivator` | https://learn.microsoft.com/en-us/ef/core/cli/dbcontext-creation |
++| 事後讀檔、不存當初的警告 | EF 團隊的理由:檔案會被人改,標記會誤導 | https://github.com/dotnet/efcore/issues/31319 |
++| 改名也要確認 | 實跑姓名對調;strong_migrations 對改名也擋 | https://github.com/ankane/strong_migrations |
++| 只放寬長度可以免說明 | 舊長度裝得下的值,新長度一定裝得下。官方頁寫有索引的變長欄可以改成相等或更大、縮短精度才會截斷;沒有一句直接寫「放寬不會遺失」,也沒有在真的 SQL Server 或 PostgreSQL 上搬過資料 | https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql 、https://www.postgresql.org/docs/current/sql-altertable.html |
++| 設定三版取最嚴、放行一筆一指紋 | 既有的兩道閘 | [[Systems/secret-scan]]、[[Systems/contract-diff]] |
++| 一定是人選框架、用參數切換資料庫 | 官方工具對多框架專案要求指定框架;官方文件用參數切換兩組升級檔 | https://learn.microsoft.com/en-us/ef/core/managing-schemas/migrations/providers |
++| 沒用主機的啟動專案要人點頭 | 官方原始碼 9.0.6:載得到主機套件就執行進入點,一直沒建主機的話會跑到結束 | https://github.com/dotnet/runtime `HostFactoryResolver` |
++| 種子資料的值不比 | 官方列為常見問題:種子資料用現在時間或亂數編號會永遠判成有欠 | https://learn.microsoft.com/en-us/ef/core/what-is-new/ef-core-9.0/breaking-changes |
++| 舊升級檔裡原樣還在的操作不算 | strong_migrations 的 `start_after`:舊的不查;這裡不用日期,用起點那一版的操作比 | https://github.com/ankane/strong_migrations |
++| 改到的升級檔都要對到帳、快照改了要有升級檔 | EF Core 只執行有編號標記、而且在載入的那個組件裡的升級檔(原始碼 `MigrationsAssembly`);手動刪升級檔不會退快照,官方要人用 `migrations remove` | https://learn.microsoft.com/en-us/ef/core/managing-schemas/migrations/managing |
++| 關常駐建置節點 | 官方文件:雲端建置關掉節點重用 | https://learn.microsoft.com/en-us/visualstudio/msbuild/msbuild-server |
++
++## 實務隱患
++
++- 這道會在推送時建置並執行專案的程式碼(到服務組好為止)。啟動程式碼在那之前連資料庫、拿金鑰、寫檔、送遙測都會真的發生,用的是推送那個人的環境變數。官方 `dotnet ef` 也一樣,差別是那是人主動敲、這裡是每次推送自動跑;不想要的專案寫一個官方的設計時工廠,或把閘關著。說明頁照實寫。
++- 有幾個資料庫物件,啟動程式碼就可能跑幾次(官方介面一次只建一個)。
++- 大型專案每次推送都從頭建置,有舊欠帳、只改了快照、改到舊升級檔這三種要建兩版;實測秒數在實作時補量。
++- 只存在本機、沒進版控的設定檔(例如開發用連線字串)在暫存工作樹裡看不到;程式因此起不來會判不出,訊息指到官方的設計時工廠寫法。
++- 第一次會下載官方設計套件,沒網路時判不出。
++- AI 可以照抄對應那一行;擋得住的是「沒人看過」這件事會一直列在健檢與總結,直到人逐筆標。
++- 專案自己寫的升級檔共用函式,上主線後才改的,這道看不出來(只看這次改到的升級檔本身)。
++
++## 回退
++
++- 單一專案:`ef_guard.gate` 設成 `off`,用只改設定檔的合併請求送,上主線後生效;還沒合的分支併了主線就不再擋。
++- 整個撤掉:先把指令改成只印「已撤」、回 0 並發一版,因為各專案的雲端設定檔會繼續叫它;再拿掉掛鉤那一段、模組、讀取器與登記,簽章重簽。已裝過的專案會留下模組與讀取器兩支沒人用的檔,可以直接刪。放行檔裡 `efmig:` 開頭的紀錄要一起刪,不然會被算成新增告警的放行。不動任何資料庫,沒有資料要救。
++
++## 審計修正紀錄
++
++r1(2026-12-27,6 席):53 條/blocking 29/全部折入,收成十組改法;其中 1 條是擋死級(讀取器範本會被消費專案編進去)。
++席報告:governance/review-reports/ef-upgrade-guard/
++
++- 折完另派一席核對差異,抓到 4 條會做錯的(逾時出路兩種說法、升級檔放在子模組會安靜放行、清單聯集讓分支改不掉舊項、改到舊升級檔時起點建不起來怎麼辦)與 11 條小的,一併改掉。
++- 新增的設定寫法(`projects` 可寫成帶框架與參數的物件)為什麼要加:沒有它,一次編多框架、或一個資料庫物件配兩種資料庫的專案每次都判不出而且沒有路可走。
++- 新增離開碼 3 為什麼要加:沒有它,沒開這道的專案會被工具自己的錯擋住。
++- 沒採用的建議:快取讀取結果(鍵漏一項就會放行舊答案);替雲端另做一種整道放行(多一條繞過的路,改設定的合併請求已經走得通);自動拿掉連線字串環境變數(跟官方工具行為不同,會讓起得來的專案起不來)。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md b/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md
+index 15a4a4c0f..601d6e416 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md
++++ b/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md
+@@ -29,21 +29,21 @@ summary: |-
+   KEY:★xcodebuild 帶 -quiet 時跑 1 支跟跑 0 支的輸出一模一樣★(2026-09-09 在 calc-ios 實測,逐字比對過兩份輸出):所以 swift 骨架指令刻意不帶 -quiet,unfilterable 的訊息也直接點名這件事;dotnet 原本的解法是尾巴加 `-- RunConfiguration.TreatNoTestsAsError=true`(實測對不到回 1、對到回 0),2026-12-07 翻案拿掉:多測試專案的方案帶它會假紅,改讀結果檔判,骨架指令不再帶(見本篇 decisions)
+   KEY:★「擋」跟「講」是兩個地方★(2026-09-09 代碼審 r2 blocker):判定在 _codeloop_guard_verdict、但印給人看的在 cmd_code_loop,後者原本只認 green/red——低風險推送因此在假綠上一個字都不印就放行,高風險擋下時也看不到逃生指令。動判定一定要回頭看列印分流 [test:t_code_loop_check_speaks_about_unproven]
+   KEY:證據行不得被輸出截斷砍掉(同上 r2):輸出超過 256KB 取頭尾各半時,符合證據樣式的行要從中段撈回來(_kill_cap 的 keep_re);★審查席舉的 jest 實例實測不成立(jest 29 摘要仍在最後一行),這是防禦性修法★——沒有它等於押注「所有測試工具都把摘要印在最後」;C# 例外(2026-12-07):C# 的判定不看輸出,keep_re 對 C# 只是把 dotnet 的摘要行留在尾巴裡給人看
+   KEY:整套跑(run_cmd 沒有 {method})那條路也驗證據(同上 r2):整套跑但一支都沒執行、退出碼仍為 0 的情況不得報綠;★天花板:整套跑只證得出「有測試跑過」,證不出「你綁的那一支跑過」★;C# 例外(2026-12-07):C# 整套跑也讀結果檔,綁的那支要在結果檔裡命中且通過才綠
+   KEY:★這一層不驗「跑的是不是正確那一支」★(同上 r2 訂正):它只數輸出裡有沒有「N passed」,不比對測試名(C# 例外,2026-12-07:C# 讀結果檔、照綁定名比對方法名與類別,見〈C# 讀結果檔〉;Swift 也例外,2026-12-26:另看綁的那支自己那一行逐支結果,見講 Swift 停用測試的那條 RULE)。「合約綁的名字對到別支測試」是更早的存在性靜態檢查(resolve_test_refs 判 real/dangling/fake)擋下的,別把既有防線的功勞算到新機制頭上
+   KEY:零覆蓋不再靜默(同上 [E]):五種來源各自出聲(找不到知識庫/沒節點引用/有節點引用但沒帶合約/沒綁測試/算不出範圍),訊息帶「受波及合約測試」關鍵字以通過 pre-push 對 check 輸出的 grep 過濾 [test:t_bound_tests_explains_no_pins]
+   KEY:(2026-09-09 表態閘起)pre-push 對每個分支 ref 都叫 check,低風險那一路帶 `--bound-tests-advisory`:紅了只印、寫帳、不擋(2026-09-07 人裁「低風險只提醒」搬進 check 內部執行,不再另呼叫 bound-tests --advisory);高風險不帶旗標,上面那條合約照擋;tag 推送仍走獨立的 bound-tests --advisory [test:t_prepush_computes_impact_once]
+   KEY:合約測試真跑掛在 check(擋的路徑)不掛 pass——design-loop bound-tests-gate-c r1 架構席抓到的,測試結果隨提交變;判定檔這種一次性事實掛在 pass 另見 [[Projects/留痕驗過審查_計劃]];去重鍵=平台根加解析後完整指令(同 kill);用哪條指令由依模組選測試指令的共用查法決定——平台有模組指令表時照測試所在的模組換指令,同一支測試可能對到幾條,見 [[Systems/test-profile-multiplatform]];超時用 runner 同名 LUMOS_TEST_TIMEOUT,whole-suite 600s(同 kill)
+   KEY:[2026-09-17 風險低放行]pre-push 在 code-loop check 之前多一段:專案有知識庫時,對每個 ref 的範圍叫 `lumos spec-gate --push-check <範圍> --repo <根>`(沒有知識庫不叫,記成這次沒檢查)(一律另帶 `--push-remote <遠端> --pushed-ref <ref>`(2026-12-21 起不再判 lumos 認不認得,舊版由推送一開始的版本握手整次擋下,見 [[Projects/拆掉推送掛鉤配舊版lumos的相容_計劃]]),選擇點那一圈用它讀被推送版本;2026-10-06 起用 _brange:推分支時是 push-range 算的起點(新分支首推與合過主線是跟主線的分岔點、一般增量是遠端舊值;2026-12-04 起遠端舊值本機找得到的一般推送也問它),遠端舊值找不到與推標籤同 _range,見 [[Projects/新分支首推會擋的閘改用真起點_計劃]]),rc1 就擋(風險低計劃留痕裡的測試沒全綠、留痕過期,或 2026-11-08 起的新計劃〈依據來源〉不合格,或改動選擇點沒有有效處置,見 [[Projects/改動選擇點都要有需求守住_計劃]];擋下時印通用文案,原因看上面逐條);rc≠1 放行(fail-open;回傳碼 128 以上是被中斷,掛鉤停下,見下面 pp_stop_if_signaled 那行)。判定與訊息都在 [[Systems/規格閘]],這裡只管掛接 [test:t_prepush_hook_calls_spec_gate_push_check]
+   WHY:[2026-09-30 Projects/存量漂移防線_計劃 [S18]]推送前掛鉤在 code-loop check 之後、test-layers 與全套測試之前多一段 drift check(每個 ref,分支與 tag 都查;code-loop 約 0.6 秒、它最壞每個 ref 60 秒預算加前置的 git 呼叫、全套 8 分鐘,便宜的先擋)。回傳碼:1 擋;128 以上(被訊號殺掉)整支掛鉤停下、不跑全套;其他非零(工具錯誤、git 太慢逾時)講一句「這次沒檢查」再放行。CI 那步回 1 印擋下原因並紅,其他非零照原碼紅(工具出錯寧可紅,同 code-loop gate、note-shape 兩步)——掛鉤與 CI 對「其他非零」刻意不同,CI 是最後一道後盾。掛鉤裡的上線標記註解是 lumos 截範圍起點用的,不能改寫。CI 的全套測試仍在它前面(CI 是後盾,順序只影響全套紅時這步有沒有跑到)。模式、判定與訊息都在 [[Systems/存量漂移守衛]],這裡只管掛接 [test:t_prepush_and_ci_wire_drift_check]
+-  WHY:[2026-09-30 推送閘接漂移檢查代碼審 r2 架構對齊席 F3]推送前掛鉤裡「rc1 擋、其他非零放行」的十道閘(每支檔有家、筆記形狀擋、spec-gate --push-check、code-loop check、drift check、2026-10-28 起的 Room 守衛 room-guard、2026-12-09 起的秘密掃描 secret-scan、2026-12-12 起的介面契約差異閘 contract-diff、2026-12-26 起的證據大小 evidence check,以及 2026-10-09 起帶 --gate 的回頭重讀 note-audit reread-check)都先過 pp_stop_if_signaled:回傳碼 128 以上(被訊號殺掉,多半是 Ctrl-C)就印「<閘名>被中斷(rc=…),推送停下,後面的檢查不跑。」並以那個回傳碼離開、不跑全套——被中斷不是工具錯誤,當成放行等於按一下 Ctrl-C 就繞過那道閘;原本只有 drift 那道會停。anchor verify、doctor 那兩道是任何非零都擋(2026-10-14 起也先過 pp_stop_if_signaled;要接的呼叫列在掛鉤的「中斷就停」註解區塊、刻意不接的附理由),advisory 的(test-layers、bound-tests --advisory、pitfalls)恆放行,不接 [出處:2026-09-30 推送閘接漂移檢查代碼審 r2 架構對齊席 F3;2026-12-09 [[Projects/秘密掃描與套件弱點接進推送前_計劃]] 範圍 4 把數字對齊成八道;[[Projects/CSharp介面契約差異閘_計劃]] 範圍 6 加一道成九道] [因:被中斷不是工具錯誤,當成放行等於按一下 Ctrl-C 就繞過那道閘] [test:t_prepush_interrupt_stops_every_gate]
++  WHY:[2026-09-30 推送閘接漂移檢查代碼審 r2 架構對齊席 F3]推送前掛鉤裡「rc1 擋、其他非零放行」的十道閘(每支檔有家、筆記形狀擋、spec-gate --push-check、code-loop check、drift check、2026-10-28 起的 Room 守衛 room-guard、2026-12-09 起的秘密掃描 secret-scan、2026-12-12 起的介面契約差異閘 contract-diff、2026-12-26 起的證據大小 evidence check,以及 2026-10-09 起帶 --gate 的回頭重讀 note-audit reread-check)都先過 pp_stop_if_signaled:回傳碼 128 以上(被訊號殺掉,多半是 Ctrl-C)就印「<閘名>被中斷(rc=…),推送停下,後面的檢查不跑。」並以那個回傳碼離開、不跑全套——被中斷不是工具錯誤,當成放行等於按一下 Ctrl-C 就繞過那道閘;原本只有 drift 那道會停。anchor verify、doctor 與 2026-12-27 起的資料庫升級 ef-guard(只有 3 放行,見 [[Systems/ef-guard]])是任何非零都擋(2026-10-14 起也先過 pp_stop_if_signaled;要接的呼叫列在掛鉤的「中斷就停」註解區塊、刻意不接的附理由),advisory 的(test-layers、bound-tests --advisory、pitfalls)恆放行,不接 [出處:2026-09-30 推送閘接漂移檢查代碼審 r2 架構對齊席 F3;2026-12-09 [[Projects/秘密掃描與套件弱點接進推送前_計劃]] 範圍 4 把數字對齊成八道;[[Projects/CSharp介面契約差異閘_計劃]] 範圍 6 加一道成九道] [因:被中斷不是工具錯誤,當成放行等於按一下 Ctrl-C 就繞過那道閘] [test:t_prepush_interrupt_stops_every_gate]
+   PITFALL:[2026-09-30 推送閘接漂移檢查代碼審 r1 正確性席、併發回滾席、外家席實測;r2 正確性席、邊界席、架構對齊席、外家否決席]範圍起點的坑:①把 遠端舊值..本地新值 原樣當範圍,功能分支合過主線、或重定基底後 force push 時,git log 舊..新 會把合進來的主線提交(別人的轉正)算成這次的;②共用起點判法(_lens_push_base)只在舊值是全 0 或找不到時才算分岔點,主線只認 main/master 的 upstream;③CI 裡前一步 fetch 過,main 的 upstream 就是這次頂端,before 是全 0 或找不到時會判「頂端已在主線、沒有新東西」整步跳過。r1 折入時在掛鉤的 bash 與 CI 的 shell 各補一份起點算法,r2 查出兩份各有洞:CI 補法只在 before 找不到時換起點(合過主線照樣算進別人的轉正)、新分支首推退到頂端的父提交(一次推多個提交時前面的不查,頂端是合主線的合併提交時反而查進主線那一側);掛鉤的主線候選 upstream 排在遠端預設分支前面(git-flow、主線叫 trunk 時用到過期的 main/master)、交叉合併只看 git 挑的第一個合併基底。★現在起點只在 lumos 的 _push_range_start 算一處★:掛鉤原樣交 遠端舊值..本地頂端 加 --push-remote <遠端名> --pushed-ref <遠端 ref>,CI 交 before..sha(空的換成 40 個 0)加 --push-remote origin --pushed-ref "$GITHUB_REF";主線候選是遠端 HEAD、main/master 的 upstream、遠端 main/master,跳過指到 refs/remotes/<推送遠端>/<被推分支> 的那個(遠端與分支都比;推主線本身時用遠端舊值),其餘全部一起算分岔點(merge-base --all 頂端 加 所有候選),取離頂端最近的——r3 查出照順序取第一個候選時 git-flow 與 fork 兩頭顧不到、只比分支短名會把正本的 main 當成被推的那條跳過;每一個分岔點都是舊值的祖先才用舊值,否則用不是舊值祖先的分岔點裡歷史最長的那個;舊值或主線候選的 git 查詢本身失敗(逾時、跑不起來)算判不了,不退成只查最後一個提交。CI 裡 actions/checkout 不建 origin/HEAD,那步先照 github.event.repository.default_branch 補上,預設分支叫 develop/trunk 也找得到主線 [test:t_prepush_drift_range_ref_shapes,t_prepush_drift_start_mainline_shapes,t_ci_drift_start_shapes,t_ci_drift_default_branch_shapes,t_drift_check_push_start_edges,t_prepush_and_ci_wire_drift_check]
+   KEY:逃生門 `code-loop check --skip-bound-tests --note` 或 `bound-tests --skip --note`(留痕 kind=skipped);CI 設 LUMOS_SKIP_BOUND_TESTS=1(CI 的全套在另一個工作同時跑當後盾)
+   KEY:★2026-09-12 這道閘的核心保證被實際打穿過一次(Java 補棧代碼審 r1 資安席)★——閘驗的是「合約綁的名字有沒有出現在 discover_test_methods 掃出來的集合裡」,所以★掃描器認錯名字=閘直接失效★:當時 Java 的方法正則太鬆,一支「掛註解但不是 void 的誘餌方法」後面接一支完全沒掛註解的空方法,那支空方法就被收成真證據,健檢一聲不吭。教訓:新增任何語言的測試掃描時,除了「收得到真測試」還要有「收不到假測試」的斷言,兩邊都要 [test:t_java_profile_discovery]
+   DEP:[[Systems/pitfalls-code-loop]]
+   DEP:[[Systems/guard-kill]]
+   KEY:[2026-09-11 多平台缺指令,Issues/多平台設定下測試指令被默默略過]沒設 run_cmd 改成★逐平台★——有指令的平台照跑,沒指令的平台那幾支列成 not_run(平台點名);全部沒指令才 no-config(寫了模組指令表的平台一定有 run_cmd,不會走到沒指令;表有錯是另一條路、判證不出,見下面講模組指令表的那幾行);原本碰到第一支沒指令就整批 no-config,連前面已判的懸空紅都被吞掉(違反上一行合約「任一懸空 → 擋」的原意)。訊息改由 _no_run_cmd_reason 給:多平台點名平台,最上層還留著 test.run_cmd 就照 2026-07-10 並存優先序講明它不生效、要搬;code-loop check 與 bound-tests 兩條路共用 [test:t_bound_tests_multiplatform_missing_cmd]
+   KEY:[2026-09-12,2026-10-06 起改成多台機器,見上面那行 WHY]CI 的全套測試改成切 4 片同時跑(`--shard i/4`,跟推送前掛鉤同一支旗標);單行程版本已經從 25–27 分鐘漲到撞 job 上限 30 分被砍(8a45751b 那次),不是測試紅、是跑不完。上限同時拉到 45 分留餘裕;任一片紅就整步紅,四片的尾端都會印出來
+   KEY:[2026-09-17]推送閘擋下時的逃逸自動記:code-loop check 回 rc1 那個分支多兩個 grep——「受波及合約的測試沒過」→ lumos loop escape --auto --stage push-gate;「tier=high 且」開頭的缺留痕句 → --stage push-gate-unreviewed(lumos 端查有風險低留痕才記);兩者都 || true,記帳失敗不能變成擋推送的第二個理由。單源:[[Projects/逃逸自動記_計劃]]
+   KEY:[2026-09-18]推送前與 CI 的全套測試,純文件改動只跑文件子集(Enzo 裁「像這種改動 CI 可以跳過吧」「判成 light 的也不用」):掛鉤每個 ref 讀 pitfalls 的 suite,全部 docs → 分片改帶 `--suite docs`(執行器挑「讀真 repo 根、而且讀 README/根目錄文件/assets/docs 底下非圖譜文件」的測試,連看它呼叫的本檔輔助函式一跳;2026-09-18 實推量到舊挑法 209 支四片跑 234 秒、跟全套一樣慢——假環境裡順手寫 CLAUDE.md 的重測試全被挑進來;收緊後 63/1021 支、四片 21 秒,測試釘 ≤10% 且不含 t_ci_wait/t_slim_gate;讀真圖譜的測試平常不算;★推送碰到圖譜筆記時★(pitfalls 的 suite_graph)加 `--graph` 把讀★真★圖譜(lumos 找到的那個目錄名,不是任何 -knowledge 字樣:假環境 x-knowledge 會把 34 支評測 fixture 帶回來)的 12 支加回——圖譜健檢只驗結構、驗不到檢索品質(代碼審 code-文件子集收緊 r1/r2 通才席),合計 75 支、四片 55 秒;掛鉤先讀檔探執行器認不認得 `--graph`,不認得退全套;先挑子集再切片);改到程式但 spec-gate --push-check 判 light ★且 pitfalls light_ok★ 的,文件子集之外再跑 `--suite keys --keys <affected_keys>`(原始碼整字提到關鍵字的測試;關鍵字怎麼抽以 `_affected_test_keys` 為準,挑測試的順序與時間上限見 [[Systems/測試執行器]]),兩組各自分片、真的同時跑(2026-09-18 實測前一版是一組跑完才跑下一組,註解卻寫平行);keys 每片都 rc3(沒對到)不擋、講明全套由 CI 跑(推 main 有主線 CI;功能分支要開 PR 才有 CI),有紅照擋;其餘全套。CI 只認 docs(push 事件用 before..sha 問 lumos;首推/force-push 對不到起點/pull_request 一律全套)。純文件推送的自主迴圈測試(整支 68 秒)兩邊都只跑讀真 CLAUDE.md 那一條(`-k real_claude_md`,接線測試真跑確認選得到 1 支);★light 推送前也一樣★,除非 pitfalls 的 `autoloop_full` 為真:只從程式檔抽的關鍵字(不是整份 affected_keys;2026-12-23 起分開算)有任一個整字出現在那支測試的原始碼裡(它測自主迴圈模組、主程式常數、兩支探針腳本),或抽不出任何關鍵字(不知道改了什麼就整支跑);整字比對只有 lumos `_keys_mentioned` 一份,執行器 `--suite keys` 也用它(代碼審 code-light自主迴圈 r1)——2026-09-18 在隔離工作樹造真 light 情境實測 108 秒 → 40 秒。CI 對 light 照跑全套(推 main 的 push 事件與 PR 事件;功能分支沒開 PR 前沒有 CI)。[2026-11-05 [[Projects/推送只跑受影響測試_計劃]]]推功能分支(pitfalls `--pushed-ref` 判出 `pushed_mainline` false 而且 `suite_computed` true)原本判全套的也降成 light 跑法,不受 light_ok 約束;判主線看的是推去的目的地(掛鉤每行的遠端 ref),不看本機分支名——`git push Lumos feat:main` 照全套(t_prepush_feature_branch_mixed_with_main 釘兩個不同名案例,代碼審 r2 通才席抓到原測試全同名);全套由 PR 的 CI 跑(PR 事件一律全套),推 main 照舊本機全套。執行器不認得 --suite(讀檔探旗標)就退全套。push-check 輸出用 tee 即時印(r1 併發席:先存檔再印人會以為卡住);暫存檔全收 _PP_TMP 掛 trap。★誠實界線★:文件子集是「原始碼字樣」挑的,不是真的追蹤誰讀了哪個檔——第一版單看字樣挑到 254 支跑 9 分半比全套分片還慢,現在 docs/、governance/ 要跟真 repo 根寫法同現才算
+   TEST:t_bound_tests_gate(綠/紅/懸空/逃生門/env/no-config/壞設定檔/新分支首推 12 斷言(2026-08-30 機械重數訂正,原記十));本 repo 實跑 42 支 29s
+@@ -186,21 +186,21 @@ decisions:
+ REVISIT:2027-03-31 Swift 逐支結果行還看不到三種:參數化測試有輸入被取消(平行的 Xcode 以外)、整套跑時有顯示名稱的停用測試、單支跑時只連到有顯示名稱的別支。查 swift test 能不能寫出帶跳過與取消的結果檔,能就改讀它
+ 
+ REVISIT:2027-03-25 查有沒有再出現一次改一百支以上測試分檔的推送(2026-12-25 搬移那次的波及計算約五分鐘,時間多花在每問一支檔就把候選筆記重新切詞);有就把每篇切好的詞記下來只切一次
+ 
+ ## 鏡頭側呈現(2026-09-03 v1.1)
+ 
+ `lumos dispatch-lens` 對每條 ★INVARIANT★ 合約行用同一個 `_classify_one` 標「綁定測試:有/懸空/偽證據」或「★裸合約★」,並在段尾固定寫「有=方法存在,不代表跑過或有殺傷力(閘只看 rc)」。鏡頭是參考、本閘是判決:鏡頭讀 base 版合約行、閘讀工作樹版節點,分支改了合約行時兩邊可能不同。單源 [[Projects/派工鏡頭注入_計劃]] v1.1 節。
+ 
+ ## 推送前掛鉤的回頭重讀那一段(2026-10-01 接上,2026-10-09 轉擋)
+ 
+-drift check 那段之後(2026-10-28 起中間隔一道 Room 守衛,見 [[Systems/room-guard]];2026-12-09 起再多一道秘密掃描,見 [[Systems/secret-scan]];2026-12-12 起秘密掃描之後再多一道介面契約差異閘,見 [[Systems/contract-diff]])、test-layers 之前,多一段 `note-audit reread-check`(回頭重讀守檔筆記,[[Projects/守檔筆記對照改動_計劃]]〈做法〉4;判定歸 [[Systems/筆記內容審]],呼叫那段歸 [[Systems/存量漂移守衛]])。2026-10-01 接上時只提醒:工具恆回 0,掛鉤只在 130(Ctrl-C)停、其他非零照推。2026-10-09 起([[Projects/舊句兩道轉擋_計劃]]〈掛鉤與 CI〉)掛鉤那段帶 `--gate`,改成跟上面「rc1 擋、其他非零放行」的幾道同一種形狀:回 1 擋下並印通用逃生段(2026-10-14 起擋下改成記下、跑完其他閘才在全套之前統一擋),128 以上原樣交給 pp_stop_if_signaled(刻意推翻「只有 130 停」——這道會擋人之後,被外部砍掉也不該當作放行),其他非零(工具錯誤、逾時)講一句放行;標準錯誤不再丟。要接 pp_stop_if_signaled 的呼叫 2026-10-14 起列在掛鉤的「中斷就停」註解區塊,守衛照清單逐支驗被殺掉會停(原本那支數行數的測試併進去了,見下面〈推送前一次列出全部擋下原因〉)。★CI 那步不帶 `--gate`、照舊 continue-on-error 並吞掉回傳碼★,跟上面「CI 是最後一道後盾、工具出錯寧可紅」的慣例刻意不同:合併後主線 CI 用整個 PR 的累計範圍重算,候選與指紋跟作者本機看到的不同,擋在 CI 會誤擋;代價是 `--no-verify` 跳過本機掛鉤時這一道沒有兜底(人裁接受)。
++drift check 那段之後(2026-10-28 起中間隔一道 Room 守衛,見 [[Systems/room-guard]];2026-12-09 起再多一道秘密掃描,見 [[Systems/secret-scan]];2026-12-12 起秘密掃描之後再多一道介面契約差異閘,見 [[Systems/contract-diff]];2026-12-27 起再多一道資料庫升級,見 [[Systems/ef-guard]])、test-layers 之前,多一段 `note-audit reread-check`(回頭重讀守檔筆記,[[Projects/守檔筆記對照改動_計劃]]〈做法〉4;判定歸 [[Systems/筆記內容審]],呼叫那段歸 [[Systems/存量漂移守衛]])。2026-10-01 接上時只提醒:工具恆回 0,掛鉤只在 130(Ctrl-C)停、其他非零照推。2026-10-09 起([[Projects/舊句兩道轉擋_計劃]]〈掛鉤與 CI〉)掛鉤那段帶 `--gate`,改成跟上面「rc1 擋、其他非零放行」的幾道同一種形狀:回 1 擋下並印通用逃生段(2026-10-14 起擋下改成記下、跑完其他閘才在全套之前統一擋),128 以上原樣交給 pp_stop_if_signaled(刻意推翻「只有 130 停」——這道會擋人之後,被外部砍掉也不該當作放行),其他非零(工具錯誤、逾時)講一句放行;標準錯誤不再丟。要接 pp_stop_if_signaled 的呼叫 2026-10-14 起列在掛鉤的「中斷就停」註解區塊,守衛照清單逐支驗被殺掉會停(原本那支數行數的測試併進去了,見下面〈推送前一次列出全部擋下原因〉)。★CI 那步不帶 `--gate`、照舊 continue-on-error 並吞掉回傳碼★,跟上面「CI 是最後一道後盾、工具出錯寧可紅」的慣例刻意不同:合併後主線 CI 用整個 PR 的累計範圍重算,候選與指紋跟作者本機看到的不同,擋在 CI 會誤擋;代價是 `--no-verify` 跳過本機掛鉤時這一道沒有兜底(人裁接受)。
+ 
+ ## 同時跑幾支與 secs 的意思(2026-10-13)
+ 
+ WHY:`.lumos/config.json` 的 `bound_tests.parallel`(2–16 的整數)打開後,`_run_bound_tests` 先照原順序收集去重後要跑的指令,再用自建的 daemon 工作執行緒同時跑、最後照原順序組結果;一支出錯或被中斷就不再派新的,同批已開跑的子程序整個程序群組收掉;沒寫或不合法一律循序。本 repo 設 4,那是上限:工具鏈本體領到幾個名額就最多同時跑幾支,見 [[Systems/推送排隊]] [出處:[[Projects/合約測試閘並行執行_計劃]]] [因:同一批 51 支循序 176.5 秒、同時 4 支約 56 秒,時間花在循序本身] [不選:預設就同時跑——消費專案的測試工具可能互搶建置目錄;縮小綁定範圍或因後面跑全套而跳過這道閘——改的是該守什麼或判定語意;ThreadPoolExecutor——工作者不是 daemon,程式結束與 Ctrl-C 都要等已開跑的測試跑完,map 依提交順序取結果讓排在後面的例外晚浮上來;主流程只 join 第一條執行緒——它先收工後變滿速空轉] [test:t_bound_tests_parallel_matches_sequential] [test:t_bound_tests_parallel_config_values]
+ PITFALL:閘回報與記帳的 secs 原本是每個綁定項目秒數相加,同一支被幾篇綁就加幾次,同時跑時又被重疊放大 [出處:2026-10-13 實測同時跑 CLI 報 215 秒、實際約 60 秒] [根因:sum(每項秒數) 不是牆上時間] [修法:改量跑測試那段的牆上時間,記帳多帶 secs_kind=wall;沒帶這欄的舊帳 secs 是相加值,不跟之後比] [test:t_bound_tests_secs_is_wall_time]
+ PITFALL:測同時跑被中斷的測試,在推送前掛鉤裡永遠收不到中斷、8 支照跑完 [出處:2026-10-13 推送閘實測紅] [根因:掛鉤在背景開測試分片,非互動 shell 的背景程序繼承「忽略 SIGINT」,Python 看到已忽略就不裝 KeyboardInterrupt] [修法:送中斷的子程序開頭先把 SIGINT 裝回預設處理] [test:t_bound_tests_parallel_interrupt_stops_dispatch]
+ WHY:同時跑時子程序一律經由 `_BtProcs.launch` 開:開之前看收尾標記、數一支「正在開」,收尾立標記後等正在開的都開完(最多 30 秒;期限在第一次收尾時定下,中途再按 Ctrl-C 重叫收尾也沿用同一個期限,不會越按越久)再整組收掉;收尾中途再按 Ctrl-C 也收完再走 [出處:2026-10-13 高風險代碼審第三輪併發席,[[Issues/合約測試閘並行收尾小問題]]] [因:舊版開完才登記、收尾最多等 2 秒,開程序卡更久或收尾中再按一次 Ctrl-C 都會在程式結束後留下孤兒] [不選:開程序與登記整段包在同一把鎖——同時跑的開頭會退化成一支一支開] [test:t_bound_tests_parallel_slow_spawn_reaped] [test:t_bound_tests_parallel_interrupt_reaps] [test:t_bound_tests_reap_deadline_not_reset]
+ 
+ ## 合併請求那趟也查後盾(2026-12-26)
+ 
+@@ -209,37 +209,37 @@ WHY:同時跑時子程序一律經由 `_BtProcs.launch` 開:開之前看收尾
+ - **範圍只在一處算**:`lumos ci-range` 先核對取出的提交是不是這個合併請求的合併提交,再印三個值給後面四道後盾用。核對不過就紅,不退回去查別的範圍。流程檔的殼層不自己算。
+ - **線上判不出就紅**:審查留痕那一步帶嚴格旗標;本機掛鉤不帶,判不出照舊放行並記帳。兩邊刻意不同,線上是最後一道。
+ - **略過審查留痕的環境變數在線上沒有用**:線上同時設了「合約測試不重跑」,兩個略過不疊加。
+ - **這道擋不住的**:檢查綠了之後別的合併請求先進主線,GitHub 不會自己重跑,合進去主線仍可能紅。要堵住得開主線保護的「合併前必須跟上主線」,那是使用者的決定。
+ - 重放腳本 `governance/eval/pr-gate-replay/replay.py`:拿已經合併的合併請求照同一種形狀重跑,用來量誤擋與花的時間。
+ 
+ ## 推送前一次列出全部擋下原因(2026-10-14)
+ 
+ 白話:推送被擋時,原本一次只看得到第一個原因,修好重推(每次掛鉤要跑幾分鐘)才看到下一個;現在全套測試之前那幾道便宜的閘全部跑完,一次列出全部原因,有任何一道擋下就在全套之前結束。
+ 
+-WHY:全套測試之前的 13 道閘(裁判簽名、簽名檔沒提交、圖譜健檢、每支檔有家、筆記形狀、雙向門放行、代碼審判定、存量漂移、Room 守衛(2026-10-28 起)、秘密掃描(2026-12-09 起)、介面契約差異閘(2026-12-12 起)、證據大小上限(2026-12-26 起)、回頭重讀)擋下時不再立刻結束,改成記下、照原樣印那一道的說明、繼續下一道;跑到建測試 log 暫存檔之前有任何一筆,就叫 `lumos push-summary` 印「這次推送共有 N 筆擋下(M 道閘)」逐筆一行、記一筆 `prepush-summary` 治理帳,然後一律 exit 1,自主迴圈與全套都不跑。同一道被多個 ref 擋各記一筆,ref 欄在非刪除的推送行多於一行時才印 [出處:[[Projects/推送前一次列出全部擋下原因_計劃]]] [因:2026-10-13、10-14 兩批推送被依序擋了四次與兩次,每次修完重推才看到下一道] [不選:維持遇錯就停——那是 2026-09-06 全 repo 審視 #12 只調順序時的裁定,沒評估過一次列出;pre-commit 的幾道一起改——那幾道合計幾秒,重提交的代價不是要解的痛] [test:t_prepush_collects_all_blocks] [test:t_prepush_each_gate_blocks_alone] [test:t_prepush_multi_ref_blocks]
++WHY:全套測試之前的 14 道閘(裁判簽名、簽名檔沒提交、圖譜健檢、每支檔有家、筆記形狀、雙向門放行、代碼審判定、存量漂移、Room 守衛(2026-10-28 起)、秘密掃描(2026-12-09 起)、介面契約差異閘(2026-12-12 起)、資料庫升級(2026-12-27 起)、證據大小上限(2026-12-26 起)、回頭重讀)擋下時不再立刻結束,改成記下、照原樣印那一道的說明、繼續下一道;跑到建測試 log 暫存檔之前有任何一筆,就叫 `lumos push-summary` 印「這次推送共有 N 筆擋下(M 道閘)」逐筆一行、記一筆 `prepush-summary` 治理帳,然後一律 exit 1,自主迴圈與全套都不跑。同一道被多個 ref 擋各記一筆,ref 欄在非刪除的推送行多於一行時才印 [出處:[[Projects/推送前一次列出全部擋下原因_計劃]]] [因:2026-10-13、10-14 兩批推送被依序擋了四次與兩次,每次修完重推才看到下一道] [不選:維持遇錯就停——那是 2026-09-06 全 repo 審視 #12 只調順序時的裁定,沒評估過一次列出;pre-commit 的幾道一起改——那幾道合計幾秒,重提交的代價不是要解的痛] [test:t_prepush_collects_all_blocks] [test:t_prepush_each_gate_blocks_alone] [test:t_prepush_multi_ref_blocks]
+ 
+ WHY:[status:superseded] [被取代:[[Projects/拆掉推送掛鉤配舊版lumos的相容_計劃]]] 擋不擋只看記憶體裡的兩個純量(`_PP_BLOCKED`、`_PP_NBLK`),記一筆時先設它們、才追加暫存檔;彙總照 `--count` 算筆數,暫存檔讀不到或少幾行時講明有幾筆沒寫進去。`push-summary` 回非零或不存在(舊版 lumos)時掛鉤自己印簡版彙總,照樣 exit 1 [出處:[[Projects/推送前一次列出全部擋下原因_計劃]] 第二輪設計審] [因:暫存檔寫不進去(磁碟滿、暫存目錄被刪)或觀測那支壞掉,都不能把擋下變成放行;bash 3.2 搭 set -u 展開空陣列會出錯,所以不用陣列]
+ 
+ WHY:`push-summary` 讀暫存檔只照換行字元切,不用 `splitlines`;找 repo 根跟 `push-range` 同一支 `_note_audit_root`(沒帶 `--repo` 又不在 git 專案裡就回 2)。掛鉤寫暫存檔(含雙向門放行那份留底檔)失敗時,錯誤訊息整組丟掉 [出處:第一輪代碼審邊界席、架構對齊席] [因:`splitlines` 也會在 U+2028、U+2029、U+0085 這類字元斷行,而 git 允許 ref 名帶它們(git 2.39.2 的 `git check-ref-format` 實測可過;跳頁與 0x1c–0x1e 是控制字元,會被拒,推不出來),那一筆會被切成兩段丟掉,跟掛鉤照換行寫的擋下檔對不上;`2>/dev/null` 寫在 `>>` 後面時,bash 先開檔,開檔失敗的訊息在導走之前就印出來了,所以掛鉤裡寫進檔案又丟掉 stderr 的重導向一律包成一組] [test:t_push_summary_anchor_note_and_separators] [test:t_push_summary_repo_root_like_push_range] [test:t_prepush_block_survives_lost_record] [test:t_prepush_touched_file_write_fails_quietly]
+ 
+ WHY:[status:superseded] [被取代:[[Projects/拆掉推送掛鉤配舊版lumos的相容_計劃]]] 代碼審判定那一道,掛鉤在逐 ref 迴圈之前讀一次 `scripts/lumos` 的原始碼,看有沒有 `"--keep-going"` 字樣。有就帶上這個旗標,讀它最後印的 `LUMOS-BLOCKS:` 行,每個種類記一筆;有多行時只取最後一行。原因用掛鉤寫死的對照表,查不到用通用句。沒有那個字樣就不帶旗標,照舊只看回傳碼。不論那一行在不在、解析出幾筆,回 1 時至少記一筆,那一行也不印給人看 [出處:[[Projects/推送前一次列出全部擋下原因_計劃]]〈做法〉5、6;第一輪代碼審架構對齊席] [因:掛鉤與 scripts/lumos 分開複製到消費專案,core.hooksPath 又讓好幾個工作樹共用一份掛鉤,版本一定會錯開;舊版不認得旗標回 2,而 2 在掛鉤裡是放行] [不選:執行 `code-loop check --help` 看輸出——同一支掛鉤探 `--shard`、`--suite`、`--graph` 都是讀檔找字樣,而且註解寫明不執行對方,多一種做法還要多一條中斷條目;掛鉤改讀 `--json`——要呼叫兩次或另外組文字,逃逸自動記帳又靠文字裡的兩句擋下句]
+ 
+ WHY:[status:superseded] [被取代:[[Projects/拆掉推送掛鉤配舊版lumos的相容_計劃]]] 每種擋下的一句話原因只存在掛鉤 `pp_cl_reason` 那一份;它的種類要跟 `scripts/lumos` 判定會產生的 `reason_kind` 一樣多、一樣名(雙向),而產生 `reason_kind` 的地方一律寫字面字串 [出處:第一輪代碼審架構對齊席、邊界席;第二輪代碼審通才席、架構對齊席、合約席] [因:掛鉤要能配舊版 lumos 跑,不能向 lumos 要這份表;新加一種擋下卻沒補掛鉤的表,彙總會退成通用句;種類若經變數產生,守衛從原始碼抽不到、會照綠] [不選:`scripts/lumos` 也存一份句子表、`--json` 的 blocks 每筆帶 `summary`——第一輪折入時加的,沒有任何程式讀,只為了給漂移測試一個比對對象,第二輪拿掉] [test-gone:t_prepush_cl_reason_table_matches_lumos]
+ 
+ WHY:同一個 ref 的代碼審判定同時印出「受波及合約的測試沒過」與「tier=high 且…缺留痕」兩句時,逃逸自動記帳只記一筆,而且是合約測試紅那一筆 [出處:第一輪代碼審通才席] [因:原本遇錯就停時只會印第一句;收集模式兩句都印,兩筆都記的話,修好測試重推時缺留痕那筆又記一次,`push-gate-unreviewed` 的筆數會比實際抓到的漏多] [test:t_prepush_escape_records_once]
+ 
+ WHY:[status:superseded] [被取代:[[Projects/拆掉推送掛鉤配舊版lumos的相容_計劃]]] 裁判簽名也改成收集:它管的是測試檔與掛鉤,不管 `scripts/lumos`;被改的若是掛鉤本身,它這一刻已經在跑,提早結束換不到可信度。這次推送反正已經因它被擋,不會變成放行;彙總裡有它時最前面多一行講明代碼審與雙向門放行這次跑的測試用的是沒簽名的測試檔;`push-summary` 印的與掛鉤簡版彙總印的都有這一行 [出處:[[Projects/推送前一次列出全部擋下原因_計劃]]〈做法〉1] [因:兩道會在全套之前跑 scripts/test_lumos.py 裡的測試,它們的綠燈這次不算數] [test-gone:t_prepush_plain_summary_anchor_note]
+ 
+ WHY:擋不擋只看記憶體裡的兩個純量(`_PP_BLOCKED`、`_PP_NBLK`),`pp_record_block` 先設它們、才追加暫存檔;沒擋與這次沒檢查由 `pp_record_gate` 只寫檔、不動純量。`push-summary` 回非零(128 以上除外,那是被中斷,掛鉤以那個碼停下)時掛鉤只印一行「推送彙總沒印出來(lumos push-summary 回 N)」,有擋下照樣 exit 1、沒擋下照常往下跑;沒有簡版彙總 [出處:[[Projects/拆掉推送掛鉤配舊版lumos的相容_計劃]]〈範圍〉1、6;[[Projects/推送前一次列出全部擋下原因_計劃]] 第二輪設計審] [因:暫存檔寫不進去或觀測那支壞掉,都不能把擋下變成放行;bash 3.2 搭 set -u 展開空陣列會出錯,所以不用陣列;簡版彙總只為配舊版 lumos 而存在] [不選:保留簡版彙總——它是第二份句子與彙總,兩份會漂] [test:t_prepush_block_survives_lost_record] [test:t_prepush_summary_records_event] [test:t_prepush_summary_failure_one_line]
+ 
+-WHY:擋下檔每行四欄(狀態、閘名、ref、一句),狀態只有 blocked、passed、skipped;13 道閘每道都記一筆結果,沒跑的也記 skipped(沒有知識庫、範圍是空的、沒有簽名檔、算不出空樹、只推刪除時 ref 寫 -)。`push-summary` 筆數、閘數、遺失筆數與帳的閘名清單只算 blocked(帳另有 `skipped` 欄放這次沒檢查的閘名),另列「其他閘」:沒擋、這次沒檢查(附那一句)、沒留下結果,同一道多個 ref 取最重;沒擋下時只印一行「全套測試之前 K 道閘沒有擋下(…)」、在本機帳記一筆彙總(兩種彙總都帶每道閘的結果,給 [[Systems/專案檢查總表]] 看後來有沒有沒過;一行四欄都沒有時改講沒有閘留下結果;只推刪除又沒擋下時掛鉤不叫它);三欄的舊擋下檔當 blocked 照收,整份都沒有四欄時不印「其他閘」。閘名與中文名的對照只在 lumos 的 `_PUSH_GATES` [出處:[[Projects/拆掉推送掛鉤配舊版lumos的相容_計劃]]〈範圍〉1–3] [因:原本只列擋下的,靜默放行的四道(每支檔有家、筆記形狀、規格閘、代碼審判定)看不出這次到底有沒有檢查] [不選:掛鉤自己存一份中文名——又是第二份表] [test:t_prepush_summary_lists_every_gate] [test:t_prepush_summary_no_block_one_line] [test:t_push_gates_table_matches_hook] [test:t_push_summary_anchor_note_and_separators] [test:t_push_summary_repo_root_like_push_range]
++WHY:擋下檔每行四欄(狀態、閘名、ref、一句),狀態只有 blocked、passed、skipped;14 道閘每道都記一筆結果,沒跑的也記 skipped(沒有知識庫、範圍是空的、沒有簽名檔、算不出空樹、只推刪除時 ref 寫 -)。`push-summary` 筆數、閘數、遺失筆數與帳的閘名清單只算 blocked(帳另有 `skipped` 欄放這次沒檢查的閘名),另列「其他閘」:沒擋、這次沒檢查(附那一句)、沒留下結果,同一道多個 ref 取最重;沒擋下時只印一行「全套測試之前 K 道閘沒有擋下(…)」、在本機帳記一筆彙總(兩種彙總都帶每道閘的結果,給 [[Systems/專案檢查總表]] 看後來有沒有沒過;一行四欄都沒有時改講沒有閘留下結果;只推刪除又沒擋下時掛鉤不叫它);三欄的舊擋下檔當 blocked 照收,整份都沒有四欄時不印「其他閘」。閘名與中文名的對照只在 lumos 的 `_PUSH_GATES` [出處:[[Projects/拆掉推送掛鉤配舊版lumos的相容_計劃]]〈範圍〉1–3] [因:原本只列擋下的,靜默放行的四道(每支檔有家、筆記形狀、規格閘、代碼審判定)看不出這次到底有沒有檢查] [不選:掛鉤自己存一份中文名——又是第二份表] [test:t_prepush_summary_lists_every_gate] [test:t_prepush_summary_no_block_one_line] [test:t_push_gates_table_matches_hook] [test:t_push_summary_anchor_note_and_separators] [test:t_push_summary_repo_root_like_push_range]
+ 
+ WHY:掛鉤判「有沒有知識庫」(圖譜健檢與規格閘都靠它;沒有就不叫、記這次沒檢查(沒有知識庫))跟 lumos 的 `_vault_in` 同一套:`docs/*-knowledge`、`docs/knowledge`、根目錄本身是知識庫(有 `MOC/` 加 `Verification/` 或 `Systems/`);掛鉤自己寫一份、不為了共用多開一次 python [出處:[[Projects/拆掉推送掛鉤配舊版lumos的相容_計劃]]〈範圍〉1、2026-12-21 代碼審 r1] [因:原本只認 docs 底下兩種,根目錄型知識庫的專案兩道整個被跳過] [不選:叫 lumos 問有沒有知識庫——每次推送多啟動一次 python,約 1.2 秒] [test:t_prepush_standalone_vault_runs_gates]
+ 
+ WHY:代碼審判定一律帶 `--keep-going`(`--push-old` 在遠端舊值存在時帶),讀最後一行 `LUMOS-BLOCKS:` 每個種類記一筆,擋下檔那一句寫種類本身;擋下句子只在 lumos 的 `_CL_KIND_SAY`,`push-summary` 查它翻成句子,查不到用「代碼審判定擋下(細節在上面)」。它的種類要跟判定會產生的 `reason_kind` 一樣多、一樣名(雙向),產生 `reason_kind` 的地方一律寫字面字串 [出處:[[Projects/拆掉推送掛鉤配舊版lumos的相容_計劃]]〈範圍〉3、4] [因:掛鉤不再配舊版 lumos,句子沒有理由留在掛鉤;兩份表會漂] [不選:掛鉤留 `pp_cl_reason`——拆的就是這份] [test:t_cl_kind_say_covers_reason_kinds] [test:t_push_summary_cl_kind_sentence] [test:t_prepush_block_kinds_each_recorded]
+ 
+ WHY:推送一開始(找到 Python 3.14 之後、裁判簽名之前)叫一次 `lumos hook-api`,第一行要是 `LUMOS-HOOK-API: <整數>` 且不小於掛鉤的 `_PP_HOOK_API_MIN`(現在是 2);回 2、或格式不對、或版本太小 → 印「版本對不上」兩行(合上最新主線或 lumos update)後整次擋下;其他非零講「lumos 跑不起來」也擋;128 以上照中斷停下。掛鉤不再讀 lumos 原文找旗標字樣,一律帶新旗標;測試執行器的 `--shard`、`--suite`、`--graph` 三個探針照留 [出處:[[Projects/拆掉推送掛鉤配舊版lumos的相容_計劃]]〈範圍〉4、5] [因:舊 lumos 對不認得的旗標回 2,而各閘把 2 當成這次沒檢查、放行,探針一漏就靜默少檢查] [不選:逐道判參數錯——要比錯誤字樣,散在十幾處] [test:t_prepush_hook_api_mismatch_blocks] [test:t_prepush_no_lumos_probes] [test:t_prepush_mixed_versions] [test:t_prepush_hook_api_flags_pinned]
+ 
+ RULE:掛鉤要求 lumos 多認得什麼(新旗標、新子指令、擋下檔新欄位)時,同一個提交把 `hook-api` 印的值與掛鉤的 `_PP_HOOK_API_MIN` 一起加一;擋下檔新欄位不在掛鉤旗標的指紋裡,要人記得 [依據:相容] [since:2026-12-20] [confirmed:2026-12-20] [retire:when-gone:scripts/hooks/pre-push::_PP_HOOK_API_MIN] [test:t_prepush_hook_api_flags_pinned] [test:t_prepush_hook_api_mismatch_blocks]
+ 
+ WHY:裁判簽名也改成收集:它管的是測試檔、掛鉤與它們自動跑的腳本,加上線上檢查總結的判定腳本(清單是 `ANCHOR_FILES`,一檔一份簽章時再加全部測試分檔),不管 `scripts/lumos`;被改的若是掛鉤本身,它這一刻已經在跑,提早結束換不到可信度。彙總裡 anchor 那道是 blocked 時最前面多一行講明代碼審與雙向門放行這次跑的測試用的是沒簽名的測試檔(沒擋的 anchor 不印) [出處:[[Projects/推送前一次列出全部擋下原因_計劃]]〈做法〉1;[[Projects/拆掉推送掛鉤配舊版lumos的相容_計劃]]〈範圍〉3] [因:兩道會在全套之前跑 scripts/test_lumos.py 裡的測試,它們的綠燈這次不算數] [test:t_prepush_each_gate_blocks_alone] [test:t_push_summary_anchor_note_and_separators]
+diff --git a/docs/lumos-toolchain-knowledge/Systems/ef-guard.md b/docs/lumos-toolchain-knowledge/Systems/ef-guard.md
+new file mode 100644
+index 000000000..967b260a4
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Systems/ef-guard.md
+@@ -0,0 +1,30 @@
++---
++type: system
++status: doing
++created: 2026-12-27
++updated: 2026-12-27
++responsibility: 負責 EF Core 專案推送前的兩個檢查:改了資料表有沒有產升級檔、這次的升級檔會不會遺失資料或改名而沒有說明。不負責手寫 SQL 的內容、正式資料庫的狀態,也不負責證明資料真的搬對
++aliases: []
++about_code:
++  - scripts/ef_guard.py
++  - scripts/templates/ef-guard-reader.cs.txt
++tags:
++  - type/system
++  - status/doing
++  - scope/guards-gates
++summary: |-
++  WHY:哪些操作會遺失資料、還欠哪些操作,一律問 EF Core 自己,這裡不寫規則;讀取器跟專案一起在暫存工作樹建置再執行 [出處:[[Projects/資料庫升級守衛_計劃]]] [因:官方的警告只在產生升級檔當下印一次、不寫進檔案;自己讀 C# 原文判會漏手改過的] [不選:掃升級檔的文字;要求人把官方警告貼進來] [代價:每次改到程式都要還原、建置一次] [test:t_efg_real_exam]
++  WHY:改欄名、改表名一律要人確認舊的對新的 [出處:[[Projects/資料庫升級守衛_計劃]]] [因:EF Core 8.0.11、9.0.6、10.0.16 配對照字母順序,姓名兩欄一起改名會對調,而且不警告] [不選:只擋官方有標的] [test:t_efg_rename_needs_mapping]
++  WHY:只有長度變大就免說明,但要檔案裡的舊欄、新欄都跟模型一致 [出處:[[Projects/資料庫升級守衛_計劃]]] [因:只信檔案自己寫的長度,手改一個字就能把縮短說成變大] [不選:照官方標記全要說明;整數放大也免] [test:t_efg_widen_only_exempt]
++  WHY:判不出就擋,掛鉤裡除了 3(還不知道專案有沒有開)以外的非零都擋,跟別道「其他非零就放行」不同 [出處:[[Projects/資料庫升級守衛_計劃]]] [因:當成通過等於沒查,而升級檔會直接改正式資料庫] [不選:工具沒裝就放行] [代價:沒有 .NET 的機器推不動開了這道的專案,要用會留帳的單次略過] [test:t_efg_gate_wired] [test:t_efg_undecided_blocks]
++  WHY:讀取器的範本檔名不以 .cs 結尾 [出處:[[Projects/資料庫升級守衛_計劃]]] [因:它會跟著工具裝進別人的專案,.cs 會被根目錄的專案檔編進去] [test:t_efg_bundle_shipped_and_pinned]
++  WHY:推的不是主線時,每次都從分岔點整條重查 [出處:[[Projects/資料庫升級守衛_計劃]]] [因:只看這次多推的提交,第一次略過之後就再也沒人問] [不選:從遠端舊值算起] [test:t_efg_whole_branch_each_push]
++  RULE:讀取器只能用 EF Core 8 以上都有的公開介面 [依據:外部] [since:2026-12-27] [confirmed:2026-12-27] [retire:when-gone:scripts/templates/ef-guard-reader.cs.txt]
++  PITFALL:暫存資料夾的路徑經過符號連結時,專案的 .editorconfig 整份沒套用,關掉的警告又變成錯誤、建置失敗而誤擋 [出處:2026-12-27 拿 Jellyfin 實跑] [根因:編譯器拿到的原始檔路徑解開了連結、設定檔的路徑沒有,兩邊對不上] [觸發:macOS 的暫存資料夾;把警告當錯誤的專案] [不適用:路徑本來就沒有符號連結] [修法:共用的隔離工作樹一律給解開後的路徑,C# 告警閘等其他用它的檢查一起修好] [test:t_efg_real_temp_path]
++  PITFALL:專案程式留著前景執行緒時,官方的 dotnet ef 會卡住不結束 [出處:2026-12-27 產考題時] [根因:.NET 要等前景執行緒都結束才離開] [觸發:服務組好之前就開執行緒的啟動程式] [不適用:背景執行緒] [修法:讀取器寫完結果直接結束整個程序] [test:t_efg_real_exam]
++  SEE:[[Projects/資料庫升級守衛_計劃]] [[Systems/contract-diff]] [[Systems/secret-scan]] [[Systems/room-guard]] [[Systems/pitfalls-lint-adapter]] [[Systems/bound-tests-gate]] [[Systems/專案檢查總表]]
++---
++# ef-guard
++
++> `lumos ef-guard`(資料庫升級守衛)的家。判定在 `scripts/ef_guard.py`,讀升級檔的 C# 程式是 `scripts/templates/ef-guard-reader.cs.txt`;指令入口、讀設定、開程序與記帳在主程式,推送前掛鉤裡叫它的那一段歸 [[Systems/bound-tests-gate]]。條款與預期值在 [[Projects/資料庫升級守衛_計劃]],給人看的用法在 C# 技能的〈資料庫升級守衛〉一頁。
++
+diff --git a/docs/lumos-toolchain-knowledge/Systems/pitfalls-lint-adapter.md b/docs/lumos-toolchain-knowledge/Systems/pitfalls-lint-adapter.md
+index db069524e..ddf2d722f 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/pitfalls-lint-adapter.md
++++ b/docs/lumos-toolchain-knowledge/Systems/pitfalls-lint-adapter.md
+@@ -51,20 +51,22 @@ summary: |-
+   PITFALL:整專案命令的連帶編譯錯誤原本逐情況判「比不比得出來」,錯誤落在 .cshtml 這類別的副檔名、起點是空樹、改動前沒有報告時都被丟掉,編不過的提交判成乾淨 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第二輪三席各自重現,其中一席用 .NET 9 Razor Pages] [根因:每加一種「不比」的條件就多一種漏掉的情況,上一輪補了沒位置的錯誤、這一輪又從另外三種情況漏] [修法:現在那一版的 error 一律進比對,改動前的報告有同一條才抵掉] [test:t_cs_gate_project_error_unified]
+   WHY:連帶的編譯錯誤不看涵蓋清單、副檔名、起點,證明不了改動前就在的一律算新增 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第二輪] [因:error 級代表現在編不過,判錯的代價從「漏擋」換成「多擋一次、可逐筆放行」] [不選:繼續逐情況列出哪些能比——同一類問題連兩輪被打穿] [代價:上游專案改動前編不過時,修好後下游原有的錯誤會被算成新增] [test:t_cs_gate_project_error_unified]
+   PITFALL:方案裡某個專案在編譯器跑之前就失敗(建置前的自訂步驟報錯、外部命令失敗),只要別的專案有交報告,轉接指令就回成功、閘判乾淨 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第三輪邊界席用 .NET 9 重現] [根因:建置工具自己的錯誤不寫進編譯器的報告,而轉接指令只數報告份數、不看建置的離開碼] [修法:另叫建置工具寫一份只記錯誤的紀錄檔,把編譯器報告裡沒有的錯誤合成一份報告;離開碼不是 0 而沒有任何 error 時補一條通用的;只算這次寫出的報告] [test:t_cs_gate_dotnet_build_errors]
+   PITFALL:建置紀錄裡看不懂格式的錯誤行留著行首的節點編號,同一條建置錯誤兩次建置編號不同、被當成這次新增,放行的指紋也每次不同 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第四輪整合席、邊界席用 .NET 9 重現] [根因:節點編號只在認得標準格式的那條正則裡去掉,認不得的行整行原樣收進訊息] [修法:解析前一律先去掉行首的節點編號] [test:t_cs_gate_dotnet_build_errors]
+   PITFALL:改到的檔沒被任何報告涵蓋時,落在它上面的 error 跟著整批丟掉,只回沒檢查到而放行 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第四輪資安席用 .NET 9 重現] [根因:涵蓋核對把沒被涵蓋的檔兩邊的結果不分等級全部略過,建置前步驟把錯誤報在改到的檔上、專案沒編到時剛好落進去] [修法:沒被涵蓋的檔上 error 級的結果改進連帶錯誤的比對,warning 級照舊略過;這只對交過涵蓋清單的命令,兩版都沒交過的命令不分流、照常比] [test:t_cs_gate_project_cross_file_errors]
+   WHY:整專案命令的觸發看這次所有改到與刪掉的檔,連不掃的測試檔也算 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第一輪] [因:連帶的編譯錯誤連測試路徑都算,只改測試檔卻不跑建置的話,測試專案編不過會被判成沒有要檢查的檔] [不選:只看要掃的檔——省一次建置,但文件說照算的錯誤實際上沒人看] [代價:只改測試檔的推送也要等兩次建置] [test:t_cs_gate_project_cross_file_errors]
+   WHY:推送前與記通過前的新增告警那一步乾淨通過時記一筆 lint-new passed,只進本機帳(在本機帳分流白名單) [出處:2026-12-10 C# 實驗小修第一批 Y] [因:帳裡只有放行與擋下,看帳以為從沒跑過,要手跑才證明有跑] [不選:寫進版控帳(每次推送都改版控檔,推完工作目錄就髒)] [test:t_csharp_lab_fixes_batch2]
+   PITFALL:新增告警閘乾淨通過那筆 passed 若用閘名常數寫,治理帳分流守衛找不到寫入點、CI 紅 [出處:2026-12-10 PR #295 CI 第 9–10 片] [根因:t_gov_split_pairs_drift 照字面「閘名, 種類」找 _GOV_LOCAL_PAIRS 每一組的寫入點,本機 -k 子集沒涵蓋這支守衛] [修法:那一行寫成字面 lint-new 並註明原因] [test:t_gov_split_pairs_drift]
+   WHY:放行檔的分類多一類——指紋 secret: 開頭的是秘密掃描的放行,_lint_waivers_split 多回第四份,健檢條數、AI 放的還沒人看過、推送前小結都跟新增告警分開數;lint-waive --ack --all 跳過這一類、結束時印還有幾筆要逐筆標 [出處:[[Projects/秘密掃描與套件弱點接進推送前_計劃]] 範圍 3、設計審 r3 整合席與架構席] [因:秘密放行防的事不可逆,不可以跟著一句話整批標成看過;混在新增告警那一類的話,小結提示的 --ack --all 又跳過它,照提示做了那一行也不會消失] [不選:另開一支函式再切一次(同一個前綴分類會有兩層)] [test:t_secret_scan_waiver_bucket] [test:t_lint_waive_ack_all_skips_secret]
+   WHY:放行檔的分類再多一類——指紋 contract: 開頭的是介面契約差異閘的放行,_lint_waivers_split 回第五份、加在最後(前四份順序不動,叫 [3] 取秘密掃描那份的地方照舊對);健檢條數、AI 放的還沒人看過、--list 都跟新增告警分開數;lint-waive --ack --all 跳過它(跟 secret: 一樣要逐筆標),放行前問的那一句與成功那行講介面契約,放行事件多一類 scope contract-diff [出處:[[Projects/CSharp介面契約差異閘_計劃]] 範圍 5 與要人裁第 9 項] [因:混在新增告警那一類會被整批標成看過、被問成「這條新增告警」;放行次數要能數,撤除條件才判得了] [不選:另開放行檔;--ack --all 一起標] [test:t_contract_diff_waiver_bucket] [test:t_lint_waive_ack_all_skips_secret]
++  WHY:要人逐筆看的三類放行(秘密掃描、介面契約、資料庫升級)共用一張表,前綴、名稱、放行前問的那一句都寫在表裡;指紋 efmig: 開頭的是資料庫升級,_lint_waivers_split 回第六份、加在最後 [出處:[[Projects/資料庫升級守衛_計劃]] 範圍 8] [因:原本每多一類就在清單、標看過、放行、計數各抄一段 if] [不選:再抄一段] [test:t_efg_waive_rewrite_and_ack]
++  WHY:只有資料庫升級這一類重放行同一個指紋時會改寫理由、清掉看過的標記,別類照舊回已經放行過 [出處:[[Projects/資料庫升級守衛_計劃]] 範圍 8] [因:推送時還會再驗理由的格式與名字,寫錯的人不能改寫就只能手改放行檔] [test:t_efg_waive_rewrite_and_ack]
+   PITFALL:只改 C# 測試檔(標略過、斷言改成自己比自己)的範圍 lint-new 回乾淨,不講作弊比對沒比過 C#;現在 --diff 模式狀態不是 off 就照 test-guard 同一支判斷印「作弊比對沒比過它們」那句並列檔名(認得出測試的 C# 與 Swift 檔已比過,會扣掉),結束碼不變 [出處:[[Issues/CSharp測試被動手腳新增告警閘回乾淨也不講沒比過]]] [根因:cmd_lint_new 沒叫 _unseen_files 與 _unseen_guard_lines] [test:t_lint_new_says_cs_tests_not_compared]
+   PITFALL:改動前後兩版帶同一條建置錯誤(例如還原不了套件)時互相抵掉,lint-new 只說「沒有報告涵蓋它」、歸成刻意不查;現在沒被涵蓋那一邊有 error 級建置錯誤時,原因接上前三條錯誤與命令輸出最後一行(消毒過),unchecked_kind 改 failed [出處:[[Issues/新增告警閘兩版都建置失敗時只說沒檢查到]]] [根因:比差集前沒讀建置錯誤,_lint_project_uncovered 只有兩句寫死的話] [test:t_lint_new_both_sides_build_failed_says_so]
+   PITFALL:SwiftLint 把檔案位置寫成絕對路徑少了開頭斜線,兩版告警對不起來:error 級的舊告警全算新增而誤擋,warning 級的整批被丟掉、真的新增也判成乾淨 [出處:Projects/閘認回少了開頭斜線的檔案位置_計劃 2026-12-18 用 SwiftLint 0.65.1 實測] [根因:工具在真實路徑落在 /private 底下的樹(macOS 暫存位置都是)、或收到經過符號連結的檔名時這樣寫;報告格式上它是合法的相對位置,閘就當成相對路徑] [修法:檔名還原那一支認樹的絕對路徑拿掉開頭斜線的字面、真實、拿掉 /private 三種寫法;樹裡真的有那支檔就不還原] [test:t_lint_new_slashless_locations_same_verdict]
+   PITFALL:要真工具(Xcode、SwiftLint)才跑得動的測試,本機全綠、併進主線後 Linux 的線上檢查判紅 [出處:2026-12-23 主線 05a34df3e 線上檢查] [根因:沒裝工具時丟 _SrcOnly 走跳過通道,來源 repo 的跳過上限是 0 支] [觸發:測試開頭先查工具在不在] [不適用:測試抓到真 bug,那要修程式,不是改成不跑] [修法:沒裝工具時照跑同一個專案、改驗閘講明沒檢查到,照綁的這支測試寫] [不適用:線上檢查裝得了的工具(gitleaks、ast-grep),那是裝起來真跑] [test:t_lint_new_xcodebuild_real]
+   WHY:只報不擋、或照設計沒跑成時,新增告警那一步也記一筆 lint-new warned,帶幾項沒檢查到(人放行過的超大檔也算);健檢數「作弊比對有候選」時不數這種 [出處:2026-12-26 開新專案代碼審第 4 輪] [因:原本只有作弊比對有候選才記,有檔太大沒查到時帳上什麼都沒有,專案總表會沿用上一次的通過] [不選:只在印給人看的小結講(總表讀不到)] [test:t_newproj_passed_says_undecided]
+ verified_by:
+   - "[[Verification/2026-07-04_pitfalls-lint-adapter]]"
+   - "[[Verification/2026-07-05_csharp-landmark-verify]]"
+   - "[[Verification/2026-09-13_社群規則庫可行性實測]]"
+   - "[[Verification/2026-12-05_CSharp檢查閘實機驗收]]"
+diff --git a/governance/replay/ef-upgrade-guard/verdict.json b/governance/replay/ef-upgrade-guard/verdict.json
+new file mode 100644
+index 000000000..7c9cd4ae2
+--- /dev/null
++++ b/governance/replay/ef-upgrade-guard/verdict.json
+@@ -0,0 +1,58 @@
++{
++ "loop": "ef-upgrade-guard",
++ "round": "r1",
++ "engine_rev": "d5-2026-08-25",
++ "frozen_at": "2026-12-27T15:11:22+08:00",
++ "spec_path": "docs/lumos-toolchain-knowledge/Projects/資料庫升級守衛_計劃.md",
++ "spec_sha": "f9ad9e7b5831d16341a8b3b1d55caa5b28cfe18d934576a43db0b00103fbbef2",
++ "rows": [
++  "{\"ts\": \"2026-12-27T15:10:30+08:00\", \"kind\": \"none\", \"auditor\": \"正確性-sonnet\", \"token\": \"CANARY-434471ec\", \"note\": \"\", \"loop\": \"ef-upgrade-guard\", \"round\": \"r1\", \"severity\": \"major\", \"findings\": 9, \"result_sha256\": \"f9ad9e7b5831d16341a8b3b1d55caa5b28cfe18d934576a43db0b00103fbbef2\", \"reviewed_sha256\": \"69d5a45b51bb365576e30ae9cb55d020d12adec92c25a05db0bf815065c891e7\", \"spec_path\": \"docs/lumos-toolchain-knowledge/Projects/資料庫升級守衛_計劃.md\", \"scope_lines\": 182, \"tier\": \"high\", \"orchestrator\": \"claude\", \"reported\": 9, \"report_path\": \"governance/review-reports/ef-upgrade-guard/r1-正確性-sonnet.md\", \"report_sha256\": \"d699f622a670f6e630b87ef0df2fd8daf6b1286cbeb5ba62f09996cfe6ee4db2\", \"snapshot_path\": \"governance/review-reports/ef-upgrade-guard/r1-snapshot.md\", \"snapshot_sha256\": \"69d5a45b51bb365576e30ae9cb55d020d12adec92c25a05db0bf815065c891e7\"}",
++  "{\"ts\": \"2026-12-27T15:10:35+08:00\", \"kind\": \"none\", \"auditor\": \"邊界-sonnet\", \"token\": \"CANARY-ac98f6a0\", \"note\": \"\", \"loop\": \"ef-upgrade-guard\", \"round\": \"r1\", \"severity\": \"major\", \"findings\": 12, \"result_sha256\": \"f9ad9e7b5831d16341a8b3b1d55caa5b28cfe18d934576a43db0b00103fbbef2\", \"reviewed_sha256\": \"69d5a45b51bb365576e30ae9cb55d020d12adec92c25a05db0bf815065c891e7\", \"spec_path\": \"docs/lumos-toolchain-knowledge/Projects/資料庫升級守衛_計劃.md\", \"scope_lines\": 182, \"tier\": \"high\", \"orchestrator\": \"claude\", \"reported\": 12, \"report_path\": \"governance/review-reports/ef-upgrade-guard/r1-邊界-sonnet.md\", \"report_sha256\": \"b2d2a80ad946d86281264a77314ed5ef9d460b225b46fc1a1981b7626ea2a4c9\", \"snapshot_path\": \"governance/review-reports/ef-upgrade-guard/r1-snapshot.md\", \"snapshot_sha256\": \"69d5a45b51bb365576e30ae9cb55d020d12adec92c25a05db0bf815065c891e7\"}",
++  "{\"ts\": \"2026-12-27T15:10:39+08:00\", \"kind\": \"none\", \"auditor\": \"資源-sonnet\", \"token\": \"CANARY-7420f74a\", \"note\": \"\", \"loop\": \"ef-upgrade-guard\", \"round\": \"r1\", \"severity\": \"major\", \"findings\": 8, \"result_sha256\": \"f9ad9e7b5831d16341a8b3b1d55caa5b28cfe18d934576a43db0b00103fbbef2\", \"reviewed_sha256\": \"69d5a45b51bb365576e30ae9cb55d020d12adec92c25a05db0bf815065c891e7\", \"spec_path\": \"docs/lumos-toolchain-knowledge/Projects/資料庫升級守衛_計劃.md\", \"scope_lines\": 182, \"tier\": \"high\", \"orchestrator\": \"claude\", \"reported\": 8, \"report_path\": \"governance/review-reports/ef-upgrade-guard/r1-資源-sonnet.md\", \"report_sha256\": \"4881bdade1560394410ceeb3dccd1c89c7b8fd531ebbd31d6805c28c2e244d18\", \"snapshot_path\": \"governance/review-reports/ef-upgrade-guard/r1-snapshot.md\", \"snapshot_sha256\": \"69d5a45b51bb365576e30ae9cb55d020d12adec92c25a05db0bf815065c891e7\"}",
++  "{\"ts\": \"2026-12-27T15:10:42+08:00\", \"kind\": \"none\", \"auditor\": \"回滾-sonnet\", \"token\": \"CANARY-0a411c2c\", \"note\": \"\", \"loop\": \"ef-upgrade-guard\", \"round\": \"r1\", \"severity\": \"major\", \"findings\": 9, \"result_sha256\": \"f9ad9e7b5831d16341a8b3b1d55caa5b28cfe18d934576a43db0b00103fbbef2\", \"reviewed_sha256\": \"69d5a45b51bb365576e30ae9cb55d020d12adec92c25a05db0bf815065c891e7\", \"spec_path\": \"docs/lumos-toolchain-knowledge/Projects/資料庫升級守衛_計劃.md\", \"scope_lines\": 182, \"tier\": \"high\", \"orchestrator\": \"claude\", \"reported\": 9, \"report_path\": \"governance/review-reports/ef-upgrade-guard/r1-回滾-sonnet.md\", \"report_sha256\": \"a3021bfb3558975c936f18081e3516f3421897cf0cbeab6341ab5072343ba94a\", \"snapshot_path\": \"governance/review-reports/ef-upgrade-guard/r1-snapshot.md\", \"snapshot_sha256\": \"69d5a45b51bb365576e30ae9cb55d020d12adec92c25a05db0bf815065c891e7\"}",
++  "{\"ts\": \"2026-12-27T15:10:45+08:00\", \"kind\": \"none\", \"auditor\": \"架構對齊-sonnet\", \"token\": \"CANARY-28e8d46b\", \"note\": \"\", \"loop\": \"ef-upgrade-guard\", \"round\": \"r1\", \"severity\": \"minor\", \"findings\": 4, \"result_sha256\": \"f9ad9e7b5831d16341a8b3b1d55caa5b28cfe18d934576a43db0b00103fbbef2\", \"reviewed_sha256\": \"69d5a45b51bb365576e30ae9cb55d020d12adec92c25a05db0bf815065c891e7\", \"spec_path\": \"docs/lumos-toolchain-knowledge/Projects/資料庫升級守衛_計劃.md\", \"scope_lines\": 182, \"tier\": \"high\", \"orchestrator\": \"claude\", \"reported\": 4, \"report_path\": \"governance/review-reports/ef-upgrade-guard/r1-架構對齊-sonnet.md\", \"report_sha256\": \"8ef7031c10c5d73c3c0283fc8abed02b96af5e98a50625c9b46f67fc25c24e04\", \"snapshot_path\": \"governance/review-reports/ef-upgrade-guard/r1-snapshot.md\", \"snapshot_sha256\": \"69d5a45b51bb365576e30ae9cb55d020d12adec92c25a05db0bf815065c891e7\"}",
++  "{\"ts\": \"2026-12-27T15:10:48+08:00\", \"kind\": \"none\", \"auditor\": \"整合-sonnet\", \"token\": \"CANARY-8203303c\", \"note\": \"\", \"loop\": \"ef-upgrade-guard\", \"round\": \"r1\", \"severity\": \"blocker\", \"findings\": 11, \"result_sha256\": \"f9ad9e7b5831d16341a8b3b1d55caa5b28cfe18d934576a43db0b00103fbbef2\", \"reviewed_sha256\": \"69d5a45b51bb365576e30ae9cb55d020d12adec92c25a05db0bf815065c891e7\", \"spec_path\": \"docs/lumos-toolchain-knowledge/Projects/資料庫升級守衛_計劃.md\", \"scope_lines\": 182, \"tier\": \"high\", \"orchestrator\": \"claude\", \"findings_set\": [\"i1\", \"i2\", \"i3\", \"i4\", \"i5\", \"i6\", \"i7\", \"i8\", \"i9\", \"i10\", \"i11\", \"c1\", \"c2\", \"c3\", \"c4\", \"c5\", \"c6\", \"c7\", \"c8\", \"c9\", \"b1\", \"b2\", \"b3\", \"b4\", \"b5\", \"b6\", \"b7\", \"b8\", \"b9\", \"b10\", \"b11\", \"b12\", \"r1\", \"r2\", \"r3\", \"r4\", \"r5\", \"r6\", \"r7\", \"r8\", \"k1\", \"k2\", \"k3\", \"k4\", \"k5\", \"k6\", \"k7\", \"k8\", \"k9\", \"a1\", \"a2\", \"a3\", \"a4\"], \"folded_set\": [\"i1\", \"i2\", \"i3\", \"i4\", \"i5\", \"i6\", \"i7\", \"i8\", \"i9\", \"i10\", \"i11\", \"c1\", \"c2\", \"c3\", \"c4\", \"c5\", \"c6\", \"c7\", \"c8\", \"c9\", \"b1\", \"b2\", \"b3\", \"b4\", \"b5\", \"b6\", \"b7\", \"b8\", \"b9\", \"b10\", \"b11\", \"b12\", \"r1\", \"r2\", \"r3\", \"r4\", \"r5\", \"r6\", \"r7\", \"r8\", \"k1\", \"k2\", \"k3\", \"k4\", \"k5\", \"k6\", \"k7\", \"k8\", \"k9\", \"a1\", \"a2\", \"a3\", \"a4\"], \"accepted_set\": [], \"refuted_set\": [], \"finding_kinds\": {\"i1\": \"spec\", \"i2\": \"spec\", \"i3\": \"spec\", \"i4\": \"spec\", \"i5\": \"spec\", \"i6\": \"spec\", \"i7\": \"spec\", \"i8\": \"spec\", \"i9\": \"spec\", \"i10\": \"spec\", \"i11\": \"spec\", \"c1\": \"spec\", \"c2\": \"spec\", \"c3\": \"spec\", \"c4\": \"spec\", \"c5\": \"spec\", \"c6\": \"spec\", \"c7\": \"spec\", \"c8\": \"spec\", \"c9\": \"spec\", \"b1\": \"spec\", \"b2\": \"spec\", \"b3\": \"spec\", \"b4\": \"spec\", \"b5\": \"spec\", \"b6\": \"spec\", \"b7\": \"spec\", \"b8\": \"spec\", \"b9\": \"spec\", \"b10\": \"spec\", \"b11\": \"spec\", \"b12\": \"spec\", \"r1\": \"spec\", \"r2\": \"spec\", \"r3\": \"spec\", \"r4\": \"spec\", \"r5\": \"spec\", \"r6\": \"spec\", \"r7\": \"spec\", \"r8\": \"spec\", \"k1\": \"spec\", \"k2\": \"spec\", \"k3\": \"spec\", \"k4\": \"spec\", \"k5\": \"spec\", \"k6\": \"spec\", \"k7\": \"spec\", \"k8\": \"spec\", \"k9\": \"spec\", \"a1\": \"spec\", \"a2\": \"spec\", \"a3\": \"spec\", \"a4\": \"spec\"}, \"reported\": 11, \"quote_rule\": \"legacy\", \"report_path\": \"governance/review-reports/ef-upgrade-guard/r1-整合-sonnet.md\", \"report_sha256\": \"212299eee185f9480c5f2ad1de7afe32bdf34021e6798e971b1879c3b24db677\", \"snapshot_path\": \"governance/review-reports/ef-upgrade-guard/r1-snapshot.md\", \"snapshot_sha256\": \"69d5a45b51bb365576e30ae9cb55d020d12adec92c25a05db0bf815065c891e7\", \"intake_path\": \"governance/review-reports/ef-upgrade-guard/r1-intake.md\", \"intake_sha256\": \"a00574bf4dea819cee29ead2008bf60081511b6a6a19b88b6b857f2a1c2f34a7\"}"
++ ],
++ "all_row_shas": [
++  "0805da65ea9782c52602cf484f9db73bb7b3fb487fa75be3ecaaf2fc9c956ef5",
++  "1c6e1f3aa228a2ecefebdc9d4eb959ac4cb53aec51febe4d84b239bedcc9349f",
++  "455a110bc5f52ec7cb6fe04db9e58d3164142909deeb9d7fda5f90168731739e",
++  "4eacd891409f5ee9ec1045a6653134f60818abb21eb06399d3cfdf0b3e748c0c",
++  "569af6ad1d22a16232c9fd20d45c9637a787994256f7998ffdd3054b4dd40d0c",
++  "7efd4df99465a203ee523ad5da64d727c07edae992d89fb607c6b7d68127f121"
++ ],
++ "files": {
++  "governance/review-reports/ef-upgrade-guard/r1-正確性-sonnet.md": {
++   "sha256": "d699f622a670f6e630b87ef0df2fd8daf6b1286cbeb5ba62f09996cfe6ee4db2",
++   "git_blob": "256c7fd842a60a75c90ab336c4a20d5d7be1ef42"
++  },
++  "governance/review-reports/ef-upgrade-guard/r1-snapshot.md": {
++   "sha256": "69d5a45b51bb365576e30ae9cb55d020d12adec92c25a05db0bf815065c891e7",
++   "git_blob": "73a5702da35812981d63ef581426edefdae4b71e"
++  },
++  "governance/review-reports/ef-upgrade-guard/r1-邊界-sonnet.md": {
++   "sha256": "b2d2a80ad946d86281264a77314ed5ef9d460b225b46fc1a1981b7626ea2a4c9",
++   "git_blob": "b52c63bc49968c8f4e9568847c3297dde0fab8d3"
++  },
++  "governance/review-reports/ef-upgrade-guard/r1-資源-sonnet.md": {
++   "sha256": "4881bdade1560394410ceeb3dccd1c89c7b8fd531ebbd31d6805c28c2e244d18",
++   "git_blob": "83a2ff36186409cc36b27a5e37ab52b7cb2988c2"
++  },
++  "governance/review-reports/ef-upgrade-guard/r1-回滾-sonnet.md": {
++   "sha256": "a3021bfb3558975c936f18081e3516f3421897cf0cbeab6341ab5072343ba94a",
++   "git_blob": "17c7c770c49c8dddd3e492d2c955510703b2b2c3"
++  },
++  "governance/review-reports/ef-upgrade-guard/r1-架構對齊-sonnet.md": {
++   "sha256": "8ef7031c10c5d73c3c0283fc8abed02b96af5e98a50625c9b46f67fc25c24e04",
++   "git_blob": "7de8cc371ef82e37d1ba533395ea51a0ddc2d9cf"
++  },
++  "governance/review-reports/ef-upgrade-guard/r1-整合-sonnet.md": {
++   "sha256": "212299eee185f9480c5f2ad1de7afe32bdf34021e6798e971b1879c3b24db677",
++   "git_blob": "cd3f5ac1bb522906b54b1ac2c64ccc07e86469b6"
++  }
++ },
++ "verdict": {
++  "rc": 0,
++  "fails": []
++ }
++}
+\ No newline at end of file
+diff --git a/scripts/hooks/post-commit b/scripts/hooks/post-commit
+index 1cacd34d1..cbfdc9dbe 100755
+--- a/scripts/hooks/post-commit
++++ b/scripts/hooks/post-commit
+@@ -72,21 +72,21 @@ is_shebang_code() {   # 沒副檔名的檔:看 剛 commit 的 內容首行是不
+   local first; first="$(git show "HEAD:$path" 2>/dev/null | head -c 200 | head -n 1)" || return 1
+   [[ "$first" == "#!"* ]]   # 任何 shebang 都算(不列直譯器清單:r1 外家 #!/bin/dash 漏判;各處同一條規則,由 t_code_exts_lists_agree 釘)
+ }
+ should_exclude() {
+   local path="$1"
+   case "$path" in
+     docs/*|*/node_modules/*|*/bin/*|*/obj/*|*/.git/*|*/dist/*|*/build/*|*/__pycache__/*) return 0;;
+     *package-lock.json|*yarn.lock|*pnpm-lock.yaml) return 0;;
+     # vendored 工具白名單+源 repo 守門(與 pre-commit 完全對齊,2026-07-25):例行 lumos update
+     # 的 vendored .py 不該進 bypass 帳(pre-commit 已放行,這裡再記=假 bypass 灌水稀釋真訊號)。
+-    scripts/lumos|scripts/test_lumos.py|scripts/test_quality.py|scripts/test_quality_scan.py|scripts/test_quality_semgrep.py|scripts/evidence_sparse.py|scripts/merge-claude-settings.py|scripts/graph-rename.sh|scripts/fetch-notesmd.sh|scripts/hooks/*|scripts/templates/*)
++    scripts/lumos|scripts/test_lumos.py|scripts/test_quality.py|scripts/test_quality_scan.py|scripts/test_quality_semgrep.py|scripts/evidence_sparse.py|scripts/ef_guard.py|scripts/merge-claude-settings.py|scripts/graph-rename.sh|scripts/fetch-notesmd.sh|scripts/hooks/*|scripts/templates/*)
+       [[ -d "skills/lumos-project-notes" ]] && return 1   # 源 repo:不豁免
+       return 0;;
+   esac
+   return 1
+ }
+ 
+ src_files=()
+ while IFS= read -r f; do
+   [[ -z "$f" ]] && continue
+   if ! [[ "$f" =~ $CODE_EXTS_RE ]] && ! is_shebang_code "$f"; then continue; fi
+diff --git a/scripts/hooks/pre-commit b/scripts/hooks/pre-commit
+index 3fe16a129..beae8f634 100755
+--- a/scripts/hooks/pre-commit
++++ b/scripts/hooks/pre-commit
+@@ -310,21 +310,21 @@ is_shebang_code() {   # 沒副檔名的檔:看 staged 內容首行是不是 #!(2
+ should_exclude() {
+   local path="$1"
+   case "$path" in
+     docs/*|*/node_modules/*|*/bin/*|*/obj/*|*/.git/*|*/dist/*|*/build/*|*/__pycache__/*) return 0;;
+     *package-lock.json|*yarn.lock|*pnpm-lock.yaml) return 0;;
+     # vendored 工具白名單(lumos 自有物,例行 lumos update 不該撞圖譜閘;2026-07-25)。
+     # ★精確白名單,非 scripts/* 整夾★——專案自有 scripts/foo.py 仍照擋。
+     # ★源 repo 守門★:在 Lumos 來源 repo 本身(有 skills/lumos-project-notes),這些檔=產品碼,
+     # 豁免不適用(否則源 repo 自家改 scripts/lumos 不帶圖譜會靜默放行=弄弱自家閘)。
+     # 與 scripts/lumos 的 _VENDORED_TOOLKIT 常數同源;漂移守衛 t_precommit_whitelist_drift_guard。
+-    scripts/lumos|scripts/test_lumos.py|scripts/test_quality.py|scripts/test_quality_scan.py|scripts/test_quality_semgrep.py|scripts/evidence_sparse.py|scripts/merge-claude-settings.py|scripts/graph-rename.sh|scripts/fetch-notesmd.sh|scripts/hooks/*|scripts/templates/*)
++    scripts/lumos|scripts/test_lumos.py|scripts/test_quality.py|scripts/test_quality_scan.py|scripts/test_quality_semgrep.py|scripts/evidence_sparse.py|scripts/ef_guard.py|scripts/merge-claude-settings.py|scripts/graph-rename.sh|scripts/fetch-notesmd.sh|scripts/hooks/*|scripts/templates/*)
+       [[ -d "skills/lumos-project-notes" ]] && return 1   # 源 repo:不豁免
+       return 0;;
+   esac
+   return 1
+ }
+ 
+ src_files=()
+ while IFS= read -r f; do
+   [[ -z "$f" ]] && continue
+   if ! [[ "$f" =~ $CODE_EXTS_RE ]] && ! is_shebang_code "$f"; then continue; fi
+diff --git a/scripts/lumos_tests/test_009_deinit_remove.py b/scripts/lumos_tests/test_009_deinit_remove.py
+index fae7e840c..05b33c3cd 100644
+--- a/scripts/lumos_tests/test_009_deinit_remove.py
++++ b/scripts/lumos_tests/test_009_deinit_remove.py
+@@ -809,21 +809,21 @@ def t_link_or_copy_idempotent():
+ 
+ def t_deinit_vendored_toolkit_constant():
+     import importlib.util
+     from importlib.machinery import SourceFileLoader
+     spec = importlib.util.spec_from_file_location(
+         "m", GRAPHCTL, loader=SourceFileLoader("m", GRAPHCTL))
+     m = importlib.util.module_from_spec(spec)
+     spec.loader.exec_module(m)  # __main__ guard → import 不跑 main
+     expected = ("scripts/lumos", "scripts/test_lumos.py",
+                 "scripts/test_quality.py", "scripts/test_quality_scan.py", "scripts/test_quality_semgrep.py",
+-                "scripts/evidence_sparse.py",
++                "scripts/evidence_sparse.py", "scripts/ef_guard.py",
+                 "scripts/merge-claude-settings.py", "scripts/graph-rename.sh",
+                 "scripts/fetch-notesmd.sh")
+     check("deinit: 品質工具在精確部署與移除清單內且帶 scripts/ 前綴",
+           tuple(m._VENDORED_TOOLKIT) == expected, f"got {getattr(m,'_VENDORED_TOOLKIT',None)!r}")
+ 
+ 
+ def _load_lumos():
+     import importlib.util
+     from importlib.machinery import SourceFileLoader
+     spec = importlib.util.spec_from_file_location(
+diff --git a/scripts/lumos_tests/test_032_enforcement_vendored.py b/scripts/lumos_tests/test_032_enforcement_vendored.py
+index cd892a9a0..16d2e0180 100644
+--- a/scripts/lumos_tests/test_032_enforcement_vendored.py
++++ b/scripts/lumos_tests/test_032_enforcement_vendored.py
+@@ -828,23 +828,23 @@ def _git_path_strip_sites(src, label="src"):
+     out = []
+     scopes = [tree, *(n for n in _ast.walk(tree) if isinstance(n, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.Lambda)))]
+     for sc in scopes:
+         nodes = list(_gp_own(sc))
+         taint = _gp_binds(nodes)
+         out += [f"{label}:{n.lineno}: {_ast.get_source_segment(src, n)[:90]}" for n in nodes if _gp_hit(n, taint)]
+     return out
+ 
+ 
+ def _git_path_guard_files():
+-    """取 git 路徑結構守衛要掃的檔:scripts/lumos、補取證據的模組與 scripts/hooks/claude/*.py(後兩種匯入不到 _git_line)。"""
++    """取 git 路徑結構守衛要掃的檔:scripts/lumos、補取證據、資料庫升級兩支模組與 scripts/hooks/claude/*.py(後面幾種匯入不到 _git_line)。"""
+     base = Path(GRAPHCTL).resolve().parent
+-    return [base / "lumos", base / "evidence_sparse.py", *sorted((base / "hooks" / "claude").glob("*.py"))]
++    return [base / "lumos", base / "evidence_sparse.py", base / "ef_guard.py", *sorted((base / "hooks" / "claude").glob("*.py"))]
+ 
+ 
+ def _git_path_strip_sites_in_repo():
+     """_git_path_strip_sites 掃 _git_path_guard_files 每支檔的結果(合起來一份清單)。"""
+     return [x for f in _git_path_guard_files() for x in _git_path_strip_sites(f.read_text(encoding="utf-8"), f.name)]
+ 
+ 
+ def t_git_path_strip_guard_cases():
+     """取 git 路徑結構守衛(_git_path_strip_sites)本身的紅綠案例(Issues/取git路徑去尾寫法剩餘不一致 第 3 項:
+     舊守衛只掃 scripts/lumos、只認雙引號字面、往後看 8 行、只認 strip/rstrip)。
+diff --git a/scripts/lumos_tests/test_054_guard_settle.py b/scripts/lumos_tests/test_054_guard_settle.py
+index 859145a17..3aa79672c 100644
+--- a/scripts/lumos_tests/test_054_guard_settle.py
++++ b/scripts/lumos_tests/test_054_guard_settle.py
+@@ -376,24 +376,24 @@ def t_drift_check_default_gate_blocks():
+ # broken → 回 1、什麼都不印(lumos 跑壞);int → 被 SIGINT 殺掉(回 130);其他值 → 原樣印那個值(可帶 \r)、回 0。
+ _HOOK_API_FAKE = (
+     "import os as _ha_os, sys as _ha_sys, signal as _ha_sig\n"
+     "if _ha_sys.argv[1:2] == ['hook-api']:\n"
+     "    _ha = _ha_os.environ.get('FAKE_HOOK_API', '')\n"
+     "    if _ha == 'old':\n"
+     "        print('擋下:沒有「hook-api」這個指令。', file=_ha_sys.stderr); _ha_sys.exit(2)\n"
+     "    if _ha == 'broken':\n"
+     "        _ha_sys.exit(1)\n"
+     "    if _ha == 'okrc1':\n"
+-    "        print('LUMOS-HOOK-API: 2'); _ha_sys.exit(1)\n"
++    "        print('LUMOS-HOOK-API: 3'); _ha_sys.exit(1)\n"
+     "    if _ha == 'int':\n"
+     "        _ha_sig.signal(_ha_sig.SIGINT, _ha_sig.SIG_DFL); _ha_os.kill(_ha_os.getpid(), _ha_sig.SIGINT)\n"
+-    "    _ha_sys.stdout.write((_ha or 'LUMOS-HOOK-API: 2') + '\\n'); _ha_sys.exit(0)\n"
++    "    _ha_sys.stdout.write((_ha or 'LUMOS-HOOK-API: 3') + '\\n'); _ha_sys.exit(0)\n"
+ )
+ 
+ 
+ def _dr_hook_fakes(root):
+     """推送前掛鉤的測試現場:假 lumos(記下每次被叫的參數;drift 子命令轉給真的 lumos)、假全套測試(跑了記一筆 SUITE)。
+     放在工作目錄、不提交——drift check 讀的是被推送頂端提交的樹,跟它們無關;所以要在最後一個提交之後才放。
+     FAKE_DRIFT_RC=<n>:drift 不轉給真的,印舊版工具那句「擋下:沒有 drift 這個指令」回 n;FAKE_DRIFT_SIG=1:drift 被 SIGTERM 殺掉;
+     FAKE_SIG_CMD=<子命令>:那個子命令(home、note-shape、spec-gate、code-loop…)被 SIGTERM 殺掉;
+     FAKE_INT_CMD=<子命令>:那個子命令被 SIGINT 殺掉(等同 Ctrl-C,回傳碼 130);
+     FAKE_RC_CMD=<子命令>:<n>:那個子命令在標準錯誤印一句擋下原因、回 n(回頭重讀擋下回 1、舊版工具不認得 --gate 回 2)。"""
+@@ -1059,65 +1059,65 @@ def t_prepush_hook_api_mismatch_blocks():
+     lumos 跑壞(其他非零)→ 擋下但講「lumos 跑不起來」;被訊號殺掉 → 以那個碼停下;版本夠(含 Windows 的 \\r)→ 照常跑。預期值表 S5 各列。
+     另驗掛鉤寫死的最低版本等於 lumos hook-api 印的值(改了一邊沒改另一邊就紅)。
+     翻紅釘:回 2 當放行 → ①紅;只認回傳碼不看格式 → ③紅;版本比較用字串或拿掉 → ②紅;不去 \\r → ⑥紅;跑壞也講版本對不上 → ⑦紅;只看第一行格式不看離開碼 → ⑦b紅;
+     拿掉只看第一行 → ⑪紅;不去控制字元或不截長度 → ⑫紅;版本號不限位數 → ⑬紅;
+     握手不接 pp_stop_if_signaled → ⑤紅;hook-api 印的值改了沒改掛鉤 → ⑧紅。"""
+     print("t_prepush_hook_api_mismatch_blocks")
+     import re
+     import subprocess as sp
+     _need_src("scripts/hooks/pre-push")
+     r = sp.run([sys.executable, GRAPHCTL, "hook-api"], capture_output=True, text=True)
+-    check("⑨實跑 lumos hook-api → 標準輸出恰好一行 LUMOS-HOOK-API: 2、回 0", r.returncode == 0 and r.stdout == "LUMOS-HOOK-API: 2\n",
++    check("⑨實跑 lumos hook-api → 標準輸出恰好一行 LUMOS-HOOK-API: 3、回 0", r.returncode == 0 and r.stdout == "LUMOS-HOOK-API: 3\n",
+           repr(r.stdout) + r.stderr[-200:])
+     txt = (Path(GRAPHCTL).resolve().parent / "hooks" / "pre-push").read_text(encoding="utf-8")
+     mm = re.search(r"^_PP_HOOK_API_MIN=(\d+)$", txt, flags=re.M)
+     check("⑧掛鉤寫死的最低版本等於 lumos hook-api 印的值", mm is not None and r.stdout.strip() == f"LUMOS-HOOK-API: {mm.group(1)}",
+           f"{mm and mm.group(1)} {r.stdout!r}")
+     root, base, head = _ppc_repo()
+     gates = ("anchor", "doctor", "home", "note-shape", "spec-gate", "code-loop", "drift", "room-guard", "secret-scan", "contract-diff",
+-             "evidence", "note-audit", "push-summary")
++             "ef-guard", "evidence", "note-audit", "push-summary")
+ 
+     def no_gate(lines):
+         return set(lines) <= {"python-path", "hook-api"} and not any(ln.split(" ")[0] in gates for ln in lines)
+     try:
+         stdin = f"refs/heads/main {head} refs/heads/main {base}\n"
+         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="old")
+         check("①舊 lumos(標準輸出空、回 2)→ 掛鉤回 1、講版本對不上、離開碼 2、沒有輸出、合上最新主線、lumos update",
+               rc == 1 and all(w in out for w in ("版本對不上", "離開碼 2", "沒有輸出", "合上最新主線", "lumos update")), f"rc={rc} {out[-500:]}")
+         check("①沒有任何閘被叫、沒叫 push-summary、全套沒跑", no_gate(lines) and "SUITE" not in lines and "hook-api" in lines, str(lines))
+         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 0")
+         check("②印 LUMOS-HOOK-API: 0 → 一樣擋下、標準錯誤含「輸出:LUMOS-HOOK-API: 0」、沒有閘被叫",
+               rc == 1 and "版本對不上" in out and "輸出:LUMOS-HOOK-API: 0" in out and no_gate(lines), f"rc={rc} {lines} {out[-400:]}")
+         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 00")
+         check("②b印 LUMOS-HOOK-API: 00(前面補零的 0,字串比較會當成比 1 大而放行)→ 一樣擋下、講版本對不上、沒有閘被叫",
+               rc == 1 and "版本對不上" in out and "輸出:LUMOS-HOOK-API: 00" in out and no_gate(lines), f"rc={rc} {lines} {out[-400:]}")
+         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="hello")
+         check("③印 hello、回 0(格式不對)→ 一樣擋下、沒有閘被叫", rc == 1 and "版本對不上" in out and "輸出:hello" in out and no_gate(lines),
+               f"rc={rc} {lines} {out[-400:]}")
+-        rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 2")
+-        check("④印 LUMOS-HOOK-API: 2(比最低版本大)→ 照常往下跑各道閘、全套照跑",
++        rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 3")
++        check("④印 LUMOS-HOOK-API: 3(比最低版本大)→ 照常往下跑各道閘、全套照跑",
+               rc == 0 and any(ln.startswith("anchor verify") for ln in lines) and "SUITE" in lines and "版本對不上" not in out, f"rc={rc} {out[-300:]}")
+         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="int")
+         check("⑤hook-api 被訊號殺掉(130)→ 掛鉤以 130 停下、印「被中斷」、沒有閘被叫",
+               rc == 130 and "被中斷" in out and no_gate(lines), f"rc={rc} {lines} {out[-300:]}")
+         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 08")
+         check("⑥b印 LUMOS-HOOK-API: 08(前面補零、八進位會算錯的數)→ 照十進位 8 比、夠新 → 照常往下跑", rc == 0 and "SUITE" in lines and "版本對不上" not in out,
+               f"rc={rc} {out[-300:]}")
+-        rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 2\r")
+-        check("⑥印 LUMOS-HOOK-API: 2\\r(Windows 換行)→ 照常往下跑", rc == 0 and "SUITE" in lines and "版本對不上" not in out, f"rc={rc} {out[-300:]}")
++        rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 3\r")
++        check("⑥印 LUMOS-HOOK-API: 3\\r(Windows 換行)→ 照常往下跑", rc == 0 and "SUITE" in lines and "版本對不上" not in out, f"rc={rc} {out[-300:]}")
+         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="broken")
+         check("⑦hook-api 回 1、標準輸出空(lumos 跑壞)→ 掛鉤回 1、講 lumos 跑不起來與離開碼 1、不講版本對不上、沒有閘被叫",
+               rc == 1 and "lumos 跑不起來" in out and "離開碼 1" in out and "版本對不上" not in out and no_gate(lines), f"rc={rc} {lines} {out[-300:]}")
+         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="okrc1")
+-        check("⑦b hook-api 印出合格的 LUMOS-HOOK-API: 2、卻回 1 → 不算握手過:掛鉤回 1、講 lumos 跑不起來、沒有閘被叫(判握手要同時看離開碼)",
++        check("⑦b hook-api 印出合格的 LUMOS-HOOK-API: 3、卻回 1 → 不算握手過:掛鉤回 1、講 lumos 跑不起來、沒有閘被叫(判握手要同時看離開碼)",
+               rc == 1 and "lumos 跑不起來" in out and no_gate(lines), f"rc={rc} {lines} {out[-300:]}")
+-        rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 2\nextra")
++        rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 3\nextra")
+         check("⑪版本行後面多一行 → 只看第一行、照常往下跑", rc == 0 and "SUITE" in lines and "版本對不上" not in out, f"rc={rc} {out[-300:]}")
+         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="\x1b[31m" + "x" * 200)
+         check("⑫輸出帶控制字元又很長 → 擋下,印出來的去掉控制字元、截到 120 字",
+               rc == 1 and f"輸出:[31m{'x' * 116})" in out and "\x1b" not in out and no_gate(lines), f"rc={rc} {out[-500:]!r}")
+         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 9999999999")
+         check("⑬版本號十位數(超過樣式收的九位)→ 當成格式不對,擋下、沒有閘被叫", rc == 1 and "版本對不上" in out and no_gate(lines),
+               f"rc={rc} {lines} {out[-300:]}")
+         rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="secret-scan:3")
+         check("⑩握手過、secret-scan 回 3 → 不擋、秘密掃描標這次沒檢查",
+               rc == 0 and "SUITE" in lines and any(x.startswith("全套測試之前") and "秘密掃描" in x for x in out.splitlines()), f"rc={rc} {out[-300:]}")
+@@ -1167,21 +1167,21 @@ def _hook_lumos_fingerprint(txt):
+     return hashlib.sha256("\n".join(_hook_lumos_calls(txt)).encode("utf-8")).hexdigest()[:16]
+ 
+ 
+ def _hook_api_pin_ok(ver, txt, pin):
+     """(介面版本, 掛鉤原文算出的指紋)跟釘的一不一樣。"""
+     return (ver, _hook_lumos_fingerprint(txt)) == pin
+ 
+ 
+ # (掛鉤介面版本, 掛鉤叫 lumos 的子指令與旗標的指紋)。掛鉤多帶或少帶一個旗標、多叫一支子指令時指紋會變:
+ # 同一個提交把 lumos 的 _HOOK_API_VERSION 與掛鉤的 _PP_HOOK_API_MIN 加一,再把這裡兩個值一起改(Projects/拆掉推送掛鉤配舊版lumos的相容_計劃〈範圍〉5)
+-_HOOK_API_PIN = (2, "988e72e092750fd5")
++_HOOK_API_PIN = (3, "1ffef753938c7fb9")
+ 
+ 
+ def t_prepush_hook_api_flags_pinned():
+     """[S10] 掛鉤叫 lumos 時帶的子指令與旗標有增減、而掛鉤介面版本沒加一 → 紅(兩邊都忘了加正是會讓擋下變放行的唯一路徑)。
+     做法:從掛鉤原文抽出每支呼叫的子指令與旗標,排序後算指紋,跟 _HOOK_API_PIN 釘的(介面版本, 指紋)比;介面版本取自實跑 lumos hook-api。
+     預期值表 S10 兩列:掛鉤叫 drift check 多帶 --new-flag、版本沒改 → 紅(③前置);版本與釘的指紋一起改 → 綠(④)。
+     翻紅釘:掛鉤任何一支 lumos 呼叫多一個或少一個旗標 → ①紅;抽取只看第一行不接續行 → ②前置紅;
+     lumos 把掛鉤在用的旗標改名或拿掉(例:doctor 不再認 --capped)→ ⑤紅。"""
+     print("t_prepush_hook_api_flags_pinned")
+     import re
+@@ -1541,21 +1541,21 @@ def t_prepush_next_step_is_the_call_the_gate_ran():
+     ②新分支首推(三套範圍互不相同);③帶 shell 特殊字元與中文的分支名、遠端名,整行貼進 shell 參數不走樣;④推標籤的安全證據;
+     ⑤代碼審沒給 LUMOS-BLOCKS 行;⑥push-summary 回 2(只印一行推送彙總沒印出來)也有下一步;⑦每條印出來的 lumos 指令交給真的 lumos 解析一次。
+     翻紅釘:任一道改用共用範圍或別道的範圍 → ②紅;拿掉分支名、ref 名或遠端名的引號 → ③紅;推標籤那道漏 --security-only → ④紅;
+     push-summary 失敗那條路不印 → ⑥紅;某閘的旗標打錯 → ⑦紅。真的 git push 在掛鉤之後還會印自己的 failed to push,那行這裡驗不到也改不了。"""
+     print("t_prepush_next_step_is_the_call_the_gate_ran")
+     _need_src("scripts/hooks/pre-push")
+     import shlex
+     import subprocess as sp
+     root, base, head = _ss_ppc_repo()
+     gates = (*_PPC_GATES, ("room-guard", {"FAKE_RCS": "room-guard:1"}), ("secret-scan", {"FAKE_RCS": "secret-scan:1"}),
+-             ("contract-diff", {"FAKE_RCS": "contract-diff:1"}), ("evidence-size", {"FAKE_RCS": "evidence:1"}))
++             ("contract-diff", {"FAKE_RCS": "contract-diff:1"}), ("ef-guard", {"FAKE_RCS": "ef-guard:1"}), ("evidence-size", {"FAKE_RCS": "evidence:1"}))
+     printed = {}
+     pbin = root.with_name(root.name + "-tmp") / "bin"
+     pbin.mkdir(parents=True)
+     got = pbin / "argv.txt"
+     (pbin / "lumos").write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > {shlex.quote(str(got))}\n', encoding="utf-8")
+     (pbin / "lumos").chmod(0o755)
+ 
+     def pasted(last):
+         """把最後一行冒號後整段貼進真的 shell 跑,回 lumos 收到的參數(Python 斷詞不會在分號斷開,要真的跑才驗得到引號)。"""
+         got.unlink(missing_ok=True)
+diff --git a/scripts/lumos_tests/test_055_prepush_summary.py b/scripts/lumos_tests/test_055_prepush_summary.py
+index 8cc5f8da3..ac741880f 100644
+--- a/scripts/lumos_tests/test_055_prepush_summary.py
++++ b/scripts/lumos_tests/test_055_prepush_summary.py
+@@ -24,74 +24,74 @@ def _ppc_others(out):
+ def _ps_direct(d, content, count, refs=1):
+     """直接跑真的 lumos push-summary(擋下檔內容由測試寫死)→ (rc, 標準錯誤)。d 是一個 git 專案(帳寫得進去)。"""
+     import subprocess as sp
+     bf = d / "blocks-in"
+     bf.write_text(content, encoding="utf-8")
+     r = sp.run([sys.executable, GRAPHCTL, "push-summary", "--blocks-file", str(bf), "--count", str(count), "--refs", str(refs),
+                 "--repo", str(d)], capture_output=True, text=True)
+     return r.returncode, r.stderr
+ 
+ 
+-# 推送前全套測試之前的 13 道閘:短名 → 中文名。照計劃 Projects/拆掉推送掛鉤配舊版lumos的相容_計劃〈用詞〉寫死(不讀 lumos 的 _PUSH_GATES)
++# 推送前全套測試之前的 14 道閘:短名 → 中文名。照計劃 Projects/拆掉推送掛鉤配舊版lumos的相容_計劃〈用詞〉寫死(不讀 lumos 的 _PUSH_GATES)
+ _PPC_GATE_NAMES = {"anchor": "裁判簽名", "anchor-baseline": "簽名檔沒提交", "doctor": "圖譜健檢", "home": "每支檔有家",
+                    "note-shape": "筆記形狀", "spec-gate": "規格閘", "code-loop": "代碼審判定", "drift": "存量漂移",
+-                   "room-guard": "Room 守衛", "secret-scan": "秘密掃描", "contract-diff": "介面契約差異",
++                   "room-guard": "Room 守衛", "secret-scan": "秘密掃描", "contract-diff": "介面契約差異", "ef-guard": "資料庫升級",
+                    "evidence-size": "證據大小", "reread": "回頭重讀"}
+-_PPC_REF_GATES = ("home", "note-shape", "spec-gate", "code-loop", "drift", "room-guard", "secret-scan", "contract-diff", "evidence-size", "reread")
++_PPC_REF_GATES = ("home", "note-shape", "spec-gate", "code-loop", "drift", "room-guard", "secret-scan", "contract-diff", "ef-guard", "evidence-size", "reread")
+ 
+ 
+ def t_prepush_summary_lists_every_gate():
+     """[S1] 全套測試之前的閘有擋下時,彙總在逐筆擋下之後接「其他閘」一段,表上每一道沒擋下的閘一行:沒擋、這次沒檢查(帶原因)、沒留下結果。
+     預期值表 S1 各列(真跑掛鉤的用假 lumos;擋下檔形狀的直接餵真的 lumos push-summary)。
+     翻紅釘:其他閘那段拿掉 → ①紅;沒擋的閘不記 passed → ①每支檔有家那行紅;取最重改成取第一筆 → ③紅;表上沒有的閘名丟掉 → ④紅;
+-    裁判簽名提示改看任何狀態的 anchor → ⑤紅;靜默放行的四道不補印 → ⑥紅;只推刪除時十道不記 → ⑦紅;三欄行不收或照查種類表 → ⑧⑨紅;
++    裁判簽名提示改看任何狀態的 anchor → ⑤紅;靜默放行的四道不補印 → ⑥紅;只推刪除時十一道不記 → ⑦紅;三欄行不收或照查種類表 → ⑧⑨紅;
+     N 用檔案總行數算 → ⑩紅;空樹算不出時不記 → ⑪紅;沒有知識庫照叫規格閘 → ⑫紅;沒有簽名檔不記 → ⑬紅。"""
+     print("t_prepush_summary_lists_every_gate")
+     import shutil
+     _need_src("scripts/hooks/pre-push")
+     N = _PPC_GATE_NAMES
+     root, base, head = _ppc_repo()
+     try:
+         stdin = f"refs/heads/main {head} refs/heads/main {base}\n"
+         rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="code-loop:1,secret-scan:3")
+         rows, oth = _ppc_rows_full(out), _ppc_others(out) or {}
+         check("①代碼審擋、秘密掃描回 3 → 1 筆擋下,逐筆那行是「高風險改動沒有有效的代碼審留痕」",
+               rc == 1 and _ppc_header(out) == (1, 1) and rows == [("code-loop", "", "高風險改動沒有有效的代碼審留痕")], f"rc={rc} {rows} {out[-600:]}")
+         check("①其他閘:秘密掃描那行含「這次沒檢查」與「離開碼 3」、每支檔有家那行是沒擋",
+               "這次沒檢查" in oth.get(N["secret-scan"], "") and "離開碼 3" in oth.get(N["secret-scan"], "")
+               and oth.get(N["home"]) == "沒擋", str(oth))
+-        check("①其他閘列了表上另外 12 道(擋下那道不重列)、沒有「沒留下結果」",
++        check("①其他閘列了表上另外 13 道(擋下那道不重列)、沒有「沒留下結果」",
+               set(oth) == {v for k, v in N.items() if k != "code-loop"} and "沒留下結果" not in out, str(oth))
+         rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="home:1")
+         check("⑤裁判簽名那道沒擋(擋下檔有 passed anchor)、另一道擋 → 沒有「裁判檔沒簽名」提示、閘數 1",
+               rc == 1 and "裁判檔沒簽名" not in out and _ppc_header(out) == (1, 1) and (_ppc_others(out) or {}).get(N["anchor"]) == "沒擋",
+               out[-600:])
+         rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="home:2,drift:1")
+         check("⑥每支檔有家回 2(握手已過)→ 標準錯誤有「每支檔有家這次沒檢查(離開碼 2),放行。」、彙總標這次沒檢查",
+               rc == 1 and "每支檔有家這次沒檢查(離開碼 2),放行。" in out and "這次沒檢查" in (_ppc_others(out) or {}).get(N["home"], ""),
+               out[-600:])
+         z = "0" * 40
+         rc, lines, out = _ppc_run(root, f"(delete) {z} refs/heads/old {base}\n", FAKE_RCS="anchor:1")
+         oth = _ppc_others(out) or {}
+         check("⑦只推刪除、裁判簽名擋 → 照樣印彙總、有「裁判檔沒簽名」提示",
+               rc == 1 and _ppc_header(out) == (1, 1) and "裁判檔沒簽名" in out, f"rc={rc} {out[-600:]}")
+-        check("⑦逐 ref 的十道各標「這次沒檢查(沒有要檢查的推送行)」、沒有「沒留下結果」",
++        check("⑦逐 ref 的十一道各標「這次沒檢查(沒有要檢查的推送行)」、沒有「沒留下結果」",
+               all(oth.get(N[g]) == "這次沒檢查(沒有要檢查的推送行)" for g in _PPC_REF_GATES) and "沒留下結果" not in out, str(oth))
+         # 空樹編號算不出來:掛鉤複本把那一行換成空字串
+         hook_txt = (Path(GRAPHCTL).resolve().parent / "hooks" / "pre-push").read_text(encoding="utf-8")
+         et = root.with_name(root.name + "-tmp") / "pre-push-noempty"
+         et.write_text(hook_txt.replace('_EMPTY_TREE="$(git hash-object -t tree /dev/null 2>/dev/null || true)"', '_EMPTY_TREE=""'),
+                       encoding="utf-8")
+         check("★前置★ ⑪掛鉤複本真的拿掉了空樹編號", et.read_text(encoding="utf-8") != hook_txt, "")
+         rc, lines, out = _ppc_run(root, stdin, hook=et, FAKE_RCS="anchor:1")
+         oth = _ppc_others(out) or {}
+-        check("⑪空樹編號算不出來、另一道擋 → 逐 ref 的十道各標這次沒檢查(算不出空樹)",
++        check("⑪空樹編號算不出來、另一道擋 → 逐 ref 的十一道各標這次沒檢查(算不出空樹)",
+               rc == 1 and all(oth.get(N[g]) == "這次沒檢查(算不出空樹)" for g in _PPC_REF_GATES), f"{oth} {out[-400:]}")
+         # 沒有知識庫的專案(工作目錄裡的知識庫資料夾改名):規格閘不叫、記這次沒檢查
+         vault = root / _DR_VAULT
+         moved = root / "docs" / "kg-moved"
+         vault.rename(moved)
+         try:
+             rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="home:1")
+             oth = _ppc_others(out) or {}
+             check("⑫沒有知識庫、另一道擋 → 規格閘標這次沒檢查(沒有知識庫)、沒叫 spec-gate、沒印「規格閘這次沒檢查(離開碼 2)」",
+                   rc == 1 and oth.get(N["spec-gate"]) == "這次沒檢查(沒有知識庫)" and "規格閘這次沒檢查(離開碼 2)" not in out
+@@ -195,45 +195,46 @@ def t_prepush_standalone_vault_runs_gates():
+         (root / "docs" / "kg-moved").rename(root / "docs" / "knowledge")
+         rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="home:1")
+         check("⑦docs/knowledge(舊命名)→ 兩道都有叫、沒有「沒有知識庫」",
+               any(ln.startswith("doctor --ci") for ln in lines) and any(ln.startswith("spec-gate --push-check") for ln in lines)
+               and "沒有知識庫" not in out, f"{lines} {out[-400:]}")
+     finally:
+         _ppc_cleanup(root)
+ 
+ 
+ def t_prepush_each_gate_skipped_line():
+-    """[S1] 逐 ref 的十道閘(每支檔有家、筆記形狀、規格閘、代碼審判定、存量漂移、Room 守衛、秘密掃描、介面契約差異、證據大小、回頭重讀)逐道各讓假 lumos
++    """[S1] 逐 ref 的十一道閘(每支檔有家、筆記形狀、規格閘、代碼審判定、存量漂移、Room 守衛、秘密掃描、介面契約差異、資料庫升級、證據大小、回頭重讀)逐道各讓假 lumos
+     回 2(工具錯誤):標準錯誤有那一道「<中文名>這次沒檢查(離開碼 2」的提示句,彙總的其他閘把那一道標成這次沒檢查(離開碼 2…)、沒標成沒擋;
+-    其餘九道照常標沒擋。中文名從 lumos 的 _PUSH_GATES 取。
++    資料庫升級只有 3 是沒檢查(2 是判不出、要擋,t_efg_gate_wired 驗)。其餘照常標沒擋。中文名從 lumos 的 _PUSH_GATES 取。
+     翻紅釘(每道各一):刪掉那一道的 echo → 該列提示句紅;那一道的 pp_record_gate skipped 改成 passed → 該列彙總紅。"""
+     print("t_prepush_each_gate_skipped_line")
+     _need_src("scripts/hooks/pre-push")
+     names = dict(_load_lumos_module()._PUSH_GATES)
+     cmd_of = {"reread": "note-audit", "evidence-size": "evidence"}
+     root, base, head = _ppc_repo()
+     try:
+         stdin = f"refs/heads/main {head} refs/heads/main {base}\n"
+         for gate in _PPC_REF_GATES:
++            code = 3 if gate == "ef-guard" else 2
+             name = names[gate]
+-            rc, lines, out = _ppc_run(root, stdin, FAKE_RCS=f"anchor:1,{cmd_of.get(gate, gate)}:2")
++            rc, lines, out = _ppc_run(root, stdin, FAKE_RCS=f"anchor:1,{cmd_of.get(gate, gate)}:{code}")
+             oth = _ppc_others(out) or {}
+-            check(f"①{gate}:標準錯誤有「{name}這次沒檢查(離開碼 2」", f"{name}這次沒檢查(離開碼 2" in out, out[-600:])
+-            check(f"①{gate}:彙總把它標成這次沒檢查(離開碼 2)、不是沒擋", oth.get(name, "").startswith("這次沒檢查(離開碼 2"), str(oth))
++            check(f"①{gate}:標準錯誤有「{name}這次沒檢查(離開碼 {code}」", f"{name}這次沒檢查(離開碼 {code}" in out, out[-600:])
++            check(f"①{gate}:彙總把它標成這次沒檢查(離開碼 {code})、不是沒擋", oth.get(name, "").startswith(f"這次沒檢查(離開碼 {code}"), str(oth))
+             others = [v for k, v in oth.items() if k != name and k != names["anchor"]]
+-            check(f"①{gate}:其他閘那段只有它一道標這次沒檢查", all(v == "沒擋" for v in others) and len(others) == 11, str(oth))
++            check(f"①{gate}:其他閘那段只有它一道標這次沒檢查", all(v == "沒擋" for v in others) and len(others) == 12, str(oth))
+     finally:
+         _ppc_cleanup(root)
+ 
+ 
+ def t_push_summary_no_rows_says_no_result():
+-    """[S2] 擋下檔讀不到、是空的、或裡面一行四欄都沒有,而且 --count 是 0 → 不准印「13 道閘沒有擋下」那種把沒結果講成沒擋的話;
++    """[S2] 擋下檔讀不到、是空的、或裡面一行四欄都沒有,而且 --count 是 0 → 不准印「14 道閘沒有擋下」那種把沒結果講成沒擋的話;
+     改印一句講清楚沒有閘留下結果。回 0、不寫版控帳(只在本機帳留一筆)。四欄行都在(沒擋下)時照舊印那一行。
+     只有部分閘留下結果時,沒留下結果的另外數並列名;四欄行寫到一半只剩三欄時不當成擋下。
+     翻紅釘:沒結果的算進沒擋、或不印沒留下結果那段 → ④紅;三欄行不看第一欄是不是狀態詞 → ⑤紅;status 空時照印 quiet 那一行 → ①②③紅;新那一句改成還印「沒有擋下」→ 不准印那句的斷言紅;沒擋下時寫進版控帳 → 記帳那條紅。"""
+     print("t_push_summary_no_rows_says_no_result")
+     import shutil
+     import subprocess as sp
+     d = _clkg_repo()
+     try:
+         led = d / "docs" / ".governance-log.jsonl"
+ 
+@@ -244,25 +245,25 @@ def t_push_summary_no_rows_says_no_result():
+             rc, err = _ps_direct(d, content, 0)
+             check(f"①{label}、--count 0 → 回 0、講沒有閘留下結果、不印「道閘沒有擋下」、不記帳",
+                   rc == 0 and "沒有閘留下結果" in err and "道閘沒有擋下" not in err and ledger() == before, f"rc={rc} {err[-300:]}")
+         before = ledger()
+         r = sp.run([sys.executable, GRAPHCTL, "push-summary", "--blocks-file", str(d / "nonexistent-blocks"), "--count", "0", "--refs", "1",
+                     "--repo", str(d)], capture_output=True, text=True)
+         check("②擋下檔不存在、--count 0 → 回 0、講沒有閘留下結果、不印「道閘沒有擋下」、不記帳",
+               r.returncode == 0 and "沒有閘留下結果" in r.stderr and "道閘沒有擋下" not in r.stderr and ledger() == before, f"{r.returncode} {r.stderr[-300:]}")
+         full = "".join(f"passed\t{g}\t-\t離開碼 0\n" for g in _PPC_GATE_NAMES)
+         rc, err = _ps_direct(d, full, 0)
+-        check("③四欄行都在、都沒擋 → 照舊印「全套測試之前 13 道閘沒有擋下(沒擋 13)」、沒有「沒有閘留下結果」",
+-              rc == 0 and "全套測試之前 13 道閘沒有擋下(沒擋 13)" in err and "沒有閘留下結果" not in err, err[-300:])
++        check("③四欄行都在、都沒擋 → 照舊印「全套測試之前 14 道閘沒有擋下(沒擋 14)」、沒有「沒有閘留下結果」",
++              rc == 0 and "全套測試之前 14 道閘沒有擋下(沒擋 14)" in err and "沒有閘留下結果" not in err, err[-300:])
+         # ④只有部分閘留下結果:沒留下結果的要另外數、逐道列名,不准算進沒擋(代碼審 r4 通才席:原本改壞成算進沒擋、或整段不印,測試照綠)
+         gone = "、".join(v for g, v in _PPC_GATE_NAMES.items() if g not in ("home", "secret-scan"))
+-        want = f"全套測試之前 13 道閘沒有擋下(沒擋 1、這次沒檢查 1:秘密掃描、沒留下結果 11:{gone})"
++        want = f"全套測試之前 14 道閘沒有擋下(沒擋 1、這次沒檢查 1:秘密掃描、沒留下結果 12:{gone})"
+         rc, err = _ps_direct(d, "passed\thome\t-\t離開碼 0\nskipped\tsecret-scan\t-\t離開碼 3\n", 0)
+         check("④只有每支檔有家沒擋、秘密掃描沒檢查,其他十一道沒有任何一行 → 整行照字面:沒擋 1、這次沒檢查 1、沒留下結果 11 並逐道列名",
+               rc == 0 and want in err.splitlines(), err[-400:])
+         # ⑤四欄行寫到一半只剩三欄(第一欄是狀態詞):不是舊掛鉤的三欄行,不准當成擋下(代碼審 r4 正確性席、世界鏡頭席)
+         for st in ("passed", "skipped", "blocked"):
+             before = ledger()
+             rc, err = _ps_direct(d, f"passed\thome\t-\t離開碼 0\n{st}\tdoctor\t-", 0)
+             check(f"⑤最後一行是截斷的「{st} doctor -」、--count 0 → 不印「筆擋下」、圖譜健檢算沒留下結果、不記帳",
+                   rc == 0 and "筆擋下" not in err and "沒擋 1、沒留下結果 12:" in err and "圖譜健檢" in err and ledger() == before, f"rc={rc} {err[-400:]}")
+         rc, err = _ps_direct(d, "blocked\tdoctor\t-", 1)
+@@ -289,21 +290,21 @@ def t_push_summary_mixed_rows_literal():
+                 "\trefs/heads/x\t閘名是空的\n"                 # 丟掉
+                 "maybe\tdrift\trefs/heads/a\t離開碼 9\n"      # 認不得的狀態詞:丟掉
+                 "blocked\tspec-gate\trefs/heads/a\t離開碼 1\n"
+                 "skipped\tsecret-scan\trefs/heads/a\t離開碼 3\n"
+                 "skipped\tsecret-scan\trefs/heads/b\t離開碼 3\n"
+                 "skipped\tsecret-scan\trefs/heads/c\t\n"
+                 "skipped\treread\trefs/heads/a\t\n"
+                 "skipped\tnew-gate\t-\t離開碼 3\n"              # 表上沒有、這次沒檢查:也要列出來
+                 "passed\tnote-shape\trefs/heads/a\t離開碼 0\n")
+         others = ["其他閘:", "  ? 裁判簽名:沒留下結果", "  ? 簽名檔沒提交:沒留下結果", "  ✓ 筆記形狀:沒擋", "  ? 存量漂移:沒留下結果",
+-                  "  ? Room 守衛:沒留下結果", "  \u2013 秘密掃描:這次沒檢查(離開碼 3)", "  ? 介面契約差異:沒留下結果",
++                  "  ? Room 守衛:沒留下結果", "  \u2013 秘密掃描:這次沒檢查(離開碼 3)", "  ? 介面契約差異:沒留下結果", "  ? 資料庫升級:沒留下結果",
+                   "  ? 證據大小:沒留下結果", "  \u2013 回頭重讀:這次沒檢查", "  \u2013 new-gate:這次沒檢查(離開碼 3)", tail]
+         rc, err = _ps_direct(d, rows, 6, refs=2)
+         want = ["", "══ 這次推送共有 6 筆擋下(5 道閘)══", "  1. doctor:離開碼 1", "  2. home:舊掛鉤的句子",
+                 "  3. code-loop [refs/heads/a]:bound_tests", "  4. spec-gate [refs/heads/a]:離開碼 1", "  5. mystery:離開碼 7",
+                 "  共 6 筆擋下,其中有 1 筆的原因沒寫進暫存檔,細節看上面各段。"] + others
+         check("①混合內容、--count 6、推兩個 ref → 整段照字面", rc == 0 and err.splitlines() == want, f"rc={rc} {err}")
+         ev = json.loads(led.read_text(encoding="utf-8").splitlines()[-1])
+         got = {k: ev.get(k) for k in ("blocks", "gates_n", "gates", "refs", "skipped", "lost")}
+         check("①治理帳:6 筆、5 道、閘名照印出來的順序、這次沒檢查三道、遺失 1",
+               got == {"blocks": 6, "gates_n": 5, "gates": ["doctor", "home", "code-loop", "spec-gate", "mystery"], "refs": 2,
+@@ -323,22 +324,22 @@ def t_prepush_summary_no_block_one_line():
+     翻紅釘:沒擋時不叫 push-summary → ①紅;沒擋時寫進版控帳 → ①紅;沒擋時 exit 1 → ①紅;這次沒檢查的名字不列 → ②紅;只推刪除也叫 → ③紅。"""
+     print("t_prepush_summary_no_block_one_line")
+     _need_src("scripts/hooks/pre-push")
+     root, base, head = _ppc_repo()
+     try:
+         stdin = f"refs/heads/main {head} refs/heads/main {base}\n"
+         led = root / "docs" / ".governance-log.jsonl"
+         before = led.read_text(encoding="utf-8") if led.exists() else ""
+         rc, lines, out = _ppc_run(root, stdin)
+         after = led.read_text(encoding="utf-8") if led.exists() else ""
+-        check("①全部回 0 → 一行「全套測試之前 13 道閘沒有擋下(沒擋 13)」、照常跑全套、rc0",
+-              rc == 0 and "全套測試之前 13 道閘沒有擋下(沒擋 13)" in out and "SUITE" in lines, f"rc={rc} {out[-500:]}")
++        check("①全部回 0 → 一行「全套測試之前 14 道閘沒有擋下(沒擋 14)」、照常跑全套、rc0",
++              rc == 0 and "全套測試之前 14 道閘沒有擋下(沒擋 14)" in out and "SUITE" in lines, f"rc={rc} {out[-500:]}")
+         check("①沒有新的 prepush-summary 帳", "prepush-summary" not in after[len(before):], after[len(before):][-400:])
+         rc, lines, out = _ppc_run(root, stdin, FAKE_RCS="secret-scan:3,contract-diff:3")
+         ln = [x for x in out.splitlines() if x.startswith("全套測試之前")]
+         check("②秘密掃描與介面契約差異回 3 → 那一行含「這次沒檢查 2」與兩道的中文名、照常跑全套",
+               rc == 0 and len(ln) == 1 and "這次沒檢查 2" in ln[0] and "秘密掃描" in ln[0] and "介面契約差異" in ln[0] and "SUITE" in lines,
+               f"rc={rc} {ln} {out[-400:]}")
+         z = "0" * 40
+         rc, lines, out = _ppc_run(root, f"(delete) {z} refs/heads/old {base}\n")
+         check("③只推刪除、沒有閘擋 → 不叫 push-summary、沒有「全套測試之前」那一行",
+               rc == 0 and not any(x.startswith("push-summary") for x in lines) and "全套測試之前" not in out, f"rc={rc} {lines} {out[-300:]}")
+@@ -964,33 +965,33 @@ def _push_gates_mismatch(hook_txt, gates):
+     alias = {"note-audit": "reread", "evidence": "evidence-size"}
+     for cmd, name in re.findall(r"^# 中斷就停:([a-z-]+)\|([^|\n]+)\|", hook_txt, flags=re.M):
+         g = cmd if cmd in gates else alias.get(cmd)
+         if g in gates and name != gates[g]:
+             out.append(f"②中斷清單 {cmd}:{name} ≠ {gates[g]}")
+     nn = re.findall(r'echo "([^"$]*?)這次沒檢查', "\n".join(code))
+     for name in nn:
+         if name not in gates.values():
+             out.append(f"③「{name}這次沒檢查」的中文名不在表上")
+     if len(nn) < 10:
+-        out.append(f"③「這次沒檢查」那句只找到 {len(nn)} 句(十道逐 ref 的閘各一句)")
++        out.append(f"③「這次沒檢查」那句只找到 {len(nn)} 句(十一道逐 ref 的閘各一句)")
+     return out
+ 
+ 
+ def t_push_gates_table_matches_hook():
+     """[S8] 掛鉤記擋下與記結果用到的閘名集合、「中斷就停」清單與「<中文名>這次沒檢查」那句的中文名,跟 lumos 的 _PUSH_GATES 一致;
+     任一邊多一個、少一個或中文名不同都紅。表的鍵與中文名另對計劃〈用詞〉寫死的 _PPC_GATE_NAMES(不拿被測的表當預期值)。
+     預期值表 S8 三列:掛鉤多記一道表上沒有的 brand-new-gate → 紅;中斷清單把每支檔有家改成「每支檔有家檢查」→ 紅;表拿掉 reread → 紅(②前置)。"""
+     print("t_push_gates_table_matches_hook")
+     _need_src("scripts/hooks/pre-push")
+     hook = (Path(GRAPHCTL).resolve().parent / "hooks" / "pre-push").read_text(encoding="utf-8")
+     gates = dict(_load_lumos_module()._PUSH_GATES)
+-    check("①lumos 的 _PUSH_GATES 照計劃〈用詞〉的 13 道、順序與中文名一字不差", list(gates.items()) == list(_PPC_GATE_NAMES.items()), str(gates))
++    check("①lumos 的 _PUSH_GATES 照計劃〈用詞〉的 14 道、順序與中文名一字不差", list(gates.items()) == list(_PPC_GATE_NAMES.items()), str(gates))
+     probs = _push_gates_mismatch(hook, gates)
+     check("①掛鉤跟 _PUSH_GATES 對得上(閘名、中斷清單、這次沒檢查那句)", not probs, "\n".join(probs))
+     bad1 = hook + '\n  pp_record_gate brand-new-gate "$ref" passed ok\n'
+     bad2 = hook.replace("# 中斷就停:home|每支檔有家|", "# 中斷就停:home|每支檔有家檢查|", 1)
+     bad3 = {k: v for k, v in gates.items() if k != "reread"}
+     check("②前置:掛鉤多記一道 brand-new-gate → 抓得到", bool(_push_gates_mismatch(bad1, gates)), "")
+     check("②前置:中斷清單把每支檔有家改成「每支檔有家檢查」→ 抓得到", bad2 != hook and bool(_push_gates_mismatch(bad2, gates)), "")
+     check("②前置:表拿掉 reread → 抓得到", bool(_push_gates_mismatch(hook, bad3)), "")
+ 
+ 
+diff --git a/scripts/lumos_tests/test_082_room_mig.py b/scripts/lumos_tests/test_082_room_mig.py
+index 92fb0f971..7676294c1 100644
+--- a/scripts/lumos_tests/test_082_room_mig.py
++++ b/scripts/lumos_tests/test_082_room_mig.py
+@@ -676,20 +676,21 @@ def t_skip_env_message_matches_ledger():
+             blocked = m._codeloop_e2e_step(root, None, "main", None)
+             m._cl_say_e2e_notes()
+         finally:
+             m._e2e_gate_evaluate = real
+             m._codeloop_guard_verdict.last_e2e = None
+         return 1 if blocked else 0
+     gates = {
+         "room-guard": ("LUMOS_SKIP_ROOM_GUARD", lambda r: m._rg_precheck(r, "a..b", None, None), "已記進治理帳"),
+         "secret-scan": ("LUMOS_SKIP_SECRET_SCAN", lambda r: m._ss_say_skip_env(r), "已記進治理帳"),
+         "contract-diff": ("LUMOS_SKIP_CONTRACT_DIFF", lambda r: m._cd_say_skip_env(r), "已記進治理帳"),
++        "ef-guard": ("LUMOS_SKIP_EF_GUARD", lambda r: m._efg_say_skip_env(r), "已記進治理帳"),
+         "note-shape": ("LUMOS_SKIP_NOTE_SHAPE", lambda r: m.cmd_note_shape(repo=str(r), staged=True), "已記進治理帳"),
+         "note-audit": ("LUMOS_SKIP_NOTE_AUDIT", lambda r: m.cmd_note_audit_check(repo=str(r), diff_range="a..b"), "已記進治理帳;CI 照查"),
+         "note-reread": ("LUMOS_SKIP_REREAD_CHECK", lambda r: m.cmd_note_audit_reread_check(repo=str(r), diff_range="a..b"),
+                         "已記進 docs/.governance-log.jsonl:有進版控"),
+         "drift-check": ("LUMOS_SKIP_DRIFT_CHECK", lambda r: m.cmd_drift_check(repo=str(r), diff_range="a..b"), "已記進治理帳;CI 照查"),
+         "fix-check": ("LUMOS_SKIP_FIX_CHECK", lambda r: m.cmd_loop_fix_check(None, "code-x", "r1", repo=str(r)), "已記一筆跳過"),
+         "code-loop": ("LUMOS_SKIP_CODE_LOOP", lambda r: 0 if m._codeloop_marker_skipped(r, "沒留痕", None) is True else 1, "這一筆會留在治理帳上"),
+         "android-e2e": ("LUMOS_SKIP_ANDROID_E2E", e2e, "已記帳"),
+     }
+     m._codeloop_guard_verdict.last_bound = None
+diff --git a/scripts/lumos_tests/test_104_spec_gate.py b/scripts/lumos_tests/test_104_spec_gate.py
+index 9f6b53066..2ba68164b 100644
+--- a/scripts/lumos_tests/test_104_spec_gate.py
++++ b/scripts/lumos_tests/test_104_spec_gate.py
+@@ -1162,21 +1162,21 @@ def t_gov_stats_choice_dedup():
+     root, vault = _stats_fixture("gctl-ckdd-", [surv, surv, waive, waive, rule])
+     try:
+         seg = run(vault, "gov", "--since", "9999", "--stats", expect_rc=0).stdout
+         seg = seg[seg.find("改動選擇點"):]
+         check("G11 同一筆 survived 寫兩次、加一筆人裁寫回(attempt 1、via situation-rule)→ 第一次跑殺掉率 0/1", "第一次跑殺掉率 0/1" in seg, seg[:600])
+         check("G11 同一筆放行寫兩次 → 放行 1", "放行 1(不適用 1)" in seg, seg[:600])
+     finally:
+         shutil.rmtree(root, ignore_errors=True)
+     m = _load_lumos_inproc()
+     wv = {"abc": {"origin": "ai"}, "kt-situation:0123456789abcdef": {"origin": "ai"}, "choice:app/A.kt:0123456789abcdef": {"origin": "ai"}}
+-    lint, sit, choice, _secret, _contract = m._lint_waivers_split(wv)      # 第四份是秘密掃描的放行(secret: 開頭)、第五份是介面契約(contract:),這裡都沒有
++    lint, sit, choice, *_alone = m._lint_waivers_split(wv)      # 後面幾份是要逐筆看的(秘密掃描、介面契約、資料庫升級),這裡都沒有
+     check("G11 放行檔三分:新增告警、情境段、選擇點各一", (list(lint), list(sit), list(choice)) == (["abc"], ["kt-situation:0123456789abcdef"],
+                                                                                             ["choice:app/A.kt:0123456789abcdef"]), str((lint, sit, choice)))
+     tmp = Path(tempfile.mkdtemp(prefix="gctl-ckwv-"))
+     try:
+         (tmp / ".lumos").mkdir()
+         (tmp / ".lumos" / "lint-waivers.json").write_text(_j.dumps({"waivers": [dict(it, key=k, acked=False) for k, it in wv.items()]}), encoding="utf-8")
+         got = (m._lint_waivers_ai_pending(str(tmp)), m._lint_waivers_ai_pending(str(tmp), situation=True))
+         check("G11 AI 未看過數:選擇點放行不算進新增告警(1)也不算進情境段(1)", got == (1, 1), str(got))
+     finally:
+         _ck_cleanup(tmp)
+diff --git a/scripts/lumos_tests/test_124_secret_scan.py b/scripts/lumos_tests/test_124_secret_scan.py
+index 7636c703f..8f0b78782 100644
+--- a/scripts/lumos_tests/test_124_secret_scan.py
++++ b/scripts/lumos_tests/test_124_secret_scan.py
+@@ -365,21 +365,21 @@ def t_secret_scan_waiver_bucket():
+     數的新增告警放行不含它。預期值表 S44 兩列。
+     應抓到的錯:混進新增告警那一類(照小結的提示跑 --ack --all,那一行永遠不消失)、問句照舊寫「這條新增告警」。"""
+     import json as _j
+     import os as _os
+     if not hasattr(_os, "openpty"):
+         raise _SrcOnly("非 POSIX(要 os.openpty 模擬終端機),這段沒驗到")
+     m = _load_lumos_module()
+     fp = "secret:" + "a1" * 8
+     waivers = {fp: {"key": fp, "origin": "ai"}, "lintkey1": {"key": "lintkey1", "origin": "ai"}}
+     parts = m._lint_waivers_split(waivers)
+-    check("S44 放行檔分類回五份(第五份是介面契約)、第四份是 secret: 開頭的", len(parts) == 5 and list(parts[3]) == [fp] and list(parts[0]) == ["lintkey1"],
++    check("S44 放行檔分類回六份(後兩份是介面契約、資料庫升級)、第四份是 secret: 開頭的", len(parts) == 6 and list(parts[3]) == [fp] and list(parts[0]) == ["lintkey1"],
+           str([list(p) for p in parts]))
+     front, back = m._lint_waivers_doctor_bits(waivers)
+     f_lint, f_sec = [s for s in front if s.startswith("放行清單裡")], [s for s in front if "秘密掃描" in s]
+     check("S44 健檢「AI 放的還沒人看過」分開數:新增告警 1 條、秘密掃描 1 條", len(front) == 2 and len(f_lint) == 1 and "1 條" in f_lint[0]
+           and len(f_sec) == 1 and "1 條" in f_sec[0], str(front))
+     check("S44 秘密掃描那一句提示逐筆 --ack、不是 --ack --all", bool(f_sec) and "--ack" in f_sec[0] and "--ack --all" not in f_sec[0], str(f_sec))
+     check("S44 健檢的條數分開數:放行清單有 1 條、另有秘密掃描放行 1 條", len(back) == 2 and back[0] == "放行清單有 1 條"
+           and "秘密掃描" in back[1] and "1 條" in back[1], str(back))
+ 
+     root, helper = _ss_repo("block"), _ss_helper()
+@@ -1988,21 +1988,21 @@ def t_secret_scan_tool_state_edges():
+         _sh.rmtree(tmp, ignore_errors=True)
+     t0 = time.monotonic() - 1.0
+     check("要叫工具的 ref 花掉的秒數 → 從開始叫工具那一刻起算的正小數;沒走到叫工具 → 0", isinstance(m._ss_spent({"t_tool": t0}), float)
+           and m._ss_spent({"t_tool": t0}) >= 1.0 and m._ss_spent({}) == 0.0 and m._ss_spent({"t_tool": None}) == 0.0, "")
+     # _ss_main 的四個出口(乾淨、沒掃、沒檢查、內部例外)都要把「叫工具這一段」的秒數記進狀態檔:叫工具之後才發現的問題也花了共用預算
+     sha = "a" * 40
+     m._lens_full_sha = lambda root, rev: sha
+     m._lens_git = lambda *a, **kw: None
+     m._push_mainlines = lambda *a, **kw: ([], None)
+     m._ss_settings = lambda *a, **kw: {"mode": "block", "pushed_bad": None, "budget": 60, "notes": [], "relax": None, "by_main": False}
+-    m._ss_ai_note = lambda root: None
++    m._waive_ai_note = lambda root, prefix: None
+     m._ss_state_load = lambda path: {"tips": [], "used": 0.0, "timed_out": False}
+     m._ss_unchecked = lambda root, e: 3
+     m._ss_not_scanned = lambda root, ctx, e: 1
+     saved = []
+     m._ss_state_save = lambda path, prev, elapsed, tip=None, timed_out=False: saved.append((elapsed, tip, timed_out))
+     for label, exc in (("乾淨", None), ("沒掃(逾時)", m._SsNotScanned("逾時", timed_out=True)), ("沒檢查", m._SsUnchecked("工具太舊")),
+                        ("內部例外", RuntimeError("boom"))):
+         def scan(root, ctx, *a, exc=exc):
+             ctx["t_tool"], ctx["avail"] = time.monotonic() - 2.0, 60
+             if exc is not None:
+diff --git a/scripts/lumos_tests/test_127_contract_diff.py b/scripts/lumos_tests/test_127_contract_diff.py
+index 0a70e7160..990801f8f 100644
+--- a/scripts/lumos_tests/test_127_contract_diff.py
++++ b/scripts/lumos_tests/test_127_contract_diff.py
+@@ -172,22 +172,22 @@ def _cd_run(root, *args, helper=None, env=None, real=False, cwd=None):
+         import subprocess as sp
+         r = sp.run([sys.executable, GRAPHCTL, *full], capture_output=True, text=True, errors="replace",
+                    env=_cd_env(helper, env, real), cwd=str(cwd or root), timeout=600)
+         return r.returncode, r.stdout + r.stderr
+     return _cli_inproc(full, _cd_env(helper, env, real), cwd or root)
+ 
+ 
+ def _cli_inproc(argv, env, cwd, err=None):
+     """在測試程序裡跑 lumos 的命令列入口 → (離開碼, 輸出);給了 err 就把錯誤輸出分開收進去。環境變數、sys.argv、工作目錄先存起來,跑完全部還原;
+     入口自己改的環境變數(GIT_NO_REPLACE_OBJECTS 等)也跟著還原,不留到下一個案例。
+-    不存也不還原訊號處理,所以只給不裝訊號處理的子指令用(canary record、loop status、lint-check 查過);contract-diff 是例外:
+-    真的叫外部比對工具時會裝 SIGTERM 的處理、收尾設回預設,執行器自己沒有設 SIGTERM,所以沒有東西被洗掉。
++    不存也不還原訊號處理,所以只給不裝訊號處理的子指令用(canary record、loop status、lint-check 查過);contract-diff、ef-guard 是例外:
++    真的叫外部工具時會裝 SIGTERM(ef-guard 連 SIGHUP)的處理、收尾設回,執行器自己沒有設 SIGTERM,所以沒有東西被洗掉。
+     會走到 signal.signal 的不要走這裡:choice-points、choice-kill、spec-gate、spec-origin、deploy-verify、situation-rule、
+     lint-new --worktree、secret-scan。要加新的子指令先查它呼叫的函式。跟子程序跑法的差別:沒接的例外直接變成測試 EXCEPTION
+     (子程序是離開碼 1 加 traceback),標準輸出與錯誤輸出按寫出順序交錯、不是先後串接。"""
+     import contextlib
+     import io
+     import os as _os
+     m = _load_lumos_inproc()
+     saved_env, saved_argv, saved_cwd = dict(_os.environ), list(sys.argv), _os.getcwd()
+     buf = io.StringIO()
+     _os.environ.clear()
+@@ -864,32 +864,32 @@ def t_contract_diff_waive_fingerprint_stable():
+     rc, out = _cd_run(root, *_ss_push(root), helper=helper)
+     check("S19 ★對照★ 同一個規則代號換到 /orders/{id}/items → 指紋不同、離開碼 1", rc == 1 and len(_cd_fps(out)) == 1 and _cd_fps(out) != fp1,
+           f"rc={rc} {_cd_fps(out)}")
+     _cd_plan(helper, rc=1, out=[_cd_item(rule="response-property-type-changed")])
+     rc, out = _cd_run(root, *_ss_push(root), helper=helper)
+     check("S19 ★對照★ 同一個端點換規則代號 → 指紋不同、離開碼 1", rc == 1 and len(_cd_fps(out)) == 1 and _cd_fps(out) != fp1, f"rc={rc} {_cd_fps(out)}")
+ 
+ 
+ def t_contract_diff_waiver_bucket():
+     """[S20] 放行檔裡 contract: 開頭的自成第五類:--ack --all 不標、--list 與 doctor 分開數、新增告警的條數與 AI 未看過數不含它、放行前問的那一句
+-    不說「新增告警」;放行事件帶 scope contract-diff;_lint_waivers_split 回五份、前四份跟加之前相同。預期值表 S20 三列。
++    不說「新增告警」;放行事件帶 scope contract-diff;_lint_waivers_split 的第五份、前四份跟加之前相同。預期值表 S20 三列。
+     應抓到的錯:混進新增告警那一類(--ack --all 一起標掉、條數數錯)、問句照舊寫「這條新增告警」、事件沒 scope(撤除條件數不到放行)。"""
+     import json as _j
+     import os as _os
+     if not hasattr(_os, "openpty"):
+         raise _SrcOnly("非 POSIX(要 os.openpty 模擬終端機),這段沒驗到")
+     m = _load_lumos_module()
+     sk, ck = "secret:" + "a1" * 8, "contract:" + "c3" * 8
+     parts = m._lint_waivers_split({sk: {"key": sk}, ck: {"key": ck}, "plain1": {"key": "plain1"}, "choice:x": {"key": "choice:x"},
+                                    "kt-situation:y": {"key": "kt-situation:y"}})
+-    check("S20 _lint_waivers_split 回五份:[0] 一般、[1] 情境段、[2] 選擇點、[3] secret:、[4] contract:",
+-          len(parts) == 5 and [list(p) for p in parts] == [["plain1"], ["kt-situation:y"], ["choice:x"], [sk], [ck]], str([list(p) for p in parts]))
++    check("S20 _lint_waivers_split 前五份:[0] 一般、[1] 情境段、[2] 選擇點、[3] secret:、[4] contract:",
++          [list(p) for p in parts[:5]] == [["plain1"], ["kt-situation:y"], ["choice:x"], [sk], [ck]], str([list(p) for p in parts]))
+     w = {ck: {"key": ck, "origin": "ai"}, "lintkey1": {"key": "lintkey1", "origin": "ai"}}
+     front, back = m._lint_waivers_doctor_bits(w)
+     f_c = [s for s in front if "介面契約" in s]
+     check("S20 doctor「AI 放的還沒人看過」分開數:新增告警 1 條、介面契約 1 條(逐筆 --ack)",
+           len(front) == 2 and any(s.startswith("放行清單裡 1 條") for s in front) and len(f_c) == 1 and "1 條" in f_c[0]
+           and "--ack" in f_c[0] and "--ack --all" not in f_c[0], str(front))
+     check("S20 doctor 條數分開數:放行清單有 1 條、另有介面契約放行 1 條", "放行清單有 1 條" in back and any("介面契約" in s and "1 條" in s for s in back), str(back))
+     root = _cd_repo()
+     _ss_wf_write(root, [(ck, "ai"), ("lintkey1", "ai")])
+     check("S20 _lint_waivers_ai_pending:預設只數新增告警(1)、contract=True 只數介面契約(1)、secret=True 不數它(0)",
+diff --git a/scripts/lumos_tests/test_new_project.py b/scripts/lumos_tests/test_new_project.py
+index dc194755c..33cb1a89e 100644
+--- a/scripts/lumos_tests/test_new_project.py
++++ b/scripts/lumos_tests/test_new_project.py
+@@ -482,30 +482,32 @@ def t_newproj_push_summary_is_read():
+     判準來源:計劃條款 S4「之後有一次推送被擋下、略過或沒查成」。應抓到的錯:只讀各道檢查自己寫的紀錄(檢查當掉時什麼都沒寫);彙總沒寫或漏掉哪一道。"""
+     print("t_newproj_push_summary_is_read")
+     import contextlib
+     import io
+     mod = _npj_mod()
+     hooks = sorted(g[5:] for it in mod.ITEMS for g in it["covers"] if g.startswith("gate:") and not g.startswith("gate:anchor"))
+     ok = {"spec-gate": {"gate": "spec-gate", "kind": "passed", "undecided": 0, "checked": 1}, "home": {"gate": "nodehome-check", "kind": "passed", "undecided": 0, "checked": 1},
+           "note-shape": {"gate": "note-shape", "kind": "passed", "undecided": 0, "checked": 1}, "doctor": {"gate": "doctor-run", "kind": "ran", "issues": 0, "checked": 3},
+           "code-loop": {"gate": "code-loop-check", "kind": "passed", "undecided": 0, "checked": 1}, "drift": {"gate": "drift-check", "kind": "passed", "undecided": 0, "code_files": 1, "state": "done"},
+           "reread": {"gate": "note-reread", "kind": "covered", "undecided": 0}, "secret-scan": {"gate": "secret-scan", "kind": "passed", "undecided": 0, "content_commits": 1},
+-          "contract-diff": {"gate": "contract-diff", "kind": "passed", "undecided": 0, "compared": 1}, "room-guard": {"gate": "room-guard", "kind": "passed", "undecided": 0, "databases": 1}}      # 這一道總表不看,下面拿掉
++          "contract-diff": {"gate": "contract-diff", "kind": "passed", "undecided": 0, "compared": 1}, "room-guard": {"gate": "room-guard", "kind": "passed", "undecided": 0, "databases": 1},
++          "ef-guard": {"gate": "ef-guard", "kind": "passed", "undecided": 0, "contexts": 1}}      # room-guard 總表不看,下面拿掉
+     check("S4 ★前置★ 每一道有閘名的檢查這裡都有樣本", hooks == sorted(ok), f"{hooks}")
+     fine = [f"passed\t{g}\tr\t離開碼 0" for g in (*ok, "anchor", "anchor-baseline", "evidence-size")]      # 後三道總表不看,彙總照帶
+     del ok["room-guard"]
+ 
+     def go(b):
+         b.init("--name", "p", "--stack", "csharp")
+         b.fake_tool("gitleaks")
+         b.fake_tool("oasdiff")
+         b.fake_tool("ast-grep")
++        b.fake_tool("dotnet")
+         cfg = json.loads((b.p / ".lumos/config.json").read_text(encoding="utf-8"))
+         b.write(".lumos/config.json", json.dumps({**cfg, "contract_diff": {"gate": "block", "specs": ["openapi.json"]}}))
+         b.write("a.cs", "@Database class A {}\n")
+         sha = b.commit()
+         m = _load_lumos()
+         core, layers = m._new_project_core(), m._project_layers(b.p)
+         core.resolve_tool = lambda name, _root: (str(b.bin / name), "") if (b.bin / name).exists() else (None, "")
+         row_of = {g[5:]: it["name"] for it in mod.ITEMS for g in it["covers"] if g.startswith("gate:")}
+         n = [0]
+ 
+@@ -534,21 +536,21 @@ def t_newproj_push_summary_is_read():
+             for f in (b.p / "docs").rglob("*.jsonl"):      # 本機帳、版控帳,或版控帳自己的分段
+                 rows = f.read_text(encoding="utf-8").splitlines()
+                 last = json.loads(rows[-1]) if rows and rows[-1].startswith("{") else {}
+                 if last.get("gate") == "prepush-summary" and last["attempt_id"] == env["LUMOS_PUSH_ATTEMPT"]:
+                     f.write_text("".join(x + "\n" for x in rows[:-1]), encoding="utf-8")
+                     e = {k: v for k, v in last.items() if k not in ("ts", "hard")}
+                     b.event(book=f.relative_to(b.p / "docs"), **e)
+                     return e | {"book": f.name}
+             return None
+         e = push(fine, events=ok.values())
+-        check("S4 沒擋下的推送也記一筆彙總,帶每道的結果,而且記在本機帳", e and e["kind"] == "passed" and set(e["states"].values()) == {"passed"} and len(e["states"]) == 13
++        check("S4 沒擋下的推送也記一筆彙總,帶每道的結果,而且記在本機帳", e and e["kind"] == "passed" and set(e["states"].values()) == {"passed"} and len(e["states"]) == 14
+               and e["book"] == ".governance-local.jsonl", str(e))
+         t = states()
+         check("S4 ★前置★ 每道檢查都查完、彙總也說沒擋 → 全部說放行", all(t[row_of[g]] == "ran" for g in ok), str({g: t[row_of[g]] for g in ok}))
+         for g, rec in ok.items():
+             others = [x for x in fine if x.split("\t")[1] != g]
+             for why, line, count in (("被擋下", f"blocked\t{g}\tr\t離開碼 1", 1), ("當掉而放行", f"skipped\t{g}\tr\t離開碼 2", 0), ("沒留下結果", None, 0),
+                                      ("兩個分支一個過、一個當掉", f"passed\t{g}\tr\t離開碼 0\nskipped\t{g}\tr2\t離開碼 2", 0), ("算不出空樹", f"skipped\t{g}\tr\t算不出空樹", 0)):
+                 push(others + ([line] if line else []), count)
+                 t = states()
+                 check(f"S4 {g} 自己沒寫紀錄、彙總說{why} → 說沒放行或沒查成,別道不受影響",
+@@ -779,37 +781,38 @@ def _npj_row(m, b, name, stacks=("csharp",)):
+ def t_newproj_failed_try_keeps_last_good():
+     """[新專案 S4] 後來那次沒查成或沒放行時,總表兩件都講:更早真的跑完的是哪次、最近一次嘗試是哪次又怎麼了;不說那次有跑或放行。
+     每一道看推送紀錄的檢查、每一種非成功結果各驗一次。判準來源:協調者 2026-12-26 第二次改裁第 3 點。
+     應抓到的錯:把有漏查的一律當成有跑;沒真的看過東西也算;後來那次蓋掉更早跑完的那次。"""
+     print("t_newproj_failed_try_keeps_last_good")
+     m = _load_lumos()
+     good = {"規格閘": {"gate": "spec-gate", "kind": "passed", "checked": 1}, "每支檔有家": {"gate": "nodehome-check", "kind": "passed", "checked": 1},
+             "筆記形狀": {"gate": "note-shape", "kind": "passed", "checked": 1}, "圖譜健檢": {"gate": "doctor-run", "kind": "ran", "issues": 0, "checked": 3},
+             "代碼審判定": {"gate": "code-loop-check", "kind": "passed", "checked": 1}, "存量漂移": {"gate": "drift-check", "kind": "passed", "code_files": 1, "state": "done"},
+             "回頭重讀": {"gate": "note-reread", "kind": "covered"}, "秘密掃描": {"gate": "secret-scan", "kind": "passed", "content_commits": 1},
+-            "介面契約比對": {"gate": "contract-diff", "kind": "passed", "compared": 1}, "C# 規則包": {"gate": "lint-new", "kind": "passed"}}
+-    looked = ("checked", "code_files", "content_commits", "compared", "ran")
++            "介面契約比對": {"gate": "contract-diff", "kind": "passed", "compared": 1}, "資料庫升級守衛": {"gate": "ef-guard", "kind": "passed", "contexts": 1},
++            "C# 規則包": {"gate": "lint-new", "kind": "passed"}}      # 放最後:下面接著拿最後這一列的結果比
++    looked = ("checked", "code_files", "content_commits", "compared", "contexts", "ran")
+ 
+     def zero(e):
+         return {k: ([] if k == "ran" else 0) if k in looked else v for k, v in e.items()}
+     ends = (("擋下", lambda e: {**e, "kind": "blocked"}, "被擋下"), ("略過", lambda e: {"gate": e["gate"], "kind": "skipped"}, "沒查(略過)"),
+             ("用環境變數略過", lambda e: {"gate": e["gate"], "kind": "skipped-env"}, "被環境變數略過"), ("自己出錯放行", lambda e: {"gate": e["gate"], "kind": "fail-open"}, "檢查自己出錯"),
+             ("工具出錯沒掃成、擋下", lambda e: {"gate": e["gate"], "kind": "not-scanned", "undecided": None}, "沒查成"),
+             ("工具出錯沒掃成、只提醒", lambda e: {**zero(e), "kind": "warned", "undecided": None}, "整段沒查成"),
+             ("記成通過、但整段沒查", lambda e: {**e, "undecided": None}, "整段沒查成"),
+             ("一樣都沒看、寫了兩項沒查到", lambda e: {**zero(e), "undecided": 2}, "2 項沒查到,也沒有真的看過東西"),
+             ("沒見過的結果", lambda e: {"gate": e["gate"], "kind": "以後新加的"}, "沒放行或沒查成"))
+ 
+     def go(b):
+         b.init("--name", "p", "--stack", "csharp")
+         b.write("a.cs", "class A {}\n")
+-        b.write(".lumos/config.json", json.dumps({"secret_scan": {"gate": "block"}, "contract_diff": {"gate": "block", "specs": ["openapi.json"]}}))
++        b.write(".lumos/config.json", json.dumps({"secret_scan": {"gate": "block"}, "contract_diff": {"gate": "block", "specs": ["openapi.json"]}, "ef_guard": {"gate": "block"}}))
+         sha = b.commit()
+         good["C# 規則包"]["ran"] = good["C# 規則包"]["planned"] = json.loads((b.p / ".lumos/lint.json").read_text(encoding="utf-8"))["cs"]
+         n = 0
+         for name, e in good.items():
+             for why, make, want in ends:
+                 if name == "回頭重讀" and why.startswith("一樣都沒看"):      # 這道的「都對照過」本身就代表看過,沒有這一種
+                     continue
+                 if name == "C# 規則包" and why.startswith("一樣都沒看"):      # 這道另外記了輪到哪幾條命令,輪到卻沒跑完就是整段沒查成
+                     want = "整段沒查成"
+                 n += 2
+diff --git a/scripts/new_project.py b/scripts/new_project.py
+index f1358b125..e321e3b2d 100644
+--- a/scripts/new_project.py
++++ b/scripts/new_project.py
+@@ -112,22 +112,24 @@ def _put_json(core, root, rel, data, say):
+         return
+     core.write_lf(p, json.dumps(new, ensure_ascii=False, indent=2) + "\n")
+     say(f"  ✓ {rel}(補上缺的,原本的值沒動)")
+ 
+ 
+ def _tpl(*parts):
+     return TEMPLATES.joinpath(*parts).read_text(encoding="utf-8")
+ 
+ 
+ def _write_config(cx, say):
+-    """專案設定。測試指令已經設給別的技術棧(或已經是多平台寫法)就只補秘密掃描:多平台那一鍵一補上去就蓋過原本的單平台寫法。"""
++    """專案設定。測試指令已經設給別的技術棧(或已經是多平台寫法)就只補推送前的閘:多平台那一鍵一補上去就蓋過原本的單平台寫法。"""
+     keep, test, now = {"secret_scan": {"gate": "block"}}, cx.config.get("test"), cx.config.get("test_profile") or ""
++    if "csharp" in cx.stacks:
++        keep["ef_guard"] = {"gate": "block"}      # 還沒用 EF Core 的專案它不叫 dotnet、直接放行
+     same = len(cx.stacks) == 1 and now == _PROFILE[cx.stacks[0]]
+     if cx.config.get("platforms") or (now and not same) or (not now and isinstance(test, dict) and test.get("run_cmd")):
+         _put_json(cx.core, cx.root, CONFIG, keep, say)
+         if not {_PROFILE[st] for st in cx.stacks} <= set(map(str, _test_profiles(cx.config))):
+             say(f"  ⚠ {CONFIG} 已經有別的測試設定,沒動;要讓 {'、'.join(STACKS[st] for st in cx.stacks)} 的測試也跑得到,"
+                 "照手冊〈安裝維運〉的多平台寫法把兩邊都列進 platforms")
+         return
+     if len(cx.stacks) == 1:
+         st = cx.stacks[0]
+         base = {"test_profile": _PROFILE[st], "symbol_profile": st, "test": {"run_cmd": _RUN_CMD[st]}}
+@@ -624,20 +626,23 @@ ITEMS = (
+        _push_gate(_saw("drift-check", "drift", (), looked=_drift_looked), "drift_check"), ("gate:drift", "key:drift_check", "known:drift-check")),
+     _i("回頭重讀", "改了程式,管它的筆記沒人對照過", "對照的人看漏的", "跑 lumos init --force 接回掛鉤",
+        _push_gate(_saw("note-reread", "reread", None), "note_reread"), ("gate:reread", "key:note_reread", "known:note-reread")),
+     _i("工具檔完整", "專案裡的 lumos 工具檔少了或被改過", "安裝來源本身就壞掉", "跑 lumos update", _toolkit_state, ("file:vendored.json",)),
+     _i("裁判檔防竄改", "掛鉤與判定程式被偷改", "簽的人自己放行的", '跑 lumos anchor approve --note "理由"', _anchor_state,
+        ("gate:anchor", "gate:anchor-baseline", "known:anchor", "known:anchor-approve")),
+     _i("資安護欄", "登入、權限、付款、個資的功能缺證據", "沒登記的功能整個不判", "手冊:lumos-project-notes 的〈資安護欄〉", _security_state,
+        ("key:security_evidence", "file:security-approvals.jsonl", "file:security-tools.json", "known:security-evidence")),
+     _i("介面契約比對", "對外介面刪欄位、改型別這種會弄壞呼叫端的改動", "行為變了但介面長一樣", "手冊:lumos-project-notes 的〈代碼審與推送〉contract_diff",
+        _tool_gate("contract_diff", "contract-diff", "oasdiff", "brew install oasdiff", ("compared", "breaking")), ("gate:contract-diff", "key:contract_diff", "known:contract-diff"), ("csharp",)),
++    _i("資料庫升級守衛", "EF Core 改了資料表忘了產升級檔、升級檔會遺失資料或改名沒說明", "手寫 SQL 的內容、資料有沒有真的搬對", "手冊:csharp-idioms 的〈資料庫升級守衛〉",
++       _tool_gate("ef_guard", "ef-guard", "dotnet", "照 https://dotnet.microsoft.com/download 裝專案用的 .NET SDK", ("contexts",)),
++       ("gate:ef-guard", "key:ef_guard", "known:ef-guard"), ("csharp",)),
+     _i("Room 升級守衛", "改了資料表卻沒有升級測試", "升級測試本身寫錯", "推送時自動查", _room_state, ("gate:room-guard", "key:room_guard", "known:room-guard"), ("kotlin",)),
+     _i("手機端到端驗收", "改了畫面卻沒在實機上走過", "沒寫流程的畫面", "手冊:lumos-android-evidence 的〈端到端驗收〉", _file_opt(".lumos/macrobench.json"),
+        ("file:macrobench.json", "file:macrobench-thresholds.json", "file:macrobench-baseline.json", "known:android-e2e"), ("kotlin",)),
+     _i("部署後驗收", "部署完沒人看正式環境好不好", "沒列進清單的服務", "手冊:lumos-project-notes 的〈安裝維運〉部署後驗收", _file_opt(".lumos/deploy-checks.json"),
+        ("file:deploy-checks.json", "known:deploy-verify", "known:deploy-stop")),
+     _i("目標架構", "新程式沒照講好的分層寫", "範圍外的舊程式", "跑 lumos arch-template csharp 或 android", _config_opt("arch_targets"), ("file:arch-legacy.json",)),
+ )
+ 
+ # 刻意不上表的:每一組一個理由。新的閘或設定檔要嘛進某一列的 covers,要嘛進這裡
+ NOT_LISTED = {
+diff --git a/skills/csharp-idioms/SKILL.md b/skills/csharp-idioms/SKILL.md
+index c538fa368..3d59dabd7 100644
+--- a/skills/csharp-idioms/SKILL.md
++++ b/skills/csharp-idioms/SKILL.md
+@@ -1,20 +1,20 @@
+ ---
+ name: csharp-idioms
+ description: 寫或審 C#/.NET（ASP.NET Core Web API）代碼前必讀——通用不變量層的慣例規則：Task.WhenAll 並行、CancellationToken 全鏈、背景工作陷阱、DI 生命週期、資源釋放。每條附壞例→好例與分析器對照。另含資安掃描（套件弱點稽核、相依掃描、秘密掃描、CodeQL）怎麼跑、怎麼讀、哪些算沒檢查，以及個資外洩的寫法（回應不多給欄位、請求不綁實體、記錄遮罩）。框架選擇（EF Core/Dapper、DI 容器等）不在此裁——查該專案圖譜。
+ ---
+ 
+ # C#/.NET 慣例（通用不變量層）
+ 
+-**寫或審 C# 業務寫法之前先看型錄**：[`checks-catalog.md`](checks-catalog.md) 是業務情境與改動選擇點的單一來源。先看型錄裡的〈情境決策表〉一節（`D-1` 到 `D-16`）認出這段程式屬於哪個情境，再照那一列的標準寫法與「不適用時」寫；業務寫法的選擇點在型錄〈選擇點表〉的 `CS-48` 起，各列「對應決策表」欄指回重疊的 `D-` 列。情境決策表本身目前只給審查參考、不接閘（這張表推送前不出題、不擋）；其中 D-3、D-11、D-14 的情境另由流程證據四題（`cs-dedupe`、`cs-compensate`、`cs-comprerun`、`cs-timeoutdone`）在推送前問、證據只收 `test:<名>`，D-2 與 D-10 不在題內；16 種情境的內容只放在型錄，這份不抄。
++**寫或審 C# 業務寫法之前先看型錄**：[`checks-catalog.md`](checks-catalog.md) 是業務情境與改動選擇點的單一來源。先看型錄裡的〈情境決策表〉一節（`D-1` 到 `D-16`）認出這段程式屬於哪個情境，再照那一列的標準寫法與「不適用時」寫；業務寫法的選擇點在型錄〈選擇點表〉的 `CS-48` 起，各列「對應決策表」欄指回重疊的 `D-` 列。情境決策表本身目前只給審查參考、不接閘；其中 D-3、D-11、D-14 的情境另由流程證據四題（`cs-dedupe`、`cs-compensate`、`cs-comprerun`、`cs-timeoutdone`）在推送前問、證據只收 `test:<名>`，D-2 與 D-10 不在題內。
+ 
+-**參考檔**(同資料夾;本體只留規則與指路,長的做法放這幾支):[`security.md`](security.md) 是接資安檢查與個資寫法,[`performance.md`](performance.md) 是效能證據與查詢預算,[`choice-points.md`](choice-points.md) 是選擇點的 C# 設定,這三支什麼時候讀寫在下面同名各節;[`security-scans.md`](security-scans.md) 是四段資安掃描的完整做法(套件弱點稽核的正向對照、相依掃描、秘密掃描、CodeQL),要跑掃描或登記資安證據時讀;[`analyzer-recipe.md`](analyzer-recipe.md) 是分析器配方(照抄用的三支檔、接完怎麼驗、抓得到與抓不到什麼),要替專案接分析器時讀;[`test-templates.md`](test-templates.md) 是行為測試範本(也放〈照假設檔寫查詢預算〉的例子與指令細節);[`checks-catalog.md`](checks-catalog.md) 是型錄與〈介面契約差異閘〉的採用說明。
++**參考檔**(同資料夾;本體只留規則與指路,長的做法放這幾支):[`security.md`](security.md) 是接資安檢查與個資寫法,[`performance.md`](performance.md) 是效能證據與查詢預算,[`choice-points.md`](choice-points.md) 是選擇點的 C# 設定,這三支什麼時候讀寫在下面同名各節;[`security-scans.md`](security-scans.md) 是四段資安掃描的完整做法,要跑掃描或登記資安證據時讀;[`analyzer-recipe.md`](analyzer-recipe.md) 是分析器配方,要替專案接分析器時讀;[`test-templates.md`](test-templates.md) 是行為測試範本;[`checks-catalog.md`](checks-catalog.md) 是型錄與〈介面契約差異閘〉的採用說明;[`ef-guard.md`](ef-guard.md) 是資料庫升級守衛,專案用 EF Core 而要改資料表、產升級檔或被它擋下時讀。
+ 
+ **這份文件治的病**：AI 寫出「正確但笨」的 C#——串聯了本該 `Task.WhenAll` 的查詢、CancellationToken 半路斷鏈、`Task.Run` 捕獲請求物件、singleton 偷抱 scoped 依賴。這些不炸在測試上，炸在負載、關機、和使用者按下取消的那一刻。
+ 
+ **分層原則**：只寫不隨框架選擇改變的原則。EF Core 還是 Dapper、哪家 DI 容器——查該專案的知識圖譜與 CLAUDE.md。
+ 
+ **機檢欄縮寫**：CA＝Roslyn 內建、AF＝AsyncFixer、VSTHRD＝VS Threading Analyzers、MA＝Meziantou、CS＝編譯器警告。⚠ 多數關鍵規則**預設不開或僅 suggestion**——見〈機檢接線〉與參考檔 `analyzer-recipe.md` 的配方，不升級嚴重度等於沒裝。
+ 
+ > **核對邊界（部分已核對）**：〈機檢接線〉配方點名的規則（19 條設成 warning、5 條降掉）已於 2026-12-08 用 .NET SDK 9.0.117 與 10.0.302 套進真實專案與最小專案實跑過；其中 CA1849、CA1851、CA2012、VSTHRD110、AsyncFixer02 五條沒有專門的壞例、AsyncFixer04 對自己的壞例沒報，套件版本與逐條結果見參考檔 `analyzer-recipe.md`〈抓得到與抓不到〉。R1–R12 機檢欄其餘提到的規則（各欄標了配方沒有點名的那幾條）與它們的「預設開／關」仍是網搜與官方文件整理，**尚未用本機工具逐條核對**；接入時以該工具當前的規則清單為準。
+ > REVISIT:2027-06-09 R3–R5 機檢欄那幾條配方沒有點名的規則：實跑核對後收進配方，或從機檢欄拿掉。
+ 
+diff --git a/skills/csharp-idioms/ef-guard.md b/skills/csharp-idioms/ef-guard.md
+new file mode 100644
+index 000000000..eb0285422
+--- /dev/null
++++ b/skills/csharp-idioms/ef-guard.md
+@@ -0,0 +1,62 @@
++# 資料庫升級守衛(EF Core)
++
++推送前與雲端跑的一道檢查(`lumos ef-guard`)。它在暫存的工作樹裡建置要推的那一版,問 EF Core 兩件事:改了資料表有沒有產升級檔(migration)、這次的升級檔會不會遺失資料。怎麼判與為什麼這樣判:[[Projects/資料庫升級守衛_計劃]]。
++
++## 怎麼開
++
++- `lumos init --new --stack csharp` 開的新專案預設開著(`block`)。還沒產過升級檔時它不叫 `dotnet`、直接放行。
++- 既有專案在 `.lumos/config.json` 加 `"ef_guard": {"gate": "block"}`。`warn` 只提醒,`off` 關掉。放寬要等改動上了遠端主線才算數。
++- 有不只一個啟動專案、或啟動專案沒有用服務主機時,它會擋下、印出要貼的那一行 `projects`。
++- 一次編多個目標框架:`"projects": [{"path": "src/Shop/Shop.csproj", "framework": "net9.0"}]`。
++- 同一個 DbContext 對兩種資料庫各有一組升級檔:同一個專案列兩項,各寫切換用的 `args`,例:`{"path": "src/Shop/Shop.csproj", "args": ["--provider", "Postgres"]}`。
++- 雲端:新專案的雲端檢查已經有這一步。既有專案自己加在 C# 建置之後(推送觸發的那個流程),checkout 要抓完整歷史(`fetch-depth: 0`),`--pushed-ref` 要給完整的 `$GITHUB_REF`:
++
++```yaml
++      - name: 資料庫升級守衛(EF Core 升級檔)
++        if: ${{ !cancelled() }}
++        run: python scripts/lumos ef-guard --diff "$BEFORE..$GITHUB_SHA" --push-remote origin --pushed-ref "$GITHUB_REF"
++        env:
++          BEFORE: ${{ github.event.before }}
++```
++
++## 擋下時怎麼做
++
++| 它說 | 怎麼做 |
++|---|---|
++| 改了資料表,卻沒有產升級檔 | 跑它印的 `dotnet ef migrations add <名字> --context <DbContext>`,看過內容再提交。一直說欠、差的是種子資料:`HasData` 用了現在時間或亂數編號,改成固定值 |
++| 刪欄、刪表、改型別、可空變必填、刪種子資料 | 先決定資料怎麼辦。要留:在升級檔裡先加新欄、搬資料、再刪舊欄,說明寫 `搬:<怎麼搬>`。不要了:寫 `不要:<為什麼可以不要>` |
++| 改名(`對應:舊名 變成 新名`) | 看舊欄對新欄對不對。對就整行照貼;不對就改升級檔的 `RenameColumn` |
++| 模型快照改了,卻沒有新的升級檔 | 升級檔產了又被手動刪掉。先還原快照檔再重產;以後刪升級檔用 `dotnet ef migrations remove` |
++| 判不出 | 照原因修。時間不夠:調高 `ef_guard.budget_sec`,當次生效(預設 300 秒,一次推送合計) |
++
++- 說明用擋下訊息那一筆底下的 `lumos lint-waive efmig:…` 寫,一個操作一筆。寫錯了照新的訊息再跑一次就會換掉。放行檔要提交才算數。
++- **先跑這道,再記代碼審通過**:放行檔在通過之後才提交,審查紀錄要重記。手動跑:`lumos ef-guard --diff <起點>..<終點>`。
++- AI 寫的說明會一直提醒,直到人逐筆 `lumos lint-waive <指紋> --ack`。
++- 這一次整道略過:`LUMOS_SKIP_EF_GUARD=1 git push`(會留帳;雲端沒有這條路)。
++
++## 改名的實際行為
++
++2026-12-25 用官方指令實跑 EF Core 8.0.11、9.0.6、10.0.16,三版一樣:
++
++- **單純改欄位名,資料會留著**。型別與長度沒變時產出的是 `RenameColumn`,不是刪掉再新增。
++- **改名同時改長度,會變成刪舊欄、加新欄**,資料不見,官方會警告。
++- **兩個長得一樣的欄位一起改名會配錯,官方不警告**。`FirstName`、`LastName` 改成 `GivenName`、`FamilyName`:產出的是 `FirstName` 變 `FamilyName`、`LastName` 變 `GivenName`,每個客人的姓跟名對調。刪掉電話欄、同時加一個一樣長的暱稱欄,電話會跑進暱稱。所以改名一律要確認舊欄對新欄。
++
++## 什麼不用寫說明
++
++只有長度變大、其他全部相同的(SQL Server、PostgreSQL 的變長欄)。縮短、可空變必填、換型別、改成 `max`、變大同時改別的,都要寫。整數放大(`int` 變 `bigint`)也要:EF Core 看到型別變了就算。
++
++## 它看不到什麼
++
++- 手寫 SQL 的內容(只提醒沒檢查)、資料有沒有真的搬對、正式資料庫現在的狀態、大表會鎖多久、`Down` 方法。
++- 只支援 EF Core 8 以上的關聯式資料庫。建置要用到 git 子模組的專案會判不出,這種專案把它關著。
++- **它會執行啟動專案的程式碼**,到服務組好為止,跟 `dotnet ef` 一樣,用的是推送那個人的環境變數。啟動時就連資料庫、送東西出去的專案,寫一個設計時工廠(`IDesignTimeDbContextFactory`)避開:https://learn.microsoft.com/ef/core/cli/dbcontext-creation
++
++## 要花多久
++
++2026-12-27 在一台筆電上實跑,拿開源影音伺服器 Jellyfin 10.11.5 當例子(42 個專案、約 1,950 支 `.cs`,啟動專案指定成放資料庫物件的那個類別庫),題目是加一個欄位、忘了產升級檔,所以要推的那一版和起點各建置一次:
++
++- 套件全部重新下載:71 秒。
++- 拿整個伺服器當啟動專案(編譯全部專案)時,光建一版約 65 秒。
++
++小專案一次約 10 到 15 秒。只改文件、或還沒產過升級檔時不建置,不到 1 秒。大型專案接近上限就調高 `ef_guard.budget_sec`。
+diff --git a/skills/lumos-project-notes/commands/06-代碼審與推送.md b/skills/lumos-project-notes/commands/06-代碼審與推送.md
+index e08a05d3b..9027ca855 100644
+--- a/skills/lumos-project-notes/commands/06-代碼審與推送.md
++++ b/skills/lumos-project-notes/commands/06-代碼審與推送.md
+@@ -10,20 +10,21 @@
+ | 「卷證資料夾裡某輪快照太大(記帳時提醒大於 50 MiB),推不上去」 | `lumos loop evidence-xz <舊輪快照> [--repo <根>]`(順序照 lumos-code-loop 的 `old-snapshots.md`:多審一輪、判定輪就是那一輪時先暫時提交並帶 `--note` 重凍、壓、再壓提交) | 只收帳上記成快照、不在最新一輪、也不是現行判定檔判定輪的檔;壓成同資料夾 `<p>.xz`、解回指紋等於帳上才刪原檔;帳格式不變,處置閘與回放在原檔不在時解壓再驗;不收的一律 rc2、處理中出錯 rc1 | 新凍結指令排除整個 `governance/review-reports/`,快照不再一輪大一倍 |
+ | 「審完了/決定不審,要留痕才能推」 | 先 `lumos loop replay <編號> --freeze --spec <凍結 patch> --repo <根>`,再 `lumos code-loop pass --loop <編號> --note "<審了什麼>"`(有審查帳就必帶編號,工具驗判定;最後一輪修了重大問題而沒人看過那次修補時會擋,先開複看輪,見 lumos-code-loop〈末輪修補複看〉;改動判 high 時迴圈要是 `--tier high` 開的,不然拒絕;宣告了 Kotlin、C# 或 Swift 測試平台的專案記通過前會先做選擇點預判,不跑測試:缺紀錄先跑 `lumos choice-kill` 再 pass,存活先處置並提交);不審走 `lumos code-loop skip --note "<為什麼不審>"` | 留痕綁當下版本;之後再改 code(簿記檔除外)就失效,要重跑。合併請求合進主線時,主線的檢查也認合進來那一側的留痕——條件是分支合併前先跟上主線(合過主線、重記留痕)、合併提交本身不手改;不然主線那邊照擋,要補審或補記 | pre-push 與 CI 都擋 |
+ | 「我現在推得上去嗎?」 | `lumos code-loop check [--diff … --at-sha … --branch …]`;線上另帶 `--strict`(判不出就擋,`--branch` 必填、填主線的名字) | OK/BLOCKED + 原因(線上擋下合併請求時會分:沒跟上主線、找不到紀錄、審過後程式又改、記完後只接了主線、判不清,各印接下來的指令),六個獨立判定:有資安登記時安全證據不合格(排最前、不看 tier;沒登記的專案不判;改動碰到登入、付款、個資、上傳下載、對外通知的寫法時,另印兩行「提醒:」講沒有判與怎麼登記,不擋)→ 有 e2e 段時 Android 端到端驗收沒過或沒紀錄(不看 tier)→ 受波及合約綁的測試紅(高風險擋;低風險 pre-push 帶 `--bound-tests-advisory` 只提醒)→ 有適用效能檢核題表態不完整(不看 tier)→ 這次改動帶進新的告警(不看 tier)→ high 無審查留痕。不帶旗標是序列早退(先中的先報);帶 `--keep-going` 每一道都判完、每道擋下各印各的,最後多一行 `LUMOS-BLOCKS: <種類,…>`(`--json` 多一個 `blocks` 清單) | pre-push 對每個分支 ref 都呼叫它(2026-09-09 起無條件;2026-10-14 起認得 `--keep-going` 的版本就帶上,一次看到這個 ref 的全部原因) |
+ | 「擋下:…審查證據沒取出,補不到」(工作樹沒把 `governance/review-reports/` 放到磁碟,指令要用時補不回來) | 先看訊息裡「git 說」那一行,排除之後把原本的指令再跑一次:①要抓物件卻連不上 → 連上網路;②`index.lock` 或 `sparse-checkout.lock` 已存在 → 先 `ps aux \| grep '[g]it '` 確認沒有別的 git 在跑,再刪訊息裡那支鎖檔;③磁碟滿 → 清空間;④說是目錄模式 → `git sparse-checkout reapply --no-cone`(已經取出的檔不動);⑤說模組用不了 → `lumos update`(從還沒有這個模組的舊版更新要跑兩次)。都不行就全部取回:`git sparse-checkout disable`(本 repo 約 2 GB) | 平常不用管:讀寫證據的指令會自己補要用的那幾個迴圈,標準錯誤印一行「[證據補取] …」。擋下時沒有印任何結果,不是「沒有問題」;它講的是檔沒放到磁碟,不是證據被動過。新增子指令說「沒登記」→ 在 `scripts/lumos` 的 `EVIDENCE_NEEDS` 或 `EVIDENCE_FREE` 登記(單源 [[Systems/審查證據補取]]) | 瘦身過的工作樹跑檢查會停在這裡;硬把檔案檢查跳過,統計與問閘就會用少了證據的結果下結論 |
+ | 「推送被『碰到的筆記裡有指不到真測試的綁定』擋下」 | 照它印的改法修那篇筆記(改成真的測試名;測試已刪寫 `[test-gone:名稱]`;作廢的條目把綁定移走)再推;擋不擋看 `.lumos/config.json` 的 `note_shape.test_refs`(沒設是 warn 只提醒、設 block 才擋),只關這組設 warn;誤擋單次 `LUMOS_SKIP_NOTE_SHAPE=1`(留帳) | 碰到的筆記整篇都要乾淨,舊行上的也算;簽出的不是推送終點、或測試檔與設定有沒提交的改動時只提醒、交給 CI | 指不到的 `[test:]` 是假的守衛,讀的人會以為有測試守著 |
+ | 「推送被 Room 守衛擋下(Android 專案改了 Room 資料庫或 DAO)」 | 照擋下訊息每一條補:升級路徑(`Migration`/`AutoMigration`)、這一版的結構檔(重新編譯後提交 `schemas/<類別>/<版本>.json`)、升級測試(`MigrationTestHelper`)、改到的 DAO 方法用真的 Room(記憶體資料庫)寫測試;手動跑 `lumos room-guard --diff <範圍>` | 升級那半跟主線分岔點比:只存在分支上的版本怎麼改都不擋;DAO 那半只看這次改到的方法,mock 那個 DAO 的測試不算;型別轉換、判不出的升級寫法、`exportSchema = false` 只提醒。只鬆 DAO 那半設 `.lumos/config.json` 的 `room_guard.dao: warn`、整道只提醒 `room_guard.gate: warn`、純快取資料庫列進 `room_guard.allow_destructive`;確定誤擋單次 `LUMOS_SKIP_ROOM_GUARD=1`(留帳) | 升級缺路徑在使用者手機上閃退或清空資料;DAO 只用 mock 測,SQL 寫錯也照綠 |
+ | 「推送被秘密掃描擋下(專案開了 `secret_scan.gate`)」 | 有命中:是真的鑰匙就把那筆提交從要推的歷史裡改寫掉、鑰匙換掉;是誤報就整行照貼擋下訊息那一筆底下的 `lumos lint-waive secret:<指紋> … --note "<理由>"` 逐筆放行。沒掃(逾時、工具的輸出讀不出掃了幾筆、筆數比 lumos 數的少):照訊息查原因。手動重看 `lumos secret-scan --diff <起點>..<終點>`(掃的就是這一段;專案沒開也要掃就加 `--even-if-off`)。不要直接掃來路不明的資料夾:git 會執行它 `.git` 設定裡的指令,先照 git 官方建議用 `git clone --no-local` 複製一份乾淨的再看(仍不是零風險) | 五種結果:乾淨或沒有要掃的(放行)、命中(擋)、沒掃=工具在卻證明不了掃完(擋)、沒檢查=這台機器沒裝 gitleaks 或太舊(只講一句、不擋)、專案沒開(不印;只有設定鍵名打錯或有 `secret_scan` 段卻缺 `gate` 時印一行提醒)。掃描工具照檔名整支不看的檔(圖片、PDF、Office、`.bin` 與執行檔、`package-lock.json` 這類鎖定檔)裡有金鑰也會印乾淨,要人自己看;這道閘不吃專案的 `.gitleaks.toml`、`.gitleaksignore` 與行內 `gitleaks:allow`,誤報只走 `lint-waive`;AI 放的秘密放行要逐筆 `lumos lint-waive <指紋> --ack`,`--ack --all` 不含它。單次整道略過 `LUMOS_SKIP_SECRET_SCAN=1 git push`(留帳);想先只提醒設 `.lumos/config.json` 的 `secret_scan.gate: warn`(放寬要等改動上了遠端主線才算數,救不了這一次);等不夠久調 `secret_scan.budget_sec`(一次推送合計的秒數) | 金鑰上了遠端收不回來,只能換;線上檢查不補掃這一道 |
+ | 「工作區太大,都是舊審查證據」「要一份瘦的複本」(工具鏈本 repo) | 收起來 `lumos evidence slim`;全部放回來 `git sparse-checkout disable`;只要某個迴圈 `lumos evidence fetch <迴圈>`;審查用的複本 `lumos evidence clone <目的地> --at <提交>` | 新開的工作區由 post-checkout 掛鉤自動收,約 150 MB(完整的約 2.2 GB);證據都還在版本庫裡,指令要用時自己取回。用久了會慢慢變大,再跑一次 `slim`。不肯收會講原因(有還沒提交的證據、停在舊提交、你自己設過稀疏取出、共用設定有 core.bare 或 core.worktree、別的指令正在讀證據、post-checkout 掛鉤沒裝或不是我們的、掛鉤路徑指到工作區自己裡面——`scripts/install-hooks.sh` 設的相對路徑就是這種,改成 `git config core.hooksPath <主目錄>/scripts/hooks` 的絕對路徑;主目錄自己因此收不了,留著完整的)。換版本用 `git checkout`,不要用 `git reset` 退到舊提交:掛鉤不會被叫,證據不會放回來。整個 repo 退回三樣都要做:拿掉那支掛鉤、每個工作區跑一次 `git sparse-checkout disable`、`.lumos/config.json` 的 `review_evidence.gate` 改成 `off`;共用設定多的那行 `extensions.worktreeConfig=true` 留著沒有影響,還有任何工作區瘦著時不要拿掉 | 每開一個工作區多佔 2 GB |
+ | 「擋下:證據大小上限」(推送前與雲端;專案開了 `review_evidence.gate` 才查) | 照訊息變小再推:記過帳的舊輪快照 `lumos loop evidence-xz <迴圈>`;最新一輪、報告、還沒記帳的,在記帳之前重新凍結、排除不該進材料的內容;還沒推的提交併成一個(先加再壓,沒壓的還在歷史裡)。手動重看 `lumos evidence check --diff <起點>..<終點> --push-remote <遠端> --pushed-ref refs/heads/<分支>` | 單檔 5 MB、整條分支新增的證據合計 20 MB、證據以外的檔合計 250 MB(比起點大才擋)。講「判不出」是 git 查不到或設定檔讀不懂,不是沒超過。沒有單次略過;真的要更大就改 `scripts/evidence_sparse.py` 的上限、走審查 | 為了過關刪證據,帳上的雜湊就對不上了;不管它,版本庫每週多幾百 MB |
+ | 「推送被介面契約差異閘擋下(專案開了 `contract_diff.gate`)」 | 有破壞:改回來,或是刻意的就整行照貼擋下訊息那一筆底下的 `lumos lint-waive contract:<指紋> … --note "<理由>"` 逐筆放行。沒比到(外部參照、不是 OpenAPI 3、路徑打錯、符號連結、淺層 clone、逾時、工具輸出讀不懂):照訊息每一支的原因修。手動重看 `lumos contract-diff --diff <起點>..<終點>`(比那兩版) | 五種結果:乾淨或不比(已在主線上、沒有基準、沒有要比的,放行)、有破壞(擋;文件被刪也算)、沒比到(擋)、沒檢查=這台機器沒裝 oasdiff 1.43.0 以上(只講一句、不擋)、專案沒開(不印)。這道閘不吃專案的 `.oasdiff.*` 與 `OASDIFF_` 變數,刻意的破壞只走 `lint-waive`;AI 放的介面契約放行要逐筆 `lumos lint-waive <指紋> --ack`,`--ack --all` 不含它。單次整道略過 `LUMOS_SKIP_CONTRACT_DIFF=1 git push`(留帳);想先只提醒設 `.lumos/config.json` 的 `contract_diff.gate: warn`(放寬要等改動上了遠端主線才算數);時間不夠調 `contract_diff.budget_sec`(一次推送合計的秒數) | 破壞相容的改動一推上去,照舊版介面在呼叫的人就可能壞掉 |
++| 「推送被資料庫升級守衛擋下(C# 專案開了 `ef_guard.gate`)」 | 忘了產:跑它印的 `dotnet ef migrations add …`。會遺失資料或改名:先確認資料怎麼處理,再整行照貼那一筆底下的 `lumos lint-waive efmig:… --note "搬:…"`(或 `不要:…`、`對應:舊名 變成 新名`),提交放行檔再推。判不出:照原因修。手動重看 `lumos ef-guard --diff <起點>..<終點>` | 判不出也算擋,包括沒裝 .NET、建置失敗、超過 `ef_guard.budget_sec`(調高當次生效)。放行檔要在記代碼審通過之前提交。AI 寫的說明要逐筆 `--ack`。單次整道略過 `LUMOS_SKIP_EF_GUARD=1 git push`(留帳;雲端沒有這條路)。細節在 csharp-idioms 的 `ef-guard.md` | 升級檔會直接改正式資料庫,刪錯或配錯欄,資料救不回來 |
+ | 「推送被『資安護欄的證據不合格』擋下,哪一條缺什麼?」 | `lumos security evidence [--commit <sha>] [--json]`(唯讀,跟 `code-loop check` 那一道同一支判定) | 逐條列必驗集合(active 資安護欄)的整體判定、最先要修的代碼與每份證據的判定;沒有資安登記就印「這一道不判」與怎麼登記 | 只看到擋下不知道是哪一份證據、哪一個欄位不合格 |
+ | 「資安護欄的例外、變弱或改成只提醒,要人核可才算數」 | 產生要簽的那一筆 `lumos security approvals payload <type> <target> --signer <principal> --expires-on YYYY-MM-DD --out <檔>`(釘金鑰另帶 `--key <principal>=<公鑰檔>`;例外、人審、修訂、考量、工具清單的內容從 HEAD 那個提交算,要先提交;target:例外 `<護欄 id>#<排序後的 covers_kinds>`、人審 `<護欄 id>#<種類>`、修訂 `<護欄 id>\|<decision_ref>`;考量另帶 `--outcome risk_accepted\|not_applicable`(到期上限照它分 30／180 天)、壓制另帶 `--reason`、內容不從提交算的可用 `--content-file <JSON 檔>`、`--commit <sha>` 改用別的提交算)→ 自己用 `ssh-keygen -Y sign -n lumos-security` 簽 → **在你自己的終端機** `lumos code-loop security-approval-add <檔>` 接進核可鏈(要照抄當場的確認碼);驗整條鏈 `lumos security approvals verify` | 追加前用同一支驗證函式驗過「整條鏈加這一筆」才寫入;非互動或只有一端是終端一律擋(只管這一支指令);鏈跟主線分岔、金鑰已撤或過期、核可日早於前面的筆都不算數 | 手改例外內容(雜湊對不上)閘門照樣不認;繞過這支指令直接把自己簽的一行寫進核可檔,閘門分不出來——依信賴原則屬範圍外(計劃 d19),不要這樣做;把 payload 輸出轉存成檔會多結尾換行、簽章對不上(用 `--out`) |
+ | 「資安護欄靠故障翻紅當證據,要寫背書」 | 先照 `guard kill` 那一列跑過殺傷力配方,再 `lumos code-loop security-backing <護欄 id> [--supersede]` 把這一版的背書寫進 `docs/.security-backing.jsonl` 並一起提交 | 背書綁程式版本;背書後再改程式就失效、要重跑 | 故障證據判 `backing_missing`,推不上去 |
+ | 「送審或記通過前,先看這次改動帶進哪些新告警」 | `lumos lint-new --diff <merge-base>..HEAD`(`--all` 列全部) | 跟推送前新增告警閘同一套判定、不寫治理帳;退出碼 1 擋、0 乾淨或刻意不查(狀態 no-config=專案沒宣告檢查工具,沒有任何類別被機器檢查,派審時照 3 在派工詞寫明,不套用「機械已查的類別席位不報」)、3 沒檢查到(不算乾淨;原因可能是工具沒裝,也可能是改到的檔沒被任何報告涵蓋——整專案宣告檔 `.lumos/lint-project.json` 的命令(例:C# 建置)交了涵蓋清單而那支檔不在裡面,輸出與 `--json` 的 `uncovered` 會點名);`--json` 另有 `suppressed_new`(這次新增、被程式內註記關掉的告警,只提醒不擋);`code-loop pass` 記通過前也會跑這道 | 送審或記通過之後才在推送前被新增告警閘擋下,改完要重審、重記通過 |
+ | 「表態裡有 Android 情境題(kt-situation),推送前說要盲判」 | `lumos code-loop blind-judge --template --missing > /tmp/<分支>-bj-1.json`(只印還缺第一盲判的段;超過 30 段分份,其餘份用 `lumos code-loop blind-judge --template --missing --part 2 > /tmp/<分支>-bj-2.json`…、每份各自的檔,先把每一份都印出來、全部收回才逐份寫回;作者與盲判對不上時改用 `lumos code-loop blind-judge --template --disagreements > /tmp/<分支>-bj-arb-1.json` 印仲裁材料,分份同樣先全部印出來、其餘份用 `lumos code-loop blind-judge --template --disagreements --part 2 > /tmp/<分支>-bj-arb-2.json`…,全部收回才逐份用 `--arbiter` 寫入) | 印不含任何表態的段材料給沒看過表態的代理判 `{applies, followed}`,材料頂層附這次對應計劃的驗收條款(`specs`),判適用的列依它填 `spec`、引不到留空;判完記回治理帳;推送前表態那一道會核盲判紀錄,作者答不適用而盲判引到存在的條款判適用就擋(依那條重答或段放行),兩邊出處不同只提醒 | 表態說照做、程式其實沒照做,只有作者自己說了算;答不適用就不用引規格變成捷徑 |
+ | 「情境題答適用卻引不到計劃條款,推送前擋下要人裁」 | 先在對話裡把要寫回的條款講給使用者,同意後 `lumos situation-rule --seg <段> --row D-<n> --plan Projects/<計劃名> --clause "<條款>" --test <測試> --file <檔> --old "<原文>" --new "<壞法>" --consent "<使用者原話>"`(擋下訊息印好骨架;殺傷力要真跑測試,放背景跑;換成兄弟寫法要多一行 import 才編譯得過就加 `--import "import <套件>.<名稱>"`(可重複,工具不猜套件);repo 算不出主線分岔點時加 `--diff <起點>..HEAD`;Android 的 `run_cmd` 要是 `./gradlew :<模組>:test<Variant>UnitTest --tests '*{method}'`,頂層 `test`、Android 模組的 `<模組>:test` 或 `YOUR_MODULE` 佔位會在跑之前被擋,原因句會講憑什麼判成 Android;事前認不出的模組,Gradle 回報任務不收 `--tests` 時說明會講該改成哪一種任務) | 把這一段換成同一列另一種寫法、綁的測試必須在斷言上紅(沒有弱證據)才把條款寫回計劃〈驗收條款〉並記治理帳;之後提交計劃、重答那一列引新條款、重跑表態(`--carry`)與代碼審留痕 | 規格沒寫的需求被 AI 用常識猜掉,人的決定沒進規格、也沒有會紅的測試守住 |
+ | 「Kotlin、C#、Swift 改動裡的選擇(換一種寫法照樣編得過、行為不同)有沒有需求守著?」 | `lumos choice-points [--diff <A..B>]`(唯讀;沒給範圍跟推送前那一道同一套) | 每一行改到的行最多挑一個壞法(論文 4.1;ast-grep 語法樹,乾節點如 log、斷言、時間不挑)與帳上狀態(沒跑、殺掉 by `<平台:測試>`、存活、存活(合併快篩判)、已放行、不唯一、跑不出結果、過期);rc 3 是 ast-grep 不在、或有檔算不出來(其他檔照列,stderr 說哪幾支沒檢查到);主線版 `.lumos/config.json` 的 `choice.skip_dirs`(`[{"dir": "<模組路徑>/src/<source set>", "why": "<理由,至少 10 實字>"}]`,只收 source set 資料夾、不收 main、以 Main 結尾的 KMP 正式 source set(commonMain、androidMain…)與測試 source set,有一項壞整個鍵不用、全挑、stderr 警告)列的只在除錯版的資料夾不挑(比對照 `<dir>/**`,`app/src/debug` 不吃 `app/src/debugger`;多模組專案每個模組的除錯版資料夾各列一項,例 `app/src/debug`、`feature/checkout/impl/src/debug`,路徑從 git 根寫起、不收萬用字元,沒有一項涵蓋所有模組的寫法),統計行多印「略過(只在除錯版的資料夾):N 支有改動的檔」,推送前那一道也印一行;設定讀範圍起點跟主線分叉點那一版,分支上才加的要先進主線才生效(新分支首推也是全挑);Swift 要明寫 `swift-xctest` 測試平台才列(列號 `SW-` 開頭,生效日看 `LUMOS_CHOICE_SINCE_SWIFT`,差異見 swift-idioms 的 `choice-points.md`);C# 要在 `.lumos/config.json` 明寫 `csharp-xunit` 測試平台才列(列號 `CS-` 開頭;自動產生的檔與不是 UTF-8 的檔不挑,各印一行;不做合批編譯、合併快篩與逐測試覆蓋,生效日看 `LUMOS_CHOICE_SINCE_CSHARP`;寫法見 csharp-idioms 的〈選擇點〉節,[[Projects/CSharp選擇點回指_計劃]]);測試平台宣告了選擇點不支援的程式語言(例如 Dart)時,範圍裡選擇點看不懂的檔在最前面印一行沒看提醒(「提醒:這次改到 N 支 .dart 正式碼,選擇點只看 Kotlin,沒看過它們」;專案宣告了 C# 或 Swift 平台、而且那個語言已經生效時,「只看」後面跟著多列它;還沒生效的不列),宣告了 C# 或 Swift 平台但還沒到生效日(含被環境變數推到未來)時,它的檔另印一行「選擇點對 <語言> 還沒生效(生效日 <日期>),沒看過它們」,rc 不變([[Projects/CSharp誠實層_沒檢查要講_計劃]]) | 推送前規格閘才發現一堆行沒處置,要回頭跑 choice-kill、再提交帳 |
+ | 「跑選擇點的壞法、記帳」 | `lumos choice-kill [--diff <A..HEAD>] [--only <檔>:<行> …] [--max-mutants N] [--max-seconds S] [--no-merge] [--no-cov] [--reach-only] [--no-compile-check] [--cov-audit N] [--no-infect]`(工作目錄除簿記檔外要乾淨;真跑測試,放背景跑) | 對還沒有有效處置的行,批次跑碰到的進行中計劃綁的測試(殺掉、編不過、逾時就停),逐筆記治理帳;`--only` 可給多次(補完一批測試就一次驗那幾行、驗出殺掉直接記帳:每行都不受「守的測試沒變不重跑」限制,同一行給兩次只跑一次;先全驗,有一行不是有選擇點的改到的行、是乾節點、沒有壞法或候選壞法用完、那支檔算不出或在 `choice.skip_dirs` 裡就全部列出並寫原因、rc 2、一個壞法都不跑;已放行的行印一行不重跑、其餘照跑;壞法數超過 `--max-mutants` 照截、stderr 印截掉幾個與要帶多大的 `--max-mutants`);平台設定 `coverage: true` 時先在同一棵隔離樹逐支掛 JaCoCo 量基準(只支援 `test<變體>UnitTest` 任務),每個壞法只跑經過那一行的條款測試、沒有條款經過的行不跑直接記存活(via cov),每行記一筆覆蓋分類(reach,choice-points 在存活後面印「<分類> 未判讀」或「未分類」);`--no-cov` 這次關掉、`--reach-only` 只對存活還沒有有效分類的行補分類(不跑壞法,不能跟 `--no-cov`、`--only`、`--max-mutants`、`--no-merge` 同給);覆蓋判「沒有條款經過」的行每次抽 `--cov-audit N` 行(預設 2,0 關;另抽 1 行經過條款的)照跑全部守的測試,抽到的被殺掉印「覆蓋判錯」、其餘照跑,那個版本之後不再依覆蓋判沒有條款經過;Android 平台(平台設定 `compile_check`,預設 Android 開)跑測試前先在同一棵樹編一次原樹與這批壞法(只花總時限四分之一),確認編不過的壞法記 invalid、換同一行下一個候選,候選用完的行印「沒有可用壞法」、不跑也不擋(檔改了從第一個候選重驗;choice-points、推送前、situation-rule --point 挑同一個候選),`--no-compile-check` 這次關掉;Swift 平台一次只跑一份,不照 `choice_kill.parallel`;Swift 與 C# 平台不支援合批編譯、合併快篩與逐測試覆蓋(平台設定寫 `compile_check: true`、`coverage: true` 各只提醒一行;壞法編不過不換候選,記跑不出結果、要人處置;`run_cmd` 另有開跑前檢查,不過就 rc 2 不跑——見 csharp-idioms 的〈選擇點〉節);run_cmd 是帶模組的 Gradle 單元測試任務(`./gradlew :app:testDebugUnitTest --tests '*{method}'`)時(一個壞法、`--only` 單點也算),預設先把單支基準綠的測試合成一次呼叫當「全部存活」的快篩(只判存活;有失敗時逐支先跑合併結果裡紅的那幾支,不乾淨就照原順序逐支跑;開跑先量齊單支基準與合併基準,時限不夠量齊就不合併);某個平台組這次不合併時標準錯誤會印一行原因(時限不夠會講要帶多大的 `--max-seconds`),`--no-merge` 或 `LUMOS_SKIP_CHOICE_MERGE=1` 關掉回到逐支;C# 沒有合併快篩,改成同一處壞法第一支測試建置過後、後面幾支由工具加 `--no-build` 沿用那次建置,`LUMOS_SKIP_CHOICE_CS_REUSE=1` 關掉;**驗合併判的存活**:`lumos choice-points` 找印「存活(合併快篩判)」的行,逐行 `lumos choice-kill --no-merge --only <檔>:<行>` 重判(已放行的行要先改 .lumos/lint-waivers.json 撤放行,`--only` 碰到會提醒),新紀錄以最新一筆為準;判完全部壞法之後預設對存活的運算子類壞法做**感染觀測**(另開一棵隔離樹,在那一點同時算原版與壞版的值、照原版往下走;只觀測推得出編譯與合併指令的平台組;時窗取總時限剩下的秒數、最多 600 秒,不到 60 秒不觀測——要觀測得帶大 `--max-seconds` 或用 `--only <檔>:<行>` 補),每個存活記一筆 infect 事件(沒求值到、求值到但相同、觸發了差異、沒有觀測附原因),choice-points 與存活清單在存活底下印「怎麼殺掉它:…」與「觀測:…」,`--no-infect` 或 `LUMOS_SKIP_CHOICE_INFECT=1` 只關這一次;收尾印〈待看〉:沒被測試驗到的行(不唯一、沒有可用壞法、條款全是人工驗、壞法編不過)全部逐行列出,不是已處理;碰到的計劃條款全是人工驗(沒有測試可守)時不跑壞法、照樣逐行列出,有沒放行的行 rc 1;rc 0 全處置、1 有存活或有沒測試守而沒放行的行、2 有跑不出結果、不唯一、沒跑完、有檔算不出選擇點(那幾支這次不跑)或跑之前的檢查不過(沒規格、run_cmd 沒 {method});之後**提交治理帳** | 推送前規格閘擋「缺紀錄」 |
+ | 「選擇點存活要分層:規格沒寫、正文寫了條款沒收、條款寫了測試沒驗到、還是等價」 | ①`lumos choice-layer --template [--diff <A..B>] [--redo <檔>:<行>]` 出判讀材料(stdout 第 1 份、stderr 清單編號與份數;其他份 `--part <n> --list <編號>`)②派**全新代理**,派工詞只放材料與作答格式(不放你的結論),拿不準一律歸第 1 層 ③結果存成 JSON 後 `lumos choice-layer <結果.json> --list <編號>`(合格的先記,退的只改那幾筆再交同一個指令;rc 1=有退件、2=一筆都沒收) ④看 `lumos choice-points` 的〈要人處理的〉:要問人的決定一次先問前 5 題,其餘標「還沒有人確認」、不是已處理,答完再問下一批;問了沒人回答,一般專案受影響的部分停下來等(無人值守也一樣,規則在 `SKILL.md`〈2. 動手前〉新需求第 5 點);計劃收過「沒講定的決定」清單時,那些題也排在這一份裡,指到同一行程式的併成一題;第 3 層照條款一條處置一次;〈要人處理的〉之後另印〈AI 草擬〉(只印不寫,每份標依據分類人說的/原本就這樣/AI 定的,每種最多 5 份):第 2 層一條可貼的子條款草稿(條款文字只引判讀引的那一句,不合句式只套「系統 應 符合〈段〉這一句:「…」」外殼;父條款候選照寫回指令那一套,可貼那一行與條款號就是寫回指令在同一份計劃上試插的結果,頂層時寫回指令帶 `--parent none`)加邊界測試骨架與寫回指令,第 3 層每條條款每種語言一支測試骨架(Kotlin JUnit、C# xUnit、Swift Testing,本體先紅);第 1、4 層、待複核、弱依據不產([[Projects/選擇點存活草擬補條款與補測試_計劃]]) ⑤提交治理帳與 `governance/choice-layers/`;判錯撤回 `lumos choice-layer --withdraw <檔>:<行> --reason "<至少 10 實字>"` | 材料含條款(標有綁測試或人工驗)、預期值表、分段正文、壞法前後與覆蓋分類,另附〈旁證〉:改到那支檔的家節點開頭欄位(合約行、決策可信度高,其他摘要行中)與範圍裡改到那支檔的提交說明(可信度低),每份 16KB、每份材料合計 48KB;不含已記的層與處置,也不收驗證紀錄;改到的檔沒有登記家節點時,改附內文整字寫到它檔名的系統筆記(標「不是登記的家」、可信度低,引它判第 2 層的會先問人),都沒有就印「找不到系統筆記旁證」;記錄逐筆驗(引句要逐字出自它標的條款或段,旁證要落在單一條目;第 3 層要引有綁測試或人工驗的條款、第 2 層的引句不能也在條款裡,旁證只准撐第 2 層),只退不合的那幾筆;問句逐字相同、涉及計劃也相同的才併成一題(同一個決定),同一條條款底下的不同決定要寫成不同的問句;依據變了標「⚠ 計劃改過、待複核」照樣顯示,一批處置完再重跑 --template 複核 | 判讀只改提示文字:擋不擋、回報上限、放行鍵都不看層;第 4 層建議等價照樣要人放行(放行前先反證,見下一列);第 4 層要附 `tried`(試過、改壞前後都分不出來的輸入,每項「輸入 → 改壞前 → 改壞後」),沒附的顯示「未決」、〈要人處理的〉另成一類、不建議放行,先 `--redo` 重判 |
+ | 「選擇點存活判第 4 層(建議等價),放行之前」 | 標「未決」的(說等價但沒列試過的輸入)先 `lumos choice-layer --template --redo <檔>:<行>` 重判,不要直接放行。**先反證**:這一批第 4 層、還沒放行的存活交給**一個**代理(不逐個派;判讀列的試過的輸入在 `choice-points` 那一行底下,可以當反證的起點)①`git worktree add ../<repo>-equiv -b equiv-<日期>` 開獨立工作樹與暫用分支(主工作目錄不動)②在那裡替每一行寫候選測試,在那棵樹的計劃為它加一條暫用條款綁測試(choice-kill 只跑計劃綁的測試),提交 ③`lumos choice-kill --only <檔>:<行> --only <檔>:<行> …` 一次驗 ④**殺掉的**:那支測試帶回主工作目錄照補測試的流程走,那一行 `lumos choice-layer --template --redo <檔>:<行>` 重判層(照規格有沒有寫、寫在哪判第 1、2 或 3 層,不固定第 3 層:殺得掉只證明行為不同,不證明條款排除它)⑤**殺不掉的**:才照等價放行,`lumos lint-waive choice:<檔>:<行> --note "等價:反證未果:<試了什麼>"` ⑥收尾把暫用分支與工作樹整個刪掉(暫用分支不推)。放行時放行檔與治理帳另記當下的工具標記(等價、未決、待複核、第 N 層、還沒判讀、讀不到),人標等價而工具不是等價時印一行提醒、照樣放行;`lumos lint-waive --list` 兩個標記都印 | 只靠提示的語言模型判等價只有五成多準(Meta ACH 加反證才到九成五,https://arxiv.org/html/2501.12862v1);判讀材料的作答說明也寫了「第 4 層會被反證」 | 把其實殺得掉的存活當等價放行,需求缺口一起放過去 |
+diff --git a/skills/lumos-project-notes/commands/INDEX.md b/skills/lumos-project-notes/commands/INDEX.md
+index 390a2a6e3..f8473890c 100644
+--- a/skills/lumos-project-notes/commands/INDEX.md
++++ b/skills/lumos-project-notes/commands/INDEX.md
+@@ -30,20 +30,20 @@
+ 
+ ## 二、十類子檔
+ 
+ | 你正在… | 開這個子檔 | 裡面有 |
+ |---|---|---|
+ | 進場,想搞懂現況 | `commands/01-進場查脈絡.md` | search / context / show / contracts / links / backlinks / map / query / decisions / recent / stats / export / handoff / events |
+ | 動手前,看會碰到什麼 | `commands/02-動手前算波及.md` | impact / pitfalls / test-layers / testmap / cochange / delguard / link-candidates / about-code |
+ | 寫／掃測試、寫回圖譜(品質、分類、Issue、決策) | `commands/03-寫回圖譜.md` | new / set / summary-add / summary-line / updated-sync / append / remove / decision-add·supersede·reindex / rel-cascade / self-audit / signoff / sync-verified-by / archive / spec-trace / spec-origin / graph-rename.sh / test-quality |
+ | 寫完確認沒寫壞、收工前體檢 | `commands/04-自檢與健康.md` | lint / note-shape --slots / doctor / stale / gov / drift-history / drift exam·scan·fix·ack(存量漂移) / fold-check·refcheck / lint-check·lint-watch / compose-metrics / macrobench·perf-assume / anchor |
+ | 設計 spec 要過審 | `commands/05-設計審查迴圈.md` | prose-lint / loop list / loop next / loop status / canary record / canary second / quote-check / seat-check / severity-check / decision-refs(T3養成、list/prune核對／撤誤填) / loop replay / loop verify-progress / loop compress / loop canary-stats / loop capture-counts / loop cap-decision / loop retro / loop retro-stats |
+-| 代碼要推、要過高風險審 | `commands/06-代碼審與推送.md` | loop fix-check / code-loop pass·skip·check·blind-judge / situation-rule / choice-*(選擇點) / room-guard·test-guard·secret-scan·contract-diff / evidence slim·fetch·clone·check(證據瘦身) / finding-rules pending / note-audit prepare·record·check·skip·reread-* / guard list·scaffold·bind·audit·trace·kill(-add·-rm) / ci-wait·ci-status·ci-range / arch-template / push-range / test-durations / push-summary / 離線評測 |
++| 代碼要推、要過高風險審 | `commands/06-代碼審與推送.md` | loop fix-check / code-loop pass·skip·check·blind-judge / situation-rule / choice-*(選擇點) / room-guard·test-guard·secret-scan·contract-diff·ef-guard / evidence slim·fetch·clone·check(證據瘦身) / finding-rules pending / note-audit prepare·record·check·skip·reread-* / guard list·scaffold·bind·audit·trace·kill(-add·-rm) / ci-wait·ci-status·ci-range / arch-template / push-range / test-durations / push-summary / 離線評測 |
+ | 裝機、更新、拆機(人工) | `commands/07-安裝維運.md` | bootstrap / init / install / update / deinit / teardown / uninstall / *-sarif(sqlfluff·stylelint·dart·dotnet·xcodebuild) |
+ | 哪些是 hook 自動跑、不用手敲 | `commands/08-自動跑的.md` | post-checkout·pre-commit·pre-push·post-commit / Claude 與 Codex 的 hooks(Codex 收工擋一次) |
+ | 接手陌生/舊專案,圖譜空或稀疏 | `commands/09-節點還原.md` | 七步:骨架 / 錨點 / 考古 / 落節點 / 合約候選 / 交叉查核 |
+ | 功能碰登入、權限、付款、個資 | `commands/10-資安護欄.md` | 登記 / 證據 / 人審簽章 / 擋下代碼 |
+ 
+ ## 三、三條不變的規矩
+ 1. **先讀程式碼,再查脈絡**(理由、限制、事故)。改 code 前跑 `lumos impact --file <檔>`;不解釋可以,不查不行。筆記與程式衝突怎麼裁,照專案 CLAUDE.md／AGENTS.md 的紀律區塊。
+ 2. 改了會影響行為、決策、驗證的 code,當次寫回圖譜。**先問程式碼推不推得出來**:推得出來的別抄;程式碼答不了的現況同一行帶 `[來源:…]`;理由用 `WHY:`、限制用 `RULE:`(退場條件)、事故用 `PITFALL:`(防回歸)。刪除的測試改 `[test-gone:名稱]`。詳見 `commands/03-寫回圖譜.md`。
+ 3. 寫完節點跑 `lumos lint <節點>`;收工跑 `lumos doctor`。
+diff --git a/skills/lumos-project-notes/reference.md b/skills/lumos-project-notes/reference.md
+index 4a90e3ae4..9f2226a16 100644
+--- a/skills/lumos-project-notes/reference.md
++++ b/skills/lumos-project-notes/reference.md
+@@ -111,21 +111,21 @@ lumos 提供圖譜感知能力（backlinks、links、orphans、contracts、合
+ 
+ **安裝 / 生命週期**（操作工具鏈本身,不碰圖譜資料;唯一源 = 公開 repo `EnzoHsieh-Android/Lumos`，預設 clone 到 `~/harness/lumos-toolchain`）：
+ 
+ | 操作 | 指令 | 說明 |
+ |---|---|---|
+ | 全域安裝 lumos（symlink → `~/.local/bin`） | `python3 scripts/lumos install [--force]` | 裝完任何專案子目錄直接 `lumos <cmd>`,免打 `python3 scripts/lumos`;`--force` 覆寫既有 symlink |
+ | 移除全域 lumos | `lumos uninstall` | 移除 `~/.local/bin/lumos` symlink（不動 vendored copy） |
+ | 從唯一源更新本專案 vendored 工具組 | `lumos update [--source <path>] [--no-pull] [--dry-run]`(`--dry-run`:用目前的工具來源先印會改哪些規範檔與工具檔,不拉、不改動;照它結尾印的指令套用同一份) | `git pull` Lumos 來源 → 重新 vendor（lumos CLI / hooks / CLAUDE.md 與 AGENTS.md 的紀律區塊——Claude Code 與 Codex 兩家同刷）→ 結尾 diff 自癒;**圖譜資料 scaffold-skip 永不動**。`--source` 指定來源（預設 `$LUMOS_HOME` 或 `~/harness/lumos-toolchain`）、`--no-pull` 用現有來源不拉取。**跑完記得 `git commit` 那份 vendored copy**（CI/hook 靠專案內這份） |
+ | 一鍵裝好一切（新機器 / 新 clone 的專案） | `python3 scripts/lumos bootstrap [--pull] [--lumos-url <url>] [--lumos-home <path>]` | 自動：clone Lumos（若缺）→ 裝 user-scope skills（Claude `~/.claude/skills` 與 Codex `~/.agents/skills` 都接）→ 全域 lumos + 兩家 hook 註冊 → repo git hooks。Codex 的 hook 要開一次互動 codex 按 Trust all 才會跑。裝完**重啟 Claude Code session**（L1/L3 hooks 要 session start 載入）。**`--pull`：既有 Lumos clone 也 `git pull` 拉最新**（不加則沿用現有 clone、拿不到 skills 更新——「已設定過的人想拿更新」用這個或直接去 Lumos clone `git pull`）。`--lumos-url`／`--lumos-home` 預設讀 `$LUMOS_URL`／`$LUMOS_HOME` |
+ 
+-> **子命令全覽（118 個頂層命令；`lumos --help` 為現行權威）**：讀取/導航（`context` `show` `contracts` `search` `query` `links` `backlinks` `map` `export` `decisions` `rejections` `stale` `recent` `stats` `handoff` `events`）+ 巡檢/治理（`doctor` `lint` `lint-watch` `self-audit` `sync-verified-by` `gov` `ledger`(分段帳 enable/cat/check) `spec-trace` `spec-origin`(計劃與測試裡哪些細節是人說的、哪些是 AI 補的) `signoff` `situation-rule`(情境題人裁寫回規格) `choice-points` `choice-kill` `choice-layer`(改動選擇點列出、批次跑壞法與存活判讀) `rel-cascade` `test-layers` `test-tools`(寫不出會紅的測試時,依棧別與情境列可以考慮的測試工具) `test-quality` scan·capabilities·capture·check(測試品質候選掃描與收證核對)）+ 寫入（`set` `summary-add` `summary-line` `updated-sync` `append` `remove` `new` `archive` `decision-add` `decision-supersede` `decision-reindex` `decision-amend` `question-add` `question-set` `arch-template` 照開關組出各棧(Android、C#)的目標架構節點與架構測試）+ 合約守衛（`guard` list/scaffold/bind/audit/residual-ask/residual/trace/kill/kill-add/kill-rm）+ 對抗審計 loop（`pitfalls` --diff tier / `spec-freeze` 設計審派工前把計劃凍成不掛分支的提交與快照 / `evidence-pack` 代碼審派工前把新增告警閘、pitfalls、秘密掃描三個來源的結果收成證據包卷證檔、印 LUMOS-EVIDENCE: 那一行 / `code-loop` pass/skip/check 收斂留痕 / `canary` record·second / `loop` status / `fold-check` `report-normalize` 折入漂移 / `prose-lint` spec 模糊措辭 advisory / `refcheck` 指涉核對 / `seat-check` 席報告對 dispatch 有講沒做對帳 / `severity-check` 席報告嚴重度↔帳面對帳(第四道收貨) / `decision-refs` backlog·candidates·add-ai·list·prune·promote(T3 自動養成六原語) / `link-candidates` code→節點補鏈候選）+ 完整性/影響（`anchor` verify/approve / `impact` 影響幅度+事故觸發 / `cochange` rules/check 共改漏改守衛 / `delguard` code 側刪除傳播守衛(staged 被刪符號→grep vault 指名過期原句) / `home` check 每支檔有家(提交前/推送前擋新違規:檔要有家、節點只寫自己家的檔、寫回落對篇) / `note-shape` 筆記形狀擋(新寫的程式行號引用、沒寫來源的現況描述) / `note-audit` prepare·record·check·skip 筆記內容審(推送前派判定者逐行判新筆記是不是程式碼推得出來) / `drift` check·scan·fix·ack·exam 存量漂移守衛(已經寫進去的句子因為別處狀態變了而過期;fix 用工具改掉一筆並記修復帳) / `testmap` build·affected 檔↔測試依賴）+ 社群 linter 橋（`sqlfluff-sarif` `stylelint-sarif` `dart-sarif` `dotnet-sarif` `xcodebuild-sarif` `xcodebuild-test`(測試指令用:照方法名對到 Xcode 測試的完整名稱再跑) `compose-metrics` `macrobench` `perf-assume` `android-e2e` judge·select·history(Android 真機端到端驗收:判讀與查證紀錄、按功能挑要跑的、列本機檢測總表) `lint-check` `lint-new` 這次改動帶進的新告警(代碼審記通過前也跑) `lint-waive` `rule-check` `rule-gap` `finding-rules` note·pending·stats·candidates·decide·check(值得做成檢查的問題記下來、收成規則候選,三條只報不擋的 Python 規則)）+ CI 回流觀測（`ci-wait` `ci-status`）+ 推送範圍（`ci-range` 線上流程核對取出的提交、算後盾要查的範圍；`push-range` 推送前掛鉤在新分支首推時取跟主線的分岔點；`evidence` 審查證據佔磁碟：slim 收起來、fetch 指名取回、clone 開瘦的審查複本、check 量大小上限；`push-summary` 推送前掛鉤在全套測試之前的 13 道閘跑完後印彙總(有擋下時列全部擋下原因與其他閘的結果並記帳,沒擋下只印一行)；`hook-api` 推送前掛鉤一開始對一次掛鉤介面版本(印一行 `LUMOS-HOOK-API: <整數>`),lumos 太舊或跑不起來就整次擋下；`room-guard` 推送前掛鉤的 Room 守衛,擋資料庫升版缺升級路徑、結構檔或升級測試,以及改到的 DAO 方法沒有真 Room 測試 / `secret-scan` 推送前掃秘密,專案開了 `secret_scan.gate` 時用 gitleaks 掃這次第一次上這個遠端的提交,命中或工具在卻證明不了掃完就擋、工具沒裝只講一句 / `contract-diff` 推送前比介面契約,專案開了 `contract_diff.gate` 時用 oasdiff 比 `specs` 列的 OpenAPI 3 文件在基準那一版與被推那一版之間有沒有破壞相容的改動,有破壞或閘開著卻沒比到就擋、工具沒裝只講一句 / `test-guard` 測試防竄改比對,列出這次改動把測試刪掉、標成跳過、斷言改弱、預期值改掉、新測試沒斷言、截圖基準圖有變的作弊候選,推送前由新增告警閘一起判）+ 安裝/生命週期（`install` `uninstall` `update` `bootstrap` `init` `deinit` `teardown` `python-path` 掛鉤用來挑 3.14 直譯器）。
++> **子命令全覽（119 個頂層命令；`lumos --help` 為現行權威）**：讀取/導航（`context` `show` `contracts` `search` `query` `links` `backlinks` `map` `export` `decisions` `rejections` `stale` `recent` `stats` `handoff` `events`）+ 巡檢/治理（`doctor` `lint` `lint-watch` `self-audit` `sync-verified-by` `gov` `ledger`(分段帳 enable/cat/check) `spec-trace` `spec-origin`(計劃與測試裡哪些細節是人說的、哪些是 AI 補的) `signoff` `situation-rule`(情境題人裁寫回規格) `choice-points` `choice-kill` `choice-layer`(改動選擇點列出、批次跑壞法與存活判讀) `rel-cascade` `test-layers` `test-tools`(寫不出會紅的測試時,依棧別與情境列可以考慮的測試工具) `test-quality` scan·capabilities·capture·check(測試品質候選掃描與收證核對)）+ 寫入（`set` `summary-add` `summary-line` `updated-sync` `append` `remove` `new` `archive` `decision-add` `decision-supersede` `decision-reindex` `decision-amend` `question-add` `question-set` `arch-template` 照開關組出各棧(Android、C#)的目標架構節點與架構測試）+ 合約守衛（`guard` list/scaffold/bind/audit/residual-ask/residual/trace/kill/kill-add/kill-rm）+ 對抗審計 loop（`pitfalls` --diff tier / `spec-freeze` 設計審派工前把計劃凍成不掛分支的提交與快照 / `evidence-pack` 代碼審派工前把新增告警閘、pitfalls、秘密掃描三個來源的結果收成證據包卷證檔、印 LUMOS-EVIDENCE: 那一行 / `code-loop` pass/skip/check 收斂留痕 / `canary` record·second / `loop` status / `fold-check` `report-normalize` 折入漂移 / `prose-lint` spec 模糊措辭 advisory / `refcheck` 指涉核對 / `seat-check` 席報告對 dispatch 有講沒做對帳 / `severity-check` 席報告嚴重度↔帳面對帳(第四道收貨) / `decision-refs` backlog·candidates·add-ai·list·prune·promote(T3 自動養成六原語) / `link-candidates` code→節點補鏈候選）+ 完整性/影響（`anchor` verify/approve / `impact` 影響幅度+事故觸發 / `cochange` rules/check 共改漏改守衛 / `delguard` code 側刪除傳播守衛(staged 被刪符號→grep vault 指名過期原句) / `home` check 每支檔有家(提交前/推送前擋新違規:檔要有家、節點只寫自己家的檔、寫回落對篇) / `note-shape` 筆記形狀擋(新寫的程式行號引用、沒寫來源的現況描述) / `note-audit` prepare·record·check·skip 筆記內容審(推送前派判定者逐行判新筆記是不是程式碼推得出來) / `drift` check·scan·fix·ack·exam 存量漂移守衛(已經寫進去的句子因為別處狀態變了而過期;fix 用工具改掉一筆並記修復帳) / `testmap` build·affected 檔↔測試依賴）+ 社群 linter 橋（`sqlfluff-sarif` `stylelint-sarif` `dart-sarif` `dotnet-sarif` `xcodebuild-sarif` `xcodebuild-test`(測試指令用:照方法名對到 Xcode 測試的完整名稱再跑) `compose-metrics` `macrobench` `perf-assume` `android-e2e` judge·select·history(Android 真機端到端驗收:判讀與查證紀錄、按功能挑要跑的、列本機檢測總表) `lint-check` `lint-new` 這次改動帶進的新告警(代碼審記通過前也跑) `lint-waive` `rule-check` `rule-gap` `finding-rules` note·pending·stats·candidates·decide·check(值得做成檢查的問題記下來、收成規則候選,三條只報不擋的 Python 規則)）+ CI 回流觀測（`ci-wait` `ci-status`）+ 推送範圍（`ci-range` 線上流程核對取出的提交、算後盾要查的範圍；`push-range` 推送前掛鉤在新分支首推時取跟主線的分岔點；`evidence` 審查證據佔磁碟：slim 收起來、fetch 指名取回、clone 開瘦的審查複本、check 量大小上限；`push-summary` 推送前掛鉤在全套測試之前的 13 道閘跑完後印彙總(有擋下時列全部擋下原因與其他閘的結果並記帳,沒擋下只印一行)；`hook-api` 推送前掛鉤一開始對一次掛鉤介面版本(印一行 `LUMOS-HOOK-API: <整數>`),lumos 太舊或跑不起來就整次擋下；`room-guard` 推送前掛鉤的 Room 守衛,擋資料庫升版缺升級路徑、結構檔或升級測試,以及改到的 DAO 方法沒有真 Room 測試 / `secret-scan` 推送前掃秘密,專案開了 `secret_scan.gate` 時用 gitleaks 掃這次第一次上這個遠端的提交,命中或工具在卻證明不了掃完就擋、工具沒裝只講一句 / `contract-diff` 推送前比介面契約,專案開了 `contract_diff.gate` 時用 oasdiff 比 `specs` 列的 OpenAPI 3 文件在基準那一版與被推那一版之間有沒有破壞相容的改動,有破壞或閘開著卻沒比到就擋、工具沒裝只講一句 / `ef-guard` 推送前查 EF Core 升級檔,專案開了 `ef_guard.gate` 時,忘了產升級檔、會遺失資料或改名而沒寫說明就擋,判不出也擋 / `test-guard` 測試防竄改比對,列出這次改動把測試刪掉、標成跳過、斷言改弱、預期值改掉、新測試沒斷言、截圖基準圖有變的作弊候選,推送前由新增告警閘一起判）+ 安裝/生命週期（`install` `uninstall` `update` `bootstrap` `init` `deinit` `teardown` `python-path` 掛鉤用來挑 3.14 直譯器）。
+ >
+ > ⚠ **這裡刻意不寫各分類的小計數字**——只有「總數」有機械守衛（`t_docs_enumeration_drift` 取 `--help` 的 choices 當真值），分類小計沒有，寫了就是新的漂移面。2026-07-29 實錘：舊寫法的小計「12+10+7+1+6+3+4+6=49」連同三份文件的「51」同時錯，因為當時的守衛用原始碼 regex 當尺、漏掉迴圈註冊的 `links`/`backlinks`——**尺自己在漂**。通則：不寫你沒守的數字。
+ 
+ ### Obsidian CLI：僅限 GUI 檢視場景（指令已刪,見文末〈Obsidian〉節）
+ 
+ ### ⛔ 禁用工具：notesmd-cli 的 `frontmatter` 指令
+ 
+ 第三方 `notesmd-cli`（原 Yakitrak/obsidian-cli，Go 單檔）**只准用 `move`**（rename 連結改寫含 frontmatter 字串,2026-06-13 驗收通過;即上方 `graph-rename.sh` 封的那層）。**`frontmatter --edit` 嚴禁對真實 vault 使用**：實測會把整篇 frontmatter 鍵序重排成字母序、縮排 2→4、**日期加引號（property 型別 date→text 靜默損傷）**——一碰整篇 diff 不可審,且 pre-commit 污染指紋會擋。frontmatter 寫入合法路徑只有：lumos T1（純量/list/decisions）、obsidian `processFrontMatter` eval（白名單外）。驗收證據：MyApp vault 的 `2026-06-13_Yakitrak三題驗收`。
+ 
+ 
