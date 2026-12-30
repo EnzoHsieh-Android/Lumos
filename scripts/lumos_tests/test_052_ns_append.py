@@ -429,8 +429,8 @@ def _content_diff_unguarded(src):
     比較式的一邊(含 in 右邊那份清單,清單再包幾層都算)。一般呼叫的位置參數(add_parser、startswith、print)照樣算。
     範圍:往外找,先碰到清單、元組或集合就只看那一份(同一個呼叫裡別份清單的旗標不替它背書);先碰到呼叫就看那次呼叫的
     位置參數(關鍵字參數的值不算);一路到敘述邊界都只有別種節點(例如 sub = "diff"、return "diff"、match 的 case)一律算沒防護。
-    範圍裡照原始碼順序要有一個完整等於 --no-ext-diff 的字串,排在這個 diff 之後(git 把子命令前的選項當全域選項、拒收)、
-    在第一個 "--" 或 "--end-of-options" 之前(git 在 --end-of-options 之後拒收選項),後面沒有 --ext-diff 蓋掉它;
+    範圍裡照原始碼順序要有完整等於 --no-ext-diff 與 --no-textconv 的兩個字串,都排在這個 diff 之後(git 把子命令前的選項當全域選項、拒收)、
+    在第一個 "--" 或 "--end-of-options" 之前(git 在 --end-of-options 之後拒收選項),後面沒有 --ext-diff、--textconv 蓋掉它;
     而且直接寫在 diff 所在那份清單或那次呼叫的位置參數上(包在條件式、展開、運算裡的不算,不一定會送出去)。沒有「只取檔名就豁免」:那條豁免靠列舉危險旗標,
     兩輪審查各被 -p、--unified=、--binary、-pw 這類組合繞過(實測都會跑外部驅動器),改成一律要帶。"""
     import ast as _ast
@@ -464,10 +464,12 @@ def _content_diff_unguarded(src):
         if k is None:                  # diff 不在範圍裡(在關鍵字參數的值、或是方法的接收者)
             return False
         # 防護旗標只認直接寫在 diff 所在那份清單或那次呼叫的位置參數上的;包在條件式、展開、運算裡的不一定會送出去
-        g = next((i for i in range(k + 1, len(cs)) if vs[i] == "--no-ext-diff" and parents.get(cs[i]) is owner), None)
-        if g is None:
-            return False
-        return not any(e in vs[:g] for e in _CDIFF_SEQ_ENDS) and "--ext-diff" not in vs[g:]
+        # 兩個都要:外部比對程式與文字轉換是兩條路,只關一個,另一個照樣執行專案設定裡的程式
+        for off, on in (("--no-ext-diff", "--ext-diff"), ("--no-textconv", "--textconv")):
+            g = next((i for i in range(k + 1, len(cs)) if vs[i] == off and parents.get(cs[i]) is owner), None)
+            if g is None or any(e in vs[:g] for e in _CDIFF_SEQ_ENDS) or on in vs[g:]:
+                return False
+        return True
 
     out = []
     for n in _ast.walk(tree):
@@ -499,7 +501,7 @@ def t_lumos_content_diffs_all_disable_external_drivers():
     只取檔名/統計的也不例外。原本靠實測豁免只取檔名的呼叫,但豁免是「列舉危險旗標」的形狀,審查席連兩輪
     用 --stat -p、--unified=3、--binary、-pw 這類組合繞過(實測都會跑外部驅動器);旗標對只取檔名的呼叫沒有副作用,
     所以拿掉豁免。旗標要是完整的一個參數、直接寫在同一份清單或呼叫的位置參數、排在 diff 之後、
-    在 "--" 與 "--end-of-options" 之前、後面沒有 --ext-diff。
+    在 "--" 與 "--end-of-options" 之前、後面沒有 --ext-diff。關文字轉換的 --no-textconv 同一套規矩(2026-12-29 起;原本只查外部比對那一個,漏了一處)。
 
     判法看語法結構:原本逐行找帶引號的 diff 字樣,把字典鍵、選項名當成呼叫,撞了四次都靠改鍵名繞。
     現在每個 "diff" 預設都算,只排除字典鍵、下標、get/pop/setdefault 的參數、比較式(含 in 右邊的清單;細節見 _content_diff_unguarded)。
@@ -515,12 +517,12 @@ def t_lumos_content_diffs_all_disable_external_drivers():
         ('sub = "diff"\n_git(r, sub, "HEAD")', 1, "指定給一般變數"),
         ('run_git(r, sub="diff")', 1, "關鍵字參數值"),
         ('for c in (["git", "diff", "HEAD"],):\n    x = "--no-ext-diff"', 1, "for 標頭沒旗標、旗標只在本體"),
-        ('for c in (["git", "diff", "--staged"], ["git", "diff", "--no-ext-diff", "HEAD"]):\n    pass', 1, "同一個標頭兩份清單只有一份帶旗標"),
+        ('for c in (["git", "diff", "--staged"], ["git", "diff", "--no-ext-diff", "--no-textconv", "HEAD"]):\n    pass', 1, "同一個標頭兩份清單只有一份帶旗標"),
         ('cmd.append("diff")', 1, "append 進參數清單"),
-        ('subprocess.run(["git", "diff", "--no-ext-diff", "HEAD"])', 0, "帶防護旗標"),
-        ('_lens_git(r, "diff",\n          "--no-ext-diff", base)', 0, "跨行帶旗標"),
+        ('subprocess.run(["git", "diff", "--no-ext-diff", "--no-textconv", "HEAD"])', 0, "帶防護旗標"),
+        ('_lens_git(r, "diff",\n          "--no-ext-diff", "--no-textconv", base)', 0, "跨行帶旗標"),
         ('_lens_git(r, "diff",\n          "--name-only", base)', 1, "只取檔名也要帶"),
-        ('for c in (["git", "diff", "--no-ext-diff"],):\n    pass', 0, "for 標頭帶旗標"),
+        ('for c in (["git", "diff", "--no-ext-diff", "--no-textconv"],):\n    pass', 0, "for 標頭帶旗標"),
         ('x = {"diff": rng}', 0, "字典鍵"),
         ('y = opts["diff"]', 0, "下標"),
         ('z = opts.get("diff")', 0, "取值方法"),
@@ -536,7 +538,7 @@ def t_lumos_content_diffs_all_disable_external_drivers():
         ('x = *"diff",', 1, "星號展開"),
         ('c = {"mode": "diff"}', 1, "字典的值"),
         ('run([b"git", b"diff", b"HEAD"])', 1, "bytes"),
-        ('run([b"git", b"diff", b"--no-ext-diff"])', 0, "bytes 帶旗標"),
+        ('run([b"git", b"diff", b"--no-ext-diff", "--no-textconv"])', 0, "bytes 帶旗標"),
         ('_git(r, "diff".strip())', 1, "字串方法的接收者"),
         ('run_git.count("diff")', 1, "名字像取值的非取值方法"),
         ('match v:\n    case "diff":\n        pass', 1, "match 的 case"),
@@ -551,10 +553,10 @@ def t_lumos_content_diffs_all_disable_external_drivers():
         ('run(["git", "diff", "--stat", "HEAD"])', 1, "--stat 單獨也要帶"),
         ('run(["git", "diff", "--stat", "-pw"])', 1, "合併短旗標"),
         ('run(["git", "diff", "--stat", "--unified=3"])', 1, "--unified="),
-        ('run(["git", "diff", "--no-ext-diff", "--ext-diff", "-p"])', 1, "後面的 --ext-diff 蓋掉防護"),
-        ('run(["git", "diff", "HEAD", "--", "--no-ext-diff"])', 1, "旗標在 -- 之後是路徑"),
+        ('run(["git", "diff", "--no-ext-diff", "--no-textconv", "--ext-diff", "-p"])', 1, "後面的 --ext-diff 蓋掉防護"),
+        ('run(["git", "diff", "HEAD", "--", "--no-ext-diff", "--no-textconv"])', 1, "旗標在 -- 之後是路徑"),
         ('run(["git", "diff", "--no-ext-diff-x"])', 1, "像旗標的別的字串"),
-        ('run(["git", "diff", "--no-ext-diff", "--", "a"])', 0, "旗標在 -- 之前"),
+        ('run(["git", "diff", "--no-ext-diff", "--no-textconv", "--", "a"])', 0, "旗標在 -- 之前"),
         ('run(["git", "diff", "--stat"] + extra)', 1, "清單相加"),
         ('_git(r, "diff", "--stat", *opts)', 1, "星號展開參數"),
         ('if "diff" in opts:\n    pass', 0, "成員測試"),
@@ -571,31 +573,36 @@ def t_lumos_content_diffs_all_disable_external_drivers():
         ('async def h(sub="diff"):\n    return "--no-ext-diff"', 1, "async def 預設參數、旗標只在本體"),
         ('class C(base := "diff"):\n    y = "--no-ext-diff"', 1, "class 標頭、旗標只在本體"),
         ('try:\n    s = "diff"\nexcept E:\n    y = "--no-ext-diff"', 1, "try 本體的指定、旗標在 except"),
-        ('x = ("git", "diff"), ("--no-ext-diff",)', 1, "旗標在同一敘述的另一份元組"),
-        ('x = {"git", "diff"}, {"--no-ext-diff"}', 1, "旗標在同一敘述的另一份集合"),
+        ('x = ("git", "diff"), ("--no-ext-diff", "--no-textconv",)', 1, "旗標在同一敘述的另一份元組"),
+        ('x = {"git", "diff"}, {"--no-ext-diff", "--no-textconv"}', 1, "旗標在同一敘述的另一份集合"),
         ('if sub in ("diff", "show"):\n    pass', 0, "成員測試右邊的清單"),
         ('if cmd not in [["git", "diff"]]:\n    pass', 0, "成員測試右邊的巢狀清單"),
         ('p.add_parser("diff")', 1, "一般呼叫的位置參數照樣算(刻意多報)"),
-        ('run(["git", "diff", "--end-of-options", "--no-ext-diff"])', 1, "旗標在 --end-of-options 之後"),
-        ('run(["git", "diff", "--no-ext-diff", "--end-of-options", "HEAD"])', 0, "旗標在 --end-of-options 之前"),
-        ('run(["git", "diff", g("--"), "--no-ext-diff"])', 1, "巢狀呼叫裡的 -- 在旗標前(照原始碼順序)"),
-        ('run(["git", "diff", g("--ext-diff"), "--no-ext-diff"])', 0, "巢狀呼叫裡的 --ext-diff 在旗標前(照原始碼順序)"),
-        ('runall(["git", "diff", "HEAD"], ["git", "diff", "--no-ext-diff"])', 1, "同一呼叫兩份清單只有一份帶旗標"),
-        ('run(["git", "diff"], "--no-ext-diff")', 1, "旗標在清單外的另一個位置參數"),
-        ('f("--no-ext-diff", sub="diff")', 1, "diff 在關鍵字參數的值、旗標在位置參數"),
-        ('f("--no-ext-diff", "diff".strip())', 1, "diff 是方法的接收者、旗標在外層位置參數"),
-        ('x = f(_git(r, "diff", "HEAD"), "--no-ext-diff")', 1, "旗標在外層呼叫、diff 在內層呼叫"),
-        ('a = _git(r, "diff", "HEAD") or _git(r, "diff", "--no-ext-diff")', 1, "同一敘述兩次呼叫只有一次帶旗標"),
-        ('run(["git", "--no-ext-diff", "diff", "HEAD"])', 1, "旗標在 diff 之前(git 當成全域選項拒收)"),
-        ('run(["git", "diff", "--no-ext-diff" if s else "-p"])', 1, "旗標只在條件式的一邊"),
-        ('run(["git", "diff", *(["--no-ext-diff"] if s else [])])', 1, "旗標在條件展開裡"),
+        ('run(["git", "diff", "--end-of-options", "--no-ext-diff", "--no-textconv"])', 1, "旗標在 --end-of-options 之後"),
+        ('run(["git", "diff", "--no-ext-diff", "--no-textconv", "--end-of-options", "HEAD"])', 0, "旗標在 --end-of-options 之前"),
+        ('run(["git", "diff", g("--"), "--no-ext-diff", "--no-textconv"])', 1, "巢狀呼叫裡的 -- 在旗標前(照原始碼順序)"),
+        ('run(["git", "diff", g("--ext-diff"), "--no-ext-diff", "--no-textconv"])', 0, "巢狀呼叫裡的 --ext-diff 在旗標前(照原始碼順序)"),
+        ('runall(["git", "diff", "HEAD"], ["git", "diff", "--no-ext-diff", "--no-textconv"])', 1, "同一呼叫兩份清單只有一份帶旗標"),
+        ('run(["git", "diff"], "--no-ext-diff", "--no-textconv")', 1, "旗標在清單外的另一個位置參數"),
+        ('f("--no-ext-diff", "--no-textconv", sub="diff")', 1, "diff 在關鍵字參數的值、旗標在位置參數"),
+        ('f("--no-ext-diff", "--no-textconv", "diff".strip())', 1, "diff 是方法的接收者、旗標在外層位置參數"),
+        ('x = f(_git(r, "diff", "HEAD"), "--no-ext-diff", "--no-textconv")', 1, "旗標在外層呼叫、diff 在內層呼叫"),
+        ('a = _git(r, "diff", "HEAD") or _git(r, "diff", "--no-ext-diff", "--no-textconv")', 1, "同一敘述兩次呼叫只有一次帶旗標"),
+        ('run(["git", "--no-ext-diff", "--no-textconv", "diff", "HEAD"])', 1, "旗標在 diff 之前(git 當成全域選項拒收)"),
+        ('run(["git", "diff", "--no-textconv", "--no-ext-diff" if s else "-p"])', 1, "旗標只在條件式的一邊"),
+        ('run(["git", "diff", *(["--no-ext-diff", "--no-textconv"] if s else [])])', 1, "旗標在條件展開裡"),
         ('\n\nrun(["git", "diff", "HEAD"])', 1, "行號樣本(第 3 行)"),
+        ('run(["git", "diff", "--no-ext-diff", "HEAD"])', 1, "只關外部比對、沒關文字轉換"),
+        ('run(["git", "diff", "--no-textconv", "HEAD"])', 1, "只關文字轉換、沒關外部比對"),
+        ('_lens_git(r, "diff", "-U0", "--no-ext-diff", a, b)', 1, "輸出補丁、沒關文字轉換"),
+        ('run(["git", "diff", "--no-ext-diff", "--no-textconv", "--textconv", "HEAD"])', 1, "後面的 --textconv 蓋掉防護"),
+        ('run(["git", "diff", "--no-ext-diff", "--", "--no-textconv"])', 1, "關文字轉換的旗標在 -- 之後是路徑"),
     ]
     for code, want, label in shapes:
         got = _content_diff_unguarded(code)
         check(f"形狀樣本:{label} → 抓到 {want} 處", len(got) == want, (code, got))
     check("行號指到 diff 所在那一行", [ln for ln, _ in _content_diff_unguarded('\n\nrun(["git", "diff", "HEAD"])')] == [3])
-    pat = '"diff", "--no-ext-diff", '
+    pat = '"diff", "--no-ext-diff", "--no-textconv", '
     ks = [i for i in range(len(src)) if src.startswith(pat, i)] if pat in src else []
     check("★前置★ 這支檔裡真的找得到取差異內容的呼叫(找不到=判準寫壞了,下一條會假綠)", len(ks) >= 3, f"帶旗標的 diff 呼叫不到 3 處:{len(ks)}")
     for k in (ks[:1] + ks[len(ks) // 2:len(ks) // 2 + 1] + ks[-1:]) if ks else []:
@@ -681,6 +688,78 @@ def t_test_suite_docs_only_judgement():
     dd, o = pf("main...feature")
     check("⑪b 三點範圍:刪掉的 #! 檔從 merge-base 讀 → 仍是程式檔、不給 light", dd["tier"] != "light", o)
     g("checkout", "-q", "main")
+
+
+
+def t_docs_suite_class_source():
+    """挑文件子集時,測試用到的類別要讀到它自己那一段原始碼。分檔都在入口的命名空間執行,直接問標準庫會拿類別的行號去切測試總檔:
+    平常拿到不相干的幾行(該挑的漏挑),行號剛好落在長字串結尾就整個當掉(2026-12-30 推送前真的發生)。"""
+    got = _helper_sources_in("_guard_hang(")
+    check("分檔裡的類別:拿到它自己的整段", len(got) == 1 and got[0].startswith("class _guard_hang") and "def __exit__" in got[0], [x[:200] for x in got])
+    plain = _helper_sources_in("_guard_hang(1); check(1)")
+    check("函式照舊讀得到,跟類別各一份", len(plain) == 2 and any(x.startswith("def check(") for x in plain), [x[:80] for x in plain])
+    mine = {n: v for n, v in globals().items() if isinstance(v, type) and v.__module__ == __name__ and v.__name__ == n}
+    check("前置:總檔與分檔的類別都有考到", {"_SrcOnly", "_guard_hang", "_Hung"} <= set(mine), sorted(mine))
+    # 另一套判法:用語法樹從每支檔挖出同名類別,逐字比;不拿程式自己的切法對自己
+    import ast as _ast
+    truth = {}
+    for f in (_SUITE_DIR.parent / "test_lumos.py", *sorted(_SUITE_DIR.glob("*.py"))):
+        text = f.read_text(encoding="utf-8")
+        for node in _ast.parse(text).body:
+            if isinstance(node, _ast.ClassDef) and node.name in mine:
+                top = min([node.lineno, *(d.lineno for d in node.decorator_list)])
+                truth.setdefault(node.name, []).append("\n".join(text.split("\n")[top - 1:node.end_lineno]))
+    bad = [n for n, v in mine.items() if _class_source(v).rstrip() not in [t.rstrip() for t in truth.get(n, [])]]
+    check("每一個類別切到的就是它自己那一段,逐字相同(沒有方法的也算)", not bad, bad)
+    import linecache as _lc
+    real, main, at = _lc.getlines, str(_SUITE_DIR.parent / "test_lumos.py"), _guard_hang.__firstlineno__
+    _lc.getlines = lambda p, *a: ["\n"] * (at - 1) + ["@@ -1 +1 @@\n", "\"\"\"\n", "x\n"] if str(p) == main else real(p, *a)
+    try:
+        got = _class_source(_guard_hang)
+    finally:
+        _lc.getlines = real
+    check("別支檔同一行剛好是長字串裡的 @ 開頭:跳過它,照樣找得到", got.startswith("class _guard_hang"), got[:80])
+    try:
+        _class_source(type("_Made", (), {}))
+        made = "沒有丟"
+    except OSError as e:
+        made = str(e)
+    check("當場組出來的類別:說沒有原始碼,跟讀不到同一種,不會當掉", "沒有原始碼位置" in made, made)
+
+
+def t_docs_suite_list_survives_line_shift():
+    """測試檔前後多幾行,文件子集選出的名單不能變。以前類別的行號拿去切測試總檔,多一行就可能選錯或當掉。
+    第一種直接造出當掉的現場:總檔補到類別的行號正好是長字串的結尾那行;寫死多幾行,碰不到就等於沒考。"""
+    import inspect as _insp, shutil as _sh, subprocess as _sp, tempfile as _tf, tokenize as _tk
+    d = Path(_tf.mkdtemp(prefix="gctl-docshift-")) / "scripts"      # 一份複本接著改,行數是累加的
+    _sh.copytree(Path(GRAPHCTL).parent, d, symlinks=True, ignore=_sh.ignore_patterns("__pycache__", "test_fixtures"))
+
+    def pad(name, anchor, new):
+        f = d / name
+        lines = f.read_text(encoding="utf-8").split("\n")
+        at = next(i for i, ln in enumerate(lines) if ln.startswith(anchor))
+        f.write_text("\n".join(lines[:at] + new(at) + lines[at:]), encoding="utf-8")
+
+    def pick(*edits):
+        for e in edits:
+            pad(*e)
+        r = _sp.run([sys.executable, str(d / "test_lumos.py"), "--suite", "docs", "--list"], capture_output=True, text=True)
+        return r.returncode, sorted(r.stdout.split()), r.stderr[-300:]
+    base = pick()
+    check("前置:沒動過的複本選得出名單,且有本來就讀文件的那支", base[0] == 0 and "t_docs_enumeration_drift" in base[1], base[2])
+    cls = "lumos_tests/test_041_probe_boundary.py"
+    top, quote = _guard_hang.__firstlineno__, "'" * 3
+    crash = [("test_lumos.py", "def _suite_text(", lambda at: ["# 位移"] * (top - at - 2) + [f"_docshift = {quote}", quote])]
+    for label, edits in (("總檔補到類別的行號是長字串結尾", crash), ("總檔再多 7 行、分檔多 4 行", [("test_lumos.py", "GRAPHCTL =", lambda at: ["# 位移"] * 7), (cls, "class _guard_hang", lambda at: ["# 位移"] * 4)])):
+        got = pick(*edits)
+        check(f"{label}:名單不變", got[:2] == base[:2], (got[0], sorted(set(got[1]) ^ set(base[1]))[:5], got[2]))
+        if edits is crash:
+            try:
+                _insp.getblock((d / "test_lumos.py").read_text(encoding="utf-8").splitlines(keepends=True)[top - 1:])
+                old = "沒有當"
+            except _tk.TokenError:
+                old = "當掉"
+            check("★對照★ 這個現場照舊寫法切真的會當掉", old == "當掉", old)
 
 
 def t_docs_suite_reads_lumos_whitelist():
@@ -912,7 +991,7 @@ def _ns(root, *args, env=None):
     if env:
         e.update(env)
     r = sp.run([sys.executable, GRAPHCTL, "note-shape", *(args or ("--staged",)), "--repo", str(root)],
-               capture_output=True, text=True, env=e)
+               capture_output=True, timeout=150, text=True, env=e)
     return r.returncode, r.stdout + r.stderr
 
 

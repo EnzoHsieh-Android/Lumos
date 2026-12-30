@@ -42,7 +42,7 @@ def _dr(root, *args, env=None):
     e.pop("LUMOS_SKIP_DRIFT_CHECK", None)
     if env:
         e.update(env)
-    r = sp.run([sys.executable, GRAPHCTL, "drift", *args, "--repo", str(root)], capture_output=True, text=True, env=e)
+    r = sp.run([sys.executable, GRAPHCTL, "drift", *args, "--repo", str(root)], capture_output=True, timeout=150, text=True, env=e)
     return r.returncode, r.stdout + r.stderr
 
 
@@ -383,10 +383,10 @@ _HOOK_API_FAKE = (
     "    if _ha == 'broken':\n"
     "        _ha_sys.exit(1)\n"
     "    if _ha == 'okrc1':\n"
-    "        print('LUMOS-HOOK-API: 2'); _ha_sys.exit(1)\n"
+    "        print('LUMOS-HOOK-API: 3'); _ha_sys.exit(1)\n"
     "    if _ha == 'int':\n"
     "        _ha_sig.signal(_ha_sig.SIGINT, _ha_sig.SIG_DFL); _ha_os.kill(_ha_os.getpid(), _ha_sig.SIGINT)\n"
-    "    _ha_sys.stdout.write((_ha or 'LUMOS-HOOK-API: 2') + '\\n'); _ha_sys.exit(0)\n"
+    "    _ha_sys.stdout.write((_ha or 'LUMOS-HOOK-API: 3') + '\\n'); _ha_sys.exit(0)\n"
 )
 
 
@@ -571,7 +571,12 @@ if c and c == os.environ.get('FAKE_RM_TMP_CMD'):
     for p in glob.glob(os.path.join(os.environ.get('TMPDIR', '/nonexistent'), 'lumos-prepush-*')):
         if os.path.isdir(p):
             shutil.rmtree(p, ignore_errors=True)
-''' + _HOOK_API_FAKE + r'''if c == 'push-range' and os.environ.get('FAKE_PUSH_RANGE'):
+''' + _HOOK_API_FAKE + r'''if c and os.environ.get('FAKE_SAY'):
+    # FAKE_SAY 指到一份 {子命令: 文字}:那個子命令照印到錯誤輸出、回 0(看真的那句話經過掛鉤還在不在)
+    _say = json.loads(pathlib.Path(os.environ['FAKE_SAY']).read_text(encoding='utf-8')).get(c)
+    if _say is not None:
+        print(_say, file=sys.stderr); sys.exit(0)
+if c == 'push-range' and os.environ.get('FAKE_PUSH_RANGE'):
     print(os.environ['FAKE_PUSH_RANGE']); sys.exit(0)
 if c and c not in rcs and c in os.environ.get('FAKE_REAL_CMDS', '').split(','):
     # 測試點名的子命令交給真的 lumos 跑(例:沒開的專案真跑 contract-diff,看它在掛鉤裡是不是一個字都不印)
@@ -1066,7 +1071,7 @@ def t_prepush_hook_api_mismatch_blocks():
     import subprocess as sp
     _need_src("scripts/hooks/pre-push")
     r = sp.run([sys.executable, GRAPHCTL, "hook-api"], capture_output=True, text=True)
-    check("⑨實跑 lumos hook-api → 標準輸出恰好一行 LUMOS-HOOK-API: 2、回 0", r.returncode == 0 and r.stdout == "LUMOS-HOOK-API: 2\n",
+    check("⑨實跑 lumos hook-api → 標準輸出恰好一行 LUMOS-HOOK-API: 3、回 0", r.returncode == 0 and r.stdout == "LUMOS-HOOK-API: 3\n",
           repr(r.stdout) + r.stderr[-200:])
     txt = (Path(GRAPHCTL).resolve().parent / "hooks" / "pre-push").read_text(encoding="utf-8")
     mm = re.search(r"^_PP_HOOK_API_MIN=(\d+)$", txt, flags=re.M)
@@ -1093,8 +1098,8 @@ def t_prepush_hook_api_mismatch_blocks():
         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="hello")
         check("③印 hello、回 0(格式不對)→ 一樣擋下、沒有閘被叫", rc == 1 and "版本對不上" in out and "輸出:hello" in out and no_gate(lines),
               f"rc={rc} {lines} {out[-400:]}")
-        rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 2")
-        check("④印 LUMOS-HOOK-API: 2(比最低版本大)→ 照常往下跑各道閘、全套照跑",
+        rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 4")
+        check("④印 LUMOS-HOOK-API: 4(比最低版本大)→ 照常往下跑各道閘、全套照跑",
               rc == 0 and any(ln.startswith("anchor verify") for ln in lines) and "SUITE" in lines and "版本對不上" not in out, f"rc={rc} {out[-300:]}")
         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="int")
         check("⑤hook-api 被訊號殺掉(130)→ 掛鉤以 130 停下、印「被中斷」、沒有閘被叫",
@@ -1102,15 +1107,15 @@ def t_prepush_hook_api_mismatch_blocks():
         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 08")
         check("⑥b印 LUMOS-HOOK-API: 08(前面補零、八進位會算錯的數)→ 照十進位 8 比、夠新 → 照常往下跑", rc == 0 and "SUITE" in lines and "版本對不上" not in out,
               f"rc={rc} {out[-300:]}")
-        rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 2\r")
-        check("⑥印 LUMOS-HOOK-API: 2\\r(Windows 換行)→ 照常往下跑", rc == 0 and "SUITE" in lines and "版本對不上" not in out, f"rc={rc} {out[-300:]}")
+        rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 3\r")
+        check("⑥印 LUMOS-HOOK-API: 3\\r(Windows 換行)→ 照常往下跑", rc == 0 and "SUITE" in lines and "版本對不上" not in out, f"rc={rc} {out[-300:]}")
         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="broken")
         check("⑦hook-api 回 1、標準輸出空(lumos 跑壞)→ 掛鉤回 1、講 lumos 跑不起來與離開碼 1、不講版本對不上、沒有閘被叫",
               rc == 1 and "lumos 跑不起來" in out and "離開碼 1" in out and "版本對不上" not in out and no_gate(lines), f"rc={rc} {lines} {out[-300:]}")
         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="okrc1")
-        check("⑦b hook-api 印出合格的 LUMOS-HOOK-API: 2、卻回 1 → 不算握手過:掛鉤回 1、講 lumos 跑不起來、沒有閘被叫(判握手要同時看離開碼)",
+        check("⑦b hook-api 印出合格的 LUMOS-HOOK-API: 3、卻回 1 → 不算握手過:掛鉤回 1、講 lumos 跑不起來、沒有閘被叫(判握手要同時看離開碼)",
               rc == 1 and "lumos 跑不起來" in out and no_gate(lines), f"rc={rc} {lines} {out[-300:]}")
-        rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 2\nextra")
+        rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="LUMOS-HOOK-API: 3\nextra")
         check("⑪版本行後面多一行 → 只看第一行、照常往下跑", rc == 0 and "SUITE" in lines and "版本對不上" not in out, f"rc={rc} {out[-300:]}")
         rc, lines, out = _ppc_run(root, stdin, FAKE_HOOK_API="\x1b[31m" + "x" * 200)
         check("⑫輸出帶控制字元又很長 → 擋下,印出來的去掉控制字元、截到 120 字",
@@ -1174,7 +1179,7 @@ def _hook_api_pin_ok(ver, txt, pin):
 
 # (掛鉤介面版本, 掛鉤叫 lumos 的子指令與旗標的指紋)。掛鉤多帶或少帶一個旗標、多叫一支子指令時指紋會變:
 # 同一個提交把 lumos 的 _HOOK_API_VERSION 與掛鉤的 _PP_HOOK_API_MIN 加一,再把這裡兩個值一起改(Projects/拆掉推送掛鉤配舊版lumos的相容_計劃〈範圍〉5)
-_HOOK_API_PIN = (2, "988e72e092750fd5")
+_HOOK_API_PIN = (3, "770dbfe90a146b1b")
 
 
 def t_prepush_hook_api_flags_pinned():
@@ -1195,7 +1200,7 @@ def t_prepush_hook_api_flags_pinned():
     fp = _hook_lumos_fingerprint(txt)
     check("①(介面版本, 指紋)跟釘的一樣——不一樣就是掛鉤帶的旗標變了:版本加一、改釘的兩個值(要同一個提交)",
           _hook_api_pin_ok(ver, txt, _HOOK_API_PIN), f"現在 {(ver, fp)} 釘的 {_HOOK_API_PIN}\n" + "\n".join(calls))
-    cl = [c for c in calls if c.startswith("code-loop check ") and "--security-only" not in c]
+    cl = [c for c in calls if c.startswith("code-loop check ") and "--security-only" not in c and "--choice-only" not in c]
     check("②前置:抽得到 15 支以上的呼叫;代碼審判定那支(跨續行)有 --keep-going、--push-old、--repo;doctor 有 --capped;握手 hook-api 在",
           len(calls) >= 15 and len(cl) == 1 and all(f in cl[0] for f in ("--keep-going", "--push-old", "--repo"))
           and any(c.startswith("doctor ") and "--capped" in c for c in calls) and "hook-api" in calls, "\n".join(calls))

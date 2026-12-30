@@ -893,7 +893,6 @@ def t_sw_choice_lang_table():
           (sw["profile"], sw["label"], sw["row_prefix"], sw["arid_prefix"], m._choice_lang_exts("swift"), str(sw["catalog_rel"]), str(sw["pack_cfg"]), sw["since_env"])
           == ("swift-xctest", "Swift", "SW-", "SA-", (".swift",), "skills/swift-idioms/checks-catalog.md", "configs/ast-grep/swift-choice/sgconfig.yml",
               "LUMOS_CHOICE_SINCE_SWIFT"), str(sw))
-    check("S1 要在設定檔明寫平台才算宣告", sw["declared_by"] == "config", sw["declared_by"])
     check("S1 生效日是日期", _re_mod.fullmatch(r"20\d\d-\d\d-\d\d", sw["since"]) is not None, sw["since"])
     check("S1 真的型錄讀得出來,列號前綴都對", len(t["choice"]) == 33 and len(t["arid"]) == 6 and all(r["id"].startswith("SW-") for r in t["choice"])
           and all(r["id"].startswith("SA-") for r in t["arid"]), str((len(t["choice"]), len(t["arid"]))))
@@ -926,8 +925,8 @@ def t_sw_choice_declared_and_since():
         check("S2 宣告且已生效:列出一個 SW- 開頭的選擇點", rc == 0 and out.count("SW-") >= 1 and f"{_SW_MAIN}:5" in out and "CS-" not in out, f"{rc}\n{out}\n{err}")
         (bad, out, _e, _f) = _cs_push(root, fake, env=_SW_ENV, today="2026-12-28")
         msg = str(bad)
-        check("S2 推送前擋缺紀錄,出口指到 Swift 的變數與沒有 Xcode", len(bad) == 1 and "缺紀錄 1 行" in msg and "LUMOS_CHOICE_SINCE_SWIFT" in msg and "這台機器沒有 Xcode" in msg, msg)
-        check("S2 訊息裡沒有 C# 才有的說法", not any(w in msg for w in ("LUMOS_CHOICE_SINCE_CSHARP", "套件還原不了", "C# 的建置環境")), msg)
+        check("S2 推送前擋缺紀錄,出口是單次略過與沒有 Xcode", len(bad) == 1 and "缺紀錄 1 行" in msg and "LUMOS_SKIP_CHOICE=1" in msg and "這台機器沒有 Xcode" in msg, msg)
+        check("S2 訊息裡沒有 C# 才有的說法", not any(w in msg for w in ("LUMOS_CHOICE_SINCE", "套件還原不了", "C# 的建置環境")), msg)
         cs_fix = m._choice_push_fix("缺紀錄", [{"file": _CS_MAIN, "fp": "f"}], {})
         check("S2 ★對照★ C# 的出口句照舊", "C# 的建置環境在這裡跑不起來時(套件還原不了、開跑前檢查過不了又改不了 `run_cmd`):逐行放行" in cs_fix and "Swift" not in cs_fix, cs_fix)
         off = {"LUMOS_CHOICE_SINCE_SWIFT": "2026-12-29"}
@@ -965,7 +964,8 @@ def t_sw_choice_changed_lines():
     head = {"Sources/Shop/Gen1.swift": "// Generated using SwiftGen — https://github.com/SwiftGen\n" + body, "Sources/Shop/Gen2.swift": "//\n// DO NOT EDIT.\n" + body,
             "Sources/Shop/NotGen.swift": body + "// Generated using SwiftGen\n", "Sources/Shop/Note.swift": "// swift-tools-version:6.0\n" + body}
     lines = ["@testable import Shop", "import struct Foundation.Date", "public import Foundation", "// let ok = a > b", "/* 外 /* 內 */ let ok = a > b */", "let ok = a > b", "importantCall(a > b)"]
-    root = _sw_repo({**{p: body for p in (*skip, *take)}, **manifest, **head, "Sources/Shop/Lines.swift": "\n".join(lines) + "\n"})
+    root = _sw_repo({**{p: body for p in (*skip, *take)}, **manifest, **head, "Sources/Shop/Lines.swift": "\n".join(lines) + "\n"},
+                    base={p: head[p].replace("a > b", "a < b") for p in ("Sources/Shop/Gen1.swift", "Sources/Shop/Gen2.swift")})   # 主線那一版就有自動產生的檔頭才認
     try:
         (root / "Sources/Shop/Big5.swift").write_bytes("// 中文註解\nlet ok = a > b\n".encode("big5"))
         subprocess.run(["git", "add", "-A"], cwd=root, check=True, capture_output=True)
@@ -979,7 +979,7 @@ def t_sw_choice_changed_lines():
             check(f"S3 照挑:{p}", p in got, "")
         check("S3 檔頭寫自動產生的不挑;字樣在檔尾的照挑", "Sources/Shop/Gen1.swift" not in got and "Sources/Shop/Gen2.swift" not in got and "Sources/Shop/NotGen.swift" in got, str(sorted(got)))
         check("S3 別的檔名開頭寫了版本宣告:照挑", "Sources/Shop/Note.swift" in got, "")
-        check("S3 編碼不是 UTF-8 的檔不挑,列進「編碼不是 UTF-8」", "Sources/Shop/Big5.swift" not in got and info["bad_enc"] == ["Sources/Shop/Big5.swift"], str(info["bad_enc"]))
+        check("S3 編碼不是 UTF-8 的檔不挑,列進「編碼不是 UTF-8」", "Sources/Shop/Big5.swift" not in got and "UTF-8" in str(info["bad"].get("Sources/Shop/Big5.swift")), str(info["bad"]))
         check("S3 套件清單不列進「自動產生的檔」", not any("Package.swift" in p or "Package@" in p for p in info["generated"]) and "Api.pb.swift" in info["generated"], str(info))
         one = got["Sources/Shop/Lines.swift"]
         check("S3 匯入行(帶屬性、種類、存取層級的都算)不算改到,importantCall 照算", not set(one["lines"]) & {1, 2, 3} and {6, 7} <= set(one["lines"]), str(one["lines"]))

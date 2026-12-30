@@ -113,8 +113,8 @@ lumos 提供圖譜感知能力（backlinks、links、orphans、contracts、合�
 
 | 操作 | 指令 | 說明 |
 |---|---|---|
-| 全域安裝 lumos（symlink → `~/.local/bin`） | `python3 scripts/lumos install [--force]` | 裝完任何專案子目錄直接 `lumos <cmd>`,免打 `python3 scripts/lumos`;`--force` 覆寫既有 symlink |
-| 移除全域 lumos | `lumos uninstall` | 移除 `~/.local/bin/lumos` symlink（不動 vendored copy） |
+| 全域安裝 lumos（`~/.local/bin/lumos`） | `python3 scripts/lumos install [--force]` | 裝完任何專案子目錄直接 `lumos <cmd>`,免打 `python3 scripts/lumos`;指令是捷徑,指到 `~/.local/share/lumos/entry.py`,由它決定用編好的主程式還是跑原檔(怎麼看有沒有在用:`commands/07-安裝維運.md`);`--force` 覆寫別人的捷徑或檔 |
+| 移除全域 lumos | `lumos uninstall` | 移除 `~/.local/bin/lumos`、入口檔與 `~/.cache/lumos/build/`（不動 vendored copy） |
 | 從唯一源更新本專案 vendored 工具組 | `lumos update [--source <path>] [--no-pull] [--dry-run]`(`--dry-run`:用目前的工具來源先印會改哪些規範檔與工具檔,不拉、不改動;照它結尾印的指令套用同一份) | `git pull` Lumos 來源 → 重新 vendor（lumos CLI / hooks / CLAUDE.md 與 AGENTS.md 的紀律區塊——Claude Code 與 Codex 兩家同刷）→ 結尾 diff 自癒;**圖譜資料 scaffold-skip 永不動**。`--source` 指定來源（預設 `$LUMOS_HOME` 或 `~/harness/lumos-toolchain`）、`--no-pull` 用現有來源不拉取。**跑完記得 `git commit` 那份 vendored copy**（CI/hook 靠專案內這份） |
 | 一鍵裝好一切（新機器 / 新 clone 的專案） | `python3 scripts/lumos bootstrap [--pull] [--lumos-url <url>] [--lumos-home <path>]` | 自動：clone Lumos（若缺）→ 裝 user-scope skills（Claude `~/.claude/skills` 與 Codex `~/.agents/skills` 都接）→ 全域 lumos + 兩家 hook 註冊 → repo git hooks。Codex 的 hook 要開一次互動 codex 按 Trust all 才會跑。裝完**重啟 Claude Code session**（L1/L3 hooks 要 session start 載入）。**`--pull`：既有 Lumos clone 也 `git pull` 拉最新**（不加則沿用現有 clone、拿不到 skills 更新——「已設定過的人想拿更新」用這個或直接去 Lumos clone `git pull`）。`--lumos-url`／`--lumos-home` 預設讀 `$LUMOS_URL`／`$LUMOS_HOME` |
 
@@ -1360,6 +1360,19 @@ MOC 是索引筆記，彙整某個主題下的所有相關筆記。
 10. **ADR 不可編造**：`decisions` 的 `context` / `alternatives_considered` / `why_chosen` / `trade_offs` 若無法從對話/code/commit 推得，**問使用者**，不可生成似是而非的內容污染學習資產
 11. **Verification 巡檢時機**：開工前、commit 圖譜更新前、重大環境/依賴/schema 變更後，跑健康檢查 eval 指令掃 `status: stale` 和過期 `valid_until`
 12. **verified_by 雙向同步**：新增/廢棄 Verification 時，**必須同步**更新對應 Systems 的 `verified_by`；改 Systems 時優先讀 `verified_by` 而非跑 backlinks（backlinks 含 Issues/Sessions 雜訊）
+
+### 另開的工作區掛回來後 git 不認得
+
+症狀：隨身碟沒掛或資料夾搬走的那段時間跑過 lumos，掛回來後 `fatal: not a git repository`。2026-12-28 以前的 lumos 收自己的暫存工作樹時，會把當下資料夾不在的工作區登記一起清掉；更新後不會再發生，已經中的照下面救。先不要跑 `git gc`。
+
+檔案、分支、分支上的提交都還在。下面在主要的那個工作區跑：
+
+1. 借一份新登記：`git worktree add --no-checkout <暫時路徑> <原本的分支>`；原本沒掛分支就寫 `--detach <原本停的提交>`；記不得停在哪就只寫 `--detach`，第 4 步再找。
+2. 接回去：把 `<暫時路徑>/.git` 這個檔蓋到 `<原資料夾>/.git`，刪掉暫時路徑，再跑 `git worktree repair <原資料夾>`。
+3. 重建索引：`git -C <原資料夾> reset`。檔案內容不動，已加入的要自己重新加入。
+4. 撈沒掛分支的提交與加入過的內容：`git fsck --lost-found`。原本沒掛分支的，從列出的 dangling commit 挑出自己的，`git -C <原資料夾> reset <提交>`。列不出來，代表原本停在別的分支或標籤已有的提交、自己沒新增過：跑 `git log --oneline --all`，挑檔案差異最少的那一個（`git -C <原資料夾> diff --stat <提交>`）。
+
+救不回的：操作紀錄、合併或變基做到一半的狀態、那個工作區自己的設定、它的子模組裡沒推送的提交。常放在隨身碟的工作區，平常就用 `git worktree lock <路徑>` 鎖住，git 自己的自動回收也不會清它。
 
 ### 指令怎麼找(別憑記憶,開索引)
 

@@ -30,6 +30,7 @@ from pathlib import Path
 HEAD = "LUMOS-STOP-LINT:這一回合改的程式有新增的寫法告警"
 MAX_BATCHES = 3
 EVIDENCE_BLOCKED = "擋下:[證據補取]"      # lumos 補不到審查證據時那行的固定開頭(主程式的 _EVIDENCE_BLOCK)
+MISSING_OBJECTS = "沒查成:[缺物件]"      # 要讀的舊版內容本機沒有、lumos 沒查成時那行的固定開頭(主程式的 _GIT_MISSING_MARK)
 _HERE = str(Path(__file__).resolve().parent)
 # 收到 SIGTERM 時要收的那支 lint-new 與它的登記檔;spawning/pending:開程序到登記之間收到的 SIGTERM 先記下、登記完才處理
 _STATE = {"proc": None, "pgid_file": None, "spawning": False, "pending": False}
@@ -67,10 +68,10 @@ def _shared():
 # ★誠實邊界★:完全控制你 PATH 的人本來就能在你帳號下跑任何東西,這條擋不住那種;
 # 它擋的是「專案順手塞一個 bin 進 PATH」與「別人可寫的目錄裡放一支同名的」。
 def _trusted_lumos():
-    import shutil as _sh, os as _os, stat as _st
+    import ast as _ast, shutil as _sh, os as _os, stat as _st
     from pathlib import Path as _P
 
-    def _ok(cand):
+    def _ok(cand, entry_ok=True):
         try:
             p = _P(cand)
             if not p.is_absolute():
@@ -87,8 +88,15 @@ def _trusted_lumos():
                 return None          # 放在別人的目錄裡
             if par.st_mode & (_st.S_IWGRP | _st.S_IWOTH):
                 return None          # 目錄別人可寫 = 可被換掉
-            return str(p)
-        except OSError:
+            with p.open("rb") as fh:
+                head = [fh.readline(65536) for _ in range(3)]
+            if not head[0]:
+                return None          # 空檔用 Python 跑會安靜回 0,看起來像檢查通過
+            if head[1].rstrip() != b"# lumos-managed: entry":
+                return str(p)
+            # lumos install 裝的入口檔:查詢會走編好的那份,掛鉤一律改叫它第三行寫的原檔,原檔也要過同一套檢查
+            return _ok(_ast.literal_eval(head[2].decode("ascii").partition(" = ")[2]), entry_ok=False) if entry_ok else None
+        except (OSError, ValueError, SyntaxError, TypeError):
             return None
 
     found = _sh.which("lumos")
@@ -412,12 +420,26 @@ def _unchecked_kind(data):
     return {"deliberate": None, "timeout": "timeout"}.get(k, "error")
 
 
+def _record_off(switch) -> bool:
+    """檢查被開關關掉:請寫掛鉤事件的那支當場記一筆 off,回有沒有記成。記不到回 False,那句話就每次都講。
+    兩支收工鉤子各一份逐字複本(t_stop_switches_say_so 守):共用模組只准用標準庫,不能由它去匯入。"""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from _hookevent import record_off
+        return record_off(switch)
+    except Exception:
+        return False
+
+
 def _on_stop(payload, root):
     sh = _shared()
     if sh is None:
         return 0
     _inner_budget(default=30.0)               # 起算點第一次呼叫才記:預篩過後第一件事
-    if os.environ.get("LUMOS_STOP_LINT_OFF") == "1" or os.environ.get("LUMOS_STOP_BLOCK_OFF") == "1":
+    # 三個開關都讓這支整個不檢查:先講再返回,在查工作階段編號之前(沒編號也要講)。LUMOS_SKIP_LINT_NEW 以前要跑完 lint-new 才知道,結果一樣是不檢查
+    off = "、".join(k for k in ("LUMOS_STOP_LINT_OFF", "LUMOS_STOP_BLOCK_OFF", "LUMOS_SKIP_LINT_NEW") if os.environ.get(k) == "1")
+    if off:
+        sh._say_switched_off(_record_off, "stop-lint-hook", off, "收工寫法檢查", payload.get("session_id"))
         return 0
     sid = sh._mark_name(payload.get("session_id") or "")
     if sid is None:
@@ -478,7 +500,12 @@ def _on_stop(payload, root):
             pass
     rc = proc.returncode
     so = so.decode("utf-8", "replace") if isinstance(so, bytes) else (so or "")
-    if rc == 2 and any(ln.startswith(EVIDENCE_BLOCKED) for ln in (se.decode("utf-8", "replace") if isinstance(se, bytes) else (se or "")).splitlines()):
+    said = (se.decode("utf-8", "replace") if isinstance(se, bytes) else (se or "")).splitlines()
+    if rc == 2 and any(ln.startswith(MISSING_OBJECTS) for ln in said):
+        _mark_event("error", "lint-new 要讀的舊版內容本機沒有,沒查成")
+        print("lumos 收工寫法檢查:這回合沒檢查到(這個專案是部分複製,要讀的舊版內容本機沒有),不擋;在專案根跑 lumos lint-new --worktree 看補法", file=sys.stderr)
+        return 0
+    if rc == 2 and any(ln.startswith(EVIDENCE_BLOCKED) for ln in said):
         _mark_event("error", "lint-new 補不到審查證據而擋下")
         print("lumos 收工寫法檢查:這回合沒檢查到(工作目錄的審查證據補不回來,lumos 擋下了),在專案根跑 lumos doctor 看原因", file=sys.stderr)
         return 0
@@ -506,7 +533,7 @@ def _on_stop(payload, root):
         print(f"lumos 收工寫法檢查:lint-new 沒有正常結束(退出碼 {rc}),這回合沒檢查到,不擋", file=sys.stderr)
         return 0
     if rc == 0 and data.get("status") == "off":
-        # 關閘不靜默(資安席 F3):殘留的 LUMOS_SKIP_LINT_NEW 會讓每回合都不查,至少在鉤子輸出留一行
+        # 關閘不靜默(資安席 F3):走到這裡的是設定檔把閘關掉(環境變數關的在最前面就講完返回了)
         print(f"lumos 收工寫法檢查:新增告警閘關著,這回合沒檢查({data.get('reason') or 'off'})", file=sys.stderr)
         return 0
     # 只在三件事都成立時擋:退出碼 1、最後一行是 JSON、status 是 blocked 而且 new 非空

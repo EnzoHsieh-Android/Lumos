@@ -10,7 +10,7 @@ on:
 
 # 2026-10-06 拆成三個工作(Projects/CI加速_計劃):全套在 CI 一台機器切 4 片已跑到 32–38.5 分、逼近 45 分上限——
 #   prep(編譯類檢查、決定範圍、純文件子集)→ shards(全套分給多台同時跑)與 gates(後盾)同時跑。
-#   最後由 all-green 總結(2026-12-25)。工作之間不共用機器:每個工作各自 checkout(全部提交;shards 沒取出的證據與舊版本的檔案內容,用到才連網抓)、補本機 main、裝 Python。
+#   最後由 all-green 總結(2026-12-25)。工作之間不共用機器:每個工作各自 checkout(全部提交;shards 沒取出的證據與舊版本的檔案內容不在本機,lumos 讀到會回沒查成,要用的在開頭先補)、補本機 main、裝 Python。
 permissions:
   contents: read
 # 2026-10-14(Projects/推送與CI提速_計劃):同一個 PR 有新推送就取消舊的 CI;推到 main 每個提交各自一組。
@@ -73,7 +73,7 @@ jobs:
       - name: 3.9 語法守衛
         run: |
           python -m pip install --quiet ruff==0.16.7
-          ruff check --isolated --target-version py39 --select E9 scripts/lumos scripts/evidence_sparse.py scripts/leak_scan_guard.py scripts/merge-claude-settings.py scripts/hooks/claude/*.py
+          ruff check --isolated --target-version py39 --select E9 scripts/lumos scripts/evidence_sparse.py scripts/leak_scan_guard.py scripts/review_cover.py scripts/merge-claude-settings.py scripts/hooks/claude/*.py
       - name: SyntaxWarning 歸零閘
         run: python -W error::SyntaxWarning -c "compile(open('scripts/lumos').read(),'lumos','exec'); import glob; [compile(open(f).read(),f,'exec') for f in ['scripts/test_lumos.py',*sorted(glob.glob('scripts/lumos_tests/*.py'))]]"
       # 2026-09-12:全套在 CI 單行程跑要 25–30 分鐘,已經撞到 job 上限被砍(8a45751b)。
@@ -144,13 +144,33 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0   # 全部提交都在,但沒取出的證據與舊版本的檔案內容,用到才連網抓(取檔工具看到下面的清單就這樣做)
-          # 審查證據佔下載量近九成,跑測試用不到。lumos 的指令讀到時會自己補取、補不到就擋;測試直接讀磁碟的不會,要掃證據資料夾的測試得連版控清單一起看。規則跟 evidence_sparse.py 的 SLIM_RULES 同一份,
+          fetch-depth: 0   # 全部提交都在,但沒取出的證據與舊版本的檔案內容不在本機(取檔工具看到下面的清單就這樣做)
+          # 審查證據佔下載量近九成,跑測試用不到。lumos 的指令讀到時只從本機補取、補不到就擋;測試直接讀磁碟的不會,要掃證據資料夾的測試得連版控清單一起看。規則跟 evidence_sparse.py 的 SLIM_RULES 同一份,
           # t_evslim_ci_shards_fetch 守。只有這個工作這樣取;prep 與 gates 要查歷史差異與證據大小,照舊抓完整
           sparse-checkout: |
             /*
             !/governance/review-reports/*/
           sparse-checkout-cone-mode: false
+      # lumos 不會自己連遠端補抓本機沒有的內容,缺了就回「沒查成:[缺物件]」、測試會紅。所以開頭一次補齊,只補全套測試在這個專案裡用得到的(約 3300 份、幾秒):
+      #   ①體檢會讀的審查收貨紀錄與加開輪回顧 ②最近 40 筆提交改到的前後兩版(派工鏡頭的測試挑最近的小提交來跑),證據只補最後一筆的
+      #   ③提交前掛鉤的每一版、「每支檔有家」上線那個提交的筆記與腳本(體檢拿來跟現在比) ④判斷改名要比對的那些檔
+      # 看到測試紅、訊息是缺物件:先看是哪一種內容,加進下面;只有一支測試要的,由那支自己抓(例:_cap_fetch_history)
+      - name: 補上全套測試會讀的舊版內容
+        run: |
+          set -eo pipefail
+          s=$(date +%s)
+          old() { git -c core.quotePath=false log --raw --no-abbrev --no-renames "$@"; }
+          ids() { awk '/^:/ {print $3; print $4}'; }
+          {
+            git -c core.quotePath=false ls-tree -r HEAD -- governance/review-reports/ | awk '/intake[^\/]*\.md$|\/cap-retro\.json$/ {print $3}'
+            old -m --format= -n 40 HEAD -- . ':!governance/review-reports' | ids
+            git diff --raw --no-abbrev --no-renames HEAD~1 HEAD | ids
+            old --format= HEAD -- scripts/hooks/pre-commit | ids
+            git ls-tree -r dcd5c9ddc145f46c44895ec5a93c538c2d5dae1b -- docs/lumos-toolchain-knowledge/Systems scripts .gitignore governance/.gitignore governance/replay | awk '{print $3}'
+            old --format=tformat:@ --diff-filter=AD HEAD | awk 'function out() {if (a != "" && d != "") printf "%s%s", a, d; a = d = ""} /^@/ {out()} / A\t/ {a = a $4 "\n"} / D\t/ {d = d $3 "\n"} END {out()}'
+          } | grep -v '^0*$' | sort -u > /tmp/need-blobs.txt
+          git -c fetch.negotiationAlgorithm=noop fetch -q origin --no-tags --no-write-fetch-head --recurse-submodules=no --filter=blob:none --stdin < /tmp/need-blobs.txt
+          echo "清單上 $(wc -l < /tmp/need-blobs.txt) 份都在本機了(含本來就有的),花 $(( $(date +%s) - s )) 秒"
       # PR 事件取出的是不在任何分支上的合併提交,本機只有 origin/main、沒有 main;找主線的測試(main@{upstream})
       # 會整支紅。補一個追蹤 origin/main 的本機 main,讓 PR 跟推到 main 時是同一種環境(2026-10-03 第一個 PR 實際踩到)。
       # 工作之間不共用機器,每個工作都要自己補(Projects/CI加速_計劃)

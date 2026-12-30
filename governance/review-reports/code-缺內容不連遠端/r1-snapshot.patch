@@ -1,0 +1,2277 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 5f6d981ed..0365fb3bd 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -3,21 +3,21 @@ name: CI
+ # 這裡是 push 後必跑的後盾——pre-push 提示裡的「CI 仍會抓」由本 workflow 兌現。
+ on:
+   push:
+     branches: [main]
+     # 2026-10-20 tag 推送也判安全證據(Projects/安全主張驗收閘_計劃〈四〉:推得出去的東西都判過);tag 只跑 security_tag 與最後的總結
+     tags: ['*']
+   pull_request:
+ 
+ # 2026-10-06 拆成三個工作(Projects/CI加速_計劃):全套在 CI 一台機器切 4 片已跑到 32–38.5 分、逼近 45 分上限——
+ #   prep(編譯類檢查、決定範圍、純文件子集)→ shards(全套分給多台同時跑)與 gates(後盾)同時跑。
+-#   最後由 all-green 總結(2026-12-25)。工作之間不共用機器:每個工作各自 checkout(全部提交;shards 沒取出的證據與舊版本的檔案內容,用到才連網抓)、補本機 main、裝 Python。
++#   最後由 all-green 總結(2026-12-25)。工作之間不共用機器:每個工作各自 checkout(全部提交;shards 沒取出的證據與舊版本的檔案內容不在本機,lumos 讀到會回沒查成,要用的在開頭先補)、補本機 main、裝 Python。
+ permissions:
+   contents: read
+ # 2026-10-14(Projects/推送與CI提速_計劃):同一個 PR 有新推送就取消舊的 CI;推到 main 每個提交各自一組。
+ # 群組鍵 PR 用編號(不用分支名,不同來源的同名分支才不會互相取消)、推送用提交編號——GitHub 會把同組「排隊中」的
+ # 舊 run 換成新的(cancel-in-progress 只管進行中的),主線若共用一組,連推時中間那個提交會一次 CI 都沒跑。
+ concurrency:
+   group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+ jobs:
+   # tag 推送除了最後的總結只跑這一個工作:其他工作的 code-loop gate 步驟的 BEFORE 在新 tag 是全零、語意沒驗過,所以 tag 不跑它們(if 在 prep,
+@@ -137,27 +137,47 @@ jobs:
+         # 每台跑幾份、共幾份:Projects/CI加速_計劃〈做法〉0 量出來的(一台同時跑兩份不會變慢,瓶頸是每份的量);改台數時兩處一起改,t_ci_yml_matrix_and_gates_shape 守 1..N 各一次
+         # 2026-12-17 從 8 台 16 份改成 14 台 28 份:同一份在慢的機器上要 2400 到 2600 多秒(快的約 1700 秒),抽到慢機器的那台常撞 45 分上限;
+         # 先試 12 台、重刷耗時表後最慢 35.8 分,沒到 35 分的目標才再加 2 台(算法與數字在 Issues/CI全套分片貼著45分鐘上限被取消)
+         # 2026-12-27 再改成 18 台 36 份:帳號升 Pro,同時最多 40 台;兩趟同時跑是 2 ×(18 + 後盾 1)= 38 台,留兩台給第三趟的準備或別的小工作(19 台剛好用滿,20 台就會互相排隊)
+         shards: ["1 2", "3 4", "5 6", "7 8", "9 10", "11 12", "13 14", "15 16", "17 18", "19 20", "21 22", "23 24", "25 26", "27 28", "29 30", "31 32", "33 34", "35 36"]
+     env:
+       SHARD_TOTAL: "36"
+     steps:
+       - uses: actions/checkout@v4
+         with:
+-          fetch-depth: 0   # 全部提交都在,但沒取出的證據與舊版本的檔案內容,用到才連網抓(取檔工具看到下面的清單就這樣做)
+-          # 審查證據佔下載量近九成,跑測試用不到。lumos 的指令讀到時會自己補取、補不到就擋;測試直接讀磁碟的不會,要掃證據資料夾的測試得連版控清單一起看。規則跟 evidence_sparse.py 的 SLIM_RULES 同一份,
++          fetch-depth: 0   # 全部提交都在,但沒取出的證據與舊版本的檔案內容不在本機(取檔工具看到下面的清單就這樣做)
++          # 審查證據佔下載量近九成,跑測試用不到。lumos 的指令讀到時只從本機補取、補不到就擋;測試直接讀磁碟的不會,要掃證據資料夾的測試得連版控清單一起看。規則跟 evidence_sparse.py 的 SLIM_RULES 同一份,
+           # t_evslim_ci_shards_fetch 守。只有這個工作這樣取;prep 與 gates 要查歷史差異與證據大小,照舊抓完整
+           sparse-checkout: |
+             /*
+             !/governance/review-reports/*/
+           sparse-checkout-cone-mode: false
++      # lumos 不會自己連遠端補抓本機沒有的內容,缺了就回「沒查成:[缺物件]」、測試會紅。所以開頭一次補齊,只補全套測試在這個專案裡用得到的(約 3300 份、幾秒):
++      #   ①體檢會讀的審查收貨紀錄與加開輪回顧 ②最近 40 筆提交改到的前後兩版(派工鏡頭的測試挑最近的小提交來跑),證據只補最後一筆的
++      #   ③提交前掛鉤的每一版、「每支檔有家」上線那個提交的筆記與腳本(體檢拿來跟現在比) ④判斷改名要比對的那些檔
++      # 看到測試紅、訊息是缺物件:先看是哪一種內容,加進下面;只有一支測試要的,由那支自己抓(例:_cap_fetch_history)
++      - name: 補上全套測試會讀的舊版內容
++        run: |
++          set -eo pipefail
++          s=$(date +%s)
++          old() { git -c core.quotePath=false log --raw --no-abbrev --no-renames "$@"; }
++          ids() { awk '/^:/ {print $3; print $4}'; }
++          {
++            git -c core.quotePath=false ls-tree -r HEAD -- governance/review-reports/ | awk '/intake[^\/]*\.md$|\/cap-retro\.json$/ {print $3}'
++            old -m --format= -n 40 HEAD -- . ':!governance/review-reports' | ids
++            git diff --raw --no-abbrev --no-renames HEAD~1 HEAD | ids
++            old --format= HEAD -- scripts/hooks/pre-commit | ids
++            git ls-tree -r dcd5c9ddc145f46c44895ec5a93c538c2d5dae1b -- docs/lumos-toolchain-knowledge/Systems scripts .gitignore governance/.gitignore governance/replay | awk '{print $3}'
++            old --format=tformat:@ --diff-filter=AD HEAD | awk 'function out() {if (a != "" && d != "") printf "%s%s", a, d; a = d = ""} /^@/ {out()} / A\t/ {a = a $4 "\n"} / D\t/ {d = d $3 "\n"} END {out()}'
++          } | grep -v '^0*$' | sort -u > /tmp/need-blobs.txt
++          git -c fetch.negotiationAlgorithm=noop fetch -q origin --no-tags --no-write-fetch-head --recurse-submodules=no --filter=blob:none --stdin < /tmp/need-blobs.txt
++          echo "補了 $(wc -l < /tmp/need-blobs.txt) 份,花 $(( $(date +%s) - s )) 秒"
+       # PR 事件取出的是不在任何分支上的合併提交,本機只有 origin/main、沒有 main;找主線的測試(main@{upstream})
+       # 會整支紅。補一個追蹤 origin/main 的本機 main,讓 PR 跟推到 main 時是同一種環境(2026-10-03 第一個 PR 實際踩到)。
+       # 工作之間不共用機器,每個工作都要自己補(Projects/CI加速_計劃)
+       - name: PR 事件補上本機 main
+         if: github.event_name == 'pull_request'
+         run: git branch --track main origin/main
+       - uses: actions/setup-python@v5
+         with:
+           python-version: "3.14"   # 2026-09-29 工具最低版本改 3.14(Projects/最低Python版本改3.14_計劃)
+       # 五支外部工具的版本、雜湊與安裝步驟只寫在共用動作一份;沒裝時要它們的測試在 CI 會判紅
+diff --git a/docs/.ledger/governance/20261228T201957842589Z-14e322ac.jsonl b/docs/.ledger/governance/20261228T201957842589Z-14e322ac.jsonl
+new file mode 100644
+index 000000000..a5869c3ac
+--- /dev/null
++++ b/docs/.ledger/governance/20261228T201957842589Z-14e322ac.jsonl
+@@ -0,0 +1,2 @@
++{"ts": "2026-12-29T04:19:57+08:00", "commit": "0e35d252a", "gate": "bound-tests", "kind": "green", "hard": false, "nodes": ["Systems/bound-tests-gate.md", "Systems/canary-audit.md", "Systems/design-loop.md", "Systems/guard-kill.md", "Systems/lumos-cli-lifecycle.md", "Systems/lumos-cli-read.md", "Systems/slim-get-一行安裝.md", "Systems/slim-install-安裝器.md", "Systems/slim-uninstall-一行卸載.md", "Systems/授權與歸屬.md", "Systems/測試假綠形態.md", "Systems/節點範圍與索引守衛.md"], "note": "59 綠", "secs": 102.3, "secs_kind": "wall", "calc_secs": 0.62}
++{"ts": "2026-12-29T04:20:20+08:00", "commit": "0e35d25", "gate": "drift-check", "kind": "warned", "hard": false, "nodes": [], "note": "RULE 撤除條件成立 0 條、判不了 7 項(只列出)", "detail": "RULE 撤除條件成立 0 條、判不了 7 項(只列出)", "attempt_id": "20261228T200712Z-8142", "head_sha": "0e35d252ad0b0c622b0ada08c86970d979084658", "check": "retire", "handle": 0, "listed": 7, "undecided": 7, "base_sha": "f12c38babfb8fe85709ca928838a423294a856a5"}
+diff --git a/docs/.ledger/governance/20261228T232426283483Z-4020555c.jsonl b/docs/.ledger/governance/20261228T232426283483Z-4020555c.jsonl
+new file mode 100644
+index 000000000..218aebc7c
+--- /dev/null
++++ b/docs/.ledger/governance/20261228T232426283483Z-4020555c.jsonl
+@@ -0,0 +1,2 @@
++{"ts": "2026-12-29T07:24:26+08:00", "commit": "deb075a", "gate": "anchor", "kind": "blocked", "hard": true, "nodes": [], "note": "12 個驗證器檔跟基準線不一樣:scripts/test_lumos.py, scripts/hooks/claude/dispatch-lens-hook.py, scripts/hooks/claude/lumos-entry-hook.py, scripts/hooks/claude/impact-hook.py|沒簽過的檔:scripts/lumos_tests/test_git_config_names.py;沒簽過的檔:scripts/lumos_tests/test_git_missing_objects.py", "detail": "12 個驗證器檔跟基準線不一樣:scripts/test_lumos.py, scripts/hooks/claude/dispatch-lens-hook.py, scripts/hooks/claude/lumos-entry-hook.py, scripts/hooks/claude/impact-hook.py|沒簽過的檔:scripts/lumos_tests/test_git_config_names.py;沒簽過的檔:scripts/lumos_tests/test_git_missing_objects.py", "head_sha": "deb075a791e8de5ecbe8668703d5fdab9c44e08a"}
++{"ts": "2026-12-29T07:24:37+08:00", "commit": "deb075a79", "gate": "anchor-approve", "kind": "approved", "hard": false, "nodes": ["scripts/test_lumos.py", "scripts/hooks/claude/dispatch-lens-hook.py", "scripts/hooks/claude/lumos-entry-hook.py", "scripts/hooks/claude/impact-hook.py", "scripts/hooks/claude/check-graph-sync.py", "scripts/hooks/claude/stop-lint-hook.py", "scripts/hooks/claude/_hookshared.py", "scripts/evidence_sparse.py", "scripts/lumos_tests/test_127_contract_diff.py", "scripts/lumos_tests/test_141_fix_recheck.py", "scripts/lumos_tests/test_commit_batch.py", "scripts/lumos_tests/test_git_config_names.py", "scripts/lumos_tests/test_git_entry_env.py", "scripts/lumos_tests/test_git_missing_objects.py"], "note": "代簽(主人 2026-12-22 無人值守授權簽核權),待複核:讀專案時不再自動連遠端補抓、缺內容講明沒查成;新增兩支測試檔,四支舊測試跟著新入口改替身與名單,五支鉤子與審查證據模組接上同一套"}
+diff --git a/docs/command-reference.md b/docs/command-reference.md
+index 38d6382c1..5631c6b7d 100644
+--- a/docs/command-reference.md
++++ b/docs/command-reference.md
+@@ -172,20 +172,33 @@ lumos security approvals verify             # verify the exception-approval chai
+ 
+ **`guard kill` runs the project's own tests and settings; use it only for projects you trust.** So do the commands below. They run in your own environment, and Lumos does not shield them:
+ 
+ - **Run tests**: `guard kill`, `guard kill-add` (with `--try`), `bound-tests`, `spec-gate`, `choice-kill`, `situation-rule`, `loop fix-check`, `test-quality capture`, `code-loop check`.
+ - **Run builds or linters**: `lint-new`, `lint-check` (with `--smoke`), `rule-check`, `pitfalls` (when given a range), `evidence-pack`, `loop capture-counts`, `dotnet-sarif`, `xcodebuild-sarif`, `xcodebuild-test`.
+ - **Make git call the project's hooks**: those above that open an isolated worktree, plus `decision-amend` (it fetches from the remotes first).
+ - **On push**: the installed hooks run the checks above, so pushing from a project counts too.
+ 
+ The other commands are not meant to run project code, so when they call git they turn off the entries in the project's git settings that are known to run programs. **Not all of them are covered yet**; the end of `lumos doctor` says what is still missing. If someone hands you a whole folder, do not run Lumos inside it yet.
+ 
++### Fill in a partial clone first
++
++A project cloned with `git clone --filter=…` (a partial clone) gets old file contents from the remote only when they are needed. Lumos will not fetch them for you, because the remote settings can be commands someone else wrote. When something is missing it prints `沒查成:[缺物件]` ("could not check: missing objects"), does not return success, and does not record the result.
++
++**First make sure you trust the project and recognize the remote URL**, then fill it in once yourself (git 2.36 or newer; replace `origin` with your remote's name):
++
++```bash
++git remote get-url origin
++git fetch --refetch --no-filter origin
++```
++
++With git older than 2.36, make a fresh full clone (without `--filter`).
++
+ ---
+ 
+ ## Project switches
+ 
+ These live in the project's `.lumos/config.json`. This table collects the switches in one place and is the reference for defaults and values; some switches also have usage notes in the matching skill manual chapters. Commit any change: most checks read the version in the commit being pushed, but `lint_new` and `stack_questions` read the working-tree copy (an uncommitted change applies locally while CI keeps the committed value; when the pushed range itself relaxes `lint_new.gate`, this push is judged by the value before the change), and the commit-time `note_lint` also reads the working tree. Unset switches use the defaults below; a broken file or an unrecognised value gets a one-line notice and mostly falls back to the default, except that an unrecognised `note_lint.gate` uses on.
+ 
+ | Switch | Controls | Values | When unset |
+ | --- | --- | --- | --- |
+ | `drift_check.gate` | pre-push outdated-statement and drift check (`drift check`) | block / warn / off | block |
+ | `drift_check.old_sentence` | the part that catches names or paths that vanished but are still mentioned | block / warn / off | follows `drift_check.gate` |
+diff --git a/docs/lumos-toolchain-knowledge/Issues/體檢在部分複製裡逐篇連網抓舊筆記.md b/docs/lumos-toolchain-knowledge/Issues/體檢在部分複製裡逐篇連網抓舊筆記.md
+index 76c417844..3cf177aa0 100644
+--- a/docs/lumos-toolchain-knowledge/Issues/體檢在部分複製裡逐篇連網抓舊筆記.md
++++ b/docs/lumos-toolchain-knowledge/Issues/體檢在部分複製裡逐篇連網抓舊筆記.md
+@@ -12,20 +12,24 @@ tags:
+   - scope/platform
+ summary: |-
+   FLAG:TECHNICAL
+   PITFALL:在部分複製(只抓最新一版檔案內容,舊版用到才連網)裡第一次跑整套體檢,要逐篇連網抓舊筆記,本機量到 180 秒 [出處:2026-12-27 本機實測,連網 171 次;第二次 78 秒、34 次] [根因:體檢查筆記歷史時一次只問一篇,git 缺哪個舊版就當場連網抓一次] [觸發:專案用 git clone --filter=blob:none,或雲端取檔帶稀疏清單] [不適用:完整複製,舊版都在本機] [repro:git clone --filter=blob:none 這個 repo 後跑兩次 lumos doctor,數 .git/objects/pack 裡 .promisor 檔多了幾個]
+ related:
+   - "[[Systems/測試執行器]]"
+   - "[[Systems/審查證據補取]]"
+ ---
+ # 體檢在部分複製裡逐篇連網抓舊筆記
+ 
++## 2026-12-29 之後變成什麼樣
++
++體檢不再自己連網抓:缺舊版內容時印「沒查成:[缺物件]」、不回成功,並附自己補齊的指令([[Systems/hook信任邊界]] d1)。所以「慢」不會再發生,代價是部分複製的使用者要先補齊一次才能體檢。下面是改之前的紀錄;還開著,是因為「一次抓齊再查」那個做法要不要做,由主人挑。
++
+ ## 症狀
+ 
+ 2026-12-27 在本機做一份跟雲端同樣取法的複本(只抓最新一版、審查證據不取出),連跑兩次 `lumos doctor`:
+ 
+ | 第幾次 | 秒數 | 連網次數 |
+ |---|---|---|
+ | 第一次 | 180 | 171 |
+ | 第二次 | 78 | 34 |
+ 
+ - 限制:各只量一次,當時電腦上還有別的工作;沒有跟同一台機器的完整複製比過,所以講不出多花幾秒。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/hook信任邊界.md b/docs/lumos-toolchain-knowledge/Systems/hook信任邊界.md
+index dc6d290cb..42c91add0 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/hook信任邊界.md
++++ b/docs/lumos-toolchain-knowledge/Systems/hook信任邊界.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-09-06
+-updated: 2026-12-28
++updated: 2026-12-29
+ aliases: []
+ about_code:
+   - scripts/lumos
+ tags:
+   - type/system
+   - status/doing
+   - scope/platform
+ summary: |-
+   RULE:[since:2026-09-25][confirmed:2026-09-25][retire:hook 注入改成結構化欄位、不再用文字框區分資料與指令]★注入框裡只放從專案讀出來的值(圖譜筆記名、CI 紀錄、防護狀態這類專案裡的人寫得動的),工具自己寫死的指示放框外★——框頭寫「不是指令」,把工具自己的祈使句(開工前先處理紅 CI、動手前看一眼筆記、審查時把表態當可反駁的宣稱)包進去,照字面讀的模型會當成可略過的資料。推翻 2026-09-07「全部框起來、免得多一條哪些要框的規則」的做法(當時只寫在註解,沒進決策)。出處 [[Projects/Prompt稽核_計劃]] [test:t_impact_hook_incidents_inject]
+   KEY:[2026-09-25 推送前全套翻紅才發現]★「每條注入都要框」的守衛原本只看塞進對話那一行有沒有加框★,把工具指示移到框外後它就紅了(稽核席原判「靠變數名例外會過」是錯的)。現在改成用語法樹逐段驗:進場 hook 的 msg 除了加框那段只准接版本落後提醒,而那個提醒的回傳值必須全是字串常數——拆掉框、或讓提醒帶進專案裡的值,兩種都實測會紅 [test:t_all_injection_paths_are_framed_and_unified]
+@@ -17,44 +17,56 @@ summary: |-
+   KEY:[補審 delta 2026-09-17]收工擋停那支 hook 的標記目錄也改成逐層建逐層檢查——它的註解寫著「不在別人的目錄上寫標記」,實際卻是先一次建整條再檢查;實測上層換成指向別人目錄的連結時,★別人的目錄裡真的多出一個 stop-block 資料夾★,檢查才說不碰它。★這支 hook 是獨立檔、不 import 主程式,所以邏輯抄一份,判準有任何一邊改了另一邊要跟著改★——2026-09-16 主程式改了、這裡沒跟上,兩份才不一致,而它的說明還寫著「跟主程式同一套威脅模型」。同批補上漏抄的誠實界線(擋不住同帳號搶跑) [test:t_stop_block_dir_does_not_touch_someone_elses_dir](★那支 hook 的家是 [[Systems/graph-sync-coverage]] 與 [[Systems/codex-harness]],本篇只管信任邊界這個概念層★)
+   KEY:[代碼審 r1 折入 2026-09-16]三條:①★路徑段不准帶人跳出家目錄★——逐層建那支收到絕對路徑段時Python 的路徑接合會整個重置、`..` 也照走,實測直接在別的地方建出資料夾還回報成功;呼叫端都是寫死的字面段所以利用不到,這是守衛完整性。②★改權限不准跟著連結走★——父層逐層驗了,★葉節點那一層還是先建先改權限才驗★;實測葉節點是指向別人目錄的連結時,那個目錄權限被從 0755 改成 0700。改用 O_NOFOLLOW|O_DIRECTORY 開再 fchmod,★這是這份工具第一處真的把競速窗口關掉的地方,其餘幾處仍是路徑層檢查、仍擋不住同帳號搶跑★。③死碼與訊息混淆:改用逐層建之後「資料夾建不起來」已不可能發生,呼叫端還留著兩段在處理,而且把兩種原因混成一句、會叫人去檢查一條其實沒問題的路徑。★這一輪外家席正主額度用完缺席★,由備援家族代打,收斂結論只到「單家族視角下未發現」 [test:t_never_create_dirs_under_an_untrusted_path,t_arm_dir_chmod_must_not_follow_a_symlink]
+   KEY:[逐層建逐層檢查 2026-09-16]★家目錄底下不再一次 mkdir 出整條路徑★——原本四個寫入點(派工鏡頭快取、武裝目錄、綁定測試快取、筆記庫寫入鎖)都是「先建整條、再檢查這條可不可信」,★順序反了★:檢查不過時,連結指到的地方已經被建出一層空資料夾。真正危險的動作(寫檔、改權限、刪目錄)確實都排在檢查之後,所以原本只當殘留寫在註解裡——但在別人的目錄裡留東西本來就不該做,而且這是那幾處★共用的★缺口。改法=`_mkdir_trusted_under_home` 從家目錄往下逐層建、逐層驗(是真目錄、是自己的、別人不可寫),★任何一層不過就停手,已經建好的不回頭刪★(刪反而是在動別人的東西)。實測:中間一層換成指向別人目錄的連結,攻擊者目錄裡一個東西都沒留下;舊行為則是既說可以建、又真的留下一個資料夾。★誠實邊界★:路徑層檢查,擋不住同帳號搶跑(檢查完到下一層動作之間有時間差),要真正關掉得改用 dirfd / O_NOFOLLOW 那一套 [test:t_never_create_dirs_under_an_untrusted_path]
+   KEY:★2026-09-06 實地重現★進場 hook 原本執行「被打開那個資料夾」自己的 scripts/lumos,唯一判準是它有 docs/*-knowledge——clone 陌生 repo、開一下 Claude,對方的 python 就跑了;而且是被 python 執行的,那個檔連執行權限都不需要(實測權限 -rw-r--r-- 照樣跑)
+   KEY:三支 hook(進場 / 圖譜同步 / 影響鏡頭)的解析函式是逐字相同的複本——hook 是獨立檔、複製到 ~/.claude/hooks 後彼此 import 不到,所以用「複製+守衛」不是抽共用模組;守衛盯著三份不准漂,改一支忘了另兩支破口會悄悄長回來
+   KEY:世界的解同一個結論——git safe.directory(CVE-2022-24765)、VS Code Workspace Trust:★工具自己的碼可以跑,從當前資料夾撿到的碼要先被信任★
+   DEP:scripts/hooks/claude/lumos-entry-hook.py|scripts/hooks/claude/check-graph-sync.py|scripts/hooks/claude/impact-hook.py
+   TEST:t_hooks_never_run_code_from_opened_folder
+   WHY:主程式對不信任的 repo 下 git 只用一份 -c 參數 _git_untrusted_c:固定關 core.fsmonitor、core.hooksPath、diff.external,每個過濾器的 clean、smudge、process 給空並設 required=false;lint-new 工作樹模式與 spec-freeze 都走它,工作樹模式的 status 一律帶 --ignore-submodules=all [出處:governance/review-reports/code-android寫法回合結束檢查/r2-intake.md 甲組(正確性席 F1 fsmonitor、資安席 F1 子 repo 過濾器、合約席 F2 process)] [因:git 沒有選項或環境變數能不讀 repo 自己的設定 https://git-scm.com/docs/git ;子 repo 自己的過濾器名字列不到,只能不進子 repo https://git-scm.com/docs/git-status] [不選:各呼叫點各帶一份(同一類第二輪被打穿時兩份已各漏一項)] [代價:LFS 這類合法過濾器在這兩條路也被關掉;子 repo 的改動工作樹模式看不到] [status:superseded] [被取代:無 r3 改成不跑會經內容過濾器的指令,見本篇下一行 WHY]
+   WHY:找工作樹改動不跑 git status,只用不經內容過濾器的指令(ls-tree -r、ls-files -s、ls-files -o、hash-object --no-filters --stdin-paths 跟索引比),_git_untrusted_c 只留固定那幾項(清單看程式);收工點名鉤子 check-graph-sync.py 放 _wt_changed_nofilter 的逐字複本 [出處:governance/review-reports/code-android寫法回合結束檢查/r3-資安-sonnet.md F1、F2(名字含非 UTF-8 位元組的過濾器 --get-regexp 列不到,status 照樣執行;鉤子自己的 status 同手法造出記號檔)] [因:過濾器名字由被打開的目錄決定,列名字逐個關第三次被打穿,依同類兩輪換形狀整類拿掉;官方 hash-object --no-filters 照原樣算、不經屬性選的過濾器 https://git-scm.com/docs/git-hash-object] [不選:改用 git config --list 按位元組篩名字(仍是列舉)] [代價:用了 LFS、autocrlf 這類真過濾器的專案工作樹原樣跟索引不同,會多報幾支;改過內容又改名的檔當新檔] [test:t_lwt_r3_nofilter_attack] [test:t_lwt_r3_racy_stat] [test:t_lwt_r3_nofilter_verbatim] [test:t_lwt_r2_untrusted_exec_paths] [test:t_lwt_r2_untrusted_single_source] [test:t_lwt_r1_git_filter_off]
+-  REVISIT:2027-05-07 對照 git 新版的 git-config 文件,有新增會被當成指令執行的設定就補進主程式的 _GIT_UNTRUSTED_FIXED 與鉤子共用模組的 _GIT_UNSAFE_CONFIG(列舉固定項只擋得到已知的那幾項)
++  REVISIT:2027-05-07 對照 git 新版的 git-config 文件,有新增會被當成指令執行的設定就補進主程式的 _GIT_UNTRUSTED_FIXED 與鉤子共用模組的 _GIT_UNSAFE_CONFIG(列舉固定項只擋得到已知的那幾項) [closed:2026-12-29 改由測試比對 git 自己列的設定名,新名字會提醒、像會執行程式的直接紅]
+   REVISIT:2026-11-20 收工點名鉤子在動過筆記時呼叫的 lumos impact --diff HEAD 仍會經內容過濾器(候選清單 git diff --name-only HEAD、簿記模式 git diff --raw HEAD、逐檔取 hunk 的 git diff HEAD -- 檔,三處都讀工作樹);要讓它不經過濾器得換取 hunk 的內容來源、會改到 impact --diff HEAD 對所有呼叫端的輸出,範圍交人裁(鉤子自己的 git status 已在回合結束檢查代碼審 r3 改走 _wt_changed_nofilter) [closed:2026-11-07 鉤子改帶 impact --worktree-nofilter,候選與模式走 _wt_changed_nofilter、改動內容從兩版自己算(代碼審 r4 起數行次數相減,不用 difflib),不跑 git diff;其他呼叫端行為不變]
+   PITFALL:逐字複本守衛只比對第一個定義,鉤子裡再定義一次同名函式(或模組層改綁)時 Python 用後面那個,守衛照綠 [出處:governance/review-reports/code-android寫法回合結束檢查/r3-合約-sonnet.md F1(插第二個 _trusted_lumos 改從 PATH 找,46 條全綠)] [根因:守衛用 re.search 取第一段、語法樹排除了所有同名定義] [修法:_r3_one_def_problems 要求恰好一個定義、擋改綁(指定、匯入別名、參數名、字串指名),套到 _trusted_lumos、_mark_event、_wt_changed_nofilter 三組複本守衛] [test:t_hooks_never_run_code_from_opened_folder]
+   WHY:_trusted_lumos 的 _ok 第一步拒相對路徑:PATH 有空項或 .、LUMOS_HOME 給相對路徑時都會從目前目錄解出來,帶這段的每支鉤子的逐字複本一起改(當時五支,之後新增的鉤子同樣帶一份) [出處:governance/review-reports/code-android寫法回合結束檢查/r4-資安-sonnet.md F1(PATH 有空項時 shutil.which 回相對的 lumos,收工點名鉤子執行了 repo 根那支)] [因:鉤子的目前目錄就是被打開的資料夾;_ok 只驗擁有者與可寫位元,使用者解開別人給的整個目錄後檔案本來就是自己名下] [不選:比照 _lint_wt_resolve_tool 逐項解析 PATH、跳過相對項往後找(五份複本都要多一套解析;拒掉後還有 LUMOS_HOME 與預設來源可退)] [代價:入口第一句 _clean_path_env 已先把 PATH 的相對項洗掉,shutil.which 碰不到相對項;這一步現在只剩 LUMOS_HOME 給相對路徑時會拒,拒了改用預設來源,沒有就跳過那段功能] [test:t_r4hook_relative_lumos]
+   WHY:主程式 main() 與每支鉤子的入口第一句呼叫 _clean_path_env(當時八支,之後新增的鉤子照做),把 PATH 的空項、. 與相對項拿掉、只留絕對項(全被拿掉退回 os.defpath 的絕對項),之後同一程序開的子程序都吃乾淨的 PATH;每份是逐字複本 [出處:governance/review-reports/code-android寫法回合結束檢查/r5-資安-sonnet.md F1(PATH 有空項時鉤子裸名呼叫 git,執行了 repo 根那支)] [因:POSIX 規定 PATH 的空項等於目前目錄 https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap08.html ,鉤子的目前目錄就是被打開的資料夾;ast-grep、lumos、git 同類第三次被打穿,依同類兩輪換形狀] [不選:再替 git 寫一支逐項解析(每多一支工具就多一處要補)] [代價:使用者刻意放在 PATH 的相對目錄裡的工具,鉤子與 lumos 找不到] [test:t_r5path_attack]
+   WHY:四支 shell 掛鉤(pre-push、pre-commit、post-commit、post-checkout)在 set -u 之後第一段把 PATH 濾成只剩絕對項(空了退回 /usr/bin:/bin),四份逐字相同;找 python 那段(post-commit 以外的三支掛鉤與四支安裝腳本,七份逐字複本)取到的不是絕對路徑就當找不到,當第二層。PATH 有空項時,使用者自己打的 git、以及掛鉤第一行的 env bash 本身就可能解到目前目錄,這是環境層缺口,工具只保證自己不再多開一條路;第一行不改成 /bin/bash(bash 不在 /bin 的系統會壞,而且第一行在任何程式碼執行前就被解析) [出處:governance/review-reports/code-android寫法回合結束檢查/r6-資安-sonnet.md F1(PATH 有空項時 pre-push 用 command -v 找到並執行 repo 根的 python3.14)] [因:同一根因 Python 入口 r5 已洗、shell 入口沒洗,第四次被打穿;Go 1.19 os/exec 不透過相對於目前目錄的 PATH 項解析程式 https://pkg.go.dev/os/exec ;CWE-427 建議呼叫其他程式前先清理 PATH、只用完整路徑 https://cwe.mitre.org/data/definitions/427.html ] [不選:只替 python3.14 再補一處逐項解析(每多一支工具就多一處要補)] [代價:使用者刻意放在 PATH 的相對目錄裡的工具,四支掛鉤找不到] [test:t_r6sh_path_attack]
+   WHY:部署後驗收鉤子照抄切指令那一大段時,守衛從四個入口算依賴閉包逐字比對、每個名字兩邊只准定義一次,不用手列名單 [出處:[[Projects/部署後驗收_計劃]] 條款 S26] [因:手列名單會漏掉入口間接用到的定義;只比對第一個定義擋不住檔尾再定義一次把照抄的那份蓋掉] [不選:列出要比對的函式名] [test:t_deploy_hook_verbatim_copies]
+   WHY:_trusted_lumos 找到 lumos install 裝的入口檔(第二行是標記)時,改回傳它第三行寫的原檔,原檔也過同一套擁有者與權限檢查;空檔一律不採用。只認第二行,因為主程式原始碼裡也有這串字 [出處:[[Projects/唯讀查詢讀編好的主程式_計劃]]] [因:入口是自己的檔、權限也對,只查它的話原檔別人能改也會放過;空檔用 Python 跑會安靜回 0,看起來像檢查通過] [不選:掛鉤照叫入口(掛鉤的結果會影響放行,不能經過編好的那份)] [代價:舊版安裝把舊掛鉤蓋回來時,到下次用新版安裝前看不到原檔的權限] [test:t_query_launch_hooks_bypass]
+-  WHY:lumos 看使用者的專案一律唯讀:主程式入口一次關掉檔案監看、外部比對、簽章程式、分頁器與「看狀態、看差異時順手改寫索引」,子模組差異固定用簡短寫法、合併提交固定逐個上一版比,鉤子共用模組設同一組 git 設定項(入口另外處理的替身、嫁接歷史與差異環境變數不含在內);不去蓋掛鉤資料夾設定(lumos 自己要讀它判斷防護有沒有接上,蓋掉會讀到假的) [出處:2026-12-28 使用者交辦,本機紀錄另存] [因:看狀態與差異是唯讀的事,不該在別人的專案留下任何改動或副作用;整類關掉比逐項列名單穩] [不選:每個呼叫點各自帶參數(漏過三次);逐條列名字關掉(同類做法被打穿過)] [代價:檔案時間全變時每次看差異都要重看一遍內容,2 萬檔約 0.8 秒,原本只有第一次;超大專案用不到檔案監看加速(回頭看的日子見下一行)] [test:t_git_entry_env_index_untouched] [test:t_git_entry_env_appends_after_user] [test:t_git_entry_env_source_guard]
++  WHY:lumos 看使用者的專案一律唯讀:主程式入口一次關掉檔案監看、外部比對、簽章程式、分頁器與「看狀態、看差異時順手改寫索引」,子模組差異固定用簡短寫法、合併提交固定逐個上一版比,鉤子共用模組設同一組 git 設定項(入口另外處理的替身、嫁接歷史與差異環境變數不含在內);不去蓋掛鉤資料夾設定(lumos 自己要讀它判斷防護有沒有接上,蓋掉會讀到假的) [出處:2026-12-28 Oreo 代裁(待主人複核),本機紀錄另存] [因:看狀態與差異是唯讀的事,不該在別人的專案留下任何改動或副作用;整類關掉比逐項列名單穩] [不選:每個呼叫點各自帶參數(漏過三次);逐條列名字關掉(同類做法被打穿過)] [代價:檔案時間全變時每次看差異都要重看一遍內容,2 萬檔約 0.8 秒,原本只有第一次;超大專案用不到檔案監看加速(回頭看的日子見下一行)] [test:t_git_entry_env_index_untouched] [test:t_git_entry_env_appends_after_user] [test:t_git_entry_env_source_guard]
+   WHY:體檢結尾「別人整包給你的資料夾先別跑」那句每次都印,但不加警告符號 [出處:2026-12-28 代碼審第 2 輪折入] [因:結論行會數印出幾段提醒,加了符號就每次多算一段;它是說明,不是這次查到的問題] [不選:照別的提醒加符號(既有考題翻紅)] [test:t_doctor_summary_admits_soft_reminders]
+   PITFALL:名字聽起來唯讀的 git 指令也會改寫索引:算暫存區快照的 write-tree 會把算好的結果存回去 [出處:2026-12-28 代碼審第 2 輪折入時普查找到,「每支檔有家」的提交前檢查中] [根因:守衛名單把整支函式列成可以寫入,沒追問它為什麼要寫] [觸發:要一份暫存區的快照] [不適用:在 Lumos 自己開的暫存工作樹裡] [修法:另開一個空的 git 資料夾、只放索引的複本來算] [test:t_git_entry_env_home_check_index_untouched] [test:t_git_entry_env_index_tree_same_as_git]
+   PITFALL:換一個空的 git 資料夾算東西、物件卻寫回專案的物件庫,會漏掉專案自己的設定:群組共用的專案多出別人寫不進去的資料夾、只下載部分內容的專案算不出來 [出處:2026-12-29 代碼審第 3 輪,三席各自重現] [根因:空資料夾讀不到專案的設定,考題只比編號、沒比權限] [觸發:用另一個 git 資料夾寫專案的物件庫] [不適用:物件也寫在暫存資料夾裡] [修法:把物件怎麼寫的那幾項明白帶過去;不要改成在原專案裡只換索引,那樣會叫起專案自己取名的掛鉤] [test:t_git_entry_env_index_tree_same_as_git]
+   PITFALL:一次跟 git 要好幾個路徑再按行切,資料夾名字裡有換行的專案會切錯,快照算不出來 [出處:2026-12-29 代碼審第 3 輪折入後,跑全部提到改動名字的測試才抓到] [根因:路徑可以含換行,按行切是把它當成不會有] [觸發:rev-parse 一次問兩個以上的路徑,而且人在連結工作樹裡(一般工作區 git 回相對路徑,考題照不到)] [不適用:輸出不是路徑,或指令本身有用空字元分隔的旗標] [修法:一個一個問,只去掉結尾那一個換行] [test:t_git_entry_env_index_tree_same_as_git]
+   PITFALL:掃原始碼的守衛列「哪種寫法不安全」,每一輪審查都有人找到沒列到的寫法,漏接照綠 [出處:2026-12-28 至 12-29 代碼審第 2 至 5 輪] [根因:禁止清單列不全;「看起來安全就免查」的豁免又開一個洞;改成只收認得的之後,遇到變數還是當作沒事] [觸發:寫一支掃原始碼的守衛] [不適用:寫法只有固定幾種、列得完的] [修法:倒過來只列認得的安全形狀,變數、整串參數、放行的物件也要列名,其餘一律紅;再逐條改壞,並把漏接直接塞進主程式確認會紅] [test:t_git_entry_env_source_guard] [test:t_git_entry_env_other_files_guard]
+   WHY:看差異用的索引複本在行程結束時才刪(主程式只有這一處這樣收尾),不用 with 也不用標準庫的暫存資料夾物件 [出處:2026-12-28 代碼審第 2、3 輪架構對齊席] [因:一份複本整個行程共用,套不進單一區塊;標準庫那種會被分出去的子行程刪掉母行程還在用的] [不選:每次看差異各做一份(大專案每次多零點幾秒)] [test:t_git_entry_env_index_copy_cleanup]
+   REVISIT:2027-03-28 看有沒有人反映大專案跑 lumos 變慢:檔案時間全變時每次看差異都要重讀內容(2 萬檔約 0.8 秒);有就改成重看一次後整個行程共用結果
+   RULE:名字由專案自己取的設定(自訂比對、文字轉換、自訂合併)入口列不到,新寫的 git 呼叫要自己帶旗標關掉,或先問有沒有再叫 [依據:外部] [since:2026-12-28] [retire:when-gone:scripts/lumos::_GIT_ENTRY_CONFIG] [confirmed:2026-12-28] [test:t_git_entry_env_source_guard] [test:t_lumos_content_diffs_all_disable_external_drivers]
+   PITFALL:關掉差異的自動刷新之後,只動過時間、內容沒變的檔會被 git 列成有改動 [出處:2026-12-28 同一批的小實驗] [根因:git 用同一個開關管「先重看檔案」與「把結果寫回索引」] [觸發:git diff 有一邊是工作目錄、只看檔名或只問有沒有改] [不適用:兩個版本之間的比對、git status] [修法:跟工作目錄比的差異走 _git_diff_env——索引的複本加先佔住的鎖檔,git 只在記憶體裡重看] [test:t_git_entry_env_diff_worktree_index_untouched] [test:t_git_entry_env_own_project_same_result]
++  RULE:Lumos 自己叫的 git 不准連遠端:本機沒有的舊版內容讀不到就算沒查成,不自動補抓;真的要連遠端的地方(抓取、拉、複製、問遠端主線在哪)各自還原使用者的環境 [依據:人] [since:2026-12-29] [confirmed:2026-12-29] [retire:when-gone:scripts/lumos::_git_missing_judge] [test:t_git_missing_never_success] [test:t_git_missing_every_command_judged] [test:t_git_missing_checkout_stays_local]
++  WHY:有沒有缺內容看 git 自己寫的事件記錄,在指令唯一的出口判一次;寫帳、寫快取、寫判定檔的共用入口先問同一支,讀不全的結果不留下來 [出處:2026-12-29 本機實測,紀錄另存] [因:很多呼叫端不看離開碼或丟掉錯誤訊息,逐支補會漏;事件記錄不受影響] [不選:設 GIT_NO_LAZY_FETCH(較新的 git 才認得,而且有些讀法會安靜變成「沒有這個檔」)] [代價:每次叫 git 多約 0.4 到 1.1 毫秒;使用者自己設的 git 事件記錄,對 Lumos 自己叫的 git 不生效] [test:t_git_missing_seen_reads_git_events] [test:t_git_missing_nothing_recorded] [test:t_git_missing_cache_not_written]
++  FACT:「讀不到就連遠端」的事件記錄從 git 2.22 開始有;更舊的 git 照樣連不出去,但 Lumos 看不出有缺,不會印沒查成 [來源:外部] [confirmed:2026-12-29] [查:https://git-scm.com/docs/api-trace2]
++  WHY:看過的 git 設定名存成清單,測試拿這台 git 自己列的名字來比:沒看過的印出來提醒重看(線上寫進那一趟的摘要頁),名字像會執行程式的直接紅 [出處:2026-12-28 Oreo 要求;線上機器的 git 已比列表時新兩版] [因:靠人記得換版時重看一定會漏] [不選:一有新名字就紅(線上機器換 git 版本時每個請求都會被擋)] [代價:git 自己不列的名字看不到,換版時要另外翻官方文件] [test:t_git_config_names_reviewed]
++  RULE:取出本機版本的 git(開隔離工作樹、還原檔案)要講明在哪個專案取;在部分複製裡照樣不准連遠端,只有抓取、拉、複製才照使用者的環境 [依據:人] [since:2026-12-29] [confirmed:2026-12-29] [retire:when-gone:scripts/lumos::_git_missing_judge] [test:t_git_missing_network_only_where_meant] [test:t_git_missing_checkout_stays_local]
+ plan_refs:
+   - "[[Projects/全repo審視_計劃]]"
+ related:
+   - "[[Projects/enforcement可觀測性_計劃]]"
+   - "[[Systems/graph-sync-coverage]]"
+   - "[[Projects/收工點名問版本控制_計劃]]"
++decisions:
++  - content: 讀專案時本機沒有的舊版內容:不連遠端、講明沒查成、不回成功(甲案)。Oreo 代裁,待主人複核
++    id: d1
++    context: 只下載部分內容的專案(部分複製),git 讀到本機沒有的舊版會自己連遠端補抓;遠端設定可以是別人寫的,等於替對方跑指令
++    why_chosen: 選甲:一律不連,缺了就講明並附補齊的指令,而且先講只有信任這個專案才執行。不選乙(加一個開關讓使用者自己准許補抓):半套開關會被照抄打開,日後真有人被卡住再另外提。代價:用部分複製的人要先自己補齊一次。怎麼退回:主程式入口的環境清單與鉤子共用模組各拿掉 GIT_ALLOW_PROTOCOL 那一項,出口的判斷跟著拿掉
++    decided: 2026-12-28
++    valid: true
+ ---
+ # hook信任邊界
+ 
+ > 白話:hook 是「你一打開資料夾它就自己跑」的東西。所以它去執行什麼碼,決定了「打開一個陌生專案」有多危險。
+ 
+ ## 發生什麼(2026-09-06 實地重現)
+ 
+ 進場 hook 為了查「這個專案的防護有沒有生效」,會去跑一支 lumos。它原本跑的是**被打開那個資料夾自己的** `scripts/lumos`,而唯一的判準是「那個資料夾裡有 docs/*-knowledge」。
+ 
+ **所以:clone 一個陌生 repo、開一下 Claude,對方寫在那個路徑的 python 就在你機器上跑了。**
+@@ -124,21 +136,22 @@ hook 是獨立檔,安裝時會被複製到 `~/.claude/hooks/`,**複製過去之
+ - 另外保留一份具名清單關掉已知的獨立設定項(它們不經屬性檔,旗標蓋不到)。
+ - **主程式在不信任的 repo 上自動下 git 的兩條路(收工寫法檢查的 lint-new 工作樹模式、spec-freeze)只用一份 `-c` 參數**(`_git_untrusted_c`),只有固定幾項(對齊上面那份具名清單,再多關掛鉤目錄、把合併的差異格式固定成逐個母提交比;有哪些看程式,守衛 `t_lwt_r2_untrusted_single_source` 逐項比對)。
+ - **★內容過濾器不靠列名字關,改成根本不跑會經過濾器的指令★**(2026-11-07 回合結束檢查代碼審 r3)。r1、r2 的做法是「先從設定列出過濾器名字、再逐個給空指令」,第三輪被打穿:名字含非 UTF-8 位元組時 `git config --get-regexp` 在 UTF-8 環境下列不到,status 照樣執行它——又是〈教訓〉那句「鍵名由攻擊者決定、列不完」,只是這次列的是設定、不是寫死的清單。現在找工作樹改動走 `_wt_changed_nofilter`:索引用 `ls-files -s`、HEAD 用 `ls-tree -r`、未追蹤用 `ls-files -o`、工作樹內容用 `hash-object --no-filters` 照原樣算雜湊再跟索引比;只看一般檔,符號連結與子模組跳過。收工點名鉤子([[Systems/graph-sync-coverage]])放同一支的逐字複本(安全邏輯,照上面〈為什麼是「複製 + 守衛」〉),守衛 `t_lwt_r3_nofilter_verbatim` 盯兩份一字不差。**代價**:用了真過濾器的專案(LFS、autocrlf)工作樹原樣跟索引裡轉過的不同,會多報幾支——方向是多查不漏查。
+ 
+ ### ★誠實邊界★
+ 
+ - 這兩個旗標關掉的是「外部差異程式」與「文字轉換」兩類機制。**不宣稱版本控制沒有第三類**——只是這三輪試過的攻擊都落在這兩類裡(r2、r3 兩席合計試過別名、分頁器、過濾器塗抹、檔案監視、外部差異、自訂驅動器六種)。
+ - **純 clone 不會把這些設定帶過來**(實測);真正的交付路徑是「直接拿到別人的整個目錄」。
+ - **提交前、推送前那兩道閘的 shell 腳本自己叫的 git 沒有這組防護**——那些是使用者主動執行的,不是開資料夾就自動跑,風險形狀不同;它們叫起來的 lumos 照樣走自己的入口、有防護。
+ - **收工檢查那條路刻意不還原環境**:收工鉤子先設好防護才叫 lumos,lumos 看到的「使用者原本的環境」就是帶防護的那份;這條路上自動跑的命令只有 ast-grep 加 lumos 自己的設定(白名單 `_lint_wt_allow`),專案宣告的其他命令一律不跑,所以不影響使用者自己的指令。不改成還原,是怕鉤子新、lumos 舊的時候少一層防護。守衛 `t_git_entry_env_source_guard` 盯住這條路的呼叫端名單。
+-- **還沒防的兩類**(2026-12-28 使用者裁定留到下一段):內容過濾器、抓取遠端。體檢輸出的結尾也寫了這一句;來路不明的資料夾先別直接在裡面跑 lumos。
++- **還沒防的兩類**(Oreo 代裁留到後面的段落,待主人複核):內容過濾器、本來就要連遠端的那幾支指令。讀取時自動補抓 2026-12-29 起已經不會發生。體檢輸出的結尾也寫了這一句;來路不明的資料夾先別直接在裡面跑 lumos。
++- **只提醒的自動鉤子碰到缺內容只講、不擋**(開場、改檔前、派工、收工);推送前與合併前的閘會擋。在部分複製裡開隔離工作樹、還原檔案時,專案自己的掛鉤這時也連不了遠端,這是刻意的代價;一般專案的掛鉤照使用者的環境跑。
+ - **會執行專案程式的指令不在防護範圍**:驗合約、跑測試、開隔離工作樹本來就要跑專案自己的程式與掛鉤,而且照使用者自己的環境跑([[Systems/lumos-cli-lifecycle]] d8);專案掛鉤還原後仍照留「不看替身、不看嫁接歷史」兩項,拿掉的話取出來的檔會被換掉內容。這是固定名單:還原環境的每一處、走得到那裡的每一支指令都由 `t_git_entry_env_exceptions_are_fixed` 盯,多一處就紅;那些指令的說明與指令參考都寫「只對信任的專案用」(2026-12-28 協調者裁,待使用者複核)。
+ 
+ ### ★一個更難看的發現:修了不等於生效★
+ 
+ 端到端驗這條時,攻擊一直打得穿——查下去才發現**hook 跑的是系統裝的那份主程式,不是工作區改過的那份**。分開驗證:
+ 
+ ```
+ 工作區這份(六處防護) → 攻擊被擋住
+ 系統裝的那份(零處)   → 攻擊照樣成功
+ ```
+diff --git a/docs/lumos-toolchain-knowledge/Systems/審查證據補取.md b/docs/lumos-toolchain-knowledge/Systems/審查證據補取.md
+index e2442ca3d..ddcf75691 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/審查證據補取.md
++++ b/docs/lumos-toolchain-knowledge/Systems/審查證據補取.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-12-25
+-updated: 2026-12-27
++updated: 2026-12-29
+ responsibility: 負責工作樹沒放審查證據這整件事:指令執行前先補回來、補不到就擋;新工作區自動收起來、審查複本、缺證據時擋提交與推送;新證據的大小上限。不負責證據內容對不對,也不負責壓縮
+ aliases: []
+ about_code:
+   - scripts/evidence_sparse.py
+   - scripts/lumos
+   - scripts/hooks/post-checkout
+ tags:
+   - type/system
+   - status/doing
+   - scope/platform
+@@ -32,22 +32,24 @@ summary: |-
+   WHY:瘦身用固定一條「迴圈資料夾一個都不放」,不逐一列舊迴圈的名字 [出處:[[Projects/新工作區自動瘦身與證據上限_計劃]]] [因:列名單的工作區併兩週主線就從 128 MB 長到 329 MB] [不選:每次併主線再收一次(反覆寫磁碟,斷在半路會像刪除)] [代價:手寫的新報告要先把那個迴圈放進範圍才加得進 git] [test:t_evslim_stays_small]
+   WHY:先寫規則、先標成沒取出,才從磁碟拿掉,全程留一份「瘦身中」記錄 [出處:[[Projects/新工作區自動瘦身與證據上限_計劃]]] [因:斷在哪一步都不能讓 git commit -a 把證據刪出版本庫] [不選:直接叫 git 套新規則] [test:t_evslim_interrupted]
+   WHY:讀證據的指令整支執行期間持共享鎖,瘦身拿不到獨占鎖就不收 [出處:[[Projects/新工作區自動瘦身與證據上限_計劃]]] [因:讀到一半檔被收掉,算出來的數字會少] [test:t_evslim_reader_lock]
+   WHY:瘦的工作區停在沒有補取模組的提交時,掛鉤把證據全部放回來;git reset 這種不叫掛鉤的由提交前與推送前擋 [出處:[[Projects/新工作區自動瘦身與證據上限_計劃]]] [因:舊程式缺證據不會擋,會安靜變鬆] [test:t_evslim_old_commit_full] [test:t_evslim_old_program_blocked]
+   WHY:post-checkout 掛鉤只留在工具鏈本 repo,不隨工具裝到別的專案 [出處:[[Projects/新工作區自動瘦身與證據上限_計劃]]] [因:會蓋掉專案自己的同名掛鉤,Git LFS 就用這支] [代價:還沒更新的專案用自己那份舊 lumos 指到新來源卸載時,仍會刪掉同名掛鉤] [test:t_evslim_hook_not_vendored]
+   WHY:大小上限算整條分支新增的歷史內容,不看最後的樣子,也不只算這一次推送 [出處:[[Projects/新工作區自動瘦身與證據上限_計劃]]] [因:先加再刪、拆成小批推都還是把版本庫撐大;雲端看的也是整條分支] [不選:只比頂端那一版] [test:t_evslim_size_file_and_total] [test:t_evslim_size_tree]
+   RULE:證據單檔 5 MB、整條分支合計 20 MB、證據以外的檔合計 250 MB(這一項要比起點大才算),超過就擋;不准用刪證據過關 [依據:人] [since:2026-12-25] [confirmed:2026-12-26] [retire:when-gone:scripts/evidence_sparse.py::FILE_MAX] [test:t_evslim_size_file_and_total]
+   PITFALL:查 git 目前生效的掛鉤路徑,永遠查到空的 [出處:[[Projects/新工作區自動瘦身與證據上限_計劃]]] [根因:主程式叫 git 時固定用命令列把掛鉤路徑蓋掉] [觸發:用 _git_untrusted_c 那組參數問 git 設定] [不適用:直接叫 git 的掛鉤腳本] [修法:列出每一層設定、去掉命令列那一層] [test:t_evslim_refuses_without_hook]
+   PITFALL:整個證據資料夾一起試 git add -n,漏掉「改寫沒取出的既有檔」 [出處:[[Projects/新工作區自動瘦身與證據上限_計劃]]] [根因:一起試時 git 跳過範圍外的檔、不報錯] [觸發:想知道哪些檔加不進 git] [不適用:已經逐檔指名] [test:t_evslim_precommit_unaddable]
+   PITFALL:掛鉤在自己樹裡的擋下訊息依情況分句,連兩輪都漏一種情況、教人做沒用的事 [出處:2026-12-26 代碼審第二、三輪] [根因:主目錄或另開的工作區、相對或絕對路徑、設在哪一層設定交叉出好幾種情況,分句只顧到其中幾種] [觸發:要改這句訊息,或替某一種情況另寫一句] [不適用:測試抓到指令照做沒用的真 bug,那要改訊息或程式] [修法:只留一句每種情況都成立的話加整句指令,指令改哪一層照 git 回報的來源;測試照字面代入帶空白的路徑、執行那句指令再驗] [test:t_evslim_refuses_without_hook]
+-  WHY:雲端只有跑全套測試的那些機器不下載審查證據,用取檔工具內建的稀疏清單,不另寫取檔步驟 [出處:2026-12-26 本機量測與雲端紀錄:每台取檔 57 到 100 秒裡 51 到 87 秒在下載、寫到磁碟只要 6 到 7 秒,而歷史的壓縮量 544 MB 裡 476 MB 是證據] [因:只做「不寫到磁碟」省不到時間,要少下載才有用;會讀真專案舊版本的測試只有少數幾支] [不選:只擋大檔(門檻要跟著檔案變大改,而且只省三成多);先補抓證據以外的全部歷史(一次抓也要 41 秒,把省下的吃回去);後盾與準備那兩台也瘦(要查歷史差異與證據大小,缺了要一筆一筆補)] [代價:讀真專案舊版本的測試要跑到時才連網抓,一律走測試共用的取舊版函式、抓不到就紅;在真專案跑健檢或改動統計的測試會多連幾次網;直接掃磁碟的測試看不到沒取出的證據,要連版控清單一起看] [test:t_old_versions_read_through_one_door] [test:t_evslim_ci_shards_fetch]
++  WHY:雲端只有跑全套測試的那些機器不下載審查證據,用取檔工具內建的稀疏清單,不另寫取檔步驟 [出處:2026-12-26 本機量測與雲端紀錄:每台取檔 57 到 100 秒裡 51 到 87 秒在下載、寫到磁碟只要 6 到 7 秒,而歷史的壓縮量 544 MB 裡 476 MB 是證據] [因:只做「不寫到磁碟」省不到時間,要少下載才有用;會讀真專案舊版本的測試只有少數幾支] [不選:只擋大檔(門檻要跟著檔案變大改,而且只省三成多);先補抓證據以外的全部歷史(一次抓也要 41 秒,把省下的吃回去);後盾與準備那兩台也瘦(要查歷史差異與證據大小,缺了要一筆一筆補)] [代價:讀真專案舊版本的測試要自己先連網抓齊,一律走測試共用的取舊版函式、抓不到就紅;直接掃磁碟的測試看不到沒取出的證據,要連版控清單一起看] [test:t_old_versions_read_through_one_door] [test:t_evslim_ci_shards_fetch]
+   PITFALL:在本專案寫測試時把 lumos 單獨複製出去、卻沒指定執行位置,在瘦的工作區或雲端全套機器上會紅,完整的工作區照綠 [出處:2026-12-27 合併請求 432 第一次雲端全套,五支同因] [根因:子程序預設站在真專案根,那裡有證據沒取出:複製出去的那份少了補取模組就被擋,數讀帳次數的會多算補取那兩次] [觸發:測試只複製主程式或部分配套檔,或在行程內數讀檔次數] [不適用:測試就是要驗站在真專案裡的行為;瘦的工作區抓到產品真的少讀證據時要改產品] [修法:執行位置指到測試自己的暫存專案,不改斷言] [test:t_secev_s47_toolchain_incomplete] [test:t_canary_record_reads_ledger_once]
++  WHY:開審查複本那一步只放行本機檔案這一種連線,來源那一側讀資料的程式另外關成什麼都不准連 [出處:2026-12-29 廣測抓到複本開不成,紀錄另存] [因:git 把本機複製也算連線,跟「不准連遠端」一起擋掉就開不成;只放行的話,來源缺內容時會從那一側自己補抓] [不選:整步照使用者的環境跑(等於又能連任何遠端);靠 git 新版自己不補抓(舊版沒有)] [test:t_git_missing_other_files_network]
++  WHY:雲端跑全套的機器在開頭一次補齊測試讀得到的舊版內容(哪幾種寫在流程檔那一步的說明) [出處:2026-12-29 本機照雲端樣式的複本實測] [因:Lumos 不再自己連網補抓([[Systems/hook信任邊界]]),缺了體檢會回沒查成、測試就紅] [不選:全部舊內容都補(本機要 64 秒);逐支測試自己抓(同一批內容抓很多次)] [代價:以後有檢查要讀別種舊內容時,要把那一種加進流程檔那一步;沒加會看到測試紅、訊息是缺物件] [test:t_evslim_ci_shards_fetch]
+ ---
+ # 審查證據補取
+ 
+ 工作樹可以不把 `governance/review-reports/` 放到磁碟(git 的稀疏取出),其餘照舊。`scripts/evidence_sparse.py` 負責看缺了什麼、補回來;主程式 `scripts/lumos` 在執行子指令之前先叫它(EVIDENCE_NEVER_BLOCK 列的安裝類與掛鉤第一步除外)。
+ 
+ - 哪支指令要哪些證據:主程式的 EVIDENCE_NEEDS;不用先補取的在 EVIDENCE_FREE(漂移檢查與 lint 要看沒取出的那份時直接從 git 索引讀;參數指到證據的照樣先補)。兩張表都沒有的指令,在有證據沒取出的工作樹會被擋下。
+ - 新增子指令:登記到其中一張;要讀證據的,另外在 test_evidence_sparse 的比對清單加一列參數與「走到底才會印的字」。
+ - 比對兩版輸出時,主程式每個程序只印一次的提醒會讓先跑的那版多一行,看起來像兩版不同;這種行在比對夾具裡遮掉,不要去改被比的指令。
+ - 主程式新寫一支碰證據路徑的函式:在同一支測試檔的函式名單寫明它靠什麼不會漏;會一路叫到它的指令入口另有一份名單,多一支也會紅。
+ - 測試要拿舊證據當樣本:複製到 test_fixtures 資料夾再讀,不要直接讀證據資料夾;不放進測試分檔的資料夾,那裡的載入守衛只收分檔。
+diff --git a/docs/指令參考.md b/docs/指令參考.md
+index fa1bcc6cb..8431ec5d5 100644
+--- a/docs/指令參考.md
++++ b/docs/指令參考.md
+@@ -172,20 +172,33 @@ lumos security approvals verify             # 驗例外放行的核可紀錄(使
+ 
+ **`guard kill`（驗合約）會執行這個專案自己的測試與設定，只對信任的專案用。** 下面這些也一樣，照的是你自己的環境，Lumos 不替它們擋：
+ 
+ - **跑測試的**：`guard kill`、`guard kill-add`（帶 `--try` 時）、`bound-tests`、`spec-gate`、`choice-kill`、`situation-rule`、`loop fix-check`、`test-quality capture`、`code-loop check`。
+ - **跑建置或告警工具的**：`lint-new`、`lint-check`（帶 `--smoke` 時）、`rule-check`、`pitfalls`（看範圍時）、`evidence-pack`、`loop capture-counts`、`dotnet-sarif`、`xcodebuild-sarif`、`xcodebuild-test`。
+ - **git 會叫起專案掛鉤的**：上面會開隔離工作樹的幾支，還有 `decision-amend`（改之前先從遠端抓資料）。
+ - **推送時**：裝好的掛鉤會自動跑上面的檢查，所以在專案裡推送也算。
+ 
+ 其他指令本來就不該執行專案的程式，所以叫 git 時會關掉專案 git 設定裡已知會執行程式的項目。**還沒全部關完**，`lumos doctor` 結尾會寫目前還差哪些；拿到別人整包給的資料夾，先別在裡面跑 Lumos。
+ 
++### 只下載了部分內容的專案要先補齊
++
++用 `git clone --filter=…` 做出來的專案（部分複製），舊版內容要用到才去遠端拿。Lumos 不會自己去拿，因為遠端設定可以是別人寫的指令。讀不到時它會印「沒查成:[缺物件]」、不回成功，結果也不記下來。
++
++**先確認你信任這個專案、遠端網址是你認得的**，再自己補齊一次（git 2.36 以上；`origin` 換成你的遠端名）：
++
++```bash
++git remote get-url origin
++git fetch --refetch --no-filter origin
++```
++
++git 比 2.36 舊的，重新做一份完整的複製（不要帶 `--filter`）。
++
+ ---
+ 
+ ## 專案開關
+ 
+ 寫在專案的 `.lumos/config.json`。這張表是各開關的彙整，預設與值以這裡為準；有幾個開關的使用情境另寫在 skill 手冊的對應章節。改了記得提交：多數檢查讀的是被推那個提交裡的版本，但 `lint_new`、`stack_questions` 讀工作目錄那份（只改沒提交時，本機照新值、CI 照提交裡的舊值；這次推送本身把 `lint_new.gate` 放寬時，這一次照放寬前的值判），提交時跑的 `note_lint` 也讀工作目錄。沒寫就用下表的預設；寫壞了（讀不成 JSON、值看不懂）會講一句，多半退回預設，`note_lint.gate` 看不懂時改用 on。
+ 
+ | 開關 | 管什麼 | 值 | 沒寫時 |
+ | --- | --- | --- | --- |
+ | `drift_check.gate` | 推送前的舊說法與漂移檢查（`drift check`） | block / warn / off | block |
+ | `drift_check.old_sentence` | 其中「名稱或路徑消失了、筆記還在提」那項 | block / warn / off | 照 `drift_check.gate` |
+diff --git a/governance/anchors/scripts/evidence_sparse.py.json b/governance/anchors/scripts/evidence_sparse.py.json
+index 00e654e43..fdc3d7149 100644
+--- a/governance/anchors/scripts/evidence_sparse.py.json
++++ b/governance/anchors/scripts/evidence_sparse.py.json
+@@ -1,6 +1,6 @@
+ {
+   "file": "scripts/evidence_sparse.py",
+-  "sha256": "0be1e485e11223d92742d29c4d408e847f10055e0f23eca7833fdfe09c496775",
+-  "approved_at": "2026-12-26T15:33:25+08:00",
+-  "note": "取共用 git 資料夾路徑只去一個換行(推送前檢查抓到);代簽,待主人複核"
++  "sha256": "1afc869d502f3d0e20f15ec293bacb24088f8c21e4abcd9c6280119ad8b2da37",
++  "approved_at": "2026-12-29T07:24:36+08:00",
++  "note": "代簽(主人 2026-12-22 無人值守授權簽核權),待複核:讀專案時不再自動連遠端補抓、缺內容講明沒查成;新增兩支測試檔,四支舊測試跟著新入口改替身與名單,五支鉤子與審查證據模組接上同一套"
+ }
+diff --git a/governance/anchors/scripts/hooks/claude/_hookshared.py.json b/governance/anchors/scripts/hooks/claude/_hookshared.py.json
+index 19e0f32cd..5145723cc 100644
+--- a/governance/anchors/scripts/hooks/claude/_hookshared.py.json
++++ b/governance/anchors/scripts/hooks/claude/_hookshared.py.json
+@@ -1,6 +1,6 @@
+ {
+   "file": "scripts/hooks/claude/_hookshared.py",
+-  "sha256": "45bef248ef09d2fc4d2fe0677d23a5f141803320c249d5c2d642a6b07129ee7b",
+-  "approved_at": "2026-12-29T02:30:52+08:00",
+-  "note": "項目 84 第一段:新增入口防護的考題與掃原始碼的守衛,幾支舊測試跟著新行為改攔截方式,斷言沒放鬆;已併入主線。依主人 2026-12-22 無人值守授權(裁量權、簽核權)代簽,待複核"
++  "sha256": "1a54e62f1ddf347ba770e329382eae8c488427652f2c6decbb0c356b4d74af9d",
++  "approved_at": "2026-12-29T07:24:36+08:00",
++  "note": "代簽(主人 2026-12-22 無人值守授權簽核權),待複核:讀專案時不再自動連遠端補抓、缺內容講明沒查成;新增兩支測試檔,四支舊測試跟著新入口改替身與名單,五支鉤子與審查證據模組接上同一套"
+ }
+diff --git a/governance/anchors/scripts/hooks/claude/check-graph-sync.py.json b/governance/anchors/scripts/hooks/claude/check-graph-sync.py.json
+index d2303f441..a3f828f85 100644
+--- a/governance/anchors/scripts/hooks/claude/check-graph-sync.py.json
++++ b/governance/anchors/scripts/hooks/claude/check-graph-sync.py.json
+@@ -1,6 +1,6 @@
+ {
+   "file": "scripts/hooks/claude/check-graph-sync.py",
+-  "sha256": "0c50d2e9d1639f477c991aeba99e45695ef416be05dd96b393ce4fbe868fbf2c",
+-  "approved_at": "2026-12-28T08:10:41+08:00",
+-  "note": "唯讀查詢讀編好的主程式:新增啟動檔與它的測試;六支掛鉤認得新入口並改回原檔(更嚴);共用模組抽出編譯函式。使用者 2026-12-22 授權無人值守可代簽,AI 代簽、待複核"
++  "sha256": "64de74b37c0cb6701a5f2d2e379a0403e49e15e29ba9259a7f733be0f3cb16de",
++  "approved_at": "2026-12-29T07:24:36+08:00",
++  "note": "代簽(主人 2026-12-22 無人值守授權簽核權),待複核:讀專案時不再自動連遠端補抓、缺內容講明沒查成;新增兩支測試檔,四支舊測試跟著新入口改替身與名單,五支鉤子與審查證據模組接上同一套"
+ }
+diff --git a/governance/anchors/scripts/hooks/claude/dispatch-lens-hook.py.json b/governance/anchors/scripts/hooks/claude/dispatch-lens-hook.py.json
+index 45f47cf4f..6c199811d 100644
+--- a/governance/anchors/scripts/hooks/claude/dispatch-lens-hook.py.json
++++ b/governance/anchors/scripts/hooks/claude/dispatch-lens-hook.py.json
+@@ -1,6 +1,6 @@
+ {
+   "file": "scripts/hooks/claude/dispatch-lens-hook.py",
+-  "sha256": "32ed51ecd5b3288b4fdcce40ea986d5958de5f5d64acf2dfa7fcc13303ecea44",
+-  "approved_at": "2026-12-28T08:10:41+08:00",
+-  "note": "唯讀查詢讀編好的主程式:新增啟動檔與它的測試;六支掛鉤認得新入口並改回原檔(更嚴);共用模組抽出編譯函式。使用者 2026-12-22 授權無人值守可代簽,AI 代簽、待複核"
++  "sha256": "999cbcb0a06d5b79debcd763be547c0159fe57eaa4e34c70ed243e2c68ada8b5",
++  "approved_at": "2026-12-29T07:24:36+08:00",
++  "note": "代簽(主人 2026-12-22 無人值守授權簽核權),待複核:讀專案時不再自動連遠端補抓、缺內容講明沒查成;新增兩支測試檔,四支舊測試跟著新入口改替身與名單,五支鉤子與審查證據模組接上同一套"
+ }
+diff --git a/governance/anchors/scripts/hooks/claude/impact-hook.py.json b/governance/anchors/scripts/hooks/claude/impact-hook.py.json
+index d7fdb76b1..790d2469d 100644
+--- a/governance/anchors/scripts/hooks/claude/impact-hook.py.json
++++ b/governance/anchors/scripts/hooks/claude/impact-hook.py.json
+@@ -1,6 +1,6 @@
+ {
+   "file": "scripts/hooks/claude/impact-hook.py",
+-  "sha256": "7065530da99395f1e8c8efa90b26eacf0bb5aed0bd8698530284b220a0597861",
+-  "approved_at": "2026-12-28T08:10:41+08:00",
+-  "note": "唯讀查詢讀編好的主程式:新增啟動檔與它的測試;六支掛鉤認得新入口並改回原檔(更嚴);共用模組抽出編譯函式。使用者 2026-12-22 授權無人值守可代簽,AI 代簽、待複核"
++  "sha256": "f830eb1b1daab65e37e566627dfdecb86cd3265b9b388f3bc8cb44fc94b752e3",
++  "approved_at": "2026-12-29T07:24:36+08:00",
++  "note": "代簽(主人 2026-12-22 無人值守授權簽核權),待複核:讀專案時不再自動連遠端補抓、缺內容講明沒查成;新增兩支測試檔,四支舊測試跟著新入口改替身與名單,五支鉤子與審查證據模組接上同一套"
+ }
+diff --git a/governance/anchors/scripts/hooks/claude/lumos-entry-hook.py.json b/governance/anchors/scripts/hooks/claude/lumos-entry-hook.py.json
+index 9a6c82e17..8f1fab694 100644
+--- a/governance/anchors/scripts/hooks/claude/lumos-entry-hook.py.json
++++ b/governance/anchors/scripts/hooks/claude/lumos-entry-hook.py.json
+@@ -1,6 +1,6 @@
+ {
+   "file": "scripts/hooks/claude/lumos-entry-hook.py",
+-  "sha256": "b2f959cdf9ab6a0892bd418bfeed494a266af9947e1af13ba746253cc82654ce",
+-  "approved_at": "2026-12-28T08:10:41+08:00",
+-  "note": "唯讀查詢讀編好的主程式:新增啟動檔與它的測試;六支掛鉤認得新入口並改回原檔(更嚴);共用模組抽出編譯函式。使用者 2026-12-22 授權無人值守可代簽,AI 代簽、待複核"
++  "sha256": "6e0c57df3f944d2d2e58338dd9853a157c0217ce9d0c79fc3be8cfdc1fd72de2",
++  "approved_at": "2026-12-29T07:24:36+08:00",
++  "note": "代簽(主人 2026-12-22 無人值守授權簽核權),待複核:讀專案時不再自動連遠端補抓、缺內容講明沒查成;新增兩支測試檔,四支舊測試跟著新入口改替身與名單,五支鉤子與審查證據模組接上同一套"
+ }
+diff --git a/governance/anchors/scripts/hooks/claude/stop-lint-hook.py.json b/governance/anchors/scripts/hooks/claude/stop-lint-hook.py.json
+index eba17684c..ca0120961 100644
+--- a/governance/anchors/scripts/hooks/claude/stop-lint-hook.py.json
++++ b/governance/anchors/scripts/hooks/claude/stop-lint-hook.py.json
+@@ -1,6 +1,6 @@
+ {
+   "file": "scripts/hooks/claude/stop-lint-hook.py",
+-  "sha256": "66cfc3e8efa7f2cfac13c2b02a157d1d9d21fc613f251af4318e108c715cab69",
+-  "approved_at": "2026-12-28T08:10:41+08:00",
+-  "note": "唯讀查詢讀編好的主程式:新增啟動檔與它的測試;六支掛鉤認得新入口並改回原檔(更嚴);共用模組抽出編譯函式。使用者 2026-12-22 授權無人值守可代簽,AI 代簽、待複核"
++  "sha256": "8befcc0da930e6880f4f03250465e94bc90bd078c129be7911cbe90b5a3d6034",
++  "approved_at": "2026-12-29T07:24:36+08:00",
++  "note": "代簽(主人 2026-12-22 無人值守授權簽核權),待複核:讀專案時不再自動連遠端補抓、缺內容講明沒查成;新增兩支測試檔,四支舊測試跟著新入口改替身與名單,五支鉤子與審查證據模組接上同一套"
+ }
+diff --git a/governance/anchors/scripts/lumos_tests/test_127_contract_diff.py.json b/governance/anchors/scripts/lumos_tests/test_127_contract_diff.py.json
+index 2faf4ee6a..5057f6f44 100644
+--- a/governance/anchors/scripts/lumos_tests/test_127_contract_diff.py.json
++++ b/governance/anchors/scripts/lumos_tests/test_127_contract_diff.py.json
+@@ -1,6 +1,6 @@
+ {
+   "file": "scripts/lumos_tests/test_127_contract_diff.py",
+-  "sha256": "c7e536bc010ee0b914914462058540f6f19c63fc7cfc6a7216af9bdf5c908d01",
+-  "approved_at": "2026-12-26T16:55:36+08:00",
+-  "note": "工作者代簽,待主人複核;授權=使用者 2026-12-22 無人值守含簽核權。新增 test_new_project 分檔;C# 分析器 5 個案例與總表逐字比對照新說法改(協調者第五、六次改裁核可);其餘分檔的改動見計劃的推翻表與收貨紀錄"
++  "sha256": "bf2878552c8afa59fbb815e884c5e8f6307f76bd260ede4674026926d0fc3094",
++  "approved_at": "2026-12-29T07:24:36+08:00",
++  "note": "代簽(主人 2026-12-22 無人值守授權簽核權),待複核:讀專案時不再自動連遠端補抓、缺內容講明沒查成;新增兩支測試檔,四支舊測試跟著新入口改替身與名單,五支鉤子與審查證據模組接上同一套"
+ }
+diff --git a/governance/anchors/scripts/lumos_tests/test_141_fix_recheck.py.json b/governance/anchors/scripts/lumos_tests/test_141_fix_recheck.py.json
+index 28ebd4746..f7fbfb785 100644
+--- a/governance/anchors/scripts/lumos_tests/test_141_fix_recheck.py.json
++++ b/governance/anchors/scripts/lumos_tests/test_141_fix_recheck.py.json
+@@ -1,6 +1,6 @@
+ {
+   "file": "scripts/lumos_tests/test_141_fix_recheck.py",
+-  "sha256": "31df664dae133a4b3438f876aa1f031a4835f244fdac92833466797e0ca96b7c",
+-  "approved_at": "2026-12-25T08:07:01+08:00",
+-  "note": "主人 2026-12-22 授權代簽(待複核):測試總檔用程式機械搬移成分檔,逐單位比對內容相同"
++  "sha256": "61cc9653216618acfcff6286a04ab775ec39f933003c58e6fab26c54c9b33a39",
++  "approved_at": "2026-12-29T07:24:36+08:00",
++  "note": "代簽(主人 2026-12-22 無人值守授權簽核權),待複核:讀專案時不再自動連遠端補抓、缺內容講明沒查成;新增兩支測試檔,四支舊測試跟著新入口改替身與名單,五支鉤子與審查證據模組接上同一套"
+ }
+diff --git a/governance/anchors/scripts/lumos_tests/test_commit_batch.py.json b/governance/anchors/scripts/lumos_tests/test_commit_batch.py.json
+index e02a666f8..ecc9bd936 100644
+--- a/governance/anchors/scripts/lumos_tests/test_commit_batch.py.json
++++ b/governance/anchors/scripts/lumos_tests/test_commit_batch.py.json
+@@ -1,6 +1,6 @@
+ {
+   "file": "scripts/lumos_tests/test_commit_batch.py",
+-  "sha256": "5a226feac0a28bfbdd9a7ee19d393bd0db7ae489241f00e7e937fa8b3c5b4dc0",
+-  "approved_at": "2026-12-28T02:28:44+08:00",
+-  "note": "無人值守代簽、待主人複核:代碼審第二輪折入——子程序結束訊號那格改量子指令的離開碼(比原本嚴),改壞錨點跟著程式換字;沒有放寬判準"
++  "sha256": "c42ef9d25750a70d30b9e9d54abd6dd73da3593a0d5d61e8ae6d3f77a8786139",
++  "approved_at": "2026-12-29T07:24:36+08:00",
++  "note": "代簽(主人 2026-12-22 無人值守授權簽核權),待複核:讀專案時不再自動連遠端補抓、缺內容講明沒查成;新增兩支測試檔,四支舊測試跟著新入口改替身與名單,五支鉤子與審查證據模組接上同一套"
+ }
+diff --git a/governance/anchors/scripts/lumos_tests/test_git_config_names.py.json b/governance/anchors/scripts/lumos_tests/test_git_config_names.py.json
+new file mode 100644
+index 000000000..bf09cf596
+--- /dev/null
++++ b/governance/anchors/scripts/lumos_tests/test_git_config_names.py.json
+@@ -0,0 +1,6 @@
++{
++  "file": "scripts/lumos_tests/test_git_config_names.py",
++  "sha256": "57f115a07a27c67014b9a27ab1ac16bab1e3816a848546323e42c51aa511f348",
++  "approved_at": "2026-12-29T07:24:36+08:00",
++  "note": "代簽(主人 2026-12-22 無人值守授權簽核權),待複核:讀專案時不再自動連遠端補抓、缺內容講明沒查成;新增兩支測試檔,四支舊測試跟著新入口改替身與名單,五支鉤子與審查證據模組接上同一套"
++}
+diff --git a/governance/anchors/scripts/lumos_tests/test_git_entry_env.py.json b/governance/anchors/scripts/lumos_tests/test_git_entry_env.py.json
+index ca88d7253..25b98cae0 100644
+--- a/governance/anchors/scripts/lumos_tests/test_git_entry_env.py.json
++++ b/governance/anchors/scripts/lumos_tests/test_git_entry_env.py.json
+@@ -1,6 +1,6 @@
+ {
+   "file": "scripts/lumos_tests/test_git_entry_env.py",
+-  "sha256": "c06e690e4f2fa960f8f89d3f341bf6bf24332b5086c8fe3e655cafb24cfb8851",
+-  "approved_at": "2026-12-29T03:35:17+08:00",
+-  "note": "項目 84 第一段:第 5 輪審查後把掃原始碼的守衛再收緊(變數、整串參數、放行的物件都要列名,鉤子照執行順序看),只多擋、斷言沒放鬆。依主人 2026-12-22 無人值守授權(裁量權、簽核權)代簽,待複核"
++  "sha256": "5262a775b650344b9ba4f5cc1bd70dbcd14119934239206d50469204c5352a64",
++  "approved_at": "2026-12-29T07:24:36+08:00",
++  "note": "代簽(主人 2026-12-22 無人值守授權簽核權),待複核:讀專案時不再自動連遠端補抓、缺內容講明沒查成;新增兩支測試檔,四支舊測試跟著新入口改替身與名單,五支鉤子與審查證據模組接上同一套"
+ }
+diff --git a/governance/anchors/scripts/lumos_tests/test_git_missing_objects.py.json b/governance/anchors/scripts/lumos_tests/test_git_missing_objects.py.json
+new file mode 100644
+index 000000000..2c1dc47b7
+--- /dev/null
++++ b/governance/anchors/scripts/lumos_tests/test_git_missing_objects.py.json
+@@ -0,0 +1,6 @@
++{
++  "file": "scripts/lumos_tests/test_git_missing_objects.py",
++  "sha256": "4ce3ef25b606baefe62cc64d4355cf455462924bda20ee2066303701ad5d0ffe",
++  "approved_at": "2026-12-29T07:24:36+08:00",
++  "note": "代簽(主人 2026-12-22 無人值守授權簽核權),待複核:讀專案時不再自動連遠端補抓、缺內容講明沒查成;新增兩支測試檔,四支舊測試跟著新入口改替身與名單,五支鉤子與審查證據模組接上同一套"
++}
+diff --git a/governance/anchors/scripts/test_lumos.py.json b/governance/anchors/scripts/test_lumos.py.json
+index 3c8ab8f2a..c6648ffb6 100644
+--- a/governance/anchors/scripts/test_lumos.py.json
++++ b/governance/anchors/scripts/test_lumos.py.json
+@@ -1,6 +1,6 @@
+ {
+   "file": "scripts/test_lumos.py",
+-  "sha256": "77c220016b49408547a176aad39813eba6b9f00eae4fcedb2d98dadb5b8eef3e",
+-  "approved_at": "2026-12-29T03:50:08+08:00",
+-  "note": "項目 84 第一段接上主線:測試總檔與分檔兩邊的改動自動合併,本分支改動內容不變,斷言沒放鬆。依主人 2026-12-22 無人值守授權(裁量權、簽核權)代簽,待複核"
++  "sha256": "3da1a1b96432d3aef6d1c873d2a337ef2039c775ad45d555e3e8523feba0bbdd",
++  "approved_at": "2026-12-29T07:24:36+08:00",
++  "note": "代簽(主人 2026-12-22 無人值守授權簽核權),待複核:讀專案時不再自動連遠端補抓、缺內容講明沒查成;新增兩支測試檔,四支舊測試跟著新入口改替身與名單,五支鉤子與審查證據模組接上同一套"
+ }
+diff --git a/scripts/evidence_sparse.py b/scripts/evidence_sparse.py
+index aa34efbdd..140d8cda3 100644
+--- a/scripts/evidence_sparse.py
++++ b/scripts/evidence_sparse.py
+@@ -435,21 +435,23 @@ class Tree:
+         if _failed(r):
+             raise Unavailable(f"沒有開複本:找不到提交 {_show(at)}。" + _git_said(r))
+         sha = r.stdout.decode().strip()
+         slim = bool(self._out("ls-tree", "--name-only", sha, "--", MODULE))
+ 
+         def step(root, *args, **kw):
+             r = self._git(root, *args, timeout=None, **kw)
+             if _failed(r):
+                 raise Unavailable("複本沒開完" + (f",半套留在 {dest},看過再自己刪。" if os.path.lexists(dest) else "。") + _git_said(r))
+         # 不套使用者的 git 範本:裡面的捷徑(檔或整個資料夾)會讓後面寫的東西落到複本外面。資料夾由我們新建,已經有了就是範本還是套進來,停下
+-        step(self.root, "clone", "-q", "--shared", "--no-checkout", "--template=", "--", str(self.root), str(dest))
++        # 主程式不准 git 連任何遠端;本機複製也算一種(file),只在這一步放行。來源那一側是 git 另開的程式,再關一次:它碰到來源缺的內容會自己去補抓
++        step(self.root, "clone", "-q", "--shared", "--no-checkout", "--template=", "--upload-pack=GIT_ALLOW_PROTOCOL= git-upload-pack",
++             "--", str(self.root), str(dest), env={"GIT_ALLOW_PROTOCOL": "file"})
+         try:
+             hooks = dest / ".git" / "hooks"
+             hooks.mkdir()
+             (hooks / hook.name).write_bytes(hook.read_bytes())
+             (hooks / hook.name).chmod(0o755)
+         except OSError as e:
+             raise Unavailable(f"複本沒開完,半套留在 {dest},看過再自己刪:{e}") from None
+         step(dest, "config", "core.hooksPath", str(hooks))      # 明確指到複本自己的:使用者全域可能另設了掛鉤路徑
+         if slim:                                                # 取檔之前先設好規則,證據從頭就不寫到磁碟
+             step(dest, "sparse-checkout", "set", "--no-cone", "--stdin", data=("\n".join(SLIM_RULES) + "\n").encode())
+diff --git a/scripts/hooks/claude/_hookshared.py b/scripts/hooks/claude/_hookshared.py
+index 8ed493dee..48ae62912 100644
+--- a/scripts/hooks/claude/_hookshared.py
++++ b/scripts/hooks/claude/_hookshared.py
+@@ -200,10 +200,11 @@ def _harden_git_env() -> None:
+     用環境變數而不是逐個呼叫點加參數:版本控制會把它當成命令列上的 -c 參數,
+     ★子行程一律繼承★,所以主程式內部的呼叫也涵蓋得到(實測驗過)。
+     同名鍵已存在時採後值優先,所以附加在尾端是安全的(r2 資安複審實測驗過)。
+     ★跟主程式入口相同的只有 git 設定項★:入口另外處理的替身、嫁接歷史與差異環境變數這裡不管,鉤子不靠它們做判定。"""
+     # 多的三項:看差異不順手改寫索引(配 GIT_OPTIONAL_LOCKS)、子模組差異固定用簡短寫法、合併提交固定逐個上一版比(git 的預設值)
+     want = " ".join("'%s'" % kv for kv in (*(k + "=" for k in _GIT_UNSAFE_CONFIG), "diff.autoRefreshIndex=", "diff.submodule=short", "log.diffMerges=separate"))
+     cur = os.environ.get("GIT_CONFIG_PARAMETERS", "")
+     os.environ["GIT_CONFIG_PARAMETERS"] = (cur + " " + want).strip()
+     os.environ["GIT_OPTIONAL_LOCKS"] = "0"
+     os.environ["GIT_PAGER"] = "cat"
++    os.environ["GIT_ALLOW_PROTOCOL"] = ""     # 讀本機沒有的物件時 git 會自己連遠端補抓=執行對方寫在設定裡的指令;鉤子一律不准連(要連的自己還原環境)
+diff --git a/scripts/hooks/claude/check-graph-sync.py b/scripts/hooks/claude/check-graph-sync.py
+index e9ac2b6bd..dbd036572 100755
+--- a/scripts/hooks/claude/check-graph-sync.py
++++ b/scripts/hooks/claude/check-graph-sync.py
+@@ -506,28 +506,47 @@ def _git_status_entries(project_root: Path, top: Path | None = None):
+     except Exception:
+         return None
+     if ents is None:
+         return None
+     if top is None:
+         top = _repo_top(project_root)
+     return [(x + y, p) for x, y, p, o in ents
+             if p and (_rel_in_project(p, project_root, top) or (o and _rel_in_project(o, project_root, top)))]
+ 
+ 
++_MISSING_SAID: list[bool] = []
++
++
++def _say_if_missing(project_root: Path, obj: str) -> None:
++    """git 答得出 obj 的編號、內容卻讀不到=這個專案是部分複製、那份內容本機沒有(鉤子不准 git 連遠端補)→ 講一次沒查成。只提醒,不擋收工。"""
++    if _git(project_root, "rev-parse", "--verify", "-q", obj).returncode != 0 or _git(project_root, "cat-file", "-e", obj).returncode == 0:
++        return
++    _say_missing()
++
++
++def _say_missing() -> None:
++    if _MISSING_SAID:
++        return
++    _MISSING_SAID.append(True)
++    print("提醒:這次沒查成收工檢查的一部分:這個專案是部分複製,要讀的上一版內容本機沒有,可能少點名幾支檔。在專案根跑 lumos impact --diff HEAD 看補法。", file=sys.stderr)
++
++
+ def _head_shebang(project_root: Path, relpath: str) -> bool:
+     """這支檔在上一次提交裡,首行是不是 `#!`。
+ 
+     ★給已經被刪掉的檔用★:`_shebang_script` 第一步就問「這個檔存在嗎」,
+     檔案刪掉之後永遠回 False——而本 repo 主程式正是沒有副檔名、只能靠首行認出來的檔
+     (設計審三席獨立報同一條)。所以刪除的檔改讀它在上次提交裡的內容。"""
+     try:
+         r = _git(project_root, "show", "HEAD:" + relpath, text=False)
++        if r.returncode != 0:
++            _say_if_missing(project_root, "HEAD:" + relpath)
+         return r.returncode == 0 and r.stdout[:2] == b"#!"
+     except Exception:
+         return False
+ 
+ 
+ def _entry_is_deleted(code: str) -> bool:
+     return "D" in code
+ 
+ 
+ def _repo_top(project_root: Path) -> Path:
+@@ -933,20 +952,22 @@ def _impact_missing(src_files, all_paths, project_root, graph_root, cap=8):
+     rc 協定同它:rc≠0 視為沒資料,fail-open 回 []。"""
+     import json as _json
+     # ★2026-09-06 改★:原本 which 找不到就退回 `project_root/scripts/lumos`
+     # ——那是**被打開那個資料夾自己的碼**。改成只用可信來源,找不到就跳過。
+     lumos = _trusted_lumos()
+     if lumos is None:
+         return []
+     try:
+         r = subprocess.run([sys.executable, lumos, "impact", "--diff", "HEAD", "--sync-check", "--worktree-nofilter", "--json", "--repo", str(project_root)],
+                            capture_output=True, text=True, timeout=_inner_budget(default=30))
++        if r.returncode != 0 and any(ln.startswith("沒查成:[缺物件]") for ln in (r.stderr or "").splitlines()):      # 主程式的 _GIT_MISSING_MARK
++            _say_missing()
+         if r.returncode != 0 or not r.stdout.strip():
+             return []
+         d = _json.loads(r.stdout.strip().splitlines()[-1])
+     except Exception:
+         return []
+     miss = [m for m in (d.get("sync") or {}).get("missing", []) if m.get("pinned")]
+     miss.sort(key=lambda m: -m.get("score", 0))
+     return [m["node"] for m in miss[:cap]]
+ 
+ # ── Codex 收工擋停一次(Projects/Codex行為精修_計劃 d1,2026-09-05)──
+@@ -1045,20 +1066,21 @@ def main() -> int:
+     file_paths, bash_commands = collect_turn_actions(Path(transcript_path_str))
+     # #6: 補上 Bash rm/mv/cp/git mv/git rm 影響的檔案
+     file_paths = file_paths + extract_bash_file_paths(bash_commands, project_root)
+     if not file_paths and not bash_commands:
+         return 0
+ 
+     # 閘門 2:清單問版本控制,不再靠列舉工具名(單源 Projects/收工點名問版本控制_計劃)
+     top = _repo_top(project_root)      # 狀態表的路徑從 repo 根算起,接在 repo 根上(代碼審 r5)
+     entries = _git_status_entries(project_root, top)   # 只含專案底下的條目(代碼審 r6)
+     if entries is None:
++        _say_if_missing(project_root, "HEAD^{tree}")
+         return 0                       # 算不出來就靜默放行:擋住收工的代價遠大於漏一次提醒
+     code_entries = [(c, r) for c, r in entries if _entry_is_code(c, r, project_root, top)]
+     if not code_entries:
+         return 0
+     src_files = [str(top / r) for _, r in code_entries]
+     deleted_rel = {r for c, r in code_entries if _entry_is_deleted(c)}
+ 
+     # 閘門 3:判準同樣改問版本控制——原本它跟閘門 2 共用「認名字」那套,
+     # 用 shell 改筆記時會誤判「筆記沒動」,同一種少報換個位置活下來(設計審正確性席 blocker)
+     graph_touched = any(is_graph_file(str(top / r), graph_root) for _, r in entries)
+diff --git a/scripts/hooks/claude/dispatch-lens-hook.py b/scripts/hooks/claude/dispatch-lens-hook.py
+index f34354ea8..eb70dd9df 100755
+--- a/scripts/hooks/claude/dispatch-lens-hook.py
++++ b/scripts/hooks/claude/dispatch-lens-hook.py
+@@ -32,23 +32,26 @@ MARKER_RE = re.compile(r"^LUMOS-IMPACT:\s*(\S+)\s*$")
+ SPEC_RE = re.compile(r"^LUMOS-SPEC:\s*(\S+)\s*$")   # 設計審用:給計劃筆記路徑(2026-09-05 第二輪審視 d2)
+ # 代碼審角色鏡頭(Projects/代碼審前後端角色鏡頭_計劃):派工詞同時有這行才叫 lumos 附角色卡——
+ # 只有正確性席的範本放這行,架構對齊席、資安席不放(不然每席都拿同一份題,差異化被稀釋)。
+ ROLE_RE = re.compile(r"^LUMOS-ROLE-CARDS:\s*on\s*$")
+ # 目標架構(Projects/架構對齊可宣告目標架構_計劃):只有架構對齊席的範本放這行;代碼審與設計審都認。
+ ARCH_RE = re.compile(r"^LUMOS-ARCH-TARGET:\s*on\s*$")
+ # 證據包(Projects/證據包產生與派工注入_計劃):值取到行尾、去頭尾空白(路徑可含空白),原樣交給 lumos 判形狀
+ EVIDENCE_RE = re.compile(r"^LUMOS-EVIDENCE:(.*)$")
+ EVIDENCE_FLAG = "--evidence="
+ EVIDENCE_BLOCKED = "擋下:[證據補取]"      # lumos 補不到審查證據時那行的固定開頭(主程式的 _EVIDENCE_BLOCK)
++MISSING_OBJECTS = "沒查成:[缺物件]"      # 要讀的舊版內容本機沒有、lumos 沒查成時那行的固定開頭(主程式的 _GIT_MISSING_MARK)
+ EVIDENCE_LOST_NOTE = "[證據包] 證據包沒附上:它沒取出到工作目錄,也補不回來。照派工詞審查即可。"
+ LENS_BLOCKED_NOTE = ("LUMOS-LENS:這次沒附固定席節點與角色卡(工作目錄的審查證據補不回來,lumos 擋下了所有指令)。照派工詞審查即可。"
+                      "編排者:在專案根跑一次 lumos doctor 看原因,排除後再派。")
++MISSING_NOTE = ("LUMOS-LENS:這次沒附固定席節點與角色卡(沒查成:這個專案是部分複製,要讀的舊版內容本機沒有,lumos 不會自己連遠端補)。照派工詞審查即可。"
++                "編排者:在專案根跑一次 lumos dispatch-lens <範圍> 看補法,補齊後再派。")
+ # ★2026-09-07 改寫(全 repo 審視 #14)★:舊文字教人「派工前先手跑一次暖快取」——
+ # 那件事現在機器自己做了(超時不再殺子行程,它會繼續算完寫進快取)。
+ # ★刻意不寫「下一席大概率就有」★:那是機率宣稱,而這個專案的規矩是機率宣稱要附
+ # 回頭看的條件、要有量測。目前沒有量過「超時後下一席命中率」,所以只講機制事實
+ # (那支還在背景算),不講機率。
+ # REVISIT:2026-12-07 量一次「超時之後、同範圍下一席的快取命中率」;
+ #   命中率低就表示放手不殺沒買到東西,那時該改回殺掉或另找解法
+ # 讀這句的是審查席(子代理),不是編排者:快取怎麼運作、怎麼自己重算留在註解與治理帳,
+ # 不寫進派工詞——寫了審查席會當成要照做的指令去補算。
+ # ★帶值的說明行拆成兩半★(代碼審 code-派工鏡頭可指定目標repo r6 通才2):帶派工詞作者寫的計劃值或範圍值那一句(*_NOTE)放注入框裡,
+@@ -390,30 +393,35 @@ def _spec_fail_note(r, spec, repo) -> str:
+     if not isinstance(code, str) or not isinstance(src, str) or src not in ("commit", "worktree") or code not in LENS_FAIL_REASONS:
+         return ""
+     kind = "error" if code == "not_git" or (src == "worktree" and code == "no_knowledge") else "ok"
+     _debug(f"lumos dispatch-lens rc={r.returncode}、計劃讀不到({src} {code}),附說明行")
+     _mark_event(kind, f"spec_{src} {code}")   # 只在失敗時記(成功不記事件:Projects/派工鏡頭注入_計劃「不擋不驗不記不量」)
+     hint = SPEC_FREEZE_HINT if src == "worktree" and code in ("spec_missing", "spec_outside_repo") else ""
+     return _framed_note(SPEC_FAIL_NOTE.format(what=_spec_what(spec), repo=_spec_name_show(repo), why=LENS_FAIL_REASONS[code]),
+                         SPEC_FAIL_TAIL.format(hint=hint))
+ 
+ 
+-def _evidence_blocked(r) -> bool:
+-    return r is not None and r.returncode == 2 and any(ln.startswith(EVIDENCE_BLOCKED) for ln in (r.stderr or "").splitlines())
++def _evidence_blocked(r, mark=(EVIDENCE_BLOCKED, MISSING_OBJECTS)) -> bool:
++    """lumos 缺東西而沒查成:審查證據補不回來,或要讀的舊版內容本機沒有。mark 給一個開頭就只認那一種。"""
++    return r is not None and r.returncode == 2 and any(ln.startswith(mark) for ln in (r.stderr or "").splitlines())
++
++
++def _blocked_note(r) -> str:
++    return MISSING_NOTE if _evidence_blocked(r, MISSING_OBJECTS) else LENS_BLOCKED_NOTE
+ 
+ 
+ def _fail_note(r, rng, repo, spec=None) -> str:
+     """範圍算不出來(lumos 印了認得的 lens_fail)→ 回一行固定說明並記一筆掛鉤事件;設計審讀不到計劃走計劃版(_spec_fail_note);
+     其他情況回空字串。"""
+     if _evidence_blocked(r):
+-        _mark_event("error", "lumos dispatch-lens 補不到審查證據而擋下,附了說明行")
+-        return LENS_BLOCKED_NOTE
++        _mark_event("error", "lumos dispatch-lens 補不到審查證據或舊版內容而擋下,附了說明行")
++        return _blocked_note(r)
+     if not rng:
+         return _spec_fail_note(r, spec, repo) if spec else ""
+     why = _lens_fail_why(r)
+     if not why:
+         return ""
+     _debug(f"lumos dispatch-lens rc={r.returncode}、範圍算不出來,附說明行")
+     _mark_event("error", "lumos dispatch-lens 範圍算不出來,附了說明行")   # 同超時那條:吞掉失敗的地方自己記一筆,不然會被記成成功跑完
+     return _framed_note(FAIL_NOTE.format(what=_range_what(rng), repo=_spec_name_show(repo), why=why), FAIL_TAIL)
+ 
+ 
+@@ -535,22 +543,22 @@ def _claim_codex_seat(payload: dict) -> int:
+                            capture_output=True, text=True, timeout=_lens_timeout())
+     except (subprocess.TimeoutExpired, OSError):
+         r = None
+     if r is None or r.returncode == 5:
+         # 架構 r1 C:與 Claude 分支同語意——超時不再靜默,經 additionalContext 給一行固定說明
+         print(json.dumps({"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": _frame_injected(CLAIM_TIMEOUT_NOTE)}}, ensure_ascii=False))
+         _debug("lumos dispatch-lens --claim 超時,已附超時說明(這條路沒有背景暖快取)")
+         return 0
+ 
+     if _evidence_blocked(r):
+-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": _frame_injected(LENS_BLOCKED_NOTE)}}, ensure_ascii=False))
+-        _mark_event("error", "lumos dispatch-lens --claim 補不到審查證據而擋下,附了說明")
++        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": _frame_injected(_blocked_note(r))}}, ensure_ascii=False))
++        _mark_event("error", "lumos dispatch-lens --claim 補不到審查證據或舊版內容而擋下,附了說明")
+         return 0
+     if r.returncode != 0:
+         _debug(f"lumos dispatch-lens --claim rc={r.returncode}:{r.stderr.strip()[:200]},放行")
+         return 0
+     try:
+         data = json.loads(r.stdout.strip().splitlines()[-1])
+     except (ValueError, IndexError):
+         _debug("--claim 回傳讀不懂,放行")
+         return 0
+     text = data.get("text") if isinstance(data, dict) else None
+diff --git a/scripts/hooks/claude/impact-hook.py b/scripts/hooks/claude/impact-hook.py
+index 5acadb624..ec1d5cce8 100755
+--- a/scripts/hooks/claude/impact-hook.py
++++ b/scripts/hooks/claude/impact-hook.py
+@@ -816,21 +816,23 @@ def _sibling_worktree_root(file_path: str, repo: str) -> str | None:
+     except (OSError, subprocess.SubprocessError, ValueError):
+         return None
+     return str(root) if mine is not None and mine == theirs else None
+ 
+ 
+ # ── ★沒跑成要出聲★(Projects/改檔前推播失敗出聲_計劃)──────────────────────────
+ # 原本六條失敗路徑都靜默放行:AI 分不出「這支檔沒有相關筆記」和「推播壞了」,
+ # hook 事件帳也把它們記成 ok(吞掉失敗後照樣正常結束)。形狀照抄派工鏡頭 hook:
+ # 固定字彙原因、不轉 lumos 的錯誤原文;帶原因那句進注入框,工具寫死的指示放框外。
+ # ★只在圖譜專案裡講★:hook 全域安裝,沒圖譜的 repo 每次改檔都會跑,那裡「找不到圖譜」是常態。
++MISSING_OBJECTS = "沒查成:[缺物件]"      # 要讀的舊版內容本機沒有、lumos 沒查成時那行的固定開頭(主程式的 _GIT_MISSING_MARK)
+ IMPACT_FAIL_REASONS = {
++    "missing": "沒查成:這個專案是部分複製,要讀的舊版內容本機沒有;在專案根跑同一個查詢看補法",
+     "no_lumos": "找不到可用的 lumos(沒裝,或執行檔權限不安全被拒用)",
+     "timeout": "查詢逾時",
+     "spawn": "lumos 啟動失敗",
+     "rc": "lumos 查詢出錯(結束碼 {rc})",
+     "bad_output": "lumos 的輸出讀不懂",
+     "no_vault": "lumos 說找不到圖譜,但這個專案底下有圖譜目錄",
+ }
+ FAIL_NOTE = "LUMOS-IMPACT:改檔前的筆記推播這次沒跑成({why});沒看到推播不代表沒有相關筆記。"
+ FAIL_TAIL = "要查就自己跑 lumos impact --file <檔>。這個會談之後同一個原因不再重複提醒。"
+ 
+@@ -1014,20 +1016,23 @@ def _run_impact(cmd: list, stdin_payload: str, timeout: float, repo: str, fails:
+         return None  # fail-open
+     rc = result.returncode
+     if rc == 3:
+         # vault 找不到 → 印一行 debug,不注入,放行
+         print(
+             f"[impact-hook] vault 未找到 (rc=3)。非圖譜專案或 --repo={repo} 路徑下無 docs/*-knowledge/。",
+             file=sys.stderr,
+         )
+         fails.append(("no_vault", None))   # 非圖譜專案的 rc3 是常態,main 會因為沒有圖譜目錄而不講
+         return None
++    if rc != 0 and any(ln.startswith(MISSING_OBJECTS) for ln in (result.stderr or "").splitlines()):
++        fails.append(("missing", rc))
++        return None
+     if rc != 0:
+         fails.append(("rc", rc))   # 其他非 0 → fail-open;只帶整數,不轉錯誤原文
+         return None
+     # rc == 0: ranked schema {file, results, meta}
+     try:
+         return json.loads(result.stdout.strip().splitlines()[-1])
+     except (json.JSONDecodeError, ValueError, IndexError):
+         fails.append(("bad_output", None))
+         return None
+ 
+diff --git a/scripts/hooks/claude/lumos-entry-hook.py b/scripts/hooks/claude/lumos-entry-hook.py
+index 6745efe34..61693706b 100755
+--- a/scripts/hooks/claude/lumos-entry-hook.py
++++ b/scripts/hooks/claude/lumos-entry-hook.py
+@@ -269,20 +269,22 @@ def _enforcement_line(root):
+     try:
+         cli = _trusted_lumos()
+         if not cli:
+             return None                            # 找不到可信的 CLI → 跳過,不執行對方的碼
+         # ★timeout 必須遠小於外層 hook 天花板★:這支 SessionStart hook 被 Claude Code 掛 10s
+         # (merge-claude-settings.py 寫死);內部若 ≥10s、enforcement 一卡住,外層會 SIGKILL 整支 hook,
+         # 連核心的進場提醒都被吃掉(SIGKILL 繞過 try/except)。設 3s:正常 0.2s 的 15 倍餘裕,
+         # 卡住就快速放棄回 None、核心訊息照印(code-enf-autohook r1 審)。
+         r = subprocess.run([sys.executable, cli, "enforcement", "--json"],
+                            capture_output=True, text=True, timeout=_inner_budget(default=10), cwd=str(root))
++        if r.returncode != 0 and any(ln.startswith("沒查成:[缺物件]") for ln in (r.stderr or "").splitlines()):      # 主程式的 _GIT_MISSING_MARK
++            return "⚠ 防護有沒有生效這次沒查成:這個專案是部分複製,要讀的舊版內容本機沒有。在專案根跑 lumos enforcement 看補法。"
+         if r.returncode != 0 or not r.stdout.strip():
+             return None
+         rows = json.loads(r.stdout).get("rows", [])
+         return _enforcement_alert(rows)
+     except Exception:
+         return None
+ 
+ 
+ _E2E_RECORD_SCAN_MAX = 500              # 同 scripts/lumos 的 E2E_RECORD_SCAN_MAX(複本;t_android_e2e_ai_count_copies_agree 盯兩邊一樣)
+ _E2E_RECORD_FILE_MAX = 2 * 1024 * 1024  # 同 E2E_RECORD_FILE_MAX
+diff --git a/scripts/hooks/claude/stop-lint-hook.py b/scripts/hooks/claude/stop-lint-hook.py
+index c370af8f7..9124ab3fa 100644
+--- a/scripts/hooks/claude/stop-lint-hook.py
++++ b/scripts/hooks/claude/stop-lint-hook.py
+@@ -23,20 +23,21 @@ import math
+ import os
+ import signal
+ import subprocess
+ import sys
+ import time
+ from pathlib import Path
+ 
+ HEAD = "LUMOS-STOP-LINT:這一回合改的程式有新增的寫法告警"
+ MAX_BATCHES = 3
+ EVIDENCE_BLOCKED = "擋下:[證據補取]"      # lumos 補不到審查證據時那行的固定開頭(主程式的 _EVIDENCE_BLOCK)
++MISSING_OBJECTS = "沒查成:[缺物件]"      # 要讀的舊版內容本機沒有、lumos 沒查成時那行的固定開頭(主程式的 _GIT_MISSING_MARK)
+ _HERE = str(Path(__file__).resolve().parent)
+ # 收到 SIGTERM 時要收的那支 lint-new 與它的登記檔;spawning/pending:開程序到登記之間收到的 SIGTERM 先記下、登記完才處理
+ _STATE = {"proc": None, "pgid_file": None, "spawning": False, "pending": False}
+ 
+ 
+ def _shared():
+     """匯入共用模組(只用標準庫);失敗回 None,呼叫端整支靜默結束。"""
+     if _HERE not in sys.path:
+         sys.path.insert(0, _HERE)
+     try:
+@@ -478,21 +479,26 @@ def _on_stop(payload, root):
+             _kill_all(0.5)            # 其他沒接到的例外從這裡漏出去時 lint-new 還在跑:一樣收掉,不留孤兒
+         _STATE["proc"] = None
+         for x, h in prev.items():
+             signal.signal(x, h)
+         try:
+             Path(pgf).unlink()       # 登記檔只在 lint-new 跑著時有用;跑完(含逾時收掉後)不留
+         except OSError:
+             pass
+     rc = proc.returncode
+     so = so.decode("utf-8", "replace") if isinstance(so, bytes) else (so or "")
+-    if rc == 2 and any(ln.startswith(EVIDENCE_BLOCKED) for ln in (se.decode("utf-8", "replace") if isinstance(se, bytes) else (se or "")).splitlines()):
++    said = (se.decode("utf-8", "replace") if isinstance(se, bytes) else (se or "")).splitlines()
++    if rc == 2 and any(ln.startswith(MISSING_OBJECTS) for ln in said):
++        _mark_event("error", "lint-new 要讀的舊版內容本機沒有,沒查成")
++        print("lumos 收工寫法檢查:這回合沒檢查到(這個專案是部分複製,要讀的舊版內容本機沒有),不擋;在專案根跑 lumos lint-new --worktree 看補法", file=sys.stderr)
++        return 0
++    if rc == 2 and any(ln.startswith(EVIDENCE_BLOCKED) for ln in said):
+         _mark_event("error", "lint-new 補不到審查證據而擋下")
+         print("lumos 收工寫法檢查:這回合沒檢查到(工作目錄的審查證據補不回來,lumos 擋下了),在專案根跑 lumos doctor 看原因", file=sys.stderr)
+         return 0
+     if rc == 2:
+         _mark_event("error", "lint-new 不認得工作樹旗標(rc2)")
+         print("lumos 收工寫法檢查:這支 lumos 不認得 lint-new 的工作樹旗標,重跑安裝(lumos install)", file=sys.stderr)
+         return 0
+     data = None
+     lines = [ln for ln in so.strip().splitlines() if ln.strip()]
+     if lines:
+diff --git a/scripts/lumos b/scripts/lumos
+index 379b3af0b..5fbf8c773 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -2510,20 +2510,22 @@ class _LedgerBook:
+         """訊息裡叫人打開哪裡:舊帳檔名,有用分段時加上分段資料夾。"""
+         return self.legacy.name + (f"(或 {_LEDGER_SEG_REL}{self.name}/ 底下)" if self.segmented() else "")
+ 
+     def git_paths(self):
+         """給 git diff、git log 用的路徑參數:舊帳,有用分段時加上分段資料夾。"""
+         return f"docs/{self.legacy.name}" + (f" {_LEDGER_SEG_REL}{self.name}" if self.segmented() else "")
+ 
+     def target(self, create=True):
+         """現在要寫哪個檔 → Path。帳壞或這本帳不該寫(版本不認得、資料夾是捷徑)→ 丟 _LedgerDamaged,不退回舊帳:
+         退回去最新的紀錄會排到最前面,「最後一筆」就判錯。create=False:要開新檔時只算路徑、不建檔。"""
++        if _git_missing_seen():
++            raise self._bad(_GIT_MISSING_NOT_WRITTEN)
+         if not self.enabled():
+             return self.legacy
+         idx = self._index_names(fresh=True)
+         segs = self.segments()      # 帳缺了一塊就不寫:寫進去的那筆讀不回來,部分簽出時 git add 也會拒絕
+         if segs:
+             last = segs[-1][0]
+             path = self.dir / last
+             if idx == "nogit" or (isinstance(idx, set) and last not in idx and not _ledger_head_moved_since(self.root, path)):
+                 err = _drift_ledger_path_err(self.root, f"{self.dir_rel}/{last}")
+                 if err:
+@@ -14690,21 +14692,21 @@ def _git_bool(val):
+     base = 16 if num.startswith("0x") else (8 if num.startswith("0") and len(num) > 1 else 10)
+     return int(num[2:] if base == 16 else num, base) != 0
+ 
+ 
+ def _git_partial_clone(repo_root, deadline=None):
+     """部分複製(partial clone)嗎 → True / False / None(git 叫不起來或逾時)。git 的設計文件寫明承諾遠端由三個設定各自認定:
+     extensions.partialClone、remote.<名>.promisor、remote.<名>.partialCloneFilter;只看第一個會漏掉只寫後兩個的複製
+     (代碼審 code-判綠紀錄限本分支與撞名測試改計數 r2 邊界席實測 git 2.39 的 clone --filter 就是這樣)。
+     讀法:git config -z 每筆以 NUL 結尾、鍵與值以換行分隔、裸鍵沒有換行(遠端名含空白也切得對);promisor 的值照 _git_bool,
+     另兩個設定有值就算(r3 三席抓到自己猜值的寫法會漏裸鍵、promisor = 2、切錯含空白的遠端名)。
+-    部分複製裡查本機沒有的物件,git 會自動連遠端抓;回頭條件與規格閘紅燈版兩處讀舊版本前都先問這一支。"""
++    部分複製裡查本機沒有的物件,git 會想連遠端抓(入口不准它連,整支指令算沒查成);回頭條件與規格閘紅燈版兩處讀舊版本前都先問這一支。"""
+     r = _lens_git_dl(repo_root, "config", "-z", "--get-regexp", _GIT_PARTIAL_KEYS, deadline=deadline)
+     if r is None or r.returncode not in (0, 1):
+         return None
+     for ent in r.stdout.split("\0"):
+         if not ent:
+             continue
+         key, nl, val = ent.partition("\n")
+         if key.endswith(".promisor"):
+             if _git_bool(val if nl else None):
+                 return True
+@@ -18556,20 +18558,22 @@ def _redbase_write(rr, loop, token, caps, skipped, branch_rows):
+     target = Path(rr) / rel
+     _write_bytes_atomic(target, data)
+     if target.read_bytes() != data:
+         raise OSError("寫完讀回對不上")
+     return {"path": rel, "sha256": hashlib.sha256(data).hexdigest()}, skipped
+ 
+ 
+ def _redbase_target_why(rr, dir_rel, rel):
+     """紅燈版要寫的位置不能用的原因;能用回 None。資料夾逐層擋符號連結並建出來(共用 _note_audit_safe_dir),
+     路徑被 git 忽略(專案的 .gitignore 蓋到)時寫了也提交不進去。"""
++    if _git_missing_seen():
++        return _GIT_MISSING_NOT_WRITTEN
+     _d, why = _note_audit_safe_dir(rr, dir_rel)
+     if why:
+         return f"紅燈版資料夾不能用:{why}"
+     ign = _lens_git(rr, "check-ignore", "-q", "--", rel, timeout=30)
+     if ign is None or ign.returncode not in (0, 1):
+         return "git 判不了紅燈版路徑有沒有被忽略"
+     if ign.returncode == 0:
+         return f"紅燈版路徑 {rel} 被 git 忽略,寫了也提交不進去(專案的 .gitignore 蓋到 {_TG_RB_DIR})"
+     return None
+ 
+@@ -28302,20 +28306,23 @@ def cmd_canary(env, kind, auditor=None, token=None, note=None, loop=None, severi
+ 
+ 
+ def _jsonl_append_line_verified(path, line, matches, label="canary record"):
+     """已序列化好的一行 JSONL 追加 + 讀回自驗(成功宣稱與證據綁死)。line 不帶結尾換行;matches(讀回的那一行文字, 解出的物件)
+     → 這就是剛寫的那一筆嗎。審查帳(_jsonl_append_verified)、核可鏈與 guard kill 背書(要原樣位元組,不能讓這裡重新序列化)共用。
+     ★寫入用位元組模式(UTF-8 編好再 "ab")★:文字模式在 Windows 會把 \n 換成 \r\n,跟「原樣位元組」不符(代碼審 r2 架構對齊席 H2;
+     抽共用函式前核可鏈與背書本來就是 "ab")。
+     寫入 OSError → rc2「擋下:寫不進記錄檔」;寫成功但重開檔讀不回 → rc2「落盤自驗失敗」。
+     出身:2026-07-28 record 回報成功未落盤事故([[Issues/canary-record未落盤事件]])。"""
+     import json
++    if _git_missing_seen():
++        print(f"擋下:{_GIT_MISSING_NOT_WRITTEN}", file=sys.stderr)
++        return 2
+     # 最後一列沒換行(截斷的壞列)先補一個換行,不讓新記錄黏在壞列後面(同治理帳寫入的 _ledger_tail_needs_newline;
+     # 記帳與迴圈工具小修 代碼審 r2 邊界 4)。讀回自驗只讀這次寫進去的那一段(從寫入前的檔尾開始),不再整本重讀(r2 資源 1)。
+     try:
+         start = path.stat().st_size
+     except OSError:
+         start = 0
+     text = line + "\n"
+     if _ledger_tail_needs_newline(path):
+         text = "\n" + text
+     try:
+@@ -36878,21 +36885,21 @@ def _isolated_worktree(where, commit="", prefix="lumos-wt-", keep=False, on_keep
+ 
+ def _isolated_worktree_add(where, path, commit):
+     """開樹並上鎖,理由是 _ISOLATED_WT_OWNER 加開的時間 → git 的執行結果。鎖由 git 在取出檔案之前寫好,取到一半被強殺也認得出是自己的;
+     別人的整批清理也清不到正在用的樹。git 2.33 以前的 add 不認得 --reason(用法錯,回 129):改成先開、再用 worktree lock(2.10 起)補同一個理由;
+     這兩步之間被強殺會留下一筆認不出的登記,留給 git 自己回收。"""
+     import subprocess
+     reason = f"{_ISOLATED_WT_OWNER} {int(time.time())} (temporary; safe to delete with: git worktree remove -f -f)"
+ 
+     def add(*lock):
+         return subprocess.run(["git", "-C", str(where), "worktree", "add", *lock, "--detach", path] + ([commit] if commit else []),
+-                              capture_output=True, text=True, errors="replace", env=_git_hook_env())
++                              capture_output=True, text=True, errors="replace", env=_git_hook_env(checkout_in=where))
+     r = add("--lock", "--reason", reason)
+     if r.returncode == 129:
+         r = add()
+         if r.returncode == 0:
+             _lens_git(where, "worktree", "lock", "--reason", reason, path)
+     return r
+ 
+ 
+ def _isolated_worktree_unregister(where, path, unset=()):
+     """解除一筆自己的登記(連樹一起移除);做不到就算了,留給事後清理。先試直接強制移除上鎖的樹(2.20 起才肯);不肯就先解鎖再移除。
+@@ -39913,21 +39920,21 @@ def _choice_merge_clear(rdir):
+     shutil.rmtree(rdir, ignore_errors=True)
+ 
+ 
+ def _kill_revert(wt, wt_real, target, mstate, wait=True):
+     """guard-kill 還原一支套過壞法的檔的共用步驟(逐支流程、合併快篩、合批編譯三處共用;第二段代碼審 r1 架構對齊 #4 延後到第三段收):
+     等新的一秒(wait=False 時呼叫端已等過,多檔還原只等一次)→ git checkout 那支檔(照字面認路徑)→ 讀回修改時間,錯開就從 mstate["unsure"] 拿掉、
+     沒錯開就加進去 → True(錯開)/ False(沒錯開)/ None(git checkout 失敗)。"""
+     import subprocess
+     if wait:
+         _kill_wait_new_second(mstate)
+-    rv = subprocess.run(["git", "-C", wt, "checkout", "--", ":(literal)" + os.path.relpath(target, wt_real)], capture_output=True, env=_git_hook_env())
++    rv = subprocess.run(["git", "-C", wt, "checkout", "--", ":(literal)" + os.path.relpath(target, wt_real)], capture_output=True, env=_git_hook_env(checkout_in=wt))
+     if rv.returncode != 0:
+         return None
+     return _kill_mtime_settle(target, mstate)
+ 
+ 
+ def _kill_mtime_settle(target, mstate):
+     """還原之後讀回修改時間(_kill_revert 的後半;合批編譯直接寫回原文時也走它,第三段代碼審 r1 架構對齊 #1):錯開就從 mstate["unsure"] 拿掉、回 True,
+     沒錯開就加進去、回 False。"""
+     if _kill_after_write(target, mstate):
+         mstate["unsure"].discard(target)
+@@ -42777,20 +42784,22 @@ class WriteBlocked(ValueError, RuntimeError):
+     檔名裡的原始 ESC);所以不論誰接、怎麼印,控制字元都進不了終端。"""
+ 
+     def __init__(self, msg=""):
+         super().__init__(_esc_clean(str(msg), 4000))
+ 
+ 
+ def _write_refusal_reason(path):
+     """筆記與簽核帳的換檔／追加寫入、卷證壓縮指令(loop evidence-xz)寫 .xz 與刪原檔前的檢查共用(其他帳檔各有自己的守衛,不在此列):符號連結、不是一般檔、多重硬連結都不寫,
+     避免目標分岔或寫穿。用 lstat 一次判完,不跟著連結走(代碼審 r8 通才席:目錄的 nlink 本來就大於 1,原本誤報成硬連結)。"""
+     import stat as _stat
++    if _git_missing_seen():
++        return _GIT_MISSING_NOT_WRITTEN
+     name = _esc_clean(path.name, 160)
+     try:
+         st = path.lstat()
+     except FileNotFoundError:
+         return None
+     except OSError as exc:
+         raise WriteBlocked(f"檢查寫入目標 {name} 的連結狀態失敗:{exc};檔案沒動") from exc
+     if _stat.S_ISLNK(st.st_mode):
+         try:
+             dest = _esc_clean(os.readlink(path), 160)
+@@ -46848,21 +46857,21 @@ def _pull_source_or_abort(src, allow_stale=False):
+             for rel in paths:
+                 f = src / rel
+                 saved[rel] = f.read_text(encoding="utf-8").splitlines() if f.exists() else []
+                 _sh.copy2(f, bak / rel.replace("/", "__")) if f.exists() else None
+         except OSError as e:
+             print(f"  ⚠ 備份簿記帳失敗,照原路擋下(沒有動任何檔):{e}", file=sys.stderr)
+             saved = None
+         if saved is not None:
+             print(f"    (動手前已備份到 {bak};全部併回成功才會刪)")
+             subprocess.run(["git", "-C", str(src), "checkout", "--"] + paths,
+-                           capture_output=True, text=True, errors="replace", env=_git_hook_env())
++                           capture_output=True, text=True, errors="replace", env=_git_hook_env(checkout_in=src))
+             # ★比較對象是「拉之前的已提交版」,不是拉下來的內容★(2026-09-06 代碼審 r1 折入後
+             # 自己的測試抓到):checkout 完檔案就等於 base。要補回的是「本機在 base 之上加了什麼」
+             # ——拿拉下來的內容比,會在遠端剛好也加了同一行時把本機那筆當成重複吃掉。
+             base = {}
+             for rel in paths:
+                 f = src / rel
+                 base[rel] = f.read_text(encoding="utf-8").splitlines() if f.exists() else []
+             rc2 = subprocess.run(["git", "-C", str(src), "pull", "--ff-only"], env=_git_hook_env()).returncode
+             all_ok = True
+             for rel, old_lines in saved.items():
+@@ -48564,31 +48573,31 @@ def _remove_codex_agent(home=None) -> list:
+ # 新增外掛不必先跑 marketplace update:資料夾型市集 install 時直接讀市集檔(2026-10-06 隔離設定資料夾實測)。
+ _LUMOS_MARKET = "lumos-toolchain"
+ _LUMOS_PLUGINS = ("lumos-ledger@lumos-toolchain", "lumos-context@lumos-toolchain", "lumos-guard@lumos-toolchain")
+ _PLUGIN_RANK = {"ok": 0, "absent": 1, "no-source": 2, "failed": 3}   # 回傳值取最差的一支
+ 
+ 
+ def _claude_json(claude, args, timeout=30):
+     """跑一個 claude 列表指令,回「物件組成的清單」;格式認不得(null、物件、數字、空、元素不是物件)一律當失敗——
+     代碼審 r1:吐 null 時迭代 None 會丟 TypeError,把整個 install / uninstall 帶倒。"""
+     import json as _j
+-    r = subprocess.run([claude, *args], capture_output=True, check=False, text=True, errors="replace", timeout=timeout)
++    r = subprocess.run([claude, *args], capture_output=True, check=False, text=True, errors="replace", timeout=timeout, env=_git_user_env())   # 它會自己連市集
+     if r.returncode != 0:
+         raise RuntimeError((r.stderr or r.stdout).strip().splitlines()[0] if (r.stderr or r.stdout).strip() else f"rc={r.returncode}")
+     data = _j.loads(r.stdout) if r.stdout.strip() else None
+     if not isinstance(data, list) or not all(isinstance(x, dict) for x in data):
+         raise RuntimeError(f"{' '.join(args[:3])} 的輸出格式認不得")
+     return data
+ 
+ 
+ def _claude_do(claude, args):
+-    r = subprocess.run([claude, *args], capture_output=True, check=False, text=True, errors="replace", timeout=30)
++    r = subprocess.run([claude, *args], capture_output=True, check=False, text=True, errors="replace", timeout=30, env=_git_user_env())
+     if r.returncode != 0:
+         msg = (r.stderr or r.stdout).strip()
+         raise RuntimeError(f"{' '.join(args[:3])}:{msg.splitlines()[0] if msg else 'rc=' + str(r.returncode)}")
+ 
+ 
+ def _same_local_path(a, b):
+     def norm(p):
+         return os.path.realpath(os.path.expanduser(str(p).rstrip("/") or "/"))
+     return norm(a) == norm(b)
+ 
+@@ -73623,23 +73632,26 @@ def _ss_ask_mains(repo_root, remote, each):
+     """當場問遠端它的主線現在在哪 → 本機也有的那幾筆提交(問不到、本機沒有 → 空清單,照舊多掃)。
+     只問 HEAD、main、master;這是遠端當下說的,不是本機記的,所以拿來排除不會漏掃。★不准停下來等人輸入★:終端機、圖形與憑證程式的詢問都關掉、
+     SSH 用批次模式,另開工作階段,最多 _SS_REMOTE_TIMEOUT 秒。環境只交給這一個子程序。"""
+     ssh = os.environ.get("GIT_SSH_COMMAND")
+     if not ssh:
+         r = _lens_git(repo_root, "config", "--get", "core.sshCommand", timeout=each)
+         ssh = r.stdout.strip() if r is not None and r.returncode == 0 else ""
+     env = {"GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "false", "SSH_ASKPASS_REQUIRE": "never", "GCM_INTERACTIVE": "never"}
+     if ssh or not os.environ.get("GIT_SSH"):      # GIT_SSH 只能是一支程式的路徑、排在最後;只設它時不塞 GIT_SSH_COMMAND,不然會蓋掉它
+         env["GIT_SSH_COMMAND"] = f"{ssh or 'ssh'} -oBatchMode=yes"
++    mine = _git_user_env()      # 入口不准 git 連遠端;這一次本來就是要問遠端,准連哪些照使用者原本的
++    drop = tuple(k for k in ("GIT_ALLOW_PROTOCOL", "GIT_TRACE2_EVENT") if k not in mine)
++    env.update({k: mine[k] for k in ("GIT_ALLOW_PROTOCOL", "GIT_TRACE2_EVENT") if k in mine})
+     argv = ["git", "-C", str(repo_root), "-c", "credential.interactive=false", "ls-remote", "--", remote, "HEAD", "refs/heads/main", "refs/heads/master"]
+     with _ss_workdir() as tmp:
+-        rc, out_path, _err = _ss_spawn_wait(argv, tmp, "remote", _SS_REMOTE_TIMEOUT, (env, ()))
++        rc, out_path, _err = _ss_spawn_wait(argv, tmp, "remote", _SS_REMOTE_TIMEOUT, (env, drop))
+         text = _ss_read_text(out_path, 65536) if rc == 0 else ""
+     shas = dict.fromkeys(ln.split("\t")[0] for ln in text.splitlines())
+     return [s for s in shas if _LENS_SHA_RE.match(s) and _lens_full_sha(repo_root, s, timeout=each)]
+ 
+ 
+ def _ss_scope(repo_root, tip, manual_base=None, remote=None, pushed_ref=None, old=None, done_tips=(), each=_SS_GIT_EACH, carry=None):
+     """要掃哪些提交 → {"args": 交給 git 的範圍參數, "desc": 給人看的範圍說明, "notes": 另外要印的行}。★這道閘答的是「哪些提交第一次上這個遠端」,
+     是一個提交集合★,不是「一個起點到頂端」(既有的三套推送範圍算法回的都是起點;為什麼不沿用與之後怎麼併見
+     Issues/推送前其他閘的範圍在合過主線時會多算)。
+     - 手動模式(manual_base 給了):<終點> --not <起點>,不排除遠端已有的、不排除淺層邊界、不讀狀態檔。
+@@ -82463,20 +82475,22 @@ def _note_audit_safe_dir(root, rel):
+ 
+ 
+ def _note_audit_write_verdict(root, doc, dirname=None, prefix="", max_bytes=None, too_big="", name=None, sort_keys=False):
+     """一份報告寫一個判定檔(暫存再原子換名;<prefix><UTC 時間>-<32 位亂數>.json)→ (檔名, None) 或 (None, 原因)。
+     dirname 不給是筆記內容審的判定檔資料夾;回頭重讀的對照紀錄給自己的資料夾、prefix 給「<對照指紋>-」(架構對齊席 F1:
+     原本各寫一套)。資料夾過 _note_audit_safe_dir(是符號連結或跑出 repo 就不寫)。
+     ★寫端保證讀端讀得了★:讀端有單份上限的(回頭重讀的 _NOTE_REREAD_VERDICT_MAX)傳 max_bytes,序列化後超過就不寫、回原因
+     (原因後面接 too_big 那句怎麼辦);原本照寫,提交後讀端讀不了、block 下每次推送都擋(代碼審發現)。
+     name 給了就用它當檔名(選擇點判讀檔用內容雜湊當檔名,Projects/選擇點存活回指條款_計劃 範圍 9);sort_keys 照 json.dumps(雜湊要跟寫出的內容一致)。"""
+     import json as _j, uuid as _uuid, datetime as _dt
++    if _git_missing_seen():
++        return None, _GIT_MISSING_NOT_WRITTEN
+     d, why = _note_audit_safe_dir(root, dirname or _NOTE_AUDIT_VERDICT_DIR)
+     if d is None:
+         return None, why
+     body = _j.dumps(doc, ensure_ascii=False, indent=1, sort_keys=sort_keys) + "\n"
+     size = len(body.encode("utf-8"))
+     if max_bytes is not None and size > max_bytes:
+         # 印位元組不印取整的 KB:上限加 1 到 1023 位元組時兩個數字都取整會印成「256 KB,超過上限 256 KB」(代碼審發現)
+         return None, (f"這份紀錄有 {size} 位元組,超過讀端單份上限 {max_bytes} 位元組({max_bytes / 1024:g} KB)"
+                       "——寫了推送前的檢查也讀不了,不寫" + too_big)
+     name = name or (prefix + _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + _uuid.uuid4().hex + ".json")
+@@ -99690,27 +99704,32 @@ def _git_diff_idx_box():
+     """開一個放索引複本的暫存資料夾 → 路徑。一份複本整個行程共用,套不進 with 或 try/finally,所以收尾分三段(主程式只有這裡這樣做;別處的暫存資料夾照用 with):
+     ①正常結束、Ctrl-C、例外:行程結束時清。★不用 TemporaryDirectory★:提交檢查會 fork,子程序一路正常返回,它的收尾會把母程序還在用的
+     複本刪掉(git 看到空的索引,整個專案都變成改動);這裡記住是哪個行程開的,只有它清。
+     ②工作樹模式被 SIGTERM 收掉:登記進 borrowed_dirs 由處理器清(同 _dotnet_child_tmp)。
+     ③其餘被強制停掉的沒有收尾可跑:下一次開第一份複本時掃掉,只刪自己的、真的資料夾(不跟捷徑)、超過一天的(時限同 _lint_new_clean_stale)。"""
+     import atexit
+     import shutil
+     import stat
+     import tempfile
+     if not _GIT_DIFF_IDX:
+-        for d in Path(tempfile.gettempdir()).glob(_GIT_DIFF_IDX_PREFIX + "*"):
++        tmp = Path(tempfile.gettempdir())
++        for d in (*tmp.glob(_GIT_DIFF_IDX_PREFIX + "*"), *tmp.glob(_GIT_TRACE_PREFIX + "*")):
+             try:
+                 st = d.lstat()
++                if (hasattr(os, "getuid") and st.st_uid != os.getuid()) or time.time() - st.st_mtime <= _LINT_NEW_STALE_SEC:
++                    continue
++                if stat.S_ISDIR(st.st_mode):
++                    shutil.rmtree(d, ignore_errors=True)
++                elif stat.S_ISREG(st.st_mode):
++                    d.unlink()
+             except OSError:
+                 continue
+-            if stat.S_ISDIR(st.st_mode) and (not hasattr(os, "getuid") or st.st_uid == os.getuid()) and time.time() - st.st_mtime > _LINT_NEW_STALE_SEC:
+-                shutil.rmtree(d, ignore_errors=True)
+     box, me = tempfile.mkdtemp(prefix=_GIT_DIFF_IDX_PREFIX), os.getpid()
+     atexit.register(lambda: os.getpid() == me and shutil.rmtree(box, ignore_errors=True))
+     if _LINT_WT_REG is not None:
+         _LINT_WT_REG["borrowed_dirs"].add(box)
+     return box
+ 
+ 
+ def _git_diff_env(repo_root, args, env=None, timeout=20):
+     """git diff 有一邊是工作目錄時要用的環境;兩個版本之間、或只看暫存區的不需要,原樣回 env(None=照現在的環境)。args:diff 後面的參數。
+     為什麼要另外給:入口關了 diff.autoRefreshIndex(看差異不順手改寫索引),但關著的時候 git 會把「只動過時間、內容沒變」的檔也列進名單。
+@@ -99895,20 +99914,22 @@ def _lens_cache_write(path, data):
+     """派工鏡頭的快取寫入:寫法在 _home_cache_write(舊句檢查的定義快取共用同一支,不手抄第三份)。"""
+     _home_cache_write("dispatch-lens", path, data)
+ 
+ 
+ def _home_cache_write(subdir, path, data):
+     """~/.cache/lumos/<subdir>/ 底下的快取原子寫入(同目錄 mkstemp 唯一暫存名、chmod 0600、os.replace);回有沒有寫進去。
+     ★寫入端也要驗目錄★(2026-09-06 全 repo 審視 #6):原本直接 mkdir + chmod(0700),
+     目錄若被換成指向別處的 symlink,就會把**別人的目錄**權限改掉。讀取端一直都有檢查,
+     寫入端沒有——現在兩邊都走同一支 _trusted_private_dir。不過關就靜默不寫(fail-open)。"""
+     import json as _json, tempfile as _tf
++    if _git_missing_seen():      # 讀不全時算出來的不進快取:下次命中會安靜地當成算好了
++        return False
+     try:
+         # ★逐層建、逐層檢查★(2026-09-16):原本一次 mkdir 出整條路徑再檢查,
+         # 檢查不過時連結指到的地方已經被建出一層空資料夾了。
+         if not _mkdir_trusted_under_home(".cache", "lumos", subdir):
+             return False
+         if not _trusted_private_dir(path.parent, ".cache", "lumos", subdir):
+             return False
+         os.chmod(path.parent, 0o700)
+         fd, tmp = _tf.mkstemp(dir=str(path.parent), suffix=".tmp")
+         with os.fdopen(fd, "w", encoding="utf-8") as fh:
+@@ -122254,25 +122275,26 @@ security approvals: payload verify
+ test-durations: refresh
+ test-quality: capabilities capture check scan
+ testmap: affected build""".splitlines()) for name in names.split())
+ 
+ # 推送前掛鉤叫的指令:擋下要回 1。掛鉤的多道閘把 2 當工具出錯而放行,回 2 等於沒擋;其他指令擋下回 2。
+ EVIDENCE_PUSH_HOOK = frozenset((
+     "anchor verify", "bound-tests", "code-loop check", "contract-diff", "doctor", "drift check", "evidence check", "home check", "impact", "loop escape",
+     "note-audit reread-check", "note-shape", "pitfalls", "push-range", "push-summary", "room-guard", "secret-scan", "spec-gate", "test-layers"))
+ # 永遠不擋:python-path 與 hook-api 是掛鉤的第一步,擋下會被說成找不到 Python;其他幾支是用來修好安裝的
+ EVIDENCE_NEVER_BLOCK = frozenset(("python-path", "hook-api", "update", "install", "uninstall", "teardown", "bootstrap", "init", "deinit"))
+-_EVIDENCE_DIGEST = "0be1e485e11223d92742d29c4d408e847f10055e0f23eca7833fdfe09c496775"      # evidence_sparse.py 的內容指紋(_vendored_digest);改那支就要改這行
++_EVIDENCE_DIGEST = "1afc869d502f3d0e20f15ec293bacb24088f8c21e4abcd9c6280119ad8b2da37"      # evidence_sparse.py 的內容指紋(_vendored_digest);改那支就要改這行
+ _EVIDENCE_BLOCK = "擋下:[證據補取] "      # 補不到而擋下的固定開頭:派工與收工寫法檢查兩支掛鉤靠它分辨「補不到」與「舊版不認旗標」(各自的 EVIDENCE_BLOCKED)
+ _EVIDENCE_TREES = {}      # 工作樹根 → 那棵樹沒取出的證據;每支指令開始時清掉
+ _EVIDENCE_HELD = []       # 這支指令持著的讀取鎖:讀證據期間不准別人瘦身
+ _EVIDENCE_RC = 2          # 這支指令擋下時的離開碼
++_EVIDENCE_CMD = ""        # 這支指令的完整路徑(「loop status」);還沒走到入口的檢查時是空的
+ 
+ 
+ class _EvidenceBlocked(Exception):
+     """要讀的審查證據沒取出、也補不到。訊息直接給人看;_cli 接住。"""
+ 
+ 
+ def _command_path(parser, args):
+     """這次敲的是哪支子指令 → 「loop status」這種完整路徑(照解析器一層一層走)。"""
+     out = []
+     while parser is not None:
+@@ -122418,24 +122440,24 @@ def _evidence_texts(args, need, loop_dir):
+ 
+ 
+ def _evidence_release():
+     while _EVIDENCE_HELD:
+         _EVIDENCE_HELD.pop().__exit__()
+ 
+ 
+ def _evidence_gate(parser, args):
+     """任何子指令執行之前:它要用的審查證據沒取出就先補回來,補不到就擋下。回 None 放行,否則回離開碼。
+     看哪幾棵工作樹:--repo 指的、--vault 所在的、目前目錄所在的、參數裡證據路徑所在的,全部都看——看錯樹等於安靜不補。"""
+-    global _EVIDENCE_RC
++    global _EVIDENCE_RC, _EVIDENCE_CMD
+     _EVIDENCE_TREES.clear()
+     _evidence_release()
+-    cmd = _command_path(parser, args)
++    cmd = _EVIDENCE_CMD = _command_path(parser, args)
+     _EVIDENCE_RC = 1 if cmd in EVIDENCE_PUSH_HOOK else 2
+     if cmd in EVIDENCE_NEVER_BLOCK:
+         return None
+     strings = _evidence_arg_strings(args)
+     reads = cmd in EVIDENCE_NEEDS or any("review-reports" in v for _k, v in strings)
+     places = [os.getcwd(), *(v for k, v in strings if k == "vault" or k.endswith("repo") or ("review-reports" in v and "\0" not in v))]
+     try:
+         mod = _evidence_module()
+     except ValueError as e:
+         return _evidence_gate_no_module(places, e)
+@@ -122575,37 +122597,40 @@ def _clean_path_env():
+ 
+ 
+ # 入口蓋掉的 git 設定(空字串=關),跟鉤子 _hookshared._harden_git_env 設的同一組(守衛 t_git_entry_env_hooks_same_items)。挑的是值會被當成程式、而 lumos 用到的唯讀指令碰得到的;
+ # 子模組差異固定用簡短寫法、顯示簽章關掉,免得別的內容夾進輸出。
+ # 名字由專案自己取的(差異與合併的自訂程式)列不到,靠各呼叫點帶旗標或先檢查,t_git_entry_env_source_guard 與 t_lumos_content_diffs_all_disable_external_drivers 盯。
+ # 為什麼不連掛鉤資料夾一起關:lumos 自己要讀這項設定來判斷防護接上沒有,環境裡蓋掉會讀到假的;
+ # 不改寫索引要兩個一起設:GIT_OPTIONAL_LOCKS 管 status,diff.autoRefreshIndex 管 diff(diff 不看前者)。
+ _GIT_ENTRY_CONFIG = ("core.fsmonitor=", "diff.external=", "diff.autoRefreshIndex=", "diff.submodule=short", "log.showSignature=", "log.diffMerges=separate",
+                      "gpg.program=", "gpg.openpgp.program=", "gpg.x509.program=", "gpg.ssh.program=")
+ _GIT_ENTRY_ENV = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.path.join(os.devnull, "lumos-no-grafts"), "GIT_DIFF_OPTS": None,
+-                  "GIT_EXTERNAL_DIFF": None, "GIT_OPTIONAL_LOCKS": "0", "GIT_PAGER": "cat"}   # None=拿掉;分頁器 cat=不叫任何分頁程式(輸出直接接終端機時才有差)
++                  "GIT_EXTERNAL_DIFF": None, "GIT_OPTIONAL_LOCKS": "0", "GIT_PAGER": "cat",   # None=拿掉;分頁器 cat=不叫任何分頁程式(輸出直接接終端機時才有差)
++                  "GIT_ALLOW_PROTOCOL": ""}   # 空的=哪種遠端都不准連:讀本機沒有的物件時 git 會自己連遠端補抓,等於執行別人寫在設定裡的指令;要連遠端的幾處各自還原
+ _GIT_ENTRY_SAVED = {}   # 入口改過的變數 → (使用者原本的值, 入口設的值);None=沒有這個變數
+ 
+ 
+ def _git_entry_env():
+     """lumos 入口統一設好自己叫的 git 要用的環境,之後開的 git 都繼承,不靠各呼叫點記得帶。
+     ①git replace、grafts、差異選項與外部比對的環境變數:讓讀起點版本、檔名清單、差異的閘看到假歷史或少了前後文(代碼審四個分支的資安席各自找到),強制設值或拿掉。
+     ②不順手改寫索引、不叫設定裡指定的程式(_GIT_ENTRY_CONFIG 那幾項與分頁器):lumos 看使用者的專案是唯讀的。
+     設定接在 GIT_CONFIG_PARAMETERS 最後面:使用者用環境變數帶的 git 設定(私有鏡像、代理)照留;git 讀完 GIT_CONFIG_COUNT 那組才讀這個、
+     同名取最後一個,所以不管他設在哪一組都是這裡的算數。
++    ③不自己連遠端補抓,並記下 git 想補抓過幾次(_git_trace_file、_git_missing_judge)。
+     ★使用者的指令不吃這份★:跑他的測試、建置、檢查命令一律走 _git_user_env 還原。再叫一層 lumos 也要還原,不然那一層會把這份當成使用者原本的。"""
+     tail = " ".join(f"'{kv}'" for kv in _GIT_ENTRY_CONFIG)
+-    for k in (*_GIT_ENTRY_ENV, "GIT_CONFIG_PARAMETERS"):
++    trace = _git_trace_file()
++    for k in (*_GIT_ENTRY_ENV, "GIT_CONFIG_PARAMETERS", *(("GIT_TRACE2_EVENT",) if trace else ())):
+         cur = os.environ.get(k)
+         if k in _GIT_ENTRY_SAVED and cur == _GIT_ENTRY_SAVED[k][1]:   # 同一個行程再進來一次:別把自己設的當成使用者的
+             continue
+-        ours = _GIT_ENTRY_ENV[k] if k in _GIT_ENTRY_ENV else f"{cur or ''} {tail}".strip()
++        ours = trace if k == "GIT_TRACE2_EVENT" else _GIT_ENTRY_ENV[k] if k in _GIT_ENTRY_ENV else f"{cur or ''} {tail}".strip()
+         _GIT_ENTRY_SAVED[k] = (cur, ours)
+         if ours is None:
+             os.environ.pop(k, None)
+         else:
+             os.environ[k] = ours
+ 
+ 
+ def _git_user_env(base=None):
+     """跑使用者的指令、或再叫一層 lumos 用的環境:base(預設 os.environ)的複本,入口改過的 git 變數還原成使用者原本的(原本沒有就拿掉)。
+     只還原「現在的值還是入口設的那個」,呼叫端刻意改過或拿掉的不動。守衛 t_git_entry_env_source_guard 掃全檔:開使用者指令沒走這裡就紅。"""
+@@ -122613,24 +122638,121 @@ def _git_user_env(base=None):
+     for k, (user, ours) in _GIT_ENTRY_SAVED.items():
+         if env.get(k) != ours:
+             continue
+         if user is None:
+             env.pop(k, None)
+         else:
+             env[k] = user
+     return env
+ 
+ 
+-def _git_hook_env():
++def _git_hook_env(checkout_in=None):
+     """lumos 自己叫、但會叫起專案掛鉤的 git(開工作樹、取出檔案、拉、抓、複製)用的環境:掛鉤是使用者的指令,還原成他的環境,
+-    只照留「不看替身與嫁接歷史」那兩項——拿掉的話取出來的檔會被替身換掉內容。"""
+-    return {**_git_user_env(), **{k: os.environ[k] for k in ("GIT_NO_REPLACE_OBJECTS", "GIT_GRAFT_FILE") if k in os.environ}}
++    只照留「不看替身與嫁接歷史」那兩項——拿掉的話取出來的檔會被替身換掉內容。
++    checkout_in:只是把本機的版本取出來、不該連遠端的那幾處給 repo 路徑;那個 repo 是部分複製(或判不了)時另外照留「不准連遠端」與記錄檔,
++    缺的檔取不出來就失敗並講明。代價:這種專案的掛鉤這時也連不了遠端。"""
++    keep = ("GIT_NO_REPLACE_OBJECTS", "GIT_GRAFT_FILE")
++    if checkout_in is not None and _git_partial_clone(checkout_in) is not False:
++        keep += ("GIT_ALLOW_PROTOCOL", "GIT_TRACE2_EVENT")
++    return {**_git_user_env(), **{k: os.environ[k] for k in keep if k in os.environ}}
++
++
++_GIT_TRACE_PREFIX = "lumos-git-trace-"
++_GIT_TRACE = {"path": None, "pos": 0, "hits": {}, "where": {}}   # hits:想補抓的那次 git → 遠端名(None=看不出);where:那次 git → 哪個專案
++_GIT_MISSING_MARK = "沒查成:[缺物件] "      # 讀不到舊版內容時的固定開頭;自動鉤子靠它分辨、只提醒(各自的 EVIDENCE_BLOCKED)
++
++
++def _git_trace_file():
++    """這次執行的 git 事件記錄檔 → 路徑,或 None(開不了,講一句)。git 自己往裡面寫每次執行的事件(https://git-scm.com/docs/api-trace2 ,2.22 起),
++    想連遠端補抓物件時一定留下一筆,不論呼叫端有沒有看離開碼、有沒有丟掉錯誤訊息。
++    結束時由開它的那個行程刪;被強制停掉留下的,下次開索引複本時一起掃(_git_diff_idx_box)。"""
++    import atexit
++    import tempfile
++    if _GIT_TRACE["path"] is None:
++        try:
++            fd, path = tempfile.mkstemp(prefix=_GIT_TRACE_PREFIX)      # 只有本人讀得到:裡面有每次 git 的參數
++            os.close(fd)
++        except OSError as e:
++            print(f"提醒:暫存資料夾寫不進去({e}),這次如果有舊版內容本機沒有、讀不到,Lumos 看不出來。", file=sys.stderr)
++            return None
++        me = os.getpid()
++        atexit.register(lambda: os.getpid() == me and Path(path).unlink(missing_ok=True))
++        _GIT_TRACE.update(path=path, pos=0, hits={}, where={})
++    return _GIT_TRACE["path"]
++
++
++def _git_missing_seen():
++    """到目前為止有沒有 git 想連遠端補抓(=要讀的內容本機沒有,而入口不准它連)→ {那次 git: 遠端名或 None},空的=沒有。只讀新增的部分。
++    寫紀錄、寫快取之前都問這一支:讀不全時算出來的結果不准留下來。
++    2.29 起補抓是另開一個 git fetch;更舊的在同一個行程裡直接連,認「transport 'x' not allowed」那句(訊息是英文時才認得)。"""
++    path = _GIT_TRACE["path"]
++    if path is None:
++        return {}
++    try:
++        with open(path, "rb") as f:
++            f.seek(_GIT_TRACE["pos"])
++            new = f.read()
++    except OSError:
++        return _GIT_TRACE["hits"]
++    new = new[:new.rfind(b"\n") + 1]      # 寫到一半的那行下次再讀
++    _GIT_TRACE["pos"] += len(new)
++    for ln in new.split(b"\n"):
++        if b'"def_repo"' not in ln and b'"child_start"' not in ln and b'"error"' not in ln:
++            continue
++        try:
++            d = json.loads(ln)
++            sid, ev, argv = str(d["sid"]).split("/")[0], d["event"], list(d.get("argv") or [])
++        except (ValueError, KeyError, TypeError, AttributeError):
++            continue
++        if ev == "def_repo":
++            _GIT_TRACE["where"].setdefault(sid, d.get("worktree"))
++        elif ev == "child_start" and "fetch" in argv and "--filter=blob:none" in argv and "--stdin" in argv:
++            _GIT_TRACE["hits"][sid] = argv[argv.index("fetch") + 1]
++        elif ev == "error" and re.search(r"transport '[^']*' not allowed", str(d.get("msg"))):
++            _GIT_TRACE["hits"].setdefault(sid, None)
++    return _GIT_TRACE["hits"]
++
++
++_GIT_MISSING_NOT_WRITTEN = "這次有舊版內容本機沒有、讀不到,結果不完整,不記下來(原因與補法印在最後)"
++
++
++def _git_missing_report(hits):
++    """缺物件時給人看的說明。補法本身會連遠端,在別人給的專案裡照著打等於執行對方的指令,所以先講信任、先印遠端網址(去掉帳密與控制字元)。"""
++    spots = dict.fromkeys((_GIT_TRACE["where"].get(k), name) for k, name in hits.items())
++    lines, first = [], None
++    for where, name in list(spots)[:3]:
++        r = _lens_git(where, "ls-remote", "--get-url", "--", name) if where and name else None      # --get-url 只套設定算出網址,不連線
++        url = _out_clean(re.sub(r"[?#].*", "", re.sub(r"^((?:[^:/]+:+)*//)?.*@", r"\1", r.stdout.strip(), flags=re.S)), 200) if r is not None and r.returncode == 0 else "看不出來"
++        first = first or name
++        lines.append(f"  專案 {_out_clean(where or '看不出來', 200)},遠端 {_out_clean(name or '看不出來', 80)}:{url}")
++    remote = first if first and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._/-]*", first) else "<遠端名>"
++    return "\n".join([
++        f"{_GIT_MISSING_MARK}要讀的舊版內容本機沒有({len(hits)} 次),上面的結果不完整,不能當成沒問題,也不能當成真的有問題;這次的結果沒有記下來。",
++        "  為什麼:這個專案是「部分複製」(只下載了一部分內容)。Lumos 不會自己連遠端補抓,因為遠端設定可以是別人寫的指令。",
++        *lines,
++        "  怎麼補:★只有你信任這個專案才執行★,先確認上面的遠端網址是你認得的。下面這句會連過去、把缺的一次補齊(git 2.36 以上):",
++        f"    git fetch --refetch --no-filter {remote}",
++        "  git 比 2.36 舊:重新做一份完整的複製(git clone 不要帶 --filter)。",
++        f"  補齊之後還看到這段,是在找一個遠端也沒有的版本;拿掉部分複製的記號就好:git config --unset remote.{remote}.promisor;git config --unset remote.{remote}.partialclonefilter;git config --unset extensions.partialclone"])
++
++
++def _git_missing_judge(rc):
++    """指令結束時的最後一關:有 git 想補抓過 → 印說明、離開碼改成擋下的那個(_EVIDENCE_RC:推送前掛鉤叫的回 1,其他回 2);沒有就原樣回 rc。
++    放在 _cli 一處,新寫的指令不用記得:每支指令都從這裡結束(t_git_missing_every_command_judged 守)。
++    修安裝用的那幾支(EVIDENCE_NEVER_BLOCK)只講、不改離開碼。"""
++    hits = _git_missing_seen()
++    if not hits:
++        return rc
++    with contextlib.suppress(OSError, ValueError):      # 說明要排在這支指令自己的輸出後面;接的人先關掉也照樣講
++        sys.stdout.flush()
++    print(_git_missing_report(hits), file=sys.stderr)
++    return rc if _EVIDENCE_CMD in EVIDENCE_NEVER_BLOCK else _EVIDENCE_RC
+ 
+ 
+ def main():
+     _clean_path_env()
+     _git_entry_env()
+     quality_deployment_error = _test_quality_load_bundle()
+     class _LumosParser(argparse.ArgumentParser):
+         """打錯指令時給人話 + 近名候選,不要吐一長串英文。
+ 
+         出身(2026-09-07 全 repo 審視 #9):打錯一個字母(例如 doctorr),argparse 預設會印
+@@ -125164,23 +125286,30 @@ def _commit_checks_fork():
+ 
+ def _cli():
+     """命令列入口:寫入被拒、紀錄檔讀不完整的信號若沒有被分派段接住,在這裡印「擋下」回 2,不讓它變成 traceback。
+     不用裝飾器、也不讓各分派重新拋出(代碼審 r8 架構席:那是第二、三種接法);分派函式維持叫 main,精簡版產生器靠這個形狀刪指令。
+     例外是 commit-checks:要在 main() 清理環境之前就分出子程序,每道檢查才跟單獨叫時一樣(連當掉時印的層數)。"""
+     # ── commit-checks begin(精簡版產生器把這一段剝掉:它不帶提交前掛鉤要的這個指令)
+     if sys.argv[1:2] == ["commit-checks"]:
+         _commit_checks_fork()       # 只有子程序會回來
+     # ── commit-checks end ──
+     try:
+-        return main()
++        rc = main()
+     except (WriteBlocked, _LedgerDamaged) as exc:      # 四本帳讀不完整:沒有自己接的指令統一在這裡講,不逐個指令包
+         print(f"擋下:{exc}", file=sys.stderr)
+-        return 2
++        rc = 2
+     except _EvidenceBlocked as exc:
+         print(f"{_EVIDENCE_BLOCK}{exc}", file=sys.stderr)
+-        return _EVIDENCE_RC
++        rc = _EVIDENCE_RC
++    except SystemExit as exc:
++        if not _git_missing_seen():
++            raise
++        if isinstance(exc.code, str):
++            print(exc.code, file=sys.stderr)
++        rc = 1 if isinstance(exc.code, str) else exc.code
+     finally:
+         _evidence_release()
++    return _git_missing_judge(rc)      # 只有這一個出口:讀不到舊版內容時不准回成功
+ 
+ 
+ if __name__ == "__main__":
+     sys.exit(_cli())
+diff --git a/scripts/lumos_tests/test_127_contract_diff.py b/scripts/lumos_tests/test_127_contract_diff.py
+index 0a70e7160..b7c562eb9 100644
+--- a/scripts/lumos_tests/test_127_contract_diff.py
++++ b/scripts/lumos_tests/test_127_contract_diff.py
+@@ -186,20 +186,22 @@ def _cli_inproc(argv, env, cwd, err=None):
+     (子程序是離開碼 1 加 traceback),標準輸出與錯誤輸出按寫出順序交錯、不是先後串接。"""
+     import contextlib
+     import io
+     import os as _os
+     m = _load_lumos_inproc()
+     saved_env, saved_argv, saved_cwd = dict(_os.environ), list(sys.argv), _os.getcwd()
+     buf = io.StringIO()
+     _os.environ.clear()
+     _os.environ.update(env)
+     sys.argv = ["lumos", *argv]
++    m._git_missing_seen()
++    m._GIT_TRACE.update(hits={}, where={})      # 一次呼叫等於一次新的執行:上一支測試留下的「缺內容」不算在這次頭上
+     try:
+         _os.chdir(str(cwd))
+         with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf if err is None else err):
+             try:
+                 rc = m._cli()
+             except SystemExit as e:
+                 rc = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+                 if isinstance(e.code, str):
+                     print(e.code, file=sys.stderr)
+     finally:
+diff --git a/scripts/lumos_tests/test_141_fix_recheck.py b/scripts/lumos_tests/test_141_fix_recheck.py
+index ff262cb08..1ff87411b 100644
+--- a/scripts/lumos_tests/test_141_fix_recheck.py
++++ b/scripts/lumos_tests/test_141_fix_recheck.py
+@@ -1664,22 +1664,22 @@ def t_lsplit_foreign_git_env():
+         hk.parent.mkdir(exist_ok=True)
+         hk.write_text(f"#!/bin/sh\n'{sys.executable}' '{GRAPHCTL}' ledger cat canary --repo '{c}' > '{plain}/seen' 2>&1\necho rc=$? >> '{plain}/seen'\n", encoding="utf-8")
+         hk.chmod(0o755)
+         subprocess.run(["git", "-c", "core.hooksPath=" + str(hk.parent), "commit", "-q", "--allow-empty", "-m", "x"], cwd=c, env=own, check=True, capture_output=True)
+         seen = (plain / "seen").read_text(encoding="utf-8")
+         check("S20 同一個專案在真的提交掛鉤裡 → 一樣擋", "rc=2" in seen and "1 個分段" in seen, seen)
+         src = Path(GRAPHCTL).read_text(encoding="utf-8")
+         zone = src[src.index("def _ledger_inherited("):src.index("# ── 分段帳到這裡")]
+         # 拿提交編號讀的那幾支用全檔共用的函式、不自己清:ledger check 由 cmd_ledger 入口清;留痕檢查那條路跟整支檢查的其他 git 呼叫一樣沿用環境
+         by_rev = {"_ledger_tree", "_ledger_at", "_ledger_tamper", "_ledger_tamper_legacy", "_ledger_tamper_report", "cmd_ledger"}
+-        # _git_foreign_env 不算:它問的是「git 認哪些變數」這張清單,不碰任何儲存庫,清除本身就靠它;_git_line 只去掉字串結尾的換行,沒有呼叫 git
+-        asks = re.compile(r"\b_(?!git_foreign_env\(|git_line\()\w*git\w*\(|_push_rev\(|_codeloop_no_remote\(|_(lens_\w+|gov_ledger_ignored|nodehome_\w+|ls_tree_items|range_start_sha|codeloop_default_range)\(|subprocess|Popen|os\.system")
++        # _git_foreign_env 不算:它問的是「git 認哪些變數」這張清單,不碰任何儲存庫,清除本身就靠它;_git_line 只去掉字串結尾的換行,_git_missing_seen 只讀我們自己的事件記錄檔,都沒有呼叫 git
++        asks = re.compile(r"\b_(?!git_foreign_env\(|git_line\(|git_missing_seen\()\w*git\w*\(|_push_rev\(|_codeloop_no_remote\(|_(lens_\w+|gov_ledger_ignored|nodehome_\w+|ls_tree_items|range_start_sha|codeloop_default_range)\(|subprocess|Popen|os\.system")
+         fn, seen_n, miss = "", 0, []
+         for x in zone.splitlines():
+             d = re.match(r"\s*(?:def|class) (\w+)", x)
+             fn = d.group(1) if d and not x.startswith(" ") else fn      # 只認最外層:裡面的小函式算外層那支的
+             if asks.search(x.split("#", 1)[0]) and not d and fn not in by_rev:
+                 seen_n += 1
+                 miss += [] if "unset=_ledger_inherited(root)" in x else [f"{fn}: {x.strip()}"]
+         check("帳本區看工作樹現況的 git 呼叫都帶清除(認得的寫法:名字帶 git 的函式、共用讀提交函式、直接開子程序)", seen_n >= 5 and not miss, (seen_n, miss))
+     finally:
+         _lsp_rm(a, b, c, plain)
+diff --git a/scripts/lumos_tests/test_commit_batch.py b/scripts/lumos_tests/test_commit_batch.py
+index 3869faad8..327db5615 100644
+--- a/scripts/lumos_tests/test_commit_batch.py
++++ b/scripts/lumos_tests/test_commit_batch.py
+@@ -17,20 +17,22 @@ _CB_OWN = "擋下:提交前的檢查程式自己沒跑完"
+ _CB_FIVE = ("cochange", "delguard", "lint", "home", "note-shape")
+ _CB_KIND = dict(zip(_CB_FIVE, ("remind", "remind", "lint", "gate", "gate")))
+ 
+ _CB_HEAD = '''import json, os, signal, subprocess, sys, time
+ class WriteBlocked(Exception): pass
+ class _LedgerDamaged(Exception): pass
+ class _EvidenceBlocked(Exception): pass
+ _EVIDENCE_BLOCK, _EVIDENCE_RC = "", 2
+ STATE = "clean"
+ def _evidence_release(): pass
++def _git_missing_seen(): return {}
++def _git_missing_judge(rc): return rc
+ def _boom(*a): raise OSError("故意的")
+ def log(**kw):
+     fd = os.open(os.environ["CB_LOG"], os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+     os.write(fd, (json.dumps(kw) + "\\n").encode())
+     os.close(fd)
+ log(load=sys.argv[1:2])
+ def main():
+     global STATE
+     a = sys.argv[1:]
+     if a == ["python-path"]:
+diff --git a/scripts/lumos_tests/test_git_config_names.py b/scripts/lumos_tests/test_git_config_names.py
+new file mode 100644
+index 000000000..b707de2c7
+--- /dev/null
++++ b/scripts/lumos_tests/test_git_config_names.py
+@@ -0,0 +1,158 @@
++# SPDX-FileCopyrightText: 2026 Enzo Hsieh
++# SPDX-License-Identifier: MIT
++# test_git_config_names:測試總檔的分檔,由 scripts/test_lumos.py 在它自己的命名空間裡載入,不單獨執行。
++# 改完要跑 lumos anchor approve;新功能的測試另開 test_<主題>.py(不帶編號)。
++# ruff: noqa: F821
++import os
++import subprocess
++
++
++# ═══ git 換版多出新設定名時提醒重看:有些設定的值會被 git 當成程式執行,入口的防護是照看過的名字列的 ═══
++# 看過的名字(全部小寫):git 2.54 的 git help --config,加 2.56.1 官方文件的設定名;2026-12-29 逐條看過 2.56.1 多出來的 18 個,值都不會被當成程式執行。
++# 新名字怎麼處理:讀 https://git-scm.com/docs/git-config 那一條,值(或它打開的別項)會執行程式就先補防護與考題,再把名字加進來。
++_GCN_SEEN = """
++add.ignoreerrors alias.* alias.*.command am.keepcr am.messageid am.threeway apply.ignorewhitespace apply.whitespace attr.tree author.email author.name
++bitmappseudomerge.<name>.decay bitmappseudomerge.<name>.maxmerges bitmappseudomerge.<name>.pattern bitmappseudomerge.<name>.samplerate
++bitmappseudomerge.<name>.stablesize bitmappseudomerge.<name>.stablethreshold bitmappseudomerge.<name>.threshold blame.blankboundary blame.coloring
++blame.date blame.ignorerevsfile blame.markignoredlines blame.markunblamablelines blame.showemail blame.showroot branch.<name>.deletemerged
++branch.<name>.description branch.<name>.merge branch.<name>.mergeoptions branch.<name>.pushremote branch.<name>.rebase branch.<name>.remote
++branch.autosetupmerge branch.autosetuprebase branch.sort browser.<tool>.cmd browser.<tool>.path bundle.* bundle.<id>.* bundle.<id>.uri
++bundle.heuristic bundle.mode bundle.version checkout.defaultremote checkout.guess checkout.thresholdforparallelism checkout.workers clean.requireforce
++clone.defaultremotename clone.filtersubmodules clone.rejectshallow color.advice color.branch color.diff color.grep color.interactive color.pager
++color.push color.remote color.showbranch color.status color.transport color.ui column.branch column.clean column.status column.tag column.ui
++commit.cleanup commit.gpgsign commit.status commit.template commit.verbose commitgraph.changedpaths commitgraph.changedpathsversion
++commitgraph.generationversion commitgraph.maxnewfilters commitgraph.readchangedpaths committer.email committer.name completion.commands core.abbrev
++core.alternaterefscommand core.alternaterefsprefixes core.askpass core.attributesfile core.autocrlf core.bare core.bigfilethreshold
++core.checkroundtripencoding core.checkstat core.commentchar core.commentstring core.commitgraph core.compression core.configlocktimeout
++core.createobject core.deltabasecachelimit core.editor core.eol core.excludesfile core.filemode core.filesreflocktimeout core.fsmonitor
++core.fsmonitorhookversion core.fsync core.fsyncmethod core.fsyncobjectfiles core.gitproxy core.hidedotfiles core.hookspath core.ignorecase
++core.ignorestat core.lockfilepid core.logallrefupdates core.loosecompression core.maxtreedepth core.multipackindex core.notesref core.packedgitlimit
++core.packedgitwindowsize core.packedrefstimeout core.pager core.precomposeunicode core.prefersymlinkrefs core.preloadindex core.protecthfs
++core.protectntfs core.quotepath core.repositoryformatversion core.safecrlf core.sharedrepository core.sparsecheckout core.sparsecheckoutcone
++core.splitindex core.sshcommand core.symlinks core.trustctime core.unsetenvvars core.untrackedcache core.usereplacerefs core.warnambiguousrefs
++core.whitespace core.worktree credential.<url>.* credential.helper credential.interactive credential.protectprotocol credential.sanitizeprompt
++credential.usehttppath credential.username credentialcache.ignoresighup credentialstore.locktimeoutms diff.<driver>.binary diff.<driver>.cachetextconv
++diff.<driver>.command diff.<driver>.textconv diff.<driver>.trustexitcode diff.<driver>.wordregex diff.<driver>.xfuncname diff.algorithm
++diff.autorefreshindex diff.colormoved diff.colormovedws diff.context diff.dirstat diff.dstprefix diff.external diff.guitool diff.ignoresubmodules
++diff.indentheuristic diff.interhunkcontext diff.mnemonicprefix diff.noprefix diff.orderfile diff.relative diff.renamelimit diff.renames diff.srcprefix
++diff.statgraphwidth diff.statnamewidth diff.submodule diff.suppressblankempty diff.tool diff.trustexitcode diff.wordregex diff.wserrorhighlight
++difftool.<tool>.cmd difftool.<tool>.path difftool.guidefault difftool.prompt difftool.trustexitcode extensions.* fastimport.unpacklimit feature.*
++feature.experimental feature.manyfiles fetch.all fetch.bundlecreationtoken fetch.bundleuri fetch.followremotehead fetch.fsckobjects
++fetch.negotiationalgorithm fetch.output fetch.parallel fetch.prune fetch.prunetags fetch.recursesubmodules fetch.showforcedupdates fetch.unpacklimit
++fetch.writecommitgraph filter.<driver>.clean filter.<driver>.smudge format.attach format.cc format.commitlistformat format.coverfromdescription
++format.coverletter format.encodeemailheaders format.filenamemaxlength format.forceinbodyfrom format.from format.headers format.mboxrd format.noprefix
++format.notes format.numbered format.outputdirectory format.pretty format.signature format.signaturefile format.signoff format.subjectprefix
++format.suffix format.thread format.to format.useautobase fsmonitor.allowremote fsmonitor.socketdir gc.<pattern>.reflogexpire
++gc.<pattern>.reflogexpireunreachable gc.aggressivedepth gc.aggressivewindow gc.auto gc.autodetach gc.autopacklimit gc.bigpackthreshold gc.cruftpacks
++gc.logexpiry gc.maxcruftsize gc.packrefs gc.pruneexpire gc.recentobjectshook gc.reflogexpire gc.reflogexpireunreachable gc.repackfilter
++gc.repackfilterto gc.rerereresolved gc.rerereunresolved gc.worktreepruneexpire gc.writecommitgraph gitcvs.allbinary gitcvs.commitmsgannotation
++gitcvs.dbdriver gitcvs.dbname gitcvs.dbpass gitcvs.dbtablenameprefix gitcvs.dbuser gitcvs.enabled gitcvs.logfile gitcvs.usecrlfattr gitweb.avatar
++gitweb.blame gitweb.category gitweb.description gitweb.grep gitweb.highlight gitweb.owner gitweb.patches gitweb.pickaxe gitweb.remote_heads
++gitweb.showsizes gitweb.snapshot gitweb.url gpg.<format>.program gpg.format gpg.mintrustlevel gpg.program gpg.ssh.allowedsignersfile
++gpg.ssh.defaultkeycommand gpg.ssh.revocationfile grep.column grep.extendedregexp grep.fallbacktonoindex grep.fullname grep.linenumber grep.patterntype
++grep.threads gui.blamehistoryctx gui.commitmsgwidth gui.copyblamethreshold gui.diffcontext gui.displayuntracked gui.encoding gui.fastcopyblame
++gui.gcwarning gui.matchtrackingbranch gui.newbranchtemplate gui.pruneduringfetch gui.spellingdictionary gui.trustmtime guitool.<name>.argprompt
++guitool.<name>.cmd guitool.<name>.confirm guitool.<name>.needsfile guitool.<name>.noconsole guitool.<name>.norescan guitool.<name>.prompt
++guitool.<name>.revprompt guitool.<name>.revunmerged guitool.<name>.title hasconfig:remote.*.url help.autocorrect help.browser help.format
++help.htmlpath hook.<event>.enabled hook.<event>.jobs hook.<friendly-name>.command hook.<friendly-name>.enabled hook.<friendly-name>.event
++hook.<friendly-name>.parallel hook.jobs http.<url>.* http.cookiefile http.curloptresolve http.delegation http.emptyauth http.extraheader
++http.followredirects http.keepalivecount http.keepaliveidle http.keepaliveinterval http.lowspeedlimit http.lowspeedtime http.maxrequests
++http.maxretries http.maxretrytime http.minsessions http.noepsv http.pinnedpubkey http.postbuffer http.proactiveauth http.proxy http.proxyauthmethod
++http.proxysslcainfo http.proxysslcert http.proxysslcertpasswordprotected http.proxysslkey http.retryafter http.savecookies http.schannelcheckrevoke
++http.schannelusesslcainfo http.sslbackend http.sslcainfo http.sslcapath http.sslcert http.sslcertpasswordprotected http.sslcerttype http.sslcipherlist
++http.sslkey http.sslkeytype http.ssltry http.sslverify http.sslversion http.useragent http.version i18n.commitencoding i18n.logoutputencoding
++imap.authmethod imap.folder imap.host imap.pass imap.port imap.preformattedhtml imap.sslverify imap.tunnel imap.user include.path
++includeif.<condition>.path index.maxpathlen index.recordendofindexentries index.recordoffsettable index.skiphash index.sparse index.threads
++index.version init.defaultbranch init.defaultobjectformat init.defaultrefformat init.defaultsubmodulepathconfig init.templatedir instaweb.browser
++instaweb.httpd instaweb.local instaweb.modulepath instaweb.port interactive.difffilter interactive.singlekey log.abbrevcommit log.date log.decorate
++log.diffmerges log.excludedecoration log.follow log.graphcolors log.graphindent log.initialdecorationset log.mailmap log.showroot log.showsignature
++lsrefs.unborn mailinfo.scissors mailmap.blob mailmap.file maintenance.<task>.enabled maintenance.<task>.schedule maintenance.auto
++maintenance.autodetach maintenance.commit-graph.auto maintenance.geometric-repack.auto maintenance.geometric-repack.splitfactor
++maintenance.incremental-repack.auto maintenance.loose-objects.auto maintenance.loose-objects.batchsize maintenance.reflog-expire.auto
++maintenance.rerere-gc.auto maintenance.strategy maintenance.worktree-prune.auto man.<tool>.cmd man.<tool>.path man.viewer merge.<driver>.driver
++merge.<driver>.name merge.<driver>.recursive merge.autostash merge.branchdesc merge.conflictstyle merge.defaulttoupstream merge.directoryrenames
++merge.ff merge.guitool merge.log merge.renamelimit merge.renames merge.renormalize merge.stat merge.suppressdest merge.tool merge.verbosity
++merge.verifysignatures mergetool.<tool>.cmd mergetool.<tool>.hideresolved mergetool.<tool>.path mergetool.<tool>.trustexitcode
++mergetool.<variant>.layout mergetool.guidefault mergetool.hideresolved mergetool.keepbackup mergetool.keeptemporaries mergetool.meld.hasoutput
++mergetool.meld.useautomerge mergetool.prompt mergetool.writetotemp notes.<name>.mergestrategy notes.displayref notes.mergestrategy
++notes.rewrite.<command> notes.rewritemode notes.rewriteref pack.allowpackreuse pack.compression pack.deltacachelimit pack.deltacachesize pack.depth
++pack.indexversion pack.island pack.islandcore pack.packsizelimit pack.preferbitmaptips pack.readreverseindex pack.threads
++pack.usebitmapboundarytraversal pack.usebitmaps pack.usepathwalk pack.usesparse pack.window pack.windowmemory pack.writebitmaphashcache
++pack.writebitmaplookuptable pack.writereverseindex pager.<cmd> pretty.<name> promisor.acceptfromserver promisor.acceptfromserverurl promisor.advertise
++promisor.checkfields promisor.quiet promisor.sendfields promisor.storefields protocol.<name>.allow protocol.allow protocol.version pull.autostash
++pull.ff pull.octopus pull.rebase pull.twohead push.autosetupremote push.default push.followtags push.gpgsign push.negotiate push.pushoption
++push.recursesubmodules push.usebitmaps push.useforceifincludes rebase.abbreviatecommands rebase.autosquash rebase.autostash rebase.backend
++rebase.forkpoint rebase.instructionformat rebase.maxlabellength rebase.missingcommitscheck rebase.rebasemerges rebase.reschedulefailedexec rebase.stat
++rebase.updaterefs receive.advertiseatomic receive.advertisepushoptions receive.autogc receive.certnonceseed receive.certnonceslop
++receive.denycurrentbranch receive.denydeletecurrent receive.denydeletes receive.denynonfastforwards receive.fsckobjects receive.hiderefs
++receive.keepalive receive.maxinputsize receive.procreceiverefs receive.shallowupdate receive.unpacklimit receive.updateserverinfo reftable.blocksize
++reftable.geometricfactor reftable.indexobjects reftable.locktimeout reftable.restartinterval remote.<name>.advertisedas remote.<name>.fetch
++remote.<name>.followremotehead remote.<name>.mirror remote.<name>.negotiationinclude remote.<name>.negotiationrestrict
++remote.<name>.partialclonefilter remote.<name>.promisor remote.<name>.proxy remote.<name>.proxyauthmethod remote.<name>.prune remote.<name>.prunetags
++remote.<name>.push remote.<name>.pushurl remote.<name>.receivepack remote.<name>.serveroption remote.<name>.skipdefaultupdate
++remote.<name>.skipfetchall remote.<name>.tagopt remote.<name>.uploadpack remote.<name>.url remote.<name>.vcs remote.pushdefault remotes.<group>
++repack.cruftdepth repack.cruftthreads repack.cruftwindow repack.cruftwindowmemory repack.midxmustcontaincruft repack.midxnewlayerthreshold
++repack.midxsplitfactor repack.packkeptobjects repack.updateserverinfo repack.usedeltabaseoffset repack.usedeltaislands repack.writebitmaps
++replay.refaction rerere.autoupdate rerere.enabled revert.reference safe.barerepository safe.directory sendemail.<identity>.*
++sendemail.<identity>.<config> sendemail.aliasesfile sendemail.aliasfiletype sendemail.annotate sendemail.bcc sendemail.cc sendemail.cccmd
++sendemail.chainreplyto sendemail.confirm sendemail.envelopesender sendemail.forbidsendmailvariables sendemail.from sendemail.headercmd
++sendemail.identity sendemail.imapsentfolder sendemail.mailmap sendemail.mailmap.blob sendemail.mailmap.file sendemail.multiedit sendemail.outlookidfix
++sendemail.signedoffbycc sendemail.smtpbatchsize sendemail.smtpdomain sendemail.smtpencryption sendemail.smtppass sendemail.smtprelogindelay
++sendemail.smtpserver sendemail.smtpserveroption sendemail.smtpserverport sendemail.smtpsslcertpath sendemail.smtpsslclientcert
++sendemail.smtpsslclientkey sendemail.smtpuser sendemail.suppresscc sendemail.suppressfrom sendemail.thread sendemail.to sendemail.tocmd
++sendemail.transferencoding sendemail.useimaponly sendemail.validate sendemail.xmailer sequence.editor showbranch.default sideband.<url>.*
++sideband.allowcontrolcharacters sparse.expectfilesoutsideofpatterns splitindex.maxpercentchange splitindex.sharedindexexpire ssh.variant stash.index
++stash.showincludeuntracked stash.showpatch stash.showstat status.aheadbehind status.branch status.comparebranches status.displaycommentprefix
++status.relativepaths status.renamelimit status.renames status.short status.showstash status.showuntrackedfiles status.submodulesummary
++submodule.<name>.active submodule.<name>.branch submodule.<name>.fetchrecursesubmodules submodule.<name>.gitdir submodule.<name>.ignore
++submodule.<name>.update submodule.<name>.url submodule.active submodule.alternateerrorstrategy submodule.alternatelocation submodule.fetchjobs
++submodule.propagatebranches submodule.recurse tag.forcesignannotated tag.gpgsign tag.sort tar.umask trace2.configparams trace2.destinationdebug
++trace2.envvars trace2.eventbrief trace2.eventnesting trace2.eventtarget trace2.maxfiles trace2.normalbrief trace2.normaltarget trace2.perfbrief
++trace2.perftarget trailer.<key-alias>.cmd trailer.<key-alias>.command trailer.<key-alias>.ifexists trailer.<key-alias>.ifmissing
++trailer.<key-alias>.key trailer.<key-alias>.where trailer.ifexists trailer.ifmissing trailer.separators trailer.where transfer.advertiseobjectinfo
++transfer.advertisesid transfer.bundleuri transfer.credentialsinurl transfer.fsckobjects transfer.hiderefs transfer.unpacklimit
++uploadarchive.allowunreachable uploadpack.allowanysha1inwant uploadpack.allowfilter uploadpack.allowreachablesha1inwant uploadpack.allowrefinwant
++uploadpack.allowtipsha1inwant uploadpack.hiderefs uploadpack.keepalive uploadpack.packobjectshook uploadpackfilter.<filter>.allow
++uploadpackfilter.allow uploadpackfilter.tree.maxdepth url.<base>.insteadof url.<base>.pushinsteadof user.email user.name user.signingkey
++user.useconfigonly versionsort.suffix web.browser worktree.guessremote worktree.userelativepaths
++"""
++# 名字後半是 git 自己列舉的訊息或顏色代號,每版都會多幾個,值只有顏色或開關
++_GCN_GROUPS = r"(advice|color\.[a-z]+|fsck|receive\.fsck|fetch\.fsck)\.[^.]+"
++# 名字看起來像「值是程式、或指到要執行的東西」
++_GCN_RISKY = (r"cmd|command|program|helper|hook|pager|editor|tool|driver|exec|proxy|askpass|textconv|filter|clean|smudge|process|pack$|vcs$|url$|tunnel|"
++              r"fsmonitor|external|script|shell|viewer|browser|httpd|\.path$|alias|server$|insteadof")
++
++
++def _gcn_new(names):
++    """git 報的設定名 → (沒看過的, 其中名字像會執行程式的)。"""
++    seen = set(_GCN_SEEN.split())
++    new = sorted({n.lower() for n in names} - seen)
++    new = [n for n in new if not re.fullmatch(_GCN_GROUPS, n)]
++    return new, [n for n in new if re.search(_GCN_RISKY, n)]
++
++
++def t_git_config_names_reviewed():
++    """這台的 git 有沒有我們沒看過的設定名:只是新的就提醒重看(印出來,線上另外寫進那一趟的摘要頁),名字像會執行程式的直接紅。
++    翻紅釘:把清單裡任何一個帶 command 的名字拿掉 → 紅;判斷改成只提醒 → 紅。"""
++    r = subprocess.run(["git", "help", "--config"], capture_output=True, text=True)
++    names = [ln.strip() for ln in r.stdout.splitlines() if ln.strip() and " " not in ln.strip()]
++    check("★前置★ 讀得到這台 git 的設定名", r.returncode == 0 and len(names) > 500, (r.returncode, len(names), r.stderr[-200:]))
++    new, risky = _gcn_new(names)
++    ver = subprocess.run(["git", "--version"], capture_output=True, text=True).stdout.strip()
++    if new:
++        say = f"提醒:{ver} 有 {len(new)} 個沒看過的設定名,照 test_git_config_names.py 開頭的說明看過再加進清單:{' '.join(new)}"
++        print("  " + say)
++        if os.environ.get("GITHUB_STEP_SUMMARY"):
++            with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
++                f.write(say + "\n")
++    check("沒有「沒看過、名字又像會執行程式」的設定", risky == [], (ver, risky))
++    check("判斷:新名字列出來,像會執行程式的另外挑出", _gcn_new(["core.newThing", "core.newCommand", "core.pager", "Core.Bare", "advice.x", "fsck.y"]) == (["core.newcommand", "core.newthing"], ["core.newcommand"]), "")
++    known = """core.pager core.editor sequence.editor core.fsmonitor core.sshcommand core.gitproxy core.askpass core.hookspath core.alternaterefscommand
++        diff.external diff.<driver>.command diff.<driver>.textconv merge.<driver>.driver filter.<driver>.clean filter.<driver>.smudge credential.helper gpg.program
++        gpg.<format>.program gpg.ssh.defaultkeycommand hook.<friendly-name>.command interactive.difffilter mergetool.<tool>.cmd difftool.<tool>.cmd browser.<tool>.cmd
++        man.<tool>.cmd remote.<name>.uploadpack remote.<name>.receivepack remote.<name>.vcs remote.<name>.url uploadpack.packobjectshook gc.recentobjectshook
++        imap.tunnel instaweb.httpd""".split()
++    unlisted = ["filter.<driver>.process", "tar.<format>.command"]      # git help --config 不列的(寫在別篇說明裡):這支看不到這種,換版時要另外翻文件
++    miss = [n for n in known + unlisted if not re.search(_GCN_RISKY, n)]
++    check("已知會執行程式的名字,「像不像」那條規則都認得", miss == [], miss)
++    check("而且都在看過的清單裡", set(known) <= set(_GCN_SEEN.split()), sorted(set(known) - set(_GCN_SEEN.split())))
+diff --git a/scripts/lumos_tests/test_git_entry_env.py b/scripts/lumos_tests/test_git_entry_env.py
+index 9e35360fe..1533ec5a0 100644
+--- a/scripts/lumos_tests/test_git_entry_env.py
++++ b/scripts/lumos_tests/test_git_entry_env.py
+@@ -404,21 +404,21 @@ def t_git_entry_env_diff_worktree_index_untouched():
+     check("還沒有索引的新專案、不是 git 專案:照原本的環境跑", _lumos_entry_probe(
+         f"print(m._git_diff_env({tempfile.mkdtemp(prefix='gctl-gee-none-')!r}, ['HEAD']))\n", _GEE_CLEAN).stdout.strip() == "None", "")
+ 
+ 
+ # 主程式裡開「不是字面 git」的子程序,每一處都要表態:還原成使用者的環境,或是 Lumos 自己的工具、照帶防護。
+ # 值是(做什麼, 這支函式裡有幾處):只列函式名的話,以後在同一支裡多開一條使用者的命令會被放過。
+ _GEE_TOOL_SPAWNS = {
+     "_py_probe": ("找 Python", 1), "_py_uv_find": ("找 Python", 1), "_py_floor_gate": ("換新版 Python 重跑自己,在入口設環境之前", 2), "_sp_run_text": ("只給字面 git 用", 1),
+     "run_doctor": ("讀開機時間", 1), "_scan_diff_for_irreversible_hints": ("字面 git 差異", 1), "_secapr_verify_sig": ("驗簽章", 1),
+     "_kill_freeze_tree": ("列程序", 1), "_fetch_text": ("抓公告", 1), "_pick_windows_launcher": ("找 Python", 1), "_link_or_copy": ("建連結", 1),
+-    "_sync_global_hooks": ("同步自己的鉤子", 1), "_claude_json": ("讀 Claude 外掛清單", 1), "_claude_do": ("裝 Claude 外掛", 1),
++    "_sync_global_hooks": ("同步自己的鉤子", 1),
+     "_teardown_global_hooks": ("收自己的鉤子", 1), "enforcement_status": ("看 Codex 版本", 1), "_lint_new_cli_missing": ("找工具在不在", 1), "spawn": ("叢集查詢", 1),
+     "forward": ("叢集轉接", 1), "_ss_git_stream": ("字面 git", 1), "_any_alive": ("找字串", 1), "_xcb_macro_sites": ("讀 Xcode 結果", 1),
+     "_xcb_read_results": ("讀 Xcode 結果", 1), "_xct_xcode_missing": ("找 Xcode", 1), "_xct_summary": ("讀 Xcode 結果", 1), "_ci_gh": ("查線上檢查", 1),
+     "_lens_git": ("字面 git", 2), "_choice_sg_rss": ("看記憶體", 1),
+ }
+ # 看不到的寫法(照實講):git 的子命令放在變數裡、自己另取名字又不含 git 的包裝、執行期才組出來的模組名。
+ _GEE_SUB = {"run", "Popen", "call", "check_call", "check_output", "getoutput", "getstatusoutput"}
+ _GEE_READ = {"ls-files", "rev-parse", "status", "check-ignore", "ls-tree", "rev-list", "merge-base", "remote", "grep", "for-each-ref", "log", "symbolic-ref", "config",
+              "diff", "show", "cat-file", "diff-tree", "ls-remote", "hash-object", "commit-tree", "mktree"}   # 不改索引、不改工作目錄、不動參照;其餘子命令一律要列名
+ _GEE_HOOKED = {"checkout", "switch", "restore", "pull", "fetch", "clone", "commit", "merge", "am", "rebase", "push", "cherry-pick", "revert", "reset"}
+@@ -652,21 +652,21 @@ def _gee_spawn_problems(tree, tools=()):
+ def _gee_writers(tree):
+     """用了「不在唯讀清單上」的 git 子命令的函式。"""
+     return {fn for _l, fn, verb, _r, _c in _gee_git_calls(tree) if verb and verb not in _GEE_READ}
+ 
+ 
+ def _gee_unhooked(tree):
+     """會叫起專案掛鉤的 git(開樹、取出、拉、抓、複製)卻沒給掛鉤的環境的地方。"""
+     import ast
+     return [f"{line} {fn} {verb}" for line, fn, verb, rest, call in _gee_git_calls(tree)
+             if (verb in _GEE_HOOKED or verb == "worktree" and rest and isinstance(rest[0], ast.Constant) and rest[0].value == "add")
+-            and not (call and any(k.arg == "hooks" or k.arg == "env" and "_git_hook_env()" in ast.unparse(k.value) for k in call.keywords))]
++            and not (call and any(k.arg == "hooks" or k.arg == "env" and "_git_hook_env(" in ast.unparse(k.value) for k in call.keywords))]
+ 
+ 
+ _GEE_DIFF_WRAPPED = ("_lens_git", "_testmap_git", "_lens_git_dl", "_ns_git", "_nodehome_git")      # 前兩支自己接共用的環境,後三支經 _lens_git;source_guard 會核對
+ 
+ 
+ def _gee_bare_diffs(tree):
+     """git diff 有一邊可能是工作目錄(沒寫版本,或只有一個不含 .. 的)卻沒帶共用的環境。走 _GEE_DIFF_WRAPPED 的由包裝代辦,其餘不管怎麼開的都要自己帶。"""
+     import ast
+     out = []
+     for line, fn, verb, rest, call in _gee_git_calls(tree):
+@@ -762,20 +762,21 @@ def _gee_fetch_plain(tree):
+     import ast
+     return [f"{line} {fn}" for line, fn, verb, rest, _c in _gee_git_calls(tree)
+             if verb == "fetch" and not any(isinstance(x, ast.Constant) and x.value == "--no-recurse-submodules" for x in rest)]
+ 
+ 
+ # 還原成使用者環境的每一處(函式 → 處數),也就是防護刻意不管的地方。多一處就紅:要先想清楚為什麼放行,並讓那支指令的說明講明只對信任的專案用。
+ _GEE_RESTORED = {
+     "_kill_run": 1, "_lint_spawn": 1, "_xcb_build": 1, "_xct_call": 1, "cmd_dotnet_sarif": 1, "main": 1,                       # 跑專案自己的測試、建置、告警工具
+     "add": 1, "_kill_revert": 1, "cmd_decision_amend": 1,                                                   # git 會叫起專案自己的掛鉤(add:開隔離工作樹的內層函式)
+     "_pull_source_or_abort": 3, "cmd_bootstrap": 3,                                                                             # 更新、安裝 Lumos 自己的來源,不碰眼前這個專案
++    "_claude_json": 1, "_claude_do": 1, "_ss_ask_mains": 1,                                                                     # 要連遠端:Claude 自己的外掛市集、秘密掃描問主線在哪(只還原准連哪些)
+     "_lens_spawn_warmer": 1, "cmd_dispatch_lens_spec": 1, "_choice_shard_child_env": 1, "_codeloop_pitfalls_tier": 1, "_codeloop_disp_data": 1,   # 再叫一層 Lumos:它自己會再設一次防護
+ }
+ _GEE_RUNS_PROJECT = ("_kill_run", "_lint_run_and_parse", "_xcb_build", "_xct_call", "_isolated_worktree_add", "_kill_revert", "cmd_dotnet_sarif", "cmd_decision_amend")
+ 
+ 
+ def _gee_restored(tree):
+     """{函式: 還原環境的處數}。收 _git_user_env()、_git_hook_env() 與共用包裝的 hooks=True;兩支還原函式自己與包裝本身不算。"""
+     import ast
+     own, out = _gee_owner(tree), {}
+     for n in ast.walk(tree):
+diff --git a/scripts/lumos_tests/test_git_missing_objects.py b/scripts/lumos_tests/test_git_missing_objects.py
+new file mode 100644
+index 000000000..afe7bce81
+--- /dev/null
++++ b/scripts/lumos_tests/test_git_missing_objects.py
+@@ -0,0 +1,422 @@
++# SPDX-FileCopyrightText: 2026 Enzo Hsieh
++# SPDX-License-Identifier: MIT
++# test_git_missing_objects:測試總檔的分檔,由 scripts/test_lumos.py 在它自己的命名空間裡載入,不單獨執行。
++# 改完要跑 lumos anchor approve;新功能的測試另開 test_<主題>.py(不帶編號)。
++# ruff: noqa: F821
++import contextlib
++import io
++import os
++import shutil
++
++# ═══ 部分複製(只下載了部分內容的專案):要讀的舊版內容本機沒有時,Lumos 不自己連遠端,講明沒查成、不回成功 ═══
++_GMO_MARK = "沒查成:[缺物件]"
++
++
++_GMO_FILES = {      # 上一版 → 最後一版:程式、測試、選擇點看的 Kotlin、筆記
++    "src/a.py": ("def f():\n    return 1\n", "def f(x):\n    if x > 3:\n        return 2\n    return 1\n"),
++    "src/A.kt": ("fun f(x: Int): Int {\n    return 1\n}\n", "fun f(x: Int): Int {\n    if (x > 3) return 2\n    return 1\n}\n"),
++    "tests/test_a.py": ("def test_a():\n    assert 1 == 1\n    assert 2 == 2\n", "def test_a():\n    assert 1 == 1\n"),
++    "docs/x-knowledge/Systems/a.md": ("---\ntype: system\nstatus: active\nabout_code:\n  - src/a.py\nsummary: |-\n  WHY:舊的一句 [出處:t] [因:t]\n---\n# a\n內容一\n",
++                                      "---\ntype: system\nstatus: active\nabout_code:\n  - src/a.py\nsummary: |-\n  WHY:舊的一句 [出處:t] [因:t]\n---\n# a\n內容二\n"),
++}
++_GMO_LINT = "true {LINT_FILES}; printf '{\"version\":\"2.1.0\",\"runs\":[{\"tool\":{\"driver\":{\"name\":\"x\"}},\"results\":[]}]}' > {LINT_SARIF_OUT}"
++
++
++def _gmo_repo(cut=True, tag="gmo"):
++    """有圖譜、三個提交的專案,最後一筆改了程式、測試與筆記;cut 時把上一版的那幾份內容從本機拿掉,並標成部分複製(遠端指到不存在的地方)。"""
++    root, g = _gee_repo(tag)
++    (root / ".lumos").mkdir()
++    (root / ".lumos" / "lint.json").write_text(json.dumps({"py": [_GMO_LINT], "kt": [_GMO_LINT]}), encoding="utf-8")
++    for at in (0, 1):
++        for rel, texts in _GMO_FILES.items():
++            (root / rel).parent.mkdir(parents=True, exist_ok=True)
++            (root / rel).write_text(texts[at], encoding="utf-8")
++        g("add", "-A"); g("commit", "-qm", str(at + 2))
++    if cut:
++        _gmo_cut(root, g, *(f"HEAD~1:{rel}" for rel in _GMO_FILES))
++    return root, g
++
++
++def _gmo_cut(root, g, *objs):
++    """把這幾份內容從本機拿掉,標成部分複製(遠端指到不存在的地方)。"""
++    for x in objs:
++        o = g("rev-parse", x).stdout.strip()
++        (root / ".git" / "objects" / o[:2] / o[2:]).unlink()
++    g("config", "remote.origin.url", "https://me:s3cret@example.invalid/team/x.git?token=s3cret")
++    g("config", "remote.origin.promisor", "true"); g("config", "remote.origin.partialclonefilter", "blob:none")
++
++
++def _gmo_ledger(root):
++    return "".join(p.read_text(encoding="utf-8") for p in sorted((root / "docs").rglob("*.jsonl")))
++
++
++_GMO_CMDS = {"impact --diff": 1, "test-guard --diff": 2, "note-shape --diff": 1, "choice-points --diff": 2, "note-audit reread-check --diff": 1, "lint-new --diff": 2,
++             "pitfalls --diff": 1, "home check --diff": 1}      # 指令 → 沒查成時的離開碼(推送前掛鉤叫的是 1,那裡把 2 當工具出錯而放行)
++
++
++def _gmo_run(root, env=None):
++    from concurrent.futures import ThreadPoolExecutor
++    with ThreadPoolExecutor(4) as ex:
++        return dict(zip(_GMO_CMDS, ex.map(lambda c: _gee_lumos(root, *c.split(), *(["HEAD~1..HEAD"] if "--diff" in c else []), env=env), _GMO_CMDS)))
++
++
++def t_git_missing_never_success():
++    """缺物件時,原本照樣回成功的指令都改成不成功、講明沒查成與補法;同一個專案不缺東西時一個字都不多。"""
++    whole, _g = _gmo_repo(cut=False)
++    for c, r in _gmo_run(whole).items():
++        check(f"不缺東西時不提這件事:{c}", _GMO_MARK not in r.stderr + r.stdout, r.stderr[-300:])
++    root, g = _gmo_repo()
++    got = _gmo_run(root)
++    hit = {c for c, r in got.items() if _GMO_MARK in r.stderr}
++    check("★前置★ 場景真的讓這幾支碰到缺物件", hit == set(_GMO_CMDS), sorted(set(_GMO_CMDS) - hit))
++    for c, rc in _GMO_CMDS.items():
++        check(f"沒查成就不回成功:{c}", got[c].returncode == rc, (got[c].returncode, got[c].stderr[-300:]))
++    say = got["impact --diff"].stderr
++    say = say[say.index(_GMO_MARK):]
++    check("講明結果不能當成沒問題,也不能當成真的有問題(新增告警那支不能把舊的當新的)", "不能當成沒問題" in say and "不能當成真的有問題" in say, say)
++    check("補法那句之前先講信任、先給遠端網址", 0 < say.index("example.invalid/team/x.git") < say.index("只有你信任這個專案才執行") < say.index("git fetch --refetch --no-filter origin"), say)
++    check("網址去掉帳密", "s3cret" not in say and "me:" not in say, say)
++    check("講明 git 要多新、更舊的怎麼辦", "2.36" in say and "更舊" in say or "比 2.36 舊" in say, say)
++    doc, dg = _gee_repo("gmo-doctor")      # 體檢碰到的是沒取出的審查證據:要用時從版本庫放回來,版本庫裡也沒有
++    ev = doc / "governance" / "review-reports" / "a" / "r1-intake.md"
++    ev.parent.mkdir(parents=True)
++    ev.write_text("# r1 收貨\n", encoding="utf-8")
++    dg("add", "-A"); dg("commit", "-qm", "2")
++    dg("sparse-checkout", "set", "--no-cone", "/*", "!/governance/review-reports/*/")
++    r = _gee_lumos(doc, "doctor")
++    check("★前置★ 體檢不缺東西時放得回來", r.returncode == 0 and ev.exists() and _GMO_MARK not in r.stderr, r.stderr[-300:])
++    dg("sparse-checkout", "reapply"); ev.unlink(missing_ok=True); dg("sparse-checkout", "set", "--no-cone", "/*", "!/governance/review-reports/*/")
++    _gmo_cut(doc, dg, "HEAD:governance/review-reports/a/r1-intake.md")
++    r = _gee_lumos(doc, "doctor")
++    check("沒查成就不回成功:doctor", r.returncode == 1 and _GMO_MARK in r.stderr, (r.returncode, r.stderr[-400:]))
++    check("沒有自己去補", not list((root / ".git" / "objects" / "pack").glob("*.promisor")) and g("rev-list", "--objects", "--missing=print", "HEAD").stdout.count("\n?") >= 2, "")
++
++
++def t_git_missing_nothing_recorded():
++    """讀不全時算出來的結果不准留下來:治理帳、簽核與筆記、快取、判定檔的共用寫入口都先問過。"""
++    m = _load_lumos_module()
++    root, _g = _gmo_repo()
++    was = _gmo_ledger(root)
++    for a in (["code-loop", "check", "--diff", "HEAD~1..HEAD"], ["note-shape", "--diff", "HEAD~1..HEAD"]):
++        r = _gee_lumos(root, *a)
++        check(f"{a[0]} {a[1]} 不成功", r.returncode != 0, r.stderr[-300:])
++        if _GMO_MARK in r.stderr:
++            check(f"{a[0]} {a[1]} 沒查成時帳上沒有多一筆", _gmo_ledger(root) == was, _gmo_ledger(root)[len(was):][:300])
++        was = _gmo_ledger(root)
++    docs, note = root / "docs", root / "docs" / "x-knowledge" / "Systems" / "a.md"
++    keep = dict(m._GIT_TRACE)
++    with tempfile.TemporaryDirectory() as td, contextlib.redirect_stderr(io.StringIO()) as err:
++        try:
++            for hits, name in (({}, "沒事"), ({"s": "origin"}, "缺物件")):
++                m._GIT_TRACE.update(path=os.devnull, pos=0, hits=hits, where={})
++                f = Path(td) / f"{name}.jsonl"
++                f.touch()
++                ok = {"治理帳": m._ledger_target_or_none(docs, "governance") is not None, "簽核與筆記": m._write_refusal_reason(note) is None,
++                      "一行一筆的帳": m._jsonl_append_verified(f, {"id": "1"}, "id", "1") == 0 and f.stat().st_size > 0,
++                      "判定檔": m._note_audit_write_verdict(root, {"a": 1})[0] is not None, "紅燈版": m._redbase_target_why(root, "governance/x", "governance/x/a.json") is None}
++                for k, v in ok.items():
++                    check(f"{name}時{k}{'照寫' if not hits else '不寫'}", v is (not hits), err.getvalue()[-300:])
++        finally:
++            m._GIT_TRACE.clear(); m._GIT_TRACE.update(keep)
++
++
++def t_git_missing_cache_not_written():
++    """快取也不准留:下次命中會安靜地當成算好了。"""
++    m = _load_lumos_module()
++    keep = dict(m._GIT_TRACE)
++    try:
++        p = m.Path.home() / ".cache" / "lumos" / "gmo" / "x.json"
++        for hits in ({}, {"s": None}):
++            m._GIT_TRACE.update(path=os.devnull, pos=0, hits=hits, where={})
++            check(f"快取{'照寫' if not hits else '不寫'}", m._home_cache_write("gmo", p, {"a": 1}) is (not hits), "")
++    finally:
++        m._GIT_TRACE.clear(); m._GIT_TRACE.update(keep)
++
++
++def t_git_missing_every_command_judged():
++    """每支指令都從同一個出口結束,新寫的也會走到這個判斷:①原始碼裡 main 只有入口叫、入口只有一個出口;②主程式怎麼結束(回 0、丟離開、寫入被擋)都會被改成不成功。"""
++    import ast
++    m = _load_lumos_module()
++    tree = ast.parse(Path(GRAPHCTL).read_text(encoding="utf-8"))
++    own = _gee_owner(tree)
++    calls = lambda name: sorted(own[n] for n in ast.walk(tree) if isinstance(n, ast.Call) and ast.unparse(n.func) == name)
++    cli = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_cli")
++    check("① 只有入口叫 main、只有檔尾叫入口", calls("main") == ["_cli"] and calls("_cli") == ["<模組>"], (calls("main"), calls("_cli")))
++    check("① 入口只有一個出口,就是判斷那一支", [ast.unparse(n) for n in ast.walk(cli) if isinstance(n, ast.Return)] == ["return _git_missing_judge(rc)"], "")
++    keep, argv = dict(m._GIT_TRACE), sys.argv
++
++    def run(fn, cmd, hits):
++        m._GIT_TRACE.update(path=os.devnull, pos=0, hits=hits, where={})
++        m.main, m._EVIDENCE_CMD, m._EVIDENCE_RC, sys.argv = fn, cmd, 1 if cmd in m.EVIDENCE_PUSH_HOOK else 2, ["lumos", "x"]
++        err = io.StringIO()
++        with contextlib.redirect_stderr(err):
++            try:
++                rc = m._cli()
++            except SystemExit as e:
++                rc = ("離開", e.code)
++        return rc, _GMO_MARK in err.getvalue()
++
++    def leave(code):
++        def fn():
++            raise SystemExit(code)
++        return fn
++
++    def blocked():
++        raise m.WriteBlocked("x")
++    real = m.main
++    try:
++        for name, fn, plain in (("回 0", lambda: 0, 0), ("回空的", lambda: None, None), ("離開 0", leave(0), ("離開", 0)), ("離開帶字", leave("字"), ("離開", "字")), ("寫入被擋", blocked, 2)):
++            check(f"② {name}:沒缺東西時照原樣", run(fn, "search", {}) == (plain, False), run(fn, "search", {}))
++            check(f"② {name}:缺物件時回 2 並講明", run(fn, "search", {"s": "origin"}) == (2, True), run(fn, "search", {"s": "origin"}))
++        check("② 推送前掛鉤叫的回 1(那裡把 2 當工具出錯而放行)", run(lambda: 0, "note-shape", {"s": "origin"}) == (1, True), "")
++        check("② 修安裝用的只講、不改離開碼", run(lambda: 0, "update", {"s": "origin"}) == (0, True), "")
++    finally:
++        m.main, sys.argv = real, argv
++        m._GIT_TRACE.clear(); m._GIT_TRACE.update(keep)
++
++
++def t_git_missing_seen_reads_git_events():
++    """從 git 的事件記錄認出「想連遠端補抓」:新舊兩種 git、寫到一半的行、看不懂的行、別種抓取;同一次 git 只算一次。"""
++    import json as _j
++    m = _load_lumos_module()
++    keep = dict(m._GIT_TRACE)
++    ev = lambda **k: _j.dumps({"sid": "A", **k}) + "\n"
++    lazy = ["git", "-c", "fetch.negotiationAlgorithm=noop", "fetch", "up", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--filter=blob:none", "--stdin"]
++    try:
++        with tempfile.TemporaryDirectory() as td:
++            p = Path(td) / "t"
++
++            def seen(*chunks):
++                m._GIT_TRACE.update(path=str(p), pos=0, hits={}, where={})
++                p.write_text("", encoding="utf-8")
++                out = []
++                for c in chunks:
++                    with open(p, "a", encoding="utf-8") as f:
++                        f.write(c)
++                    out.append(dict(m._git_missing_seen()))
++                return out
++            check("新版 git:另開一個抓取", seen(ev(event="def_repo", worktree="/p") + ev(event="child_start", argv=lazy)) == [{"A": "up"}] and m._GIT_TRACE["where"] == {"A": "/p"}, m._GIT_TRACE)
++            check("子行程自己的錯誤不另算一次", seen(ev(event="child_start", argv=lazy) + ev(sid="A/B", event="error", msg="transport 'file' not allowed")) == [{"A": "up"}], "")
++            check("舊版 git:同一個行程直接連", seen(ev(event="error", msg="transport 'ssh' not allowed")) == [{"A": None}], "")
++            whole = ev(event="child_start", argv=lazy)
++            check("寫到一半的行等下次", seen(whole[:40], whole[40:]) == [{}, {"A": "up"}], "")
++            check("看不懂的行跳過、後面照讀", seen('{"event":"child_start"\n["child_start"]\n{"event":"error"}\n' + whole) == [{"A": "up"}], "")
++            for a in (["git", "fetch", "origin"], ["git", "fetch", "--filter=blob:none", "origin"], ["git", "log", "--stdin"]):
++                check(f"不算:{' '.join(a)}", seen(ev(event="child_start", argv=a)) == [{}], "")
++            check("不算:別的錯誤", seen(ev(event="error", msg="bad object x")) == [{}], "")
++    finally:
++        m._GIT_TRACE.clear(); m._GIT_TRACE.update(keep)
++
++
++def t_git_missing_report_safe_to_print():
++    """說明裡的外來文字:網址去掉帳密與控制字元,遠端名不像名字時不塞進要人照打的指令。"""
++    m = _load_lumos_module()
++    root, g = _gee_repo("gmo-say")
++    keep = dict(m._GIT_TRACE)
++    try:
++        for url, want in (("https://u:p%40w@h.invalid/a", "https://h.invalid/a"), ("https://u:p@w@h.invalid/a?k=p", "https://h.invalid/a"), ("git@h.invalid:t/a", "h.invalid:t/a"), ("https://h.invalid/\x1b[31ma", None), ("/srv/a", "/srv/a")):
++            g("config", "remote.up.url", url)
++            m._GIT_TRACE.update(where={"s": str(root)})
++            out = m._git_missing_report({"s": "up"})
++            check(f"網址印成去掉帳密的樣子:{want}", (want is None or f"遠端 up:{want}\n" in out) and "\x1b" not in out and "p@w" not in out and "u:p" not in out, out)
++        for bad in ("--upload-pack=x", "a;b", "$(x)", "https://h.invalid/a"):
++            out = m._git_missing_report({"s": bad})
++            check(f"怪遠端名不進指令:{bad}", "--no-filter <遠端名>" in out if bad != "https://h.invalid/a" else "--no-filter https" not in out, out)
++        check("看不出是哪個遠端也講得完", "<遠端名>" in m._git_missing_report({"x": None}), "")
++    finally:
++        m._GIT_TRACE.clear(); m._GIT_TRACE.update(keep)
++
++
++def t_git_missing_checkout_stays_local():
++    """取出本機版本的那幾處(開隔離工作樹、還原檔案):部分複製裡缺檔就失敗並算沒查成,不連遠端;一般專案的掛鉤照舊看到使用者的環境。"""
++    m = _load_lumos_module()
++    keep, saved = dict(m._GIT_TRACE), {k: os.environ.get(k) for k in _LUMOS_ENTRY_ENV}
++    try:
++        m._git_entry_env()
++        whole, _g = _gmo_repo(cut=False)
++        env = m._git_hook_env(checkout_in=whole)
++        check("一般專案:照使用者的", "GIT_ALLOW_PROTOCOL" not in env and "GIT_TRACE2_EVENT" not in env, "")
++        root, _g = _gmo_repo()
++        check("部分複製:照留不准連", m._git_hook_env(checkout_in=root)["GIT_ALLOW_PROTOCOL"] == "", "")
++        real = m._git_partial_clone
++        try:
++            m._git_partial_clone = lambda _r: None
++            check("判不了是不是部分複製:當成是,不准連", m._git_hook_env(checkout_in=whole).get("GIT_ALLOW_PROTOCOL") == "", "")
++        finally:
++            m._git_partial_clone = real
++        check("要連遠端的那幾處不受影響", "GIT_ALLOW_PROTOCOL" not in m._git_hook_env(), "")
++        with m._isolated_worktree(root, commit="HEAD~1", prefix="gmo-wt-") as wt:
++            check("缺檔的版本開不成隔離工作樹,算沒查成", not wt.ok and bool(m._git_missing_seen()), wt.err)
++    finally:
++        m._GIT_TRACE.clear(); m._GIT_TRACE.update(keep)
++        for k, v in saved.items():
++            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
++
++
++def t_git_missing_trace_file_cleanup():
++    """事件記錄檔:只有本人讀得到、指令結束就刪;使用者自己的指令看到的是他原本設的;被強制停掉留下的一天後掃掉。"""
++    m = _load_lumos_module()
++    root, _g = _gee_repo("gmo-trace")
++    with tempfile.TemporaryDirectory() as td:
++        env = {**_GEE_CLEAN, "TMPDIR": td}
++        old, new = Path(td) / (m._GIT_TRACE_PREFIX + "old"), Path(td) / (m._GIT_TRACE_PREFIX + "new")
++        old.touch(); new.touch(); os.utime(old, (1577836800, 1577836800))
++        r = _gee_lumos(root, "impact", "--diff", "HEAD", env=env)
++        left = sorted(p.name for p in Path(td).glob(m._GIT_TRACE_PREFIX + "*"))
++        check("自己的刪了、過期的掃了、別人正在用的不動", left == [new.name], (left, r.returncode, r.stderr[-200:]))
++    keep, saved = dict(m._GIT_TRACE), {k: os.environ.get(k) for k in _LUMOS_ENTRY_ENV}
++    try:
++        m._GIT_TRACE.update(path=None)
++        os.environ["GIT_TRACE2_EVENT"], os.environ["GIT_ALLOW_PROTOCOL"] = "/使用者的", "https"
++        m._git_entry_env()
++        check("只有本人讀得到", os.stat(os.environ["GIT_TRACE2_EVENT"]).st_mode & 0o077 == 0, "")
++        check("Lumos 自己的 git 哪裡都不准連", os.environ["GIT_ALLOW_PROTOCOL"] == "", "")
++        env = m._git_user_env()
++        check("使用者的指令看到自己設的", (env["GIT_TRACE2_EVENT"], env["GIT_ALLOW_PROTOCOL"]) == ("/使用者的", "https"), "")
++    finally:
++        m._GIT_TRACE.clear(); m._GIT_TRACE.update(keep)
++        for k, v in saved.items():
++            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
++
++
++def t_git_missing_hooks_only_remind():
++    """自動鉤子碰到缺物件只提醒、不卡住會談:四支認得同一個開頭,各自講明沒查成、離開碼照舊是 0。"""
++    m = _load_lumos_module()
++    hs, im, ln, dl = (_load_hook_mod(n.replace("-", "_").removesuffix(".py") + "_gmo", n) for n in ("_hookshared.py", "impact-hook.py", "stop-lint-hook.py", "dispatch-lens-hook.py"))
++    check("開頭跟主程式同一個字串", {im.MISSING_OBJECTS, ln.MISSING_OBJECTS, dl.MISSING_OBJECTS} == {m._GIT_MISSING_MARK.strip()} == {_GMO_MARK}, "")
++    for n in ("lumos-entry-hook.py", "check-graph-sync.py"):
++        check(f"{n} 也認得", _GMO_MARK in (Path(GRAPHCTL).resolve().parent / "hooks" / "claude" / n).read_text(encoding="utf-8"), "")
++    keep = os.environ.get("GIT_ALLOW_PROTOCOL"), os.environ.get("GIT_CONFIG_PARAMETERS"), os.environ.get("GIT_OPTIONAL_LOCKS"), os.environ.get("GIT_PAGER")
++    try:
++        hs._harden_git_env()
++        check("鉤子自己叫的 git 也不准連遠端", os.environ["GIT_ALLOW_PROTOCOL"] == "", "")
++    finally:
++        for k, v in zip(("GIT_ALLOW_PROTOCOL", "GIT_CONFIG_PARAMETERS", "GIT_OPTIONAL_LOCKS", "GIT_PAGER"), keep):
++            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
++    root, g = _gmo_repo()
++    fails = []
++    got = im._run_impact([sys.executable, GRAPHCTL, "impact", "--diff", "HEAD~1..HEAD", "--json", "--repo", str(root)], "", 60, str(root), fails)
++    check("改檔前推播:沒跑成的原因是缺物件", got is None and [c for c, _r in fails] == ["missing"] and "部分複製" in im.IMPACT_FAIL_REASONS["missing"], fails)
++    r = subprocess.run([sys.executable, GRAPHCTL, "dispatch-lens", "HEAD~1..HEAD"], cwd=root, capture_output=True, text=True, env=_GEE_CLEAN)
++    fake = subprocess.CompletedProcess([], 2, "", _GMO_MARK + " x\n")
++    check("派工:附的說明講缺物件,不說成審查證據", dl._blocked_note(fake) == dl.MISSING_NOTE != dl._blocked_note(subprocess.CompletedProcess([], 2, "", dl.EVIDENCE_BLOCKED + " x\n")) and dl._evidence_blocked(fake), r.returncode)
++    # 收工同步檢查:把上一版的無副檔名腳本從本機拿掉再刪檔,它得讀上一版的第一行才知道是不是程式
++    (root / "tool").write_text("#!/bin/sh\necho 1\n", encoding="utf-8")
++    g("add", "tool"); g("commit", "-qm", "4")
++    o = g("rev-parse", "HEAD:tool").stdout.strip()
++    (root / ".git" / "objects" / o[:2] / o[2:]).unlink()
++    (root / "tool").unlink()
++    tr = root.parent / f"{root.name}.jsonl"
++    tr.write_text(json.dumps({"type": "user", "message": {"content": "x"}}) + "\n" + json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "rm tool"}}]}}) + "\n", encoding="utf-8")
++    r = subprocess.run([sys.executable, str(Path(GRAPHCTL).resolve().parent / "hooks" / "claude" / "check-graph-sync.py")], cwd=root, capture_output=True, text=True,
++                       input=json.dumps({"cwd": str(root), "session_id": "gmo", "transcript_path": str(tr), "hook_event_name": "Stop"}), env={**_GEE_CLEAN, "CLAUDE_PROJECT_DIR": str(root)})
++    check("收工同步檢查:講沒查成、不擋", r.returncode == 0 and "沒查成" in r.stderr and "block" not in r.stdout, (r.returncode, r.stdout[-200:], r.stderr[-300:]))
++
++
++def _gmo_net_problems(tree):
++    """叫 git 的地方跟「准不准連遠端」對不上的:取出本機版本的(取出、開工作樹、還原)要講明是在哪個專案取(部分複製時照留不准連);抓取、拉、複製才照使用者的環境連。"""
++    import ast
++    out = []
++    for line, fn, verb, rest, call in _gee_git_calls(tree):
++        env = next((ast.unparse(k.value) for k in (call.keywords if call else ()) if k.arg == "env"), "")
++        local = verb in ("checkout", "switch", "restore", "reset") or verb == "worktree" and rest and ast.unparse(rest[0]) == "'add'"
++        if "_git_hook_env(" in env and local != ("checkout_in=" in env):
++            out.append(f"{line} {fn} {verb}")
++        if verb in ("fetch", "pull", "clone", "push") and "_git_hook_env()" not in env and not any(k.arg == "hooks" for k in (call.keywords if call else ())):
++            out.append(f"{line} {fn} {verb}")
++    return out
++
++
++_GMO_NET_KNOWN = {("evidence_sparse.py", "clone", "clone"),              # 開審查複本:只放行本機檔案
++                  ("memory-sweep.py", "_is_pushed", "fetch"),            # 清記憶前查有沒有推上去:本來就要問遠端,照使用者的環境
++                  ("deploy-verify-hook.py", "<模組>", "fetch"), ("deploy-verify-hook.py", "<模組>", "pull")}      # 認使用者打的指令用的字詞表,沒有叫 git
++
++
++def _gmo_net_words(tree):
++    """配套檔與鉤子裡,把會連線的 git 子命令當參數傳出去的地方 → {(函式, 子命令)}。不管包裝叫什麼名字都收。"""
++    import ast
++    own = _gee_owner(tree)
++    return {(own[n], a.value) for n in ast.walk(tree) if isinstance(n, ast.Call) for a in (x for y in n.args for x in _gee_flat(y))
++            if isinstance(a, ast.Constant) and a.value in ("fetch", "pull", "clone", "push", "ls-remote", "submodule", "remote-https", "archive")}
++
++
++def t_git_missing_other_files_network():
++    """跟著主程式跑的配套檔與自動鉤子也掃:會連線的 git 只有列名的這幾處,多一處就紅;開審查複本那一處只放行本機檔案,來源那一側照樣不准補抓。
++    翻紅釘:複本那一步不放行 → 複製失敗;來源那一側不關 → 缺的那份從遠端補回來。"""
++    import ast
++    here = Path(GRAPHCTL).resolve().parent
++    dev = {"cloud_run.py", "merge_pr.py", "suite_split.py", "scenario_probe.py", "slim-gen.py", "slim-scan.py"}      # 本 repo 自己的開發工具,不跟著主程式跑
++    files = [p for p in (*here.glob("*.py"), *(here / "hooks" / "claude").glob("*.py")) if not p.name.startswith("test_") and p.name not in dev]
++    got = {(p.name, *x) for p in files for x in _gmo_net_words(ast.parse(p.read_text(encoding="utf-8")))}
++    check("會連線的只有列名的", got == _GMO_NET_KNOWN, sorted(got ^ _GMO_NET_KNOWN))
++    check("守衛會紅:包裝換個名字也看得到", _gmo_net_words(ast.parse("def f(x):\n    step(x, 'fetch', 'origin')")) == {("f", "fetch")}, "")
++    root, g = _gmo_repo(cut=False)
++    ok = root.parent / f"{root.name}-c1"
++    r = _gee_lumos(root, "evidence", "clone", str(ok))
++    check("完整的專案:複本開得成", r.returncode == 0 and (ok / "src" / "a.py").is_file(), r.stderr)
++    g("tag", "-a", "v1", "-m", "x")
++    o = g("rev-parse", "v1").stdout.strip()
++    full = root.parent / f"{root.name}-full"
++    shutil.copytree(root / ".git", full)
++    _gmo_cut(root, g, "v1")
++    g("config", "remote.origin.url", str(full))      # 本機路徑:複製那一步放行的正是這一種,所以來源那一側一定要另外關
++    old = {**_GEE_CLEAN, "GIT_NO_LAZY_FETCH": "0"}      # 0=跟舊版 git 一樣會補抓
++    r = _gee_lumos(root, "evidence", "clone", str(root.parent / f"{root.name}-c2"), env=old)
++    loose = root / ".git" / "objects" / o[:2] / o[2:]
++    packs = list((root / ".git" / "objects" / "pack").glob("*.pack"))
++    check("來源缺內容:沒有去它的遠端補回來,算沒查成", r.returncode != 0 and _GMO_MARK in r.stderr and not loose.exists() and not packs, (r.returncode, loose.exists(), packs, r.stderr[-600:]))
++    subprocess.run(["git", "-C", str(root), "cat-file", "-e", o], env=old, capture_output=True, check=False)
++    check("★前置★ 不關的話真的補得回來", loose.exists() or list((root / ".git" / "objects" / "pack").glob("*.pack")) != [], "")
++
++
++def t_git_missing_network_only_where_meant():
++    """哪裡可以連遠端:掃主程式每一處叫 git 的地方,本機取出的不准連、真的要連的才還原;問遠端主線在哪的那一處只還原使用者自己設的那兩項。"""
++    import ast
++    tree = ast.parse(Path(GRAPHCTL).read_text(encoding="utf-8"))
++    check("每一處都對得上", _gmo_net_problems(tree) == [], _gmo_net_problems(tree))
++    for bad in ("subprocess.run(['git', 'checkout', x], env=_git_hook_env())", "subprocess.run(['git', 'worktree', 'add', x], env=_git_hook_env())", "subprocess.run(['git', 'fetch', x], env=_git_hook_env(checkout_in=x))",
++                "subprocess.run(['git', 'clone', x])"):
++        check(f"守衛會紅:{bad[15:60]}", len(_gmo_net_problems(ast.parse(f"def f(x):\n    {bad}"))) >= 1, bad)
++    m = _load_lumos_module()
++    keep, saved, got = dict(m._GIT_TRACE), {k: os.environ.get(k) for k in _LUMOS_ENTRY_ENV}, []
++    real = m._ss_spawn_wait
++    try:
++        for mine in ({}, {"GIT_ALLOW_PROTOCOL": "https"}):
++            for k in _LUMOS_ENTRY_ENV:
++                os.environ.pop(k, None)
++            m._GIT_ENTRY_SAVED.clear()
++            os.environ.update(mine)
++            m._git_entry_env()
++            m._ss_spawn_wait = lambda argv, tmp, name, t, env: (got.append(env), (1, "", ""))[1]
++            m._ss_ask_mains(".", "origin", 5)
++            add, drop = got[-1]
++            check(f"問遠端主線:照使用者原本的({mine or '沒設'})", add.get("GIT_ALLOW_PROTOCOL") == mine.get("GIT_ALLOW_PROTOCOL") and ("GIT_ALLOW_PROTOCOL" in drop) is (not mine), got[-1])
++    finally:
++        m._ss_spawn_wait = real
++        m._GIT_ENTRY_SAVED.clear()
++        m._GIT_TRACE.clear(); m._GIT_TRACE.update(keep)
++        for k, v in saved.items():
++            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
++
++
++def t_git_missing_hooks_say_so():
++    """開場、領席、收工寫法檢查三支收到「缺物件」時真的把話說出來(不只認得字串);別的失敗不說成缺物件。"""
++    from types import SimpleNamespace
++    from unittest.mock import patch
++    en, dl = _load_hook_mod("entry_gmo", "lumos-entry-hook.py"), _load_hook_mod("dlens_gmo", "dispatch-lens-hook.py")
++    for err, want in ((_GMO_MARK + " x\n", True), ("別的錯\n", False)):
++        with patch.object(en, "_trusted_lumos", lambda: "/x/lumos"), patch.object(en.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=2, stdout="", stderr=err)):
++            said = en._enforcement_line("/tmp") or ""
++        check(f"開場:{'講沒查成' if want else '別的失敗不說成缺物件'}", ("部分複製" in said) is want, said)
++    out = io.StringIO()
++    with patch.object(dl, "_find_lumos_script", lambda: "/x/lumos"), patch.object(dl, "_mark_event", lambda *a: None), patch.object(dl.sys, "stdout", out), \
++         patch.object(dl.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=2, stdout="", stderr=_GMO_MARK + " x\n")):
++        rc = dl._claim_codex_seat({"cwd": "/tmp"})
++    check("領席:附的說明講部分複製", rc == 0 and "部分複製" in out.getvalue(), out.getvalue()[:300])
++    base = Path(tempfile.mkdtemp(prefix="gctl-gmo-stop-")).resolve()
++    env, _home, repo, _bin = _slh_env(base)
++    _slh_plan(base, {"lint": {"rc": 2, "stdout": "", "stderr": _GMO_MARK + " x\n"}})
++    ev = {"session_id": "s", "prompt_id": "p", "cwd": str(repo)}
++    _slh_run({"hook_event_name": "UserPromptSubmit", **ev}, env)
++    r = _slh_run({"hook_event_name": "Stop", "stop_hook_active": False, **ev}, env)
++    check("收工寫法檢查:講部分複製、不擋", r.returncode == 0 and "部分複製" in r.stderr and "block" not in r.stdout and "重跑安裝" not in r.stderr, (r.returncode, r.stderr[-300:]))
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 9df07ca1d..89c121aa8 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -601,21 +601,21 @@ TIMEOUT_OVERRIDE = {"t_ci_wait": 450,          # 132.3s → 餘裕 3.4x
+ 
+ 
+ # 繼承 BaseException(同 pytest 的 OutcomeException):測試在程序內叫 lumos 時,受測程式的 except Exception 不准把逾時當成自己的錯吞掉
+ # (吞掉的話鬧鐘已用掉,之後真卡住就沒有上限;t_contract_diff_inproc_runner_keeps_test_timeout)。
+ class TestTimeout(BaseException):
+     pass
+ 
+ 
+ # lumos main() 入口會改的 git 環境變數(代碼審 code-派工鏡頭可指定目標repo r2 通才3):測試在行程內呼叫 main() 時,改的值不准留給後面的測試;
+ # 執行器每支測試前後存回(t_lumos_inproc_main_keeps_git_entry_env 比對這份清單與 main() 實際改的變數)。
+-_LUMOS_ENTRY_ENV = ("GIT_NO_REPLACE_OBJECTS", "GIT_GRAFT_FILE", "GIT_DIFF_OPTS", "GIT_EXTERNAL_DIFF", "GIT_OPTIONAL_LOCKS", "GIT_PAGER", "GIT_CONFIG_PARAMETERS")
++_LUMOS_ENTRY_ENV = ("GIT_ALLOW_PROTOCOL", "GIT_TRACE2_EVENT", "GIT_NO_REPLACE_OBJECTS", "GIT_GRAFT_FILE", "GIT_DIFF_OPTS", "GIT_EXTERNAL_DIFF", "GIT_OPTIONAL_LOCKS", "GIT_PAGER", "GIT_CONFIG_PARAMETERS")
+ 
+ 
+ def _keep_lumos_entry_env(fn):
+     """跑 fn,跑完把 _LUMOS_ENTRY_ENV 那幾個變數存回跑之前的樣子(原本沒有的拿掉)。執行器包每一支測試都用這支。"""
+     import os as _o
+     saved = {k: _o.environ.get(k) for k in _LUMOS_ENTRY_ENV}
+     try:
+         return fn()
+     finally:
+         for k, v in saved.items():

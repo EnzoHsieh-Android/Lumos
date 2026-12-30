@@ -1229,7 +1229,7 @@ def _mce_read(r, which=("choice-points", "推送前判定", "pass 預判")):
     """行程內跑三處讀端(lumos choice-points、推送前的選擇點判定、code-loop pass 的選擇點預判)→ {名字: (回傳或結束碼, 標準輸出, 標準錯誤)}(提交編號已換掉)。"""
     root, tip = r.root, _cpc_git(r.root, "rev-parse", "HEAD")
     fns = {"choice-points": lambda m: m.cmd_choice_points(m.Env(r.info.kg), diff="main..HEAD", repo=str(root)),
-           "推送前判定": lambda m: [str(x) for x in m._choice_push_round(None, Path(root), "main..HEAD", None, site="push")],
+           "推送前判定": lambda m: [str(x) for x in m._choice_push_round(Path(root), "main..HEAD", None, site="push")],
            "pass 預判": lambda m: m._codeloop_pass_choice(Path(root), tip, "feat/sit")}
     out = {}
     for w in which:
@@ -1814,7 +1814,7 @@ def t_spec_decisions_basis_print():
         check("動工前重述 S7 引不存在的 Q9 → 標引的編號不在計劃裡", "[Q9] 引的編號不在計劃裡" in block["乙"], block["乙"])
         check("動工前重述 S7 空的 → AI 定的、不印改了哪個選擇", "依據:沒有(AI 定的)" in block["丙"] and "改了這個選擇" not in block["丙"], block["丙"])
         check("動工前重述 S7 只寫文字 → AI 說原本就這樣,沒核對", "(AI 說原本就這樣,沒核對)" in block["丁"], block["丁"])
-        check("動工前重述 S7 引 P1 與 S2 → 各自照既有分類", "[P1] AI 提案、人同意" in block["戊"] and "[S2] AI 補的" in block["戊"], block["戊"])
+        check("動工前重述 S7 引 P1 與 S2 → 舊寫法那一節不再讀,兩個都講沒查,不說成 AI 補的", "[P1] 舊寫法,沒查" in block["戊"] and "[S2] 沒查" in block["戊"] and "AI 補的" not in block["戊"], block["戊"])
         j = _so_json(v)["decisions"]
         check("動工前重述 S7 --json 每筆有 basis 與 changed", [x["decisions"][0]["basis"] for x in j["ask"]][:2] == ["[Q1] 說配料帶標記", "[Q9] 說的"] and j["ask"][0]["decisions"][0]["changed"] == "不這樣會不帶標記", str(j["ask"])[:600])
         p = d / "governance/spec-decisions/P_計劃.before.json"
@@ -1831,7 +1831,7 @@ def t_spec_decisions_basis_print():
         _t, lid, _r = _sd_mat(v, "before")
         _sd_rec(d, v, lid, [{**_sd_row("己"), "basis": "Q1 與 S1、DS9 [P1](開頭的編號)", "changed": "會不帶"}])
         out = run(v, "spec-origin", "P_計劃", expect_rc=0).stdout
-        check("動工前重述 S7 編號沒加方括號也照分類,夾在別的字裡的不算(實跑那位 AI 寫 Q3、S21)", "依據:Q1 與 S1、DS9 [P1](開頭的編號)([Q1] 人說的、[S1] AI 補的、[P1] AI 提案、人同意)" in out, out)
+        check("動工前重述 S7 編號沒加方括號也照分類,夾在別的字裡的不算(實跑那位 AI 寫 Q3、S21)", "依據:Q1 與 S1、DS9 [P1](開頭的編號)([Q1] 人說的、[S1] 沒查、[P1] 舊寫法,沒查)" in out, out)
         _t, lid, _r = _sd_mat(v, "before")
         _sd_rec(d, v, lid, [{**_sd_row(f"檔{i}"), "basis": x, "changed": "不同"} for i, x in enumerate(("Q1Report.kt 也這樣", "既有的 S1Handler.cs", "Q1-report.ts 也這樣", "照 S1 儲存服務"))])
         out = run(v, "spec-origin", "P_計劃", expect_rc=0).stdout

@@ -19,7 +19,8 @@ def t_impact_query_junk_unit():
                 os.environ["LUMOS_IMPACT_QGATE_MINLEN"] = str(minlen)
             else:
                 os.environ.pop("LUMOS_IMPACT_QGATE_MINLEN", None)
-            return m._impact_query_junk(q)
+            with m._knobs_from_env():
+                return m._impact_query_junk(q)
         finally:
             if old is None:
                 os.environ.pop("LUMOS_IMPACT_QGATE_MINLEN", None)

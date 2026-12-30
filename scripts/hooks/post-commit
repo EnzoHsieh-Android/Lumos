@@ -8,16 +8,20 @@
 # 設計理由 (2026-06-10, 治理調研 gap「逃生口與警告忽略皆無留痕」):
 #   L2 pre-commit 硬擋有合法後門 `--no-verify`,但走後門零痕跡——bypass 率
 #   是「不更新圖譜比更新圖譜更難」這個核心宣稱唯一沒被量測的數字。
-#   關鍵事實:--no-verify 只跳過 pre-commit / commit-msg,post-commit 永遠會跑,
-#   所以本 hook 是天然的偵測點:凡「有 code 異動但無圖譜 .md」的 commit 能落地,
-#   必然繞過了 L2 → append 結構化事件到 docs/.bypass-log.jsonl。
+#   關鍵事實:--no-verify 只跳過 pre-commit / commit-msg,post-commit 照跑,所以在這裡記。
+#
+# 什麼時候記一筆(append 到 docs/.bypass-log.jsonl;Projects/跳過說實話_計劃):
+#   ① 有記號:pre-commit 擋下時說過「跳過會記」、之後還沒有一次檢查放行。不論這次有沒有程式、有沒有筆記,都記並帶原因。
+#   ② 沒有記號,但這次有程式、沒帶圖譜 .md:這種提交過不了 pre-commit,能落地就是跳過了。
+#   兩條都只算真的提交:沒衝突的挑揀、還原、變基本來就不跑 pre-commit,不是跳過。
 #
 #   只記錄、不阻擋、不問理由——bypass 本來就是被認可的逃生口,這裡要的是
 #   「率」不是「罪」;weekly 由 `lumos gov --since 7` 顯示 bypass 率(原寫 rot-queue-digest.sh,從未存在,2026-08-21 更正)。
 #   (L1 警告被忽略的最終結果就是一筆 bypass commit,同一個訊號,不另外追蹤)
 #
-# 判定邏輯與 scripts/hooks/pre-commit 完全對齊 (CODE_EXTS_RE / 排除規則 /
+# ② 的程式與圖譜認定跟 scripts/hooks/pre-commit 完全對齊 (CODE_EXTS_RE / 排除規則 /
 # GRAPH_ROOT 偵測),兩邊認定不一致會產生幽靈 bypass 或漏記。
+# ★這支不叫 python★:沒有 3.14 的機器正是最常跳過的機器,帳要在完全沒有 python 時也寫得進去。
 
 set -u
 
@@ -50,14 +54,42 @@ if [[ -d docs ]]; then
 fi
 [[ -z "$GRAPH_ROOT" ]] && exit 0
 
-# merge commit 不適用 bypass 概念 (內容來自既有 commit) → 跳過
-if [[ "$(git rev-list --parents -n 1 HEAD | wc -w)" -gt 2 ]]; then
-  exit 0
+# 只算真的提交:看 git 自己記的操作紀錄。紀錄從沒開過時是空的,分不出來就照下面的條件判。
+# 關掉簽章顯示:使用者開了 log.showSignature 時,第一行會是簽章訊息。
+_op="$(git -c log.showSignature=false reflog -1 --format=%gs 2>/dev/null || true)"
+case "$_op" in commit*|"") ;; *) exit 0 ;; esac
+
+# 記號:只認一般檔案、內容正好是兩個原因之一;半截或別的內容當沒有
+_reason=""
+_mark="$(git rev-parse --git-path lumos-skip-promised 2>/dev/null || true)"
+if [[ -n "$_mark" && -f "$_mark" ]]; then
+  _reason="$(head -c 200 "$_mark" 2>/dev/null || true)"
+  case "$_reason" in "找不到 Python 3.14"|"改了程式沒動圖譜") ;; *) _reason="" ;; esac
 fi
 
-# 本次 commit 的檔案清單 (quotePath=off 對齊 pre-commit 的中文路徑處理)
-CHANGED="$(git -c core.quotePath=off diff-tree --no-commit-id --name-only -r HEAD)"
-[[ -z "$CHANGED" ]] && exit 0
+# 這次改了哪些檔。★跟 pre-commit 用同一個指令、同一個基準★,② 才等於「這份內容過不了 pre-commit」(t_skip_rule_same_as_precommit 守):
+# - 指令:pre-commit 是 git diff --cached --name-only。不要換成 diff-tree,它不看改名設定,程式檔改名成別的時兩邊會列出不同的檔。
+# - 基準:提交前的 HEAD。修改上一筆(--amend)時是修改前那一版;其他是第一個父提交(合併也是);第一個提交沒有上一版,跟空的比。
+if [[ "$_op" == "commit (amend)"* ]]; then
+  _base='HEAD@{1}'
+elif git rev-parse -q --verify 'HEAD^' >/dev/null 2>&1; then
+  _base='HEAD^'
+else
+  _base="$(git hash-object -t tree --stdin </dev/null)"
+fi
+# - 結尾的 -- 不能省:根目錄剛好有個叫 HEAD 的檔時,git 分不出是版本還是路徑,會整個失敗。
+# 列不出來就當場說沒記到,不讓上面的 ERR 陷阱一聲不吭地結束。
+if ! CHANGED="$(git -c core.quotePath=off diff --name-only "$_base" HEAD --)"; then
+  _why="列不出這次提交改了哪些檔,判不出有沒有跳過檢查"
+  [[ -n "$_reason" ]] && _why="這次提交跳過了檢查,但列不出改了哪些檔"
+  { echo ""; echo "沒有留下紀錄:${_why}。提交本身沒受影響。"; echo ""; } >&2
+  exit 0
+fi
+if [[ -z "$_reason" ]]; then
+  [[ -z "$CHANGED" ]] && exit 0
+  # 有圖譜 .md 一起 commit → 正常通過 L2,不是 bypass。★排在逐檔看之前★:無副檔名的檔每支都要叫一次 git,幾千支會等上半分鐘
+  if echo "$CHANGED" | grep -qE "^${GRAPH_ROOT}/.*\.md$"; then exit 0; fi
+fi
 
 # code 副檔名與排除規則 (對齊 pre-commit / check-graph-sync.py CODE_EXTS)
 CODE_EXTS_RE='\.(cs|vue|js|ts|tsx|jsx|mjs|cjs|mts|cts|php|sql|py|kt|kts|java|swift|go|rs|c|cc|cpp|h|hpp|sh|ps1)$'  # sh/ps1 2026-08-21 補(體檢 #7);各份清單由 t_code_exts_lists_agree 釘
@@ -79,7 +111,7 @@ should_exclude() {
     *package-lock.json|*yarn.lock|*pnpm-lock.yaml) return 0;;
     # vendored 工具白名單+源 repo 守門(與 pre-commit 完全對齊,2026-07-25):例行 lumos update
     # 的 vendored .py 不該進 bypass 帳(pre-commit 已放行,這裡再記=假 bypass 灌水稀釋真訊號)。
-    scripts/lumos|scripts/test_lumos.py|scripts/test_quality.py|scripts/test_quality_scan.py|scripts/test_quality_semgrep.py|scripts/evidence_sparse.py|scripts/leak_scan_guard.py|scripts/merge-claude-settings.py|scripts/graph-rename.sh|scripts/fetch-notesmd.sh|scripts/hooks/*|scripts/templates/*)
+    scripts/lumos|scripts/test_lumos.py|scripts/test_quality.py|scripts/test_quality_scan.py|scripts/test_quality_semgrep.py|scripts/evidence_sparse.py|scripts/leak_scan_guard.py|scripts/review_cover.py|scripts/merge-claude-settings.py|scripts/graph-rename.sh|scripts/fetch-notesmd.sh|scripts/hooks/*|scripts/templates/*)
       [[ -d "skills/lumos-project-notes" ]] && return 1   # 源 repo:不豁免
       return 0;;
   esac
@@ -94,109 +126,47 @@ while IFS= read -r f; do
   src_files+=("$f")
 done <<< "$CHANGED"
 
-# 沒 code → 本來就會被 pre-commit 放行,不是 bypass
-[[ ${#src_files[@]} -eq 0 ]] && exit 0
+# 沒 code(也沒有記號)→ 本來就會被 pre-commit 放行,不是 bypass
+if [[ -z "$_reason" && ${#src_files[@]} -eq 0 ]]; then exit 0; fi
 
-# 有圖譜 .md 一起 commit → 正常通過 L2,不是 bypass
-if echo "$CHANGED" | grep -qE "^${GRAPH_ROOT}/.*\.md$"; then
-  exit 0
-fi
-
-# ── 走到這裡 = 這筆 commit 繞過了 L2 → 留痕 ──
+# ── 走到這裡 = 這筆 commit 跳過了檢查 → 留痕 ──
 BYPASS_LOG="$REPO_ROOT/docs/.bypass-log.jsonl"
 
-# ── python-launcher begin(四支 git 掛鉤與四支安裝腳本內嵌同一段,t_python_launcher_blocks_agree 逐字守一致)──
-# 只負責找一支任何版本的 python 把 lumos 叫起來;版本判斷全交給 lumos(Systems/python直譯器選擇)。
-# 固定位置排在 python3 前面:圖形用戶端的 PATH 很短,先執行 /usr/bin/python3 會在沒裝開發工具的 Mac 跳安裝對話框。
-# LUMOS_PYTHON_SEARCH_DIRS(冒號分隔)有設就換掉固定位置——測試接縫,跟 lumos 內部那份同一個。
-# LUMOS_PYTHON 有設就先試它:找不到時的說明叫人設它,第一步就不能不認。只收絕對路徑、而且真的是 python
-# (post-commit 直接把程式交給它跑,不經 lumos 驗;設成 /usr/bin/true 會假成功、漏寫跳過帳);不合格就記下原因往下找,
-# 版本夠不夠仍由 lumos 判。LUMOS_PYTHON 被略過、改用別支時當場印原因與後果:lumos 自己只認 LUMOS_PYTHON,
-# 之後的檢查會因同一個值擋下(代碼審 r3、r4;印在這段裡,七個呼叫端不必各寫一份)。
-_lumos_any_python() {
-  if _lumos_any_python_find; then
-    # 取到的不是絕對路徑就當找不到(PATH 有空項或相對項時 command -v 會回 ./python3.14 這種,解到目前目錄的檔;代碼審 r6 資安席 F1)
-    case "$_LUMOS_ANY_EXE" in
-      /*|[A-Za-z]:[\\/]*) ;;
-      *) _LUMOS_NO_PY_MSG="找到的 python 是相對路徑 $_LUMOS_ANY_EXE(PATH 有空項或相對項,會解到目前目錄的檔),不用。
-$_LUMOS_ANY_NOTE$_LUMOS_NO_PY_BASE"; _LUMOS_ANY_EXE=""; _LUMOS_ANY_ARG=""; return 1 ;;
-    esac
-    if [ -n "$_LUMOS_ANY_NOTE" ]; then
-      printf '%s改用 %s;但 lumos 只認 LUMOS_PYTHON,之後提交與推送前的檢查會因這個值擋下——修正它或 unset LUMOS_PYTHON。\n' \
-        "$_LUMOS_ANY_NOTE" "$_LUMOS_ANY_EXE${_LUMOS_ANY_ARG:+ $_LUMOS_ANY_ARG}" >&2
+# 手工組 JSON 只准這支用(帳要在沒有 python 時寫得進去),別本帳照舊走 lumos。控制字元拿掉、反斜線與雙引號跳脫。
+# LC_ALL=C 不能省:Mac 的 tr 遇到不合 UTF-8 的位元組會失敗;不用 bash 的字串取代:bash 3.2 對長標題要跑好幾秒。
+_json_str() {
+  printf '"%s"' "$(printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177' | LC_ALL=C sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
+}
+_bypass_record() {   # 寫成功才回 0。★只在 if 裡叫★:上面的 ERR 陷阱會把失敗變成一聲不吭地結束
+  local ts commit branch subject line files="" f nl=""
+  ts="$(date +%Y-%m-%dT%H:%M:%S%z)" && [ -n "$ts" ] || return 1
+  ts="${ts%??}:${ts#"${ts%??}"}"          # +0800 → +08:00,跟舊帳同一種寫法(Mac 的 date 給不出冒號)
+  commit="$(git rev-parse --short HEAD)" || return 1
+  branch="$(git branch --show-current)" || return 1
+  subject="$(git -c log.showSignature=false log -1 --encoding=UTF-8 --format=%s)" || return 1
+  line="{\"ts\": $(_json_str "$ts"), \"commit\": $(_json_str "$commit"), \"branch\": $(_json_str "$branch"), \"subject\": $(_json_str "$subject")"
+  for f in "${src_files[@]:0:10}"; do files="${files:+$files, }$(_json_str "$f")"; done
+  line="$line, \"code_file_count\": ${#src_files[@]}, \"code_files\": [$files]"
+  [[ -n "$_reason" ]] && line="$line, \"reason\": $(_json_str "$_reason")"
+  # 最後一行沒換行(上次寫到一半、手動編輯過)就先補,不然這筆會黏在它後面、兩筆都讀不回來
+  if [ -s "$BYPASS_LOG" ] && [ -n "$(tail -c 1 "$BYPASS_LOG" 2>/dev/null)" ]; then nl=$'\n'; fi
+  { printf '%s%s\n' "$nl" "$line}" >> "$BYPASS_LOG"; } 2>/dev/null
+}
+
+if _bypass_record; then
+  {
+    echo ""
+    if [[ -n "$_reason" ]]; then
+      echo "記下了:這次提交跳過了檢查(先前擋下的原因:${_reason}),已寫進跳過紀錄(不擋,只留痕)。"
+    else
+      echo "記下了:這次 commit 有 ${#src_files[@]} 個程式碼檔沒帶筆記改動,已寫進跳過紀錄(不擋,只留痕)。"
     fi
-    return 0
-  fi
-  _LUMOS_NO_PY_MSG="$_LUMOS_ANY_NOTE$_LUMOS_NO_PY_BASE"
-  return 1
-}
-_lumos_any_python_find() {
-  _LUMOS_ANY_EXE=""; _LUMOS_ANY_ARG=""; _LUMOS_ANY_NOTE=""
-  if [ -n "${LUMOS_PYTHON:-}" ]; then
-    case "$LUMOS_PYTHON" in
-      /*|[A-Za-z]:[\\/]*)
-        if [ -x "$LUMOS_PYTHON" ] && [ "$("$LUMOS_PYTHON" -c 'print("LUMOS_PY_OK")' 2>/dev/null | tr -d '\r')" = "LUMOS_PY_OK" ]; then
-          _LUMOS_ANY_EXE="$LUMOS_PYTHON"; return 0
-        fi
-        _LUMOS_ANY_NOTE="LUMOS_PYTHON=$LUMOS_PYTHON 不存在、不能執行或不是 python,略過。
-" ;;
-      *) _LUMOS_ANY_NOTE="LUMOS_PYTHON=$LUMOS_PYTHON 不是絕對路徑,略過(相對路徑會隨目前目錄解析到別的檔)。
-" ;;
-    esac
-  fi
-  for _c in python3.14 python3.15 python3.16; do
-    if command -v "$_c" >/dev/null 2>&1; then _LUMOS_ANY_EXE="$(command -v "$_c")"; return 0; fi
-  done
-  if [ -n "${LUMOS_PYTHON_SEARCH_DIRS+x}" ]; then
-    _dirs="$LUMOS_PYTHON_SEARCH_DIRS"
-  else
-    _dirs="/opt/homebrew/bin:/usr/local/bin:${HOME:-/nonexistent}/.local/bin"
-  fi
-  _ifs="$IFS"; IFS=":"
-  for _d in $_dirs; do
-    if [ -n "$_d" ] && [ -x "$_d/python3.14" ]; then IFS="$_ifs"; _LUMOS_ANY_EXE="$_d/python3.14"; return 0; fi
-  done
-  IFS="$_ifs"
-  for _c in python3 python; do
-    if command -v "$_c" >/dev/null 2>&1; then _LUMOS_ANY_EXE="$(command -v "$_c")"; return 0; fi
-  done
-  if command -v py >/dev/null 2>&1; then _LUMOS_ANY_EXE="$(command -v py)"; _LUMOS_ANY_ARG="-3"; return 0; fi
-  return 1
-}
-_LUMOS_NO_PY_BASE="找不到任何 python(試過 python3.14、python3.15、python3.16、固定位置、python3、python、py)。
-安裝 3.14:macOS 用 brew install python@3.14 或 uv python install 3.14;Linux 用發行版的 python3.14 套件或 uv;
-Windows 用 python.org 的安裝器或 winget install Python.Python.3.14。裝在別處就設 LUMOS_PYTHON=<那支 3.14 的絕對路徑>。"
-_LUMOS_NO_PY_MSG="$_LUMOS_NO_PY_BASE"
-# ── python-launcher end ──
-# 寫跳過帳★不設版本下限★:沒有 3.14 的機器正是最常用 --no-verify 的機器,這筆帳不能因為下限寫不進去
-_lumos_any_python || exit 0
-COMMIT_HASH="$(git rev-parse --short HEAD)" \
-BRANCH="$(git branch --show-current)" \
-SUBJECT="$(git log -1 --format=%s)" \
-SRC_COUNT="${#src_files[@]}" \
-SRC_SAMPLE="$(printf '%s\n' "${src_files[@]:0:10}")" \
-"$_LUMOS_ANY_EXE" ${_LUMOS_ANY_ARG:+"$_LUMOS_ANY_ARG"} - "$BYPASS_LOG" <<'PYEOF'
-import json, os, sys
-from datetime import datetime, timezone
-
-entry = {
-    "ts": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
-    "commit": os.environ["COMMIT_HASH"],
-    "branch": os.environ["BRANCH"],
-    "subject": os.environ["SUBJECT"],
-    "code_file_count": int(os.environ["SRC_COUNT"]),
-    "code_files": os.environ["SRC_SAMPLE"].splitlines(),
-}
-with open(sys.argv[1], "a", encoding="utf-8") as f:
-    f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-PYEOF
-
-{
-  echo ""
-  echo "記下了:這次 commit 有 ${#src_files[@]} 個程式碼檔沒帶筆記改動,已寫進跳過紀錄(不擋,只留痕)。"
-  echo "如果這次其實該補筆記,趁記憶還新鮮補上;每週可以用這個看跳過率:"
-  echo "   lumos gov --since 7"
-  echo ""
-} >&2
+    echo "如果這次其實該補筆記,趁記憶還新鮮補上;每週可以用這個看跳過率:"
+    echo "   lumos gov --since 7"
+    echo ""
+  } >&2
+else
+  { echo ""; echo "沒有留下紀錄:這次提交跳過了檢查,但跳過帳寫不進去($BYPASS_LOG)。提交本身沒受影響。"; echo ""; } >&2
+fi
 
 exit 0

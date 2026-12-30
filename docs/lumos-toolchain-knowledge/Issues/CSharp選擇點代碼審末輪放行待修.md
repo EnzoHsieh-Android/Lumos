@@ -54,7 +54,7 @@ C# 選擇點回指的代碼審跑到上限第三輪,這輪七席只報小問題(
 每條先寫會紅的測試再修;那輪代碼審的卷證由這個分支推之前的代碼審補上。
 
 - a1:改在讀法本身 `scripts/test_quality.py` 的 `junit()` 把 LookupError 轉成 `report_unparseable` 的拒收(`scripts/lumos` 的配套指紋 `_TEST_QUALITY_BUNDLE_DIGESTS` 跟著更新),所有讀 JUnit 的路一起受惠:`_secev_junit_facts`(安全證據閘、Maestro 報告)、`_choice_merge_facts`(Kotlin 合併快篩)、`_e2e_junit_ok`、`test-quality capture`。測試 `t_cs_choice_fix6_junit_unknown_encoding`。
-- a2:抽出 `_choice_lang_live`,`_choice_manual_langs`、`_unseen_choice_lines`、`_choice_push_switch`、`_choice_push_scan` 的提醒都呼叫它。測試 `t_cs_choice_fix6_live_lang_one_judge`。
+- a2:抽出 `_choice_lang_live`,`_choice_manual_langs`、`_unseen_choice_lines` 與推送前那一圈的提醒都呼叫它(推送前那兩支原本叫 `_choice_push_switch`、`_choice_push_scan`,2026-12-28 已移除,併進同一圈)。測試 `t_cs_choice_fix6_live_lang_one_judge`。
 - u1、b3:`configs/ast-grep/csharp-choice/rules-arid/arid.yml` 的 CA-1 Serilog 認法改看語法樹結構(`serilog-call`、`sl-base`、`sl-fc1`~`sl-fc4`),樣本 `arid.cs` 補命中與不中。`Write(level, …)`、`Write(logEvent)`、五段以上的 ForContext 鏈寫成已知漏挑(計劃〈不做〉、型錄 CA-1 那列)。測試 `t_cs_choice_fix6_serilog_arid_structure`。
 - m1:`scripts/lumos` 的 `_CHOICE_RUN_ENV_USER_FIRST` 改成名字組,`_ChoiceCsRun.run` 認四個名字(`DOTNET_`/`COMPlus_` 前綴的 `GCHeapHardLimit` 與 `GCHeapHardLimitPercent`)。測試 `t_cs_choice_fix6_gc_limit_aliases`。
 - m2:沒改程式,只在計劃〈實務隱患〉寫明並帶 REVISIT:既有的有界讀法只讀頭或尾,保不住中段 `keep_re` 命中行(合約測試閘靠它),要改就是改寫共用核心。

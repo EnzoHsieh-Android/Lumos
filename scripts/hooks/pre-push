@@ -33,7 +33,7 @@ unset _lumos_r _lumos_p _lumos_d
 
 # 推送判定放行(rc 0)時,它的輸出只轉印符合這個樣式的行。抽成具名變數、排在任何條件分支之前(set -u:每條路徑都要有值),
 # t_honest_prepush_filter_passes_unchecked 從這裡讀樣式,驗沒看提醒行與新增告警閘沒檢查到的行穿得過(Projects/CSharp誠實層_沒檢查要講_計劃 範圍 5)
-_cl_ok_forward_re='提醒|受波及合約測試|表態閘|安全證據|新增告警閘|^    git checkout [0-9a-f]{12} -- '
+_cl_ok_forward_re='提醒|代碼審留痕要求被|受波及合約測試|表態閘|安全證據|新增告警閘|^    git checkout [0-9a-f]{12} -- '
 
 REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
 cd "$REPO_ROOT" || exit 0
@@ -118,6 +118,7 @@ pp_block_range_for() {
 # 中斷就停:home|每支檔有家|每支檔有家 home check
 # 中斷就停:note-shape|筆記形狀|筆記形狀擋 note-shape
 # 中斷就停:spec-gate|規格閘|雙向門放行 spec-gate --push-check
+# 中斷就停:code-loop|代碼審判定|規格閘沒跑完時改問選擇點 code-loop check --choice-only
 # 中斷就停:code-loop|代碼審判定|代碼審判定 code-loop check
 # 中斷就停:code-loop|代碼審判定|推 tag 時的安全證據判定 code-loop check --security-only
 # 中斷就停:drift|存量漂移|存量漂移 drift check
@@ -222,12 +223,12 @@ GRAPHCTL="$REPO_ROOT/scripts/lumos"
 # 天花板(代碼審 r4 資安席):推送行程的環境帶一個放了 sitecustomize 的 PYTHONPATH,就能讓下面每個 "$PY" 閘(含全套測試的換群組那段)
 # 一啟動就回 0。要先能控制推送行程的環境才做得到,屬刻意設定環境的手法,在工具鏈的資安範圍外,不加機制(Systems/bound-tests-gate)。
 PY=""
-# ── python-launcher begin(四支 git 掛鉤與四支安裝腳本內嵌同一段,t_python_launcher_blocks_agree 逐字守一致)──
+# ── python-launcher begin(三支 git 掛鉤與四支安裝腳本內嵌同一段,t_python_launcher_blocks_agree 逐字守一致)──
 # 只負責找一支任何版本的 python 把 lumos 叫起來;版本判斷全交給 lumos(Systems/python直譯器選擇)。
 # 固定位置排在 python3 前面:圖形用戶端的 PATH 很短,先執行 /usr/bin/python3 會在沒裝開發工具的 Mac 跳安裝對話框。
 # LUMOS_PYTHON_SEARCH_DIRS(冒號分隔)有設就換掉固定位置——測試接縫,跟 lumos 內部那份同一個。
 # LUMOS_PYTHON 有設就先試它:找不到時的說明叫人設它,第一步就不能不認。只收絕對路徑、而且真的是 python
-# (post-commit 直接把程式交給它跑,不經 lumos 驗;設成 /usr/bin/true 會假成功、漏寫跳過帳);不合格就記下原因往下找,
+# (設成 /usr/bin/true 這種的話,拿它跑 lumos 會假成功);不合格就記下原因往下找,
 # 版本夠不夠仍由 lumos 判。LUMOS_PYTHON 被略過、改用別支時當場印原因與後果:lumos 自己只認 LUMOS_PYTHON,
 # 之後的檢查會因同一個值擋下(代碼審 r3、r4;印在這段裡,七個呼叫端不必各寫一份)。
 _lumos_any_python() {
@@ -309,10 +310,10 @@ _lumos_py314() {
 (叫 lumos 用的是 $_LUMOS_ANY_EXE${_LUMOS_ANY_ARG:+ $_LUMOS_ANY_ARG};它一執行就失敗的話,可能是 Windows 商店替身)"
   return 1
 }
-_lumos_block_no_py314() {
+_lumos_block_no_py314() {   # $1=跳過會不會留下紀錄那句話,兩支掛鉤各自帶(提交跳過記得到,推送跳過記不到)
   { echo ""; echo "擋下:這一道檢查要用 Python 3.14 跑 lumos,但找不到。"
     printf '%s\n' "$_LUMOS_PY_ERR" | sed 's/^/   /'
-    echo "出口:裝 3.14,或設 LUMOS_PYTHON=<3.14 的絕對路徑>;真的要先過只能加 --no-verify(提交會記進跳過帳),不會改用舊版 Python 跑檢查。"
+    echo "出口:裝 3.14,或設 LUMOS_PYTHON=<3.14 的絕對路徑>;真的要先過只能加 --no-verify($1),不會改用舊版 Python 跑檢查。"
     echo ""; } >&2
 }
 # ── python-314 end ──
@@ -397,7 +398,7 @@ fi
 if _lumos_py314; then
   PY="$LUMOS_PY"
 else
-  _lumos_block_no_py314
+  _lumos_block_no_py314 "跳過推送不會留下紀錄"
   exit 1
 fi
 
@@ -406,7 +407,7 @@ fi
 # 不逐道判參數錯(舊 lumos 對不認得的旗標回 2,各閘會把 2 當成「這次沒檢查、放行」)。判法只看回傳碼與標準輸出第一行,不比錯誤字樣。
 # ★版本號要跟著改★:掛鉤要求 lumos 多認得一個旗標、多一支子指令、或擋下檔格式變了,同一個提交把這個數與 lumos 的 _HOOK_API_VERSION
 # 一起加一(t_prepush_hook_api_mismatch_blocks 驗兩個數相等;t_prepush_hook_api_flags_pinned 在掛鉤帶的旗標變了、版本沒變時紅)。
-_PP_HOOK_API_MIN=2
+_PP_HOOK_API_MIN=3
 ha_rc=0
 _ha_out="$("$PY" "$GRAPHCTL" hook-api 2>/dev/null)" || ha_rc=$?
 pp_stop_if_signaled "$ha_rc" "掛鉤介面版本(hook-api)"
@@ -698,7 +699,14 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
   fi
 
   impact_once "$_brange"
-  pf_json="$("$PY" "$GRAPHCTL" pitfalls --diff "$_brange" --no-lint --json --repo "$REPO_ROOT" --pushed-ref "$_rref" 2>/dev/null || true)"
+  _pf_err="$_PP_TMP/pf-err-$RANDOM"
+  { : > "$_pf_err"; } 2>/dev/null || _pf_err=/dev/null
+  pf_json="$("$PY" "$GRAPHCTL" pitfalls --diff "$_brange" --no-lint --json --repo "$REPO_ROOT" --pushed-ref "$_rref" 2>"$_pf_err" || true)"
+  # 分級的錯誤訊息平常不印(失敗就照全套跑、由下面的 check 自己算);讀不到舊版內容例外:分級是拿不完整的資料算的,要擋並講明補法
+  if grep -q '^沒查成:\[缺物件\]' "$_pf_err" 2>/dev/null; then
+    { echo ""; sed -n '/^沒查成:\[缺物件\]/,$p' "$_pf_err"; echo ""; } >&2
+    pp_record_block code-loop "$_rref" "" "lumos pitfalls --diff $_brange"
+  fi
   _tier_high=0
   printf '%s' "$pf_json" | grep -q '"tier": *"high"' && _tier_high=1
   _SUITE_SEEN=1
@@ -726,7 +734,7 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
   # --push-remote/--pushed-ref:選擇點那一道用 _push_range_start 算改到的行的起點(Projects/改動選擇點都要有需求守住_計劃 範圍 4 接線)。
   # 沒有知識庫就不叫(跟圖譜健檢同一個判法;叫了它會回 2,被印成工具錯誤),記一筆這次沒檢查。
   if [[ $have_vault -eq 1 ]]; then
-    "$PY" "$GRAPHCTL" spec-gate --push-check "$_brange" --repo "$REPO_ROOT" --push-remote "$_PP_REMOTE" --pushed-ref "$_rref" 2>&1 | tee "$_sg_out" >&2 2>/dev/null
+    "$PY" "$GRAPHCTL" spec-gate --push-check "$_brange" --repo "$REPO_ROOT" --push-remote "$_PP_REMOTE" --pushed-ref "$_rref" --push-old "$_rsha" 2>&1 | tee "$_sg_out" >&2 2>/dev/null
     sg_rc="${PIPESTATUS[0]}"
     pp_stop_if_signaled "$sg_rc" "規格閘"
   fi
@@ -756,13 +764,37 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
     printf '%s' "$pf_json" | grep -q '"autoloop_full": *true' && _AUTOLOOP_FULL=1
   fi
   case "$_suite_this" in full) _SUITE_FULL=1 ;; light) _SUITE_LIGHT=1 ;; esac
-  if [[ $have_vault -ne 1 ]]; then
+  # 選擇點那一道(改到的判斷有沒有測試守)住在規格閘裡:規格閘沒跑完、或專案沒有圖譜時,不能就這樣當成查過——改問同一支判定「這次該不該擋」
+  # (Projects/選擇點沒查成就不放行_計劃〈沒查成就擋〉;沒宣告測試平台、沒改到那幾種檔的照舊放行)。擋不擋、單次略過、寫帳都在 lumos,掛鉤不自己判。
+  _ck_block=0
+  if [[ $have_vault -ne 1 || ( "$sg_rc" -ne 0 && "$sg_rc" -ne 1 ) ]]; then
+    _ck_why="規格閘沒有跑完(離開碼 $sg_rc)"; [[ $have_vault -eq 1 ]] || _ck_why="專案沒有知識圖譜,規格閘沒有跑"
+    ck_rc=0
+    "$PY" "$GRAPHCTL" code-loop check --choice-only "$_ck_why" --diff "$_brange" --repo "$REPO_ROOT" --push-remote "$_PP_REMOTE" --pushed-ref "$_rref" --push-old "$_rsha" >&2 || ck_rc=$?
+    pp_stop_if_signaled "$ck_rc" "代碼審判定"
+    if [[ "$ck_rc" -eq 1 ]]; then
+      _ck_block=1
+    elif [[ "$ck_rc" -ne 0 ]]; then
+      # 連問都問不成(lumos 壞了):只看這次改到的檔名,有那幾種程式檔(或連檔名都列不出)就擋。
+      # 分支第一次推時範圍從空樹算起、會把整個 repo 的舊檔都算進來,改看遠端還沒有的提交(-c:合併提交只列兩邊都不同的檔)
+      _ck_list=(diff --no-ext-diff --no-textconv --name-only --diff-filter=d "$_brange")
+      [[ "$_rsha" =~ ^0+$ ]] && _ck_list=(log --no-ext-diff --no-textconv --no-show-signature -c --format= --name-only --diff-filter=d "$_lsha" --not "--remotes=$_PP_REMOTE")
+      _ck_files="$(git -c core.quotePath=false "${_ck_list[@]}" -- ':(icase)*.kt' ':(icase)*.cs' ':(icase)*.swift' 2>/dev/null)" || _ck_files="(列不出這次改了哪些檔)"
+      if [[ -n "$_ck_files" ]]; then
+        _ck_block=1
+        echo "擋下:「改到的判斷有沒有測試守」這次沒查成(lumos 離開碼 $ck_rc),而這次改到了 Kotlin、C# 或 Swift 的檔。重裝或更新 Lumos 再推。" >&2
+      fi
+    fi
+  fi
+  if [[ "$_ck_block" -eq 1 ]]; then
+    pp_record_block spec-gate "$_rref" "改到的判斷有沒有測試守,這次沒查成(原因見上面)" "lumos code-loop check --choice-only $(pp_q "$_ck_why") --diff $_brange --push-remote $(pp_q "$_PP_REMOTE") --pushed-ref $(pp_q "$_rref") --push-old $_rsha"
+  elif [[ $have_vault -ne 1 ]]; then
     pp_record_gate spec-gate "$_rref" skipped "沒有知識庫"
   elif [[ "$sg_rc" -eq 1 ]]; then
     echo "" >&2
     # 通用文案(計劃依據來源必填_計劃 範圍 2):擋下的原因不只條款測試(還有預期值表簽核、新計劃的〈依據來源〉),各條原因由 push-check 自己印
     echo "推送前規格閘擋下,原因見上面列的每一條。" >&2
-    pp_record_block spec-gate "$_rref" "推送前規格閘擋下(原因見 push-check 列的每一條)" "lumos spec-gate --push-check $_brange --push-remote $(pp_q "$_PP_REMOTE") --pushed-ref $(pp_q "$_rref")"
+    pp_record_block spec-gate "$_rref" "推送前規格閘擋下(原因見 push-check 列的每一條)" "lumos spec-gate --push-check $_brange --push-remote $(pp_q "$_PP_REMOTE") --pushed-ref $(pp_q "$_rref") --push-old $_rsha"
   elif [[ "$sg_rc" -eq 0 ]]; then
     pp_record_gate spec-gate "$_rref" passed "離開碼 0"
   else

@@ -1004,11 +1004,11 @@ def _py314_hook_repo(tmp, with_lumos=True):
 
 def t_hooks_block_without_python314():
     """[S3] pre-commit/pre-push 確定要叫 lumos、卻找不到 3.14(只找得到舊版或完全沒 python)→ 擋下印說明,不退回舊版;
-    沒有 scripts/lumos、staged 為空照舊放行;post-commit 在只有 python3.14 的機器照樣寫跳過帳;
+    沒有 scripts/lumos、staged 為空照舊放行;post-commit 在完全沒有 python 的機器照樣寫跳過帳;
     內嵌段在 set -euo pipefail 下不中途結束(Projects/最低Python版本改3.14_計劃 做法第 3 點)。
 
     翻紅釘:Gate PY 拿掉 → ①紅(會退回舊版跑或整段跳過);pre-push 改回沒 3.14 放行 → ③紅;
-    post-commit 清單少 python3.14 → ⑤紅;launcher 在 set -e 下直接失敗 → ⑥紅;launcher 不認 LUMOS_PYTHON → ⑦紅;
+    post-commit 改回要 python 才寫帳 → ⑤紅;launcher 在 set -e 下直接失敗 → ⑥紅;launcher 不認 LUMOS_PYTHON → ⑦紅;
     只看能不能執行、不驗絕對路徑與是不是 python → ⑦b紅;不驗 python-path 回的路徑 → ①b紅;
     略過 LUMOS_PYTHON 改用別支時不講 → ⑦c紅;
     驗 3.14 時要求整段輸出等於記號 → ②b紅。
@@ -1077,9 +1077,9 @@ def t_hooks_block_without_python314():
     (pc / "app.py").write_text("x = 1\n", encoding="utf-8")
     _sp.run(["git", "-C", str(pc), "add", "app.py"], capture_output=True)
     _sp.run(["git", "-C", str(pc), "commit", "-qm", "code only", "--no-verify"], capture_output=True)
-    r = hook("post-commit", pc, str(good) + _os.pathsep + str(nopy))
+    r = hook("post-commit", pc, str(nopy))
     log = pc / "docs" / ".bypass-log.jsonl"
-    check("⑤post-commit 只有 python3.14 的機器:跳過帳照樣寫入", log.exists() and "code only" in log.read_text(encoding="utf-8"),
+    check("⑤post-commit 完全沒有 python 的機器:跳過帳照樣寫入", log.exists() and "code only" in log.read_text(encoding="utf-8"),
           r.stderr[-300:])
     src = (hooks / "pre-commit").read_text(encoding="utf-8")
     blk = src[src.index("# ── python-launcher begin"):src.index("# ── python-launcher end ──")]
@@ -1106,22 +1106,22 @@ def t_hooks_block_without_python314():
 
 
 def t_python_launcher_blocks_agree():
-    """四支 git 掛鉤與四支安裝腳本內嵌的「找任何 python」段逐字一致;pre-commit 與 pre-push 的「問 lumos 要 3.14」段一致;
+    """三支 git 掛鉤與四支安裝腳本內嵌的「找任何 python」段逐字一致;pre-commit 與 pre-push 的「問 lumos 要 3.14」段一致;
     shell 那份的版本號名稱、預設固定目錄、最後兩個名字,跟 lumos 內部清單(_py_candidates、_py_fixed_candidates)逐項相同
     (Projects/最低Python版本改3.14_計劃 做法第 1、3、5 點)。
     翻紅釘:改 lumos 的版本號名稱順序或固定目錄 → ⑧紅(代碼審 r1:第一版只互比 shell 七份,沒讀 lumos 那份)。"""
     print("t_python_launcher_blocks_agree")
     repo = Path(GRAPHCTL).resolve().parent.parent
-    files = ["scripts/hooks/pre-commit", "scripts/hooks/pre-push", "scripts/hooks/post-commit", "scripts/hooks/post-checkout", "install.sh", "get.sh",
+    files = ["scripts/hooks/pre-commit", "scripts/hooks/pre-push", "scripts/hooks/post-checkout", "install.sh", "get.sh",
              "scripts/install-hooks.sh", "scripts/install-graph-toolchain.sh"]
 
     def block(rel, begin, end):
         s = (repo / rel).read_text(encoding="utf-8")
         return s[s.index(begin):s.index(end)] if begin in s and end in s else None
     blks = {f: block(f, "# ── python-launcher begin", "# ── python-launcher end ──") for f in files}
-    check("八支腳本都有內嵌段", all(v is not None for v in blks.values()), str([f for f, v in blks.items() if v is None]))
+    check("七支腳本都有內嵌段", all(v is not None for v in blks.values()), str([f for f, v in blks.items() if v is None]))
     ref = blks["scripts/hooks/pre-commit"]
-    check("八份內嵌段逐字一致", all(v == ref for v in blks.values() if v is not None),
+    check("七份內嵌段逐字一致", all(v == ref for v in blks.values() if v is not None),
           str([f for f, v in blks.items() if v is not None and v != ref]))
     r1 = block("scripts/hooks/pre-commit", "# ── python-314 begin", "# ── python-314 end ──")
     r2 = block("scripts/hooks/pre-push", "# ── python-314 begin", "# ── python-314 end ──")

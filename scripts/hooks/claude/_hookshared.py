@@ -18,8 +18,11 @@
 匯入成本見計劃實驗 E12。各段的出身與誠實邊界照原樣留在各自的註解裡(從 check-graph-sync.py 逐字搬來)。
 """
 from __future__ import annotations
+import hashlib
+import json
 import os
 import re
+import stat
 import sys
 import time
 from pathlib import Path
@@ -160,10 +163,65 @@ def _claim_mark(d: Path, name: str) -> bool:
     return True
 
 
+def _say_switched_off(record_off, hook: str, switch: str, what: str, session_id) -> None:
+    """收工檢查被開關關掉:記一筆 off,給使用者看一句。同一支掛鉤、同一個開關、同一個工作階段只講一次。
+    record_off(開關名)→ 記成了沒有,由呼叫端傳進來;switch 有好幾個時用「、」接。
+    ★認不出就照講★:沒有工作階段編號、事件檔寫不進去、標記佔不到而且那裡也沒有自己的標記檔,三種都每次講——多講只是吵,不講就是安靜地沒檢查。
+    ★順序固定★:記帳 → 佔標記 → 輸出;輸出失敗把剛佔的標記刪掉,下一次收工再講(同擋停的做法)。
+    呼叫端要保證這一次不會再往標準輸出寫別的 JSON(擋停也走標準輸出,兩個一起出現掛鉤輸出就壞了)。"""
+    logged = record_off(switch)
+    mark = None
+    if logged and session_id:
+        d = _cache_dir_under_home("stop-switch", "「檢查被關掉」只講一次的紀錄")
+        # 編號取雜湊:消毒加截長會讓兩個不同的編號變成同一個檔名,後來的那個就不會講
+        name = f"{hook}.{hashlib.sha256(f'{switch}|{session_id}'.encode('utf-8', 'surrogatepass')).hexdigest()[:32]}"
+        if _claim_mark(d, name):
+            mark = d / name
+        elif _own_mark(d, name):
+            return
+    names = switch.split("、")
+    said = f"lumos:{what}被 {'、'.join(n + '=1' for n in names)} 關掉了,這次收工沒有做。要恢復就拿掉這{'個' if len(names) == 1 else f' {len(names)} 個'}環境變數。"
+    try:
+        sys.stdout.buffer.write((json.dumps({"systemMessage": said}, ensure_ascii=False) + "\n").encode("utf-8"))
+        sys.stdout.buffer.flush()
+    except Exception:
+        if mark is not None:
+            try:
+                mark.unlink()
+            except OSError:
+                pass
+    print(said, file=sys.stderr)
+
+
+def _own_mark(d: Path, name: str) -> bool:
+    """標記目錄可信,而且那個名字真的是自己的一般檔(連結、資料夾、別人的檔都不算講過)。"""
+    if not _stop_dir_ok(d):
+        return False
+    try:
+        st = os.lstat(d / name)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and (not hasattr(os, "getuid") or st.st_uid == os.getuid())
+
+
 def _safe_path(p) -> str:
     """reason 會變成 Codex 的下一個 user prompt(r1 通才 F3):檔名來自工作樹,不信任 repo 的檔名不能夾帶換行/控制字元進提示。"""
     s = "".join(ch for ch in str(p) if ch.isprintable() and ch not in "\r\n")
     return s.replace("`", "'")[:160]   # r2 delta #2:反引號會跳出 code span,換成單引號
+
+
+def run_fed(argv, data, **kw):
+    """叫子程序、餵它輸入、收它的輸出:參數與結果同 subprocess.run(capture_output=True),差在輸入先寫進暫存檔再接過去。★餵輸入一律走這支★。
+    為什麼不直接給 input=:那是同一條執行緒邊寫邊讀。macOS 全機的管線合計用到上限時,新管線停在 512 位元組不再長大,系統卻仍照 16 KB 說「可以寫」
+    (xnu bsd/kern/sys_pipe.c 的 pipe_select);寫下去就卡住,沒空讀對方的輸出,對方也卡在寫,而 timeout 只在兩次寫入之間檢查,永遠到不了。
+    從檔案餵就只剩讀,逾時照常有用。守衛 t_git_fed_input_one_entry(跟主程式的 _run_fed 同一套寫法,鉤子不能匯入主程式)。
+    兩個模組用到才載入:暫存檔那個放檔頭,原本沒載入它的鉤子每次啟動約多花 8 毫秒,多數時候根本不餵輸入。"""
+    import subprocess
+    import tempfile
+    with tempfile.TemporaryFile() as f:
+        f.write(data.encode("utf-8", kw.get("errors") or "strict") if isinstance(data, str) else data)
+        f.seek(0)
+        return subprocess.run(argv, stdin=f, capture_output=True, check=False, **kw)
 
 
 # ★被打開的資料夾不准指使我們執行指令★
@@ -189,6 +247,8 @@ def _safe_path(p) -> str:
 _GIT_UNSAFE_CONFIG = (
     "core.fsmonitor",   # r1 資安席:值會被當成指令執行,查工作樹狀態時觸發
     "diff.external",    # r2 資安複審:值會被當成指令執行,主程式逐檔比對差異時觸發
+    # 簽章相關:鉤子只讀,用不到簽章程式,一律關掉
+    "log.showSignature", "gpg.program", "gpg.openpgp.program", "gpg.x509.program", "gpg.ssh.program",
 )
 
 
@@ -197,7 +257,12 @@ def _harden_git_env() -> None:
 
     用環境變數而不是逐個呼叫點加參數:版本控制會把它當成命令列上的 -c 參數,
     ★子行程一律繼承★,所以主程式內部的呼叫也涵蓋得到(實測驗過)。
-    同名鍵已存在時採後值優先,所以附加在尾端是安全的(r2 資安複審實測驗過)。"""
-    want = " ".join("'%s='" % k for k in _GIT_UNSAFE_CONFIG)
+    同名鍵已存在時採後值優先,所以附加在尾端是安全的(r2 資安複審實測驗過)。
+    ★跟主程式入口相同的只有 git 設定項★:入口另外處理的替身、嫁接歷史與差異環境變數這裡不管,鉤子不靠它們做判定。"""
+    # 多的三項:看差異不順手改寫索引(配 GIT_OPTIONAL_LOCKS)、子模組差異固定用簡短寫法、合併提交固定逐個上一版比(git 的預設值)
+    want = " ".join("'%s'" % kv for kv in (*(k + "=" for k in _GIT_UNSAFE_CONFIG), "diff.autoRefreshIndex=", "diff.submodule=short", "log.diffMerges=separate"))
     cur = os.environ.get("GIT_CONFIG_PARAMETERS", "")
     os.environ["GIT_CONFIG_PARAMETERS"] = (cur + " " + want).strip()
+    os.environ["GIT_OPTIONAL_LOCKS"] = "0"
+    os.environ["GIT_PAGER"] = "cat"
+    os.environ["GIT_ALLOW_PROTOCOL"] = ""     # 讀本機沒有的物件時 git 會自己連遠端補抓=執行對方寫在設定裡的指令;鉤子一律不准連(要連的自己還原環境)

@@ -171,21 +171,22 @@ def t_handed_is_not_consent():
     翻紅釘:讀原話的那一支不把它拿出去 → 前五條全紅;標頭沒寫的也拿掉 → 最後一條紅。"""
     say = "要 50 還是 80 我不知道,你先弄"
     cl = _SO_C.strip("\n") + "\n- [S2] 當名單超過上限,系統 應 最多收 50 筆 [test:t2]\n"
-    claims = "| S2 | 人說的 | Q4「要 50 還是 80」 |"
+    table = "| S2 | 人多 | 收 50 筆 | Q4「要 50 還是 80」 |\n"
+    m = _load_lumos_inproc()
     h, plain = _hd_quote(say=say), _hd_quote(say=say, head="")
     vid = "v-12345678"
     for nm, quotes, item, human in (
             ("交給 AI", h, _hd_done(), False), ("登記被擋、題目還是待人", h, _hd_q(), False), ("清單讀不懂", h, _hd_q(blocking="True"), False),
             ("先前說過不要 50", f"- [Q1] 使用者 2026-12-16 答 {vid} 另有說法「50」\n  > 不要 50\n" + h, _hd_done(), False), ("標頭沒寫交給 AI", plain, _hd_q(), True)):
-        with _HdRepo(_hd_plan(item, quotes=quotes, clauses=cl, claims=claims, table="| S2 | 人多 | 收 50 筆 | 沒寫 |\n")) as r:
-            ids, got = _hd_ids(r)
-            check(f"S4 {nm}:50 {'算' if human else '不算'}人說的", (got["claims"]["S2"]["state"] == "human") is human and ("50" in [v for _i, v in ids]) is not human, str((got["claims"]["S2"], ids)))
+        with _HdRepo(_hd_plan(item, quotes=quotes, clauses=cl, table=table)) as r:
+            ids, _got = _hd_ids(r)
+            row = next(x for x in m._es_view(read(r.p), lambda _p: (None, "", ""))["rows"] if x["clause"] == "S2")      # 來源欄怎麼判這一格(不看計劃建立日)
+            check(f"S4 {nm}:50 {'算' if human else '不算'}人說的", (row["kind"] == "human") is human and ("50" in [v for _i, v in ids]) is not human, str((row, ids)))
             if not human:
-                check(f"S4 {nm}:講出為什麼不能當依據", "交給 AI" in got["claims"]["S2"]["why"], got["claims"]["S2"]["why"])
+                check(f"S4 {nm}:講出為什麼不能當依據", row["kind"] == "bad" and any("交給AI" in w for w in row["why"]), str(row))
     with _HdRepo(_hd_plan(_hd_done(), quotes=_SO_Q.strip("\n") + "\n" + h)) as r:
         out = r.origin("--decisions", "before").stdout
         check("S4 列決定的材料沒有這一句", "# 材料" in out and "你先弄" not in out, out[-900:])
-        m = _load_lumos_inproc()
         check("S4 選擇點草稿不標成人說的", m._choice_draft_origin({"plans": ["p"]}, {"plan": "p", "where": "需求原話", "quote": "要 50 還是 80"}, read(r.p)) == "ai", "")
         env = m.Env(r.v)
         check("S4 那一題不算結了", not m._pq_settled(env, "Projects/P_計劃.md", {"status": "交給AI"}), "")

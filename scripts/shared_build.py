@@ -4,6 +4,7 @@
 # MIT licensed. Full text: scripts/lumos header, or LICENSE at
 # https://github.com/EnzoHsieh-Android/Lumos
 """shared_build.py — 測試執行時,共用一份這次執行當場編好的主程式(只用標準函式庫;只給工具鏈本體用)。
+編、認、跑那幾支函式(compiled、pick、Runpy)唯讀查詢的啟動檔 query_launch.py 也用。
 
 直接執行的 Python 檔每次都重新編譯;一次整套測試會把主程式啟動上萬次。測試執行器開跑時叫 start():編一次、放進這一輪的暫存,
 並把 PYTHONUSERBASE 指過去。之後這一輪開出去的每支 Python 啟動時,會自己載入這支檔的複本(usercustomize,Python 的官方機制),
@@ -11,7 +12,7 @@
 
 ★只認內容★:每次都重讀要跑的那支檔、算指紋,不同就讓 Python 照平常自己編——測試改壞的複本一定跑到改壞的那份。
 編好的那份也有指紋,寫在資料夾名字(環境變數)裡,不寫在檔案旁邊:連檔帶指紋一起換掉也不會被採用。
-沒有這個環境變數的地方(提交、推送、線上檢查直接跑的主程式)完全不受影響。家:Systems/測試共用主程式。
+沒有這個環境變數的地方(提交、推送、線上檢查直接跑的主程式)不受這支檔的攔截影響。家:Systems/測試共用主程式。
 """
 import sys
 
@@ -44,7 +45,20 @@ def _key(data):
     return _digest(data + repr(how).encode())
 
 
-def _pick(where, data, path):
+def compiled(data, main):
+    """當場編 → (程式物件, 存起來的內容, 資料夾名)。Python 有警告要講就丟 RuntimeError:用編好的那份跑,那些警告不會再出現。"""
+    import marshal
+    import warnings
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter("always")
+        code = compile(data, main, "exec", dont_inherit=True)
+    if said:
+        raise RuntimeError("編譯時有警告,共用的話看不到那些警告")
+    blob = marshal.dumps(code)
+    return code, blob, f"shared-{len(data)}-{_key(data)}-{_digest(blob)}"
+
+
+def pick(where, data, path):
     """data 就是編好的那份的原始碼 → 程式物件(檔名換成 path);不是、讀不到或被動過都回 None。"""
     import marshal
     import os
@@ -61,7 +75,7 @@ def _pick(where, data, path):
     return code
 
 
-class _Runpy:
+class Runpy:
     """直接執行目錄或 zip 時,Python 會匯入 runpy、叫它的 _run_module_as_main 去跑 __main__。接手時放這個替身進 sys.modules 給它叫:
     真的 runpy 會多載入一批模組,蓋掉主程式漏寫的匯入(測試過、使用者那邊當掉)。"""
 
@@ -106,10 +120,10 @@ def install(where, starting):
         try:
             if os.path.getsize(path) == size and os.path.isfile(path):
                 with open(path, "rb") as f:
-                    code = _pick(where, f.read(), path)
+                    code = pick(where, f.read(), path)
                 if code is not None:
                     sys.path_hooks.remove(main_hook)
-                    sys.modules["runpy"] = _Runpy(code, path)
+                    sys.modules["runpy"] = Runpy(code, path)
                     return sys.modules["runpy"]     # 回什麼都行,不是 None 就代表「這個路徑能直接執行」
         except Exception:
             pass
@@ -118,7 +132,7 @@ def install(where, starting):
     def source_to_code(self, data, path, *rest, **kw):
         try:
             mine = len(data) == size and kw.get("_optimize", -1) == -1
-            code = _pick(where, bytes(data), os.fspath(path)) if mine else None
+            code = pick(where, bytes(data), os.fspath(path)) if mine else None
         except Exception:
             code = None
         return compile_it(self, data, path, *rest, **kw) if code is None else code
@@ -133,26 +147,20 @@ def install(where, starting):
 
 def _build(box, main):
     """編一份,放進 box 底下名字是 shared- 開頭的資料夾。在自己的程序裡跑:編譯吃掉的幾百 MB 要等程序結束才還得掉。"""
-    import marshal
     import os
     import shutil
     import site
-    import warnings
     if not site.ENABLE_USER_SITE:
         raise RuntimeError("這個 Python 不載入使用者的啟動檔(虛擬環境,或停用了使用者目錄)")
     with open(main, "rb") as f:
         data = f.read()
-    with warnings.catch_warnings(record=True) as said:
-        warnings.simplefilter("always")
-        blob = marshal.dumps(compile(data, main, "exec", dont_inherit=True))
-    if said:
-        raise RuntimeError("編譯時有警告,共用的話測試會看不到那些警告")
-    where = os.path.join(box, f"shared-{len(data)}-{_key(data)}-{_digest(blob)}")
+    _code, blob, name = compiled(data, main)
+    where = os.path.join(box, name)
     os.makedirs(site._get_path(where))
     with open(os.path.join(where, "code"), "wb") as f:
         f.write(blob)
     shutil.copyfile(__file__, os.path.join(site._get_path(where), HOOK + ".py"))
-    if _pick(where, data, main) is None:       # 照之後每支 Python 的讀法讀一次:讀不回來就不能說共用了
+    if pick(where, data, main) is None:       # 照之後每支 Python 的讀法讀一次:讀不回來就不能說共用了
         raise RuntimeError("編好的那份讀不回來")
 
 

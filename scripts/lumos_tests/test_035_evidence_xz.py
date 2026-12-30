@@ -1519,79 +1519,47 @@ def t_canary_record_warns_large_evidence():
 
 
 def t_code_loop_freeze_cmd_excludes_evidence_dir():
-    """[卷證壓縮 S13] 技能文件的代碼審凍結指令(只在代碼審的 freeze.md 寫一處)與修補差異指令都帶排除 governance/review-reports/ 的路徑規格;
-    凍結前檢查那條帶 --raw、<merge-base>..HEAD 與 -- ':(top)governance/review-reports/'、技能文件不用 --summary;資安席一步抓不到檔名的擋下訊息帶同一組排除;
-    照凍結指令在含卷證提交的測試 repo(從子資料夾執行)產出的快照不含卷證資料夾的檔。
-    翻紅釘:freeze.md 凍結指令拿掉排除 → ①與⑥翻紅。"""
-    import re as _re
+    """[卷證壓縮 S13] 代碼審的凍結指令只有一條(lumos code-loop freeze),手冊、程式訊息與系統筆記寫的是同一條;從子資料夾執行產出的材料
+    不含卷證資料夾的紀錄檔,夾在裡面的程式檔要在。修補差異那條(範本)照舊帶排除卷證的路徑規格。"""
     import inspect
+    import re as _re
     _need_src("skills/lumos-code-loop/SKILL.md", "skills/lumos-code-loop/reference.md", "skills/lumos-design-loop/templates.md")
     src = Path(GRAPHCTL).resolve().parent.parent
-    sk = _skill_doc_text(src, "skills/lumos-code-loop/SKILL.md")
-    ref = (src / "skills" / "lumos-code-loop" / "reference.md").read_text(encoding="utf-8")
-    tpl = (src / "skills" / "lumos-design-loop" / "templates.md").read_text(encoding="utf-8")
-    EXC = "-- ':/' ':(top,exclude)governance/review-reports/'"
-
-    def cmd_lines(text, needle):
-        return [ln for ln in text.splitlines() if needle in ln and "git" in ln and "diff" in ln]
-    sk_freeze = [ln for ln in cmd_lines(sk, "rN-snapshot.patch") if "凍結材料" in ln]
-    tpl_rep = [ln for ln in tpl.splitlines() if "rN-repair.patch" in ln and "產生兩版差異" in ln]
-    check("S13 reference.md 不另寫一份凍結指令、不叫人產 /tmp 工作副本(單一寫法在入口頁)",
-          not cmd_lines(ref, "rN-snapshot.patch") and "/tmp/code-<topic>-diff.patch" not in ref, "")
-    for label, lines in (("SKILL.md 凍結材料", sk_freeze), ("templates.md 修補差異", tpl_rep)):
-        check(f"S13 {label}:找得到恰一行、帶排除卷證資料夾的路徑規格", len(lines) == 1 and EXC in lines[0], str(lines)[:400])
-    pre = [ln for ln in sk.splitlines() if "--raw" in ln and "governance/review-reports/" in ln]
-    check("S13 SKILL.md 凍結前檢查:帶 --raw、<merge-base>..HEAD 與 -- ':(top)governance/review-reports/'",
-          len(pre) >= 1 and all(x in pre[0] for x in ("--raw", "<merge-base>..HEAD", "-- ':(top)governance/review-reports/'")),
-          str(pre)[:400])
-    check("S13 技能文件不用 --summary", "--summary" not in sk and "--summary" not in ref, "")
-    # 代碼審 r1 合約 C2:review-package 不排除卷證資料夾,不能再寫成跟排除卷證的指令「等價」
-    rp_eq = [ln for ln in ref.splitlines() if "review-package" in ln and "等價" in ln]
-    check("S13 reference.md 不再把 review-package 寫成跟排除卷證的指令等價", not rp_eq, str(rp_eq)[:400])
     m = _load_lumos_inproc()
-    body = inspect.getsource(m._disposal_security_step)
-    # 代碼審 r1 架構對齊 C5:印給人看的凍結指令只有一個來源(常數),兩支訊息都用它;技能文件引用不了常數,改斷言文件裡的字串等於常數
-    fz = getattr(m, "_EVIDENCE_FREEZE_DIFF_CMD", "")
-    check("S13 凍結指令常數帶同一組排除", fz.endswith(EXC) and fz.startswith("git ") and getattr(m, "_EVIDENCE_EXCLUDE_PATHSPEC", None) == EXC, fz)
-    check("S13 技能文件凍結材料那行含常數組出來的那條指令", fz and fz in (sk_freeze[0] if sk_freeze else ""),
-          str(sk_freeze)[:200])
-    # 代碼審 r2 合約 C3:計劃與 Systems/pitfalls-code-loop 裡寫出來的凍結指令(反引號裡、帶 <merge-base>..HEAD 與排除卷證的路徑規格)要跟常數逐字相同,
-    # 不准寫成少了 -c core.quotePath=false 或 -U10 的簡化形
-    kn = src / "docs" / "lumos-toolchain-knowledge"
-    for label, rel in (("計劃", "Projects/卷證壓縮存放與凍結排除卷證_計劃.md"), ("Systems/pitfalls-code-loop", "Systems/pitfalls-code-loop.md")):
-        fp = kn / rel
-        txt = fp.read_text(encoding="utf-8") if fp.is_file() else ""
-        cmds = [c for c in _re.findall(r"`([^`\n]*)`", txt)
-                if "diff" in c and "<merge-base>..HEAD" in c and ":(top,exclude)governance/review-reports/" in c]
-        check(f"S13 {label} 寫出來的凍結指令跟常數逐字相同(至少一處、沒有簡化形)", bool(fz) and bool(cmds) and all(c == fz for c in cmds),
-              str(cmds)[:400])
-    rec = inspect.getsource(m.cmd_canary)
-    check("S13 資安席一步抓不到檔名的擋下訊息、記帳大檔提醒都用常數,不各寫死一份",
-          "_EVIDENCE_FREEZE_DIFF_CMD" in body and "_EVIDENCE_FREEZE_DIFF_CMD" in rec
-          and "':(top,exclude)governance/review-reports/'" not in body + rec and "整條分支的 diff(git diff" not in body, "")
-    # 照凍結指令在測試 repo 產快照
-    cmd = sk_freeze[0] if sk_freeze else ""
-    specs = _re.findall(r"'(:[^']*)'", cmd)
-    repo = Path(tempfile.mkdtemp(prefix="gctl-evx-s13-"))
-    g = lambda *a, cwd=repo: subprocess.run(["git", *a], cwd=str(cwd), capture_output=True, text=True)
-    g("init", "-q")
+    cmd = m._REVIEW_FREEZE_CMD
+    freeze = (src / "skills/lumos-code-loop/freeze.md").read_text(encoding="utf-8")
+    ref = (src / "skills/lumos-code-loop/reference.md").read_text(encoding="utf-8")
+    tpl = (src / "skills/lumos-design-loop/templates.md").read_text(encoding="utf-8")
+    note = src / "docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md"
+    check("S13 手冊凍結章寫的跟常數同一條", sum(cmd in ln and "凍結材料" in ln for ln in freeze.splitlines()) == 1, cmd)
+    check("S13 系統筆記講的是同一支指令", not note.is_file() or "`lumos code-loop freeze`" in note.read_text(encoding="utf-8"), "")
+    check("S13 reference.md 不另寫一份凍結指令", "diff.patch" not in ref and "code-loop freeze --out" not in ref, "")
+    rep = [ln for ln in tpl.splitlines() if "rN-repair.patch" in ln and "產生兩版差異" in ln]
+    check("S13 修補差異那條帶排除卷證資料夾的路徑規格", len(rep) == 1 and "-- ':/' ':(top,exclude)governance/review-reports/'" in rep[0], str(rep)[:400])
+    for fn in (m._disposal_security_step, m.cmd_canary):
+        body = inspect.getsource(fn)
+        check(f"S13 {fn.__name__} 的訊息用常數,不寫死一份", "_REVIEW_FREEZE_CMD" in body and "code-loop freeze --out" not in body, "")
+    repo = Path(tempfile.mkdtemp(prefix="gctl-evx-s13-")).resolve()
+    g = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True, check=True)
+    g("init", "-q", "-b", "main")
     g("config", "user.email", "t@t")
     g("config", "user.name", "t")
     (repo / "README.md").write_text("hi\n", encoding="utf-8")
     g("add", "-A")
     g("commit", "-qm", "main")
-    base = g("rev-parse", "HEAD").stdout.strip()
+    g("checkout", "-q", "-b", "feat")
     (repo / "src").mkdir()
     (repo / "src" / "app.py").write_text("print('x')\n", encoding="utf-8")
     evd = repo / "governance" / "review-reports" / "code-x"
     evd.mkdir(parents=True)
     (evd / "r1-snapshot.patch").write_text("diff --git a/old b/old\n+巢狀\n", encoding="utf-8")
+    (evd / "run.py").write_text("x = 1\n", encoding="utf-8")
     g("add", "-A")
     g("commit", "-qm", "branch")
-    out = g("-c", "core.quotePath=false", "diff", f"{base}..HEAD", "-U10", "--", *specs, cwd=repo / "src")
-    files = _re.findall(r"^diff --git a/(\S+)", out.stdout, _re.M)
-    check("S13 照技能文件凍結指令(從子資料夾執行)產的快照只有程式檔、不含卷證資料夾",
-          specs and out.returncode == 0 and files == ["src/app.py"], f"specs={specs} files={files} {out.stderr[-200:]}")
+    r = run_inproc("code-loop", "freeze", "--out", "../governance/review-reports/code-x/r2-snapshot.patch", cwd=str(repo / "src"))
+    out = evd / "r2-snapshot.patch"
+    files = _re.findall(r"^diff --git a/(\S+)", out.read_text(encoding="utf-8") if out.is_file() else "", _re.M)
+    check("S13 從子資料夾凍出來的材料:程式檔都在、卷證紀錄不在", sorted(files) == ["governance/review-reports/code-x/run.py", "src/app.py"], f"{files} {r.stderr[-300:]}")
 
 
 def t_evidence_xz_limit_boundary():

@@ -758,7 +758,7 @@ def t_impact_r1_kts_and_once():
         (repo / "app" / "build.gradle.kts").write_text("plugins {}\n", encoding="utf-8")
         for rel in ("app/Screen.kt", "app/build.gradle.kts"):
             pl = {"tool_name": "Edit", "session_id": "", "tool_input": {"file_path": str(repo / rel), "old_string": "a", "new_string": "b"}}
-            hm._impact_for_file(pl, str(repo), str(repo / rel), "", "lumos")
+            hm._query_files(pl, [str(repo / rel)], str(repo), "", "lumos")
         check("★前置★ r1戊 兩次都送了 impact", len(sent) == 2, str(sent))
         check("r1戊 .kt 送 delta_new", len(sent) == 2 and sent[0].get("delta_new") == "b", str(sent[:1]))
         check("r1戊 .kts 不送 delta_new", len(sent) == 2 and "delta_new" not in sent[1], str(sent[1:]))
@@ -977,9 +977,10 @@ def t_lwt_r2_untrusted_single_source():
         git("config", "filter.only-req.required", "true")
         args = gen()
         pairs = {args[i + 1] for i in range(0, len(args) - 1, 2) if args[i] == "-c"}
-        want = {"core.fsmonitor=false", "core.hooksPath=/dev/null", "diff.external="}
-        # 代碼審 r3 甲組:過濾器不再列名字逐個關(名字含非 UTF-8 時列不到),改成不跑會經過濾器的指令;產生器只給固定三項
-        check("r3甲 產生器只給固定三項(不再列過濾器)", pairs == want and len(args) == 6, str(sorted(pairs)))
+        want = {"core.fsmonitor=false", "core.hooksPath=/dev/null", "diff.external=", "log.showSignature=false", "log.diffMerges=separate",
+                "gpg.program=", "gpg.openpgp.program=", "gpg.x509.program=", "gpg.ssh.program="}
+        # 代碼審 r3 甲組:過濾器不再列名字逐個關(名字含非 UTF-8 時列不到),改成不跑會經過濾器的指令;產生器只給固定那幾項(2026-12-28 加驗簽章那組)
+        check("r3甲 產生器只給固定那幾項(不再列過濾器)", pairs == want and len(args) == 2 * len(want), str(sorted(pairs)))
         hs = _load_hook_mod("hookshared_r2_align", "_hookshared.py")
         check("r2甲 鉤子清單上的每一項主程式都關掉(對齊 _GIT_UNSAFE_CONFIG)",
               all(any(p.startswith(k + "=") for p in pairs) for k in hs._GIT_UNSAFE_CONFIG), str(hs._GIT_UNSAFE_CONFIG))

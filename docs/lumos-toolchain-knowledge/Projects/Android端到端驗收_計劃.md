@@ -24,6 +24,18 @@ decisions:
     why_chosen: stability 段與情境決定記憶體這塊驗得多嚴,跟門檻檔同一類;只在 e2e 段開了記憶體時才算,沒開的專案指紋不變。代價:開了記憶體的專案升上這版後,既有紀錄全部對不上、要重跑一次
     decided: 2026-10-26
     valid: true
+  - content: 同一版先前的結果:這次看過任何一次紅就不留(看到的當下就作廢),只有還沒看到紅就被中斷才留;整套與按功能、Android 與 iOS 同一條;推送檢查也看工作目錄裡比較新、還沒提交的紀錄(待主人複核)
+    id: d2
+    context: 原裁定:每一次整套判定都覆蓋先前的結果;按功能那條是沒判完一律不蓋掉。實跑發現:還沒看到紅就中斷會蓋掉整套的通過;看到紅就中斷能保住按功能的通過;跑紅了不提交紀錄,推送照放
+    why_chosen: 中斷不是程式的結論,不該作廢先前的通過;但看過紅再中斷就能保住通過,等於教人(與 AI)看到紅就關掉。不選:收尾時才作廢(被強制結束就來不及);只補第一次沒過而重跑被中斷那一格(別的路照樣漏)。代價:偶發失敗後中途關掉要多跑一次;每看到一次紅多花約 1 到 2 秒。退回:拿掉 _e2e_keep_old 裡看紅與中斷兩個條件、腳本的 mark_red、推送檢查比工作目錄紀錄那一段。裁定者:協調者依主人 2026-12-22 的授權代裁
+    decided: 2026-12-27
+    valid: true
+  - content: 推翻條款 S39 原本的「偵測到 CI 就不跑」:推送前掛鉤叫的一律照判;只有雲端流程檔的叫法在雲端裡不判、記一筆 ci。明寫成 false 或 0 不算雲端(待主人複核)
+    id: d3
+    context: 原條款:當推送前判定偵測到 CI(CI 或 GITHUB_ACTIONS 有設)而不跑這道時,應記一筆治理帳 ci,提醒行講明不是在 CI 裡就清掉這兩個變數再推。實跑:本機殘留雲端變數時,沒驗收過的改動整次推得上去,CI=false 也一樣
+    why_chosen: 靠人讀到提醒再清變數重推,等於沒擋;雲端要不判的理由只在雲端成立。不選:照舊只提醒(東西已經上去了);用推送編號或 --strict 分(會漏進測試、舊的雲端流程檔會從放行變擋)。代價:在雲端機器上用掛鉤推送的專案會開始被判,要用公開的單次略過。退回:還原那一個提交。裁定者:協調者代裁,不是主人裁的。做法見 [[Projects/端到端驗收推送時照判_計劃]]
+    decided: 2026-12-29
+    valid: true
 ---
 # Android端到端驗收_計劃
 
@@ -98,10 +110,10 @@ WHY:毫秒類第一版只提醒 [出處:2026-10-25 Enzo 選「毫秒類先只提
 3. 紀錄要提交進版控;`.lumos/e2e-records/` 跟其他簿記檔一樣,在代碼審留痕之後提交不會讓留痕失效(它在簿記目錄清單裡)。
 4. 推送前 `code-loop check` 多一道「Android E2E 驗收」判定(判定順序與按功能那段見〈推送前怎麼按功能判〉):
    - 先看這個專案用不用 E2E(照安全證據閘先查登記痕跡、再挑主線的順序):被推送提交與主線候選的 `.lumos/macrobench.json` 都沒有 `e2e` 段→不跑,輸出一字不變(不印任何一行,CI 裡也一樣)。讀不到不算「沒有」:先用 `git ls-tree` 看那個路徑在不在樹裡,在樹裡卻讀不出內容(物件缺、git 失敗)→擋。
-   - 在 CI 裡(`_in_ci`)不跑這道,只在上一步判定有 `e2e` 段時印一句「第一版只在本機推送時判」;`LUMOS_SKIP_ANDROID_E2E=1`(只認 `1`,同 `LUMOS_SKIP_BOUND_TESTS`)時整道不跑,記一筆治理帳 `skipped-env`(照 `LUMOS_SKIP_NOTE_SHAPE` 的做法)。
+   - 雲端流程檔的叫法在 CI 裡(`_in_ci`)不跑這道,只在上一步判定有 `e2e` 段時印一句「推送時會照判」;推送前掛鉤的叫法不看 CI,一律照判(決策 d3);`LUMOS_SKIP_ANDROID_E2E=1`(只認 `1`,同 `LUMOS_SKIP_BOUND_TESTS`)時整道不跑,記一筆治理帳 `skipped-env`(照 `LUMOS_SKIP_NOTE_SHAPE` 的做法)。
    - 主線:照安全證據閘那套挑主線(`_secev_mainline`;推的是分支:主線候選裡挑含分岔點、歷史最長的那條;推的就是主線本身:用推送前的主線位置);主線找不到→擋;新 repo 第一次推(回的是空樹起點)→當成主線版沒有 `e2e` 段;主線版沒有 `e2e` 段→不跑。
    - 何時要求:分岔點 = 被推送提交跟主線的 `git merge-base`(不是這次推送的範圍起點:分支上次推上去的提交沒驗收,這次只改文件也照樣要求);算不出分岔點(沒有共同祖先、淺層 clone 截斷歷史)→擋並說原因。選檔設定用被推送提交的 `e2e` 段;被推送提交沒有這一段時改用主線版的,這時 judge 與 waive 都算不出指紋,擋下訊息改成「這個提交沒有 e2e 段:先把主線合進來再驗收;刻意刪掉的那一次用 `LUMOS_SKIP_ANDROID_E2E=1` 關掉」。用同一份設定算分岔點與被推送提交兩端的指紋(看兩端的樹,不逐提交看:改了又改回來就不要求),不同才要求;分岔點那一端的樹沒有某個 `app_dirs` 項目(分支新加的模組)時,那一項當成空的照算,被推送提交那一端缺才擋(S17)。
-   - 怎麼判:從被推送提交的檔案樹讀 `.lumos/e2e-records/<被推送提交的指紋>.json`(不讀工作目錄);依序驗 schema、指紋欄位等於檔名、`runs` 與 `feature_runs` 每一筆的結束時間(`runs` 的結束時間、`feature_runs` 的 `ended`)是讀得懂的帶時差 ISO 時間,再照〈推送前怎麼按功能判〉的判定順序判。找不到紀錄→擋;工作目錄裡有這個指紋的紀錄、只是還沒提交,訊息改成「這一版的查證紀錄還沒提交」並印出路徑與提交指令;提交裡的紀錄讀不懂→擋,叫人修好或刪掉那份紀錄(讀不懂的紀錄放行與重跑都不會覆蓋它)。擋下時印哪一塊沒過或少了哪一塊、紀錄路徑、要跑的指令;放行指令帶完整指紋與被推送提交(`lumos android-e2e waive <完整指紋> --commit <提交> --note …`),不靠 HEAD 預設。
+   - 怎麼判:從被推送提交的檔案樹讀 `.lumos/e2e-records/<被推送提交的指紋>.json`(這份放得過時,工作目錄同一版的紀錄若有提交裡沒有的驗收,也要放得過);依序驗 schema、指紋欄位等於檔名、`runs` 與 `feature_runs` 每一筆的結束時間(`runs` 的結束時間、`feature_runs` 的 `ended`)是讀得懂的帶時差 ISO 時間,再照〈推送前怎麼按功能判〉的判定順序判。找不到紀錄→擋;工作目錄裡有這個指紋的紀錄、只是還沒提交,訊息改成「這一版的查證紀錄還沒提交」並印出路徑與提交指令;提交裡的紀錄讀不懂→擋,叫人修好或刪掉那份紀錄(讀不懂的紀錄放行與重跑都不會覆蓋它)。擋下時印哪一塊沒過或少了哪一塊、紀錄路徑、要跑的指令;放行指令帶完整指紋與被推送提交(`lumos android-e2e waive <完整指紋> --commit <提交> --note …`),不靠 HEAD 預設。
    - 判不清就擋(回 1),跟安全證據閘一樣不走 fail-open:紀錄讀不懂(JSON 壞掉、schema 比這版 lumos 新、result 不是認得的值、指紋欄位對不上、`ended` 讀不懂)、主線找不到、算不出分岔點、主線版的 `e2e` 段本身不合格或在樹裡卻讀不出、被推送提交的 `app_dirs` 有一項不存在、整道超過時間預算、或其他內部錯誤,都擋並說原因;出口是 `LUMOS_SKIP_ANDROID_E2E=1` 關掉一次。
    - 時間預算:整道 60 秒,每次 git 拿剩下的時間(照安全證據閘 `_SECEV_BUDGET_SEC` 與 `_secev_git_left` 的做法);推送前算指紋的 `git ls-tree` 帶 pathspec,只列 `app_dirs` 與驗收素材,不列整個 repo。用完預算→擋,訊息說是逾時與怎麼關掉一次。
    - 每次跑這道(過或擋都算),只要被推送提交的紀錄裡有還沒人看過的 AI 放行,就多印一行「提醒:有 N 筆 AI 放行還沒人看過」與看的指令;按功能放行時另印「提醒:按功能放行…」那一行。兩行都以「提醒」開頭:pre-push 在放行路徑只轉印含「提醒」等字的行,不這樣寫真的 git push 時就看不到。兩行由 `_cl_say_e2e_notes` 印,接在放行與擋下共用的尾段 `_cl_say_tail`(放行時 `_cl_say_ok_extras` 另印一行判定結果);`_codeloop_guard_verdict` 每次呼叫重置新加的 `last_e2e`。
@@ -121,14 +133,14 @@ WHY:毫秒類第一版只提醒 [出處:2026-10-25 Enzo 選「毫秒類先只提
 
 - `schema`:格式版本(第一版是 1);判定遇到比自己新的版本就擋,請人更新 lumos。
 - `fingerprint`:對一個提交的檔案樹,用那個提交的 `e2e` 段,取 `app_dirs` 底下(扣掉 `exclude`)與驗收素材的每一個項目,用 `git ls-tree -r -z` 的 mode、型別、物件編號與路徑,依路徑的位元組順序排好,每一項寫成「mode、物件編號、路徑」三段、段與段之間用 NUL 分開、每項後接換行;最後再接一行「`e2e-config`、NUL、`e2e` 段的 sha256」(先拿掉 `non_app_dirs` 這個鍵,段落再寫成鍵排序、不留空白、不轉義中文的 JSON 再算),整串算 sha256。只取 `e2e` 段不取整個 `macrobench.json`:改效能基準或 `results_dirs` 不用重跑 E2E;例外是 `e2e` 段開了記憶體時,最外層的 `stability` 段與 `stability_scenarios` 另算一行 `memory-config` 雜湊接在後面(決策 d1)。用 git 物件編號而不讀檔案內容:上萬檔的目錄也是一次 git 呼叫、子模組用它記的提交編號、符號連結用它指向的路徑、Git LFS 用指標檔,改權限(mode)也會讓指紋變。
-- `runs`:最近一次整套跑的完整結果(每一次整套 judge 覆蓋這一欄,按功能跑不碰它,不動 `waivers` 與 `history`;沒跑過整套的紀錄是 null:只有放行的、或只做過按功能跑的(只有 `feature_runs`),判定看 `waivers` 有沒有算數的放行,不看 `runs` 是不是 null):result(pass、fail、unjudged)、run-id、開始與結束時間(本機時區、帶時差的 ISO 格式)、裝置型號與系統版本、建出的 APK 與裝置上實際安裝那份的 sha256、判定的提交編號、四塊明細(每支 flow 的結果與是否不穩定、每個畫面的結果與原因、效能與記憶體每條的結果與原因)、`notices`(只提醒的項目)。
+- `runs`:最近一次整套跑的完整結果(每一次整套 judge 覆蓋這一欄,例外是還沒看到紅就被中斷的那次、與事後補判舊的一次(已有別次驗收時只收沒過的),見決策 d2;按功能跑不碰它,不動 `waivers` 與 `history`;沒跑過整套的紀錄是 null:只有放行的、或只做過按功能跑的(只有 `feature_runs`),判定看 `waivers` 有沒有算數的放行,不看 `runs` 是不是 null):result(pass、fail、unjudged)、run-id、開始與結束時間(本機時區、帶時差的 ISO 格式)、裝置型號與系統版本、建出的 APK 與裝置上實際安裝那份的 sha256、判定的提交編號、四塊明細(每支 flow 的結果與是否不穩定、每個畫面的結果與原因、效能與記憶體每條的結果與原因)、`notices`(只提醒的項目)。
 - `history`:每次 judge 追加一筆(result、run-id、結束時間;按功能跑的那筆另帶 `kind: feature` 與挑到的情境),只增不刪;RETIRE-IF 從這裡數時只數沒有 `kind` 的整套那幾筆,按功能的通過不算整版驗過。
 - `feature_runs`:按功能跑的結果,`功能.情境` → `result`、`complete`、`skipped`(略過的塊:`macrobench`、`stability`)、`items`(每項 `kind`、`name`、`result`)、`run_id`、`ended`、`commit`,沒有會判項目時另有 `reason`(見〈按功能與使用情境跑〉);整套跑不碰它。整套跑比某個情境的 `feature_runs` 晚而且沒過時,兩邊會說不同的話:推送前檢查比兩邊的結束時間,取較新的那個(見〈推送前怎麼按功能判〉)。
 - `waivers`:每筆是 `by`(`human` 或 `ai`)、`who`、`at`(帶時差的 ISO 時間)、`note`、`commit`(放行時給的提交,只收這個 repo 解得到的、存完整 40 碼;沒給就是 HEAD)、`acked`(布林)、`acked_by`、`acked_at`;判定只把 `by` 是 human 或 ai、`note` 非空的那筆算成放行,`[{}]`、`[null]` 這種不算放行、也不算讀不懂。
 - 寫一半被殺留下的 `<指紋>.json.<…>.tmp-wlf` 暫存檔,判定只讀 `<指紋>.json`,不受影響。
 - 原始檔只在本機;紀錄只放摘要與數字。
 - 改了 `app_dirs`、`exclude`、驗收素材或 `e2e` 段本身(`non_app_dirs` 這個鍵除外),指紋就全變、舊紀錄都對不上,要重跑一次:這是刻意的(驗收的範圍或標準變了就該重驗),不做舊紀錄遷移。舊紀錄檔不自動刪,一份只有幾 KB;run 目錄在被 git 忽略的產物目錄,清理照產物目錄既有做法由人清;每個記憶體情境另有 `<run-id>.<情境>` 目錄(錄製檔與日誌),整套跑一次就多 1+情境數份,收集腳本開跑時只刪超過七天的記憶體快照(`heap-*.pftrace`)與沒有收據指著的量測錄製檔(`cycle.pftrace`,收據讀不到就一份都不刪),其餘也由人清。
-- 同一個指紋重跑、這次沒過,會蓋掉先前的 pass:最近一次的結果才算數(重跑出現的失敗就是真訊號),先前通過的次數留在 `history`。
+- 同一個指紋重跑、這次看過任何一次紅(含第一次沒過、第二次沒跑完),先前的 pass 當下就作廢,之後被強制結束也一樣(決策 d2):最近一次的結果才算數(重跑出現的失敗就是真訊號),先前通過的次數留在 `history`。
 
 ## 這次要改到的地方
 
@@ -257,13 +269,13 @@ RETIRE-IF: 按功能放行上線後半年內,逃逸帳(`lumos loop escape`)記�
 - 設定:`e2e` 段加 `shared_paths`(字串清單,選填):大家共用的程式,例如網路層、共用元件、`Application`。路徑寫法同 `features` 的 `paths`(S26 那套形狀檢查,`_e2e_relpath_err`),跟 `paths` 一樣不驗存不存在。
 - 判定順序(接在〈資料怎麼流〉第 4 步讀到合格紀錄之後):
   1. `waivers` 裡有一筆算數的放行→過。
-  2. `runs` 是 pass 而且涵蓋主線版要求的塊(S8、S9):再看 `feature_runs` 裡有沒有哪個情境 result 是 fail、而且結束時間不早於 `runs`(同一秒算較新);有→擋,點名那個情境(最新的結果說沒過);沒有→過。只看 fail:沒判完、不完整的開發中途跑不推翻整套的 pass。
+  2. `runs` 是 pass 而且涵蓋主線版要求的塊(S8、S9):再看 `feature_runs` 裡有沒有哪個情境 result 是 fail(或看到紅才斷掉,決策 d2)、而且比 `runs` 晚(照 `history` 的順序;歷史裡找不到才比結束時間,同一秒算較新);有→擋,點名那個情境(最新的結果說沒過);沒有→過。沒看到紅的沒判完、不完整的開發中途跑不推翻整套的 pass。
   3. 其他(沒有 `runs`、`runs` 不是 pass、或沒涵蓋)→改走按功能,以下任一條成立就要整套:
      - 兩端的設定不一樣:`e2e` 段(先拿掉 `non_app_dirs` 這個鍵)的正規化雜湊不同,或指紋裡的 `memory-config` 那一行不同(決策 d1)。設定改了,每個情境驗什麼都可能變。
      - 改到的檔:`git diff --name-only -z --no-renames <分岔點> <被推送提交>`(帶 `-z`,中文檔名才不會被跳脫成引號字串;改名的新舊路徑都算),只留指紋範圍裡的檔(跟算指紋同一支範圍判斷)。指紋範圍裡一支改到的檔都沒有、指紋卻不同→要整套(說不出改了什麼,就不按功能放行)。
      - 每支改到的檔,用被推送提交的 `features` 找歸屬(`paths` 包住它、或某個情境的 `flows` 列了它;走到這一步兩端的 `e2e` 段一樣,用哪一版都相同);落在 `shared_paths` 底下、或找不到歸屬→要整套。
   4. 不用整套時,要驗的情境是歸屬到的每個功能的每個情境;只列效能、沒有會判項目的情境不用驗(效能只提醒,按功能跑也判不出過不過),在放行那一行列成「沒驗:<情境>(只列效能)」。
-  5. 每個要驗的情境,`feature_runs` 裡要有一筆 result 是 pass、`skipped` 裡沒有 `stability`(略過效能不算缺,效能只提醒)、`items` 涵蓋那個情境列的 flow、畫面與記憶體情境;`runs` 是 fail 而且結束時間不早於那一筆→那個情境算沒過。
+  5. 每個要驗的情境,`feature_runs` 裡要有一筆 result 是 pass、`skipped` 裡沒有 `stability`(略過效能不算缺,效能只提醒)、`items` 涵蓋那個情境列的 flow、畫面與記憶體情境;`runs` 是 fail(或看到紅才斷掉)而且比那一筆晚→那個情境算沒過。
   6. 全部符合→過,多印一行「提醒:按功能放行:驗了 <情境清單>;這一版沒有整套驗過」。不符合→擋,只印一種原因:要整套時印是哪幾支檔或哪個原因(共用、對不到功能、設定改了、說不出改了什麼)與整套跑的指令;否則印哪幾個情境缺或沒過,與 `--case <功能>.<情境>` 的指令。
 - 歸屬判斷與指紋範圍判斷抽成共用函式,`--changed`(`_e2e_changed_features`)、指紋(`_e2e_fingerprint`)與推送前判定三處共用,路徑比對沿用 `_e2e_under`、`_e2e_norm`,不另寫一套。
 - 擋下種類照用 `android_e2e`,原因文字不同;判不清就擋(S17)照舊。
@@ -286,7 +298,7 @@ WHY:功能對照表寫在專案設定,不用 Maestro tags [出處:同上] [因:�
 - [S5] 當判效能與記憶體時,judge 應把效能退步、毫秒類門檻沒達、沒有基準、輪數不足、這塊沒跑成都只寫進 notices;記憶體與穩定性只看帶 check 且在 `stability_checks` 裡的條目:在 failures 時 result 是 fail,在 skipped、整段沒判、或那個 check 沒出現在任何清單時 result 是 unjudged;frozen 只寫 notices [test:t_android_e2e_judge_perf_memory]
 - [S6] 當會擋的那幾塊(UI 流程、有設定的截圖、有設定的記憶體與穩定性)有工具沒跑成、APK 沒裝成或在記憶體塊結束前被換掉、或這次被中斷時,judge 應讓 result 不是 pass [test:t_android_e2e_judge_tool_failure]
 - [S7] 當目前 HEAD 跟 `steps.json` 記的開跑 HEAD 不同、工作目錄有簿記檔以外的未提交改動或沒追蹤的新檔、或 `steps.json` 的 schema 不認得時,judge 應拒絕寫紀錄並回 2 [test:t_android_e2e_judge_dirty_tree]
-- [S8] 當主線版有 `e2e` 段、而且被推送提交跟主線的 merge-base 與被推送提交兩端的指紋不同時,`code-loop check` 的 Android E2E 判定應從被推送提交的檔案樹讀紀錄,照〈推送前怎麼按功能判〉的判定順序判:有算數的放行、或整套 pass 且涵蓋主線版要求的塊→放行;找不到紀錄、或三條路都不符合→回 1 擋下並印出哪一塊沒過、要跑的指令與帶完整指紋和提交的放行指令;兩端指紋相同(只改文件、只改單元測試、改了又改回)→不要求;分支上次推上去的提交沒驗收、這次只改文件→照樣要求;主線版沒有 `e2e` 段→不跑;在 CI 裡→不跑 [test:t_android_e2e_gate]
+- [S8] 當主線版有 `e2e` 段、而且被推送提交跟主線的 merge-base 與被推送提交兩端的指紋不同時,`code-loop check` 的 Android E2E 判定應從被推送提交的檔案樹讀紀錄,照〈推送前怎麼按功能判〉的判定順序判:有算數的放行、或整套 pass 且涵蓋主線版要求的塊→放行;找不到紀錄、或三條路都不符合→回 1 擋下並印出哪一塊沒過、要跑的指令與帶完整指紋和提交的放行指令;兩端指紋相同(只改文件、只改單元測試、改了又改回)→不要求;分支上次推上去的提交沒驗收、這次只改文件→照樣要求;主線版沒有 `e2e` 段→不跑;單獨跑 `android-e2e check` 而且在 CI 裡→不跑 [test:t_android_e2e_gate]
 - [S9] 當被推送的提交自己改弱 `e2e` 段(關掉 stability、拿掉主線版要求的 flow、畫面或 check)時,判定應照主線版要求的塊核對紀錄並擋下、印出少了哪一塊;分支新加 flow 或改 `app_dirs` 並跑過驗收時,判定應認得那份紀錄 [test:t_android_e2e_gate_reads_mainline_config]
 - [S10] 當紀錄沒提交(工作目錄有、提交裡沒有,訊息要說「這一版的查證紀錄還沒提交」並印提交指令)、紀錄的指紋欄位跟檔名對不上、JSON 壞掉、schema 比這版新、有 `runs` 而 result 不是認得的值、或 `runs` 的結束時間、`feature_runs` 任一筆的 `ended` 讀不懂時,判定應擋下(回 1);`waivers` 裡有一筆 `by` 是 human 或 ai、`note` 非空的放行時應放行(即使 `runs` 是 null);`runs` 是 null、沒有算數的放行、只有 `feature_runs` 的紀錄應改走按功能判;`[{}]` 這種放行不算數 [test:t_android_e2e_gate_bad_record]
 - [S11] 當分支被壓提交或 rebase、App 程式與驗收素材的內容沒變時,判定應照舊認得原本的紀錄 [test:t_android_e2e_gate_survives_rebase]
@@ -305,10 +317,10 @@ WHY:功能對照表寫在專案設定,不用 Maestro tags [出處:同上] [因:�
 - [S24] 當 judge 沒帶 `--no-record`、讀到的 `steps.json` 有 `selection` 欄時,應拒絕寫紀錄並回 2;帶 `--no-record` 時只判選到的情境、不寫整套的 `runs` [test:t_android_e2e_by_feature]
 - [S25] 當每一次範本腳本跑完(整套或按功能、過或沒過、被中斷)時,它應在 `.lumos/artifacts/android/history.jsonl` 加一行,含時間、run-id、HEAD、工作目錄有沒有改動、挑法、每一項的結果與證據目錄,judge 擋下沒寫紀錄的那次也記、附原因;`lumos android-e2e history` 照 `--feature`、`--case`、`--last`(正整數)篩出來 [test:t_android_e2e_history] [test:t_android_e2e_history_edges] [test:t_android_e2e_history_by_case]
 - [S26] 當對照表寫了整套清單沒有的 flow 或畫面、門檻檔沒有的記憶體情境、或 `macrobench_cmd` 沒帶 `{{TEST}}` 卻有情境列了效能測試方法時,`macrobench --check-config` 應回 2 並點名;效能測試方法名不合規則(開頭 #、含空白、含 $)、功能 `paths` 不是正規寫法(`//`、`/./`、只寫 `.` 或 `./.`、反斜線、萬用字元;app_dirs、flows 同一套規則)、`macrobench_cmd` 不是字串、或 `stability_scenarios` 的輪數超過 10000 也回 2;原本只有一個記憶體情境的 `stability` 寫法照舊合格 [test:t_android_e2e_features_config] [test:t_android_e2e_args_and_names]
-- [S27] 當按功能跑時開跑時與判讀時工作目錄都乾淨、HEAD 沒換,judge 應把每個挑到的情境寫進這一版查證紀錄的 `feature_runs`(result 照那個情境自己的項目算;略過情境本來有的效能或記憶體時 complete 是 false;一個會判的項目都沒有時 result 是 unjudged、complete 是 false),不碰 `runs`;同一版已有完整、判完的結果時,這次沒判完、或不完整但通過的不蓋掉它,這次沒過一律蓋掉,重判比既有那筆更早結束的那次也不蓋掉;一個情境沒判完時整次結果也是沒判完、回 1;之後整套跑寫 `runs` 時不蓋掉 `feature_runs` [test:t_android_e2e_by_feature] [test:t_android_e2e_feature_record_trust] [test:t_android_e2e_feature_record_rules]
+- [S27] 當按功能跑時開跑時與判讀時工作目錄都乾淨、HEAD 沒換,judge 應把每個挑到的情境寫進這一版查證紀錄的 `feature_runs`(result 照那個情境自己的項目算;略過情境本來有的效能或記憶體時 complete 是 false;一個會判的項目都沒有時 result 是 unjudged、complete 是 false),不碰 `runs`;同一版已有判完的結果時,這次還沒看到紅就被中斷不蓋掉它;已有完整的結果時,沒看過紅但不完整的通過也不蓋掉它;其他一律蓋掉(決策 d2),事後補判舊的一次而這一版已有別次驗收時,只寫沒過的、其餘不寫;一個情境沒判完時整次結果也是沒判完、回 1;之後整套跑寫 `runs` 時不蓋掉 `feature_runs` [test:t_android_e2e_by_feature] [test:t_android_e2e_feature_record_trust] [test:t_android_e2e_feature_record_rules]
 - [S28] 當整套跑時,記憶體應收 `stability` 段本身加 `stability_scenarios` 每個情境、各判一次(段本身不帶 shell 殘留的情境變數);用了替身收集腳本(`LUMOS_E2E_COLLECT`)時不寫查證紀錄;多個效能測試方法時每跑完一個就收一次結果 [test:t_android_e2e_memory_by_case] [test:t_android_e2e_perf_per_method] [test:t_android_e2e_full_scenarios_judged]
 - [S29] 當 `e2e` 段的 `shared_paths` 不是字串清單、或有一項不合路徑規則(同 `features` 的 `paths`)時,`macrobench --check-config` 應回 2 並點名;沒寫 `shared_paths`、或寫了還不存在的路徑,照舊合格 [test:t_android_e2e_shared_paths_config]
-- [S30] 當紀錄的 `runs` 是 pass 而且涵蓋主線版要求的塊、但有一個情境的 `feature_runs` result 是 fail、結束時間不早於 `runs`(同一秒算較新)時,判定應擋下並點名那個情境;較新的那筆只是沒判完或不完整時應放行 [test:t_android_e2e_gate_newest_wins]
+- [S30] 當紀錄的 `runs` 是 pass 而且涵蓋主線版要求的塊、但有一個情境的 `feature_runs` result 是 fail(或看到紅才斷掉)、而且比 `runs` 晚(照 `history` 的順序;找不到才比結束時間,同一秒算較新)時,判定應擋下並點名那個情境;較新的那筆只是沒看到紅的沒判完、或不完整時應放行 [test:t_android_e2e_gate_newest_wins]
 - [S31] 當沒有可用的整套結果、兩端設定相同、指紋範圍內有改到的檔而且都歸屬到功能、那些功能每個要驗的情境都有 result 是 pass、`skipped` 沒有 `stability`、`items` 涵蓋情境列的 flow、畫面與記憶體情境的 `feature_runs` 時,判定應放行並印「提醒:按功能放行」那一行、在治理帳記一筆附指紋的 `passed-by-feature`;只列效能的情境不用驗、列在那一行;有一個要驗的情境缺、不是 pass、略過了記憶體、少了項目、或 `runs` 是 fail 而且結束時間不早於它(同一秒算較新)時,應擋下並印 `--case` 指令;中文檔名的改動照樣歸屬得到 [test:t_android_e2e_gate_by_feature]
 - [S32] 當改到的檔落在 `shared_paths` 底下、對不到功能、兩端的 `e2e` 段雜湊(不含 `non_app_dirs` 這個鍵)或 `memory-config` 那一行不同、或指紋不同但指紋範圍內一支改到的檔都沒有時,判定應要求整套結果:沒有可用的整套結果就擋下、印出是哪幾支檔或哪個原因與整套跑的指令,即使所有按功能的紀錄都是 pass;指紋範圍外的檔不影響判定 [test:t_android_e2e_gate_needs_full]
 - [S33] 當在 macrobench-lab 上只改播放頁並 `--case player.open-close` 跑過、只改清單頁卻只跑了播放器、改到 `shared_paths` 列的檔只按功能跑過這三種情況各推一次時,判定應依序放行、擋下並印 `--case list.scroll`、擋下並要整套 [manual:SM-X710 上三種情況各推一次到本機假遠端,結果寫進驗證紀錄]
@@ -317,7 +329,7 @@ WHY:功能對照表寫在專案設定,不用 Maestro tags [出處:同上] [因:�
 - [S36] 當分岔點那一端的樹沒有被推送提交新加的 `app_dirs` 項目時,判定應把那一項當空的照算、認得已提交的紀錄;被推送提交沒有 `e2e` 段而主線有時,擋下訊息應說「先把主線合進來」,不叫人重跑驗收或放行 [test:t_android_e2e_gate_missing_side]
 - [S37] 當同一批改動分別交給 `--changed` 與推送前判定時,兩邊對每支檔的歸屬與「在不在指紋範圍」應一致(共用同一支判斷) [test:t_android_e2e_scope_shared]
 - [S38] 當分岔點與被推送提交都沒有 `e2e` 段(主線採用之前分出去的舊分支)而兩端指紋相同時,判定應回不要求;這次拿掉了 `e2e` 段(分岔點還有)時應擋下但不叫人合主線(三方合併保留這邊的刪除,合了也補不回)、在意的原因講拿掉了驗收設定;提交裡的紀錄讀不懂時,接下來那段應叫人修好或刪掉那份紀錄、不印放行指令(讀不懂的紀錄放行寫不進去) [test:t_android_e2e_gate_cfg_sides]
-- [S39] 當推送前判定偵測到 CI(`CI` 或 `GITHUB_ACTIONS` 有設)而不跑這道時,應記一筆治理帳 ci,提醒行講明不是在 CI 裡就清掉這兩個變數再推 [test:t_android_e2e_gate_ci_escape]
+- [S39] 當雲端流程檔的叫法偵測到 CI(`CI` 或 `GITHUB_ACTIONS` 有設)而不跑這道時,應記一筆治理帳 ci,提醒行講明推送時會照判(2026-12-29 改寫,見決策 d3) [test:t_android_e2e_gate_ci_escape]
 - [S40] 當擋下原因裡要印被推送提交的檔名時應先清掉控制字元;`waive --commit` 應只收這個 repo 解得到的提交(完整或縮寫,存完整 40 碼),沒給就存 HEAD;`LUMOS_TTY_TIMEOUT` 超過一天時應用預設;帶分支名的擋下事件整行應裝得進 4096 位元組;`app_dirs` 一項包住另一項時應照常算指紋 [test:t_android_e2e_input_guards]
 - [S41] 當 doctor 與開場提示讀工作目錄的紀錄時,兩處應用同一套規則:照修改時間由新到舊最多 500 份、單份 2MB(太大的佔名額不讀、另計成「超過 2MB 沒讀」並叫人修好或刪掉)、總時間 3 秒(開場掛鉤另跟外層剩下的時間取小),沒讀到的份數講出來,一份讀不懂(含巢狀深到遞迴爆掉)只跳過那一份;`waive --list` 與 `--ack` 是人明著下的指令,應讀全部紀錄(不設份數上限),時間上限都是 60 秒、用完講沒讀到幾份,`--list` 邊讀邊印;`--ack` 遇到寫不進去的那份應不停在半路,其他份照標、講出沒標的那份並回 2 [test:t_android_e2e_record_scan]
 - [S42] 當判定、`--changed` 或涵蓋報告查改到的檔歸到哪些功能時,應照 paths 整段路徑包住或情境 flows 列了它判,十萬支檔對上萬條功能路徑應在幾秒內算完 [test:t_android_e2e_owner_index]
@@ -335,6 +347,7 @@ WHY:功能對照表寫在專案設定,不用 Maestro tags [出處:同上] [因:�
 - [S54] 當 e2e 區或 macrobench 要印「擋下:」時,應一律走底層的 `_say_block`(過 `_out_clean`:另清換行類字元、方向標記與 BOM,拆開 pre-push 記逃逸帳的兩串字,而那兩串字跟 pre-push 實際比對的一樣);e2e 區的程式不應有直接印「擋下:」的地方;`judge --precheck` 遇到檔名帶換行與 ESC 的未追蹤檔,印出的不應有偽造的獨立一行 [test:t_android_e2e_say_single_exit]
 - [S55] 當被推送提交改到的檔名、或 `--changed` 看到的檔名帶控制字元或看不見的字元時,應擋下或回錯誤、叫人先改名;取上一版應走既有的 `_push_rev`,淺層 clone 截斷的歷史應算判不出;查主線一個候選都沒有、被推送提交又沒有設定檔、上一版判不出時應擋;讀提交樹時 git 物件缺應擋但不叫人刪 [test:t_android_e2e_git_names_and_parent]
 - [S56] 當工作目錄有超過 2MB 的紀錄時,doctor、開場提示與 `--ack` 應另計成「超過 2MB 沒讀」(不混進讀超過時間);`waive --list` 沒讀完時收尾不應說沒有任何放行;放行寫完會超過上限時應不寫;設定的 exclude、shared_paths 超過上限、路徑超過 64 層(照正規化後算)、帶代理字元或私用區字元時應判不合格 [test:t_android_e2e_big_records]
+- [S57] 當推送前掛鉤叫這道而環境裡有雲端變數時,應照判(決策 d3) [test:t_android_e2e_gate_hook_ignores_ci]
 
 ## 審計修正紀錄
 

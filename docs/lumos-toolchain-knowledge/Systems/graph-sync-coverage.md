@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-08-22
-updated: 2026-12-06
+updated: 2026-12-30
 self_audit: sonnet/2026-08-30
 aliases:
   - 圖譜同步點名
@@ -39,11 +39,13 @@ summary: |-
   WHY:_wt_changed_nofilter(兩份逐字複本)不重綁參數 run,在 repo 根跑的那支叫 in_top、取根那兩次以外的 git 指令都經它;影響分析讀內容的兩版合計上限自己記帳、不用 _nodehome_cat_blobs_capped 的 max_total_bytes,刪除檔的模式另跑一次 ls-tree、不重用找改動解析過的 HEAD 表 [出處:governance/review-reports/code-android寫法回合結束檢查/r5-架構對齊-sonnet.md F2、F3] [因:同一個名字前後指向兩種函式時錯誤處理看呼叫順序;既有 max_total_bytes 只算批次讀的上一個提交那一版,工作樹那一版是直接開檔讀;找改動的 HEAD 表只留一般檔物件編號、不留模式,而且是鉤子的逐字複本、改回傳形狀要兩份與所有呼叫端一起改] [代價:同一個函式裡有兩種總量上限寫法(補看首行那段照用既有參數),理由寫在常數旁] [test:t_r5arch_no_run_rebind]
   PITFALL:專案根是 repo 子目錄(monorepo)時,兄弟目錄被刪的程式碼檔被收工點名當成本專案的檔、還進擋停清單;同族連三輪在不同下游各補一處 [出處:governance/review-reports/code-android寫法回合結束檢查/r6-正確性-sonnet.md F1、r6-邊界-sonnet.md F1、r6-通才-sonnet.md F1、r6-合約-sonnet.md F1] [根因:找改動回的是整個 repo,活檔靠 is_code_file 判專案範圍,被刪的檔走另一條分支沒有那道] [修法:鉤子的 _git_status_entries 是狀態表唯一出口,回傳前用 _rel_in_project 整批濾掉專案外的條目(改名兩端任一端在專案內就留,路徑照舊從 repo 根算);刪除分支不另補第二道,範圍只在出口判一次,各道測試才各自翻得紅;依 prek 的 monorepo 做法 https://prek.j178.dev/monorepos/ ] [test:t_r6del_sibling_e2e] [test:t_r6del_status_entries_scope]
   PITFALL:收工點名取 repo 根與索引檔位置原本用 rstrip,目錄名以換行結尾時多吃字 [出處:[[Issues/取git路徑去尾寫法剩餘不一致]]] [根因:掛鉤匯入不到 scripts/lumos 的 _git_line;找改動那支是主程式逐字複本,兩份一起改] [修法:_repo_top 與 _wt_changed_nofilter 的 --git-path 都只去 git 加的那一個換行,主程式那份同步改] [test:t_hooks_git_root_keeps_dir_name_trailing_newline]
+  WHY:LUMOS_STOP_BLOCK_OFF 關掉擋停時,在「改了程式、筆記沒動」成立之後、同一批檔去重之前講一句;這支不認 LUMOS_STOP_LINT_OFF [出處:[[Projects/檢查變鬆要講出來_計劃]]] [因:去重只管檔名清單要不要重印,放在它後面會漏講;認別支的開關會替沒被關掉的檢查說謊,還會多印一個 JSON 弄壞擋停] [test:t_stop_switches_say_so]
 verified_by:
   - "[[Verification/2026-09-05_Codex行為精修f02後測]]"
   - "[[Verification/2026-09-05_README審視量測]]"
   - "[[Verification/2026-09-18_收工點名改問版本控制]]"
   - "[[Verification/測試品質分支第二輪修復驗證]]"
+  - "[[Verification/檢查變鬆要講出來_甲_2026-12-30]]"
 decisions:
   - content: 收工 Stop hook 擋一次兩家一致(Claude 也擋):Claude Code 官方文件明講 exit 0 的 stderr 只進除錯日誌、模型看不到,舊「軟提醒」實為零;07-06 撤的是每回合 nag,同 session 只擋一次且只在改了碼沒寫回時不算重開 nag。單源 Projects/README審視五修_計劃 d2
     id: d1

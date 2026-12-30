@@ -1085,16 +1085,24 @@ def _mb_thr(**over):
     return {k: v for k, v in t.items() if v is not None}
 
 
-def _mb_thr_root(td, benchmarks, thresholds, model="Pixel Tablet"):
-    """暫存專案:一份結果檔 + 門檻檔,沒有基準檔。回 (root, --json 那次的 CompletedProcess, 解析後的 dict, 文字輸出那次的 CompletedProcess)。"""
+def _mb_thr_files(td, benchmarks, thresholds, model="Pixel Tablet"):
+    """暫存專案:一份結果檔 + 門檻檔,沒有基準檔;只寫檔,不跑指令。thresholds 給字串就照原樣寫(壞掉的門檻檔),給 None 就不寫門檻檔。"""
     import json
     root = Path(td)
     (root / ".lumos").mkdir(exist_ok=True)
     (root / "out").mkdir(exist_ok=True)
     (root / ".lumos" / "macrobench.json").write_text(json.dumps({"results_dirs": ["out"]}), encoding="utf-8")
     (root / "out" / "x-benchmarkData.json").write_text(_mb_result_json(benchmarks, model=model), encoding="utf-8")
-    (root / ".lumos" / "macrobench-thresholds.json").write_text(
-        json.dumps({"version": 1, "thresholds": thresholds}, ensure_ascii=False), encoding="utf-8")
+    if thresholds is not None:
+        body = thresholds if isinstance(thresholds, str) else json.dumps({"version": 1, "thresholds": thresholds}, ensure_ascii=False)
+        (root / ".lumos" / "macrobench-thresholds.json").write_text(body, encoding="utf-8")
+    return root
+
+
+def _mb_thr_root(td, benchmarks, thresholds, model="Pixel Tablet"):
+    """_mb_thr_files 寫好檔之後真的跑兩次。回 (root, --json 那次的 CompletedProcess, 解析後的 dict, 文字輸出那次的 CompletedProcess)。"""
+    import json
+    root = _mb_thr_files(td, benchmarks, thresholds, model)
     r = _mb_run(root, "--json")
     d = json.loads(r.stdout) if r.stdout.strip().startswith("{") else {}
     return root, r, d, _mb_run(root)
@@ -1179,48 +1187,55 @@ def t_macrobench_threshold_without_baseline():
         check("基準讀不了 → 門檻照判", len(d2.get("threshold_failures", [])) == 1, r2.stdout)
 
 
-def t_macrobench_threshold_bad_file():
-    """門檻檔壞掉或欄位不對 → rc2 並說第幾條哪裡壞;沒有門檻檔照舊不報錯。"""
-    import json, tempfile
-    bads = [("JSON 壞掉", "{ nope"), ("最外層陣列", "[]"), ("thresholds 不是清單", '{"version": 1, "thresholds": {}}')]
-    for why, item in (("缺 scenario", _mb_thr(scenario=None)), ("缺 contract", _mb_thr(contract=None)),
-                      ("缺 decided_by", _mb_thr(decided_by=None)), ("decided_at 不是日期", _mb_thr(decided_at="昨天")),
-                      ("max 與 min 都寫", _mb_thr(min=1)), ("max 與 min 都沒寫", _mb_thr(max=None)),
-                      ("max 不是數字", _mb_thr(max="0")), ("max 是布林", _mb_thr(max=True)),
-                      ("stat 不認得", _mb_thr(stat="P75")), ("滑動指標卻用 median", _mb_thr(stat="median")),
-                      ("device_model 不是字串", _mb_thr(device_model=7)),
-                      ("decided_at 格式對但不是真的日期", _mb_thr(decided_at="2026-13-45"))):
-        bads.append((why, json.dumps({"version": 1, "thresholds": [_mb_thr(), item]}, ensure_ascii=False)))
-    for why, body in bads:
-        with tempfile.TemporaryDirectory(prefix="gctl-mbthr-") as td:
-            root, _, _, _ = _mb_thr_root(td, [_mb_scroll("pkg.Flow", 3.6)], [_mb_thr()])
-            (root / ".lumos" / "macrobench-thresholds.json").write_text(body, encoding="utf-8")
-            r = _mb_run(root, "--json")
-            item_err = why not in ("JSON 壞掉", "最外層陣列", "thresholds 不是清單")
-            check(f"壞門檻檔({why}) → rc2 且說是門檻檔" + ("、第 2 條" if item_err else ""),
-                  r.returncode == 2 and "macrobench-thresholds.json" in r.stderr and (not item_err or "第 2 條" in r.stderr),
-                  f"rc={r.returncode} err={r.stderr!r}")
+def _mb_bad_thresholds():
+    """每一種壞門檻檔 → (檢查的名字, 門檻檔內容, 錯誤訊息裡一定要有的字, 不准有的字)。"""
+    whole = [("JSON 壞掉", "{ nope", "JSON 格式壞了"), ("最外層陣列", "[]", "最外層要是物件"),
+             ("thresholds 不是清單", '{"version": 1, "thresholds": {}}', "thresholds 清單")]
+    out = [(f"壞門檻檔({why}) → rc2 且說是門檻檔", body, ("macrobench-thresholds.json", say), ()) for why, body, say in whole]
+    items = [*((f"缺 {k}", _mb_thr(**{k: None}), f"缺 {k}") for k in ("scenario", "contract", "decided_by", "metric", "stat", "decided_at")),
+             ("decided_at 不是日期", _mb_thr(decided_at="昨天"), "真的日期"),
+             ("max 與 min 都寫", _mb_thr(min=1), "恰好寫一個"), ("max 與 min 都沒寫", _mb_thr(max=None), "恰好寫一個"),
+             ("max 不是數字", _mb_thr(max="0"), "有限的數字"), ("max 是布林", _mb_thr(max=True), "有限的數字"),
+             ("stat 不認得", _mb_thr(stat="P75"), "stat 只能是"), ("滑動指標卻用 median", _mb_thr(stat="median"), "不能用 median"),
+             ("device_model 不是字串", _mb_thr(device_model=7), "device_model 要是字串"),
+             ("decided_at 格式對但不是真的日期", _mb_thr(decided_at="2026-13-45"), "真的日期")]
+    out += [(f"壞門檻檔({why}) → rc2 且說是門檻檔、第 2 條", [_mb_thr(), item], ("macrobench-thresholds.json", "第 2 條", say), ()) for why, item, say in items]
     # 壞的那條排第 1 條:編號要對得上檔案順序,不能剛好等於最後一條
-    with tempfile.TemporaryDirectory(prefix="gctl-mbthr-") as td:
-        root, _, _, _ = _mb_thr_root(td, [_mb_scroll("pkg.Flow", 3.6)], [_mb_thr()])
-        (root / ".lumos" / "macrobench-thresholds.json").write_text(json.dumps(
-            {"version": 1, "thresholds": [_mb_thr(contract=None), _mb_thr()]}, ensure_ascii=False), encoding="utf-8")
-        r = _mb_run(root, "--json")
-        check("壞的排第 1 條 → 說第 1 條", r.returncode == 2 and "第 1 條" in r.stderr and "第 2 條" not in r.stderr, r.stderr[:200])
+    out.append(("壞的排第 1 條 → 說第 1 條", [_mb_thr(contract=None), _mb_thr()], ("第 1 條",), ("第 2 條",)))
     # stat 寫錯而且那個情境這次沒跑到:要在讀檔時就擋,不能靠比對時才發現(比對時情境沒跑到只會列成沒判)
-    with tempfile.TemporaryDirectory(prefix="gctl-mbthr-") as td:
-        root, _, _, _ = _mb_thr_root(td, [_mb_scroll("pkg.Flow", 3.6)], [_mb_thr()])
-        (root / ".lumos" / "macrobench-thresholds.json").write_text(json.dumps(
-            {"version": 1, "thresholds": [_mb_thr(scenario="pkg.Other#x", stat="P75")]}, ensure_ascii=False), encoding="utf-8")
-        r = _mb_run(root, "--json")
-        check("stat 不認得、情境沒跑到 → 仍 rc2", r.returncode == 2 and "第 1 條" in r.stderr, f"rc={r.returncode} {r.stdout[:200]}")
-    with tempfile.TemporaryDirectory(prefix="gctl-mbthr-") as td:
-        root, _, _, _ = _mb_thr_root(td, [_mb_scroll("pkg.Flow", 3.6)], [_mb_thr()])
-        (root / ".lumos" / "macrobench-thresholds.json").unlink()
-        r = _mb_run(root, "--json")
-        d = json.loads(r.stdout) if r.stdout.strip().startswith("{") else {}
-        check("沒門檻檔 → rc0、三欄都空", r.returncode == 0 and d.get("threshold_failures") == [] and
-              d.get("threshold_passed") == [] and d.get("threshold_skipped") == [], r.stdout + r.stderr)
+    out.append(("stat 不認得、情境沒跑到 → 仍 rc2", [_mb_thr(scenario="pkg.Other#x", stat="P75")], ("第 1 條",), ()))
+    return out
+
+
+def t_macrobench_threshold_bad_file():
+    """門檻檔壞掉或欄位不對 → rc2 並說第幾條哪裡壞;沒有門檻檔照舊不報錯。
+    案例在測試程序裡跑同一個命令列入口(每次真的啟動要一兩秒,全部真的啟動會貼近單支時限);第一種壞檔另外真的啟動一次,
+    守「離開碼真的傳到外面」。整組倒過來再跑一次,結果要一樣:前一個案例留下的狀態不准影響下一個。"""
+    import json, tempfile
+
+    def go(body, runner):
+        with tempfile.TemporaryDirectory(prefix="gctl-mbthr-") as td:
+            root = _mb_thr_files(td, [_mb_scroll("pkg.Flow", 3.6)], body)
+            r = runner(root)
+            return r.returncode, r.stdout.replace(td, "<專案>"), r.stderr.replace(td, "<專案>")
+
+    def inproc(root):
+        return run_inproc("macrobench", "--repo", root, "--json")
+    bads = _mb_bad_thresholds()
+    cases = [*((name, body) for name, body, _say, _no in bads), ("沒門檻檔 → rc0、三欄都空", None)]
+    got = {name: go(body, inproc) for name, body in cases}
+    for name, _body, say, no in bads:
+        rc, _out, err = got[name]
+        check(name, rc == 2 and all(x in err for x in say) and not any(x in err for x in no), f"rc={rc} err={err!r}")
+    name = cases[-1][0]
+    rc, out, err = got[name]
+    d = json.loads(out) if out.strip().startswith("{") else {}
+    check(name, rc == 0 and d.get("threshold_failures") == [] and d.get("threshold_passed") == [] and d.get("threshold_skipped") == [], out + err)
+    again = {name: go(body, inproc) for name, body in reversed(cases)}
+    check("倒過來的順序再跑一次,每一種的離開碼與印出的字都一樣", again == got, str([n for n in got if again[n] != got[n]]))
+    name, body = cases[0]
+    real = go(body, lambda root: _mb_run(root, "--json"))
+    check("真的啟動一次:離開碼 2、講是門檻檔壞了,跟同程序跑的一字不差", real[0] == 2 and "macrobench-thresholds.json" in real[2] and real == got[name], f"{real} / {got[name]}")
 
 
 def t_macrobench_threshold_missing_scenario():

@@ -159,7 +159,14 @@ def cmd_split(root):
 
 
 def _git(root, *args, check=True, data=None):
-    r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, input=data)
+    cmd = ["git", "-C", str(root), *args]
+    if data is None:
+        r = subprocess.run(cmd, capture_output=True)
+    else:
+        with tempfile.TemporaryFile() as f:      # 先寫進暫存檔再接過去:邊餵邊收在 macOS 管線吃緊時會互等卡死(主程式 _run_fed 的說明);合併到一半時主程式可能讀不進來,所以不用那支
+            f.write(data)
+            f.seek(0)
+            r = subprocess.run(cmd, capture_output=True, stdin=f)
     if check and r.returncode != 0:
         raise SplitError(f"git {' '.join(args)} 失敗:{r.stderr.decode('utf-8', 'replace').strip()}")
     return r

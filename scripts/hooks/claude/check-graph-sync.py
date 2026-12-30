@@ -44,7 +44,7 @@ from pathlib import Path, PurePosixPath
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # 不用 resolve():匯入這支檔不碰檔案系統中繼資料(t_handoff_hook_import_is_pure)
 try:
     from _hookshared import (_cache_dir_under_home, _mkdir_under_home, _stop_dir_ok, _safe_path,  # noqa: F401
-                             _harden_git_env, _GIT_UNSAFE_CONFIG, _mark_name, _claim_mark)
+                             _harden_git_env, _GIT_UNSAFE_CONFIG, _mark_name, _claim_mark, _say_switched_off, run_fed)
     _SHARED_OK = True
 except Exception:          # 共用模組不在或壞掉:整支靜默結束(rc0)
     _SHARED_OK = False
@@ -335,9 +335,10 @@ def _git(project_root: Path, *args, text=True, data=None):
     # 就會出現「清單上有、某個呼叫點沒有」的不一致——而那正是這條問題前三輪的死法。
     # 環境變數那層已經涵蓋所有子行程,這裡是雙保險:測試會直接呼叫這個函式、不經進入點。
     unsafe = [x for k in _GIT_UNSAFE_CONFIG for x in ("-c", k + "=")]
-    return subprocess.run(
-        ["git", "-C", str(project_root), "-c", "core.quotePath=false", *unsafe, *args],
-        input=data, capture_output=True, text=text, timeout=_inner_budget(default=20))
+    cmd = ["git", "-C", str(project_root), "-c", "core.quotePath=false", *unsafe, *args]
+    if data is not None:
+        return run_fed(cmd, data, text=text, timeout=_inner_budget(default=20))
+    return subprocess.run(cmd, capture_output=True, text=text, timeout=_inner_budget(default=20))
 
 
 # ★下面這支是主程式 scripts/lumos 同名函式的逐字複本★(回合結束檢查代碼審 r3 甲組,資安席 F2):找工作樹改動不跑 git status
@@ -513,6 +514,26 @@ def _git_status_entries(project_root: Path, top: Path | None = None):
             if p and (_rel_in_project(p, project_root, top) or (o and _rel_in_project(o, project_root, top)))]
 
 
+MISSING_OBJECTS = "沒查成:[缺物件]"      # 要讀的舊版內容本機沒有、lumos 沒查成時那行的固定開頭(主程式的 _GIT_MISSING_MARK)
+_MISSING_SAID: list[bool] = []
+
+
+def _say_if_missing(project_root: Path, obj: str) -> None:
+    """git 答得出 obj 的編號、內容卻讀不到,而且這個專案真的是部分複製(鉤子不准 git 連遠端補)→ 講一次沒查成。只提醒,不擋收工。"""
+    if _git(project_root, "rev-parse", "--verify", "-q", obj).returncode != 0 or _git(project_root, "cat-file", "-e", obj).returncode == 0:
+        return
+    if _git(project_root, "config", "--get-regexp", r"^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$").returncode != 0:      # 跟主程式的 _GIT_PARTIAL_KEYS 同一組
+        return
+    _say_missing()
+
+
+def _say_missing() -> None:
+    if _MISSING_SAID:
+        return
+    _MISSING_SAID.append(True)
+    print("提醒:這次沒查成收工檢查的一部分:這個專案是部分複製,要讀的上一版內容本機沒有,可能少點名幾支檔。在專案根跑 lumos impact --diff HEAD 看補法。", file=sys.stderr)
+
+
 def _head_shebang(project_root: Path, relpath: str) -> bool:
     """這支檔在上一次提交裡,首行是不是 `#!`。
 
@@ -521,6 +542,8 @@ def _head_shebang(project_root: Path, relpath: str) -> bool:
     (設計審三席獨立報同一條)。所以刪除的檔改讀它在上次提交裡的內容。"""
     try:
         r = _git(project_root, "show", "HEAD:" + relpath, text=False)
+        if r.returncode != 0:
+            _say_if_missing(project_root, "HEAD:" + relpath)
         return r.returncode == 0 and r.stdout[:2] == b"#!"
     except Exception:
         return False
@@ -811,10 +834,10 @@ def emit_queue_patrol(project_root: Path) -> None:
 # ★誠實邊界★:完全控制你 PATH 的人本來就能在你帳號下跑任何東西,這條擋不住那種;
 # 它擋的是「專案順手塞一個 bin 進 PATH」與「別人可寫的目錄裡放一支同名的」。
 def _trusted_lumos():
-    import shutil as _sh, os as _os, stat as _st
+    import ast as _ast, shutil as _sh, os as _os, stat as _st
     from pathlib import Path as _P
 
-    def _ok(cand):
+    def _ok(cand, entry_ok=True):
         try:
             p = _P(cand)
             if not p.is_absolute():
@@ -831,8 +854,15 @@ def _trusted_lumos():
                 return None          # 放在別人的目錄裡
             if par.st_mode & (_st.S_IWGRP | _st.S_IWOTH):
                 return None          # 目錄別人可寫 = 可被換掉
-            return str(p)
-        except OSError:
+            with p.open("rb") as fh:
+                head = [fh.readline(65536) for _ in range(3)]
+            if not head[0]:
+                return None          # 空檔用 Python 跑會安靜回 0,看起來像檢查通過
+            if head[1].rstrip() != b"# lumos-managed: entry":
+                return str(p)
+            # lumos install 裝的入口檔:查詢會走編好的那份,掛鉤一律改叫它第三行寫的原檔,原檔也要過同一套檢查
+            return _ok(_ast.literal_eval(head[2].decode("ascii").partition(" = ")[2]), entry_ok=False) if entry_ok else None
+        except (OSError, ValueError, SyntaxError, TypeError):
             return None
 
     found = _sh.which("lumos")
@@ -933,6 +963,8 @@ def _impact_missing(src_files, all_paths, project_root, graph_root, cap=8):
     try:
         r = subprocess.run([sys.executable, lumos, "impact", "--diff", "HEAD", "--sync-check", "--worktree-nofilter", "--json", "--repo", str(project_root)],
                            capture_output=True, text=True, timeout=_inner_budget(default=30))
+        if r.returncode != 0 and any(ln.startswith(MISSING_OBJECTS) for ln in (r.stderr or "").splitlines()):
+            _say_missing()
         if r.returncode != 0 or not r.stdout.strip():
             return []
         d = _json.loads(r.stdout.strip().splitlines()[-1])
@@ -1006,6 +1038,17 @@ def stop_block_reason(rel: list, graph_rel, mentions: dict) -> str:
     return out if len(out) <= 1500 else out[:1490] + "…"
 
 
+def _record_off(switch) -> bool:
+    """檢查被開關關掉:請寫掛鉤事件的那支當場記一筆 off,回有沒有記成。記不到回 False,那句話就每次都講。
+    兩支收工鉤子各一份逐字複本(t_stop_switches_say_so 守):共用模組只准用標準庫,不能由它去匯入。"""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from _hookevent import record_off
+        return record_off(switch)
+    except Exception:
+        return False
+
+
 def main() -> int:
     if not _SHARED_OK:
         return 0
@@ -1045,6 +1088,8 @@ def main() -> int:
     top = _repo_top(project_root)      # 狀態表的路徑從 repo 根算起,接在 repo 根上(代碼審 r5)
     entries = _git_status_entries(project_root, top)   # 只含專案底下的條目(代碼審 r6)
     if entries is None:
+        # 目錄清單的編號從提交的格式讀:rev-parse HEAD^{tree} 要那份清單在本機才答得出來,缺的時候剛好問不到
+        _say_if_missing(project_root, _git(project_root, "log", "-1", "--format=%T").stdout.strip() or "HEAD")
         return 0                       # 算不出來就靜默放行:擋住收工的代價遠大於漏一次提醒
     code_entries = [(c, r) for c, r in entries if _entry_is_code(c, r, project_root, top)]
     if not code_entries:
@@ -1074,6 +1119,10 @@ def main() -> int:
         if r not in seen:
             seen.add(r)
             rel.append(r)
+
+    # 擋停被開關關掉要講:放在同一批檔去重之前——去重只管檔名清單要不要重印。這個開關開著時下面一定不擋停,標準輸出不會有第二個 JSON
+    if os.environ.get("LUMOS_STOP_BLOCK_OFF") == "1":
+        _say_switched_off(_record_off, "stop-graph-sync-hook", "LUMOS_STOP_BLOCK_OFF", "收工時「改了程式、筆記沒動」的擋停", payload.get("session_id"))
 
     # 同一批檔第二次就不再講(清單已經不限這一輪,不抑制會變成每輪刷屏)
     sid_for_dup = str(payload.get("session_id") or "")

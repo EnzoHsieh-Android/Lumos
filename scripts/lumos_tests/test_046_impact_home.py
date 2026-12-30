@@ -870,11 +870,13 @@ def t_impact_home_pool_counts_once():
         env = m.Env(root / "docs" / "kg-knowledge")
         m._impact_home_map = lambda e: ({"src/pay.py": ["Systems/只填欄位.md", "Systems/已刪掉.md"]}, {})
         _os.environ["LUMOS_IMPACT_ABOUT_MAX"] = "2"
-        homes, big = m._impact_confirmed_homes(env, "src/pay.py", root)
-        loose = m._impact_unconfirmed_homes(env, "src/pay.py", root)
+        with m._knobs_from_env():
+            homes, big = m._impact_confirmed_homes(env, "src/pay.py", root)
+            loose = m._impact_unconfirmed_homes(env, "src/pay.py", root)
         check("①家對照表兩篇(一篇已不在圖譜)、門檻 2 → 確認過的那邊判大檔,沒確認的那邊也當大檔不列", big is True and loose == [], f"big={big} loose={loose}")
         _os.environ["LUMOS_IMPACT_ABOUT_MAX"] = "3"
-        loose = m._impact_unconfirmed_homes(env, "src/pay.py", root)
+        with m._knobs_from_env():
+            loose = m._impact_unconfirmed_homes(env, "src/pay.py", root)
         check("②★對照★ 門檻 3 → 不是大檔,只列還在圖譜的那篇", loose == ["Systems/只填欄位.md"], str(loose))
     finally:
         m._impact_home_map = real_map
@@ -1382,9 +1384,11 @@ def t_nodehome_foreign_ref_uses_impact_extraction():
         if isinstance(fn, _ast.FunctionDef):
             names = {c.func.id for c in _ast.walk(fn) if isinstance(c, _ast.Call) and isinstance(c.func, _ast.Name)}
             calls[fn.name] = names
-    for who in ("_refcheck_scan", "_impact_reverse_lookup", "_nodehome_refs"):
-        check(f"①{who} 呼叫共用抽取 _node_code_ref_tokens", "_node_code_ref_tokens" in calls.get(who, set()), str(sorted(calls.get(who, set())))[:300])
-    for who in ("_refcheck_scan", "_impact_reverse_lookup", "_nodehome_refs"):
+    # refcheck 與推筆記共用抽取段 _refcheck_extract(Projects/查一支檔的筆記加速_計劃),它跟每支檔有家再共用 _node_code_ref_tokens
+    for who, used in (("_refcheck_extract", "_node_code_ref_tokens"), ("_nodehome_refs", "_node_code_ref_tokens"), ("_refcheck_scan", "_refcheck_extract"),
+                      ("_impact_ref_tokens", "_refcheck_extract"), ("_impact_reverse_lookup", "_impact_ref_tokens")):
+        check(f"①{who} 走共用抽取 {used}", used in calls.get(who, set()), str(sorted(calls.get(who, set())))[:300])
+    for who in ("_refcheck_extract", "_refcheck_scan", "_impact_ref_tokens", "_impact_reverse_lookup", "_nodehome_refs"):
         body = _ast.get_source_segment(src, next(f for f in tree.body if isinstance(f, _ast.FunctionDef) and f.name == who))
         check(f"②{who} 不再自己跑 INLINE_CODE_RE(不另寫一套)", "INLINE_CODE_RE" not in body, who)
     # 行為面:推筆記與每支檔有家對同一段文字認得的檔一樣

@@ -1,0 +1,713 @@
+diff --git a/docs/lumos-toolchain-knowledge/Issues/秘密掃描看不到gz檔頭的附加欄位.md b/docs/lumos-toolchain-knowledge/Issues/秘密掃描看不到gz檔頭的附加欄位.md
+new file mode 100644
+index 000000000..92bf40d23
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Issues/秘密掃描看不到gz檔頭的附加欄位.md
+@@ -0,0 +1,36 @@
++---
++type: issue
++status: open
++created: 2026-12-28
++updated: 2026-12-28
++aliases: []
++about_code:
++  - scripts/leak_scan_guard.py
++tags:
++  - type/issue
++  - status/open
++  - scope/guards-gates
++summary: |-
++  FLAG:TECHNICAL
++  PITFALL:gz 檔頭可以帶一段附加欄位(最長 65,535 位元組),裡面放什麼秘密掃描都不看、也不擋,仍算打開看過 [出處:2026-12-28 修 zip 漏看時順手試到] [根因:gz 交給 zlib 解,它讀掉檔頭之後不交出來也不出聲] [repro:用 gzip 壓一段字,把第 4 個位元組改成 4、在第 10 個位元組後插入兩個位元組的長度與任意內容,外面再包一層 gz,推送時不報] [觸發:gz 或 tar.gz 由特製工具產生] [不適用:一般 gzip、tar 指令做的檔(不寫這一段)]
++---
++# 秘密掃描看不到gz檔頭的附加欄位
++
++## 症狀
++
++- 在 gz 檔頭的附加欄位放一段壓過的假金鑰,推送時不報、也不說有東西沒看。
++- 沒壓過的字放在最外層那支的檔頭裡,第一次掃描看得到;包在另一支壓縮檔裡就看不到。
++
++## 根因
++
++- gz 交給 Python 的 zlib 解,檔頭由它讀掉。附加欄位、檔名、註解都不會交出來。
++- 2026-12-28 修 zip 與 tar 的同類漏看時,協調者裁定範圍到那兩種為止,別種格式記問題單。
++
++## 現在怎麼繞
++
++- 沒有繞法。要刻意拼才做得出來,一般工具不寫這一段;計劃的〈照實講的限制〉照實寫著。
++
++## 什麼條件算修好
++
++- 附加欄位說不出是什麼就算掃不了,有一支藏假金鑰的測試會紅。
++- 常見的寫法不能誤擋:生物資訊常用的 bgzip 每一段都帶這個欄位(內容是固定 6 個位元組的「BC」記號與長度)。
+diff --git a/docs/lumos-toolchain-knowledge/Projects/Lumos自己打開秘密掃描_計劃.md b/docs/lumos-toolchain-knowledge/Projects/Lumos自己打開秘密掃描_計劃.md
+index 122b33d50..8df7cdc02 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/Lumos自己打開秘密掃描_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/Lumos自己打開秘密掃描_計劃.md
+@@ -265,11 +265,17 @@ RETIRE-IF: 連續 12 週推送前與雲端都沒有擋下任何一筆真的金
+ - 這次新增或改到的檔,看開頭位元組認 gz、zip、xz 與 tar,不看副檔名。同一份內容只解一次。
+ - 裡面還有壓縮檔就再打開,最多連開三次(`tar.gz` 算兩次)。
+ - 上限按每一支壓縮檔各自算:解開後合計 64 MiB、800 萬行、10,000 個項目,巢狀的中間層也算進最外面那一支。邊解邊數,到上限就停。壓縮檔本身串流處理,既有的單檔 2 MiB 上限不套用。不設整批的上限,那會讓推送前過、雲端卻紅;整批的量交給時間上限。
+-- 每種格式都要能證明「整支看完了」,證明不了就是掃不了:
++- 每種格式下面列的每一段都要交代得出是什麼,說不出的就是掃不了。沒列的看不到,寫在〈照實講的限制〉:
+   - xz:沿用卷證壓縮那支既有的限量解壓函式,輸出上限、解碼記憶體上限、容不容許補零都改由呼叫端給,預設照舊;這裡的解碼記憶體給 128 MiB,才解得開用最高壓縮等級做的檔。串流後面只能是補零。
+   - gz:接在一起的多段照順序解完;後面只能是補零。macOS 內建的 tar 就會補。
+-  - tar:最後一個項目之後要有結尾的空白區塊,而且只能是空白。
+-  - zip:第一個項目要從檔案開頭開始(前面接著另一個 zip 時不成立),結尾的註解之後不能再有東西。
++  - tar:每個檔(與它前面的延伸標頭)後面補到 512 位元組的那一段要全是零;最後一個項目之後要有結尾的空白區塊,而且只能是空白。
++  - zip:目錄用標準庫讀,檔案本身自己從頭走到尾(2026-12-28 Oreo 裁,待主人複核)。包在裡面的 zip 用同一套判法。
++    - 第一個檔從開頭開始;檔與檔、最後一個檔到目錄之間,只准什麼都沒有,或那個檔自己的檢查碼與大小;目錄之後只准大檔格式的結尾、結尾紀錄與它自己的註解。
++    - 每個檔開頭的檔名、壓縮方式要跟目錄一樣;檢查碼與兩個大小可以是零(當成這裡沒寫)或寫在別的合法位置,不是零又對不上就擋。
++    - 內容解開後,長度、檢查碼要跟目錄一樣,壓縮資料要剛好用完。標準庫到宣告的長度就停,後面還有也不講。
++    - 附加欄位只收認得的種類與合理長度,同一種只准一次;補白要全是零。
++    - 註解與附加欄位裡的文字當一支檔看(名字是「zip 註解」);不是文字就擋。
++    - 簽過章的 Android 安裝檔照擋,訊息直接講是簽章區證明不了沒藏東西。不開例外:那一段放什麼都看不出來。
+ - 連結:不跟過去,把它指到的路徑字串當內容掃。裝置檔這類沒有內容的略過。
+ - 掃不了的:上面各項不成立、截斷或校驗不符、有加密的項目、不認得的壓縮法、超過上限、開了三次裡面還有。解某一支壓縮檔時冒出的例外也算,不會變成「lumos 內部錯誤」;只有這台機器自己出事(磁碟滿、讀寫失敗、記憶體不夠)不算,整次判沒掃:講成檔案壞掉會給出放行指令,照做之後那支檔再也不會被打開看。
+ - 讀標頭有總額度,超過也算掃不了:tar 每個項目 1 MiB(延伸標頭、長檔名、稀疏檔的對照表合起來算)、前面最多 10 個延伸標頭、整包共用的欄位最多 1,000 個;zip 整支的目錄 8 MiB。標準庫自己不設限,很小的檔就能吃掉上 GB 記憶體。算的是「讀一次標頭總共拿走多少」,不是逐種寫法各訂一條:代碼審第 1 輪只限單次讀多大,第 2 輪就有四種寫法繞過去。
+@@ -277,7 +283,7 @@ RETIRE-IF: 連續 12 週推送前與雲端都沒有擋下任何一筆真的金
+ - 裡面的檔名(含裡面又是 gz、xz 的)超過 1,000 個字時,回報與指紋用「頭、整個名字的短雜湊、尾」:壓縮檔裡的檔名沒有長度上限。
+ - 只認這四種。bz2、7z、zstd、rar,以及前面接了別的東西的 zip(例如可直接執行的 jar),不打開,照既有的二進位檔提醒列出來。
+ - 命中的位置是「壓縮檔!裡面的檔」。指紋用壓縮檔路徑、裡面的路徑與命中內容算,放行走既有的 `lumos lint-waive`。
+-- 已經整支看完的壓縮檔不再列進二進位檔提醒;解開後裡面的二進位檔照列。
++- 打開看過的壓縮檔不再列進二進位檔提醒;解開後裡面的二進位檔照列。
+ 
+ 掃不了的內容:
+ 
+@@ -429,8 +435,10 @@ RETIRE-IF: 連續 12 週推送前與雲端都沒有擋下任何一筆真的金
+ - 沒查到:X 社群的使用經驗(查詢工具額度用完)。
+ 
+ - 壓縮檔的中間層也算進上限:`tar.gz` 解開後的 tar 跟裡面的檔各算一次,實際大約只能到 32 MiB。超過的可以逐筆放行。
+-- zip 裡沒列進目錄的位元組(項目與項目之間夾的東西)看不到,也不會講。
+-- 註解與標頭欄位(zip 的註解、gz 檔頭的檔名、tar 的延伸標頭):最外層那支壓縮檔的看得到(第一次掃描把整支當文字看);包在另一支壓縮檔裡、又被壓縮過的看不到,也不會講。
++- 標頭裡的小欄位(zip 的檔名與時間、gz 檔頭的檔名與註解、tar 的檔名、擁有者與延伸標頭):最外層那支壓縮檔的看得到(第一次掃描把整支當文字看);包在另一支壓縮檔裡、又被壓縮過的看不到,也不會講。
++  - 試過把解開後的整串 tar 也當文字掃,不做。2026-12-28 拿 19 支公開 tar.gz 比前後(機器負載約 80):時間 8.9 秒變 21.0 秒、記憶體不變(約 610 MB);命中 6 筆變 21 筆,其中 6 筆是同一把重複報、9 筆是新的誤報。那 9 筆推測是整串看時工具不再照檔名略過套件鎖定檔,沒有逐筆確認。只看標頭要另寫一套,也不做。
++- gz 檔頭的附加欄位可以塞任意位元組,我們不看也不擋:[[Issues/秘密掃描看不到gz檔頭的附加欄位]]。
++- 簽過章的 Android 安裝檔一律會擋,要逐筆放行。2026-12-28 拿 402 支正常壓縮檔量(公開套件 186、Android 開發工具 188、repo 歷史 28):這次的新規則擋到 16 支,全是簽過章的安裝檔;另有 11 支撞到原本的大小或檔數上限。
+ - 暫存用量沒有另外的上限:一支很大的壓縮檔會先整支寫進暫存才判定超過上限,一次性倉庫的內容到整趟結束才刪。真正的界是時間上限,磁碟滿了會照「沒掃」擋。
+ - 沒壓縮的 tar 與很小的 xz,外面那支與裡面那支會各報一次,放行要各放一筆;只留一筆會漏掉只寫在檔頭裡的東西。
+ - 30 MB 以上又壓不太下去的壓縮檔,推送會逼近 60 秒上限:第一次掃描把壓縮過的位元組也當文字看,一支 32.6 MB 的 gz 就花 44 秒(2026-12-28 實測;還沒打開壓縮檔的舊版跑同一筆也要 49 秒)。碰到就調高 `secret_scan.budget_sec`。
+@@ -456,8 +464,8 @@ REVISIT:2027-01-26 數放行清單裡理由是「上線前的舊格式審查編
+ - [S14] 當假金鑰只出現在合併時手寫的內容裡(單行、新檔、解衝突、跨行、壓縮檔、超過 2 MiB 的檔、含 NUL 的檔、符號連結、三個以上來源)時,系統應擋下並指出正確的檔名、行號與合併提交,範圍裡只有合併提交時也一樣。[test:t_secret_scan_merge_content] [test:t_secret_scan_merge_symlink_waivable] [scope:5]
+ - [S15] 當合併沒有手寫內容(含沒有共同祖先的合併),或只是取二進位的一邊、改名、改權限、刪除而內容沒有命中時,系統應不擋;當 git 不支援重做合併或缺物件時應判沒掃。[test:t_secret_scan_merge_shapes] [test:t_secret_scan_partial_clone_plain] [test:t_secret_scan_merge_odd_repos] [test:t_secret_scan_box_uses_shared_git_helpers] [scope:5]
+ - [S16] 掃描應不在使用者的倉庫留下任何物件、參照或檔案,應不執行使用者用任何一種方式設定的合併程式;當一次性倉庫那次的筆數不足時應判沒掃;掃描工具應拿得到使用者的家目錄,git 指令不應讀到使用者的設定。[test:t_secret_scan_scratch_isolated] [test:t_secret_scan_second_tool_home] [scope:5]
+-- [S17] 當假金鑰在 gz、zip、xz、tar 裡(含巢狀、副檔名寫成別的)時,系統應擋下並指出壓縮檔與裡面的檔。[test:t_secret_scan_archive_content] [test:t_secret_scan_archive_opens] [test:t_secret_scan_archive_many_noted_zips] [scope:6]
+-- [S18] 當壓縮檔截斷、內容壞掉、有加密的項目、用了不認得的壓縮法、後面接了補零以外的東西(含另一支壓縮檔)、連開三次裡面還有、或一支解開後超過 64 MiB、800 萬行或 10,000 個項目、或讀標頭超過額度、或目錄與檔名加起來超過 8 MiB 時,系統應當成掃不了的內容擋下,訊息應講沒找到金鑰、是看不到裡面;是這台機器出事(磁碟滿、記憶體不夠、讀寫失敗)時應改判沒掃、不給放行指令。[test:t_secret_scan_archive_unreadable] [test:t_secret_scan_archive_tar_headers] [test:t_secret_scan_archive_header_budget] [test:t_secret_scan_archive_memory_one_file] [test:t_secret_scan_archive_memory_whole_push] [test:t_secret_scan_archive_too_big_message] [test:t_secret_scan_archive_host_trouble] [scope:6]
++- [S17] 當假金鑰在 gz、zip、xz、tar 裡(含巢狀、副檔名寫成別的、zip 的註解)時,系統應擋下並指出壓縮檔與裡面的檔。[test:t_secret_scan_archive_content] [test:t_secret_scan_archive_opens] [test:t_secret_scan_archive_many_noted_zips] [test:t_secret_scan_zip_notes_read] [scope:6]
++- [S18] 當壓縮檔截斷、內容壞掉、有加密的項目、用了不認得的壓縮法、後面接了補零以外的東西(含另一支壓縮檔)、zip 或 tar 裡有說不出是什麼的一段、連開三次裡面還有、或一支解開後超過 64 MiB、800 萬行或 10,000 個項目、或讀標頭超過額度、或目錄與檔名加起來超過 8 MiB 時,系統應當成掃不了的內容擋下,訊息應講沒找到金鑰、是看不到裡面;是這台機器出事(磁碟滿、記憶體不夠、讀寫失敗)時應改判沒掃、不給放行指令。[test:t_secret_scan_archive_unreadable] [test:t_secret_scan_archive_tar_headers] [test:t_secret_scan_archive_header_budget] [test:t_secret_scan_archive_memory_one_file] [test:t_secret_scan_archive_memory_whole_push] [test:t_secret_scan_archive_too_big_message] [test:t_secret_scan_archive_host_trouble] [test:t_secret_scan_zip_every_part] [test:t_secret_scan_zip_parts_pushed] [test:t_secret_scan_tar_pads_zero] [scope:6]
+ - [S33] 當掃不了的內容用它的指紋放行過時,推送前與 `--ci` 應都放行,`--json` 應仍把它列在已放行裡;被放行的那個檔內容換了一個位元組就應重新擋。[test:t_secret_scan_unscannable_waivable] [scope:6]
+ - [S19] 當遠端分支已被刪、本機還留著它的參照時,重推應只掃遠端主線還沒有的提交。[test:t_secret_scan_stale_ref_uses_remote_main] [scope:7]
+ - [S20] 當問不到遠端主線、推送位置換成沒有這些提交的倉庫、或遠端要求輸入密碼時,系統應多掃而不是少掃,而且應不停下來等人輸入、不留下還在跑的程序。[test:t_secret_scan_stale_ref_fallback_wide] [scope:7]
+@@ -477,7 +485,7 @@ REVISIT:2027-01-26 數放行清單裡理由是「上線前的舊格式審查編
+ - [S41] 當壓縮檔裡的路徑帶 `.`、`..`、空段、`.git` 或超長時,系統應掃得完、裡面的假金鑰照報,而且回報原本的路徑;檔名超過 1,000 個字時應回報縮短過的,不同的檔指紋應不同。[test:t_secret_scan_archive_odd_paths] [test:t_secret_scan_archive_long_names] [scope:6]
+ - [S42] 當一個範圍裡解開的內容很多時,系統應分批叫工具,每批都在大小、行數與提交數的上限內、都有探針;任何一批沒掃完就應判沒掃。[test:t_secret_scan_batches] [scope:6]
+ - [S43] 當系統叫工具時,設定參數應只指到暫存資料夾裡自己產生的那一份;專案的設定檔、忽略檔、行內註解與工具的環境變數應都不生效。[test:t_secret_scan_ignores_project_config] [scope:1]
+-- [S44] 當壓縮檔是系統內建工具做的(gz 與 xz 後面有補零)、或用最高壓縮等級的 xz 時,系統應照常打開、乾淨的不擋。[test:t_secret_scan_archive_normal_tools] [scope:6]
++- [S44] 當壓縮檔是系統內建工具做的(gz 與 xz 後面有補零)、或用最高壓縮等級的 xz 時,系統應照常打開、乾淨的不擋。[test:t_secret_scan_archive_normal_tools] [test:t_secret_scan_zip_normal_writers] [scope:6]
+ - [S36] 當要送的改動含圖片或鎖定檔時,雲端試跑應照送;中性檔名那份有假金鑰時應照擋。[test:t_cloud_run_skipped_names_ok] [scope:4]
+ - [S37] 當檔案開頭像 PDF、執行檔或資料庫、而假的私鑰跨好幾行時,系統應照報,不論它在一般提交、合併或壓縮檔裡。[test:t_secret_scan_binary_header_seen] [scope:4]
+ - [S38] 探針的編號應只用 `CANARY` 前綴;用真的 gitleaks 跑全部探針值時,對照與貼邊應全被報,正常編號應在沒有窄規則時被報、有窄規則時不報。[test:t_secret_scan_probe_values_real_tool] [scope:4]
+@@ -551,6 +559,12 @@ REVISIT:2027-01-26 數放行清單裡理由是「上線前的舊格式審查編
+ | S37 | `%PDF` 開頭、後面接三行以上假私鑰 | 離開碼 1 | Q1「不當成通過」;2026-12-26 實測現在會漏 |
+ | S38 | `SPEC` 前綴加 9 個字 | 不當探針 | 2026-12-26 實測工具從不報 |
+ | S40 | 問遠端主線時送停止訊號 | 沒有殘留程序與暫存 | 既有規矩:中止時要收乾淨 |
++| S18 | zip 的每一段各藏一把壓過的假金鑰(四十種:檔前、檔間、目錄前後、結尾後、附加欄位、壓縮資料尾巴、檔頭對不上……),單獨與包在 zip、gz 裡 | 每一種都掃不了、有指紋可放行 | Oreo 2026-12-28「整支檔的每一段都要有交代…說不出是什麼的就算『掃不了』」 |
++| S18 | tar 的檔後面、延伸標頭後面、長檔名後面的補白裡藏一把 | 都掃不了 | Oreo 2026-12-28「補白不是全零就算『掃不了』」 |
++| S18 | 簽過章的 Android 安裝檔 | 離開碼 1,訊息講簽章區證明不了沒藏東西,附一筆放行指令 | Oreo 2026-12-28「不要建議整類放行」 |
++| S17 | zip 整支的註解、一個檔的註解各寫一把,包在 gz 裡 | 各報一筆 github-pat;乾淨的註解不報 | Oreo 2026-12-28「註解這種讀得到的文字就直接掃,不必擋」 |
++| S44 | 檔頭的檢查碼與兩個大小是零、大小寫在內容後面(四種)、大檔格式、Android 對齊、Office 預留空間、系統的 zip 與 ditto | 照開、內容對 | Oreo 2026-12-28「合法寫法…不能誤擋」「零收下,當成『這裡沒寫』」 |
++| S18 | 檔頭三欄是零,但目錄的檢查碼或大小是錯的、或資料後面多一段 | 掃不了 | Oreo 2026-12-28「照樣擋」 |
+ | S18 | 截斷一半的 xz、截斷一半的 zip | 兩種都是離開碼 1 | Q1「沒掃完時擋下」 |
+ | S33 | 放行那個加密 zip 後重跑,再換一份內容不同的加密 zip | 先 0 後 1 | Q3 放行要綁內容,不能放行整個路徑 |
+ | S19 | 歷史 5 筆已在遠端主線,分支在遠端已刪、本機參照還在,新增 1 筆後重推 | 只掃 1 筆 | Q7「遠端參照過期」 |
+@@ -627,6 +641,7 @@ REVISIT:2027-01-26 數放行清單裡理由是「上線前的舊格式審查編
+ | 不用官方的 GitHub 套件 | 原始碼裡掃合併請求帶了不看合併提交的參數 | https://github.com/gitleaks/gitleaks-action/blob/master/src/gitleaks.js |
+ | 不只靠 GitHub 的推送保護 | 官方文件:只擋好認的種類,太大的推送不掃或逾時放行 | https://docs.github.com/en/code-security/secret-scanning/troubleshooting-secret-scanning-and-push-protection/troubleshooting-secret-scanning |
+ | lumos 自己解壓縮、邊解邊數、多餘資料算掃不了 | Python 官方說明提醒解壓炸彈要自己限量;卷證解壓既有的規矩就是串流後面不准有多餘資料,這裡只多容許補零;標準庫對接在一起的壓縮檔會默默只看一段(審查席實測) | https://docs.python.org/3/library/zipfile.html#decompression-pitfalls 與既有的 `_evidence_xz_stream` |
++| zip 自己從頭走到尾、每一段都要說得出是什麼 | zip 規格寫明本地檔頭、內容、大小紀錄、目錄、結尾的排法與附加欄位種類;Android 官方文件寫明簽章區放在目錄前面 | https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT 、https://source.android.com/docs/security/features/apksigning/v2 ;實測 2026-12-28:402 支正常檔只擋到 16 支簽過章的安裝檔 |
+ | 標頭用總額度:tar 每個項目 1 MiB(含稀疏檔對照表)、最多 10 個延伸標頭;zip 目錄 8 MiB | Go 為稀疏檔對照表吃記憶體(CVE-2025-58183)把它跟延伸標頭一起限在 1 MiB;10 個與 8 MiB 是自己訂的,沒找到先例 | https://go.googlesource.com/go/+/refs/tags/go1.24.8%5E ;實測 2026-12-28:四種 tar 從 467 到 658 MB 降到 27 MB 以內,一百萬個項目的 zip 目錄從 349 MB 降到 8 MB |
+ | 留著不放的合計:目錄與檔名 8 MiB、共用欄位 1 MiB | 沒找到 Python 標準庫針對這種累積的公開漏洞或現成修法,所以沿用 Go 的「限制標頭大小」、把數的範圍從每個項目換成整支;不走子程式加系統記憶體上限,因為 macOS 上有人回報那種上限行為不正常 | https://go.googlesource.com/go/+/0a723816cd205576945fa57fbdde7e6532d59d08 與 https://bugs.python.org/issue34602 ;實測 2026-12-28:290 MB 降到 118 MB;152 支正常壓縮檔(這個 repo 歷史 28 支、公開的 Kotlin 與 Android 套件 120 支、npm、pip、原始碼包 2 支)沒有一支因這兩個合計被擋,帳最大的 4.2 MiB;第 4 輪的修正之後用同一批重跑,結果一樣 |
+ | tar 延伸標頭 1 MiB、共用欄位 1,000 個、邊讀邊清項目清單 | Go 標準庫為同一個問題(很小的 tar 吃掉大量記憶體)把這類標頭限在 1 MiB;Python 的標準庫會留住每個項目,官方追蹤系統上給的繞法就是邊讀邊清;1,000 個是自己訂的,一般工具只寫一兩個 | https://go.googlesource.com/go/+/0a723816cd205576945fa57fbdde7e6532d59d08 與 https://bugs.python.org/msg123835 ;實測 2026-12-28:2,000 個欄位配 2,000 個檔,一支約 1 MB 的 tar 用到 148 MB |
+@@ -771,6 +786,8 @@ r3 新增的機制,與不加它的最小解為什麼不夠:
+ - 代碼審第 2 輪(2026-12-28,7 席,看第 1 輪的修補):兩條重大。壓縮檔的長檔名截短把空字元藏起來,壞檔名變成永遠擋下、沒有出路(第 1 輪修補造成);標頭記憶體的限制只數單次讀多大,小塊讀、一串標頭、稀疏檔都繞得過(原本就有、第 1 輪沒修完),改成總額度,順手把同族的 zip 目錄也收進來。判讀在同一個資料夾的 `r2-intake.md`。
+ - 代碼審第 3 輪(2026-12-28,複看輪,2 席):一條重大、一條小問題,同一個根因:標頭額度每個項目重給一次,留到下一個項目的沒人數。只吃記憶體、不漏掃,修補前就有。照同一個原因往外找,另外查到檔名會留到整次推送結束,支數一多就到 GB 級(實測四支 462 MB、二十支 1,611 MB)。到三輪上限,Oreo 裁加開第四輪(代裁,待主人複核)。判讀在同一個資料夾的 `r3-intake.md`。
+ - 代碼審第 4 輪(2026-12-28,上限後複看,2 席):沒有重大問題;一條小問題是第 3 輪修補造成的,裡面裝一百多支帶註解的小 zip 會被誤擋,改成只算目錄本身,已修。判讀在同一個資料夾的 `r4-intake.md`。
++- 第 4 輪之後的補看(2026-12-28,1 席,只看最後那段修補,不算一輪):那段修補沒有造成漏掃、記憶體沒有回漲;另外找到修補前就有的漏看,zip 目錄沒列到的內容不會被看、卻說看完。Oreo 裁修(代裁,待主人複核),要求每一段都有交代,tar 的補白同一次補;範圍到此為止,再找到別種格式的同類漏看就記問題單。報告是同一個資料夾的 `r4-補看-sonnet.md`。
++- 不加「自己走一遍」的最小解是只查檔與檔之間有沒有縫:擋不住藏在附加欄位、壓縮資料尾巴、寫短的長度裡的東西(各有會紅的測試)。
+ - 那次修補新加的判斷也逐處改壞(10 處):兩處第一次照綠(長檔名的雜湊、跟 git 問路徑的切法),補了測試再改壞都會紅。
+ 
+ 第一個請求的卷證:
+diff --git a/docs/lumos-toolchain-knowledge/Systems/secret-scan.md b/docs/lumos-toolchain-knowledge/Systems/secret-scan.md
+index ea91b031f..8d937766a 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/secret-scan.md
++++ b/docs/lumos-toolchain-knowledge/Systems/secret-scan.md
+@@ -68,10 +68,11 @@ summary: |-
+   PITFALL:拿專案檔名當探針的種類名,專案真的有一支檔叫 control 時探針互蓋、判讀錯 [出處:[[Projects/Lumos自己打開秘密掃描_計劃]] 第一個請求實作] [根因:種類與檔名共用同一格字串] [修法:種類與檔名分兩格] [觸發:把外來的名字跟內部代號放進同一個命名空間] [不適用:外來名字已經先轉成編號] [test:t_secret_scan_skipped_names_once]
+   PITFALL:測試檔裡寫完整的假私鑰頭尾行或前綴加編號的假紀錄,推送前這道閘會把測試檔自己擋下 [出處:2026-12-26 打開後第一次掃自己的分支] [根因:掃描不分測試與正式碼,頭尾之間只要動到一行就算命中] [修法:頭尾行與值拆成兩段字串相接] [觸發:測試需要長得像真金鑰的固定值] [不適用:命中的是真的金鑰——那要換鑰匙,不是拆字串] [repro:對改過測試檔的分支跑 lumos secret-scan --diff 主線..分支]
+   WHY:合併時手寫的內容,用「git 自己會合出來的樣子」當底、把真正的合併結果疊上去做成一筆普通提交再交給工具,做在一次性的空倉庫裡 [出處:[[Projects/Lumos自己打開秘密掃描_計劃]] 範圍 5] [因:工具看提交時跳過合併提交,解衝突時貼進去的金鑰照樣上遠端;做成普通提交之後,行號、跨行、指紋都不用另寫一套] [不選:叫工具看合併提交對第一個來源的差異(對方分支帶進來的全部重報);在使用者的倉庫裡重做(會照使用者的設定執行自訂合併程式、留下物件)] [代價:要 git 2.38 以上;範圍裡合併很多時每筆約 0.15 秒] [test:t_secret_scan_merge_content] [test:t_secret_scan_scratch_isolated]
+-  WHY:壓縮檔由 lumos 用 Python 標準庫打開,證明不了整支看完就當一筆命中(規則名 lumos-unscannable-archive),不判沒掃 [出處:[[Projects/Lumos自己打開秘密掃描_計劃]] 範圍 6] [因:沒掃沒有指紋、不能逐筆放行,雲端又不給略過,碰到一支加密的 zip 就永遠合不了] [不選:用工具自己的解壓(碰到壞檔、加密、超過上限都不出聲);整批共用一個上限(推送前過、雲端紅)] [代價:tar.gz 的中間那一層也算進 64 MiB,實際大約只能到一半] [test:t_secret_scan_archive_unreadable] [test:t_secret_scan_unscannable_waivable]
++  WHY:壓縮檔由 lumos 用 Python 標準庫打開,交代不出每一段是什麼就當一筆命中(規則名 lumos-unscannable-archive),不判沒掃 [出處:[[Projects/Lumos自己打開秘密掃描_計劃]] 範圍 6] [因:沒掃沒有指紋、不能逐筆放行,雲端又不給略過,碰到一支加密的 zip 就永遠合不了] [不選:用工具自己的解壓(碰到壞檔、加密、超過上限都不出聲);整批共用一個上限(推送前過、雲端紅)] [代價:tar.gz 的中間那一層也算進 64 MiB,實際大約只能到一半] [test:t_secret_scan_archive_unreadable] [test:t_secret_scan_unscannable_waivable]
+   WHY:算一般提交碰到的位置照舊在使用者的倉庫跑,只有合併的替身在一次性倉庫跑 [出處:[[Projects/Lumos自己打開秘密掃描_計劃]] 第二個請求實作] [因:只抓部分物件的倉庫缺的舊內容,git 在使用者的倉庫會自己補抓;一次性倉庫沒有遠端,全搬過去會讓這種倉庫每次推送都判沒掃] [不選:兩種都在一次性倉庫算] [test:t_secret_scan_partial_clone_plain]
+   WHY:指紋印成四碼一組用冒號隔開;放行檔裡舊的 16 碼連寫、少幾個冒號的都認成同一筆,截短的不認也不收;舊檔的內容不改寫 [出處:[[Projects/Lumos自己打開秘密掃描_計劃]] 第二個請求;協調者 2026-12-27 選定] [因:連寫的 16 碼會被掃描工具當成金鑰(實測約 3.4%),放行清單與審查材料每抄一次就多一筆要放行,第一個請求 46 筆放行有一半以上是這樣來的;不改寫舊檔是因為別的分支上的舊版還要讀] [不選:審查材料整個資料夾不掃;把已放行的值換成代稱(材料就對不回原檔)] [代價:退回舊版時,新寫法登記的放行認不得,要重新放行] [test:t_secret_scan_key_spelling] [test:t_secret_scan_key_waive] [test:t_secret_scan_key_quiet]
+   PITFALL:打開壓縮檔時額度每個項目重給一次,64 KB 的檔仍吃掉 290 MB;檔名留到整次推送結束,二十支實測 1,611 MB [出處:2026-12-28 代碼審第 3 輪] [根因:只數這一次讀多少,沒數讀完還留著的] [修法:能不留的不留,非留不可的一支壓縮檔合計一本帳;測試直接量記憶體最高值] [觸發:替讀外來檔案的程式加大小上限] [不適用:測試抓到真 bug 時別調高上限讓它過] [test:t_secret_scan_archive_memory_one_file] [test:t_secret_scan_archive_memory_whole_push]
++  PITFALL:標準庫開 zip 只照目錄跳著看,夾在檔與檔之間的、壓縮資料用完之後多的、寫短的長度後面的都不出聲;tar 補到整數區塊的那段也一樣 [出處:2026-12-28 代碼審第 4 輪後的補看] [根因:把「標準庫沒丟例外」當成「整支看完了」] [修法:自己從頭走到尾,每一段都要說得出是什麼] [觸發:拿標準庫的解壓結果證明檔案裡沒有別的東西] [不適用:只要取出內容、不宣稱看完時] [不適用:測試抓到真 bug 時別把那一段加進認得的清單讓它過] [test:t_secret_scan_zip_every_part] [test:t_secret_scan_tar_pads_zero]
+ verified_by:
+   - "[[Verification/秘密掃描卷證重現_實作後重跑]]"
+ ---
+@@ -129,7 +130,7 @@ REVISIT:[when-status:Projects/秘密掃描與套件弱點接進推送前_計劃=
+ - 開了這道閘的專案,更新後可能從放行變成擋:工具太舊認不得放行規則、工具壞掉抓不到探針、讀檔逾時、只更新一次而缺新模組(再跑一次 `lumos update`)。
+ - 推送時本機的遠端參照過期,會多連一次遠端問主線在哪(最多 10 秒、不會停下來要密碼)。
+ - 推送時可能多一行「工具會照檔名或資料夾略過幾支檔」的提醒,不擋。
+-- 合併時手寫的內容、壓縮檔裡面的檔都會看;打不開的壓縮檔會擋,可以逐筆放行。完整、沒壞的壓縮檔解開後太大也算打不開(一支 64 MiB、800 萬行、10,000 個檔;tar 一個項目的標頭或整包共用的標頭 1 MiB、zip 目錄與檔名合計 8 MiB;`tar.gz` 的中間層也算,實際約到 32 MiB)。合併時刻意選回某一邊的舊內容,裡面有從沒放行過的舊命中時會擋。30 MB 以上的壓縮檔或一次推很多合併會逼近 60 秒上限,碰到就調高 `secret_scan.budget_sec`。有合併提交時要 git 2.38 以上,只抓部分物件的倉庫要先把物件抓齊。
++- 合併時手寫的內容、壓縮檔裡面的檔都會看;打不開、或裡面有一段說不出是什麼的壓縮檔會擋,可以逐筆放行;簽過章的 Android 安裝檔一定會擋(簽章區證明不了沒藏東西)。完整、沒壞的壓縮檔解開後太大也算打不開(一支 64 MiB、800 萬行、10,000 個檔;tar 一個項目的標頭或整包共用的標頭 1 MiB、zip 目錄與檔名合計 8 MiB;`tar.gz` 的中間層也算,實際約到 32 MiB)。合併時刻意選回某一邊的舊內容,裡面有從沒放行過的舊命中時會擋。30 MB 以上的壓縮檔或一次推很多合併會逼近 60 秒上限,碰到就調高 `secret_scan.budget_sec`。有合併提交時要 git 2.38 以上,只抓部分物件的倉庫要先把物件抓齊。
+ - 指紋改成四碼一組用冒號隔開,舊的放行照樣有效;退回舊版時,新寫法登記的放行認不得。
+ - 新的鍵 `require_tool` 與旗標 `--ci`;`--json` 的 `unseen` 多兩格 `skipped_name`、`unfinished`,少一格 `merges`。
+ - 退回舊版時 `require_tool` 不生效,舊版也不會提醒。
+diff --git a/scripts/leak_scan_guard.py b/scripts/leak_scan_guard.py
+index 7024685ed..c3d10942d 100755
+--- a/scripts/leak_scan_guard.py
++++ b/scripts/leak_scan_guard.py
+@@ -216,27 +216,38 @@ class _Opener:
+         self._store(full, full, name, depth, feed)
+ 
+     def _zip(self, fh, label, depth):
++        """目錄用標準庫讀;檔案本身自己從頭走到尾,每一段都要說得出是什麼(標準庫只照目錄跳著看,夾在縫裡的、壓縮資料用完之後多的都不出聲)。"""
+         import zipfile
+         fh.head(_KEPT_MAX - self.kept)
+         with zipfile.ZipFile(fh) as z:
+             fh.head(None)
+-            self._keep(fh.seek(0, os.SEEK_END) - z.start_dir)      # 只算目錄:標準庫找結尾記號時多讀的檔尾,讀完就丟
+-            if min((i.header_offset for i in z.infolist()), default=z.start_dir) != 0:
+-                raise Unscannable("前面接了別的內容")
+-            fh.seek(-22 - len(z.comment), os.SEEK_END)
+-            tail = fh.read(22)
+-            if not tail.startswith(b"PK\x05\x06") or int.from_bytes(tail[20:], "little") != len(z.comment):
+-                raise Unscannable("結尾後面還有別的內容")
+-            for i in z.infolist():
+-                self._entry()
+-                if i.flag_bits & 1:
+-                    raise Unscannable("裡面有加密的項目")
+-                if i.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+-                    raise Unscannable("用了不認得的壓縮法")
+-                if i.is_dir() and not i.file_size:
+-                    continue
+-                with z.open(i) as body:
+-                    self._inner(label, i.filename, depth, lambda sink, body=body: _pump(body, sink))
++            start, listed, texts = z.start_dir, sorted(z.infolist(), key=lambda i: i.header_offset), [z.comment]
++            self._keep(fh.seek(0, os.SEEK_END) - start)      # 只算目錄:標準庫找結尾記號時多讀的檔尾,讀完就丟
++        if (listed[0].header_offset if listed else start) != 0:
++            raise Unscannable("zip 的第一個檔前面接了別的內容")
++        _zip_tail(fh, start + sum(46 + len(_zip_name(i)) + len(i.extra) + len(i.comment) for i in listed), len(texts[0]))
++        fh.seek(max(start - len(_APK_SIG), 0))
++        if fh.read(len(_APK_SIG)) == _APK_SIG:
++            raise Unscannable("這是簽過章的 Android 安裝檔,簽章區證明不了沒藏東西")
++        for i, after in zip(listed, [*(i.header_offset for i in listed[1:]), start]):
++            self._entry()
++            texts += (i.comment, *_zip_extra(i.extra, (i.file_size, i.compress_size, i.header_offset)))
++            more = _zip_head(fh, i, after)
++            self._keep(sum(map(len, more)))
++            texts += more
++            body = fh.tell()
++            _zip_after(fh, i, after)
++            fh.seek(body)
++            feed = lambda sink, i=i: _inflate(fh, i, sink)      # noqa: E731
++            if i.is_dir() and not i.file_size:
++                feed(lambda piece: None)
++            else:
++                self._inner(label, i.filename, depth, feed)
++        texts = [t for t in texts if t]
++        if any(t.translate(None, _NOT_TEXT) != t for t in texts):
++            raise Unscannable("zip 的註解裡有不是文字的東西")
++        if texts:
++            self._store(f"{label}!(zip 註解)", label, "zip-comment", depth, lambda sink: [sink(t + b"\n") for t in texts])
+ 
+     def _tar(self, fh, label, depth):
+         import tarfile
+@@ -249,6 +260,7 @@ class _Opener:
+             for m in t:
+                 fh.head(None)
+                 self._entry()
++                _tar_pads(fh, m, t.offset)
+                 t.members = []                     # 標準庫會把每個項目都留著(各帶一份共用欄位),不清就跟「項目數 × 欄位數」一起長
+                 if len(t.pax_headers) > _TAR_KEYS:
+                     raise Unscannable(f"tar 整包共用的延伸標頭超過 {_TAR_KEYS:,} 個欄位")
+@@ -269,6 +281,123 @@ class _Opener:
+             raise Unscannable("tar 中間壞掉,或結尾後面還有別的內容")
+ 
+ 
++# zip 附加欄位認得的種類 → 內容最長幾個位元組(大小與時間、擁有者、jar 記號);內容是文字或補白的另外判。沒列到的說不出是什麼,算掃不了
++_ZIP_EXTRA = {0x000A: 32, 0x5455: 13, 0x5855: 12, 0x7855: 8, 0x7875: 24, 0xCAFE: 0}
++_ZIP_TEXT = (0x6375, 0x7075)            # 註解、檔名的 UTF-8 寫法:前面 5 個位元組是版本與檢查碼
++_ZIP_PAD = {0xD935: 2, 0xA220: 4}       # Android 對齊、Office 預留空間:開頭幾個位元組是設定,其餘要全是零
++_APK_SIG = b"APK Sig Block 42"
++_NOT_TEXT = bytes(c for c in range(32) if c not in b"\t\n\r")
++_ODD_EXTRA = "zip 的附加欄位認不得,說不出裡面是什麼"
++
++
++def _zip_name(i):
++    return i.orig_filename.encode("utf-8" if i.flag_bits & 0x800 else "cp437")
++
++
++def _zip_tail(fh, at, note):
++    """目錄用完的地方到檔尾:只准有大檔格式的結尾(固定 76 個位元組)、結尾紀錄、它自己宣告長度的註解。"""
++    fh.seek(at)
++    tail = fh.read(76 + 22 + 0xFFFF + 1)
++    if tail[:4] == b"PK\6\6":
++        tail = tail[76:]
++    if tail[:4] != b"PK\5\6" or not int.from_bytes(tail[20:22], "little") == note == len(tail) - 22:
++        raise Unscannable("zip 的目錄後面或結尾後面還有別的內容")
++
++
++def _zip_extra(raw, sizes):
++    """一份附加欄位 → 裡面的文字。sizes:大檔格式的欄位裡可以出現的數字。"""
++    texts, seen, at = [], set(), 0
++    while raw[at:at + 4].strip(b"\0"):
++        tag, n = int.from_bytes(raw[at:at + 2], "little"), int.from_bytes(raw[at + 2:at + 4], "little")
++        body, at = raw[at + 4:at + 4 + n], at + 4 + n
++        if tag == 1:
++            fine = n <= 28 and not body[n // 8 * 8:].strip(b"\0") and all(int.from_bytes(body[k:k + 8], "little") in sizes for k in range(0, n // 8 * 8, 8))
++        elif tag in _ZIP_TEXT:
++            fine = n >= 5
++            texts.append(body[5:])
++        elif tag in _ZIP_PAD:
++            fine = not body[_ZIP_PAD[tag]:].strip(b"\0")
++        else:
++            fine = n <= _ZIP_EXTRA.get(tag, -1)
++        if at > len(raw) or tag in seen or not fine:
++            raise Unscannable(_ODD_EXTRA)
++        seen.add(tag)
++    if raw[at:].strip(b"\0"):               # 剩下的是對齊用的零
++        raise Unscannable(_ODD_EXTRA)
++    return texts
++
++
++def _zip_head(fh, i, after):
++    """一個檔自己的開頭資料要跟目錄對得上 → 它的附加欄位裡目錄沒有的文字。讀完停在內容的開頭。"""
++    import struct
++    fh.seek(i.header_offset)
++    sig, _need, flags, method, _time, _date, crc, packed, size, n_name, n_extra = struct.unpack("<4s5H3L2H", fh.read(30))
++    if (flags | i.flag_bits) & 1:
++        raise Unscannable("裡面有加密的項目")
++    if i.compress_type not in (0, 8) or (flags | i.flag_bits) & 0x2060:      # 修補檔、強式加密、遮住的檔頭
++        raise Unscannable("用了不認得的壓縮法")
++    name, extra = fh.read(n_name), fh.read(n_extra)
++    if sig != b"PK\3\4" or name != _zip_name(i) or b"\0" in name:
++        raise Unscannable("zip 裡有檔的開頭資料跟目錄對不上,或檔名是壞的(檔名)")
++    if method != i.compress_type:
++        raise Unscannable("zip 裡有檔的開頭資料跟目錄對不上(壓縮方式)")
++    # 這三欄是零=這裡沒寫(寫在內容後面,或像 Android 的 apksigner.jar 直接留空);真正的值照目錄,_inflate 會核對。0xFFFFFFFF=寫在附加欄位
++    if crc not in (i.CRC, 0):
++        raise Unscannable("zip 裡有檔的開頭資料跟目錄對不上(檢查碼)")
++    if packed not in (i.compress_size, 0, 0xFFFFFFFF) or size not in (i.file_size, 0, 0xFFFFFFFF):
++        raise Unscannable("zip 裡有檔的開頭資料跟目錄對不上(大小)")
++    if fh.tell() + i.compress_size > after:
++        raise Unscannable("zip 裡的檔互相重疊")
++    return [t for t in _zip_extra(extra, (i.file_size, i.compress_size, 0)) if t not in i.extra]
++
++
++def _zip_after(fh, i, after):
++    """一個檔的內容用完到下一段的開頭,只准什麼都沒有,或那個檔自己的檢查碼與大小(四種合法寫法)。呼叫時停在內容的開頭。"""
++    import struct
++    gap = after - fh.seek(i.compress_size, os.SEEK_CUR)
++    forms = [sig + struct.pack(form, i.CRC, i.compress_size, i.file_size) for sig in (b"PK\7\x08", b"") for form in ("<3L", "<LQQ") if form == "<LQQ" or max(i.compress_size, i.file_size) <= 0xFFFFFFFF]
++    if gap and (gap > 24 or fh.read(gap) not in forms):
++        raise Unscannable("zip 的檔與檔之間,或最後一個檔到目錄之間,有目錄沒列到的內容")
++
++
++def _inflate(fh, i, sink):
++    """把 zip 裡一個檔的內容交出來;壓縮資料要剛好用完、長度與檢查碼要跟目錄一樣(標準庫到宣告的長度就停,後面還有也不講)。"""
++    import zlib
++    d, left, size, crc = zlib.decompressobj(-15) if i.compress_type else None, i.compress_size, 0, 0
++    while left and not (d and d.eof):
++        piece = fh.read(min(_PIECE, left))
++        if not piece:
++            raise Unscannable("zip 截斷")
++        left -= len(piece)
++        piece = d.decompress(piece) if d else piece
++        size, crc = size + len(piece), zlib.crc32(piece, crc)
++        sink(piece)
++        if size > i.file_size:
++            break
++    if left or size != i.file_size or crc != i.CRC or d and i.compress_size and (not d.eof or d.unused_data):
++        raise Unscannable("zip 裡有檔的內容跟宣告的長度或檢查碼對不上,或壓縮資料後面還有別的內容")
++
++
++def _tar_pads(fh, m, after):
++    """tar 一個項目(連同它前面的延伸標頭)補到整數區塊的那一段要全是零。after=下一個項目的開頭。"""
++    import tarfile
++    ends, at = [], m.offset
++    while at < m.offset_data:
++        fh.seek(at)
++        head = fh.read(tarfile.BLOCKSIZE)
++        if head[156:157] not in (b"x", b"g", b"X", b"L", b"K"):
++            break
++        end = at + tarfile.BLOCKSIZE + tarfile.nti(head[124:136])
++        at = -(-end // tarfile.BLOCKSIZE) * tarfile.BLOCKSIZE
++        ends.append((end, at))
++    if after > m.offset_data:
++        ends.append((m.offset_data + (sum(n for _at, n in m.sparse) if m.issparse() else m.size), after))
++    for end, to in ends:
++        fh.seek(end)
++        if not 0 <= to - end < tarfile.BLOCKSIZE or fh.read(to - end).strip(b"\0"):
++            raise Unscannable("tar 的檔後面補齊用的那一段不是空白")
++
++
+ def _shown(name):
+     """回報用的檔名:太長的留頭尾、中間換成整個名字的短雜湊(兩支不同的檔不會變成同一個名字、同一個指紋)。"""
+     if len(name) <= NAME_SHOW:
+diff --git a/scripts/lumos b/scripts/lumos
+index 57d0447cd..edce53ced 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -72312,7 +72312,7 @@ _SS_STALE_NOTE = "範圍照本機的遠端追蹤資料算;很久沒抓取就先
+ _SS_TRIED_VERSION = "8.30.1"               # 整套實跑過的版本(雲端裝的也是這一版)
+ _SS_INSTALL_NOTE = (f"安裝:照 gitleaks 官方說明裝 {_SS_TRIED_VERSION}(整套實跑過的版本;8.21.0 以前的認不得這道閘的放行規則)並放進 PATH(macOS 例:brew install gitleaks);"
+                     "lumos 不會自動安裝。裝好之前這道閘每次都是沒檢查。")
+-_SS_GUARD_DIGEST = "2b4d58185650fa6c350b009af51387994cd5a5faca16d4553c925754a253a487"      # leak_scan_guard.py 的內容指紋(_vendored_digest);改那支就要改這行
++_SS_GUARD_DIGEST = "dde851f834ef23971bfe67af1bc8c6b6b9414073c792bd544d1b41eceddb0976"      # leak_scan_guard.py 的內容指紋(_vendored_digest);改那支就要改這行
+ _SS_REMOTE_TIMEOUT = 10                    # 問遠端主線現在在哪的上限秒數
+ _SS_PEEK_SEC = 5                           # 大檔只看開頭認不認得是壓縮檔,全部加起來至少給幾秒(見 _ss_peek_big);看不完的照實講還沒看
+ _SS_PEEK_SHARE = 0.25                      # 同上:剩餘時間比較多時最多用掉幾成
+diff --git a/scripts/lumos_tests/test_secret_scan_archive.py b/scripts/lumos_tests/test_secret_scan_archive.py
+index 9f6891fc6..02113d0fa 100644
+--- a/scripts/lumos_tests/test_secret_scan_archive.py
++++ b/scripts/lumos_tests/test_secret_scan_archive.py
+@@ -195,6 +195,20 @@ def t_secret_scan_archive_tar_headers():
+     check("S18 900 個共用欄位配 1,500 個檔 → 打得開、記憶體峰值 20 MB 以內", len(got) == 1500 and peak < 20 << 20, f"{len(got)} {peak >> 20} MB")
+ 
+ 
++def _ssa_zip_many(n, first=b""):
++    """n 個名字只有一個字、各有自己一段的空檔的 zip;first=第一個檔的內容。目錄很大,但每一段都交代得出來(不重疊、沒有縫)。"""
++    import struct
++    import zlib
++    out, listed = bytearray(), []
++    for i in range(n):
++        body = b"" if i else first
++        crc = zlib.crc32(body)
++        listed.append(struct.pack("<4s6H3I5H2I", b"PK\1\2", 20, 20, 0, 0, 0, 33, crc, len(body), len(body), 1, 0, 0, 0, 0, 0, len(out)) + b"a")
++        out += struct.pack("<4s5H3I2H", b"PK\3\4", 20, 0, 0, 0, 33, crc, len(body), len(body), 1, 0) + b"a" + body
++    table = b"".join(listed)
++    return bytes(out + table + struct.pack("<4s4H2IH", b"PK\5\6", 0, 0, n & 0xffff, n & 0xffff, len(table), len(out), 0))
++
++
+ def _ssa_heads(kind, n):
+     """手組一支標頭很多的 tar 或 zip:標準庫讀它的時候,記憶體會是檔案大小的好幾倍。n:重複幾次。"""
+     import struct
+@@ -217,9 +231,7 @@ def _ssa_heads(kind, n):
+         return b"%d %s\n" % (n + 1, text)
+     empty, end = head(b"0"), bytes(10240)
+     if kind == "zip":
+-        entry = struct.pack("<4s6H3I5H2I", b"PK\1\2", 20, 20, 0, 0, 0, 33, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0) + b"a"
+-        local = struct.pack("<4s5H3I2H", b"PK\3\4", 20, 0, 0, 0, 33, 0, 0, 0, 1, 0) + b"a"
+-        return local + entry * n + struct.pack("<4s4H2IH", b"PK\5\6", 0, 0, n & 0xffff, n & 0xffff, len(entry) * n, len(local), 0)
++        return _ssa_zip_many(n)
+     if kind == "共用欄位配一串標頭":
+         return ext(b"g", b"".join(b"12 k%06d=\n" % i for i in range(n))) + ext(b"x", b"6 a=b\n") * 9 + empty + end
+     if kind == "一串標頭":
+@@ -258,9 +270,9 @@ def t_secret_scan_archive_header_budget():
+         check(f"S18 ★對照★ {what} → 照開(內容不算標頭)", isinstance(got, dict) and len(got) == n, str(got)[:100])
+     small = [_ssa_zip([("f", b"x" * 80_000)], 0) for _ in range(140)]
+     noted = [x[:-2] + b"\x28\0" + b"a" * 40 for x in small]                 # git archive 做的 zip 都帶一段 40 字的註解
+-    for what, inner in (("沒有", small), ("帶", noted)):
++    for what, inner, n in (("沒有", small, 140), ("帶", noted, 280)):      # 註解當一支檔看
+         got = _ssa_open(_ssa_zip([(f"{i}.zip", x) for i, x in enumerate(inner)], 0))
+-        check(f"S18 ★對照★ 裡面 140 支{what}註解的小 zip → 照開(找結尾記號時讀過的不算目錄)", isinstance(got, dict) and len(got) == 140, str(got)[:100])
++        check(f"S18 ★對照★ 裡面 140 支{what}註解的小 zip → 照開(找結尾記號時讀過的不算目錄)", isinstance(got, dict) and len(got) == n, str(got)[:100])
+     second = _ssa_tar([("a", b"x")]).rstrip(b"\0")
+     got = _ssa_open(second + bytes(-len(second) % 512) + _ssa_heads("一串標頭", 11) + tail)
+     check("S18 第二個項目前面標頭太多 → 掃不了", isinstance(got, str) and "標頭" in got, str(got)[:100])
+@@ -268,7 +280,6 @@ def t_secret_scan_archive_header_budget():
+ 
+ def _ssa_greedy(kind, n=60, ch="\U0001F600"):
+     """很小、但每一段資料都會被標準庫或 lumos 留到下一個項目的壓縮檔(沒再包一層 gz)。一個 ch 就讓整段字每個字佔 4 個位元組。"""
+-    import struct
+     import tarfile
+     big, end, enc = "a" * 1_000_000 + ch, bytes(10240), ("utf-8", "surrogateescape")
+     if kind == "共用標頭":
+@@ -281,11 +292,7 @@ def _ssa_greedy(kind, n=60, ch="\U0001F600"):
+         return _ssa_zip([(f"{i}/" + "b" * 900 + ch, b"") for i in range(n * 160)], 0)
+     body = b"x"                                    # 兩層目錄塞滿:裡面那支排在外面那支的第一個
+     for _ in range(2):
+-        raw = _ssa_zip([("a.zip", body)], 0)
+-        at = struct.unpack("<I", raw[-6:-2])[0]
+-        ent = raw[at:-22]
+-        many = ent * (n * 2500)
+-        body = raw[:at] + many + struct.pack("<4s4H2IH", b"PK\5\6", 0, 0, (n * 2500) & 0xffff, (n * 2500) & 0xffff, len(many), at, 0)
++        body = _ssa_zip_many(n * 2500, body)
+     return body
+ 
+ 
+@@ -725,3 +732,260 @@ def t_secret_scan_archive_same_twice():
+     hl = [ln for ln in _ss_hit_lines(out) if "p.gz!p" in ln]
+     opened = [f for c in _ss_calls(helper, "second") for f in c["files"] if f.endswith("/p")]
+     check("S17 一筆命中、兩筆提交都列、只打開一次", rc == 1 and len(hl) == 1 and first[:8] in hl[0] and last[:8] in hl[0] and len(opened) == 1, f"{rc} {opened} {out[-600:]}")
++
++
++def _ssa_zip_raw(entries, before_dir=b"", after_dir=b"", in_dir=b"", end64=None, note=b"", lead=b""):
++    """照欄位手拼一支 zip,可以在每一段塞東西。entries:每項是欄位 dict —— name、body 必填;其他見 d 的預設。end64:zip64 結尾紀錄後面多塞的位元組(None=不寫那一段)。"""
++    import struct
++    import zlib
++    out, listed = bytearray(lead), []
++    for e in entries:
++        d = {"extra": b"", "cextra": b"", "note": b"", "method": 8, "flags": 0, "slack": b"", "desc": b"", "gap": b"", "local": {}, "listed": True, "size": None, "crc": None, **e}
++        c = zlib.compressobj(9, zlib.DEFLATED, -15)
++        data = d.get("packed", c.compress(d["body"]) + c.flush() if d["method"] == 8 else d["body"]) + d["slack"]
++        size, crc = len(d["body"]) if d["size"] is None else d["size"], zlib.crc32(d["body"]) if d["crc"] is None else d["crc"]
++        at, name = len(out), d["name"]
++        h = {"name": name, "flags": d["flags"], "method": d["method"], "crc": crc, "csize": len(data), "size": size, **d["local"]}
++        desc = d["desc"](crc, len(data), size) if callable(d["desc"]) else d["desc"]
++        out += struct.pack("<4s5H3L2H", b"PK\3\4", 20, h["flags"], h["method"], 0, 33, h["crc"], h["csize"], h["size"], len(h["name"]), len(d["extra"])) + h["name"] + d["extra"] + data + desc + d["gap"]
++        if d["listed"]:
++            listed.append(struct.pack("<4s4B4HL2L5H2L", b"PK\1\2", 20, 0, 20, 0, d["flags"], d["method"], 0, 33, crc, len(data), size, len(name), len(d["cextra"]), len(d["note"]), 0, 0, 0,
++                                      d.get("at", at)) + name + d["cextra"] + d["note"])
++    out += before_dir
++    start, table = len(out), b"".join(listed) + in_dir
++    out += table + after_dir
++    if end64 is not None:
++        at = len(out)
++        out += struct.pack("<4sQ2H2L4Q", b"PK\6\6", 44 + len(end64), 45, 45, 0, 0, len(listed), len(listed), len(table), start) + end64 + struct.pack("<4sLQL", b"PK\6\7", 0, at, 1)
++    return bytes(out + struct.pack("<4s4H2LH", b"PK\5\6", 0, 0, len(listed), len(listed), len(table), start, len(note)) + note)
++
++
++def _ssa_packed(tok):
++    """一段壓過的明文(raw deflate):塞在縫裡的話,把整支當文字看也看不到。"""
++    import zlib
++    c = zlib.compressobj(9, zlib.DEFLATED, -15)
++    return c.compress(b'k = "' + tok.encode() + b'"\n' * 3) + c.flush()
++
++
++def _ssa_field(tag, body):
++    return tag.to_bytes(2, "little") + len(body).to_bytes(2, "little") + body
++
++
++_SSA_ZERO = {"crc": 0, "csize": 0, "size": 0}
++
++
++def _ssa_zip_hides(tok):
++    """每一段各藏一把的 zip → [(說法, 位元組, 原因裡要有的字)]。藏的都壓過,只有拆到那一段才看得到。"""
++    import zlib
++    k, a, z = _ssa_packed(tok), {"name": b"a.txt", "body": b"alpha\n" * 30}, {"name": b"z.txt", "body": b"omega\n" * 30}
++    secret, first = f'k = "{tok}"\n'.encode(), b"ok\n"
++    hid = {"name": b"h.txt", "body": secret, "listed": False}
++    one = lambda **kw: _ssa_zip_raw([{**a, **kw}, z])          # noqa: E731
++    edge = b"e" * (_ssg_mod()._PIECE - 5)       # 自己寫的壓縮段:5 個位元組的開頭加原文,剛好一次讀完
++    apk = k + b"\0" * 8 + b"APK Sig Block 42"
++    return [("第一個檔前面有目錄沒列的檔", _ssa_zip_raw([hid, a, z]), "前面"),
++            ("檔與檔之間有目錄沒列的檔", _ssa_zip_raw([a, hid, z]), "沒列"),
++            ("檔與檔之間夾了一段", one(gap=k), "沒列"),
++            ("最後一個檔到目錄之間有目錄沒列的檔", _ssa_zip_raw([a, z, hid]), "沒列"),
++            ("最後一個檔到目錄之間夾了一段", _ssa_zip_raw([a, z], before_dir=k), "沒列"),
++            ("像補在檔後面的長度,但數字對不上", one(desc=lambda *_: b"PK\7\x08" + k[:12]), "沒列"),
++            ("Android 簽章區", _ssa_zip_raw([a, z], before_dir=apk), "簽過章的 Android 安裝檔"),
++            ("目錄裡面多一段", _ssa_zip_raw([a, z], in_dir=k), ""),
++            ("目錄後面夾了一段", _ssa_zip_raw([a, z], after_dir=k), ""),
++            ("大檔格式的結尾多帶一段", _ssa_zip_raw([a, z], end64=k), "結尾"),
++            ("目錄後面有個假的大檔格式結尾", _ssa_zip_raw([a, z], after_dir=b"PK\6\6" + (k * 3)[:72]), ""),
++            ("結尾後面多一段", _ssa_zip_raw([a, z]) + k, ""),
++            ("整支的註解不是文字", _ssa_zip_raw([a, z], note=k + b"\0"), "註解"),
++            ("一個檔的註解不是文字", one(note=k + b"\0"), "註解"),
++            ("檔頭有認不得的附加欄位", one(extra=_ssa_field(0x4242, k)), "附加欄位"),
++            ("目錄有認不得的附加欄位", one(cextra=_ssa_field(0x4242, k)), "附加欄位"),
++            ("認得的附加欄位,但長得不合理", one(extra=_ssa_field(0x5455, k)), "附加欄位"),
++            ("對齊用的欄位裡不是零", one(extra=_ssa_field(0xD935, b"\4\0" + k)), "附加欄位"),
++            ("同一種附加欄位重複很多次", one(extra=b"".join(_ssa_field(0x5455, k[n:n + 9]) for n in range(0, len(k), 9))), "附加欄位"),
++            ("大檔格式的欄位裡不是大小", one(extra=_ssa_field(1, (k * 2)[:16])), "附加欄位"),
++            ("附加欄位剩一截", one(extra=k[:3]), "附加欄位"),
++            ("附加欄位的補零後面還有一段", one(extra=bytes(4) + k), "附加欄位"),
++            ("壓縮資料用完之後還有一段", one(slack=k), "對不上"),
++            ("壓縮資料剛好在讀取邊界用完,後面還有一段", one(body=edge, packed=b"\1" + len(edge).to_bytes(2, "little") + (len(edge) ^ 0xFFFF).to_bytes(2, "little") + edge, slack=k), "對不上"),
++            ("宣告的長度比實際短、檢查碼照短的算", one(body=first + secret, size=len(first), crc=zlib.crc32(first)), "對不上"),
++            ("資料夾項目裡有內容", one(name=b"d/", body=secret, size=0, crc=0), "對不上"),
++            ("不壓縮的檔宣告得比實際短", one(method=0, body=first + k, size=len(first), crc=zlib.crc32(first)), "對不上"),
++            ("檔頭的檔名跟目錄不同", one(local={"name": b"b.txt"}), "檔名"),
++            ("檔頭的大小跟目錄不同", one(local={"size": 7}), "大小"),
++            ("檔頭的壓縮後大小跟目錄不同", one(local={"csize": 7}), "大小"),
++            ("檔頭的檢查碼跟目錄不同", one(local={"crc": 7}), "檢查碼"),
++            ("檔頭的壓縮法跟目錄不同", one(local={"method": 0}), "壓縮"),
++            ("檔頭三欄是零、目錄的檢查碼是錯的", one(local=_SSA_ZERO, crc=7), "對不上"),
++            ("檔頭三欄是零、目錄的大小是錯的", one(local=_SSA_ZERO, size=7), "對不上"),
++            ("檔頭三欄是零、壓縮資料後面多一段", one(local=_SSA_ZERO, slack=k), "對不上"),
++            ("檔頭三欄是零、檔與檔之間夾了一段", one(local=_SSA_ZERO, gap=k), "沒列"),
++            ("檔頭三欄是零、檔名不同", one(local={**_SSA_ZERO, "name": b"b.txt"}), "檔名"),
++            ("檔頭三欄是零、壓縮法不同", one(local={**_SSA_ZERO, "method": 0}), "壓縮"),
++            ("兩筆目錄指到同一個檔", _ssa_zip_raw([a, {**a, "at": 0}, z]), "重疊"),
++            ("檔名裡有空位元組", one(name=b"a\0" + tok.encode()), "檔名")]
++
++
++def t_secret_scan_zip_every_part():
++    """[S18] zip 的每一段都要有交代:每一段各藏一把壓過的假金鑰 → 一律掃不了、講得出是哪一種;包在另一支 zip、gz 裡也一樣。
++    應抓到的錯:只照目錄打開列到的檔,夾在縫裡、藏在附加欄位或壓縮資料尾巴的東西沒看,卻說整支看完。"""
++    import gzip
++    tok = _ss_tok()
++    for what, data, why in _ssa_zip_hides(tok):
++        got = _ssa_open(data)
++        check(f"{what} → 掃不了、原因講得出「{why}」", isinstance(got, str) and why in got, str(got)[:200])
++        check(f"{what}:原因不帶檔案內容", tok not in str(got), "")
++        for wrap, deep in (("zip", _ssa_zip([("in.zip", data)])), ("gz", gzip.compress(data))):
++            check(f"{what}:包在 {wrap} 裡判法相同", _ssa_open(deep) == got, str(_ssa_open(deep))[:200])
++
++
++def t_secret_scan_zip_notes_read():
++    """[S17] zip 裡讀得到的文字(整支的註解、一個檔的註解、附加欄位裡的檔名與註解)當內容看,不擋;沒有這些字的 zip 不多出東西。
++    應抓到的錯:註解一律擋掉(正常檔推不上去),或照開卻沒把註解交給工具。"""
++    import gzip
++    a = {"name": b"a.txt", "body": b"alpha\n"}
++    uni = lambda tag, s: _ssa_field(tag, b"\1" + b"\0" * 4 + s)       # noqa: E731
++    data = _ssa_zip_raw([{**a, "note": "項目註解".encode(), "cextra": uni(0x6375, b"unicode-note")}, {"name": b"b.txt", "body": b"b\n", "extra": uni(0x7075, b"uni/b.txt")}], note=b"whole\r\nnote")
++    for how, d, name in (("單獨", data, "x.bin!"), ("包在 gz 裡", gzip.compress(data), "x.bin!"), ("包在 zip 裡", _ssa_zip([("in.zip", data)]), "x.bin!in.zip!")):
++        got = _ssa_open(d)
++        text = b"".join(got.get(name + "(zip 註解)", [])) if isinstance(got, dict) else b""
++        check(f"{how}:兩支檔照開、四段文字都交出來", isinstance(got, dict) and got.get(name + "a.txt") == [b"alpha\n"] and got.get(name + "b.txt") == [b"b\n"]
++              and all(s in text for s in ("項目註解".encode(), b"unicode-note", b"uni/b.txt", b"whole\r\nnote")), str(got)[:300])
++    check("沒有註解 → 不多一支", list(_ssa_open(_ssa_zip_raw([a]))) == ["x.bin!a.txt"], "")
++
++
++def t_secret_scan_zip_normal_writers():
++    """[S44] 合法的寫法不擋:大小補在檔後面(有沒有記號、4 或 8 位元組)、大檔格式、對齊補白、時間與擁有者欄位、Office 與 jar 的欄位、邊寫邊送的串流,以及系統的 zip 指令做的。
++    應抓到的錯:為了擋夾帶,把一般工具打包的檔也擋掉。"""
++    import io
++    import shutil as _sh
++    import struct
++    import subprocess as sp
++    import zipfile
++    a, want = {"name": b"a.txt", "body": b"alpha\n" * 30}, {"x.bin!a.txt": [b"alpha\n" * 30], "x.bin!z.txt": [b"z\n"]}
++    z = {"name": b"z.txt", "body": b"z\n"}
++    n, full = len(a["body"]), 0xFFFFFFFF
++    late = [(f"大小補在後面({'有' if sig else '沒有'}記號、{8 if q else 4} 位元組)", {"flags": 8, "local": _SSA_ZERO, "desc": lambda c, cs, s, sig=sig, q=q: sig + struct.pack("<LQQ" if q else "<3L", c, cs, s)})
++            for sig in (b"PK\7\x08", b"") for q in (False, True)]
++    probe = _ssa_zip_raw([a])
++    packed = struct.unpack("<L", probe[18:22])[0]
++    cases = [*late, ("有「大小在後面」的旗標,但檔頭已經寫了、後面沒補", {"flags": 8}), ("大檔格式的檔頭", {"local": {"csize": full, "size": full}, "extra": _ssa_field(1, struct.pack("<QQ", n, packed))}),
++             ("大檔格式加串流", {"flags": 8, "local": {"crc": 0, "csize": full, "size": full}, "extra": _ssa_field(1, b"\0" * 16), "desc": lambda c, cs, s: b"PK\7\x08" + struct.pack("<LQQ", c, cs, s)}),
++             ("時間、擁有者", {"extra": _ssa_field(0x5455, b"\3" + b"\1" * 8) + _ssa_field(0x7875, b"\1\4" + b"\1" * 4 + b"\4" + b"\2" * 4), "cextra": _ssa_field(0x5455, b"\3" + b"\1" * 4)}),
++             ("Windows 時間", {"extra": _ssa_field(10, b"\0" * 4 + b"\1\0\x18\0" + b"\7" * 24)}), ("jar 記號", {"extra": _ssa_field(0xCAFE, b""), "cextra": _ssa_field(0xCAFE, b"")}),
++             ("Android 對齊", {"extra": _ssa_field(0xD935, b"\4\0\0\0")}), ("用零補齊的對齊", {"extra": b"\0" * 3}), ("Office 預留空間", {"extra": _ssa_field(0xA220, b"\x28\xa0\1\0" + b"\0" * 260)}),
++             ("檔頭三欄寫成零、沒有標記寫在後面(Android 的 apksigner.jar 就是這樣)", {"local": _SSA_ZERO}), ("檔頭只有檢查碼與壓縮後大小是零", {"method": 0, "local": {"crc": 0, "csize": 0}}),
++             ("不壓縮", {"method": 0}), ("資料夾項目照略過", None)]
++    for what, kw in cases:
++        ents = [{**a, **kw}, z] if kw is not None else [{"name": b"d/", "body": b""}, a, z]
++        got = _ssa_open(_ssa_zip_raw(ents))
++        check(f"{what} → 照開、內容對", got == want, str(got)[:200])
++    check("大檔格式的結尾", _ssa_open(_ssa_zip_raw([a, z], end64=b"")) == want, "")
++
++    class _Pipe(io.RawIOBase):              # 不能倒帶的輸出:標準庫改用「大小補在後面」
++        def __init__(self):
++            self.got = bytearray()
++
++        def writable(self):
++            return True
++
++        def write(self, b):
++            self.got += b
++            return len(b)
++    p = _Pipe()
++    with zipfile.ZipFile(p, "w", zipfile.ZIP_DEFLATED) as w:
++        for x in (a, z):
++            with w.open(x["name"].decode(), "w", force_zip64=x is a) as f:
++                f.write(x["body"])
++    check("標準庫邊寫邊送", _ssa_open(bytes(p.got)) == want, str(_ssa_open(bytes(p.got)))[:200])
++    d = Path(tempfile.mkdtemp(prefix="gctl-ssa-zip-"))
++    (d / "a.txt").write_bytes(a["body"])
++    (d / "z.txt").write_bytes(b"z\n")
++    made = 0
++    for cmd in (["zip", "-q", "s.zip", "a.txt", "z.txt"], ["ditto", "-c", "-k", "--norsrc", ".", "../" + d.name + "/t.zip"]):
++        if not _sh.which(cmd[0]):
++            print(f"  ⚠ 這台沒有 {cmd[0]},這種沒驗到")
++            continue
++        (d / "s.zip").unlink(missing_ok=True)
++        sp.run(cmd, cwd=str(d), check=True, capture_output=True)
++        got = _ssa_open((d / ("s.zip" if cmd[0] == "zip" else "t.zip")).read_bytes())
++        check(f"系統的 {cmd[0]} 指令做的 → 照開", isinstance(got, dict) and got.get("x.bin!a.txt") == [a["body"]], str(got)[:200])
++        made += 1
++    check("至少驗到一種系統指令,或這台一種都沒有", made or not (_sh.which("zip") or _sh.which("ditto")), "")
++
++
++def t_secret_scan_zip_parts_pushed():
++    """[S17][S18][S33] 真的推一次:每一段各藏一把的 zip 一支都不會被說成乾淨;註解裡的金鑰報得出是哪一把的規則;簽過章的安裝檔講明原因並附逐筆放行指令,照貼就放得掉,不教人整類放行。真工具。
++    應抓到的錯:模組擋了、接線卻沒把它變成命中;訊息只說打不開,使用者不知道是簽章造成的。"""
++    import gzip
++    import shlex
++    if not _ss_real():
++        raise _SrcOnly(_SS_NO_REAL)
++    tok, root = _ss_tok(), _ss_repo("block")
++    line = f'k = "{tok}"\n'.encode()
++    hides = _ssa_zip_hides(tok)
++    files = {f"h{n:02}.gz": gzip.compress(data) for n, (_w, data, _y) in enumerate(hides)}
++    files["note.gz"] = gzip.compress(_ssa_zip_raw([{"name": b"a.txt", "body": b"ok\n"}], note=line))
++    files["item.gz"] = gzip.compress(_ssa_zip_raw([{"name": b"a.txt", "body": b"ok\n", "note": line}]))
++    files["ok.gz"] = gzip.compress(_ssa_zip_raw([{"name": b"a.txt", "body": b"ok\n", "note": b"fine"}], note=b"fine"))
++    _ss_commit(root, files, "parts")
++    hits = _ssm_json(root, real=True)[2]
++    by = {f.split("!")[0]: r for f, _n, r, _c in hits}
++    check("S18 每一段各藏一把的都擋下", all(by.get(f"h{n:02}.gz") == "lumos-unscannable-archive" for n in range(len(hides))), str([hides[n][0] for n in range(len(hides)) if f"h{n:02}.gz" not in by]))
++    check("S17 兩種註解裡的金鑰報成金鑰、乾淨的不報", by.get("note.gz") == by.get("item.gz") == "github-pat" and "ok.gz" not in by, str(by)[:400])
++    root = _ss_repo("block")
++    _ss_commit(root, {"app.apk": next(d for w, d, _y in hides if w == "Android 簽章區")}, "apk")
++    rc, out = _ss_run(root, *_ss_push(root), real=True)
++    cmds = [shlex.split(ln) for ln in out.splitlines() if ln.strip().startswith("lumos lint-waive")]
++    check("S18 簽過章的安裝檔 → 擋、講明是簽章區證明不了、只給這一筆的放行指令", rc == 1 and "簽章區證明不了沒藏東西" in out and len(cmds) == 1 and cmds[0][2].startswith("secret:") and tok not in out, f"{rc} {out[-900:]}")
++    if cmds:
++        a = cmds[0]
++        wrc, wout = _ss_waive(root, a[2], rule=a[a.index("--rule") + 1], file_rel=a[a.index("--file") + 1])
++        rc, out = _ss_run(root, *_ss_push(root), real=True)
++        check("S33 照貼那一行 → 放得掉", wrc == 0 and rc == 0, f"{wrc} {rc} {wout[-200:]} {out[-300:]}")
++
++
++def _ssa_tar_hides(tok):
++    """補齊用的空白裡藏東西的 tar → [(說法, tar 位元組)]。藏的壓過,把整支當文字看也看不到。"""
++    import tarfile
++    k, a = _ssa_packed(tok), b"alpha\n"
++    plain = bytearray(_ssa_tar([("a.txt", a), ("z.txt", b"z\n")]))
++    plain[1024 - len(k):1024] = k
++    last = bytearray(_ssa_tar([("a.txt", a)]))
++    last[1024 - len(k):1024] = k
++    out = [("第一個檔後面", bytes(plain)), ("最後一個檔後面", bytes(last))]
++    for what, fmt in (("延伸標頭後面", tarfile.PAX_FORMAT), ("長檔名後面", tarfile.GNU_FORMAT)):
++        raw = bytearray(_ssa_tar([("d/" * 60 + "a.txt", a)], fmt))
++        raw[1024 - len(k):1024] = k
++        out.append((what, bytes(raw)))
++    return out
++
++
++def t_secret_scan_tar_pads_zero():
++    """[S18] tar 每個檔(與它前面的延伸標頭)後面補到整數區塊的那一段塞了東西 → 掃不了,單獨一支與包在 gz、zip 裡都一樣;正常的檔(剛好整塊、空檔、連結、資料夾、稀疏檔)照開。
++    應抓到的錯:補齊用的 511 個位元組放得下一把金鑰,包成 tar.gz 就沒有人看到,卻說整支看完。"""
++    import gzip
++    import subprocess as sp
++    import tarfile
++    tok = _ss_tok()
++    for what, raw in _ssa_tar_hides(tok):
++        for how, d in (("單獨", raw), ("包在 gz 裡", gzip.compress(raw)), ("包在 zip 裡", _ssa_zip([("in.tar", raw)]))):
++            got = _ssa_open(d)
++            check(f"{what}藏一把({how})→ 掃不了、講是補齊用的那一段", isinstance(got, str) and "補齊" in got and tok not in got, str(got)[:200])
++    for fmt in (tarfile.USTAR_FORMAT, tarfile.GNU_FORMAT, tarfile.PAX_FORMAT):
++        ents = [("d", b"", {"type": tarfile.DIRTYPE}), ("full", b"x" * 1024), ("empty", b""), ("one", b"y" * 513), ("ln", b"", {"type": tarfile.SYMTYPE, "linkname": "one"}), ("d/" * 45 + "é", b"q")]
++        got = _ssa_open(_ssa_tar(ents, fmt))
++        check(f"格式 {fmt} 的正常檔 → 照開", isinstance(got, dict) and got.get("x.bin!one") == [b"y" * 513] and got.get("x.bin!" + "d/" * 45 + "é") == [b"q"], str(got)[:200])
++    table = b"1\n300000\n5\n".ljust(512, b"\0")          # GNU 稀疏檔 1.0:開頭一塊是對照表,只存有內容的那 5 個位元組
++    marks = {"GNU.sparse.major": "1", "GNU.sparse.minor": "0", "GNU.sparse.name": "s", "GNU.sparse.realsize": "300005"}
++    raw = _ssa_tar([("GNUSparseFile.0/s", table + b"tail\n", {"pax_headers": marks}), ("z", b"z\n")])
++    check("有空洞的檔(只存有內容的部分)→ 照開", _ssa_open(raw) == {"x.bin!s": [bytes(300_000) + b"tail\n"], "x.bin!z": [b"z\n"]}, str(_ssa_open(raw))[:200])
++    dirty = raw.replace(b"tail\n" + bytes(40), b"tail\n" + b"K" * 40, 1)
++    check("有空洞的檔後面藏東西 → 掃不了", dirty != raw and "補齊" in str(_ssa_open(dirty)), str(_ssa_open(dirty))[:200])
++    d = Path(tempfile.mkdtemp(prefix="gctl-ssa-sparse-"))
++    with open(d / "s", "wb") as f:
++        f.seek(300_000)
++        f.write(b"tail\n")
++    done = [sp.run(["tar", *flags, "-cf", "-", "s"], cwd=str(d), capture_output=True).stdout for flags in ([], ["--format=pax"], ["-S"])]
++    for n, raw in enumerate(x for x in done if x):
++        got = _ssa_open(raw)
++        check(f"系統 tar 做的有空洞的檔(第 {n + 1} 種)→ 照開", isinstance(got, dict) and got.get("x.bin!s", [b""])[0].endswith(b"tail\n"), str(got)[:200])
+diff --git a/skills/lumos-project-notes/commands/06-代碼審與推送.md b/skills/lumos-project-notes/commands/06-代碼審與推送.md
+index 488065eab..32992940e 100644
+--- a/skills/lumos-project-notes/commands/06-代碼審與推送.md
++++ b/skills/lumos-project-notes/commands/06-代碼審與推送.md
+@@ -13,7 +13,7 @@
+ | 「擋下:…審查證據沒取出,補不到」(工作樹沒把 `governance/review-reports/` 放到磁碟,指令要用時補不回來) | 先看訊息裡「git 說」那一行,排除之後把原本的指令再跑一次:①要抓物件卻連不上 → 連上網路;②`index.lock` 或 `sparse-checkout.lock` 已存在 → 先 `ps aux \| grep '[g]it '` 確認沒有別的 git 在跑,再刪訊息裡那支鎖檔;③磁碟滿 → 清空間;④說是目錄模式 → `git sparse-checkout reapply --no-cone`(已經取出的檔不動);⑤說模組用不了 → `lumos update`(從還沒有這個模組的舊版更新要跑兩次)。都不行就全部取回:`git sparse-checkout disable`(本 repo 約 2 GB) | 平常不用管:讀寫證據的指令會自己補要用的那幾個迴圈,標準錯誤印一行「[證據補取] …」。擋下時沒有印任何結果,不是「沒有問題」;它講的是檔沒放到磁碟,不是證據被動過。新增子指令說「沒登記」→ 在 `scripts/lumos` 的 `EVIDENCE_NEEDS` 或 `EVIDENCE_FREE` 登記(單源 [[Systems/審查證據補取]]) | 瘦身過的工作樹跑檢查會停在這裡;硬把檔案檢查跳過,統計與問閘就會用少了證據的結果下結論 |
+ | 「推送被『碰到的筆記裡有指不到真測試的綁定』擋下」 | 照它印的改法修那篇筆記(改成真的測試名;測試已刪寫 `[test-gone:名稱]`;作廢的條目把綁定移走)再推;擋不擋看 `.lumos/config.json` 的 `note_shape.test_refs`(沒設是 warn 只提醒、設 block 才擋),只關這組設 warn;誤擋單次 `LUMOS_SKIP_NOTE_SHAPE=1`(留帳) | 碰到的筆記整篇都要乾淨,舊行上的也算;簽出的不是推送終點、或測試檔與設定有沒提交的改動時只提醒、交給 CI | 指不到的 `[test:]` 是假的守衛,讀的人會以為有測試守著 |
+ | 「推送被 Room 守衛擋下(Android 專案改了 Room 資料庫或 DAO)」 | 照擋下訊息每一條補:升級路徑(`Migration`/`AutoMigration`)、這一版的結構檔(重新編譯後提交 `schemas/<類別>/<版本>.json`)、升級測試(`MigrationTestHelper`)、改到的 DAO 方法用真的 Room(記憶體資料庫)寫測試;手動跑 `lumos room-guard --diff <範圍>` | 升級那半跟主線分岔點比:只存在分支上的版本怎麼改都不擋;DAO 那半只看這次改到的方法,mock 那個 DAO 的測試不算;型別轉換、判不出的升級寫法、`exportSchema = false` 只提醒。只鬆 DAO 那半設 `.lumos/config.json` 的 `room_guard.dao: warn`、整道只提醒 `room_guard.gate: warn`、純快取資料庫列進 `room_guard.allow_destructive`;確定誤擋單次 `LUMOS_SKIP_ROOM_GUARD=1`(留帳) | 升級缺路徑在使用者手機上閃退或清空資料;DAO 只用 mock 測,SQL 寫錯也照綠 |
+-| 「推送被秘密掃描擋下(專案開了 `secret_scan.gate`)」 | 有命中:是真的鑰匙就把那筆提交從要推的歷史裡改寫掉、鑰匙換掉;是誤報(測試用的假值)先把那個值改成執行時才組出來(拆成兩段字串相接、當場產生亂數),寫死的話抄進審查材料或別的檔又會再擋一次;改不了的才整行照貼擋下訊息那一筆底下的 `lumos lint-waive secret:<指紋> … --note "<理由>"` 逐筆放行(指紋是四碼一組用冒號隔開,舊的 16 碼連寫照樣認得、算同一筆;截短的不收)。規則名是 `lumos-unscannable-archive` 的不是找到金鑰,是壓縮檔打不開、看不到裡面(截斷、加密、後面多接了東西、解開超過 64 MiB 或 800 萬行或 10,000 個檔、連開三層還有、標頭太大:tar 一個項目或整包共用的 1 MiB、zip 目錄與檔名合計 8 MiB):把那筆提交改寫成放完整、沒加密的檔(只再加一筆換掉它的提交不夠,每一筆都會看),或確認過內容再放行。沒掃(逾時、工具的輸出讀不出掃了幾筆、筆數比 lumos 數的少、探針檢查沒過、git 低於 2.38 而範圍裡有合併提交、只抓了部分物件的倉庫):照訊息查原因;講本機參照過期的先 `git fetch --prune` 再推。真的漏出去了照這個順序:先換掉(或撤銷)那把金鑰 → 查有沒有人用過 → 再清歷史;只清歷史沒有用。手動重看 `lumos secret-scan --diff <起點>..<終點>`(掃的就是這一段;專案沒開也要掃就加 `--even-if-off`)。不要直接掃來路不明的資料夾:git 會執行它 `.git` 設定裡的指令,先照 git 官方建議用 `git clone --no-local` 複製一份乾淨的再看(仍不是零風險) | 五種結果:乾淨或沒有要掃的(放行;合併提交裡手寫的內容、壓縮檔(gz、zip、xz、tar)裡面的檔也都看過,各看了幾個會寫在同一行;超過讀取上限、又來不及認是不是壓縮檔的大檔會照實講有幾支)、命中(擋)、沒掃=工具在卻證明不了掃完(擋)、沒檢查=這台機器沒裝 gitleaks 或太舊(只講一句、不擋;專案設了 `secret_scan.require_tool: true` 就擋)、專案沒開(不印;只有設定鍵名打錯或有 `secret_scan` 段卻缺 `gate` 時印一行提醒)。掃描工具照檔名整支不看的檔(圖片、PDF、Office、`.bin` 與執行檔、`package-lock.json` 這類鎖定檔)會另印一行點名,裡面有金鑰也不擋,要人自己看;這道閘不吃專案的 `.gitleaks.toml`、`.gitleaksignore` 與行內 `gitleaks:allow`,誤報只走 `lint-waive`;AI 放的秘密放行要逐筆 `lumos lint-waive <指紋> --ack`,`--ack --all` 不含它。單次整道略過 `LUMOS_SKIP_SECRET_SCAN=1 git push`(留帳);想先只提醒設 `.lumos/config.json` 的 `secret_scan.gate: warn`(放寬要等改動上了遠端主線才算數,救不了這一次);等不夠久調 `secret_scan.budget_sec`(一次推送合計的秒數)。要在合併前也擋:線上檢查加一步 `lumos secret-scan --ci --diff <起點>..<終點>`(先裝好 gitleaks,而且閘要設 `block`:沒開閘或設 `warn` 時這一步是綠的、只提醒;輸出不含指紋與放行指令,沒掃完、範圍是空的都算紅)| 金鑰上了遠端收不回來,只能換;線上那一步擋得住合進主線,擋不住公開 |
++| 「推送被秘密掃描擋下(專案開了 `secret_scan.gate`)」 | 有命中:是真的鑰匙就把那筆提交從要推的歷史裡改寫掉、鑰匙換掉;是誤報(測試用的假值)先把那個值改成執行時才組出來(拆成兩段字串相接、當場產生亂數),寫死的話抄進審查材料或別的檔又會再擋一次;改不了的才整行照貼擋下訊息那一筆底下的 `lumos lint-waive secret:<指紋> … --note "<理由>"` 逐筆放行(指紋是四碼一組用冒號隔開,舊的 16 碼連寫照樣認得、算同一筆;截短的不收)。規則名是 `lumos-unscannable-archive` 的不是找到金鑰,是壓縮檔打不開、看不到裡面(截斷、加密、後面多接了東西、zip 或 tar 裡有說不出是什麼的一段(簽過章的 Android 安裝檔一定會,簽章區證明不了沒藏東西)、解開超過 64 MiB 或 800 萬行或 10,000 個檔、連開三層還有、標頭太大:tar 一個項目或整包共用的 1 MiB、zip 目錄與檔名合計 8 MiB):把那筆提交改寫成放完整、沒加密的檔(只再加一筆換掉它的提交不夠,每一筆都會看),或確認過內容再放行。沒掃(逾時、工具的輸出讀不出掃了幾筆、筆數比 lumos 數的少、探針檢查沒過、git 低於 2.38 而範圍裡有合併提交、只抓了部分物件的倉庫):照訊息查原因;講本機參照過期的先 `git fetch --prune` 再推。真的漏出去了照這個順序:先換掉(或撤銷)那把金鑰 → 查有沒有人用過 → 再清歷史;只清歷史沒有用。手動重看 `lumos secret-scan --diff <起點>..<終點>`(掃的就是這一段;專案沒開也要掃就加 `--even-if-off`)。不要直接掃來路不明的資料夾:git 會執行它 `.git` 設定裡的指令,先照 git 官方建議用 `git clone --no-local` 複製一份乾淨的再看(仍不是零風險) | 五種結果:乾淨或沒有要掃的(放行;合併提交裡手寫的內容、壓縮檔(gz、zip、xz、tar)裡面的檔也都看過,各看了幾個會寫在同一行;超過讀取上限、又來不及認是不是壓縮檔的大檔會照實講有幾支)、命中(擋)、沒掃=工具在卻證明不了掃完(擋)、沒檢查=這台機器沒裝 gitleaks 或太舊(只講一句、不擋;專案設了 `secret_scan.require_tool: true` 就擋)、專案沒開(不印;只有設定鍵名打錯或有 `secret_scan` 段卻缺 `gate` 時印一行提醒)。掃描工具照檔名整支不看的檔(圖片、PDF、Office、`.bin` 與執行檔、`package-lock.json` 這類鎖定檔)會另印一行點名,裡面有金鑰也不擋,要人自己看;這道閘不吃專案的 `.gitleaks.toml`、`.gitleaksignore` 與行內 `gitleaks:allow`,誤報只走 `lint-waive`;AI 放的秘密放行要逐筆 `lumos lint-waive <指紋> --ack`,`--ack --all` 不含它。單次整道略過 `LUMOS_SKIP_SECRET_SCAN=1 git push`(留帳);想先只提醒設 `.lumos/config.json` 的 `secret_scan.gate: warn`(放寬要等改動上了遠端主線才算數,救不了這一次);等不夠久調 `secret_scan.budget_sec`(一次推送合計的秒數)。要在合併前也擋:線上檢查加一步 `lumos secret-scan --ci --diff <起點>..<終點>`(先裝好 gitleaks,而且閘要設 `block`:沒開閘或設 `warn` 時這一步是綠的、只提醒;輸出不含指紋與放行指令,沒掃完、範圍是空的都算紅)| 金鑰上了遠端收不回來,只能換;線上那一步擋得住合進主線,擋不住公開 |
+ | 「工作區太大,都是舊審查證據」「要一份瘦的複本」(工具鏈本 repo) | 收起來 `lumos evidence slim`;全部放回來 `git sparse-checkout disable`;只要某個迴圈 `lumos evidence fetch <迴圈>`;審查用的複本 `lumos evidence clone <目的地> --at <提交>` | 新開的工作區由 post-checkout 掛鉤自動收,約 150 MB(完整的約 2.2 GB);證據都還在版本庫裡,指令要用時自己取回。用久了會慢慢變大,再跑一次 `slim`。不肯收會講原因(有還沒提交的證據、停在舊提交、你自己設過稀疏取出、共用設定有 core.bare 或 core.worktree、別的指令正在讀證據、post-checkout 掛鉤沒裝或不是我們的、掛鉤路徑指到工作區自己裡面——`scripts/install-hooks.sh` 設的相對路徑就是這種,改成 `git config core.hooksPath <主目錄>/scripts/hooks` 的絕對路徑;主目錄自己因此收不了,留著完整的)。換版本用 `git checkout`,不要用 `git reset` 退到舊提交:掛鉤不會被叫,證據不會放回來。整個 repo 退回三樣都要做:拿掉那支掛鉤、每個工作區跑一次 `git sparse-checkout disable`、`.lumos/config.json` 的 `review_evidence.gate` 改成 `off`;共用設定多的那行 `extensions.worktreeConfig=true` 留著沒有影響,還有任何工作區瘦著時不要拿掉 | 每開一個工作區多佔 2 GB |
+ | 「擋下:證據大小上限」(推送前與雲端;專案開了 `review_evidence.gate` 才查) | 照訊息變小再推:記過帳的舊輪快照 `lumos loop evidence-xz <迴圈>`;最新一輪、報告、還沒記帳的,在記帳之前重新凍結、排除不該進材料的內容;還沒推的提交併成一個(先加再壓,沒壓的還在歷史裡)。手動重看 `lumos evidence check --diff <起點>..<終點> --push-remote <遠端> --pushed-ref refs/heads/<分支>` | 單檔 5 MB、整條分支新增的證據合計 20 MB、證據以外的檔合計 250 MB(比起點大才擋)。講「判不出」是 git 查不到或設定檔讀不懂,不是沒超過。沒有單次略過;真的要更大就改 `scripts/evidence_sparse.py` 的上限、走審查 | 為了過關刪證據,帳上的雜湊就對不上了;不管它,版本庫每週多幾百 MB |
+ | 「推送被介面契約差異閘擋下(專案開了 `contract_diff.gate`)」 | 有破壞:改回來,或是刻意的就整行照貼擋下訊息那一筆底下的 `lumos lint-waive contract:<指紋> … --note "<理由>"` 逐筆放行。沒比到(外部參照、不是 OpenAPI 3、路徑打錯、符號連結、淺層 clone、逾時、工具輸出讀不懂):照訊息每一支的原因修。手動重看 `lumos contract-diff --diff <起點>..<終點>`(比那兩版) | 五種結果:乾淨或不比(已在主線上、沒有基準、沒有要比的,放行)、有破壞(擋;文件被刪也算)、沒比到(擋)、沒檢查=這台機器沒裝 oasdiff 1.43.0 以上(只講一句、不擋)、專案沒開(不印)。這道閘不吃專案的 `.oasdiff.*` 與 `OASDIFF_` 變數,刻意的破壞只走 `lint-waive`;AI 放的介面契約放行要逐筆 `lumos lint-waive <指紋> --ack`,`--ack --all` 不含它。單次整道略過 `LUMOS_SKIP_CONTRACT_DIFF=1 git push`(留帳);想先只提醒設 `.lumos/config.json` 的 `contract_diff.gate: warn`(放寬要等改動上了遠端主線才算數);時間不夠調 `contract_diff.budget_sec`(一次推送合計的秒數) | 破壞相容的改動一推上去,照舊版介面在呼叫的人就可能壞掉 |

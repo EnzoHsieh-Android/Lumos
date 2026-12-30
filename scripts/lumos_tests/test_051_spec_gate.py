@@ -1290,9 +1290,9 @@ def t_lumos_entry_git_diff_opts_ignored():
 
 def t_lumos_entry_git_external_diff_ignored():
     """[規格閘不做節 代碼審 r6 G7:合2 同族] 使用者環境帶 GIT_EXTERNAL_DIFF(一支會改輸出的小 shell 腳本)時,lumos 入口跑完之後起的
-    git diff 子行程拿到的差異跟沒帶時一模一樣。為什麼看「入口之後的一般 git diff 子行程」而不是 lumos 自己的讀差異函式:lumos 取差異內容的呼叫
-    都明寫 --no-ext-diff(t_lumos_content_diffs_all_disable_external_drivers),外部工具本來就碰不到它們;入口那行守的是其他繼承這份環境的子行程
-    (bound-tests、fix-check 跑的使用者專案測試)。前置:乾淨的 git 環境下那支工具真的會改 git diff 輸出。拿掉入口那行 pop → ① 翻紅。"""
+    git diff(帶 lumos 每一處都帶的兩個旗標)跟沒帶時一模一樣,漏帶旗標的寧可失敗也不執行那支工具;使用者自己的指令
+    (bound-tests、fix-check 跑的專案測試)則照用他的工具,跟不經過 lumos 一樣(2026-12-28 改:原本連使用者的測試也看不到,見 [[Systems/lumos-cli-lifecycle]])。
+    前置:乾淨的 git 環境下那支工具真的會改 git diff 輸出。拿掉入口的 pop → ② 翻紅;拿掉還原 → ③ 翻紅。"""
     import os
     import stat
     d, _kg = _mk_spec_gate_repo(mkvault().parent.parent / "ngxd1")
@@ -1308,11 +1308,16 @@ def t_lumos_entry_git_external_diff_ignored():
     import subprocess as _sp
     raw = _sp.run(["git", "-C", str(d), "diff", "HEAD~1", "HEAD"], capture_output=True, text=True, env=dict(clean, GIT_EXTERNAL_DIFF=str(tool)), check=True).stdout
     check("⓪ 前置:乾淨環境下那支外部差異工具真的改了 git diff 輸出", "FAKE-EXTERNAL-DIFF" in raw and "第一行(改)" not in raw, raw[-300:])
-    code = (f"import subprocess\nprint(subprocess.run(['git', '-C', {str(d)!r}, 'diff', 'HEAD~1', 'HEAD'], capture_output=True, text=True).stdout)\n")
+    code = (f"import subprocess\nprint(subprocess.run(['git', '-C', {str(d)!r}, 'diff', '--no-ext-diff', '--no-textconv', 'HEAD~1', 'HEAD'], capture_output=True, text=True).stdout)\n")
     plain = _lumos_entry_probe(code, clean)
     ext = _lumos_entry_probe(code, dict(clean, GIT_EXTERNAL_DIFF=str(tool)))
     check("⓪ 前置:沒帶時讀得到真的差異", "第一行(改)" in plain.stdout, (plain.stdout[-300:], plain.stderr[-300:]))
     check("① 帶 GIT_EXTERNAL_DIFF → 入口之後的 git diff 跟沒帶時一模一樣", ext.stdout == plain.stdout and "FAKE-EXTERNAL-DIFF" not in ext.stdout, (ext.stdout[-300:], ext.stderr[-300:]))
+    bare = "import subprocess\nr = subprocess.run(['git', '-C', %r, 'diff', 'HEAD~1', 'HEAD'], capture_output=True, text=True%s)\nprint(r.stdout)\n"
+    leak = _lumos_entry_probe(bare % (str(d), ""), dict(clean, GIT_EXTERNAL_DIFF=str(tool)))
+    check("② 漏帶旗標的也不執行外部工具", leak.returncode == 0 and "FAKE-EXTERNAL-DIFF" not in leak.stdout, (leak.stdout[-300:], leak.stderr[-300:]))
+    mine = _lumos_entry_probe(bare % (str(d), ", env=m._git_user_env()"), dict(clean, GIT_EXTERNAL_DIFF=str(tool)))
+    check("③ 使用者的指令照用他的工具", mine.stdout.strip() == raw.strip(), (mine.stdout[-300:], mine.stderr[-300:]))
 
 
 def t_lint_door_field():

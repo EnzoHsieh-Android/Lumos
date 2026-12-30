@@ -440,8 +440,9 @@ def t_impact_hook_failure_voice_multifile():
     hit = _j.dumps({"results": [{"node": "Systems/x.md", "kind": "direct", "pinned": True, "score": 0.9, "contract": "INVARIANT"}],
                     "stack_questions": [], "lane": []})
     def runner(argv, *a, **k):
-        f = argv[argv.index("--file") + 1]
-        return _ImpactHookR(0, hit) if f.endswith("a.py") else _ImpactHookR(1)
+        sent = [x["file"] for x in _j.loads(_fed_input(k))["files"]]
+        rows = [{"file": f, "rc": 0, "result": _j.loads(hit)} if f.endswith("a.py") else {"file": f, "rc": 1} for f in sent]
+        return _ImpactHookR(0, b"".join(_j.dumps(x).encode() + b"\n" for x in rows))
     try:
         rc, ctx, marks = _impact_hook_voice_run(m, d, runner, "voice-s4-" + _os.urandom(3).hex(), files=("a.py", "b.py"))
         ctx = ctx or ""
@@ -467,10 +468,9 @@ def t_impact_hook_failure_marks_event():
             check(f"事件回報[{name}]: {want}", marks[-1:] == want and len(set(marks)) == 1, str(marks))
         _, ctx, marks = _impact_hook_voice_run(m, d, runners["逾時"][0], "voice-s5x-" + _os.urandom(3).hex(), stdin_text="{not json")
         check("事件回報[輸入讀不懂]: error、不出聲", marks == ["error"] and ctx is None, f"{marks} {ctx!r:.80}")
-        def mixed(argv, *a, **k):
-            if argv[argv.index("--file") + 1].endswith("a.py"):
-                raise m.subprocess.TimeoutExpired("lumos", 30)
-            return _ImpactHookR(1)
+        def mixed(argv, *a, **k):   # 第一支查失敗、第二支還沒查完就逾時
+            first = _j.loads(_fed_input(k))["files"][0]["file"]
+            raise m.subprocess.TimeoutExpired("lumos", 30, output=_j.dumps({"file": first, "rc": 1}).encode() + b"\n")
         _, _, marks = _impact_hook_voice_run(m, d, mixed, "voice-s5m-" + _os.urandom(3).hex(), files=("a.py", "b.py"))
         check("事件回報[多檔逾時+出錯]: 最後記 error", marks[-1:] == ["error"], str(marks))
         hit = _j.dumps({"results": [{"node": "Systems/x.md", "kind": "direct", "pinned": True, "score": 0.9}], "stack_questions": [], "lane": []})
@@ -1024,6 +1024,14 @@ def t_codex_r1_reviewer_fixes():
 
 
 # ── Codex完全支援 S1(2026-09-04,d3):hook 適配 ─────────────────────────────────────────
+def _fed_input(k):
+    """替身收到的 subprocess.run 參數 → 餵給子程序的輸入(位元組)。輸入從暫存檔接過去,讀完要倒回開頭給真的子程序用。"""
+    f = k["stdin"]
+    data = f.read()
+    f.seek(0)
+    return data
+
+
 def _load_hook_mod(name, fname):
     import importlib.util
     from importlib.machinery import SourceFileLoader
@@ -1721,15 +1729,16 @@ def t_codex_s1_impact_apply_patch():
     kept, over = m.hook_decide_paths({"tool_name": "apply_patch", "tool_input": {"command": many}})
     check("s1-impact: 8 檔 → 前 5 算、後 3 列名", len(kept) == 5 and over == ["f5.py", "f6.py", "f7.py"], f"{kept} {over}")
     check("s1-impact: Claude Edit 單檔路徑不變", m.extract_paths({"tool_name": "Edit", "tool_input": {"file_path": "x.py"}}) == ["x.py"], "")
-    # main:兩檔 patch → 兩次 subprocess、一個合併輸出;超出上限的列名附在尾
+    # main:兩檔 patch → 一個 lumos 查兩檔、一個合併輸出;超出上限的列名附在尾
     d = Path(_tf.mkdtemp(prefix="s1imp-")); (d / "a.py").write_text("x=1\n"); (d / "b.py").write_text("y=1\n")
     calls = []
     class R:
-        def __init__(self, out): self.returncode, self.stdout, self.stderr = 0, out, ""
+        def __init__(self, out): self.returncode, self.stdout, self.stderr = 0, out, b""
     def runner(cmd, *a, **k):
-        calls.append(cmd)
-        f = cmd[cmd.index("--file") + 1]
-        return R(_j.dumps({"file": f, "results": [{"node": f"Systems/{Path(f).stem}.md", "kind": "direct", "pinned": True, "score": 1.0, "contract": "INVARIANT"}], "meta": {}}))
+        fs = [x["file"] for x in _j.loads(_fed_input(k))["files"]] if "--files-stdin" in cmd else []
+        calls.append(fs)
+        return R("".join(_j.dumps({"file": f, "rc": 0, "result": {"file": f, "results": [{"node": f"Systems/{Path(f).stem}.md", "kind": "direct", "pinned": True,
+                                   "score": 1.0, "contract": "INVARIANT"}], "meta": {}}}) + "\n" for f in fs).encode())
     two = "*** Begin Patch\n*** Update File: a.py\n@@\n-1\n+2\n*** Update File: b.py\n@@\n-1\n+2\n*** End Patch"
     payload = {"tool_name": "apply_patch", "tool_input": {"command": two}, "cwd": str(d), "session_id": "s1-" + _os.urandom(3).hex()}
     with patch.object(m.sys, "stdin", _io.StringIO(_j.dumps(payload))), patch.object(m.subprocess, "run", runner), \
@@ -1738,10 +1747,10 @@ def t_codex_s1_impact_apply_patch():
         with patch.object(m.sys, "stdout", buf):
             rc = m.main()
     out = buf.getvalue()
-    check("s1-impact: main 兩檔各叫一次 impact、只印一個 hookSpecificOutput", rc == 0 and len(calls) == 2 and out.count("hookSpecificOutput") == 1, f"calls={len(calls)} out={out[:120]!r}")
+    check("s1-impact: main 兩檔一次問完、只印一個 hookSpecificOutput", rc == 0 and calls == [[str(d / "a.py"), str(d / "b.py")]] and out.count("hookSpecificOutput") == 1, f"calls={len(calls)} out={out[:120]!r}")
     ctx = _j.loads(out)["hookSpecificOutput"]["additionalContext"] if out.strip() else ""
     check("s1-impact: 合併內容含兩檔的節點", "Systems/a.md" in ctx and "Systems/b.md" in ctx, ctx[:200])
-    # 8 檔 → 只叫 5 次,尾端列名
+    # 8 檔 → 只查前 5 支,尾端列名
     calls.clear()
     eight = "*** Begin Patch\n" + "".join(f"*** Update File: g{i}.py\n@@\n-1\n+2\n" for i in range(8)) + "*** End Patch"
     for i in range(8): (d / f"g{i}.py").write_text("z=1\n")
@@ -1752,7 +1761,7 @@ def t_codex_s1_impact_apply_patch():
         with patch.object(m.sys, "stdout", buf):
             m.main()
     ctx = _j.loads(buf.getvalue())["hookSpecificOutput"]["additionalContext"]
-    check("s1-impact: 8 檔只算前 5、尾端列名其餘", len(calls) == 5 and "只算了前 5 檔" in ctx and "g7.py" in ctx, ctx[-200:])
+    check("s1-impact: 8 檔只算前 5、尾端列名其餘", [len(c) for c in calls] == [5] and "只算了前 5 檔" in ctx and "g7.py" in ctx, ctx[-200:])
 
 
 def t_codex_s1_lens_arm_claim():

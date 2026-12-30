@@ -774,15 +774,15 @@ def t_gov_stats_choice_by_row():
 
 
 def _ckp_no_ast_grep_push():
-    """t_choice_no_ast_grep 的推送前那一道那半(S6):PATH 沒有 ast-grep、改了 .kt 正式碼、其他條件都符合 → 不擋、記 unverified、印安裝指令。"""
+    """t_choice_no_ast_grep 的推送前那一道那半(S6):PATH 沒有 ast-grep、改了 .kt 正式碼、其他條件都符合 → 擋、印安裝指令(原本只提醒,Projects/選擇點沒查成就不放行_計劃 推翻)。"""
     ck, fk = _ck_repo(1, {})
     try:
         _ckp_commit(ck, [])
         nob = _lwt_nogit_path(tempfile.mkdtemp(prefix="gctl-nosg-"))
         r = _ckp_push(ck, fk, path=nob)
-        uv = _ck_gov(ck, kind="unverified")
-        check("S6 推送前那一道:PATH 沒有 ast-grep → 不擋(rc 0)、提醒、印安裝指令、記 unverified",
-              r.returncode == 0 and "ast-grep" in r.stdout and "install" in r.stdout and len(uv) == 1 and uv[0].get("hard") is False,
+        uv = _ck_gov(ck, kind="blocked")
+        check("S6 推送前那一道:PATH 沒有 ast-grep → 擋(rc 1)、第一段就是安裝指令、記一筆沒查成·工具",
+              r.returncode == 1 and "安裝:brew install ast-grep" in r.stdout and len(uv) == 1 and [x["reason"] for x in uv[0]["reasons"]] == ["沒查成·工具"],
               f"rc={r.returncode}\n{r.stdout[-600:]}\n{r.stderr[-300:]}")
     finally:
         _ck_cleanup(ck, fk)
@@ -808,7 +808,7 @@ def _ckp_exemptions_push():
         check("S21 推送前:計劃日期(2020)早於生效日(今天)、PATH 沒有 ast-grep → 不要求、不提 ast-grep、rc 0",
               r.returncode == 0 and "ast-grep" not in r.stdout + r.stderr and not _ck_gov(root, kind="unverified"), f"rc={r.returncode}\n{r.stdout[-500:]}")
         r = _ckp_push(root, fake, path=nob, since="9999-12-31")
-        check("S21 推送前:生效日被環境變數設成比今天晚 → 印一行「被環境變數關掉」", r.returncode == 0 and "被環境變數關掉" in r.stdout, r.stdout[-400:])
+        check("S21 推送前:還沒到生效日(只有測試執行器能這樣設)→ 不跑、印一行", r.returncode == 0 and "還沒到生效日" in r.stdout, r.stdout[-400:])
         r2, f2 = _ck_repo(1, {}, config={"test_profile": "python", "test": {"run_cmd": "true"}})
         roots += [r2, f2]
         _ckp_commit(r2, [])
@@ -827,13 +827,13 @@ def _ckp_exemptions_push():
 
 
 def _ckp_table_missing_push(real):
-    """t_choice_table_missing 的推送前那一道那半(S23):型錄缺檔 → 不擋、印提醒;型錄在但缺〈乾節點規則〉→ 擋、說缺哪一節。"""
+    """t_choice_table_missing 的推送前那一道那半(S23):型錄缺檔 → 擋、講沒查成·環境;型錄在但缺〈乾節點規則〉→ 擋、說缺哪一節。"""
     root, fake = _ck_repo(1, {})
     try:
         _ckp_commit(root, [])
         nowhere = Path(tempfile.mkdtemp(prefix="gctl-choicecat-")) / "missing.md"
         r = _ckp_push(root, fake, LUMOS_KT_CATALOG=str(nowhere))
-        check("S23 推送前:型錄檔不在 → 不擋、印提醒", r.returncode == 0 and "提醒" in r.stdout and "[選擇點]" not in r.stdout, f"rc={r.returncode}\n{r.stdout[-400:]}")
+        check("S23 推送前:型錄檔不在 → 擋、講沒查成·環境與重跑安裝", r.returncode == 1 and "沒查成·環境" in r.stdout and "install.sh" in r.stdout, f"rc={r.returncode}\n{r.stdout[-400:]}")
         i = real.index("\n## 乾節點規則")
         j = real.find("\n## ", i + 1)
         no_arid = _sit_catalog(real[:i] + (real[j:] if j >= 0 else "\n"))

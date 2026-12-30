@@ -34,7 +34,7 @@ from pathlib import Path
 
 REL = "governance/runtime/hook-events.jsonl"
 MAX_BYTES = 512 * 1024          # 上限:超過就從頭砍掉一半,不讓它無限長
-KINDS = ("ok", "timeout", "error")
+KINDS = ("ok", "timeout", "error", "off")     # off:檢查被使用者的開關關掉,開關名在 note(record_off 記的)
 
 
 def _fingerprint(p: Path) -> str:
@@ -49,7 +49,7 @@ def _fingerprint(p: Path) -> str:
 def record(repo_root, hook_name, kind, note="", hook_file=None):
     """寫一行。★全程 fail-open:寫不進去絕不影響 hook 自己的工作★。
 
-    回傳 True/False 只是給測試看的;呼叫端不該因為它改變行為
+    回傳 True/False 只給測試與 record_off 看(「檢查被關掉」沒記成時要每次都講);其他呼叫端不該因為它改變行為
     ——hook 的本業是它自己那件事,觀測壞掉不能讓本業停擺。
     """
     if kind not in KINDS:
@@ -173,6 +173,21 @@ def mark(kind, note=""):
         _MARKED["note"] = str(note)[:200]
 
 
+_RUN = {"at": None, "off": "", "logged": False}      # at:guard 正在跑的 (repo 根, 掛鉤名, 掛鉤檔)
+
+
+def record_off(switch):
+    """這次收工的檢查被開關關掉:★當場★記一筆 off,回傳有沒有寫成(呼叫端拿它決定要不要每次都講)。
+    記過之後 guard 正常收尾就不再記 ok——關掉還記 ok,看起來就像檢查有在做。
+    不是由 guard 帶起來的(不知道專案在哪、叫什麼名字)回 False。"""
+    _RUN["off"] = str(switch)
+    if _RUN["at"] is None or not _RUN["at"][0]:
+        return False
+    root, name, file = _RUN["at"]
+    _RUN["logged"] = record(root, name, "off", note=_RUN["off"], hook_file=file)
+    return _RUN["logged"]
+
+
 def guard(hook_name, hook_file, main, swallow=False):
     """跑 main(),然後把結果記成一筆事件。★這是五支共用的那一份★。
 
@@ -185,6 +200,7 @@ def guard(hook_name, hook_file, main, swallow=False):
     本業壞掉也不能因為記了帳就假裝沒事。
     """
     root = _root_from_cwd()
+    _RUN.update(at=(root, hook_name, hook_file), off="", logged=False)
     try:
         rc = main()
     except Exception as e:
@@ -198,8 +214,11 @@ def guard(hook_name, hook_file, main, swallow=False):
         raise
     if root:
         # ★內部吞掉逾時/失敗時,記的是那個 kind,不是 ok★(見 mark 的說明)。
-        _k = _MARKED["kind"] or "ok"
-        ok = record(root, hook_name, _k, note=_MARKED["note"], hook_file=hook_file)
+        # 記過 off 的不再補 ok;當場沒寫成的這裡再試一次,一樣記 off。逾時與失敗照記,不被 off 蓋掉。
+        if _RUN["logged"] and not _MARKED["kind"]:
+            return rc
+        _k = _MARKED["kind"] or ("off" if _RUN["off"] else "ok")
+        ok = record(root, hook_name, _k, note=_MARKED["note"] or (_RUN["off"] if _k == "off" else ""), hook_file=hook_file)
         if not ok:
             # ★S7 也要蓋到這本帳★(r1 外家席 major):原本 record 把寫入錯誤吞成 False
             # 而 guard 完全不看回傳值,所以磁碟滿/權限錯時 stderr 一個字都沒有,

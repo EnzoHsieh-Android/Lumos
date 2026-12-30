@@ -406,7 +406,7 @@ def t_secret_scan_json_no_ledger():
 
 def t_secret_scan_json_status_map():
     """[S17] --json 狀態對映的其餘分支:問版本連兩次逾時 → timeout;工具回 126(不認得旗標)→ too-old;同一次推送前面已經逾時(狀態檔)→ timeout;
-    範圍裡只有合併提交 → nothing;判定流程丟例外而設了略過 → skipped-env、沒設 → error;狀態不在八種裡 → error。每次離開碼 0、帳不變。
+    範圍裡只有合併提交 → scanned(合併時手寫的內容也看);判定流程丟例外而設了略過 → skipped-env、沒設 → error;狀態不在八種裡 → error。每次離開碼 0、帳不變。
     應抓到的錯:分類對映漏一條(落成 error 或別的)、外層例外路徑沒帶狀態。"""
     import json as _j
     m = _load_lumos_module()
@@ -443,7 +443,7 @@ def t_secret_scan_json_status_map():
     _nh_git(root, "merge", "-q", "--no-ff", "--no-edit", "-m", "merge two", c2)
     m2 = _ss_sha(root)
     check("★前置★ S17 兩個合併提交不同、父提交相同", m1 != m2 and len(m1) == 40, f"{m1} {m2}")
-    st("範圍裡只有合併提交", "nothing", diff_range=f"{m1}..{m2}")
+    st("範圍裡只有合併提交", "scanned", diff_range=f"{m1}..{m2}")
     real_main = m._ss_main
 
     def boom(*a, **k):
@@ -815,7 +815,7 @@ def P(argv, *a, **k):
     return orig(argv, *a, **k)
 m.subprocess = subprocess; subprocess.Popen = P
 try:
-    m._ss_touched(work, work, [], time.monotonic() + 30, set())
+    m._ss_touched(m._SsPlace(None, work), work, [], time.monotonic() + 30, set())
 finally:
     subprocess.Popen = orig
 parent = sorted(signal.Signals(s).name for s in signal.pthread_sigmask(signal.SIG_BLOCK, []))
@@ -905,7 +905,7 @@ def t_evidence_gate_reads_fork_point():
 # ---------------------------------------------------------------------------
 # 代碼審 code-秘密掃描JSON與證據包修補 r1 修補(2026-12-12):看不到的範圍、--out 超長、開關讀可信版本、測試缺口、強制結束殘骸
 # ---------------------------------------------------------------------------
-_SS_UNSEEN_ZERO = {"utf16": 0, "nul": 0, "unread": 0, "merges": 0, "skipped_name": 0, "unfinished": 0, "waived": 0}
+_SS_UNSEEN_ZERO = {"utf16": 0, "nul": 0, "unread": 0, "skipped_name": 0, "unfinished": 0, "waived": 0}
 
 
 def _ss_json_obj(out):
@@ -1005,7 +1005,7 @@ def t_secret_scan_json_unseen():
     d = run(f"{t4}..{t5}", "命中已放行")
     check("甲 已放行 → hits 空、unseen.waived = 1", d.get("hits") == [] and d.get("unseen") == dict(_SS_UNSEEN_ZERO, waived=1), str(d))
     check("子 已放行 → waived_hits 列出那一筆(同 hits 五欄、內容跟放行前那筆相同)", d.get("waived_hits") == [hit0], str(d))
-    # 只有合併提交 → nothing、unseen.merges = 1
+    # 只有合併提交 → 照看(手寫的內容),沒有「沒看」的項目
     _nh_git(root, "checkout", "-q", "-b", "side2", base)
     c2 = _ss_commit(root, {"s.txt": "s\n"}, "side")
     _nh_git(root, "checkout", "-q", "-b", "mm1", t1)
@@ -1015,7 +1015,7 @@ def t_secret_scan_json_unseen():
     _nh_git(root, "merge", "-q", "--no-ff", "--no-edit", "-m", "merge two", c2)
     m2 = _ss_sha(root)
     d = run(f"{m1}..{m2}", "只有合併提交")
-    check("甲 只有合併提交 → nothing、unseen.merges = 1", d.get("status") == "nothing" and d.get("unseen") == dict(_SS_UNSEEN_ZERO, merges=1), str(d))
+    check("甲 只有合併提交 → scanned、unseen 各欄 0", d.get("status") == "scanned" and d.get("unseen") == _SS_UNSEEN_ZERO, str(d))
     d = run(f"{t1}..{t1}", "起點等於終點")
     check("甲 沒有要掃的 → nothing、unseen 各欄 0", d.get("status") == "nothing" and d.get("unseen") == _SS_UNSEEN_ZERO, str(d))
     # 狀態不在八種裡(落成 error)時,判定記下的 unseen 不帶出去
@@ -1068,17 +1068,17 @@ def t_evidence_pack_secret_unseen_partial():
     row, _i = src("scanned", zero)
     check("甲 scanned、unseen 全 0 → 有檢查「掃完,0 筆命中」", row == {"source": "secret-scan", "state": "checked", "detail": "掃完,0 筆命中"}, str(row))
     for key, n, word in (("utf16", 1, "UTF-16 檔 1 支"), ("nul", 2, "含 NUL 的檔 2 支"), ("unread", 3, "太大或讀不到的檔 3 支"),
-                         ("merges", 4, "合併提交 4 筆沒掃"), ("waived", 5, "已放行的命中 5 筆")):
+                         ("waived", 5, "已放行的命中 5 筆")):
         row, _i = src("scanned", dict(zero, **{key: n}))
         check(f"甲 scanned、{key}={n} → 部分沒檢查、詳情「掃完,0 筆命中;沒看到:{word}」",
               row == {"source": "secret-scan", "state": "partial", "detail": f"掃完,0 筆命中;沒看到:{word}"}, str(row))
-    row, _i = src("scanned", dict(zero, utf16=1, merges=2))
-    check("甲 兩欄非零 → 兩項都列、照固定順序", row.get("detail") == "掃完,0 筆命中;沒看到:UTF-16 檔 1 支、合併提交 2 筆沒掃", str(row))
-    row, _i = src("scanned", dict(zero, unfinished=1, merges=2))
-    check("甲 有命中但沒掃完 → 詳情不說「掃完」", row.get("detail") == "沒掃完,已抓到 0 筆命中;沒看到:合併提交 2 筆沒掃、另外沒掃完" and row["state"] == "partial", str(row))
-    row, _i = src("nothing", dict(zero, merges=2))
-    check("甲 nothing、merges=2(只有合併提交)→ 部分沒檢查", row == {"source": "secret-scan", "state": "partial",
-                                                           "detail": "沒有要掃的提交;沒看到:合併提交 2 筆沒掃"}, str(row))
+    row, _i = src("scanned", dict(zero, utf16=1, nul=2))
+    check("甲 兩欄非零 → 兩項都列、照固定順序", row.get("detail") == "掃完,0 筆命中;沒看到:UTF-16 檔 1 支、含 NUL 的檔 2 支", str(row))
+    row, _i = src("scanned", dict(zero, unfinished=1, nul=2))
+    check("甲 有命中但沒掃完 → 詳情不說「掃完」", row.get("detail") == "沒掃完,已抓到 0 筆命中;沒看到:含 NUL 的檔 2 支、另外沒掃完" and row["state"] == "partial", str(row))
+    row, _i = src("nothing", dict(zero, waived=2))
+    check("甲 nothing 而有一欄非零 → 部分沒檢查", row == {"source": "secret-scan", "state": "partial",
+                                                           "detail": "沒有要掃的提交;沒看到:已放行的命中 2 筆"}, str(row))
     row, _i = src("nothing", zero)
     check("甲 nothing、unseen 全 0 → 有檢查", row.get("state") == "checked", str(row))
     for lbl, bad in (("缺 unseen", ...), ("unseen 不是物件", [1]), ("少一欄", {k: 0 for k in list(zero)[:4]}), ("欄是字串", dict(zero, nul="1")),
@@ -1647,7 +1647,7 @@ def t_evidence_pack_secret_tmp_on_force():
     seen = {}
     real_run = m._ss_run_tool
 
-    def fake_run(repo_root, exe, tmp, *a, **k):
+    def fake_run(exe, tmp, *a, **k):
         seen["tmp"] = tmp
         seen["before"] = Path(tmp).is_dir()
         tool = m._lint_spawn(None, tmp, out_path=_os.path.join(tmp, "o.txt"), argv=["sleep", "30"])   # 跟 gitleaks 同一條開程序的路
@@ -1684,10 +1684,10 @@ def t_evidence_pack_secret_tmp_on_force():
     # 正常跑完:暫存資料夾刪掉、登記表的 borrowed_dirs 也拿掉(不留指到已刪資料夾的登記)
     seen.clear()
 
-    def spy_run(repo_root, exe, tmp, *a, **k):
+    def spy_run(exe, tmp, *a, **k):
         seen["dirs_during"] = set((m._LINT_WT_REG or {}).get("borrowed_dirs") or ())
         seen["tmp"] = tmp
-        return real_run(repo_root, exe, tmp, *a, **k)
+        return real_run(exe, tmp, *a, **k)
     m._ss_run_tool = spy_run
     _os.environ.clear()
     _os.environ.update(_ss_env(helper))

@@ -1417,12 +1417,19 @@ def t_tsplit_bundle_compiles():
     m = _load_lumos_inproc()
 
     def broken(root):
+        """單檔包照各分檔的位置切開、每段前面墊一行再編:每段在檔中間都合法,接起來就合法。整份一次編的時間隨長度平方成長,本機要一百多秒。"""
+        raw = [b if b.endswith(b"\n") else b + b"\n" for b in (p.read_bytes() for p in sorted((root / "scripts/lumos_tests").glob("test_*.py")))]
+        head, sep, tail = m._suite_bundle(root).partition(b"".join(raw))
+        if not sep:
+            return "單檔包裡找不到照順序接起來的分檔"
         try:
-            compile(m._suite_bundle(root), "bundle", "exec", dont_inherit=True)
+            for i, seg in enumerate([head, *raw, tail]):
+                compile(b"pass\n" * (i > 0) + seg, "bundle", "exec", dont_inherit=True)
             return ""
         except SyntaxError as e:
             return str(e)
     for label, raw, bad in (("一般分檔", b"def t_x():\n    pass\n", False), ("檔頭有 BOM", b"\xef\xbb\xbfdef t_x():\n    pass\n", True),
+                            ("空的分檔", b"", False), ("只有一行、入口裡也有的字", b"X = 1\n", False),
                             ("有 from __future__", b"from __future__ import annotations\n\n\ndef t_x():\n    pass\n", True)):
         root, _tool = _ts_mini_repo()
         (root / "scripts/lumos_tests").mkdir()
@@ -1492,6 +1499,24 @@ def t_tsplit_keys_suite_part_changed():
     check("S16 挑到改到的測試與讀整套原文的守衛,不相干的不挑", got == ["t_only_in_b", "t_zz_reader"], r.stdout + r.stderr)
 
 
+def t_tsplit_keys_suite_part_guards():
+    """[S16] 逐一讀分檔的守衛(沒定義的名稱、最外層撞名、單檔包編得過、讀舊版本走同一個入口)只有整套一起看才會紅:
+    不管改到哪一個分檔,推送前都要挑到,不能等線上檢查。
+    翻紅釘:拿掉「列出分檔資料夾」那個認法 → 兩條都紅。"""
+    _need_src("scripts/lumos_tests")
+    want = {t_tsplit_no_undefined_names, t_tsplit_module_names_once, t_tsplit_bundle_compiles, t_old_versions_read_through_one_door}
+    parts = sorted(p.stem for p in _SUITE_DIR.glob("test_*.py"))
+    miss = [k for k in parts if set(_keys_suite_select([*want, t_tsplit_docs], [k])[0]) - {t_tsplit_docs} != want]
+    check(f"S16 {len(parts)} 個分檔,改到任何一個都挑到這四支", len(parts) > 100 and not miss, "、".join(miss[:5]))
+    tests = [v for k, v in sorted(globals().items()) if k.startswith("t_")]
+    got, info = _keys_suite_select(tests, ["test_142_secgap_diff", "lumos", "run"], table=_load_durations_table()[0])
+    check("S16 跟整套測試一起挑、還有時間上限時也挑到", want <= set(got) and info["skipped"], str(sorted(t.__name__ for t in want - set(got))))
+    own = [t.__name__ for t in tests if t not in want][:30]      # 改到的測試自己就超過上限(每支當 100 秒):守衛不准被擠掉
+    got, info = _keys_suite_select(tests, ["test_142_secgap_diff", *own], table={**_load_durations_table()[0], **dict.fromkeys(own, 100.0)})
+    check("S16 一次改很多測試、光它們就超過時間上限:守衛照樣挑到", want <= set(got) and set(own) & set(info["skipped"]),
+          str(sorted(t.__name__ for t in want - set(got))))
+
+
 def _ts_entry_path_conditions(vault):
     """圖譜裡帶著測試總檔路徑的回頭條件(測試會搬家,只寫測試名就好)→ 筆記清單。"""
     return sorted({p.relative_to(vault).as_posix() for p in Path(vault).rglob("*.md")
@@ -1509,33 +1534,98 @@ def t_tsplit_no_entry_path_conditions():
     check("S17 ★改壞★ 抓得到並指名那篇", _ts_entry_path_conditions(d) == ["Issues/x.md"], "")
 
 
-def _ts_undefined_names(ns, mod_name):
-    """命名空間裡所有函式用到、卻沒有人定義的全域名稱 → {名稱: 用到它的函式}。"""
+def _ts_undefined_names(texts, alive):
+    """{檔名: 原文} 裡用到、卻沒有哪個檔在最外層定義的全域名稱 → 一行一個「哪個檔的哪支函式用到什麼」。
+    alive 是載入後真的存在的名字:兩邊都有才算有定義(最外層刪掉的、別支測試跑的時候才塞進來的都不算)。
+    ★看原文、不看載入後的函式★:裝飾過的函式外面包著標準函式庫的程式,看函式會把那一層用的名字算成這裡沒定義,真正的本體反而看不到。
+    名稱範圍表自己看不出來的兩種(3.14 把串列推導式併進外層):最外層的推導式裡用海象綁的名字會被報,另外指定一次就好;
+    函式裡的類別本體用串列推導式讀同一個類別的屬性,跑起來會找不到、這裡不會報。
+    有檔解析不了就只講那幾個檔:少了它們的名字,其他檔會報一大串假的。"""
     import builtins
-    import dis
-    import types
-    known, used, put = set(ns) | set(dir(builtins)), {}, set()
-    todo = [(k, v.__code__) for k, v in ns.items() if isinstance(v, types.FunctionType) and v.__module__ == mod_name]
-    while todo:
-        k, c = todo.pop()
-        todo += [(k, x) for x in c.co_consts if isinstance(x, types.CodeType)]
-        if set(c.co_names) <= known:      # 先用便宜的篩掉:名稱全都認得就不用拆指令
-            continue
-        for i in dis.get_instructions(c):
-            if i.opname == "LOAD_GLOBAL" and i.argval not in known:
-                used.setdefault(i.argval, set()).add(k)
-            elif i.opname == "STORE_GLOBAL":
-                put.add(i.argval)
-    return {n: v for n, v in used.items() if n not in put}
+    import symtable
+    tables, broken = {}, []
+    for f, text in texts.items():
+        try:
+            tables[f] = symtable.symtable(text, f, "exec")
+        except (SyntaxError, ValueError, RecursionError) as e:
+            broken.append(f"{f} 解析不了,沒辦法查:{e}")
+    if broken:
+        return broken
+    top = {y.get_name() for t in tables.values() for y in t.get_symbols() if y.is_assigned() or y.is_imported()}
+    known, bad = ((top | {"__file__"}) & set(alive)) | set(dir(builtins)), []
+    for f, t in tables.items():
+        todo = [(x.get_name(), x, set()) for x in t.get_children()]
+        while todo:
+            where, x, cls = todo.pop()      # cls:這一層看得到的類別名字(類別本體自己,以及 3.14 起註記、型別參數自成的那一層;方法看不到)
+            kind = str(x.get_type())
+            if kind == "class":
+                cls = {y.get_name() for y in x.get_symbols() if y.is_assigned() or y.is_imported()} | {"__module__", "__qualname__", "__firstlineno__", "__conditional_annotations__"}
+            elif kind == "function":
+                cls = set()
+            todo += [(f"{where}.{y.get_name()}", y, cls) for y in x.get_children()]
+            bad += [f"{f} 的 {where} 用到沒定義的 {y.get_name()}" for y in x.get_symbols()
+                    if y.is_global() and y.get_name() not in known and y.get_name() not in cls]
+    return sorted(bad)
+
+
+# 正確寫法:一個都不准報。前兩題是合併請求 452、453 第一次線上檢查誤判的寫法。
+_TS_NAMES_OK = {
+    "452 的寫法:contextmanager 裝飾、帶參數": "import contextlib as _c\n\n\n@_c.contextmanager\ndef _wtc_tmp(*stale):\n    try:\n        yield stale\n    finally:\n        pass\n",
+    "453 的寫法:contextmanager 裡用本檔的類別": "import contextlib as _c\n\n\nclass _Box:\n    def close(self):\n        pass\n\n\n@_c.contextmanager\ndef _ql_box(main=None):\n    b = _Box()\n    try:\n        yield b\n    finally:\n        b.close()\n",
+    "內建函式與 __name__、__file__": "def f():\n    return len('a'), __name__, __file__\n",
+    "函式裡指定最外層的變數": "_z = 0\n\n\ndef f():\n    global _z\n    _z += 1\n",
+    "類別本體用自己的名字": "class A:\n    x = 1\n    y = x\n    n = __module__, __qualname__, __firstlineno__\n",
+    "property 與 setter": "class A:\n    @property\n    def x(self):\n        return 1\n\n    @x.setter\n    def x(self, v):\n        pass\n",
+    "super 與 __class__": "class A:\n    def f(self):\n        return super().f(), __class__\n",
+    "外層函式的變數": "def f():\n    x = 1\n\n    def g():\n        nonlocal x\n        x = 2\n    g()\n",
+    "推導式、海象、except as": "def f():\n    try:\n        return [i for i in range(3) if (n := i)], n\n    except OSError as e:\n        print(e)\n",
+    "match 綁的名字": "def f(v):\n    match v:\n        case {'a': q, **r}:\n            return q, r\n        case [w, *z]:\n            return w, z\n",
+    "類別裡的註記用同一個類別的名字": "class A:\n    class Inner:\n        pass\n    y = int\n    x: y = 1\n\n    def make(self) -> Inner:\n        return self.Inner()\n",
+    "類別本體的 if 裡有註記": "class A:\n    if True:\n        x: int = 1\n",
+    "型別參數": "def f[T](a: T) -> T:\n    return a\n",
+    "函式裡 import 與屬性": "def f():\n    import os.path\n    return os.path.nothing_here\n",
+}
+# 真的用到沒定義的 _nope:每一題都要報。前三題是只看載入後的函式會漏掉的。
+_TS_NAMES_BAD = {
+    "裝飾過的函式本體(contextmanager)": "import contextlib\n\n\n@contextlib.contextmanager\ndef f():\n    yield _nope\n",
+    "類別的方法": "class A:\n    def f(self):\n        return _nope\n",
+    "字典裡的 lambda": "h = {'a': lambda: _nope}\n",
+    "裝飾過的函式本體(自己寫的裝飾器)": "import functools\n\n\ndef d(f):\n    @functools.wraps(f)\n    def w(*a):\n        return f(*a)\n    return w\n\n\n@d\ndef g():\n    return _nope\n",
+    "一般函式的推導式裡": "def f():\n    return [_nope for _ in range(3)]\n",
+    "函式裡的類別本體": "def f():\n    class A:\n        x = _nope\n",
+    "預設參數、裝飾器": "def f():\n    @_nope\n    def g():\n        pass\n",
+    "類別的方法直接用類別裡的名字": "class A:\n    _nope = 1\n\n    def f(self):\n        return _nope\n",
+    "類別裡的註記": "class A:\n    def f(self) -> _nope:\n        pass\n",
+    "f 字串": "def f():\n    return f'{_nope!r}'\n",
+    "只有別的函式裡刪過": "def f():\n    global _nope\n    del _nope\n\n\ndef g():\n    return _nope\n",
+    "只有別的函式裡才指定": "def f():\n    global _nope\n    _nope = 1\n\n\ndef g():\n    return _nope\n",
+    "最外層用完就刪掉": "_nope = 1\ndel _nope\n\n\ndef f():\n    return _nope\n",
+}
 
 
 def t_tsplit_no_undefined_names():
-    """[S18] 名字分散在各分檔,逐檔看不出有沒有定義;對載入完的整套命名空間查一次。"""
-    bad = _ts_undefined_names(globals(), __name__)
-    check("S18 整套測試沒有用到沒定義的名稱", not bad, str({k: sorted(v)[:3] for k, v in bad.items()}))
-    ns = {"__name__": "zz"}
-    exec("def t_x():\n    return [_nope for _ in range(3)]\n\n\ndef t_y():\n    return len('a')\n", ns)
-    check("S18 ★改壞★ 沒定義的 _nope 抓得到,內建函式不誤報", _ts_undefined_names(ns, "zz") == {"_nope": {"t_x"}}, str(_ts_undefined_names(ns, "zz")))
+    """[S18] 名字分散在各分檔,逐檔看不出有沒有定義;載入完之後對整套原文查一次。
+    翻紅釘:改回看載入後的函式 → 452、453 兩題誤報,類別的方法、字典裡的 lambda 等題漏報;解析失敗吞掉 → 「解析不了」那幾條紅。"""
+    def ask(text):
+        ns = {"__name__": "zz", "__file__": "zz.py"}
+        exec(compile(text, "zz.py", "exec", dont_inherit=True), ns)      # 真的載入一次:考題自己要是能跑的寫法
+        return _ts_undefined_names({"zz.py": text}, ns)
+    for label, text in _TS_NAMES_OK.items():
+        check(f"S18 正確寫法不誤報:{label}", ask(text) == [], str(ask(text)))
+    for label, text in _TS_NAMES_BAD.items():
+        got = ask(text)
+        check(f"S18 ★改壞★ 沒定義的 _nope 抓得到:{label}", got and all("zz.py 的 " in x and "_nope" in x for x in got), str(got))
+    got = _ts_undefined_names({"a.py": "def f():\n    return B\n", "b.py": "B = 1\n"}, {"f", "B"})
+    check("S18 定義在別的分檔也算有定義", got == [], str(got))
+    got = _ts_undefined_names({"a.py": "def f():\n    return X\n"}, {"f", "X"})
+    check("S18 載入後有這個名字、但沒有哪個檔在最外層定義(別支測試塞進來的):照報", got == ["a.py 的 f 用到沒定義的 X"], str(got))
+    for label, text in (("語法壞掉", "def ("), ("有空位元組", "a\0b"), ("不是 UTF-8", b"x = '\xff'\n")):
+        got = _ts_undefined_names({"ok.py": "def f():\n    return X\n", "test_broken.py": text}, {"X"})
+        check(f"S18 {label}:紅,而且只點名那個檔", len(got) == 1 and "test_broken.py 解析不了" in got[0], str(got))
+    parts = sorted(_SUITE_DIR.glob("test_*.py"))
+    if parts:      # 沒有分檔的是消費專案裝的單檔包:由這裡的分檔組成、已經查過,整份解析一次要四十幾秒
+        bad = _ts_undefined_names({"test_lumos.py": _ts_entry(), **{p.name: p.read_bytes() for p in parts}}, globals())
+        check("S18 整套測試沒有用到沒定義的名稱", not bad, f"共 {len(bad)} 處:" + ";".join(bad[:10]))
 
 
 def _ts_module_names(text):

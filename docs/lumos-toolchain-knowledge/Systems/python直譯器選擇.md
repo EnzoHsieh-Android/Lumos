@@ -42,7 +42,7 @@ related:
 ## 幾個入口怎麼分工
 
 - lumos 本體:唯一一份「找 3.14」的清單與驗法,對外是 `lumos python-path`。
-- git 掛鉤與安裝腳本:各自內嵌同一段「找任何版本的 python」,只負責把 lumos 叫起來;版本判斷交給 lumos。這段在八支腳本裡逐字一致,由測試守著。掛鉤的家見 [[Systems/每支檔有家]](pre-commit)與 [[Systems/bound-tests-gate]](pre-push),安裝腳本的家見 [[Systems/lumos-cli-lifecycle]]。
+- git 掛鉤與安裝腳本:各自內嵌同一段「找任何版本的 python」,只負責把 lumos 叫起來;版本判斷交給 lumos。這段在七支腳本裡逐字一致(post-commit 不叫 python,沒有這段),由測試守著。掛鉤的家見 [[Systems/每支檔有家]](pre-commit)與 [[Systems/bound-tests-gate]](pre-push),安裝腳本的家見 [[Systems/lumos-cli-lifecycle]]。
 - 提交前掛鉤平常不先問 3.14 的路徑:它把檢查併成一次啟動,版本不夠由主程式自己換 3.14 重跑;改成一道一道跑時才問:Windows、設了 `LUMOS_COMMIT_SEQUENTIAL`、`LUMOS_PYTHON` 不能用、併跑沒啟動成(見 [[Systems/提交檢查併跑]])。
 - Claude/Codex 掛鉤的註冊:寫進設定檔的是跑註冊那支程式的直譯器,見 [[Systems/codex-harness]]。
 - 精簡版:不拉下限。它的產物由生成器從主程式衍生,生成器會剝掉開頭呼叫版本檢查那三行。

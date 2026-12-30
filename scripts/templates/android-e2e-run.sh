@@ -25,7 +25,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null || { echo "擋下:驗收腳本要 python3 3.11 以上(用了 -P)" >&2; exit 2; }
 # -P 與拿掉 PYTHONPATH 的理由同收集腳本 android-stability-collect.sh
 exec env -u PYTHONPATH PYTHONUTF8=1 PYTHONIOENCODING=utf-8 python3 -P - "$HERE" "$(pwd)" "$@" <<'PY'
-import glob, hashlib, json, os, re, shutil, signal, subprocess, sys, time
+import errno, glob, hashlib, json, os, re, shlex, shutil, signal, subprocess, sys, time
 here, root = sys.argv[1], sys.argv[2]
 argv = sys.argv[3:]
 PREFLIGHT = "--preflight" in argv
@@ -338,6 +338,7 @@ def preflight(cfg, serial, run_dir):
     for rel in ("steps.json", "ui/x.xml", "visual/x/x.png", "logs/x.out", "macrobench/x.json"):
         if run(["git", "-C", root, "check-ignore", "-q", os.path.join(run_dir, rel)])[0] != 0:
             die(".lumos/artifacts/ 沒被 git 忽略;先在 .gitignore 加一行 .lumos/artifacts/ 再跑(截圖與報告可能含使用者資料)")
+    check_apk(e2e["apk"].strip())
     if adb(serial, "get-state")[1].strip() != "device":
         die(f"裝置 {serial} 沒連上(adb get-state 不是 device)")
     win = adb(serial, "shell", "dumpsys window")[1]
@@ -351,6 +352,18 @@ def preflight(cfg, serial, run_dir):
     holder = lock_holder(serial)
     if holder:
         die(f"裝置 {serial} 有另一次驗收在跑(程序 {holder});等它跑完再開")
+
+
+def check_apk(apk):
+    """建置前要把上次的 APK 移開(見 install),只動得起 git 忽略的一般 .apk 檔;不是就停,什麼都不碰。"""
+    p = os.path.join(root, apk)
+    if not apk.lower().endswith(".apk"):
+        die(f"設定的 apk({apk})不是 .apk 檔:adb 只裝得了 .apk。.aab 這類上架包裝不上裝置,build 改用會產 .apk 的指令(例 ./gradlew :app:assembleDebug),apk 指到它產出的 .apk")
+    if os.path.islink(p) or (os.path.lexists(p) and not os.path.isfile(p)):
+        die(f"設定的 apk({apk})是捷徑、資料夾或別的不是一般檔的東西;每次建置前會先把它移開,apk 要直接指到建置產出的那個 .apk")
+    if run(["git", "-C", root, "check-ignore", "-q", "--", apk])[0] != 0:   # 進了版控、沒被忽略回 1;路徑經過捷徑或子模組回 128
+        die(f"設定的 apk({apk})不是被 git 忽略的建置產物,或路徑經過捷徑、子模組;每次建置前會先把它移開,免得拿上次的舊 APK 去驗。"
+            "先把建置產物的資料夾加進 .gitignore,apk 指到真的產物位置再跑")
 
 
 def maestro_has_evidence_flags():
@@ -403,6 +416,14 @@ def now():
     return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
 
 
+def mark_red(run_dir):
+    """剛看到紅:先交一次還沒跑完的結果,讓同一版先前的通過當下就作廢;之後被強制結束(來不及收尾)也留不住它。
+    跑完再交的那次會取代這一筆。寫不成只提醒:收尾時還會再寫一次。"""
+    _, _, err = lumos("android-e2e", "judge", run_dir, "--repo", root, *(["--no-record"] if SELECTIVE else []))
+    if err.strip():
+        say(f"提醒:看到沒過,但先前的通過還沒能作廢:{err.strip().splitlines()[-1].removeprefix('擋下:')}")
+
+
 class Steps:
     """steps.json:每一步記回傳碼、時間、輸出存在哪、報告路徑;每記一步就整份原子寫回(被殺也留得下已經跑完的)。"""
 
@@ -435,7 +456,19 @@ class Steps:
         rec.update(rc=rc, ended=now())
         self.data["steps"].append(rec)
         self.save()
+        # 記憶體判定沒達標時照樣回 0,所以每次都交;效能只提醒,不算紅
+        if block == "stability_judge" or rc != 0 and block not in ("macrobench", "macrobench_judge"):
+            mark_red(self.run_dir)
         return rc
+
+    def fail(self, block, why):
+        """不必叫外部指令就知道這一步沒成:照一步的樣子記下來,原因寫進錯誤輸出檔,判定會把它印出來。"""
+        err = os.path.join(self.run_dir, "logs", f"{block}-1.err")
+        with open(err, "w", encoding="utf-8") as f:
+            f.write(why + "\n")
+        self.data["steps"].append({"block": block, "name": None, "attempt": 1, "started": now(), "ended": now(), "stdout": None, "stderr": err, "report": None, "rc": 1})
+        self.save()
+        mark_red(self.run_dir)
 
 
 def collect_results(cfg, since, dest):
@@ -457,14 +490,69 @@ def threshold_arg(th):
     return ("%.6f" % th).rstrip("0").rstrip(".")
 
 
+def previous_apk(run_dir):
+    return os.path.join(run_dir, "previous.apk")
+
+
+def move_file(src, dst):
+    """改名;兩邊不在同一個磁碟時先複製成暫名、整份好了才換成 dst、最後刪 src。中途斷掉時 src 還在,dst 不會是半份。"""
+    try:
+        os.rename(src, dst)
+    except OSError as e:
+        if e.errno != errno.EXDEV:
+            raise
+        tmp = dst + ".tmp"
+        try:
+            shutil.copy2(src, tmp)
+            os.rename(tmp, dst)
+        finally:
+            if os.path.lexists(tmp):
+                os.unlink(tmp)
+        os.unlink(src)
+
+
+def say_previous(run_dir, apk, when):
+    prev = previous_apk(run_dir)
+    if os.path.lexists(prev):
+        say(f"{when}:{os.path.relpath(prev, root)};要拿回來:mv {shlex.quote(prev)} {shlex.quote(os.path.join(root, apk))}")
+
+
+def install(e2e, serial, st):
+    """建置、安裝 → 成不成。沒成就不往下跑:裝置上可能還留著舊的 App,跑下去驗的是別的東西。
+    建置前先把上次的 APK 移開:build 接了管線會吃掉失敗、產物也可能放到別處,那時指令照樣回 0,不移就拿舊的去驗。
+    不比建置前後的檔:沒改動的重建跟被吃掉的失敗,時間與內容都一樣。移開而不是直接刪:建不出來時還救得回來。"""
+    rel = e2e["apk"].strip()
+    apk, prev = os.path.join(root, rel), previous_apk(st.run_dir)
+    try:
+        move_file(apk, prev)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        st.fail("build", f"移不開上次建的 {rel}({e.strerror or e}):留著它就分不出這次有沒有真的建出來")
+        return False
+    say_previous(st.run_dir, rel, "上次建的 APK 先移開,建成就刪")
+    if st.step("build", ["sh", "-c", e2e["build"]]) != 0:
+        return False
+    if os.path.islink(apk) or not os.path.isfile(apk):
+        # 判定只轉印最後 200 字,所以寫短
+        st.fail("build", f"建完找不到 {rel}(或它是捷徑):產物放到別處、apk 寫錯,或 build 接了管線把失敗吃掉(看這次產物的 logs/build-1.out)")
+        return False
+    if os.path.lexists(prev):
+        os.unlink(prev)
+    st.data["apk"]["built_sha256"] = sha256_file(apk)
+    if st.step("install", [ADB, "-s", serial, "install", "-r", apk], timeout=T_SHORT * 5) != 0:
+        return False
+    st.data["apk"]["installed_sha256_before"] = installed_sha(serial, e2e["package"])
+    return True
+
+
 def accept(cfg, serial, st):
     e2e, pkg, rd = cfg["e2e"], cfg["e2e"]["package"], st.run_dir
     env = dict(os.environ, ANDROID_SERIAL=serial)
-    st.step("build", ["sh", "-c", e2e["build"]])
-    apk = os.path.join(root, e2e["apk"])
-    st.data["apk"]["built_sha256"] = sha256_file(apk) if os.path.isfile(apk) else None
-    st.step("install", [ADB, "-s", serial, "install", "-r", apk], timeout=T_SHORT * 5)
-    st.data["apk"]["installed_sha256_before"] = installed_sha(serial, pkg)
+    if stab_to_run(cfg) and os.environ.get("LUMOS_E2E_COLLECT"):   # 這次真的要收記憶體、又換了收集腳本(測試用替身):judge 看到就不寫查證紀錄
+        st.data["collector_override"] = COLLECT
+    if not install(e2e, serial, st):
+        return
     dev = st.data["device"]
     dev["model"] = adb(serial, "shell", "getprop ro.product.model")[1].strip()
     dev["release"] = adb(serial, "shell", "getprop ro.build.version.release")[1].strip()
@@ -491,8 +579,6 @@ def accept(cfg, serial, st):
         evid = os.path.join(rd, "visual", v)
         st.step("visual", ["sh", ".maestro/visual-check.sh", v, evid], name=v,
                 env=dict(env, THRESHOLD=th, MAESTRO_DEVICE=serial))
-    if stab_to_run(cfg) and os.environ.get("LUMOS_E2E_COLLECT"):   # 這次真的要收記憶體、又換了收集腳本(測試用替身):judge 看到就不寫查證紀錄
-        st.data["collector_override"] = COLLECT
     for scn in stab_to_run(cfg):   # None=stability 段本身(整套);有名字=stability_scenarios 的情境,收在 <run-id>.<情境> 目錄
         sid = run_id if scn is None else f"{run_id}.{scn}"
         # stability 段本身:拿掉 shell 裡殘留的 LUMOS_STABILITY_SCENARIO,不然收集腳本會改用那個情境、結果卻記成段本身
@@ -574,11 +660,15 @@ def main():
     finally:
         stop_listening()   # 收尾與 judge 期間不再接中斷:紀錄要寫完
         drop_lock(lock)
+    say_previous(run_dir, cfg["e2e"]["apk"].strip(), "上次建的 APK 還留著(這次沒建成或中途斷掉)")
     st.data["ended"] = now()
     st.save()
     rc = judge(run_dir)
     return 2 if st.data["interrupted"] else rc
 
 
-sys.exit(main())
+try:
+    sys.exit(main())
+except (Terminated, KeyboardInterrupt):   # 開跑前檢查途中就被中斷(開跑後的由 main 自己收尾)
+    die("還沒開跑就被中斷,沒寫任何東西")
 PY

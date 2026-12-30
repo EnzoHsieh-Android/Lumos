@@ -958,8 +958,10 @@ def t_newproj_table_spawns_only_listed():
     或叫了別的程式;不靠一種一種模擬,漏模擬的也抓得到。"""
     print("t_newproj_table_spawns_only_listed")
     from collections import Counter
-    git, safe, probe = ("git", "-C", "<專案>"), ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "diff.external="), ("-c", _load_lumos()._PY_PROBE)
+    m = _load_lumos()
+    git, safe, probe = ("git", "-C", "<專案>"), tuple(m._git_untrusted_c()), ("-c", m._PY_PROBE)      # 防護清單有哪幾項,另一支逐字釘住(t_lwt_r2_untrusted_single_source)
     mine = {(*git, *safe, "rev-parse", "HEAD")}      # 現在的提交編號:只解析參照,不讀那個提交
+    shown = {(*git, "version")}      # 不屬於總表:印給人看時另有一行講這台機器的 git 夠不夠新;只印自己的版本,不讀專案。帶 --json 不印,所以也不准問
     upper = {(*git, "config", "core.hooksPath"),      # 掛鉤接到哪:只讀設定檔
              (*git, "rev-parse", "--path-format=absolute", "--git-common-dir"),      # git 資料夾在哪:不讀索引與物件
              ("git", "rev-parse", "--local-env-vars"), (*git, *safe, "config", "--type=bool", "core.sparseCheckout")}      # 是不是只簽出一部分:只讀設定
@@ -994,7 +996,7 @@ def t_newproj_table_spawns_only_listed():
             for cmd in (("enforcement",), ("enforcement", "--project", "--json")):
                 r, own, kids = b.spawned(*cmd)
                 more = Counter(own) - Counter(base)
-                check(f"S4 {what},{' '.join(cmd)}:總表自己只問提交編號,資料夾指定的程式沒被執行", r.returncode == 0 and set(more) == mine and not kids and not mark.exists(),
+                check(f"S4 {what},{' '.join(cmd)}:總表自己只問提交編號,資料夾指定的程式沒被執行", r.returncode == 0 and set(more) == mine | (set() if "--json" in cmd else shown) and not kids and not mark.exists(),
                       f"多出來的={dict(more)} 子程序={kids} 記號={mark.exists()} {r.stderr[-300:]}")
                 mark.unlink(missing_ok=True)
             why = b.table()["筆記形狀"][1]
@@ -1028,7 +1030,7 @@ def t_newproj_table_spawns_only_listed():
         b.event(gate="note-shape", kind="passed", undecided=0, checked=1, attempt_id="A1", head_sha=b.commit())      # 有一次放行,總表才需要問現在是哪個提交
         _r, base, _k = b.spawned("enforcement", "--json")
         _r, own, _k = b.spawned("enforcement")
-        check("S4 有簽章的專案:總表自己一樣只問提交編號", r.returncode == 0 and set(Counter(own) - Counter(base)) == mine, f"{(r.stdout + r.stderr)[-300:]} {Counter(own) - Counter(base)}")
+        check("S4 有簽章的專案:總表自己一樣只問提交編號", r.returncode == 0 and set(Counter(own) - Counter(base)) == mine | shown, f"{(r.stdout + r.stderr)[-300:]} {Counter(own) - Counter(base)}")
     _npj(signed)
     _npj(go)
 
@@ -1252,6 +1254,33 @@ def t_newproj_passed_says_undecided():
     _npj(secret)
 
 
+def t_newproj_choice_in_spec_gate_row():
+    """[沒查成就不放行 S19] 「改到的判斷有沒有測試守」住在規格閘裡,紀錄用自己的閘名:推送時被它擋下、或用環境變數略過它,規格閘那一列不說放行。
+    判準來源:計劃〈帳〉「選擇點那個閘名的紀錄也併進規格閘那一列」。應抓到的錯:規格閘自己記了通過、旁邊那筆略過沒人讀,總表說真的跑完並放行。"""
+    print("t_newproj_choice_in_spec_gate_row")
+
+    def go(b):
+        b.init("--name", "p", "--stack", "csharp")
+        b.write("a.cs", "class A {}\n")
+        sha = b.commit()
+        log, good = ".governance-log.jsonl", {"gate": "spec-gate", "kind": "passed", "undecided": 0, "checked": 1}
+        row = lambda: b.table()["規格閘"]
+        b.event(**good, attempt_id="C1", head_sha=sha)
+        check("S19 ★前置★ 規格閘通過 → 說放行", row()[0] == "ran", str(row()))
+        for n, kind in enumerate(("skipped-env", "blocked")):
+            b.event(book=log, gate="choice-kill", kind=kind, attempt_id=f"D{n}", head_sha=sha)
+            b.event(**good, attempt_id=f"D{n}", head_sha=sha)
+            st, said = row()
+            check(f"S19 選擇點那筆是 {kind}、規格閘自己寫通過 → 那一列說沒放行或沒查成", st == "failed" and "後來沒放行或沒查成" in said, f"{st} {said}")
+            b.event(**good, attempt_id=f"E{n}", head_sha=sha)
+            check("S19 ★對照★ 之後再推一次都過 → 說放行", row()[0] == "ran", str(row()))
+        for kind, more in (("blocked", {"site": "pass"}), ("run", {}), ("waived", {})):
+            b.event(book=log, gate="choice-kill", kind=kind, attempt_id="F1", head_sha=sha, **more)
+        b.event(**good, attempt_id="F1", head_sha=sha)
+        check("S19 ★對照★ 代碼審記通過前的預判、跑壞法、放行這幾種紀錄不算推送沒過", row()[0] == "ran", str(row()))
+    _npj(go)
+
+
 def t_newproj_undone_said_is_counted():
     """[新專案 S4] 規格閘、代碼審判定、新增告警、秘密掃描:畫面講了「這次沒查到某樣東西」的那一次,紀錄裡的幾項沒查到不是 0,總表就說有幾項沒查到。
     判準來源:計劃條款 S4「如果檢查…沒查成」;SARIF 2.1.0 §3.20.21「不得假設失敗的執行有完整結果」。應抓到的錯:印歸印、帳上照寫全部查完。"""
@@ -1269,24 +1298,28 @@ def t_newproj_undone_said_is_counted():
         go = lambda *before: (lambda: [f() for f in before] and None or m._spec_gate_push_check(env, f"{base}..{sha}", repo=str(b.p)))
         within = lambda fn: (lambda *_a, **_k: (fn(), ([], []))[1])      # 規格閘逐份查計劃的那一段裡發生的事
         one = {"_spec_gate_push_candidates": lambda *_a, **_k: [plan], "_choice_push_round": lambda *_a, **_k: []}
-        tool = lambda *_a, **_k: ("unverified", m._choice_push_unverified(b.p, sha, "ast-grep 不在"))
         said("規格閘:都查完", run(b.p, go(), _choice_push_round=lambda *_a, **_k: []), "passed", undecided=False, gate="spec-gate")
-        said("規格閘:選擇點那一圈缺工具", run(b.p, go(), _choice_push_switch=lambda _rr: True, _choice_push_scan=tool), "passed", undecided=True, gate="spec-gate")
-        said("規格閘:選擇點有一支檔算不出來", run(b.p, go(), _choice_push_round=lambda *_a, **_k: m._choice_push_part_unverified(b.p, sha, [("a.cs", "逾時")]) or []),
-             "passed", undecided=True, gate="spec-gate")
-        said("規格閘:選擇點的範圍算不出來", run(b.p, go(), _choice_push_switch=lambda _rr: True, _choice_push_range=lambda *_a: (None, None, "終點取不到")),
-             "passed", undecided=True, gate="spec-gate")
-        said("規格閘:選擇點的型錄表缺了", run(b.p, go(), _choice_push_switch=lambda _rr: True, _choice_requirement_langs=lambda *_a, **_k: (["csharp"], {}, {}),
-                                              _choice_push_ledger=lambda *_a, **_k: ([], None), _choice_compute=lambda *_a, **_k: {}, _choice_tables_state=lambda _r: ([("csharp", "少了型錄")], [], False)),
-             "passed", undecided=True, gate="spec-gate")
-        said("規格閘:選擇點沒有測試守,只能人驗", run(b.p, go(), _choice_push_round=lambda *_a, **_k: m._choice_push_drop_unguarded({"lines": [{"file": "a.cs"}]}, {"tests": [], "pdata": None}, ["csharp"], []) and []),
-             "passed", undecided=True, gate="spec-gate")
+        # 選擇點沒查成:原本放行、只寫沒判完,現在一律擋(Projects/選擇點沒查成就不放行_計劃)
         old = os.environ.get("LUMOS_CHOICE_SINCE")
-        os.environ["LUMOS_CHOICE_SINCE"] = "2099-01-01"
+        os.environ["LUMOS_CHOICE_SINCE"] = "2000-01-01"
         try:
-            said("規格閘:選擇點被環境變數關掉", run(b.p, go()), "passed", undecided=True, gate="spec-gate")
+            for name, patch in (("缺工具", {"_choice_sample_check": lambda *_a: ("", ("tool", "ast-grep 不在"))}),
+                                ("範圍算不出來", {"_choice_push_range": lambda *_a: (None, None, "終點取不到")}),
+                                ("型錄表缺了", {"_choice_lang_tables": lambda _x: (None, "少了型錄", True)}),
+                                ("有一支檔查不了", {"_choice_text_problem": lambda *_a: m._choice_why("編碼不是 UTF-8")})):
+                rc, evs = run(b.p, go(), _spec_gate_push_candidates=lambda *_a, **_k: [], **patch)
+                check(f"S4 規格閘:選擇點{name} → 擋,紀錄不是通過", rc == 1
+                      and not any(e["gate"] == "spec-gate" and e["kind"] == "passed" for e in evs), f"rc={rc} {evs}")
         finally:
             os.environ.pop("LUMOS_CHOICE_SINCE") if old is None else os.environ.update(LUMOS_CHOICE_SINCE=old)
+        human = {"live": ["x"], "lost": {}, "named": set(), "bare": [], "tests": [], "notes": type("N", (), {"outside": [], "big": [], "subs": [], "unread": []})()}
+
+        def by_eye(*_a, **_k):
+            r = m._ChoicePushRun(b.p, "a..b")
+            r.scan_langs = ("csharp",)
+            r.guarded(human, {"a.cs"})
+            return []
+        said("規格閘:選擇點沒有測試守,只能人驗", run(b.p, go(), _choice_push_round=by_eye), "passed", undecided=True, gate="spec-gate")
         said("規格閘:低風險計劃找不到留痕、條款測試沒跑", run(b.p, go(), **one, _door_judge=lambda *_a, **_k: {"door": "low"},
                                                       _spec_gate_push_scan=within(lambda: m._spec_gate_push_no_record(env, plan, env.notes[plan]))), "passed", undecided=True, gate="spec-gate")
         said("規格閘:同一個程序裡前一次有沒查到的,不算到這一次", run(b.p, go(), _choice_push_round=lambda *_a, **_k: []), "passed", undecided=False, gate="spec-gate")
@@ -1367,8 +1400,8 @@ def t_newproj_undone_said_in_code_review():
 
 
 def t_newproj_undone_said_in_secret_scan():
-    """[新專案 S4] 同上,秘密掃描:畫面印了看不到內容的檔(二進位、圖片、UTF-16)與合併提交有幾項,紀錄就記幾項,不另外判哪些可以不算。
-    判準來源:計劃條款 S4;git 文件「merge commits will not show a diff」。應抓到的錯:金鑰放在這些地方,總表說都查了。"""
+    """[新專案 S4] 同上,秘密掃描:畫面印了看不到內容的檔(二進位、圖片、UTF-16)有幾項,紀錄就記幾項,不另外判哪些可以不算;合併提交會看,不算。
+    判準來源:計劃條款 S4;Projects/Lumos自己打開秘密掃描_計劃 範圍 5。應抓到的錯:金鑰放在這些地方,總表說都查了。"""
     print("t_newproj_undone_said_in_secret_scan")
     m = _load_lumos()
     run, _boom, _none, said = _npj_runner(m)
@@ -1401,9 +1434,7 @@ def t_newproj_undone_said_in_secret_scan():
         b.write("m1.txt", "a\n")
         b.commit()
         b.git("merge", "-q", "--no-ff", "-m", "合", "side")
-        step("有一筆合併,那一筆沒掃", True, base=fork)
-        _rc, evs = run(b.p, lambda: m.cmd_secret_scan(str(b.p), diff_range=f"{fork}..{b.git('rev-parse', 'HEAD')}"), _ss_count=lambda *_a: (1, 0, [], 1))
-        check("S4 秘密掃描:範圍裡只有合併提交 → 記一項沒掃", [e.get("undecided") for e in evs if e["gate"] == "secret-scan"] == [1], evs)
+        step("有一筆合併,合併時手寫的內容也看了", False, base=fork)
     _npj(secret)
 
 
@@ -1464,10 +1495,13 @@ def t_newproj_gates_leave_own_record():
             rows = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
             return r, [e for e in rows if e["gate"] == gate and e["kind"] == "passed" and (e.get("checked") or 0) > 0]
         for gate in cmds:
-            r, got = run(gate, f"{base}..{sha}")
-            miss = int(gate == "spec-gate")      # 這個沙盒沒有 ast-grep,規格閘的選擇點那一圈真的沒查;全部查完寫 0 的案例在 t_newproj_undone_said_is_counted
+            miss = int(gate == "spec-gate")      # 這個沙盒沒有 ast-grep,規格閘的選擇點那一圈真的沒查:照推會擋、單次略過才放行;全部查完寫 0 的案例在 t_newproj_undone_said_is_counted
+            if miss:
+                r, got = run(gate, f"{base}..{sha}")
+                check("S4 spec-gate 缺語法樹工具 → 擋下、不留通過紀錄", r.returncode == 1 and not got and "選擇點沒查成(工具)" in r.stdout, f"rc={r.returncode} {got} {(r.stdout + r.stderr)[-500:]}")
+            r, got = run(gate, f"{base}..{sha}", **({"LUMOS_SKIP_CHOICE": "1"} if miss else {}))
             check(f"S4 {gate} 放行 → 自己留一筆(帶推送編號、提交、寫明{'有一項沒查到' if miss else '全部判完'})", r.returncode == 0 and len(got) == 1 and got[0]["attempt_id"] == "A9" and got[0]["head_sha"] == sha and got[0].get("undecided") == miss
-                  and (not miss or "選擇點這一圈算不出來(ast-grep 不在" in r.stdout),
+                  and (not miss or "選擇點這次略過(LUMOS_SKIP_CHOICE=1)" in r.stdout),
                   f"rc={r.returncode} {got} {(r.stdout + r.stderr)[-500:]}")
             r, got = run(gate, f"{sha}..{sha}")
             check(f"S4 {gate} 沒有新東西 → 不留「看過東西」的紀錄", not got, str(got))

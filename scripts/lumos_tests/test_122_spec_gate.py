@@ -748,16 +748,15 @@ def t_push_gates_say_one_line_each():
 
     # 選擇點:四條原本不出聲的放行路
     P = "[spec-gate 推送前] 選擇點:"
-    keep = {k: getattr(m, k) for k in ("_choice_since", "_choice_today", "_choice_lang_live", "_choice_env_day", "_choice_push_switch",
-                                         "_choice_push_range", "_choice_push_scan", "_choice_push_part_unverified", "_choice_push_files",
+    keep = {k: getattr(m, k) for k in ("_choice_since", "_choice_today", "_choice_lang_live", "_choice_env_day", "_choice_push_files",
                                          "_choice_test_blobs", "_choice_push_segs", "_choice_push_judge", "_choice_push_stale_tests")}
     tops = []
     try:
         m._choice_since, m._choice_today = (lambda: "2099-01-01"), (lambda: "2026-12-19")
         m._choice_lang_live = lambda lang: False
         m._choice_env_day = lambda name: ""
-        _r, out, err = _mc_quiet(m._choice_push_switch, ".")
-        check("生效日還沒到、沒被環境變數覆寫:印一行講這一圈不跑", _r is False and out.strip() == f"{P}還沒到生效日(2099-01-01),這一圈不跑", out + err)
+        _r, out, err = _mc_quiet(m._choice_push_round, ".", "HEAD~1..HEAD")
+        check("生效日還沒到、沒被環境變數覆寫:印一行講這一圈不跑", _r == [] and out.strip() == f"{P}還沒到生效日,這一圈不跑", out + err)
         for k in ("_choice_since", "_choice_today", "_choice_lang_live", "_choice_env_day"):
             setattr(m, k, keep[k])
         proj, kg, ctl = _mc_repo(tag="owr7c")
@@ -769,35 +768,31 @@ def t_push_gates_say_one_line_each():
         _os_e.environ["LUMOS_CHOICE_SINCE"] = "2000-01-01"   # 執行器全域把生效日推到 9999 年,這一段要選擇點照跑
         _os_e.environ.pop("LUMOS_CHOICE_SINCE_CSHARP", None)
         try:
-            _r, out, err = _mc_quiet(m._choice_push_judge_round, proj, "HEAD~1..HEAD", None, "push", {})
+            _r, out, err = _mc_quiet(m._choice_push_round, proj, "HEAD~1..HEAD")
         finally:
             for k, v in _old.items():
                 if v is None:
                     _os_e.environ.pop(k, None)
                 else:
                     _os_e.environ[k] = v
-        line = [x for x in out.splitlines() if x.startswith(P + "這次不用處置")]
-        check("沒改到看得懂的正式碼:印一行逐語言講原因", _r == [] and len(line) == 1 and "Kotlin:改到的行沒有 Kotlin 正式碼" in line[0]
-              and "C#:沒有宣告 C# 測試平台" in line[0], out + err)
-        m._choice_push_switch = lambda rr: True
-        m._choice_push_range = lambda rr, g, p: ("a..b", "b" * 40, "how")
-        m._choice_push_part_unverified = lambda *a, **k: None
-        m._choice_push_scan = lambda *a, **k: ("ok", ({"lines": [{"file": "A.kt", "line": 3, "status": "no_mutant"}], "unverified": []}, {}))
-        _r, out, err = _mc_quiet(m._choice_push_judge_round, proj, "HEAD~1..HEAD", None, "push", {})
-        check("改到的行沒有挑得出壞法的:印一行講不用處置", _r == [] and f"{P}改到的行沒有挑得出壞法的" in out, out + err)
+        check("沒改到看得懂的程式檔:印一行講不適用", _r == [] and out.strip() == f"{P}這次沒有改到 Kotlin、C#、Swift 的檔,不適用", out + err)
+        run = m._ChoicePushRun(proj, "HEAD~1..HEAD")
+        run.at, run.scan_langs, run.done, run.entries = "b" * 40, ("kotlin",), {"A.kt"}, {"A.kt": ("kotlin", "0" * 40, "", None)}
+        _r, out, err = _mc_quiet(run.lines, [{"file": "A.kt", "line": 3, "status": "no_mutant"}])
+        check("改到的行沒有挑得出壞法的:印一行講不用處置、那支檔的去向是不用查", run.bad == [] and run.acct["A.kt"][0] == "不用查" and f"{P}改到的行沒有挑得出壞法的" in out, out + err)
         m._choice_push_files = lambda *a, **k: 1
         m._choice_test_blobs = lambda *a, **k: ({}, False)
         m._choice_push_segs = lambda *a, **k: {}
         m._choice_push_judge = lambda *a, **k: ({**{r: [] for r in m._CHOICE_PUSH_REASONS}, "存活·第3層": [], "不唯一": []}, [], 0)
         lines = [{"file": "A.kt", "line": 3, "status": "mutant"}, {"file": "A.kt", "line": 4, "status": "not_unique"}, {"file": "A.kt", "line": 5, "status": "no_mutant"}]
         _r, out, err = _mc_quiet(m._choice_push_verdict, proj, "b" * 40, "a..b", "how", {"lines": lines}, {"tests": [], "bound": {}, "pdata": {"platforms": {}}}, {}, set())
-        check("要處置的行都已處置:印一行講 2 行都有處置、放行", _r == [] and f"{P}要處置的 2 行都有處置" in out, out + err)
+        check("要處置的行都已處置:印一行講 2 行都有處置、放行", _r == ([], []) and f"{P}要處置的 2 行都有處置" in out, out + err)
         # 回報上限沒抽中的存活行不算「有處置」(代碼審 r1 正確性席 F1:10 行存活只抽 3 行,原本照樣講 10 行都有處置)
         _unp = dict(lines[0], fp="fpA3", decl="fun clamp", mutant={"row": "a < b → a <= b"})
         m._choice_push_judge = lambda *a, **k: ({**{r: [] for r in m._CHOICE_PUSH_REASONS}, "存活·第3層": [], "不唯一": []}, [_unp], 1)
         _r, out, err = _mc_quiet(m._choice_push_verdict, proj, "b" * 40, "a..b", "how", {"lines": lines}, {"tests": [], "bound": {}, "pdata": {"platforms": {}}}, {}, set())
         check("有沒抽中的存活行:「都有處置」那句只算要求處置的 1 行,不把沒抽中的算進去",
-              _r == [] and "另有 1 行存活沒抽中" in out and f"{P}要處置的 1 行都有處置" in out and "要處置的 2 行" not in out, out + err)
+              _r == ([], []) and "另有 1 行存活沒抽中" in out and f"{P}要處置的 1 行都有處置" in out and "要處置的 2 行" not in out, out + err)
     finally:
         for k, f in keep.items():
             setattr(m, k, f)

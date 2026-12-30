@@ -343,7 +343,7 @@ def t_runner_isolation_r1_fixes():
     check("r1-②: 只在基準線有意義的環境判紅(來源 repo 且非 Windows;判法在單一程序與預設切片共用的 _skip_baseline_applies)",
           "_baseline_applies = _skip_baseline_applies()" in seg and bool(_hm) and "win32" in _hm.group(1)
           and "lumos-project-notes" in _hm.group(1), seg[:200])
-    check("r1-②: 留了環境變數可以暫時放行", "LUMOSEXPECTED_SKIP_MAX" in src, "")
+    check("r1-②: 上限讀環境變數(測試自己要用;判紅訊息不提它,見 t_skip_over_message_no_raise_hint)", "LUMOSEXPECTED_SKIP_MAX" in src, "")
 
     # ③ 早退也要收尾:真的跑一次打錯字的 -k,看有沒有留下現場
     # ★給它一個自己的空暫存目錄★(2026-09-08 修):原本是數「整個系統暫存目錄底下有幾個
@@ -1270,7 +1270,7 @@ def t_doctor_about_code_expiry():
     check("不計 issues(doctor rc0)", r.returncode == 0, f"rc={r.returncode}")
     import subprocess as _sp
     r0 = _sp.run([sys.executable, GRAPHCTL, "--vault", str(v), "doctor"], capture_output=True, text=True, env={**_os.environ, "LUMOS_IMPACT_ABOUT": "0"})
-    check("⑥knob=0 → 整段略過、不列", "改過.md" not in s2(r0.stdout) and "總開關" in s2(r0.stdout), s2(r0.stdout)[-400:])
+    check("⑥設了 LUMOS_IMPACT_ABOUT=0 也照查、照列(那個設定只管波及查詢的排序)", s2(r0.stdout) == out and "改過.md" in out, s2(r0.stdout)[-400:])
 
 
 def t_loop_disposal_zero_findings():
@@ -1567,7 +1567,8 @@ def t_hooks_python_fallback():
     repo = pathlib.Path(GRAPHCTL).resolve().parent.parent
     # 2026-09-29 最低 Python 3.14:不再寫死 python3||python,改內嵌「找任何版本的 python」段(先試 python3.14…、
     # 固定位置,最後才 python3、python、py),逐字一致由 t_python_launcher_blocks_agree 守
-    for h in ("pre-commit", "post-commit", "pre-push"):
+    # post-commit 不在內:它寫帳不叫 python(Projects/跳過說實話_計劃;t_skip_after_block_is_recorded 在沒有 python 的現場驗)
+    for h in ("pre-commit", "post-checkout", "pre-push"):
         t = (repo / "scripts" / "hooks" / h).read_text(encoding="utf-8")
         check(f"{h}: 有找任何版本 python 的內嵌段(含 python3、python 退路)",
               "_lumos_any_python()" in t and "for _c in python3 python; do" in t, "缺內嵌段")

@@ -34,6 +34,29 @@ GRAPHCTL = str(Path(__file__).resolve().parent / "lumos")
 _HELPER_SRC_CACHE = {}
 
 
+def _class_source(cls):
+    """類別自己那一段原始碼。分檔都在入口的命名空間執行,類別只記得行號、不記得是哪支檔(__module__ 一律是入口),
+    標準庫的 getsource 會拿那個行號去切本檔;函式的程式物件帶著檔名,沒有這個問題。所以逐檔看那一行是不是這個類別。
+    找不到就丟 OSError,跟讀不到原始碼同一種(當場組出來的類別沒有行號,也算)。"""
+    import inspect as _insp
+    import linecache as _lc
+    import re as _re
+    import tokenize as _tk
+    if not (top := getattr(cls, "__firstlineno__", 0)):
+        raise OSError(f"類別 {cls.__name__} 沒有原始碼位置")
+    for p in (Path(__file__).resolve(), *sorted(_SUITE_DIR.glob("*.py"))):
+        at = _lc.getlines(str(p))[top - 1:]
+        if not at or not _re.match(rf"class {cls.__name__}\b|@", at[0]):
+            continue
+        try:
+            block = _insp.getblock(at)
+        except (SyntaxError, _tk.TokenError):      # 別支檔的那一行剛好在長字串裡、又以 @ 開頭:切不出來就不是它
+            continue
+        if any(_re.match(rf"class {cls.__name__}\b", ln) for ln in block):
+            return "".join(block)
+    raise OSError(f"找不到類別 {cls.__name__} 的原始碼")
+
+
 def _helper_sources_in(src):
     """測試原始碼裡呼叫到的、本檔定義的非測試函式(一跳):把它們的原始碼一起拿來比對。
     合約席 r1:t_commands_table_shape 把「要讀哪幾份文件」交給輔助函式,測試本身一個路徑字樣都沒有,單看它自己會被漏掉。"""
@@ -48,7 +71,7 @@ def _helper_sources_in(src):
             continue
         if name not in _HELPER_SRC_CACHE:
             try:
-                _HELPER_SRC_CACHE[name] = _insp.getsource(fn)
+                _HELPER_SRC_CACHE[name] = _class_source(fn) if isinstance(fn, type) else _insp.getsource(fn)
             except (OSError, TypeError):
                 _HELPER_SRC_CACHE[name] = ""
         out.append(_HELPER_SRC_CACHE[name])
@@ -72,8 +95,13 @@ def _reads_main_source(src):
 
 
 def _reads_suite_source(src):
-    """這支測試是不是把測試總檔的原文讀進來掃:走 _suite_text(),或自己照路徑讀那支檔。"""
-    return "_suite_text()" in src or _reads_whole_file(src, _KEYS_SELF_PATH, _KEYS_SELF_PATH)
+    """這支測試是不是把測試總檔的原文讀進來掃:走 _suite_text()、逐一列出真的分檔資料夾,或自己照路徑讀那支檔。"""
+    return "_suite_text()" in src or _reads_each_part(src) or _reads_whole_file(src, _KEYS_SELF_PATH, _KEYS_SELF_PATH)
+
+
+def _reads_each_part(src):
+    """這支測試是不是逐一列出真的分檔資料夾。"""
+    return "_SUITE_DIR.glob(" in src
 
 
 def _reads_whole_file(src, at, saved):
@@ -90,7 +118,8 @@ def _reads_whole_file(src, at, saved):
 
 def _keys_suite_select(tests, keys, cap=0.3, table=None):
     """挑出跟這次改動有關的測試(keys:改到的頂層函式名/子命令名/檔名/資料夾名),排順序、設時間上限。回 (選中的測試, 說明 dict)。
-    分三類依序收(Projects/推送排隊與挑測試修復_計劃 範圍 5):①名字就在 keys 裡的 ②改到主程式或測試總檔時,直接讀那支檔原文的守衛(有自己的配額)
+    逐一讀真的分檔資料夾的守衛最先收(改到分檔時;只有整套一起看才會紅,而且只有幾支),改到的測試再多也擠不掉。
+    其餘分三類依序收(Projects/推送排隊與挑測試修復_計劃 範圍 5):①名字就在 keys 裡的 ②改到主程式或測試總檔時,直接讀那支檔原文的守衛(有自己的配額)
     ③原始碼整字提到任何一個關鍵字的:0.2 秒以內的先收,其餘提到的名字越少測試用的越先。同級快的先、再照名字;放不下的跳過、續試下一支;排最前面那支一定收。
     一個關鍵字選中超過 cap 的測試就當它太泛、整個丟掉(併發席 r1:改到 check 這種名字會選中全部,單行程跑比全套分片還慢)。
     每一片都各自算一次,所以同樣的輸入一定要挑出同一批(不看時鐘、不看上次結果)。"""
@@ -131,10 +160,11 @@ def _keys_suite_select(tests, keys, cap=0.3, table=None):
         picked.append(n)
         used += secs[n]
         return True
-    for n in sorted(own, key=fast):
+    first = {n for n, src in srcs if me and _reads_each_part(src)}
+    for n in [*sorted(first, key=fast), *sorted(set(own) - first, key=fast)]:
         _take(n)
     quota = 0.0
-    for n in sorted(src_guards, key=fast):
+    for n in sorted(set(src_guards) - first, key=fast):
         if picked and quota + secs[n] > _KEYS_SOURCE_BUDGET:
             late.append(n)
         elif _take(n):
@@ -203,7 +233,8 @@ PASS, FAIL, SKIP = 0, 0, 0
 # 跑全套時「預期最多跳過幾支」的基準線。跳過不會紅,所以沒有基準線的話,
 # 「本來跑得到、現在跑不到」會完全無聲——2026-09-06 就這樣漏過一次(見 main() 尾段)。
 # 目前值 0:這台是 POSIX 又是來源 repo,所有跳過通道的條件都不成立。
-# 在別的環境(Windows、消費端)跳過本來就會多,那時照訊息說的調整並寫理由。
+# 在別的環境(Windows、消費端)跳過本來就會多,那裡只記不判紅(_skip_baseline_applies)。來源 repo 紅了不要調這個數,
+# 修好現場或改寫那支測試(_print_skip_over 的兩種可能)。
 EXPECTED_SKIP_MAX = int(__import__("os").environ.get("LUMOSEXPECTED_SKIP_MAX", "0"))
 
 
@@ -266,7 +297,9 @@ _os_mod.environ.setdefault("LUMOS_KT_SIT_SPEC_SINCE", "9999-12-31")   # 情境�
 _os_mod.environ.setdefault("LUMOS_FINDING_SEAT_SINCE", "9999-12-31")   # 代碼審發現記出處席位:既有造帳測試停在生效前(載體不必填 --finding-seat);新測試用 _fs_since 改
 _os_mod.environ.setdefault("LUMOS_CODELOOP_TIER_MATCH_SINCE", "9999-12-31")   # 高風險改動要高風險審查留痕:既有代碼審測試停在生效前(不比審查等級);新測試用 _tm_since 改
 _os_mod.environ.setdefault("LUMOS_FIX_RECHECK_SINCE", "9999-12-31")   # 末輪修補複看:既有造帳測試停在生效前(最後一輪有 major 也不要求複看);新測試用 _frc_on 改
+_os_mod.environ.setdefault("LUMOS_REVIEW_COVER_SINCE", "9999-12-31")   # 審過的內容:既有造帳測試停在生效前(不核對看過的是哪一版);新測試用 _cov_on 改
 _os_mod.environ.setdefault("LUMOS_REVIEW_BASIS_SINCE", "9999-12-31")   # 記帳依據判讀:既有造帳測試停在生效前(不判、不寫新欄位、不印提示);新測試用 _rbj_since 改
+_os_mod.environ.setdefault("LUMOS_EXPECTED_SOURCE_SINCE", "9999-12-31")   # 預期結果寫是誰定的:既有計劃與推送測試停在生效前(不讀來源欄、不擋沒有條款的計劃);新測試用 _ex_new 改
 
 
 def run(vault, *args, expect_rc=None):
@@ -463,10 +496,28 @@ def _mk_gate_fixture():
 #
 # 用 SIGALRM:單進程、零依賴、不影響既有測試。沒有 SIGALRM 的平台(Windows)自動
 # 退回「不設限」,行為與加這條之前完全一致。
-import os as _os_timeout
 import time as _time_slow
 
-TEST_TIMEOUT_SEC = int(_os_timeout.environ.get("LUMOS_TEST_TIMEOUT", "180"))
+TEST_TIMEOUT_SEC = 180   # 沒設時的上限,跟主程式的 _TEST_TIMEOUT_DEFAULT 同一個數(t_test_timeout_override_visible 守);有設時由 _apply_test_timeout 換掉
+
+
+def _apply_test_timeout():
+    """環境有設 LUMOS_TEST_TIMEOUT 時,照主程式的讀法換掉單支時限並講一句(跟合約測試同一支讀法,Projects/檢查變鬆要講出來_計劃 範圍 7)。
+    沒設就不載入主程式;主程式載不進來時照預設,不放寬。"""
+    global TEST_TIMEOUT_SEC
+    import os as _o
+    if not _o.environ.get("LUMOS_TEST_TIMEOUT", "").strip():
+        return
+    try:
+        secs, said, _wide = _load_lumos_inproc()._test_timeout()
+    except Exception as e:   # 載入主程式丟什麼都有可能(同 _load_durations_table)
+        print(f"⚠ LUMOS_TEST_TIMEOUT 沒有用上:主程式載不進來({type(e).__name__}),單支時限照預設 {TEST_TIMEOUT_SEC} 秒", file=sys.stderr)
+        return
+    TEST_TIMEOUT_SEC = secs
+    if said:
+        print(f"⚠ {said}", file=sys.stderr)
+
+
 # 每支耗時,收尾印最慢五支。★這不是效能監控,是超時上限的校準依據★:
 # 上限要對「現在最慢那支」有足夠餘裕,否則慢一點的機器(CI)會假紅,
 # 然後下一步就是有人把 LUMOS_TEST_TIMEOUT 設 0 繞過——閘變裝飾。
@@ -588,7 +639,10 @@ TIMEOUT_OVERRIDE = {"t_ci_wait": 450,          # 132.3s → 餘裕 3.4x
                     "t_suite_strips_git_env_from_hook_invocation": 360,
                     # 本機單跑就要 187 到 236s(2026-12-12 在介面契約差異閘合併前後的主線交替量,合併前也超過 180s;
                     # 2026-12-13 代碼審正確性席在負載約 5 時單跑又逾時一次),是這支本身慢,不是別的測試擠的
-                    "t_codeloop_guard_prepush": 360}
+                    "t_codeloop_guard_prepush": 360,
+                    # 本機 53 到 85s、66s(2026-12-30 兩次量,後一次機器較忙);都要真的開很多次 lumos,CI 慢約一倍就貼著 180s
+                    "t_skip_once_all_say_and_log": 360,
+                    "t_test_timeout_override_visible": 360}
 
 
 # 繼承 BaseException(同 pytest 的 OutcomeException):測試在程序內叫 lumos 時,受測程式的 except Exception 不准把逾時當成自己的錯吞掉
@@ -599,7 +653,7 @@ class TestTimeout(BaseException):
 
 # lumos main() 入口會改的 git 環境變數(代碼審 code-派工鏡頭可指定目標repo r2 通才3):測試在行程內呼叫 main() 時,改的值不准留給後面的測試;
 # 執行器每支測試前後存回(t_lumos_inproc_main_keeps_git_entry_env 比對這份清單與 main() 實際改的變數)。
-_LUMOS_ENTRY_ENV = ("GIT_NO_REPLACE_OBJECTS", "GIT_GRAFT_FILE", "GIT_DIFF_OPTS", "GIT_EXTERNAL_DIFF")
+_LUMOS_ENTRY_ENV = ("GIT_ALLOW_PROTOCOL", "GIT_TRACE2_EVENT", "GIT_NO_LAZY_FETCH", "GIT_TRACE2_PARENT_SID", "GIT_NO_REPLACE_OBJECTS", "GIT_GRAFT_FILE", "GIT_DIFF_OPTS", "GIT_EXTERNAL_DIFF", "GIT_OPTIONAL_LOCKS", "GIT_PAGER", "GIT_CONFIG_PARAMETERS")
 
 
 def _keep_lumos_entry_env(fn):
@@ -617,20 +671,20 @@ def _keep_lumos_entry_env(fn):
 
 
 def run_with_timeout(fn, seconds):
-    """跑 fn,超過 seconds 秒拋 TestTimeout。seconds<=0 或平台無 SIGALRM = 不設限。"""
+    """跑 fn,超過 seconds 秒(收小數)拋 TestTimeout。seconds<=0 或平台無 SIGALRM = 不設限。"""
     import signal
     if seconds <= 0 or not hasattr(signal, "SIGALRM"):
         return fn()
 
     def _boom(signum, frame):
-        raise TestTimeout(f"超過 {seconds}s 未結束")
+        raise TestTimeout(f"超過 {seconds:g}s 未結束")
 
     old = signal.signal(signal.SIGALRM, _boom)
-    signal.alarm(seconds)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
     try:
         return fn()
     finally:
-        signal.alarm(0)
+        signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, old)
 
 
@@ -1067,13 +1121,22 @@ def _no_slot_line(why):
     return f"\n沒排到名額就跑:{why}" if why else ""
 
 
+def _print_skip_over(what, n, names):
+    """跳過超過上限而判紅時講的話,單一程序與切片彙總共用(Projects/跳過說實話_計劃)。
+    ★每一行都要帶 ✗★:推送前掛鉤的紅燈摘要只撈帶 ✗ 的行,少了它推送的人看不到是哪幾支、該怎麼辦。
+    ★不教人調高上限★:調了之後少跑的測試就再也沒人發現。"""
+    more = f" 等 {len(names)} 支" if len(names) > 20 else ""
+    print(f"  ✗ {what} {n} 支,比預期上限 {EXPECTED_SKIP_MAX} 支多,判紅(跳過=這輪沒驗到):{', '.join(names[:20])}{more}")
+    print("  ✗ 兩種可能:①現場壞了(東西不見、工具沒裝、環境變數設錯)→ 修好現場再跑一次;"
+          "②這支測試在這個系統本來就跑不了 → 把測試改寫成跑得了,或回報。上限不是出路,不要動它")
+
+
 def _fanout_report(args, res, n, work, no_slot=""):
     """各片都結束後:加總、判跳過上限、印總數、寫合併摘要;有紅印紅的測試名與沒過的片的輸出路徑回 1,全綠刪工作目錄(沒帶 --keep-tmp)回 0。"""
     import json as _j, shutil as _sh
     tot, bad = _fanout_total(res, n)
     if _skip_baseline_applies() and tot["skipped"] > EXPECTED_SKIP_MAX:
-        print(f"  ✗ 各片跳過加總 {tot['skipped']} 支,比預期上限 {EXPECTED_SKIP_MAX} 支多(單一程序跑時同一個判法):"
-              f"{', '.join(tot['skipped_names'][:20])}")
+        _print_skip_over("各片跳過加總", tot["skipped"], tot["skipped_names"])
         bad.append(0)
     _print_fetches(tot["fetches"])
     for i in range(1, n + 1):
@@ -1368,6 +1431,7 @@ def main():
             # ★這條只管「要真的跑」的路★:上面 --list 是查詢,不適用。
             print(f"✗ -k '{_args.keyword}' 選中 0 個測試(t_ 名單無此子字串)——視為失敗", file=sys.stderr)
             return 1
+        _apply_test_timeout()
         print(f"lumos 測試({len(tests)} 案例)")
         _shared = _share_build(_args, len(tests), _run_root)
         global FAIL, SKIP
@@ -1461,7 +1525,7 @@ def main():
                     pass
         if SLOWEST:
             top = sorted(SLOWEST, reverse=True)[:5]
-            print(f"\n最慢 5 支(超時上限 {TEST_TIMEOUT_SEC}s;餘裕 = 上限 / 最慢):")
+            print(f"\n最慢 5 支(超時上限 {TEST_TIMEOUT_SEC:g}s;餘裕 = 上限 / 最慢):")
             for sec, name in top:
                 lim = TIMEOUT_OVERRIDE.get(name, TEST_TIMEOUT_SEC)
                 ratio = (lim / sec) if sec > 0 else float("inf")
@@ -1493,19 +1557,12 @@ def main():
         # 且非 Windows(Windows 分支的跳過是合法的)。其餘環境只印一行觀測,不判紅。
         if not _args.keyword and SKIP > EXPECTED_SKIP_MAX:
             _baseline_applies = _skip_baseline_applies()
-            print(f"  這次跳過 {SKIP} 支,比預期上限 {EXPECTED_SKIP_MAX} 支多。"
-                  f"跳過不會出現在紅字裡,但它代表那些測試這輪沒驗到。")
-            # r1 折入:只印總數的話,「本來跳 A、現在改跳 B」這種換人的漂移量不到
-            # ——兩邊相減淨額一樣。所以把名字列出來,人一眼看得出換的是誰。
-            print(f"  跳過的是:{', '.join(SKIPPED_NAMES)}")
             if _baseline_applies:
                 FAIL += 1
-                print(f"  ✗ 判紅:這台是來源 repo 又不是 Windows,所有跳過通道的條件本來都不成立"
-                      f"——多出來的跳過幾乎一定是現場被弄壞了(例如某個環境變數設錯,害測試找不到它要的東西)。")
-                print(f"  確認過而且合理的話,把 EXPECTED_SKIP_MAX 調成 {SKIP} 並在旁邊寫一句為什麼,"
-                      f"或設 LUMOSEXPECTED_SKIP_MAX=<數字> 暫時放行。")
+                _print_skip_over("這次跳過", SKIP, SKIPPED_NAMES)
             else:
-                print(f"  (這台不是來源 repo 或是 Windows,跳過本來就會多,所以只記不判紅)")
+                print(f"  這次跳過 {SKIP} 支,比預期上限 {EXPECTED_SKIP_MAX} 支多:{', '.join(SKIPPED_NAMES)}")
+                print("  (這台不是來源 repo 或是 Windows,跳過本來就會多,所以只記不判紅)")
         if _args.shard:
             # ★跑完再讀一次耗時表,跟開頭讀到的比★(代碼審 r1 併發資源席):各片各自讀表,有人在各片啟動之間換了表
             # (刷新、切分支、git pull),各片就照不同的表分,聯集不再等於全部、卻全綠。先啟動的那片結尾一定讀到新表,在這裡擋下。

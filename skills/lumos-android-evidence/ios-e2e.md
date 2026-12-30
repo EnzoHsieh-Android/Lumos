@@ -17,7 +17,7 @@
 |---|---|
 | 開發中改了某個功能 | `sh scripts/templates/ios-e2e-run.sh --changed`;知道是哪個就 `--feature <功能>` 或 `--case <功能.情境>` |
 | 只驗模擬器與工具 | `sh scripts/templates/ios-e2e-run.sh --preflight`;工作目錄有改動時加挑法,例如 `--preflight --changed` |
-| 準備推送 | 先提交,再 `lumos android-e2e check` 看會不會擋;照它印的跑,要整套就不帶挑法 `sh scripts/templates/ios-e2e-run.sh` |
+| 準備推送 | 先提交,再 `lumos android-e2e check` 看會不會擋(`status` 是 `ci` 等於沒判,清掉環境裡的 `CI`、`GITHUB_ACTIONS` 再跑);照它印的跑,要整套就不帶挑法 `sh scripts/templates/ios-e2e-run.sh` |
 | 回頭看驗過什麼 | `lumos android-e2e history` |
 
 - 沒有 `--no-perf`、`--no-memory`:iOS 沒有那兩塊。
@@ -26,6 +26,7 @@
 - 要 Maestro 2.12 以上:更舊的在 Xcode 27 的模擬器上開不起 App。缺工具或要升級時,先列出工具名稱、來源、版本、會改到什麼,人同意才裝;沒同意就明記「未驗+原因」。
 - 跑完把它印的紀錄檔 `git add` 提交(`.lumos/e2e-records/`)。
 - 新增功能或使用情境:寫驗收句、宣告單向門、補 `features` 對照表的做法跟 Android 相同,見 `SKILL.md`〈新增功能或使用情境時一起補〉;不同的只有要跑的東西:情境裡列 `flows` 與 `visual`,不列 `macrobench` 與 `stability`(寫了會擋)。
+- 一次驗收裡只要看過紅(含第一次沒過、正在重跑),同一版先前的通過當下就作廢,中途關掉也一樣,要重跑到過;還沒看到紅就被中斷才留著。
 - 紅了先看終端在那支流程後面印的「現場」(逐步記錄、失敗截圖)與「閃退紀錄」(Maestro 自己收的那一份)。
 
 ## 設定
@@ -52,6 +53,7 @@
 - `build` 要用 `-derivedDataPath` 把產物放在專案裡被 git 忽略的地方。目的地寫 `generic/platform=iOS Simulator`,不要寫死機型,不然會跟腳本挑到的那台對不上。
 - `app` 要指到被 git 忽略的建置產物:**腳本每次建置前會先刪掉它**,免得這次其實沒建出來、卻拿上次的舊 App 去驗。沒被忽略、底下有進版控的檔、或路徑經過捷徑就不開跑。
 - `build` 接了管線(例如接 `xcbeautify`)時,前面加 `set -o pipefail;`,不然建置失敗會被吃掉;忘了加也不會驗到舊的 App,只是訊息會說「建完找不到 App」或「不是完整的 App」,看不到真正的建置錯誤。
+- **`app` 直接指到 Xcode 產出的位置,不要讓 `build` 自己把 App 複製到別處**:編譯失敗時,複製的會是上次那份,腳本分不出來。一定要複製的話,用 `&&` 串、不接管線,前一步失敗就不會複製:`xcodebuild … build && rm -rf build/dist && mkdir -p build/dist && ditto build/dd/Build/Products/Debug-iphonesimulator/Example.app build/dist/Example.app`。
 - 流程與截圖流程開頭的 `appId` 要跟 `bundle_id` 一樣,不一樣不開跑;流程中途要開別的 App,寫在那一步 `launchApp` 的 `appId`。
 - 不收 Android 的鍵:`package` 改寫 `bundle_id`,`apk` 改寫 `app`,`adb_serial` 改用上面的環境變數。
 - **測試資料夾要自己寫進 `exclude`**:不會照名字自動略過(有專案把 App 自己的程式放在叫 `UITests` 的資料夾)。設定檢查會提醒看起來像測試的資料夾;不寫的話,只改測試也要重驗。

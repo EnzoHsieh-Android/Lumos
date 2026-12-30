@@ -1147,6 +1147,11 @@ def _evsl_ci_fetch_problems(ci, rules):
             out += [] if re.search(r"(?m)^          fetch-depth: 0\b", s) else ["shards 沒抓全部提交"]
             out += ["shards 另設了 filter,會蓋掉「用到才抓」"] if re.search(r"(?m)^          filter:", s) else []
         out += [] if steps or name != "shards" else ["shards 沒有取檔步驟"]
+        if name == "shards":      # 補舊版內容那一步:要有、要排在跑測試前面、真的照清單抓
+            fill, run = body.find("- name: 補上全套測試會讀的舊版內容"), body.find("scripts/test_lumos.py --shard")
+            step = body[fill:].split("\n      - ", 1)[0] if fill >= 0 else ""
+            out += [] if 0 <= fill < run else ["shards 沒有在跑測試前補舊版內容"]
+            out += [] if re.search(r"(?m)^          git .*\bfetch\b.* --filter=blob:none --stdin < /tmp/need-blobs\.txt$", step) and "set -eo pipefail" in step else ["shards 補舊版內容那一步沒有照清單抓、或失敗不會紅"]
     return out
 
 
@@ -1162,6 +1167,8 @@ def t_evslim_ci_shards_fetch():
     for label, a, b in (("規則少一行", f"            {rules[1]}\n", ""), ("只認資料夾", "cone-mode: false", "cone-mode: true"),
                         ("空行後多排除一塊", f"            {rules[1]}\n", f"            {rules[1]}\n\n            !/docs/\n"),
                         ("只抓最近", "fetch-depth: 0", "fetch-depth: 1"), ("整段拿掉", "sparse-checkout: |", "x: |"),
+                        ("補舊版內容那一步拿掉", "- name: 補上全套測試會讀的舊版內容", "- name: x"), ("補舊版內容失敗不紅", "set -eo pipefail\n          s=", "s="),
+                        ("補舊版內容不抓", "--filter=blob:none --stdin <", "--filter=blob:none --stdin --dry-run <"),
                         ("另設過濾", "          fetch-depth: 0", "          filter: tree:0\n          fetch-depth: 0")):
         bad = ci[:at] + ci[at:end].replace(a, b, 1) + ci[end:]
         check(f"改壞「{label}」要抓到", bad != ci and _evsl_ci_fetch_problems(bad, rules) != [], label)

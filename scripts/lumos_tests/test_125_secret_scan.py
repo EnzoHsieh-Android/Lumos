@@ -172,12 +172,12 @@ def t_secret_scan_untooled_refs_free():
 
 
 def t_secret_scan_tool_refs_share_budget():
-    """[S121] 共用預算只算要叫工具的 ref:budget_sec 3、同一支狀態檔,第一個 ref 有新提交、工具睡 2 秒 → 乾淨、已用秒數至少 2;第二個 ref 也有新提交、
-    工具睡 2 秒 → 逾時、沒掃;第三個 ref 有新提交 → 不叫工具、判「時間已經用完」沒掃;第四個 ref 是指到遠端已有提交的 tag → 照樣「沒有要掃的」、
+    """[S121] 共用預算只算要叫工具的 ref:budget_sec 8、同一支狀態檔,第一個 ref 有新提交、工具睡 5 秒 → 乾淨、已用秒數至少 5(留 3 秒給機器慢);第二個 ref 也有新提交、
+    工具睡 5 秒 → 逾時、沒掃;第三個 ref 有新提交 → 不叫工具、判「時間已經用完」沒掃;第四個 ref 是指到遠端已有提交的 tag → 照樣「沒有要掃的」、
     離開碼 0,已用秒數不變。預期值表 S121。
     應抓到的錯:真的叫工具的 ref 用掉的時間沒累計(後面的 ref 各等一輪);或時間用完之後連沒東西要掃的 ref 也一起擋(代碼審 r3 乙組)。"""
     import json as _j
-    root, helper = _ss_repo({"secret_scan": {"gate": "block", "budget_sec": 3}}), _ss_helper()
+    root, helper = _ss_repo({"secret_scan": {"gate": "block", "budget_sec": 8}}), _ss_helper()
     for b in ("b1", "b2", "b3"):
         _nh_git(root, "checkout", "-q", "-b", b, "main")
         _ss_commit(root, {f"{b}.txt": f"{b}\n"}, b)
@@ -186,14 +186,14 @@ def t_secret_scan_tool_refs_share_budget():
 
     def used():
         return (_j.loads(st.read_text(encoding="utf-8")) if st.is_file() else {}).get("used")
-    _ss_plan(helper, scanned=1, sleep=2)
+    _ss_plan(helper, scanned=1, sleep=5)
     rc1, out1 = _ss_run(root, *_ss_push(root, ref="refs/heads/b1", tip="b1", state=st), helper=helper)
     u1 = used()
     check("★前置★ S121 第一個 ref 要掃 1 筆、叫了工具、乾淨", rc1 == 0 and _ss_n(out1) == 1 and len(_ss_calls(helper)) == 1 and "秘密掃描:乾淨" in out1,
           f"rc={rc1} {out1[-300:]}")
-    check("S121 第一個 ref 之後已用秒數至少 2(工具睡的 2 秒)", isinstance(u1, float) and u1 >= 2.0, str(u1))
+    check("S121 第一個 ref 之後已用秒數至少 5(工具睡的 5 秒)", isinstance(u1, float) and u1 >= 5.0, str(u1))
     rc2, out2 = _ss_run(root, *_ss_push(root, ref="refs/heads/b2", tip="b2", state=st), helper=helper)
-    check("S121 第二個 ref 剩不到 1 秒、工具睡 2 秒 → 逾時、沒掃、離開碼 1", rc2 == 1 and "沒掃" in out2 and "逾時" in out2, f"rc={rc2} {out2[:300]}")
+    check("S121 第二個 ref 剩不到 3 秒、工具睡 5 秒 → 逾時、沒掃、離開碼 1", rc2 == 1 and "沒掃" in out2 and "逾時" in out2, f"rc={rc2} {out2[:300]}")
     _ss_plan(helper, scanned=1)
     rc3, out3 = _ss_run(root, *_ss_push(root, ref="refs/heads/b3", tip="b3", state=st), helper=helper)
     u3 = used()
@@ -203,7 +203,7 @@ def t_secret_scan_tool_refs_share_budget():
     check("S121 第四個 ref 沒東西要掃 → 時間用完了也照樣「沒有要掃的」、離開碼 0、不叫工具", rc4 == 0 and "沒有要掃的" in out4 and "沒掃" not in out4
           and _ss_calls(helper, None) == [], f"rc={rc4} {out4[:300]}")
     check("S121 沒東西要掃的 ref 不動已用秒數", used() == u3 and isinstance(u3, float) and u3 > u1, f"{u1} {u3} {used()}")
-    st.write_text(_j.dumps({"tips": [], "used": 3.0, "timed_out": False}), encoding="utf-8")
+    st.write_text(_j.dumps({"tips": [], "used": 8.0, "timed_out": False}), encoding="utf-8")
     _ss_plan(helper, scanned=1)
     rc5, out5 = _ss_run(root, *_ss_push(root, ref="refs/heads/b3", tip="b3", state=st), helper=helper)
     check("S121 邊界:已用秒數剛好等於 budget_sec(沒標逾時)→ 也算用完、不叫工具、「時間已經用完」",
@@ -319,15 +319,15 @@ def t_secret_scan_remote_name_glob():
 _SS_WRAP = r'''#!__PY__
 import json, os, sys
 a = sys.argv[1:]
-if a and a[0] == "dir":
+if "--log-opts" in a and "--no-walk=unsorted" in a[a.index("--log-opts") + 1]:
+    import subprocess
+    top = a[a.index("--log-opts") + 1].split("--no-walk=unsorted ")[1].split(" ")[0]
+    rows = [r.split(b"\t", 1) for r in subprocess.run(["git", "ls-tree", "-r", "-z", top], capture_output=True, check=True).stdout.split(b"\0") if r]
     n = files = 0
-    for d, _s, fs in os.walk(a[-1]):
-        for f in fs:
-            if os.path.relpath(d, a[-1]).split(os.sep)[0] == "probe":      # 探針不算交給它的片段
-                continue
+    for meta, path in rows:
+        if not path.startswith(b"z/"):      # 探針不算交給它的片段
             files += 1
-            with open(os.path.join(d, f), "rb") as fh:
-                n += sum(1 for ln in fh.read().split(b"\n") if ln.strip())
+            n += sum(1 for ln in subprocess.run(["git", "cat-file", "blob", meta.split()[2]], capture_output=True, check=True).stdout.split(b"\n") if ln.strip())
     with open(__LOG__, "a", encoding="utf-8") as fh:
         fh.write(json.dumps({"nonblank": n, "files": files}) + "\n")
 os.execv(__REAL__, [__REAL__] + a)
@@ -335,7 +335,7 @@ os.execv(__REAL__, [__REAL__] + a)
 
 
 def _ss_real_wrap():
-    """包一層真 gitleaks(放在 PATH 最前面):資料夾模式那一次先數交給它的檔與非空行數、記進 log,再原樣換成真工具 → (要給的 env, log 路徑)。"""
+    """包一層真 gitleaks(放在 PATH 最前面):補掃那一次先數交給它的檔與非空行數、記進 log,再原樣換成真工具 → (要給的 env, log 路徑)。"""
     import os as _os
     d = Path(tempfile.mkdtemp(prefix="gctl-ss-wrap-"))
     (d / "bin").mkdir()
@@ -463,15 +463,15 @@ def t_secret_scan_touched_window_edges():
     b = step("改第 1 行與第 6 行(中間沒動的不算)", "".join(["X\n"] + rows[1:5] + ["Y\n"] + rows[6:]), [(1, 1), (6, 6)])
     tmp = Path(tempfile.mkdtemp(prefix="gctl-ss-touch-"))
     pairs = {(o, n) for _l, _c, o, n, _w in cases}
-    got = m._ss_touched(str(root), str(tmp), [c for _l, c, _o, _n, _w in cases] * 2, _t.monotonic() + 60, pairs)
+    got = m._ss_touched(_ss_at(root), str(tmp), [c for _l, c, _o, _n, _w in cases] * 2, _t.monotonic() + 60, pairs)
     for label, _c, old, new, want in cases:
         check(f"S130 {label} → 碰到 {want}", got.get((old, new)) == want, str(got.get((old, new))))
     check("S130 同一對物件在兩筆提交裡都出現 → 只算一次(不重複)", all(len(got.get((o, n), [])) == len(w) for _l, _c, o, n, w in cases), str(got))
     check("S130 本機讀不出的那一筆 → git 不報錯也不給(那幾對物件查不到,由下面「整支檔都算碰到」接住)",
-          m._ss_touched(str(root), str(tmp), ["f" * 40], _t.monotonic() + 60, pairs) == {}, "")
-    kind, e = _ss_mut_raises(lambda: m._ss_touched(str(tmp / "not-a-repo"), str(tmp), [cases[0][1]], _t.monotonic() + 60, pairs))
+          m._ss_touched(_ss_at(root), str(tmp), ["f" * 40], _t.monotonic() + 60, pairs) == {}, "")
+    kind, e = _ss_mut_raises(lambda: m._ss_touched(_ss_at(tmp / "not-a-repo"), str(tmp), [cases[0][1]], _t.monotonic() + 60, pairs))
     check("S130 git 失敗(不是版本庫)→ 沒掃、不標逾時", kind == "_SsNotScanned" and not e.timed_out, f"{kind} {e}")
-    kind, e = _ss_mut_raises(lambda: m._ss_touched(str(root), str(tmp), [cases[0][1]], _t.monotonic() - 1, pairs))
+    kind, e = _ss_mut_raises(lambda: m._ss_touched(_ss_at(root), str(tmp), [cases[0][1]], _t.monotonic() - 1, pairs))
     check("S130 截止時間已過 → 沒掃、標逾時", kind == "_SsNotScanned" and e.timed_out, f"{kind} {e}")
     check("S130 查不到那一對物件 → 整支檔都算碰到", m._ss_touched_at({}, "a" * 40, "b" * 40, 7) == [(1, 7)]
           and m._ss_touched_at({("a" * 40, "b" * 40): [(2, 3)]}, "a" * 40, "b" * 40, 7) == [(2, 3)], "")
@@ -498,18 +498,9 @@ def t_secret_scan_touched_window_edges():
     c, old, o = "c" * 40, "9" * 40, "1" * 40
     blobs = {"got": {o: body}, "order": [], "names": {}, "late": False}
     m._ss_touched = lambda *a, **kw: {(old, o): [(150, 150)]}
-    err = tmp / "e.err"
-    err.write_text("", encoding="utf-8")
-    seen_body = {}
-
-    def spawn(argv, t, name, timeout, env_edit, rss=False, cwd=None):
-        seen_body["b"] = (tmp / "ml" / "0" / "k.txt").read_bytes()
-        (tmp / "ml-report.json").write_text('[{"RuleID":"r","File":"ml/0/k.txt","StartLine":151,"EndLine":152,"Commit":""},'
-                                            '{"RuleID":"r","File":"ml/0/k.txt","StartLine":21,"EndLine":22,"Commit":""}]', encoding="utf-8")
-        return m._SS_EXIT_HIT, None, str(err)
-    m._ss_spawn_wait = spawn
-    out = m._ss_multiline("/nonexistent", "gitleaks", str(tmp), {c: [(b"k.txt", o, b"100644", old)]}, blobs, [], _t.monotonic() + 60, None, {})[0]
-    check("S130 補掃寫進暫存的就是窗口那一份,前面墊一個空行", seen_body.get("b") == b"\n" + m._ss_ml_window(body, [(150, 150)]), "")
+    out, sent = _ss_ml_direct(m, {c: [(b"k.txt", o, b"100644", old)]}, blobs, [], lambda _i: [{"rule": "r", "start": 150, "end": 151, "commit": None},
+                                                                                       {"rule": "r", "start": 20, "end": 21, "commit": None}])
+    check("S130 補掃交出去的就是窗口那一份", sent == [(b"k.txt", m._ss_ml_window(body, [(150, 150)]))], "")
     check("S130 事後判命中與窗口用同一支函式算碰到的位置(兩處都叫它)", calls.count((old, o)) >= 2, str(calls))
     check("S130 碰到第 150 行的命中算、沒碰到的(第 20 到 21 行)不算", [(h["start"], h["end"]) for h in out] == [(150, 151)], str(out))
     import shutil as _sh
@@ -678,7 +669,7 @@ def t_secret_scan_touched_spawn_and_kill():
     m._lint_wt_register = lambda p: seen.append(("reg", signal.SIGTERM in signal.pthread_sigmask(signal.SIG_BLOCK, [])))
     m._lint_wt_unregister = lambda p: seen.append(("unreg", None))
     t0 = _t.monotonic()
-    got = m._ss_touched(str(root), str(tmp), [c], _t.monotonic() + 60, {(old, new)})
+    got = m._ss_touched(_ss_at(root), str(tmp), [c], _t.monotonic() + 60, {(old, new)})
     wall0 = _t.monotonic() - t0
     after = signal.SIGTERM in signal.pthread_sigmask(signal.SIG_BLOCK, [])
     check("★前置★ S133 工作樹模式下照常算出碰到的位置", got == {(old, new): [(2, 2)]}, str(got))
@@ -688,7 +679,7 @@ def t_secret_scan_touched_spawn_and_kill():
     hup = []
     m._LINT_WT_REG = {"procs": {}, "hup_prev": (signal.SIG_DFL,)}      # 形狀照 _lint_wt_begin:一元組(SIG_DFL 本身是 0)
     m._lint_wt_register = lambda p: hup.append(signal.SIGHUP in signal.pthread_sigmask(signal.SIG_BLOCK, []))
-    m._ss_touched(str(root), str(tmp), [c], _t.monotonic() + 60, {(old, new)})
+    m._ss_touched(_ss_at(root), str(tmp), [c], _t.monotonic() + 60, {(old, new)})
     check("S133 這次連 SIGHUP 一起接(hup_prev 有值)→ 登記那一刻 SIGHUP 也擋住;沒接時(上面那次)不擋 SIGHUP、事後也解除",
           hup == [True] and signal.SIGHUP not in signal.pthread_sigmask(signal.SIG_BLOCK, []), str(hup))
     m = _ss_mut_mod()
@@ -702,7 +693,7 @@ def t_secret_scan_touched_spawn_and_kill():
     _os.environ["PATH"] = str(d / "bin") + _os.pathsep + saved
     t0 = _t.monotonic()
     try:
-        kind, e = _ss_mut_raises(lambda: m._ss_touched(str(root), str(tmp), [c], _t.monotonic() + 1.5, {(old, new)}))
+        kind, e = _ss_mut_raises(lambda: m._ss_touched(_ss_at(root), str(tmp), [c], _t.monotonic() + 1.5, {(old, new)}))
     finally:
         _os.environ["PATH"] = saved
     wall = _t.monotonic() - t0
@@ -736,7 +727,7 @@ def t_secret_scan_touched_spawn_and_kill():
     _os.environ["PATH"] = str(slow) + _os.pathsep + saved
     t1 = _t.monotonic()
     try:
-        kind2, e2 = _ss_mut_raises(lambda: m2._ss_touched(str(root), str(tmp), [c], _t.monotonic() + 30, {(old, new)}))
+        kind2, e2 = _ss_mut_raises(lambda: m2._ss_touched(_ss_at(root), str(tmp), [c], _t.monotonic() + 30, {(old, new)}))
     finally:
         _os.environ["PATH"] = saved
     wall2 = _t.monotonic() - t1
@@ -801,19 +792,19 @@ def t_secret_scan_touched_only_wanted_pairs():
     n_big, n_b = (_nh_git(root, "rev-parse", f"HEAD:{p}").stdout.strip() for p in ("a_big.txt", "b.txt"))
     c2 = _ss_commit(root, {"c.txt": "c\n"}, "other")
     tmp = Path(tempfile.mkdtemp(prefix="gctl-ss-want-"))
-    every = m._ss_touched(str(root), str(tmp), [c1, c2], _t.monotonic() + 60, {(o_big, n_big), (o_b, n_b)})
+    every = m._ss_touched(_ss_at(root), str(tmp), [c1, c2], _t.monotonic() + 60, {(o_big, n_big), (o_b, n_b)})
     check("★前置★ S135 兩對都要時非候選的大檔那一對有 200 個區塊、排在候選之前(檔名排序)", len(every.get((o_big, n_big), [])) == 200
           and every.get((o_b, n_b)) == [(2, 2)] and list(every) == [(o_big, n_big), (o_b, n_b)], str({k: len(v) for k, v in every.items()}))
-    got = m._ss_touched(str(root), str(tmp), [c1, c2, c1], _t.monotonic() + 60, {(o_b, n_b)})
+    got = m._ss_touched(_ss_at(root), str(tmp), [c1, c2, c1], _t.monotonic() + 60, {(o_b, n_b)})
     check("S135 只要候選那一對 → 回傳只有它、算對 [(2, 2)]", got == {(o_b, n_b): [(2, 2)]}, str({k: v[:3] for k, v in got.items()}))
     check("S135 候選那一對查得到(不會走「查不到就整支檔都算碰到」)", m._ss_touched_at(got, o_b, n_b, 4) == [(2, 2)], "")
-    check("S135 沒有候選 → 空的", m._ss_touched(str(root), str(tmp), [c1], _t.monotonic() + 60, set()) == {}, "")
+    check("S135 沒有候選 → 空的", m._ss_touched(_ss_at(root), str(tmp), [c1], _t.monotonic() + 60, set()) == {}, "")
     _nh_git(root, "mv", "b.txt", "b2.txt")
     c3 = _ss_commit(root, {"b2.txt": "1\nB\nC\n"}, "rename and edit")
     n_b2 = _nh_git(root, "rev-parse", "HEAD:b2.txt").stdout.strip()
     raw = _nh_git(root, "diff-tree", "-r", "--find-renames=50%", c3).stdout
     check("★前置★ S135 改名加改一行:git 眼中是改名(R)", "\tb.txt\tb2.txt" in raw and " R" in raw, raw)
-    got = m._ss_touched(str(root), str(tmp), [c3], _t.monotonic() + 60, {(n_b, n_b2)})
+    got = m._ss_touched(_ss_at(root), str(tmp), [c3], _t.monotonic() + 60, {(n_b, n_b2)})
     check("S135 改名加改一行(候選)→ 只算改的那一行 [(3, 3)],不是整支檔", got == {(n_b, n_b2): [(3, 3)]}, str(got))
     import shutil as _sh
     _sh.rmtree(tmp, ignore_errors=True)
@@ -855,10 +846,10 @@ def t_secret_scan_touched_chunk_seams():
         pos = end
     check("★前置★ S136 分段 64 位元組時有 index 行與 @@ 行跨過分段邊界", cross["index"] >= 3 and cross["@@"] >= 3, str(cross))
     tmp = Path(tempfile.mkdtemp(prefix="gctl-ss-chunk-"))
-    ref = m._ss_touched(str(root), str(tmp), commits, _t.monotonic() + 60, want)
+    ref = m._ss_touched(_ss_at(root), str(tmp), commits, _t.monotonic() + 60, want)
     check("★前置★ S136 預設分段的結果:12 對物件、每一對都有區塊", len(ref) == 12 and all(ref.values()), str(len(ref)))
     m._SS_TOUCH_CHUNK = size
-    got = m._ss_touched(str(root), str(tmp), commits, _t.monotonic() + 60, want)
+    got = m._ss_touched(_ss_at(root), str(tmp), commits, _t.monotonic() + 60, want)
     check("S136 分段調成 64 位元組 → 結果跟不分段一致", got == ref, str(sorted(set(ref) ^ set(got)))[:300])
     import shutil as _sh
     _sh.rmtree(tmp, ignore_errors=True)
@@ -1084,7 +1075,6 @@ def t_secret_scan_adjacent_swap_key_hint():
 def t_secret_scan_ml_window_ranges_dedup():
     """[S141] 補掃窗口的區間在各提交串接後、交給 _ss_ml_window 之前先去重:同一對內容被很多筆提交共用時,交給窗口函式的區間數等於不重複的數量,
     寫出來的窗口跟不去重時相同。預期值表 S141。應抓到的錯:兩千筆提交共用同一對內容時區間重複兩千倍、窗口函式重複複製(代碼審 r6 r1:200 萬個區間 3.8 秒、113MB)。"""
-    import time
     m = _ss_mut_mod()
     o = "b" * 40
     touched = {("a" * 40, o): [(10, 12), (500, 501)], ("c" * 40, o): [(10, 12), (900, 900)]}
@@ -1097,29 +1087,10 @@ def t_secret_scan_ml_window_ranges_dedup():
           str(got))
     body = b"\n".join(b"line %d" % i for i in range(1200))
     check("S141 去重前後寫出來的窗口相同", m._ss_ml_window(body, got) == m._ss_ml_window(body, raw), "")
-    calls = []
-    real_w = m._ss_ml_window
-
-    class _Stop(Exception):
-        pass
-
-    def spy(b, ranges):
-        calls.append(len(ranges))
-        return real_w(b, ranges)
-
-    def stop(*_a, **_k):
-        raise _Stop()
-    m._ss_ml_window, m._ss_touched, m._ss_spawn_wait = spy, (lambda *_a, **_k: touched), stop
-    files = {c: [(b"k.pem", o, b"100644", old)] for c, old in uses}
-    tmp = tempfile.mkdtemp(prefix="gctl-ss-mlr-")
-    try:
-        m._ss_multiline(".", "gitleaks", tmp, files, {"got": {o: body}, "late": False}, [], time.monotonic() + 60, {}, {})
-    except _Stop:
-        pass
-    finally:
-        import shutil as _sh
-        _sh.rmtree(tmp, ignore_errors=True)
-    check("S141 _ss_multiline 走到窗口那一步時交出去的區間數是 4(不是 1601)", calls == [4], str(calls))
+    calls, real_w = [], m._ss_ml_window
+    m._ss_ml_window, m._ss_touched = (lambda b, ranges: calls.append(len(ranges)) or real_w(b, ranges)), (lambda *_a, **_k: touched)
+    _ss_ml_direct(m, {c: [(b"k.pem", o, b"100644", old)] for c, old in uses}, {"got": {o: body}, "late": False}, [], lambda _i: [])
+    check("S141 補掃走到窗口那一步時交出去的區間數是 4(不是 1601)", calls == [4], str(calls))
 
 
 def t_csharp_idioms_scan_reference_points_to_push_gate():

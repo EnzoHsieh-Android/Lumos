@@ -109,9 +109,9 @@ class Tree:
             self._present = None
         return self._hidden
 
-    def _absent(self, tag=b"S "):
-        """索引裡有、磁碟上沒有的證據。tag 是 git 的記號:S=標成沒取出;H=沒標(看起來像被刪掉)。"""
-        r = self._run("ls-files", "-t", "-z", "--", ROOT + "/", timeout=60)
+    def _absent(self, tag=b"S ", top=ROOT):
+        """top 底下索引裡有、磁碟上沒有的檔。tag 是 git 的記號:S=標成沒取出;H=沒標(看起來像被刪掉)。"""
+        r = self._run("ls-files", "-t", "-z", "--", top + "/", timeout=60)
         if r is None or r.returncode != 0:
             raise Unavailable(f"問不到 {self.root} 有哪些證據沒取出(git ls-files 失敗)。" + _git_said(r))
         names = (os.fsdecode(x[2:]) for x in r.stdout.split(b"\0") if x[:2] == tag)
@@ -132,9 +132,11 @@ class Tree:
         rel = unicodedata.normalize("NFC", os.path.normpath(str(rel)))
         return rel in self._present[0] or (not file_only and rel in self._present[1])
 
-    def loop_dirs(self):
-        """有檔沒取出的迴圈資料夾名(照索引裡的寫法)。"""
-        return {p.split("/")[2] for p in self.hidden() if p.count("/") > 2}
+    def entries(self, top):
+        """governance/<top>/ 底下沒取出的項目 → {(名字, 是不是資料夾)}(照索引裡的寫法)。
+        補取與瘦身只管審查報告那個資料夾,別的資料夾沒有清單可用,另外問 git。"""
+        paths = self.hidden() if f"governance/{top}" == ROOT else self._absent(top=f"governance/{top}")
+        return {(p.split("/")[2], p.count("/") > 2) for p in paths}
 
     def mentioned(self, value):
         """value(字串、清單、字典都行)裡提到的證據,回 (迴圈資料夾名集合, 散檔路徑集合)。只認真的沒取出的。
@@ -442,7 +444,9 @@ class Tree:
             if _failed(r):
                 raise Unavailable("複本沒開完" + (f",半套留在 {dest},看過再自己刪。" if os.path.lexists(dest) else "。") + _git_said(r))
         # 不套使用者的 git 範本:裡面的捷徑(檔或整個資料夾)會讓後面寫的東西落到複本外面。資料夾由我們新建,已經有了就是範本還是套進來,停下
-        step(self.root, "clone", "-q", "--shared", "--no-checkout", "--template=", "--", str(self.root), str(dest))
+        # 主程式不准 git 連任何遠端;本機複製也算一種(file),只在這一步放行。來源那一側是 git 另開的程式,再關一次:它碰到來源缺的內容會自己去補抓
+        step(self.root, "clone", "-q", "--shared", "--no-checkout", "--template=", "--upload-pack=GIT_ALLOW_PROTOCOL= git-upload-pack",
+             "--", str(self.root), str(dest), env={"GIT_ALLOW_PROTOCOL": "file"})
         try:
             hooks = dest / ".git" / "hooks"
             hooks.mkdir()

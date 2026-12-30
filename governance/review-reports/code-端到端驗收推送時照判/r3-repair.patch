@@ -1,0 +1,84 @@
+1:  43587cab9 ! 1:  c11c4b595 r2
+      ## docs/lumos-toolchain-knowledge/Projects/Android端到端驗收_計劃.md ##
+     @@ docs/lumos-toolchain-knowledge/Projects/Android端到端驗收_計劃.md: decisions:
+          why_chosen: 中斷不是程式的結論,不該作廢先前的通過;但看過紅再中斷就能保住通過,等於教人(與 AI)看到紅就關掉。不選:收尾時才作廢(被強制結束就來不及);只補第一次沒過而重跑被中斷那一格(別的路照樣漏)。代價:偶發失敗後中途關掉要多跑一次;每看到一次紅多花約 1 到 2 秒。退回:拿掉 _e2e_keep_old 裡看紅與中斷兩個條件、腳本的 mark_red、推送檢查比工作目錄紀錄那一段。裁定者:協調者依主人 2026-12-22 的授權代裁
+          decided: 2026-12-27
+          valid: true
+    @@ docs/lumos-toolchain-knowledge/Projects/端到端驗收推送時照判_計劃.md
+     +## 依據來源
+     +
+     +| 機制 | 依據 | 出處 |
+     +|---|---|---|
+     +| `CI=false` 不算雲端 | ci-info 的判法是 `env.CI !== 'false'` | https://github.com/watson/ci-info/blob/master/index.js |
+     +| 0 也不算、兩個變數各看各的 | 0 是常見的關閉寫法;各看各的可避免 `CI=false` 蓋掉真的雲端 | 實測 2026-12-29:`t_in_ci_values` 逐值核對 |
+    ++| 判斷雲端的函式把兩個變數名各寫一次,不用迴圈變數讀 | 環境設定登記表的守衛只認得字面名字,用變數名讀會被當成繞過登記;不為這一支開例外 | 實測 2026-12-29:接上主線後 `t_env_names_registered` 紅,改成字面名字就綠 |
+     +| 本機會殘留雲端變數 | 有 AI 工具的舊版替它跑的指令設 `CI=true` | https://github.com/mistralai/mistral-vibe/blob/main/CHANGELOG.md |
+     +| 用 `--keep-going` 認掛鉤 | 掛鉤 2026-10-14 起固定帶,歷代雲端範本都沒帶過 | 實測 2026-12-29:翻主程式與雲端流程檔的 git 歷史,列出每一版叫判定的那一行 |
+    -+| 不照回頭重讀、漂移檢查那樣另開專用的 `--gate` | 它們是跟新掛鉤一起上線的,舊掛鉤沒帶就只提醒不擋;這裡要補的是已經上線的洞,`--gate` 要等每台機器的掛鉤都更新才有效,還得留一條舊掛鉤的退路,變成兩種記號並存 | 實測 2026-12-29:掛鉤 2026-10-14 起每一版都帶 `--keep-going`,改主程式就生效;[[Systems/存量漂移守衛]] |
+    -+| 守「雲端流程檔不帶它」前先把反斜線換行接成一行 | shell 在切詞之前就把反斜線加換行拿掉,只看單行會漏掉續寫的旗標 | https://pubs.opengroup.org/onlinepubs/9699919799/utilities/V3_chap02.html |
+    ++| 不照回頭重讀那樣另開專用的 `--gate` | 回頭重讀轉擋時,掛鉤同一次才開始帶它,舊掛鉤沒帶就只提醒不擋;這裡要補的是已經上線的洞,`--gate` 要等每台機器的掛鉤都更新才有效,還得留一條舊掛鉤的退路,變成兩種記號並存 | 實測 2026-12-29:掛鉤 2026-10-14 起就帶 `--keep-going`(12-22 前是主程式認得才帶,現在的主程式認得),改主程式就生效;[[Systems/存量漂移守衛]] |
+    ++| 守「雲端流程檔不帶它」看整份有沒有出現,不看它接在哪個指令後面 | 換行續寫、YAML 摺疊、放進變數、旗標縮寫,逐種比對會漏;流程檔本來就用不到開頭相同的旗標 | 實測 2026-12-29:代碼審兩輪逐種改壞,只比對指令那一行時四種都漏 |
+     +| 不用推送編號認 | 編號會漏進掛鉤跑的測試;照印出的指令手動重跑,答案會相反 | 實測 2026-12-29:原型帶著推送編號跑端到端那批測試 |
+     +| 不用 `--strict` 認 | 2026-12-26 之前產的雲端流程檔沒帶,那些專案的雲端會從放行變擋 | 實測 2026-12-29:原型直接叫判定,不帶與帶 `--strict` 各五種環境 |
+     +
+     +## 實務隱患
+     +
+     +- 守衛面沒有排除:會動推送前的判定,代碼審另派一席沒參與的專看「哪種叫法會分錯」。
+    @@ scripts/lumos
+     @@ scripts/lumos: def _py_resolve():
+      def _in_ci():
+          """這次是不是在 CI 裡跑(CI 或 GITHUB_ACTIONS 設了)。★判斷 CI 只有這一份★:版本檢查的說明、回頭重讀的提示與帳的來源都用它
+          (代碼審發現:回頭重讀原本提示看兩個變數、帳只看 CI,同一支指令兩套條件)。放在版本檢查前面:開頭那段就會用到。"""
+     -    return bool(os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS"))
+     +    # 明寫成 false 或 0(不分大小寫)不算;其他值照舊算,免得改到真的雲端
+    -+    return any((os.environ.get(n) or "").strip().lower() not in ("", "false", "0") for n in ("CI", "GITHUB_ACTIONS"))
+    ++    return any((v or "").strip().lower() not in ("", "false", "0")
+    ++               for v in (os.environ.get("CI"), os.environ.get("GITHUB_ACTIONS")))
+      
+      
+      def _py_floor_message(tried, head="需要 Python 3.14 以上"):
+     @@ scripts/lumos: def _e2e_gate_full_note(root, sha, rec, info, ml, sel_full, deadline, base_full=
+          return ""
+      
+    @@ scripts/lumos_tests/test_e2e_cloud_env.py (new)
+     +        rc, d = _e2eg_check(root, env={"CI": "true"})
+     +        check("S2 單獨跑、CI=true → 不判,原因講推送時會照判、怎麼先看", rc == 0 and d["status"] == "ci" and "推送時會照判" in d["reason"] and "清掉" in d["reason"], str(d))
+     +        rc, d = _e2eg_check(root)
+     +        check("S2 ★對照★ 單獨跑、沒有雲端變數 → 照判", rc == 1 and d["status"] == "blocked", str(d))
+     +
+     +
+    -+def _ql_cloud_calls(text):
+    -+    """流程檔文字裡叫 code-loop check 的指令,一個指令一行。反斜線加換行先接起來:shell 在切詞之前就會拿掉它(POSIX 2.2.1)。"""
+    -+    return [ln.strip() for ln in _ql_re.sub(r"\\[ \t]*\n", " ", text).splitlines() if _ql_re.search(r"\bcode-loop\s+check\s+--", ln)]
+    -+
+    -+
+     +def t_keep_going_marks_hook():
+     +    """[推送時照判 S5] 端到端那道靠 --keep-going 認推送前掛鉤:掛鉤的判定與它印的重跑指令都要帶,雲端流程檔(本倉庫的、給新專案的)都不准帶,旗標說明要寫兩個用途。
+     +    翻紅釘:掛鉤拿掉旗標 → 第一條紅(真的推送那支也紅)。"""
+     +    _need_src("scripts/hooks/pre-push", ".github/workflows/ci.yml")
+     +    root = Path(GRAPHCTL).resolve().parent.parent
+     +    hook = (root / "scripts/hooks/pre-push").read_text(encoding="utf-8").replace("\\\n", " ")
+     +    calls = [ln for ln in hook.splitlines() if _ql_re.search(r"code-loop check --diff", ln) and not ln.lstrip().startswith("#")]
+     +    check("S5 掛鉤帶範圍叫判定的那支與印出來的重跑指令都帶 --keep-going", len(calls) == 2 and all("--keep-going" in ln for ln in calls), "\n".join(calls))
+     +    m = _load_lumos_inproc()
+     +    wf = root / ".github/workflows"
+     +    flows = "\n".join(ln for _p, ls in m._ci_workflow_texts(sorted([*wf.glob("*.yml"), *wf.glob("*.yaml")])) for ln in ls)
+    -+    for name, text in (("本倉庫的雲端流程檔", flows), ("給新專案的審查留痕步驟", m._REVIEW_CI_STEP), ("給新專案的安全證據步驟", m._SECEV_CI_STEP)):
+    -+        cloud = _ql_cloud_calls(text)
+    -+        check(f"S5 {name}叫判定的指令找得到、都不帶 --keep-going", cloud and not any("--keep-going" in ln for ln in cloud), "\n".join(cloud))
+    -+    # 換行續寫、換直譯器名、藏在整份流程檔裡都要認得(代碼審 r1:續行寫法原本漏掉)
+    -+    one = 'python3 scripts/lumos code-loop check --strict --diff "$BEFORE..$SHA" --repo .'
+    -+    for bad in (one + " --keep-going", one + " \\\n          --keep-going || {", one.replace("python3", "python3.14") + " \\\n  --keep-going", one.replace("--strict", "\\\n  --keep-going")):
+    -+        check(f"S5 認得出帶了旗標的寫法 {bad[-40:]!r}", [("--keep-going" in ln) for ln in _ql_cloud_calls("run: |\n  " + bad + "\n  echo ok\n")] == [True], bad)
+    ++    # 整份都不准出現,不去猜它接在哪個指令後面:換行續寫、YAML 摺疊、放進變數、旗標縮寫(argparse 收開頭相同的)都會漏(代碼審 r1、r2)
+    ++    steps = {n: v for n, v in vars(m).items() if n.endswith("_CI_STEP") and isinstance(v, str)}
+    ++    check("S5 叫判定的流程檔與兩段範本都看到了", all("code-loop check --" in t for t in (flows, steps["_REVIEW_CI_STEP"], steps["_SECEV_CI_STEP"])), str(sorted(steps)))
+    ++    for name, text in (("本倉庫的雲端流程檔", flows), *sorted(steps.items())):
+    ++        got = _ql_re.findall(r"(?<![\w-])--k[a-z-]*", text)
+    ++        check(f"S5 {name}整份沒有 --keep-going(含縮寫)", not got, str(got))
+     +    h = _ql_sp.run([sys.executable, GRAPHCTL, "code-loop", "check", "--help"], capture_output=True, text=True, stdin=_ql_sp.DEVNULL).stdout
+     +    part = "".join(h[h.rindex("--keep-going"):].split())
+     +    check("S5 旗標說明寫了兩個用途", "都跑完" in part and "端到端驗收" in part and "推送前掛鉤" in part and "雲端" in part, part[:400])
+     
+      ## scripts/lumos_tests/test_ios_e2e.py ##
+     @@ scripts/lumos_tests/test_ios_e2e.py: def t_ios_e2e_gate_no_record():

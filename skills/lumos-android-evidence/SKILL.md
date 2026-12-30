@@ -36,13 +36,16 @@ description: Android 在實機上驗收與查效能,iOS 在模擬器上驗收操
 | 你在做的事 | 跑 | 寫什麼紀錄 |
 |---|---|---|
 | 開發中改了某個功能 | `sh scripts/templates/android-e2e-run.sh --changed`(看改到的檔挑功能);知道是哪個就 `--feature <功能>` 或 `--case <功能.情境>` | 每次都記本機總表;開跑到判讀工作目錄都乾淨、HEAD 沒換時,也寫進這一版查證紀錄的 `feature_runs`(要提交它) |
-| 只想快速看 UI,效能或記憶體太慢 | 加 `--no-perf` 或 `--no-memory`(只能配上面的挑法) | 同上;情境本來有那一塊時那筆標不完整;這次沒過一律蓋掉先前的,只有沒判完或不完整但通過時才保留同一版既有的完整結果 |
-| 準備推送 | 先提交,再 `lumos android-e2e check` 看推送前檢查會不會擋:說按功能就夠就跑它列的 `--case`,說要整套就不帶挑法整套跑 `sh scripts/templates/android-e2e-run.sh` | 按功能的寫進 `feature_runs`、整套的寫進 `runs`;提交紀錄再推 |
+| 只想快速看 UI,效能或記憶體太慢 | 加 `--no-perf` 或 `--no-memory`(只能配上面的挑法) | 同上;情境本來有那一塊時那筆標不完整;這次看過紅一律蓋掉先前的,只有還沒看到紅就被中斷、或這次不完整而先前那筆完整時,才保留先前的 |
+| 準備推送 | 先提交,再 `lumos android-e2e check` 看推送前檢查會不會擋(`status` 是 `ci` 等於沒判,清掉環境裡的 `CI`、`GITHUB_ACTIONS` 再跑):說按功能就夠就跑它列的 `--case`,說要整套就不帶挑法整套跑 `sh scripts/templates/android-e2e-run.sh` | 按功能的寫進 `feature_runs`、整套的寫進 `runs`;提交紀錄再推 |
 | 改到共用的東西(共用元件、主題、網路層) | 整套跑;那些路徑要列在 `e2e.shared_paths`,推送前檢查才知道改到它要整套 | 同上 |
 | 回頭看驗過什麼 | `lumos android-e2e history [--feature <功能>] [--case <情境>]`;哪些 flow 常靠重跑才過加 `--flaky` | — |
 
 - 先 `--preflight` 只驗裝置與工具;缺 Perfetto 工具會在動 App 之前擋。缺 Maestro 或截圖工具(或要升級)時,先列出工具名稱、來源、版本、會改到什麼,人同意才裝,無人值守也一樣;沒同意就明記「未驗+原因」(寫法見 `lumos-project-notes` 的 `reference.md`〈`lumos guard`〉的「工具缺席」)。開發中工作目錄有改動時要帶挑法一起驗(`--preflight --changed` 或 `--preflight --feature <功能>`),單獨的 `--preflight` 是整套跑的前置、會要求工作目錄乾淨。
 - `--changed` 比的是「HEAD 跟主線分岔點的差異」加工作目錄的改動與沒追蹤的新檔;改到某個情境列的 flow 檔也算那個功能。回 2 說「對不到任何功能」時先看它印的改到的檔:列的是「(沒有改動)」,多半是你直接在主線上提交了(HEAD 就是分岔點),開分支或用 `--feature`;列了檔卻都不在任何功能的 `paths` 裡,才是補對照表或整套跑。不要當成沒事。
+- 一次驗收裡只要看過紅(含第一次沒過、正在重跑),同一版先前的通過當下就作廢,中途關掉或沒提交紀錄都一樣,要重跑到過;還沒看到紅就被中斷才留著。
+- **`apk` 要指到被 git 忽略的 `.apk` 建置產物**:每次建置前會先把它移開,建成就刪,免得這次沒建出來卻拿上次的舊 App 去驗。沒被忽略、進了版控、是捷徑或資料夾、不是 `.apk`,都不開跑。沒建成時舊檔留在這次產物資料夾的 `previous.apk`,訊息會印拿回來的指令。
+- **`apk` 直接指到 Gradle 產出的位置,不要讓 `build` 自己把 APK 複製到別處**:編譯失敗時,複製的會是上次那份,腳本分不出來。一定要複製的話,用 `&&` 串、不接管線,前一步失敗就不會複製:`./gradlew :app:assembleDebug && mkdir -p build/dist && cp app/build/outputs/apk/debug/app-debug.apk build/dist/app.apk`。`build` 要接管線時前面加 `set -o pipefail;`(這台的 `sh` 要認得),不然看不到真正的建置錯誤。
 - `e2e` 段還沒有 `features` 時,三種挑法一律回 2;先照下面補對照表。
 - 跑完把它印的紀錄檔 `git add` 提交(`.lumos/e2e-records/`,簿記檔,不會讓代碼審留痕失效)。
 

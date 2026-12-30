@@ -33,7 +33,7 @@ _SIT_REAL_KT = ("package app\n\nclass Repo(private val api: Api) {\n    suspend 
 def t_kt_situation_catalog_location():
     """[代碼審 r1 D5、D4] 型錄位置與覆寫:①被複製進消費專案的 lumos(旁邊沒有 skills/)照 _lumos_src()(LUMOS_HOME)找到工具鏈的型錄,
     真型錄的觸發字 coroutineScope 會切出情境段;LUMOS_HOME 指到沒有型錄的地方 → 讀不到、印提醒、不出段(對照)。
-    ②LUMOS_KT_CATALOG 只在測試執行器裡生效(TMPDIR 是 gctl-run-* 根目錄):不在執行器裡時照預設型錄出段、印一句沒採用;
+    ②LUMOS_KT_CATALOG 只在測試執行器裡生效(TMPDIR 是 gctl-run-* 根目錄、家目錄在它底下):不在執行器裡時照預設型錄出段、印一句沒採用;
     在執行器裡才換成那份型錄(永遠不亮的小表 → 不出段)。用到型錄時 stderr 印用的是哪一份。
     預期:真型錄 D-1 的觸發字是 coroutineScope(型錄原文),所以 _SIT_REAL_KT 第 4 行要出段。"""
     import shutil as _sh
@@ -58,6 +58,10 @@ def t_kt_situation_catalog_location():
     check("D4 不在測試執行器裡:印一句這個變數沒被採用", "只在測試執行器裡生效" in r.stderr, r.stderr[-300:])
     inside = Path(tempfile.mkdtemp(prefix="gctl-run-sit"))
     data, r = _sit_pf_with(root, GRAPHCTL, _sit_env(LUMOS_KT_CATALOG=frozen, TMPDIR=inside))
+    check("D4 只有暫存目錄的名字像、家目錄不在它底下:不算測試執行器,照預設型錄出段",
+          bool(data.get("situation_segments")) and "只在測試執行器裡生效" in r.stderr, r.stderr[-300:])
+    (inside / "home").mkdir()
+    data, r = _sit_pf_with(root, GRAPHCTL, _sit_env(LUMOS_KT_CATALOG=frozen, TMPDIR=inside, HOME=inside / "home"))
     check("D4 ★對照★ 在測試執行器裡:換成那份型錄(永遠不亮)→ 不出段、印用的是那份", not data.get("situation_segments") and str(frozen) in r.stderr,
           r.stderr[-300:])
 
@@ -216,9 +220,9 @@ def t_kt_situation_budget_and_cache():
     sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True).stdout.strip()
     calls = []
     orig_blobs, orig_hunks, orig_get = m._nodehome_cat_blobs, m._kt_sit_hunks, m._kt_sit_cache_get
-    def spy(repo, specs, timeout=60, pre=()):
+    def spy(repo, specs, timeout=60, pre=(), env=None):
         calls.append(list(specs))
-        return orig_blobs(repo, specs, timeout=timeout, pre=pre)
+        return orig_blobs(repo, specs, timeout=timeout, pre=pre, env=env)
     m._nodehome_cat_blobs = spy
     try:
         segs = m._kt_situation_segments(root, "HEAD~1..HEAD", sha, table=rows)

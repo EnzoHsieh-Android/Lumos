@@ -57,7 +57,7 @@ skills 是寫給 AI 看的操作手冊,整台機器**共用一份**,用捷徑(sy
 git clone <lumos-toolchain repo URL> ~/harness/lumos-toolchain
 cd ~/harness/lumos-toolchain && ./install.sh
 ```
-- 之後**更新=對這個目錄 `git pull`**,捷徑即時生效,不用重裝。
+- 之後**更新=對這個目錄 `git pull`**,捷徑即時生效,不用重裝。`lumos` 指令本身也一樣:入口檔記著這個目錄,每次都比對內容,`git pull` 完下一句就是新版。要再跑一次 `lumos install` 的只有兩種:這個目錄搬家;或是在有入口檔之前就裝好的(照樣能用,重裝一次查東西才會變快)。
 
 **② 每個專案 clone 一次:裝 hooks**
 

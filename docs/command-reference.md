@@ -66,7 +66,7 @@ lumos guard kill <node>          # break it for real in a sandbox and check the 
 lumos signoff <node> --note ".." # a human sign-off, for the half a tool can't answer
 lumos signoff <plan> --expected --note ".."   # sign a plan's expected-value table: required before push for high-risk plans with new-behavior clauses; plans that don't require a sign-off (low-risk etc.) may sign voluntarily (not required by the push gate; the fingerprint is recorded, and for plans the door judges low-risk spec-gate prints one line saying whether it still matches); answering y records a human sign-off, no terminal records an AI sign-off; changing any cell needs a new sign-off
 lumos spec-trace <plan node>     # per clause: bound to a test / manual / untagged / dangling (legacy claim column kept for reference)
-lumos spec-origin <plan node>    # which details a person stated, which were already there, which the AI filled in; scans six fixed categories first (bad input, permissions, legacy data, failure paths, malicious input, boundary values) and picks one per category, at most five questions (advisory, never blocks)
+lumos spec-origin <plan node>    # who decided each row of the expected-value table (quote found, already there, AI decided, still to ask) and which rows cite it wrongly; --decisions rows prepares a row-by-row check by an uninvolved AI; scans six fixed categories first (bad input, permissions, legacy data, failure paths, malicious input, boundary values) and picks one per category, at most five questions (advisory, never blocks)
 lumos spec-gate <plan node>      # run this once a design is written: clause grammar, bindings, rollback section (blocks); runs the bound tests once: for low-risk plans red/green is a pass condition (blocks if unmet), high-risk only prints; a high-risk plan with new-behavior clauses needs a "## 預期值表" expected-value table (clause | input | expected | source) and blocks if it is malformed; red contract tests of dependent features always block; a low-risk plan with a voluntary sign-off gets one extra line after the door line saying whether the expected-value table still matches it (never blocks)
 ```
 
@@ -168,6 +168,32 @@ lumos security evidence                     # check each tool result: does it qu
 lumos security approvals verify             # verify the exception-approval chain the user signs with an SSH key
 ```
 
+### Commands that run the project's own code
+
+**`guard kill` runs the project's own tests and settings; use it only for projects you trust.** So do the commands below. They run in your own environment, and Lumos does not shield them:
+
+- **Run tests**: `guard kill`, `guard kill-add` (with `--try`), `bound-tests`, `spec-gate`, `choice-kill`, `situation-rule`, `loop fix-check`, `test-quality capture`, `code-loop check`.
+- **Run builds or linters**: `lint-new`, `lint-check` (with `--smoke`), `rule-check`, `pitfalls` (when given a range), `evidence-pack`, `loop capture-counts`, `dotnet-sarif`, `xcodebuild-sarif`, `xcodebuild-test`.
+- **Make git call the project's hooks**: those above that open an isolated worktree, plus `decision-amend` (it fetches from the remotes first).
+- **On push**: the installed hooks run the checks above, so pushing from a project counts too.
+
+The other commands are not meant to run project code, so when they call git they turn off the entries in the project's git settings that are known to run programs. **Not all of them are covered yet**; the end of `lumos doctor` says what is still missing. If someone hands you a whole folder, do not run Lumos inside it yet.
+
+### Fill in a partial clone first
+
+A project cloned with `git clone --filter=…` (a partial clone) gets old file contents from the remote only when they are needed. Lumos will not fetch them for you, because the remote settings can be commands someone else wrote. When something is missing it prints `沒查成:[缺物件]` ("could not check: missing objects"), does not return success, and does not record the result.
+
+**First make sure you trust the project and recognize the remote URL**, then fill it in once yourself (git 2.36 or newer; replace `origin` with your remote's name):
+
+```bash
+git remote get-url origin
+git fetch --refetch --no-filter origin
+```
+
+With git older than 2.36, or if the same message still appears afterwards (the remote does not have that version either), make a fresh full clone (without `--filter`).
+
+With git older than 2.22, Lumos still never contacts the remote, but it **cannot tell that something is missing** and prints nothing; use a full clone there.
+
 ---
 
 ## Project switches
@@ -213,4 +239,4 @@ lumos update --dry-run   # preview which rule files and toolkit files would chan
 
 **Your notes always survive.** `teardown` never touches note files; `deinit` confirms interactively by default and takes `--dry-run` for a rehearsal.
 
-**Updating**: the manual the AI reads and the global command are symlinks — `git pull` in the Lumos directory and they're live immediately. The toolkit inside a given project updates with `lumos update` there; your note data is never touched.
+**Updating**: the manual the AI reads is symlinked, and the global command goes through a small launcher that checks the main program in the Lumos directory every time — `git pull` there and both are live immediately. The toolkit inside a given project updates with `lumos update` there; your note data is never touched.

@@ -193,6 +193,8 @@ def _cli_inproc(argv, env, cwd, err=None):
     _os.environ.clear()
     _os.environ.update(env)
     sys.argv = ["lumos", *argv]
+    m._git_missing_seen()
+    m._GIT_TRACE.update(hits={}, where={})      # 一次呼叫等於一次新的執行:上一支測試留下的「缺內容」不算在這次頭上
     try:
         _os.chdir(str(cwd))
         with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf if err is None else err):
@@ -880,9 +882,9 @@ def t_contract_diff_waiver_bucket():
     m = _load_lumos_module()
     sk, ck = "secret:" + "a1" * 8, "contract:" + "c3" * 8
     parts = m._lint_waivers_split({sk: {"key": sk}, ck: {"key": ck}, "plain1": {"key": "plain1"}, "choice:x": {"key": "choice:x"},
-                                   "kt-situation:y": {"key": "kt-situation:y"}})
-    check("S20 _lint_waivers_split 回五份:[0] 一般、[1] 情境段、[2] 選擇點、[3] secret:、[4] contract:",
-          len(parts) == 5 and [list(p) for p in parts] == [["plain1"], ["kt-situation:y"], ["choice:x"], [sk], [ck]], str([list(p) for p in parts]))
+                                   "kt-situation:y": {"key": "kt-situation:y"}, "choice-file:a.cs:1": {"key": "choice-file:a.cs:1"}})
+    check("S20 _lint_waivers_split 回六份:[0] 一般、[1] 情境段、[2] 選擇點、[3] secret:、[4] contract:、[5] choice-file:",
+          len(parts) == 6 and [list(p) for p in parts] == [["plain1"], ["kt-situation:y"], ["choice:x"], [sk], [ck], ["choice-file:a.cs:1"]], str([list(p) for p in parts]))
     w = {ck: {"key": ck, "origin": "ai"}, "lintkey1": {"key": "lintkey1", "origin": "ai"}}
     front, back = m._lint_waivers_doctor_bits(w)
     f_c = [s for s in front if "介面契約" in s]

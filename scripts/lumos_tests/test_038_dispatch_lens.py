@@ -1770,8 +1770,7 @@ def t_old_versions_read_through_one_door():
     翻紅釘:任何一支改回直接 git show、或把掃描改回只看磁碟 → 紅。"""
     import ast
     import inspect
-    here = Path(__file__).resolve().parent
-    files = sorted(here.glob("lumos_tests/test_*.py")) or sorted(here.glob("test_*.py"))
+    files = sorted(_SUITE_DIR.glob("test_*.py")) or sorted(Path(__file__).resolve().parent.glob("test_*.py"))
     hits = {f.name: h for f in files if (h := _real_root_git_shows(f.read_text(encoding="utf-8")))}
     check("★前置★ 讀到全部測試分檔", len(files) > 100, str(len(files)))
     check("沒有測試繞過共用的取舊版函式", not hits, str(hits))

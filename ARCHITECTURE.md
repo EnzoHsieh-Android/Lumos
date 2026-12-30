@@ -27,7 +27,7 @@ flowchart TB
         direction TB
         USKILL["~/.claude/skills/* 與 ~/.agents/skills/*<br/>(symlink → Lumos repo;後者給 Codex 讀)"]
         UCHOOK["~/.claude/hooks/ + settings.json<br/>~/.codex/hooks/ + hooks.json<br/>(同一批 hook 腳本,兩家各一份註冊)"]
-        UBIN["~/.local/bin/lumos<br/>(全域指令 symlink)"]
+        UBIN["~/.local/bin/lumos → ~/.local/share/lumos/entry.py<br/>(全域指令;查詢用編好的主程式,其他跑 Lumos repo 的原檔)"]
         UAGENT["$CODEX_HOME/agents/lumos_reviewer.toml<br/>(給 Codex 用的「審查員」身分設定)"]
     end
 
@@ -178,7 +178,7 @@ flowchart TB
     PUSH -->|"① anchor verify"| PB2["⛔ 測試程式或把關腳本被改了,沒人簽名"]
     PUSH -->|"② lumos doctor --ci"| PB1["⛔ 圖譜不健康(斷連結、孤兒、規則沒綁測試…)"]
     PUSH -->|"③ 規格閘複驗"| PB4["⛔ 風險低計劃綁的條款測試沒全綠、<br/>風險高計劃的預期值表沒簽或簽完又改過"]
-    PUSH -->|"④ code-loop check (留痕/表態/證據)"| PB3["⛔ 高風險改動沒審過、觸發到的效能檢核題沒表態、<br/>碰到的合約測試紅、新增 linter 告警、登記過的資安護欄證據不合格<br/>(審過留憑證 pass / 說明理由跳過 skip / 每題表態 dispositions / 硬繞 --no-verify 會留下紀錄;<br/>憑證與表態都綁版本,之後再改程式就失效,只改帳本檔不算)"]
+    PUSH -->|"④ code-loop check (留痕/表態/證據)"| PB3["⛔ 高風險改動沒審過、觸發到的效能檢核題沒表態、<br/>碰到的合約測試紅、新增 linter 告警、登記過的資安護欄證據不合格<br/>(審過留憑證 pass / 說明理由跳過 skip / 每題表態 dispositions / 硬繞 --no-verify 不會留下紀錄;<br/>憑證與表態都綁版本,之後再改程式就失效,只改帳本檔不算)"]
     PUSH -->|"⑤ drift check"| PB5["⛔ 筆記還在提已刪改的名稱或路徑、連結斷了、回頭條件已成立"]
     PUSH -->|"⑥ 回頭重讀"| PB6["⛔ 程式和管它的筆記這次都改了,卻沒對照改動重讀整篇筆記<br/>(只有本機擋,CI 只提醒)"]
     PUSH -->|全過| PASS["push"]
@@ -197,7 +197,7 @@ flowchart TB
     class BEFORE,ENTRY,PRE,LENS,STOPH push
 ```
 
-> **這是地板,不是裁判**:動手前的提醒可以被無視,git 那兩道關卡可以用 `--no-verify` 繞過(後果自負,而且會留下紀錄)。
+> **這是地板,不是裁判**:動手前的提醒可以被無視,git 那兩道關卡可以用 `--no-verify` 繞過(後果自負;跳過提交多半會留下紀錄,跳過推送不會)。
 > 它守得住「忘了」和「隨手漏」,守不住「刻意繞」——那一層永遠留給人。
 
 ## 5. 審查為什麼會越審越準

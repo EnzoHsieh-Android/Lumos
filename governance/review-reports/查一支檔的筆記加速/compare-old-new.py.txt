@@ -1,0 +1,111 @@
+"""新舊比對:同一份筆記、同一批檔,分別問加速前(從舊提交整份取出 scripts/)與現在這份 lumos,逐筆比對。
+用法:python3.14 compare-old-new.py.txt <repo> <舊提交>     ;有任何一筆不同離開碼 1
+比什麼:
+  A 每一支被追蹤的程式檔的反查結果(「只寫檔名也算」開、關各一次)
+  B 抽 200 支檔、各帶那支檔最近一次提交的真改動當查詢詞:完整的排序版輸出與一般版輸出
+  C 最近 5 個合併範圍的 --diff 完整輸出(機器格式與人讀格式)
+  D 12 支檔從命令列走:舊版 --file 一支一支問,對新版 --file 與 --files-stdin
+  E 10 個搜尋詞的 lumos search 輸出(排序那段兩邊共用)
+"""
+import json, os, random, subprocess, sys, tempfile, time
+from pathlib import Path
+
+SIDE = r'''
+import contextlib, importlib.machinery, importlib.util, io, json, sys
+from pathlib import Path
+lumos, repo, job, out = sys.argv[1:5]
+l = importlib.machinery.SourceFileLoader("side", lumos)
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("side", l)); l.exec_module(m)
+job = json.load(open(job)); repo = Path(repo); vault = m._vault_in(repo)
+def quiet(*a, **k):
+    b = io.StringIO()
+    with contextlib.redirect_stdout(b), contextlib.redirect_stderr(io.StringIO()):
+        rc = m.cmd_impact(*a, **k)
+    return [rc, b.getvalue()]
+if job["kind"] == "files":
+    r = [f for f in job["files"] if m._impact_diff_seed_ok(f)]
+elif job["kind"] == "lookup":
+    env = m.Env(vault)
+    r = {f: m._impact_reverse_lookup(f, env, repo) for f in job["files"]}
+else:
+    env = m.Env(vault)
+    r = {f: [quiet(f, repo=str(repo), as_json=True, ranked=True, payload={"query": q}, preloaded=(vault, env)),
+             quiet(f, repo=str(repo), as_json=True, preloaded=(vault, env)),
+             quiet(f, repo=str(repo), as_json=True, ranked=True, incidents_only=True, payload={"query": q}, preloaded=(vault, env))] for f, q in job["items"]}
+json.dump(r, open(out, "w"), ensure_ascii=True)
+'''
+repo, old_sha = Path(sys.argv[1]).resolve(), sys.argv[2]
+# 一般版輸出裡「間接相關」的順序來自無序集合,舊版自己跑兩次也可能不同(亂數種子 0 與 1 就不同);兩邊固定同一個種子才比得出這次改動的差別
+os.environ["PYTHONHASHSEED"] = "0"
+tmp = Path(tempfile.mkdtemp(prefix="cmp-old-new-"))
+git = lambda *a: subprocess.run(["git", "-C", str(repo), "-c", "core.quotePath=false", *a], capture_output=True, check=True).stdout.decode("utf-8", "replace")
+tar = subprocess.run(["git", "-C", str(repo), "archive", old_sha, "scripts"], capture_output=True, check=True).stdout
+subprocess.run(["tar", "-x", "-C", str(tmp)], input=tar, check=True)
+(tmp / "side.py").write_text(SIDE)
+SIDES = {"舊": tmp / "scripts" / "lumos", "新": repo / "scripts" / "lumos"}
+print(f"舊版提交 {git('rev-parse', old_sha).strip()};新版 {git('rev-parse', 'HEAD').strip()} 加工作目錄未提交的改動;負載 {os.getloadavg()[0]:.0f}")
+bad_total = 0
+
+
+def side(which, job, **env):
+    j, o = tmp / f"job-{which}.json", tmp / f"out-{which}.json"
+    j.write_text(json.dumps(job))
+    t = time.time()
+    subprocess.run([sys.executable, str(tmp / "side.py"), str(SIDES[which]), str(repo), str(j), str(o)], check=True, env={**os.environ, **env})
+    return json.loads(o.read_text()), time.time() - t
+
+
+def report(name, old, new, hit, extra="", ok=lambda v: v[0] == 0):
+    """ok:舊版這一筆有沒有查成;hit:有沒有真的查到筆記。兩邊一起失敗、一起空的也會相等,所以要求每一筆都查成、而且至少一筆真的查到。"""
+    global bad_total
+    bad = [k for k in old if old[k] != new.get(k)] + [k for k in new if k not in old]
+    bad_total += len(bad)
+    done = sum(1 for v in old.values() if ok(v))
+    hits = sum(1 for v in old.values() if ok(v) and hit(v))
+    if not hits or done < len(old):
+        print(f"{name}:★比對無效★,舊版查成 {done}/{len(old)} 筆、真的查到筆記 {hits} 筆"); bad_total += 1
+    print(f"{name}:比 {len(old)} 筆,不同 {len(bad)} 筆;真的查到筆記的 {hits} 筆{extra}" + (f" 例:{bad[:3]}" if bad else ""), flush=True)
+
+
+files = side("舊", {"kind": "files", "files": git("ls-files", "-z").split("\0")[:-1]})[0]
+for knob in ("1", "0"):
+    (o, to), (n, tn) = (side(w, {"kind": "lookup", "files": files}, LUMOS_IMPACT_BASENAME_MATCH=knob) for w in ("舊", "新"))
+    report(f"A 反查,只寫檔名也算={knob}", o, n, bool, f";舊 {to:.0f} 秒、新 {tn:.0f} 秒", ok=lambda v: True)
+random.seed(20261228)
+items = []
+for f in random.sample(files, min(200, len(files))):
+    d = git("log", "-1", "-p", "--format=", "--", f)
+    items.append((f, "\n".join(x[1:] for x in d.splitlines() if x[:1] in "+-" and x[:3] not in ("+++", "---"))[:8000]))
+(o, to), (n, tn) = (side(w, {"kind": "rank", "items": items}) for w in ("舊", "新"))
+scored = sum(1 for v in o.values() for r in json.loads(v[0][1].strip().splitlines()[-1])["results"] if r.get("L"))
+found = lambda out: bool(json.loads(out.strip().splitlines()[-1])["results"])
+report("B 帶查詢詞的完整輸出(排序版、一般版、只查事故)", o, n, lambda v: found(v[0][1]), f";文字分數大於 0 的有 {scored} 筆;舊 {to:.0f} 秒、新 {tn:.0f} 秒", ok=lambda v: all(x[0] == 0 and x[1] for x in v))
+few = [f for f, _q in items if found(o[f][0][1])][:11] + ["scripts/lumos"]      # D 段用:挑真的查得到筆記的
+if not scored:
+    print("B 無效:沒有任何一筆有文字分數"); bad_total += 1
+
+
+def cli(which, *a, stdin=None):
+    r = subprocess.run([sys.executable, str(SIDES[which]), *a], capture_output=True, text=True, input=stdin, cwd=repo)
+    return [r.returncode, r.stdout]
+
+
+merges = git("log", "--first-parent", "--merges", "--format=%H", "-5", old_sha).split()
+for fmt in (["--json"], []):
+    o, n = ({m[:9]: cli(w, "impact", "--diff", f"{m}^1..{m}", "--repo", str(repo), *fmt) for m in merges} for w in ("舊", "新"))
+    if fmt:
+        named = {k for k, v in o.items() if v[0] == 0 and found(v[1])}      # 人讀格式沿用機器格式判的「有查到」
+    report(f"C 範圍查詢 {'機器格式' if fmt else '人讀格式'}", {k: [*v, k] for k, v in o.items()}, {k: [*v, k] for k, v in n.items()}, lambda v: v[2] in named, f";輸出共 {sum(len(v[1]) for v in o.values())} 字")
+q = dict(items)
+last = lambda r: [r[0], json.loads(r[1].strip().splitlines()[-1])]
+pl = {f: {"query": q.get(f, "impact 查詢")} for f in few}
+o = {f: last(cli("舊", "impact", "--file", f, "--repo", str(repo), "--ranked", "--json", "--stdin-payload", stdin=json.dumps(pl[f]))) for f in few}
+n = {f: last(cli("新", "impact", "--file", f, "--repo", str(repo), "--ranked", "--json", "--stdin-payload", stdin=json.dumps(pl[f]))) for f in few}
+report("D 命令列單支", o, n, lambda v: v[1]["results"])
+rc, out = cli("新", "impact", "--files-stdin", "--repo", str(repo), "--ranked", "--json", stdin=json.dumps({"files": [{"file": f, "payload": pl[f]} for f in few]}))
+report("D 命令列一次多支,對舊版一支一支", o, {r["file"]: [r["rc"], r["result"]] for r in map(json.loads, out.splitlines())}, lambda v: v[1]["results"])
+words = ["推筆記 逾時", "冷卻 標記", "審查 處置閘", "refcheck", "anchor approve", "合併 主線", "Codex 掛鉤", "變異 測試", "圖譜 索引", "swift concurrency"]
+o, n = ({x: cli(w, "search", x) for x in words} for w in ("舊", "新"))
+report("E 搜尋", o, n, lambda v: "Systems/" in v[1] or "Projects/" in v[1] or "Issues/" in v[1], f";輸出共 {sum(len(v[1]) for v in o.values())} 字")
+print(f"合計不同 {bad_total} 筆;結束時負載 {os.getloadavg()[0]:.0f};暫存 {tmp}")
+sys.exit(1 if bad_total else 0)

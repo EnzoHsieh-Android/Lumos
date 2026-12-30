@@ -287,11 +287,11 @@ def t_spec_decisions_merged():
     判準來源:計劃預期值表 S6 兩列、S11。翻紅釘:照風險字重排 → 退款那條紅;值排在決定前面 → 順序那條紅。"""
     import shutil
     table = "| S1 | 甲 | 印「※」 | 甲乙丙丁 |\n| S2 | 乙 | 印「◎」 | 甲乙丙丁 |\n| S2 | 丙 | 印「◆」 | 甲乙丙丁 |\n| S2 | 丁 | 印「★」 | 甲乙丙丁 |"
-    d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SD_CL, table=table, claims="| S1 | 人說的 | Q1「配料帶標記」 |"))
+    d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SD_CL, table=table))
     try:
         before, jb = run(v, "spec-origin", "P_計劃", expect_rc=0).stdout, _so_json(v)
         vals = _so_vals([*jb["ask"], *jb["rest"]])
-        check("列決定 S10 ★前置★ 有 4 題測試寫死的值,沒有 decisions 欄;四類出處照標", sorted(vals) == sorted("※◎◆★") and "decisions" not in jb and "decision_problems" not in jb and "S1 人說的" in before and "S2 AI 補的" in before, before)
+        check("列決定 S10 ★前置★ 有 4 題測試寫死的值,沒有 decisions 欄;出處照標", sorted(vals) == sorted("※◎◆★") and "decisions" not in jb and "decision_problems" not in jb and "S1 AI 補的" in before and "S2 AI 補的" in before, before)
         _t, lid, _r = _sd_mat(v, "before")
         check("直接列 S11 出了材料、還沒收 → 報告一字不變", run(v, "spec-origin", "P_計劃", expect_rc=0).stdout == before)
         names = lambda gs: [x["decisions"][0]["situation"] if x["decisions"] else x["values"][0] for x in gs]
@@ -300,7 +300,7 @@ def t_spec_decisions_merged():
         check("直接列 S6 七個決定:前五個先問、退款那題不往前排,其餘是第 6、7 個與寫死的值", names(g["ask"]) == [f"情況{i}" for i in range(1, 6)] and names(g["rest"]) == ["情況6", "情況7", *vals], str(g)[:900])
         check("直接列 S6 先問 5 題、其餘標還沒有人確認", "先問人這 5 題" in out and "其餘 6 題(AI 補的,還沒有人確認)" in out and out.count("先問人這") == 1 and out.count("其餘 ") == 1, out)
         check("直接列 S6 一題印得出結果、另一種、位置與回答的指令", all(x in out for x in ("情況1 → 現在:顯示空白", "也說得通:別的", "位置:S1", f"--answer {g['ask'][0]['id']} ")), out)
-        check("直接列 S11 收過清單,四類出處照標", "S1 人說的" in out and "S2 AI 補的" in out, out)
+        check("直接列 S11 收過清單,出處照標", "S1 AI 補的" in out and "S2 AI 補的" in out, out)
         _sd_rec(d, v, lid, [_sd_row("情況1"), _sd_row("情況2")])
         g = _so_json(v)["decisions"]
         check("直接列 S6 兩個決定:寫死的值補到五題", names(g["ask"]) == ["情況1", "情況2", *vals[:3]] and names(g["rest"]) == vals[3:], str(g)[:900])
@@ -592,7 +592,7 @@ def _sd_swap(m, **kw):
 
 def _sd_rep(**kw):
     """spec-origin 報告裡,列決定那一段讀得到的欄位。"""
-    return {"plan": "Projects/P_計劃.md", "base": None, "quotes": [], "claims": {}, "rows": [], "ask": [], "rest": [], "degraded": [], "decisions": None, **kw}
+    return {"plan": "Projects/P_計劃.md", "base": None, "quotes": [], "claims": {}, "rows": [], "ask": [], "rest": [], "degraded": [], "decisions": None, "src": None, "olds": [], "queue": None, **kw}
 
 
 def _sd_kept(i, sit, **kw):
@@ -797,7 +797,7 @@ def t_spec_decisions_units_rows():
     finally:
         shutil.rmtree(d, ignore_errors=True)
     check("列決定 S3 參數怎麼湊:可以的", [m._sd_args_bad(*x) for x in ((None, None, None, None, None, None, True), ("after", None, None, None, None, "B", False), (None, "x", "L", None, None, None, False), (None, None, "L", 1, None, None, False), (None, None, None, None, "d-1", None, True), (None, None, None, None, None, "B", False))] == [None] * 6)
-    one, pair, base, js = "--decisions、--part、--record、--answer、--asked 一次只能用一個", "--record <結果.json> 與 --part <n> 都要一起帶 --list <編號>(--decisions 印的那個)", "--base 只跟 --decisions 或平常那份報告一起用;收答案一律照出材料那時記下的起點", "--json 只給平常那份報告用"
+    one, pair, base, js = "--decisions、--part、--record、--answer、--asked、--reply 一次只能用一個", "--record <結果.json> 與 --part <n> 都要一起帶 --list <編號>(--decisions 印的那個)", "--base 只跟 --decisions 或平常那份報告一起用;收答案一律照出材料那時記下的起點", "--json 只給平常那份報告用"
     table = [(("after", "x", "L", None, None, None, False), one), (("after", None, None, None, "d-1", None, False), one), ((None, None, "L", 1, "d-1", None, False), one), ((None, "x", None, None, None, None, False), pair), ((None, None, None, 1, None, None, False), pair), ((None, None, "L", None, None, None, False), pair),
              ((None, "x", "L", None, None, "B", False), base), ((None, None, "L", 1, None, "B", False), base), (("after", None, None, None, None, None, True), js), ((None, "x", "L", None, None, None, True), js), ((None, None, "L", 1, None, None, True), js)]
     for a, want in table:
@@ -885,7 +885,7 @@ def t_spec_decisions_units_view():
     check("直接列 S2 問過的題:當時問的、值最多列 12 個、沒留下來就照講", asked == {"d-1": "- d-1 當時那題;人回答:照這樣(原話見 Q1)", "v-7": f"- v-7 值是{twelve};人回答:不要這樣(原話見 Q2)", "d-2": "- d-2 當時問的是什麼沒有留下來;人回答:照這樣(原話見 Q3)"}, str(asked))
     check("直接列 S2 一個值太長只列前 60 字", "「" + "字" * 60 + "」" in m._sd_asked([{**said[1], "answer": {"item": "v-7", "as_is": False, "values": ["字" * 70]}}])["v-7"])
     t = m._sd_head(_sd_rep(quotes=said[:2]), "after")
-    check("列決定 S1 人說過的話與人同意過的提案(同一份只列一次)", t == m._SD_ASK["after"] + "\n" + m._SD_BASIS["after"] + "\n\n# 材料\n\n## 人說過的話(只有這一節算「人說過」)\n\n[Q1] 甲 2026-12-01\n> 話\n> 二\n\n[Q2] 乙 2026-12-02\n> 不要\n\n[P1] AI 的提案,人同意過\n> 提案\n> 第二行\n\n", t)
+    check("列決定 S1 人說過的話逐筆列,一筆一次", t == m._SD_ASK["after"] + "\n" + m._SD_BASIS["after"] + "\n\n# 材料\n\n## 人說過的話(只有這一節算「人說過」)\n\n[Q1] 甲 2026-12-01\n> 話\n> 二\n\n[Q2] 乙 2026-12-02\n> 不要\n\n", t)
     check("直接列 S1、S2 沒有問過的題就什麼都不多", m._sd_tail({}) == "" and m._sd_tail({"a": "- 一", "b": "- 二"}).endswith("\n\n- 一\n- 二\n") and m._sd_tail({"a": "- 一"}).startswith("\n## 已經問過的題\n\n"), m._sd_tail({"a": "- 一"}))
     check("列決定 S1 動工前的本文:條款與預期值表;沒有表就寫沒有", m._sd_before_bodies(_sd_rep(claims=claims, rows=[{"clause": "S1", "input": "入", "body": "出"}])) == ["## 條款\n\n- [S1] 印配料\n- [S2] 印空白\n\n## 預期值表\n\n- S1:輸入「入」→ 預期「出」"] and m._sd_before_bodies(_sd_rep(claims=claims))[0].endswith("## 預期值表\n\n(沒有)"))
 
@@ -994,7 +994,7 @@ def t_spec_decisions_units_io():
     m = _load_lumos_inproc()
     d = Path(_os_mod.path.realpath(tempfile.mkdtemp()))
     rel, quote = "Projects/P_計劃.md", {"id": "Q1", "text": "配料", "who": "甲", "day": "2026-12-01", "answer": None, "agree": [{"id": "P1", "text": "提案", "n": 1}], "line": 3}
-    env = NS(vault=d / "docs/x-knowledge", notes={rel: {}})
+    env = NS(vault=d / "docs/x-knowledge", notes={rel: NS(fields={})})
 
     def call(fn, *a, **swap):
         o, e = io.StringIO(), io.StringIO()
@@ -1088,7 +1088,7 @@ def t_spec_decisions_units_io():
         v = {"unconfirmed": [], "stale": "", "files": {"a.kt": {"new": [(7, "let x = 1"), (8, "end()")]}}, "against": [at(2, "乙", "b.kt", "let x = 1")], "ask": [at(1, "甲", "a.kt", "let x = 1")], "rest": [at(3, "丙", "a.kt", ""), at(5, "戊", "a.kt", "end()", found=False), _sd_one(val=_sd_hard(1, "※"))], "dropped": [at(4, "丁", "a.kt", "end()")]}
 
         def points(v=v, e=env, view=None, docs=({"after": 1}, []), **kw):
-            return call(m._sd_points, e, str(d), "R", "T", view if view is not None else {"guard": {"live": [rel]}}, **{"_sd_docs": lambda *a: docs, "_so_report": lambda e_, r_, t_, tip=None: {"decisions": v, "tip": tip}, **kw})[0]
+            return call(m._sd_points, e, str(d), "R", "T", view if view is not None else {"guard": {"live": [rel]}}, **{"_sd_docs": lambda *a: docs, "_so_report": lambda e_, r_, t_, tip=None: {"decisions": v, "tip": tip, "src": None}, **kw})[0]
         got, notes = points()
         check("列決定 S11 併進選擇點:說不要的、沒答的、答過的都交出去,帶決定落在哪幾行", [(x["plan"], x["said"], x["g"]["id"][-1], x["cover"], x["rep"]["tip"]) for x in got] == [(rel, "other", "2", set(), "T"), (rel, None, "1", {("a.kt", 7)}, "T"), (rel, None, "3", set(), "T"), (rel, None, "5", set(), "T"), (rel, None, "1", set(), "T"), (rel, "as_is", "4", {("a.kt", 8)}, "T")] and notes == [], f"{got}\n{notes}")
         check("選項代號 S5 併進選擇點那一份:沒答的題只多一行,不排進題目", (lambda x: (len(x[0]), x[1]))(points({**v, "unconfirmed": [1, 2]})) == (6, ["⚠ P_計劃 動工前問過 2 題,寫完後沒再列出,還沒有人確認(一般專案沒人回答就停下來等(只停受影響的部分,判不出就當作受影響),標記不等於可以動工):lumos spec-origin 'P_計劃'"]))
