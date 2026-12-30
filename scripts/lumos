@@ -101362,11 +101362,12 @@ def _lens_py_defs(text):
 
 
 def _lens_hunks_base_ranges(repo_root, base_sha, head_sha, path, timeout=10):
-    """`git diff -U0 base head -- path` 的 - 側行範圍 [(a, a+b-1)];純新增 b=0 不產生範圍(另計);整檔刪除回 ('deleted', n)。"""
+    """`git diff -U0 base head -- path` 的 - 側行範圍 [(a, a+b-1)];純新增 b=0 不產生範圍(另計);整檔刪除回 ('deleted', n)。
+    git 沒跑成(逾時、離開碼非 0)回 None:回空的範圍會跟「真的沒改到舊版任何一行」分不出來([[Issues/派審附筆記取改到哪幾行失敗時安靜當成沒有呼叫者]])。"""
     r = _lens_git(repo_root, "diff", "--no-ext-diff", "--no-textconv", "-U0",
                   base_sha, head_sha, "--", path, quote=True)
     if r is None or r.returncode != 0:
-        return [], 0, False
+        return None
     ranges, pure_add = [], 0
     deleted = False
     for m in re.finditer(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", r.stdout, re.M):
@@ -101565,7 +101566,12 @@ def _lens_fallback(root, base_sha, head_sha, changed_files, base_tree, base_mode
                 defs = _lens_py_defs(sh.stdout)
                 if defs is None:
                     notes3.append(f"  {f}:解析失敗,跳過"); continue
-                ranges, pure_add, deleted = _lens_hunks_base_ranges(root, base_sha, head_sha, f)
+                got = _lens_hunks_base_ranges(root, base_sha, head_sha, f)
+                if got is None:
+                    unread_changed = True
+                    notes3.append(f"  {f}:改到哪幾行沒查成,它的呼叫者沒查")
+                    continue
+                ranges, pure_add, deleted = got
                 if pure_add: notes3.append(f"  {f}:純新增 hunk {pure_add} 個不涵蓋")
                 if deleted: notes3.append(f"  {f}:整檔刪除:候選 {len(defs)} 個")
                 for name, s, e in defs:
@@ -101593,7 +101599,7 @@ def _lens_fallback(root, base_sha, head_sha, changed_files, base_tree, base_mode
             for name, n, cf, ln in flat[:8]:
                 lines.append(f"  {name} ← {cf}:{ln}(base)")
             if len(flat) > 8: lines.append(f"  另有 {len(flat)-8} 個未列")
-            if not flat: lines.append("  (0)")
+            if not flat and not unread_changed: lines.append("  (0)")      # 改到的檔有沒查成的,印 0 會像查過
             lines.extend(_lens_unread_line(unread))
             if unread or unread_changed:
                 status = "attached-partial"

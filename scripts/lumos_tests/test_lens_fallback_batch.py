@@ -355,3 +355,43 @@ def t_lens_fallback_missing_object():
     for p in (root, far, part):
         shutil.rmtree(p, ignore_errors=True)
     print("  ✓ t_lens_fallback_missing_object")
+
+
+def t_lens_fallback_changed_lines_failure_told():
+    """查「這支檔改到舊版哪幾行」的那次 git 沒跑成(逾時、離開碼非 0):呼叫者那格講明沒查成、狀態是沒查完,不印成 0。
+    翻紅釘:_lens_hunks_base_ranges 沒跑成時改回空的範圍 → 每一條「講明」「不印 0」「沒查完」都紅。"""
+    m = _load_lumos_inproc()
+    d, base, commit = _lf_repo()
+    head = commit(lambda p: (p / "src/util.py").write_bytes(b"def helper(x):\n    return x + 2\n"))
+    head2 = commit(_lf_mixed)
+    git0 = m._lens_git
+
+    def asked(a, name):
+        return a[0] == "diff" and "-U0" in a and a[-1] == name
+
+    def cell(lines):
+        return lines[lines.index(_LF_CALL) + 1:-1]
+    lines, st, n, _read = _lf_run(m, d, base, head, ["src/util.py"])
+    check("★現場成立★ 正常時列得出呼叫者,而且問的就是那個 git", "  helper ← src/crlf.py:2(base)" in lines and st == "attached"
+          and any(asked(c[c.index("diff"):], "src/util.py") for c in n if "diff" in c), f"{st} {lines}")
+    for why, res in (("逾時", None), ("離開碼 128", subprocess.CompletedProcess([], 128, "", "fatal"))):
+        hit = []
+
+        def broken(r, *a, **k):
+            if asked(a, "src/util.py"):
+                hit.append(a)
+                return res
+            return git0(r, *a, **k)
+        with _sd_swap(m, _lens_git=broken):
+            lines, st, _n, _read = _lf_run(m, d, base, head, ["src/util.py"])
+            mixed, st2, _n, _read = _lf_run(m, d, base, head2, _LF_MIXED)
+        check(f"★現場成立★ {why}:真的走到那一次", len(hit) == 2, str(hit))
+        check(f"{why}:呼叫者那格只講沒查成,不印 0", cell(lines) == ["  src/util.py:改到哪幾行沒查成,它的呼叫者沒查"], "\n".join(lines))
+        check(f"{why}:標成沒查完,不說三格皆空", st == "attached-partial" and not any("三格皆空" in x for x in lines), f"{st} {lines}")
+        check(f"{why}:一次改好幾支,只少那一支的呼叫者", "  src/util.py:改到哪幾行沒查成,它的呼叫者沒查" in mixed and "  gone ← src/usegone.py:1(base)" in mixed
+              and not any("helper ←" in x for x in mixed) and st2 == "attached-partial", f"{st2}\n" + "\n".join(mixed))
+    head3 = commit(lambda p: (p / "src/util.py").write_bytes(b"def helper(x):\n    return x + 1\n\n\nz = 1\n"))
+    lines, st, _n, _read = _lf_run(m, d, base, head3, ["src/util.py"])
+    check("對照:git 有跑成、真的沒改到舊版任何一行,照舊印 0", cell(lines) == ["  src/util.py:純新增 hunk 1 個不涵蓋", "  (0)"] and st == "attached", f"{st} {lines}")
+    shutil.rmtree(d.parent, ignore_errors=True)
+    print("  ✓ t_lens_fallback_changed_lines_failure_told")
