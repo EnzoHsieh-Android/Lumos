@@ -706,7 +706,7 @@ def t_codeloop_pass_writes_loop_and_anchor_tier():
         rec, ev = _codeloop_read(d, _git_branch(d)) or {}, _tm_last_pass_event(d)
         check("沒有審查帳、不是 high → 成功,兩個欄位都沒有", r.returncode == 0 and "loop" not in rec and "anchor_tier" not in rec
               and "anchor_tier" not in ev and ev.get("nodes") == [], f"{r.stderr[-200:]} {rec} {str(ev)[:200]}")
-        check("事件的鍵跟原本一樣(沒有多出欄位)", list(ev) == ["ts", "commit", "gate", "kind", "hard", "nodes", "detail", "branch", "head_sha"], str(list(ev)))
+        check("事件只比原本多「審過的內容」那一格,沒有多出別的欄位", list(ev) == ["ts", "commit", "gate", "kind", "hard", "nodes", "detail", "branch", "head_sha", "reviewed"], str(list(ev)))
     print("  ✓ t_codeloop_pass_writes_loop_and_anchor_tier")
 
 

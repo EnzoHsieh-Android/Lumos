@@ -437,7 +437,7 @@ def t_fix_recheck_docs():
         check(f"S13 筆記 {name} 有複看輪的說明", "[[Projects/末輪修補複看_計劃]]" in t and "複看輪" in t, "")
     t = (sk / "lumos-design-loop" / "templates.md").read_text(encoding="utf-8")
     sec = t.split("### §3.1", 1)[1].split("\n### ", 1)[0].split("\n## ", 1)[0]
-    check("S13 派工範本 §3.1 有複看輪專用段", "複看輪" in sec and "只判那次修補" in sec, "")
+    check("S13 派工範本 §3.1 有複看輪專用段", "複看輪" in sec and "每一處都要看" in sec, "")
     t = (sk / "lumos-code-loop" / "record.md").read_text(encoding="utf-8")
     check("S13 手冊寫明複看輪不派架構對齊", any("複看輪" in ln and "架構對齊" in ln and "不派" in ln for ln in t.splitlines()), "")
 

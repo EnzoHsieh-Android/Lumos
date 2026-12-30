@@ -53,6 +53,9 @@ def _evsp_world(root):
     z.mkdir(parents=True)
     (z / "r1-s1-sonnet.md").write_text("severity: major\n## F1 清單是空的就炸\nseverity: major\n檔案 `prod.py:2`\n引句:「return min(n, 5) 這一行」\n", encoding="utf-8")
     (z / "r1-snapshot.patch").write_text("return min(n, 5) 這一行\n", encoding="utf-8")
+    (cry / "r1-intake.md").write_text("preflight-4: ran\n", encoding="utf-8")
+    (src / "rep.md").write_text(f"severity: clean\n看過 `{_EVSP_RR}/cry/r1-intake.md:1`。\n", encoding="utf-8")
+    (src / "disp.json").write_text(json.dumps({"round": "r1", "seat": "s1", "materials": [f"{_EVSP_RR}/crx/cap-retro.json"]}), encoding="utf-8")
     (z / "r1-loose.md").write_text("## F1 — MAJOR\n文字\n", encoding="utf-8")
     (z / "r1-dispatch.json").write_text(json.dumps({"round": "r1", "seat": "s1-sonnet", "materials": ["prod.py", "never-read.py"], "auditor": "s1-sonnet"}), encoding="utf-8")
     (z / "r1-intake.md").write_text("preflight-4: ran\n機檢:path-boundary s1-sonnet#F1\n", encoding="utf-8")
@@ -127,10 +130,17 @@ _EVSP_READS = (
     (("canary", "record", "none", "--loop", "crx", "--round", "r3", "--auditor", "s2-sonnet", "--severity", "minor", "--findings", "1",
       "--report", f"@/{_EVSP_RR}/crx/r3-s1.md", "--snapshot", f"@/{_EVSP_RR}/crx/snapshot.md"), "記下來了"),
     (("code-loop", "pass", "--note", "乾淨", "--loop", "code-z", "--repo", "@"), "code-loop passed"),
+    (("code-loop", "freeze", "--base", "root", "--out", f"{_EVSP_Z}/r3-snapshot.patch", "--repo", "@"), "r3-snapshot.patch"),
     (("doctor",), "筆記"),
 )
-# 沒補時輸出也一樣的:這兩支只寫不讀,錯在寫出來加不進 git、或蓋掉同名檔(t_evsp_write_then_add、t_evsp_new_loop_addable 守)
-_EVSP_WRITE_ONLY = ("evidence-pack", "spec-freeze")
+# 上面那些的參數自己就寫了證據路徑,少登記一欄也照樣補得到;這幾條只能靠登記的那一欄找到(t_evsp_registry_fields_matter 用)
+_EVSP_BY_FIELD = (
+    ("canary", "record", "none", "--loop", "code-z", "--round", "r3", "--auditor", "s2-sonnet", "--severity", "clean"),
+    ("loop", "replay", "crx", "--golden", "@/governance/replay/code-z/verdict.json", "--spec", "@/cr-spec.md", "--repo", "@"),
+    ("seat-check", "@/rep.md", "--dispatch", "@/disp.json"),
+)
+# 沒補時輸出也一樣的:這三支只寫不讀,錯在寫出來加不進 git、或蓋掉同名檔(t_evsp_write_then_add、t_evsp_new_loop_addable 守)
+_EVSP_WRITE_ONLY = ("evidence-pack", "spec-freeze", "code-loop freeze")
 # 只問「在不在」的:不補取,補不到時答案也要跟完整版相同
 _EVSP_PRESENCE = (
     (("drift", "fix", "Verification/V", "5", "--kind", "c4"), f"{_EVSP_RR}/crx(同提交)"),
@@ -372,10 +382,37 @@ def t_evsp_same_result_full_and_sparse():
             check(f"S6 {name}:完整版真的走到底", deep in full.stdout, f"rc={full.returncode} {full.stdout[-300:]}{full.stderr[-300:]}")
             check(f"S6 {name}:瘦身版相同", (lean.returncode, lean.stdout, _evsp_strip(lean.stderr)) == (full.returncode, full.stdout, full.stderr)
                   and "[證據補取]" in lean.stderr, f"rc={full.returncode}/{lean.returncode} {lean.stdout[-300:]}{lean.stderr[-300:]}")
-            if argv[0] not in _EVSP_WRITE_ONLY:
+            if not " ".join(argv).startswith(_EVSP_WRITE_ONLY):
                 with _evsp_patched("_evidence_gate", lambda *a: _load_lumos_inproc()._EVIDENCE_TREES.clear()):
                     off = e.run("lean", argv)
                 check(f"S6 {name}:★對照★ 關掉補取就不同", (off.returncode, off.stdout, off.stderr) != (full.returncode, full.stdout, full.stderr))
+    finally:
+        e.close()
+
+
+@_cap_real_cutoff
+def t_evsp_registry_fields_matter():
+    """[S6] 登記表每一個欄位(迴圈編號、出處、內文、每個迴圈要哪些檔)各拿掉一項:瘦身版的輸出、或補回來的資料夾就跟登記齊全時不同。
+    全靠參數裡的路徑也補得到的欄位,另外用 _EVSP_BY_FIELD 那幾條證明。"""
+    e, m = _Evsp(), _load_lumos_inproc()
+
+    def go(argv):
+        r = e.run("lean", argv)
+        return r.returncode, r.stdout, _evsp_strip(r.stderr), _evsp_on_disk(e.w)
+    try:
+        cmds, good, needs = _evsp_leaf_commands(), {}, m.EVIDENCE_NEEDS
+        for cmd, need in needs.items():
+            runs = [argv for argv in (*(a for a, _d in _EVSP_READS), *_EVSP_BY_FIELD) if _evsp_cmd(cmds, argv) == cmd]
+            for field, val in need.items():
+                for less in ([tuple(x for x in val if x != gone) for gone in val] if isinstance(val, tuple) else [None]):
+                    bad = {**{k: v for k, v in need.items() if k != field}, **({field: less} if less else {})}
+                    hit = False
+                    for argv in runs:
+                        if argv not in good:
+                            good[argv] = go(argv)
+                        with _evsp_patched("EVIDENCE_NEEDS", {**needs, cmd: bad}):
+                            hit = hit or go(argv) != good[argv]
+                    check(f"S6 ★改壞★ {cmd} 的 {field} 少了{sorted(set(val) - set(less or ())) if isinstance(val, tuple) else ''} → 結果不同", hit)
     finally:
         e.close()
 
@@ -982,6 +1019,10 @@ def t_evsp_write_then_add():
         r = e.run("lean", ("evidence-pack", "BASE..WORK", "--out", f"{_EVSP_RR}/code-z/r3-evidence.json"))
         a = add(f"{_EVSP_RR}/code-z/r3-evidence.json")
         check("S12 證據包:寫成、加得進 git", (r.returncode, a.returncode) == (0, 0), r.stderr[-300:] + a.stderr.decode())
+        want = (e.top / "full" / _EVSP_RR / "code-z" / "r1-snapshot.patch").read_bytes()
+        code = ("code-loop", "freeze", "--base", "root", "--out", f"{_EVSP_RR}/code-z/r1-snapshot.patch")
+        r = e.run("lean", code)
+        check("S12 代碼審材料同名不同內容:拒絕、原檔不變", r.returncode == 2 and (e.w / _EVSP_RR / "code-z" / "r1-snapshot.patch").read_bytes() == want, r.stderr[-300:])
         want = (e.top / "full" / _EVSP_RR / "crx" / "cap-retro.json").read_bytes()
         r = e.run("lean", ("loop", "retro", "crx", "--template", "--write", "--repo", "@"))
         check("S12 回顧骨架:已經有回顧就不蓋掉", r.returncode != 0 and (e.w / _EVSP_RR / "crx" / "cap-retro.json").read_bytes() == want, r.stdout[-200:] + r.stderr[-300:])
@@ -999,6 +1040,14 @@ def t_evsp_new_loop_addable():
         r = e.again(("spec-freeze", "docs/w-knowledge/Projects/Z_計劃.md", "--out", f"{_EVSP_RR}/全新/r1-snapshot.md"))
         a = _evsp_git(w, "add", f"{_EVSP_RR}/全新/r1-snapshot.md", ok=False)
         check("S18 目錄模式、全新迴圈:寫成、加得進 git", (r.returncode, a.returncode) == (0, 0), r.stderr[-300:] + a.stderr.decode())
+        r = e.again(("code-loop", "freeze", "--base", "root", "--out", f"{_EVSP_RR}/code-全新/r1-snapshot.patch"))
+        a = _evsp_git(w, "add", f"{_EVSP_RR}/code-全新/r1-snapshot.patch", ok=False)
+        check("S18 目錄模式、全新的代碼審迴圈:寫成、加得進 git", (r.returncode, a.returncode) == (0, 0), r.stderr[-300:] + a.stderr.decode())
+        with _evsp_patched("EVIDENCE_NEEDS", {k: v for k, v in _load_lumos_inproc().EVIDENCE_NEEDS.items() if k != "code-loop freeze"}), \
+                _evsp_patched("EVIDENCE_FREE", _load_lumos_inproc().EVIDENCE_FREE | {"code-loop freeze"}):
+            r = e.again(("code-loop", "freeze", "--base", "root", "--out", f"{_EVSP_RR}/code-另一個/r1-snapshot.patch"))
+        a = _evsp_git(w, "add", f"{_EVSP_RR}/code-另一個/r1-snapshot.patch", ok=False)
+        check("S18 ★對照★ 凍結登記成不需要 → 加不進 git", (r.returncode, a.returncode) == (0, 1), r.stderr[-300:] + a.stderr.decode())
         r = e.run("lean", ("finding-rules", "stats", "--repo", "@"))
         check("S18 前置:只補了 .md 與修正紀錄", r.returncode == 0 and not (w / _EVSP_RR / "code-z" / "r1-dispatch.json").exists())
         r = e.again(("evidence-pack", "BASE..WORK", "--out", f"{_EVSP_RR}/code-z/r3-evidence.json"))
@@ -1209,7 +1258,8 @@ _EVSP_READERS = {
                      "_retro_path_unsafe", "cmd_loop_retro", "cmd_loop_next", "_prov_read", "_disposal_security_step", "_report_reader", "_mr_read_decls",
                      "_loop_status_disposal", "_roster_observe", "_fr_resolve_review", "cmd_finding_rules_pending", "_fr_ledger_rounds",
                      "_retro_path", "cmd_canary", "cmd_loop_fix_check", "_fix_check_template", "_fix_check_status", "_fix_item_repeat",
-                     "_scope_lines_dispatch_block", "_disposal_minor_release_step"), _EVSP_BY_LOOP),
+                     "_scope_lines_dispatch_block", "_disposal_minor_release_step", "_review_cover_rounds", "_review_cover_host",
+                     "_review_cover_freeze_cmd"), _EVSP_BY_LOOP),
     **dict.fromkeys(("_retro_read_file", "_cap_retro_status", "_cap_retro_fix_cmd_body"), "回顧檔由 doctor、retro-stats 登記或用迴圈編號"),
     **dict.fromkeys(("_fr_tags", "_fr_findings"), "統計與候選登記每個迴圈的 .md;登記與未登記清單用迴圈編號或出處"),
     "_fr_ref_is_review": "登記發現時用出處;規則檢查那支問的是資料夾在不在",
@@ -1219,10 +1269,11 @@ _EVSP_READERS = {
     "_intake_dir_status": "doctor 登記每個迴圈的 intake;問閘用迴圈編號",
     "_fr_loop_dirs": "統計與候選登記每個迴圈的 .md;登記與未登記清單用迴圈編號或出處",
     "_fr_fix_categories": "finding-rules stats 登記每個迴圈的 r*-fix.json",
+    "_codeloop_pass_no_ledger": "有哪些迴圈問 _evidence_entries",
     "_retro_has_dossier": "資料夾與檔在不在問 _evidence_absent",
     "_cap_retro_check": "回顧檔由 doctor、retro-stats 登記或用迴圈編號;席報告在不在問 _evidence_absent",
     "run_doctor": "數資料夾問 _evidence_absent",
-    "_drift_c4_existing": "資料夾名問 _evidence_ask",
+    "_drift_c4_existing": "資料夾名問 _evidence_entries",
     "_spec_freeze_check_out": "spec-freeze 靠參數路徑",
     "_evidence_pack_out_check": "evidence-pack 靠參數路徑",
     **dict.fromkeys(("_drift_c4_same_commit", "_drift_c4_print_dirs", "_stack_changed_ok", "_dispatch_lens_graph"), _EVSP_PURE),
@@ -1263,14 +1314,37 @@ def _evsp_reaching_handlers(src, seeds):
     return (uses["main"] | uses["_fr_dispatch"]) & hit
 
 
-# 會碰到證據的指令入口。多一支就紅:先把那支指令登記進 EVIDENCE_NEEDS(比對測試會跟著要求它兩版都跑),再加進來。
-# canary second(只寫帳)與 code-loop 除了 pass 以外的子指令(不讀凍結判定)登記成不需要。
+# 會碰到證據的指令入口 → 它底下會讀寫證據的指令。多一支入口就紅:寫明是哪幾支指令,登記表(EVIDENCE_NEEDS)要跟這裡一致。
+# 一支入口服務好幾支子指令時,機械分不出哪支會走到(只看得到「這個函式一路叫下去碰得到」,看不出參數走哪條分支),由人寫明;沒寫進來的是:
+# canary second(只寫帳)、code-loop 除了 pass、freeze 以外的子指令(不讀凍結判定)。
 _EVSP_HANDLERS = {
-    "run_doctor", "cmd_canary", "cmd_code_loop", "cmd_evidence_pack", "cmd_severity_check", "cmd_spec_freeze",
-    "cmd_finding_rules_candidates", "cmd_finding_rules_note", "cmd_finding_rules_pending", "cmd_finding_rules_stats",
-    "cmd_loop_cap_decision", "cmd_loop_evidence_xz", "cmd_loop_fix_check", "cmd_loop_next", "cmd_loop_replay", "cmd_loop_retro",
-    "cmd_loop_retro_stats", "cmd_loop_status",
+    "run_doctor": ("doctor",), "cmd_canary": ("canary record",), "cmd_code_loop": ("code-loop pass",), "cmd_code_loop_freeze": ("code-loop freeze",),
+    "cmd_evidence_pack": ("evidence-pack",), "cmd_severity_check": ("severity-check",), "cmd_spec_freeze": ("spec-freeze",),
+    "cmd_finding_rules_candidates": ("finding-rules candidates",), "cmd_finding_rules_note": ("finding-rules note",),
+    "cmd_finding_rules_pending": ("finding-rules pending",), "cmd_finding_rules_stats": ("finding-rules stats",),
+    "cmd_loop_cap_decision": ("loop cap-decision",), "cmd_loop_evidence_xz": ("loop evidence-xz",), "cmd_loop_fix_check": ("loop fix-check",),
+    "cmd_loop_next": ("loop next",), "cmd_loop_replay": ("loop replay",), "cmd_loop_retro": ("loop retro",),
+    "cmd_loop_retro_stats": ("loop retro-stats",), "cmd_loop_status": ("loop status",),
 }
+# 只讀參數指到的檔、程式裡不寫證據資料夾的:從程式看不出來,由比對測試實跑證明(關掉補取結果就不同)
+_EVSP_BY_ARGUMENT = {"dispatch-lens", "quote-check", "refcheck", "report-normalize", "seat-check"}
+
+
+def _evsp_ran(cmds):
+    """比對清單裡的每一條實際是哪支指令 → 集合。只看參數與解析器,不看登記表:登記表漏了也照樣認得出來。"""
+    return {_evsp_cmd(cmds, argv) for argv, _d in _EVSP_READS}
+
+
+def _evsp_cmd(cmds, argv):
+    """這一條參數跑的是哪支指令(名字最長的那支)。"""
+    line = " ".join(argv) + " "
+    return max((c for c in cmds if line.startswith(c + " ")), key=len)
+
+
+def _evsp_registry_wrong(cmds, needs):
+    """登記成「會用到證據」的,跟「實際跑過、會用到」的、「程式看得出會碰到」的對不起來的指令。"""
+    known = {c for v in _EVSP_HANDLERS.values() for c in v} | _EVSP_BY_ARGUMENT
+    return (set(needs) ^ _evsp_ran(cmds)) | (set(needs) ^ known)
 
 
 def t_evsp_registry_guard():
@@ -1282,8 +1356,10 @@ def t_evsp_registry_guard():
     check("S13 登記表跟解析器一致", _evsp_registry_gaps(cmds, needs, free) == [], str(_evsp_registry_gaps(cmds, needs, free))[:900])
     check("S13 ★改壞★ 少登記一支 → 點名", _evsp_registry_gaps(cmds, needs, free - {"search"}) == ["沒登記:search"])
     check("S13 ★改壞★ 登記的參數名打錯 → 點名", _evsp_registry_gaps(cmds, {**needs, "loop next": {"loop": "nope"}}, free) == ["loop next 沒有參數 nope"])
-    ran = {c for argv, _d in _EVSP_READS for c in needs if " ".join(argv).startswith(c + " ") or " ".join(argv) == c}
-    check("S13 登記要證據的每一支都有在兩版比對裡真的跑", ran == set(needs), str(set(needs) ^ ran))
+    check("S13 登記的、兩版比對裡真的跑的、程式看得出會碰到的,三邊一致", not _evsp_registry_wrong(cmds, needs), str(_evsp_registry_wrong(cmds, needs)))
+    for c in needs:
+        check(f"S13 ★改壞★ {c} 改登記成不需要 → 點名", _evsp_registry_wrong(cmds, {k: v for k, v in needs.items() if k != c}) == {c})
+    check("S13 ★改壞★ 不讀證據的登記成需要 → 點名", _evsp_registry_wrong(cmds, {**needs, "search": {}}) == {"search"})
     check("S13 推送掛鉤名單與永不擋名單裡的都是真的指令", set(m.EVIDENCE_PUSH_HOOK) | set(m.EVIDENCE_NEVER_BLOCK) <= set(cmds),
           str((set(m.EVIDENCE_PUSH_HOOK) | set(m.EVIDENCE_NEVER_BLOCK)) - set(cmds)))
     src = Path(GRAPHCTL).read_text(encoding="utf-8")
@@ -1291,7 +1367,7 @@ def t_evsp_registry_guard():
     check("S13 主程式裡碰證據路徑的函式都寫明了靠什麼不會漏", got == set(_EVSP_READERS), f"多的 {got - set(_EVSP_READERS)};已經沒有的 {set(_EVSP_READERS) - got}")
     seeds = {k for k in got if _EVSP_READERS.get(k) not in (_EVSP_PURE, "入口本身", "參數說明文字")}
     top = _evsp_reaching_handlers(src, seeds)
-    check("S13 會碰到證據的指令入口就是寫明的那幾支", top == _EVSP_HANDLERS, f"多的 {top - _EVSP_HANDLERS};已經沒有的 {_EVSP_HANDLERS - top}")
+    check("S13 會碰到證據的指令入口就是寫明的那幾支", top == set(_EVSP_HANDLERS), f"多的 {top - set(_EVSP_HANDLERS)};已經沒有的 {set(_EVSP_HANDLERS) - top}")
     peek = src.replace("def main(", "def cmd_loop_peek(root):\n    return len(_fr_loop_dirs(root))\n\n\ndef main(", 1).replace("    blocked = _evidence_gate(ap, args)\n", "    cmd_loop_peek(1)\n    blocked = _evidence_gate(ap, args)\n", 1)
     check("S13 ★改壞★ 新指令透過既有的讀取函式讀證據 → 入口名單點名", _evsp_reaching_handlers(peek, seeds) - top == {"cmd_loop_peek"})
     more = _evsp_reader_functions(src + "\n\ndef cmd_new_reader(root):\n    return list(_retro_dir(root, 'x').iterdir())\n")

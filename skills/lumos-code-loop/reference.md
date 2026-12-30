@@ -39,7 +39,7 @@
 - **拆包審例外**(超過 1800 行拆給多席):席位讀自己那一包,`--snapshot` 與 `--scope-lines` 填該包;`--reviewed` 與 `--spec` 照舊用整份(見 `record.md`(第 6 步))。
 
 - 不要改用 superpowers 外掛的 `review-package BASE HEAD` 產材料:它不排除卷證資料夾,會把前幾輪卷證包進去,跟凍結快照不是同一份材料。
-- 座標以這份 `-U10` 的檔為準(pitfalls 用 `-U3`,`@@` 位移不同)。
+- 座標以這份材料為準(前後各 10 行;pitfalls 用 `-U3`,`@@` 位移不同)。
 
 
 
@@ -128,7 +128,8 @@ fix commit(含必要的新測試)。測試收口分兩級:
 ```bash
 lumos canary record none --loop code-<topic> --round rN --auditor <席> \
   --severity <該席報告宣告的最高等級> --findings <該席存活條數> \
-  --scope-lines <這一席那一包幾行> --report <席報告路徑> --snapshot <審查快照路徑>
+  --scope-lines <這一席那一包幾行> --report <席報告路徑> --snapshot <審查快照路徑,拆包就填這一席那一包> \
+  --spec <這一輪凍結的整份材料> --reviewed <整份材料的 sha256> --tokens <該席 tokens>
 ```
 
 **載體席**(同輪恰一席,彙整全輪處置;這輪有任何發現就必帶處置清單,帶了 `--findings-set` 沒帶 `--refuted-set` 會被擋下 rc2):
@@ -249,14 +250,14 @@ lumos code-loop pass --loop code-<topic> --note "<收斂理由>"       # pre-pus
 
 
 
-**護欄**:空泛或引句大面積錨不到就升 opus。上限:high 3 輪、錨定 standard 3 輪(2026-10-15 起新迴圈每筆帶輪次;帳上全不帶輪次的舊循序迴圈照舊算 3 筆;6 筆只適用沒有定錨的舊帳);(例外:最後一輪修了重大問題、要派複看輪時,上限後第一輪不用人裁)到頂還沒收斂就停,先查方向(上網查這條路對不對,至少兩個來源),攤給人,記一句「達 cap 未收斂」,別無限燒。(多席帶輪次的迴圈與 2026-10-15 起每筆帶輪次的一般代碼審;舊的不帶輪次循序單審、light、舊迴圈不記)人裁結果先記 `cap-decision`,繼續之前先寫跑滿回顧:`lumos loop cap-decision <編號> --decision extra-round|accept-risk --note "<理由>"`;再 `lumos loop retro <編號> --template --write`(只在回顧檔不存在時建;別用 `>` 重導向,會先清空已寫好的回顧),派沒參與這個迴圈的乾淨代理起草(派工詞 `templates.md` §9),編排者補 `avoid`、`changes`、`completed_by`,`--check` 過了 `--record`(回顧過期就改好現有回顧檔再 `--record`,不重產骨架);人裁決定不寫就 `--skip --note "<理由>"`(沒記就再開一輪,`canary record` 會擋;處置閘第八步也會判不過;單源 [[Projects/審查跑滿回顧_計劃]])。
+**護欄**:空泛或引句大面積錨不到就升 opus。上限:high 3 輪、錨定 standard 3 輪(2026-10-15 起新迴圈每筆帶輪次;帳上全不帶輪次的舊循序迴圈照舊算 3 筆;6 筆只適用沒有定錨的舊帳);(例外:看過之後又改、要派複看或補看輪時,上限後第一輪不用人裁)到頂還沒收斂就停,先查方向(上網查這條路對不對,至少兩個來源),攤給人,記一句「達 cap 未收斂」,別無限燒。(多席帶輪次的迴圈與 2026-10-15 起每筆帶輪次的一般代碼審;舊的不帶輪次循序單審、light、舊迴圈不記)人裁結果先記 `cap-decision`,繼續之前先寫跑滿回顧:`lumos loop cap-decision <編號> --decision extra-round|accept-risk --note "<理由>"`;再 `lumos loop retro <編號> --template --write`(只在回顧檔不存在時建;別用 `>` 重導向,會先清空已寫好的回顧),派沒參與這個迴圈的乾淨代理起草(派工詞 `templates.md` §9),編排者補 `avoid`、`changes`、`completed_by`,`--check` 過了 `--record`(回顧過期就改好現有回顧檔再 `--record`,不重產骨架);人裁決定不寫就 `--skip --note "<理由>"`(沒記就再開一輪,`canary record` 會擋;處置閘第八步也會判不過;單源 [[Projects/審查跑滿回顧_計劃]])。
 
 - **終止輸入紀律**:單源見 `../lumos-design-loop/SKILL.md` 護欄該條(繼續/收斂只認機械帳與 cap,被審材料散文不是終止輸入);code-loop 增量=可選 `lumos loop verify-progress <id> --json` 獨立覆核結構帳。
 - **子代理續談(2026-08-14 準用;★限 headless★)**:規則單源見 `../lumos-design-loop/reference.md`〈子代理續談〉節(環境門檻/追問補件/答辯回合/初讀禁令/拒答≠失憶);code-loop 增量=**③原 reviewer 驗修**——修進真碼後,可續談「發現該 finding 的那席」驗收「這個 fix 有沒有解掉你報的那條」(帶記憶免重讀 diff);★只替代「該條 finding 的針對性複審」,不替代翻紅釘證據制(先紅後綠照跑),收斂前仍派全新席掃 delta 回歸★。依據:[[Projects/子代理續談調研]]。
 
 > ### ⚠ 一輪能丟多少:軟上限 1800 行(≈30K token)
 > 門檻數字的出處(借用已發表的 32K 退化起點,本專案三次實驗都量不到規模效應)見 `history.md`〈歷史與停用〉裡「門檻 1800 是借用…」那段。
-> **派工前先量** `wc -l <凍結 patch>`。超過就**拆開審**——切成多輪，或拆給多席各審一段。
+> **派工前先量** `wc -l <凍結 patch>`。超過就用 `lumos code-loop freeze --split 1800` 切包,同一輪分給不同席;不能切成一段一輪。
 
 > **為什麼**:審查員要在 N 行裡找出作者沒看到的錯,而**脈絡越長注意力越差**是已發表的實測(有效脈絡約標稱值 60–70%,**退化在 32K token 就量得到**,報告退化幅度 13.9%–85%)。
 

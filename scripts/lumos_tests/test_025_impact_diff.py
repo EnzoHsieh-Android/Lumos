@@ -879,17 +879,17 @@ def t_impact_diff_head_batch_total_cap():
     raw = b''.join((f':100644 100644 {"a" * 40} {str(i + 1) * 40} M\0' + path + '\0').encode()
                    for i, path in enumerate(paths))
     reads = []
-    def read(root, specs, timeout=60, pre=()):
+    def read(root, specs, timeout=60, pre=(), env=None):
         reads.append(list(specs)); return [b'ordinary\n'] * len(specs)
     with patch.object(m, '_nodehome_git', lambda *a, **kw: raw), \
-            patch.object(m, '_nodehome_cat_sizes', lambda root, specs, timeout, pre=(): [cap // 2] * len(specs)), \
+            patch.object(m, '_nodehome_cat_sizes', lambda root, specs, timeout, pre=(), env=None: [cap // 2] * len(specs)), \
             patch.object(m, '_nodehome_cat_blobs', read):
         modes = m._impact_diff_modes(Path('/tmp'), paths, 'base', 'head')
         check('新分類讀取整批宣告大小不超過既有上限', sum(len(x) for x in reads) * (cap // 2) <= cap, str(reads))
         check('超出整批上限的未知項仍保守保留', any(m._impact_diff_seed_ok(path, *modes[path]) for path in paths), str(modes))
         reads.clear()
         with patch.object(m, '_ROLE_READ_CAP', 2), \
-                patch.object(m, '_nodehome_cat_sizes', lambda root, specs, timeout, pre=(): [1] * len(specs)):
+                patch.object(m, '_nodehome_cat_sizes', lambda root, specs, timeout, pre=(), env=None: [1] * len(specs)):
             modes = m._impact_diff_modes(Path('/tmp'), paths, 'base', 'head')
         check('極小物件也受既有讀取數上限約束', sum(len(x) for x in reads) <= 2, str(reads))
         check('超過讀取數上限也保守保留', any(m._impact_diff_seed_ok(path, *modes[path]) for path in paths), str(modes))

@@ -34,6 +34,29 @@ GRAPHCTL = str(Path(__file__).resolve().parent / "lumos")
 _HELPER_SRC_CACHE = {}
 
 
+def _class_source(cls):
+    """類別自己那一段原始碼。分檔都在入口的命名空間執行,類別只記得行號、不記得是哪支檔(__module__ 一律是入口),
+    標準庫的 getsource 會拿那個行號去切本檔;函式的程式物件帶著檔名,沒有這個問題。所以逐檔看那一行是不是這個類別。
+    找不到就丟 OSError,跟讀不到原始碼同一種(當場組出來的類別沒有行號,也算)。"""
+    import inspect as _insp
+    import linecache as _lc
+    import re as _re
+    import tokenize as _tk
+    if not (top := getattr(cls, "__firstlineno__", 0)):
+        raise OSError(f"類別 {cls.__name__} 沒有原始碼位置")
+    for p in (Path(__file__).resolve(), *sorted(_SUITE_DIR.glob("*.py"))):
+        at = _lc.getlines(str(p))[top - 1:]
+        if not at or not _re.match(rf"class {cls.__name__}\b|@", at[0]):
+            continue
+        try:
+            block = _insp.getblock(at)
+        except (SyntaxError, _tk.TokenError):      # 別支檔的那一行剛好在長字串裡、又以 @ 開頭:切不出來就不是它
+            continue
+        if any(_re.match(rf"class {cls.__name__}\b", ln) for ln in block):
+            return "".join(block)
+    raise OSError(f"找不到類別 {cls.__name__} 的原始碼")
+
+
 def _helper_sources_in(src):
     """測試原始碼裡呼叫到的、本檔定義的非測試函式(一跳):把它們的原始碼一起拿來比對。
     合約席 r1:t_commands_table_shape 把「要讀哪幾份文件」交給輔助函式,測試本身一個路徑字樣都沒有,單看它自己會被漏掉。"""
@@ -48,7 +71,7 @@ def _helper_sources_in(src):
             continue
         if name not in _HELPER_SRC_CACHE:
             try:
-                _HELPER_SRC_CACHE[name] = _insp.getsource(fn)
+                _HELPER_SRC_CACHE[name] = _class_source(fn) if isinstance(fn, type) else _insp.getsource(fn)
             except (OSError, TypeError):
                 _HELPER_SRC_CACHE[name] = ""
         out.append(_HELPER_SRC_CACHE[name])
@@ -274,6 +297,7 @@ _os_mod.environ.setdefault("LUMOS_KT_SIT_SPEC_SINCE", "9999-12-31")   # 情境�
 _os_mod.environ.setdefault("LUMOS_FINDING_SEAT_SINCE", "9999-12-31")   # 代碼審發現記出處席位:既有造帳測試停在生效前(載體不必填 --finding-seat);新測試用 _fs_since 改
 _os_mod.environ.setdefault("LUMOS_CODELOOP_TIER_MATCH_SINCE", "9999-12-31")   # 高風險改動要高風險審查留痕:既有代碼審測試停在生效前(不比審查等級);新測試用 _tm_since 改
 _os_mod.environ.setdefault("LUMOS_FIX_RECHECK_SINCE", "9999-12-31")   # 末輪修補複看:既有造帳測試停在生效前(最後一輪有 major 也不要求複看);新測試用 _frc_on 改
+_os_mod.environ.setdefault("LUMOS_REVIEW_COVER_SINCE", "9999-12-31")   # 審過的內容:既有造帳測試停在生效前(不核對看過的是哪一版);新測試用 _cov_on 改
 _os_mod.environ.setdefault("LUMOS_REVIEW_BASIS_SINCE", "9999-12-31")   # 記帳依據判讀:既有造帳測試停在生效前(不判、不寫新欄位、不印提示);新測試用 _rbj_since 改
 _os_mod.environ.setdefault("LUMOS_EXPECTED_SOURCE_SINCE", "9999-12-31")   # 預期結果寫是誰定的:既有計劃與推送測試停在生效前(不讀來源欄、不擋沒有條款的計劃);新測試用 _ex_new 改
 
