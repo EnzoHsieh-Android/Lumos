@@ -68,16 +68,49 @@ def t_tty_override_only_in_test_runner():
         shutil.rmtree(outside, ignore_errors=True)
 
 
-def _ckd_env_scan(text, reg, where="lumos"):
-    """掃一份原始碼 → 違規清單(名字或位置)。reg=(測試用, 其他登記過的)。
+_CKD_CLOUD = ("CI", "GITHUB_ACTIONS")     # 雲端變數:只准 _in_ci 讀(Projects/檢查變鬆要講出來_計劃 範圍 5)
+
+
+def _ckd_reg(m):
+    """登記表 → _ckd_env_scan 要的三份名單(測試用, 其他登記過的, 旋鈕)。"""
+    test_only, knobs = set(m._ENV_TEST_ONLY), set(getattr(m, "_ENV_KNOB", ()))
+    return test_only, (set(m._ENV_USER) | set(m._ENV_SKIP_ONCE) | set(m._ENV_INTERNAL) | set(m._ENV_NOT_SETTING) | knobs) - test_only, knobs
+
+
+def _ckd_head():
+    """主程式開頭那一段(含登記表與判斷雲端的那一支):種壞的案例只掃這段,整支剖一次要十幾秒,掃法是同一支。"""
+    src = Path(GRAPHCTL).read_text(encoding="utf-8")
+    return src[:src.index("def _sp_run_text(")]
+
+
+_CKD_MAIN = {}
+
+
+def _ckd_main_scan():
+    """掃整支主程式,同一個程序只掃一次 → (違規清單, {環境設定名: 讀它的函式集合})。"""
+    if not _CKD_MAIN:
+        sites = {}
+        _CKD_MAIN["got"] = (_ckd_env_scan(Path(GRAPHCTL).read_text(encoding="utf-8"), _ckd_reg(_load_lumos_inproc()), sites=sites), sites)
+    return _CKD_MAIN["got"]
+
+
+def _ckd_env_scan(text, reg, where="lumos", sites=None):
+    """掃一份原始碼 → 違規清單(名字或位置)。reg=(測試用, 其他登記過的, 旋鈕;見 _ckd_reg)。
+    sites 給一個 dict 就順便填 {環境設定名: 讀它的函式集合}(大寫常數指到的名字也算)。
     ①沒登記的 LUMOS_ 名字 ②測試用的名字被直接讀 ③在列名以外的函式用變數名讀環境(大寫常數要指到登記過的名字)
     ④在列名以外的函式把整份環境拿去用(取別名、複製、展開):那之後讀了哪個名字就看不到了。做法同 ESLint 的 no-process-env:
-    整份環境一律不准碰,只放行認得的單一名字讀法。掛鉤裡(bash 或 Python)出現測試用的名字就算違規,不分寫法。"""
+    整份環境一律不准碰,只放行認得的單一名字讀法。掛鉤裡(bash 或 Python)出現測試用的名字就算違規,不分寫法。
+    ⑤旋鈕只准 _impact_knob 讀 ⑥雲端變數只准 _in_ci 讀,掛鉤裡一律不准讀(Projects/檢查變鬆要講出來_計劃 範圍 1、5)。"""
     import ast
-    test_only, others = reg
+    test_only, others, knobs = reg
     bad = [f"{where}: {n} 沒登記" for n in sorted(set(re.findall(r"LUMOS_[A-Z0-9_]+", text)) - set(test_only) - set(others))]
     if where != "lumos":
-        return bad + [f"{where}: 掛鉤裡用了測試用的 {n}" for n in sorted(set(re.findall(r"LUMOS_[A-Z0-9_]+", text)) & set(test_only))]
+        names = set(re.findall(r"LUMOS_[A-Z0-9_]+", text))
+        bad += [f"{where}: 掛鉤裡用了測試用的 {n}" for n in sorted(names & set(test_only))]
+        bad += [f"{where}: 掛鉤裡直接讀旋鈕 {n}" for n in sorted(names & set(knobs))]
+        alt = "|".join(_CKD_CLOUD)
+        return bad + [f"{where}: 掛鉤裡直接讀雲端變數 {n}" for n in sorted({a or b for a, b in re.findall(
+            rf"\$\{{?({alt})\b|(?:environ|getenv)[^\n]{{0,20}}[\"']({alt})[\"']", text)})]
     tree = ast.parse(text)
     consts = {t.id: x.value.value for x in tree.body if isinstance(x, ast.Assign) and isinstance(x.value, ast.Constant) and isinstance(x.value.value, str)
               for t in x.targets if isinstance(t, ast.Name)}
@@ -105,8 +138,14 @@ def _ckd_env_scan(text, reg, where="lumos"):
                 bad.append(f"第 {ch.lineno} 行({fn})把整份環境拿去用")
             if key is not None:
                 name = key.value if isinstance(key, ast.Constant) else consts.get(key.id) if isinstance(key, ast.Name) else None
+                if name is not None and sites is not None:
+                    sites.setdefault(name, set()).add(fn)
                 if name in test_only:
                     bad.append(f"第 {ch.lineno} 行直接讀測試用的 {name}")
+                elif name in knobs:
+                    bad.append(f"第 {ch.lineno} 行({fn})直接讀旋鈕 {name}")
+                elif name in _CKD_CLOUD and fn != "_in_ci":
+                    bad.append(f"第 {ch.lineno} 行({fn})直接讀雲端變數 {name}")
                 elif name is None and fn not in _CKD_ENV_BY_VAR:
                     bad.append(f"第 {ch.lineno} 行({fn})用變數名讀環境")
             walk(ch, inner)
@@ -116,7 +155,7 @@ def _ckd_env_scan(text, reg, where="lumos"):
 
 
 # 可以用變數名讀環境的函式:讀測試用設定的那兩支,與名字全部來自固定表格的
-_CKD_ENV_BY_VAR = ("_env_test_only", "_env_test_only_ignored", "_impact_knob", "_cs_trx_run", "_ledger_drop_inherited", "_TestSlot.__init__", "_TestSlot.close",
+_CKD_ENV_BY_VAR = ("_env_test_only", "_env_test_only_ignored", "_impact_knob", "_env_knobs_set", "_cs_trx_run", "_ledger_drop_inherited", "_TestSlot.__init__", "_TestSlot.close",
                    "_git_entry_env", "_git_hook_env")   # 後兩支:git 入口防護,名字只來自 _GIT_ENTRY_ENV 那張表(下面驗表裡只有 GIT_ 開頭的)
 # 可以把整份環境拿去用的函式:組子程序的環境、列 git 的環境變數名,與選擇點分片那幾支(參數可以換掉環境)
 _CKD_ENV_WHOLE = ("_ledger_inherited", "_isolated_worktree_sweep", "cmd_bootstrap", "_SsBox.__init__", "_cd_compare", "_git_foreign_env", "cmd_dotnet_sarif", "_lens_git",
@@ -128,15 +167,15 @@ def t_env_names_registered():
     """新的 LUMOS_ 設定沒登記、測試用設定被直接讀、在列名以外用變數名讀環境,都會紅。判準來源:協調者條件 5。
     翻紅釘:三種各在主程式複本加一行 → 各自紅;沒改的不紅。"""
     m = _load_lumos_inproc()
-    kinds = {"測試用": set(m._ENV_TEST_ONLY), "使用者可用": set(m._ENV_USER), "單次略過": set(m._ENV_SKIP_ONCE),
+    kinds = {"測試用": set(m._ENV_TEST_ONLY), "使用者可用": set(m._ENV_USER), "旋鈕": set(m._ENV_KNOB), "單次略過": set(m._ENV_SKIP_ONCE),
              "內部傳值": set(m._ENV_INTERNAL), "不是設定": set(m._ENV_NOT_SETTING)}
     names = [n for v in kinds.values() for n in v]
     check("一個名字只登記在一類", len(names) == len(set(names)), str([n for n in names if names.count(n) > 1]))
     since_like = {n for n in names if re.search(r"SINCE|CUTOFF", n)} - kinds["測試用"]
     check("名字像生效日的只准在測試用,審查等級那個是唯一例外", since_like == {"LUMOS_CODELOOP_TIER_MATCH_SINCE"}, str(since_like))
-    reg = (kinds["測試用"], set(names) - kinds["測試用"])
+    reg = _ckd_reg(m)
     src = Path(GRAPHCTL).read_text(encoding="utf-8")
-    got = _ckd_env_scan(src, reg)
+    got = _ckd_main_scan()[0]
     check("★對照★ 主程式沒有違規", got == [], str(got[:8]))
     check("列名放行的 git 入口防護只碰 GIT_ 開頭的變數,夾帶不了 lumos 的設定", m._GIT_ENTRY_ENV and all(k.startswith("GIT_") for k in (*m._GIT_ENTRY_ENV, *m._GIT_ENTRY_SAVED)),
           str((sorted(m._GIT_ENTRY_ENV), sorted(m._GIT_ENTRY_SAVED))))
@@ -149,7 +188,7 @@ def t_env_names_registered():
     check("登記了卻沒有人用的名字要拿掉", not [n for n in names if n not in used or (n not in body and not any(
         n in f.read_text(encoding="utf-8", errors="replace") for f in hooks.rglob("*") if f.is_file()))],
           str([n for n in names if n not in body]))
-    head = src[:src.index("def _sp_run_text(")]   # 種壞的那幾次只掃主程式開頭這一段(含登記表):整支剖六次要一分多鐘,掃法是同一支
+    head = _ckd_head()
     check("★對照★ 開頭那一段沒有違規", _ckd_env_scan(head, reg) == [], str(_ckd_env_scan(head, reg)[:5]))
     for label, line, want in (("沒登記的生效日", 'os.environ.get("LUMOS_FOO_SINCE")', "LUMOS_FOO_SINCE"),
                               ("直接讀控制終端設定", 'os.environ.get("LUMOS_TTY", "/dev/tty")', "LUMOS_TTY"),

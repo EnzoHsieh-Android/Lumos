@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-08-22
-updated: 2026-12-28
+updated: 2026-12-30
 about_code_stamp: batch-2026-08-23/2026-08-23/5461ed371d06
 self_audit: sonnet/2026-08-30
 responsibility: 負責推送前與 CI 跑哪些測試:合約測試閘(綁了 [test:] 的測試當場跑)、推送前掛鉤的閘順序與一次列出全部擋下原因、CI 的範圍判定與測試要的外部工具安裝;不負責各道閘自己的判定(歸各閘的家)
@@ -114,6 +114,7 @@ summary: |-
   WHY:「排隊中被改了、請重跑」那一句,手動指令、推送前、規格閘都原樣印,不給跳過指令、不記漏網 [出處:代碼審 code-本機測試共用名額 r4] [因:一支都沒跑,重跑就好;套「跑完回成功卻證不出」的說明會叫人去查測試指令] [test:t_slots_changed_reason_shown]
   WHY:推送前找不到 3.14 而擋下時明說「跳過推送不會留下紀錄」 [出處:[[Projects/跳過說實話_計劃]]] [因:推送被跳過後沒有適合拿來記的掛鉤,參照異動掛鉤分不出有沒有跳過;原本印的「會記」是假話] [test:t_prepush_no_py314_says_not_recorded]
   WHY:規格閘沒跑完(離開碼不是 0、1)或專案沒有圖譜時,推送前掛鉤改問 code-loop check --choice-only,同一支判定答該不該擋;連問都問不成才看檔名,有 Kotlin、C#、Swift 的檔就擋;掛鉤介面版本 2 加到 3 [出處:[[Projects/選擇點沒查成就不放行_計劃]] 〈沒查成就擋〉] [因:原本這兩條路直接放行,選擇點那一道等於沒跑] [不選:掛鉤自己判宣告與略過(兩份判定會走鐘)] [代價:還沒合主線的工作樹會先被握手擋下,合主線就好] [test:t_prepush_choice_not_run_blocks] [test:t_prepush_hook_api_flags_pinned]
+  WHY:推送時 LUMOS_TEST_TIMEOUT 設成比 180 秒寬(含 0 不限時)會講一句,並在進版控的治理帳記一筆 env-setting/loosened;縮短只講不記 [出處:[[Projects/檢查變鬆要講出來_計劃]]] [因:不限時會讓跑太久的測試從紅變綠,帳上卻看不出來;縮短只會更容易紅,不是變鬆] [不選:正式推送不採用(有專案的測試本來就要超過 180 秒)] [不選:記成 skipped-env(它沒有略過任何檢查)] [test:t_test_timeout_override_visible]
 verified_by:
   - "[[Verification/2026-09-09_接入靜默失效七項落地]]"
   - "[[Verification/2026-09-11_多平台缺指令逐平台處理]]"
@@ -122,6 +123,7 @@ verified_by:
   - "[[Verification/2026-12-18_iOS補棧在真實App重驗]]"
   - "[[Verification/2026-12-24_iOS測試照名字對到完整名稱實跑]]"
   - "[[Verification/合併請求查審查留痕重放與重演_2026-12-26]]"
+  - "[[Verification/檢查變鬆要講出來_甲_2026-12-30]]"
 about_code:
   - .github/workflows/ci.yml
   - scripts/hooks/pre-push

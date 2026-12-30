@@ -870,11 +870,13 @@ def t_impact_home_pool_counts_once():
         env = m.Env(root / "docs" / "kg-knowledge")
         m._impact_home_map = lambda e: ({"src/pay.py": ["Systems/只填欄位.md", "Systems/已刪掉.md"]}, {})
         _os.environ["LUMOS_IMPACT_ABOUT_MAX"] = "2"
-        homes, big = m._impact_confirmed_homes(env, "src/pay.py", root)
-        loose = m._impact_unconfirmed_homes(env, "src/pay.py", root)
+        with m._knobs_from_env():
+            homes, big = m._impact_confirmed_homes(env, "src/pay.py", root)
+            loose = m._impact_unconfirmed_homes(env, "src/pay.py", root)
         check("①家對照表兩篇(一篇已不在圖譜)、門檻 2 → 確認過的那邊判大檔,沒確認的那邊也當大檔不列", big is True and loose == [], f"big={big} loose={loose}")
         _os.environ["LUMOS_IMPACT_ABOUT_MAX"] = "3"
-        loose = m._impact_unconfirmed_homes(env, "src/pay.py", root)
+        with m._knobs_from_env():
+            loose = m._impact_unconfirmed_homes(env, "src/pay.py", root)
         check("②★對照★ 門檻 3 → 不是大檔,只列還在圖譜的那篇", loose == ["Systems/只填欄位.md"], str(loose))
     finally:
         m._impact_home_map = real_map

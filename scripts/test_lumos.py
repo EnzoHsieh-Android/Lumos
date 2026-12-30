@@ -496,10 +496,28 @@ def _mk_gate_fixture():
 #
 # 用 SIGALRM:單進程、零依賴、不影響既有測試。沒有 SIGALRM 的平台(Windows)自動
 # 退回「不設限」,行為與加這條之前完全一致。
-import os as _os_timeout
 import time as _time_slow
 
-TEST_TIMEOUT_SEC = int(_os_timeout.environ.get("LUMOS_TEST_TIMEOUT", "180"))
+TEST_TIMEOUT_SEC = 180   # 沒設時的上限,跟主程式的 _TEST_TIMEOUT_DEFAULT 同一個數(t_test_timeout_override_visible 守);有設時由 _apply_test_timeout 換掉
+
+
+def _apply_test_timeout():
+    """環境有設 LUMOS_TEST_TIMEOUT 時,照主程式的讀法換掉單支時限並講一句(跟合約測試同一支讀法,Projects/檢查變鬆要講出來_計劃 範圍 7)。
+    沒設就不載入主程式;主程式載不進來時照預設,不放寬。"""
+    global TEST_TIMEOUT_SEC
+    import os as _o
+    if not _o.environ.get("LUMOS_TEST_TIMEOUT", "").strip():
+        return
+    try:
+        secs, said, _wide = _load_lumos_inproc()._test_timeout()
+    except Exception as e:   # 載入主程式丟什麼都有可能(同 _load_durations_table)
+        print(f"⚠ LUMOS_TEST_TIMEOUT 沒有用上:主程式載不進來({type(e).__name__}),單支時限照預設 {TEST_TIMEOUT_SEC} 秒", file=sys.stderr)
+        return
+    TEST_TIMEOUT_SEC = secs
+    if said:
+        print(f"⚠ {said}", file=sys.stderr)
+
+
 # 每支耗時,收尾印最慢五支。★這不是效能監控,是超時上限的校準依據★:
 # 上限要對「現在最慢那支」有足夠餘裕,否則慢一點的機器(CI)會假紅,
 # 然後下一步就是有人把 LUMOS_TEST_TIMEOUT 設 0 繞過——閘變裝飾。
@@ -621,7 +639,10 @@ TIMEOUT_OVERRIDE = {"t_ci_wait": 450,          # 132.3s → 餘裕 3.4x
                     "t_suite_strips_git_env_from_hook_invocation": 360,
                     # 本機單跑就要 187 到 236s(2026-12-12 在介面契約差異閘合併前後的主線交替量,合併前也超過 180s;
                     # 2026-12-13 代碼審正確性席在負載約 5 時單跑又逾時一次),是這支本身慢,不是別的測試擠的
-                    "t_codeloop_guard_prepush": 360}
+                    "t_codeloop_guard_prepush": 360,
+                    # 本機 53 到 85s、66s(2026-12-30 兩次量,後一次機器較忙);都要真的開很多次 lumos,CI 慢約一倍就貼著 180s
+                    "t_skip_once_all_say_and_log": 360,
+                    "t_test_timeout_override_visible": 360}
 
 
 # 繼承 BaseException(同 pytest 的 OutcomeException):測試在程序內叫 lumos 時,受測程式的 except Exception 不准把逾時當成自己的錯吞掉
@@ -650,20 +671,20 @@ def _keep_lumos_entry_env(fn):
 
 
 def run_with_timeout(fn, seconds):
-    """跑 fn,超過 seconds 秒拋 TestTimeout。seconds<=0 或平台無 SIGALRM = 不設限。"""
+    """跑 fn,超過 seconds 秒(收小數)拋 TestTimeout。seconds<=0 或平台無 SIGALRM = 不設限。"""
     import signal
     if seconds <= 0 or not hasattr(signal, "SIGALRM"):
         return fn()
 
     def _boom(signum, frame):
-        raise TestTimeout(f"超過 {seconds}s 未結束")
+        raise TestTimeout(f"超過 {seconds:g}s 未結束")
 
     old = signal.signal(signal.SIGALRM, _boom)
-    signal.alarm(seconds)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
     try:
         return fn()
     finally:
-        signal.alarm(0)
+        signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, old)
 
 
@@ -1410,6 +1431,7 @@ def main():
             # ★這條只管「要真的跑」的路★:上面 --list 是查詢,不適用。
             print(f"✗ -k '{_args.keyword}' 選中 0 個測試(t_ 名單無此子字串)——視為失敗", file=sys.stderr)
             return 1
+        _apply_test_timeout()
         print(f"lumos 測試({len(tests)} 案例)")
         _shared = _share_build(_args, len(tests), _run_root)
         global FAIL, SKIP
@@ -1503,7 +1525,7 @@ def main():
                     pass
         if SLOWEST:
             top = sorted(SLOWEST, reverse=True)[:5]
-            print(f"\n最慢 5 支(超時上限 {TEST_TIMEOUT_SEC}s;餘裕 = 上限 / 最慢):")
+            print(f"\n最慢 5 支(超時上限 {TEST_TIMEOUT_SEC:g}s;餘裕 = 上限 / 最慢):")
             for sec, name in top:
                 lim = TIMEOUT_OVERRIDE.get(name, TEST_TIMEOUT_SEC)
                 ratio = (lim / sec) if sec > 0 else float("inf")

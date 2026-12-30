@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-04
-updated: 2026-12-28
+updated: 2026-12-30
 self_audit: gpt-5.6-sol/2026-10-03
 about_code_stamp: batch-2026-08-23/2026-08-23/a57f70871fa9
 tags:
@@ -37,6 +37,7 @@ verified_by:
   - "[[Verification/2026-12-11_高風險改動要高風險審查留痕實作驗證]]"
   - "[[Verification/2026-12-24_資安檢查補三個缺口]]"
   - "[[Verification/合併請求查審查留痕重放與重演_2026-12-26]]"
+  - "[[Verification/檢查變鬆要講出來_甲_2026-12-30]]"
 summary: |-
   WHY:高風險代碼審的鏡頭5 通才照 Claude Code 官方 `/code-review` 的八角度審法看(範本 §7.9),仍用 Lumos 子代理跑 [出處:[[Projects/原生代碼審當通才席_計劃]];使用者 2026-10-14 裁] [因:要官方的審法,又要保住子代理的唯讀隔離、自寫引句與嚴重度規則] [不選:無頭跑官方工具再轉格式(設計審 r1 四席指出隔離變弱、第二套引句與等級規則、注入假等級行)] [代價:官方更新不會自動跟上,靠回頭條件定期比對] [test:t_templates_generalist_lens_section]
   WHY:[2026-10-07 [[Projects/合併進主線認合進來那側的留痕_計劃]]]推送檢查遇到合併提交時,審查留痕與表態在目標分支沒有或過期時,改認「合進來那一側」的紀錄:第一個母是推送範圍原始起點(2026-12-04 起推送前掛鉤另傳 --push-old 時改比推送前的遠端舊值)、第一個母是第二個母的祖先、合併結果只差簿記檔、紀錄從第二個母那棵樹的帳本讀、紀錄那個提交包含第一個母且之後只動簿記檔(不看分支名);判不了一律不認;2026-12-11 起分級 high 時那一側的通過紀錄還要拿得出 high 審查的證據,最新一筆拿不出而那一側自己的提交上有較早的 high 審查就補足([[Projects/高風險改動要高風險審查留痕_計劃]]) [出處:PR #28 合進主線後 CI 紅燈;設計審三輪,每條都是審查席實測打穿過的洞] [因:主線檢查只讀 branch=main 的紀錄,高風險合併請求一合進主線就紅] [不選:合併後在主線補記一筆(沒審過任何東西的紀錄)] [test:t_codeloop_check_merge_side_pass] [test:t_codeloop_check_merge_side_dispositions]
@@ -152,6 +153,8 @@ summary: |-
   SEE:[[Projects/iOS改動選擇點_計劃]] [[Systems/swift規則包]]
   PITFALL:代碼審擋下時在寫帳那一步當掉,帳上沒有這次,總表照更早那次說後來沒看到沒放行的 [出處:2026-12-26 接上合併前查審查留痕] [根因:寫帳時直接讀判定後段才設的一格,更早就擋下時還沒有] [觸發:判定多一條提早結束的路] [不適用:測試抓到真 bug 時別改預期值] [修法:那一格沒有就當空的] [test:t_newproj_unjudged_check_not_said_as_passed]
   WHY:記代碼審通過前的選擇點預判跟推送前是同一支判定,沒查成(例如沒裝 ast-grep、沒有圖譜)也不記通過;單次略過 LUMOS_SKIP_CHOICE=1 兩邊都認、各記一筆 [出處:[[Projects/選擇點沒查成就不放行_計劃]] 〈單次略過〉] [因:預判先放行、推送才擋的話,留痕會因為補提交而失效] [test:t_choice_pass_precheck_same_verdict] [test:t_codeloop_pass_choice_skips]
+  WHY:每個單次略過的設定,主程式裡每一處讀它的地方都要配一個「不略過就會擋」的現場,驗畫面講了是哪個設定、治理帳多一筆、那句話經過推送掛鉤還在;不配的寫進例外表並附理由 [出處:[[Projects/檢查變鬆要講出來_計劃]]] [因:代碼審留痕被略過時,那句話一直被推送掛鉤的轉印樣式濾掉,既有測試只看指令自己的輸出所以沒抓到] [不選:只驗每個設定名一次(同一個設定可能在別處又被讀)] [test:t_skip_once_all_say_and_log]
+  WHY:雲端變數 CI、GITHUB_ACTIONS 在主程式只准判斷雲端的那一支函式讀,掛鉤一律不准讀 [出處:[[Projects/檢查變鬆要講出來_計劃]]] [因:各處自己讀,本機殘留的雲端變數就能在某一處安靜關掉檢查] [test:t_cloud_env_single_reader]
 decisions:
   - content: 共用層(手動 pipeline + 自主 loop 都吃);checklist=通用3問+類專屬追問;載體=lumos 新指令;--check 機械擋;code-loop 風險分級觸發;醒著訊號=reviewer bug-canary+mutation 冒煙
     id: d1

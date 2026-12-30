@@ -38,7 +38,7 @@ def _rrb_judge(root, rng, rows, tmp, tag="r", **rep):
 def _rrb_check(root, *extra, rng=None, env=None):
     """帶 --gate 跑 reread-check(範圍預設 起點..HEAD 由呼叫端給)→ (rc, 標準輸出, 標準錯誤, 這次新增的 note-reread 事件種類)。"""
     n0 = _ns_gov(root)
-    rc, o, e = _rr(root, "reread-check", *extra, "--diff", rng, env=env)
+    rc, o, e = _rr(root, "reread-check", *extra, "--diff", rng, env=env, timeout=150)
     return rc, o, e, _rr_kinds(_gov_since(_ns_gov(root), n0))
 
 
