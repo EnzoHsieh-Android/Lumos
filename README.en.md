@@ -551,12 +551,12 @@ A failed UI flow is retried once; it only counts as failed if both runs fail. Sp
 
 </details>
 
-## Backend: will an interface change break callers, and is the deployment actually working?
+## Backend: will an interface change break callers, will a database upgrade lose data, and is the deployment actually working?
 
-Two backend problems usually slip past unit tests: an interface document changes and callers already in production break; or a deployment command finishes, every Pod looks healthy, yet no one is processing messages. Lumos has one check for each, and both take effect only when the project turns them on or registers for them.
+Three backend problems usually slip past unit tests: an interface document changes and callers already in production break; a database upgrade is missing or drops data; or a deployment command finishes, every Pod looks healthy, yet no one is processing messages. Lumos has one check for each. The database check is on in new C# projects; the other two take effect only when the project turns them on or registers for them.
 
 <details>
-<summary>How the two checks decide, how to turn them on, and the C# flow questions</summary>
+<summary>How the three checks decide, how to turn them on, and the C# flow questions</summary>
 
 **Comparing interface documents before a push (`lumos contract-diff`).**
 
@@ -564,6 +564,13 @@ Two backend problems usually slip past unit tests: an interface document changes
 - Before a push, the open-source tool oasdiff compares the pushed version with the version at the branch point from the main line: changes that would break existing callers are blocked, doubtful ones only warn; if the comparison cannot finish, or cannot prove it finished, it counts as "not compared" and also blocks.
 - If oasdiff is missing or too old, the result is "not checked": one line is printed and nothing is blocked. A breaking change you mean to make is let through one finding at a time with `lumos lint-waive`; to skip the comparison just this once, use `LUMOS_SKIP_CONTRACT_DIFF=1 git push`. Both are recorded.
 - Limits: only committed documents are compared, so code that changed without regenerating the document goes unseen; only OpenAPI 3 is understood, and the first push after a document is upgraded from an older format cannot be compared and needs a one-time skip.
+
+**Checking EF Core migrations before a push (`lumos ef-guard`).**
+
+- It builds the pushed version in a temporary worktree and asks EF Core itself two things: did the model change without a migration, and does a new migration drop data, change a type or rename a column. A missing migration blocks the push; each risky operation needs one line saying how the data moves, or why it can go.
+- Renames always need the old and new column confirmed, because EF Core pairs same-shaped columns alphabetically and gives no warning: renaming first and last name together can swap them.
+- New C# projects have it on; existing projects set `ef_guard.gate` in `.lumos/config.json`. If it cannot decide, it blocks. The one-time skip is `LUMOS_SKIP_EF_GUARD=1 git push`, which is recorded.
+- Limits: it does not read the content of hand-written SQL, does not see the production database, and only supports EF Core 8 or later.
 
 **A deployment must be verified as actually working before the AI wraps up (`lumos deploy-verify`).**
 

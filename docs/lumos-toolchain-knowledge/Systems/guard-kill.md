@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-10
-updated: 2026-12-29
+updated: 2026-12-30
 self_audit: gpt-5.6-sol/2026-10-07
 about_code_stamp: batch-2026-08-23/2026-08-23/2faf3eec082c
 responsibility: guard kill 殺傷力驗證:合約配方(kill-add/kill-rm)、隔離工作樹裡套宣告式壞法跑綁定測試的八態判定、殺傷力帳本與背書讀者;也是人裁(situation-rule)與改動選擇點(choice-kill)臨時配方的唯一判法(它們只用選用參數接上);choice-kill 準備物件在每個平台組建樹後、跑配方前的呼叫點(prep、prep_only)與它在那棵樹裡做的合批編譯檢查(原樹對照、批次套上與還原、單獨確認、編譯預算)與合併快篩共用的量齊單支基準(_kill_measure_singles);逐支流程、合併快篩、合批編譯與感染觀測四處共用的寫檔圍欄(_kill_target)與還原步驟(_kill_revert)。不負責:挑哪些行產生壞法(規格閘的選擇點那段)、治理帳的判定紀錄
@@ -131,6 +131,9 @@ summary: |-
   SEE:[[Systems/推送排隊]]
   WHY:排隊中設定或那篇筆記被動過就擋下叫人重跑,改了別的檔照常 [出處:[[Projects/本機測試共用名額_計劃]]] [因:壞法與設定是排隊前讀的;程式與測試在隔離樹裡,領到之後才從提交取,不受影響] [test:t_slots_changed_while_waiting]
   WHY:選擇點給的壞法,排隊中提交變了就擋下叫人重跑 [出處:代碼審 code-本機測試共用名額 r4] [因:那些壞法是照排隊前的提交算的,照跑會把新提交的結果記在舊提交名下] [test:t_slots_changed_reason_shown]
+  PITFALL:推送前的檢查在隔離工作樹裡跑到一半被中止,工作樹登記與暫存資料夾會留在 repo 裡 [出處:代碼審 code-資料庫升級守衛 r1] [根因:中止時走的是統一收尾,那裡只認得登記過的程序與資料夾,隔離工作樹沒登記] [觸發:工作樹模式的檢查(C# 告警、資料庫升級守衛)被 Ctrl-C 或逾時中止] [不適用:要求保留現場的呼叫;不走統一收尾的指令,照舊靠自己的 finally 收] [修法:開資料夾與登記放在同一段不接訊號的空窗裡,全部收完才取消登記] [test:t_efg_no_leftovers]
+  PITFALL:隔離工作樹改給解開後的路徑之後,工具印的沒解開那種寫法沒被遮,暫存路徑寫進帳本 [出處:2026-12-30 資料庫升級守衛推送前測試] [根因:遮路徑只認給進來的寫法與它解開後的樣子,不會倒推沒解開的那種] [修法:要從輸出裡認路徑的都用共用的那支(各種寫法一次給齊),不要各寫各的] [觸發:macOS 的暫存資料夾與 /private 開頭的路徑] [不適用:Linux 的暫存資料夾沒有這層連結] [test:t_kill_log_fail_excerpt]
+  PITFALL:摘錄裡網址與連線字串帶的簽章會原樣印出來 [出處:代碼審 code-資料庫升級守衛 r3,當時放行、推送前補修] [根因:遮憑證的共用函式只認密碼類的名稱,不認簽章參數] [觸發:雲端儲存的共用存取簽章、預先簽名的網址] [不適用:方法簽名那種 signature=,要照印] [test:t_choice_cov_analyze_fail_says_why]
 related:
   - "[[Projects/guard殺傷力驗證_計劃]]"
   - "[[Systems/check-t-sentinel]]"

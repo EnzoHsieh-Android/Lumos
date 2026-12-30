@@ -1,0 +1,1781 @@
+diff --git a/scripts/hooks/pre-push b/scripts/hooks/pre-push
+index 9a11d1d5b..9b8e0fc90 100755
+--- a/scripts/hooks/pre-push
++++ b/scripts/hooks/pre-push
+@@ -101,83 +101,84 @@ pp_block_range_for() {
+   if [[ "$pr_rc" -eq 0 && "$_out" =~ ^[0-9a-f]{40}([0-9a-f]{24})?\.\.[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
+     _PP_BR="$_out"
+   elif [[ "${4:-}" != quiet ]]; then
+     echo "推送範圍的起點沒算出來(lumos push-range 出錯或逾時),照舊用原本的範圍比(新分支首推從空樹、一般增量從遠端舊值;會擋的閘這次可能多看主線帶進來的改動)。" >&2
+   fi
+ }
+ 
+ # 回傳碼 128 以上是被訊號殺掉(多半是 Ctrl-C)——那不是工具錯誤,不能當成放行或擋下往下跑:整支掛鉤以那個回傳碼停下
+ # (推送閘接漂移檢查代碼審 r2 架構對齊席:原本只有漂移那道會停)。$1=回傳碼 $2=閘名。
+ # ── 判斷點之前要接 pp_stop_if_signaled 的呼叫(列舉,不逐行;t_prepush_interrupt_stops_every_gate 照這份逐支驗)──
+-# 格式:中斷就停:<假 lumos 認的子命令>|<被中斷時印的閘名>|<哪一支呼叫>。握手一支、13 道閘裡的 12 支 lumos 呼叫(簽名檔沒提交那道是 git)、
++# 格式:中斷就停:<假 lumos 認的子命令>|<被中斷時印的閘名>|<哪一支呼叫>。握手一支、14 道閘裡的 13 支 lumos 呼叫(簽名檔沒提交那道是 git)、
+ # 推送範圍起點兩處、判斷點的彙總一支。閘的中文名跟 scripts/lumos 的 _PUSH_GATES 一字不差(t_push_gates_table_matches_hook 守)。
+ # 中斷就停:hook-api|掛鉤介面版本(hook-api)|推送一開始的握手 hook-api
+ # 中斷就停:anchor|裁判簽名|裁判簽名 anchor verify
+ # 中斷就停:push-range|推送範圍起點(push-range)|這次推送改到哪些檔(pp_touched_file 裡的 push-range)
+ # 中斷就停:doctor|圖譜健檢|圖譜健檢 doctor --ci
+ # 中斷就停:push-range|推送範圍起點(push-range)|逐 ref 會擋的範圍(pp_block_range_for 裡的 push-range)
+ # 中斷就停:home|每支檔有家|每支檔有家 home check
+ # 中斷就停:note-shape|筆記形狀|筆記形狀擋 note-shape
+ # 中斷就停:spec-gate|規格閘|雙向門放行 spec-gate --push-check
+ # 中斷就停:code-loop|代碼審判定|代碼審判定 code-loop check
+ # 中斷就停:code-loop|代碼審判定|推 tag 時的安全證據判定 code-loop check --security-only
+ # 中斷就停:drift|存量漂移|存量漂移 drift check
+ # 中斷就停:room-guard|Room 守衛|Room 守衛 room-guard
+ # 中斷就停:secret-scan|秘密掃描|推送前掃秘密 secret-scan
+ # 中斷就停:contract-diff|介面契約差異|推送前比介面契約 contract-diff
++# 中斷就停:ef-guard|資料庫升級|推送前查資料庫升級檔 ef-guard
+ # 中斷就停:evidence|證據大小|審查證據大小上限 evidence check
+ # 中斷就停:note-audit|回頭重讀|回頭重讀(帶 --gate 的那一支)
+ # 中斷就停:push-summary|推送彙總(push-summary)|判斷點的彙總 push-summary(不擋時印完會往下跑全套,所以被中斷要停)
+ # 刻意不接的(被中斷時它們本來就走放行,不會把擋下變成放行;中斷照樣由下一支清單上的呼叫或下面 INT/TERM 的陷阱接住):
+ # 中斷不停:loop escape --auto(逃逸自動記帳)|盡力而為、後面接 || true,記帳失敗不能變成擋推送的理由
+ # 中斷不停:test-layers(該補哪層測試)|只提醒、恆不影響回傳碼
+ # 中斷不停:bound-tests --advisory(低風險合約測試提醒)|只提醒不擋,紅了也照推
+ # 中斷不停:pitfalls(分級與命中清單)|管線與 || true 裡的呼叫,算不出來時下一道代碼審判定會自己重算
+ pp_stop_if_signaled() {
+   if [[ "$1" -ge 128 ]]; then
+     echo "$2被中斷(rc=$1),推送停下,後面的檢查不跑。" >&2
+     exit "$1"
+   fi
+ }
+ 
+-# ★擋下改成記下★(Projects/推送前一次列出全部擋下原因_計劃〈做法〉1):全套測試之前的 13 道閘擋下時不再 exit 1,改叫這一支、
++# ★擋下改成記下★(Projects/推送前一次列出全部擋下原因_計劃〈做法〉1):全套測試之前的 14 道閘擋下時不再 exit 1,改叫這一支、
+ # 照原樣印完該道的說明後繼續下一道;全部跑完在判斷點統一 exit 1(承襲 pre-commit 的 Gate L 寫法)。
+ # ★擋不擋只看記憶體裡的兩個純量★:先設旗標與筆數,才追加暫存檔;追加失敗(磁碟滿、暫存目錄被刪)不影響擋下,
+ # 暫存檔只拿來印彙總。純量不用陣列:bash 3.2 搭 set -u 展開空陣列會出錯。$1=閘名 $2=ref 或空 $3=一句原因
+ # $4=重查指令:那道閘剛才實際跑的那一條(各閘的範圍不同,不能共用一個範圍;--repo 與只活在這次推送的暫存檔旗標不寫)。
+ # ★擋下檔(blocks)一行四欄★(Projects/拆掉推送掛鉤配舊版lumos的相容_計劃〈範圍〉1):狀態<tab>閘名<tab>ref<tab>一句。
+ # 狀態只有 blocked(擋)、passed(沒擋)、skipped(這次沒檢查);lumos push-summary 讀它印彙總,閘名與中文名的對照只在 lumos 的 _PUSH_GATES。
+ # 第四欄「一句」:寫死的一句人話(不放工具輸出);唯一例外是閘名 code-loop 的 blocked 行寫擋下種類(LUMOS-BLOCKS: 列的 bound_tests 這類,
+ # 解析不出寫空字串),由 lumos 用 _CL_KIND_SAY 翻成句子——句子只在 lumos 一處,掛鉤不存句子表。
+ _PP_BLOCKED=0
+ _PP_NBLK=0
+ _PP_FIRST_NEXT=""   # 第一筆擋下那道閘的重查指令,全部閘判完印成掛鉤輸出的最後一行(之後 git 還會印自己的 failed to push 那行,那行改不了)
+-# 逐 ref 跑的十道閘(13 道扣掉迴圈外的裁判簽名、簽名檔沒提交、圖譜健檢);某個 ref 整段沒跑時一次各記一筆 skipped
+-_PP_REF_GATES="home note-shape spec-gate code-loop drift room-guard secret-scan contract-diff evidence-size reread"
++# 逐 ref 跑的十一道閘(14 道扣掉迴圈外的裁判簽名、簽名檔沒提交、圖譜健檢);某個 ref 整段沒跑時一次各記一筆 skipped
++_PP_REF_GATES="home note-shape spec-gate code-loop drift room-guard secret-scan contract-diff ef-guard evidence-size reread"
+ pp_record_block() {
+   _PP_BLOCKED=1
+   _PP_NBLK=$((_PP_NBLK + 1))
+   [[ "$_PP_NBLK" -gt 1 ]] || _PP_FIRST_NEXT="${4:-}"
+   local _g="${1//[$'\t\n']/ }" _r="${2//[$'\t\n']/ }" _w="${3//[$'\t\n']/ }"
+   [[ -n "$_r" ]] || _r="-"   # 空 ref 寫 -(跟彙總讀回的寫法一致)
+   # 重導向包成一組:2>/dev/null 寫在 >> 後面時,開檔失敗的訊息在 stderr 被導走之前就印出來了(代碼審 r1 邊界席,/bin/bash 3.2 實測)
+   { printf 'blocked\t%s\t%s\t%s\n' "$_g" "$_r" "$_w" >> "$_PP_TMP/blocks"; } 2>/dev/null || true
+ }
+ # 沒擋、這次沒檢查也記一筆(給彙總列「其他閘」):$1=閘名 $2=ref 或空 $3=狀態(只收 passed、skipped,其他值不寫) $4=一句。
+ # ★只寫檔、不動 _PP_BLOCKED 與 _PP_NBLK★:擋不擋照舊只看那兩個純量。寫檔失敗照 pp_record_block 靜默。
+ pp_record_gate() {
+   case "${3:-}" in passed|skipped) ;; *) return 0 ;; esac
+   local _g="${1//[$'\t\n']/ }" _r="${2//[$'\t\n']/ }" _w="${4//[$'\t\n']/ }"
+   [[ -n "$_r" ]] || _r="-"
+   { printf '%s\t%s\t%s\t%s\n' "$3" "$_g" "$_r" "$_w" >> "$_PP_TMP/blocks"; } 2>/dev/null || true
+ }
+-# 某個 ref 的十道閘一次各記一筆 skipped:$1=ref $2=一句(為什麼沒跑)
++# 某個 ref 的十一道閘一次各記一筆 skipped:$1=ref $2=一句(為什麼沒跑)
+ pp_record_ref_gates_skipped() {
+   local _g
+   for _g in $_PP_REF_GATES; do pp_record_gate "$_g" "$1" skipped "$2"; done
+ }
+ 
+ # 給人照抄的指令裡的一個參數:只含安全字元照原樣,其他整段包單引號。不用 printf %q:/bin/bash 3.2 在非 UTF-8 語系會把中文逐位元組跳脫成亂碼。
+ pp_q() {
+   case "$1" in
+     "" | *[!A-Za-z0-9_./:@%+=,-]*)
+       local _s=${1//\'/\'\\\'\'}
+@@ -399,21 +400,21 @@ if _lumos_py314; then
+ else
+   _lumos_block_no_py314
+   exit 1
+ fi
+ 
+ # ★推送一開始握手一次★(Projects/拆掉推送掛鉤配舊版lumos的相容_計劃〈範圍〉5):掛鉤來自主目錄(core.hooksPath 共用),scripts/lumos 是
+ # 這個工作樹自己的,兩者會錯開。問 lumos「你支援的掛鉤介面是第幾版」,不夠新就整次擋下、不跑任何閘、不叫彙總、不記帳——
+ # 不逐道判參數錯(舊 lumos 對不認得的旗標回 2,各閘會把 2 當成「這次沒檢查、放行」)。判法只看回傳碼與標準輸出第一行,不比錯誤字樣。
+ # ★版本號要跟著改★:掛鉤要求 lumos 多認得一個旗標、多一支子指令、或擋下檔格式變了,同一個提交把這個數與 lumos 的 _HOOK_API_VERSION
+ # 一起加一(t_prepush_hook_api_mismatch_blocks 驗兩個數相等;t_prepush_hook_api_flags_pinned 在掛鉤帶的旗標變了、版本沒變時紅)。
+-_PP_HOOK_API_MIN=2
++_PP_HOOK_API_MIN=3
+ ha_rc=0
+ _ha_out="$("$PY" "$GRAPHCTL" hook-api 2>/dev/null)" || ha_rc=$?
+ pp_stop_if_signaled "$ha_rc" "掛鉤介面版本(hook-api)"
+ # Windows 的 Python 印 \r\n:先去 \r(跟上面讀 python-path 同一個寫法),只看第一行
+ _ha_first="$(printf '%s\n' "$_ha_out" | tr -d '\r' | head -n 1)"
+ _ha_ok=0
+ if [[ "$ha_rc" -eq 0 && "$_ha_first" =~ ^LUMOS-HOOK-API:\ ([0-9]{1,9})$ ]]; then
+   [[ $((10#${BASH_REMATCH[1]})) -ge "$_PP_HOOK_API_MIN" ]] && _ha_ok=1
+ fi
+ if [[ "$_ha_ok" -ne 1 ]]; then
+@@ -621,21 +622,21 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
+   read -r _ _lsha _ _ <<< "$_ppl"
+   [[ "$_lsha" == "$_ZERO" ]] || _PP_NREFS=$((_PP_NREFS + 1))
+ done
+ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
+   read -r _lref _lsha _rref _rsha <<< "$_ppl"
+   # 刪除遠端 ref(local_sha 全零)→ 無代碼推送,跳過
+   [[ "$_lsha" == "$_ZERO" ]] && continue
+   # 推導檢查範圍(同一套推導另一個使用者是上面的圖譜健康那一段,所以抽成函式——
+   # 兩處各寫一份的話,哪天保守兜底改了只改一邊,擋的範圍就會兩邊不一致)
+   _range="$(pp_range_for "$_rsha" "$_lsha")"
+-  # 連空樹都算不出=git 環境壞,advisory 放行;這個 ref 的十道各記一筆這次沒檢查(彙總才不會標成沒留下結果)
++  # 連空樹都算不出=git 環境壞,advisory 放行;這個 ref 的十一道各記一筆這次沒檢查(彙總才不會標成沒留下結果)
+   if [[ -z "$_EMPTY_TREE" ]]; then
+     pp_record_ref_gates_skipped "$_rref" "算不出空樹"
+     continue
+   fi
+   # 會擋或決定擋不擋的那幾步(波及計算、分級、雙向門放行、code-loop check、逃逸記帳)用 _brange:推分支時是 push-range 算的起點
+   # (新分支首推與合過主線是分岔點、一般增量是遠端舊值),遠端舊值找不到與推標籤跟 _range 一樣;只提醒的(標籤路徑的風險提醒、受波及合約測試提醒、測試分層建議)照舊 _range,寧可多掃
+   pp_block_range_for "$_rsha" "$_lsha" "$_rref"
+   _brange="$_PP_BR"
+ 
+   # 每支檔有家(2026-09-11,Projects/每支檔有家_計劃 [S26]):把這次要推的範圍整段查一次,接住跳過提交前檢查的。
+@@ -966,20 +967,35 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
+       echo "逃生:照上面的訊息處理(破壞是不小心的就把文件改回來;是刻意的就照那一筆底下的指令逐筆放行、留理由;沒比到的照每一支的原因修),再推;這一次整道略過就 LUMOS_SKIP_CONTRACT_DIFF=1 git push(會留帳);之後想先只提醒 → .lumos/config.json 的 contract_diff.gate 設成 warn(要等這個改動上了遠端主線才算數,救不了這一次)。"
+       echo ""
+     } >&2
+     pp_record_block contract-diff "$_rref" "介面文件有破壞相容的改動,或介面契約差異閘證明不了比完" "lumos contract-diff --diff $_rsha..$_lsha $_push_args"
+   elif [[ "$cd_rc" -ne 0 ]]; then
+     echo "介面契約差異這次沒檢查(離開碼 $cd_rc),放行。" >&2
+     pp_record_gate contract-diff "$_rref" skipped "離開碼 $cd_rc"
+   else
+     pp_record_gate contract-diff "$_rref" passed "離開碼 0"
+   fi
++  # 資料庫升級守衛(Projects/資料庫升級守衛_計劃〈範圍〉11;家 Systems/ef-guard):專案開了 ef_guard.gate 時,忘了產 EF Core 升級檔、升級檔會遺失資料
++  # 或改名而沒寫說明就擋。寫法照上面介面契約那一段,雲端也跑同一支。
++  # 回傳碼:3 → 還不知道專案有沒有開就出錯,放行並記沒檢查;128 以上 → 整支掛鉤停下;★其他非零一律擋★(判不出就擋,跟別道「其他非零就放行」不同)。
++  eg_rc=0
++  "$PY" "$GRAPHCTL" ef-guard --diff "$_rsha..$_lsha" --push-remote "$_PP_REMOTE" --pushed-ref "$_rref" \
++    --push-state "$_PP_TMP/ef-guard-state.json" --repo "$REPO_ROOT" || eg_rc=$?
++  pp_stop_if_signaled "$eg_rc" "資料庫升級"
++  if [[ "$eg_rc" -eq 3 ]]; then
++    echo "資料庫升級這次沒檢查(離開碼 $eg_rc),放行。" >&2
++    pp_record_gate ef-guard "$_rref" skipped "離開碼 $eg_rc"
++  elif [[ "$eg_rc" -ne 0 ]]; then
++    pp_record_block ef-guard "$_rref" "資料庫升級檔忘了產、會遺失資料或改名而沒有說明,或判不出" "lumos ef-guard --diff $_rsha..$_lsha $_push_args"
++  else
++    pp_record_gate ef-guard "$_rref" passed "離開碼 0"
++  fi
+   # 證據大小上限(Projects/新工作區自動瘦身與證據上限_計劃〈範圍〉8;家 Systems/審查證據補取):專案開了 review_evidence.gate 時,看這條分支
+   # 新帶進來的審查證據(單檔、整條分支合計)與證據以外的總量有沒有超過。寫法照上面介面契約那一段,雲端也跑同一支。沒有單次略過。
+   # 回傳碼:1 → 擋(超過,或開著卻判不出);128 以上 → 整支掛鉤停下;其他非零(2 是用法錯)→ 講一句「這次沒檢查」再放行。
+   es_rc=0
+   "$PY" "$GRAPHCTL" evidence check --diff "$_rsha..$_lsha" --push-remote "$_PP_REMOTE" --pushed-ref "$_rref" \
+     --repo "$REPO_ROOT" || es_rc=$?
+   pp_stop_if_signaled "$es_rc" "證據大小"
+   if [[ "$es_rc" -eq 1 ]]; then
+     pp_record_block evidence-size "$_rref" "新帶進來的審查證據(或證據以外的檔)超過大小上限,或判不出有多大" "lumos evidence check --diff $_rsha..$_lsha $_push_args"
+   elif [[ "$es_rc" -ne 0 ]]; then
+@@ -1022,22 +1038,22 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
+   # ——所以「改到硬合約就跑那些合約綁的測試」這句話,在低風險推送上是假的,
+   # 而改一行低風險的碼一樣可以打破合約。
+   # 高風險那條路已經在上面的 code-loop check 裡跑過(它會擋),這裡只補低風險那半。
+   # (表態閘 2026-09-09 起)分支 ref 的低風險推送:合約測試已在上面的 code-loop check 裡以 advisory 跑過一次,這裡不再跑第二次;
+   # tag 走上面 else 分支的 bound_tests_advisory。
+   # test-layers 軟提醒(advisory,恆不影響 rc;無 .lumos/test-layers.json 靜默)
+   "$PY" "$GRAPHCTL" test-layers --diff "$_range" --repo "$REPO_ROOT" 2>/dev/null || true
+   impact_done
+ done
+ 
+-# 整次推送沒有任何非刪除的推送行(只推刪除、或手動跑掛鉤沒有標準輸入):逐 ref 的十道各記一筆這次沒檢查,ref 寫 -
+-# (不然彙總會把十道標成「沒留下結果」)。刪除遠端分支的推送行照舊跳過、不記(那不是一次檢查)。
++# 整次推送沒有任何非刪除的推送行(只推刪除、或手動跑掛鉤沒有標準輸入):逐 ref 的十一道各記一筆這次沒檢查,ref 寫 -
++# (不然彙總會把十一道標成「沒留下結果」)。刪除遠端分支的推送行照舊跳過、不記(那不是一次檢查)。
+ [[ "$_PP_NREFS" -gt 0 ]] || pp_record_ref_gates_skipped "" "沒有要檢查的推送行"
+ 
+ # ══ 全套測試之前統一判(計劃〈做法〉3)══ 放在建兩個 log 檔之前(兩個 log 現在都在 $_PP_TMP 裡,擋下時 EXIT 陷阱一起清)。
+ # 擋不擋只看 _PP_BLOCKED。彙總由 lumos push-summary 讀擋下檔組(Projects/拆掉推送掛鉤配舊版lumos的相容_計劃〈範圍〉2、6):
+ # 有擋下一律叫(推送行全是刪除也叫),印逐筆擋下與其他閘、記一筆 prepush-summary 帳;沒擋下而且有非刪除的推送行才叫(--count 0),
+ # 印一行「全套測試之前 K 道閘沒有擋下」、只在本機帳記一筆(給專案總表看每道閘這次的結果)。它回什麼都不改變擋不擋;回非零只印一行講彙總沒印出來;被訊號殺掉照中斷停下。
+ if [[ "$_PP_BLOCKED" -eq 1 || "$_PP_NREFS" -gt 0 ]]; then
+   ps_rc=0
+   "$PY" "$GRAPHCTL" push-summary --blocks-file "$_PP_TMP/blocks" --count "$_PP_NBLK" --refs "$_PP_NREFS" --repo "$REPO_ROOT" || ps_rc=$?
+   pp_stop_if_signaled "$ps_rc" "推送彙總(push-summary)"
+diff --git a/scripts/lumos b/scripts/lumos
+index a1a35d315..629db694e 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -2011,20 +2011,21 @@ _LOCAL_LOG_IGNORE_LINES = (GOV_LOCAL_LOG_NAME, USAGE_LOCAL_LOG_NAME)
+ _GOV_LOCAL_PAIRS = frozenset(
+     [("doctor-run", "ran"), ("ledger-growth", "fast"),
+      ("nodehome-check", "passed"), ("drift-check", "passed"),
+      ("note-shape", "hinted"), ("delguard", "ok"), ("spec-gate", "spec-gate-run"), ("room-guard", "passed"),
+      ("lint-new", "passed"), ("note-shape", "passed"), ("spec-gate", "passed"), ("code-loop-check", "passed"),
+      # 秘密掃描:沒檢查(工具沒裝或太舊)與乾淨、沒有要掃的。沒裝工具的機器每推一個 ref 都會記一筆,進版控帳會一直弄髒追蹤中的檔
+      ("secret-scan", "skipped"), ("secret-scan", "passed"),
+      # 介面契約差異閘:沒檢查(oasdiff 沒裝或太舊)與乾淨、三種不比(已在主線上、沒有基準、沒有要比的);理由同秘密掃描
+      ("contract-diff", "skipped"), ("contract-diff", "passed"),
+      ("evidence-size", "passed"),
++     ("ef-guard", "skipped"), ("ef-guard", "passed"),
+      # 推送彙總:沒有閘擋下的那次(每次推送一筆,給專案總表看每道閘最近一次的結果)
+      ("prepush-summary", "passed")]
+     + [("daily-wrapper", k) for k in ("unreadable", "stale", "step-failed", "watchdog-absent", "watchdog-stale")]
+     + [("note-reread", k) for k in ("reminded", "covered", "none")]
+     # doctor 各段真的會寫 warned 的 check-* 閘(照 run_doctor 的寫入點逐一列,不用前綴比對;
+     # check-j 只寫 shallow-skip 與擋人,不列)
+     + [(g, "warned") for g in ("check-cascade", "check-e1", "check-e2", "check-e3", "check-k",
+                               "check-lint-decl", "check-p2", "check-p2s", "check-p2t", "check-r", "check-revisit",
+                               "check-s", "check-s2", "check-s3", "check-s4", "check-s5", "check-s6",
+                               "check-s7", "check-s8", "check-s9", "check-s10", "check-s11", "check-s16")])
+@@ -23504,20 +23505,22 @@ _KNOWN_GATES = ("L2", "anchor-approve", "canary", "check-cascade", "check-revisi
+                 # 2026-10-20 安全證據閘:擋下、降級放行、例外首次使用都記在這個閘名下(Projects/安全主張驗收閘_計劃〈四〉)
+                 "security-evidence",
+                 # 2026-10-26 Android 端到端驗收推送前判定:擋下、按功能放行、環境變數關掉、放行(Projects/Android端到端驗收_計劃〈資料怎麼流〉第 4、5 步)
+                 "android-e2e",
+                 # 2026-10-28 Room 守衛:擋下、提醒、跳過、有觸發而放行(Projects/Room資料庫測試守衛_計劃 做法 5)
+                 "room-guard",
+                 # 2026-12-09 推送前掃秘密:擋下、沒掃、只提醒、沒檢查、乾淨、略過、放寬延後(Projects/秘密掃描與套件弱點接進推送前_計劃)
+                 "secret-scan",
+                 # 2026-12-11 推送前比介面契約:擋下、沒比到、只提醒、沒檢查、乾淨與不比、略過、放寬延後(Projects/CSharp介面契約差異閘_計劃)
+                 "contract-diff",
++                # 2026-12-27 資料庫升級守衛:擋下(有發現或判不出)、只提醒、沒檢查、放行、略過、放寬延後(Projects/資料庫升級守衛_計劃)
++                "ef-guard",
+                 # 2026-12-26 證據大小上限:擋下(超過或判不出)、只提醒、沒超過(Projects/新工作區自動瘦身與證據上限_計劃)
+                 "evidence-size",
+                 "daily-wrapper", "ledger-growth",
+                 # 2026-12-23 分段帳:推送範圍裡有分段被刪改(Projects/帳本拆成分段檔_計劃 範圍 7)
+                 "ledger",
+                 # #19 S1:擋人/放行/被跳過的事件會用到這兩個閘名(code-loop 已在上面)
+                 "anchor", "pitfalls",
+                 # 2026-09-17 逃逸自動記 fail-open 失敗留痕(escape-auto-failed)與規格閘每次跑的觀測行(spec-gate-run)
+                 "escape-auto", "spec-gate",
+                 # 2026-09-11 每支檔有家:提交前/推送前的檢查、健檢三段(沒家的檔/寫了別人的檔名/管太多沒寫負責範圍)
+@@ -36048,21 +36051,21 @@ def _isolated_worktree(where, commit="", prefix="lumos-wt-", keep=False, on_keep
+     import contextlib
+     import shutil
+     import subprocess
+     import tempfile
+     import types
+ 
+     @contextlib.contextmanager
+     def _cm():
+         if sweep_repo is not None:
+             _isolated_worktree_sweep(sweep_repo, prefix)
+-        parent = tempfile.mkdtemp(prefix=prefix)
++        parent = os.path.realpath(tempfile.mkdtemp(prefix=prefix))      # macOS 的暫存路徑是符號連結:不解開的話 C# 專案的 .editorconfig 整份不生效
+         # scratch:這個上層暫存資料夾(收尾整個刪;keep 時一起留)。choice-kill 把合併用的事件初始化腳本放這裡(Projects/選擇點變異加速第四段_計劃 做法 1)
+         wt = types.SimpleNamespace(path=os.path.join(parent, "wt"), ok=False, err="", scratch=parent)
+         try:
+             try:
+                 r = subprocess.run(["git", "-C", str(where), "worktree", "add", "--detach", wt.path]
+                                    + ([commit] if commit else []),
+                                    capture_output=True, text=True, errors="replace")
+                 wt.ok = r.returncode == 0
+                 wt.err = "" if wt.ok else r.stderr.strip()[:120]
+                 _KILL_WT_LIVE.update({wt.path: wt.scratch} if wt.ok else {})
+@@ -45623,20 +45626,21 @@ def _version_nudge(root: Path) -> "str | None":
+         f"本專案紀律區塊版本 {claude_ver} 落後來源 {src_ver},"
+         f" 可跑 lumos update 刷新"
+     )
+ 
+ 
+ # vendored 工具組白名單(精確檔名,scripts/ 前綴;hooks/templates 兩夾另走整夾刪)。
+ # _vendor_toolchain 安裝端與 cmd_deinit 移除端共用,避免漂移。
+ _VENDORED_TOOLKIT = ("scripts/lumos", "scripts/test_lumos.py",
+                      "scripts/test_quality.py", "scripts/test_quality_scan.py", "scripts/test_quality_semgrep.py",
+                      "scripts/evidence_sparse.py",      # 審查證據沒取出時的補取,主程式入口會載入
++                     "scripts/ef_guard.py",             # 資料庫升級守衛的判定,專案開了才載入
+                      "scripts/merge-claude-settings.py", "scripts/graph-rename.sh",
+                      "scripts/fetch-notesmd.sh")
+ _VENDORED_TREE_DIRS = ("scripts/hooks", "scripts/templates")   # 安裝時整個目錄照來源複製過去的那兩個
+ # ★工具確實會安裝進消費專案的每一支檔(精確檔名)★——跳過判斷只認這張表,不認目錄前綴。
+ # 2026-09-10 代碼審 r1 四席獨立抓到:原本照目錄前綴跳過,消費專案自己放在 scripts/hooks、
+ # scripts/templates 的程式會被當成工具的檔,推送閘的風險分級被降、逃過代碼審。
+ # 表要跟工具鏈 repo 裡那兩個目錄底下受版控的檔一模一樣:有一支測試逐檔比對,少登記或多登記都會翻紅。
+ _VENDORED_TREE_FILES = (
+     "scripts/hooks/claude/_hookevent.py",
+     "scripts/hooks/claude/_hookshared.py",          # 收工點名與收工寫法檢查共用的程式(可信來源、預算、標記目錄、消毒、git 防護)
+@@ -45657,20 +45661,21 @@ _VENDORED_TREE_FILES = (
+     "scripts/templates/note-audit-reread.md",     # 回頭重讀守檔筆記的派工詞範本(lumos update 才發得到消費專案)
+     "scripts/templates/android-receipt-rerun.sh",  # 逐層診斷收據的重跑腳本範本(寫收據時複製進收據目錄)
+     "scripts/templates/android-ui-attribution.sql",  # 逐層診斷 L1 每幀拆 XML/Compose/其他的查詢範本
+     "scripts/templates/android-stability-collect.sh",  # 記憶體與穩定性收集腳本(主機端排順序、用 adb 收資料寫 stability.json)
+     "scripts/templates/android-stability-cycle.sql",  # 記憶體與穩定性:量測期間追蹤檔的峰值、凍結幀、最長阻塞
+     "scripts/templates/android-heap-classes.sql",  # 記憶體與穩定性:Java 快照每個類別還有人指著的實例數
+     "scripts/templates/android-stability-record.pbtxt",  # 記憶體與穩定性:量測期間的 Perfetto 錄製設定
+     "scripts/templates/android-stability-heapprofd.pbtxt",  # 記憶體與穩定性:原生配置排行那一段的 heapprofd 錄製設定
+     "scripts/templates/android-stability-native.sql",  # 記憶體與穩定性:原生配置排行(結束時還留著最多的呼叫位置)
+     "scripts/templates/android-arch-target.md",  # Android 目標架構的開關資料(lumos arch-template android 讀它組出節點與架構測試)
++    "scripts/templates/ef-guard-reader.cs.txt",  # 資料庫升級守衛的讀取器:在暫存工作樹裡跟專案一起建置
+     "scripts/templates/csharp-arch-target.md",  # C# 目標架構的開關資料(lumos arch-template csharp 讀它組出節點與 ArchUnitNET 架構測試專案)
+     "scripts/templates/ios-e2e-run.sh",  # iOS 端到端驗收:在模擬器上建置、裝上、跑流程與截圖、寫 steps.json 再交給 judge
+     "scripts/templates/android-e2e-run.sh",  # Android 端到端驗收:依序建 APK、裝上、跑四塊、寫 steps.json 再交給 judge
+     "scripts/templates/test-tools.md",  # 寫不出會紅的測試時的工具建議表(lumos test-tools、choice-kill 結尾與 situation-rule 殺傷力沒過時讀它)
+ )
+ # 只給工具鏈本 repo 用、不裝到別的專案:會蓋掉專案自己的同名掛鉤(Git LFS 就用 post-checkout)。安裝與更新照上面那張表,本來就不會帶;
+ # 卸載照來源資料夾逐檔刪,要靠這份跳過
+ _SOURCE_ONLY_HOOKS = ("scripts/hooks/post-checkout",)
+ _VENDORED_ALL = frozenset(_VENDORED_TOOLKIT + _VENDORED_TREE_FILES)
+ 
+@@ -48552,20 +48557,22 @@ ANCHOR_FILES = [
+     # 2026-11-06 收工寫法檢查(Projects/Android寫法回合結束檢查與改檔前推列_計劃):新鉤子與它跟收工點名共用的模組,
+     # 一樣是「一打開資料夾就自動跑」的程式(要 anchor approve 把基準補上)
+     "scripts/hooks/claude/stop-lint-hook.py",
+     "scripts/hooks/claude/_hookshared.py",
+     # 2026-12-11 部署後驗收(Projects/部署後驗收_計劃):每次 Bash 之後與收工時自動跑(要 anchor approve 把基準補上)
+     "scripts/hooks/claude/deploy-verify-hook.py",
+     # 2026-12-23 推送排隊(Projects/推送排隊與挑測試修復_計劃):推送掛鉤與測試執行器會自動跑它(要 anchor approve 把基準補上)
+     "scripts/push_queue.py",
+     # 2026-12-25 審查證據補取(Projects/審查證據不隨工作區取出_計劃):每支讀證據的指令都先經過它,它判錯就是安靜變鬆
+     "scripts/evidence_sparse.py",
++    "scripts/ef_guard.py",
++    "scripts/templates/ef-guard-reader.cs.txt",
+     # 2026-12-25 線上檢查總結(Projects/檢查全綠總結_計劃):主線保護只認它判的結果(要 anchor approve 把基準補上)
+     "scripts/ci_all_green.py",
+ ]
+ _ANCHOR_BASELINE_REL = "governance/anchor-baseline.json"
+ 
+ 
+ def _anchor_files_for(repo_root):
+     """這個 repo 的錨點清單:工具鏈 repo 自己用整份 ANCHOR_FILES;消費專案只留會裝進去的檔(跟 _VENDORED_ALL 取交集),
+     工具鏈專用的驗證器(如 scripts/test_autonomous_loop.py)消費專案本來就不會有,不該被提醒「不存在」
+     (Issues/消費專案的錨點清單含工具鏈專用檔)。工具鏈 repo 的判法沿用 _is_toolchain_repo。"""
+@@ -56857,21 +56864,32 @@ def _lint_waive_part(x):
+ def _lint_waive_cmd(c):
+     """擋下訊息裡給人照抄的放行指令:指紋、規則、檔名都先填好(規則或檔名帶空白、引號也能直接貼上)。
+     2026-10-11 核對:命令列原本只收指紋、放行帳的規則與檔名一律空白,按規則統計放行無從算起。
+     每個組成先過 _lint_waive_part 再 shlex.quote;回傳的字串整條可照抄,呼叫端(含收工鉤子)不得再截斷或改字元。"""
+     import shlex
+     parts = ["lumos", "lint-waive", shlex.quote(_lint_waive_part(c.get("key") or "<指紋>"))]
+     if c.get("rule"):
+         parts += ["--rule", shlex.quote(_lint_waive_part(c["rule"]))]
+     if c.get("file"):
+         parts += ["--file", shlex.quote(_lint_waive_part(c["file"]))]
+-    return " ".join(parts) + ' --note "<為什麼放行>"'
++    return " ".join(parts) + " --note " + (_sh_quote(_lint_waive_part(c["note"])) if c.get("note") else '"<為什麼放行>"')
++
++
++def _waive_one_by_one():
++    """--ack --all 不含、要逐筆看的幾類放行 → [(指紋前綴, 哪一道, 標看過等於說了什麼, 閘名, 放行之後的效果, 會一直列出來的地方, 擋下訊息問人時的稱呼)]。
++    這幾類防的事弄錯了救不回來,不跟著一句話整批過。寫成函式:前綴定義在各道檢查自己那一段,在這支後面。"""
++    return ((_SS_WAIVE_PREFIX, "秘密掃描", "確定不是真的秘密", _SS_GATE_NAME, "推送前不再擋這一筆", "lumos secret-scan 每次執行",
++             "這筆秘密掃描命中(推送前不再擋這一筆;真的秘密不要放行,先換鑰匙)"),
++            (_CD_WAIVE_PREFIX, "介面契約", "確定這個破壞是刻意的", _CD_GATE_NAME, "推送前不再擋這一筆", "lumos contract-diff 每次執行",
++             "這筆介面契約破壞(推送前不再擋這一筆)"),
++            (_EFG_WAIVE_PREFIX, "資料庫升級", "確定資料真的照說明處理了", _EFG_GATE_NAME, "推送前不再擋這一個操作", "lumos ef-guard 每次執行",
++             "這個資料庫升級操作(會遺失資料或改名;推送前不再擋這一個)"))
+ 
+ 
+ def _lint_waive_show(repo_root, as_json):
+     """`lumos lint-waive --list`:列出這個專案已經放行的條目。"""
+     import json
+     cur, err = _lint_waivers_load(repo_root)
+     if err:
+         print(f"✗ lint-waive: {err}", file=sys.stderr)
+         return 2
+     if as_json:
+@@ -56879,51 +56897,48 @@ def _lint_waive_show(repo_root, as_json):
+         return 0
+     if not cur:
+         print("這個專案還沒有放行過任何告警")
+         return 0
+     print(f"這個專案放行了 {len(cur)} 條告警(放行是合法的,但會被統計):")
+     for k, it in cur.items():
+         _ai = "(AI 放的,還沒人看過)" if _lint_waiver_ai_unacked(it) else ""
+         _ai += "(條款找不到人確認過的紀錄)" if _lint_waiver_clause_open(it) else ""   # 標過看過也照標:看過放行不等於確認過條款
+         c = _out_clean           # 理由、規則、檔名是放行指令帶進來的外來文字:清掉換行與控制字元,不能偽造一行放行或藏掉「AI 放的」
+         print(f"  {c(k, 80)}  {c(it.get('file', ''), 200)} [{c(it.get('rule', ''), 80)}] — {c(it.get('reason', ''), 300)}{_ai}{_lint_waive_marks(k, it)}")
+-    parts = _lint_waivers_split(cur)
+-    n_sec = sum(1 for it in parts[3].values() if _lint_waiver_ai_unacked(it))
+-    n_con = sum(1 for it in parts[4].values() if _lint_waiver_ai_unacked(it))
+-    n_ai = sum(1 for it in cur.values() if _lint_waiver_ai_unacked(it)) - n_sec - n_con
++    pending = [k for k, it in cur.items() if _lint_waiver_ai_unacked(it)]
++    alone = {name: sum(k.startswith(pre) for k in pending) for pre, name, *_ in _waive_one_by_one()}
++    n_ai = len(pending) - sum(alone.values())
+     if n_ai:
+         print(f"其中 {n_ai} 條是 AI 放的、還沒人看過;看過標記:lumos lint-waive --ack --all")
+-    if n_sec:
+-        print(f"另有 {n_sec} 條秘密掃描的放行是 AI 放的、還沒人看過;逐筆看過再標:lumos lint-waive <指紋> --ack")
+-    if n_con:
+-        print(f"另有 {n_con} 條介面契約的放行是 AI 放的、還沒人看過;逐筆看過再標:lumos lint-waive <指紋> --ack")
++    for name, n in alone.items():
++        if n:
++            print(f"另有 {n} 條{name}的放行是 AI 放的、還沒人看過;逐筆看過再標:lumos lint-waive <指紋> --ack")
+     return 0
+ 
+ 
+ def _lint_waive_marks(k, it):
+     """--list 選擇點放行那一筆後面的兩個標記:工具標記(放行當下的判讀狀態)與人的標記(理由開頭的 等價/不是需求/不適用);其他放行回空字串。"""
+     if not str(k).startswith(_CHOICE_WAIVE_PREFIX):
+         return ""
+     tm = it.get("tool_mark")
+     said = _choice_waive_note(it.get("reason"))
+     return (f"(工具標記:{_out_clean(tm, 20) if isinstance(tm, str) else '沒記(舊放行或整條放行)'};"
+             f"人:{said[0] if said else '讀不出'})")
+ 
+ 
+ def _lint_waive_origin(key, rule="", file_rel="", note=""):
+     """放行前在終端問一句(印出指紋、規則、檔案、理由,外來字串用擋下訊息那支清過)→ "human"/"ai"/None,判法見 _waive_origin_tty。
+     規則與檔案是放行指令自己帶進來的,工具沒拿指紋去對當下的候選,提示照實標「未核對」,人要看的是指紋。"""
+     c = _out_clean
+     what = ("這個情境段(只關掉這段的證據提醒,缺段缺列照擋)" if str(key).startswith(_KT_SIT_WAIVE_PREFIX)
+             else "這個改動選擇點(不跑殺傷力,推送前那一道視為已處置)" if str(key).startswith(_CHOICE_WAIVE_PREFIX)
+-            else "這筆秘密掃描命中(推送前不再擋這一筆;真的秘密不要放行,先換鑰匙)" if str(key).startswith(_SS_WAIVE_PREFIX)
+-            else "這筆介面契約破壞(推送前不再擋這一筆)" if str(key).startswith(_CD_WAIVE_PREFIX) else "這條新增告警")
++            else next((x[6] for x in _waive_one_by_one() if str(key).startswith(x[0])), "這條新增告警"))
+     return _waive_origin_tty(f"放行{what}:指紋 {c(key, 80)};規則 {c(rule or '(沒帶)', 80)}、檔案 {c(file_rel or '(沒帶)', 200)}"
+                              f"(放行指令帶入,未核對);理由 {c(note, 200)}——是你本人確認的嗎?[y/N] ")
+ 
+ 
+ def _waive_origin_tty(prompt, refused="沒放行", timeout=None):
+     """放行前在終端問一句 → "human"(答 y)/ "ai"(沒有互動終端、逾時、讀不到回答)/ None(答 n 或 Ctrl-C:不放行)。
+     Android 端到端驗收、新增告警閘的放行與預期值表簽核共用這一支;refused=沒同意時印的字(簽核傳「沒簽」),timeout=預設逾時秒數(環境變數優先)。"""
+     try:
+         ans = _confirm_tty(prompt, stdin_timeout=True, timeout=timeout)
+     except KeyboardInterrupt:
+@@ -56939,89 +56954,87 @@ def _lint_waiver_ai_unacked(it):
+     """這筆放行是不是 AI 放的、還沒人看過。沒有 origin 欄的舊紀錄當人放的(by 寫什麼都不影響)。"""
+     return isinstance(it, dict) and it.get("origin") == "ai" and it.get("acked") is not True
+ 
+ 
+ def _lint_waiver_clause_open(it):
+     """這筆是不是整條放行、而放行當時找不到人確認過那條條款的紀錄(Projects/選擇點減輕人工負擔_計劃 範圍 1)。"""
+     return isinstance(it, dict) and it.get("clause_confirmed") is False
+ 
+ 
+ def _lint_waivers_split(waivers):
+-    """放行檔 {鍵: 紀錄} → (新增告警, 情境段(kt-situation: 開頭), 選擇點(choice: 開頭), 秘密掃描(secret: 開頭), 介面契約(contract: 開頭)) 五份 {鍵: 紀錄}。
+-    介面契約那份加在最後(Projects/CSharp介面契約差異閘_計劃 範圍 5):既有四份的順序不動,用 [3] 取秘密掃描的照舊對。
+-    四種放行共用一個檔,數的時候分開(代碼審 r2 通才 F3;選擇點那份 code-改動選擇點 r1 g6:原本選擇點放行混進新增告警的放行條數與 AI 未看過數;
++    """放行檔 {鍵: 紀錄} → (新增告警, 情境段(kt-situation: 開頭), 選擇點(choice: 開頭), 秘密掃描(secret: 開頭), 介面契約(contract: 開頭), 資料庫升級(efmig: 開頭)) 六份 {鍵: 紀錄}。
++    介面契約那份加在最後(Projects/CSharp介面契約差異閘_計劃 範圍 5):既有四份的順序不動,用 [3] 取秘密掃描的照舊對;資料庫升級那份再接在它後面。
++    幾種放行共用一個檔,數的時候分開(代碼審 r2 通才 F3;選擇點那份 code-改動選擇點 r1 g6:原本選擇點放行混進新增告警的放行條數與 AI 未看過數;
+     秘密掃描那份照選擇點當初的加法多回一份,不另開第二層切法)。doctor、_lint_waivers_ai_pending、_lint_waive_ack 與秘密掃描共用。"""
+-    lint, sit, choice, secret, contract = {}, {}, {}, {}, {}
++    lint, sit, choice, secret, contract, efmig = {}, {}, {}, {}, {}, {}
+     for k, it in (waivers or {}).items():
+         (sit if k.startswith(_KT_SIT_WAIVE_PREFIX) else choice if k.startswith(_CHOICE_WAIVE_PREFIX)
+-         else secret if k.startswith(_SS_WAIVE_PREFIX) else contract if k.startswith(_CD_WAIVE_PREFIX) else lint)[k] = it
+-    return lint, sit, choice, secret, contract
++         else secret if k.startswith(_SS_WAIVE_PREFIX) else contract if k.startswith(_CD_WAIVE_PREFIX)
++         else efmig if k.startswith(_EFG_WAIVE_PREFIX) else lint)[k] = it
++    return lint, sit, choice, secret, contract, efmig
+ 
+ 
+ def _lint_waivers_doctor_bits(waivers):
+     """doctor「新增告警閘的放行狀況」裡放行檔那幾句 → (排最前面的「AI 放的還沒人看過」幾句, 條數幾句)。四種放行分開數(_lint_waivers_split)。
+     秘密掃描那一類的提示是逐筆標(--ack --all 不含它:秘密放行防的事不可逆,不跟著一句話整批過)。"""
+-    lint, sit, choice, secret, contract = _lint_waivers_split(waivers)
++    lint, sit, choice, secret, contract, efmig = _lint_waivers_split(waivers)
+     ack, ack_one = "(看過標記:lumos lint-waive --ack --all)", "(逐筆看過再標:lumos lint-waive <指紋> --ack)"
+     front = [f"{what}裡 {n} 條是 AI 放的、還沒人看過{hint}"
+              for what, part, hint in (("放行清單", lint, ack), ("情境題段放行", sit, ack), ("選擇點放行", choice, ack), ("秘密掃描放行", secret, ack_one),
+-                                      ("介面契約放行", contract, ack_one))
++                                      ("介面契約放行", contract, ack_one), ("資料庫升級放行", efmig, ack_one))
+              for n in [sum(1 for it in part.values() if _lint_waiver_ai_unacked(it))] if n]
+     n_open = sum(1 for it in choice.values() if _lint_waiver_clause_open(it))
+     open_txt = f";其中 {n_open} 條是整條放行、條款找不到人確認過的紀錄(lumos lint-waive --list 看是哪幾條)" if n_open else ""
+     back = [txt for txt, part in ((f"放行清單有 {len(lint)} 條", lint), (f"另有情境題段放行 {len(sit)} 條(證據樣式不提醒的段)", sit),
+                                   (f"另有選擇點放行 {len(choice)} 條(lumos gov --stats 看理由分布與乾節點候選){open_txt}", choice),
+                                   (f"另有秘密掃描放行 {len(secret)} 條(推送前不再擋的命中)", secret),
+-                                  (f"另有介面契約放行 {len(contract)} 條(推送前不再擋的破壞)", contract)) if part]
++                                  (f"另有介面契約放行 {len(contract)} 條(推送前不再擋的破壞)", contract),
++                                  (f"另有資料庫升級放行 {len(efmig)} 條(會遺失資料或改名、有人寫了說明的操作)", efmig)) if part]
+     return front, back
+ 
+ 
+ def _lint_waivers_ai_pending(repo_root, situation=False, choice=False, secret=False, contract=False):
+     """還沒人看過的 AI 放行有幾條;放行檔讀不了回 0(讀不了另有擋下與健檢會講)。情境段放行(指紋 kt-situation: 開頭)、選擇點放行(choice: 開頭)
+     跟新增告警閘的放行共用一個檔,但分開數(_lint_waivers_split):預設只數新增告警、situation=True 只數情境段、choice=True 只數選擇點
+     (代碼審 code-改動選擇點 r2 H2:拆出選擇點後推送前小結沒有它那一行)。secret=True 只數秘密掃描的放行(secret: 開頭;lumos secret-scan 自己的提醒行用);
+     預設那一份不含它——含了的話小結那一行提示的 --ack --all 又跳過它,照提示做了那一行也不會消失。contract=True 只數介面契約的放行(contract: 開頭),理由同秘密掃描。"""
+     cur, err = _lint_waivers_load(repo_root)
+     if err:
+         return 0
+-    lint, sit, chs, sec, con = _lint_waivers_split(cur)
++    lint, sit, chs, sec, con, _efmig = _lint_waivers_split(cur)
+     return sum(1 for it in (con if contract else sec if secret else chs if choice else sit if situation else lint).values()
+                if _lint_waiver_ai_unacked(it))
+ 
+ 
+ def _lint_waive_ack(repo_root, key, ack_all):
+     """lumos lint-waive --ack --all(或 <指紋> --ack):把 AI 放的放行標成看過。只有互動終端答 y 才算;
+     沒有互動終端、逾時、答別的都不標(rc1)——不然 AI 自己就能把自己的放行標成看過。
+-    ★--all 不含秘密掃描的放行(secret: 開頭)★:那一類防的事不可逆,要逐筆 <指紋> --ack;--all 結束時印一行還有幾筆沒標。"""
++    ★--all 不含 _waive_one_by_one 那幾類★:要逐筆 <指紋> --ack;--all 結束時印一行還有幾筆沒標。"""
+     import json
+     if not key and not ack_all:
+         print("擋下:--ack 要指定標哪一條(<指紋> --ack),或加 --all 標全部", file=sys.stderr)
+         return 2
+     cur, err = _lint_waivers_load(repo_root)
+     if err:
+         print(f"✗ lint-waive: {err}", file=sys.stderr)
+         return 2
+     pending = [k for k, it in cur.items() if _lint_waiver_ai_unacked(it)]
+-    one_by_one = (_SS_WAIVE_PREFIX, _CD_WAIVE_PREFIX)       # --all 不含的兩類:秘密掃描、介面契約
+-    targets = [k for k in pending if k == key or (ack_all and not k.startswith(one_by_one))]
+-    n_left = sum(1 for k in pending if k not in targets and k.startswith(_SS_WAIVE_PREFIX)) if ack_all else 0
+-    n_con = sum(1 for k in pending if k not in targets and k.startswith(_CD_WAIVE_PREFIX)) if ack_all else 0
+-    left = "\n".join(ln for ln in (f"另有 {n_left} 筆秘密掃描的放行沒有標,要逐筆 lumos lint-waive <指紋> --ack" if n_left else "",
+-                                    f"另有 {n_con} 筆介面契約的放行沒有標,要逐筆 lumos lint-waive <指紋> --ack" if n_con else "") if ln)
++    alone = _waive_one_by_one()
++    targets = [k for k in pending if k == key or (ack_all and not k.startswith(tuple(x[0] for x in alone)))]
++    n_left = [(name, sum(1 for k in pending if k not in targets and k.startswith(pre))) for pre, name, *_ in alone] if ack_all else []
++    left = "\n".join(f"另有 {n} 筆{name}的放行沒有標,要逐筆 lumos lint-waive <指紋> --ack" for name, n in n_left if n)
+     if not targets:
+         print("沒有還沒人看過的 AI 放行。" if not left else "沒有可以整批標的 AI 放行。")
+         if left:
+             print(left)
+         return 0
+-    kind = ("秘密掃描放行(標了就是你看過、確定不是真的秘密)" if all(k.startswith(_SS_WAIVE_PREFIX) for k in targets)
+-            else "介面契約放行(標了就是你看過、確定這個破壞是刻意的)" if all(k.startswith(_CD_WAIVE_PREFIX) for k in targets)
+-            else "新增告警放行" if not any(k.startswith(one_by_one) for k in targets) else "放行(其中有秘密掃描或介面契約的放行)")
++    kind = next((f"{name}放行(標了就是你看過、{sure})" for pre, name, sure, *_ in alone if targets[0].startswith(pre)), "新增告警放行")
+     try:
+         ans = _confirm_tty(f"把 {len(targets)} 條 AI 放的{kind}標成看過嗎?[y/N] ", stdin_timeout=True)
+     except KeyboardInterrupt:
+         ans = False
+     if ans is not True:
+         print("沒標成看過(只有互動終端答 y 才算)。", file=sys.stderr)
+         return 1
+     who, now = _e2e_who(repo_root), _e2e_now()      # 標看過的人與時間照 Android 端到端驗收的寫法(帶時區)
+     p = _lint_waivers_path(repo_root)
+     with _vault_write_lock(p):
+@@ -57042,20 +57055,25 @@ def _lint_waive_ack(repo_root, key, ack_all):
+     return 0
+ 
+ 
+ def _lint_waive_prep(repo_root, key, note, rule, file_rel, diff=None):
+     """放行前的理由檢查與選擇點定位 → (指紋, 規則, 檔, 選擇點資訊或 None) 或 rc(已印原因)。理由:去掉空白後至少 10 個字而且要有實字;
+     指紋是 choice:<檔>:<行>(改動選擇點,Projects/改動選擇點都要有需求守住_計劃 範圍 3)時換成 choice:<檔>:<行指紋>、規則記 choice-kill。"""
+     if len(re.sub(r"\s", "", note or "")) < 10 or not re.search(r"[^\W_]", note or ""):
+         print("擋下:放行要寫理由(--note),去掉空白後至少 10 個字而且要有實字——不寫清楚的放行,三個月後沒人知道當初為什麼",
+               file=sys.stderr)
+         return 2
++    if key.startswith(_EFG_WAIVE_PREFIX):
++        bad = _ef_guard_module().reason_problem(key, note)
++        if bad:
++            print(f"擋下:{bad}", file=sys.stderr)
++            return 2
+     if not key.startswith(_CHOICE_WAIVE_PREFIX):
+         return key, rule, file_rel, None
+     choice = _choice_waive_target(repo_root, key[len(_CHOICE_WAIVE_PREFIX):], note, diff)
+     return choice if isinstance(choice, int) else (choice[0], choice[1], choice[2], choice)
+ 
+ 
+ def cmd_lint_waive(key=None, note=None, repo=None, as_json=False, show=False, rule=None, file_rel=None, ack=False, ack_all=False, diff=None):
+     """把某一條告警的指紋標成已放行(新增告警閘的逃生門)。
+     ★誤報一定會發生★——首次真跑社群規則庫,唯一命中就是誤報(對刻意設 0700 的目錄建議改成 0644)。
+     沒有正式出口的話,結局是有人繞過整道檢查、零留痕;所以這條路第一天就要開好,而且會被數。
+@@ -57083,49 +57101,44 @@ def cmd_lint_waive(key=None, note=None, repo=None, as_json=False, show=False, ru
+     got = _lint_waive_prep(repo_root, key, note, rule, file_rel, diff)
+     if isinstance(got, int):
+         return got
+     key, rule, file_rel, choice = got
+     origin = _lint_waive_origin(key, (rule or "").strip(), (file_rel or "").strip(), note.strip())
+     if origin is None:
+         return 1
+     who = os.environ.get("USER") or os.environ.get("USERNAME") or "unknown"
+     # 選擇點逐行放行多記一欄當下的工具標記(計劃 AI 補的決定第 13 點)
+     ok, err = _lint_waivers_add(repo_root, key, (rule or "").strip(), (file_rel or "").strip(), note.strip(), who, origin=origin,
+-                                extra={"tool_mark": choice[7]} if choice else None)
++                                extra={"tool_mark": choice[7]} if choice else None, rewrite=key.startswith(_EFG_WAIVE_PREFIX))
+     if not ok:
+         print(f"✗ lint-waive: {err}", file=sys.stderr)
+         return 1
+     # 情境段放行(指紋 kt-situation:<段身分>)跟新增告警共用這條逃生門與放行檔:理由、origin、ack、doctor 的計數全同一套(代碼審 r1 D2)
+     _sit = key.startswith(_KT_SIT_WAIVE_PREFIX)
+-    _sec = key.startswith(_SS_WAIVE_PREFIX)      # 秘密掃描的放行(指紋 secret: 開頭)也走這條逃生門,事件多帶 scope
+-    _con = key.startswith(_CD_WAIVE_PREFIX)      # 介面契約的放行(指紋 contract: 開頭)同上
++    _alone = next((x for x in _waive_one_by_one() if key.startswith(x[0])), None)      # 要逐筆看的那幾類也走這條逃生門,事件多帶 scope
+     _gate_event_or_warn(repo_root, _LINT_NEW_GATE_NAME, "waived", note.strip()[:120], hard=False,
+-                        extra={"origin": origin, **({"scope": _KT_SIT_QID} if _sit else {}), **({"scope": _SS_GATE_NAME} if _sec else {}),
+-                               **({"scope": _CD_GATE_NAME} if _con else {}),
++                        extra={"origin": origin, **({"scope": _KT_SIT_QID} if _sit else {}), **({"scope": _alone[3]} if _alone else {}),
+                                **({"scope": _CHOICE_KILL_GATE, "label": choice[3], "file": choice[2], "fp": choice[4], "row": choice[5], "decl": choice[6],
+                                    "tool_mark": choice[7]} if choice else {}),
+                                **({"diff_range": diff} if choice and diff is not None else {})})
+     what = ("(情境段:只關掉這段的證據提醒,缺段缺列照擋)" if _sit
+             else "(改動選擇點:推送前那一道視這一行已處置;判「不是需求」不自動推廣到同樣式)" if choice
+-            else "(秘密掃描:推送前不再擋這一筆)" if _sec else "(介面契約:推送前不再擋這一筆)" if _con else "")
++            else f"({_alone[1]}:{_alone[4]})" if _alone else "")
+     print(f"✓ lint-waive: 指紋 {key} 已放行{what},理由記下來了——{note.strip()}")
+     if choice and choice[3] == "等價" and choice[7] != "等價":   # 只提示不擋
+         print(f"  提醒:工具的標記是{choice[7]},不是附了試過的輸入的等價;人確認過就照樣放行(放行檔另記了工具標記,之後查得到這筆是人裁的)")
+     if choice and choice[3] == "等價" and choice[8]:
+         print("  這一行判讀列的試過的輸入(放行前對一下):")
+         print("\n".join(f"    {_kill_esc(t)}" for t in choice[8]))
+-    if origin == "ai" and _sec:
+-        print("  這筆是 AI 放的(沒有互動終端):lumos secret-scan 每次執行與 lumos doctor 會一直列出來,直到人逐筆用 "
+-              "lumos lint-waive <指紋> --ack 看過(--ack --all 不含秘密掃描的放行)。")
+-    elif origin == "ai" and _con:
+-        print("  這筆是 AI 放的(沒有互動終端):lumos contract-diff 每次執行與 lumos doctor 會一直列出來,直到人逐筆用 "
+-              "lumos lint-waive <指紋> --ack 看過(--ack --all 不含介面契約的放行)。")
++    if origin == "ai" and _alone:
++        print(f"  這筆是 AI 放的(沒有互動終端):{_alone[5]}與 lumos doctor 會一直列出來,直到人逐筆用 "
++              f"lumos lint-waive <指紋> --ack 看過(--ack --all 不含{_alone[1]}的放行)。")
+     elif origin == "ai":
+         part = "選擇點" if choice else "情境題" if _sit else "新增告警閘"
+         print(f"  這筆是 AI 放的(沒有互動終端):推送前小結({part}那一行)與 lumos doctor 會一直列出來,直到人用 lumos lint-waive --ack --all 看過。")
+     if not (rule or "").strip():
+         print("  提醒:這筆沒帶規則代號(--rule),健檢按規則統計放行時會算不到它;擋下訊息印的放行指令已經填好,照抄那行就好",
+               file=sys.stderr)
+     print(f"  紀錄寫進 {_LINT_NEW_WAIVERS_REL}(這個檔要一起提交,只留在本機的話換台機器會整批復活擋人)")
+     # 放行檔不在帳本檔清單(_BOOKKEEPING_FILES):代碼審通過後才提交它,留痕會失效(代碼審 code-改動選擇點 r1 k2)
+     print("  選擇點放行要在 lumos code-loop pass 之前提交:放行檔不是帳本檔,代碼審通過後才提交它會讓留痕失效" if choice else "", end="\n" if choice else "")
+     print("  放行是合法的,但健檢會數這個專案放行了幾條。")
+@@ -59564,49 +59577,52 @@ def _lint_wt_resolve_tool(name, repo_root):
+             return None, f"PATH 有空項、. 或相對路徑({d or '空項'}),{name} 會從 repo 裡解出來,不跑"
+         if inside(hit):
+             return None, f"{name} 解出來在 repo 裡({hit}),不跑"
+         return hit, None
+     return None, f"PATH 上找不到 {name}"
+ 
+ 
+ _LINT_WT_FSIZE_SLACK = 1024 * 1024         # 工作樹模式工具寫檔上限比 SARIF 讀取上限多留的量(代碼審 r3 資源席 F1)
+ 
+ 
+-def _lint_wt_fsize_cap():
+-    """工作樹模式開工具前在子程序裡設 RLIMIT_FSIZE(SARIF 讀取上限加一點餘量)的 preexec 函式;沒有 resource 模組的平台回 None。
++def _lint_wt_fsize_cap(on=True):
++    """工作樹模式開工具前在子程序裡設 RLIMIT_FSIZE(SARIF 讀取上限加一點餘量)的 preexec 函式;on=False(這次不設上限)或沒有 resource 模組的平台回 None。
+     工具失控一直吐資料時寫到上限就被 SIGXFSZ 停掉(subprocess 預設把這個訊號還原成預設動作),這條當跑不出結果。"""
++    if not on:
++        return None
+     try:
+         import resource
+     except ImportError:
+         return None
+     lim = _LINT_SARIF_MAX_BYTES + _LINT_WT_FSIZE_SLACK
+ 
+     def cap():
+         resource.setrlimit(resource.RLIMIT_FSIZE, (lim, lim))
+     return cap
+ 
+ 
+-def _lint_spawn(injected_cmd, repo_root, fail_info=None, out_path=None, argv=None, err_path=None, env_edit=None, dn_tmp=None):
++def _lint_spawn(injected_cmd, repo_root, fail_info=None, out_path=None, argv=None, err_path=None, env_edit=None, dn_tmp=None, cap_files=True):
+     """開程序跑一條已經換好佔位符的宣告命令(在 repo_root、新 session 以便逾時整組殺)→ Popen 或 None。
+     ★用不用 shell 只有一種傳法:給了 argv(參數清單)就不開 shell★(lint-new 工作樹模式;代碼審 r1 甲組、r2 架構對齊席 F5):
+     標準輸出接到 out_path(SARIF)、錯誤輸出丟掉;沒給 argv 就照舊把 injected_cmd 交給 shell、輸出全丟(SARIF 由命令自己寫檔)。
+     開不了程序時:系統回「參數太長」(E2BIG)→ None 並在 fail_info 寫 too_long=True;參數清單版找不到執行檔或沒權限(ENOENT、EACCES 等)
+     → None,跟 shell 版「找不到命令 → 沒產出 → 這條沒跑」同一個結果;其他錯照舊往外丟(含接 SARIF 的檔開不了,代碼審 r2 架構對齊席 F2:
+     那不是工具沒裝,不准吞成沒跑)。從 _lint_run_and_parse 抽出來([[Projects/Android的detekt推送前真的擋_計劃]] 範圍 3)。
+     工作樹模式(_LINT_WT_REG 不是 None):開程序前先擋住 SIGTERM(處理器是 Python 函式時連 SIGINT、SIGHUP;_lint_spawn_mask),開出來先登記
+     (模組層清單與鉤子給的登記檔)再解除——開了沒登記的空窗收到這些訊號時,處理器會等登記完才跑,那支工具照樣收得到(回合結束檢查計劃範圍 1 第 7 條)。
+     遮罩會被子程序繼承:★子程序那一側在 exec 工具之前先解除★(_lint_spawn_preexec),工具開出來時 SIGTERM、SIGINT、SIGHUP 都沒被擋
+     (Issues/證據包截斷多刪與測試缺口 第 6 項;修之前工具一直擋著這三個,靠它們收孩子的工具收不掉)。這裡收工具仍一律用 SIGKILL(_kill_proc_group,
+     鉤子那層對工具群組也是 SIGKILL)。收工鉤子開 lint-new 那處不能這樣做(lint-new 要靠 SIGTERM 自己收快照),改成先記下再補跑。
+     兩個選用參數(秘密掃描用;都只在參數清單版有效,不給時行為跟原本一字不差):err_path=子程序的錯誤輸出寫到哪支檔(不給就丟掉);
+     env_edit=(要加的 {名: 值}, 要拿掉的名字清單),★從原本交給子程序的那份環境增減、不另組一份★(主程式入口設的兩個 git 保護變數要跟著進去)。
+     ★不加工作目錄參數★:第二個參數本來就是子程序的工作目錄(選擇點掃描傳的就是暫存資料夾)。擋訊號那一段在 _lint_spawn_mask。
++    cap_files=False:不設寫檔大小上限(建置會寫出比檢查報告大的檔;呼叫端自己看輸出檔多大)。
+     dn_tmp:呼叫端用 _dotnet_child_tmp 開的暫存資料夾(命令叫 dotnet 時;兩種開法都套 _dotnet_env_apply),刪由呼叫端在等完之後刪;不給時環境不變。"""
+     import errno
+     import subprocess
+     if argv is not None:
+         exe, why = _lint_wt_resolve_tool(argv[0], repo_root)
+         if exe is None:
+             if fail_info is not None:
+                 fail_info["unresolved"] = why
+             return None
+         argv = [exe, *argv[1:]]
+@@ -59617,21 +59633,21 @@ def _lint_spawn(injected_cmd, repo_root, fail_info=None, out_path=None, argv=Non
+         if argv is not None:
+             env = _dotnet_env_apply(_choice_shard_scrub_env(), dn_tmp)
+             if env_edit is not None:
+                 env.update(env_edit[0])
+                 for _name in env_edit[1]:
+                     env.pop(_name, None)
+             if err_path is not None:
+                 efh = open(err_path, "wb")
+             proc = subprocess.Popen(argv, shell=False, cwd=repo_root, start_new_session=True, env=env,
+                                     stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.DEVNULL if efh is None else efh,
+-                                    preexec_fn=_lint_spawn_preexec(sigs, _lint_wt_fsize_cap()))
++                                    preexec_fn=_lint_spawn_preexec(sigs, _lint_wt_fsize_cap(cap_files)))
+         else:
+             # stdout/stderr → DEVNULL:linter 的 console 輸出(dotnet 警告走 stdout、detekt 走 stderr)
+             # 不可洩漏到 lumos 的 stdout,否則污染 --json 輸出(SARIF 走檔案、console 輸出非契約)。
+             proc = subprocess.Popen(injected_cmd, shell=True, cwd=repo_root, start_new_session=True, env=_dotnet_env_apply(_choice_shard_scrub_env(), dn_tmp),
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                     preexec_fn=_lint_spawn_preexec(sigs))   # 兩種開法都不繼承 choice-kill 子程序的協調變數
+         _lint_wt_register(proc)
+         return proc
+     except OSError as e:
+         if e.errno == errno.E2BIG:
+@@ -60610,42 +60626,43 @@ def _lint_waivers_parse(raw):
+     items = data.get("waivers") if isinstance(data, dict) else None
+     if not isinstance(items, list):
+         return ({}, "放行檔格式不對(要有 waivers 清單):" + _LINT_NEW_WAIVERS_REL)
+     out = {}
+     for it in items:
+         if isinstance(it, dict) and isinstance(it.get("key"), str):
+             out[it["key"]] = it
+     return (out, None)
+ 
+ 
+-def _lint_waivers_add(repo_root, key, rule, file_rel, reason, who, origin="human", extra=None):
++def _lint_waivers_add(repo_root, key, rule, file_rel, reason, who, origin="human", extra=None, rewrite=False):
+     """加一筆放行 → (True, None) 或 (False, 原因);同一個指紋已放行過算失敗。extra:這一筆另記的欄位(選擇點的 tool_mark)。寫法見 _lint_waivers_add_many。"""
+-    added, err = _lint_waivers_add_many(repo_root, [{**(extra or {}), "key": key, "rule": rule, "file": file_rel, "reason": reason}], who, origin)
++    added, err = _lint_waivers_add_many(repo_root, [{**(extra or {}), "key": key, "rule": rule, "file": file_rel, "reason": reason}], who, origin, rewrite)
+     if err:
+         return (False, err)
+     return (True, None) if added else (False, "這個指紋已經放行過了(" + key + ")")
+ 
+ 
+-def _lint_waivers_add_many(repo_root, items, who, origin):
+-    """一次加多筆放行(items 每筆帶 key、rule、file、reason 與選用欄位)→ (這次加進去的鍵集合, None) 或 (None, 原因);放行過的跳過。
++def _lint_waivers_add_many(repo_root, items, who, origin, rewrite=False):
++    """一次加多筆放行(items 每筆帶 key、rule、file、reason 與選用欄位)→ (這次加進去的鍵集合, None) 或 (None, 原因);放行過的跳過;
++    rewrite=True 時放行過的整筆換掉(看過的標記跟著清掉:看過的是舊理由)。
+     ★讀-改-寫要上鎖★:只做原子換名不夠——兩個工作階段同時放行不同指紋,
+     後寫的會整份蓋掉先寫的,一條放行就這樣靜默消失(既有 _write_lf 的說明也講了讀改寫要呼叫端上鎖)。"""
+     import json
+     p = _lint_waivers_path(repo_root)
+     with _vault_write_lock(p):
+         cur, err = _lint_waivers_load(repo_root)
+         if err:
+             return (None, err)
+-        new = {it["key"]: dict(it, by=who, ts=_e2e_now(), origin=origin, acked=origin == "human") for it in items if it["key"] not in cur}
++        new = {it["key"]: dict(it, by=who, ts=_e2e_now(), origin=origin, acked=origin == "human") for it in items if rewrite or it["key"] not in cur}
+         if new:
+             p.parent.mkdir(parents=True, exist_ok=True)
+-            _write_lf(p, json.dumps({"waivers": [*cur.values(), *new.values()]}, ensure_ascii=False, indent=2) + "\n")
++            _write_lf(p, json.dumps({"waivers": [*{**cur, **new}.values()]}, ensure_ascii=False, indent=2) + "\n")
+     return (set(new), None)
+ 
+ 
+ def _lint_new_clean_stale(repo_root):
+     """開跑前清掉同前綴、超過一天的殘骸。★強殺(機器休眠判死)時收尾不會執行★,
+     殘骸會留在專案底下那個被忽略的目錄裡;每次名字不同所以不會污染下一次比對,但要有人掃。"""
+     import shutil
+     import stat as _stat
+     import tempfile
+     import time as _time
+@@ -72263,25 +72280,25 @@ def _ss_cfg_at(repo_root, sha, key=_SS_CFG_KEY, name="秘密掃描"):
+     """某一筆提交那一版的設定 → 同 _ss_cfg_parse。只讀 git 物件(_residual_blob_at:分得出「那一版沒有這支檔」與「git 讀不出」;
+     不看磁碟——被推的那一筆剛好是目前簽出的版本時,工作目錄裡沒提交的設定檔不可以算數)。"""
+     st, raw = _residual_blob_at(repo_root, sha, _SS_CFG_REL, timeout=20)
+     if st == "missing":
+         return "off", None, None, None
+     if st != "ok":
+         return None, None, "讀不到(git 讀不出那一版的這支檔)", None
+     return _ss_cfg_parse(raw, key, name)
+ 
+ 
+-def _ss_settings(repo_root, tip, base, mainlines, ml_err, key=_SS_CFG_KEY, name="秘密掃描"):
++def _ss_settings(repo_root, tip, base, mainlines, ml_err, key=_SS_CFG_KEY, name="秘密掃描", budget=None):
+     """三版設定取最嚴 → {"mode": 這次照哪個值判, "pushed_bad": 被推那一版讀不懂的原因或 None, "notes": 要印的提醒行,
+     "relax": (改之前, 改之後) 或 None, "by_main": 只有主線那一版比較嚴, "budget": 時間上限秒數}。
+     tip:被推那一筆提交(None=被推的不是提交,沒有這一版);base:基準那一筆提交(None=全零或本機找不到,沒有這一版);
+-    mainlines:_push_mainlines 回的候選;key、name:哪一段設定、訊息裡叫它什麼(證據大小上限也用這支);ml_err:找主線候選時 git 失敗的說明(第三版算讀不懂)。
++    mainlines:_push_mainlines 回的候選;key、name:哪一段設定、訊息裡叫它什麼(證據大小上限、資料庫升級守衛也用這支);budget:沒寫 budget_sec 時的上限(不給是秘密掃描的預設);ml_err:找主線候選時 git 失敗的說明(第三版算讀不懂)。
+     讀不懂的規則:被推那一版讀不懂 → 其餘讀得懂的有開就照最嚴的判,都沒開由呼叫端判沒掃(pushed_bad);基準或主線那一版讀不懂 → 略過那一版、
+     印一行提醒,不當成擋下的理由(那兩版是遠端上已經在的東西,推的人這一推改不到)。"""
+     rank = _LINT_NEW_MODE_RANK
+     notes, others = [], []
+     pushed = _ss_cfg_at(repo_root, tip, key, name) if tip else None
+     based = _ss_cfg_at(repo_root, base, key, name) if base else None
+     if pushed is not None and pushed[3]:
+         notes.append(pushed[3])               # 只提醒被推那一版:推的人改得到的只有它
+     if based is not None:
+         if based[2]:
+@@ -72303,21 +72320,21 @@ def _ss_settings(repo_root, tip, base, mainlines, ml_err, key=_SS_CFG_KEY, name=
+     own = list(others) + ([pushed[0]] if pushed is not None and not pushed[2] else [])
+     readable = own + main_modes
+     mode = max(readable, key=lambda v: rank[v]) if readable else "off"
+     pushed_bad = pushed[2] if pushed is not None and pushed[2] else None
+     if pushed_bad and mode != "off":
+         notes.append(f"提醒:被推那一版的 {_SS_CFG_REL} 讀不懂({pushed_bad}),這次照其餘各版裡最嚴的設定({mode})判")
+     relax = None
+     if pushed is not None and not pushed[2] and based is not None and not based[2] and rank[based[0]] > rank[pushed[0]]:
+         relax = (based[0], pushed[0])
+     by_main = mode != "off" and all(rank[v] < rank[mode] for v in own)
+-    budget = pushed[1] if pushed is not None and not pushed[2] and pushed[1] else _SS_BUDGET_DEFAULT
++    budget = pushed[1] if pushed is not None and not pushed[2] and pushed[1] else budget or _SS_BUDGET_DEFAULT
+     return {"mode": mode, "pushed_bad": pushed_bad, "notes": notes, "relax": relax, "by_main": by_main, "budget": budget}
+ 
+ 
+ def _ss_url_norm(url):
+     """遠端網址 → (種類, 化完的樣子)。化法寫死(計劃〈什麼時候不信遠端追蹤分支〉):有「協定://」而且不是 file → 遠端網址;沒有協定、
+     第一個冒號前面沒有斜線而且不只一個字 → 「主機:路徑」寫法;其餘是本機路徑。遠端的兩種:去掉協定與帳號密碼、主機名轉小寫、連接埠留著、
+     路徑去掉開頭的斜線與結尾的斜線、.git、斜線,路徑不轉小寫;本機路徑只去掉結尾的斜線、其餘照字面。化完的樣子不含帳號密碼(會印出來)。"""
+     u = str(url).strip()
+     m = re.match(r"^([A-Za-z][A-Za-z0-9+.\-]*)://(.*)$", u, flags=re.S)
+     host = path = None
+@@ -73174,31 +73191,29 @@ def _ss_say_hits(groups, push):
+         tail = f"指紋 {g['key']}" if g["key"] else f"(算不出指紋:{g['no_key']};不能逐筆放行,出路是改寫掉或這一次整道略過)"
+         _ss_say(f"  - {_out_clean(g['file'], 300)} {where} [{_out_clean(g['rule'], 80)}] 提交 {commits} {tail}")
+         if g["key"]:
+             _ss_say("      " + _lint_waive_cmd({"key": g["key"], "rule": g["rule"], "file": g["file"]}))
+     if len(groups) > _SS_LIST_MAX:
+         _ss_say(f"  另有 {len(groups) - _SS_LIST_MAX} 筆沒列出;處理完上面這幾筆再推一次(或手動跑一次 lumos secret-scan)看剩下的。")
+     _ss_say("指紋是那幾行內容的雜湊,不要貼到公開的地方;放行檔會提交進版控,秘密要先撤銷或換掉再放行,不要拿放行當處理。"
+             + (_SS_STALE_NOTE if push else ""))
+ 
+ 
+-def _ss_ai_note(repo_root):
+-    """放行檔裡有 AI 放、還沒人看過的 secret: 條目 → 一行提醒並列出指紋(最多 _SS_AI_SHOW 個);逐筆 --ack,--ack --all 不含這一類。"""
++def _waive_ai_note(repo_root, prefix):
++    """放行檔裡有 AI 放、還沒人看過的某一類條目(_waive_one_by_one 裡的一類)→ 一行提醒並列出指紋(最多 _SS_AI_SHOW 個);逐筆 --ack,--ack --all 不含。"""
+     cur, err = _lint_waivers_load(repo_root)
+-    if err:
+-        return None
+-    keys = [k for k, it in _lint_waivers_split(cur)[3].items() if _lint_waiver_ai_unacked(it)]
++    keys = [] if err else [k for k, it in cur.items() if k.startswith(prefix) and _lint_waiver_ai_unacked(it)]
+     if not keys:
+         return None
++    name = next(x[1] for x in _waive_one_by_one() if x[0] == prefix)
+     shown = "、".join(_out_clean(k, 80) for k in keys[:_SS_AI_SHOW]) + (f" 等 {len(keys)} 個" if len(keys) > _SS_AI_SHOW else "")
+-    return (f"提醒:有 {_lint_waivers_ai_pending(repo_root, secret=True)} 筆秘密掃描的放行是 AI 放的、還沒人看過;"
+-            f"逐筆看過再標:lumos lint-waive <指紋> --ack({shown})")
++    return f"提醒:有 {len(keys)} 筆{name}的放行是 AI 放的、還沒人看過;逐筆看過再標:lumos lint-waive <指紋> --ack({shown})"
+ 
+ 
+ def _ss_record(repo_root, kind, note, tip=None, hard=False, extra=None):
+     """記一筆治理帳(_gate_event_or_warn 的契約就是不改變呼叫端的判定,不另包一層;代碼審 r1 a3)。進本機帳的兩種(skipped、passed)
+     不走這一支——它們的寫入點要寫成字面。--json 模式不記(_SS_QUIET;那時也不印)。回 _gate_event_or_warn 的結果。"""
+     if _SS_QUIET:
+         return None
+     return _gate_event_or_warn(repo_root, _SS_GATE_NAME, kind, note, hard=hard, head_sha=tip, extra=extra)
+ 
+ 
+@@ -73244,51 +73259,64 @@ def _ss_not_scanned(repo_root, ctx, e):
+ 
+ def _ss_unchecked(repo_root, e):
+     """印「沒檢查」並記進本機帳 → 離開碼 3(掛鉤對映成沒檢查、放行)。"""
+     _ss_say(f"秘密掃描:沒檢查——{e.why}。這次沒有掃秘密,不擋。")
+     if e.install:
+         _ss_say(_SS_INSTALL_NOTE)
+     _ss_record_unchecked(repo_root, _out_clean(e.why, 200))
+     return 3
+ 
+ 
++def _push_gate_args(cmd, repo, diff_range, push_remote, pushed_ref, push_state):
++    """推送前逐 ref 的檢查指令(秘密掃描、介面契約、資料庫升級)共用的參數檢查 → ((起點, 終點), repo 根);用法錯就印一行、回 None。"""
++    rng = _lens_range_ok(diff_range)
++    if (push_remote is None) != (pushed_ref is None):
++        print("擋下:--push-remote 與 --pushed-ref 要一起給(掛鉤會兩個都帶;手動跑兩個都不給)", file=sys.stderr)
++    elif rng is None:
++        print("擋下:--diff 要給 <起點>..<終點>——恰好兩個點、兩端都要有", file=sys.stderr)
++    elif push_state is not None and push_remote is None:
++        print("擋下:--push-state 只給推送前模式用(要跟 --push-remote、--pushed-ref 一起給)", file=sys.stderr)
++    else:
++        repo_root = _anchor_repo_root(repo)
++        if repo_root is not None:
++            return rng, repo_root
++        print(f"✗ {cmd}: 從目前目錄往上找不到 git repo——帶 --repo <根> 指定,或到 repo 內執行", file=sys.stderr)
++    return None
++
++
++def _push_remote_known(repo_root, push_remote):
++    """推送的遠端名;沒給、或不是這個 repo 登記過的遠端(直接推網址)→ None。"""
++    names = _lens_git(repo_root, "remote") if push_remote is not None else None
++    return push_remote if names is not None and names.returncode == 0 and push_remote in names.stdout.splitlines() else None
++
++
+ def cmd_secret_scan(repo=None, diff_range=None, push_remote=None, pushed_ref=None, push_state=None, as_json=False, even_if_off=False):
+     """lumos secret-scan --diff A..B [--push-remote R --pushed-ref REF [--push-state 檔]](Projects/秘密掃描與套件弱點接進推送前_計劃)。
+     兩種模式:給了 --push-remote 是推送前模式(掛鉤用;A 是遠端舊值、只當設定的基準,不驗它存不存在),沒給是手動模式(只掃 B 走得到而 A 走不到的)。
+     離開碼:0 乾淨、沒有要掃的、關掉、只提醒模式、專案沒開;1 擋(命中或沒掃);3 沒檢查;2 用法錯;被訊號中止是 128 加訊號編號。
+     ★判定的順序是設計的一部分★:先知道閘有沒有開、有沒有被略過,才做任何會擋人的事(參數形狀 → 讀設定 → 環境變數 → 解提交 → 設定讀不懂 →
+     算範圍 → 時間用完 → 找工具與版本 → 叫工具 → 判讀)。lumos 自己丟例外時照同一個原則:設了略過就照略過;還不知道閘有沒有開 → 沒檢查、不擋;
+     已經算出閘開著 → 沒掃。不走「出錯就放行並記一筆」那種包法。
+     as_json(--json,Projects/證據包產生與派工注入_計劃 範圍 6):判定流程照舊,只換出口——標準輸出印一行 {"status", "hits", "waived_hits", "unseen"}、
+     離開碼 0,任何路徑都不寫治理帳與狀態檔、不印人讀的句子(_SS_QUIET);用法錯照舊印一行說明、回 2、不印物件。
+     status:scanned/nothing/off/skipped-env/not-installed/too-old/timeout/error。hits:還沒放行的命中,waived_hits:放行檔蓋掉的命中,
+     兩者每筆都只有 rule、file、line、commit(前 8 碼)、fingerprint,同一指紋一筆、秘密原文不帶。unseen:工具看不到或沒擋的範圍(只有筆數)——
+     utf16 是 UTF-16 編碼的檔、nul 是含 NUL 位元組的檔(二進位或沒帶記號的 UTF-16)、unread 是太大或讀不到沒看內容的檔、
+     merges 是沒掃的合併提交、waived 是已放行的命中(等於 waived_hits 的筆數);沒有 scanned、nothing 以外的狀態各欄 0。
+     even_if_off(--even-if-off,只給手動模式):專案沒開也當成擋人模式掃,送沒推送的改動出去之前用(Projects/雲端試跑_計劃 範圍 6)。"""
+-    if (push_remote is None) != (pushed_ref is None):
+-        print("擋下:--push-remote 與 --pushed-ref 要一起給(掛鉤會兩個都帶;手動跑兩個都不給)", file=sys.stderr)
+-        return 2
+-    rng = _lens_range_ok(diff_range)
+-    if rng is None:
+-        print("擋下:--diff 要給 <起點>..<終點>——恰好兩個點、兩端都要有", file=sys.stderr)
+-        return 2
+-    if push_state is not None and push_remote is None:
+-        print("擋下:--push-state 只給推送前模式用(要跟 --push-remote、--pushed-ref 一起給)", file=sys.stderr)
+-        return 2
+     if even_if_off and push_remote is not None:
+         print("擋下:--even-if-off 只給手動模式用;推送前要不要掃由專案設定決定", file=sys.stderr)
+         return 2
+-    repo_root = _anchor_repo_root(repo)
+-    if repo_root is None:
+-        print("✗ secret-scan: 從目前目錄往上找不到 git repo——帶 --repo <根> 指定,或到 repo 內執行", file=sys.stderr)
++    got = _push_gate_args("secret-scan", repo, diff_range, push_remote, pushed_ref, push_state)
++    if got is None:
+         return 2
++    rng, repo_root = got
+     if as_json:
+         return _ss_json_run(repo_root, rng, push_remote, pushed_ref, push_state, even_if_off)
+     return _ss_guarded(repo_root, rng, push_remote, pushed_ref, push_state, {"mode": None, "even_if_off": even_if_off})
+ 
+ 
+ def _ss_guarded(repo_root, rng, push_remote, pushed_ref, push_state, ctx):
+     """_ss_main 加最外層的例外分類(一般模式與 --json 共用;--json 從 ctx["status"] 讀結果)。"""
+     try:
+         return _ss_main(repo_root, rng, push_remote, pushed_ref, push_state, ctx)
+     except Exception as e:           # 最外層:照「判定的順序」末條分三種,不讓例外變成放行、也不讓沒開的專案被新功能的錯卡住
+@@ -73346,23 +73374,21 @@ def _ss_main(repo_root, rng, push_remote, pushed_ref, push_state, ctx):
+     # 第 1 步(續):手動模式的起點或終點解不出提交才是用法錯;推送前模式不驗遠端舊值、這一步也不看被推的那一筆是不是提交
+     tip = _lens_full_sha(repo_root, b)
+     if push:
+         base = None if _ZERO_SHA_RE.fullmatch(a) else _lens_full_sha(repo_root, a)
+     else:
+         base = _EMPTY_TREE_SHA if a == _EMPTY_TREE_SHA else _lens_full_sha(repo_root, a)   # 空樹=掃整段歷史(雲端檢查第一次推送沒有上一版)
+         if tip is None or base is None:
+             print(f"擋下:範圍 {_out_clean(a, 80)}..{_out_clean(b, 80)} 的{'終點' if tip is None else '起點'}在本機解不出提交——範圍寫錯了?", file=sys.stderr)
+             return 2
+     # 第 2 步:讀設定(三版取最嚴)
+-    names = _lens_git(repo_root, "remote") if push else None
+-    known = push and names is not None and names.returncode == 0 and push_remote in names.stdout.splitlines()
+-    mainlines, ml_err = _push_mainlines(repo_root, push_remote if known else None, pushed_ref if push else None)
++    mainlines, ml_err = _push_mainlines(repo_root, _push_remote_known(repo_root, push_remote), pushed_ref)
+     cfg = _ss_settings(repo_root, tip, base, mainlines, ml_err)
+     if cfg["mode"] == "off" and ctx.get("even_if_off"):
+         cfg["mode"] = "block"
+     mode = cfg["mode"] if cfg["mode"] != "off" else ("block" if cfg["pushed_bad"] else "off")
+     ctx.update(mode=None if mode == "off" else mode, tip=tip, budget=cfg["budget"])
+     if mode == "off":
+         for ln in cfg["notes"]:
+             _ss_say(ln)
+         if not push:
+             _ss_say(f"這個專案沒開秘密掃描({_SS_CFG_REL} 的 {_SS_CFG_KEY}.gate),這次沒掃")
+@@ -73370,21 +73396,21 @@ def _ss_main(repo_root, rng, push_remote, pushed_ref, push_state, ctx):
+         ctx["status"] = "off"
+         return 0
+     # 第 3 步:環境變數略過
+     if os.environ.get(_SS_SKIP_ENV) == "1":
+         return _ss_say_skip_env(repo_root, ctx=ctx)
+     notes = list(cfg["notes"])
+     if cfg["relax"]:
+         notes.append(f"這次推送把秘密掃描從 {cfg['relax'][0]} 改成 {cfg['relax'][1]},照改之前的判;放寬要等改動上了遠端主線才算數。")
+         if push:
+             _ss_record(repo_root, "relax-deferred", f"{cfg['relax'][0]} → {cfg['relax'][1]},照改之前的判", tip=tip)
+-    ai = _ss_ai_note(repo_root)
++    ai = _waive_ai_note(repo_root, _SS_WAIVE_PREFIX)
+     if ai:
+         notes.append(ai)
+     ctx.update(notes=notes, by_main=(f"這條分支自己的設定沒開(或比較鬆),這次照遠端主線的設定({mode})判。" if cfg["by_main"] else ""))
+     state = _ss_state_load(push_state) if push else None
+     try:
+         # 第 4、5 步:被推的那一筆要是提交;被推那一版的設定讀不懂而別版都沒開 → 沒掃
+         if tip is None:
+             raise _SsNotScanned(_ss_bad_tip_why(repo_root, b))
+         if cfg["mode"] == "off":
+             raise _SsNotScanned(f"被推那一版的 {_SS_CFG_REL} 讀不懂({cfg['pushed_bad']}),而其餘各版都沒開或沒有別的版;"
+@@ -73728,33 +73754,20 @@ def _cd_settings(repo_root, tip, old, mainlines, ml_err):
+     relax = None
+     if pushed is not None and not pushed[3] and olded is not None and not olded[3] and rank[olded[0]] > rank[pushed[0]]:
+         relax = (olded[0], pushed[0])
+     by_main = mode != "off" and all(rank[v] < rank[mode] for v in own)
+     budget = pushed[2] if pushed is not None and not pushed[3] and pushed[2] else _CD_BUDGET_DEFAULT
+     return {"mode": mode, "pushed_bad": pushed_bad, "notes": notes, "relax": relax, "by_main": by_main, "budget": budget,
+             "own": list(pushed[1]) if pushed is not None and not pushed[3] else [], "others": list(dict.fromkeys(other_specs)),
+             "bad_shas": bad_shas}
+ 
+ 
+-def _cd_ai_note(repo_root):
+-    """放行檔裡有 AI 放、還沒人看過的 contract: 條目 → 一行提醒並列出指紋(最多 _SS_AI_SHOW 個);逐筆 --ack,--ack --all 不含這一類。"""
+-    cur, err = _lint_waivers_load(repo_root)
+-    if err:
+-        return None
+-    keys = [k for k, it in _lint_waivers_split(cur)[4].items() if _lint_waiver_ai_unacked(it)]
+-    if not keys:
+-        return None
+-    shown = "、".join(_out_clean(k, 80) for k in keys[:_SS_AI_SHOW]) + (f" 等 {len(keys)} 個" if len(keys) > _SS_AI_SHOW else "")
+-    return (f"提醒:有 {_lint_waivers_ai_pending(repo_root, contract=True)} 筆介面契約的放行是 AI 放的、還沒人看過;"
+-            f"逐筆看過再標:lumos lint-waive <指紋> --ack({shown})")
+-
+-
+ def _cd_tool_version(exe, tmp, env_edit):
+     """問 oasdiff 版本(oasdiff --version,上限 _SS_VERSION_TIMEOUT 秒、逾時再問一次;工作目錄一定是暫存的 cwd/)→ 版本字串。
+     兩次都逾時、讀不出、低於 1.43.0 → raise _SsUnchecked(這台機器的狀態,不擋)。讀法同 _ss_tool_version:第一個 \\d+(\\.\\d+)+ 交 _semver_parse。"""
+     rc, out_path = None, None
+     for _try in range(2):
+         rc, out_path, _err = _ss_spawn_wait([exe, "--version"], tmp, "version", _SS_VERSION_TIMEOUT, env_edit, cwd=os.path.join(tmp, "cwd"))
+         if rc is not None:
+             break
+     if rc is None:
+         raise _SsUnchecked(f"問 oasdiff 版本逾時(連兩次超過 {_SS_VERSION_TIMEOUT} 秒)")
+@@ -73854,27 +73867,36 @@ def _es_measure(repo_root, tip, known, start):
+             out.append(f"證據以外的檔合計 {_es_mb(rest)},上限 {_es_mb(mod.TREE_MAX)},這次之前是 {_es_mb(before)}。每個工作區都會帶著它。")
+     return out
+ 
+ 
+ _ES_HOWTO = """怎麼變小(不要用刪證據來過關):
+   1. 記過帳的舊輪快照:lumos loop evidence-xz <迴圈> 壓成 .xz。
+   2. 那支不收的(最新一輪、席報告、還沒記帳的):記帳之前重新凍結,排除不該進材料的內容;原始輸出先壓成 .xz 再放進來。
+   3. 還沒推的提交要併成一個:先加再壓的話,沒壓的那份還留在歷史裡,照樣算。"""
+ 
+ 
++def _push_is_trunk(root, tip, pushed_ref):
++    """這次推的是不是主線那條分支。"""
++    return pushed_ref in {f"refs/heads/{n}" for n in _note_reread_mainline_names(root, tip)}
++
++
++def _push_whole_branch_start(root, a, tip, remote, pushed_ref, trunk):
++    """整條分支都要算的檢查用的起點(證據大小上限、資料庫升級守衛)→ 同 _push_range_start。
++    推的不是主線:要的是分岔點,遠端舊值不算數(拆成小批推也繞不過,雲端看的也是整條分支);推主線才用遠端舊值 a。"""
++    if trunk and a != _EMPTY_TREE_SHA and not _ZERO_SHA_RE.fullmatch(a) and _lens_full_sha(root, a) is None:
++        return _PUSH_START_UNKNOWN, f"遠端這條主線原本的版本 {_out_clean(a, 12)} 在本機找不到,不知道這次多帶了什麼;先 git fetch 再試"
++    return _push_range_start(root, a if trunk else "0" * 40, tip, remote, pushed_ref)
++
++
+ def _es_judge(root, a, tip, remote, pushed_ref, mainlines):
+-    """(判不出的原因, 超過的說明行);兩個都空=沒超過。
+-    推的不是主線:要的是整條分支的分岔點,遠端舊值不算數(拆成小批推也繞不過,雲端看的也是整條分支)。"""
+-    trunk = pushed_ref in {f"refs/heads/{n}" for n in _note_reread_mainline_names(root, tip)}
+-    if trunk and not _ZERO_SHA_RE.fullmatch(a) and _lens_full_sha(root, a) is None:
+-        return f"遠端這條主線原本的版本 {_out_clean(a, 12)} 在本機找不到,不知道這次多帶了什麼;先 git fetch 再試", []
+-    start, said = _push_range_start(root, a if trunk else "0" * 40, tip, remote, pushed_ref)
++    """(判不出的原因, 超過的說明行);兩個都空=沒超過。起點見 _push_whole_branch_start。"""
++    start, said = _push_whole_branch_start(root, a, tip, remote, pushed_ref, _push_is_trunk(root, tip, pushed_ref))
+     if start == _PUSH_START_UNKNOWN:
+         return said, []
+     if start is None:
+         return "", []
+     if start == _EMPTY_TREE_SHA:
+         print(f"{_ES_NAME}:{_out_clean(said, 300)}", file=sys.stderr)
+     known = [x for x in dict.fromkeys((start, *(s_ for _n, s_ in mainlines))) if x != _EMPTY_TREE_SHA]
+     try:
+         return "", _es_measure(root, tip, known, start)
+     except ValueError as e:              # 模組跟主程式配不起來:下一行要用到模組,所以分兩段接
+@@ -73902,22 +73924,21 @@ def cmd_evidence_check(repo, diff_range, push_remote, pushed_ref):
+     rng = _lens_range_ok(diff_range)
+     if rng is None:
+         print("擋下:--diff 要給 <起點>..<終點>——恰好兩個點、兩端都要有", file=sys.stderr)
+         return 2
+     root = _anchor_repo_root(repo)
+     if root is None:
+         return 2
+     a, b = rng
+     tip = _lens_full_sha(root, b)
+     old = None if _ZERO_SHA_RE.fullmatch(a) else _lens_full_sha(root, a)
+-    names = _lens_git(root, "remote")
+-    remote = push_remote if names is not None and names.returncode == 0 and push_remote in names.stdout.splitlines() else None
++    remote = _push_remote_known(root, push_remote)
+     mainlines, ml_err = _push_mainlines(root, remote, pushed_ref)
+     cfg, mode = _es_settings(root, tip, old, mainlines, ml_err)
+     if mode == "off":
+         return 0
+     if tip is None:
+         why, found = f"被推的 {_out_clean(b, 80)} 不是提交,或 git 讀不出來", []
+     elif cfg["mode"] == "off":
+         why, found = f"被推那一版的 {_SS_CFG_REL} 讀不懂({cfg['pushed_bad']}),修好再推", []
+     else:
+         why, found = _es_judge(root, a, tip, remote, pushed_ref, mainlines)
+@@ -74040,34 +74061,24 @@ def _cd_not_compared(repo_root, ctx, why, slow=False, record=True):
+                    extra={"breaking": 0, "warnings": 0, "documents": ctx.get("documents", 0), "compared": 0,
+                           "not_compared": ctx.get("documents", 0), "undecided": None})
+     return 1 if mode == "block" else 0
+ 
+ 
+ def cmd_contract_diff(repo=None, diff_range=None, push_remote=None, pushed_ref=None, push_state=None):
+     """lumos contract-diff --diff A..B [--push-remote R --pushed-ref REF [--push-state 檔]](Projects/CSharp介面契約差異閘_計劃)。
+     推送前模式:A 是遠端舊值(只當設定的一版、主線那條路的基準),比被推那一筆跟主線的分岔點;手動模式:比 A 與 B 兩版。
+     離開碼:0 乾淨、沒開、關掉、只提醒、已在主線上、沒有基準、沒有要比的;1 擋(有破壞或沒比到);3 沒檢查;2 用法錯;被訊號中止 128 加訊號編號。
+     ★判定順序是設計的一部分★(計劃範圍 1 ①到⑪):先知道閘有沒有開、有沒有被略過,才做任何會擋人的事。lumos 自己丟例外時照秘密掃描分三種。"""
+-    if (push_remote is None) != (pushed_ref is None):
+-        print("擋下:--push-remote 與 --pushed-ref 要一起給(掛鉤會兩個都帶;手動跑兩個都不給)", file=sys.stderr)
+-        return 2
+-    rng = _lens_range_ok(diff_range)
+-    if rng is None:
+-        print("擋下:--diff 要給 <起點>..<終點>——恰好兩個點、兩端都要有", file=sys.stderr)
+-        return 2
+-    if push_state is not None and push_remote is None:
+-        print("擋下:--push-state 只給推送前模式用(要跟 --push-remote、--pushed-ref 一起給)", file=sys.stderr)
+-        return 2
+-    repo_root = _anchor_repo_root(repo)
+-    if repo_root is None:
+-        print("✗ contract-diff: 從目前目錄往上找不到 git repo——帶 --repo <根> 指定,或到 repo 內執行", file=sys.stderr)
++    got = _push_gate_args("contract-diff", repo, diff_range, push_remote, pushed_ref, push_state)
++    if got is None:
+         return 2
++    rng, repo_root = got
+     ctx = {"mode": None}
+     try:
+         return _cd_main(repo_root, rng, push_remote, pushed_ref, push_state, ctx)
+     except Exception as e:           # 最外層:設了略過照略過;還不知道閘開沒開 → 沒檢查;已知開著 → 沒比到
+         name = type(e).__name__
+         if os.environ.get(_CD_SKIP_ENV) == "1":
+             return _cd_say_skip_env(repo_root, f"LUMOS_SKIP_CONTRACT_DIFF(內部錯誤 {name})")
+         if ctx["mode"] is None:
+             return _cd_unchecked(repo_root, _SsUnchecked(f"內部錯誤:{name}(還不知道這個專案有沒有開這道閘)"))
+         return _cd_not_compared(repo_root, ctx, f"lumos 內部錯誤({name})")
+@@ -74080,80 +74091,84 @@ def _cd_main(repo_root, rng, push_remote, pushed_ref, push_state, ctx):
+     # ②靜默解出被推那一筆與遠端舊值
+     tip = _lens_full_sha(repo_root, b)
+     if push:
+         old = None if _ZERO_SHA_RE.fullmatch(a) else _lens_full_sha(repo_root, a)
+     else:
+         old = _lens_full_sha(repo_root, a)
+         if tip is None or old is None:
+             print(f"擋下:範圍 {_out_clean(a, 80)}..{_out_clean(b, 80)} 的{'終點' if tip is None else '起點'}在本機解不出提交——範圍寫錯了?", file=sys.stderr)
+             return 2
+     # ③讀設定(三版取最嚴)
+-    names = _lens_git(repo_root, "remote") if push else None
+-    known = push and names is not None and names.returncode == 0 and push_remote in names.stdout.splitlines()
+-    remote = push_remote if known else None
+-    mainlines, ml_err = _push_mainlines(repo_root, remote, pushed_ref if push else None)
++    remote = _push_remote_known(repo_root, push_remote)
++    mainlines, ml_err = _push_mainlines(repo_root, remote, pushed_ref)
+     cfg = _cd_settings(repo_root, tip, old, mainlines, ml_err)
+     mode = cfg["mode"] if cfg["mode"] != "off" else ("block" if cfg["pushed_bad"] else "off")
+     ctx.update(mode=None if mode == "off" else mode, tip=tip, budget=cfg["budget"], push=push)
+     if mode == "off":
+         for ln in cfg["notes"]:
+             _ss_say(ln)
+         if not push:
+             _ss_say(f"這個專案沒開介面契約差異閘({_CD_CFG_REL} 的 {_CD_CFG_KEY}.gate),這次沒比")
+         ctx["mode"] = "off"
+         return 0
+     # ④環境變數略過
+     if os.environ.get(_CD_SKIP_ENV) == "1":
+         return _cd_say_skip_env(repo_root)
+     # ⑤放寬延後
+     notes = list(cfg["notes"])
+     if cfg["relax"]:
+         notes.append(f"這次推送把介面契約差異閘從 {cfg['relax'][0]} 改成 {cfg['relax'][1]},照改之前的判;放寬要等改動上了遠端主線才算數。")
+         if push:
+             _cd_record(repo_root, "relax-deferred", f"{cfg['relax'][0]} → {cfg['relax'][1]},照改之前的判", tip=tip)
+-    ai = _cd_ai_note(repo_root)
++    ai = _waive_ai_note(repo_root, _CD_WAIVE_PREFIX)
+     if ai:
+         notes.append(ai)
+     ctx.update(notes=notes, by_main=(f"這條分支自己的設定沒開(或比較鬆),這次照遠端主線的設定({mode})判。" if cfg["by_main"] else ""))
+     state = _ss_state_load(push_state) if push else None
+     try:
+         rc = _cd_run(repo_root, ctx, cfg, tip, a, old, push, remote, pushed_ref, state)
+     except _SsUnchecked as e:
+         _ss_state_save(push_state, state, _ss_spent(ctx))
+         return _cd_unchecked(repo_root, e, notes)
+     except _SsNotScanned as e:
+         _ss_state_save(push_state, state, _ss_spent(ctx), timed_out=e.timed_out)
+         return _cd_not_compared(repo_root, ctx, e.why, slow=e.slow, record=e.record)
+     except Exception:
+         _ss_state_save(push_state, state, _ss_spent(ctx))
+         raise
+     _ss_state_save(push_state, state, _ss_spent(ctx), timed_out=bool(ctx.get("timed_out")))
+     return rc
+ 
+ 
++def _push_shallow_why(repo_root):
++    """找不到分岔點時先看是不是淺層 clone → 判不出的原因;不是淺層回空字串(介面契約、資料庫升級共用)。"""
++    sh = _lens_git(repo_root, "rev-parse", "--is-shallow-repository")
++    if sh is None or sh.returncode != 0:
++        return "判不出版本庫是不是淺層(git 失敗或逾時),算不出基準"
++    return "淺層 clone 算不出跟主線的分岔點;先 git fetch --unshallow,或這一次整道略過" if sh.stdout.strip() == "true" else ""
++
++
+ def _cd_base(repo_root, tip, a, push, remote, pushed_ref):
+     """⑦算基準 → ("base", sha) / ("pass", why 代號, 說明)。沒比到 raise _SsNotScanned(計劃範圍 3〈舊版取法〉a到d)。"""
+     if not push:
+         return "base", _lens_full_sha(repo_root, a)
+     start, why = _push_range_start(repo_root, "0" * 40, tip, remote, pushed_ref)
+     if start is None:
+         return "pass", "on-mainline", f"已在主線上({_out_clean(why, 200)})"
+     if start == _PUSH_START_UNKNOWN:
+         raise _SsNotScanned(f"算基準時 git 失敗或逾時({_out_clean(why, 200)})")
+     if start != _EMPTY_TREE_SHA:
+         return "base", start
+     if _ZERO_SHA_RE.fullmatch(a):
+-        sh = _lens_git(repo_root, "rev-parse", "--is-shallow-repository")
+-        if sh is None or sh.returncode != 0:
+-            raise _SsNotScanned("判不出版本庫是不是淺層(git 失敗或逾時),算不出基準")
+-        if sh.stdout.strip() == "true":
+-            raise _SsNotScanned("淺層 clone 算不出跟主線的分岔點;先 git fetch --unshallow,或這一次整道略過")
++        bad = _push_shallow_why(repo_root)
++        if bad:
++            raise _SsNotScanned(bad)
+         return "pass", "no-base", "沒有基準(遠端沒有可比的主線、這條是新的 ref)"
+     sha, failed = _push_rev(repo_root, a)
+     if failed:
+         raise _SsNotScanned("查遠端舊值時 git 失敗或逾時,算不出基準")
+     if sha is None:
+         raise _SsNotScanned(f"遠端舊值 {_out_clean(a[:12], 20)} 在本機找不到,算不出基準;先 git fetch {_out_clean(remote or '<遠端>', 80)} 再推")
+     return "base", sha
+ 
+ 
+ def _cd_kind(items, path):
+@@ -74498,20 +74513,343 @@ def _cd_finish(repo_root, ctx, res, tip):
+ 
+ 
+ def _cd_say_warns(warns):
+     """WARN 筆印成提醒(最多 _SS_LIST_MAX 筆),不擋、不算指紋;INFO 不印。"""
+     for it in warns[:_SS_LIST_MAX]:
+         _ss_say("提醒:" + _cd_line(dict(it, tool_fp="")))
+     if len(warns) > _SS_LIST_MAX:
+         _ss_say(f"另有 {len(warns) - _SS_LIST_MAX} 筆提醒沒列出")
+ 
+ 
++# ── 資料庫升級守衛(Projects/資料庫升級守衛_計劃;家 Systems/ef-guard)──────────────────────
++
++_EFG_GATE_NAME = "ef-guard"                # 治理帳的閘名(登記在 _KNOWN_GATES);進本機帳的兩種在寫入點寫成字面
++_EFG_SKIP_ENV = "LUMOS_SKIP_EF_GUARD"      # 只認 1
++_EFG_CFG_KEY = "ef_guard"
++_EFG_NAME = "資料庫升級守衛"
++_EFG_WAIVE_PREFIX = "efmig:"               # 放行檔裡這道閘的指紋前綴(自成一類);後面的種類由 ef_guard.py 定
++_EFG_WT_PREFIX = "lumos-efguard-"          # 暫存工作樹的資料夾前綴(清殘骸照這個前綴收)
++_EFG_BUDGET_DEFAULT = 300                  # 一次推送裡叫 dotnet 的時間合計上限(秒);ef_guard.budget_sec 可調
++_EFG_SCREEN_MAX = 50_000_000               # dotnet 一次印在畫面上的位元組上限;超過就收掉、判不出
++_EFG_TAIL = 1_000_000                      # 畫面輸出只讀最後這麼多
++_EFG_LIST_MAX = 100                        # 擋下訊息最多列幾件(每一件都要處理,所以比別道多)
++_EFG_CODE_MAX = 20 * 1024 * 1024           # 單支原始檔超過就不讀、判不出
++_EF_GUARD_DIGEST = "9bc9a48426c10e43936917d3ef5800f16101bebe5e2ebe2c2e2c7e03e450e7c6"      # ef_guard.py 的內容指紋(_vendored_digest);改那支就要改這行
++_EF_READER_DIGEST = "8f7e7325aefcc4498fe3a24d9717112d56bfa1493a93507cda5e2961e3e9d075"      # templates/ef-guard-reader.cs.txt 的內容指紋;改那支就要改這行
++
++
++def _ef_guard_module():
++    return _sibling_module("ef_guard", _EF_GUARD_DIGEST)
++
++
++class _EfgHost:
++    """資料庫升級守衛的判定模組(ef_guard.py)要的外部動作:讀 git、開 dotnet、開暫存工作樹。做不到就丟模組的 Undecided。
++    版本給 None 是「沒有這一版」(全部當新的):沒有檔、沒有子模組。"""
++
++    def __init__(self, root, mod, budget, left):
++        self.root, self.budget, self.left = root, budget, left      # left:這個 ref 可以用的秒數(整次推送的上限扣掉前面用掉的)
++        self.Undecided = mod.Undecided
++        self.started, self.steps, self.trees = None, [], {}
++
++    def spent(self):
++        return time.monotonic() - self.started if self.started is not None else 0.0
++
++    def _tree(self, rev):
++        if rev is None:
++            return {}
++        if rev not in self.trees:
++            got = _ls_tree_items(self.root, rev)
++            if got is None:
++                raise self.Undecided("git 列不出那一版的檔案")
++            self.trees[rev] = {os.fsdecode(p): v for p, v in got.items()}
++        return self.trees[rev]
++
++    def files(self, rev):
++        return [p for p, (mode, _oid) in self._tree(rev).items() if mode in _CD_REG_MODES]
++
++    def submodules(self, rev):
++        return [p for p, (mode, _oid) in self._tree(rev).items() if mode == "160000"]
++
++    def changed(self, start, tip):
++        """兩版之間不一樣的路徑 → [(A、M 或 D, 路徑, 是不是子模組指標)]。改名是一刪一加。"""
++        a, b = self._tree(start), self._tree(tip)
++        return [("D" if p not in b else "M" if p in a else "A", p, "160000" in (a.get(p, "-")[0], b.get(p, "-")[0]))
++                for p in sorted({*a, *b}) if a.get(p) != b.get(p)]
++
++    def grep(self, rev, pattern):
++        """那一版裡內容對得上的 .cs → [路徑]。"""
++        r = _lens_git(self.root, "grep", "-l", "-z", "-a", "--no-textconv", "-E", "-e", pattern, rev, "--", ":(icase,top)*.cs", binary=True, timeout=60)
++        if r is None or r.returncode not in (0, 1):
++            raise self.Undecided("git 在那一版裡找升級檔時失敗或逾時")
++        return [os.fsdecode(x).split(":", 1)[1] for x in r.stdout.split(b"\0") if x]
++
++    def read(self, rev, paths):
++        """→ {路徑: 文字}。"""
++        got = _nodehome_cat_blobs_capped(self.root, [self._tree(rev)[p][1] for p in paths], _EFG_CODE_MAX)
++        if got is None or None in got:
++            raise self.Undecided("git 讀不出那一版的檔案內容" + (f"({paths[got.index(None)]})" if got else ""))
++        return {p: raw.decode("utf-8-sig", errors="replace") for p, raw in zip(paths, got)}
++
++    def run(self, step, argv, cwd):
++        """在截止時刻之前跑一次 dotnet → (離開碼, 標準輸出, 錯誤輸出)。結束後不論成敗都收整個程序群組(建置會留常駐的)。"""
++        tmp = _dotnet_child_tmp(argv)
++        out, err = os.path.join(tmp, "screen.out"), os.path.join(tmp, "screen.err")
++        began, info = self.spent(), {}
++        try:
++            proc = _lint_spawn(None, str(cwd), fail_info=info, out_path=out, argv=argv, err_path=err, dn_tmp=tmp, cap_files=False,
++                               env_edit=({}, _ledger_inherited(self.root)))
++            if proc is None:
++                raise self.Undecided(f"開不起 dotnet({info.get('unresolved') or '系統不讓開'})。要裝這個專案用的 .NET SDK")
++            rc, flooded = _lint_wait(proc, max(0.0, self.left - began), poll=lambda _p: max(os.path.getsize(out), os.path.getsize(err)) > _EFG_SCREEN_MAX)
++            _kill_proc_group(proc)
++            self.steps.append((step, self.spent() - began))
++            if flooded:
++                raise self.Undecided(f"{step}時畫面輸出超過 {_EFG_SCREEN_MAX // 1_000_000} MB,收掉了")
++            if rc is None:
++                raise self.Undecided(self.late_why(), late=True)
++            return rc, self._tail(out), self._tail(err)
++        finally:
++            _dotnet_child_tmp_drop(tmp)
++
++    @staticmethod
++    def _tail(path):
++        with open(path, "rb") as fh:
++            fh.seek(max(0, os.path.getsize(path) - _EFG_TAIL))
++            return fh.read().decode("utf-8", errors="replace")
++
++    def late_why(self):
++        used = "、".join(f"{step} {_ss_secs(sec)} 秒" for step, sec in self.steps)
++        return f"超過時間上限 {self.budget} 秒(一次推送合計)" + (f"。這次用在:{used}" if used else ",前面的 ref 已經用完")
++
++    def worktree(self, rev):
++        """取出那一版的暫存工作樹(with 區塊,給路徑)。被中止時也要收:登記進工作樹模式的借用格。"""
++        import contextlib
++
++        @contextlib.contextmanager
++        def cm():
++            _isolated_worktree_git_quiet(self.root, "prune")      # 上次被中止的,資料夾收了、登記還在
++            with _isolated_worktree(self.root, rev, _EFG_WT_PREFIX, sweep_repo=self.root) as wt:
++                if not wt.ok:
++                    raise self.Undecided(f"開不起暫存工作樹({wt.err})")
++                _LINT_WT_REG["borrowed_dirs"].add(wt.scratch)
++                try:
++                    yield wt.path
++                finally:
++                    _LINT_WT_REG["borrowed_dirs"].discard(wt.scratch)
++        return cm()
++
++
++def _efg_projects(repo_root, mod, rev, own):
++    """某一版設定的 ef_guard.projects → [Entry]。寫錯時:被推那一版丟 Undecided,別版當沒寫(推的人改不到)。"""
++    st, raw = _residual_blob_at(repo_root, rev, _SS_CFG_REL) if rev else ("missing", None)
++    try:
++        cfg = json.loads(raw.decode("utf-8-sig")) if st == "ok" and raw.strip() else {}
++        return mod.parse_projects(cfg.get(_EFG_CFG_KEY) if isinstance(cfg, dict) else None)
++    except ValueError as e:
++        if own:
++            raise mod.Undecided(f"被推那一版的 {_SS_CFG_REL}:{e}") from None
++        return []
++
++
++def _efg_waivers(repo_root, mod, tip):
++    """被推那一版的放行檔。"""
++    st, raw = _residual_blob_at(repo_root, tip, _LINT_NEW_WAIVERS_REL)
++    got, bad = _lint_waivers_parse(raw) if st == "ok" else ({}, "" if st == "missing" else "git 讀不出被推那一版的放行檔")
++    if bad:
++        raise mod.Undecided(bad)
++    return got
++
++
++def _efg_say_found(found, mode, by_main):
++    """有發現時的整段話:先出路、再逐筆(只能修、沒有說明可寫的排前面)。"""
++    asks = [f for f in found if f.key]
++    found = [*(f for f in found if not f.key), *asks]
++    _ss_say_head(mode, f"{_EFG_NAME}——{len(found)} 件要處理")
++    _ss_say("在意的原因:升級檔上線後會直接改正式資料庫。少一支,程式一上線就壞;刪錯、改錯,資料救不回來。" + by_main)
++    if asks:
++        _ss_say("要說明的操作:先確認資料怎麼處理,再把那一筆底下的指令照貼(尖括號換成真的內容)、提交 " + _LINT_NEW_WAIVERS_REL + "、再推。")
++        _ss_say("  放行檔要在記代碼審通過之前提交,之後才提交要重記。")
++    _ss_say(f"這一次整道略過(會記進治理帳):{_EFG_SKIP_ENV}=1 git push")
++    for f in found[:_EFG_LIST_MAX]:
++        _ss_say(f"  - {_out_clean(f.file, 300) + ':' if f.file else ''}" + "\n".join(_out_clean(ln, 600) for ln in f.text.split("\n")))
++        if f.key:
++            note = f.hint if f.kind == "ren" else f.hint.split(" 或 ")[0]
++            _ss_say("      " + _lint_waive_cmd({"key": f.key, "rule": f"ef-{f.kind}", "file": f.file, "note": note}))
++            if f.kind != "ren":
++                _ss_say("      不用搬就把理由寫成「不要:<為什麼可以不要>」")
++        else:
++            _ss_say("      修法:" + _out_clean(f.hint, 600))
++    if len(found) > _EFG_LIST_MAX:
++        _ss_say(f"  另有 {len(found) - _EFG_LIST_MAX} 件沒列出;處理完再推一次會列剩下的")
++
++
++def _efg_undecided(repo_root, ctx, why, late=False):
++    """判不出:block 擋、warn 只提醒。"""
++    mode = ctx["mode"]
++    head, *rest = why.split("\n")
++    _ss_say_head(mode, f"{_EFG_NAME}——判不出:{head}")
++    for ln in rest:
++        _ss_say("  " + _out_clean(ln, 600))
++    for ln in ctx.get("notes") or ():
++        _ss_say(ln)
++    _ss_say("在意的原因:閘開著,卻證明不了升級檔沒問題;當成通過等於沒查。" + ctx.get("by_main", ""))
++    _ss_say("接下來(擇一):")
++    _ss_say(f"  1. 把 {_SS_CFG_REL} 的 {_EFG_CFG_KEY}.budget_sec 調高、提交再推(當次就生效)" if late else "  1. 照上面的原因修好再推")
++    _ss_say(f"  2. 這一次整道略過(會記進治理帳):{_EFG_SKIP_ENV}=1 git push。雲端沒有這條路")
++    _ss_say(f"  把 {_EFG_CFG_KEY}.gate 改成 warn 或 off 救不了這一次:要另開只改設定檔的合併請求,上主線才算數")
++    _gate_event_or_warn(repo_root, _EFG_GATE_NAME, "blocked" if mode == "block" else "warned", _out_clean(f"判不出:{head}", 200),
++                        hard=mode == "block", head_sha=ctx.get("tip"), extra={"undecided": None})
++    return 1 if mode == "block" else 0
++
++
++def _efg_say_skip_env(repo_root, note=_EFG_SKIP_ENV):
++    ok = _gate_event_or_warn(repo_root, _EFG_GATE_NAME, "skipped-env", note)
++    _ss_say(f"{_EFG_NAME}:{_EFG_SKIP_ENV} 設了,這次略過({_skip_env_note(ok)})")
++    return 0
++
++
++def cmd_ef_guard(repo=None, diff_range=None, push_remote=None, pushed_ref=None, push_state=None):
++    """lumos ef-guard --diff A..B [--push-remote R --pushed-ref REF [--push-state 檔]](Projects/資料庫升級守衛_計劃)。
++    離開碼:0 沒開、沒有要查的、都有說明、只提醒;1 擋(有發現或判不出);2 用法錯;3 還不知道有沒有開就出錯;被訊號中止 128 加訊號編號。"""
++    got = _push_gate_args("ef-guard", repo, diff_range, push_remote, pushed_ref, push_state)
++    if got is None:
++        return 2
++    rng, repo_root = got
++    ctx = {"mode": None}
++    try:
++        return _efg_main(repo_root, rng, push_remote, pushed_ref, push_state, ctx)
++    except Exception as e:           # 分法照介面契約差異閘
++        name = type(e).__name__
++        if os.environ.get(_EFG_SKIP_ENV) == "1":
++            return _efg_say_skip_env(repo_root, f"{_EFG_SKIP_ENV}(內部錯誤 {name})")
++        if ctx["mode"] is None:
++            _ss_say(f"{_EFG_NAME}:沒檢查——內部錯誤:{name}(還不知道這個專案有沒有開這道閘),不擋。")
++            _gate_event_or_warn(repo_root, "ef-guard", "skipped", f"內部錯誤:{name}")       # 進本機帳(_GOV_LOCAL_PAIRS);寫成字面
++            return 3
++        return _efg_undecided(repo_root, ctx, f"lumos 內部錯誤({name})")
++
++
++def _efg_say_off(cfg, push):
++    for ln in cfg["notes"]:
++        _ss_say(ln)
++    if not push:
++        _ss_say(f"這個專案沒開{_EFG_NAME}({_SS_CFG_REL} 的 {_EFG_CFG_KEY}.gate),這次沒查")
++    return 0
++
++
++def _efg_first_notes(repo_root, cfg, push, tip):
++    """還沒開始查就知道要講的話:設定的提醒、這次推送放寬了設定(另記一筆)、有代理自己寫的放行。"""
++    notes = list(cfg["notes"])
++    if cfg["relax"]:
++        said = f"{cfg['relax'][0]} → {cfg['relax'][1]},照改之前的判"
++        notes.append(f"這次推送放寬了{_EFG_NAME}({said});要等改動上了遠端主線才算數。")
++        if push:
++            _gate_event_or_warn(repo_root, _EFG_GATE_NAME, "relax-deferred", said, head_sha=tip)
++    return notes + list(filter(None, [_waive_ai_note(repo_root, _EFG_WAIVE_PREFIX)]))
++
++
++def _efg_main(repo_root, rng, push_remote, pushed_ref, push_state, ctx):
++    """cmd_ef_guard 的本體(外層接例外;ctx["mode"] 一算出來就寫進去)。"""
++    a, b = rng
++    push = push_remote is not None
++    tip = _lens_full_sha(repo_root, b)
++    old = None if _ZERO_SHA_RE.fullmatch(a) else _lens_full_sha(repo_root, a)
++    if not push and (tip is None or old is None):
++        print(f"擋下:範圍 {_out_clean(a, 80)}..{_out_clean(b, 80)} 的{'終點' if tip is None else '起點'}在本機解不出提交——範圍寫錯了?", file=sys.stderr)
++        return 2
++    remote = _push_remote_known(repo_root, push_remote)
++    mainlines, ml_err = _push_mainlines(repo_root, remote, pushed_ref)
++    trunk = push and _push_is_trunk(repo_root, tip, pushed_ref)
++    was = old if trunk or not push else None          # 推別的分支每次整條重查,自己的遠端舊值不算數
++    cfg = _ss_settings(repo_root, tip, was, mainlines, ml_err, _EFG_CFG_KEY, _EFG_NAME, budget=_EFG_BUDGET_DEFAULT)
++    mode = "block" if cfg["mode"] == "off" and cfg["pushed_bad"] else cfg["mode"]
++    ctx["mode"] = mode
++    if mode == "off":
++        return _efg_say_off(cfg, push)
++    if os.environ.get(_EFG_SKIP_ENV) == "1":
++        return _efg_say_skip_env(repo_root)
++    ctx.update(tip=tip, notes=_efg_first_notes(repo_root, cfg, push, tip), by_main=f"這條分支自己的設定沒開(或比較鬆),這次照遠端主線的設定({mode})判。" if cfg["by_main"] else "")
++    try:
++        mod = _ef_guard_module()
++    except ValueError as e:
++        return _efg_undecided(repo_root, ctx, str(e))
++    state = _ss_state_load(push_state) if push else None
++    if state and not trunk and tip in state["tips"]:
++        _ss_say(f"{_EFG_NAME}:同一次推送裡這一版已經查過了,不重跑。")
++        return 0
++    host = _EfgHost(repo_root, mod, cfg["budget"], cfg["budget"] - (state["used"] if state else 0.0))
++    late, clean = False, None
++    _lint_wt_begin(abort_msg=f"{_EFG_NAME}:判不出:被中止(收到訊號,已收掉 dotnet 與暫存資料夾)")
++    try:
++        if cfg["mode"] == "off":
++            raise mod.Undecided(f"被推那一版的 {_SS_CFG_REL} 讀不懂({cfg['pushed_bad']}),修好再推")
++        rc = _efg_run(repo_root, ctx, mod, host, a if push else None, old, mainlines, remote, pushed_ref, trunk)
++        clean = tip if rc == 0 and mode == "block" and not trunk else None
++        return rc
++    except mod.Undecided as e:
++        late = e.late
++        return _efg_undecided(repo_root, ctx, str(e), late)
++    finally:
++        _lint_wt_end()
++        _ss_state_save(push_state, state, host.spent(), tip=clean, timed_out=late)
++
++
++def _efg_check(repo_root, mod, host, start, tip, main_revs):
++    """叫檢查模組真的查一次 → (查完的結果, 放行時講的話)。start=None 代表每一支升級檔都是新的;main_revs:已經上過主線的那幾版。"""
++    try:
++        reader = _bundle_read(Path(__file__).resolve().parent / "templates" / "ef-guard-reader.cs.txt", _EF_READER_DIGEST)
++    except ValueError as e:
++        raise mod.Undecided(str(e)) from None
++    others = [e for rev in dict.fromkeys(main_revs) if rev for e in _efg_projects(repo_root, mod, rev, own=False)]
++    check = mod.Check(host, reader, start, tip, _efg_projects(repo_root, mod, tip, own=True), others,
++                      _efg_projects(repo_root, mod, start, own=False), _efg_waivers(repo_root, mod, tip))
++    if not check.needed():
++        return check, "沒有要查的"
++    host.started = time.monotonic()
++    if host.left <= 0:
++        raise mod.Undecided(host.late_why(), late=True)
++    check.run()
++    return check, f"都沒問題(叫 dotnet 用了 {_ss_secs(host.spent())} 秒)"
++
++
++def _efg_run(repo_root, ctx, mod, host, a, old, mainlines, remote, pushed_ref, trunk):
++    """算起點、查、印 → 離開碼。判不出丟 mod.Undecided。a:遠端舊值(手動模式給 None,起點就是 old)。"""
++    tip, notes = ctx["tip"], ctx["notes"]
++    if tip is None:
++        raise mod.Undecided("被推的那一筆解不出提交(本機沒有它、git 讀不出,或它不是提交)")
++    start, said = (old, "") if a is None else _push_whole_branch_start(repo_root, a, tip, remote, pushed_ref, trunk)
++    if start == _PUSH_START_UNKNOWN:
++        raise mod.Undecided(said)
++    if start == _EMPTY_TREE_SHA:
++        why = _push_shallow_why(repo_root)
++        if why:
++            raise mod.Undecided(why)
++        notes.append(f"{_out_clean(said, 300)};每一支升級檔都當成這次新增的")
++    found, passed, seen = [], "已在主線上", {"contexts": 0, "undecided": 0}      # contexts:真的問到幾個資料庫物件(專案總表靠它分「查過」與「沒東西查」)
++    if start is not None:
++        check, passed = _efg_check(repo_root, mod, host, None if start == _EMPTY_TREE_SHA else start, tip,
++                                   [old if trunk or a is None else None, *(sha for _n, sha in mainlines)])
++        found, seen["contexts"] = check.found, check.read
++        notes += check.notes
++    if found:
++        _efg_say_found(found, ctx["mode"], ctx["by_main"])
++    for ln in notes:
++        _ss_say(f"{_EFG_NAME}:" + _out_clean(ln, 600))
++    if found:
++        hard = ctx["mode"] == "block"
++        _gate_event_or_warn(repo_root, _EFG_GATE_NAME, "blocked" if hard else "warned", f"{len(found)} 件要處理", hard=hard, head_sha=tip, extra=seen)
++        return 1 if hard else 0
++    _ss_say(f"{_EFG_NAME}:放行——{passed}")
++    _gate_event_or_warn(repo_root, "ef-guard", "passed", passed, head_sha=tip, extra=seen)       # 進本機帳(_GOV_LOCAL_PAIRS);寫成字面
++    return 0
++
++
+ # ── 測試防竄改比對(Projects/Android測試防竄改檢查_計劃;家 Systems/test-guard)──────────────────────
+ 
+ _TG_TEST_ANNS = frozenset(("Test", "ParameterizedTest", "RepeatedTest", "TestFactory", "TestTemplate", "Theory"))
+ _TG_MAX_BYTES = 5_000_000            # 比對工具自己的單檔上限(不借新增告警閘給慢工具調小的那兩個設定)
+ _TG_MAX_LINES = 100_000
+ _TG_MAX_TOTAL = 200_000_000          # 一次推送讀進來的內容總量上限;超過的那幾支列 tq/too-large
+ _TG_MAX_STMTS = 2000                 # 一支函式最多比這麼多個斷言敘述(超過的只比前面這些)
+ _TG_MAX_STMT_CHARS = 2000            # assume 與比對門檻的敘述擷取最多看這麼多字
+ _TG_MAX_GENERIC_CHARS = 400          # 類別名後的泛型最多看這麼多字(同一行)
+ _TG_MAX_PATH_CHARS = 200             # 類別路徑超過這麼長就換成前段加摘要(很深的巢狀,函式鍵長度不跟深度平方成長)
+@@ -97235,44 +97573,45 @@ def _push_range_start(repo_root, old, tip, remote, pushed_ref, extra_mainlines=N
+ 
+ 
+ _PUSH_SUMMARY_ANCHOR_NOTE = "裁判檔沒簽名:代碼審與雙向門放行這次跑的測試用的是沒簽名的測試檔,它們的綠燈不算數;簽名後重推會重跑"
+ 
+ # ★掛鉤介面版本★(Projects/拆掉推送掛鉤配舊版lumos的相容_計劃〈範圍〉5):推送前掛鉤一開始叫 lumos hook-api 握手,
+ # 這個數比掛鉤寫死的 _PP_HOOK_API_MIN 小(或舊 lumos 根本沒有這支子指令)就整次推送擋下。掛鉤要求 lumos 多認得一個旗標、
+ # 多一支子指令、或擋下檔格式變了,同一個提交把這裡與掛鉤的 _PP_HOOK_API_MIN 一起加一(t_prepush_hook_api_mismatch_blocks 驗兩個相等,
+ # t_prepush_hook_api_flags_pinned 在掛鉤帶的旗標變了、版本沒變時紅)。
+ # ★跟 LUMOS_VERSION 管的不是同一件事★:LUMOS_VERSION 是 release 手動 bump 的發布標籤(給人看、不比大小);這個數是「掛鉤與 lumos 之間的
+ # 介面版本」,只在介面變了時加一,由上面兩支測試把關,不隨發布走。
+-_HOOK_API_VERSION = 2
++_HOOK_API_VERSION = 3
+ 
+ 
+ def cmd_hook_api():
+     """lumos hook-api:印一行 `LUMOS-HOOK-API: <整數>`、回 0。不讀設定、不碰 git——舊 lumos 沒有這支會回 2,掛鉤就靠這個分辨。"""
+     print(f"LUMOS-HOOK-API: {_HOOK_API_VERSION}")
+     return 0
+ 
+ 
+-# 推送前全套測試之前的 13 道閘:短名(掛鉤記擋下檔用的名字)→ 彙總顯示的中文名;順序就是彙總列的順序。
++# 推送前全套測試之前的 14 道閘:短名(掛鉤記擋下檔用的名字)→ 彙總顯示的中文名;順序就是彙總列的順序。
+ # ★閘名與中文名只在這一張表★:掛鉤記擋下與記結果用到的閘名、「中斷就停」清單與「<中文名>這次沒檢查」那句的中文名,
+ # 由 t_push_gates_table_matches_hook 雙向核對這張表。
+ _PUSH_GATES = {
+     "anchor": "裁判簽名",
+     "anchor-baseline": "簽名檔沒提交",
+     "doctor": "圖譜健檢",
+     "home": "每支檔有家",
+     "note-shape": "筆記形狀",
+     "spec-gate": "規格閘",
+     "code-loop": "代碼審判定",
+     "drift": "存量漂移",
+     "room-guard": "Room 守衛",
+     "secret-scan": "秘密掃描",
+     "contract-diff": "介面契約差異",
++    "ef-guard": "資料庫升級",
+     "evidence-size": "證據大小",
+     "reread": "回頭重讀",
+ }
+ _PUSH_GATE_STATES = ("blocked", "passed", "skipped")   # 擋下檔第一欄只認這三個詞(治理帳既有的詞)
+ 
+ 
+ def _push_summary_rows(raw):
+     """擋下檔內容 → [(狀態, 閘名, ref, 一句, 是不是四欄)]。四欄:狀態<tab>閘名<tab>ref<tab>一句(這一版掛鉤寫的);
+     三欄:閘名<tab>ref<tab>一句(主目錄落後時的舊掛鉤寫的,當成 blocked 照收,一句是翻好的句子)。其他形狀的行丟掉。
+     三欄而第一欄是狀態詞的也丟:那是四欄行寫到一半被截斷(例:磁碟滿),舊掛鉤不會拿狀態詞當閘名;照收會把沒擋下印成擋下(代碼審 r4)。
+@@ -97399,21 +97738,21 @@ def cmd_push_summary(repo, blocks_file, count, refs):
+     any4 = any(four for *_x, four in rows)
+     blocked = [r for r in rows if r[0] == "blocked"]
+     # 表上沒有的閘名照收,排在表上的閘之後(新加一道閘忘了登記也看得到);表上的照檔裡的順序
+     blocked.sort(key=lambda r: 0 if r[1] in _PUSH_GATES else 1)
+     status = _push_summary_gate_status(rows) if any4 else []
+     n = max(count, len(blocked))
+     states = _push_summary_states(rows, status or _push_summary_gate_status([]))
+     if n == 0:
+         _gate_event_or_warn(root, "prepush-summary", "passed", "推送前沒有閘擋下", extra={"refs": refs, "states": states})
+         if not any4:
+-            # 擋下檔讀不到、是空的、或一行四欄都沒有:沒有任何一道閘留下結果,不能講成「13 道閘沒有擋下」(那會把沒結果講成沒擋)
++            # 擋下檔讀不到、是空的、或一行四欄都沒有:沒有任何一道閘留下結果,不能講成「每道閘都沒有擋下」(那會把沒結果講成沒擋)
+             print("全套測試之前沒有閘留下結果(擋下暫存檔讀不到,或裡面沒有一行認得的結果)", file=sys.stderr)
+             return 0
+         print(_push_summary_quiet_line(status), file=sys.stderr)
+         return 0
+     gates = list(dict.fromkeys(g for _st, g, _r, _w, _f in blocked))
+     lost = n - len(blocked)
+     say = _push_summary_blocked_lines(blocked, n, gates, lost, refs)
+     others = [(g, st, ws) for g, (st, ws) in status if g not in gates]
+     say.extend(_push_summary_other_lines(others))
+     say.append("每一道怎麼處理看上面那一段;全套測試這次沒跑(便宜的閘先擋下了),修好之後重推會再從頭跑一次。")
+@@ -120134,20 +120473,22 @@ HELP_WHEN = {
+     "test-durations refresh": "CI 各份測試又不平均時、或每月一次:把 .lumos/test-durations-run*.json 的實測秒數合進 governance/test-durations.json,讀完刪掉。",
+     "note-audit reread-prepare": "推送前回頭重讀守檔筆記:這次改到的程式檔的家、而且這次也改過的筆記,每篇出一份項目檔給判定者問「哪幾行被這次改動弄得不成立了」。",
+     "note-audit reread-record": "判定者交回報告後:把點出的行記成對照紀錄(governance/reread-verdicts/,提交才算)。",
+     "note-audit reread-check": "推送前掛鉤與 CI 呼叫:還沒對照過這一版程式的守檔筆記、判定點出又沒處理的規則類條目;帶 --gate(掛鉤)時照 note_reread.gate 擋,不帶(CI、手動)只印、回 0。",
+     "test-guard": "AI 改了測試之後,想知道有沒有加跳過標記、刪測試、把斷言改弱、改預期值、寫出沒斷言或敷衍的測試(斷言沒接判斷、比自己、斷言 mock 回聲、測試方法不合 JUnit 規格、斷言全在條件或回呼裡)、換掉截圖基準圖;新寫的測試只檢查有值另列一段只提醒、不擋;C# 測試(xUnit、NUnit、MSTest)另看刪資料列、Verify 快照;Swift 測試(XCTest、Swift Testing)另看刪參數、快照基準與門檻、Xcode 測試計劃檔少跑了什麼(推送前新增告警閘也會跑;抓不到的印在輸出最後)。",
+     "room-guard": "Android 專案的 Room:資料庫升版時升級路徑、結構檔、升級測試有沒有跟上,主線上已有的結構檔有沒有被改或刪,這次改到的 DAO 方法有沒有沒被 mock 的測試呼叫到(推送前擋)。",
+     "secret-scan": "推送前掃秘密:專案開了 secret_scan.gate 時,用 gitleaks 掃這次第一次上這個遠端的提交(金鑰、權杖、連線字串);命中或工具在卻證明不了掃完就擋,"
+                    "工具沒裝只講一句不擋。手動跑給 --diff 起點..終點 就掃那一段;誤報用 lumos lint-waive 逐筆放行。",
+     "contract-diff": "推送前比介面契約:專案開了 contract_diff.gate 時,用 oasdiff 比 specs 列的 OpenAPI 3 文件在基準那一版與被推那一版之間有沒有破壞相容的改動;"
+                      "有破壞或閘開著卻沒比到就擋,工具沒裝只講一句不擋。手動跑給 --diff 起點..終點 就比那兩版;刻意的破壞用 lumos lint-waive 逐筆放行。",
++    "ef-guard": "推送前查 EF Core 升級檔:專案開了 ef_guard.gate 時,改了資料表卻沒產升級檔、升級檔會遺失資料或改名而沒寫說明就擋,判不出也擋。"
++                "手動跑給 --diff 起點..終點;要說明的操作用 lumos lint-waive 逐筆寫。",
+     "evidence": "工作區被 2 GB 的舊審查證據佔滿、要指名取回某個迴圈、要開一份瘦的審查複本、或想知道新證據有沒有超過大小上限。",
+     "evidence slim": "把目前這個工作區的舊審查證據收起來(都還在版本庫裡,指令要用時會自己取回);有還沒提交的證據、停在舊提交、或你自己設過稀疏取出就不收。全部放回來:git sparse-checkout disable。",
+     "evidence fetch": "想直接翻某個迴圈的檔、或手寫了新報告要加進 git:把指名的迴圈放回磁碟。",
+     "evidence clone": "審查員要改檔時開一份瘦的複本,跟原版本庫共用物件;--at 指定停在哪個提交。",
+     "evidence check": "推送前掛鉤與雲端呼叫:新證據單檔、整條分支合計、證據以外的總量有沒有超過上限(專案開了 review_evidence.gate 才查)。",
+     "evidence auto": "只給開工作區的掛鉤叫;自己要收用 evidence slim。",
+     "drift": "已經寫進去的句子因為別處狀態變了而過期:check 推送時擋、scan 健檢全圖譜、fix 用工具改掉一筆、ack 表態照留、exam 拿考卷考。",
+     "drift check": "推之前查這段推送讓哪些筆記跟狀態對不上(轉正了還留著預告句就擋,其他只列出);同一次也跑舊句檢查 m1:"
+                    "這次刪掉或改名的程式名稱,筆記還在講的句子——開關另一個 drift_check.old_sentence(沒寫就照總開關 drift_check.gate:預設擋,gate 寫 warn 只提醒、寫 off 不跑;明寫的值不受 gate 影響)。",
+     "drift scan": "健檢整份圖譜(或某個提交)跟狀態對不上的地方,產待修清單;不擋、不寫帳。",
+@@ -120217,21 +120558,21 @@ EVIDENCE_NEEDS = {
+     "refcheck": {},
+     "report-normalize": {},
+     "seat-check": {"texts": ("sc_report", "sc_dispatch")},
+     "severity-check": {"loop": "sv_loop"},
+     "spec-freeze": {},
+ }
+ # 不讀也不寫證據內容的指令(只問「在不在」的也算,那靠 _evidence_absent)。一行一組,冒號前是父指令。
+ EVIDENCE_FREE = frozenset(f"{head.strip()} {name}".strip() for head, _, names in (ln.partition(":") for ln in """
+ : append arch-template archive backlinks bootstrap bound-tests choice-kill choice-layer choice-points ci-range ci-status ci-wait compose-metrics context
+ : contract-diff contracts dart-sarif decision-add decision-amend decision-reindex decision-supersede decisions deinit delguard deploy-verify
+-: dotnet-sarif drift-history enforcement events export fold-check gov handoff hook-api impact init install link-candidates links lint lint-check
++: dotnet-sarif drift-history ef-guard enforcement events export fold-check gov handoff hook-api impact init install link-candidates links lint lint-check
+ : lint-new lint-waive lint-watch macrobench map new note-shape pitfalls prose-lint push-range push-summary python-path query question-add question-set
+ : recent rejections rel-cascade remove room-guard rule-check rule-gap search secret-scan self-audit set show signoff situation-rule spec-gate
+ : spec-origin spec-trace sqlfluff-sarif stale stats stylelint-sarif summary-add summary-line sync-verified-by teardown test-guard test-layers
+ : test-tools uninstall update updated-sync xcodebuild-sarif xcodebuild-test
+ about-code: migrate-stamp restamp revert
+ anchor: approve verify
+ android-e2e: check coverage history judge select waive
+ canary: second
+ cochange: check rules
+ code-loop: blind-judge check dispositions recall-miss security-approval-add security-backing skip
+@@ -120246,21 +120587,21 @@ loop: canary-stats capture-counts compress escape escape-stats list rewrite veri
+ note-audit: check prepare record reread-check reread-prepare reread-record skip
+ perf-assume: budget check profile
+ security: evidence list
+ security approvals: payload verify
+ test-durations: refresh
+ test-quality: capabilities capture check scan
+ testmap: affected build""".splitlines()) for name in names.split())
+ 
+ # 推送前掛鉤叫的指令:擋下要回 1。掛鉤的多道閘把 2 當工具出錯而放行,回 2 等於沒擋;其他指令擋下回 2。
+ EVIDENCE_PUSH_HOOK = frozenset((
+-    "anchor verify", "bound-tests", "code-loop check", "contract-diff", "doctor", "drift check", "evidence check", "home check", "impact", "loop escape",
++    "anchor verify", "bound-tests", "code-loop check", "contract-diff", "doctor", "drift check", "ef-guard", "evidence check", "home check", "impact", "loop escape",
+     "note-audit reread-check", "note-shape", "pitfalls", "push-range", "push-summary", "room-guard", "secret-scan", "spec-gate", "test-layers"))
+ # 永遠不擋:python-path 與 hook-api 是掛鉤的第一步,擋下會被說成找不到 Python;其他幾支是用來修好安裝的
+ EVIDENCE_NEVER_BLOCK = frozenset(("python-path", "hook-api", "update", "install", "uninstall", "teardown", "bootstrap", "init", "deinit"))
+ _EVIDENCE_DIGEST = "0be1e485e11223d92742d29c4d408e847f10055e0f23eca7833fdfe09c496775"      # evidence_sparse.py 的內容指紋(_vendored_digest);改那支就要改這行
+ _EVIDENCE_BLOCK = "擋下:[證據補取] "      # 補不到而擋下的固定開頭:派工與收工寫法檢查兩支掛鉤靠它分辨「補不到」與「舊版不認旗標」(各自的 EVIDENCE_BLOCKED)
+ _EVIDENCE_TREES = {}      # 工作樹根 → 那棵樹沒取出的證據;每支指令開始時清掉
+ _EVIDENCE_HELD = []       # 這支指令持著的讀取鎖:讀證據期間不准別人瘦身
+ _EVIDENCE_RC = 2          # 這支指令擋下時的離開碼
+ 
+ 
+@@ -120273,33 +120614,37 @@ def _command_path(parser, args):
+     out = []
+     while parser is not None:
+         act = next((a for a in parser._actions if isinstance(a, argparse._SubParsersAction)), None)
+         name = getattr(args, act.dest, None) if act else None
+         if name:
+             out.append(name)
+         parser = act.choices.get(name) if act else None
+     return " ".join(out)
+ 
+ 
+-def _evidence_module():
+-    """載入補取模組;跟主程式配不起來丟 ValueError。載法同 _test_quality_load_bundle。"""
++def _sibling_module(name, digest):
++    """載入跟主程式放在一起的一支模組;跟主程式配不起來丟 ValueError。載法同 _test_quality_load_bundle。"""
+     import importlib.util
+-    mod = sys.modules.get("evidence_sparse")
++    mod = sys.modules.get(name)
+     if mod is None:
+-        path = Path(__file__).resolve().parent / "evidence_sparse.py"
+-        raw = _bundle_read(path, _EVIDENCE_DIGEST)
+-        mod = importlib.util.module_from_spec(importlib.util.spec_from_file_location("evidence_sparse", path))
++        path = Path(__file__).resolve().parent / f"{name}.py"
++        raw = _bundle_read(path, digest)
++        mod = importlib.util.module_from_spec(importlib.util.spec_from_file_location(name, path))
+         exec(compile(raw, str(path), "exec"), mod.__dict__)   # 不走一般匯入:不在使用者的 scripts/ 留快取檔
+-        sys.modules["evidence_sparse"] = mod
++        sys.modules[name] = mod
+     return mod
+ 
+ 
++def _evidence_module():
++    return _sibling_module("evidence_sparse", _EVIDENCE_DIGEST)
++
++
+ def _evidence_tree(root):
+     """root 這棵工作樹沒取出的證據(同一支指令裡共用一份)。"""
+     key = os.path.realpath(root)
+     if key not in _EVIDENCE_TREES:
+         unset = []        # 第一次真的要跑 git 才問:完整的工作樹一次 git 都不開
+ 
+         def git(r, *a, **kw):
+             if not unset:
+                 unset.append(_ledger_inherited(root))
+             return _lens_git(r, *_git_untrusted_c(), *a, binary=True, unset=unset[0], **kw)
+@@ -121965,20 +122310,27 @@ def main():
+     cdp = sub.add_parser("contract-diff", help="推送前比介面契約:用 oasdiff 比 OpenAPI 3 文件兩版有沒有破壞相容的改動(乾淨、不比、沒開 rc0;有破壞或沒比到 rc1;工具沒裝或太舊 rc3;用法錯 rc2;被訊號中止 128 加訊號編號);spec=Projects/CSharp介面契約差異閘_計劃")
+     cdp.add_argument("--diff", dest="cd_diff", required=True, metavar="A..B",
+                      help="手動跑:比起點與終點兩版的文件(兩端都要解得出提交)。掛鉤用(跟 --push-remote 一起給):遠端舊值..被推的那一筆,"
+                           "基準照跟主線的分岔點算,遠端舊值全零、本機沒有都可以")
+     cdp.add_argument("--push-remote", dest="cd_remote", default=None, metavar="遠端名", help="掛鉤用:跟 --pushed-ref 一起給")
+     cdp.add_argument("--pushed-ref", dest="cd_ref", default=None, metavar="遠端 ref", help="掛鉤用:遠端那一側的 ref(refs/heads/X、refs/tags/Y)")
+     cdp.add_argument("--push-state", dest="cd_state", default=None, metavar="檔",
+                      help="掛鉤用:只活在這一次推送的狀態檔(同一次推送的幾個 ref 之間傳用掉的秒數;時間上限是整次推送合計)")
+     cdp.add_argument("--repo", dest="cd_repo", default=None, help="repo root(預設 cwd 所在的 git 專案)")
+ 
++    efg = sub.add_parser("ef-guard", help="推送前查 EF Core 升級檔:忘了產、會遺失資料、改名沒說明就擋(沒開、沒有要查的、都有說明 rc0;有發現或判不出 rc1;用法錯 rc2;還不知道有沒有開就出錯 rc3;被訊號中止 128 加訊號編號);spec=Projects/資料庫升級守衛_計劃")
++    efg.add_argument("--diff", dest="efg_diff", required=True, metavar="A..B", help="手動跑:起點與終點兩版。掛鉤與雲端用(跟 --push-remote 一起給):遠端舊值..被推的那一筆,起點照跟主線的分岔點算")
++    efg.add_argument("--push-remote", dest="efg_remote", default=None, metavar="遠端名", help="掛鉤與雲端用:跟 --pushed-ref 一起給")
++    efg.add_argument("--pushed-ref", dest="efg_ref", default=None, metavar="遠端 ref", help="掛鉤與雲端用:遠端那一側完整的 ref(refs/heads/X、refs/tags/Y)")
++    efg.add_argument("--push-state", dest="efg_state", default=None, metavar="檔", help="掛鉤用:只活在這一次推送的狀態檔(幾個 ref 之間傳用掉的秒數與查過的版本)")
++    efg.add_argument("--repo", dest="efg_repo", default=None, help="repo root(預設 cwd 所在的 git 專案)")
++
+     evp = sub.add_parser("evidence", help="審查證據佔磁碟:收起來、指名取回、開瘦的審查複本、量有沒有超過大小上限;spec=Projects/新工作區自動瘦身與證據上限_計劃")
+     evsub = evp.add_subparsers(dest="ev_cmd", required=True)
+     evsub.add_parser("slim", help="把目前這個工作區的舊審查證據收起來(rc0 收好、rc2 不能收並講原因)")
+     evsub.add_parser("auto", help="開工作區的掛鉤叫的")
+     evf = evsub.add_parser("fetch", help="把指名的迴圈放回磁碟;有一個找不到就一個都不取")
+     evf.add_argument("ev_loops", nargs="+", metavar="迴圈")
+     evc = evsub.add_parser("clone", help="開一份瘦的審查複本(目的地不能已經存在、不能在別的工作區裡面)")
+     evc.add_argument("ev_dest", metavar="目的地")
+     evc.add_argument("--at", dest="ev_at", default="HEAD", metavar="提交", help="停在哪個提交(在來源這邊解;預設是來源現在的提交)")
+     evk = evsub.add_parser("check", help="新證據與證據以外的總量有沒有超過上限(沒超過或沒開 rc0、超過或判不出 rc1、用法錯 rc2)")
+@@ -122415,20 +122767,22 @@ def main():
+     if args.cmd == "test-guard":
+         return cmd_test_guard(repo=args.tg_repo, diff_range=args.tg_diff, as_json=args.tg_json)
+     if args.cmd == "room-guard":
+         return cmd_room_guard(repo=args.rg_repo, diff_range=args.rg_diff, push_remote=args.rg_remote, pushed_ref=args.rg_ref)
+     if args.cmd == "secret-scan":
+         return cmd_secret_scan(repo=args.ss_repo, diff_range=args.ss_diff, push_remote=args.ss_remote, pushed_ref=args.ss_ref,
+                                push_state=args.ss_state, as_json=args.ss_json, even_if_off=args.ss_even)
+     if args.cmd == "contract-diff":
+         return cmd_contract_diff(repo=args.cd_repo, diff_range=args.cd_diff, push_remote=args.cd_remote, pushed_ref=args.cd_ref,
+                                  push_state=args.cd_state)
++    if args.cmd == "ef-guard":
++        return cmd_ef_guard(repo=args.efg_repo, diff_range=args.efg_diff, push_remote=args.efg_remote, pushed_ref=args.efg_ref, push_state=args.efg_state)
+     if args.cmd == "evidence":
+         if args.ev_cmd == "check":
+             return cmd_evidence_check(args.ev_repo, args.ev_diff, args.ev_remote, args.ev_ref)
+         return cmd_evidence(args)
+     if args.cmd == "delguard":
+         return cmd_delguard_check(repo=args.repo, as_json=args.json)
+     if args.cmd == "bound-tests":
+         if args.bt_skip and not (args.bt_note or "").strip():
+             print("擋下:--skip 要附一句理由(--note),不然帳上看不出為什麼跳過", file=sys.stderr)
+             return 2

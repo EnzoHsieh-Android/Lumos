@@ -1918,7 +1918,7 @@ def t_choice_cov_analyze_fail_says_why():
             _g, err, _r = go(res=(1, txt, 1.0, False))
             check(f"摘錄({label})不印憑證、跳脫控制字元、長度有上限、看得到結尾", not [h for h in hide if h in err] and "有空白" not in err and "\x1b" not in err
                   and "結尾" in err and len(err) < 1200, err)
-        for line, gone in (("SIGNING_KEY=abc123XYZ", "abc123XYZ"), ("STORE_PWD=abc123XYZ", "abc123XYZ"), ("Authorization: token abc123XYZ", "abc123XYZ"),
+        for line, gone in (("SIGNING_KEY=abc123XYZ", "abc123XYZ"), ("AccountName=shop;AccountKey=abc123XYZ==;", "abc123XYZ"), ("STORE_PWD=abc123XYZ", "abc123XYZ"), ("Authorization: token abc123XYZ", "abc123XYZ"),
                            ("Proxy-Authorization: Digest username=u, response=abc123XYZ", "abc123XYZ"), ("password    =    abc123XYZ", "abc123XYZ"),
                            ("https://u:p@ss123@host/x", "ss123"), ("signing.secret.value=abc123XYZ", "abc123XYZ"),
                            ("storePassword 'abc123XYZ'", "abc123XYZ"), ('keyPassword "abc123XYZ"', "abc123XYZ"), ("password => abc123XYZ", "abc123XYZ"),
@@ -1926,10 +1926,14 @@ def t_choice_cov_analyze_fail_says_why():
                            ("curl -u admin:abc123XYZ https://x", "abc123XYZ"), ("<password>abc123XYZ</password>", "abc123XYZ"),
                            ("curl -uadmin:abc123XYZ https://x", "abc123XYZ"), ("curl -sSu 'admin:abc 123XYZ' https://x", "123XYZ"), ("curl --user=admin:abc123XYZ https://x", "abc123XYZ"),
                            ('<string name="api_key">abc123XYZ</string>', "abc123XYZ"), ('<property name="password" value="abc123XYZ"/>', "abc123XYZ"),
-                           ('password.set("abc123XYZ")', "abc123XYZ"), ("token \x1b[1m= \x1b[32mabc123XYZ", "abc123XYZ")):
+                           ('password.set("abc123XYZ")', "abc123XYZ"), ("token \x1b[1m= \x1b[32mabc123XYZ", "abc123XYZ"),
+                           ("SharedAccessSignature=sv=2024-11-04&ss=b&sig=abc123XYZ%3D&se=2027", "abc123XYZ"), ("SharedAccessSignature=sig=abc123XYZ%3D&sv=2024", "abc123XYZ"),
+                           ("GET https://x/c/f?sv=2024&sig=abc123XYZ", "abc123XYZ"), ('{"url":"https://x/f?sv=1\\u0026sig=abc123XYZ"}', "abc123XYZ"),
+                           ("<a href='https://x/f?sv=1&amp;sig=abc123XYZ'>", "abc123XYZ"), ("https://x/f?X-Amz-Date=1&X-Amz-Signature=abc123XYZ", "abc123XYZ"),
+                           ("https://x/f?Expires=1&Signature=abc123XYZ&Key-Pair-Id=K", "abc123XYZ")):
             out = m._kill_mask_creds(line)
             check(f"憑證寫法 {line!r} → 值遮掉、看得出是哪一種", gone not in out and "***" in out, out)
-        for line in ("docker run -u 1000:1000 img", "git push -u origin:main", "Unexpected token: }", "> Task :app:signingKey = null", "org.gradle.TokenException: /w/lumos-cov-0.exec", "e: file:///a/Token.kt:3:5 Unresolved reference", "basic configuration failed",
+        for line in ("docker run -u 1000:1000 img", "error CS0111: sig=Foo(int) already defined", "method signature=(II)V not found", "git push -u origin:main", "Unexpected token: }", "> Task :app:signingKey = null", "org.gradle.TokenException: /w/lumos-cov-0.exec", "e: file:///a/Token.kt:3:5 Unresolved reference", "basic configuration failed",
                      "讀不到 /w/secret-store/lumos-cov-0.exec (No such file or directory)"):
             check(f"不是憑證的診斷照印:{line[:40]!r}", m._kill_mask_creds(line) == line, m._kill_mask_creds(line))
         cut = "password=" + "Q" * 900

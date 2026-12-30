@@ -618,6 +618,30 @@ def _lsn_once_scenes(td):
         m._cd_main = crash
         return root, "contract-diff", "contract-diff", lambda env: _lsn_rc1(_cd_inproc(m, root, helper=helper, env=env, **_cd_pkw(root)))
 
+    def efguard(broken=False):
+        p = _Efg()
+        p.db["owed"] = [_efg_op("AddColumn Customer.Phone")]      # 模型改了、沒產升級檔
+        p.write({"ShopDb.cs": "using Microsoft.EntityFrameworkCore;\nnamespace Shop;\npublic class ShopDb : DbContext { public int Phone; }\n"})
+        p.commit("model")
+
+        def go(env):
+            if not broken:
+                r = subprocess.run([sys.executable, GRAPHCTL, *p.argv()], capture_output=True, text=True, cwd=str(p.root), env=p.env(**env), timeout=150)
+                return r.returncode == 1, r.stdout + r.stderr
+            import contextlib
+            import io
+            from unittest import mock
+            m, buf, a = _load_lumos_module(), io.StringIO(), p.argv()
+
+            def crash(_r, _g, _p, _f, _s, ctx):
+                ctx["mode"] = "block"
+                raise KeyError("判到一半當掉")
+            m._efg_main = crash
+            with mock.patch.dict(_os_mod.environ, p.env(**env), clear=True), contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                rc = m.cmd_ef_guard(repo=str(p.root), diff_range=a[2], push_remote=a[4], pushed_ref=a[6])
+            return rc == 1, buf.getvalue()
+        return p.root, "ef-guard", "ef-guard", go
+
     def choice():
         s1, h1 = _ckd_src(1, "k")
         fake = _cs_fake_sg({s1: h1})
@@ -634,6 +658,7 @@ def _lsn_once_scenes(td):
             ("LUMOS_SKIP_REREAD_CHECK", "cmd_note_audit_reread_check"): reread, ("LUMOS_SKIP_DRIFT_CHECK", "cmd_drift_check"): drift,
             ("LUMOS_SKIP_SECRET_SCAN", "_ss_main"): secret, ("LUMOS_SKIP_SECRET_SCAN", "_ss_guarded"): lambda: secret(True),
             ("LUMOS_SKIP_CONTRACT_DIFF", "_cd_main"): contract, ("LUMOS_SKIP_CONTRACT_DIFF", "cmd_contract_diff"): lambda: contract(True),
+            ("LUMOS_SKIP_EF_GUARD", "_efg_main"): efguard, ("LUMOS_SKIP_EF_GUARD", "cmd_ef_guard"): lambda: efguard(True),
             ("LUMOS_SKIP_CHOICE", "_ChoicePushRun.skip_once"): choice}
 
 
@@ -652,7 +677,7 @@ def t_skip_once_all_say_and_log():
     try:
         scenes = _lsn_once_scenes(td)
         gaps = _lsn_once_gaps(names, sites, scenes, _LSN_ONCE_EXEMPT)
-        check("S6 登記表讀得到單次略過(讀到 0 個等於沒測)", len(names) == 13, str(sorted(names)))
+        check("S6 登記表讀得到單次略過(讀到 0 個等於沒測)", len(names) == 14, str(sorted(names)))
         check("S6 每個略過、每個讀取點都有現場或寫了理由的例外", gaps == [], str(gaps))
         others = set(m._ENV_TEST_ONLY) | set(m._ENV_USER) | set(m._ENV_KNOB) | set(m._ENV_INTERNAL) | set(m._ENV_NOT_SETTING)
         check("S6 名字像略過開關卻登記在別類的,都寫了理由", _lsn_name_gaps(others) == [], str(_lsn_name_gaps(others)))
@@ -674,9 +699,9 @@ def t_skip_once_all_say_and_log():
             second = go({key[0]: "1"})
             rows = [e for e in _lsn_gov(root, gate)[0] if e["kind"] == "skipped-env"]
             return first, second, rows, len(rows) - before, hook_cmd
-        # 會在程序內換環境變數或標準輸出的四個排在後面一個一個跑,其餘都是獨立子程序,同時跑
+        # 會在程序內換環境變數或標準輸出的五個排在後面一個一個跑,其餘都是獨立子程序,同時跑
         from concurrent.futures import ThreadPoolExecutor
-        apart = [k for k in sorted(scenes) if k[1] not in ("_ChoicePushRun.skip_once", "_cd_main", "cmd_contract_diff", "_ss_guarded")]
+        apart = [k for k in sorted(scenes) if k[1] not in ("_ChoicePushRun.skip_once", "_cd_main", "cmd_contract_diff", "_ss_guarded", "cmd_ef_guard")]
         with ThreadPoolExecutor(4) as pool:
             got = dict(zip(apart, pool.map(play, apart)))
         for (sw, fn) in sorted(scenes):

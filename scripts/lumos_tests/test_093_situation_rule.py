@@ -2085,6 +2085,11 @@ def t_kill_log_fail_excerpt():
         wt_home = home + "/tmp/lumos-kill-1/wt"
         got = m._kill_mask_paths(f"e: file://{wt_home}/app/A.kt:3 x\nsdk at {home}/sdk\n", wt_home, home)
         check("S8 ⑪工作樹在家目錄底下 → <worktree>/…,家目錄另遮成 ~", got == "e: file://<worktree>/app/A.kt:3 x\nsdk at ~/sdk\n", repr(got))
+        # ⑫隔離工作樹給的是解開後的路徑,工具印的是沒解開的那種(macOS 的 /var 與 /private/var):也要遮,不然暫存路徑會寫進帳本
+        for top in ("/var/folders/ab", "/tmp/k"):
+            got = m._kill_mask_paths(f"e: file://{top}/wt/A.kt:3 /private{top}/wt/B.kt:4 {top}/wt2/C.kt", f"/private{top}/wt", home)
+            check(f"S8 ⑫工作樹在 /private{top} → 沒解開的那種寫法也換成 <worktree>,名稱相近的不動",
+                  got == f"e: file://<worktree>/A.kt:3 <worktree>/B.kt:4 {top}/wt2/C.kt", repr(got))
         lines = m._kill_excerpt_show("\n".join(f"e: x{i}" for i in range(20)) + "\n\x1b[31me: red")
         check("S8 ⑨拒絕訊息最多 12 行、控制字元跳脫", len(lines) == 12 and lines[0] == "e: x0" and lines[-1] == "e: x11"
               and all("\x1b" not in ln for ln in m._kill_excerpt_show("\x1b[31me: red")), str(lines))

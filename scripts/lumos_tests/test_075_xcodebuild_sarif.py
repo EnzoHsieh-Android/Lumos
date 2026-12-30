@@ -263,9 +263,9 @@ def t_xcodebuild_sarif_build_dir_paths():
             r = _xcb_run(dict(cfg, lists={"arm64/Kit": [inside]}), work=work, out=work / unicodedata.normalize(form, "Café"))
             check(f"S10 建置資料夾裡的檔也列在原始檔清單裡({form}):告警照樣不收", sorted(r["res"] or [], key=str) == res, r["res"])
         m = _load_lumos_module()
-        check("S10 建置資料夾是 /private/tmp/…、訊息裡印 /tmp/…:一樣換掉", m._xcb_mask("看 /tmp/x1/Build/y 與 /private/tmp/x1/z", m._xcb_prefixes("/private/tmp/x1"))
+        check("S10 建置資料夾是 /private/tmp/…、訊息裡印 /tmp/…:一樣換掉", m._xcb_mask("看 /tmp/x1/Build/y 與 /private/tmp/x1/z", m._lint_tree_prefixes("/private/tmp/x1"))
               == "看 <建置資料夾>/Build/y 與 <建置資料夾>/z", "")
-        check("S10 名字只是開頭一樣的別的資料夾不換", m._xcb_mask("/private/tmp/x10/y", m._xcb_prefixes("/private/tmp/x1")) == "/private/tmp/x10/y", "")
+        check("S10 名字只是開頭一樣的別的資料夾不換", m._xcb_mask("/private/tmp/x10/y", m._lint_tree_prefixes("/private/tmp/x1")) == "/private/tmp/x10/y", "")
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

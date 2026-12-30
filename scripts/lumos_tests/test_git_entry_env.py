@@ -643,7 +643,7 @@ def _gee_spawn_problems(tree, tools=()):
             continue
         if fn == "_run_fed":      # 環境由叫它的那一處給,那一處自己會被查到
             continue
-        if fn == "_choice_shard_popen" and env == "env" or fn == "_lint_spawn" and "shell=False" in text:     # 前者的 env 是參數;後者只跑 Lumos 自己挑的工具,呼叫端另外盯
+        if fn in ("_choice_shard_popen", "_isolated_worktree_git_add") and env == "env" or fn == "_lint_spawn" and "shell=False" in text:     # 前兩支的 env 是參數(第二支由 ⑤ 盯呼叫端);後者只跑 Lumos 自己挑的工具,呼叫端另外盯
             continue
         if fn in tools:
             count[fn] = count.get(fn, 0) + 1
@@ -778,13 +778,13 @@ def _gee_fetch_plain(tree):
 
 # 還原成使用者環境的每一處(函式 → 處數),也就是防護刻意不管的地方。多一處就紅:要先想清楚為什麼放行,並讓那支指令的說明講明只對信任的專案用。
 _GEE_RESTORED = {
-    "_kill_run": 1, "_lint_spawn": 1, "_xcb_build": 1, "_xct_call": 1, "cmd_dotnet_sarif": 1, "main": 1,                       # 跑專案自己的測試、建置、告警工具
+    "_kill_run": 1, "_lint_spawn": 2, "_xcb_build": 1, "_xct_call": 1, "cmd_dotnet_sarif": 1, "main": 1,                       # 跑專案自己的測試、建置、告警工具
     "add": 1, "_kill_revert": 1, "cmd_decision_amend": 1,                                                   # git 會叫起專案自己的掛鉤(add:開隔離工作樹的內層函式)
     "_pull_source_or_abort": 3, "cmd_bootstrap": 3,                                                                             # 更新、安裝 Lumos 自己的來源,不碰眼前這個專案
     "_claude_json": 1, "_claude_do": 1, "_ss_ask_mains": 1,                                                                     # 要連遠端:Claude 自己的外掛市集、秘密掃描問主線在哪(只還原准連哪些)
     "_lens_spawn_warmer": 1, "_lumos_again": 1, "_choice_shard_child_env": 1,   # 再叫一層 Lumos:它自己會再設一次防護
 }
-_GEE_RUNS_PROJECT = ("_kill_run", "_lint_run_and_parse", "_xcb_build", "_xct_call", "_isolated_worktree_add", "_kill_revert", "cmd_dotnet_sarif", "cmd_decision_amend")
+_GEE_RUNS_PROJECT = ("_EfgHost", "_kill_run", "_lint_run_and_parse", "_xcb_build", "_xct_call", "_isolated_worktree_add", "_kill_revert", "cmd_dotnet_sarif", "cmd_decision_amend")
 
 
 def _gee_restored(tree):
@@ -957,7 +957,9 @@ def t_git_entry_env_source_guard():
     for code in ("_lens_git(r, *a)", "_lens_git(r, a)", "sp.run(['git', '-C', r, *a])", "sp.run(['git', '-C', r] + a)", "c = ['git', v]\n    sp.run(c)"):
         check(f"守衛會紅:多一處看不出子命令({code[:40]})", _gee_unseen(P(f"def f(r, a):\n    {code}")) == {"f": 1}, code)
     own = _gee_owner(tree)
-    argv = {own[n] for n in ast.walk(tree) if isinstance(n, ast.Call) and ast.unparse(n.func) == "_lint_spawn" and any(k.arg == "argv" for k in n.keywords)}
+    lists = [(own[n], {k.arg: ast.unparse(k.value) for k in n.keywords}) for n in ast.walk(tree) if isinstance(n, ast.Call) and ast.unparse(n.func) == "_lint_spawn"]
+    argv = {fn for fn, kw in lists if "argv" in kw and kw.get("user_env") != "True"}
+    check("⑦ 用參數清單跑專案程式的(資料庫升級守衛的 dotnet)還原成使用者的環境", [fn for fn, kw in lists if kw.get("user_env") == "True"] == ["run"], lists)
     check("⑦ 不還原環境的那條路只有這幾個呼叫端", argv == {"_choice_sg_run", "_lint_run_and_parse", "_ss_spawn_wait"}, sorted(argv))
     check("⑦ 專案宣告的命令走那條路時,只收白名單重組過的", _gee_only_whitelisted(), "")
 

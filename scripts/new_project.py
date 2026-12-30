@@ -119,8 +119,10 @@ def _tpl(*parts):
 
 
 def _write_config(cx, say):
-    """專案設定。測試指令已經設給別的技術棧(或已經是多平台寫法)就只補秘密掃描:多平台那一鍵一補上去就蓋過原本的單平台寫法。"""
+    """專案設定。測試指令已經設給別的技術棧(或已經是多平台寫法)就只補推送前的閘:多平台那一鍵一補上去就蓋過原本的單平台寫法。"""
     keep, test, now = {"secret_scan": {"gate": "block"}}, cx.config.get("test"), cx.config.get("test_profile") or ""
+    if "csharp" in cx.stacks:
+        keep["ef_guard"] = {"gate": "block"}      # 還沒用 EF Core 的專案它不叫 dotnet、直接放行
     same = len(cx.stacks) == 1 and now == _PROFILE[cx.stacks[0]]
     if cx.config.get("platforms") or (now and not same) or (not now and isinstance(test, dict) and test.get("run_cmd")):
         _put_json(cx.core, cx.root, CONFIG, keep, say)
@@ -636,6 +638,9 @@ ITEMS = (
        ("key:security_evidence", "file:security-approvals.jsonl", "file:security-tools.json", "known:security-evidence")),
     _i("介面契約比對", "對外介面刪欄位、改型別這種會弄壞呼叫端的改動", "行為變了但介面長一樣", "手冊:lumos-project-notes 的〈代碼審與推送〉contract_diff",
        _tool_gate("contract_diff", "contract-diff", "oasdiff", "brew install oasdiff", ("compared", "breaking")), ("gate:contract-diff", "key:contract_diff", "known:contract-diff"), ("csharp",)),
+    _i("資料庫升級守衛", "EF Core 改了資料表忘了產升級檔、升級檔會遺失資料或改名沒說明", "手寫 SQL 的內容、資料有沒有真的搬對", "手冊:csharp-idioms 的〈資料庫升級守衛〉",
+       _tool_gate("ef_guard", "ef-guard", "dotnet", "照 https://dotnet.microsoft.com/download 裝專案用的 .NET SDK", ("contexts",)),
+       ("gate:ef-guard", "key:ef_guard", "known:ef-guard"), ("csharp",)),
     _i("Room 升級守衛", "改了資料表卻沒有升級測試", "升級測試本身寫錯", "推送時自動查", _room_state, ("gate:room-guard", "key:room_guard", "known:room-guard"), ("kotlin",)),
     _i("手機端到端驗收", "改了畫面卻沒在實機上走過", "沒寫流程的畫面", "手冊:lumos-android-evidence 的〈端到端驗收〉", _file_opt(".lumos/macrobench.json"),
        ("file:macrobench.json", "file:macrobench-thresholds.json", "file:macrobench-baseline.json", "known:android-e2e"), ("kotlin",)),

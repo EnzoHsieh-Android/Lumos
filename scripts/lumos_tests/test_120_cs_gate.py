@@ -2271,6 +2271,9 @@ def t_cs_gate_project_error_unified():
     realp = _csg_os.path.realpath(str(lnk / "wt"))
     txt = m._lint_sarif_text({"message": f"{realp}/a.cs and {lnk}/wt/b.cs and {realp}"}, str(lnk / "wt"))
     check("去路徑:取出樹是符號連結時,字面路徑與實體路徑都拿掉,而且先拿長的(實體路徑以字面路徑開頭時不會只拿掉一半)", txt == "a.cs and b.cs and ", txt)
+    for top in ("/var/folders/ab", "/tmp/k"):   # 隔離工作樹給的是解開後的路徑,工具印的可能是沒解開的;兩邊的樹名不同,漏剝就變成新增
+        txt = m._lint_sarif_text({"message": f"{top}/wt/a.cs and /private{top}/wt/b.cs"}, f"/private{top}/wt")
+        check(f"去路徑:取出樹在 /private{top} 時,沒解開的那種寫法也拿掉", txt == "a.cs and b.cs", txt)
     tq = {"file": "t/\x1bA.cs", "line": 2, "rule": "tq/x\x1b", "message": "m\x1b", "verify": "v\x1b", "key": "0123456789abcdef"}
     say = _tqg_say(m._cl_say_lint_block, "r", {"lint_new": {"new": [tq], "oversize": [
         {"file": "big\x1b.cs", "lines": 1, "bytes": 2, "over": "行數", "key": "k"}, {"file": "a,\x1bb.cs", "kind": "separator", "key": "k2"}]}}, "br", "f" * 40)

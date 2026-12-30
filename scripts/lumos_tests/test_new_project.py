@@ -203,7 +203,7 @@ def t_newproj_never_overwrites():
                 b.write(".lumos/config.json", json.dumps(old))
                 out = b.init("--name", "p", "--new", "--stack", stack)
                 cfg = json.loads((b.p / ".lumos/config.json").read_text(encoding="utf-8"))
-                check(f"S2 {stack}:原本的測試設定一鍵不多、只補秘密掃描,講明新的沒加", cfg == {**old, "secret_scan": {"gate": "block"}} and "已經有別的測試設定" in out, f"{old} → {cfg}")
+                check(f"S2 {stack}:原本的測試設定一鍵不多、只補推送前的閘,講明新的沒加", cfg == {**old, "secret_scan": {"gate": "block"}, "ef_guard": {"gate": "block"}} and "已經有別的測試設定" in out, f"{old} → {cfg}")
     _npj(other_tests)
 
     def broken_parent(b):
@@ -489,7 +489,8 @@ def t_newproj_push_summary_is_read():
           "note-shape": {"gate": "note-shape", "kind": "passed", "undecided": 0, "checked": 1}, "doctor": {"gate": "doctor-run", "kind": "ran", "issues": 0, "checked": 3},
           "code-loop": {"gate": "code-loop-check", "kind": "passed", "undecided": 0, "checked": 1}, "drift": {"gate": "drift-check", "kind": "passed", "undecided": 0, "code_files": 1, "state": "done"},
           "reread": {"gate": "note-reread", "kind": "covered", "undecided": 0}, "secret-scan": {"gate": "secret-scan", "kind": "passed", "undecided": 0, "content_commits": 1},
-          "contract-diff": {"gate": "contract-diff", "kind": "passed", "undecided": 0, "compared": 1}, "room-guard": {"gate": "room-guard", "kind": "passed", "undecided": 0, "databases": 1}}      # 這一道總表不看,下面拿掉
+          "contract-diff": {"gate": "contract-diff", "kind": "passed", "undecided": 0, "compared": 1}, "room-guard": {"gate": "room-guard", "kind": "passed", "undecided": 0, "databases": 1},
+          "ef-guard": {"gate": "ef-guard", "kind": "passed", "undecided": 0, "contexts": 1}}      # room-guard 總表不看,下面拿掉
     check("S4 ★前置★ 每一道有閘名的檢查這裡都有樣本", hooks == sorted(ok), f"{hooks}")
     fine = [f"passed\t{g}\tr\t離開碼 0" for g in (*ok, "anchor", "anchor-baseline", "evidence-size")]      # 後三道總表不看,彙總照帶
     del ok["room-guard"]
@@ -499,6 +500,7 @@ def t_newproj_push_summary_is_read():
         b.fake_tool("gitleaks")
         b.fake_tool("oasdiff")
         b.fake_tool("ast-grep")
+        b.fake_tool("dotnet")
         cfg = json.loads((b.p / ".lumos/config.json").read_text(encoding="utf-8"))
         b.write(".lumos/config.json", json.dumps({**cfg, "contract_diff": {"gate": "block", "specs": ["openapi.json"]}}))
         b.write("a.cs", "@Database class A {}\n")
@@ -541,7 +543,7 @@ def t_newproj_push_summary_is_read():
                     return e | {"book": f.name}
             return None
         e = push(fine, events=ok.values())
-        check("S4 沒擋下的推送也記一筆彙總,帶每道的結果,而且記在本機帳", e and e["kind"] == "passed" and set(e["states"].values()) == {"passed"} and len(e["states"]) == 13
+        check("S4 沒擋下的推送也記一筆彙總,帶每道的結果,而且記在本機帳", e and e["kind"] == "passed" and set(e["states"].values()) == {"passed"} and len(e["states"]) == 14
               and e["book"] == ".governance-local.jsonl", str(e))
         t = states()
         check("S4 ★前置★ 每道檢查都查完、彙總也說沒擋 → 全部說放行", all(t[row_of[g]] == "ran" for g in ok), str({g: t[row_of[g]] for g in ok}))
@@ -786,8 +788,9 @@ def t_newproj_failed_try_keeps_last_good():
             "筆記形狀": {"gate": "note-shape", "kind": "passed", "checked": 1}, "圖譜健檢": {"gate": "doctor-run", "kind": "ran", "issues": 0, "checked": 3},
             "代碼審判定": {"gate": "code-loop-check", "kind": "passed", "checked": 1}, "存量漂移": {"gate": "drift-check", "kind": "passed", "code_files": 1, "state": "done"},
             "回頭重讀": {"gate": "note-reread", "kind": "covered"}, "秘密掃描": {"gate": "secret-scan", "kind": "passed", "content_commits": 1},
-            "介面契約比對": {"gate": "contract-diff", "kind": "passed", "compared": 1}, "C# 規則包": {"gate": "lint-new", "kind": "passed"}}
-    looked = ("checked", "code_files", "content_commits", "compared", "ran")
+            "介面契約比對": {"gate": "contract-diff", "kind": "passed", "compared": 1}, "資料庫升級守衛": {"gate": "ef-guard", "kind": "passed", "contexts": 1},
+            "C# 規則包": {"gate": "lint-new", "kind": "passed"}}      # 放最後:下面接著拿最後這一列的結果比
+    looked = ("checked", "code_files", "content_commits", "compared", "contexts", "ran")
 
     def zero(e):
         return {k: ([] if k == "ran" else 0) if k in looked else v for k, v in e.items()}
@@ -802,7 +805,7 @@ def t_newproj_failed_try_keeps_last_good():
     def go(b):
         b.init("--name", "p", "--stack", "csharp")
         b.write("a.cs", "class A {}\n")
-        b.write(".lumos/config.json", json.dumps({"secret_scan": {"gate": "block"}, "contract_diff": {"gate": "block", "specs": ["openapi.json"]}}))
+        b.write(".lumos/config.json", json.dumps({"secret_scan": {"gate": "block"}, "contract_diff": {"gate": "block", "specs": ["openapi.json"]}, "ef_guard": {"gate": "block"}}))
         sha = b.commit()
         good["C# 規則包"]["ran"] = good["C# 規則包"]["planned"] = json.loads((b.p / ".lumos/lint.json").read_text(encoding="utf-8"))["cs"]
         n = 0
@@ -1695,15 +1698,16 @@ def _npj_ci_steps(text):
     return out
 
 
-def _npj_ci(b, sha, names, before=_NPJ_ZERO, branch="main"):
-    """照雲端檔的步驟在乾淨複本裡跑(預設是主線第一次推送的樣子)→ {步驟: (離開碼, 輸出)}。"""
+def _npj_ci(b, sha, names, before=_NPJ_ZERO, branch="main", trunk="main"):
+    """照雲端檔的步驟在乾淨複本裡跑(預設是主線第一次推送的樣子)→ {步驟: (離開碼, 輸出)}。trunk:遠端的預設分支。"""
     c = b.base / "ci"
     shutil.rmtree(c, ignore_errors=True)
     subprocess.run(["git", "clone", "-q", str(b.base / "r.git"), str(c)], check=True, env=b.env, capture_output=True)
     subprocess.run(["git", "-C", str(c), "checkout", "-q", sha], check=True, env=b.env, capture_output=True)
+    subprocess.run(["git", "-C", str(c), "remote", "set-head", "origin", "-d"], check=True, env=b.env, capture_output=True)      # actions/checkout 不記預設分支
     genv = b.base / "genv"
     genv.write_text("", encoding="utf-8")
-    env = {**b.env, "BEFORE": before, "DEFAULT_BRANCH": "main", "GITHUB_REF_NAME": branch, "GITHUB_REF": f"refs/heads/{branch}", "GITHUB_SHA": sha,
+    env = {**b.env, "BEFORE": before, "DEFAULT_BRANCH": trunk, "GITHUB_REF_NAME": branch, "GITHUB_REF": f"refs/heads/{branch}", "GITHUB_SHA": sha,
            "GITHUB_ENV": str(genv)}
     (b.bin / "python").exists() or (b.bin / "python").symlink_to(sys.executable)
     steps = _npj_ci_steps((c / ".github/workflows/ci.yml").read_text(encoding="utf-8"))

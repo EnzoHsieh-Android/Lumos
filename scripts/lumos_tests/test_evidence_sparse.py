@@ -1393,7 +1393,7 @@ def t_evsp_samples_live_in_fixtures():
     _need_src("scripts/test_fixtures/csharp-T1-template.cs.txt")
     repo = Path(GRAPHCTL).resolve().parents[1]
     fx = repo / "scripts" / "test_fixtures"
-    files = [p for p in fx.rglob("*") if p.is_file()]
+    files = [p for p in fx.rglob("*") if p.is_file() and p != fx / "ef-guard" / "shop.txt"]   # 這一份是 EF Core 官方指令產的考題,不是證據的複本;只點名放過它
     tree = _evsp_git(repo, "ls-files", "-s", "-z", "--", f"{_EVSP_RR}/CSharp測試守衛/evidence/w17", f"{_EVSP_RR}/CSharp資安靜態檢查/evidence/realrun").stdout.decode("utf-8")
     known = {ln.split()[1] for ln in tree.split("\0") if ln}
     ids = _evsp_git(repo, "hash-object", "--no-filters", "--stdin-paths", input="\n".join(map(str, files)).encode()).stdout.decode().split()

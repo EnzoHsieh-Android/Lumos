@@ -223,14 +223,15 @@ App 改完，Lumos 可以在真的手機或平板上確認有沒有變慢、記�
 
 詳見 [lumos-android-evidence](skills/lumos-android-evidence/SKILL.md) 和 [Android 端到端驗收](docs/lumos-toolchain-knowledge/Projects/Android端到端驗收_計劃.md)。
 
-### 後端：介面相容和部署後的狀態
+### 後端：介面相容、資料庫升級和部署後的狀態
 
-這兩件事單元測試通常看不出來：
+這三件事單元測試通常看不出來：
 
 - **介面改了，舊的呼叫端會不會壞**：`lumos contract-diff` 在推送前比對 OpenAPI 文件，會弄壞既有呼叫端的改動先擋下。
+- **資料庫升級會不會弄丟資料**：`lumos ef-guard` 在推送前查 EF Core 的升級檔。忘了產、會刪資料、改了欄位名，都要處理好或寫清楚才推得出去。
 - **部署完是不是真的在工作**：`lumos deploy-verify` 在部署後確認服務真的有在處理請求或訊息，而不是只看 Pod 有沒有起來。
 
-兩項都要專案自己開。設定見 [指令參考](docs/指令參考.md)。
+新開的 C# 專案預設開著資料庫升級那一項，其他要自己開。設定見 [指令參考](docs/指令參考.md)。
 
 ### 防止筆記過期
 
