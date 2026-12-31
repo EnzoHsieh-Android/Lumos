@@ -17,7 +17,7 @@ description: 寫或審 Swift（Swift Concurrency／SwiftUI／iOS）代碼前必�
 
 ## 一、並行與 Swift Concurrency（本文件存在的理由）
 
-> **審查時機管道**：本文標「⚠ 不可機檢」的效能／適用性條目，其載重問已由 lumos 效能檢核機制在三時機自動推送（動手前 impact hook 注入／push 前 pitfalls advisory／終審 code-loop 鏡頭；內容源＝lumos-toolchain 圖譜 Systems/效能檢核目錄 iOS 段，雙向同步義務）——可機檢條目歸 SwiftLint／編譯器，勿靠人記。
+> **審查時機管道**：本文標「⚠ 不可機檢」的效能／適用性條目，其載重問已由 lumos 效能檢核機制在三時機自動推送（改檔時 impact hook 附上，改完那一次才看得到／push 前 pitfalls advisory／終審 code-loop 鏡頭；內容源＝lumos-toolchain 圖譜 Systems/效能檢核目錄 iOS 段，雙向同步義務）——可機檢條目歸 SwiftLint／編譯器，勿靠人記。
 
 ### R1. 互不依賴的等待必須並行 ⚠ 不可機檢，頭號條款
 ```swift

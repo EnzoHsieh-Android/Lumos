@@ -282,7 +282,7 @@ def t_impact_hook_stack_questions():
     txt_with_nodes = m.build_ranked_context(
         {"results": [{"node": "Systems/x", "kind": "direct", "pinned": False, "score": 0.5}],
          "meta": {}, "stack_questions": {"kt": ["問?"]}})
-    check("有節點時仍接指令", "動手前看一眼上面這些筆記" in txt_with_nodes, txt_with_nodes)
+    check("有節點時仍接指令", "拿這次改動對照上面這些筆記" in txt_with_nodes, txt_with_nodes)
 
     buf2 = io.StringIO()
     with contextlib.redirect_stdout(buf2):

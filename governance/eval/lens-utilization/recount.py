@@ -458,10 +458,10 @@ import time as _time
 SEC_FREE = re.compile(r"^可能相關的 (\d+) 篇")
 SEC_RESCUE = re.compile(r"^另外 (\d+) 篇分數不高但直接提到這個檔")
 SEC_LANE = re.compile(r"^守衛面參考——這 (\d+) 篇")
-SEC_LEGACY = re.compile(r"^(直接提到這個檔的筆記|透過連結間接牽到的筆記|這個檔過去出過的事故\(改之前先看\)):\s*$")
+SEC_LEGACY = re.compile(r"^(直接提到這個檔的筆記|透過連結間接牽到的筆記|這個檔過去出過的事故\((?:拿這次改動對照|改之前先看)\)):\s*$")
 SEC_STACK = re.compile(r"^\[.+ 效能檢核——")
 MULTI_NOTE = re.compile(r"^\(多檔 patch 只算了前 \d+ 檔,其餘只列名:(.*)\)\s*$")
-INSTRUCTION_PREFIX = "動手前看一眼上面這些筆記"
+INSTRUCTION_PREFIX = ("拿這次改動對照上面這些筆記", "動手前看一眼上面這些筆記")   # 後一種是 2026-12-31 改字前的,舊對話紀錄還有
 SCORE_LINE = re.compile(r"^\s+\d+(?:\.\d+)?\s+\S+\s+(.+?\.md)(?:\s|$)")            # 分數 種類詞 節點路徑(路徑可含空白)
 TRUNC_LINE = re.compile(r"^\s+\((?:\+(\d+) 條低分截斷,沒列出來|另有 (\d+) 條守衛面參考未列出)\)\s*$")
 LEGACY_NODE = re.compile(r"(?:^|\s)((?:[^\s/]+/)+[^\s]+?\.md)(?=\s|$)")

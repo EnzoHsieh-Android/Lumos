@@ -440,7 +440,7 @@ def extract_delta_query(payload: dict, cap_tokens: int = 512, cap_chars: int = 8
 
 
 _INJECT_INSTRUCTION = (
-    "動手前看一眼上面這些筆記:這次改動會不會影響到它們講的事?"
+    "拿這次改動對照上面這些筆記:會不會影響到它們講的事?"
     "真的有關的就順手更新,不確定的先在筆記裡記一句,不相關的跳過。"
 )
 
@@ -584,7 +584,7 @@ def build_additional_context(impact_data: dict) -> str:
 
     incidents = impact_data.get("incidents", [])
     if incidents:
-        lines.append("這個檔過去出過的事故(改之前先看):")
+        lines.append("這個檔過去出過的事故(拿這次改動對照):")
         for item in incidents:
             node = item.get("node", "?")
             matched_by = item.get("matched_by", "?")

@@ -37,7 +37,8 @@ Lumos 工具鏈(`scripts/lumos` + skills + governance 自動化)自身的知識�
 研究題:給一個任務,哪些節點該浮上來、排序對不對
 
 - [[Systems/lumos-cli-read]] — 讀/巡檢:doctor/context/contracts/search/links/backlinks/map/export/decisions/stale/recent/stats。
-- [[Systems/改檔前推播]] — 改檔前把牽連的筆記推到模型眼前的那支 hook:用哪個 repo 的圖譜查(worktree 裡的檔用那個 worktree)、冷卻窗。
+- [[Systems/改檔前推播]] — 改檔時附上牽連的筆記名字的那支 hook(模型改完那一次才看得到):用哪個 repo 的圖譜查(worktree 裡的檔用那個 worktree)、冷卻窗。
+- [[Systems/推播利用率量測]] — 從對話紀錄數改檔時附的筆記有沒有被打開、有沒有漏附的唯讀腳本。
 - [[Issues/worktree裡改檔推不出筆記]] — 已修:切進 worktree 後推播整個消失、沒提示;同寫法還有三支 hook 沒修。
 - [[Systems/retrieval-ranking]] — BM25F 排序+圖分融合推薦+impact 降噪(search 與 hook 面均已轉正——§6 七盞全綠;recommend 面 dormant)。
 - [[Projects/檢索訊號三件_計劃]] `[todo]` — 排隊中:別名欄只填 12% 但權重第二高、沒有真實查詢紀錄所以評測題庫是人編的、導覽樞紐標(被殺的 A3 是量法不是訊號)。
