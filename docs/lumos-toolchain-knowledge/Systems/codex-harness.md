@@ -3,7 +3,7 @@ type: system
 status: done
 created: 2026-09-05
 updated: 2026-12-31
-responsibility: 負責 lumos 的防護怎麼接到 Claude 與 Codex 兩家 CLI 上:進場提醒、改檔前推波及、派審查員附鏡頭、收工點名這四個時點的 hook 腳本,以及情境探針這支量「AI 有沒有自己去查脈絡」的儀器;不負責這些 hook 推出來的內容對不對(那是各機制自己的節點),也不負責 lumos 本體的讀寫語意
+responsibility: 負責 lumos 的防護怎麼接到 Claude 與 Codex 兩家 CLI 上:進場提醒、改檔時附波及、派審查員附鏡頭、收工點名這四個時點的 hook 腳本,以及情境探針這支量「AI 有沒有自己去查脈絡」的儀器;不負責這些 hook 推出來的內容對不對(那是各機制自己的節點),也不負責 lumos 本體的讀寫語意
 self_audit: gpt-5.6-sol/2026-10-08
 aliases: []
 about_code:
@@ -19,7 +19,7 @@ tags:
   - status/done
   - scope/platform
 summary: |-
-  KEY:[2026-09-25 prompt 稽核]進場 hook 開場白改成跟紀律範本一致:改檔前筆記會自動推、想自己查才敲 impact(拿掉「至少一行、被催也一樣」的舊補丁);對不上怎麼裁指回紀律區塊第 3 條,不再一刀切「以程式碼為準」。派工鏡頭超時說明是附在審查席派工詞上的,改成只叫它照派工詞審、★不附可照跑的補算指令★(審查席會照跑)。框外指示的規矩見 [[Systems/hook信任邊界]] [test:t_dispatch_lens_hook_timeout_notice_and_spec_marker]
+  KEY:[2026-09-25 prompt 稽核]進場 hook 開場白改成跟紀律範本一致:改檔時會附上筆記名字、動手前要知道就敲 impact(2026-12-31 照實測改字:Claude Code 改完那一次才看得到,Codex 沒驗)(拿掉「至少一行、被催也一樣」的舊補丁);對不上怎麼裁指回紀律區塊第 3 條,不再一刀切「以程式碼為準」。派工鏡頭超時說明是附在審查席派工詞上的,改成只叫它照派工詞審、★不附可照跑的補算指令★(審查席會照跑)。框外指示的規矩見 [[Systems/hook信任邊界]] [test:t_dispatch_lens_hook_timeout_notice_and_spec_marker]
   FLOW:lumos install →(Claude)~/.claude/hooks+settings.json+CLAUDE.md 區塊 /(Codex)~/.codex/hooks+hooks.json(--target codex,matcher 對照:Edit|Write→apply_patch、Agent→SubagentStart)+~/.agents/skills+AGENTS.md 同塊區塊+CODEX_HOME/agents/lumos_reviewer.toml → 使用者開一次互動 codex 按 Trust all → 之後 exec/互動兩模式 hook 都跑
   KEY:同一批 hook 腳本兩家共用(部署後驗收那支只註冊給 Claude,Codex 的註冊表轉換時略過,見 [[Systems/部署後驗收]]),差異全在 --harness codex 旗標與註冊表:SessionStart 入口提醒(additionalContext)、PreToolUse impact-hook 取 apply_patch 的檔、SubagentStart dispatch-lens 領席(armed token)、Stop check-graph-sync 讀 Codex 逐字稿(版本表 0.144.1/0.153.2,不在表略過不猜)
   KEY:★收工擋一次(2026-09-05,[[Projects/Codex行為精修_計劃]];同日套到 Claude,[[Projects/README審視五修_計劃]] d2)★:改了程式碼、筆記沒動 → 兩家都回 decision:block 一次讓模型續做補筆記或一句話說明——名額先佔(~/.cache/lumos/stop-block/<session_id> O_EXCL 建成才擋;目錄整條路徑不得經 symlink、owner 自己、0700)+stop_hook_active 雙護欄,LUMOS_STOP_BLOCK_OFF=1 關;reason ≤1500 字、≤10 檔、檔名消毒包反引號並標明只是檔名。f02 後測 3/3 擋到、模型皆回一句說明;天花板=逼表態不是逼寫對
@@ -90,7 +90,7 @@ related:
 
 代碼審 r2 再次證明只在 `already=True` 時保護別人不夠：`already=False` 的等待端可能因背景啟動失敗已釋放鎖，後續有新持有者。等待端的快取命中路徑因此一律不刪鎖；正常背景工作在快取寫完後按啟動者資料清自己的鎖，`t_lens_timeout_keeps_warming_cache` 驗這條整合路徑。`t_lens_stale_lock_reports_uncertainty` 加了「取得→啟動失敗→換入→快取命中」的先紅後綠回歸。
 
-> 白話:lumos 原本的「防護」全掛在 Claude Code 上——進場提醒、改檔前推波及、派審查員附鏡頭、收工點名沒補的筆記。這篇講的是同一套東西怎麼接到 OpenAI 的 Codex CLI 上、哪些地方兩家行為刻意不同、哪些是 Codex 平台補不了的限制。程式碼只告訴你現在長怎樣;為什麼這樣接、哪裡踩過雷,看這裡和下面兩份計劃。
+> 白話:lumos 原本的「防護」全掛在 Claude Code 上——進場提醒、改檔時附波及、派審查員附鏡頭、收工點名沒補的筆記。這篇講的是同一套東西怎麼接到 OpenAI 的 Codex CLI 上、哪些地方兩家行為刻意不同、哪些是 Codex 平台補不了的限制。程式碼只告訴你現在長怎樣;為什麼這樣接、哪裡踩過雷,看這裡和下面兩份計劃。
 
 ## 六層對照(裝一次接兩家)
 

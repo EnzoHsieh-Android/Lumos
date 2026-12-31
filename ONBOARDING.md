@@ -66,7 +66,7 @@ hooks 是提交/推送時自動跑的檢查程式,git 規定一個 repo 一份,�
 ```bash
 cd <你的專案> && scripts/install-hooks.sh --force
 ```
-裝三樣:git hooks(提交/推送的關卡)、Claude hooks(開場提示、改檔前附合約、派工前附相關節點、收工核對圖譜有沒有跟上)、Claude 設定註冊。`--force` 是必要的——不加會跳過你機器上的舊版不更新。
+裝三樣:git hooks(提交/推送的關卡)、Claude hooks(開場提示、改檔時附相關筆記(AI 改完那一次才看得到;Claude Code 實測,Codex 沒驗)、派工前附相關節點、收工核對圖譜有沒有跟上)、Claude 設定註冊。`--force` 是必要的——不加會跳過你機器上的舊版不更新。
 
 **③ 選用,每台機器一次:全域 `lumos` 指令**
 

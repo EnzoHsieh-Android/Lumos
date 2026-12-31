@@ -69,7 +69,7 @@ The message is for AI: its instructions require it to update the notes and retry
   </a>
 </p>
 
-1. **Read the code, add context**: AI reads the code first. When it edits a file, the tool supplies related notes with reasons the code cannot reveal. For descriptions of code behavior, code takes precedence over conflicting notes. For deployment state, business constraints, and other questions code cannot answer, verify or ask a person.
+1. **Read the code, add context**: AI reads the code first. When it edits a file, the tool supplies related notes with reasons the code cannot reveal (the AI sees them once that edit is done, and uses them to check it; measured on Claude Code, not verified on Codex). For descriptions of code behavior, code takes precedence over conflicting notes. For deployment state, business constraints, and other questions code cannot answer, verify or ask a person.
 2. **Assign AI reviewers based on risk**: See "How code review works" below.
 3. **Every finding needs an outcome**: Fix it, explain why it will not be fixed, or disprove it with evidence. Addressing every finding is a condition for passing this gate.
 4. **Update the notes**: Record trade-offs and verification methods in the note responsible for that file, ready for the next change.
@@ -651,7 +651,7 @@ You cannot rely on gut feeling alone to tell whether a rule change broke somethi
 - **Review replay**: Reviewed cases preserve their original verdict as a baseline for later comparison (this is called “freezing”). The current judging code recomputes it (no new AI review); a mismatch is flagged so someone can check whether a rule change broke something.
 - **Retrieval exam**: Uses questions with human-labelled answers to check whether the tool finds the notes it needs.
 - **Scenario probes**: Gives the AI plain-language requests to carry out in an isolated copy of the repo, checking whether it looks up notes and uses the right commands on its own. Each run restarts from the same frozen copy, an incident stops the whole batch, and broken runs are not scored (details in the [October 7–10 update audit](docs/updates/2026-10-10-readme-audit.md) (Chinese)).
-- **Missed notes**: Checks whether the notes shown before an edit omit any that should be read.
+- **Missed notes**: Checks whether the notes supplied with an edit omit any that should be read.
 
 <p align="center">
   <a href="assets/evals-overview-en.svg">

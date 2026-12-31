@@ -14,7 +14,7 @@ flowchart TB
         CLI["scripts/lumos<br/>(python3 標準庫單檔 CLI)"]
         TEST["scripts/test_lumos.py"]
         GHOOKS["scripts/hooks/<br/>git: pre-commit / post-commit / pre-push"]
-        CHOOKS["scripts/hooks/claude/<br/>四個時點的自動提醒:進場(程式碼為主、圖譜補脈絡,哪層防護掉了、上次 CI 結果) · 改檔前(這個檔會波及哪些節點) · 派審查員前(把相關節點附進派工單) · 收工(改了 code 沒動節點:兩家都擋一次要補)<br/>同一批檔兩家共用;改檔後的腐化偵測 2026-08-21 撤除"]
+        CHOOKS["scripts/hooks/claude/<br/>四個時點的自動提醒:進場(程式碼為主、圖譜補脈絡,哪層防護掉了、上次 CI 結果) · 改檔時(這個檔會波及哪些節點;AI 改完那一次才看到,Codex 沒驗) · 派審查員前(把相關節點附進派工單) · 收工(改了 code 沒動節點:兩家都擋一次要補)<br/>同一批檔兩家共用;改檔後的腐化偵測 2026-08-21 撤除"]
         INST["安裝器<br/>get.sh · get.ps1 · install.sh<br/>install-hooks.sh · install-graph-toolchain.sh · merge-claude-settings.py"]
         TPL["scripts/templates/graph-discipline.md<br/>(程式碼為主、圖譜補脈絡的紀律範本)"]
         RENAME["scripts/graph-rename.sh · fetch-notesmd.sh<br/>(notesmd move 封印)"]
@@ -146,7 +146,7 @@ flowchart TB
 **工作進行中,系統在四個時點主動把東西推到你眼前**(前三個只提醒;收工那個會擋一次,同一個會談第二次才放行):
 
 - 一進場:提醒程式碼為主、筆記補脈絡
-- 改檔之前:「你要改的這個檔會波及哪幾篇」
+- 改檔時:「這個檔會波及哪幾篇」——掛鉤在改之前跑,但 AI 要等那一次改完才看得到(Claude Code 實測,Codex 沒驗);用命令列改檔是改完才推
 - 派審查員之前:把牽連到的規則和事故自動附上去
 - 收工時:改了程式卻沒動筆記,擋一次要你補或說明
 
@@ -165,7 +165,7 @@ flowchart TB
 flowchart TB
     subgraph BEFORE["🟣 回合內 hooks (Claude / Codex 同一批 · 推播為主)"]
         ENTRY["一進場(SessionStart)<br/>提醒「先讀程式碼、圖譜補脈絡」<br/>+ 哪層防護掉了才多一行 + 上次 CI 結果"]
-        PRE["改檔之前(PreToolUse: impact-hook)<br/>把「這個檔會波及哪些節點、這裡出過什麼事故」推到眼前<br/>(Codex 改檔走 apply_patch,一樣接得到)"]
+        PRE["改檔時(PreToolUse: impact-hook)<br/>附上「這個檔會波及哪些節點、這裡出過什麼事故」<br/>AI 改完那一次才看到(Claude Code 實測)<br/>(Codex 改檔走 apply_patch,一樣接得到;何時看到沒驗)"]
         LENS["派審查員之前(dispatch-lens)<br/>把相關節點自動附進派工單,連同「規則綁的測試還在不在」<br/>Claude:改派工單 / Codex:審查員開場自己領一份"]
         STOPH["收工時(Stop: check-graph-sync)<br/>改了 code 卻沒動節點 → 兩家都擋一次,要它補或說明<br/>(2026-09-05 起;之前 Claude 的『提醒』只進除錯日誌)<br/>(環境變數 LUMOS_STOP_BLOCK_OFF=1 可關)"]
     end
@@ -197,7 +197,7 @@ flowchart TB
     class BEFORE,ENTRY,PRE,LENS,STOPH push
 ```
 
-> **這是地板,不是裁判**:動手前的提醒可以被無視,git 那兩道關卡可以用 `--no-verify` 繞過(後果自負;跳過提交多半會留下紀錄,跳過推送不會)。
+> **這是地板,不是裁判**:改檔時的提醒可以被無視,git 那兩道關卡可以用 `--no-verify` 繞過(後果自負;跳過提交多半會留下紀錄,跳過推送不會)。
 > 它守得住「忘了」和「隨手漏」,守不住「刻意繞」——那一層永遠留給人。
 
 ## 5. 審查為什麼會越審越準

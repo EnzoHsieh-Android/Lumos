@@ -1234,8 +1234,8 @@ def t_lens_recount_parses_all_sections():
         "可能相關的 2 篇(依關聯度排序):", "  0.42 直接 Systems/f1.md", "  0.31 hop2 Systems/有 空白.md",
         "另外 1 篇分數不高但直接提到這個檔,一併列出:", "  0.10 直接/basename-match Systems/r1.md", "  (+3 條低分截斷,沒列出來)",
         "守衛面參考——這 1 篇是軟標記樞紐,跟每支檔都近,未被本次改動直接證實相關:", "  0.20 hop1 Systems/l1.md",
-        "[py 效能檢核——動手時順答這幾個問題]", "  - 迴圈裡有沒有逐筆查詢?", "",
-        "動手前看一眼上面這些筆記:這次改動會不會影響到它們講的事?真的有關的就順手更新,不確定的先在筆記裡記一句,不相關的跳過。",
+        "[py 效能檢核——拿這次改動答這幾個問題]", "  - 迴圈裡有沒有逐筆查詢?", "",
+        "拿這次改動對照上面這些筆記:會不會影響到它們講的事?真的有關的就順手更新,不確定的先在筆記裡記一句,不相關的跳過。",
         _LENS_FRAME_CLOSE])
     r = m.parse_push(full)
     check("推播四段①:四段節點都進推了、分數與種類詞不混進路徑",
@@ -1254,9 +1254,13 @@ def t_lens_recount_parses_all_sections():
     r = m.parse_push(multi)
     check("推播四段④:多檔 patch 多塊 → 聯集,只列名的檔記下來", r["nodes"] == {"Systems/a.md", "Systems/b.md"} and r["impact_skipped"] == ["src/c.py", "src/d.py"] and r["complete"], str(r))
     legacy = "\n".join(["直接提到這個檔的筆記:", "  ★INVARIANT★ Systems/g1.md  (body-inline-code)", "透過連結間接牽到的筆記:",
-                        "  hop1 Systems/g2.md  via Systems/g1.md", "這個檔過去出過的事故(改之前先看):", "  Issues/g3.md  (trigger)"])
+                        "  hop1 Systems/g2.md  via Systems/g1.md", "這個檔過去出過的事故(拿這次改動對照):", "  Issues/g3.md  (trigger)"])
     r = m.parse_push(legacy)
     check("推播四段⑤:舊版三段也認", r["nodes"] == {"Systems/g1.md", "Systems/g2.md", "Issues/g3.md"} and r["complete"], str(r))
+    # 2026-12-31 改字前留下的對話紀錄還在,兩種字樣都要認(掛鉤的字改了、量測沒跟上時,整筆會被當成讀不懂)
+    old = legacy.replace("(拿這次改動對照):", "(改之前先看):") + "\n動手前看一眼上面這些筆記:這次改動會不會影響到它們講的事?"
+    r = m.parse_push(old)
+    check("推播四段⑥:改字前的事故標題與收尾句照樣認", "改之前先看" in old and r["nodes"] == {"Systems/g1.md", "Systems/g2.md", "Issues/g3.md"} and r["complete"], str(r))
 
 
 def t_lens_recount_miss_classify():

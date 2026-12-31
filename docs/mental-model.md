@@ -12,7 +12,7 @@ This is for people who have decided to use it and want to know how it actually w
    For *what the code does right now*, the code is the authority. Notes record only what the code can't tell you: why a decision was made, what was rejected, limits the code can't see, and traps already hit. Things the code can't answer either — deployment settings, actual database values, production behaviour — have to be checked, run, or asked about.
 
 2. **Read the code, then the notes.**
-   To change an existing system, first read the code yourself. Before you edit a file, the tooling puts the related notes in front of you to supply the boundaries and the landmines. When a note's description of behaviour disagrees with the code, go with what the code does, then record what the note got wrong.
+   To change an existing system, first read the code yourself. Before you edit, look the notes up yourself (`lumos impact --file <file>`) for the boundaries and the landmines. The tooling also attaches the names of related notes when a file is edited, but the AI only sees them once that edit is done (measured on Claude Code; not verified on Codex), so they serve as a check after the fact. When a note's description of behaviour disagrees with the code, go with what the code does, then record what the note got wrong.
 
 3. **Write back on the way out.**
    Put the decisions and the verification results back while you're still the witness — don't leave the next person doing archaeology.

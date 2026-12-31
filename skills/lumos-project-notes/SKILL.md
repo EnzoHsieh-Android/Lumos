@@ -32,7 +32,7 @@ description: 專案知識圖譜(docs/{project}-knowledge/)的進場與讀寫—�
 
 - 寫或改測試先讀 `commands/03-寫回圖譜.md`〈實作測試品質〉；先列輸入、預期結果、判準來源與應抓到的錯誤。
 
-- `lumos impact --file <檔>` / `--diff <範圍>`:哪些筆記、驗證、決策會受影響(Edit 前 hook 也會塞一份,但只推你碰到的檔)。
+- `lumos impact --file <檔>` / `--diff <範圍>`:哪些筆記、驗證、決策會受影響(改檔時 hook 也會附一份,但改完那一次才看得到(Claude Code 實測;Codex 沒驗)、只列你碰到的檔,所以動手前自己跑)。
 - `lumos pitfalls --diff <範圍>`:風險分級;`tier: high` 要過代碼審(`lumos-code-loop`)。
 - 要刪 / 改名東西:`lumos search <舊名> --code` 逐句判哪些筆記還在講它。
 - 改了環境 / 流程 / 設定(版本、金鑰、hook、排程):`lumos stale --candidate --match <關鍵字>` 列出寫了「改到這個就該重驗」的驗證紀錄。

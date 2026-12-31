@@ -231,4 +231,4 @@ for (Order o : orderRepo.findAll()) { o.getItems().size(); }
 {"java": ["./gradlew spotbugsMain -PsarifOut={LINT_SARIF_OUT}"]}
 ```
 
-**其餘的坑靠審查鏡頭**：本文標「⚠ 不可機檢」的條目，載重問題已經由 lumos 的效能檢核機制在三個時機自動推送（動手前、推送前、終審），內容來源是圖譜的 `Systems/效能檢核目錄` Java 段——兩邊有雙向同步義務，改一邊要改另一邊。
+**其餘的坑靠審查鏡頭**：本文標「⚠ 不可機檢」的條目，載重問題已經由 lumos 的效能檢核機制在三個時機自動推送（改檔時，改完那一次才看得到、Codex 沒驗；推送前；終審），內容來源是圖譜的 `Systems/效能檢核目錄` Java 段——兩邊有雙向同步義務，改一邊要改另一邊。
