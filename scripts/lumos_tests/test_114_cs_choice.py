@@ -1101,9 +1101,10 @@ def _cs_unseen(root, fake, **kw):
 def t_cs_choice_honest_layer():
     """[CSharp選擇點回指 S13] 誠實層跟著選擇點實際看的語言走:宣告了 C# 平台且已生效時 .cs 不列為沒看的檔;還沒生效(含被環境變數推到未來)時算進去,
     列出選擇點的提醒行「提醒:」開頭、含「對 C# 還沒生效」,放行小結維持只印支數;同時宣告 C# 與 Java 改 .java 時字樣是「選擇點只看 Kotlin、C#」,
-    沒宣告 C# 時逐字照舊;路徑認得出的產生檔不列、只靠檔頭認出的照列;語言表拿掉 C# 那一列後字樣回到原樣;只宣告 Kotlin 或沒宣告時照舊。
+    沒宣告 C# 時逐字照舊;路徑認得出的產生檔不列、只靠檔頭認出的照列;語言表拿掉 C# 那一列後字樣回到原樣;只宣告 Kotlin 或沒宣告時,小結照舊、列出選擇點講幾支沒查。
     判準來源:計劃預期值表 S13 十列。翻紅釘:選擇點看的副檔名仍寫死 .kt → 已生效那條紅;不看生效日 → 還沒生效那條紅;字樣寫死 → Kotlin、C# 那條紅;
-    字樣照宣告不照語言表 → 拿掉那一列那條紅;產生檔不排除 → Migrations 那條紅。"""
+    字樣照宣告不照語言表 → 拿掉那一列那條紅;產生檔不排除 → Migrations 那條紅;
+    _unseen_undeclared_lines 回空 → 沒有設定檔與只宣告 Kotlin 那兩條紅;不看宣告、永遠都印 → 對照那條紅。"""
     m = _load_lumos_inproc()
     roots = []
     cs_src, cs_hits = _cs_cmp(1)
@@ -1177,7 +1178,12 @@ def t_cs_choice_honest_layer():
         nroot = repo({_CS_MAIN: cs_src}, config=None)
         cell, say = _cs_unseen(nroot, fake)
         (rc, out, _e, _f) = _cs_points(nroot, fake)
-        check("S13 沒有設定檔,改 src/App/Vm.cs → 兩處都沒有沒看的提醒", cell is None and say == "" and "沒看過" not in out and "提醒" not in out, f"{cell} {say!r}\n{out[-300:]}")
+        unchecked, said = "提醒:這次改到的 1 支 .cs 正式碼沒查:沒宣告測試平台(.lumos/config.json)", lambda o: [ln.strip() for ln in o.splitlines() if "提醒" in ln]
+        check("S13 沒有設定檔,改 src/App/Vm.cs → 判定小結不提醒;列出選擇點剛好印一句 1 支沒查與原因(2027-01-01 翻案:原本兩處都不提醒,見 [待問 S15])",
+              cell is None and say == "" and said(out) == [unchecked], f"{cell} {say!r}\n{out[-300:]}")
+        check("S13 ★對照★ 同一個案例宣告了 C# 測試平台 → 列出選擇點沒有這一句", said(_cs_points(root, fake)[1]) == [])
+        # 上面「只宣告 Kotlin 平台」那條說的輸出相同,2027-01-01 起不含這一句:選擇點對 C# 照樣沒查
+        check("S13 只宣告 Kotlin 平台 → 列出選擇點也剛好印這一句", said(_cs_points(ktroot, fake)[1]) == [unchecked])
     finally:
         _ck_cleanup(*roots)
 

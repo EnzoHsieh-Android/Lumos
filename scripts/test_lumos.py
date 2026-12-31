@@ -300,6 +300,7 @@ _os_mod.environ.setdefault("LUMOS_FIX_RECHECK_SINCE", "9999-12-31")   # 末輪�
 _os_mod.environ.setdefault("LUMOS_REVIEW_COVER_SINCE", "9999-12-31")   # 審過的內容:既有造帳測試停在生效前(不核對看過的是哪一版);新測試用 _cov_on 改
 _os_mod.environ.setdefault("LUMOS_REVIEW_BASIS_SINCE", "9999-12-31")   # 記帳依據判讀:既有造帳測試停在生效前(不判、不寫新欄位、不印提示);新測試用 _rbj_since 改
 _os_mod.environ.setdefault("LUMOS_EXPECTED_SOURCE_SINCE", "9999-12-31")   # 預期結果寫是誰定的:既有計劃與推送測試停在生效前(不讀來源欄、不擋沒有條款的計劃);新測試用 _ex_new 改
+_os_mod.environ.setdefault("LUMOS_UNDECIDED_SINCE", "9999-12-31")   # 待問沒回答不能簽核:既有計劃測試停在生效前(看不出誰定的列照舊能簽);新測試用 _ud 改
 
 
 def run(vault, *args, expect_rc=None):

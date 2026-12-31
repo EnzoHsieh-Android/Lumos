@@ -216,7 +216,7 @@ def t_expsrc_consent_not_basis():
         check(f"S17 「{txt}」不點名", _ex_one(_ex_q(1, txt), f"Q1「{txt}」") == ("human", ""))
     with _ex_new(quotes=_ex_q(1, "滿五百折價"), table=_ex_row("待問:剛好五百算不算", inp="剛好 500 元", exp="折價")) as x:
         tid = x.js()["source"]["rows"][0]["id"]
-        x.origin("--answer", tid, "--quote=可以")
+        x.origin("--answer", tid, "--quote=可以", "--means", "改成別的")
         x.edit("| 折價 | 待問:剛好五百算不算 |", "| 折價 | Q2「可以」 |")
         r = x.js()["source"]["rows"][0]
         check("S17 待問的列人回「可以」,來源改引那筆回答 → 不點名", r["kind"] == "human", str(r))
@@ -393,7 +393,7 @@ def t_expsrc_never_fewer_questions():
         rows = x.js()["source"]["rows"]
         p = Path(f"{x.d}-asked.json")
         import json as _j
-        p.write_text(_j.dumps([{"question": "應付多少?", "options": {"A": "400", "B": "450"}, "now": "A", "id": rows[0]["id"]}], ensure_ascii=False), encoding="utf-8")
+        p.write_text(_j.dumps([{"question": "應付多少?", "options": {"A": "應付 400 元", "B": "應付 450 元"}, "now": "A", "id": rows[0]["id"]}], ensure_ascii=False), encoding="utf-8")
         try:
             x.origin("--asked", str(p), "--quote=A")
         finally:
@@ -494,7 +494,7 @@ def t_expsrc_asked_keeps_row():
         p = Path(f"{x.d}-asked.json")
 
         def ask(quote):
-            p.write_text(_j.dumps([{"id": a, "question": "門檻怎麼算", "options": {"A": "含本身", "B": "不含本身"}, "now": "B"}], ensure_ascii=False), encoding="utf-8")
+            p.write_text(_j.dumps([{"id": a, "question": "門檻怎麼算", "options": {"A": "打九折", "B": "不打折"}, "now": "B"}], ensure_ascii=False), encoding="utf-8")
             try:
                 x.origin("--asked", str(p), f"--quote={quote}")
             finally:
@@ -512,10 +512,11 @@ def t_expsrc_asked_keeps_row():
 def t_expsrc_merge_open_row():
     """[預期結果 S6] 選擇點併題:待問的列不教人加 --as-is(加了會被擋),AI 定的列照教。
     翻紅釘:不分種類都印 → 第一條紅。"""
+    from types import SimpleNamespace
     m = _load_lumos_inproc()
     for kind, src, want in (("待問", "待問:要不要分頁呢", False), ("AI 定", "AI 定:沒選「80 筆」,一頁看得完", True)):
         r = _ex_view(_EX_Q1, _ex_row(src))["rows"][0]
-        rep_ = {"src": {"rows": [r]}, "plan": "Projects/P_計劃.md", "restate": None}
+        rep_ = {"src": {"rows": [r]}, "ud": SimpleNamespace(rows=[r]), "plan": "Projects/P_計劃.md", "restate": None}
         out = "\n".join(m._sd_merge_asks([], [{"plan": "Projects/P_計劃.md", "g": m._es_group(r), "rep": rep_, "cover": set(), "said": None}])[0][0]["more"])
         check(f"S6 併題時{kind}的列{'照教' if want else '不教'}加 --as-is", ("--as-is" in out) == want and f"--answer {r['id']}" in out, out)
 

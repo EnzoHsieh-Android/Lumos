@@ -837,7 +837,7 @@ def _git_path_strip_sites(src, label="src"):
 def _git_path_guard_files():
     """取 git 路徑結構守衛要掃的檔:scripts/lumos、補取證據、秘密掃描、資料庫升級、審過的內容四個模組與 scripts/hooks/claude/*.py(後面幾種匯入不到 _git_line)。"""
     base = Path(GRAPHCTL).resolve().parent
-    return [base / "lumos", base / "evidence_sparse.py", base / "leak_scan_guard.py", base / "ef_guard.py", base / "review_cover.py", *sorted((base / "hooks" / "claude").glob("*.py"))]
+    return [base / "lumos", base / "evidence_sparse.py", base / "leak_scan_guard.py", base / "ef_guard.py", base / "undecided.py", base / "review_cover.py", *sorted((base / "hooks" / "claude").glob("*.py"))]
 
 
 def _git_path_strip_sites_in_repo():
