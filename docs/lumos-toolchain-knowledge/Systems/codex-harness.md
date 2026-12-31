@@ -3,7 +3,7 @@ type: system
 status: done
 created: 2026-09-05
 updated: 2026-12-31
-responsibility: 負責 lumos 的防護怎麼接到 Claude 與 Codex 兩家 CLI 上:進場提醒、改檔前推波及、派審查員附鏡頭、收工點名這四個時點的 hook 腳本,以及情境探針這支量「AI 有沒有自己去查脈絡」的儀器;不負責這些 hook 推出來的內容對不對(那是各機制自己的節點),也不負責 lumos 本體的讀寫語意
+responsibility: 負責 lumos 的防護怎麼接到 Claude 與 Codex 兩家 CLI 上:進場提醒、改檔時附波及、派審查員附鏡頭、收工點名這四個時點的 hook 腳本,以及情境探針這支量「AI 有沒有自己去查脈絡」的儀器;不負責這些 hook 推出來的內容對不對(那是各機制自己的節點),也不負責 lumos 本體的讀寫語意
 self_audit: gpt-5.6-sol/2026-10-08
 aliases: []
 about_code:
@@ -90,7 +90,7 @@ related:
 
 代碼審 r2 再次證明只在 `already=True` 時保護別人不夠：`already=False` 的等待端可能因背景啟動失敗已釋放鎖，後續有新持有者。等待端的快取命中路徑因此一律不刪鎖；正常背景工作在快取寫完後按啟動者資料清自己的鎖，`t_lens_timeout_keeps_warming_cache` 驗這條整合路徑。`t_lens_stale_lock_reports_uncertainty` 加了「取得→啟動失敗→換入→快取命中」的先紅後綠回歸。
 
-> 白話:lumos 原本的「防護」全掛在 Claude Code 上——進場提醒、改檔前推波及、派審查員附鏡頭、收工點名沒補的筆記。這篇講的是同一套東西怎麼接到 OpenAI 的 Codex CLI 上、哪些地方兩家行為刻意不同、哪些是 Codex 平台補不了的限制。程式碼只告訴你現在長怎樣;為什麼這樣接、哪裡踩過雷,看這裡和下面兩份計劃。
+> 白話:lumos 原本的「防護」全掛在 Claude Code 上——進場提醒、改檔時附波及、派審查員附鏡頭、收工點名沒補的筆記。這篇講的是同一套東西怎麼接到 OpenAI 的 Codex CLI 上、哪些地方兩家行為刻意不同、哪些是 Codex 平台補不了的限制。程式碼只告訴你現在長怎樣;為什麼這樣接、哪裡踩過雷,看這裡和下面兩份計劃。
 
 ## 六層對照(裝一次接兩家)
 
