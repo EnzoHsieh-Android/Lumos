@@ -1386,6 +1386,11 @@ def _ci_test_tools_problems(ci, action):
             out.append(f"{job} 的工具沒裝在要用的那一步之前")
     if "gh release download" in ci or "ast-grep-cli" in ci:
         out.append("ci.yml 又自己抄了一份工具安裝")
+    real, order = "C# 新專案起點用真的 .NET 跑", jobs["gates#order"]      # 全套裡這四支只驗不靠 .NET 的那一半,這一步不見了就沒有地方真的跑
+    before = ["裝齊外部工具", "裝 .NET", real]
+    if any(w not in jobs["gates"].get(real, "") for w in ('LUMOS_CSHARP_STARTER_DOTNET: "1"', "t_starter_first_push_green", "t_guard_tests_catch", "t_banned_raw_sql", "t_dotnet_gates_real")) \
+            or [n for n in order if n in before] != before or use not in jobs["gates"].get(before[0], ""):
+        out.append("gates 沒有用真的 .NET 跑 C# 新專案起點那四支,或工具沒裝在它之前")
     steps, order = _ci_split_action(action)
     if order != list(_CI_TEST_TOOL_STEPS):
         out.append(f"共用動作的步驟不是那五支:{order}")
@@ -1404,7 +1409,7 @@ def t_ci_yml_test_tools_in_sync():
     probs = _ci_test_tools_problems(ci, action)
     check("真的檔沒問題", not probs, "\n".join(probs))
     use = "        uses: ./.github/actions/test-tools\n"
-    a, b, c, d = ci.split(use)
+    a, b, c, d = ci.split(use, 3)
     step = "      - name: 裝測試要用的外部工具\n        if: steps.suite.outputs.suite == 'docs'\n" + use
     cut = action.index("    - name: 裝釘版本的 oasdiff")
     for label, bad_ci, bad_action in (
@@ -1413,6 +1418,8 @@ def t_ci_yml_test_tools_in_sync():
         ("gates 不用共用動作", a + use + b + use + c + "        run: true\n" + d, action),
         ("prep 的 if 改錯", ci.replace(step, step.replace("'docs'", "'full'")), action),
         ("prep 裝在跑測試之後", ci.replace(step, "").replace("  shards:\n    needs: prep", step + "  shards:\n    needs: prep"), action),
+        ("真的 .NET 那步少一支", ci.replace(" t_guard_tests_catch", ""), action),
+        ("真的 .NET 那步沒帶開關", ci.replace('LUMOS_CSHARP_STARTER_DOTNET: "1"', 'X: "1"'), action),
         ("ci.yml 又抄一份", ci.replace(step, step + "      - name: 裝釘版本的 ast-grep\n        run: python -m pip install --quiet ast-grep-cli==0.51.1\n"), action),
         ("動作少一支", ci, action[:cut]),
         ("動作少寫 shell", ci, action.replace("      shell: bash\n", "", 1)),

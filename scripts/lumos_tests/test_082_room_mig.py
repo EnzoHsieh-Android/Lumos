@@ -684,6 +684,8 @@ def t_skip_env_message_matches_ledger():
         "secret-scan": ("LUMOS_SKIP_SECRET_SCAN", lambda r: m._ss_say_skip_env(r), "已記進治理帳"),
         "contract-diff": ("LUMOS_SKIP_CONTRACT_DIFF", lambda r: m._cd_say_skip_env(r), "已記進治理帳"),
         "ef-guard": ("LUMOS_SKIP_EF_GUARD", lambda r: m._efg_say_skip_env(r), "已記進治理帳"),
+        "vuln-scan": ("LUMOS_SKIP_VULN_SCAN", lambda r: m._dn_say_skip_env(r, "vuln-scan"), "已記進治理帳"),
+        "dotnet-checks": ("LUMOS_SKIP_DOTNET_CHECKS", lambda r: m._dn_say_skip_env(r, "dotnet-checks"), "已記進治理帳"),
         "note-shape": ("LUMOS_SKIP_NOTE_SHAPE", lambda r: m.cmd_note_shape(repo=str(r), staged=True), "已記進治理帳"),
         "note-audit": ("LUMOS_SKIP_NOTE_AUDIT", lambda r: m.cmd_note_audit_check(repo=str(r), diff_range="a..b"), "已記進治理帳;CI 照查"),
         "note-reread": ("LUMOS_SKIP_REREAD_CHECK", lambda r: m.cmd_note_audit_reread_check(repo=str(r), diff_range="a..b"),

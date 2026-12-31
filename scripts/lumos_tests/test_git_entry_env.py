@@ -417,7 +417,7 @@ _GEE_TOOL_SPAWNS = {
     "_teardown_global_hooks": ("收自己的鉤子", 1), "enforcement_status": ("看 Codex 版本", 1), "_lint_new_cli_missing": ("找工具在不在", 1), "spawn": ("叢集查詢", 1),
     "forward": ("叢集轉接", 1), "_ss_git_stream": ("字面 git", 1), "_any_alive": ("找字串", 1), "_xcb_macro_sites": ("讀 Xcode 結果", 1),
     "_xcb_read_results": ("讀 Xcode 結果", 1), "_xct_xcode_missing": ("找 Xcode", 1), "_xct_summary": ("讀 Xcode 結果", 1), "_ci_gh": ("查線上檢查", 1),
-    "_lens_git": ("字面 git", 2), "_choice_sg_rss": ("看記憶體", 1),
+    "_lens_git": ("字面 git", 2), "_choice_sg_rss": ("看記憶體", 1), "_dotnet_sdk_majors": ("看裝了哪幾版 .NET,在系統根目錄問", 1),
 }
 # 看不到的寫法(照實講):git 的子命令放在變數裡、自己另取名字又不含 git 的包裝、執行期才組出來的模組名。
 _GEE_SUB = {"run", "Popen", "call", "check_call", "check_output", "getoutput", "getstatusoutput"}

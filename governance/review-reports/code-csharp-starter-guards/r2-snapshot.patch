@@ -1,0 +1,1817 @@
+# lumos-freeze v1 base=- from=410d2eac97e3eb197a58f4c0cd66e9180e7b8df9 head=eef287709a306ae2190f1adc236ed7aaddb11140
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 85ee17219d830d836f656c38f3ad9ccdac3fdcc7..2b7079b059e463ab7f805a373db881aa65f8cac3 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -405,20 +405,37 @@ jobs:
+           fi
+           python scripts/lumos note-audit reread-check --diff "$BEFORE..$SHA" --push-remote origin --pushed-ref "$GITHUB_REF" --repo . || true
+       - name: Anchor verify (baseline 缺失必紅)
+         env:
+           BEFORE: ${{ github.event.before }}   # 推主線時頂端就是遠端主線,要靠推送前的舊頂端才比得出簽章有沒有消失;合併請求事件是空的
+         run: |
+           test -f governance/anchor-baseline.json || { echo "anchor baseline 缺失"; exit 1; }
+           # 強制推送後舊頂端可能不在這份複本裡,先試著抓一次;抓不到就由驗簽擋下並講是哪個提交
+           if [ -n "$BEFORE" ] && ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then git fetch -q --no-tags origin "$BEFORE" || true; fi
+           python scripts/lumos anchor verify ${BEFORE:+--base "$BEFORE"}
++      # 全套裡這四支沒設環境變數時只驗不靠 .NET 的那一半;這裡真的建置、真的推一次(Projects/CSharp新專案起點就擋得住_計劃)。要連 NuGet,
++      # 所以排最後:它連不上不會害前面幾道沒跑。第一次推送會用到 ast-grep,上面那步只裝了 gitleaks,這裡用同一份共用動作裝齊。
++      - name: 裝齊外部工具
++        if: needs.prep.outputs.suite != 'docs'
++        uses: ./.github/actions/test-tools
++      - name: 裝 .NET
++        if: needs.prep.outputs.suite != 'docs'
++        uses: actions/setup-dotnet@v4
++        with:
++          dotnet-version: "10.0.x"
++      - name: C# 新專案起點用真的 .NET 跑
++        if: needs.prep.outputs.suite != 'docs'
++        env:
++          LUMOS_CSHARP_STARTER_DOTNET: "1"
++          LUMOS_TEST_TIMEOUT: "0"
++        run: |
++          for t in t_starter_first_push_green t_guard_tests_catch t_banned_raw_sql t_dotnet_gates_real; do python scripts/test_lumos.py -k "$t" || exit 1; done
+   # 主線保護只認這一個工作的結果(Systems/檢查全綠總結):前面每個工作都是這次該有的結果才綠。新加工作要接進 needs,漏接它會紅。
+   # 名稱 all-green 不能改。標籤那趟另取名字:標籤可以打在合併請求的最新提交上,同名的綠燈可能蓋掉合併請求的紅燈。
+   all-green:
+     name: ${{ github.ref_type == 'tag' && 'all-green-tag' || 'all-green' }}
+     if: always()
+     needs: [security_tag, prep, shards, gates]
+     runs-on: ubuntu-latest
+     timeout-minutes: 5
+     steps:
+       - uses: actions/checkout@v4
+diff --git a/README.en.md b/README.en.md
+index 717ec76c88f8e0ee51e3922beeb621203a5e9fba..5e1c12ed21916865e8de2080e64392a2a79be377 100644
+--- a/README.en.md
++++ b/README.en.md
+@@ -560,21 +560,21 @@ Two backend problems usually slip past unit tests: an interface document changes
+ 
+ **Comparing interface documents before a push (`lumos contract-diff`).**
+ 
+ - The project lists the committed OpenAPI 3 documents to compare under `contract_diff` in `.lumos/config.json`, and whether to block or only warn; it is off by default, so projects that do not register are unaffected.
+ - Before a push, the open-source tool oasdiff compares the pushed version with the version at the branch point from the main line: changes that would break existing callers are blocked, doubtful ones only warn; if the comparison cannot finish, or cannot prove it finished, it counts as "not compared" and also blocks.
+ - If oasdiff is missing or too old, the result is "not checked": one line is printed and nothing is blocked. A breaking change you mean to make is let through one finding at a time with `lumos lint-waive`; to skip the comparison just this once, use `LUMOS_SKIP_CONTRACT_DIFF=1 git push`. Both are recorded.
+ - Limits: only committed documents are compared, so code that changed without regenerating the document goes unseen; only OpenAPI 3 is understood, and the first push after a document is upgraded from an older format cannot be compared and needs a one-time skip.
+ 
+ **Known vulnerabilities in C# packages, and a starting point that already checks itself (`lumos vuln-scan`, `lumos dotnet-checks`).**
+ 
+-- Running `lumos init --stack csharp` in an empty project writes a small web app and test project that build and pass their first push, with login required by default. Both gates are on in that case; existing projects turn them on themselves with `vuln_scan.gate` and `dotnet_checks.gate` in `.lumos/config.json`.
++- Running `lumos init --stack csharp` in an empty project writes a small web app and test project that build and pass their first push, with login required by default. Both gates are on in that case; existing projects turn them on themselves with `vuln_scan.gate` and `dotnet_checks.gate` in `.lumos/config.json`, and add the two CI steps from `configs/new-project/ci/csharp-starter.yml`. Install the tools it names (`gitleaks`, `ast-grep`) before the first push.
+ - `vuln-scan` looks at every C# package in the pushed version, including indirect ones, and blocks known vulnerabilities. Letting one through needs the advisory ID, a reason and an expiry date.
+ - `dotnet-checks` runs guard tests that list the app's own endpoints (reachable without login, database rows sent or accepted directly, money stored as floating point) and plants five known-bad lines to confirm the analyzers still catch them.
+ - Limits: if something could not be checked, the local push says so and continues, while CI fails. Endpoints that do not declare their return type cannot be inspected.
+ 
+ **A deployment must be verified as actually working before the AI wraps up (`lumos deploy-verify`).**
+ 
+ - It only applies in projects that use Lumos, under Claude Code (Codex is not wired up yet). When the AI runs a `kubectl` or `helm` deployment command against a cluster, a pending verification is recorded automatically.
+ - Verification follows the project's `.lumos/deploy-checks.json`: whether the rollout finished, the scaling rules, whether queues have consumers, and whether messages are being processed; it can also declare observations, such as Application Insights request counts and failure rate, or the value of a Prometheus query. There are four results: passed, not working, cannot verify, and too early to tell; unreachable, no permission and no data all count as cannot verify, never as a pass.
+ - Targets that declare a queue or observations are verified in two calls, `start` and `finish`, with an observation period in between during which test messages can be sent.
+ - When the AI is about to wrap up with a deployment still unverified, it is stopped and given a verification command it can copy and run; if verification truly is not possible, `lumos deploy-verify --waive` records the reason. A project can set `deploy_verify.gate` in `.lumos/config.json` to warn only (`warn`) or turn it off (`off`).
+diff --git a/README.md b/README.md
+index 72889c4a8029aca68b416f9d3f5a83f67c0c1416..f67054f7457c94c25b9204e9404eca48cc38ec75 100644
+--- a/README.md
++++ b/README.md
+@@ -221,21 +221,21 @@ App 改完，Lumos 可以在真的手機或平板上確認有沒有變慢、記
+ 
+ 另外有一套端到端驗收：開發時只跑你正在改的功能，推送前要有這一版的驗收紀錄。內容包括用 Maestro 實際點一遍、截圖跟基準圖比對、效能和記憶體檢查。
+ 
+ 詳見 [lumos-android-evidence](skills/lumos-android-evidence/SKILL.md) 和 [Android 端到端驗收](docs/lumos-toolchain-knowledge/Projects/Android端到端驗收_計劃.md)。
+ 
+ ### 後端：介面相容和部署後的狀態
+ 
+ 這幾件事單元測試通常看不出來：
+ 
+ - **介面改了，舊的呼叫端會不會壞**：`lumos contract-diff` 在推送前比對 OpenAPI 文件，會弄壞既有呼叫端的改動先擋下。
+-- **C# 套件有沒有已知漏洞、檢查本身還活著嗎**：從空專案跑 `lumos init --stack csharp`，會拿到一個能直接建置的小起點，並在推送前擋下有漏洞的套件、沒登入也打得到的端點、整列送出去的資料表。
++- **C# 套件有沒有已知漏洞、檢查本身還活著嗎**：從空專案跑 `lumos init --stack csharp`，會拿到一個能直接建置的小起點，並在推送前擋下有漏洞的套件、沒登入也打得到的端點、整列送出去的資料表。推送前要先裝齊它點名的工具（`gitleaks`、`ast-grep`）。
+ - **部署完是不是真的在工作**：`lumos deploy-verify` 在部署後確認服務真的有在處理請求或訊息，而不是只看 Pod 有沒有起來。
+ 
+ 前後兩項要專案自己開；C# 那一項從空專案開始就是開的，既有專案要自己開。設定見 [指令參考](docs/指令參考.md)。
+ 
+ ### 防止筆記過期
+ 
+ 筆記寫了沒人維護，比沒寫還糟，AI 讀到舊內容會被誤導。所以 Lumos 在三個時間點檢查：
+ 
+ - **寫筆記時**：只寫程式碼看不出的東西。像「目前還沒有退款頁面」這種很快會過期的句子，會提醒改寫成「退款頁面出現時回來檢查」。
+ - **提交時**：改了程式卻沒動筆記，提交會被擋下。
+diff --git a/configs/new-project/csharp/starter/tests/App.Tests/ApiGuardTests.cs b/configs/new-project/csharp/starter/tests/App.Tests/ApiGuardTests.cs
+index 277b31099e5e734f68ad972df22a8cbfc3820b0e..d12f7957ac411f7a29efb8e090dec1e24a7c2bac 100644
+--- a/configs/new-project/csharp/starter/tests/App.Tests/ApiGuardTests.cs
++++ b/configs/new-project/csharp/starter/tests/App.Tests/ApiGuardTests.cs
+@@ -51,42 +51,45 @@ public sealed partial class ApiGuardTests(WebApplicationFactory<Program> app) :
+         var bad = Bad("請求", from e in Endpoints()
+                             from t in Receives(e).SelectMany(Unwrap).Where(tables.Contains).Distinct()
+                             select (Name(e), $"直接收資料表 {t.Name},每個欄位都對外開放,之後加的內部欄位也會;改收專用的請求型別"));
+         Assert.True(bad == "", bad);
+     }
+ 
+     [Fact]
+     public void No_money_is_floating_point()
+     {
+         var bad = Bad("金額", from p in Fields()
+-                            where Bare(p.PropertyType) is var t && (t == typeof(double) || t == typeof(float)) && Word().Matches(p.Name).Any(w => Money.Contains(w.Value.ToLowerInvariant()))
++                            where Unwrap(p.PropertyType).Any(t => t == typeof(double) || t == typeof(float)) && Word().Matches(p.Name).Any(w => Money.Contains(w.Value.ToLowerInvariant()))
+                             select (Name(p), "金額用浮點會有誤差;改用 decimal,或用整數存最小單位"));
+         Assert.True(bad == "", bad);
+     }
+ 
+     // ── 底下是怎麼列的 ──
+ 
+     List<RouteEndpoint> Endpoints()
+     {
+         var all = app.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>().ToList();
+         Assert.True(all.Count > 0, "一個端點都沒列到:這支測試等於沒檢查");
+         return all;
+     }
+ 
+     static bool Has<T>(Endpoint e) where T : class => e.Metadata.GetMetadata<T>() is not null;
+ 
+     static MethodInfo? Action(Endpoint e) => e.Metadata.GetMetadata<ControllerActionDescriptor>()?.MethodInfo;
+ 
++    // 前面帶網站專案的名字:放行是整個版本庫共用一份,別的網站有同樣的路徑時不能一起放掉
+     static string Name(RouteEndpoint e) =>
+-        $"{string.Join(",", e.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods ?? ["ANY"])} /{e.RoutePattern.RawText?.Trim('/')}";
++        $"{typeof(Program).Assembly.GetName().Name} {string.Join(",", e.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods ?? ["ANY"])} /{e.RoutePattern.RawText?.Trim('/')}";
+ 
+-    static string Name(PropertyInfo p) => $"{p.DeclaringType!.FullName}.{p.Name}";
++    // 泛型用定義那一份的名字:裝了什麼型別、哪一版組件都不進名字,不然版本一升放行就對不上
++    static string Name(PropertyInfo p) =>
++        $"{(p.DeclaringType!.IsGenericType ? p.DeclaringType.GetGenericTypeDefinition() : p.DeclaringType).FullName}.{p.Name}";
+ 
+     static IEnumerable<Type> Sends(Endpoint e) => e.Metadata.GetOrderedMetadata<IProducesResponseTypeMetadata>()
+         .Where(p => p.StatusCode is >= 200 and < 300).Select(p => p.Type).Append(Action(e)?.ReturnType).OfType<Type>();
+ 
+     static IEnumerable<Type> Receives(Endpoint e) => e.Metadata.GetOrderedMetadata<IAcceptsMetadata>().Select(a => a.RequestType)
+         .Concat(Action(e)?.GetParameters().Select(p => p.ParameterType) ?? []).OfType<Type>();
+ 
+     static Type Bare(Type t) => Nullable.GetUnderlyingType(t) ?? t;
+ 
+     // 型別本身,加上陣列與泛型裡面包的(List<T>、Task<ActionResult<T>>)
+@@ -94,21 +97,21 @@ public sealed partial class ApiGuardTests(WebApplicationFactory<Program> app) :
+ 
+     static readonly HashSet<string> OwnNames = [.. DependencyContext.Default!.RuntimeLibraries.Where(l => l.Type == "project").Select(l => l.Name)];
+ 
+     static bool Own(Type t) => t.Assembly.GetName().Name is { } n && OwnNames.Contains(n) && t.Assembly != typeof(ApiGuardTests).Assembly;
+ 
+     // 資料表:問 EF 的模型(寫在 DbSet 或 OnModelCreating 都算)
+     HashSet<Type> Tables()
+     {
+         using var scope = app.Services.CreateScope();
+         var contexts = OwnNames.Where(n => n != typeof(ApiGuardTests).Assembly.GetName().Name).SelectMany(n => Assembly.Load(n).GetTypes())
+-            .Where(t => !t.IsAbstract && Bases(t).Any(b => b.FullName == "Microsoft.EntityFrameworkCore.DbContext")).ToList();
++            .Where(t => !t.IsAbstract && !t.ContainsGenericParameters && Bases(t).Any(b => b.FullName == "Microsoft.EntityFrameworkCore.DbContext")).ToList();
+         var bad = Bad("模型", from t in contexts
+                             where scope.ServiceProvider.GetService(t) is null
+                             select (t.FullName!, "這個 DbContext 沒註冊進服務,問不到它的資料表,等於沒檢查"));
+         Assert.True(bad == "", bad);
+         return [.. contexts.Select(scope.ServiceProvider.GetService).OfType<object>().SelectMany(Entities)];
+     }
+ 
+     // 用反射問,這支測試就不必綁 EF 的版本;專案沒用 EF 也編得過
+     static IEnumerable<Type> Entities(object context)
+     {
+@@ -126,32 +129,33 @@ public sealed partial class ApiGuardTests(WebApplicationFactory<Program> app) :
+ 
+     // 對外收送的型別與資料表,連同它們裡面用到的自己寫的型別
+     IEnumerable<PropertyInfo> Fields()
+     {
+         var seen = new HashSet<Type>();
+         var todo = new Queue<Type>(Endpoints().SelectMany(e => Sends(e).Concat(Receives(e))).SelectMany(Unwrap).Concat(Tables()));
+         while (todo.TryDequeue(out var t))
+             if (Own(t) && !t.IsEnum && seen.Add(t))
+                 foreach (var p in t.GetProperties().SelectMany(p => Unwrap(p.PropertyType)))
+                     todo.Enqueue(p);
+-        return seen.SelectMany(t => t.GetProperties().Where(p => p.DeclaringType == t || !Own(p.DeclaringType!))).DistinctBy(Name);
++        return seen.SelectMany(t => t.GetProperties().Where(p => p.DeclaringType == t || !Own(p.DeclaringType!)));
+     }
+ 
+-    static readonly HashSet<string> Money = ["price", "prices", "amount", "cost", "fee", "fees", "balance", "salary", "budget", "payment", "discount", "tax", "refund", "deposit", "revenue", "subtotal", "money"];
++    static readonly HashSet<string> Money = ["price", "prices", "amount", "amounts", "cost", "costs", "fee", "fees", "balance", "balances", "salary", "salaries", "budget", "budgets", "payment", "payments",
++        "discount", "discounts", "tax", "taxes", "refund", "refunds", "deposit", "deposits", "revenue", "revenues", "subtotal", "subtotals", "money"];
+ 
+     [GeneratedRegex("[A-Z]?[a-z]+|[A-Z]+(?![a-z])")]
+     private static partial Regex Word();
+ 
+-    // 沒放行的每一處各一行;全部合格是空字串
++    // 沒放行的每一處各一行;全部合格是空字串。反引號換成單引號:印出來的放行指令也是這樣換,貼上去才對得上
+     static string Bad(string what, IEnumerable<(string Name, string Why)> found)
+     {
+-        var bad = found.Select(x => (Key: $"api:{what}:{x.Name}", x.Why)).Where(x => !Waived().Contains(x.Key)).Select(x => $"  {x.Key} → {x.Why}").Distinct().ToList();
++        var bad = found.Select(x => (Key: $"api:{what}:{x.Name}".Replace('`', '\''), x.Why)).Where(x => !Waived().Contains(x.Key)).Select(x => $"  {x.Key} → {x.Why}").Distinct().ToList();
+         return bad.Count == 0 ? "" : $"{bad.Count} 處要補:\n{string.Join("\n", bad)}";
+     }
+ 
+     // 放行檔由 lumos lint-waive 寫,跟其他檢查同一份
+     static HashSet<string> Waived()
+     {
+         var dir = new DirectoryInfo(AppContext.BaseDirectory);
+         while (dir is not null && !File.Exists(Path.Combine(dir.FullName, ".lumos", "lint-waivers.json"))) dir = dir.Parent;
+         if (dir is null) return [];
+         using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(dir.FullName, ".lumos", "lint-waivers.json")));
+diff --git a/docs/command-reference.md b/docs/command-reference.md
+index 00d86f0f5559955253ba1beb23b45a0d25a60636..288787d30d2d7169d02d4d3eba6228101bb9e282 100644
+--- a/docs/command-reference.md
++++ b/docs/command-reference.md
+@@ -212,20 +212,22 @@ These live in the project's `.lumos/config.json`. This table collects the switch
+ | `node_home.gate` | every code file needs a note that owns it (file ownership) | on / warn / off | on |
+ | `lint_new.gate` | new linter warnings (file commands in `.lumos/lint.json`, plus whole-project commands in `.lumos/lint-project.json` — e.g. a C# build, run once on a full checkout of each of the two versions; raise `lint_new.budget_sec` if it runs out of time), including test-tampering candidates (`tq/` rules; with off the comparison still runs in the background and records candidates or its own errors; new tests that only check a value is present, `tq/presence-only`, are a reminder only and never block) | block / warn / off | block |
+ | `stack_questions.gate` | answering stack performance questions before a push | all / high-only / off | all |
+ | `note_shape.negation` | commit-time reminder to turn new negated status sentences into revisit conditions (also governed by `note_shape.gate`; off there turns it off too) | warn / off | warn |
+ | `note_shape.tag_hints` | commit-time reminder about summary-line prefixes (also governed by `note_shape.gate`) | warn / off | warn |
+ | `note_shape.lesson_hints` | commit-time reminder that new PITFALL / RULE lines state when the lesson applies and when it does not; lessons about editing tests or skipping must name "the test caught a real bug" (also governed by `note_shape.gate`) | warn / off | warn |
+ | `note_shape.close_summary` | reminder when a note's status changes to a closed value but its summary is unchanged (also governed by `note_shape.gate`) | warn / off | warn |
+ | `note_shape.wording` | commit-time reminder about new sentences: a line binding several tests, count sentences, etc. (also governed by `note_shape.gate`) | warn / off | warn |
+ | `note_audit.gate` | note content audit (`note-audit check`; blocks only when the pre-push hook calls that command, which this toolkit's own hook does not) | block / warn / off | block |
+ | `note_lint.gate` | new note-field rules (the per-note quick check at commit) | on / warn / off | warn |
++| `vuln_scan.gate` | known vulnerabilities in C# packages (`vuln-scan`). Projects started from empty with `lumos init --stack csharp` get block; existing projects that turn it on must also add the two steps in `configs/new-project/ci/csharp-starter.yml` to their CI file. Time limit: `vuln_scan.budget_sec`, 120 seconds by default | block / warn / off | off |
++| `dotnet_checks.gate` | C# guard tests and the deliberately wrong lines (`dotnet-checks`). Each web project needs its own test project holding a copy of `ApiGuardTests.cs` (template in `configs/new-project/csharp/starter/tests/App.Tests/`). Turn it on the same way as the row above; time limit: `dotnet_checks.budget_sec`, 300 seconds by default | block / warn / off | off |
+ | `source_sets` | States outright whether a folder holds test code or production code, overriding what the tool infers from folder names (test-only modules, product flavors whose name ends in Test, and similar misreads). Unlike the rule above, this key is **read from the mainline version** (the fork point between the branch and mainline), not from the pushed commit or the working tree, so it takes effect only after it is merged to mainline; cloud checks need full history, otherwise the fork point cannot be found and the key is treated as absent. Folders declared as test get no stack questions or situation questions, need no owning note, and are skipped by choice points; risk patterns are still scanned and the risk tier does not change. `dir` is case-sensitive, a segment with leading or trailing whitespace is invalid (the skip-dirs setting has no such rule), and a folder that does not exist produces no message. Writing the same folder twice, a `dir` with wildcard characters or a leading `/`, or a `main` entry pointing at a folder under `src` whose name starts with `test` or `androidTest` also makes the key invalid. When several entries match, the most specific one (most segments) wins, unlike target architecture where the first match wins. `main` only corrects what the name rule got wrong: paths containing literal `src/test` style segments and files the test map treats as tests stay tests; `main` on a parent folder turns every source set below it whose name ends in Test into production code. Device acceptance does not read this key (use its own `exclude`). If any entry is invalid the whole key is ignored for that run and one reminder line is printed | list, at most 50 entries, each exactly `{"dir": "<folder from project root>", "kind": "main" or "test", "why": "<reason, at least 10 real characters, at most 500 characters>"}` | absent (infer from names) |
+ 
+ Code changes without note updates, broken links, a high-risk change without a review record, test or hook files changed without re-approval (`lumos anchor`), and a missing Python 3.14 have no switch.
+ 
+ ---
+ 
+ ## Install and uninstall: one for one
+ 
+ ```bash
+ lumos bootstrap   # install everything     ↔  lumos teardown   # remove everything
+diff --git a/docs/lumos-toolchain-knowledge/Projects/CSharp新專案起點就擋得住_計劃.md b/docs/lumos-toolchain-knowledge/Projects/CSharp新專案起點就擋得住_計劃.md
+index c589fd843baaeab398aed65f36b41984b0238acc..100c4894df699855e5495f5ff75a3d4bb69199cd 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/CSharp新專案起點就擋得住_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/CSharp新專案起點就擋得住_計劃.md
+@@ -91,54 +91,54 @@ RETIRE-IF: 起始檔:連續半年的新專案都在第一週內把它整包換
+ ## 做法
+ 
+ ### 1. 套件漏洞閘
+ 
+ - **指令**:`lumos vuln-scan --diff <起點>..<終點> [--push-remote R --pushed-ref REF] [--ci]`。設定在 `.lumos/config.json` 的 `vuln_scan`:`gate` 是 block、warn、off,沒寫等於 off;`budget_sec` 是時間上限,沒寫 120。設定讀法用秘密掃描那一支(被推那一版、遠端舊值、遠端主線取最嚴),分支上自己放寬不算數。
+ - **看整體不看新增**:查的是推上去那一版的全部套件。只看新增的話,放行到期不會重新擋,舊套件新出的公告也不會講。
+ - **怎麼查**:
+   1. 用既有的隔離工作樹取出被推的那一版,路徑先換成真實路徑(暫存資料夾常是捷徑;經捷徑還原時,專案引用帶進來的套件會從結果裡消失)。那一版裡沒有任何 `.csproj`、`.fsproj`、`.vbproj` 就結束,記「沒有東西可查」。
+   2. 每個專案檔依序做兩步:先還原(命令列把還原時的稽核關掉、警告不當錯誤,不然漏洞警告會讓還原自己失敗),再叫套件工具「列出有洞的套件」,含間接帶進來的、輸出 JSON,而且**資料來源固定指定官方來源**。這樣專案自己關稽核、消音、壓制、清掉稽核來源、換設定檔、只用自家來源,都不影響結果;不用改專案的任何檔,也不用注入建置檔。SDK 10 起列之前會再還原一次,要加上不還原的旗標。
+   3. **真的查過**=還原成功、列的那一步離開碼 0、是合法的 JSON、沒有列出任何問題、而且有列到這個專案自己。漏洞四級都算,從公告網址取編號。**任何一份結果裡出現的漏洞都算數**,不管那個專案有沒有別的問題;「真的查過」只決定要不要講「沒查到」。
+-- **沒查到**:沒有 dotnet、SDK 太舊不認得 JSON 輸出、時間到、專案不符合上面「真的查過」。逐專案列名與原因。用舊式套件清單(`packages.config`)的專案印明「這種寫法不支援」,出路是換成新式引用,或整道設成 warn;只有自己把閘打開的既有專案會遇到。有子模組時多印一行「子模組裡的專案沒查」。
++- **沒查到**:沒有 dotnet、SDK 太舊不認得 JSON 輸出、時間到、專案不符合上面「真的查過」。逐專案列名與原因。用舊式套件清單(`packages.config`)的專案印明「這種寫法不支援」,出路是換成新式引用,或整道設成 warn;只有自己把閘打開的既有專案會遇到。有子模組時多印一行「子模組裡的專案沒查」;那一版自己一個專案檔都沒有、只有子模組時,算沒查到,不能講成沒有東西可查。帶 `--ci` 時時間上限至少 300 秒(雲端沒有快取,還原慢)。
+ - **離開碼**:有沒放行的漏洞 → 1,不管同一次有沒有沒查到的。沒有漏洞:一個專案都沒查到 → 3(掛鉤照既有說法講「沒檢查」並放行);有些查到有些沒有 → 0,畫面明講、帳上寫幾項沒查到。帶 `--ci` 時,只要有一項沒查到 → 1。設 warn 時一律 0,只印。單次略過用環境變數 `LUMOS_SKIP_VULN_SCAN=1`,照其他閘留帳。
+ - **放行**:`lumos lint-waive "vuln:<公告編號>" --until YYYY-MM-DD --note "<理由>"`,寫進既有的放行檔。這個前綴一定要帶 `--until`,其他前綴帶了就拒收。同一個編號再放行一次就換掉舊的那筆(既有寫法遇到同一把鑰匙會拒收,這個前綴例外,不然到期後續不了)。到期日當天還有效,隔天起重新擋;日期用 UTC,本機與雲端才一致。讀的是被推那一版裡的放行檔。有效的放行每次都列出編號、到期日、理由。AI 放的要人逐筆看過,不跟著一句話整批過,跟秘密掃描、介面契約一樣。
+ - **不送出什麼**:套件工具是把公告清單整份抓下來在本機比,不送套件清單;還原本身照專案設定的來源抓套件。列漏洞那一步會向官方來源抓公告清單,公司網路擋掉官方來源時算沒查到。
+ 
+ ### 2. 起始檔
+ 
+-- **只在這時寫**:技術棧含 C#、專案裡任何位置都沒有程式檔、方案檔或專案檔、`src/App` 與 `tests/App.Tests` 都不存在、專案根沒有集中管理套件版本的設定檔(測試專案自己要帶套件,寫了會還原失敗)。不符合就整包不寫並講明(半套起點編不過)。`.gitignore` 不算在內:已經有就不動它、照寫其餘的,缺 `bin/`、`obj/` 時提醒一句。
+-- **綁在一起的東西**:兩道閘的設定(`vuln_scan.gate` 與 `dotnet_checks.gate` 都寫 block)、雲端新的兩步,只在**這一次真的寫了起始檔**時寫。既有專案用 `lumos init --new` 補檔,拿到的跟現在一樣。專案已經有雲端檢查檔時照舊不蓋,但要逐項點名哪一步沒接上、要貼什麼。已經有的禁用清單也不蓋,但少了範本裡的哪幾行要講出來,不然「直接吃 SQL 字串」那條沒被禁,壞程式會一直少中(以前用舊版初始化過的空專案會遇到這兩種)。
++- **只在這時寫**:技術棧含 C#、專案裡任何位置都沒有程式檔、方案檔或專案檔、`src/App` 與 `tests/App.Tests` 都不存在、專案根沒有集中管理套件版本的設定檔(測試專案自己要帶套件,寫了會還原失敗)、專案根自己先有的分析器設定(`.editorconfig`、`Directory.Build.props`、`BannedSymbols.txt`)沒有少掉範本裡的東西(少了的話壞程式會少中,寫了也推不上去)。不符合就整包不寫並講明(半套起點編不過)。`.gitignore` 不算在內:已經有就不動它、照寫其餘的,缺 `bin/`、`obj/` 時提醒一句。
++- **綁在一起的東西**:兩道閘的設定(`vuln_scan.gate` 與 `dotnet_checks.gate` 都寫 block)、雲端新的兩步,只在**這一次真的寫了起始檔**時寫。既有專案用 `lumos init --new` 補檔,拿到的跟現在一樣;它自己把兩道閘打開之後再跑,雲端那兩步才會一起寫或點名(本機沒查到會放行,雲端沒接就兩邊都沒查)。專案已經有雲端檢查檔時照舊不蓋,但要逐項點名哪一步沒接上、要貼什麼。已經有的禁用清單也不蓋,少了範本裡的哪幾行要講出來,這時起始檔也不寫;照貼補齊再跑一次就會寫(以前用舊版初始化過的空專案會遇到這兩種)。
+ - **內容**:方案檔、`src/App`(入口與健康檢查)、`tests/App.Tests`(守門測試)、`.gitignore`、入口檔的家筆記。目標框架 .NET 10。機器上找不到 10 以上的 SDK 時照寫,但講明現在建置不了、去哪裝。
+ - **預設要登入**:入口設整站預設政策「要登入」,健康檢查明寫允許匿名。登入方式先放框架內建的權杖,註解講明要換成產品自己的。
+ - **標記**:每支起始檔第一行、家筆記正文第一段、初始化附的第一份計劃都寫「範本產生,還沒有人看過」。不寫任何簽核、答案或放行。
+ 
+ ### 3. 守門測試
+ 
+ - 一支測試檔,四支測試,各看一件事,那個名字就是放行鑰匙裡的檢查名:公開(端點沒登入也打得到:沒標,而且拿一個沒登入的人去問整站預設政策會放行)、回應(直接是資料表)、請求(直接收資料表)、金額(用浮點)。
+ - **只看得到宣告出來的型別**:處理程式回的是沒宣告型別的結果(最小介面的 `Results.Ok(x)`、控制器的 `IActionResult`)時,「回應」那條看不見裡面是什麼。量過要求每個端點都宣告,20 筆有 17 筆是假的,所以不擋;總表的「抓不到」照寫。
+ - 端點問框架的端點清單,最小介面與控制器都算。資料表問資料存取框架自己的模型,用反射問,所以不綁版本,沒用它的專案也編得過。附屬在別張表裡的值物件、沒有主鍵的查詢結果、框架自己產的中介表不算資料表。
+ - 欄位用完整型別名分辨,不同命名空間的同名類別不會只看到一個;金額字樣按單字比,`Syntax` 不會因為裡面有 tax 被當成稅。
+ - **不准安靜通過**:0 個端點要紅;專案有資料庫類別卻問不到它的模型也要紅(由「回應」「請求」兩支一起看,放行鑰匙的檢查名是「模型」,跟四支測試的名字分開)。
+ - **跑它的是一道新閘**:`lumos dotnet-checks --diff <起點>..<終點> [--push-remote R --pushed-ref REF] [--ci]`,同時管下一節的壞程式。設定在 `dotnet_checks`(`gate` 沒寫等於 off;`budget_sec` 沒寫 300),讀法、隔離工作樹、略過(`LUMOS_SKIP_DOTNET_CHECKS=1`)、記帳都跟漏洞閘同一套。
+   - 離開碼:有紅 → 1,不管有沒有沒查到的;沒有紅而有任何一樣沒查到 → 本機 3、帶 `--ci` 時 1;都查到而且沒有紅 → 0。跟漏洞閘不同的地方是「查到一半」也算沒檢查:這裡的每一樣都是在證明檢查還活著,少一樣就不能記成通過。設 warn 時一律 0,只印。
+   - 只看被推的那一版,有紅就擋,不比新增:起點是綠的,雲端的測試步驟本來也是有紅就紅。
+   - 每次推送都跑,不看改了什麼。只刪測試檔、只改方案檔或放行檔的推送也一樣會被看到。
+-  - 測試檔被刪、改名或沒列進方案時,測試自己不會叫,所以由指令核對結果檔:每一份守門測試的四支都要有結果,少一支就是沒查到。
+-  - 一份守門測試只看一個網站專案(它只啟動一個入口)。含 `ApiGuardTests.cs` 的測試專案要剛好直接引用一個網站專案,那個網站才算有人看;引用零個或兩個以上、或有網站專案沒有自己的一份,都是沒查到,點名那個專案。出路是替它另開一個測試專案放一份,或放行 `api:涵蓋:<專案名>`(這一種由指令讀,其他 `api:` 由測試讀)。
+-  - 守門測試先跑,每一份最多用掉剩下時間的一半;壞程式再用剩下的。各算各的:其中一步逾時、建置失敗或跑不起來,只有那一步列成沒查到,其他結果照判。也不影響既有的新增告警閘。
++  - 測試檔被刪、改名或沒列進方案時,測試自己不會叫,所以由指令核對結果檔:每一份守門測試的四支都要有結果,少一支就是沒查到。一次編好幾個框架的測試專案,每個框架各有一份結果,逐份核對。測試指令說沒過、四支卻都沒有紅,也是沒查到。
++  - 一份守門測試只看一個網站專案(它只啟動一個入口)。含 `ApiGuardTests.cs` 的測試專案要剛好直接引用一個網站專案,那個網站才算有人看;引用零個或兩個以上、或有網站專案沒有自己的一份,都是沒查到,點名那個專案。出路是替它另開一個測試專案放一份,或放行 `api:涵蓋:<專案檔路徑>`(用路徑,兩個資料夾裡同名的專案才不會共用一把;這一種由指令讀,其他 `api:` 由測試讀)。
++  - 守門測試先跑,每一份最多用掉剩下時間的一半;壞程式再用剩下的。一開始還原每個專案、問它是不是網站時,先問守門測試與它引用的,而且最多用掉一半時間,不相干的慢專案才不會害守門測試沒跑。各算各的:其中一步逾時、建置失敗或跑不起來,只有那一步列成沒查到,其他結果照判。也不影響既有的新增告警閘。
+ - **為什麼不接在既有的新增告警閘**:那條通道把一條命令當一整塊,命令逾時會連編譯器的告警一起放行;它只對「這次改到的非測試檔」講沒檢查到,只刪測試檔時沒有東西可列就變成通過;還得替沒有位置的錯誤開特例。兩輪審查的擋路意見都出在這裡,所以分開。
+-- **放行**:`lumos lint-waive "api:<檢查名>:<端點或欄位>" --rule dotnet-checks --note "<理由>"`,測試自己讀放行檔(雲端的測試步驟會直接跑到它)。鑰匙帶檢查名:替公開端點寫的理由,不會順帶放過同一個端點把資料表送出去。擋下時每一處都印好整行可照抄的指令。閘每次列出有效放行的名字與理由,不管過不過。
++- **放行**:`lumos lint-waive "api:<檢查名>:<端點或欄位>" --rule dotnet-checks --note "<理由>"`,測試自己讀放行檔(雲端的測試步驟會直接跑到它)。鑰匙帶檢查名:替公開端點寫的理由,不會順帶放過同一個端點把資料表送出去。端點前面帶網站專案的名字,例如 `api:公開:App GET /list`:放行檔整個版本庫共用一份,別的網站有同樣的路徑時不能一起放掉。擋下時每一處都印好整行可照抄的指令。閘每次列出有效放行的名字與理由,不管過不過。
+ 
+ ### 4. 必中的壞程式
+ 
+ - `lumos dotnet-checks` 在隔離工作樹裡,**每個不是測試的專案旁邊**放一個臨時小專案,裡面五處壞寫法,各有一個名字:時鐘(RS0030)、金額(MA0245)、等結果(VSTHRD002)、沒人等(AsyncFixer03)、SQL(RS0030,認行號分得開)。四套分析器都有份。放在專案旁邊而不是專案根,是因為建置設定只吃最近的一份:子資料夾多放一份設定,根目錄掛的分析器就對那個專案失效。是不是測試、是不是網站,問建置工具的 `IsTestProject` 與網站 SDK 屬性,不看資料夾名。
+-- 小專案自己不引用任何套件(資料存取框架的型別用同名的假類別),所以集中管理版本也還原得成。資料夾名用點開頭,專案本身不會把它編進去。整棵隔離工作樹用完就刪,專案資料夾不會留東西。
++- 小專案自己不引用任何套件(資料存取框架的型別用同名的假類別),所以集中管理版本也還原得成。資料夾名用點開頭、後面隨機,專案本身不會把它編進去,專案自己放一個同名的捷徑也不會讓檔案寫到外面。整棵隔離工作樹用完就刪,專案資料夾不會留東西。
+ - 少中任何一處:印出哪個專案少了哪幾處,算沒查到。小專案自己建置失敗也算沒查到,附原因。
+ - 專案真的不要某一處時照放行走:`lumos lint-waive "probe:<名字>" --rule dotnet-checks --note "<理由>"`,那一處不算少中,每次列出。
+ - 看不到的:寫在專案檔裡的消音、只對某幾支檔生效的規則。總表照寫。
+ - **雲端**多一步:同一支指令加 `--ci`,守門測試紅、壞程式少中、測試沒跑滿四支,離開碼都不是 0。
+ 
+ ### 5. 其他
+ 
+ - **推送掛鉤與登記**:兩道閘依序接在介面契約那道後面,寫法照抄;閘名、略過用的環境變數、本機帳種類、白話名都要登記。既有的新增告警閘與它的轉接指令不動。
+ - **放行檔**:多三個前綴,放行檔的分類多兩份(漏洞;C# 起點檢查的 `api:` 與 `probe:`),確認時的提示、治理帳的範圍、條數統計跟著分開。三個前綴都要逐筆看過,不跟著一句話整批過。
+ - **禁用清單**:加資料存取框架裡直接吃 SQL 字串的方法的每個多載,訊息寫改用哪一個。會自動做成參數的那幾支不在清單裡。資料庫連線底層與輕量查詢套件的字串拼接抓不到,總表照寫。
+@@ -152,64 +152,69 @@ RETIRE-IF: 起始檔:連續半年的新專案都在第一週內把它整包換
+ - 不替既有專案補起始檔、漏洞閘或守門測試。
+ - 不查 C# 以外的套件漏洞;Android 在下一份做。
+ - 不收費掃描服務、不接有使用限制的規則庫。
+ - 不擋沒時區的時間與看不出回傳型別的端點:誤報超過一成。
+ 
+ ## 驗收條款
+ 
+ - [S1] 當被推那一版有已知漏洞的套件(直接或間接),閘設 block 時系統應擋下,列出套件、版本、專案、公告編號與放行指令;那是舊套件、這次沒改到也一樣。[test:t_vuln_blocks_known] [scope:1]
+ - [S2] 當漏洞有放行而且還沒過期,系統應放過並列出編號、到期日與理由;過了到期日應重新擋;沒帶到期日、日期不合法、已過期或公告編號格式不對時,放行指令應拒收。[test:t_vuln_waiver_expires] [test:t_vuln_waive_needs_until] [scope:1]
+ - [S3] 當專案自己關掉稽核、消音、壓制、把警告當錯誤、清掉稽核來源、指定自己的設定檔,或只用沒有漏洞資料的自家來源,系統應照樣查得到。[test:t_vuln_project_cannot_silence] [scope:1]
+-- [S4] 如果有專案沒有真的查到(沒有 dotnet、SDK 太舊、逾時、來源連不上、缺匯入檔、還原錯誤、舊式套件清單),本機應放行並逐專案講「沒查到」與原因、帳上寫出幾項;帶 `--ci` 時離開碼應是 1;其他專案應照樣查,查到漏洞應照擋,同一個專案又有漏洞又有別的問題時也照擋。[test:t_vuln_unknown_is_said] [test:t_vuln_one_bad_project_isolated] [scope:1]
++- [S4] 如果專案都在子模組裡,或有專案沒有真的查到(沒有 dotnet、SDK 太舊、逾時、來源連不上、缺匯入檔、還原錯誤、舊式套件清單),本機應放行並逐專案講「沒查到」與原因、帳上寫出幾項;帶 `--ci` 時離開碼應是 1;其他專案應照樣查,查到漏洞應照擋,同一個專案又有漏洞又有別的問題時也照擋。[test:t_vuln_unknown_is_said] [test:t_vuln_one_bad_project_isolated] [test:t_dotnet_checks_scope_edges] [test:t_dotnet_gate_budget_and_errors] [scope:1]
+ - [S5] 當專案沒寫這道閘的設定或沒有任何 `.csproj`、`.fsproj`、`.vbproj`,系統應不還原、不擋;分支上自己把設定放寬時,應照遠端主線較嚴的判。[test:t_vuln_off_and_strictest] [scope:1]
+ - [S6] 當空專案用 C# 技術棧初始化,系統應寫好起始檔並把兩道閘設成 block,每一支、家筆記與初始化附的第一份計劃都標「範本產生,還沒有人看過」,放行檔應不存在;照原樣第一次提交與第一次推送都應通過,建置應 0 警告。[test:t_starter_written_and_marked] [test:t_starter_first_push_green] [scope:2]
+-- [S7] 當專案已有任何程式檔、方案檔、專案檔、`src/App` 或 `tests/App.Tests` 資料夾、或集中管理套件版本的設定檔,系統應一支起始檔都不寫並講明,兩道閘的設定與雲端新的兩步也應不寫;只有 `.gitignore` 已存在時,應不動它並照寫其餘的;機器沒有 .NET 10 以上時應講明建置不了;已有雲端檢查檔時應不動它並點名沒接上的步驟,已有禁用清單時應不動它並點名少了哪幾行。[test:t_starter_never_half] [scope:2]
++- [S7] 當專案已有任何程式檔、方案檔、專案檔、`src/App` 或 `tests/App.Tests` 資料夾、集中管理套件版本的設定檔,或自己的分析器設定少了範本裡的東西,系統應一支起始檔都不寫並講明,兩道閘的設定與雲端新的兩步也應不寫;只有 `.gitignore` 已存在時,應不動它並照寫其餘的;機器沒有 .NET 10 以上時應講明建置不了;已有雲端檢查檔時應不動它並點名沒接上的步驟,已有禁用清單時應不動它並點名少了哪幾行;補齊後再跑一次應照寫。[test:t_starter_never_half] [scope:2]
+ - [S8] 當端點沒標誰能呼叫而沒登入的人過得了整站預設(沒有設,或設了但誰都放行)、回應或請求直接是資料表、金額欄位是浮點,守門測試應各自變紅並點名;整站預設要登入、用專用型別、用 decimal 時應通過;列到 0 個端點,或有資料庫類別卻問不到模型時應變紅;值物件與沒有主鍵的查詢結果應不算資料表。[test:t_guard_tests_catch] [scope:3]
+-- [S9] 當守門測試有一處紅,系統應擋下並印可照抄的放行指令,這次有沒有改到程式都一樣;有一份守門測試的四支沒有都跑到、跑不起來、逾時,或有網站專案沒有自己的一份守門測試時,本機應放行並講「沒查到」與原因,帶 `--ci` 時離開碼應是 1。[test:t_dotnet_checks_block_and_unknown] [scope:3]
++- [S9] 當守門測試有一處紅,系統應擋下並印可照抄的放行指令,這次有沒有改到程式都一樣;有一份守門測試的四支沒有都跑到、跑不起來、逾時、測試指令說沒過卻沒有紅,或有網站專案沒有自己的一份守門測試時,本機應放行並講「沒查到」與原因,帶 `--ci` 時離開碼應是 1。一次編好幾個框架時應每個框架各看。[test:t_dotnet_checks_block_and_unknown] [test:t_dotnet_checks_every_framework] [scope:3]
+ - [S10] 當守門測試有放行,那一處應通過,同一個端點的其他檢查應照擋,閘應列出名字與理由;整批標看過時應跳過這三種放行。[test:t_guard_waiver_named] [scope:3]
+ - [S11] 當程式呼叫直接吃 SQL 字串的方法,系統應擋;用會自動做成參數的寫法時應不擋。[test:t_banned_raw_sql] [scope:4]
+ - [S12] 如果必中的壞程式少中一處,系統應講出哪個專案少了哪一處,本機放行並講「沒查到」,帶 `--ci` 時離開碼應是 1,守門測試同時有紅時應照擋;子資料夾另有一份建置設定、讓那個專案的分析器失效時也應算少中;全中或集中管理版本時應通過;某一處有放行時應不算少中並列出名字與理由;結束後專案資料夾應不留下東西。[test:t_probe_miss_is_unchecked] [scope:5]
+ - [S13] 當專案根已有集中管理套件版本的設定檔,初始化應不寫分析器那支並講明怎麼接;沒有時照舊寫。[test:t_analyzers_central_versions] [scope:6]
+-- [S14] 總表應多出套件漏洞、守門測試與必中的壞程式兩列,寫了起始檔時雲端檢查檔應多出那兩步,沒寫時應跟現在一樣。[test:t_newproj_rows_vuln_and_guard] [test:t_newproj_ci_has_vuln_and_probe] [scope:7]
++- [S14] 總表應多出套件漏洞、守門測試與必中的壞程式兩列,寫了起始檔、或既有專案自己把兩道閘打開時,雲端檢查檔應多出或點名那兩步,其他時候應跟現在一樣。[test:t_newproj_rows_vuln_and_guard] [test:t_newproj_ci_has_vuln_and_probe] [scope:7]
+ 
+ ## 預期值表
+ 
+ | 條款 | 輸入 | 預期 | 來源 |
+ |---|---|---|---|
+ | S1 | 閘是 block,專案用一個有高風險公告的套件 | 離開碼 1,列出公告編號 | AI 定:沒選「只印套件名稱」,放行要填公告編號,不列出來沒辦法填 |
+ | S1 | 漏洞只有低風險 | 離開碼 1 | AI 定:沒選「只擋高風險以上」,放行很便宜,漏掉比較貴 |
+ | S1 | 有洞的套件早就在主線,這次只改別的檔 | 離開碼 1 | AI 定:沒選「只擋新增」,那樣放行過期不會重新擋 |
+ | S2 | 放行到今天 | 放過 | AI 定:沒選「當天就失效」,寫到哪天就到哪天 |
+ | S2 | 放行到昨天 | 離開碼 1 | Q3「過期就重新擋」 |
+ | S2 | 放行沒帶到期日 | 拒收,放行檔不變 | AI 定:沒選「先收下、推送時才當無效」,當場拒收比推送才發現便宜 |
+ | S3 | 專案把稽核關掉、公告也壓制,套件有漏洞 | 離開碼 1 | AI 定:沒選「尊重專案的關閉」,放行要有到期日,關閉沒有 |
+ | S4 | 每個專案都查不到漏洞資料,本機推送 | 離開碼 3,推送放行,畫面有「沒查到」 | Q3「本機推送講「沒查到」」 |
+ | S4 | 兩個專案,一個查不到、一個查到沒有漏洞,本機 | 離開碼 0,畫面有「沒查到」與那個專案名 | AI 定:沒選「整次算沒檢查」,另一個真的查過 |
+ | S4 | 查不到漏洞資料,帶 `--ci` | 離開碼 1 | Q3「雲端那次沒查到就紅」 |
+ | S4 | 兩個專案,一個引用不存在的匯入檔、一個有漏洞,本機 | 離開碼 1,兩件都講 | AI 定:沒選「有沒查到就整次放過」,已經看到的洞不該放過 |
+ | S4 | 同一個專案查到漏洞,另外列出一個問題 | 離開碼 1 | AI 定:沒選「當成沒查到」,已經看到的洞不該放過 |
++| S4 | 專案都在子模組裡 | 離開碼 3,講「沒查到」 | AI 定:沒選「沒有東西可查」,那是看不到,不是沒有 |
+ | S5 | 既有專案沒寫設定 | 離開碼 0,不還原 | AI 定:沒選「既有專案也預設開」,會讓升級當下就被擋 |
+ | S6 | 空資料夾初始化後原樣推送 | 通過,放行 0 筆 | Q4「只能靠內容合格」 |
+ | S6 | 起始檔與家筆記 | 都有「範本產生」 | Q4「要標「範本產生」」 |
+ | S7 | 專案已經有自己的方案檔,一支程式檔都沒有 | 起始檔 0 支,講明原因 | AI 定:沒選「缺哪支補哪支」,半套編不過 |
+ | S7 | 只有一支 `.gitignore` | 起始檔照寫,那支不動 | AI 定:沒選「整包不寫」,開遠端專案時常會先勾這支 |
+ | S7 | 已有程式的專案用 `lumos init --new` | 設定裡沒有 `vuln_scan` 與 `dotnet_checks` | AI 定:沒選「一起補上」,它沒有守門測試也不是綠的起點 |
++| S7 | 專案根自己的 `.editorconfig` 沒開那些規則 | 起始檔 0 支、兩道閘沒開,講明少了什麼 | AI 定:沒選「照寫並提醒」,雲端第一次推送就會紅 |
+ | S8 | 沒標的端點,整站預設要登入 | 通過 | AI 定:沒選「照樣紅」,量到 20 筆有 9 筆假 |
+ | S8 | 沒標的端點,整站預設設成誰都放行 | 紅 | AI 定:沒選「有設就算」,那樣設了等於沒設也會過 |
+ | S8 | 兩個同名類別,一個用 decimal、一個用 double | 用 double 的那個紅 | AI 定:沒選「只看短名」,會漏掉一個 |
++| S8 | 欄位型別是 `List<double>`,名字是 `Prices` | 紅 | AI 定:沒選「只看單一數字」,一排價格用浮點一樣會有誤差 |
+ | S8 | 健康檢查沒寫允許匿名,也沒有整站預設 | 紅 | Q5「健康檢查這類公開端點要明寫允許匿名」 |
+ | S8 | 一個端點都沒列到 | 紅 | Q8「列到 0 個端點要紅」 |
+ | S9 | 這次只改文件,守門測試有一處紅 | 離開碼 1 | AI 定:沒選「只擋新增」,起點是綠的,雲端本來就全擋 |
+ | S9 | 守門測試檔被刪,本機 | 離開碼 3,講「沒查到」 | AI 定:沒選「照測試結果算綠」,一支都沒跑不是通過 |
+ | S9 | 守門測試檔被刪,帶 `--ci` | 離開碼 1 | AI 定:沒選「雲端也只講一句」,跟漏洞閘同一種規則,兩邊都放過等於沒檢查 |
+ | S9 | 兩個網站專案各有一份守門測試,都過 | 通過 | AI 定:沒選「四支只能跑一次」,會擋住正常的第二個網站 |
+ | S9 | 多加一個網站專案,只在原本的測試專案加一行引用 | 沒查到,點名那個專案 | AI 定:沒選「只看第一個」,新的那個等於沒人看 |
++| S9 | 測試專案編兩個框架,只有舊的那個紅 | 離開碼 1 | AI 定:沒選「只看最後一份」,後寫的會蓋掉先寫的 |
++| S9 | 兩個資料夾各有一個同名的網站,放行其中一個 | 另一個照樣講沒查到 | AI 定:沒選「用專案名當鑰匙」,會一起放掉 |
+ | S10 | 放行某端點的「公開」,同一端點改成直接回資料表 | 「回應」照紅 | AI 定:沒選「一把鑰匙放整個端點」,理由只講了公開 |
+ | S10 | 放行一處守門測試後推送 | 閘列出名字與理由 | Q8「豁免要有理由，推送時點名」 |
+ | S11 | 用自動做成參數的寫法 | 0 筆告警 | AI 定:沒選「仍印一筆提示」,對的寫法被唸就是誤報 |
+ | S12 | 規則檔拿掉金額那條,推送前 | 離開碼 3,講少了「金額」 | Q7「沒中就報「沒檢查」」 |
+ | S12 | 同上,而守門測試有一處紅 | 離開碼 1 | AI 定:沒選「整次不擋」,少一條規則不該讓別的檢查失效 |
+ | S12 | 同上只少規則,帶 `--ci` | 離開碼 1 | Q7「雲端當紅」 |
+ | S13 | 專案根有集中管理版本的設定檔 | 不寫分析器那支,印一句怎麼接 | AI 定:沒選「範本自動改成覆寫版本」,技能檔已有一種寫法,不多一種 |
+ | S14 | 新的 C# 專案印總表 | 多出套件漏洞、守門測試與必中的壞程式兩列 | AI 定:沒選「只寫手冊」,沒列在總表就看不出有沒有接上 |
+ 
+ ## 依據來源
+@@ -227,20 +232,22 @@ RETIRE-IF: 起始檔:連續半年的新專案都在第一週內把它整包換
+ | 整站預設要登入 | 官方文件說預設要授權比靠每個端點自己加更安全 | https://learn.microsoft.com/en-us/aspnet/core/security/authorization/secure-data |
+ | 起始檔用 .NET 10 | 官方支援期表:8 與 9 到 2026-11-10,10 到 2028-11 | https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core |
+ | 起始檔缺一支就整包不寫,`.gitignore` 除外 | 缺一支就編不過 | 實測 2026-12-30:測試專案少了入口專案時建置失敗 |
+ | 四條守門測試與一成線 | 假的超過一成不擋 | 實測 2026-12-30:4 個公開產品 1,031 個端點,每條抽 20 筆,見〈為什麼〉的表 |
+ | 守門測試與壞程式自成一道閘,看整體不看新增 | 新專案從第一天就全擋,比新增是給舊專案用的做法;既有的新增告警閘一條命令逾時會整塊放行、只對改到的非測試檔講沒檢查到 | https://www.c-sharpcorner.com/article/architecture-testing-a-net-10-modular-monolith-with-archguard-net;[[Systems/pitfalls-lint-adapter]] |
+ | 必中的壞程式五處 | 五條規則分屬四套分析器與禁用清單,任何一套沒掛上就會少中 | 實測 2026-12-30:小專案建置 3 秒,五處都有報 |
+ | 禁用直接吃 SQL 字串的方法 | 官方文件提醒那幾支要自己防注入,會自動參數化的那支可以放心用 | https://learn.microsoft.com/en-us/ef/core/querying/sql-queries |
+ | 集中管理版本時不寫分析器那支 | 直接寫版本會還原失敗;技能檔已有實跑過的寫法 | 實測 2026-12-30:現在的範本還原失敗;`skills/csharp-idioms/analyzer-recipe.md` |
+ | 壞程式放在每個專案旁邊 | 建置設定只自動吃往上找到的第一份,不會合併 | https://learn.microsoft.com/en-us/visualstudio/msbuild/customize-by-directory |
+ | 由指令核對四支測試都跑到 | 官方文件:沒有測試時離開碼照樣是 0 | https://learn.microsoft.com/en-us/visualstudio/test/configure-unit-tests-by-using-a-dot-runsettings-file |
++| 讀每個框架各自的結果檔、不指定檔名 | 指定檔名時後寫的框架會蓋掉先寫的 | https://github.com/microsoft/vstest/issues/880;實測 2026-12-31:兩個框架一紅一綠,指定檔名只剩綠的那份,不指定就兩份都在 |
++| 雲端用真的 .NET 跑四支 | 全套裡這四支沒開關時只驗一半,假工具抄錯格式看不出來 | 代碼審第 1 輪:`governance/review-reports/code-csharp-starter-guards/` |
+ | 放行鑰匙帶檢查名 | 一個端點會同時中幾條,理由只對其中一條成立 | 實測 2026-12-30:同一端點放行「公開」後改回資料表,「回應」照紅;https://eslint-community.github.io/eslint-plugin-eslint-comments |
+ | 值物件、沒有主鍵的查詢結果、框架自己產的中介表不算資料表 | 官方文件:沒有主鍵的型別不追蹤、中介表沒指定類別時用共用的字典型別 | https://learn.microsoft.com/en-us/ef/core/modeling/keyless-entity-types;https://learn.microsoft.com/en-us/ef/core/modeling/relationships/many-to-many;實測 2026-12-30:三種各放一個端點都沒被算進去,正確版四支全過 |
+ | 舊式套件清單(packages.config)不支援 | 列漏洞的指令只認新式引用,會直接講不支援 | 實測 2026-12-30:明講這個專案用舊式清單、指令只支援新式引用 |
+ | Sonar 不要用 | 授權條款禁止把輸出交給 AI 解讀,而我們的流程就是 AI 讀告警 | https://www.sonarsource.com/license/ssal/ |
+ 
+ ## 實務隱患
+ 
+ - **效能與資源**:推送前多一次漏洞查詢(每個專案約 1.5 到 3 秒)、一次守門測試與每個專案一次必中的壞程式(各約 2 到 3 秒,第一次建置較久)。各有自己的時間上限,走既有的逾時與程序收尾。
+ - **外部呼叫失敗**:還原會連網。連不上時本機放行並講沒查到、雲端紅。雲端偶發連不上會讓整次變紅,重跑即可;這是裁定要的方向。
+ - **安全**:還原與建置會執行被推那一版的建置腳本,跟既有的靜態檢查同一個信任程度,不多開新的口。放行理由與公告文字印出前照既有的消毒。
+@@ -265,10 +272,11 @@ REVISIT:2027-03-31 新公告只有在有人推送時才會被看到;看有沒有
+ | 2026-12-08 使用者:套件弱點先只提醒([[Projects/套件弱點推送前只提醒_計劃]]、[[Systems/csharp規則包]]) | 新的 C# 專案會擋;既有專案照舊 | 當時不確定新公司的情況;現在是自己從零做產品,而且查漏洞不用另裝工具 |
+ | 2026-12-25:初始化不產骨架程式([[Projects/開新專案一次帶齊檢查_計劃]]) | 空的 C# 專案產一份最小的起始檔 | 官方空白範本過不了自己的檢查,實走第一次提交與推送都被擋 |
+ | 選用 Sonar 補深度檢查([[Systems/linter精選目錄]]、[[Projects/CSharp資安靜態檢查_計劃]] 的 S8;綁的那支測試只查字樣有沒有出現,要改成斷言「不要用」) | 不要用 | 授權條款跟 AI 讀告警的流程衝突 |
+ 
+ [[Projects/套件弱點推送前只提醒_計劃]] 留著管 C# 以外的部分;它帶過來的 12 題在這份的答法:第 1、3、5 題,走自己的閘、直接印在推送畫面;第 2、8 題,不需要離線庫;第 4、9 題,不靠套件清單有沒有變動來觸發;第 6 題,查整體,沒有第一次的問題;第 7 題,身分只用公告編號;第 10 題,用秘密掃描同一支設定讀法;第 11 題,沒查到與例行通過進本機帳;第 12 題,一次推好幾個分支時每個分支各查一次、各自最多 120 秒,不共用時間上限。
+ 
+ ## 審計修正紀錄
+ 
+ - r1(2026-12-30,四席):34 條(逐席計,沒合併重複)/擋路 20 條。兩處換形狀:漏洞閘從「一份臨時方案檔加樣本套件」改成「各自還原加上一層的稽核來源設定」;集中管理版本從「範本自動改寫」縮成「不寫並講明」。席報告在 `governance/review-reports/csharp-starter-guards/`。
+ - r2(2026-12-30,四席):18 條/擋路 6 條,全折。兩處再換形狀:漏洞改用官方列漏洞的指令、固定指定官方來源,不再蓋專案設定;守門測試與必中的壞程式從新增告警閘搬出來,自成一道閘。不加這道閘的最小解(在原本那條命令裡加內層時限、加一格狀態、替沒有位置的錯誤開特例)為什麼不夠:要在既有的閘裡加三個特例,而只改測試檔、方案檔或放行檔的推送還是看不到。 折完另派一位核對,又補 5 處:離開碼、第二個網站專案怎麼算有人看、時限分配、舊禁用清單、涵蓋的放行由誰讀。
++- 代碼審 r1(2026-12-31,七席)改到條款的:子模組算沒查到、多框架逐份看、放行鑰匙帶專案、自己的分析器設定少東西就不寫起始檔、既有專案打開閘時雲端那兩步也接。席報告與逐條處置在 `governance/review-reports/code-csharp-starter-guards/`。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/CSharp起點檢查閘.md b/docs/lumos-toolchain-knowledge/Systems/CSharp起點檢查閘.md
+index 951fb7c6e1010a73a013205960feff09d1bca6d0..69fc796c218c3a112a4cad04b6e5b8ea3f9cad33 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/CSharp起點檢查閘.md
++++ b/docs/lumos-toolchain-knowledge/Systems/CSharp起點檢查閘.md
+@@ -14,30 +14,34 @@ tags:
+   - scope/guards-gates
+   - status/done
+ summary: |-
+   WHY:起始檔、守門測試與必中的壞程式自成一道閘 [出處:[[Projects/CSharp新專案起點就擋得住_計劃]] 2026-12-30 設計審第 2 輪] [因:既有的新增告警閘把一條命令當一整塊,逾時會連編譯器的告警一起放行;只刪測試檔、只改放行檔的推送它也看不到] [不選:接進新增告警閘,再開三個特例——兩輪審查的擋路意見都出在那些特例] [代價:每次推送多建置幾次] [test:t_dotnet_checks_block_and_unknown]
+   WHY:四條守門測試是量過才留的;「沒標誰能呼叫」換過寫法,「看不出回什麼」與「時間沒帶時區」拿掉 [出處:[[Projects/CSharp新專案起點就擋得住_計劃]]〈為什麼〉的表,2026-12-30 量 4 個公開產品 1,031 個端點] [因:假告警超過一成的不擋。沒標誰能呼叫原寫法抽 20 筆有 9 筆假,改成拿沒登入的人去問整站預設政策後剩 2 筆;看不出回什麼 20 筆假 17 筆;時間沒帶時區 19 筆假 10 筆] [代價:用了 IActionResult 這類沒宣告型別的端點,看不到它回什麼] [test:t_guard_tests_catch]
+   WHY:故意放五處一定會被抓的壞程式,少中就算沒檢查 [出處:[[Projects/CSharp新專案起點就擋得住_計劃]] 2026-12-30 Oreo 代裁,待主人複核] [因:設定壞掉時分析器安靜通過,跟真的沒問題長得一樣] [不選:只看設定檔裡有沒有寫那條規則——寫了不等於有生效] [test:t_probe_miss_is_unchecked]
+   WHY:放行鑰匙帶檢查名 [出處:[[Projects/CSharp新專案起點就擋得住_計劃]] 2026-12-30 設計審第 1 輪] [因:同一個端點會同時中幾條,替「公開」寫的理由不能順帶放過它把資料表送出去] [test:t_guard_waiver_named]
+   RULE:起始檔的內容要自己合格,不准替它開豁免,也不准寫成有人簽過或答過 [依據:人] [since:2026-12-30] [confirmed:2026-12-30] [retire:人裁] [until:2027-06-30] [test:t_starter_written_and_marked]
+   PITFALL:測試檔被刪掉,測試指令照樣成功 [出處:2026-12-30 官方文件與實測] [根因:沒有測試可跑時離開碼是 0] [觸發:用測試指令的離開碼當成測試有跑] [不適用:測試抓到真 bug 時別改預期值] [修法:讀結果檔,核對每一支都有結果] [test:t_dotnet_checks_block_and_unknown]
+   PITFALL:專案根掛了分析器,某個子資料夾的專案卻一條都不報 [出處:2026-12-30 設計審第 1 輪] [根因:建置設定只自動吃往上找到的第一份,子資料夾多放一份就蓋掉根目錄的] [觸發:驗證檢查有沒有生效時只驗專案根] [不適用:測試抓到真 bug 時別改預期值] [修法:壞程式放在每個專案旁邊,不放根目錄] [test:t_probe_miss_is_unchecked]
++  PITFALL:一次編好幾個框架的測試專案,只剩最後一個框架的結果 [出處:2026-12-31 代碼審第 1 輪] [根因:指定結果檔名時,後寫的框架蓋掉先寫的] [觸發:讀測試結果檔又指定檔名] [不適用:測試抓到真 bug 時別改預期值] [修法:不指定檔名,把結果夾裡每一份都讀] [test:t_dotnet_checks_every_framework]
++  WHY:放行鑰匙帶網站專案,不只帶檢查名 [出處:2026-12-31 代碼審第 1 輪] [因:放行檔整個版本庫共用一份,兩個網站有同樣的路徑或同樣的專案名時會一起放掉] [test:t_dotnet_checks_scope_edges]
+   SEE:[[Projects/CSharp新專案起點就擋得住_計劃]] [[Systems/專案檢查總表]] [[Systems/csharp規則包]] [[Systems/套件漏洞閘]] [[Systems/pitfalls-lint-adapter]]
+ verified_by:
+   - "[[Verification/2026-12-30_CSharp新專案起點實跑]]"
+ ---
+ # CSharp起點檢查閘
+ 
+ 空的 C# 專案初始化時拿到一份小起點:入口 `configs/new-project/csharp/starter/src/App/Program.cs` 與守門測試 `configs/new-project/csharp/starter/tests/App.Tests/ApiGuardTests.cs`。這道閘在推送前與雲端跑守門測試,並放幾行故意寫錯的程式,確認分析器還在抓。閘本身是 `scripts/lumos` 的 `cmd_dotnet_gate` 帶 `dotnet-checks` 那一半(`_dc_` 開頭的函式),骨架跟 [[Systems/套件漏洞閘]] 共用。條款與離開碼在 [[Projects/CSharp新專案起點就擋得住_計劃]]。
+ 
+ 守門測試是專案的檔,寫進去之後歸專案;工具更新不會回頭改它。閘認的是檔名與四支測試的名字,改名會變成「沒查到」。
+ 
++本 repo 的雲端檢查用真的 .NET 跑四支測試;平常的全套裡它們沒設環境變數,只驗不靠 .NET 的那一半。
++
+ ## 量過但沒放進來
+ 
+ - 換一個使用者去拿別人的資料、同一個請求送兩次:要先填「怎麼建一筆」,目前只是候選。
+ REVISIT:2027-01-31 C# 這段進主線之後,用至少二十個端點的專案重做換人與重送測試的對照,有用就放進起始檔。
+ 
+ ## 不涵蓋
+ 
+ - 沒宣告回傳型別的端點回了什麼。
+ - 寫在專案檔裡的消音、只對某幾支檔生效的規則。
+ - 資料庫連線底層與輕量查詢套件的字串拼接。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md b/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md
+index 5b6e38fc4e31ac06c763e06a2fd20db685ad718d..f79cfa32d7f5f94a62c8de3a2404031333b32260 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md
++++ b/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md
+@@ -13,20 +13,21 @@ aliases:
+ tags:
+   - type/system
+   - status/done
+   - scope/guards-gates
+ summary: |-
+   WHY:全套分片改照耗時分:執行器讀 `governance/test-durations.json`,權重由大到小丟給總耗時最少的一份(下限 0.05 秒、平手比支數);沒有表照名字輪流分,表格式不對每一份都擋;同一個 PR 有新推送就取消舊 CI,推到 main 每個提交各自一組不被取代 [出處:[[Projects/推送與CI提速_計劃]]] [因:照名字輪流分時 CI 各台 6.1–14.3 分不等,最慢那台決定整次時間] [不選:主線同一提交略過全套與快轉合併(設計審 r1 三席指出 PR 與主線環境對不齊、排隊中的主線 CI 會被取代,只省機器時間不省人的等待,使用者裁定拿掉);讀表失敗各份自行退回輪流分(各份可能混用兩種分法、聯集出錯)] [test:t_runner_shard_by_duration] [test:t_ci_yml_speed_shape]
+   WHY:耗時表的刷新做成 `lumos test-durations refresh` 子指令、不放進測試執行器的旗標,耗時表列進簿記檔清單 [出處:2026-10-14 [[Projects/推送與CI提速_計劃]]] [因:它改寫進版控的檔,屬於主程式的工作;表錯只影響全套分得平不平均,與推送前在時間上限內挑到哪幾支(沒挑到的由雲端全套跑),全套不會漏跑,所以只改它的提交不讓代碼審留痕失效、推送判成文件改動] [不選:執行器跑完自動改表(每次推送都會帶一個表的改動)] [test:t_test_durations_refresh] [test:t_codeloop_pass_survives_bookkeeping_commits]
+   WHY:耗時表改用 `lumos test-durations refresh --ci` 拿主線最近幾趟全綠線上檢查的秒數整份重做,每支取中位數;份數不齊、有重複或紅的、跑過卻沒有秒數就擋,舊表不動;份數、重複、紅的交給總結工作那支判;只給工具鏈本體用 [出處:Oreo 2026-12-27 裁定(待主人複核)] [因:本機秒數跟線上機器的快慢比例差很多,線上同一台兩份差 14.7%,改用線上秒數試算剩 3.1%;推送前挑測試也照這張表,拿七次雲端真紅的推送重放,新表七次都挑得到、舊表漏一次] [不選:讀合併請求的秒數(可能有還沒合的測試);每趟線上檢查自動改表(多一個會失敗的環節)] [代價:每支秒數是線上機器的,推送前估的分鐘數不等於本機實際;還沒進主線的重測試照舊要用不帶 --ci 的刷新先登記,之後整份重做會把它拿掉並印出來] [test:t_test_durations_refresh_from_ci]
+   PITFALL:CI 分片那一步的子殼層繼承 Actions 預設的 bash -e,測試一紅子殼層就直接結束,紅的那份印不出耗時(離開碼照樣保留,判定不受影響) [出處:2026-10-14 推送與CI提速 代碼審 r1 通才席、合約圖譜席] [根因:errexit 會被子殼層繼承,rc=$? 與之後的 echo 沒機會跑] [修法:子殼層開頭 set +e] [test:t_ci_yml_speed_shape]
+   PITFALL:包子程序跑整檔的測試自己另設的超時比單支上限 180 秒緊很多時,同一台 CI 機器的另一份一變重就連續超時(本機與主線照綠) [出處:2026-10-21 安全證據閘合併請求 CI 連兩次紅] [根因:CI 一台同時跑兩份、互搶 CPU,t_test_quality_cli 在主線 CI 已要 40 秒卻只給 60 秒] [修法:內層超時放寬到 150 秒,仍在單支上限之內;2026-12-22 同一支長到 81–127 秒又連兩次紅,再拆成兩支各跑一段案例,見 [[Systems/test-quality-cli]]] [test:t_test_quality_cli]
++  WHY:gates 最後多一步,帶開關用真的 .NET 跑 C# 新專案起點那四支 [出處:2026-12-31 C# 新專案起點代碼審第 1 輪] [因:全套裡它們沒帶開關,只驗不靠 .NET 的那一半] [不選:在每台 shards 都裝 .NET——單支要兩分多鐘,會撞單支時限] [代價:連不上 NuGet 時這一步會紅,重跑即可] [test:t_ci_yml_test_tools_in_sync]
+   WHY:[2026-10-06 [[Projects/CI加速_計劃]]]分支與合併請求的 CI 拆成三個工作(推 tag 另有一個只跑安全證據判定的工作,見 [[Systems/安全證據閘]];最後都有一個總結工作,見 [[Systems/檢查全綠總結]]):prep(編譯類檢查、決定範圍、純文件子集)→ shards(全套用 matrix 分給多台機器、每台背景跑自己那幾份 `--shard i/$SHARD_TOTAL`)與 gates(自主迴圈測試、健檢、證據大小上限、代碼審留痕閘、秘密掃描、筆記形狀閘、存量漂移檢查、回頭重讀提醒、錨點驗證)同時跑;這三個工作各自抓全部提交(shards 不下載審查證據、檔案內容用到才抓,見 [[Systems/審查證據補取]];另外兩個抓完整)、補本機 main、裝 Python(總結工作只讀流程檔,不用);後盾步驟的指令逐字照搬,刻意改過的(驗簽那步要帶推送前的舊頂端;代碼審留痕、筆記形狀、漂移、回頭重讀四步改成合併請求也跑)在測試裡換新指紋並寫理由(`t_ci_yml_matrix_and_gates_shape` 用指紋守),全套跟後盾不再有先後——全套紅了後盾照跑 [出處:Enzo 2026-10-06「CI 好慢,拖慢整個開發速度」] [因:一台機器切 4 片已跑到 32–38.5 分、離 45 分上限只剩約 7 分] [不選:主線推送在同一棵檔案樹已於合併請求跑綠時不重跑全套(看提交歷史的測試在合併請求與主線結果會不同,見 [[Systems/測試假綠形態]] 鏡頭逾時暖快取那條;Enzo 改裁不做);本機全綠就不等 CI(要改全域規則)] [test:t_ci_yml_matrix_and_gates_shape]
+   WHY:CI 在 pull_request 事件多一步建出追蹤 origin/main 的本機 main(git branch --track main origin/main),讓 PR 跟推到 main 時是同一種環境 [出處:2026-10-03 第一個 PR(EnzoHsieh-Android/Lumos#1)CI 紅] [因:PR 取出的是不在分支上的合併提交、本機沒有 main,t_lens_timeout_keeps_warming_cache 與 t_codex_s1_lens_arm_claim 以 main@{upstream} 找主線而整支紅;容器重現:沒本機 main 紅、補上就綠] [不選:改兩支測試各自退回 origin/main(dispatch-lens 認主線的規則也要跟著改,範圍更大)]
+   WHY:_classify_test_refs 多一個呼叫者:note-shape 的筆記測試綁定第①道,名稱逐一重包成 `[test:名]` 再交(同修正關卡),判 real 才算指得到 [出處:2026-10-03 [[Projects/筆記測試綁定要存在_計劃]]] [因:判存在不另寫第二套] [test:t_note_shape_test_refs_touched_note]
+   WHY:[2026-10-02 Projects/代碼審修正關卡第0步_計劃]「`[test:]` → resolve_test_refs → 名稱規則(2026-10-15 起是 _test_name_ok,原本是白名單)→ real/fake/dangling/bad-name」抽成 `_classify_test_refs`(修正關卡第 3 項也用),判定不變;修正關卡在自己建的隔離工作樹裡呼叫 `_bound_tests_check`(帳與測試快取落在樹裡、跟著刪) [出處:Projects/代碼審修正關卡第0步_計劃] [因:推送前合約測試閘與修正關卡第 3 項要用同一套判法,分開寫會漂]
+   KEY:★INVARIANT★ code-loop check 對 impact 固定席上合約綁的測試逐支真跑,任一紅/懸空(dangling/fake)/方法名不合法/★證不出跑過(unfilterable)★ → blocked=True rc1;沒 run_cmd/diff 算不出/無固定席/沒綁 → 不擋但寫 gate=bound-tests 帳 [test:t_bound_tests_gate] [audit:sonnet/2026-08-22]
+   KEY:★閘不得把「指令回成功」當「測試跑過」★(2026-09-09 消費專案接入靜默失效 [F];r1 代碼審把判準整條換掉):主力證據是★逐支看測試工具自己的輸出有沒有說「執行了 N 支(N≥1)」★(_RAN_EVIDENCE,只填實測過「跑 1 支」與「跑 0 支」兩種輸出的 profile:swift-xctest/csharp-xunit/node-jest(node-vitest 共用同一條)/playwright/python;★C# 例外(2026-12-07)★:csharp-xunit 那列不再算證據,C# 改讀結果檔、照綁定名比對類別與方法,見下面〈C# 讀結果檔〉;★Swift 另加一道(2026-12-26)★:有支數還要看綁的那支自己的逐支結果行,見講 Swift 逐支結果行的那條 WHY);沒有樣式可比的 profile 才退回過濾能力冒煙測試(拿不存在的測試名跑一次看回不回 0)。任一支證不出來 → 狀態 unfilterable、不報綠,擋的路徑上跟紅一樣擋 [test:t_bound_tests_unproven_blocks_push]
+   KEY:為什麼不是只用冒煙測試(同上,r1 實測推翻第一版):★大多數測試工具都分不出「測試不存在」與「測試通過」★——xcodebuild 三段 -only-testing 但方法名打錯回 0、dotnet test --filter 對不到回 0、jest -t 對不到回 0;只有 pytest(回 5)分得出來。只靠冒煙測試等於把最常見的幾種棧全判成不可信,不是擋錯人就是等於沒擋 [test:t_bound_tests_rejects_unfilterable_cmd]
+   KEY:★xcodebuild 帶 -quiet 時跑 1 支跟跑 0 支的輸出一模一樣★(2026-09-09 在 calc-ios 實測,逐字比對過兩份輸出):所以 swift 骨架指令刻意不帶 -quiet,unfilterable 的訊息也直接點名這件事;dotnet 原本的解法是尾巴加 `-- RunConfiguration.TreatNoTestsAsError=true`(實測對不到回 1、對到回 0),2026-12-07 翻案拿掉:多測試專案的方案帶它會假紅,改讀結果檔判,骨架指令不再帶(見本篇 decisions)
+   KEY:★「擋」跟「講」是兩個地方★(2026-09-09 代碼審 r2 blocker):判定在 _codeloop_guard_verdict、但印給人看的在 cmd_code_loop,後者原本只認 green/red——低風險推送因此在假綠上一個字都不印就放行,高風險擋下時也看不到逃生指令。動判定一定要回頭看列印分流 [test:t_code_loop_check_speaks_about_unproven]
+   KEY:證據行不得被輸出截斷砍掉(同上 r2):輸出超過 256KB 取頭尾各半時,符合證據樣式的行要從中段撈回來(_kill_cap 的 keep_re);★審查席舉的 jest 實例實測不成立(jest 29 摘要仍在最後一行),這是防禦性修法★——沒有它等於押注「所有測試工具都把摘要印在最後」;C# 例外(2026-12-07):C# 的判定不看輸出,keep_re 對 C# 只是把 dotnet 的摘要行留在尾巴裡給人看
+diff --git a/docs/lumos-toolchain-knowledge/Systems/套件漏洞閘.md b/docs/lumos-toolchain-knowledge/Systems/套件漏洞閘.md
+index 4411d26bd82f4a21dfbcde1ad277b42e7c69465e..de4bd5613d4001ee621860043805332795de9b81 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/套件漏洞閘.md
++++ b/docs/lumos-toolchain-knowledge/Systems/套件漏洞閘.md
+@@ -24,12 +24,12 @@ verified_by:
+ # 套件漏洞閘
+ 
+ 推送前與雲端把專案裡每一個 C# 專案檔各查一次,有公開漏洞就擋。它是 `scripts/lumos` 的 `cmd_dotnet_gate` 帶 `vuln-scan` 那一半(`_vs_` 開頭的函式)與兩道閘共用的骨架(`_dn_` 開頭)。預設關;從空專案用初始化開的 C# 專案會打開。條款、離開碼與每一種「沒查到」的定義在 [[Projects/CSharp新專案起點就擋得住_計劃]]。
+ 
+ 設定怎麼讀(幾版取最嚴)跟 [[Systems/secret-scan]] 同一支函式。離開碼 3 是「整次沒檢查」,掛鉤照既有說法講,不會記成通過。
+ 
+ ## 不涵蓋
+ 
+ - 只懂 C# 的三種專案檔。Android 的相依掃描另外做。
+ - 舊式套件清單不支援,會明講。
+-- 子模組裡的專案不查,會多印一行。
++- 子模組裡的專案不查,會多印一行;專案全都在子模組裡時算沒查到。
+ - 新公告只有在有人推送時才會被看到。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/專案檢查總表.md b/docs/lumos-toolchain-knowledge/Systems/專案檢查總表.md
+index 31e5c38523291c620591e26d3a6dbc167cdfd85a..1e9956fcfcd3cc8c8298a9632d07049461c49d7b 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/專案檢查總表.md
++++ b/docs/lumos-toolchain-knowledge/Systems/專案檢查總表.md
+@@ -20,20 +20,22 @@ summary: |-
+   PITFALL:檢查當掉或出錯放行、一筆紀錄都沒寫,總表仍講更早那次的通過 [出處:2026-12-25 代碼審第 2 輪] [根因:靠每道檢查自己記得寫壞消息,有一條路忘了寫就看不到] [觸發:沒看到壞紀錄就當成沒事] [不適用:測試抓到真 bug 時別改預期值] [test:t_newproj_push_summary_is_read]
+   PITFALL:設成只提醒的檢查逾時或判不了,總表講成都查過 [出處:2026-12-25 代碼審第 3 輪] [根因:「有發現」跟「判不了」都回成功、紀錄種類也一樣,讀的人分不出來] [觸發:檢查設成只提醒,而且結果只看離開碼或紀錄種類] [不適用:測試抓到真 bug 時別改預期值] [修法:紀錄自己寫明幾項沒查到,沒寫的照實講沒寫] [test:t_newproj_warn_mode_says_undecided]
+   PITFALL:拿現在的檔替以前的結果作證,總表說那次檢查跑過 [出處:2026-12-26 代碼審第 8 輪] [根因:紀錄只有工作流名稱,那次推上去的檔有沒有那幾步沒讀] [觸發:歷史結果配現在的設定推出一句話] [不適用:測試抓到真 bug 時別改預期值] [修法:兩件事各講各的,講明沒比對] [test:t_newproj_ci_row_needs_our_steps]
+   PITFALL:檢查抓到東西卻記成看了 0 樣,總表把那次當成沒東西可查、改講更早那次 [出處:2026-12-26 代碼審第 8 輪] [根因:只數程式檔,只改筆記時抓到的違規沒算進去] [觸發:「看了幾樣」數的東西跟檢查真的看的東西不同] [不適用:測試抓到真 bug 時別改預期值] [test:t_newproj_reminder_says_what_it_saw]
+   PITFALL:在別人整包交來的資料夾看總表,會執行對方設定的指令 [出處:2026-12-26 代碼審第 8 輪] [根因:總表自己加的查詢讓 git 去看工作目錄、列檔、讀提交裡的內容] [觸發:總表新加一個 git 查詢或外部程式] [不適用:只問提交編號的查詢;測試抓到真 bug 時別改預期值] [修法:照名單准,不逐種擋;名單在測試裡。同一個畫面上「這台機器的 git 版本」那一行不屬於總表,只問版本、不讀專案,名單分開列,帶 --json 時不准問] [test:t_newproj_table_spawns_only_listed]
+   PITFALL:紀錄檔少了一份,總表把更早的放行講成確定的最近一次 [出處:2026-12-26 代碼審第 11 輪] [根因:為了不讓 git 列檔,少了檔就偵測不到,字卻沒跟著收] [觸發:拿掉一個偵測之後,印出來的話沒重看] [不適用:測試抓到真 bug 時別改預期值] [修法:每句限定在現有紀錄,表頭講後果] [test:t_newproj_missing_segment_not_said_as_sure]
+   PITFALL:判不出排在前面,把上次被擋下的壞消息蓋掉 [出處:2026-12-26 協調者看原型時指出] [根因:先回傳「缺證據」,沒走到讀紀錄那一步] [觸發:一列同時有缺證據與已知的壞結果] [不適用:測試抓到真 bug 時別改預期值] [修法:先算出結果,判不出只取代好消息] [test:t_newproj_lint_rows_need_real_rules]
+   PITFALL:資料庫放在名為 vendor 的套件資料夾,總表說這個專案用不到 Room [出處:2026-12-26 代碼審第 9 輪] [根因:借用數副檔名的略過清單來下「沒有」的結論,被略過的沒算成沒看] [觸發:找東西時有略過的資料夾,找不到就說沒有] [不適用:測試抓到真 bug 時別改預期值] [修法:有略過就講明略過,或不下結論] [test:t_newproj_room_row_says_look_yourself]
+   WHY:空的 C# 專案初始化會產一份最小的起始檔,翻掉 2026-12-25「不產骨架程式」 [出處:[[Projects/CSharp新專案起點就擋得住_計劃]] 2026-12-30 Oreo 代裁,待主人複核] [因:官方空白範本過不了自己的檢查,實走時第一次提交與推送都被擋] [不選:替官方範本開豁免;只在手冊講怎麼改] [代價:起始檔要跟著框架版本維護] [test:t_starter_first_push_green]
+   WHY:起始檔要嘛全寫、要嘛一支都不寫,兩道新閘的設定跟著它走 [出處:[[Projects/CSharp新專案起點就擋得住_計劃]] 設計審第 1 輪] [因:缺一支就編不過;既有專案突然多兩道會擋的閘,第一次推送就會卡住] [test:t_starter_never_half]
++  WHY:專案根自己的分析器設定少了範本裡的東西,起始檔也不寫 [出處:2026-12-31 C# 新專案起點代碼審第 1 輪] [因:壞程式會少中,雲端第一次推送就紅] [不選:照寫並提醒一句] [test:t_starter_never_half]
++  WHY:既有專案自己打開兩道 C# 閘,雲端那兩步也要寫上或點名 [出處:2026-12-31 C# 新專案起點代碼審第 1 輪] [因:本機沒查到會放行,雲端沒接就兩邊都沒查] [test:t_newproj_ci_has_vuln_and_probe]
+   SEE:[[Systems/lumos-cli-lifecycle]] [[Systems/lumos事件帳]] [[Systems/bound-tests-gate]] [[Systems/套件漏洞閘]] [[Systems/CSharp起點檢查閘]]
+   PITFALL:後來那次工具出錯沒掃成,總表講成有跑、放行,還蓋掉更早真的跑完的那次 [出處:2026-12-26 代碼審第 7 輪] [根因:把「有寫沒查到」當成看過東西] [觸發:紀錄寫了有漏查、看過的數量卻是 0 或沒寫] [不適用:測試抓到真 bug 時別改預期值] [修法:沒有真的看過東西就算沒查成,跟最近一次真的跑完的分開講] [test:t_newproj_failed_try_keeps_last_good]
+   PITFALL:檢查印了「這次不查」,帳上卻是乾淨的通過 [出處:2026-12-26 代碼審第 4 輪] [根因:沒查到的只印給人看,寫帳的那一段不知道] [觸發:檢查遇到太大、編碼看不懂、索引建不起來時放行] [不適用:工具自己照檔名略過、不告訴我們的,寫在「抓不到」就好;測試抓到真 bug 時別改預期值] [修法:沒查到的收進同一份清單,寫帳時帶上筆數] [test:t_newproj_passed_says_undecided]
+   PITFALL:想證明「每一樣都查過」,連六輪都再漏幾處 [出處:2026-12-26 代碼審第 6 輪] [根因:一個總結的勾要靠十幾處各自記對,任何一處漏記都看不出來] [觸發:要從很多處的紀錄反推一句「全部都好」] [不適用:只有一處寫、一處讀的紀錄;測試抓到真 bug 時別改預期值] [修法:不下總結,只講最近一次發生了什麼、沒查到的列幾項] [test:t_newproj_row_says_last_result]
+   PITFALL:最近那次有漏查,總表卻講更早那次的放行 [出處:2026-12-26 改狀態時測試抓到] [根因:逾時的紀錄沒帶「做完了」的欄位,被當成不算跑過] [觸發:挑最近一次時,用額外條件篩掉不完整的那筆] [不適用:測試抓到真 bug 時別改預期值] [test:t_newproj_warn_mode_says_undecided]
+   PITFALL:新專案附的計劃標進行中,帶著有條件判斷的程式第一次推送不擋「無規格」 [出處:2026-12-27 考題比對] [根因:還沒寫條款的空計劃被算成有規格] [觸發:初始化或範本替人開一份進行中的計劃] [不適用:人自己開、已經寫了條款的計劃;測試抓到真 bug 時別改預期值] [修法:一開始標待辦,開頭寫下一步] [test:t_newproj_first_plan_is_not_a_spec]
+   WHY:選擇點這個閘名的紀錄併進規格閘那一列,擋下與單次略過都顯示成沒放行或沒查成;代碼審記通過前的預判不算 [出處:[[Projects/選擇點沒查成就不放行_計劃]] 〈帳〉] [不選:總表另開一列(它是規格閘裡的一段,分開會看成兩道閘)] [因:單次略過時規格閘自己是通過的,只看它會以為查過了] [test:t_newproj_choice_in_spec_gate_row]
+ ---
+ # 專案檢查總表
+ 
+diff --git a/docs/指令參考.md b/docs/指令參考.md
+index aad899bfb298ffdc4550ca59d4d171efbf1e0fa9..51e0a297b374628b630c6b621607185ea0963767 100644
+--- a/docs/指令參考.md
++++ b/docs/指令參考.md
+@@ -212,20 +212,22 @@ git 比 2.22 舊的，Lumos 一樣不會連遠端，但**看不出有沒有缺
+ | `node_home.gate` | 每支程式檔要有管它的筆記（檔案歸屬） | on / warn / off | on |
+ | `lint_new.gate` | 新增的 linter 告警(`.lumos/lint.json` 的檔案命令,加上 `.lumos/lint-project.json` 的整專案命令——例:C# 建置,兩版各整棵取出跑一次;時間不夠調 `lint_new.budget_sec`),也管測試防竄改比對的候選(`tq/` 開頭;off 時比對照樣在背後跑、有候選或比對出錯時留帳;新寫的測試只檢查有值 `tq/presence-only` 只提醒、不受 block 影響) | block / warn / off | block |
+ | `stack_questions.gate` | 推送前對技術棧效能題逐題表態 | all / high-only / off | all |
+ | `note_shape.negation` | 提交時提醒新寫的否定現況句改成回頭條件（也受 `note_shape.gate` 管，總開關 off 時一起關） | warn / off | warn |
+ | `note_shape.tag_hints` | 提交時提醒摘要行前綴的寫法（也受 `note_shape.gate` 管） | warn / off | warn |
+ | `note_shape.lesson_hints` | 提交時提醒新寫的 PITFALL／RULE 補適用範圍：什麼情況適用、什麼情況不適用，教改測試或略過的要點名「測試抓到真 bug」（也受 `note_shape.gate` 管） | warn / off | warn |
+ | `note_shape.close_summary` | 筆記狀態改成收尾值、摘要卻一字沒動時提醒（也受 `note_shape.gate` 管） | warn / off | warn |
+ | `note_shape.wording` | 提交時提醒新寫句子的寫法：一行綁多支測試、數量句等（也受 `note_shape.gate` 管） | warn / off | warn |
+ | `note_audit.gate` | 筆記內容審（`note-audit check`；推送前掛鉤要接上這個指令才會擋，本工具鏈自己的掛鉤沒接） | block / warn / off | block |
+ | `note_lint.gate` | 筆記欄位的新規則（提交時的單篇快檢） | on / warn / off | warn |
++| `vuln_scan.gate` | C# 套件的已知漏洞（`vuln-scan`）。從空專案用 `lumos init --stack csharp` 開的會設成 block；既有專案自己打開時，雲端檢查檔也要加 `configs/new-project/ci/csharp-starter.yml` 那兩步。時間上限 `vuln_scan.budget_sec`，預設 120 秒 | block / warn / off | off |
++| `dotnet_checks.gate` | C# 守門測試與故意寫錯的程式（`dotnet-checks`）。每個網站專案要有自己的測試專案，裡面放一份 `ApiGuardTests.cs`（範本在 `configs/new-project/csharp/starter/tests/App.Tests/`）。打開的方式同上一列；時間上限 `dotnet_checks.budget_sec`，預設 300 秒 | block / warn / off | off |
+ | `source_sets` | 明寫某個資料夾是測試還是正式碼，蓋在工具照資料夾名字認的結果上面（測試專用模組、名字以 Test 結尾的產品風味這類認錯的情況）。跟上面說的不同：**讀的是主線那一版**（分支與主線的分叉點），不是被推那個提交、也不是工作目錄，所以合進主線後才生效；雲端檢查要抓完整歷史，不然找不到分叉點、當成沒寫。宣告成測試的資料夾不出棧別題與情境題、不要求守檔筆記、選擇點不挑；風險型樣照掃、風險分級不變。`dir` 大小寫有別，每一段頭尾有空白算寫壞（略過資料夾設定沒有這條），指到不存在的資料夾不會有訊息。同一個資料夾寫兩次、`dir` 有萬用字元或以 `/` 開頭、`main` 指到 `src` 底下 `test` 或 `androidTest` 開頭的資料夾也都算寫壞。多項命中取最具體（段數最多）的一項，跟目標架構的第一條命中不同。`main` 只更正名字規則認錯的：路徑裡有 `src/test` 這類字樣的、測試地圖認的測試不變；`main` 寫在上層資料夾會把底下以 Test 結尾的原始碼集都變成正式碼。實機驗收不讀這個鍵（用它自己的 `exclude`）。任一項寫壞整個鍵這次不用、印一行提醒 | 清單，最多 50 項，每項正好 `{"dir": "<從專案根算起的資料夾>", "kind": "main" 或 "test", "why": "<理由，至少 10 個實字、最長 500 字元>"}` | 沒寫（照名字認） |
+ 
+ 改程式沒動筆記、連結斷掉、高風險改動沒有審查紀錄、測試或掛鉤檔被改過卻沒重新核可（`lumos anchor`）、找不到 Python 3.14，這些沒有開關。
+ 
+ ---
+ 
+ ## 裝與卸：一一對稱
+ 
+ ```bash
+ lumos bootstrap   # 一鍵全裝        ↔  lumos teardown   # 一鍵全拆
+diff --git a/scripts/lumos b/scripts/lumos
+index 4211ccad55cdb98bf41a7aa63631680d937baf85..7cde4bbc51befe6465b25b9d668491edfe7257b8 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -58421,34 +58421,34 @@ def _lint_waive_ack(repo_root, key, ack_all):
+ 
+ 
+ def _lint_waive_dotnet_bad(key, until):
+     """套件漏洞與 C# 起點檢查放行的鑰匙、到期日 → 不收的原因或 None。"""
+     if key.startswith(_VS_WAIVE_PREFIX):
+         end = _vs_until(until)
+         if not _VS_ID_RE.fullmatch(key[len(_VS_WAIVE_PREFIX):]):
+             return "公告編號的格式不對(要是 GHSA-xxxx-xxxx-xxxx);把擋下訊息裡那一行照貼"
+         if end is None:
+             return "套件漏洞的放行一定要帶到期日 --until YYYY-MM-DD:沒有到期日的放行等於永遠不修"
+-        return f"到期日 {end} 已經過了(用 UTC 算)" if end < _vs_today() else None
++        return f"到期日 {end} 已經過了(用 UTC 算)" if end < _secinv_today() else None
+     if until is not None:
+         return "--until 只給套件漏洞的放行用(vuln: 開頭)"
+     if key.startswith("api:") and not (key.count(":") >= 2 and key.split(":")[1] in _DC_API_KINDS and key.split(":", 2)[2].strip()):
+         return f"守門測試的放行要寫 api:<檢查>:<名字>,檢查是 {'、'.join(_DC_API_KINDS)} 之一;把擋下訊息裡那一行照貼"
+     if key.startswith("probe:") and key[len("probe:"):] not in [p[0] for p in _DC_PROBES]:
+         return f"必中的壞程式只有這幾處:{'、'.join(p[0] for p in _DC_PROBES)}"
+     return None
+ 
+ 
+-def _lint_waive_ai_note(repo_root, prefixes, name):
+-    """放行檔裡這幾種有 AI 放、還沒人看過的 → 一行提醒並列出是哪幾筆;沒有回 None。"""
++def _lint_waive_ai_note(repo_root, part, name):
++    """放行檔裡這一種(_lint_waivers_split 的第 part 份)有 AI 放、還沒人看過的 → 一行提醒並列出是哪幾筆;沒有回 None。"""
+     cur, _err = _lint_waivers_load(repo_root)
+-    keys = [k for k, it in cur.items() if k.startswith(prefixes) and _lint_waiver_ai_unacked(it)]
++    keys = [k for k, it in _lint_waivers_split(cur)[part].items() if _lint_waiver_ai_unacked(it)]
+     if not keys:
+         return None
+     shown = "、".join(_out_clean(k, 80) for k in keys[:_SS_AI_SHOW]) + (f" 等 {len(keys)} 個" if len(keys) > _SS_AI_SHOW else "")
+     return f"提醒:有 {len(keys)} 筆{name}的放行是 AI 放的、還沒人看過;逐筆看過再標:lumos lint-waive <指紋> --ack({shown})"
+ 
+ 
+ def _lint_waive_prep(repo_root, key, note, rule, file_rel, diff=None, until=None):
+     """放行前的理由檢查與選擇點定位 → (指紋, 規則, 檔, 選擇點資訊或 None) 或 rc(已印原因)。理由:去掉空白後至少 10 個字而且要有實字;
+     指紋是 choice:<檔>:<行>(改動選擇點,Projects/改動選擇點都要有需求守住_計劃 範圍 3)時換成 choice:<檔>:<行指紋>、規則記 choice-kill。"""
+     bad = _lint_waive_dotnet_bad(key, until)
+@@ -58560,21 +58560,21 @@ def cmd_lint_waive(key=None, note=None, repo=None, as_json=False, show=False, ru
+     if key and key.startswith(_SS_WAIVE_PREFIX) and not re.fullmatch(r"[0-9a-f]{4}(:[0-9a-f]{4}){3}", key[len(_SS_WAIVE_PREFIX):]):
+         print("擋下:秘密掃描的指紋不完整(要 16 個十六進位字,四個一組);把擋下訊息裡那一整串照貼", file=sys.stderr)
+         return 2
+     if ack or ack_all:
+         return _lint_waive_ack(repo_root, key, ack_all)
+     if not key:
+         print("擋下:要放行哪一條?把擋下訊息裡那串指紋帶進來", file=sys.stderr)
+         print("    lumos lint-waive <指紋> --note \"<為什麼放行>\"", file=sys.stderr)
+         return 2
+     if key.startswith(_CHOICE_CLAUSE_PREFIX):   # 人工驗條款底下的存活整條放行(Projects/選擇點減輕人工負擔_計劃 範圍 1)
+-        return _lint_waive_clause(repo_root, key[len(_CHOICE_CLAUSE_PREFIX):], note, diff)
++        return _lint_waive_clause(repo_root, key[len(_CHOICE_CLAUSE_PREFIX):], note, diff, until)
+     got = _lint_waive_prep(repo_root, key, note, rule, file_rel, diff, until)
+     if isinstance(got, int):
+         return got
+     origin = _lint_waive_save(repo_root, got, note.strip(), until)
+     if origin is None:
+         return 1
+     _lint_waive_done(repo_root, got, note.strip(), origin, until, diff)
+     return 0
+ 
+ 
+@@ -76314,20 +76314,23 @@ def cmd_contract_diff(repo=None, diff_range=None, push_remote=None, pushed_ref=N
+ _VS_WAIVE_PREFIX = "vuln:"
+ _DC_WAIVE_PREFIXES = ("api:", "probe:")
+ _VS_ID_RE = re.compile(r"ghsa(?:-[23456789cfghjmpqrvwx]{4}){3}", re.IGNORECASE)
+ _VS_SOURCE = "https://api.nuget.org/v3/index.json"      # 固定指定官方來源:專案關稽核、清掉來源、換設定檔都不影響
+ _DN_WT_PREFIX = "lumos-dotnet-gate-"
+ _DN_KILL_HINT = "收到中斷:正在收掉 dotnet 與暫存工作樹;再送一次就強制結束(留下的工作樹一天後會被清掉)"
+ _DN_KILL_FORCE = "強制結束:這道檢查沒跑完,這次不算檢查過"
+ _DN_ENV = {"DOTNET_CLI_TELEMETRY_OPTOUT": "1", "DOTNET_NOLOGO": "1", "DOTNET_CLI_UI_LANGUAGE": "en", "DOTNET_SKIP_FIRST_TIME_EXPERIENCE": "1", "MSBUILDTERMINALLOGGER": "off"}
+ _DN_RELAX = "-p:NuGetAudit=false -p:TreatWarningsAsErrors=false -p:WarningsAsErrors= -p:EnableWindowsTargeting=true"   # 還原自己的漏洞警告不能讓還原失敗
+ 
++_DN_READ_MAX = 32 * 1024 * 1024
++_DN_CI_BUDGET = 300      # --ci 的時間上限至少這麼多秒:雲端冷快取還原慢,逾時又不當成通過(同秘密掃描的 _SS_CI_BUDGET)
++
+ _DC_GUARD_FILE = "ApiGuardTests.cs"
+ _DC_TESTS = {"Every_endpoint_states_who_may_call_it": "公開", "No_endpoint_sends_a_table_row_as_is": "回應",
+              "No_endpoint_accepts_a_table_row_as_is": "請求", "No_money_is_floating_point": "金額"}
+ _DC_API_KINDS = (*_DC_TESTS.values(), "模型", "涵蓋")
+ _DC_NO_ENDPOINT = "一個端點都沒列到"
+ # 必中的壞程式:(放行用的名字, 規則, 那一行)。資料存取框架用同名的假類別,小專案才不必引用套件
+ _DC_PROBES = (("時鐘", "RS0030", "        public static object Clock() => DateTime.Now;"),
+               ("金額", "MA0245", "        public static decimal Money(double d) => (decimal)d;"),
+               ("等結果", "VSTHRD002", "        public static int Wait(Task<int> t) => t.Result;"),
+               ("沒人等", "AsyncFixer03", "        public static async void NoOne() => await Task.Yield();"),
+@@ -76373,21 +76376,21 @@ _DC_PROBE_PROJ = """<Project Sdk="Microsoft.NET.Sdk">
+ 
+ 
+ class _DnRun:
+     """一次查的狀態:工作樹、剩下的時間、查到的紅與沒查到的。"""
+ 
+     def __init__(self, repo_root, tip, budget):
+         self.repo_root, self.tip, self.end = repo_root, tip, time.monotonic() + budget
+         self.root = self.scratch = self.exe = None
+         self.major = 0
+         self.red, self.unknown, self.waived, self.said = [], [], [], []   # red:[(說明, 放行指令或 None)];unknown:[(哪個, 原因, 放行指令或 None)]
+-        self.checked, self.n = 0, 0
++        self.checked, self.n, self.submodule = 0, 0, False
+ 
+     def left(self):
+         return self.end - time.monotonic()
+ 
+     def dotnet(self, args, cap=None):
+         """叫一次 dotnet(工作目錄是工作樹根)→ (離開碼、逾時是 None, 標準輸出, 錯誤輸出)。輸出寫進檔再讀:共用的跑法只留 256KB。"""
+         limit = min(self.left(), cap or self.left())
+         if limit < 1:
+             return None, "", ""
+         self.n += 1
+@@ -76399,33 +76402,35 @@ class _DnRun:
+     def why(self, rc, *texts):
+         """一次沒成功的原因 → 一句(第一行帶 error 的,沒有就最後一行;拿掉工作樹的路徑)。"""
+         if rc is None:
+             return "時間到了,沒跑完"
+         lines = [ln.strip() for t in texts for ln in t.splitlines() if ln.strip()]
+         hit = next((ln for ln in lines if re.search(r"\berror\b", ln, re.IGNORECASE)), lines[-1] if lines else f"離開碼 {rc},沒有訊息")
+         return _out_clean(hit.replace(self.root + os.sep, "").replace(self.root, "."), 300)
+ 
+ 
+ def _dn_read(p):
++    """dotnet 的一份輸出;最多讀 _DN_READ_MAX 個字(超過的截掉:JSON 會讀不懂、算沒查到)。"""
+     try:
+         with open(p, encoding="utf-8-sig", errors="replace") as f:
+-            return f.read()
++            return f.read(_DN_READ_MAX)
+     except OSError:
+         return ""
+ 
+ 
+ def _dn_files(run):
+     """被推那一版的一般檔 → 路徑清單;另外記有沒有子模組。git 列不出丟 _SsNotScanned。"""
+     items = _ls_tree_items(run.repo_root, run.tip)
+     if items is None:
+         raise _SsNotScanned("git 列不出被推那一版的檔案")
+     if any(mode == "160000" for mode, _sha in items.values()):
++        run.submodule = True
+         run.said.append("子模組裡的專案沒查")
+     return sorted(os.fsdecode(p) for p, (mode, _sha) in items.items() if mode.startswith("100"))
+ 
+ 
+ def _dn_open(run, minimum):
+     """找 dotnet、問版本 → 沒辦法用的原因或 None。版本照工作樹根那支 global.json。"""
+     run.exe, why = _lint_wt_resolve_tool("dotnet", run.repo_root)
+     if run.exe is None:
+         return f"這台機器找不到可用的 dotnet({why})"
+     rc, out, err = run.dotnet("--version")
+@@ -76444,25 +76449,20 @@ def _dn_waivers(run, prefixes):
+     if st == "missing":
+         return {}
+     got, err = _lint_waivers_parse(raw) if st == "ok" else ({}, "git 讀不出那一版的放行檔")
+     if err:
+         run.said.append(f"放行檔讀不了({_out_clean(err, 200)}),這次當成沒有任何放行")
+     return {k: it for k, it in got.items() if k.startswith(prefixes)}
+ 
+ 
+ # ── 套件漏洞 ──
+ 
+-def _vs_today():
+-    import datetime
+-    return datetime.datetime.now(datetime.timezone.utc).date()      # 用 UTC:本機與雲端才會在同一天到期
+-
+-
+ def _vs_until(text):
+     """到期日字串 → 日期;不是 YYYY-MM-DD 或沒有這一天回 None。"""
+     import datetime
+     try:
+         return datetime.date.fromisoformat(text) if isinstance(text, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", text) else None
+     except ValueError:
+         return None
+ 
+ 
+ def _vs_parse(text, proj):
+@@ -76488,24 +76488,24 @@ def _vs_one(run, rel):
+     rc, out, err = run.dotnet(f"list {_sh_quote(path)} package --vulnerable --include-transitive --format json --source {_VS_SOURCE}"
+                               + (" --no-restore" if run.major >= 10 else ""))
+     if rc != 0:
+         return [], run.why(rc, err, out)
+     found, why = _vs_parse(out, path)
+     return found, why and run.why(0, why)
+ 
+ 
+ def _vs_work(run):
+     files = _dn_files(run)
+-    projs = [f for f in files if f.lower().endswith((".csproj", ".fsproj", ".vbproj"))]
++    projs = [f for f in files if f.lower().endswith(_DOTNET_PROJ_EXTS)]
+     if not projs:
+         return False
+-    waivers, today = _dn_waivers(run, _VS_WAIVE_PREFIX), _vs_today()
++    waivers, today = _dn_waivers(run, _VS_WAIVE_PREFIX), _secinv_today()
+     live = {}
+     for k, it in sorted(waivers.items()):
+         end = _vs_until(it.get("until"))
+         if end is not None and end >= today:
+             live[k] = it
+             run.waived.append(f"{k[len(_VS_WAIVE_PREFIX):]} 到 {end} 為止:{_out_clean(it.get('reason', ''), 300)}")
+     why = _dn_open(run, (7, 0, 200))      # 列漏洞的 JSON 輸出從這一版起才有
+     hits = {}
+     for rel in projs:
+         found, bad = ([], why) if why else _vs_one(run, rel)
+@@ -76548,110 +76548,121 @@ def _dc_props(run, rel, more=""):
+ 
+ 
+ def _dc_waive(key):
+     return _lint_waive_cmd({"key": key, "rule": "dotnet-checks"})
+ 
+ 
+ def _dc_guard(run, rel):
+     """跑一份守門測試、讀結果檔。最多用掉剩下時間的一半,壞程式才有時間跑。"""
+     import xml.etree.ElementTree as ET
+     d = os.path.join(run.scratch, f"trx{run.n}")
+-    rc, out, err = run.dotnet(f"test {_sh_quote(os.path.join(run.root, rel))} --filter FullyQualifiedName~ApiGuardTests --logger {_sh_quote('trx;LogFileName=g.trx')} "
++    rc, out, err = run.dotnet(f"test {_sh_quote(os.path.join(run.root, rel))} --filter FullyQualifiedName~ApiGuardTests --logger trx "
+                               f"--results-directory {_sh_quote(d)}", cap=run.left() / 2)
+     if rc is None:
+         run.unknown.append((rel, "守門測試:時間到了,沒跑完", None))
+         return
+     try:
+-        rows = [r for r in ET.parse(os.path.join(d, "g.trx")).iter() if r.tag.endswith("}UnitTestResult")]
++        # 不指定檔名:一次編好幾個框架的專案每個框架各寫一份,指定了後寫的會蓋掉先寫的(vstest issue 880)
++        files = [os.path.join(d, f) for f in sorted(os.listdir(d)) if f.endswith(".trx")]
++        if not files or any(os.path.getsize(f) > _DN_READ_MAX for f in files):
++            raise OSError
++        runs = [[r for r in ET.parse(f).iter() if r.tag.endswith("}UnitTestResult")] for f in files]
+     except (OSError, ET.ParseError):
+         run.unknown.append((rel, "守門測試沒跑起來:" + run.why(rc, out, err), None))
+         return
+-    seen = {}
+-    for r in rows:
+-        name = _DC_TESTS.get(str(r.get("testName")).rsplit(".", 1)[-1])
+-        if name and r.get("outcome") in ("Passed", "Failed"):
+-            seen.setdefault(name, []).append(r)
+-    lack = [n for n in _DC_TESTS.values() if n not in seen]
+-    if lack:
+-        run.unknown.append((rel, f"守門測試應該有 {len(_DC_TESTS)} 支結果,少了:{'、'.join(lack)}", None))
+-    run.checked += len(seen)
+-    done = set()
+-    for name, r in [(name, r) for name, rs in seen.items() for r in rs if r.get("outcome") == "Failed"]:
+-        _dc_guard_red(run, rel, name, next((x.text or "" for x in r.iter() if x.tag.endswith("}Message")), ""), done)
++    done, reds, names = set(), 0, set()
++    for rows in runs:
++        seen = [(_DC_TESTS.get(str(r.get("testName")).rsplit(".", 1)[-1]), r) for r in rows if r.get("outcome") in ("Passed", "Failed")]
++        lack = [n for n in _DC_TESTS.values() if n not in [name for name, _r in seen]]
++        names.update(name for name, _r in seen if name)
++        if lack:
++            run.unknown.append((rel, f"守門測試應該有 {len(_DC_TESTS)} 支結果,少了:{'、'.join(lack)}", None))
++        for name, r in seen:
++            if name and r.get("outcome") == "Failed":
++                reds += 1
++                _dc_guard_red(run, rel, name, next((x.text or "" for x in r.iter() if x.tag.endswith("}Message")), ""), done)
++    run.checked += len(names)
++    if rc != 0 and not reds:
++        run.unknown.append((rel, "測試指令說沒過,但這四支都沒有紅(同一個類別裡加了別的測試,或有一個框架沒跑起來):" + run.why(rc, out, err), None))
+ 
+ 
+ def _dc_guard_red(run, rel, name, msg, done):
+     """一支紅的守門測試:訊息裡點名的每一處各記一筆;done 是這份已經列過的鑰匙(「模型」由好幾支測試一起看,只列一次)。"""
+-    keys = re.findall(r"^\s*(api:[^:\n]+:.+?) → (.*)$", msg, re.MULTILINE)
++    keys = re.findall(r"^[ \t]*(api:[^:\n]+:.+?) → (.*)$", msg, re.MULTILINE)
+     for key, text in keys:
+         if key not in done:
+             done.add(key)
+             run.red.append((f"{key[len('api:'):]} → {text}({rel})", _dc_waive(key)))
+     if not keys and _DC_NO_ENDPOINT in msg:
+         run.red.append((f"{name}:{msg.strip()}({rel})", None))
+     elif not keys:      # 不是守門測試自己講的:程式啟動不了、缺環境設定
+         run.unknown.append((rel, f"守門測試「{name}」跑不起來:{run.why(1, msg)}", None))
+ 
+ 
+ def _dc_probe(run, rel, waived):
+     """在這個專案旁邊放一個小專案、建置、看五處壞寫法有沒有都被抓到。用點開頭的資料夾名,專案本身不會把它編進去。"""
+-    d = os.path.join(run.root, os.path.dirname(rel), ".lumos-probe")
+-    os.makedirs(d, exist_ok=True)
++    import tempfile
++    d = tempfile.mkdtemp(prefix=".lumos-probe-", dir=os.path.join(run.root, os.path.dirname(rel)))      # 名字隨機:專案自己放同名的捷徑也寫不到別處
+     text = _DC_PROBE_HEAD + "\n".join(p[2] for p in _DC_PROBES) + _DC_PROBE_TAIL
+     for name, body in (("Probe.cs", text), ("Probe.csproj", _DC_PROBE_PROJ % run.major)):
+         with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+             f.write(body)
+     rc, out, err = run.dotnet(f"build {_sh_quote(os.path.join(d, 'Probe.csproj'))}")
+     got = {(int(m[1]), m[2]) for m in re.finditer(r"Probe\.cs\((\d+),\d+\): (?:warning|error) (\w+):", out)}
+     first = _DC_PROBE_HEAD.count("\n") + 1
+     miss = [name for i, (name, rule, _ln) in enumerate(_DC_PROBES) if (first + i, rule) not in got]
+     broke = rc is None or re.search(r"error (?:CS|NU|MSB|NETSDK)\d+", out + err)
+     if miss and broke:
+         run.unknown.append((rel, "必中的壞程式沒跑起來:" + run.why(rc, out, err), None))
+         return
+     run.checked += 1
+     for name in miss:
+         if "probe:" + name not in waived:
+             run.unknown.append((rel, f"必中的壞程式少中「{name}」:這種寫錯在這個專案不會被抓到(規則或分析器沒掛上)", _dc_waive("probe:" + name)))
+ 
+ 
+-def _dc_info(run, projs):
+-    """每個專案檔還原後問屬性 → {專案檔: _dc_props 的字典};問不到的記成沒查到。"""
+-    info = {}
+-    for rel in projs:
+-        rc, out, err = run.dotnet(f"restore {_sh_quote(os.path.join(run.root, rel))} {_DN_RELAX}")
++def _dc_info(run, projs, first):
++    """每個專案檔還原後問屬性 → {專案檔: _dc_props 的字典};問不到的記成沒查到。
++    有守門測試的(first)跟它們引用的先問,而且這一段最多用掉一半時間:一個不相干的慢專案不能害守門測試整個沒跑。"""
++    info, todo, half = {}, [*first, *(p for p in projs if p not in first)], run.left() / 2
++    while todo:
++        rel = todo.pop(0)
++        cap = run.left() - half
++        rc, out, err = run.dotnet(f"restore {_sh_quote(os.path.join(run.root, rel))} {_DN_RELAX}", cap=cap) if cap >= 1 else (None, "", "")
+         got, bad = (None, run.why(rc, out, err)) if rc != 0 else _dc_props(run, rel)
+         if bad:
+             run.unknown.append((rel, bad, None))
+-        else:
+-            info[rel] = got
++            continue
++        info[rel] = got
++        near = [p for p in todo if rel in first and p in got["refs"]]
++        todo = near + [p for p in todo if p not in near]
+     return info
+ 
+ 
+ def _dc_guard_projects(run, files, projs):
+     """放了守門測試的專案檔(照檔案順序、不重複);往上找不到專案的那份記成沒查到。"""
+     found = {}
+     for f in (f for f in files if os.path.basename(f) == _DC_GUARD_FILE):
+         up = os.path.dirname(f)
+         while up and not any(os.path.dirname(p) == up for p in projs):
+             up = os.path.dirname(up)
+         mine = [p for p in projs if os.path.dirname(p) == up]
+         found.update(dict.fromkeys(mine))
+         if not mine:
+             run.unknown.append((f, "這份守門測試不屬於任何專案,不會跑到", None))
+     return list(found)
+ 
+ 
+-def _dc_guards(run, files, projs, info, webs):
++def _dc_guards(run, guards, info, webs):
+     """跑每一份守門測試 → 有人看的網站專案。"""
+     covered = set()
+-    for rel in _dc_guard_projects(run, files, projs):
++    for rel in guards:
+         if rel not in info:
+             continue
+         mine = sorted(info[rel]["refs"] & webs)
+         if len(mine) == 1:
+             covered.update(mine)
+         else:
+             run.unknown.append((rel, f"一份守門測試只看一個網站專案,要剛好直接引用一個,現在是 {len(mine)} 個" + (f"({'、'.join(mine)})" if mine else ""), None))
+         _dc_guard(run, rel)
+     return covered
+ 
+@@ -76660,25 +76671,26 @@ def _dc_work(run):
+     files = _dn_files(run)
+     projs = [f for f in files if f.lower().endswith(".csproj")]
+     if not projs:
+         return False
+     waived = _dn_waivers(run, _DC_WAIVE_PREFIXES)
+     run.waived += [f"{k}:{_out_clean(it.get('reason', ''), 300)}" for k, it in sorted(waived.items())]
+     why = _dn_open(run, (8, 0, 0))      # 問屬性的寫法從這一版起才有
+     if why:
+         run.unknown.append(("全部", why, None))
+         return True
+-    info = _dc_info(run, projs)
++    guards = _dc_guard_projects(run, files, projs)
++    info = _dc_info(run, projs, guards)
+     webs = {rel for rel, p in info.items() if p["web"] and not p["test"]}
+-    covered = _dc_guards(run, files, projs, info, webs)
++    covered = _dc_guards(run, guards, info, webs)
+     for rel in sorted(webs - covered):
+-        key = "api:涵蓋:" + os.path.splitext(os.path.basename(rel))[0]
++        key = "api:涵蓋:" + rel      # 用路徑:兩個資料夾裡同名的專案不能共用一把
+         if key not in waived:
+             run.unknown.append((rel, f"這個網站專案沒有自己的一份守門測試({_DC_GUARD_FILE}),等於沒人看:替它開一個測試專案放一份", _dc_waive(key)))
+     dirs = {}
+     for rel, p in info.items():
+         if not p["test"]:
+             dirs.setdefault(os.path.dirname(rel), rel)
+     for rel in dirs.values():
+         _dc_probe(run, rel, waived)
+     return True
+ 
+@@ -76782,20 +76794,23 @@ def _dn_look(repo_root, gate, run):
+     g = _DN_GATES[gate]
+     with _situation_rule_signals(hint=_DN_KILL_HINT, force_msg=_DN_KILL_FORCE, force_rc=130, debounce=2.0) as st:
+         try:
+             with _isolated_worktree(repo_root, run.tip, _DN_WT_PREFIX, sweep_repo=repo_root) as wt:
+                 if not wt.ok:
+                     run.unknown.append(("全部", f"取不出被推那一版:{wt.err}", None))
+                     return None
+                 run.root, run.scratch = os.path.realpath(wt.path), os.path.realpath(wt.scratch)
+                 try:
+                     if not g["work"](run):
++                        if run.submodule:      # 外層沒有專案、裡面看不到:不能講成沒有東西可查
++                            run.unknown.append(("子模組", "被推那一版自己沒有 .NET 專案檔,子模組裡有沒有看不到;在子模組自己的專案開這道檢查", None))
++                            return None
+                         _ss_say(f"{g['name']}:沒有東西可查——被推那一版沒有 .NET 專案檔。")
+                         _dn_record(repo_root, gate, "passed", "沒有東西可查", run.tip, {"red": 0, "undecided": 0, "checked": 0})
+                         return 0
+                 except _SsNotScanned as e:
+                     run.unknown.append(("全部", e.why, None))
+                 except Exception as e:      # 查到一半 lumos 自己出錯:已經看到的照判,其餘算沒查到
+                     run.unknown.append(("全部", f"lumos 內部錯誤({type(e).__name__})", None))
+         except KeyboardInterrupt:
+             return 128 + (st.got[0] if st.got else 2)
+     return None
+@@ -76815,54 +76830,56 @@ def _dn_main(repo_root, gate, rng, push_remote, pushed_ref, ci, ctx):
+     cfg = _ss_settings(repo_root, tip, old, mainlines, ml_err, g["key"], g["name"], g["budget"])
+     if cfg["mode"] == "off" and not cfg["pushed_bad"]:
+         for ln in cfg["notes"]:
+             _ss_say(ln)
+         if not push:
+             _ss_say(f"{g['name']}:這個專案沒開({_SS_CFG_REL} 的 {g['key']}.gate),這次沒查")
+         return 0
+     mode = ctx["mode"] = cfg["mode"] if cfg["mode"] != "off" else "block"
+     if _dn_skip_once(gate) and not ci:
+         return _dn_say_skip_env(repo_root, gate, tip)
+-    run = _DnRun(repo_root, tip, cfg["budget"])
++    run = _DnRun(repo_root, tip, max(_DN_CI_BUDGET, cfg["budget"]) if ci else cfg["budget"])
+     if cfg["mode"] == "off":      # 設定寫壞不能安靜變成沒開
+         run.red.append((f"被推那一版的 {_SS_CFG_REL} 讀不懂:{cfg['pushed_bad']};修好再推", None))
+         return _dn_finish(repo_root, gate, run, mode, ci, cfg["notes"])
+     notes = list(cfg["notes"])
+     if cfg["relax"]:
+         notes.append(f"這次推送把{g['name']}從 {cfg['relax'][0]} 改成 {cfg['relax'][1]},照改之前的判;放寬要等改動上了遠端主線才算數。")
+         if push:
+             _dn_record(repo_root, gate, "relax-deferred", f"{cfg['relax'][0]} → {cfg['relax'][1]},照改之前的判", tip, None)
+     if tip is None:
+         run.unknown.append(("被推的那一筆", "本機解不出提交", None))
+         return _dn_finish(repo_root, gate, run, mode, ci, notes)
+-    prefixes = _VS_WAIVE_PREFIX if gate == "vuln-scan" else _DC_WAIVE_PREFIXES
+-    ai = _lint_waive_ai_note(repo_root, prefixes, g["name"])
++    ai = _lint_waive_ai_note(repo_root, 6 if gate == "vuln-scan" else 7, g["name"])
+     notes += [ai] if ai else []
+     rc = _dn_look(repo_root, gate, run)
+     return _dn_finish(repo_root, gate, run, mode, ci, notes) if rc is None else rc
+ 
+ 
+ def cmd_dotnet_gate(gate, repo=None, diff_range=None, push_remote=None, pushed_ref=None, ci=False):
+     """lumos vuln-scan / lumos dotnet-checks --diff A..B [--push-remote R --pushed-ref REF] [--ci]。看的是 B 那一版的整體,A 只當設定的一版。
+     離開碼:0 過、沒開、只提醒;1 擋(帶 --ci 時沒查到也是);3 沒查到(掛鉤講「沒檢查」並放行);2 用法錯;被訊號中止 128 加訊號編號。"""
+     rng = _lens_range_ok(diff_range)
+     if rng is None or (push_remote is None) != (pushed_ref is None):
+         print("擋下:--diff 要給 <起點>..<終點>;--push-remote 與 --pushed-ref 要一起給", file=sys.stderr)
+         return 2
+     repo_root = _anchor_repo_root(repo)
+     if repo_root is None:
+         print(f"✗ {gate}: 從目前目錄往上找不到 git repo——帶 --repo <根> 指定,或到 repo 內執行", file=sys.stderr)
+         return 2
+     ctx = {"mode": None}
+     try:
+         return _dn_main(repo_root, gate, rng, push_remote, pushed_ref, ci, ctx)
+-    except Exception as e:      # 還不知道開沒開、或骨架自己出錯:講沒查到,雲端不當成通過
++    except Exception as e:      # 還不知道開沒開、或骨架自己出錯:講沒查到、記一筆,雲端不當成通過
++        if _dn_skip_once(gate) and not ci:
++            return _dn_say_skip_env(repo_root, gate)
++        _dn_record(repo_root, gate, "not-scanned" if ci and ctx["mode"] != "warn" else "skipped", f"lumos 內部錯誤({type(e).__name__})", None, None)
+         _ss_say(f"{_DN_GATES[gate]['name']}:沒查到——lumos 內部錯誤({type(e).__name__})。")
+         return 0 if ctx["mode"] == "warn" else 1 if ci else 3
+ 
+ 
+ def _cd_main(repo_root, rng, push_remote, pushed_ref, push_state, ctx):
+     """cmd_contract_diff 的本體(外層接例外;ctx["mode"] 一算出來就寫進去)。"""
+     a, b = rng
+     push = push_remote is not None
+     # ②靜默解出被推那一筆與遠端舊值
+     tip = _lens_full_sha(repo_root, b)
+@@ -121298,24 +121315,26 @@ def _choice_push_clause_lines(rows, ctx, okc):
+ def _choice_push_body(r, xs, aux, ctx, okc):
+     """一種擋下原因的示例行:第 1 層照題目、第 3 層照條款,其餘照舊逐行(_choice_push_show)。"""
+     if r in ("存活·第1層", "存活·第3層"):
+         rows = [(x, aux[(x["file"], x["fp"])]["seg"][0]) for x in xs]
+         return _choice_push_ask_lines(rows) if r == "存活·第1層" else _choice_push_clause_lines(rows, ctx, okc)
+     return _choice_push_show(xs, _choice_push_extra(r, aux) if r in _CHOICE_PUSH_SURV else None)
+ 
+ 
+ # ── 整條放行 lumos lint-waive choice-clause:Projects/<計劃名>#S<n>(範圍 1):處置一次,帳上仍是一個存活一筆 ──
+ 
+-def _lint_waive_clause(repo_root, spec, note, diff):
++def _lint_waive_clause(repo_root, spec, note, diff, until=None):
+     """人工驗條款底下的存活整條放行 → rc:0 全部放行(或早就都放行過)、1 有待複核的沒放行或使用者沒同意、2 擋下(什麼都不寫)。
+     整個範圍只掃一次;問之前逐個列出;每個存活各寫一筆跟逐行放行同形狀的紀錄(多 clause、clause_confirmed)與一筆治理帳事件。"""
+     say = _situation_rule_say
++    if until is not None:
++        return say("--until 只給套件漏洞的放行用(vuln: 開頭);整條放行沒有到期日")
+     parsed = _choice_waive_note(note)
+     if parsed is None or parsed[0] != "不適用":
+         return say(f"整條放行的理由寫成 --note \"不適用:<為什麼寫不出自動測試>\",理由至少 {_CHOICE_WAIVE_MIN} 個實字(等價、不是需求要一行一行判,用 choice:<檔>:<行>)")
+     m = _CHOICE_CLAUSE_SPEC_RE.fullmatch(nfc(str(spec or "").strip()))
+     if m is None:
+         return say(f"定位 {_kill_esc(str(spec))[:120]} 要寫成 {_CHOICE_CLAUSE_PREFIX}Projects/<計劃名>#S<n>(例 {_CHOICE_CLAUSE_PREFIX}Projects/某某_計劃#S3)")
+     key, rr = (m.group(1) + ".md", m.group(2)), Path(repo_root)
+     sc = _choice_layer_scope_rr(rr, diff, None, who="整條放行", rerun="帶 --diff <A..B> 指定範圍重跑")
+     if isinstance(sc, int):
+         return sc
+diff --git a/scripts/lumos_tests/test_056_drift_code.py b/scripts/lumos_tests/test_056_drift_code.py
+index 3f8927636c331a77375e7694656a03342b792807..16b7f4e665de634ebc7be67a6bea34cde2684767 100644
+--- a/scripts/lumos_tests/test_056_drift_code.py
++++ b/scripts/lumos_tests/test_056_drift_code.py
+@@ -1375,47 +1375,54 @@ def _ci_test_tools_problems(ci, action):
+             "shards": (f"      - name: {name}\n{use}", "全套的這幾份(${{ matrix.shards }} / 共 ${{ env.SHARD_TOTAL }} 份)"),
+             "gates": (f"      - name: {name}\n{use}\n        with:\n          only: gitleaks", "secret scan (合進主線的提交不准帶金鑰)")}
+     for job, (step, runs) in want.items():
+         order = jobs[job + "#order"]
+         if jobs[job].get(name) != step:
+             out.append(f"{job} 沒有用共用動作裝工具,或條件不對:{jobs[job].get(name)}")
+         elif runs not in order or order.index(name) > order.index(runs):
+             out.append(f"{job} 的工具沒裝在要用的那一步之前")
+     if "gh release download" in ci or "ast-grep-cli" in ci:
+         out.append("ci.yml 又自己抄了一份工具安裝")
++    real, order = "C# 新專案起點用真的 .NET 跑", jobs["gates#order"]      # 全套裡這四支只驗不靠 .NET 的那一半,這一步不見了就沒有地方真的跑
++    before = ["裝齊外部工具", "裝 .NET", real]
++    if any(w not in jobs["gates"].get(real, "") for w in ('LUMOS_CSHARP_STARTER_DOTNET: "1"', "t_starter_first_push_green", "t_guard_tests_catch", "t_banned_raw_sql", "t_dotnet_gates_real")) \
++            or [n for n in order if n in before] != before or use not in jobs["gates"].get(before[0], ""):
++        out.append("gates 沒有用真的 .NET 跑 C# 新專案起點那四支,或工具沒裝在它之前")
+     steps, order = _ci_split_action(action)
+     if order != list(_CI_TEST_TOOL_STEPS):
+         out.append(f"共用動作的步驟不是那五支:{order}")
+     out += [f"{n} 沒寫 shell: bash(共用動作規定要寫)" for n, b in steps.items() if "        shell: bash" not in b.split("\n")]
+     return out
+ 
+ 
+ def t_ci_yml_test_tools_in_sync():
+     """[[Systems/bound-tests-gate]] 純文件推送時 CI 只在 prep 工作跑文件子集,裡面有要外部工具的測試;prep 沒裝就紅(2026-11-08 #178 合併後主線紅 3 支)。
+     2026-12-25 起五支工具的安裝只寫在共用動作一份,守:prep(只在 docs 時)、shards 與 gates 都用它、都排在要用的那一步之前、ci.yml 沒有另抄一份、動作裡五支都在。
+     翻紅釘:prep 或 shards 不用它、prep 改錯 if、搬到跑測試之後、又在 ci.yml 抄一份、動作少一支或少寫 shell → 紅。"""
+     print("t_ci_yml_test_tools_in_sync")
+     _need_src(".github/workflows/ci.yml", ".github/actions/test-tools/action.yml")
+     ci = (Path(GRAPHCTL).resolve().parent.parent / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+     action, _steps, _order = _ci_test_tools_steps()
+     probs = _ci_test_tools_problems(ci, action)
+     check("真的檔沒問題", not probs, "\n".join(probs))
+     use = "        uses: ./.github/actions/test-tools\n"
+-    a, b, c, d = ci.split(use)
++    a, b, c, d = ci.split(use, 3)
+     step = "      - name: 裝測試要用的外部工具\n        if: steps.suite.outputs.suite == 'docs'\n" + use
+     cut = action.index("    - name: 裝釘版本的 oasdiff")
+     for label, bad_ci, bad_action in (
+         ("prep 不用共用動作", a + "        run: true\n" + b + use + c + use + d, action),
+         ("shards 不用共用動作", a + use + b + "        run: true\n" + c + use + d, action),
+         ("gates 不用共用動作", a + use + b + use + c + "        run: true\n" + d, action),
+         ("prep 的 if 改錯", ci.replace(step, step.replace("'docs'", "'full'")), action),
+         ("prep 裝在跑測試之後", ci.replace(step, "").replace("  shards:\n    needs: prep", step + "  shards:\n    needs: prep"), action),
++        ("真的 .NET 那步少一支", ci.replace(" t_guard_tests_catch", ""), action),
++        ("真的 .NET 那步沒帶開關", ci.replace('LUMOS_CSHARP_STARTER_DOTNET: "1"', 'X: "1"'), action),
+         ("ci.yml 又抄一份", ci.replace(step, step + "      - name: 裝釘版本的 ast-grep\n        run: python -m pip install --quiet ast-grep-cli==0.51.1\n"), action),
+         ("動作少一支", ci, action[:cut]),
+         ("動作少寫 shell", ci, action.replace("      shell: bash\n", "", 1)),
+     ):
+         check(f"★前置★ 改壞「{label}」有套上", (bad_ci, bad_action) != (ci, action), "")
+         check(f"★改壞★ {label} 要抓到", bool(_ci_test_tools_problems(bad_ci, bad_action)), label)
+     print("  ✓ t_ci_yml_test_tools_in_sync")
+ 
+ 
+ def _ci_release_download_problems(jobs):
+diff --git a/scripts/lumos_tests/test_104_spec_gate.py b/scripts/lumos_tests/test_104_spec_gate.py
+index e2f8d0f1777d8fa52493b772329c9211a6bd79a9..196709a679fe14310aaa542fdd40a3084723aa58 100644
+--- a/scripts/lumos_tests/test_104_spec_gate.py
++++ b/scripts/lumos_tests/test_104_spec_gate.py
+@@ -1182,23 +1182,23 @@ def t_gov_stats_choice_dedup():
+     root, vault = _stats_fixture("gctl-ckdd-", [surv, surv, waive, waive, rule])
+     try:
+         seg = run(vault, "gov", "--since", "9999", "--stats", expect_rc=0).stdout
+         seg = seg[seg.find("改動選擇點"):]
+         check("G11 同一筆 survived 寫兩次、加一筆人裁寫回(attempt 1、via situation-rule)→ 第一次跑殺掉率 0/1", "第一次跑殺掉率 0/1" in seg, seg[:600])
+         check("G11 同一筆放行寫兩次 → 放行 1", "放行 1(不適用 1)" in seg, seg[:600])
+     finally:
+         shutil.rmtree(root, ignore_errors=True)
+     m = _load_lumos_inproc()
+     wv = {"abc": {"origin": "ai"}, "kt-situation:0123456789abcdef": {"origin": "ai"}, "choice:app/A.kt:0123456789abcdef": {"origin": "ai"}}
+-    lint, sit, choice, *rest = m._lint_waivers_split(wv)      # 後三份是秘密掃描(secret:)、介面契約(contract:)、查不了的檔(choice-file:),這裡都沒有
++    lint, sit, choice, *rest = m._lint_waivers_split(wv)      # 後五份是秘密掃描(secret:)、介面契約(contract:)、查不了的檔(choice-file:)、套件漏洞(vuln:)、C# 起點檢查(api:、probe:),這裡都沒有
+     check("G11 放行檔三分:新增告警、情境段、選擇點各一", (list(lint), list(sit), list(choice)) == (["abc"], ["kt-situation:0123456789abcdef"],
+-                                                                                            ["choice:app/A.kt:0123456789abcdef"]) and rest == [{}, {}, {}], str((lint, sit, choice, rest)))
++                                                                                            ["choice:app/A.kt:0123456789abcdef"]) and rest == [{}, {}, {}, {}, {}], str((lint, sit, choice, rest)))
+     tmp = Path(tempfile.mkdtemp(prefix="gctl-ckwv-"))
+     try:
+         (tmp / ".lumos").mkdir()
+         (tmp / ".lumos" / "lint-waivers.json").write_text(_j.dumps({"waivers": [dict(it, key=k, acked=False) for k, it in wv.items()]}), encoding="utf-8")
+         got = (m._lint_waivers_ai_pending(str(tmp)), m._lint_waivers_ai_pending(str(tmp), situation=True))
+         check("G11 AI 未看過數:選擇點放行不算進新增告警(1)也不算進情境段(1)", got == (1, 1), str(got))
+     finally:
+         _ck_cleanup(tmp)
+ 
+ 
+diff --git a/scripts/lumos_tests/test_csharp_starter.py b/scripts/lumos_tests/test_csharp_starter.py
+index af08e4237da4bb533ba50c1a0422251962bc7d72..fd6542cf3ab2787c82e34c4580862c2c42983048 100644
+--- a/scripts/lumos_tests/test_csharp_starter.py
++++ b/scripts/lumos_tests/test_csharp_starter.py
+@@ -77,31 +77,33 @@ if verb == "test":
+     d = a[a.index("--results-directory") + 1]
+     os.makedirs(d, exist_ok=True)
+     names = ["Every_endpoint_states_who_may_call_it", "No_endpoint_sends_a_table_row_as_is", "No_endpoint_accepts_a_table_row_as_is", "No_money_is_floating_point"]
+     if not os.path.exists(os.path.join(here, "ApiGuardTests.cs")):
+         die(0, "No test matches the given testcase filter")
+     try:
+         w = json.load(open(os.path.join(os.getcwd(), ".lumos", "lint-waivers.json"), encoding="utf-8"))["waivers"]
+     except OSError:
+         w = []
+     keys = {x["key"] for x in w}
+-    rows, red = [], False
+-    for n in names:
+-        if n in fake.get("not_run", []):
++    log, red = a[a.index("--logger") + 1], bool(fake.get("test_rc"))
++    for i, fw in enumerate(fake.get("frameworks", ["net10.0"])):      # 真的:每個框架各寫一份;指定了檔名就後寫的蓋掉先寫的
++      rows = []
++      for n in names:
++        if n in fake.get("not_run", []) or (n in fake.get("not_run_in", {}).get(fw, [])):
+             continue
+-        bad = [r for r in fake.get("red", {}).get(n, []) if r.split(" → ")[0] not in keys]
++        bad = [r for r in (fake.get("red", {}).get(n, []) if fw == fake.get("red_in", fw) else []) if r.split(" → ")[0] not in keys]
+         msg = f"{len(bad)} 處要補:\n" + "\n".join("  " + r for r in bad) if bad else fake.get("throws", {}).get(n)
+         red = red or bool(msg)
+         esc = (msg or "").replace("&", "&amp;").replace("<", "&lt;")
+         rows.append(f'<UnitTestResult testName="Shop.ApiGuardTests.{n}" outcome="{"Failed" if msg else "Passed"}">'
+                     + (f"<Output><ErrorInfo><Message>{esc}</Message></ErrorInfo></Output>" if msg else "") + "</UnitTestResult>")
+-    with open(os.path.join(d, "g.trx"), "w", encoding="utf-8") as f:
++      with open(os.path.join(d, log.split("LogFileName=")[1] if "LogFileName=" in log else f"user_host_{fw}_{i}.trx"), "w", encoding="utf-8") as f:
+         f.write('<?xml version="1.0" encoding="utf-8"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results>' + "".join(rows) + "</Results></TestRun>")
+     die(1 if red else 0, "done")
+ if verb == "build":
+     if plan.get("probe_error"):
+         die(1, f"{proj} : error NU1301: {plan['probe_error']}")
+     src = open(os.path.join(here, "Probe.cs"), encoding="utf-8").read().splitlines()
+     up, props, banned, rules = here, None, "", ""
+     while up != os.path.dirname(up):
+         up = os.path.dirname(up)
+         f = os.path.join(up, "Directory.Build.props")
+@@ -277,22 +279,23 @@ def t_vuln_unknown_is_said():
+              ("缺匯入檔時離開碼是 0", {"a.csproj": _css_proj(import_missing=True)}, {}, {}, "no.props"),
+              ("結果裡沒有列到這個專案", {"a.csproj": _css_proj(unlisted=True)}, {}, {}, "沒有列到"),
+              ("舊式套件清單", {"a.csproj": _css_proj(problems=["uses package.config for NuGet packages"]), "packages.config": "<packages/>\n"}, {}, {}, "這種寫法不支援"))
+     for name, files, plan, over, word in cases:
+         tool = None if plan is None else _css_tool(**plan)
+         root = _css_repo(files, vuln="block", **over)
+         rc, out = _css_run("vuln-scan", root, tool)
+         check(f"{name}:本機離開碼 3,講沒查到與原因", rc == 3 and "沒查到" in out and word in out and "a.csproj" in out, f"rc={rc}\n{out}")
+         ev = _css_events(root, "vuln-scan")
+         check(f"{name}:帳上記沒檢查與幾項", [(e["kind"], e.get("undecided")) for e in ev] == [("skipped", 1)], ev)
+-        rc, out = _css_run("vuln-scan", root, tool, "--ci")
+-        check(f"{name}:雲端離開碼 1", rc == 1 and "沒查到" in out, f"rc={rc}\n{out}")
++        if name != "時間到":      # 雲端的時間上限比較長,另一支驗
++            rc, out = _css_run("vuln-scan", root, tool, "--ci")
++            check(f"{name}:雲端離開碼 1", rc == 1 and "沒查到" in out, f"rc={rc}\n{out}")
+         check(f"{name}:不印出暫存工作樹的路徑", "lumos-dotnet-" not in out, out)
+ 
+ 
+ def t_vuln_one_bad_project_isolated():
+     """一個專案查不了,別的照查;同一個專案又有漏洞又有別的問題也照擋。"""
+     tool = _css_tool()
+     bad = _css_proj(restore_error="Unable to find package Nope")
+     root = _css_repo({"a/a.csproj": bad, "b/b.csproj": _css_proj()}, vuln="block")
+     rc, out = _css_run("vuln-scan", root, tool)
+     check("一個查不到、一個乾淨:放行並點名", rc == 0 and "沒查到" in out and "a/a.csproj" in out and "Unable to find package Nope" in out, f"rc={rc}\n{out}")
+@@ -365,46 +368,122 @@ def t_dotnet_checks_block_and_unknown():
+     del gone["tests/App.Tests/ApiGuardTests.cs"]
+     cases = (("守門測試檔被刪", gone, {}, "App"), ("少跑一支", _css_app(not_run=[_CSS_T[3]]), {}, "金額"), ("測試建置失敗", _css_app(test_build_error="; expected"), {}, "; expected"),
+              ("程式啟動不了", _css_app(throws={_CSS_T[0]: "System.InvalidOperationException : no connection string"}), {}, "no connection string"),
+              ("測試逾時", _css_app(test_sleep=60), {"budget_sec": 6}, "時間"), ("另一個網站沒有自己的一份", _css_app(extra=two), {}, "Admin"),
+              ("一份守門測試引用兩個網站", _css_app(test_ref=("../../src/App/App.csproj", "../../src/Admin/Admin.csproj"), extra=two), {}, "Admin"),
+              ("專案屬性問不到", _css_app(extra={"src/Lib/Lib.csproj": _css_proj(props_error="missing sdk")}), {}, "missing sdk"))
+     for name, files, over, word in cases:
+         root = _css_repo(files, checks="block", **over)
+         rc, out = _css_run("dotnet-checks", root, tool)
+         check(f"{name}:本機 3,講沒查到與原因", rc == 3 and "沒查到" in out and word in out, f"rc={rc}\n{out}")
+-        check(f"{name}:雲端 1", _css_run("dotnet-checks", root, tool, "--ci")[0] == 1, "")
++        if name != "測試逾時":
++            check(f"{name}:雲端 1", _css_run("dotnet-checks", root, tool, "--ci")[0] == 1, "")
+     root = _css_repo(_css_app(test_sleep=60), checks="block", budget_sec=8)
+     _css_run("dotnet-checks", root, tool)
+     check("測試逾時只用掉一半時間,壞程式照跑", _css_calls(tool)[-1]["argv"][0] == "build", _css_calls(tool)[-1])
+     rc, out = _css_run("dotnet-checks", _css_repo(_css_app(), checks="block"), None)
+     check("沒裝 dotnet:3", rc == 3 and "沒查到" in out, f"rc={rc}\n{out}")
+     warn = _css_repo(_css_app(red=red), checks="warn")
+     check("設 warn:0", _css_run("dotnet-checks", warn, tool)[0] == 0, "")
+ 
+ 
++def t_dotnet_checks_every_framework():
++    """一次編好幾個框架的測試專案:每個框架各看一份結果,只在其中一個紅也擋;少一個、或測試指令說沒過卻沒有紅,是沒查到。"""
++    tool, two = _css_tool(), ["net8.0", "net10.0"]
++    red = {_CSS_T[0]: ["api:公開:App GET /list → 沒登入也打得到"]}
++    rc, out = _css_run("dotnet-checks", _css_repo(_css_app(frameworks=two), checks="block"), tool)
++    check("兩個框架都好:過", rc == 0, f"rc={rc}\n{out}")
++    for fw in two:
++        rc, out = _css_run("dotnet-checks", _css_repo(_css_app(frameworks=two, red=red, red_in=fw), checks="block"), tool)
++        check(f"只有 {fw} 紅:擋,同一處只列一次", rc == 1 and out.count("沒登入也打得到") == 1, f"rc={rc}\n{out}")
++        rc, out = _css_run("dotnet-checks", _css_repo(_css_app(frameworks=two, not_run_in={fw: [_CSS_T[3]]}), checks="block"), tool)
++        check(f"{fw} 少跑一支:沒查到", rc == 3 and "金額" in out, f"rc={rc}\n{out}")
++    rc, out = _css_run("dotnet-checks", _css_repo(_css_app(test_rc=1), checks="block"), tool)
++    check("四支都綠但測試指令說沒過:沒查到,不是通過", rc == 3 and "測試指令說沒過" in out, f"rc={rc}\n{out}")
++
++
++def t_dotnet_checks_scope_edges():
++    """子模組、同名專案、專案自己放的捷徑、不相干的慢專案:都不能變成假的通過,也不能寫到專案外面。"""
++    tool = _css_tool()
++    inner = _css_repo({"a.csproj": _css_proj(vulns=[_css_vuln()])})
++    for gate, cfg in (("vuln-scan", "vuln"), ("dotnet-checks", "checks")):
++        root = _css_repo({"a.py": "x = 1\n"}, **{cfg: "block"})
++        r = _nh_git(root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(inner), "lib")
++        check(f"{gate}:現場有子模組", r.returncode == 0, r.stderr)
++        _ss_commit(root, {}, "sub")
++        rc, out = _css_run(gate, root, tool)
++        check(f"{gate}:專案都在子模組裡是沒查到,不是沒有東西可查", rc == 3 and "沒查到" in out and "子模組" in out and "沒有東西可查" not in out, f"rc={rc}\n{out}")
++        check(f"{gate}:雲端 1", _css_run(gate, root, tool, "--ci")[0] == 1, "")
++    same = _css_repo(_css_app(extra={"x/Admin/Admin.csproj": _css_proj(web=True), "y/Admin/Admin.csproj": _css_proj(web=True)}), checks="block")
++    _css_waive(same, "api:涵蓋:x/Admin/Admin.csproj", "--rule", "dotnet-checks", note="內部後台只在內網開,另外有人工驗收")
++    _ss_commit(same, {}, "waive")
++    rc, out = _css_run("dotnet-checks", same, tool)
++    check("兩個同名的網站:放行一個,另一個照樣講", rc == 3 and "y/Admin/Admin.csproj" in out and "'api:涵蓋:x/Admin/Admin.csproj'" not in out, f"rc={rc}\n{out}")
++    away = Path(tempfile.mkdtemp(prefix="gctl-css-away-"))
++    link = _css_repo(_css_app(), checks="block")
++    (link / "src/App/.lumos-probe").symlink_to(away)
++    _ss_commit(link, {}, "link")
++    rc, out = _css_run("dotnet-checks", link, tool)
++    check("專案自己放了指到外面的捷徑:外面一支檔都沒多、照樣查完", rc == 0 and not list(away.iterdir()), f"rc={rc} {list(away.iterdir())}\n{out}")
++    red = {_CSS_T[0]: ["api:公開:App GET /list → 沒登入也打得到"]}
++    slow = _css_repo(_css_app(red=red, extra={"a/Slow/Slow.csproj": _css_proj(restore_sleep=60)}), checks="block", budget_sec=12)
++    rc, out = _css_run("dotnet-checks", slow, tool)
++    check("排在前面的慢專案吃不掉守門測試的時間:紅照擋,慢的講沒查到", rc == 1 and "沒登入也打得到" in out and "a/Slow/Slow.csproj" in out, f"rc={rc}\n{out}")
++
++
++def t_dotnet_gate_budget_and_errors():
++    """雲端那次的時間上限至少五分鐘;輸出太大算沒查到;lumos 自己出錯要記一筆帳、單次略過照樣有效。"""
++    tool, m = _css_tool(), _load_lumos_inproc()
++    root = _css_repo({"a.csproj": _css_proj(restore_sleep=4)}, vuln="block", budget_sec=2)
++    check("本機兩秒的上限:沒查到", _css_run("vuln-scan", root, tool)[0] == 3, "")
++    rc, out = _css_run("vuln-scan", root, tool, "--ci")
++    check("雲端不受那個短上限影響:查完", rc == 0 and "沒查到" not in out, f"rc={rc}\n{out}")
++    ok = _css_repo({"a.csproj": _css_proj(vulns=[_css_vuln()])}, vuln="block")
++    saved, m._DN_READ_MAX = m._DN_READ_MAX, 40
++    try:
++        rc, out = _css_run("vuln-scan", ok, tool)
++    finally:
++        m._DN_READ_MAX = saved
++    check("輸出超過上限:沒查到,不是通過", rc == 3 and "沒查到" in out, f"rc={rc}\n{out}")
++
++    def boom(*_a, **_k):
++        raise RuntimeError("x")
++    saved, m._dn_main = m._dn_main, boom
++    try:
++        rc, out = _css_run("vuln-scan", ok, tool)
++        check("內部錯誤:本機 3、講沒查到", rc == 3 and "內部錯誤" in out, f"rc={rc}\n{out}")
++        check("內部錯誤也記一筆", any("內部錯誤" in str(e) for e in _css_events(ok, "vuln-scan")), _css_events(ok, "vuln-scan"))
++        check("內部錯誤:雲端 1", _css_run("vuln-scan", ok, tool, "--ci")[0] == 1, "")
++        rc, out = _css_run("vuln-scan", ok, tool, env={"LUMOS_SKIP_VULN_SCAN": "1"})
++        check("單次略過照樣有效", rc == 0 and "略過" in out, f"rc={rc}\n{out}")
++    finally:
++        m._dn_main = saved
++    rc, out = _css_waive(ok, "choice-clause:Projects/x_計劃#S1", "--until", _css_day(5), note="不適用:這一條只能靠人看")
++    check("整條放行帶到期日:拒收", rc == 2 and "--until" in out, f"rc={rc}\n{out}")
++
++
+ def t_guard_waiver_named():
+     """放行只放那一處的那一條;閘每次列出名字與理由;整批標看過不含這三種。"""
+     tool = _css_tool()
+     red = {_CSS_T[0]: ["api:公開:GET /list → 沒登入也打得到"], _CSS_T[1]: ["api:回應:GET /list → 直接把資料表 Order 送出去"]}
+     root = _css_repo(_css_app(red=red), checks="block")
+     rc, out = _css_waive(root, "api:公開:GET /list", "--rule", "dotnet-checks", note="給合作夥伴看的公開目錄頁")
+     check("放行收下", rc == 0, out)
+     _ss_commit(root, {}, "waive")
+     rc, out = _css_run("dotnet-checks", root, tool)
+     check("同一個端點的另一條照擋", rc == 1 and "api:回應:GET /list" in out and "沒登入也打得到" not in out, f"rc={rc}\n{out}")
+     check("列出放行的名字與理由", "api:公開:GET /list" in out and "給合作夥伴看的公開目錄頁" in out, out)
+     two = _css_repo(_css_app(extra={"src/Admin/Admin.csproj": _css_proj(web=True)}), checks="block")
+-    _css_waive(two, "api:涵蓋:Admin", "--rule", "dotnet-checks", note="內部後台只在內網開,另外有人工驗收")
++    _css_waive(two, "api:涵蓋:src/Admin/Admin.csproj", "--rule", "dotnet-checks", note="內部後台只在內網開,另外有人工驗收")
+     _ss_commit(two, {}, "waive")
+     rc, out = _css_run("dotnet-checks", two, tool)
+-    check("沒有守門測試的網站可以放行,照樣點名", rc == 0 and "api:涵蓋:Admin" in out and "內部後台" in out, f"rc={rc}\n{out}")
++    check("沒有守門測試的網站可以放行,照樣點名", rc == 0 and "api:涵蓋:src/Admin/Admin.csproj" in out and "內部後台" in out, f"rc={rc}\n{out}")
+     m = _load_lumos_inproc()
+     keys = ("vuln:" + _CSS_GHSA, "api:公開:GET /list", "probe:金額", "plain1", "secret:x", "contract:x", "choice-file:x")
+     parts = m._lint_waivers_split({k: {"key": k} for k in keys})
+     check("放行檔分類:漏洞與起點檢查各一份,前六份順序不動", [sorted(p) for p in parts]
+           == [["plain1"], [], [], ["secret:x"], ["contract:x"], ["choice-file:x"], ["vuln:" + _CSS_GHSA], ["api:公開:GET /list", "probe:金額"]], parts)
+     f = root / ".lumos" / "lint-waivers.json"
+     f.write_text(json.dumps({"waivers": [{"key": k, "reason": "r", "origin": "ai"} for k in keys]}), encoding="utf-8")
+     saved, m._confirm_tty = m._confirm_tty, lambda *a, **k: True
+     try:
+         rc, out = _cli_inproc(["lint-waive", "--ack", "--all", "--repo", str(root)], dict(os.environ), root)
+@@ -419,21 +498,21 @@ def t_guard_waiver_named():
+ 
+ 
+ def t_probe_miss_is_unchecked():
+     """必中的壞程式少中一處就是沒查到,講哪個專案少哪一處;守門測試有紅時照擋;結束後不留東西。"""
+     tool = _css_tool()
+     root = _css_repo(_css_app(drop="MA0245"), checks="block")
+     rc, out = _css_run("dotnet-checks", root, tool)
+     check("少一條規則:3,點名專案與哪一處", rc == 3 and "src/App/App.csproj" in out and "金額" in out and "時鐘" not in out, f"rc={rc}\n{out}")
+     check("給得出放行指令", "lumos lint-waive 'probe:金額' --rule dotnet-checks" in out, out)
+     check("雲端 1", _css_run("dotnet-checks", root, tool, "--ci")[0] == 1, "")
+-    check("專案資料夾沒有多東西", _nh_git(root, "status", "--porcelain", "--ignored", "--", "src", "tests").stdout == "" and not list(root.rglob(".lumos-probe")), "")
++    check("專案資料夾沒有多東西", _nh_git(root, "status", "--porcelain", "--ignored", "--", "src", "tests").stdout == "" and not list(root.rglob(".lumos-probe*")), "")
+     red = _css_repo(_css_app(drop="MA0245", red={_CSS_T[0]: ["api:公開:GET /x → 沒登入也打得到"]}), checks="block")
+     rc, out = _css_run("dotnet-checks", red, tool)
+     check("守門測試同時有紅:擋,兩件都講", rc == 1 and "金額" in out, f"rc={rc}\n{out}")
+     sub = _css_repo(_css_app(extra={"src/Directory.Build.props": "<Project/>\n"}), checks="block")
+     rc, out = _css_run("dotnet-checks", sub, tool)
+     check("子資料夾另有一份建置設定、分析器失效:五處都少", rc == 3 and all(w in out for w in ("時鐘", "金額", "等結果", "沒人等", "SQL")), f"rc={rc}\n{out}")
+     _css_waive(root, "probe:金額", "--rule", "dotnet-checks", note="這個專案不碰錢,只有感測器讀數")
+     _ss_commit(root, {}, "waive")
+     rc, out = _css_run("dotnet-checks", root, tool)
+     check("放行那一處就不算少中,照樣列出", rc == 0 and "probe:金額" in out and "只有感測器讀數" in out, f"rc={rc}\n{out}")
+@@ -505,34 +584,56 @@ def t_starter_never_half():
+         _npj(go)
+ 
+     def outside(b):
+         (b.base / "外面").mkdir()
+         (b.p / "src").symlink_to(b.base / "外面")
+         out = b.init("--name", "p", "--stack", "csharp")
+         check("src 是指到外面的捷徑:整包不寫", not any((b.base / "外面").iterdir()) and not (b.p / "App.slnx").exists() and "一支都沒寫" in out, out[:1500])
+     _npj(outside)
+ 
+     def mine(b):
+-        """專案自己先有的三支:.gitignore、雲端檢查檔、禁用清單。都不動,各自講少了什麼。"""
++        """專案自己先有的兩支:.gitignore、雲端檢查檔。都不動,各自講少了什麼。"""
+         b.write(".gitignore", "*.log\nbin/\n")
+         b.write(".github/workflows/ci.yml", "name: mine\non: push\njobs: {}\n")
+-        b.write("BannedSymbols.txt", "P:System.DateTime.Now;自己寫的話\n")
+         out = b.init("--name", "p", "--stack", "csharp")
+         check("其餘起始檔照寫", all((b.p / f).is_file() for f in _CSS_STARTER), out[:1500])
+-        check("三支都沒動", (b.p / ".gitignore").read_text(encoding="utf-8") == "*.log\nbin/\n" and (b.p / ".github/workflows/ci.yml").read_text(encoding="utf-8").startswith("name: mine")
+-              and (b.p / "BannedSymbols.txt").read_text(encoding="utf-8") == "P:System.DateTime.Now;自己寫的話\n")
++        check("兩支都沒動", (b.p / ".gitignore").read_text(encoding="utf-8") == "*.log\nbin/\n" and (b.p / ".github/workflows/ci.yml").read_text(encoding="utf-8").startswith("name: mine"))
+         check(".gitignore 講少了 obj/,有的不講", ".gitignore 裡沒有 obj/," in out, out[:2500])
+         check("雲端檔點名兩步沒接上、給得出要貼什麼", all(s in out for s in _CSS_NEW_STEPS) and "scripts/lumos vuln-scan" in out and "scripts/lumos dotnet-checks" in out, out[:2500])
+-        check("禁用清單列出少了哪幾行,有的不列", "RelationalDatabaseFacadeExtensions.ExecuteSqlRaw(" in out and "P:System.DateTime.Today" in out and "P:System.DateTime.Now;" not in out, out[:2500])
+         check("這台沒有 .NET 10:講明現在建置不了", "建置不了" in out and "https://dotnet.microsoft.com" in out, out[:2500])
+     _npj(mine)
+ 
++    own = _css_cfg_files()
++    for name, rel, text, word in (("禁用清單少幾行", "BannedSymbols.txt", "P:System.DateTime.Now;自己寫的話\n", "BannedSymbols.txt 的"), ("規則檔沒開那些規則", ".editorconfig", "root = true\n", ".editorconfig 的"),
++                                  ("建置設定沒掛分析器", "Directory.Build.props", "<Project/>\n", "Meziantou.Analyzer")):
++        def lacking(b, name=name, rel=rel, text=text, word=word):
++            """寫了也推不上去(必中的壞程式會少中、雲端當紅),所以一支都不寫;照提示補齊再跑一次就寫。"""
++            b.write(rel, text)
++            out = b.init("--name", "p", "--stack", "csharp")
++            check(f"{name}:一支都沒寫、設定沒開、講少了什麼", not any((b.p / f).exists() for f in _CSS_STARTER) and "一支都沒寫" in out and word in out
++                  and not {"vuln_scan", "dotnet_checks"} & set(_css_config(b)), out[:2500])
++            check(f"{name}:專案自己的那支沒動", (b.p / rel).read_text(encoding="utf-8") == text)
++            if rel == "BannedSymbols.txt":
++                check("禁用清單列出少了哪幾行,有的不列", "RelationalDatabaseFacadeExtensions.ExecuteSqlRaw(" in out and "P:System.DateTime.Today" in out and "P:System.DateTime.Now;" not in out, out[:2500])
++            b.write(rel, own[rel] + ("\n# 自己的\n" if rel == ".editorconfig" else ""))
++            b.init("--name", "p", "--new", "--stack", "csharp")
++            check(f"{name}:補齊再跑一次就全寫、兩道檢查會擋", all((b.p / f).is_file() for f in _CSS_STARTER) and _css_config(b).get("dotnet_checks") == {"gate": "block"}, str(_css_config(b)))
++        _npj(lacking)
++
++    def again(b):
++        b.write(".gitignore", "[Bb]in/\n# obj/\n!obj/\n")
++        out = b.init("--name", "p", "--stack", "csharp")
++        check("官方範本的寫法算有,註解與反向的不算", ".gitignore 裡沒有 obj/," in out, out[:2500])
++        out = b.init("--name", "p", "--new", "--stack", "csharp")
++        check("再跑一次:講兩道檢查已經開著,不說沒開", "已經開著的照舊(套件漏洞、守門測試)" in out and "也沒開" not in out, out[:2500])
++    _npj(again)
++
+     def old_sdk(b):
+         _css_fake_sdk(b, "9.0.300 [/x]")
+         check("只有 .NET 9:一樣講明", "建置不了" in b.init("--name", "p", "--stack", "csharp"))
+     _npj(old_sdk)
+ 
+ 
+ def t_analyzers_central_versions():
+     """專案根已經集中管理套件版本:分析器那支不寫(寫了還原會失敗)、講明照哪一節接;其他兩支照寫。沒有時照舊寫。"""
+     def go(b):
+         b.write("Directory.Packages.props", "<Project/>\n")
+@@ -577,20 +678,35 @@ def t_newproj_ci_has_vuln_and_probe():
+         got = _npj_ci(b, _npj_pushed(b), _CSS_NEW_STEPS)
+         check("雲端第一次推送、這台的假 dotnet 查不了:兩步都紅,講沒查到", all(got[s][0] == 1 and "沒查到" in got[s][1] for s in _CSS_NEW_STEPS), str(got))
+     _npj(go)
+ 
+     def plain(b):
+         b.write("tools/gen.py", "x = 1\n")
+         b.init("--name", "p", "--new", "--stack", "csharp")
+         check("沒寫起始檔:跟三段範本接起來一字不差", (b.p / ".github/workflows/ci.yml").read_text(encoding="utf-8") == _npj_mod().ci_text(("csharp",)))
+     _npj(plain)
+ 
++    def opened(b):
++        """已經有程式、自己把兩道檢查開起來的專案:沒有雲端檔就寫含那兩步的,有自己的就點名並印出要貼什麼;總表也看得出少了。"""
++        b.write("Shop.sln", "x\n")
++        b.write(".lumos/config.json", json.dumps({"vuln_scan": {"gate": "block"}, "dotnet_checks": {"gate": "warn"}}))
++        b.init("--name", "p", "--new", "--stack", "csharp")
++        ci = b.p / ".github/workflows/ci.yml"
++        check("沒有雲端檔:寫出來的含那兩步", all(s in ci.read_text(encoding="utf-8") for s in _CSS_NEW_STEPS))
++        ci.write_text(_npj_mod().ci_text(("csharp",)), encoding="utf-8")
++        out = b.init("--name", "p", "--new", "--stack", "csharp")
++        check("雲端檔少那兩步:點名、印出要貼什麼", all(s in out for s in _CSS_NEW_STEPS) and "scripts/lumos vuln-scan" in out, out[:2500])
++        b.commit()
++        row = next(v for k, v in b.table().items() if "雲端" in k)
++        check("總表也講少了那兩步", all(s in row[1] for s in _CSS_NEW_STEPS), str(b.table()))
++    _npj(opened)
++
+ 
+ _CSS_START = Path(GRAPHCTL).parent.parent / "configs/new-project/csharp/starter"
+ 
+ 
+ # ── 真的跑 .NET 的那一半:要連網、每個十幾秒到一分鐘,設 LUMOS_CSHARP_STARTER_DOTNET=1 才跑 ──
+ def _css_real(what):
+     """要不要跑真的 → 跑得了回 True。沒設環境變數只印一行:每支前面都先驗過不靠 .NET 的那一半。"""
+     if os.environ.get("LUMOS_CSHARP_STARTER_DOTNET") != "1":
+         print(f"  (沒設 LUMOS_CSHARP_STARTER_DOTNET=1:{what},這段沒用真的 .NET 驗)")
+         return False
+@@ -640,59 +756,76 @@ var builder = WebApplication.CreateBuilder(args);
+ builder.Services.AddDbContext<Db>(o => o.UseInMemoryDatabase("x"));
+ builder.Services.AddAuthentication("Bearer").AddBearerToken("Bearer");
+ builder.Services.AddAuthorizationBuilder().SetFallbackPolicy(new Microsoft.AspNetCore.Authorization.AuthorizationPolicyBuilder().RequireAssertion(_ => true).Build());
+ var app = builder.Build();
+ app.UseAuthentication(); app.UseAuthorization();
+ app.MapGet("/list", (Db d) => TypedResults.Ok(d.Orders.ToList()));
+ app.MapPost("/make", (Order o) => TypedResults.Ok(new Good.Line(1m))).AllowAnonymous();
+ app.MapGet("/line", () => TypedResults.Ok(new Bad.Line(1, 2))).AllowAnonymous();
+ app.MapGet("/addr", () => TypedResults.Ok(new Address("x"))).AllowAnonymous();
+ app.MapGet("/stat", () => TypedResults.Ok(new Stat(1))).AllowAnonymous();
++app.MapGet("/page", () => TypedResults.Ok(new Page<string>(["x"], [1], 2))).AllowAnonymous();
++app.MapGet("/cells", () => TypedResults.Ok(new Cells(new(1m), new(1d)))).AllowAnonymous();
+ app.Run();
+ public partial class Program;
++public record Page<T>(T[] Items, List<double> Fees, double Price);
++public record Cell<T>(T Price);
++public record Cells(Cell<decimal> Good, Cell<double> Bad);
++public class Spare<T>(DbContextOptions<Spare<T>> o) : DbContext(o);
+ public class Order { public int Id { get; set; } public string Secret { get; set; } = ""; public Address? To { get; set; } }
+ public record Address(string Street);
+ public record Stat(int Count);
+ public class Db(DbContextOptions<Db> o) : DbContext(o) {
+     public DbSet<Order> Orders => Set<Order>();
+     protected override void OnModelCreating(ModelBuilder b) { b.Entity<Order>().OwnsOne(x => x.To); b.Entity<Stat>().HasNoKey(); }
+ }
+ namespace Good { public record Line(decimal Price); }
+ namespace Bad { public record Line(double Price, double Syntax); }
+ '''
+ 
+ 
++_CSS_BAD_KEYS = {"api:公開:App GET /list", "api:回應:App GET /list", "api:請求:App POST /make", "api:金額:Bad.Line.Price", "api:金額:Page'1.Fees", "api:金額:Page'1.Price", "api:金額:Cell'1.Price"}
++
++
+ def t_guard_tests_catch():
+     """守門測試真的抓得到:誰都放行的整站預設、回應與請求直接是資料表、浮點金額各自紅並點名;值物件、沒有主鍵的查詢結果、用 decimal 的同名類別不算。
+     一個端點都沒有、資料庫類別沒註冊時也紅。"""
+     m, guard, src = _load_lumos_inproc(), (_CSS_START / "tests/App.Tests/ApiGuardTests.cs").read_text(encoding="utf-8"), _CSS_START
+     check("主程式找的測試名、檢查名、那句話跟守門測試寫的一樣", set(re.findall(r"\[Fact\]\s+public (?:async Task|void) (\w+)\(\)", guard)) == set(m._DC_TESTS)
+           and set(re.findall(r'\bBad\("([^"]+)"', guard)) | {"涵蓋"} == set(m._DC_API_KINDS) and f'"{m._DC_NO_ENDPOINT}' in guard, guard)
++    check("放行的名字帶網站專案、泛型用定義那一份、反引號換掉", all(w in guard for w in ("typeof(Program).Assembly.GetName().Name", "GetGenericTypeDefinition()", ".Replace('`', '\\'')")), guard)
+     if not _css_real("守門測試的紅與綠"):
+         return
+ 
+     def go(b):
+         _css_real_env(b)
+         shutil.copytree(src / "src", b.p / "src")
+         shutil.copytree(src / "tests", b.p / "tests")
+         proj, prog = b.p / "src/App/App.csproj", b.p / "src/App/Program.cs"
+         good = prog.read_text(encoding="utf-8")
+         proj.write_text(proj.read_text(encoding="utf-8").replace("</Project>", '<ItemGroup><PackageReference Include="Microsoft.EntityFrameworkCore.InMemory" Version="10.0.16" /></ItemGroup></Project>'), encoding="utf-8")
+ 
+         def run(text):
+             prog.write_text(text, encoding="utf-8")
+             return _css_sh(b, "dotnet", "test", "tests/App.Tests/App.Tests.csproj", "-nr:false")
+         rc, out = run(good)
+         check("起始檔原樣:四支都過", rc == 0 and re.search(r"Passed:\s+4", out), out[-1500:])
+         rc, out = run(_CSS_BAD_APP)
+         keys = set(re.findall(r"^\s*(api:.+?) → ", out, re.MULTILINE))
+-        check("只點名真的錯的那幾處", rc != 0 and keys == {"api:公開:GET /list", "api:回應:GET /list", "api:請求:POST /make", "api:金額:Bad.Line.Price"}, f"{keys}\n{out[-1500:]}")
++        check("只點名真的錯的那幾處", rc != 0 and keys == _CSS_BAD_KEYS, f"{keys ^ _CSS_BAD_KEYS}\n{out[-1500:]}")
++        b.write("docs/p-knowledge/MOC/index.md", "---\ntype: moc\n---\n# 索引\n")
++        for k in _CSS_BAD_KEYS:
++            r = b.lumos("lint-waive", k, "--rule", "dotnet-checks", "--note", "測試用:確認印出來的名字貼得回去")
++            check(f"放行收下 {k}", r.returncode == 0, r.stdout + r.stderr)
++        rc, out = run(_CSS_BAD_APP)
++        check("印出來的每一個名字都放得掉,泛型的也是", rc == 0, out[-1500:])
++        (b.p / ".lumos/lint-waivers.json").unlink()
+         rc, out = run(re.sub(r"app\.Map.*\n", "", _CSS_BAD_APP))
+         check("一個端點都沒有:紅", rc != 0 and "一個端點都沒列到" in out, out[-1500:])
+         rc, out = run(_CSS_BAD_APP.replace('builder.Services.AddDbContext<Db>(o => o.UseInMemoryDatabase("x"));', "").replace("(Db d) => TypedResults.Ok(d.Orders.ToList())", '() => TypedResults.Ok("x")'))
+         check("資料庫類別沒註冊、問不到資料表:紅", "api:模型:Db" in out, out[-1500:])
+     _npj(go)
+ 
+ 
+ _CSS_SQL_BAD = ("d.Database.ExecuteSqlRaw(s)", "d.Database.ExecuteSqlRaw(s, p)", "d.Database.ExecuteSqlRawAsync(s, c)", "d.Database.ExecuteSqlRawAsync(s, 1)",
+                 "d.Database.ExecuteSqlRawAsync(s, p, c)", "d.Database.SqlQueryRaw<int>(s)", "d.Os.FromSqlRaw(s)")
+ _CSS_SQL_OK = ('d.Database.ExecuteSql($"delete {s}")', 'd.Database.ExecuteSqlAsync($"delete {s}", c)', 'd.Database.SqlQuery<int>($"select {s}")', 'd.Os.FromSql($"select {s}")')
+diff --git a/scripts/new_project.py b/scripts/new_project.py
+index 9b5239b74accc1a6673911559750d3aabc457972..e7c750e6f4f010da69789db23fb8de1bfbd0f043 100644
+--- a/scripts/new_project.py
++++ b/scripts/new_project.py
+@@ -138,31 +138,64 @@ def _no_starter(cx):
+     for d in ("src/App", "tests/App.Tests"):
+         if os.path.lexists(cx.root / d):
+             return f"{d} 已經在了"
+     if os.path.lexists(cx.root / _CENTRAL):
+         return f"專案根有集中管理套件版本的 {_CENTRAL},測試專案自己寫版本會還原失敗"
+     for _at, dirs, files in os.walk(cx.root):
+         dirs[:] = [d for d in dirs if d not in (".git", "node_modules", "bin", "obj")]
+         hit = next((f for f in files if f.lower().endswith(_NET_FILES)), None)
+         if hit:
+             return f"專案已經有方案檔或專案檔({hit})"
++    gaps = _own_gaps(cx)
++    if gaps:      # 寫了也推不上去:必中的壞程式會少中,雲端當紅
++        return f"專案根自己的設定檔少了 C# 分析器的:{gaps};照 {TEMPLATES / 'csharp'} 裡的同名檔併進去、再跑一次 lumos init --new --stack csharp"
+     return next((bad for bad in (parent_problem(cx.root, cx.root / rel) for rel, _tpl_name in STARTER) if bad), "")
+ 
+ 
++_ANALYZER_FILES = {"Directory.Build.props": "Directory.Build.props", "BannedSymbols.txt": "BannedSymbols.txt", ".editorconfig": "analyzers.editorconfig"}
++
++
++def _own_gaps(cx):
++    """專案自己先有的分析器設定檔(不會被蓋掉)少了什麼 → 一句;缺的檔會照範本寫,所以拿範本補上再比。"""
++    def read(rel):
++        return _tpl("csharp", _ANALYZER_FILES[rel]) if rel in _ANALYZER_FILES and not os.path.lexists(cx.root / rel) else cx.read(rel)
++    lack = _banned_lack(read("BannedSymbols.txt"))
++    return "、".join(x for x in (analyzer_gaps(cx, read), f"BannedSymbols.txt 的 {len(lack)} 行" if lack else "") if x)
++
++
++def _banned_lack(text):
++    """禁用清單的文字少了範本的哪幾行。"""
++    have = {ln.split(";")[0].strip() for ln in text.splitlines()}
++    return [ln for ln in _tpl("csharp", "BannedSymbols.txt").splitlines() if ln.strip() and ln.split(";")[0] not in have]
++
++
++def _dn_on(cx):
++    """設定裡已經開著的(block 或 warn)那幾道 C# 檢查的名字。"""
++    return [name for key, name in (("vuln_scan", "套件漏洞"), ("dotnet_checks", "守門測試")) if cx.gate_mode(key) in ("block", "warn")]
++
++
++def _ignores(text, name):
++    """.gitignore 有沒有一行在忽略這個資料夾(bin、obj;標準範本寫成 [Bb]in/)。註解與反向的不算。"""
++    pat = rf"/?(?:\*\*/)?(?:{name}|\[{name[0].upper()}{name[0]}\]{name[1:]})/?"
++    return any(re.fullmatch(pat, ln.strip()) for ln in text.splitlines())
++
++
+ def _write_starter(cx, say):
+     why = cx.no_starter
+     if why:
+-        say(f"  · C# 起始檔一支都沒寫,套件漏洞與守門測試兩道檢查也沒開:{why}。要自己接的話,起始檔在 {TEMPLATES / 'csharp' / 'starter'},設定照手冊〈代碼審與推送〉的 vuln_scan 與 dotnet_checks")
++        on = _dn_on(cx)
++        now = f"設定裡已經開著的照舊({'、'.join(on)})" if on else "套件漏洞與守門測試兩道檢查也沒開"
++        say(f"  · C# 起始檔一支都沒寫,{now}:{why}。要自己接的話,起始檔在 {TEMPLATES / 'csharp' / 'starter'},設定照手冊〈代碼審與推送〉的 vuln_scan 與 dotnet_checks")
+         return
+     for rel, name in STARTER:
+         _put(cx.core, cx.root, rel, _tpl("csharp", "starter", *name.split("/")), say)
+-    lack = [x for x in ("bin/", "obj/") if x not in cx.read(".gitignore")]
++    lack = [f"{x}/" for x in ("bin", "obj") if not _ignores(cx.read(".gitignore"), x)]
+     if lack:
+         say(f"  ⚠ .gitignore 裡沒有 {'、'.join(lack)},建置產物會被提交進去;自己加這幾行")
+     if not any(v >= 10 for v in cx.core.dotnet_majors(cx.root)):
+         say("  ⚠ 這台找不到 .NET 10 以上的 SDK,起始檔寫好了但現在建置不了;到 https://dotnet.microsoft.com/download 裝")
+ 
+ 
+ def _write_config(cx, say):
+     """專案設定。測試指令已經設給別的技術棧(或已經是多平台寫法)就只補幾道檢查的開關:多平台那一鍵一補上去就蓋過原本的單平台寫法。"""
+     keep = {"secret_scan": {"gate": "block"}, **({} if cx.no_starter else {"vuln_scan": {"gate": "block"}, "dotnet_checks": {"gate": "block"}})}
+     test, now = cx.config.get("test"), cx.config.get("test_profile") or ""
+@@ -196,51 +229,50 @@ def _write_lint(cx, say):
+     for st in cx.stacks:
+         data.update(cmds[st]())
+     _put_json(cx.core, cx.root, LINT, data, say)
+ 
+ 
+ def _write_analyzers(cx, say):
+     if os.path.lexists(cx.root / _CENTRAL):      # 範本把版本寫在引用上,集中管理版本時還原會直接失敗
+         say(f"  ⚠ Directory.Build.props 沒寫:專案根有集中管理套件版本的 {_CENTRAL},照寫會還原失敗;照技能 csharp-idioms 分析器配方(analyzer-recipe.md)講集中管理版本的那一段自己接")
+     else:
+         _put(cx.core, cx.root, "Directory.Build.props", _tpl("csharp", "Directory.Build.props"), say)
+-    want = [ln for ln in _tpl("csharp", "BannedSymbols.txt").splitlines() if ln.strip()]
+-    have = {ln.split(";")[0].strip() for ln in cx.read("BannedSymbols.txt").splitlines()}
+-    lack = [ln for ln in want if ln.split(";")[0] not in have]
+-    if have and lack:
++    lack = _banned_lack(cx.read("BannedSymbols.txt"))
++    if cx.read("BannedSymbols.txt") and lack:
+         say(f"  ⚠ BannedSymbols.txt 是專案自己的,少了範本裡的 {len(lack)} 行,這幾種寫法不會被禁;自己貼進去:")
+         for ln in lack:
+             say("      " + ln)
+     _put(cx.core, cx.root, "BannedSymbols.txt", _tpl("csharp", "BannedSymbols.txt"), say)
+     _put(cx.core, cx.root, ".editorconfig", "root = true\n\n" + _tpl("csharp", "analyzers.editorconfig"), say)
+     _put_json(cx.core, cx.root, LINT_PROJECT, {"cs": ["{LUMOS} dotnet-sarif --project . --out-dir {LINT_SARIF_DIR}"]}, say)
+     gaps = analyzer_gaps(cx)
+     if gaps:
+         say(f"  ⚠ 專案根的設定檔裡沒看到 C# 分析器的:{gaps}。寫在別的專案檔裡就不用理;沒有的話照 {TEMPLATES / 'csharp'} 裡的同名檔自己併進去,不然這些壞寫法不會被抓")
+ 
+ 
+ def _active_rules(text):
+     """.editorconfig 裡真的會報的規則代號(嚴重度是 none、silent、suggestion 的不算)。"""
+     return {m[1].lower() for m in re.finditer(r"^\s*dotnet_diagnostic\.(\w+)\.severity\s*=\s*(\w+)", text, re.MULTILINE | re.IGNORECASE)
+             if m[2].lower() in ("warning", "error")}
+ 
+ 
+-def analyzer_gaps(cx):
++def analyzer_gaps(cx, read=None):
+     """專案根那幾支設定檔少了什麼 → 一句;都在回空字串。照範本比:套件、禁用清單有沒有掛上、規則有沒有開。
+     只看專案根的檔,不去列專案檔:列檔會讓 git 執行那個資料夾自己設定的指令。所以少了只能說這裡沒看到。"""
+-    texts = [re.sub(r"<!--.*?-->", "", cx.read("Directory.Build.props"), flags=re.DOTALL)]
++    read = read or cx.read
++    texts = [re.sub(r"<!--.*?-->", "", read("Directory.Build.props"), flags=re.DOTALL)]
+     pkg = r'<(?:Global)?Package(?:Reference|Version)\s[^>]*?Include="([^"]+)"'
+     have = {x.lower() for t in texts for x in re.findall(pkg.replace("|Version", ""), t)}
+     miss = [x for x in re.findall(pkg, _tpl("csharp", "Directory.Build.props")) if x.lower() not in have]
+-    if not cx.read("BannedSymbols.txt").strip() or not any("BannedSymbols.txt" in t for t in texts):
++    if not read("BannedSymbols.txt").strip() or not any("BannedSymbols.txt" in t for t in texts):
+         miss.append("BannedSymbols.txt 的內容或引用")
+-    rules = sorted(_active_rules(_tpl("csharp", "analyzers.editorconfig")) - _active_rules(cx.read(".editorconfig") + "\n" + cx.read(".globalconfig")))
++    rules = sorted(_active_rules(_tpl("csharp", "analyzers.editorconfig")) - _active_rules(read(".editorconfig") + "\n" + read(".globalconfig")))
+     if rules:
+         miss.append(f".editorconfig 的 {len(rules)} 條規則({'、'.join(r.upper() for r in rules[:3])}{'…' if len(rules) > 3 else ''})")
+     return "、".join(miss)
+ 
+ 
+ def _write_risk_paths(cx, say):
+     _put(cx.core, cx.root, RISK_FILE,
+          json.dumps({"paths": [p for st in cx.stacks for p in _RISK_PATHS[st]]}, ensure_ascii=False, indent=2) + "\n", say)
+ 
+ 
+@@ -248,23 +280,24 @@ def ci_text(stacks, starter=False):
+     return "".join(_tpl("ci", f"{part}.yml") for part in ("head", *stacks, *(("csharp-starter",) if starter else ()), "tail"))
+ 
+ 
+ _CI_BUILD = {"csharp": "dotnet test", "kotlin": "gradlew test"}      # 有沒有建置那一步的字樣
+ 
+ 
+ def _write_ci(cx, say):
+     p = cx.root / CI_FILE
+     had = cx.read(CI_FILE)
+     miss = [STACKS[st] for st in cx.stacks if p.is_file() and _CI_BUILD[st] not in had]
+-    more = "" if cx.no_starter else _tpl("ci", "csharp-starter.yml")
++    steps = not cx.no_starter or ("csharp" in cx.stacks and bool(_dn_on(cx)))      # 既有專案自己把兩道開起來的也要雲端那兩步:本機沒查到會放行,少了就兩邊都沒檢查
++    more = _tpl("ci", "csharp-starter.yml") if steps else ""
+     lack = [ln.split("name: ", 1)[1] for ln in more.splitlines() if "name: " in ln] if p.is_file() else []
+-    _put(cx.core, cx.root, CI_FILE, ci_text(cx.stacks, not cx.no_starter), say)
++    _put(cx.core, cx.root, CI_FILE, ci_text(cx.stacks, steps), say)
+     lack = [name for name in lack if name not in had]
+     if lack:
+         say(f"  ⚠ {CI_FILE} 是專案自己的,裡面沒有「{'」「'.join(lack)}」,雲端不會查;把這一段貼進步驟裡($FROM 是這次推送前的那一版):\n" + more.rstrip())
+     if miss:
+         say(f"  ⚠ {CI_FILE} 裡沒有 {'、'.join(miss)} 的建置與測試,雲端不會跑它;照 configs/new-project/ci/ 的範本自己加那一步")
+ 
+ 
+ # ── 狀態判斷:唯讀,不執行專案宣告的命令 ─────────────────────────────────────────
+ 
+ class Context:
+@@ -558,21 +591,23 @@ def _tests_state(cx):
+ _CI_STEPS = {"圖譜健檢": "scripts/lumos doctor", "秘密掃描": "scripts/lumos secret-scan", "筆記形狀": "scripts/lumos note-shape",
+              "存量漂移": "scripts/lumos drift check", "代碼審判定": "scripts/lumos code-loop check"}
+ 
+ 
+ def _ci_state(cx):
+     """雲端檢查:現在的檔裡有沒有那幾步(只看字面),加上本機帳上最近一次的雲端結果。兩件事各講各的,不合起來說檢查跑過。"""
+     files = cx.core.ci_texts(cx.root)      # [(相對路徑, 工作流名稱, 去掉註解的內容)]
+     if not files:
+         return "inactive", ""
+     names = "、".join(rel.rsplit("/", 1)[-1] for rel, _n, _t in files)
+-    want = {**_CI_STEPS, **{f"{STACKS[st]} 建置與測試": _CI_BUILD[st] for st in cx.stacks}}
++    want = {**_CI_STEPS, **{f"{STACKS[st]} 建置與測試": _CI_BUILD[st] for st in cx.stacks},
++            **{name: f"scripts/lumos {cmd}" for key, name, cmd in (("vuln_scan", "套件漏洞", "vuln-scan"), ("dotnet_checks", "守門測試與必中的壞程式", "dotnet-checks"))
++               if cx.gate_mode(key) in ("block", "warn")}}
+     miss = [k for k, mark in want.items() if not any(mark in t for _r, _n, t in files)]
+     if miss:
+         return "inactive", f"有 {names},但裡面沒有:{'、'.join(miss)}"
+     if not (cx.root / "scripts" / "lumos").is_file():
+         return "degraded", f"{names} 會叫專案裡的 scripts/lumos,但專案裡沒有這支,推上去那幾步都會失敗;跑 lumos init --force 裝進來"
+     more = ";更早的看 GitHub 的 Actions 頁"
+     runs = cx.core.ci_runs(cx.root)      # 每個提交一筆 (提交編號, 時間, 跑成功的工作流名稱, 沒有一筆不綠),最近的在前
+     if not runs:
+         return "never", f"有 {names};現有紀錄裡還沒有雲端結果,推上去後跑 lumos ci-wait"
+     last = runs[0]
+diff --git a/skills/csharp-idioms/security.md b/skills/csharp-idioms/security.md
+index 37b7c93b7e2839691e1e61a80e392a5fefeae0dd..34f431dc7dca1a135f0af1adb8cf32550cbf8ceb 100644
+--- a/skills/csharp-idioms/security.md
++++ b/skills/csharp-idioms/security.md
+@@ -37,21 +37,21 @@
+ - **預設只看你直接引用的套件。** 目標框架是 net9.0 以下的專案,別的套件帶進來的間接相依有公告也不報(官方說明:目標 net10.0 以上才預設看全部)。在 `Directory.Build.props` 開全部模式:
+ 
+ ```xml
+ <PropertyGroup>
+   <NuGetAuditMode>all</NuGetAuditMode>
+ </PropertyGroup>
+ ```
+ 
+ - **放在離專案最近的那一份 `Directory.Build.props`。** MSBuild 從專案資料夾往上找,找到第一份就停;根目錄開了全部模式、`src/` 底下另有一份時,`src/` 裡的專案讀不到根目錄那份,而且沒有任何錯誤或警告(實測)。兩種修法在參考檔。
+ - **設完一定要跑正向對照;沒跑、沒跑完或沒中,都算沒看。** 讀設定值(`dotnet msbuild -getProperty:NuGetAuditMode`)不算數:稽核被關掉、門檻被調高、來源沒有公告資料時它照樣印 `all`(實測)。整段可貼上的對照區塊、怎麼讀、沒中時的排查清單在 [`security-scans.md`](security-scans.md)〈套件弱點稽核:正向對照、排查與選用寫法〉。
+-- **用 `lumos init --stack csharp` 從空專案開始的,推送前與雲端另有一道會擋的 `lumos vuln-scan`**(設定 `vuln_scan`)。它自己指定官方來源去查,不看這裡的設定,專案關了稽核也查得到;既有專案要自己把 `vuln_scan.gate` 設成 `block`。下面講的是還原時的稽核。
++- **用 `lumos init --stack csharp` 從空專案開始的,推送前與雲端另有一道會擋的 `lumos vuln-scan`**(設定 `vuln_scan`)。它自己指定官方來源去查,不看這裡的設定,專案關了稽核也查得到;既有專案要自己把 `vuln_scan.gate` 設成 `block`,雲端檢查檔也要加它那一步(lumos 的 `configs/new-project/ci/csharp-starter.yml`):本機沒查到會放行,靠雲端那次擋。下面講的是還原時的稽核。
+ - **這樣設是只提醒、不擋。** 還原照樣成功、結束碼 0,只多一條警告。警告印在還原的輸出裡,不在編譯器的報告裡,所以推送前的新增告警閘數不到它;沒人看還原輸出就等於沒擋。
+ - **專案開了 `TreatWarningsAsErrors` 時,上面那句不成立:稽核警告會變成錯誤,還原直接失敗。** 低、中風險的 NU1901、NU1902 也算。開全部模式的同一筆,把四個稽核代號排除,才維持只提醒(只在 Release 開、命令列 `-warnaserror`、專案檔蓋掉排除這三種讀屬性看不到的形狀在參考檔):
+ 
+ ```xml
+ <PropertyGroup>
+   <WarningsNotAsErrors>$(WarningsNotAsErrors);NU1901;NU1902;NU1903;NU1904</WarningsNotAsErrors>
+ </PropertyGroup>
+ ```
+ 
+ - **什麼時候讀參考檔**:要跑對照、或對照沒中;要讓有高風險公告時還原直接失敗(選用的「要擋」寫法);只用內部套件來源;要放行個別公告;要讀弱點清單指令的結果。
+diff --git a/skills/lumos-project-notes/commands/06-代碼審與推送.md b/skills/lumos-project-notes/commands/06-代碼審與推送.md
+index ea4f4f2638b40d87b27855d6592695f5660ff4c7..507114792031d279387d1a3f0c59e16318bf1718 100644
+--- a/skills/lumos-project-notes/commands/06-代碼審與推送.md
++++ b/skills/lumos-project-notes/commands/06-代碼審與推送.md
+@@ -10,22 +10,22 @@
+ | 「卷證資料夾裡某輪快照太大(記帳時提醒大於 50 MiB),推不上去」 | `lumos loop evidence-xz <舊輪快照> [--repo <根>]`(順序照 lumos-code-loop 的 `old-snapshots.md`:多審一輪、判定輪就是那一輪時先暫時提交並帶 `--note` 重凍、壓、再壓提交) | 只收帳上記成快照、不在最新一輪、也不是現行判定檔判定輪的檔;壓成同資料夾 `<p>.xz`、解回指紋等於帳上才刪原檔;帳格式不變,處置閘與回放在原檔不在時解壓再驗;不收的一律 rc2、處理中出錯 rc1 | 新凍結指令排除整個 `governance/review-reports/`,快照不再一輪大一倍 |
+ | 「審完了/決定不審,要留痕才能推」 | 先 `lumos loop replay <編號> --freeze --spec <凍結 patch> --repo <根>`,再 `lumos code-loop pass --loop <編號> --note "<審了什麼>"`(有審查帳就必帶編號,工具驗判定;最後一席看過之後又改過東西時會擋、列出是哪些檔,先開複看或補看輪,見 lumos-code-loop〈末輪修補複看〉;改動判 high 時迴圈要是 `--tier high` 開的,不然拒絕;宣告了 Kotlin、C# 或 Swift 測試平台的專案記通過前會先做選擇點預判,不跑測試:缺紀錄先跑 `lumos choice-kill` 再 pass,存活先處置並提交);不審走 `lumos code-loop skip --note "<為什麼不審>"` | 留痕綁當下版本;之後再改 code(簿記檔除外)就失效,要重跑。合併請求合進主線時,主線的檢查也認合進來那一側的留痕——條件是分支合併前先跟上主線(合過主線、重記留痕)、合併提交本身不手改;不然主線那邊照擋,要補審或補記 | pre-push 與 CI 都擋 |
+ | 「我現在推得上去嗎?」 | `lumos code-loop check [--diff … --at-sha … --branch …]`;線上另帶 `--strict`(判不出就擋,`--branch` 必填、填主線的名字) | OK/BLOCKED + 原因(線上擋下合併請求時會分:沒跟上主線、找不到紀錄、審過後程式又改、記完後只接了主線、判不清,各印接下來的指令),六個獨立判定:有資安登記時安全證據不合格(排最前、不看 tier;沒登記的專案不判;改動碰到登入、付款、個資、上傳下載、對外通知的寫法時,另印兩行「提醒:」講沒有判與怎麼登記,不擋)→ 有 e2e 段時 Android 端到端驗收沒過或沒紀錄(不看 tier)→ 受波及合約綁的測試紅(高風險擋;低風險 pre-push 帶 `--bound-tests-advisory` 只提醒)→ 有適用效能檢核題表態不完整(不看 tier)→ 這次改動帶進新的告警(不看 tier)→ high 無審查留痕。不帶旗標是序列早退(先中的先報);帶 `--keep-going` 每一道都判完、每道擋下各印各的,最後多一行 `LUMOS-BLOCKS: <種類,…>`(`--json` 多一個 `blocks` 清單) | pre-push 對每個分支 ref 都呼叫它(2026-09-09 起無條件;2026-10-14 起認得 `--keep-going` 的版本就帶上,一次看到這個 ref 的全部原因) |
+ | 「擋下:…審查證據沒取出,補不到」(工作樹沒把 `governance/review-reports/` 放到磁碟,指令要用時補不回來) | 先看訊息裡「git 說」那一行,排除之後把原本的指令再跑一次:①要抓物件卻連不上 → 連上網路;②`index.lock` 或 `sparse-checkout.lock` 已存在 → 先 `ps aux \| grep '[g]it '` 確認沒有別的 git 在跑,再刪訊息裡那支鎖檔;③磁碟滿 → 清空間;④說是目錄模式 → `git sparse-checkout reapply --no-cone`(已經取出的檔不動);⑤說模組用不了 → `lumos update`(從還沒有這個模組的舊版更新要跑兩次)。都不行就全部取回:`git sparse-checkout disable`(本 repo 約 2 GB) | 平常不用管:讀寫證據的指令會自己補要用的那幾個迴圈,標準錯誤印一行「[證據補取] …」。擋下時沒有印任何結果,不是「沒有問題」;它講的是檔沒放到磁碟,不是證據被動過。新增子指令說「沒登記」→ 在 `scripts/lumos` 的 `EVIDENCE_NEEDS` 或 `EVIDENCE_FREE` 登記(單源 [[Systems/審查證據補取]]) | 瘦身過的工作樹跑檢查會停在這裡;硬把檔案檢查跳過,統計與問閘就會用少了證據的結果下結論 |
+ | 「推送被『碰到的筆記裡有指不到真測試的綁定』擋下」 | 照它印的改法修那篇筆記(改成真的測試名;測試已刪寫 `[test-gone:名稱]`;作廢的條目把綁定移走)再推;擋不擋看 `.lumos/config.json` 的 `note_shape.test_refs`(沒設是 warn 只提醒、設 block 才擋),只關這組設 warn;誤擋單次 `LUMOS_SKIP_NOTE_SHAPE=1`(留帳) | 碰到的筆記整篇都要乾淨,舊行上的也算;簽出的不是推送終點、或測試檔與設定有沒提交的改動時只提醒、交給 CI | 指不到的 `[test:]` 是假的守衛,讀的人會以為有測試守著 |
+ | 「推送被 Room 守衛擋下(Android 專案改了 Room 資料庫或 DAO)」 | 照擋下訊息每一條補:升級路徑(`Migration`/`AutoMigration`)、這一版的結構檔(重新編譯後提交 `schemas/<類別>/<版本>.json`)、升級測試(`MigrationTestHelper`)、改到的 DAO 方法用真的 Room(記憶體資料庫)寫測試;手動跑 `lumos room-guard --diff <範圍>` | 升級那半跟主線分岔點比:只存在分支上的版本怎麼改都不擋;DAO 那半只看這次改到的方法,mock 那個 DAO 的測試不算;型別轉換、判不出的升級寫法、`exportSchema = false` 只提醒。只鬆 DAO 那半設 `.lumos/config.json` 的 `room_guard.dao: warn`、整道只提醒 `room_guard.gate: warn`、純快取資料庫列進 `room_guard.allow_destructive`;確定誤擋單次 `LUMOS_SKIP_ROOM_GUARD=1`(留帳) | 升級缺路徑在使用者手機上閃退或清空資料;DAO 只用 mock 測,SQL 寫錯也照綠 |
+ | 「推送被秘密掃描擋下(專案開了 `secret_scan.gate`)」 | 有命中:是真的鑰匙就把那筆提交從要推的歷史裡改寫掉、鑰匙換掉;是誤報(測試用的假值)先把那個值改成執行時才組出來(拆成兩段字串相接、當場產生亂數),寫死的話抄進審查材料或別的檔又會再擋一次;改不了的才整行照貼擋下訊息那一筆底下的 `lumos lint-waive secret:<指紋> … --note "<理由>"` 逐筆放行(指紋是四碼一組用冒號隔開,舊的 16 碼連寫照樣認得、算同一筆;截短的不收)。規則名是 `lumos-unscannable-archive` 的不是找到金鑰,是壓縮檔打不開、看不到裡面(截斷、加密、後面多接了東西、zip 或 tar 裡有說不出是什麼的一段(簽過章的 Android 安裝檔、含稀疏檔或裝置檔的 tar 一定會,證明不了沒藏東西)、解開超過 64 MiB 或 800 萬行或 10,000 個檔、連開三層還有、標頭太大:tar 一個項目或整包共用的 1 MiB、zip 目錄與檔名合計 8 MiB):把那筆提交改寫成放完整、沒加密的檔(只再加一筆換掉它的提交不夠,每一筆都會看),或確認過內容再放行。沒掃(逾時、工具的輸出讀不出掃了幾筆、筆數比 lumos 數的少、探針檢查沒過、git 低於 2.38 而範圍裡有合併提交、只抓了部分物件的倉庫):照訊息查原因;講本機參照過期的先 `git fetch --prune` 再推。真的漏出去了照這個順序:先換掉(或撤銷)那把金鑰 → 查有沒有人用過 → 再清歷史;只清歷史沒有用。手動重看 `lumos secret-scan --diff <起點>..<終點>`(掃的就是這一段;專案沒開也要掃就加 `--even-if-off`)。不要直接掃來路不明的資料夾:git 會執行它 `.git` 設定裡的指令,先照 git 官方建議用 `git clone --no-local` 複製一份乾淨的再看(仍不是零風險) | 五種結果:乾淨或沒有要掃的(放行;合併提交裡手寫的內容、壓縮檔(gz、zip、xz、tar)裡面的檔也都看過,各看了幾個會寫在同一行;超過讀取上限、又來不及認是不是壓縮檔的大檔會照實講有幾支)、命中(擋)、沒掃=工具在卻證明不了掃完(擋)、沒檢查=這台機器沒裝 gitleaks 或太舊(只講一句、不擋;專案設了 `secret_scan.require_tool: true` 就擋)、專案沒開(不印;只有設定鍵名打錯或有 `secret_scan` 段卻缺 `gate` 時印一行提醒)。掃描工具照檔名整支不看的檔(圖片、PDF、Office、`.bin` 與執行檔、`package-lock.json` 這類鎖定檔)會另印一行點名,裡面有金鑰也不擋,要人自己看;這道閘不吃專案的 `.gitleaks.toml`、`.gitleaksignore` 與行內 `gitleaks:allow`,誤報只走 `lint-waive`;AI 放的秘密放行要逐筆 `lumos lint-waive <指紋> --ack`,`--ack --all` 不含它。單次整道略過 `LUMOS_SKIP_SECRET_SCAN=1 git push`(留帳);想先只提醒設 `.lumos/config.json` 的 `secret_scan.gate: warn`(放寬要等改動上了遠端主線才算數,救不了這一次);等不夠久調 `secret_scan.budget_sec`(一次推送合計的秒數)。要在合併前也擋:線上檢查加一步 `lumos secret-scan --ci --diff <起點>..<終點>`(先裝好 gitleaks,而且閘要設 `block`:沒開閘或設 `warn` 時這一步是綠的、只提醒;輸出不含指紋與放行指令,沒掃完、範圍是空的都算紅)| 金鑰上了遠端收不回來,只能換;線上那一步擋得住合進主線,擋不住公開 |
+ | 「工作區太大,都是舊審查證據」「要一份瘦的複本」(工具鏈本 repo) | 收起來 `lumos evidence slim`;全部放回來 `git sparse-checkout disable`;只要某個迴圈 `lumos evidence fetch <迴圈>`;審查用的複本 `lumos evidence clone <目的地> --at <提交>` | 新開的工作區由 post-checkout 掛鉤自動收,約 150 MB(完整的約 2.2 GB);證據都還在版本庫裡,指令要用時自己取回。用久了會慢慢變大,再跑一次 `slim`。不肯收會講原因(有還沒提交的證據、停在舊提交、你自己設過稀疏取出、共用設定有 core.bare 或 core.worktree、別的指令正在讀證據、post-checkout 掛鉤沒裝或不是我們的、掛鉤路徑指到工作區自己裡面——`scripts/install-hooks.sh` 設的相對路徑就是這種,改成 `git config core.hooksPath <主目錄>/scripts/hooks` 的絕對路徑;主目錄自己因此收不了,留著完整的)。換版本用 `git checkout`,不要用 `git reset` 退到舊提交:掛鉤不會被叫,證據不會放回來。整個 repo 退回三樣都要做:拿掉那支掛鉤、每個工作區跑一次 `git sparse-checkout disable`、`.lumos/config.json` 的 `review_evidence.gate` 改成 `off`;共用設定多的那行 `extensions.worktreeConfig=true` 留著沒有影響,還有任何工作區瘦著時不要拿掉 | 每開一個工作區多佔 2 GB |
+ | 「擋下:證據大小上限」(推送前與雲端;專案開了 `review_evidence.gate` 才查) | 照訊息變小再推:記過帳的舊輪快照 `lumos loop evidence-xz <迴圈>`;最新一輪、報告、還沒記帳的,在記帳之前重新凍結、排除不該進材料的內容;還沒推的提交併成一個(先加再壓,沒壓的還在歷史裡)。手動重看 `lumos evidence check --diff <起點>..<終點> --push-remote <遠端> --pushed-ref refs/heads/<分支>` | 單檔 5 MB、整條分支新增的證據合計 20 MB、證據以外的檔合計 250 MB(比起點大才擋)。講「判不出」是 git 查不到或設定檔讀不懂,不是沒超過。沒有單次略過;真的要更大就改 `scripts/evidence_sparse.py` 的上限、走審查 | 為了過關刪證據,帳上的雜湊就對不上了;不管它,版本庫每週多幾百 MB |
+ | 「推送被介面契約差異閘擋下(專案開了 `contract_diff.gate`)」 | 有破壞:改回來,或是刻意的就整行照貼擋下訊息那一筆底下的 `lumos lint-waive contract:<指紋> … --note "<理由>"` 逐筆放行。沒比到(外部參照、不是 OpenAPI 3、路徑打錯、符號連結、淺層 clone、逾時、工具輸出讀不懂):照訊息每一支的原因修。手動重看 `lumos contract-diff --diff <起點>..<終點>`(比那兩版) | 五種結果:乾淨或不比(已在主線上、沒有基準、沒有要比的,放行)、有破壞(擋;文件被刪也算)、沒比到(擋)、沒檢查=這台機器沒裝 oasdiff 1.43.0 以上(只講一句、不擋)、專案沒開(不印)。這道閘不吃專案的 `.oasdiff.*` 與 `OASDIFF_` 變數,刻意的破壞只走 `lint-waive`;AI 放的介面契約放行要逐筆 `lumos lint-waive <指紋> --ack`,`--ack --all` 不含它。單次整道略過 `LUMOS_SKIP_CONTRACT_DIFF=1 git push`(留帳);想先只提醒設 `.lumos/config.json` 的 `contract_diff.gate: warn`(放寬要等改動上了遠端主線才算數);時間不夠調 `contract_diff.budget_sec`(一次推送合計的秒數) | 破壞相容的改動一推上去,照舊版介面在呼叫的人就可能壞掉 |
+-| 「推送被套件漏洞閘擋下(專案開了 `vuln_scan.gate`)」 | 升到擋下訊息旁邊公告寫的修好版本;間接帶進來的,直接引用一個修好的版本蓋過去。暫時升不了才放行:`lumos lint-waive "vuln:<公告編號>" --until YYYY-MM-DD --note "<理由>"`(一定要到期日;到期當天還有效,隔天(UTC)起重新擋;要延就再放行一次,換掉舊的那筆)。講「沒查到」的照每個專案印的原因修。手動重看 `lumos vuln-scan --diff <起點>..<終點>` | 看的是推上去那一版的全部 C# 套件,不只這次新增的,所以什麼都沒改也可能因為新公告被擋。查法固定問官方來源,專案自己關稽核或換來源不影響;官方來源的公告清單是整份抓下來在本機比,不送出套件清單。離開碼 1 有漏洞、0 乾淨(部分沒查到會明講)、3 一個專案都沒查到(本機講一句、不擋;雲端帶 `--ci` 會紅)。只懂 C#(`.csproj`、`.fsproj`、`.vbproj`);舊式 `packages.config` 不支援。單次略過 `LUMOS_SKIP_VULN_SCAN=1 git push`(留帳);只提醒設 `vuln_scan.gate: warn`(合進遠端主線才算數);時間不夠調 `vuln_scan.budget_sec`(預設 120 秒) | 帶著公開漏洞的套件上線 |
+-| 「推送被 C# 起點檢查擋下(專案開了 `dotnet_checks.gate`)」 | 守門測試紅:照訊息點名的端點或欄位改(標明誰能呼叫、改回傳輸用的型別、金額改 `decimal`);是刻意的就整行照貼訊息印的 `lumos lint-waive "api:<檢查名>:<端點或欄位>" --rule dotnet-checks --note "<理由>"`。講「少中」:有一處故意寫錯的程式沒被抓到,表示那條規則在這個專案沒生效,先看 `.editorconfig`、`Directory.Build.props`、`BannedSymbols.txt` 被改了什麼;真的不要那一處才放行 `probe:<名字>`。手動重看 `lumos dotnet-checks --diff <起點>..<終點>` | 做兩件事:跑每一份 `ApiGuardTests.cs`(公開、回應、請求、金額四支都要有結果,少一支算沒查到);在每個不是測試的專案旁放五處壞寫法看分析器抓不抓得到(放在隔離的複本裡,用完就刪)。每個網站專案都要有自己的一份守門測試,沒有就點名;真的不用才放行 `api:涵蓋:<專案名>`。離開碼 1 有紅、3 沒紅但有任何一樣沒查到(本機講一句、不擋;雲端帶 `--ci` 會紅)、0 全過。看不到:沒宣告回傳型別的端點回了什麼、寫在專案檔裡的消音。單次略過 `LUMOS_SKIP_DOTNET_CHECKS=1 git push`(留帳);時間不夠調 `dotnet_checks.budget_sec`(預設 300 秒) | 沒登入也打得到的端點、整列資料表送出去、用浮點算錢,都要等上線後才發現;檢查設定壞掉也沒人知道 |
++| 「推送被套件漏洞閘擋下(專案開了 `vuln_scan.gate`)」 | 升到擋下訊息旁邊公告寫的修好版本;間接帶進來的,直接引用一個修好的版本蓋過去。暫時升不了才放行:`lumos lint-waive "vuln:<公告編號>" --until YYYY-MM-DD --note "<理由>"`(一定要到期日;到期當天還有效,隔天(UTC)起重新擋;要延就再放行一次,換掉舊的那筆)。講「沒查到」的照每個專案印的原因修。手動重看 `lumos vuln-scan --diff <起點>..<終點>` | 看的是推上去那一版的全部 C# 套件,不只這次新增的,所以什麼都沒改也可能因為新公告被擋。查法固定問官方來源,專案自己關稽核或換來源不影響;官方來源的公告清單是整份抓下來在本機比,不送出套件清單。離開碼 1 有漏洞、0 乾淨(部分沒查到會明講)、3 一個專案都沒查到(本機講一句、不擋;雲端帶 `--ci` 會紅)。只懂 C#(`.csproj`、`.fsproj`、`.vbproj`);舊式 `packages.config` 不支援。既有專案自己把這道打開時,雲端檢查檔也要加 `configs/new-project/ci/csharp-starter.yml` 那兩步(再跑一次 `lumos init --new --stack csharp` 會點名少了哪幾步並印出要貼的內容):本機沒查到會放行,雲端沒接就等於兩邊都沒查。單次略過 `LUMOS_SKIP_VULN_SCAN=1 git push`(留帳);只提醒設 `vuln_scan.gate: warn`(合進遠端主線才算數);時間不夠調 `vuln_scan.budget_sec`(預設 120 秒,雲端至少 300 秒) | 帶著公開漏洞的套件上線 |
++| 「推送被 C# 起點檢查擋下(專案開了 `dotnet_checks.gate`)」 | 守門測試紅:照訊息點名的端點或欄位改(標明誰能呼叫、改回傳輸用的型別、金額改 `decimal`);是刻意的就整行照貼訊息印的 `lumos lint-waive "api:<檢查名>:<端點或欄位>" --rule dotnet-checks --note "<理由>"`(端點前面帶網站專案的名字,例如 `api:公開:App GET /list`)。講「少中」:有一處故意寫錯的程式沒被抓到,表示那條規則在這個專案沒生效,先看 `.editorconfig`、`Directory.Build.props`、`BannedSymbols.txt` 被改了什麼;真的不要那一處才放行 `probe:<名字>`。手動重看 `lumos dotnet-checks --diff <起點>..<終點>` | 做兩件事:跑每一份 `ApiGuardTests.cs`(公開、回應、請求、金額四支都要有結果,少一支算沒查到);在每個不是測試的專案旁放五處壞寫法看分析器抓不抓得到(放在隔離的複本裡,用完就刪)。每個網站專案都要有自己的一份守門測試,沒有就點名;真的不用才放行 `api:涵蓋:<專案檔路徑>`。離開碼 1 有紅、3 沒紅但有任何一樣沒查到(本機講一句、不擋;雲端帶 `--ci` 會紅)、0 全過。看不到:沒宣告回傳型別的端點回了什麼、寫在專案檔裡的消音。既有專案自己打開時,雲端也要加兩步,同上一列。單次略過 `LUMOS_SKIP_DOTNET_CHECKS=1 git push`(留帳);時間不夠調 `dotnet_checks.budget_sec`(預設 300 秒) | 沒登入也打得到的端點、整列資料表送出去、用浮點算錢,都要等上線後才發現;檢查設定壞掉也沒人知道 |
+ | 「推送被『資安護欄的證據不合格』擋下,哪一條缺什麼?」 | `lumos security evidence [--commit <sha>] [--json]`(唯讀,跟 `code-loop check` 那一道同一支判定) | 逐條列必驗集合(active 資安護欄)的整體判定、最先要修的代碼與每份證據的判定;沒有資安登記就印「這一道不判」與怎麼登記 | 只看到擋下不知道是哪一份證據、哪一個欄位不合格 |
+ | 「資安護欄的例外、變弱或改成只提醒,要人核可才算數」 | 產生要簽的那一筆 `lumos security approvals payload <type> <target> --signer <principal> --expires-on YYYY-MM-DD --out <檔>`(釘金鑰另帶 `--key <principal>=<公鑰檔>`;例外、人審、修訂、考量、工具清單的內容從 HEAD 那個提交算,要先提交;target:例外 `<護欄 id>#<排序後的 covers_kinds>`、人審 `<護欄 id>#<種類>`、修訂 `<護欄 id>\|<decision_ref>`;考量另帶 `--outcome risk_accepted\|not_applicable`(到期上限照它分 30／180 天)、壓制另帶 `--reason`、內容不從提交算的可用 `--content-file <JSON 檔>`、`--commit <sha>` 改用別的提交算)→ 自己用 `ssh-keygen -Y sign -n lumos-security` 簽 → **在你自己的終端機** `lumos code-loop security-approval-add <檔>` 接進核可鏈(要照抄當場的確認碼);驗整條鏈 `lumos security approvals verify` | 追加前用同一支驗證函式驗過「整條鏈加這一筆」才寫入;非互動或只有一端是終端一律擋(只管這一支指令);鏈跟主線分岔、金鑰已撤或過期、核可日早於前面的筆都不算數 | 手改例外內容(雜湊對不上)閘門照樣不認;繞過這支指令直接把自己簽的一行寫進核可檔,閘門分不出來——依信賴原則屬範圍外(計劃 d19),不要這樣做;把 payload 輸出轉存成檔會多結尾換行、簽章對不上(用 `--out`) |
+ | 「資安護欄靠故障翻紅當證據,要寫背書」 | 先照 `guard kill` 那一列跑過殺傷力配方,再 `lumos code-loop security-backing <護欄 id> [--supersede]` 把這一版的背書寫進 `docs/.security-backing.jsonl` 並一起提交 | 背書綁程式版本;背書後再改程式就失效、要重跑 | 故障證據判 `backing_missing`,推不上去 |
+ | 「送審或記通過前,先看這次改動帶進哪些新告警」 | `lumos lint-new --diff <merge-base>..HEAD`(`--all` 列全部) | 跟推送前新增告警閘同一套判定、不寫治理帳;退出碼 1 擋、0 乾淨或刻意不查(狀態 no-config=專案沒宣告檢查工具,沒有任何類別被機器檢查,派審時照 3 在派工詞寫明,不套用「機械已查的類別席位不報」)、3 沒檢查到(不算乾淨;原因可能是工具沒裝,也可能是改到的檔沒被任何報告涵蓋——整專案宣告檔 `.lumos/lint-project.json` 的命令(例:C# 建置)交了涵蓋清單而那支檔不在裡面,輸出與 `--json` 的 `uncovered` 會點名);`--json` 另有 `suppressed_new`(這次新增、被程式內註記關掉的告警,只提醒不擋);`code-loop pass` 記通過前也會跑這道 | 送審或記通過之後才在推送前被新增告警閘擋下,改完要重審、重記通過 |
+ | 「表態裡有 Android 情境題(kt-situation),推送前說要盲判」 | `lumos code-loop blind-judge --template --missing > /tmp/<分支>-bj-1.json`(只印還缺第一盲判的段;超過 30 段分份,其餘份用 `lumos code-loop blind-judge --template --missing --part 2 > /tmp/<分支>-bj-2.json`…、每份各自的檔,先把每一份都印出來、全部收回才逐份寫回;作者與盲判對不上時改用 `lumos code-loop blind-judge --template --disagreements > /tmp/<分支>-bj-arb-1.json` 印仲裁材料,分份同樣先全部印出來、其餘份用 `lumos code-loop blind-judge --template --disagreements --part 2 > /tmp/<分支>-bj-arb-2.json`…,全部收回才逐份用 `--arbiter` 寫入) | 印不含任何表態的段材料給沒看過表態的代理判 `{applies, followed}`,材料頂層附這次對應計劃的驗收條款(`specs`),判適用的列依它填 `spec`、引不到留空;判完記回治理帳;推送前表態那一道會核盲判紀錄,作者答不適用而盲判引到存在的條款判適用就擋(依那條重答或段放行),兩邊出處不同只提醒 | 表態說照做、程式其實沒照做,只有作者自己說了算;答不適用就不用引規格變成捷徑 |
+ | 「情境題答適用卻引不到計劃條款,推送前擋下要人裁」 | 先在對話裡把要寫回的條款講給使用者,同意後 `lumos situation-rule --seg <段> --row D-<n> --plan Projects/<計劃名> --clause "<條款>" --test <測試> --file <檔> --old "<原文>" --new "<壞法>" --consent "<使用者原話>"`(擋下訊息印好骨架;殺傷力要真跑測試,放背景跑;換成兄弟寫法要多一行 import 才編譯得過就加 `--import "import <套件>.<名稱>"`(可重複,工具不猜套件);repo 算不出主線分岔點時加 `--diff <起點>..HEAD`;Android 的 `run_cmd` 要是 `./gradlew :<模組>:test<Variant>UnitTest --tests '*{method}'`,頂層 `test`、Android 模組的 `<模組>:test` 或 `YOUR_MODULE` 佔位會在跑之前被擋,原因句會講憑什麼判成 Android;事前認不出的模組,Gradle 回報任務不收 `--tests` 時說明會講該改成哪一種任務) | 把這一段換成同一列另一種寫法、綁的測試必須在斷言上紅(沒有弱證據)才把條款寫回計劃〈驗收條款〉並記治理帳;之後提交計劃、重答那一列引新條款、重跑表態(`--carry`)與代碼審留痕 | 規格沒寫的需求被 AI 用常識猜掉,人的決定沒進規格、也沒有會紅的測試守住 |
+ | 「Kotlin、C#、Swift 改動裡的選擇(換一種寫法照樣編得過、行為不同)有沒有需求守著?」 | `lumos choice-points [--diff <A..B>]`(唯讀;沒給範圍跟推送前那一道同一套) | 每一行改到的行最多挑一個壞法(論文 4.1;ast-grep 語法樹,乾節點如 log、斷言、時間不挑)與帳上狀態(沒跑、殺掉 by `<平台:測試>`、存活、存活(合併快篩判)、已放行、不唯一、跑不出結果、過期);rc 3 是 ast-grep 不在、或有檔算不出來(其他檔照列,stderr 說哪幾支沒檢查到);主線版 `.lumos/config.json` 的 `choice.skip_dirs`(`[{"dir": "<模組路徑>/src/<source set>", "why": "<理由,至少 10 實字>"}]`,只收 source set 資料夾、不收 main、以 Main 結尾的 KMP 正式 source set(commonMain、androidMain…)與測試 source set,有一項壞整個鍵不用、全挑、stderr 警告)列的只在除錯版的資料夾不挑(比對照 `<dir>/**`,`app/src/debug` 不吃 `app/src/debugger`;多模組專案每個模組的除錯版資料夾各列一項,例 `app/src/debug`、`feature/checkout/impl/src/debug`,路徑從 git 根寫起、不收萬用字元,沒有一項涵蓋所有模組的寫法),統計行多印「略過(只在除錯版的資料夾):N 支有改動的檔」,推送前那一道也印一行;設定讀範圍起點跟主線分叉點那一版,分支上才加的要先進主線才生效(新分支首推也是全挑);Swift 要明寫 `swift-xctest` 測試平台才列(列號 `SW-` 開頭,差異見 swift-idioms 的 `choice-points.md`);C# 要在 `.lumos/config.json` 明寫 `csharp-xunit` 測試平台才列(列號 `CS-` 開頭;自動產生的檔不挑、不是 UTF-8 的檔查不了(推送前會擋,修檔或逐檔放行),各印一行;不做合批編譯、合併快篩與逐測試覆蓋,寫法見 csharp-idioms 的〈選擇點〉節,[[Projects/CSharp選擇點回指_計劃]]);測試平台宣告了選擇點不支援的程式語言(例如 Dart)時,範圍裡選擇點看不懂的檔在最前面印一行沒看提醒(「提醒:這次改到 N 支 .dart 正式碼,選擇點只看 Kotlin,沒看過它們」;專案宣告了 C# 或 Swift 平台、而且那個語言已經生效時,「只看」後面跟著多列它;還沒生效的不列),宣告了 C# 或 Swift 平台但還沒到生效日時,它的檔另印一行「選擇點對 <語言> 還沒生效(生效日 <日期>),沒看過它們」,rc 不變([[Projects/CSharp誠實層_沒檢查要講_計劃]]) | 推送前規格閘才發現一堆行沒處置,要回頭跑 choice-kill、再提交帳 |
+ | 「跑選擇點的壞法、記帳」 | `lumos choice-kill [--diff <A..HEAD>] [--only <檔>:<行> …] [--max-mutants N] [--max-seconds S] [--no-merge] [--no-cov] [--reach-only] [--no-compile-check] [--cov-audit N] [--no-infect]`(工作目錄除簿記檔外要乾淨;真跑測試,放背景跑) | 對還沒有有效處置的行,批次跑碰到的進行中計劃綁的測試(殺掉、編不過、逾時就停),逐筆記治理帳;`--only` 可給多次(補完一批測試就一次驗那幾行、驗出殺掉直接記帳:每行都不受「守的測試沒變不重跑」限制,同一行給兩次只跑一次;先全驗,有一行不是有選擇點的改到的行、是乾節點、沒有壞法或候選壞法用完、那支檔算不出或在 `choice.skip_dirs` 裡就全部列出並寫原因、rc 2、一個壞法都不跑;已放行的行印一行不重跑、其餘照跑;壞法數超過 `--max-mutants` 照截、stderr 印截掉幾個與要帶多大的 `--max-mutants`);平台設定 `coverage: true` 時先在同一棵隔離樹逐支掛 JaCoCo 量基準(只支援 `test<變體>UnitTest` 任務),每個壞法只跑經過那一行的條款測試、沒有條款經過的行不跑直接記存活(via cov),每行記一筆覆蓋分類(reach,choice-points 在存活後面印「<分類> 未判讀」或「未分類」);`--no-cov` 這次關掉、`--reach-only` 只對存活還沒有有效分類的行補分類(不跑壞法,不能跟 `--no-cov`、`--only`、`--max-mutants`、`--no-merge` 同給);覆蓋判「沒有條款經過」的行每次抽 `--cov-audit N` 行(預設 2,0 關;另抽 1 行經過條款的)照跑全部守的測試,抽到的被殺掉印「覆蓋判錯」、其餘照跑,那個版本之後不再依覆蓋判沒有條款經過;Android 平台(平台設定 `compile_check`,預設 Android 開)跑測試前先在同一棵樹編一次原樹與這批壞法(只花總時限四分之一),確認編不過的壞法記 invalid、換同一行下一個候選,候選用完的行印「沒有可用壞法」、不跑也不擋(檔改了從第一個候選重驗;choice-points、推送前、situation-rule --point 挑同一個候選),`--no-compile-check` 這次關掉;Swift 平台一次只跑一份,不照 `choice_kill.parallel`;Swift 與 C# 平台不支援合批編譯、合併快篩與逐測試覆蓋(平台設定寫 `compile_check: true`、`coverage: true` 各只提醒一行;壞法編不過不換候選,記跑不出結果、要人處置;`run_cmd` 另有開跑前檢查,不過就 rc 2 不跑——見 csharp-idioms 的〈選擇點〉節);run_cmd 是帶模組的 Gradle 單元測試任務(`./gradlew :app:testDebugUnitTest --tests '*{method}'`)時(一個壞法、`--only` 單點也算),預設先把單支基準綠的測試合成一次呼叫當「全部存活」的快篩(只判存活;有失敗時逐支先跑合併結果裡紅的那幾支,不乾淨就照原順序逐支跑;開跑先量齊單支基準與合併基準,時限不夠量齊就不合併);某個平台組這次不合併時標準錯誤會印一行原因(時限不夠會講要帶多大的 `--max-seconds`),`--no-merge` 或 `LUMOS_SKIP_CHOICE_MERGE=1` 關掉回到逐支;C# 沒有合併快篩,改成同一處壞法第一支測試建置過後、後面幾支由工具加 `--no-build` 沿用那次建置,`LUMOS_SKIP_CHOICE_CS_REUSE=1` 關掉;**驗合併判的存活**:`lumos choice-points` 找印「存活(合併快篩判)」的行,逐行 `lumos choice-kill --no-merge --only <檔>:<行>` 重判(已放行的行要先改 .lumos/lint-waivers.json 撤放行,`--only` 碰到會提醒),新紀錄以最新一筆為準;判完全部壞法之後預設對存活的運算子類壞法做**感染觀測**(另開一棵隔離樹,在那一點同時算原版與壞版的值、照原版往下走;只觀測推得出編譯與合併指令的平台組;時窗取總時限剩下的秒數、最多 600 秒,不到 60 秒不觀測——要觀測得帶大 `--max-seconds` 或用 `--only <檔>:<行>` 補),每個存活記一筆 infect 事件(沒求值到、求值到但相同、觸發了差異、沒有觀測附原因),choice-points 與存活清單在存活底下印「怎麼殺掉它:…」與「觀測:…」,`--no-infect` 或 `LUMOS_SKIP_CHOICE_INFECT=1` 只關這一次;收尾印〈待看〉:沒被測試驗到的行(不唯一、沒有可用壞法、條款全是人工驗、壞法編不過)全部逐行列出,不是已處理;碰到的計劃條款全是人工驗(沒有測試可守)時不跑壞法、照樣逐行列出,有沒放行的行 rc 1;rc 0 全處置、1 有存活或有沒測試守而沒放行的行、2 有跑不出結果、不唯一、沒跑完、有檔算不出選擇點(那幾支這次不跑)或跑之前的檢查不過(沒規格、run_cmd 沒 {method});之後**提交治理帳** | 推送前規格閘擋「缺紀錄」 |
+ | 「選擇點存活要分層:規格沒寫、正文寫了條款沒收、條款寫了測試沒驗到、還是等價」 | ①`lumos choice-layer --template [--diff <A..B>] [--redo <檔>:<行>]` 出判讀材料(stdout 第 1 份、stderr 清單編號與份數;其他份 `--part <n> --list <編號>`)②派**全新代理**,派工詞只放材料與作答格式(不放你的結論),拿不準一律歸第 1 層 ③結果存成 JSON 後 `lumos choice-layer <結果.json> --list <編號>`(合格的先記,退的只改那幾筆再交同一個指令;rc 1=有退件、2=一筆都沒收) ④看 `lumos choice-points` 的〈要人處理的〉:要問人的決定一次先問前 5 題,其餘標「還沒有人確認」、不是已處理,答完再問下一批;問了沒人回答,一般專案受影響的部分停下來等(無人值守也一樣,規則在 `SKILL.md`〈2. 動手前〉新需求第 5 點);計劃收過「沒講定的決定」清單時,那些題也排在這一份裡,指到同一行程式的併成一題;第 3 層照條款一條處置一次;〈要人處理的〉之後另印〈AI 草擬〉(只印不寫,每份標依據分類人說的/原本就這樣/AI 定的,每種最多 5 份):第 2 層一條可貼的子條款草稿(條款文字只引判讀引的那一句,不合句式只套「系統 應 符合〈段〉這一句:「…」」外殼;父條款候選照寫回指令那一套,可貼那一行與條款號就是寫回指令在同一份計劃上試插的結果,頂層時寫回指令帶 `--parent none`)加邊界測試骨架與寫回指令,第 3 層每條條款每種語言一支測試骨架(Kotlin JUnit、C# xUnit、Swift Testing,本體先紅);第 1、4 層、待複核、弱依據不產([[Projects/選擇點存活草擬補條款與補測試_計劃]]) ⑤提交治理帳與 `governance/choice-layers/`;判錯撤回 `lumos choice-layer --withdraw <檔>:<行> --reason "<至少 10 實字>"` | 材料含條款(標有綁測試或人工驗)、預期值表、分段正文、壞法前後與覆蓋分類,另附〈旁證〉:改到那支檔的家節點開頭欄位(合約行、決策可信度高,其他摘要行中)與範圍裡改到那支檔的提交說明(可信度低),每份 16KB、每份材料合計 48KB;不含已記的層與處置,也不收驗證紀錄;改到的檔沒有登記家節點時,改附內文整字寫到它檔名的系統筆記(標「不是登記的家」、可信度低,引它判第 2 層的會先問人),都沒有就印「找不到系統筆記旁證」;記錄逐筆驗(引句要逐字出自它標的條款或段,旁證要落在單一條目;第 3 層要引有綁測試或人工驗的條款、第 2 層的引句不能也在條款裡,旁證只准撐第 2 層),只退不合的那幾筆;問句逐字相同、涉及計劃也相同的才併成一題(同一個決定),同一條條款底下的不同決定要寫成不同的問句;依據變了標「⚠ 計劃改過、待複核」照樣顯示,一批處置完再重跑 --template 複核 | 判讀只改提示文字:擋不擋、回報上限、放行鍵都不看層;第 4 層建議等價照樣要人放行(放行前先反證,見下一列);第 4 層要附 `tried`(試過、改壞前後都分不出來的輸入,每項「輸入 → 改壞前 → 改壞後」),沒附的顯示「未決」、〈要人處理的〉另成一類、不建議放行,先 `--redo` 重判 |
+ | 「選擇點存活判第 4 層(建議等價),放行之前」 | 標「未決」的(說等價但沒列試過的輸入)先 `lumos choice-layer --template --redo <檔>:<行>` 重判,不要直接放行。**先反證**:這一批第 4 層、還沒放行的存活交給**一個**代理(不逐個派;判讀列的試過的輸入在 `choice-points` 那一行底下,可以當反證的起點)①`git worktree add ../<repo>-equiv -b equiv-<日期>` 開獨立工作樹與暫用分支(主工作目錄不動)②在那裡替每一行寫候選測試,在那棵樹的計劃為它加一條暫用條款綁測試(choice-kill 只跑計劃綁的測試),提交 ③`lumos choice-kill --only <檔>:<行> --only <檔>:<行> …` 一次驗 ④**殺掉的**:那支測試帶回主工作目錄照補測試的流程走,那一行 `lumos choice-layer --template --redo <檔>:<行>` 重判層(照規格有沒有寫、寫在哪判第 1、2 或 3 層,不固定第 3 層:殺得掉只證明行為不同,不證明條款排除它)⑤**殺不掉的**:才照等價放行,`lumos lint-waive choice:<檔>:<行> --note "等價:反證未果:<試了什麼>"` ⑥收尾把暫用分支與工作樹整個刪掉(暫用分支不推)。放行時放行檔與治理帳另記當下的工具標記(等價、未決、待複核、第 N 層、還沒判讀、讀不到),人標等價而工具不是等價時印一行提醒、照樣放行;`lumos lint-waive --list` 兩個標記都印 | 只靠提示的語言模型判等價只有五成多準(Meta ACH 加反證才到九成五,https://arxiv.org/html/2501.12862v1);判讀材料的作答說明也寫了「第 4 層會被反證」 | 把其實殺得掉的存活當等價放行,需求缺口一起放過去 |
+diff --git a/skills/lumos-project-notes/commands/07-安裝維運.md b/skills/lumos-project-notes/commands/07-安裝維運.md
+index cee0c07953bf7936212e26bfd5ec1b9a91264bbb..689e87e33375c52a234a0007aea63296f1cb0dc4 100644
+--- a/skills/lumos-project-notes/commands/07-安裝維運.md
++++ b/skills/lumos-project-notes/commands/07-安裝維運.md
+@@ -1,17 +1,17 @@
+ # 07 安裝維運(人工操作;Claude 除非被要求,不主動跑)
+ 
+ | 情境 | 指令 | 備註 |
+ |---|---|---|
+ | 新機器第一次裝 | `lumos bootstrap`(或 `~/harness/lumos-toolchain/install.sh`) | 裝全域 CLI + skills + 專案接線 |
+ | 新專案要用圖譜 | `lumos init` | 建資料夾、.gitignore、pre-commit/pre-push;結尾講掛鉤有沒有真的裝成,沒裝成會印怎麼補 |
+-| 從空資料夾開 C# 或 Kotlin 專案,要一次帶齊檢查 | `lumos init --stack csharp`(或 `kotlin`,兩個一起寫 `csharp,kotlin`) | 寫好測試指令、規則包宣告、秘密掃描、敏感路徑清單、雲端檢查檔與第一份計劃,已有的檔一律不蓋。C# 而且專案裡還沒有任何程式時,另寫一個能建置、能測試的小起點(網站、守門測試),整站預設要登入,套件漏洞與 C# 起點檢查兩道閘也設成會擋;每支都標「範本產生,還沒有人看過」,要 .NET 10。工具沒裝只會明講並印安裝指令,不代裝。已經有程式檔的專案預設只印總表;真的要補才加 `--new`(只補缺的檔與缺的鍵)。每一項開了沒看 `lumos enforcement`。附的〈第一個功能〉計劃一開始是待辦、不算規格:帶著有條件判斷的程式推送會被擋「無規格」,先在那份計劃寫驗收條款,再 `lumos set 第一個功能_計劃 status doing`、補 `lands_in`、跑 `lumos spec-gate 第一個功能_計劃` 補它說缺的 |
++| 從空資料夾開 C# 或 Kotlin 專案,要一次帶齊檢查 | `lumos init --stack csharp`(或 `kotlin`,兩個一起寫 `csharp,kotlin`) | 寫好測試指令、規則包宣告、秘密掃描、敏感路徑清單、雲端檢查檔與第一份計劃,已有的檔一律不蓋。C# 而且專案裡還沒有任何程式時,另寫一個能建置、能測試的小起點(網站、守門測試),整站預設要登入,套件漏洞與 C# 起點檢查兩道閘也設成會擋;每支都標「範本產生,還沒有人看過」,要 .NET 10。專案根自己先有 `.editorconfig`、`Directory.Build.props`、`BannedSymbols.txt` 而且少了 C# 分析器要的內容時,起點不寫、兩道閘也不開(寫了雲端第一次就紅),會講少了什麼,補齊再跑一次。第一次推送要秘密掃描與語法比對的工具都在:先照印出來的指令裝 `gitleaks`、`ast-grep`。工具沒裝只會明講並印安裝指令,不代裝。已經有程式檔的專案預設只印總表;真的要補才加 `--new`(只補缺的檔與缺的鍵)。每一項開了沒看 `lumos enforcement`。附的〈第一個功能〉計劃一開始是待辦、不算規格:帶著有條件判斷的程式推送會被擋「無規格」,先在那份計劃寫驗收條款,再 `lumos set 第一個功能_計劃 status doing`、補 `lands_in`、跑 `lumos spec-gate 第一個功能_計劃` 補它說缺的 |
+ | 雲端檢查檔要自己放或併進既有的那支 | 抄工具庫 `configs/new-project/ci/`:依序接 `head.yml`、技術棧那段(`csharp.yml`、`kotlin.yml`)、`tail.yml` | `head` 算起點並裝秘密掃描工具,`tail` 是五道檢查;只在推送時觸發、要抓完整歷史 |
+ | 只裝全域指令 | `lumos install [--force]` / 移除 `lumos uninstall` | 裝 `~/.local/bin/lumos`(指到 repo 外的入口檔,只讀不寫的查詢會快約 1 秒,見下一列);找得到 `claude` 指令時也會在使用者層加市集 `lumos-toolchain`、裝 Claude 外掛 `lumos-ledger`(事件帳)、`lumos-context`(交棒脈絡)與 `lumos-guard`(審查席隔離)(來源是 `$LUMOS_HOME` 或 ~/harness/lumos-toolchain),移除時一併拿掉 |
+ | 「打 `lumos` 查東西為什麼沒有變快?」「懷疑拿到舊的結果」 | 刪掉 `~/.cache/lumos/build/` 再跑一次 `lumos --help`,看裡面有沒有長出 `shared-` 開頭、裝著 `code` 檔的資料夾 | 有就是在用編好的主程式(`search`、`context`、`show`、`decisions`、`contracts`、`rejections`、`stale`、`recent`、`links`、`backlinks`、`stats`、`map` 與 `--help`;其他指令一律跑原檔)。沒有:先看 `python3 --version` 是不是 3.14 以上,再跑 `lumos install`(只更新工具來源不會換入口),它會講原因(Python 太舊,或 `~/.local`、`~/.cache` 底下那幾層別人能寫、是捷徑)。懷疑結果不對:同一句改成 `python3 ~/harness/lumos-toolchain/scripts/lumos …` 直接跑原檔來比。Windows 與直接跑專案裡 `scripts/lumos` 的都不變、不會變快 |
+ | 專案裡的工具組舊了 | `lumos update [--allow-stale]`;規範檔要先給人看才能改的專案先跑 `lumos update --dry-run` | 從唯一來源更新;來源拉不到最新會先停。★工具組與 CLAUDE.md、AGENTS.md 的紀律區塊要同一次提交、一起推★:只推工具不推紀律區塊,推送前健康檢查的 [D] 會把「紀律區塊跟範本不同步」算成問題擋下(rtb 2026-10-01 更新 v1.2 時遇到) |
+ | 「這台機器的 lumos 用哪支 Python?提交為什麼說找不到 3.14?」 | `lumos python-path` | 印一支 Python 3.14 以上的絕對路徑(git 掛鉤就是用它挑直譯器);找不到印說明與安裝指令回 2。舊版 `python3` 叫它也行,會自己改用 3.14;`LUMOS_PYTHON` 有設就只認它 |
+ | 專案不用了 | `lumos deinit`(只拆專案層) / `lumos teardown`(連機器全域一起拆,圖譜保留) | 非互動要加 --yes |
+ | 把 sqlfluff / stylelint / dart analyze 輸出接進 lint 適配器 | `sqlfluff … --format json \| lumos sqlfluff-sarif`;`stylelint … --formatter json \| lumos stylelint-sarif`;`dart analyze --format=json … \| lumos dart-sarif`(讀不懂 rc2、不吐空結果) | 轉 SARIF |
+ | Kotlin 多模組專案把每個模組的 detekt 報告接進推送前的新增告警閘 | `.lumos/lint-project.json` 寫 `{"kt": ["./gradlew detekt reportMerge --continue; cp build/reports/detekt/merge.sarif {LINT_SARIF_DIR}/detekt.sarif"]}`(先在根建置檔註冊 detekt 官方的報告合併任務;寫法在工具鏈圖譜 Systems/linter精選目錄〈detekt 與 Android Lint 在多模組專案〉) | 推送前兩版各整棵取出跑一次、只擋新增。2026-12-19 在四模組實驗專案實跑:兩個模組的新增告警都報出來。用 `;` 不用 `&&`(有告警時 Gradle 回 1);取出來的樹沒有 `local.properties`,帶變體的 Android 任務要環境變數 `ANDROID_HOME`,沒有時判「沒檢查到」(rc 3);不帶變體的任務看不到風味資料夾;Kotlin 沒有涵蓋清單,命令沒看到的檔不會提示。Android Lint 多模組:App 模組設 `checkDependencies = true` 與 `sarifReport = true`,報告只有 App 那一份(含函式庫模組的告警,實跑過);把它接進整專案命令沒實跑 |
+ | 新專案是 Android 多模組,或舊專案想知道測試設定有沒有漏寫 | `lumos init`(新專案:骨架列出模組資料夾);`lumos doctor` 看 `[S23] Android 測試設定` 段 | 骨架的模組清單在不生效的鍵、要人搬;健檢那一段只提醒不擋(指令還留著佔位字、平台根底下沒有 `gradlew`、多個有單元測試的模組沒列進模組指令表、表有錯)。寫法見 reference〈多模組專案依模組選測試指令〉 |
+ | 把 C# 編譯器與分析器的告警接進推送前的新增告警閘 | `.lumos/lint-project.json` 寫 `{"cs": ["{LUMOS} dotnet-sarif --project <方案檔> --out-dir {LINT_SARIF_DIR}"]}`(轉接指令 `lumos dotnet-sarif`:整個方案建置一次,每個專案各交一份報告與涵蓋清單;失敗 rc2) | 推送前兩版各建置一次、只擋新增;接法細節見 csharp-idioms〈檢查閘接法〉 |
+diff --git a/skills/lumos-project-notes/reference.md b/skills/lumos-project-notes/reference.md
+index fd3906a47e0978435fa64055d46a5a573c0fdcb1..5a9ffa58ff5adbe21b78fb05b65a457963040f7e 100644
+--- a/skills/lumos-project-notes/reference.md
++++ b/skills/lumos-project-notes/reference.md
+@@ -111,21 +111,21 @@ lumos 提供圖譜感知能力（backlinks、links、orphans、contracts、合
+ 
+ **安裝 / 生命週期**（操作工具鏈本身,不碰圖譜資料;唯一源 = 公開 repo `EnzoHsieh-Android/Lumos`，預設 clone 到 `~/harness/lumos-toolchain`）：
+ 
+ | 操作 | 指令 | 說明 |
+ |---|---|---|
+ | 全域安裝 lumos（`~/.local/bin/lumos`） | `python3 scripts/lumos install [--force]` | 裝完任何專案子目錄直接 `lumos <cmd>`,免打 `python3 scripts/lumos`;指令是捷徑,指到 `~/.local/share/lumos/entry.py`,由它決定用編好的主程式還是跑原檔(怎麼看有沒有在用:`commands/07-安裝維運.md`);`--force` 覆寫別人的捷徑或檔 |
+ | 移除全域 lumos | `lumos uninstall` | 移除 `~/.local/bin/lumos`、入口檔與 `~/.cache/lumos/build/`（不動 vendored copy） |
+ | 從唯一源更新本專案 vendored 工具組 | `lumos update [--source <path>] [--no-pull] [--dry-run]`(`--dry-run`:用目前的工具來源先印會改哪些規範檔與工具檔,不拉、不改動;照它結尾印的指令套用同一份) | `git pull` Lumos 來源 → 重新 vendor（lumos CLI / hooks / CLAUDE.md 與 AGENTS.md 的紀律區塊——Claude Code 與 Codex 兩家同刷）→ 結尾 diff 自癒;**圖譜資料 scaffold-skip 永不動**。`--source` 指定來源（預設 `$LUMOS_HOME` 或 `~/harness/lumos-toolchain`）、`--no-pull` 用現有來源不拉取。**跑完記得 `git commit` 那份 vendored copy**（CI/hook 靠專案內這份） |
+ | 一鍵裝好一切（新機器 / 新 clone 的專案） | `python3 scripts/lumos bootstrap [--pull] [--lumos-url <url>] [--lumos-home <path>]` | 自動：clone Lumos（若缺）→ 裝 user-scope skills（Claude `~/.claude/skills` 與 Codex `~/.agents/skills` 都接）→ 全域 lumos + 兩家 hook 註冊 → repo git hooks。Codex 的 hook 要開一次互動 codex 按 Trust all 才會跑。裝完**重啟 Claude Code session**（L1/L3 hooks 要 session start 載入）。**`--pull`：既有 Lumos clone 也 `git pull` 拉最新**（不加則沿用現有 clone、拿不到 skills 更新——「已設定過的人想拿更新」用這個或直接去 Lumos clone `git pull`）。`--lumos-url`／`--lumos-home` 預設讀 `$LUMOS_URL`／`$LUMOS_HOME` |
+ 
+-> **子命令全覽（121 個頂層命令；`lumos --help` 為現行權威）**：讀取/導航（`context` `show` `contracts` `search` `query` `links` `backlinks` `map` `export` `decisions` `rejections` `stale` `recent` `stats` `handoff` `events`）+ 巡檢/治理（`doctor` `lint` `lint-watch` `self-audit` `sync-verified-by` `gov` `ledger`(分段帳 enable/cat/check) `spec-trace` `spec-origin`(計劃與測試裡哪些細節是人說的、哪些是 AI 補的) `signoff` `situation-rule`(情境題人裁寫回規格) `choice-points` `choice-kill` `choice-layer`(改動選擇點列出、批次跑壞法與存活判讀) `rel-cascade` `test-layers` `test-tools`(寫不出會紅的測試時,依棧別與情境列可以考慮的測試工具) `test-quality` scan·capabilities·capture·check(測試品質候選掃描與收證核對)）+ 寫入（`set` `summary-add` `summary-line` `updated-sync` `append` `remove` `new` `archive` `decision-add` `decision-supersede` `decision-reindex` `decision-amend` `question-add` `question-set` `arch-template` 照開關組出各棧(Android、C#)的目標架構節點與架構測試）+ 合約守衛（`guard` list/scaffold/bind/audit/residual-ask/residual/trace/kill/kill-add/kill-rm）+ 對抗審計 loop（`pitfalls` --diff tier / `spec-freeze` 設計審派工前把計劃凍成不掛分支的提交與快照 / `evidence-pack` 代碼審派工前把新增告警閘、pitfalls、秘密掃描三個來源的結果收成證據包卷證檔、印 LUMOS-EVIDENCE: 那一行 / `code-loop` pass/skip/check 收斂留痕 / `canary` record·second / `loop` status / `fold-check` `report-normalize` 折入漂移 / `prose-lint` spec 模糊措辭 advisory / `refcheck` 指涉核對 / `seat-check` 席報告對 dispatch 有講沒做對帳 / `severity-check` 席報告嚴重度↔帳面對帳(第四道收貨) / `decision-refs` backlog·candidates·add-ai·list·prune·promote(T3 自動養成六原語) / `link-candidates` code→節點補鏈候選）+ 完整性/影響（`anchor` verify/approve / `impact` 影響幅度+事故觸發 / `cochange` rules/check 共改漏改守衛 / `delguard` code 側刪除傳播守衛(staged 被刪符號→grep vault 指名過期原句) / `home` check 每支檔有家(提交前/推送前擋新違規:檔要有家、節點只寫自己家的檔、寫回落對篇) / `note-shape` 筆記形狀擋(新寫的程式行號引用、沒寫來源的現況描述) / `note-audit` prepare·record·check·skip 筆記內容審(推送前派判定者逐行判新筆記是不是程式碼推得出來) / `drift` check·scan·fix·ack·exam 存量漂移守衛(已經寫進去的句子因為別處狀態變了而過期;fix 用工具改掉一筆並記修復帳) / `testmap` build·affected 檔↔測試依賴）+ 社群 linter 橋（`sqlfluff-sarif` `stylelint-sarif` `dart-sarif` `dotnet-sarif` `xcodebuild-sarif` `xcodebuild-test`(測試指令用:照方法名對到 Xcode 測試的完整名稱再跑) `compose-metrics` `macrobench` `perf-assume` `android-e2e` judge·select·history(Android 真機端到端驗收:判讀與查證紀錄、按功能挑要跑的、列本機檢測總表) `lint-check` `lint-new` 這次改動帶進的新告警(代碼審記通過前也跑) `lint-waive` `rule-check` `rule-gap` `finding-rules` note·pending·stats·candidates·decide·check(值得做成檢查的問題記下來、收成規則候選,三條只報不擋的 Python 規則)）+ CI 回流觀測（`ci-wait` `ci-status`）+ 推送範圍（`ci-range` 線上流程核對取出的提交、算後盾要查的範圍；`push-range` 推送前掛鉤在新分支首推時取跟主線的分岔點；`evidence` 審查證據佔磁碟：slim 收起來、fetch 指名取回、clone 開瘦的審查複本、check 量大小上限；`push-summary` 推送前掛鉤在全套測試之前的 13 道閘跑完後印彙總(有擋下時列全部擋下原因與其他閘的結果並記帳,沒擋下只印一行)；`hook-api` 推送前掛鉤一開始對一次掛鉤介面版本(印一行 `LUMOS-HOOK-API: <整數>`),lumos 太舊或跑不起來就整次擋下；`room-guard` 推送前掛鉤的 Room 守衛,擋資料庫升版缺升級路徑、結構檔或升級測試,以及改到的 DAO 方法沒有真 Room 測試 / `secret-scan` 推送前掃秘密,專案開了 `secret_scan.gate` 時用 gitleaks 掃這次第一次上這個遠端的提交,命中或工具在卻證明不了掃完就擋、工具沒裝只講一句 / `contract-diff` 推送前比介面契約,專案開了 `contract_diff.gate` 時用 oasdiff 比 `specs` 列的 OpenAPI 3 文件在基準那一版與被推那一版之間有沒有破壞相容的改動,有破壞或閘開著卻沒比到就擋、工具沒裝只講一句 / `vuln-scan` 推送前與雲端查 C# 套件的已知漏洞,專案開了 `vuln_scan.gate` 時有就擋,放行要公告編號、理由與到期日 / `dotnet-checks` 跑 C# 守門測試並放五處故意寫錯的程式確認分析器還在抓,專案開了 `dotnet_checks.gate` 時有紅就擋 / `test-guard` 測試防竄改比對,列出這次改動把測試刪掉、標成跳過、斷言改弱、預期值改掉、新測試沒斷言、截圖基準圖有變的作弊候選,推送前由新增告警閘一起判）+ 安裝/生命週期（`install` `uninstall` `update` `bootstrap` `init` `deinit` `teardown` `python-path` 掛鉤用來挑 3.14 直譯器 / `commit-checks` 提交前掛鉤把檢查併成一次啟動,手動不用叫）。
++> **子命令全覽（121 個頂層命令；`lumos --help` 為現行權威）**：讀取/導航（`context` `show` `contracts` `search` `query` `links` `backlinks` `map` `export` `decisions` `rejections` `stale` `recent` `stats` `handoff` `events`）+ 巡檢/治理（`doctor` `lint` `lint-watch` `self-audit` `sync-verified-by` `gov` `ledger`(分段帳 enable/cat/check) `spec-trace` `spec-origin`(計劃與測試裡哪些細節是人說的、哪些是 AI 補的) `signoff` `situation-rule`(情境題人裁寫回規格) `choice-points` `choice-kill` `choice-layer`(改動選擇點列出、批次跑壞法與存活判讀) `rel-cascade` `test-layers` `test-tools`(寫不出會紅的測試時,依棧別與情境列可以考慮的測試工具) `test-quality` scan·capabilities·capture·check(測試品質候選掃描與收證核對)）+ 寫入（`set` `summary-add` `summary-line` `updated-sync` `append` `remove` `new` `archive` `decision-add` `decision-supersede` `decision-reindex` `decision-amend` `question-add` `question-set` `arch-template` 照開關組出各棧(Android、C#)的目標架構節點與架構測試）+ 合約守衛（`guard` list/scaffold/bind/audit/residual-ask/residual/trace/kill/kill-add/kill-rm）+ 對抗審計 loop（`pitfalls` --diff tier / `spec-freeze` 設計審派工前把計劃凍成不掛分支的提交與快照 / `evidence-pack` 代碼審派工前把新增告警閘、pitfalls、秘密掃描三個來源的結果收成證據包卷證檔、印 LUMOS-EVIDENCE: 那一行 / `code-loop` pass/skip/check 收斂留痕 / `canary` record·second / `loop` status / `fold-check` `report-normalize` 折入漂移 / `prose-lint` spec 模糊措辭 advisory / `refcheck` 指涉核對 / `seat-check` 席報告對 dispatch 有講沒做對帳 / `severity-check` 席報告嚴重度↔帳面對帳(第四道收貨) / `decision-refs` backlog·candidates·add-ai·list·prune·promote(T3 自動養成六原語) / `link-candidates` code→節點補鏈候選）+ 完整性/影響（`anchor` verify/approve / `impact` 影響幅度+事故觸發 / `cochange` rules/check 共改漏改守衛 / `delguard` code 側刪除傳播守衛(staged 被刪符號→grep vault 指名過期原句) / `home` check 每支檔有家(提交前/推送前擋新違規:檔要有家、節點只寫自己家的檔、寫回落對篇) / `note-shape` 筆記形狀擋(新寫的程式行號引用、沒寫來源的現況描述) / `note-audit` prepare·record·check·skip 筆記內容審(推送前派判定者逐行判新筆記是不是程式碼推得出來) / `drift` check·scan·fix·ack·exam 存量漂移守衛(已經寫進去的句子因為別處狀態變了而過期;fix 用工具改掉一筆並記修復帳) / `testmap` build·affected 檔↔測試依賴）+ 社群 linter 橋（`sqlfluff-sarif` `stylelint-sarif` `dart-sarif` `dotnet-sarif` `xcodebuild-sarif` `xcodebuild-test`(測試指令用:照方法名對到 Xcode 測試的完整名稱再跑) `compose-metrics` `macrobench` `perf-assume` `android-e2e` judge·select·history(Android 真機端到端驗收:判讀與查證紀錄、按功能挑要跑的、列本機檢測總表) `lint-check` `lint-new` 這次改動帶進的新告警(代碼審記通過前也跑) `lint-waive` `rule-check` `rule-gap` `finding-rules` note·pending·stats·candidates·decide·check(值得做成檢查的問題記下來、收成規則候選,三條只報不擋的 Python 規則)）+ CI 回流觀測（`ci-wait` `ci-status`）+ 推送範圍（`ci-range` 線上流程核對取出的提交、算後盾要查的範圍；`push-range` 推送前掛鉤在新分支首推時取跟主線的分岔點；`evidence` 審查證據佔磁碟：slim 收起來、fetch 指名取回、clone 開瘦的審查複本、check 量大小上限；`push-summary` 推送前掛鉤在全套測試之前的 15 道閘跑完後印彙總(有擋下時列全部擋下原因與其他閘的結果並記帳,沒擋下只印一行)；`hook-api` 推送前掛鉤一開始對一次掛鉤介面版本(印一行 `LUMOS-HOOK-API: <整數>`),lumos 太舊或跑不起來就整次擋下；`room-guard` 推送前掛鉤的 Room 守衛,擋資料庫升版缺升級路徑、結構檔或升級測試,以及改到的 DAO 方法沒有真 Room 測試 / `secret-scan` 推送前掃秘密,專案開了 `secret_scan.gate` 時用 gitleaks 掃這次第一次上這個遠端的提交,命中或工具在卻證明不了掃完就擋、工具沒裝只講一句 / `contract-diff` 推送前比介面契約,專案開了 `contract_diff.gate` 時用 oasdiff 比 `specs` 列的 OpenAPI 3 文件在基準那一版與被推那一版之間有沒有破壞相容的改動,有破壞或閘開著卻沒比到就擋、工具沒裝只講一句 / `vuln-scan` 推送前與雲端查 C# 套件的已知漏洞,專案開了 `vuln_scan.gate` 時有就擋,放行要公告編號、理由與到期日 / `dotnet-checks` 跑 C# 守門測試並放五處故意寫錯的程式確認分析器還在抓,專案開了 `dotnet_checks.gate` 時有紅就擋 / `test-guard` 測試防竄改比對,列出這次改動把測試刪掉、標成跳過、斷言改弱、預期值改掉、新測試沒斷言、截圖基準圖有變的作弊候選,推送前由新增告警閘一起判）+ 安裝/生命週期（`install` `uninstall` `update` `bootstrap` `init` `deinit` `teardown` `python-path` 掛鉤用來挑 3.14 直譯器 / `commit-checks` 提交前掛鉤把檢查併成一次啟動,手動不用叫）。
+ >
+ > ⚠ **這裡刻意不寫各分類的小計數字**——只有「總數」有機械守衛（`t_docs_enumeration_drift` 取 `--help` 的 choices 當真值），分類小計沒有，寫了就是新的漂移面。2026-07-29 實錘：舊寫法的小計「12+10+7+1+6+3+4+6=49」連同三份文件的「51」同時錯，因為當時的守衛用原始碼 regex 當尺、漏掉迴圈註冊的 `links`/`backlinks`——**尺自己在漂**。通則：不寫你沒守的數字。
+ 
+ ### Obsidian CLI：僅限 GUI 檢視場景（指令已刪,見文末〈Obsidian〉節）
+ 
+ ### ⛔ 禁用工具：notesmd-cli 的 `frontmatter` 指令
+ 
+ 第三方 `notesmd-cli`（原 Yakitrak/obsidian-cli，Go 單檔）**只准用 `move`**（rename 連結改寫含 frontmatter 字串,2026-06-13 驗收通過;即上方 `graph-rename.sh` 封的那層）。**`frontmatter --edit` 嚴禁對真實 vault 使用**：實測會把整篇 frontmatter 鍵序重排成字母序、縮排 2→4、**日期加引號（property 型別 date→text 靜默損傷）**——一碰整篇 diff 不可審,且 pre-commit 污染指紋會擋。frontmatter 寫入合法路徑只有：lumos T1（純量/list/decisions）、obsidian `processFrontMatter` eval（白名單外）。驗收證據：MyApp vault 的 `2026-06-13_Yakitrak三題驗收`。
+ 
+ 

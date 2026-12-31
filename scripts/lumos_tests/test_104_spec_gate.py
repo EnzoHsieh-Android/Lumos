@@ -1189,9 +1189,9 @@ def t_gov_stats_choice_dedup():
         shutil.rmtree(root, ignore_errors=True)
     m = _load_lumos_inproc()
     wv = {"abc": {"origin": "ai"}, "kt-situation:0123456789abcdef": {"origin": "ai"}, "choice:app/A.kt:0123456789abcdef": {"origin": "ai"}}
-    lint, sit, choice, *rest = m._lint_waivers_split(wv)      # 後四份是秘密掃描(secret:)、介面契約(contract:)、查不了的檔(choice-file:)、資料庫升級(efmig:),這裡都沒有
+    lint, sit, choice, *rest = m._lint_waivers_split(wv)      # 後六份是秘密掃描(secret:)、介面契約(contract:)、查不了的檔(choice-file:)、資料庫升級(efmig:)、套件漏洞(vuln:)、C# 起點檢查(api:、probe:),這裡都沒有
     check("G11 放行檔三分:新增告警、情境段、選擇點各一", (list(lint), list(sit), list(choice)) == (["abc"], ["kt-situation:0123456789abcdef"],
-                                                                                            ["choice:app/A.kt:0123456789abcdef"]) and rest == [{}, {}, {}, {}], str((lint, sit, choice, rest)))
+                                                                                            ["choice:app/A.kt:0123456789abcdef"]) and rest == [{}, {}, {}, {}, {}, {}], str((lint, sit, choice, rest)))
     tmp = Path(tempfile.mkdtemp(prefix="gctl-ckwv-"))
     try:
         (tmp / ".lumos").mkdir()

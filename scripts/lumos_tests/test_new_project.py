@@ -152,7 +152,7 @@ def t_newproj_writes_all_for_stack():
         sha = b.git("rev-parse", "HEAD")
         r = b.lumos("spec-gate", "--push-check", f"{_NPJ_TREE}..{sha}")
         check("S1 自己產的計劃不會擋住第一次推送", r.returncode == 0, r.stdout[-900:] + r.stderr[-300:])
-    _npj(go)
+    _npj(go, tools=("ast-grep",))      # 起始檔帶了 C# 程式,推送前的條款檢查要它(README 寫明要先裝)
 
     def one(b):
         b.init("--name", "p", "--stack", "kotlin")
@@ -196,6 +196,7 @@ def t_newproj_never_overwrites():
 
     def other_tests(b):
         """原本的測試平台不能被蓋掉:多平台那一鍵一補上去,原本的單平台寫法就沒人讀了。"""
+        b.write("tools/gen.py", "x = 1\n")      # 已經有程式的專案:不寫起始檔,兩道 C# 檢查也不會多出來
         for old in ({"test_profile": "python-script", "test": {"run_cmd": "python3 t.py -k {method}"}}, {"test_profile": "", "test": {"run_cmd": "make t"}},
                     {"platforms": {"py": {"profile": "python-script", "root": ".", "run_cmd": "python3 t.py -k {method}"}}}, {"test_profile": "python-script"}):
             for stack in ("csharp", "csharp,kotlin"):
@@ -489,18 +490,17 @@ def t_newproj_push_summary_is_read():
           "note-shape": {"gate": "note-shape", "kind": "passed", "undecided": 0, "checked": 1}, "doctor": {"gate": "doctor-run", "kind": "ran", "issues": 0, "checked": 3},
           "code-loop": {"gate": "code-loop-check", "kind": "passed", "undecided": 0, "checked": 1}, "drift": {"gate": "drift-check", "kind": "passed", "undecided": 0, "code_files": 1, "state": "done"},
           "reread": {"gate": "note-reread", "kind": "covered", "undecided": 0}, "secret-scan": {"gate": "secret-scan", "kind": "passed", "undecided": 0, "content_commits": 1},
-          "contract-diff": {"gate": "contract-diff", "kind": "passed", "undecided": 0, "compared": 1}, "room-guard": {"gate": "room-guard", "kind": "passed", "undecided": 0, "databases": 1},
-          "ef-guard": {"gate": "ef-guard", "kind": "passed", "undecided": 0, "contexts": 1}}      # room-guard 總表不看,下面拿掉
+          "contract-diff": {"gate": "contract-diff", "kind": "passed", "undecided": 0, "compared": 1}, "ef-guard": {"gate": "ef-guard", "kind": "passed", "undecided": 0, "contexts": 1},
+          "vuln-scan": {"gate": "vuln-scan", "kind": "passed", "undecided": 0, "checked": 1}, "dotnet-checks": {"gate": "dotnet-checks", "kind": "passed", "undecided": 0, "checked": 1},
+          "room-guard": {"gate": "room-guard", "kind": "passed", "undecided": 0, "databases": 1}}      # 這一道總表不看,下面拿掉
     check("S4 ★前置★ 每一道有閘名的檢查這裡都有樣本", hooks == sorted(ok), f"{hooks}")
     fine = [f"passed\t{g}\tr\t離開碼 0" for g in (*ok, "anchor", "anchor-baseline", "evidence-size")]      # 後三道總表不看,彙總照帶
     del ok["room-guard"]
 
     def go(b):
         b.init("--name", "p", "--stack", "csharp")
-        b.fake_tool("gitleaks")
-        b.fake_tool("oasdiff")
-        b.fake_tool("ast-grep")
-        b.fake_tool("dotnet")
+        for tool in ("gitleaks", "oasdiff", "ast-grep", "dotnet"):
+            b.fake_tool(tool)
         cfg = json.loads((b.p / ".lumos/config.json").read_text(encoding="utf-8"))
         b.write(".lumos/config.json", json.dumps({**cfg, "contract_diff": {"gate": "block", "specs": ["openapi.json"]}}))
         b.write("a.cs", "@Database class A {}\n")
@@ -543,7 +543,7 @@ def t_newproj_push_summary_is_read():
                     return e | {"book": f.name}
             return None
         e = push(fine, events=ok.values())
-        check("S4 沒擋下的推送也記一筆彙總,帶每道的結果,而且記在本機帳", e and e["kind"] == "passed" and set(e["states"].values()) == {"passed"} and len(e["states"]) == 14
+        check("S4 沒擋下的推送也記一筆彙總,帶每道的結果,而且記在本機帳", e and e["kind"] == "passed" and set(e["states"].values()) == {"passed"} and len(e["states"]) == 16
               and e["book"] == ".governance-local.jsonl", str(e))
         t = states()
         check("S4 ★前置★ 每道檢查都查完、彙總也說沒擋 → 全部說放行", all(t[row_of[g]] == "ran" for g in ok), str({g: t[row_of[g]] for g in ok}))
@@ -1211,7 +1211,8 @@ def t_newproj_passed_says_undecided():
     _npj(lint)
 
     def shape(b):
-        b.init("--name", "p", "--stack", "csharp")
+        b.write("tools/gen.py", "x = 1\n")      # 已經有程式的專案:不寫起始檔,才真的一支 C# 測試都沒有
+        b.init("--name", "p", "--new", "--stack", "csharp")
         base = b.commit()
         note = "---\ntype: system\nstatus: doing\nsummary: |-\n  WHY:選甲 [出處:測試] [因:測試]%s\n---\n# 甲\n"
         b.write("docs/p-knowledge/Systems/甲.md", note % "")
@@ -1524,7 +1525,7 @@ def t_newproj_gates_leave_own_record():
         want = json.loads((b.p / ".lumos/lint.json").read_text(encoding="utf-8"))["cs"]
         check("S4 新增告警查完 → 記下真的跑過哪幾條命令", r.returncode == 0 and len(got) == 1 and got[0].get("ran") == want and got[0]["head_sha"] == sha, f"{got} {(r.stdout + r.stderr)[-600:]}")
         r, got = run("nodehome-check", f"{_NPJ_TREE}..{base}")
-        check("S4 ★造假★ 首推只有設定、筆記與工具檔 → 不留「看過東西」的紀錄", r.returncode == 0 and not got, f"rc={r.returncode} {got}")
+        check("S4 首推帶起始檔 → 寫明看了那兩支程式", r.returncode == 0 and [e["checked"] for e in got] == [2], f"rc={r.returncode} {got}")
         b.git("reset", "-q", "--hard", sha)
         r, got = run("note-shape", f"{base}..{sha}", LUMOS_SKIP_NOTE_SHAPE="1")
         check("S4 用環境變數略過 → 不留", r.returncode == 0 and not got, str(got))
@@ -1551,6 +1552,16 @@ def t_newproj_gates_leave_own_record():
             os.environ.pop("LUMOS_PUSH_ATTEMPT") if old[1] is None else os.environ.update(LUMOS_PUSH_ATTEMPT=old[1])
     m = _load_lumos()
     _npj(writes)
+
+    def config_only(b):
+        """只選 Kotlin 沒有起始檔:第一次推送裡一支程式都沒有。"""
+        b.init("--name", "p", "--stack", "kotlin")
+        sha = b.commit()
+        r = b.lumos("home", "check", "--repo", ".", "--diff", f"{_NPJ_TREE}..{sha}", env={"LUMOS_PUSH_ATTEMPT": "A9"})
+        log = b.p / "docs/.governance-local.jsonl"
+        got = [e for e in map(json.loads, log.read_text(encoding="utf-8").splitlines() if log.exists() else []) if e["gate"] == "nodehome-check" and (e.get("checked") or 0) > 0]
+        check("S4 ★造假★ 首推只有設定、筆記與工具檔 → 不留「看過東西」的紀錄", r.returncode == 0 and not got, f"rc={r.returncode} {got}")
+    _npj(config_only)
 
 
 def t_newproj_missing_tool_is_said():
@@ -1741,6 +1752,7 @@ def t_newproj_ci_first_push_catches():
     """[新專案 S10] 雲端檔在主線第一次推送時真的檢查:乾淨的每一步都過;唯一的提交裡有假金鑰、沒來源的現況句 → 那兩步各自失敗。
     判準來源:計劃預期值表 S10 列。應抓到的錯:跟遠端主線比(永遠沒差異)、起點裁到掛鉤那個提交。"""
     def good(b):
+        b.fake_tool("dotnet")      # 起始檔帶了方案檔,建置那一步會真的叫 dotnet;真的建置由 t_starter_first_push_green 看
         b.init("--name", "p", "--stack", "csharp")
         got = _npj_ci(b, _npj_pushed(b), ("圖譜健檢", "秘密掃描", "筆記形狀", "代碼審判定", "C# 建置與測試"))
         check("S10 乾淨的新專案每一步都過", all(rc == 0 for rc, _o in got.values()), str({k: v for k, v in got.items() if v[0]}))
@@ -2010,7 +2022,7 @@ def t_newproj_risk_paths_waits_for_human():
         check("S11 答完把清單清空:說沒開,不說放行", b.table()["敏感路徑"][0] == "inactive" and "空的" in b.table()["敏感路徑"][1], str(b.table()["敏感路徑"]))
         out = b.init("--stack", "csharp", "--new")
         check("S1 清單本來就在:不說這次新增了它", "新增了敏感路徑清單" not in out, out[:900])
-    _npj(go)
+    _npj(go, tools=("ast-grep",))      # 起始檔帶了 C# 程式,推送前的條款檢查要它(README 寫明要先裝)
 
 
 def t_newproj_first_plan_is_not_a_spec():

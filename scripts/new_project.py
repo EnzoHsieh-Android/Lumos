@@ -15,7 +15,10 @@ from pathlib import Path
 STACKS = {"csharp": "C#", "kotlin": "Kotlin"}
 TEMPLATES = Path(__file__).resolve().parent.parent / "configs" / "new-project"
 PLAN_NAME = "第一個功能_計劃"
+MARK = "範本產生,還沒有人看過"
 PLAN_NEXT = f"""
+> 「{MARK}」
+>
 > **這份現在是「待辦」,還不算規格。** 開始做第一個功能前,照順序做:
 >
 > 1. 先在〈驗收條款〉寫至少一條。一條都沒寫就改成進行中,推送前的檢查會把它當成有規格而少擋一道,等於沒人把關。
@@ -55,6 +58,14 @@ _RUN_CMD = {"csharp": "dotnet test --filter FullyQualifiedName~{method} --blame-
 _PROFILE = {"csharp": "csharp-xunit", "kotlin": "kotlin-junit"}
 _EXT = {"csharp": (".cs",), "kotlin": (".kt",)}
 _LINT_KEY = {"csharp": "cs", "kotlin": "kt"}
+
+# 空的 C# 專案的起始檔:(寫到哪, 範本)。缺一支就編不過,所以要嘛全寫、要嘛一支都不寫;只有 .gitignore 可以是專案自己的
+STARTER = (("App.slnx", "App.slnx"), ("src/App/App.csproj", "src/App/App.csproj"), ("src/App/Program.cs", "src/App/Program.cs"),
+           ("tests/App.Tests/App.Tests.csproj", "tests/App.Tests/App.Tests.csproj"), ("tests/App.Tests/ApiGuardTests.cs", "tests/App.Tests/ApiGuardTests.cs"),
+           (".gitignore", "gitignore"))
+STARTER_HOME = ("App 入口", "src/App/Program.cs", "負責啟動、登入方式與「沒特別寫就要登入」;不負責各功能的端點")
+_NET_FILES = (".sln", ".slnx", ".csproj", ".fsproj", ".vbproj")
+_CENTRAL = "Directory.Packages.props"
 
 
 # ── 寫檔:只有兩種動作(整支新檔、併進 JSON),都不蓋既有的值 ──────────────────────────
@@ -118,9 +129,81 @@ def _tpl(*parts):
     return TEMPLATES.joinpath(*parts).read_text(encoding="utf-8")
 
 
+def _no_starter(cx):
+    """為什麼不寫 C# 起始檔 → 一句;可以寫回空字串。要在寫第一支檔之前判:設定、雲端檔與起始檔都照這個答案走。"""
+    if "csharp" not in cx.stacks:
+        return "沒選 C#"
+    if any(cx.exts.values()):
+        return "專案已經有程式檔"
+    for d in ("src/App", "tests/App.Tests"):
+        if os.path.lexists(cx.root / d):
+            return f"{d} 已經在了"
+    if os.path.lexists(cx.root / _CENTRAL):
+        return f"專案根有集中管理套件版本的 {_CENTRAL},測試專案自己寫版本會還原失敗"
+    for _at, dirs, files in os.walk(cx.root):
+        dirs[:] = [d for d in dirs if d not in (".git", "node_modules", "bin", "obj")]
+        hit = next((f for f in files if f.lower().endswith(_NET_FILES)), None)
+        if hit:
+            return f"專案已經有方案檔或專案檔({hit})"
+    gaps = _own_gaps(cx)
+    if gaps:      # 寫了也推不上去:必中的壞程式會少中,雲端當紅
+        return f"專案根自己的設定檔少了 C# 分析器的:{gaps};照 {TEMPLATES / 'csharp'} 裡的範本併進去(.editorconfig 的範本叫 {_ANALYZER_FILES['.editorconfig']}),再跑一次 lumos init --new --stack csharp"
+    return next((bad for bad in (parent_problem(cx.root, cx.root / rel) for rel, _tpl_name in STARTER) if bad), "")
+
+
+_ANALYZER_FILES = {"Directory.Build.props": "Directory.Build.props", "BannedSymbols.txt": "BannedSymbols.txt", ".editorconfig": "analyzers.editorconfig"}
+
+
+def _own_gaps(cx):
+    """專案自己先有的分析器設定檔(不會被蓋掉)少了什麼 → 一句;缺的檔會照範本寫,所以拿範本補上再比。"""
+    def read(rel):
+        return _tpl("csharp", _ANALYZER_FILES[rel]) if rel in _ANALYZER_FILES and not os.path.lexists(cx.root / rel) else cx.read(rel)
+    lack = _banned_lack(read("BannedSymbols.txt"))
+    return "、".join(x for x in (analyzer_gaps(cx, read), f"BannedSymbols.txt 的 {len(lack)} 行" if lack else "") if x)
+
+
+def _banned_lack(text):
+    """禁用清單的文字少了範本的哪幾行。"""
+    have = {ln.split(";")[0].strip() for ln in text.splitlines()}
+    return [ln for ln in _tpl("csharp", "BannedSymbols.txt").splitlines() if ln.strip() and ln.split(";")[0] not in have]
+
+
+_DN_STEPS = (("vuln_scan", "套件漏洞", "vuln-scan"), ("dotnet_checks", "守門測試與必中的壞程式", "dotnet-checks"))      # (設定段, 雲端那一步的名字, 指令)
+
+
+def _dn_on(cx):
+    """設定裡已經開著的(block 或 warn)那幾道 C# 檢查的名字。"""
+    return [name for key, name, _cmd in _DN_STEPS if cx.gate_mode(key) in ("block", "warn")]
+
+
+def _ignores(text, name):
+    """.gitignore 有沒有一行在忽略每一層的這個資料夾(bin、obj;標準範本寫成 [Bb]in/)。註解與反向的不算;
+    /bin/、bin/*、*/bin/ 這種中間或開頭有斜線的從專案根算起,蓋不到 src/App/bin,也不算。"""
+    base = rf"(?:{name}|\[{name[0].upper()}{name[0]}\]{name[1:]})"
+    pat = rf"(?:/?(?:\*\*/)+)?{base}/?|/?(?:\*\*/)+{base}/\*\*?"
+    return any(re.fullmatch(pat, ln.strip()) for ln in text.splitlines())
+
+
+def _write_starter(cx, say):
+    why = cx.no_starter
+    if why:
+        on = _dn_on(cx)
+        now = f"設定裡已經開著的照舊({'、'.join(on)})" if on else "套件漏洞與守門測試兩道檢查也沒開"
+        say(f"  · C# 起始檔一支都沒寫,{now}:{why}。要自己接的話,起始檔在 {TEMPLATES / 'csharp' / 'starter'},設定照手冊〈代碼審與推送〉的 vuln_scan 與 dotnet_checks")
+        return
+    for rel, name in STARTER:
+        _put(cx.core, cx.root, rel, _tpl("csharp", "starter", *name.split("/")), say)
+    lack = [f"{x}/" for x in ("bin", "obj") if not _ignores(cx.read(".gitignore"), x)]
+    if lack:
+        say(f"  ⚠ .gitignore 裡沒有 {'、'.join(lack)},建置產物會被提交進去;自己加這幾行")
+    if not any(v >= 10 for v in cx.core.dotnet_majors(cx.root)):
+        say("  ⚠ 這台找不到 .NET 10 以上的 SDK,起始檔寫好了但現在建置不了;到 https://dotnet.microsoft.com/download 裝")
+
+
 def _write_config(cx, say):
     """專案設定。測試指令已經設給別的技術棧(或已經是多平台寫法)就只補推送前的閘:多平台那一鍵一補上去就蓋過原本的單平台寫法。"""
-    keep, test, now = {"secret_scan": {"gate": "block"}}, cx.config.get("test"), cx.config.get("test_profile") or ""
+    keep = {"secret_scan": {"gate": "block"}, **({} if cx.no_starter else {"vuln_scan": {"gate": "block"}, "dotnet_checks": {"gate": "block"}})}
+    test, now = cx.config.get("test"), cx.config.get("test_profile") or ""
     if "csharp" in cx.stacks:
         keep["ef_guard"] = {"gate": "block"}      # 還沒用 EF Core 的專案它不叫 dotnet、直接放行
     same = len(cx.stacks) == 1 and now == _PROFILE[cx.stacks[0]]
@@ -156,12 +239,22 @@ def _write_lint(cx, say):
 
 
 def _write_analyzers(cx, say):
-    _put(cx.core, cx.root, "Directory.Build.props", _tpl("csharp", "Directory.Build.props"), say)
+    if os.path.lexists(cx.root / _CENTRAL):      # 範本把版本寫在引用上,集中管理版本時還原會直接失敗
+        say(f"  ⚠ Directory.Build.props 沒寫:專案根有集中管理套件版本的 {_CENTRAL},照寫會還原失敗;照技能 csharp-idioms 分析器配方(analyzer-recipe.md)講集中管理版本的那一段自己接")
+    else:
+        _put(cx.core, cx.root, "Directory.Build.props", _tpl("csharp", "Directory.Build.props"), say)
+    lack = _banned_lack(cx.read("BannedSymbols.txt"))
+    if cx.read("BannedSymbols.txt") and lack:
+        say(f"  ⚠ BannedSymbols.txt 是專案自己的,少了範本裡的 {len(lack)} 行,這幾種寫法不會被禁;自己貼進去:")
+        for ln in lack:
+            say("      " + ln)
     _put(cx.core, cx.root, "BannedSymbols.txt", _tpl("csharp", "BannedSymbols.txt"), say)
     _put(cx.core, cx.root, ".editorconfig", "root = true\n\n" + _tpl("csharp", "analyzers.editorconfig"), say)
     _put_json(cx.core, cx.root, LINT_PROJECT, {"cs": ["{LUMOS} dotnet-sarif --project . --out-dir {LINT_SARIF_DIR}"]}, say)
     gaps = analyzer_gaps(cx)
-    if gaps:
+    if gaps and gaps in cx.no_starter:      # 起始檔就是因為這個沒寫:怎麼補由那一行講,這裡不能說不用理
+        say(f"  ⚠ 專案根的設定檔裡沒看到 C# 分析器的:{gaps}")
+    elif gaps:
         say(f"  ⚠ 專案根的設定檔裡沒看到 C# 分析器的:{gaps}。寫在別的專案檔裡就不用理;沒有的話照 {TEMPLATES / 'csharp'} 裡的同名檔自己併進去,不然這些壞寫法不會被抓")
 
 
@@ -171,16 +264,17 @@ def _active_rules(text):
             if m[2].lower() in ("warning", "error")}
 
 
-def analyzer_gaps(cx):
+def analyzer_gaps(cx, read=None):
     """專案根那幾支設定檔少了什麼 → 一句;都在回空字串。照範本比:套件、禁用清單有沒有掛上、規則有沒有開。
     只看專案根的檔,不去列專案檔:列檔會讓 git 執行那個資料夾自己設定的指令。所以少了只能說這裡沒看到。"""
-    texts = [re.sub(r"<!--.*?-->", "", cx.read("Directory.Build.props"), flags=re.DOTALL)]
+    read = read or cx.read
+    texts = [re.sub(r"<!--.*?-->", "", read("Directory.Build.props"), flags=re.DOTALL)]
     pkg = r'<(?:Global)?Package(?:Reference|Version)\s[^>]*?Include="([^"]+)"'
     have = {x.lower() for t in texts for x in re.findall(pkg.replace("|Version", ""), t)}
     miss = [x for x in re.findall(pkg, _tpl("csharp", "Directory.Build.props")) if x.lower() not in have]
-    if not cx.read("BannedSymbols.txt").strip() or not any("BannedSymbols.txt" in t for t in texts):
+    if not read("BannedSymbols.txt").strip() or not any("BannedSymbols.txt" in t for t in texts):
         miss.append("BannedSymbols.txt 的內容或引用")
-    rules = sorted(_active_rules(_tpl("csharp", "analyzers.editorconfig")) - _active_rules(cx.read(".editorconfig") + "\n" + cx.read(".globalconfig")))
+    rules = sorted(_active_rules(_tpl("csharp", "analyzers.editorconfig")) - _active_rules(read(".editorconfig") + "\n" + read(".globalconfig")))
     if rules:
         miss.append(f".editorconfig 的 {len(rules)} 條規則({'、'.join(r.upper() for r in rules[:3])}{'…' if len(rules) > 3 else ''})")
     return "、".join(miss)
@@ -192,7 +286,8 @@ def _write_risk_paths(cx, say):
 
 
 def ci_text(stacks):
-    return "".join(_tpl("ci", f"{part}.yml") for part in ("head", *stacks, "tail"))
+    """選了 C# 就一定有套件漏洞與守門測試那兩步:檢查沒開時它們自己講沒開、不會紅,之後開起來雲端不用再改就接得上。"""
+    return "".join(_tpl("ci", f"{part}.yml") for part in ("head", *stacks, *(("csharp-starter",) if "csharp" in stacks else ()), "tail"))
 
 
 _CI_BUILD = {"csharp": "dotnet test", "kotlin": "gradlew test"}      # 有沒有建置那一步的字樣
@@ -203,6 +298,18 @@ def _write_ci(cx, say):
     had = cx.read(CI_FILE)
     miss = [STACKS[st] for st in cx.stacks if p.is_file() and _CI_BUILD[st] not in had]
     _put(cx.core, cx.root, CI_FILE, ci_text(cx.stacks), say)
+    # 開著的(這次要開的也算)少了哪一步:本機沒查到會放行,雲端再少一步就兩邊都沒檢查。認指令不認名字,跟總表同一種看法
+    texts = [t for _rel, _name, t in cx.core.ci_texts(cx.root)]
+    fresh = (None, "") if not cx.no_starter else ()      # 寫了起始檔:沒寫的這次會設成擋;明寫關掉的不動
+    opened = [name for key, name, _cmd in _DN_STEPS if cx.gate_mode(key) in ("block", "warn", *fresh)] if "csharp" in cx.stacks else []
+    lack = [name for _key, name, cmd in _DN_STEPS if name in opened and not any(f"scripts/lumos {cmd}" in t for t in texts)]
+    if lack:
+        steps = re.split(r"(?m)^(?=      - name: )", _tpl("ci", "csharp-starter.yml"))
+        say(f"  ⚠ 雲端檢查檔裡沒有「{'」「'.join(lack)}」,雲端不會查;把這一段貼進步驟裡。$FROM 是這次推送前的那一版,由 configs/new-project/ci/head.yml 的「決定從哪一版比起」那一步設定,沒有的話那一步也要一起貼:\n"
+            + "".join(s for s in steps if any(f"name: {name}\n" in s for name in lack)).rstrip())
+    tool = cx.read("scripts/lumos")
+    if tool and "dotnet-checks" not in tool and any(f"scripts/lumos {cmd}" in t for _key, _name, cmd in _DN_STEPS for t in texts):      # 舊的不認得指令,那兩步會紅
+        say("  ⚠ 專案裡的 scripts/lumos 是舊版,不認得雲端檔裡套件漏洞與守門測試的指令,推上去會紅;跑 lumos init --force 更新")
     if miss:
         say(f"  ⚠ {CI_FILE} 裡沒有 {'、'.join(miss)} 的建置與測試,雲端不會跑它;照 configs/new-project/ci/ 的範本自己加那一步")
 
@@ -221,6 +328,7 @@ class Context:
         self.stacks = tuple(stacks) if stacks else self._guess_stacks()
         self.layers = layers or {}
         self._events, self._head = None, None
+        self.no_starter = "總表不寫檔"      # 寫檔前由 write_files 換成 _no_starter 的答案
 
     def read(self, rel):
         """專案裡一支檔的文字;沒有或讀不到回空字串。"""
@@ -506,7 +614,8 @@ def _ci_state(cx):
     if not files:
         return "inactive", ""
     names = "、".join(rel.rsplit("/", 1)[-1] for rel, _n, _t in files)
-    want = {**_CI_STEPS, **{f"{STACKS[st]} 建置與測試": _CI_BUILD[st] for st in cx.stacks}}
+    want = {**_CI_STEPS, **{f"{STACKS[st]} 建置與測試": _CI_BUILD[st] for st in cx.stacks},
+            **{name: f"scripts/lumos {cmd}" for key, name, cmd in _DN_STEPS if cx.gate_mode(key) in ("block", "warn")}}
     miss = [k for k, mark in want.items() if not any(mark in t for _r, _n, t in files)]
     if miss:
         return "inactive", f"有 {names},但裡面沒有:{'、'.join(miss)}"
@@ -604,9 +713,17 @@ ITEMS = (
     _i("C# 規則包", "空的例外處理這類看一支檔就知道的寫法", "要看型別或整個專案才知道的", "手冊:csharp-idioms 的〈檢查閘接法〉",
        _lint_state("csharp", {"ast-grep": "brew install ast-grep"}, "lint", ("/ast-grep/csharp/",)),
        ("file:lint.json", "file:lint-waivers.json", "key:lint_new", "known:lint-new", "known:stop-lint"), ("csharp",), _write_lint),
-    _i("C# 分析器", "本地時鐘、浮點轉金額、同步等非同步、async void、沒帶文化的轉字串",
-       "欄位直接宣告成浮點、端點忘了收取消權杖;第一次建置會連網下載分析器套件", "手冊:csharp-idioms 的〈檢查閘接法〉",
+    _i("C# 分析器", "本地時鐘、浮點轉金額、同步等非同步、async void、沒帶文化的轉字串、資料存取框架直接吃 SQL 字串的方法",
+       "欄位直接宣告成浮點、端點忘了收取消權杖、用資料庫連線底層或 Dapper 這類輕量查詢套件拼 SQL 字串、寫死的密鑰、關掉憑證檢查、導到外來網址;第一次建置會連網下載分析器套件", "手冊:csharp-idioms 的〈檢查閘接法〉",
        _lint_state("csharp", {"dotnet-sarif": "裝 .NET SDK"}, "project", ("dotnet-sarif",), analyzer_gaps), ("file:lint-project.json",), ("csharp",), _write_analyzers),
+    _i("C# 套件漏洞", "有已知漏洞的套件,含別的套件間接帶進來的;舊套件新出的公告", "沒公告的漏洞;C# 以外的套件;舊式套件清單(packages.config);沒人推送時新出的公告",
+       f'在 {CONFIG} 寫 "vuln_scan": {{"gate": "block"}}', _tool_gate("vuln_scan", "vuln-scan", "dotnet", "裝 .NET SDK", ("checked", "red")),
+       ("gate:vuln-scan", "key:vuln_scan", "known:vuln-scan"), ("csharp",)),
+    _i("C# 守門測試與必中的壞程式", "端點沒標誰能叫、把資料表整列送出去或直接收進來、金額用浮點;分析器或規則沒掛上",
+       "沒宣告回傳型別的端點(Results.Ok(x)、IActionResult)送出什麼;能不能看到別人的資料、重送會不會做兩次;寫在專案檔裡的消音、只對幾支檔生效的規則",
+       f'放一份守門測試(範本在 configs/new-project/csharp/starter),再在 {CONFIG} 寫 "dotnet_checks": {{"gate": "block"}}',
+       _tool_gate("dotnet_checks", "dotnet-checks", "dotnet", "裝 .NET SDK", ("checked", "red")),
+       ("gate:dotnet-checks", "key:dotnet_checks", "known:dotnet-checks"), ("csharp",), _write_starter),
     _i("Kotlin 規則包與 detekt", "全域協程、卡住執行緒的等待、空的例外處理、對外公開可改的狀態",
        "本地時鐘、浮點算金額、權杖寫進記錄、強制解空值、收集狀態沒跟生命週期(2026-12-25 的 9 個壞寫法只抓到 4 個,這 5 個都漏)",
        "跑 lumos doctor,照印出來的範本貼", _lint_state("kotlin", {"ast-grep": "brew install ast-grep", "detekt": "brew install detekt"}, "lint",
@@ -712,14 +829,16 @@ def table(rs, stacks):
 
 
 def write_files(core, root, stacks, say=print):
-    """照登記表寫檔(圖譜裡的第一份計劃不在這裡,要等圖譜建好)。"""
+    """照登記表寫檔(圖譜裡的第一份計劃與起始檔的家筆記不在這裡,要等圖譜建好)→ 這次有沒有寫 C# 起始檔。"""
     cx = Context(core, root, stacks)
+    cx.no_starter = _no_starter(cx)
     done = set()
     for it in ITEMS:
         w = it["write"]
         if w and w not in done and (not it["stacks"] or set(it["stacks"]) & set(stacks)):
             done.add(w)
             w(cx, say)
+    return not cx.no_starter
 
 
 def fill_plan(text, stacks):
