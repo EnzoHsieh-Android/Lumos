@@ -6,12 +6,12 @@
 
 | 你心裡想的是… | 先敲這個 | grep 補不到的是什麼 |
 |---|---|---|
-| 「這個模組/欄位/流程為什麼這樣設計?」 | `lumos search <詞>` → `lumos context <節點>` | grep 只看得到 code 現況,看不到為什麼、邊界、哪裡不能改 |
+| 「這個模組/欄位/流程為什麼這樣設計?」 | `lumos search <詞>` → `lumos context <節點>` | 看不到為什麼、邊界、哪裡不能改 |
 | 「動這段之前有沒有什麼不能碰的?」 | `lumos contracts <節點>` | 合約(★INVARIANT★)寫在圖譜不在 code;碰了 pre-push 會擋 |
 | 「我要改 X,會波及到什麼?」 | `lumos impact --file <檔>` 或 `--diff <範圍>` | grep 找得到呼叫點,找不到「哪些筆記/驗證/決策因此失效」 |
-| 「哪些東西是金流/未收案/連到某節點的?」 | `lumos query --tag 家族/值 [--active] [--linked 節點]` | 這是欄位篩選,grep 字串會漏同義標籤 |
+| 「哪些東西是金流/未收案/連到某節點的?」 | `lumos query --tag 家族/值 [--active] [--linked 節點]` | 欄位篩選,grep 會漏同義標籤 |
 | 「這個詞圖譜裡有沒有記?」 | `lumos search <詞>`;0 命中換同義詞 | 用 grep 判「沒記」,以前錯過 |
-| 中文查詢 | 概念之間加空白:`作廢 收回 點數`,不要 `作廢訂單點數怎麼收回` | 黏成一串當片語比對,幾乎必定 0 筆 |
+| 中文查詢 | 概念之間加空白:`作廢 收回 點數`,不要 `作廢訂單點數怎麼收回` | 黏成一串幾乎必定 0 筆 |
 | 「這篇筆記完整內容」 | `lumos show <節點>` | search 只給索引行,下結論前要讀全文 |
 | 「最近誰改了什麼 / 現在在做什麼」 | `lumos recent --days 7`、`lumos query --tag status/doing` | git log 看不到圖譜層進度 |
 | 「我刪掉/改名了一個函式,筆記會不會還在講它?」 | `lumos search <舊名> --code` 逐句判 | delguard 只在提交時提醒;推送也查,見 `commands/04-自檢與健康.md` |
@@ -37,7 +37,7 @@
 | 寫／掃測試、寫回圖譜(品質、分類、Issue、決策) | `commands/03-寫回圖譜.md` | new / set / summary-add / summary-line / updated-sync / append / remove / decision-add·supersede·reindex / rel-cascade / self-audit / signoff / sync-verified-by / archive / spec-trace / spec-origin / graph-rename.sh / test-quality |
 | 寫完確認沒寫壞、收工前體檢 | `commands/04-自檢與健康.md` | lint / note-shape --slots / doctor / stale / gov / drift-history / drift exam·scan·fix·ack(存量漂移) / fold-check·refcheck / lint-check·lint-watch / compose-metrics / macrobench·perf-assume / anchor |
 | 設計 spec 要過審 | `commands/05-設計審查迴圈.md` | prose-lint / loop list / loop next / loop status / canary record / canary second / quote-check / seat-check / severity-check / decision-refs(T3養成、list/prune核對／撤誤填) / loop replay / loop verify-progress / loop compress / loop canary-stats / loop capture-counts / loop cap-decision / loop retro / loop retro-stats |
-| 代碼要推、要過審 | `commands/06-代碼審與推送.md` | loop fix-check / code-loop pass·skip·check·blind-judge / situation-rule / choice-*(選擇點) / room-guard·test-guard·secret-scan·contract-diff·ef-guard / evidence slim·fetch·clone·check(證據瘦身) / finding-rules pending / note-audit prepare·record·check·skip·reread-* / guard list·scaffold·bind·audit·trace·kill(-add·-rm) / ci-wait·ci-status·ci-range / arch-template / push-range / test-durations / push-summary / 離線評測 |
+| 代碼要推、要過審 | `commands/06-代碼審與推送.md` | loop fix-check / code-loop pass·skip·check·blind-judge / situation-rule / choice-*(選擇點) / room-guard·test-guard·secret-scan·contract-diff·ef-guard·vuln-scan·dotnet-checks / evidence slim·fetch·clone·check(證據瘦身) / finding-rules pending / note-audit prepare·record·check·skip·reread-* / guard list·scaffold·bind·audit·trace·kill(-add·-rm) / ci-wait·ci-status·ci-range / arch-template / push-range / test-durations / push-summary / 離線評測 |
 | 裝機、更新、拆機(人工) | `commands/07-安裝維運.md` | bootstrap / init / install / update / deinit / teardown / uninstall / *-sarif(sqlfluff·stylelint·dart·dotnet·xcodebuild) |
 | 哪些是 hook 自動跑、不用手敲 | `commands/08-自動跑的.md` | post-checkout·pre-commit·pre-push·post-commit / Claude 與 Codex 的 hooks(Codex 收工擋一次) |
 | 接手陌生/舊專案,圖譜空或稀疏 | `commands/09-節點還原.md` | 七步:骨架 / 錨點 / 考古 / 落節點 / 合約候選 / 交叉查核 |

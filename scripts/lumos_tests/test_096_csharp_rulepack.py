@@ -543,7 +543,13 @@ def t_csharp_skill_security_wiring_notes():
     got = _cssec_skill_wiring_problems(skill)
     check("S8 真技能文件 0 個問題", got == [], str(got)[:600])
     sec = _cssec_md_section(skill, "### 資安分析器配方") or ""
-    check("S8 小節建議 SonarAnalyzer.CSharp、SecurityCodeScan 註明不建議並寫理由(四年沒有發版)", "SonarAnalyzer.CSharp" in sec
+    root = _cspack_repo()
+    told = {f: [ln for ln in (root / f).read_text(encoding="utf-8").splitlines() if "SonarAnalyzer.CSharp" in ln] for f in (
+        "skills/csharp-idioms/security.md", "skills/csharp-idioms/analyzer-recipe.md", "skills/csharp-idioms/checks-catalog.md",
+        "docs/lumos-toolchain-knowledge/Systems/linter精選目錄.md")}
+    bad_lines = [f"{f}:{ln[:60]}" for f, lns in told.items() for ln in lns if "不要用" not in ln]
+    check("S8 四處文件提到 SonarAnalyzer.CSharp 的每一行都寫不要用", all(told.values()) and bad_lines == [], str(bad_lines or told)[:600])
+    check("S8 小節講明 Sonar 為什麼不要用(授權);SecurityCodeScan 註明不建議並寫理由(四年沒有發版)", any("SonarAnalyzer.CSharp" in ln and "授權" in ln for ln in sec.splitlines())
           and any("SecurityCodeScan" in ln and "不建議" in ln and "沒有發版" in ln for ln in sec.splitlines()), "")
     check("S8 小節給 lint-project.json 的宣告(dotnet-sarif 轉接指令)", "{LUMOS} dotnet-sarif --project" in sec and "{LINT_SARIF_DIR}" in sec, "")
     for (what, _keys), cut in zip(_CSSEC_WIRING_NEED, ("AnalysisModeSecurity>All<", "`ValidateAudience`", "沒有任何分析器告警", "單獨提交", "沒有提醒",

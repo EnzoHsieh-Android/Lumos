@@ -16,7 +16,7 @@ related:
 summary: |-
   KEY:各語言精選 linter 參考目錄(2026-07 社群現況搜證)——供各專案 setup 時挑要裝的 linter;裝了才進該專案 .lumos/lint.json(跑 SARIF)+ .lumos/lint-watch.json(盯新版)。此節點是「該裝什麼」的權威菜單,不是「已裝什麼」的清單
   KEY:linter=風格+最佳實踐檢查(抓代碼問題),≠一般依賴——lint-watch.json 只放真 linter(2026-07-17 收窄事故[[Issues/lint-watch空轉假綠]]:LandmarkMember 誤塞 ClosedXML/Dapper/SqlClient 等執行期依賴,已清成只留 StyleCop;[2026-07-27]二次收口:留下的 StyleCop 查證亦從未裝過(csproj 0 引用,「已裝」係循環引用 watch 條目),watch 清空——「裝了才進 watch」須以 csproj 為準,不可信 watch 自身)
-  KEY:C#(nuget)——StyleCop.Analyzers(風格/命名/排版)｜Roslynator.Analyzers(500+品質簡化)｜SonarAnalyzer.CSharp(code smell+安全)｜Meziantou.Analyzer(最佳實踐)｜Microsoft.CodeAnalysis.NetAnalyzers(第一方基線,nullable/async/平台;.NET10 SDK 內建)｜Microsoft.VisualStudio.Threading.Analyzers(async死鎖,後端重點)
+  KEY:C#(nuget)——StyleCop.Analyzers(風格/命名/排版)｜Roslynator.Analyzers(500+品質簡化)｜Meziantou.Analyzer(最佳實踐)｜Microsoft.CodeAnalysis.NetAnalyzers(第一方基線,nullable/async/平台;.NET10 SDK 內建)｜Microsoft.VisualStudio.Threading.Analyzers(async死鎖,後端重點)
   KEY:Kotlin/Android(github/google-maven)——detekt(github:detekt/detekt,複雜度/實踐;★coroutines 規則集=併發軸主力:GlobalScope 濫用/結構化併發破壞/Dispatchers 誤用/blocking 混入 suspend,2026-07-26 補點名★)｜ktlint(github:pinterest/ktlint,格式)｜ktfmt(github:facebook/ktfmt,格式,與ktlint二選一)｜Android Lint(隨AGP,google-maven盯AGP,平台特定);[2026-07-27]標準接法立=brew 安裝+本repo configs/detekt/android.yml 共用差分(開預設關的五條:GlobalCoroutineUsage/SuspendFunSwallowedCancellation/SuspendFunWithCoroutineScopeReceiver/CouldBeSequence/ForbiddenMethodCall 禁 collectAsState——「有裝≠有開」,而且[2026-11-04]「有開≠有跑」:除 GlobalCoroutineUsage 外都要型別資訊才跑;[2026-11-06]推送前用 {LINT_FILES_CSV} 只擋不用型別的規則,要型別的靠專案 CI 的 Gradle 型別解析任務加基準線擋,兩段接法見本文,判定表見 Android的detekt規則說實話_計劃),lint.json 樣板見本文,KDS 首消費端
   KEY:Vue/TS/JS(npm)——eslint(基石)｜eslint-plugin-vue(<template>AST,需vue-eslint-parser)｜@vue/eslint-config-typescript(Vue+TS flat config)｜typescript-eslint(TS規則)｜oxlint(Rust 50-100x快,大repo前置加速)｜@biomejs/biome(25-35x+含formatter,ESLint替代)
   KEY:SQL(pypi)——sqlfluff(支援 T-SQL 等多方言,免連DB靜態解析+auto-fix;LandmarkMember/KDS 的 .sql 適用)
@@ -112,13 +112,13 @@ REVISIT:2026-12-13 若那時有 .NET 專案真的需要這道閘，把「攤開�
 |---|---|---|
 | **StyleCop.Analyzers** | 風格/命名/排版/文件註解(數百規則) | ⚠2026-07-27 查證:LandmarkMember **從未裝過**(git 全史 csproj 0 引用)——舊記「已裝(唯一)」是循環引用 lint-watch 殘留條目的錯誤認知,watch 已清;LM 實裝=VSTHRD+內建 NetAnalyzers |
 | **Roslynator.Analyzers** | 500+ 品質/簡化(冗餘賦值、可簡化條件、缺 ConfigureAwait、未用參數) | 建議補 |
-| **SonarAnalyzer.CSharp** | code smell + 安全覆蓋(SonarLint/SonarQube 同源) | 有跑 SonarQube 則必配 |
+| **SonarAnalyzer.CSharp** | code smell + 安全覆蓋(SonarLint/SonarQube 同源) | 不要用:授權不准把輸出交給 AI 解讀(2026-12-30 改,原本寫有跑 SonarQube 則必配) |
 | **Meziantou.Analyzer** | C# 最佳實踐 | 建議補 |
 | **Microsoft.CodeAnalysis.NetAnalyzers** | 第一方基線(nullable/async/平台相容) | .NET10 SDK 內建,獨立 nuget 供舊 SDK |
 | **Microsoft.VisualStudio.Threading.Analyzers** | async/併發死鎖 | async 後端(如 LandmarkMember)重點 |
-| **NetAnalyzers 的資安規則**(SDK 內建,不加套件) | 專案檔或 Directory.Build.props 加 `<AnalysisModeSecurity>All</AnalysisModeSecurity>` 開起來(例:CA5404 管權杖驗證參數被關掉) | 2026-12-08 補([[Projects/CSharp資安靜態檢查_計劃]]):CA5404 只管四個屬性,收下沒簽章的權杖(`RequireSignedTokens = false`)、關 HTTPS 中繼資料沒有任何分析器告警;開分析器那一筆只改專案檔、單獨推;同一批改動關規則或拿掉分析器時新的壞寫法不擋也沒提醒。接法與注意事項在 csharp-idioms 的〈資安分析器配方〉,誰抓什麼、哪些沒檢查在它型錄的〈資安涵蓋〉;另可加 SonarAnalyzer.CSharp(上面那列),SecurityCodeScan 不建議(最新版是 2022 年 9 月,之後沒有發版;2026-12-08 查) |
+| **NetAnalyzers 的資安規則**(SDK 內建,不加套件) | 專案檔或 Directory.Build.props 加 `<AnalysisModeSecurity>All</AnalysisModeSecurity>` 開起來(例:CA5404 管權杖驗證參數被關掉) | 2026-12-08 補([[Projects/CSharp資安靜態檢查_計劃]]):CA5404 只管四個屬性,收下沒簽章的權杖(`RequireSignedTokens = false`)、關 HTTPS 中繼資料沒有任何分析器告警;開分析器那一筆只改專案檔、單獨推;同一批改動關規則或拿掉分析器時新的壞寫法不擋也沒提醒。接法與注意事項在 csharp-idioms 的〈資安分析器配方〉,誰抓什麼、哪些沒檢查在它型錄的〈資安涵蓋〉;SonarAnalyzer.CSharp 不要用(上面那列),SecurityCodeScan 不建議(最新版是 2022 年 9 月,之後沒有發版;2026-12-08 查) |
 
-推薦組合:NetAnalyzers(基線) + StyleCop(風格) + Roslynator(簡化) + 選 SonarAnalyzer(深度)。
+推薦組合:NetAnalyzers(基線) + StyleCop(風格) + Roslynator(簡化)。
 
 ## Kotlin/Android（registry: `github:<owner>/<repo>` 或 `google-maven`）
 | linter | 用途 | registry 座標 |

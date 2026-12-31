@@ -372,7 +372,7 @@ def t_secret_scan_waiver_bucket():
     fp = "secret:" + ":".join(["a1a1"] * 4)
     waivers = {fp: {"key": fp, "origin": "ai"}, "lintkey1": {"key": "lintkey1", "origin": "ai"}}
     parts = m._lint_waivers_split(waivers)
-    check("S44 放行檔分類回七份(第五份是介面契約、第六份是查不了的檔、第七份是資料庫升級)、第四份是 secret: 開頭的", len(parts) == 7 and list(parts[3]) == [fp] and list(parts[0]) == ["lintkey1"],
+    check("S44 放行檔分類回九份(第五份是介面契約、第六份是查不了的檔、第七份是資料庫升級、後兩份是套件漏洞與 C# 起點檢查)、第四份是 secret: 開頭的", len(parts) == 9 and list(parts[3]) == [fp] and list(parts[0]) == ["lintkey1"],
           str([list(p) for p in parts]))
     front, back = m._lint_waivers_doctor_bits(waivers)
     f_lint, f_sec = [s for s in front if s.startswith("放行清單裡")], [s for s in front if "秘密掃描" in s]

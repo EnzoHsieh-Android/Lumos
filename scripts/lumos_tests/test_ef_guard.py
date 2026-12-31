@@ -2023,7 +2023,9 @@ def t_efg_bundle_shipped_and_pinned():
     def shipped(b):
         b.init("--name", "p", "--stack", "csharp")
         check("S17 兩支檔都裝過去,內容一樣", all((b.p / f).read_bytes() == (_EFG_TOP.parent / f).read_bytes() for f in files), "")
-        check("S17 裝過去的工具檔沒有一支是 .cs", not [f for f in m._VENDORED_ALL if f.endswith(".cs")] and not list(b.p.rglob("*.cs")), "")
+        check("S17 裝過去的工具檔沒有一支是 .cs", not [f for f in m._VENDORED_ALL if f.endswith(".cs")], "")
+        found = sorted(f.relative_to(b.p).as_posix() for f in b.p.rglob("*.cs"))      # 空專案的起始檔是給使用者的產品程式,本來就該編進去
+        check("S17 專案裡的 .cs 剛好是起始檔那兩支,沒有別的跟著進來", found == ["src/App/Program.cs", "tests/App.Tests/ApiGuardTests.cs"], str(found))
     _npj(shipped)
     on, off = _Efg(), _Efg(gate=None)
     for p in (on, off):

@@ -882,9 +882,10 @@ def t_contract_diff_waiver_bucket():
     m = _load_lumos_module()
     sk, ck = "secret:" + "a1" * 8, "contract:" + "c3" * 8
     parts = m._lint_waivers_split({sk: {"key": sk}, ck: {"key": ck}, "plain1": {"key": "plain1"}, "choice:x": {"key": "choice:x"},
-                                   "kt-situation:y": {"key": "kt-situation:y"}, "choice-file:a.cs:1": {"key": "choice-file:a.cs:1"}, "efmig:loss:1": {"key": "efmig:loss:1"}})
-    check("S20 _lint_waivers_split 回七份:[0] 一般、[1] 情境段、[2] 選擇點、[3] secret:、[4] contract:、[5] choice-file:、[6] efmig:",
-          len(parts) == 7 and [list(p) for p in parts] == [["plain1"], ["kt-situation:y"], ["choice:x"], [sk], [ck], ["choice-file:a.cs:1"], ["efmig:loss:1"]], str([list(p) for p in parts]))
+                                   "kt-situation:y": {"key": "kt-situation:y"}, "choice-file:a.cs:1": {"key": "choice-file:a.cs:1"}, "efmig:loss:1": {"key": "efmig:loss:1"},
+                                   **{k: {"key": k} for k in ("vuln:g", "api:公開:x", "probe:SQL")}})
+    check("S20 _lint_waivers_split 回九份:[0] 一般、[1] 情境段、[2] 選擇點、[3] secret:、[4] contract:、[5] choice-file:、[6] efmig:、[7] vuln:、[8] api: 與 probe:",
+          len(parts) == 9 and [list(p) for p in parts] == [["plain1"], ["kt-situation:y"], ["choice:x"], [sk], [ck], ["choice-file:a.cs:1"], ["efmig:loss:1"], ["vuln:g"], ["api:公開:x", "probe:SQL"]], str([list(p) for p in parts]))
     w = {ck: {"key": ck, "origin": "ai"}, "lintkey1": {"key": "lintkey1", "origin": "ai"}}
     front, back = m._lint_waivers_doctor_bits(w)
     f_c = [s for s in front if "介面契約" in s]

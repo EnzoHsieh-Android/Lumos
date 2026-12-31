@@ -108,7 +108,7 @@ pp_block_range_for() {
 # 回傳碼 128 以上是被訊號殺掉(多半是 Ctrl-C)——那不是工具錯誤,不能當成放行或擋下往下跑:整支掛鉤以那個回傳碼停下
 # (推送閘接漂移檢查代碼審 r2 架構對齊席:原本只有漂移那道會停)。$1=回傳碼 $2=閘名。
 # ── 判斷點之前要接 pp_stop_if_signaled 的呼叫(列舉,不逐行;t_prepush_interrupt_stops_every_gate 照這份逐支驗)──
-# 格式:中斷就停:<假 lumos 認的子命令>|<被中斷時印的閘名>|<哪一支呼叫>。握手一支、14 道閘裡的 13 支 lumos 呼叫(簽名檔沒提交那道是 git)、
+# 格式:中斷就停:<假 lumos 認的子命令>|<被中斷時印的閘名>|<哪一支呼叫>。握手一支、16 道閘裡的 15 支 lumos 呼叫(簽名檔沒提交那道是 git)、
 # 推送範圍起點兩處、判斷點的彙總一支。閘的中文名跟 scripts/lumos 的 _PUSH_GATES 一字不差(t_push_gates_table_matches_hook 守)。
 # 中斷就停:hook-api|掛鉤介面版本(hook-api)|推送一開始的握手 hook-api
 # 中斷就停:anchor|裁判簽名|裁判簽名 anchor verify
@@ -126,6 +126,8 @@ pp_block_range_for() {
 # 中斷就停:secret-scan|秘密掃描|推送前掃秘密 secret-scan
 # 中斷就停:contract-diff|介面契約差異|推送前比介面契約 contract-diff
 # 中斷就停:ef-guard|資料庫升級|推送前查資料庫升級檔 ef-guard
+# 中斷就停:vuln-scan|套件漏洞|推送前查套件漏洞 vuln-scan
+# 中斷就停:dotnet-checks|C# 起點檢查|推送前跑守門測試與必中的壞程式 dotnet-checks
 # 中斷就停:evidence|證據大小|審查證據大小上限 evidence check
 # 中斷就停:note-audit|回頭重讀|回頭重讀(帶 --gate 的那一支)
 # 中斷就停:push-summary|推送彙總(push-summary)|判斷點的彙總 push-summary(不擋時印完會往下跑全套,所以被中斷要停)
@@ -141,7 +143,7 @@ pp_stop_if_signaled() {
   fi
 }
 
-# ★擋下改成記下★(Projects/推送前一次列出全部擋下原因_計劃〈做法〉1):全套測試之前的 14 道閘擋下時不再 exit 1,改叫這一支、
+# ★擋下改成記下★(Projects/推送前一次列出全部擋下原因_計劃〈做法〉1):全套測試之前的 16 道閘擋下時不再 exit 1,改叫這一支、
 # 照原樣印完該道的說明後繼續下一道;全部跑完在判斷點統一 exit 1(承襲 pre-commit 的 Gate L 寫法)。
 # ★擋不擋只看記憶體裡的兩個純量★:先設旗標與筆數,才追加暫存檔;追加失敗(磁碟滿、暫存目錄被刪)不影響擋下,
 # 暫存檔只拿來印彙總。純量不用陣列:bash 3.2 搭 set -u 展開空陣列會出錯。$1=閘名 $2=ref 或空 $3=一句原因
@@ -153,8 +155,8 @@ pp_stop_if_signaled() {
 _PP_BLOCKED=0
 _PP_NBLK=0
 _PP_FIRST_NEXT=""   # 第一筆擋下那道閘的重查指令,全部閘判完印成掛鉤輸出的最後一行(之後 git 還會印自己的 failed to push 那行,那行改不了)
-# 逐 ref 跑的十一道閘(14 道扣掉迴圈外的裁判簽名、簽名檔沒提交、圖譜健檢);某個 ref 整段沒跑時一次各記一筆 skipped
-_PP_REF_GATES="home note-shape spec-gate code-loop drift room-guard secret-scan contract-diff ef-guard evidence-size reread"
+# 逐 ref 跑的十三道閘(16 道扣掉迴圈外的裁判簽名、簽名檔沒提交、圖譜健檢);某個 ref 整段沒跑時一次各記一筆 skipped
+_PP_REF_GATES="home note-shape spec-gate code-loop drift room-guard secret-scan contract-diff ef-guard vuln-scan dotnet-checks evidence-size reread"
 pp_record_block() {
   _PP_BLOCKED=1
   _PP_NBLK=$((_PP_NBLK + 1))
@@ -172,7 +174,7 @@ pp_record_gate() {
   [[ -n "$_r" ]] || _r="-"
   { printf '%s\t%s\t%s\t%s\n' "$3" "$_g" "$_r" "$_w" >> "$_PP_TMP/blocks"; } 2>/dev/null || true
 }
-# 某個 ref 的十一道閘一次各記一筆 skipped:$1=ref $2=一句(為什麼沒跑)
+# 某個 ref 的十三道閘一次各記一筆 skipped:$1=ref $2=一句(為什麼沒跑)
 pp_record_ref_gates_skipped() {
   local _g
   for _g in $_PP_REF_GATES; do pp_record_gate "$_g" "$1" skipped "$2"; done
@@ -408,7 +410,7 @@ fi
 # 不逐道判參數錯(舊 lumos 對不認得的旗標回 2,各閘會把 2 當成「這次沒檢查、放行」)。判法只看回傳碼與標準輸出第一行,不比錯誤字樣。
 # ★版本號要跟著改★:掛鉤要求 lumos 多認得一個旗標、多一支子指令、或擋下檔格式變了,同一個提交把這個數與 lumos 的 _HOOK_API_VERSION
 # 一起加一(t_prepush_hook_api_mismatch_blocks 驗兩個數相等;t_prepush_hook_api_flags_pinned 在掛鉤帶的旗標變了、版本沒變時紅)。
-_PP_HOOK_API_MIN=4
+_PP_HOOK_API_MIN=5
 ha_rc=0
 _ha_out="$("$PY" "$GRAPHCTL" hook-api 2>/dev/null)" || ha_rc=$?
 pp_stop_if_signaled "$ha_rc" "掛鉤介面版本(hook-api)"
@@ -630,7 +632,7 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
   # 推導檢查範圍(同一套推導另一個使用者是上面的圖譜健康那一段,所以抽成函式——
   # 兩處各寫一份的話,哪天保守兜底改了只改一邊,擋的範圍就會兩邊不一致)
   _range="$(pp_range_for "$_rsha" "$_lsha")"
-  # 連空樹都算不出=git 環境壞,advisory 放行;這個 ref 的十一道各記一筆這次沒檢查(彙總才不會標成沒留下結果)
+  # 連空樹都算不出=git 環境壞,advisory 放行;這個 ref 的十三道各記一筆這次沒檢查(彙總才不會標成沒留下結果)
   if [[ -z "$_EMPTY_TREE" ]]; then
     pp_record_ref_gates_skipped "$_rref" "算不出空樹"
     continue
@@ -1027,6 +1029,44 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
   else
     pp_record_gate ef-guard "$_rref" passed "離開碼 0"
   fi
+  # 推送前查 C# 套件的已知漏洞、跑守門測試與必中的壞程式(Projects/CSharp新專案起點就擋得住_計劃〈做法〉1、3、4;家 Systems/套件漏洞閘、
+  # Systems/CSharp起點檢查閘):專案開了 vuln_scan.gate、dotnet_checks.gate 時才查,看的是被推那一版的整體、不看新增。寫法照抄上面介面契約那一段,
+  # 只差沒有 --push-state:一次推好幾個 ref 時各查一次、各自計時。沒開的專案它自己安靜放行。
+  # 回傳碼:1 → 擋;128 以上 → 整支掛鉤停下;其他非零(3 是沒查到、2 是用法錯)→ 講一句「這次沒檢查」再放行。雲端範本另跑一次(--ci,沒查到也算紅)。
+  vs_rc=0
+  "$PY" "$GRAPHCTL" vuln-scan --diff "$_rsha..$_lsha" --push-remote "$_PP_REMOTE" --pushed-ref "$_rref" \
+    --repo "$REPO_ROOT" || vs_rc=$?
+  pp_stop_if_signaled "$vs_rc" "套件漏洞"
+  if [[ "$vs_rc" -eq 1 ]]; then
+    {
+      echo ""
+      echo "逃生:照上面的訊息處理(升級有洞的套件;暫時升不了、確認用不到有洞的那一段,才照那一筆底下的指令放行並填到期日),再推;這一次整道略過就 LUMOS_SKIP_VULN_SCAN=1 git push(會留帳);之後想先只提醒 → .lumos/config.json 的 vuln_scan.gate 設成 warn(要等這個改動上了遠端主線才算數,救不了這一次)。"
+      echo ""
+    } >&2
+    pp_record_block vuln-scan "$_rref" "用到的套件有已知漏洞(套件漏洞)" "lumos vuln-scan --diff $_rsha..$_lsha $_push_args"
+  elif [[ "$vs_rc" -ne 0 ]]; then
+    echo "套件漏洞這次沒檢查(離開碼 $vs_rc),放行。" >&2
+    pp_record_gate vuln-scan "$_rref" skipped "離開碼 $vs_rc"
+  else
+    pp_record_gate vuln-scan "$_rref" passed "離開碼 0"
+  fi
+  dc_rc=0
+  "$PY" "$GRAPHCTL" dotnet-checks --diff "$_rsha..$_lsha" --push-remote "$_PP_REMOTE" --pushed-ref "$_rref" \
+    --repo "$REPO_ROOT" || dc_rc=$?
+  pp_stop_if_signaled "$dc_rc" "C# 起點檢查"
+  if [[ "$dc_rc" -eq 1 ]]; then
+    {
+      echo ""
+      echo "逃生:照上面的訊息處理(照每一筆箭頭後面那句改程式;真的不適用才照那一筆底下的指令放行、寫理由),再推;這一次整道略過就 LUMOS_SKIP_DOTNET_CHECKS=1 git push(會留帳);之後想先只提醒 → .lumos/config.json 的 dotnet_checks.gate 設成 warn(要等這個改動上了遠端主線才算數,救不了這一次)。"
+      echo ""
+    } >&2
+    pp_record_block dotnet-checks "$_rref" "守門測試有紅(C# 起點檢查)" "lumos dotnet-checks --diff $_rsha..$_lsha $_push_args"
+  elif [[ "$dc_rc" -ne 0 ]]; then
+    echo "C# 起點檢查這次沒檢查(離開碼 $dc_rc),放行。" >&2
+    pp_record_gate dotnet-checks "$_rref" skipped "離開碼 $dc_rc"
+  else
+    pp_record_gate dotnet-checks "$_rref" passed "離開碼 0"
+  fi
   # 證據大小上限(Projects/新工作區自動瘦身與證據上限_計劃〈範圍〉8;家 Systems/審查證據補取):專案開了 review_evidence.gate 時,看這條分支
   # 新帶進來的審查證據(單檔、整條分支合計)與證據以外的總量有沒有超過。寫法照上面介面契約那一段,雲端也跑同一支。沒有單次略過。
   # 回傳碼:1 → 擋(超過,或開著卻判不出);128 以上 → 整支掛鉤停下;其他非零(2 是用法錯)→ 講一句「這次沒檢查」再放行。
@@ -1083,8 +1123,8 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
   impact_done
 done
 
-# 整次推送沒有任何非刪除的推送行(只推刪除、或手動跑掛鉤沒有標準輸入):逐 ref 的十一道各記一筆這次沒檢查,ref 寫 -
-# (不然彙總會把十一道標成「沒留下結果」)。刪除遠端分支的推送行照舊跳過、不記(那不是一次檢查)。
+# 整次推送沒有任何非刪除的推送行(只推刪除、或手動跑掛鉤沒有標準輸入):逐 ref 的十三道各記一筆這次沒檢查,ref 寫 -
+# (不然彙總會把十三道標成「沒留下結果」)。刪除遠端分支的推送行照舊跳過、不記(那不是一次檢查)。
 [[ "$_PP_NREFS" -gt 0 ]] || pp_record_ref_gates_skipped "" "沒有要檢查的推送行"
 
 # ══ 全套測試之前統一判(計劃〈做法〉3)══ 放在建兩個 log 檔之前(兩個 log 現在都在 $_PP_TMP 裡,擋下時 EXIT 陷阱一起清)。
