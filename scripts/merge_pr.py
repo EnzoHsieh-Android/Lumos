@@ -45,10 +45,11 @@ NOT_RERUN = {
 # prep 裡跟主線位置無關、這裡不跑的步驟。多了一步就是判不出,免得有關的檢查放錯工作、安靜漏掉
 PREP_STEPS = {"actions/checkout@v4", "actions/setup-python@v5", "PR 事件補上本機 main", "Compile check", "3.9 語法守衛", "SyntaxWarning 歸零閘",
               "裝測試要用的外部工具", "純文件推送的文件子集"}
-# 關卡工作裡跟主線位置無關、這裡不跑的步驟:只有完全同名的才算,其他照跑或判不出。這幾步線上每個合併請求都跑過
-GATE_STEPS = {"裝齊外部工具": "只給下面那步用", "裝 .NET": "只給下面那步用",
-              "C# 新專案起點用真的 .NET 跑": "真的建置一個新專案,跟全套測試一樣不看主線停在哪;重跑要連 NuGet、要裝 .NET"}
 TOOL_ACTION = "./.github/actions/test-tools"
+# 關卡工作裡跟主線位置無關、這裡不跑的步驟 → 它該有的內容。真的建置一個新專案,跟全套測試一樣不看主線停在哪;重跑要連 NuGet、要裝 .NET。
+# 線上每個合併請求都跑過。名字在這裡、內容不一樣就是判不出:只認名字的話,在這幾步裡夾帶別的檢查會安靜漏掉
+GATE_STEPS = {"裝齊外部工具": TOOL_ACTION, "裝 .NET": "actions/setup-dotnet@v4",
+              "C# 新專案起點用真的 .NET 跑": 'for t in t_starter_first_push_green t_guard_tests_catch t_banned_raw_sql t_dotnet_gates_real; do python scripts/test_lumos.py -k "$t" || exit 1; done'}
 READY_ACTIONS = {"actions/checkout@": {"fetch-depth"}, "actions/setup-python@": {"python-version"}}   # 取出專案、裝 Python:這裡自己做好了
 # 步驟會讀的 GitHub 自帶變數 → 事件資料裡的哪一個。用到這裡與 MADE 都沒有的就是判不出,不讓它安靜拿到空的
 GIVEN = {"GITHUB_EVENT_NAME": "github.event_name", "GITHUB_SHA": "github.sha", "GITHUB_REF": "github.ref", "GITHUB_REF_NAME": "github.ref_name",
@@ -180,6 +181,9 @@ def read_workflow(path):
     more = [s["name"] for s in prep if s is not suite[0] and s["name"] not in PREP_STEPS]
     if more:
         raise Stop(f"流程檔的 prep 工作多了步驟 {'、'.join(more)}。跟主線位置有關的放進 {JOB} 工作;無關的加進 scripts/merge_pr.py 的 PREP_STEPS")
+    changed = [s["name"] for s in gates if s["name"] in GATE_STEPS and GATE_STEPS[s["name"]] != (s.get("uses", "") + s.get("run", "")).strip()]
+    if changed:
+        raise Stop(f"流程檔的「{'」「'.join(changed)}」內容跟不重跑名單上的不一樣。還是跟主線位置無關的話,把 scripts/merge_pr.py 的 GATE_STEPS 改成一樣;有關的檢查另開一步")
     gates = [s for s in gates if s["name"] not in GATE_STEPS]
     for step in (suite[0], *gates):
         _check_uses(step)

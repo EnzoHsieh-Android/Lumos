@@ -406,6 +406,17 @@ def t_merge_pr_reads_real_workflow():
     check("①算範圍那步與每道關卡都讀到", suite["id"] == "suite" and all(any(n.startswith(g) for n in names) for g in ("Graph doctor", "證據大小", "code-loop gate", "note-shape", "drift check", "Anchor verify")), str(names))
     every = [s["name"] for s in m.read_steps(_load_lumos_module()._ci_split_jobs(m.source_lines(_prg_ci_text())), m.JOB)]
     check("①b 關卡工作只少跑名單上那幾步,名單上的也都真的有", [n for n in every if n not in m.GATE_STEPS] == [s["name"] for s in steps] and set(m.GATE_STEPS) <= set(every), str(every))
+    # 名單連內容一起認:只認名字的話,在這幾步裡夾帶別的檢查會安靜漏掉、還說可以合
+    d, real, head = Path(tempfile.mkdtemp(prefix="gctl-mpr-")), _prg_ci_text(), "      - name: C# 新專案起點用真的 .NET 跑\n"
+    loop = "          for t in t_starter_first_push_green"
+    for label, text in (("同名的再來一步", real.replace(head, head + "        run: python scripts/lumos code-loop check\n" + head)), ("那一步夾帶別的檢查", real.replace(loop, "          python scripts/lumos code-loop check\n" + loop)),
+                        ("裝 .NET 換成別的動作", real.replace("uses: actions/setup-dotnet@v4", "uses: other/action@v1")), ("裝工具那步改成跑檢查", real.replace("      - name: 裝齊外部工具\n", "      - name: 裝齊外部工具\n        run: python scripts/lumos code-loop check\n      - name: 裝齊外部工具\n"))):
+        (d / "ci.yml").write_text(text, encoding="utf-8")
+        try:
+            got = f"讀得過,{len(m.read_workflow(d / 'ci.yml')[1])} 步"
+        except m.Stop as e:
+            got = str(e)
+        check(f"①c {label} → 判不出,講是哪一步、去哪改", text != real and "GATE_STEPS" in got and "內容" in got, got)
     for kind in ("push", "pull_request"):
         ctx = {**m.event(kind, "a" * 40, "b" * 40, "c" * 40, "main", 7), "needs.prep.outputs.suite": "full", **{f"steps.range.outputs.{k}": k for k in ("before", "sha", "branch")}}
         for s in (suite, *steps):

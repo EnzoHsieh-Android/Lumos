@@ -281,7 +281,7 @@ def t_vuln_project_cannot_silence():
 def t_vuln_unknown_is_said():
     """沒真的查到就要講:本機放行(離開碼 3)、雲端 1。沒裝工具、SDK 太舊、時間到、連不上來源各講各的原因。"""
     ok = {"a.csproj": _css_proj()}
-    cases = (("沒有 dotnet", ok, None, {}, "找不到"), ("SDK 太舊", ok, {"version": "6.0.100"}, {}, "太舊"), ("SDK 叫不動", ok, {"version_rc": 145}, {}, "SDK"),
+    cases = (("沒有 dotnet", ok, None, {}, "找不到可用的 dotnet("), ("SDK 太舊", ok, {"version": "6.0.100"}, {}, "太舊"), ("SDK 叫不動", ok, {"version_rc": 145}, {}, "SDK"),
              ("連不上來源", {"a.csproj": _css_proj(offline=True)}, {}, {}, "Unable to load"),
              ("時間到", {"a.csproj": _css_proj(restore_sleep=30)}, {}, {"budget_sec": 2}, "時間"),
              ("缺匯入檔時離開碼是 0", {"a.csproj": _css_proj(import_missing=True)}, {}, {}, "no.props"),
@@ -389,7 +389,7 @@ def t_dotnet_checks_block_and_unknown():
     _css_run("dotnet-checks", root, tool)
     check("測試逾時只用掉一半時間,壞程式照跑", _css_calls(tool)[-1]["argv"][0] == "build", _css_calls(tool)[-1])
     rc, out = _css_run("dotnet-checks", _css_repo(_css_app(), checks="block"), None)
-    check("沒裝 dotnet:3", rc == 3 and "沒查到" in out, f"rc={rc}\n{out}")
+    check("沒裝 dotnet:3", rc == 3 and "沒查到" in out and "找不到可用的 dotnet(" in out, f"rc={rc}\n{out}")
     warn = _css_repo(_css_app(red=red), checks="warn")
     check("設 warn:0", _css_run("dotnet-checks", warn, tool)[0] == 0, "")
 
