@@ -343,7 +343,7 @@ def t_spec_decisions_answer():
         t = plan.read_text(encoding="utf-8")
         sec = t.split("## 需求原話", 1)[1].split("\n## ", 1)[0]
         lines = [ln for ln in sec.splitlines() if ln.strip()]
-        check("列決定 S12 寫回標頭、原話、問的是什麼,各一行", f" 答 {bad} 照這樣" in lines[2] and lines[3] == "  > 好的" and lines[4].startswith("  (問的是:第一行 ＞ 引用 - ［S1］") and len(lines) == 5, sec)
+        check("列決定 S12 寫回標頭、原話、問的是什麼、誰記的,各一行", f" 答 {bad} 照這樣" in lines[2] and lines[3] == "  > 好的" and lines[4].startswith("  (問的是:第一行 ＞ 引用 - ［S1］") and lines[5:] == ["  (記的人:AI 代記)"], sec)
         check("列決定 S12 問題那一行沒有半形方括號、尖括號、反引號", not set("[]<>`") & set(lines[4]), lines[4])
         j = _so_json(v)
         check("列決定 S12 原話只有「好的」、條款編號與指紋不變", [q["text"] for q in j["quotes"]] == ["配料帶標記", "好的"] and not j["bad_quotes"] and m._so_clause_marks(t) == marks, str(j["quotes"]))
