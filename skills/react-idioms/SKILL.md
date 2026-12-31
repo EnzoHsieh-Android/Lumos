@@ -18,7 +18,7 @@ description: 寫或審 React(函式元件+Hooks,含 Next.js 的用戶端元件)�
 
 ## 一、並行、亂序與生命週期
 
-> **審查時機管道**:本文標「⚠ 不可機檢」的條目,其載重問已由 lumos 效能檢核機制在三時機自動推送(改檔時 impact hook 附上,改完那一次才看得到/push 前 pitfalls advisory/終審 code-loop 鏡頭;題目 react-parallel、react-race、react-effect、react-strict 等,內容源=lumos-toolchain 圖譜 Systems/效能檢核目錄)——可機檢條目歸 linter,勿靠人記。
+> **審查時機管道**:本文標「⚠ 不可機檢」的條目,其載重問已由 lumos 效能檢核機制在三時機自動推送(改檔時 impact hook 附上,改完那一次才看得到、Codex 沒驗/push 前 pitfalls advisory/終審 code-loop 鏡頭;題目 react-parallel、react-race、react-effect、react-strict 等,內容源=lumos-toolchain 圖譜 Systems/效能檢核目錄)——可機檢條目歸 linter,勿靠人記。
 
 ### R1. 互不依賴的等待必須並行 ⚠ 不可機檢，頭號條款
 ```tsx

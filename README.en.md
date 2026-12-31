@@ -69,7 +69,7 @@ The message is for AI: its instructions require it to update the notes and retry
   </a>
 </p>
 
-1. **Read the code, add context**: AI reads the code first. When it edits a file, the tool supplies related notes with reasons the code cannot reveal (the AI sees them once that edit is done, and uses them to check it). For descriptions of code behavior, code takes precedence over conflicting notes. For deployment state, business constraints, and other questions code cannot answer, verify or ask a person.
+1. **Read the code, add context**: AI reads the code first. When it edits a file, the tool supplies related notes with reasons the code cannot reveal (the AI sees them once that edit is done, and uses them to check it; measured on Claude Code, not verified on Codex). For descriptions of code behavior, code takes precedence over conflicting notes. For deployment state, business constraints, and other questions code cannot answer, verify or ask a person.
 2. **Assign AI reviewers based on risk**: See "How code review works" below.
 3. **Every finding needs an outcome**: Fix it, explain why it will not be fixed, or disprove it with evidence. Addressing every finding is a condition for passing this gate.
 4. **Update the notes**: Record trade-offs and verification methods in the note responsible for that file, ready for the next change.

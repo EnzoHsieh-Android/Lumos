@@ -311,7 +311,7 @@ decisions:
 
 ### `pitfall_when`（事故語料 pattern-trigger 欄位，供 `lumos impact` 進場自動餵）
 
-事故 Issue 節點（專案踩過、linter 抓不到的具體坑）可加 `pitfall_when` list，讓 `lumos impact`（及 PreToolUse hook）在**碰到符合條件的 code 檔時自動附上該事故**（用編輯工具改檔時附的，改完那一次才看得到）（補 impact「引用該檔的結構節點」撈不到的「跨檔按主題觸發」）：
+事故 Issue 節點（專案踩過、linter 抓不到的具體坑）可加 `pitfall_when` list，讓 `lumos impact`（及 PreToolUse hook）在**碰到符合條件的 code 檔時自動附上該事故**（用編輯工具改檔時附的，改完那一次才看得到；Claude Code 實測，Codex 沒驗）（補 impact「引用該檔的結構節點」撈不到的「跨檔按主題觸發」）：
 
 ```yaml
 pitfall_when:
@@ -321,7 +321,7 @@ pitfall_when:
 
 - 前綴 `glob:`=比路徑、`content:`=比內容;任一命中該事故即相關;新建檔(無內容)只 glob 生效。
 - **caveat**:`content:` 避嵌套量詞(`(a+)+$` 對大檔 catastrophic backtracking、python re 無 timeout);`glob:**/x` **不** match 根層檔(要蓋根層用 `glob:*x*` 或兩條)。
-- 天花板:trigger 人寫(GIGO)、regex 假陽假陰、命中=「可能相關」非定論(Claude 動手前判)。詳見 `Projects/pitfalls事故觸發_計劃`。
+- 天花板:trigger 人寫(GIGO)、regex 假陽假陰、命中=「可能相關」非定論(Claude 自己判;改檔時附的要改完那一次才看得到,想在改之前判就先跑 `lumos impact`)。詳見 `Projects/pitfalls事故觸發_計劃`。
 
 ### Frontmatter 鐵則（違反 = 圖譜長 ghost 節點或整篇 frontmatter 報廢）
 

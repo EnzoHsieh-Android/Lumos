@@ -14,7 +14,7 @@ flowchart TB
         CLI["scripts/lumos<br/>(python3 標準庫單檔 CLI)"]
         TEST["scripts/test_lumos.py"]
         GHOOKS["scripts/hooks/<br/>git: pre-commit / post-commit / pre-push"]
-        CHOOKS["scripts/hooks/claude/<br/>四個時點的自動提醒:進場(程式碼為主、圖譜補脈絡,哪層防護掉了、上次 CI 結果) · 改檔時(這個檔會波及哪些節點;AI 改完那一次才看到) · 派審查員前(把相關節點附進派工單) · 收工(改了 code 沒動節點:兩家都擋一次要補)<br/>同一批檔兩家共用;改檔後的腐化偵測 2026-08-21 撤除"]
+        CHOOKS["scripts/hooks/claude/<br/>四個時點的自動提醒:進場(程式碼為主、圖譜補脈絡,哪層防護掉了、上次 CI 結果) · 改檔時(這個檔會波及哪些節點;AI 改完那一次才看到,Codex 沒驗) · 派審查員前(把相關節點附進派工單) · 收工(改了 code 沒動節點:兩家都擋一次要補)<br/>同一批檔兩家共用;改檔後的腐化偵測 2026-08-21 撤除"]
         INST["安裝器<br/>get.sh · get.ps1 · install.sh<br/>install-hooks.sh · install-graph-toolchain.sh · merge-claude-settings.py"]
         TPL["scripts/templates/graph-discipline.md<br/>(程式碼為主、圖譜補脈絡的紀律範本)"]
         RENAME["scripts/graph-rename.sh · fetch-notesmd.sh<br/>(notesmd move 封印)"]

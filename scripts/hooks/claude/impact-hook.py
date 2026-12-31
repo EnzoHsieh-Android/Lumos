@@ -524,7 +524,7 @@ def _contract_label(raw):
 
 
 def build_additional_context(impact_data: dict) -> str:
-    """把 impact_data 轉成人可讀的影響清單文字,尾加動手前分析指令。
+    """把 impact_data 轉成人可讀的影響清單文字,尾加對照指令(拿這次改動對照筆記)。
 
     格式:
       直接關聯:
@@ -607,7 +607,7 @@ def build_ranked_context(data: dict, closing: str = _INJECT_INSTRUCTION) -> str:
     """v1.1:把 ranked 輸出({results,meta})轉成降噪清單文字。固定席在前(合約/事故),
     非固定帶分數;截斷數照 meta 標注。尾附棧別效能追問(若 lumos 輸出帶 stack_questions——
     單源在 scripts/lumos 的 _STACK_PERF_QUESTIONS,本 hook 只格式化不持有內容)。
-    closing:接在框外的結尾句;指令改檔後推的那條路給空字串(檔已經改完,不說「動手前」)。"""
+    closing:接在框外的結尾句;指令改檔後推的那條路給空字串(它自己在最前面講過怎麼對照)。"""
     lines: list[str] = []
     res = data.get("results", [])
     meta = data.get("meta", {})
@@ -653,8 +653,8 @@ def build_ranked_context(data: dict, closing: str = _INJECT_INSTRUCTION) -> str:
             lines.append(f"  (另有 {meta['lane_truncated']} 條守衛面參考未列出)")
     # 表態閘 S3:lumos 有算適用性(有 stack_questions_applicable 鍵)就只印觸發到的題;沒算(legacy)才印全表
     for stk, qs in _stack_section(data).items():
-        lines.append(f"[{stk} 效能檢核——動手時順答這幾個問題]" if "stack_questions_applicable" not in data
-                     else f"[{stk} 效能檢核——這次改動觸發了這幾題,動手時順答;推送前每題要表態(lumos code-loop dispositions)]")
+        lines.append(f"[{stk} 效能檢核——拿這次改動答這幾個問題]" if "stack_questions_applicable" not in data
+                     else f"[{stk} 效能檢核——這次改動觸發了這幾題,拿這次改動答;推送前每題要表態(lumos code-loop dispositions)]")
         for q in qs:
             lines.append(f"  - {q}")
     if data.get("delta_truncated"):
