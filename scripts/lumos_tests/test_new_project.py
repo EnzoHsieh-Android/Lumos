@@ -1348,7 +1348,8 @@ def t_newproj_undone_said_in_code_review():
     fast = {"_codeloop_pitfalls_tier": lambda *_a: ({}, "light", None), "_codeloop_unseen_step": lambda *_a, **_k: None}      # 分級不是這裡要驗的
 
     def review(b):
-        b.init("--name", "p", "--stack", "csharp")
+        b.write("tools/gen.py", "x = 1\n")      # 已經有程式的專案:不寫起始檔。寫了的話,裝了 .NET 的機器每次檢查都會真的建置,要跑五分多鐘
+        b.init("--name", "p", "--new", "--stack", "csharp")
         base = b.commit()
         b.write("a.cs", "class A {}\n")
         sha = b.commit()

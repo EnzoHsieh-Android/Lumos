@@ -404,6 +404,8 @@ def t_merge_pr_reads_real_workflow():
     suite, steps = m.read_workflow(Path(GRAPHCTL).parent.parent / ".github/workflows/ci.yml")
     names = [s["name"] for s in steps if "run" in s]
     check("①算範圍那步與每道關卡都讀到", suite["id"] == "suite" and all(any(n.startswith(g) for n in names) for g in ("Graph doctor", "證據大小", "code-loop gate", "note-shape", "drift check", "Anchor verify")), str(names))
+    every = [s["name"] for s in m.read_steps(_load_lumos_module()._ci_split_jobs(m.source_lines(_prg_ci_text())), m.JOB)]
+    check("①b 關卡工作只少跑名單上那幾步,名單上的也都真的有", [n for n in every if n not in m.GATE_STEPS] == [s["name"] for s in steps] and set(m.GATE_STEPS) <= set(every), str(every))
     for kind in ("push", "pull_request"):
         ctx = {**m.event(kind, "a" * 40, "b" * 40, "c" * 40, "main", 7), "needs.prep.outputs.suite": "full", **{f"steps.range.outputs.{k}": k for k in ("before", "sha", "branch")}}
         for s in (suite, *steps):

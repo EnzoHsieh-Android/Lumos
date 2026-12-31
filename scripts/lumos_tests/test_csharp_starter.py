@@ -174,8 +174,16 @@ def _css_repo(files, vuln=None, checks=None, push_main=True, **over):
     return root
 
 
+def _css_no_dotnet():
+    """只有 git 的 PATH:有的機器在 /usr/bin 就裝了 .NET(GitHub 的就是),要測「沒裝」得自己造出來。"""
+    d = Path(tempfile.mkdtemp(prefix="gctl-css-none-"))
+    (d / "git").symlink_to(shutil.which("git"))
+    assert shutil.which("dotnet", path=str(d)) is None
+    return str(d)
+
+
 def _css_run(cmd, root, helper, *args, env=None, push=False, old=None):
-    path = os.pathsep.join([*([str(helper / "bin")] if helper else []), "/usr/bin", "/bin", "/usr/sbin", "/sbin"])
+    path = os.pathsep.join([str(helper / "bin"), "/usr/bin", "/bin", "/usr/sbin", "/sbin"]) if helper else _css_no_dotnet()
     e = {k: v for k, v in os.environ.items() if not k.startswith(("LUMOS_SKIP_", "GIT_"))}
     e.update(PATH=path, **(env or {}))
     rng = f"{old or _ss_sha(root, 'main')}..{_ss_sha(root)}"
@@ -604,6 +612,7 @@ def t_starter_never_half():
         """專案自己先有的兩支:.gitignore、雲端檢查檔。都不動,各自講少了什麼。"""
         b.write(".gitignore", "*.log\nbin/\n")
         b.write(".github/workflows/ci.yml", "name: mine\non: push\njobs: {}\n")
+        b.env["PATH"] = f"{b.bin}:{_css_no_dotnet()}"
         out = b.init("--name", "p", "--stack", "csharp")
         check("其餘起始檔照寫", all((b.p / f).is_file() for f in _CSS_STARTER), out[:1500])
         check("兩支都沒動", (b.p / ".gitignore").read_text(encoding="utf-8") == "*.log\nbin/\n" and (b.p / ".github/workflows/ci.yml").read_text(encoding="utf-8").startswith("name: mine"))
