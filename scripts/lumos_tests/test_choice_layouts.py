@@ -754,13 +754,22 @@ def t_choice_ci_layouts_d():
 
 def t_choice_ci_layouts_leave_no_fake_answers():
     """跑完布局之後,主程式記住的每一格都不能變成「看起來算過、其實是空的」:後面的考題跟它在同一個程序裡。
-    應抓到的錯:整批清成空的(沒算過時是 None 的那格,清完被當成算過,C# 與 Kotlin 都認不出來);別的考題對這種格子直接清空。"""
+    應抓到的錯:整批清成空的(沒算過時是 None 的那格,清完被當成算過,C# 與 Kotlin 都認不出來);布局之間或跑完沒忘掉;別的考題對這種格子直接清空。"""
+    import copy
     m = _load_lumos_inproc()
-    fresh, asked = _ckx_fresh(), m._stack_guess()
+    fresh, asked, stale = _ckx_fresh(), copy.deepcopy(m._stack_guess()), []       # 抄一份:跟主程式共用同一份的話,被清空時會一起變空,比不出來
+
+    class Leave(list):
+        """每個布局一跑完就在主程式的記憶裡留一筆;下一個布局跑完時看那一筆還在不在。"""
+
+        def append(self, out):
+            stale.append("上一個布局留的" in m._DRIFT_LS_CACHE)
+            m._DRIFT_LS_CACHE["上一個布局留的"] = out
     unset = [k for k, v in fresh.items() if v is None]
-    check("★前置★ 找得到「沒算過時是 None」的格子,而且那一格已經先算過", "_STACK_GUESS_CACHE" in unset and m._STACK_GUESS_CACHE is asked and {".cs", ".kt"} <= asked.keys(), str(unset))
+    check("★前置★ 找得到「沒算過時是 None」的格子,而且那一格已經先算過", "_STACK_GUESS_CACHE" in unset and m._STACK_GUESS_CACHE == asked and {".cs", ".kt"} <= asked.keys(), str(unset))
     had = {k for k in unset if getattr(m, k) is not None and not getattr(m, k)}         # 前面的考題留下的不算這一次的
-    got = _ckx_run("decl", [{**_CKX_PLAIN, "mode": "decl"}, {**_CKX_PLAIN, "mode": "decl", "base": 1}])
+    got = _ckx_run("decl", [{**_CKX_PLAIN, "mode": "decl"}, {**_CKX_PLAIN, "mode": "decl", "base": 1}], raw=Leave())
+    check("布局之間忘掉了上一個留的", stale == [False, False], str(stale))
     check("★前置★ 布局真的跑了、答案照表", len(got) == 2 and all(want == real for _x, want, real in got), str(got))
     fake = {k: repr(getattr(m, k)) for k in unset if getattr(m, k) is not None and not getattr(m, k) and k not in had}
     check("沒有一格從「沒算過」變成「算過但是空的」", not fake, str(fake))
