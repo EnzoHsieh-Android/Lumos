@@ -916,7 +916,13 @@ def t_choice_ci_wired():
     check("S10 整個工作的上限留得下這一步的上限加原本的 30 分鐘", job >= step + 30 and step * 60 > m._CHOICE_CI_TOTAL, f"{job} {step}")
     ver = (Path(GRAPHCTL).resolve().parent.parent / "configs/ast-grep/VERSION").read_text(encoding="utf-8").strip()
     act = (Path(GRAPHCTL).resolve().parent.parent / ".github/actions/test-tools/action.yml").read_text(encoding="utf-8")
-    check("S10 語法樹工具的版本只寫在一支檔,線上裝工具讀它", re.fullmatch(r"\d+\.\d+\.\d+", ver) and "configs/ast-grep/VERSION)" in act and not re.search(r"ast-grep-cli==\d", act), ver)
+    check("S10 語法樹工具的版本只寫在一支檔,線上裝工具讀它", re.fullmatch(r"\d+\.\d+\.\d+", ver) and "configs/ast-grep/VERSION" in act and not re.search(r"ast-grep-cli==\d", act), ver)
+    home, step = Path(GRAPHCTL).resolve().parent.parent / ".github/actions/test-tools", _ci_test_tools_steps()[1]["裝釘版本的 ast-grep"]
+    pin = r'''"ast-grep-cli==$(tr -d ' \r\n' < "$GITHUB_ACTION_PATH/../../../configs/ast-grep/VERSION")"'''      # 執行的是這裡寫死的,不執行從流程檔抽出來的字
+    check("S10 裝工具那一行跟這裡寫的一字不差", step.splitlines()[-1].strip() == f"run: python -m pip install --quiet {pin}", step)
+    with tempfile.TemporaryDirectory() as d:      # 雲端試跑把專案放在子資料夾,這一步不是從專案根跑的(2027-01-01 合併後試跑整個裝不起來)
+        r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", "echo " + pin], cwd=d, env={**os.environ, "GITHUB_ACTION_PATH": str(home)}, capture_output=True, text=True, timeout=60, check=False)
+    check("S10 裝工具那一行從別的資料夾跑也讀得到版本", (r.returncode, r.stdout, r.stderr) == (0, f"ast-grep-cli=={ver}\n", ""), f"{r.returncode} {r.stdout} {r.stderr}")
 
 
 def t_choice_ci_doctor_hint():

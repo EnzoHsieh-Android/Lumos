@@ -1,0 +1,180 @@
+diff --git a/docs/lumos-toolchain-knowledge/Systems/從零專案考題.md b/docs/lumos-toolchain-knowledge/Systems/從零專案考題.md
+index 2944d7478..3c164eb11 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/從零專案考題.md
++++ b/docs/lumos-toolchain-knowledge/Systems/從零專案考題.md
+@@ -36,7 +36,7 @@ summary: |-
+   PITFALL:只印一句固定的話,原本的錯誤還是整段跑出來 [出處:2026-12-26 代碼審第 5、6 輪] [根因:還在處理那個錯誤的區塊裡又出錯或被按停,Python 會把前一個錯誤一起印] [觸發:在處理錯誤的區塊裡記帳、開程序] [不適用:公開題,那裡本來就要看到原因] [修法:先記下錯誤的種類,離開那個區塊才記帳與印訊息] [test:t_route_benchmark_holdout_stays_sealed]
+   PITFALL:檢查「開出去的程序都收掉了」的測試在機器忙時偶發誤紅 [出處:2026-12-26 代碼審第 7 輪] [根因:強制收掉後,孫程序要等系統回收才查不到;主程式結束了還沒回收時再送訊號,macOS 會回不允許] [觸發:收完程序馬上查它在不在] [不適用:5 秒後還查得到,那是測試抓到真的漏收] [修法:查程序在不在一律用同一支會重看 5 秒的小函式] [test:t_route_benchmark_broken_is_not_clean]
+   RULE:結果裡的版本只是提交編號,看不出有沒有沒提交的改動;量之前先確認要量的那份工作區乾淨,量的途中不動它 [依據:人] [since:2026-12-26] [confirmed:2026-12-26] [retire:人裁] [until:2027-06-30]
+-  PITFALL:審查席那段按停或被停掉之後偶爾停不下來,要等審查自己跑完 [出處:2027-01-01 主線線上檢查] [根因:停止訊號可能由別的執行緒收到,處理它的程式只在主執行緒跑,而主執行緒不設時限地等結果就輪不到] [觸發:主執行緒等多條執行緒的結果] [不適用:只有一條執行緒、主執行緒自己在等外部指令] [修法:每場做完自己排進佇列,主執行緒每半秒醒一次去拿;不照發出的順序等(後面那場先出錯會停不下來),也不反覆直接等那些結果物件(等的時候拿著鎖,訊號剛好落在那裡會卡死)] [test:t_route_benchmark_broken_is_not_clean]
++  PITFALL:審查席那段按停或被停掉之後偶爾停不下來,要等審查自己跑完 [出處:2027-01-01 主線線上檢查] [根因:停止訊號可能由別的執行緒收到,處理它的程式只在主執行緒跑,而主執行緒不設時限地等結果就輪不到] [觸發:主執行緒等多條執行緒的結果] [不適用:只有一條執行緒、主執行緒自己在等外部指令] [修法:每場做完自己排進佇列,主執行緒每半秒醒一次去拿;不照發出的順序等(後面那場先出錯會停不下來),主執行緒也不碰那些結果物件(碰它要拿鎖,訊號剛好落在那裡會卡死);送出審查那一瞬間還是會拿鎖,那裡只縮小、沒有消除] [test:t_route_benchmark_broken_is_not_clean]
+ ---
+ # 從零專案考題
+ 
+diff --git a/governance/eval/route-benchmark/reviewer.py b/governance/eval/route-benchmark/reviewer.py
+index 01b657211..cb3c63536 100644
+--- a/governance/eval/route-benchmark/reviewer.py
++++ b/governance/eval/route-benchmark/reviewer.py
+@@ -75,26 +75,32 @@ def panel(stack, versions, materials, tool, model, rounds, folder):
+     folder = Path(folder)
+     folder.mkdir(parents=True)
+     idioms = "\n\n# 團隊慣例\n" + "\n\n".join((Path(tool) / "skills" / n).read_text() for n in stack.idioms)
+-    jobs = {}
++    sent, got, done = [], {}, queue.SimpleQueue()
++
++    def one(key, prompt):
++        """做完自己排進佇列。主執行緒不碰 pool 給的結果物件:碰它要拿鎖,停止訊號剛好落在那一刻,鎖就不會放、整支卡死。"""
++        try:
++            done.put((key, ask(prompt, model, folder), None))
++        except BaseException as e:  # noqa: BLE001 — 交回主執行緒再丟
++            done.put((key, None, e))
+     with cf.ThreadPoolExecutor(6) as pool:
+         try:
+             for i in range(rounds):
+                 for arm in ARMS:
+                     for v, files in versions.items():
+                         extra = "" if arm == ARMS[0] else materials[v] + idioms
+-                        jobs[arm, v, i] = pool.submit(ask, ASK.format(need=NEED[stack.lang]) + shown(stack.lang, files) + extra, model, folder)
+-            done, left = queue.SimpleQueue(), len(jobs)
+-            for j in jobs.values():
+-                j.add_done_callback(done.put)
+-            while left:
++                        sent.append((arm, v, i))
++                        pool.submit(one, sent[-1], ASK.format(need=NEED[stack.lang]) + shown(stack.lang, files) + extra)
++            while len(got) < len(sent):
+                 with contextlib.suppress(queue.Empty):
+-                    done.get(timeout=0.5).result()  # 等短一點,主執行緒才輪得到處理訊號;哪一場先出錯就先停,不照發出的順序等
+-                    left -= 1
+-            got = {k: j.result() for k, j in jobs.items()}
++                    key, said, broke = done.get(timeout=0.5)  # 等短一點,主執行緒才輪得到處理訊號;哪一場先出錯就先停,不照發出的順序等
++                    if broke:
++                        raise broke
++                    got[key] = said
+         except BaseException:  # 按停:還沒發的不再發(要付費);正在跑的收掉
+             pool.shutdown(wait=False, cancel_futures=True)
+             stacks.stop_live()
+             raise
+     out = {arm: {v: [got[arm, v, i][0] for i in range(rounds)] for v in versions} for arm in ARMS}
+-    lost = {f"{arm}/{v}/第 {i + 1} 輪": why for (arm, v, i), (said, _, why) in got.items() if said is None}
++    lost = {f"{arm}/{v}/第 {i + 1} 輪": got[arm, v, i][2] for arm, v, i in sent if got[arm, v, i][0] is None}
+     return out, round(sum(usd for _, usd, _ in got.values()), 2), lost
+diff --git a/governance/eval/route-benchmark/selftest.py b/governance/eval/route-benchmark/selftest.py
+index 9f96e664b..2bdfb99a1 100755
+--- a/governance/eval/route-benchmark/selftest.py
++++ b/governance/eval/route-benchmark/selftest.py
+@@ -320,18 +320,37 @@ def t_interrupted_review_stops_paying():
+             check("t_interrupted 沒發完的不發", len(sent) < 30, len(sent))
+ 
+ 
++def t_every_review_lands_in_its_own_cell():
++    """全部正常做完:每一格放的是自己那場的結果,做完就回來,一場都不少、不多等。"""
++    def ask(prompt, *_):
++        time.sleep(0.3 if "材料甲" in prompt else 0)  # 先發的反而後做完
++        return [{"message": next((w for w in ("材料甲", "材料乙") if w in prompt), "沒有材料")}], 1, ""
++    with tempfile.TemporaryDirectory() as d, patched(reviewer, ask=ask), patched(stacks, STOPPING=threading.Event()):
++        began = time.time()
++        out, usd, lost = reviewer.panel(stacks.CSHARP, {"a": {}, "b": {}}, {"a": "材料甲", "b": "材料乙"}, stacks.REPO, "m", 4, Path(d) / "p")
++        took = time.time() - began
++    said = {(arm, v): [x[0]["message"] for x in rounds] for arm, each in out.items() for v, rounds in each.items()}
++    bare, full = reviewer.ARMS
++    want = {(bare, "a"): ["沒有材料"] * 4, (bare, "b"): ["沒有材料"] * 4, (full, "a"): ["材料甲"] * 4, (full, "b"): ["材料乙"] * 4}
++    check("t_every_review 每一格都是自己的、花費與沒讀成的也對", (said, usd, lost) == (want, 16, {}) and took < 10, (said, usd, lost, took))
++    with tempfile.TemporaryDirectory() as d:
++        check("t_every_review 零輪不會等下去", reviewer.panel(stacks.CSHARP, {"a": {}}, {"a": "x"}, stacks.REPO, "m", 0, Path(d) / "p")[1:] == (0, {}))
++
++
+ def t_one_broken_review_stops_the_rest():
+     """後面發的那一場先出錯:前面還在跑的馬上收掉,不等它們跑完,也不留下程序。"""
+     turn, began = itertools.count(1), time.time()
+ 
+     def ask(_prompt, _model, folder):
+         n = next(turn)
+-        if n != 4:
++        if n == 1:  # 先有一場做完,後面的照樣要看著
++            return [], 0, ""
++        if n != 5:
+             stacks.finish(["sh", "-c", f"echo $$ > {n}.tmp; mv {n}.tmp {n}.pid; sleep 20"], cwd=folder)
+             return [], 0, ""
+-        while len(list(folder.glob("*.pid"))) < 5 and time.time() < began + 15:
++        while len(list(folder.glob("*.pid"))) < 4 and time.time() < began + 15:
+             time.sleep(0.02)
+-        raise RuntimeError("第四場壞了")
++        raise RuntimeError("第五場壞了")
+     with tempfile.TemporaryDirectory() as d, patched(reviewer, ask=ask), patched(stacks, STOPPING=threading.Event()):
+         try:
+             reviewer.panel(stacks.CSHARP, {run.CLEAN: {}}, {run.CLEAN: "x"}, stacks.REPO, "m", 3, Path(d) / "p")
+@@ -339,7 +358,7 @@ def t_one_broken_review_stops_the_rest():
+         except RuntimeError as e:
+             said = str(e)
+         took, pids = time.time() - began, [int(f.read_text()) for f in (Path(d) / "p").glob("*.pid")]
+-        check("t_one_broken 丟的是那一場的錯、馬上停、程序都收掉", (said, len(pids), _left_over(pids)) == ("第四場壞了", 5, []) and took < 15, (said, pids, took))
++        check("t_one_broken 丟的是那一場的錯、馬上停、程序都收掉", (said, len(pids), _left_over(pids)) == ("第五場壞了", 4, []) and took < 15, (said, pids, took))
+ 
+ 
+ def t_stopping_catches_late_starters():
+diff --git a/scripts/lumos_tests/test_cloud_run.py b/scripts/lumos_tests/test_cloud_run.py
+index f2e1021b9..d98f315cc 100644
+--- a/scripts/lumos_tests/test_cloud_run.py
++++ b/scripts/lumos_tests/test_cloud_run.py
+@@ -925,25 +925,33 @@ def t_cloud_run_workflow_shape():
+ 
+ 
+ def t_cloud_run_tools_find_repo_files():
+-    """[雲端試跑] 裝工具的共用動作要讀的專案檔都真的在、從動作自己的位置找得到,而且試跑把被測的提交整份取出來。判準來源:2027-01-01 合併後試跑每一台都裝不起工具。
+-    翻紅釘:改回相對路徑、檔改名、或試跑改成只取出一部分 → 紅。"""
++    """[雲端試跑] 裝工具的共用動作讀專案的檔,一律從動作自己的位置算起、檔也真的在;試跑把被測的提交整份取出來。判準來源:2027-01-01 合併後試跑每一台都裝不起工具。
++    看的是步驟原文裡出現的專案路徑,名字拆開再拼起來的看不到;那種要靠真的送一次試跑。翻紅釘:改回相對路徑、檔改名、或試跑改成只取出一部分 → 紅。"""
++    import posixpath
+     repo, home = Path(GRAPHCTL).resolve().parents[1], "$GITHUB_ACTION_PATH/../../../"
+-    tracked = set(subprocess.run(["git", "-C", str(repo), "ls-files"], capture_output=True, text=True, timeout=60, check=True).stdout.splitlines())
++    tracked = set(subprocess.run(["git", "-C", str(repo), "-c", "core.quotepath=off", "ls-files"], capture_output=True, text=True, timeout=60, check=True).stdout.splitlines())
++    known = tracked | {d for f in tracked for d in (str(x) for x in Path(f).parents) if d != "."}
+ 
+-    def bad(steps):
+-        """(從動作位置讀到的檔, 有問題的)。專案裡有這支檔、卻沒有從動作位置算起,就是相對路徑。"""
+-        text = "\n".join(steps.values())
++    def bad(text):
++        """(從動作位置讀到的檔, 有問題的字)。"""
+         good = re.findall(re.escape(home) + r"([\w./-]+)", text)
+-        loose = [w for w in re.findall(r"[\w.-]+(?:/[\w.-]+)+", re.sub(re.escape(home) + r"\S+", "", text)) if w in tracked]
++        rest = re.sub(re.escape(home) + r"[\w./-]+", "", text)
++        loose = [w for w in re.findall(r"[\w./-]+", rest) if posixpath.normpath(w) in known or w.split("/")[0] in ("GITHUB_WORKSPACE", "github.workspace", "working-directory")]
+         return good, loose + [w for w in good if w not in tracked]
+-    steps = _ci_test_tools_steps()[1]
+-    good, wrong = bad(steps)
+-    check("讀得到版本檔,沒有相對路徑、沒有不存在的檔", good == ["configs/ast-grep/VERSION"] and wrong == [], f"{good} {wrong}")
+-    check("改回相對路徑 → 抓得到", bad({k: v.replace(home, "") for k, v in steps.items()})[1] == ["configs/ast-grep/VERSION"])
+-    check("指到不存在的檔 → 抓得到", bad({k: v.replace("VERSION", "VERSION2") for k, v in steps.items()})[1] == ["configs/ast-grep/VERSION2"])
+-    flow = (repo / ".github/workflows/cloud-run.yml").read_text(encoding="utf-8")
+-    take = flow[flow.index("          path: subject\n"):].split("      - uses:")[0]
+-    check("被測的提交整份取出,不挑資料夾", "ref: ${{ needs.prepare.outputs.commit }}" in take and "sparse" not in take and "filter:" not in take, take)
++    text = "\n".join(_ci_test_tools_steps()[1].values())
++    check("讀得到版本檔,沒有從別處算起的專案路徑、沒有不存在的檔", bad(text) == (["configs/ast-grep/VERSION"], []), str(bad(text)))
++    for more in ("cat configs/ast-grep/VERSION", "cat ./configs/ast-grep/VERSION", "cat LICENSE", "cd configs/ast-grep && cat VERSION", 'cat "$GITHUB_WORKSPACE/configs/ast-grep/VERSION"',
++                 "cat ${{ github.workspace }}/LICENSE", 'cat "$GITHUB_ACTION_PATH/../../../configs/沒有這支.txt"', 'cat "$GITHUB_ACTION_PATH/../../../configs/none.txt"'):
++        check(f"多一步 {more} → 抓得到", bad(f"{text}\n      run: {more}")[1] != [], more)
++
++    def takes_all(flow):
++        """被測的提交那一步(整步,不看鍵的先後)有沒有整份取出。"""
++        step = [b for b in re.split(r"(?m)^      - ", flow) if re.search(r"(?m)^ +path: subject$", b)]
++        return len(step) == 1 and "ref: ${{ needs.prepare.outputs.commit }}" in step[0] and "sparse" not in step[0] and "filter:" not in step[0]
++    flow, at = (repo / ".github/workflows/cloud-run.yml").read_text(encoding="utf-8"), "          path: subject\n"
++    check("被測的提交整份取出,不挑資料夾", takes_all(flow) and flow.count(at) == 1)
++    for name, one in (("寫在前面", "          sparse-checkout: scripts\n" + at), ("寫在後面", at + "          sparse-checkout: scripts\n"), ("不取內容", "          filter: blob:none\n" + at)):
++        check(f"改成只取出一部分({name})→ 抓得到", not takes_all(flow.replace(at, one)))
+ 
+ 
+ def t_cloud_run_not_release_evidence():
+diff --git a/scripts/lumos_tests/test_route_benchmark.py b/scripts/lumos_tests/test_route_benchmark.py
+index 2baed6ea3..4c47e15f6 100644
+--- a/scripts/lumos_tests/test_route_benchmark.py
++++ b/scripts/lumos_tests/test_route_benchmark.py
+@@ -12,7 +12,7 @@ _RB_GROUPS = {
+                 "t_judged_sentences_stay_judged"),
+     "沒跑成不當成乾淨": ("t_segment_readers", "t_push_summary", "t_reviewer_never_counts_a_broken_answer_as_silence", "t_totals_always_carry_the_count",
+                  "t_nothing_waits_forever", "t_two_unlike_runs_are_named", "t_only_asked_is_not_caught", "t_report_says_what_is_missing",
+-                 "t_measure_compares_like_with_like", "t_interrupted_review_stops_paying", "t_one_broken_review_stops_the_rest",
++                 "t_measure_compares_like_with_like", "t_interrupted_review_stops_paying", "t_one_broken_review_stops_the_rest", "t_every_review_lands_in_its_own_cell",
+                  "t_closing_the_terminal_stops_everything", "t_stopping_catches_late_starters"),
+     "證明過期就不給分": ("t_stale_proof_is_refused", "t_bad_case_files_are_refused", "t_proof_catches_fake_cases", "t_public_run_is_guarded", "t_proving_leaves_no_daemon"),
+     "保留題不外流": ("t_holdout_stays_out_of_the_repo", "t_holdout_run_leaks_nothing_and_leaves_a_record", "t_holdout_trouble_never_shows_the_cause", "t_sealing_never_loses_the_old_set", "t_sealing_knows_the_repo_by_folder", "t_sealing_write_trouble_keeps_the_old_set", "t_reviewer_leaves_no_transcript"),

@@ -3,6 +3,7 @@
 import contextlib
 import dataclasses
 import io
+import itertools
 import json
 import os
 import shutil
@@ -319,6 +320,56 @@ def t_interrupted_review_stops_paying():
             check("t_interrupted 沒發完的不發", len(sent) < 30, len(sent))
 
 
+def t_every_review_lands_in_its_own_cell():
+    """全部正常做完:每一格放的是自己那場的結果,做完就回來,一場都不少、不多等。"""
+    def ask(prompt, *_):
+        time.sleep(0.3 if "材料甲" in prompt else 0)  # 先發的反而後做完
+        return [{"message": next((w for w in ("材料甲", "材料乙") if w in prompt), "沒有材料")}], 1, ""
+    with tempfile.TemporaryDirectory() as d, patched(reviewer, ask=ask), patched(stacks, STOPPING=threading.Event()):
+        began = time.time()
+        out, usd, lost = reviewer.panel(stacks.CSHARP, {"a": {}, "b": {}}, {"a": "材料甲", "b": "材料乙"}, stacks.REPO, "m", 4, Path(d) / "p")
+        took = time.time() - began
+    said = {(arm, v): [x[0]["message"] for x in rounds] for arm, each in out.items() for v, rounds in each.items()}
+    bare, full = reviewer.ARMS
+    want = {(bare, "a"): ["沒有材料"] * 4, (bare, "b"): ["沒有材料"] * 4, (full, "a"): ["材料甲"] * 4, (full, "b"): ["材料乙"] * 4}
+    check("t_every_review 每一格都是自己的、花費與沒讀成的也對", (said, usd, lost) == (want, 16, {}) and took < 10, (said, usd, lost, took))
+    turn, real = itertools.count(1), reviewer.cf.ThreadPoolExecutor
+
+    def numbered(*_):  # 第幾場回第幾號、也花幾塊多;第三場是空的意見(算讀成了)、第六場沒讀成
+        n = next(turn)
+        return {3: [], 6: None}.get(n, [n]), n + 0.3, f"第{n}場的原文"
+    with tempfile.TemporaryDirectory() as d, patched(reviewer, ask=numbered), patched(reviewer.cf, ThreadPoolExecutor=lambda _: real(1)):  # 一次一場,發出的順序就是號碼
+        out, usd, lost = reviewer.panel(stacks.CSHARP, {"a": {}, "b": {}}, {"a": "x", "b": "y"}, stacks.REPO, "m", 2, Path(d) / "p")
+    want = {bare: {"a": [[1], [5]], "b": [[2], None]}, full: {"a": [[], [7]], "b": [[4], [8]]}}
+    check("t_every_review 每一輪放在自己的位置、花費加對、沒讀成的留下是哪一場與原文", (out, usd, lost) == (want, 38.4, {f"{bare}/b/第 2 輪": "第6場的原文"}), (out, usd, lost))
+    with tempfile.TemporaryDirectory() as d:
+        check("t_every_review 零輪不會等下去", reviewer.panel(stacks.CSHARP, {"a": {}}, {"a": "x"}, stacks.REPO, "m", 0, Path(d) / "p")[1:] == (0, {}))
+
+
+def t_one_broken_review_stops_the_rest():
+    """後面發的那一場先出錯:前面還在跑的馬上收掉,不等它們跑完,也不留下程序。"""
+    turn, began = itertools.count(1), time.time()
+
+    def ask(_prompt, _model, folder):
+        n = next(turn)
+        if n == 1:  # 先有一場做完,後面的照樣要看著
+            return [], 0, ""
+        if n != 5:
+            stacks.finish(["sh", "-c", f"echo $$ > {n}.tmp; mv {n}.tmp {n}.pid; sleep 20"], cwd=folder)
+            return [], 0, ""
+        while len(list(folder.glob("*.pid"))) < 4 and time.time() < began + 15:
+            time.sleep(0.02)
+        raise RuntimeError("第五場壞了")
+    with tempfile.TemporaryDirectory() as d, patched(reviewer, ask=ask), patched(stacks, STOPPING=threading.Event()):
+        try:
+            reviewer.panel(stacks.CSHARP, {run.CLEAN: {}}, {run.CLEAN: "x"}, stacks.REPO, "m", 3, Path(d) / "p")
+            said = "沒丟錯"
+        except RuntimeError as e:
+            said = str(e)
+        took, pids = time.time() - began, [int(f.read_text()) for f in (Path(d) / "p").glob("*.pid")]
+        check("t_one_broken 丟的是那一場的錯、馬上停、程序都收掉", (said, len(pids), _left_over(pids)) == ("第五場壞了", 4, []) and took < 15, (said, pids, took))
+
+
 def t_stopping_catches_late_starters():
     """按停那一刻才正要開程序的審查也要收掉;還在發的時候按停,剩下的不發。"""
     def late(*_):
@@ -354,13 +405,20 @@ def t_stopping_catches_late_starters():
 
 
 _STOPPED = """
-import sys
+import signal, sys, threading, time
 from pathlib import Path
 import reviewer, run, stacks
 here = Path(sys.argv.pop(1))
+def hit_this_thread():
+    while len(list(here.glob("*.pid"))) < 6:
+        time.sleep(0.05)
+    time.sleep(0.5)  # 等主執行緒停在等結果那裡
+    signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
 def act(a, work):
     (here / "work").write_text(str(work))
-    if sys.argv[0] == "審查":
+    if sys.argv[0].startswith("審查"):
+        if sys.argv[0] != "審查":
+            threading.Thread(target=hit_this_thread, daemon=True).start()
         reviewer.panel(stacks.CSHARP, {run.CLEAN: {}}, {run.CLEAN: "x"}, stacks.REPO, "m", 3, work / "p")
     else:
         stacks.finish(["claude"], cwd=work)
@@ -376,6 +434,9 @@ def _heed_signals():
         signal.signal(s, signal.SIG_DFL)
 
 
+STUCK = "30 秒還沒停"
+
+
 def _stop_a_run(how, *sent, through=()):
     """真的開一場、等該開的程序都起來再連送訊號。回傳(還活著幾支, 暫存夾還在嗎, 離開碼)。"""
     with tempfile.TemporaryDirectory() as d:
@@ -384,7 +445,7 @@ def _stop_a_run(how, *sent, through=()):
         (box / "claude").chmod(0o755)
         env = os.environ | {"PATH": d + os.pathsep + os.environ["PATH"], "PYTHONPATH": os.pathsep.join(sys.path)}
         p = subprocess.Popen([*through, sys.executable, "-B", "-c", _STOPPED, d, how], env=env, start_new_session=True, preexec_fn=_heed_signals, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        want, until = {"建置": 1, "審查": 6}[how], time.time() + 30
+        want, until = {"建置": 1, "審查": 6, "審查,訊號落在別的執行緒": 6}[how], time.time() + 30
         while len(list(box.glob("*.pid"))) < want and time.time() < until:
             time.sleep(0.05)
         inner = [int(f.read_text()) for f in box.glob("*.pid")]
@@ -392,7 +453,12 @@ def _stop_a_run(how, *sent, through=()):
             with contextlib.suppress(ProcessLookupError, PermissionError):  # 已經結束、還沒回收的,macOS 會回不允許
                 os.killpg(p.pid, one)
             time.sleep(0.0005)  # 關 zsh 終端時,兩次就是差這麼久
-        code = p.wait(timeout=30)
+        try:
+            code = p.wait(timeout=30)
+        except subprocess.TimeoutExpired:  # 停不下來:收掉,讓呼叫端講是哪一種情況
+            p.kill()
+            p.wait()
+            code = STUCK
         alive = _left_over(inner)
         for i in alive:
             os.kill(i, signal.SIGKILL)
@@ -411,6 +477,10 @@ def t_closing_the_terminal_stops_everything():
             # 兩種幾乎同時到時,先處理哪一個不一定,所以離開碼對到其中一個就好;按停要以按停訊號結束,呼叫它的 bash 腳本才會跟著停
             ends = [-s if s == ctrl_c else 128 + s for s in sent]
             check(f"t_closing {how}時收到 {'、'.join(s.name for s in sent)}", (alive, left) == (0, False) and code in ends, (alive, left, code))
+            if code == STUCK:  # 每卡一種要等 30 秒,全部等完會先撞到外層時限,反而看不到是哪一種
+                return
+    got = _stop_a_run("審查,訊號落在別的執行緒")
+    check("t_closing 停止訊號由別的執行緒收到也停得下來", got == (0, False, 128 + term), got)
     got = _stop_a_run("建置", hup, term, through=("nohup",))
     check("t_closing nohup 開的不理會關終端", got == (0, False, 128 + term), got)
 

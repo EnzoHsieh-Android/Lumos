@@ -1,0 +1,73 @@
+diff --git a/docs/lumos-toolchain-knowledge/Systems/測試執行器.md b/docs/lumos-toolchain-knowledge/Systems/測試執行器.md
+index 2de55c037..2f74319fd 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/測試執行器.md
++++ b/docs/lumos-toolchain-knowledge/Systems/測試執行器.md
+@@ -67,6 +67,7 @@ summary: |-
+   WHY:單支時限的環境變數 LUMOS_TEST_TIMEOUT 由主程式一支函式讀,執行器與合約測試共用;小數照用,負的、超過一天、不是數字照預設 180 秒並講一句 [出處:[[Projects/檢查變鬆要講出來_計劃]]] [因:兩邊各讀各的時,0.5 在執行器取整成 0 就變成不限時,寫錯字執行器直接當掉] [不選:執行器自己留一份讀法] [不選:主程式載不進來時不限時] [test:t_test_timeout_override_visible]
+   PITFALL:挑文件子集時讀到的類別原始碼是別的檔的幾行,行號剛好落在長字串結尾就整個當掉、推不上去 [出處:2026-12-30 推送前當掉] [根因:分檔都在入口的命名空間執行,類別只記得行號,標準庫拿那個行號去切測試總檔] [觸發:對分檔裡的類別用 inspect.getsource] [不適用:函式(程式物件自己帶檔名);測試抓到名單真的該變] [修法:逐檔看那一行是不是這個類別;切不出來的檔跳過,當場組出來的類別當成讀不到] [test:t_docs_suite_class_source] [test:t_docs_suite_list_survives_line_shift]
+   PITFALL:共用的裝測試工具動作換個地方用就裝不起來,雲端試跑每一台都沒有結果 [出處:2027-01-01 雲端補查合併後] [根因:動作用相對路徑讀版本檔,而試跑把專案放在子資料夾] [觸發:改那支動作、在裡面讀專案的檔;動作歸 [[Systems/bound-tests-gate]],試跑見 [[Systems/雲端試跑]]] [不適用:寫在流程檔裡、固定從專案根跑的步驟] [修法:路徑從動作自己的位置算起] [test:t_cloud_run_tools_find_repo_files]
++  WHY:守裝工具動作讀檔的考題只准列出的路徑寫法,其他一律判有問題 [出處:2027-01-01 代碼審第二、三輪] [因:原本逐一認壞寫法,連兩輪都被沒列到的寫法打穿,而漏掉的後果是雲端試跑整批沒結果] [不選:繼續補壞寫法清單] [代價:動作裡要用新的路徑寫法時,得先改考題的准許清單;交給別支程式去拼的路徑仍看不到] [test:t_cloud_run_tools_find_repo_files]
+ verified_by:
+   - "[[Verification/推送排隊與挑測試修復_2026-12-23]]"
+   - "[[Verification/2026-12-25_測試牆鐘門檻盤點]]"
+diff --git a/governance/eval/route-benchmark/selftest.py b/governance/eval/route-benchmark/selftest.py
+index 2bdfb99a1..b9db48ace 100755
+--- a/governance/eval/route-benchmark/selftest.py
++++ b/governance/eval/route-benchmark/selftest.py
+@@ -333,6 +333,15 @@ def t_every_review_lands_in_its_own_cell():
+     bare, full = reviewer.ARMS
+     want = {(bare, "a"): ["沒有材料"] * 4, (bare, "b"): ["沒有材料"] * 4, (full, "a"): ["材料甲"] * 4, (full, "b"): ["材料乙"] * 4}
+     check("t_every_review 每一格都是自己的、花費與沒讀成的也對", (said, usd, lost) == (want, 16, {}) and took < 10, (said, usd, lost, took))
++    turn, real = itertools.count(1), reviewer.cf.ThreadPoolExecutor
++
++    def numbered(*_):  # 第幾場回第幾號;第三場是空的意見(算讀成了)、第六場沒讀成
++        n = next(turn)
++        return {3: [], 6: None}.get(n, [n]), 1, f"第{n}場的原文"
++    with tempfile.TemporaryDirectory() as d, patched(reviewer, ask=numbered), patched(reviewer.cf, ThreadPoolExecutor=lambda _: real(1)):  # 一次一場,發出的順序就是號碼
++        out, usd, lost = reviewer.panel(stacks.CSHARP, {"a": {}, "b": {}}, {"a": "x", "b": "y"}, stacks.REPO, "m", 2, Path(d) / "p")
++    want = {bare: {"a": [[1], [5]], "b": [[2], None]}, full: {"a": [[], [7]], "b": [[4], [8]]}}
++    check("t_every_review 每一輪放在自己的位置、沒讀成的留下是哪一場與原文", (out, usd, lost) == (want, 8, {f"{bare}/b/第 2 輪": "第6場的原文"}), (out, usd, lost))
+     with tempfile.TemporaryDirectory() as d:
+         check("t_every_review 零輪不會等下去", reviewer.panel(stacks.CSHARP, {"a": {}}, {"a": "x"}, stacks.REPO, "m", 0, Path(d) / "p")[1:] == (0, {}))
+ 
+diff --git a/scripts/lumos_tests/test_cloud_run.py b/scripts/lumos_tests/test_cloud_run.py
+index d98f315cc..981323f8b 100644
+--- a/scripts/lumos_tests/test_cloud_run.py
++++ b/scripts/lumos_tests/test_cloud_run.py
+@@ -926,22 +926,28 @@ def t_cloud_run_workflow_shape():
+ 
+ def t_cloud_run_tools_find_repo_files():
+     """[雲端試跑] 裝工具的共用動作讀專案的檔,一律從動作自己的位置算起、檔也真的在;試跑把被測的提交整份取出來。判準來源:2027-01-01 合併後試跑每一台都裝不起工具。
+-    看的是步驟原文裡出現的專案路徑,名字拆開再拼起來的看不到;那種要靠真的送一次試跑。翻紅釘:改回相對路徑、檔改名、或試跑改成只取出一部分 → 紅。"""
+-    import posixpath
++    只准三種寫法:從動作位置推回專案根、接一支真的有的檔;下載用的暫存夾($d、$RUNNER_TEMP)底下;gh 的 -R 擁有者/專案。其他帶斜線的字、換目錄、直接寫專案裡的名字都算有問題。
++    看不到的是交給別支程式去拼的路徑(例 python -c),那種要靠真的送一次試跑。翻紅釘:改回相對路徑、檔改名、或試跑改成只取出一部分 → 紅。"""
+     repo, home = Path(GRAPHCTL).resolve().parents[1], "$GITHUB_ACTION_PATH/../../../"
+     tracked = set(subprocess.run(["git", "-C", str(repo), "-c", "core.quotepath=off", "ls-files"], capture_output=True, text=True, timeout=60, check=True).stdout.splitlines())
+-    known = tracked | {d for f in tracked for d in (str(x) for x in Path(f).parents) if d != "."}
++    known = tracked | {str(d) for f in tracked for d in Path(f).parents}
+ 
+     def bad(text):
+         """(從動作位置讀到的檔, 有問題的字)。"""
+-        good = re.findall(re.escape(home) + r"([\w./-]+)", text)
+-        rest = re.sub(re.escape(home) + r"[\w./-]+", "", text)
+-        loose = [w for w in re.findall(r"[\w./-]+", rest) if posixpath.normpath(w) in known or w.split("/")[0] in ("GITHUB_WORKSPACE", "github.workspace", "working-directory")]
+-        return good, loose + [w for w in good if w not in tracked]
++        code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
++        good, wrong = [], re.findall(r"working-directory|\b(?:cd|pushd)\b|\bd=(?!\"\$RUNNER_TEMP/)", code)
++        for w in re.findall(r"[^\s\"'=<>();|&]+", re.sub(r" -R [\w-]+/[\w-]+ ", " ", code)):
++            if w.startswith(home) and w[len(home):] in tracked:
++                good.append(w[len(home):])
++            elif w in known or ("/" in w and (".." in w or not w.startswith(("$d/", "$RUNNER_TEMP/")))):
++                wrong.append(w)
++        return good, wrong
+     text = "\n".join(_ci_test_tools_steps()[1].values())
+     check("讀得到版本檔,沒有從別處算起的專案路徑、沒有不存在的檔", bad(text) == (["configs/ast-grep/VERSION"], []), str(bad(text)))
+     for more in ("cat configs/ast-grep/VERSION", "cat ./configs/ast-grep/VERSION", "cat LICENSE", "cd configs/ast-grep && cat VERSION", 'cat "$GITHUB_WORKSPACE/configs/ast-grep/VERSION"',
+-                 "cat ${{ github.workspace }}/LICENSE", 'cat "$GITHUB_ACTION_PATH/../../../configs/沒有這支.txt"', 'cat "$GITHUB_ACTION_PATH/../../../configs/none.txt"'):
++                 "cat ${{ github.workspace }}/LICENSE", 'cat "$GITHUB_ACTION_PATH/../../../configs/沒有這支.txt"', 'cat "$GITHUB_ACTION_PATH/../../../configs/none.txt"',
++                 'cat "$PWD/configs/ast-grep/VERSION"', 'cat "${PWD}/configs/ast-grep/VERSION"', 'cat "$(pwd)/LICENSE"', "cat ~+/LICENSE", "cat subject/configs/ast-grep/VERSION",
++                 'cat "$GITHUB_ACTION_PATH/../../configs/ast-grep/VERSION"', "p=configs; cat $p/ast-grep/VERSION", "d=configs; cat $d/ast-grep/VERSION", "cat $d/../configs/ast-grep/VERSION", "ls configs"):
+         check(f"多一步 {more} → 抓得到", bad(f"{text}\n      run: {more}")[1] != [], more)
+ 
+     def takes_all(flow):
