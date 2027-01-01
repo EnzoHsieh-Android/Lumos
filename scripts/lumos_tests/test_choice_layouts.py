@@ -565,6 +565,27 @@ def _ckx_git_kind(cmd):
     return "blobs" if args[:1] == ["cat-file"] and any(a.startswith("--batch") for a in args) else ""
 
 
+_CKX_FRESH = {}        # 主程式剛載入時每一格的值,另外載入一份全新的抄下來,只抄一次
+
+
+def _ckx_fresh():
+    """主程式剛載入時,哪些格子是空的或還沒算過 → {名字: 值};名字含 CACHE 的不管是什麼值都列。"""
+    if not _CKX_FRESH:
+        _CKX_FRESH.update({k: v for k, v in vars(_load_lumos_module()).items() if not k.startswith("__") and (v is None or isinstance(v, (dict, list, set))) and (not v or "CACHE" in k)})
+    return _CKX_FRESH
+
+
+def _ckx_forget(m):
+    """主程式記住的答案全部忘掉,每一格都放回剛載入時的值。不能一律清成空的:有的格子沒算過時是 None,清成空的會被當成算過了,
+    同一個程序裡後面的考題就認不出程式語言(重新分片後踩到)。照剛載入的值放,以後新增的格子也不會踩到。"""
+    import copy
+    for k, v in _ckx_fresh().items():
+        if "CACHE" in k or k == "_SRCSET_DECL_WARNED":
+            setattr(m, k, copy.copy(v))
+    for f in [f for f in vars(m).values() if callable(getattr(f, "cache_clear", None))]:
+        f.cache_clear()
+
+
 def _ckx_run(mode, layouts, broke=None, raw=None):
     """每個布局真的跑一次 lumos choice-ci → [(布局, 表上的答案, 實際)];該講的原因沒講,實際那一格後面接「·沒講:…」。
     broke(布局, 指令) 回真的那幾支 git 讓它失敗(None=照 fail 維度;回「回 1」時離開碼是 1,跟「沒有」同一個);raw 給清單時收每一次印的全文。"""
@@ -613,8 +634,6 @@ def _ckx_run(mode, layouts, broke=None, raw=None):
             return copy.deepcopy(seen[(rel, text, lang)])
         m._choice_scan_one = scan_one
         saved = [("_choice_scan_one", scan)] + [once(x) for x in (() if broke else ("_vendored_range_states", "_choice_sample_check", "_choice_sg_version"))]
-        clear = [f.cache_clear for f in vars(m).values() if callable(getattr(f, "cache_clear", None))]
-        caches = [v for k, v in vars(m).items() if "CACHE" in k and isinstance(v, dict)]     # 每個布局都清掉:不准拿前一個布局記住的內容頂替這一次的 git 失敗
         subprocess.run = run
         try:
             for x, at in built:
@@ -636,11 +655,7 @@ def _ckx_run(mode, layouts, broke=None, raw=None):
                         (top / k).write_text(v + "\n", encoding="utf-8")
                 (repo.root / ".git/HEAD").write_text(sha["tip"] + "\n", encoding="utf-8")
                 state.update(refs=tuple(rows), fail="" if x.get("out") else x["fail"], x=x)
-                for f in clear:
-                    f()
-                for f in caches:
-                    f.clear()
-                getattr(m, "_SRCSET_DECL_WARNED", set()).clear()
+                _ckx_forget(m)          # 每個布局都忘掉:不准拿前一個布局記住的內容頂替這一次的 git 失敗
                 here.clear()
                 buf = io.StringIO()
                 with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
@@ -655,6 +670,7 @@ def _ckx_run(mode, layouts, broke=None, raw=None):
             subprocess.run = real
             for name, f in saved:
                 setattr(m, name, f)
+            _ckx_forget(m)              # 臨時專案的答案不留給後面的考題
         return got
     try:
         built = [(x, repo.build(x)) for x in layouts]
@@ -734,6 +750,25 @@ def t_choice_ci_layouts_d():
     pair = [x, {**x, "bad": "other-old"}]
     alone = [_ckx_run("decl", [y])[0] for y in pair]
     check("S3 同一批裡歷史相近的布局,答案跟各自單獨跑一樣", _ckx_run("decl", pair) == alone and all(w == r for _x, w, r in alone), str(alone))
+
+
+def t_choice_ci_layouts_leave_no_fake_answers():
+    """跑完布局之後,主程式記住的每一格都不能變成「看起來算過、其實是空的」:後面的考題跟它在同一個程序裡。
+    應抓到的錯:整批清成空的(沒算過時是 None 的那格,清完被當成算過,C# 與 Kotlin 都認不出來);別的考題對這種格子直接清空。"""
+    m = _load_lumos_inproc()
+    fresh, asked = _ckx_fresh(), m._stack_guess()
+    unset = [k for k, v in fresh.items() if v is None]
+    check("★前置★ 找得到「沒算過時是 None」的格子,而且那一格已經先算過", "_STACK_GUESS_CACHE" in unset and m._STACK_GUESS_CACHE is asked and {".cs", ".kt"} <= asked.keys(), str(unset))
+    had = {k for k in unset if getattr(m, k) is not None and not getattr(m, k)}         # 前面的考題留下的不算這一次的
+    got = _ckx_run("decl", [{**_CKX_PLAIN, "mode": "decl"}, {**_CKX_PLAIN, "mode": "decl", "base": 1}])
+    check("★前置★ 布局真的跑了、答案照表", len(got) == 2 and all(want == real for _x, want, real in got), str(got))
+    fake = {k: repr(getattr(m, k)) for k in unset if getattr(m, k) is not None and not getattr(m, k) and k not in had}
+    check("沒有一格從「沒算過」變成「算過但是空的」", not fake, str(fake))
+    left = {k: repr(getattr(m, k))[:80] for k, v in fresh.items() if "CACHE" in k and getattr(m, k) != v}
+    check("名字含 CACHE 的每一格都回到剛載入時的值", not left, str(left))
+    check("後面的考題照樣認得出 C# 與 Kotlin", m._stack_guess() == asked, str(m._stack_guess())[:200])
+    cleared = {k for k in re.findall(r"\._([A-Z][A-Z0-9_]*)\.clear\(\)", _suite_text()) if fresh.get("_" + k, 0) is None}
+    check("沒有別的考題對「沒算過時是 None」的格子直接清空", not cleared, str(sorted(cleared)))
 
 
 _CKX_RECORD = "governance/eval/choice_ci_layouts.json"      # 全部組合跑過一次的數字(在本機跑,太久不放常駐)。不放審查證據資料夾:雲端跑測試時不取出審查證據,讀那邊會找不到檔
