@@ -1,0 +1,41 @@
+diff --git a/docs/lumos-toolchain-knowledge/Systems/測試執行器.md b/docs/lumos-toolchain-knowledge/Systems/測試執行器.md
+index feb77626d..80ad94093 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/測試執行器.md
++++ b/docs/lumos-toolchain-knowledge/Systems/測試執行器.md
+@@ -68,6 +68,7 @@ summary: |-
+   PITFALL:挑文件子集時讀到的類別原始碼是別的檔的幾行,行號剛好落在長字串結尾就整個當掉、推不上去 [出處:2026-12-30 推送前當掉] [根因:分檔都在入口的命名空間執行,類別只記得行號,標準庫拿那個行號去切測試總檔] [觸發:對分檔裡的類別用 inspect.getsource] [不適用:函式(程式物件自己帶檔名);測試抓到名單真的該變] [修法:逐檔看那一行是不是這個類別;切不出來的檔跳過,當場組出來的類別當成讀不到] [test:t_docs_suite_class_source] [test:t_docs_suite_list_survives_line_shift]
+   PITFALL:共用的裝測試工具動作換個地方用就裝不起來,雲端試跑每一台都沒有結果 [出處:2027-01-01 雲端補查合併後] [根因:動作用相對路徑讀版本檔,而試跑把專案放在子資料夾] [觸發:改那支動作、在裡面讀專案的檔;動作歸 [[Systems/bound-tests-gate]],試跑見 [[Systems/雲端試跑]]] [不適用:寫在流程檔裡、固定從專案根跑的步驟] [修法:路徑從動作自己的位置算起] [test:t_cloud_run_tools_find_repo_files]
+   WHY:裝測試工具的共用動作整份釘住,改一步就紅,合併前要真的送一次雲端試跑 [出處:2027-01-01 代碼審第二到四輪] [因:讀文字猜步驟會不會讀不到檔,列壞寫法、只准好寫法都試過,連三輪被新寫法穿過;找不找得到只有真的跑才知道] [不選:繼續補判讀規則] [代價:每次改步驟都要更新考題記的指紋;有沒有真的送試跑,考題看不出來] [test:t_cloud_run_tools_find_repo_files]
++  PITFALL:測速度的考題沒變慢也紅,測試重新分組後連紅、重跑也沒用 [出處:2027-01-01 線上檢查連紅兩次] [根因:同一個程序跑了上百支考題後物件很多,Python 完整清一次記憶體要一秒多,剛好落在計時的那一段] [觸發:在考題自己的程序裡量一小段計算、再跟固定秒數比] [不適用:量到的時間隨輸入變大而暴增,那是測試抓到真的變慢;量的是另開的程序] [修法:計時那一段關掉記憶體回收、結束還原成原本的狀態,時限不動] [test:t_psrc_inline_linear_time]
+ verified_by:
+   - "[[Verification/推送排隊與挑測試修復_2026-12-23]]"
+   - "[[Verification/2026-12-25_測試牆鐘門檻盤點]]"
+diff --git a/scripts/lumos_tests/test_101_psrc_first.py b/scripts/lumos_tests/test_101_psrc_first.py
+index 48dccd111..5bb1540fb 100644
+--- a/scripts/lumos_tests/test_101_psrc_first.py
++++ b/scripts/lumos_tests/test_101_psrc_first.py
+@@ -1307,14 +1307,21 @@ def t_psrc_inline_linear_time():
+     單行 2 萬個與 8 萬個 `<!--` 沒有 `-->`,各在 1 秒內(寬鬆上限,避免 CI 抖動;修前實測 7.2 秒、0.65 秒、約 10 秒——
+     2 萬個那條修前也在 1 秒內,單行的平方退化靠 8 萬個那條抓)。
+     翻紅釘:沒閉合後同一行還繼續找 `-->` 或往後面幾行找 → 平方時間 → 紅。"""
++    import gc
+     print("t_psrc_inline_linear_time")
+     m = _load_lumos_inproc()
+     for label, text in (("8000 行每行一個沒閉合的 <!--", "\n".join(f"- item {i} <!-- note" for i in range(8000))),
+                         ("單行 2 萬個 <!--", "x " + "<!--" * 20000),
+                         ("單行 8 萬個 <!--(2 萬個在平方時間下也只要 0.6 秒,抓不到退化)", "x " + "<!--" * 80000)):
+-        t0 = _cpu_now()
+-        got = m._plan_sources_uncomment(text)
+-        dt = _cpu_now() - t0
++        was = gc.isenabled()
++        gc.disable()   # 照 Python 官方 timeit 的建議:整套測試累積的物件很多,清一次要一秒多,剛好落在這裡會算到它頭上
++        try:
++            t0 = _cpu_now()
++            got = m._plan_sources_uncomment(text)
++            dt = _cpu_now() - t0
++        finally:
++            if was:
++                gc.enable()
+         print(f"    {label}: {dt:.3f} 秒")
+         check(f"{label} → 1 秒內", dt < 1.0, f"{dt:.2f}s")
+         check(f"{label} → 沒閉合照原樣留著", got == text, repr(got[:80]))

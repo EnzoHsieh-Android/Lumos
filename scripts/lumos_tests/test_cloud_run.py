@@ -924,6 +924,39 @@ def t_cloud_run_workflow_shape():
     check("本機的請求與結果不進版控", ".lumos/cloud-run/" in (repo / ".gitignore").read_text(encoding="utf-8").splitlines())
 
 
+def t_cloud_run_tools_find_repo_files():
+    """[雲端試跑] 裝工具的共用動作在雲端試跑也找得到專案的檔。判準來源:2027-01-01 合併後試跑每一台都裝不起工具。
+    找不找得到只有真的送一次才知道,看文字猜會一直漏(代碼審連三輪都有新寫法穿過)。所以整份釘住:註解、版本號與雜湊以外改了一個字就紅,提醒合併前要真的送一次試跑;有沒有真的送,這支考題看不出來。
+    翻紅釘:動作多一步或改一步、要讀的版本檔不見、試跑改成只取出一部分 → 紅。"""
+    import hashlib
+    repo = Path(GRAPHCTL).resolve().parents[1]
+    action = (repo / ".github/actions/test-tools/action.yml").read_text(encoding="utf-8")
+
+    def steps_print(text):
+        """註解、版本號與雜湊以外的內容算出來的指紋。"""
+        code = "\n".join(ln.rstrip() for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#"))
+        return hashlib.sha256(re.sub(r'(?m)^( +\w+_(?:VERSION|SHA256): )"[\w.]+"$', r"\1", code).encode()).hexdigest()
+    tried = "d76811a439b89a6bed3b555d0463d16b86a2996ea8a13bd8b742736f593eeb75"      # 換掉這個值的那次合併,要先送過試跑、結果是過
+    check("裝工具的動作跟記下的那份一樣", steps_print(action) == tried,
+          f"動作改過了(現在是 {steps_print(action)})。把這裡的值換掉、推到自己的分支,合併之前真的送一次:python3.14 scripts/cloud_run.py send --test t_cloud_run_not_release_evidence;結果是「過」才能合(試跑裝工具用的是推上去的那份,先推才試得到)")
+    check("它要讀的版本檔在專案裡", (repo / "configs/ast-grep/VERSION").is_file() and action.count("$GITHUB_ACTION_PATH/../../../configs/ast-grep/VERSION") == 1)
+    first, last = action.index("  steps:\n") + len("  steps:\n"), len(action)
+    for more in ("    - name: 多的\n      shell: bash\n      run: cat configs/ast-grep/VERSION\n", "    - shell: bash\n      run: cat LICENSE\n", '    - shell: bash\n      run: cat "$PWD/LICENSE"\n',
+                 '    - shell: bash\n      run: cp -R configs/ast-grep "$RUNNER_TEMP/r"\n', "    - shell: bash\n      run: v=`cat LICENS*`\n"):
+        for at in (first, last):
+            check(f"{'最前面' if at == first else '最後面'}多一步 {more.splitlines()[-1].strip()} → 抓得到", steps_print(action[:at] + more + action[at:]) != tried, more)
+    check("只升版本號與雜湊、只改註解 → 不算改", steps_print(re.sub(r'(_VERSION: |_SHA256: )"[\w.]+"', r'\1"9.9"', action) + "# 多一句\n") == tried)
+
+    def takes_all(flow):
+        """被測的提交那一步(整步,不看鍵的先後)有沒有整份取出。"""
+        step = [b for b in re.split(r"(?m)^      - ", flow) if re.search(r"(?m)^ +path: subject$", b)]
+        return len(step) == 1 and "ref: ${{ needs.prepare.outputs.commit }}" in step[0] and "sparse" not in step[0] and "filter:" not in step[0]
+    flow, at = (repo / ".github/workflows/cloud-run.yml").read_text(encoding="utf-8"), "          path: subject\n"
+    check("被測的提交整份取出,不挑資料夾", takes_all(flow) and flow.count(at) == 1)
+    for name, one in (("寫在前面", "          sparse-checkout: scripts\n" + at), ("寫在後面", at + "          sparse-checkout: scripts\n"), ("不取內容", "          filter: blob:none\n" + at)):
+        check(f"改成只取出一部分({name})→ 抓得到", not takes_all(flow.replace(at, one)))
+
+
 def t_cloud_run_not_release_evidence():
     """[雲端試跑 S13] 同一個提交只有成功的試跑、沒有正式檢查時,等線上結果的指令說沒有這一趟、不是綠;結果檔與畫面都講不是放行證據;
     主程式與推送掛鉤沒有一處讀試跑的結果。判準來源:工作單「不能拿試跑結果當放行證據」。翻紅釘:試跑流程改名成 CI。"""

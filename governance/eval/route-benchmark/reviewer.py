@@ -3,7 +3,9 @@
 這不是完整的 lumos 代碼審:沒有多席分工、沒有工具可以跑、沒有辯方。
 """
 import concurrent.futures as cf
+import contextlib
 import json
+import queue
 import re
 from pathlib import Path
 
@@ -73,19 +75,32 @@ def panel(stack, versions, materials, tool, model, rounds, folder):
     folder = Path(folder)
     folder.mkdir(parents=True)
     idioms = "\n\n# 團隊慣例\n" + "\n\n".join((Path(tool) / "skills" / n).read_text() for n in stack.idioms)
-    jobs = {}
+    sent, got, done = [], {}, queue.SimpleQueue()
+
+    def one(key, prompt):
+        """做完自己排進佇列。主執行緒不碰 pool 給的結果物件:碰它要拿鎖,停止訊號剛好落在那一刻,鎖就不會放、整支卡死。"""
+        try:
+            done.put((key, ask(prompt, model, folder), None))
+        except BaseException as e:  # 交回主執行緒再丟
+            done.put((key, None, e))
     with cf.ThreadPoolExecutor(6) as pool:
         try:
             for i in range(rounds):
                 for arm in ARMS:
                     for v, files in versions.items():
                         extra = "" if arm == ARMS[0] else materials[v] + idioms
-                        jobs[arm, v, i] = pool.submit(ask, ASK.format(need=NEED[stack.lang]) + shown(stack.lang, files) + extra, model, folder)
-            got = {k: j.result() for k, j in jobs.items()}
+                        sent.append((arm, v, i))
+                        pool.submit(one, sent[-1], ASK.format(need=NEED[stack.lang]) + shown(stack.lang, files) + extra)
+            while len(got) < len(sent):
+                with contextlib.suppress(queue.Empty):
+                    key, said, broke = done.get(timeout=0.5)  # 等短一點,主執行緒才輪得到處理訊號;哪一場先出錯就先停,不照發出的順序等
+                    if broke:
+                        raise broke
+                    got[key] = said
         except BaseException:  # 按停:還沒發的不再發(要付費);正在跑的收掉
             pool.shutdown(wait=False, cancel_futures=True)
             stacks.stop_live()
             raise
     out = {arm: {v: [got[arm, v, i][0] for i in range(rounds)] for v in versions} for arm in ARMS}
-    lost = {f"{arm}/{v}/第 {i + 1} 輪": why for (arm, v, i), (said, _, why) in got.items() if said is None}
+    lost = {f"{arm}/{v}/第 {i + 1} 輪": got[arm, v, i][2] for arm, v, i in sent if got[arm, v, i][0] is None}
     return out, round(sum(usd for _, usd, _ in got.values()), 2), lost

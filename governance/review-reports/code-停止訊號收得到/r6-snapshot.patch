@@ -1,0 +1,368 @@
+diff --git a/.github/actions/test-tools/action.yml b/.github/actions/test-tools/action.yml
+index 8f5dd968e..df8138017 100644
+--- a/.github/actions/test-tools/action.yml
++++ b/.github/actions/test-tools/action.yml
+@@ -1,5 +1,6 @@
+ # 測試要用的五支外部工具:版本、雜湊、下載方式只寫這一份(ast-grep 的版本例外:寫在 configs/ast-grep/VERSION,專案的雲端補查也照它裝)。線上檢查的準備與全套分片都用它,升版只改這裡與那支檔。
+ # 呼叫前要先裝好 Python(ast-grep 用 pip 裝)。
++# 讀專案的檔一律從 $GITHUB_ACTION_PATH 算起,不寫相對路徑:雲端試跑把專案放在子資料夾,相對路徑會找不到。改了步驟 t_cloud_run_tools_find_repo_files 會紅,照它印的做:更新指紋、推上去、合併前真的送一次雲端試跑。
+ name: 裝測試要用的外部工具
+ description: 裝釘死版本的 ast-grep、detekt、compose-rules 外掛、gitleaks、oasdiff
+ inputs:
+@@ -14,7 +15,7 @@ runs:
+     - name: 裝釘版本的 ast-grep
+       if: inputs.only == ''
+       shell: bash
+-      run: python -m pip install --quiet "ast-grep-cli==$(tr -d ' \r\n' < configs/ast-grep/VERSION)"
++      run: python -m pip install --quiet "ast-grep-cli==$(tr -d ' \r\n' < "$GITHUB_ACTION_PATH/../../../configs/ast-grep/VERSION")"
+     # detekt 推送前真的擋的測試要真的 detekt;CI 上沒裝會判紅(本機沒裝才略過)。釘 1.23.8(Projects/Android的detekt推送前真的擋_計劃 範圍 6、S8)。
+     # ★CI 第一個非 pip 的工具下載,以後別的工具照這步抄★:下載 GitHub 發布檔 → 比對寫死的 sha256(不符整步失敗)→ 解開 → 放進 PATH。
+     # sha256 是 2026-11-06 本機下載同一個檔算的;官方發布頁沒公布這個檔的雜湊(GitHub 這個舊發布的資產沒有 digest 欄),
+diff --git a/docs/lumos-toolchain-knowledge/Systems/從零專案考題.md b/docs/lumos-toolchain-knowledge/Systems/從零專案考題.md
+index c9c7c1768..a1bebbc46 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/從零專案考題.md
++++ b/docs/lumos-toolchain-knowledge/Systems/從零專案考題.md
+@@ -2,7 +2,7 @@
+ type: system
+ status: doing
+ created: 2026-12-25
+-updated: 2026-12-28
++updated: 2027-01-01
+ responsibility: 負責用埋好錯的小訂單專案量 lumos 路線哪一段抓得到、停幾次、花多久;不負責量手冊改版(技能檔改版評測)、不擋任何東西
+ aliases: []
+ about_code:
+@@ -36,6 +36,7 @@ summary: |-
+   PITFALL:只印一句固定的話,原本的錯誤還是整段跑出來 [出處:2026-12-26 代碼審第 5、6 輪] [根因:還在處理那個錯誤的區塊裡又出錯或被按停,Python 會把前一個錯誤一起印] [觸發:在處理錯誤的區塊裡記帳、開程序] [不適用:公開題,那裡本來就要看到原因] [修法:先記下錯誤的種類,離開那個區塊才記帳與印訊息] [test:t_route_benchmark_holdout_stays_sealed]
+   PITFALL:檢查「開出去的程序都收掉了」的測試在機器忙時偶發誤紅 [出處:2026-12-26 代碼審第 7 輪] [根因:強制收掉後,孫程序要等系統回收才查不到;主程式結束了還沒回收時再送訊號,macOS 會回不允許] [觸發:收完程序馬上查它在不在] [不適用:5 秒後還查得到,那是測試抓到真的漏收] [修法:查程序在不在一律用同一支會重看 5 秒的小函式] [test:t_route_benchmark_broken_is_not_clean]
+   RULE:結果裡的版本只是提交編號,看不出有沒有沒提交的改動;量之前先確認要量的那份工作區乾淨,量的途中不動它 [依據:人] [since:2026-12-26] [confirmed:2026-12-26] [retire:人裁] [until:2027-06-30]
++  PITFALL:審查席那段按停或被停掉之後偶爾停不下來,要等審查自己跑完 [出處:2027-01-01 主線線上檢查] [根因:停止訊號可能由別的執行緒收到,處理它的程式只在主執行緒跑,而主執行緒不設時限地等結果就輪不到] [觸發:主執行緒等多條執行緒的結果] [不適用:只有一條執行緒、主執行緒自己在等外部指令] [修法:每場做完自己排進佇列,主執行緒每半秒醒一次去拿;不照發出的順序等(後面那場先出錯會停不下來),出錯的那場把例外一起排進去、由主執行緒丟出,主執行緒也不碰那些結果物件(碰它要拿鎖,訊號剛好落在那裡會卡死);送出審查那一瞬間還是會拿鎖,那裡只縮小、沒有消除] [test:t_route_benchmark_broken_is_not_clean]
+ ---
+ # 從零專案考題
+ 
+diff --git a/docs/lumos-toolchain-knowledge/Systems/測試執行器.md b/docs/lumos-toolchain-knowledge/Systems/測試執行器.md
+index 9dd72b4fa..feb77626d 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/測試執行器.md
++++ b/docs/lumos-toolchain-knowledge/Systems/測試執行器.md
+@@ -2,7 +2,7 @@
+ type: system
+ status: doing
+ created: 2026-11-05
+-updated: 2026-12-30
++updated: 2027-01-01
+ responsibility: 負責 scripts/test_lumos.py 的執行入口:參數解析、子集挑選(-k、--suite)、分片(--shard、耗時表)、不帶條件時的預設切片與彙總、暫存隔離與收尾;不負責個別測試的內容與判準(那些歸各功能的家)
+ aliases: []
+ about_code:
+@@ -66,6 +66,8 @@ summary: |-
+   RULE:只給測試用的環境變數(各道閘的生效日、型錄位置、指定控制終端、故障注入)只有測試執行器認,執行器以外一律回預設值;新增一個就要登記進主程式的登記表,名字像生效日的只准登記成測試用(唯一例外是 `LUMOS_CODELOOP_TIER_MATCH_SINCE`,登記成使用者可用,理由寫在登記表旁) [依據:人] [since:2026-12-28] [retire:when-gone:scripts/lumos::_ENV_TEST_ONLY] [confirmed:2026-12-28] [出處:[[Projects/選擇點沒查成就不放行_計劃]] 範圍 6、9] [test:t_test_only_env_ignored_outside_runner] [test:t_env_names_registered] [test:t_tty_override_only_in_test_runner]
+   WHY:單支時限的環境變數 LUMOS_TEST_TIMEOUT 由主程式一支函式讀,執行器與合約測試共用;小數照用,負的、超過一天、不是數字照預設 180 秒並講一句 [出處:[[Projects/檢查變鬆要講出來_計劃]]] [因:兩邊各讀各的時,0.5 在執行器取整成 0 就變成不限時,寫錯字執行器直接當掉] [不選:執行器自己留一份讀法] [不選:主程式載不進來時不限時] [test:t_test_timeout_override_visible]
+   PITFALL:挑文件子集時讀到的類別原始碼是別的檔的幾行,行號剛好落在長字串結尾就整個當掉、推不上去 [出處:2026-12-30 推送前當掉] [根因:分檔都在入口的命名空間執行,類別只記得行號,標準庫拿那個行號去切測試總檔] [觸發:對分檔裡的類別用 inspect.getsource] [不適用:函式(程式物件自己帶檔名);測試抓到名單真的該變] [修法:逐檔看那一行是不是這個類別;切不出來的檔跳過,當場組出來的類別當成讀不到] [test:t_docs_suite_class_source] [test:t_docs_suite_list_survives_line_shift]
++  PITFALL:共用的裝測試工具動作換個地方用就裝不起來,雲端試跑每一台都沒有結果 [出處:2027-01-01 雲端補查合併後] [根因:動作用相對路徑讀版本檔,而試跑把專案放在子資料夾] [觸發:改那支動作、在裡面讀專案的檔;動作歸 [[Systems/bound-tests-gate]],試跑見 [[Systems/雲端試跑]]] [不適用:寫在流程檔裡、固定從專案根跑的步驟] [修法:路徑從動作自己的位置算起] [test:t_cloud_run_tools_find_repo_files]
++  WHY:裝測試工具的共用動作整份釘住,改一步就紅,合併前要真的送一次雲端試跑 [出處:2027-01-01 代碼審第二到四輪] [因:讀文字猜步驟會不會讀不到檔,列壞寫法、只准好寫法都試過,連三輪被新寫法穿過;找不找得到只有真的跑才知道] [不選:繼續補判讀規則] [代價:每次改步驟都要更新考題記的指紋;有沒有真的送試跑,考題看不出來] [test:t_cloud_run_tools_find_repo_files]
+ verified_by:
+   - "[[Verification/推送排隊與挑測試修復_2026-12-23]]"
+   - "[[Verification/2026-12-25_測試牆鐘門檻盤點]]"
+diff --git a/governance/anchors/scripts/lumos_tests/test_choice_cloud.py.json b/governance/anchors/scripts/lumos_tests/test_choice_cloud.py.json
+index bebeab27b..004b204cf 100644
+--- a/governance/anchors/scripts/lumos_tests/test_choice_cloud.py.json
++++ b/governance/anchors/scripts/lumos_tests/test_choice_cloud.py.json
+@@ -1,6 +1,6 @@
+ {
+   "file": "scripts/lumos_tests/test_choice_cloud.py",
+-  "sha256": "962476fdf151642575624b9555d1beac77bbacb51766ea094c60bdef0127bf27",
+-  "approved_at": "2027-01-01T03:18:34+08:00",
+-  "note": "Oreo 授權無人值守代簽、待主人複核:接上最新主線後六支考題檔跟著改。兩邊都改過的三支(改檔前掛鉤、選擇點、git 環境守衛)各留兩邊的改動;git 結果重用改成也看從檔案餵的輸入;新的餵輸入入口算進「自己開子程序」;守衛名單改名與拿掉一條過期的;雲端檢查總表的假現場補一個欄位。沒有放寬斷言"
++  "sha256": "374f3db51aefb9618961f3395b2f85ba2c5634283feddbe06e3ffb71913faea6",
++  "approved_at": "2027-01-01T15:56:58+08:00",
++  "note": "停止訊號審查第一輪折入:裝工具那一行只執行考題寫死的那份、加一支守試跑要讀的檔的考題、從零專案考題多帶一支「一場出錯就全停」;只加嚴。AI 代簽,待主人複核"
+ }
+diff --git a/governance/anchors/scripts/lumos_tests/test_cloud_run.py.json b/governance/anchors/scripts/lumos_tests/test_cloud_run.py.json
+index 744ce560a..a4cc668bb 100644
+--- a/governance/anchors/scripts/lumos_tests/test_cloud_run.py.json
++++ b/governance/anchors/scripts/lumos_tests/test_cloud_run.py.json
+@@ -1,6 +1,6 @@
+ {
+   "file": "scripts/lumos_tests/test_cloud_run.py",
+-  "sha256": "82ca7e7c595ba4f34eeedcadbb43bdd3d411218990a1e718f307eabbdefa7ba8",
+-  "approved_at": "2026-12-27T00:13:15+08:00",
+-  "note": "代簽,待複核(主人 2026-12-22 授權工作區自行簽核):同一支雲端試跑形狀測試,只在失敗訊息加上算式,斷言條件不變"
++  "sha256": "f5e2ed9e218d1c288ea1ada205ed6cd4138314e5c481f91544e04004c0453f22",
++  "approved_at": "2027-01-01T16:49:38+08:00",
++  "note": "停止訊號審查第五輪的小項:只改考題裡一句註解。依無人值守授權 AI 代簽,待主人複核"
+ }
+diff --git a/governance/anchors/scripts/lumos_tests/test_route_benchmark.py.json b/governance/anchors/scripts/lumos_tests/test_route_benchmark.py.json
+index 1108e5f73..96ad443ab 100644
+--- a/governance/anchors/scripts/lumos_tests/test_route_benchmark.py.json
++++ b/governance/anchors/scripts/lumos_tests/test_route_benchmark.py.json
+@@ -1,6 +1,6 @@
+ {
+   "file": "scripts/lumos_tests/test_route_benchmark.py",
+-  "sha256": "3a8308ab66111107ebef51700bf202e46256662bd6e63c022905a2e14b795a96",
+-  "approved_at": "2026-12-28T03:20:12+08:00",
+-  "note": "執行者照本卡授權代簽,待複核:考題自測拆成三支後,把兩支新名字加進清單;斷言沒有減少"
++  "sha256": "9873ef8768b21c0e5e5c62f3708e783238880e4c5874eff9da50357ab47c4ad0",
++  "approved_at": "2027-01-01T16:06:42+08:00",
++  "note": "停止訊號審查第二輪折入:守雲端試跑的考題補齊審查員列的寫法、從零專案考題多帶一支「全部正常做完」;只加嚴。依無人值守授權 AI 代簽,待主人複核"
+ }
+diff --git a/governance/eval/route-benchmark/reviewer.py b/governance/eval/route-benchmark/reviewer.py
+index f732f6dd8..7c63203cd 100644
+--- a/governance/eval/route-benchmark/reviewer.py
++++ b/governance/eval/route-benchmark/reviewer.py
+@@ -3,7 +3,9 @@
+ 這不是完整的 lumos 代碼審:沒有多席分工、沒有工具可以跑、沒有辯方。
+ """
+ import concurrent.futures as cf
++import contextlib
+ import json
++import queue
+ import re
+ from pathlib import Path
+ 
+@@ -73,19 +75,32 @@ def panel(stack, versions, materials, tool, model, rounds, folder):
+     folder = Path(folder)
+     folder.mkdir(parents=True)
+     idioms = "\n\n# 團隊慣例\n" + "\n\n".join((Path(tool) / "skills" / n).read_text() for n in stack.idioms)
+-    jobs = {}
++    sent, got, done = [], {}, queue.SimpleQueue()
++
++    def one(key, prompt):
++        """做完自己排進佇列。主執行緒不碰 pool 給的結果物件:碰它要拿鎖,停止訊號剛好落在那一刻,鎖就不會放、整支卡死。"""
++        try:
++            done.put((key, ask(prompt, model, folder), None))
++        except BaseException as e:  # 交回主執行緒再丟
++            done.put((key, None, e))
+     with cf.ThreadPoolExecutor(6) as pool:
+         try:
+             for i in range(rounds):
+                 for arm in ARMS:
+                     for v, files in versions.items():
+                         extra = "" if arm == ARMS[0] else materials[v] + idioms
+-                        jobs[arm, v, i] = pool.submit(ask, ASK.format(need=NEED[stack.lang]) + shown(stack.lang, files) + extra, model, folder)
+-            got = {k: j.result() for k, j in jobs.items()}
++                        sent.append((arm, v, i))
++                        pool.submit(one, sent[-1], ASK.format(need=NEED[stack.lang]) + shown(stack.lang, files) + extra)
++            while len(got) < len(sent):
++                with contextlib.suppress(queue.Empty):
++                    key, said, broke = done.get(timeout=0.5)  # 等短一點,主執行緒才輪得到處理訊號;哪一場先出錯就先停,不照發出的順序等
++                    if broke:
++                        raise broke
++                    got[key] = said
+         except BaseException:  # 按停:還沒發的不再發(要付費);正在跑的收掉
+             pool.shutdown(wait=False, cancel_futures=True)
+             stacks.stop_live()
+             raise
+     out = {arm: {v: [got[arm, v, i][0] for i in range(rounds)] for v in versions} for arm in ARMS}
+-    lost = {f"{arm}/{v}/第 {i + 1} 輪": why for (arm, v, i), (said, _, why) in got.items() if said is None}
++    lost = {f"{arm}/{v}/第 {i + 1} 輪": got[arm, v, i][2] for arm, v, i in sent if got[arm, v, i][0] is None}
+     return out, round(sum(usd for _, usd, _ in got.values()), 2), lost
+diff --git a/governance/eval/route-benchmark/selftest.py b/governance/eval/route-benchmark/selftest.py
+index 37579b350..ab75bbe7f 100755
+--- a/governance/eval/route-benchmark/selftest.py
++++ b/governance/eval/route-benchmark/selftest.py
+@@ -3,6 +3,7 @@
+ import contextlib
+ import dataclasses
+ import io
++import itertools
+ import json
+ import os
+ import shutil
+@@ -319,6 +320,56 @@ def t_interrupted_review_stops_paying():
+             check("t_interrupted 沒發完的不發", len(sent) < 30, len(sent))
+ 
+ 
++def t_every_review_lands_in_its_own_cell():
++    """全部正常做完:每一格放的是自己那場的結果,做完就回來,一場都不少、不多等。"""
++    def ask(prompt, *_):
++        time.sleep(0.3 if "材料甲" in prompt else 0)  # 先發的反而後做完
++        return [{"message": next((w for w in ("材料甲", "材料乙") if w in prompt), "沒有材料")}], 1, ""
++    with tempfile.TemporaryDirectory() as d, patched(reviewer, ask=ask), patched(stacks, STOPPING=threading.Event()):
++        began = time.time()
++        out, usd, lost = reviewer.panel(stacks.CSHARP, {"a": {}, "b": {}}, {"a": "材料甲", "b": "材料乙"}, stacks.REPO, "m", 4, Path(d) / "p")
++        took = time.time() - began
++    said = {(arm, v): [x[0]["message"] for x in rounds] for arm, each in out.items() for v, rounds in each.items()}
++    bare, full = reviewer.ARMS
++    want = {(bare, "a"): ["沒有材料"] * 4, (bare, "b"): ["沒有材料"] * 4, (full, "a"): ["材料甲"] * 4, (full, "b"): ["材料乙"] * 4}
++    check("t_every_review 每一格都是自己的、花費與沒讀成的也對", (said, usd, lost) == (want, 16, {}) and took < 10, (said, usd, lost, took))
++    turn, real = itertools.count(1), reviewer.cf.ThreadPoolExecutor
++
++    def numbered(*_):  # 第幾場回第幾號、也花幾塊多;第三場是空的意見(算讀成了)、第六場沒讀成
++        n = next(turn)
++        return {3: [], 6: None}.get(n, [n]), n + 0.3, f"第{n}場的原文"
++    with tempfile.TemporaryDirectory() as d, patched(reviewer, ask=numbered), patched(reviewer.cf, ThreadPoolExecutor=lambda _: real(1)):  # 一次一場,發出的順序就是號碼
++        out, usd, lost = reviewer.panel(stacks.CSHARP, {"a": {}, "b": {}}, {"a": "x", "b": "y"}, stacks.REPO, "m", 2, Path(d) / "p")
++    want = {bare: {"a": [[1], [5]], "b": [[2], None]}, full: {"a": [[], [7]], "b": [[4], [8]]}}
++    check("t_every_review 每一輪放在自己的位置、花費加對、沒讀成的留下是哪一場與原文", (out, usd, lost) == (want, 38.4, {f"{bare}/b/第 2 輪": "第6場的原文"}), (out, usd, lost))
++    with tempfile.TemporaryDirectory() as d:
++        check("t_every_review 零輪不會等下去", reviewer.panel(stacks.CSHARP, {"a": {}}, {"a": "x"}, stacks.REPO, "m", 0, Path(d) / "p")[1:] == (0, {}))
++
++
++def t_one_broken_review_stops_the_rest():
++    """後面發的那一場先出錯:前面還在跑的馬上收掉,不等它們跑完,也不留下程序。"""
++    turn, began = itertools.count(1), time.time()
++
++    def ask(_prompt, _model, folder):
++        n = next(turn)
++        if n == 1:  # 先有一場做完,後面的照樣要看著
++            return [], 0, ""
++        if n != 5:
++            stacks.finish(["sh", "-c", f"echo $$ > {n}.tmp; mv {n}.tmp {n}.pid; sleep 20"], cwd=folder)
++            return [], 0, ""
++        while len(list(folder.glob("*.pid"))) < 4 and time.time() < began + 15:
++            time.sleep(0.02)
++        raise RuntimeError("第五場壞了")
++    with tempfile.TemporaryDirectory() as d, patched(reviewer, ask=ask), patched(stacks, STOPPING=threading.Event()):
++        try:
++            reviewer.panel(stacks.CSHARP, {run.CLEAN: {}}, {run.CLEAN: "x"}, stacks.REPO, "m", 3, Path(d) / "p")
++            said = "沒丟錯"
++        except RuntimeError as e:
++            said = str(e)
++        took, pids = time.time() - began, [int(f.read_text()) for f in (Path(d) / "p").glob("*.pid")]
++        check("t_one_broken 丟的是那一場的錯、馬上停、程序都收掉", (said, len(pids), _left_over(pids)) == ("第五場壞了", 4, []) and took < 15, (said, pids, took))
++
++
+ def t_stopping_catches_late_starters():
+     """按停那一刻才正要開程序的審查也要收掉;還在發的時候按停,剩下的不發。"""
+     def late(*_):
+@@ -354,13 +405,20 @@ def t_stopping_catches_late_starters():
+ 
+ 
+ _STOPPED = """
+-import sys
++import signal, sys, threading, time
+ from pathlib import Path
+ import reviewer, run, stacks
+ here = Path(sys.argv.pop(1))
++def hit_this_thread():
++    while len(list(here.glob("*.pid"))) < 6:
++        time.sleep(0.05)
++    time.sleep(0.5)  # 等主執行緒停在等結果那裡
++    signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
+ def act(a, work):
+     (here / "work").write_text(str(work))
+-    if sys.argv[0] == "審查":
++    if sys.argv[0].startswith("審查"):
++        if sys.argv[0] != "審查":
++            threading.Thread(target=hit_this_thread, daemon=True).start()
+         reviewer.panel(stacks.CSHARP, {run.CLEAN: {}}, {run.CLEAN: "x"}, stacks.REPO, "m", 3, work / "p")
+     else:
+         stacks.finish(["claude"], cwd=work)
+@@ -376,6 +434,9 @@ def _heed_signals():
+         signal.signal(s, signal.SIG_DFL)
+ 
+ 
++STUCK = "30 秒還沒停"
++
++
+ def _stop_a_run(how, *sent, through=()):
+     """真的開一場、等該開的程序都起來再連送訊號。回傳(還活著幾支, 暫存夾還在嗎, 離開碼)。"""
+     with tempfile.TemporaryDirectory() as d:
+@@ -384,7 +445,7 @@ def _stop_a_run(how, *sent, through=()):
+         (box / "claude").chmod(0o755)
+         env = os.environ | {"PATH": d + os.pathsep + os.environ["PATH"], "PYTHONPATH": os.pathsep.join(sys.path)}
+         p = subprocess.Popen([*through, sys.executable, "-B", "-c", _STOPPED, d, how], env=env, start_new_session=True, preexec_fn=_heed_signals, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+-        want, until = {"建置": 1, "審查": 6}[how], time.time() + 30
++        want, until = {"建置": 1, "審查": 6, "審查,訊號落在別的執行緒": 6}[how], time.time() + 30
+         while len(list(box.glob("*.pid"))) < want and time.time() < until:
+             time.sleep(0.05)
+         inner = [int(f.read_text()) for f in box.glob("*.pid")]
+@@ -392,7 +453,12 @@ def _stop_a_run(how, *sent, through=()):
+             with contextlib.suppress(ProcessLookupError, PermissionError):  # 已經結束、還沒回收的,macOS 會回不允許
+                 os.killpg(p.pid, one)
+             time.sleep(0.0005)  # 關 zsh 終端時,兩次就是差這麼久
+-        code = p.wait(timeout=30)
++        try:
++            code = p.wait(timeout=30)
++        except subprocess.TimeoutExpired:  # 停不下來:收掉,讓呼叫端講是哪一種情況
++            p.kill()
++            p.wait()
++            code = STUCK
+         alive = _left_over(inner)
+         for i in alive:
+             os.kill(i, signal.SIGKILL)
+@@ -411,6 +477,10 @@ def t_closing_the_terminal_stops_everything():
+             # 兩種幾乎同時到時,先處理哪一個不一定,所以離開碼對到其中一個就好;按停要以按停訊號結束,呼叫它的 bash 腳本才會跟著停
+             ends = [-s if s == ctrl_c else 128 + s for s in sent]
+             check(f"t_closing {how}時收到 {'、'.join(s.name for s in sent)}", (alive, left) == (0, False) and code in ends, (alive, left, code))
++            if code == STUCK:  # 每卡一種要等 30 秒,全部等完會先撞到外層時限,反而看不到是哪一種
++                return
++    got = _stop_a_run("審查,訊號落在別的執行緒")
++    check("t_closing 停止訊號由別的執行緒收到也停得下來", got == (0, False, 128 + term), got)
+     got = _stop_a_run("建置", hup, term, through=("nohup",))
+     check("t_closing nohup 開的不理會關終端", got == (0, False, 128 + term), got)
+ 
+diff --git a/scripts/lumos_tests/test_choice_cloud.py b/scripts/lumos_tests/test_choice_cloud.py
+index edef3f940..9c796147a 100644
+--- a/scripts/lumos_tests/test_choice_cloud.py
++++ b/scripts/lumos_tests/test_choice_cloud.py
+@@ -916,7 +916,13 @@ def t_choice_ci_wired():
+     check("S10 整個工作的上限留得下這一步的上限加原本的 30 分鐘", job >= step + 30 and step * 60 > m._CHOICE_CI_TOTAL, f"{job} {step}")
+     ver = (Path(GRAPHCTL).resolve().parent.parent / "configs/ast-grep/VERSION").read_text(encoding="utf-8").strip()
+     act = (Path(GRAPHCTL).resolve().parent.parent / ".github/actions/test-tools/action.yml").read_text(encoding="utf-8")
+-    check("S10 語法樹工具的版本只寫在一支檔,線上裝工具讀它", re.fullmatch(r"\d+\.\d+\.\d+", ver) and "configs/ast-grep/VERSION)" in act and not re.search(r"ast-grep-cli==\d", act), ver)
++    check("S10 語法樹工具的版本只寫在一支檔,線上裝工具讀它", re.fullmatch(r"\d+\.\d+\.\d+", ver) and "configs/ast-grep/VERSION" in act and not re.search(r"ast-grep-cli==\d", act), ver)
++    home, step = Path(GRAPHCTL).resolve().parent.parent / ".github/actions/test-tools", _ci_test_tools_steps()[1]["裝釘版本的 ast-grep"]
++    pin = r'''"ast-grep-cli==$(tr -d ' \r\n' < "$GITHUB_ACTION_PATH/../../../configs/ast-grep/VERSION")"'''      # 執行的是這裡寫死的,不執行從流程檔抽出來的字
++    check("S10 裝工具那一行跟這裡寫的一字不差", step.splitlines()[-1].strip() == f"run: python -m pip install --quiet {pin}", step)
++    with tempfile.TemporaryDirectory() as d:      # 雲端試跑把專案放在子資料夾,這一步不是從專案根跑的(2027-01-01 合併後試跑整個裝不起來)
++        r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", "echo " + pin], cwd=d, env={**os.environ, "GITHUB_ACTION_PATH": str(home)}, capture_output=True, text=True, timeout=60, check=False)
++    check("S10 裝工具那一行從別的資料夾跑也讀得到版本", (r.returncode, r.stdout, r.stderr) == (0, f"ast-grep-cli=={ver}\n", ""), f"{r.returncode} {r.stdout} {r.stderr}")
+ 
+ 
+ def t_choice_ci_doctor_hint():
+diff --git a/scripts/lumos_tests/test_cloud_run.py b/scripts/lumos_tests/test_cloud_run.py
+index 599b3de22..a3b5a16ec 100644
+--- a/scripts/lumos_tests/test_cloud_run.py
++++ b/scripts/lumos_tests/test_cloud_run.py
+@@ -924,6 +924,39 @@ def t_cloud_run_workflow_shape():
+     check("本機的請求與結果不進版控", ".lumos/cloud-run/" in (repo / ".gitignore").read_text(encoding="utf-8").splitlines())
+ 
+ 
++def t_cloud_run_tools_find_repo_files():
++    """[雲端試跑] 裝工具的共用動作在雲端試跑也找得到專案的檔。判準來源:2027-01-01 合併後試跑每一台都裝不起工具。
++    找不找得到只有真的送一次才知道,看文字猜會一直漏(代碼審連三輪都有新寫法穿過)。所以整份釘住:註解、版本號與雜湊以外改了一個字就紅,提醒合併前要真的送一次試跑;有沒有真的送,這支考題看不出來。
++    翻紅釘:動作多一步或改一步、要讀的版本檔不見、試跑改成只取出一部分 → 紅。"""
++    import hashlib
++    repo = Path(GRAPHCTL).resolve().parents[1]
++    action = (repo / ".github/actions/test-tools/action.yml").read_text(encoding="utf-8")
++
++    def steps_print(text):
++        """註解、版本號與雜湊以外的內容算出來的指紋。"""
++        code = "\n".join(ln.rstrip() for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#"))
++        return hashlib.sha256(re.sub(r'(?m)^( +\w+_(?:VERSION|SHA256): )"[\w.]+"$', r"\1", code).encode()).hexdigest()
++    tried = "d76811a439b89a6bed3b555d0463d16b86a2996ea8a13bd8b742736f593eeb75"      # 換掉這個值的那次合併,要先送過試跑、結果是過
++    check("裝工具的動作跟記下的那份一樣", steps_print(action) == tried,
++          f"動作改過了(現在是 {steps_print(action)})。把這裡的值換掉、推到自己的分支,合併之前真的送一次:python3.14 scripts/cloud_run.py send --test t_cloud_run_not_release_evidence;結果是「過」才能合(試跑裝工具用的是推上去的那份,先推才試得到)")
++    check("它要讀的版本檔在專案裡", (repo / "configs/ast-grep/VERSION").is_file() and action.count("$GITHUB_ACTION_PATH/../../../configs/ast-grep/VERSION") == 1)
++    first, last = action.index("  steps:\n") + len("  steps:\n"), len(action)
++    for more in ("    - name: 多的\n      shell: bash\n      run: cat configs/ast-grep/VERSION\n", "    - shell: bash\n      run: cat LICENSE\n", '    - shell: bash\n      run: cat "$PWD/LICENSE"\n',
++                 '    - shell: bash\n      run: cp -R configs/ast-grep "$RUNNER_TEMP/r"\n', "    - shell: bash\n      run: v=`cat LICENS*`\n"):
++        for at in (first, last):
++            check(f"{'最前面' if at == first else '最後面'}多一步 {more.splitlines()[-1].strip()} → 抓得到", steps_print(action[:at] + more + action[at:]) != tried, more)
++    check("只升版本號與雜湊、只改註解 → 不算改", steps_print(re.sub(r'(_VERSION: |_SHA256: )"[\w.]+"', r'\1"9.9"', action) + "# 多一句\n") == tried)
++
++    def takes_all(flow):
++        """被測的提交那一步(整步,不看鍵的先後)有沒有整份取出。"""
++        step = [b for b in re.split(r"(?m)^      - ", flow) if re.search(r"(?m)^ +path: subject$", b)]
++        return len(step) == 1 and "ref: ${{ needs.prepare.outputs.commit }}" in step[0] and "sparse" not in step[0] and "filter:" not in step[0]
++    flow, at = (repo / ".github/workflows/cloud-run.yml").read_text(encoding="utf-8"), "          path: subject\n"
++    check("被測的提交整份取出,不挑資料夾", takes_all(flow) and flow.count(at) == 1)
++    for name, one in (("寫在前面", "          sparse-checkout: scripts\n" + at), ("寫在後面", at + "          sparse-checkout: scripts\n"), ("不取內容", "          filter: blob:none\n" + at)):
++        check(f"改成只取出一部分({name})→ 抓得到", not takes_all(flow.replace(at, one)))
++
++
+ def t_cloud_run_not_release_evidence():
+     """[雲端試跑 S13] 同一個提交只有成功的試跑、沒有正式檢查時,等線上結果的指令說沒有這一趟、不是綠;結果檔與畫面都講不是放行證據;
+     主程式與推送掛鉤沒有一處讀試跑的結果。判準來源:工作單「不能拿試跑結果當放行證據」。翻紅釘:試跑流程改名成 CI。"""
+diff --git a/scripts/lumos_tests/test_route_benchmark.py b/scripts/lumos_tests/test_route_benchmark.py
+index ceccf3f94..4c47e15f6 100644
+--- a/scripts/lumos_tests/test_route_benchmark.py
++++ b/scripts/lumos_tests/test_route_benchmark.py
+@@ -12,7 +12,7 @@ _RB_GROUPS = {
+                 "t_judged_sentences_stay_judged"),
+     "沒跑成不當成乾淨": ("t_segment_readers", "t_push_summary", "t_reviewer_never_counts_a_broken_answer_as_silence", "t_totals_always_carry_the_count",
+                  "t_nothing_waits_forever", "t_two_unlike_runs_are_named", "t_only_asked_is_not_caught", "t_report_says_what_is_missing",
+-                 "t_measure_compares_like_with_like", "t_interrupted_review_stops_paying",
++                 "t_measure_compares_like_with_like", "t_interrupted_review_stops_paying", "t_one_broken_review_stops_the_rest", "t_every_review_lands_in_its_own_cell",
+                  "t_closing_the_terminal_stops_everything", "t_stopping_catches_late_starters"),
+     "證明過期就不給分": ("t_stale_proof_is_refused", "t_bad_case_files_are_refused", "t_proof_catches_fake_cases", "t_public_run_is_guarded", "t_proving_leaves_no_daemon"),
+     "保留題不外流": ("t_holdout_stays_out_of_the_repo", "t_holdout_run_leaks_nothing_and_leaves_a_record", "t_holdout_trouble_never_shows_the_cause", "t_sealing_never_loses_the_old_set", "t_sealing_knows_the_repo_by_folder", "t_sealing_write_trouble_keeps_the_old_set", "t_reviewer_leaves_no_transcript"),

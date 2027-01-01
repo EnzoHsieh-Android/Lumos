@@ -1,0 +1,60 @@
+diff --git a/docs/lumos-toolchain-knowledge/Systems/從零專案考題.md b/docs/lumos-toolchain-knowledge/Systems/從零專案考題.md
+index 3c164eb11..a1bebbc46 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/從零專案考題.md
++++ b/docs/lumos-toolchain-knowledge/Systems/從零專案考題.md
+@@ -36,7 +36,7 @@ summary: |-
+   PITFALL:只印一句固定的話,原本的錯誤還是整段跑出來 [出處:2026-12-26 代碼審第 5、6 輪] [根因:還在處理那個錯誤的區塊裡又出錯或被按停,Python 會把前一個錯誤一起印] [觸發:在處理錯誤的區塊裡記帳、開程序] [不適用:公開題,那裡本來就要看到原因] [修法:先記下錯誤的種類,離開那個區塊才記帳與印訊息] [test:t_route_benchmark_holdout_stays_sealed]
+   PITFALL:檢查「開出去的程序都收掉了」的測試在機器忙時偶發誤紅 [出處:2026-12-26 代碼審第 7 輪] [根因:強制收掉後,孫程序要等系統回收才查不到;主程式結束了還沒回收時再送訊號,macOS 會回不允許] [觸發:收完程序馬上查它在不在] [不適用:5 秒後還查得到,那是測試抓到真的漏收] [修法:查程序在不在一律用同一支會重看 5 秒的小函式] [test:t_route_benchmark_broken_is_not_clean]
+   RULE:結果裡的版本只是提交編號,看不出有沒有沒提交的改動;量之前先確認要量的那份工作區乾淨,量的途中不動它 [依據:人] [since:2026-12-26] [confirmed:2026-12-26] [retire:人裁] [until:2027-06-30]
+-  PITFALL:審查席那段按停或被停掉之後偶爾停不下來,要等審查自己跑完 [出處:2027-01-01 主線線上檢查] [根因:停止訊號可能由別的執行緒收到,處理它的程式只在主執行緒跑,而主執行緒不設時限地等結果就輪不到] [觸發:主執行緒等多條執行緒的結果] [不適用:只有一條執行緒、主執行緒自己在等外部指令] [修法:每場做完自己排進佇列,主執行緒每半秒醒一次去拿;不照發出的順序等(後面那場先出錯會停不下來),主執行緒也不碰那些結果物件(碰它要拿鎖,訊號剛好落在那裡會卡死);送出審查那一瞬間還是會拿鎖,那裡只縮小、沒有消除] [test:t_route_benchmark_broken_is_not_clean]
++  PITFALL:審查席那段按停或被停掉之後偶爾停不下來,要等審查自己跑完 [出處:2027-01-01 主線線上檢查] [根因:停止訊號可能由別的執行緒收到,處理它的程式只在主執行緒跑,而主執行緒不設時限地等結果就輪不到] [觸發:主執行緒等多條執行緒的結果] [不適用:只有一條執行緒、主執行緒自己在等外部指令] [修法:每場做完自己排進佇列,主執行緒每半秒醒一次去拿;不照發出的順序等(後面那場先出錯會停不下來),出錯的那場把例外一起排進去、由主執行緒丟出,主執行緒也不碰那些結果物件(碰它要拿鎖,訊號剛好落在那裡會卡死);送出審查那一瞬間還是會拿鎖,那裡只縮小、沒有消除] [test:t_route_benchmark_broken_is_not_clean]
+ ---
+ # 從零專案考題
+ 
+diff --git a/governance/eval/route-benchmark/reviewer.py b/governance/eval/route-benchmark/reviewer.py
+index cb3c63536..7c63203cd 100644
+--- a/governance/eval/route-benchmark/reviewer.py
++++ b/governance/eval/route-benchmark/reviewer.py
+@@ -81,7 +81,7 @@ def panel(stack, versions, materials, tool, model, rounds, folder):
+         """做完自己排進佇列。主執行緒不碰 pool 給的結果物件:碰它要拿鎖,停止訊號剛好落在那一刻,鎖就不會放、整支卡死。"""
+         try:
+             done.put((key, ask(prompt, model, folder), None))
+-        except BaseException as e:  # noqa: BLE001 — 交回主執行緒再丟
++        except BaseException as e:  # 交回主執行緒再丟
+             done.put((key, None, e))
+     with cf.ThreadPoolExecutor(6) as pool:
+         try:
+diff --git a/governance/eval/route-benchmark/selftest.py b/governance/eval/route-benchmark/selftest.py
+index 88f504da9..ab75bbe7f 100755
+--- a/governance/eval/route-benchmark/selftest.py
++++ b/governance/eval/route-benchmark/selftest.py
+@@ -335,13 +335,13 @@ def t_every_review_lands_in_its_own_cell():
+     check("t_every_review 每一格都是自己的、花費與沒讀成的也對", (said, usd, lost) == (want, 16, {}) and took < 10, (said, usd, lost, took))
+     turn, real = itertools.count(1), reviewer.cf.ThreadPoolExecutor
+ 
+-    def numbered(*_):  # 第幾場回第幾號、也花幾塊;第三場是空的意見(算讀成了)、第六場沒讀成
++    def numbered(*_):  # 第幾場回第幾號、也花幾塊多;第三場是空的意見(算讀成了)、第六場沒讀成
+         n = next(turn)
+-        return {3: [], 6: None}.get(n, [n]), n, f"第{n}場的原文"
++        return {3: [], 6: None}.get(n, [n]), n + 0.3, f"第{n}場的原文"
+     with tempfile.TemporaryDirectory() as d, patched(reviewer, ask=numbered), patched(reviewer.cf, ThreadPoolExecutor=lambda _: real(1)):  # 一次一場,發出的順序就是號碼
+         out, usd, lost = reviewer.panel(stacks.CSHARP, {"a": {}, "b": {}}, {"a": "x", "b": "y"}, stacks.REPO, "m", 2, Path(d) / "p")
+     want = {bare: {"a": [[1], [5]], "b": [[2], None]}, full: {"a": [[], [7]], "b": [[4], [8]]}}
+-    check("t_every_review 每一輪放在自己的位置、花費加對、沒讀成的留下是哪一場與原文", (out, usd, lost) == (want, 36, {f"{bare}/b/第 2 輪": "第6場的原文"}), (out, usd, lost))
++    check("t_every_review 每一輪放在自己的位置、花費加對、沒讀成的留下是哪一場與原文", (out, usd, lost) == (want, 38.4, {f"{bare}/b/第 2 輪": "第6場的原文"}), (out, usd, lost))
+     with tempfile.TemporaryDirectory() as d:
+         check("t_every_review 零輪不會等下去", reviewer.panel(stacks.CSHARP, {"a": {}}, {"a": "x"}, stacks.REPO, "m", 0, Path(d) / "p")[1:] == (0, {}))
+ 
+diff --git a/scripts/lumos_tests/test_cloud_run.py b/scripts/lumos_tests/test_cloud_run.py
+index a9a6aa212..a3b5a16ec 100644
+--- a/scripts/lumos_tests/test_cloud_run.py
++++ b/scripts/lumos_tests/test_cloud_run.py
+@@ -936,7 +936,7 @@ def t_cloud_run_tools_find_repo_files():
+         """註解、版本號與雜湊以外的內容算出來的指紋。"""
+         code = "\n".join(ln.rstrip() for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#"))
+         return hashlib.sha256(re.sub(r'(?m)^( +\w+_(?:VERSION|SHA256): )"[\w.]+"$', r"\1", code).encode()).hexdigest()
+-    tried = "d76811a439b89a6bed3b555d0463d16b86a2996ea8a13bd8b742736f593eeb75"      # 合併前送過試跑、結果是過的那一份
++    tried = "d76811a439b89a6bed3b555d0463d16b86a2996ea8a13bd8b742736f593eeb75"      # 換掉這個值的那次合併,要先送過試跑、結果是過
+     check("裝工具的動作跟記下的那份一樣", steps_print(action) == tried,
+           f"動作改過了(現在是 {steps_print(action)})。把這裡的值換掉、推到自己的分支,合併之前真的送一次:python3.14 scripts/cloud_run.py send --test t_cloud_run_not_release_evidence;結果是「過」才能合(試跑裝工具用的是推上去的那份,先推才試得到)")
+     check("它要讀的版本檔在專案裡", (repo / "configs/ast-grep/VERSION").is_file() and action.count("$GITHUB_ACTION_PATH/../../../configs/ast-grep/VERSION") == 1)
