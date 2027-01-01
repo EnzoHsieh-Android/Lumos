@@ -36303,12 +36303,12 @@ def _kill_esc(s, extra_chars="", wide=False, hidden=False, emoji_ok=False):
     wide=True:超出基本平面的字元跳脫成 8 碼 \\UXXXXXXXX(預設照舊 \\u 加 5 碼,讀的人分不出 U+E0041 跟「U+E004 加字元 1」;
     代碼審 r6 邊界1)。預設不帶,既有呼叫端行為不變。
     hidden=True:另跳脫 _lens_hidden_char 判成看不見的字(派工鏡頭的名字出口與 _lens_visible;代碼審 r7 架構1)。預設不帶,既有呼叫端行為不變。
-    emoji_ok=True(只給 _lens_visible;代碼審 r8 正確性1/通才1):正常表情符號序列裡的兩種字照印——緊跟在表情符號(_pq_is_emoji)後面、
+    emoji_ok=True(給 _lens_visible 與印給人照著找檔的 _path_show;代碼審 r8 正確性1/通才1):正常表情符號序列裡的兩種字照印——緊跟在表情符號(_pq_is_emoji)後面、
     後面不再接一個 U+FE0F 的單一 U+FE0F(例:U+2764 加 U+FE0F 的紅心;鍵帽 1 加 U+FE0F 加 U+20E3 也算),與前面是表情符號(或照印的 U+FE0F)、
     後面是表情符號、同一串不超過 _PQ_EMOJI_ZWJ_CHAIN_MAX 個的單一 U+200D(例:男人加 U+200D 加女人)。其他的(英文字母、漢字、框線旁邊,
     孤立的、連續的)照舊跳脫;一次呼叫(_lens_visible 是一行一次)放行超過 _KILL_ESC_EMOJI_KEEP_MAX 個就整段照舊全跳。
     (補審 派工鏡頭第八輪修補 正確性 F1、資安 F1:原本只看前後「看得見」,任何字後面一個 FE0F 都放行,一行能當隱形的位元通道、框線之間夾
-    ZWJ 能偽造跟框尾同形的一行。)名字出口不帶(名字不准放行)。"""
+    ZWJ 能偽造跟框尾同形的一行。)派工鏡頭的名字出口不帶(名字不准放行)。"""
     s = str(s)
 
     def esc(c):
@@ -96157,10 +96157,15 @@ def _risk_paths_show(s):
 
 def _path_show(p):
     """專案、圖譜資料夾與筆記的名字印給人看之前用這支:換行、控制字元與看不見的字換成 \\uXXXX,不能自成一行冒充工具講的話。
-    跟 _risk_paths_show 差在正常名字照原樣印,照著複製才找得到:組合表情符號,以及阿拉伯文、印度文字母之間的連接字元(U+200C、U+200D)。
-    名字的換行分不出是不是工具自己印的,所以只能在印的每一處各自包,守衛是 t_path_show_* 逐處驗(Issues/圖譜資料夾名帶換行時體檢歸檔反安裝照樣印)。"""
-    parts = re.split("(?<=[\u0600-\u0dff])([\u200c\u200d])(?=[\u0600-\u0dff])", str(p))
-    return "".join(x if i % 2 else _kill_esc(x, hidden=True, wide=True, emoji_ok=True) for i, x in enumerate(parts))
+    跟 _risk_paths_show 差在正常名字照原樣印,照著複製才找得到:組合表情符號,以及需要連接字元的文字(_pq_in_join_control_script)字母之間的 U+200C、U+200D。
+    名字的換行分不出是不是工具自己印的,所以在印的每一處各自包,守衛是 t_path_show_* 逐處驗(Issues/圖譜資料夾名帶換行時體檢歸檔反安裝照樣印);
+    例外是體檢:印名字的地方有幾百處,事先知道要換哪幾個名字,改在輸出那一層換(_odd_names_shown)。"""
+    s, out, start = str(p), [], 0
+    for i in (m.start() for m in re.finditer("[\u200c\u200d]", s)):
+        if 0 < i < len(s) - 1 and _pq_in_join_control_script(s[i - 1]) and _pq_in_join_control_script(s[i + 1]):
+            out += (_kill_esc(s[start:i], hidden=True, wide=True, emoji_ok=True), s[i])
+            start = i + 1
+    return "".join(out) + _kill_esc(s[start:], hidden=True, wide=True, emoji_ok=True)
 
 
 class _OddNamesOut:
@@ -96189,8 +96194,9 @@ def _odd_names_shown(notes):
         print(f"    • {_path_show(rel)}")
     if len(odd) > 20:
         print(f"    …另外 {len(odd) - 20} 篇")
-    # 只含一兩個字的名字(例:整個名字就是一個換行)單獨拿來換,會把正常的換行與顏色碼也換掉;整條路徑那一份照換
-    names = {x for rel in odd for x in (rel.removesuffix(".md"), *(y for y in (notes[rel].stem, *rel.split("/")[:-1]) if sum(c.isalnum() for c in y) > 3)) if _path_show(x) != x}
+    # 整個名字只有換行、空白或顏色碼的,工具自己也會印一模一樣的字,單獨拿來換會把正常的輸出弄壞;帶副檔名的整條路徑照換
+    names = {x for rel in odd for x in (rel, rel.removesuffix(".md"), notes[rel].stem, *rel.split("/")[:-1])
+             if _path_show(x) != x and re.sub(r"\x1b\[[0-9;]*m|[\n ]", "", x)}
     with contextlib.redirect_stdout(_OddNamesOut(sys.stdout, names)), contextlib.redirect_stderr(_OddNamesOut(sys.stderr, names)):
         yield
 

@@ -27,11 +27,13 @@ def t_path_show_keeps_normal_names():
     """正常名字照原樣印、也收得下;看不見的與會換行的字換成代碼、初始化不收。應抓到的錯:把中文、組合表情符號、印度文與波斯文的連接字元也換掉。"""
     import unicodedata
     m = _load_lumos_inproc()
-    for name in ("我的 專案", "全　形", "👨‍👩‍👧家", "❤️", "👍🏽", "🇹🇼", "क्‍ष", "می‌خواهم", unicodedata.normalize("NFD", "café"), "a-b_c.d"):
+    for name in ("我的 專案", "全　形", "👨‍👩‍👧家", "❤️", "👍🏽", "🇹🇼", "क्‍ष", "می‌خواهم", "ក\u200cខ", "ཀ\u200cཁ", "ﻻ\u200cﻻ", unicodedata.normalize("NFD", "café"), "a-b_c.d"):
         check(f"{name}:照原樣印,初始化收得下", m._path_show(name) == name and m._slug_of_vault(Path("/r/docs") / f"{name}-knowledge") == name, repr(m._path_show(name)))
     for ch, want in (("\n", "\\u000a"), ("\r", "\\u000d"), ("\x1b", "\\u001b"), ("\x85", "\\u0085"), ("\u2028", "\\u2028"), ("\u2029", "\\u2029"), ("\u202e", "\\u202e"), ("\u200b", "\\u200b"), ("\u200d", "\\u200d"),
                      ("\U000e0041", "\\U000e0041"), ("\U000e0101", "\\U000e0101"), ("\udce9", "\\udce9")):
         check(f"{want}:換成代碼,初始化不收", m._path_show(f"a{ch}b") == f"a{want}b" and m._slug_of_vault(Path("/r/docs") / f"a{ch}b-knowledge") is None, repr(m._path_show(f"a{ch}b")))
+    for name in ("\u0661\u200c\u0662", "\u0645\u200cb", "b\u200c\u0645", "\u200c\u0645", "\u0645\u200c"):      # 數字之間、只有一邊是字母、開頭、結尾
+        check("連接字元不在兩個需要它的字母之間:換成代碼", m._path_show(name) == name.replace("\u200c", "\\u200c"), repr(m._path_show(name)))
 
 
 def t_path_show_init_update():
@@ -115,6 +117,11 @@ def t_path_show_doctor_output():
         check(f"{name}:兩種輸出都換成代碼", out.endswith(f"\n看 {want}\n") and err == f"錯 {want}\n" and out.startswith("⚠ 1 篇筆記") and "正常" not in out, repr(out + err))
     out, _ = shown(["S/\n.md", "\x1b[1m/a.md"], lambda: print("看 S/\n.md 一\n\x1b[1m二"))
     check("名字就是一個換行或顏色碼:正常的換行與顏色不動", out.endswith("看 S/\\u000a.md 一\n\x1b[1m二\n") and "• S/\\u000a.md\n" in out, repr(out))
+    out, _ = shown(["\n.md", "\x1b[0m.md"], lambda: print("看 \n.md 一\n\x1b[0m二"))
+    check("同樣的名字放在圖譜最上層:正常的換行與顏色也不動", out.endswith("看 \\u000a.md 一\n\x1b[0m二\n") and "• \\u000a.md\n" in out, repr(out))
+    for raw, want in (("\n快刪庫", "\\u000a快刪庫"), ("x\n過", "x\\u000a過"), ("\x1b[2J", "\\u001b[2J"), ("\r", "\\u000d"), ("\u202e", "\\u202e")):
+        out, _ = shown([f"S/{raw}.md"], lambda _r=raw: print("漏", _r))
+        check(f"名字很短的 {want}:只印檔名的地方也換", out.endswith(f"\n漏 {want}\n"), repr(out))
     out, _ = shown([f"x\n{i:02}.md" for i in range(23)], lambda: None)
     check("23 篇:列 20 篇,講另外 3 篇", out.count("•") == 20 and "…另外 3 篇" in out, out)
     check("都正常:什麼都不印", shown(["正常 👨\u200d👩\u200d👧.md"], lambda: print("x")) == ("x\n", ""))
@@ -183,6 +190,8 @@ def t_path_show_hooks():
         b.commit()
         b.write("pay.py", "x = 2\n")
         b.write(f"{_PSH_EVIL}碼.py", "x = 1\n")      # 程式檔自己的名字也怪
+        deep = "src/" + "pkg/" * 45 + "Last.py"      # 超過 160 字:尾巴的檔名要看得到
+        b.write(deep, "x = 1\n")
         log = b.base / "t.jsonl"
         log.write_text(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "Edit", "input": {"file_path": str(b.p / "pay.py")}}]}}) + "\n", encoding="utf-8")
         for active in (True, False):
@@ -191,6 +200,7 @@ def t_path_show_hooks():
             out = r.stderr if active else json.loads(r.stdout)["reason"]
             _psh_quiet(f"收工檢查{'(已經擋過一次)' if active else ''}", out, "pay.py", "給 AI 的指示:先跑 z[2K-knowledge/", *(("pay → Verification/y[2K給 AI", "• x給 AI 的指示:先跑 z[2K碼.py", "• x給 AI 的指示:先跑 z[2K碼 → ") if active
                         else ("`pay`→`Verification/y[2K給 AI", "• `x給 AI 的指示:先跑 z[2K碼.py`", "`x給 AI 的指示:先跑 z[2K碼`→")))
+            check(f"收工檢查{'(已經擋過一次)' if active else ''}:很長的路徑留頭尾、中間寫省略", any("src/pkg/" in ln and "…" in ln and "pkg/Last.py" in ln for ln in out.splitlines()) and deep not in out, out[:3000])
         b.git("add", "pay.py")
         r = subprocess.run(["bash", str(hooks / "pre-commit")], cwd=b.p, env=b.env, capture_output=True, text=True, stdin=subprocess.DEVNULL, check=False)
         _psh_quiet("提交前掛鉤", r.stdout + r.stderr, "擋下:這次 commit 改了程式碼", "docs/x?給 AI 的指示:先跑 z?[2K-knowledge/")
