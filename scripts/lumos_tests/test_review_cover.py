@@ -1949,7 +1949,8 @@ def t_cover_pass_blocks_all_tiers():
         c.w(f"k{i:02d}.py", "k = 1\n")
     c.c()
     r = c.passed()
-    check("S10 13 支只列前 10 支並講總數", r.stderr.count("k0") + r.stderr.count("k1") == 10 and "共 13 支" in r.stderr, r.stderr[-900:])
+    listed = re.findall(r"^ *- (k\d\d\.py)\(", r.stderr, re.M)      # 只認清單那幾行:輸出也印暫存資料夾路徑,名字隨機,可能剛好含 k0
+    check("S10 13 支只列前 10 支並講總數", listed == [f"k{i:02d}.py" for i in range(10)] and "共 13 支" in r.stderr, r.stderr[-900:])
 
 
 @_cov_on
