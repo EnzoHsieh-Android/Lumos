@@ -481,6 +481,7 @@ def t_stop_switches_say_so():
 # 單次略過的讀取點裡,不配現場的:{(設定名, 讀它的函式): 理由}
 _LSN_ONCE_EXEMPT = {
     ("LUMOS_SKIP_LINT_NEW", "_lint_new_wt_verdict"): "工作目錄模式只有收工掛鉤會叫;掛鉤在叫它之前就讀同一個開關、講完返回(t_stop_switches_say_so 守)",
+    ("LUMOS_SKIP_CHOICE", "_choice_ci_judge"): "雲端補查不認單次略過,設了反而擋下(t_choice_ci_no_skip_no_write 守)",
     ("LUMOS_SKIP_CHOICE", "_ChoicePushRun.close"): "只影響測試範圍要不要縮小,沒有略過檢查;真的略過在 skip_once",
 }
 # 名字帶 SKIP 或以 _OFF 結尾、卻不是「單次略過一道檢查」的

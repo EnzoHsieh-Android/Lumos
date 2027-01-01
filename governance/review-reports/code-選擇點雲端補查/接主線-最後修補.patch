@@ -1,0 +1,103 @@
+diff --git a/scripts/lumos b/scripts/lumos
+index 5ce7d6374..80220c2a7 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -113187,7 +113187,7 @@ def _also_mains_keep(root, items, read, key, tight=lambda _d: False, deadline=No
+     lines = [(n, _choice_ci_line(said, bases, seen if after is None else after(bases, seen[-1]))) for n, bases, seen in _ALSO_MAINS] if items else []
+     lost = next((n for n, x in lines if x[0] is None), None)
+     if failed or now is None or lost:
+-        why = (f"有一版主線的設定檔 git 讀不到內容({str(failed[0])[:12]}),{key} 這次不用、照常查;取得完整的歷史再跑(git fetch --refetch)" if failed else
++        why = (f"有一版主線的設定檔 git 讀不到內容({str(failed[0])[:12]}),{key} 這次不用、照常查;取得完整的歷史再跑({_CHOICE_CI_REFETCH})" if failed else
+                f"{_choice_ci_broken(name if now is None else lost, now is None)},{key} 這次不用、照常查;" + (_choice_ci_repair(name) if now is None else _choice_ci_look(lost)))
+         return type(items)(d for d in items if tight(d)), [why]
+ 
+@@ -113547,7 +113547,7 @@ def _choice_generated_known(repo_root, rng, rels, deadline=None):
+         old = _nodehome_cat_blobs_capped(repo_root, [f"{v}:{r}" for r in rels], _KT_SIT_READ_MAX, timeout=_disp_git_timeout(), deadline=deadline)
+         if old is None:
+             raise _KtSitUnverifiable(f"git 讀取失敗:讀不到 {str(v)[:12]} 的檔案內容,分不出哪些是自動產生的檔")
+-        return [r for r, b in zip(rels, old, strict=True) if b is not None and _choice_generated_head(_choice_lang_of(r), b.decode("utf-8", "replace"))], []
++        return [r for i, r in enumerate(rels) if old[i] is not None and _choice_generated_head(_choice_lang_of(r), old[i].decode("utf-8", "replace"))], []
+ 
+     def seen(bases, x):         # 要看的是這幾支檔的歷史,不是設定檔的
+         got = _choice_ci_git(repo_root, "log", "--no-textconv", "--full-history", "--topo-order", "--reverse", "--format=%H", x, *(f"^{b}" for b in bases), "--", *(f":(literal){r}" for r in rels))
+@@ -115125,6 +115125,7 @@ _CHOICE_CI_NEXT = {
+     "total-main": "這些提交已經在主線上,拆不了:在本機跑 {cmd} 把這一段查完;這種不收逐檔放行",
+     "submodule": "流程取出程式的那一步(actions/checkout)加 submodules: recursive",
+ }
++_CHOICE_CI_REFETCH = "git fetch --refetch --no-filter"      # 少了 --no-filter 會沿用部分複製原本的過濾條件,照做還是缺
+ _CHOICE_WAIVE_LABELS = ("等價", "不是需求", "不適用")
+ _CHOICE_WAIVE_MIN = 10                     # 放行理由至少幾個實字(〈範圍〉3)
+ _CHOICE_JUDGE_WEAK = ("killed_unattributed", "killed", "drifted", "error")    # 沒有強 killed 時記 no_result 的列(killed 這裡是帶弱證據的)
+@@ -120780,7 +120781,7 @@ def _choice_ci_seen_mains(rr, start, was, tip, push, now):
+     names = [_push_mainline_full(rr, n)[0] or n for n, _sha in mls]
+     names, here = [n.removeprefix("refs/remotes/") for n in names], f"{push[0]}/{push[1].removeprefix('refs/heads/')}"
+     _MAIN_NOW[:] = [now or ref, names[0] if now and names else here]
+-    for x, name in {**{v: here for v in (was, start) if v}, **{f[0]: n for f, n in reversed(list(zip(forks, names, strict=True))) if f}}.items():
++    for x, name in {**{v: here for v in (was, start) if v}, **{forks[i][0]: names[i] for i in reversed(range(len(forks))) if forks[i]}}.items():
+         ahead = _choice_ci_git(rr, "rev-list", "--max-count=1", x, f"^{ref}")
+         bases = _choice_ci_git(rr, "merge-base", "--all", x, _MAIN_NOW[0])
+         if ahead is None or bases is None:
+@@ -121279,7 +121280,7 @@ class _ChoicePushRun:
+             told = dict.fromkeys(got, ("gone", ""))
+         if failed or tst == "git-failed":
+             return self.prob("env", "git 讀不到主線那一版的平台設定(失敗、逾時,或取出的歷史缺了那個檔的內容)",
+-                             self.again("再推一次;一直這樣就看 git 能不能正常讀這個版本庫") + (";重跑還是這樣,就是歷史沒取完整:在有完整歷史的地方查,或 git fetch --refetch 補齊" if self.ci else "")), ""
++                             self.again("再推一次;一直這樣就看 git 能不能正常讀這個版本庫") + (";重跑還是這樣,就是歷史沒取完整:在有完整歷史的地方查,或 " + _CHOICE_CI_REFETCH + " 補齊" if self.ci else "")), ""
+         told = self.waiting(told, miss) if cloud else told
+         if told is None:
+             return None, ""
+@@ -124515,7 +124516,7 @@ def _choice_ci_lost_text(root, args, lost):
+         key = "total-main" if _choice_ci_trunk(root, _lens_range_ok(args.cci_diff)[1], args.cci_pushed_ref) else "total"
+         return f"時限用完,還有要問 git 的沒問到({what})\n        → " + _CHOICE_CI_NEXT[key].replace("{cmd}", f"lumos choice-points --diff {_kill_esc(args.cci_diff)}")
+     return (f"git 讀取失敗(重試過一次):{what}\n        → {_CHOICE_CI_NEXT['retry']}"
+-            ";重跑還是這樣,就是歷史沒取完整:在有完整歷史的地方查,或 git fetch --refetch 補齊")
++            f";重跑還是這樣,就是歷史沒取完整:在有完整歷史的地方查,或 {_CHOICE_CI_REFETCH} 補齊")
+ 
+ 
+ def _choice_ci_judge(root, args):
+diff --git a/scripts/lumos_tests/test_choice_ci_git.py b/scripts/lumos_tests/test_choice_ci_git.py
+index 8d1351448..b9a1a887f 100644
+--- a/scripts/lumos_tests/test_choice_ci_git.py
++++ b/scripts/lumos_tests/test_choice_ci_git.py
+@@ -294,6 +294,14 @@ def t_choice_ci_plan_date():
+             _ckd_git(c, "remote", "set-url", "origin", str(top / "沒有這個遠端"))
+             rc, out = ci(c, tip=_ckd_git(root, "rev-parse", "HEAD"))
+             check(f"S3 歷史{what} → 擋,講怎麼處理", rc == 1 and "沒查成" in out and words in out, out)
++            if words != "讀取失敗":
++                continue
++            said = re.search(r"git (fetch [a-z -]+?) 補齊", out)      # 遠端接回來,照訊息上那句逐字執行
++            _ckd_git(c, "remote", "set-url", "origin", root.as_uri())
++            _ckd_git(c, *(said.group(1).split() if said else ["version"]))
++            _ckd_git(c, "remote", "set-url", "origin", str(top / "沒有這個遠端"))      # 再斷開:不然 git 會自己連過去補抓,那句寫錯也會綠
++            rc, out = ci(c, tip=_ckd_git(root, "rev-parse", "HEAD"))
++            check(f"S3 歷史{what} → 照訊息上那句補齊之後查得成", said and asked(rc, out), f"{said and said.group(1)}\n{out}")
+         # 改名、搬資料夾:日期跟著原來那一份走
+         for day, want in ((_CKG_NEW, "照查"), (_CKG_OLD, "舊計劃,不查")):
+             f2, r2 = _ckg_dated(day)
+@@ -352,13 +360,12 @@ def t_choice_ci_git_unwired_blocks():
+ 
+     def go(m):
+         import types
+-        m._choice_is_shallow = raw
+         tip = _ckd_git(c, "rev-parse", "HEAD")
+         rc = m.cmd_choice_ci(types.SimpleNamespace(cci_repo=str(c), cci_diff=f"{_CKC_ZERO}..{tip}", cci_push_remote="origin", cci_pushed_ref="refs/pull/1/merge"))
+         after.append(raw(c))
+         return rc
+     try:
+-        rc, out, err, _f = _cs_run(c, fake, go)
++        rc, out, err, _f = _cs_run(c, fake, go, patch={"_choice_is_shallow": raw})      # 跑完會換回來:留著的話,同一份裡後面的考題全都變成「工具沒接好」
+         out += err
+         check("S3 沒接上保護的 git → 擋", rc == 1 and "沒查成" in out, out)
+         check("S3 講清楚是工具的問題,給得出下一步", "工具沒接好,不是你的專案有問題" in out and "回報給 Lumos" in out and "--is-shallow-repository" in out and "讀取失敗(重試過" not in out, out)
+diff --git a/scripts/lumos_tests/test_loosened.py b/scripts/lumos_tests/test_loosened.py
+index 1e4bf6525..881404a97 100644
+--- a/scripts/lumos_tests/test_loosened.py
++++ b/scripts/lumos_tests/test_loosened.py
+@@ -481,6 +481,7 @@ def t_stop_switches_say_so():
+ # 單次略過的讀取點裡,不配現場的:{(設定名, 讀它的函式): 理由}
+ _LSN_ONCE_EXEMPT = {
+     ("LUMOS_SKIP_LINT_NEW", "_lint_new_wt_verdict"): "工作目錄模式只有收工掛鉤會叫;掛鉤在叫它之前就讀同一個開關、講完返回(t_stop_switches_say_so 守)",
++    ("LUMOS_SKIP_CHOICE", "_choice_ci_judge"): "雲端補查不認單次略過,設了反而擋下(t_choice_ci_no_skip_no_write 守)",
+     ("LUMOS_SKIP_CHOICE", "_ChoicePushRun.close"): "只影響測試範圍要不要縮小,沒有略過檢查;真的略過在 skip_once",
+ }
+ # 名字帶 SKIP 或以 _OFF 結尾、卻不是「單次略過一道檢查」的

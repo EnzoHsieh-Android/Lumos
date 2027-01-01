@@ -13,3 +13,39 @@
       - name: 代碼審判定
         if: always()
         run: python scripts/lumos code-loop check --diff "$FROM..$GITHUB_SHA" --at-sha "$GITHUB_SHA" --branch "$GITHUB_REF_NAME" --repo .
+      - name: 選擇點補查
+        if: always() && (github.event_name == 'push' || github.event_name == 'pull_request')
+        shell: bash
+        timeout-minutes: 20
+        env:
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          # 本機推送前那一道的後盾:看整條分支改到的判斷有沒有測試守。要 fetch-depth: 0 與 Python 3.14
+          set -eu
+          zero=0000000000000000000000000000000000000000
+          [ -n "$BEFORE" ] || BEFORE=$zero
+          # 專案設定讀預設分支那一版;取出程式的動作不記預設分支是哪一條,這裡照平台給的設(重用的機器可能留著舊的)
+          if [ -n "$DEFAULT_BRANCH" ] && git rev-parse -q --verify "refs/remotes/origin/$DEFAULT_BRANCH" >/dev/null; then
+            git symbolic-ref refs/remotes/origin/HEAD "refs/remotes/origin/$DEFAULT_BRANCH"
+          fi
+          if [ "$BEFORE" != "$zero" ] && ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then git fetch -q origin "$BEFORE" || true; fi
+          check() { LUMOS_HOME="$1" python scripts/lumos choice-ci --diff "$BEFORE..$SHA" --push-remote origin --pushed-ref "$GITHUB_REF" --repo .; }
+          # 先不帶規則檔問一次:過了就是這次用不到(沒宣告平台、沒改到那三種程式),不必下載
+          if check "$RUNNER_TEMP/none" > "$RUNNER_TEMP/first.txt" 2>&1; then cat "$RUNNER_TEMP/first.txt"; exit 0; fi
+          # 規則檔與語法樹工具用專案安裝 lumos 那一刻的那一版(.lumos/vendored.json 的 source)
+          at=$(python -c 'import json; print(json.load(open(".lumos/vendored.json", encoding="utf-8")).get("source", "none") or "empty")' | tr -d '\r') || at=none
+          case "$at" in
+            none|"") echo "::error::.lumos/vendored.json 沒有 source:在本機跑 lumos update 兩次(第一次還是舊程式在寫),確認裡面有 source,提交再推"; exit 1 ;;
+            empty) echo "::error::安裝時的工具庫不是乾淨的 git 複本:用 git clone 裝工具庫(或把它的規則檔改動推上去、還原),再 lumos update、提交。看狀態:git -C <工具庫> status -sb"; exit 1 ;;
+          esac
+          kit="$RUNNER_TEMP/lumos-kit"
+          git clone -q --filter=blob:none --no-checkout https://github.com/EnzoHsieh-Android/Lumos.git "$kit"
+          if ! git -C "$kit" merge-base --is-ancestor "$at" origin/HEAD 2>/dev/null; then
+            echo "::error::公開的工具庫主線上沒有 $at:把本機的工具庫更新到遠端主線,再 lumos update、提交"; exit 1
+          fi
+          git -C "$kit" sparse-checkout set configs skills
+          git -C "$kit" checkout -q --detach "$at"
+          python -m pip install -q "ast-grep-cli==$(tr -d ' \r\n' < "$kit/configs/ast-grep/VERSION")"
+          check "$kit"

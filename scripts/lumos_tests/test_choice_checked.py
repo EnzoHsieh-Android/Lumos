@@ -710,8 +710,8 @@ def t_choice_single_skip():
         check("S15 帳寫不進去 → 照擋、講沒有紀錄就不略過", len(got) == 1 and "沒有紀錄就不略過" in out, f"{got}\n{out}")
         got, out = _ckd_push(root, fake, env={"LUMOS_SKIP_CHOICE": "1"})
         rows = _ck_gov(root, kind="skipped-env")
-        check("S15 值 1 → 不擋、列出原本要補的、講本機之後不會再看與雲端沒接上",
-              got == [] and "缺紀錄 1 行" in out and "本機不會再看第二次" in out and "雲端這道還沒接上,不會替你擋" in out and "不算查過" in out, f"{got}\n{out}")
+        check("S15 值 1 → 不擋、列出原本要補的、講本機之後不會再看與雲端沒接這一道",
+              got == [] and "缺紀錄 1 行" in out and "本機不會再看第二次" in out and "雲端沒接這一道,不會替你擋" in out and "不算查過" in out, f"{got}\n{out}")
         check("S15 值 1 → 帳上多一筆略過,寫了原本會擋的原因與是誰", len(rows) == 1 and "缺紀錄" in rows[0]["note"] and rows[0].get("by") and rows[0]["choice"]["skipped"] is True, str(rows))
         got, out = _ckd_push(root, fake, broken="規格閘沒有跑完(測試)", env={"LUMOS_SKIP_CHOICE": "1"}, patch={"_choice_table_bad_text": lambda *a, **k: 1 / 0})
         check("S15 規格閘沒跑完那種也能略過", got == [] and "規格閘沒有跑完(測試)" in out, f"{got}\n{out}")
@@ -723,7 +723,7 @@ def t_choice_single_skip():
             rc, out, _e, _f = _cs_run(doc, fake, lambda mm: mm._spec_gate_push_check(mm.Env(Path(doc) / _KSP_V), "main..HEAD", repo=str(doc)), env={"LUMOS_SKIP_CHOICE": val}, patch=light)
             check(f"S15 LUMOS_SKIP_CHOICE={val} → {'印' if want else '不印'} light", rc == 0 and ("改動風險分級:light" in out) is want, f"rc={rc}\n{out}")
         _ck_cleanup(doc)
-        check("S15 略過的說法只有一份,而且沒有說雲端會擋", "雲端這道還沒接上" in m._CHOICE_SKIP_HOW, m._CHOICE_SKIP_HOW)
+        check("S15 擋下時那句只說略過時會講雲端會不會再查,不先保證會擋", "略過時會講雲端會不會再查" in m._CHOICE_SKIP_HOW and "雲端會擋" not in m._CHOICE_SKIP_HOW, m._CHOICE_SKIP_HOW)
     finally:
         _ck_cleanup(root, fake)
 

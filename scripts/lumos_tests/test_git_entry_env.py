@@ -417,7 +417,7 @@ _GEE_TOOL_SPAWNS = {
     "_teardown_global_hooks": ("收自己的鉤子", 1), "enforcement_status": ("看 Codex 版本", 1), "_lint_new_cli_missing": ("找工具在不在", 1), "spawn": ("叢集查詢", 1),
     "forward": ("叢集轉接", 1), "_ss_git_stream": ("字面 git", 1), "_any_alive": ("找字串", 1), "_xcb_macro_sites": ("讀 Xcode 結果", 1),
     "_xcb_read_results": ("讀 Xcode 結果", 1), "_xct_xcode_missing": ("找 Xcode", 1), "_xct_summary": ("讀 Xcode 結果", 1), "_ci_gh": ("查線上檢查", 1),
-    "_lens_git": ("字面 git", 2), "_choice_sg_rss": ("看記憶體", 1), "_dotnet_sdk_majors": ("看裝了哪幾版 .NET,在系統根目錄問", 1),
+    "_lens_git_once": ("字面 git", 2), "_choice_sg_rss": ("看記憶體", 1), "_dotnet_sdk_majors": ("看裝了哪幾版 .NET,在系統根目錄問", 1),
 }
 # 看不到的寫法(照實講):git 的子命令放在變數裡、自己另取名字又不含 git 的包裝、執行期才組出來的模組名。
 _GEE_SUB = {"run", "Popen", "call", "check_call", "check_output", "getoutput", "getstatusoutput"}
@@ -690,7 +690,7 @@ def _gee_bare_diffs(tree):
 
 
 _GEE_OWN_BOX = {("_ss_touched", "box.env"), ("_SsBox.git", "self.env")}      # 秘密掃描對自己新開的空倉庫下指令(_SsBox):環境由 leak_scan_guard.box_env 組,source_guard 會核對它真的隔離
-_GEE_OWN_BOX |= {("_nodehome_cat_sizes", "env"), ("_nodehome_cat_blobs", "env")}      # 代碼審材料的隔離環境(_ReviewCoverBox)借用批次讀取;誰給了 env 由 _gee_cat_env 盯
+_GEE_OWN_BOX |= {("_cat_sizes_once", "env"), ("_cat_blobs_once", "env")}      # 代碼審材料的隔離環境(_ReviewCoverBox)借用批次讀取;誰給了 env 由 _gee_cat_env 盯
 
 
 def _gee_cat_env(tree):
@@ -767,6 +767,8 @@ _GEE_UNSEEN = {
     "git": 5, "git_rc": 1, "g": 2, "gt": 1, "_lint_wt_changed": 1, "_new_project_core": 1,
     # 參數寫在同一支函式的上面幾行,逐處看過:差異的兩個旗標都帶了,其他只列名字、版本或找字
     "_nodehome_changes": 1, "_nodehome_ledger": 1, "_impact_diff_raw": 2, "_e2e_changed_files": 1, "_notelines_range_added": 1, "_ls_tree_items": 1, "_push_mainline_full": 1, "_lens_full_sha": 2, "_choice_test_blobs": 1,
+    # 選擇點雲端補查:前兩支是包裝,由呼叫端那幾處判;watch 只看別人要跑的指令長怎樣,自己不開 git
+    "_choice_ci_git": 1, "_git_strict_aside": 2, "watch": 1,
 }
 _GEE_HOOK_UNSEEN = {"bypass-ask-hook.py": {"_git_out": 1}, "check-graph-sync.py": {"_git": 1, "run": 1}, "memory-sweep.py": {"_git": 1}, "_changedfiles.py": {"_git": 1, "_git_out": 1, "shoot": 1}}      # 都是包裝
 
