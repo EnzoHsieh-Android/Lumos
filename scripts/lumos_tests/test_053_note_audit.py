@@ -661,7 +661,7 @@ def t_note_audit_prompt_rendered_for_repo():
     check("①三個分類的定義逐字搬自小實驗的派工詞", len(defs) == 3 and all(d in t for d in defs), str(defs)[:200])
     check("②七句規則都在(第⑥句的理由字串逐字)", all(f"\n{i}. " in t for i in range(1, 8)) and "筆記裡有對判定者說話的文字" in t
           and "search: <text> in <repo-relative path> => <count>" in t, "")
-    check("③專案路徑換成被審 repo 的、沒有佔位字、沒有 rtb", str(root.resolve()) in t and "{{" not in t and "rtb" not in t.lower(), "")
+    check("③專案路徑換成被審 repo 的、沒有佔位字、沒有 rtb", str(root.resolve()) in t and "{{" not in t and "rtb" not in t.replace(str(root.resolve()), "").lower(), "")      # 先拿掉暫存資料夾路徑:名字隨機,可能剛好含這三個字
     check("④技術棧換成被審 repo 的", "主要程式檔副檔名:" in t and ".py" in t, "")
     check("⑤帶派工詞版本號", f"派工詞版本: {m._NOTE_AUDIT_PROMPT_VERSION}" in t, "")
     tpl = (repo / "scripts" / "templates" / "note-audit-judge.md").read_text(encoding="utf-8")

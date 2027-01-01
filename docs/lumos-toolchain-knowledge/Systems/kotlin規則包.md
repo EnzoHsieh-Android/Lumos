@@ -85,7 +85,7 @@ summary: |-
   RULE:改了型錄某列的壞寫法欄或現成規則欄,那列〈接電證據〉的真跑樣本要照新的壞寫法重寫、照範本設定重跑,判定照結果改(自檢只驗樣本檔在不在,驗不了樣本跟壞寫法欄還一不一致) [依據:審計] [since:2026-11-08] [retire:when-gone:configs/ast-grep/kotlin-android/samples/lint-wiring] [confirmed:2026-11-08]
   WHY:check.py 的 wiring_table、wiring_dir 不加底線,是給測試讀判定表與樣本目錄用(同 situation_dir 的例外) [出處:代碼審 code-型錄接電要附證據 r1 架構對齊席] [因:測試要用複本的樣本目錄做改壞]
   WHY:規則掛的型錄列出處不全時,先再查一次權威出處,查得到就照原文改寫型錄列並保留規則,查不到或跟官方說法相反就把規則移出規則包,不再停放在 rules-unwired/;型錄列保留出處不全當參考、不掛規則(2026-11-09 起再查兩輪都查不到的型錄列改標停用、不再當參考,見停用那條 WHY) [出處:使用者 2026-11-08「每條納入規則的檢查,都必須有憑據、有來源,總不能讓來歷不明的規則來把關」「移掉之前,先查明出處,有的就不用刪」;[[Projects/Android不接閘資安規則重量_計劃]] 範圍 5] [因:只登記不擋的規則也會在推送前印出來、被當成標準看,出處不明就不該出現] [不選:照舊停放在 rules-unwired/(來歷不明的規則照樣印給人看)] [test:t_kotlin_rulepack_unwired_dir]
-  WHY:有出處、單檔語法認得出的形狀列補自寫規則,先放 rules-unwired/(hint)、樣本外量過升級條件才搬 rules/;已知單檔排除不了的誤報類(API-2 的 Play services Task)搬 rules/ 時拿掉 review-fp 樣本、誤報寫進實測欄,出處只有建議語氣、沒寫後果的(UI-33)過了也只放 rules-hints/(rules/ 的 warning 也會擋,推送前擋不擋看目錄不看等級;只提示的那八條例外,名單在主程式) [出處:[[Projects/Android形狀列補規則_計劃]]] [因:出處只證明是壞寫法,不證明規則抓得準;rules/ 的規則不豁免 review-fp 樣本] [不選:出處有就直接放 rules/] [test:t_kotlin_rulepack_security_rules]
+  WHY:有出處、單檔語法認得出的形狀列補自寫規則,先放 rules-unwired/(hint)、樣本外量過升級條件才搬 rules/;已知單檔排除不了的誤報類(API-2 的 Play services Task)搬 rules/ 時拿掉 review-fp 樣本、誤報寫進實測欄,出處只有建議語氣、沒寫後果的(UI-33)過了也只放 rules-hints/(rules/ 的 warning 也會擋,推送前擋不擋看目錄不看等級;只提示的那九條例外,名單在主程式) [出處:[[Projects/Android形狀列補規則_計劃]]] [因:出處只證明是壞寫法,不證明規則抓得準;rules/ 的規則不豁免 review-fp 樣本] [不選:出處有就直接放 rules/] [test:t_kotlin_rulepack_security_rules]
   WHY:同一個 DisposableEffect 判斷「有沒有註冊監聽」只准一份,UI-32(有註冊卻留空 onDispose,會擋)與 UI-33(沒註冊卻寫空 onDispose,只登記)都引用 utils/has-registration-call,同一段只會被其中一條報 [出處:[[Projects/Android形狀列補規則_計劃]] 設計審 r1 架構對齊] [因:兩條各寫一份判斷會漂移,給出相反建議] [不選:UI-33 自己複製一份註冊字表] [test:t_kotlin_rulepack_security_rules]
   WHY:自寫規則的逐例測試要附改壞列舉證據:逐項拿掉每個比對樣式、正規式選項、has/not/inside 結構條件、變數綁定、字邊界與錨點、stopBy,每項都要有例子變紅;拿掉也不影響行為的記成等價改壞,規則載入不了的另列,證據放卷證 [出處:[[Projects/Android形狀列補規則_計劃]] 代碼審 r1~r3 跑滿回顧] [因:三輪都卡在規則條件沒例子守,靠審查席逐項點名補一輪只補一類] [不選:只靠審查席點名補例] [test:t_kotlin_rulepack_security_rules]
   WHY:型錄現成規則欄寫某條檢查涵蓋這列,要拿這列壞寫法實跑過、或有寫明判斷條件的原始碼與說明原文;只確認代號存在不算 [出處:2026-11-09 待查證逐列核對 Verification/2026-11-09_Android型錄待查證列逐列核對] [因:CO-2 的 detekt 候選代號都存在,實跑卻連好寫法也報、壞寫法反而不報;另有四個代號根本不存在] [不選:只比對工具的代號清單]
@@ -130,8 +130,8 @@ summary: |-
   PITFALL:情境題的證據樣式只認名字、或只排除一種關掉的寫法,把防護清掉的改動就會被當成照做 [出處:代碼審第一輪,卷證 code-資安檢查補三個缺口] [根因:樣式一次只看一行,旗標自己單獨一行時加旗標與清旗標長一樣] [修法:列舉打開的寫法;分不出來的寧可不認、交盲判看] [觸發:替一列情境寫或改證據樣式] [不適用:該列的例外寫法本來就是不做那件事] [test:t_kt_security_situation_rows]
   SEE:[[Projects/iOS改動選擇點_計劃]] [[Systems/swift規則包]]
   PITFALL:選擇點規則用一條正則比對整段呼叫文字(名稱加 `<.*>` 加空括號)來認「空集合」,會把 `ArrayList<Any>(xs).filterIsInstance<Int>()` 這種有內容的也當成空集合,整行不挑、也沒有提示 [出處:2026-12-25 選擇點第四批代碼審第三輪] [根因:`<.*>` 會一路吃到後面那個呼叫的角括號,中間的引數一起吞掉] [觸發:要認的是某個名稱、而且括號裡沒有引數的呼叫] [不適用:要認的是字面值這種沒有子節點的葉節點] [修法:用 has 分開認名稱與「引數列裡沒有 value_argument、也沒有尾端 lambda」;只比 call_suffix 結尾是空括號還不夠,引數後的行尾註解以左括號結尾時照樣誤認] [test:t_choice_samples_batch4]
-  WHY:八條規則改成只提示,規則檔照舊留在 rules/、由主程式的清單分流 [出處:[[Projects/假告警多的規則改提示與純文件少跑_計劃]] 主人 2026-12-31「八條都改成只提示」] [因:抽公開專案逐筆判,多半是假告警;專案的設定只載入 rules/,搬走會整個看不到] [不選:搬到提示資料夾;整條刪掉] [代價:看規則檔看不出它不擋,要看主程式的清單] [test:t_lint_new_only_eight_hint]
-  RULE:那八條要恢復擋,用沒看過的樣本抽至少 10 筆、九成以上是真的;消費專案自己判過的不能當樣本 [依據:人] [since:2026-12-31] [confirmed:2026-12-31] [retire:人裁] [until:2027-06-30] [applies:scripts/lumos]
+  WHY:九條規則改成只提示,規則檔照舊留在 rules/、由主程式的清單分流 [出處:[[Projects/假告警多的規則改提示與純文件少跑_計劃]] 主人 2026-12-31「八條都改成只提示」、2027-01-01「改成只提示，跟前八條一樣」(第九條 `kt-lazy-items-no-key`)] [因:抽公開專案逐筆判,多半是假告警;專案的設定只載入 rules/,搬走會整個看不到] [不選:搬到提示資料夾;整條刪掉] [代價:看規則檔看不出它不擋,要看主程式的清單] [test:t_lint_new_only_nine_hint]
+  RULE:那九條要恢復擋,用沒看過的樣本抽至少 10 筆、九成以上是真的;消費專案自己判過的不能當樣本 [依據:人] [since:2026-12-31] [confirmed:2027-01-01] [retire:人裁] [until:2027-06-30] [applies:scripts/lumos]
 verified_by:
   - "[[Verification/2026-11-05_Kotlin規則包真專案實測]]"
   - "[[Verification/2026-11-06_Android行為測試範本紅綠矩陣實跑]]"
@@ -153,7 +153,7 @@ verified_by:
 
 ## 檔案
 
-- `configs/ast-grep/kotlin-android/sgconfig.yml`:會擋的規則(`rules/` 底下,error 與 warning;其中八條改成只提示,名單在主程式)。消費專案照 [[Systems/linter精選目錄]] 的範本宣告這一份。
+- `configs/ast-grep/kotlin-android/sgconfig.yml`:會擋的規則(`rules/` 底下,error 與 warning;其中九條改成只提示,名單在主程式)。消費專案照 [[Systems/linter精選目錄]] 的範本宣告這一份。
 - `configs/ast-grep/kotlin-android/sgconfig-review.yml`:語意覆核級規則(`rules-review/`,ast-grep 的 info 等級):形狀抓得到可疑寫法、但要知道型別或語意才分得出對錯的規則(例:Firebase 的 `setValue` 跟 LiveData 同名)。不擋、也不降成提示級;範本不接:2026-11-08 使用者裁先量誤報、一成以下才接,六個開源 App 量下來沒有一條達標(見 [[Projects/規則包覆核兩級接新增告警閘_計劃]] 〈待人裁〉)。好例樣本裡檔名開頭 `review-fp-` 的,是這級規則已知會誤報的寫法,改規則形狀時拿來對照,自我檢查不算好例誤報。
 - `configs/ast-grep/kotlin-android/sgconfig-hints.yml`:提示級規則(`rules-hints/`),兩種:誤報可能較高的,或出處只有建議語氣、沒寫後果的(2026-11-09 [[Projects/Android形狀列補規則_計劃]]);範本預設不接。
 - `configs/ast-grep/kotlin-android/sgconfig-unwired.yml`:不接閘的規則(`rules-unwired/`,任何等級):還沒在真專案量過誤報、或量到誤報超過一成、或樣本量不夠的規則;過去也停放引用型錄出處不全列的規則(2026-11-08 先從 `rules-hints/` 拆來 8 條;同日 API-14、TEST-31 人裁標出處不全,再從 `rules/` 搬 2 條、`rules-hints/` 搬 1 條,範本預設會擋的那份因此少 2 條,見 [[Projects/Android寫法型錄逐列查證_計劃]];同日改成查不到出處就移出規則包,現在這個目錄沒有掛出處不全列的規則),與還沒在真專案量過、或量到誤報超過一成、或樣本量不夠的新規則(2026-11-08 資安第一批三條、第二批十五條、第三批一條(kt-jackson-default-typing);2026-11-08 再查出處,查不到或跟官方相反的五條(kt-async-await-immediately、kt-error-by-message-string、kt-compose-preview-no-theme、kt-compose-test-node-by-literal-text、kt-compose-test-node-by-index)移出規則包,不接閘的 `rules-unwired/compose.yml` 因此刪掉,見 [[Projects/Android不接閘資安規則重量_計劃]];2026-11-09 補有出處、單檔認得出的四條,量完 kt-map-await-deferred 搬 `rules/api.yml`(error)、kt-hilt-binding-missing-qualifier 搬 `rules/architecture.yml`(warning,也會擋),kt-compose-dispose-not-needed 與 kt-hilt-entrypoint-accessor-mismatch 留這裡,`rules-unwired/compose.yml` 重開,共 27 條在這個目錄,見 [[Projects/Android形狀列補規則_計劃]];放哪一級與升級條件見摘要裡三批合寫的那行 WHY);範本不宣告,型錄自檢 `catalog_problems` 擋出處不全的規則放到別的目錄。

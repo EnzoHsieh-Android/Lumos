@@ -1141,11 +1141,11 @@ def main() -> int:
     # 共用工作目錄下還可能含別人的。換來的是「用什麼工具改的都看得到」。
     msg = [
         f"提醒:工作樹上有 {len(rel)} 個程式碼檔還沒提交,知識筆記沒有跟著動:",
-        *[f"   • {r}{'(已刪除)' if r in deleted_rel else ''}" for r in rel],
+        *[f"   • {_safe_path(r)}{'(已刪除)' if r in deleted_rel else ''}" for r in rel],
         "",
         "程式碼只記「現在長怎樣」;為什麼這樣改、改動牽連到哪裡,要寫進筆記,下一個 session 才接得上。",
         "筆記放在這裡:",
-        f"   {graph_rel}/",
+        f"   {_safe_path(graph_rel)}/",
     ]
 
     # #5: 反查改的檔案出現在哪幾篇筆記
@@ -1153,7 +1153,7 @@ def main() -> int:
     if mentions:
         msg += ["", "這幾篇筆記有提到你改的檔案或名稱,最可能需要更新:"]
         for stem, notes in mentions.items():
-            msg.append(f"   • {stem} → {', '.join(notes)}")
+            msg.append(f"   • {_safe_path(stem)} → {', '.join(_safe_path(x) for x in notes)}")
 
     msg += [
         "",
