@@ -1,0 +1,180 @@
+# lumos-freeze v1 base=45608d1bef6a1dd58eccf9d77fae034f38d1ae84 from=- head=e267640513a6a8c7322a1b50ebf6360e5152a174
+diff --git a/docs/lumos-toolchain-knowledge/Issues/同一秒放寬又通過時純文件推送會多跑一次.md b/docs/lumos-toolchain-knowledge/Issues/同一秒放寬又通過時純文件推送會多跑一次.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..cdaab3affc3c0aa12023aafcec03ec2e613326f9
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Issues/同一秒放寬又通過時純文件推送會多跑一次.md
+@@ -0,0 +1,57 @@
++---
++type: issue
++status: open
++created: 2027-01-02
++updated: 2027-01-02
++aliases: []
++about_code: []
++related:
++  - "[[Systems/專案檢查總表]]"
++  - "[[Systems/測試執行器]]"
++  - "[[Projects/假告警多的規則改提示與純文件少跑_計劃]]"
++tags:
++  - type/issue
++  - status/open
++  - scope/platform
++summary: |-
++  FLAG:TECHNICAL
++  PITFALL:C# 起點檢查在同一次推送裡既放寬了設定、又完整通過,兩筆帳落在同一秒時,之後只改文件的推送會照跑一次;差一秒就會跳過。只會多跑,不會少查 [出處:2027-01-02 主線 45608d1be 的檢查紅了] [根因:判「最近一次是不是完整通過」要求同一秒的每一筆都是通過,把「放寬還沒生效」那筆也算進去] [觸發:推送時才把設定從擋改成只提醒,而且兩筆帳同一秒] [不適用:同一秒有真的沒過、沒查成或擋下的,照跑是對的] [repro:把兩筆帳的時間寫成同一秒與差一秒,各判一次]
++  REVISIT:2027-01-15 修好產品那支函式並補固定時間的考題,做完關掉這篇
++---
++# 同一秒放寬又通過時純文件推送會多跑一次
++
++## 症狀
++
++- 專案開著 C# 起點檢查,推送時把設定從「擋」改成「只提醒」,那一次檢查完整通過。
++- 接著推一個只改文件的提交,應該跳過守門測試與必中的壞程式。實際上有時跳過、有時照跑。
++- 影響是多跑一次,約 14 秒。方向是多跑,不是漏查。
++
++## 根因
++
++- 放寬設定的那次推送會記兩筆帳:一筆「放寬還沒生效」,一筆「通過」。
++- 判「最近一次是不是完整通過」時,同一個時刻的每一筆都要是通過(帳上的時間只到秒)。
++- 兩筆同一秒:「放寬還沒生效」那筆不是通過,判成沒有完整通過,照跑。兩筆差一秒:只看最後那筆,跳過。
++
++## 怎麼發現的
++
++2027-01-02 合併請求 #484 進主線後,主線 `45608d1be` 第一次檢查紅了兩支考題,同一版在合併請求上是綠的。兩支都是考題自己時紅時綠:
++
++- **「只提醒模式也一樣跳」**:碰到的就是上面這件事。把兩筆帳的時間固定成同一秒,一定重現。雲端重複跑 81 次紅 7 次。
++- **「補查:不超過整次剩下的」**:考題拿機器開機到現在的秒數加 30 再減回來,小數誤差會讓結果不是剛好 30。這一支在主線紅的原因是**推斷**:主線的紀錄沒有印出當時的數值,雲端重跑 81 次也沒有再紅;依據只有用算的重現得出同一種失敗。
++
++兩支都只改考題:第一支一開始就用只提醒的設定,第二支的時間寫死成整數。產品沒改,Oreo 代裁、待主人複核:產品這個瑕疵只會多跑,不值得讓那份小修變成高風險。
++
++主線那次失敗的兩份工作(15 與 16、23 與 24)在 2027-01-02 重跑過,Oreo 代裁准許。重跑只是讓主線的狀態回到可讀,不當成修好的證據。
++
++## 現在怎麼繞
++
++不用繞,多等一次就好。
++
++第一支考題改掉之後,沒有考題走到「同一次推送有放寬又有通過」這一格,所以修產品時要補回來。
++
++## 什麼條件算修好
++
++考題的時間一律寫死,不靠機器快慢:
++
++- 放寬與通過在同一秒、差一秒,各一格,兩格答案要一樣:跳過。
++- 同一秒還有沒過、沒查成或擋下的任何一筆,照樣不准跳過。
+diff --git a/governance/anchors/scripts/lumos_tests/test_choice_cloud.py.json b/governance/anchors/scripts/lumos_tests/test_choice_cloud.py.json
+index 004b204cf3a47741672bffa066c2c075c4fcb228..b8db8429e2817838b02b4cafee23d681c0127cc5 100644
+--- a/governance/anchors/scripts/lumos_tests/test_choice_cloud.py.json
++++ b/governance/anchors/scripts/lumos_tests/test_choice_cloud.py.json
+@@ -1,6 +1,6 @@
+ {
+   "file": "scripts/lumos_tests/test_choice_cloud.py",
+-  "sha256": "374f3db51aefb9618961f3395b2f85ba2c5634283feddbe06e3ffb71913faea6",
+-  "approved_at": "2027-01-01T15:56:58+08:00",
+-  "note": "停止訊號審查第一輪折入:裝工具那一行只執行考題寫死的那份、加一支守試跑要讀的檔的考題、從零專案考題多帶一支「一場出錯就全停」;只加嚴。AI 代簽,待主人複核"
++  "sha256": "4ac9cdcbf960ed71a5a7e15f1607a188dd07df0cbdd8b06b3075cdfae579d9c8",
++  "approved_at": "2027-01-02T01:10:47+08:00",
++  "note": "Oreo 代簽,待主人複核:兩支時紅時綠的考題只改考題(補查時間寫死成整數;只提醒模式一開始就用只提醒設定)"
+ }
+diff --git a/governance/anchors/scripts/lumos_tests/test_hint_and_docs_skip.py.json b/governance/anchors/scripts/lumos_tests/test_hint_and_docs_skip.py.json
+index 4709291efd40a04905965ea1c0e5fc052017d5ea..057ebc1f7c9015a64c660522e303ebf8a6599983 100644
+--- a/governance/anchors/scripts/lumos_tests/test_hint_and_docs_skip.py.json
++++ b/governance/anchors/scripts/lumos_tests/test_hint_and_docs_skip.py.json
+@@ -1,6 +1,6 @@
+ {
+   "file": "scripts/lumos_tests/test_hint_and_docs_skip.py",
+-  "sha256": "e117a1f884450922cc8c1dbb75b3a00fbf6c1767d6ec3c0f315aa7bb4b7a4318",
+-  "approved_at": "2027-01-01T19:03:38+08:00",
+-  "note": "Oreo 代簽,待主人複核。原話:「15 支都簽,你代簽,備註寫「Oreo 代簽,待主人複核」。只限定稿 bf2f1eedb 的內容;之後動到任何一支,差異要再給我看。」(msg_1f22b0b794de)"
++  "sha256": "6b886b67b6f987b295acd7283919b63abde8ee30f02dfb59f693df448ee445fb",
++  "approved_at": "2027-01-02T01:10:47+08:00",
++  "note": "Oreo 代簽,待主人複核:兩支時紅時綠的考題只改考題(補查時間寫死成整數;只提醒模式一開始就用只提醒設定)"
+ }
+diff --git a/scripts/lumos_tests/test_choice_cloud.py b/scripts/lumos_tests/test_choice_cloud.py
+index 9c796147ab1813c9eb3082551d65ea9782265030..a1794c99ad0c774d8cbbd02cc2dbd0ac383b3b49 100644
+--- a/scripts/lumos_tests/test_choice_cloud.py
++++ b/scripts/lumos_tests/test_choice_cloud.py
+@@ -1134,21 +1134,21 @@ def t_choice_ci_time_shares():
+         return real_compute(*a, **k)
+ 
+     def sample(rr, lang, secs=None):
+         seen["sample"] = secs
+         return real_sample(rr, lang, secs)
+     try:
+         rc, out = _ckc_ci(root, fake, patch={"_choice_compute": compute, "_choice_sample_check": sample})
+         check("S8 對照樣本給 4 倍", rc == 1 and seen["sample"] == 40.0, f"{seen}\n{out}")
+         check("S9 整批掃描封頂 60 秒", seen["batch"] == 60.0, str(seen))
+         share = m._choice_scan_share
+-        now = time.monotonic()
++        now = 1000.0      # 寫死整數:拿真的開機秒數加減會有小數誤差(503.472… 加 30 再減回來不是剛好 30),時紅時綠
+         check("S9 補查:第二個語言也拿滿自己的上限", share(1, 120.0, now - 80.0, now + 400.0, now) == 120.0)
+         check("S9 補查:不超過整次剩下的", share(1, 120.0, now - 80.0, now + 30.0, now) == 30.0)
+         check("S9 推送前:後掃的語言照舊拿剩下的", (share(0, 30.0, now + 30.0, None, now), share(1, 30.0, now + 12.0, None, now), share(1, 30.0, now - 5.0, None, now)) == (30.0, 12.0, 1.0))
+         ks = _choice_wrap("        val k1 = a1 > b1\n")
+         two = _cs_repo({_CHOICE_MAIN: ks, _CS_MAIN: s1}, config=_CS_BOTH, homes=(_CHOICE_MAIN, _CS_MAIN))
+         roots += [two, _ckc_remote(two)]
+         lefts, real_scan = [], m._choice_scan
+ 
+         def scan(rr, texts, left, **k):
+             lefts.append((k["lang"], left))
+diff --git a/scripts/lumos_tests/test_hint_and_docs_skip.py b/scripts/lumos_tests/test_hint_and_docs_skip.py
+index 8bdf6dfa2a441639ed64e643385e39eb4673c265..ccead40e8fc778ebb49db59df2ad46d5ec493fb0 100644
+--- a/scripts/lumos_tests/test_hint_and_docs_skip.py
++++ b/scripts/lumos_tests/test_hint_and_docs_skip.py
+@@ -244,25 +244,25 @@ print(json.dumps(got))
+ 
+ 
+ def _hds_gh(tool, **plan):
+     exe = tool / "bin" / "gh"
+     exe.write_text(_HDS_GH.replace("__PY__", sys.executable), encoding="utf-8")
+     exe.chmod(0o755)
+     (tool / "gh.json").write_text(json.dumps({"repo": {"default_branch": "trunk"}, **plan}), encoding="utf-8")
+     (tool / "gh-calls.jsonl").write_text("", encoding="utf-8")
+ 
+ 
+-def _hds_app(ci=_HDS_CI, remote="https://github.com/o/r.git", **fake):
++def _hds_app(ci=_HDS_CI, remote="https://github.com/o/r.git", checks="block", **fake):
+     """一個 C# 專案:feat 分支已經推過、最後一版完整通過過。→ (工具, 專案)。"""
+     tool = _css_tool()
+     _hds_gh(tool)
+-    root = _css_repo(_css_app(extra={"README.md": "x\n", **({".github/workflows/ci.yml": ci} if ci else {})}, **fake), checks="block")
++    root = _css_repo(_css_app(extra={"README.md": "x\n", **({".github/workflows/ci.yml": ci} if ci else {})}, **fake), checks=checks)
+     if remote:
+         _nh_git(root, "remote", "set-url", "origin", remote)
+     return tool, root
+ 
+ 
+ def _hds_push(root, tool, *args, old=None, push=True, env=None):
+     (tool / "calls.jsonl").write_text("", encoding="utf-8")
+     return _css_run("dotnet-checks", root, tool, *args, push=push, old=old, env=env)
+ 
+ 
+@@ -283,25 +283,23 @@ def t_dc_docs_only_skips():
+     rc, out = _hds_push(root, tool)
+     good = _ss_sha(root)
+     check("★前置★ 第一次照跑而且過", rc == 0 and _hds_ran(tool), f"{rc} {out}")
+     for files in ({"README.md": "改一行\n"}, {"docs/a.md": "x\n", "docs/圖.png": "x"}, {"docs/p-knowledge/Systems/x.md": "x\n", "docs/.ledger/governance/20261231T000000000000Z-00000000.jsonl": "{}\n"},
+                   {"governance/review-reports/x/r1.json": "{}\n"}):
+         old = _hds_doc(root, files)
+         rc, out = _hds_push(root, tool, old=old)
+         check(f"只改 {sorted(files)}:離開碼 4、沒叫還原測試建置", rc == 4 and not _hds_ran(tool), f"{rc} {out}")
+     check("講沒跑哪兩樣、上次完整通過是哪一版、雲端會跑", "守門測試" in out and "必中的壞程式" in out and good[:9] in out and "雲端會跑" in out, out)
+     check("講想在本機跑要敲什麼", f"lumos dotnet-checks --diff {good}..{_ss_sha(root)}" in out, out)
+-    warn_tool, warn = _hds_app()
+-    (warn / ".lumos/config.json").write_text('{"dotnet_checks": {"gate": "warn"}}', encoding="utf-8")
+-    _ss_commit(warn, {"a.md": "x\n"}, "warn")
+-    _nh_git(warn, "update-ref", "refs/remotes/origin/main", "HEAD")
+-    _hds_push(warn, warn_tool)
++    warn_tool, warn = _hds_app(checks="warn")      # 一開始就是只提醒。推送時才從擋改成只提醒會多記一筆「放寬還沒生效」,跟通過落在同一秒就照跑,這一格會時紅時綠
++    rc, out = _hds_push(warn, warn_tool)
++    check("★前置★ 只提醒模式第一次照跑而且過,帳上只有通過那一筆", rc == 0 and _hds_ran(warn_tool) and [e["kind"] for e in _css_events(warn, "dotnet-checks")] == ["passed"], f"{rc} {out}")
+     rc, out = _hds_push(warn, warn_tool, old=_hds_doc(warn))
+     check("只提醒模式也一樣跳", rc == 4 and not _hds_ran(warn_tool), f"{rc} {out}")
+ 
+ 
+ def _hds_runs(name, change=None, before=None, **kw):
+     """一格「只破一件」:造現場、推一次通過、破一件、再推,應照跑。"""
+     app = {k: kw.pop(k) for k in ("ci", "remote") if k in kw}
+     tool, root = _hds_app(**app)
+     _hds_push(root, tool)
+     old = _ss_sha(root)

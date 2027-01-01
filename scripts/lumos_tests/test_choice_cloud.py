@@ -1141,7 +1141,7 @@ def t_choice_ci_time_shares():
         check("S8 對照樣本給 4 倍", rc == 1 and seen["sample"] == 40.0, f"{seen}\n{out}")
         check("S9 整批掃描封頂 60 秒", seen["batch"] == 60.0, str(seen))
         share = m._choice_scan_share
-        now = time.monotonic()
+        now = 1000.0      # 寫死整數:拿真的開機秒數加減會有小數誤差(503.472… 加 30 再減回來不是剛好 30),時紅時綠
         check("S9 補查:第二個語言也拿滿自己的上限", share(1, 120.0, now - 80.0, now + 400.0, now) == 120.0)
         check("S9 補查:不超過整次剩下的", share(1, 120.0, now - 80.0, now + 30.0, now) == 30.0)
         check("S9 推送前:後掃的語言照舊拿剩下的", (share(0, 30.0, now + 30.0, None, now), share(1, 30.0, now + 12.0, None, now), share(1, 30.0, now - 5.0, None, now)) == (30.0, 12.0, 1.0))
