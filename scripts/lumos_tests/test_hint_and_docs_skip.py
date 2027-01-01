@@ -251,11 +251,11 @@ def _hds_gh(tool, **plan):
     (tool / "gh-calls.jsonl").write_text("", encoding="utf-8")
 
 
-def _hds_app(ci=_HDS_CI, remote="https://github.com/o/r.git", **fake):
+def _hds_app(ci=_HDS_CI, remote="https://github.com/o/r.git", checks="block", **fake):
     """一個 C# 專案:feat 分支已經推過、最後一版完整通過過。→ (工具, 專案)。"""
     tool = _css_tool()
     _hds_gh(tool)
-    root = _css_repo(_css_app(extra={"README.md": "x\n", **({".github/workflows/ci.yml": ci} if ci else {})}, **fake), checks="block")
+    root = _css_repo(_css_app(extra={"README.md": "x\n", **({".github/workflows/ci.yml": ci} if ci else {})}, **fake), checks=checks)
     if remote:
         _nh_git(root, "remote", "set-url", "origin", remote)
     return tool, root
@@ -290,11 +290,9 @@ def t_dc_docs_only_skips():
         check(f"只改 {sorted(files)}:離開碼 4、沒叫還原測試建置", rc == 4 and not _hds_ran(tool), f"{rc} {out}")
     check("講沒跑哪兩樣、上次完整通過是哪一版、雲端會跑", "守門測試" in out and "必中的壞程式" in out and good[:9] in out and "雲端會跑" in out, out)
     check("講想在本機跑要敲什麼", f"lumos dotnet-checks --diff {good}..{_ss_sha(root)}" in out, out)
-    warn_tool, warn = _hds_app()
-    (warn / ".lumos/config.json").write_text('{"dotnet_checks": {"gate": "warn"}}', encoding="utf-8")
-    _ss_commit(warn, {"a.md": "x\n"}, "warn")
-    _nh_git(warn, "update-ref", "refs/remotes/origin/main", "HEAD")
-    _hds_push(warn, warn_tool)
+    warn_tool, warn = _hds_app(checks="warn")      # 一開始就是只提醒。推送時才從擋改成只提醒會多記一筆「放寬還沒生效」,跟通過落在同一秒就照跑,這一格會時紅時綠
+    rc, out = _hds_push(warn, warn_tool)
+    check("★前置★ 只提醒模式第一次照跑而且過,帳上只有通過那一筆", rc == 0 and _hds_ran(warn_tool) and [e["kind"] for e in _css_events(warn, "dotnet-checks")] == ["passed"], f"{rc} {out}")
     rc, out = _hds_push(warn, warn_tool, old=_hds_doc(warn))
     check("只提醒模式也一樣跳", rc == 4 and not _hds_ran(warn_tool), f"{rc} {out}")
 
