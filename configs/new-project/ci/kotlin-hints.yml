@@ -1,0 +1,55 @@
+      - name: Android 官方檢查四條(只提示,不會變紅)
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          # 只開四條:信任使用者自己裝的憑證、對外的接收器沒設權限、套件版本寫成浮動的、把可變集合放進畫面狀態。
+          # 不改專案的檔:用外掛腳本只在這次指定。這不是完整的檢查,完整的那一套請專案自己另外跑
+          cat > "$RUNNER_TEMP/hints.gradle" <<'EOF'
+          allprojects { p ->
+              ['com.android.application', 'com.android.library', 'com.android.dynamic-feature'].each { id ->
+                  p.pluginManager.withPlugin(id) {
+                      p.android.lint.checkOnly.addAll(['AcceptsUserCertificates', 'ExportedReceiver', 'GradleDynamicVersion', 'MutableCollectionMutableState'])
+                      p.android.lint.abortOnError = false
+                      p.android.lint.sarifReport = true
+                      if (!p.tasks.names.contains('androidHints')) p.tasks.register('androidHints') { dependsOn p.tasks.matching { it.name ==~ /lint/ } }
+                  }
+              }
+          }
+          EOF
+          cat > "$RUNNER_TEMP/hints.py" <<'EOF'
+          import glob, json, os, sys
+          from urllib.parse import unquote
+          def esc(s, prop=False):
+              for a, b in (("%", "%25"), ("\r", "%0D"), ("\n", "%0A"), *(((":", "%3A"), (",", "%2C")) if prop else ())):
+                  s = s.replace(a, b)
+              return s
+          root, seen, hits = os.path.realpath(os.environ["GITHUB_WORKSPACE"]), 0, 0
+          for f in sorted(glob.glob("**/build/reports/lint-results-*.sarif", recursive=True)):
+              with open(f, encoding="utf-8") as fh:
+                  runs = json.load(fh)["runs"]
+              seen += 1
+              for bases, x in ((run.get("originalUriBaseIds") or {}, x) for run in runs for x in run.get("results") or ()):
+                  at = x["locations"][0]["physicalLocation"]
+                  path = unquote(at["artifactLocation"]["uri"]).removeprefix("file://")
+                  # 相對路徑是從報告自己寫的起點算(Gradle 專案根),沒寫就從現在這個資料夾
+                  base = unquote(bases.get(at["artifactLocation"].get("uriBaseId"), {}).get("uri", "")).removeprefix("file://")
+                  full = os.path.join(base or os.getcwd(), path)
+                  rel = os.path.relpath(os.path.realpath(full), root) if os.path.exists(full) else path
+                  print(f"::warning file={esc(rel, True)},line={at.get('region', {}).get('startLine', 1)}::[{esc(x['ruleId'])}] {esc(x['message']['text'])}")
+                  hits += 1
+          print(f"看了 {seen} 份報告,{hits} 處提示" if seen else "::warning::Android 官方檢查四條:沒檢查到(沒有產出報告)")
+          EOF
+          miss() { echo "::warning::Android 官方檢查四條:沒檢查到($1)"; }
+          if [ -z "$(git ls-files gradlew '*/gradlew')" ]; then miss "還沒有 gradlew"; exit 0; fi
+          end=$(($(date +%s) + 720))      # 比這一步的上限短,到了才有機會講沒檢查到
+          git ls-files -z gradlew '*/gradlew' | while IFS= read -r -d '' g; do
+            cd "$GITHUB_WORKSPACE/$(dirname "$g")"
+            left=$((end - $(date +%s)))
+            if [ "$left" -lt 10 ]; then miss "$g:時間用完"; continue; fi
+            rc=0; timeout "$left" bash ./gradlew --init-script "$RUNNER_TEMP/hints.gradle" androidHints </dev/null || rc=$?
+            if [ "$rc" = 124 ]; then miss "$g:時間到,沒跑完"
+            elif [ "$rc" != 0 ]; then miss "$g:沒跑起來,上面有原因;沒有 Android 模組的專案也會這樣"
+            else python "$RUNNER_TEMP/hints.py" || miss "$g:報告讀不懂"; fi
+          done
+          exit 0

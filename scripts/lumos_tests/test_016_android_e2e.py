@@ -548,14 +548,20 @@ def t_srcset_decl_wiring():
 
 
 def t_srcset_single_source():
-    """[原始碼集分類統一判測試 S6] 字面樣式只准在列名的四支函式裡直接用;兩個舊名字不在;對照表的名字都被名字規則認成測試;
+    """[原始碼集分類統一判測試 S6] 字面樣式只准在列名的五支函式裡直接用;兩個舊名字不在;對照表的名字都被名字規則認成測試;
     名字規則的正規式逐字不變;共用分類說是測試碼的,兩支寬判法也說是。"""
     import ast
     m = _load_lumos_inproc()
     tree = ast.parse(Path(GRAPHCTL).read_text(encoding="utf-8"))
     users = _srcset_pat_users(tree)
-    allowed = {"_scan_test_path", "_stack_changed_ok", "_arch_code_file", "_arch_alignment_hints"}
-    check("S6 直接用字面樣式的正好是列名的四支", users == allowed, str(sorted(users ^ allowed)))
+    # _lint_new_test_rules 要認的是「送檢範圍 _stack_changed_ok 平常會略過的檔」,得跟它同一把尺;改問共用分類會把平常就照掃的測試檔也縮成只查幾條規則
+    allowed = {"_scan_test_path", "_stack_changed_ok", "_arch_code_file", "_arch_alignment_hints", "_lint_new_test_rules"}
+    check("S6 直接用字面樣式的正好是列名的五支", users == allowed, str(sorted(users ^ allowed)))
+    cfg = {"test_path_rules": frozenset({"only"}), "include_test_paths": frozenset({"kt"})}
+    got = {f: (m._stack_changed_ok(f), bool(m._lint_new_test_rules([{"rule": "other", "file": f}], cfg)))
+           for f in ("app/src/main/kotlin/A.kt", "app/src/test/kotlin/A.kt", "app/src/androidTest/kotlin/A.kt", "shared/src/commonTest/kotlin/A.kt")}
+    check("S6 只查清單裡那幾條規則的,正好是平常會略過的檔;androidTest、commonTest 平常就照掃,別的規則照查",
+          [v[0] for v in got.values()] == [True, False, True, True] and all(a == b for a, b in got.values()), str(got))
     names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
     check("S6 舊別名與舊常數名不在了", not ({"_TEST_PAT", "_CHOICE_COV_TEST_SRCSET_RE"} & names),
           str({"_TEST_PAT", "_CHOICE_COV_TEST_SRCSET_RE"} & names))

@@ -44,7 +44,7 @@
 
 - **放在離專案最近的那一份 `Directory.Build.props`。** MSBuild 從專案資料夾往上找,找到第一份就停;根目錄開了全部模式、`src/` 底下另有一份時,`src/` 裡的專案讀不到根目錄那份,而且沒有任何錯誤或警告(實測)。兩種修法在參考檔。
 - **設完一定要跑正向對照;沒跑、沒跑完或沒中,都算沒看。** 讀設定值(`dotnet msbuild -getProperty:NuGetAuditMode`)不算數:稽核被關掉、門檻被調高、來源沒有公告資料時它照樣印 `all`(實測)。整段可貼上的對照區塊、怎麼讀、沒中時的排查清單在 [`security-scans.md`](security-scans.md)〈套件弱點稽核:正向對照、排查與選用寫法〉。
-- **用 `lumos init --stack csharp` 從空專案開始的,推送前與雲端另有一道會擋的 `lumos vuln-scan`**(設定 `vuln_scan`)。它自己指定官方來源去查,不看這裡的設定,專案關了稽核也查得到;既有專案要自己把 `vuln_scan.gate` 設成 `block`,雲端檢查檔也要加它那一步(lumos 的 `configs/new-project/ci/csharp-starter.yml`):本機沒查到會放行,靠雲端那次擋。下面講的是還原時的稽核。
+- **用 `lumos init --stack csharp` 從空專案開始的,推送前與雲端另有一道會擋的 `lumos vuln-scan`**(設定 `vuln_scan`)。它自己指定官方來源去查,不看這裡的設定,專案關了稽核也查得到;既有專案要自己把 `vuln_scan.gate` 設成 `block`,雲端檢查檔也要加它那一步(lumos 的 `configs/new-project/ci/vuln.yml`):本機沒查到會放行,靠雲端那次擋。下面講的是還原時的稽核。
 - **這樣設是只提醒、不擋。** 還原照樣成功、結束碼 0,只多一條警告。警告印在還原的輸出裡,不在編譯器的報告裡,所以推送前的新增告警閘數不到它;沒人看還原輸出就等於沒擋。
 - **專案開了 `TreatWarningsAsErrors` 時,上面那句不成立:稽核警告會變成錯誤,還原直接失敗。** 低、中風險的 NU1901、NU1902 也算。開全部模式的同一筆,把四個稽核代號排除,才維持只提醒(只在 Release 開、命令列 `-warnaserror`、專案檔蓋掉排除這三種讀屬性看不到的形狀在參考檔):
 

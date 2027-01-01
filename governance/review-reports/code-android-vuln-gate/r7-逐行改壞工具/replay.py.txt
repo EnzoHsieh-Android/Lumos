@@ -1,0 +1,81 @@
+"""照結果表在一份複本上重驗:改壞 → 跑表上那支測試 → 應該紅;改回來 → 同一支應該全綠。
+用法:replay.py <複本> <主線提交> <結果表.tsv> [編號 或 起-迄 或 隨機N]...   不給編號就全部;幾份複本並行時各給不同的編號。
+複本要是乾淨的 git clone(會暫時改寫、跑完還原),不要拿正在用的工作目錄。改法由 gen.py 從 git 差異現場重新列出,不讀別人給的清單;
+跟表對不上(檔、改法、原文任一不同)就停。要先排隊的話自己在外面排;表上「真 Gradle」的要先設 LUMOS_KOTLIN_STARTER_GRADLE=1。"""
+import csv
+import glob
+import json
+import os
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.dont_write_bytecode = True
+import gen  # noqa: E402
+
+
+def run(repo, test, box):
+    """跑一支 → (紅的那幾句, 有沒有真的跑到)。每次都清掉編譯快取,不然可能跑到改壞前的。"""
+    for p in glob.glob(repo + "/scripts/**/__pycache__", recursive=True):
+        shutil.rmtree(p, ignore_errors=True)
+    out = os.path.join(box, "r.json")
+    if os.path.exists(out):
+        os.unlink(out)
+    try:
+        r = subprocess.run([sys.executable, HERE + "/drv.py", repo, out, test], env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": box}, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=900, check=False)
+    except subprocess.TimeoutExpired:
+        return ["整趟逾時"], True
+    if not os.path.exists(out):
+        return ["程序死掉:" + r.stderr[-300:]], True
+    got = json.load(open(out, encoding="utf-8"))
+    return [w for ws in got["red"].values() for w in ws], bool(got["ran"])
+
+
+def main():
+    repo, base, table = os.path.abspath(sys.argv[1]), sys.argv[2], sys.argv[3]
+    box = tempfile.mkdtemp(prefix="mu-replay-")
+    subprocess.run([sys.executable, HERE + "/gen.py", repo, base, box + "/m.json"], check=True, stdout=subprocess.DEVNULL)
+    muts = json.load(open(box + "/m.json", encoding="utf-8"))["mutants"]
+    rows = {int(r["編號"]): r for r in csv.DictReader(open(table, encoding="utf-8"), delimiter="\t")}
+    flat = str.split
+    off = [i for i, r in rows.items() if i >= len(muts) or (muts[i]["file"], muts[i]["kind"], flat(muts[i]["old"]), flat(muts[i]["new"])) != (r["檔"], r["改法"], flat(r["原文"]), flat(r["換成"]))]
+    if off or len(rows) != len(muts):
+        sys.exit(f"表跟現場列出來的對不上:表 {len(rows)} 種、現場 {len(muts)} 種,不同的 {off[:10]}")
+    ids = []
+    for a in sys.argv[4:]:
+        if a.startswith("隨機"):
+            ids += random.sample([i for i, r in rows.items() if r["結果"] == "紅" and "real_gradle" not in r["抓到的測試"]], int(a[2:]))
+        else:
+            lo, _, hi = a.partition("-")
+            ids += range(int(lo), int(hi or lo) + 1)
+    clean, bad = {}, 0
+    for i in ids or list(rows):
+        row, m, f = rows[i], muts[i], os.path.join(repo, muts[i]["file"])
+        if row["結果"] != "紅":
+            print(i, "不重跑:", row["結果"], row["說明"][:80])
+            continue
+        t = row["抓到的測試"]
+        if t not in clean:
+            clean[t] = run(repo, t, box)
+        src = open(f, encoding="utf-8").read()
+        try:
+            with open(f, "w", encoding="utf-8") as h:
+                h.write(gen.apply(src, m))
+            red, _ = run(repo, t, box)
+        finally:
+            with open(f, "w", encoding="utf-8") as h:
+                h.write(src)
+        ok = clean[t] == ([], True) and bool(red)
+        bad += not ok
+        print(i, "相符" if ok else "★不相符★", f"{m['file']}:{m['line']}", t, "| 沒改壞時:", "全綠" if clean[t] == ([], True) else clean[t], "| 改壞後:", str(red)[:160], flush=True)
+    shutil.rmtree(box, ignore_errors=True)
+    print("不相符", bad, "筆")
+    return bool(bad)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

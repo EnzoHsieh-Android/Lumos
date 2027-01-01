@@ -71,7 +71,7 @@ jobs:
 
 # 假的 gh。world.json 決定行為;calls 記下每次叫了什麼
 _MPR_GH = '''#!/usr/bin/env python3
-import json, os, pathlib, subprocess, sys
+import json, os, pathlib, re, subprocess, sys
 d = pathlib.Path(os.environ["GH_DIR"]); w = json.loads((d / "world.json").read_text()); a = sys.argv[1:]
 with (d / "calls").open("a") as f: f.write(json.dumps(a) + "\\n")
 def git(*x): return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", w["origin"], *x], capture_output=True, text=True, check=True).stdout.strip()
@@ -223,6 +223,7 @@ def t_merge_pr_merges_when_green():
     call = next(c for c in map(_j.loads, (w.gh / "calls").read_text(encoding="utf-8").splitlines()) if c[:2] == ["pr", "merge"])
     check("①d 用合併提交、鎖頭提交,沒有繞過保護的旗標", "--merge" in call and w.head in call and not {"--admin", "--auto", "--squash", "--rebase"} & set(call), str(call))
     check("②落後的提醒講了幾個提交、哪個相同的檔、全套測試沒跑", "落後主線 1 個提交" in out and "別人先合的那一個" in out and "都改到的檔:shared.txt" in out and "全套測試沒有" in out, out)
+    check("②b 試算時講出哪幾步沒在這台跑、看的是線上結果", out.count("沒在這台跑、看的是線上那趟結果的步驟:") == 1, out)
     w = _MprWorld(behind=False)
     rc, out = w.run()
     check("③沒落後 → 合,而且不印落後的提醒", rc == 0 and w.merged() and "落後" not in out and "全套測試" not in out, f"{rc} {out}")
@@ -407,6 +408,9 @@ def t_merge_pr_reads_real_workflow():
     every = [s["name"] for s in m.read_steps(_load_lumos_module()._ci_split_jobs(m.source_lines(_prg_ci_text())), m.JOB)]
     check("①b 關卡工作只少跑名單上那幾步,名單上的也都真的有", [n for n in every if n not in m.GATE_STEPS] == [s["name"] for s in steps] and set(m.GATE_STEPS) <= set(every), str(every))
     # 名單連內容一起認:只認名字的話,在這幾步裡夾帶別的檢查會安靜漏掉、還說可以合
+    check("①b 要另外裝建置工具才跑得了的步驟都在不重跑名單上(這台沒裝就必紅,每個合併都會被擋)", not [s["name"] for s in steps if any(re.match(r"LUMOS_\w+_STARTER_", k) for k in s.get("env", {}))], str([s["name"] for s in steps]))
+    said = m.not_run_here(Path(GRAPHCTL).parent.parent / ".github/workflows/ci.yml")
+    check("①d 哪幾步沒在這台跑要講出來,而且講的就是名單上那幾步", "線上" in said and all(n in said for n in m.GATE_STEPS) and not any(s["name"] in said for s in steps if "run" in s), said)
     d, real, head = Path(tempfile.mkdtemp(prefix="gctl-mpr-")), _prg_ci_text(), "      - name: C# 新專案起點用真的 .NET 跑\n"
     loop = "          for t in t_starter_first_push_green"
     for label, text in (("同名的再來一步", real.replace(head, head + "        run: python scripts/lumos code-loop check\n" + head)), ("那一步夾帶別的檢查", real.replace(loop, "          python scripts/lumos code-loop check\n" + loop)),

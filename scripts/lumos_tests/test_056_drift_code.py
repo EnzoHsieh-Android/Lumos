@@ -1391,6 +1391,12 @@ def _ci_test_tools_problems(ci, action):
     if any(w not in jobs["gates"].get(real, "") for w in ('LUMOS_CSHARP_STARTER_DOTNET: "1"', "t_starter_first_push_green", "t_guard_tests_catch", "t_banned_raw_sql", "t_dotnet_gates_real")) \
             or [n for n in order if n in before] != before or use not in jobs["gates"].get(before[0], ""):
         out.append("gates 沒有用真的 .NET 跑 C# 新專案起點那四支,或工具沒裝在它之前")
+    for step in (real, "Kotlin 鎖定設定用真的 Gradle 跑"):      # 條件寫反、關掉、紅了也算過,都等於沒有這一步
+        body = jobs["gates"].get(step, "").split("\n")
+        if [ln.strip() for ln in body if re.match(r"        (if|continue-on-error):", ln)] != ["if: needs.prep.outputs.suite != 'docs'"]:
+            out.append(f"gates 的「{step}」不是「不是純文件就跑、紅了就擋」")
+    if any(w not in jobs["gates"].get("Kotlin 鎖定設定用真的 Gradle 跑", "") for w in ('LUMOS_KOTLIN_STARTER_GRADLE: "1"', "t_newproj_locking_real_gradle")):
+        out.append("gates 沒有用真的 Gradle 跑鎖定設定")
     steps, order = _ci_split_action(action)
     if order != list(_CI_TEST_TOOL_STEPS):
         out.append(f"共用動作的步驟不是那五支:{order}")
@@ -1412,6 +1418,7 @@ def t_ci_yml_test_tools_in_sync():
     a, b, c, d = ci.split(use, 3)
     step = "      - name: 裝測試要用的外部工具\n        if: steps.suite.outputs.suite == 'docs'\n" + use
     cut = action.index("    - name: 裝釘版本的 oasdiff")
+    gradle_if = "      - name: Kotlin 鎖定設定用真的 Gradle 跑\n        if: needs.prep.outputs.suite != 'docs'\n"
     for label, bad_ci, bad_action in (
         ("prep 不用共用動作", a + "        run: true\n" + b + use + c + use + d, action),
         ("shards 不用共用動作", a + use + b + "        run: true\n" + c + use + d, action),
@@ -1420,6 +1427,10 @@ def t_ci_yml_test_tools_in_sync():
         ("prep 裝在跑測試之後", ci.replace(step, "").replace("  shards:\n    needs: prep", step + "  shards:\n    needs: prep"), action),
         ("真的 .NET 那步少一支", ci.replace(" t_guard_tests_catch", ""), action),
         ("真的 .NET 那步沒帶開關", ci.replace('LUMOS_CSHARP_STARTER_DOTNET: "1"', 'X: "1"'), action),
+        ("真的 Gradle 那步沒帶開關", ci.replace('LUMOS_KOTLIN_STARTER_GRADLE: "1"', 'X: "1"'), action),
+        ("真的 Gradle 那步關掉", ci.replace(gradle_if, gradle_if.replace("needs.prep.outputs.suite != 'docs'", "false")), action),
+        ("真的 Gradle 那步條件寫反", ci.replace(gradle_if, gradle_if.replace("!=", "==")), action),
+        ("真的 Gradle 那步紅了也算過", ci.replace(gradle_if, gradle_if + "        continue-on-error: true\n"), action),
         ("ci.yml 又抄一份", ci.replace(step, step + "      - name: 裝釘版本的 ast-grep\n        run: python -m pip install --quiet ast-grep-cli==0.51.1\n"), action),
         ("動作少一支", ci, action[:cut]),
         ("動作少寫 shell", ci, action.replace("      shell: bash\n", "", 1)),

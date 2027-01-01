@@ -82,9 +82,9 @@ def parent_problem(root, p):
 
 def _put(core, root, rel, text, say):
     p = root / rel
-    bad = parent_problem(root, p)
+    bad, rel = parent_problem(root, p), core.show(rel)      # 前面可能帶專案自己取的資料夾名
     if bad:
-        say(f"  ⚠ {rel} 沒寫:{bad};要的話自己放")
+        say(f"  ⚠ {rel} 沒寫:{core.show(bad)};要的話自己放")
         return
     if os.path.lexists(p):      # 斷掉的捷徑也算已經有了
         say(f"  · {rel} 已經有了,沒動")
@@ -144,7 +144,7 @@ def _no_starter(cx):
         dirs[:] = [d for d in dirs if d not in (".git", "node_modules", "bin", "obj")]
         hit = next((f for f in files if f.lower().endswith(_NET_FILES)), None)
         if hit:
-            return f"專案已經有方案檔或專案檔({hit})"
+            return f"專案已經有方案檔或專案檔({cx.core.show(hit)})"
     gaps = _own_gaps(cx)
     if gaps:      # 寫了也推不上去:必中的壞程式會少中,雲端當紅
         return f"專案根自己的設定檔少了 C# 分析器的:{gaps};照 {TEMPLATES / 'csharp'} 裡的範本併進去(.editorconfig 的範本叫 {_ANALYZER_FILES['.editorconfig']}),再跑一次 lumos init --new --stack csharp"
@@ -168,12 +168,72 @@ def _banned_lack(text):
     return [ln for ln in _tpl("csharp", "BannedSymbols.txt").splitlines() if ln.strip() and ln.split(";")[0] not in have]
 
 
-_DN_STEPS = (("vuln_scan", "套件漏洞", "vuln-scan"), ("dotnet_checks", "守門測試與必中的壞程式", "dotnet-checks"))      # (設定段, 雲端那一步的名字, 指令)
+# 雲端檢查檔要有的步驟:(設定段, 那一步的名字, 認它的字樣, 哪些技術棧要, 範本檔)。開著卻少了,本機沒查到會放行,就兩邊都沒檢查
+_GATE_STEPS = (("vuln_scan", "裝釘版本的 osv-scanner", "osv-scanner", ("kotlin",), "kotlin"),
+               ("vuln_scan", "核對鎖定檔", "verifyDependencyLocks", ("kotlin",), "kotlin"),
+               ("vuln_scan", "套件漏洞", "scripts/lumos vuln-scan", ("csharp", "kotlin"), "vuln"),
+               ("dotnet_checks", "守門測試與必中的壞程式", "scripts/lumos dotnet-checks", ("csharp",), "csharp-starter"))
+_GATE_NAMES = {"vuln_scan": "套件漏洞", "dotnet_checks": "守門測試與必中的壞程式"}
+_ON = ("block", "warn")
 
 
-def _dn_on(cx):
-    """設定裡已經開著的(block 或 warn)那幾道 C# 檢查的名字。"""
-    return [name for key, name, _cmd in _DN_STEPS if cx.gate_mode(key) in ("block", "warn")]
+def _gates_on(cx):
+    """設定裡已經開著的(block 或 warn)那幾道檢查的名字。"""
+    return [name for key, name in _GATE_NAMES.items() if cx.gate_mode(key) in _ON]
+
+
+def _opens(cx, key):
+    """這次初始化會不會把這道檢查設成擋。C# 起始檔沒寫成的不是綠的起點,不開;只選 Kotlin 時一律開:先用 Android Studio 開好專案再初始化
+    是最常見的順序。專案裡的 lumos 太舊也不開(見 stale)。"""
+    if key == "vuln_scan" and "kotlin" in cx.stacks and cx.stale:
+        return False
+    return not cx.no_starter if "csharp" in cx.stacks else key == "vuln_scan"
+
+
+def _will_be_on(cx, key):
+    """這次初始化之後這道檢查是開著的嗎:已經開著,或沒設過而這次會開。明寫關掉的不算。"""
+    return cx.gate_mode(key) in _ON or (cx.gate_mode(key) in (None, "") and _opens(cx, key))
+
+
+# 新 Kotlin 專案:電腦上跑的測試檔也看,但只算這一條。整個打開太吵,見計劃〈做法〉4
+_A11Y_RULE = "kt-a11y-checks-on-jvm"
+_KT_LINT_NEW = {"include_test_paths": ["kt"], "test_path_rules": [_A11Y_RULE]}
+_TOOL_MARK = "test_path_rules"      # 專案裡的 lumos 認得這個字,才看得懂鎖定檔與上面那兩格
+LOCKING = "gradle/dependency-locking.gradle"
+_GRADLE_SETTINGS = ("settings.gradle.kts", "settings.gradle")
+
+
+def _gradle_roots(cx):
+    """最外層的 Gradle 專案放在哪幾個資料夾(看設定檔);還沒有的回專案根。"""
+    got = []
+    for at, dirs, files in os.walk(cx.root):
+        dirs[:] = sorted(d for d in dirs if d not in (".git", "node_modules", "build", ".gradle"))
+        if set(files) & set(_GRADLE_SETTINGS):
+            got.append(Path(at).relative_to(cx.root).as_posix())
+            dirs[:] = []
+    return got or ["."]
+
+
+def _write_locking(cx, say):
+    """鎖定套件版本的設定。建置檔是人寫的,不改它,只印要加的那一行。"""
+    if cx.stale:
+        say("  ⚠ 專案裡的 scripts/lumos 是舊版,看不懂 Gradle 鎖定檔,會說沒有東西可查、通過。所以套件漏洞那道與無障礙測試那兩格設定沒寫;"
+            "先跑 lumos init --force 更新,再跑一次 lumos init --new --stack " + ",".join(cx.stacks))
+    for at in _gradle_roots(cx):
+        pre = "" if at == "." else at + "/"
+        seen = cx.core.show(pre)      # 印出來的一律過這裡:名字帶換行或控制碼時,能假冒成這支工具自己講的話
+        _put(cx.core, cx.root, pre + LOCKING, _tpl("kotlin", "dependency-locking.gradle"), say)
+        if any(LOCKING in cx.read(pre + f) for f in ("build.gradle.kts", "build.gradle")):
+            continue
+        on = _will_be_on(cx, "vuln_scan")      # 核對那一步不看閘開不開,雲端檔裡有就會跑
+        steps = ["核對鎖定檔"] * (on or not (cx.root / CI_FILE).is_file() or any("verifyDependencyLocks" in t for _rel, _name, t in cx.core.ci_texts(cx.root))) + ["套件漏洞"] * on
+        red = (f"雲端的「{'」與「'.join(steps)}」會是紅的" if steps else "套件漏洞那道查不了") + ("" if on else "(套件漏洞那道現在沒開)")
+        say(f"  ▶ 還差三步,沒做完之前{red}({seen or '專案根'}):\n"
+            f"      ① {seen}build.gradle.kts 加一行:apply(from = \"{LOCKING}\")(build.gradle 寫 apply from: '{LOCKING}')\n"
+            f"      ② 寫鎖定檔,每個會出貨的模組各一次:./gradlew :app:dependencies --write-locks\n"
+            f"      ③ 把 gradle.lockfile 提交進去;之後改了套件版本就重做②")
+    if _gradle_roots(cx) == ["."] and not any(cx.read(f) for f in _GRADLE_SETTINGS):
+        say(f"      (Android 專案打算放子資料夾的話,把 {LOCKING} 連同 gradle 資料夾搬到那個資料夾)")
 
 
 def _ignores(text, name):
@@ -187,7 +247,7 @@ def _ignores(text, name):
 def _write_starter(cx, say):
     why = cx.no_starter
     if why:
-        on = _dn_on(cx)
+        on = _gates_on(cx)
         now = f"設定裡已經開著的照舊({'、'.join(on)})" if on else "套件漏洞與守門測試兩道檢查也沒開"
         say(f"  · C# 起始檔一支都沒寫,{now}:{why}。要自己接的話,起始檔在 {TEMPLATES / 'csharp' / 'starter'},設定照手冊〈代碼審與推送〉的 vuln_scan 與 dotnet_checks")
         return
@@ -202,10 +262,16 @@ def _write_starter(cx, say):
 
 def _write_config(cx, say):
     """專案設定。測試指令已經設給別的技術棧(或已經是多平台寫法)就只補推送前的閘:多平台那一鍵一補上去就蓋過原本的單平台寫法。"""
-    keep = {"secret_scan": {"gate": "block"}, **({} if cx.no_starter else {"vuln_scan": {"gate": "block"}, "dotnet_checks": {"gate": "block"}})}
+    keep = {"secret_scan": {"gate": "block"}, **{key: {"gate": "block"} for key in _GATE_NAMES if _opens(cx, key)}}
     test, now = cx.config.get("test"), cx.config.get("test_profile") or ""
     if "csharp" in cx.stacks:
         keep["ef_guard"] = {"gate": "block"}      # 還沒用 EF Core 的專案它不叫 dotnet、直接放行
+    if "kotlin" in cx.stacks and not cx.stale:
+        own = cx.config.get("lint_new")
+        if isinstance(own, dict) and own.get("include_test_paths") is not None:      # 自己打開的是每條規則都算,補了清單反而少擋
+            say(f"  · {CONFIG} 已經設了 lint_new.include_test_paths,測試檔怎麼看照舊,沒加 test_path_rules")
+        else:
+            keep["lint_new"] = _KT_LINT_NEW
     same = len(cx.stacks) == 1 and now == _PROFILE[cx.stacks[0]]
     if cx.config.get("platforms") or (now and not same) or (not now and isinstance(test, dict) and test.get("run_cmd")):
         _put_json(cx.core, cx.root, CONFIG, keep, say)
@@ -286,8 +352,18 @@ def _write_risk_paths(cx, say):
 
 
 def ci_text(stacks):
-    """選了 C# 就一定有套件漏洞與守門測試那兩步:檢查沒開時它們自己講沒開、不會紅,之後開起來雲端不用再改就接得上。"""
-    return "".join(_tpl("ci", f"{part}.yml") for part in ("head", *stacks, *(("csharp-starter",) if "csharp" in stacks else ()), "tail"))
+    """套件漏洞那一步兩種技術棧共用、只放一次;檢查沒開時它自己講沒開、不會紅,之後開起來雲端不用再改就接得上。
+    Android 官方檢查那一步只提示,放最後:它最慢,不能害前面的檢查輪不到。"""
+    return "".join(_tpl("ci", f"{part}.yml") for part in ("head", *stacks, "vuln", *(("csharp-starter",) if "csharp" in stacks else ()), "tail",
+                                                         *(("kotlin-hints",) if "kotlin" in stacks else ())))
+
+
+def _ci_lack(cx, on):
+    """雲端檢查檔少了哪幾步 → [(名字, 範本檔)]。on(設定段):這道檢查有沒有開。認字樣不認名字。
+    官方那支現成的掃描動作不算裝好工具:它自己掃完就走,不會把 osv-scanner 放進路徑。"""
+    texts = [t.replace("osv-scanner-action", "") for _rel, _name, t in cx.core.ci_texts(cx.root)]
+    return [(name, part) for key, name, mark, stacks, part in _GATE_STEPS
+            if on(key) and set(stacks) & set(cx.stacks) and not any(mark in t for t in texts)]
 
 
 _CI_BUILD = {"csharp": "dotnet test", "kotlin": "gradlew test"}      # 有沒有建置那一步的字樣
@@ -298,17 +374,15 @@ def _write_ci(cx, say):
     had = cx.read(CI_FILE)
     miss = [STACKS[st] for st in cx.stacks if p.is_file() and _CI_BUILD[st] not in had]
     _put(cx.core, cx.root, CI_FILE, ci_text(cx.stacks), say)
-    # 開著的(這次要開的也算)少了哪一步:本機沒查到會放行,雲端再少一步就兩邊都沒檢查。認指令不認名字,跟總表同一種看法
-    texts = [t for _rel, _name, t in cx.core.ci_texts(cx.root)]
-    fresh = (None, "") if not cx.no_starter else ()      # 寫了起始檔:沒寫的這次會設成擋;明寫關掉的不動
-    opened = [name for key, name, _cmd in _DN_STEPS if cx.gate_mode(key) in ("block", "warn", *fresh)] if "csharp" in cx.stacks else []
-    lack = [name for _key, name, cmd in _DN_STEPS if name in opened and not any(f"scripts/lumos {cmd}" in t for t in texts)]
+    # 開著的(這次要開的也算;明寫關掉的不動)少了哪一步:本機沒查到會放行,雲端再少一步就兩邊都沒檢查
+    lack = _ci_lack(cx, lambda key: _will_be_on(cx, key))
     if lack:
-        steps = re.split(r"(?m)^(?=      - name: )", _tpl("ci", "csharp-starter.yml"))
-        say(f"  ⚠ 雲端檢查檔裡沒有「{'」「'.join(lack)}」,雲端不會查;把這一段貼進步驟裡。$FROM 是這次推送前的那一版,由 configs/new-project/ci/head.yml 的「決定從哪一版比起」那一步設定,沒有的話那一步也要一起貼:\n"
-            + "".join(s for s in steps if any(f"name: {name}\n" in s for name in lack)).rstrip())
+        steps = "".join(next(x for x in re.split(r"(?m)^(?=      - )", _tpl("ci", f"{part}.yml")) if f"name: {name}\n" in x) for name, part in lack)
+        say(f"  ⚠ 雲端檢查檔裡沒有「{'」「'.join(name for name, _part in lack)}」,雲端不會查;把這一段貼進步驟裡。$FROM 是這次推送前的那一版,由 configs/new-project/ci/head.yml 的「決定從哪一版比起」那一步設定,沒有的話那一步也要一起貼:\n"
+            + steps.rstrip())
     tool = cx.read("scripts/lumos")
-    if tool and "dotnet-checks" not in tool and any(f"scripts/lumos {cmd}" in t for _key, _name, cmd in _DN_STEPS for t in texts):      # 舊的不認得指令,那兩步會紅
+    texts = [t for _rel, _name, t in cx.core.ci_texts(cx.root)]
+    if tool and "dotnet-checks" not in tool and any(mark in t for _key, _name, mark, _stacks, _part in _GATE_STEPS if mark.startswith("scripts/lumos") for t in texts):      # 舊的不認得指令,那兩步會紅
         say("  ⚠ 專案裡的 scripts/lumos 是舊版,不認得雲端檔裡套件漏洞與守門測試的指令,推上去會紅;跑 lumos init --force 更新")
     if miss:
         say(f"  ⚠ {CI_FILE} 裡沒有 {'、'.join(miss)} 的建置與測試,雲端不會跑它;照 configs/new-project/ci/ 的範本自己加那一步")
@@ -329,6 +403,8 @@ class Context:
         self.layers = layers or {}
         self._events, self._head = None, None
         self.no_starter = "總表不寫檔"      # 寫檔前由 write_files 換成 _no_starter 的答案
+        old = self.read("scripts/lumos")
+        self.stale = bool(old) and _TOOL_MARK not in old      # 專案帶的 lumos 是舊版:推送與雲端用的是它。還沒有的,等一下會裝新的
 
     def read(self, rel):
         """專案裡一支檔的文字;沒有或讀不到回空字串。"""
@@ -382,12 +458,13 @@ class Context:
     def hooked(self):
         return self.layers.get("git-pre-push") == "active"
 
-    def evidence(self, judge):
+    def evidence(self, judge, view=None):
         """帳上這道檢查怎麼了 → (狀態, 一句)。最近一次真的跑完並放行、最近一次嘗試,兩件分開講:後來那次沒查成,不蓋掉更早真的跑完的那次,
-        也不算有跑。只認帶推送編號的紀錄(手動跑一次不代表推送時會跑);同一次推送裡有一半沒過、或有一段整段沒查,整次就不算。"""
+        也不算有跑。只認帶推送編號的紀錄(手動跑一次不代表推送時會跑);同一次推送裡有一半沒過、或有一段整段沒查,整次就不算。
+        view:一筆紀錄先換成這一列看得到的樣子;跟這一列無關的換成 None。"""
         tries = {}
-        for e in self.events():
-            v = judge(e)
+        for e in (map(view, self.events()) if view else self.events()):
+            v = judge(e) if e else None
             if v:
                 tries.setdefault(e["attempt_id"], []).append((v, e))
         got = [x for x in map(_settle, tries.values()) if x]
@@ -403,7 +480,7 @@ _NO_HOOK = "推送前掛鉤沒接上,在專案根跑 lumos init --force"
 
 # 不代表「沒放行或沒查成」的紀錄種類。沒列在這裡的一律當成沒查成
 _HARMLESS = frozenset(("passed", "none", "covered", "reminded", "warned", "hinted", "relaxed", "acked", "waived", "recorded", "guard-hint",
-                       "recall-miss", "spec-gate-record", "spec-gate-run", "spec-gate-green", "low-after-impl", "ran", "no-baseline", "relax-deferred"))
+                       "recall-miss", "spec-gate-record", "spec-gate-run", "spec-gate-green", "low-after-impl", "ran", "no-baseline", "relax-deferred", "rule-hint", "not-run"))
 # 離開碼 0、而且可能真的看過東西的種類。看過沒有要看記了看幾樣的欄位;「有幾項沒查到」由每一筆自己寫在 undecided(空值是整段沒查)
 _RAN = ("passed", "covered", "warned", "reminded", "ran")
 _KIND_SAID = {"blocked": "被擋下", "skipped": "沒查(略過)", "skipped-env": "被環境變數略過", "fail-open": "檢查自己出錯,沒查成就放行",
@@ -492,8 +569,42 @@ def _mode_said(mode, section):
     return _MODE_SAID.get(mode, f"設定:{CONFIG} 的 {section}.gate 寫的值不認得,要改")
 
 
-def _tool_gate(section, gate, tool, install, work):
-    """要專案打開、又要外部工具的那種。work 見 _saw。"""
+_HALVES = {"net": ("red", "undecided", "checked"), "lock": ("lock_red", "lock_undecided", "lock_checked")}
+
+
+def _half(mine):
+    """套件漏洞那道一筆紀錄分開記 .NET 與 Gradle 兩邊 → 換成只看自己那一邊的函式。擋下或沒查到是另一邊造成的,自己這邊算通過;
+    自己這邊什麼都沒看(數字全是 0)的不會被當成有跑。"""
+    other = next(k for k in _HALVES if k != mine)
+
+    def view(e):
+        if e.get("gate") != "vuln-scan" or "checked" not in e:
+            return e
+        got, theirs = ([e.get(k) for k in _HALVES[side]] for side in (mine, other))
+        if got[0] is None:      # 只有 .NET 的紀錄,跟鎖定檔那一列無關
+            return None
+        mixed = (e.get("kind") == "blocked" and not got[0] and theirs[0]) or (e.get("kind") == "skipped" and not got[1] and theirs[1])
+        rest = {k: v for k, v in e.items() if k not in _HALVES["net"]}      # 沒寫的那一格照樣留白:「沒寫」跟「整段沒查」(空值)是兩回事
+        seen = {name: e[k] for name, k in zip(_HALVES["net"], _HALVES[mine], strict=True) if k in e}
+        return {**rest, **seen, **({"kind": "passed"} if mixed else {})}
+    return view
+
+
+def _shared_view(cx, gate, view):
+    """兩列共用一道閘時,推送彙總寫的「擋下」分不出是誰擋的:閘自己那次有記一筆,就照那一筆判(彙總換成沒擋);
+    自己沒記(當掉、來不及寫)才算彙總的,兩列都說沒查成。"""
+    told = {e.get("attempt_id") for e in cx.events() if e.get("gate") == gate}
+
+    def seen(e):
+        states = e.get("states") if e.get("gate") == "prepush-summary" else None
+        if isinstance(states, dict) and states.get(gate) == "blocked" and e.get("attempt_id") in told:
+            return {**e, "states": {**states, gate: "passed"}}
+        return view(e)
+    return seen
+
+
+def _tool_gate(section, gate, tool, install, work, view=None):
+    """要專案打開、又要外部工具的那種。work 見 _saw。view:這道閘的紀錄分給兩列看時,換成自己那一邊的函式(見 _shared_view)。"""
     def state(cx):
         mode = cx.gate_mode(section)
         if cx.config_bad:
@@ -507,7 +618,7 @@ def _tool_gate(section, gate, tool, install, work):
             return "missing", f"這台找不到能用的 {tool},推送時查不了。lumos 不會代裝,要裝的話:{install}"
         if not cx.hooked():
             return "missing", _NO_HOOK
-        st, why = cx.evidence(_saw(gate, gate, work))
+        st, why = cx.evidence(_saw(gate, gate, work), _shared_view(cx, gate, view) if view else None)
         return st, f"{_MODE_SAID[mode]};{why}"
     return state
 
@@ -619,7 +730,7 @@ def _ci_state(cx):
         return "inactive", _CI_CHOICE_GAP if declared else ""
     names = "、".join(rel.rsplit("/", 1)[-1] for rel, _n, _t in files)
     want = {**_CI_STEPS, **{f"{STACKS[st]} 建置與測試": _CI_BUILD[st] for st in cx.stacks},
-            **{name: f"scripts/lumos {cmd}" for key, name, cmd in _DN_STEPS if cx.gate_mode(key) in ("block", "warn")}}
+            **{name: mark for key, name, mark, stacks, _part in _GATE_STEPS if cx.gate_mode(key) in _ON and set(stacks) & set(cx.stacks)}}
     if declared:
         want["選擇點補查"] = "scripts/lumos choice-ci"
     miss = [k for k, mark in want.items() if not any(mark in t for _r, _n, t in files)]
@@ -723,8 +834,13 @@ ITEMS = (
        "欄位直接宣告成浮點、端點忘了收取消權杖、用資料庫連線底層或 Dapper 這類輕量查詢套件拼 SQL 字串、寫死的密鑰、關掉憑證檢查、導到外來網址;第一次建置會連網下載分析器套件", "手冊:csharp-idioms 的〈檢查閘接法〉",
        _lint_state("csharp", {"dotnet-sarif": "裝 .NET SDK"}, "project", ("dotnet-sarif",), analyzer_gaps), ("file:lint-project.json",), ("csharp",), _write_analyzers),
     _i("C# 套件漏洞", "有已知漏洞的套件,含別的套件間接帶進來的;舊套件新出的公告", "沒公告的漏洞;C# 以外的套件;舊式套件清單(packages.config);沒人推送時新出的公告",
-       f'在 {CONFIG} 寫 "vuln_scan": {{"gate": "block"}}', _tool_gate("vuln_scan", "vuln-scan", "dotnet", "裝 .NET SDK", ("checked", "red")),
+       f'在 {CONFIG} 寫 "vuln_scan": {{"gate": "block"}}', _tool_gate("vuln_scan", "vuln-scan", "dotnet", "裝 .NET SDK", ("checked", "red"), _half("net")),
        ("gate:vuln-scan", "key:vuln_scan", "known:vuln-scan"), ("csharp",)),
+    _i("Android 套件漏洞", "隨 App 出去的套件有已知漏洞,含別的套件間接帶進來的;舊套件新出的公告",
+       "沒寫進鎖定檔的;建置外掛用的套件;只在編譯、測試或除錯版用的(只講有幾個);沒公告的漏洞;沒人推送時新出的公告;本機不核對鎖定檔是不是跟著改了(雲端核對)",
+       f'跑 lumos init --new --stack kotlin 照印的三步接上鎖定檔,再在 {CONFIG} 寫 "vuln_scan": {{"gate": "block"}}',
+       _tool_gate("vuln_scan", "vuln-scan", "osv-scanner", "brew install osv-scanner", ("checked", "red"), _half("lock")),
+       ("gate:vuln-scan", "key:vuln_scan", "known:vuln-scan"), ("kotlin",), _write_locking),
     _i("C# 守門測試與必中的壞程式", "端點沒標誰能叫、把資料表整列送出去或直接收進來、金額用浮點;分析器或規則沒掛上",
        "沒宣告回傳型別的端點(Results.Ok(x)、IActionResult)送出什麼;能不能看到別人的資料、重送會不會做兩次;寫在專案檔裡的消音、只對幾支檔生效的規則",
        f'放一份守門測試(範本在 configs/new-project/csharp/starter),再在 {CONFIG} 寫 "dotnet_checks": {{"gate": "block"}}',

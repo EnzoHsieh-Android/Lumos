@@ -185,7 +185,8 @@ def _css_no_dotnet():
 def _css_run(cmd, root, helper, *args, env=None, push=False, old=None):
     path = os.pathsep.join([str(helper / "bin"), "/usr/bin", "/bin", "/usr/sbin", "/sbin"]) if helper else _css_no_dotnet()
     e = {k: v for k, v in os.environ.items() if not k.startswith(("LUMOS_SKIP_", "GIT_"))}
-    e.update(PATH=path, **(env or {}))
+    # 假工具不連網:代理指到沒人聽的埠,「試一次連線」馬上有答案,測試不靠外面的網路
+    e.update(PATH=path, **({"HTTPS_PROXY": "http://127.0.0.1:9", "https_proxy": "http://127.0.0.1:9"} if helper and (helper / "plan.json").exists() else {}), **(env or {}))
     rng = f"{old or _ss_sha(root, 'main')}..{_ss_sha(root)}"
     return _cli_inproc([cmd, "--diff", rng, *(["--push-remote", "origin", "--pushed-ref", "refs/heads/feat"] if push else []), *args, "--repo", str(root)], e, root)
 
@@ -584,7 +585,9 @@ def t_starter_written_and_marked():
 
     def kotlin(b):
         b.init("--name", "p", "--stack", "kotlin")
-        check("只選 Kotlin:一支都沒有,設定也沒有", not any((b.p / f).exists() for f in _CSS_STARTER[2:]) and not {"vuln_scan", "dotnet_checks"} & set(_css_config(b)))
+        cfg = _css_config(b)
+        check("只選 Kotlin:C# 起始檔一支都沒有,守門測試那道沒開", not any((b.p / f).exists() for f in _CSS_STARTER[2:]) and "dotnet_checks" not in cfg, str(cfg))
+        check("只選 Kotlin:套件漏洞照樣開成擋(查的是 Gradle 鎖定檔)", cfg.get("vuln_scan") == {"gate": "block"}, str(cfg))
     _npj(kotlin)
 
 
@@ -718,7 +721,10 @@ def t_newproj_ci_has_vuln_and_probe():
         (b.p / "scripts/lumos").write_text("# 舊的\n", encoding="utf-8")
         check("附的工具是舊版:講明雲端會紅、怎麼更新", "是舊版" in b.init("--name", "p", "--new", "--stack", "csharp"))
     _npj(plain)
-    check("只有 Kotlin:沒有那兩步", not any(s in _npj_mod().ci_text(("kotlin",)) for s in _CSS_NEW_STEPS))
+    only = _npj_ci_steps(_npj_mod().ci_text(("kotlin",)))
+    check("只有 Kotlin:有套件漏洞、沒有守門測試", [s in only for s in _CSS_NEW_STEPS] == [True, False], str(list(only)))
+    both = _npj_mod().ci_text(("csharp", "kotlin"))
+    check("兩種都選:套件漏洞那一步只放一次", both.count("name: " + _CSS_NEW_STEPS[0] + "\n") == 1, both)
 
     def opened(b):
         """已經有程式、自己把兩道檢查開起來的專案:沒有雲端檔就寫含那兩步的,有自己的就點名並印出要貼什麼;總表也看得出少了。"""
@@ -728,7 +734,7 @@ def t_newproj_ci_has_vuln_and_probe():
         ci = b.p / ".github/workflows/ci.yml"
         check("沒有雲端檔:寫出來的含那兩步", all(s in ci.read_text(encoding="utf-8") for s in _CSS_NEW_STEPS))
         full = ci.read_text(encoding="utf-8")
-        ci.write_text(full.replace(_npj_mod()._tpl("ci", "csharp-starter.yml"), ""), encoding="utf-8")
+        ci.write_text(full.replace(_npj_mod()._tpl("ci", "vuln.yml"), "").replace(_npj_mod()._tpl("ci", "csharp-starter.yml"), ""), encoding="utf-8")
         out = b.init("--name", "p", "--new", "--stack", "csharp")
         check("雲端檔少那兩步:點名、印出要貼什麼", all(s in out for s in _CSS_NEW_STEPS) and "scripts/lumos vuln-scan" in out and "決定從哪一版比起" in out, out[:2500])
         b.commit()

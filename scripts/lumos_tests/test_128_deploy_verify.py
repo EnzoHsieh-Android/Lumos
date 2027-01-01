@@ -246,10 +246,10 @@ def t_contract_diff_docs_mention():
 
 
 def _cd_hook_without_segment(txt):
-    """掛鉤原文拿掉介面契約差異閘那一段(從它的開頭註解到下一段回頭重讀的開頭註解之前)→ 文字;找不到那一段回 None。"""
+    """掛鉤原文拿掉介面契約差異閘那一段(從它的開頭註解到下一段資料庫升級守衛的開頭註解之前;別的檢查一段都不拿掉)→ 文字;找不到那一段回 None。"""
     lines = txt.splitlines(keepends=True)
     start = next((i for i, ln in enumerate(lines) if ln.startswith("  # 推送前比介面契約")), None)
-    end = next((i for i, ln in enumerate(lines) if ln.startswith("  # 回頭重讀守檔筆記")), None)
+    end = next((i for i, ln in enumerate(lines) if ln.startswith("  # 資料庫升級守衛(")), None)
     if start is None or end is None or not start < end:
         return None
     return "".join(lines[:start] + lines[end:])
@@ -272,6 +272,8 @@ def t_prepush_contract_diff_off_unchanged():
     def norm(s):
         # 不擋時那一行彙總(全套測試之前 K 道閘沒有擋下…)兩版本來就不同:拿掉這一段的版本沒記這道閘的結果,會多「沒留下結果」
         s = "\n".join(ln for ln in s.split("\n") if not ln.startswith("全套測試之前"))
+        # 「這次沒跑」那一句同理:舊的那版沒記這一道,剛好會多這一行;只拿掉「1 道、就是介面契約差異」這一種,列到別道照樣算不同
+        s = "\n".join(ln for ln in s.split("\n") if not ln.startswith("⚠ 有 1 道檢查這次沒跑:介面契約差異。"))
         s = re.sub(r"lumos-prepush-[A-Za-z0-9_.]+", "lumos-prepush-X", s)
         s = re.sub(r"\d+(?:\.\d+)?\s*(秒|s\b|ms\b)", r"N\1", s)
         return s

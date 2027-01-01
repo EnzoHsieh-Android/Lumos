@@ -389,6 +389,29 @@ def _reason(new, sh):
     return "\n".join(lines)
 
 
+def _hints_said(data, sid, pid, sh):
+    """只提示的規則命中 → 給人看的一段字;沒有、或這一批這回合講過就空字串。只給人看:交給 AI 的欄位會讓這一回合繼續跑,等於變相擋。
+    標記放自己的資料夾、不占擋停那幾個名額;占不到位子就不講(推送時還會再講一次)。"""
+    hints = data.get("rule_hints")
+    if not isinstance(hints, list) or not hints:
+        return ""
+    d = sh._cache_dir_under_home("stop-hint", "收工提示")
+    name = sh._mark_name(f"{sid}.{(sh._mark_name(pid) or '_')[:16]}-{data.get('hint_batch') or ''}")
+    if not sh._stop_dir_ok(d) or name is None or not sh._claim_mark(d, name):
+        return ""
+    sp, rows = sh._safe_path, [c for c in hints if isinstance(c, dict)]
+    lines = [f"lumos 收工寫法檢查:有 {len(rows)} 筆只提示、不擋(這幾條規則多半是假告警,推送時會再列一次並附判真假的指令)"]
+    lines += [f"  • {sp(c.get('file'))}:{c.get('line') if type(c.get('line')) is int else 0} [{sp(c.get('rule'))}] {sp(c.get('message'))}" for c in rows[:_REASON_SHOW]]
+    if len(rows) > _REASON_SHOW:
+        lines.append(f"  (另 {len(rows) - _REASON_SHOW} 筆,跑 lumos lint-new --worktree --all 看全部)")
+    return "\n".join(lines)
+
+
+def _put(out):
+    sys.stdout.buffer.write((json.dumps(out, ensure_ascii=False) + "\n").encode("utf-8"))
+    sys.stdout.buffer.flush()
+
+
 def _claim(sid, pid, batch, sh):
     """佔這一回合這一批的名額:stop-block/<會談>.lint-<回合前 16 字>-<批次>,O_EXCL 建檔(共用模組 _claim_mark,跟收工點名同一份)。
     已存在(這批擋過)或同回合已有 MAX_BATCHES 個 → None(不擋);佔到回標記檔路徑。只有真的擋才建檔(既有性質:只有擋過的會談留東西)。"""
@@ -536,17 +559,17 @@ def _on_stop(payload, root):
         # 關閘不靜默(資安席 F3):走到這裡的是設定檔把閘關掉(環境變數關的在最前面就講完返回了)
         print(f"lumos 收工寫法檢查:新增告警閘關著,這回合沒檢查({data.get('reason') or 'off'})", file=sys.stderr)
         return 0
+    hints = _hints_said(data, sid, pid, sh)
     # 只在三件事都成立時擋:退出碼 1、最後一行是 JSON、status 是 blocked 而且 new 非空
-    if rc != 1 or data.get("status") != "blocked" or not data.get("new"):
-        return 0
-    new, batch = list(data["new"]), str(data.get("batch") or "")
-    mark = _claim(sid, pid, batch, sh)
+    new, batch = list(data.get("new") or ()), str(data.get("batch") or "")
+    mark = _claim(sid, pid, batch, sh) if rc == 1 and data.get("status") == "blocked" and new else None
     if mark is None:
+        if hints:
+            _put({"systemMessage": hints})
         return 0
     # 名額佔到之後立刻寫 stdout,寫不出去就刪掉剛佔的檔(既有那道的順序);佔名額到輸出之間沒有任何提早返回
     try:
-        sys.stdout.buffer.write((json.dumps({"decision": "block", "reason": _reason(new, sh)}, ensure_ascii=False) + "\n").encode("utf-8"))
-        sys.stdout.buffer.flush()
+        _put({"decision": "block", "reason": _reason(new, sh), **({"systemMessage": hints} if hints else {})})
     except Exception:
         try:
             mark.unlink()

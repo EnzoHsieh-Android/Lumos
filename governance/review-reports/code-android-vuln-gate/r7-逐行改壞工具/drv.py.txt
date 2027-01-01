@@ -1,0 +1,38 @@
+"""在一份複本裡照指定順序跑幾支測試,第一支紅就停。用法:drv.py <複本> <結果.json> [--cov <夾>] [--all] <測試名>...
+沿用 scripts/test_lumos.py 的隔離、單支時限與斷言計數;排隊由呼叫它的那支先排好。結果寫成 {"ran":[..],"red":{名:[紅的斷言]},"skip":[..]}。"""
+import importlib.machinery,importlib.util,io,json,os,shutil,sys,contextlib,time
+a=sys.argv[1:];clone,out=a[0],a[1];a=a[2:];cov=None;every=False
+if a[0]=="--cov":cov=a[1];a=a[2:]
+if a[0]=="--all":every=True;a=a[1:]
+if a[0].startswith("@"):a=json.load(open(a[0][1:]))
+os.chdir(clone);p=os.path.join(clone,"scripts/test_lumos.py");sys.argv=[p];sys.path.insert(0,os.path.join(clone,"scripts"))
+for k in ("CLAUDECODE","GIT_DIR","GIT_WORK_TREE","GIT_INDEX_FILE","GIT_PREFIX","GIT_COMMON_DIR","GIT_OBJECT_DIRECTORY","GIT_ALTERNATE_OBJECT_DIRECTORIES","FORCE_COLOR"):os.environ.pop(k,None)
+os.environ["PYTHON_COLORS"]="0";os.environ["LUMOS_PUSH_QUEUE_HELD"]="1"
+l=importlib.machinery.SourceFileLoader("test_lumos",p);m=importlib.util.module_from_spec(importlib.util.spec_from_loader("test_lumos",l));sys.modules["test_lumos"]=m
+R={"ran":[],"red":{},"skip":[],"sec":{}}
+def save():
+    with open(out+".t","w") as f:json.dump(R,f,ensure_ascii=False)
+    os.replace(out+".t",out)
+l.exec_module(m);root=m._isolate_environment();m._apply_test_timeout() if False else None
+try:
+    for t in a:
+        if cov:
+            with open(os.path.join(cov,"now"),"w") as f:f.write(t)
+            try:sys.monitoring.restart_events()
+            except Exception:pass
+        fn=getattr(m,t);b=io.StringIO();f0,p0=m.FAIL,m.PASS;t0=time.time();why=None
+        try:
+            with contextlib.redirect_stdout(b):m.run_with_timeout(lambda:m._keep_lumos_entry_env(fn),m.TIMEOUT_OVERRIDE.get(t,m.TEST_TIMEOUT_SEC))
+        except m._SrcOnly as e:R["skip"].append(t);R["sec"][t]=time.time()-t0;save();continue
+        except m.TestTimeout as e:why=f"逾時 {e}"
+        except KeyboardInterrupt:raise
+        except BaseException as e:why=f"丟出 {type(e).__name__}: {e}"
+        R["ran"].append(t);R["sec"][t]=round(time.time()-t0,1)
+        if m.FAIL==f0 and m.PASS==p0 and not why:why="沒有斷言"
+        if m.FAIL>f0 or why:
+            R["red"][t]=[x.strip()[:400] for x in b.getvalue().split("\n") if x.startswith("  ✗")][:4]+([why[:300]] if why else [])
+            save()
+            if not every:break
+        save()
+finally:
+    save();shutil.rmtree(root,ignore_errors=True)

@@ -1,0 +1,41 @@
+// 鎖定 App 真的帶出去的套件版本,推送前的套件漏洞檢查讀的就是鎖定檔。這支檔之後歸專案,lumos 不會再改它。
+// 接上:最外層的 build.gradle.kts 加一行 apply(from = "gradle/dependency-locking.gradle")(build.gradle 寫 apply from: 'gradle/dependency-locking.gradle')。
+// 寫鎖定檔、改了套件版本之後重寫(每個會出貨的模組各一次):./gradlew :app:dependencies --write-locks,把 gradle.lockfile 一起提交。
+// 只鎖會出貨的模組(Android App、動態功能、一般 JVM 程式、Spring Boot)的正式執行路徑;編譯、測試與除錯版不鎖,加測試套件不用重寫。
+// 沒有鎖定檔時,用到正式版的建置會失敗。verifyDependencyLocks 逐一核對,鎖定檔沒跟著改就失敗,雲端每次都跑。
+allprojects { p ->
+    // 哪些組態算隨 App 出去;跟 lumos 套件漏洞檢查的認法是同一條,改這裡它不會跟著變
+    def shipped = { it.name ==~ /(.*R|r)untimeClasspath/ && !(it.name ==~ /(test(Fixtures)?|.*Test(Fixtures)?|debug|.*Debug)RuntimeClasspath/) }
+    def locked = p.objects.property(Boolean).convention(false)
+    ['com.android.application', 'com.android.dynamic-feature', 'application', 'org.springframework.boot'].each { id ->
+        p.pluginManager.withPlugin(id) {
+            locked.set(true)
+            p.dependencyLocking { lockMode = LockMode.STRICT }
+            p.configurations.configureEach { c -> if (shipped(c)) c.resolutionStrategy.activateDependencyLocking() }
+        }
+    }
+    // 每個模組都登記:只有函式庫的專案沒有東西要核對,但雲端照樣叫得到這個工作。這支檔被接上兩次時只登記一次;
+    // 專案自己已經有同名的工作時,讓 Gradle 照常報同名失敗:悄悄不登記的話,雲端跑的會是別的東西
+    def once = p.extensions.extraProperties
+    if (!once.has('lumosVerifyLocks')) p.tasks.register('verifyDependencyLocks') { t ->
+        t.group = 'verification'
+        t.description = '核對鎖定檔跟建置用的套件一致;鎖定檔沒跟著改就失敗'
+        def roots = p.provider { p.configurations.findAll { locked.get() && it.canBeResolved && shipped(it) }.collectEntries { [it.name, it.incoming.resolutionResult.rootComponent] } }
+        t.doLast {
+            def bad = []
+            roots.get().each { name, root ->
+                def seen = new HashSet(), todo = [root.get()]
+                while (todo) {
+                    def n = todo.pop()
+                    if (!seen.add(n.id)) continue
+                    n.dependencies.each { d ->
+                        if (d instanceof org.gradle.api.artifacts.result.UnresolvedDependencyResult) bad << "$name: ${d.failure.message}"
+                        else todo << d.selected
+                    }
+                }
+            }
+            if (bad) throw new GradleException('鎖定檔跟建置用的套件不一致。重寫鎖定檔並一起提交:./gradlew :<模組>:dependencies --write-locks\n' + bad.unique().take(20).join('\n'))
+        }
+    }
+    once.set('lumosVerifyLocks', true)
+}
