@@ -46,10 +46,11 @@ NOT_RERUN = {
 PREP_STEPS = {"actions/checkout@v4", "actions/setup-python@v5", "PR 事件補上本機 main", "Compile check", "3.9 語法守衛", "SyntaxWarning 歸零閘",
               "裝測試要用的外部工具", "純文件推送的文件子集"}
 TOOL_ACTION = "./.github/actions/test-tools"
-# 關卡工作裡跟主線位置無關、這裡不跑的步驟 → 它該有的內容。真的建置一個新專案,跟全套測試一樣不看主線停在哪;重跑要連 NuGet、要裝 .NET。
+# 關卡工作裡跟主線位置無關、這裡不跑的步驟 → 它該有的內容。真的建置一個新專案,跟全套測試一樣不看主線停在哪;重跑要連 NuGet、要裝 .NET 或 Gradle。
 # 線上每個合併請求都跑過。名字在這裡、內容不一樣就是判不出:只認名字的話,在這幾步裡夾帶別的檢查會安靜漏掉
 GATE_STEPS = {"裝齊外部工具": TOOL_ACTION, "裝 .NET": "actions/setup-dotnet@v4",
-              "C# 新專案起點用真的 .NET 跑": 'for t in t_starter_first_push_green t_guard_tests_catch t_banned_raw_sql t_dotnet_gates_real; do python scripts/test_lumos.py -k "$t" || exit 1; done'}
+              "C# 新專案起點用真的 .NET 跑": 'for t in t_starter_first_push_green t_guard_tests_catch t_banned_raw_sql t_dotnet_gates_real; do python scripts/test_lumos.py -k "$t" || exit 1; done',
+              "Kotlin 鎖定設定用真的 Gradle 跑": "python scripts/test_lumos.py -k t_newproj_locking_real_gradle"}
 READY_ACTIONS = {"actions/checkout@": {"fetch-depth"}, "actions/setup-python@": {"python-version"}}   # 取出專案、裝 Python:這裡自己做好了
 # 步驟會讀的 GitHub 自帶變數 → 事件資料裡的哪一個。用到這裡與 MADE 都沒有的就是判不出,不讓它安靜拿到空的
 GIVEN = {"GITHUB_EVENT_NAME": "github.event_name", "GITHUB_SHA": "github.sha", "GITHUB_REF": "github.ref", "GITHUB_REF_NAME": "github.ref_name",
@@ -372,6 +373,13 @@ class Room:
             _say(f"提醒:線上用 {name} {want[1] if want else '(查不到哪一版)'},這台是 {got[:40] or '不明版本'},結果可能不同")
 
 
+def not_run_here(path):
+    """流程檔 → 一句:名單上哪幾步沒在這台跑、看的是線上那趟的結果。"""
+    text = path.read_text(encoding="utf-8")
+    away = [n for n in GATE_STEPS if f"- name: {n}\n" in text]
+    return f"  沒在這台跑、看的是線上那趟結果的步驟:{'、'.join(away) or '沒有'}"
+
+
 def red_step(room, ctx, say=lambda _s: None, only=None):
     """照順序跑,到第一個紅的為止 → None(全過)或 (步驟名, 輸出)。only:只跑這一步、會交出結果給別步的、與看情況才跑的(線上靠它補本機主線)。"""
     suite, steps = read_workflow(room.tree / CI_FILE)
@@ -404,6 +412,7 @@ def simulate(room, base, head, mainline, number, say=lambda _s: None):
     紅的時候換成合併請求的形狀再跑一次:同一套檢查在還沒合進去時,印的下一步是「先接主線」而不是「已經合進去了」。"""
     merged, tree = room.merge(base, head)
     room.checkout(merged, merged, mainline, branch=True)
+    say(not_run_here(room.tree / CI_FILE))
     red = red_step(room, event("push", base, head, merged, mainline, number), say)
     if red is not None:
         room.checkout(merged, base, mainline, branch=False)

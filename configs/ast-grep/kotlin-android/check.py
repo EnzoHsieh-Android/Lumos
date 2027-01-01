@@ -23,7 +23,7 @@ HERE = Path(__file__).resolve().parent
 CATALOG = HERE.parents[2] / "skills" / "kotlin-idioms" / "checks-catalog.md"
 # 行為測試範本:型錄 C 列通電批次寫「範本 T<n>」時要在這份檔有 `## T<n> ` 那一節([[Projects/Android行為測試範本與架構測試_計劃]])
 TEMPLATES = HERE.parents[2] / "skills" / "kotlin-idioms" / "test-templates.md"
-# 四級:rules=會擋(error/warning);rules-review=語意覆核級(info,形狀分不出對錯,範本還沒接,
+# 四級:rules=會擋(error/warning;其中八條主程式只提示,清單是 scripts/lumos 的 _LINT_HINT_RULES,樣本照樣要過);rules-review=語意覆核級(info,形狀分不出對錯,範本還沒接,
 # 接不接見 [[Projects/規則包覆核兩級接新增告警閘_計劃]] 待人裁);rules-hints=提示級(hint,預設不接);
 # rules-unwired=不接閘(任何等級):引用型錄出處不全列的規則,與還沒在真專案量過誤報的新規則
 CONFIGS = (("rules", "sgconfig.yml"), ("rules-review", "sgconfig-review.yml"), ("rules-hints", "sgconfig-hints.yml"),

@@ -1,0 +1,1801 @@
+# lumos-freeze v1 base=d7265f94625092a0941ce27389db6fa6cecd7671 from=- head=b5f22af414d3a539d8bf127d5758ffa9d8afc645 part=1/4 lines=1800
+diff --git a/README.en.md b/README.en.md
+index 3cc30f1ffebcc2b18ef9c7d57eef0ef6dccd2160..188316e3ab857be19d7aec1eb63cbccc2725b97b 100644
+--- a/README.en.md
++++ b/README.en.md
+@@ -565,25 +565,27 @@ Three backend problems usually slip past unit tests: an interface document chang
+ - If oasdiff is missing or too old, the result is "not checked": one line is printed and nothing is blocked. A breaking change you mean to make is let through one finding at a time with `lumos lint-waive`; to skip the comparison just this once, use `LUMOS_SKIP_CONTRACT_DIFF=1 git push`. Both are recorded.
+ - Limits: only committed documents are compared, so code that changed without regenerating the document goes unseen; only OpenAPI 3 is understood, and the first push after a document is upgraded from an older format cannot be compared and needs a one-time skip.
+ 
+ **Checking EF Core migrations before a push (`lumos ef-guard`).**
+ 
+ - It builds the pushed version in a temporary worktree and asks EF Core itself two things: did the model change without a migration, and does a new migration drop data, change a type or rename a column. A missing migration blocks the push; each risky operation needs one line saying how the data moves, or why it can go.
+ - Renames always need the old and new column confirmed, because EF Core pairs same-shaped columns alphabetically and gives no warning: renaming first and last name together can swap them.
+ - New C# projects have it on; existing projects set `ef_guard.gate` in `.lumos/config.json`. If it cannot decide, it blocks. The one-time skip is `LUMOS_SKIP_EF_GUARD=1 git push`, which is recorded.
+ - Limits: it does not read the content of hand-written SQL, does not see the production database, and only supports EF Core 8 or later.
+ 
+-**Known vulnerabilities in C# packages, and a starting point that already checks itself (`lumos vuln-scan`, `lumos dotnet-checks`).**
++**Known vulnerabilities in C# and Android packages, and a starting point that already checks itself (`lumos vuln-scan`, `lumos dotnet-checks`).**
+ 
+-- Running `lumos init --stack csharp` in an empty project writes a small web app and test project that build and pass their first push, with login required by default. Both gates are on in that case; existing projects turn them on themselves with `vuln_scan.gate` and `dotnet_checks.gate` in `.lumos/config.json`, and add the two CI steps from `configs/new-project/ci/csharp-starter.yml`. Install the tools it names (`gitleaks`, `ast-grep`) before the first push.
++- Running `lumos init --stack csharp` in an empty project writes a small web app and test project that build and pass their first push, with login required by default. Both gates are on in that case; existing projects turn them on themselves with `vuln_scan.gate` and `dotnet_checks.gate` in `.lumos/config.json`, and add the CI steps from `configs/new-project/ci/vuln.yml` and `configs/new-project/ci/csharp-starter.yml`. Install the tools it names (`gitleaks`, `ast-grep`) before the first push.
+ - `vuln-scan` looks at every C# package in the pushed version, including indirect ones, and blocks known vulnerabilities. Letting one through needs the advisory ID, a reason and an expiry date.
++- For Android, `lumos init --new --stack kotlin` prints three steps that lock package versions. After that, only packages that ship with the app block a push. `osv-scanner` compares the lockfiles against a database downloaded to your machine, so your package list is never sent out.
+ - `dotnet-checks` runs guard tests that list the app's own endpoints (reachable without login, database rows sent or accepted directly, money stored as floating point) and plants five known-bad lines to confirm the analyzers still catch them.
++- A push that only changes documentation skips `dotnet-checks` locally when the last full run passed, nothing but documentation changed since, the tools are the same and CI will run it. It is recorded as "not run", never as a pass.
+ - Limits: if something could not be checked, the local push says so and continues, while CI fails. Endpoints that do not declare their return type cannot be inspected.
+ 
+ **A deployment must be verified as actually working before the AI wraps up (`lumos deploy-verify`).**
+ 
+ - It only applies in projects that use Lumos, under Claude Code (Codex is not wired up yet). When the AI runs a `kubectl` or `helm` deployment command against a cluster, a pending verification is recorded automatically.
+ - Verification follows the project's `.lumos/deploy-checks.json`: whether the rollout finished, the scaling rules, whether queues have consumers, and whether messages are being processed; it can also declare observations, such as Application Insights request counts and failure rate, or the value of a Prometheus query. There are four results: passed, not working, cannot verify, and too early to tell; unreachable, no permission and no data all count as cannot verify, never as a pass.
+ - Targets that declare a queue or observations are verified in two calls, `start` and `finish`, with an observation period in between during which test messages can be sent.
+ - When the AI is about to wrap up with a deployment still unverified, it is stopped and given a verification command it can copy and run; if verification truly is not possible, `lumos deploy-verify --waive` records the reason. A project can set `deploy_verify.gate` in `.lumos/config.json` to warn only (`warn`) or turn it off (`off`).
+ - Limits: recognizing deployment commands is only a hint, so deployments wrapped in scripts or a Makefile, or commands whose executable sits in a variable, are not recorded; only Deployments are verified, not other workloads such as StatefulSets; it only judges whether the service is working, not whether business results are right, and not latency.
+ 
+diff --git a/README.md b/README.md
+index 35f3c109a1f43758bb1b750577bba5f5d9924f8b..ebe7d96769cbdafb98ed14d324235c4baa9b2066 100644
+--- a/README.md
++++ b/README.md
+@@ -222,21 +222,21 @@ App 改完，Lumos 可以在真的手機或平板上確認有沒有變慢、記
+ 另外有一套端到端驗收：開發時只跑你正在改的功能，推送前要有這一版的驗收紀錄。內容包括用 Maestro 實際點一遍、截圖跟基準圖比對、效能和記憶體檢查。
+ 
+ 詳見 [lumos-android-evidence](skills/lumos-android-evidence/SKILL.md) 和 [Android 端到端驗收](docs/lumos-toolchain-knowledge/Projects/Android端到端驗收_計劃.md)。
+ 
+ ### 後端：介面相容、資料庫升級和部署後的狀態
+ 
+ 這幾件事單元測試通常看不出來：
+ 
+ - **介面改了，舊的呼叫端會不會壞**：`lumos contract-diff` 在推送前比對 OpenAPI 文件，會弄壞既有呼叫端的改動先擋下。
+ - **資料庫升級會不會弄丟資料**：`lumos ef-guard` 在推送前查 EF Core 的升級檔。忘了產、會刪資料、改了欄位名，都要處理好或寫清楚才推得出去。
+-- **C# 套件有沒有已知漏洞、檢查本身還活著嗎**：從空專案跑 `lumos init --stack csharp`，會拿到一個能直接建置的小起點，並在推送前擋下有漏洞的套件、沒登入也打得到的端點、整列送出去的資料表。推送前要先裝齊它點名的工具（`gitleaks`、`ast-grep`）。
++- **C# 與 Android 套件有沒有已知漏洞、檢查本身還活著嗎**：從空專案跑 `lumos init --stack csharp`，會拿到一個能直接建置的小起點，並在推送前擋下有漏洞的套件、沒登入也打得到的端點、整列送出去的資料表。Android 專案跑 `lumos init --new --stack kotlin`，照它印的三步鎖定套件版本，隨 App 出去的套件有已知漏洞也會擋。推送前要先裝齊它點名的工具（`gitleaks`、`ast-grep`，Android 再加 `osv-scanner`）。
+ - **部署完是不是真的在工作**：`lumos deploy-verify` 在部署後確認服務真的有在處理請求或訊息，而不是只看 Pod 有沒有起來。
+ 
+ 新開的 C# 專案預設開著資料庫升級、套件漏洞與起點檢查，其他要自己開；既有專案全部要自己開。設定見 [指令參考](docs/指令參考.md)。
+ 
+ ### 防止筆記過期
+ 
+ 筆記寫了沒人維護，比沒寫還糟，AI 讀到舊內容會被誤導。所以 Lumos 在三個時間點檢查：
+ 
+ - **寫筆記時**：只寫程式碼看不出的東西。像「目前還沒有退款頁面」這種很快會過期的句子，會提醒改寫成「退款頁面出現時回來檢查」。
+ - **提交時**：改了程式卻沒動筆記，提交會被擋下。
+diff --git a/configs/ast-grep/kotlin-android/check.py b/configs/ast-grep/kotlin-android/check.py
+index 1ce08de321d934228a6605110b118e4642276f5c..169f1b8991237131797390b12742471ceddaa110 100644
+--- a/configs/ast-grep/kotlin-android/check.py
++++ b/configs/ast-grep/kotlin-android/check.py
+@@ -16,21 +16,21 @@ import re
+ import shutil
+ import stat
+ import subprocess
+ import sys
+ from pathlib import Path
+ 
+ HERE = Path(__file__).resolve().parent
+ CATALOG = HERE.parents[2] / "skills" / "kotlin-idioms" / "checks-catalog.md"
+ # 行為測試範本:型錄 C 列通電批次寫「範本 T<n>」時要在這份檔有 `## T<n> ` 那一節([[Projects/Android行為測試範本與架構測試_計劃]])
+ TEMPLATES = HERE.parents[2] / "skills" / "kotlin-idioms" / "test-templates.md"
+-# 四級:rules=會擋(error/warning);rules-review=語意覆核級(info,形狀分不出對錯,範本還沒接,
++# 四級:rules=會擋(error/warning;其中八條主程式只提示,清單是 scripts/lumos 的 _LINT_HINT_RULES,樣本照樣要過);rules-review=語意覆核級(info,形狀分不出對錯,範本還沒接,
+ # 接不接見 [[Projects/規則包覆核兩級接新增告警閘_計劃]] 待人裁);rules-hints=提示級(hint,預設不接);
+ # rules-unwired=不接閘(任何等級):引用型錄出處不全列的規則,與還沒在真專案量過誤報的新規則
+ CONFIGS = (("rules", "sgconfig.yml"), ("rules-review", "sgconfig-review.yml"), ("rules-hints", "sgconfig-hints.yml"),
+            ("rules-unwired", "sgconfig-unwired.yml"))
+ SEVERITIES = ("error", "warning", "info", "hint")
+ _DIR_SEVERITY = {"rules-hints": ("hint",), "rules-review": ("info",), "rules": ("error", "warning"), "rules-unwired": SEVERITIES}
+ MSG_MAX = 120          # 新增告警閘解析 SARIF 時把訊息截在 120 字
+ REVIEW_FP_PREFIX = "review-fp-"   # 好例樣本裡記「語意覆核級或不接閘規則已知會誤報」的檔名開頭,改規則形狀時拿來對照
+ CROSS_PREFIX = "cross-"          # 好例樣本裡放「別條規則的壞寫法、用來證明本條不重複報」的檔名開頭;好例的跨規則檢查略過它,但它一定要被別條規則命中
+ SCAN_TIMEOUT = 120     # 一次掃描的上限(秒);正常不到一秒,卡住時不要拖到外層測試逾時
+diff --git a/configs/ast-grep/kotlin-android/rules/testing.yml b/configs/ast-grep/kotlin-android/rules/testing.yml
+index c9332316adb6348ddf33ddf71b7d6c34ada1779f..5286ae330f80e1134d1e0601b2fd423f379d142a 100644
+--- a/configs/ast-grep/kotlin-android/rules/testing.yml
++++ b/configs/ast-grep/kotlin-android/rules/testing.yml
+@@ -346,10 +346,29 @@ rule:
+               has:
+                 kind: function_declaration
+                 has:
+                   kind: modifiers
+                   has:
+                     kind: annotation
+                     regex: '^@(BeforeClass|AfterClass|BeforeAll|AfterAll)\b'
+ 
+         - inside:
+             kind: source_file
++---
++# T45
++id: kt-a11y-checks-on-jvm
++language: kotlin
++severity: warning
++message: '[TEST-45]無障礙檢查寫在電腦上跑的測試裡,什麼都不會檢查、永遠綠;搬到 src/androidTest 在模擬器上跑,或改用 Roborazzi 的無障礙檢查'
++# src/testFixtures 不列:它也給裝置上的測試用
++files:
++  - '**/src/test/**'
++  - '**/src/test[A-Z]*/**'
++  - '**/src/androidUnitTest*/**'
++  - '**/src/androidHostTest*/**'
++  - '**/src/jvmTest/**'
++  - '**/src/desktopTest/**'
++ignores: ['**/src/testFixtures/**']
++rule:
++  any:
++    - pattern: $R.enableAccessibilityChecks($$$)
++    - pattern: enableAccessibilityChecks($$$)
+diff --git a/configs/ast-grep/kotlin-android/samples/bad/kt-a11y-checks-on-jvm/src/androidUnitTest/kotlin/ShareA11yTest.kt b/configs/ast-grep/kotlin-android/samples/bad/kt-a11y-checks-on-jvm/src/androidUnitTest/kotlin/ShareA11yTest.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..04180e53a68767cdf8830f0ea30ee57e19162a9e
+--- /dev/null
++++ b/configs/ast-grep/kotlin-android/samples/bad/kt-a11y-checks-on-jvm/src/androidUnitTest/kotlin/ShareA11yTest.kt
+@@ -0,0 +1,20 @@
++package bad
++
++import androidx.compose.ui.test.junit4.accessibility.enableAccessibilityChecks
++import androidx.compose.ui.test.junit4.createComposeRule
++import androidx.compose.ui.test.onRoot
++import androidx.compose.ui.test.tryPerformAccessibilityChecks
++import org.junit.Rule
++import org.junit.Test
++
++class ShareA11yTest {
++    @get:Rule
++    val composeTestRule = createComposeRule()
++
++    // 壞例三:跨平台專案的電腦測試
++    @Test
++    fun share_isReadable() {
++        composeTestRule.enableAccessibilityChecks()   // BAD
++        composeTestRule.setContent { ShareScreen() }
++    }
++}
+diff --git a/configs/ast-grep/kotlin-android/samples/bad/kt-a11y-checks-on-jvm/src/test/kotlin/LoginA11yTest.kt b/configs/ast-grep/kotlin-android/samples/bad/kt-a11y-checks-on-jvm/src/test/kotlin/LoginA11yTest.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..4601dc7f1b8e740143612e7e2e8249d2595f8117
+--- /dev/null
++++ b/configs/ast-grep/kotlin-android/samples/bad/kt-a11y-checks-on-jvm/src/test/kotlin/LoginA11yTest.kt
+@@ -0,0 +1,21 @@
++package bad
++
++import androidx.compose.ui.test.junit4.accessibility.enableAccessibilityChecks
++import androidx.compose.ui.test.junit4.createComposeRule
++import androidx.compose.ui.test.onRoot
++import androidx.compose.ui.test.tryPerformAccessibilityChecks
++import org.junit.Rule
++import org.junit.Test
++
++class LoginA11yTest {
++    @get:Rule
++    val composeTestRule = createComposeRule()
++
++    // 壞例一:電腦上跑,開了也不檢查
++    @Test
++    fun login_buttonsAreLargeEnough() {
++        composeTestRule.enableAccessibilityChecks()   // BAD
++        composeTestRule.setContent { LoginScreen() }
++        composeTestRule.onRoot().tryPerformAccessibilityChecks()
++    }
++}
+diff --git a/configs/ast-grep/kotlin-android/samples/bad/kt-a11y-checks-on-jvm/src/testDebug/kotlin/CartA11yTest.kt b/configs/ast-grep/kotlin-android/samples/bad/kt-a11y-checks-on-jvm/src/testDebug/kotlin/CartA11yTest.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..67d4eb55abe194af31ab0102f2c9371d47f20d6a
+--- /dev/null
++++ b/configs/ast-grep/kotlin-android/samples/bad/kt-a11y-checks-on-jvm/src/testDebug/kotlin/CartA11yTest.kt
+@@ -0,0 +1,23 @@
++package bad
++
++import androidx.compose.ui.test.junit4.accessibility.enableAccessibilityChecks
++import androidx.compose.ui.test.junit4.createComposeRule
++import androidx.compose.ui.test.onRoot
++import androidx.compose.ui.test.tryPerformAccessibilityChecks
++import org.junit.Rule
++import org.junit.Test
++
++class CartA11yTest {
++    @get:Rule
++    val composeTestRule = createComposeRule()
++
++    // 壞例二:除錯版的電腦測試,寫在 with 裡
++    @Test
++    fun cart_isReadable() {
++        with(composeTestRule) {
++            enableAccessibilityChecks()   // BAD
++            setContent { CartScreen() }
++            onRoot().tryPerformAccessibilityChecks()
++        }
++    }
++}
+diff --git a/configs/ast-grep/kotlin-android/samples/good/kt-a11y-checks-on-jvm/src/androidTest/kotlin/LoginA11yTest.kt b/configs/ast-grep/kotlin-android/samples/good/kt-a11y-checks-on-jvm/src/androidTest/kotlin/LoginA11yTest.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..05bc63b1c6ca9bcb2302b7dc63dfa55792adefed
+--- /dev/null
++++ b/configs/ast-grep/kotlin-android/samples/good/kt-a11y-checks-on-jvm/src/androidTest/kotlin/LoginA11yTest.kt
+@@ -0,0 +1,21 @@
++package good
++
++import androidx.compose.ui.test.junit4.accessibility.enableAccessibilityChecks
++import androidx.compose.ui.test.junit4.createComposeRule
++import androidx.compose.ui.test.onRoot
++import androidx.compose.ui.test.tryPerformAccessibilityChecks
++import org.junit.Rule
++import org.junit.Test
++
++// 好例一:同樣的寫法放在裝置上跑的測試,會真的檢查
++class LoginA11yTest {
++    @get:Rule
++    val composeTestRule = createComposeRule()
++
++    @Test
++    fun login_buttonsAreLargeEnough() {
++        composeTestRule.enableAccessibilityChecks()
++        composeTestRule.setContent { LoginScreen() }
++        composeTestRule.onRoot().tryPerformAccessibilityChecks()
++    }
++}
+diff --git a/configs/ast-grep/kotlin-android/samples/good/kt-a11y-checks-on-jvm/src/testFixtures/kotlin/A11yRule.kt b/configs/ast-grep/kotlin-android/samples/good/kt-a11y-checks-on-jvm/src/testFixtures/kotlin/A11yRule.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..dcca9bd5ba8d72a1712af7686b8b035ff6dde5e4
+--- /dev/null
++++ b/configs/ast-grep/kotlin-android/samples/good/kt-a11y-checks-on-jvm/src/testFixtures/kotlin/A11yRule.kt
+@@ -0,0 +1,10 @@
++package good
++
++import androidx.compose.ui.test.junit4.ComposeContentTestRule
++import androidx.compose.ui.test.junit4.accessibility.enableAccessibilityChecks
++
++// 好例二:兩邊共用的測試輔助碼,裝置上的測試也用得到
++fun ComposeContentTestRule.withA11y(): ComposeContentTestRule {
++    enableAccessibilityChecks()
++    return this
++}
+diff --git a/configs/new-project/ci/csharp-starter.yml b/configs/new-project/ci/csharp-starter.yml
+index ce7e69880ad8009feb927832e7731e51ac1bbc1d..ca0a9fb05c7057cc2921aa9b1bf97f7b4c47c5fd 100644
+--- a/configs/new-project/ci/csharp-starter.yml
++++ b/configs/new-project/ci/csharp-starter.yml
+@@ -1,6 +1,3 @@
+-      - name: 套件漏洞
+-        if: always()
+-        run: python scripts/lumos vuln-scan --diff "$FROM..$GITHUB_SHA" --ci
+       - name: 守門測試與必中的壞程式
+         if: always()
+         run: python scripts/lumos dotnet-checks --diff "$FROM..$GITHUB_SHA" --ci
+diff --git a/configs/new-project/ci/head.yml b/configs/new-project/ci/head.yml
+index 474f847510502ef5139343686abaffa4aaba7531..a6997e896265188da047ef14e3cf3feb038f9a37 100644
+--- a/configs/new-project/ci/head.yml
++++ b/configs/new-project/ci/head.yml
+@@ -3,21 +3,21 @@
+ # 這裡沒有、只在本機推送時查的:每支檔有家、規格閘、回頭重讀、裁判檔簽章、介面契約、Room 升級、ast-grep 與 detekt 的規則。
+ # 沒有建置檔時只會警告,不會假裝建置過。
+ name: ci
+ on:
+   push:
+ permissions:
+   contents: read
+ jobs:
+   check:
+     runs-on: ubuntu-latest
+-    timeout-minutes: 30
++    timeout-minutes: 45
+     steps:
+       - uses: actions/checkout@v4
+         with:
+           fetch-depth: 0   # 檢查要比對這次推送前後,需要完整歷史
+       - uses: actions/setup-python@v5
+         with:
+           python-version: "3.14"
+       - name: 裝釘版本的 gitleaks
+         env:
+           GITLEAKS_VERSION: "8.30.1"
+diff --git a/configs/new-project/ci/kotlin-hints.yml b/configs/new-project/ci/kotlin-hints.yml
+new file mode 100644
+index 0000000000000000000000000000000000000000..7d7362cd6d8bf610cc82e7ad8a604fd83f5f752b
+--- /dev/null
++++ b/configs/new-project/ci/kotlin-hints.yml
+@@ -0,0 +1,55 @@
++      - name: Android 官方檢查四條(只提示,不會變紅)
++        if: always()
++        continue-on-error: true
++        timeout-minutes: 15
++        run: |
++          # 只開四條:信任使用者自己裝的憑證、對外的接收器沒設權限、套件版本寫成浮動的、把可變集合放進畫面狀態。
++          # 不改專案的檔:用外掛腳本只在這次指定。這不是完整的檢查,完整的那一套請專案自己另外跑
++          cat > "$RUNNER_TEMP/hints.gradle" <<'EOF'
++          allprojects { p ->
++              ['com.android.application', 'com.android.library', 'com.android.dynamic-feature'].each { id ->
++                  p.pluginManager.withPlugin(id) {
++                      p.android.lint.checkOnly.addAll(['AcceptsUserCertificates', 'ExportedReceiver', 'GradleDynamicVersion', 'MutableCollectionMutableState'])
++                      p.android.lint.abortOnError = false
++                      p.android.lint.sarifReport = true
++                      if (!p.tasks.names.contains('androidHints')) p.tasks.register('androidHints') { dependsOn p.tasks.matching { it.name ==~ /lint/ } }
++                  }
++              }
++          }
++          EOF
++          cat > "$RUNNER_TEMP/hints.py" <<'EOF'
++          import glob, json, os, sys
++          from urllib.parse import unquote
++          def esc(s, prop=False):
++              for a, b in (("%", "%25"), ("\r", "%0D"), ("\n", "%0A"), *(((":", "%3A"), (",", "%2C")) if prop else ())):
++                  s = s.replace(a, b)
++              return s
++          root, seen, hits = os.path.realpath(os.environ["GITHUB_WORKSPACE"]), 0, 0
++          for f in sorted(glob.glob("**/build/reports/lint-results-*.sarif", recursive=True)):
++              with open(f, encoding="utf-8") as fh:
++                  runs = json.load(fh)["runs"]
++              seen += 1
++              for bases, x in ((run.get("originalUriBaseIds") or {}, x) for run in runs for x in run.get("results") or ()):
++                  at = x["locations"][0]["physicalLocation"]
++                  path = unquote(at["artifactLocation"]["uri"]).removeprefix("file://")
++                  # 相對路徑是從報告自己寫的起點算(Gradle 專案根),沒寫就從現在這個資料夾
++                  base = unquote(bases.get(at["artifactLocation"].get("uriBaseId"), {}).get("uri", "")).removeprefix("file://")
++                  full = os.path.join(base or os.getcwd(), path)
++                  rel = os.path.relpath(os.path.realpath(full), root) if os.path.exists(full) else path
++                  print(f"::warning file={esc(rel, True)},line={at.get('region', {}).get('startLine', 1)}::[{esc(x['ruleId'])}] {esc(x['message']['text'])}")
++                  hits += 1
++          print(f"看了 {seen} 份報告,{hits} 處提示" if seen else "::warning::Android 官方檢查四條:沒檢查到(沒有產出報告)")
++          EOF
++          miss() { echo "::warning::Android 官方檢查四條:沒檢查到($1)"; }
++          if [ -z "$(git ls-files gradlew '*/gradlew')" ]; then miss "還沒有 gradlew"; exit 0; fi
++          end=$(($(date +%s) + 720))      # 比這一步的上限短,到了才有機會講沒檢查到
++          git ls-files -z gradlew '*/gradlew' | while IFS= read -r -d '' g; do
++            cd "$GITHUB_WORKSPACE/$(dirname "$g")"
++            left=$((end - $(date +%s)))
++            if [ "$left" -lt 10 ]; then miss "$g:時間用完"; continue; fi
++            rc=0; timeout "$left" bash ./gradlew --init-script "$RUNNER_TEMP/hints.gradle" androidHints </dev/null || rc=$?
++            if [ "$rc" = 124 ]; then miss "$g:時間到,沒跑完"
++            elif [ "$rc" != 0 ]; then miss "$g:沒跑起來,上面有原因;沒有 Android 模組的專案也會這樣"
++            else python "$RUNNER_TEMP/hints.py" || miss "$g:報告讀不懂"; fi
++          done
++          exit 0
+diff --git a/configs/new-project/ci/kotlin.yml b/configs/new-project/ci/kotlin.yml
+index 941dabb7419e4618b7f27679567775900c02eded..30c458f1966a43607a9535e6c69a53832a43b75b 100644
+--- a/configs/new-project/ci/kotlin.yml
++++ b/configs/new-project/ci/kotlin.yml
+@@ -1,15 +1,33 @@
+       - uses: actions/setup-java@v4
+         with:
+           distribution: temurin
+-          java-version: "17"
++          java-version: "21"
++      - name: 裝釘版本的 osv-scanner
++        env:
++          OSV_VERSION: "2.5.1"
++          OSV_SHA256: "f9f25499a2c8cc367b3af45df2ea7eeca7fbccceab9c35079968f4b3652194be"
++          GH_TOKEN: ${{ github.token }}
++        run: |
++          set -eu
++          d="$RUNNER_TEMP/osv-scanner"
++          mkdir -p "$d"
++          for i in 1 2 3 4 5; do
++            gh release download "v${OSV_VERSION}" -R google/osv-scanner -p osv-scanner_linux_amd64 -O "$d/osv-scanner" --clobber && break
++            [ "$i" = 5 ] && exit 1
++            sleep $((i * 15))
++          done
++          echo "${OSV_SHA256}  $d/osv-scanner" | sha256sum -c -
++          chmod +x "$d/osv-scanner"
++          echo "$d" >> "$GITHUB_PATH"
+       - name: Kotlin 建置與測試
+         run: |
+           if [ -z "$(git ls-files gradlew '*/gradlew')" ]; then
+             echo "::warning::還沒有 gradlew,這次沒有建置、沒有跑測試"
+             exit 0
+           fi
+           # 專案可以放在子資料夾:每一支 gradlew 都在它自己的資料夾跑。
++          # 有鎖定設定的多核對一次鎖定檔:測試用不到正式版的套件清單,改了套件忘記重寫時測試照樣是綠的。
+           # </dev/null:迴圈的清單走標準輸入,不擋著會被 Gradle 讀走,後面的專案就沒跑到
+           git ls-files -z gradlew '*/gradlew' | while IFS= read -r -d '' g; do
+-            (cd "$(dirname "$g")" && bash ./gradlew test </dev/null) || exit 1
++            (cd "$(dirname "$g")" && if [ -f gradle/dependency-locking.gradle ]; then set -- verifyDependencyLocks; else set --; fi && bash ./gradlew test "$@" </dev/null) || exit 1
+           done
+diff --git a/configs/new-project/ci/vuln.yml b/configs/new-project/ci/vuln.yml
+new file mode 100644
+index 0000000000000000000000000000000000000000..a04f0a5ddeefe162896838cdc0e26a3fb1ec96ea
+--- /dev/null
++++ b/configs/new-project/ci/vuln.yml
+@@ -0,0 +1,3 @@
++      - name: 套件漏洞
++        if: always()
++        run: python scripts/lumos vuln-scan --diff "$FROM..$GITHUB_SHA" --ci
+diff --git a/configs/new-project/kotlin/dependency-locking.gradle b/configs/new-project/kotlin/dependency-locking.gradle
+new file mode 100644
+index 0000000000000000000000000000000000000000..bd16859a29e2094e2c238adc3372bf8a6c5c16d4
+--- /dev/null
++++ b/configs/new-project/kotlin/dependency-locking.gradle
+@@ -0,0 +1,35 @@
++// 鎖定 App 真的帶出去的套件版本,推送前的套件漏洞檢查讀的就是鎖定檔。這支檔之後歸專案,lumos 不會再改它。
++// 接上:最外層的 build.gradle.kts 加一行 apply(from = "gradle/dependency-locking.gradle")(build.gradle 寫 apply from: 'gradle/dependency-locking.gradle')。
++// 寫鎖定檔、改了套件版本之後重寫(每個會出貨的模組各一次):./gradlew :app:dependencies --write-locks,把 gradle.lockfile 一起提交。
++// 只鎖會出貨的模組(Android App、動態功能、一般 JVM 程式、Spring Boot)的正式執行路徑;編譯、測試與除錯版不鎖,加測試套件不用重寫。
++// 沒有鎖定檔時,用到正式版的建置會失敗。verifyDependencyLocks 逐一核對,鎖定檔沒跟著改就失敗,雲端每次都跑。
++allprojects { p ->
++    // 哪些組態算隨 App 出去;跟 lumos 套件漏洞檢查的認法是同一條,改這裡它不會跟著變
++    def shipped = { it.name ==~ /(.*R|r)untimeClasspath/ && !(it.name ==~ /(test(Fixtures)?|.*Test(Fixtures)?|debug|.*Debug)RuntimeClasspath/) }
++    ['com.android.application', 'com.android.dynamic-feature', 'application', 'org.springframework.boot'].each { id ->
++        p.pluginManager.withPlugin(id) {
++            p.dependencyLocking { lockMode = LockMode.STRICT }
++            p.configurations.configureEach { c -> if (shipped(c)) c.resolutionStrategy.activateDependencyLocking() }
++            if (!p.tasks.names.contains('verifyDependencyLocks')) p.tasks.register('verifyDependencyLocks') { t ->
++                t.group = 'verification'
++                t.description = '核對鎖定檔跟建置用的套件一致;鎖定檔沒跟著改就失敗'
++                def roots = p.provider { p.configurations.findAll { it.canBeResolved && shipped(it) }.collectEntries { [it.name, it.incoming.resolutionResult.rootComponent] } }
++                t.doLast {
++                    def bad = []
++                    roots.get().each { name, root ->
++                        def seen = new HashSet(), todo = [root.get()]
++                        while (todo) {
++                            def n = todo.pop()
++                            if (!seen.add(n.id)) continue
++                            n.dependencies.each { d ->
++                                if (d instanceof org.gradle.api.artifacts.result.UnresolvedDependencyResult) bad << "$name: ${d.failure.message}"
++                                else todo << d.selected
++                            }
++                        }
++                    }
++                    if (bad) throw new GradleException('鎖定檔跟建置用的套件不一致。重寫鎖定檔並一起提交:./gradlew :<模組>:dependencies --write-locks\n' + bad.unique().take(20).join('\n'))
++                }
++            }
++        }
++    }
++}
+diff --git a/docs/command-reference.md b/docs/command-reference.md
+index 57185ec014b3e69cebea9de800ca19ea5f662b39..437455d71f8cb5c1f9fb6c0a94fb279de088136e 100644
+--- a/docs/command-reference.md
++++ b/docs/command-reference.md
+@@ -131,21 +131,21 @@ lumos pitfalls --diff <range>    # risk tier for this change (standard / high)
+ lumos bound-tests --diff <range> # actually run the tests bound to the contracts you touched
+                                  # red here means fix the test, not add a review record
+ lumos code-loop check|pass|skip  # review record for high-risk changes; check also runs the stack-question disposition gate (checked on push)
+ lumos code-loop dispositions <file> [--branch <name>]  # answer the triggered stack performance questions before pushing (template: lumos pitfalls --diff <range> --dispositions-template --carry)
+ lumos code-loop recall-miss <id> --note "..."  # a reviewer found an issue matching a question the triggers missed
+ lumos loop status <id>           # convergence verdict for a design or code review loop
+ lumos loop fix-check <id> --round rN   # after code review fixes, before the next round: check the fix record and post-fix tests (advisory; about 5 minutes, run it in the background)
+ lumos loop cap-decision <id> --decision extra-round|accept-risk --note "…"   # cap reached without passing: check the direction on the web first (at least two sources), then record the human decision (one more round, or accept the risk)
+ lumos loop retro <id> --template --write | --check | --record | --skip --note "…"   # after recording a human decision, write the capped-loop retrospective before continuing
+ lumos loop escape <id> --stage … --severity … --desc "…"   # a defect attributable to a passed loop was found downstream: log an escape (--list shows the ledger)
+-lumos lint-waive <fingerprint> --note "…"   # the new-warning gate blocked a false positive: allow it with a reason (at least 10 characters besides whitespace), on record; answering y at a terminal records a human waiver, no interactive terminal records an AI waiver (origin); --list shows what was allowed and marks AI waivers, --ack --all marks them reviewed
++lumos lint-waive <fingerprint> --note "…"   # the new-warning gate blocked a false positive: allow it with a reason (at least 10 characters besides whitespace), on record; answering y at a terminal records a human waiver, no interactive terminal records an AI waiver (origin); eight Kotlin rules that are mostly false alarms only hint and never block: use the same command with --rule <id> and a reason starting with 真的: (real) or 假的: (false) to say which it was; --list shows what was allowed and marks AI waivers, --ack --all marks them reviewed
+ lumos note-audit reread-prepare --diff A..B --orchestrator claude|codex   # reread: one item file per home note to hand to a judge
+ lumos note-audit reread-record --prepared <item file> --report <report>   # record the judge's report as a comparison record (counts once committed)
+ lumos note-audit reread-check --diff A..B [--gate]   # the pre-push hook passes --gate and blocks per note_reread.gate; CI and manual runs omit it and only print
+ lumos testmap affected --diff .. # suggests which tests to run for this change
+ lumos anchor verify|approve      # tamper fingerprints for test and check files
+ lumos ci-wait / ci-status        # wait for CI after a push / check the last result
+ ```
+ 
+ Use `lumos ci-wait` rather than `gh run list` — the result has to land in the governance ledger.
+ 
+@@ -212,22 +212,22 @@ These live in the project's `.lumos/config.json`. This table collects the switch
+ | `node_home.gate` | every code file needs a note that owns it (file ownership) | on / warn / off | on |
+ | `lint_new.gate` | new linter warnings (file commands in `.lumos/lint.json`, plus whole-project commands in `.lumos/lint-project.json` — e.g. a C# build, run once on a full checkout of each of the two versions; raise `lint_new.budget_sec` if it runs out of time), including test-tampering candidates (`tq/` rules; with off the comparison still runs in the background and records candidates or its own errors; new tests that only check a value is present, `tq/presence-only`, are a reminder only and never block) | block / warn / off | block |
+ | `stack_questions.gate` | answering stack performance questions before a push | all / high-only / off | all |
+ | `note_shape.negation` | commit-time reminder to turn new negated status sentences into revisit conditions (also governed by `note_shape.gate`; off there turns it off too) | warn / off | warn |
+ | `note_shape.tag_hints` | commit-time reminder about summary-line prefixes (also governed by `note_shape.gate`) | warn / off | warn |
+ | `note_shape.lesson_hints` | commit-time reminder that new PITFALL / RULE lines state when the lesson applies and when it does not; lessons about editing tests or skipping must name "the test caught a real bug" (also governed by `note_shape.gate`) | warn / off | warn |
+ | `note_shape.close_summary` | reminder when a note's status changes to a closed value but its summary is unchanged (also governed by `note_shape.gate`) | warn / off | warn |
+ | `note_shape.wording` | commit-time reminder about new sentences: a line binding several tests, count sentences, etc. (also governed by `note_shape.gate`) | warn / off | warn |
+ | `note_audit.gate` | note content audit (`note-audit check`; blocks only when the pre-push hook calls that command, which this toolkit's own hook does not) | block / warn / off | block |
+ | `note_lint.gate` | new note-field rules (the per-note quick check at commit) | on / warn / off | warn |
+-| `vuln_scan.gate` | known vulnerabilities in C# packages (`vuln-scan`). Projects started from empty with `lumos init --stack csharp` get block; existing projects that turn it on must also add the two steps in `configs/new-project/ci/csharp-starter.yml` to their CI file (`$FROM` is set by the "決定從哪一版比起" step in `head.yml` in the same folder; a hand-written CI file needs that step too). Time limit: `vuln_scan.budget_sec`, 120 seconds by default | block / warn / off | off |
+-| `dotnet_checks.gate` | C# guard tests and the deliberately wrong lines (`dotnet-checks`). Each web project needs its own test project holding a copy of `ApiGuardTests.cs` (template in `configs/new-project/csharp/starter/tests/App.Tests/`). Turn it on the same way as the row above; time limit: `dotnet_checks.budget_sec`, 300 seconds by default | block / warn / off | off |
++| `vuln_scan.gate` | known vulnerabilities in packages (`vuln-scan`): C# project files, and Gradle lockfiles in Android projects (needs `osv-scanner`). Projects started with `lumos init --stack csharp` from empty, or with `lumos init --new --stack kotlin`, get block; updating the tool never turns it on for existing projects. When you turn it on yourself, also add the step in `configs/new-project/ci/vuln.yml` to your CI file, plus the osv-scanner install step in `kotlin.yml` for Android (`$FROM` is set by the "決定從哪一版比起" step in `head.yml` in the same folder; a hand-written CI file needs that step too). Time limit: `vuln_scan.budget_sec`, 120 seconds by default | block / warn / off | off |
++| `dotnet_checks.gate` | C# guard tests and the deliberately wrong lines (`dotnet-checks`). Each web project needs its own test project holding a copy of `ApiGuardTests.cs` (template in `configs/new-project/csharp/starter/tests/App.Tests/`). Turn it on the same way as the row above; its CI step is in `configs/new-project/ci/csharp-starter.yml`. A push that only changes documentation skips it locally (exit code 4, recorded as not run) when the last full run passed, only documentation changed since, the tools are the same and CI runs this step; run it by hand to check anyway. Time limit: `dotnet_checks.budget_sec`, 300 seconds by default | block / warn / off | off |
+ | `source_sets` | States outright whether a folder holds test code or production code, overriding what the tool infers from folder names (test-only modules, product flavors whose name ends in Test, and similar misreads). Unlike the rule above, this key is **read from the mainline version** (the fork point between the branch and mainline), not from the pushed commit or the working tree, so it takes effect only after it is merged to mainline; cloud checks need full history, otherwise the fork point cannot be found and the key is treated as absent. Folders declared as test get no stack questions or situation questions, need no owning note, and are skipped by choice points; risk patterns are still scanned and the risk tier does not change. `dir` is case-sensitive, a segment with leading or trailing whitespace is invalid (the skip-dirs setting has no such rule), and a folder that does not exist produces no message. Writing the same folder twice, a `dir` with wildcard characters or a leading `/`, or a `main` entry pointing at a folder under `src` whose name starts with `test` or `androidTest` also makes the key invalid. When several entries match, the most specific one (most segments) wins, unlike target architecture where the first match wins. `main` only corrects what the name rule got wrong: paths containing literal `src/test` style segments and files the test map treats as tests stay tests; `main` on a parent folder turns every source set below it whose name ends in Test into production code. Device acceptance does not read this key (use its own `exclude`). If any entry is invalid the whole key is ignored for that run and one reminder line is printed | list, at most 50 entries, each exactly `{"dir": "<folder from project root>", "kind": "main" or "test", "why": "<reason, at least 10 real characters, at most 500 characters>"}` | absent (infer from names) |
+ 
+ Code changes without note updates, broken links, a high-risk change without a review record, test or hook files changed without re-approval (`lumos anchor`), and a missing Python 3.14 have no switch.
+ 
+ ---
+ 
+ ## Install and uninstall: one for one
+ 
+ ```bash
+ lumos bootstrap   # install everything     ↔  lumos teardown   # remove everything
+diff --git a/docs/lumos-toolchain-knowledge/Projects/Android新專案的套件漏洞擋得住_計劃.md b/docs/lumos-toolchain-knowledge/Projects/Android新專案的套件漏洞擋得住_計劃.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..2a883fdc0e536b4cdcdc315c8a31c7acfe70f7f4
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Projects/Android新專案的套件漏洞擋得住_計劃.md
+@@ -0,0 +1,267 @@
++---
++type: project
++status: doing
++created: 2026-12-31
++updated: 2026-12-31
++tags:
++  - type/project
++  - status/doing
++  - scope/platform
++lands_in:
++  - Systems/套件漏洞閘
++  - Systems/CSharp起點檢查閘
++  - Systems/專案檢查總表
++  - Systems/kotlin規則包
++  - Systems/linter精選目錄
++  - Systems/pitfalls-code-loop
++related:
++  - "[[Projects/CSharp新專案起點就擋得住_計劃]]"
++  - "[[Projects/開新專案一次帶齊檢查_計劃]]"
++  - "[[Projects/Android儀器測試範本與架構測試_計劃]]"
++  - "[[Projects/套件弱點推送前只提醒_計劃]]"
++---
++# Android新專案的套件漏洞擋得住_計劃
++
++## 白話
++
++Android 專案用到有已知漏洞的套件,現在沒有一道會講。這份替新的 Kotlin 專案補三樣:有洞的套件在推送前會擋;無障礙測試放在電腦上跑會被擋(那樣跑什麼都沒檢查,測試照綠);四條 Android 官方檢查放雲端、只提示。順便改兩個現有的毛病:斷網時推送要空等好幾分鐘;推送掛鉤比主程式舊時,有檢查沒跑卻沒講清楚。既有專案一個檔都不動。
++
++> 用詞:「Gradle」是 Android 的建置工具;「鎖定檔」是它寫下的清單,記著 App 實際用哪個套件的哪一版;「組態」是 Gradle 替每一種用途(某個版本的編譯、執行、測試)分開列的套件清單;「原始碼集」是 `src` 底下那一層資料夾(main、test、androidTest);「離線資料庫」是整包抓到本機的公開漏洞清單;「公告編號」是漏洞在 GitHub 公告庫的代號(GHSA 開頭);「沒查到」是檢查沒有真的看過,跟「沒有問題」不同;「主人」是這個 repo 的擁有者,「Oreo」是替主人派工與代裁的協調代理。
++
++## 需求原話
++
++- [Q1] 主人(派工單轉述) 2026-12-30
++  > 無障礙測試放在電腦上跑會被擋
++- [Q2] Oreo 代裁、待主人複核 2026-12-30
++  > Android 鎖定檔加漏洞掃描：優先用 osv-scanner 的離線資料庫，不把套件清單送出去；做不到要在手冊寫明送了什麼、送去哪。
++- [Q3] Oreo 代裁、待主人複核 2026-12-30
++  > Android Lint 四條放雲端、只提示：准。
++- [Q4] Oreo 代裁、待主人複核 2026-12-30
++  > 放行要有理由、漏洞編號、到期日，過期就重新擋。查不到漏洞資料時，本機推送講「沒查到」，雲端那次沒查到就紅，不能兩邊都放過。
++
++- [Q5] Oreo 代裁、待主人複核 2026-12-31
++  > 斷網最壞 7 分鐘太久。請看能不能先用幾秒試一次連線，連不上就直接講「沒查到」，結果不變、只是不空等。這不是放鬆，准你排進 Android 那段一起做。
++- [Q6] Oreo 代裁、待主人複核 2026-12-31
++  > 舊掛鉤配新主程式時，新兩道不會跑又放行：請確認使用者看得到一句「有兩道檢查沒跑，更新一次就會接上」。看不到就補上，也排進 Android 那段。
++
++(Q4 原本是替 C# 那一項寫的;同一道閘,Android 照用。)
++
++## 用自己的話重述
++
++- 目標:開一個新的 Android App,隨 App 出去的套件有已知漏洞時,推送會被擋;寫了無障礙測試就真的有在檢查。
++- 要解決的問題:套件漏洞沒有人講;有一種測試寫了永遠是綠的,因為它根本沒跑。
++
++## 為什麼
++
++- **漏洞真的在。** 五個公開 Kotlin 專案替它們產生鎖定檔來掃:三個有命中,其中兩個的 App 真的帶著有洞的套件出貨。
++- **整份都擋,大半是假的。** 命中的套件版本 12 個:3 個只有測試用,4 個只在編譯時用、執行時已經是別版,1 個只在中間的函式庫模組、App 用的已經是修好的版本。只看 App 執行時用的,剩 4 個,4 個都真的隨 App 出去。樣本小。
++- **工具沒看到也會說沒事。** 專案自己放一份設定檔要它忽略,8 筆漏洞全部消失、離開碼 0;鎖定檔寫壞了,它回的跟「沒有套件」一模一樣。
++- **無障礙檢查有同樣的毛病。** 同一個太小的按鈕,模擬器上紅,電腦上綠([[Projects/Android儀器測試範本與架構測試_計劃]] 的預實驗)。
++
++PRIOR-ART: 借用 Gradle 自己的鎖定機制與 Google 的 osv-scanner,不自寫漏洞比對。不採:GitHub 的相依提醒(推上去之後才講,而且要平台那邊開)、OWASP dependency-check(要先抓整份 NVD,第一次很久)、叫 Gradle 現場列套件(推送前要多跑一次建置設定,太慢)。認建置根沿用 [[Systems/gradle模組認法]] 看設定檔在不在的做法,哪些根要有鎖定檔由這道閘另定(見〈做法〉2)。
++
++RETIRE-IF: 到 2027-06-30 Android 專案一筆真的漏洞都沒擋到、放行卻超過五筆,就改成只提醒;Gradle 內建漏洞查詢時改用內建的。
++
++## 範圍
++
++1. 既有的 `lumos vuln-scan` 多看 Gradle 鎖定檔,放行、離開碼、帳與設定都沿用同一套。落在 [[Systems/套件漏洞閘]]。
++2. 有 Gradle 專案卻沒有鎖定檔時算沒查到,印出照抄就能接的步驟。
++3. 新 Kotlin 專案初始化時寫好鎖定用的那支設定、打開漏洞閘;雲端範本裝工具並查漏洞;總表列出 Android 這一列。落在 [[Systems/專案檢查總表]]。
++4. Kotlin 規則包加一條會擋的:無障礙檢查寫在電腦上跑的測試裡;而且讓新專案推送時真的看得到測試檔。落在 [[Systems/kotlin規則包]]、[[Systems/pitfalls-code-loop]]。
++5. 雲端範本多一步跑四條 Android Lint,只提示,不影響紅綠。
++6. 手冊與說明:怎麼接鎖定、改了套件要重寫鎖定檔、連去哪裡抓什麼。脈絡寫進 [[Systems/套件漏洞閘]](負責範圍那句跟著改),[[Systems/linter精選目錄]] 只留一行指路;指令說明、推送掛鉤的註解、指令參考、手冊、兩份 README、更新紀錄裡寫「只查 C#」的字句一起改。[noclause:只改文件,由代碼審看]
++7. 查漏洞前先花幾秒試連線,連不上就縮短等待。落在 [[Systems/套件漏洞閘]]、[[Systems/CSharp起點檢查閘]]。
++8. 推送掛鉤比主程式舊、有檢查沒跑時,推送的彙總講出來並說怎麼接上。落在 [[Systems/pitfalls-code-loop]]。
++
++## 做法
++
++### 1. 漏洞閘看鎖定檔
++
++- **查什麼**:被推那一版裡每一份名叫 `gradle.lockfile` 的檔。只有「正式執行路徑」用到的套件有洞才擋,也就是組態名等於 `runtimeClasspath`(一般 JVM 模組)或結尾是 `RuntimeClasspath`(Android 每個版本一份),扣掉兩種:
++  - 測試:去掉結尾之後,剩下的以 test、Test、testFixtures 或 TestFixtures 收尾(`testRuntimeClasspath`、`debugUnitTestRuntimeClasspath`)。只看收尾,所以產品風味叫 abTest 時,`abTestReleaseRuntimeClasspath` 照樣算正式。
++  - 除錯版:剩下的是 debug,或以 Debug 收尾。它不隨 App 出去。
++  - 其他認不出的一律算正式。剩下這幾種(只在編譯、測試、除錯版用)講一句有幾個、不擋。
++- **怎麼查**:叫 osv-scanner,先抓整包 Maven 漏洞資料庫到本機再比。連出去的只有「給我這一包」,套件清單不送出去;每一次呼叫都帶離線比對的旗標,沒有不帶的路徑。每次都要它跟官方對一次是不是最新的。
++- **一律給它一份空的設定檔**,專案自己放的設定不生效。
++- **真的查過**=閘自己讀懂鎖定檔的每一行,而且工具列出的「套件名加版本」跟自己讀到的是同一組(比內容,不比數量:檔首多一個看不見的字元時,數量一樣、名字已經壞了;同一行寫兩次時,數量不同、內容一樣)。每一行只能是 `群組:名稱:版本=組態清單`、`empty=組態清單`、註解或空行;有一行不是就算沒查到。自己讀到 0 個套件的那份不用叫工具,算查過。
++- **叫工具時檔案路徑前面加上檔案種類**:路徑含冒號時,工具會把冒號前面當成種類而找不到檔。
++- **工具太舊**算沒查到,印最低版本與裝法;找工具與判版本照秘密掃描那道的做法。
++- **沒查到**:沒裝工具、工具太舊、抓不到資料庫、時間到、離開碼不是 0 也不是 1、輸出讀不懂、套件對不上。逐份鎖定檔列名與原因。其他鎖定檔查到的漏洞照擋;同一份裡讀得懂的那幾行查到的也照擋,另外講這一份沒查完整。
++- **編號**:取 GHSA;主編號不是 GHSA 時從別名裡找。都沒有就印出它的編號,不能逐筆放行,跟 C# 那邊一樣。
++- **兩種技術棧都有**:先查鎖定檔再查 .NET,共用同一個時間上限與同一份放行;同一個公告只列一筆,兩邊的檔都寫在上面。放行也是一筆管兩邊(有幾十則公告同時列了兩種套件),所以放行清單要印它這次蓋到哪些檔。
++- **擋下的那一筆**:公告編號與網址放最前面,套件與檔案接在後面;太多時寫「另有幾個」,不能默默截掉。Gradle 的多講一句:升級版本號之後要重寫鎖定檔並一起提交。
++- 閘設 warn、單次略過、記帳、離開碼一律照 [[Projects/CSharp新專案起點就擋得住_計劃]] 的定義,不另外寫一套。「沒有東西可查」那句改成兩種都沒有才講;共用訊息裡寫死 .NET 或「個專案」的字句改成中性或各講各的。
++
++### 2. 沒有鎖定檔
++
++- **哪些地方要有**:被推那一版裡,有 Gradle 設定檔(`settings.gradle`、`settings.gradle.kts`)、而且往上沒有別的設定檔的資料夾;整個 repo 都沒有設定檔時,最外層有建置檔的那個資料夾。名叫 `buildSrc` 或 `build-logic` 的不算,放的是建置邏輯。
++- **要有什麼**:底下至少一份鎖定檔記著正式執行路徑,寫在 `empty=` 那一行的也算。沒有就把那個資料夾列成沒查到:本機放行並講,雲端紅。
++- 包在裡面的另一個建置(有自己的設定檔、上面還有別的設定檔)不要求,它通常是給外層用的;有鎖定檔就照查,沒有就講一句沒看。`buildSrc` 與 `build-logic` 裡就算有鎖定檔也不查,講一句。
++- 只有函式庫、沒有東西會出貨的專案產不出這份檔:手動放一份只寫 `empty=releaseRuntimeClasspath` 的就算數,訊息與手冊都寫;從不出貨的範例專案也這樣處理。
++- 訊息印三步:放那支設定檔、在最外層建置檔加哪一行、用哪個指令寫鎖定檔(`./gradlew :<模組>:dependencies --write-locks`,每個會出貨的模組各一次;不寫模組名只會處理最外層,App 那份不會出來)。
++
++### 3. 初始化與雲端
++
++- 選了 Kotlin 就寫 `gradle/dependency-locking.gradle`(專案已經有同名的就不動)。它只鎖會出貨的模組(Android App、動態功能、一般 JVM 程式、Spring Boot)的正式執行路徑(認法跟〈做法〉1 同一條),沒有鎖定檔時解析會失敗。鎖全部會被 Android 外掛自己的內部組態卡住;鎖函式庫與測試會多出幾十份要維護的檔,又帶進假的命中。
++- **鎖定檔過期要有人發現**:Gradle 只在真的用到那個組態時才核對。雲端現在只跑測試,測試用不到正式版的組態,所以加了套件忘記重寫時會是綠的,閘掃的卻是舊清單。這支設定因此多登記一個核對工作 `verifyDependencyLocks`,逐一解析每個有鎖定的組態,對不上就失敗並講要重寫;雲端在有這支設定時多跑這一個工作,最外層建置檔漏接那一行時,工作不存在,也會紅。
++- 專案的建置檔是人寫的,初始化不改它,印出要加的那一行與寫鎖定檔的指令。
++- 只選 Kotlin 時把 `vuln_scan.gate` 設成 block,專案裡已經有程式也一樣:先用 Android Studio 開好專案再初始化是最常見的順序,照 C# 那樣「有程式就不開」等於永遠不開。代價是接上鎖定之前雲端會紅;初始化當下就印那三步。沒說是新專案的既有專案照舊不動。
++- **專案裡那份 lumos 太舊時不寫這幾格**:推送與雲端用的是專案自己帶的那一份,舊的看不懂鎖定檔會說「沒有東西可查、通過」,也會把測試檔的全部規則都算進來。這時印一句先更新、再跑一次初始化。
++- 同時選了 C# 而 C# 起始檔沒寫成時照舊不開:那個專案的 .NET 那一半不是綠的起點。
++- 雲端範本:JDK 改 21;裝釘住版本的 osv-scanner 並核對官方校驗碼,下載失敗或對不上就紅、不執行那支檔;「套件漏洞」那一步選了哪一種技術棧都放,而且只放一次。
++- 專案已經有自己的雲端檔時照舊不蓋。現在只有 C# 的兩步會點名,這次讓 Kotlin 少了裝工具或套件漏洞那兩步時也點名、印出要貼的那一段;Android Lint 那步只提示,不點名。不是用初始化開閘、雲端少了裝工具那一步的,「沒查到」的訊息要直接印該貼的那一段。
++- 總表加「Android 套件漏洞」一列,跟 C# 那一列讀同一道閘的帳。帳上另外分開記兩邊各查了幾個、幾個沒查到,各列讀自己的,不然只查到一邊時兩列都會顯示有在跑(擋下的筆數也要分開,那也算跑過);漏掉的講清楚(只鎖定檔裡有的、建置外掛用的套件不看)。
++
++### 4. 無障礙檢查放錯地方
++
++- 規則包會擋的那一級加一條:電腦上跑的測試裡呼叫 `enableAccessibilityChecks`。電腦上跑的有:`src/test`、`src/test` 後面接大寫字的(`src/testDebug`),以及跨平台專案的 `androidUnitTest`、`androidHostTest`(含後面再接字的)、`jvmTest`、`desktopTest`。`src/testFixtures` 不算,它也給裝置上的測試用。訊息寫兩條出路:搬到裝置上跑的測試(`src/androidTest`),或改用電腦上真的會檢查的截圖測試套件。
++- **直接放會擋的那一級**:規則包的慣例是先放覆核級、量過誤報低於一成才升。這條先量了:從 GitHub 依星數取的兩百個公開專案裡,在電腦測試中呼叫的 23 支檔全都屬於這種寫法(都在同一個專案),另外三個專案寫在裝置測試裡、一筆都沒誤報。樣本只有一個專案,所以附撤除條件。寫法型錄、好壞樣本與出處照規則包的規矩補齊。
++- **光加規則沒有用**:推送前的新增告警閘預設不看 `src/test`,那裡的規則從來不響。既有開關 `lint_new.include_test_paths` 整個打開又太吵:五個公開專案 589 份測試檔,detekt 多 995 筆、其中 899 筆是一行太長,規則包裡不是給測試看的規則也多 64 筆。
++- **所以加一格設定** `lint_new.test_path_rules`(規則編號清單):開了 `include_test_paths` 時,原本會被排除的那些測試檔只算清單裡的規則;沒寫這一格就跟現在一樣全算。推送前與回合結束那一道用同一個過濾。不加它的最小解試過不行:叫 detekt 略過測試資料夾,只給單一檔案時不生效。
++- 新 Kotlin 專案初始化寫好這兩格;設定裡已經有 `include_test_paths` 的,兩格都不動並講一句,不然原本自己打開、每條都算的專案會被縮成只算一條。清單只放這一條:既有四條專看測試的規則在同一批專案命中 39 筆,由沒參與的人逐筆讀程式判,只有 1 筆是真的,不放。
++- 只認名字:包在自己寫的函式裡、放在電腦與裝置共用的原始碼集(含 `src/testFixtures`)時看不到,寫法型錄照寫。雲端不跑規則包,本機沒裝工具時會講沒檢查、不擋。
++
++### 5. Android Lint 四條
++
++- 雲端另一步,用外掛腳本只開 AcceptsUserCertificates、ExportedReceiver、GradleDynamicVersion、MutableCollectionMutableState,不改專案的檔。命中寫成雲端的提示,那一步永遠不讓整次變紅;沒跑起來要印「沒檢查到」,不能安靜。
++- 這一步放在最後,自己有時間上限(比整個工作的上限短),超過也印「沒檢查到」。
++- 工作名稱不叫 lint:既有提醒靠雲端檔裡有沒有 lint 的工作名,判斷專案有沒有跑完整的 Android Lint;只開四條不該讓那個提醒消失。
++- 本機不跑:中型專案第一次要 213 到 645 秒。
++
++### 6. 斷網不空等
++
++- 叫 .NET 或 osv-scanner 連網之前,先對要去的那個官方網址試一次連線,最多 3 秒,照環境的代理設定走。有任何回應(連錯誤頁也算)就照舊。
++- **連不上時不是直接放棄**,而是把會連網的每一個指令改成最多等 20 秒。因為漏洞資料剛抓過時,.NET 斷網照樣判得出來;直接放棄會把原本擋得到的洞變成沒查到。20 秒內沒跑完就講「沒查到:連不上」。
++- 漏洞閘與 C# 起點檢查各自試,只縮短「還原套件」與「查漏洞」,建置與跑測試不縮。
++
++### 7. 掛鉤比主程式舊
++
++- 實際跑過:現在的彙總會印「16 道閘沒有擋下(沒擋 2、沒留下結果 14:…)」,名字看得到,但沒說那幾道根本沒跑,也沒說怎麼辦。
++- 有任何一道沒留下結果時多印一行:有幾道檢查這次沒跑、是哪幾道、多半是推送掛鉤比主程式舊、跑 `lumos update` 就會接上。只講不擋。
++
++## 不做
++
++- 不查建置外掛用的套件(另一份鎖定檔),總表照寫。
++- 不另做「測試設定混進正式版」的測試:六個公開 App 量下來一筆真的都沒有。自己的產品出過一次就做。
++- 不動現有幾條會吵的 Kotlin 規則,等裁定。
++- 不替既有專案接鎖定,也不替既有專案開這道閘。
++- 不代裝 osv-scanner。
++- 本機推送時不核對鎖定檔與建置是否一致(要跑 Gradle,太慢),由雲端那個核對工作做。專案自己寫鎖定、沒用這支設定的,雲端也不核對,手冊照寫。
++- 不動 [[Projects/套件弱點推送前只提醒_計劃]]:那份談的是所有專案、只看新增、只提醒;這份只管從零開的新專案,擋不擋照〈需求原話〉。
++
++## 驗收條款
++
++- [S1] 當鎖定檔裡正式執行路徑用到的套件有已知漏洞,閘設 block 時系統應擋下,列出套件、版本、哪一份鎖定檔、公告編號與放行指令;有還沒過期的放行時應放過並列出編號與到期日,過期應重新擋。[test:t_vuln_gradle_blocks_and_waives] [scope:1]
++- [S2] 當有洞的套件只在編譯、測試或除錯版用到,系統應不擋、講出有幾個;一般 JVM 模組的正式路徑、名字裡有 Test 的產品風味的正式路徑應照擋。[test:t_vuln_gradle_only_shipped] [scope:1]
++- [S3] 當專案自己放了設定檔要掃描工具忽略漏洞,系統應照樣擋。[test:t_vuln_gradle_project_cannot_silence] [scope:1]
++- [S4] 如果沒裝工具、抓不到資料庫、逾時、工具太舊、鎖定檔有讀不懂的行、工具列的套件對不上,本機應放行並逐份講「沒查到」與原因,帶 `--ci` 時離開碼應是 1;別份鎖定檔查到的漏洞應照擋;鎖定檔只寫著沒有套件時應算查過。[test:t_vuln_gradle_unknown_is_said] [scope:1]
++- [S5] 當專案同時有 .NET 與 Gradle,系統應兩邊都查,同一個公告只列一筆;只有 .NET 的專案應跟現在一樣,不需要裝 osv-scanner。[test:t_vuln_gradle_and_dotnet] [scope:1]
++- [S6] 當最外層的建置底下沒有記著正式執行路徑的鎖定檔,系統應把它列成沒查到並印接法;包在裡面的建置沒有鎖定檔時應只講一句;`buildSrc` 與 `build-logic` 應不要求也不查;Gradle 與 .NET 都沒有時應講沒有東西可查。[test:t_vuln_gradle_needs_lockfile] [scope:2]
++- [S7] 當只選 Kotlin 初始化新專案,系統應寫好鎖定用的設定、把漏洞閘設成 block、印出要加的那一行,已經有程式的也一樣;已經有同名設定時應不動它;專案裡的 lumos 太舊時應不寫閘與測試檔那幾格、並講先更新;選了 C# 而起始檔沒寫成時應不開閘。[test:t_newproj_kotlin_locking] [scope:3]
++- [S8] 產出的雲端檔選了 Kotlin 時應裝釘住版本並核對校驗碼的 osv-scanner、有「套件漏洞」那一步,兩種技術棧都選時那一步應只有一次;有鎖定設定時應多跑核對工作;只選 C# 時應不裝 osv-scanner;雲端應用 JDK 21;專案自己的雲端檔少了裝工具或套件漏洞那一步時應點名並印要貼的那一段;總表應有 Android 套件漏洞一列,只有這一列自己的東西真的查過才顯示有在跑。[test:t_newproj_ci_android_vuln] [scope:3]
++- [S9] 當這次改動在電腦上跑的測試裡呼叫無障礙檢查,初始化好的新 Kotlin 專案推送前應擋,跨平台專案的電腦測試也一樣;同樣的呼叫寫在裝置上跑的測試、或兩邊共用的測試輔助碼裡應不擋。[test:t_ktpack_a11y_on_jvm] [test:t_lint_new_test_path_rules] [scope:4]
++- [S11] 當設定寫了測試檔只算哪幾條規則,新增告警閘與回合結束檢查對原本會排除的測試檔應只算那幾條,其他檔照舊全算;沒寫時應跟現在一樣;寫的不是字串清單時應講不合法、照沒寫處理;專案原本就有 `include_test_paths` 時,初始化應兩格都不動。[test:t_lint_new_test_path_rules] [scope:4]
++- [S12] 每一次叫掃描工具,系統應帶離線比對的旗標與空的設定檔,套件清單不送出去。[test:t_vuln_gradle_never_sends_list] [scope:1]
++- [S13] 當鎖定用的設定接上真的 Android 專案,沒有鎖定檔時建置應失敗;有鎖定檔時應通過;加了正式套件沒重寫時,雲端跑的那個核對工作應失敗;只加測試或除錯版套件時應通過。[manual:用樣本 App 與一般 JVM 專案各實跑這幾種情形,結果記進驗證紀錄] [scope:3]
++- [S10] 產出的雲端檔應有只開那四條的 Android Lint 步驟,它失敗或命中時整次應不變紅,沒跑起來或逾時時應印「沒檢查到」;既有「雲端沒跑 Android Lint」的提醒應照樣出現。[test:t_newproj_ci_android_lint_hint] [scope:5]
++- [S14] 如果連不上官方來源,漏洞閘與 C# 起點檢查應把還原與查詢各限在 20 秒內並講連不上;漏洞資料剛抓過、斷網也查得出來時,結果應跟現在一樣;連得上時應跟現在一樣。[test:t_vuln_offline_does_not_wait] [scope:7]
++- [S15] 當推送的彙總發現有檢查沒留下結果,系統應多印一行:幾道沒跑、是哪幾道、跑 `lumos update` 接上;全部都有結果時應不印。[test:t_push_summary_says_gates_not_run] [scope:8]
++
++## 預期值表
++
++| 條款 | 輸入 | 預期 | 來源 |
++|---|---|---|---|
++| S1 | 鎖定檔寫 log4j-core 2.14.1,用在 releaseRuntimeClasspath | 離開碼 1,列出 GHSA 編號與那份鎖定檔 | AI 定:沒選「只印套件名」,放行要填公告編號 |
++| S1 | 同上,放行到今天 | 離開碼 0 | AI 定:沒選「當天就失效」,跟 C# 那邊一樣 |
++| S1 | 同上,放行到昨天 | 離開碼 1 | Q4「過期就重新擋」 |
++| S1 | 漏洞的主編號不是 GHSA、別名裡有 | 離開碼 1,印 GHSA 編號與放行指令 | AI 定:沒選「印主編號」,放行只收 GHSA |
++| S1 | 漏洞完全沒有 GHSA 編號 | 離開碼 1,講不能逐筆放行 | AI 定:沒選「也收別種編號」,跟 C# 那邊一樣 |
++| S2 | 同一個套件只用在 debugUnitTestRuntimeClasspath 與 releaseCompileClasspath | 離開碼 0,畫面講有 1 個只在編譯或測試用 | AI 定:沒選「全部擋」,量到 12 個有 8 個沒有隨 App 出去 |
++| S2 | 組態名是 testRuntimeClasspath(小寫開頭) | 離開碼 0 | AI 定:沒選「只認大寫的 Test」,一般 JVM 模組的測試就叫這個名字 |
++| S1 | 一般 JVM 模組,log4j-core 2.14.1 記在 `compileClasspath,runtimeClasspath` | 離開碼 1 | AI 定:沒選「只認大寫開頭的結尾」,一般 JVM 模組的正式路徑就叫這個名字 |
++| S2 | 記在 `abTestReleaseRuntimeClasspath` | 離開碼 1 | AI 定:沒選「名字含 Test 就算測試」,那是正式版的產品風味 |
++| S2 | 只記在 `debugRuntimeClasspath` | 離開碼 0,講有 1 個不隨 App 出去 | AI 定:沒選「除錯版也擋」,除錯工具不隨 App 出去 |
++| S4 | 鎖定檔第一行前面有看不見的檔頭字元,接著就是有洞的套件 | 本機離開碼不是 0,`--ci` 是 1 | AI 定:沒選「只比數量」,那樣會算查過、沒問題 |
++| S4 | 同一行寫了兩次、沒有漏洞 | 離開碼 0 | AI 定:沒選「照行數比」,會永遠沒查到 |
++| S3 | 鎖定檔旁邊放一份要工具全部忽略的設定 | 離開碼 1 | AI 定:沒選「尊重專案的設定」,放行要有到期日,那份設定沒有 |
++| S4 | 查不到漏洞資料,本機推送,只有這一份鎖定檔 | 離開碼 3,畫面有「沒查到」 | Q4「本機推送講「沒查到」」 |
++| S4 | 查不到漏洞資料,帶 `--ci` | 離開碼 1 | Q4「雲端那次沒查到就紅」 |
++| S4 | 兩份鎖定檔,一份有一行亂寫、另一份有漏洞 | 離開碼 1,兩件都講 | AI 定:沒選「有讀不懂就整次放過」,已經看到的洞不該放過 |
++| S4 | 同一份鎖定檔一行亂寫、另一行有漏洞 | 離開碼 1,兩件都講 | AI 定:沒選「這份整個算沒查到就放過」,看到的洞不該放過 |
++| S4 | 鎖定檔只有 `empty=releaseRuntimeClasspath` | 離開碼 0,算查過 | AI 定:沒選「算沒查到」,那是 Gradle 寫下的「沒有套件」 |
++| S5 | 只有 .NET 專案,機器上沒有 osv-scanner | 跟改動前同樣的離開碼與畫面 | AI 定:沒選「先檢查兩個工具都在」,用不到的不該要人裝 |
++| S6 | 兩個並排的建置,一個有鎖定檔、沒有漏洞,另一個沒有鎖定檔 | 本機離開碼 0 並點名另一個;帶 `--ci` 是 1 | AI 定:沒選「有一份就算」,沒有的那個完全沒看過 |
++| S6 | 並排多一個 `build-logic`,裡面有一份帶漏洞的鎖定檔 | 離開碼 0,講一句沒看 | AI 定:沒選「照查」,它不隨 App 出去 |
++| S6 | 最外層有鎖定檔,裡面另有一個有自己設定檔的建置、沒有鎖定檔 | 帶 `--ci` 也是 0,講一句 | AI 定:沒選「也要有」,只有函式庫的建置產不出來,會永遠紅 |
++| S7 | 只選 Kotlin 的空資料夾 | 設定檔寫了,`vuln_scan.gate` 是 block | AI 定:沒選「等有鎖定檔再開」,那樣沒有人會回來開 |
++| S7 | 已經有自己的 `gradle/dependency-locking.gradle` | 內容不變 | AI 定:沒選「蓋掉」,那是專案的檔 |
++| S7 | 已經有 Android Studio 開好的程式,帶 `--new` 初始化 | 設定檔寫了、閘是 block、印三步 | AI 定:沒選「有程式就不開」,最常見的順序就是這樣 |
++| S8 | 混合專案這次只查到 .NET | Android 那一列不顯示有在跑 | AI 定:沒選「兩列看同一個數字」,沒查到會被看成查過 |
++| S8 | 同時選 C# 與 Kotlin | 雲端檔裡 `vuln-scan` 只出現一次 | AI 定:沒選「各放一步」,同一道閘跑兩次一樣的東西 |
++| S9 | `src/test` 裡呼叫一次、`src/androidTest` 裡呼叫一次 | 只報前者,等級是會擋的 | Q1「無障礙測試放在電腦上跑會被擋」 |
++| S9 | `src/androidUnitTest`、`src/testFixtures` 各呼叫一次 | 只報前者 | AI 定:沒選「名字以 test 開頭就算」,會漏掉跨平台的、誤擋共用的 |
++| S9 | `src/testDebug` 裡呼叫一次 | 會報 | AI 定:沒選「只認 src/test」,那也是電腦上跑的 |
++| S11 | 測試檔這次新增一行太長、又新增一處無障礙檢查 | 只擋無障礙檢查那一筆 | AI 定:沒選「全算」,量到 995 筆有 899 筆是一行太長 |
++| S11 | 設定只寫了 `include_test_paths` | 兩筆都算 | AI 定:沒選「改成預設只算測試規則」,已經自己打開的專案會少擋 |
++| S11 | 設定原本就寫了 `include_test_paths`,再帶 `--new` 初始化 | 設定檔兩格都不變 | AI 定:沒選「補上缺的那格」,已經在擋的規則會變少 |
++| S7 | 專案裡的 lumos 是舊版,帶 `--new` 初始化 | 不寫閘與測試檔那幾格,講先更新 | AI 定:沒選「照寫」,舊版會說沒有東西可查、通過 |
++| S12 | 任何一次查詢 | 命令裡有離線比對的旗標與空的設定檔 | Q2「不把套件清單送出去」 |
++| S13 | 樣本 App 接上鎖定、還沒有鎖定檔就建置 | 建置失敗,訊息點名沒有鎖定狀態 | AI 定:沒選「照編」,那樣沒有人會發現沒鎖 |
++| S13 | 有鎖定檔之後只加一個測試套件 | 建置通過,不用重寫鎖定檔 | AI 定:沒選「測試套件也鎖」,多出來的維護換不到東西 |
++| S13 | 有鎖定檔之後加一個只給正式版的套件,跑雲端那個核對工作 | 失敗,講要重寫鎖定檔 | AI 定:沒選「靠跑測試發現」,實跑過測試照綠 |
++| S14 | 連不上、沒有任何快取 | 每個連網指令最多 20 秒,講連不上;本機離開碼 3 | Q5「連不上就直接講「沒查到」，結果不變、只是不空等」 |
++| S14 | 連不上、漏洞資料剛抓過、有一個有洞的套件 | 離開碼 1 | AI 定:沒選「連不上就不查」,現在這種情形擋得到 |
++| S15 | 擋下檔裡沒有套件漏洞與 C# 起點檢查的結果,其他都有 | 多一行,講 2 道沒跑、兩道的名字、更新的指令 | Q6「有兩道檢查沒跑，更新一次就會接上」 |
++| S10 | 四條其中一條命中 | 雲端有提示,整次照綠 | Q3「只提示」 |
++| S10 | 專案沒有 Android 模組,或建置失敗 | 印「沒檢查到」,這一步不變紅 | AI 定:沒選「安靜略過」,看不出來等於以為查過 |
++
++## 依據來源
++
++| 機制 | 依據 | 出處 |
++|---|---|---|
++| 用 osv-scanner,抓整包資料庫回本機比 | 官方文件:離線模式不送套件資訊;整包 Maven 資料庫 11 MB | https://google.github.io/osv-scanner/usage/offline-mode/;實測 2026-12-31:下載加查 2.8 秒,五個專案掃描 1.0 到 3.9 秒 |
++| 每次都跟官方對一次新舊、對不到就算沒查到 | 連不上時工具直接失敗,不會拿舊快取頂替 | 實測 2026-12-31:有舊快取但連不上,離開碼 127 並印連線錯誤 |
++| 一律給空的設定檔 | 專案的設定檔能讓全部漏洞消失 | https://google.github.io/osv-scanner/configuration/;實測 2026-12-31:加了忽略全部的設定,離開碼從 1 變 0 |
++| 自己讀鎖定檔、跟工具列的套件比是不是同一組 | 工具分不出「沒有套件」與「寫壞了」;只比數量會被看不見的檔頭字元騙過 | 實測 2026-12-31:前兩種都回 128;檔頭字元那種離開碼 0、一筆漏洞都沒有、數量一樣;五個專案 857 到 14573 個套件,兩邊數的都一樣 |
++| 只擋正式執行路徑用到的 | 只在編譯或測試用的不隨 App 出去 | 實測 2026-12-31:五個公開專案,命中 12 個套件版本,3 個只測試用、4 個只編譯用 |
++| 正式路徑的名字怎麼認 | 官方外掛固定的命名:一般 JVM 是 runtimeClasspath;Android 是「版本名加 RuntimeClasspath」,測試元件把 UnitTest、AndroidTest 接在版本名後面 | https://docs.gradle.org/current/userguide/java_plugin.html;實測 2026-12-31:樣本 App 與一般 JVM 專案的鎖定檔 |
++| 雲端多跑一個核對工作 | 官方文件:只有解析到的組態才核對鎖定狀態 | https://docs.gradle.org/current/userguide/dependency_locking.html;實測 2026-12-31:一般 JVM 專案與樣本 App 加了正式套件沒重寫,跑測試都是綠的,核對工作都紅並點名;重寫後綠,整個工作 1 秒 |
++| 先試連線 3 秒、連不上時每個指令最多 20 秒 | 斷網有快取時整道約 8 秒內查完,20 秒留了餘裕;沒有快取時原本會等到時間上限 | 實測 2026-12-31(見 [[Projects/CSharp新專案起點就擋得住_計劃]] 的實務隱患);3 秒與 20 秒是 AI 定的,實作時再量 |
++| 彙總多講一行 | 現在只列名字、不說沒跑 | 實測 2026-12-31:拿少了 14 道結果的擋下檔跑彙總,印「沒留下結果 14」 |
++| 只鎖會出貨的模組 | 函式庫模組自己解出的版本不一定是 App 最後用的 | 實測 2026-12-31:一個專案的函式庫模組解出有洞的版本,App 用的是修好的 |
++| 只鎖正式執行路徑、沒有鎖定檔就讓建置紅 | 官方文件的嚴格模式;鎖全部會被 Android 外掛的內部組態卡住 | https://docs.gradle.org/current/userguide/dependency_locking.html;實測 2026-12-31:樣本 App 加一個函式庫模組,六種情形都照預期(沒鎖紅、有鎖綠、加測試套件不用重寫、加正式套件沒重寫會紅並點名) |
++| 鎖定的設定獨立成一支檔、由人加一行接上 | 建置檔是人寫的,自動改容易改壞 | 實測 2026-12-31:Kotlin 寫的建置檔可以接這支 Groovy 腳本 |
++| 用設定檔所在的資料夾認建置,只要求最外層的 | 看設定檔是既有認法;裡面的建置與兩個固定名字的資料夾通常不出貨,只有函式庫時也產不出鎖定檔 | [[Systems/gradle模組認法]];https://docs.gradle.org/current/userguide/composite_builds.html |
++| 哪些資料夾算電腦上跑的測試 | 官方文件的原始碼集名稱:androidUnitTest,新外掛改名 androidHostTest | https://kotlinlang.org/docs/multiplatform/multiplatform-android-layout.html;https://developer.android.com/kotlin/multiplatform/plugin |
++| 清單只放無障礙那一條 | 假告警超過一成就不擋 | 實測 2026-12-31:既有四條測試規則命中 39 筆、1 筆真(一席盲判,只讀程式沒有實跑) |
++| 測試檔只算點名的規則 | 整個打開太吵;detekt 自己的略過旗標給單一檔案時沒作用 | 實測 2026-12-31:589 份測試檔 detekt 995 筆;帶與不帶略過旗標都是 11 筆 |
++| 查不到時本機放行、雲端紅;放行帶編號與到期日;看整體不看新增 | 同一道閘的既有裁定 | [[Systems/套件漏洞閘]] |
++| 選了 C# 而起始檔沒寫成時不開閘 | 既有裁定:不是綠的起點就不開 | [[Projects/CSharp新專案起點就擋得住_計劃]] |
++| 工具釘版本加校驗碼 | 照雲端範本裝 gitleaks 的既有寫法 | https://github.com/google/osv-scanner/releases/tag/v2.5.1;`configs/new-project/ci/head.yml` |
++| 雲端改用 JDK 21 | 現行 Android 外掛要 17 以上;模擬 Android 的測試套件跑新版系統時要 21 | 實測 2026-12-31:樣本 App 用 21 建置、編測試、跑 Lint 都過;[[Projects/Android儀器測試範本與架構測試_計劃]] 的預實驗 P2 |
++| 無障礙檢查放電腦上會擋 | 那個環境不執行檢查,測試照綠 | [[Projects/Android儀器測試範本與架構測試_計劃]] 的預實驗 P1 |
++| Android Lint 只開四條、放雲端、只提示 | 五個公開專案合計只中 4 筆(1 真、2 假、1 判不出),樣本不足以擋 | Oreo 代裁(〈需求原話〉第 3 筆);實測 2026-12-31:樣本 App 四條都抓得到,26 秒 |
++
++## 實務隱患
++
++- **效能與資源**:推送前多約 3 秒;每台機器多一份 11 MB 的資料庫,放在工具自己的快取位置。
++- **外部呼叫失敗**:連不上官方資料庫時本機放行並講、雲端紅,重跑即可。
++- **安全**:只讀鎖定檔的文字,不執行專案的建置。鎖定檔的內容與公告文字印出前照既有的消毒。
++- **併發**:在各自的隔離工作樹裡讀;資料庫快取由工具自己管,寫壞時會讀不懂、算沒查到。
++- **資料一致性**:鎖定檔沒跟著改時,把版本改低建置照綠,用的仍是鎖定檔那一版;掃的就是實際用的那一版。手冊要講。
++- **相容**:已經開著漏洞閘、同一個 repo 又有 Gradle 專案的,更新後雲端會因為沒有鎖定檔變紅;這道閘 2026-12-31 才進主線。舊專案沒開就不受影響。
++- **金流、個資、不可逆**:已排除:不碰使用者資料。
++- **使用者介面**:已排除:只有終端文字。
++
++REVISIT:2027-06-30 看 Android 專案的漏洞帳:擋了幾筆、放行幾筆、有幾次沒查到;照 RETIRE-IF 決定留不留。
++
++## 回退
++
++- 還原程式提交之後,已經初始化過的專案要同時從 `.lumos/config.json` 拿掉 `lint_new.include_test_paths` 與 `lint_new.test_path_rules`(舊版只認得前一格,測試檔每條規則都會算,量到過 995 筆),並知道純 Kotlin 專案的漏洞閘會變回「沒有東西可查、通過」。雲端檔裡裝工具、核對鎖定與 Lint 那幾步是專案自己的,留著不會壞。
++- 鎖定設定與鎖定檔留著照常能用。
++- 只想關掉:把 `vuln_scan.gate` 改成 off(要上了主線才算數)。雲端那一步閘沒開時自己講沒開、不會紅。
++
++## 審計修正紀錄
++
++- r1(2026-12-31,4 席):29 條/blocking 13/正式路徑的名字認錯會整類放過、鎖定檔過期雲端照綠、舊專案補設定會放鬆或假通過、無障礙規則的資料夾認錯;29 條全部折入。
++- 報告在 `governance/review-reports/android-vuln-gate/`(`r1-` 開頭四份加 `r1-intake.md`)。同一次加進 Oreo 新准的兩件(做法 6、7)。新增的核對工作:不加它的最小解是雲端改跑完整建置,慢得多,而且一般 JVM 專案的測試照樣不會解析正式路徑。
+diff --git a/docs/lumos-toolchain-knowledge/Projects/CSharp新專案起點就擋得住_計劃.md b/docs/lumos-toolchain-knowledge/Projects/CSharp新專案起點就擋得住_計劃.md
+index f10a50f475890f01cc376945541f28d554c3e580..a239200b69b2a1ba393959a1de017c3e1d0dd3f8 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/CSharp新專案起點就擋得住_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/CSharp新專案起點就擋得住_計劃.md
+@@ -284,11 +284,11 @@ REVISIT:2027-03-31 新公告只有在有人推送時才會被看到;看有沒有
+ 
+ - r1(2026-12-30,四席):34 條(逐席計,沒合併重複)/擋路 20 條。兩處換形狀:漏洞閘從「一份臨時方案檔加樣本套件」改成「各自還原加上一層的稽核來源設定」;集中管理版本從「範本自動改寫」縮成「不寫並講明」。席報告在 `governance/review-reports/csharp-starter-guards/`。
+ - r2(2026-12-30,四席):18 條/擋路 6 條,全折。兩處再換形狀:漏洞改用官方列漏洞的指令、固定指定官方來源,不再蓋專案設定;守門測試與必中的壞程式從新增告警閘搬出來,自成一道閘。不加這道閘的最小解(在原本那條命令裡加內層時限、加一格狀態、替沒有位置的錯誤開特例)為什麼不夠:要在既有的閘裡加三個特例,而只改測試檔、方案檔或放行檔的推送還是看不到。 折完另派一位核對,又補 5 處:離開碼、第二個網站專案怎麼算有人看、時限分配、舊禁用清單、涵蓋的放行由誰讀。
+ - 代碼審 r1(2026-12-31,七席)改到條款的:子模組算沒查到、多框架逐份看、放行鑰匙帶專案、自己的分析器設定少東西就不寫起始檔、既有專案打開閘時雲端那兩步也接。席報告與逐條處置在 `governance/review-reports/code-csharp-starter-guards/`。
+ - 代碼審 r2(2026-12-31,三席)改到條款的:雲端那兩步一律寫、由指令自己判開沒開(原本「閘開了才寫」會讓補齊設定再跑一次的專案接不上雲端);放行鑰匙從網站名改成測試專案的資料夾;帶型別參數、問不到資料表的資料庫類別要紅。
+ - 2026-12-31 合進主線的資料庫升級守衛([[Systems/ef-guard]]):新的 C# 專案一次預設開三道,各管各的、互不取代——它查升級檔,這份的兩道查套件漏洞與起點。要逐筆看的放行改登記進主線那張共用表,不再各寫一套;條款沒有改。
+ - 代碼審 r4(2026-12-31,三席補看接主線的地方):條款沒有改。補上一直漏掉的一步:掛鉤多叫兩道檢查時,掛鉤介面版本要跟著加一(現在是 5),不然新掛鉤配舊版 lumos 會安靜略過那兩道。守它的測試本來就會紅,是派審前挑測試時沒挑到;之後改掛鉤一律跑推送前那套自動挑的測試。
+ - 代碼審 r5(2026-12-31,兩席;Oreo 代裁加開、待主人複核):條款沒有改,3 條都是小問題、附理由放行,記在 [[Issues/整批標看過的問句沒講混了哪幾類]]。實跑過版本不合:新掛鉤配舊主程式,推送被擋、遠端沒收到;舊掛鉤配新主程式會放行、兩道不跑,這是 [[Projects/拆掉推送掛鉤配舊版lumos的相容_計劃]] 的取捨,靠雲端那次接住。
+ - 代碼審 r6(2026-12-31,兩席;Oreo 代裁加開、待主人複核):推上去後線上全套紅六支,補看那次的修補。條款沒有改,3 條小問題:一條改筆記,兩條放行記在 [[Issues/合併指令的不重跑名單有一處只認名字]]。紅的原因:雲端機器預裝 .NET 而測試以為沒裝、合併指令讀不懂新加的流程檔步驟、一份寫死處數的清單。
+ - 實測 2026-12-31 每次推送多等多久(起始專案、真 .NET 10、機器同時有別的測試):套件沒變時漏洞 8.6 秒加起點檢查 14.1 秒,套件有變 7.7 秒加 14.4 秒。程式沒變也會重跑,不會因為只改文件就略過。改到 C# 程式的推送另外多約 26 秒:新增告警那道會把改前、改後的專案各建置一次(只看到一次的數字 26.3 秒,機器負載約 40;只改文件沒有這一段)。斷網時,漏洞資料剛抓過就照快取判,兩道照常過(約 22 秒)。沒有快取又立刻連不上:漏洞約 40 秒後講「沒查到」並放行,起點檢查 27 秒照常過。沒有快取而連線一直沒回應:兩道各等到自己的上限(122 秒與 302 秒,合計約 7 分鐘)才講「沒查到」並放行。雲端查不到漏洞資料是紅。
+-REVISIT:2027-01-31 看有沒有人真的在推送時等到上限那 7 分鐘;有就讓第二道在第一道已經連不上時不再重等
++REVISIT:2027-01-31 看有沒有人真的在推送時等到上限那 7 分鐘;有就讓第二道在第一道已經連不上時不再重等 [closed:2026-12-31 不等人回報,先改成試幾秒連不上就縮短等待,見 Projects/Android新專案的套件漏洞擋得住_計劃]
+diff --git a/docs/lumos-toolchain-knowledge/Projects/假告警多的規則改提示與純文件少跑_計劃.md b/docs/lumos-toolchain-knowledge/Projects/假告警多的規則改提示與純文件少跑_計劃.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..980c278bb6e3325cb96870ffc7c1622da1945d44
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Projects/假告警多的規則改提示與純文件少跑_計劃.md
+@@ -0,0 +1,254 @@
++---
++type: project
++status: doing
++created: 2026-12-31
++updated: 2026-12-31
++tags:
++  - type/project
++  - status/doing
++  - scope/platform
++lands_in:
++  - Systems/kotlin規則包
++  - Systems/pitfalls-code-loop
++  - Systems/CSharp起點檢查閘
++  - Systems/專案檢查總表
++  - Systems/bound-tests-gate
++related:
++  - "[[Projects/Android新專案的套件漏洞擋得住_計劃]]"
++  - "[[Projects/CSharp新專案起點就擋得住_計劃]]"
++  - "[[Projects/套件弱點推送前只提醒_計劃]]"
++---
++# 假告警多的規則改提示與純文件少跑_計劃
++
++## 白話
++
++兩件都是主人裁的。第一件:八條 Kotlin 規則大半是假告警,從「會擋」改成「只提示」,並開始記它們提示了幾筆、其中幾筆是真的。第二件:只改文件的推送,本機不再跑 C# 的守門測試與必中的壞程式,雲端照跑。兩件都是放寬,所以各配一支考題守著:別的規則一條都沒跟著變鬆;判不出是不是純文件時照跑。
++
++> 用詞:「規則包」是我們自己寫的一組 Kotlin 寫法規則,用 ast-grep(看程式結構的比對工具)跑;「新增告警閘」是推送前只看這次新增告警、有就擋的那一道,回合結束時也跑一次;「起點檢查」是 C# 那道閘,做兩件事:跑守門測試(每個端點有沒有標誰能叫這類)、放幾行必中的壞程式確認分析器還活著;「合併保護」是 GitHub 上「檢查沒過就不能合進主線」的設定;「主人」是這個 repo 的擁有者,「Oreo」是替主人派工與代裁的協調代理。
++
++## 需求原話
++
++- [Q1] 主人(在 Oreo 列的兩題上選的) 2026-12-31
++  > 八條都改成只提示
++- [Q2] 主人(同一次) 2026-12-31
++  > 跳過，雲端照跑
++- [Q3] Oreo 訂的做法 2026-12-31
++  > 提示要印檔與行，並記下提示幾筆、處置幾筆、真的幾筆，將來才有數字決定恢復擋或拿掉。
++- [Q4] Oreo 訂的做法 2026-12-31
++  > 恢復擋的條件寫明：用沒看過的樣本抽，至少 10 筆、九成以上是真的。
++- [Q5] Oreo 訂的做法 2026-12-31
++  > 別的規則一條都不可以跟著變鬆，加一支考題守著：只有這八條變提示，其他照擋。
++- [Q6] Oreo 訂的條件 2026-12-31
++  > 只有判得出是純文件才跳；判不出、上一次沒有完整通過的紀錄、分析工具或開發工具版本跟上次不同，都照跑。
++- [Q7] Oreo 訂的條件 2026-12-31
++  > 本機跳過時印出沒跑哪兩道、雲端會跑；記一筆帳，種類是「沒跑」，不可以記成「通過」，下一次也不可以拿它當「上次完整通過」。
++- [Q8] Oreo 訂的條件 2026-12-31
++  > 專案沒開合併保護時，多講一句「雲端紅了也擋不住合併」。查不到有沒有開就說查不到。
++- [Q9] Oreo 訂的條件 2026-12-31
++  > 漏洞查詢照跑，雲端不變。
++
++(主人選的兩題原文:「這八條多半是假告警的 Kotlin 規則，要不要改成只提示？」「只改文件的推送，本機要不要跳過那兩道只跟程式有關的檢查？」)
++
++## 用自己的話重述
++
++- 目標:會擋的檢查只剩擋得準的;只改文件的推送少等一半以上。
++- 要解決的問題:假告警多的規則一直擋,人會養成看都不看就放行的習慣;改一行說明也要等程式檢查,而它跑出來的結果跟上次一定一樣。
++
++## 為什麼
++
++每條規則到公開專案抽命中,由沒參與的人逐筆讀程式判真假(只讀程式,沒有實跑):
++
++| 規則 | 管什麼 | 抽幾筆 | 真的 | 另外試過的 |
++|---|---|---|---|---|
++| `kt-lazy-items-no-key-ext` | 清單沒給固定的識別值 | 20 | 0 | 收窄後仍不及格 |
++| `kt-lifecycle-collect-without-repeat` | 畫面在背景還一直收資料 | 20 | 2 | 收窄後仍不及格 |
++| `kt-register-without-unregister` | 註冊了沒解除 | 9 | 0 | 收窄後的新樣本 7 筆全在同一個專案:只算判不出準不準,不算量過不準 |
++| `kt-suspend-catch-swallows-cancellation` | 取消訊號被吞掉 | 20 | 4 | 收窄版 20 筆 8 真;真的占比最高的是一個寬版寫法,20 筆 13 真,仍不到九成 |
++| `kt-test-real-time-wait` | 測試用真的時鐘等 | 17 | 0 | 沒試,形狀本身分不出來 |
++| `kt-test-multiple-schedulers` | 測試裡兩個排程器 | 10 | 0 | 同上 |
++| `kt-viewmodel-test-no-main-rule` | ViewModel 測試沒換主執行緒 | 9 | 1 | 同上 |
++| `kt-testscope-unused-runtest` | 測試範圍建了沒用 | 3 | 0 | 樣本太少,也只算判不出 |
++
++現成工具 detekt 2.0 對同一批 38 筆報了 21 筆、其中 9 筆真,沒有比較準。
++
++純文件那件:量到一次只改文件的推送約 23 秒,其中漏洞查詢約 9 秒、起點檢查約 14 秒。後者看的是程式編出來的東西,程式與工具都沒變時結果不會變。
++
++★第九條不在裡面★:最普通的寫法 `LazyColumn { items(list) }` 是由另一條 `kt-lazy-items-no-key` 報的;這張表量的 `-ext` 那條只管 `LazyRow`、帶參數的 `LazyColumn` 這些別的寫法。主人裁的是八條,「別的規則一條都不可以跟著變鬆」,所以第九條照擋。兩條講的是同一件事、一條擋一條不擋,已另外告訴 Oreo,要不要一起改由主人裁。
++
++PRIOR-ART: 第一件照 Google 的 Tricorder「沒用的告警壓在一成以下」,規則包本來就有這條;降級後留著看而不是刪掉,也是它的做法(告警旁邊讓人按「沒用」、累積數字再決定)。判真假沿用既有的放行指令,不另做一套。第二件照建置工具的快取觀念:輸入一樣就不重跑;不採 Gradle 或 Bazel 那種逐檔算輸入指紋,因為守門測試的輸入就是整份程式,用「跟上次通過那一版只差文件」判就夠。「哪些算純文件」沿用推送時挑測試範圍的那一份定義。
++
++RETIRE-IF: 提示那八條到 2027-06-30 沒有人判過任何一筆,就整條拿掉(沒人看的提示只是雜訊);純文件跳過若有一次雲端在純文件推送上抓到本機跳掉的紅,就改回照跑。
++
++## 範圍
++
++1. 八條規則在推送前與回合結束都改成只提示:印檔與行、不擋、不用放行。落在 [[Systems/kotlin規則包]]、[[Systems/pitfalls-code-loop]]。
++2. 其他規則照擋;同名但不是我們這個比對工具報的也照擋。
++3. 提示、判過、真的各幾筆查得到,每條規則分開;判過的一定算在提示過的裡面。
++4. 審查席拿到的客觀證據裡照樣看得到這八條。
++5. 只改文件的推送,本機跳過起點檢查;五個條件缺一個就照跑。落在 [[Systems/CSharp起點檢查閘]]。
++6. 跳過要記成「沒跑」:推送彙總、專案總表、下一次的判斷都不能把它當成通過。落在 [[Systems/專案檢查總表]]。
++7. 跳過時講合併保護的狀態。
++8. 手冊、指令說明與規則包筆記寫明這兩件、原本怎麼裁、怎麼退回。[noclause:只改文件,由代碼審看]
++
++## 做法
++
++### 1. 八條改提示
++
++- **分流**:主程式放一份八個編號的清單。新增的告警裡,來源是 ast-grep、編號在清單裡的,移到「規則提示」那一格(`--json` 的欄位叫 `rule_hints`,比照既有的 `guard_hints`),不進會擋的那一格。推送前與回合結束呼叫同一支分流函式。
++- **規則檔留在原來會擋的那個資料夾**。規則包本來就有「提示」資料夾,但專案的設定只指向會擋的那一份,搬過去等於整個看不到,不是提示。型錄與規則包自檢裡「這個資料夾就是會擋」的說法一起改準。
++- **印法**:接在既有的提醒印出函式上,推送、手動查、擋下、放行都印。一行「提醒:」講有幾筆,後面每筆寫檔、行、規則、怎麼改、判過之後要跑的指令。上限沿用既有的 20 筆,其餘寫另外幾筆與看全部的指令。只有提示時不寫「沒有新增的告警」,寫「沒有會擋的新增告警,另有幾筆提示」。
++- **回合結束**:那支掛鉤原本只在要擋時才輸出,要另外加一段:不擋,把提示用 `systemMessage`(只顯示給人看的欄位)印出來,同一回合同一批只印一次。★不用「交給 AI 看」的那個欄位★:官方文件寫明用了它,這一回合會繼續跑下去,等於變相擋。AI 在推送時與證據包裡看得到。
++- **判真假**:照既有的放行指令 `lumos lint-waive <指紋> --rule <編號> --note "真的:…"`(或「假的:…」),冒號全形半形都收,前面的空白不算;至少 10 個字的既有規定照舊,前綴也算字數。
++  - 帶了八條之一的編號、理由沒用這兩個詞開頭,不收。
++  - 沒帶編號或帶錯編號時,指令認不出那是八條之一(指紋是雜湊,推不回規則),照舊收;但**那一筆不算判過、提示照樣出現**。算判過要三件都對:指紋、編號、理由的開頭。所以繞不過去,改動前就有的舊放行也不會混進統計。
++  - 判過的不再提示。寫「真的」又沒修的也不再提示:它本來就不擋,重複講沒有用處。
++- **帳**:有提示的那次推送記帳,閘名 `lint-new`、種類 `rule-hint`,進不提交的本機帳,也列進專案總表「不算沒查成」的種類。每筆帶檔、行、規則與指紋;一行帳有長度上限,超過就分成幾筆記。回合結束不記帳。
++- **統計**:`lumos gov --stats` 多一段,每條規則一行,不受起算日影響:
++  - 提示過 = 帳上提示過的指紋,加上放行檔裡判過的指紋(判過就一定被提示過;別台機器提示、這台看不到帳的靠這個補回來)。同一個指紋只算一次。
++  - 判過 = 放行檔裡「編號是八條之一、理由用那兩個詞開頭」的;真的 = 其中「真的」開頭的。
++  - 這一段印三個限制:沒判就改掉的不會算成真的;同一支檔裡兩行一模一樣的寫法指紋相同,只算一筆、判一次兩處都不再提示;提示帳是這台機器的。
++- **判真假的代價**:它會改放行檔,那支檔要提交。高風險分支在代碼審通過之後才提交,留痕會失效;那次推送也不算純文件。所以建議跟下一個程式改動一起提交,指令說明寫明。
++- 審查席的證據包把提示那一格一起收,來源照舊。
++- **恢復擋**:用沒看過的樣本抽至少 10 筆、九成以上是真的,就把編號從清單拿掉。消費專案自己判過的不能當樣本,那是看過的。
++- 雲端的範本不跑規則包,原本就沒有擋這八條;專案自己在雲端跑這道閘的,用的是同一支函式,一樣變提示。
++- **新舊版本並存**:回合結束用的是這台機器安裝的 lumos,推送用的是專案自己帶的那份。兩份不同版時,舊的那邊會照擋,不會兩邊都漏;兩份都更新就一致。
++
++### 2. 純文件少跑
++
++本機推送、起點檢查開著、而且下面六件都成立時,不跑守門測試與必中的壞程式:
++
++1. 這次推送的範圍算得出來,而且改到的全是純文件。先過推送時挑測試範圍的那一支,再過一道更窄的:只收 `.md` 與圖片,外加 lumos 自己的帳與審查卷證。`docs/openapi.json`、`docs/BannedSymbols.txt` 這類照跑:C# 專案可能拿它們當建置的輸入,那一支的白名單是照工具鏈自己的 repo 訂的。
++2. 帳上最近一次起點檢查(不算「沒跑」)是完整通過:種類是通過、沒有紅、沒有沒查到的、真的看過東西。★兩本帳都讀、照時間合併★:通過記在本機帳,擋下與沒查成記在提交進版控的那本,只讀本機帳會看不到後來的擋下。
++3. 那一次驗的那一版到現在要推的這一版,也只差純文件(同一個窄的定義)。只看第 1 件不夠:上次通過之後,程式可能是用別的路徑推上去的。
++4. 那一次記下的 .NET SDK 版本與 lumos 主程式指紋跟現在一樣。分析器的版本寫在專案檔裡,變了就不是純文件;跟著 SDK 走的那些由 SDK 版本涵蓋。舊紀錄沒記這兩個,算不同。
++5. 被推那一版的雲端檢查檔真的會跑這一步。逐項看,有一項判不出就照跑:
++   - 有一步沒被註解掉的 `run:` 叫起點檢查、帶 `--ci`;
++   - 觸發寫的是推送,而且底下沒有任何過濾(`paths`、`paths-ignore`、`branches`、`tags` 這類);
++   - 那個工作沒有 `if:`;那一步沒有 `if:`,或只寫 `always()`;兩層都沒有 `continue-on-error`;
++   - 最後一筆提交的訊息沒有 GitHub 認得的略過字樣(`[skip ci]` 這幾種)。
++6. 推送的對象是 GitHub(看遠端網址)。推到別處時,雲端檔在也不會跑。
++
++任何一件判的時候出錯都照跑,不印為什麼照跑。手動跑(沒有帶推送的遠端名)與雲端(`--ci`)一律照跑。設成只提醒的也一樣跳。
++
++**新分支第一次推送刻意照跑**:掛鉤拿不到這個分支上一版推到哪,第 1 件判不出來。所以「開分支、改一行說明、第一次推」不會變快,之後再推才會。
++
++- **離開碼用新的 4**,治理帳記 `not-run`:跟通過一樣進本機帳,也列進專案總表「不算沒查成」的種類。
++- **推送彙總不加新狀態**:掛鉤看到 4,照既有的「這次沒檢查」記,理由寫「只改文件,這次沒跑,雲端會跑」,這句列進既有的「本來就不用查」那幾句。這樣彙總把它跟「沒有擋下」分開列,專案總表不把它當有跑、也不當失敗,看更早那次。一次推幾個分支、有跑有沒跑時,彙總本來就取「沒檢查」,不會講成都查過了。
++- 舊掛鉤不認得 4,會記成「這次沒檢查(離開碼 4)」。主程式把起點檢查這一道的這句也當「本來就不用查」,所以兩種掛鉤的結果一樣。彙總檔的格式沒變,掛鉤介面版本不用加。
++- 畫面:哪兩樣沒跑、上次完整通過是哪一版、雲端會跑、想在本機跑要敲什麼,再接合併保護那一句。
++- **合併保護**:走既有問 GitHub 的那一支,問推送的那個 repo 的預設主線(名字也問 GitHub,不猜是 main),分支保護與規則集都問,合計最多等 3 秒。只在跳過時才問。四種講法:
++  - 兩邊都問到、都沒有必過的檢查:「雲端紅了也擋不住合併」;
++  - 有必過的檢查,但名單裡沒有跑起點檢查的那個工作:講名單裡沒有它,它紅了不一定擋得住合併(可能另有一個彙總的工作,看不出來);
++  - 名單裡有它:兩句都不講;
++  - 有任何一邊問不到、而另一邊也沒有答案(沒裝工具、沒登入、斷線、逾時):講查不到有沒有開。
++- 漏洞查詢照跑:舊套件會有新公告,跟改了什麼無關。
++
++## 不做
++
++- 不改其他規則的等級,也不改雲端範本跑哪些檢查。
++- 不做「提示幾次之後自動恢復擋」:恢復要人拿新樣本裁。
++- 不給專案一個開關把這八條改回會擋。沒有人要,加了就多一種組合要守。
++- 不讓 Kotlin 那邊跳任何檢查:它本機沒有對應的兩道。
++
++## 舊裁定與怎麼退回
++
++| 哪一件 | 原本 | 現在 | 為什麼改 | 怎麼退回 |
++|---|---|---|---|---|
++| 八條規則 | 規則包會擋那一級一律擋(2026-11-05 起,見 [[Systems/kotlin規則包]]) | 只提示(主人 2026-12-31) | 上面那張表 | 從清單拿掉編號 |
++| 純文件推送 | 每次都跑兩樣(2026-12-31,見 [[Projects/CSharp新專案起點就擋得住_計劃]]) | 本機跳過、雲端照跑(主人 2026-12-31) | 同一份程式再跑一次結果不變,省約 14 秒 | 還原提交。帳上留著的「沒跑」,舊版總表不認得,會顯示沒查成,到下一次真的推送為止 |
++| 套件漏洞 | 所有專案只提醒。主人 2026-12-08 原話:「gitleaks要錢嗎？  免費就可以裝，新公司我還不確定情況，3先只提醒」 | 從零開的新專案會擋;既有專案照舊只提醒,更新工具不會自動變成擋。**Oreo 代裁,待主人複核** | 當時的顧慮是還不知道新公司的情況;新專案起點是乾淨的,有洞就是新加進來的 | 把新專案的 `vuln_scan.gate` 改成 warn;初始化那一格改回不寫 |
++
++第三列的「更新不會自動變成擋」由 [[Projects/Android新專案的套件漏洞擋得住_計劃]] 的初始化考題守著。
++
++## 驗收條款
++
++- [S1] 當這次新增的告警屬於那八條,推送前與回合結束系統應不擋、不要求放行,並印出檔、行、規則與判真假的指令;回合結束那支掛鉤應用只給人看的欄位印,而且同一批只印一次。[test:t_lint_new_hint_rules_not_blocking] [scope:1]
++- [S2] 當同一次還有別條規則的新告警,系統應照擋,而且擋下的筆數不含那八條;別的工具報出同樣編號時應照擋;變提示的編號應恰好是那八個,其他會擋的規則逐條都照擋。[test:t_lint_new_only_eight_hint] [scope:2]
++- [S3] 當有提示時,系統應記一筆帶檔、行、規則與指紋的帳,應拒收帶了這八條編號、卻沒用「真的:」或「假的:」開頭的理由,判過的應不再提示,指紋、編號、開頭有一件不對的應照樣提示,而且應在統計裡每條規則印出提示、判過、真的幾筆,同一個指紋只算一次、判過不會大於提示。[test:t_lint_new_hint_counts] [scope:3]
++- [S4] 當產生給審查席的證據時,系統應把那八條的命中一起列入。[test:t_lint_new_hint_in_evidence] [scope:4]
++- [S5] 當本機推送只改了文件,而且上次完整通過的那一版只差文件、工具版本相同、雲端會跑那一步,系統應不跑守門測試與必中的壞程式、離開碼是 4,並印出沒跑哪兩樣、雲端會跑。[test:t_dc_docs_only_skips] [scope:5]
++- [S6] 如果改到任何一支不是文件的檔、範圍算不出來、沒有完整通過的紀錄、最近一次沒過、那一次之後程式變過、SDK 或 lumos 版本不同、雲端那一步不會跑或判不出、推送的對象不是 GitHub、帶 `--ci` 或是手動跑,系統應照跑。[test:t_dc_docs_only_still_runs] [scope:5]
++- [S7] 當跳過時,帳的種類應是 `not-run`,推送彙總應列在「這次沒檢查」,專案總表應不把它算成通過也不算成失敗,新舊兩種掛鉤都一樣;接著再推一次純文件時,應仍以更早那次真的通過判斷。[test:t_dc_not_run_is_not_pass] [scope:6]
++- [S8] 當跳過而主線沒有必過的檢查時,系統應講「雲端紅了也擋不住合併」;有、但名單裡沒有跑起點檢查的工作時應講出來;問不到時應講查不到;名單裡有它時應都不講。[test:t_dc_skip_says_merge_protection] [scope:7]
++
++## 預期值表
++
++| 條款 | 輸入 | 預期 | 來源 |
++|---|---|---|---|
++| S1 | 在 `LazyRow` 裡新增一處 `items(list) { }` 沒給識別值,其他乾淨 | 推送不擋,印那支檔與行號,結尾不說「沒有新增的告警」 | Q1「八條都改成只提示」 |
++| S1 | 同一處,跑回合結束那支掛鉤 | 不擋,輸出裡有 `systemMessage`,寫著那支檔與行號 | Q3「提示要印檔與行」 |
++| S1 | 同一回合再停一次、內容沒變 | 不再印 | AI 定:沒選「每次都印」,同一批重複講是雜訊 |
++| S2 | 一處八條裡的、一處別條的 | 擋,寫 1 條新增告警,另外提示 1 筆 | Q5「只有這八條變提示，其他照擋」 |
++| S2 | `LazyColumn { items(list) }` 沒給識別值(第九條報的) | 照擋 | Q5「別的規則一條都不可以跟著變鬆」 |
++| S2 | detekt 報出同名編號 | 擋 | AI 定:沒選「只看編號」,別的工具同名的不在主人裁的範圍 |
++| S3 | 同一筆推了兩次都沒改 | 提示算 1 筆 | AI 定:沒選「每次推送都加一」,同一筆會被數好幾次 |
++| S3 | 理由寫「先放著之後再看」 | 不收,講要用哪兩個詞開頭 | AI 定:沒選「照收」,那樣數不出真的幾筆 |
++| S3 | 不帶編號、理由寫「先放著之後再看一下」 | 收,但那一筆照樣提示、判過不加一 | AI 定:沒選「拒收」,指紋推不回規則,別條規則的放行會一起被擋 |
++| S3 | 判過 1 筆,換一台沒有帳的機器看統計 | 提示 1、判過 1 | AI 定:沒選「只數帳」,會變成提示 0、判過 1 |
++| S3 | 理由寫「真的：」(全形冒號)加內容 | 收 | AI 定:沒選「只收半形」,中文輸入法打出來就是全形 |
++| S3 | 一次提示 60 筆 | 帳上 60 個指紋都在 | Q3「記下提示幾筆」 |
++| S3 | 提示 3 筆,判「真的:」1 筆、「假的:」1 筆 | 提示 3、判過 2、真的 1 | Q3「記下提示幾筆、處置幾筆、真的幾筆」 |
++| S4 | 新增一處八條裡的、產生證據包 | 證據條目裡有它的規則、檔、行 | AI 定:沒選「只列會擋的」,審查席會不知道這裡有可疑寫法 |
++| S5 | 上次通過之後只改 README | 離開碼 4,不叫 dotnet 還原 | Q2「跳過，雲端照跑」 |
++| S6 | 改 README 又改一支 `.cs` | 照跑 | Q6「只有判得出是純文件才跳」 |
++| S6 | 只改 README,但帳上沒有通過過 | 照跑 | Q6「上一次沒有完整通過的紀錄」 |
++| S6 | 只改 README,上次通過之後升了 SDK | 照跑 | Q6「開發工具版本跟上次不同」 |
++| S6 | 只改 README,最近一次是擋下、更早有一次通過 | 照跑 | AI 定:沒選「往前找任何一次通過」,最近那次的紅可能還在 |
++| S6 | 只改 README,雲端檔沒有起點檢查那一步 | 照跑 | AI 定:沒選「照跳」,會變成兩邊都沒跑 |
++| S6 | 只改 README,雲端檔有那一步、但觸發寫了 `paths-ignore` | 照跑 | AI 定:沒選「只看有沒有那一步」,觸發被過濾掉時雲端整支不跑 |
++| S6 | 只改 README,最後一筆提交訊息有 `[skip ci]` | 照跑 | AI 定:沒選「不看提交訊息」,有略過字樣時雲端整支不跑 |
++| S6 | 只改 `docs/openapi.json` | 照跑 | Q6「只有判得出是純文件才跳」 |
++| S6 | 只改 README,本機帳上是通過、版控帳上有一筆更晚的擋下 | 照跑 | Q6「上一次沒有完整通過的紀錄」 |
++| S6 | 新分支第一次推、只改 README | 照跑 | Q6「判不出、上一次沒有完整通過的紀錄」 |
++| S6 | 只改 `.lumos/config.json` | 照跑 | AI 定:沒選「設定檔也算文件」,它決定擋不擋 |
++| S7 | 連續兩次純文件推送 | 兩次都跳,都指向同一個更早的通過 | Q7「下一次也不可以拿它當「上次完整通過」」 |
++| S7 | 新掛鉤推一次純文件,再看專案總表 | 顯示更早那次真的跑完的結果,不是「沒查成」 | AI 定:沒選「顯示沒查成」,每次改文件都會變成有問題 |
++| S7 | 掛鉤是舊版 | 記成略過,不是通過;總表同上一列 | AI 定:沒選「離開碼 0」,舊掛鉤會記成通過 |
++| S8 | 主線沒有必過的檢查 | 多一句「雲端紅了也擋不住合併」 | Q8「多講一句「雲端紅了也擋不住合併」」 |
++| S8 | 必過的檢查只有別的工作 | 講名單裡沒有它,紅了不一定擋得住 | AI 定:沒選「兩句都不講」,人會以為擋得住 |
++| S8 | 沒裝或沒登入 GitHub 指令 | 講查不到有沒有開 | Q8「查不到有沒有開就說查不到」 |
++
++## 依據來源
++
++| 機制 | 依據 | 出處 |
++|---|---|---|
++| 會擋的規則假告警要在一成以下;恢復擋要至少 10 筆、九成真 | 業界對靜態檢查的門檻;筆數是 Oreo 訂的 | [[Systems/kotlin規則包]];Oreo 2026-12-31:「至少 10 筆、九成以上是真的」 |
++| 這八條現在達不到 | 逐筆盲判 | 實測 2026-12-31:見〈為什麼〉那張表 |
++| 規則留在原資料夾、用主程式的清單分流 | 專案的設定只載入會擋的那一份,搬走就看不到 | `configs/ast-grep/kotlin-android/sgconfig.yml` |
++| 清單只對 ast-grep 的命中有效 | 主人裁的是我們自己的規則 | 使用者 2026-12-31:「八條都改成只提示」 |
++| 回合結束用只給人看的欄位 | 給 AI 看的那個欄位會讓這一回合繼續跑,等於變相擋 | https://code.claude.com/docs/en/hooks |
++| 判過要指紋、編號、開頭都對 | 指紋是雜湊,推不回規則;在讀的那一邊判,繞過指令也沒用 | `scripts/lumos` |
++| 提示過 = 帳上的加判過的 | 帳在本機、放行檔進版控,兩個母體分開數會出現判過大於提示 | [[Projects/治理帳例行紀錄分流_計劃]] |
++| 判真假沿用放行指令、理由用固定開頭 | 選擇點放行已經用同一種寫法分類 | [[Systems/pitfalls-code-loop]] |
++| 同一個指紋只算一次 | 同一筆沒改之前每次推送都會再出現 | [[Projects/新增告警閘_計劃]] |
++| 純文件的定義:既有白名單再縮到 `.md`、圖片與 lumos 自己的帳 | 既有那份是照工具鏈 repo 訂的;C# 專案可以把 docs 底下的 json、txt 當建置輸入 | [[Systems/bound-tests-gate]];https://learn.microsoft.com/en-us/visualstudio/msbuild/common-msbuild-project-items |
++| 雲端會不會跑看觸發、過濾、條件與提交訊息 | GitHub 遇到路徑過濾、分支過濾或略過字樣就整支不跑 | https://docs.github.com/en/actions/how-tos/manage-workflow-runs/skip-workflow-runs;https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks |
++| 彙總沿用「這次沒檢查」、不加新狀態 | 既有的表達方式夠用;加狀態要同時改掛鉤、排序、總表三處 | [[Systems/bound-tests-gate]] |
++| 拿本機帳決定跳不跳(判定平常只讀版控帳) | 讀不到就照跑,方向安全;版控帳上有更晚的紅也看得到 | [[Projects/治理帳例行紀錄分流_計劃]] |
++| 六個條件 | 前四件是 Oreo 訂的;雲端會不會跑、是不是推到 GitHub 是 AI 補的 | Oreo 2026-12-31:「判不出、上一次沒有完整通過的紀錄、分析工具或開發工具版本跟上次不同，都照跑」;本機沒查到會放行、靠雲端兜底的設計見 [[Projects/CSharp新專案起點就擋得住_計劃]] |
++| 用 lumos 主程式的指紋,不用版本號 | 開發中的主程式版本號常常沒動 | [[Systems/CSharp起點檢查閘]] |
++| 離開碼 4 | 0 到 3 都用掉了;舊掛鉤對不認得的非零都當沒檢查 | `scripts/hooks/pre-push` |
++| 問兩個地方才知道有沒有必過的檢查 | 分支保護與規則集是兩套設定,各有自己的查詢 | https://docs.github.com/en/rest/branches/branches;https://docs.github.com/en/rest/repos/rules;實測 2026-12-31:三個公開專案的必過檢查都從分支查詢看得到,不需要管理權限 |
++| 最多等 3 秒 | 只是多講一句,不值得等;一次約 0.4 秒 | 實測 2026-12-31:單次查詢 0.36 秒 |
++
++## 實務隱患
++
++- **守衛變鬆**:這份就是放寬。界線由 S2(逐條比對其他規則照擋)與 S6(每個不成立的條件各一格)守。
++- **外部呼叫失敗**:只有合併保護那一句會連網,失敗就講查不到,不影響離開碼。送出去的只有這個 repo 自己的名字,給它自己的主機。
++- **資料一致性**:通過的紀錄是本機的,換一台機器或新的工作樹沒有,第一次照跑;擋下的紀錄在版控裡,兩本一起看。
++- **安全**:檔名、規則訊息與理由印出前照既有的消毒。
++- **效能**:多讀兩本帳、多算兩次檔案差異。實測 2026-12-31:最重的一份帳 16 萬筆,讀三次 1.05、0.80、0.79 秒;一般專案少得多,而且前面幾件都成立才會讀,換到的是省約 14 秒,不改。
++- **併發**:兩個推送同時跑,各讀各的帳,最壞是多跑一次。
++- **相容**:掛鉤比主程式舊、或主程式比掛鉤舊,都不會把沒跑記成通過。
++- **金流、個資、不可逆**:已排除:不碰使用者資料。
++- **使用者介面**:已排除:只有終端文字。
++
++REVISIT:2027-06-30 看八條的提示、判過、真的各幾筆,照 RETIRE-IF 決定恢復擋、留著或拿掉;看純文件跳過之後雲端有沒有抓到過紅。
++
++## 回退
++
++見〈舊裁定與怎麼退回〉。八條的放行檔裡「真的:」「假的:」開頭的理由,退回之後就是一般放行,那幾筆不會再擋。
++
++## 審計修正紀錄
++
++- r1(2026-12-31,四席):35 條、blocking 16 條,併成 10 組,全部折入、沒有放行。最大的五件:回合結束的提示沒有人看得到;判真假可以繞過、兩個數字取自不同母體;雲端可能根本不跑;只讀本機帳會漏看後來的紅;彙總新狀態會讓總表顯示沒查成。報告在 `governance/review-reports/hint-and-docs-skip/`,分組與查證在那裡的 `r1-intake.md`。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/CSharp起點檢查閘.md b/docs/lumos-toolchain-knowledge/Systems/CSharp起點檢查閘.md
+index 53926b371c59e9ec7b6a268fc3f7253ac9910cd6..19d45d1005fe6d2470c314e6efbf8fd5ce62b654 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/CSharp起點檢查閘.md
++++ b/docs/lumos-toolchain-knowledge/Systems/CSharp起點檢查閘.md
+@@ -18,31 +18,35 @@ summary: |-
+   WHY:四條守門測試是量過才留的;「沒標誰能呼叫」換過寫法,「看不出回什麼」與「時間沒帶時區」拿掉 [出處:[[Projects/CSharp新專案起點就擋得住_計劃]]〈為什麼〉的表,2026-12-30 量 4 個公開產品 1,031 個端點] [因:假告警超過一成的不擋。沒標誰能呼叫原寫法抽 20 筆有 9 筆假,改成拿沒登入的人去問整站預設政策後剩 2 筆;看不出回什麼 20 筆假 17 筆;時間沒帶時區 19 筆假 10 筆] [代價:用了 IActionResult 這類沒宣告型別的端點,看不到它回什麼] [test:t_guard_tests_catch]
+   WHY:故意放五處一定會被抓的壞程式,少中就算沒檢查 [出處:[[Projects/CSharp新專案起點就擋得住_計劃]] 2026-12-30 Oreo 代裁,待主人複核] [因:設定壞掉時分析器安靜通過,跟真的沒問題長得一樣] [不選:只看設定檔裡有沒有寫那條規則——寫了不等於有生效] [test:t_probe_miss_is_unchecked]
+   WHY:放行鑰匙帶檢查名 [出處:[[Projects/CSharp新專案起點就擋得住_計劃]] 2026-12-30 設計審第 1 輪] [因:同一個端點會同時中幾條,替「公開」寫的理由不能順帶放過它把資料表送出去] [test:t_guard_waiver_named]
+   RULE:起始檔的內容要自己合格,不准替它開豁免,也不准寫成有人簽過或答過 [依據:人] [since:2026-12-30] [confirmed:2026-12-30] [retire:人裁] [until:2027-06-30] [test:t_starter_written_and_marked]
+   PITFALL:測試檔被刪掉,測試指令照樣成功 [出處:2026-12-30 官方文件與實測] [根因:沒有測試可跑時離開碼是 0] [觸發:用測試指令的離開碼當成測試有跑] [不適用:測試抓到真 bug 時別改預期值] [修法:讀結果檔,核對每一支都有結果] [test:t_dotnet_checks_block_and_unknown]
+   PITFALL:專案根掛了分析器,某個子資料夾的專案卻一條都不報 [出處:2026-12-30 設計審第 1 輪] [根因:建置設定只自動吃往上找到的第一份,子資料夾多放一份就蓋掉根目錄的] [觸發:驗證檢查有沒有生效時只驗專案根] [不適用:測試抓到真 bug 時別改預期值] [修法:壞程式放在每個正式專案旁邊,不放根目錄;測試專案不放,它的分析器有沒有生效不驗] [test:t_probe_miss_is_unchecked]
+   PITFALL:一次編好幾個框架的測試專案,只剩最後一個框架的結果 [出處:2026-12-31 代碼審第 1 輪] [根因:指定結果檔名時,後寫的框架蓋掉先寫的] [觸發:讀測試結果檔又指定檔名] [不適用:測試抓到真 bug 時別改預期值] [修法:不指定檔名,把結果夾裡每一份都讀] [test:t_dotnet_checks_every_framework]
+   WHY:守門測試的放行鑰匙帶測試專案的資料夾,不只帶檢查名;涵蓋那條帶網站專案檔的路徑,必中壞程式那條只帶名字、放一次整個版本庫都放 [出處:2026-12-31 代碼審第 1、2 輪] [因:放行檔整個版本庫共用一份,兩個網站有同樣的路徑時會一起放掉] [不選:帶網站專案的名字——不同資料夾可以有同名的專案] [代價:測試專案搬家,放行要重做] [test:t_guard_tests_catch]
+   WHY:帶型別參數、又沒有不帶參數子類別的資料庫類別算紅 [出處:2026-12-31 代碼審第 2 輪] [因:不知道實際裝了什麼型別,問不到它的資料表] [不選:略過——它的資料表會整批沒人看,而且不出聲] [test:t_guard_tests_catch]
+   SEE:[[Projects/CSharp新專案起點就擋得住_計劃]] [[Systems/專案檢查總表]] [[Systems/csharp規則包]] [[Systems/套件漏洞閘]] [[Systems/ef-guard]] [[Systems/pitfalls-lint-adapter]]
++  WHY:只改文件的推送,本機不跑、雲端照跑 [出處:[[Projects/假告警多的規則改提示與純文件少跑_計劃]] 主人 2026-12-31「跳過，雲端照跑」] [因:同一份程式再跑一次結果不變,省約 14 秒;有任何一件判不出就照跑] [不選:用離開碼 0——舊掛鉤會記成通過] [代價:新分支第一次推送與 docs 底下的 json、txt 照跑,不會變快] [test:t_dc_docs_only_still_runs]
++  PITFALL:判斷上次有沒有通過時只讀本機帳,看不到更晚的擋下 [出處:2026-12-31 設計審第 1 輪] [根因:通過記在不提交的那本,擋下記在提交進版控的那本] [觸發:拿治理帳回頭判斷最近一次結果] [不適用:測試抓到真 bug 時別改預期值] [修法:兩本合併照時間排] [test:t_dc_docs_only_still_runs]
+ verified_by:
+   - "[[Verification/2026-12-30_CSharp新專案起點實跑]]"
+ ---
+ # CSharp起點檢查閘
+ 
+ 空的 C# 專案初始化時拿到一份小起點:入口 `configs/new-project/csharp/starter/src/App/Program.cs` 與守門測試 `configs/new-project/csharp/starter/tests/App.Tests/ApiGuardTests.cs`。這道閘在推送前與雲端跑守門測試,並放幾行故意寫錯的程式,確認分析器還在抓。閘本身是 `scripts/lumos` 的 `cmd_dotnet_gate` 帶 `dotnet-checks` 那一半(`_dc_` 開頭的函式),骨架跟 [[Systems/套件漏洞閘]] 共用。條款與離開碼在 [[Projects/CSharp新專案起點就擋得住_計劃]]。
+ 
+ 守門測試是專案的檔,寫進去之後歸專案;工具更新不會回頭改它。閘認的是檔名與四支測試的名字,改名會變成「沒查到」。
+ 
+ 本 repo 的雲端檢查用真的 .NET 跑四支測試;平常的全套裡它們沒設環境變數,只驗不靠 .NET 的那一半。
+ 
++只改文件的推送,本機在六件都成立時不跑:範圍判得出是純文件、帳上最近一次完整通過、那一版到現在也只差文件、工具沒換、雲端真的會跑、推的是 GitHub。離開碼是 4,帳記成沒跑。條件的細節在 [[Projects/假告警多的規則改提示與純文件少跑_計劃]]。
++
+ ## 量過但沒放進來
+ 
+ - 換一個使用者去拿別人的資料、同一個請求送兩次:要先填「怎麼建一筆」,目前只是候選。
+ REVISIT:2027-01-31 C# 這段進主線之後,用至少二十個端點的專案重做換人與重送測試的對照,有用就放進起始檔。
+ 
+ ## 不涵蓋
+ 
+ - 沒宣告回傳型別的端點回了什麼。
+ - 寫在專案檔裡的消音、只對某幾支檔生效的規則。
+ - 資料庫連線底層與輕量查詢套件的字串拼接。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md b/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md
+index 42f13a8340fab833b914ee6a8b3a63bfb0574c66..80ee6acd8a6e2d0a6c13e758e4dac0dc99c23c4a 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md
++++ b/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: done
+ created: 2026-08-22
+-updated: 2026-12-30
++updated: 2026-12-31
+ about_code_stamp: batch-2026-08-23/2026-08-23/5461ed371d06
+ self_audit: sonnet/2026-08-30
+ responsibility: 負責推送前與 CI 跑哪些測試:合約測試閘(綁了 [test:] 的測試當場跑)、推送前掛鉤的閘順序與一次列出全部擋下原因、CI 的範圍判定與測試要的外部工具安裝;不負責各道閘自己的判定(歸各閘的家)
+ aliases:
+   - 受波及合約測試真跑閘
+   - bound tests
+   - 合約測試閘
+ tags:
+   - type/system
+   - status/done
+@@ -109,20 +109,21 @@ summary: |-
+   WHY:每篇筆記提到哪些檔,同一次執行只掃一次 [出處:2026-12-25 搬移那次推送前的波及計算] [因:原本改幾支檔就把全部筆記掃幾遍,改 143 支超過 15 分鐘還沒算完;連同計分時的查詢詞改用集合查,改 8 支從 49 秒降到 14 秒,輸出一字不差] [不選:只對這次搬移放寬時限] [test:t_impact_reverse_lookup_scans_notes_once] [test:t_rank_score_many_query_words]
+   PITFALL:長輸出截斷時留下的行共用名額,綁的那支的跳過行被別種行擠掉、照樣判綠 [出處:2026-12-26 設計審] [根因:中段只留前 20 行,XCTest 每個類別都印一行總結] [觸發:類別超過 20 個、輸出超過 256KB] [不適用:只留一種行的呼叫端] [修法:_kill_cap 收一組樣式、各有名額,第二條只收這條指令綁的那幾支] [test:t_swift_bound_truncated_output]
+   WHY:線上的後盾工作多一步秘密掃描(--ci),合併請求與推主線都跑,推標籤不跑;範圍用同一個工作前面算好的那一段,不另算;工具用跑測試那個共用安裝動作裝 [出處:[[Projects/Lumos自己打開秘密掃描_計劃]] 範圍 8] [因:用跳過掛鉤的方式推、或機器沒裝掛鉤時,原本沒有第二道;內容這時已經公開,擋的是進主線] [不選:另開一個工作(總結檢查的名單要跟著改)] [代價:後盾工作多裝一次工具,約 12 秒] [test:t_ci_secret_scan_wired]
+   PITFALL:測試還在跑時改寫主程式檔,子程序會讀到寫一半的空檔、沒輸出就回 0,看起來像閘漏放行 [出處:2026-12-26 秘密掃描切片測試] [根因:直接覆寫不是原子動作,空的 Python 檔執行起來就是成功] [觸發:背景跑子集時同一個工作樹又改 scripts/lumos] [不適用:單獨重跑照樣紅——那是測試抓到真 bug] [修法:等測試跑完再改,或寫暫存檔再 replace] [repro:邊跑 -k secret_scan 邊覆寫主程式]
+   WHY:開跑前先領名額,回報與記帳的 secs 扣掉排隊秒數 [出處:[[Projects/本機測試共用名額_計劃]]] [因:secs 拿來判要不要縮小範圍,排隊混進去會誤判成測試變慢] [test:t_slots_wait_not_in_recorded_secs]
+   WHY:排隊中專案被改了就不跑、判證不出並叫人重跑 [出處:[[Projects/本機測試共用名額_計劃]]] [因:要跑哪些是排隊前從筆記與設定算的,照舊的跑完說綠會漏掉新綁的] [不選:領到之後重新算一次——呼叫端拿著舊範圍,兩邊會對不上] [test:t_slots_changed_while_waiting]
+   WHY:「排隊中被改了、請重跑」那一句,手動指令、推送前、規格閘都原樣印,不給跳過指令、不記漏網 [出處:代碼審 code-本機測試共用名額 r4] [因:一支都沒跑,重跑就好;套「跑完回成功卻證不出」的說明會叫人去查測試指令] [test:t_slots_changed_reason_shown]
+   WHY:推送前找不到 3.14 而擋下時明說「跳過推送不會留下紀錄」 [出處:[[Projects/跳過說實話_計劃]]] [因:推送被跳過後沒有適合拿來記的掛鉤,參照異動掛鉤分不出有沒有跳過;原本印的「會記」是假話] [test:t_prepush_no_py314_says_not_recorded]
+   WHY:規格閘沒跑完(離開碼不是 0、1)或專案沒有圖譜時,推送前掛鉤改問 code-loop check --choice-only,同一支判定答該不該擋;連問都問不成才看檔名,有 Kotlin、C#、Swift 的檔就擋;掛鉤介面版本 2 加到 3 [出處:[[Projects/選擇點沒查成就不放行_計劃]] 〈沒查成就擋〉] [因:原本這兩條路直接放行,選擇點那一道等於沒跑] [不選:掛鉤自己判宣告與略過(兩份判定會走鐘)] [代價:還沒合主線的工作樹會先被握手擋下,合主線就好] [test:t_prepush_choice_not_run_blocks] [test:t_prepush_hook_api_flags_pinned]
+   WHY:推送時 LUMOS_TEST_TIMEOUT 設成比 180 秒寬(含 0 不限時)會講一句,並在進版控的治理帳記一筆 env-setting/loosened;縮短只講不記 [出處:[[Projects/檢查變鬆要講出來_計劃]]] [因:不限時會讓跑太久的測試從紅變綠,帳上卻看不出來;縮短只會更容易紅,不是變鬆] [不選:正式推送不採用(有專案的測試本來就要超過 180 秒)] [不選:記成 skipped-env(它沒有略過任何檢查)] [test:t_test_timeout_override_visible]
++  WHY:起點檢查的離開碼 4 是刻意沒跑(只改文件),掛鉤記進彙總的「這次沒檢查」,不加新狀態 [出處:[[Projects/假告警多的規則改提示與純文件少跑_計劃]] 2026-12-31 設計審第 1 輪] [因:加狀態要同時改掛鉤、排序、總表三處;記成通過會讓下一次拿它當上次通過] [test:t_dc_not_run_is_not_pass]
+ verified_by:
+   - "[[Verification/2026-09-09_接入靜默失效七項落地]]"
+   - "[[Verification/2026-09-11_多平台缺指令逐平台處理]]"
+   - "[[Verification/2026-10-15_order-web實地跑vitest合約測試]]"
+   - "[[Verification/多模組依模組選測試指令實驗專案實跑]]"
+   - "[[Verification/2026-12-18_iOS補棧在真實App重驗]]"
+   - "[[Verification/2026-12-24_iOS測試照名字對到完整名稱實跑]]"
+   - "[[Verification/合併請求查審查留痕重放與重演_2026-12-26]]"
+   - "[[Verification/檢查變鬆要講出來_甲_2026-12-30]]"
+ about_code:
+diff --git a/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md b/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
+index 1930e97f5c7c81f15633fa12a0b89ebf08e5b1a2..82b42d45da809ec5d5220c7ffb13e5306c5bbf53 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
++++ b/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-11-05
+-updated: 2026-12-26
++updated: 2026-12-31
+ responsibility: 負責 Kotlin/Android 寫法的 ast-grep 規則包(規則、樣本、自我檢查)與型錄 checks-catalog.md 的格式;自我檢查程式 check.py 的選擇點讀表與樣本自檢現在三個語言共用(Kotlin、C#、Swift;後兩個由命令列給值,規則與型錄歸 [[Systems/csharp規則包]]、[[Systems/swift規則包]]);不負責新增告警閘本身的判定(那在 pitfalls-code-loop)、不負責 detekt 共用設定
+ aliases: []
+ about_code:
+   - configs/ast-grep/kotlin-android/check.py
+   - configs/ast-grep/kotlin-android/sgconfig.yml
+   - configs/ast-grep/kotlin-android/sgconfig-hints.yml
+   - skills/kotlin-idioms/checks-catalog.md
+   - configs/ast-grep/kotlin-android/sgconfig-review.yml
+   - skills/kotlin-idioms/test-templates.md
+   - configs/ast-grep/kotlin-android/sgconfig-unwired.yml
+@@ -123,20 +123,22 @@ summary: |-
+   PITFALL:規則檔放成自檢讀不到、掃描工具卻照載的樣子(副檔名 .yaml、放在子資料夾、接在帶註解的分隔線後面、檔頭 BOM 而 id: 在第一行、寫成 id :)時,告警包自檢照樣通過,那條規則一道檢查都沒經過 [出處:[[Projects/CSharp資安靜態檢查_計劃]] 設計審第一、二輪] [根因:自檢的每一道守衛都從自己讀到的規則清單出發,沒跟掃描工具實際載入的對過] [修法:跟掃描工具實際載入的清單對(scan --inspect entity),多載、少載兩個方向都比;問不到算問題、不當通過] [test:t_csharp_rulepack_loaded_rules_match]
+   WHY:告警包自檢向掃描工具問實際載入的規則清單來對,不在自檢裡補找檔規則 [出處:[[Projects/CSharp資安靜態檢查_計劃]] 設計審第一、二輪] [因:逐種補(看每支檔有沒有讀到 id)連兩輪被打穿,繞法全是自檢沒去看的檔;載入什麼只有掃描工具自己說了算] [不選:多認 .yaml 與往子資料夾找——擋不到帶註解的分隔線,下一種也擋不到] [代價:靠 --inspect entity 的文字輸出,官方沒有承諾格式不變;解析不到就整個報「問不到」、自檢紅在這一行] [test:t_csharp_rulepack_loaded_rules_match]
+   WHY:`--alert-pack` 的 `--skill` 可以給多次,幾支技能文件合起來比;其中一支讀不到就整個不比、只報讀不到 [出處:[[Projects/技能檔矛盾清理與拆檔_計劃]]〈第二段怎麼拆〉] [因:C# 的 11 條資安規則標註跟著搬到附檔 `security.md`,只讀入口頁會全報成沒寫] [不選:在入口頁再列一份標註(同一件事兩份會漂)、少一支照比(會把那支裡的規則全報成沒標註,蓋掉真正的原因)] [test:t_alert_pack_skill_given_twice]
+   WHY:生物辨識、蓋畫面與無障礙代點、防截圖、裝置真偽四件只進情境決策表(D-61 到 D-64)問,不寫會擋的規則 [出處:[[Projects/資安檢查補三個缺口_計劃]] 範圍 2] [因:該不該防要看畫面與保護的東西敏不敏感,形狀判不出;防點擊劫持那支 lint 只在元件名稱含特定英文字時才報,Compose 沒有元件名稱] [不選:把生物辨識那條規則當提示接上——規則包只有會擋與不接兩種結果;寫防截圖的規則] [代價:要人答題,答錯靠盲判] [test:t_kt_security_situation_rows]
+   RULE:D-61 到 D-64 的證據樣式只認「打開防護」的寫法(設成 true、呼叫 addFlags 或 setFlags 把 FLAG_SECURE 加上去、引數不是 null),不准只認名字(單行樣式分不出來、照收的三種,交盲判看:D-61 換行寫時加密物件變數自己單獨一行;D-61 呼叫那一行有別的帶 crypto 字樣的引數;D-63 用 or 把旗標接在後面時,看不出外面是加上還是清掉);新增樣式時把關掉防護的寫法放進反例樣本 [依據:審計] [since:2026-12-24] [confirmed:2026-12-24] [retire:when-gone:skills/kotlin-idioms/checks-catalog.md::| D-62 |] [applies:skills/kotlin-idioms/checks-catalog.md] [test:t_kt_security_situation_rows]
+   PITFALL:資安情境題沒跳出來,不代表那個畫面有防護 [出處:[[Projects/資安檢查補三個缺口_計劃]] 設計審第一輪] [根因:情境題只看新增的行、只看 Kotlin、只認觸發字] [觸發:完全沒用到觸發字的敏感畫面(例如只有一顆付款按鈕)、只刪掉防護的改動、XML 版面、Java 檔] [不適用:密碼欄用了遮罩類別時會問] [修法:代碼審看 ARCH-75、ARCH-92 到 ARCH-94] [test:t_kt_security_situation_rows]
+   PITFALL:專案更新工具鏈後,更新前寫好、還沒推的情境表態可能要重填 [出處:[[Projects/資安檢查補三個缺口_計劃]] 設計審第一輪] [根因:同一段程式多命中一列新的決策列時,段身分跟著變] [觸發:決策表加列或加觸發字] [不適用:那一段沒有多命中新列時身分不變、不用重填] [修法:照推送前印的新段身分重答那幾段] [防回歸:只影響還沒推的表態,已推的不回頭查]
+   PITFALL:情境題的證據樣式只認名字、或只排除一種關掉的寫法,把防護清掉的改動就會被當成照做 [出處:代碼審第一輪,卷證 code-資安檢查補三個缺口] [根因:樣式一次只看一行,旗標自己單獨一行時加旗標與清旗標長一樣] [修法:列舉打開的寫法;分不出來的寧可不認、交盲判看] [觸發:替一列情境寫或改證據樣式] [不適用:該列的例外寫法本來就是不做那件事] [test:t_kt_security_situation_rows]
+   SEE:[[Projects/iOS改動選擇點_計劃]] [[Systems/swift規則包]]
+   PITFALL:選擇點規則用一條正則比對整段呼叫文字(名稱加 `<.*>` 加空括號)來認「空集合」,會把 `ArrayList<Any>(xs).filterIsInstance<Int>()` 這種有內容的也當成空集合,整行不挑、也沒有提示 [出處:2026-12-25 選擇點第四批代碼審第三輪] [根因:`<.*>` 會一路吃到後面那個呼叫的角括號,中間的引數一起吞掉] [觸發:要認的是某個名稱、而且括號裡沒有引數的呼叫] [不適用:要認的是字面值這種沒有子節點的葉節點] [修法:用 has 分開認名稱與「引數列裡沒有 value_argument、也沒有尾端 lambda」;只比 call_suffix 結尾是空括號還不夠,引數後的行尾註解以左括號結尾時照樣誤認] [test:t_choice_samples_batch4]
++  WHY:八條規則改成只提示,規則檔照舊留在 rules/、由主程式的清單分流 [出處:[[Projects/假告警多的規則改提示與純文件少跑_計劃]] 主人 2026-12-31「八條都改成只提示」] [因:抽公開專案逐筆判,多半是假告警;專案的設定只載入 rules/,搬走會整個看不到] [不選:搬到提示資料夾;整條刪掉] [代價:看規則檔看不出它不擋,要看主程式的清單] [test:t_lint_new_only_eight_hint]
++  RULE:那八條要恢復擋,用沒看過的樣本抽至少 10 筆、九成以上是真的;消費專案自己判過的不能當樣本 [依據:人] [since:2026-12-31] [confirmed:2026-12-31] [retire:人裁] [until:2027-06-30] [applies:scripts/lumos]
+ verified_by:
+   - "[[Verification/2026-11-05_Kotlin規則包真專案實測]]"
+   - "[[Verification/2026-11-06_Android行為測試範本紅綠矩陣實跑]]"
+   - "[[Verification/2026-11-06_Android儀器測試範本與架構測試實跑]]"
+   - "[[Verification/2026-11-09_Android型錄待查證列逐列核對]]"
+   - "[[Verification/2026-11-09_Android型錄出處不全列重查]]"
+   - "[[Verification/2026-11-12_情境決策點窮舉實作驗證]]"
+   - "[[Verification/2026-11-17_選擇點第二批上線前實測]]"
+   - "[[Verification/2026-11-22_選擇點第三批上線前實測]]"
+   - "[[Verification/2026-12-01_選擇點第五批上線前實測]]"
+diff --git a/docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md b/docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md
+index cbff6ba62464e7db29ca8023b7a077f5ead05631..50d71d46fbb4c246f3b1abcda5310a3e1993f755 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md
++++ b/docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: done
+ created: 2026-07-04
+-updated: 2026-12-30
++updated: 2026-12-31
+ self_audit: gpt-5.6-sol/2026-10-03
+ about_code_stamp: batch-2026-08-23/2026-08-23/a57f70871fa9
+ tags:
+   - type/system
+   - status/done
+   - risk/守衛面
+   - scope/loop-engineering
+ verified_by:
+   - "[[Verification/2026-07-04_pitfalls-code-loop]]"
+   - "[[Verification/2026-07-05_code-loop必用守衛]]"
+@@ -148,20 +148,21 @@ summary: |-
+   SEE:[[Projects/審查發現收成檢查規則_計劃]] [[Systems/審查發現收成規則]]
+   SEE:[[Systems/審查發現收成規則]]
+   WHY:兩支迴圈技能的停用流程與入口頁舊文只放各自的 history.md,參考檔與派工範本不留第二份(現行規則旁的短例子不算) [出處:[[Projects/技能檔矛盾清理與拆檔_計劃]]] [因:舊制夾在現行步驟裡,有幾處跟程式行為相反,照做會做錯] [不選:直接刪掉(舊迴圈的帳還要能回放判讀)] [test:t_loop_skill_reference_no_stopped_flow]
+   WHY:代碼審的凍結指令只在入口頁寫一處,參考檔用指路 [出處:[[Projects/技能檔矛盾清理與拆檔_計劃]]] [因:參考檔原本另寫一份、還叫人產工作副本,兩份走散後引句錨不到、指紋對不上] [不選:兩邊都寫再靠守衛比對] [test:t_code_loop_freeze_cmd_excludes_evidence_dir]
+   WHY:`lumos code-loop pass` 與 `skip` 先寫治理帳再寫本機記號,治理帳寫不進去就回 2、不說已留痕(不管有沒有啟用分段帳);記號寫不進去只提醒,沒有治理帳的專案才擋 [出處:[[Projects/帳本拆成分段檔_計劃]] 2026-12-23 代碼審第二、三輪] [因:線上檢查只看治理帳,說了已留痕卻沒寫進去,推上去才發現找不到] [不選:照舊回 0 只多印一句警告] [test:t_lsplit_second_look]
+   SEE:[[Projects/iOS改動選擇點_計劃]] [[Systems/swift規則包]]
+   PITFALL:代碼審擋下時在寫帳那一步當掉,帳上沒有這次,總表照更早那次說後來沒看到沒放行的 [出處:2026-12-26 接上合併前查審查留痕] [根因:寫帳時直接讀判定後段才設的一格,更早就擋下時還沒有] [觸發:判定多一條提早結束的路] [不適用:測試抓到真 bug 時別改預期值] [修法:那一格沒有就當空的] [test:t_newproj_unjudged_check_not_said_as_passed]
+   WHY:記代碼審通過前的選擇點預判跟推送前是同一支判定,沒查成(例如沒裝 ast-grep、沒有圖譜)也不記通過;單次略過 LUMOS_SKIP_CHOICE=1 兩邊都認、各記一筆 [出處:[[Projects/選擇點沒查成就不放行_計劃]] 〈單次略過〉] [因:預判先放行、推送才擋的話,留痕會因為補提交而失效] [test:t_choice_pass_precheck_same_verdict] [test:t_codeloop_pass_choice_skips]
+   WHY:每個單次略過的設定,主程式裡每一處讀它的地方都要配一個「不略過就會擋」的現場,驗畫面講了是哪個設定、治理帳多一筆、那句話經過推送掛鉤還在;不配的寫進例外表並附理由 [出處:[[Projects/檢查變鬆要講出來_計劃]]] [因:代碼審留痕被略過時,那句話一直被推送掛鉤的轉印樣式濾掉,既有測試只看指令自己的輸出所以沒抓到] [不選:只驗每個設定名一次(同一個設定可能在別處又被讀)] [test:t_skip_once_all_say_and_log]
+   WHY:雲端變數 CI、GITHUB_ACTIONS 在主程式只准判斷雲端的那一支函式讀,掛鉤一律不准讀 [出處:[[Projects/檢查變鬆要講出來_計劃]]] [因:各處自己讀,本機殘留的雲端變數就能在某一處安靜關掉檢查] [test:t_cloud_env_single_reader]
++  WHY:只提示的八條規則要判過才停止提示,判過要指紋、編號、理由開頭三件都對 [出處:[[Projects/假告警多的規則改提示與純文件少跑_計劃]] 2026-12-31 設計審第 1 輪] [因:指紋是雜湊推不回規則,只在指令那邊擋會被不帶編號的放行繞過] [代價:判真假會改放行檔,那支檔要提交,代碼審留痕會失效] [test:t_lint_new_hint_counts]
+ decisions:
+   - content: 共用層(手動 pipeline + 自主 loop 都吃);checklist=通用3問+類專屬追問;載體=lumos 新指令;--check 機械擋;code-loop 風險分級觸發;醒著訊號=reviewer bug-canary+mutation 冒煙
+     id: d1
+     context: 效能/併發主戰場在業務專案、治理面在 loop,擇一都缺半;純 prompt 違反 mechanical-not-motivational;全分支跑 code-loop 日常太貴
+     why_chosen: 每軸都選機械可驗+分級控總量;bug canary 驗審查層醒著、mutation 驗測試層守著,兩者正交
+     decided: 2026-07-04
+     valid: true
+   - content: 代碼 canary 用三道防污染(真代碼永不含+低耦合植入+溯源排除),不採純 mutation
+     id: d2
+     context: 使用者質疑代碼 canary 污染風險比 spec 嚴重(假 hunk 改變語意、reviewer 推導衍生幻影 findings)
+diff --git a/docs/lumos-toolchain-knowledge/Systems/回合結束寫法檢查.md b/docs/lumos-toolchain-knowledge/Systems/回合結束寫法檢查.md
+index 66f8128c9c604afc86a7b1eaab401486a857b45f..bc91107f10b6757472b9d0c53a0614b3ebc87c8c 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/回合結束寫法檢查.md
++++ b/docs/lumos-toolchain-knowledge/Systems/回合結束寫法檢查.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-11-06
+-updated: 2026-12-30
++updated: 2026-12-31
+ responsibility: 負責:收工寫法檢查鉤子的回合起點紀錄、收工時呼叫 lint-new 工作樹模式與擋停去重,以及幾支鉤子共用的 _hookshared 模組;不負責:新增告警判定本體(pitfalls-code-loop 的新增告警閘)、收工點名(graph-sync-coverage)
+ aliases: []
+ about_code:
+   - scripts/hooks/claude/stop-lint-hook.py
+   - scripts/hooks/claude/_hookshared.py
+ tags:
+   - type/system
+   - status/doing
+   - scope/guards-gates
+ summary: |-
+@@ -29,20 +29,21 @@ summary: |-
+   WHY:收工寫法檢查鉤子讀 stdin 遇到壞 JSON、深層巢狀(RecursionError)、非 UTF-8、超長整數或不是物件一律 rc0 放行;回合起點是 inf 當沒有起點 [出處:governance/review-reports/code-android寫法回合結束檢查/r3-邊界-sonnet.md F1、r3-合約-sonnet.md F2] [因:r2 只修了起點紀錄檔那一處,同一族的 stdin 讀取沒跟著收] [不選:抽共用模組讀 stdin(各支複本,讀壞輸入只是功能退化)] [test:t_hook_r3_stdin_shapes] [test:t_lwt_r3_small_fixes]
+   WHY:鉤子找 lumos 的 _trusted_lumos(五支鉤子各一份逐字複本)第一步拒相對路徑:PATH 有空項或 .、LUMOS_HOME 給相對路徑時都會從目前目錄、也就是被打開的資料夾解出來 [出處:governance/review-reports/code-android寫法回合結束檢查/r4-資安-sonnet.md F1(PATH 有空項時 shutil.which 回相對的 lumos,收工點名鉤子執行了 repo 根那支)] [因:_ok 只驗擁有者與可寫位元,使用者解開別人給的整個目錄後檔案本來就是自己名下;信任邊界見 [[Systems/hook信任邊界]]] [不選:比照 _lint_wt_resolve_tool 逐項解析 PATH、跳過相對項往後找(五份複本都要多一套解析;拒掉後還有 LUMOS_HOME 與預設來源可退)] [代價:入口第一句 _clean_path_env 已先把 PATH 的相對項洗掉,shutil.which 碰不到相對項;這一步現在只剩 LUMOS_HOME 給相對路徑時會拒,拒了改用預設來源,沒有就跳過那段功能] [test:t_r4hook_relative_lumos]
+   WHY:入口第一句呼叫 _clean_path_env(主程式同名函式的逐字複本),PATH 只留絕對項,之後裸名呼叫 git 不會解到被打開資料夾裡的同名檔 [出處:governance/review-reports/code-android寫法回合結束檢查/r5-資安-sonnet.md F1] [因:PATH 空項等於目前目錄,信任邊界見 [[Systems/hook信任邊界]]] [test:t_r5path_hooks_verbatim]
+   PITFALL:Codex 回合中途插話會以同一個 turn_id 再送一次送出提示,起點紀錄被無條件覆寫成插話時刻,插話前改的 kt 檔早於起點、收工不查 [出處:代碼審 code-回合結束檢查認Codex回合 r1 審查席 F1,官方 codex-rs/core/src/session/turn.rs 的 steer 走同一個 turn_context] [根因:送出提示一律 os.replace 寫新時刻;改認 turn_id 前 Codex 一律不檢查,所以沒踩過;Claude Code 每次送出提示各一個 prompt_id] [修法:_kept_start——既有紀錄的回合編號跟這次相同就保留原本的起點時刻,換回合才換新;讀起點紀錄送出提示與收工共用 _read_turn_rec(r2 架構對齊席:原本兩處各寫一份),紀錄壞掉(時刻不合法、解出來不是物件)就寫新時刻;Python 3.14 解析深層巢狀 JSON 不再丟 RecursionError,那個攔截只對舊版直譯器有作用;3.14 走得到例外攔截的是不是 JSON 的紀錄(測試 ⑦ 的第三例)] [test:t_stop_lint_hook_codex_turn_id]
+   SEE:[[Systems/csharp規則包]] [[Projects/CSharp規則包地基與回合結束檢查_計劃]]
+   PITFALL:照技能文件範本接的專案,範本命令的 --format sarif 被改成別的值、多寫一個、或加上 --json,每一回合都變成「沒檢查到、自動放行」,不報錯也不擋 [出處:[[Projects/CSharp資安靜態檢查_計劃]]〈實測〉八、十] [根因:自動執行的白名單對 --format 的值不設限,而掃描工具只收 github、sarif,遇到重複的 --format 或 --json 直接以 2 結束] [修法:C# 技能文件的範本由測試釘 --format 值恰為 sarif、恰好一次、沒有 --json;白名單要不要只收 sarif 是另一件事(候選,回頭條件在出處那篇計劃的 REVISIT 2027-01-31)] [test:t_csharp_idioms_stop_recipe_allowed]
+   WHY:lint-new 回 2 而且標準錯誤有「擋下:[證據補取]」開頭的行時,鉤子說審查證據補不回來、叫人跑健檢看原因,不說版本太舊 [出處:governance/review-reports/code-審查證據補取/r4-intake.md] [因:離開碼 2 同時代表不認旗標與補不到證據,叫人重跑安裝修不好後者] [不選:比對訊息裡的中文句子] [test:t_evsp_other_hooks_say_blocked]
+   WHY:收工檢查用的共用 git 防護環境,關掉的 git 設定項跟主程式入口同一組(入口另外處理的替身、嫁接歷史與差異環境變數不含在內,鉤子不靠它們做判定):看狀態與看差異都不順手改寫索引,也不叫清單上那幾項設定指定的程式(清單以外的,例如內容過濾器,不在這份環境的範圍) [出處:2026-12-28 總表項目 84 第一段] [因:收工檢查只該讀,不該動使用者的專案;理由見 [[Systems/hook信任邊界]]] [test:t_git_entry_env_hooks_same_items]
+   WHY:三個開關(LUMOS_STOP_LINT_OFF、LUMOS_STOP_BLOCK_OFF、LUMOS_SKIP_LINT_NEW)任一個設成 1,這支在最前面就講一句並返回;同一個開關同一個工作階段只講一次,認不出工作階段、標記或事件帳寫不進去時每次都講 [出處:[[Projects/檢查變鬆要講出來_計劃]]] [因:原本兩個開關完全不出聲,第三個只寫進除錯日誌] [不選:每次都講(每回合都會走到,太吵)] [不選:認不出就不講(會變成安靜地沒檢查)] [代價:講的當下還不知道這回合有沒有東西該查] [test:t_stop_switches_say_so]
+   WHY:鉤子要餵輸入給子程序時一律走共用模組的 run_fed,先寫暫存檔再接過去 [出處:[[Issues/餵輸入給git時兩邊互等卡死逾時失效]]] [因:邊寫邊讀在 macOS 全機管線吃緊時會兩邊互等,逾時也到不了] [不選:計時器到點結束子程序(只保證停,每次仍等滿時間)] [代價:跟主程式的 _run_fed 是兩份,鉤子不能匯入主程式] [test:t_git_fed_input_one_entry]
++  WHY:只提示的規則命中,用只顯示給人看的欄位印、同一批一回合只印一次 [出處:[[Projects/假告警多的規則改提示與純文件少跑_計劃]] 2026-12-31;https://code.claude.com/docs/en/hooks] [因:交給 AI 看的那個欄位會讓這一回合繼續跑,等於變相擋] [代價:AI 要到推送時或看證據包才知道有這幾筆] [test:t_lint_new_hint_rules_not_blocking]
+ verified_by:
+   - "[[Verification/檢查變鬆要講出來_甲_2026-12-30]]"
+ ---
+ # 回合結束寫法檢查
+ 
+ > 白話:像收工前有人看一眼你這回合寫的程式。AI 每回合要收工時,對「這一回合改過、還沒提交」的檔跑規則包,有新增告警就擋下叫它先修;同一批只擋一次,修不好就照放行指令寫理由。
+ 
+ ## 怎麼運作
+ 
+ - `stop-lint-hook.py` 同一支檔註冊兩個事件,依 payload 的 `hook_event_name` 分流:
+diff --git a/docs/lumos-toolchain-knowledge/Systems/套件漏洞閘.md b/docs/lumos-toolchain-knowledge/Systems/套件漏洞閘.md
+index beec3775130a3ceef2a857802df9acee9abe1b50..fc49989696ba8d1ac3bf8fa69b9c772c5b16171c 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/套件漏洞閘.md
++++ b/docs/lumos-toolchain-knowledge/Systems/套件漏洞閘.md
+@@ -1,35 +1,46 @@
+ ---
+ type: system
+ status: done
+ created: 2026-12-30
+-updated: 2026-12-30
+-responsibility: 負責推送前與雲端查 C# 套件已知漏洞的那道閘(lumos vuln-scan):怎麼查、什麼算沒查到、放行的到期日;不負責 .NET(C#、F#、VB)以外的語言、還原時的套件稽核怎麼設、放行檔本身的讀寫
++updated: 2026-12-31
++responsibility: 負責推送前與雲端查套件已知漏洞的那道閘(lumos vuln-scan),分 .NET 與 Gradle 鎖定檔兩半:怎麼查、什麼算沒查到、放行的到期日;不負責別的語言、鎖定檔怎麼產生(範本在初始化登記表)、還原時的套件稽核怎麼設、放行檔本身的讀寫
+ aliases: []
+ about_code:
+   - scripts/lumos
++  - configs/new-project/kotlin/dependency-locking.gradle
++  - configs/new-project/ci/vuln.yml
+ tags:
+   - type/system
+   - scope/guards-gates
+   - status/done
+ summary: |-
+   WHY:查推上去那一版的全部套件,不只看這次新增的 [出處:[[Projects/CSharp新專案起點就擋得住_計劃]] 2026-12-30 Oreo 代裁,待主人複核] [因:只看新增的話,放行到期不會重新擋,舊套件新出的公告也沒人講] [不選:跟主線比、只擋新增——升版會被重報成新增] [代價:什麼都沒改也可能因為新公告被擋] [test:t_vuln_waiver_expires]
+   WHY:先還原、再叫官方的列漏洞指令,資料來源固定指定官方來源 [出處:[[Projects/CSharp新專案起點就擋得住_計劃]] 2026-12-30 設計審第 2 輪] [因:還原時附帶的稽核會被專案設定騙過(清掉稽核來源、換設定檔時一個字都不講)] [不選:蓋掉專案設定或注入建置檔——第 1、2 輪審查各找到新的蓋不住的寫法;另裝 osv-scanner——C# 用內建的就夠,不用多一個工具] [代價:公司網路擋掉官方來源就查不到] [test:t_vuln_project_cannot_silence]
+   WHY:查不到時本機講一句就放行、雲端紅 [出處:[[Projects/CSharp新專案起點就擋得住_計劃]] 2026-12-30 Oreo 代裁,待主人複核] [因:兩邊都放過就等於沒檢查;本機也擋的話,斷網時誰都推不了] [代價:雲端偶發連不上會整次紅,要重跑] [test:t_vuln_unknown_is_said]
+   PITFALL:專案引用帶進來的漏洞在引用端看不到 [出處:2026-12-30 設計審第 2 輪邊界席重現] [根因:經捷徑路徑還原時,專案引用帶進來的套件會從引用端的結果消失,macOS 的暫存資料夾就是捷徑] [觸發:在暫存資料夾裡還原專案] [不適用:測試抓到真 bug 時別改預期值] [修法:隔離工作樹的路徑先換成真實路徑] [repro:在 /tmp 底下還原一個引用別的專案的專案,再列漏洞,跟 /private/tmp 底下的結果比]
+   PITFALL:列漏洞的指令離開碼 0,卻一個專案都沒查成 [出處:2026-12-30 實測缺匯入檔的專案] [根因:專案檔缺匯入檔時還原照樣成功,列的那一步把錯誤印成文字而不是 JSON] [觸發:只看離開碼就當成查過] [不適用:測試抓到真 bug 時別改預期值] [修法:要是合法的 JSON、沒列出問題、而且有列到這個專案自己才算查過] [test:t_vuln_unknown_is_said]
+   SEE:[[Projects/CSharp新專案起點就擋得住_計劃]] [[Systems/secret-scan]] [[Systems/contract-diff]] [[Systems/bound-tests-gate]] [[Projects/套件弱點推送前只提醒_計劃]]
++  WHY:Android 只讀鎖定檔、拿整包漏洞資料庫在本機比 [出處:[[Projects/Android新專案的套件漏洞擋得住_計劃]] 2026-12-31 Oreo 代裁,待主人複核] [因:套件清單不送出去;讀文字不會執行專案的建置] [不選:推送時叫 Gradle 解析套件——慢,而且會執行專案的程式] [代價:沒寫進鎖定檔的看不到,鎖定檔有沒有跟著改只在雲端核對] [test:t_vuln_gradle_never_sends_list]
++  WHY:只有正式執行路徑用到的才擋,測試、除錯與只在編譯時用的只講有幾個 [出處:[[Projects/Android新專案的套件漏洞擋得住_計劃]]〈為什麼〉,2026-12-31 量五個公開專案] [因:整份都擋的話 12 個命中只有 4 個真的隨 App 出去] [代價:建置外掛自己的漏洞不擋] [test:t_vuln_gradle_only_shipped]
++  PITFALL:掃描工具沒看到東西也說沒事 [出處:2026-12-31 實測] [根因:鎖定檔讀不懂時它當成沒有套件;專案自己放的設定檔能讓漏洞全部消失,離開碼都是 0] [觸發:只看外部掃描工具的離開碼] [不適用:測試抓到真 bug 時別改預期值] [修法:自己也讀一次鎖定檔跟它列的套件對帳,並強制換成空的設定檔] [test:t_vuln_gradle_unknown_is_said]
++  WHY:連網的那幾步先花幾秒試一次連線,連不上就縮短等待,已經等到時間到的後面不再等 [出處:[[Projects/Android新專案的套件漏洞擋得住_計劃]] 2026-12-31 Oreo 代裁,待主人複核] [因:連線一直沒回應時兩道合計要空等約 7 分鐘] [不選:連不上就直接判沒查到——有快取時其實查得成] [test:t_vuln_offline_does_not_wait]
+ verified_by:
+   - "[[Verification/2026-12-30_CSharp新專案起點實跑]]"
++  - "[[Verification/2026-12-31_Android新專案擋漏洞實跑]]"
+ ---
+ # 套件漏洞閘
+ 
+-推送前與雲端把專案裡每一個 C# 專案檔各查一次,有公開漏洞就擋。它是 `scripts/lumos` 的 `cmd_dotnet_gate` 帶 `vuln-scan` 那一半(`_vs_` 開頭的函式)與兩道閘共用的骨架(`_dn_` 開頭)。預設關;從空專案用初始化開的 C# 專案會打開。條款、離開碼與每一種「沒查到」的定義在 [[Projects/CSharp新專案起點就擋得住_計劃]]。
++推送前與雲端把專案裡每一個 C# 專案檔、每一份 Gradle 鎖定檔各查一次,有公開漏洞就擋。它是 `scripts/lumos` 的 `cmd_dotnet_gate` 帶 `vuln-scan` 那一半(`_vs_` 開頭的函式,Gradle 那一半是 `_gl_` 開頭)與兩道閘共用的骨架(`_dn_` 開頭)。預設關;從空專案用初始化開的 C# 專案、選了 Kotlin 的新專案會打開。條款、離開碼與每一種「沒查到」的定義在 [[Projects/CSharp新專案起點就擋得住_計劃]],Gradle 那一半在 [[Projects/Android新專案的套件漏洞擋得住_計劃]]。
+ 
+ 設定怎麼讀(幾版取最嚴)跟 [[Systems/secret-scan]] 同一支函式。離開碼 3 是「整次沒檢查」,掛鉤照既有說法講,不會記成通過。
+ 
++新專案要的兩份範本也歸這篇:`configs/new-project/kotlin/dependency-locking.gradle`(鎖定會出貨的套件版本,附一個核對鎖定檔的工作)與 `configs/new-project/ci/vuln.yml`(雲端那一步,C# 與 Android 共用一份)。
++
+ ## 不涵蓋
+ 
+-- 只懂 .NET 的三種專案檔(C#、F#、VB)。Android 的相依掃描另外做。
++- 只懂 .NET 的三種專案檔(C#、F#、VB)與 Gradle 的鎖定檔。
++- 鎖定檔沒跟著套件版本更新時,本機看的是舊的清單;雲端那一步會核對。
++- 建置外掛用的套件不看;只在編譯、測試或除錯版用的只講有幾個。
+ - 舊式套件清單不支援,會明講。
+ - 子模組裡的專案不查,會多印一行;專案全都在子模組裡時算沒查到。
+ - 新公告只有在有人推送時才會被看到。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/專案檢查總表.md b/docs/lumos-toolchain-knowledge/Systems/專案檢查總表.md
+index 648f7e9d8dfade940918f0aed01d2f30563173c3..9cb2d306e648d8845c0a65cb6e0e217f3e85fdf7 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/專案檢查總表.md
++++ b/docs/lumos-toolchain-knowledge/Systems/專案檢查總表.md
+@@ -1,19 +1,20 @@
+ ---
+ type: system
+ status: done
+ created: 2026-12-25
+-updated: 2026-12-28
++updated: 2026-12-31
+ responsibility: 負責新專案登記表(初始化帶技術棧時放哪些檢查設定)與防護總表的列、狀態值、分母規則;不負責各道檢查怎麼判,也不負責安裝工具檔
+ aliases: []
+ about_code:
+   - scripts/new_project.py
++  - configs/new-project/ci/kotlin-hints.yml
+ tags:
+   - type/system
+   - status/done
+   - scope/guards-gates
+ summary: |-
+   WHY:登記表是一份資料加兩種寫入動作,初始化照它放檔、總表照它印列 [出處:[[Projects/開新專案一次帶齊檢查_計劃]] 2026-12-25 協調者裁定] [因:放檔與印表各寫一份清單會分岔,漏列沒人發現] [不選:通用的範本框架(現在只有兩個技術棧);把登記表裝進使用者專案] [代價:專案內附的 lumos 印不出下半段,要用全域那支看] [test:t_newproj_table_covers_everything]
+   WHY:不說「已生效」 [出處:[[Projects/開新專案一次帶齊檢查_計劃]] 2026-12-26 協調者改裁,待主人複核] [因:要說每一樣都查過得從十幾道檢查的紀錄反推,漏記一處就說錯,六輪代碼審每輪都有新漏處] [不選:再加一層會自己掃漏處的測試(第 5 輪做過,第 6 輪又漏)] [代價:使用者要自己看是哪一次、有沒有舊] [test:t_newproj_row_says_last_result]
+   RULE:總表不說「已生效」,只講最近一次推送時的結果、是哪一次,以及之後有沒有再提交過 [依據:人] [since:2026-12-26] [confirmed:2026-12-26] [retire:人裁] [until:2027-06-26] [test:t_newproj_row_says_last_result]
+   PITFALL:設定把檢查關掉,總表照說在跑 [出處:2026-12-25 實作時自查] [根因:拿狀態名去比設定值,兩邊的「關」是不同的字] [觸發:狀態值與設定值都有代表關掉的字] [不適用:測試抓到真 bug 時別改預期值] [test:t_newproj_gate_off_is_said]
+   PITFALL:通過之後那次推送被擋或沒查成,總表仍講更早那次的通過 [出處:2026-12-25 代碼審第 1 輪] [根因:只挑通過的紀錄取最後一筆,而且只讀本機帳,看不到版控帳裡的擋下與略過] [觸發:用歷史紀錄推論現在的狀態] [不適用:測試抓到真 bug 時別改預期值] [test:t_newproj_latest_result_wins]
+@@ -29,20 +30,23 @@ summary: |-
+   WHY:起始檔要嘛全寫、要嘛一支都不寫,兩道新閘的設定跟著它走 [出處:[[Projects/CSharp新專案起點就擋得住_計劃]] 設計審第 1 輪] [因:缺一支就編不過;既有專案突然多兩道會擋的閘,第一次推送就會卡住] [test:t_starter_never_half]
+   WHY:專案根自己的分析器設定少了範本裡的東西,起始檔也不寫 [出處:2026-12-31 C# 新專案起點代碼審第 1 輪] [因:壞程式會少中,雲端第一次推送就紅] [不選:照寫並提醒一句] [test:t_starter_never_half]
+   WHY:選了 C# 就一律把兩道 C# 閘的雲端步驟寫進去,開沒開由指令自己講 [出處:2026-12-31 C# 新專案起點代碼審第 2 輪] [因:本機沒查到會放行,雲端沒接就兩邊都沒查;雲端檔寫了就不蓋,事後才開的閘補不進去] [不選:閘開了才寫;沒被改過就蓋掉——破了「已經有的檔一字不動」] [test:t_newproj_ci_has_vuln_and_probe]
+   SEE:[[Systems/lumos-cli-lifecycle]] [[Systems/lumos事件帳]] [[Systems/bound-tests-gate]] [[Systems/套件漏洞閘]] [[Systems/CSharp起點檢查閘]]
+   PITFALL:後來那次工具出錯沒掃成,總表講成有跑、放行,還蓋掉更早真的跑完的那次 [出處:2026-12-26 代碼審第 7 輪] [根因:把「有寫沒查到」當成看過東西] [觸發:紀錄寫了有漏查、看過的數量卻是 0 或沒寫] [不適用:測試抓到真 bug 時別改預期值] [修法:沒有真的看過東西就算沒查成,跟最近一次真的跑完的分開講] [test:t_newproj_failed_try_keeps_last_good]
+   PITFALL:檢查印了「這次不查」,帳上卻是乾淨的通過 [出處:2026-12-26 代碼審第 4 輪] [根因:沒查到的只印給人看,寫帳的那一段不知道] [觸發:檢查遇到太大、編碼看不懂、索引建不起來時放行] [不適用:工具自己照檔名略過、不告訴我們的,寫在「抓不到」就好;測試抓到真 bug 時別改預期值] [修法:沒查到的收進同一份清單,寫帳時帶上筆數] [test:t_newproj_passed_says_undecided]
+   PITFALL:想證明「每一樣都查過」,連六輪都再漏幾處 [出處:2026-12-26 代碼審第 6 輪] [根因:一個總結的勾要靠十幾處各自記對,任何一處漏記都看不出來] [觸發:要從很多處的紀錄反推一句「全部都好」] [不適用:只有一處寫、一處讀的紀錄;測試抓到真 bug 時別改預期值] [修法:不下總結,只講最近一次發生了什麼、沒查到的列幾項] [test:t_newproj_row_says_last_result]
+   PITFALL:最近那次有漏查,總表卻講更早那次的放行 [出處:2026-12-26 改狀態時測試抓到] [根因:逾時的紀錄沒帶「做完了」的欄位,被當成不算跑過] [觸發:挑最近一次時,用額外條件篩掉不完整的那筆] [不適用:測試抓到真 bug 時別改預期值] [test:t_newproj_warn_mode_says_undecided]
+   PITFALL:新專案附的計劃標進行中,帶著有條件判斷的程式第一次推送不擋「無規格」 [出處:2026-12-27 考題比對] [根因:還沒寫條款的空計劃被算成有規格] [觸發:初始化或範本替人開一份進行中的計劃] [不適用:人自己開、已經寫了條款的計劃;測試抓到真 bug 時別改預期值] [修法:一開始標待辦,開頭寫下一步] [test:t_newproj_first_plan_is_not_a_spec]
+   WHY:選擇點這個閘名的紀錄併進規格閘那一列,擋下與單次略過都顯示成沒放行或沒查成;代碼審記通過前的預判不算 [出處:[[Projects/選擇點沒查成就不放行_計劃]] 〈帳〉] [不選:總表另開一列(它是規格閘裡的一段,分開會看成兩道閘)] [因:單次略過時規格閘自己是通過的,只看它會以為查過了] [test:t_newproj_choice_in_spec_gate_row]
++  WHY:套件漏洞那道閘的一筆紀錄分兩列看,各看自己那一半 [出處:[[Projects/Android新專案的套件漏洞擋得住_計劃]] 做法 5] [因:.NET 與 Android 只查成一邊時,另一列不能顯示有在跑] [不選:拆成兩道閘——掛鉤、設定與手冊都要多一份] [代價:推送彙總分不出是誰擋的;閘自己沒寫紀錄時兩列都說沒查成] [test:t_newproj_ci_android_vuln]
++  PITFALL:換算一筆紀錄時把沒寫的欄位變成空值,總表把放行講成沒查成 [出處:2026-12-31 實作時測試抓到] [根因:取不到的欄位回空值,而空值在這裡的意思是整段沒查] [觸發:搬或改名紀錄的欄位時用取不到就回空值的寫法] [不適用:測試抓到真 bug 時別改預期值] [修法:沒寫的那一格照樣留白] [test:t_newproj_push_summary_is_read]
++  WHY:既有專案更新工具不會讓套件漏洞從提醒變成擋,只有從零開的新專案會擋 [出處:[[Projects/假告警多的規則改提示與純文件少跑_計劃]]〈舊裁定與怎麼退回〉 2026-12-31 Oreo 代裁,待主人複核] [因:新專案起點是乾淨的,有洞就是新加進來的] [test:t_newproj_kotlin_locking]
+ ---
+ # 專案檢查總表
+ 
+ `lumos enforcement` 印兩段。上半是這台機器的防護層(掛鉤、簽章、雲端檔在不在);下半是這個專案每一道檢查裝了沒、開了沒、最近一次推送時怎麼了。這篇管下半,以及兩段共同的狀態值。登記表、每一列的判法與印出來的字都在 `scripts/new_project.py`。計劃與條款在 [[Projects/開新專案一次帶齊檢查_計劃]]。
+ 
+ ## 狀態值與分母
+ 
+ - 上半的值:active(生效)、inactive(沒接)、degraded(接了但壞)、unknown(判不出)、stale(很久沒跑)、registered-trust-unknown(登記了,但看不出工具信不信任它)。「有效防護 N/M」的分母只算判得出的,排除後三種。開場提醒只點名 inactive 與 degraded。
+ - 下半自己一套十種,每一種分開印、不准併:missing(沒裝或掛鉤沒接)、degraded(有問題要修)、failed(最近一次沒放行或沒查成,含整段沒查)、needs-human(等人決定)、inactive(沒開)、never(還沒有推送時跑過的紀錄)、partial(放行但有幾項沒查到)、ran(放行)、unknown(判不出)、not-applicable(這個專案用不到)。下半不進上半的分母,也不在開場時唸;機器可讀輸出放在另一個欄位,要加 `--project` 才算(開場掛鉤只有幾秒,不讀這段)。
+ - 各功能那一列自己的語意寫在那個功能的家,例如事件帳在 [[Systems/lumos事件帳]]。
+@@ -69,14 +73,18 @@ C# 分析器另外看專案根那幾支設定檔有沒有套件與規則:沒看
+ Room 那一列只給 Kotlin;沒看到 Kotlin 程式時列成看起來用不到,有的話一律判不出,只寫自己看的指令。要說「有 Kotlin 但沒用到 Room」得先找遍專案:問 git 會執行對方設定的指令,自己讀檔又會漏掉名字像建置產物的資料夾。要把判斷加回來,先解決這兩件。
+ 
+ ## 加一列
+ 
+ 1. 在登記表加一列:白話名稱、抓什麼、抓不到什麼、怎麼開、狀態判斷函式、涵蓋哪些閘與設定。抓不到什麼要寫實測知道的漏洞。
+ 2. 要替新專案放檔的,範本放 configs 底下的 new-project 資料夾,寫入動作只用既有兩種:整支新檔、補 JSON 缺的鍵。
+ 3. 那道檢查要在「查完放行」時自己留一筆紀錄,帶看過幾樣(靜態檢查沒有件數可數,改帶這次輪到與真的跑完哪幾條命令,少寫的話那幾列會一直說還沒跑過);出錯而放行的路要另記一筆出錯放行;不管通過還是提醒,那一筆都要寫明幾項沒查到(規格閘那邊印「這次沒查」的句子包一層 `_undone`,寫帳讀它數到的)。狀態判斷函式要填它在推送掛鉤的閘名,才對得到彙總;閘名要登記進主程式的閘名清單與本機帳清單。
+ 4. 刻意不上表的,寫進不列名單並附理由。漏了,反查測試會紅。
+ 5. 雲端範本裡的掃描工具版本與雜湊自己寫一份(新專案拿不到我們的共用動作),要跟自家雲端檢查與它的共用裝工具動作裡的一樣;升一邊忘了另一邊,t_newproj_ci_versions_match_own 會紅。
+ 
++## 只提示的雲端步驟
++
++`configs/new-project/ci/kotlin-hints.yml` 跑四條 Android 官方檢查,命中寫成合併請求上的提示,整步永遠是綠的;沒跑起來、逾時或沒有 Android 模組時印沒檢查到。放在雲端檔最後,因為它最慢。條款在 [[Projects/Android新專案的套件漏洞擋得住_計劃]]。
++
+ ## 不負責
+ 
+ - 各道檢查怎麼判、怎麼擋:看各自的家。
+ - 工具檔怎麼裝、怎麼更新:[[Systems/lumos-cli-lifecycle]]。
+diff --git a/docs/lumos-toolchain-knowledge/Verification/2026-12-31_Android新專案擋漏洞實跑.md b/docs/lumos-toolchain-knowledge/Verification/2026-12-31_Android新專案擋漏洞實跑.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..1f004334a7a9899d34ae4e39d606a23709d1a727
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Verification/2026-12-31_Android新專案擋漏洞實跑.md
+@@ -0,0 +1,49 @@
++---
++type: verification
++status: pass
++date: 2026-12-31
++valid_under: "osv-scanner 2.5.1 與 2.8.1、AGP 9.4.1、Kotlin 2.5.0、JDK 21、macOS;漏洞資料庫連得上"
++revalidate_when: "改鎖定用的設定、漏洞閘叫 osv-scanner 的參數、雲端提示那一步,或 osv-scanner、Android 建置外掛換大版本"
++tags:
++  - type/verification
++  - status/pass
++  - scope/platform
++plan_refs:
++  - "[[Projects/Android新專案的套件漏洞擋得住_計劃]]"
++---
++# 2026-12-31_Android新專案擋漏洞實跑
++
++平常的測試用假的掃描工具與假的 Gradle;這篇記真的各跑一次的結果。
++
++## 鎖定用的設定(條款 S13)
++
++同一份設定接上兩個專案:樣本 App(Android)、只有一個模組的一般 JVM 程式。
++
++| 做什麼 | 樣本 App | JVM 程式 |
++|---|---|---|
++| 沒有鎖定檔就核對 | 失敗 | 失敗 |
++| 寫鎖定檔 | 成功,0.9 秒、154 行 | 成功,只記正式執行用的 2 個套件 |
++| 核對 | 通過,0.5 秒 | 通過 |
++| 只加測試用的套件(App 另加除錯版的) | 通過 | 通過 |
++| 加正式套件、沒重寫 | 失敗 | 失敗 |
++| 只給正式版的套件、沒重寫 | 失敗 | 沒有這種分法 |
++| 重寫後再核對 | 通過 | 通過 |
++
++## 漏洞閘與雲端提示
++
++| 看什麼 | 結果 |
++|---|---|
++| 閘設成擋、帶雲端旗標、套件都沒洞 | 通過,3.3 秒 |
++| 把 gson 換成 2.8.5 | 擋下 GHSA-4jrv-ppp4-jm57,點名是哪一份鎖定檔 |
++| 同樣兩種情形,換成現在最新的 osv-scanner 2.8.1 | 結果一樣:一個通過、一個擋下同一筆 |
++| 四種壞寫法各一處,跑雲端那一步的 Android 官方檢查 | 四條全中,16.6 秒(套件已經抓過) |
++| 沒有 Android 模組的專案跑同一步 | 講沒檢查到,那一步仍是綠的 |
++
++跑的時候抓到一個毛病並修好:App 放在子資料夾時,標在合併請求上的檔名少了那一層。原因是報告裡的路徑相對於 Gradle 專案根,原本當成相對於模組。
++
++## 沒驗到
++
++- 雲端那幾步沒在真的雲端機器跑過新專案。
++- 動態功能模組與 Spring Boot 那兩種只靠讀官方文件,沒有實跑。
++
++REVISIT:2027-03-31 找一個真的用這個起點開的 Android 專案,看雲端第一次的結果。
+diff --git a/docs/指令參考.md b/docs/指令參考.md
+index 33f1a58581f60afec71fc455576ea7aaeeac6993..1de17dafacaf37be04f933bf6b7075db31bf1cc1 100644
+--- a/docs/指令參考.md
++++ b/docs/指令參考.md
+@@ -131,21 +131,21 @@ lumos pitfalls --diff <範圍>     # 算這批改動的風險級(standard / high
+ lumos bound-tests --diff <範圍>  # 這次碰到的硬合約,把它們綁的測試真跑一次
+                                  # 紅了是要修測試,不是補審查留下紀錄
+ lumos code-loop check|pass|skip  # 高風險改動的代碼審留下紀錄;check 同時跑表態閘(push 前會查)
+ lumos code-loop dispositions <檔> [--branch <名>]  # 推送前對觸發到的棧別效能檢核題逐題表態(樣板:lumos pitfalls --diff <範圍> --dispositions-template --carry)
+ lumos code-loop recall-miss <id> --note "…"  # 審查席抓到「對得上某未觸發題」的問題時登記一筆
+ lumos loop status <編號>         # 設計/代碼審迴圈的收斂判定
+ lumos loop fix-check <編號> --round rN   # 代碼審修完、派下一輪前:驗修正紀錄與修後測試(只提醒;約 5 分鐘,背景跑)
+ lumos loop cap-decision <編號> --decision extra-round|accept-risk --note "…"   # 跑滿上限沒過:先查方向(上網、至少兩個來源),再記人裁(破例再開一輪或接受風險)
+ lumos loop retro <編號> --template --write | --check | --record | --skip --note "…"   # 記了人裁、繼續之前寫跑滿回顧
+ lumos loop escape <編號> --stage … --severity … --desc "…"   # 放行後下游抓到可歸因的缺陷,記一筆逃逸帳(--list 看全帳)
+-lumos lint-waive <指紋> --note "…"   # 新增告警閘擋下的是誤報:附理由(去掉空白至少 10 字)放行、留痕;終端答 y 記成人放的,沒有互動終端記成 AI 放的(origin);--list 看放行過什麼並標出 AI 放的,人看過用 --ack --all
++lumos lint-waive <指紋> --note "…"   # 新增告警閘擋下的是誤報:附理由(去掉空白至少 10 字)放行、留痕;終端答 y 記成人放的,沒有互動終端記成 AI 放的(origin);多半是假告警、只提示不擋的八條 Kotlin 規則,用同一個指令加 --rule <編號> 判真假,理由寫「真的:…」或「假的:…」;--list 看放行過什麼並標出 AI 放的,人看過用 --ack --all
+ lumos note-audit reread-prepare --diff A..B --orchestrator claude|codex   # 回頭重讀:每篇要重讀的守檔筆記出一份給判定者的項目檔
+ lumos note-audit reread-record --prepared <項目檔> --report <報告>        # 判定者交回後記成對照紀錄(要提交才算)
+ lumos note-audit reread-check --diff A..B [--gate]   # 推送前掛鉤帶 --gate 照 note_reread.gate 擋;CI 與手動不帶,只印
+ lumos testmap affected --diff .. # 依改動推薦該跑哪些測試(建議性質)
+ lumos anchor verify|approve      # 測試/檢查檔的防篡改指紋
+ lumos ci-wait / ci-status        # push 後等 CI 結果 / 查上次結果
+ ```
+ 
+ CI 狀態用 `lumos ci-wait`，不要用 `gh run list`——結果要進治理帳。
+ 
+@@ -215,22 +215,22 @@ git 比 2.22 舊的，Lumos 一樣不會連遠端，但**看不出有沒有缺
+ | `note_shape.negation` | 提交時提醒新寫的否定現況句改成回頭條件（也受 `note_shape.gate` 管，總開關 off 時一起關） | warn / off | warn |
+ | `note_shape.tag_hints` | 提交時提醒摘要行前綴的寫法（也受 `note_shape.gate` 管） | warn / off | warn |
+ | `note_shape.lesson_hints` | 提交時提醒新寫的 PITFALL／RULE 補適用範圍：什麼情況適用、什麼情況不適用，教改測試或略過的要點名「測試抓到真 bug」（也受 `note_shape.gate` 管） | warn / off | warn |
+ | `note_shape.close_summary` | 筆記狀態改成收尾值、摘要卻一字沒動時提醒（也受 `note_shape.gate` 管） | warn / off | warn |
+ | `note_shape.wording` | 提交時提醒新寫句子的寫法：一行綁多支測試、數量句等（也受 `note_shape.gate` 管） | warn / off | warn |
+ | `note_audit.gate` | 筆記內容審（`note-audit check`；推送前掛鉤要接上這個指令才會擋，本工具鏈自己的掛鉤沒接） | block / warn / off | block |
+ | `note_lint.gate` | 筆記欄位的新規則（提交時的單篇快檢） | on / warn / off | warn |
+ | `ef_guard.gate` | 推送前的資料庫升級守衛（EF Core：改了資料表忘了產升級檔、升級檔會遺失資料或改名沒說明；用法見 [ef-guard](../skills/csharp-idioms/ef-guard.md)）。放寬要等改動上了遠端主線才算數 | block / warn / off | off（`lumos init --new` 開的 C# 專案寫好 block） |
+ | `ef_guard.budget_sec` | 其中叫 `dotnet` 的時間上限，一次推送合計；調高當次就生效 | 秒數 | 300 |
+ | `ef_guard.projects` | 其中用哪幾個啟動專案去問 EF Core：專案檔路徑，或 `{"path": …, "framework": …, "args": […]}`。寫了就等於同意每次推送執行它的啟動程式 | 清單 | 自己從專案檔找，剛好一個才用 |
+-| `vuln_scan.gate` | C# 套件的已知漏洞（`vuln-scan`）。從空專案用 `lumos init --stack csharp` 開的會設成 block；既有專案自己打開時，雲端檢查檔也要加 `configs/new-project/ci/csharp-starter.yml` 那兩步（`$FROM` 由同一個資料夾 `head.yml` 的「決定從哪一版比起」那一步設定，自己寫的雲端檔要一起加）。時間上限 `vuln_scan.budget_sec`，預設 120 秒 | block / warn / off | off |
+-| `dotnet_checks.gate` | C# 守門測試與故意寫錯的程式（`dotnet-checks`）。每個網站專案要有自己的測試專案，裡面放一份 `ApiGuardTests.cs`（範本在 `configs/new-project/csharp/starter/tests/App.Tests/`）。打開的方式同上一列；時間上限 `dotnet_checks.budget_sec`，預設 300 秒 | block / warn / off | off |
++| `vuln_scan.gate` | 套件的已知漏洞（`vuln-scan`）：C# 專案檔，與 Android 專案的 Gradle 鎖定檔（要裝 `osv-scanner`）。從空專案用 `lumos init --stack csharp`、或用 `lumos init --new --stack kotlin` 開的會設成 block；既有專案更新工具不會自動打開，自己打開時，雲端檢查檔也要加 `configs/new-project/ci/vuln.yml` 那一步，Android 另加 `kotlin.yml` 裡裝 osv-scanner 的那一步（`$FROM` 由同一個資料夾 `head.yml` 的「決定從哪一版比起」那一步設定，自己寫的雲端檔要一起加）。時間上限 `vuln_scan.budget_sec`，預設 120 秒 | block / warn / off | off |
++| `dotnet_checks.gate` | C# 守門測試與故意寫錯的程式（`dotnet-checks`）。每個網站專案要有自己的測試專案，裡面放一份 `ApiGuardTests.cs`（範本在 `configs/new-project/csharp/starter/tests/App.Tests/`）。打開的方式同上一列，雲端那一步在 `configs/new-project/ci/csharp-starter.yml`。只改文件的推送，上次完整通過、之後只差文件、工具沒換、雲端會跑這一步時，本機不跑（離開碼 4，帳記成沒跑）；想在本機跑就手動敲它。時間上限 `dotnet_checks.budget_sec`，預設 300 秒 | block / warn / off | off |
+ | `source_sets` | 明寫某個資料夾是測試還是正式碼，蓋在工具照資料夾名字認的結果上面（測試專用模組、名字以 Test 結尾的產品風味這類認錯的情況）。跟上面說的不同：**讀的是主線那一版**（分支與主線的分叉點），不是被推那個提交、也不是工作目錄，所以合進主線後才生效；雲端檢查要抓完整歷史，不然找不到分叉點、當成沒寫。宣告成測試的資料夾不出棧別題與情境題、不要求守檔筆記、選擇點不挑；風險型樣照掃、風險分級不變。`dir` 大小寫有別，每一段頭尾有空白算寫壞（略過資料夾設定沒有這條），指到不存在的資料夾不會有訊息。同一個資料夾寫兩次、`dir` 有萬用字元或以 `/` 開頭、`main` 指到 `src` 底下 `test` 或 `androidTest` 開頭的資料夾也都算寫壞。多項命中取最具體（段數最多）的一項，跟目標架構的第一條命中不同。`main` 只更正名字規則認錯的：路徑裡有 `src/test` 這類字樣的、測試地圖認的測試不變；`main` 寫在上層資料夾會把底下以 Test 結尾的原始碼集都變成正式碼。實機驗收不讀這個鍵（用它自己的 `exclude`）。任一項寫壞整個鍵這次不用、印一行提醒 | 清單，最多 50 項，每項正好 `{"dir": "<從專案根算起的資料夾>", "kind": "main" 或 "test", "why": "<理由，至少 10 個實字、最長 500 字元>"}` | 沒寫（照名字認） |
+ 
+ 改程式沒動筆記、連結斷掉、高風險改動沒有審查紀錄、測試或掛鉤檔被改過卻沒重新核可（`lumos anchor`）、找不到 Python 3.14，這些沒有開關。
+ 
+ ---
+ 
+ ## 裝與卸：一一對稱
+ 
+ ```bash
+ lumos bootstrap   # 一鍵全裝        ↔  lumos teardown   # 一鍵全拆
+diff --git a/governance/spec-decisions/Android新專案的套件漏洞擋得住_計劃.before.json b/governance/spec-decisions/Android新專案的套件漏洞擋得住_計劃.before.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..8a4a754264cfa94c6621d61cbcbb3747de7045a5
+--- /dev/null
++++ b/governance/spec-decisions/Android新專案的套件漏洞擋得住_計劃.before.json
+@@ -0,0 +1,327 @@
++{
++ "v": 2,
++ "plan": "Projects/Android新專案的套件漏洞擋得住_計劃.md",
++ "kind": "before",
++ "list": "74c568bb75bd",
++ "made": 1798692956805677000,
++ "base": "d7265f94625092a0941ce27389db6fa6cecd7671",
++ "explicit": false,
++ "sha": "63aa65f7f6cc25e23afc7c42cd129404",
++ "parts": 1,
++ "scans": [
++  {
++   "part": 1,
++   "none": []
++  }
++ ],
++ "rows": [
++  {
++   "id": "d-bab70c33",
++   "n": 1,
++   "situation": "鎖定檔裡的正式套件有已知漏洞,但嚴重度很低,或目前還沒有修好的版本。",
++   "now": "閘設 block 就一律擋,不分嚴重度,也不管有沒有修好的版本;只能走放行。",
++   "alt": "只擋某個嚴重度以上或已有修好版本的漏洞,其他只提示。",
++   "at": "S1",
++   "quote": "當鎖定檔裡正式執行路徑用到的套件有已知漏洞,閘設 block 時系統應擋下",
++   "found": true,
++   "same_as": null,
++   "basis": "",
++   "changed": "",
++   "category": "邊界值含不含"
++  },
++  {
++   "id": "d-51a5588e",
++   "n": 2,
++   "situation": "閘沒有設定,或設成 block 以外的值(含打錯字),而正式套件有漏洞。",
++   "now": "只寫了設成 block 時會擋,其他值會提示、略過還是報設定錯誤沒有寫。",
++   "alt": "未設定時照列但不擋;無法辨認的值視為設定錯誤並講出來。",
++   "at": "S1",
++   "quote": "閘設 block 時系統應擋下",
++   "found": true,
++   "same_as": null,
++   "basis": "",
++   "changed": "",
++   "category": "異常輸入"
++  },
++  {
++   "id": "d-679722c1",
++   "n": 3,
++   "situation": "放行的到期日剛好是今天。",
++   "now": "當天仍放過(預期值表:放行到今天離開碼 0),隔天才擋;用哪個時區算日期沒有寫。",
++   "alt": "到期日當天就重新擋,或明定以 UTC 或台北時間判斷,讓本機與雲端一致。",
++   "at": "S1",
++   "quote": "有還沒過期的放行時應放過並列出編號與到期日,過期應重新擋",
++   "found": true,
++   "same_as": null,
++   "basis": "",
++   "changed": "",
++   "category": "邊界值含不含"
++  },
++  {
++   "id": "d-25a30d8f",
++   "n": 4,
++   "situation": "放行紀錄缺理由、缺漏洞編號、缺到期日,或日期格式寫錯。",
++   "now": "條款只分還沒過期與已過期,殘缺或寫錯的放行怎麼處理沒有寫,也沒要求檢查理由。",
++   "alt": "缺任一欄或格式錯就視為無效放行,照樣擋並指出錯在哪。",
++   "at": "S1",
++   "quote": "有還沒過期的放行時應放過並列出編號與到期日",
++   "found": true,
++   "same_as": null,
++   "basis": "[Q4]",
++   "changed": "Q4 要求理由、漏洞編號、到期日三項,所以放行不會是永久或不分漏洞的開關;但殘缺時怎麼處理,Q4 沒有講。",
++   "category": "異常輸入"
++  },
++  {
++   "id": "d-a16fb0d0",
++   "n": 5,
++   "situation": "任何能改專案檔案的人(含代理)自己加一筆放行,或把到期日填到幾十年後。",
++   "now": "沒有限制誰能放行,也沒有到期日上限;沒過期就放過。",
++   "alt": "放行要經指定的人複核,或限制最長期限,超過就不認。",
++   "at": "S1",
++   "quote": "有還沒過期的放行時應放過",
++   "found": true,
++   "same_as": null,
++   "basis": "",
++   "changed": "",
++   "category": "權限"
++  },
++  {
++   "id": "d-98bd718c",
++   "n": 6,
++   "situation": "有漏洞的套件只出現在編譯或測試組態,例如只在 releaseCompileClasspath。",
++   "now": "不擋,只講有幾個,不列是哪些套件與公告。",
++   "alt": "逐筆列出但不擋,讓人能判斷是否該升版。",
++   "at": "S2",
++   "quote": "當有洞的套件只在編譯或測試用到,系統應不擋、講出有幾個",
++   "found": true,
++   "same_as": null,
++   "basis": "",
++   "changed": "",
++   "category": "其他"
++  },
++  {
++   "id": "d-e62ac1fd",
++   "n": 7,
++   "situation": "專案原本就用掃描工具的設定檔記錄已評估過、可忽略的漏洞。",
++   "now": "設定檔的忽略完全不算,照樣擋。",
++   "alt": "沿用帶理由與到期日的原生忽略項目,或至少提示它沒有被採用、該怎麼改寫成放行。",
++   "at": "S3",
++   "quote": "當專案自己放了設定檔要掃描工具忽略漏洞,系統應照樣擋",
++   "found": true,
++   "same_as": null,
++   "basis": "[Q4]",
++   "changed": "沒有放行三要件這條,可能直接沿用工具原生的忽略設定。",
++   "category": "惡意輸入"
++  },
++  {
++   "id": "d-56229e41",
++   "n": 8,
++   "situation": "本機推送時沒裝工具、抓不到資料庫或逾時。",
++   "now": "本機放行並講「沒查到」與原因,雲端判紅;但預期值表寫本機離開碼 3,條款沒說明 3 在推送時算放行。",
++   "alt": "本機也擋下推送;或在條款寫明離開碼 3 由推送掛鉤當成放行。",
++   "at": "S4",
++   "quote": "本機應放行並逐份講「沒查到」與原因,帶 `--ci` 時離開碼應是 1",
++   "found": true,
++   "same_as": null,
++   "basis": "[Q4]",
++   "changed": "沒有 Q4,可能本機與雲端一律放行或一律擋下。",
++   "category": "失敗路徑"
++  },
++  {
++   "id": "d-ff2c38be",
++   "n": 9,
++   "situation": "離線資料庫抓得到但已經很舊,或這次更新失敗、手上還有舊的一份。",
++   "now": "資料過舊算不算「沒查到」沒有寫。",
++   "alt": "超過指定天數就視為沒查到,或照查但印出資料庫日期。",
++   "at": "S4",
++   "quote": "如果沒裝工具、抓不到資料庫、逾時",
++   "found": true,
++   "same_as": null,
++   "basis": "",
++   "changed": "",
++   "category": "失敗路徑"
++  },
++  {
++   "id": "d-86176732",
++   "n": 10,
++   "situation": "同一份鎖定檔有一行讀不懂,但讀得懂的行裡有正式套件的漏洞。",
++   "now": "該份算沒查到;只寫明別份查到的漏洞照擋,同一份裡已查到的要不要擋沒有寫。",
++   "alt": "已查到的漏洞照擋,同時報這份沒查完整。",
++   "at": "S4",
++   "quote": "別份鎖定檔查到的漏洞應照擋",
++   "found": true,
++   "same_as": null,
++   "basis": "",
++   "changed": "",
++   "category": "異常輸入"
++  },
++  {
++   "id": "d-0d11ffc0",
++   "n": 11,
++   "situation": "有人手改鎖定檔:刪掉有漏洞那一行,或只留下「沒有套件」的那一行,但建置實際仍用該套件。",
++   "now": "檔案格式正確就算查過並通過,不核對鎖定檔與建置是否一致。",
++   "alt": "雲端重新產生或嚴格驗證鎖定檔,不一致就紅。",
++   "at": "S4",
++   "quote": "鎖定檔只寫著沒有套件時應算查過",
++   "found": true,
++   "same_as": null,
++   "basis": "",
++   "changed": "",
++   "category": "惡意輸入"
++  },
++  {
++   "id": "d-236dd1a8",
++   "n": 12,
++   "situation": "使用離線資料庫做不到,或第一次使用時必須連外查詢。",
++   "now": "條款沒有要求用離線資料庫,也沒有要求在手冊寫明送了什麼、送去哪;可能把套件清單送出去仍算通過。",
++   "alt": "加一條:預設只用離線資料庫、不送套件清單;做不到時手冊寫明送出的內容與目的地。",
++   "at": "S4",
++   "quote": "抓不到資料庫",
++   "found": true,
++   "same_as": null,
++   "basis": "[Q2]",
++   "changed": "這一項是照 Q2 指出條款缺漏;沒有 Q2,直接線上查詢會是可接受的做法。",
++   "category": "其他"
++  },
++  {
++   "id": "d-8352ebef",
++   "n": 13,
++   "situation": "專案同時有 .NET 與 Gradle,兩邊命中同一個公告,但套件、版本或鎖定檔不同。",
++   "now": "只列一筆;要保留哪一邊的套件與鎖定檔資訊沒有寫。",
++   "alt": "公告合併成一筆,但底下列出所有受影響的套件、版本與鎖定檔。",
++   "at": "S5",
++   "quote": "系統應兩邊都查,同一個公告只列一筆",
++   "found": true,
++   "same_as": null,
++   "basis": "",
++   "changed": "",
++   "category": "其他"
++  },
++  {
++   "id": "d-f78e09da",
++   "n": 14,
++   "situation": "改版前就有的 Gradle 專案沒有任何依賴鎖定檔,升級工具後跑雲端檢查。",
++   "now": "列成沒查到並印接法,帶 `--ci` 離開碼 1;沒寫過渡期,也沒寫閘沒開的舊專案是否一樣判紅。",
++   "alt": "舊專案在主動開閘前只提示,或給一段遷移期限。",
++   "at": "S6",
++   "quote": "當有一個建置根底下沒有記著正式執行路徑的鎖定檔,系統應把它列成沒查到並印接法",
++   "found": true,
++   "same_as": null,
++   "basis": "[Q4]",
++   "changed": "Q4 使雲端的沒查到要判紅;沒有它,缺鎖定檔的舊專案可能只提示。",
++   "category": "舊資料相容"
++  },
++  {
++   "id": "d-2734db65",
++   "n": 15,
++   "situation": "`buildSrc` 或 `build-logic` 底下的套件有漏洞,甚至自己帶了鎖定檔。",
++   "now": "寫「應不算」;是整個不掃,還是只在缺鎖定檔時不點名,沒有講清楚。",
++   "alt": "缺鎖定檔時不點名,但有鎖定檔就照掃、只提示。",
++   "at": "S6",
++   "quote": "`buildSrc` 與 `build-logic` 應不算",
++   "found": true,
++   "same_as": null,
++   "basis": "",
++   "changed": "",
++   "category": "其他"
++  },
++  {
++   "id": "d-a5272b69",
++   "n": 16,
++   "situation": "初始化時已經有同名的鎖定設定檔,但內容沒有真的開啟鎖定。",
++   "now": "原檔不動;要不要提醒內容不足、閘要不要照開,條款沒有寫。",
++   "alt": "保留原檔,但印出缺了什麼。",
++   "at": "S7",
++   "quote": "已經有同名設定時應不動它",
++   "found": true,
++   "same_as": null,
++   "basis": "",
++   "changed": "",
++   "category": "舊資料相容"
++  },
++  {
++   "id": "d-78a7df02",
++   "n": 17,
++   "situation": "只選 Kotlin 的新專案,使用者還沒把系統印出的那一行加進建置檔就推送。",
++   "now": "閘已設成 block,但沒有鎖定檔:本機放行並講沒查到,雲端判紅。",
++   "alt": "系統直接幫忙加那一行,或等出現鎖定檔後才開閘。",
++   "at": "S7",
++   "quote": "系統應寫好鎖定用的設定、把漏洞閘設成 block、印出要加的那一行",
++   "found": true,
++   "same_as": null,
++   "basis": "",
++   "changed": "",
++   "category": "其他"
++  },
++  {
++   "id": "d-d63634b1",
++   "n": 18,
++   "situation": "雲端下載 osv-scanner 失敗,或校驗碼對不上。",
++   "now": "只要求裝釘住版本並核對校驗碼,失敗時整步怎麼判、要不要繼續執行沒有寫明。",
++   "alt": "校驗碼不符就不執行該檔並立即判紅,訊息和一般下載失敗分開。",
++   "at": "S8",
++   "quote": "產出的雲端檔選了 Kotlin 時應裝釘住版本並核對校驗碼的 osv-scanner",
++   "found": true,
++   "same_as": null,
++   "basis": "",
++   "changed": "",
++   "category": "失敗路徑"
++  },
++  {
++   "id": "d-43cba4f3",
++   "n": 19,
++   "situation": "改版前已經產生過雲端檔的專案升級工具。",
++   "now": "只規定產出的雲端檔要有漏洞步驟,既有雲端檔要不要補、要不要提醒沒有寫。",
++   "alt": "偵測到缺步驟時提示要加的內容,但不覆蓋原檔。",
++   "at": "S8",
++   "quote": "產出的雲端檔選了 Kotlin 時應裝釘住版本並核對校驗碼的 osv-scanner、有「套件漏洞」那一步",
++   "found": true,
++   "same_as": null,
++   "basis": "",
++   "changed": "",
++   "category": "舊資料相容"
++  },
++  {
++   "id": "d-11be19f7",
++   "n": 20,
++   "situation": "既有專案的電腦端測試早就呼叫了無障礙檢查。",
++   "now": "直接擋,沒有分新舊,也沒寫例外或放行方式。",
++   "alt": "只擋新增的呼叫,舊的先列出提示、限期搬到裝置測試。",
++   "at": "S9",
++   "quote": "當電腦上跑的測試裡呼叫無障礙檢查,系統應擋",
++   "found": true,
++   "same_as": null,
++   "basis": "[Q1];專案 CLAUDE.md 最高指導原則第 1 條(抓得到的做成檢查)",
++   "changed": "沒有這兩項,可能只在手冊提醒,不做成會擋的檢查;Q1 沒有講舊呼叫要怎麼處理。",
++   "category": "舊資料相容"
++  },
++  {
++   "id": "d-cd6cca2c",
++   "n": 21,
++   "situation": "無障礙呼叫寫在兩邊共用的測試輔助目錄,或自訂命名的測試目錄。",
++   "now": "只分電腦上跑與裝置上跑,無法從位置判定的檔案怎麼算沒有寫。",
++   "alt": "依建置設定判定該目錄被哪種測試使用;判不出來就提示、不擋。",
++   "at": "S9",
++   "quote": "同樣的呼叫寫在裝置上跑的測試裡應不擋",
++   "found": true,
++   "same_as": null,
++   "basis": "",
++   "changed": "",
++   "category": "異常輸入"
++  },
++  {

@@ -1,0 +1,59 @@
+"""規則示範檔逐行刪:每刪一行,跑規則包自己的檢查(t_kotlin_rulepack_samples 第一條斷言用的同一支),記有沒有報、那條規則命中幾處。
+用法:samples.py <複本> <主線提交> <輸出.tsv> [第幾份/共幾份]。複本會被暫時改寫、跑完還原。"""
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.dont_write_bytecode = True
+import gen  # noqa: E402
+
+repo, base, out = os.path.abspath(sys.argv[1]), sys.argv[2], sys.argv[3]
+pack = repo + "/configs/ast-grep/kotlin-android"
+sg = shutil.which("ast-grep")
+spec = importlib.util.spec_from_file_location("ktcheck", pack + "/check.py")
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+
+def look(rid):
+    """→ (規則包檢查報了什麼, 好例與壞例各命中幾處)"""
+    probs = [str(p) for p in mod.check(sg)[1]]
+    n = []
+    for side in ("bad", "good"):
+        with tempfile.TemporaryDirectory() as d:
+            shutil.copytree(f"{pack}/samples/{side}/{rid}", d + "/x")
+            r = subprocess.run([sg, "scan", "-c", pack + "/sgconfig.yml", "--json=compact", "."], cwd=d + "/x", capture_output=True, text=True, check=False)
+            n.append(sum(h["ruleId"] == rid for h in json.loads(r.stdout or "[]")))
+    return probs, tuple(n)
+
+
+with tempfile.TemporaryDirectory() as t:
+    subprocess.run([sys.executable, HERE + "/gen.py", repo, base, t + "/m.json"], check=True, stdout=subprocess.DEVNULL)
+    muts = [(i, m) for i, m in enumerate(json.load(open(t + "/m.json", encoding="utf-8"))["mutants"]) if "/samples/" in m["file"]]
+if len(sys.argv) > 4:
+    at, of = map(int, sys.argv[4].split("/"))
+    muts = muts[at - 1::of]
+first = {}
+with open(out, "w", encoding="utf-8") as h:
+    for i, m in muts:
+        f, rid = f"{repo}/{m['file']}", m["file"].split("/samples/")[1].split("/")[1]
+        if rid not in first:
+            first[rid] = look(rid)
+            print(rid, "沒改壞", first[rid], flush=True)
+        src = open(f, encoding="utf-8").read()
+        try:
+            with open(f, "w", encoding="utf-8") as w:
+                w.write(gen.apply(src, m))
+            probs, n = look(rid)
+        finally:
+            with open(f, "w", encoding="utf-8") as w:
+                w.write(src)
+        new = [p for p in probs if p not in first[rid][0]]
+        kind = "紅" if new else "命中數變了,檢查沒報" if n != first[rid][1] else "沒差:檢查沒報、命中數一樣"
+        print(i, m["line"], os.path.basename(m["file"]), kind, n, (new or [""])[0][:200], m["old"][:80].replace("\t", " "), sep="\t", file=h, flush=True)

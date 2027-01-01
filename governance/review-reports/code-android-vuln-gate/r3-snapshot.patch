@@ -1,0 +1,463 @@
+# lumos-freeze v1 base=- from=682fa074a81aa8de6af3975e1f1c01954c4db30f head=c4ef88a18d47612426395cccd99e8eaaf45f42e1
+diff --git a/configs/new-project/kotlin/dependency-locking.gradle b/configs/new-project/kotlin/dependency-locking.gradle
+index 047896cb69b2dbbed96abb455885209a307644a2..65c0f6402538758632cc4225043e3bfc82ec7eb9 100644
+--- a/configs/new-project/kotlin/dependency-locking.gradle
++++ b/configs/new-project/kotlin/dependency-locking.gradle
+@@ -7,22 +7,22 @@ allprojects { p ->
+     // 哪些組態算隨 App 出去;跟 lumos 套件漏洞檢查的認法是同一條,改這裡它不會跟著變
+     def shipped = { it.name ==~ /(.*R|r)untimeClasspath/ && !(it.name ==~ /(test(Fixtures)?|.*Test(Fixtures)?|debug|.*Debug)RuntimeClasspath/) }
+     def locked = p.objects.property(Boolean).convention(false)
+     ['com.android.application', 'com.android.dynamic-feature', 'application', 'org.springframework.boot'].each { id ->
+         p.pluginManager.withPlugin(id) {
+             locked.set(true)
+             p.dependencyLocking { lockMode = LockMode.STRICT }
+             p.configurations.configureEach { c -> if (shipped(c)) c.resolutionStrategy.activateDependencyLocking() }
+         }
+     }
+-    // 每個模組都登記:只有函式庫的專案沒有東西要核對,但雲端照樣叫得到這個工作
+-    p.tasks.register('verifyDependencyLocks') { t ->
++    // 每個模組都登記:只有函式庫的專案沒有東西要核對,但雲端照樣叫得到這個工作。已經有同名的就不加:這支檔被接上兩次時才不會整個建置失敗
++    if (!p.tasks.names.contains('verifyDependencyLocks')) p.tasks.register('verifyDependencyLocks') { t ->
+         t.group = 'verification'
+         t.description = '核對鎖定檔跟建置用的套件一致;鎖定檔沒跟著改就失敗'
+         def roots = p.provider { p.configurations.findAll { locked.get() && it.canBeResolved && shipped(it) }.collectEntries { [it.name, it.incoming.resolutionResult.rootComponent] } }
+         t.doLast {
+             def bad = []
+             roots.get().each { name, root ->
+                 def seen = new HashSet(), todo = [root.get()]
+                 while (todo) {
+                     def n = todo.pop()
+                     if (!seen.add(n.id)) continue
+diff --git a/docs/lumos-toolchain-knowledge/Projects/Android新專案的套件漏洞擋得住_計劃.md b/docs/lumos-toolchain-knowledge/Projects/Android新專案的套件漏洞擋得住_計劃.md
+index 962d529c81f9d0f5c03fbbaf2421809ad794af27..d0d40b0feaf4eab0b5f9eb0a95248e97b98360c2 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/Android新專案的套件漏洞擋得住_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/Android新專案的套件漏洞擋得住_計劃.md
+@@ -75,22 +75,23 @@ RETIRE-IF: 到 2027-06-30 Android 專案一筆真的漏洞都沒擋到、放行
+ 
+ ## 做法
+ 
+ ### 1. 漏洞閘看鎖定檔
+ 
+ - **查什麼**:被推那一版裡每一份名叫 `gradle.lockfile` 的檔。只有「正式執行路徑」用到的套件有洞才擋,也就是組態名等於 `runtimeClasspath`(一般 JVM 模組)或結尾是 `RuntimeClasspath`(Android 每個版本一份),扣掉兩種:
+   - 測試:去掉結尾之後,剩下的以 test、Test、testFixtures 或 TestFixtures 收尾(`testRuntimeClasspath`、`debugUnitTestRuntimeClasspath`)。只看收尾,所以產品風味叫 abTest 時,`abTestReleaseRuntimeClasspath` 照樣算正式。
+   - 除錯版:剩下的是 debug,或以 Debug 收尾。它不隨 App 出去。
+   - 其他認不出的一律算正式。剩下這幾種(只在編譯、測試、除錯版用)講一句有幾個、不擋。
+ - **怎麼查**:叫 osv-scanner,先抓整包 Maven 漏洞資料庫到本機再比。連出去的只有「給我這一包」,套件清單不送出去;每一次呼叫都帶離線比對的旗標,沒有不帶的路徑。每次都要它跟官方對一次是不是最新的。
++- **只問一次**:把每一份鎖定檔讀懂的套件合成一份交給工具,結果再依套件名加版本分回各份。專案自己的檔不交給工具,所以沒有哪一份能讓整批沒結果。
+ - **一律給它一份空的設定檔**,專案自己放的設定不生效。
+-- **真的查過**=閘自己讀懂鎖定檔的每一行,而且工具列出的「套件名加版本」跟自己讀到的是同一組(比內容,不比數量:檔首多一個看不見的字元時,數量一樣、名字已經壞了;同一行寫兩次時,數量不同、內容一樣)。每一行只能是 `群組:名稱:版本=組態清單`、`empty=組態清單`、註解或空行;有一行不是就算沒查到。自己讀到 0 個套件的那份不用叫工具,算查過。
++- **真的查過**=閘自己讀懂鎖定檔的每一行,而且這一份的每一個「套件名加版本」工具都有列出來(比內容,不比數量:同一行寫兩次時數量不同、內容一樣)。每一行只能是 `群組:名稱:版本=組態清單`、`empty=組態清單`、註解或空行;有一行不是就算沒查到。自己讀到 0 個套件的那份不用叫工具,算查過。
+ - **叫工具時檔案路徑前面加上檔案種類**:路徑含冒號時,工具會把冒號前面當成種類而找不到檔。
+ - **工具太舊**算沒查到,印最低版本與裝法;找工具與判版本照秘密掃描那道的做法。
+ - **沒查到**:沒裝工具、工具太舊、抓不到資料庫、時間到、離開碼不是 0 也不是 1、輸出讀不懂、套件對不上。逐份鎖定檔列名與原因。其他鎖定檔查到的漏洞照擋;同一份裡讀得懂的那幾行查到的也照擋,另外講這一份沒查完整。
+ - **編號**:取 GHSA;主編號不是 GHSA 時從別名裡找。都沒有就印出它的編號,不能逐筆放行,跟 C# 那邊一樣。
+ - **兩種技術棧都有**:先查鎖定檔再查 .NET,共用同一個時間上限與同一份放行;同一個公告只列一筆,兩邊的檔都寫在上面。放行也是一筆管兩邊(有幾十則公告同時列了兩種套件),所以放行清單要印它這次蓋到哪些檔。
+ - **擋下的那一筆**:公告編號與網址放最前面,套件與檔案接在後面;太多時寫「另有幾個」,不能默默截掉。Gradle 的多講一句:升級版本號之後要重寫鎖定檔並一起提交。
+ - 閘設 warn、單次略過、記帳、離開碼一律照 [[Projects/CSharp新專案起點就擋得住_計劃]] 的定義,不另外寫一套。「沒有東西可查」那句改成兩種都沒有才講;共用訊息裡寫死 .NET 或「個專案」的字句改成中性或各講各的。
+ 
+ ### 2. 沒有鎖定檔
+ 
+@@ -185,20 +186,21 @@ RETIRE-IF: 到 2027-06-30 Android 專案一筆真的漏洞都沒擋到、放行
+ | S2 | 只記在 `debugRuntimeClasspath` | 離開碼 0,講有 1 個不隨 App 出去 | AI 定:沒選「除錯版也擋」,除錯工具不隨 App 出去 |
+ | S4 | 鎖定檔第一行前面有看不見的檔頭字元,接著就是有洞的套件 | 本機離開碼不是 0,`--ci` 是 1 | AI 定:沒選「只比數量」,那樣會算查過、沒問題 |
+ | S4 | 同一行寫了兩次、沒有漏洞 | 離開碼 0 | AI 定:沒選「照行數比」,會永遠沒查到 |
+ | S3 | 鎖定檔旁邊放一份要工具全部忽略的設定 | 離開碼 1 | AI 定:沒選「尊重專案的設定」,放行要有到期日,那份設定沒有 |
+ | S4 | 查不到漏洞資料,本機推送,只有這一份鎖定檔 | 離開碼 3,畫面有「沒查到」 | Q4「本機推送講「沒查到」」 |
+ | S4 | 查不到漏洞資料,帶 `--ci` | 離開碼 1 | Q4「雲端那次沒查到就紅」 |
+ | S4 | 兩份鎖定檔,一份有一行亂寫、另一份有漏洞 | 離開碼 1,兩件都講 | AI 定:沒選「有讀不懂就整次放過」,已經看到的洞不該放過 |
+ | S4 | 同一份鎖定檔一行亂寫、另一行有漏洞 | 離開碼 1,兩件都講 | AI 定:沒選「這份整個算沒查到就放過」,看到的洞不該放過 |
+ | S4 | 鎖定檔只有 `empty=releaseRuntimeClasspath` | 離開碼 0,算查過 | AI 定:沒選「算沒查到」,那是 Gradle 寫下的「沒有套件」 |
+ | S4 | 一份只寫著沒有套件、另一份有套件,沒裝工具 | 本機離開碼 3,帳記沒查到 | AI 定:沒選「有一份算查過就通過」,那次什麼都沒比到 |
++| S4 | 二十份鎖定檔,其中幾份單獨交給工具會失敗,有洞的夾在中間 | 離開碼 1,點名有洞的那一份 | AI 定:沒選「分批再問、問滿次數就算沒查到」,那樣有洞的會推得出去 |
+ | S5 | 只有 .NET 專案,機器上沒有 osv-scanner | 跟改動前同樣的離開碼與畫面 | AI 定:沒選「先檢查兩個工具都在」,用不到的不該要人裝 |
+ | S6 | 兩個並排的建置,一個有鎖定檔、沒有漏洞,另一個沒有鎖定檔 | 本機離開碼 0 並點名另一個;帶 `--ci` 是 1 | AI 定:沒選「有一份就算」,沒有的那個完全沒看過 |
+ | S6 | 並排多一個 `build-logic`,裡面有一份帶漏洞的鎖定檔 | 離開碼 0,講一句沒看 | AI 定:沒選「照查」,它不隨 App 出去 |
+ | S6 | 最外層有鎖定檔,裡面另有一個有自己設定檔的建置、沒有鎖定檔 | 帶 `--ci` 也是 0,講一句 | AI 定:沒選「也要有」,只有函式庫的建置產不出來,會永遠紅 |
+ | S7 | 只選 Kotlin 的空資料夾 | 設定檔寫了,`vuln_scan.gate` 是 block | AI 定:沒選「等有鎖定檔再開」,那樣沒有人會回來開 |
+ | S7 | 已經有自己的 `gradle/dependency-locking.gradle` | 內容不變 | AI 定:沒選「蓋掉」,那是專案的檔 |
+ | S7 | 已經有 Android Studio 開好的程式,帶 `--new` 初始化 | 設定檔寫了、閘是 block、印三步 | AI 定:沒選「有程式就不開」,最常見的順序就是這樣 |
+ | S8 | 混合專案這次只查到 .NET | Android 那一列不顯示有在跑 | AI 定:沒選「兩列看同一個數字」,沒查到會被看成查過 |
+ | S8 | 同時選 C# 與 Kotlin | 雲端檔裡 `vuln-scan` 只出現一次 | AI 定:沒選「各放一步」,同一道閘跑兩次一樣的東西 |
+ | S8 | 專案自己的雲端檔只有裝工具與套件漏洞兩步 | 點名少了核對鎖定檔那一步,印要貼的那一段 | AI 定:沒選「只查兩步」,鎖定檔過期時沒有人會發現 |
+@@ 刪節 @@ 原文暫存本機
+@@ -269,10 +271,11 @@ REVISIT:2027-06-30 看 Android 專案的漏洞帳:擋了幾筆、放行幾筆、
+ 
+ - 還原程式提交之後,已經初始化過的專案要同時從 `.lumos/config.json` 拿掉 `lint_new.include_test_paths` 與 `lint_new.test_path_rules`(舊版只認得前一格,測試檔每條規則都會算,量到過 995 筆),並知道純 Kotlin 專案的漏洞閘會變回「沒有東西可查、通過」。雲端檔裡裝工具、核對鎖定與 Lint 那幾步是專案自己的,留著不會壞。
+ - 鎖定設定與鎖定檔留著照常能用。
+ - 只想關掉:把 `vuln_scan.gate` 改成 off(要上了主線才算數)。雲端那一步閘沒開時自己講沒開、不會紅。
+ 
+ ## 審計修正紀錄
+ 
+ - r1(2026-12-31,4 席):29 條/blocking 13/正式路徑的名字認錯會整類放過、鎖定檔過期雲端照綠、舊專案補設定會放鬆或假通過、無障礙規則的資料夾認錯;29 條全部折入。
+ - 報告在 `governance/review-reports/android-vuln-gate/`(`r1-` 開頭四份加 `r1-intake.md`)。同一次加進 Oreo 新准的兩件(做法 6、7)。新增的核對工作:不加它的最小解是雲端改跑完整建置,慢得多,而且一般 JVM 專案的測試照樣不會解析正式路徑。
+ - 代碼審 r1(2026-12-31,7 席):27 條,折 26 條、放行 1 條。改到條款的三處:兩個官方來源分開判斷、什麼都沒比到不算通過、自己的雲端檔少了核對那一步要點名。報告在 `governance/review-reports/code-android-vuln-gate/`。
++- 代碼審 r2(2026-12-31,2 席):6 條/blocking 2/上一輪的對半分開再問有次數上限,壞的多時漏掉有洞的那份,換成合成一份只問一次;閘沒開時少講了核對那一步會紅。全部折入。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/套件漏洞閘.md b/docs/lumos-toolchain-knowledge/Systems/套件漏洞閘.md
+index dec07c2ecf1308d8617962d706bf0d8183420105..f01eec9a0b14f76a801de7453072845441025ec7 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/套件漏洞閘.md
++++ b/docs/lumos-toolchain-knowledge/Systems/套件漏洞閘.md
+@@ -18,20 +18,21 @@ summary: |-
+   WHY:先還原、再叫官方的列漏洞指令,資料來源固定指定官方來源 [出處:[[Projects/CSharp新專案起點就擋得住_計劃]] 2026-12-30 設計審第 2 輪] [因:還原時附帶的稽核會被專案設定騙過(清掉稽核來源、換設定檔時一個字都不講)] [不選:蓋掉專案設定或注入建置檔——第 1、2 輪審查各找到新的蓋不住的寫法;另裝 osv-scanner——C# 用內建的就夠,不用多一個工具] [代價:公司網路擋掉官方來源就查不到] [test:t_vuln_project_cannot_silence]
+   WHY:查不到時本機講一句就放行、雲端紅 [出處:[[Projects/CSharp新專案起點就擋得住_計劃]] 2026-12-30 Oreo 代裁,待主人複核] [因:兩邊都放過就等於沒檢查;本機也擋的話,斷網時誰都推不了] [代價:雲端偶發連不上會整次紅,要重跑] [test:t_vuln_unknown_is_said]
+   PITFALL:專案引用帶進來的漏洞在引用端看不到 [出處:2026-12-30 設計審第 2 輪邊界席重現] [根因:經捷徑路徑還原時,專案引用帶進來的套件會從引用端的結果消失,macOS 的暫存資料夾就是捷徑] [觸發:在暫存資料夾裡還原專案] [不適用:測試抓到真 bug 時別改預期值] [修法:隔離工作樹的路徑先換成真實路徑] [repro:在 /tmp 底下還原一個引用別的專案的專案,再列漏洞,跟 /private/tmp 底下的結果比]
+   PITFALL:列漏洞的指令離開碼 0,卻一個專案都沒查成 [出處:2026-12-30 實測缺匯入檔的專案] [根因:專案檔缺匯入檔時還原照樣成功,列的那一步把錯誤印成文字而不是 JSON] [觸發:只看離開碼就當成查過] [不適用:測試抓到真 bug 時別改預期值] [修法:要是合法的 JSON、沒列出問題、而且有列到這個專案自己才算查過] [test:t_vuln_unknown_is_said]
+   PITFALL:試連線失敗就當成斷網,會讓查得成的查漏整段沒跑、推送照放行 [出處:2026-12-31 代碼審第 1 輪三席重現] [根因:兩個官方來源共用一個「連不上」的記號;而且試的是 Python、去連的是別的工具,憑證庫不同] [觸發:在外部工具之前自己先試一次連線] [不適用:測試抓到真 bug 時別改預期值] [修法:記號照來源分開,有任何回應都算連得上,雲端不試] [test:t_vuln_offline_per_source]
+   SEE:[[Projects/CSharp新專案起點就擋得住_計劃]] [[Systems/secret-scan]] [[Systems/contract-diff]] [[Systems/bound-tests-gate]] [[Projects/套件弱點推送前只提醒_計劃]]
+   WHY:Android 只讀鎖定檔、拿整包漏洞資料庫在本機比 [出處:[[Projects/Android新專案的套件漏洞擋得住_計劃]] 2026-12-31 Oreo 代裁,待主人複核] [因:套件清單不送出去;讀文字不會執行專案的建置] [不選:推送時叫 Gradle 解析套件——慢,而且會執行專案的程式] [代價:沒寫進鎖定檔的看不到,鎖定檔有沒有跟著改只在雲端核對] [test:t_vuln_gradle_never_sends_list]
+   WHY:只有正式執行路徑用到的才擋,測試、除錯與只在編譯時用的只講有幾個 [出處:[[Projects/Android新專案的套件漏洞擋得住_計劃]]〈為什麼〉,2026-12-31 量五個公開專案] [因:整份都擋的話 12 個命中只有 4 個真的隨 App 出去] [代價:建置外掛自己的漏洞不擋] [test:t_vuln_gradle_only_shipped]
+   PITFALL:掃描工具沒看到東西也說沒事 [出處:2026-12-31 實測] [根因:鎖定檔讀不懂時它當成沒有套件;專案自己放的設定檔能讓漏洞全部消失,離開碼都是 0] [觸發:只看外部掃描工具的離開碼] [不適用:測試抓到真 bug 時別改預期值] [修法:自己也讀一次鎖定檔跟它列的套件對帳,並強制換成空的設定檔] [test:t_vuln_gradle_unknown_is_said]
+   WHY:連網的那幾步先花幾秒試一次連線,連不上就縮短等待,同一個來源已經等到時間到的後面不再等;兩個官方來源分開記,雲端不試 [出處:[[Projects/Android新專案的套件漏洞擋得住_計劃]] 2026-12-31 Oreo 代裁,待主人複核] [因:連線一直沒回應時兩道合計要空等約 7 分鐘] [不選:連不上就直接判沒查到——有快取時其實查得成] [test:t_vuln_offline_does_not_wait]
++  PITFALL:把專案的鎖定檔一份份直接交給掃描工具,一份讓它失敗就整批沒結果,有洞的那份跟著被放過 [出處:2026-12-31 Android 新專案代碼審第 1、2 輪] [根因:工具對整批只回一個成敗;再問的次數一有上限就漏,沒上限就用完時間] [觸發:一次交很多份檔給別人的工具] [不適用:工具會逐份回報成敗] [修法:自己讀懂後合成一份只問一次,再分回各份] [test:t_vuln_gradle_one_bad_file]
+ verified_by:
+   - "[[Verification/2026-12-30_CSharp新專案起點實跑]]"
+   - "[[Verification/2026-12-31_Android新專案擋漏洞實跑]]"
+ ---
+ # 套件漏洞閘
+ 
+ 推送前與雲端把專案裡每一個 C# 專案檔、每一份 Gradle 鎖定檔各查一次,有公開漏洞就擋。它是 `scripts/lumos` 的 `cmd_dotnet_gate` 帶 `vuln-scan` 那一半(`_vs_` 開頭的函式,Gradle 那一半是 `_gl_` 開頭)與兩道閘共用的骨架(`_dn_` 開頭)。預設關;從空專案用初始化開的 C# 專案、選了 Kotlin 的新專案會打開(跟 C# 一起選、而 C# 起點沒寫成時不開)。條款、離開碼與每一種「沒查到」的定義在 [[Projects/CSharp新專案起點就擋得住_計劃]],Gradle 那一半在 [[Projects/Android新專案的套件漏洞擋得住_計劃]]。
+ 
+ 設定怎麼讀(幾版取最嚴)跟 [[Systems/secret-scan]] 同一支函式。離開碼 3 是「整次沒檢查」,掛鉤照既有說法講,不會記成通過。
+ 
+diff --git a/scripts/lumos b/scripts/lumos
+index 6f37233e15e29735e4947d48940528dfd565f75c..74b83bb5e9472ccd34045dd7158453eca4990fc4 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -76796,21 +76796,20 @@ def _vs_work(run):
+ # ── 套件漏洞:Gradle 鎖定檔(Projects/Android新專案的套件漏洞擋得住_計劃〈做法〉1、2)──
+ # 鎖定檔是 Gradle 寫下的「實際用哪個套件的哪一版、用在哪幾種用途」。只讀文字,不執行專案的建置。
+ 
+ _GL_LOCK = "gradle.lockfile"
+ _GL_WRITE = "./gradlew :<模組>:dependencies --write-locks(每個會出貨的模組各跑一次)"
+ _GL_BUILD_ONLY = frozenset(("buildSrc", "build-logic"))      # 放建置邏輯的資料夾,不隨 App 出去
+ _GL_LINE_RE = re.compile(r"([\w.\-]+:[\w.\-]+):([^\s:=]+)=(\S*)", re.ASCII)
+ _GL_NOT_SHIPPED_RE = re.compile(r"(?:(?:^t|T)est(?:Fixtures)?|(?:^d|D)ebug)$")
+ _GL_OSV_MIN = (2, 5, 1)      # 量過的就是這一版;旗標名稱在更早的版本改過
+ _GL_OSV_DB = "https://osv-vulnerabilities.storage.googleapis.com/Maven/all.zip"
+-_GL_SPLIT_MAX = 16           # 整批查不成時最多再問幾次:對半分,一百份裡壞一份要 14 次
+ _VS_WHERE_MAX = 12
+ 
+ 
+ def _gl_shipped(conf):
+     """這個組態(Gradle 替每種用途分開列的套件清單)隨 App 出去嗎。正式執行的組態:一般 JVM 叫 runtimeClasspath,Android 是「版本名加 RuntimeClasspath」。
+     扣掉測試與除錯版,只看收尾:產品風味可以叫 abTest,它的正式版是 abTestRelease…,不能當成測試。"""
+     m = re.fullmatch(r"(?:runtimeClasspath|(.+)RuntimeClasspath)", conf)
+     return m is not None and _GL_NOT_SHIPPED_RE.search(m[1] or "") is None
+ 
+ 
+@@ -76871,79 +76870,58 @@ def _gl_osv(run):
+         return None, f"找不到 osv-scanner({why})。{how}"
+     rc, out, err = run.call(exe, "--version", cap=20)
+     m = re.search(r"osv-scanner version:\s*v?(\d+)\.(\d+)\.(\d+)", out)
+     if rc != 0 or m is None:
+         return None, f"問不到 osv-scanner 的版本:{run.why(rc, err, out)}"
+     if tuple(map(int, m.groups())) < _GL_OSV_MIN:
+         return None, f"osv-scanner 太舊({'.'.join(m.groups())}),要 {'.'.join(map(str, _GL_OSV_MIN))} 以上。{how}"
+     return exe, None
+ 
+ 
+-def _gl_ask(run, exe, rels):
+-    """拿整包 Maven 漏洞資料庫在本機比這幾份鎖定檔 → ({檔: ([(套件, 版本)], [(公告編號, 網址, 風險, 套件, 版本)])}, 沒查到的原因或 None)。
++def _gl_ask(run, exe, pkgs):
++    """拿整包 Maven 漏洞資料庫在本機比這些套件 → ({(套件, 版本): [(公告編號, 網址, 風險)]}, 沒查到的原因或 None)。
++    ★全部的鎖定檔合成一份、只問一次,專案自己的檔不交給工具★:一份份交的話,一份讓它失敗就整批沒結果;分開再問不是問太多次,就是問到上限時漏掉好的那幾份。
+     ★每一次都帶離線比對與空的設定檔★:套件清單不送出去;專案自己放的設定能讓漏洞全部消失,不採用。"""
+-    conf = os.path.join(run.scratch, "osv-empty.toml")
+-    open(conf, "w").close()
+-    rc, out, err = run.online(exe, "scan source --offline-vulnerabilities --download-offline-databases --all-packages --format json --config " + _sh_quote(conf)
+-                              + "".join(" -L " + _sh_quote(f"{_GL_LOCK}:{os.path.join(run.root, rel)}") for rel in rels), _GL_OSV_DB)
++    conf, lock = (os.path.join(run.scratch, x) for x in ("osv-empty.toml", "osv-all.lockfile"))
++    _write_lf(Path(conf), "")
++    _write_lf(Path(lock), "".join(f"{name}:{ver}=runtimeClasspath\n" for name, ver in sorted(pkgs)))
++    rc, out, err = run.online(exe, f"scan source --offline-vulnerabilities --download-offline-databases --all-packages --format json --config {_sh_quote(conf)} -L {_sh_quote(f'{_GL_LOCK}:{lock}')}", _GL_OSV_DB)
+     if rc not in (0, 1):
+         return {}, run.why(rc, err, out)
+     got = {}
+     try:
+-        for one in json.loads(out)["results"] or ():
+-            rel = os.path.relpath(os.path.realpath(one["source"]["path"]), run.root)
+-            pkgs, vulns = got.setdefault(rel, ([], []))
+-            for p in one.get("packages") or ():
+-                name, ver = p["package"]["name"], p["package"]["version"]
+-                pkgs.append((name, ver))
+-                for v in p.get("vulnerabilities") or ():
+-                    m = next(filter(None, (_VS_ID_RE.fullmatch(str(x)) for x in (v["id"], *(v.get("aliases") or ())))), None)
+-                    vid = "GHSA" + m[0][4:].lower() if m else ""
+-                    vulns.append((vid, f"https://github.com/advisories/{vid}" if vid else f"https://osv.dev/vulnerability/{v['id']}",
+-                                  str((v.get("database_specific") or {}).get("severity") or "風險沒寫"), name, ver))
++        for p in (p for one in json.loads(out)["results"] or () for p in one.get("packages") or ()):
++            vulns = got.setdefault((p["package"]["name"], p["package"]["version"]), [])
++            for v in p.get("vulnerabilities") or ():
++                m = next(filter(None, (_VS_ID_RE.fullmatch(str(x)) for x in (v["id"], *(v.get("aliases") or ())))), None)
++                vid = "GHSA" + m[0][4:].lower() if m else ""
++                vulns.append((vid, f"https://github.com/advisories/{vid}" if vid else f"https://osv.dev/vulnerability/{v['id']}",
++                              str((v.get("database_specific") or {}).get("severity") or "風險沒寫")))
+     except (ValueError, RecursionError, KeyError, TypeError, AttributeError):
+         return {}, "osv-scanner 的輸出讀不懂"
+     return got, None
+ 
+ 
+-def _gl_ask_all(run, exe, rels):
+-    """一次比全部 → (同 _gl_ask 的第一項, {查不成的檔: 原因})。查不成就對半分開再問:壞的那份不能拖累別份;
+-    問的次數有上限(每問一次都要重讀整包資料庫),問完還分不出來的照上一次的原因講沒查到。"""
+-    got, why, todo, asks = {}, {}, [(rels, None)], 1 + _GL_SPLIT_MAX
+-    while todo:
+-        part, bad = todo.pop(0)
+-        if asks:
+-            asks -= 1
+-            one, bad = _gl_ask(run, exe, part)
+-            got.update(one)
+-            if bad and len(part) > 1:
+-                half = len(part) // 2
+-                todo += [(part[:half], bad), (part[half:], bad)]
+-                continue
+-        if bad:
+-            why.update(dict.fromkeys(part, bad))
+-    return got, why
+-
+-
+ def _gl_judge(run, read, got, why, add):
+-    """工具列的跟自己讀到的逐份對帳;隨 App 出去的有洞套件交給 add,對不上或沒查到的記下來。why:整批的原因,或 {檔: 原因}。"""
++    """工具列的分回每一份鎖定檔對帳;隨 App 出去的有洞套件交給 add,少列或沒查到的記下來。why:沒查成的原因。"""
+     inside, bare = set(), 0
+     for rel, (pkgs, _out, bad) in read.items():
+-        listed, vulns = got.get(rel, ((), ()))
+-        for vid, url, sev, name, ver in vulns:
+-            if pkgs.get((name, ver), True):
+-                add(vid, url, sev, name, ver, rel, "")
+-            else:
+-                inside.add((name, ver))
+-        gap = f"第 {bad} 行讀不懂,這一份沒查完整" if bad else (why.get(rel) if isinstance(why, dict) else why) if pkgs else None
+-        if gap is None and set(listed) != set(pkgs):
+-            gap = f"osv-scanner 列的套件跟鎖定檔對不上(它列了 {len(set(listed))} 個,鎖定檔有 {len(pkgs)} 個)"
++        for (name, ver), out in pkgs.items():
++            for vid, url, sev in got.get((name, ver), ()):
++                if out:
++                    add(vid, url, sev, name, ver, rel, "")
++                else:
++                    inside.add((name, ver))
++        gap = f"第 {bad} 行讀不懂,這一份沒查完整" if bad else why if pkgs else None
++        lost = sum(k not in got for k in pkgs)
++        if gap is None and lost:
++            gap = f"osv-scanner 列的套件跟鎖定檔對不上(這一份的 {len(pkgs)} 個裡少列了 {lost} 個)"
+         if gap:
+             run.lock_undecided += 1
+             run.unknown.append((rel, gap, None))
+         elif pkgs:
+             run.lock_checked += 1
+         else:
+             bare += 1
+     if run.lock_checked or not run.lock_undecided:      # 只寫著「沒有套件」的那幾份,不能讓什麼都沒比到的一次變成通過
+         run.lock_checked += bare
+     if inside:
+@@ -76955,25 +76933,25 @@ def _gl_scan(run, files, add):
+     locks = [f for f in files if os.path.basename(f) == _GL_LOCK]
+     skip = [f for f in locks if _GL_BUILD_ONLY & set(f.split("/")[:-1])]
+     if skip:
+         run.said.append(f"放建置邏輯的資料夾(buildSrc、build-logic)裡的鎖定檔沒看:{'、'.join(skip[:_VS_WHERE_MAX])}")
+     read = {}
+     for rel in locks:
+         if rel not in skip:
+             read[rel] = _gl_parse(_dn_read(os.path.join(run.root, rel), "utf-8"))
+     if not _gl_need(run, files, [rel for rel, (_p, out, _b) in read.items() if out]) and not locks:
+         return False
+-    want = [rel for rel, (pkgs, _o, _b) in read.items() if pkgs]
++    want = {k for pkgs, _o, _b in read.values() for k in pkgs}
+     exe, why = _gl_osv(run) if want else (None, None)
+     got = {}
+     if exe:
+-        got, why = _gl_ask_all(run, exe, want)
++        got, why = _gl_ask(run, exe, want)
+     _gl_judge(run, read, got, why, add)
+     return True
+ 
+ 
+ # ── 起點檢查:守門測試與必中的壞程式 ──
+ 
+ def _dc_props(run, rel, more=""):
+     """問建置工具一個專案是不是測試、是不是網站、直接引用誰 → (字典, 沒問到的原因或 None)。要先還原:是不是測試由套件決定。"""
+     path = _sh_quote(os.path.join(run.root, rel))
+     rc, out, err = run.dotnet(f"msbuild {path} -getProperty:IsTestProject,UsingMicrosoftNETSdkWeb,TargetFramework,TargetFrameworks -getItem:ProjectReference {more}")
+diff --git a/scripts/lumos_tests/test_gradle_vuln.py b/scripts/lumos_tests/test_gradle_vuln.py
+index 5d8c4172624c0f6fc9652087af4e890504d5f6cd..63ed3683e1808cf2e70bd4f2b578e9fb3c181d92 100644
+--- a/scripts/lumos_tests/test_gradle_vuln.py
++++ b/scripts/lumos_tests/test_gradle_vuln.py
+@@ -229,41 +229,36 @@ def t_vuln_offline_does_not_wait():
+         check("連得上:不縮短", rc == 1 and _CSS_GHSA in out, f"rc={rc}\n{out}")
+     finally:
+         m._dn_reachable, m._DN_OFFLINE_CAP = saved
+     e = {**os.environ, "HTTPS_PROXY": "http://127.0.0.1:9", "https_proxy": "http://127.0.0.1:9", "NO_PROXY": "", "no_proxy": ""}
+     r = subprocess.run([sys.executable, "-c", f"import runpy,sys; sys.argv=['x']; m=runpy.run_path({str(GRAPHCTL)!r}, run_name='x'); print(m['_dn_reachable']('https://api.nuget.org/v3/index.json'))"],
+                        capture_output=True, text=True, env=e, timeout=60)
+     check("照環境的代理設定走,代理連不上就算連不上", r.stdout.strip() == "False", r.stdout + r.stderr)
+ 
+ 
+ def t_vuln_gradle_one_bad_file():
+-    """[S4] 一份讓工具整批失敗時,別份照查照擋;份數多時問的次數有上限,全部都壞也不會一份一份問到時間用完。"""
+-    tool = _glv_tool(choke="/odd/")
+-    root = _css_repo(_glv_files(app=_GLV_BAD, odd=_GLV_OK, wear=_GLV_OK), vuln="block")
++    """[S4] 幾份鎖定檔會讓工具失敗時,夾在中間有洞的那份照樣擋:全部合成一份只問一次,專案自己的檔不交給工具。"""
++    odd = {f"odd{i}": _glv_lock(f"g{i}:a:1.0=releaseRuntimeClasspath") for i in range(20)}
++    tool = _glv_tool(choke="/odd")
++    root = _css_repo(_glv_files(**{**odd, "odd6": _GLV_BAD}), vuln="block")
+     rc, out = _css_run("vuln-scan", root, tool)
+-    check("壞一份:有洞那份照擋,壞的那份講沒查到", rc == 1 and _GLV_ID in out and "odd/gradle.lockfile" in out and "could not parse" in out, f"rc={rc}\n{out}")
++    ev, calls = _css_events(root, "vuln-scan")[-1], _glv_calls(tool)
++    check("二十份:有洞那份照擋,點名是哪一份", rc == 1 and _GLV_ID in out and "odd6/gradle.lockfile" in out and "odd5/gradle.lockfile" not in out, f"rc={rc}\n{out}")
++    check("每一份都查到", (ev["lock_checked"], ev["lock_undecided"], ev["lock_red"]) == (20, 0, 1), ev)
++    check("只問一次,不把專案的路徑交出去", len(calls) == 1 and calls[0].count("-L") == 1 and not any("/odd" in x for x in calls[0]), calls)
++    two = _glv_files(app=_GLV_BAD, lib=_glv_lock(_GLV_LOG4J + "=testRuntimeClasspath"), old=_glv_lock("org.apache.logging.log4j:log4j-core:2.17.1=releaseRuntimeClasspath"))
++    rc, out = _css_run("vuln-scan", _css_repo(two, vuln="block"), _glv_tool())
++    check("同一個套件:只點名隨 App 出去、而且是有洞那一版的那一份", rc == 1 and "app/gradle.lockfile" in out and "lib/gradle.lockfile" not in out and "old/gradle.lockfile" not in out, f"rc={rc}\n{out}")
++    root = _css_repo(_glv_files(app=_GLV_BAD, lib=_GLV_OK), vuln="block")
++    rc, out = _css_run("vuln-scan", root, _glv_tool(lose=["org.slf4j:slf4j-api"]))
+     ev = _css_events(root, "vuln-scan")[-1]
+-    check("只有壞的那份沒查到", (ev["lock_checked"], ev["lock_undecided"]) == (2, 1), ev)
+-    for c in _glv_calls(tool):
+-        check("分開問的每一次也帶離線比對與空的設定檔", "--offline-vulnerabilities" in c and "--config" in c, c)
+-    m = _load_lumos_inproc()
+-    saved, asked = m._gl_ask, []
+-    rels = [f"m{i}/gradle.lockfile" for i in range(100)]
+-    try:
+-        for name, bad, most in (("壞一份", {rels[37]}, 15), ("全壞", set(rels), 1 + m._GL_SPLIT_MAX)):
+-            asked.clear()
+-            m._gl_ask = lambda run, exe, part, bad=bad: (asked.append(part), ({}, "壞了") if bad & set(part) else ({r: ([], []) for r in part}, None))[1]
+-            got, why = m._gl_ask_all(None, "x", rels)
+-            check(f"一百份{name}:查不成的剛好是壞的,別份都有結果", set(why) == bad and set(got) == set(rels) - bad and set(why.values()) == {"壞了"}, f"{len(why)} {len(got)}")
+-            check(f"一百份{name}:問的次數", len(asked) <= most, len(asked))
+-    finally:
+-        m._gl_ask = saved
++    check("工具少列一個套件:只有用到它的那份算沒查到,別份的洞照擋", rc == 1 and _GLV_ID in out and "少列了 1 個" in out and (ev["lock_checked"], ev["lock_undecided"]) == (1, 1), f"rc={rc} {ev}\n{out}")
+ 
+ 
+ def t_vuln_empty_lock_is_not_a_pass():
+     """[S4] 只寫著「沒有套件」的鎖定檔,不能讓什麼都沒比到的一次變成通過;真的比到一份時照舊算查過。"""
+     bare = _glv_lock(empty="releaseRuntimeClasspath")
+     for name, files in (("一份沒有套件", _glv_files(app=_GLV_BAD, lib=bare)), ("一份是空檔", _glv_files(app=_GLV_BAD, lib=""))):
+         root = _css_repo(files, vuln="block")
+         rc, out = _css_run("vuln-scan", root, _glv_tool(osv=False))
+         ev = _css_events(root, "vuln-scan")[-1]
+         check(f"沒裝工具、{name}:離開碼 3,不記成通過", rc == 3 and ev["kind"] == "skipped" and ev["lock_checked"] == 0, f"rc={rc} {ev}\n{out}")
+@@ 刪節 @@ 原文暫存本機
+@@ 刪節 @@ 原文暫存本機
+@@ -439,37 +446,44 @@ def t_newproj_kotlin_locking():
+         r = b.lumos("vuln-scan", "--diff", f"{_NPJ_TREE}..{sha}", "--ci")
+         check("既有專案沒開過:更新後照舊不查、不擋", r.returncode == 0 and "沒開" in r.stdout + r.stderr and "vuln_scan" not in _css_config(b), r.stdout + r.stderr)
+     _npj(existing)
+ 
+     def stale(b):
+         b.init("--name", "p")
+         (b.p / "scripts/lumos").write_text("# 舊的 dotnet-checks\n", encoding="utf-8")
+         out = b.init("--name", "p", "--new", "--stack", "kotlin")
+         cfg = _css_config(b)
+         check("專案帶的 lumos 太舊:不寫那幾格、講先更新", not {"vuln_scan", "lint_new"} & set(cfg) and "lumos init --force 更新" in out, str(cfg) + out[:2500])
++        for step, want in (("./gradlew test verifyDependencyLocks", False), ("python3 scripts/lumos vuln-scan --ci", True)):
++            (b.p / "scripts/lumos").write_text("# 更舊的\n", encoding="utf-8")
++            b.write(".github/workflows/ci.yml", f"on: push\njobs:\n  a:\n    steps:\n      - run: {step}\n")
++            out = b.init("--name", "p", "--new", "--stack", "kotlin")
++            check(f"雲端檔只有 {step}:{'講' if want else '不講'}那個指令不認得", ("不認得雲端檔裡" in out) == want, out[:3000])
+     _npj(stale)
+ 
+     def both(b):
+         b.write("tools/gen.py", "x = 1\n")
+         out = b.init("--name", "p", "--new", "--stack", "csharp,kotlin")
+         check("同時選 C#、起始檔沒寫成:不開閘;鎖定設定照寫", "vuln_scan" not in _css_config(b) and (b.p / _GLV_LOCKING).is_file(), str(_css_config(b)))
+-        check("閘沒開就不能說雲端會紅", "會是紅的" not in out and "現在也沒開" in out, out[:3000])
++        check("閘沒開:只講核對那一步會紅(它不看閘),套件漏洞那道講沒開", "「核對鎖定檔」會是紅的" in out and "「套件漏洞」會是紅的" not in out and "套件漏洞那道現在沒開" in out
++              and "verifyDependencyLocks" in (b.p / ".github/workflows/ci.yml").read_text(encoding="utf-8"), out[:3000])
+     _npj(both)
+ 
+     # 範本認「隨 App 出去」的那兩個樣子要跟閘同一條:鎖了閘不看、或閘要看卻沒鎖,都會漏
+     text = (Path(GRAPHCTL).parent.parent / "configs/new-project/kotlin/dependency-locking.gradle").read_text(encoding="utf-8")
+     yes, no = re.search(r"it\.name ==~ /(.+?)/ && !\(it\.name ==~ /(.+?)/\)", text).groups()
+     shipped = _load_lumos()._gl_shipped
+     names = ("runtimeClasspath", "releaseRuntimeClasspath", "abTestReleaseRuntimeClasspath", "latestRuntimeClasspath", "testRuntimeClasspath", "testFixturesRuntimeClasspath", "debugRuntimeClasspath",
+              "freeDebugRuntimeClasspath", "debugUnitTestRuntimeClasspath", "releaseUnitTestRuntimeClasspath", "debugAndroidTestRuntimeClasspath", "releaseTestFixturesRuntimeClasspath",
+              "releaseCompileClasspath", "androidApis", "nondebugRuntimeClasspath")
+     bad = [n for n in names if bool(re.fullmatch(yes, n) and not re.fullmatch(no, n)) != shipped(n)]
++    check("同名的核對工作不登記第二次(接上兩次不會讓建置失敗)", "if (!p.tasks.names.contains('verifyDependencyLocks')) p.tasks.register('verifyDependencyLocks')" in text)
+     check("範本跟閘認的是同一組", bad == [] and shipped("releaseRuntimeClasspath") and not shipped("debugRuntimeClasspath"), str(bad))
+ 
+ 
+ def t_newproj_ci_android_vuln():
+     """[S8] 雲端檔與總表。判準來源:計劃條款 S8 與預期值表 S8 列。"""
+     ci = _npj_mod().ci_text
+     k, c, two = ci(("kotlin",)), ci(("csharp",)), ci(("csharp", "kotlin"))
+     steps = _npj_ci_steps(k)
+     tool = "裝釘版本的 osv-scanner"
+     check("Kotlin:裝釘版本的工具、核對校驗碼、查漏洞", "sha256sum -c" in steps.get(tool, "") and "vuln-scan" in steps.get("套件漏洞", "") and re.search(r'OSV_SHA256: "[0-9a-f]{64}"', k), k[:200])
+@@ -511,21 +525,21 @@ def t_newproj_ci_android_vuln():
+         out = b.init("--name", "p", "--stack", "kotlin")
+         check("自己的雲端檔:點名三步、印出要貼的", all(x in out for x in (f"「{tool}」「核對鎖定檔」「套件漏洞」", "sha256sum -c", "gradlew verifyDependencyLocks", "scripts/lumos vuln-scan", "決定從哪一版比起")) and "setup-java" not in out, out[:4000])
+         check("沒動它", (b.p / ".github/workflows/ci.yml").read_text(encoding="utf-8").startswith("name: mine"))
+         b.commit()
+         check("總表也講少了那三步", all(x in b.table()["雲端檢查"][1] for x in (tool, "核對鎖定檔", "套件漏洞")), str(b.table()["雲端檢查"]))
+     _npj(mine)
+ 
+     def action(b):
+         b.write(".github/workflows/ci.yml", "jobs:\n  a:\n    steps:\n      - uses: google/osv-scanner-action/osv-scanner-action@v2\n      - run: ./gradlew test verifyDependencyLocks\n")
+         out = b.init("--name", "p", "--stack", "kotlin")
+-        check("用官方現成的掃描動作:它不會裝好工具,照樣點名;已經有核對的不重複點名", f"「{tool}」「套件漏洞」" in out and "「核對鎖定檔」" not in out, out[:4000])
++        check("用官方現成的掃描動作:它不會裝好工具,照樣點名;已經有核對的不重複點名", f"沒有「{tool}」「套件漏洞」,雲端不會查" in out, out[:4000])
+     _npj(action)
+ 
+     def rows(b):
+         _css_fake_sdk(b)
+         b.fake_tool("osv-scanner")
+         b.init("--name", "p", "--stack", "csharp,kotlin")
+         sha = b.commit()
+         n = iter(range(1, 99))
+ 
+         def put(kind, net, lock, states=None):
+diff --git a/scripts/new_project.py b/scripts/new_project.py
+index 8df4f6ee448397b2e76f23b50d557eead2ef4fbd..4bf090cf25525a70ecfe3d8a407d64bbe9424278 100644
+--- a/scripts/new_project.py
++++ b/scripts/new_project.py
+@@ 刪節 @@ 原文暫存本機
+@@ -137,21 +137,21 @@ def _no_starter(cx):
+         return "專案已經有程式檔"
+     for d in ("src/App", "tests/App.Tests"):
+         if os.path.lexists(cx.root / d):
+             return f"{d} 已經在了"
+     if os.path.lexists(cx.root / _CENTRAL):
+         return f"專案根有集中管理套件版本的 {_CENTRAL},測試專案自己寫版本會還原失敗"
+     for _at, dirs, files in os.walk(cx.root):
+         dirs[:] = [d for d in dirs if d not in (".git", "node_modules", "bin", "obj")]
+         hit = next((f for f in files if f.lower().endswith(_NET_FILES)), None)
+         if hit:
+-            return f"專案已經有方案檔或專案檔({hit})"
++            return f"專案已經有方案檔或專案檔({cx.core.show(hit)})"
+     gaps = _own_gaps(cx)
+     if gaps:      # 寫了也推不上去:必中的壞程式會少中,雲端當紅
+         return f"專案根自己的設定檔少了 C# 分析器的:{gaps};照 {TEMPLATES / 'csharp'} 裡的範本併進去(.editorconfig 的範本叫 {_ANALYZER_FILES['.editorconfig']}),再跑一次 lumos init --new --stack csharp"
+     return next((bad for bad in (parent_problem(cx.root, cx.root / rel) for rel, _tpl_name in STARTER) if bad), "")
+ 
+ 
+ _ANALYZER_FILES = {"Directory.Build.props": "Directory.Build.props", "BannedSymbols.txt": "BannedSymbols.txt", ".editorconfig": "analyzers.editorconfig"}
+ 
+ 
+ def _own_gaps(cx):
+@@ 刪節 @@ 原文暫存本機
++        steps = ["核對鎖定檔"] * (on or not (cx.root / CI_FILE).is_file() or "verifyDependencyLocks" in cx.read(CI_FILE)) + ["套件漏洞"] * on
+@@ -373,21 +375,21 @@ def _write_ci(cx, say):
+     miss = [STACKS[st] for st in cx.stacks if p.is_file() and _CI_BUILD[st] not in had]
+     _put(cx.core, cx.root, CI_FILE, ci_text(cx.stacks), say)
+     # 開著的(這次要開的也算;明寫關掉的不動)少了哪一步:本機沒查到會放行,雲端再少一步就兩邊都沒檢查
+     lack = _ci_lack(cx, lambda key: _will_be_on(cx, key))
+     if lack:
+         steps = "".join(next(x for x in re.split(r"(?m)^(?=      - )", _tpl("ci", f"{part}.yml")) if f"name: {name}\n" in x) for name, part in lack)
+         say(f"  ⚠ 雲端檢查檔裡沒有「{'」「'.join(name for name, _part in lack)}」,雲端不會查;把這一段貼進步驟裡。$FROM 是這次推送前的那一版,由 configs/new-project/ci/head.yml 的「決定從哪一版比起」那一步設定,沒有的話那一步也要一起貼:\n"
+             + steps.rstrip())
+     tool = cx.read("scripts/lumos")
+     texts = [t for _rel, _name, t in cx.core.ci_texts(cx.root)]
+-    if tool and "dotnet-checks" not in tool and any(mark in t for _key, _name, mark, _stacks, _part in _GATE_STEPS for t in texts):      # 舊的不認得指令,那兩步會紅
++    if tool and "dotnet-checks" not in tool and any(mark in t for _key, _name, mark, _stacks, _part in _GATE_STEPS if mark.startswith("scripts/lumos") for t in texts):      # 舊的不認得指令,那兩步會紅
+         say("  ⚠ 專案裡的 scripts/lumos 是舊版,不認得雲端檔裡套件漏洞與守門測試的指令,推上去會紅;跑 lumos init --force 更新")
+     if miss:
+         say(f"  ⚠ {CI_FILE} 裡沒有 {'、'.join(miss)} 的建置與測試,雲端不會跑它;照 configs/new-project/ci/ 的範本自己加那一步")
+ 
+ 
+ # ── 狀態判斷:唯讀,不執行專案宣告的命令 ─────────────────────────────────────────
+ 
+ class Context:
+     """判狀態要用的東西,每種只讀一次。core 是主程式交進來的既有函式。"""
+ 

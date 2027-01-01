@@ -1,7 +1,24 @@
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
+      - name: 裝釘版本的 osv-scanner
+        env:
+          OSV_VERSION: "2.5.1"
+          OSV_SHA256: "f9f25499a2c8cc367b3af45df2ea7eeca7fbccceab9c35079968f4b3652194be"
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          d="$RUNNER_TEMP/osv-scanner"
+          mkdir -p "$d"
+          for i in 1 2 3 4 5; do
+            gh release download "v${OSV_VERSION}" -R google/osv-scanner -p osv-scanner_linux_amd64 -O "$d/osv-scanner" --clobber && break
+            [ "$i" = 5 ] && exit 1
+            sleep $((i * 15))
+          done
+          echo "${OSV_SHA256}  $d/osv-scanner" | sha256sum -c -
+          chmod +x "$d/osv-scanner"
+          echo "$d" >> "$GITHUB_PATH"
       - name: Kotlin 建置與測試
         run: |
           if [ -z "$(git ls-files gradlew '*/gradlew')" ]; then
@@ -12,4 +29,11 @@
           # </dev/null:迴圈的清單走標準輸入,不擋著會被 Gradle 讀走,後面的專案就沒跑到
           git ls-files -z gradlew '*/gradlew' | while IFS= read -r -d '' g; do
             (cd "$(dirname "$g")" && bash ./gradlew test </dev/null) || exit 1
+          done
+      - name: 核對鎖定檔
+        run: |
+          # 測試用不到正式版的套件清單,改了套件忘記重寫鎖定檔時測試照樣是綠的,漏洞也只查到舊清單。
+          # 只跑放了 gradle/dependency-locking.gradle 的那幾個專案;最外層建置檔忘了接那支設定,會說找不到這個工作
+          git ls-files -z gradlew '*/gradlew' | while IFS= read -r -d '' g; do
+            (cd "$(dirname "$g")" && if [ -f gradle/dependency-locking.gradle ]; then bash ./gradlew verifyDependencyLocks </dev/null; fi) || exit 1
           done

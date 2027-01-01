@@ -553,7 +553,7 @@ A failed UI flow is retried once; it only counts as failed if both runs fail. Sp
 
 ## Backend: will an interface change break callers, will a database upgrade lose data, and is the deployment actually working?
 
-Three backend problems usually slip past unit tests: an interface document changes and callers already in production break; a database upgrade is missing or drops data; or a deployment command finishes, every Pod looks healthy, yet no one is processing messages. Lumos has one check for each. The database check is on in new C# projects, together with two more C# checks described below; the other two take effect only when the project turns them on or registers for them.
+Three backend problems usually slip past unit tests: an interface document changes and callers already in production break; a database upgrade is missing or drops data; or a deployment command finishes, every Pod looks healthy, yet no one is processing messages. Lumos has one check for each. The database check is on in new C# projects, together with two more C# checks described below; new Android projects get the vulnerable-package check too. The other two take effect only when the project turns them on or registers for them.
 
 <details>
 <summary>How the checks decide, how to turn them on, and the C# flow questions</summary>
@@ -572,11 +572,13 @@ Three backend problems usually slip past unit tests: an interface document chang
 - New C# projects have it on; existing projects set `ef_guard.gate` in `.lumos/config.json`. If it cannot decide, it blocks. The one-time skip is `LUMOS_SKIP_EF_GUARD=1 git push`, which is recorded.
 - Limits: it does not read the content of hand-written SQL, does not see the production database, and only supports EF Core 8 or later.
 
-**Known vulnerabilities in C# packages, and a starting point that already checks itself (`lumos vuln-scan`, `lumos dotnet-checks`).**
+**Known vulnerabilities in C# and Android packages, and a starting point that already checks itself (`lumos vuln-scan`, `lumos dotnet-checks`).**
 
-- Running `lumos init --stack csharp` in an empty project writes a small web app and test project that build and pass their first push, with login required by default. Both gates are on in that case; existing projects turn them on themselves with `vuln_scan.gate` and `dotnet_checks.gate` in `.lumos/config.json`, and add the two CI steps from `configs/new-project/ci/csharp-starter.yml`. Install the tools it names (`gitleaks`, `ast-grep`) before the first push.
+- Running `lumos init --stack csharp` in an empty project writes a small web app and test project that build and pass their first push, with login required by default. Both gates are on in that case; existing projects turn them on themselves with `vuln_scan.gate` and `dotnet_checks.gate` in `.lumos/config.json`, and add the CI steps from `configs/new-project/ci/vuln.yml` and `configs/new-project/ci/csharp-starter.yml`. Install the tools it names (`gitleaks`, `ast-grep`) before the first push.
 - `vuln-scan` looks at every C# package in the pushed version, including indirect ones, and blocks known vulnerabilities. Letting one through needs the advisory ID, a reason and an expiry date.
+- For Android, `lumos init --new --stack kotlin` prints three steps that lock package versions. After that, only packages that ship with the app block a push. Install `osv-scanner` along with the tools above before the first push: it compares the lockfiles against a database downloaded to your machine, so your package list is never sent out.
 - `dotnet-checks` runs guard tests that list the app's own endpoints (reachable without login, database rows sent or accepted directly, money stored as floating point) and plants five known-bad lines to confirm the analyzers still catch them.
+- A push that only changes documentation skips `dotnet-checks` locally when the last full run passed, nothing but documentation changed since, the tools are the same and CI will run it. It is recorded as "not run", never as a pass.
 - Limits: if something could not be checked, the local push says so and continues, while CI fails. Endpoints that do not declare their return type cannot be inspected.
 
 **A deployment must be verified as actually working before the AI wraps up (`lumos deploy-verify`).**

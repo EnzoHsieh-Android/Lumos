@@ -1263,7 +1263,8 @@ def _slh_lint_json(batch, new, status="blocked"):
     import json as _j
     return _j.dumps({"status": status, "rc_class": "blocked" if status == "blocked" else "clean", "batch": batch, "total": len(new),
                      "new": new, "undone": [], "skipped": [], "reason": f"{len(new)} 條新增告警",
-                     "unchecked_kind": "deliberate" if status == "not-checked" else None, "uncovered": [], "suppressed_new": [], "guard_hints": []}, ensure_ascii=False) + "\n"
+                     "unchecked_kind": "deliberate" if status == "not-checked" else None, "uncovered": [], "suppressed_new": [], "guard_hints": [],
+                     "rule_hints": [], "hint_batch": ""}, ensure_ascii=False) + "\n"
 
 
 def _slh_item(file="app/A.kt", line=5, fp="0123456789abcdef"):

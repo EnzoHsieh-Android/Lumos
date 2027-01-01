@@ -1609,3 +1609,54 @@ def t_lint_new_include_test_paths():
     check("S7 只開別的副檔名:kt 測試檔照舊不掃", "app/src/test/kotlin/A.kt" not in files, str(files))
     cfg = m._lint_new_config(Path(tempfile.mkdtemp()), text=_j.dumps({"lint_new": {"include_test_paths": ["KT", ".kt"]}}).encode(), from_snapshot=True)
     check("S7 從快照讀設定也認得這個鍵(大小寫與前導點正規化)", cfg.get("include_test_paths") == frozenset({"kt"}), str(cfg.get("include_test_paths")))
+
+
+def t_lint_new_test_path_rules():
+    """[S11] lint_new.test_path_rules:原本會排除的測試檔只算清單裡的規則,其他檔照舊全算;推送前與回合結束同一套;
+    沒寫照舊全算;不是字串清單要講不合法、照沒寫處理。計劃:Projects/Android新專案的套件漏洞擋得住_計劃 範圍 4。"""
+    import json as _j
+    m = _lng_module()
+    t, d, src = "app/src/test/kotlin/A.kt", "app/src/androidTest/kotlin/B.kt", "app/src/main/kotlin/C.kt"
+
+    def run(section, worktree=False):
+        root, git = _lng_repo("gctl-lntpr-")
+        helper = Path(tempfile.mkdtemp(prefix="gctl-lntpr-h-"))
+        # 回合結束那條路只跑白名單裡的工具、不開 shell:這兩支換掉假工具才跑得起來,其餘走真的
+        _lng_declare(root, [_lng_fake_linter(helper, "k.py", [["sleep(", "kt-sleep", "睡"], ["a11y(", "kt-a11y", "無障礙"]])], ext="kt")
+        (root / ".lumos" / "config.json").write_text(_j.dumps({"lint_new": section}), encoding="utf-8")
+        for rel in (t, d, src):
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text("fun a() {}\n", encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-m", "base")
+        base = git("rev-parse", "HEAD").stdout.strip()
+        for rel in (t, d, src):
+            (root / rel).write_text("fun a() {\n    sleep(10)\n    a11y()\n}\n", encoding="utf-8")
+        if worktree:
+            real = m._lint_wt_allow, m._lint_wt_argv
+            try:
+                m._lint_wt_allow, m._lint_wt_argv = (lambda cmd: (cmd, None)), (lambda *a: None)
+                v = m._lint_new_verdict(root, None, worktree=True)
+            finally:
+                m._lint_wt_allow, m._lint_wt_argv = real
+        else:
+            git("add", "-A")
+            git("commit", "-m", "壞")
+            v = m._lint_new_verdict(root, f"{base}..HEAD")
+        return v, sorted((c["file"], c["rule"]) for c in v["new"])
+
+    rest = [(f, r) for f in (d, src) for r in ("kt-a11y", "kt-sleep")]
+    for name, wt in (("推送前", False), ("回合結束", True)):
+        v, got = run({"include_test_paths": ["kt"], "test_path_rules": ["kt-a11y"]}, wt)
+        check(f"S11 {name}:測試檔只算清單裡的規則,別的檔照舊全算", got == sorted([*rest, (t, "kt-a11y")]), str((v["status"], v["reason"], got)))
+        v, got = run({"include_test_paths": ["kt"]}, wt)
+        check(f"★對照★ {name}:沒寫清單,測試檔全算(跟現在一樣)", got == sorted([*rest, (t, "kt-a11y"), (t, "kt-sleep")]), str((v["status"], v["reason"], got)))
+    v, got = run({"test_path_rules": ["kt-a11y"]})
+    check("S11 只寫清單、沒開 include_test_paths:測試檔照舊不看", got == sorted(rest), str(got))
+    for bad in ("kt-a11y", [1], [""]):
+        v, got = run({"include_test_paths": ["kt"], "test_path_rules": bad})
+        check(f"S11 清單寫成 {bad!r}:講不合法、照沒寫處理(全算)", any("test_path_rules" in w for w in v["warnings"]) and (t, "kt-sleep") in got, str((v["warnings"], got)))
+    # 整專案命令報的編譯錯誤:測試檔編不過本來就會擋,不能因為寫了清單反而看不到
+    cfg = dict(include_test_paths=frozenset({"kt"}), test_path_rules=frozenset({"kt-a11y"}))
+    rows = [{"file": t, "rule": "CS0103", "level": "error"}, {"file": t, "rule": "x", "level": "warning"}, {"file": t, "rule": "kt-a11y", "level": "warning"}]
+    check("S11 整專案命令的編譯錯誤照留", [c["rule"] for c in m._lint_new_test_rules(rows, cfg, compiled=True)] == ["CS0103", "kt-a11y"])

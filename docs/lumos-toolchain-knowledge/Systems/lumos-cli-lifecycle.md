@@ -71,6 +71,7 @@ summary: |-
   WHY:安裝與更新時在 .lumos/vendored.json 記工具庫的提交編號(source),雲端照它取同一版規則檔 [出處:[[Projects/選擇點雲端補查_計劃]] 範圍 4] [因:型錄與規則包不裝進專案,雲端拿最新版會跟本機判得不一樣] [不選:把規則檔也複製進專案;雲端一律取最新版] [代價:規則檔有沒推的改動時記空字串,雲端那一步會停下叫人先推] [test:t_vendored_manifest_records_source]
   WHY:合併設定的那支只註冊家目錄裡已經有的掛鉤檔,缺的講還沒裝到、再跑一次安裝 [出處:[[Projects/指令改檔後推筆記_計劃]]] [因:舊版更新程式會用新版的合併腳本、卻照舊清單複製檔案;註冊了不存在的檔,Python 找不到腳本回 2,之後每條指令與編輯都被擋] [代價:在空的家目錄單獨跑合併腳本不會註冊任何東西] [test:t_cmdpush_codex_and_old_installs]
   PITFALL:安裝時把合併器的輸出接管線,非 UTF-8 的 Windows 會整支失敗、或認不得「要重新信任」那一行 [出處:governance/review-reports/code-指令改檔後推筆記/r1-intake.md] [根因:接了管線的 Python 子程序改用系統碼頁編碼,直接印到主控台時沒有這個問題] [觸發:把會印中文的 Python 子程序的輸出接起來讀] [修法:會印中文的那支自己在入口固定輸出編碼] [不適用:測試抓到真 bug 時不可以改測試的預期值] [test:t_cmdpush_codex_and_old_installs]
+  PITFALL:這一帶有一個還沒修的缺口,主線原有、判輕微 [出處:2026-12-31 Android 新專案代碼審第 3 到 7 輪] [根因:同一件事散在多處各自處理,沒有共用一個寫法] [觸發:原文暫存本機] [不適用:自己建的專案] [影響:還沒修,修好的條件見 [[Issues/新專案代碼審留下的一個未修缺口]]] [repro:原文暫存本機,指紋見審查卷證]
 decisions:
   - content: 機器層 vs 專案層二分:install/uninstall/bootstrap 動機器共用項(~/.local/bin 全域 lumos、~/.claude skills+hooks);init/update/deinit 只動本 repo
     id: d1

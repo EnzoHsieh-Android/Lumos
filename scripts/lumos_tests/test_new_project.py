@@ -204,7 +204,8 @@ def t_newproj_never_overwrites():
                 b.write(".lumos/config.json", json.dumps(old))
                 out = b.init("--name", "p", "--new", "--stack", stack)
                 cfg = json.loads((b.p / ".lumos/config.json").read_text(encoding="utf-8"))
-                check(f"S2 {stack}:原本的測試設定一鍵不多、只補推送前的閘,講明新的沒加", cfg == {**old, "secret_scan": {"gate": "block"}, "ef_guard": {"gate": "block"}} and "已經有別的測試設定" in out, f"{old} → {cfg}")
+                check(f"S2 {stack}:原本的測試設定一鍵不多、只補推送前的閘,講明新的沒加", cfg == {**old, "secret_scan": {"gate": "block"}, "ef_guard": {"gate": "block"}, **(
+                    {"lint_new": {"include_test_paths": ["kt"], "test_path_rules": ["kt-a11y-checks-on-jvm"]}} if "kotlin" in stack else {})} and "已經有別的測試設定" in out, f"{old} → {cfg}")
     _npj(other_tests)
 
     def broken_parent(b):
@@ -485,13 +486,13 @@ def t_newproj_push_summary_is_read():
     import contextlib
     import io
     mod = _npj_mod()
-    hooks = sorted(g[5:] for it in mod.ITEMS for g in it["covers"] if g.startswith("gate:") and not g.startswith("gate:anchor"))
+    hooks = sorted({g[5:] for it in mod.ITEMS for g in it["covers"] if g.startswith("gate:") and not g.startswith("gate:anchor")})
     ok = {"spec-gate": {"gate": "spec-gate", "kind": "passed", "undecided": 0, "checked": 1}, "home": {"gate": "nodehome-check", "kind": "passed", "undecided": 0, "checked": 1},
           "note-shape": {"gate": "note-shape", "kind": "passed", "undecided": 0, "checked": 1}, "doctor": {"gate": "doctor-run", "kind": "ran", "issues": 0, "checked": 3},
           "code-loop": {"gate": "code-loop-check", "kind": "passed", "undecided": 0, "checked": 1}, "drift": {"gate": "drift-check", "kind": "passed", "undecided": 0, "code_files": 1, "state": "done"},
           "reread": {"gate": "note-reread", "kind": "covered", "undecided": 0}, "secret-scan": {"gate": "secret-scan", "kind": "passed", "undecided": 0, "content_commits": 1},
           "contract-diff": {"gate": "contract-diff", "kind": "passed", "undecided": 0, "compared": 1}, "ef-guard": {"gate": "ef-guard", "kind": "passed", "undecided": 0, "contexts": 1},
-          "vuln-scan": {"gate": "vuln-scan", "kind": "passed", "undecided": 0, "checked": 1}, "dotnet-checks": {"gate": "dotnet-checks", "kind": "passed", "undecided": 0, "checked": 1},
+          "vuln-scan": {"gate": "vuln-scan", "kind": "passed", "red": 0, "undecided": 0, "checked": 1, "lock_red": 0, "lock_undecided": 0, "lock_checked": 1}, "dotnet-checks": {"gate": "dotnet-checks", "kind": "passed", "undecided": 0, "checked": 1},
           "room-guard": {"gate": "room-guard", "kind": "passed", "undecided": 0, "databases": 1}}      # 這一道總表不看,下面拿掉
     check("S4 ★前置★ 每一道有閘名的檢查這裡都有樣本", hooks == sorted(ok), f"{hooks}")
     fine = [f"passed\t{g}\tr\t離開碼 0" for g in (*ok, "anchor", "anchor-baseline", "evidence-size")]      # 後三道總表不看,彙總照帶
@@ -499,7 +500,7 @@ def t_newproj_push_summary_is_read():
 
     def go(b):
         b.init("--name", "p", "--stack", "csharp")
-        for tool in ("gitleaks", "oasdiff", "ast-grep", "dotnet"):
+        for tool in ("gitleaks", "oasdiff", "ast-grep", "dotnet", "osv-scanner"):
             b.fake_tool(tool)
         cfg = json.loads((b.p / ".lumos/config.json").read_text(encoding="utf-8"))
         b.write(".lumos/config.json", json.dumps({**cfg, "contract_diff": {"gate": "block", "specs": ["openapi.json"]}}))
@@ -508,7 +509,9 @@ def t_newproj_push_summary_is_read():
         m = _load_lumos()
         core, layers = m._new_project_core(), m._project_layers(b.p)
         core.resolve_tool = lambda name, _root: (str(b.bin / name), "") if (b.bin / name).exists() else (None, "")
-        row_of = {g[5:]: it["name"] for it in mod.ITEMS for g in it["covers"] if g.startswith("gate:")}
+        row_of = {g[5:]: it["name"] for it in reversed(mod.ITEMS) for g in it["covers"] if g.startswith("gate:")}      # 兩列共用一道閘時看前面那列
+        both = [it["name"] for it in mod.ITEMS if "gate:vuln-scan" in it["covers"]]
+        check("S4 ★前置★ 套件漏洞那道閘有兩列看它(.NET 與鎖定檔)", len(both) == 2, str(both))
         n = [0]
 
         def states():
@@ -555,6 +558,8 @@ def t_newproj_push_summary_is_read():
                 t = states()
                 check(f"S4 {g} 自己沒寫紀錄、彙總說{why} → 說沒放行或沒查成,別道不受影響",
                       t[row_of[g]] == "failed" and all(t[row_of[x]] == "ran" for x in ok if x != g), str({x: t[row_of[x]] for x in ok}))
+                if g == "vuln-scan":
+                    check(f"S4 {g} 自己沒寫紀錄、彙總說{why} → 兩列都說沒查成", {t[x] for x in both} == {"failed"}, str({x: t[x] for x in both}))
                 push(fine, events=[rec])
             for kind in ("warned", "reminded"):
                 for said, extra, want in (("沒說判完了沒", {}, "ran"), ("說沒判", {"undecided": None}, "failed"), ("說有兩項判不了", {"undecided": 2}, "partial"), ("說都判完", {"undecided": 0}, "ran")):

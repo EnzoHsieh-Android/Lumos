@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-12-11
-updated: 2026-12-20
+updated: 2027-01-01
 responsibility: "負責 lumos contract-diff 推送前比介面契約這一道:推送前比 OpenAPI 文件兩版的判定、contract_diff 設定讀法、時間預算、contract: 放行前綴與它的治理帳事件,以及推送前掛鉤裡呼叫它的那一段;不負責被它叫的秘密掃描函式(secret-scan)、掛鉤各道閘的順序與 CI 裝工具(bound-tests-gate)、放行檔通用的分桶與 lint-waive 指令本體(pitfalls-lint-adapter)"
 aliases: []
 about_code:
@@ -24,6 +24,7 @@ summary: |-
   SEE:[[Projects/CSharp介面契約差異閘_計劃]] [[Systems/secret-scan]] [[Systems/pitfalls-lint-adapter]] [[Systems/bound-tests-gate]]
   PITFALL:計劃預期值表有兩列的輸入從命令列造不出來(S11「閘是 block 但各版清單合起來是空的」、S46「PATH 第一項是 .」),照表列字面寫端到端測試會寫不出來 [出處:2026-12-11 實作第一步] [根因:block 那一版的清單驗證必帶 1 到 50 支;主程式入口先把 PATH 的相對項洗掉] [修法:這兩列改在程序內驗,S11 換掉讀設定那一支、S46 直接叫找工具那一段] [test:t_contract_diff_specs_union]
   WHY:這道閘的測試透過共用的跑法函式在測試程序裡直接走 lumos 的命令列入口,不每次另開程序 [出處:2026-12-12 主線 CI 因這批測試合計約 11 分鐘、同機擁擠連續逾時] [因:每次另開程序光啟動就約 1.5 秒、這批叫了三百多次;改走程序內之後本機整組從約 11 分 44 秒降到約 4 分 40 秒] [不選:放寬其他測試的時間上限(治標,下一個貼著上限的照樣被推過線)] [代價:程序內跑要自己還原環境變數、工作目錄與命令列參數;要訊號、終端語意的案例仍自己開子程序;沒接的例外變成測試 EXCEPTION 而不是離開碼 1] [test:t_contract_diff_inproc_runner_restores_state]
+  PITFALL:測試切出「還沒有這一段的舊掛鉤」時,連後面較晚加的四道檢查也一起拿掉,比對一直綠卻沒比到那四道 [出處:2027-01-01 彙總新加「有幾道檢查這次沒跑」那一行才現形] [根因:結尾拿很後面的那一段註解當記號,中間插進新段就跟著被切掉] [觸發:在推送掛鉤中間插進新的一段,而有測試靠前後兩段註解切掛鉤原文] [不適用:輸出真的多印一行或離開碼變了,那是測試抓到真 bug] [test:t_prepush_contract_diff_off_unchanged]
 ---
 # contract-diff
 
