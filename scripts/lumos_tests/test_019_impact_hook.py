@@ -264,7 +264,7 @@ _SUITE_LOOKUP_KNOWN = {
         "_nodehome_staged_route_tests": (12, 1), "_nodehome_group_route_tests": (1, 1), "_nodehome_evaluate": (5, 1),
         "_note_reread_scan": (10, 1), "_note_reread_fp_walk_keys": (1, 1), "_note_reread_about": (2, 1), "_residual_tier_hits": (2, 1),
         "_impact_home_pool": (1, 1), "_impact_mark_about": (1, 1), "_match_incident_triggers": (1, 1),
-        "_drift_m1_homes": (1, 1),
+        "_drift_m1_homes": (1, 1), "_choice_files_without_plan": (1, 1),
     },
     "只讀筆記自己的欄位,不拿改到的檔去比": {
         "run_doctor": (1, 0), "_nl_rule_about_code": (1, 0), "cmd_guard_scaffold": (1, 0), "cmd_about_code_restamp": (1, 0),

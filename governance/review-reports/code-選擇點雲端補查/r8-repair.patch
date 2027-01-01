@@ -1,0 +1,613 @@
+diff --git a/configs/new-project/ci/tail.yml b/configs/new-project/ci/tail.yml
+index 21f2f3459..af1612ff3 100644
+--- a/configs/new-project/ci/tail.yml
++++ b/configs/new-project/ci/tail.yml
+@@ -13,27 +13,27 @@
+       - name: 代碼審判定
+         if: always()
+         run: python scripts/lumos code-loop check --diff "$FROM..$GITHUB_SHA" --at-sha "$GITHUB_SHA" --branch "$GITHUB_REF_NAME" --repo .
+       - name: 選擇點補查
+         if: always() && (github.event_name == 'push' || github.event_name == 'pull_request')
+         shell: bash
+         timeout-minutes: 20
+         env:
+           BEFORE: ${{ github.event.before }}
+           SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+-          DEFAULT_BRANCH: ${{ github.base_ref || github.event.repository.default_branch }}
++          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+         run: |
+           # 本機推送前那一道的後盾:看整條分支改到的判斷有沒有測試守。要 fetch-depth: 0 與 Python 3.14
+           set -eu
+           zero=0000000000000000000000000000000000000000
+           [ -n "$BEFORE" ] || BEFORE=$zero
+-          # 跟這次要進的那條比:合併請求是它的目標分支,其他是預設分支。取出程式的動作不記是哪一條,這裡照平台給的設(重用的機器可能留著舊的)
++          # 專案設定讀預設分支那一版;取出程式的動作不記預設分支是哪一條,這裡照平台給的設(重用的機器可能留著舊的)
+           if [ -n "$DEFAULT_BRANCH" ] && git rev-parse -q --verify "refs/remotes/origin/$DEFAULT_BRANCH" >/dev/null; then
+             git symbolic-ref refs/remotes/origin/HEAD "refs/remotes/origin/$DEFAULT_BRANCH"
+           fi
+           if [ "$BEFORE" != "$zero" ] && ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then git fetch -q origin "$BEFORE" || true; fi
+           check() { LUMOS_HOME="$1" python scripts/lumos choice-ci --diff "$BEFORE..$SHA" --push-remote origin --pushed-ref "$GITHUB_REF" --repo .; }
+           # 先不帶規則檔問一次:過了就是這次用不到(沒宣告平台、沒改到那三種程式),不必下載
+           if check "$RUNNER_TEMP/none" > "$RUNNER_TEMP/first.txt" 2>&1; then cat "$RUNNER_TEMP/first.txt"; exit 0; fi
+           # 規則檔與語法樹工具用專案安裝 lumos 那一刻的那一版(.lumos/vendored.json 的 source)
+           at=$(python -c 'import json; print(json.load(open(".lumos/vendored.json", encoding="utf-8")).get("source", "none") or "empty")' | tr -d '\r') || at=none
+           case "$at" in
+diff --git a/docs/lumos-toolchain-knowledge/Issues/本機推送前可能讀到較舊的專案設定.md b/docs/lumos-toolchain-knowledge/Issues/本機推送前可能讀到較舊的專案設定.md
+index 3c9225f37..99193dfa2 100644
+--- a/docs/lumos-toolchain-knowledge/Issues/本機推送前可能讀到較舊的專案設定.md
++++ b/docs/lumos-toolchain-knowledge/Issues/本機推送前可能讀到較舊的專案設定.md
+@@ -6,21 +6,21 @@ updated: 2026-12-29
+ aliases: []
+ about_code:
+   - scripts/lumos
+ tags:
+   - type/issue
+   - status/open
+   - priority/P2
+   - scope/guards-gates
+ summary: |-
+   FLAG:TECHNICAL 少見的分支布局下,本機推送前讀到較舊的專案設定,該擋的沒擋;有接雲端補查的專案由雲端擋
+-  PITFALL:本機推送前查「改到的判斷有沒有測試守」時,拿掉平台宣告或舊的排除資料夾可能沒被發現 [出處:2026-12-29 代碼審 code-選擇點雲端補查 第二到第四輪] [根因:「設定讀哪一版」照 main、master 的名字挑主線,名字跟實際的主線對不上時讀到別的版本] [觸發:預設分支不叫 main、遠端留著落後的 main 或 master、本機 main 跟著別的分支或分叉複本] [不適用:預設分支是 main、本機 main 跟著它的專案;雲端補查(讀這次要進的那條主線歷史上的版本,另對照幾個主線版本)] [test:t_choice_ci_covers_local_gap] [test:t_choice_ci_covers_local_skip_gap]
++  PITFALL:本機推送前查「改到的判斷有沒有測試守」時,拿掉平台宣告或舊的排除資料夾可能沒被發現 [出處:2026-12-29 代碼審 code-選擇點雲端補查 第二到第四輪] [根因:「設定讀哪一版」照 main、master 的名字挑主線,名字跟實際的主線對不上時讀到別的版本] [觸發:預設分支不叫 main、遠端留著落後的 main 或 master、本機 main 跟著別的分支或分叉複本] [不適用:預設分支是 main、本機 main 跟著它的專案;雲端補查(讀預設分支歷史上的那一版,另對照幾個主線版本)] [test:t_choice_ci_covers_local_gap] [test:t_choice_ci_covers_local_skip_gap]
+   REVISIT:2027-02-28 看這個缺口要不要修:有沒有真的碰到過、沒接雲端補查的專案還有幾個
+ ---
+ # 本機推送前可能讀到較舊的專案設定
+ 
+ ## 症狀
+ 
+ 本機推送前要知道專案宣告了哪些平台、排除了哪些資料夾,讀的是「主線那一版」的設定。少見的分支布局下,它讀到落後的主線或這條分支自己的設定,於是:
+ 
+ - 分支把平台宣告拿掉,本機說「這次不用處置」,沒有擋。
+ - 主線已經不再排除的資料夾,本機照舊略過。
+diff --git a/docs/lumos-toolchain-knowledge/Projects/選擇點雲端補查_計劃.md b/docs/lumos-toolchain-knowledge/Projects/選擇點雲端補查_計劃.md
+index c6d0665fa..5624e34c5 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/選擇點雲端補查_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/選擇點雲端補查_計劃.md
+@@ -70,31 +70,34 @@ REVISIT:2027-02-23 數補查紅了幾次、各是什麼原因,照上一行判。
+ - 判定直接叫 `_choice_push_round`,多一個場合值 `site="ci"`。擋下的分類、逐檔放行、逐行放行、計劃與守的測試怎麼找,全部跟推送前同一條路,不另寫。
+ - 場合是 ci 時只有五件事不同:範圍、時限、不認略過也不寫帳、下一步的說法、每行開頭的字樣(`[choice-ci]`,不再自稱推送前)。
+ - 離開碼:0 過或不適用,1 擋,2 參數不對。三個參數缺一不可。
+ - 流程裡設了 `LUMOS_SKIP_CHOICE`:直接擋,叫人把那個變數拿掉。跟秘密掃描的雲端那道相同。
+ - 不寫治理帳:雲端的工作目錄用完就丟。看得到的紀錄是流程的輸出與紅綠。
+ 
+ ### 看哪一段(範圍 2)
+ 
+ 照證據大小上限那一道(`_es_judge`)現成的規則:
+ 
+-- 一條總規則:起點是被推頂端的祖先;設定讀的那一版一定在這次要進的那條主線的歷史上(合併請求是它要進的分支,其他是預設分支)。兩件事有一件做不到就擋,不拿別的版本頂替。
++- 一條總規則:起點是被推頂端的祖先;設定讀的那一版一定在預設分支的歷史上。兩件事有一件做不到就擋,不拿別的版本頂替。
+ - 被推的是主線:從給的舊值算起。舊值不是這次頂端的祖先(被強制推送過)時,退到兩者的共同祖先。主線的認法用現成的 `_note_reread_mainline_names`:`main`、`master` 永遠算,加上遠端預設分支。
+-- 其他名稱(分支、`refs/pull/`、標籤):不看給的舊值,從跟主線的分岔點算起。主線只認平台講的那一條:合併請求是它要進的分支,其他是預設分支;別的 `main`、`master` 不一定有人保護,收過這條分支時分岔點會落在沒審過的提交上。
++- 其他名稱(分支、`refs/pull/`、標籤):不看給的舊值,從跟主線的分岔點算起。遠端記了預設分支就只認那一條;別的 `main`、`master` 不一定有人保護,收過這條分支時分岔點會落在沒審過的提交上。
+ - 流程那一步在合併請求事件交的是分支頂端,不是 GitHub 合成的合併提交。本機沒有合併提交,交它的話印出來的指令跑不動,逐檔放行與紀錄也會因為主線改過同一支檔而對不上。
+ - 流程那一步只在推送與合併請求兩種事件跑。排程與手動觸發沒有舊值,在主線上會變成從頭查整個專案。
+ - 標籤:指的提交遠端分支上已經有,照推送前的規則判不適用;還沒有的照分支那樣算。
+-- 遠端預設分支要靠 `origin/HEAD` 才認得,雲端取出的版本庫沒有它,由流程那一步照平台給的設(合併請求設成它要進的分支,其他設成預設分支);已經有也重設,重用的機器可能留著舊的。
++- 遠端預設分支要靠 `origin/HEAD` 才認得,雲端取出的版本庫沒有它,由流程那一步照平台給的預設分支設;已經有也重設,重用的機器可能留著舊的。
+ - 不是主線、又一個主線候選都找不到:擋,講「認不出主線」。不退到從空樹算,那會把整個版本庫的舊行都列出來。
+ - 主線的舊值不在(被強制推送),或跟新的頂端沒有共同祖先:那一步先試著向遠端取回那個提交;取不到就擋,講清楚這次沒有可比的上一版,叫人在本機自己挑起點查;不印帶著舊值的指令(那個提交不在,跑不動)。
+ - 專案設定(例如選擇點的排除資料夾、平台宣告)讀主線那一版。範圍起點在預設分支上時就讀起點那一版;推的是預設分支以外的 `main`、`master` 時,讀起點跟預設分支的共同祖先;分支另起一段歷史時,平台宣告讀預設分支現在那一版,排除資料夾與原始碼集宣告不讀(全部照查)。不看這份複本有哪幾條分支、哪幾個遠端。
+-- 只信一版還會漏(那一版可能太舊)。所以另外看幾個主線版本:推之前的舊值、起點、跟每條主線的分岔點;已經是可信版本祖先的不算,那表示預設分支自己收下過後來的改動。這幾版只用來變嚴:平台宣告任一版有過、現在沒有,就算被拿掉;會放寬檢查的設定(排除資料夾、宣告成測試的資料夾)要每一版都有才用。流程那一步只要補「預設分支是哪一條」。本機推送前沿用原本的挑法,沒有改。
++- 只信一版還會漏(那一版可能太舊)。所以另外看幾個主線版本:推之前的舊值、起點、跟每條主線的分岔點;這幾版只用來變嚴。幾條主線說法不同時照三方合併的道理:看它們的共同祖先,真的改過那件事的主線才算意見,只是沿用舊值的不算。
++- 平台宣告:別條主線自己加上的,拿掉就擋;預設分支自己拿掉過的,別條主線還留著也不再擋。
++- 會放寬檢查的設定(排除資料夾、宣告成測試的資料夾):別條主線自己收回過的不用;預設分支後來才加、別條只是還沒跟上的照用。
++- 這幾版任一版 git 讀不到,就當成沒查成。流程那一步只要補「預設分支是哪一條」。本機推送前沿用原本的挑法,沒有改。
+ - 淺複製:專案宣告了三種平台之一就擋,講 `fetch-depth: 0`。
+ 
+ ### 規則檔與工具(範圍 4)
+ 
+ - `lumos init` 與 `lumos update` 在 `.lumos/vendored.json` 多記一格 `source`:公開工具庫裡找得到、而且規則檔跟這台電腦相同的那個提交。這個檔本來就跟著專案提交。算法:
+   1. 工具庫目前的提交已經在它追蹤的遠端主線上 → 記它。
+   2. 不在(有沒推的本機提交、或跟遠端分岔)→ 看跟遠端主線的分岔點;那一點的 `configs` 與 `skills` 跟目前相同就記分岔點。
+   3. 不是 git 專案、沒有遠端主線、規則檔有沒提交的改動、或分岔點的規則檔不同 → 記空字串,當場印是哪一種、怎麼處理,並說雲端會因此紅。
+ - 語法樹工具的版本改成工具庫裡一支只有版本號的檔 `configs/ast-grep/VERSION`(新增),Lumos 自己線上裝工具也讀它。
+ - 流程那一步先不帶規則檔問一次:過了就是這次用不到(沒宣告平台、沒改到那三種程式),到此為止,不下載也不要求 `source`。用得到時規則檔不在一定擋,所以這一次不會放掉該查的。
+@@ -214,21 +217,24 @@ REVISIT:2027-02-23 數補查紅了幾次、各是什麼原因,照上一行判。
+ | S3 | 主線被強制推送成另一個提交、舊值取得回,兩個提交都拿掉了平台宣告 | 1,範圍從共同祖先起,訊息含「主線上還有」 | 計劃〈看哪一段〉的總規則 |
+ | S3 | 主線被強制推送、舊值取不回,新的頂端沒有平台宣告、舊版本有 | 1,講舊值不在 | 計劃〈看哪一段〉的總規則 |
+ | S3 | 預設分支 `develop`,這條分支整條或前半段已經進了沒人保護的 `master`,分支拿掉平台宣告 | 都是 1,訊息含「主線上還有」 | 計劃〈看哪一段〉的總規則 |
+ | S3 | 預設分支 `develop`,推的是 `master`:上一次只拿掉宣告、這次改程式;跟 `develop` 沒有共同歷史 | 1,含「主線上還有」;1,含「沒有共同祖先」 | 計劃〈看哪一段〉的總規則 |
+ | S3 | 分支另起一段歷史:改了程式、沒有宣告;只放網頁 | 1;0 | 計劃〈看哪一段〉的總規則 |
+ | S3 | 標籤指到還沒進主線的提交:改到主線排除的資料夾;拿掉平台宣告又改程式 | 0,訊息含「略過」;1 | 計劃〈看哪一段〉的總規則 |
+ | S3 | 預設 `develop`、發版整批併進 `master`:從 `master` 分出去的修補拿掉平台宣告,開合併請求;直接推 `master`;宣告只在 `master` | 都是 1,訊息含「主線上還有」 | 計劃〈看哪一段〉的總規則 |
+ | S3 | 主線被強制推送,蓋掉的正是加宣告的那個提交 | 1,訊息含「主線上還有」 | 計劃〈看哪一段〉的總規則 |
+ | S3 | `develop` 已經收下「拿掉宣告」,`master` 還沒跟上,從 `develop` 分出去改程式 | 0,訊息含「沒有宣告」 | 計劃〈看哪一段〉的總規則 |
+ | S3 | 兩條主線都收回了排除資料夾(或宣告成測試的資料夾),它們的共同祖先還是舊的;推 `master` 改到那裡 | 1,「1 行沒有有效處置」 | 計劃〈看哪一段〉的總規則 |
+-| S3 | 合併請求要進的是 `master` | 範圍從跟 `master` 的分岔點起 | 計劃〈看哪一段〉的總規則 |
++| S3 | `develop` 已經收下「拿掉宣告」,分支或 `develop` 併回還留著舊宣告的 `master`(平常合併、整批併成一個提交各一種) | 都是 0,訊息含「沒有宣告」 | 計劃〈看哪一段〉的三方合併 |
++| S3 | `develop` 拿掉之後 `master` 又自己加回來,推 `master` 時拿掉 | 1,訊息含「主線上還有」 | 計劃〈看哪一段〉的三方合併 |
++| S3 | `develop` 後來加了排除資料夾、`master` 還沒跟上,併回之後改到那裡 | 0,訊息含「沒有 C# 正式碼」 | 計劃〈看哪一段〉的三方合併 |
++| S3 | 對照別條主線時,git 查不到分岔點、設定檔的歷史,或讀不到那一版 | 都是 1 | 計劃〈看哪一段〉的三方合併 |
+ | S6 | 從乾淨的工具庫裝;從改了規則檔沒提交的工具庫裝 | `source` 是 40 字的提交編號;是空字串 | 計劃〈規則檔與工具〉的規則 |
+ | S6 | 工具庫多一個只改 `governance` 的本機提交;多一個改規則檔的本機提交;不是 git 專案 | 遠端主線頂端的編號;空字串;空字串 | 計劃〈規則檔與工具〉的規則 |
+ | S7 | 記的提交之後,工具庫又改過規則檔 | 取出的是記的那一版 | 計劃〈規則檔與工具〉的規則 |
+ | S7 | 流程檔只有取出程式與這一步;記錄沒有 `source`;`source` 是空字串;記的提交不存在 | 跑得完並給出判定;停,訊息含「兩次」;停,訊息含 `git clone`;停,訊息含「主線」 | 計劃〈規則檔與工具〉與〈接線〉 |
+ | S7 | 那一步的內容 | 有 `shell: bash`;條件只含推送與合併請求;合併請求交的是分支頂端 | 計劃〈看哪一段〉與〈接線〉 |
+ | S7 | 沒宣告平台的專案,記錄沒有 `source` | 過,不下載 | 計劃〈規則檔與工具〉的規則 |
+ | S8 | 一支檔的掃描要花單檔時限的 2 倍 | 推送前說查不了;補查照判那支檔 | 計劃〈時限〉的規則 |
+ | S9 | 逐檔合計時限調到只夠一支檔、改到三支 | 推送前說沒輪到;補查三支都判 | 計劃〈時限〉的規則 |
+ | S9 | 總時限調到 0 | 1,訊息含「拆成幾個合併請求」 | 計劃〈下一步的說法〉的表 |
+ | S10 | `lumos init --stack csharp` 與 `kotlin` | 流程檔各有 1 次 `choice-ci` | 協調者的裁定(放進新專案範本) |
+@@ -247,21 +253,21 @@ REVISIT:2027-02-23 數補查紅了幾次、各是什麼原因,照上一行判。
+ |---|---|---|
+ | 雲端再跑同一份檢查 | 本機掛鉤可以跳過,官方建議雲端照跑一次 | https://pre-commit.com/#usage-in-continuous-integration |
+ | 看整條分支 | 合併請求那一站比對目標分支 | https://docs.sonarsource.com/sonarqube-server/latest/user-guide/about-new-code/ |
+ | 合併請求查合併提交 | 本 repo 的後盾已經這樣算範圍 | [[Projects/合併前查審查留痕_計劃]] |
+ | 雲端不認單次略過 | 秘密掃描的雲端那道看到略過變數就擋 | [[Projects/Lumos自己打開秘密掃描_計劃]] |
+ | 整條分支的起點與主線的認法 | 證據大小上限那一道已經這樣判,本機與雲端同一支 | [[Projects/新工作區自動瘦身與證據上限_計劃]] |
+ | 安裝時記下來源提交 | vendir 同步外部目錄時把取出的提交編號寫進鎖定檔 | https://carvel.dev/vendir/docs/v0.29.0/vendir-lock-spec/ |
+ | 自己補 `origin/HEAD` | 取出程式的動作只抓單一分支,不會建它 | https://lore.kernel.ime.usp.br/git/20241119184404.GA15723@coredump.intra.peff.net/ |
+ | 設定讀範圍起點那一版,不猜哪條是主線 | GitHub 的程式碼負責人檔讀合併請求的目標分支那一版,不讀分支自己的;Nx 官方建議雲端直接用平台給的共同祖先當起點,推主線時用推之前的提交 | https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners 、https://nx.dev/docs/kb/affected-base-commit |
+ | 主線被強制推送過就退到共同祖先,取不回就擋 | GitLab 的紀錄:改寫歷史後,通知裡的舊提交可能取不回來;git 官方文件:上游被改寫過時,要找的是分支真正分出去的那個提交 | https://gitlab.com/gitlab-org/gitlab/-/issues/34101 、https://git-scm.com/docs/git-merge-base |
+-| 合併請求跟它要進的分支比 | GitHub 官方文件:`github.base_ref` 是合併請求的目標分支,只有合併請求事件才有值;程式碼負責人檔也讀目標分支那一版 | https://docs.github.com/en/actions/reference/workflows-and-actions/contexts 、https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners |
++| 幾條主線的設定不同時,真的改過的那條才算 | git 官方文件的三方合併:跟共同祖先比,只有一邊改過就採用改過的那一邊 | https://git-scm.com/docs/git-merge 、https://git-scm.com/docs/git-merge-file |
+ | 分支看分岔點、主線另外看 | 掃描工具建議分支拿共同祖先當基準,主線另跑 | https://docs.semgrep.dev/semgrep-ci/ci-environment-variables 、https://semgrep.dev/docs/semgrep-ci/sample-ci-configs |
+ | 只取需要的檔 | 部分複製加稀疏取出 | https://git-scm.com/docs/partial-clone 、https://git-scm.com/docs/git-sparse-checkout |
+ | 合併請求查分支頂端 | 官方文件:合併請求事件給的是合成的合併提交,要分支頂端得用 `github.event.pull_request.head.sha` | https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows |
+ | 寫明用 bash | 官方文件:Windows 執行器預設是 PowerShell | https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax |
+ | 要不要求看每一支檔 | 本專案重現:空清單要求、一份舊計劃就不要求 | [[Systems/規格閘]] |
+ | 整次一個總時限 | 600 支 300 行的檔,逐檔掃約 60 秒,推送前的合計時限剛好用完;每支約 0.1 秒,雲端慢三倍也掃得完約 2000 支 | 實測 2026-12-29:設計審第一輪資源席,`governance/review-reports/選擇點雲端補查/r1-資源-sonnet.md` |
+ 
+ ## 實務隱患
+ 
+ - 雲端多花的時間:2026-12-29 從 GitHub 實抓規則檔約 3 秒、22 MB;加上裝工具與掃描,一般分支估計一分鐘內。另用臨時的 C# 專案把那一步整段跑過:沒處置的分支擋下、只有舊提交的主線放行。
+@@ -341,14 +347,22 @@ REVISIT:2027-01-31 找一個宣告了平台的專案,量雲端那一步實際花
+ - 小的兩條:標籤沒走同一套,讀不到排除設定(只會多擋);沒人保護的 `master` 收過分支提交時,合併請求被判成沒有新東西(雲端也沒擋,原有漏查)。
+ - 改法:三條收成一條總規則,寫在〈看哪一段〉。做不到時擋,不拿別的版本頂替。
+ - 修的時候自己多找到兩種同類的:推的 `master` 跟預設分支沒有共同歷史;分支另起一段歷史。都先紅後綠。
+ - 只認預設分支之後,那個紀錄是舊的就會少擋。「紀錄舊了」跟「另一條 `main` 沒人保護」從歷史上分不出來,只有平台知道,所以流程那一步改成每次都照平台給的重設。
+ - 已知限制:在本機手動跑雲端這支指令、而本機記的預設分支是舊的,仍可能少擋(先跑 `git remote set-head origin -a`)。遠端沒記預設分支時(流程那一步補不到,或在本機手動跑)仍然看 `main`、`master` 那幾條;這時設定讀的是名單上第一條。判「範圍算不出來時要不要擋」只翻設定檔最近 20 個版本。
+ 
+ ### 代碼審第六輪(2026-12-30,2 席複看)
+ 
+ - 4 條:重大 1 條、小的 3 條,全部折入。逐條看 `governance/review-reports/code-選擇點雲端補查/r6-intake.md`。上一輪三條都照原案例確認收掉。
+ - 重大那條是上一輪修補帶進來的:預設分支是 `develop`、發版整批併進 `master` 時,設定讀到兩條的共同祖先,那一版太舊、還沒有平台宣告,於是「拿掉宣告」看不出來。資安席報的強制推送布局是同一個根因。
+-- 連三輪都在找「該信哪一版」,所以換形狀:不再要求一版回答所有問題。會放寬檢查的,要每一版都同意;要抓「被拿掉」的,看到任一版有過就算。兩邊都只會更嚴,少看一版也不會變鬆。
++- 連三輪都在找「該信哪一版」,所以換形狀:不再要求一版回答所有問題。會放寬檢查的,要每一版都同意;要抓「被拿掉」的,看到任一版有過就算。當時以為這樣只會更嚴、沒有壞處,第七輪證明太嚴會擋住已經正式決定的事。
+ - 順著同一條原則自己補了一種:共同祖先那一版排除得比較寬、後來兩條主線都收回了,推 `master` 會照舊的放寬。先紅後綠。
+-- 代裁,待複核。原裁定(第五輪):合併請求一律跟預設分支比。改成:跟它要進的那條分支比。理由:平台直接給得到目標分支;一律跟預設分支比,會把別條主線已經收下的內容整批再列一次。退回:流程那一步的 `github.base_ref ||` 拿掉。合併請求開向還沒保護的分支時,那條分支之後進主線的合併請求會再看整條。
+-- 已知限制:`develop` 拿掉宣告後整批發版到 `master`,推 `master` 那一次可能紅一次(歷史上看不出是同一個改動),下一次推就不會。主線被強制推送、蓋掉的正是唯一加過宣告的提交、而那個提交又取不回來時,跟「從來沒宣告過的專案」分不出來,不會擋。
++- 這一輪還把合併請求改成跟它的目標分支比,第七輪撤回,見下一節。
++- 已知限制:主線被強制推送、蓋掉的正是唯一加過宣告的提交、而那個提交又取不回來時,跟「從來沒宣告過的專案」分不出來,不會擋。
++
++### 代碼審第七輪(2026-12-30,2 席複看)
++
++- 5 條:重大 1 條、小的 4 條,全部折入。逐條看 `governance/review-reports/code-選擇點雲端補查/r7-intake.md`。上一輪的重大照原案例確認收掉。
++- 重大那條方向相反,是修得太嚴:`develop` 已經正式拿掉的宣告,只因為分支併回過還留著舊宣告的 `master`,又被當成「被拿掉」而擋下;排除資料夾同理。
++- 改法:「任一版有過就算」改成借用三方合併的想法(跟共同祖先比,看誰真的改過),寫在〈看哪一段〉。它看的是歷史上有沒有改過,不是只比兩端,所以跟 git 真的合併出來的結果不保證一樣。平台宣告、排除資料夾、宣告成測試的資料夾,該擋與不該擋各有考題。
++- 代裁,待複核。原裁定(第六輪):合併請求跟它的目標分支比。改成:照第五輪,一律跟預設分支比。理由:`develop` 發版到 `master` 的合併請求會整批重看一次;目標分支不一定有人保護,開向它時對照其他主線那一層也失效。退回:流程那一步的預設分支改交 `github.base_ref`。
++- 已知限制:發版整批併成一個提交的專案,從 `master` 分出去的修補開合併請求時,會連 `master` 上那一整批一起看(兩條主線的共同祖先很舊);那些行原本就要有紀錄或放行,只是會多列。宣告曾經加上又拿掉好幾次、而且發版都整批併成一個提交時,判的是「預設分支這邊從共同祖先起有沒有宣告過」,不分先後。合進預設分支的功能分支自己加過又拿掉,也算宣告過;這時只有別條主線還留著的宣告被拿掉就不會擋。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/規格閘.md b/docs/lumos-toolchain-knowledge/Systems/規格閘.md
+index 5e9a7ec9d..17cfeeded 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/規格閘.md
++++ b/docs/lumos-toolchain-knowledge/Systems/規格閘.md
+@@ -228,21 +228,21 @@ summary: |-
+   WHY:金流那一類不多認「付款、刷卡、信用卡、結帳、下單、訂金、繳費」這些日常說法 [出處:governance/eval/risk-words-2026-12/README.md] [因:2026-12-27 用全新題量:一句話需求只從 0/47 抓到 9/47;但判風險看整份計劃,AI 寫成的 24 份收付錢計劃,現有的字一份都沒漏,照事先寫死的門檻算沒效果] [不選:只對新計劃多認這些詞(協調者原本選的;沒過門檻就不加也是協調者的裁定);再補更多詞(人講「匯過去」「繳掉」,補不完)] [代價:AI 把碰錢的計劃誤寫成「已排除:金流」、別處又一個現有的字都沒寫時,會判成風險低;加詞在樣本裡能多救 3/24 份這種,但這次 AI 沒有寫錯過]
+   WHY:碰到的進行中筆記全是新建而一條驗收條款都沒有時,推送算無規格 [出處:[[Projects/預期結果寫是誰定的_計劃]]] [因:只看有沒有進行中計劃的話,開一份空的就過了] [不選:連生效日前的一起擋] [代價:零條款的調研筆記不能替程式改動背書,要把真的在做的計劃連過去] [test:t_empty_plan_is_no_spec] [test:t_empty_plan_allowed_cases]
+   WHY:選擇點認條款「有人確認過」只剩兩路:條款行或來源欄寫使用者日期加原話、治理帳裁定過 [出處:[[Projects/預期結果寫是誰定的_計劃]]] [因:第三路讀的〈出處舉證〉刪了;來源欄引原話要不要算,四輪設計審沒收斂,移到另一張卡] [代價:只在〈出處舉證〉寫過的舊計劃會說沒查] [test:t_expsrc_choice_two_ways_left]
+   WHY:選擇點那一道的平台宣告與守的測試清單讀被推的那一版,不讀工作目錄(_choice_declared_at、_ChoiceRefTests);宣告在主線有、被推版本沒有就擋,要拿掉得先單獨進主線 [出處:[[Projects/選擇點沒查成就不放行_計劃]] 範圍 2] [因:先寫測試證實,沒提交的內容會改變判定;被審的改動不能自己關掉審它的檢查] [不選:兩版宣告取聯集(兩版的平台設定拼不起來)] [test:t_choice_reads_pushed_version_not_workdir] [test:t_choice_declaration_removed_blocks]
+   WHY:帳上殺掉那一行的測試在被讀版本已經找不到時,那筆當過期,不只看條款文字還有沒有那個名字;判斷做在產生名單的 _choice_bound_names,推送、預判、列選擇點、重跑讀同一份 [出處:[[Projects/選擇點沒查成就不放行_計劃]] 範圍 2;Stryker 增量模式 https://stryker-mutator.io/docs/stryker-js/incremental/] [因:只改推送端的話,重跑看不到「過期」、不會重跑那一行,擋下後永遠推不出去] [test:t_choice_killing_test_must_exist]
+   WHY:怪不怪某支檔只看它自己的時限(掃描、挑壞法各 10 秒),跟排第幾無關;整批沒掃完退回逐檔、另計 60 秒,合計是整次推送共用、不是每個語言一份,用完還沒輪到的才算環境問題、請人分幾次推 [出處:[[Projects/選擇點沒查成就不放行_計劃]] 〈沒查成就擋〉] [因:扣整批剩下的時間時,慢檔會不會被點名取決於檔名排序,放行了照樣推不出去] [不選:調高整批時限] [代價:有慢檔的那次推送最多多花幾分鐘] [test:t_choice_unreadable_file_blocks] [test:t_choice_batch_budget_exhausted]
+   WHY:只有真的逐行挑完的檔(_ChoicePushRun.done)才能寫「挑不出壞法」,其餘沒有去向的一律擋 [出處:[[Projects/選擇點沒查成就不放行_計劃]] 〈正向對帳〉;代碼審 2026-12-29] [因:掃描中途才發現型錄壞掉時,檔沒進任何一張壞清單,被當成查過而放行] [不選:把中途壞掉再加成一張壞清單(下一種中途壞法又漏)] [test:t_choice_scan_time_table_broken_blocks]
+   WHY:守的測試在指到版本庫外的資料夾連結裡時不跟進去,印一行說沒看,找不到守的測試時把那個連結列成多一種可能,改名與補回來的修法照講(連結可能跟這件事無關);單一檔的連結照讀 [出處:[[Projects/選擇點沒查成就不放行_計劃]] 〈讀被推的那一版〉] [因:外面那棵樹多大不知道,跟進去推送會卡住或吃光記憶體] [不選:跟進去加層數上限] [test:t_choice_guard_outside_repo_bounded]
+   PITFALL:守的測試全被改名或刪掉時,原本當成「只能人驗」而放行 [出處:[[Projects/選擇點沒查成就不放行_計劃]] 設計審第一輪,兩席實跑] [根因:找不到跟沒寫走同一條路] [修法:分成只能人驗、沒有指定測試、找不到三種,只有找不到擋] [觸發:計劃寫了某語言的測試名、被推版本一支都解不到] [不適用:計劃做到一半、只有後面條款的測試還沒寫] [test:t_choice_missing_guard_tests_block]
+   WHY:選擇點雲端再查一次(lumos choice-ci)跟推送前走同一支判定(_ChoicePushRun),只有五件事不同:分支看整條(從跟主線的分岔點)、時限較寬(每支檔 4 倍、整體 10 分鐘)、不寫帳也不認單次略過、下一步的說法(_CHOICE_CI_NEXT,改擋下訊息時兩邊都要看)、每行的開頭(_choice_say_head) [出處:[[Projects/選擇點雲端補查_計劃]]] [因:跳過掛鉤或單次略過推上去的行,本機之後不會再看;第二份判定會跟第一份慢慢走樣] [不選:另寫一支雲端版;雲端也收單次略過;雲端重跑殺傷力] [代價:主線直接推送時略過的行雲端只紅一次] [test:t_choice_ci_same_verdict] [test:t_choice_ci_whole_branch] [test:t_choice_ci_no_skip_no_write]
+-  WHY:雲端補查讀專案設定(平台宣告、排除資料夾、原始碼集宣告)的那一版一定在這次要進的那條主線的歷史上(合併請求是目標分支,其他是預設分支;_TRUSTED_STARTS:起點對到要讀哪一版,_choice_ci_trust 記),不從複本裡有哪幾條分支猜主線;遠端記了預設分支就只認它(_choice_ci_mainlines),主線被強制推送過就退到跟舊值的共同祖先,推的是別的 main、master 時設定讀它跟預設分支的共同祖先,標籤也照這套;合併請求跟它要進的那條分支比(流程那一步交 github.base_ref);只信一版還不夠,另外看到的主線版本(_ALSO_MAINS:推之前的舊值、起點、跟每條主線的分岔點,扣掉可信版本的祖先)只用來變嚴——平台宣告任一版有過就不能拿掉,排除資料夾與宣告成測試的資料夾要每一版都有才用;本機推送前沿用原本的挑法(_lens_trusted_ref) [出處:[[Projects/選擇點雲端補查_計劃]]〈代碼審第四輪〉〈代碼審第五輪〉〈代碼審第六輪〉] [因:猜主線的寫法連四輪各被一種分支布局打穿;舊值與沒人保護的 main、master 都可能是還沒審過的提交] [不選:雲端補建本機分支;先問遠端記的預設分支;把每個遠端的主線一起看(部署用的遠端也會被當成主線)] [代價:本機在少見的分支布局下可能讀到較舊的設定,那時由雲端擋] [test:t_choice_ci_trunk_layouts] [test:t_choice_ci_default_branch] [test:t_choice_push_extra_remotes] [test:t_choice_ci_start_is_protected] [test:t_choice_ci_removed_anywhere]
++  WHY:雲端補查讀專案設定(平台宣告、排除資料夾、原始碼集宣告)的那一版一定在預設分支的歷史上(_TRUSTED_STARTS:起點對到要讀哪一版,_choice_ci_trust 記),不從複本裡有哪幾條分支猜主線;遠端記了預設分支就只認它(_choice_ci_mainlines),主線被強制推送過就退到跟舊值的共同祖先,推的是別的 main、master 時設定讀它跟預設分支的共同祖先,標籤也照這套;只信一版還不夠,另外看幾個主線版本(_ALSO_MAINS:推之前的舊值、起點、跟每條主線的分岔點),只用來變嚴;幾條主線說法不同時照三方合併的道理,看共同祖先,真的改過那件事的主線才算意見——別條主線自己加上的平台宣告不能拿掉、自己收回的排除資料夾不再用,沿用舊值的不算;本機推送前沿用原本的挑法(_lens_trusted_ref) [出處:[[Projects/選擇點雲端補查_計劃]]〈代碼審第四輪〉〈代碼審第五輪〉〈代碼審第六輪〉〈代碼審第七輪〉] [因:猜主線的寫法連四輪各被一種分支布局打穿;舊值與沒人保護的 main、master 都可能是還沒審過的提交] [不選:合併請求改跟它的目標分支比(每次發版的合併請求整批重看,目標分支又不一定有人保護);雲端補建本機分支;先問遠端記的預設分支;把每個遠端的主線一起看(部署用的遠端也會被當成主線)] [代價:本機在少見的分支布局下可能讀到較舊的設定,那時由雲端擋] [test:t_choice_ci_trunk_layouts] [test:t_choice_ci_default_branch] [test:t_choice_push_extra_remotes] [test:t_choice_ci_start_is_protected] [test:t_choice_ci_removed_anywhere] [test:t_choice_ci_mains_unreadable]
+   WHY:要不要求處置改成逐檔看有沒有舊計劃涵蓋(_choice_files_without_plan),不再整段範圍一起判 [出處:[[Projects/選擇點雲端補查_計劃]] 範圍 9;2026-12-29 設計審重現] [因:範圍變成整條分支後,碰到一份早於生效日的計劃就讓沒有計劃的檔一起免查] [代價:本機推送前也變嚴] [test:t_choice_need_per_file]
+   PITFALL:被推版本沒有圖譜目錄時,雲端訊息叫人重跑 [出處:2026-12-29 補查測試第一次跑] [根因:判不了要不要求的原因共用一句「重跑」的下一步,有幾種重跑不會好] [修法:沒有圖譜目錄改成叫人 lumos init(_CHOICE_NO_VAULT)] [觸發:一句下一步同時配給暫時的與永久的原因] [不適用:git 逾時、讀帳逾時這種重跑會好的] [test:t_choice_ci_exits_make_sense]
+ related:
+   - "[[Projects/規格閘不把不做節的詞算進風險_計劃]]"
+ verified_by:
+   - "[[Verification/2026-11-15_改動選擇點真實Android端到端驗收]]"
+   - "[[Verification/2026-11-17_選擇點第二批上線前實測]]"
+   - "[[Verification/2026-11-28_選擇點挑法三級實驗專案重算]]"
+   - "[[Verification/2026-12-02_一行多決定第二段量測]]"
+   - "[[Verification/選擇點存活寫回成子條款_2026-12-12]]"
+diff --git a/scripts/lumos b/scripts/lumos
+index 517ef99c9..1438a537e 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -90572,27 +90572,27 @@ def _codeloop_ci_doctor_lines(repo_root):
+ # doctor 給宣告了 Kotlin、C#、Swift 平台的消費專案貼的步驟(Projects/選擇點雲端補查_計劃〈接線〉)。新專案範本 configs/new-project/ci/tail.yml 有同一份,
+ # 只差直譯器名(貼用的用 python3,同 _DRIFT_CI_STEP);t_choice_ci_doctor_hint 比對、t_choice_ci_step_runs 真的跑它。會變的東西(工具版本、規則檔、判定)都不寫在這裡:貼進專案之後 lumos 改不到。
+ _CHOICE_CI_STEP = r"""
+     - name: 選擇點補查
+       if: always() && (github.event_name == 'push' || github.event_name == 'pull_request')
+       shell: bash
+       timeout-minutes: 20
+       env:
+         BEFORE: ${{ github.event.before }}
+         SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+-        DEFAULT_BRANCH: ${{ github.base_ref || github.event.repository.default_branch }}
++        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+       run: |
+         # 本機推送前那一道的後盾:看整條分支改到的判斷有沒有測試守。要 fetch-depth: 0 與 Python 3.14
+         set -eu
+         zero=0000000000000000000000000000000000000000
+         [ -n "$BEFORE" ] || BEFORE=$zero
+-        # 跟這次要進的那條比:合併請求是它的目標分支,其他是預設分支。取出程式的動作不記是哪一條,這裡照平台給的設(重用的機器可能留著舊的)
++        # 專案設定讀預設分支那一版;取出程式的動作不記預設分支是哪一條,這裡照平台給的設(重用的機器可能留著舊的)
+         if [ -n "$DEFAULT_BRANCH" ] && git rev-parse -q --verify "refs/remotes/origin/$DEFAULT_BRANCH" >/dev/null; then
+           git symbolic-ref refs/remotes/origin/HEAD "refs/remotes/origin/$DEFAULT_BRANCH"
+         fi
+         if [ "$BEFORE" != "$zero" ] && ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then git fetch -q origin "$BEFORE" || true; fi
+         check() { LUMOS_HOME="$1" python3 scripts/lumos choice-ci --diff "$BEFORE..$SHA" --push-remote origin --pushed-ref "$GITHUB_REF" --repo .; }
+         # 先不帶規則檔問一次:過了就是這次用不到(沒宣告平台、沒改到那三種程式),不必下載
+         if check "$RUNNER_TEMP/none" > "$RUNNER_TEMP/first.txt" 2>&1; then cat "$RUNNER_TEMP/first.txt"; exit 0; fi
+         # 規則檔與語法樹工具用專案安裝 lumos 那一刻的那一版(.lumos/vendored.json 的 source)
+         at=$(python3 -c 'import json; print(json.load(open(".lumos/vendored.json", encoding="utf-8")).get("source", "none") or "empty")' | tr -d '\r') || at=none
+         case "$at" in
+@@ -91936,22 +91936,22 @@ _TRUSTED_REF_WHY = {
+ }
+ _TRUSTED_REF_WHY_ROLE = {
+     "no-common-ancestor": "起點跟主線沒有共同祖先,這次不讀 review_roles,角色照自動判定",
+     "git-failed": "算不出起點跟主線的分叉點(git 失敗或逾時),這次不讀 review_roles,角色照自動判定",
+ }
+ _EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+ 
+ # 雲端補查這一次看的範圍起點 → 設定要讀哪一版(都是完整提交編號)。只有 _choice_ci_push_range 放,cmd_choice_ci 開頭清空。
+ # 那一版一定在預設分支的歷史上,不必再從本機有哪幾條分支猜哪條是主線(Projects/選擇點雲端補查_計劃〈代碼審第四輪〉〈代碼審第五輪〉)
+ _TRUSTED_STARTS = {}
+-# 同一次補查裡另外看到的主線版本(_choice_ci_seen_mains 放,同樣開頭清空;本機推送前一定是空的)。只用來變嚴:平台宣告任一版有過、現在沒有就算被拿掉;
+-# 會放寬檢查的設定(排除資料夾、宣告成測試的資料夾)要每一版都有才用。只信一版的話,每換一版就有另一種布局看不到(〈代碼審第六輪〉)
++# 同一次補查裡另外看到的主線版本:每筆 (那一版, 可信版本那邊從共同祖先起的設定版本, 那一版那邊從共同祖先起的設定版本)。_choice_ci_seen_mains 放,同樣開頭清空;
++# 本機推送前一定是空的。幾條主線說法不同時照三方合併的道理:真的改過那件事的主線才算意見,沿用舊值的不算。只用來變嚴(〈代碼審第六輪〉〈代碼審第七輪〉)
+ _ALSO_MAINS = []
+ 
+ 
+ def _lens_trusted_ref(root, base, deadline=None):
+     """宣告與規則讀哪一版 → (版本或 None, 原因或 None)。讀起點與主線的分叉點(代碼審 r2 COR2-2、ARC2-5:分級、派工鏡頭、
+     推送檢查、角色鏡頭共用):起點在主線上就是起點本身;修補輪的增量範圍、推分支時的遠端分支頂端都不在主線上,退到分叉點。
+     原因:no-base(起點是空樹——新分支首推——那一版本來就沒有宣告,當成沒宣告、不出聲;r4 COR4-3)、
+     no-mainline(本機沒有 main/master)、no-common-ancestor、git-failed。怎麼處置統一在 _trusted_decl_ref。
+     merge-base 回 1 是「沒有共同祖先」,其他非零才算 git 失敗(git 文件寫明 1 的意思;本檔 _lens_push_base 與 _push_rev
+     把非零一律當「沒有」或「算不出」,那是它們退回空樹或讓上層擋的用途,這裡要分兩種說明所以分開判)。
+@@ -110830,24 +110830,32 @@ def _choice_skip_dirs_at(root, rng, deadline=None):
+     起點是空樹(新分支首推)或全零、讀不到可信版本、那一版沒有設定檔 → 當沒設、全挑。git 失敗、讀不懂(原文提到 skip_dirs)才回警告;
+     讀不到可信版本(沒有共同祖先、算不出分叉點、找不到主線)那句只在工作目錄的設定原文提到 skip_dirs 時才回(_choice_skip_dirs_in_worktree)。
+     讀法同 _arch_targets_at。deadline(選填)一路傳給每支 git(_lens_git_dl;None 時行為不變)。"""
+     base, _head = _diff_range_ends(root, rng)
+     if not base or _ZERO_SHA_RE.fullmatch(str(base)):
+         return [], []
+     ref, note = _trusted_decl_ref(root, base, no_mainline_reads_base=False, why_text=_TRUSTED_REF_WHY_SKIP, deadline=deadline)
+     if ref is None:
+         return [], [note] if note and _choice_skip_dirs_in_worktree(root) else []
+     dirs, warns = _choice_skip_dirs_ref(root, ref, deadline=deadline)
+-    for v in _ALSO_MAINS:   # 雲端補查另外看到的主線版本要都同意;讀不到、讀不懂的那一版是空的,等於不同意
+-        also = _choice_skip_dirs_ref(root, v, deadline=deadline)[0]
+-        dirs = [d for d in dirs if d in also]
+-    return dirs, warns
++    return _also_mains_keep(dirs, lambda v: _choice_skip_dirs_ref(root, v, deadline=deadline)), warns
++
++
++def _also_mains_keep(items, read):
++    """會放寬檢查的設定 items 裡還能用的那幾項(順序照舊)。_ALSO_MAINS 是空的(不是雲端補查)就原樣回。別條主線現在沒有、而它那邊從共同祖先起
++    曾經有過(它自己收回的)就不用;從來沒有過的只是還沒跟上,照用。read(版本) → (那一版的項目, 警告);有警告=讀不到或讀不懂,整批不用。"""
++    for other, _ours, theirs in _ALSO_MAINS:
++        got = [read(v) for v in (other, *theirs)] if items else []
++        if any(warns for _x, warns in got):
++            return type(items)()
++        items = type(items)(d for d in items if d in got[0][0] or not any(d in x for x, _w in got[1:]))
++    return items
+ 
+ 
+ def _choice_skip_dirs_ref(root, ref, deadline=None):
+     """某一版設定檔的 choice.skip_dirs → (dirs, warnings);哪一版由 _choice_skip_dirs_at 決定。"""
+     cfg, state = _lumos_config_at_ref(root, ref, strict=True, deadline=deadline)
+     if state == "ok":
+         return _choice_skip_dirs_config(cfg)
+     if state == "git-failed":
+         return [], [_CHOICE_SKIP_GIT_FAIL]
+     if state == "missing":
+@@ -110969,39 +110977,38 @@ def _srcset_decl_from(root, base, deadline=None):
+     不先看工作目錄那一份——先看的話,分支把宣告整段刪掉就等於撤掉主線的宣告。所以分支上新寫、改寫、刪掉的宣告合進主線之前都不生效。
+     起點是空的、全零或空樹(新分支首推)、那一版沒有設定檔或沒有這個鍵 → 空的宣告、不出聲;那一版讀不懂 → 原文提到 source_sets 才回警告;
+     讀不到可信版本(找不到主線、沒有共同祖先、git 失敗或逾時,含讀那一版設定檔那一步)→ 工作目錄的設定原文提到 source_sets 才回警告。
+     手上是起點提交、不是範圍字串的入口(角色鏡頭、每支檔有家)直接叫這支;有範圍字串的叫 _srcset_decl_at。"""
+     if not base or _ZERO_SHA_RE.fullmatch(str(base)) or base == _EMPTY_TREE_SHA:
+         return (), []
+     ref, note = _trusted_decl_ref(root, base, no_mainline_reads_base=False, why_text=_TRUSTED_REF_WHY_SRCSET, deadline=deadline)
+     if ref is None:
+         return (), [note] if note and _srcset_decl_in_worktree(root) else []
+     decl, warns = _srcset_decl_ref(root, ref, deadline=deadline)
+-    for v in _ALSO_MAINS:   # 同 _choice_skip_dirs_at;宣告成正式碼的只會多查,照用
+-        also = _srcset_decl_ref(root, v, deadline=deadline)[0]
+-        decl = tuple(d for d in decl if d[1] == "main" or d in also)
+-    return decl, warns
++    if warns == [_SRCSET_DECL_GIT_FAIL] and not _srcset_decl_in_worktree(root):
++        warns = []
++    keep = _also_mains_keep(tuple(d for d in decl if d[1] != "main"), lambda v: _srcset_decl_ref(root, v, deadline=deadline))
++    return tuple(d for d in decl if d[1] == "main" or d in keep), warns   # 宣告成正式碼的只會多查,照用
+ 
+ 
+ def _srcset_decl_ref(root, ref, deadline=None):
+     """某一版設定檔的 source_sets → (宣告, warnings);哪一版由 _srcset_decl_from 決定。"""
+     cfg, state = _lumos_config_at_ref(root, ref, strict=True, deadline=deadline)
+     if state == "ok":
+         return _srcset_decl_config(cfg)
+     if state == "missing":
+         return (), []
+-    git_fail = [_SRCSET_DECL_GIT_FAIL] if _srcset_decl_in_worktree(root) else []
+     if state == "git-failed":
+-        return (), git_fail
++        return (), [_SRCSET_DECL_GIT_FAIL]
+     raw = _lens_git_dl(root, "show", f"{ref}:.lumos/config.json", binary=True, deadline=deadline)
+     if raw is None:
+-        return (), git_fail
++        return (), [_SRCSET_DECL_GIT_FAIL]
+     if raw.returncode != 0 or b"source_sets" not in raw.stdout:
+         return (), []
+     return _srcset_decl_config(None, unreadable=True)
+ 
+ 
+ def _srcset_decl_at(root, rng, deadline=None):
+     """範圍 rng 要用的專案宣告 → (宣告, warnings):取範圍起點交給 _srcset_decl_from(讀法同 _choice_skip_dirs_at)。"""
+     base, _head = _diff_range_ends(root, rng)
+     return _srcset_decl_from(root, base, deadline=deadline)
+ 
+@@ -113360,28 +113367,28 @@ def _choice_declared_at(rr, ref, deadline=None):
+         try:
+             load_platforms(Path(rr), cfg=cfg)
+         except (ValueError, TypeError) as e:
+             why = str(e)[:160]
+     if why:
+         return set(), "bad", why
+     return {lang for lang, row in _CHOICE_LANGS.items() if _platform_cfg_declares(cfg, row["profile"])}, "ok", ""
+ 
+ 
+ def _choice_told_before(rr, ref, deadline=None):
+-    """這次之前主線宣告過哪幾個語言 → 同 _choice_declared_at 的三格。雲端補查時連 _ALSO_MAINS 記的版本一起看;狀態與原因用可信版本那一格,
+-    但另看的任一版 git 讀不到就整個算讀不到(不當成沒宣告過)。"""
++    """這次之前主線宣告過哪幾個語言 → 同 _choice_declared_at 的三格。雲端補查時連 _ALSO_MAINS 的版本一起看:別條主線宣告了,而可信版本那邊
++    從共同祖先起沒有宣告過(不是它自己拿掉的)就算;狀態與原因用可信版本那一格,但任一版 git 讀不到就整個算讀不到(不當成沒宣告過)。"""
+     told, st, why = _choice_declared_at(rr, ref, deadline=deadline) if ref else (set(), "missing", "")
+-    for v in _ALSO_MAINS:
+-        more, mst, _w = _choice_declared_at(rr, v, deadline=deadline)
+-        if mst == "git-failed":
+-            return set(), mst, ""
+-        told = told | more
++    for other, ours, _theirs in _ALSO_MAINS:
++        got = [_choice_declared_at(rr, v, deadline=deadline) for v in (other, *ours)]
++        if any(x[1] == "git-failed" for x in got):
++            return set(), "git-failed", ""
++        told = told | (got[0][0] - set().union(*(x[0] for x in got[1:])))
+     return told, st, why
+ 
+ 
+ def _choice_platforms_at(rr, at_sha, deadline=None):
+     """被讀版本裡的測試平台設定 → load_platforms 的回傳(那一版沒有設定檔就是預設值)。讀不懂丟 ValueError、git 失敗丟 _KtSitUnverifiable。
+     ★不讀工作目錄★:沒提交的設定不能改變判定。"""
+     cfg, state = _lumos_config_at_ref(rr, at_sha, strict=True, deadline=deadline)
+     if state == "git-failed":
+         raise _KtSitUnverifiable("git 讀不到被讀版本的 .lumos/config.json")
+     if state == "unreadable":
+@@ -118257,42 +118264,48 @@ def _choice_ci_trust(rr, start, mls):
+     共同祖先;從空樹算就讀預設分支現在那一版;沒有別條主線可對(推的就是預設分支)時讀起點自己。"""
+     if start == _EMPTY_TREE_SHA:
+         if mls:
+             _TRUSTED_STARTS[start] = mls[0][1]
+         return ""
+     _TRUSTED_STARTS[start] = _choice_fork(rr, start, mls[0][1]) if mls else start
+     return "" if _TRUSTED_STARTS[start] else f"這次的起點 {start[:12]} 跟預設分支沒有共同祖先(或 git 沒跑成),不知道設定該讀哪一版"
+ 
+ 
+ def _choice_ci_seen_mains(rr, start, was, tip, push):
+-    """設定要對照的其他主線版本,放進 _ALSO_MAINS → 查不成的原因,成了是空字串。
+-    候選:推主線前的舊值、這次的起點、頂端跟每一條主線的分岔點。是可信版本祖先的不算——預設分支後來已經自己收下那次拿掉,
+-    發版分支還沒跟上時不該一直擋。"""
+-    fail = "git 查不到主線之前的版本(失敗或逾時),不知道平台宣告有沒有被拿掉"
++    """設定要對照的其他主線版本,放進 _ALSO_MAINS → 查不成的原因,成了是空字串。候選:推主線前的舊值、這次的起點、頂端跟每一條主線的分岔點;
++    是可信版本祖先的不放(它有的意見可信版本都看過了)。"""
++    fail, ref = "git 查不到主線之前的版本(失敗或逾時),不知道平台宣告有沒有被拿掉", _TRUSTED_STARTS.get(start)
+     mls, err = _push_mainlines(rr, *push)
+     if err or start == _EMPTY_TREE_SHA:
+         return err
+-    seen = [x for x in (was, start) if x]
+-    for _name, sha in mls:
+-        r = _lens_git(rr, "merge-base", tip, sha)
+-        if r is None or r.returncode not in (0, 1):
++    forks = [_choice_ci_git(rr, "merge-base", tip, sha) for _name, sha in mls]
++    if None in forks:
++        return fail
++    for x in dict.fromkeys(v for v in (was, start, *(f[0] for f in forks if f)) if v):
++        base = _choice_ci_git(rr, "merge-base", x, ref)
++        if base is None:
+             return fail
+-        seen += r.stdout.split()[:1]
+-    for x in dict.fromkeys(seen):
+-        r = _lens_git(rr, "merge-base", "--is-ancestor", x, _TRUSTED_STARTS[start])
+-        if r is None or r.returncode not in (0, 1):
++        if base[:1] == [x]:
++            continue
++        lines = [_choice_ci_git(rr, "log", "--full-history", "--format=%H", f"{base[0]}..{v}" if base else v, "--", ".lumos/config.json") for v in (ref, x)]
++        if None in lines:
+             return fail
+-        if r.returncode:
+-            _ALSO_MAINS.append(x)
++        _ALSO_MAINS.append((x, *(base[:1] + got for got in lines)))
+     return ""
+ 
+ 
++def _choice_ci_git(rr, *cmd):
++    """跑一支只印提交編號的 git → 編號清單(離開碼 1 是「沒有共同祖先」,回空的);失敗或逾時回 None。"""
++    r = _lens_git(rr, *cmd)
++    return None if r is None or r.returncode not in (0, 1) else r.stdout.split()
++
++
+ def _choice_ci_push_range(rr, left, tip, push):
+     """雲端補查要看哪一段(Projects/選擇點雲端補查_計劃〈看哪一段〉),回傳同 _choice_push_range。主線從給的舊值算(被強制推送過就退到跟舊值的
+     共同祖先);其他分支、合併請求與標籤不看舊值,從跟主線的分岔點算——前一次推送靠單次略過、跳過掛鉤推上來的行才看得到。
+     認不出主線時不從空樹算(會把整個專案的舊行都列出來)。起點對應的可信版本記進 _TRUSTED_STARTS。"""
+     remote, ref = push
+     if _choice_is_shallow(rr) is not False:
+         return None, tip, "取出的歷史不完整(淺複製);取出程式那一步要設 fetch-depth: 0"
+     if ref.startswith("refs/tags/"):
+         rng, why = _choice_push_tag(rr, tip, push, left)
+         if why:
+diff --git a/scripts/lumos_tests/test_choice_cloud.py b/scripts/lumos_tests/test_choice_cloud.py
+index f4a807581..ad1ee34da 100644
+--- a/scripts/lumos_tests/test_choice_cloud.py
++++ b/scripts/lumos_tests/test_choice_cloud.py
+@@ -349,75 +349,151 @@ def t_choice_ci_start_is_protected():
+         check("S3 ★對照★ 另起歷史、只放網頁的分支 → 不擋", rc == 0, out)
+         rc, out = cloud("tag", "main", "dbg", ref="refs/tags/v1", main="new")
+         check("S3 標籤指到新提交 → 讀得到主線的排除設定", rc == 0 and "略過" in out, out)
+         rc, out = cloud("tag-gone", "main", "src", ref="refs/tags/v1", main="new")
+         check("S3 標籤指到拿掉宣告的分支 → 擋", rc == 1 and "主線上還有" in out, out)
+     finally:
+         _ck_cleanup(root, fake, top)
+ 
+ 
+ def t_choice_ci_removed_anywhere():
+-    """[雲端補查 S3] 平台宣告有沒有被拿掉:這次之前的主線版本(推之前的舊值、跟每條主線的分岔點)任一個宣告過就算,預設分支後來自己收下「拿掉」的不算。
+-    合併請求跟它要進的那條分支比。判準來源:代碼審第六輪兩席的重現。
+-    翻紅釘:只看預設分支那一版 → 前四條紅;預設分支收下過的也算 → 對照那條紅;流程那一步只交預設分支 → 最後一條紅;放寬的設定只看可信版本 → 「已經收回」兩條紅。"""
++    """[雲端補查 S3] 幾條主線的設定說法不同時,照三方合併的道理:只有真的改過那件事的主線算意見,沿用舊值的不算。平台宣告:別條主線自己加上的,拿掉就擋;
++    預設分支自己拿掉過的不再擋。放寬檢查的設定:別條主線自己收回過的不用;預設分支後來才加、別條只是還沒跟上的照用。
++    判準來源:代碼審第六、七輪兩席的重現(每種都有該擋與不該擋一對)。
++    翻紅釘:只看預設分支那一版 → 該擋的幾條紅;別條主線宣告過就算、不管是不是沿用 → 「不擋」那幾條紅;別條主線沒有就不用 → 「照用」那條紅。"""
+     s1, h1 = _ckd_src(1, "k")
+     s2, h2 = _ckd_src(1, "z")
+     fake = _cs_fake_sg({s1: h1, s2: h2})
+     root, top, v = _ckc_trunks()
+     _ckd_git(root, "config", "uploadpack.allowAnySHA1InWant", "true")
+ 
+     def put(name, at, files):
+         _ckd_git(root, "checkout", "-q", "--detach", v[at])
+         v[name] = _ckd_put(root, files)
+     try:
+         v["squash"] = _ckd_git(root, "commit-tree", v["new"] + "^{tree}", "-p", v["old"], "-m", "發版:整批併進來")
+         put("hot", "squash", {".lumos/config.json": "{}", "src/App/B.cs": s1})
+         put("over", "old", {"src/App/B.cs": s1})
+         put("quit", "new", {".lumos/config.json": "{}"})
+         put("after", "quit", {"src/App/B.cs": s1})
+-        put("keep", "squash", {"src/App/C.cs": s2})
++
++        def join(name, at, other, files):      # at 併回 other(設定照 at),再改檔
++            _ckd_git(root, "checkout", "-q", "--detach", v[at])
++            _ckd_git(root, "merge", "-q", "--no-verify", "-s", "ours", "-m", "併回", v[other])
++            v[name] = _ckd_put(root, files)
++        put("fix", "new", {"src/App/Fix.cs": s2})
++        join("back", "quit", "fix", {"src/App/B.cs": s1})
++        join("back2", "quit", "squash", {"src/App/B.cs": s1})
++        put("again", "quit", {".lumos/config.json": json.dumps(_CS_CFG)})
++        put("again2", "again", {".lumos/config.json": "{}", "src/App/B.cs": s1})
++        put("plain", "old", {".lumos/config.json": json.dumps(_CS_CFG)})
++        put("plain2", "plain", {"src/App/Fix.cs": s2})
++        put("newskip", "plain", {".lumos/config.json": _ckd_git(root, "show", v["new"] + ":.lumos/config.json")})
++        join("skipback", "newskip", "plain2", {"app/src/dbg/C.cs": s1})
+         wide = json.loads(_ckd_git(root, "show", v["new"] + ":.lumos/config.json"))
+         srcset = {**{k: x for k, x in wide.items() if k != "choice"}, "source_sets": [{"dir": "src/App", "kind": "test", "why": "以前這裡放的是測試用的假資料與輔助程式"}]}
++        put("newset", "plain", {".lumos/config.json": json.dumps(srcset)})
++        join("setback", "newset", "plain2", {"src/App/C.cs": s1})
+         for tag, was in (("skip", wide), ("set", srcset)):      # 以前放寬、後來兩條主線都收回;發版是整批併進來,master 跟 develop 的共同祖先還是放寬的那一版
+             _ckd_git(root, "checkout", "-q", "--detach", v["old"])
+             v[tag + "0"] = _ckd_put(root, {".lumos/config.json": json.dumps(was)})
+             v[tag + "1"] = _ckd_put(root, {".lumos/config.json": json.dumps(_CS_CFG)})
+             v[tag + "2"] = _ckd_git(root, "commit-tree", v[tag + "1"] + "^{tree}", "-p", v[tag + "0"], "-m", "發版:整批併進來")
+             put(tag + "3", tag + "2", {"app/src/dbg/C.cs" if tag == "skip" else "src/App/C.cs": s2})
+ 
+-        def cloud(name, default, at, old=_CKC_ZERO, ref="refs/pull/1/merge", into=None, **refs):
++        def cloud(name, default, at, old=_CKC_ZERO, ref="refs/pull/1/merge", **refs):
+             bare = _ckc_origin(root, top, v, name + ".git", default, **refs)
+             c = top / name
+             subprocess.run(["git", "clone", "-q", bare.as_uri(), str(c)], check=True, capture_output=True)
+             for x in (v[at], *([old] if old != _CKC_ZERO else [])):
+                 _ckd_git(c, "fetch", "-q", str(root), x)
+             _ckd_git(c, "checkout", "-q", "--detach", v[at])
+             _ckd_git(c, "branch", "-q", "-D", default)
+-            _ckc_prep(c, into or default)
++            _ckc_prep(c, default)
+             return _ckc_ci(c, fake, old=old, tip=v[at], ref=ref)
+         rc, out = cloud("hot-pr", "develop", "hot", develop="new", master="squash")
+         check("S3 發版分支上的修補拿掉宣告、開合併請求 → 擋", rc == 1 and "主線上還有" in out, out)
+         rc, out = cloud("hot-push", "develop", "hot", v["squash"], "refs/heads/master", develop="new", master="hot")
+         check("S3 同一個修補直接推 master → 擋", rc == 1 and "主線上還有" in out, out)
+         rc, out = cloud("only-master", "develop", "hot", v["squash"], "refs/heads/master", develop="old", master="hot")
+         check("S3 宣告只在 master、推 master 時拿掉 → 擋", rc == 1 and "主線上還有" in out, out)
+         rc, out = cloud("over", "main", "over", v["new"], "refs/heads/main", main="over")
+         check("S3 主線被強制推送、蓋掉加宣告的那個提交 → 擋", rc == 1 and "主線上還有" in out, out)
+         rc, out = cloud("after", "develop", "after", develop="quit", master="new")
+         check("S3 ★對照★ 預設分支已經收下「拿掉宣告」、發版分支還沒跟上 → 不擋", rc == 0 and "沒有宣告" in out, out)
+-        rc, out = cloud("into", "develop", "keep", into="master", develop="new", master="squash")
+-        check("S3 合併請求要進的是 master → 只看跟 master 分出去之後的行", rc == 1 and f"--diff {v['squash']}..{v['keep']}" in out, out)
++        rc, out = cloud("back", "develop", "back", develop="quit", master="fix")
++        check("S3 ★對照★ 同上,分支又併回沿用舊設定的發版分支 → 不擋", rc == 0 and "沒有宣告" in out, out)
++        rc, out = cloud("back-push", "develop", "back", v["quit"], "refs/heads/develop", develop="back", master="fix")
++        check("S3 ★對照★ 併回之後直接推預設分支 → 不擋", rc == 0 and "沒有宣告" in out, out)
++        rc, out = cloud("back2", "develop", "back2", develop="quit", master="squash")
++        check("S3 ★對照★ 發版整批併成一個提交的專案,併回之後 → 不擋", rc == 0 and "沒有宣告" in out, out)
++        rc, out = cloud("again", "develop", "again2", v["again"], "refs/heads/master", develop="quit", master="again2")
++        check("S3 預設分支拿掉之後 master 又自己加回來,推 master 時拿掉 → 擋", rc == 1 and "主線上還有" in out, out)
++        rc, out = cloud("skipback", "develop", "skipback", develop="newskip", master="plain2")
++        check("S3 ★對照★ 預設分支後來加的排除資料夾、發版分支只是沒跟上 → 併回之後照用", rc == 0 and "沒有 C# 正式碼" in out, out)
++        rc, out = cloud("setback", "develop", "setback", develop="newset", master="plain2")
++        check("S3 ★對照★ 預設分支後來宣告成測試的資料夾、發版分支只是沒跟上 → 併回之後照用", rc == 0 and "沒有 C# 正式碼" in out, out)
+         for tag, what in (("skip", "排除的資料夾"), ("set", "宣告成測試的資料夾")):
+             rc, out = cloud(tag, "develop", tag + "3", v[tag + "2"], "refs/heads/master", develop=tag + "1", master=tag + "3")
+             check(f"S3 主線都已經收回{what}、推 master → 不照舊的放寬,照查", rc == 1 and "1 行沒有有效處置" in out, out)
+-        env = _ckc_step()["env"]["DEFAULT_BRANCH"]
+-        check("S3 流程那一步:合併請求交要進的那條,其他交預設分支", env == "${{ github.base_ref || github.event.repository.default_branch }}", env)
++    finally:
++        _ck_cleanup(root, fake, top)
++
++
++def t_choice_ci_mains_unreadable():
++    """[雲端補查 S3] 對照別條主線時 git 讀不到(失敗、逾時)一律當成沒查成,不當成「沒宣告過」或「大家都同意」。判準來源:代碼審第七輪正確性席。
++    翻紅釘:任一處讀不到改成照空的算 → 對應那條紅。"""
++    s1, h1 = _ckd_src(1, "k")
++    fake = _cs_fake_sg({s1: h1})
++    root, top, v = _ckc_trunks()
++    import types
++
++    def ci(c, patch):
++        def go(m):
++            old = {k: getattr(m, k) for k in patch}
++            for k, f in patch.items():
++                setattr(m, k, f(old[k]))
++            try:
++                return m.cmd_choice_ci(types.SimpleNamespace(cci_repo=str(c), cci_diff=f"{_CKC_ZERO}..{v['hot']}", cci_push_remote="origin", cci_pushed_ref="refs/pull/1/merge"))
++            finally:
++                for k, f in old.items():
++                    setattr(m, k, f)
++        got, out, err, _f = _cs_run(c, fake, go)
++        return got, out + err
++    try:
++        v["m0"] = _ckd_git(root, "commit-tree", v["old"] + "^{tree}", "-p", v["old"], "-m", "發版分支自己的提交")
++        _ckd_git(root, "checkout", "-q", "--detach", v["m0"])
++        v["hot"] = _ckd_put(root, {"src/App/B.cs": s1})
++        bare = _ckc_origin(root, top, v, "o.git", "develop", develop="new", master="m0")
++        c = top / "c"
++        subprocess.run(["git", "clone", "-q", bare.as_uri(), str(c)], check=True, capture_output=True)
++        _ckd_git(c, "fetch", "-q", str(root), v["hot"])
++        _ckd_git(c, "checkout", "-q", "--detach", v["hot"])
++        rc, out = ci(c, {})
++        check("S3 ★對照★ 都讀得到、哪條主線那時都沒宣告 → 不擋", rc == 0 and "沒有宣告" in out, out)
++        broken = (("頂端跟主線的分岔點", lambda a: a[:2] == ("merge-base", v["hot"])), ("主線之間的共同祖先", lambda a: a[0] == "merge-base" and a[1] != v["hot"]),
++                  ("設定檔的歷史", lambda a: a[0] == "log"))
++        for what, hit in broken:  # 一次只讓一處讀不到:兩處都用 merge-base,一起壞的話後面那道會替前面那道擋
++            rc, out = ci(c, {"_choice_ci_git": lambda f, hit=hit: lambda rr, *a: None if hit(a) else f(rr, *a)})
++            check(f"S3 git 查不到{what} → 擋", rc == 1 and "git 查不到主線之前的版本" in out, out)
++        rc, out = ci(c, {"_choice_declared_at": lambda f: lambda rr, ref, deadline=None: (set(), "git-failed", "") if ref == v["m0"] else f(rr, ref, deadline=deadline)})
++        check("S3 別條主線那一版的宣告讀不到 → 擋", rc == 1 and "git 讀不到主線那一版的平台設定" in out, out)
++
++        def keep(m):
++            m._ALSO_MAINS[:] = [("x", ["b"], ["b", "mid"])]
++            try:
++                seen = {"x": [], "b": [], "mid": ["d"]}
++                return (m._also_mains_keep(["d", "e"], lambda at: (seen[at], [])), m._also_mains_keep(("d", "e"), lambda at: (seen[at], ["讀不到"] if at == "mid" else [])))
++            finally:
++                m._ALSO_MAINS.clear()
++        got = _cs_run(c, fake, keep)[0]
++        check("S3 放寬的設定:別條主線收回過的不用、沒有過的照用;有一版讀不到就整批不用", got == (["e"], ()), str(got))
+     finally:
+         _ck_cleanup(root, fake, top)
+ 
+ 
+ def t_choice_ci_whole_branch():
+     """[雲端補查 S2] 前一次推送靠單次略過、這次只改文件:推送前放行,補查擋下並列出前一次那行。判準來源:協調者對單次略過的裁定。
+     翻紅釘:分支也從給的舊值算 → 補查那條紅。"""
+     s1, h1 = _ckd_src(1, "k")
+     fake = _cs_fake_sg({s1: h1})
+     root = _ckd_repo({"src/App/A.cs": s1})

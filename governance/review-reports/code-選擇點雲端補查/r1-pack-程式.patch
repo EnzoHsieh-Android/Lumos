@@ -1,0 +1,1414 @@
+diff --git a/.github/actions/test-tools/action.yml b/.github/actions/test-tools/action.yml
+index fb5eaf091..8f5dd968e 100644
+--- a/.github/actions/test-tools/action.yml
++++ b/.github/actions/test-tools/action.yml
+@@ -1,27 +1,27 @@
+-# 測試要用的五支外部工具:版本、雜湊、下載方式只寫這一份。線上檢查的準備與全套分片都用它,升版只改這裡。
++# 測試要用的五支外部工具:版本、雜湊、下載方式只寫這一份(ast-grep 的版本例外:寫在 configs/ast-grep/VERSION,專案的雲端補查也照它裝)。線上檢查的準備與全套分片都用它,升版只改這裡與那支檔。
+ # 呼叫前要先裝好 Python(ast-grep 用 pip 裝)。
+ name: 裝測試要用的外部工具
+ description: 裝釘死版本的 ast-grep、detekt、compose-rules 外掛、gitleaks、oasdiff
+ inputs:
+   only:
+     description: 只裝這一支(gitleaks);沒給就五支全裝。只要一支的工作才給,別的工具下載失敗就不會連累它
+     default: ''
+ runs:
+   using: composite
+   steps:
+-    # Kotlin 規則包的測試要真的 ast-grep;CI 上沒裝那幾支會判紅(本機沒裝才略過)。釘 0.51.1:規則包用到的語法以這版為準
++    # Kotlin 規則包的測試要真的 ast-grep;CI 上沒裝那幾支會判紅(本機沒裝才略過)。版本在 configs/ast-grep/VERSION:規則包用到的語法以那版為準
+     # (Projects/Android協程與API寫法機械檢查標準_計劃 範圍 4、S1)
+     - name: 裝釘版本的 ast-grep
+       if: inputs.only == ''
+       shell: bash
+-      run: python -m pip install --quiet ast-grep-cli==0.51.1
++      run: python -m pip install --quiet "ast-grep-cli==$(tr -d ' \r\n' < configs/ast-grep/VERSION)"
+     # detekt 推送前真的擋的測試要真的 detekt;CI 上沒裝會判紅(本機沒裝才略過)。釘 1.23.8(Projects/Android的detekt推送前真的擋_計劃 範圍 6、S8)。
+     # ★CI 第一個非 pip 的工具下載,以後別的工具照這步抄★:下載 GitHub 發布檔 → 比對寫死的 sha256(不符整步失敗)→ 解開 → 放進 PATH。
+     # sha256 是 2026-11-06 本機下載同一個檔算的;官方發布頁沒公布這個檔的雜湊(GitHub 這個舊發布的資產沒有 digest 欄),
+     # 所以釘死它:發布檔被換掉這步就紅。升版時照同一個指令重下、重算、兩處(版本與雜湊)一起改。
+     # detekt-cli 要 Java:ubuntu-latest 預設裝了 Temurin 17,先印版本確認。
+     - name: 裝釘版本的 detekt
+       if: inputs.only == ''
+       env:
+         DETEKT_VERSION: "1.23.8"
+         DETEKT_SHA256: "ff9f9258879ff2ec4349114740221498afec46a85cf6302c9f80b06eb4429501"
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 5f6d981ed..41c157d0c 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -297,20 +297,28 @@ jobs:
+           [ -n "$BEFORE" ] || BEFORE=0000000000000000000000000000000000000000
+           echo "range: $BEFORE..$SHA branch=$BRANCH"
+           python scripts/lumos code-loop check --strict --diff "$BEFORE..$SHA" --at-sha "$SHA" --branch "$BRANCH" --repo . || {
+             rc=$?
+             if [ "$rc" -eq 1 ]; then
+               echo "::error::code-loop check 擋下,原因與下一步在上面"
+               exit 1
+             fi
+             exit "$rc"
+           }
++      # 本 repo 只宣告 Python 平台,這一步會說不適用;接著是為了自己先跑到這支指令(Projects/選擇點雲端補查_計劃〈接線〉)
++      - name: 選擇點補查
++        env:
++          BEFORE: ${{ steps.range.outputs.before }}
++          SHA: ${{ steps.range.outputs.sha }}
++          BRANCH: ${{ steps.range.outputs.branch }}
++        run: |
++          python scripts/lumos choice-ci --diff "$BEFORE..$SHA" --push-remote origin --pushed-ref "refs/heads/$BRANCH" --repo .
+       # 裝在掃描前一步:這個工作只有掃描要用外部工具,前面的檢查先紅就不必下載
+       - name: 裝測試要用的外部工具
+         uses: ./.github/actions/test-tools
+         with:
+           only: gitleaks
+       - name: secret scan (合進主線的提交不准帶金鑰)
+         # 跟推送前掛鉤同一支指令(Projects/Lumos自己打開秘密掃描_計劃 範圍 8)。--ci:輸出不含指紋與放行指令;工具不在、沒掃完、範圍是空的都回 1。
+         # 任何非零都紅。★不要替這一步設略過用的環境變數★。
+         env:
+           BEFORE: ${{ steps.range.outputs.before }}
+diff --git a/configs/ast-grep/VERSION b/configs/ast-grep/VERSION
+new file mode 100644
+index 000000000..1e0c609c9
+--- /dev/null
++++ b/configs/ast-grep/VERSION
+@@ -0,0 +1 @@
++0.51.1
+diff --git a/configs/new-project/ci/head.yml b/configs/new-project/ci/head.yml
+index 1131416a7..c6fbcbb8f 100644
+--- a/configs/new-project/ci/head.yml
++++ b/configs/new-project/ci/head.yml
+@@ -1,13 +1,13 @@
+ # lumos init 產的雲端檢查。這支檔之後歸專案,lumos 不會再改它。
+ # 它是本機推送檢查的後盾:用 --no-verify 跳過掛鉤推上來的東西,下面列的幾步會再查一次。
+-# 這裡沒有、只在本機推送時查的:每支檔有家、規格閘、回頭重讀、裁判檔簽章、介面契約、Room 升級、ast-grep 與 detekt 的規則。
++# 這裡沒有、只在本機推送時查的:每支檔有家、規格閘(其中「改到的判斷有沒有測試守」最後一步會補查)、回頭重讀、裁判檔簽章、介面契約、Room 升級、ast-grep 與 detekt 的規則。
+ # 沒有建置檔時只會警告,不會假裝建置過。
+ name: ci
+ on:
+   push:
+ permissions:
+   contents: read
+ jobs:
+   check:
+     runs-on: ubuntu-latest
+     timeout-minutes: 30
+diff --git a/configs/new-project/ci/tail.yml b/configs/new-project/ci/tail.yml
+index abb507b16..049fdc721 100644
+--- a/configs/new-project/ci/tail.yml
++++ b/configs/new-project/ci/tail.yml
+@@ -6,10 +6,41 @@
+         run: python scripts/lumos secret-scan --diff "$FROM..$GITHUB_SHA"
+       - name: 筆記形狀
+         if: always()
+         run: python scripts/lumos note-shape --diff "$FROM..$GITHUB_SHA" --repo .
+       - name: 存量漂移
+         if: always()
+         run: python scripts/lumos drift check --diff "$FROM..$GITHUB_SHA" --push-remote origin --pushed-ref "$GITHUB_REF" --repo .
+       - name: 代碼審判定
+         if: always()
+         run: python scripts/lumos code-loop check --diff "$FROM..$GITHUB_SHA" --at-sha "$GITHUB_SHA" --branch "$GITHUB_REF_NAME" --repo .
++      - name: 選擇點補查
++        if: always() && (github.event_name == 'push' || github.event_name == 'pull_request')
++        shell: bash
++        timeout-minutes: 20
++        env:
++          BEFORE: ${{ github.event.before }}
++          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
++          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
++        run: |
++          # 本機推送前那一道的後盾:看整條分支改到的判斷有沒有測試守。要 fetch-depth: 0 與 Python 3.14
++          set -eu
++          zero=0000000000000000000000000000000000000000
++          [ -n "$BEFORE" ] || BEFORE=$zero
++          git show-ref -q --verify "refs/heads/$DEFAULT_BRANCH" || git branch --track "$DEFAULT_BRANCH" "origin/$DEFAULT_BRANCH" || true
++          git show-ref -q --verify refs/remotes/origin/HEAD || git symbolic-ref refs/remotes/origin/HEAD "refs/remotes/origin/$DEFAULT_BRANCH"
++          if [ "$BEFORE" != "$zero" ] && ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then git fetch -q origin "$BEFORE" || true; fi
++          # 規則檔與語法樹工具用專案安裝 lumos 那一刻的那一版(.lumos/vendored.json 的 source)
++          at=$(python -c 'import json; print(json.load(open(".lumos/vendored.json", encoding="utf-8")).get("source", "none") or "empty")' | tr -d '\r') || at=none
++          case "$at" in
++            none|"") echo "::error::.lumos/vendored.json 沒有 source:在本機跑 lumos update 兩次(第一次還是舊程式在寫),確認裡面有 source,提交再推"; exit 1 ;;
++            empty) echo "::error::安裝時的工具庫不是乾淨的 git 複本:用 git clone 裝工具庫(或把它的規則檔改動推上去、還原),再 lumos update、提交。看狀態:git -C <工具庫> status -sb"; exit 1 ;;
++          esac
++          kit="$RUNNER_TEMP/lumos-kit"
++          git clone -q --filter=blob:none --no-checkout https://github.com/EnzoHsieh-Android/Lumos.git "$kit"
++          if ! git -C "$kit" merge-base --is-ancestor "$at" origin/HEAD 2>/dev/null; then
++            echo "::error::公開的工具庫主線上沒有 $at:把本機的工具庫更新到遠端主線,再 lumos update、提交"; exit 1
++          fi
++          git -C "$kit" sparse-checkout set configs skills
++          git -C "$kit" checkout -q --detach "$at"
++          python -m pip install -q "ast-grep-cli==$(tr -d ' \r\n' < "$kit/configs/ast-grep/VERSION")"
++          LUMOS_HOME="$kit" python scripts/lumos choice-ci --diff "$BEFORE..$SHA" --push-remote origin --pushed-ref "$GITHUB_REF" --repo .
+diff --git a/scripts/lumos b/scripts/lumos
+index 70fc16f87..d1ae0de08 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -3429,20 +3429,26 @@ def run_doctor(env: Env, strict: bool, color: bool, suggest=False, ci=False, ver
+             _top_soft.append("存量漂移檢查")
+             print(f"  {C['Y']}⚠{C['X']} {_ln}")
+     except Exception as _e:
+         print(f"  (存量漂移檢查的健檢提醒算不出來:{_e.__class__.__name__})")
+     try:
+         for _ln in _codeloop_ci_doctor_lines(_vault_repo_root(env)):
+             _top_soft.append("線上審查留痕")
+             print(f"  {C['Y']}⚠{C['X']} {_ln}")
+     except Exception as _e:
+         print(f"  (線上審查留痕的健檢提醒算不出來:{_e.__class__.__name__})")
++    try:
++        for _ln in _choice_ci_doctor_lines(_vault_repo_root(env)):
++            _top_soft.append("雲端選擇點補查")
++            print(f"  {C['Y']}⚠{C['X']} {_ln}")
++    except Exception as _e:
++        print(f"  (雲端選擇點補查的健檢提醒算不出來:{_e.__class__.__name__})")
+     try:
+         for _ln in _secev_doctor_lines(_vault_repo_root(env), env):
+             _top_soft.append("安全證據閘")
+             print(f"  {C['Y']}⚠{C['X']} {_ln}")
+     except _SECEV_RESILIENT as _e:
+         print(f"  (安全證據閘的健檢提醒算不出來:{_e.__class__.__name__})")
+     print()
+     issues = 0
+     gov_events = []          # 本輪 gate findings → governance-log(--ci 才寫)
+ 
+@@ -46753,33 +46759,63 @@ _VENDORED_ALL = frozenset(_VENDORED_TOOLKIT + _VENDORED_TREE_FILES)
+ 
+ _VENDORED_MANIFEST = ".lumos/vendored.json"   # 安裝/更新時記下每支工具檔的內容指紋
+ 
+ 
+ def _vendored_digest(data):
+     """工具檔的內容指紋:換行統一成 LF 再算 sha256(Windows 的換行轉換不該讓指紋對不上)。"""
+     import hashlib
+     return hashlib.sha256(bytes(data).replace(b"\r\n", b"\n")).hexdigest()
+ 
+ 
+-def _vendored_manifest_write(root):
+-    """把工作目錄裡「工具自裝檔」的內容指紋寫進 .lumos/vendored.json(安裝與更新時呼叫;回寫進去的 {路徑: 指紋})。"""
++_TOOLKIT_RULE_DIRS = ("configs", "skills")   # 選擇點的型錄、規則包與讀表程式只在工具庫這兩個資料夾,不裝進專案
++
++
++def _toolkit_source_commit(src):
++    """工具庫 src 現在的規則檔對應到遠端主線的哪個提交 → (提交編號, "") 或 ("", 為什麼記不了、怎麼處理)。
++    雲端補查照它取同一版規則檔(Projects/選擇點雲端補查_計劃〈規則檔與工具〉),所以只記遠端主線上找得到的:目前的提交已經在上面就記它;
++    有沒推的提交或跟遠端分岔時,分岔點的規則檔跟現在一樣就記分岔點。"""
++    src = Path(src)
++    head = _lens_full_sha(src, "HEAD") if (src / ".git").exists() else None
++    if not head:
++        return "", "工具庫不是 git 複本;用 git clone 裝一份,再 lumos update"
++    ml = _mainline_ref(src, remote_only=True)
++    if ml is None:
++        return "", "工具庫的 main 沒有追蹤遠端;git -C <工具庫> branch -u <遠端>/main main 之後再 lumos update"
++    st = _lens_git(src, "status", "--porcelain", "--", *_TOOLKIT_RULE_DIRS)
++    if st is None or st.returncode != 0:
++        return "", "讀不到工具庫的 git 狀態;再跑一次 lumos update"
++    if st.stdout.strip():
++        return "", "工具庫的規則檔(configs、skills)有沒提交的改動;提交推上去或還原,再 lumos update"
++    mb = _lens_git(src, "merge-base", head, ml[1])
++    base = mb.stdout.strip() if mb is not None and mb.returncode == 0 else ""
++    d = _lens_git(src, "diff", "--no-ext-diff", "--no-textconv", "--quiet", base, head, "--", *_TOOLKIT_RULE_DIRS) if base else None
++    return (base, "") if d is not None and d.returncode == 0 else ("", "工具庫有還沒推上遠端主線的規則檔改動;推上去或切回主線,再 lumos update")
++
++
++def _vendored_manifest_write(root, src=None):
++    """把工作目錄裡「工具自裝檔」的內容指紋寫進 .lumos/vendored.json(安裝與更新時呼叫;回寫進去的 {路徑: 指紋})。
++    src 給了另記 source:工具庫的提交編號(_toolkit_source_commit);記不了就記空字串、當場講。"""
+     files = {}
+     for rel in sorted(_VENDORED_ALL):
+         p = Path(root) / rel
+         if p.is_file():
+             files[rel] = _vendored_digest(p.read_bytes())
+     mp = Path(root) / _VENDORED_MANIFEST
+     mp.parent.mkdir(parents=True, exist_ok=True)
++    at, why = _toolkit_source_commit(src) if src is not None else ("", "")
++    if why and _choice_declared_here(Path(root)):   # 只有會用到規則檔的專案(宣告了 Kotlin、C#、Swift)才需要知道
++        print(f"  ⚠ 記不下工具庫的版本,雲端的選擇點補查會因此紅:{why}")
+     # 格式跟錨點基準線同一種({"version": 1, <路徑: sha256>…};第四輪架構席)。不走錨點那種「人核可才改」的流程:
+     # 這份是安裝時的事實紀錄,錯了的方向是「多掃」不是「少擋」。ensure_ascii:從某版本讀回來走的是文字模式的 git show
+     _write_lf(mp, json.dumps({"version": 1,
+                               "note": "lumos 安裝時記下的工具檔內容指紋;內容對得上的才不算專案自己的程式",
++                              **({} if src is None else {"source": at}),
+                               "files": files}, ensure_ascii=True, indent=1) + "\n")
+     return files
+ 
+ 
+ def _vendored_state(root, ref=None, deadline=None):
+     """回 (原封不動的工具檔, 存在的工具檔) 兩個集合;ref=None 看工作目錄,否則看那個版本。
+ 
+     ★原封不動=檔名在精確清單上,而且內容跟安裝時記下的指紋一模一樣★(2026-09-10 代碼審 r3 併發資源席:
+     只比檔名的話,專案自己改了工具裝進來的檔、或把自己的程式放成工具的檔名,風險掃描就完全看不到)。
+     指紋清單不在或讀不懂 → 原封不動的=空集合:一支都不跳,寧可多掃(舊版安裝的專案更新後就有清單)。
+@@ -47312,21 +47348,21 @@ def _vendor_toolchain(src, root, slug, no_pull=False, allow_stale=False):
+             _write_bytes_atomic(t, suite)
+         else:
+             shutil.copy2(s, t)
+         if s.stat().st_mode & 0o111:
+             t.chmod(t.stat().st_mode | 0o111)
+         healed.append(rel)
+     _print_vendored_copy(fresh, healed, added, replaced)
+     if _py314_upgrade and "scripts/hooks/pre-commit" in healed:
+         print(_PY314_UPGRADE_NOTICE)
+     # 記下工具檔的內容指紋:風險掃描與健檢只跳過「內容跟這裡一模一樣」的工具檔(r3 併發資源席)
+-    _vendored_manifest_write(root)
++    _vendored_manifest_write(root, src)
+     # 範本已是最新(copy2 迴圈完成) → reinject 紀律區塊(CLAUDE.md + Codex 指示檔,d1)
+     _reinject_all(root, slug)
+     # ★全域同步放在這裡★(2026-09-06 全 repo 審視 #5):要等上面的 copy2 自癒把 vendored hook
+     # 換成來源的新版之後才同步出去,否則 `lumos update` 會拿更新前的舊副本覆蓋全域 hooks。
+     _sync_global_from_project(root)
+     return rc
+ 
+ 
+ def cmd_update(source=None, no_pull=False, allow_stale=False, dry_run=False):
+     """從 Lumos 唯一源 repo 更新「本專案」vendored 的工具組。
+@@ -49463,21 +49499,21 @@ def _new_project_ci_texts(root):
+         name = re.search(r"^name\s*:\s*(.+?)\s*$", text, re.MULTILINE)
+         out.append((rel, name[1].strip("\"'") if name else rel, text))
+     return out
+ 
+ 
+ def _new_project_core():
+     """交給登記表用的既有函式。它要什麼都從這裡拿,不自己重寫一份。"""
+     import types
+     return types.SimpleNamespace(
+         write_lf=_write_lf, lint_pack_cmd=_lint_pack_cmd, kt_lint_template=_kt_lint_template, ext_counts=_stack_ext_counts,
+-        resolve_tool=_lint_wt_resolve_tool, push_events=_push_events, git=lambda root, *a, **k: _lens_git(root, *_git_untrusted_c(), *a, **k), show=_risk_paths_show, ci_texts=_new_project_ci_texts, risk_paths=lambda root: _risk_paths_at(root, None),
++        resolve_tool=_lint_wt_resolve_tool, push_events=_push_events, git=lambda root, *a, **k: _lens_git(root, *_git_untrusted_c(), *a, **k), show=_risk_paths_show, ci_texts=_new_project_ci_texts, choice_declared=lambda root: bool(_choice_declared_here(Path(root))), risk_paths=lambda root: _risk_paths_at(root, None),
+         questions=_new_project_questions, toolkit_problems=_toolkit_problems, ci_runs=_new_project_ci_runs,
+         security_count=_new_project_security_count)
+ 
+ 
+ def _has_commit(root):
+     """有沒有提交過。只問編號、不讀那個提交(物件不齊時去讀,git 會自己補抓)。"""
+     r = _lens_git(root, "rev-parse", "--verify", "-q", "HEAD")
+     return r is not None and r.returncode == 0
+ 
+ 
+@@ -90526,20 +90562,75 @@ def _codeloop_ci_doctor_lines(repo_root):
+     wf = Path(repo_root) / ".github" / "workflows" if repo_root is not None else None
+     ymls = sorted([*wf.glob("*.yml"), *wf.glob("*.yaml")]) if wf is not None and wf.is_dir() else []
+     if not ymls:
+         return []
+     body = "\n".join(ln for _p, ls in _ci_workflow_texts(ymls) for ln in ls)
+     if re.search(r"code-loop check\b[^\n]*--diff", re.sub(r"\\[ \t]*\n", " ", body)):     # 反斜線換行接的算同一行
+         return []
+     return ["專案 CI 沒呼叫 `lumos code-loop check --diff`,繞過本機掛鉤的高風險改動合併前沒人擋——CI 貼這兩步:" + _REVIEW_CI_STEP]
+ 
+ 
++# doctor 給宣告了 Kotlin、C#、Swift 平台的消費專案貼的步驟(Projects/選擇點雲端補查_計劃〈接線〉)。新專案範本 configs/new-project/ci/tail.yml 有同一份,
++# t_choice_ci_doctor_hint 比對兩份相同、t_choice_ci_step_runs 真的跑它。會變的東西(工具版本、規則檔、判定)都不寫在這裡:貼進專案之後 lumos 改不到。
++_CHOICE_CI_STEP = r"""
++    - name: 選擇點補查
++      if: always() && (github.event_name == 'push' || github.event_name == 'pull_request')
++      shell: bash
++      timeout-minutes: 20
++      env:
++        BEFORE: ${{ github.event.before }}
++        SHA: ${{ github.event.pull_request.head.sha || github.sha }}
++        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
++      run: |
++        # 本機推送前那一道的後盾:看整條分支改到的判斷有沒有測試守。要 fetch-depth: 0 與 Python 3.14
++        set -eu
++        zero=0000000000000000000000000000000000000000
++        [ -n "$BEFORE" ] || BEFORE=$zero
++        git show-ref -q --verify "refs/heads/$DEFAULT_BRANCH" || git branch --track "$DEFAULT_BRANCH" "origin/$DEFAULT_BRANCH" || true
++        git show-ref -q --verify refs/remotes/origin/HEAD || git symbolic-ref refs/remotes/origin/HEAD "refs/remotes/origin/$DEFAULT_BRANCH"
++        if [ "$BEFORE" != "$zero" ] && ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then git fetch -q origin "$BEFORE" || true; fi
++        # 規則檔與語法樹工具用專案安裝 lumos 那一刻的那一版(.lumos/vendored.json 的 source)
++        at=$(python -c 'import json; print(json.load(open(".lumos/vendored.json", encoding="utf-8")).get("source", "none") or "empty")' | tr -d '\r') || at=none
++        case "$at" in
++          none|"") echo "::error::.lumos/vendored.json 沒有 source:在本機跑 lumos update 兩次(第一次還是舊程式在寫),確認裡面有 source,提交再推"; exit 1 ;;
++          empty) echo "::error::安裝時的工具庫不是乾淨的 git 複本:用 git clone 裝工具庫(或把它的規則檔改動推上去、還原),再 lumos update、提交。看狀態:git -C <工具庫> status -sb"; exit 1 ;;
++        esac
++        kit="$RUNNER_TEMP/lumos-kit"
++        git clone -q --filter=blob:none --no-checkout https://github.com/EnzoHsieh-Android/Lumos.git "$kit"
++        if ! git -C "$kit" merge-base --is-ancestor "$at" origin/HEAD 2>/dev/null; then
++          echo "::error::公開的工具庫主線上沒有 $at:把本機的工具庫更新到遠端主線,再 lumos update、提交"; exit 1
++        fi
++        git -C "$kit" sparse-checkout set configs skills
++        git -C "$kit" checkout -q --detach "$at"
++        python -m pip install -q "ast-grep-cli==$(tr -d ' \r\n' < "$kit/configs/ast-grep/VERSION")"
++        LUMOS_HOME="$kit" python scripts/lumos choice-ci --diff "$BEFORE..$SHA" --push-remote origin --pushed-ref "$GITHUB_REF" --repo ."""
++
++
++def _choice_ci_doctor_lines(repo_root):
++    """宣告了平台的專案:有流程檔卻沒接補查 → 印要貼的那一步;接了而安裝紀錄沒有 source(舊版裝的)或是空的 → 先講,不用等雲端紅。"""
++    if repo_root is None or not _choice_declared_here(Path(repo_root)):
++        return []
++    ymls, wired = _choice_ci_wired(repo_root)
++    if not ymls:
++        return []
++    if not wired:
++        return ["專案 CI 沒呼叫 `lumos choice-ci`,跳過本機掛鉤或單次略過的選擇點沒人再查——CI 貼這一步:" + _CHOICE_CI_STEP]
++    try:
++        at = json.loads((Path(repo_root) / _VENDORED_MANIFEST).read_text(encoding="utf-8")).get("source")
++    except (OSError, ValueError, AttributeError):
++        at = None
++    if at:
++        return []
++    return ["雲端的選擇點補查會紅:.lumos/vendored.json " + ("的 source 是空的,工具庫不是乾淨的 git 複本;照 lumos update 印的那句處理" if at == "" else
++            "沒有記工具庫的版本;跑 lumos update(從舊版升上來要跑兩次)") + ",再提交"]
++
++
+ # doctor 給有資安登記的消費專案貼的 CI 步驟(Projects/安全主張驗收閘_計劃〈四〉;先例是 _DRIFT_CI_STEP):tag 推送也判安全證據。
+ # 指令跟工具鏈自己 .github/workflows/ci.yml 的 security_tag 工作同一個;只差直譯器名(python3)。
+ _SECEV_CI_STEP = """
+     # on.push 底下加 tags: ['*'],tag 推送才會觸發;下面這個工作只在 tag 推送跑(分支推送由 code-loop check 那步一起判)。
+     # ★加了 tag 觸發之後,其他既有的 push 工作也會被 tag 觸發★:它們的 BEFORE 在新 tag 是全零、語意沒驗過,
+     # 每個既有工作都加 if: github.ref_type == 'branch'(或 github.event_name == 'pull_request' || github.ref_type == 'branch')
+     security_tag:
+       if: github.event_name == 'push' && github.ref_type == 'tag'
+       runs-on: ubuntu-latest
+       steps:
+@@ -107934,21 +108025,21 @@ def _kt_sit_spec_names_calc(repo_root, diff_range, at_sha, deadline=None, meta=N
+     if not (isinstance(sha, str) and _LENS_SHA_RE.fullmatch(sha)):
+         r = _sp.run(["git", "rev-parse", "--verify", "-q", f"{at_sha or 'HEAD'}^{{commit}}"], capture_output=True, text=True,
+                     errors="replace", cwd=str(repo_root), timeout=_disp_git_timeout())
+         if r.returncode != 0 or not r.stdout.strip():
+             return None, f"被推版本 {_kill_esc(str(at_sha))[:40]} 解不出提交"
+         sha = r.stdout.strip()
+     if _drift_list(repo_root, sha) is None:
+         return None, f"git 讀不到被推版本 {sha[:8]} 的樹"
+     vrel = _drift_vault_rel(repo_root, sha)
+     if vrel is None:
+-        return None, f"被推版本 {sha[:8]} 的樹裡沒有圖譜目錄(docs/<名>-knowledge)"
++        return None, f"被推版本 {sha[:8]} 的樹裡{_CHOICE_NO_VAULT}"
+     tenv = _drift_tree_env(repo_root, sha, vrel, deadline=deadline)
+     if tenv is None:
+         return None, f"git 讀不出被推版本 {sha[:8]} 的圖譜內容(失敗或逾時)"
+     if not diff_range or str(diff_range).startswith("-"):
+         return None, f"推送範圍 {_kill_esc(str(diff_range))[:40]} 不能用"
+     r = _sp.run(["git", "-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--name-only", "-z", str(diff_range), "--"], capture_output=True, env=_git_diff_env(repo_root, [str(diff_range)]),
+                 cwd=str(repo_root), timeout=_disp_git_timeout())
+     if r.returncode != 0:
+         return None, f"git diff {_kill_esc(str(diff_range))[:40]} 失敗(rc={r.returncode})"
+     touched = [nfc(x) for x in r.stdout.decode("utf-8", errors="surrogateescape").split("\0") if x]
+@@ -111126,32 +111217,37 @@ def _choice_scan(repo_root, texts, timeout, lang="kotlin", each=None, pool=None)
+             for i, (rel, text) in enumerate(sorted(texts.items())):
+                 (src / f"{i}{ext}").write_bytes(text.encode("utf-8"))
+                 names[f"{i}{ext}"] = rel
+             version = _choice_sg_version(exe, tmp, min(timeout, 30))
+             res = None
+             if len(names) > 1:
+                 res = _choice_scan_batch(exe, cfg, tmp, names, texts, max(0.0, deadline - time.monotonic()) * _CHOICE_BATCH_SHARE, lang)
+             bad = {}
+             if res is None:
+                 pool = {"left": _CHOICE_EACH_TOTAL} if pool is None else pool
+-                end = deadline if each is None else time.monotonic() + pool["left"]
++                end = deadline if each is None else min(time.monotonic() + pool["left"], pool.get("end", float("inf")))
+                 res, bad = _choice_scan_each(exe, cfg, tmp, names, texts, end, timeout, lang, each)
+                 pool["left"] = max(0.0, end - time.monotonic())
+     finally:
+         if own:
+             _lint_wt_end()
+     return res, version, bad
+ 
+ 
+ _CHOICE_FILE_SECS = 10.0     # 推送前那一道與逐檔放行:一支檔掃描、挑壞法各給這麼久(秒),跟排第幾、旁邊有誰無關
+ _CHOICE_EACH_TOTAL = 60.0    # 整批沒掃完、退回逐檔時,那一段合計最多這麼久(全部語言共用);挑壞法合計、放行過的檔重驗合計也各是這個數
+ _CHOICE_SAMPLE_SECS = 10.0   # 對照樣本(每個語言先單獨掃一小段一定會命中的程式)的時限
++# 雲端補查(lumos choice-ci;Projects/選擇點雲端補查_計劃〈時限〉):一次看整條分支、機器較慢,所以單檔與對照樣本給 4 倍、合計改成整次一個總時限;
++# 整批那次另封頂,一支檔卡住時不會先白等掉大半
++_CHOICE_CI_TOTAL = 600.0
++_CHOICE_CI_FACTOR = 4
++_CHOICE_CI_BATCH = 60.0
+ _CHOICE_BATCH_SHARE = 0.5   # 整批掃描最多用掃描時限的這一份;整批失敗時剩下的給逐檔(代碼審 code-改動選擇點 r2 H3)
+ # 整批掃目錄時關掉 ast-grep 全部的忽略規則(`ast-grep scan --help` 的 --no-ignore 六種):目錄模式預設套上層 .gitignore/.ignore/全域忽略,
+ # 暫存目錄落在忽略 *.kt 的 repo 底下時整批靜默零命中;逐檔點名檔案不受影響(代碼審 code-改動選擇點 r3 c1 b1)
+ _CHOICE_SG_NO_IGNORE = ("hidden", "dot", "exclude", "global", "parent", "vcs")
+ 
+ 
+ def _choice_scan_batch(exe, cfg, tmp, names, texts, timeout, lang="kotlin"):
+     """_choice_scan 的整批那次:src 底下全部的檔跑一次 ast-grep(帶全部 --no-ignore,跟逐檔點名看到同一批檔;r3 c1 b1)
+     → {檔: {"choice", "arid", "error"}};逾時、rc 異常、輸出超過讀取上限、剖不了 → None(呼叫端退回逐檔)。"""
+     if timeout <= 0:
+@@ -111198,28 +111294,29 @@ def _choice_scan_one(exe, cfg, tmp, name, rel, text, timeout, lang="kotlin"):
+         if rc not in (0, 1):
+             raise _ChoiceUnverifiable(f"ast-grep 掃描回 {rc}")
+         if out_path.stat().st_size > _LINT_SARIF_MAX_BYTES:
+             raise _ChoiceUnverifiable("ast-grep 輸出超過讀取上限")
+         raw = out_path.read_text(encoding="utf-8", errors="replace")
+     finally:
+         out_path.unlink(missing_ok=True)
+     return _choice_scan_parse(raw, {name: rel}, {rel: text}, lang)[rel]
+ 
+ 
+-def _choice_sample_check(repo_root, lang):
++def _choice_sample_check(repo_root, lang, secs=None):
+     """這個語言的語法樹工具在這台機器上真的能用嗎:單獨掃一小段一定會命中的程式(語言表 sample)→ (工具版本, None) 或
+     ("", ("tool" | "slow", 原因))。工具回空結果又說成功時,只看使用者的檔分不出「沒有問題」跟「沒有在掃」。工具不在丟 _ChoiceNoTool。"""
+     rel = f"lumos-sample{_CHOICE_LANGS[lang]['scan_ext']}"
+-    scan, ver, bad = _choice_scan(repo_root, {rel: _CHOICE_LANGS[lang]["sample"]}, _CHOICE_SAMPLE_SECS, lang=lang, each=_CHOICE_SAMPLE_SECS)
++    secs = _CHOICE_SAMPLE_SECS if secs is None else secs   # 補查給得比較長(_ChoicePushRun.secs)
++    scan, ver, bad = _choice_scan(repo_root, {rel: _CHOICE_LANGS[lang]["sample"]}, secs, lang=lang, each=secs)
+     if rel in bad:
+-        slow = _CHOICE_SAMPLE_SECS <= 0 or "超過" in bad[rel] or bad[rel].kind == "budget"
+-        return "", ("slow", f"{int(_CHOICE_SAMPLE_SECS)} 秒內掃不完對照樣本") if slow else ("tool", f"連對照樣本都掃不了({bad[rel]})")
++        slow = secs <= 0 or "超過" in bad[rel] or bad[rel].kind == "budget"
++        return "", ("slow", f"{int(secs)} 秒內掃不完對照樣本") if slow else ("tool", f"連對照樣本都掃不了({bad[rel]})")
+     if not scan[rel]["choice"]:
+         return "", ("tool", "掃對照樣本沒有命中(工具或規則在這台機器上不能用)")
+     return ver, None
+ 
+ 
+ def _choice_scan_parse(raw, names, texts, lang="kotlin"):
+     """ast-grep 的 --json=stream 輸出(一行一個 JSON)→ {檔: {"choice", "arid", "error"}};行號 0 起算換成 1 起算。剖不了 → raise _ChoiceUnverifiable。
+     命中的規則列號照這一次呼叫那個語言(lang)在語言表的前綴歸類:語法錯誤規則歸語法錯誤、乾節點前綴歸乾節點、選擇點前綴歸選擇點;
+     三者都不是 → raise _ChoiceTableBroken(算表壞,不靜默丟掉)。"""
+     import json as _json
+@@ -111939,21 +112036,21 @@ def _choice_changed_subset(cache, rng, at_sha, langs, sub):
+         return
+     (changed, big, skipped), inf = cache[src]
+ 
+     def keep(xs):
+         return {r: v for r, v in xs.items() if _choice_lang_of(r) in sub} if isinstance(xs, dict) else [r for r in xs if _choice_lang_of(r) in sub]
+     cache[dst] = (({r: v for r, v in changed.items() if _choice_lang_of(r) in sub}, keep(big), keep(skipped)),
+                   {k: keep(v) for k, v in inf.items()})
+ 
+ 
+ def _choice_compute(repo_root, rng, at_sha, tables, deadline=None, scan_timeout=_CHOICE_CLI_SCAN_TIMEOUT, cache=None, pick_timeout=None, skip=None,
+-                    langs=None, each=None, only=None, but=()):
++                    langs=None, each=None, only=None, but=(), end=None):
+     """範圍(rng)在被讀版本(at_sha)上的選擇點 → {"lines": [改到的行…](見 _choice_file_points), "changed": 改到的行數,
+     "big": 超過讀檔上限沒掃的檔, "ast_grep": 版本}。choice-points 與後面幾段(choice-kill、推送前那一道)共用這一支。
+     沒有改到的 .kt 正式碼時不跑 ast-grep(判定順序:不需要 ast-grep 的條件先判,〈範圍〉4)。
+     "skipped": [檔…] 落在 choice.skip_dirs 沒挑的檔(_choice_changed)。
+     "unverified": [(檔, 原因)…] 這幾支檔算不出來(掃描或挑壞法逾時、ast-grep 回錯、輸出過大),其他檔照判(代碼審 code-改動選擇點 r1 r1)。
+     pick_timeout 給了:挑壞法(_choice_file_points)從掃描結束起自己計時,不跟讀檔、掃描共用 deadline(推送前那一道;代碼審 code-改動選擇點
+     r2 H3:掃描用光時限時,掃完的檔被丟成「挑壞法超過時限」)。沒給就照 deadline。
+     skip(跳過集合 {(檔, 行指紋): new_sha 集合},_choice_skip_read)轉給 _choice_file_points;choice-points、推送前那一道、situation-rule --point、
+     放行與 choice-kill 都傳同一個定義算出的集合,挑到同一個候選(Projects/選擇點存活回指條款_計劃〈用詞〉跳過集合)。
+     例外:_KtSitUnverifiable(git 讀不到)、_ChoiceNoTool(ast-grep 不在)、_ChoiceUnverifiable(設定不在,整批算不出來)。
+@@ -111987,40 +112084,41 @@ def _choice_compute(repo_root, rng, at_sha, tables, deadline=None, scan_timeout=
+            "unverified": [(rel, why) for rel, why in sorted((info.get("bad") or {}).items()) if rel not in big], "blind": blind, "done": done,
+            "skipped": skipped,
+            # 類別提示(Projects/選擇點存活分得開的輸入_計劃 範圍 1):呼叫端照參數傳給印提示的那幾處
+            "hints": tables.get("hints") if langs is None else next((t.get("hints") for t in tmap.values() if t.get("hints")), None),
+            "langs": langs_t, "generated": list(info.get("generated") or []), "table_missing": missing, "table_bad": tbad, "tables_ok": list(tmap)}
+     for rel, why in res["unverified"] if each is None else ():   # 這時清單裡只有照內容查不準的檔
+         print(f"{why}:{_kill_esc(rel)}", file=sys.stderr)
+     if not tmap:
+         return res
+     scan_end = time.monotonic() + scan_timeout
+-    scans, bad, pool = {}, {}, {"left": _CHOICE_EACH_TOTAL}   # pool:退回逐檔那一段的合計時限,全部語言共用
++    # pool:退回逐檔那一段的合計時限,全部語言共用;end(補查給)是整次的截止時間,給了就不再各自另有合計
++    scans, bad, pool = {}, {}, {"left": _CHOICE_EACH_TOTAL} if end is None else {"left": float("inf"), "end": end}
+     for i, lang in enumerate(list(tmap)):
+         texts = {rel: v["text"] for rel, v in by_lang[lang].items()}
+         left = scan_timeout if i == 0 else max(1.0, scan_end - time.monotonic())   # 後掃的語言拿剩下的時限,照現況至少 1 秒
+         try:
+             scan, ver, bad_l = _choice_scan(repo_root, texts, left, lang=lang, **({} if each is None else {"each": each, "pool": pool}))
+         except _ChoiceTableBroken as e:
+             tbad.append((lang, str(e)))
+             res["tables_ok"].remove(lang)
+             res["changed"] -= sum(len(v["lines"]) for v in by_lang[lang].values())
+             continue
+         except _ChoiceUnverifiable as e:
+             if len(tmap) == 1 or each is not None:
+                 raise
+             bad.update({rel: str(e) for rel in texts})   # 這個語言整批算不出來:它的檔記沒檢查到,另一個語言照算
+             continue
+         res["ast_grep"] = res["ast_grep"] or ver
+         scans.update(scan)
+         bad.update(bad_l)
+-    pick_dl = deadline if pick_timeout is None else time.monotonic() + pick_timeout
++    pick_dl = end if end is not None else deadline if pick_timeout is None else time.monotonic() + pick_timeout
+     for rel in sorted(rel for lang in res["tables_ok"] for rel in by_lang[lang]):
+         if rel in bad:
+             res["unverified"].append((rel, bad[rel]))
+             continue
+         now = time.monotonic()
+         if each is not None and now >= pick_dl:
+             res["unverified"].append((rel, _choice_why("整批時間用完,還沒輪到它", "budget")))
+             continue
+         lost = {}
+         try:
+@@ -112566,21 +112664,33 @@ def _choice_points_unverified(bad):
+ _CHOICE_KILL_GATE = "choice-kill"          # 治理帳的閘名,也是每個壞法那筆的 kind;殺傷力帳本的 source 是它時不寫帳本
+ _CHOICE_WAIVE_PREFIX = "choice:"           # lint-waive 的定位前綴;放行檔的鍵存 choice:<檔>:<行指紋>
+ _CHOICE_SINCE = "2026-11-16"               # 生效日(合進主線的隔天;LUMOS_CHOICE_SINCE 供測試覆寫,〈用詞〉生效日)
+ _CHOICE_MAX_MUTANTS = 30                   # choice-kill 一次最多跑幾個壞法(〈範圍〉2)
+ _CHOICE_MAX_SECONDS = 1800.0               # choice-kill 一次的總時限(秒)
+ _CHOICE_COV_AUDIT = 2                      # 依覆蓋判沒有條款經過的行每次抽幾行照跑全部守的測試(--cov-audit;Projects/選擇點存活回指條款_計劃 範圍 2 ⑤)
+ _CHOICE_REASON_MAX = 300                   # no_result 的原因加失敗摘錄上限(字)
+ _CHOICE_STOP_ON = frozenset({"killed", "compile_error", "timed_out_weak"})   # 同一壞法出現就略過其餘測試(〈用詞〉殺掉判定)
+ _CHOICE_FILE_PREFIX = "choice-file:"       # lint-waive 逐檔放行的前綴;放行檔的鍵存 choice-file:<檔>:<內容的 git 物件編號>(Projects/選擇點沒查成就不放行_計劃 範圍 4)
+ _CHOICE_SKIP_HOW = ("真的要先推這一次:推送指令前面加 LUMOS_SKIP_CHOICE=1(照查照列、不擋、留一筆帳;這些行推出去之後本機不會再看,"
+-                    "要補的還是要補;雲端這道還沒接上,不會替你擋;AI 用之前要問人)")
++                    "要補的還是要補,略過時會講雲端會不會再查;AI 用之前要問人)")
++# 雲端補查擋下時每一種原因的下一步(Projects/選擇點雲端補查_計劃〈下一步的說法〉):推送前那些「單次略過、分幾次推、在終端機推、重裝」在雲端都做不到。
++# 判定走同一支,只有這幾句依場合換(_ChoicePushRun.fix);值是 None=推送前那句在雲端也做得到,照用。
++_CHOICE_NO_VAULT = "沒有圖譜目錄(docs/<名>-knowledge)"   # 判不了要不要求的原因之一;擋下時照它換下一步
++_CHOICE_CI_NEXT = {
++    "bug": "Lumos 自己的問題:把上面的錯誤回報給 Lumos,修好後 lumos update;等不了就在合併請求裡把這一步註解掉,寫明原因",
++    "retry": "重跑這個工作;連續兩次都這樣就把這句回報給 Lumos",
++    "range": "照這句修好;範圍要看得到主線與完整歷史(取出程式那一步設 fetch-depth: 0)",
++    "tool": "看同一步前面的輸出:下載或安裝失敗就重跑這個工作;規則檔版本不對就在本機 lumos update、提交、再推",
++    "total": "把分支拆成幾個合併請求,一次合一部分進主線;這種不收逐檔放行",
++    "total-main": "這些提交已經在主線上,拆不了:在本機跑 {cmd} 把這一段查完;這種不收逐檔放行",
++    "submodule": "流程取出程式的那一步(actions/checkout)加 submodules: recursive",
++}
+ _CHOICE_WAIVE_LABELS = ("等價", "不是需求", "不適用")
+ _CHOICE_WAIVE_MIN = 10                     # 放行理由至少幾個實字(〈範圍〉3)
+ _CHOICE_JUDGE_WEAK = ("killed_unattributed", "killed", "drifted", "error")    # 沒有強 killed 時記 no_result 的列(killed 這裡是帶弱證據的)
+ 
+ # ── 語言表(Projects/CSharp選擇點回指_計劃 範圍 1):選擇點這條鏈唯一的語言來源 ──
+ # 掃描輸出的解析、要求判定、守的測試篩選、通過代碼審前的預判、「被環境變數關掉」的提醒、表壞的訊息、型錄雜湊、治理統計的列號排序、
+ # 規則包樣本的排除都查這張表。只放選擇點專用的東西;測試工具通用的讀法(骨架指令、「跑過幾支」、環境缺件)留在以 profile 為鍵的那幾張表。
+ # 副檔名不在這裡另寫:由 TEST_PROFILES 那個 profile 的 exts 衍生(_choice_lang_exts)。列的順序就是掃描順序(Kotlin 先、C# 後)。
+ _CHOICE_SINCE_CSHARP = "2026-12-08"        # C# 生效日(這個分支合進主線的隔天;合併前照計劃範圍 8 核對,LUMOS_CHOICE_SINCE_CSHARP 可覆寫)
+ _CS_CATALOG_REL = Path("skills") / "csharp-idioms" / "checks-catalog.md"
+@@ -112973,26 +113083,28 @@ def _choice_lang_tables(lang):
+ 
+ 
+ def _choice_table_kwargs(lang):
+     """交給規則包自檢程式 choice_tables 的語言參數(規則包位置、兩張表的列號前綴、「排第一」對照表、比較列是不是一定要有對照、
+     准不准寫「需補的 import」);參數名跟自檢程式的簽名對齊(choice_prefix、arid_prefix、first_cand、first_required、import_free)。"""
+     row = _CHOICE_LANGS[lang]
+     return {"rules_dir": _kt_toolchain_root() / Path(row["pack_cfg"]).parent, "choice_prefix": row["row_prefix"], "arid_prefix": row["arid_prefix"],
+             "first_cand": dict(row["first_cand"] or {}), "first_required": row["first_required"], "import_free": row["import_free"]}
+ 
+ 
+-def _choice_table_bad_text(lang, why, push=False):
++def _choice_table_bad_text(lang, why, push=False, site="push"):
+     """某個語言的表壞訊息(六個入口共用):帶語言名、指到那個語言的型錄與規則包。Kotlin 的逐字照舊;其他語言另附出口句(hint_exit)。
+-    push=True 是推送前擋下那一句(多「修好…再推」)。"""
++    push=True 是推送前擋下那一句(多「修好…再推」);site="ci"(雲端補查)換成雲端做得到的下一步。"""
+     row = _CHOICE_LANGS[lang]
+     pack = Path(row["pack_cfg"]).parent.as_posix() + "/"
+     head = f"{row['label']} 型錄的選擇點表{why}"
++    if site == "ci":
++        return f"{head}(型錄 {Path(row['catalog_rel']).as_posix()}、規則包 {pack});{_CHOICE_CI_NEXT['bug']}"
+     if row["legacy"]:
+         return head + (f"——修好型錄或 {pack} 的規則再推" if push else "")
+     where = f"型錄 {Path(row['catalog_rel']).as_posix()}、規則包 {pack}"
+     return head + (f"——修好{where} 的規則再推" if push else f"({where})") + ";" + row["hint_exit"]
+ 
+ 
+ def _choice_tsha(tests_sha, rel):
+     """守的測試雜湊依行的語言取值:tests_sha 是 _choice_tests_sha_map 的字典時取 rel 那支檔所屬語言的值(查不到用全部守的測試那一個);
+     是字串(舊呼叫法、只有一個語言)照用。"""
+     if isinstance(tests_sha, dict):
+@@ -117910,20 +118022,29 @@ def _choice_need(lang, days):
+     live = _choice_today() >= since
+     if not days:
+         return live, "沒碰到計劃、今天在生效日之後" if live else "沒碰到計劃、今天早於生效日"
+     if any(d is None or d >= since for d in days):
+         # 生效日晚於今天(含被環境變數推到未來):不要求——計劃日期算不出來(淺複製)或寫在未來時,原本會照樣要求,
+         # 而手動入口(_choice_manual_langs)用的就是「生效日不晚於今天」,推送前擋下的行沒有入口能處置
+         return live, "碰到的進行中計劃在生效日之後" if live else "今天早於生效日"
+     return False, _CHOICE_WHY_OLD_PLANS
+ 
+ 
++def _choice_files_without_plan(tenv, live):
++    """→ 函式:這支檔的家沒有被任何一份進行中的計劃(live)連到。連結與家的算法同 _spec_gate_push_candidates,只是改成一次算好、逐檔查。"""
++    linked = set()
++    for p in live:
++        linked |= set(_plan_system_links(tenv.notes[p], text=env_text(tenv, p) or "", systems_only=False)) if p in tenv.notes else set()
++    homes, _own = _impact_home_map(tenv)
++    return lambda rel: not any(h.removesuffix(".md") in linked for k in _suite_home_keys(rel) for h in homes.get(k, []))
++
++
+ def _choice_requirement_langs(rr, rng, at_sha, deadline=None, cache=None, declared=None, extra=()):
+     """推送前那一道判定順序的前半(〈範圍〉4 判定順序;S21:不需要 ast-grep 就判得出來),逐語言判(Projects/CSharp選擇點回指_計劃 範圍 3)
+     → (被要求的語言 tuple(語言表的順序), {語言: 原因}, {語言: 改到正式碼的檔數})。對某個語言要求的條件:專案宣告了它的測試平台
+     (_choice_declared_at:讀被讀版本的設定,要明寫)、改到的行裡有它的正式碼(自動產生的檔不算)、碰到的進行中計劃的
+     計劃日期(_plan_effective_day scope="note")不早於它的生效日(沒碰到計劃時看今天);生效日晚於今天的語言一律不要求(不看計劃日期,
+     跟手動入口同一個條件)。改到的行有沒有壞法要掃描才知道。
+     改到的行只算宣告了平台的語言(沒宣告的語言不掃、不判、不擋);算完把「被要求的語言」那一份濾進快取,掃描直接命中。
+     declared、extra(推送前那一道給):已經判好宣告了哪些語言;檔名就對不回來的檔各是哪個語言(也算改到正式碼)。
+     算不出來(設定讀不了、git 讀不到)往外丟,呼叫端照「算不出來」處理。"""
+     ours = declared is not None
+@@ -117953,23 +118074,30 @@ def _choice_requirement_langs(rr, rng, at_sha, deadline=None, cache=None, declar
+     if not cand:
+         return (), whys, n_files
+     plans, why, meta = _choice_spec_calc(rr, rng, at_sha, deadline=deadline, cache=cache)
+     if why:
+         raise _KtSitUnverifiable(why)
+     tenv, vrel = meta["env"], meta["vrel"]
+     touched_plans = _spec_gate_touched_plans(vrel, meta["touched"])
+     live = [p + ".md" for p in plans if _plan_live(p + ".md", tenv.notes.get(p + ".md"), touched_plans)]
+     days = [_plan_effective_day(rr, f"{vrel}/{p}", (tenv.notes.get(p).fields.get("created") if tenv.notes.get(p) else None), scope="note")
+             for p in live]
+-    req = []
++    req, bare = [], None
+     for lang in cand:
+         need, whys[lang] = _choice_need(lang, days)
++        if not need and whys[lang] == _CHOICE_WHY_OLD_PLANS:
++            # 有一支檔一份進行中的計劃都沒碰到,就照「沒碰到計劃」看今天:範圍一寬(雲端看整條分支),一份舊計劃不該連帶放掉別支檔
++            # (Projects/選擇點雲端補查_計劃 範圍 9;檔名對不回來的 extra 沒有路徑可查,照沒碰到算)
++            bare = _choice_files_without_plan(tenv, live) if bare is None else bare
++            mine = [rel for rel in [*changed, *(info.get("bad") or {})] if _choice_lang_of(rel) == lang]
++            if list(extra).count(lang) or any(bare(rel) for rel in mine):
++                need, whys[lang] = _choice_need(lang, [])
+         if need:
+             req.append(lang)
+     _choice_changed_subset(cache, rng, at_sha, info_langs, tuple(req))
+     return tuple(req), whys, n_files
+ 
+ 
+ def _choice_requirement(rr, rng, at_sha, deadline=None, cache=None):
+     """→ (要不要求(任何一個語言被要求就是 True), 原因)。逐語言的判定在 _choice_requirement_langs;這一支留給只問「要不要」的讀者:
+     原因取 Kotlin 那一列的(沒宣告 C# 平台的專案跟改動前逐字相同),Kotlin 不要求而別的語言被要求時取那個語言的。"""
+     req, whys, _n = _choice_requirement_langs(rr, rng, at_sha, deadline=deadline, cache=cache)
+@@ -118029,32 +118157,61 @@ def _choice_push_tag(rr, tip, push, left):
+     """推標籤:它指的提交遠端有沒有(同秘密掃描的集合判法)→ (None 或 "", 說明);說明是空字串=遠端還沒有,要查。"""
+     try:
+         r = _lens_git(rr, "rev-list", "--max-count=1", *_ss_scope(rr, tip, remote=push[0], pushed_ref=push[1], old=left)["args"])
+     except _SsNotScanned as e:
+         return None, f"算不出這個標籤的提交遠端有沒有:{e}"
+     if r is None or r.returncode != 0:
+         return None, "算不出這個標籤的提交遠端有沒有(git 失敗或逾時)"
+     return "", "" if r.stdout.strip() else "這個標籤指的提交遠端已經有"
+ 
+ 
+-def _choice_push_range(rr, git_range, push, old=None):
++def _choice_ci_trunk(rr, tip, ref):
++    """被推的 ref 是不是主線。認法同證據大小上限那一道(_es_judge):main、master 與遠端預設分支。"""
++    return str(ref) in {f"refs/heads/{n}" for n in _note_reread_mainline_names(rr, tip)}
++
++
++def _choice_ci_push_range(rr, left, tip, push):
++    """雲端補查要看哪一段(Projects/選擇點雲端補查_計劃〈看哪一段〉),回傳同 _choice_push_range。主線從給的舊值算;其他分支與合併請求的 ref
++    不看舊值,從跟主線的分岔點算——前一次推送靠單次略過、跳過掛鉤推上來的行才看得到。認不出主線時不從空樹算(會把整個專案的舊行都列出來)。"""
++    remote, ref = push
++    if _choice_is_shallow(rr) is not False:
++        return None, tip, "取出的歷史不完整(淺複製);取出程式那一步要設 fetch-depth: 0"
++    trunk = _choice_ci_trunk(rr, tip, ref)
++    if trunk and not _ZERO_SHA_RE.fullmatch(left) and _lens_full_sha(rr, left) is None:
++        return None, tip, (f"主線原本的版本 {_out_clean(left, 12)} 已經不在(主線被強制推送過),不知道這次多帶了什麼。這一次不會變綠,下一次推送也不會再看這一段;"
++                           "在本機用 lumos choice-points --diff <自己挑的起點>..HEAD 查")
++    if not trunk:
++        mls, err = _push_mainlines(rr, remote, ref)
++        if err or not mls:
++            return None, tip, err or f"認不出主線:找不到 {_kill_esc(remote)} 的預設分支,也沒有 main、master"
++    start, why = _push_range_start(rr, left if trunk else "0" * len(tip), tip, remote, ref, strict=True)
++    if start is None:
++        return "", tip, why
++    if start == _PUSH_START_UNKNOWN:
++        return None, tip, why
++    return f"{start}..{tip}", tip, f"從 {start[:12]} 起({why if trunk else '整條分支:' + why})"
++
++
++def _choice_push_range(rr, git_range, push, old=None, site="push"):
+     """推送前那一道要看哪一段(Projects/選擇點沒查成就不放行_計劃〈從哪裡算起〉)→ (範圍, B, 說明)。
+     範圍是空字串=這次推送不適用(頂端已在主線、標籤指的提交遠端已經有);是 None=算不出(呼叫端照「沒查成」處理,不退回別的範圍)。
+     B 取推送範圍右端。push=(遠端, 被推 ref) 時起點走單一來源 _push_range_start;old 是掛鉤原樣給的遠端舊值(--push-old),沒給用推送範圍左端。
+     標籤:遠端有沒有那個提交沿用秘密掃描的集合判法(_ss_scope);還沒有的當新分支首推算起點,不從標籤的舊值或空樹算。
+-    沒帶 push(手動跑)→ 推送範圍本身。"""
++    沒帶 push(手動跑)→ 推送範圍本身。site="ci"(雲端補查)另走 _choice_ci_push_range,標籤照這裡。"""
+     ends = _lens_range_ok(git_range)
+     if ends is None:
+         return None, None, f"範圍 {_kill_esc(str(git_range))[:60]} 不是 A..B"
+     tip = _lens_full_sha(rr, ends[1])
+     if not tip:
+         return None, None, f"B({_kill_esc(ends[1])[:40]})取不到"
++    if site == "ci" and not str(push[1]).startswith("refs/tags/"):
++        return _choice_ci_push_range(rr, old or ends[0], tip, push)
+     if push is None:
+         return f"{ends[0]}..{tip}", tip, "推送範圍"
+     left = old or ends[0]
+     if not str(push[1]).startswith("refs/heads/"):
+         rng, why = _choice_push_tag(rr, tip, push, left)
+         if why:
+             return rng, tip, why
+         left = "0" * len(tip)
+     start, why = _push_range_start(rr, left, tip, push[0], push[1], strict=True)
+     if start is None:
+@@ -118313,22 +118470,40 @@ class _ChoicePushRun:
+     STATES = ("查了", "不用查", "只能人驗", "沒有指定測試", "沒查成", "放行")
+ 
+     def __init__(self, rr, git_range, push=None, site="push", old=None, broken=""):
+         self.rr, self.git_range, self.push, self.site, self.old, self.broken = Path(rr), git_range, push, site, old, broken
+         self.at, self.rng, self.how = None, None, ""
+         self.entries, self.acct, self.file_bad = {}, {}, {}
+         self.probs, self.bad, self.reasons = [], [], []
+         self.box, self.cache, self.waivers, self.waive_rows = {}, {}, None, []
+         self.whys, self.blind, self.tool, self.outside = {}, {}, "", []
+         self.req, self.scan_langs, self.done, self.down = (), (), set(), set()
++        self.ci = site == "ci"
++        self.end = time.monotonic() + _CHOICE_CI_TOTAL if self.ci else None   # 補查整次一個總時限;推送前各段另有合計
+ 
+     # ── 小工具 ──
++    def fix(self, key, text):
++        """擋下時的下一步:推送前照 text;雲端補查換成那裡做得到的(_CHOICE_CI_NEXT)。"""
++        return _CHOICE_CI_NEXT[key].replace("{cmd}", self.redo()) if self.ci else text
++
++    def late(self):
++        """總時限用完時講哪一句:主線上的提交已經推上去了,沒有分支可拆。"""
++        return "total-main" if self.ci and _choice_ci_trunk(self.rr, self.at, self.push[1]) else "total"
++
++    def redo(self):
++        """在本機看同一段的指令。"""
++        return f"lumos choice-points --diff {self.rng or self.git_range}"
++
++    def secs(self, base):
++        """單檔與對照樣本的時限:補查給 _CHOICE_CI_FACTOR 倍,而且不超過整次剩下的。"""
++        return base if not self.ci else max(0.0, min(base * _CHOICE_CI_FACTOR, self.end - time.monotonic()))
++
+     def quiet(self, line):
+         """不適用的那幾句:記通過前的預判不印(原本就不出聲)。"""
+         if self.site != "pass":
+             print(f"{self.P} 選擇點:{line}")
+ 
+     def files_of(self, langs):
+         return [r for r, v in self.entries.items() if v[0] in langs and r not in self.acct]
+ 
+     def mark(self, rels, state, why):
+         for r in rels:
+@@ -118339,46 +118514,46 @@ class _ChoicePushRun:
+         rels = list(files) if files is not None else self.files_of(_CHOICE_LANGS)
+         self.mark(rels, "沒查成", what)
+         self.probs.append((kind, what, fix, rels))
+ 
+     def run(self):
+         try:
+             self.judge()
+         except Exception as e:   # 這一道自己出錯也是沒查成,不是通過
+             import traceback
+             traceback.print_exc()
+-            self.prob("env", f"這一道自己出錯({_kill_esc(f'{e.__class__.__name__}: {e}')[:160]})", "把上面的錯誤回報給 Lumos;要先推就走單次略過")
++            self.prob("env", f"這一道自己出錯({_kill_esc(f'{e.__class__.__name__}: {e}')[:160]})", self.fix("bug", "把上面的錯誤回報給 Lumos;要先推就走單次略過"))
+         return self.close()
+ 
+     # ── 判定 ──
+     def judge(self):
+         want = [x for x in _CHOICE_LANGS if _choice_lang_live(x)]
+         if not want:
+             return self.quiet("還沒到生效日,這一圈不跑")
+         if self.locate(want):
+             self.account(want)
+ 
+     def locate(self, want):
+         """算這次要看哪一段、列出那一段改到的檔 → 要不要往下判。"""
+-        self.rng, self.at, self.how = _choice_push_range(self.rr, self.git_range, self.push, self.old)
++        self.rng, self.at, self.how = _choice_push_range(self.rr, self.git_range, self.push, self.old, self.site)
+         if self.rng == "":
+             return self.quiet(f"{self.how},不適用")
+         self.deadline = time.monotonic() + _KT_SIT_BUDGET
+         why = self.how
+         if self.rng is not None:
+             try:
+                 self.entries = {r: v for r, v in _choice_push_entries(self.rr, self.rng, self.deadline).items() if v[0] in want}
+             except _KtSitUnverifiable as e:
+                 self.rng, why = None, str(e)
+         if self.rng is None:
+             if self.declared_any(want):
+-                return self.prob("env", f"算不出這次要看哪一段:{why}", "照這句修好範圍再推(遠端紀錄舊了就先 git fetch)")
++                return self.prob("env", f"算不出這次要看哪一段:{why}", self.fix("range", "照這句修好範圍再推(遠端紀錄舊了就先 git fetch)"))
+             return self.quiet(f"{why};專案沒有宣告 Kotlin、C#、Swift 的測試平台,不適用")
+         if not self.entries:
+             return self.quiet("這次沒有改到 Kotlin、C#、Swift 的檔,不適用")
+         return True
+ 
+     def account(self, want):
+         """每一支檔給一個去向。"""
+         for r, (_lang, _blob, why, _bad) in self.entries.items():
+             if why:
+                 self.acct[r] = ("不用查", why)
+@@ -118395,27 +118570,27 @@ class _ChoicePushRun:
+         """範圍或清單算不出來時,這個專案該不該被這一道管:被推版本、主線、工作目錄任一處宣告了就是。"""
+         ml = _mainline_ref(self.rr)
+         return bool(set(want) & _choice_declared_here(self.rr)) or any(set(want) & _choice_declared_at(self.rr, v)[0] for v in (self.at, ml and ml[1]) if v)
+ 
+     def declared(self, want):
+         """這次改到的語言裡,被推版本宣告了平台的那幾個(順序同語言表)。宣告被拿掉、設定讀不懂或沒提交記成沒查成;真的沒宣告的記「不用查」。"""
+         if not want:
+             return []
+         got, st, why = _choice_declared_at(self.rr, self.at, deadline=self.deadline)
+         if st == "git-failed":
+-            return self.prob("env", "git 讀不到被推版本的平台設定(失敗或逾時)", "再推一次;一直這樣就看 git 能不能正常讀這個版本庫") or []
++            return self.prob("env", "git 讀不到被推版本的平台設定(失敗或逾時)", self.fix("retry", "再推一次;一直這樣就看 git 能不能正常讀這個版本庫")) or []
+         miss, gone, note = [x for x in want if x not in got], [], ""
+         if miss:
+             ref, failed = _choice_trusted_ref(self.rr, _diff_range_ends(self.rr, self.rng)[0], deadline=self.deadline)
+             told, tst, twhy = _choice_declared_at(self.rr, ref, deadline=self.deadline) if ref else (set(), "missing", "")
+             if failed or tst == "git-failed":
+-                return self.prob("env", "git 讀不到主線那一版的平台設定(失敗或逾時)", "再推一次;一直這樣就看 git 能不能正常讀這個版本庫") or []
++                return self.prob("env", "git 讀不到主線那一版的平台設定(失敗或逾時)", self.fix("retry", "再推一次;一直這樣就看 git 能不能正常讀這個版本庫")) or []
+             gone = [x for x in miss if x in told]
+             if st == "bad" and (gone or tst == "bad" or ref is None):
+                 return self.prob("env", f"被推版本的 .lumos/config.json 讀不懂({_kill_esc(why)[:160]}),不知道要不要查", "修好那個檔、提交後再推") or []
+             if st == "bad" or tst == "bad":
+                 note = f";{'被推版本' if st == 'bad' else '主線那一版'}的 .lumos/config.json 讀不懂({_kill_esc(why or twhy)[:120]})"
+             if st == "missing" and not gone and self.at == _lens_full_sha(self.rr, "HEAD") and set(miss) & _choice_declared_here(self.rr):
+                 return self.prob("env", ".lumos/config.json 宣告了測試平台,但沒有提交進被推的版本", "提交 .lumos/config.json(被忽略的話先從忽略清單拿掉)再推") or []
+         if gone:
+             names = "、".join(_CHOICE_LANGS[x]["label"] for x in gone)
+             self.prob("decl", f"{names} 的測試平台宣告在這次改動裡被拿掉或換掉了,主線上還有",
+@@ -118425,21 +118600,24 @@ class _ChoicePushRun:
+             self.whys[x] = (f"專案沒有 {row['profile']} 平台" if row["legacy"] else f"沒有宣告 {row['label']} 測試平台") + note
+             self.mark(self.files_of((x,)), "不用查", self.whys[x])
+         return [x for x in want if x in got]
+ 
+     def required(self, langs):
+         """宣告了的語言裡這次真的要求處置的(計劃與生效日,_choice_requirement_langs);不要求的語言整批記「不用查」。"""
+         extra = [v[0] for r, v in self.entries.items() if v[3] and r not in self.acct]
+         try:
+             req, whys, n = _choice_requirement_langs(self.rr, self.rng, self.at, deadline=self.deadline, cache=self.cache, declared=set(langs), extra=extra)
+         except (_KtSitUnverifiable, ValueError, OSError, subprocess.TimeoutExpired) as e:
+-            self.prob("env", f"判不了要不要求:{_kill_esc(str(e) or e.__class__.__name__)[:200]}", "照這句修好再推;git 逾時就等機器閒一點再推")
++            fix = self.fix("retry", "照這句修好再推;git 逾時就等機器閒一點再推")
++            if _CHOICE_NO_VAULT in str(e):   # 重跑不會好:兩邊都要先有圖譜
++                fix = "在專案根跑 lumos init 建圖譜、提交後再推"
++            self.prob("env", f"判不了要不要求:{_kill_esc(str(e) or e.__class__.__name__)[:200]}", fix)
+             return ()
+         info = {}
+         _choice_changed_cached(self.rr, self.rng, self.at, deadline=self.deadline, cache=self.cache, langs=tuple(langs), info=info, bad_names_ok=True)
+         for r, w in info["why"].items():
+             if r in self.entries:
+                 self.mark([r], "不用查", w)
+         for x in [y for y in langs if y not in req]:
+             row, self.whys[x] = _CHOICE_LANGS[x], whys.get(x, "")
+             if not row["legacy"] and self.whys[x] == _CHOICE_WHY_OLD_PLANS:
+                 print(f"提醒:這次改到 {n[x]} 支 {'、'.join(_choice_lang_exts(x))} 正式碼,碰到的進行中計劃都早於 {row['label']} 選擇點的生效日"
+@@ -118454,108 +118632,109 @@ class _ChoicePushRun:
+                   + "、".join(_kill_esc(r)[:100] for r in info["gen_new"][:5]))
+         return req
+ 
+     def table_down(self, x, why, missing=False):
+         """這個語言的型錄讀不了(掃描前讀表,或掃到一半才發現規則包跟表對不上)→ 它還沒有去向的檔都算沒查成;一個語言只講一次。"""
+         if x in self.down:
+             return
+         self.down.add(x)
+         if missing:
+             return self.prob("env", f"{_CHOICE_LANGS[x]['label']} 的型錄或規則包不在({_kill_esc(str(why))[:160]})",
+-                             "工具鏈安裝不完整:重跑 lumos 的安裝(install.sh),或看 LUMOS_HOME 指到哪裡", self.files_of((x,)))
+-        self.bad.append(_choice_bad(_choice_table_bad_text(x, why, push=True), 0))   # 表壞照原本那條路擋
++                             self.fix("tool", "工具鏈安裝不完整:重跑 lumos 的安裝(install.sh),或看 LUMOS_HOME 指到哪裡"), self.files_of((x,)))
++        self.bad.append(_choice_bad(_choice_table_bad_text(x, why, push=True, site=self.site), 0))   # 表壞照原本那條路擋
+         self.reasons.append(("表壞", 0))
+         self.mark(self.files_of((x,)), "沒查成", "型錄的選擇點表壞")
+ 
+     def tools(self, langs):
+         """每個要掃的語言先確認查得成:型錄讀得到、對照樣本掃得出來 → 可以掃的語言。"""
+         ok = []
+         for x in langs:
+             label = _CHOICE_LANGS[x]["label"]
+             tables, why, missing = _choice_lang_tables(x)
+             if tables is None:
+                 self.table_down(x, why, missing)
+                 continue
+             try:
+-                ver, prob = _choice_sample_check(self.rr, x)
++                ver, prob = _choice_sample_check(self.rr, x, self.secs(_CHOICE_SAMPLE_SECS))
+             except _ChoiceNoTool as e:
+                 ver, prob = "", ("tool", f"找不到 ast-grep({_kill_esc(str(e))[:80]})")
+             except (_ChoiceUnverifiable, OSError) as e:
+                 ver, prob = "", ("tool", _kill_esc(str(e) or e.__class__.__name__)[:160])
+             if prob and prob[0] == "slow":
+-                self.prob("env", f"{label}:機器太忙,{prob[1]}", "等機器閒一點再推(工具沒壞,不用重裝)", self.files_of((x,)))
++                self.prob("env", f"{label}:機器太忙,{prob[1]}", self.fix(self.late() if self.ci and time.monotonic() >= self.end else "retry", "等機器閒一點再推(工具沒壞,不用重裝)"), self.files_of((x,)))
+             elif prob:
+                 self.prob("tool", f"{label}:{prob[1]}", _CHOICE_INSTALL, self.files_of((x,)))
+             else:
+                 self.tool = self.tool or ver
+                 ok.append(x)
+         return tuple(ok)
+ 
+     def waived_file(self, r):
+         """這支檔有沒有對得上內容的逐檔放行 → 那筆紀錄或 None(放行檔讀不了記在 waivers 的錯誤裡,當沒有放行)。"""
+         if self.waivers is None:
+             self.waivers = _choice_waivers_at(self.rr, self.at)
+         it = (self.waivers[0] or {}).get(_choice_file_waive_key(r, self.entries[r][1]))
+         return it if isinstance(it, dict) else None
+ 
+     def waive(self, r, it, why, checked=True):
+         self.waive_rows.append((r, it, str(why), checked))
+         self.mark([r], "放行", str(why))
+ 
+-    def compute(self, langs, **kw):
++    def compute(self, langs, each=None, **kw):
+         """→ 掃描結果,或 None(整批算不出來,已記成沒查成)。真的算完的檔收進 done;讀不了型錄的語言記成沒查成。"""
+         _choice_changed_subset(self.cache, self.rng, self.at, self.req, tuple(langs))   # 要掃的語言比要求的少時,從讀過的那份濾,不重讀
+         try:
+-            res = _choice_compute(self.rr, self.rng, self.at, None, cache=self.cache, skip=self.skip, langs=langs, each=_CHOICE_FILE_SECS, **kw)
++            res = _choice_compute(self.rr, self.rng, self.at, None, cache=self.cache, skip=self.skip, langs=langs, each=_CHOICE_FILE_SECS if each is None else each, end=self.end, **kw)
+             for key in ("table_missing", "table_bad"):
+                 for x, why in res[key]:
+                     self.table_down(x, why, key == "table_missing")
+             self.done.update(res["done"])
+             return res
+         except _ChoiceNoTool as e:
+             self.prob("tool", f"找不到 ast-grep({_kill_esc(str(e))[:80]})", _CHOICE_INSTALL)
+         except (_ChoiceUnverifiable, _KtSitUnverifiable, OSError, subprocess.TimeoutExpired) as e:
+-            self.prob("env", f"語法樹掃描或讀檔失敗:{_kill_esc(str(e) or e.__class__.__name__)[:200]}", "再推一次;一直這樣就照這句修")
++            self.prob("env", f"語法樹掃描或讀檔失敗:{_kill_esc(str(e) or e.__class__.__name__)[:200]}", self.fix("retry", "再推一次;一直這樣就照這句修"))
+         return None
+ 
+     def look(self, req):
+         """掃描、挑壞法、逐檔點名,再判每一行有沒有處置。"""
+         if not req:
+             return
+         self.req = req
+         changed = _choice_changed_cached(self.rr, self.rng, self.at, deadline=self.deadline, cache=self.cache, langs=req, bad_names_ok=True)[0]
+         # 跳過集合讀 B 版的帳(〈用詞〉跳過集合;同 choice-points 一個定義):讀帳結果放進快取,後面直接用,不讀第二次;讀不了照沒有跳過集合挑
+         self.cache["ck_ledger"] = _choice_push_ledger(self.rr, self.at, site=self.site)
+         evs0 = self.cache["ck_ledger"][0]
+         self.skip = _choice_skip_read(self.rr, self.at, evs0 or [], deadline=self.deadline)[0] if evs0 else {}
+         left = self.deadline - time.monotonic()
+         self.scan_langs = self.tools([x for x in req if any(_choice_lang_of(r) == x for r in changed)])
+         self.deadline = time.monotonic() + left   # 對照樣本有自己的時限,不扣掃描的
+         lines = []
+         if self.scan_langs:
+             mine = [r for r in changed if _choice_lang_of(r) in self.scan_langs and r not in self.file_bad]
+             later = sorted((r for r in mine if self.waived_file(r)), key=lambda r: (len(changed[r]["text"]), r))   # 放行過的檔最後重驗,小的先
+-            res = self.compute(self.scan_langs, deadline=self.deadline, scan_timeout=max(1.0, left), pick_timeout=_CHOICE_EACH_TOTAL, but=frozenset([*later, *self.file_bad]))
++            batch = min(_CHOICE_CI_BATCH / _CHOICE_BATCH_SHARE, max(1.0, self.end - time.monotonic())) if self.ci else max(1.0, left)
++            res = self.compute(self.scan_langs, each=self.secs(_CHOICE_FILE_SECS), deadline=self.deadline, scan_timeout=batch, pick_timeout=_CHOICE_EACH_TOTAL, but=frozenset([*later, *self.file_bad]))
+             if res is not None:
+                 lines, self.tool = res["lines"], res.get("version") or self.tool
+                 self.blind.update(res["blind"])
+                 late = [r for r, w in res["unverified"] if getattr(w, "kind", "file") == "budget"]
+                 self.file_bad.update({r: w for r, w in res["unverified"] if r not in late})
+                 if late:
+-                    self.prob("env", f"整批時間用完,還有 {len(late)} 支檔沒輪到", "分幾次推(每次只看新推的部分),或等機器閒一點再推;這種不收逐檔放行", late)
++                    self.prob("env", f"整批時間用完,還有 {len(late)} 支檔沒輪到", self.fix(self.late(), "分幾次推(每次只看新推的部分),或等機器閒一點再推;這種不收逐檔放行"), late)
+                 lines += self.recheck(later)
+         self.settle_files()
+         self.lines(lines)
+ 
+     def recheck(self, later):
+         """有逐檔放行的檔:用同一支算法、同一個單檔時限再驗一次。查得了就照判(放行無效),仍查不了才認;合計時間用完的也認、記「這次沒重驗」。"""
+-        lines, end = [], time.monotonic() + _CHOICE_EACH_TOTAL
++        lines, end = [], time.monotonic() + _CHOICE_EACH_TOTAL if self.end is None else self.end   # 單檔時限不放大:照放行那時的規則重驗
+         for r in later:
+             if r in self.acct:   # 它的語言型錄壞了,已經算沒查成
+                 continue
+             it = self.waived_file(r)
+             if time.monotonic() >= end:
+                 self.waive(r, it, "放行過,這次沒重驗", checked=False)
+                 continue
+             res = self.compute((_choice_lang_of(r),), deadline=end, scan_timeout=_CHOICE_FILE_SECS, pick_timeout=_CHOICE_FILE_SECS + 1, only=frozenset([r]))
+             if res is None or r in self.acct:
+                 continue
+@@ -118578,36 +118757,37 @@ class _ChoicePushRun:
+             if it:
+                 self.waive(r, it, self.file_bad[r])
+             else:
+                 left[r] = self.file_bad[r]
+         if left:
+             show = [f"{_kill_esc(r)[:160]}({_kill_esc(w)[:120]})" for r, w in left.items()]
+             more = f"\n        …另有 {len(show) - _CHOICE_PUSH_SHOW} 支" if len(show) > _CHOICE_PUSH_SHOW else ""
+             for r, w in left.items():
+                 self.mark([r], "沒查成", str(w))
+             self.probs.append(("file", f"{len(left)} 支檔查不了", "修好那支檔(改成 UTF-8、拆小、改檔名);修不了就逐檔放行(綁這一版內容,要寫理由):"
+-                               "lumos lint-waive choice-file:<檔> --note \"<為什麼查不了、怎麼確認過>\",提交放行檔再推\n        "
++                               "lumos lint-waive choice-file:<檔> --note \"<為什麼查不了、怎麼確認過>\",提交放行檔再推"
++                               + (";本機說這支查得了的話,重跑這個工作,還是這樣就把檔拆小" if self.ci else "") + "\n        "
+                                + "\n        ".join(show[:_CHOICE_PUSH_SHOW]) + more, list(left)))
+ 
+     def lines(self, lines):
+         """看得到的行照原本的規則判:有沒有測試守、有沒有處置。只有真的算完的檔(done)才說得上「挑不出壞法」,其他的留給收尾講對不出去向。"""
+         self.box.update(at_sha=self.at, lines=lines, cache=self.cache, site=self.site)
+         hot = {x["file"] for x in lines if x["status"] in ("mutant", "not_unique")}
+         self.mark([r for r in self.files_of(self.scan_langs) if r in self.done and r not in hot], "不用查", "改到的行挑不出壞法")
+         if not hot:
+             if self.scan_langs and not self.probs and not self.bad:
+                 print(f"{self.P} 選擇點:改到的行沒有挑得出壞法的(例如只改了 log、import),這次不用處置")   # 範圍 7
+             return
+         guard, why = _choice_guard(self.rr, self.rng, self.at, cache=self.cache, langs=self.scan_langs)   # 碰到的計劃吃判要不要求時的快取
+         self.box.update(guard=guard, gwhy=why)
+         if why:
+-            return self.prob("env", f"碰到的計劃或守的測試算不出來:{_kill_esc(str(why))[:200]}", "照這句修好再推")
++            return self.prob("env", f"碰到的計劃或守的測試算不出來:{_kill_esc(str(why))[:200]}", self.fix("retry", "照這句修好再推"))
+         self.box["live"] = bool(guard["live"])
+         if not guard["live"]:
+             return self.no_plan(lines, hot)
+         empty = _choice_empty_plans(self.rr, guard)
+         if empty:
+             return self.no_plan(lines, hot, empty)
+         keep = self.guarded(guard, hot)
+         lines = [x for x in lines if _choice_lang_of(x["file"]) in keep]
+         need = sum(1 for x in lines if x["status"] in ("mutant", "not_unique"))
+         if not need:
+@@ -118625,21 +118805,21 @@ class _ChoicePushRun:
+     def line_waivers(self):
+         if self.waivers is None:
+             self.waivers = _choice_waivers_at(self.rr, self.at)
+         w, err = self.waivers
+         return (None, err) if err else (_choice_waived_keys(w), None)
+ 
+     def lost_guard(self, label, names, look, rels):
+         """寫了測試、被推的版本裡一支都找不到:照最可能的原因講(子模組沒取回、檔太大沒讀、放在沒跟進去的外面資料夾、真的不見了)。"""
+         if look.subs:
+             self.prob("env", f"{label} 守的測試可能在子模組裡,但本機沒有被推版本記的那個子模組版本({'、'.join(_kill_esc(str(s))[:80] for s in look.subs[:3])})",
+-                      "git submodule update --init 之後再推", rels)
++                      self.fix("submodule", "git submodule update --init 之後再推"), rels)
+         elif look.big:
+             self.prob("decl", f"{label} 守的測試找不到({names}),可能在太大沒讀的測試檔裡({'、'.join(_kill_esc(str(b))[:120] for b in look.big[:3])})",
+                       f"把那支測試檔拆到 {_KT_SIT_READ_MAX // 1048576}MB 以下,跟著提交再推", rels)
+         else:   # 沒跟進去的外面資料夾可能跟這件事無關(裡面不一定有測試),所以只當成多一種可能,不蓋掉其他修法
+             far = "、".join(_kill_esc(str(u))[:120] for u in look.unread[:3])
+             self.prob("decl", f"計劃寫了 {label} 測試,被推的版本裡一支都找不到:{names}" + (f";也可能在指到版本庫以外、沒跟進去的資料夾裡({far})" if far else ""),
+                       "把測試補回來或一起提交;測試改了名就把條款的 [test:] 改成新名字;平台的 root 寫錯就改 .lumos/config.json"
+                       + (";測試真的放在外面的資料夾就搬進版本庫(要共用就改成子模組)" if far else ""), rels)
+ 
+     def guarded(self, guard, hot):
+@@ -118676,53 +118856,55 @@ class _ChoicePushRun:
+         if err:
+             return self.read_fail(err, len(need), hot)
+         left = [x for x in need if not _choice_line_waived(x, waived)]
+         self.mark(hot, "查了", "")
+         if not left:
+             print(f"{self.P} 選擇點 {len(need)} 行都已逐行放行({'碰到的進行中計劃都沒有驗收條款' if empty else '範圍沒碰到進行中計劃'})")
+             return
+         self.reasons.append(("無規格", len(left)))
+         why = _choice_empty_plans_say(empty) if empty else ("範圍沒碰到任何進行中計劃——沒規格就判不了選擇點要哪條需求守;"
+                                                             "若計劃存在但沒連到被改檔的家,補 lands_in 或連結")
+-        self.bad.append(_choice_bad(f"無規格 {len(left)} 行:這次改動有選擇點,但{why}" + _choice_nospec_exits(left), len(left)))
++        self.bad.append(_choice_bad(f"無規格 {len(left)} 行:這次改動有選擇點,但{why}" + _choice_nospec_exits(left, self.site), len(left)))
+ 
+     def read_fail(self, err, n, hot):
+         """B 版帳或放行檔讀不到:時限用完是沒查成;不在、讀不出照原本的句子擋。"""
+         rels = [r for r in hot if r not in self.acct]
+         if err[0] == "unverified":
+-            return self.prob("env", err[1], "等機器閒一點再推", rels)
++            return self.prob("env", err[1], self.fix("retry", "等機器閒一點再推"), rels)
+         self.mark(rels, "沒查成", err[1])
+         self.reasons.append((err[1], n))
+         self.bad.append(_choice_bad(f"{err[1]}:被推版本 {self.at[:12]} 的{'治理帳' if '帳' in err[1] else '放行檔'}"
+                                     f"{'不存在' if err[1] == '帳不在' else '讀不出來'},判不了 {n} 行選擇點有沒有處置——修好再推(帳要提交)", n))
+ 
+     # ── 收尾 ──
+     def close(self):
+         lost = [r for r in self.entries if r not in self.acct]
+         if lost:
+-            self.prob("env", f"{len(lost)} 支檔對不出去向(這一道沒有交代它們:" + "、".join(_kill_esc(r)[:120] for r in lost[:5]) + ")", "這是 Lumos 的漏洞,請回報;要先推就走單次略過", lost)
++            self.prob("env", f"{len(lost)} 支檔對不出去向(這一道沒有交代它們:" + "、".join(_kill_esc(r)[:120] for r in lost[:5]) + ")", self.fix("bug", "這是 Lumos 的漏洞,請回報;要先推就走單次略過"), lost)
+         name = {"tool": "工具", "env": "環境", "decl": "宣告與測試", "file": "單一檔"}
+         for kind in name:
+             rows = [p for p in self.probs if p[0] == kind]
+             if not rows:
+                 continue
+             heads = "、".join(dict.fromkeys(p[1] for p in rows))
+             head = f"選擇點沒查成({name[kind]}):{heads[:300]}"
+-            if kind == "tool":
++            if kind == "tool" and not self.ci:
+                 head += f";安裝:{_CHOICE_INSTALL}(這次找過的路徑:{_kill_esc(os.environ.get('PATH', ''))[:400] or '(空的)'})"
+-            body = "\n".join(f"沒查成·{name[kind]}:{what}({len(rels)} 支檔)\n        → {fix}" if kind != "tool" else
++            body = "\n".join(f"沒查成·{name[kind]}:{what}({len(rels)} 支檔)\n        → {self.fix('tool', fix) if kind == 'tool' else fix}" if kind != "tool" or self.ci else
+                              f"沒查成·{name[kind]}:{what}({len(rels)} 支檔)\n        → 裝好再推:{fix};圖形介面推送常常少了安裝位置的路徑,改在終端機推"
+                              for _k, what, fix, rels in rows)
+             self.bad.append(_choice_bad(body, 0, head=head))
+             self.reasons.append((f"沒查成·{name[kind]}", len({r for p in rows for r in p[3]})))
+         self.say()
+         more = self.fields()
++        if self.ci:   # 雲端不認單次略過、不寫帳(工作目錄用完就丟)
++            return _ChoicePushBad(self.bad, no_light=True, more=more)
+         if not self.bad:
+             return _ChoicePushBad(no_light=bool(self.waive_rows) or os.environ.get("LUMOS_SKIP_CHOICE") == "1", more=more)
+         skipped = self.skip_once(more)
+         if not skipped:
+             _choice_push_event(self.rr, self.at, "blocked", self.reasons, "選擇點推送前擋下:" + "、".join(f"{r} {n}" for r, n in self.reasons), site=self.site, more=more)
+         return _ChoicePushBad([] if skipped else self.bad, no_light=True, more=self.fields("略過") if skipped else more)
+ 
+     def say(self):
+         """逐類印支數與放行的檔。"""
+         if not self.acct or (self.site == "pass" and not self.bad):
+@@ -118786,24 +118968,41 @@ class _ChoicePushRun:
+             return False
+         why = "、".join(f"{r} {n}" for r, n in self.reasons)
+         ok = _choice_push_event(self.rr, self.at, "skipped-env", self.reasons, f"LUMOS_SKIP_CHOICE=1 略過選擇點;原本會擋:{why}", site=self.site,
+                                 more={**self.fields("略過"), "by": os.environ.get("USER") or os.environ.get("USERNAME") or "unknown"})
+         if not ok:
+             print(f"{self.P} 選擇點:LUMOS_SKIP_CHOICE=1 沒有生效——這筆略過記不進治理帳(專案沒有圖譜就先 lumos init,或把平台宣告拿掉),沒有紀錄就不略過")
+             return False
+         print(_undone(f"{self.P} ⚠ 選擇點這次略過(LUMOS_SKIP_CHOICE=1),不算查過;原本會擋的:"))
+         for x in self.bad:
+             print(f"    • {x}")
+-        print("    這些行推出去之後,本機不會再看第二次;要補的就是上面這些。雲端這道還沒接上,不會替你擋。已記一筆帳,要一起提交")
++        print(f"    這些行推出去之後,本機不會再看第二次;要補的就是上面這些。{_choice_cloud_says(self.rr, self.at, self.push)}。已記一筆帳,要一起提交")
+         return True
+ 
+ 
++def _choice_ci_wired(rr):
++    """專案的流程檔有沒有叫 lumos choice-ci → (有沒有流程檔, 有沒有接)。只看字面(註解掉的不算),不連網查有沒有真的在跑。"""
++    wf = Path(rr) / ".github" / "workflows"
++    ymls = sorted([*wf.glob("*.yml"), *wf.glob("*.yaml")]) if wf.is_dir() else []
++    return bool(ymls), any("lumos choice-ci" in ln for _p, ls in _ci_workflow_texts(ymls) for ln in ls)
++
++
++def _choice_cloud_says(rr, at, push):
++    """單次略過之後,雲端會不會再查這些行(Projects/選擇點雲端補查_計劃〈本機略過的訊息〉)。"""
++    ymls, wired = _choice_ci_wired(rr)
++    if not wired:
++        return "這個專案的雲端沒接這一道,不會替你擋" + (";要接的那一步 lumos doctor 會印" if ymls else "")
++    if push and _choice_ci_trunk(rr, at, push[1]):
++        return "雲端這一次會紅,但下一次推送就不會再看這幾行,現在就補"
++    return "雲端跑到這一步時會看整條分支,這些沒補會紅;補好、提交、再推就會綠"
++
++
+ def _choice_push_round(rr, git_range, push=None, site="push", old=None, broken=""):
+     """推送前那一道:判定在 _ChoicePushRun;不管從哪條路結束都另印〈待看〉(_choice_push_watch;不影響擋不擋)→ _ChoicePushBad。
+     推送掛鉤(規格閘、跑不完時的單獨詢問)與記通過前的預判走同一支。"""
+     run = _ChoicePushRun(rr, git_range, push, site, old, broken)
+     bad = run.run()
+     _choice_push_watch(run.rr, run.box)
+     return bad
+ 
+ 
+ _CHOICE_BLANK_RE = re.compile(r"<什麼時候>|<怎樣>")      # 擋下訊息印的那一行範本照抄沒改的字
+@@ -118836,23 +119035,23 @@ def _choice_empty_plans_say(empty):
+             + ")一條驗收條款都沒有,講不出哪條需求在守。"
+             "在真的做這段的那一份計劃的 `## 驗收條款` 底下加:\n    - [S1] 當<什麼時候>,系統應<怎樣>。 [scope:1] [test:<測試名>]\n"
+             "    (尖括號的字要換掉;調研、總路線這類本來就不寫程式的不用補,把真的在做這段的計劃連到被改檔的家)")
+ 
+ 
+ def _choice_line_waived(x, waived):
+     """這一行放行過沒:(檔, 行指紋) 在放行集合裡(_choice_push_judge 與無規格那一支共用)。"""
+     return (x["file"], x["fp"]) in waived
+ 
+ 
+-def _choice_nospec_exits(xs):
+-    """「無規格」擋下訊息的出口句:要處置的行裡有某個語言(Kotlin 以外)的檔時附上(Kotlin 的訊息逐字不變)。"""
+-    if not any(not _CHOICE_LANGS[_choice_lang_of(x["file"])]["legacy"] for x in xs):
++def _choice_nospec_exits(xs, site="push"):
++    """「無規格」擋下訊息的出口句:要處置的行裡有某個語言(Kotlin 以外)的檔時附上(Kotlin 的訊息逐字不變);雲端補查沒有單次略過,不附。"""
++    if site == "ci" or not any(not _CHOICE_LANGS[_choice_lang_of(x["file"])]["legacy"] for x in xs):
+         return ""
+     return (";臨時要推(例如熱修):推送指令前面加 LUMOS_SKIP_CHOICE=1,只略過這一次、會留帳;"
+             "用圖形介面或編輯器推送、環境變數帶不進去時:補 `lands_in` 讓改動碰到計劃,之後缺紀錄的行可以逐行放行")
+ 
+ 
+ def _choice_push_segs(rr, at_sha, res, guard, aux, blobs, out=None):
+     """推送閘的判讀與覆蓋分類(〈範圍〉9、11):每個挑到壞法的行的 seg(_choice_seg_fill;判讀檔從 B 版的樹讀)填進 aux 那一鍵 → aux。
+     out(選用的字典):帶出讀端現場 ctx(照條款列第 3 層要看條款現在的樣子)。"""
+     xs = [x for x in res["lines"] if x["status"] == "mutant" and (x.get("mutant") or {}).get("identity")]
+     sc = {"rr": rr, "at_sha": at_sha, "guard": guard, "aux": aux, "blobs": blobs}
+@@ -118868,28 +119067,29 @@ def _choice_push_extra(r, aux):
+     """子原因示例行後面那一段:第 1 層附業務問題、第 2 層附段與引句、第 3 層附條款號、第 4 層附理由、未判讀附經過的條款號;待複核的前面加標。"""
+     def fn(x):
+         st, reach, ok = (((aux or {}).get((x["file"], x["fp"])) or {}).get("seg") or (None, None, False))
+         if st is not None:
+             tail = _choice_layer_text(dict(st, pending=False)).split(":", 1)[-1]
+             return (_CHOICE_LAYER_PENDING if st["pending"] else "") + tail
+         return _choice_reach_text(reach) if ok and (reach or {}).get("reach") == "clause" else ""
+     return fn
+ 
+ 
+-def _choice_push_fix(r, xs, aux):
+-    """子原因的處置句;待複核的判讀處置句後面加重跑提示(〈範圍〉11)。"""
++def _choice_push_fix(r, xs, aux, site="push"):
++    """子原因的處置句;待複核的判讀處置句後面加重跑提示(〈範圍〉11);雲端補查(site="ci")不附單次略過那條路。"""
+     fix = _CHOICE_PUSH_FIX[r]
+     if r == "缺紀錄":   # 缺紀錄的行裡有 C# 或 Swift 時各多附一句出口(只有 .kt 時逐字不變)
+         for lang, row in _CHOICE_LANGS.items():
+             if not row["legacy"] and any(_choice_lang_of(x["file"]) == lang for x in xs):
+                 fix += (f";{row['label']} 的建置環境在這裡跑不起來時({row['env_stuck']}):逐行放行標不適用,"
+-                        "或推送指令前面加 LUMOS_SKIP_CHOICE=1 只略過這一次(會留帳)")
++                        "或推送指令前面加 LUMOS_SKIP_CHOICE=1 只略過這一次(會留帳)") if site != "ci" else \
++                    f";{row['label']} 的建置環境在本機也跑不起來時({row['env_stuck']}):逐行放行標不適用"
+     if r in _CHOICE_PUSH_SURV and any(((((aux or {}).get((x["file"], x["fp"])) or {}).get("seg") or (None,))[0] or {}).get("pending") for x in xs):
+         fix += ";計劃改過,處置完這一批後重跑 choice-layer --template 複核"
+     return fix
+ 
+ 
+ def _choice_push_verdict(rr, at_sha, rng, how, res, guard, idx, waived, site="push", aux=None, box=None):
+     """判定與回報(〈範圍〉4 判定、〈用詞〉回報上限與排版)→ (擋下原因清單, [(原因, 行數)…]);記帳由呼叫端一次記;沒抽中的存活與 tests_sha 不同只提醒。box 記下真的逐行列出的不唯一。"""
+     box = box if box is not None else {}
+     P = "[spec-gate 推送前]"
+     n_files = _choice_push_files(rr, rng, langs=res.get("langs") or ())
+@@ -118908,21 +119108,21 @@ def _choice_push_verdict(rr, at_sha, rng, how, res, guard, idx, waived, site="pu
+             print(ln)
+     bad, reasons = [], []
+     okc = _choice_clause_ok_at(rr, at_sha, box["ctx"], site) if by["存活·第3層"] else None
+     box["shown"] = {(x["file"], x["line"]) for x in _choice_push_order(by["不唯一"])[:_CHOICE_PUSH_SHOW]}
+     for r in _CHOICE_PUSH_REASONS:
+         xs = by[r]
+         if not xs:
+             continue
+         reasons.append((r, len(xs)))
+         body = "\n".join([f"{r} {len(xs)} 行({how}):", *_choice_push_body(r, xs, aux, box.get("ctx"), okc),
+-                          f"        → {_choice_push_fix(r, xs, aux)}"])
++                          f"        → {_choice_push_fix(r, xs, aux, site)}"])
+         bad.append(_choice_bad(body, len(xs)))
+     if not bad:   # 都處置過原本不出聲(範圍 7)
+         # 回報上限沒抽中的存活行沒處置、只是這次不要求,上面另一句講過,不算進「都有處置」(代碼審 r1 正確性席 F1)
+         _n = sum(1 for x in res["lines"] if x["status"] in ("mutant", "not_unique")) - len(unpicked)
+         print(f"{P} 選擇點:要處置的 {_n} 行都有處置(測試殺掉、逐行放行或人裁寫回)")
+     return bad, reasons
+ 
+ 
+ def _choice_waive_info(rr, at_sha, x, diff):
+     """放行那一刻這一行的判讀狀態(_situation_rule_point_seg 的回傳;沒有壞法身分的那行沒有判讀)。讀不到時講原因:降級照做不講,設定檔或帳壞了沒人知道。"""
+@@ -121542,20 +121742,61 @@ def cmd_codeloop_choice_only(args):
+     for ln in _env_test_only_notice("[spec-gate 推送前]"):
+         print(ln)
+     bad = _choice_push_round(root, args.cl_diff, push, old=args.cl_push_old, broken=args.cl_choice_only)
+     if not bad:
+         return 0
+     print(f"[spec-gate 推送前] ✗ — {_spec_gate_push_bad_head(bad)}")
+     _spec_gate_push_bad_tail(bad)
+     return 1
+ 
+ 
++class _ChoiceCiOut:
++    """補查把同一支判定印的「[spec-gate 推送前]」換成自己的名字:在雲端看紅燈的人不會以為是本機掛鉤印的。"""
++
++    def __init__(self, to):
++        self.to = to
++
++    def write(self, text):
++        return self.to.write(text.replace("[spec-gate 推送前]", "[choice-ci]"))
++
++    def __getattr__(self, name):
++        return getattr(self.to, name)
++
++
++def cmd_choice_ci(args):
++    """lumos choice-ci:雲端補查「改到的判斷有沒有測試守」(Projects/選擇點雲端補查_計劃)。判定跟推送前同一支(_choice_push_round site="ci"),
++    不同的只有看哪一段、時限、不認單次略過也不寫帳、下一步的說法。0=過或不適用、1=擋、2=參數不對。"""
++    import contextlib
++    root = _anchor_repo_root(args.cci_repo)
++    if root is None or _lens_range_ok(args.cci_diff) is None:
++        print("擋下:choice-ci 要在 git 專案裡跑,--diff 要寫成 <A..B>", file=sys.stderr)
++        return 2
++    if os.environ.get("LUMOS_SKIP_CHOICE"):
++        print("[choice-ci] ✗ — 流程裡設了 LUMOS_SKIP_CHOICE:雲端不認單次略過,把流程檔裡的這個變數拿掉")
++        return 1
++    with contextlib.redirect_stdout(_ChoiceCiOut(sys.stdout)), contextlib.redirect_stderr(_ChoiceCiOut(sys.stderr)):
++        for ln in _env_test_only_notice("[choice-ci]"):
++            print(ln)
++        push = (args.cci_push_remote, args.cci_pushed_ref)
++        bad = _choice_push_round(root, args.cci_diff, push, site="ci")
++        if not bad:
++            print("[choice-ci] ✓ 沒有要擋的")
++            return 0
++        print(f"[choice-ci] ✗ — {_spec_gate_push_bad_head(bad)}")
++        for x in bad:
++            print(f"    • {x}")
++        rng = _choice_push_range(root, args.cci_diff, push, site="ci")[0] or args.cci_diff
++        print(f"    在本機看同一段:lumos choice-points --diff {rng}(處置:lumos choice-kill --diff {rng});帳與放行檔要提交再推。")
++        print("    本機的結果跟這裡不一樣時:本機的工具庫可能是別的版本,先 lumos update、提交,再重跑;分支落後主線、主線也改過同一支檔時,先把主線合進分支。")
++    return 1
++
++
+ def _codeloop_review_block(repo_root, marker_sha, raw_range, merge_cache, tier, reason):
+     """高風險、目標分支沒有有效留痕時的收尾(沒有紀錄與紀錄無效兩條路共用):合併提交認得到合進來那一側的留痕就放行;
+     否則把為什麼沒認接在原因後面,再看 env 跳過,最後擋下。"""
+     ok_v, why = _codeloop_merge_side_pass(repo_root, marker_sha, raw_range, merge_cache, tier)
+     if ok_v:
+         return ok_v
+     if why and why.startswith(_CODELOOP_TIER_REASON_HEAD) and reason == _CODELOOP_NO_RECORD_REASON:
+         reason = why      # 目標分支沒有紀錄、合進來那一側有紀錄但分級不算數:只講分級那一句(接在「無留痕」後面會前後矛盾)
+     else:
+         reason = f"{reason};{why}" if why else reason
+@@ -123156,20 +123397,21 @@ HELP_WHEN = {
+     "teardown": "連機器全域一起拆(CLI / skills / hooks),圖譜保留。",
+     "fold-check": "一份文件前後寫的數字 / 設定對不對得上(折入審查結果後用)。",
+     "report-normalize": "席報告收進來、記帳之前:看嚴重度寫法有沒有照規定(檔首檔級行、每條一行獨立 severity),--write 只搬格式不改內容。",
+     "prose-lint": "spec 動筆後的白話健檢:掃中文模糊措辭,只提醒不擋(設計審排乾步驟用)。",
+     "refcheck": "文件裡引的 檔案:行號 還存不存在。",
+     "impact": "動手前:改這個檔 / 這段 diff 會波及哪些筆記、驗證、決策。--sync-check 查波及的筆記有沒有同步。",
+     "pitfalls": "這份 spec 或這段改動有什麼實務隱患、風險分級多高(tier: high 要過代碼審);--stage <階段> 只列計劃那一階段的需求風險面(計劃提到前端字樣時多列前端面)。",
+     "ci-wait": "push 後等 CI 結論,綠 rc0 紅 rc1;結果進治理帳。別用 gh run list。",
+     "push-summary": "推送前掛鉤在全套測試之前叫(有擋下,或沒擋下而且有非刪除的推送行時):有擋下時印這次推送全部擋下原因的彙總(幾筆、幾道閘、逐筆一行、其他閘的結果)並記一筆治理帳;沒擋下時只印一行幾道閘沒有擋下、不記帳;擋下檔讀不到或沒有任何四欄行時印一句沒有閘留下結果;手動不用叫。",
+     "test-durations": "工具鏈本體專用。CI 各份測試又不平均時、或每月一次:拿主線線上檢查的秒數重做耗時表(refresh --ci;分片照耗時分的依據)。",
++    "choice-ci": "線上流程用:本機推送前那一道的補查,跳過掛鉤、單次略過推上去的行在這裡會再看一次;流程檔要接的那一步由 lumos doctor 印。",
+     "ci-range": "線上流程用:核對取出的提交,印後盾那幾道要查的起點、版本與主線名;核對不過就紅。",
+     "push-range": "推送前掛鉤在新分支首推時用:印跟主線的分岔點..頂端(頂端已在主線印頂端..頂端,判不了印空樹..頂端),會擋的閘照這個範圍查。",
+     "summary-add": "摘要加一行(要有 WHY:/RULE: 這類前綴;預設接在最後,--after 片段插在那一條之後);寫前跑提交時那套筆記形狀與格子檢查,過不了就不寫。",
+     "summary-line": "改摘要裡的一行:給舊片段與新片段,換掉唯一對上的那一處(對到好幾處會列出來,用 --nth 指定);新片段給空字串就是刪掉那段。",
+     "updated-sync": "doctor 說有筆記的 updated 落後 git 最後改動時:lumos updated-sync --stale 一次改成今天(或給節點名只改那幾篇);先看加 --dry-run。",
+     "ci-status": "只看上次 CI 結果,不打網路。",
+     "events": "這幾場 Claude 會談做了什麼(回合、工具呼叫、子代理),讀 lumos-ledger 外掛寫的事件帳;唯讀。",
+     "testmap": "檔案↔測試的依賴地圖:build 挖一次,affected 依 diff 推薦該跑哪些測試。",
+     "build": "挖掘檔案↔測試的關係,存成地圖。",
+     "affected": "改了這些檔,具體該跑哪幾個測試(建議,不擋)。",
+@@ -123338,21 +123580,21 @@ EVIDENCE_NEEDS = {
+     "loop status": {"loop": "loop_id"},
+     "quote-check": {},
+     "refcheck": {},
+     "report-normalize": {},
+     "seat-check": {"texts": ("sc_report", "sc_dispatch")},
+     "severity-check": {"loop": "sv_loop"},
+     "spec-freeze": {},
+ }
+ # 不讀也不寫證據內容的指令(只問「在不在」的也算,那靠 _evidence_absent)。一行一組,冒號前是父指令。
+ EVIDENCE_FREE = frozenset(f"{head.strip()} {name}".strip() for head, _, names in (ln.partition(":") for ln in """
+-: append arch-template archive backlinks bootstrap bound-tests choice-kill choice-layer choice-points ci-range ci-status ci-wait commit-checks compose-metrics context
++: append arch-template archive backlinks bootstrap bound-tests choice-ci choice-kill choice-layer choice-points ci-range ci-status ci-wait commit-checks compose-metrics context
+ : contract-diff contracts dart-sarif decision-add decision-amend decision-reindex decision-supersede decisions deinit delguard deploy-verify
+ : dotnet-sarif drift-history enforcement events export fold-check gov handoff hook-api impact init install link-candidates links lint lint-check
+ : lint-new lint-waive lint-watch macrobench map new note-shape pitfalls prose-lint push-range push-summary python-path query question-add question-set
+ : recent rejections rel-cascade remove room-guard rule-check rule-gap search secret-scan self-audit set show signoff situation-rule spec-gate
+ : spec-origin spec-trace sqlfluff-sarif stale stats stylelint-sarif summary-add summary-line sync-verified-by teardown test-guard test-layers
+ : test-tools uninstall update updated-sync xcodebuild-sarif xcodebuild-test
+ about-code: migrate-stamp restamp revert
+ anchor: approve verify
+ android-e2e: check coverage history judge select waive
+ canary: second
+@@ -124731,20 +124973,25 @@ def main():
+     tdusub = tdu.add_subparsers(dest="tducmd", required=True)
+     tdur = tdusub.add_parser("refresh", help="合併 .lumos/test-durations-run*.json 進耗時表,讀完刪掉;--ci 改拿主線線上檢查的秒數整份重做")
+     tdur.add_argument("--ci", dest="tdu_ci", nargs="?", const=5, default=None, type=_durations_ci_count, metavar="趟數",
+                       help="只在工具鏈本體用:改拿主線最近幾趟全綠線上檢查的秒數,每支取中位數、整份重做(不寫趟數是 5;剛大幅變快或變慢過就寫小一點,別混進舊的)")
+     tdur.add_argument("--repo", dest="tdu_repo", default=None)
+     prg = sub.add_parser("push-range", help="推送前掛鉤用:印這次推送真正的新改動範圍(跟主線的分岔點..頂端)")
+     prg.add_argument("--diff", dest="prg_diff", required=True, metavar="舊值..頂端")
+     prg.add_argument("--push-remote", dest="prg_remote", default=None, metavar="遠端名")
+     prg.add_argument("--pushed-ref", dest="prg_ref", default=None, metavar="遠端ref")
+     prg.add_argument("--repo", dest="prg_repo", default=None)
++    cci = sub.add_parser("choice-ci", help="線上流程用:再查一次改到的判斷有沒有測試守(看整條分支;不認單次略過)")
++    cci.add_argument("--diff", dest="cci_diff", required=True, metavar="A..B")
++    cci.add_argument("--push-remote", dest="cci_push_remote", required=True, metavar="遠端名")
++    cci.add_argument("--pushed-ref", dest="cci_pushed_ref", required=True, metavar="遠端ref")
++    cci.add_argument("--repo", dest="cci_repo", default=None)
+     cir = sub.add_parser("ci-range", help="線上流程用:核對取出的提交,印後盾要查的 before、sha、branch 三行")
+     for _f in ("event", "ref-type", "sha", "before", "branch", "pr-head", "base-ref", "mainline"):
+         cir.add_argument(f"--{_f}", dest=f"cir_{_f.replace('-', '_')}", default="", metavar="值")
+     cir.add_argument("--repo", dest="cir_repo", default=None)
+     cs = sub.add_parser("ci-status", help="[CI回流閉環] 唯讀查最後一次 CI 結果(不打網路)")
+     cs.add_argument("--repo-dir", dest="cs_repo", default=None)
+     cs.add_argument("--json", dest="cs_json", action="store_true")
+     tm = sub.add_parser("testmap", help="檔案↔測試依賴地圖(vault-free):build 三路訊號挖 file↔test 邊存 .lumos/testmap.json;affected 依 diff 推薦該跑測試(advisory 恆 rc0)")
+     tmsub = tm.add_subparsers(dest="tmcmd", required=True)
+     tmb = tmsub.add_parser("build", help="挖掘並寫 map")
+@@ -125587,20 +125834,22 @@ def main():
+         if args.nacmd == "reread-record":
+             return cmd_note_audit_reread_record(repo=args.na_repo, prepared=args.na_prepared, report=args.na_report)
+         if args.nacmd == "reread-check":
+             return cmd_note_audit_reread_check(repo=args.na_repo, diff_range=args.na_diff,
+                                                push_remote=args.na_push_remote, pushed_ref=args.na_pushed_ref, gate=args.na_gate)
+         return cmd_note_audit_skip(repo=args.na_repo, diff_range=args.na_diff, note=args.na_note)
+     if args.cmd == "push-summary":
+         return cmd_push_summary(repo=args.psm_repo, blocks_file=args.psm_file, count=args.psm_count, refs=args.psm_refs)
+     if args.cmd == "test-durations" and args.tducmd == "refresh":
+         return cmd_test_durations_refresh(repo=args.tdu_repo, ci_runs=args.tdu_ci)
++    if args.cmd == "choice-ci":
++        return cmd_choice_ci(args)
+     if args.cmd == "ci-range":
+         return cmd_ci_range(args.cir_repo, **{k: getattr(args, f"cir_{k}") for k in ("event", "ref_type", "sha", "before", "branch", "pr_head", "base_ref", "mainline")})
+     if args.cmd == "push-range":
+         return cmd_push_range(repo=args.prg_repo, diff_range=args.prg_diff, push_remote=args.prg_remote,
+                               pushed_ref=args.prg_ref)
+     if args.cmd == "drift" and args.drcmd in ("check", "exam"):
+         if args.drcmd == "check":
+             return cmd_drift_check(repo=args.dr_repo, diff_range=args.dr_diff, push_remote=args.dr_push_remote,
+                                    pushed_ref=args.dr_pushed_ref)
+         if not args.dr_history and not args.dr_exam:
+diff --git a/scripts/new_project.py b/scripts/new_project.py
+index 401248fb5..9f9bb6cac 100644
+--- a/scripts/new_project.py
++++ b/scripts/new_project.py
+@@ -498,20 +498,22 @@ _CI_STEPS = {"圖譜健檢": "scripts/lumos doctor", "秘密掃描": "scripts/lu
+              "存量漂移": "scripts/lumos drift check", "代碼審判定": "scripts/lumos code-loop check"}
+ 
+ 
+ def _ci_state(cx):
+     """雲端檢查:現在的檔裡有沒有那幾步(只看字面),加上本機帳上最近一次的雲端結果。兩件事各講各的,不合起來說檢查跑過。"""
+     files = cx.core.ci_texts(cx.root)      # [(相對路徑, 工作流名稱, 去掉註解的內容)]
+     if not files:
+         return "inactive", ""
+     names = "、".join(rel.rsplit("/", 1)[-1] for rel, _n, _t in files)
+     want = {**_CI_STEPS, **{f"{STACKS[st]} 建置與測試": _CI_BUILD[st] for st in cx.stacks}}
++    if cx.core.choice_declared(cx.root):      # 沒宣告 Kotlin、C#、Swift 平台的專案用不到這一步,不說它缺
++        want["選擇點補查"] = "scripts/lumos choice-ci"
+     miss = [k for k, mark in want.items() if not any(mark in t for _r, _n, t in files)]
+     if miss:
+         return "inactive", f"有 {names},但裡面沒有:{'、'.join(miss)}"
+     if not (cx.root / "scripts" / "lumos").is_file():
+         return "degraded", f"{names} 會叫專案裡的 scripts/lumos,但專案裡沒有這支,推上去那幾步都會失敗;跑 lumos init --force 裝進來"
+     more = ";更早的看 GitHub 的 Actions 頁"
+     runs = cx.core.ci_runs(cx.root)      # 每個提交一筆 (提交編號, 時間, 跑成功的工作流名稱, 沒有一筆不綠),最近的在前
+     if not runs:
+         return "never", f"有 {names};現有紀錄裡還沒有雲端結果,推上去後跑 lumos ci-wait"
+     last = runs[0]

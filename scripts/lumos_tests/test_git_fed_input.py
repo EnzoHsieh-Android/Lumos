@@ -142,7 +142,6 @@ def _gfi_bad_spots(src):
 
 
 _GFI_KNOWN = {      # 讀不到也不會因此放過東西的
-    ("lumos", "_choice_generated_known", "讀不到當成空的"): "讀不到就當一般檔照查,只會多查",
     ("lumos", "_anchor_restore_cmds", "讀不到當成空的"): "只影響提示:讀不到就不印還原指令,擋不擋不看它",
     ("lumos", "_test_tools_blobs", "讀不到當成空的"): "每一支先標成讀不到,讀到的才蓋掉",
     ("lumos", "_impact_wt_nofilter", "讀不到當成空的"): "只用來認刪掉的檔是不是沒副檔名的腳本;緊接著問大小讀不到就整支回沒查成",

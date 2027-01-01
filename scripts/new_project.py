@@ -608,17 +608,23 @@ _CI_STEPS = {"圖譜健檢": "scripts/lumos doctor", "秘密掃描": "scripts/lu
              "存量漂移": "scripts/lumos drift check", "代碼審判定": "scripts/lumos code-loop check"}
 
 
+_CI_CHOICE_GAP = "本機推送前可能讀到較舊的專案設定,要接雲端的選擇點補查才擋得完整"
+
+
 def _ci_state(cx):
     """雲端檢查:現在的檔裡有沒有那幾步(只看字面),加上本機帳上最近一次的雲端結果。兩件事各講各的,不合起來說檢查跑過。"""
     files = cx.core.ci_texts(cx.root)      # [(相對路徑, 工作流名稱, 去掉註解的內容)]
+    declared = cx.core.choice_declared(cx.root)      # 沒宣告 Kotlin、C#、Swift 平台的專案用不到選擇點補查,不說它缺
     if not files:
-        return "inactive", ""
+        return "inactive", _CI_CHOICE_GAP if declared else ""
     names = "、".join(rel.rsplit("/", 1)[-1] for rel, _n, _t in files)
     want = {**_CI_STEPS, **{f"{STACKS[st]} 建置與測試": _CI_BUILD[st] for st in cx.stacks},
             **{name: f"scripts/lumos {cmd}" for key, name, cmd in _DN_STEPS if cx.gate_mode(key) in ("block", "warn")}}
+    if declared:
+        want["選擇點補查"] = "scripts/lumos choice-ci"
     miss = [k for k, mark in want.items() if not any(mark in t for _r, _n, t in files)]
     if miss:
-        return "inactive", f"有 {names},但裡面沒有:{'、'.join(miss)}"
+        return "inactive", f"有 {names},但裡面沒有:{'、'.join(miss)}" + (f";{_CI_CHOICE_GAP}" if "選擇點補查" in miss else "")
     if not (cx.root / "scripts" / "lumos").is_file():
         return "degraded", f"{names} 會叫專案裡的 scripts/lumos,但專案裡沒有這支,推上去那幾步都會失敗;跑 lumos init --force 裝進來"
     more = ";更早的看 GitHub 的 Actions 頁"
