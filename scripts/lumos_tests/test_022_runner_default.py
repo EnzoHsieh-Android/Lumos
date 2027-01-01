@@ -1133,6 +1133,60 @@ def t_runner_now_file():
         _sh.rmtree(box, ignore_errors=True)
 
 
+def t_runner_settles_gc_before_each_test():
+    """每支測試開跑前,上一支留下的垃圾已經收掉、還活著的大量物件不會再被掃到;測試自己新建的垃圾照常收得到。
+    數物件,不看秒數。應抓到的錯:沒收就排除(垃圾留到結束)、只收不排除(每次清記憶體都要掃過前面累積的物件)、只在開頭做一次。"""
+    import shutil as _sh
+    fake = '''
+
+class _ZzNode:
+    pass
+
+
+def _zz_cycle():
+    import weakref
+    a = _ZzNode()
+    a.me = a
+    return weakref.ref(a)
+
+
+_ZZ_KEEP, _ZZ_GONE = [], []
+
+
+def _zz_look(n):
+    import gc
+    seen = len(gc.get_objects())
+    check(f"第 {n} 支:前面留著的 {len(_ZZ_KEEP) * 100000} 個物件不會被掃到", seen < 50000, seen)
+    check(f"第 {n} 支:上一支的垃圾收掉了", all(r() is None for r in _ZZ_GONE), [r() for r in _ZZ_GONE])
+    mine = _zz_cycle()
+    gc.collect()
+    check(f"第 {n} 支:自己新建的垃圾照常收得到", mine() is None, "")
+    _ZZ_KEEP.append([[i] for i in range(100000)])
+    gc.disable()      # 垃圾留給執行器收,不要剛好被自動的那次收走
+    _ZZ_GONE.append(_zz_cycle())
+
+
+def t_zzgc_1():
+    _zz_look(1)
+
+
+def t_zzgc_2():
+    _zz_look(2)
+
+
+def t_zzgc_3():
+    _zz_look(3)
+'''
+    box, runner, marks = _fan_box()
+    try:
+        tail = '\n\nif __name__ == "__main__":'
+        runner.write_text(runner.read_text(encoding="utf-8").replace(tail, fake + tail), encoding="utf-8")
+        r = _fan_run(runner, marks, "-k", "t_zzgc_")
+        check("三支都跑了、九條都過", r.returncode == 0 and "9 passed, 0 failed" in r.stdout, r.stdout[-900:] + r.stderr[-300:])
+    finally:
+        _sh.rmtree(box, ignore_errors=True)
+
+
 def t_runner_names_test_that_fetches_history():
     """雲端跑全套的機器只抓最新一版的檔,查舊版會臨時連網(每抓一次 git 留一個 .promisor):結尾與機讀摘要列出哪一支、幾次,講明只列不判紅、
     同時跑兩份會多列;單一份與預設切片都印得出來。一次都沒抓的不印。翻紅釘:不減前值 → ①紅;彙總不收或不印 → ②紅;沒抓也印 → ③紅;不接找不到 git → ④紅。"""
