@@ -903,6 +903,7 @@ NOT_LISTED = {
     "工具自己的內務或只提醒不擋": ("known:delguard", "known:ledger", "known:ledger-growth", "known:daily-wrapper", "known:prepush-summary"),
     "調整既有檢查的細項,關掉它不會少一道檢查": ("file:impact.json", "file:test-layers.json", "key:review_basis", "key:note_audit"),
     "推送時點名「哪個環境設定讓檢查變鬆、哪個沒有作用」的紀錄,本身不是一道檢查": ("known:env-setting",),
+    "只提示、從不擋推送,而且要計劃的條款綁了測試才會印;結果看推送前的「AI 想的換法」那一行": ("key:choice_ai",),
     "只管審查證據佔多少空間,跟程式對不對無關;預設不開": ("gate:evidence-size", "known:evidence-size", "key:review_evidence"),
 }
 

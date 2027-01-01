@@ -11660,9 +11660,10 @@ def _secev_tq():
     return None
 
 
-def _secev_junit_facts(raw, tq, ghost=None):
+def _secev_junit_facts(raw, tq, ghost=None, msgs=None):
     """JUnit 位元組 → ({身份: (狀態, 是否斷言失敗)}, None) 或 (None, 原因代碼)。讀法沿用 test_quality.junit()。
-    ghost 給了串列:zero_cases 而且是只裝背景輸出的空殼檔(test_quality 判,JUnitRejected.ghost)時放一個 True 進去(合併快篩用)。"""
+    ghost 給了串列:zero_cases 而且是只裝背景輸出的空殼檔(test_quality 判,JUnitRejected.ghost)時放一個 True 進去(合併快篩用)。
+    msgs 給了串列:每一筆另外放一個 (身份, 狀態, 失敗訊息)(AI 想的換法要看訊息認連不到服務;同一個身份有好幾筆時每筆都在)。"""
     import xml.etree.ElementTree as _ET
     try:
         cases = tq.junit(raw)
@@ -11678,6 +11679,8 @@ def _secev_junit_facts(raw, tq, ghost=None):
         return None, "report_malformed"
     if len(cases) > _SECEV_FACTS_MAX:
         return None, "evidence_too_large"
+    if msgs is not None:
+        msgs += [(c["id"], c["status"], c.get("reason") or "") for c in cases]
     return {c["id"]: (c["status"], bool(c["assertion_failure"])) for c in cases}, None
 
 
@@ -25622,6 +25625,19 @@ def _gov_situation_spec_counts(rows, warns):
     return len(cited), len(nospec), differ, rules
 
 
+def _gov_choice_mut_key(r):
+    """一筆選擇點統計列 → (檔, 行指紋, 壞法雜湊, 執行編號)。"""
+    ck = r.get("ck") or {}
+    return ck.get("file"), ck.get("fp"), ck.get("new_sha"), r.get("run_id")
+
+
+def _gov_choice_swapped(rows):
+    """同一次執行裡編不過、改試了下一種的壞法 → _gov_choice_mut_key 的集合。它們的「跑不出結果」不算數:同一行以最後一筆為準
+    (Projects/選擇點加AI想的換法_計劃 範圍 6)。Kotlin 的編不過在判定之前就換掉,本來就沒有那一筆。"""
+    return {_gov_choice_mut_key(r) for r in rows if r.get("gate") == _CHOICE_KILL_GATE and r.get("kind") == "invalid"
+            and (r.get("ck") or {}).get("cleared") is not True and r.get("run_id")}
+
+
 def _gov_choice_counts(rows):
     """gov --stats 選擇點段的數(Projects/改動選擇點都要有需求守住_計劃 範圍 5、RETIRE-IF;論文 2.3、3.1)→ dict。rows 是去重後的統計列。
     被回報的存活:帳上出現過 survived 的 (檔, 行指紋) 數(RETIRE-IF 的分母);run:改動行數、有壞法行數、耗時(秒)清單;第一次跑(attempt 1)的
@@ -25645,7 +25661,10 @@ def _gov_choice_counts(rows):
          # 之後又存活只清殺掉那格,放行照留——壞法最終狀態照最近一次結果(代碼審 r3 正確性 1、2;殺掉蓋掉放行會連放行一起丟,r4 正確性 1)
          "disp_waive": {}, "disp_kill": {}, "disp_seq": 0}
     rows = _gov_choice_merge_batches(rows)
+    swapped = _gov_choice_swapped(rows)
     for r in rows:
+        if r.get("kind") == _CHOICE_KILL_GATE and r.get("verdict") == "no_result" and _gov_choice_mut_key(r) in swapped:
+            continue
         c["disp_seq"] += 1
         if r.get("gate") == "lint-new" and r.get("ck_waive"):
             w = r["ck_waive"]
@@ -38708,12 +38727,12 @@ def _kill_nowatch_problem(run_cmd):
     return f"測試指令{what},工具關不掉 Gradle 檔案監看,壞法可能沿用舊編譯;拿掉它再跑"
 
 
-def _cs_trx_run(cmd, cwd, timeout, keep_re, row, prefix, parent=None, started=None, read=True, read_nonzero=True, skip_env=(), nowatch=True):
+def _cs_trx_run(cmd, cwd, timeout, keep_re, row, prefix, parent=None, started=None, read=True, read_nonzero=True, skip_env=(), nowatch=True, msgs=False):
     """C# 跑一次(選擇點那批的 _ChoiceCsRun.run 與合約測試閘的 _run_bound_tests 共用,兩邊的差異全部是參數)
     → (rc, 輸出, 耗時, 逾時, 結果或 None)。新建一個這一次專用的結果夾(前綴 prefix;parent 給了而且存在就建在它底下,否則系統暫存區),
     環境變數照語言表那一列(row)的 run_env:值是 None 的那個填成結果夾;_CHOICE_RUN_ENV_USER_FIRST 列的那幾個,使用者環境已經有設就不帶。
     skip_env 列的名字不帶(合約測試閘傳記憶體上限那一個:那個上限是替選擇點跑壞法設的,見 _BOUND_CS_SKIP_ENV)。
-    started(同時跑時登記子程序的 _BtProcs)是 None 時不傳給 _kill_run;nowatch 同理,只有為假(合約測試閘)時才轉傳,為真時讓 _kill_run 用預設。讀結果檔:read 為假不讀(讀取配套不在);逾時一律不讀;
+    started(同時跑時登記子程序的 _BtProcs)是 None 時不傳給 _kill_run;nowatch 同理,只有為假(合約測試閘)時才轉傳,為真時讓 _kill_run 用預設。讀結果檔:read 為假不讀(讀取配套不在);逾時一律不讀;msgs 為真時結果多帶每一筆的失敗訊息(見 _choice_trx_read);
     read_nonzero 為假時離開碼非 0 也不讀。結果夾在 finally 刪(刪不掉不丟例外、不蓋掉已算好的結果;留下的由呼叫端照前綴清)。"""
     import shutil
     import tempfile
@@ -38726,12 +38745,13 @@ def _cs_trx_run(cmd, cwd, timeout, keep_re, row, prefix, parent=None, started=No
         if not nowatch:
             kw["nowatch"] = False
         rc, tail, el, to = _kill_run(cmd, cwd, timeout, keep_re=keep_re, extra_env=env, **kw)
-        res = _choice_trx_read(d) if read and not to and (read_nonzero or rc == 0) else None
+        res = _choice_trx_read(d, **({"msgs": True} if msgs else {})) if read and not to and (read_nonzero or rc == 0) else None
         return rc, tail, el, to, res
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
 
+_TRX_MSG_MAX = 4000             # 一筆結果的失敗訊息最多留幾個字
 _TRX_LIMIT_DEPTH = "巢狀深度"   # _TrxStream 碰到巢狀上限時丟的訊息,也是 _choice_trx_read 記進 limits 的鍵;合約測試閘的判定表照它分「結構異常」與「太大」
 
 
@@ -38746,6 +38766,7 @@ class _TrxStream:
     def __init__(self, max_depth, max_results):
         self.max_depth, self.max_results = max_depth, max_results
         self.depth, self.results, self.defs, self.cur = 0, [], {}, None
+        self.msgs, self.in_msg = [], False      # 每筆結果的失敗訊息(ErrorInfo 底下的 Message),跟 results 一一對上
 
     def doctype(self, name, pubid, system):
         raise ValueError("DTD 宣告不收")
@@ -38759,6 +38780,9 @@ class _TrxStream:
             if len(self.results) >= self.max_results:
                 raise _TrxLimit("結果筆數")
             self.results.append((attrib.get("testId") or "", attrib.get("outcome") or ""))
+            self.msgs.append("")
+        elif t == "Message":
+            self.in_msg = bool(self.msgs)
         elif t == "UnitTest":
             self.cur = attrib.get("id") or ""
         elif t == "TestMethod" and self.cur is not None:
@@ -38766,11 +38790,13 @@ class _TrxStream:
 
     def end(self, tag):
         self.depth -= 1
+        self.in_msg = False
         if tag.rsplit("}", 1)[-1] == "UnitTest":
             self.cur = None
 
     def data(self, text):
-        pass
+        if self.in_msg and len(self.msgs[-1]) < _TRX_MSG_MAX:
+            self.msgs[-1] += text[:_TRX_MSG_MAX]
 
     def close(self):
         return None
@@ -38788,7 +38814,7 @@ def _trx_reader_ready():
     return _trx_reader_depth() is not None
 
 
-def _choice_trx_read(rdir):
+def _choice_trx_read(rdir, msgs=False):
     """一次跑專用的結果資料夾 → {"files": 解析得出來的份數, "rows": [(類別全名, 方法名, 結果)…], "ran": 真的執行過的筆數, "skipped": 被跳過的筆數,
     "limits": {碰到的上限種類: 份數}}(單檔大小、合計大小、巢狀深度、結果筆數;第二次找錯 m2:超過上限的檔當作沒有時,原因要講是上限,不然人會去查篩選)。
     讀資料夾底下所有 .trx(含子資料夾;每個測試組件一份),用標準函式庫的 XML 解析;不丟例外(檔頭宣告不認得的編碼丟的 LookupError 也接,代碼審 r2 c1)。
@@ -38796,9 +38822,10 @@ def _choice_trx_read(rdir):
     _CHOICE_MERGE_TOTAL_MAX(超過就全部當作沒有)、帶 DTD 宣告的拒收、巢狀深度照 test_quality 的 JUNIT_MAX_DEPTH、一份的結果筆數上限
     _SECEV_FACTS_MAX;解析失敗、超限的檔都當作沒有。另外 C# 這邊多一道、Kotlin 沒有的:符號連結不讀(代碼審 r1 s1);Kotlin 合併快篩讀結果檔
     照舊不排除符號連結(計劃:Kotlin 行為不變),兩邊在這一點不同(代碼審 r2 a1)。
+    msgs 為真時另給 "msgs":每筆結果的失敗訊息,跟 rows 一一對上(AI 想的換法拿它認「連不到資料庫」);不給時回傳跟原本一樣。
     被跳過的(結果是 NotExecuted)自己數 UnitTestResult,不讀 Counters(VSTest 會把 notExecuted 寫成 0;2026-12-05 實跑的語料)。"""
     import xml.etree.ElementTree as _ET
-    out = {"files": 0, "rows": [], "ran": 0, "skipped": 0, "limits": {}}
+    out = {"files": 0, "rows": [], "ran": 0, "skipped": 0, "limits": {}, **({"msgs": []} if msgs else {})}
     depth = _trx_reader_depth()
     if depth is None:   # 讀結果檔的配套模組不在:沒有可沿用的上限,一律當作沒有
         return out
@@ -38827,6 +38854,8 @@ def _choice_trx_read(rdir):
             continue
         out["files"] += 1
         out["rows"] += [(*st.defs.get(tid, ("", "")), oc) for tid, oc in st.results]
+        if msgs:
+            out["msgs"] += st.msgs
     out["skipped"] = sum(1 for _c, _n, oc in out["rows"] if oc == "NotExecuted")
     out["ran"] = len(out["rows"]) - out["skipped"]
     return out
@@ -39471,6 +39500,8 @@ def cmd_guard_kill(env, node, invariant_substr=None, platform_override=None,
                     hk.note(res, m_rc, m_to, m_tail)
                 elif cr_comp:
                     res["_compile_err"] = True
+                    # 結果檔裡一筆失敗都沒有才准改試下一種(Projects/選擇點加AI想的換法_計劃 範圍 6):有失敗代表測試真的跑過,那行錯誤可能是測試自己印的
+                    res["_compile_clean"] = not any(oc not in _CHOICE_TRX_NOT_FAILED for _c, _n, oc in (m_res or {}).get("rows") or ())
                 if not mt_ok:
                     # 修改時間沒能跟上一次錯開:可能吃到舊的編譯結果——弱證據(收尾重算 weak 時算進去,迴圈裡直接設會被蓋掉)
                     res["_mtime_unsure"] = True
@@ -39538,7 +39569,7 @@ def cmd_guard_kill(env, node, invariant_substr=None, platform_override=None,
             _kill_log_rows(fh, results, ts, rel, commit, src_tag)
     verdicts = [r["verdict"] for r in results if r["verdict"] != "skipped"]   # 略過的列不算進 rc(只有傳了 stop_group_on 才會有)
     if as_json:
-        print(json.dumps({"results": [{k: v for k, v in r.items() if k not in ("_logged", "_rid", "_mtime_unsure", "_weak_why", "_compile_err", "_ran_solo", "_cs_why")}
+        print(json.dumps({"results": [{k: v for k, v in r.items() if k not in ("_logged", "_rid", "_mtime_unsure", "_weak_why", "_compile_err", "_compile_clean", "_ran_solo", "_cs_why")}
                                       for r in results]}, ensure_ascii=False))
     else:
         # 七態(舊 timed_out 鍵已於 2026-07-29 移除:那是六態時代的殘留死鍵,
@@ -39643,6 +39674,7 @@ class _KillHooks:
                 self.on_row({"recipe_id": str(res.get("_rid", "")), "group": res.get("group"), "invariant": res.get("invariant"),
                              "test": res.get("test"), "platform": res.get("platform"), "verdict": res["verdict"], "weak": bool(why),
                              "weak_why": why, "detail": _kill_detail_str(res), "compile_error": comp,
+                             **({"compile_clean": True} if res.get("_compile_clean") else {}),
                              "fail_excerpt": str(res.get("fail_excerpt") or ""), "ran_solo": bool(res.get("_ran_solo")),
                              **_kill_timeout_field(res), **({"cs_why": res["_cs_why"]} if res.get("_cs_why") else {}),
                              # 交列當下結果列還沒有 module(走訪跑完才蓋):取當前那一組的標記(先交出上一組的列、再替下一組加標記,這個順序不能動)
@@ -39802,11 +39834,12 @@ def _choice_merge_screen_cap(m_el, floor, remaining):
 _CHOICE_MERGE_NO_FILES = object()   # _choice_merge_facts:結果資料夾裡沒有 TEST-*.xml(要再看是不是編不過)
 
 
-def _choice_merge_facts(rdir, tq):
+def _choice_merge_facts(rdir, tq, msgs=None):
     """合併呼叫的結果資料夾 → (facts, 原因)。原因 None 是讀到了;_CHOICE_MERGE_NO_FILES 是沒有結果檔;其餘是沒跑乾淨的原因字串
     (讀不出來、超過大小上限,都計斷路器)。先看大小再逐檔交 _secev_junit_facts(拒收、剖析錯誤、過深、超過案例數上限都算讀不出來)。
     讀不出來的原因帶拒收代碼:「結果檔讀不出來(<代碼>)」,讀檔錯誤是 OSError(Projects/選擇點變異加速第三段_計劃 做法 3)。
-    沒有案例的空殼檔(test_quality.junit 判的 JUnitRejected.ghost)略過;全部都是空殼才算 zero_cases(每支目標測試照樣由 _choice_merge_classify 要求恰好對到一筆)。"""
+    沒有案例的空殼檔(test_quality.junit 判的 JUnitRejected.ghost)略過;全部都是空殼才算 zero_cases(每支目標測試照樣由 _choice_merge_classify 要求恰好對到一筆)。
+    msgs 同 _secev_junit_facts;中途有一份讀不出來時,前面讀到的還在裡面。"""
     try:
         files = sorted(p for p in Path(rdir).glob("TEST-*.xml") if p.is_file())
         sizes = [p.stat().st_size for p in files]
@@ -39820,7 +39853,7 @@ def _choice_merge_facts(rdir, tq):
     for p in files:
         ghost = []
         try:
-            got, why = _secev_junit_facts(p.read_bytes(), tq, ghost=ghost)
+            got, why = _secev_junit_facts(p.read_bytes(), tq, ghost=ghost, msgs=msgs)
         except OSError:
             got, why = None, "OSError"
         if ghost:   # 背景輸出歸到的空殼結果檔:先不算,最後看別的檔有沒有讀到案例
@@ -40196,6 +40229,7 @@ class _KillPrepAbort(Exception):
 
 
 _CHOICE_COMPILE_BATCHES = 3        # 合批編譯最多幾批(第 1 批全部壞法、之後只有換了候選的行;〈用詞〉合批編譯檢查)
+_CHOICE_CS_NEXT_K = 0.25           # C# 編不過改試下一種:補跑合計最多用總時限的這個比例(Projects/選擇點加AI想的換法_計劃 範圍 6;跟下一行同一個四分之一)
 _CHOICE_COMPILE_BUDGET_K = 0.25    # 編譯預算:合批編譯檢查(含對照組、確認、換候選、探針)用掉的時間不超過 --max-seconds 的這個比例(〈用詞〉編譯預算)
 _CHOICE_COMPILE_UNVERIFIED = object()   # apply_compile 這次沒驗(寫入後修改時間沒錯開或有還原沒錯開的檔):不記無效、不記補償
 _CHOICE_COMPILE_MIN_CAP = 1.0      # 一次編譯呼叫至少要有幾秒的預算才開跑(不夠就停在批與批之間,記 budget)
@@ -47958,6 +47992,7 @@ _VENDORED_TOOLKIT = ("scripts/lumos", "scripts/test_lumos.py",
                      "scripts/review_cover.py",         # 凍代碼審材料、記通過時算哪些檔沒人看過
                      "scripts/ef_guard.py",             # 資料庫升級守衛的判定,專案開了才載入
                      "scripts/undecided.py",            # 預期值表每一列決定了沒、主人確認過沒
+                     "scripts/choice_ai.py",            # AI 想的換法的判定,choice-ai 與推送前那一行會載入
                      "scripts/merge-claude-settings.py", "scripts/graph-rename.sh",
                      "scripts/fetch-notesmd.sh")
 _VENDORED_TREE_DIRS = ("scripts/hooks", "scripts/templates")   # 安裝時整個目錄照來源複製過去的那兩個
@@ -50958,6 +50993,8 @@ ANCHOR_FILES = [
     "scripts/templates/ef-guard-reader.cs.txt",
     # 2026-12-31 沒決定的事(Projects/待問沒回答不能簽核_計劃):簽核靠它判能不能簽,它判錯就是安靜變鬆(要 anchor approve 把基準補上)
     "scripts/undecided.py",
+    # 2026-12-31 AI 想的換法的判定(Projects/選擇點加AI想的換法_計劃):推送前那一行靠它算,判錯會把沒查到說成查過(要 anchor approve 把基準補上)
+    "scripts/choice_ai.py",
     # 2026-12-26 秘密掃描的把關(Projects/Lumos自己打開秘密掃描_計劃):放寬它就是把掃描調鬆(要 anchor approve 把基準補上)
     "scripts/leak_scan_guard.py",
     # 2026-12-27 審過的內容(Projects/記通過認看過的內容_計劃):記通過靠它判有沒有沒人看過的改動,它判錯就是安靜變鬆
@@ -56049,6 +56086,8 @@ _BOOKKEEPING_DIRS = ("docs/.ledger/", _ANCHOR_DIR_REL + "/", "governance/code-lo
                      "governance/reread-verdicts/",
                      # 2026-11-27 選擇點存活判讀檔:判讀代理的結論與依據,是紀錄不是碼(Projects/選擇點存活回指條款_計劃 範圍 9;回退時同一個提交 git rm 這個資料夾)
                      "governance/choice-layers/",
+                     # AI 想的換法的狀態檔:材料、答案、跑的結果與處置,是紀錄不是碼(Projects/選擇點加AI想的換法_計劃;回退時同一個提交 git rm 這個資料夾)
+                     "governance/choice-ai/",
                      # 2026-11-03 規格閘紅燈版:規格閘判紅那一刻存下的測試內容,是紀錄不是碼(Projects/規格閘紅燈測試快照_計劃)
                      "governance/redbase/",
                      # Android 端到端驗收的查證紀錄:推送檢查的輸入,不是碼;提交它不該讓代碼審留痕失效(Projects/Android端到端驗收_計劃 第 3 步)
@@ -78971,6 +79010,13 @@ _EFG_LIST_MAX = 100                        # 擋下訊息最多列幾件(每一�
 _EFG_CODE_MAX = 20 * 1024 * 1024           # 單支原始檔超過就不讀、判不出
 _EF_GUARD_DIGEST = "0c5ef987b3cbcb5fde54516d46fa5a3f7bc8d7c1e6a1cff6024379d80b676a7e"      # ef_guard.py 的內容指紋(_vendored_digest);改那支就要改這行
 _EF_READER_DIGEST = "ba684e3847ba3c9c4aef20e9aff4827d9b1ff42d461fe35026e6339a5560a86b"      # templates/ef-guard-reader.cs.txt 的內容指紋;改那支就要改這行
+
+
+_CHOICE_AI_DIGEST = "ba7bc594304b486d4726a828600597e4546e7f11631a426014e8073668c782a4"      # choice_ai.py 的內容指紋(_vendored_digest);改那支就要改這行
+
+
+def _choice_ai_module():
+    return _sibling_module("choice_ai", _CHOICE_AI_DIGEST)
 
 
 def _ef_guard_module():
@@ -118183,7 +118229,7 @@ def _choice_kill_pick(res, idx, waived, bound, tests_sha, only, cov_sha_of=None,
     return first + again, carried, done, nu
 
 
-def _choice_kill_base(env, diff, branch, only, max_mutants, max_seconds):
+def _choice_kill_base(env, diff, branch, only, max_mutants, max_seconds, who="choice-kill"):
     """choice-kill 跑之前的前半檢查 → (repo 根, 範圍, HEAD, --only 的 {(檔, 行)…} 或 None) 或 rc(已印原因):參數、範圍(右端要是 HEAD)、
     工作目錄除簿記檔外乾淨(〈範圍〉2 跑之前)。only 是 --only 收到的清單(可給多次,同 choice-layer --redo);沒給是 None,給了收成非空集合
     (重複的去掉);寫壞的全部列出再 rc 2(Projects/選擇點存活處置提速_計劃〈做法〉2)。"""
@@ -118201,7 +118247,7 @@ def _choice_kill_base(env, diff, branch, only, max_mutants, max_seconds):
     rr = Path(_vault_repo_root(env))
     rng, at_sha, why = _choice_range(rr, diff, branch)
     if why:
-        return say(f"choice-kill:{why}")
+        return say(f"{who}:{why}")
     if at_sha != _lens_full_sha(rr, "HEAD"):
         return say("範圍的右端要是 HEAD(殺傷力在 HEAD 建隔離工作樹,兩邊要同一版)")
     dirty = _dirty_non_bookkeeping(rr)
@@ -118998,9 +119044,9 @@ class _ChoiceKillRun:
             self.prep.req[loc] = _choice_cov_req(self.rr, nx, self.prep.req[loc]["i"])
         return [r for r in new if self._gk((r["platform"], r["test"])) == gkey]
 
-    def on_invalid(self, loc, ident, cleared):
+    def on_invalid(self, loc, ident, cleared, say=True):
         """準備物件的回呼:記一筆 invalid(〈用詞〉無效壞法;ident 是 None 時取那一行現在的壞法)或補償(cleared:探針重驗能編了)。
-        帶這次 run 的 at_sha 與那支檔的 blob(跳過集合只認 blob 等於那支檔現在 blob 的)。"""
+        帶這次 run 的 at_sha 與那支檔的 blob(跳過集合只認 blob 等於那支檔現在 blob 的)。say=False 只記不印(C# 改試下一種自己印過了)。"""
         p = self.plan_of.get(loc)
         if p is None:
             return
@@ -119021,6 +119067,8 @@ class _ChoiceKillRun:
             print(f"  {_kill_esc(loc)}  {_kill_esc(ex['row'])}  先前編不過的候選這次能編了(別支檔改過),下一次挑回它", file=self.out)
         else:
             self.invalid_n += 1
+            if not say:
+                return
             print(f"  {_kill_esc(loc)}  {_kill_esc(ex['row'])}  壞法編不過(合批編譯檢查確認),換同一行下一個候選", file=self.out)
         self.out.flush()
 
@@ -119053,12 +119101,14 @@ class _ChoiceKillRun:
         p["done"] = True
         x = p["x"]
         verdict, kt, why, excerpt, aborted, trow = _choice_kill_judge(p["order"], p["rows"])
+        p["why"] = why           # C# 編不過改試下一種只看原因是編不過的(_cs_next_todo)
         p["verdict"] = verdict   # 感染觀測只收判成存活的行(Projects/選擇點存活分得開的輸入_計劃〈用詞〉觀測時點)
         self.stats[verdict] += 1
         # 判法(〈用詞〉):每個有配方的平台組都由合併快篩判全部存活 → merged,其他 single
         plats = p.get("plats") or ()
         judged = "merged" if self.merge is not None and plats and all(loc in self.merge.survived.get(q, ()) for q in plats) else "single"
         self.judged[judged] += 1
+        p["judged"] = judged
         # 每個有配方的平台組這個壞法的快篩結果(沒跑快篩記 none;Projects/選擇點變異加速第二段_計劃 做法 1)
         kinds = self.merge.kinds if self.merge is not None else {}
         # 既有的 merge_kind、merge_why 只放無模組組(鍵寫組鍵的第一格);模組組放 module_merge_kind(清單,依組鍵排)
@@ -119335,9 +119385,84 @@ class _ChoiceKillRun:
                     cmd_guard_kill(self.env, self.node[:-3], recipes_override=self.recipes, source=_CHOICE_KILL_GATE,
                                    stop_group_on=_CHOICE_STOP_ON, on_row=self.on_row, should_stop=lambda: self.stop(st), merge=self.merge,
                                    prep=self.prep, prep_only=self.reach_only, choice_run=True, deadline=self.t0 + self.max_seconds)
+            if not self.reach_only:
+                self._cs_next(st)
             self.interrupted = bool(st.got) or self.stop_seen()
         for loc in [q for q, p in self.plan_of.items() if not self.halted and not self.reach_only and not p["done"] and p["rows"]]:
             self.finish(loc)
+
+    def _cs_next_todo(self, locs, bad):
+        """這幾行裡「C# 編不過而且還有下一種」的 → {定位: 下一種壞法}(Projects/選擇點加AI想的換法_計劃 範圍 6)。只收輸出有編譯錯誤、不是逾時、結果檔裡沒有
+        任何失敗的;沒有下一種(或下一種帶不出唯一的一段)的不收:留著跑不出結果、推送照擋,也不記成編不過(記了會變成沒有可用壞法而不擋)。
+        bad:{定位: 這次已經編不過的 new_sha 集合},順手把現在這一種加進去。"""
+        out = {}
+        for loc in locs:
+            p = self.plan_of[loc]
+            x = p["x"]
+            comp = [w for w in p["rows"].values() if w.get("compile_error")]
+            if (not p["done"] or p.get("why") != _CHOICE_COMPILE_BAD or _choice_lang_of(x["file"]) != "csharp"
+                    or not all(w.get("compile_clean") for w in comp) or x.get("more") is None):
+                continue
+            gone = bad.setdefault(loc, set())
+            gone.add(x["mutant"]["identity"]["new_sha"])
+            mut = x["more"](skip=gone | set(self.skip.get((x["file"], x["fp"])) or ()))
+            if mut is not None and mut.get("identity") is not None:
+                out[loc] = mut
+        return out
+
+    def _cs_next(self, st):
+        """C# 換上去編不過 → 改試同一行下一種(Projects/選擇點加AI想的換法_計劃 範圍 6)。整批跑完才補:每一輪所有的行一起跑、共用一次隔離工作樹與暖身,
+        還有編不過的就再一輪。合計最多總時限的 _CHOICE_CS_NEXT_K、也不超過剩下的時限;到了就停,沒跑到的行留著原本的跑不出結果。
+        換成的那一種判完才把前一種記成編不過,計數扣掉前一筆(同一次執行裡同一行以最後一筆為準)。"""
+        import contextlib
+        import io
+        import time as _t
+        t0, bad, tried = _t.monotonic(), {}, 0
+        todo = self._cs_next_todo(list(self.plan_of), bad)
+        if not todo:
+            return
+        dl = min(t0 + self.max_seconds * _CHOICE_CS_NEXT_K, self.t0 + self.max_seconds)
+
+        def halt():
+            return bool(st.got) or self.stop_seen() or _t.monotonic() >= dl
+        left = 0
+        while todo and not halt():
+            old, recipes = {loc: self.plan_of[loc] for loc in todo}, []
+            for loc, mut in todo.items():
+                p = old[loc]
+                nx = dict(p["x"], mutant=mut, status="mutant")
+                np_ = self.plan_of[loc] = {"x": nx, "order": list(p["tests"]), "full_n": p["full_n"], "cov": {}, "tests": p["tests"], "rows": {},
+                                           "done": False, "plats": set()}
+                print(f"  {_kill_esc(loc)}  {_kill_esc(p['x']['mutant']['row'])}  編不過,改試同一行下一種({_kill_esc(mut['row'])})", file=self.out)
+                for rcp in self._recipes(loc, nx, np_, tag="#" + mut["identity"]["new_sha"][:8]):
+                    rcp["_rid"] = _kill_recipe_id(str(self.rel), rcp)
+                    self.rid_map[(rcp["_rid"], rcp["platform"])] = (loc, (rcp["platform"], rcp["test"]))
+                    recipes.append(rcp)
+                key = (nx["file"], nx["fp"])
+                self.attempts[key] = self.attempts.get(key, 1) - 1   # 同一次執行裡換一種,仍算同一次
+            self.out.flush()
+            with contextlib.redirect_stdout(io.StringIO()):
+                cmd_guard_kill(self.env, self.node[:-3], recipes_override=recipes, source=_CHOICE_KILL_GATE, stop_group_on=_CHOICE_STOP_ON,
+                               on_row=self.on_row, should_stop=halt, choice_run=True, deadline=dl)
+            ran = []
+            for loc, p in old.items():
+                x = p["x"]
+                if not self.plan_of[loc]["done"]:   # 沒跑到或沒有判完:整筆還原,照擋
+                    self.plan_of[loc] = p
+                    key = (x["file"], x["fp"])
+                    self.attempts[key] = self.attempts.get(key, 0) + 1
+                    left += 1
+                    continue
+                ran.append(loc)
+                self.stats["no_result"] -= 1
+                self.judged[p["judged"]] -= 1
+                self.on_invalid(loc, x["mutant"]["identity"], False, say=False)
+            tried += len(ran)
+            todo = self._cs_next_todo(ran, bad)
+        left += len(todo) if halt() else 0
+        print(f"C# 編不過改試下一種 {tried} 次、多花 {int(_t.monotonic() - t0)} 秒"
+              + (f";{'收到中斷' if st.got or self.stop_seen() else '補跑的時間用完'},還有 {left} 行沒換到下一種,照跑不出結果擋" if left else ""), file=self.out)
+        self.out.flush()
 
     def infect(self):
         """感染觀測(Projects/選擇點存活分得開的輸入_計劃 範圍 2):收 p["done"] 為真、p["verdict"] 是 survived 的行;HEAD 變了全記 HEAD 已變;
@@ -119861,13 +119986,13 @@ def _choice_layer_work(rr, sub=_CHOICE_LAYER_WORK):
 
 def _choice_layer_prune(rr, sub=_CHOICE_LAYER_WORK):
     """清判讀工作目錄(〈範圍〉2 工作目錄:choice-layer/ 留 14 天;每次 choice-kill 與 choice-layer 開頭做):choice-layer/ 不在、或它或上層是符號連結就不動;
-    符號連結本身不跟、不刪,只刪一般檔。"""
+    符號連結本身不跟、不刪,只刪一般檔。鎖檔也不刪:刪掉之後,正在跑的那一個就鎖不住第二個。"""
     rel = f"{_NOTE_AUDIT_WORK_DIR}/{sub}"
     top = Path(rr) / rel
     try:
         if not top.is_dir() or _repo_path_unsafe(rr, rel, dirs=True):
             return
-        olds = [f for f in top.iterdir() if not f.is_symlink() and f.is_file() and time.time() - f.stat().st_mtime > _CHOICE_LAYER_KEEP_DAYS * 86400]
+        olds = [f for f in top.iterdir() if f.name != _CAI_LOCK and not f.is_symlink() and f.is_file() and time.time() - f.stat().st_mtime > _CHOICE_LAYER_KEEP_DAYS * 86400]
     except OSError:
         return
     for f in olds:
@@ -123352,6 +123477,7 @@ def _choice_push_round(rr, git_range, push=None, site="push", old=None, broken="
     run = _ChoicePushRun(rr, git_range, push, site, old, broken)
     bad = run.run()
     _choice_push_watch(run.rr, run.box, run.P)
+    _cai_push(run)
     return bad
 
 
@@ -124760,8 +124886,1270 @@ def _situation_rule_point(env, point, plan, clause, test, consent, branch, diff,
     return 0
 
 
+# ── AI 想的換法(Projects/選擇點加AI想的換法_計劃;家 Systems/AI想的換法)──────────────────────────────
+# 出材料給沒參與的 AI、收它想的換法、換上去跑這份計劃綁的測試,存活的只提示。判定在 choice_ai.py;這裡只有 git、寫檔、跑測試與印字。
+_CAI_DIR = "governance/choice-ai"            # 狀態檔 <計劃名>.json;進版控、跟功能一起提交
+_CAI_LOCK = "run.lock"                       # 那個資料夾裡的鎖檔(同時只跑一個)
+_CAI_WORK = "choice-ai"                      # 材料放 <工作目錄>/choice-ai/:不進版控、留 14 天
+_CAI_LANGS = ("kotlin", "csharp")
+_CAI_DOC_MAX = 8 * 1024 * 1024               # 狀態檔的大小上限(寫與讀同一個)
+_CAI_FULL_LINES = 2000                       # 一支檔超過這麼多行,材料只附改到的地方前後各 _CAI_AROUND 行
+_CAI_AROUND = 60
+_CAI_OFF = "AI 想的換法:專案設定關掉了"
+# C# 的換法要不要換上去跑測試,設定沒寫或看不懂時照這個(預設值只寫在這裡)。量到一個專案、一支測試、每次約 6.1 秒,不含存檔與還原,
+# 沒達到事先訂的 6 秒;使用者看過數字後裁定預設打開、在背景跑。關掉時照樣請 AI 想,主人那張清單要用
+_CAI_CS_RUN = "on"
+_CAI_CS_HOW = '要跑:.lumos/config.json 的 choice_ai 底下寫 "csharp": "on"'
+_CAI_ASK = """下面是負責人的需求和一份照它寫出來的程式。機器在程式裡標了一些「換一種寫法就會有不同結果」的地方,編號 P 開頭。
+你的工作:逐個回答三件事——①這裡替負責人決定了什麼 ②合理的另一種是什麼 ③需求哪一句有講。然後把「另一種」寫成真的能編譯的程式,機器會換上去跑現有的測試。
+
+規則:
+- 每個 P 都要回,不能漏。一個地方有兩個以上的決定,decisions 就分開列,一個決定一筆;同一個決定不要在別的 P 重複列。
+- 另一種要是「一個認真的工程師真的可能這樣寫、而且使用的人看得出差別」的做法,不是亂改讓它壞掉。
+- 這個地方附近如果**少了一個該有的處理**(整段沒寫),也算一個決定:「另一種」就是把它補上。
+- need 只有在那一句**真的選了現在這一種、排除了另一種**的時候才抄;只是提到同一件事、沒說要哪一種的,填空字串。需求有講的也要列、也要給另一種(這是在試測試有沒有守住)。
+- 編號 P0 代表整份程式:想想有沒有**整段沒寫**、負責人可能在意的規則,每件一筆,「另一種」就是把它補上;放在哪一行最合理就寫哪一行。
+- 只有「換了以後從外面完全看不出差別」才可以不給:decisions 留空,skip 寫出理由。不確定就給。
+- code 只換必要的行,換完整份程式要編得過;不准改公開的方法簽名,不准加註解,需要新的 using/import 就寫完整名稱。
+- situation、now、alt 三格寫給不懂程式的人看,不准有程式用語。
+- visible 寫使用的人看得出什麼差別;看不出就空著,不要硬湊。
+- 跟〈問過的題〉是同一件事,same_as 填那一題的編號。
+
+只輸出一個 JSON 物件:{"points":[{"id":"P1","decisions":[{"situation":"","now":"","alt":"","need":"","visible":"","same_as":"","file":"","start":10,"end":10,"code":""}],"skip":""}]}"""
+
+
+def _cai_config(rr):
+    """專案設定的 choice_ai 那一段 → (dict, "") 或 (None, 哪裡看不懂)。沒有設定檔、沒寫這一段回空的 dict。結構照 _note_lint_config。"""
+    p = Path(rr) / ".lumos" / "config.json"
+    try:
+        via_link = p.is_symlink() or (p.exists() and p.resolve() != Path(rr).resolve() / ".lumos" / "config.json")
+    except OSError:
+        via_link = True
+    if via_link:
+        return None, ".lumos/config.json(或 .lumos 資料夾)是捷徑檔,不跟過去讀"
+    if not p.is_file():
+        return {}, ""
+    try:
+        data = _json_shallow(json.loads(p.read_text(encoding="utf-8-sig")))
+    except (OSError, ValueError, RecursionError) as e:
+        return None, f"設定檔讀不懂({e.__class__.__name__})"
+    if not isinstance(data, dict):
+        return None, ".lumos/config.json 整份不是物件"
+    sec = data.get("choice_ai")
+    if sec is None:
+        return {}, ""
+    return (sec, "") if isinstance(sec, dict) else (None, "設定檔的 choice_ai 不是物件(要關的話,在 choice_ai 底下把 gate 寫成 off)")
+
+
+def _cai_bad_value(key, v):
+    return f"choice_ai.{key} 寫的是 {_kill_esc(json.dumps(v, ensure_ascii=False))[:80]},只認 on 或 off"
+
+
+def _cai_switch(rr):
+    """專案開關 choice_ai.gate → (開著嗎, 提醒或 "")。沒寫當開;設定看不懂也當開並提醒(寫錯字不會變成靜靜關掉)。"""
+    sec, bad = _cai_config(rr)
+    if bad:
+        return True, f"{bad},AI 想的換法照開著算"
+    v = sec.get("gate", "on")
+    return (v == "on", "") if v in ("on", "off") else (True, f"{_cai_bad_value('gate', v)},照 on 算")
+
+
+def _cai_cs(rr):
+    """C# 的換法這次要不要換上去跑 → (為什麼不跑,要跑是空的; 設定看不懂時要講的那一句,看得懂是空的)。看不懂就照預設,並講明。"""
+    sec, bad = _cai_config(rr)
+    mine = {} if bad else sec
+    v = mine.get("csharp", _CAI_CS_RUN)
+    if v not in ("on", "off"):
+        bad, mine, v = _cai_bad_value("csharp", v), {}, _CAI_CS_RUN
+    off = "" if v == "on" else ("C# 設定成不跑" if "csharp" in mine else "C# 預設不跑") + f"({_CAI_CS_HOW})"
+    return off, f"設定看不懂({bad}),C# 照預設{'不跑' if off else '跑'}" if bad else ""
+
+
+def _cai_is_cs(rel):
+    return _choice_lang_of(rel) == "csharp"
+
+
+def _cai_name(rel):
+    return f"{Path(rel).stem}.json"
+
+
+def _cai_doc_ok(d):
+    """狀態檔的形狀(手改過、合併衝突、別的版本都不算)。"""
+    m = _choice_ai_module()
+
+    def strs(x, *ks):
+        return isinstance(x, dict) and all(isinstance(x.get(k), str) for k in ks)
+
+    def words(x):
+        return isinstance(x, list) and all(isinstance(y, str) for y in x)
+
+    def spot(x):         # 一支檔裡的一個位置;整份程式那一處沒有位置
+        a = x.get("anchor")
+        return "\n" not in x["file"] and (a is None or (isinstance(a, dict) and all(words(a.get(k)) for k in ("before", "old", "after")) and bool(a["old"])))
+
+    def ask(a):
+        pts = a.get("points")
+        return (strs(a, "list", "base", "head", "code") and all(_LENS_SHA_RE.fullmatch(a[k]) for k in ("base", "head")) and isinstance(a.get("explicit"), bool) and isinstance(a.get("redo"), bool) and words(a.get("known"))
+                and isinstance(pts, dict) and all(strs(p, "id", "file") and spot(p) for p in pts.values())
+                and isinstance(a.get("parts"), list) and all(words(ids) and all(k in pts or k == m.WHOLE for k in ids) for ids in a["parts"])
+                and isinstance(a.get("got"), list) and all(type(n) is int for n in a["got"]))
+
+    def place(p):
+        return strs(p, "id", "file", "state", "skip") and type(p.get("asked")) is int and spot(p) and words(p.get("shared", []))
+
+    def variant(v):
+        shown, done, last = v.get("shown"), v.get("done"), v.get("last")
+        return (strs(v, "id", "place", "file", "code", "visible", "situation", "alt", "stamp") and v.get("anchor") is not None and spot(v) and isinstance(v.get("said"), bool)
+                and isinstance(v.get("dup", ""), str) and v.get("result") in (None, *m.RESULTS) and (shown is None or (isinstance(shown, dict) and type(shown.get("cap")) is int))
+                and (done is None or (isinstance(done, dict) and done.get("as") in m.DONE_AS)) and (last is None or strs(last, "result", "stamp")))
+    return (strs(d, "plan") and d.get("v") == 1 and all(isinstance(d.get(k), list) for k in ("asks", "places", "variants", "runs"))
+            and all(map(ask, d["asks"])) and all(map(place, d["places"])) and all(isinstance(v, dict) and variant(v) for v in d["variants"])
+            and all(isinstance(r, dict) and words(r.get("why")) for r in d["runs"]))
+
+
+def _cai_load(rr, rel):
+    """這份計劃的狀態 → (dict, "")、(None, "")(沒有)或 (None, 原因)(檔在但讀不懂;不准覆蓋)。"""
+    p = Path(rr) / _CAI_DIR / _cai_name(rel)
+    if not os.path.lexists(p):
+        return None, ""
+    bad = f"{_CAI_DIR}/{_cai_name(rel)} 讀不懂(合併衝突、手改過或太大);先修好或刪掉它,工具不會蓋掉"
+    raw, err = _retro_read_bytes(p, _CAI_DOC_MAX)
+    if err or _repo_path_unsafe(rr, _CAI_DIR, dirs=True):
+        return None, bad
+    try:
+        d = _json_shallow(json.loads(raw.decode("utf-8")))
+    except (ValueError, RecursionError):
+        return None, bad
+    if not _cai_doc_ok(d):
+        return None, bad
+    ids = {v["id"] for v in d["variants"]} | {"mechanical"}
+    for v in d["variants"]:
+        if v.get("dup") and v["dup"] not in ids:          # 代它跑的那個已經清掉了:它自己還沒跑過,不能再算重複
+            v["dup"] = ""
+    return d, ""
+
+
+def _cai_update(env, rr, rel, edit):
+    """拿寫入鎖、重讀、讓 edit(doc) 改自己那幾筆、整檔換掉 → (改完的 doc, "") 或 (None, 原因)。edit 回 False 表示沒有要寫。"""
+    with _vault_write_lock(env.vault):
+        doc, why = _cai_load(rr, rel)
+        if why:
+            return None, why
+        doc = doc or {"v": 1, "plan": rel, "asks": [], "places": [], "variants": [], "runs": []}
+        if edit(doc) is not False:
+            _n, why = _note_audit_write_verdict(rr, doc, dirname=_CAI_DIR, max_bytes=_CAI_DOC_MAX, name=_cai_name(rel))
+        return (None, f"寫不進去:{why}") if why else (doc, "")
+
+
+def _cai_scope(env, rr, ask=None, diff=None, branch=None):
+    """這次的範圍 → (起點, HEAD, 起點是不是指定的) 或 rc。ask:接著哪一次出的材料做(補問、收答案、跑);那次指定過起點就用記下的,
+    它不在歷史裡就用預設的並講明。重新出材料不接(None):指定過一次的小範圍不會一直沿用下去。"""
+    if diff is None and branch is None and ask and ask["explicit"]:
+        r = _lens_git(rr, "merge-base", "--is-ancestor", ask["base"], "HEAD")
+        if r is not None and r.returncode == 0:
+            diff = f"{ask['base']}..HEAD"
+        else:
+            print(f"⚠ 出材料時指定的起點 {_kill_esc(ask['base'])[:12]} 已經不在歷史裡(壓過提交或換過基底),改用預設範圍", file=sys.stderr)
+    got = _choice_kill_base(env, diff, branch, None, 1, 1, who="choice-ai")
+    if isinstance(got, int):
+        return got
+    return got[1].split("..")[0], got[2], diff is not None
+
+
+def _cai_near(rr, rng):
+    """{檔: 這次改到的行號}(新版的行號;只刪行的算刪除處的前一行與後一行)。"""
+    raw = _ns_diff(rr, "--ignore-submodules=all", "--text", rng, "--", *(f"*{e}" for e in _choice_langs_exts(_CAI_LANGS)))
+    if raw is None:
+        raise _KtSitUnverifiable(f"git diff {rng} 跑不起來")
+    out = {}
+    for f in _notelines_parse_hunks(raw):
+        if f["b"] is not None:
+            out.setdefault(f["b"], set()).update(k for _o, _d, n, adds in f["segs"] for k in (range(n, n + len(adds)) if adds else (max(n, 1), n + 1)))
+    return out
+
+
+def _cai_text(rel, raw):
+    """一支檔的位元組 → (行, 讀不了的原因或 None)。檔頭記號拿掉(寫回去時照原檔補),換行統一。"""
+    text = _choice_decode(_choice_lang_of(rel), raw)
+    why = _choice_text_problem(raw, text) or (_choice_why(_CHOICE_BAD_ENC) if "\x00" in (text or "") else None)
+    return ([], why) if why else (text.removeprefix("\ufeff").split("\n"), None)
+
+
+def _cai_code(rr, base, head):
+    """這次改到的 Kotlin、C# 正式碼 → ({檔: [行…]}, {檔: 改到的行號}, {讀不了的檔: 原因})。只刪了行的檔也算;測試、產生出來的、設定排除的不算。"""
+    rng, info = f"{base}..{head}", {}
+    changed = _choice_changed_cached(rr, rng, head, langs=_CAI_LANGS, info=info, bad_names_ok=True)[0]
+    near, bad = _cai_near(rr, rng), {f: str(w) for f, w in (info.get("bad") or {}).items()}
+    lines = {f: v["text"].removeprefix("\ufeff").split("\n") for f, v in changed.items()}
+    cut = [f for f, why in (info.get("why") or {}).items() if why == "沒有增行" and f in near]
+    if cut:
+        vend, lst = _vendored_skip(rr, rng), _drift_list(rr, head)
+        decl = _srcset_decl_at(rr, rng)[0]
+        layout = _nodehome_layout(lst[1], decl) if lst else ({}, {}, {}, decl)
+        dirs = _choice_skip_dirs_at(rr, rng)[0]
+        cut = [f for f in cut if not _choice_path_skip(f, [([(1, "x")], [])], vend, decl, layout) and not _choice_skip_hit(f, dirs)]
+        bad.update({f: _CHOICE_WHY_NAME for f in cut if _choice_name_unwritable(f)})
+        cut = [f for f in cut if f not in bad]
+        sizes = _nodehome_cat_sizes(rr, [f"{head}:{f}" for f in cut], timeout=_disp_git_timeout()) if cut else []
+        if sizes is None:
+            raise _KtSitUnverifiable(f"git cat-file 讀不到 {head[:12]} 的檔大小")
+        bad.update({f: _CHOICE_WHY_BIG for f, n in zip(cut, sizes) if n is not None and n > _KT_SIT_READ_MAX})
+        for f, raw in _kt_sit_read_many(rr, head, [f for f in cut if f not in bad], raw_bytes=True).items():
+            got, why = _cai_text(f, raw)
+            if why:
+                bad[f] = str(why)
+            else:
+                lines[f] = got
+    return lines, {f: near.get(f, set()) for f in lines}, bad
+
+
+def _cai_bad(bad):
+    """讀不了的檔講成一句(最多點名三支)。"""
+    names = "、".join(f"{_kill_esc(f)}({_kill_esc(w)})" for f, w in sorted(bad.items())[:3])
+    return f"{len(bad)} 支檔讀不了,沒查:{names}{' 等' if len(bad) > 3 else ''}"
+
+
+def _cai_points(rr, m, base, head, lines):
+    """標到的地方(choice-points 那次掃描)→ [{id, file, line, anchor}…] 或 rc。"""
+    res = _choice_kill_scan(rr, f"{base}..{head}", head, None)
+    return res if isinstance(res, int) else _cai_mark(m, res["lines"], lines)
+
+
+def _cai_mark(m, marked, lines):
+    """掃描標的行 → 地方。前後都一樣的兩處,編號後面加第幾個。"""
+    out, seen = [], {}
+    for x in marked:
+        if x["status"] not in ("mutant", "not_unique", "exhausted") or x["file"] not in lines:
+            continue
+        anc = m.anchor(lines[x["file"]], x["line"], x["line"])
+        sid = m.place_id(x["file"], anc)
+        seen[sid] = seen.get(sid, 0) + 1
+        out.append({"id": sid + (f"-{seen[sid]}" if seen[sid] > 1 else ""), "file": x["file"], "line": x["line"], "anchor": anc})
+    return out
+
+
+def _cai_said(text):
+    """〈需求原話〉裡算數的話(選代號的,只算選中的那個選項)與回答過的題。"""
+    quotes = _so_quotes(text)[1]
+    said = [q["text"] for q in quotes if not _sa_is_code(q)] + [q["pick"]["options"][q["pick"]["key"]] for q in quotes if q.get("pick")]
+    return quotes, said
+
+
+def _cai_others(rr, rel, rng, head):
+    """這次範圍裡別的進行中計劃問過的題 {題號: 那一行}(算不出來就不附)。"""
+    plans, why, meta = _choice_spec_calc(rr, rng, head)
+    out = {}
+    for p in [] if why else sorted(plans):
+        if p + ".md" != rel:
+            out.update({i: f"{ln}(計劃 {Path(p).name})" for i, ln in _sd_asked(_so_quotes(env_text(meta["env"], p + ".md") or "")[1]).items()})
+    return out
+
+
+def _cai_show(lines, marks):
+    """一支檔的行(附行號,改到的行標 +);太長的只附改到的地方前後。"""
+    keep = range(1, len(lines) + 1)
+    if len(lines) > _CAI_FULL_LINES:
+        keep = sorted({k for n in marks for k in range(max(1, n - _CAI_AROUND), min(len(lines), n + _CAI_AROUND) + 1)})
+    out, prev = [], 0
+    for n in keep:
+        if n != prev + 1:
+            out.append(f"      …(第 {prev + 1} 到 {n - 1} 行沒附,太長)")
+        out.append(f"{'+' if n in marks else ' '}{n:5d}| {lines[n - 1]}")
+        prev = n
+    return "\n".join(out)
+
+
+def _cai_body(quotes, asked, lines, near, bad, pts):
+    """一份材料的文字。pts:[(這一份裡的編號, 地方或 None)…];bad:讀不了、沒附的檔。"""
+    whole = any(p is None for _k, p in pts)
+    files = sorted(lines) if whole else sorted({p["file"] for _k, p in pts})
+    where = [f"- {k} " + ("整份程式:有沒有整段沒寫的規則" if p is None else f"{p['file']}:{p['line']} `{p['anchor']['old'][0].strip()}`") for k, p in pts]
+    return "\n".join([_CAI_ASK, "", "# 材料", "", "## 需求原話", "", "\n\n".join(_sd_said_block(q) for q in quotes) or "(這份計劃沒有記下需求原話)", "",
+                      "## 問過的題", "", *(asked.values() or ["(沒有)"]), "", "## 程式(前面有 + 的是這次改到的行)", "",
+                      *(f"### {f}\n\n{_cai_show(lines[f], near[f])}\n" for f in files), *([f"另外{_cai_bad(bad)}\n"] if bad else []), "## 要回答的地方", "", *where, ""])
+
+
+def _cai_here(m, x, lines):
+    """這個地方或換法還在這次改到的程式裡(整份程式那一處一定在)。"""
+    return x["anchor"] is None or bool(m.locate(lines.get(x["file"]) or [], x["anchor"]))
+
+
+def _cai_gaps(m, doc, lines):
+    """沒查到的地方 → [(地方, 原因)…]。只看這次改到的程式裡還在的;別處交過同一個換法的(shared)也算答過。"""
+    by = {v["id"]: v for v in doc["variants"]}
+    good = [{**v, "result": by.get(v.get("dup"), v)["result"]} for v in doc["variants"] if v.get("shown") or _cai_here(m, v, lines)]      # 重複不跑的看跑過的那個
+    return [(p, w) for p in doc["places"] if _cai_here(m, p, lines)
+            for w in [m.place_gap(p, [v for v in good if v["place"] == p["id"] or v["id"] in p.get("shared", ())])] if w]
+
+
+def _cai_where(p):
+    return "整份程式(P0)" if p["anchor"] is None else f"{_kill_esc(p['file'])} 的 `{_kill_esc(p['anchor']['old'][0].strip())[:80]}`"
+
+
+def _cai_say_gaps(m, gaps, cmd):
+    """點名沒查到的;還能補問的講怎麼補問。"""
+    if not gaps:
+        return
+    print(f"沒查到 {len(gaps)} 處:")
+    for p, why in gaps:
+        print(f"  {_cai_where(p)}:{why}" + ("(補問兩次還是沒有,請人看一眼)" if p["asked"] >= m.ASK_MAX else ""))
+    if any(p["asked"] < m.ASK_MAX for p, _w in gaps):
+        print(f"  補問:{cmd} --template --redo")
+
+
+def _cai_clean(rr, m, doc, lines, head):
+    """清掉已經不在程式裡的地方,與沒提示過、原文找不到的換法。lines:現在改到的檔;不在這次範圍的檔讀 HEAD 那一版來判,
+    檔不在了才清,讀不到、讀不了的留著(指定小範圍重出材料時,別的檔跑過的結果不能跟著不見)。"""
+    out = sorted({x["file"] for x in (*doc["places"], *doc["variants"]) if x["anchor"] is not None and x["file"] not in lines})
+    specs, keep, seen = [f"{head}:{f}" for f in out], set(), dict(lines)
+    sizes = _nodehome_cat_sizes(rr, specs, timeout=_disp_git_timeout()) if out else []
+    raws = _nodehome_cat_blobs_capped(rr, specs, _KT_SIT_READ_MAX, timeout=_disp_git_timeout(), sizes=sizes) if sizes else None
+    for i, f in enumerate(out):
+        if sizes and sizes[i] is None:
+            continue
+        got, why = _cai_text(f, raws[i]) if raws and raws[i] is not None and _choice_lang_of(f) else ([], "讀不到")
+        if why:
+            keep.add(f)
+        else:
+            seen[f] = got
+    doc["places"] = [p for p in doc["places"] if p["file"] in keep or _cai_here(m, p, seen)]
+    doc["variants"] = [v for v in doc["variants"] if v.get("shown") or v["file"] in keep or _cai_here(m, v, seen)]
+
+
+def _cai_pending(m, doc, lines):
+    """出過、還沒收到的份 → [(清單編號, 第幾份, 那一份的地方)…],新的在前。後來又問過的、已經有答案的、不在現在程式裡的不算;
+    補問的只看最後一次(更早的補問沒收到,那幾處本來就列在沒查到)。"""
+    have, out, seen = {p["id"]: p for p in doc["places"]}, [], set()
+    for i, ask in enumerate(reversed(doc["asks"])):
+        mine = set()
+        for n, ids in enumerate(ask["parts"], 1):
+            pts = {(ask["points"].get(k) or {"id": m.WHOLE})["id"]: ask["points"].get(k) for k in ids}
+            mine |= set(pts)
+            if n in ask["got"] or (ask["redo"] and i):
+                continue
+            if any(sid not in seen and (ask["redo"] or sid not in have or (p is None and have[sid].get("code") != ask["code"])) and (p is None or _cai_here(m, p, lines))
+                   for sid, p in pts.items()):
+                out.append((ask["list"], n, set(pts)))
+        seen |= mine
+    return out
+
+
+def _cai_say_pending(left):
+    """還沒收到的份,照清單分開講。"""
+    by = {}
+    for lid, n, _pts in left:
+        by.setdefault(lid, []).append(str(n))
+    if by:
+        print("還沒收到的:" + ";".join(f"第 {'、'.join(ns)} 份(清單 {_kill_esc(lid)})" for lid, ns in by.items()))
+
+
+def _cai_template(env, rel, m, diff, branch, redo):
+    """lumos choice-ai <計劃> --template:出材料、記一筆、印第一份 → 回傳碼。"""
+    import uuid as _uuid
+    say, rr = _situation_rule_say, Path(_vault_repo_root(env))
+    doc, why = _cai_load(rr, rel)
+    if why:
+        return say(why)
+    sc = _cai_scope(env, rr, doc["asks"][-1] if redo and doc and doc["asks"] else None, diff, branch)
+    if isinstance(sc, int):
+        return sc
+    base, head, explicit = sc
+    text = env_text(env, rel) or ""
+    try:
+        lines, near, bad = _cai_code(rr, base, head)
+        if bad and not lines:
+            print(f"沒查成({_cai_bad(bad)})")
+            return 1
+        if not lines:
+            print("這次沒有改到 Kotlin 或 C# 正式碼,不用出材料")
+            return 0
+        pts = _cai_points(rr, m, base, head, lines)
+        if isinstance(pts, int):
+            return pts
+        quotes = _cai_said(text)[0]
+        asked = {**_cai_others(rr, rel, f"{base}..{head}", head), **_sd_asked(quotes)}
+    except (_KtSitUnverifiable, _ChoiceUnverifiable, OSError, subprocess.TimeoutExpired) as e:
+        return say(f"材料算不出來({_kill_esc(str(e))[:200] or e.__class__.__name__})")
+    wd, why = _choice_layer_work(rr, _CAI_WORK)
+    if wd is None:
+        return say(f"工作目錄拿不到({_kill_esc(str(why))[:160]})")
+    _choice_layer_prune(rr, _CAI_WORK)
+    code, lid, box = m.digest(*(x for f in sorted(lines) for x in (f, "\n".join(lines[f])))), _uuid.uuid4().hex[:12], {}
+    cmd = f"lumos choice-ai {_sh_quote(Path(rel).stem)}"
+
+    def edit(d):
+        was = json.dumps(d, ensure_ascii=False)
+        _cai_clean(rr, m, d, lines, head)
+        have = {p["id"]: p for p in d["places"]}
+        gaps = {p["id"]: p for p, _w in _cai_gaps(m, d, lines)}
+        if redo:
+            want = [p for p in pts if p["id"] in gaps and gaps[p["id"]]["asked"] < m.ASK_MAX]
+            whole = m.WHOLE in gaps and gaps[m.WHOLE]["asked"] < m.ASK_MAX
+        else:
+            want = [p for p in pts if p["id"] not in have]
+            whole = m.WHOLE not in have or have[m.WHOLE].get("code") != code
+        box.update(gaps=_cai_gaps(m, d, lines), named={}, left=_cai_pending(m, d, lines))
+        if want or whole:
+            box["named"] = {f"P{i}": p for i, p in enumerate(want, 1)}
+            box["parts"] = [q for q in ([k for k in ids if whole or k != m.WHOLE] for ids in m.parts(list(box["named"]))) if q]
+            d["asks"].append({"list": lid, "base": base, "head": head, "explicit": explicit, "redo": bool(redo), "code": code, "known": sorted(asked),
+                              "parts": box["parts"], "got": [], "points": {k: {"id": p["id"], "file": p["file"], "anchor": p["anchor"]} for k, p in box["named"].items()}})
+        return json.dumps(d, ensure_ascii=False) != was
+    doc, why = _cai_update(env, rr, rel, edit)
+    if why:
+        return say(why)
+    if bad:
+        print(f"⚠ {_cai_bad(bad)}", file=sys.stderr)
+    if "parts" not in box:
+        print("沒有要補問的" if redo else "都問過了,沒有新的地方要問")
+        _cai_say_gaps(m, box["gaps"], cmd)
+        _cai_say_pending(box["left"])
+        return 0
+    rows = []
+    for n, ids in enumerate(box["parts"], 1):
+        t = _cai_body(quotes, asked, lines, near, bad, [(k, box["named"].get(k)) for k in ids])
+        _write_lf(wd / f"{lid}-{n}.md", t)
+        rows.append({"n": n, "sha": _choice_sha(t, 32)})
+    _write_lf(wd / f"{lid}.json", json.dumps({"v": 1, "id": lid, "plan": rel, "parts": rows}, ensure_ascii=False) + "\n")
+    rc = _cai_part(rr, lid, 1)
+    print(f"choice-ai:清單 {lid},材料 {len(rows)} 份,標了 {len(box['named'])} 處;這是第 1 份。" + (f"其他份:{cmd} --part <n> --list {lid}。" if len(rows) > 1 else "")
+          + f"每份派一個全新、沒參與的代理,只給它材料;答案存成 JSON(放 repo 外面)後 {cmd} <結果.json> --list {lid} --part <n>", file=sys.stderr)
+    return rc
+
+
+def _cai_part(rr, lid, n):
+    """印第 n 份材料(從清單取,不重算)。"""
+    lst, wd = _choice_layer_json(rr, lid, _CAI_WORK)
+    ok = isinstance(lst, dict) and isinstance(lst.get("parts"), list)
+    return _choice_layer_print_part(lst if ok else None, wd, lid, n, "清單不在了(編號打錯、或超過 14 天清掉了);重出一次材料:lumos choice-ai <計劃> --template")
+
+
+def _cai_take(m, doc, ask, ids, data, old, now, said):
+    """一份答案收進 doc → (收下幾筆, [不收的原因…]) 或 (None, [整份讀不懂的原因])。
+    old:出材料那一版 ({檔: 行}, {檔: 改到的行號});now:現在那一版 {檔: 行}。"""
+    why, got, bad = m.check_answer(data, ids)
+    if why:
+        return None, [why]
+    lines, near = old[:2]
+    if m.WHOLE not in ids:       # 沒有 P0 的那幾份,材料裡只附標到的檔
+        lines = {f: lines[f] for f in {ask["points"][k]["file"] for k in ids} if f in lines}
+    have, places, n_ok = {v["id"]: v for v in doc["variants"]}, {p["id"]: p for p in doc["places"]}, 0
+    for k in ids:
+        ans, pt = got.get(k), ask["points"].get(k) or {"id": m.WHOLE, "file": "", "anchor": None}
+        fresh, rejected, shared = [], 0, set()
+        for i, it in enumerate(ans["decisions"] if ans else [], 1):
+            why, v = m.check_variant(it, k, lines, near)
+            if not why and len(m.locate(now.get(v["file"]) or [], v["anchor"])) != 1:
+                why = "出材料之後程式又改過,那幾行對不上了"
+            if why:
+                rejected += 1
+                bad.append(f"{k} 的第 {i} 筆:{why}")
+                continue
+            w = v["words"]
+            fresh.append({"id": v["id"], "place": pt["id"], "file": v["file"], "anchor": v["anchor"], "code": v["code"], **w, "said": m.need_said(w["need"], said),
+                          "same_as": w["same_as"] if w["same_as"] in ask["known"] else "", "result": None, "stamp": "", "shown": None, "done": None})
+        skip = "" if fresh or not ans else ans["skip"]
+        state = "answered" if fresh or skip else "" if ans is None else "rejected" if rejected else "blank"
+        p = places.get(pt["id"])
+        if p is None:
+            p = places[pt["id"]] = {"id": pt["id"], "file": pt["file"], "anchor": pt["anchor"], "state": state, "skip": skip, "asked": 0}
+            doc["places"].append(p)
+        elif state == "answered" or p["state"] != "answered" or (ask["redo"] and p["anchor"] is None):
+            p.update(state=state, skip=skip)
+        if p["anchor"] is None:
+            p["code"] = ask["code"]
+        if ask["redo"] and ask["parts"].index(ids) + 1 not in ask["got"]:
+            p["asked"] += 1
+        if ask["redo"] and state == "answered":       # 補問的答案收下了,原本編不過的那幾個就不要了
+            doc["variants"] = [v for v in doc["variants"] if v["place"] != pt["id"] or v["result"] != m.COMPILE]
+            have = {v["id"]: v for v in doc["variants"]}
+        for v in fresh:
+            if v["id"] in have:                      # 同一個換法再交一次:只換說明,跑過的結果與處置留著;別處先交過的,記下這一處也答了
+                shared |= {v["id"]} if have[v["id"]]["place"] != pt["id"] else set()
+                have[v["id"]].update({q: v[q] for q in ("situation", "now", "alt", "need", "visible", "said", "same_as")})
+            else:
+                have[v["id"]] = v
+                doc["variants"].append(v)
+        if shared:
+            p["shared"] = sorted({*p.get("shared", ()), *shared})
+        n_ok += len(fresh) + bool(skip)
+    return n_ok, bad
+
+
+def _cai_record(env, rel, m, path, lid, n):
+    """lumos choice-ai <計劃> <結果.json> --list <編號> --part <n>:逐筆收 → 0 全收、1 退了幾筆、2 一筆都沒收。"""
+    say, rr = _situation_rule_say, Path(_vault_repo_root(env))
+    doc, why = _cai_load(rr, rel)
+    ask = next((a for a in (doc or {"asks": []})["asks"] if a["list"] == lid), None)
+    if why or ask is None:
+        return say(why or f"這份計劃沒有清單 {_kill_esc(str(lid))[:40]};先 --template 出材料")
+    if n is None and len(ask["parts"]) == 1:
+        n = 1
+    if n is None or not 1 <= n <= len(ask["parts"]):
+        return say(f"--part 要是 1 到 {len(ask['parts'])}(這是第幾份的答案)")
+    data = _choice_layer_load_result(path, obj_ok=True)
+    if data is None:
+        return say(f"{_kill_esc(str(path))[:200]} 讀不到,或不是 JSON;整份沒收,原本收下的沒有動")
+    sc = _cai_scope(env, rr, ask)
+    if isinstance(sc, int):
+        return sc
+    try:
+        old, now = _cai_code(rr, ask["base"], ask["head"]), _cai_code(rr, sc[0], sc[1])[0]
+    except (_KtSitUnverifiable, _ChoiceUnverifiable, OSError, subprocess.TimeoutExpired) as e:
+        return say(f"出材料時的那一版讀不到了({_kill_esc(str(e))[:160]});重出一次材料")
+    said, box, ids = _cai_said(env_text(env, rel) or "")[1], {}, ask["parts"][n - 1]
+
+    def edit(d):
+        a = next(x for x in d["asks"] if x["list"] == lid)
+        box["n"], box["bad"] = _cai_take(m, d, a, ids, data, old, now, said)
+        if box["n"] is None:
+            return False
+        a["got"] = sorted({*a["got"], n})
+    doc, why = _cai_update(env, rr, rel, edit)
+    if why or box["n"] is None:
+        return say(why or f"整份沒收:{box['bad'][0]};原本收下的沒有動")
+    print(f"收下 {box['n']} 筆" + (f",退回 {len(box['bad'])} 筆:" if box["bad"] else ""))
+    for x in box["bad"]:
+        print(f"  {_kill_esc(x)}")
+    here = {(ask["points"].get(k) or {"id": m.WHOLE})["id"] for k in ids}
+    cmd = f"lumos choice-ai {_sh_quote(Path(rel).stem)}"
+    _cai_say_gaps(m, [(p, w) for p, w in _cai_gaps(m, doc, now) if p["id"] in here], cmd)
+    _cai_say_pending(_cai_pending(m, doc, now))
+    off, odd = _cai_cs(rr) if any(_cai_is_cs(f) for f in now) else ("", "")
+    if not off or not all(_cai_is_cs(f) for f in now):
+        print(f"跑測試:{cmd} --run(放背景)")
+    for x in filter(None, (off, odd)):
+        print(x)
+    return 2 if not box["n"] else 1 if box["bad"] else 0
+
+
+def _cai_done(env, rel, m, vid, how, note):
+    """lumos choice-ai <計劃> --done <編號> --as test|code|skip --note "<理由>"。可以重記,最後一次為準。"""
+    say, rr = _situation_rule_say, Path(_vault_repo_root(env))
+    if how not in m.DONE_AS or not (note or "").strip():
+        return say('要寫 --as test|code|skip(補了測試、改了程式、不用管)與 --note "<理由>"')
+    if m.hidden(note):
+        return say("--note 裡有看不見的控制字元,拿掉再記一次")
+    box = {"why": f"沒有 {_kill_esc(vid)[:40]} 這個換法"}
+
+    def edit(d):
+        v = next((x for x in d["variants"] if x["id"] == vid), None)
+        if v is not None:
+            box["why"] = "" if v.get("shown") else f"{vid} 還沒提示過,不用處置"
+        if box["why"]:
+            return False
+        v["done"] = {"as": how, "note": note.strip()[:600], "day": time.strftime("%Y-%m-%d")}
+    _doc, why = _cai_update(env, rr, rel, edit)
+    if why or box["why"]:
+        return say(why or box["why"])
+    print(f"記下 {vid}:{ {'test': '補了測試', 'code': '改了程式', 'skip': '不用管'}[how] }")
+    return 0
+
+
+def _cai_stats(rr, m):
+    """lumos choice-ai --stats:每份計劃加起來,依當時的提示上限分開印。"""
+    docs, bad = [], []
+    for p in sorted((Path(rr) / _CAI_DIR).glob("*.json")):
+        d, why = _cai_load(rr, p.name[:-5] + ".md")
+        docs += [d] if d else []
+        bad += [why] if why else []
+    got = m.stats(docs)
+    for cap, r in sorted(got.items(), reverse=True):
+        print(f"提示上限 {cap} 個時:提示 {r['shown']} 個、處置 {r['done']} 個(補測試 {r['test']}、改程式 {r['code']}、不用管 {r['skip']});真漏洞 {r['test'] + r['code']} 個")
+    if not got:
+        print("還沒有提示過任何 AI 想的換法")
+    cs_off = _cai_cs(rr)[0]
+    held = len({v["id"] for d in docs for v in d["variants"] if _cai_is_cs(v["file"]) and v["result"] in (None, m.UNRUN)}) if cs_off else 0
+    if held:
+        print(f"{cs_off},想好的 {held} 個沒跑測試,不在上面的數字裡")
+    for why in bad:
+        print(f"⚠ {_kill_esc(why)},沒算進去", file=sys.stderr)
+    return 0
+
+
+_CAI_OPTS = {"result": "結果檔", "template": "--template", "part": "--part", "lid": "--list", "run": "--run", "done": "--done", "stats": "--stats", "diff": "--diff",
+             "branch": "--branch", "redo": "--redo", "how": "--as", "note": "--note", "max_seconds": "--max-seconds", "show_all": "--all"}
+_CAI_MODES = {"stats": "", "template": "diff branch redo", "run": "max_seconds show_all", "done": "how note", "result": "lid part", "part": "lid"}      # 每件事能帶的選項
+
+
+def cmd_choice_ai(env, node, **kw):
+    """lumos choice-ai:AI 想的換法。一次只做一件事(出材料、收答案、跑、處置、統計);選項不屬於那件事就擋下講明。"""
+    say, rr = _situation_rule_say, Path(_vault_repo_root(env))
+    given = [k for k in _CAI_OPTS if kw.get(k) not in (None, False)]
+    mode = next((k for k in _CAI_MODES if k in given), None)
+    if mode is None:
+        return say("要做哪一件:--template 出材料、<結果.json> --list <編號> --part <n> 收答案、--run 跑、--done <編號> 處置、--stats 統計")
+    extra = [_CAI_OPTS[k] for k in given if k != mode and k not in _CAI_MODES[mode].split()]
+    if extra:
+        return say(f"{_CAI_OPTS[mode]} 不跟 {'、'.join(extra)} 一起用")
+    if mode in ("result", "part") and kw.get("lid") is None:
+        return say("要帶 --list <清單編號>(出材料時印的那個)")
+    try:
+        m = _choice_ai_module()
+    except (ImportError, OSError, ValueError) as e:
+        return say(f"choice_ai.py 載入不了({_kill_esc(str(e))[:200]});重裝或更新 lumos")
+    if mode == "stats":
+        return _cai_stats(rr, m)
+    rel = env.find(node) if node else None
+    if rel is None:
+        return say(f"圖譜裡找不到計劃 {_kill_esc(str(node))[:80]}")
+    on, warn = _cai_switch(rr)
+    if warn:
+        print(f"⚠ {warn}", file=sys.stderr)
+    if not on and mode != "done":
+        print(_CAI_OFF)
+        return 0
+    if mode == "template":
+        return _cai_template(env, rel, m, kw["diff"], kw["branch"], kw["redo"])
+    if mode == "result":
+        return _cai_record(env, rel, m, kw["result"], kw["lid"], kw["part"])
+    if mode == "part":
+        return _cai_part(rr, kw["lid"], kw["part"])
+    if mode == "done":
+        return _cai_done(env, rel, m, kw["done"], kw["how"], kw["note"])
+    return _cai_run(env, rel, m, 1800.0 if kw["max_seconds"] is None else kw["max_seconds"], bool(kw["show_all"]))
+
+
+_CAI_WHY_NONE = "這份計劃的條款沒有綁到找得到的測試"
+_CAI_SIGNAL_HINT = "收到停止:收掉測試程序與暫存工作樹,跑完的結果都已經存好;再按一次強制結束"
+_CAI_SIGNAL_FORCE = "強制結束;暫存工作樹沒收,一天後會自動清"
+# 一次跑好幾支只認這一種指令(允許名單,不在裡面的一律逐支跑):單一條指令,前面可以有環境變數設定,第一個字是下面這幾個程式(含路徑);
+# 字只由一般字元與成對的引號組成,所以分號、管線、括號、反斜線、錢字號、反引號、換行都不在裡面;{method} 那個字連引號裡也只准一般字元(不含空白)
+_CAI_ONCE_PROGRAMS = ("dotnet", "gradle", "gradlew")
+_CAI_ONCE_NAME_RE = re.compile(r"[\w .+-]+")
+_CAI_ONCE_BARE = r"[\w./:=@+,~*-]"
+_CAI_ONCE_WORD = rf"(?:{_CAI_ONCE_BARE}|'[^'\"{{}}\n]*'|\"[^\"'{{}}$`\\\n]*\")+"
+_CAI_ONCE_SLOT = rf"{_CAI_ONCE_BARE}*(?P<q>['\"]?){_CAI_ONCE_BARE}*\{{method\}}{_CAI_ONCE_BARE}*(?P=q)"
+_CAI_ONCE_RE = re.compile(rf" *(?:\w+=(?:{_CAI_ONCE_WORD})? +)*(?:[\w./@+~-]*/)?(?:{'|'.join(_CAI_ONCE_PROGRAMS)})(?: +{_CAI_ONCE_WORD})* +{_CAI_ONCE_SLOT}(?: +{_CAI_ONCE_WORD})* *")
+_CAI_CS_FILTER_RE = re.compile(r"--filter(?:\s+|=)(?P<q>[\"']?)(?P<key>FullyQualifiedName|Name)~\{method\}(?P=q)(?=\s|$)")
+
+
+# AI 換法的 C# 每次跑多帶的兩個:不跑專案的程式碼分析器(每次建置都從零啟動,實驗專案一次約 10 秒;產生程式碼的元件照跑)、不做執行時的效能剖析。
+# 只影響快慢,測試一支不少;選擇點與合約測試那兩條路不帶(它們帶哪幾個是既有條款)
+_CAI_CS_FAST_ENV = {"RunAnalyzers": "false", "DOTNET_TieredPGO": "0"}
+
+
+def _cai_cs_merge(run_cmd, names):
+    """C# 的測試指令合成一次跑這幾支 → 指令,或 None(篩選不是「名字包含」的寫法、或太長)。條件用「或」接、整段加雙引號。
+    呼叫端(_CaiGroup.call)先用允許名單看過指令與名字,這裡不再跳脫。"""
+    h = _CAI_CS_FILTER_RE.search(run_cmd)
+    if h is None:
+        return None
+    before, after = run_cmd[:h.start()], run_cmd[h.end():]
+    q = '--filter "' + "|".join(f"{h['key']}~{n}" for n in sorted(names)) + '"'
+    cmd = _run_cmd_expand(before) + q + _run_cmd_expand(after)
+    return None if _choice_merge_too_long(cmd) else cmd
+
+
+class _CaiGroup:
+    """一個平台組(同一條測試指令)綁的測試:試連線、量基準、換一次跑一次。"""
+
+    def __init__(self, m, gkey, pentry, names, sigs, wt, scratch, run_dir, floor):
+        self.m, self.gkey, self.pentry, self.names, self.sigs = m, gkey, pentry, sorted(names), sigs
+        self.wt, self.scratch, self.run_dir, self.floor = wt, scratch, run_dir, floor
+        self.cmd, self.prof = pentry["run_cmd"], pentry.get("profile_name")
+        self.row, self.watch, self.cap, self.why, self.notes = _cs_lang_row(self.prof), [], 0.0, "", []
+        if self.row:
+            self.row = {**self.row, "run_env": {**self.row["run_env"], **_CAI_CS_FAST_ENV}}
+        self.shape = None if self.row else _choice_merge_shape(self.cmd)
+        self.rdir = _choice_merge_results_dir(run_dir, wt, self.shape, gkey[1]) if self.shape else None
+        self.label = _kill_esc(_kill_gkey_label(gkey))
+        self.single_said = False
+
+    def _merged(self, names):
+        """一次跑這幾支的指令,或 None:指令在允許名單裡才合(「或」那個直線不能有機會被當成指令);名字由 call 先挑過。"""
+        if not _CAI_ONCE_RE.fullmatch(self.cmd):
+            return None
+        if self.row:
+            return _cai_cs_merge(self.cmd, names)
+        if not self.rdir:
+            return None
+        cmd = _choice_merge_cmd(self.cmd, self.shape, names, self.pentry["profile"].get("name_filter", "ident"))
+        return None if _choice_merge_too_long(cmd) else cmd
+
+    def call(self, names, cap, stop=False):
+        """跑這幾支 → (結果 {名字: (passed|failed|skipped, 訊息)}, 逾時嗎, 編不過嗎, 不對勁嗎, 秒數)。
+        名字只有一般字元的合成一次跑,其他與合併不了的逐支跑;stop:有一支失敗就不跑後面的。
+        不對勁:指令回報失敗,結果裡卻沒有任何失敗(測試主機當掉時,先跑完的那幾支照樣寫成通過)。"""
+        plain = [n for n in names if _CAI_ONCE_NAME_RE.fullmatch(n)]
+        cmd = self._merged(plain) if plain else None
+        alone = names if cmd is None else [n for n in names if n not in plain]
+        if alone and not self.single_said:
+            self.single_said = True
+            self.notes.append("測試指令的寫法合不成一次跑,改成逐支跑,會慢很多" if plain and cmd is None else "名字帶特殊符號的測試不跟別支合成一次跑,會慢一點")
+        got, secs, odd = {}, 0.0, False
+        for some in ([] if cmd is None else [plain]) + [[n] for n in alone]:
+            line = cmd if some is plain else _run_cmd_expand(self.cmd, some[0], name_filter=self.pentry["profile"].get("name_filter", "ident"))
+            one, to, comp, bad, el = self._one(line, some, max(1.0, cap - secs))
+            got.update(one)
+            secs, odd = secs + el, odd or bad
+            if to or comp or (stop and any(s == "failed" for s, _x in one.values())):
+                return got, to, comp, odd, secs
+        return got, False, False, odd, secs
+
+    def _one(self, cmd, names, cap):
+        if self.row:
+            rc, tail, el, to, res = _cs_trx_run(cmd, self.run_dir, cap, self.row["keep_re"], self.row, "lumos-trx-", self.scratch, msgs=True)
+            rows = [(c, n, "passed" if oc == "Passed" else "skipped" if oc == "NotExecuted" else "failed", msg)
+                    for (c, n, oc), msg in zip(res["rows"], res["msgs"])] if res else []
+            comp = bool(self.row["compile_err_re"].search(tail or ""))
+            return self._pick(rows, names, lambda b, c, n: _choice_cs_bound_hit(b, self.prof, c, n)), to, comp, self._odd(rc, to, comp, rows), el
+        clean = self.rdir is None or _choice_merge_clear(self.rdir)
+        rc, tail, el, to = _kill_run(cmd, self.run_dir, cap, keep_re=_CHOICE_COMPILE_KEEP_RE)
+        comp = bool(_KILL_COMPILE_RE.search(tail or ""))
+        if self.rdir is None:          # 沒有結果檔可讀(逐支跑):照離開碼,紅的要在輸出裡找得到那支的名字
+            if to or comp:
+                return {}, to, comp, False, el
+            return ({names[0]: ("passed", "")} if rc == 0 else {names[0]: ("failed", tail[-4000:])} if _kill_attribute(tail, names[0])[0] else {}), to, comp, False, el
+        rows = self._junit() if clean else []
+        if not clean:
+            self.notes.append("上一次的結果檔清不掉,這次的結果不算")
+        return self._pick(rows, names, lambda b, _c, n: _choice_merge_hits([n], b) == 1), to, comp, self._odd(rc, to, comp, rows), el
+
+    @staticmethod
+    def _odd(rc, to, comp, rows):
+        return bool(rc) and not to and not comp and not any(r[2] == "failed" for r in rows)
+
+    def _junit(self):
+        """Kotlin 的結果資料夾 → 結果列(讀法照合併快篩那一支)。有一份讀不出來就講原因,而且只留失敗的:少了一份,不能說全部通過。"""
+        tq, msgs = _secev_tq(), []
+        why = _choice_merge_facts(self.rdir, tq, msgs=msgs)[1] if tq is not None else "讀結果檔的程式載入不了"
+        rows = [("", _choice_merge_fullname(cid), st if st in ("passed", "skipped") else "failed", msg) for cid, st, msg in msgs]
+        if why is None or why is _CHOICE_MERGE_NO_FILES:
+            return rows
+        self.notes.append(f"{why},那一次不算通過")
+        return [r for r in rows if r[2] == "failed"]
+
+    @staticmethod
+    def _pick(rows, names, hit):
+        """結果列 → {名字: (狀態, 訊息)}。同一支有好幾筆(參數化)時,有一筆失敗就是失敗;沒綁的有失敗另記一格。"""
+        out = {}
+        for c, n, st, msg in rows:
+            mine = [b for b in names if hit(b, c, n)]
+            for b in mine or (["\0other"] if st == "failed" else []):
+                was = out.get(b, ("skipped", ""))
+                if st == "failed" and (was[0] != "failed" or _cai_offline_first(was[1], msg)):
+                    out[b] = (st, msg)
+                elif (st == "passed" and was[0] == "skipped") or b not in out:
+                    out[b] = (st, msg)
+        return out
+
+    def prepare(self, left):
+        """試連線(每支測試檔一支)→ 基準(只留綠的)。之後 self.watch 是要看的測試;空的時候 self.why 講為什麼。left():還剩幾秒。"""
+        m, files = self.m, {}
+        for n in self.names:
+            files.setdefault(self.sigs.get(n) or f"\0{n}", []).append(n)
+        first = [ns[0] for ns in files.values()]
+        full = max(600.0, self.floor)
+        got, to, comp, _odd, warm = self.call(first, max(1.0, min(full, left())))
+        if to or comp:
+            self.why = "原版就編不過" if comp else "試連線那一次就超過時間"
+            return
+        out = set()
+        for ns in files.values():
+            st, msg = got.get(ns[0], ("", ""))
+            if st == "failed" and m.offline(msg):
+                out |= set(ns)
+                self.notes.append(f"測試 {_kill_esc(ns[0])[:80]} 連不到外部服務({_kill_esc(' '.join(msg.split()))[:120]})" + (f",同一支測試檔的其他 {len(ns) - 1} 支沒試" if len(ns) > 1 else ""))
+        rest = [n for n in self.names if n not in out]
+        if not rest:
+            self.why = "綁的測試全部連不到外部服務"
+            return
+        if left() <= 0:
+            self.why = "時間到了,還沒量完原版"
+            return
+        got, to, comp, odd, secs = self.call(rest, max(1.0, min(full, left())))
+        if to or comp:
+            self.why = "原版就編不過" if comp else "原版跑一次就超過時間"
+            return
+        if odd:
+            self.why = "原版跑完,指令回報失敗,但結果檔裡沒有失敗的測試"
+            return
+        kind = {"failed": "原版就是紅的", "skipped": "被跳過", "": "沒有結果"}
+        green, lost = {n for n in rest if got.get(n, ("",))[0] == "passed"}, {}
+        for n in rest:
+            st, msg = got.get(n, ("", ""))
+            if n not in green:
+                lost.setdefault("連不到外部服務" if st == "failed" and m.offline(msg) else kind[st], []).append(n)
+        if self.row:                    # 篩選是「名字包含」:名字被不跑的那幾支包含的,跑它會把那幾支帶進來空等
+            pulled = m.contained([n for n in self.names if n in out or n in lost.get("連不到外部服務", ())] + sorted(green), green)
+            if pulled:
+                green -= pulled
+                lost["名字包含在連不到服務的測試裡,跑它會把那支一起帶進來"] = sorted(pulled)
+        self.notes += [f"{len(ns)} 支不看({w}):{'、'.join(_kill_esc(n) for n in ns[:3])}{' 等' if len(ns) > 3 else ''}" for w, ns in lost.items()]
+        self.watch, self.cap = sorted(green), max(secs * 5, self.floor, warm)
+        if not green:
+            self.why = "原版沒有一支測試是綠的"
+
+    def swap(self, left):
+        """換好之後跑一次 → 結果。被總時限切短的逾時算沒跑到。"""
+        cap = min(self.cap, max(1.0, left))
+        got, to, comp, odd, _el = self.call(self.watch, cap, stop=True)
+        r = self.m.outcome(self.watch, got, timed_out=to, compile_error=comp, odd=odd)
+        return self.m.UNRUN if r == self.m.TIMEOUT and cap < self.cap else r
+
+
+def _cai_offline_first(old, new):
+    """同一支測試有兩筆失敗:原本記的是連不到服務、新的不是,就換成新的(真的失敗優先)。"""
+    m = _choice_ai_module()
+    return m.offline(old) and not m.offline(new)
+
+
+class _CaiTrees:
+    """這次用到的隔離工作樹,一個平台一棵;離開時全部收掉。"""
+
+    def __init__(self):
+        import contextlib
+        self.stack, self.live, self.tops = contextlib.ExitStack(), {}, {"tops": {}}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return self.stack.__exit__(*exc)
+
+    def get(self, plat, root, head):
+        if plat not in self.live:
+            self.live[plat] = (self.stack.enter_context(_isolated_worktree(root, head, "lumos-kill-", sweep_repo=root)), {"w": 0, "r": 0, "unsure": set()})
+        return self.live[plat]
+
+
+def _cai_lock(wd):
+    """同一份工作目錄一次只跑一個 → 檔案代號或 None(有人在跑)。用系統的檔案鎖:程序沒了鎖就放掉,不會留下舊鎖。沒有 fcntl 的平台不鎖。"""
+    fd = _regular_own_fd(wd / _CAI_LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+    if fd is None:
+        raise OSError("鎖檔開不了")
+    try:
+        import fcntl as _fc
+        _fc.flock(fd, _fc.LOCK_EX | _fc.LOCK_NB)
+    except ImportError:
+        pass
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def _cai_mechanical(rr, base, head, lines):
+    """這次範圍裡、帳上已經有結論(被抓到或存活)的機械換法 → [(檔, 換完的整支檔)…]。"""
+    res = _choice_kill_scan(rr, f"{base}..{head}", head, None, quiet=True)
+    evs, err = _gov_vc_gate_events(rr, _CHOICE_KILL_GATE)
+    if isinstance(res, int) or err:
+        return []
+    idx, out = _choice_ledger_index(evs), []
+    for x in res["lines"]:
+        mut = x.get("mutant") or {}
+        ident, last = mut.get("identity"), (idx.get((x["file"], x["fp"])) or [{}])[-1]
+        if ident and last.get("new_sha") == ident["new_sha"] and last.get("verdict") in ("killed", "survived") and x["file"] in lines:
+            also = mut.get("also")
+            text, why = _kill_mutated("\n".join(lines[x["file"]]), {"old": ident["old"], "new": ident["new"], **({"also": also} if also else {})}, bool(also))
+            out += [] if why else [(x["file"], text)]
+    return out
+
+
+def _cai_tests(rr, rel, m, base, head, cache=None):
+    """這份計劃綁的測試(這一版找得到的)→ (guard, 各支所在檔, 指紋, "") 或 (None, [], "?", 原因)。跑的時候與推送前同一支,兩邊才比得起來。"""
+    guard, bad = _choice_guard(rr, f"{base}..{head}", head, cache=cache, langs=_CAI_LANGS)
+    if bad:
+        return None, [], "?", f"碰到的計劃算不出來({_kill_esc(bad)[:200]})"
+    me = rel[:-3] if rel.endswith(".md") else rel
+    guard["tests"] = [t for t in guard["tests"] if me + ".md" in t["plans"]]
+    blobs = _choice_test_blobs(rr, head, guard["tests"], guard["pdata"]["platforms"])[0]
+    # 查不到測試在哪支檔時,指紋寫成問號加這次的時間:下次一定重跑,也不會被當成「測試變了」
+    lost = any(s == _CHOICE_TESTS_UNKNOWN for _p, _n, s in blobs)
+    return guard, blobs, f"?{time.time_ns()}" if lost else m.digest(*(f"{p}:{n}@{s}" for p, n, s in blobs))[:16], ""
+
+
+def _cai_stamps(m, lines, tests):
+    """{檔: 指紋(正式碼:測試)}。"""
+    return {f: f"{m.digest(chr(10).join(ls))[:16]}:{tests}" for f, ls in lines.items()}
+
+
+def _cai_groups(env, rr, rel, m, base, head, floor, trees, why, no_cs=False):
+    """這份計劃綁的測試,照平台組分好、各自的指令與工作樹備好 → [_CaiGroup…]、測試的指紋。開不起來的原因加進 why。no_cs:C# 這次不跑,它的平台整個不碰。"""
+    guard, blobs, stamp, bad = _cai_tests(rr, rel, m, base, head)
+    if bad:
+        why.append(bad)
+        return [], stamp
+    every = guard["tests"]
+    if no_cs:      # 先拿掉再看指令設定:C# 的設定寫錯,不可以拖累 Kotlin
+        guard = {**guard, "tests": [t for t in every if not _cs_lang_row((guard["pdata"]["platforms"].get(t["plat"]) or {}).get("profile_name"))]}
+    if not guard["tests"]:
+        why.append("這份計劃綁的都是 C# 的測試,C# 這次不跑" if every else _CAI_WHY_NONE)
+        return [], stamp
+    if _choice_gkeys(env, guard) is not None:
+        why.append("測試指令的設定不能用(原因在上面)")
+        return [], stamp
+    by = {}
+    for t in guard["tests"]:
+        gk, bad = guard["gkeys"][(t["plat"], t["name"])]
+        if gk is None or not _test_name_ok(t["name"]):
+            why.append(f"{_kill_esc(t['name'])[:80]}:{bad or '測試名不能放進指令'}")
+            continue
+        by.setdefault(gk, []).append(t["name"])
+    out, sig = [], {(p, n): s for p, n, s in blobs if s != _CHOICE_TESTS_UNKNOWN}
+    for gk in sorted(by, key=_kill_gkey_sort):
+        pentry = _choice_gkey_entry(guard, gk)
+        cmd = (pentry or {}).get("run_cmd")
+        bads = ["測試指令要是含 {method} 的字串"] if not isinstance(cmd, str) or "{method}" not in cmd else \
+            [x for x in [_kill_nowatch_problem(cmd), *(_choice_cs_cmd_problem(cmd) if _cs_lang_row(pentry.get("profile_name")) else [])] if x]
+        if bads:
+            why.append(f"{_kill_esc(_kill_gkey_label(gk))}:{';'.join(bads)[:400]}")
+            continue
+        tree, _state = trees.get(gk[0], Path(pentry["root"]), head)
+        run_dir, bad = _kill_run_dir(tree.path, Path(pentry["root"]), trees.tops) if tree.ok else (None, f"隔離工作樹開不起來:{_kill_esc(tree.err)}")
+        if run_dir is None:
+            why.append(bad)
+            continue
+        out.append(_CaiGroup(m, gk, pentry, by[gk], {n: sig.get((gk[0], n)) for n in by[gk]}, tree.path, getattr(tree, "scratch", None), run_dir, floor))
+    return out, stamp
+
+
+def _cai_swap_in(tree, state, v, text):
+    """把換好的整支檔寫進隔離工作樹 → (還原要用的路徑, "") 或 (None, 原因)。"""
+    target, bad = _kill_target(tree.path, os.path.realpath(tree.path), v["file"])
+    if target is None:
+        return None, bad
+    try:
+        now, raw = _kill_src_read(target)
+    except (OSError, UnicodeDecodeError) as e:
+        return None, f"讀不了 {_kill_esc(v['file'])}({e.__class__.__name__})"
+    head = "\ufeff" if now.startswith("\ufeff") else ""      # 掃描時去掉了檔頭記號,寫回去要留著
+    _kill_wait_new_second(state)
+    _kill_src_write(target, head + text, raw)
+    if not _kill_after_write(target, state):
+        state["unsure"].add(target)
+    return target, ""
+
+
+def _cai_try(v, text, groups, trees, left):
+    """一個換法在每個平台組各跑一次 → 每一組的結果。抓到就不用再跑下一組。"""
+    out = []
+    for g in groups:
+        tree, state = trees.live[g.gkey[0]]
+        target, bad = _cai_swap_in(tree, state, v, text)
+        if target is None:
+            g.notes.append(bad)
+            out.append(g.m.UNCLEAN)
+            continue
+        try:
+            r = g.swap(left())
+        finally:
+            state["r"] = int(time.time())
+            back = _kill_revert(tree.path, os.path.realpath(tree.path), target, state)
+        if back is None:
+            raise OSError("隔離工作樹還原不了,後面的不跑")
+        out.append(g.m.UNCLEAN if r == g.m.SURVIVED and state["unsure"] else r)
+        if r == g.m.CAUGHT:
+            break
+    return out
+
+
+def _cai_run(env, rel, m, max_seconds, show_all):
+    """lumos choice-ai <計劃> --run → 0 有結論或沒有要跑的、1 沒查成、2 用法不對、工作目錄不乾淨、狀態檔讀不懂、已經有人在跑。"""
+    import math
+    say, rr = _situation_rule_say, Path(_vault_repo_root(env))
+    if not math.isfinite(max_seconds) or max_seconds <= 0:
+        return say("--max-seconds 要是大於 0 的有限數")
+    wd, why = _choice_layer_work(rr, _CAI_WORK)
+    if wd is None:
+        return say(f"工作目錄拿不到({_kill_esc(str(why))[:160]})")
+    try:
+        lock = _cai_lock(wd)
+    except OSError as e:
+        return say(f"鎖拿不到({_kill_esc(str(e))[:160]})")
+    if lock is None:
+        return say("這份工作目錄已經有一個 choice-ai 在跑,等它結束再跑")
+    try:
+        return _cai_run_locked(env, rr, rel, m, time.monotonic() + max_seconds, show_all)
+    finally:
+        os.close(lock)
+
+
+def _cai_live(m, doc, lines, no_cs=False):
+    """現在的程式裡還找得到的換法(帶現在的行號)、對不上的(檔在這次範圍裡、那幾行找不到了)。no_cs:C# 這次不跑,它的換法兩邊都不算。"""
+    live, gone = [], []
+    for v in doc["variants"]:
+        if no_cs and _cai_is_cs(v["file"]):
+            continue
+        at = m.locate(lines.get(v["file"]) or [], v["anchor"])
+        if len(at) == 1:
+            live.append({**v, "start": at[0], "end": at[0] + len(v["anchor"]["old"]) - 1})
+        elif v["file"] in lines:
+            gone.append(v)
+    return live, gone
+
+
+def _cai_risky(v):
+    return bool(_door_one_way_hits("\n".join([v["situation"], v["alt"], v["code"], *v["anchor"]["old"], v["file"]])))
+
+
+def _cai_keep(env, rr, rel, m, v, r, stamp, flaky):
+    """一個換法跑完就存:結果、指紋;重跑翻成被抓到、測試有變的順手記處置,其他的(編號, 為什麼)加進 flaky → 原因或 ""。"""
+    def edit(d):
+        x = next((y for y in d["variants"] if y["id"] == v["id"]), None)
+        if x is None:
+            return False
+        auto = m.auto_done(x, r, stamp)
+        if auto == "test":
+            x["done"] = {"as": "test", "note": "重跑變成被抓到,測試有變(工具自動記的)", "day": time.strftime("%Y-%m-%d")}
+        elif auto:
+            flaky.append((x["id"], auto))
+        x.update(result=r, stamp=stamp, **({"last": {"result": r, "stamp": stamp}} if r in m.SETTLED else {}))
+    return _cai_update(env, rr, rel, edit)[1]
+
+
+class _CaiSweep:
+    """一次 --run 的過程與結果:done {編號: 結果}、whys 為什麼沒查成、notes 要講明的、flaky 存活翻成被抓到但不自動記的、bad 存不進去的原因、
+    tests 測試的指紋(還沒算到是問號)。cs_off:C# 這次為什麼不跑,要跑是空的。"""
+
+    def __init__(self, env, rr, rel, m, scope, deadline, cs_off=""):
+        self.cs_off = cs_off
+        self.env, self.rr, self.rel, self.m, self.scope, self.deadline = env, rr, rel, m, scope, deadline
+        self.done, self.whys, self.notes, self.flaky, self.bad, self.tests = {}, [], [], [], "", "?"
+
+    def left(self):
+        return self.deadline - time.monotonic()
+
+    def go(self, uniq, whole, lines):
+        """跑要跑的那幾個。中斷、磁碟或工作樹出事:沒跑到的記沒跑到,前面存好的留著。"""
+        slot = None
+        try:
+            with _situation_rule_signals(hint=_CAI_SIGNAL_HINT, force_msg=_CAI_SIGNAL_FORCE, force_rc=1), _CaiTrees() as trees:
+                slot = _TestSlot(self.rr, "AI 想的換法") if uniq else None
+                moved = slot.moved() if slot else ""
+                if moved:             # 要跑哪些是排隊前算的
+                    self._stopped(f"排隊期間改過({_kill_esc(moved)}),沒跑;再跑一次", uniq)
+                elif uniq:
+                    self._all(uniq, whole, lines, trees)
+        except KeyboardInterrupt:
+            self._stopped("被中斷", uniq)
+        except OSError as e:
+            self._stopped(_kill_esc(str(e))[:200], uniq)
+        finally:
+            if slot is not None:
+                slot.close()
+
+    def _stopped(self, why, uniq):
+        self.whys.append(why)
+        self.done.update({v["id"]: self.m.UNRUN for v in uniq if v["id"] not in self.done and v["result"] not in (*self.m.SETTLED, self.m.COMPILE)})
+
+    def _all(self, uniq, whole, lines, trees):
+        m, (base, head) = self.m, self.scope
+        groups, self.tests = _cai_groups(self.env, self.rr, self.rel, m, base, head, _kill_timeout_floor(), trees, self.whys, bool(self.cs_off))
+        stamps = _cai_stamps(m, lines, self.tests)
+        todo = m.run_order([v for v in uniq if m.needs_run(v, stamps[v["file"]])], _cai_risky)
+        prof = {v["id"]: _CHOICE_LANGS[_choice_lang_of(v["file"])]["profile"] for v in todo}
+        groups = [g for g in groups if g.prof in prof.values()]
+        for g in groups:
+            g.prepare(self.left) if self.left() > 0 else setattr(g, "why", "時間到了,還沒量原版")
+        for v in todo:
+            mine = [g for g in groups if g.watch and g.prof == prof[v["id"]]]
+            r = m.UNRUN if not mine or self.left() <= 0 else m.combine(_cai_try(v, whole[v["id"]], mine, trees, self.left))
+            self.done[v["id"]] = r
+            if r != m.UNRUN:
+                self.bad = _cai_keep(self.env, self.rr, self.rel, m, v, r, stamps[v["file"]], self.flaky)
+                if self.bad:
+                    return
+        self.whys += [f"{g.label}:{g.why}" for g in groups if g.why]
+        if self.left() <= 0 and m.UNRUN in self.done.values():
+            self.whys.append("時間到了;再跑一次會接著跑沒跑到的")
+        self.notes = [f"{g.label}:{n}" for g in groups for n in dict.fromkeys(g.notes)]
+
+
+def _cai_finish(m, d, sw, lines, show_all, secs):
+    """這次跑完收進狀態檔:沒跑到的、這次的數字、第一次提示的日期與當時的上限。"""
+    day = time.strftime("%Y-%m-%d")
+    for v in d["variants"]:
+        if sw.done.get(v["id"]) == m.UNRUN and v["result"] not in m.SETTLED:
+            v["result"] = m.UNRUN
+    d["runs"].append({"day": day, "cap": m.CAP, "counts": {r: sum(1 for x in sw.done.values() if x == r) for r in m.RESULTS}, "secs": round(secs, 1), "why": sw.whys[:20]})
+    tips = m.tip_order(_cai_live(m, {"variants": [v for v in d["variants"] if not v.get("dup")]}, lines, bool(sw.cs_off))[0], _cai_risky)
+    seen = {t["id"] for t in (tips if show_all else tips[:m.CAP])}
+    for v in d["variants"]:
+        if v["id"] in seen and not v["shown"]:
+            v["shown"] = {"day": day, "cap": m.CAP}
+
+
+def _cai_run_locked(env, rr, rel, m, deadline, show_all):
+    say, t0 = _situation_rule_say, time.monotonic()
+    doc, why = _cai_load(rr, rel)
+    if why:
+        return say(why)
+    if not doc or not any(a["got"] for a in doc["asks"]):
+        print("AI 想的換法:沒查成(還沒收到答案);先 --template 出材料")
+        return 1
+    sc = _cai_scope(env, rr, doc["asks"][-1])
+    if isinstance(sc, int):
+        return sc
+    try:
+        lines, _near, bad = _cai_code(rr, *sc[:2])
+        mech = _cai_mechanical(rr, *sc[:2], lines)
+    except (_KtSitUnverifiable, _ChoiceUnverifiable, OSError, subprocess.TimeoutExpired) as e:
+        return say(f"這次改到的程式讀不出來({_kill_esc(str(e))[:200]})")
+    cs_off, odd = _cai_cs(rr)
+    live, gone = _cai_live(m, doc, lines, bool(cs_off))
+    whole = {v["id"]: "\n".join(m.apply(lines[v["file"]], v["start"], v["end"], v["code"])) for v in live}
+    dup, uniq = m.dedupe(sorted(live, key=lambda v: v["result"] is None), whole, mech)     # 跑過的排前面,重複的留有結果的那一個
+    stamps = _cai_stamps(m, lines, "")
+
+    def mark(d):
+        for v in d["variants"]:
+            if v["id"] in whole:
+                v.update(dup=dup.get(v["id"], ""), dup_code=stamps[v["file"]].split(":")[0])
+    doc, why = _cai_update(env, rr, rel, mark)
+    if why:
+        return say(why)
+    sw = _CaiSweep(env, rr, rel, m, sc[:2], deadline, cs_off)
+    sw.go(uniq, whole, lines)
+    if sw.bad:
+        return say(sw.bad)
+    doc, why = _cai_update(env, rr, rel, lambda d: _cai_finish(m, d, sw, lines, show_all, time.monotonic() - t0))
+    if why:
+        return say(why)
+    sw.notes += [_cai_bad(bad)] if bad else []
+    if odd and any(_cai_is_cs(v["file"]) for v in doc["variants"]):
+        sw.notes.append(odd)
+    return _cai_report(rel, m, doc, lines, sw, (len(dup), len(gone), len(bad)), show_all, time.monotonic() - t0)
+
+
+def _cai_numbers(m, doc, lines, tests, bad=0, pts=(), no_cs=False):
+    """推送前那一行要的數字(choice_ai.summary);--run 的回傳碼也照它。tests:測試現在的指紋;bad:幾支檔讀不了;pts:現在標到的地方;
+    no_cs:C# 這次不跑,只多報 held 想好了幾個(對不上現在的程式、還沒提示過的也算,不然會變成「查過」)與 gap_on 有沒有別的語言沒查到,其他數字都不算它。"""
+    live, gone = _cai_live(m, doc, lines, no_cs)
+    gaps, held, gap_on = _cai_gaps(m, doc, lines), 0, False
+    if no_cs:
+        here, lost = _cai_live(m, doc, lines)
+        held = sum(_cai_is_cs(v["file"]) for v in [*here, *(v for v in lost if not v["shown"])])
+        gap_on = any(not _cai_is_cs(f) for p, _w in gaps for f in (lines if p["anchor"] is None else [p["file"]]))      # 整份程式那一處:看這次有沒有改到別的語言
+    stamps = _cai_stamps(m, lines, tests)
+    mine = [v for v in live if not v.get("dup") or m.stale(v, stamps[v["file"]])]
+    now = [v for v in mine if not m.stale(v, stamps[v["file"]])]
+    res = [v["result"] or m.UNRUN for v in now]
+    left = _cai_pending(m, doc, lines)
+    known = {p["id"] for p in doc["places"]}.union(*(ids for _l, _n, ids in left))
+    last = doc["runs"][-1] if doc["runs"] else None
+    return {"received": any(a["got"] for a in doc["asks"]), "variants": len(mine), "settled": sum(r in m.SETTLED for r in res), "survived": res.count(m.SURVIVED),
+            "handled": sum(1 for v in now if v["result"] == m.SURVIVED and v["done"]), "compile": res.count(m.COMPILE), "open": {r: res.count(r) for r in m.OPEN},
+            "dup": len(live) - len(mine), "gap": len(gaps), "skip": sum(1 for p in doc["places"] if p["skip"] and _cai_here(m, p, lines)),
+            "pending": len(left), "fresh": sum(1 for p in pts if p["id"] not in known), "stale": len(mine) - len(now), "bad": bad,
+            "lost": sum(1 for v in gone if not v["shown"]), "held": held, "gap_on": gap_on,
+            "unrun_why": "、".join(_kill_esc(w) for w in last["why"]) if last else "還沒跑" if mine else "材料出了,沒收到答案"}
+
+
+def _cai_only_held(n):
+    """能跑的一個都沒有,因為想好的全是這次不跑的 C#:不是沒查成,也不能說查過。別的語言有沒查到的就照舊算,不被 C# 蓋掉。"""
+    return bool(n["received"] and n.get("held") and not n["variants"] and not n["lost"] and not n.get("gap_on"))
+
+
+def _cai_summary(m, n, cs_off):
+    """那一行的字:choice_ai.summary 加上 C# 沒跑。cs_off 是空的就跟原本一字不差。"""
+    if not cs_off:
+        return m.summary(n)
+    held = cs_off + (f",想好的 {n['held']} 個這次都沒跑測試" if n.get("held") else "")
+    if not _cai_only_held(n):
+        return f"{m.summary(n)};{held}"
+    return f"{held};沒查到 {n['gap']} 處" + "".join(t for k, t in (("bad", f";{n['bad']} 支檔讀不了,沒查"), ("pending", f";還有 {n['pending']} 份沒收到"), ("fresh", f";新改的 {n['fresh']} 處沒問")) if n[k])
+
+
+def _cai_push_text(rr, rel, base, head, marked, cache=None, cs_off="", cs_here=False):
+    """一份計劃在推送前的那一行。cs_off:C# 這次為什麼不跑,要跑是空的;cs_here:這次改到 C#。"""
+    try:
+        m = _choice_ai_module()
+    except (ImportError, OSError, ValueError) as e:
+        return f"沒查成(choice_ai.py 載入不了:{_kill_esc(str(e))[:120]});重裝或更新 lumos"
+    doc, why = _cai_load(rr, rel)
+    cmd = f"lumos choice-ai {_sh_quote(Path(rel).stem)}"
+    if why or not doc or not doc["asks"]:
+        return f"沒查成({_kill_esc(why) or '沒出過材料'});" + ("" if why else f"要查:{cmd} --template") + (f";{cs_off}" if cs_off and cs_here else "")
+    lines, _near, bad = _cai_code(rr, base, head)
+    # 有跑出結果的才要算測試現在的指紋(看結果是不是舊的)
+    tests = _cai_tests(rr, rel, m, base, head, cache=cache)[2] if any(v["result"] in m.SETTLED for v in doc["variants"]) else "?"
+    n = _cai_numbers(m, doc, lines, tests, len(bad), _cai_mark(m, marked, lines), bool(cs_off))
+    cs_off = cs_off if cs_here or n.get("held") else ""
+    worn = n["gap"] and all(p["asked"] >= m.ASK_MAX for p, _w in _cai_gaps(m, doc, lines))      # 沒查到的每一處都補問到上限了
+    if _cai_only_held(n):      # 不教人跑;沒查到的地方照樣可以補問
+        return _cai_summary(m, n, cs_off) + (f";補:{cmd} --template --redo" if n["gap"] and not worn else "")
+    if m.unchecked(n) and not n["stale"] and not any(n["open"].values()) and worn and not n["fresh"] and not n["pending"]:
+        return _cai_summary(m, n, cs_off) + ";補問兩次還是沒有,請人看一眼"
+    # 再跑一次有用的才叫人跑:改過沒重跑的、還沒結論的;編不過的再跑也不會動,要補問
+    fix = ("--run" if n["stale"] or (m.unchecked(n) and any(n["open"].values())) else "" if not m.unchecked(n)
+           else "--template --redo" if n["received"] and n["gap"] and not worn else "--template")
+    return _cai_summary(m, n, cs_off) + (f";補:{cmd} {fix}" if fix else "")
+
+
+def _cai_push(run):
+    """推送前選擇點那一段的最後,碰到的進行中計劃一份一行。只印,不影響擋不擋;自己出錯就印算不出來。
+    雲端補查(site="ci")不印:那裡讀不到 git 就要擋,提示不可以把雲端弄紅。"""
+    if run.site in ("pass", "ci") or not run.at or not run.rng or not any(v[0] in _CAI_LANGS for v in run.entries.values()):
+        return
+    head = f"{run.P} AI 想的換法"
+    try:
+        on, warn = _cai_switch(run.rr)
+        if warn:
+            print(f"{head}:⚠ {warn}")
+        if not on:
+            print(f"{head}:專案設定關掉了")
+            return
+        plans, why, meta = _choice_spec_calc(run.rr, run.rng, run.at, cache=run.cache)
+        touched = [] if why else _spec_gate_touched_plans(meta["vrel"], meta["touched"])
+        cs_here = any(v[0] == "csharp" for v in run.entries.values())
+        cs_off, odd = _cai_cs(run.rr)
+        odd = f";{odd}" if odd and cs_here else ""
+        for p in [] if why else sorted(plans):
+            if _plan_live(p + ".md", meta["env"].notes.get(p + ".md"), touched):
+                print(f"{head}({_kill_esc(Path(p).name)[:60]}):{_cai_push_text(run.rr, p + '.md', run.rng.split('..')[0], run.at, run.box.get('lines') or [], run.cache, cs_off, cs_here)}{odd}")
+        if why:
+            print(f"{head}:算不出來({_kill_esc(str(why))[:160]})")
+    except Exception as e:
+        print(f"{head}:算不出來({_kill_esc(f'{e.__class__.__name__}: {e}')[:160]});判定不受影響")
+
+
+_CAI_TURNED = {"flaky": "程式與測試都沒變:測試時好時壞,不算補了測試", "code": "測試沒變、正式碼改過:是為了它改的就記 --as code", "unsure": "查不到測試寫在哪支檔,分不出是不是補了測試:是的話記 --as test"}
+
+
+def _cai_report(rel, m, doc, lines, sw, counts, show_all, secs):
+    """印這次跑的結果與要看的存活 → 回傳碼。sw:這次的過程(_CaiSweep);counts:(重複, 對不上, 讀不了)各幾個。"""
+    dup, gone, bad = counts
+    no_cs = bool(sw.cs_off)
+    live, num = [v for v in _cai_live(m, doc, lines, no_cs)[0] if not v.get("dup")], _cai_numbers(m, doc, lines, sw.tests, bad, (), no_cs)
+    n, stamps = {r: sum(1 for x in sw.done.values() if x == r) for r in m.RESULTS}, _cai_stamps(m, lines, sw.tests)
+    print(f"AI 想的換法:這次跑 {len(sw.done) - n[m.UNRUN]} 個,{secs:.0f} 秒:" + "、".join(f"{m.RESULT_ZH[r]} {n[r]} 個" for r in m.RESULTS)
+          + (f";重複不跑 {dup} 個" if dup else "") + (f";那幾行改過、不再跑 {gone} 個" if gone else ""))
+    if num["held"]:
+        print(f"  {sw.cs_off},想好的 {num['held']} 個這次都沒跑測試")
+    for x in [*sw.whys, *sw.notes]:
+        print(f"  ⚠ {x}")
+    for vid, kind in sw.flaky:
+        print(f"  ⚠ {_kill_esc(vid)} 上次存活、這次被抓到,{_CAI_TURNED[kind]}")
+    cmd, tips = f"lumos choice-ai {_sh_quote(Path(rel).stem)}", m.tip_order(live, _cai_risky)
+    shown = tips if show_all else tips[:m.CAP]
+    if shown:
+        print("換了之後,計劃綁的測試沒有發現(補的測試要綁到計劃的條款上才會被跑到):")
+    for v in shown:
+        old = " ".join(x.strip() for x in v["anchor"]["old"])
+        print(f"  {_kill_esc(v['id'])}  {_kill_esc(v['file'])}:{v['start']}" + ("(改動前跑的,這次沒重跑到)" if m.stale(v, stamps[v["file"]]) else "")
+              + f"\n    現在:{_kill_esc(old)[:200]}\n    換成:{_kill_esc(' '.join(v['code'].split()))[:200]}\n    差別:"
+              + (_kill_esc(v["visible"])[:200] or "它說不出使用的人看得到什麼差別") + ("" if v["said"] else ";需求沒講,要拿去問人,不要自己決定"))
+    if len(tips) > len(shown):
+        print(f"  還有 {len(tips) - len(shown)} 個沒印;全部印:{cmd} --run --all")
+    if shown:
+        print(f'  看完記怎麼處置:{cmd} --done <編號> --as test|code|skip --note "<理由>"')
+    _cai_say_gaps(m, _cai_gaps(m, doc, lines), cmd)
+    _cai_say_pending(_cai_pending(m, doc, lines))
+    failed = m.unchecked(num) and not _cai_only_held(num)
+    if failed:
+        print(f"這次{m.summary(num)}")
+    print(f"狀態檔 {_CAI_DIR}/{_cai_name(rel)} 跟這次的功能一起提交")
+    return 1 if failed else 0
+
+
 def _main_choice_cmds(env, args):
     """main 的分派:人裁寫回規格(situation-rule,含選擇點的 --point)與改動選擇點的 choice-kill 放同一處(都要載圖譜)。"""
+    if args.cmd == "choice-ai":
+        return cmd_choice_ai(env, args.cai_node, result=args.cai_result, template=args.cai_template, part=args.cai_part, lid=args.cai_list, run=args.cai_run,
+                             done=args.cai_done, stats=args.cai_stats, diff=args.cai_diff, branch=args.cai_branch, redo=args.cai_redo, how=args.cai_as,
+                             note=args.cai_note, max_seconds=args.cai_max_seconds, show_all=args.cai_all)
     if args.cmd == "choice-layer":
         return cmd_choice_layer(env, result=args.cl_result, template=args.cl_template, diff=args.cl_diff, branch=args.cl_branch, part=args.cl_part,
                                 list_id=args.cl_list, redo=args.cl_redo, withdraw=args.cl_withdraw, reason=args.cl_reason)
@@ -127808,6 +129196,7 @@ HELP_WHEN = {
     "spec-trace": "計劃的驗收條款每條綁了測試沒(綁了/靠人/未標/懸空);舊制「驗證紀錄認領」欄照印當對照。",
     "spec-origin": "條款寫完、凍結送審之前:看哪些細節是人說的、哪些是 AI 補的,測試寫死而沒人說過的值挑最多五題問人;人答了用 --answer 記回計劃;人只回選項代號(bbaaa、1A 2B)用 --asked 連題目與選項一起登記。其餘的題只講幾題,--all 才逐題印;這批答完再問下一批,會影響程式的都答完才寫受影響的部分。沒有具體值的決定(順序、失敗怎麼辦)另用 --decisions before|after 出材料給沒參與的 AI 列、--record 收答案,動工前與寫完程式後各一次;它先逐類掃六類(異常輸入、權限、舊資料相容、失敗路徑、惡意輸入、邊界值含不含),先問的五題讓有題的類別各先佔一題、其餘照它寫的順序,寫死的值接在後面,標題下印六類各自有幾題、這類沒有或沒掃。只提示不擋。",
     "signoff": "業務方點頭了,留簽核痕跡(規則還符不符合業務,測試買不到,要人確認);--expected 簽計劃的預期值表(風險高計劃推送前要簽,風險低等不需要必簽的也可以自願簽;綁整張表的指紋)。",
+    "choice-ai": "請沒參與的 AI 想換法、換上去跑這份計劃綁的測試(Projects/選擇點加AI想的換法_計劃):--template 出材料,派全新代理只看材料答,<結果.json> --list <編號> --part <n> 收答案,--run 放背景跑,存活的只提示、不擋推送;--done 記怎麼處置,--stats 看提示過幾個、處置幾個、真漏洞幾個",
     "choice-layer": "選擇點存活判讀(Projects/選擇點存活回指條款_計劃):--template 對帳上存活、還沒有有效判讀的行出判讀材料(條款(標有綁測試或人工驗)、預期值表、分段正文、壞法前後、覆蓋分類,另附旁證:改到那支檔的家節點開頭欄位與範圍裡的提交說明,各標可信度;沒有登記家節點時改附內文寫到它檔名的系統筆記;不含已記的層與處置),派全新代理只看材料判四層(規格沒寫/正文寫了條款沒收/條款寫了測試沒驗到/建議等價);<結果.json> --list <編號> 逐筆驗(引句要逐字出自它標的條款或段;旁證要落在單一條目、只撐第 2 層;Projects/選擇點判讀誤報修補_計劃),合格的存判讀檔到 governance/choice-layers/ 並記治理帳、只退不合的那幾筆(rc 1 有退件、2 一筆都沒收;Projects/選擇點減輕人工負擔_計劃);--withdraw <檔>:<行> --reason 撤回。依據變了的判讀標待複核照樣顯示。不改擋不擋。",
     "choice-kill": "選擇點有沒有需求守著:還沒處置的改到的行,把挑到的壞法批次跑碰到的進行中計劃綁的測試(殺掉、編不過、逾時就停),判殺掉、存活或跑不出結果並逐筆記治理帳;存活要人處置(需求缺口 → situation-rule --point … [--parent S<n>] 寫成那條條款底下的子條款、測試太弱 → 補測試、不是需求 → lint-waive choice:)。平台設定 coverage: true 時先逐測試掛 JaCoCo 量基準,每個壞法只跑經過那一行的條款測試、沒有測試經過的行直接記存活並記覆蓋分類(--no-cov 關;--reach-only 只補存活行的覆蓋分類;--cov-audit N 每次抽 N 行沒有條款經過的行照跑全部守的測試,預設 2)。Android 平台(設定 compile_check,預設開)跑測試前先合批編譯這批壞法,編不過的換同一行下一個候選、候選用完的行印沒有可用壞法(不跑、不擋;--no-compile-check 關);C# 與 Swift 平台不支援合批編譯,編不過的壞法記成壞法編不過、要人處置。收尾印〈待看〉:沒被測試驗到的行全部列出;條款全是人工驗(沒有測試可守)時不跑壞法、照樣逐行列出,有沒放行的行 rc 1。判完全部壞法之後預設對存活的運算子類壞法做感染觀測(另開一棵隔離樹看守的測試有沒有求值到那個運算式、原版與壞版有沒有算出不同的值,每個存活記一筆 infect 事件;--no-infect 關)。",
     "choice-points": "看這次改動的選擇點:改到的每一行用語法樹(ast-grep)找出換一種寫法照樣編得過、行為卻不同的地方,每行最多挑一個壞法(照 Google 差異式變異測試論文 4.1),列出挑到什麼與帳上狀態;有存活、或收過「沒講定的決定」清單時另印〈要人處理的〉(那份清單照它的順序排最前、再來是 AI 自己選的存活、同一個決定併成一題、一次先問 5 題、其餘標還沒有人確認、答完再問下一批、測試沒驗到的照條款一條處置一次),之後另印〈AI 草擬〉(第 2 層子條款草稿與邊界測試骨架、第 3 層每條條款的測試骨架;只印不寫、標依據分類;Projects/選擇點存活草擬補條款與補測試_計劃),再印沒被測試驗到的〈待看〉;唯讀。",
@@ -127991,7 +129380,7 @@ HELP_WHEN = {
 # 說明末尾都會印 RUNS_PROJECT_NOTE。漏一支或多一支,測試從呼叫關係推出來的名單會對不上。
 RUNS_PROJECT = {
     "guard kill": "cmd_guard_kill", "guard kill-add": "cmd_guard_kill_add", "bound-tests": "cmd_bound_tests", "spec-gate": "cmd_spec_gate",
-    "choice-kill": "cmd_choice_kill", "situation-rule": "cmd_situation_rule", "loop fix-check": "cmd_loop_fix_check", "loop capture-counts": "cmd_loop_capture_counts",
+    "choice-kill": "cmd_choice_kill", "choice-ai": "cmd_choice_ai", "situation-rule": "cmd_situation_rule", "loop fix-check": "cmd_loop_fix_check", "loop capture-counts": "cmd_loop_capture_counts",
     "test-quality capture": "main", "code-loop check": "cmd_code_loop", "evidence-pack": "cmd_evidence_pack", "pitfalls": "cmd_pitfalls",
     "lint-new": "cmd_lint_new", "lint-check": "cmd_lint_check", "rule-check": "cmd_rule_check", "dotnet-sarif": "cmd_dotnet_sarif",
     "xcodebuild-sarif": "cmd_xcodebuild_sarif", "xcodebuild-test": "cmd_xcodebuild_test", "decision-amend": "cmd_decision_amend", "ef-guard": "cmd_ef_guard",
@@ -128047,7 +129436,7 @@ EVIDENCE_NEEDS = {
 }
 # 不讀也不寫證據內容的指令(只問「在不在」的也算,那靠 _evidence_absent)。一行一組,冒號前是父指令。
 EVIDENCE_FREE = frozenset(f"{head.strip()} {name}".strip() for head, _, names in (ln.partition(":") for ln in """
-: append arch-template archive backlinks bootstrap bound-tests choice-ci choice-kill choice-layer choice-points ci-range ci-status ci-wait commit-checks compose-metrics context
+: append arch-template archive backlinks bootstrap bound-tests choice-ai choice-ci choice-kill choice-layer choice-points ci-range ci-status ci-wait commit-checks compose-metrics context
 : contract-diff contracts dart-sarif decision-add decision-amend decision-reindex decision-supersede decisions deinit delguard deploy-verify
 : dotnet-checks dotnet-sarif drift-history ef-guard enforcement events export fold-check gov handoff hook-api impact init install link-candidates links lint lint-check
 : lint-new lint-waive lint-watch macrobench map new note-shape pitfalls prose-lint push-range push-summary python-path query question-add question-set
@@ -129287,6 +130676,23 @@ def main():
     p.add_argument("--redo", dest="cl_redo", action="append", default=None, metavar="檔:行", help="已有有效判讀的這一行照樣出材料(可給多次)")
     p.add_argument("--withdraw", dest="cl_withdraw", default=None, metavar="檔:行", help="撤回這一行的判讀(配 --reason,至少 10 個實字)")
     p.add_argument("--reason", dest="cl_reason", default=None, help="撤回的理由")
+
+    p = sub.add_parser("choice-ai", help="AI 想的換法:出材料(--template)、收答案(<結果.json> --list <編號> --part <n>)、跑(--run)、處置(--done)、統計(--stats);存活的只提示、不擋")
+    p.add_argument("cai_node", nargs="?", default=None, metavar="計劃", help="計劃筆記的名字(--stats 不用給)")
+    p.add_argument("cai_result", nargs="?", default=None, metavar="結果.json", help="那位 AI 的答案(放 repo 外面;配 --list 與 --part)")
+    p.add_argument("--template", dest="cai_template", action="store_true", help="出材料:寫份清單、印第 1 份;答過而且沒改的地方不再問")
+    p.add_argument("--diff", dest="cai_diff", default=None, metavar="A..B", help="範圍(右端要是 HEAD;不給:跟推送前那一道同一套)")
+    p.add_argument("--branch", dest="cai_branch", default=None, help="用哪個分支的頂端算範圍(不給:目前分支)")
+    p.add_argument("--redo", dest="cai_redo", action="store_true", help="配 --template:只問沒查到的地方(一處最多補問兩次)")
+    p.add_argument("--part", dest="cai_part", type=int, default=None, metavar="N", help="第幾份:配 --list 印那一份;配結果檔是第幾份的答案")
+    p.add_argument("--list", dest="cai_list", default=None, metavar="編號", help="--template 印的清單編號")
+    p.add_argument("--run", dest="cai_run", action="store_true", help="把收下的換法一個一個換上去跑測試(放背景;跑過而且沒變的不重跑)")
+    p.add_argument("--max-seconds", dest="cai_max_seconds", type=float, default=None, metavar="秒", help="配 --run:這次最多跑多久(預設 1800;到了就停,下次接著跑)")
+    p.add_argument("--all", dest="cai_all", action="store_true", help="配 --run:存活的全部印出來,不只前 10 個")
+    p.add_argument("--done", dest="cai_done", default=None, metavar="換法編號", help="記這個提示怎麼處置(配 --as 與 --note;可以重記)")
+    p.add_argument("--as", dest="cai_as", default=None, metavar="test|code|skip", help="補了測試、改了程式、不用管")
+    p.add_argument("--note", dest="cai_note", default=None, help="處置的理由")
+    p.add_argument("--stats", dest="cai_stats", action="store_true", help="全部計劃加起來:提示幾個、處置幾個、真漏洞幾個")
 
     p = sub.add_parser("sync-verified-by", help="補 Check 3 漏寫的 verified_by(dry-run 預設)")
     p.add_argument("--apply", action="store_true", help="真寫入(否則 dry-run 只列)")
@@ -130747,7 +132153,7 @@ def main():
         return cmd_signoff(env, args.node, note=args.note, by=args.by, ref=args.so_ref, expected=args.expected)
     if args.cmd == "choice-points":
         return cmd_choice_points(env, diff=args.cp_diff, branch=args.cp_branch, repo=args.cp_repo)
-    if args.cmd in ("situation-rule", "choice-kill", "choice-layer"):
+    if args.cmd in ("situation-rule", "choice-kill", "choice-layer", "choice-ai"):
         return _main_choice_cmds(env, args)
     if args.cmd == "gov":
         return cmd_gov(env, args.node, since_days=args.since, full=args.full, stats=args.stats, nags=args.gov_nags)

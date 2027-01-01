@@ -1592,10 +1592,11 @@ def t_cs_choice_run_env():
               f"{calls} {_ck_log(klog)}\n{err[-300:]}")
         # 合約測試閘跑 C# 平台那一項拿掉了:它從「C# 綁定測試讀結果檔」起也帶這幾個環境變數、每次跑建結果夾(跟選擇點這邊共用 _cs_trx_run),
         # 不再是「照改動前」(它帶其中五個、不帶記憶體上限);那邊的行為由 t_bound_tests_cs_result_dir_per_run 守(Projects/CSharp綁定測試讀結果檔_計劃 範圍 2)
-        check("S17 kill-add 的試跑、感染觀測另叫的那一次不打開開關(只有跑壞法的指令判壞法那一處與人裁那一處傳選擇點跑法)",
+        check("S17 kill-add 的試跑、感染觀測另叫的那一次不打開開關(只有跑壞法的指令判壞法那兩處——整批、編不過改試下一種——與人裁那一處傳選擇點跑法)",
               "choice_run" not in inspect.getsource(m._kill_add_try) and inspect.getsource(m._ChoiceKillRun.run).count("choice_run=True") == 1
+              and inspect.getsource(m._ChoiceKillRun._cs_next).count("choice_run=True") == 1   # C# 編不過改試下一種:同樣是判壞法
               and inspect.getsource(m._situation_rule_kill).count("choice_run=True") == 1
-              and len(__import__("re").findall(r"(?m)^[^#\n]*\bcmd_guard_kill\([^\n]*(?:\n[^\n]*){0,3}?choice_run=True", inspect.getsource(m))) == 2, "")
+              and len(__import__("re").findall(r"(?m)^[^#\n]*\bcmd_guard_kill\([^\n]*(?:\n[^\n]*){0,3}?choice_run=True", inspect.getsource(m))) == 3, "")
     finally:
         m.cmd_guard_kill, m._kill_run = _CSR_REAL.get("gk", m.cmd_guard_kill), _CSR_REAL.get("run", m._kill_run)
         for b in boxes:
@@ -1859,7 +1860,8 @@ def t_cs_choice_compile_fallback():
               [(r["verdict"], r["compile_error"]) for r in rows] == [("killed", False)], f"rc={rc} {str(rows)[:300]}")
         # 跑壞法的指令:記一筆跑不出結果、原因壞法編不過;之後推送前判定照跑不出結果擋
         boxes.append(_CsrBox({"alphaCase": {"mut": {"1": comp}}, "bravoCase": {"mut": {"1": comp}}}))
-        rc, out, err = _csr_ck(root, fake, boxes[-1], no_merge=True)
+        # 補跑時間設 0:這條守的是編不過而且沒換到下一種的那一行;換得到的由 t_cs_choice_next_candidate 守
+        rc, out, err = _csr_ck(root, fake, boxes[-1], no_merge=True, patch={"_CHOICE_CS_NEXT_K": 0})
         evs = _ck_gov(root, kind="choice-kill")
         check("S12 跑壞法的指令:壞版輸出有錯誤行 → 那個壞法記「跑不出結果」、原因是壞法編不過;同組其餘測試不再跑(壞法那次只叫 1 次)",
               len(evs) == 1 and evs[0]["verdict"] == "no_result" and evs[0]["reason"].startswith("壞法編不過") and rc == 2
@@ -1889,8 +1891,8 @@ def t_cs_choice_compile_fallback():
 
 def t_cs_choice_no_compile_batch():
     """[CSharp選擇點回指 S11] C# 平台不做合批編譯:沒寫 compile_check 不做、明寫 true 也不做並提醒一行、照逐支跑;整趟只跑專案設定的 run_cmd(沒有任何
-    dotnet build);候選 1 編不過記一筆跑不出結果(原因壞法編不過)、不換候選、帳上沒有 invalid 事件;compile_check 不是布林照舊報設定錯誤;
-    Android 平台的預設不動。判準來源:計劃預期值表 S11 五列。翻紅釘:C# 也推編譯指令 → dotnet 紀錄那條紅;編不過換候選 → new_sha 那條紅。"""
+    dotnet build);候選 1 編不過記一筆跑不出結果(原因壞法編不過),整批跑完才換候選 2 並把候選 1 記成 invalid(Projects/選擇點加AI想的換法_計劃 範圍 6 改的;原本不換);compile_check 不是布林照舊報設定錯誤;
+    Android 平台的預設不動。判準來源:計劃預期值表 S11 五列。翻紅釘:C# 也推編譯指令 → dotnet 紀錄那條紅;編不過不換候選 → new_sha 那條紅。"""
     m = _load_lumos_inproc()
     roots, boxes = [], []
     cs_err = "/w/src/App/Vm.cs(5,20): error CS0019: Operator '-' cannot be applied"
@@ -1905,14 +1907,15 @@ def t_cs_choice_no_compile_batch():
             check(f"S11 C# 平台{label}、run_cmd 是 dotnet test 形狀 → 不做合批編譯;整趟沒有任何 dotnet build 呼叫(每次都是專案設定的那條 dotnet test)",
                   len(dn) >= 3 and all(a.startswith("test --filter FullyQualifiedName~") for a in dn) and not any("build" in a for a in dn), f"rc={rc} {dn}\n{err[-300:]}")
             warned = "設了 compile_check: true,這個平台不支援合批編譯,照逐支跑" in err
-            check(f"S11 同上({label}):標準錯誤{'含' if extra else '沒有'}一行這個平台不支援合批編譯的提醒;照逐支跑(有壞法事件)", warned == bool(extra) and len(evs) == 1,
+            check(f"S11 同上({label}):標準錯誤{'含' if extra else '沒有'}一行這個平台不支援合批編譯的提醒;照逐支跑(有壞法事件)", warned == bool(extra) and len(evs) == 2,
                   f"{err[-400:]} {str(evs)[:200]}")
             if not extra:
                 want = _cs_run(root, fake, lambda mm, root=root: mm._choice_compute(Path(root), *_cs_rng(root), None, langs=("csharp",)))[0]
                 x = _choice_line(want, 7, _CS_MAIN)
-                check("S11 某行候選 1 編不過(壞版輸出有 Vm.cs(5,20): error CS0019)→ 跑不出結果 1 筆(原因壞法編不過);沒有 invalid 事件;帳上 new_sha 是候選 1 的(不換候選)",
-                      evs[0]["verdict"] == "no_result" and evs[0]["reason"].startswith("壞法編不過") and _ck_gov(root, kind="invalid") == []
-                      and evs[0]["new_sha"] == x["mutant"]["identity"]["new_sha"] and len(_ck_gov(root, kind="choice-kill")) == 1,
+                check("S11 某行候選 1 編不過(壞版輸出有 Vm.cs(5,20): error CS0019)→ 先記跑不出結果 1 筆(原因壞法編不過、new_sha 是候選 1 的),再換候選 2 跑出結果,候選 1 記成 invalid",
+                      evs[0]["verdict"] == "no_result" and evs[0]["reason"].startswith("壞法編不過")
+                      and evs[0]["new_sha"] == x["mutant"]["identity"]["new_sha"] and [e["new_sha"] for e in _ck_gov(root, kind="invalid")] == [evs[0]["new_sha"]]
+                      and evs[1]["new_sha"] != evs[0]["new_sha"] and evs[1]["verdict"] == "survived",
                       f"{str(evs)[:400]} {x['mutant']['identity']['new_sha']} {_ck_gov(root, kind='invalid')}")
         root, fake = _csr_repo(1, config=_csr_cfg(_CSR_DOTNET_CMD, compile_check="yes"), dotnet=True)
         roots += [root, fake]
@@ -2068,3 +2071,92 @@ def t_cs_choice_run_cmd_guards():
         for b in boxes:
             b.close()
         _ck_cleanup(*roots)
+
+
+# ── C# 編不過改試同一行下一種(Projects/選擇點加AI想的換法_計劃 範圍 6;判準來源:那份計劃〈預期值表〉S17、S18)──
+# 假的測試指令:每行記下換過哪幾種運算子(照出現順序),行為檔 {"<第幾行>": {"bad": 前幾種編不過, "then": kill|pass, "sleep": 編得過的那幾種睡幾秒,
+# "red": 編不過那次結果檔另有一筆失敗}}
+_CSN_RUNNER = r'''import json, os, re, sys, time
+m, top = sys.argv[1], os.getcwd()
+while not os.path.exists(os.path.join(top, "tests", "run.py")):
+    top = os.path.dirname(top)
+src = open(os.path.join(top, "src/App/Vm.cs"), encoding="utf-8").read()
+beh = json.load(open(os.environ["CSR_BEH"], encoding="utf-8"))
+def trx(oc):
+    d = os.environ["VSTestResultsDirectory"]
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "r.trx"), "w", encoding="utf-8") as fh:
+        fh.write('<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult testId="t" testName="x" outcome="%s" />'
+                 '</Results><TestDefinitions><UnitTest name="x" id="t"><Execution id="e" /><TestMethod className="Shop.T" name="%s" /></UnitTest>'
+                 '</TestDefinitions></TestRun>' % (oc, m))
+hit = next((ln for ln in re.findall(r"var k(\d+) = (.*);", src) if ln[1] != "a%s > b%s" % (ln[0], ln[0])), None)
+with open(os.environ["CK_RUNLOG"], "a", encoding="utf-8") as fh:
+    fh.write(json.dumps([m, hit]) + "\n")
+if hit is None:
+    trx("Passed"); sys.exit(0)
+f = os.path.join(os.environ["CSR_STATE"], "k" + hit[0])
+seen = json.load(open(f)) if os.path.exists(f) else []
+if hit[1] not in seen:
+    seen.append(hit[1]); json.dump(seen, open(f, "w"))
+b = beh[hit[0]]
+if seen.index(hit[1]) < b["bad"]:
+    if b.get("red"):
+        trx("Failed")
+    print("/w/src/App/Vm.cs(5,20): error CS0019: bad"); sys.exit(1)
+time.sleep(b.get("sleep", 0))
+trx("Failed" if b["then"] == "kill" else "Passed"); sys.exit(1 if b["then"] == "kill" else 0)
+'''
+
+
+def _csn(beh, **kw):
+    """→ (結果碼, 標準輸出, 標準錯誤, 判定事件, 編不過事件, 換過的寫法 {第幾行: [寫法…]}, run 事件, 統計)。"""
+    import json as _j
+    root, fake = _csr_repo(len(beh), base={"tests/run.py": _CSN_RUNNER})
+    box = _CsrBox(beh)
+    try:
+        rc, out, err = _csr_ck(root, fake, box, no_merge=True, **kw)
+        seen = {f.name[1:]: _j.loads(f.read_text()) for f in (box.tmp / "state").iterdir()}
+        kinds = {k: _ck_gov(root, kind=k) for k in ("choice-kill", "invalid", "run")}
+        _cs_git(root, "add", "-A")   # 統計讀提交過的帳
+        _cs_git(root, "commit", "-qm", "治理帳")
+        st = run(Path(root) / _KSP_V, "gov", "--stats", "--since", "9999").stdout
+        return rc, out, err, kinds["choice-kill"], kinds["invalid"], seen, kinds["run"][-1], st
+    finally:
+        box.close()
+        _ck_cleanup(root, fake)
+
+
+def t_cs_choice_next_candidate():
+    """[選擇點加AI想的換法 S17] C# 換上去編不過 → 自動改試同一行下一種、用它的結果;沒有下一種照擋,而且不記成編不過(記了下次會變成不擋)。
+    翻紅釘:沒有下一種也記編不過 → 第二組紅;計數不扣前一筆 → 「跑 1 個」紅;結果檔有失敗照樣換 → 第三組紅。"""
+    rc, out, err, ev, inv, seen, run, st = _csn({"1": {"bad": 2, "then": "kill"}})
+    check("S17 前兩種編不過、第三種被抓到 → 這一行被抓到、回傳碼 0", rc == 0 and ev[-1]["verdict"] == "killed", f"{rc}\n{out}\n{err[-600:]}")
+    check("S17 印改試 2 次、多花幾秒", re.search(r"C# 編不過改試下一種 2 次、多花 \d+ 秒$", out, re.M) is not None, out)
+    check("S17 三種各不相同,前兩種記成編不過、第三種沒有", len(seen["1"]) == 3 and [e["new_sha"] for e in inv] == [e["new_sha"] for e in ev[:2]] and len(ev) == 3, f"{seen} {inv}")
+    check("S17 同一行以最後一筆為準:這次算跑 1 個、殺掉 1 個", run["ran"] == 1 and run["counts"] == {"killed": 1, "survived": 0, "no_result": 0}
+          and run["single"] + run["merged"] == 1 and run["invalid_n"] == 2 and [e["attempt"] for e in ev] == [1, 1, 1], str(run)[:900])
+    check("S17 統計也照最後一筆:原因欄不數換掉的那兩筆", "[choice-kill/run/" in st and "跑不出結果原因前 5" not in st, st[-1500:])
+    rc, out, err, ev, inv, seen, run, st = _csn({"1": {"bad": 99, "then": "kill"}})
+    n = len(seen["1"])
+    check("S17 全部編不過 → 每一種各試一次,最後照擋(跑不出結果、回傳碼 2)", n >= 2 and rc == 2 and ev[-1]["verdict"] == "no_result" and len(ev) == n
+          and run["counts"]["no_result"] == 1 and "跑不出結果原因前 5:壞法編不過 1\n" in st, f"{rc} {seen}\n{out}\n{st[-900:]}")
+    check("S17 全部編不過的那一行,下次還挑得到壞法(不會變成沒有可用壞法)", "沒有可用壞法" not in out and "候選都編不過" not in out, out)
+    check("S17 最後一種不記成編不過(記了下次會變成沒有可用壞法而不擋)", len(inv) == n - 1 and ev[-1]["new_sha"] not in {e["new_sha"] for e in inv}, str(inv)[:600])
+    rc, out, err, ev, inv, seen, run, st = _csn({"1": {"bad": 1, "then": "kill", "red": True}})
+    check("S17 有編譯錯誤行、但結果檔裡有失敗 → 不換,照現在的跑不出結果擋", rc == 2 and len(seen["1"]) == 1 and not inv and "改試" not in out, f"{rc} {seen}\n{out}")
+    rc, out, err, ev, inv, seen, run, st = _csn({"1": {"bad": 0, "then": "kill"}, "2": {"bad": 1, "then": "pass"}})
+    check("S17 只有編不過的那一行會換;換到的那種沒被抓到 → 算存活", rc == 1 and len(seen["1"]) == 1 and len(seen["2"]) == 2
+          and run["counts"] == {"killed": 1, "survived": 1, "no_result": 0} and "改試下一種 1 次" in out, f"{rc} {seen} {run['counts']}\n{out}")
+
+
+def t_cs_choice_next_time_budget():
+    """[選擇點加AI想的換法 S18] 補跑到時間上限 → 停下、講還有幾行沒換,那幾行照擋,也不記成編不過。"""
+    m = _load_lumos_inproc()
+    check("S18 補跑最多用總時限的四分之一", m._CHOICE_CS_NEXT_K == 0.25)
+    rc, out, err, ev, inv, seen, run, st = _csn({"1": {"bad": 1, "then": "kill", "sleep": 300}, "2": {"bad": 1, "then": "kill", "sleep": 300}},
+                                                patch={"_CHOICE_CS_NEXT_K": 0.005}, env={"LUMOS_KILL_TIMEOUT_FLOOR": "200"}, max_seconds=1200)
+    check("S18 時間用完 → 講還有 2 行沒換,回傳碼照擋", "補跑的時間用完,還有 2 行沒換到下一種" in out and rc == 2, f"{rc}\n{out}\n{err[-500:]}")
+    took = re.search(r"多花 (\d+) 秒", out)
+    check("S18 真的停在上限附近(上限 6 秒,換上去那種要跑 300 秒)", took is not None and int(took.group(1)) < 60, out)
+    check("S18 沒換到的行不算沒跑過", "個沒跑" not in out, out)
+    check("S18 那兩行留著跑不出結果、不記成編不過", run["counts"] == {"killed": 0, "survived": 0, "no_result": 2} and not inv and len(ev) == 2, f"{run['counts']} {inv}")
