@@ -736,7 +736,7 @@ def t_choice_ci_layouts_d():
     check("S3 同一批裡歷史相近的布局,答案跟各自單獨跑一樣", _ckx_run("decl", pair) == alone and all(w == r for _x, w, r in alone), str(alone))
 
 
-_CKX_RECORD = "governance/review-reports/code-選擇點雲端補查/布局窮舉.json"      # 全部組合跑過一次的數字(在本機跑,太久不放常駐)
+_CKX_RECORD = "governance/eval/choice_ci_layouts.json"      # 全部組合跑過一次的數字(在本機跑,太久不放常駐)。不放審查證據資料夾:雲端跑測試時不取出審查證據,讀那邊會找不到檔
 
 
 def _ckx_must(x):
