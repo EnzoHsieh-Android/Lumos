@@ -1,0 +1,295 @@
+# lumos-freeze v1 base=0e87f13b288e8b64fb7f9f599066ddb6bc7df48b from=- head=34322ce420a65be466922f6c2e1269a4bc981555
+diff --git a/docs/lumos-toolchain-knowledge/Issues/從零專案考題送出審查那一瞬間按停仍可能卡住.md b/docs/lumos-toolchain-knowledge/Issues/從零專案考題送出審查那一瞬間按停仍可能卡住.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..8472b87e339464ef291f0a52219af2639a20fb19
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Issues/從零專案考題送出審查那一瞬間按停仍可能卡住.md
+@@ -0,0 +1,41 @@
++---
++type: issue
++status: open
++created: 2027-01-01
++updated: 2027-01-01
++aliases: []
++about_code:
++  - governance/eval/route-benchmark/reviewer.py
++tags:
++  - type/issue
++  - status/open
++  - priority/P3
++  - scope/evals
++summary: |-
++  FLAG:TECHNICAL 從零專案考題的審查席那段,按停剛好落在送出一場審查的那一瞬間,仍可能停不下來;其他時候半秒內會停
++  PITFALL:送出審查的那一瞬間收到停止訊號,整支可能卡住不結束 [出處:2027-01-01 代碼審 code-停止訊號收得到] [根因:送出工作要拿鎖,處理訊號的程式剛好在拿到鎖、還沒登記要放的那一刻丟例外,鎖就不會放] [觸發:在主執行緒拿鎖的同時讓訊號處理丟例外] [不適用:已經送完、正在等結果的時候;那一段主執行緒不碰這種鎖] [repro:審查席改寫標準庫的拿鎖那一步,固定讓訊號落在拿到鎖之後,等結果的舊寫法會卡死;送出那一步是同一類,推論得來、沒有單獨重現]
++  REVISIT:2027-03-31 看真的卡過沒有:沒有就關掉這篇,有就照「什麼條件算修好」修
++---
++# 從零專案考題送出審查那一瞬間按停仍可能卡住
++
++## 症狀
++
++從零專案考題跑到審查席那段時按停、被停掉或關終端,正常半秒內會停。剛好落在「送出一場審查」那一瞬間時,可能停不下來,要自己強制結束。
++
++沒有在真實執行裡看過。一輪只送幾十次,每次都是一瞬間,所以機會很小。
++
++## 根因
++
++送出工作時,標準庫要先拿鎖。停止訊號由主執行緒處理,處理的方式是丟一個例外。例外如果落在「鎖拿到了、還沒登記離開時要放」的那一刻,鎖就沒人放。其他執行緒做完要用同一把鎖,就一直等,整支等不到它們結束。
++
++等結果那一段有過同樣的問題,已經改成主執行緒不碰那種鎖;送出這一步還留著。
++
++## 現在怎麼繞
++
++強制結束那支程式,再自己收掉還在跑的審查與建置(強制結束不會走收尾)。
++
++## 什麼條件算修好
++
++停止訊號落在送出的任何一刻都會停,而且有一支考題把訊號固定在拿到鎖之後那一刻,修之前會卡、修之後會停。可以考慮的方向:訊號只立一個旗標,由主執行緒在送出之間與等結果時自己看;或把送出也交給別的執行緒。這兩個只是想法,動手前要先證明有用。
++
++2027-01-01 決定先不修(Oreo 代裁,待主人複核):機會小、只影響量測工具,不擋任何推送。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/測試執行器.md b/docs/lumos-toolchain-knowledge/Systems/測試執行器.md
+index 80ad9409318b21e5332b0337ab8107d147c997ff..e48908603d4fad07760f0d5d4edf45383ddba065 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/測試執行器.md
++++ b/docs/lumos-toolchain-knowledge/Systems/測試執行器.md
+@@ -61,21 +61,23 @@ summary: |-
+   PITFALL:測試取治理帳的最後一筆,偶爾拿到前一筆而紅 [出處:2026-12-27 合併請求 445 的線上檢查,t_drift_m1_events_and_budget] [根因:例行紀錄與擋下紀錄寫在兩本帳,合讀時照時間排,而時間只到秒;啟動變快後兩筆常落在同一秒] [修法:舊句檢查那一族由 _m1_events 記住看過的先後;其他地方用 _gov_since 比前後差,不取最後一筆] [觸發:同一個測試裡先後寫進兩本帳] [不適用:測試抓到真的沒記帳] [test:t_drift_m1_events_in_write_order]
+   WHY:跳過超過上限判紅時只講兩種可能(現場壞了、這支在這個系統本來就跑不了),不教人調高上限;每行都帶 ✗ [出處:[[Projects/跳過說實話_計劃]]] [因:調高之後少跑的測試就沒人發現;推送紅燈的摘要只撈帶 ✗ 的行] [不選:只能在 Linux 跑的名單(唯一需要它的測試已換掉,名單會變成合法不跑的路)] [test:t_skip_over_message_no_raise_hint]
+   WHY:查「用到沒定義的名稱」看的是每個分檔的原文(標準函式庫的 symtable),不看載入後的函式;有檔解析不了就紅並點名 [出處:2026-12-29 修合併請求 452、453 第一次線上檢查白紅] [因:裝飾過的函式外面包著標準函式庫的程式,看函式會把那一層用的名字當成沒定義,真正的本體、類別的方法、字典裡的 lambda 反而看不到] [不選:沿著 __wrapped__ 往裡找(類別的方法照漏);拆位元碼(慢五倍,指令名隨版本變);ruff(不是依賴,沒裝就變成沒查)] [代價:全域名稱一定要在最外層有定義,只在函式裡用 global 指定的、最外層推導式裡用海象綁的都會被報] [test:t_tsplit_no_undefined_names]
+   WHY:關鍵字子集把「逐一列出真的分檔資料夾」的測試也算成讀測試原文的守衛,改到任何分檔就最先挑,排在改到的測試前面 [出處:2026-12-29 修合併請求 452、453 第一次線上檢查白紅] [因:這種守衛只有整套一起看才會紅,原始碼又不提改到的名字;拿 452、453、454 的範圍重放,原本三次都沒挑到] [不選:在執行器啟動時就查(沙盒只抄入口,分檔裡的名字會被當成沒定義)] [代價:每次改到分檔,推送前這類守衛全部多跑一次(支數會跟著測試增減,不寫死);一次改很多測試時,擠掉的是改到的測試裡最慢的幾支] [test:t_tsplit_keys_suite_part_guards]
+   PITFALL:案例很多的測試,準備步驟自己先把指令跑兩次、結果沒人看,啟動次數變成看得到的三倍而貼近時限 [出處:2026-12-28 合併請求 454 第二次推送被擋] [根因:寫檔與執行寫在同一支輔助函式裡,只要檔的案例也得付執行的錢] [修法:拆成只寫檔與寫檔加執行兩支;案例走 run_inproc,留一次真的啟動守離開碼] [觸發:一支測試用迴圈跑十幾個案例] [不適用:測試抓到真 bug;會裝訊號處理的子指令不能走 run_inproc] [test:t_macrobench_threshold_bad_file]
+   RULE:只給測試用的環境變數(各道閘的生效日、型錄位置、指定控制終端、故障注入)只有測試執行器認,執行器以外一律回預設值;新增一個就要登記進主程式的登記表,名字像生效日的只准登記成測試用(唯一例外是 `LUMOS_CODELOOP_TIER_MATCH_SINCE`,登記成使用者可用,理由寫在登記表旁) [依據:人] [since:2026-12-28] [retire:when-gone:scripts/lumos::_ENV_TEST_ONLY] [confirmed:2026-12-28] [出處:[[Projects/選擇點沒查成就不放行_計劃]] 範圍 6、9] [test:t_test_only_env_ignored_outside_runner] [test:t_env_names_registered] [test:t_tty_override_only_in_test_runner]
+   WHY:單支時限的環境變數 LUMOS_TEST_TIMEOUT 由主程式一支函式讀,執行器與合約測試共用;小數照用,負的、超過一天、不是數字照預設 180 秒並講一句 [出處:[[Projects/檢查變鬆要講出來_計劃]]] [因:兩邊各讀各的時,0.5 在執行器取整成 0 就變成不限時,寫錯字執行器直接當掉] [不選:執行器自己留一份讀法] [不選:主程式載不進來時不限時] [test:t_test_timeout_override_visible]
+   PITFALL:挑文件子集時讀到的類別原始碼是別的檔的幾行,行號剛好落在長字串結尾就整個當掉、推不上去 [出處:2026-12-30 推送前當掉] [根因:分檔都在入口的命名空間執行,類別只記得行號,標準庫拿那個行號去切測試總檔] [觸發:對分檔裡的類別用 inspect.getsource] [不適用:函式(程式物件自己帶檔名);測試抓到名單真的該變] [修法:逐檔看那一行是不是這個類別;切不出來的檔跳過,當場組出來的類別當成讀不到] [test:t_docs_suite_class_source] [test:t_docs_suite_list_survives_line_shift]
+   PITFALL:共用的裝測試工具動作換個地方用就裝不起來,雲端試跑每一台都沒有結果 [出處:2027-01-01 雲端補查合併後] [根因:動作用相對路徑讀版本檔,而試跑把專案放在子資料夾] [觸發:改那支動作、在裡面讀專案的檔;動作歸 [[Systems/bound-tests-gate]],試跑見 [[Systems/雲端試跑]]] [不適用:寫在流程檔裡、固定從專案根跑的步驟] [修法:路徑從動作自己的位置算起] [test:t_cloud_run_tools_find_repo_files]
+   WHY:裝測試工具的共用動作整份釘住,改一步就紅,合併前要真的送一次雲端試跑 [出處:2027-01-01 代碼審第二到四輪] [因:讀文字猜步驟會不會讀不到檔,列壞寫法、只准好寫法都試過,連三輪被新寫法穿過;找不找得到只有真的跑才知道] [不選:繼續補判讀規則] [代價:每次改步驟都要更新考題記的指紋;有沒有真的送試跑,考題看不出來] [test:t_cloud_run_tools_find_repo_files]
+-  PITFALL:測速度的考題沒變慢也紅,測試重新分組後連紅、重跑也沒用 [出處:2027-01-01 線上檢查連紅兩次] [根因:同一個程序跑了上百支考題後物件很多,Python 完整清一次記憶體要一秒多,剛好落在計時的那一段] [觸發:在考題自己的程序裡量一小段計算、再跟固定秒數比] [不適用:量到的時間隨輸入變大而暴增,那是測試抓到真的變慢;量的是另開的程序] [修法:計時那一段關掉記憶體回收、結束還原成原本的狀態,時限不動] [test:t_psrc_inline_linear_time]
++  PITFALL:測速度的考題沒變慢也紅,測試重新分組後連紅、重跑也沒用 [出處:2027-01-01 線上檢查連紅兩次] [根因:同一個程序跑了上百支考題後物件很多,Python 完整清一次記憶體要一秒多,剛好落在計時的那一段] [觸發:在考題自己的程序裡量一小段計算、再跟固定秒數比] [不適用:量到的時間隨輸入變大而暴增,那是測試抓到真的變慢;量的是另開的程序] [修法:執行器在每支開跑前先收一次、再把還活著的物件排除在外;計時那一段自己會建很多物件的,另外在那一段關掉回收再還原,時限不動] [test:t_runner_settles_gc_before_each_test]
++  PITFALL:考「剛寫完就看」的題,機器一慢就紅 [出處:2027-01-01 主線合併後第一次檢查] [根因:題目寫完檔才去拍快照,兩步隔了超過 1 秒,就不算剛寫完] [觸發:考題要求某兩步在幾秒內做完才成立] [不適用:時鐘釘好了還紅,那是測試抓到真的改壞] [修法:讀出檔案時間,把被測程式看到的現在釘在固定距離,門檻兩邊各考一次;檔案的狀態變動時間由系統記、不能指定,所以釘時鐘不釘檔案] [test:t_cmdpush_idle_cost_bounded]
++  WHY:清記憶體的時間在執行器一處處理,不逐支改六十多支計時的考題 [出處:2027-01-01 雲端同一組原版與新版對照] [因:前面考題累積的物件每次完整清都要重掃,收一次再排除之後不用;量過沒有變慢、記憶體尖峰沒有變高] [代價:活過下一支開跑的物件之後變成循環垃圾就收不回來,要看記憶體] [不選:整支執行器關掉回收,垃圾會一直留著] [test:t_runner_settles_gc_before_each_test]
+ verified_by:
+   - "[[Verification/推送排隊與挑測試修復_2026-12-23]]"
+   - "[[Verification/2026-12-25_測試牆鐘門檻盤點]]"
+   - "[[Verification/本機測試共用名額_2026-12-27]]"
+   - "[[Verification/沒定義名稱檢查與壞門檻檔測試_2026-12-29]]"
+   - "[[Verification/檢查變鬆要講出來_甲_2026-12-30]]"
+ ---
+ # 測試執行器
+ 
+ 測試總檔支援拆成分檔(2026-12-24):入口檔尾把分檔資料夾裡的 `test_*.py` 照檔名載進來,沒有那個資料夾就照舊。切檔與舊分支搬移見 [[Systems/測試分檔工具]],簽章見 [[Systems/anchor-integrity]]。
+diff --git a/scripts/lumos_tests/test_022_runner_default.py b/scripts/lumos_tests/test_022_runner_default.py
+index 322be7f262a3e2c6b980ac138acf3ea65e48366f..9eabfd5539f9dac701fce26d621a766be2deaac2 100644
+--- a/scripts/lumos_tests/test_022_runner_default.py
++++ b/scripts/lumos_tests/test_022_runner_default.py
+@@ -1126,20 +1126,74 @@ def t_runner_now_file():
+         check("①檔案裡是當時在跑的那一支與進度", "t_zzfan_c" in got and "第 3 支(共 4 支)" in got, got)
+         check("②前面跑完的輸出已經在日誌裡", "假的過 t_zzfan_b" in r.stdout, r.stdout[-300:])
+         r = _fan_run(runner, marks, "--shard", "1/1", "--now-file", str(now))
+         check("③正常跑完 → 寫都跑完了", r.returncode == 0 and "都跑完了" in now.read_text(encoding="utf-8"), (r.returncode, now.read_text(encoding="utf-8")))
+         r = _fan_run(runner, marks, "--shard", "1/1", "--now-file", str(runner / "now.txt"))   # 上層是檔案、不是資料夾
+         check("④檔案寫不進去 → 照跑、照綠", r.returncode == 0 and "4 passed, 0 failed" in r.stdout, (r.returncode, r.stderr[-300:]))
+     finally:
+         _sh.rmtree(box, ignore_errors=True)
+ 
+ 
++def t_runner_settles_gc_before_each_test():
++    """每支測試開跑前,上一支留下的垃圾已經收掉、還活著的大量物件不會再被掃到;測試自己新建的垃圾照常收得到。
++    數物件,不看秒數。應抓到的錯:沒收就排除(垃圾留到結束)、只收不排除(每次清記憶體都要掃過前面累積的物件)、只在開頭做一次。"""
++    import shutil as _sh
++    fake = '''
++
++class _ZzNode:
++    pass
++
++
++def _zz_cycle():
++    import weakref
++    a = _ZzNode()
++    a.me = a
++    return weakref.ref(a)
++
++
++_ZZ_KEEP, _ZZ_GONE = [], []
++
++
++def _zz_look(n):
++    import gc
++    seen = len(gc.get_objects())
++    check(f"第 {n} 支:前面留著的 {len(_ZZ_KEEP) * 100000} 個物件不會被掃到", seen < 50000, seen)
++    check(f"第 {n} 支:上一支的垃圾收掉了", all(r() is None for r in _ZZ_GONE), [r() for r in _ZZ_GONE])
++    mine = _zz_cycle()
++    gc.collect()
++    check(f"第 {n} 支:自己新建的垃圾照常收得到", mine() is None, "")
++    _ZZ_KEEP.append([[i] for i in range(100000)])
++    gc.disable()      # 垃圾留給執行器收,不要剛好被自動的那次收走
++    _ZZ_GONE.append(_zz_cycle())
++
++
++def t_zzgc_1():
++    _zz_look(1)
++
++
++def t_zzgc_2():
++    _zz_look(2)
++
++
++def t_zzgc_3():
++    _zz_look(3)
++'''
++    box, runner, marks = _fan_box()
++    try:
++        tail = '\n\nif __name__ == "__main__":'
++        runner.write_text(runner.read_text(encoding="utf-8").replace(tail, fake + tail), encoding="utf-8")
++        r = _fan_run(runner, marks, "-k", "t_zzgc_")
++        check("三支都跑了、九條都過", r.returncode == 0 and "9 passed, 0 failed" in r.stdout, r.stdout[-900:] + r.stderr[-300:])
++    finally:
++        _sh.rmtree(box, ignore_errors=True)
++
++
+ def t_runner_names_test_that_fetches_history():
+     """雲端跑全套的機器只抓最新一版的檔,查舊版會臨時連網(每抓一次 git 留一個 .promisor):結尾與機讀摘要列出哪一支、幾次,講明只列不判紅、
+     同時跑兩份會多列;單一份與預設切片都印得出來。一次都沒抓的不印。翻紅釘:不減前值 → ①紅;彙總不收或不印 → ②紅;沒抓也印 → ③紅;不接找不到 git → ④紅。"""
+     import json as _j, shutil as _sh, subprocess as _sp
+     for label, count, how in (("①一份", 100, ("--shard", "1/1")), ("②切片", 3, ()), ("③沒抓", 0, ("--shard", "1/1"))):
+         box, runner, marks = _fan_box()
+         try:
+             _sp.run(["git", "init", "-q", str(box)], capture_output=True)
+             r = _fan_run(runner, marks, *how, "--json-summary", str(box / "s.json"), mode=f"fetch{count}", env_extra={"LUMOS_TEST_SHARDS": "2"})
+             check(f"{label}:不影響過不過", r.returncode == 0 and "4 passed, 0 failed" in r.stdout, r.stdout[-600:] + r.stderr[-300:])
+diff --git a/scripts/lumos_tests/test_command_notes.py b/scripts/lumos_tests/test_command_notes.py
+index 16a88c9e87b93e665e97e8f64f098618ab8f0bbf..2bd823e6e12debad5f935ccf893b6284b4f984fc 100644
+--- a/scripts/lumos_tests/test_command_notes.py
++++ b/scripts/lumos_tests/test_command_notes.py
+@@ -1978,20 +1978,22 @@ def t_cmdpush_both_hooks_guarded():
+             check(f"★改壞★ {name}:會紅", got != [], got)
+         _cn_copy_hooks(c)
+         (c.hooks / "_hookshared.py").unlink()
+         r = edit_hook(c)
+         check("共用檔不見:改檔前掛鉤講沒推成、離開碼 0、沒有執行對方的程式", r.returncode == 0 and "沒推成" in r.stdout and "lumos install" in r.stdout and _cn_marks(marks) == [], r.stdout + r.stderr)
+ 
+ 
+ def t_cmdpush_idle_cost_bounded():
+     """[S11] 沒改檔時的成本用次數守,不看秒數:開 git 的次數固定,不讀檔案內容、不讀別人的時段檔、不寫存檔、不載入推筆記那支。
+     應抓到的錯:逐檔開 git、每條指令重讀內容、切分支後每條都重讀。"""
++    from types import SimpleNamespace
++    from unittest.mock import patch
+     def tally(c):
+         s = c.seen()
+         repo, cache = str(c.repo), str(c.cache())
+         return {"git": len(s["spawn"]), "content": sum(p.startswith(repo) and p.endswith(".py") for p in s["read"]),
+                 "others": len({p for p in s["read"] if p.endswith(".spans")}) - 1, "saved": sum(p.startswith(cache) and ".json" in p and not p.endswith(".lock") for p in s["write"]),
+                 "lstat": s["lstat"], "impact": any(p.endswith("impact-hook.py") for p in s["read"])}
+ 
+     def idle(c):
+         c.spy = {}
+         out = []
+@@ -2054,23 +2056,29 @@ def t_cmdpush_idle_cost_bounded():
+     check("開 git 的次數跟檔案數無關", [x["git"] for x in small[1]] == [x["git"] for x in big[1]] == [0, 3], (small[1], big[1]))
+     check("看時間的次數不隨筆記檔增加", small[2][1]["lstat"] - small[1][1]["lstat"] < 20, (small[1][1], small[2][1]))
+     check("多 4,950 支程式檔,看時間的次數就多 4,950 次左右(每支一次)", 4950 <= big[1][1]["lstat"] - small[1][1]["lstat"] <= 4970, (small[1][1], big[1][1]))
+     check("★前置★ 碰一下那條真的重讀了內容", small[3]["content"] >= 50 and big[3]["content"] >= 5000, (small[3], big[3]))
+     check("候選變多時開 git 的次數不變", small[3]["git"] == big[3]["git"], (small[3], big[3]))
+     check("同 repo 的工作區變多時開 git 的次數不變", [x["git"] for x in t1] == [x["git"] for x in t20], (t1, t20))
+     with _cn({"src/f1.py": "x\n"}) as c:
+         cf = _cn_cf()
+         c.note("src/f1.py")
+         c.run("ls")
+-        st = cf.new_state(str(c.repo))
+-        cf.shoot(st, str(c.repo), "", time.monotonic() + 30)
+-        check("看的當下才寫的檔:時間清成 0,下一條一定再讀一次", st["files"]["src/f1.py"][0] == 0, st["files"])
++        wrote = os.lstat(c.repo / "src/f1.py").st_ctime_ns
++        for name, ago, want in (("寫完 0.9 秒就看:時間清成 0,下一條一定再讀一次", 0.9, 0), ("寫完 1.1 秒才看:時間留著,下一條不用再讀", 1.1, wrote)):
++            # 「現在幾點」釘在離寫檔固定的距離,不靠這台機器跑得夠快(2027-01-01 主線紅過:寫完到拍照隔了超過 1 秒)。
++            # 檔案這個時間是系統記的,程式只能刷新、不能指定,所以釘的是時鐘
++            clock = SimpleNamespace(monotonic=time.monotonic, time_ns=lambda ago=ago: wrote + int(ago * 10**9))
++            st = cf.new_state(str(c.repo))
++            with patch.object(cf, "time", clock):
++                cf.shoot(st, str(c.repo), "", time.monotonic() + 30)
++            check(name, st["files"]["src/f1.py"][0] == want, (wrote, st["files"]))
+ 
+ 
+ def _cn_rows(file):
+     """設定檔 → {(事件, 工具, 掛鉤檔名, 秒數)}。"""
+     d = json.loads(file.read_text(encoding="utf-8"))["hooks"]
+     return sorted((ev, e.get("matcher", ""), re.search(r"([\w-]+)\.py", h["command"])[1], h["timeout"]) for ev, es in d.items() for e in es for h in e["hooks"])
+ 
+ 
+ def t_cmdpush_codex_and_old_installs():
+     """[S12] 裝出來的兩家設定、舊安裝混用、少檔與版本不合。
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index d53fe1e64f83f729d99abdbeb34ec789bfa26931..551d3537b9cea45e2cf5c7c1d435d5cd98e95b1b 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -5,20 +5,21 @@
+ # MIT licensed. Full text: scripts/lumos header, or LICENSE at
+ # https://github.com/EnzoHsieh-Android/Lumos
+ """test_lumos.py — lumos 行為鎖定測試(stdlib only,零依賴)
+ 
+ 跑法: python3 scripts/test_lumos.py
+ 退出碼: 0 全過 / 1 有失敗(CI 可用)
+ 
+ 涵蓋 2026-06-13 Sonnet 對抗審計找到的 bug + 核心讀寫行為。每個 fixture 對應一條
+ [[2026-06-13_lumos審計與測試套件]] 列出的優先案例。
+ """
++import gc
+ import subprocess
+ import sys
+ import tempfile
+ import unicodedata
+ from pathlib import Path
+ 
+ try:
+     sys.stdout.reconfigure(encoding="utf-8")   # cp950 印 ✓/✗ 會 UnicodeEncodeError
+ except Exception:
+     pass
+@@ -586,20 +587,30 @@ def _fetch_count(folder):
+ 
+ 
+ def _print_fetches(counts):
+     """結尾列出抓過的測試,多的在前;一支都沒有就不印。只列不判紅。單一程序與預設切片共用。"""
+     if counts:
+         top = sorted(counts.items(), key=lambda x: -x[1])
+         print("跑的期間臨時連網抓過檔案的測試(只列出來,不判紅;同一台同時跑兩份、共用一個 repo 時,另一份那時在跑的測試也會被列進來):"
+               + "、".join(f"{k} {n} 次" for k, n in top[:10]) + (f"…共 {len(top)} 支" if len(top) > 10 else ""))
+ 
+ 
++def _settle_gc():
++    """每支測試開跑前:先收掉上一支留下的垃圾,再把還活著的物件排除在之後的清記憶體之外。
++    為什麼:同一個程序跑上百支後累積兩百萬個物件,Python 完整清一次要一秒多,剛好落在計時的那一段,程式沒變慢也會紅
++    (2027-01-01 線上連紅兩次)。在這裡一處做,不用每支計時的測試各自關回收。
++    順序不能反:先排除再收,垃圾會被當成還活著的留到結束。測試自己新建的物件照常會被收,靠回收判斷的測試不受影響。
++    管不到的:測試自己在計時那一段建了很多物件,清那些的時間還是算它的。"""
++    gc.collect()
++    gc.freeze()
++
++
+ def _write_now_file(path, line):
+     """--now-file:先把目前為止的輸出沖進日誌,再把這一行寫進 path;沒給檔就什麼都不做。寫不進去不影響測試,只少這個線索。"""
+     if path is None:
+         return
+     sys.stdout.flush()   # 日誌導到檔案時有緩衝,不沖的話被砍掉時最後幾支的輸出(含紅的)看不到
+     try:
+         _write_text_atomic(path, line + "\n")   # 原子換名:剛好在寫的當下被砍,檔案裡仍是上一支,不會是空的
+     except OSError:
+         pass
+ 
+@@ -1435,20 +1446,21 @@ def main():
+         _apply_test_timeout()
+         print(f"lumos 測試({len(tests)} 案例)")
+         _shared = _share_build(_args, len(tests), _run_root)
+         global FAIL, SKIP
+         _failed_names = []
+         _pack_dir = _fetch_pack_dir()
+         for _nth, t in enumerate(tests, 1):
+             _write_now_file(_now_file, f"{_time_slow.strftime('%H:%M:%S')} 開始跑第 {_nth} 支(共 {len(tests)} 支):{t.__name__}")
+             _round_fail_before, _round_pass_before = FAIL, PASS
+             _fetch_before = _fetch_count(_pack_dir)
++            _settle_gc()
+             _dur_start = _time_slow.time()
+             try:
+                 # ★單一處的自動規則,不往每支測試塞一行★:`t_slim_*` 整族驗的是「交付包」
+                 # (slim/ 底下的產物 + slim-gen/slim-scan),那是來源 repo 專用。用前綴在
+                 # 這裡一次涵蓋,★新增的 t_slim_* 自動繼承★——往 40 個函式各插一行才是
+                 # 會漏的分支簿記(本專案 2026-08-01 剛因同型簿記漏一條被代碼審抓到)。
+                 # 判定仍是狀態驅動:`slim/` 真的在(來源 repo)就照跑,零行為改變。
+                 if t.__name__.startswith("t_slim_"):
+                     _need_src("slim")
+                 _fail_before, _pass_before = FAIL, PASS
