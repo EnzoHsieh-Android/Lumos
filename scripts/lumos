@@ -125075,15 +125075,19 @@ def _cai_text(rel, raw):
     return ([], why) if why else (text.removeprefix("\ufeff").split("\n"), None)
 
 
-def _cai_code(rr, base, head):
-    """這次改到的 Kotlin、C# 正式碼 → ({檔: [行…]}, {檔: 改到的行號}, {讀不了的檔: 原因})。只刪了行的檔也算;測試、產生出來的、設定排除的不算。"""
+def _cai_code(rr, base, head, cache=None, langs=_CAI_LANGS):
+    """這次改到的 Kotlin、C# 正式碼 → ({檔: [行…]}, {檔: 改到的行號}, {讀不了的檔: 原因})。只刪了行的檔也算;測試、產生出來的、設定排除的不算。
+    cache、langs:推送前那一輪給的快取,與這次真的改到的語言。同一輪算過這段範圍、而且包含這幾個語言的,直接拿來用:重算一次要叫約一百次 git。"""
     rng, info = f"{base}..{head}", {}
-    changed = _choice_changed_cached(rr, rng, head, langs=_CAI_LANGS, info=info, bad_names_ok=True)[0]
+    had = next((k[3] for k in cache or () if isinstance(k, tuple) and k[:3] == ("changed", rng, head) and set(langs) <= set(k[3])), None)
+    if had:
+        _choice_changed_subset(cache, rng, head, had, langs)
+    changed = _choice_changed_cached(rr, rng, head, cache=cache, langs=langs, info=info, bad_names_ok=True)[0]
     near, bad = _cai_near(rr, rng), {f: str(w) for f, w in (info.get("bad") or {}).items()}
     lines = {f: v["text"].removeprefix("\ufeff").split("\n") for f, v in changed.items()}
     cut = [f for f, why in (info.get("why") or {}).items() if why == "沒有增行" and f in near]
     if cut:
-        vend, lst = _vendored_skip(rr, rng), _drift_list(rr, head)
+        vend, lst = _vendored_skip(rr, rng, paths=cut), _drift_list(rr, head)
         decl = _srcset_decl_at(rr, rng)[0]
         layout = _nodehome_layout(lst[1], decl) if lst else ({}, {}, {}, decl)
         dirs = _choice_skip_dirs_at(rr, rng)[0]
@@ -126052,8 +126056,8 @@ def _cai_summary(m, n, cs_off):
     return f"{held};沒查到 {n['gap']} 處" + "".join(t for k, t in (("bad", f";{n['bad']} 支檔讀不了,沒查"), ("pending", f";還有 {n['pending']} 份沒收到"), ("fresh", f";新改的 {n['fresh']} 處沒問")) if n[k])
 
 
-def _cai_push_text(rr, rel, base, head, marked, cache=None, cs_off="", cs_here=False):
-    """一份計劃在推送前的那一行。cs_off:C# 這次為什麼不跑,要跑是空的;cs_here:這次改到 C#。"""
+def _cai_push_text(rr, rel, base, head, marked, cache=None, cs_off="", cs_here=False, langs=_CAI_LANGS):
+    """一份計劃在推送前的那一行。langs:這次改到的語言;cs_off:C# 這次為什麼不跑,要跑是空的;cs_here:這次改到 C#。"""
     try:
         m = _choice_ai_module()
     except (ImportError, OSError, ValueError) as e:
@@ -126062,7 +126066,7 @@ def _cai_push_text(rr, rel, base, head, marked, cache=None, cs_off="", cs_here=F
     cmd = f"lumos choice-ai {_sh_quote(Path(rel).stem)}"
     if why or not doc or not doc["asks"]:
         return f"沒查成({_kill_esc(why) or '沒出過材料'});" + ("" if why else f"要查:{cmd} --template") + (f";{cs_off}" if cs_off and cs_here else "")
-    lines, _near, bad = _cai_code(rr, base, head)
+    lines, _near, bad = _cai_code(rr, base, head, cache, langs)
     # 有跑出結果的才要算測試現在的指紋(看結果是不是舊的)
     tests = _cai_tests(rr, rel, m, base, head, cache=cache)[2] if any(v["result"] in m.SETTLED for v in doc["variants"]) else "?"
     n = _cai_numbers(m, doc, lines, tests, len(bad), _cai_mark(m, marked, lines), bool(cs_off))
@@ -126093,12 +126097,13 @@ def _cai_push(run):
             return
         plans, why, meta = _choice_spec_calc(run.rr, run.rng, run.at, cache=run.cache)
         touched = [] if why else _spec_gate_touched_plans(meta["vrel"], meta["touched"])
-        cs_here = any(v[0] == "csharp" for v in run.entries.values())
+        langs = tuple(x for x in _CAI_LANGS if any(v[0] == x for v in run.entries.values()))
+        cs_here = "csharp" in langs
         cs_off, odd = _cai_cs(run.rr)
         odd = f";{odd}" if odd and cs_here else ""
         for p in [] if why else sorted(plans):
             if _plan_live(p + ".md", meta["env"].notes.get(p + ".md"), touched):
-                print(f"{head}({_kill_esc(Path(p).name)[:60]}):{_cai_push_text(run.rr, p + '.md', run.rng.split('..')[0], run.at, run.box.get('lines') or [], run.cache, cs_off, cs_here)}{odd}")
+                print(f"{head}({_kill_esc(Path(p).name)[:60]}):{_cai_push_text(run.rr, p + '.md', run.rng.split('..')[0], run.at, run.box.get('lines') or [], run.cache, cs_off, cs_here, langs)}{odd}")
         if why:
             print(f"{head}:算不出來({_kill_esc(str(why))[:160]})")
     except Exception as e:

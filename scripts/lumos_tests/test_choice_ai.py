@@ -673,6 +673,50 @@ def t_choice_ai_not_checked():
     one("S15 全部逾時 → 沒查成,不印存活 0 個", "沒查成(2 個逾時)", no="存活")
 
 
+def t_choice_ai_push_reuses_scan():
+    """[S14]:推送前那一行沿用那一輪算過的改動清單,不再算一次(重算要叫約一百次 git);印的字跟自己重算時一字不差。"""
+    b = _CaiBox(2, change={"src/App/Cut.cs": "class Cut\n{\n    int A;\n}\n"}, base={"src/App/Cut.cs": "class Cut\n{\n    int A;\n    int Gone;\n}\n"})
+    b.ask({"P1": [_cai_swap(1)], "P2": "看不出差別"})
+    b.cli("--run")
+    seen, L = {"n": 0, "on": False}, _load_lumos_inproc()
+    real = {k: getattr(L, k) for k in ("_cai_push", "_choice_changed", "_vendored_range_states", "_cai_code")}
+
+    def push(run):
+        seen["on"] = True
+        try:
+            return real["_cai_push"](run)
+        finally:
+            seen["on"] = False
+
+    def counted(k):
+        def f(*a, **kw):
+            seen["n"] += seen["on"]
+            return real[k](*a, **kw)
+        return f
+    watch = {"_cai_push": push, **{k: counted(k) for k in ("_choice_changed", "_vendored_range_states")}}
+    fast = _cai_pushed(b, patch=watch)
+    check("S14 那一行印得出來,而且沒有重算改動清單", len(fast[2]) == 1 and "有結論 1 個" in fast[2][0] and seen["n"] == 0, (seen["n"], fast[2]))
+    slow = _cai_pushed(b, patch={**watch, "_cai_code": lambda rr, base, head, *_a: real["_cai_code"](rr, base, head)})
+    check("S14 ★對照★ 不給快取就會重算,數得到", seen["n"] > 0, seen["n"])
+    check("S14 沿用跟重算,全部輸出一字不差", fast[:2] == slow[:2], (fast[1][-600:], slow[1][-600:]))
+    # 存的那份少了這次的語言:不能拿來用(那種語言的檔會整個不見);多了別的語言:濾出來用,不重算
+    git = lambda *a: subprocess.run(["git", *a], cwd=b.root, capture_output=True, text=True, check=True).stdout.strip()      # noqa: E731
+    base, head, rr = git("rev-parse", "main"), git("rev-parse", "HEAD"), Path(b.root)
+    fresh, rng, cs = L._cai_code(rr, base, head), f"{base}..{head}", ("csharp",)
+    one = {("changed", rng, head, ("kotlin",)): (({}, [], []), {})}
+    check("S14 存的那份沒有這次的語言 → 重算,檔沒有不見", _CS_MAIN in fresh[0] and L._cai_code(rr, base, head, one, cs) == fresh, list(fresh[0]))
+    other = {("changed", f"{head}..{head}", head, cs): (({}, [], []), {}), ("changed", rng, base, cs): (({}, [], []), {})}
+    check("S14 存的是別段範圍或別的版本 → 重算", L._cai_code(rr, base, head, dict(other), cs) == fresh, list(other))
+    more, both = dict(other), ("kotlin", "csharp")      # 前面擺著別段範圍的,也要找得到對的那一份
+    L._choice_changed_cached(rr, rng, head, cache=more, langs=both, info={}, bad_names_ok=True)
+    seen.update(n=0, on=True)
+    L._choice_changed = counted("_choice_changed")
+    try:
+        check("S14 存的那份語言比較多 → 濾出來用,結果一樣、不重算", L._cai_code(rr, base, head, more, cs) == fresh and seen["n"] == 0, seen["n"])
+    finally:
+        L._choice_changed = real["_choice_changed"]
+
+
 def t_choice_ai_push_switch():
     """[S16]:關掉時推送前印關掉了;寫錯照開並提醒。"""
     b = _CaiBox(1, config={**_CAI_RUN_CFG, "choice_ai": {"gate": "off"}})
