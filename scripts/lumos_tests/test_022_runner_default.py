@@ -1133,6 +1133,65 @@ def t_runner_now_file():
         _sh.rmtree(box, ignore_errors=True)
 
 
+def t_runner_settles_gc_before_each_test():
+    """每支測試開跑前,上一支留下的垃圾已經收掉、還活著的大量物件不會再被掃到;測試自己新建的垃圾照常收得到。
+    數物件,不看秒數;挑幾支跑與切片各跑一次(雲端跑全套走切片)。應抓到的錯:沒收就排除(垃圾留到結束)、只收最近建的(放久的垃圾一排除就收不回來)、
+    只收不排除(每次清記憶體都要掃過前面累積的物件)、只在開頭做一次、切片時沒做、順手把自動回收關掉。"""
+    import shutil as _sh
+    fake = '''
+
+class _ZzNode:
+    pass
+
+
+def _zz_old_garbage():
+    """放久了才變成的垃圾:還有人用的時候先收過一次,再放手。自動回收不會馬上掃到它,要整份收才收得掉。"""
+    import gc
+    import weakref
+    a = _ZzNode()
+    a.me = a
+    gc.collect()
+    return weakref.ref(a)
+
+
+_ZZ_KEEP, _ZZ_GONE = [], []
+
+
+def _zz_look(n):
+    import gc
+    check(f"第 {n} 支:自動回收還開著", gc.isenabled(), "")
+    seen = len(gc.get_objects())
+    check(f"第 {n} 支:前面留著的 {len(_ZZ_KEEP) * 100000} 個物件不會被掃到", seen < 50000, seen)
+    check(f"第 {n} 支:上一支的垃圾收掉了", all(r() is None for r in _ZZ_GONE), [r() for r in _ZZ_GONE])
+    mine = _zz_old_garbage()
+    gc.collect()
+    check(f"第 {n} 支:自己新建的垃圾照常收得到", mine() is None, "")
+    _ZZ_KEEP.append([[i] for i in range(100000)])
+    _ZZ_GONE.append(_zz_old_garbage())
+
+
+def t_zzgc_1():
+    _zz_look(1)
+
+
+def t_zzgc_2():
+    _zz_look(2)
+
+
+def t_zzgc_3():
+    _zz_look(3)
+'''
+    box, runner, marks = _fan_box()
+    try:
+        tail = '\n\nif __name__ == "__main__":'
+        runner.write_text(runner.read_text(encoding="utf-8").replace(tail, fake + tail), encoding="utf-8")
+        for label, want, how in (("挑幾支跑", 12, ("-k", "t_zzgc_")), ("切片", 16, ("--shard", "1/1"))):      # 切片那次連沙盒原本的四支一起跑
+            r = _fan_run(runner, marks, *how)
+            check(f"{label}:三支都跑了、每條都過", r.returncode == 0 and f"{want} passed, 0 failed" in r.stdout, r.stdout[-1500:] + r.stderr[-300:])
+    finally:
+        _sh.rmtree(box, ignore_errors=True)
+
+
 def t_runner_names_test_that_fetches_history():
     """雲端跑全套的機器只抓最新一版的檔,查舊版會臨時連網(每抓一次 git 留一個 .promisor):結尾與機讀摘要列出哪一支、幾次,講明只列不判紅、
     同時跑兩份會多列;單一份與預設切片都印得出來。一次都沒抓的不印。翻紅釘:不減前值 → ①紅;彙總不收或不印 → ②紅;沒抓也印 → ③紅;不接找不到 git → ④紅。"""

@@ -1985,6 +1985,8 @@ def t_cmdpush_both_hooks_guarded():
 def t_cmdpush_idle_cost_bounded():
     """[S11] 沒改檔時的成本用次數守,不看秒數:開 git 的次數固定,不讀檔案內容、不讀別人的時段檔、不寫存檔、不載入推筆記那支。
     應抓到的錯:逐檔開 git、每條指令重讀內容、切分支後每條都重讀。"""
+    from types import SimpleNamespace
+    from unittest.mock import patch
     def tally(c):
         s = c.seen()
         repo, cache = str(c.repo), str(c.cache())
@@ -2061,9 +2063,15 @@ def t_cmdpush_idle_cost_bounded():
         cf = _cn_cf()
         c.note("src/f1.py")
         c.run("ls")
-        st = cf.new_state(str(c.repo))
-        cf.shoot(st, str(c.repo), "", time.monotonic() + 30)
-        check("看的當下才寫的檔:時間清成 0,下一條一定再讀一次", st["files"]["src/f1.py"][0] == 0, st["files"])
+        wrote = os.lstat(c.repo / "src/f1.py").st_ctime_ns
+        for name, ago, want in (("寫完 0.9 秒就看:時間清成 0,下一條一定再讀一次", 0.9, 0), ("寫完 1.1 秒才看:時間留著,下一條不用再讀", 1.1, wrote)):
+            # 「現在幾點」釘在離寫檔固定的距離,不靠這台機器跑得夠快(2027-01-01 主線紅過:寫完到拍照隔了超過 1 秒)。
+            # 檔案這個時間是系統記的,程式只能刷新、不能指定,所以釘的是時鐘
+            clock = SimpleNamespace(monotonic=time.monotonic, time_ns=lambda ago=ago: wrote + int(ago * 10**9))
+            st = cf.new_state(str(c.repo))
+            with patch.object(cf, "time", clock):
+                cf.shoot(st, str(c.repo), "", time.monotonic() + 30)
+            check(name, st["files"]["src/f1.py"][0] == want, (wrote, st["files"]))
 
 
 def _cn_rows(file):

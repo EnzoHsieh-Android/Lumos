@@ -12,6 +12,7 @@
 涵蓋 2026-06-13 Sonnet 對抗審計找到的 bug + 核心讀寫行為。每個 fixture 對應一條
 [[2026-06-13_lumos審計與測試套件]] 列出的優先案例。
 """
+import gc
 import subprocess
 import sys
 import tempfile
@@ -591,6 +592,16 @@ def _print_fetches(counts):
         top = sorted(counts.items(), key=lambda x: -x[1])
         print("跑的期間臨時連網抓過檔案的測試(只列出來,不判紅;同一台同時跑兩份、共用一個 repo 時,另一份那時在跑的測試也會被列進來):"
               + "、".join(f"{k} {n} 次" for k, n in top[:10]) + (f"…共 {len(top)} 支" if len(top) > 10 else ""))
+
+
+def _settle_gc():
+    """每支測試開跑前:先收掉上一支留下的垃圾,再把還活著的物件排除在之後的清記憶體之外。
+    為什麼:同一個程序跑上百支後累積兩百萬個物件,Python 完整清一次要一秒多,剛好落在計時的那一段,程式沒變慢也會紅
+    (2027-01-01 線上連紅兩次)。在這裡一處做,不用每支計時的測試各自關回收。
+    順序不能反:先排除再收,垃圾會被當成還活著的留到結束。測試自己新建的物件照常會被收,靠回收判斷的測試不受影響。
+    管不到的:測試自己在計時那一段建了很多物件,清那些的時間還是算它的。"""
+    gc.collect()
+    gc.freeze()
 
 
 def _write_now_file(path, line):
@@ -1442,6 +1453,7 @@ def main():
             _write_now_file(_now_file, f"{_time_slow.strftime('%H:%M:%S')} 開始跑第 {_nth} 支(共 {len(tests)} 支):{t.__name__}")
             _round_fail_before, _round_pass_before = FAIL, PASS
             _fetch_before = _fetch_count(_pack_dir)
+            _settle_gc()
             _dur_start = _time_slow.time()
             try:
                 # ★單一處的自動規則,不往每支測試塞一行★:`t_slim_*` 整族驗的是「交付包」
