@@ -1033,7 +1033,7 @@ def t_git_toplevel_keeps_dir_name_trailing_newline():
     """取 git 根全檔只去 git 自己加的那一個換行(Issues/接上判準與取git根的剩餘小毛病 第 2 項)。
     輸入:①_git_line 的已知例子 ②目錄名以換行結尾的 repo 上跑 install 提示、bootstrap、init、deinit --dry-run、teardown。
     預期:①"/a/b\\n\\n"→"/a/b\\n"、"/a/b \\n"→"/a/b "、"/a\\n"→"/a"、沒換行原樣、位元組同規則
-    ②各指令拿到的根就是那個目錄(已接上的不提示、bootstrap 接 hooks、init 把圖譜建在目錄裡不在旁邊另長一棵、deinit 認得已裝、
+    ②各指令拿到的根就是那個目錄(已接上的不提示、bootstrap 接 hooks、init 擋下時講的是完整的目錄名、自己與旁邊都沒長出圖譜、deinit 認得已裝、
     teardown 在來源 repo 裡擋下)③scripts/lumos 與 Claude 掛鉤檔每個 git 路徑旗標的輸出不再用 strip 類處理(_git_path_strip_sites)。
     判準來源:git rev-parse 印路徑原樣加一個換行(本機實測目錄 p\\n 印出 'p\\n\\n')。應抓到:strip()/rstrip("\\n") 把目錄名的換行一起吃掉。"""
     import subprocess, os
@@ -1059,7 +1059,8 @@ def t_git_toplevel_keeps_dir_name_trailing_newline():
     subprocess.run(["git", "-C", str(i), "init", "-q"], capture_output=True)
     ri = subprocess.run([sys.executable, GRAPHCTL, "init", "--name", "nl", "--no-hooks", "--no-pull"], cwd=str(i),
                         capture_output=True, text=True, env=dict(os.environ, LUMOS_HOME=str(Path(GRAPHCTL).resolve().parent.parent)))
-    check("init:圖譜建在目錄名帶換行的 repo 裡", (i / "docs" / "nl-knowledge").is_dir(), (ri.stdout + ri.stderr)[-400:])
+    check("init:擋下,講的是帶換行的那個目錄(結尾的換行沒被吃掉),裡面沒建圖譜", ri.returncode == 2 and "/i\\u000a 裡有換行" in ri.stderr and not (i / "docs").exists(),
+          f"rc={ri.returncode} {(ri.stdout + ri.stderr)[-400:]}")
     check("init:不在旁邊另長一棵(去掉換行的同名目錄)", not (base / "i").exists(), str(list(base.iterdir())))
     d = _wire_half(base / "d\n")
     rd = subprocess.run([sys.executable, GRAPHCTL, "deinit", "--dry-run"], cwd=str(d), capture_output=True, text=True)
