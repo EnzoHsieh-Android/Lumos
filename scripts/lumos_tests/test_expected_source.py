@@ -443,14 +443,14 @@ def t_expsrc_queue_order():
 
 
 def t_expsrc_same_row_one_id():
-    """[預期結果 S1、S9] 只差空白的兩列、一模一樣的兩列都當成同一筆:一個編號、兩個行號、交一次判讀就收;兩條條款原句相同時各有各的編號,不當掉。
-    翻紅釘:去重用原樣四格、編號用去空白後的字 → 第一條當掉;編號不含條款編號 → 最後一段紅。"""
+    """[預期結果 S1、S9] 一模一樣的兩列(只差頭尾空白也是)當成同一筆:一個編號、兩個行號、交一次判讀就收;中間空白不同的是兩筆、各有題號;兩條條款原句相同時各有各的編號,不當掉。
+    翻紅釘:去重跟編號用不一樣的字 → 中間差一個空白那條紅或當掉;編號不含條款編號 → 最後一段紅。"""
     for name, src in (("AI 定", "AI 定:沒選「80 筆」,一頁看得完"), ("待問", "待問:要不要分頁呢"), ("引原話", "Q1「每頁 50 筆」")):
-        for how, exp in (("只差空白", "列出50筆"), ("一模一樣", "列出 50 筆")):
+        for how, exp, n in (("中間差一個空白", "列出50筆", 2), ("只差頭尾空白", "  列出 50 筆 ", 1), ("一模一樣", "列出 50 筆", 1)):
             with _ex_new(table=_ex_row(src) + _ex_row(src, exp=exp), extra="\n## 留給實作\n\n- 函式怎麼切\n- 函式 怎麼切\n") as x:
                 r = x.origin()
                 rows = x.js()["source"]["rows"]
-                check(f"S1 {name}的兩列{how} → 一筆、兩個行號,報告與規格閘都印得出來", len(rows) == 1 and len(rows[0]["lines"]) == 2 and "Traceback" not in r.stderr and "算不出來" not in x.gate().stdout, str(rows) + r.stderr[-300:])
+                check(f"S1 {name}的兩列{how} → {n} 筆、共兩個行號,題號不重複,報告與規格閘都印得出來", len({r_["id"] for r_ in rows}) == len(rows) == n and sum(len(r_["lines"]) for r_ in rows) == 2 and "Traceback" not in r.stderr and "算不出來" not in x.gate().stdout, str(rows) + r.stderr[-300:])
                 if name == "引原話":
                     x.judge()
                     check(f"S9 {how}的兩列、兩點各交一次就收", "沒請沒參與的 AI 看過" not in x.origin().stdout, x.origin().stdout)
@@ -481,7 +481,7 @@ def _ex_long_asked(m):
     import io
     a = {"item": "t-00000000", "asked": "S1:「" + "長" * 700 + "」" + m._ES_ASKED_HOW + "門檻怎麼算", "q": None, "line": 3}
     with contextlib.redirect_stdout(io.StringIO()) as out:
-        m._es_print_lists({"src": {"rows": [], "gone": [a]}})
+        m._es_print_lists({"src": {"rows": [], "gone": [a]}, "ud": None})
     return out.getvalue()
 
 
@@ -500,11 +500,14 @@ def t_expsrc_asked_keeps_row():
             finally:
                 p.unlink()
         ask("B")
+        x.edit("| 不打折 | AI 定:沒選「打折」", "| 不打折 | AI 定:沒選「全部打折」")
         x.edit("| 不打折 | AI 定", "| 打九折 | AI 定")
-        gone = _ex_part(x.origin().stdout, "人回過,當時那一列已經改掉或拿掉")
-        check("S7 代號回答也留下當時的整列與題目", all(w in gone for w in ("S1:「金額 500」→「不打折」", "沒選「打折」", "門檻怎麼算", "選了 B")), gone)
+        gone = _ex_part(x.origin().stdout, "要再給主人看的 1 件")
+        check("S7 代號回答也留下當時的整列與題目", all(w in gone for w in ("S1:「金額 500」→「不打折」", "沒選「打折」", "當時怎麼問:門檻怎麼算", "選了 B")), gone)
+        x.edit("| 打九折 | AI 定", "| 不打折 | AI 定")
         ask("A")
-        gone = _ex_part(x.origin().stdout, "人回過,當時那一列已經改掉或拿掉")
+        x.edit("| 不打折 | AI 定", "| 打九折 | AI 定")
+        gone = _ex_part(x.origin().stdout, "要再給主人看的 1 件")
         check("S7 整列很長時,接在後面的問法照樣印得出來", "怎麼算" in (long_ := _ex_long_asked(_load_lumos_inproc())), long_)
         check("S7 已經不在表上的題再登記一次:整列還在,題目只接一次", "S1:「金額 500」→「不打折」" in gone and gone.count("門檻怎麼算") == 1 and "選了 A" in gone, gone)
 
@@ -551,12 +554,12 @@ def t_expsrc_answers_stay_visible():
         check("S7 列旁邊印人最後回:照這樣,標示仍是 AI 定,不再占先問的五題", "人最後回:照這樣(Q2)" in _ex_part(out, "AI 先定的 1 件") and j["rows"][0]["kind"] == "ai" and a not in j["queue"], out)
         x.edit("| 退款 100 元 |", "| 退款 100 元整 |")
         out, j = x.origin().stdout, x.js()["source"]
-        gone = _ex_part(out, "人回過,當時那一列已經改掉或拿掉")
-        check("S7 改一個字就是新的一題,舊的回答與當時的列印在另一段", j["rows"][0]["id"] in j["queue"] and "退款 100 元」" in gone and "人最後回:照這樣(Q2)" in gone, out)
+        gone = _ex_part(out, "要再給主人看的 1 件")
+        check("S7 改一個字就是新的一題,舊的回答與當時的列印在另一段", j["rows"][0]["id"] in j["queue"] and "退款 100 元」" in gone and "【照這樣】(Q2;" in gone, out)
         x.origin("--answer", b, "--quote=要分頁,每頁 80 筆")
-        x.edit(_ex_row("待問:要不要分頁顯示", "S2", "很多筆", "分頁"), "")
+        x.edit(next(ln for ln in x.plan.read_text(encoding="utf-8").splitlines() if ln.startswith("| S2 ")) + "\n", "")
         x.plan.write_text(x.plan.read_text(encoding="utf-8") + "\n## 不做\n\n- 不分頁\n", encoding="utf-8")
-        gone = _ex_part(x.origin().stdout, "人回過,當時那一列已經改掉或拿掉")
+        gone = _ex_part(x.origin().stdout, "要再給主人看的 2 件")
         check("S7 待問的列刪掉、〈不做〉寫不分頁 → 當時的列與人的原文仍一直印", "要不要分頁顯示" in gone and "要分頁,每頁 80 筆" in gone, gone)
         check("S7 回答裡的數不算人說過", "80" not in str(x.js()["quotes"]))
         r = x.origin("--answer", b, "--quote=不用分頁了,一次列完")
@@ -569,7 +572,7 @@ def t_expsrc_answers_stay_visible():
         part = _ex_part(out, "AI 先定的 1 件")
         check("S7 最後一筆日期寫成未來 → 講寫壞了與行號,不印照這樣,仍在先問的題裡", "最後一筆寫壞了(第 " in part and "人最後回" not in part and j["queue"][0] == a, out)
     with _ex_new(table=_ex_row("AI 定:沒選「不退」,先這樣做")) as x:
-        check("S7 題號不在這份計劃裡就不收", "不在這次的清單裡" in x.origin("--answer", "t-00000000", "--quote=照這樣做", rc=2).stderr)
+        check("S7 題號不在這份計劃裡就不收", "不在現在的表上,也沒登記過" in x.origin("--answer", "t-00000000", "--quote=照這樣做", rc=2).stderr)
 
 
 def t_expsrc_superseded_shown():
@@ -728,7 +731,7 @@ def t_expsrc_choice_two_ways_left():
     old = text + "\n## 出處舉證\n\n| 對象 | 誰說的 | 依據 |\n|---|---|---|\n| S2 | 人說的 | Q1「折 100 元」 |\n"
     plan = "Projects/P_計劃.md"
     ruled = [{"kind": "situation-rule", "plan": plan, "clause_id": "S4", "clause_sha": m._clause_sha(cl.splitlines()[3])}]
-    ok = lambda t: m._ChoiceClauseOk(lambda _p: t, lambda: ruled)
+    ok = lambda t: m._ChoiceClauseOk(lambda _p: t, lambda: (ruled, None))
     got = [ok(old).ok(plan, f"S{n}") for n in (1, 2, 3, 4)]
     check("S13 S1、S2 不算確認過;S3、S4 算", got == [False, False, True, True], str(got))
     check("S13 有舊標題的計劃講沒查,沒有的照舊", "沒查有沒有人確認過" in ok(old).say(plan) and ok(text).say(plan) == m._CHOICE_CLAUSE_NO_OK)

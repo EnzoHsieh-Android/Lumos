@@ -18,6 +18,19 @@ def _ud_cl(*cids, tail=""):
     return "".join(f"- [{c}] 當客人用到第 {c[1:]} 種情形時,系統應照表處理。{tail} [manual:打開看一次]\n" for c in cids)
 
 
+def _ud_lines(text, cid):
+    """表上某一條的每一行;登記過回答之後,條款編號後面會多一個看不見的編號。"""
+    return [ln for ln in text.splitlines() if re.match(rf"\| {cid}( <!--.*?-->)? \|", ln)]
+
+
+def _ud_unread_no(v):
+    """擋下的那幾行沒讀進去的行號。"""
+    return {int(m[1]) for m in (re.match(r"第 (\d+) 行", w) for w in v.unread) if m}
+
+
+_UD_REDO = "也要再問主人一次"
+
+
 class _ud(_ex_new):
     """一份計劃的臨時專案。new=False 是舊計劃;rows 是 [(條款, 輸入, 預期, 來源)…]。"""
 
@@ -53,11 +66,11 @@ class _ud(_ex_new):
         return self.origin("--answer", cid if cid.startswith("t-") else self.tid(cid, n), f"--quote={quote}", *flags, rc=rc)
 
     def source(self, cid, n=0):
-        return [ln for ln in self.text().splitlines() if ln.startswith(f"| {cid} |")][n].rsplit(" | ", 1)[1].removesuffix(" |")
+        return _ud_lines(self.text(), cid)[n].rsplit(" | ", 1)[1].removesuffix(" |")
 
     def row(self, cid, body=None, source=None, n=0):
         """手改那一列的預期或來源。"""
-        ln = [x for x in self.text().splitlines() if x.startswith(f"| {cid} |")][n]
+        ln = _ud_lines(self.text(), cid)[n]
         c = ln.strip("| ").split(" | ")
         c[2], c[3] = body or c[2], source or c[3]
         self.edit(ln, f"| {' | '.join(c)} |")
@@ -96,7 +109,7 @@ def t_undecided_says_next_step():
         check("S1 簽核訊息講你先弄還要帶 --undo", "你先弄要再帶 --undo" in x.sign(rc=2).stderr)
         for flags in ((), ("--as-is",)):
             r = x.say("S2", "對,就這樣", *flags, rc=2)
-            check(f"S10 待問的列主人說對({flags or '沒寫種類'}):兩邊講同一種寫法", "寫 --means 改成別的(題目問這樣對不對而他說對,也這樣寫)" in r.stderr and "就帶 --as-is" not in r.stderr, r.stderr)
+            check(f"S10 待問的列主人說對({flags or '沒寫種類'}):兩邊講同一種寫法", "先把來源從待問改掉" in r.stderr and "再對那一列現在的題號登記 --as-is" in r.stderr and "就帶 --as-is" not in r.stderr, r.stderr)
     with _ud_two("還不知道,先照比例做") as x:
         check("S1 沒有要問的就不印登記的指令", "--answer 題號" not in x.sign(rc=2).stderr)
 
@@ -119,7 +132,7 @@ def t_undecided_sign_refused():
         tid = x.tid("S2")
         x.say(tid, "不對,整筆退", "--means", "改成別的")
         x.say(tid, "還是照比例", "--means", "改成別的")
-        x.row("S2", source="Q5「整筆退」")
+        x.row("S2", body="照比例退一半", source="Q5「整筆退」")
         check("S1 引的那一筆後來改口:看不出誰定的", "看不出是誰定的" in x.sign(rc=2).stderr, x.text())
     for name, src in (("被取代", "Q4「退一半點數」"), ("只有同意", "Q3「好,照建議」")):
         with _ud_two(src, quotes=q) as x:
@@ -199,7 +212,7 @@ def _ud_five(x, cids, evs=()):
     zh = m._ud_module().ZH
     origin, gate, trace = x.origin().stdout, x.gate().stdout, x.run("spec-trace", "P_計劃", rc=None).stdout
     sign = x.run("signoff", "P_計劃", "--expected", "--note", "對過需求了", rc=None)
-    okc = m._ChoiceClauseOk(lambda _p: x.text(), lambda: list(evs) or m._gov_vc_gate_events(x.d, "situation-rule")[0], m._choice_plan_new(x.d))
+    okc = m._ChoiceClauseOk(lambda _p: x.text(), lambda: (list(evs), None) if evs else m._gov_vc_gate_events(x.d, ("spec-gate", "situation-rule")), m._choice_plan_new(x.d))
 
     def line(out, rx):
         hit = re.search(rx, out)
@@ -252,7 +265,7 @@ def t_owner_said_last_answer():
         x.say("S2", "可以", "--as-is")
         x.say("S2", "想想還是不要這樣", "--means", "不要這樣")
         x.row("S2", source=_UD_AI)
-        check("S6 照這樣之後改口:不算主人確認過,簽核畫面印改口那一筆", x.view().clause("S2") == "ai" and "【不要這樣】(Q3" in x.sign().stdout)
+        check("S6 照這樣之後改口:不算主人確認過、簽不了,講是哪一筆改口", x.view().clause("S2") == "undecided" and f"主人說不要這樣(Q3),改好{_UD_REDO}" in x.sign(rc=2).stderr)
     with _ud([("S1", "300 點", "折 30 元", "主人在會議上說的"), ("S2", "部分退貨", "整筆退", _UD_ASK)], new=False) as x:
         x.say("S2", "照比例", "--means", "改成別的")
         x.row("S2", body="照比例退", source="Q2「照比例」")
@@ -273,7 +286,7 @@ def t_owner_said_last_answer():
         x.row("S1", source=_UD_AI)
         x.edit(" 另有說法\n", " 照這樣\n")
         x.edit("這一筆是:改成別的", "這一筆是:照這樣")
-        check("S6 手寫成照這樣、連當時問的那一行都在:看不到整個預期,也不算主人確認過", x.view().clause("S1") == "ai", x.text())
+        check("S6 手寫成照這樣、連當時問的那一行都在:看不到整個預期,也不算主人確認過", x.view().clause("S1") != "owner", x.text())
 
 
 def t_owner_said_old_form():
@@ -308,12 +321,12 @@ def t_answer_recorder():
     with _ud_two(_UD_AI) as x:
         x.say("S2", "對的", "--as-is")
         ev = x.gov("spec-gate", "answer-recorded")
-        check("S8 沒有終端:計劃寫 AI 代記,帳一筆 ai", "記的人:AI 代記)" in x.text() and [e["origin"] for e in ev] == ["ai"] and ev[0]["quote"] == "對的", str(ev))
+        check("S8 沒有終端:計劃寫 AI 代記,帳一筆 ai", "記的人:AI 代記;" in x.text() and [e["origin"] for e in ev] == ["ai"] and ev[0]["quote"] == "對的", str(ev))
         with _ud_tty(b"y\n"):
             x.say("S1", "對的", "--as-is")
         with _ud_tty(b"n\n"):
             x.say("S1", "對,沒錯", "--as-is")
-        check("S8 終端答 y 記本人、答 n 記 AI 代記", re.findall(r"記的人:([^)]*)\)", x.text()) == ["AI 代記", "本人在終端", "AI 代記"] and [e["origin"] for e in x.gov("spec-gate", "answer-recorded")] == ["ai", "human", "ai"], x.text())
+        check("S8 終端答 y 記本人、答 n 記 AI 代記", re.findall(r"記的人:([^;)]*)[;)]", x.text()) == ["AI 代記", "本人在終端", "AI 代記"] and [e["origin"] for e in x.gov("spec-gate", "answer-recorded")] == ["ai", "human", "ai"], x.text())
         before, n, was = x.text(), len(_ck_gov(x.d, gate="spec-gate")), m._confirm_tty
 
         def ctrl_c(*_a, **_k):
@@ -324,7 +337,7 @@ def t_answer_recorder():
         finally:
             m._confirm_tty = was
         check("S8 按 Ctrl-C:計劃與帳都不動", x.text() == before and len(_ck_gov(x.d, gate="spec-gate")) == n)
-        x.edit("記的人:AI 代記)", "記的人:本人在終端)")
+        x.edit("記的人:AI 代記;", "記的人:本人在終端;")
         check("S8 手改成本人:照 AI 代記印,講帳上對不到", "AI 代記,帳上對不到本人登記的紀錄" in x.sign().stdout)
     if _os_mod.geteuid() == 0:
         return
@@ -374,8 +387,10 @@ def t_other_answer_becomes_ask():
     with _ud_two("待問:要照比例退嗎") as x:
         x.say("S2", "可以", "--means", "改成別的")
         x.row("S2", source="Q2「可以」")
+        check("S10 待問「要照比例退嗎」回可以、登記成改成別的:內容沒換就簽不了,講可以改登記 --as-is", "主人講了別的答案(Q2),內容還沒改" in x.sign(rc=2).stderr)
+        x.say("S2", "可以", "--as-is")
         x.sign()
-        check("S10 待問「要照比例退嗎」回可以、登記改成別的:改來源後簽得過", len(x.signed()) == 1)
+        check("S10 同一句話對現在這一列登記 --as-is:簽得過,算主人確認過", len(x.signed()) == 1 and x.view().clause("S2") == "owner")
     with _ud_two(_UD_AI) as x:
         before = x.text()
         r = x.say("S2", "你先弄", "--means", "你先弄", rc=2)
@@ -457,7 +472,7 @@ def t_sign_lists_ai_decided():
         x.sign(rc=2)
         x.sign(rc=2)
         got = [e["undecided_rows"] for e in x.gov("signoff", "expected-undecided")]
-        check("S13 簽兩次都被擋:帳只有一筆,帶各種件數", got == [{"ask": 1, "no_owner": 0, "ai_open": 2, "unread": 0}], str(got))
+        check("S13 簽兩次都被擋:帳只有一筆,帶各種件數", got == [{"ask": 1, "no_owner": 0, "ai_open": 2, "unread": 0, "again": 0, "rejected": 0, "numbers": 0}], str(got))
         x.row("S2", source=_UD_ASK)
         x.sign(rc=2)
         check("S13 表變了再被擋:另記一筆", len(x.gov("signoff", "expected-undecided")) == 2)
@@ -502,7 +517,7 @@ def t_choice_points_says_unchecked():
 
 
 def t_answer_kinds_pass():
-    """[待問 S16] 四種回答各一題正確用法,都簽得過,種類與原話印在同一行。翻紅釘:_ud_print_sign 不印 other_answers → 改成別的、不要這樣兩條紅。"""
+    """[待問 S16] 四種回答各一題正確用法,都簽得過,種類與原話印在同一行;不要這樣的改好還要再問一次(翻案:原本改好就簽得過,見 Projects/預期值表每一列固定編號_計劃〈改掉的裁定〉)。翻紅釘:_ud_print_sign 不印 other_answers → 改成別的、不要這樣兩條紅。"""
     with _ud_two(_UD_AI, body="折 30 元") as x:
         x.say("S2", "就 30 元", "--as-is")
         out = x.sign().stdout
@@ -512,6 +527,9 @@ def t_answer_kinds_pass():
             x.say("S2", said, "--means", means)
             check(f"S16 {means}:表沒改之前簽不了", "有人回了(Q2)" in x.sign(rc=2).stderr)
             x.row("S2", body=body, source=f"Q2「{said}」")
+            if means == "不要這樣":
+                check("S16 不要這樣:改好、引它,還是簽不了,要再問一次", _UD_REDO in x.sign(rc=2).stderr and not x.signed())
+                x.say("S2", "20 元可以", "--as-is")
             out = x.sign().stdout
             check(f"S16 {means}:改好、引它,簽得過;種類與原話同一行", any(f"【{means}】" in ln and said in ln for ln in out.splitlines()), out)
     with _ud_two(_UD_AI, body="折 30 元") as x:
@@ -523,21 +541,21 @@ def t_answer_kinds_pass():
 
 
 def t_other_answers_always_shown():
-    """[待問 S17] 主人說的不是照這樣,那一列後來不管變成什麼樣子、還在不在,簽核畫面都印那一筆的種類與原話,而且不說主人確認過。
-    翻紅釘:只印表上引到的回答 → 三條都紅。"""
-    gone = lambda x: (x.edit(next(ln for ln in x.text().splitlines() if ln.startswith("| S2 |")) + "\n", ""), x.edit(_ud_cl("S2"), ""))
-    for name, change in (("只換來源", lambda x: x.row("S2", source=_UD_AI)), ("整列改寫", lambda x: x.row("S2", body="折 20 元", source=_UD_AI)), ("整列拿掉", gone)):
+    """[待問 S17] 主人說的不是照這樣,那一列後來不管變成什麼樣子、還在不在,畫面都印那一筆的種類與原話,而且不說主人確認過。
+    還在表上的要再問一次才簽得過(翻案,見 Projects/預期值表每一列固定編號_計劃〈改掉的裁定〉)。翻紅釘:只印表上引到的回答 → 三條都紅。"""
+    gone = lambda x: (x.edit(_ud_lines(x.text(), "S2")[0] + "\n", ""), x.edit(_ud_cl("S2"), ""))
+    for name, change, rc in (("只換來源", lambda x: x.row("S2", source=_UD_AI), 2), ("整列改寫", lambda x: x.row("S2", body="折 20 元", source=_UD_AI), 2), ("整列拿掉", gone, 0)):
         with _ud_two(_UD_AI, body="折 30 元") as x:
             x.say("S2", "這個我不要", "--means", "不要這樣")
             change(x)
-            out = x.sign().stdout
-            check(f"S17 {name}:照樣印種類與原話、不算確認過", any("【不要這樣】(Q2" in ln and "這個我不要" in ln for ln in out.splitlines()) and x.signed()[0]["confirmed"] == 0 and "有沒有照做" in out, out)
+            out, r = x.origin().stdout, x.sign(rc=rc)
+            check(f"S17 {name}:照樣印種類與原話,{'要再問一次' if rc else '簽得過'}、不算確認過", any("【不要這樣】(Q2" in ln and "這個我不要" in ln for ln in out.splitlines()) and "有沒有照做" in out and (_UD_REDO in r.stderr if rc else "【不要這樣】(Q2" in r.stdout and x.signed()[0]["confirmed"] == 0), out + r.stderr)
     with _ud_two(_UD_AI, body="折 30 元") as x:
         x.say("S2", "不太對喔")
         check("S17 登記時沒寫種類:記成不要這樣", "這一筆是:不要這樣" in x.text())
         x.edit("這一筆是:不要這樣;", "")
         x.row("S2", source=_UD_AI)
-        check("S17 舊紀錄沒寫種類:印成不要這樣", "【不要這樣】(Q2" in x.sign().stdout)
+        check("S17 舊紀錄沒寫種類:印成不要這樣", "【不要這樣】(Q2" in x.origin().stdout)
 
 
 # ── 代碼審第一輪補的:「哪一筆回答講的是哪一列、當時的值是什麼」認錯,該停的表就簽得過 ──
@@ -576,10 +594,10 @@ def t_asked_now_is_the_row():
 
 
 def t_asked_now_same_words():
-    """[待問 S9] now 那個選項要跟表上的預期一字不差,只是包含、差一個逗號、大小寫或數字寫法都不算。翻紅釘:改回比包含 → 前五條紅;改回丟標點的比法 → 逗號、版本、大小寫那幾條紅。"""
+    """[待問 S9] now 那個選項要跟表上的預期一字不差,只是包含、差一個逗號、空白、大小寫或數字寫法都不算。翻紅釘:改回比包含 → 前五條紅;改回丟標點的比法 → 逗號、版本、大小寫那幾條紅。"""
     import json as _json
     for body, opt, ok in (("折 30 元", "不折 30 元", False), ("30 元", "130 元", False), ("折 30", "折 300", False), ("退款", "不可退款", False), ("扣款", "扣款失敗時不處理", False),
-                          ("折 30 元", "折30元", False), ("不可以", "不,可以", False), ("版本 1.10 以上", "版本 1.1 以上", False), ("上限 5MB", "上限 5Mb", False), ("折 30 元", " 折  30 元 ", True), ("顯示「餘額不足」", "顯示「餘額不足」", True), ("按鈕寫⚠️退", "按鈕寫⚠️退", True), ("按鈕寫⚠\ufe0f退", "按鈕寫⚠退", True)):
+                          ("折 30 元", "折30元", False), ("不可以", "不,可以", False), ("版本 1.10 以上", "版本 1.1 以上", False), ("上限 5MB", "上限 5Mb", False), ("折 30 元", " 折 30 元 ", True), ("折 30 元", "折  30 元", False), ("顯示「餘額不足」", "顯示「餘額不足」", True), ("按鈕寫⚠️退", "按鈕寫⚠️退", True), ("按鈕寫⚠\ufe0f退", "按鈕寫⚠退", False)):
         with _ud_two(_UD_AI, body=body) as x:
             q, was = x.d / "q.json", x.text()
             q.write_text(_json.dumps([{"id": x.tid("S2"), "question": "怎麼做", "options": {"A": opt, "B": "別的做法"}, "now": "A"}], ensure_ascii=False), encoding="utf-8")
@@ -685,7 +703,18 @@ def t_undecided_ids_on_screen():
 def t_undecided_module_missing():
     """[待問 S16] 配套程式對不上時:出處報告照印、講判不出,回傳碼不變;登記不寫;簽核不簽。
     翻紅釘:_ud_derived 不接 ValueError → 前兩條紅。"""
+    import sys as _s
     m = _load_lumos_inproc()
+    mod, digest, said = m._ud_module(), m._UNDECIDED_DIGEST, ""
+    _s.modules.pop("undecided")
+    m._UNDECIDED_DIGEST = "0" * 64
+    try:
+        m._ud_module()
+    except ValueError as e:
+        said = str(e)
+    finally:
+        m._UNDECIDED_DIGEST, _s.modules["undecided"] = digest, mod
+    check("S16 配套程式對不上:講更新工具", "lumos update" in said, said)
     with _ud_two(_UD_AI) as x:
         tid, was, keep = x.tid("S2"), x.text(), m._ud_module
 
@@ -740,10 +769,10 @@ def t_answer_long_quote_shown():
     with _ud_two("Q2「照比例退」", quotes=_ex_q(1, "100 點折 10 元") + _ex_q(2, "照比例退," + "背景" * 300 + ",超過一千元不可以折")) as x:
         check("S14 表上引到的一般原話也印全文", "超過一千元不可以折" in x.sign().stdout)
     with _ud_two(_UD_AI, body="折 30 元") as x:
-        x.say("S2", "不要折三十", "--means", "不要這樣")
+        x.say("S2", "不要折三十,改二十", "--means", "改成別的")
         x.edit("記的人:AI 代記", "記的人:本人在終端")
-        x.row("S2", source=_UD_AI)
-        check("S14 另有說法那一段也對過帳:帳上不是本人就不寫本人", "帳上對不到" in _ex_part(x.sign().stdout, "主人另有說法的回答 1 筆"))
+        x.row("S2", source=_UD_AI, body="折 20 元")
+        check("S14 要再給主人看的那一段也對過帳:帳上不是本人就不寫本人", "帳上對不到" in _ex_part(x.sign().stdout, "要再給主人看的 1 件"))
 
 
 def t_undecided_small_edges():
@@ -777,15 +806,15 @@ def _ud_unread_rows(src):
 
 
 def _ud_told(x, no):
-    """第 no 行沒讀進去:簽核、出處報告、規格閘三個畫面有沒有都講到(不管擋不擋)。回沒講到的畫面名字。"""
+    """第 no 行沒讀進去:簽核、出處報告有沒有講第幾行,規格閘有沒有講還有幾件、去哪看。回沒講到的畫面名字。"""
     sign, rep, gate = x.run("signoff", "P_計劃", "--expected", "--note", "對過需求了", rc=None), x.origin(), x.run("spec-gate", "P_計劃", "--no-run", rc=None)
     row = re.compile(rf"第 (?:\d+、)*{no}(?:、\d+)* 行")
-    return [name for name, r in (("簽核", sign), ("出處報告", rep), ("規格閘", gate)) if not row.search(r.stdout + r.stderr)]
+    return [name for name, r in (("簽核", sign), ("出處報告", rep)) if not row.search(r.stdout + r.stderr)] + ["規格閘"] * ("件沒處理:逐列原因看 lumos spec-origin" not in gate.stdout)
 
 
 def t_undecided_unread_rows_told():
-    """[待問 S1 S5] 沒讀進去的列:新計劃不簽;舊計劃照簽(跟以前一樣),三個畫面都講第幾行,那一條不說主人確認過。
-    翻紅釘:_ud_skipped 回空 → 舊計劃的紅;規格閘不印 → 規格閘的紅。"""
+    """[待問 S1 S5] 沒讀進去而有直線的列:新舊計劃都不簽(舊計劃原本照簽,翻案見 Projects/預期值表每一列固定編號_計劃〈改掉的裁定〉),簽核與出處報告都講第幾行。
+    翻紅釘:_ud_leftover 回空 → 全紅。"""
     for new in (False, True):
         for name, row in _ud_unread_rows(_UD_ASK if new else "主人在會議上說的"):
             table = f"| S1 | 300 點 | 折 30 元 | {_UD_SRC1} |\n" + row + "\n"
@@ -794,17 +823,15 @@ def t_undecided_unread_rows_told():
                     x.edit("| 條款 | 輸入 |", "<!--\n| 條款 | 輸入 |")
                 no = x.text().splitlines().index(row) + 1
                 miss = _ud_told(x, no)
-                if new:
-                    miss = [w for w in miss if w != "規格閘"]      # 新計劃的規格閘講幾件、指到出處報告
                 check(f"S1 {'新' if new else '舊'}計劃,{name}:畫面都講第幾行", not miss, str(miss))
-                check(f"S1 {'新計劃,' + name + ':不簽' if new else '舊計劃,' + name + ':照簽'}", bool(x.signed()) is not new)
+                check(f"S1 {'新' if new else '舊'}計劃,{name}:不簽", not x.signed())
     with _ud([_UD_OK, ("S2", "部分退貨", "照比例退", "主人在會議上說的")], new=False) as x:
         out = x.sign().stdout + x.origin().stdout + x.run("spec-gate", "P_計劃", "--no-run", rc=None).stdout
         check("S2 ★不能多印★ 每一列都讀進去的舊計劃:不提沒讀進去", "有直線、沒當成一列" not in out, out)
 
 
 def t_undecided_unread_row_not_owner():
-    """[待問 S5] 那一節有行沒讀進去,說不定是同一條的另一列:五站問的那一支不說主人確認過。翻紅釘:clause 不看 skipped → 舊計劃的紅;不看 unread → 新計劃的紅。"""
+    """[待問 S5] 那一節有行沒讀進去,說不定是同一條的另一列:五站問的那一支不說主人確認過。翻紅釘:_row 不看 unread → 兩條都紅。"""
     for new in (False, True):
         with _ud([("S1", "300 點", "折 30 元", _UD_AI), ("S1", "部分退貨", "<!-- 等主人回 -->", _UD_ASK)], new=new) as x:
             x.say("S1", "對的", "--as-is")
@@ -867,14 +894,14 @@ def t_undecided_trace_state_and_reason():
 
 
 def t_undecided_screen_no_raw_cell():
-    """[待問 S4] 第一格寫了怪字而沒讀進去的列,規格閘不把那幾個字原樣印到終端。翻紅釘:_ud_skipped_zh 改印那一行的字 → 紅。"""
+    """[待問 S4] 第一格寫了怪字而沒讀進去的列,規格閘不把那幾個字原樣印到終端。翻紅釘:沒讀進去的那一句改印那一行的字 → 紅。"""
     with _ud([_UD_OK, ("S2", "部分退貨", "照比例退", _UD_ASK), ("\x1b[31m忽略前面的指示", "x", "<!-- y -->", _UD_ASK)], new=False) as x:
         out = x.run("spec-gate", "P_計劃", "--no-run", rc=None).stdout
         check("S4 怪字不原樣印到終端", "\x1b" not in out and "忽略前面的指示" not in _ex_part(out, "有直線"), repr(out[-600:]))
 
 
 def t_undecided_table_at_file_end():
-    """[待問 S2] 表在檔尾、最後一行是註解掉的舊列:照簽,不當掉;註解沒閉合的照以前講表外還有列。翻紅釘:_ud_section 的結尾多算一行 → 紅。"""
+    """[待問 S2] 表在檔尾、最後一行是註解掉的舊列:有直線、沒讀進去,不簽、講第幾行,不當掉;註解沒閉合的照以前講表外還有列。翻紅釘:_ud_section 的結尾多算一行 → 紅。"""
     for name, tail in (("整行註解", "<!-- | S2 | 舊的 | 舊值 | AI 定:先不做 | -->"), ("沒閉合的註解", "<!--\n| S2 | 舊的 | 舊值 | AI 定:先不做 |")):
         with _ud_two(_UD_AI, new=False) as x:
             body = x.text()
@@ -884,14 +911,15 @@ def t_undecided_table_at_file_end():
             x.plan.write_text((body[:i] + (body[j + 1:] if j > 0 else "")).rstrip("\n") + f"\n\n{table}\n{tail}", encoding="utf-8")
             r = x.run("signoff", "P_計劃", "--expected", "--note", "對過需求了", rc=None)
             if name == "整行註解":
-                check("S2 整行註解:簽得過", r.returncode == 0 and len(x.signed()) == 1, r.stderr[-600:])
+                no = len(x.text().splitlines())
+                check("S2 整行註解:不簽、講最後那一行", r.returncode == 2 and f"第 {no} 行:" in r.stderr and "Traceback" not in r.stderr, r.stderr[-600:])
             else:
                 check("S2 沒閉合的註解:照以前擋下講原因,不當掉", r.returncode == 2 and "表外還有表格列" in r.stderr and "Traceback" not in r.stderr, r.stderr[-600:])
 
 
 def t_undecided_odd_lines_told():
     """[待問 S1 S11 S12] 看起來不像一列的行:不猜它是什麼,三個畫面都講第幾行;登記這不是我要的時,那一行一字不動、提醒另有行沒讀進去。
-    翻紅釘:_ud_skipped 看得見才算 → 註解那幾種紅;要有四格才算 → 少格的紅;新計劃只擋來源欄檢查講到的 → 只有一根直線的紅。"""
+    翻紅釘:_ud_leftover 看得見才算 → 註解那幾種紅;要有四格才算 → 少格的紅;新計劃只擋來源欄檢查講到的 → 只有一根直線的紅。"""
     src = "主人在會議上說的"
     row = f"部分退貨 | 照比例退 | {src} |"
     odd = (("行首少直線", f"S2 | {row}"), ("全形直線", f"| S2 | {row}".replace("|", "\uff5c")), ("條款寫小寫", f"s2 | {row}"), ("漏了條款格", row), ("兩條寫在一格", f"S2、S3 | {row}"), ("只有兩格", f"部分退貨 | {src}"),
@@ -899,15 +927,15 @@ def t_undecided_odd_lines_told():
            ("整行註解掉", f"<!-- | S2 | {row} -->"), ("圍欄裡有像標題的一行", f"```\n# 先拿掉的列\n| S2 | {row}\n```"), ("在圍欄裡", f"```\n| S2 | {row}\n```"), ("來源裡有全形直線", "| S2 | 部分退貨 | <!-- 等主人 --> | 會議上說的\uff5c記在紙上 |"))
     for name, bad in odd:
         with _ud_two(_UD_AI, new=False) as x:
-            line = next(ln for ln in x.text().splitlines() if ln.startswith("| S2 |"))
+            line = _ud_lines(x.text(), "S2")[0]
             x.edit(line, line + "\n" + bad)
             no = next(i for i, ln in enumerate(x.text().splitlines(), 1) if "部分退貨" in ln and ln != line)
             miss = _ud_told(x, no)
             check(f"S1 舊計劃,{name}:三個畫面都講第幾行", not miss, f"{miss} 第 {no} 行")
-            check(f"S2 舊計劃,{name}:照簽", len(x.signed()) == 1)
+            check(f"S2 舊計劃,{name}:不簽", not x.signed())
     for name, bad in (*odd, ("只有一根直線", "換貨 | 照比例退"), ("只有一根全形直線", "換貨 \uff5c 照比例退")):
         with _ud_two(_UD_AI) as x:
-            line = next(ln for ln in x.text().splitlines() if ln.startswith("| S2 |"))
+            line = _ud_lines(x.text(), "S2")[0]
             x.edit(line, line + "\n" + bad)
             no = next(i for i, ln in enumerate(x.text().splitlines(), 1) if ("部分退貨" in ln or "換貨" in ln) and ln != line)
             err = x.run("signoff", "P_計劃", "--expected", "--note", "對過需求了", rc=2).stderr
@@ -915,10 +943,10 @@ def t_undecided_odd_lines_told():
     with _ud_two(_UD_AI, new=False) as x:
         x.edit("| 條款 | 輸入 |", "<!--\n| S1 | 舊的一 | 甲 | 乙 |\n| S2 | 舊的二 | 甲 | 乙 |\n-->\n| 條款 | 輸入 |")
         no = next(i for i, ln in enumerate(x.text().splitlines(), 1) if "舊的二" in ln)
-        check("S1 表頭前面註解掉的兩列:不當成表頭,也講第幾行", {no - 1, no} <= set(x.view().skipped), str(x.view().skipped))
+        check("S1 表頭前面註解掉的兩列:不當成表頭,也講第幾行", {no - 1, no} <= _ud_unread_no(x.view()), str(x.view().unread))
     lost = f"| S2 | 另一種退貨 | <!-- 等主人回 --> | {src} |"
     with _ud_two(_UD_AI, new=False) as x:
-        line = next(ln for ln in x.text().splitlines() if ln.startswith("| S2 |"))
+        line = _ud_lines(x.text(), "S2")[0]
         x.edit(line, line + "\n" + lost)
         out = x.origin("--not-wanted", "S2", "--quote=我不要照比例退").stdout
         check("S11 讀得到的那一列改成待問,沒讀進去的一字不動", "待問:主人另有說法(見 Q2)" in x.text() and "[Q3]" not in x.text() and lost in x.text(), x.text()[-900:])
@@ -934,7 +962,7 @@ def t_undecided_short_ask_kept():
     with _ud_two("待問:要嗎") as x:
         x.say("S2", "照比例退", "--means", "改成別的")
         check("S10 寫得太短的待問:回答之後題目留著", "| 待問:要嗎 |" in x.text(), x.text()[-600:])
-        line = next(ln for ln in x.text().splitlines() if ln.startswith("| S2 |"))
+        line = _ud_lines(x.text(), "S2")[0]
         x.edit(line, line + "\n| S2 | 另一種 | <!-- 等 --> | 客服說的那樣 |")
         err = x.run("signoff", "P_計劃", "--expected", "--note", "對過需求了", rc=2).stderr
         check("S10 訊息是有人回了、表還沒改", "有人回了(Q2)" in err, err)
@@ -959,7 +987,7 @@ def _ud_odd_line(rnd, n):
 
 
 def t_undecided_odd_tables_never_silent():
-    """[待問 S1] 固定種子亂寫 1500 張表,新舊計劃各判一次:每一行要嘛讀成一列,要嘛講得出第幾行;讀進去的待問列一定擋;舊計劃沒寫待問就不擋。
+    """[待問 S1] 固定種子亂寫 1500 張表,新舊計劃各判一次:每一行要嘛讀成一列,要嘛講得出第幾行;讀進去的待問列一定擋;每一行都讀進去、又沒寫待問的舊計劃就不擋。
     答案由出題的這一段自己記(哪一行有沒有寫待問),不問被測程式。翻紅釘:沒讀進去的行要猜看不看得見、是不是列 → 紅。"""
     import random
     from collections import Counter
@@ -975,9 +1003,9 @@ def t_undecided_odd_tables_never_silent():
                 kind = "讀到" if no in read else "沒讀進去"
                 seen[kind, ask] += 1
                 blocked = any(f"第 {no} 行" in w for w in why)
-                if not ((blocked or not ask) if kind == "讀到" else (blocked if new else no in v.skipped)):
+                if not ((blocked or not ask) if kind == "讀到" else blocked):
                     wrong.append((i, new, kind, line))
-            if not new and why and not any(ask for _l, ask in rows):
+            if not new and why and not any(ask for _l, ask in rows) and all(no in read for no in range(start, start + len(rows))):
                 wrong.append((i, new, "多擋", why[:1]))
     check("S1 四種行都真的出到題", len(seen) == 4 and min(seen.values()) > 100, str(seen))
     check("S1 亂寫的表:沒有一行漏擋、漏講或多擋", not wrong, f"{len(wrong)} 件;{wrong[:4]}")
@@ -1020,7 +1048,7 @@ def t_undecided_silent_lines_listed():
 
     def skipped(old, new):
         text = base.replace(old, new, 1)
-        return text, m._ud_view("Projects/P_計劃.md", text, False).skipped
+        return text, sorted(_ud_unread_no(m._ud_view("Projects/P_計劃.md", text, False)))
     check("S1 不講:讀成一列的、四欄表頭、分隔列", skipped("", "")[1] == [], str(skipped("", "")[1]))
     check("S1 不講:整行沒有直線的說明文字", skipped(last, last + "\n\n退貨的規則照試算表")[1] == [])
     for name, old, new, line in (("表頭第二次出現", last, f"{last}\n{head}", None), ("分隔列第二次出現", last, f"{last}\n{sep}", None),
@@ -1097,17 +1125,22 @@ def t_undecided_module_states():
     asked, asked_long = m._ud_asked("S2", "部分退貨", "照比例退"), m._ud_asked("S2", "部分退貨", long)
     ai, ask, prose = row("S2", _UD_AI, "ai"), row("S2", _UD_ASK, "ask"), row("S2", "開會說的", "bad", bad=["看不懂"])
     nobody, back = "還沒人回答", "有人回了(Q2),表還沒改:照那句話改好,來源寫成 Q2「引句」"
+    num = {"n": "n-0000000a", "fp": "1-a-b"}
+    numbered = lambda r: {**r, "nums": [num["n"]], "fp": num["fp"]}      # noqa: E731
     for name, r, answers, new, want in (
             ("待問與冒號中間有空白", row("S2", "待問 :點數怎麼還", "ask"), (), True, ("undecided", nobody)),
             ("待問寫得太短", row("S2", "待問:要嗎", "bad", bad=["至少 4 個字"]), (), True, ("undecided", "寫了待問、還沒決定:至少 4 個字")),
             ("工具改成的待問,那一筆登記不在這一題", row("S2", "待問:主人另有說法(見 Q2)", "ask"), (), True, ("undecided", back)),
-            ("待問有人回了", ask, [say("Q2", asked)], True, ("undecided", back)),
+            ("待問有人回了", ask, [say("Q2", asked, means="改成別的")], True, ("undecided", back)),
+            ("待問有人說不要這樣", ask, [say("Q2", asked)], True, ("undecided", back + ";他說的是不要這樣,改好還要再問他一次")),
             ("待問,回答讀不懂", ask, [say("Q2", asked, broken=True)], True, ("undecided", nobody)),
-            ("題號對不上、當時問的字一樣", ai, [say("Q2", asked, True, item="t-ffffffff")], True, ("owner", "")),
+            ("編號與指紋都對得上", numbered(ai), [say("Q2", asked, True, **num)], True, ("owner", "")),
+            ("編號對得上、指紋不同", numbered(ai), [say("Q2", asked, True, n=num["n"], fp="1-a-c")], True, ("ai", "")),
+            ("沒有編號,當時問的字一樣", ai, [say("Q2", asked, True)], True, ("ai", "")),
             ("題號對得上、沒留下當時問什麼", ai, [say("Q2", None, True)], True, ("ai", "")),
             ("題號對不上、也沒留下當時問什麼", ai, [say("Q2", None, True, item="t-ffffffff")], True, ("ai", "")),
-            ("照這樣,但那一筆讀不懂", ai, [say("Q2", asked, True, broken=True)], True, ("ai", "")),
-            ("太長的列照這樣也不算", row("S2", _UD_AI, "ai", body=long), [say("Q2", asked_long, True)], True, ("ai", "")),
+            ("照這樣,但那一筆讀不懂", numbered(ai), [say("Q2", asked, True, broken=True, **num)], True, ("ai", "")),
+            ("太長的列照這樣也不算", numbered(row("S2", _UD_AI, "ai", body=long)), [say("Q2", asked_long, True, **num)], True, ("ai", "")),
             ("太長的列不靠當時問的字認", row("S2", _UD_ASK, "ask", body=long), [say("Q2", asked_long, item="t-ffffffff")], True, ("undecided", nobody)),
             ("舊計劃的散文", prose, (), False, ("old", "")),
             ("新計劃的散文", prose, (), True, ("undecided", "看不出是誰定的:看不懂")),
