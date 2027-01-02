@@ -213,6 +213,8 @@ assert total_price(quantity=3, unit_price=5) == 15
   </a>
 </p>
 
+另外還可以請沒參與的 AI 想固定規則挑不到的寫法，一樣換上去跑測試。這一份只提示、不擋推送，支援 Kotlin 和 C#。詳見 [計劃筆記](docs/lumos-toolchain-knowledge/Projects/選擇點加AI想的換法_計劃.md)。
+
 目前支援 Kotlin（Android）、C#（.NET、xUnit）和 Swift（iOS、Xcode），推送前會多花一些跑測試的時間。專案的雲端流程接上 `lumos choice-ci` 那一步之後，推上去還會再查一次整條分支；用 `lumos init --stack csharp`（或 `kotlin`）開的新專案已經接好，其他專案照 `lumos doctor` 印的那一步貼。沒接的話，本機推送前可能讀到較舊的專案設定，要接雲端才擋得完整。做法參考 Google 的 [Practical Mutation Testing at Scale](https://arxiv.org/abs/2102.11378)。詳見 [計劃筆記](docs/lumos-toolchain-knowledge/Projects/改動選擇點都要有需求守住_計劃.md)，C# 的設定見 [csharp-idioms](skills/csharp-idioms/SKILL.md)，Swift 的設定見 [Swift 選擇點](skills/swift-idioms/choice-points.md)。
 
 ### Android：在實機上驗效能、記憶體和畫面

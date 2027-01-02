@@ -1579,7 +1579,7 @@ def t_cs_choice_fix2_reason_wording():
         root, fake = _csr_repo(1)
         roots += [root, fake]
         boxes.append(_CsrBox({"alphaCase": {"mut": {"1": {"rc": 1, "notrx": True, "out": "/w/src/App/Vm.cs(5,20): error CS0019: Operator '-'"}}}}))
-        rc, out, err = _csr_ck(root, fake, boxes[-1], no_merge=True)
+        rc, out, err = _csr_ck(root, fake, boxes[-1], no_merge=True, patch={"_CHOICE_CS_NEXT_K": 0})   # 補跑時間設 0:只看原因怎麼寫,不換下一種
         evs = _ck_gov(root, kind="choice-kill")
         line = next((ln for ln in out.splitlines() if "跑不出結果:" in ln), "")
         check("修2 m3 壞法編不過:原因以「壞法編不過:」開頭、不重複「壞法編不過:壞法編不過」、帶錯誤行;印出的那一行同樣",
