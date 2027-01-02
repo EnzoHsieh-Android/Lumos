@@ -305,7 +305,7 @@ _SUITE_LOOKUP_KNOWN = {
     },
     "欄位剛好同名,跟筆記無關": {
         "_cd_run": (1, 0), "_cd_settings": (1, 0),
-        "_ud_answers": (2, 0), "_ud_not_wanted": (1, 0), "_ud_tail_lines": (1, 0),      # own:這筆回答是主人主動說的,只讀寫這個記號,不比路徑
+        "_ud_answers": (2, 0), "_ud_not_wanted": (1, 0), "_ud_tail_lines": (1, 0), "_ud_book": (1, 0),      # own:這筆回答是主人主動說的,只讀寫這個記號,不比路徑
     },
 }
 _SUITE_LOOKUP_FIELDS = {"about_code", "about", "own", "pitfall_when", "homes_t", "homes_b"}

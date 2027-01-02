@@ -17419,6 +17419,33 @@ def _expected_split_cells(line):
     return cells
 
 
+_ROW_MARK = "<!-- lumos:row={} -->"      # 預期值表一列的固定編號,寫在條款編號後面、前面一個空白(Projects/預期值表每一列固定編號_計劃)
+_UD_MARK = b"lumos:row="      # 編號記號的開頭:先看一支檔有沒有它,有才細讀
+_ROW_MARK_CELL_PAT = r"\s*S[1-9]\d* <!-- lumos:row=(n-[0-9a-f]{8}) -->\s*"
+
+
+def _row_marks(s):
+    """一段字裡像編號註解的 [(從哪, 到哪)…]:寫壞的(大寫、多一個字、沒收尾)也算。一般的註解不算。"""
+    out, at = [], s.find("<!--")
+    while at >= 0:
+        end = s.find("-->", at + 4)
+        end = len(s) if end < 0 else end + 3
+        said = "".join(unicodedata.normalize("NFKC", s[at:end]).lower().split())
+        if "row=n" in said or ("lumos" in said and "row" in said) or _lazy_re(r"n-[0-9a-f]{8}(?![0-9a-z])").search(said):
+            out.append((at, end))
+        at = s.find("<!--", end)
+    return out
+
+
+def _expected_cells(s):
+    """預期值表的一行 → 去掉頭尾空白的格子;條款格裡的編號註解(寫壞的也算)先拿掉,所以蓋號不影響字數檢查、表的指紋與任何一站的讀法。"""
+    cells = _expected_split_cells(s)
+    if cells and "<!--" in cells[0]:
+        for a, b in reversed(_row_marks(cells[0])):
+            cells[0] = cells[0][:a] + cells[0][b:]
+    return [c.strip() for c in cells]
+
+
 def _expected_table_lines(sec, probs):
     """預期值表那一節裡的表格列 [(行號, 去掉行首空白的列), …]:取第一段行號相連、行首最多 3 個空白的表格列;表外其他表格列記進 probs。"""
     tbl, last = [], None
@@ -17471,7 +17498,7 @@ def _expected_table(text, new, keeps, ids):
     tbl = _expected_table_lines(sec, probs)
     if not tbl:
         return None, [*probs, "「## 預期值表」節裡沒有表(寫在圍欄裡的不算)"]
-    rows = [(no, [unicodedata.normalize("NFC", c.strip()) for c in _expected_split_cells(s)]) for no, s in tbl]
+    rows = [(no, [unicodedata.normalize("NFC", c) for c in _expected_cells(s)]) for no, s in tbl]
     if tuple(rows[0][1]) != _EXPECTED_HEAD:
         probs.append(f"第 {rows[0][0]} 行:表頭要是「條款 | 輸入 | 預期 | 來源」")
     if len(rows) < 2 or not (len(rows[1][1]) == 4 and all(_EXPECTED_SEP_RE.fullmatch(c) for c in rows[1][1])):
@@ -20999,7 +21026,7 @@ def _so_table(text, h2_re, name, probs):
     if len(heads) > 1:
         probs.append({"line": heads[1], "why": f"〈{name}〉有 {len(heads)} 個,只讀第一張表"})
     probs += [{"line": no, "why": f"〈{name}〉這一列超過 {_SO_MAX_LINE} 字,沒讀"} for no, s in tbl if len(s) > _SO_MAX_LINE]
-    rows = [(no, [c.strip() for c in _expected_split_cells(s)] if len(s) <= _SO_MAX_LINE else None) for no, s in tbl]
+    rows = [(no, _expected_cells(s) if len(s) <= _SO_MAX_LINE else None) for no, s in tbl]
     if len(rows) > 1 and not all(_SO_SEP_RE.fullmatch(c) for c in rows[1][1] or ()):
         probs.append({"line": rows[1][0], "why": f"〈{name}〉表頭下面少了 |---|---| 那一列,這一列被當成它、沒讀進去"})
     return [r for r in rows[2:] if r[1] is not None], (rows[0][1] or [] if rows else None)
@@ -21901,8 +21928,9 @@ def _so_report(env, rel, text, base_arg=None, tip=None, ud=None):
     out["ud"], _book, out["ud_error"] = ud or _ud_plan(env, rr, rel, text)
     out["text"] = text
     if out["ud"] and rep["src"]:
+        sure = {r["id"] for r in out["ud"].rows if r["state"] == _ud_module().OWNER}      # 主人確認過、之後只換了來源或條款編號的:題號變了,也不用再問
         for r in rep["src"]["rows"]:
-            r["told"] = bool(_ud_module().tool_ask(r["source"]))
+            r["told"] = r["id"] in sure or bool(_ud_module().tool_ask(r["source"]))
     out["decisions"], out["decision_problems"] = _sd_view(rr, rel, out, vault_rel, deadline, tip)
     out["restate"] = _sd_restate(text, rep["quotes"])
     if rep["src"]:
@@ -22162,27 +22190,32 @@ def _so_who_refuse(who):
     return f"來源「{_so_show(who, 40)}」像 AI 或是空的;這裡只記人說的話" if not who or _so_who_is_ai(who) else None
 
 
-def _so_answer_refuse(hit, qid, quote, who):
-    """這筆回答不能記的原因或 None(還沒碰計劃之前判得出來的)。"""
+def _so_by_hand(item):
+    """工具登記不了時怎麼手寫。預期值表的列不能手寫成回答:沒有編號,整張表會簽不了。"""
+    return "把原話寫成〈需求原話〉一般的一筆(標頭不帶「答」),再登記其中引得出來的那一段" if item.startswith("t-") else "在〈需求原話〉手寫這筆回答"
+
+
+def _so_answer_refuse(hit, qid, quote, who, least=2):
+    """這筆回答不能記的原因或 None(還沒碰計劃之前判得出來的)。least:原話最少幾個實字;對預期值表的一列回照這樣不必引得出來,一個字就收。"""
     if len(hit) != 1:
-        return f"題號 {_so_show(qid, 40)} " + ("有兩題撞號,改在〈需求原話〉手寫這筆回答" if hit else "不在這次的清單裡(先跑一次不帶 --answer 的看題號)")
+        return f"題號 {_so_show(qid, 40)} " + (f"有兩題撞號,{_so_by_hand(qid)}" if hit else "不在這次的清單裡(先跑一次不帶 --answer 的看題號)")
     if _so_who_refuse(who):
         return _so_who_refuse(who)
     if _sa_only_codes(quote):
-        return f"「{_so_show(quote, 40)}」看起來是選項代號,沒有當時的題目與選項,以後沒有人看得懂;改用 --asked <題目.json> --quote=\"…\" 連題目與選項一起登記。本來就是一個字(像 cache)的話,在〈需求原話〉手寫這筆回答"
-    if _real_chars(quote) < 2:
-        return "原話不到 2 個實字,以後沒辦法引用;請照抄完整一點的原話"
+        return f"「{_so_show(quote, 40)}」看起來是選項代號,沒有當時的題目與選項,以後沒有人看得懂;改用 --asked <題目.json> --quote=\"…\" 連題目與選項一起登記。本來就是一個字(像 cache)的話,{_so_by_hand(qid)}"
+    if _real_chars(quote) < least:
+        return f"原話不到 {least} 個實字,以後沒辦法引用;請照抄完整一點的原話"
     if max(map(len, quote.splitlines())) > _SO_MAX_LINE - 10:
         return f"原話有一行超過 {_SO_MAX_LINE - 10} 字,記了也不會算數;拆成幾行再記"
     return None
 
 
-def _so_answer_after(now, after, heads, n):
+def _so_answer_after(now, after, heads, n, item=""):
     """寫回後的計劃不能用的原因或 None:哪一筆自己讀不懂、讀不出來,或動到條款定義。heads:這次寫的每一筆標頭,從 Q{n} 起。"""
     if any(_lazy_re(_SO_QHEAD_PAT).match(h) is None for h in heads):
-        return "寫出來的這一筆自己會讀不懂(來源太長,或來源、值有特別的字元);改在〈需求原話〉手寫"
+        return f"寫出來的這一筆自己會讀不懂(來源太長,或來源、值有特別的字元);{_so_by_hand(item)}"
     if not {f"Q{k}" for k in range(n, n + len(heads))} <= {q["id"] for q in _so_quote_section(nfc(after))[1]}:
-        return "寫進去之後讀不出這一筆(那一節後半在註解或圍欄裡?);計劃沒動,改在〈需求原話〉手寫"
+        return f"寫進去之後讀不出這一筆(那一節後半在註解或圍欄裡?);計劃沒動,{_so_by_hand(item)}"
     if _so_clause_marks(now) != _so_clause_marks(after):
         return "原話裡有 [S1] 這種字樣,寫進計劃會被當成條款;計劃沒動(把方括號拿掉再記,或手寫時加反引號)"
     return None
@@ -22223,7 +22256,7 @@ def _es_is_open_row(rep, qid):
 def _so_write_answers(env, rel, items, quote, who, rep):
     """把人的回答接在〈需求原話〉最後,全部寫得成才寫 → (回傳碼, 第一筆的 Q 編號, 計劃有沒有因此從風險低變成高)。
     items:[{item 題號, as_is, values, more 附在原話後面的行;回答預期值表某一列的另有 means、undo、own、row}…]。
-    寫之前問是不是本人;不是回照這樣的列,來源格一起改成待問;寫完記一筆治理帳,記不進去回 2(計劃那幾筆留著)。"""
+    寫之前問是不是本人;預期值表還沒編號的列先蓋號;不是回照這樣的列,來源格一起改成待問;寫完記治理帳,記不進去回 2(計劃那幾筆留著)。"""
     import datetime as _dt
     path, day, origin = env.vault / rel, _dt.datetime.now().astimezone().date().isoformat(), _ud_who_typed()
     if origin is None:
@@ -22233,13 +22266,15 @@ def _so_write_answers(env, rel, items, quote, who, rep):
         if why:
             return _situation_rule_say(why), 0, False
         n = 1 + max((int(x) for x in re.findall(r"(?m)^- \[Q([1-9]\d{0,5})\]", now)), default=0)     # 照鎖裡讀到的算:別的會談可能剛記了一筆
-        (after, why), heads = _ud_edit(now, rep["text"], items, n), []
+        marked, rows, skipped, why = _ud_number(rep["ud"], now)
+        why = why or _ud_bind(rep["ud"].again(marked, rows), skipped, items)
+        (after, why), heads = (None, why) if why else _ud_edit(marked, items, n), []
         if why:
             return _situation_rule_say(why), 0, False
         for k, it in enumerate(items, n):
             heads.append(f"- [Q{k}] {who} {day} 答 {it['item']} {'照這樣' if it['as_is'] else '另有說法'}" + "".join(f"「{v}」" for v in it["values"]))
             after = _so_put_quote(after, [heads[-1], *(f"  > {ln}" for ln in quote.splitlines()), *it["more"], *_ud_tail_lines(rep, it, origin)])
-        why = _so_answer_after(now, after, heads, n)
+        why = _so_answer_after(now, after, heads, n, items[0]["item"])
         if why:
             return _situation_rule_say(why), 0, False
         door = [_door_judge(env, env.notes.get(rel), t)["door"] for t in (now, after)]
@@ -22247,7 +22282,10 @@ def _so_write_answers(env, rel, items, quote, who, rep):
         if err:
             print(f"擋下:{err[0]}", file=sys.stderr)
             return (1 if err[1] else 2), 0, False
-    return 0 if _ud_record(_vault_repo_root(env), rel, after, n, items, origin) else 2, n, door == ["low", "high"]
+    for ln in skipped:
+        print(f"    沒蓋編號:{ln}")
+    booked = [_ud_record_stamps(_vault_repo_root(env), rel, rows), _ud_record(_vault_repo_root(env), rel, after, n, items, origin)]
+    return 0 if all(booked) else 2, n, door == ["low", "high"]
 
 
 _SO_RISE = "    這句原話有高風險的字,計劃從風險低變成風險高:要重跑 lumos spec-gate、改走設計審"
@@ -22257,7 +22295,12 @@ def _so_answer(env, rel, rep, qid, quote, as_is, who, means=None, undo=None):
     """把人的回答寫回〈需求原話〉→ 回傳碼。寫不寫得成都不動別的地方(除了那一列的來源格,見 _so_write_answers)。"""
     qid, hit, asked = _so_answer_target(rep, qid)
     who, quote = " ".join(who.split()), quote.strip()
-    why = _so_answer_refuse(hit, qid, quote, who) or _ud_means_refuse(rep, qid, quote, as_is, means, undo)
+    stale = _ud_stale(rep, qid, hit)
+    if stale:
+        why = _so_answer_refuse([[]], qid, quote, who, 1 if as_is else 2)
+        no = not as_is and means != _ud_module().HAND and not (means is None and _so_only_consent(quote))      # 他說的是不要或要改
+        return _situation_rule_say(why) if why else _ud_put_back(env, rel, rep, stale, [qid], [{"item": qid, "means": means or _ud_module().REJECT, "more": asked}] if no else [], quote, who)
+    why = _so_answer_refuse(hit, qid, quote, who, 1 if as_is and qid.startswith("t-") else 2) or _ud_means_refuse(rep, qid, quote, as_is, means, undo)
     if why:
         return _situation_rule_say(why)
     row, told = _ud_row(rep, qid), qid.startswith("t-") and not as_is and means is None
@@ -22368,13 +22411,13 @@ def _sa_now_refuse(rep, item, now, option):
     if _es_is_open_row(rep, item):
         return "是待問的列,還沒有現在的做法;now 要寫空字串"
     row = _ud_row(rep, item)
-    if row and _ud_exact(row["body"]) != _ud_exact(option):
+    if row and _ud_content(row["body"]) != _ud_content(option):
         return f"的 now 是 {now},可是那個選項不是表上那一列現在寫的預期「{_so_show(row['body'], 200)}」;選項的字要跟表上一字不差(要解釋就寫在題目裡),不然 now 寫空字串"
     return None
 
 
 def _sa_match(rep, asked, quote):
-    """題目檔與回覆對起來 → ([(第幾題, 題目, 代號或 None, 題號, 值)…], None) 或 (None, 原因)。"""
+    """題目檔與回覆對起來 → ([(第幾題, 題目, 代號或 None, 題號, 值)…], None) 或 (None, 原因)。題號是舊的那一題,題目多帶 stale(不登記的那段話)。"""
     if asked is None or not 1 <= len(asked) <= _SA_MAX:
         return None, "題目檔讀不到,或不是一個 JSON 陣列" if asked is None else f"題目檔要有 1 到 {_SA_MAX} 題,現在 {len(asked)} 題"
     out, seen = [], {}
@@ -22384,8 +22427,10 @@ def _sa_match(rep, asked, quote):
             return None, f"第 {no} 題{why}"
         # 清單上沒有的題:編號從題目文字算,同一個題目再登記一次才對得到;沿用 d- 開頭是因為舊版只認得 v- 與 d-
         item, hit, more = _so_answer_target(rep, q["id"]) if q["id"] is not None else ("d-" + _choice_sha(_so_flat(q["question"]), 8), [[]], [])
-        if len(hit) != 1:
-            return None, f"第 {no} 題的題號 {_so_show(q['id'], 40)} 不在這次的清單裡;不是清單上的題就不要寫 id"
+        q["stale"] = _ud_stale(rep, item, hit)
+        if len(hit) != 1 and not q["stale"]:
+            return None, f"第 {no} 題" + (f"的題號 {_so_show(q['id'], 40)} 不在這次的清單裡;不是清單上的題就不要寫 id")
+        hit = hit or [[]]
         if more and item.startswith("t-"):      # 來源欄的一列:當時的整列跟問法都留,那一列改掉之後才看得出人回的是什麼
             q["asked"] = more[0].removeprefix(_SD_ASKED).removesuffix(")").partition(_ES_ASKED_HOW)[0] + _ES_ASKED_HOW + q["question"]
         why = q["now"] and _sa_now_refuse(rep, item, q["now"], raw["options"][q["now"]])
@@ -22400,7 +22445,7 @@ def _sa_match(rep, asked, quote):
         return None, why
     miss = next((f"第 {no} 題沒有 {got[no]} 這個選項(只有 {'、'.join(q['options'])})" for no, q, *_x in out if no in got and got[no] not in q["options"]), None)
     if not miss:      # 選了現在的做法就是照這樣:跟 --as-is 同一套不收的情況
-        miss = next((f"第 {no} 題:{bad}" for no, q, item, _v in out if item.startswith("t-") and q["now"] and got.get(no) == q["now"] for bad in [_ud_means_refuse(rep, item, quote, True, None, None)] if bad), None)
+        miss = next((f"第 {no} 題:{bad}" for no, q, item, _v in out if item.startswith("t-") and not q["stale"] and q["now"] and got.get(no) == q["now"] for bad in [_ud_means_refuse(rep, item, quote, True, None, None)] if bad), None)
     return (None, miss) if miss else ([(no, q, got.get(no), item, vals) for no, q, item, vals in out], None)
 
 
@@ -22412,7 +22457,12 @@ def _sa_answer(env, rel, rep, path, quote, who):
     if why:
         return _situation_rule_say(f"{why}。計劃沒有動")
     told = [x for x in rows if x[2]]
-    rc, n, rise = _so_write_answers(env, rel, [{"item": item, "as_is": key == q["now"], "values": vals, "row": _ud_row(rep, item), "means": None if key == q["now"] or not item.startswith("t-") else _ud_module().CHANGE, "more": [_sd_asked_line(q.get("asked") or q["question"]), *_sa_lines({**q, "key": key})]} for _no, q, key, item, vals in told], quote, who, rep)
+    items = [{"item": item, "as_is": key == q["now"], "values": vals, "row": _ud_row(rep, item), "means": None if key == q["now"] or not item.startswith("t-") else _ud_module().CHANGE, "more": [_sd_asked_line(q.get("asked") or q["question"]), *_sa_lines({**q, "key": key})],
+              "said": f"選了 {key}:{q['options'][key]}"} for _no, q, key, item, vals in told]
+    stale = [f"第 {no} 題:{q['stale']}" for no, q, *_x in rows if q["stale"]]
+    if stale:      # 整份不登記;同一份裡其他題的不要與要改的也一起擋住,不然要靠 AI 記得重登記
+        return _ud_put_back(env, rel, rep, "\n  ".join(stale), [item for _no, q, _key, item, _v in rows if q["stale"]], [it for it in items if it["item"].startswith("t-") and not it["as_is"]], quote, who)
+    rc, n, rise = _so_write_answers(env, rel, items, quote, who, rep)
     if rc:
         return rc
     print(f"✓ 記進〈需求原話〉{len(told)} 筆:{_so_show(quote, 80)}。對到的是(念給那個人確認,錯了就重登記):")
@@ -22473,15 +22523,16 @@ def _so_take_answer(env, rel, rep, quote, who, one, asked, not_wanted):
     return _so_answer(env, rel, rep, qid, quote, as_is, who, means, undo)
 
 
-def cmd_spec_origin(env, node, as_json=False, base=None, answer=None, quote=None, as_is=False, who="使用者", decisions=None, record=None, lid=None, part=None, asked=None, show_all=False, reply=None, why_text=None, means=None, undo=None, not_wanted=None):
-    """細節出處:計劃裡哪些是人說的、哪些原本就這樣、哪些是 AI 補的,以及測試寫死而找不到出處的值。只標示、不擋;帶 --answer 或 --asked 才寫計劃。
+def cmd_spec_origin(env, node, as_json=False, base=None, answer=None, quote=None, as_is=False, who="使用者", decisions=None, record=None, lid=None, part=None, asked=None, show_all=False, reply=None, why_text=None, means=None, undo=None, not_wanted=None, number=False):
+    """細節出處:計劃裡哪些是人說的、哪些原本就這樣、哪些是 AI 補的,以及測試寫死而找不到出處的值。只標示、不擋;帶 --answer、--asked 或 --number(只蓋固定編號)才寫計劃。
     decisions(before/after)出「請沒參與的 AI 列決定」的材料、part 取其他份、record 收它的答案(Projects/沒講定的決定改成直接列_計劃);
     decisions rows 出「逐列看引句決定不決定得了結果」的材料,record 一樣收,reply 對被點名的一列回應(Projects/預期結果寫是誰定的_計劃)。"""
     rel = env.find(node)
     if rel is None:
         print(f"擋下:圖譜裡找不到叫 {_so_show(node, 80)} 的筆記,先確認名稱或路徑(lumos search <關鍵字> 可以找)", file=sys.stderr)
         return 2
-    why = _so_answer_args_bad(answer, quote, asked, as_is, means, undo, not_wanted, (decisions, record, lid, part, reply, why_text, as_json, base, show_all)) or _sd_args_bad(decisions, record, lid, part, answer, base, as_json, asked, show_all, reply, why_text)
+    alone = number and any(x not in (None, False) for x in (as_json, base, answer, quote, as_is, decisions, record, lid, part, asked, show_all, reply, why_text, means, undo, not_wanted))
+    why = "--number 不跟別的一起用;蓋好之後再跑一次 --json 拿編號" if alone else _so_answer_args_bad(answer, quote, asked, as_is, means, undo, not_wanted, (decisions, record, lid, part, reply, why_text, as_json, base, show_all)) or _sd_args_bad(decisions, record, lid, part, answer, base, as_json, asked, show_all, reply, why_text)
     if why:
         return _situation_rule_say(why)
     if lid is not None:
@@ -22491,6 +22542,8 @@ def cmd_spec_origin(env, node, as_json=False, base=None, answer=None, quote=None
         return 2
     text, full = got
     rep = _so_report(env, rel, text, full)
+    if number:
+        return _ud_number_cmd(env, rel, rep)
     if reply is not None:
         return _er_reply(env, rel, rep, reply, why_text)
     if decisions is not None:
@@ -23482,7 +23535,7 @@ def _es_is_new(env, rr, rel):
 def _es_cells(ln):
     """一行 → 格子;去掉前面的引用、註解記號,全形直線當半形。"""
     s = re.sub(r"^(?:[\s>]|<!--)+", "", ln).rstrip().removesuffix("-->").rstrip().replace("\uff5c", "|")
-    return [c.strip() for c in _expected_split_cells(s)] if "|" in s else []
+    return _expected_cells(s) if "|" in s else []
 
 
 def _es_rowish(ln, inside, ids):
@@ -23654,19 +23707,19 @@ def _es_old_kind(path, quote, read_old, cache):
 
 
 def _es_view(text, read_old):
-    """新計劃的來源欄 → {rows, unread, whole, left, quotes, gone, said, replaced}。四格去掉空白後一樣的列當成同一筆,lines 記全部行號;
-    ★併列跟算編號用同一份內容(base)★:兩邊各算各的,就會有兩列同一個編號。"""
+    """新計劃的來源欄 → {rows, unread, whole, left, quotes, gone, said, replaced}。內容一樣(_ud_content)的列當成同一筆,lines 記全部行號;
+    ★併列、算題號、算指紋用同一份內容(base)★:各算各的,就會有兩列同一個編號,或內容變了題號沒變。"""
     data, unread, whole, sents = _es_table(text)
     qs, cache, rows = _es_quotes(text), {}, {}
     for no, c in data:
         c = [nfc(x) for x in c]
-        base = (c[0], *(_so_flat(x) for x in (sents[c[0]], *c[1:])))      # 含條款編號:兩條條款原句相同時各是各的
+        base = (c[0], *map(_ud_content, (sents[c[0]], *c[1:])))      # 含條款編號:兩條條款原句相同時各是各的
         if base in rows:
             rows[base]["lines"].append(no)
             continue
         got = _es_cell_kind(c[3], qs, read_old, cache)
         cited = [_es_cited(qs["ok"].get(q)) for q, _p, _s in got["basis"] if q]
-        rows[base] = {"lines": [no], "clause": c[0], "sent": sents[c[0]], "input": c[1], "body": c[2], "source": c[3], **got,
+        rows[base] = {"lines": [no], **dict(zip(("clause", "sent", "input", "body", "source"), base)), **got,
                           "id": "t-" + _choice_sha(json.dumps(base, ensure_ascii=True), 8), "rid": "r-" + _choice_sha(json.dumps([*base, cited], ensure_ascii=True), 8)}
     rows = list(rows.values())
     said = _es_answers(qs)
@@ -23791,7 +23844,7 @@ def _es_said_text(a):
 
 
 def _es_open_rows(src):
-    """還要問人的列:AI 定與待問,而人最後那一筆讀得懂的回答還沒有。工具改成待問的(told)人已經回過,不再問。"""
+    """還要問人的列:AI 定與待問,而人最後那一筆讀得懂的回答還沒有。工具改成待問的、編號對得上主人確認過的(told)人已經回過,不再問。"""
     return [r for r in src["rows"] if r["kind"] in ("ai", "ask") and not r.get("told") and not (r["said"] and r["said"]["q"])]
 
 
@@ -23847,7 +23900,10 @@ def _es_print_replaced(rep):
 
 def _es_print_lists(rep):
     """給主人看的兩份清單,一律全部印;人回過什麼印在旁邊,列不會因為回答而離開清單。"""
-    src = rep["src"]
+    src, v = rep["src"], rep["ud"]
+    if v:
+        _ud_print_review(v)
+    by_num = {a["item"] for a in v.answers if a["n"]} if v else ()      # 有編號的回答,對應的列改掉或拿掉都在上面那一張清單講
     for kind, head in (("ai", "AI 先定的 {} 件(你沒回不算同意)"), ("ask", "還要問人的 {} 件")):
         rows = [r for r in src["rows"] if r["kind"] == kind]
         if rows:
@@ -23856,9 +23912,10 @@ def _es_print_lists(rep):
             print(f"  {r['id']} {_es_lines_zh(r)} {_es_row_text(r)}")
             if r["said"]:
                 print(f"     {_es_said_text(r['said'])}")
-    if src["gone"]:
-        print(f"人回過,當時那一列已經改掉或拿掉({len(src['gone'])} 件;有沒有照做請看一眼):")
-        for a in src["gone"]:
+    gone = [a for a in src["gone"] if a["item"] not in by_num]
+    if gone:
+        print(f"人回過,當時那一列已經改掉或拿掉({len(gone)} 件;有沒有照做請看一眼):")
+        for a in gone:
             row, _sep, how = a["asked"].partition(_ES_ASKED_HOW)      # 分開截斷:列很長時,接在後面的問法照樣印得出來
             print(f"  {a['item']} 當時的列:{_so_show(row, 600) or '沒有留下來'}" + (f"{_ES_ASKED_HOW}{_so_show(how, 600)}" if how else ""))
             print(f"     {_es_said_text(a)}")
@@ -23903,68 +23960,84 @@ def _es_gate_ledger(rr, rel, src):
 
 # ── 決定了沒、主人確認過沒(Projects/待問沒回答不能簽核_計劃;家 Systems/沒決定的事;判斷在 scripts/undecided.py)──
 # 出處報告、規格閘、條款追溯、簽核、選擇點都從 _ud_view 拿答案;這裡只讀資料、寫檔、印字。
-_UNDECIDED_DIGEST = "03ffc2c2ef4ce3676acfdc7fca8831aa37b09ca4acc214a6b3190ea61ef61c9a"      # undecided.py 的內容指紋(_vendored_digest);改那支就要改這行
+_UNDECIDED_DIGEST = "dda71cfd5cc87c46a3df288ecec332a0873089812c6796184fd486ef23a503c8"      # undecided.py 的內容指紋(_vendored_digest);改那支就要改這行
 _UD_SINCE = "2027-01-03"      # 這天起建立的計劃:看不出誰定的列也不能簽、條款行不再認「使用者 日期」;LUMOS_UNDECIDED_SINCE 只有測試執行器認
 _UD_SINCE_TOLD = set()
 _UD_ASKED_MAX = 600                          # 「當時問的是什麼」那一行最多幾個字
-_UD_ANSWER, _UD_NOT_WANTED, _UD_BLOCKED = "answer-recorded", "not-wanted", "expected-undecided"      # 治理帳的三種事件;前兩種記在 spec-gate、後一種記在 signoff
-_UD_GOV_KINDS = frozenset((("signoff", "expected-signed"), ("spec-gate", _UD_ANSWER), ("spec-gate", _UD_NOT_WANTED), ("signoff", _UD_BLOCKED)))      # gov --stats 要多讀欄位的事件
+_UD_ANSWER, _UD_NOT_WANTED, _UD_STAMPED, _UD_BLOCKED = "answer-recorded", "not-wanted", "row-numbered", "expected-undecided"      # 治理帳的四種事件;最後一種記在 signoff,其他記在 spec-gate
+_UD_GOV_KINDS = frozenset((("signoff", "expected-signed"), ("spec-gate", _UD_ANSWER), ("spec-gate", _UD_NOT_WANTED), ("spec-gate", _UD_STAMPED), ("signoff", _UD_BLOCKED)))      # gov --stats 要多讀欄位的事件
 
 
 def _ud_module():
-    return _sibling_module("undecided", _UNDECIDED_DIGEST)
+    try:
+        return _sibling_module("undecided", _UNDECIDED_DIGEST)
+    except ValueError as e:
+        raise ValueError(f"{e};更新工具:lumos update") from e
 
 
 def _ud_since():
     return _since_env("LUMOS_UNDECIDED_SINCE", _UD_SINCE, _UD_SINCE_TOLD, "沒決定的列")
 
 
-def _ud_visible(s):
-    """拿掉看不見的字(_so_show 會印成跳脫的那些);換行這類空白留著。"""
-    s = nfc(s)
-    return s if _kill_esc(s, hidden=True) == s else "".join(c for c in s if c.isspace() or _kill_esc(c, hidden=True) == c)
+_UD_UNSEEN = "\u00ad\u200b\u200c\u2060\ufeff"      # 看不見、拿掉也不改變中英文意思的字,只有這幾個(軟連字號、三種零寬的、檔頭記號);不在這裡的一律算內容
 
 
-def _ud_exact(s):
-    """判主人同意的是不是這一格:逐字一樣才算,只有看不見的字與空白的多寡不管。"""
-    return " ".join(_ud_visible(s).split())
+def _ud_content(s):
+    """一格或一句 → 拿來比「是不是同一版」的內容:拿掉 _UD_UNSEEN 與頭尾空白,其他(中間的空白也是)一個都不動。★題號、指紋、登記、簽核都用這一支,不准各自整理★。"""
+    return "".join(c for c in nfc(s) if c not in _UD_UNSEEN).strip()
 
 
 def _ud_asked(cid, given, body, source=""):
     """問人與記回答用的一列,壓成一行、方括號這類字換成全形(同 _sd_row_text);給 _es_row_text 與判斷模組共用,兩邊才對得起來。"""
-    given, body = (_ud_visible(x).replace("「", "『").replace("」", "』") for x in (given, body))      # 格子裡的引號換成內層的,這一行才只有一種切法
-    return _so_show(" ".join(f"{cid}:「{given}」→「{body}」;{source}".split()).translate(_SD_FULL), _UD_ASKED_MAX)
+    given, body = (x.replace("「", "『").replace("」", "』") for x in (given, body))      # 格子裡的引號換成內層的,這一行才只有一種切法
+    return _so_show(f"{cid}:「{given}」→「{body}」;{source}".translate(_SD_FULL), _UD_ASKED_MAX)
 
 
 _UD_ID_PAT = r"(?:t-|(?<![0-9a-z])t[\W_]{0,3})([0-9a-f]{8})"      # 預期值表一列的題號,手寫的:橫線打成別種、中間多空白或反引號也認
+_UD_NUM_PAT = r"(?<![0-9a-z])n[\W_]{0,3}([0-9a-f]{8})(?![0-9a-z])"      # 固定編號,手寫的,同上
+_UD_SAY_PAT = "說明[:\uff1a]"      # 表那一節裡的說明文字:行首正好這幾個字
 _UD_BAR_PAT = "[|\u2502\u2503\u2223\u01c0\u00a6]"      # 直線與長得像直線的字
 
 
 def _ud_answers(mod, qs, text):
-    """登記過的列的回答,照先後。〈需求原話〉裡提到題號的行,★不猜它是不是回答★,一律多帶一筆 broken(註解、清單的寫法都不看);不講的只有兩種:
-    ①讀得懂的一筆(標頭加緊接的引用行)裡,那一筆自己登記的題號 ②同一筆的引用行提到別題,而那一題登記了一字不差的同一句。"""
+    """登記過的列的回答,照先後。〈需求原話〉裡提到題號或編號的行,★不猜它是不是回答★,一律多帶一筆 broken(註解、清單的寫法都不看);不講的只有三種:
+    ①讀得懂的一筆(標頭加緊接的引用行)裡,那一筆自己登記的題號與編號 ②同一筆的引用行提到別題,而那一題登記了一字不差的同一句
+    ③工具接在原話後面的那幾行(問的是什麼、選項、種類),而且最後一行是工具寫的那一種。"""
     out = []
     for q in qs["ok"].values():
         if not _so_is_row_answer(q):
             continue
         t = mod.read_tail(q.get("tail") or "") or {}
+        asked, _sep, how = (q.get("asked") or "").partition(_ES_ASKED_HOW)
         out.append({"q": q["id"], "item": q["answer"]["item"], "line": q["line"], "as_is": q["answer"]["as_is"], "means": t.get("means"), "undo": t.get("undo"), "own": bool(t.get("own")),
-                    "asked": (q.get("asked") or "").partition(_ES_ASKED_HOW)[0], "who": q["who"], "day": q["day"], "by": t.get("by"),
+                    "asked": asked, "how": how, "who": q["who"], "day": q["day"], "by": t.get("by"), "n": t.get("n"), "fp": t.get("fp"), "sha": _ud_sha(q),
                     "text": f"選了 {q['pick']['key']}:{q['pick']['options'][q['pick']['key']]}" if q.get("pick") else q["text"]})
     section, okay = _ud_section(text, _SO_QUOTE_H2_RE), set()      # okay:不講的 (行號, 題號)
-    raw, same = dict(section), defaultdict(set)      # same:{一句原話: 登記了這一句的題號}
+    raw, same = dict(section), defaultdict(set)      # same:{一句原話: 登記了這一句的題號與編號}
     answers = [q for q in qs["ok"].values() if q["answer"]]
     for q in answers:
-        same[q["text"]].add(q["answer"]["item"])
+        same[q["text"]] |= {q["answer"]["item"], (mod.read_tail(q.get("tail") or "") or {}).get("n")}
     for q in answers:
         no = q["line"]
         okay.add((no, q["answer"]["item"]))
         while raw.get(no + 1, "").lstrip().startswith(">"):
             no += 1
             okay.update((no, i) for i in same[q["text"]])
+        okay.update((k, i) for k in _ud_tool_lines(mod, raw, no + 1) for i in _ud_ids(raw[k]))
     told = {(no, i) for no, ln in section for i in _ud_ids(ln)} - okay
     out += [{"q": None, "item": i, "line": no, "broken": True, "as_is": False, "means": None, "asked": "", "text": ""} for no, i in sorted(told)]
     return sorted(out, key=lambda a: a["line"])
+
+
+def _ud_tool_lines(mod, raw, no):
+    """第 no 行起,緊接在原話後面、工具自己寫的那幾行的行號;最後一行不是登記的寫法就一行都不算。"""
+    mine = []
+    while raw.get(no, "").startswith((_SD_ASKED, *_UD_TAIL)) or _sa_line_read(raw.get(no, "")):
+        mine.append(no)
+        if raw[no].startswith(_UD_TAIL):
+            return mine if mod.read_tail(raw[no]) else []
+        no += 1
+    return []
 
 
 def _ud_ruled(plan, lines, evs):
@@ -23978,9 +24051,9 @@ def _ud_said_old(text, lines):
     """舊寫法:條款那一行,或那一條任一列的來源欄,寫了使用者日期加原話的條款編號。"""
     out = {c for c, ln in lines.items() if _choice_user_said(ln)}
     for _no, ln in _expected_table_lines(_h2_section_lines(text, _EXPECTED_H2_RE) or [], []):
-        cells = _expected_split_cells(ln)
-        if len(cells) == 4 and cells[0].strip() in lines and _choice_user_said(cells[3]):
-            out.add(cells[0].strip())
+        cells = _expected_cells(ln)
+        if len(cells) == 4 and cells[0] in lines and _choice_user_said(cells[3]):
+            out.add(cells[0])
     return out
 
 
@@ -23990,8 +24063,9 @@ def _ud_hand(ln):
 
 
 def _ud_ids(ln):
-    """這一行提到的列題號。"""
-    return ["t-" + i for i in _lazy_re(_UD_ID_PAT).findall(_ud_hand(ln))]
+    """這一行提到的列題號與編號。"""
+    s = _ud_hand(ln)
+    return [*("t-" + i for i in _lazy_re(_UD_ID_PAT).findall(s)), *("n-" + i for i in _lazy_re(_UD_NUM_PAT).findall(s))]
 
 
 def _ud_section(text, h2_re):
@@ -24000,37 +24074,120 @@ def _ud_section(text, h2_re):
     return [(no, raw[no - 1]) for no in range(min(a for a, _b in spans) + 1, min(max(b for _a, b in spans), len(raw)) + 1)] if spans else []
 
 
-def _ud_skipped(text, read):
-    """預期值表那一節裡有直線、卻沒當成一列讀進去的行號。★不猜它是不是列、寫了什麼、看不看得見★:猜錯就會靜靜放過。
-    不講的只有三種:讀成一列的、緊接著分隔列的四欄表頭與那條分隔列、整行沒有直線的。"""
+def _ud_leftover(text, read):
+    """預期值表那一節裡不是一列、也不是列明的例外的行 → ([有直線的行號], [沒有直線的行號])。★不猜它是不是列、寫了什麼、看不看得見★:猜錯就會靜靜放過。
+    例外只有:空行、緊接著分隔列的四欄表頭與那條分隔列、「說明:」開頭而且沒有直線的行。"""
     top = _expected_table_lines(_h2_section_lines(text, _EXPECTED_H2_RE) or [], [])[:2]
     cells = [_es_cells(ln) for _no, ln in top]
     head = {no for no, _ln in top} if len(top) == 2 and tuple(cells[0]) == _EXPECTED_HEAD and len(cells[1]) == 4 and all(_SO_SEP_RE.fullmatch(c) for c in cells[1]) else set()
-    return [no for no, ln in _ud_section(text, _EXPECTED_H2_RE) if no not in read and no not in head and _lazy_re(_UD_BAR_PAT).search(_ud_hand(ln))]
+    bars, prose = [], []
+    for no, ln in _ud_section(text, _EXPECTED_H2_RE):
+        if no in read or no in head or not ln.strip():
+            continue
+        if _lazy_re(_UD_BAR_PAT).search(_ud_hand(ln)):
+            bars.append(no)
+        elif not _lazy_re(_UD_SAY_PAT).match(ln):
+            prose.append(no)
+    return bars, prose
 
 
-def _ud_view(rel, text, new, evs=()):
-    """一份計劃 → undecided.View。五站都從這裡拿,才會同一個答案:自己讀表、不收呼叫端讀過舊程式的結果(引舊程式只看寫法,片段後來被改掉、讀不到都不算錯)。配套模組載不起來丟 ValueError。"""
+def _ud_numbers(text, read):
+    """預期值表每一行蓋的編號 → ({行號: 編號}, [註解的位置或寫法不對的行號])。行內程式碼裡的不算;沒讀成一列而有直線的行另外講,這裡不重複。"""
+    got, odd = {}, []
+    for no, ln in _ud_section(text, _EXPECTED_H2_RE):
+        marks = _row_marks(_PLAN_SRC_CODE_SPAN_RE.sub(lambda m: "`" * len(m[0]), ln)) if "<!--" in ln else ()
+        if not marks:
+            continue
+        m = _lazy_re(_ROW_MARK_CELL_PAT).fullmatch(_expected_split_cells(ln)[0]) if no in read and len(marks) == 1 else None
+        if m:
+            got[no] = m[1]
+        elif no in read or not _lazy_re(_UD_BAR_PAT).search(_ud_hand(ln)):
+            odd.append(no)
+    return got, odd
+
+
+def _ud_plan_key(plan):
+    return nfc(_choice_plan_short(plan))
+
+
+def _ud_book(rel, evs, err=None, holders=None, alive=None):
+    """治理帳的事件 → undecided.Book;欄位不齊的那一格跳過(當成沒有,編號會講查不到)。"""
+    stamps, answers, seen = [], [], []
+    for e in evs:
+        if not isinstance(e, dict) or e.get("kind") not in (_UD_STAMPED, _UD_ANSWER) or not isinstance(e.get("plan"), str):
+            continue
+        base = {"plan": _ud_plan_key(e["plan"]), "at": str(e.get("written_at") or "")}
+        rows = e.get("rows" if e["kind"] != _UD_ANSWER else "answers")
+        for a in rows if isinstance(rows, list) else ():
+            if not (isinstance(a, dict) and isinstance(a.get("n"), str) and _lazy_re(r"1-[0-9a-f]{16}-[0-9a-f]{16}").fullmatch(str(a.get("fp")))):
+                continue
+            if e["kind"] == _UD_STAMPED:
+                x = {**base, "n": a["n"], "fp": a["fp"], "loose": a["loose"] if isinstance(a.get("loose"), list) and len(a["loose"]) == 3 else ["", "", ""], **{k: str(a.get(k) or "") for k in ("item", "clause", "sent", "input", "body", "source")}}
+                seen.append(x)
+                if not a.get("again"):      # 補記的只拿來講改了哪裡:不算蓋過號,不然搬過去的列會被當成在這一份蓋的
+                    stamps.append(x)
+            else:
+                means = a.get("means")
+                answers.append({**base, "plan": None if base["plan"] == _ud_plan_key(rel) else base["plan"], "n": a["n"], "fp": a["fp"], "q": str(a.get("q")), "item": str(a.get("item")), "line": 0, "as_is": means == "照這樣", "means": means,
+                                "undo": None, "own": False, "asked": "", "sha": a.get("sha"), "who": str(e.get("said_by") or ""), "day": str(e.get("day") or ""), "text": str(e.get("quote") or ""), "by": "本人在終端" if e.get("origin") == "human" else "AI 代記"})
+    return _ud_module().Book(_ud_plan_key(rel), stamps, answers, err, holders, alive, seen)
+
+
+def _ud_view(rel, text, new, evs=None, err=None, holders=None, alive=None):
+    """一份計劃 → undecided.View。五站都從這裡拿,才會同一個答案:自己讀表、不收呼叫端讀過舊程式的結果(引舊程式只看寫法,片段後來被改掉、讀不到都不算錯)。配套模組載不起來丟 ValueError。
+    evs:治理帳的事件,不給就不驗編號;err:帳讀不到的原因。"""
     mod, text = _ud_module(), nfc(text)
     src = _es_view(text, lambda p: (None, "bad", _so_not_code(p)) if _so_not_code(p) else (None, "unread", ""))
     qs, lines = _es_quotes(text), _situation_rule_clause_lines(text)
-    rows = [{**{k: r[k] for k in ("id", "lines", "clause", "input", "body", "source")}, "bad": r["why"] if r["kind"] == "bad" else [], "qids": list(dict.fromkeys(q for q, _p, _s in r["basis"] if q)), "kind": r["kind"]} for r in src["rows"]]
-    unread = {u["line"]: f"第 {u['line']} 行:{u['why']} → {u['fix']}" for u in src["unread"] if u["inside"]}
-    skipped = _ud_skipped(text, {no for r in src["rows"] for no in r["lines"]})
-    if new:      # 新計劃有一行沒讀進去就不簽:來源欄檢查沒講到的也算
-        unread, skipped = {**{no: f"第 {no} 行:有直線、沒當成一列讀進去 → 併進表裡,不要的就刪掉;說明文字就拿掉直線" for no in skipped}, **unread}, []
-    v = mod.View(rows, _ud_answers(mod, qs, text), mod.Tools(_ud_asked, _UD_ASKED_MAX), unread=[*(unread[no] for no in sorted(unread)), *src["whole"]], skipped=skipped, new=new, ruled=_ud_ruled(rel, lines, evs), said_old=_ud_said_old(text, lines) if not new else ())
-    v.quotes, v.text = qs["ok"], text
+    read = {no for r in src["rows"] for no in r["lines"]}
+    nums, odd = _ud_numbers(text, read)
+    rows = [{**{k: r[k] for k in ("id", "lines", "clause", "sent", "input", "body", "source")}, "bad": r["why"] if r["kind"] == "bad" else [], "qids": list(dict.fromkeys(q for q, _p, _s in r["basis"] if q)), "kind": r["kind"],
+             "nums": [nums.get(no) for no in r["lines"]], "fp": mod.fingerprint(r["sent"], r["input"], r["body"])} for r in src["rows"]]
+    told = {u["line"]: f"第 {u['line']} 行:{u['why']} → {u['fix']}" for u in src["unread"] if u["inside"]}
+    bars, prose = _ud_leftover(text, read)
+    unread = {no: f"第 {no} 行:有直線、沒當成一列讀進去 → 併進表裡,不要的就刪掉;說明文字就拿掉直線" for no in bars}
+    if new:      # 新計劃每一行都要認得
+        unread.update({no: f"第 {no} 行:不是表的一列 → 說明文字在行首寫「說明:」;是一列就照四格寫進表裡;其他的搬到別節" for no in prose})
+    unread.update((no, w) for no, w in told.items() if new or no in unread)
+    v = mod.View(rows, _ud_answers(mod, qs, text), mod.Tools(_ud_asked, _UD_ASKED_MAX, _strip_zero_width), unread=[*(unread[no] for no in sorted(unread)), *(src["whole"] if new else ())], prose=() if new else prose, new=new, ruled=_ud_ruled(rel, lines, evs or ()),
+                 said_old=_ud_said_old(text, lines) if not new else (), odd=odd, book=None if evs is None else _ud_book(rel, evs, err, holders, alive))
+    v.quotes, v.text, v.again = qs["ok"], text, lambda now, fresh=(): _ud_view(rel, now, new, [*(evs or ()), *([{"kind": _UD_STAMPED, "plan": rel, "rows": fresh}] if fresh else ())] if evs is not None else None, err, holders, alive)      # fresh:剛蓋、還沒進帳的編號
     return v
+
+
+def _ud_holders(rel, marked):
+    """(編號們) → {編號: [現在表上也有它的別份計劃]}。marked() → [(圖譜內路徑, 文字)…]:整個圖譜裡有編號記號的筆記;只有編號不是在這一份蓋的才會叫到。"""
+    def look(nums):
+        out = defaultdict(list)
+        for p, text in marked():
+            for _no, ln in _ud_section(nfc(text), _EXPECTED_H2_RE) if nfc(p) != nfc(rel) else ():
+                m = _lazy_re(_ROW_MARK_CELL_PAT).fullmatch((_expected_split_cells(ln) or [""])[0])
+                if m and m[1] in nums and _ud_plan_key(p) not in out[m[1]]:
+                    out[m[1]].append(_ud_plan_key(p))
+        return out
+    return look
+
+
+def _ud_marked_env(env):
+    """圖譜裡有編號記號的筆記(讀工作目錄;讀不了的略過)。"""
+    for p in env.notes:
+        try:
+            raw = (env.vault / p).read_bytes()
+            text = raw.decode("utf-8-sig") if _UD_MARK in raw else ""
+        except (OSError, UnicodeDecodeError):
+            continue
+        if text:
+            yield p, text
 
 
 def _ud_plan(env, rr, rel, text):
     """圖譜裡的一份計劃 → (View, 記的人 {(原話編號, 那一筆的指紋): origin}, None) 或 (None, {}, 為什麼判不出)。"""
     try:
-        evs = _gov_vc_gate_events(rr, ("spec-gate", _SITUATION_RULE_SOURCE))[0]
-        v = _ud_view(rel, text, _plan_sources_is_new(env, rr, rel, since=_ud_since(), unseen_today=True), evs)
+        evs, lost = _gov_vc_gate_events(rr, ("spec-gate", _SITUATION_RULE_SOURCE))
+        names = {_ud_plan_key(p) for p in env.notes}
+        v = _ud_view(rel, text, _plan_sources_is_new(env, rr, rel, since=_ud_since(), unseen_today=True), evs, lost, _ud_holders(rel, lambda: _ud_marked_env(env)), names.__contains__)
     except ValueError as e:
-        return None, {}, f"判斷決定了沒的配套程式載不起來({_so_show(e, 200)});更新工具:lumos update"
+        return None, {}, f"判斷決定了沒的配套程式載不起來({_so_show(e, 200)})"
     book = {(a.get("q"), a.get("sha")): e.get("origin") for e in evs if isinstance(e, dict) and e.get("kind") == _UD_ANSWER for a in e.get("answers") or [] if isinstance(a, dict)}
     for a in v.answers:      # 在這裡對帳一次:擋下的訊息、簽核、報告印的都是對過的
         if a["q"]:
@@ -24076,6 +24233,8 @@ def _ud_states_line(v):
 def _ud_print_origin(v, src):
     """出處報告多印的:舊計劃的列(題號才拿得到)、簽不了的原因。"""
     _ud_print_loose(v)
+    if src is None:
+        _ud_print_review(v)
     if v.plain():
         return
     if src is None:
@@ -24084,6 +24243,7 @@ def _ud_print_origin(v, src):
             print(f"  {r['id']} {_es_lines_zh(r)} {_es_row_text(r)}")
             if r["answer"]:
                 print(f"     人最後回:{_ud_said(v, r['answer'])}")
+    _ud_print_odd_said(v)
     why = v.blocked()
     if why:
         print(f"現在簽不了({len(why)} 件):")
@@ -24100,8 +24260,6 @@ def _ud_gate_lines(env, rr, rel, text):
     if v is None:
         print(f"[spec-gate] 決定了沒:判不出,{err};簽核會被擋")
         return got
-    if v.skipped:
-        print(f"[spec-gate] {_ud_skipped_zh(v)}")
     if v.plain():
         return got
     if v.rows:
@@ -24119,39 +24277,60 @@ def _ud_print_list(head, rows):
             print(f"  {ln}")
 
 
-def _ud_skipped_zh(v):
-    """有直線卻沒當成列的行講成一句;沒有回空字串。"""
-    return f"〈預期值表〉第 {'、'.join(map(str, v.skipped))} 行有直線、沒當成一列讀進去,決定了沒沒查(不擋;對著表看一次)" if v.skipped else ""
-
-
 def _ud_print_loose(v):
-    if v.skipped:
-        print(_ud_skipped_zh(v))
     _ud_print_list("來源提到待問、又不是「待問:問題」這種寫法的列(不擋;還沒決定的話改成那種寫法):", [f"{_es_lines_zh(r)} {_es_row_text(r)}" for r in v.loose_asks()])
 
 
+def _ud_review_lines(v):
+    """「要再給主人看」的清單:每件印哪一種、當時的內容、主人怎麼回(用選項代號回的連問法)、現在的內容。"""
+    mod, out = _ud_module(), []
+    for kind, r, a in v.review():
+        gone = kind == mod.GONE
+        was = _so_show(f"{r['clause']}:「{r['input']}」→「{r['body']}」;{r['source']}", 600)      # 拿掉的那一列最後的樣子
+        now = [_es_row_text(x) for x in v.clauses.get(r["clause"], [])] if gone else [_es_row_text(r)]
+        out.append(f"{mod.REVIEW_ZH[kind]}:" + (f"{r['row']} {was}" if gone else f"{r['id']} {_es_lines_zh(r)}"))
+        if a:
+            out += [f"   主人回:{_ud_said(v, a, 0)}", *([f"   當時怎麼問:{_so_show(a['how'], 600)}"] if a.get("how") else []), *([f"   當時:{_so_show(a['asked'], 600)}"] if a.get("asked") and not gone else [])]
+        out += [f"   現在:{x}" for x in now] or ["   現在:那一條沒有列了"]
+        out += [f"   {_so_show(x, len(x))}" for x in (v.gap_lines(r, a) if a and not gone else ())]
+    return out
+
+
+def _ud_print_review(v):
+    """出處報告與簽核印同一份。"""
+    n = len(v.review())
+    _ud_print_list(f"要再給主人看的 {n} 件(他說過的話有沒有照做,工具只看內容動過沒有):", _ud_review_lines(v) if n else [])
+
+
+def _ud_print_odd_said(v):
+    broken = [a for a in v.answers if a.get("broken")]
+    _ud_print_list(f"〈需求原話〉讀不懂的 {len(broken)} 行(後面沒有照格式重寫的,那幾題不算主人確認過):", [_ud_said(v, a, 0) for a in broken])
+
+
 def _ud_print_sign(v, book):
-    """簽核確認之前印的:逐條狀態、AI 先定而主人沒回的、主人說你先弄的、表上用到的其他回答與原話。"""
+    """簽核確認之前印的:逐條狀態、要再給主人看的、AI 先定而主人沒回的、主人說你先弄的、表上用到的其他回答與原話。"""
     mod = _ud_module()
     _ud_print_loose(v)
+    if v.prose:
+        print(f"〈預期值表〉第 {'、'.join(map(str, v.prose))} 行不是表的一列,沒有讀(不擋;是一列的話要寫進表裡)")
     if v.rows and not v.plain():
         print(f"逐條狀態:{_ud_states_line(v)}")
 
     def show(r):
         return f"{_es_lines_zh(r)} {_es_row_text(r)}"
 
+    _ud_print_review(v)
     ai, hand = ([r for r in v.rows if r["state"] == s] for s in (mod.BY_AI, mod.HANDED))
     _ud_print_list(f"AI 先定、主人沒確認過的 {len(ai)} 件(沒回不算同意):", [show(r) for r in ai])
     by_row = [(r, [a for a in v.answers if a["q"] in r["qids"]]) for r in hand]
     _ud_print_list(f"主人說你先弄的 {len(hand)} 件(授權 AI 定,不是主人確認的內容):", [ln for r, mine in by_row for ln in (show(r), *(f"   {_ud_said(v, a, 0)}" for a in mine))])
-    mine = {a["q"] for _r, xs in by_row for a in xs}
-    cites = ({q for r in v.rows for q in r["qids"]} | {r["answer"]["q"] for r in v.rows if r["answer"]}) - mine
+    mine = {a["q"] for _r, xs in by_row for a in xs} | {a["q"] for _k, _r, a in v.review() if a and not a["plan"]}
+    cites = ({q for r in v.rows for q in r["qids"]} | {r["answer"]["q"] for r in v.rows if r["answer"] and not r["answer"]["plan"]}) - mine
     other = [a for a in v.other_answers() if a["q"] not in mine]
     _ud_print_list(f"主人另有說法的回答 {len(other)} 筆(這支不查有沒有照做,對著表看一次):", [_ud_said(v, a, 0) for a in other])
-    broken = [a for a in v.answers if a.get("broken")]
-    _ud_print_list(f"〈需求原話〉讀不懂的 {len(broken)} 行(後面沒有照格式重寫的,那幾題不算主人確認過):", [_ud_said(v, a, 0) for a in broken])
+    _ud_print_odd_said(v)
     used = sorted((a for a in v.answers if a["q"] in cites and a["as_is"]), key=lambda a: a["line"])
-    _ud_print_list(f"主人說照這樣的回答 {len(used)} 筆:", [_ud_said(v, a, 0) for a in used])
+    _ud_print_list(f"主人說照這樣的回答 {len(used)} 筆:", [_ud_said(v, a, 0) + ("" if a["n"] else "(沒有編號,不算主人確認過:那一題用 --answer 再登記一次)") for a in used])
     if v.plain():
         return
     named = {q for r in v.rows for q in r["qids"]}
@@ -24167,15 +24346,15 @@ def _ud_sign_stop(rr, rel, v):
     print(f"擋下:這張表還有沒決定的事,沒有簽({len(why)} 件):", file=sys.stderr)
     for w in why:
         print(f"    • {_so_show(w, len(w))}", file=sys.stderr)
+    _ud_print_odd_said(v)
     n = v.blocked_counts()
-    if n["ask"]:
+    if n["ask"] or n["again"] or n["rejected"]:
         print(f"  問到了就登記:lumos spec-origin {_sh_quote(Path(rel).stem)} --answer 題號 --quote=\"原話\" --means 改成別的|你先弄|不要這樣(你先弄要再帶 --undo;不是待問的列,那個人說照這樣就改帶 --as-is)", file=sys.stderr)
-    print("  想先簽其他條款:把沒決定的那一條連同它的列搬到另一份計劃", file=sys.stderr)
     raw = [ln for rx in (_EXPECTED_H2_RE, _SO_QUOTE_H2_RE) for _no, ln in _h2_section_lines(v.text, rx) or []]
     fp = _choice_sha(json.dumps([rel, raw, n], ensure_ascii=True), 64)
     if not _gov_vc_fp_seen(rr, _UD_BLOCKED, fp, rel, None):
-        _gate_event_or_warn(rr, "signoff", _UD_BLOCKED, f"還沒決定,沒有簽:待問 {n['ask']}、看不出誰定的 {n['no_owner']}、AI 定而主人沒回 {n['ai_open']}、沒讀進去 {n['unread']}",
-                            nodes=[rel], extra={"plan": rel, "undecided_rows": n, "fp": fp})
+        _gate_event_or_warn(rr, "signoff", _UD_BLOCKED, f"還沒決定,沒有簽:待問 {n['ask']}、看不出誰定的 {n['no_owner']}、要再問 {n['again']}、內容否決過 {n['rejected']}、編號有問題 {n['numbers']}、AI 定而主人沒回 {n['ai_open']}、沒讀進去 {n['unread']}",
+                            nodes=[rel], extra={"plan": rel, "undecided_rows": n, **v.review_counts(), "fp": fp})
     return True
 
 
@@ -24188,17 +24367,169 @@ def _ud_who_typed():
         return None
 
 
-def _ud_edit(now, seen, items, first):
-    """主人不是回照這樣的列:來源格改成待問 → (新的全文, None) 或 (None, 為什麼整件不寫)。seen:題號是照哪一版的計劃算的。"""
+def _ud_table_text(text):
+    """預期值表那一節的字(不含行號),用來看讀完之後有沒有被別人改過。"""
+    return [ln for _no, ln in _ud_section(text, _EXPECTED_H2_RE)]
+
+
+def _ud_line_mark(ln, num):
+    """一行蓋上編號 → 新的一行;條款格有別的字、或有沒收尾的註解回 None。整張表讀起來有沒有變由 _ud_number 最後核對。"""
+    m = _lazy_re(r"( {0,3}\|\s*S[1-9]\d*)(?=\s*\|)").match(ln)
+    if m is None or "<!--" in _PLAN_SRC_CODE_SPAN_RE.sub("", _plan_sources_uncomment(ln)):      # 有沒收尾的註解:少了收尾會把後面的字一起吃掉,先補完
+        return None
+    return f"{m[0]} {_ROW_MARK.format(num)}{ln[m.end():]}"
+
+
+def _ud_number(seen, now, redo=False):
+    """替預期值表還沒有編號的列蓋號;有編號而這一版內容沒記過的,補記一筆(again,不換編號)→ (新的全文, [要記帳的列], [蓋不了的各一句], None) 或 (None, [], [], 為什麼整件不寫)。
+    seen:剛才讀的那一版(View);now:鎖裡讀到的全文。redo:工具沒蓋過的編號也換一個新的(只有 --number 會)。"""
+    if _ud_table_text(nfc(now)) != _ud_table_text(seen.text):
+        return None, [], [], "〈預期值表〉跟剛才讀到的不一樣(別人剛改過計劃?);計劃沒動,重跑一次"
+    v, lines, skipped = seen.again(now), now.split("\n"), []
+    got = v.unrecorded()
+    dup = {r["id"] for r in _clause_rows_noindex(v.text) if r.get("dup_lines")}
+    used = {x["n"] for x in (*v.book.stamps, *v.book.answers)} if v.book else set()
+    used |= {"n-" + i for i in _lazy_re(_UD_NUM_PAT).findall(now)}
+    for r in v.rows:
+        stale = redo and r["row"] in v.unknown
+        if all(r["nums"]) and not stale:
+            continue
+        where = f"{_es_lines_zh(r)} {r['clause']}"
+        if r["clause"] in dup:
+            skipped.append(f"{where}:那一條條款寫了兩次,分不出是哪一條;先留一條")
+            continue
+        if len(set(r["nums"]) - {None}) > 1:
+            skipped.append(f"{where}:內容一樣、編號卻不同;只留一行")
+            continue
+        num = r["row"] if r["row"] and not stale else _ud_new_num(used)
+        bare = {no: re.sub(rf" {_ROW_MARK.format(r['row'])}", "", lines[no - 1], count=1) if r["row"] else lines[no - 1] for no in r["lines"]}
+        new = {no: _ud_line_mark(ln, num) for no, ln in bare.items()}
+        if None in new.values():
+            skipped.append(f"{where}:條款格有別的字,或這一行有沒收尾的註解;改好再跑 --number")
+            continue
+        for no, ln in new.items():
+            lines[no - 1] = ln
+        if num != r["row"]:
+            got.append(_ud_module().kept(r, num))
+    out = "\n".join(lines)
+    if [r["id"] for r in seen.again(out).rows] != [r["id"] for r in v.rows] or _ud_plain_rows(out) != _ud_plain_rows(now):
+        return None, [], [], "蓋號之後表讀起來不一樣了;計劃沒動,先把〈預期值表〉沒讀進去的行改好再跑"
+    return out, got, skipped, None
+
+
+def _ud_plain_rows(text):
+    """算表的指紋用的那幾格。"""
+    return [_expected_cells(ln) for _no, ln in _expected_table_lines(_h2_section_lines(text, _EXPECTED_H2_RE) or [], [])]
+
+
+def _ud_new_num(used):
+    """一個沒用過的編號;隨機:兩個分支各自蓋也不會撞。"""
+    import secrets
+    num = next(n for n in iter(lambda: f"n-{secrets.token_hex(4)}", None) if n not in used)
+    used.add(num)
+    return num
+
+
+def _ud_moved(v, item):
+    """題號不在現在的表上,不登記:講問他之後改了什麼、接下來怎麼做。★用舊題號登記現在的內容,就是把他沒看過的記成他說的★。"""
     mod = _ud_module()
-    lines, was, touched = now.split("\n"), nfc(seen).split("\n"), {}
+    return "\n    ".join(_so_show(x, len(x)) for x in [*v.moved(item), f"{mod.ASK_AGAIN}。{mod.BACK.format(item)};不要拿現在的題號登記他對舊那一版的回答,會把新內容記成他說的(他是對現在這一版說照這樣的,就登記在現在的題號上、帶 --as-is)"])
+
+
+def _ud_stale(rep, item, hit):
+    """預期值表的題號不在現在的表上,要不要擋 → 不登記的那段話,不然 None。★那一列還在、內容跟題號當時不一樣就擋,以前登記過沒有都一樣★。
+    不擋的只有以前登記過(hit)而且他看過的內容還在(只有來源動過)、或那一列不在這張表上了:照那一次的編號與指紋記成改口。"""
+    v = rep["ud"]
+    if not v or not item.startswith("t-") or _ud_row(rep, item):
+        return None
+    old = v.version(item)
+    held = v.elsewhere([old["n"]]).get(old["n"]) if old else None
+    if held:
+        return f"題號 {item} 的編號在 {'、'.join(held[:3])} 也有,這一份是抄過來的,登記下去會改到那一份。要改那一份就去那一份登記;要記在這一份:{_ud_moved(v, item)}(擋在抄來的編號時照畫面拿掉再蓋)"
+    if hit and old and all(r["fp"] == old["fp"] for r in v.became(item)):
+        return None
+    return _ud_moved(v, item)
+
+
+def _ud_put_back(env, rel, rep, why, olds, items, quote, who):
+    """題號是舊的、不登記;他說的是不要或要改的那幾筆(items),光印「請重問」擋不住簽核:照手寫的否決寫回〈需求原話〉、沒有編號,整張表簽不了 → 回傳碼 2。
+    why:不登記的原因,先印;olds:那幾個舊題號。做不到的逐件講。"""
+    v = rep["ud"]
+    print(f"擋下:{why}", file=sys.stderr)
+    if not items:      # 照這樣、你先弄:不登記就好,原本的狀態不動
+        for r in (r for i in olds for r in v.became(i)):
+            print(f"  那一列現在的題號:{_es_lines_zh(r)} {r['id']}", file=sys.stderr)
+        return 2
+    origin = _ud_who_typed()
+    if origin is None:
+        print("  他說的是不要或要改,這次沒有擋住簽核:重跑同一個指令", file=sys.stderr)
+        return 2
+    with _vault_write_lock(env.vault):
+        now, err = _situation_rule_read(env.vault / rel)
+        out, said, bad = (now, [], [err]) if err else _ud_put_back_edit(now, items, quote, who, origin)
+        err = _situation_rule_write(env.vault / rel, out) if out != now else None
+    if err:
+        said, bad = [], [*bad, err[0]]
+    for item, q, verb in said:
+        print(f"  他對 {item} 說的這句話{verb} {q}(沒有編號),整張表簽不了。{v.unlock(item, q)}", file=sys.stderr)
+    for b in bad:
+        print(f"  ✗ 沒有全部做到:{b}。簽核可能擋不住他這句話,處理好再重跑同一個指令", file=sys.stderr)
+    return 2
+
+
+def _ud_put_back_edit(now, items, quote, who, origin):
+    """照鎖裡讀到的全文,一題寫一筆沒有編號的否決 → (新的全文, [(題號, 記在哪一筆, 記成或已經記在)], 做不到的幾句);手寫過、或重跑同一個指令的不重記。"""
+    mod, out, said, bad = _ud_module(), now, [], []
+    for it in items:
+        k = 1 + max((int(x) for x in re.findall(r"(?m)^- \[Q([1-9]\d{0,5})\]", out)), default=0)
+        head = f"- [Q{k}] {who} {_so_today()} 答 {it['item']} 另有說法"
+        more = _so_put_quote(out, [head, *(f"  > {ln}" for ln in quote.splitlines()), *it["more"], mod.tail(it["means"], mod.HUMAN if origin == "human" else mod.AI)])
+        err = _so_answer_after(out, more, [head], k, it["item"])
+        if err:
+            bad.append(err)
+            continue
+        mine = [a for a in _ud_answers(mod, _es_quotes(nfc(more)), nfc(more)) if mod.is_bare(a) and a["item"] == it["item"]]      # 先寫進去再讀回來比:兩邊的換行與字形才是同一支整理的
+        q = next(a["q"] for a in mine if a["text"] == next(b["text"] for b in mine if b["q"] == f"Q{k}"))
+        if q == f"Q{k}":
+            out = more
+        said.append((it["item"], q, "記成" if q == f"Q{k}" else "已經記在"))
+    return out, said, bad
+
+
+def _so_today():
+    import datetime as _dt
+    return _dt.datetime.now().astimezone().date().isoformat()
+
+
+def _ud_bind(v, skipped, items):
+    """每一筆要登記的回答配上編號與指紋(放進 it["n"]、it["fp"],在表上的換成現在這一版的列)→ 整件不登記的原因或 None。v:蓋完號的那一版。"""
+    rows = {r["id"]: r for r in v.rows}
+    for it in items:
+        if not it["item"].startswith("t-"):
+            continue
+        r = rows.get(it["item"])
+        if r is None:      # 已經不在表上、以前登記過的(_ud_stale 放行的兩種):照那一次的編號與指紋
+            last = next((a for a in reversed(v.answers) if a["item"] == it["item"] and a["n"] and not a.get("broken")), None)
+            if last is None:
+                return _ud_moved(v, it["item"])
+            it.update(n=last["n"], fp=last["fp"], row=None)
+            continue
+        why = [w for w in (skipped if not all(r["nums"]) else v.problems if r["mixed"] else ()) if w.startswith(f"{_es_lines_zh(r)} ") or (r["row"] and r["row"] in w)]
+        if r["mixed"] or not all(r["nums"]):
+            return f"{_es_lines_zh(r)} {r['clause']} 的編號{'有問題' if r['mixed'] else '蓋不了'},這筆沒有登記。{';'.join(why or v.problems)};處理好先跑 --number 再登記"
+        it.update(n=r["row"], fp=r["fp"], row=r)
+    return None
+
+
+def _ud_edit(now, items, first):
+    """主人不是回照這樣的列:來源格改成待問 → (新的全文, None) 或 (None, 為什麼整件不寫)。列的行號是照 now 算的(見 _ud_bind)。"""
+    mod = _ud_module()
+    lines, touched = now.split("\n"), {}
     for k, it in enumerate(items, first):
         r = it.get("row")
         if it["as_is"] or not r or mod.is_ask(r):
             continue
         for no in r["lines"]:
-            if no > len(lines) or nfc(lines[no - 1]) != was[no - 1]:
-                return None, f"第 {no} 行跟剛才讀到的不一樣(別人剛改過計劃?);計劃沒動,重跑一次"
             lines[no - 1] = mod.set_source(lines[no - 1], mod.TOOL_ASK.format(f"Q{k}"))
             touched[no] = r
     out = "\n".join(lines)
@@ -24210,21 +24541,77 @@ def _ud_edit(now, seen, items, first):
     return out, None
 
 
-_UD_RECORD_MAX = 15      # 一筆帳最多記幾筆回答:一行不超過 4096 位元組;分幾筆寫、不丟(丟了那一筆就對不到是本人記的)
+def _ud_book_rows(rr, rel, kind, note, key, rows, **extra):
+    """一批記錄寫進治理帳:一行不超過 4096 位元組,裝不下就分幾筆、不丟 → 第一筆寫不進去的那一筆記錄,全部寫進去回 None。"""
+    import datetime as _dt
+    at = _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="microseconds")
+    more = {"plan": rel, "written_at": at, **extra, "token": _event_id("EXP")}
+
+    def size(x):
+        return len(json.dumps(x, ensure_ascii=False).encode("utf-8"))
+    room = 4096 - 1 - size(_gate_event_build(rr, "spec-gate", kind, note, head_sha="0" * 40, nodes=[rel], extra={**more, key: []}))      # 跟 _gate_event_fit 同一種量法:組好的整行,含換行
+    parts, left = [], 0
+    for x in rows:
+        if size(x) + 2 > left or not parts:
+            parts.append([])
+            left = room
+        parts[-1].append(x)
+        left -= size(x) + 2
+    for part in parts:
+        if _gate_event(rr, "spec-gate", kind, note, nodes=[rel], extra={**more, key: part, "token": _event_id("EXP")}) is not True:
+            return part[0]
+    return None
+
+
+def _ud_stamped_zh(rows):
+    again = sum(bool(r.get("again")) for r in rows)
+    return f"預期值表蓋了 {len(rows) - again} 列編號" + (f",另有 {again} 列改過內容、補記這一版" if again else "")
+
+
+def _ud_record_stamps(rr, rel, rows):
+    """蓋號與補記的帳 → 全部寫得進去回 True。"""
+    bad = _ud_book_rows(rr, rel, _UD_STAMPED, _ud_stamped_zh(rows), "rows", sorted(rows, key=lambda r: bool(r.get("again"))))      # 新蓋的先寫:漏了它編號就不能用
+    if bad and bad.get("again"):
+        print(f"擋下:改過的這一版治理帳記不進去(從 {bad['n']} 起):編號照舊能用,但之後講不出這一版改了哪裡。帳寫得進去之後再跑一次 --number 會補記", file=sys.stderr)
+    elif bad:
+        print(f"擋下:編號已經寫進計劃,但治理帳記不進去(從 {bad['n']} 起);那幾個編號之後查不到是工具蓋的,帳寫得進去之後再跑一次 --number 會換新的", file=sys.stderr)
+    return bad is None
 
 
 def _ud_record(rr, rel, text, n, items, origin):
-    """登記的帳:一次登記至少一筆事件,每一筆原話各一格 → 全部寫得進去回 True。原話每一格都一樣,只在事件上放一份。"""
+    """登記的帳:每一筆原話各一格 → 全部寫得進去回 True。原話每一格都一樣,只在事件上放一份。"""
     ok = {q["id"]: q for q in _so_quote_section(nfc(text))[1]}
-    got = [{"q": f"Q{k}", "item": it["item"], "means": it.get("means") or ("照這樣" if it["as_is"] else "另有說法"), "sha": _ud_sha(ok[f"Q{k}"])} for k, it in enumerate(items, n)]
+    got = [{"q": f"Q{k}", "item": it["item"], "means": it.get("means") or ("照這樣" if it["as_is"] else "另有說法"), "sha": _ud_sha(ok[f"Q{k}"]), **({"n": it["n"], "fp": it["fp"]} if it.get("n") else {})} for k, it in enumerate(items, n)]
     first = ok[f"Q{n}"]
-    for i in range(0, len(got), _UD_RECORD_MAX):
-        part = got[i:i + _UD_RECORD_MAX]
-        if _gate_event(rr, "spec-gate", _UD_ANSWER, f"登記回答 {part[0]['q']}{'…' if len(part) > 1 else ''}:{'、'.join(dict.fromkeys(g['means'] for g in part))}", nodes=[rel],
-                       extra={"plan": rel, "answers": part, "quote": first["text"][:200], "said_by": first["who"], "origin": origin, "token": _event_id("EXP")}) is not True:
-            print(f"擋下:計劃已經寫了 Q{n},但治理帳記不進去(從 {part[0]['q']} 起);那幾筆之後會被當成 AI 代記", file=sys.stderr)
-            return False
-    return True
+    bad = _ud_book_rows(rr, rel, _UD_ANSWER, f"登記回答 {got[0]['q']}{'…' if len(got) > 1 else ''}:{'、'.join(dict.fromkeys(g['means'] for g in got))}", "answers", got, quote=first["text"][:200], said_by=first["who"], day=first["day"], origin=origin)
+    if bad:
+        print(f"擋下:計劃已經寫了 Q{n},但治理帳記不進去(從 {bad['q']} 起);那幾筆之後會被當成 AI 代記。帳寫得進去之後,拿掉那幾筆重新登記", file=sys.stderr)
+    return bad is None
+
+
+def _ud_number_cmd(env, rel, rep):
+    """lumos spec-origin <計劃> --number:預期值表還沒有編號的列蓋號,工具沒蓋過的編號換新的 → 回傳碼。"""
+    v = rep["ud"]
+    if v is None:
+        return _situation_rule_say(f"{rep['ud_error']};沒有蓋號")
+    if v.book.error:
+        return _situation_rule_say(f"治理帳讀不到({_so_show(v.book.error, 200)}),蓋了也對不了;計劃沒有動")
+    path = env.vault / rel
+    with _vault_write_lock(env.vault):
+        now, why = _situation_rule_read(path)
+        out, rows, skipped, why = (None, [], [], why) if why else _ud_number(v, now, redo=True)
+        if why:
+            return _situation_rule_say(why)
+        err = _situation_rule_write(path, out) if out != now else None
+        if err:
+            print(f"擋下:{err[0]}", file=sys.stderr)
+            return 1 if err[1] else 2
+    booked = _ud_record_stamps(_vault_repo_root(env), rel, rows)
+    if booked:
+        print(f"✓ {_ud_stamped_zh(rows)}" if rows else "每一列都有編號了,沒有要蓋的" if v.rows and not skipped else "沒有蓋任何編號")
+    for ln in skipped:
+        print(f"    沒蓋:{ln}")
+    return 0 if booked else 2
 
 
 def _ud_not_wanted_next(cid, rows, n, rc, skipped):
@@ -24272,7 +24659,7 @@ def _ud_not_wanted(env, rel, rep, cid, quote, who):
         print("擋下:治理帳記不進去" + ("" if rows else ",這次沒有記到"), file=sys.stderr)
         return 2
     print(f"✓ 記下主人說這不是他要的({cid});當初:{mod.LISTED_ZH[listed]}")
-    return _ud_not_wanted_next(cid, len(rows), n, rc, bool(v.skipped or v.unread))
+    return _ud_not_wanted_next(cid, len(rows), n, rc, bool(v.unread))
 
 
 def _ud_row(rep, qid):
@@ -24288,13 +24675,13 @@ def _ud_means_refuse(rep, qid, quote, as_is, means, undo):
     if as_is and not _ud_row(rep, qid):
         home = next((a["asked"].partition(":「")[0] for a in rep["ud"].answers if a["item"] == qid and a["asked"]), "")
         now = [r["id"] for r in rep["ud"].clauses.get(home, [])]
-        return "這個題號的那一列已經改過或拿掉了,照這樣要對現在的那一列說" + (f";{home} 現在的題號:{'、'.join(now)}" if now else "")
+        return "這個題號的那一列,來源改過或整列拿掉了,照這樣要對現在的那一列說" + (f";{home} 現在的題號:{'、'.join(now)}" if now else "")
     if as_is and _ud_row(rep, qid)["long"]:
         return f"這一列太長,印給主人看的字在 {_UD_ASKED_MAX} 字截斷,看不到整個預期;拆成兩列再問"
     if as_is and means:
         return "--as-is 就是照這樣,不能再寫 --means"
     if (as_is or (means is None and _so_only_consent(quote))) and _es_is_open_row(rep, qid):
-        return "這一列是待問,沒有「這樣」可以照:不帶 --as-is,主人講了答案就寫 --means 改成別的(題目問這樣對不對而他說對,也這樣寫)"
+        return "這一列是待問,沒有「這樣」可以照。他說表上寫的就對:先把來源從待問改掉(例 AI 定:沒選「…」,理由),再對那一列現在的題號登記 --as-is;他講了別的答案:不帶 --as-is,寫 --means 改成別的"
     if as_is:
         return None
     if means == mod.HAND and undo is None:
@@ -24310,7 +24697,7 @@ def _ud_tail_lines(rep, it, origin):
     by = mod.HUMAN if origin == "human" else mod.AI
     if not it["item"].startswith("t-"):
         return [mod.tail(by=by)]
-    return [mod.tail(mod.AS_IS if it["as_is"] else it["means"], by, it.get("undo"), it.get("own", False))]
+    return [mod.tail(mod.AS_IS if it["as_is"] else it["means"], by, it.get("undo"), it.get("own", False), it["n"], it["fp"])]
 
 
 def _ud_derived(rep):
@@ -24334,7 +24721,15 @@ def _ud_jsonable(rep):
     v = rep["ud"]
     if v is None:
         return {"undecided_error": rep["ud_error"]}
-    return {} if v.plain() else {"undecided": {"new": v.new, "clauses": {c: v.clause(c) for c in v.clauses}, "counts": v.counts(), "blocked": v.blocked()}}
+    if v.plain() and not v.gone and not any(r["row"] for r in v.rows):
+        return {}
+
+    def one(r, state=None):
+        a = r["answer"]
+        same = None if not a or not a["fp"] else a["fp"] == r["fp"]
+        return {**{k: r[k] for k in ("row", "id", "clause", "input", "body", "source")}, "state": r["state"], "fp": r["fp"],
+                "answer": a and {"plan": a["plan"], "q": a["q"], "means": _ud_module().means_of(a), "who": a["who"], "day": a["day"], "by": a["by"], "unchanged": same}}
+    return {"undecided": {"new": v.new, "clauses": {c: v.clause(c) for c in v.clauses}, "counts": v.counts(), "blocked": v.blocked(), "rows": [one(r) for r in v.rows], "gone": [one(g) for g in v.gone], "problems": v.problems}}
 
 
 def _render_gov_undecided(ded):
@@ -24342,12 +24737,28 @@ def _render_gov_undecided(ded):
     def of(gate, kind):
         return [r for r in ded if (r.get("gate"), r.get("kind")) == (gate, kind)]
     said, no, stop = of("spec-gate", _UD_ANSWER), of("spec-gate", _UD_NOT_WANTED), of("signoff", _UD_BLOCKED)
-    if not (said or no or stop):
+    redo = [r for r in of("signoff", "expected-signed") + stop if r.get("gone_n") or r.get("changed_n")]
+    if not (said or no or stop or redo):
         return
+
+    def rows_of(word):
+        """同一列簽幾次都算一列;編號一筆最多記 60 個,超過的照那一筆的件數。"""
+        by = {}
+        for r in redo:
+            ids, most = by.get(r.get("plan"), (set(), 0))
+            by[r.get("plan")] = ids | {x for x in r.get(f"{word}_rows") or () if isinstance(x, str)}, max(most, r.get(f"{word}_n") or 0)
+        return sum(max(len(ids), most) for ids, most in by.values())
     n = Counter()
     for r in said:
         n["human" if r.get("origin") == "human" else "ai"] += len(r.get("answers") or [])
+    sums = Counter()
+    for r in stop:
+        sums.update({k: x for k, x in (r.get("undecided_rows") or {}).items() if isinstance(x, int)})
     print(f"  沒決定的事:登記主人的回答 {sum(n.values())} 筆(本人在終端 {n['human']}、AI 代記 {n['ai']});簽核因為還沒決定被擋 {len(stop)} 次")
+    if sums["again"] or sums["rejected"] or sums["numbers"]:
+        print(f"    擋下的原因:要再問 {sums['again']}、內容是否決過的 {sums['rejected']}、編號有問題 {sums['numbers']}")
+    if redo:
+        print(f"    簽核時要再給主人看的:拿掉 {rows_of('gone')} 列、改過還沒再確認 {rows_of('changed')} 列")
     if no:
         c = Counter(r.get("was_listed") for r in no)
         print(f"    主人說這不是他要的 {len(no)} 次:" + "、".join(f"{zh} {c[k]}" for k, zh in (("answered", "問過、回過"), ("listed", "在清單上、查不到回答"), ("unknown", "查不到列過"))))
@@ -25010,7 +25421,7 @@ def _cmd_signoff_expected(env, rel, note):
     who = _e2e_who(rr) if origin == "human" else "ai"
     ok = _gate_event(rr, "signoff", "expected-signed", note.strip()[:200], hard=False, nodes=[rel],
                      extra={"plan": rel, "table_sha": sha, "row_count": len(data), "origin": origin, "who": who,
-                            "token": _event_id("EXP"), **v.counts(), **({"voluntary": True} if voluntary else {})})
+                            "token": _event_id("EXP"), **v.counts(), **v.review_counts(), **({"voluntary": True} if voluntary else {})})
     if ok is not True:
         print("擋下:簽核寫不進治理帳(帳檔唯讀、不存在或沒有 docs/),這次沒有簽", file=sys.stderr)
         return 2
@@ -26314,8 +26725,8 @@ _GOV_FIELD_TYPES = {
     **dict.fromkeys(("plan", "table_sha", "origin"), (str,)),
     "row_count": (int,),
     # 沒決定的事(Projects/待問沒回答不能簽核_計劃):簽核記的件數、登記回答、不是我要的、被擋的件數
-    **dict.fromkeys(("ai_open", "handed", "confirmed", "total"), (int,)),
-    "answers": (list,), "undecided_rows": (dict,), "was_listed": (str,),
+    **dict.fromkeys(("ai_open", "handed", "confirmed", "total", "gone_n", "changed_n"), (int,)),
+    **dict.fromkeys(("answers", "rows", "gone_rows", "changed_rows"), (list,)), "undecided_rows": (dict,), "was_listed": (str,),
     "voluntary": (bool,),   # 自願簽(規格閘四個卡點修補_計劃 範圍 3):只有自願簽寫,值是 true
     # 情境題人裁寫回規格(Projects/情境題答案要引規格出處與回寫循環_計劃 範圍 4):規格閘拿 plan、clause_id、clause_sha 比對,型別錯就當沒有
     **dict.fromkeys(("clause_id", "clause_text", "clause_sha", "test_name", "consent", "kill_verdict", "recipe_id"), (str,)),
@@ -26471,7 +26882,7 @@ def cmd_gov(env, node=None, since_days=90, full=False, stats=False, nags=0):
          **({"origin": d.get("origin")} if (d.get("gate"), d.get("kind")) in (*_UD_GOV_KINDS, ("situation-rule", "situation-rule")) else {}),
          # 自願簽(規格閘四個卡點修補_計劃 範圍 3)跟 origin 正交:gov --stats 人簽/AI 簽只數 voluntary 不為真的
          **({"voluntary": d.get("voluntary") is True} if (d.get("gate"), d.get("kind")) == ("signoff", "expected-signed") else {}),
-         **({k: d.get(k) for k in ("ai_open", "handed", "confirmed", "total", "answers", "was_listed")} if (d.get("gate"), d.get("kind")) in _UD_GOV_KINDS else {}),
+         **({k: d.get(k) for k in ("ai_open", "handed", "confirmed", "total", "answers", "was_listed", "undecided_rows", "gone_n", "changed_n")} if (d.get("gate"), d.get("kind")) in _UD_GOV_KINDS else {}),
          **({"consent": d.get("consent")} if d.get("gate") == "situation-rule" else {}),
          # 改動選擇點(Projects/改動選擇點都要有需求守住_計劃 範圍 5):帶 point 的人裁事件分開統計;choice-kill 帶出判定欄位,鑑別子用事件自帶隨機碼
          **({"point": d.get("point"), **{k: d.get(k) for k in ("parent_via", "gap", "gap_via", "gap_layer", "gap_pending")}}
@@ -46095,7 +46506,7 @@ _PROJECT_BODY_SKELETON = (
     "\n## 範圍\n\n這次要做的事,一條一件,各寫落在哪支檔或哪篇筆記;開頭欄位的 lands_in 列出落點筆記(lumos append <本篇> lands_in Systems/<名稱>)。\n"
     "\n## 驗收條款\n\n一條一行、寫成清單項目,行首是方括號包住的 S 加編號,句子用「系統應……」,句尾方括號寫 test 冒號加測試名;"
     "靠人驗的句尾改寫 manual 冒號加怎麼驗,既有行為另加 keeps。跑 lumos spec-gate <本篇> 看格式對不對。\n"
-    "\n## 預期值表\n\n在表裡一列寫一個具體的輸入與預期。加列之前先想過六件:剛好在邊界、失敗或沒回應、再來一次或同時來、空的或多筆、別人的或不合格的、舊資料與其他入口。"
+    "\n## 預期值表\n\n說明:在表裡一列寫一個具體的輸入與預期(這一節的說明文字要用「說明:」開頭,不然簽不了)。加列之前先想過六件:剛好在邊界、失敗或沒回應、再來一次或同時來、空的或多筆、別人的或不合格的、舊資料與其他入口。"
     "來源欄寫這個預期是誰定的,四種選一:Q 加編號接「那一筆的逐字引句」;反引號包住的檔案路徑接「改動前的片段」;AI 定:沒選「另一種做法」,理由;待問:問題一句。"
     "寫不出是人說的就寫 AI 定,不要假裝。跑 lumos spec-origin <本篇> 看哪幾列寫錯、哪幾件要問人。\n\n"
     "| 條款 | 輸入 | 預期 | 來源 |\n|---|---|---|---|\n"
@@ -73529,13 +73940,13 @@ class _NsTrJudge:
         return _root_on_gitlink(self.root, plat_root, self.st["gitlinks"])
 
 
-def _tree_gitlinks(repo_root, rev, timeout):
-    """rev 那一版的樹裡登記的子模組路徑 → (清單, False);列不出來 → (None, 是不是逾時或叫不起 git)。
-    筆記測試綁定那一道與規格閘判既有測試共用。"""
-    r = _lens_git(repo_root, "ls-tree", "-r", "-z", rev, timeout=timeout)
+def _tree_gitlinks(repo_root, rev, timeout, want=lambda mode, _path: mode == "160000"):
+    """rev 那一版的樹(不給就是已經加進 git 的)裡登記的子模組路徑 → (清單, False);列不出來 → (None, 是不是逾時或叫不起 git)。
+    want(模式, 路徑):還要哪幾種。筆記測試綁定那一道、規格閘判既有測試、選擇點查抄來的編號共用。"""
+    r = _lens_git(repo_root, "ls-tree", "-r", "-z", rev, timeout=timeout) if rev else _lens_git(repo_root, "ls-files", "-s", "-z", timeout=timeout)
     if r is None or r.returncode != 0:
         return None, r is None
-    return [x.split("\t", 1)[1] for x in r.stdout.split("\0") if x.startswith("160000 ") and "\t" in x], False
+    return [p for x, _tab, p in (ln.partition("\t") for ln in r.stdout.split("\0")) if p and want(x[:6], p)], False
 
 
 def _root_on_gitlink(repo_root, plat_root, links):
@@ -96683,7 +97094,7 @@ def _residual_note_hits(bnotes, hnotes, names, why=None, base_paths=None):
 
 
 def _gov_rows_at(repo_root, rev, needle, keep, deadline=None):
-    """某個版本的版控治理帳裡含 needle(位元組)、而且 keep(讀出的值)為真的列 → (狀態, Counter{整列去頭尾空白的位元組: 出現幾次})。
+    """某個版本的版控治理帳裡含 needle(位元組,或一組位元組、含任一個就算)、而且 keep(讀出的值)為真的列 → (狀態, Counter{整列去頭尾空白的位元組: 出現幾次})。
     keep 收到讀出的 JSON 值;讀不出(不是 UTF-8、不是 JSON)時收到 None。狀態 "ok" / "missing"(那個版本確定沒有帳檔)/
     "unreadable"(git 讀不出,或工作目錄那份不是一般檔、讀不動)。rev=None 讀工作目錄那份,其餘走 _ledger_at(舊帳加分段)。
     算次數不算集合(代碼審 r4 G5 邊界席:同一列逐位元組相同出現兩次、頂端只刪一份,集合相減數不到);Counter 照頂端的行序。
@@ -96704,9 +97115,9 @@ def _gov_rows_at(repo_root, rev, needle, keep, deadline=None):
                 return st, Counter()
     except OSError:
         return "unreadable", Counter()
-    rows = Counter()
+    rows, needles = Counter(), (needle,) if isinstance(needle, bytes) else needle
     for ln in raw.split(b"\n"):
-        if needle not in ln:
+        if not any(x in ln for x in needles):
             continue
         ln = ln.strip()
         try:
@@ -123290,11 +123701,12 @@ def _choice_user_said(s):
 
 class _ChoiceClauseOk:
     """條款有沒有「主人確認過」的紀錄:跟出處報告、規格閘、簽核同一個答案(_ud_view)。
-    text_of(計劃)→ 文字或 None;ruled()→ situation-rule 事件清單(第一次要用才讀);is_new(計劃, 文字)→ 是不是新計劃(不給當舊的)。每份計劃只算一次。
+    text_of(計劃)→ 文字或 None;ruled()→ (治理帳的事件清單, 讀不到的原因或 None):人裁寫回、蓋號、登記回答三種(第一次要用才讀);is_new(計劃, 文字)→ 是不是新計劃(不給當舊的);
+    marked()→ 圖譜裡有編號記號的筆記(同 _ud_holders;不給就不查別份有沒有同一個編號)。每份計劃只算一次。
     預期值表的簽核不算:它簽整張表,條款改字也不失效。"""
 
-    def __init__(self, text_of, ruled, is_new=lambda _plan, _text: False):
-        self.text_of, self.ruled, self.is_new, self._evs, self._plans = text_of, ruled, is_new, None, {}
+    def __init__(self, text_of, ruled, is_new=lambda _plan, _text: False, marked=None):
+        self.text_of, self.ruled, self.is_new, self.marked, self._evs, self._plans = text_of, ruled, is_new, marked, None, {}
 
     def _plan(self, plan):
         """→ (View 或 None, 找不到紀錄時講的那一句)。寫了舊兩節的計劃是沒查,不說成沒有人確認過。"""
@@ -123304,11 +123716,14 @@ class _ChoiceClauseOk:
             if t is not None:
                 self._evs = self.ruled() if self._evs is None else self._evs
                 try:
-                    v = _ud_view(plan, t, self.is_new(plan, t), self._evs)
+                    v = _ud_view(plan, t, self.is_new(plan, t), *self._evs, holders=_ud_holders(plan, self.marked) if self.marked else None)
                 except ValueError as e:
-                    no = f"⚠ 有沒有人確認過這條條款判不出({_so_show(e, 200)}),不能當成已有需求依據;更新工具:lumos update"
+                    no = f"⚠ 有沒有人確認過這條條款判不出({_so_show(e, 200)}),不能當成已有需求依據"
             self._plans[plan] = (v, no)
         return self._plans[plan]
+
+    def view(self, plan):
+        return self._plan(plan)[0]
 
     def say(self, plan, cid=None):
         v, no = self._plan(plan)
@@ -123319,26 +123734,70 @@ class _ChoiceClauseOk:
         return v is not None and v.clause(cid) == _ud_module().OWNER
 
 
+def _choice_vault_pre(rr):
+    """圖譜在 repo 裡的路徑,後面帶斜線;圖譜就是 repo 最上層、或沒有圖譜是空字串。"""
+    vault = _vault_in(Path(rr))
+    rel = os.path.relpath(vault, rr).replace(os.sep, "/") if vault else "."
+    return "" if rel == "." else rel + "/"
+
+
+def _choice_hidden(rr, sha, deadline):
+    """圖譜裡 git 查不進去、簽核卻讀得到的地方 → [repo 裡的路徑…]:別的 git 倉庫(登記成子模組的、直接放進去的)、捷徑檔的筆記。列不出來丟 ValueError。
+    工作目錄一律看:判提交時也一樣,簽核讀的就是工作目錄。"""
+    vault, out = _vault_in(Path(rr)), set()
+    if vault is None:
+        return []
+    links = _tree_gitlinks(rr, sha, max(0.1, _git_timeout(deadline)), lambda mode, p: mode == "160000" or (mode == "120000" and p.endswith(".md")))[0]
+    if links is None:
+        raise ValueError("git 列不出圖譜裡有沒有別的倉庫")
+    out.update(p for p in links if _root_on_gitlink(rr, vault, [p]))
+    for at, dirs, files in os.walk(vault):
+        here = Path(at)
+        if ".git" in (*dirs, *files) and not here.samefile(rr):
+            out.add(here.relative_to(rr).as_posix())
+        out.update((here / f).relative_to(rr).as_posix() for f in files if f.endswith(".md") and (here / f).is_symlink())
+        dirs[:] = [d for d in dirs if d != ".git"]
+    return sorted(out)
+
+
+def _choice_marked(rr, sha=None):
+    """選擇點用:某個提交(不給就是工作目錄)的圖譜裡有編號記號的筆記 → [(圖譜內路徑, 文字)…]。git 查不出來丟 ValueError:
+    不知道別份有沒有同一個編號,就不能說主人確認過。"""
+    pre, end = _choice_vault_pre(rr), time.monotonic() + _CHOICE_GOV_BUDGET
+    hidden = _choice_hidden(rr, sha, end)
+    if hidden:
+        raise ValueError(f"圖譜裡的 {'、'.join(_ud_module().cut(p, 50) for p in hidden[:2])} 是別的 git 倉庫或捷徑檔,看不到裡面有沒有同一個編號:搬出圖譜,或拿掉這一份的編號、跑 --number 再問主人一次")
+    r = _lens_git_dl(rr, "grep", "-l", "-z", "-F", "--no-color", "--no-recurse-submodules", *([] if sha else ["--untracked", "--no-exclude-standard"]), "-e", _UD_MARK.decode(), *([sha] if sha else []), "--", f":(top,literal){pre}" if pre else ":(top)", deadline=end)
+    if r is None or r.returncode not in (0, 1):
+        raise ValueError("git 查不出別份計劃有沒有同一個編號")
+    paths = [p for p in (p.removeprefix(f"{sha}:") for p in r.stdout.split("\0")) if p.endswith(".md")]
+    got = _nodehome_cat_blobs_capped(rr, [f"{sha}:{p}" for p in paths], _VAULT_SAFE_FILE_MAX, deadline=end) if sha else [_retro_read_bytes(Path(rr) / p, None)[0] for p in paths]
+    if got is None or None in got:
+        raise ValueError("別份計劃讀不出來,不知道有沒有同一個編號")
+    return [(p.removeprefix(pre), b.decode("utf-8-sig", "replace")) for p, b in zip(paths, got)]
+
+
 def _choice_plan_new(rr):
     """選擇點用:計劃(圖譜內路徑)是不是新計劃;路徑對不到圖譜時只看建立日期。"""
-    vault = _vault_in(Path(rr))
-    pre = os.path.relpath(vault, rr).replace(os.sep, "/") + "/" if vault else ""
+    pre = _choice_vault_pre(rr)
     return lambda plan, text: _plan_day_is_new(rr, pre + plan, parse_frontmatter(_pq_fm_of_text(text)[0])[0].get("created"), _ud_since(), unseen_today=True)
 
 
 def _choice_clause_ok_here(rr, ctx):
     """工作目錄的治理帳當人裁來源(choice-points、整條放行用;帳讀不了當沒有人裁紀錄,只會多標不會少標)。"""
-    return _ChoiceClauseOk(ctx.text_of, lambda: _gov_vc_gate_events(rr, _SITUATION_RULE_SOURCE)[0], _choice_plan_new(rr))
+    return _ChoiceClauseOk(ctx.text_of, lambda: _gov_vc_gate_events(rr, ("spec-gate", _SITUATION_RULE_SOURCE)), _choice_plan_new(rr), lambda: _choice_marked(rr))
 
 
 def _choice_clause_ok_at(rr, at_sha, ctx, site):
     """推送閘用:人裁來源讀被推版本的治理帳(pass 預判讀工作目錄那份,同 _choice_push_ledger)。"""
     def ruled():
         import json as _j
-        st, rows = _gov_rows_at(rr, None if site == "pass" else at_sha, b'"' + _SITUATION_RULE_SOURCE.encode() + b'"',
-                                lambda d: isinstance(d, dict) and d.get("gate") == _SITUATION_RULE_SOURCE, deadline=time.monotonic() + _CHOICE_GOV_BUDGET)
-        return [d for d in (_j.loads(ln.decode("utf-8")) for ln in rows) if _gov_event_types_ok(d)] if st == "ok" else []
-    return _ChoiceClauseOk(ctx.text_of, ruled, _choice_plan_new(rr))
+        kinds = (_SITUATION_RULE_SOURCE, _UD_STAMPED, _UD_ANSWER)
+        st, rows = _gov_rows_at(rr, None if site == "pass" else at_sha, tuple(f'"{k}"'.encode() for k in kinds),
+                                lambda d: isinstance(d, dict) and (d.get("gate") == _SITUATION_RULE_SOURCE or (d.get("gate") == "spec-gate" and d.get("kind") in kinds)), deadline=time.monotonic() + _CHOICE_GOV_BUDGET)
+        evs = [d for d in (_j.loads(ln.decode("utf-8")) for ln in rows) if _gov_event_types_ok(d)]
+        return evs, None if st in ("ok", "missing") else "git 讀不出那個版本的帳"
+    return _ChoiceClauseOk(ctx.text_of, ruled, _choice_plan_new(rr), lambda: _choice_marked(rr, at_sha))
 
 
 def _choice_clause_name(key):
@@ -128746,6 +129205,7 @@ def main():
     p.add_argument("--means", dest="sor_means", choices=("改成別的", "你先弄", "不要這樣"), help="t- 題不是照這樣時,那個人的意思是哪一種:改成別的=講了答案,預期要跟著改;你先弄=授權 AI 定(要一起帶 --undo);不要這樣=要改內容或再問一次。沒寫當不要這樣")
     p.add_argument("--undo", dest="sor_undo", choices=_PQ_UNDO, help="你先弄的那一列,之後要換掉時動的是哪一種;寫不出來就是改不回來,再問那個人")
     p.add_argument("--not-wanted", dest="sor_not_wanted", metavar="條款|none", help="那個人主動說這不是我要的(要一起帶 --quote):那一條的每一列改成待問,並記下當初有沒有列給他看過;沒有任何一條講到就寫 none")
+    p.add_argument("--number", dest="sor_number", action="store_true", help="替預期值表還沒有編號的列蓋固定編號(寫成條款編號後面看不見的註解),工具沒蓋過的編號換新的;登記回答時會自動蓋,別的工具要先拿編號才用")
     p.add_argument("--who", dest="sor_who", default="使用者", metavar="誰", help="誰說的(預設 使用者)")
     p.add_argument("--decisions", dest="sor_decisions", choices=("before", "after", "rows"), help="出材料,交給沒參與的 AI:before 動工前看條款、after 寫完後看程式改動(列出沒講定的決定);rows 逐列看預期值表引的那句話決定不決定得了結果")
     p.add_argument("--record", dest="sor_record", metavar="結果.json", help="收那位 AI 的答案,順序照它寫的(要一起帶 --list;有一筆不合就整份不收)")
@@ -130282,7 +130742,7 @@ def main():
     if args.cmd == "spec-origin":
         return cmd_spec_origin(env, args.node, as_json=args.sor_json, base=args.sor_base, answer=args.sor_answer, quote=args.sor_quote,
                                as_is=args.sor_as_is, who=args.sor_who, decisions=args.sor_decisions, record=args.sor_record, lid=args.sor_list, part=args.sor_part, asked=args.sor_asked, show_all=args.sor_all, reply=args.sor_reply, why_text=args.sor_why,
-                               means=args.sor_means, undo=args.sor_undo, not_wanted=args.sor_not_wanted)
+                               means=args.sor_means, undo=args.sor_undo, not_wanted=args.sor_not_wanted, number=args.sor_number)
     if args.cmd == "signoff":
         return cmd_signoff(env, args.node, note=args.note, by=args.by, ref=args.so_ref, expected=args.expected)
     if args.cmd == "choice-points":
