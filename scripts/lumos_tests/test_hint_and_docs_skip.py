@@ -5,10 +5,11 @@
 # ruff: noqa: F821
 
 
-# ── 八條假告警多的 Kotlin 規則只提示、純文件推送少跑起點檢查(Projects/假告警多的規則改提示與純文件少跑_計劃)──
+# ── 九條假告警多的 Kotlin 規則只提示、純文件推送少跑起點檢查(Projects/假告警多的規則改提示與純文件少跑_計劃)──
 # 借 test_048_lint_new.py 的 _lng_*、test_094_blind_judge.py 的 _slh_*、test_csharp_starter.py 的 _css_* 造現場。
-_HDS_EIGHT = ("kt-lazy-items-no-key-ext", "kt-lifecycle-collect-without-repeat", "kt-register-without-unregister", "kt-suspend-catch-swallows-cancellation",
-              "kt-test-real-time-wait", "kt-test-multiple-schedulers", "kt-viewmodel-test-no-main-rule", "kt-testscope-unused-runtest")
+_HDS_NINE = ("kt-lazy-items-no-key-ext", "kt-lifecycle-collect-without-repeat", "kt-register-without-unregister", "kt-suspend-catch-swallows-cancellation",
+             "kt-test-real-time-wait", "kt-test-multiple-schedulers", "kt-viewmodel-test-no-main-rule", "kt-testscope-unused-runtest",
+             "kt-lazy-items-no-key")
 _HDS_KT = "app/src/main/kotlin/A.kt"
 
 
@@ -68,12 +69,12 @@ def _hds_check(m, root, base):
 
 
 def t_lint_new_hint_rules_not_blocking():
-    """[S1] 八條的新命中:推送前與回合結束都不擋、不用放行,印檔、行、規則與判真假的指令;結尾不說沒有新增的告警。
+    """[S1] 九條的新命中:推送前與回合結束都不擋、不用放行,印檔、行、規則與判真假的指令;結尾不說沒有新增的告警。
     回合結束那支掛鉤用只給人看的欄位印,同一批只印一次。應抓到的錯:移走之後整個看不到。"""
     m = _lng_module()
-    said = m._lint_hint_lines({"rule_hints": [{"file": "app/x\n假的一行.kt", "line": 9, "rule": _HDS_EIGHT[0], "message": "m\n假的一行", "key": "0" * 16}]})
+    said = m._lint_hint_lines({"rule_hints": [{"file": "app/x\n假的一行.kt", "line": 9, "rule": _HDS_NINE[0], "message": "m\n假的一行", "key": "0" * 16}]})
     check("檔名與訊息裡的換行不能自成一行(整專案命令與推送前)", ":9 [" in "".join(said) and not any("\n" in ln for ln in said), str(said))
-    for rid in _HDS_EIGHT:
+    for rid in _HDS_NINE:
         root, git, base = _hds_repo([rid])
         _hds_put(root, git, [rid])
         rc, out = _hds_cli(root, "lint-new", "--diff", f"{base}..HEAD")
@@ -84,12 +85,12 @@ def t_lint_new_hint_rules_not_blocking():
         _hds_put(root, git, [rid], n=2, commit=False)
         v = _hds_worktree(m, root)
         check(f"{rid}:回合結束也不擋、有提示", v["blocked"] is False and v["status"] == "clean" and [c["rule"] for c in v["rule_hints"]] == [rid], str((v["status"], v["reason"], v["new"])))
-    root, git, base = _hds_repo([_HDS_EIGHT[0]])
-    _hds_put(root, git, [_HDS_EIGHT[0]], n=25)
+    root, git, base = _hds_repo([_HDS_NINE[0]])
+    _hds_put(root, git, [_HDS_NINE[0]], n=25)
     rc, out = _hds_cli(root, "lint-new", "--diff", f"{base}..HEAD")
-    check("超過 20 筆:列 20 筆,講另外幾筆與怎麼看全部", out.count(f"[{_HDS_EIGHT[0]}]") == 20 and "另 5 筆" in out and "--all" in out, out[-600:])
+    check("超過 20 筆:列 20 筆,講另外幾筆與怎麼看全部", out.count(f"[{_HDS_NINE[0]}]") == 20 and "另 5 筆" in out and "--all" in out, out[-600:])
     rc, out = _hds_cli(root, "lint-new", "--diff", f"{base}..HEAD", "--all")
-    check("--all 全部列", out.count(f"[{_HDS_EIGHT[0]}]") == 25, out[-300:])
+    check("--all 全部列", out.count(f"[{_HDS_NINE[0]}]") == 25, out[-300:])
     rc, out = _hds_cli(root, "lint-new", "--diff", f"{base}..HEAD", "--json")
     j = json.loads(out.strip().splitlines()[-1])
     check("--json 有 rule_hints,每筆帶檔、行、規則、指紋", len(j["rule_hints"]) == 25 and set(j["rule_hints"][0]) >= {"file", "line", "rule", "fp", "message", "waive_cmd"} and j["total"] == 0, str(j)[:400])
@@ -124,13 +125,13 @@ def _hds_stop_hook():
     check("★對照★ 沒有提示:什麼都不印", stop("p1")[0].stdout.strip() == "")
 
 
-def t_lint_new_only_eight_hint():
-    """[S2] 只有那八條變提示;規則包其他會擋的規則逐條照擋(含講同一件事的第九條);別的工具報同名編號照擋;混在一起時擋下的筆數不含提示。"""
+def t_lint_new_only_nine_hint():
+    """[S2] 只有那九條變提示;規則包其他會擋的規則逐條照擋;別的工具報同名編號照擋;混在一起時擋下的筆數不含提示。"""
     m = _lng_module()
-    check("清單恰好是那八個", set(m._LINT_HINT_RULES) == set(_HDS_EIGHT) and len(m._LINT_HINT_RULES) == 8, str(m._LINT_HINT_RULES))
+    check("清單恰好是那九個", set(m._LINT_HINT_RULES) == set(_HDS_NINE) and len(m._LINT_HINT_RULES) == 9, str(m._LINT_HINT_RULES))
     ids = [r["id"] for r in _ktpack().load_rules() if r["dir"] == "rules"]
-    rest = [x for x in ids if x not in _HDS_EIGHT]
-    check("★前置★ 八條都還在會擋的那個資料夾,其他也讀得到", set(_HDS_EIGHT) <= set(ids) and len(rest) > 100 and "kt-lazy-items-no-key" in rest, f"{len(ids)}")
+    rest = [x for x in ids if x not in _HDS_NINE]
+    check("★前置★ 九條都還在會擋的那個資料夾,其他也讀得到", set(_HDS_NINE) <= set(ids) and len(rest) > 100 and {"kt-compose-items-filter-inline", "kt-compose-lazy-in-same-direction-scroll"} <= set(rest), f"{len(ids)}")
     root, git, base = _hds_repo(ids)
     _hds_put(root, git, ids)
     for name, v in (("推送前", m._lint_new_verdict(root, f"{base}..HEAD")), ("回合結束", None)):
@@ -139,17 +140,17 @@ def t_lint_new_only_eight_hint():
             v = _hds_worktree(m, root)
         got = {c["rule"] for c in v["new"]}
         check(f"{name}:其他規則一條不少都擋", v["blocked"] and got == set(rest), f"少 {set(rest) - got} 多 {got - set(rest)}")
-        check(f"{name}:擋下的筆數不含提示", v["reason"].startswith(f"{len(rest)} 條新增告警") and len(v["rule_hints"]) == 8, v["reason"])
-    root, git, base = _hds_repo(_HDS_EIGHT, driver="detekt")
-    _hds_put(root, git, _HDS_EIGHT)
+        check(f"{name}:擋下的筆數不含提示", v["reason"].startswith(f"{len(rest)} 條新增告警") and len(v["rule_hints"]) == 9, v["reason"])
+    root, git, base = _hds_repo(_HDS_NINE, driver="detekt")
+    _hds_put(root, git, _HDS_NINE)
     v = m._lint_new_verdict(root, f"{base}..HEAD")
-    check("別的工具報出同名編號:照擋", v["blocked"] and len(v["new"]) == 8 and not v["rule_hints"], str(v["reason"]))
+    check("別的工具報出同名編號:照擋", v["blocked"] and len(v["new"]) == 9 and not v["rule_hints"], str(v["reason"]))
 
 
 def t_lint_new_hint_counts():
     """[S3] 提示記帳、判真假、統計三個數字。應抓到的錯:不帶編號就繞過、舊放行算成判過、判過大於提示、帳一行塞不下就丟。"""
     m = _lng_module()
-    a, b = _HDS_EIGHT[:2]
+    a, b = _HDS_NINE[:2]
     root, git, base = _hds_repo([a, b, "kt-other"], vault=True)
     _hds_put(root, git, [a], n=3)
     rng = f"{base}..HEAD"
@@ -180,7 +181,7 @@ def t_lint_new_hint_counts():
     rc, out = waive(fps[1], "真的:沒給識別值,之後補上", "--rule", "kt-other")
     check("帶錯編號:照樣提示、不算判過", rc == 0 and fps[1] in {c["key"] for c in m._lint_new_verdict(root, rng)["rule_hints"]} and stats() == (3, 0, 0), f"{rc} {stats()}")
     rc, out = waive(fps[1], "真的:沒給識別值,之後補上", "--rule", b)
-    check("帶成八條裡的另一條:照樣提示", rc == 0 and fps[1] in {c["key"] for c in m._lint_new_verdict(root, rng)["rule_hints"]}, f"{rc} {out}")
+    check("帶成九條裡的另一條:照樣提示", rc == 0 and fps[1] in {c["key"] for c in m._lint_new_verdict(root, rng)["rule_hints"]}, f"{rc} {out}")
     for fp, note in ((fps[1], " 真的：沒給識別值,之後會補上"), (fps[0], "假的:清單固定三筆,不會重排")):
         rc, out = waive(fp, note, "--rule", a)
         check(f"補判得進去(全形冒號、前面有空白也收):{note}", rc == 0, f"{rc} {out}")
@@ -203,13 +204,13 @@ def t_lint_new_hint_counts():
 
 
 def t_lint_new_hint_in_evidence():
-    """[S4] 給審查席的證據照樣有那八條的命中。應抓到的錯:只收會擋的那一格,席位不知道這裡有可疑寫法。"""
+    """[S4] 給審查席的證據照樣有那九條的命中。應抓到的錯:只收會擋的那一格,席位不知道這裡有可疑寫法。"""
     m = _lng_module()
-    root, git, base = _hds_repo([_HDS_EIGHT[0], "kt-other"])
-    _hds_put(root, git, [_HDS_EIGHT[0], "kt-other"])
+    root, git, base = _hds_repo([_HDS_NINE[0], "kt-other"])
+    _hds_put(root, git, [_HDS_NINE[0], "kt-other"])
     _row, items = m._evidence_lint_source(root, f"{base}..HEAD")
     check("兩筆都在,帶來源、規則、檔、行", {(x["source"], x["rule"], x["file"], x["line"]) for x in items}
-          == {("lint:ast-grep", _HDS_EIGHT[0], _HDS_KT, 2), ("lint:ast-grep", "kt-other", _HDS_KT, 3)}, str(items))
+          == {("lint:ast-grep", _HDS_NINE[0], _HDS_KT, 2), ("lint:ast-grep", "kt-other", _HDS_KT, 3)}, str(items))
 
 
 # ── 純文件推送少跑 ──

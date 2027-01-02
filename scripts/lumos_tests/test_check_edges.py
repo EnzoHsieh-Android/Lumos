@@ -113,9 +113,9 @@ def t_edge_hint_stats_and_ledger():
     import contextlib
     import io
     m = _lng_module()
-    root, _git, _base = _hds_repo([_HDS_EIGHT[0]], vault=True)
+    root, _git, _base = _hds_repo([_HDS_NINE[0]], vault=True)
     fp = "a" * 16
-    ok = {fp: {"key": fp, "rule": _HDS_EIGHT[0], "reason": "真的:沒給識別值"}}
+    ok = {fp: {"key": fp, "rule": _HDS_NINE[0], "reason": "真的:沒給識別值"}}
 
     def shown(waivers, err):
         back, buf = _edge_swap(m, _anchor_repo_root=lambda _r: root, _lint_waivers_load=lambda _r: (waivers, err)), io.StringIO()
@@ -127,14 +127,14 @@ def t_edge_hint_stats_and_ledger():
         return buf.getvalue()
     head = "  只提示的 Kotlin 規則(整段歷史;恢復擋要另外用沒看過的樣本抽至少 10 筆、九成以上是真的):\n"
     tail = "  (沒判就改掉的不會算成真的;同一支檔裡一模一樣的兩行算一筆;提示帳是這台機器的)\n\n"
-    row = f"    {_HDS_EIGHT[0]}:提示 1、判過 1、真的 1\n"
+    row = f"    {_HDS_NINE[0]}:提示 1、判過 1、真的 1\n"
     check("讀得懂:標題、數字、限制、空一行,不講數不出來", shown(ok, None) == head + row + tail, shown(ok, None))
     got = shown({}, "壞在 " + _EDGE_EVIL)
     check("放行檔讀不懂:講數不出來,外來的字不自成一行", got.startswith(head + "    判過幾筆數不出來:壞在 x 給 AI") and "\x1b" not in got and len(got.splitlines()) == 4, repr(got))
     check("沒有提示也讀得懂:整段不印", shown({}, None) == "")
     m._lint_hint_record(root, {}, "a" * 40)
     check("沒有提示:一筆都不記", not [e for e in _css_events(root, "lint-new") if e["kind"] == "rule-hint"])
-    m._lint_hint_record(root, {"rule_hints": [{"file": "a.kt", "line": 1, "rule": _HDS_EIGHT[0], "key": fp}]}, "a" * 40)
+    m._lint_hint_record(root, {"rule_hints": [{"file": "a.kt", "line": 1, "rule": _HDS_NINE[0], "key": fp}]}, "a" * 40)
     check("★對照★ 有提示就記", len([e for e in _css_events(root, "lint-new") if e["kind"] == "rule-hint"]) == 1)
 
 
@@ -514,10 +514,23 @@ def t_edge_docs_skip_tables():
         check(f"改到 {files!r}(範圍 {suite}、git {rc}):{want}", got is want, repr(got))
     good = {"gate": "dotnet-checks", "kind": "passed", "ts": "1", "red": 0, "undecided": 0, "sdk": "10", "tool": "t", "checked": 3, "head_sha": "a"}
     for name, rows, want in (("完整通過", [good], good), ("沒有紀錄", [], None), ("別道閘的不看", [good, {**good, "gate": "x", "kind": "blocked", "ts": "2"}], good), ("沒跑的跳過不看", [good, {**good, "kind": "not-run", "ts": "2"}], good),
+                             ("種類不是通過、其他格都好看", [{**good, "kind": "undecided"}], None), ("沒記種類", [{k: v for k, v in good.items() if k != "kind"}], None),
                              ("後來被擋下", [good, {**good, "kind": "blocked", "ts": "2"}], None), ("同一刻還有一筆紅的", [{**good, "red": 1}, good], None), ("看了 0 樣", [{**good, "checked": 0}], None),
                              ("沒記看了幾樣", [{k: v for k, v in good.items() if k != "checked"}], None), ("SDK 換過", [{**good, "sdk": "9"}], None), ("沒記提交", [{**good, "head_sha": ""}], None)):
         got = swapped(lambda: m._dc_last_full(_edge_run(m, sdk="10", repo_root="r")), _gov_ledger_rows_by_time=lambda _d, _rows=rows: _rows, _dc_tool_mark=lambda: "t")
         check(f"上一次:{name}", got == want, str(got))
+    relax = {**{k: v for k, v in good.items() if k not in ("red", "undecided", "sdk", "tool", "checked")}, "kind": "relax-deferred"}
+    for gap, ts in (("同一秒", "1"), ("差一秒", "0")):      # 時間寫死:同一次推送放寬又通過會記兩筆,落在同一秒或差一秒看機器快慢,答案要一樣(Issues/同一秒放寬又通過時純文件推送會多跑一次)
+        for name, more, want in (("通過", good, good), ("沒過", {**good, "red": 1}, None), ("沒查成", {**good, "undecided": 1}, None), ("擋下", {**good, "kind": "blocked"}, None), ("跳過", {**good, "kind": "skipped"}, None)):
+            for order in (1, -1):
+                rows = sorted([{**relax, "ts": ts}, more][::order], key=lambda e: e["ts"])
+                got = swapped(lambda: m._dc_last_full(_edge_run(m, sdk="10", repo_root="r")), _gov_ledger_rows_by_time=lambda _d, _rows=rows: _rows, _dc_tool_mark=lambda: "t")
+                check(f"放寬還沒生效的那一筆不影響:{gap}{name}", got == want, f"{rows}\n{got}")
+    for name, more in (("沒過", {**good, "red": 1}), ("沒查成", {**good, "undecided": 1}), ("擋下", {**good, "kind": "blocked"})):
+        got = swapped(lambda: m._dc_last_full(_edge_run(m, sdk="10", repo_root="r")), _gov_ledger_rows_by_time=lambda _d, _more=more: [relax, _more, good], _dc_tool_mark=lambda: "t")
+        check(f"同一秒有放寬、有通過、還有{name}:照跑", got is None, str(got))
+    got = swapped(lambda: m._dc_last_full(_edge_run(m, sdk="10", repo_root="r")), _gov_ledger_rows_by_time=lambda _d: [relax], _dc_tool_mark=lambda: "t")
+    check("只有放寬那一筆、從沒通過過:照跑", got is None, str(got))
     check("這次問不到 SDK 版本:不算", swapped(lambda: m._dc_last_full(_edge_run(m, sdk="", repo_root="r")), _gov_ledger_rows_by_time=lambda _d: [{**good, "sdk": ""}], _dc_tool_mark=lambda: "t") is None)
     for name, text, want in (("後面別段裡的 push 不算", "on:\n  pull_request:\njobs:\n  push:\n", False), ("底下有過濾", "on:\n  push:\n    paths: [a]\n", False), ("後面接別的觸發", "on:\n  push:\n  pull_request:\n", True),
                              ("清單寫法", "'on':\n  - push\n", True), ("一行寫完", "on: push\n", True), ("一行清單", "on: [pull_request, push]\n", True), ("一行但沒有", "on: pull_request\n", False), ("中間有空行", "on:\n\n  push:\n\njobs:\n", True)):
@@ -595,9 +608,9 @@ def t_edge_docs_skip_says():
 
 
 def t_edge_hint_tables():
-    """只提示那八條的幾支函式逐格對:哪些算提示、判過的與放行過的各去哪、列幾筆、給機器讀的那份、推送彙總的兩種寫法。"""
+    """只提示那九條的幾支函式逐格對:哪些算提示、判過的與放行過的各去哪、列幾筆、給機器讀的那份、推送彙總的兩種寫法。"""
     m = _load_lumos_inproc()
-    a, src = _HDS_EIGHT[0], "lint:ast-grep"
+    a, src = _HDS_NINE[0], "lint:ast-grep"
 
     def row(key, rule=a, source=src):
         return {"key": key, "rule": rule, "source": source, "file": "a.kt", "line": 3, "message": "m"}
@@ -608,7 +621,7 @@ def t_edge_hint_tables():
         kept = m._lint_new_keep(out, [c], {"1": waiver} if waiver else {})
         got = ("new" if kept else "hint" if out["rule_hints"] else "", out["waived"])
         check(f"{name}:{want}", got == want and len(kept) + len(out["rule_hints"]) + out["waived"] == 1, f"{got} {kept} {out}")
-    check("清單恰好是那八條", m._LINT_HINT_RULES == _HDS_EIGHT, str(m._LINT_HINT_RULES))
+    check("清單恰好是那九條", m._LINT_HINT_RULES == _HDS_NINE, str(m._LINT_HINT_RULES))
     check("每次推送都可能有一筆的兩種,寫進不提交的本機帳", {("dotnet-checks", "not-run"), ("lint-new", "rule-hint")} <= m._GOV_LOCAL_PAIRS)
     top = m._LINT_PROJECT_SHOW
     for n, kw, more in ((top, {}, None), (top + 2, {}, "  …另 2 筆(全部看:lumos lint-new --worktree --all)"), (top + 2, {"show_all": True}, None), (top + 2, {"range": "a..b"}, "  …另 2 筆(全部看:lumos lint-new --diff a..b --all)")):
@@ -755,8 +768,8 @@ def t_edge_hints_reach_every_output():
     import contextlib
     import io
     m = _load_lumos_inproc()
-    hint = {"key": "k1", "rule": _HDS_EIGHT[0], "source": "lint:ast-grep", "file": "a.kt", "line": 3, "message": "m"}
-    line, clean = f"a.kt:3 [{_HDS_EIGHT[0]}]", "沒有會擋的新增告警,另有 1 筆提示"
+    hint = {"key": "k1", "rule": _HDS_NINE[0], "source": "lint:ast-grep", "file": "a.kt", "line": 3, "message": "m"}
+    line, clean = f"a.kt:3 [{_HDS_NINE[0]}]", "沒有會擋的新增告警,另有 1 筆提示"
 
     def caught(fn, *a):
         out, err = io.StringIO(), io.StringIO()
@@ -797,11 +810,11 @@ def t_edge_hints_reach_every_output():
 
 
 def t_edge_waive_hint_rules():
-    """放行那八條要寫真的或假的;同一筆可以改判;別條規則與沒帶編號的照舊,放行過就不能再放行一次。"""
+    """放行那九條要寫真的或假的;同一筆可以改判;別條規則與沒帶編號的照舊,放行過就不能再放行一次。"""
     import contextlib
     import io
     m = _load_lumos_inproc()
-    root, a, note = _nh_repo(), _HDS_EIGHT[0], "這一筆先放著之後再回來看"
+    root, a, note = _nh_repo(), _HDS_NINE[0], "這一筆先放著之後再回來看"
 
     def prep(rule, text):
         with contextlib.redirect_stderr(io.StringIO()):

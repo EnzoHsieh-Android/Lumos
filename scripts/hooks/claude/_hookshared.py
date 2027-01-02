@@ -207,7 +207,8 @@ def _own_mark(d: Path, name: str) -> bool:
 def _safe_path(p) -> str:
     """reason 會變成 Codex 的下一個 user prompt(r1 通才 F3):檔名來自工作樹,不信任 repo 的檔名不能夾帶換行/控制字元進提示。"""
     s = "".join(ch for ch in str(p) if ch.isprintable() and ch not in "\r\n")
-    return s.replace("`", "'")[:160]   # r2 delta #2:反引號會跳出 code span,換成單引號
+    s = s.replace("`", "'")   # r2 delta #2:反引號會跳出 code span,換成單引號
+    return s if len(s) <= 160 else f"{s[:60]}…{s[-99:]}"   # 太長留頭尾:檔名在尾巴,切掉就找不到是哪一支
 
 
 # ── 改檔相關的兩支鉤子(改檔前推筆記 impact-hook.py、指令改檔後推筆記 command-notes-hook.py)共用的判斷 ──

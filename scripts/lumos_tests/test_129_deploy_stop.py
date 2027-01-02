@@ -925,7 +925,7 @@ def t_deploy_stop_reads_tail_and_receipts_by_repo():
         size = (lab.cache() / "B.pending.jsonl").stat().st_size
         hit, why = lab.blocked("B", "p1")
         check("待驗收檔超過 2MB:檔尾那筆 prod 照樣被擋,前面已放棄的不復活",
-              size > 2 * 1024 * 1024 and hit is True and "kind-lab/prod" in why and "nsa" not in why, f"size={size} {hit} {why[:300]}")
+              size > 2 * 1024 * 1024 and hit is True and "kind-lab/prod" in why and "kind-lab/nsa" not in why, f"size={size} {hit} {why[:300]}")
     finally:
         lab.close()
     lab = _DsLab()
