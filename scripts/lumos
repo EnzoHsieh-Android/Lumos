@@ -79012,7 +79012,7 @@ _EF_GUARD_DIGEST = "0c5ef987b3cbcb5fde54516d46fa5a3f7bc8d7c1e6a1cff6024379d80b67
 _EF_READER_DIGEST = "ba684e3847ba3c9c4aef20e9aff4827d9b1ff42d461fe35026e6339a5560a86b"      # templates/ef-guard-reader.cs.txt 的內容指紋;改那支就要改這行
 
 
-_CHOICE_AI_DIGEST = "ba7bc594304b486d4726a828600597e4546e7f11631a426014e8073668c782a4"      # choice_ai.py 的內容指紋(_vendored_digest);改那支就要改這行
+_CHOICE_AI_DIGEST = "9cd6ec28c28a0b708e4264f170ae38a5a3a24e0a64e2e32508a549cd36aaae74"      # choice_ai.py 的內容指紋(_vendored_digest);改那支就要改這行
 
 
 def _choice_ai_module():
@@ -125077,9 +125077,13 @@ def _cai_text(rel, raw):
 
 def _cai_code(rr, base, head, cache=None, langs=_CAI_LANGS):
     """這次改到的 Kotlin、C# 正式碼 → ({檔: [行…]}, {檔: 改到的行號}, {讀不了的檔: 原因})。只刪了行的檔也算;測試、產生出來的、設定排除的不算。
-    cache、langs:推送前那一輪給的快取,與這次真的改到的語言。同一輪算過這段範圍、而且包含這幾個語言的,直接拿來用:重算一次要叫約一百次 git。"""
+    cache、langs:推送前那一輪給的快取,與這次真的改到的語言。同一輪算過這段範圍、而且包含這幾個語言的,直接拿來用:重算一次要叫約一百次 git。
+    同一段範圍裡只要有一份算過別種語言(Swift),整個快取都不用:從 .swift 改名過來又只動匯入的檔,那份當成沒改;從它濾出來的那幾份名字看不出來,內容一樣少一支。"""
     rng, info = f"{base}..{head}", {}
-    had = next((k[3] for k in cache or () if isinstance(k, tuple) and k[:3] == ("changed", rng, head) and set(langs) <= set(k[3])), None)
+    kept = [k[3] for k in cache or () if isinstance(k, tuple) and k[:3] == ("changed", rng, head)]
+    if any(set(x) - set(_CAI_LANGS) for x in kept):
+        cache, kept = None, []
+    had = next((x for x in kept if set(langs) <= set(x)), None)
     if had:
         _choice_changed_subset(cache, rng, head, had, langs)
     changed = _choice_changed_cached(rr, rng, head, cache=cache, langs=langs, info=info, bad_names_ok=True)[0]
@@ -125888,6 +125892,20 @@ def _cai_risky(v):
     return bool(_door_one_way_hits("\n".join([v["situation"], v["alt"], v["code"], *v["anchor"]["old"], v["file"]])))
 
 
+def _cai_tips(m, live):
+    """要提示的存活,照印的先後。C# 照檔案與行:八題封存的新題比過,AI 排的先後在 C# 沒有比隨機抽好。"""
+    return m.tip_order(live, _cai_risky, by_file=lambda v: _cai_is_cs(v["file"]))
+
+
+def _cai_order_words(tips):
+    """那一份清單是照什麼排的;不到兩個就不用講。"""
+    cs = {_cai_is_cs(v["file"]) for v in tips}
+    if len(tips) < 2:
+        return ""
+    return "先後:" + ";".join([*(["Kotlin 照 AI 說的差別排(看得出差別、需求有講的在前)"] if False in cs else []),
+                              *(["C# 照檔案與行排(AI 排的先後在 C# 沒有比隨機抽好,前面的不代表比較重要)"] if True in cs else []), *(["兩種輪流列"] if len(cs) > 1 else [])])
+
+
 def _cai_keep(env, rr, rel, m, v, r, stamp, flaky):
     """一個換法跑完就存:結果、指紋;重跑翻成被抓到、測試有變的順手記處置,其他的(編號, 為什麼)加進 flaky → 原因或 ""。"""
     def edit(d):
@@ -125968,7 +125986,7 @@ def _cai_finish(m, d, sw, lines, show_all, secs):
         if sw.done.get(v["id"]) == m.UNRUN and v["result"] not in m.SETTLED:
             v["result"] = m.UNRUN
     d["runs"].append({"day": day, "cap": m.CAP, "counts": {r: sum(1 for x in sw.done.values() if x == r) for r in m.RESULTS}, "secs": round(secs, 1), "why": sw.whys[:20]})
-    tips = m.tip_order(_cai_live(m, {"variants": [v for v in d["variants"] if not v.get("dup")]}, lines, bool(sw.cs_off))[0], _cai_risky)
+    tips = _cai_tips(m, _cai_live(m, {"variants": [v for v in d["variants"] if not v.get("dup")]}, lines, bool(sw.cs_off))[0])
     seen = {t["id"] for t in (tips if show_all else tips[:m.CAP])}
     for v in d["variants"]:
         if v["id"] in seen and not v["shown"]:
@@ -126127,10 +126145,13 @@ def _cai_report(rel, m, doc, lines, sw, counts, show_all, secs):
         print(f"  ⚠ {x}")
     for vid, kind in sw.flaky:
         print(f"  ⚠ {_kill_esc(vid)} 上次存活、這次被抓到,{_CAI_TURNED[kind]}")
-    cmd, tips = f"lumos choice-ai {_sh_quote(Path(rel).stem)}", m.tip_order(live, _cai_risky)
+    cmd, tips = f"lumos choice-ai {_sh_quote(Path(rel).stem)}", _cai_tips(m, live)
     shown = tips if show_all else tips[:m.CAP]
     if shown:
         print("換了之後,計劃綁的測試沒有發現(補的測試要綁到計劃的條款上才會被跑到):")
+        order = _cai_order_words(tips)
+        if order:
+            print(f"  {order}")
     for v in shown:
         old = " ".join(x.strip() for x in v["anchor"]["old"])
         print(f"  {_kill_esc(v['id'])}  {_kill_esc(v['file'])}:{v['start']}" + ("(改動前跑的,這次沒重跑到)" if m.stale(v, stamps[v["file"]]) else "")

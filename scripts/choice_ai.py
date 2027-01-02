@@ -6,6 +6,7 @@
 
 這支不匯入主程式,也不碰 git、檔案、程序與印字;那些由主程式做好,用參數傳進來。"""
 import hashlib
+import itertools
 import re
 import unicodedata
 
@@ -242,10 +243,13 @@ def run_order(variants, risky):
     return sorted(variants, key=rank)
 
 
-def tip_order(variants, risky):
-    """存活、沒處置過的,照提示的先後:看得出差別而且需求有講 → 看得出差別 → 其他;同級風險字的先。"""
+def tip_order(variants, risky, by_file=lambda v: False):
+    """存活、沒處置過的,照提示的先後:看得出差別而且需求有講 → 看得出差別 → 其他;同級風險字的先。
+    by_file(v) 是真的那些只照檔與行;兩群都有就一個一個輪流,哪一群都不會把前十個占滿。"""
     live = [v for v in variants if v.get("result") == SURVIVED and not v.get("done")]
-    return sorted(live, key=lambda v: ((0 if v.get("said") else 1) if v.get("visible") else 2, not risky(v), v["file"], v["start"]))
+    ranked = sorted((v for v in live if not by_file(v)), key=lambda v: ((0 if v.get("said") else 1) if v.get("visible") else 2, not risky(v), v["file"], v["start"]))
+    plain = sorted((v for v in live if by_file(v)), key=lambda v: (v["file"], v["start"]))
+    return [v for pair in itertools.zip_longest(ranked, plain) for v in pair if v is not None]
 
 
 def auto_done(v, now, stamp):

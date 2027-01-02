@@ -31,7 +31,7 @@ Kotlin 專案、或明寫 `csharp-xunit`、`swift-xctest` 測試平台的 C#、S
 **另外一份:AI 想的換法**([[Projects/選擇點加AI想的換法_計劃]];Kotlin 與 C#,只提示、不擋推送,上面那份照跑照擋)。機械表想不到的換法(例:小於藏在一長串條件裡、`flatMapLatest` 對 `flatMapConcat`)由沒參與的 AI 想:
 
 - `lumos choice-ai <計劃> --template` 出材料 → 派**全新代理**只看材料答 → `lumos choice-ai <計劃> <答案.json> --list <編號> --part <n>` 收;它點名沒答到的地方,照它印的補問,最多兩次;還沒有就一直列著「沒查到」。
-- `lumos choice-ai <計劃> --run`(放背景):換上去跑綁的測試,列出沒被發現的,影響大的先。每條處置完用 `--done` 記一筆;`--stats` 看提示幾條、處置幾條、真漏洞幾條。跑完印的狀態檔(`governance/choice-ai/` 底下)跟功能一起提交,沒提交的話換一份工作樹就等於沒查過。
+- `lumos choice-ai <計劃> --run`(放背景):換上去跑綁的測試,列出沒被發現的:Kotlin 影響大的先,C# 照檔案與行(前面的不代表比較重要)。每條處置完用 `--done` 記一筆;`--stats` 看提示幾條、處置幾條、真漏洞幾條。跑完印的狀態檔(`governance/choice-ai/` 底下)跟功能一起提交,沒提交的話換一份工作樹就等於沒查過。
 - C# 也預設就跑,一樣放背景;不想跑 C# 就在 `.lumos/config.json` 的 `choice_ai` 底下寫 `"csharp": "off"`(照樣收換法)。關掉時回報講「C# 沒跑」,不要說成查過。
 - 沒查到的地方不是沒事,回報時照念。不想用就把 `.lumos/config.json` 的 `choice_ai.gate` 設成 `off`。
 

@@ -569,11 +569,12 @@ def t_choice_ai_resume():
 def t_choice_ai_signal_cleanup():
     """[S10]:跑到一半收到終止訊號 → 前面的結果留著、程式還原、工作樹收掉。"""
     b = _CaiBox(3)
-    b.beh(rules=[{"when": "a3 >= b3", "signal": True, "sleep": 20}])
+    b.beh(rules=[{"when": "a3 >= b3", "signal": True, "sleep": 50}])
     b.ask({f"P{i}": [_cai_swap(i)] for i in range(1, 4)})
     t0 = _time_slow.monotonic()
-    r = b.cli("--run", LUMOS_KILL_TIMEOUT_FLOOR="30")
-    check("S10 收到訊號就停,不等測試跑完", _time_slow.monotonic() - t0 < 18 and "被中斷" in r.stdout, r.stdout + r.stderr)
+    r = b.cli("--run", LUMOS_KILL_TIMEOUT_FLOOR="90")
+    # wall-ok 逾時 正常10 壞了60:第三個換法的測試睡 50 秒,沒被訊號停住就會等到它睡醒
+    check("S10 收到訊號就停,不等測試跑完", _time_slow.monotonic() - t0 < 35 and "被中斷" in r.stdout, r.stdout + r.stderr)
     check("S10 前兩個的結果在檔裡、第三個記沒跑到", b.got() == {"a1 >= b1": "survived", "a2 >= b2": "survived", "a3 >= b3": "unrun"}, b.got())
     wt = subprocess.run(["git", "worktree", "list"], cwd=b.root, capture_output=True, text=True).stdout
     check("S10 沒有留下工作樹", len(wt.splitlines()) == 1, wt)
@@ -715,6 +716,77 @@ def t_choice_ai_push_reuses_scan():
         check("S14 存的那份語言比較多 → 濾出來用,結果一樣、不重算", L._cai_code(rr, base, head, more, cs) == fresh and seen["n"] == 0, seen["n"])
     finally:
         L._choice_changed = real["_choice_changed"]
+
+
+def t_choice_ai_push_langs():
+    """[S14]:推送前沿用算過的改動清單時,只留這次要的語言;那份含有別種語言(Swift)的不拿來用,不然改副檔名又只動匯入的檔會不見。"""
+    body = "import Foundation\n" + "".join(f"let a{i} = {i}\n" for i in range(30))
+    cut, bad = {"src/App/Cut.cs": "class Cut\n{\n", "src/App/Cut.kt": "val a = 1\n"}, {"src/App/Bad.cs": b"// \xff\xfe\n"}      # 只刪了行的兩種語言各一支;編碼壞掉算讀不了的只有 C#,Kotlin 本來就照讀
+    root = _cs_repo({"src/App/A.cs": "class A { int X; }\n", "src/App/K.kt": "val k = 1\n", "src/App/Ren.kt": body.replace("Foundation", "kotlin.math.abs"), **cut, **bad},
+                    config=_CS_CFG, base={"src/App/Ren.swift": body, **{f: t + "// gone\n" for f, t in cut.items()}})
+    git = lambda *a: subprocess.run(["git", *a], cwd=root, capture_output=True, text=True, check=True).stdout.strip()      # noqa: E731
+    git("rm", "-q", "src/App/Ren.swift")
+    git("commit", "-q", "--amend", "--no-edit")
+    L, rr, base, head, cs, kt = _load_lumos_inproc(), Path(root), git("rev-parse", "main"), git("rev-parse", "HEAD"), ("csharp",), ("kotlin",)
+    rng = f"{base}..{head}"
+
+    def warm(langs):
+        cache = {}
+        L._choice_changed_cached(rr, rng, head, cache=cache, langs=langs, info={}, bad_names_ok=True)
+        return cache
+    check("S14 前提:git 認得出這是改名", "Ren.swift" in git("diff", "-M", "--name-status", rng) and "R0" in git("diff", "-M", "--name-status", rng), git("diff", "-M", "--name-status", rng))
+    only = {x: L._cai_code(rr, base, head, None, x) for x in (cs, kt)}
+    check("S14 自己重算:兩種語言各只有自己的檔,只刪了行的在、讀不了的另外列", sorted(only[cs][0]) == ["src/App/A.cs", "src/App/Cut.cs"] and sorted(only[kt][0]) == ["src/App/Cut.kt", "src/App/K.kt", "src/App/Ren.kt"]
+          and [list(only[x][2]) for x in (cs, kt)] == [["src/App/Bad.cs"], []], {k: (list(v[0]), v[2]) for k, v in only.items()})
+    both = warm(("kotlin", "csharp"))
+    check("S14 存的那份兩種都有 → 只留這次要的那種,只刪了行的與讀不了的也一樣", L._cai_code(rr, base, head, dict(both), cs) == only[cs] and L._cai_code(rr, base, head, dict(both), kt) == only[kt], "")
+    swift = warm(("swift", "kotlin", "csharp"))
+    check("S14 存的那份含 Swift → 不拿來用,改副檔名的那支檔還在", L._cai_code(rr, base, head, swift, kt) == only[kt], list(L._cai_code(rr, base, head, swift, kt)[0]))
+    for langs in (("kotlin", "swift"), ("swift", "kotlin", "csharp")):      # 推送前那一輪會先算含 Swift 的,再濾出只有 Kotlin 的存起來:名字看不出來,內容一樣少一支
+        cut = warm(langs)
+        L._choice_changed_subset(cut, rng, head, langs, kt)
+        check("S14 從含 Swift 的那份濾出來的 → 也不拿來用", ("changed", rng, head, kt) in cut and L._cai_code(rr, base, head, cut, kt) == only[kt], (langs, list(L._cai_code(rr, base, head, cut, kt)[0])))
+
+
+def t_choice_ai_cs_tip_order():
+    """[S27]:C# 的提示照檔案與行排,不看 AI 說的差別、需求有沒有講、風險字;Kotlin 照舊;兩種都有就輪流列。畫面講照什麼排。"""
+    import contextlib
+    import io
+    L, m = _load_lumos_module(), _cai()
+
+    def v(f, i, **kw):
+        return {"id": f"{f[0]}{i}", "file": f, "start": i, "result": "survived", "visible": "", "said": False, "situation": "", "alt": "", "code": "", "anchor": {"old": []}, **kw}
+    best = {"visible": "金額", "said": True, "alt": "退款給客人"}
+    cs = [v("B.cs", 1, **best), v("A.cs", 9, **best), v("A.cs", 2), v("A.cs", 5, visible="金額")]
+    kt = [v("Z.kt", 1), v("Z.kt", 2, **best), v("Y.kt", 3, visible="金額")]
+    ids = lambda vs: [x["id"] for x in L._cai_tips(m, vs)]      # noqa: E731
+    check("S27 前提:那一筆碰得到風險字", L._cai_risky(cs[0]) and not L._cai_risky(cs[2]), "")
+    check("S27 C# 照檔案與行", ids(cs) == ["A2", "A5", "A9", "B1"], ids(cs))
+    check("S27 Kotlin 照舊:需求有講、看得出、其他", ids(kt) == ["Z2", "Y3", "Z1"], ids(kt))
+    check("S27 兩種都有 → 輪流列,各照各的", ids(cs + kt) == ids(kt + cs) == ["Z2", "A2", "Y3", "A5", "Z1", "A9", "B1"], ids(cs + kt))
+    check("S27 C# 處置過的、沒存活的照樣不列", ids([v("A.cs", 1, done={"as": "skip"}), v("A.cs", 2, result="caught"), v("A.cs", 3)]) == ["A3"], "")
+    say = {k: L._cai_order_words(x) for k, x in {"cs": cs, "kt": kt, "both": cs + kt, "one": cs[:1]}.items()}
+    check("S27 C# 那句講照檔案與行、AI 排的沒有比隨機好", "C# 照檔案與行" in say["cs"] and "沒有比隨機抽好" in say["cs"] and "Kotlin" not in say["cs"] and "輪流" not in say["cs"], say["cs"])
+    check("S27 Kotlin 那句講照 AI 說的差別,不提 C#", "Kotlin 照" in say["kt"] and "C#" not in say["kt"] and "輪流" not in say["kt"], say["kt"])
+    check("S27 兩種都有 → 兩句都在、講輪流列;只有一個就不講", "C# 照檔案與行" in say["both"] and "Kotlin 照" in say["both"] and "輪流" in say["both"] and say["one"] == "", say)
+    b = _CaiBox(3)
+    b.ask({"P1": [_cai_swap(1)], "P2": [_cai_swap(2)], "P3": [_cai_swap(3, visible="帳單金額", need="滿 1000 免運")]})
+    r = b.cli("--run")
+    at = [r.stdout.find(f"a{i} >= b{i}") for i in (1, 2, 3)]
+    check("S27 真的跑一次:三個存活照行印,那句話印在前面", -1 < r.stdout.find("先後:C# 照檔案與行") < at[0] < at[1] < at[2], r.stdout)
+    lines = {"Z.kt": [f"val k{i} = a{i} > b{i}" for i in range(1, 13)]}
+    two = [{**v("Z.kt", i, **(best if i == 9 else {})), "place": "", "anchor": m.anchor(lines["Z.kt"], i, i), "dup": "", "done": None, "shown": None, "need": "", "now": "", "stamp": L._cai_stamps(m, lines, "?")["Z.kt"]} for i in (2, 9)]
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        L._cai_report("x.md", m, {"asks": [{"got": [1], "points": {}, "parts": [], "base": "x", "head": "y", "code": ""}], "places": [], "variants": two, "runs": []}, lines, L._CaiSweep(None, None, "", m, None, 0), (0, 0, 0), False, 1.0)
+    out = out.getvalue()
+    check("S27 只有 Kotlin 的也印那句,在清單前面;先後照舊", -1 < out.find("先後:Kotlin 照") < out.find("Z.kt:9") < out.find("Z.kt:2") and "C#" not in out, out)
+    lines = {"B.cs": [f"var k{i} = a{i} > b{i};" for i in range(1, 13)]}
+    many = [{**v("B.cs", i, **(best if i == 12 else {})), "anchor": m.anchor(lines["B.cs"], i, i), "dup": "", "done": None, "shown": None} for i in range(1, 13)]
+    doc = {"variants": many, "runs": []}
+    L._cai_finish(m, doc, L._CaiSweep(None, None, "", m, None, 0), lines, False, 1.0)
+    got = [x["start"] for x in doc["variants"] if x["shown"]]
+    check("S27 超過十個 → 記成提示過的也照檔案與行:前十行", got == list(range(1, 11)), got)
 
 
 def t_choice_ai_push_switch():
